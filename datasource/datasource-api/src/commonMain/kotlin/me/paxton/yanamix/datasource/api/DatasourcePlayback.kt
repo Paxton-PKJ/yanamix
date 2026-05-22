@@ -1,0 +1,56 @@
+package me.paxton.yanamix.datasource.api
+
+import kotlin.time.Duration
+import me.paxton.yanamix.domain.id.MediaId
+import me.paxton.yanamix.domain.id.ServerId
+
+data class DatasourcePlayback(
+    val serverId: ServerId,
+    val mediaId: MediaId,
+    val sources: List<DatasourcePlaybackSource>,
+    val duration: Duration? = null,
+)
+
+data class DatasourcePlaybackSource(
+    val id: String,
+    val uri: String,
+    val delivery: PlaybackDelivery,
+    val container: String? = null,
+    val videoTracks: List<DatasourceVideoTrack> = emptyList(),
+    val audioTracks: List<DatasourceAudioTrack> = emptyList(),
+    val subtitleTracks: List<DatasourceSubtitleTrack> = emptyList(),
+)
+
+enum class PlaybackDelivery {
+    Direct,
+    Transcoded,
+}
+
+sealed interface DatasourceMediaStream {
+    val id: String
+    val codec: String?
+    val language: String?
+}
+
+data class DatasourceVideoTrack(
+    override val id: String,
+    override val codec: String? = null,
+    override val language: String? = null,
+    val width: Int? = null,
+    val height: Int? = null,
+) : DatasourceMediaStream
+
+data class DatasourceAudioTrack(
+    override val id: String,
+    override val codec: String? = null,
+    override val language: String? = null,
+    val displayName: String? = null,
+) : DatasourceMediaStream
+
+data class DatasourceSubtitleTrack(
+    override val id: String,
+    override val codec: String? = null,
+    override val language: String? = null,
+    val displayName: String? = null,
+    val external: Boolean = false,
+) : DatasourceMediaStream
