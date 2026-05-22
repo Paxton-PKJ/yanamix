@@ -45,6 +45,7 @@ include(
     ":shared:platform:api",
     ":shared:platform:android",
     ":shared:platform:desktop",
+    ":shared:video-player:video-player-api",
 
     ":datasource:datasource-api",
     ":datasource:emby",

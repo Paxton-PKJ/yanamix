@@ -1,6 +1,6 @@
 package me.paxton.yanamix.datasource.api
 
-import me.paxton.yanamix.domain.MediaItem
+import me.paxton.yanamix.domain.media.MediaItem
 
 interface MediaDatasource {
     val id: String

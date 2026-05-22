@@ -1,0 +1,21 @@
+package me.paxton.yanamix.domain.repository
+
+import me.paxton.yanamix.domain.error.DomainResult
+import me.paxton.yanamix.domain.id.MediaId
+import me.paxton.yanamix.domain.id.ServerId
+import me.paxton.yanamix.domain.media.LibraryQuery
+import me.paxton.yanamix.domain.media.LibrarySummary
+import me.paxton.yanamix.domain.media.MediaDetail
+import me.paxton.yanamix.domain.media.MediaItem
+import me.paxton.yanamix.domain.media.MediaQuery
+import me.paxton.yanamix.domain.media.SearchQuery
+
+interface MediaRepository {
+    suspend fun libraries(query: LibraryQuery): DomainResult<List<LibrarySummary>>
+
+    suspend fun browse(query: MediaQuery): DomainResult<List<MediaItem>>
+
+    suspend fun search(query: SearchQuery): DomainResult<List<MediaItem>>
+
+    suspend fun details(serverId: ServerId, mediaId: MediaId): DomainResult<MediaDetail>
+}
