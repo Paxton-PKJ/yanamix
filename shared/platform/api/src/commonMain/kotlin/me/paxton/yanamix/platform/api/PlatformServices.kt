@@ -1,11 +1,19 @@
 package me.paxton.yanamix.platform.api
 
-interface TokenStore {
-    suspend fun read(key: String): String?
+import me.paxton.yanamix.platform.api.file.AppFileSystem
+import me.paxton.yanamix.platform.api.logging.AppLogger
+import me.paxton.yanamix.platform.api.logging.CrashReporter
+import me.paxton.yanamix.platform.api.network.NetworkMonitor
+import me.paxton.yanamix.platform.api.storage.SecureStorage
+import me.paxton.yanamix.platform.api.storage.SettingsStore
+import me.paxton.yanamix.platform.api.storage.TokenStore
 
-    suspend fun write(key: String, value: String?)
-}
-
-interface NetworkMonitor {
-    val isOnline: Boolean
+interface PlatformServices {
+    val tokenStore: TokenStore
+    val secureStorage: SecureStorage
+    val settingsStore: SettingsStore
+    val networkMonitor: NetworkMonitor
+    val fileSystem: AppFileSystem
+    val logger: AppLogger
+    val crashReporter: CrashReporter
 }
