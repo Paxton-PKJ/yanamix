@@ -30,10 +30,11 @@ class EmbyDatasource : MediaDatasource {
     )
 
     override val capabilities: DatasourceCapabilities = DatasourceCapabilities(
-        supportsConnectionTest = true,
-        supportsSearch = true,
-        supportsPlayback = PlaybackCapability.DirectStreamAndTranscoding,
-        supportsPlaybackReporting = true,
+        supportsConnectionTest = false,
+        supportsSessionRestore = false,
+        supportsSearch = false,
+        supportsPlayback = PlaybackCapability.None,
+        supportsPlaybackReporting = false,
     )
 
     override suspend fun testConnection(serverId: ServerId): DatasourceResult<Unit> =
@@ -43,22 +44,22 @@ class EmbyDatasource : MediaDatasource {
         unsupported()
 
     override suspend fun restoreSession(session: DatasourceAuthSession): DatasourceResult<DatasourceAuthSession> =
-        DatasourceResult.Failure(DatasourceError.InvalidSession("Emby session restore is not implemented yet."))
+        unsupported()
 
     override suspend fun logout(session: DatasourceAuthSession): DatasourceResult<Unit> =
         unsupported()
 
     override suspend fun libraries(query: LibraryQuery): DatasourceResult<List<LibrarySummary>> =
-        DatasourceResult.Success(emptyList())
+        unsupported()
 
     override suspend fun latest(query: MediaQuery): DatasourceResult<PagedResult<MediaItem>> =
-        DatasourceResult.Success(PagedResult(emptyList()))
+        unsupported()
 
     override suspend fun browse(query: MediaQuery): DatasourceResult<PagedResult<MediaItem>> =
-        DatasourceResult.Success(PagedResult(emptyList()))
+        unsupported()
 
     override suspend fun search(query: SearchQuery): DatasourceResult<PagedResult<MediaItem>> =
-        DatasourceResult.Success(PagedResult(emptyList()))
+        unsupported()
 
     override suspend fun details(serverId: ServerId, mediaId: MediaId): DatasourceResult<MediaDetail> =
         unsupported()
