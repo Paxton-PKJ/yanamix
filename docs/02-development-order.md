@@ -71,21 +71,21 @@
 4. `shared/video-player/video-player-ui`
    - 建立播放控制层 UI，先接 fake player。
 5. `shared/app-shell`
-   - 建立根导航、登录态切换、主题注入、feature route 组合。
-6. 最小 feature 页面
-   - `auth`
-   - `server-management`
-   - `home`
-   - `library`
+   - 建立启动判定（Splash → 有/无 Server 分流）、根导航、登录态切换、主题注入、feature route 组合。
+6. 最小 feature 页面（导航结构见 `docs\architecture\01-navigation-map.md`）
+   - `server-management`（登录为本页弹窗，无独立 auth）
+   - `library`（兼首页，无独立 home）
+   - `search`（阶段二预留）
    - `details`
    - `player`
    - `settings`
    - `diagnostics`
+   - 注：`Splash` 启动页归 app-shell；导航栏顶层为 server-management / library / search / settings。
 
 完成标准：
 
 - Android mobile 和 desktop 能启动同一个 app-shell。
-- 不连接真实服务器也能通过假数据从首页进入详情，再进入播放页。
+- 不连接真实服务器也能通过假数据从媒体库进入详情，再进入播放页。
 - 播放页使用 fake player，具备播放、暂停、进度推进、错误态展示。
 
 ## 阶段 3：平台能力实现
@@ -121,9 +121,8 @@
    - Ktor client、认证 header、错误模型、基础 DTO、mapper。
 2. Server management
    - 手动添加服务器、连接测试、登录、保存 token。
-3. Library/home/search/details
-   - 媒体库列表。
-   - 首页基础分组。
+3. Library/search/details
+   - 媒体库首页基础分组。
    - 搜索。
    - 详情页基础信息与剧集列表。
 4. PlaybackInfo

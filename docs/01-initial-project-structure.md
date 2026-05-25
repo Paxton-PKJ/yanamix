@@ -423,9 +423,7 @@ include(
     ":shared:ui:adaptive",
     ":shared:ui:mediaselect",
 
-    ":shared:feature:auth",
     ":shared:feature:server-management",
-    ":shared:feature:home",
     ":shared:feature:library",
     ":shared:feature:search",
     ":shared:feature:details",
@@ -433,6 +431,8 @@ include(
     ":shared:feature:downloads",
     ":shared:feature:settings",
     ":shared:feature:diagnostics",
+    // 无独立 auth 模块：登录为 server-management 内弹窗。
+    // 无独立 home 模块：首页并入 library。Splash 启动页归 app-shell。
 
     ":shared:playback",
     ":shared:playback:playback-resolver",
