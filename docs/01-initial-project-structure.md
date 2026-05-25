@@ -195,6 +195,8 @@ Yanamix/
 
 纯业务模型和业务接口，不依赖 Ktor、数据库、Android、Desktop、Compose、MediaMP。承载 `MediaItem` / `ServerProfile` / `PlaybackHistory` / `DownloadTask` 等业务实体，以及 `MediaRepository` / `PlaybackRepository` / `OfflineRepository` 等 repository / use case 接口。
 
+跨服务器内容身份用 `MediaRef(serverId, mediaId)` 表达（裸 `mediaId` 在多 server 下会撞号、且不含 server 信息），列表项与详情都以它定位、导航；server 上下文本身是 app 级状态，不进入路由（详见 `docs/architecture/01-navigation-map.md`）。`MediaDetail` 携带通用外部 id `externalIds`（如 `Map<ExternalIdSource, String>`，覆盖 TMDB / TVDB / IMDb 等，**非任何具体 datasource 专有字段名**），作为跨 server「同一部」判同的比较键；`MediaItem` 不强制携带 `externalIds`。判同行为本身不在 domain，见 `shared/data`。
+
 Emby/Jellyfin DTO 不放入 domain，属于 `datasource` 或 `shared/data` 的 mapper 边界。
 
 ### `shared/data`
@@ -205,6 +207,7 @@ Emby/Jellyfin DTO 不放入 domain，属于 `datasource` 或 `shared/data` 的 m
 - 首页、媒体库、搜索、详情、收藏、播放历史聚合。
 - 从 `datasource-api` 获取已是 domain model 的浏览/详情数据并做跨 source 聚合（DTO→domain 映射在各 `datasource/*` 实现内部完成，不在 data 重复映射）。
 - 本地缓存、离线元数据、设置读取。
+- 跨服务器能力（后续阶段落地，非初期主链路）：**聚合搜索 = 向多 server 扇出同一查询并按 server 分区展示（不判同、不去重）**；**详情页「其他服务器上的同一部」= 用源 `MediaDetail.externalIds` 去其他 server 判同**（强键 provider id，弱键标题+年份+类型，带置信度）。扇出与判同的 use-case 都属于本层，不下沉 `datasource`、不上浮 `feature`。
 - 通过 `playback-resolver` 生成 `PlayerMedia`，通过 `playback-session` 管理进度回传、resume/watched 同步。
 - 为 feature 层提供稳定 facade，例如 `PlaybackUseCase`：`feature/player` 通过它拿到已就绪的 `PlayerMedia`，内部组合 resolver、datasource、用户偏好和当前后端能力。
 
@@ -281,7 +284,7 @@ Emby/Jellyfin DTO 不放入 domain，属于 `datasource` 或 `shared/data` 的 m
 
 外部媒体源接入层，处理外部协议、DTO、认证和 endpoint 差异。不属于 `shared/domain`。
 
-- `datasource-api`：定义统一 `MediaDatasource` 接口和 `DatasourceCapabilities` 能力声明。所有上层只依赖此模块。**类型边界规则**：浏览、搜索、详情直接返回 `shared/domain` 的业务模型（`MediaItem` / `MediaDetail` 等）；查询入参复用 domain 的 `MediaQuery` / `LibraryQuery` / `SearchQuery`（因为 domain 的 repository 接口也要用它，且 domain 不能反向依赖 datasource-api）；只有播放协商结果（`DatasourcePlayback` 及其 source/stream/track）、认证会话、能力声明、进度上报使用 datasource-api 自有类型，因为它们是传输/技术层概念、会直接喂给 `playback-resolver`。具体协议 DTO 在各 `datasource/*` 实现内部消化，不出此边界。
+- `datasource-api`：定义统一 `MediaDatasource` 接口和 `DatasourceCapabilities` 能力声明。所有上层只依赖此模块。**类型边界规则**：浏览、搜索、详情直接返回 `shared/domain` 的业务模型（`MediaItem` / `MediaDetail` 等）；查询入参复用 domain 的 `MediaQuery` / `LibraryQuery` / `SearchQuery`（因为 domain 的 repository 接口也要用它，且 domain 不能反向依赖 datasource-api）；只有播放协商结果（`DatasourcePlayback` 及其 source/stream/track）、认证会话、能力声明、进度上报使用 datasource-api 自有类型，因为它们是传输/技术层概念、会直接喂给 `playback-resolver`。具体协议 DTO 在各 `datasource/*` 实现内部消化，不出此边界。将来若要为详情判同提供高效路径，可按需在此增加「按外部 id 查询」能力（具体 datasource 内部映射到自家 provider-id 过滤，如 Emby 的 ProviderIds 查询）；该能力**非初期必须**，缺省时上层用「按名搜索 + 打分」回退。
 - `emby`：第一优先级实现。覆盖 server discovery、登录、媒体库、搜索、详情、PlaybackInfo、session reporting、下载。Emby DTO 与 endpoint 不得泄漏到 feature、video-player、playback。
 - `jellyfin`：后期实现，初期不 include。
 - `webdav` 及其他文件挂载协议：最后阶段实现，初期不 include。是 Yanamix 自构的虚拟媒体源（协议传输 + 路径约定解析 + TMDB 刮削 + 本地 DB），对外仍以 `MediaDatasource` 接口暴露。
