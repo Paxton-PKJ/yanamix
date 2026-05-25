@@ -183,6 +183,7 @@ shared/ui/foundation/src/commonMain/kotlin/me/paxton/yanamix/ui/foundation/
 - 只依赖 Compose、Coil；**不**依赖 feature、data、video-player、平台实现。
 - 组件接受 domain model 或纯 UI 参数，不接受 datasource/DTO 类型。
 - 颜色/排版/间距通过 token 取用，组件内不硬编码具体色值与尺寸。
+- **Coil 只允许出现在本模块的 `AsyncMediaImage` 组件内部。** feature 与 `video-player-ui` 永远通过 `AsyncMediaImage` 加载图片，禁止直接依赖 `coil-compose` 或直接 import Coil API。这样 Coil 也是可换的。
 
 完成标准：
 
@@ -457,6 +458,8 @@ shared:ui:foundation, shared:ui:adaptive
 - `shared:ui:foundation` 依赖 `shared:feature:*` 或 `shared:data`。
 - 任何阶段 2 模块出现 `import org.openani.mediamp`、`io.ktor`、`app.cash.sqldelight`。
 - feature/UI 模块直接读取 Android `Context` 或 desktop window API（应通过 platform-api，且阶段 2 用 fake）。
+- `shared:feature:*` 依赖 `koin-core` / `koin-compose`；依赖通过构造/入口注入，禁止在 Composable 或 StateHolder 中调用 Koin `get()` / `inject()` / `koinInject()`。Koin 只待在 app-shell（组合根）和各层的 Koin module 定义中，feature 不感知 DI 框架。
+- `shared:feature:*` 和 `shared:video-player:video-player-ui` 直接依赖 `coil-compose` 或直接 import Coil API；图片加载统一通过 `ui/foundation` 的 `AsyncMediaImage`。
 - 任何模块在 `build.gradle.kts` 硬编码版本号。
 
 ## 7. 建议提交拆分
@@ -568,6 +571,6 @@ rg -n "catch\s*\(" shared datasource   # 逐个确认无静默吞错
 - [ ] 7 个 feature 页面建立，主链路 library→details→player 可用；无 Server 时经 server-management 弹窗登录进入 library 可用；ServerManagement 经导航栏可达。
 - [ ] `app/android-mobile`、`app/desktop` 最小入口能启动 app-shell。
 - [ ] `./gradlew build` 通过；构建/运行冒烟通过。
-- [ ] 依赖边界人工检查通过（无 MediaMP/Ktor/SQLDelight、无 backend/datasource/playback/平台 API 越界）。
+- [ ] 依赖边界人工检查通过（无 MediaMP/Ktor/SQLDelight、无 backend/datasource/playback/平台 API 越界；feature 不依赖 koin/coil）。
 - [ ] 导航方案与 feature 状态持有方案已各记一条 ADR。
 - [ ] platform-api 当前由内存 fake 装配——已确认这是阶段 3 待替换点（替换只动 app-shell DI 装配与 platform 实现）。

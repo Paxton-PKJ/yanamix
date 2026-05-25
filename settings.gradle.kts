@@ -46,6 +46,20 @@ include(
     ":shared:platform:android",
     ":shared:platform:desktop",
     ":shared:video-player:video-player-api",
+    ":shared:video-player:video-player-backend-fake",
+    ":shared:video-player:video-player-ui",
+
+    ":shared:ui:foundation",
+    ":shared:ui:adaptive",
+    ":shared:ui:mediaselect",
+
+    ":shared:feature:server-management",
+    ":shared:feature:library",
+    ":shared:feature:search",
+    ":shared:feature:details",
+    ":shared:feature:player",
+    ":shared:feature:settings",
+    ":shared:feature:diagnostics",
 
     ":datasource:datasource-api",
     ":datasource:emby",
