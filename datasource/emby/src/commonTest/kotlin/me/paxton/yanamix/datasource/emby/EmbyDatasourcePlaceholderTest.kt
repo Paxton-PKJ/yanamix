@@ -18,6 +18,7 @@ import me.paxton.yanamix.datasource.api.DatasourceResult
 import me.paxton.yanamix.datasource.api.DownloadCapability
 import me.paxton.yanamix.datasource.api.PlaybackCapability
 import me.paxton.yanamix.domain.id.MediaId
+import me.paxton.yanamix.domain.id.MediaRef
 import me.paxton.yanamix.domain.id.ServerId
 import me.paxton.yanamix.domain.id.UserId
 import me.paxton.yanamix.domain.media.LibraryQuery
@@ -27,7 +28,7 @@ import me.paxton.yanamix.domain.media.SearchQuery
 class EmbyDatasourcePlaceholderTest {
     private val datasource = EmbyDatasource()
     private val serverId = ServerId("test-server")
-    private val mediaId = MediaId("test-media")
+    private val mediaRef = MediaRef(serverId = serverId, mediaId = MediaId("test-media"))
 
     private fun fakeSession() = DatasourceAuthSession(
         sessionId = "session-1",
@@ -123,14 +124,14 @@ class EmbyDatasourcePlaceholderTest {
 
     @Test
     fun detailsReturnsUnsupported() {
-        val result = runSuspend { datasource.details(serverId, mediaId) }
+        val result = runSuspend { datasource.details(mediaRef) }
         assertIs<DatasourceResult.Failure>(result)
         assertIs<DatasourceError.Unsupported>(result.error)
     }
 
     @Test
     fun playbackReturnsUnsupported() {
-        val result = runSuspend { datasource.playback(serverId, mediaId) }
+        val result = runSuspend { datasource.playback(mediaRef) }
         assertIs<DatasourceResult.Failure>(result)
         assertIs<DatasourceError.Unsupported>(result.error)
     }

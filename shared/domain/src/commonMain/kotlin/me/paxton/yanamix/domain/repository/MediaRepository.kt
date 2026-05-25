@@ -1,8 +1,7 @@
 package me.paxton.yanamix.domain.repository
 
 import me.paxton.yanamix.domain.error.DomainResult
-import me.paxton.yanamix.domain.id.MediaId
-import me.paxton.yanamix.domain.id.ServerId
+import me.paxton.yanamix.domain.id.MediaRef
 import me.paxton.yanamix.domain.media.LibraryQuery
 import me.paxton.yanamix.domain.media.LibrarySummary
 import me.paxton.yanamix.domain.media.MediaDetail
@@ -17,5 +16,5 @@ interface MediaRepository {
 
     suspend fun search(query: SearchQuery): DomainResult<List<MediaItem>>
 
-    suspend fun details(serverId: ServerId, mediaId: MediaId): DomainResult<MediaDetail>
+    suspend fun details(ref: MediaRef): DomainResult<MediaDetail>
 }

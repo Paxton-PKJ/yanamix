@@ -9,7 +9,9 @@ import kotlin.test.assertIs
 import kotlin.time.Duration.Companion.minutes
 import me.paxton.yanamix.domain.error.DomainResult
 import me.paxton.yanamix.domain.id.MediaId
+import me.paxton.yanamix.domain.id.MediaRef
 import me.paxton.yanamix.domain.id.ServerId
+import me.paxton.yanamix.domain.media.ExternalIdSource
 import me.paxton.yanamix.domain.media.LibraryQuery
 import me.paxton.yanamix.domain.media.LibrarySummary
 import me.paxton.yanamix.domain.media.MediaDetail
@@ -31,23 +33,30 @@ class DomainContractTest {
     }
 
     @Test
+    fun mediaRefBindsServerAndMediaIdentity() {
+        val ref = MediaRef(serverId = ServerId("server-1"), mediaId = MediaId("media-1"))
+        assertEquals("server-1", ref.serverId.value)
+        assertEquals("media-1", ref.mediaId.value)
+    }
+
+    @Test
     fun mediaAndPlaybackModelsCanBeConstructed() {
-        val serverId = ServerId("server-1")
-        val mediaId = MediaId("media-1")
+        val ref = MediaRef(serverId = ServerId("server-1"), mediaId = MediaId("media-1"))
 
         val item = MediaItem(
-            id = mediaId,
-            serverId = serverId,
+            ref = ref,
             title = "Example Movie",
             type = MediaType.Movie,
             runtime = 90.minutes,
+            productionYear = 2024,
         )
         val detail = MediaDetail(
-            id = mediaId,
-            serverId = serverId,
+            ref = ref,
             title = item.title,
             type = item.type,
             runtime = item.runtime,
+            productionYear = item.productionYear,
+            externalIds = mapOf(ExternalIdSource.TMDB to "12345"),
         )
         val position = PlaybackPosition(
             position = 10.minutes,
@@ -56,17 +65,20 @@ class DomainContractTest {
 
         assertEquals("Example Movie", detail.title)
         assertEquals(10.minutes, position.position)
+        assertEquals("12345", detail.externalIds[ExternalIdSource.TMDB])
     }
 
     @Test
     fun repositoryContractsCanBeImplementedByFake() {
         val repository = FakeMediaRepository()
+        val ref = MediaRef(serverId = ServerId("server-1"), mediaId = MediaId("media-1"))
         val result = runSuspend {
-            repository.details(ServerId("server-1"), MediaId("media-1"))
+            repository.details(ref)
         }
 
         assertIs<DomainResult.Success<MediaDetail>>(result)
         assertEquals("Fake Movie", result.value.title)
+        assertEquals(ref, result.value.ref)
     }
 
     private fun <T> runSuspend(block: suspend () -> T): T {
@@ -93,13 +105,13 @@ class DomainContractTest {
         override suspend fun search(query: SearchQuery): DomainResult<List<MediaItem>> =
             DomainResult.Success(emptyList())
 
-        override suspend fun details(serverId: ServerId, mediaId: MediaId): DomainResult<MediaDetail> =
+        override suspend fun details(ref: MediaRef): DomainResult<MediaDetail> =
             DomainResult.Success(
                 MediaDetail(
-                    id = mediaId,
-                    serverId = serverId,
+                    ref = ref,
                     title = "Fake Movie",
                     type = MediaType.Movie,
+                    externalIds = mapOf(ExternalIdSource.TMDB to "12345"),
                 ),
             )
     }

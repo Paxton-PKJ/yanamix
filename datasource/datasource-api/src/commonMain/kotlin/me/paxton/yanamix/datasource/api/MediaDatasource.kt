@@ -1,6 +1,6 @@
 package me.paxton.yanamix.datasource.api
 
-import me.paxton.yanamix.domain.id.MediaId
+import me.paxton.yanamix.domain.id.MediaRef
 import me.paxton.yanamix.domain.id.ServerId
 import me.paxton.yanamix.domain.media.LibraryQuery
 import me.paxton.yanamix.domain.media.LibrarySummary
@@ -30,9 +30,9 @@ interface MediaDatasource {
 
     suspend fun search(query: SearchQuery): DatasourceResult<PagedResult<MediaItem>>
 
-    suspend fun details(serverId: ServerId, mediaId: MediaId): DatasourceResult<MediaDetail>
+    suspend fun details(ref: MediaRef): DatasourceResult<MediaDetail>
 
-    suspend fun playback(serverId: ServerId, mediaId: MediaId): DatasourceResult<DatasourcePlayback>
+    suspend fun playback(ref: MediaRef): DatasourceResult<DatasourcePlayback>
 
     fun playbackReporter(session: DatasourceAuthSession): DatasourcePlaybackReporter?
 }

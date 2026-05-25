@@ -13,7 +13,7 @@ import me.paxton.yanamix.datasource.api.DatasourceResult
 import me.paxton.yanamix.datasource.api.MediaDatasource
 import me.paxton.yanamix.datasource.api.PagedResult
 import me.paxton.yanamix.datasource.api.PlaybackCapability
-import me.paxton.yanamix.domain.id.MediaId
+import me.paxton.yanamix.domain.id.MediaRef
 import me.paxton.yanamix.domain.id.ServerId
 import me.paxton.yanamix.domain.media.LibraryQuery
 import me.paxton.yanamix.domain.media.LibrarySummary
@@ -61,10 +61,10 @@ class EmbyDatasource : MediaDatasource {
     override suspend fun search(query: SearchQuery): DatasourceResult<PagedResult<MediaItem>> =
         unsupported()
 
-    override suspend fun details(serverId: ServerId, mediaId: MediaId): DatasourceResult<MediaDetail> =
+    override suspend fun details(ref: MediaRef): DatasourceResult<MediaDetail> =
         unsupported()
 
-    override suspend fun playback(serverId: ServerId, mediaId: MediaId): DatasourceResult<DatasourcePlayback> =
+    override suspend fun playback(ref: MediaRef): DatasourceResult<DatasourcePlayback> =
         unsupported()
 
     override fun playbackReporter(session: DatasourceAuthSession): DatasourcePlaybackReporter? = null

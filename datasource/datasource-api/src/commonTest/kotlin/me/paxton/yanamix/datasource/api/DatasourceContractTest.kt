@@ -8,7 +8,9 @@ import kotlin.test.assertEquals
 import kotlin.test.assertIs
 import kotlin.time.Duration.Companion.minutes
 import me.paxton.yanamix.domain.id.MediaId
+import me.paxton.yanamix.domain.id.MediaRef
 import me.paxton.yanamix.domain.id.ServerId
+import me.paxton.yanamix.domain.media.ExternalIdSource
 import me.paxton.yanamix.domain.media.LibraryQuery
 import me.paxton.yanamix.domain.media.LibrarySummary
 import me.paxton.yanamix.domain.media.MediaDetail
@@ -22,10 +24,10 @@ class DatasourceContractTest {
     fun fakeDatasourceCanReturnDomainModels() {
         val datasource = FakeDatasource()
         val serverId = ServerId("server-1")
-        val mediaId = MediaId("media-1")
+        val ref = MediaRef(serverId = serverId, mediaId = MediaId("media-1"))
 
         val browse = runSuspend { datasource.browse(MediaQuery(serverId = serverId)) }
-        val detail = runSuspend { datasource.details(serverId, mediaId) }
+        val detail = runSuspend { datasource.details(ref) }
         val search = runSuspend {
             datasource.search(SearchQuery(serverId = serverId, keyword = "movie"))
         }
@@ -34,13 +36,16 @@ class DatasourceContractTest {
         assertIs<DatasourceResult.Success<MediaDetail>>(detail)
         assertIs<DatasourceResult.Success<PagedResult<MediaItem>>>(search)
         assertEquals("Fake Movie", detail.value.title)
+        assertEquals(ref, detail.value.ref)
+        assertEquals("12345", detail.value.externalIds[ExternalIdSource.TMDB])
     }
 
     @Test
     fun fakeDatasourceCanReturnPlaybackInfo() {
         val datasource = FakeDatasource()
+        val ref = MediaRef(serverId = ServerId("server-1"), mediaId = MediaId("media-1"))
         val result = runSuspend {
-            datasource.playback(ServerId("server-1"), MediaId("media-1"))
+            datasource.playback(ref)
         }
 
         assertIs<DatasourceResult.Success<DatasourcePlayback>>(result)
@@ -115,22 +120,22 @@ class DatasourceContractTest {
         override suspend fun search(query: SearchQuery): DatasourceResult<PagedResult<MediaItem>> =
             DatasourceResult.Success(PagedResult(listOf(fakeItem(query.serverId))))
 
-        override suspend fun details(serverId: ServerId, mediaId: MediaId): DatasourceResult<MediaDetail> =
+        override suspend fun details(ref: MediaRef): DatasourceResult<MediaDetail> =
             DatasourceResult.Success(
                 MediaDetail(
-                    id = mediaId,
-                    serverId = serverId,
+                    ref = ref,
                     title = "Fake Movie",
                     type = MediaType.Movie,
                     runtime = 90.minutes,
+                    externalIds = mapOf(ExternalIdSource.TMDB to "12345"),
                 ),
             )
 
-        override suspend fun playback(serverId: ServerId, mediaId: MediaId): DatasourceResult<DatasourcePlayback> =
+        override suspend fun playback(ref: MediaRef): DatasourceResult<DatasourcePlayback> =
             DatasourceResult.Success(
                 DatasourcePlayback(
-                    serverId = serverId,
-                    mediaId = mediaId,
+                    serverId = ref.serverId,
+                    mediaId = ref.mediaId,
                     duration = 90.minutes,
                     sources = listOf(
                         DatasourcePlaybackSource(
@@ -146,8 +151,7 @@ class DatasourceContractTest {
         override fun playbackReporter(session: DatasourceAuthSession): DatasourcePlaybackReporter? = null
 
         private fun fakeItem(serverId: ServerId): MediaItem = MediaItem(
-            id = MediaId("media-1"),
-            serverId = serverId,
+            ref = MediaRef(serverId = serverId, mediaId = MediaId("media-1")),
             title = "Fake Movie",
             type = MediaType.Movie,
         )
