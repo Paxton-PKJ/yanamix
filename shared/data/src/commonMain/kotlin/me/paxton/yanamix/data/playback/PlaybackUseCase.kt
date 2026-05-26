@@ -1,0 +1,23 @@
+package me.paxton.yanamix.data.playback
+
+import kotlin.time.Duration
+import me.paxton.yanamix.domain.error.DomainResult
+import me.paxton.yanamix.domain.id.MediaRef
+import me.paxton.yanamix.domain.playback.PlaybackSessionRef
+import me.paxton.yanamix.videoplayer.api.PlayerMedia
+
+data class PlaybackPrepareRequest(
+    val ref: MediaRef,
+    val resume: Boolean = false,
+)
+
+data class PreparedPlayback(
+    val media: PlayerMedia,
+    val session: PlaybackSessionRef,
+)
+
+interface PlaybackUseCase {
+    suspend fun prepare(request: PlaybackPrepareRequest): DomainResult<PreparedPlayback>
+    suspend fun reportProgress(session: PlaybackSessionRef, position: Duration): DomainResult<Unit>
+    suspend fun reportCompleted(session: PlaybackSessionRef): DomainResult<Unit>
+}

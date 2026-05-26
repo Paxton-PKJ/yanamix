@@ -11,9 +11,9 @@ kotlin {
 
     sourceSets {
         commonMain.dependencies {
-            implementation(project(":shared:domain"))
-            implementation(project(":shared:platform:api"))
-            implementation(project(":datasource:datasource-api"))
+            implementation(projects.shared.domain)
+            implementation(projects.shared.videoPlayer.videoPlayerApi)
+            implementation(libs.koin.core)
         }
         commonTest.dependencies {
             implementation(libs.kotlin.test)

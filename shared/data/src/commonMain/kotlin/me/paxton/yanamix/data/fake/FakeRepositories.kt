@@ -1,0 +1,294 @@
+package me.paxton.yanamix.data.fake
+
+import kotlin.time.Duration.Companion.minutes
+import me.paxton.yanamix.domain.error.DomainError
+import me.paxton.yanamix.domain.error.DomainResult
+import me.paxton.yanamix.domain.id.LibraryId
+import me.paxton.yanamix.domain.id.MediaId
+import me.paxton.yanamix.domain.id.MediaRef
+import me.paxton.yanamix.domain.id.PlaybackSessionId
+import me.paxton.yanamix.domain.id.ServerId
+import me.paxton.yanamix.domain.id.UserId
+import me.paxton.yanamix.domain.media.EpisodeSummary
+import me.paxton.yanamix.domain.media.ExternalIdSource
+import me.paxton.yanamix.domain.media.LibraryQuery
+import me.paxton.yanamix.domain.media.LibrarySummary
+import me.paxton.yanamix.domain.media.MediaDetail
+import me.paxton.yanamix.domain.media.MediaImage
+import me.paxton.yanamix.domain.media.MediaImageKind
+import me.paxton.yanamix.domain.media.MediaItem
+import me.paxton.yanamix.domain.media.MediaQuery
+import me.paxton.yanamix.domain.media.MediaType
+import me.paxton.yanamix.domain.media.SearchQuery
+import me.paxton.yanamix.domain.media.SeasonSummary
+import me.paxton.yanamix.domain.playback.PlaybackHistory
+import me.paxton.yanamix.domain.playback.PlaybackPosition
+import me.paxton.yanamix.domain.playback.WatchStatus
+import me.paxton.yanamix.domain.playback.WatchedState
+import me.paxton.yanamix.domain.repository.MediaRepository
+import me.paxton.yanamix.domain.repository.PlaybackHistoryRepository
+import me.paxton.yanamix.domain.repository.ServerRepository
+import me.paxton.yanamix.domain.server.AuthSessionRef
+import me.paxton.yanamix.domain.server.AuthenticatedUser
+import me.paxton.yanamix.domain.server.ServerProfile
+import me.paxton.yanamix.domain.server.ServerType
+import me.paxton.yanamix.domain.server.UserProfile
+
+// -- seed data ----------------------------------------------------------------
+
+private val serverS1 = ServerId("s1")
+private val serverS2 = ServerId("s2")
+private val userU1 = UserId("u1")
+
+private val libMoviesS1 = LibraryId("lib-movies-s1")
+private val libSeriesS1 = LibraryId("lib-series-s1")
+private val libAnimS2 = LibraryId("lib-anim-s2")
+
+private val mInception = MediaId("m-inception")
+private val mShawshank = MediaId("m-shawshank")
+private val mBreakingBad = MediaId("m-breaking-bad")
+private val mSpiritedAway = MediaId("m-spirited-away")
+private val mAttackOnTitan = MediaId("m-aot")
+
+private val sBrBaS1 = MediaId("s-brb-s1")
+private val sBrBaS2 = MediaId("s-brb-s2")
+private val sAotS1 = MediaId("s-aot-s1")
+private val epBrBaS1E1 = MediaId("ep-brb-s1e1")
+private val epBrBaS1E2 = MediaId("ep-brb-s1e2")
+private val epBrBaS2E1 = MediaId("ep-brb-s2e1")
+
+private val posterUrl = "https://fake-cdn.yanamix.test/poster.jpg"
+private val backdropUrl = "https://fake-cdn.yanamix.test/backdrop.jpg"
+
+fun fakeServers(): List<ServerProfile> = listOf(
+    ServerProfile(serverS1, "我家 NAS", "https://nas.local:8096", ServerType.Emby),
+    ServerProfile(serverS2, "云服务器", "https://cloud.example.com:8096", ServerType.Emby),
+)
+
+fun fakeLibraries(serverId: ServerId): List<LibrarySummary> = when (serverId) {
+    serverS1 -> listOf(
+        LibrarySummary(libMoviesS1, serverS1, "电影", setOf(MediaType.Movie)),
+        LibrarySummary(libSeriesS1, serverS1, "电视剧", setOf(MediaType.Series)),
+    )
+    serverS2 -> listOf(
+        LibrarySummary(libAnimS2, serverS2, "动画", setOf(MediaType.Movie, MediaType.Series)),
+    )
+    else -> emptyList()
+}
+
+fun fakeMediaItems(serverId: ServerId, libraryId: LibraryId?): List<MediaItem> =
+    allFakeItems().filter { item ->
+        item.ref.serverId == serverId &&
+            (libraryId == null || item.libraryId == libraryId)
+    }
+
+fun fakeMediaDetail(ref: MediaRef): MediaDetail? = allFakeDetails()[ref]
+
+fun fakeSearchItems(serverId: ServerId, keyword: String): List<MediaItem> =
+    allFakeItems().filter { item ->
+        item.ref.serverId == serverId &&
+            item.title.contains(keyword, ignoreCase = true)
+    }
+
+private fun poster() = listOf(
+    MediaImage(posterUrl, MediaImageKind.Primary),
+    MediaImage(backdropUrl, MediaImageKind.Backdrop),
+)
+
+private fun allFakeItems(): List<MediaItem> = listOf(
+    MediaItem(MediaRef(serverS1, mInception), "盗梦空间", MediaType.Movie, libMoviesS1, "一部关于梦境的科幻电影", 148.minutes, 2010, poster()),
+    MediaItem(MediaRef(serverS1, mShawshank), "肖申克的救赎", MediaType.Movie, libMoviesS1, "希望是美好的", 142.minutes, 1994, poster()),
+    MediaItem(MediaRef(serverS1, mBreakingBad), "绝命毒师", MediaType.Series, libSeriesS1, "一名化学教师的转变", null, 2008, poster()),
+    MediaItem(MediaRef(serverS2, mSpiritedAway), "千与千寻", MediaType.Movie, libAnimS2, "宫崎骏经典动画", 125.minutes, 2001, poster()),
+    MediaItem(MediaRef(serverS2, mAttackOnTitan), "进击的巨人", MediaType.Series, libAnimS2, "人类与巨人的战争", null, 2013, poster()),
+)
+
+private fun allFakeDetails(): Map<MediaRef, MediaDetail> = mapOf(
+    MediaRef(serverS1, mInception) to MediaDetail(
+        ref = MediaRef(serverS1, mInception),
+        title = "盗梦空间",
+        type = MediaType.Movie,
+        libraryId = libMoviesS1,
+        overview = "道姆·柯布是一位经验老道的窃贼，他能够潜入人们梦境之中窃取潜意识中最有价值的秘密。",
+        runtime = 148.minutes,
+        productionYear = 2010,
+        externalIds = mapOf(ExternalIdSource.TMDB to "27205", ExternalIdSource.IMDB to "tt1375666"),
+        images = poster(),
+    ),
+    MediaRef(serverS1, mShawshank) to MediaDetail(
+        ref = MediaRef(serverS1, mShawshank),
+        title = "肖申克的救赎",
+        type = MediaType.Movie,
+        libraryId = libMoviesS1,
+        overview = "银行家安迪因被误判杀害妻子及其情人而被关进肖申克监狱。",
+        runtime = 142.minutes,
+        productionYear = 1994,
+        externalIds = mapOf(ExternalIdSource.TMDB to "278", ExternalIdSource.IMDB to "tt0111161"),
+        images = poster(),
+    ),
+    MediaRef(serverS1, mBreakingBad) to MediaDetail(
+        ref = MediaRef(serverS1, mBreakingBad),
+        title = "绝命毒师",
+        type = MediaType.Series,
+        libraryId = libSeriesS1,
+        overview = "一名普通高中化学教师沃尔特·怀特被诊断出患有肺癌后，为了家庭生计走上制毒之路。",
+        productionYear = 2008,
+        externalIds = mapOf(ExternalIdSource.TMDB to "1396", ExternalIdSource.IMDB to "tt0903747"),
+        images = poster(),
+        seasons = listOf(
+            SeasonSummary(sBrBaS1, "第一季", 1, 7),
+            SeasonSummary(sBrBaS2, "第二季", 2, 13),
+        ),
+        episodes = listOf(
+            EpisodeSummary(epBrBaS1E1, "试播集", 1, 1, 58.minutes),
+            EpisodeSummary(epBrBaS1E2, "木已成舟…", 1, 2, 48.minutes),
+            EpisodeSummary(epBrBaS2E1, "737", 2, 1, 47.minutes),
+        ),
+    ),
+    MediaRef(serverS2, mSpiritedAway) to MediaDetail(
+        ref = MediaRef(serverS2, mSpiritedAway),
+        title = "千与千寻",
+        type = MediaType.Movie,
+        libraryId = libAnimS2,
+        overview = "少女千寻随父母搬家途中误入了一个神秘世界。",
+        runtime = 125.minutes,
+        productionYear = 2001,
+        externalIds = mapOf(ExternalIdSource.TMDB to "129", ExternalIdSource.IMDB to "tt0245429"),
+        images = poster(),
+    ),
+    MediaRef(serverS2, mAttackOnTitan) to MediaDetail(
+        ref = MediaRef(serverS2, mAttackOnTitan),
+        title = "进击的巨人",
+        type = MediaType.Series,
+        libraryId = libAnimS2,
+        overview = "人类生活在被巨人支配的恐惧之中，少年艾伦誓言要将巨人全部驱逐出去。",
+        productionYear = 2013,
+        externalIds = mapOf(ExternalIdSource.TMDB to "1429"),
+        images = poster(),
+        seasons = listOf(SeasonSummary(sAotS1, "第一季", 1, 25)),
+        episodes = emptyList(),
+    ),
+)
+
+// -- repository implementations -----------------------------------------------
+
+enum class FakeDataScenario { Normal, Empty, Error }
+
+class FakeServerRepository(
+    var scenario: FakeDataScenario = FakeDataScenario.Normal,
+) : ServerRepository {
+
+    override suspend fun servers(): DomainResult<List<ServerProfile>> = when (scenario) {
+        FakeDataScenario.Normal -> DomainResult.Success(fakeServers())
+        FakeDataScenario.Empty -> DomainResult.Success(emptyList())
+        FakeDataScenario.Error -> DomainResult.Failure(
+            DomainError.ExternalFailure("Fake server load error")
+        )
+    }
+
+    override suspend fun server(id: ServerId): DomainResult<ServerProfile> {
+        val found = fakeServers().find { it.id == id }
+        return if (found != null) DomainResult.Success(found)
+        else DomainResult.Failure(DomainError.NotFound("Server not found: ${id.value}"))
+    }
+
+    override suspend fun currentUser(serverId: ServerId): DomainResult<AuthenticatedUser?> {
+        val srv = fakeServers().find { it.id == serverId }
+            ?: return DomainResult.Failure(DomainError.NotFound("Server not found"))
+        val user = AuthenticatedUser(
+            server = srv,
+            profile = UserProfile(userU1, "测试用户"),
+            session = AuthSessionRef("fake-session-${serverId.value}"),
+        )
+        return DomainResult.Success(user)
+    }
+}
+
+class FakeMediaRepository(
+    var scenario: FakeDataScenario = FakeDataScenario.Normal,
+) : MediaRepository {
+
+    override suspend fun libraries(query: LibraryQuery): DomainResult<List<LibrarySummary>> =
+        when (scenario) {
+            FakeDataScenario.Normal -> DomainResult.Success(fakeLibraries(query.serverId))
+            FakeDataScenario.Empty -> DomainResult.Success(emptyList())
+            FakeDataScenario.Error -> DomainResult.Failure(
+                DomainError.ExternalFailure("Fake library load error")
+            )
+        }
+
+    override suspend fun browse(query: MediaQuery): DomainResult<List<MediaItem>> =
+        when (scenario) {
+            FakeDataScenario.Normal -> DomainResult.Success(
+                fakeMediaItems(query.serverId, query.libraryId)
+            )
+            FakeDataScenario.Empty -> DomainResult.Success(emptyList())
+            FakeDataScenario.Error -> DomainResult.Failure(
+                DomainError.ExternalFailure("Fake browse error")
+            )
+        }
+
+    override suspend fun search(query: SearchQuery): DomainResult<List<MediaItem>> =
+        when (scenario) {
+            FakeDataScenario.Normal -> DomainResult.Success(
+                fakeSearchItems(query.serverId, query.keyword)
+            )
+            FakeDataScenario.Empty -> DomainResult.Success(emptyList())
+            FakeDataScenario.Error -> DomainResult.Failure(
+                DomainError.ExternalFailure("Fake search error")
+            )
+        }
+
+    override suspend fun details(ref: MediaRef): DomainResult<MediaDetail> {
+        if (scenario == FakeDataScenario.Error) {
+            return DomainResult.Failure(DomainError.ExternalFailure("Fake detail error"))
+        }
+        val detail = fakeMediaDetail(ref)
+        return if (detail != null) DomainResult.Success(detail)
+        else DomainResult.Failure(DomainError.NotFound("Media not found: ${ref.mediaId.value}"))
+    }
+}
+
+class FakePlaybackHistoryRepository(
+    var scenario: FakeDataScenario = FakeDataScenario.Normal,
+) : PlaybackHistoryRepository {
+
+    private val storage = mutableMapOf<MediaId, PlaybackHistory>()
+
+    fun upsert(entry: PlaybackHistory) {
+        storage[entry.mediaId] = entry
+    }
+
+    override suspend fun history(
+        serverId: ServerId,
+        userId: UserId,
+    ): DomainResult<List<PlaybackHistory>> = when (scenario) {
+        FakeDataScenario.Normal -> DomainResult.Success(
+            storage.values.filter { it.serverId == serverId && it.userId == userId }
+        )
+        FakeDataScenario.Empty -> DomainResult.Success(emptyList())
+        FakeDataScenario.Error -> DomainResult.Failure(
+            DomainError.ExternalFailure("Fake history error")
+        )
+    }
+
+    override suspend fun watchedState(
+        serverId: ServerId,
+        userId: UserId,
+        mediaId: MediaId,
+    ): DomainResult<WatchedState?> = when (scenario) {
+        FakeDataScenario.Normal -> {
+            val entry = storage[mediaId]
+            val state = if (entry != null) {
+                WatchedState(serverId, userId, mediaId, entry.status, entry.position)
+            } else {
+                WatchedState(serverId, userId, mediaId, WatchStatus.Unwatched)
+            }
+            DomainResult.Success(state)
+        }
+        FakeDataScenario.Empty -> DomainResult.Success(null)
+        FakeDataScenario.Error -> DomainResult.Failure(
+            DomainError.ExternalFailure("Fake watched-state error")
+        )
+    }
+}

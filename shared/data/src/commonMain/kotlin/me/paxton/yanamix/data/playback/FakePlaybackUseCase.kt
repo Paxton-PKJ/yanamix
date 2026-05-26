@@ -1,0 +1,108 @@
+package me.paxton.yanamix.data.playback
+
+import kotlin.time.Duration
+import kotlin.time.Duration.Companion.minutes
+import me.paxton.yanamix.data.fake.fakeMediaDetail
+import me.paxton.yanamix.data.fake.fakeServers
+import me.paxton.yanamix.domain.error.DomainError
+import me.paxton.yanamix.domain.error.DomainResult
+import me.paxton.yanamix.domain.id.PlaybackSessionId
+import me.paxton.yanamix.domain.id.UserId
+import me.paxton.yanamix.domain.playback.PlaybackHistory
+import me.paxton.yanamix.domain.playback.PlaybackPosition
+import me.paxton.yanamix.domain.playback.PlaybackSessionRef
+import me.paxton.yanamix.domain.playback.WatchStatus
+import me.paxton.yanamix.videoplayer.api.PlayerAudioTrack
+import me.paxton.yanamix.videoplayer.api.PlayerMedia
+import me.paxton.yanamix.videoplayer.api.PlayerMediaSource
+import me.paxton.yanamix.videoplayer.api.PlayerSubtitleTrack
+import me.paxton.yanamix.videoplayer.api.PlayerTracks
+import me.paxton.yanamix.videoplayer.api.PlayerVideoTrack
+
+class FakePlaybackUseCase(
+    private val onHistoryUpsert: (PlaybackHistory) -> Unit = {},
+) : PlaybackUseCase {
+
+    private val sessions = mutableMapOf<PlaybackSessionId, PlaybackPrepareRequest>()
+
+    override suspend fun prepare(request: PlaybackPrepareRequest): DomainResult<PreparedPlayback> {
+        val detail = fakeMediaDetail(request.ref)
+            ?: return DomainResult.Failure(DomainError.NotFound("Media not found"))
+
+        val sourceId = "src-${request.ref.mediaId.value}"
+        val fakeTracks = PlayerTracks(
+            video = listOf(
+                PlayerVideoTrack("v1", "h264", displayName = "1080p", width = 1920, height = 1080, bitrate = 5_000_000),
+                PlayerVideoTrack("v2", "h264", displayName = "720p", width = 1280, height = 720, bitrate = 2_500_000),
+            ),
+            audio = listOf(
+                PlayerAudioTrack("a1", "aac", "zho", "中文", isDefault = true),
+                PlayerAudioTrack("a2", "aac", "eng", "English"),
+            ),
+            subtitles = listOf(
+                PlayerSubtitleTrack("s1", "srt", "zho", "中文"),
+                PlayerSubtitleTrack("s2", "srt", "eng", "English"),
+            ),
+        )
+
+        val media = PlayerMedia(
+            id = request.ref.mediaId.value,
+            title = detail.title,
+            duration = detail.runtime ?: 10.minutes,
+            tracks = fakeTracks,
+            sources = listOf(
+                PlayerMediaSource(
+                    id = sourceId,
+                    uri = "fake://stream/${request.ref.serverId.value}/${request.ref.mediaId.value}",
+                    container = "mp4",
+                    mimeType = "video/mp4",
+                    tracks = fakeTracks,
+                ),
+            ),
+        )
+
+        val sessionId = PlaybackSessionId("session-${request.ref.mediaId.value}")
+        val session = PlaybackSessionRef(sessionId)
+        sessions[sessionId] = request
+
+        return DomainResult.Success(PreparedPlayback(media, session))
+    }
+
+    override suspend fun reportProgress(
+        session: PlaybackSessionRef,
+        position: Duration,
+    ): DomainResult<Unit> {
+        val request = sessions[session.id]
+            ?: return DomainResult.Failure(DomainError.NotFound("Session not found"))
+        val ref = request.ref
+        onHistoryUpsert(
+            PlaybackHistory(
+                serverId = ref.serverId,
+                userId = UserId("u1"),
+                mediaId = ref.mediaId,
+                position = PlaybackPosition(position),
+                status = WatchStatus.InProgress,
+            )
+        )
+        return DomainResult.Success(Unit)
+    }
+
+    override suspend fun reportCompleted(
+        session: PlaybackSessionRef,
+    ): DomainResult<Unit> {
+        val request = sessions[session.id]
+            ?: return DomainResult.Failure(DomainError.NotFound("Session not found"))
+        val ref = request.ref
+        onHistoryUpsert(
+            PlaybackHistory(
+                serverId = ref.serverId,
+                userId = UserId("u1"),
+                mediaId = ref.mediaId,
+                position = PlaybackPosition(Duration.ZERO),
+                status = WatchStatus.Watched,
+            )
+        )
+        sessions.remove(session.id)
+        return DomainResult.Success(Unit)
+    }
+}
