@@ -11,7 +11,14 @@ kotlin {
 
     sourceSets {
         commonMain.dependencies {
-            implementation(project(":shared:video-player:video-player-api"))
+            implementation(projects.shared.videoPlayer.videoPlayerApi)
+            implementation(libs.kotlinx.coroutines.core)
+        }
+        commonTest.dependencies {
+            implementation(libs.kotlin.test)
+            implementation(libs.kotlin.testJunit)
+            implementation(libs.kotlinx.coroutines.core)
+            implementation(libs.kotlinx.coroutines.test)
         }
     }
 }
