@@ -20,22 +20,36 @@ import me.paxton.yanamix.appshell.di.platformFakeModule
 import me.paxton.yanamix.appshell.navigation.AppNavigationState
 import me.paxton.yanamix.appshell.route.AppRoute
 import me.paxton.yanamix.data.dataFakeModule
+import me.paxton.yanamix.data.playback.PlaybackUseCase
 import me.paxton.yanamix.domain.error.DomainResult
+import me.paxton.yanamix.domain.id.MediaRef
+import me.paxton.yanamix.domain.repository.MediaRepository
 import me.paxton.yanamix.domain.repository.ServerRepository
+import me.paxton.yanamix.domain.server.ServerProfile
+import me.paxton.yanamix.feature.details.DetailsRoute
+import me.paxton.yanamix.feature.diagnostics.DiagnosticsRoute
+import me.paxton.yanamix.feature.library.LibraryRoute
+import me.paxton.yanamix.feature.player.PlayerRoute
+import me.paxton.yanamix.feature.search.SearchRoute
+import me.paxton.yanamix.feature.servermanagement.ServerManagementRoute
+import me.paxton.yanamix.feature.settings.SettingsRoute
+import me.paxton.yanamix.platform.api.storage.SettingsStore
 import me.paxton.yanamix.ui.adaptive.AdaptiveScaffold
 import me.paxton.yanamix.ui.adaptive.InputProfile
+import me.paxton.yanamix.ui.adaptive.LocalInputProfile
+import me.paxton.yanamix.ui.adaptive.LocalLayoutProfile
+import me.paxton.yanamix.ui.adaptive.LocalWindowSizeClass
 import me.paxton.yanamix.ui.foundation.theme.YanamixTheme
 import me.paxton.yanamix.videoplayer.api.MediaPlayerFactory
 import me.paxton.yanamix.videoplayer.backend.fake.FakeMediaPlayerFactory
 import org.koin.compose.KoinApplication
 import org.koin.compose.koinInject
-import org.koin.core.module.dsl.singleOf
 import org.koin.dsl.bind
 import org.koin.dsl.module
 
 val appShellModule = module {
     includes(dataFakeModule, platformFakeModule)
-    singleOf(::FakeMediaPlayerFactory) bind MediaPlayerFactory::class
+    single { FakeMediaPlayerFactory() } bind MediaPlayerFactory::class
 }
 
 @Composable
@@ -53,7 +67,16 @@ fun YanamixApp() {
 private fun AppShell() {
     val nav = remember { AppNavigationState() }
     val currentRoute by nav.currentRoute.collectAsState()
+    val activeServer by nav.activeServer.collectAsState()
     val serverRepo = koinInject<ServerRepository>()
+    val mediaRepo = koinInject<MediaRepository>()
+    val playbackUseCase = koinInject<PlaybackUseCase>()
+    val playerFactory = koinInject<MediaPlayerFactory>()
+    val settingsStore = koinInject<SettingsStore>()
+
+    val windowSizeClass = LocalWindowSizeClass.current
+    val layoutProfile = LocalLayoutProfile.current
+    val inputProfile = LocalInputProfile.current
 
     LaunchedEffect(Unit) {
         val result = serverRepo.servers()
@@ -84,13 +107,52 @@ private fun AppShell() {
         Box(modifier = Modifier.fillMaxSize().padding(padding)) {
             when (currentRoute) {
                 is AppRoute.Splash -> SplashContent()
-                is AppRoute.ServerManagement -> PlaceholderScreen("服务器管理")
-                is AppRoute.Library -> PlaceholderScreen("媒体库")
-                is AppRoute.Search -> PlaceholderScreen("搜索")
-                is AppRoute.Settings -> PlaceholderScreen("设置")
-                is AppRoute.Details -> PlaceholderScreen("详情: ${(currentRoute as AppRoute.Details).mediaRef.mediaId.value}")
-                is AppRoute.Player -> PlaceholderScreen("播放: ${(currentRoute as AppRoute.Player).mediaRef.mediaId.value}")
-                is AppRoute.Diagnostics -> PlaceholderScreen("诊断")
+                is AppRoute.ServerManagement -> ServerManagementRoute(
+                    serverRepo = serverRepo,
+                    onServerActivated = { server ->
+                        nav.setActiveServer(server)
+                        nav.navigateTo(AppRoute.Library)
+                    },
+                )
+                is AppRoute.Library -> {
+                    val server = activeServer
+                    if (server != null) {
+                        LibraryRoute(
+                            mediaRepo = mediaRepo,
+                            activeServer = server,
+                            onMediaClick = { ref -> nav.navigateTo(AppRoute.Details(ref)) },
+                        )
+                    }
+                }
+                is AppRoute.Search -> SearchRoute()
+                is AppRoute.Details -> {
+                    val route = currentRoute as AppRoute.Details
+                    DetailsRoute(
+                        mediaRef = route.mediaRef,
+                        mediaRepo = mediaRepo,
+                        onPlay = { ref, resume -> nav.navigateTo(AppRoute.Player(ref, resume)) },
+                        onBack = { nav.goBack() },
+                    )
+                }
+                is AppRoute.Player -> {
+                    val route = currentRoute as AppRoute.Player
+                    PlayerRoute(
+                        mediaRef = route.mediaRef,
+                        resume = route.resume,
+                        playbackUseCase = playbackUseCase,
+                        playerFactory = playerFactory,
+                        onExit = { nav.goBack() },
+                    )
+                }
+                is AppRoute.Settings -> SettingsRoute(
+                    settingsStore = settingsStore,
+                    onNavigateToDiagnostics = { nav.navigateTo(AppRoute.Diagnostics) },
+                )
+                is AppRoute.Diagnostics -> DiagnosticsRoute(
+                    windowSizeClass = windowSizeClass,
+                    layoutProfile = layoutProfile,
+                    inputProfile = inputProfile,
+                )
             }
         }
     }
@@ -114,20 +176,6 @@ private fun SplashContent() {
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
-    }
-}
-
-@Composable
-private fun PlaceholderScreen(title: String) {
-    Box(
-        modifier = Modifier.fillMaxSize(),
-        contentAlignment = Alignment.Center,
-    ) {
-        Text(
-            text = title,
-            style = MaterialTheme.typography.headlineMedium,
-            color = MaterialTheme.colorScheme.onSurface,
-        )
     }
 }
 

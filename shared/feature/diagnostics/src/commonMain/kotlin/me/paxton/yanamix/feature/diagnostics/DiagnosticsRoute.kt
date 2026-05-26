@@ -1,0 +1,94 @@
+package me.paxton.yanamix.feature.diagnostics
+
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
+import me.paxton.yanamix.ui.adaptive.InputProfile
+import me.paxton.yanamix.ui.adaptive.LayoutProfile
+import me.paxton.yanamix.ui.adaptive.WindowSizeClass
+
+@Composable
+fun DiagnosticsRoute(
+    windowSizeClass: WindowSizeClass,
+    layoutProfile: LayoutProfile,
+    inputProfile: InputProfile,
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState()),
+    ) {
+        Text(
+            text = "诊断信息",
+            style = MaterialTheme.typography.headlineMedium,
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+        )
+
+        Section("自适应布局") {
+            InfoRow("窗口尺寸", windowSizeClass.name)
+            InfoRow("布局策略", layoutProfile.name)
+            InfoRow("输入模式", inputProfile.name)
+        }
+
+        Section("数据来源") {
+            InfoRow("服务器数据", "内存假数据 (FakeServerRepository)")
+            InfoRow("媒体数据", "内存假数据 (FakeMediaRepository)")
+            InfoRow("播放历史", "内存假数据 (FakePlaybackHistoryRepository)")
+            InfoRow("播放器", "FakeMediaPlayer (video-player-backend-fake)")
+            InfoRow("平台能力", "内存假实现 (PlatformFakes)")
+        }
+
+        Section("阶段说明") {
+            Text(
+                text = "当前为阶段 2（基础 UI、App Shell 与假数据闭环）。" +
+                    "所有数据均为内存假数据，未连接真实 Emby/Jellyfin 服务器，" +
+                    "未接入 MediaMP 真实播放器后端，未使用真实平台能力。",
+                style = MaterialTheme.typography.bodyMedium,
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+            )
+        }
+
+        Spacer(Modifier.height(24.dp))
+    }
+}
+
+@Composable
+private fun Section(title: String, content: @Composable () -> Unit) {
+    Text(
+        text = title,
+        style = MaterialTheme.typography.titleMedium,
+        modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+    )
+    HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp))
+    content()
+}
+
+@Composable
+private fun InfoRow(label: String, value: String) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 6.dp),
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Text(
+            text = value,
+            style = MaterialTheme.typography.bodyMedium,
+        )
+    }
+}
