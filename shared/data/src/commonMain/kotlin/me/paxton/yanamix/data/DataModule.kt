@@ -8,16 +8,15 @@ import me.paxton.yanamix.data.playback.PlaybackUseCase
 import me.paxton.yanamix.domain.repository.MediaRepository
 import me.paxton.yanamix.domain.repository.PlaybackHistoryRepository
 import me.paxton.yanamix.domain.repository.ServerRepository
-import org.koin.core.module.dsl.singleOf
 import org.koin.dsl.bind
 import org.koin.dsl.module
 
 val dataFakeModule = module {
-    singleOf(::FakeServerRepository) bind ServerRepository::class
-    singleOf(::FakeMediaRepository) bind MediaRepository::class
+    single { FakeServerRepository() } bind ServerRepository::class
+    single { FakeMediaRepository() } bind MediaRepository::class
     single {
         val historyRepo: FakePlaybackHistoryRepository = get()
         FakePlaybackUseCase(onHistoryUpsert = { historyRepo.upsert(it) })
     } bind PlaybackUseCase::class
-    singleOf(::FakePlaybackHistoryRepository) bind PlaybackHistoryRepository::class
+    single { FakePlaybackHistoryRepository() } bind PlaybackHistoryRepository::class
 }

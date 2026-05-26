@@ -1,0 +1,41 @@
+package me.paxton.yanamix.appshell.navigation
+
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import me.paxton.yanamix.appshell.route.AppRoute
+import me.paxton.yanamix.domain.server.ServerProfile
+
+class AppNavigationState {
+
+    private val _currentRoute = MutableStateFlow<AppRoute>(AppRoute.Splash)
+    val currentRoute: StateFlow<AppRoute> = _currentRoute.asStateFlow()
+
+    private val _activeServer = MutableStateFlow<ServerProfile?>(null)
+    val activeServer: StateFlow<ServerProfile?> = _activeServer.asStateFlow()
+
+    private val backStack = mutableListOf<AppRoute>()
+
+    fun navigateTo(route: AppRoute) {
+        when (route) {
+            is AppRoute.Splash -> backStack.clear()
+            is AppRoute.ServerManagement,
+            is AppRoute.Library,
+            is AppRoute.Search,
+            is AppRoute.Settings,
+            -> backStack.clear()
+            else -> backStack.add(_currentRoute.value)
+        }
+        _currentRoute.value = route
+    }
+
+    fun goBack(): Boolean {
+        if (backStack.isEmpty()) return false
+        _currentRoute.value = backStack.removeLast()
+        return true
+    }
+
+    fun setActiveServer(server: ServerProfile) {
+        _activeServer.value = server
+    }
+}
