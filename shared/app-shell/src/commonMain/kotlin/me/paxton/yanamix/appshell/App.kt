@@ -44,17 +44,20 @@ import me.paxton.yanamix.videoplayer.api.MediaPlayerFactory
 import me.paxton.yanamix.videoplayer.backend.fake.FakeMediaPlayerFactory
 import org.koin.compose.KoinApplication
 import org.koin.compose.koinInject
+import org.koin.core.module.Module
 import org.koin.dsl.bind
 import org.koin.dsl.module
 
 val appShellModule = module {
-    includes(dataFakeModule, platformFakeModule)
+    includes(dataFakeModule)
     single { FakeMediaPlayerFactory() } bind MediaPlayerFactory::class
 }
 
 @Composable
-fun YanamixApp() {
-    KoinApplication(application = { modules(appShellModule) }) {
+fun YanamixApp(
+    platformModule: Module = platformFakeModule,
+) {
+    KoinApplication(application = { modules(appShellModule, platformModule) }) {
         YanamixTheme {
             AdaptiveScaffold(inputProfile = InputProfile.Touch) {
                 AppShell()
