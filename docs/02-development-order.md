@@ -92,24 +92,30 @@
 
 目标：让 app 入口和共享业务可以使用真实平台能力，但平台 API 不泄漏到 feature。
 
+范围校准：阶段 3 只实现当前 `shared/platform/api` 已有契约的真实平台能力，不为尚无调用方的能力提前扩 API。系统代理推迟到阶段 4，由真实 Emby HTTP 网络链路触发；通知推迟到阶段 7，由下载、离线与后台执行触发。`CrashReporter` 因已有契约，阶段 3 继续使用 noop 实现。
+
 开发顺序：
 
-1. `shared/platform/android`
-   - Android storage、network monitor、file path、notification、secure storage 基础实现。
-2. `shared/platform/desktop`
-   - Desktop file path、系统代理、通知、基础 secure storage 或加密文件实现。
+1. `shared/app-shell`
+   - 抽出平台 DI 替换点，让 app 入口传入 Android / desktop 平台实现；保留 fake 平台装配用于 preview / dev。
+2. `shared/platform/android`
+   - Android storage、network monitor、file path、secure storage、logger、noop crash reporter 基础实现。
 3. `app/android-mobile`
-   - Activity、manifest、权限、window profile 注入。
-4. `app/desktop`
-   - Compose Desktop window、菜单栏/托盘预留、desktop profile 注入。
-5. `app/android-tv`
-   - 先建入口和 manifest，TV 焦点/遥控器体验可在阶段 8 深化。
+   - Activity、manifest、权限、window profile 注入，并接入 Android 平台实现。
+4. `shared/platform/desktop`
+   - Desktop file path、基础 secure storage 或加密文件、settings/token 持久化、logger、noop crash reporter 实现。
+5. `app/desktop`
+   - Compose Desktop window、desktop profile 注入，并接入 desktop 平台实现；菜单栏/托盘只预留入口，不实现完整通知或托盘系统。
+6. `app/android-tv`
+   - 先建入口和 manifest，接入 Android 平台实现；TV 焦点/遥控器体验可在阶段 8 深化。
 
 完成标准：
 
 - app 模块仍然只做入口和平台注入。
 - feature 不直接读取 Android `Context` 或 desktop window API。
 - mobile 和 desktop 的 token/settings 能持久化。
+- 系统代理未在阶段 3 提前扩契约，留到阶段 4 Emby HTTP 接入。
+- 通知未在阶段 3 提前扩契约，留到阶段 7 下载、离线与后台执行。
 
 ## 阶段 4：Emby 最小主链路
 
