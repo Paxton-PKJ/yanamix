@@ -83,7 +83,21 @@
 
 ## 强制阅读项目文档
 
-在每次任务开始时，在制定计划、修改代码、运行命令之前，必须先阅读 `./docs` 目录及其子目录下的所有 Markdown 文档。
+每次任务固定读取：
+- AGENTS.md
+- docs/01-initial-project-structure.md
+- docs/02-development-order.md
+- docs/中对应阶段的stage plan
+
+任务相关再读取：
+- 对应模块说明
+- 对应页面说明
+- 对应接口契约
+
+不要：
+- 无理由读取整个 docs/
+- 无理由修改阶段外模块
+- 无理由新增抽象层
 
 ## Windows 终端命令调用指南
 

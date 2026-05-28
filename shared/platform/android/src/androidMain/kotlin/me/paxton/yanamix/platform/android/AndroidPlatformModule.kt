@@ -1,3 +1,232 @@
 package me.paxton.yanamix.platform.android
 
-object AndroidPlatformModule
+import android.content.Context
+import android.content.SharedPreferences
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
+import android.util.Log
+import androidx.security.crypto.EncryptedSharedPreferences
+import androidx.security.crypto.MasterKeys
+import java.io.File
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import me.paxton.yanamix.platform.api.PlatformServices
+import me.paxton.yanamix.platform.api.file.AppDirectories
+import me.paxton.yanamix.platform.api.file.AppFileSystem
+import me.paxton.yanamix.platform.api.file.FileRef
+import me.paxton.yanamix.platform.api.logging.AppLogger
+import me.paxton.yanamix.platform.api.logging.CrashReporter
+import me.paxton.yanamix.platform.api.logging.LogLevel
+import me.paxton.yanamix.platform.api.logging.NoopCrashReporter
+import me.paxton.yanamix.platform.api.network.NetworkMonitor
+import me.paxton.yanamix.platform.api.network.NetworkState
+import me.paxton.yanamix.platform.api.network.NetworkType
+import me.paxton.yanamix.platform.api.storage.SecureStorage
+import me.paxton.yanamix.platform.api.storage.SecureStorageKey
+import me.paxton.yanamix.platform.api.storage.SettingsStore
+import me.paxton.yanamix.platform.api.storage.TokenStore
+import org.koin.core.module.Module
+import org.koin.dsl.bind
+import org.koin.dsl.module
+
+fun androidPlatformModule(context: Context): Module {
+    val appContext = context.applicationContext
+    return module {
+        single { AndroidTokenStore(appContext) } bind TokenStore::class
+        single { AndroidSettingsStore(appContext) } bind SettingsStore::class
+        single { AndroidSecureStorage(appContext) } bind SecureStorage::class
+        single { AndroidNetworkMonitor(appContext) } bind NetworkMonitor::class
+        single { AndroidAppFileSystem(appContext) } bind AppFileSystem::class
+        single { AndroidAppLogger } bind AppLogger::class
+        single { NoopCrashReporter } bind CrashReporter::class
+        single {
+            AndroidPlatformServices(
+                tokenStore = get(),
+                secureStorage = get(),
+                settingsStore = get(),
+                networkMonitor = get(),
+                fileSystem = get(),
+                logger = get(),
+                crashReporter = get(),
+            )
+        } bind PlatformServices::class
+    }
+}
+
+class AndroidTokenStore(context: Context) : TokenStore {
+    private val appContext = context.applicationContext
+    private val preferences by lazy {
+        appContext.encryptedPreferences("yanamix_tokens_encrypted")
+    }
+
+    override suspend fun read(key: String): String? = withContext(Dispatchers.IO) {
+        preferences.getString(key, null)
+    }
+
+    override suspend fun write(key: String, value: String?) = withContext(Dispatchers.IO) {
+        preferences.editAndCommit {
+            if (value != null) putString(key, value) else remove(key)
+        }
+    }
+}
+
+class AndroidSettingsStore(context: Context) : SettingsStore {
+    private val appContext = context.applicationContext
+    private val preferences by lazy {
+        appContext.privatePreferences("yanamix_settings")
+    }
+
+    override suspend fun readString(key: String): String? = withContext(Dispatchers.IO) {
+        preferences.getString(key, null)
+    }
+
+    override suspend fun writeString(key: String, value: String?) = withContext(Dispatchers.IO) {
+        preferences.editAndCommit {
+            if (value != null) putString(key, value) else remove(key)
+        }
+    }
+
+    override suspend fun readBoolean(key: String): Boolean? = withContext(Dispatchers.IO) {
+        if (preferences.contains(key)) preferences.getBoolean(key, false) else null
+    }
+
+    override suspend fun writeBoolean(key: String, value: Boolean?) = withContext(Dispatchers.IO) {
+        preferences.editAndCommit {
+            if (value != null) putBoolean(key, value) else remove(key)
+        }
+    }
+}
+
+class AndroidSecureStorage(context: Context) : SecureStorage {
+    private val appContext = context.applicationContext
+    private val preferences by lazy {
+        appContext.encryptedPreferences("yanamix_secure_storage_encrypted")
+    }
+
+    override suspend fun read(key: SecureStorageKey): String? = withContext(Dispatchers.IO) {
+        preferences.getString(key.value, null)
+    }
+
+    override suspend fun write(key: SecureStorageKey, value: String?) = withContext(Dispatchers.IO) {
+        preferences.editAndCommit {
+            if (value != null) putString(key.value, value) else remove(key.value)
+        }
+    }
+
+    override suspend fun remove(key: SecureStorageKey) = withContext(Dispatchers.IO) {
+        preferences.editAndCommit { remove(key.value) }
+    }
+}
+
+class AndroidNetworkMonitor(context: Context) : NetworkMonitor {
+    private val connectivityManager =
+        context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+
+    override val currentState: NetworkState
+        get() {
+            val network = connectivityManager.activeNetwork
+                ?: return NetworkState(isOnline = false, type = NetworkType.Offline)
+            val capabilities = connectivityManager.getNetworkCapabilities(network)
+                ?: return NetworkState(isOnline = false, type = NetworkType.Offline)
+            val type = when {
+                capabilities.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> NetworkType.Wifi
+                capabilities.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> NetworkType.Cellular
+                capabilities.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) -> NetworkType.Ethernet
+                capabilities.hasTransport(NetworkCapabilities.TRANSPORT_VPN) -> NetworkType.Other
+                else -> NetworkType.Other
+            }
+            return NetworkState(
+                isOnline = capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET),
+                type = type,
+            )
+        }
+}
+
+class AndroidAppFileSystem(context: Context) : AppFileSystem {
+    override val directories: AppDirectories = AppDirectories(
+        cache = FileRef(context.cacheDir.absolutePath),
+        settings = FileRef(File(context.filesDir, "settings").absolutePath),
+        downloads = FileRef(File(context.filesDir, "downloads").absolutePath),
+    )
+
+    init {
+        directories.settings.toFile().ensureDirectory()
+        directories.downloads.toFile().ensureDirectory()
+    }
+
+    override suspend fun exists(file: FileRef): Boolean = withContext(Dispatchers.IO) {
+        file.toFile().exists()
+    }
+
+    override suspend fun readBytes(file: FileRef): ByteArray = withContext(Dispatchers.IO) {
+        file.toFile().readBytes()
+    }
+
+    override suspend fun writeBytes(file: FileRef, bytes: ByteArray) = withContext(Dispatchers.IO) {
+        val target = file.toFile()
+        target.parentFile?.ensureDirectory()
+        target.writeBytes(bytes)
+    }
+
+    override suspend fun delete(file: FileRef) = withContext(Dispatchers.IO) {
+        val target = file.toFile()
+        if (target.exists()) {
+            check(target.delete()) { "Failed to delete ${target.absolutePath}" }
+        }
+    }
+
+    override suspend fun createDirectories(directory: FileRef) = withContext(Dispatchers.IO) {
+        directory.toFile().ensureDirectory()
+    }
+}
+
+object AndroidAppLogger : AppLogger {
+    override fun log(level: LogLevel, tag: String, message: String, cause: Throwable?) {
+        when (level) {
+            LogLevel.Verbose -> Log.v(tag, message, cause)
+            LogLevel.Debug -> Log.d(tag, message, cause)
+            LogLevel.Info -> Log.i(tag, message, cause)
+            LogLevel.Warning -> Log.w(tag, message, cause)
+            LogLevel.Error -> Log.e(tag, message, cause)
+        }
+    }
+}
+
+class AndroidPlatformServices(
+    override val tokenStore: TokenStore,
+    override val secureStorage: SecureStorage,
+    override val settingsStore: SettingsStore,
+    override val networkMonitor: NetworkMonitor,
+    override val fileSystem: AppFileSystem,
+    override val logger: AppLogger,
+    override val crashReporter: CrashReporter,
+) : PlatformServices
+
+private fun Context.privatePreferences(name: String): SharedPreferences =
+    getSharedPreferences(name, Context.MODE_PRIVATE)
+
+private fun Context.encryptedPreferences(name: String): SharedPreferences {
+    val masterKeyAlias = MasterKeys.getOrCreate(MasterKeys.AES256_GCM_SPEC)
+    return EncryptedSharedPreferences.create(
+        name,
+        masterKeyAlias,
+        this,
+        EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
+        EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM,
+    )
+}
+
+private inline fun SharedPreferences.editAndCommit(block: SharedPreferences.Editor.() -> Unit) {
+    val committed = edit().apply(block).commit()
+    check(committed) { "Failed to commit SharedPreferences ${this::class.java.name}" }
+}
+
+private fun FileRef.toFile(): File = File(value)
+
+private fun File.ensureDirectory() {
+    if (exists()) {
+        check(isDirectory) { "Path is not a directory: $absolutePath" }
+    } else {
+        check(mkdirs()) { "Failed to create directory: $absolutePath" }
+    }
+}

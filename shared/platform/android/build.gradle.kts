@@ -11,7 +11,10 @@ kotlin {
 
     sourceSets {
         androidMain.dependencies {
-            implementation(project(":shared:platform:api"))
+            implementation(projects.shared.platform.api)
+            implementation(libs.koin.core)
+            implementation(libs.kotlinx.coroutines.core)
+            implementation(libs.androidx.security.crypto)
         }
     }
 }
