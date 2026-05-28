@@ -26,7 +26,7 @@ kotlin {
             implementation(projects.shared.feature.player)
             implementation(projects.shared.feature.settings)
             implementation(projects.shared.feature.diagnostics)
-            implementation(libs.koin.core)
+            api(libs.koin.core)
             implementation(libs.koin.compose)
             implementation(libs.compose.runtime)
             implementation(libs.compose.foundation)

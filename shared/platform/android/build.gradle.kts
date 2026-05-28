@@ -12,7 +12,7 @@ kotlin {
     sourceSets {
         androidMain.dependencies {
             implementation(projects.shared.platform.api)
-            implementation(libs.koin.core)
+            api(libs.koin.core)
             implementation(libs.kotlinx.coroutines.core)
             implementation(libs.androidx.security.crypto)
         }

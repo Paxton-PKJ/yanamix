@@ -4,6 +4,7 @@ plugins {
 
 dependencies {
     implementation(project(":shared:app-shell"))
+    implementation(project(":shared:platform:android"))
 
     implementation(libs.androidx.activity.compose)
 
