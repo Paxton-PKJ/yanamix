@@ -56,18 +56,21 @@ val appShellModule = module {
 @Composable
 fun YanamixApp(
     platformModule: Module = platformFakeModule,
+    platformDiagnosticsLabel: String = "内存假实现 (PlatformFakes)",
 ) {
     KoinApplication(application = { modules(appShellModule, platformModule) }) {
         YanamixTheme {
             AdaptiveScaffold(inputProfile = InputProfile.Touch) {
-                AppShell()
+                AppShell(platformDiagnosticsLabel = platformDiagnosticsLabel)
             }
         }
     }
 }
 
 @Composable
-private fun AppShell() {
+private fun AppShell(
+    platformDiagnosticsLabel: String,
+) {
     val nav = remember { AppNavigationState() }
     val currentRoute by nav.currentRoute.collectAsState()
     val activeServer by nav.activeServer.collectAsState()
@@ -155,6 +158,7 @@ private fun AppShell() {
                     windowSizeClass = windowSizeClass,
                     layoutProfile = layoutProfile,
                     inputProfile = inputProfile,
+                    platformDiagnosticsLabel = platformDiagnosticsLabel,
                 )
             }
         }

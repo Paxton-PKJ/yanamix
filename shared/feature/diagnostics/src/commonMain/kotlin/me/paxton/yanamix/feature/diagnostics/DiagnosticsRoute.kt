@@ -23,6 +23,7 @@ fun DiagnosticsRoute(
     windowSizeClass: WindowSizeClass,
     layoutProfile: LayoutProfile,
     inputProfile: InputProfile,
+    platformDiagnosticsLabel: String = "内存假实现 (PlatformFakes)",
 ) {
     Column(
         modifier = Modifier
@@ -46,14 +47,14 @@ fun DiagnosticsRoute(
             InfoRow("媒体数据", "内存假数据 (FakeMediaRepository)")
             InfoRow("播放历史", "内存假数据 (FakePlaybackHistoryRepository)")
             InfoRow("播放器", "FakeMediaPlayer (video-player-backend-fake)")
-            InfoRow("平台能力", "内存假实现 (PlatformFakes)")
+            InfoRow("平台能力", platformDiagnosticsLabel)
         }
 
         Section("阶段说明") {
             Text(
-                text = "当前为阶段 2（基础 UI、App Shell 与假数据闭环）。" +
+                text = "当前为阶段 3（平台能力实现）。" +
                     "所有数据均为内存假数据，未连接真实 Emby/Jellyfin 服务器，" +
-                    "未接入 MediaMP 真实播放器后端，未使用真实平台能力。",
+                    "未接入 MediaMP 真实播放器后端；平台能力由 app 入口注入。",
                 style = MaterialTheme.typography.bodyMedium,
                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
             )

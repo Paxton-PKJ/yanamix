@@ -7,6 +7,7 @@ plugins {
 
 dependencies {
     implementation(project(":shared:app-shell"))
+    implementation(project(":shared:platform:desktop"))
 
     implementation(compose.desktop.currentOs)
     implementation(libs.kotlinx.coroutinesSwing)

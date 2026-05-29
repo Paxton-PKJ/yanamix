@@ -239,6 +239,15 @@ shared/platform/desktop/src/desktopMain/kotlin/me/paxton/yanamix/platform/deskto
 - `./gradlew :app:desktop:build` 通过。
 - diagnostics 可看到当前平台能力来自 desktop 实现。
 
+> v1.4：以下完成记录用于保留 5.5 desktop 入口接线与构建验证痕迹。
+
+完成记录：
+
+- 2026-05-29：`app/desktop` 已依赖 `shared:platform:desktop`，并在 desktop `main()` 中通过 `desktopPlatformModule()` 启动 `YanamixApp(platformModule = ...)`。
+- 2026-05-29：desktop window 已设置标题 `Yanamix` 与最小尺寸；窗口状态持久化未在 5.5 范围内实现。
+- 2026-05-29：app-shell 已支持由入口传入平台诊断文案，desktop 入口传入 `Desktop 实现 (shared/platform/desktop)`，用于 diagnostics 区分 desktop 平台装配。
+- 2026-05-29：已验证 `./gradlew.bat :app:desktop:build` 通过；构建日志仍包含既有 Skiko 依赖版本兼容警告，未在 5.5 范围内处理。
+
 ### 5.6 建立 `app/android-tv` 最小入口
 
 目标：阶段 3 打开 Android TV 的最小 app 入口，但不做 TV 体验深化。
@@ -376,6 +385,8 @@ rg -n "catch\s*\(" shared/platform app shared/app-shell
 | 2026-05-29 | v1.1 | 记录阶段 3 5.4 desktop platform 实现完成与构建验证结果 | 保留阶段计划执行痕迹，便于后续 5.5 接线继续推进 |
 | 2026-05-29 | v1.2 | 补充 desktop platform 实现复查结论与已知限制 | 区分 5.4 可立即修正的问题和需要后续契约变更的问题 |
 | 2026-05-29 | v1.3 | 将后续阶段补充事项移入 `docs/stage-follow-ups.md`，并为 5.4 完成记录补充 version 标注 | 符合 AGENTS.md 的 Stage Plan 修改与后续事项记录规则 |
+| 2026-05-29 | v1.4 | 记录阶段 3 5.5 desktop app 接线完成情况 | 保留 app/desktop 注入 desktop 平台 module 的执行痕迹 |
+| 2026-05-29 | v1.5 | 补充 desktop diagnostics 平台来源文案接线 | 满足 5.5 完成标准中 desktop diagnostics 可区分真实平台实现的要求 |
 
 ## 10. 阶段完成标准
 
@@ -399,7 +410,7 @@ rg -n "catch\s*\(" shared/platform app shared/app-shell
 - [ ] `shared/platform/android` 已提供真实 Android `PlatformServices`。
 - [ ] `shared/platform/desktop` 已提供真实 desktop `PlatformServices`。
 - [ ] `app/android-mobile` 注入 Android 平台 module。
-- [ ] `app/desktop` 注入 desktop 平台 module。
+- [x] `app/desktop` 注入 desktop 平台 module。
 - [ ] `app/android-tv` 有最小启动入口。
 - [ ] app-shell 不依赖平台实现模块，只依赖 `shared/platform/api` 和注入参数。
 - [ ] `platformFakeModule` 仍可用于 preview/dev，但不是正式 app 入口默认装配。
