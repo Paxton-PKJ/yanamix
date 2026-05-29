@@ -81,6 +81,144 @@
 
 只要以上问题回答不清楚，就不要加入这类限制。
 
+## Stage Plan 修改规则
+
+Stage Plan 是可持续修订的开发文档，但不得被静默修改。
+
+当 Agent 在开发过程中发现当前 Stage Plan 存在遗漏、错误、不现实，或与代码库现状不一致时，必须先按以下流程处理，再继续实现。
+
+### 1. 不允许静默覆盖 Stage Plan
+
+Agent 不得直接删除或重写旧计划内容，除非已经记录修改原因。
+
+历史决策、废弃方案、过时假设必须以以下方式之一保留：
+
+* 在 Stage Plan 中标记为 `已废弃 / Superseded`
+* 移动到 ADR 文档
+* 移动到 Stage Change Proposal 文档
+
+禁止无记录地覆盖旧方案。
+
+### 2. 修改前必须先判断变更类型
+
+修改 Stage Plan 前，Agent 必须先判断当前问题属于以下哪一类：
+
+* **小变更**：任务顺序调整、补充遗漏 checklist、文字澄清、小范围实现细节修正。
+* **中变更**：影响页面职责、模块边界、导航流程、数据流、领域模型、接口契约，或当前 Stage 范围。
+* **大变更**：影响当前 Stage 的目标，影响多个 Stage，推翻已有架构决策，或需要重新规划开发顺序。
+
+### 3. 不同变更类型的处理方式
+
+#### 小变更
+
+Agent 可以直接修改当前 Stage Plan，但必须在 `Revision History` 中增加一条记录。
+
+示例：
+
+```md
+| Date | Version | Change | Reason |
+|---|---|---|---|
+| 2026-05-29 | v1.1 | 补充导航文档更新任务 | 保证文档与实现保持一致 |
+```
+
+#### 中变更
+
+Agent 必须执行以下操作：
+
+1. 在 `docs/adr/` 下新建或更新 ADR。
+2. 更新当前 Stage Plan。
+3. 在 Stage Plan 的 `Revision History` 中记录变更，并引用对应 ADR。
+4. 如有必要，同步更新相关文档，例如导航地图、术语表、当前状态、开发顺序等。
+
+示例：
+
+```md
+| 2026-05-29 | v1.2 | 调整 ServerManagementScreen 的入口位置 | 见 ADR-0003 |
+```
+
+#### 大变更
+
+Agent 不得立即继续实现。
+
+Agent 必须先在 `docs/stages/changes/` 或等价目录下创建 Stage Change Proposal。
+
+Change Proposal 必须包含以下结构：
+
+```md
+## Stage Change Proposal
+
+### Problem
+
+说明当前 Stage Plan 存在什么问题。
+
+### Why It Matters
+
+说明该问题为什么会阻塞实现，或为什么会带来开发风险。
+
+### Options
+
+列出可选解决方案。
+
+### Decision
+
+在确认后记录最终选择的方案。
+
+### Impact
+
+列出受影响的 Stage、文件、模块、页面、接口契约和文档。
+
+### Follow-up Tasks
+
+- [ ] 更新 Stage Plan
+- [ ] 更新 Current Status
+- [ ] 更新相关 ADR
+- [ ] 更新受影响的规格文档
+```
+
+除非用户已经明确授权 Agent 可以自主重规划，否则 Agent 在应用大变更前必须先请求用户确认。
+
+### 4. Current Plan 是当前有效依据
+
+当 Stage Plan 中同时存在旧笔记、废弃内容或历史讨论时，Agent 必须优先遵循 `Current Plan`。
+
+如果 `Current Plan` 与同一文件中的其他部分冲突，Agent 必须先报告冲突并更新文档，再继续修改代码。
+
+### 5. 文档优先级
+
+当多个文档之间出现冲突时，先报告冲突，冲突比较原则如下：
+
+1. docs\01-initial-project-structure.md
+2. 已接受的 ADR
+3. 当前 Stage Plan
+
+如果代码与文档冲突，Agent 必须先报告冲突，不得静默猜测并直接修改。
+
+如果发生与docs\01-initial-project-structure.md冲突，需修改时，修改原则与Stage Plan 的修改原则相同，但changes proposal需要放在docs/01-initial-project-structure.md旁的initial changes目录下
+
+### 6. 相关文档必须同步更新
+
+当 Stage Plan 的修改影响其他文档时，Agent 必须在同一任务中同步更新相关文档。
+
+常见相关文档包括：
+
+* `docs/current-status.md`
+* `docs/architecture/01-navigation-map.md`
+* `docs/adr/*.md`
+* 其他相关文档
+
+### 7. Agent 修改 Stage Plan 前的检查项
+
+在修改 Stage Plan 前，Agent 必须先在内部确认以下问题：
+
+1. 当前计划哪里不妥？
+2. 这是小变更、中变更，还是大变更？
+3. 哪些文档会受到影响？
+4. 是否需要创建 ADR 或 Change Proposal？
+5. 新的当前有效计划是什么？
+6. 旧计划应该如何标记为已废弃？
+
+Agent 必须通过文档记录保留修改痕迹，包括变更内容、变更原因和影响范围。
+
 ## 强制阅读项目文档
 
 每次任务固定读取：
@@ -104,3 +242,7 @@
 本项目默认运行环境为 **Windows**，终端优先使用 **PowerShell 7**。
 
 不要默认使用 Bash 语法，不要默认使用 Linux 路径格式，PowerShell 中路径包含空格时必须加引号
+
+## 总结环节
+
+在每次任务完成后，必须在末尾以中文给出本次任务的commit message
