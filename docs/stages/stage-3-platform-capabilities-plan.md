@@ -215,6 +215,14 @@ shared/platform/desktop/src/desktopMain/kotlin/me/paxton/yanamix/platform/deskto
 - Windows/Linux 差异只在 desktop platform 内部处理，不进入 feature 或 app-shell。
 - 无业务流程下沉到 platform 实现。
 
+> v1.1 / v1.2：以下完成记录用于保留 5.4 实施与复查痕迹；后续阶段补充事项已移入 `docs/stage-follow-ups.md`，Stage Plan 不替代后续任务清单。
+
+完成记录：
+
+- 2026-05-29：已实现 `desktopPlatformModule()`、desktop `PlatformServices` 聚合、文件持久化 Token/Settings/SecureStorage、JVM 文件系统、当前网络状态与 stdout/stderr logger。
+- 2026-05-29：已验证 `./gradlew.bat :shared:platform:desktop:build` 通过。
+- 2026-05-29：根据实现复查，将 desktop properties store 从 JVM `synchronized` 调整为协程 `Mutex`，并加入进程内 properties 缓存，避免每次读写都重新加载文件。
+
 ### 5.5 接线 `app/desktop`
 
 目标：desktop 用真实 desktop 平台 module 启动 app-shell。
@@ -361,7 +369,15 @@ rg -n "catch\s*\(" shared/platform app shared/app-shell
 
 检查原则：命中不等于失败；逐一确认是否有明确依据，是否显式暴露错误，是否避免静默伪成功。
 
-## 9. 阶段完成标准
+## 9. 变更历史
+
+| Date | Version | Change | Reason |
+|---|---|---|---|
+| 2026-05-29 | v1.1 | 记录阶段 3 5.4 desktop platform 实现完成与构建验证结果 | 保留阶段计划执行痕迹，便于后续 5.5 接线继续推进 |
+| 2026-05-29 | v1.2 | 补充 desktop platform 实现复查结论与已知限制 | 区分 5.4 可立即修正的问题和需要后续契约变更的问题 |
+| 2026-05-29 | v1.3 | 将后续阶段补充事项移入 `docs/stage-follow-ups.md`，并为 5.4 完成记录补充 version 标注 | 符合 AGENTS.md 的 Stage Plan 修改与后续事项记录规则 |
+
+## 10. 阶段完成标准
 
 - `shared/platform/android`、`shared/platform/desktop` 已实现 `PlatformServices` 及现有平台 API 契约。
 - app-shell 平台装配可替换，正式 app 入口不再默认使用 `platformFakeModule`。
@@ -376,7 +392,7 @@ rg -n "catch\s*\(" shared/platform app shared/app-shell
 - 未加入无依据的固定超时、重试上限、截断、静默 fallback。
 - `./gradlew build` 通过，或仅存在与阶段 3 无关且已记录的既有问题。
 
-## 10. 进入阶段 4 前检查清单
+## 11. 进入阶段 4 前检查清单
 
 进入「Emby 最小主链路」前，确认：
 
