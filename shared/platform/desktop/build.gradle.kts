@@ -13,6 +13,8 @@ kotlin {
         getByName("desktopMain") {
             dependencies {
                 implementation(project(":shared:platform:api"))
+                api(libs.koin.core)
+                implementation(libs.kotlinx.coroutines.core)
             }
         }
     }
