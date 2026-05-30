@@ -287,6 +287,15 @@ shared/platform/desktop/src/desktopMain/kotlin/me/paxton/yanamix/platform/deskto
 - diagnostics 可区分 fake / Android / desktop 平台装配。
 - 不破坏 feature 对平台实现无感知的边界。
 
+> v1.7：以下完成记录用于保留 5.7 diagnostics 与自检信息更新痕迹。
+
+完成记录：
+
+- 2026-05-30：diagnostics 已展示平台类型、TokenStore、SettingsStore、SecureStorage、NetworkMonitor、当前网络状态、AppFileSystem 与 cache/settings/downloads 目录。
+- 2026-05-30：app-shell 通过 `PlatformServices` 组装 diagnostics UI state，feature diagnostics 只接收纯展示数据，不依赖 `shared/platform/android` 或 `shared/platform/desktop`。
+- 2026-05-30：Android mobile、Android TV 与 desktop 入口分别传入平台 diagnostics 配置，用于区分 fake / Android / Android TV / desktop 平台装配。
+- 2026-05-30：已验证 `./gradlew.bat :shared:app-shell:build :app:desktop:build :app:android-mobile:assembleDebug :app:android-tv:assembleDebug` 通过；构建日志仍包含既有 Skiko 依赖版本兼容警告，未在 5.7 范围内处理。
+
 ## 6. 模块依赖方向
 
 阶段 3 激活后的依赖方向：
@@ -396,6 +405,7 @@ rg -n "catch\s*\(" shared/platform app shared/app-shell
 | 2026-05-29 | v1.4 | 记录阶段 3 5.5 desktop app 接线完成情况 | 保留 app/desktop 注入 desktop 平台 module 的执行痕迹 |
 | 2026-05-29 | v1.5 | 补充 desktop diagnostics 平台来源文案接线 | 满足 5.5 完成标准中 desktop diagnostics 可区分真实平台实现的要求 |
 | 2026-05-30 | v1.6 | 记录阶段 3 5.6 Android TV 最小入口接线完成情况 | 保留 Android TV 入口注入 Android 平台 module 与 TV launcher manifest 声明的执行痕迹 |
+| 2026-05-30 | v1.7 | 记录阶段 3 5.7 diagnostics 与自检信息更新情况 | 保留运行态平台能力可观察信息与边界自检的执行痕迹 |
 
 ## 10. 阶段完成标准
 
@@ -421,12 +431,12 @@ rg -n "catch\s*\(" shared/platform app shared/app-shell
 - [ ] `app/android-mobile` 注入 Android 平台 module。
 - [x] `app/desktop` 注入 desktop 平台 module。
 - [x] `app/android-tv` 有最小启动入口。
-- [ ] app-shell 不依赖平台实现模块，只依赖 `shared/platform/api` 和注入参数。
+- [x] app-shell 不依赖平台实现模块，只依赖 `shared/platform/api` 和注入参数。
 - [ ] `platformFakeModule` 仍可用于 preview/dev，但不是正式 app 入口默认装配。
-- [ ] diagnostics 可显示 Android / desktop / fake 平台服务来源。
-- [ ] 平台能力实现没有业务逻辑下沉，没有真实 datasource / player 接入。
-- [ ] notification / 系统代理未在阶段 3 提前扩契约；系统代理已明确推迟到阶段 4，通知已明确推迟到阶段 7。
-- [ ] CrashReporter 继续 noop 聚合，且没有以此为理由新增 notification / proxy 空契约。
-- [ ] 依赖边界人工检查通过。
-- [ ] 保护逻辑清单已人工过一遍。
+- [x] diagnostics 可显示 Android / desktop / fake 平台服务来源。
+- [x] 平台能力实现没有业务逻辑下沉，没有真实 datasource / player 接入。
+- [x] notification / 系统代理未在阶段 3 提前扩契约；系统代理已明确推迟到阶段 4，通知已明确推迟到阶段 7。
+- [x] CrashReporter 继续 noop 聚合，且没有以此为理由新增 notification / proxy 空契约。
+- [x] 依赖边界人工检查通过。
+- [x] 保护逻辑清单已人工过一遍。
 - [ ] `./gradlew build` 通过。

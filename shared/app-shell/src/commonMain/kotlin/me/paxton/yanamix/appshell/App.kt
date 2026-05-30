@@ -28,11 +28,14 @@ import me.paxton.yanamix.domain.repository.ServerRepository
 import me.paxton.yanamix.domain.server.ServerProfile
 import me.paxton.yanamix.feature.details.DetailsRoute
 import me.paxton.yanamix.feature.diagnostics.DiagnosticsRoute
+import me.paxton.yanamix.feature.diagnostics.PlatformDiagnosticsUiState
 import me.paxton.yanamix.feature.library.LibraryRoute
 import me.paxton.yanamix.feature.player.PlayerRoute
 import me.paxton.yanamix.feature.search.SearchRoute
 import me.paxton.yanamix.feature.servermanagement.ServerManagementRoute
 import me.paxton.yanamix.feature.settings.SettingsRoute
+import me.paxton.yanamix.platform.api.PlatformServices
+import me.paxton.yanamix.platform.api.network.NetworkState
 import me.paxton.yanamix.platform.api.storage.SettingsStore
 import me.paxton.yanamix.ui.adaptive.AdaptiveScaffold
 import me.paxton.yanamix.ui.adaptive.InputProfile
@@ -56,20 +59,59 @@ val appShellModule = module {
 @Composable
 fun YanamixApp(
     platformModule: Module = platformFakeModule,
-    platformDiagnosticsLabel: String = "内存假实现 (PlatformFakes)",
+    platformDiagnosticsConfig: PlatformDiagnosticsConfig = PlatformDiagnosticsConfig.fake(),
 ) {
     KoinApplication(application = { modules(appShellModule, platformModule) }) {
         YanamixTheme {
             AdaptiveScaffold(inputProfile = InputProfile.Touch) {
-                AppShell(platformDiagnosticsLabel = platformDiagnosticsLabel)
+                AppShell(platformDiagnosticsConfig = platformDiagnosticsConfig)
             }
         }
     }
 }
 
+data class PlatformDiagnosticsConfig(
+    val platformType: String,
+    val tokenStoreType: String,
+    val settingsStoreType: String,
+    val secureStorageType: String,
+    val networkMonitorType: String,
+    val fileSystemType: String,
+) {
+    companion object {
+        fun fake(): PlatformDiagnosticsConfig = PlatformDiagnosticsConfig(
+            platformType = "内存假实现 (PlatformFakes)",
+            tokenStoreType = "FakeTokenStore",
+            settingsStoreType = "FakeSettingsStore",
+            secureStorageType = "FakeSecureStorage",
+            networkMonitorType = "FakeNetworkMonitor",
+            fileSystemType = "FakeAppFileSystem",
+        )
+
+        fun android(platformType: String = "Android 实现 (shared/platform/android)"): PlatformDiagnosticsConfig =
+            PlatformDiagnosticsConfig(
+                platformType = platformType,
+                tokenStoreType = "AndroidTokenStore",
+                settingsStoreType = "AndroidSettingsStore",
+                secureStorageType = "AndroidSecureStorage",
+                networkMonitorType = "AndroidNetworkMonitor",
+                fileSystemType = "AndroidAppFileSystem",
+            )
+
+        fun desktop(): PlatformDiagnosticsConfig = PlatformDiagnosticsConfig(
+            platformType = "Desktop 实现 (shared/platform/desktop)",
+            tokenStoreType = "DesktopTokenStore",
+            settingsStoreType = "DesktopSettingsStore",
+            secureStorageType = "DesktopSecureStorage",
+            networkMonitorType = "DesktopNetworkMonitor",
+            fileSystemType = "DesktopAppFileSystem",
+        )
+    }
+}
+
 @Composable
 private fun AppShell(
-    platformDiagnosticsLabel: String,
+    platformDiagnosticsConfig: PlatformDiagnosticsConfig,
 ) {
     val nav = remember { AppNavigationState() }
     val currentRoute by nav.currentRoute.collectAsState()
@@ -79,6 +121,7 @@ private fun AppShell(
     val playbackUseCase = koinInject<PlaybackUseCase>()
     val playerFactory = koinInject<MediaPlayerFactory>()
     val settingsStore = koinInject<SettingsStore>()
+    val platformServices = koinInject<PlatformServices>()
 
     val windowSizeClass = LocalWindowSizeClass.current
     val layoutProfile = LocalLayoutProfile.current
@@ -158,11 +201,34 @@ private fun AppShell(
                     windowSizeClass = windowSizeClass,
                     layoutProfile = layoutProfile,
                     inputProfile = inputProfile,
-                    platformDiagnosticsLabel = platformDiagnosticsLabel,
+                    platformDiagnostics = platformServices.toDiagnosticsUiState(platformDiagnosticsConfig),
                 )
             }
         }
     }
+}
+
+private fun PlatformServices.toDiagnosticsUiState(
+    config: PlatformDiagnosticsConfig,
+): PlatformDiagnosticsUiState {
+    val directories = fileSystem.directories
+    return PlatformDiagnosticsUiState(
+        platformType = config.platformType,
+        tokenStoreType = config.tokenStoreType,
+        settingsStoreType = config.settingsStoreType,
+        secureStorageType = config.secureStorageType,
+        networkMonitorType = config.networkMonitorType,
+        networkState = networkMonitor.currentState.toDiagnosticsText(),
+        fileSystemType = config.fileSystemType,
+        cacheDirectory = directories.cache.value,
+        settingsDirectory = directories.settings.value,
+        downloadsDirectory = directories.downloads.value,
+    )
+}
+
+private fun NetworkState.toDiagnosticsText(): String {
+    val status = if (isOnline) "Online" else "Offline"
+    return "$status / ${type.name}"
 }
 
 @Composable

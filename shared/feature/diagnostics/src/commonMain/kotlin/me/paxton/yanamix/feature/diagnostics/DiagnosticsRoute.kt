@@ -18,12 +18,38 @@ import me.paxton.yanamix.ui.adaptive.InputProfile
 import me.paxton.yanamix.ui.adaptive.LayoutProfile
 import me.paxton.yanamix.ui.adaptive.WindowSizeClass
 
+data class PlatformDiagnosticsUiState(
+    val platformType: String,
+    val tokenStoreType: String,
+    val settingsStoreType: String,
+    val secureStorageType: String,
+    val networkMonitorType: String,
+    val networkState: String,
+    val fileSystemType: String,
+    val cacheDirectory: String,
+    val settingsDirectory: String,
+    val downloadsDirectory: String,
+)
+
+val FakePlatformDiagnosticsUiState = PlatformDiagnosticsUiState(
+    platformType = "内存假实现 (PlatformFakes)",
+    tokenStoreType = "FakeTokenStore",
+    settingsStoreType = "FakeSettingsStore",
+    secureStorageType = "FakeSecureStorage",
+    networkMonitorType = "FakeNetworkMonitor",
+    networkState = "Online / Unknown",
+    fileSystemType = "FakeAppFileSystem",
+    cacheDirectory = "cache",
+    settingsDirectory = "settings",
+    downloadsDirectory = "downloads",
+)
+
 @Composable
 fun DiagnosticsRoute(
     windowSizeClass: WindowSizeClass,
     layoutProfile: LayoutProfile,
     inputProfile: InputProfile,
-    platformDiagnosticsLabel: String = "内存假实现 (PlatformFakes)",
+    platformDiagnostics: PlatformDiagnosticsUiState = FakePlatformDiagnosticsUiState,
 ) {
     Column(
         modifier = Modifier
@@ -47,7 +73,22 @@ fun DiagnosticsRoute(
             InfoRow("媒体数据", "内存假数据 (FakeMediaRepository)")
             InfoRow("播放历史", "内存假数据 (FakePlaybackHistoryRepository)")
             InfoRow("播放器", "FakeMediaPlayer (video-player-backend-fake)")
-            InfoRow("平台能力", platformDiagnosticsLabel)
+            InfoRow("平台能力", platformDiagnostics.platformType)
+        }
+
+        Section("平台能力") {
+            InfoRow("TokenStore", platformDiagnostics.tokenStoreType)
+            InfoRow("SettingsStore", platformDiagnostics.settingsStoreType)
+            InfoRow("SecureStorage", platformDiagnostics.secureStorageType)
+            InfoRow("NetworkMonitor", platformDiagnostics.networkMonitorType)
+            InfoRow("网络状态", platformDiagnostics.networkState)
+            InfoRow("AppFileSystem", platformDiagnostics.fileSystemType)
+        }
+
+        Section("文件目录") {
+            InfoRow("Cache", platformDiagnostics.cacheDirectory)
+            InfoRow("Settings", platformDiagnostics.settingsDirectory)
+            InfoRow("Downloads", platformDiagnostics.downloadsDirectory)
         }
 
         Section("阶段说明") {
