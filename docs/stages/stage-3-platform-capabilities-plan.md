@@ -264,6 +264,14 @@ shared/platform/desktop/src/desktopMain/kotlin/me/paxton/yanamix/platform/deskto
 - `./gradlew :app:android-tv:assembleDebug` 通过。
 - Android TV 入口可安装启动到 app-shell；焦点/遥控器体验问题记录为阶段 8 范围。
 
+> v1.6：以下完成记录用于保留 5.6 Android TV 最小入口接线与构建验证痕迹。
+
+完成记录：
+
+- 2026-05-30：`app/android-tv` 已依赖 `shared:platform:android`，并在 `MainActivity` 中通过 `androidPlatformModule(applicationContext)` 启动 `YanamixApp(...)`。
+- 2026-05-30：Android TV manifest 已补充 leanback、非触摸屏、TV launcher 与 banner 启动声明；未实现 TV 焦点、遥控器体验或 TV 专属布局。
+- 2026-05-30：已验证 `./gradlew.bat :app:android-tv:assembleDebug` 通过。
+
 ### 5.7 更新 diagnostics 与自检信息
 
 目标：让阶段 3 的运行态可观察，确认当前使用真实平台服务而不是 fake。
@@ -387,6 +395,7 @@ rg -n "catch\s*\(" shared/platform app shared/app-shell
 | 2026-05-29 | v1.3 | 将后续阶段补充事项移入 `docs/stage-follow-ups.md`，并为 5.4 完成记录补充 version 标注 | 符合 AGENTS.md 的 Stage Plan 修改与后续事项记录规则 |
 | 2026-05-29 | v1.4 | 记录阶段 3 5.5 desktop app 接线完成情况 | 保留 app/desktop 注入 desktop 平台 module 的执行痕迹 |
 | 2026-05-29 | v1.5 | 补充 desktop diagnostics 平台来源文案接线 | 满足 5.5 完成标准中 desktop diagnostics 可区分真实平台实现的要求 |
+| 2026-05-30 | v1.6 | 记录阶段 3 5.6 Android TV 最小入口接线完成情况 | 保留 Android TV 入口注入 Android 平台 module 与 TV launcher manifest 声明的执行痕迹 |
 
 ## 10. 阶段完成标准
 
@@ -411,7 +420,7 @@ rg -n "catch\s*\(" shared/platform app shared/app-shell
 - [ ] `shared/platform/desktop` 已提供真实 desktop `PlatformServices`。
 - [ ] `app/android-mobile` 注入 Android 平台 module。
 - [x] `app/desktop` 注入 desktop 平台 module。
-- [ ] `app/android-tv` 有最小启动入口。
+- [x] `app/android-tv` 有最小启动入口。
 - [ ] app-shell 不依赖平台实现模块，只依赖 `shared/platform/api` 和注入参数。
 - [ ] `platformFakeModule` 仍可用于 preview/dev，但不是正式 app 入口默认装配。
 - [ ] diagnostics 可显示 Android / desktop / fake 平台服务来源。
