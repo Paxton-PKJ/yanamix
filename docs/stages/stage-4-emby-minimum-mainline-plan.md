@@ -86,6 +86,8 @@
 
 ### 4.1 协议参考与前置清理
 
+> v1.2：4.1 已完成协议参考与前置清理。Emby SDK 本地参考目录固定为 `docs/external/emby-sdk`，`docs/protocol/emby-sdk` 不作为有效来源；S4 endpoint、query 参数、request/response 字段核对记录见 `docs/protocols/01-emby.md`。
+
 目标：实现前先固定 Emby 协议依据，避免凭记忆写 endpoint / 字段。
 
 任务：
@@ -462,3 +464,4 @@ Select-String -Path datasource\emby\src\**\*.kt,shared\data\src\**\*.kt -Pattern
 |---|---|---|---|
 | 2026-05-30 | v1.0 | 创建阶段 4 Emby 最小主链路开发计划 | 阶段 3 已收口，进入真实 Emby 数据链路前需要明确目标、边界、顺序与验收标准 |
 | 2026-05-31 | v1.1 | 对齐 DI 装配边界并补充 UserData 读取范围，见 ADR-0008、ADR-0009 | 消除计划与 `docs/01-initial-project-structure.md` 的依赖图冲突，明确 S4 读取 UserData、S5 写入同步的阶段归属 |
+| 2026-05-31 | v1.2 | 完成 4.1 协议参考与前置清理记录 | 固定 Emby SDK 本地参考路径，并把 S4 端点、参数和字段核对结果沉淀到 `docs/protocols/01-emby.md` |

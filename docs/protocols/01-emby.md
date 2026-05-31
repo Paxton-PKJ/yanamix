@@ -15,7 +15,8 @@
 | 项                   | 值        |
 | ---------------------- | ----------- |
 | 参照的 emby SDK 版本 | 4.9.5.0   |
-| 本文最近一次核对日期 | 2026.5.30 |
+| 本文最近一次核对日期 | 2026.5.31 |
+| Stage 4.1 核对状态 | 已完成 |
 
 > Emby 的 SDK / REST 文档随服务器版本自动更新，端点与字段会随版本变化。
 > 任何来自**其他版本**的描述（包括本文残留的候选值、训练数据里的记忆、Jellyfin 的经验）都必须重新核对。
@@ -27,10 +28,34 @@
 1. **Emby SDK 本地包**：docs/external/emby-sdk
    含离线文档 + 6 种以上语言的 REST client 源码。
 
+  - Stage 4.1 已确认最终本地参考目录为 `docs/external/emby-sdk`。
+  - `docs/protocol/emby-sdk` 不是当前仓库中的有效协议来源路径；后续文档与实现计划统一以 `docs/external/emby-sdk` 为准。
+
    - 我们**不**用它的 client 代码当依赖（Yanamix 手写 Ktor + 自己的 DTO/mapper）。
    - 它的强类型 client（如 TS / Java / C# 版）可作**交叉校验**：拿不准字段名时翻一份对照。
 
 > 实现规则：**端点路径、查询参数、请求/响应 schema 一律以来源 1 为准；字段名拿不准时用来源 1 强类型 client 交叉确认。**
+
+### 1.1 Stage 4.1 核对记录
+
+本节是阶段 4.1 的完成记录。后续 4.2+ 每个写进代码的 endpoint、query 参数、request/response 字段，都应能回到下表或同目录 SDK 文件继续追溯。
+
+| 能力 | Stage 4 使用结论 | 本地来源 |
+| --- | --- | --- |
+| SDK 版本与路径 | 使用 `docs/external/emby-sdk`，版本 `4.9.5.0 Release`；SDK 仅作离线参考，不作为 runtime 依赖。 | `docs/external/emby-sdk/Version.txt` |
+| 认证 header | `Authorization` 与 `X-Emby-Authorization` 都被 SDK 描述为可用 header 名；登录接口的生成客户端参数名为 `X_Emby_Authorization`，实际发送 `X-Emby-Authorization`；schema 为 `Emby UserId="...", Client="...", Device="...", DeviceId="...", Version="...", Token="..."`。 | `SampleCode/RestApi/TypeScript/api.ts` 的 `postUsersAuthenticatebyname`；`Documentation/index.json` Authentication |
+| 登录 | `POST /Users/AuthenticateByName`；body 为 `Username` + `Pw`；返回 `AccessToken`、`User`、`SessionInfo`。后续请求优先用 `X-Emby-Token` header 携带 token，不把 token 放 URL query。 | `Documentation/Download/openapi_v2_noversion.json` 的 `/Users/AuthenticateByName` 与 `AuthenticateUserByName`；`SampleCode/RestApi/TypeScript/api.ts` 的 `AuthenticateUserByName` / `AuthenticationAuthenticationResult` |
+| 系统信息 | `GET /System/Info` 返回 `SystemInfo`。`GET /System/Info/Public` 返回 `PublicSystemInfo`，但 SDK 4.9.5.0 的 OpenAPI 与 HTML reference 仍标注 `Requires authentication as user`；阶段 4 实现连接测试前不能把“匿名可用”写死为假设，需要实测或显式处理 401。 | `Documentation/Download/openapi_v2_noversion.json` 的 `/System/Info`、`/System/Info/Public`；`Documentation/reference/RestAPI/SystemService/getSystemInfoPublic.html` |
+| 登出 | `POST /Sessions/Logout`，要求 user authentication，成功为空响应。 | `Documentation/Download/openapi_v2_noversion.json` 的 `/Sessions/Logout`；`SampleCode/RestApi/TypeScript/api.ts` 的 SessionsService |
+| 用户视图 | `GET /Users/{UserId}/Views`；`UserId` 为 path 参数，`IncludeExternalContent` 在 OpenAPI 中为 required query boolean；返回 `QueryResult<BaseItemDto>`。 | `Documentation/Download/openapi_v2_noversion.json` 的 `/Users/{UserId}/Views` |
+| Items / browse / search | `GET /Users/{UserId}/Items`；Stage 4 主要 query 为 `ParentId`、`IncludeItemTypes`、`Recursive`、`SearchTerm`、`SortBy`、`Fields`、`StartIndex`、`Limit`、`Ids`、`EnableUserData`、`EnableImages`、`ImageTypeLimit`、`EnableImageTypes`；返回 `QueryResult<BaseItemDto>`，分页字段为 `Items` 与 `TotalRecordCount`。 | `Documentation/Download/openapi_v2_noversion.json` 的 `/Users/{UserId}/Items`、`QueryResult_BaseItemDto`；`SampleCode/RestApi/TypeScript/api.ts` 的 `getUsersByUseridItems` |
+| 单条详情 | `GET /Users/{UserId}/Items/{Id}` 返回 `BaseItemDto`；SDK 4.9.5.0 的该方法不暴露 `Fields` query。若 Stage 4 详情需要强制指定 `ProviderIds`、`Overview`、`People` 等字段，优先用 `GET /Users/{UserId}/Items?Ids=...&Fields=...&EnableUserData=true` 复核，不在代码中猜测 detail endpoint 的额外 query。 | `Documentation/Download/openapi_v2_noversion.json` 的 `/Users/{UserId}/Items/{Id}`；`SampleCode/RestApi/TypeScript/api.ts` 的 `getUsersByUseridItemsById` |
+| 季 / 集 | `GET /Shows/{Id}/Seasons` 与 `GET /Shows/{Id}/Episodes`；二者支持 `UserId`、`Fields`、`EnableUserData` 等查询参数；Episodes 额外支持 `Season` / `SeasonId`。 | `Documentation/Download/openapi_v2_noversion.json` 的 `/Shows/{Id}/Seasons`、`/Shows/{Id}/Episodes`；`SampleCode/RestApi/TypeScript/api.ts` 的 TvShowsService |
+| 图片 | 媒体项图片使用 `GET /Items/{Id}/Images/{Type}` 或 `GET /Items/{Id}/Images/{Type}/{Index}`；可带 `MaxWidth`、`MaxHeight`、`Width`、`Height`、`Quality`、`Tag` 等 query。Stage 4 只生成图片 URL，不把 token 放入 UI 文案。 | `Documentation/Download/openapi_v2_noversion.json` 的 image paths；`Documentation/index.json` Images |
+| UserData 读取 | `BaseItemDto.UserData` / `UserItemDataDto` 字段包括 `PlaybackPositionTicks`、`PlayCount`、`IsFavorite`、`LastPlayedDate`、`Played`、`PlayedPercentage`。Stage 4 只读并映射通用 resume / watched；写入留到 Stage 5。 | `SampleCode/RestApi/TypeScript/api.ts` 的 `BaseItemDto`、`UserItemDataDto` |
+| ticks | Emby ticks 为 100ns；OpenAPI 对 `StartTimeTicks` 标注 `1ms = 10000 ticks`。Stage 4 mapper 必须转换到 domain 的 `Duration` / 毫秒语义，不让 ticks 泄漏到上层。 | `Documentation/Download/openapi_v2_noversion.json` 的 video stream parameters；`SampleCode/RestApi/TypeScript/api.ts` 的 `RunTimeTicks` / `PlaybackPositionTicks` 字段 |
+| PlaybackInfo | Stage 4 优先 `POST /Items/{Id}/PlaybackInfo`，body 为 `PlaybackInfoRequest`；也存在 `GET /Items/{Id}/PlaybackInfo?UserId=...` 可用于核对。Response 为 `PlaybackInfoResponse`，含 `MediaSources`、`PlaySessionId`、`ErrorCode`。 | `Documentation/Download/openapi_v2_noversion.json` 的 `/Items/{Id}/PlaybackInfo`；`SampleCode/RestApi/TypeScript/api.ts` 的 `PlaybackInfoRequest` / `PlaybackInfoResponse` |
+| PlaybackInfo 媒体源字段 | `MediaSourceInfo` 中与 Stage 4 映射相关的字段包括 `Id`、`Path`、`Protocol`、`Container`、`RunTimeTicks`、`SupportsDirectPlay`、`SupportsDirectStream`、`SupportsTranscoding`、`MediaStreams`、`DirectStreamUrl`、`AddApiKeyToDirectStreamUrl`、`TranscodingUrl`、`RequiredHttpHeaders`。优先使用返回 URL，不手拼播放流地址。 | `SampleCode/RestApi/TypeScript/api.ts` 的 `MediaSourceInfo` / `MediaStream` |
 
 ---
 
@@ -40,54 +65,54 @@
 
 ### A. 连接与认证
 
-- [ ] 〔S4〕认证头格式（候选：`X-Emby-Authorization`，含 Client / Device / DeviceId / Version；登录后携带返回 token，候选 `X-Emby-Token`）→ 核对**确切头名**与字段，确认 token 放 header 还是 query。⚠️ Emby↔Jellyfin 此处最易混。
-- [ ] 〔S4〕认证头：
+- [x] 〔S4〕认证头格式：`Authorization` 与 `X-Emby-Authorization` 均被 SDK 描述为可用 header 名；登录接口生成客户端实际发送 `X-Emby-Authorization`；header schema 为 `Emby UserId="...", Client="...", Device="...", DeviceId="...", Version="...", Token="..."`。登录后 token 优先放 `X-Emby-Token` header，避免 query 泄漏。⚠️ Emby↔Jellyfin 此处最易混。
+- [x] 〔S4〕认证头：
 
-  - 核对 `Authorization` 与 `X-Emby-Authorization` 在目标版本中的可用性
-  - 核对 header schema：`Emby UserId="...", Client="...", Device="...", DeviceId="...", Version="...", Token="..."`
-  - 登录返回的 `AccessToken` 后续优先按官方文档使用 `X-Emby-Token`
-- [ ] 〔S4〕登录（候选：`POST /Users/AuthenticateByName`）
+  - 已核对 `Authorization` 与 `X-Emby-Authorization` 在 SDK 4.9.5.0 中的可用性。
+  - 已核对 header schema：`Emby UserId="...", Client="...", Device="...", DeviceId="...", Version="...", Token="..."`。
+  - 登录返回的 `AccessToken` 后续优先按官方文档使用 `X-Emby-Token` header。
+- [x] 〔S4〕登录：`POST /Users/AuthenticateByName`
 
-  - body 字段候选：`Username` + `Pw`，不要想当然写成 `password`
-  - 返回候选：`AccessToken` / `User.Id` / `ServerId`
-  - 后续请求候选：通过 `X-Emby-Token` 携带 token
-- [ ] 〔S4〕公共系统信息（候选：`GET /System/Info/Public`，无需鉴权）→ 连接测试用。
-- [ ] 〔S4〕鉴权后系统信息（候选：`GET /System/Info`）。
-- [ ] 〔S4〕登出 / 会话失效（候选：`POST /Sessions/Logout`）→ 核对。
+  - body 字段：`Username` + `Pw`，不要写成 `password`。
+  - 返回：`AccessToken` / `User` / `SessionInfo`。
+  - 后续请求：通过 `X-Emby-Token` header 携带 token。
+- [x] 〔S4〕公共系统信息：`GET /System/Info/Public`。SDK 4.9.5.0 声明该端点返回 `PublicSystemInfo`，但同时标注 `Requires authentication as user`；连接测试实现前需要实测或显式处理 401，不能把“无需鉴权”作为已确认事实。
+- [x] 〔S4〕鉴权后系统信息：`GET /System/Info`。
+- [x] 〔S4〕登出 / 会话失效：`POST /Sessions/Logout`。
 - [ ] 〔S8+〕上报客户端能力（候选：`POST /Sessions/Capabilities/Full`）→ 可选。
 
 ### B. 媒体浏览
 
-- [ ] 〔S4〕用户的库 / 视图（候选：`GET /Users/{UserId}/Views`）。
-- [ ] 〔S4〕库内条目（候选：`GET /Users/{UserId}/Items`，参数 `ParentId` / `IncludeItemTypes` / `Recursive` / `SortBy` / `Fields`）→ 核对分页 `StartIndex` / `Limit`，确认要带哪些 `Fields`。
-- [ ] 〔S4〕季 / 集（候选：`GET /Shows/{SeriesId}/Seasons`、`GET /Shows/{SeriesId}/Episodes`，带 `UserId` / `SeasonId`；或按 `ParentId` 取）→ 核对层级取法。
+- [x] 〔S4〕用户的库 / 视图：`GET /Users/{UserId}/Views`，`IncludeExternalContent` 在 OpenAPI 中为 required query boolean，返回 `QueryResult<BaseItemDto>`。
+- [x] 〔S4〕库内条目：`GET /Users/{UserId}/Items`，Stage 4 主要参数为 `ParentId` / `IncludeItemTypes` / `Recursive` / `SortBy` / `Fields` / `StartIndex` / `Limit` / `EnableUserData` / `EnableImages` / `ImageTypeLimit` / `EnableImageTypes`；返回 `Items` 与 `TotalRecordCount`。
+- [x] 〔S4〕季 / 集：`GET /Shows/{Id}/Seasons`、`GET /Shows/{Id}/Episodes`，带 `UserId` / `Fields` / `EnableUserData`；Episodes 可带 `Season` / `SeasonId`。
 - [ ] 〔S7/S8+〕首页行：最近添加 / 继续观看 / 下一集（候选：`/Users/{UserId}/Items/Latest`、`/Users/{UserId}/Items/Resume`、`/Shows/NextUp`）→ 阶段 4 库兼首页可先不做，丰富首页时再接。
 - [ ] 〔S8+〕分类浏览：类型 / 工作室 / 人物（候选：`/Genres`、`/Studios`、`/Persons`）→ 可选。
 
 ### C. 搜索
 
-- [ ] 〔S4〕搜索（候选：`GET /Users/{UserId}/Items?SearchTerm=&IncludeItemTypes=&Recursive=true`）→ 核对是否另有 `/Search/Hints`，以及哪个更适合搜索页。
+- [x] 〔S4〕搜索：使用 `GET /Users/{UserId}/Items?SearchTerm=...&IncludeItemTypes=...&Recursive=true`。`/Search/Hints` 不进入 Stage 4 主链路，后续若做建议/自动补全再核对。
 
 ### D. 详情与元数据
 
-- [ ] 〔S4〕单条详情（候选：`GET /Users/{UserId}/Items/{Id}`）→ 核对 `Fields` 能否带 `ProviderIds`、`Overview`、`People` 等。
-- [ ] 〔S4〕外部 ID：domain `MediaDetail.externalIds` ↔ Emby `ProviderIds`，注意 key 映射（Tmdb / Tvdb / Imdb），保持通用键、**不**用 datasource 专有字段名。
-- [ ] 〔S4〕图片 URL（候选：`/Items/{Id}/Images/{Type}`，带 `tag` / `maxWidth` 等）→ 核对参数。
+- [x] 〔S4〕单条详情：`GET /Users/{UserId}/Items/{Id}` 返回 `BaseItemDto`。SDK 4.9.5.0 的 direct detail 方法不暴露 `Fields` query；如需强制拉取 `ProviderIds`、`Overview`、`People` 等，使用 `GET /Users/{UserId}/Items?Ids=...&Fields=...&EnableUserData=true` 复核，不猜测 detail endpoint 参数。
+- [x] 〔S4〕外部 ID：domain `MediaDetail.externalIds` ↔ Emby `ProviderIds`，注意 key 映射（Tmdb / Tvdb / Imdb），保持通用键、**不**用 datasource 专有字段名。
+- [x] 〔S4〕图片 URL：`/Items/{Id}/Images/{Type}` 与 `/Items/{Id}/Images/{Type}/{Index}`；可带 `Tag`、`MaxWidth`、`MaxHeight`、`Width`、`Height`、`Quality` 等参数。
 - [ ] 〔S8+〕相似 / 推荐（候选：`/Items/{Id}/Similar`）→ 可选。
 
 ### E. 用户数据与状态
 
-- [ ] 〔S4 读 / S5 写〕条目上的 UserData（候选字段：`PlaybackPositionTicks`、`Played`、`PlayCount`、`IsFavorite`）→ 详情/列表里随条目返回，核对字段名。
+- [x] 〔S4 读 / S5 写〕条目上的 UserData：已核对 `PlaybackPositionTicks`、`Played`、`PlayCount`、`IsFavorite`、`PlayedPercentage`、`LastPlayedDate` 等字段。Stage 4 只读并映射通用 resume / watched；写入、同步、阈值和上报留到 Stage 5。
 - [ ] 〔S5〕标记已播 / 未播（候选：`POST` / `DELETE /Users/{UserId}/PlayedItems/{Id}`）→ 核对。
 - [ ] 〔S8+〕收藏 / 取消（候选：`POST` / `DELETE /Users/{UserId}/FavoriteItems/{Id}`）→ 可选。
 
 ### F. 播放协商（PlaybackInfo）
 
-- [ ] 〔S4〕播放信息
+- [x] 〔S4〕播放信息
 
-  - 优先实现 `POST /Items/{Id}/PlaybackInfo`，body 使用 `PlaybackInfoRequest`，用于携带 `UserId`、`DeviceProfile`、直连/转码能力等播放能力信息。
+  - 优先实现 `POST /Items/{Id}/PlaybackInfo`，body 使用 `PlaybackInfoRequest`，可携带 `UserId`、`DeviceProfile`、直连/直流/转码开关、轨道索引、`MediaSourceId`、`CurrentPlaySessionId` 等。
   - 官方也存在 `GET /Items/{Id}/PlaybackInfo?UserId=...`，可用于简单核对，但阶段 4 以 POST 为准。
-- [ ] 〔S4〕返回的 `MediaSources` / `MediaStreams`（容器、视频/音频/字幕轨、编码、直链 vs 转码）→ 字段形状**对着真实响应**确认。
+- [x] 〔S4〕返回的 `MediaSources` / `MediaStreams`：`PlaybackInfoResponse` 包含 `MediaSources`、`PlaySessionId`、`ErrorCode`；`MediaSourceInfo` 包含 `Id`、`Path`、`Protocol`、`Container`、`RunTimeTicks`、`SupportsDirectPlay`、`SupportsDirectStream`、`SupportsTranscoding`、`MediaStreams`、`DirectStreamUrl`、`AddApiKeyToDirectStreamUrl`、`TranscodingUrl`、`RequiredHttpHeaders` 等。具体轨道字段继续以 `MediaStream` 生成类型与真实 fixture 交叉确认。
 - [ ] 〔S6〕`DeviceProfile`：决定服务器是否/如何转码。其内容应由 `PlayerCapabilities`（video-player 后端）映射而来，**不**在 datasource 里硬编码能力。
 
 ### G. 播放流地址
@@ -121,7 +146,7 @@
 
 ## 3. 全局约定与已知坑（贯穿所有阶段）
 
-- [ ] **时间单位 ticks**：Emby 用 ticks（候选换算：1 秒 \= 10,000,000 ticks，1 tick \= 100ns）→ 核对 `RunTimeTicks` / `PlaybackPositionTicks` / `PositionTicks` 换算，**在 domain 内统一成毫秒 /**  **`Duration`**，不让 ticks 漏到上层。
+- [x] **时间单位 ticks**：Emby 用 ticks；已核对 `1ms = 10000 ticks`，即 `1 秒 = 10,000,000 ticks`、`1 tick = 100ns`。`RunTimeTicks` / `PlaybackPositionTicks` / `PositionTicks` 必须在 mapper 内转换，**在 domain 内统一成毫秒 /**  **`Duration`**，不让 ticks 漏到上层。
 - [ ] **错误响应结构**与各端点 HTTP 状态码语义（认证失败、找不到、转码相关）。
 - [ ] **分页**：`StartIndex` + `Limit`，返回 `TotalRecordCount`（核对实际字段名）。
 - [ ] **PlaySessionId / DeviceId 一致性**：协商(F)、流地址(G)、会话上报(H)、结束转码(G) 之间要串同一组标识，核对来源与传递。
