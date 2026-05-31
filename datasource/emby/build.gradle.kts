@@ -1,5 +1,6 @@
 plugins {
     id("yanamix.kotlin.multiplatform")
+    id("yanamix.serialization")
 }
 
 kotlin {
@@ -14,9 +15,24 @@ kotlin {
             implementation(project(":datasource:datasource-api"))
             implementation(project(":shared:domain"))
             implementation(project(":shared:platform:api"))
+            implementation(libs.kotlinx.serialization.json)
+            implementation(libs.ktor.client.core)
+            implementation(libs.ktor.client.contentNegotiation)
+            implementation(libs.ktor.client.logging)
+            implementation(libs.ktor.serialization.kotlinxJson)
+        }
+        androidMain.dependencies {
+            implementation(libs.ktor.client.okhttp)
+        }
+        getByName("desktopMain") {
+            dependencies {
+                implementation(libs.ktor.client.okhttp)
+            }
         }
         commonTest.dependencies {
             implementation(libs.kotlin.test)
+            implementation(libs.kotlinx.coroutines.test)
+            implementation(libs.ktor.client.mock)
         }
     }
 }

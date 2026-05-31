@@ -105,6 +105,8 @@
 
 ### 4.2 Emby HTTP 基础设施
 
+> v1.3：4.2 已完成 Emby HTTP 基础设施任务留痕。已注册 Ktor / kotlinx.serialization 依赖，新增 `datasource/emby` 内部 HTTP client、认证 header、endpoint、request、error mapper 与 S4 基础 DTO；单元测试覆盖 header、URL 组装、成功 JSON 响应、认证失败、权限不足、服务端错误与响应结构异常；验证 `./gradlew.bat :datasource:emby:build --quiet --console=plain` 输出 `BUILD_OK`。本次未新增业务层固定超时、重试上限、截断或静默 fallback，Emby DTO 仍仅存在于 `datasource/emby` 内部。
+
 目标：让 `datasource/emby` 可以稳定发起真实请求并显式暴露错误。
 
 建议结构：
@@ -465,3 +467,4 @@ Select-String -Path datasource\emby\src\**\*.kt,shared\data\src\**\*.kt -Pattern
 | 2026-05-30 | v1.0 | 创建阶段 4 Emby 最小主链路开发计划 | 阶段 3 已收口，进入真实 Emby 数据链路前需要明确目标、边界、顺序与验收标准 |
 | 2026-05-31 | v1.1 | 对齐 DI 装配边界并补充 UserData 读取范围，见 ADR-0008、ADR-0009 | 消除计划与 `docs/01-initial-project-structure.md` 的依赖图冲突，明确 S4 读取 UserData、S5 写入同步的阶段归属 |
 | 2026-05-31 | v1.2 | 完成 4.1 协议参考与前置清理记录 | 固定 Emby SDK 本地参考路径，并把 S4 端点、参数和字段核对结果沉淀到 `docs/protocols/01-emby.md` |
+| 2026-05-31 | v1.3 | 完成 4.2 Emby HTTP 基础设施任务留痕 | 记录 Ktor / kotlinx.serialization 依赖、Emby HTTP client、认证 header、endpoint、错误映射、基础 DTO 与测试验证已落地，补齐阶段计划可追溯性 |

@@ -1,0 +1,151 @@
+package me.paxton.yanamix.datasource.emby.http
+
+import io.ktor.client.HttpClient
+import io.ktor.client.call.body
+import io.ktor.client.plugins.contentnegotiation.ContentNegotiation
+import io.ktor.client.plugins.logging.Logger
+import io.ktor.client.plugins.logging.Logging
+import io.ktor.client.request.HttpRequestBuilder
+import io.ktor.client.request.headers
+import io.ktor.client.request.request
+import io.ktor.client.request.setBody
+import io.ktor.client.request.url
+import io.ktor.client.statement.HttpResponse
+import io.ktor.http.ContentType
+import io.ktor.http.HttpMethod
+import io.ktor.http.HttpStatusCode
+import io.ktor.http.Url
+import io.ktor.http.URLBuilder
+import io.ktor.http.appendPathSegments
+import io.ktor.http.contentType
+import io.ktor.http.isSuccess
+import io.ktor.http.takeFrom
+import io.ktor.serialization.kotlinx.json.json
+import io.ktor.utils.io.errors.IOException
+import kotlin.coroutines.cancellation.CancellationException
+import kotlinx.serialization.SerializationException
+import kotlinx.serialization.json.Json
+import me.paxton.yanamix.datasource.api.DatasourceResult
+import me.paxton.yanamix.platform.api.logging.AppLogger
+import me.paxton.yanamix.platform.api.logging.LogLevel
+import io.ktor.client.plugins.logging.LogLevel as KtorLogLevel
+
+internal class EmbyHttpClient(
+    rawBaseUrl: String,
+    private val clientProfile: EmbyClientProfile,
+    private val ktorClient: HttpClient = createDefaultKtorClient(),
+) {
+    private val baseUrl: Url = normalizeBaseUrl(rawBaseUrl)
+
+    internal fun buildUrl(request: EmbyRequest): Url = URLBuilder(baseUrl).apply {
+        appendPathSegments(request.endpoint.pathSegments, encodeSlash = true)
+        request.queryParameters.forEach { parameter -> parameters.append(parameter.name, parameter.value) }
+    }.build()
+
+    internal suspend inline fun <reified Response : Any> send(
+        request: EmbyRequest,
+        authContext: EmbyAuthContext = EmbyAuthContext(),
+    ): DatasourceResult<Response> = execute(request, authContext) { response -> response.body<Response>() }
+
+    internal suspend inline fun <reified Body : Any, reified Response : Any> send(
+        request: EmbyRequest,
+        body: Body,
+        authContext: EmbyAuthContext = EmbyAuthContext(),
+    ): DatasourceResult<Response> = execute(
+        request = request,
+        authContext = authContext,
+        configure = {
+            contentType(ContentType.Application.Json)
+            setBody(body)
+        },
+    ) { response -> response.body<Response>() }
+
+    internal suspend fun sendUnit(
+        request: EmbyRequest,
+        authContext: EmbyAuthContext = EmbyAuthContext(),
+    ): DatasourceResult<Unit> = execute(request, authContext) { Unit }
+
+    @PublishedApi
+    internal suspend fun <Response> execute(
+        request: EmbyRequest,
+        authContext: EmbyAuthContext,
+        configure: HttpRequestBuilder.() -> Unit = {},
+        parse: suspend (HttpResponse) -> Response,
+    ): DatasourceResult<Response> {
+        var responseStatus: HttpStatusCode? = null
+        return try {
+            val response = ktorClient.request {
+                method = request.method
+                url(buildUrl(request))
+                headers {
+                    EmbyHeaders.build(clientProfile, authContext).forEach { (name, value) -> append(name, value) }
+                }
+                configure()
+            }
+            responseStatus = response.status
+            if (!response.status.isSuccess()) {
+                DatasourceResult.Failure(EmbyErrorMapper.fromStatus(response.status, request))
+            } else {
+                DatasourceResult.Success(parse(response))
+            }
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: IOException) {
+            DatasourceResult.Failure(EmbyErrorMapper.fromNetworkFailure(error))
+        } catch (error: SerializationException) {
+            DatasourceResult.Failure(EmbyErrorMapper.fromSerializationFailure(responseStatus, error))
+        } catch (error: Throwable) {
+            DatasourceResult.Failure(EmbyErrorMapper.fromUnexpectedFailure(responseStatus, error))
+        }
+    }
+
+    companion object {
+        fun createDefaultKtorClient(logger: AppLogger? = null): HttpClient = HttpClient {
+            expectSuccess = false
+            install(ContentNegotiation) {
+                json(embyJson)
+            }
+            install(Logging) {
+                level = KtorLogLevel.INFO
+                this.logger = object : Logger {
+                    override fun log(message: String) {
+                        logger?.log(LogLevel.Debug, "EmbyHttpClient", message)
+                    }
+                }
+            }
+        }
+    }
+}
+
+internal val embyJson: Json = Json {
+    ignoreUnknownKeys = true
+    isLenient = true
+    encodeDefaults = false
+}
+
+internal fun normalizeBaseUrl(rawBaseUrl: String): Url {
+    val trimmedBaseUrl = rawBaseUrl.trim().trimEnd('/')
+    return Url(trimmedBaseUrl)
+}
+
+internal fun EmbyRequest.Companion.get(
+    endpoint: EmbyEndpoint,
+    queryParameters: List<EmbyQueryParameter> = emptyList(),
+    unauthorizedStrategy: EmbyUnauthorizedStrategy = EmbyUnauthorizedStrategy.InvalidSession,
+): EmbyRequest = EmbyRequest(
+    method = HttpMethod.Get,
+    endpoint = endpoint,
+    queryParameters = queryParameters,
+    unauthorizedStrategy = unauthorizedStrategy,
+)
+
+internal fun EmbyRequest.Companion.post(
+    endpoint: EmbyEndpoint,
+    queryParameters: List<EmbyQueryParameter> = emptyList(),
+    unauthorizedStrategy: EmbyUnauthorizedStrategy = EmbyUnauthorizedStrategy.InvalidSession,
+): EmbyRequest = EmbyRequest(
+    method = HttpMethod.Post,
+    endpoint = endpoint,
+    queryParameters = queryParameters,
+    unauthorizedStrategy = unauthorizedStrategy,
+)
