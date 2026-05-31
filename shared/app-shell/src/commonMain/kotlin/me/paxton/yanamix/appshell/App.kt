@@ -14,6 +14,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import me.paxton.yanamix.appshell.di.platformFakeModule
@@ -31,6 +32,7 @@ import me.paxton.yanamix.feature.details.DetailsRoute
 import me.paxton.yanamix.feature.diagnostics.DiagnosticsRoute
 import me.paxton.yanamix.feature.diagnostics.PlatformDiagnosticsUiState
 import me.paxton.yanamix.feature.library.LibraryRoute
+import me.paxton.yanamix.feature.library.LibraryStateHolder
 import me.paxton.yanamix.feature.player.PlayerRoute
 import me.paxton.yanamix.feature.search.SearchRoute
 import me.paxton.yanamix.feature.servermanagement.ServerManagementRoute
@@ -125,10 +127,15 @@ private fun AppShell(
     val playerFactory = koinInject<MediaPlayerFactory>()
     val settingsStore = koinInject<SettingsStore>()
     val platformServices = koinInject<PlatformServices>()
+    val appScope = rememberCoroutineScope()
 
     val windowSizeClass = LocalWindowSizeClass.current
     val layoutProfile = LocalLayoutProfile.current
     val inputProfile = LocalInputProfile.current
+
+    val libraryHolder = remember(mediaRepo, activeServer?.id) {
+        activeServer?.let { server -> LibraryStateHolder(mediaRepo, server.id, appScope) }
+    }
 
     LaunchedEffect(Unit) {
         val activeServerResult = serverRepo.activeServer()
@@ -177,10 +184,9 @@ private fun AppShell(
                 )
                 is AppRoute.Library -> {
                     val server = activeServer
-                    if (server != null) {
+                    if (server != null && libraryHolder != null) {
                         LibraryRoute(
-                            mediaRepo = mediaRepo,
-                            activeServer = server,
+                            holder = libraryHolder,
                             onMediaClick = { ref -> nav.navigateTo(AppRoute.Details(ref)) },
                         )
                     }

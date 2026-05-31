@@ -179,6 +179,8 @@ datasource/emby/src/commonMain/kotlin/me/paxton/yanamix/datasource/emby/
 > v1.5：4.4 已完成媒体库与首页基础分组任务留痕。`datasource/emby` 已实现 `GET /Users/{UserId}/Views` 到 `LibrarySummary` 的映射，以及 `GET /Users/{UserId}/Items` 到 `MediaItem` 的映射；图片 URL 通过 `/Items/{Id}/Images/{Type}` 生成，不把 token 放入 UI 文本；`RunTimeTicks` / `PlaybackPositionTicks` 已转换为 `Duration`；`Played` / `PlayCount` / resume position 映射到 `MediaItem.watchedState`。`shared/data` 新增 `RealMediaRepository`，从已保存 session metadata 与 `TokenStore` 恢复 `DatasourceAuthSession` 后调用 datasource；真实 data module 改为使用该 repository。`LibraryStateHolder.retry()` 已改为重新发起加载，库内 browse 失败会显示错误而不是伪装为空列表；Library 页面移除“当前为假数据”提示。`latest(query)` 当前按 4.4 计划不扩展首页范围，继续复用 `browse` 提供库分组内容。`IsFavorite` 因当前 domain 暂无收藏承载字段，已记录到 `docs/stage-follow-ups.md` 留待后续补充。验证 `./gradlew.bat :datasource:datasource-api:build :shared:domain:build :shared:data:build :datasource:emby:build :shared:feature:library:build :shared:app-shell:build --quiet --console=plain` 输出 `BUILD_OK`。本次未新增业务层固定超时、重试上限、截断、静默 fallback 或伪成功错误处理。
 >
 > v1.6：4.4 媒体库空态缺陷已修复。发现 `shared/data` 的 fake / real data module 中 `MediaRepository` 绑定反转：`dataFakeModule` 误用 `RealMediaRepository`，`dataRealServerModule` 误用 `FakeMediaRepository`，导致正式 Emby 登录后 Library 未稳定走真实 datasource。已将 fake module 恢复为 `FakeMediaRepository`，real module 改为 `RealMediaRepository`，并新增 data module 装配测试覆盖 fake/real repository 绑定。此修复不改变阶段目标，不新增业务层固定超时、重试上限、截断、静默 fallback 或伪成功错误处理。
+>
+> v1.7：4.4 已修复媒体库顶层页面切换后的重复加载问题。`LibraryStateHolder` 由 `LibraryRoute` 内部创建调整为 `AppShell` 按 `activeServer.id` 持有并传入 route；切换到 Search / Settings / ServerManagement 等顶层页面再返回 Library 时复用已加载 state，不重新请求媒体库数据。切换当前 server 或用户点击 retry 仍会重新加载。本次未新增缓存时长、过期阈值、固定超时、重试上限或静默 fallback。
 
 目标：让 Library 使用真实 Emby 数据展示基础媒体库内容。
 
@@ -479,3 +481,4 @@ Select-String -Path datasource\emby\src\**\*.kt,shared\data\src\**\*.kt -Pattern
 | 2026-05-31 | v1.4 | 完成 4.3 连接测试、登录与 session 持久化任务留痕 | 记录 Emby auth、真实 ServerRepository、token/session/last active server 持久化、Server management 接线与验证结果已落地 |
 | 2026-05-31 | v1.5 | 完成 4.4 媒体库与首页基础分组，并补充媒体读取显式 session 契约，见 ADR-0010 | Emby 媒体读取需要 userId/token；同时记录 Library 真实数据接线、UserData 读取映射、retry 修复与验证结果 |
 | 2026-05-31 | v1.6 | 修复 4.4 fake / real `MediaRepository` DI 绑定反转 | 真实 Emby 登录后 Library 应走 `RealMediaRepository`，fake/dev/test 链路应继续使用 `FakeMediaRepository` |
+| 2026-05-31 | v1.7 | 修复 Library 顶层页面切换返回时重复请求媒体库数据 | `LibraryStateHolder` 生命周期提升到 app-shell，按 active server 复用已加载 state，保留 retry 与切换 server 重新加载行为 |
