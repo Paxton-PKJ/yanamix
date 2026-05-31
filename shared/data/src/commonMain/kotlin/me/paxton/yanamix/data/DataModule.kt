@@ -17,13 +17,7 @@ import org.koin.dsl.module
 
 val dataFakeModule = module {
     single { FakeServerRepository() } bind ServerRepository::class
-    single {
-        RealMediaRepository(
-            datasource = get(),
-            settingsStore = get<SettingsStore>(),
-            tokenStore = get<TokenStore>(),
-        )
-    } bind MediaRepository::class
+    single { FakeMediaRepository() } bind MediaRepository::class
     single {
         val historyRepo: FakePlaybackHistoryRepository = get()
         FakePlaybackUseCase(onHistoryUpsert = { historyRepo.upsert(it) })
@@ -39,7 +33,13 @@ val dataRealServerModule = module {
             tokenStore = get<TokenStore>(),
         )
     } bind ServerRepository::class
-    single { FakeMediaRepository() } bind MediaRepository::class
+    single {
+        RealMediaRepository(
+            datasource = get(),
+            settingsStore = get<SettingsStore>(),
+            tokenStore = get<TokenStore>(),
+        )
+    } bind MediaRepository::class
     single {
         val historyRepo: FakePlaybackHistoryRepository = get()
         FakePlaybackUseCase(onHistoryUpsert = { historyRepo.upsert(it) })
