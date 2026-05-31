@@ -2,7 +2,7 @@
 
 本文为 Yanamix 的 Kotlin Multiplatform + Compose Multiplatform 初始结构规划。**目标**：定义模块/包边界、依赖方向、命名约定，即"项目分几个包、谁能依赖谁、谁绝不能依赖谁"。
 
-凡涉及 API 字段、数据类设计、UI 实现、播放管线内部机制、协议适配细节、实现顺序，均不在本文范围，请见 `docs/architecture/`、`docs/adr/`、`docs/protocols/`、`docs/roadmap.md` 下的对应专题文档。
+凡涉及 API 字段、数据类设计、UI 实现、播放管线内部机制、协议适配细节、实现顺序，均不在本文范围，请见 `docs/architecture/`、`docs/adr/`、`docs/atages/` 下的对应专题文档。
 
 目标平台：Windows、Linux、Android 手机、Android 平板、Android TV。优先支持 Emby；Jellyfin、WebDAV 等文件挂载协议作为后续扩展，在 Emby 主链路稳定后再实现。
 
@@ -297,14 +297,19 @@ Emby/Jellyfin DTO 不放入 domain，属于 `datasource` 或 `shared/data` 的 m
 app/android-mobile, app/android-tv
   -> shared:app-shell
   -> shared:platform:android
+  -> datasource:emby                  # 仅 app 入口 DI 选择；不得承载 Emby API/DTO/HTTP 业务
 
 app/desktop
   -> shared:app-shell
   -> shared:platform:desktop
+  -> datasource:emby                  # 仅 app 入口 DI 选择；不得承载 Emby API/DTO/HTTP 业务
 
 shared:app-shell
   -> shared:feature:*
   -> shared:ui:adaptive
+  -> shared:data
+  -> shared:platform:api
+  -> datasource:datasource-api
 
 shared:feature:*
   -> shared:data
@@ -345,6 +350,12 @@ datasource:*
   -> shared:platform:api
 ```
 
+依赖图补充说明（见 `docs/adr/0008-stage-4-di-composition-boundary.md`）：
+
+- `shared:app-shell` 是共享应用壳与组合层，允许依赖 `shared:data`、`shared:platform:api`、`datasource:datasource-api`、feature 与 UI 模块来组合根 DI 和路由，但不得依赖 `datasource:emby` 等具体 datasource implementation。
+- `app/* -> datasource:emby` 只用于正式入口选择并传入公开 DI module，例如 `embyDatasourceModule()`；app 模块仍禁止承载 Emby endpoint、DTO、HTTP client、播放 URL 决策或业务状态。
+- `shared:data` 通过 `datasource:datasource-api` 与 DI 获得 `MediaDatasource`，不得直接依赖 `datasource:emby`。
+
 ### 禁止条款
 
 禁止以下依赖（CI / detekt rule 应能扫描）：
@@ -362,7 +373,7 @@ datasource:*
 
 ## Emby / Jellyfin / WebDAV 接入策略
 
-- **Emby**：第一优先级。优先完成完整登录、server discovery、媒体库、搜索、PlaybackInfo、session reporting、下载。开发 Emby 时保留 datasource 抽象边界，不把 Emby-only 的 DTO、endpoint、URL 拼接规则、reporting 行为泄漏到上层。Emby 协议细节见 `docs/protocols/emby.md`。
+- **Emby**：第一优先级。优先完成完整登录、server discovery、媒体库、搜索、PlaybackInfo、session reporting、下载。开发 Emby 时保留 datasource 抽象边界，不把 Emby-only 的 DTO、endpoint、URL 拼接规则、reporting 行为泄漏到上层。Emby 协议细节见 `docs/protocols/01-emby.md`。
 - **Jellyfin**：初期不支持。待 Emby 主链路稳定、播放器适配层稳定、播放进度回传和下载能力完善后再开发 `datasource:jellyfin`，复用 Emby 阶段沉淀的 HTTP 基础设施、mapper 结构、播放策略接口。差异通过 `DatasourceCapabilities` 和 datasource-specific policy 处理，不在 UI/feature 写 `if (jellyfin)`。
 - **WebDAV 等文件挂载协议**：最后阶段实现，初期 `settings.gradle.kts` 不 include。其语义是"由 Yanamix 自己拼出来的媒体源"——按 Emby 路径约定解析剧集与电影、TMDB 刮削补全 metadata、结果落本地 DB，对外以 `MediaDatasource` 接口暴露。watched/resume 走 `playback-session` 的 local history reporter 写本地 DB。
 
