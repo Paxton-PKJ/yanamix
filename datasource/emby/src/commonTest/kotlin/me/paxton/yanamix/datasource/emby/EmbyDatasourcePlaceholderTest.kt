@@ -7,7 +7,6 @@ import kotlin.test.Test
 import kotlin.test.assertIs
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
-import me.paxton.yanamix.datasource.api.DatasourceAuthRequest
 import me.paxton.yanamix.datasource.api.DatasourceAuthSession
 import me.paxton.yanamix.datasource.api.DatasourceAuthState
 import me.paxton.yanamix.datasource.api.DatasourceError
@@ -41,10 +40,10 @@ class EmbyDatasourcePlaceholderTest {
     )
 
     @Test
-    fun capabilitiesDeclareNoUnimplementedFeatures() {
+    fun capabilitiesDeclareImplementedAuthFeaturesOnly() {
         val caps = datasource.capabilities
-        assertTrue(!caps.supportsConnectionTest, "should not claim connection test support")
-        assertTrue(!caps.supportsSessionRestore, "should not claim session restore support")
+        assertTrue(caps.supportsConnectionTest, "should claim connection test support")
+        assertTrue(caps.supportsSessionRestore, "should claim session restore support")
         assertTrue(!caps.supportsSearch, "should not claim search support")
         assertTrue(caps.supportsPlayback == PlaybackCapability.None, "should not claim playback support")
         assertTrue(!caps.supportsPlaybackReporting, "should not claim playback reporting support")
@@ -59,39 +58,11 @@ class EmbyDatasourcePlaceholderTest {
     }
 
     @Test
-    fun testConnectionReturnsUnsupported() {
-        val result = runSuspend { datasource.testConnection(serverId) }
-        assertIs<DatasourceResult.Failure>(result)
-        assertIs<DatasourceError.Unsupported>(result.error)
-    }
-
-    @Test
-    fun authenticateReturnsUnsupported() {
-        val request = DatasourceAuthRequest(
-            serverId = serverId,
-            serverUrl = "https://example.invalid",
-            username = "user",
-            password = "password",
-        )
-        val result = runSuspend { datasource.authenticate(request) }
-        assertIs<DatasourceResult.Failure>(result)
-        assertIs<DatasourceError.Unsupported>(result.error)
-    }
-
-    @Test
-    fun restoreSessionReturnsUnsupported() {
+    fun restoreSessionWithoutTokenReturnsInvalidSession() {
         val session = fakeSession()
         val result = runSuspend { datasource.restoreSession(session) }
         assertIs<DatasourceResult.Failure>(result)
-        assertIs<DatasourceError.Unsupported>(result.error)
-    }
-
-    @Test
-    fun logoutReturnsUnsupported() {
-        val session = fakeSession()
-        val result = runSuspend { datasource.logout(session) }
-        assertIs<DatasourceResult.Failure>(result)
-        assertIs<DatasourceError.Unsupported>(result.error)
+        assertIs<DatasourceError.InvalidSession>(result.error)
     }
 
     @Test

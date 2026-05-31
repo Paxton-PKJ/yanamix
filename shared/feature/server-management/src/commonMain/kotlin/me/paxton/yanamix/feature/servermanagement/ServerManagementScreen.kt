@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
@@ -35,6 +36,9 @@ import me.paxton.yanamix.ui.foundation.state.LoadingState
 fun ServerManagementScreen(
     state: ServerManagementUiState,
     onRetry: () -> Unit,
+    onTestConnection: (String) -> Unit,
+    onLogin: (String, String, String) -> Unit,
+    onLogout: (ServerProfile) -> Unit,
     onServerActivated: (ServerProfile) -> Unit,
 ) {
     when (state) {
@@ -46,6 +50,11 @@ fun ServerManagementScreen(
         is ServerManagementUiState.Content -> {
             ServerListContent(
                 servers = state.servers,
+                operation = state.operation,
+                message = state.message,
+                onTestConnection = onTestConnection,
+                onLogin = onLogin,
+                onLogout = onLogout,
                 onServerActivated = onServerActivated,
             )
         }
@@ -55,30 +64,47 @@ fun ServerManagementScreen(
 @Composable
 private fun ServerListContent(
     servers: List<ServerProfile>,
+    operation: ServerManagementOperation,
+    message: String?,
+    onTestConnection: (String) -> Unit,
+    onLogin: (String, String, String) -> Unit,
+    onLogout: (ServerProfile) -> Unit,
     onServerActivated: (ServerProfile) -> Unit,
 ) {
     var loginTarget by remember { mutableStateOf<ServerProfile?>(null) }
-
-    if (servers.isEmpty()) {
-        EmptyState(message = "没有已配置的服务器")
-        return
-    }
+    var showAddDialog by remember { mutableStateOf(false) }
 
     Column(modifier = Modifier.fillMaxSize()) {
-        Text(
-            text = "服务器管理",
-            style = MaterialTheme.typography.headlineMedium,
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
-        )
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = "服务器管理",
+                style = MaterialTheme.typography.headlineMedium,
+            )
+            YanamixButton(
+                text = "添加",
+                onClick = { showAddDialog = true },
+            )
+        }
 
-        Text(
-            text = "当前为假数据",
-            style = MaterialTheme.typography.labelMedium,
-            color = MaterialTheme.colorScheme.error,
-            modifier = Modifier.padding(horizontal = 16.dp),
-        )
+        message?.let {
+            Text(
+                text = it,
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(horizontal = 16.dp),
+            )
+        }
 
         Spacer(Modifier.height(8.dp))
+
+        if (servers.isEmpty()) {
+            EmptyState(message = "没有已配置的服务器")
+            return@Column
+        }
 
         LazyColumn(
             verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -103,6 +129,12 @@ private fun ServerListContent(
                         )
                         Spacer(Modifier.height(8.dp))
                         Row(horizontalArrangement = Arrangement.End, modifier = Modifier.fillMaxWidth()) {
+                            TextButton(onClick = { onLogout(server) }) {
+                                Text("退出")
+                            }
+                            TextButton(onClick = { onServerActivated(server) }) {
+                                Text("使用")
+                            }
                             YanamixButton(
                                 text = "登录",
                                 onClick = { loginTarget = server },
@@ -114,32 +146,62 @@ private fun ServerListContent(
         }
     }
 
+    if (showAddDialog) {
+        ServerLoginDialog(
+            title = "添加 Emby 服务器",
+            initialServerUrl = "",
+            operation = operation,
+            onDismiss = { showAddDialog = false },
+            onTestConnection = onTestConnection,
+            onLogin = { url, username, password ->
+                showAddDialog = false
+                onLogin(url, username, password)
+            },
+        )
+    }
+
     loginTarget?.let { server ->
-        LoginDialog(
-            serverName = server.name,
+        ServerLoginDialog(
+            title = "登录 ${server.name}",
+            initialServerUrl = server.baseUrl,
+            operation = operation,
             onDismiss = { loginTarget = null },
-            onLogin = {
+            onTestConnection = onTestConnection,
+            onLogin = { url, username, password ->
                 loginTarget = null
-                onServerActivated(server)
+                onLogin(url, username, password)
             },
         )
     }
 }
 
 @Composable
-private fun LoginDialog(
-    serverName: String,
+private fun ServerLoginDialog(
+    title: String,
+    initialServerUrl: String,
+    operation: ServerManagementOperation,
     onDismiss: () -> Unit,
-    onLogin: () -> Unit,
+    onTestConnection: (String) -> Unit,
+    onLogin: (String, String, String) -> Unit,
 ) {
+    var serverUrl by remember(initialServerUrl) { mutableStateOf(initialServerUrl) }
     var username by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
+    val busy = operation != ServerManagementOperation.Idle
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("登录 $serverName") },
+        title = { Text(title) },
         text = {
             Column {
+                OutlinedTextField(
+                    value = serverUrl,
+                    onValueChange = { serverUrl = it },
+                    label = { Text("服务器地址") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Spacer(Modifier.height(8.dp))
                 OutlinedTextField(
                     value = username,
                     onValueChange = { username = it },
@@ -155,17 +217,22 @@ private fun LoginDialog(
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                 )
-                Text(
-                    text = "此为假登录，任意输入即可",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(top = 8.dp),
-                )
             }
         },
         confirmButton = {
-            TextButton(onClick = onLogin) {
-                Text("登录")
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                TextButton(
+                    onClick = { onTestConnection(serverUrl) },
+                    enabled = !busy,
+                ) {
+                    Text("测试连接")
+                }
+                Button(
+                    onClick = { onLogin(serverUrl, username, password) },
+                    enabled = !busy,
+                ) {
+                    Text("登录")
+                }
             }
         },
         dismissButton = {

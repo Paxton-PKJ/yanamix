@@ -14,7 +14,7 @@ interface MediaDatasource {
 
     val capabilities: DatasourceCapabilities
 
-    suspend fun testConnection(serverId: ServerId): DatasourceResult<Unit>
+    suspend fun testConnection(request: DatasourceConnectionRequest): DatasourceResult<Unit>
 
     suspend fun authenticate(request: DatasourceAuthRequest): DatasourceResult<DatasourceAuthSession>
 

@@ -20,6 +20,7 @@ import me.paxton.yanamix.appshell.di.platformFakeModule
 import me.paxton.yanamix.appshell.navigation.AppNavigationState
 import me.paxton.yanamix.appshell.route.AppRoute
 import me.paxton.yanamix.data.dataFakeModule
+import me.paxton.yanamix.data.dataRealServerModule
 import me.paxton.yanamix.data.playback.PlaybackUseCase
 import me.paxton.yanamix.domain.error.DomainResult
 import me.paxton.yanamix.domain.id.MediaRef
@@ -52,16 +53,18 @@ import org.koin.dsl.bind
 import org.koin.dsl.module
 
 val appShellModule = module {
-    includes(dataFakeModule)
     single { FakeMediaPlayerFactory() } bind MediaPlayerFactory::class
 }
 
 @Composable
 fun YanamixApp(
     platformModule: Module = platformFakeModule,
+    datasourceModule: Module? = null,
     platformDiagnosticsConfig: PlatformDiagnosticsConfig = PlatformDiagnosticsConfig.fake(),
 ) {
-    KoinApplication(application = { modules(appShellModule, platformModule) }) {
+    val dataModule = if (datasourceModule != null) dataRealServerModule else dataFakeModule
+    val modules = listOfNotNull(appShellModule, dataModule, platformModule, datasourceModule)
+    KoinApplication(application = { modules(modules) }) {
         YanamixTheme {
             AdaptiveScaffold(inputProfile = InputProfile.Touch) {
                 AppShell(platformDiagnosticsConfig = platformDiagnosticsConfig)
@@ -128,16 +131,25 @@ private fun AppShell(
     val inputProfile = LocalInputProfile.current
 
     LaunchedEffect(Unit) {
-        val result = serverRepo.servers()
-        val servers = when (result) {
-            is DomainResult.Success -> result.value
-            is DomainResult.Failure -> emptyList()
+        val activeServerResult = serverRepo.activeServer()
+        val server = when (activeServerResult) {
+            is DomainResult.Success -> activeServerResult.value
+            is DomainResult.Failure -> null
         }
-        if (servers.isEmpty()) {
+        if (server == null) {
             nav.navigateTo(AppRoute.ServerManagement)
         } else {
-            nav.setActiveServer(servers.first())
-            nav.navigateTo(AppRoute.Library)
+            when (val currentUser = serverRepo.currentUser(server.id)) {
+                is DomainResult.Success -> {
+                    if (currentUser.value != null) {
+                        nav.setActiveServer(server)
+                        nav.navigateTo(AppRoute.Library)
+                    } else {
+                        nav.navigateTo(AppRoute.ServerManagement)
+                    }
+                }
+                is DomainResult.Failure -> nav.navigateTo(AppRoute.ServerManagement)
+            }
         }
     }
 

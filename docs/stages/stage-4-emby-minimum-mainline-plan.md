@@ -151,6 +151,8 @@ datasource/emby/src/commonMain/kotlin/me/paxton/yanamix/datasource/emby/
 
 ### 4.3 连接测试、登录与 session 持久化
 
+> v1.4：4.3 已完成连接测试、登录与 session 持久化任务留痕。`datasource-api` 已按 ADR-0010 增加 `DatasourceConnectionRequest` 并让 `testConnection` 接收待添加 server URL；`datasource/emby` 已实现 public system info 连接测试、`POST /Users/AuthenticateByName` 登录、鉴权后 `GET /System/Info` session restore 与 `POST /Sessions/Logout`；`shared/data` 已新增 `RealServerRepository`，通过 `SettingsStore` 保存 server profile / session metadata / last active server，通过 `TokenStore` 保存 token；Server management UI 已支持添加 URL、测试连接、登录、选择当前 server 与退出登录；正式 Android mobile / Android TV / desktop 入口已传入 `embyDatasourceModule()`，app-shell 仍不 import `datasource:emby`。本次补齐 `ServerRepository.activeServer()` / `activateServer()`，让 app 重启后按 last active server 与 session restore 进入 Library 或要求重新登录。验证 `./gradlew.bat :datasource:datasource-api:build :shared:domain:build :shared:data:build :datasource:emby:build :shared:feature:server-management:build :shared:app-shell:build --quiet --console=plain` 输出 `BUILD_OK`。本次未新增业务层固定超时、重试上限、截断或静默 fallback；token 仅写入 `TokenStore`，未写入普通 UI state、日志或 settings。
+
 目标：完成 Server management 的真实接入。
 
 任务：
@@ -443,10 +445,10 @@ Select-String -Path datasource\emby\src\**\*.kt,shared\data\src\**\*.kt -Pattern
 
 进入「播放业务层」前，确认：
 
-- [ ] Emby 协议 S4 端点已在 `docs/protocols/01-emby.md` 核对并记录来源。
-- [ ] `datasource/emby` 已实现真实 HTTP 基础设施。
-- [ ] `datasource/emby` 已实现连接测试、登录、session restore、logout。
-- [ ] `shared/data` 已接入真实 Emby repository 编排。
+- [x] Emby 协议 S4 端点已在 `docs/protocols/01-emby.md` 核对并记录来源。
+- [x] `datasource/emby` 已实现真实 HTTP 基础设施。
+- [x] `datasource/emby` 已实现连接测试、登录、session restore、logout。
+- [x] `shared/data` 已接入真实 Emby repository 编排。
 - [ ] 正式 app 入口默认使用真实 Emby data module。
 - [ ] fake data module 仍可用于 preview/dev/test。
 - [ ] app 入口调用 `embyDatasourceModule()` 并传入 app-shell；app-shell 没有直接依赖 `datasource:emby`。
@@ -468,3 +470,4 @@ Select-String -Path datasource\emby\src\**\*.kt,shared\data\src\**\*.kt -Pattern
 | 2026-05-31 | v1.1 | 对齐 DI 装配边界并补充 UserData 读取范围，见 ADR-0008、ADR-0009 | 消除计划与 `docs/01-initial-project-structure.md` 的依赖图冲突，明确 S4 读取 UserData、S5 写入同步的阶段归属 |
 | 2026-05-31 | v1.2 | 完成 4.1 协议参考与前置清理记录 | 固定 Emby SDK 本地参考路径，并把 S4 端点、参数和字段核对结果沉淀到 `docs/protocols/01-emby.md` |
 | 2026-05-31 | v1.3 | 完成 4.2 Emby HTTP 基础设施任务留痕 | 记录 Ktor / kotlinx.serialization 依赖、Emby HTTP client、认证 header、endpoint、错误映射、基础 DTO 与测试验证已落地，补齐阶段计划可追溯性 |
+| 2026-05-31 | v1.4 | 完成 4.3 连接测试、登录与 session 持久化任务留痕 | 记录 Emby auth、真实 ServerRepository、token/session/last active server 持久化、Server management 接线与验证结果已落地 |

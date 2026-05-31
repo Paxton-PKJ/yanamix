@@ -10,11 +10,18 @@ data class DatasourceAuthRequest(
     val password: String,
 )
 
+data class DatasourceConnectionRequest(
+    val serverId: ServerId,
+    val serverUrl: String,
+)
+
 data class DatasourceAuthSession(
     val sessionId: String,
     val serverId: ServerId,
+    val serverUrl: String = "",
     val user: DatasourceUser,
     val authState: DatasourceAuthState,
+    val accessToken: String? = null,
 )
 
 data class DatasourceUser(

@@ -1,0 +1,156 @@
+package me.paxton.yanamix.data.server
+
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertIs
+import kotlin.test.assertNull
+import kotlinx.coroutines.test.runTest
+import me.paxton.yanamix.datasource.api.DatasourceAuthRequest
+import me.paxton.yanamix.datasource.api.DatasourceAuthSession
+import me.paxton.yanamix.datasource.api.DatasourceAuthState
+import me.paxton.yanamix.datasource.api.DatasourceCapabilities
+import me.paxton.yanamix.datasource.api.DatasourceConnectionRequest
+import me.paxton.yanamix.datasource.api.DatasourceError
+import me.paxton.yanamix.datasource.api.DatasourceIdentity
+import me.paxton.yanamix.datasource.api.DatasourceId
+import me.paxton.yanamix.datasource.api.DatasourceKind
+import me.paxton.yanamix.datasource.api.DatasourcePlayback
+import me.paxton.yanamix.datasource.api.DatasourcePlaybackReporter
+import me.paxton.yanamix.datasource.api.DatasourceResult
+import me.paxton.yanamix.datasource.api.DatasourceUser
+import me.paxton.yanamix.datasource.api.MediaDatasource
+import me.paxton.yanamix.datasource.api.PagedResult
+import me.paxton.yanamix.domain.error.DomainResult
+import me.paxton.yanamix.domain.id.MediaRef
+import me.paxton.yanamix.domain.id.ServerId
+import me.paxton.yanamix.domain.id.UserId
+import me.paxton.yanamix.domain.media.LibraryQuery
+import me.paxton.yanamix.domain.media.LibrarySummary
+import me.paxton.yanamix.domain.media.MediaDetail
+import me.paxton.yanamix.domain.media.MediaItem
+import me.paxton.yanamix.domain.media.MediaQuery
+import me.paxton.yanamix.domain.media.SearchQuery
+import me.paxton.yanamix.domain.repository.ServerLoginRequest
+import me.paxton.yanamix.platform.api.storage.SettingsStore
+import me.paxton.yanamix.platform.api.storage.TokenStore
+
+class RealServerRepositoryTest {
+    @Test
+    fun loginPersistsServerAndTokenThenRestoresCurrentUser() = runTest {
+        val tokenStore = MemoryTokenStore()
+        val settingsStore = MemorySettingsStore()
+        val datasource = FakeAuthDatasource()
+        val repository = RealServerRepository(datasource, settingsStore, tokenStore)
+
+        val login = repository.login(
+            ServerLoginRequest(
+                serverUrl = "https://emby.example.test/",
+                username = "demo",
+                password = "secret",
+            ),
+        )
+
+        val authenticated = assertIs<DomainResult.Success<me.paxton.yanamix.domain.server.AuthenticatedUser>>(login)
+        assertEquals("Demo", authenticated.value.profile.displayName)
+
+        val servers = assertIs<DomainResult.Success<List<me.paxton.yanamix.domain.server.ServerProfile>>>(repository.servers())
+        assertEquals(1, servers.value.size)
+        assertEquals("https://emby.example.test", servers.value.first().baseUrl)
+        assertEquals("token-1", tokenStore.read(RealServerRepository.tokenKey(servers.value.first().id)))
+
+        val active = assertIs<DomainResult.Success<me.paxton.yanamix.domain.server.ServerProfile?>>(repository.activeServer())
+        assertEquals(servers.value.first().id, active.value?.id)
+
+        val current = assertIs<DomainResult.Success<me.paxton.yanamix.domain.server.AuthenticatedUser?>>(repository.currentUser(servers.value.first().id))
+        assertEquals("Demo", current.value?.profile?.displayName)
+    }
+
+    @Test
+    fun activateServerPersistsLastActiveServer() = runTest {
+        val tokenStore = MemoryTokenStore()
+        val settingsStore = MemorySettingsStore()
+        val repository = RealServerRepository(FakeAuthDatasource(), settingsStore, tokenStore)
+        val first = assertIs<DomainResult.Success<me.paxton.yanamix.domain.server.AuthenticatedUser>>(
+            repository.login(ServerLoginRequest("https://first.example.test", "demo", "secret")),
+        ).value.server
+        val second = assertIs<DomainResult.Success<me.paxton.yanamix.domain.server.AuthenticatedUser>>(
+            repository.login(ServerLoginRequest("https://second.example.test", "demo", "secret")),
+        ).value.server
+
+        assertIs<DomainResult.Success<Unit>>(repository.activateServer(first.id))
+
+        val active = assertIs<DomainResult.Success<me.paxton.yanamix.domain.server.ServerProfile?>>(repository.activeServer())
+        assertEquals(first.id, active.value?.id)
+        assertEquals(second.id, assertIs<DomainResult.Success<me.paxton.yanamix.domain.server.ServerProfile>>(repository.server(second.id)).value.id)
+    }
+
+    @Test
+    fun logoutClearsTokenAndCurrentUser() = runTest {
+        val tokenStore = MemoryTokenStore()
+        val settingsStore = MemorySettingsStore()
+        val repository = RealServerRepository(FakeAuthDatasource(), settingsStore, tokenStore)
+        val login = assertIs<DomainResult.Success<me.paxton.yanamix.domain.server.AuthenticatedUser>>(
+            repository.login(ServerLoginRequest("https://emby.example.test", "demo", "secret")),
+        )
+
+        val logout = repository.logout(login.value.server.id)
+
+        assertIs<DomainResult.Success<Unit>>(logout)
+        assertNull(tokenStore.read(RealServerRepository.tokenKey(login.value.server.id)))
+        val current = assertIs<DomainResult.Success<me.paxton.yanamix.domain.server.AuthenticatedUser?>>(repository.currentUser(login.value.server.id))
+        assertNull(current.value)
+    }
+
+    private class FakeAuthDatasource : MediaDatasource {
+        override val identity = DatasourceIdentity(DatasourceId("emby"), DatasourceKind.MediaServer, "Emby")
+        override val capabilities = DatasourceCapabilities()
+
+        override suspend fun testConnection(request: DatasourceConnectionRequest): DatasourceResult<Unit> = DatasourceResult.Success(Unit)
+
+        override suspend fun authenticate(request: DatasourceAuthRequest): DatasourceResult<DatasourceAuthSession> = DatasourceResult.Success(
+            DatasourceAuthSession(
+                sessionId = "session-1",
+                serverId = request.serverId,
+                serverUrl = request.serverUrl,
+                user = DatasourceUser(UserId("user-1"), "Demo"),
+                authState = DatasourceAuthState.Authenticated,
+                accessToken = "token-1",
+            ),
+        )
+
+        override suspend fun restoreSession(session: DatasourceAuthSession): DatasourceResult<DatasourceAuthSession> = DatasourceResult.Success(session)
+
+        override suspend fun logout(session: DatasourceAuthSession): DatasourceResult<Unit> = DatasourceResult.Success(Unit)
+
+        override suspend fun libraries(query: LibraryQuery): DatasourceResult<List<LibrarySummary>> = unsupported()
+        override suspend fun latest(query: MediaQuery): DatasourceResult<PagedResult<MediaItem>> = unsupported()
+        override suspend fun browse(query: MediaQuery): DatasourceResult<PagedResult<MediaItem>> = unsupported()
+        override suspend fun search(query: SearchQuery): DatasourceResult<PagedResult<MediaItem>> = unsupported()
+        override suspend fun details(ref: MediaRef): DatasourceResult<MediaDetail> = unsupported()
+        override suspend fun playback(ref: MediaRef): DatasourceResult<DatasourcePlayback> = unsupported()
+        override fun playbackReporter(session: DatasourceAuthSession): DatasourcePlaybackReporter? = null
+
+        private fun unsupported(): DatasourceResult.Failure = DatasourceResult.Failure(DatasourceError.Unsupported("not needed"))
+    }
+
+    private class MemoryTokenStore : TokenStore {
+        private val values = mutableMapOf<String, String>()
+        override suspend fun read(key: String): String? = values[key]
+        override suspend fun write(key: String, value: String?) {
+            if (value == null) values.remove(key) else values[key] = value
+        }
+    }
+
+    private class MemorySettingsStore : SettingsStore {
+        private val strings = mutableMapOf<String, String>()
+        private val booleans = mutableMapOf<String, Boolean>()
+        override suspend fun readString(key: String): String? = strings[key]
+        override suspend fun writeString(key: String, value: String?) {
+            if (value == null) strings.remove(key) else strings[key] = value
+        }
+        override suspend fun readBoolean(key: String): Boolean? = booleans[key]
+        override suspend fun writeBoolean(key: String, value: Boolean?) {
+            if (value == null) booleans.remove(key) else booleans[key] = value
+        }
+    }
+}

@@ -27,6 +27,7 @@ import me.paxton.yanamix.domain.playback.WatchStatus
 import me.paxton.yanamix.domain.playback.WatchedState
 import me.paxton.yanamix.domain.repository.MediaRepository
 import me.paxton.yanamix.domain.repository.PlaybackHistoryRepository
+import me.paxton.yanamix.domain.repository.ServerLoginRequest
 import me.paxton.yanamix.domain.repository.ServerRepository
 import me.paxton.yanamix.domain.server.AuthSessionRef
 import me.paxton.yanamix.domain.server.AuthenticatedUser
@@ -177,6 +178,7 @@ enum class FakeDataScenario { Normal, Empty, Error }
 class FakeServerRepository(
     var scenario: FakeDataScenario = FakeDataScenario.Normal,
 ) : ServerRepository {
+    private var activeServerId: ServerId? = null
 
     override suspend fun servers(): DomainResult<List<ServerProfile>> = when (scenario) {
         FakeDataScenario.Normal -> DomainResult.Success(fakeServers())
@@ -192,6 +194,21 @@ class FakeServerRepository(
         else DomainResult.Failure(DomainError.NotFound("Server not found: ${id.value}"))
     }
 
+    override suspend fun activeServer(): DomainResult<ServerProfile?> = when (val result = servers()) {
+        is DomainResult.Success -> DomainResult.Success(
+            result.value.find { it.id == activeServerId } ?: result.value.firstOrNull(),
+        )
+        is DomainResult.Failure -> result
+    }
+
+    override suspend fun activateServer(serverId: ServerId): DomainResult<Unit> = when (val result = server(serverId)) {
+        is DomainResult.Success -> {
+            activeServerId = result.value.id
+            DomainResult.Success(Unit)
+        }
+        is DomainResult.Failure -> result
+    }
+
     override suspend fun currentUser(serverId: ServerId): DomainResult<AuthenticatedUser?> {
         val srv = fakeServers().find { it.id == serverId }
             ?: return DomainResult.Failure(DomainError.NotFound("Server not found"))
@@ -202,6 +219,26 @@ class FakeServerRepository(
         )
         return DomainResult.Success(user)
     }
+
+    override suspend fun testConnection(serverUrl: String): DomainResult<Unit> = DomainResult.Success(Unit)
+
+    override suspend fun login(request: ServerLoginRequest): DomainResult<AuthenticatedUser> {
+        val server = ServerProfile(
+            id = ServerId("fake-${request.serverUrl.hashCode().toUInt().toString(16)}"),
+            name = request.serverUrl,
+            baseUrl = request.serverUrl,
+            type = ServerType.Emby,
+        )
+        return DomainResult.Success(
+            AuthenticatedUser(
+                server = server,
+                profile = UserProfile(userU1, request.username.ifBlank { "测试用户" }),
+                session = AuthSessionRef("fake-session-${server.id.value}"),
+            ),
+        )
+    }
+
+    override suspend fun logout(serverId: ServerId): DomainResult<Unit> = DomainResult.Success(Unit)
 }
 
 class FakeMediaRepository(

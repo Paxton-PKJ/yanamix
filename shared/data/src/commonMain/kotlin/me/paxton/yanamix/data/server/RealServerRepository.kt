@@ -1,0 +1,262 @@
+package me.paxton.yanamix.data.server
+
+import kotlinx.serialization.SerialName
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
+import me.paxton.yanamix.datasource.api.DatasourceAuthSession
+import me.paxton.yanamix.datasource.api.DatasourceAuthState
+import me.paxton.yanamix.datasource.api.DatasourceConnectionRequest
+import me.paxton.yanamix.datasource.api.DatasourceError
+import me.paxton.yanamix.datasource.api.DatasourceResult
+import me.paxton.yanamix.datasource.api.DatasourceUser
+import me.paxton.yanamix.datasource.api.MediaDatasource
+import me.paxton.yanamix.domain.error.DomainError
+import me.paxton.yanamix.domain.error.DomainResult
+import me.paxton.yanamix.domain.id.ServerId
+import me.paxton.yanamix.domain.id.UserId
+import me.paxton.yanamix.domain.repository.ServerLoginRequest
+import me.paxton.yanamix.domain.repository.ServerRepository
+import me.paxton.yanamix.domain.server.AuthSessionRef
+import me.paxton.yanamix.domain.server.AuthenticatedUser
+import me.paxton.yanamix.domain.server.ServerProfile
+import me.paxton.yanamix.domain.server.ServerType
+import me.paxton.yanamix.domain.server.UserProfile
+import me.paxton.yanamix.platform.api.storage.SettingsStore
+import me.paxton.yanamix.platform.api.storage.TokenStore
+
+class RealServerRepository(
+    private val datasource: MediaDatasource,
+    private val settingsStore: SettingsStore,
+    private val tokenStore: TokenStore,
+) : ServerRepository {
+    override suspend fun servers(): DomainResult<List<ServerProfile>> = withStorageErrorMapping {
+        DomainResult.Success(readRecords().map { it.toProfile() })
+    }
+
+    override suspend fun server(id: ServerId): DomainResult<ServerProfile> = withStorageErrorMapping {
+        val record = readRecords().find { it.id == id.value }
+            ?: return@withStorageErrorMapping DomainResult.Failure(DomainError.NotFound("Server not found: ${id.value}"))
+        DomainResult.Success(record.toProfile())
+    }
+
+    override suspend fun activeServer(): DomainResult<ServerProfile?> = withStorageErrorMapping {
+        val records = readRecords()
+        val lastActiveServerId = settingsStore.readString(lastActiveServerKey)
+        val record = records.find { it.id == lastActiveServerId } ?: records.firstOrNull()
+        DomainResult.Success(record?.toProfile())
+    }
+
+    override suspend fun activateServer(serverId: ServerId): DomainResult<Unit> = withStorageErrorMapping {
+        val exists = readRecords().any { it.id == serverId.value }
+        if (!exists) {
+            return@withStorageErrorMapping DomainResult.Failure(DomainError.NotFound("Server not found: ${serverId.value}"))
+        }
+        settingsStore.writeString(lastActiveServerKey, serverId.value)
+        DomainResult.Success(Unit)
+    }
+
+    override suspend fun currentUser(serverId: ServerId): DomainResult<AuthenticatedUser?> = withStorageErrorMapping {
+        val record = readRecords().find { it.id == serverId.value }
+            ?: return@withStorageErrorMapping DomainResult.Failure(DomainError.NotFound("Server not found: ${serverId.value}"))
+        val session = record.session
+            ?: return@withStorageErrorMapping DomainResult.Success(null)
+        val token = tokenStore.read(tokenKey(serverId))
+            ?: return@withStorageErrorMapping DomainResult.Success(null)
+        val restored = datasource.restoreSession(session.toDatasourceSession(serverId, record.baseUrl, token))
+        when (restored) {
+            is DatasourceResult.Success -> {
+                val user = restored.value.user
+                val nextRecord = record.copy(
+                    session = session.copy(
+                        sessionId = restored.value.sessionId,
+                        userId = user.id.value,
+                        userName = user.displayName,
+                    ),
+                )
+                writeRecord(nextRecord)
+                DomainResult.Success(nextRecord.toAuthenticatedUser())
+            }
+            is DatasourceResult.Failure -> when (restored.error) {
+                is DatasourceError.InvalidSession,
+                is DatasourceError.AuthenticationFailed -> DomainResult.Success(null)
+                else -> DomainResult.Failure(restored.error.toDomainError())
+            }
+        }
+    }
+
+    override suspend fun testConnection(serverUrl: String): DomainResult<Unit> {
+        val normalizedUrl = normalizeServerUrl(serverUrl)
+            ?: return DomainResult.Failure(DomainError.Validation("Server URL cannot be blank."))
+        val result = datasource.testConnection(
+            DatasourceConnectionRequest(
+                serverId = serverIdFromUrl(normalizedUrl),
+                serverUrl = normalizedUrl,
+            ),
+        )
+        return result.toDomainUnit()
+    }
+
+    override suspend fun login(request: ServerLoginRequest): DomainResult<AuthenticatedUser> = withStorageErrorMapping {
+        val normalizedUrl = normalizeServerUrl(request.serverUrl)
+            ?: return@withStorageErrorMapping DomainResult.Failure(DomainError.Validation("Server URL cannot be blank."))
+        val serverId = serverIdFromUrl(normalizedUrl)
+        val auth = datasource.authenticate(
+            me.paxton.yanamix.datasource.api.DatasourceAuthRequest(
+                serverId = serverId,
+                serverUrl = normalizedUrl,
+                username = request.username,
+                password = request.password,
+            ),
+        )
+        when (auth) {
+            is DatasourceResult.Success -> {
+                val session = auth.value
+                val token = session.accessToken
+                    ?: return@withStorageErrorMapping DomainResult.Failure(DomainError.Unauthorized("Emby login succeeded without an access token."))
+                val profile = ServerProfile(
+                    id = serverId,
+                    name = normalizedUrl,
+                    baseUrl = normalizedUrl,
+                    type = ServerType.Emby,
+                )
+                val record = ServerRecordDto(
+                    id = profile.id.value,
+                    name = session.user.displayName.ifBlank { profile.name },
+                    baseUrl = profile.baseUrl,
+                    type = profile.type.name,
+                    session = SessionRecordDto(
+                        sessionId = session.sessionId,
+                        userId = session.user.id.value,
+                        userName = session.user.displayName,
+                    ),
+                )
+                writeRecord(record)
+                tokenStore.write(tokenKey(serverId), token)
+                settingsStore.writeString(lastActiveServerKey, serverId.value)
+                DomainResult.Success(record.toAuthenticatedUser()!!)
+            }
+            is DatasourceResult.Failure -> DomainResult.Failure(auth.error.toDomainError())
+        }
+    }
+
+    override suspend fun logout(serverId: ServerId): DomainResult<Unit> = withStorageErrorMapping {
+        val record = readRecords().find { it.id == serverId.value }
+            ?: return@withStorageErrorMapping DomainResult.Success(Unit)
+        val session = record.session
+        val token = tokenStore.read(tokenKey(serverId))
+        if (session != null && token != null) {
+            val result = datasource.logout(session.toDatasourceSession(serverId, record.baseUrl, token))
+            if (result is DatasourceResult.Failure && result.error !is DatasourceError.InvalidSession) {
+                return@withStorageErrorMapping DomainResult.Failure(result.error.toDomainError())
+            }
+        }
+        tokenStore.write(tokenKey(serverId), null)
+        writeRecord(record.copy(session = null))
+        DomainResult.Success(Unit)
+    }
+
+    private suspend fun readRecords(): List<ServerRecordDto> {
+        val raw = settingsStore.readString(serversKey) ?: return emptyList()
+        return json.decodeFromString(ServerRecordsDto.serializer(), raw).servers
+    }
+
+    private suspend fun writeRecord(record: ServerRecordDto) {
+        val next = readRecords().filterNot { it.id == record.id } + record
+        settingsStore.writeString(serversKey, json.encodeToString(ServerRecordsDto(next)))
+    }
+
+    private suspend inline fun <T> withStorageErrorMapping(block: suspend () -> DomainResult<T>): DomainResult<T> = try {
+        block()
+    } catch (error: Throwable) {
+        DomainResult.Failure(DomainError.ExternalFailure("Server repository storage failure.", error.message))
+    }
+
+    companion object {
+        private const val serversKey = "emby.servers"
+        private const val lastActiveServerKey = "emby.lastActiveServer"
+
+        private val json = Json {
+            ignoreUnknownKeys = true
+            encodeDefaults = false
+        }
+
+        fun tokenKey(serverId: ServerId): String = "emby.token.${serverId.value}"
+
+        fun serverIdFromUrl(serverUrl: String): ServerId = ServerId(
+            "emby-${serverUrl.lowercase().filter { it.isLetterOrDigit() }.ifBlank { "server" }}",
+        )
+
+        fun normalizeServerUrl(serverUrl: String): String? = serverUrl.trim().trimEnd('/').ifBlank { null }
+    }
+}
+
+@Serializable
+private data class ServerRecordsDto(
+    @SerialName("servers") val servers: List<ServerRecordDto> = emptyList(),
+)
+
+@Serializable
+private data class ServerRecordDto(
+    @SerialName("id") val id: String,
+    @SerialName("name") val name: String,
+    @SerialName("baseUrl") val baseUrl: String,
+    @SerialName("type") val type: String,
+    @SerialName("session") val session: SessionRecordDto? = null,
+) {
+    fun toProfile(): ServerProfile = ServerProfile(
+        id = ServerId(id),
+        name = name,
+        baseUrl = baseUrl,
+        type = ServerType.entries.find { it.name == type } ?: ServerType.Unknown,
+    )
+
+    fun toAuthenticatedUser(): AuthenticatedUser? {
+        val activeSession = session ?: return null
+        return AuthenticatedUser(
+            server = toProfile(),
+            profile = UserProfile(
+                id = UserId(activeSession.userId),
+                displayName = activeSession.userName,
+            ),
+            session = AuthSessionRef(activeSession.sessionId),
+        )
+    }
+}
+
+@Serializable
+private data class SessionRecordDto(
+    @SerialName("sessionId") val sessionId: String,
+    @SerialName("userId") val userId: String,
+    @SerialName("userName") val userName: String,
+) {
+    fun toDatasourceSession(
+        serverId: ServerId,
+        serverUrl: String,
+        token: String,
+    ): DatasourceAuthSession = DatasourceAuthSession(
+        sessionId = sessionId,
+        serverId = serverId,
+        serverUrl = serverUrl,
+        user = DatasourceUser(
+            id = UserId(userId),
+            displayName = userName,
+        ),
+        authState = DatasourceAuthState.Authenticated,
+        accessToken = token,
+    )
+}
+
+private fun DatasourceResult<Unit>.toDomainUnit(): DomainResult<Unit> = when (this) {
+    is DatasourceResult.Success -> DomainResult.Success(Unit)
+    is DatasourceResult.Failure -> DomainResult.Failure(error.toDomainError())
+}
+
+private fun DatasourceError.toDomainError(): DomainError = when (this) {
+    is DatasourceError.AuthenticationFailed -> DomainError.Unauthorized(message)
+    is DatasourceError.InvalidSession -> DomainError.Unauthorized(message)
+    is DatasourceError.PermissionDenied -> DomainError.Unauthorized(message)
+    is DatasourceError.Unsupported -> DomainError.Unsupported(message)
+    is DatasourceError.NetworkFailure -> DomainError.ExternalFailure(message, cause)
+    is DatasourceError.ResponseFailure -> DomainError.ExternalFailure(message)
+}

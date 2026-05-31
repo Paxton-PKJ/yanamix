@@ -6,11 +6,13 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import me.paxton.yanamix.domain.error.DomainResult
+import me.paxton.yanamix.domain.repository.ServerLoginRequest
 import me.paxton.yanamix.domain.repository.ServerRepository
+import me.paxton.yanamix.domain.server.ServerProfile
 
 class ServerManagementStateHolder(
     private val serverRepo: ServerRepository,
-    scope: CoroutineScope,
+    private val scope: CoroutineScope,
 ) {
     private val _state = MutableStateFlow<ServerManagementUiState>(ServerManagementUiState.Loading)
     val state: StateFlow<ServerManagementUiState> = _state.asStateFlow()
@@ -20,19 +22,98 @@ class ServerManagementStateHolder(
     }
 
     fun retry() {
-        _state.value = ServerManagementUiState.Loading
-        // launch in init scope; use a fire-and-forget approach via the same pattern
+        scope.launch { load() }
     }
 
-    private suspend fun load() {
+    fun testConnection(serverUrl: String) {
+        scope.launch {
+            val previousServers = currentServers()
+            _state.value = ServerManagementUiState.Content(
+                servers = previousServers,
+                operation = ServerManagementOperation.TestingConnection,
+            )
+            _state.value = when (val result = serverRepo.testConnection(serverUrl)) {
+                is DomainResult.Success -> ServerManagementUiState.Content(
+                    servers = previousServers,
+                    message = "连接测试成功",
+                )
+                is DomainResult.Failure -> ServerManagementUiState.Content(
+                    servers = previousServers,
+                    message = result.error.message,
+                )
+            }
+        }
+    }
+
+    fun login(serverUrl: String, username: String, password: String, onAuthenticated: (ServerProfile) -> Unit) {
+        scope.launch {
+            val previousServers = currentServers()
+            _state.value = ServerManagementUiState.Content(
+                servers = previousServers,
+                operation = ServerManagementOperation.LoggingIn,
+            )
+            when (val result = serverRepo.login(ServerLoginRequest(serverUrl, username, password))) {
+                is DomainResult.Success -> {
+                    load(message = "登录成功")
+                    onAuthenticated(result.value.server)
+                }
+                is DomainResult.Failure -> {
+                    _state.value = ServerManagementUiState.Content(
+                        servers = previousServers,
+                        message = result.error.message,
+                    )
+                }
+            }
+        }
+    }
+
+    fun logout(server: ServerProfile) {
+        scope.launch {
+            val previousServers = currentServers()
+            _state.value = ServerManagementUiState.Content(
+                servers = previousServers,
+                operation = ServerManagementOperation.LoggingOut,
+            )
+            when (val result = serverRepo.logout(server.id)) {
+                is DomainResult.Success -> load(message = "已退出登录")
+                is DomainResult.Failure -> _state.value = ServerManagementUiState.Content(
+                    servers = previousServers,
+                    message = result.error.message,
+                )
+            }
+        }
+    }
+
+    fun activateServer(server: ServerProfile, onActivated: (ServerProfile) -> Unit) {
+        scope.launch {
+            val previousServers = currentServers()
+            when (val result = serverRepo.activateServer(server.id)) {
+                is DomainResult.Success -> onActivated(server)
+                is DomainResult.Failure -> _state.value = ServerManagementUiState.Content(
+                    servers = previousServers,
+                    message = result.error.message,
+                )
+            }
+        }
+    }
+
+    private suspend fun load(message: String? = null) {
         _state.value = ServerManagementUiState.Loading
         when (val result = serverRepo.servers()) {
             is DomainResult.Success -> {
-                _state.value = ServerManagementUiState.Content(servers = result.value)
+                _state.value = ServerManagementUiState.Content(
+                    servers = result.value,
+                    message = message,
+                )
             }
             is DomainResult.Failure -> {
                 _state.value = ServerManagementUiState.Error(result.error.message)
             }
         }
+    }
+
+    private fun currentServers(): List<ServerProfile> = when (val current = _state.value) {
+        is ServerManagementUiState.Content -> current.servers
+        else -> emptyList()
     }
 }

@@ -8,6 +8,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.tooling.preview.Preview
 import me.paxton.yanamix.appshell.PlatformDiagnosticsConfig
 import me.paxton.yanamix.appshell.YanamixApp
+import me.paxton.yanamix.datasource.emby.embyDatasourceModule
 import me.paxton.yanamix.platform.android.androidPlatformModule
 
 class MainActivity : ComponentActivity() {
@@ -18,6 +19,7 @@ class MainActivity : ComponentActivity() {
         setContent {
             YanamixApp(
                 platformModule = androidPlatformModule(applicationContext),
+                datasourceModule = embyDatasourceModule(),
                 platformDiagnosticsConfig = PlatformDiagnosticsConfig.android(
                     platformType = "Android TV 实现 (shared/platform/android)",
                 ),

@@ -96,7 +96,7 @@ class DatasourceContractTest {
             supportsPlayback = PlaybackCapability.DirectStream,
         )
 
-        override suspend fun testConnection(serverId: ServerId): DatasourceResult<Unit> =
+        override suspend fun testConnection(request: DatasourceConnectionRequest): DatasourceResult<Unit> =
             DatasourceResult.Success(Unit)
 
         override suspend fun authenticate(request: DatasourceAuthRequest): DatasourceResult<DatasourceAuthSession> =

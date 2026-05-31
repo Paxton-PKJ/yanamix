@@ -8,6 +8,7 @@ plugins {
 dependencies {
     implementation(project(":shared:app-shell"))
     implementation(project(":shared:platform:desktop"))
+    implementation(project(":datasource:emby"))
 
     implementation(compose.desktop.currentOs)
     implementation(libs.kotlinx.coroutinesSwing)
