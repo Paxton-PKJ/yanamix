@@ -9,6 +9,7 @@ internal data class EmbyBaseItemDto(
     @SerialName("Name") val name: String? = null,
     @SerialName("OriginalTitle") val originalTitle: String? = null,
     @SerialName("Type") val type: String? = null,
+    @SerialName("CollectionType") val collectionType: String? = null,
     @SerialName("ParentId") val parentId: String? = null,
     @SerialName("SeriesId") val seriesId: String? = null,
     @SerialName("SeasonId") val seasonId: String? = null,

@@ -122,12 +122,12 @@ class RealServerRepositoryTest {
 
         override suspend fun logout(session: DatasourceAuthSession): DatasourceResult<Unit> = DatasourceResult.Success(Unit)
 
-        override suspend fun libraries(query: LibraryQuery): DatasourceResult<List<LibrarySummary>> = unsupported()
-        override suspend fun latest(query: MediaQuery): DatasourceResult<PagedResult<MediaItem>> = unsupported()
-        override suspend fun browse(query: MediaQuery): DatasourceResult<PagedResult<MediaItem>> = unsupported()
-        override suspend fun search(query: SearchQuery): DatasourceResult<PagedResult<MediaItem>> = unsupported()
-        override suspend fun details(ref: MediaRef): DatasourceResult<MediaDetail> = unsupported()
-        override suspend fun playback(ref: MediaRef): DatasourceResult<DatasourcePlayback> = unsupported()
+        override suspend fun libraries(session: DatasourceAuthSession, query: LibraryQuery): DatasourceResult<List<LibrarySummary>> = unsupported()
+        override suspend fun latest(session: DatasourceAuthSession, query: MediaQuery): DatasourceResult<PagedResult<MediaItem>> = unsupported()
+        override suspend fun browse(session: DatasourceAuthSession, query: MediaQuery): DatasourceResult<PagedResult<MediaItem>> = unsupported()
+        override suspend fun search(session: DatasourceAuthSession, query: SearchQuery): DatasourceResult<PagedResult<MediaItem>> = unsupported()
+        override suspend fun details(session: DatasourceAuthSession, ref: MediaRef): DatasourceResult<MediaDetail> = unsupported()
+        override suspend fun playback(session: DatasourceAuthSession, ref: MediaRef): DatasourceResult<DatasourcePlayback> = unsupported()
         override fun playbackReporter(session: DatasourceAuthSession): DatasourcePlaybackReporter? = null
 
         private fun unsupported(): DatasourceResult.Failure = DatasourceResult.Failure(DatasourceError.Unsupported("not needed"))

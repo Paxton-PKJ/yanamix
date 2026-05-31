@@ -16,6 +16,11 @@
 - `shared/data` 新增真实 `RealServerRepository`，负责组合 `MediaDatasource`、`SettingsStore`、`TokenStore`，保存 server profile、session metadata、last active server 与 token。
 - 正式 app 入口按 ADR-0008 传入 `embyDatasourceModule()`；app-shell 根据是否传入 datasource module 选择真实 data module 或 fake data module。
 
+补充决策（2026-05-31）:
+
+- `MediaDatasource.libraries/latest/browse/search/details/playback` 增加显式 `DatasourceAuthSession` 参数。原因：Emby 媒体读取端点需要 `UserId` 与 token，`MediaQuery` / `MediaRef` 只表达 domain 读取条件，不承载认证上下文；session 由 `shared/data` 从 `SettingsStore` + `TokenStore` 恢复后传入 datasource。
+- `MediaItem` 增加通用 `watchedState: WatchedState?` 字段，用于承载 Stage 4 从 Emby `UserData` 读取到的 resume / watched 语义。字段类型来自 domain playback 模型，不暴露 Emby DTO 或字段名。
+
 ### 后果
 
 正面:
@@ -23,11 +28,13 @@
 - Server management feature 可以完成 4.3 主链路操作，同时保持 feature 与 Emby/Ktor/platform 实现解耦。
 - token 不写入普通 UI state、日志或 settings；持久化只进入 `TokenStore`。
 - 后续 4.4+ 可以复用已保存的 server/session 信息继续实现媒体库、搜索和详情。
+- 媒体读取能力获得显式认证上下文，避免 datasource 内部维护隐藏登录态或通过 serverId 反查平台存储。
 
 负面/风险:
 
 - domain repository 与 datasource-api 都发生最小契约增量，需要同步 fake 实现与测试。
 - 当前 server/session 持久化使用 JSON 写入 `SettingsStore`，后续如接 SQLDelight 或多 datasource 账户体系，可能需要迁移存储结构。
+- `RealMediaRepository` 需要读取与 `RealServerRepository` 相同的 session metadata JSON；若后续存储结构迁移，应把 server/session record 读取收敛成共享 data 内部组件。
 
 ### 验证
 
@@ -36,3 +43,4 @@
 - `:shared:data:build`
 - `:datasource:emby:build`
 - `:shared:feature:server-management:build`
+- `:shared:feature:library:build`

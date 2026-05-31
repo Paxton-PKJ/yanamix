@@ -83,6 +83,8 @@
 > v1.1：阶段 4 的有效装配模型以 ADR-0008 为准：app 入口依赖并调用 `datasource:emby` 的公开 DI module 工厂，然后把 module 传入 app-shell；app-shell 负责组合 Koin，但不 import `datasource:emby`。
 >
 > v1.1：UserData 归属以 ADR-0009 为准：阶段 4 读取 Emby UserData 并映射到 domain 可表达的 resume / watched 状态；写入、同步、阈值和上报属于阶段 5。
+>
+> v1.5：4.4 媒体读取的有效认证模型以 ADR-0010 补充决策为准：`shared/data` 从 `SettingsStore` + `TokenStore` 恢复 `DatasourceAuthSession`，显式传给 `MediaDatasource.libraries/latest/browse/search/details/playback`；datasource 不维护隐藏登录态。`MediaItem.watchedState` 承载 Stage 4 列表条目的通用 resume / watched 语义。
 
 ### 4.1 协议参考与前置清理
 
@@ -173,6 +175,8 @@ datasource/emby/src/commonMain/kotlin/me/paxton/yanamix/datasource/emby/
 - feature 不直接依赖 `datasource/emby`、Ktor 或平台实现。
 
 ### 4.4 媒体库与首页基础分组
+
+> v1.5：4.4 已完成媒体库与首页基础分组任务留痕。`datasource/emby` 已实现 `GET /Users/{UserId}/Views` 到 `LibrarySummary` 的映射，以及 `GET /Users/{UserId}/Items` 到 `MediaItem` 的映射；图片 URL 通过 `/Items/{Id}/Images/{Type}` 生成，不把 token 放入 UI 文本；`RunTimeTicks` / `PlaybackPositionTicks` 已转换为 `Duration`；`Played` / `PlayCount` / resume position 映射到 `MediaItem.watchedState`。`shared/data` 新增 `RealMediaRepository`，从已保存 session metadata 与 `TokenStore` 恢复 `DatasourceAuthSession` 后调用 datasource；真实 data module 改为使用该 repository。`LibraryStateHolder.retry()` 已改为重新发起加载，库内 browse 失败会显示错误而不是伪装为空列表；Library 页面移除“当前为假数据”提示。`latest(query)` 当前按 4.4 计划不扩展首页范围，继续复用 `browse` 提供库分组内容。`IsFavorite` 因当前 domain 暂无收藏承载字段，已记录到 `docs/stage-follow-ups.md` 留待后续补充。验证 `./gradlew.bat :datasource:datasource-api:build :shared:domain:build :shared:data:build :datasource:emby:build :shared:feature:library:build :shared:app-shell:build --quiet --console=plain` 输出 `BUILD_OK`。本次未新增业务层固定超时、重试上限、截断、静默 fallback 或伪成功错误处理。
 
 目标：让 Library 使用真实 Emby 数据展示基础媒体库内容。
 
@@ -471,3 +475,4 @@ Select-String -Path datasource\emby\src\**\*.kt,shared\data\src\**\*.kt -Pattern
 | 2026-05-31 | v1.2 | 完成 4.1 协议参考与前置清理记录 | 固定 Emby SDK 本地参考路径，并把 S4 端点、参数和字段核对结果沉淀到 `docs/protocols/01-emby.md` |
 | 2026-05-31 | v1.3 | 完成 4.2 Emby HTTP 基础设施任务留痕 | 记录 Ktor / kotlinx.serialization 依赖、Emby HTTP client、认证 header、endpoint、错误映射、基础 DTO 与测试验证已落地，补齐阶段计划可追溯性 |
 | 2026-05-31 | v1.4 | 完成 4.3 连接测试、登录与 session 持久化任务留痕 | 记录 Emby auth、真实 ServerRepository、token/session/last active server 持久化、Server management 接线与验证结果已落地 |
+| 2026-05-31 | v1.5 | 完成 4.4 媒体库与首页基础分组，并补充媒体读取显式 session 契约，见 ADR-0010 | Emby 媒体读取需要 userId/token；同时记录 Library 真实数据接线、UserData 读取映射、retry 修复与验证结果 |

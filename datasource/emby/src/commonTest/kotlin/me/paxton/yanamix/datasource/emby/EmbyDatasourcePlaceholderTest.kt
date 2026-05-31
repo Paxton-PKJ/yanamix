@@ -67,42 +67,42 @@ class EmbyDatasourcePlaceholderTest {
 
     @Test
     fun librariesReturnsUnsupported() {
-        val result = runSuspend { datasource.libraries(LibraryQuery(serverId = serverId)) }
+        val result = runSuspend { datasource.libraries(fakeSession(), LibraryQuery(serverId = serverId)) }
         assertIs<DatasourceResult.Failure>(result)
-        assertIs<DatasourceError.Unsupported>(result.error)
+        assertIs<DatasourceError.InvalidSession>(result.error)
     }
 
     @Test
     fun latestReturnsUnsupported() {
-        val result = runSuspend { datasource.latest(MediaQuery(serverId = serverId)) }
+        val result = runSuspend { datasource.latest(fakeSession(), MediaQuery(serverId = serverId)) }
         assertIs<DatasourceResult.Failure>(result)
-        assertIs<DatasourceError.Unsupported>(result.error)
+        assertIs<DatasourceError.InvalidSession>(result.error)
     }
 
     @Test
     fun browseReturnsUnsupported() {
-        val result = runSuspend { datasource.browse(MediaQuery(serverId = serverId)) }
+        val result = runSuspend { datasource.browse(fakeSession(), MediaQuery(serverId = serverId)) }
         assertIs<DatasourceResult.Failure>(result)
-        assertIs<DatasourceError.Unsupported>(result.error)
+        assertIs<DatasourceError.InvalidSession>(result.error)
     }
 
     @Test
     fun searchReturnsUnsupported() {
-        val result = runSuspend { datasource.search(SearchQuery(serverId = serverId, keyword = "test")) }
+        val result = runSuspend { datasource.search(fakeSession(), SearchQuery(serverId = serverId, keyword = "test")) }
         assertIs<DatasourceResult.Failure>(result)
         assertIs<DatasourceError.Unsupported>(result.error)
     }
 
     @Test
     fun detailsReturnsUnsupported() {
-        val result = runSuspend { datasource.details(mediaRef) }
+        val result = runSuspend { datasource.details(fakeSession(), mediaRef) }
         assertIs<DatasourceResult.Failure>(result)
         assertIs<DatasourceError.Unsupported>(result.error)
     }
 
     @Test
     fun playbackReturnsUnsupported() {
-        val result = runSuspend { datasource.playback(mediaRef) }
+        val result = runSuspend { datasource.playback(fakeSession(), mediaRef) }
         assertIs<DatasourceResult.Failure>(result)
         assertIs<DatasourceError.Unsupported>(result.error)
     }

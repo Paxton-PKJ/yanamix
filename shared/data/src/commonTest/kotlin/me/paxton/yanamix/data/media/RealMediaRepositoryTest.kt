@@ -1,0 +1,116 @@
+package me.paxton.yanamix.data.media
+
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertIs
+import kotlinx.coroutines.test.runTest
+import me.paxton.yanamix.data.server.RealServerRepository
+import me.paxton.yanamix.datasource.api.DatasourceAuthRequest
+import me.paxton.yanamix.datasource.api.DatasourceAuthSession
+import me.paxton.yanamix.datasource.api.DatasourceCapabilities
+import me.paxton.yanamix.datasource.api.DatasourceConnectionRequest
+import me.paxton.yanamix.datasource.api.DatasourceError
+import me.paxton.yanamix.datasource.api.DatasourceIdentity
+import me.paxton.yanamix.datasource.api.DatasourceId
+import me.paxton.yanamix.datasource.api.DatasourceKind
+import me.paxton.yanamix.datasource.api.DatasourcePlayback
+import me.paxton.yanamix.datasource.api.DatasourcePlaybackReporter
+import me.paxton.yanamix.datasource.api.DatasourceResult
+import me.paxton.yanamix.datasource.api.MediaDatasource
+import me.paxton.yanamix.datasource.api.PagedResult
+import me.paxton.yanamix.domain.error.DomainError
+import me.paxton.yanamix.domain.error.DomainResult
+import me.paxton.yanamix.domain.id.LibraryId
+import me.paxton.yanamix.domain.id.MediaId
+import me.paxton.yanamix.domain.id.MediaRef
+import me.paxton.yanamix.domain.id.ServerId
+import me.paxton.yanamix.domain.media.LibraryQuery
+import me.paxton.yanamix.domain.media.LibrarySummary
+import me.paxton.yanamix.domain.media.MediaDetail
+import me.paxton.yanamix.domain.media.MediaItem
+import me.paxton.yanamix.domain.media.MediaQuery
+import me.paxton.yanamix.domain.media.MediaType
+import me.paxton.yanamix.domain.media.SearchQuery
+import me.paxton.yanamix.platform.api.storage.SettingsStore
+import me.paxton.yanamix.platform.api.storage.TokenStore
+
+class RealMediaRepositoryTest {
+    @Test
+    fun librariesAndBrowseUseStoredSession() = runTest {
+        val serverId = ServerId("server-1")
+        val settingsStore = MemorySettingsStore()
+        val tokenStore = MemoryTokenStore()
+        settingsStore.writeString(
+            "emby.servers",
+            """
+            {"servers":[{"id":"server-1","baseUrl":"https://example.test","session":{"sessionId":"session-1","userId":"user-1","userName":"Demo"}}]}
+            """.trimIndent(),
+        )
+        tokenStore.write(RealServerRepository.tokenKey(serverId), "token-1")
+        val repository = RealMediaRepository(FakeLibraryDatasource(), settingsStore, tokenStore)
+
+        val libraries = assertIs<DomainResult.Success<List<LibrarySummary>>>(repository.libraries(LibraryQuery(serverId)))
+        val browse = assertIs<DomainResult.Success<List<MediaItem>>>(repository.browse(MediaQuery(serverId, LibraryId("library-1"))))
+
+        assertEquals("library-1", libraries.value.first().id.value)
+        assertEquals("media-1", browse.value.first().ref.mediaId.value)
+    }
+
+    @Test
+    fun browseWithoutStoredSessionReturnsUnauthorized() = runTest {
+        val repository = RealMediaRepository(FakeLibraryDatasource(), MemorySettingsStore(), MemoryTokenStore())
+
+        val result = repository.browse(MediaQuery(ServerId("missing-server")))
+
+        val failure = assertIs<DomainResult.Failure>(result)
+        assertIs<DomainError.Unauthorized>(failure.error)
+    }
+
+    private class FakeLibraryDatasource : MediaDatasource {
+        override val identity = DatasourceIdentity(DatasourceId("emby"), DatasourceKind.MediaServer, "Emby")
+        override val capabilities = DatasourceCapabilities()
+
+        override suspend fun testConnection(request: DatasourceConnectionRequest): DatasourceResult<Unit> = DatasourceResult.Success(Unit)
+        override suspend fun authenticate(request: DatasourceAuthRequest): DatasourceResult<DatasourceAuthSession> = unsupported()
+        override suspend fun restoreSession(session: DatasourceAuthSession): DatasourceResult<DatasourceAuthSession> = DatasourceResult.Success(session)
+        override suspend fun logout(session: DatasourceAuthSession): DatasourceResult<Unit> = DatasourceResult.Success(Unit)
+
+        override suspend fun libraries(session: DatasourceAuthSession, query: LibraryQuery): DatasourceResult<List<LibrarySummary>> = DatasourceResult.Success(
+            listOf(LibrarySummary(LibraryId("library-1"), query.serverId, "Movies", setOf(MediaType.Movie))),
+        )
+
+        override suspend fun latest(session: DatasourceAuthSession, query: MediaQuery): DatasourceResult<PagedResult<MediaItem>> = browse(session, query)
+
+        override suspend fun browse(session: DatasourceAuthSession, query: MediaQuery): DatasourceResult<PagedResult<MediaItem>> = DatasourceResult.Success(
+            PagedResult(listOf(MediaItem(MediaRef(query.serverId, MediaId("media-1")), "Movie", MediaType.Movie, query.libraryId))),
+        )
+
+        override suspend fun search(session: DatasourceAuthSession, query: SearchQuery): DatasourceResult<PagedResult<MediaItem>> = unsupported()
+        override suspend fun details(session: DatasourceAuthSession, ref: MediaRef): DatasourceResult<MediaDetail> = unsupported()
+        override suspend fun playback(session: DatasourceAuthSession, ref: MediaRef): DatasourceResult<DatasourcePlayback> = unsupported()
+        override fun playbackReporter(session: DatasourceAuthSession): DatasourcePlaybackReporter? = null
+
+        private fun unsupported(): DatasourceResult.Failure = DatasourceResult.Failure(DatasourceError.Unsupported("not needed"))
+    }
+
+    private class MemoryTokenStore : TokenStore {
+        private val values = mutableMapOf<String, String>()
+        override suspend fun read(key: String): String? = values[key]
+        override suspend fun write(key: String, value: String?) {
+            if (value == null) values.remove(key) else values[key] = value
+        }
+    }
+
+    private class MemorySettingsStore : SettingsStore {
+        private val strings = mutableMapOf<String, String>()
+        private val booleans = mutableMapOf<String, Boolean>()
+        override suspend fun readString(key: String): String? = strings[key]
+        override suspend fun writeString(key: String, value: String?) {
+            if (value == null) strings.remove(key) else strings[key] = value
+        }
+        override suspend fun readBoolean(key: String): Boolean? = booleans[key]
+        override suspend fun writeBoolean(key: String, value: Boolean?) {
+            if (value == null) booleans.remove(key) else booleans[key] = value
+        }
+    }
+}

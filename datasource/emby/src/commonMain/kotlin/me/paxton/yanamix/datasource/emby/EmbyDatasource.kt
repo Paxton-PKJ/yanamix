@@ -15,16 +15,22 @@ import me.paxton.yanamix.datasource.api.DatasourceResult
 import me.paxton.yanamix.datasource.api.DatasourceUser
 import me.paxton.yanamix.datasource.emby.dto.EmbyAuthenticateByNameRequestDto
 import me.paxton.yanamix.datasource.emby.dto.EmbyAuthenticationResultDto
+import me.paxton.yanamix.datasource.emby.dto.EmbyBaseItemDto
 import me.paxton.yanamix.datasource.emby.dto.EmbyPublicSystemInfoDto
+import me.paxton.yanamix.datasource.emby.dto.EmbyQueryResultDto
 import me.paxton.yanamix.datasource.emby.dto.EmbySystemInfoDto
 import me.paxton.yanamix.datasource.emby.http.EmbyAuthContext
 import me.paxton.yanamix.datasource.emby.http.EmbyClientProfile
 import me.paxton.yanamix.datasource.emby.http.EmbyEndpoint
 import me.paxton.yanamix.datasource.emby.http.EmbyHttpClient
+import me.paxton.yanamix.datasource.emby.http.EmbyQueryParameter
 import me.paxton.yanamix.datasource.emby.http.EmbyRequest
 import me.paxton.yanamix.datasource.emby.http.EmbyUnauthorizedStrategy
 import me.paxton.yanamix.datasource.emby.http.get
 import me.paxton.yanamix.datasource.emby.http.post
+import me.paxton.yanamix.datasource.emby.mapper.imageUrl
+import me.paxton.yanamix.datasource.emby.mapper.toLibrarySummary
+import me.paxton.yanamix.datasource.emby.mapper.toMediaItem
 import me.paxton.yanamix.datasource.api.MediaDatasource
 import me.paxton.yanamix.datasource.api.PagedResult
 import me.paxton.yanamix.datasource.api.PlaybackCapability
@@ -131,28 +137,128 @@ internal class EmbyDatasource(
         )
     }
 
-    override suspend fun libraries(query: LibraryQuery): DatasourceResult<List<LibrarySummary>> =
+    override suspend fun libraries(
+        session: DatasourceAuthSession,
+        query: LibraryQuery,
+    ): DatasourceResult<List<LibrarySummary>> {
+        val context = authContext(session) ?: return missingTokenFailure()
+        val client = clientFactory(session.serverUrl, clientProfile, logger)
+        val result = client.send<EmbyQueryResultDto<EmbyBaseItemDto>>(
+            request = EmbyRequest.get(
+                endpoint = EmbyEndpoint.userViews(session.user.id.value),
+                queryParameters = listOf(EmbyQueryParameter("IncludeExternalContent", "false")),
+            ),
+            authContext = context,
+        )
+        return when (result) {
+            is DatasourceResult.Success -> DatasourceResult.Success(
+                result.value.items.mapNotNull { it.toLibrarySummary(query.serverId) }.filter { library ->
+                    query.mediaTypes.isEmpty() || library.supportedTypes.isEmpty() || library.supportedTypes.any { it in query.mediaTypes }
+                },
+            )
+            is DatasourceResult.Failure -> result
+        }
+    }
+
+    override suspend fun latest(
+        session: DatasourceAuthSession,
+        query: MediaQuery,
+    ): DatasourceResult<PagedResult<MediaItem>> = browse(session, query)
+
+    override suspend fun browse(
+        session: DatasourceAuthSession,
+        query: MediaQuery,
+    ): DatasourceResult<PagedResult<MediaItem>> {
+        val context = authContext(session) ?: return missingTokenFailure()
+        val client = clientFactory(session.serverUrl, clientProfile, logger)
+        val result = client.send<EmbyQueryResultDto<EmbyBaseItemDto>>(
+            request = EmbyRequest.get(
+                endpoint = EmbyEndpoint.userItems(session.user.id.value),
+                queryParameters = query.toEmbyItemQueryParameters(),
+            ),
+            authContext = context,
+        )
+        return when (result) {
+            is DatasourceResult.Success -> DatasourceResult.Success(
+                PagedResult(
+                    items = result.value.items.mapNotNull { item ->
+                        item.toMediaItem(
+                            serverId = query.serverId,
+                            userId = session.user.id,
+                            imageUrlFactory = client::imageUrl,
+                        )
+                    },
+                ),
+            )
+            is DatasourceResult.Failure -> result
+        }
+    }
+
+    override suspend fun search(session: DatasourceAuthSession, query: SearchQuery): DatasourceResult<PagedResult<MediaItem>> =
         unsupported()
 
-    override suspend fun latest(query: MediaQuery): DatasourceResult<PagedResult<MediaItem>> =
+    override suspend fun details(session: DatasourceAuthSession, ref: MediaRef): DatasourceResult<MediaDetail> =
         unsupported()
 
-    override suspend fun browse(query: MediaQuery): DatasourceResult<PagedResult<MediaItem>> =
-        unsupported()
-
-    override suspend fun search(query: SearchQuery): DatasourceResult<PagedResult<MediaItem>> =
-        unsupported()
-
-    override suspend fun details(ref: MediaRef): DatasourceResult<MediaDetail> =
-        unsupported()
-
-    override suspend fun playback(ref: MediaRef): DatasourceResult<DatasourcePlayback> =
+    override suspend fun playback(session: DatasourceAuthSession, ref: MediaRef): DatasourceResult<DatasourcePlayback> =
         unsupported()
 
     override fun playbackReporter(session: DatasourceAuthSession): DatasourcePlaybackReporter? = null
 
     private fun unsupported(): DatasourceResult.Failure =
         DatasourceResult.Failure(DatasourceError.Unsupported("Emby datasource is a placeholder and is not implemented yet."))
+
+    private fun authContext(session: DatasourceAuthSession): EmbyAuthContext? {
+        val token = session.accessToken ?: return null
+        return EmbyAuthContext(
+            userId = session.user.id,
+            accessToken = token,
+        )
+    }
+
+    private fun <T> missingTokenFailure(): DatasourceResult<T> =
+        DatasourceResult.Failure(DatasourceError.InvalidSession("Missing Emby access token."))
+
+    private fun MediaQuery.toEmbyItemQueryParameters(): List<EmbyQueryParameter> = buildList {
+        libraryId?.let { add(EmbyQueryParameter("ParentId", it.value)) }
+        mediaTypes.toIncludeItemTypes()?.let { add(EmbyQueryParameter("IncludeItemTypes", it)) }
+        if (libraryId != null) add(EmbyQueryParameter("Recursive", "true"))
+        add(EmbyQueryParameter("EnableUserData", "true"))
+        add(EmbyQueryParameter("EnableImages", "true"))
+        add(EmbyQueryParameter("Fields", "Overview,PrimaryImageAspectRatio,ProviderIds"))
+        page.offset.takeIf { it > 0 }?.let { add(EmbyQueryParameter("StartIndex", it.toString())) }
+        page.limit?.let { add(EmbyQueryParameter("Limit", it.toString())) }
+        sort?.let { mediaSort ->
+            add(EmbyQueryParameter("SortBy", mediaSort.field.toEmbySortField()))
+            add(EmbyQueryParameter("SortOrder", mediaSort.direction.toEmbySortOrder()))
+        }
+    }
+
+    private fun Set<me.paxton.yanamix.domain.media.MediaType>.toIncludeItemTypes(): String? =
+        mapNotNull { type ->
+            when (type) {
+                me.paxton.yanamix.domain.media.MediaType.Movie -> "Movie"
+                me.paxton.yanamix.domain.media.MediaType.Series -> "Series"
+                me.paxton.yanamix.domain.media.MediaType.Season -> "Season"
+                me.paxton.yanamix.domain.media.MediaType.Episode -> "Episode"
+                me.paxton.yanamix.domain.media.MediaType.Collection -> "BoxSet"
+                me.paxton.yanamix.domain.media.MediaType.Folder,
+                me.paxton.yanamix.domain.media.MediaType.Unknown -> null
+            }
+        }.takeIf { it.isNotEmpty() }?.joinToString(",")
+
+    private fun me.paxton.yanamix.domain.media.MediaSortField.toEmbySortField(): String = when (this) {
+        me.paxton.yanamix.domain.media.MediaSortField.Title -> "SortName"
+        me.paxton.yanamix.domain.media.MediaSortField.CreatedAt -> "DateCreated"
+        me.paxton.yanamix.domain.media.MediaSortField.UpdatedAt -> "DateLastContentAdded"
+        me.paxton.yanamix.domain.media.MediaSortField.ReleaseDate -> "PremiereDate"
+        me.paxton.yanamix.domain.media.MediaSortField.Runtime -> "Runtime"
+    }
+
+    private fun me.paxton.yanamix.domain.media.SortDirection.toEmbySortOrder(): String = when (this) {
+        me.paxton.yanamix.domain.media.SortDirection.Ascending -> "Ascending"
+        me.paxton.yanamix.domain.media.SortDirection.Descending -> "Descending"
+    }
 
     private fun EmbyAuthenticationResultDto.toSession(
         serverId: ServerId,

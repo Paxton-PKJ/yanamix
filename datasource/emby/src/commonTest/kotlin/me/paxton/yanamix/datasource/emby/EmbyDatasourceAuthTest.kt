@@ -12,6 +12,8 @@ import io.ktor.serialization.kotlinx.json.json
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertIs
+import kotlin.test.assertNotNull
+import kotlin.test.assertTrue
 import kotlinx.coroutines.test.runTest
 import me.paxton.yanamix.datasource.api.DatasourceAuthRequest
 import me.paxton.yanamix.datasource.api.DatasourceAuthSession
@@ -20,9 +22,16 @@ import me.paxton.yanamix.datasource.api.DatasourceConnectionRequest
 import me.paxton.yanamix.datasource.api.DatasourceError
 import me.paxton.yanamix.datasource.api.DatasourceResult
 import me.paxton.yanamix.datasource.api.DatasourceUser
+import me.paxton.yanamix.datasource.api.PagedResult
 import me.paxton.yanamix.datasource.emby.http.EmbyClientProfile
 import me.paxton.yanamix.datasource.emby.http.EmbyHttpClient
 import me.paxton.yanamix.datasource.emby.http.embyJson
+import me.paxton.yanamix.domain.media.LibraryQuery
+import me.paxton.yanamix.domain.media.LibrarySummary
+import me.paxton.yanamix.domain.media.MediaItem
+import me.paxton.yanamix.domain.media.MediaQuery
+import me.paxton.yanamix.domain.media.MediaType
+import me.paxton.yanamix.domain.playback.WatchStatus
 import me.paxton.yanamix.domain.id.ServerId
 import me.paxton.yanamix.domain.id.UserId
 
@@ -75,6 +84,40 @@ class EmbyDatasourceAuthTest {
         assertIs<DatasourceError.AuthenticationFailed>(failure.error)
     }
 
+    @Test
+    fun librariesMapsUserViewsToLibrarySummaries() = runTest {
+        val datasource = datasourceWith(HttpStatusCode.OK, viewsResponse)
+
+        val result = datasource.libraries(session(), LibraryQuery(ServerId("server-1"), setOf(MediaType.Movie)))
+
+        val success = assertIs<DatasourceResult.Success<List<LibrarySummary>>>(result)
+        assertEquals(1, success.value.size)
+        assertEquals("library-movies", success.value.first().id.value)
+        assertEquals("Movies", success.value.first().name)
+        assertEquals(setOf(MediaType.Movie), success.value.first().supportedTypes)
+    }
+
+    @Test
+    fun browseMapsItemsImagesTicksAndUserData() = runTest {
+        val datasource = datasourceWith(HttpStatusCode.OK, itemsResponse)
+
+        val result = datasource.browse(session(), MediaQuery(ServerId("server-1"), libraryId = me.paxton.yanamix.domain.id.LibraryId("library-movies")))
+
+        val success = assertIs<DatasourceResult.Success<PagedResult<MediaItem>>>(result)
+        assertEquals(1, success.value.items.size)
+        val item = success.value.items.first()
+        assertEquals("movie-1", item.ref.mediaId.value)
+        assertEquals("Example Movie", item.title)
+        assertEquals(MediaType.Movie, item.type)
+        assertEquals(90, item.runtime?.inWholeMinutes)
+        assertTrue(item.images.first().url.startsWith("https://example.test/Items/movie-1/Images/Primary"))
+        assertTrue(item.images.first().url.contains("Tag=primary-tag"))
+        val watchedState = assertNotNull(item.watchedState)
+        assertEquals(WatchStatus.InProgress, watchedState.status)
+        assertEquals(5, watchedState.position?.position?.inWholeMinutes)
+        assertEquals(90, watchedState.position?.duration?.inWholeMinutes)
+    }
+
     private fun datasourceWith(status: HttpStatusCode, content: String): EmbyDatasource = EmbyDatasource(
         clientProfile = profile,
         clientFactory = { baseUrl, clientProfile, _ ->
@@ -114,5 +157,38 @@ class EmbyDatasourceAuthTest {
               "SessionInfo": { "Id": "session-1", "UserId": "user-1" }
             }
         """
+
+                const val viewsResponse = """
+                        {
+                            "Items": [
+                                { "Id": "library-movies", "Name": "Movies", "Type": "CollectionFolder", "CollectionType": "movies" },
+                                { "Id": "library-series", "Name": "Shows", "Type": "CollectionFolder", "CollectionType": "tvshows" }
+                            ],
+                            "TotalRecordCount": 2
+                        }
+                """
+
+                const val itemsResponse = """
+                        {
+                            "Items": [
+                                {
+                                    "Id": "movie-1",
+                                    "Name": "Example Movie",
+                                    "Type": "Movie",
+                                    "ParentId": "library-movies",
+                                    "Overview": "Example overview",
+                                    "RunTimeTicks": 54000000000,
+                                    "ProductionYear": 2024,
+                                    "ImageTags": { "Primary": "primary-tag" },
+                                    "UserData": {
+                                        "PlaybackPositionTicks": 3000000000,
+                                        "Played": false,
+                                        "PlayCount": 0
+                                    }
+                                }
+                            ],
+                            "TotalRecordCount": 1
+                        }
+                """
     }
 }

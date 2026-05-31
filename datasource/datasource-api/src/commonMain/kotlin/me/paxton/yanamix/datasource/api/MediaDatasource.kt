@@ -22,17 +22,17 @@ interface MediaDatasource {
 
     suspend fun logout(session: DatasourceAuthSession): DatasourceResult<Unit>
 
-    suspend fun libraries(query: LibraryQuery): DatasourceResult<List<LibrarySummary>>
+    suspend fun libraries(session: DatasourceAuthSession, query: LibraryQuery): DatasourceResult<List<LibrarySummary>>
 
-    suspend fun latest(query: MediaQuery): DatasourceResult<PagedResult<MediaItem>>
+    suspend fun latest(session: DatasourceAuthSession, query: MediaQuery): DatasourceResult<PagedResult<MediaItem>>
 
-    suspend fun browse(query: MediaQuery): DatasourceResult<PagedResult<MediaItem>>
+    suspend fun browse(session: DatasourceAuthSession, query: MediaQuery): DatasourceResult<PagedResult<MediaItem>>
 
-    suspend fun search(query: SearchQuery): DatasourceResult<PagedResult<MediaItem>>
+    suspend fun search(session: DatasourceAuthSession, query: SearchQuery): DatasourceResult<PagedResult<MediaItem>>
 
-    suspend fun details(ref: MediaRef): DatasourceResult<MediaDetail>
+    suspend fun details(session: DatasourceAuthSession, ref: MediaRef): DatasourceResult<MediaDetail>
 
-    suspend fun playback(ref: MediaRef): DatasourceResult<DatasourcePlayback>
+    suspend fun playback(session: DatasourceAuthSession, ref: MediaRef): DatasourceResult<DatasourcePlayback>
 
     fun playbackReporter(session: DatasourceAuthSession): DatasourcePlaybackReporter?
 }

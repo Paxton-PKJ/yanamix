@@ -26,10 +26,18 @@ class DatasourceContractTest {
         val serverId = ServerId("server-1")
         val ref = MediaRef(serverId = serverId, mediaId = MediaId("media-1"))
 
-        val browse = runSuspend { datasource.browse(MediaQuery(serverId = serverId)) }
-        val detail = runSuspend { datasource.details(ref) }
+        val session = DatasourceAuthSession(
+            sessionId = "session-1",
+            serverId = serverId,
+            user = DatasourceUser(me.paxton.yanamix.domain.id.UserId("user-1"), "Demo"),
+            authState = DatasourceAuthState.Authenticated,
+            accessToken = "token-1",
+        )
+
+        val browse = runSuspend { datasource.browse(session, MediaQuery(serverId = serverId)) }
+        val detail = runSuspend { datasource.details(session, ref) }
         val search = runSuspend {
-            datasource.search(SearchQuery(serverId = serverId, keyword = "movie"))
+            datasource.search(session, SearchQuery(serverId = serverId, keyword = "movie"))
         }
 
         assertIs<DatasourceResult.Success<PagedResult<MediaItem>>>(browse)
@@ -45,7 +53,16 @@ class DatasourceContractTest {
         val datasource = FakeDatasource()
         val ref = MediaRef(serverId = ServerId("server-1"), mediaId = MediaId("media-1"))
         val result = runSuspend {
-            datasource.playback(ref)
+            datasource.playback(
+                DatasourceAuthSession(
+                    sessionId = "session-1",
+                    serverId = ref.serverId,
+                    user = DatasourceUser(me.paxton.yanamix.domain.id.UserId("user-1"), "Demo"),
+                    authState = DatasourceAuthState.Authenticated,
+                    accessToken = "token-1",
+                ),
+                ref,
+            )
         }
 
         assertIs<DatasourceResult.Success<DatasourcePlayback>>(result)
@@ -108,19 +125,19 @@ class DatasourceContractTest {
         override suspend fun logout(session: DatasourceAuthSession): DatasourceResult<Unit> =
             DatasourceResult.Success(Unit)
 
-        override suspend fun libraries(query: LibraryQuery): DatasourceResult<List<LibrarySummary>> =
+        override suspend fun libraries(session: DatasourceAuthSession, query: LibraryQuery): DatasourceResult<List<LibrarySummary>> =
             DatasourceResult.Success(emptyList())
 
-        override suspend fun latest(query: MediaQuery): DatasourceResult<PagedResult<MediaItem>> =
-            browse(query)
+        override suspend fun latest(session: DatasourceAuthSession, query: MediaQuery): DatasourceResult<PagedResult<MediaItem>> =
+            browse(session, query)
 
-        override suspend fun browse(query: MediaQuery): DatasourceResult<PagedResult<MediaItem>> =
+        override suspend fun browse(session: DatasourceAuthSession, query: MediaQuery): DatasourceResult<PagedResult<MediaItem>> =
             DatasourceResult.Success(PagedResult(listOf(fakeItem(query.serverId))))
 
-        override suspend fun search(query: SearchQuery): DatasourceResult<PagedResult<MediaItem>> =
+        override suspend fun search(session: DatasourceAuthSession, query: SearchQuery): DatasourceResult<PagedResult<MediaItem>> =
             DatasourceResult.Success(PagedResult(listOf(fakeItem(query.serverId))))
 
-        override suspend fun details(ref: MediaRef): DatasourceResult<MediaDetail> =
+        override suspend fun details(session: DatasourceAuthSession, ref: MediaRef): DatasourceResult<MediaDetail> =
             DatasourceResult.Success(
                 MediaDetail(
                     ref = ref,
@@ -131,7 +148,7 @@ class DatasourceContractTest {
                 ),
             )
 
-        override suspend fun playback(ref: MediaRef): DatasourceResult<DatasourcePlayback> =
+        override suspend fun playback(session: DatasourceAuthSession, ref: MediaRef): DatasourceResult<DatasourcePlayback> =
             DatasourceResult.Success(
                 DatasourcePlayback(
                     serverId = ref.serverId,

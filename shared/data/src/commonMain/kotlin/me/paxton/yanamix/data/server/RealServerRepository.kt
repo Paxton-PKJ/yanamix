@@ -4,6 +4,7 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import me.paxton.yanamix.data.toDomainError
 import me.paxton.yanamix.datasource.api.DatasourceAuthSession
 import me.paxton.yanamix.datasource.api.DatasourceAuthState
 import me.paxton.yanamix.datasource.api.DatasourceConnectionRequest
@@ -252,11 +253,3 @@ private fun DatasourceResult<Unit>.toDomainUnit(): DomainResult<Unit> = when (th
     is DatasourceResult.Failure -> DomainResult.Failure(error.toDomainError())
 }
 
-private fun DatasourceError.toDomainError(): DomainError = when (this) {
-    is DatasourceError.AuthenticationFailed -> DomainError.Unauthorized(message)
-    is DatasourceError.InvalidSession -> DomainError.Unauthorized(message)
-    is DatasourceError.PermissionDenied -> DomainError.Unauthorized(message)
-    is DatasourceError.Unsupported -> DomainError.Unsupported(message)
-    is DatasourceError.NetworkFailure -> DomainError.ExternalFailure(message, cause)
-    is DatasourceError.ResponseFailure -> DomainError.ExternalFailure(message)
-}

@@ -14,7 +14,7 @@ import me.paxton.yanamix.domain.repository.MediaRepository
 class LibraryStateHolder(
     private val mediaRepo: MediaRepository,
     private val serverId: ServerId,
-    scope: CoroutineScope,
+    private val scope: CoroutineScope,
 ) {
     private val _state = MutableStateFlow<LibraryUiState>(LibraryUiState.Loading)
     val state: StateFlow<LibraryUiState> = _state.asStateFlow()
@@ -24,7 +24,7 @@ class LibraryStateHolder(
     }
 
     fun retry() {
-        _state.value = LibraryUiState.Loading
+        scope.launch { load() }
     }
 
     private suspend fun load() {
@@ -48,7 +48,10 @@ class LibraryStateHolder(
             val itemsResult = mediaRepo.browse(MediaQuery(serverId, libraryId = lib.id))
             val items = when (itemsResult) {
                 is DomainResult.Success -> itemsResult.value
-                is DomainResult.Failure -> emptyList()
+                is DomainResult.Failure -> {
+                    _state.value = LibraryUiState.Error(itemsResult.error.message)
+                    return
+                }
             }
             LibrarySection(library = lib, items = items)
         }

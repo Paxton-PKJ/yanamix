@@ -1,0 +1,137 @@
+package me.paxton.yanamix.datasource.emby.mapper
+
+import kotlin.time.Duration
+import kotlin.time.Duration.Companion.milliseconds
+import me.paxton.yanamix.datasource.emby.dto.EmbyBaseItemDto
+import me.paxton.yanamix.datasource.emby.dto.EmbyUserItemDataDto
+import me.paxton.yanamix.datasource.emby.http.EmbyEndpoint
+import me.paxton.yanamix.datasource.emby.http.EmbyQueryParameter
+import me.paxton.yanamix.datasource.emby.http.EmbyRequest
+import me.paxton.yanamix.datasource.emby.http.EmbyHttpClient
+import me.paxton.yanamix.datasource.emby.http.get
+import me.paxton.yanamix.domain.id.LibraryId
+import me.paxton.yanamix.domain.id.MediaId
+import me.paxton.yanamix.domain.id.MediaRef
+import me.paxton.yanamix.domain.id.ServerId
+import me.paxton.yanamix.domain.id.UserId
+import me.paxton.yanamix.domain.media.LibrarySummary
+import me.paxton.yanamix.domain.media.MediaImage
+import me.paxton.yanamix.domain.media.MediaImageKind
+import me.paxton.yanamix.domain.media.MediaItem
+import me.paxton.yanamix.domain.media.MediaType
+import me.paxton.yanamix.domain.playback.PlaybackPosition
+import me.paxton.yanamix.domain.playback.WatchStatus
+import me.paxton.yanamix.domain.playback.WatchedState
+
+internal fun EmbyBaseItemDto.toLibrarySummary(serverId: ServerId): LibrarySummary? {
+    val itemId = id?.takeIf { it.isNotBlank() } ?: return null
+    return LibrarySummary(
+        id = LibraryId(itemId),
+        serverId = serverId,
+        name = name?.takeIf { it.isNotBlank() } ?: itemId,
+        supportedTypes = collectionTypeToSupportedTypes(collectionType),
+    )
+}
+
+internal fun EmbyBaseItemDto.toMediaItem(
+    serverId: ServerId,
+    userId: UserId,
+    imageUrlFactory: (String, MediaImageKind, String?) -> String,
+): MediaItem? {
+    val itemId = id?.takeIf { it.isNotBlank() } ?: return null
+    val mediaType = type.toMediaType()
+    return MediaItem(
+        ref = MediaRef(serverId, MediaId(itemId)),
+        title = name?.takeIf { it.isNotBlank() } ?: originalTitle?.takeIf { it.isNotBlank() } ?: itemId,
+        type = mediaType,
+        libraryId = parentId?.takeIf { it.isNotBlank() }?.let(::LibraryId),
+        overview = overview,
+        runtime = runTimeTicks.toDuration(),
+        productionYear = productionYear,
+        images = imageTags.toMediaImages(itemId, imageUrlFactory),
+        watchedState = userData?.toWatchedState(serverId, userId, MediaId(itemId), runTimeTicks.toDuration()),
+    )
+}
+
+internal fun EmbyHttpClient.imageUrl(
+    itemId: String,
+    kind: MediaImageKind,
+    tag: String?,
+): String = buildUrl(
+    EmbyRequest.get(
+        endpoint = EmbyEndpoint.itemImage(itemId, kind.toEmbyImageType()),
+        queryParameters = listOfNotNull(tag?.let { EmbyQueryParameter("Tag", it) }),
+    ),
+).toString()
+
+internal fun Long?.toDuration(): Duration? = this?.let { (it / ticksPerMillisecond).milliseconds }
+
+private fun String?.toMediaType(): MediaType = when (this) {
+    "Movie" -> MediaType.Movie
+    "Series" -> MediaType.Series
+    "Season" -> MediaType.Season
+    "Episode" -> MediaType.Episode
+    "BoxSet", "Playlist" -> MediaType.Collection
+    "Folder", "CollectionFolder", "UserView" -> MediaType.Folder
+    else -> MediaType.Unknown
+}
+
+private fun collectionTypeToSupportedTypes(collectionType: String?): Set<MediaType> = when (collectionType) {
+    "movies" -> setOf(MediaType.Movie)
+    "tvshows" -> setOf(MediaType.Series)
+    "boxsets" -> setOf(MediaType.Collection)
+    else -> emptySet()
+}
+
+private fun Map<String, String>.toMediaImages(
+    itemId: String,
+    imageUrlFactory: (String, MediaImageKind, String?) -> String,
+): List<MediaImage> = listOfNotNull(
+    imageFor("Primary", MediaImageKind.Primary, itemId, imageUrlFactory),
+    imageFor("Backdrop", MediaImageKind.Backdrop, itemId, imageUrlFactory),
+    imageFor("Logo", MediaImageKind.Logo, itemId, imageUrlFactory),
+    imageFor("Thumb", MediaImageKind.Thumbnail, itemId, imageUrlFactory),
+)
+
+private fun Map<String, String>.imageFor(
+    embyType: String,
+    kind: MediaImageKind,
+    itemId: String,
+    imageUrlFactory: (String, MediaImageKind, String?) -> String,
+): MediaImage? {
+    if (!containsKey(embyType)) return null
+    return MediaImage(
+        url = imageUrlFactory(itemId, kind, get(embyType)),
+        kind = kind,
+    )
+}
+
+private fun MediaImageKind.toEmbyImageType(): String = when (this) {
+    MediaImageKind.Primary -> "Primary"
+    MediaImageKind.Backdrop -> "Backdrop"
+    MediaImageKind.Logo -> "Logo"
+    MediaImageKind.Thumbnail -> "Thumb"
+}
+
+private fun EmbyUserItemDataDto.toWatchedState(
+    serverId: ServerId,
+    userId: UserId,
+    mediaId: MediaId,
+    duration: Duration?,
+): WatchedState {
+    val resumePosition = playbackPositionTicks.toDuration()
+    val status = when {
+        played == true || (playCount ?: 0) > 0 -> WatchStatus.Watched
+        resumePosition != null && resumePosition > Duration.ZERO -> WatchStatus.InProgress
+        else -> WatchStatus.Unwatched
+    }
+    return WatchedState(
+        serverId = serverId,
+        userId = userId,
+        mediaId = mediaId,
+        status = status,
+        position = resumePosition?.let { PlaybackPosition(position = it, duration = duration) },
+    )
+}
+
+private const val ticksPerMillisecond = 10_000L

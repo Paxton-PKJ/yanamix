@@ -1,0 +1,109 @@
+package me.paxton.yanamix.data.media
+
+import kotlinx.serialization.SerialName
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
+import me.paxton.yanamix.data.server.RealServerRepository
+import me.paxton.yanamix.data.toDomainError
+import me.paxton.yanamix.datasource.api.DatasourceAuthSession
+import me.paxton.yanamix.datasource.api.DatasourceAuthState
+import me.paxton.yanamix.datasource.api.DatasourceResult
+import me.paxton.yanamix.datasource.api.DatasourceUser
+import me.paxton.yanamix.datasource.api.MediaDatasource
+import me.paxton.yanamix.domain.error.DomainError
+import me.paxton.yanamix.domain.error.DomainResult
+import me.paxton.yanamix.domain.id.MediaRef
+import me.paxton.yanamix.domain.id.ServerId
+import me.paxton.yanamix.domain.id.UserId
+import me.paxton.yanamix.domain.media.LibraryQuery
+import me.paxton.yanamix.domain.media.LibrarySummary
+import me.paxton.yanamix.domain.media.MediaDetail
+import me.paxton.yanamix.domain.media.MediaItem
+import me.paxton.yanamix.domain.media.MediaQuery
+import me.paxton.yanamix.domain.media.SearchQuery
+import me.paxton.yanamix.domain.repository.MediaRepository
+import me.paxton.yanamix.platform.api.storage.SettingsStore
+import me.paxton.yanamix.platform.api.storage.TokenStore
+
+class RealMediaRepository(
+    private val datasource: MediaDatasource,
+    private val settingsStore: SettingsStore,
+    private val tokenStore: TokenStore,
+) : MediaRepository {
+    override suspend fun libraries(query: LibraryQuery): DomainResult<List<LibrarySummary>> = withStorageErrorMapping {
+        val session = readSession(query.serverId) ?: return@withStorageErrorMapping unauthorized(query.serverId)
+        when (val result = datasource.libraries(session, query)) {
+            is DatasourceResult.Success -> DomainResult.Success(result.value)
+            is DatasourceResult.Failure -> DomainResult.Failure(result.error.toDomainError())
+        }
+    }
+
+    override suspend fun browse(query: MediaQuery): DomainResult<List<MediaItem>> = withStorageErrorMapping {
+        val session = readSession(query.serverId) ?: return@withStorageErrorMapping unauthorized(query.serverId)
+        when (val result = datasource.browse(session, query)) {
+            is DatasourceResult.Success -> DomainResult.Success(result.value.items)
+            is DatasourceResult.Failure -> DomainResult.Failure(result.error.toDomainError())
+        }
+    }
+
+    override suspend fun search(query: SearchQuery): DomainResult<List<MediaItem>> =
+        DomainResult.Failure(DomainError.Unsupported("Search is not implemented in Stage 4.4."))
+
+    override suspend fun details(ref: MediaRef): DomainResult<MediaDetail> =
+        DomainResult.Failure(DomainError.Unsupported("Details are not implemented in Stage 4.4."))
+
+    private suspend fun readSession(serverId: ServerId): DatasourceAuthSession? {
+        val raw = settingsStore.readString(serversKey) ?: return null
+        val record = json.decodeFromString(ServerRecordsDto.serializer(), raw).servers.find { it.id == serverId.value } ?: return null
+        val session = record.session ?: return null
+        val token = tokenStore.read(RealServerRepository.tokenKey(serverId)) ?: return null
+        return DatasourceAuthSession(
+            sessionId = session.sessionId,
+            serverId = serverId,
+            serverUrl = record.baseUrl,
+            user = DatasourceUser(
+                id = UserId(session.userId),
+                displayName = session.userName,
+            ),
+            authState = DatasourceAuthState.Authenticated,
+            accessToken = token,
+        )
+    }
+
+    private suspend inline fun <T> withStorageErrorMapping(block: suspend () -> DomainResult<T>): DomainResult<T> = try {
+        block()
+    } catch (error: Throwable) {
+        DomainResult.Failure(DomainError.ExternalFailure("Media repository storage failure.", error.message))
+    }
+
+    private fun <T> unauthorized(serverId: ServerId): DomainResult<T> =
+        DomainResult.Failure(DomainError.Unauthorized("No active Emby session for server: ${serverId.value}"))
+
+    private companion object {
+        const val serversKey = "emby.servers"
+
+        val json = Json {
+            ignoreUnknownKeys = true
+            encodeDefaults = false
+        }
+    }
+}
+
+@Serializable
+private data class ServerRecordsDto(
+    @SerialName("servers") val servers: List<ServerRecordDto> = emptyList(),
+)
+
+@Serializable
+private data class ServerRecordDto(
+    @SerialName("id") val id: String,
+    @SerialName("baseUrl") val baseUrl: String,
+    @SerialName("session") val session: SessionRecordDto? = null,
+)
+
+@Serializable
+private data class SessionRecordDto(
+    @SerialName("sessionId") val sessionId: String,
+    @SerialName("userId") val userId: String,
+    @SerialName("userName") val userName: String,
+)
