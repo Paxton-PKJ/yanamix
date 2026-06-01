@@ -1,0 +1,170 @@
+package me.paxton.yanamix.datasource.emby
+
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertIs
+import kotlin.test.assertNotNull
+import kotlin.test.assertTrue
+import me.paxton.yanamix.datasource.api.DatasourcePlayback
+import me.paxton.yanamix.datasource.api.DatasourceResult
+import me.paxton.yanamix.datasource.api.PlaybackDelivery
+import me.paxton.yanamix.datasource.emby.dto.EmbyAuthenticationResultDto
+import me.paxton.yanamix.datasource.emby.dto.EmbyBaseItemDto
+import me.paxton.yanamix.datasource.emby.dto.EmbyPlaybackInfoResponseDto
+import me.paxton.yanamix.datasource.emby.dto.EmbyPublicSystemInfoDto
+import me.paxton.yanamix.datasource.emby.dto.EmbyQueryResultDto
+import me.paxton.yanamix.datasource.emby.http.EmbyClientProfile
+import me.paxton.yanamix.datasource.emby.http.EmbyHttpClient
+import me.paxton.yanamix.datasource.emby.http.embyJson
+import me.paxton.yanamix.datasource.emby.mapper.toDatasourcePlayback
+import me.paxton.yanamix.datasource.emby.mapper.toLibrarySummary
+import me.paxton.yanamix.datasource.emby.mapper.toMediaDetail
+import me.paxton.yanamix.datasource.emby.mapper.toMediaItem
+import me.paxton.yanamix.datasource.emby.mapper.toSeasonSummary
+import me.paxton.yanamix.datasource.emby.mapper.toEpisodeSummary
+import me.paxton.yanamix.domain.id.MediaId
+import me.paxton.yanamix.domain.id.MediaRef
+import me.paxton.yanamix.domain.id.ServerId
+import me.paxton.yanamix.domain.id.UserId
+import me.paxton.yanamix.domain.media.ExternalIdSource
+import me.paxton.yanamix.domain.media.LibrarySummary
+import me.paxton.yanamix.domain.media.MediaImageKind
+import me.paxton.yanamix.domain.media.MediaItem
+import me.paxton.yanamix.domain.media.MediaType
+import me.paxton.yanamix.domain.playback.WatchStatus
+
+class EmbyFixtureMappingTest {
+    private val serverId = ServerId("server-1")
+    private val userId = UserId("user-1")
+    private val imageUrlFactory: (String, MediaImageKind, String?) -> String = { itemId, kind, tag ->
+        "https://emby.example.test/Items/$itemId/Images/${kind.name}?Tag=$tag"
+    }
+
+    @Test
+    fun decodesSystemAndAuthFixtures() {
+        val system = fixtureJson.decodeFromString(EmbyPublicSystemInfoDto.serializer(), fixture("system_info_public.json"))
+        val auth = fixtureJson.decodeFromString(EmbyAuthenticationResultDto.serializer(), fixture("auth_success.json"))
+
+        assertEquals("Yanamix Fixture Server", system.serverName)
+        assertEquals("4.9.5.0", system.version)
+        assertEquals("token-placeholder", auth.accessToken)
+        assertEquals("user-placeholder", auth.user?.id)
+        assertEquals("session-placeholder", auth.sessionInfo?.id)
+    }
+
+    @Test
+    fun mapsViewsFixtureToLibrarySummaries() {
+        val views = decodeItemResult("views.json")
+        val libraries = views.items.mapNotNull { it.toLibrarySummary(serverId) }
+
+        assertEquals(2, libraries.size)
+        assertLibrary(libraries[0], "library-movies", "Movies", MediaType.Movie)
+        assertLibrary(libraries[1], "library-series", "Shows", MediaType.Series)
+    }
+
+    @Test
+    fun mapsItemsAndSearchFixturesToMediaItems() {
+        val items = decodeItemResult("items_movies.json").items.mapNotNull { item ->
+            item.toMediaItem(serverId, userId, imageUrlFactory)
+        }
+        val searchItems = decodeItemResult("search_movie.json").items.mapNotNull { item ->
+            item.toMediaItem(serverId, userId, imageUrlFactory)
+        }
+
+        assertEquals(2, items.size)
+        val inProgress = items[0]
+        assertMediaItem(inProgress)
+        assertEquals(WatchStatus.InProgress, inProgress.watchedState?.status)
+        assertEquals(5, inProgress.watchedState?.position?.position?.inWholeMinutes)
+        assertEquals(90, inProgress.watchedState?.position?.duration?.inWholeMinutes)
+        assertEquals(WatchStatus.Watched, items[1].watchedState?.status)
+        assertEquals("movie-1", searchItems.single().ref.mediaId.value)
+    }
+
+    @Test
+    fun mapsMovieDetailFixture() {
+        val detailItem = fixtureJson.decodeFromString(EmbyBaseItemDto.serializer(), fixture("item_detail_movie.json"))
+        val detail = assertNotNull(detailItem.toMediaDetail(serverId, userId, imageUrlFactory))
+
+        assertEquals("movie-1", detail.ref.mediaId.value)
+        assertEquals(MediaType.Movie, detail.type)
+        assertEquals("12345", detail.externalIds[ExternalIdSource.TMDB])
+        assertEquals("tt1234567", detail.externalIds[ExternalIdSource.IMDB])
+        assertEquals(90, detail.runtime?.inWholeMinutes)
+        assertEquals(WatchStatus.InProgress, detail.watchedState?.status)
+    }
+
+    @Test
+    fun mapsSeriesDetailSeasonsAndEpisodesFixtures() {
+        val detailItem = fixtureJson.decodeFromString(EmbyBaseItemDto.serializer(), fixture("item_detail_series.json"))
+        val seasons = decodeItemResult("seasons_series.json").items.mapNotNull { it.toSeasonSummary() }
+        val episodes = decodeItemResult("episodes_series.json").items.mapNotNull { it.toEpisodeSummary() }
+        val detail = assertNotNull(detailItem.toMediaDetail(serverId, userId, imageUrlFactory, seasons, episodes))
+
+        assertEquals(MediaType.Series, detail.type)
+        assertEquals("777", detail.externalIds[ExternalIdSource.TVDB])
+        assertEquals(2, detail.seasons.size)
+        assertEquals(3, detail.episodes.size)
+        assertEquals(58, detail.episodes.first().runtime?.inWholeMinutes)
+    }
+
+    @Test
+    fun mapsPlaybackInfoFixtures() {
+        val direct = decodePlayback("playbackinfo_directplay.json")
+        val transcode = decodePlayback("playbackinfo_transcode.json")
+
+        assertEquals("play-session-1", direct.playSessionId)
+        assertEquals(PlaybackDelivery.Direct, direct.sources.single().delivery)
+        assertEquals("https://emby.example.test/emby/Videos/movie-1/stream.mp4?Static=true&MediaSourceId=source-direct", direct.sources.single().uri)
+        assertEquals("source-direct", direct.sources.single().mediaSourceId)
+        assertEquals("h264", direct.sources.single().videoTracks.single().codec)
+        assertEquals("aac", direct.sources.single().audioTracks.single().codec)
+        assertTrue(direct.sources.single().subtitleTracks.single().external)
+
+        assertEquals("play-session-2", transcode.playSessionId)
+        assertEquals(PlaybackDelivery.Transcoded, transcode.sources.single().delivery)
+        assertEquals("https://emby.example.test/emby/Videos/movie-1/master.m3u8?MediaSourceId=source-transcode&PlaySessionId=play-session-2", transcode.sources.single().uri)
+        assertEquals("token-placeholder", transcode.sources.single().requiredHttpHeaders["X-Playback-Token"])
+    }
+
+    private fun decodeItemResult(name: String): EmbyQueryResultDto<EmbyBaseItemDto> = fixtureJson.decodeFromString(
+        EmbyQueryResultDto.serializer(EmbyBaseItemDto.serializer()),
+        fixture(name),
+    )
+
+    private fun decodePlayback(name: String): DatasourcePlayback {
+        val response = fixtureJson.decodeFromString(EmbyPlaybackInfoResponseDto.serializer(), fixture(name))
+        val result = response.toDatasourcePlayback(
+            ref = MediaRef(serverId, MediaId("movie-1")),
+            resolveUrl = client::resolveUrl,
+        )
+        return assertIs<DatasourceResult.Success<DatasourcePlayback>>(result).value
+    }
+
+    private fun assertLibrary(summary: LibrarySummary, id: String, name: String, supportedType: MediaType) {
+        assertEquals(id, summary.id.value)
+        assertEquals(name, summary.name)
+        assertEquals(setOf(supportedType), summary.supportedTypes)
+    }
+
+    private fun assertMediaItem(item: MediaItem) {
+        assertEquals("movie-1", item.ref.mediaId.value)
+        assertEquals("Example Movie", item.title)
+        assertEquals(MediaType.Movie, item.type)
+        assertEquals("library-movies", item.libraryId?.value)
+        assertEquals(90, item.runtime?.inWholeMinutes)
+        assertTrue(item.images.any { it.kind == MediaImageKind.Primary })
+    }
+
+    private fun fixture(name: String): String = requireNotNull(javaClass.classLoader.getResource("fixtures/emby/$name")) {
+        "Missing fixture: $name"
+    }.readText()
+
+    private companion object {
+        val fixtureJson = embyJson
+        val client = EmbyHttpClient(
+            rawBaseUrl = "https://emby.example.test/emby",
+            clientProfile = EmbyClientProfile(deviceId = "device-1", version = "0.1.0"),
+        )
+    }
+}

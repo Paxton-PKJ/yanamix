@@ -303,6 +303,8 @@ datasource/emby/src/commonMain/kotlin/me/paxton/yanamix/datasource/emby/
 
 ### 4.9 Fixtures 与测试
 
+> v2.6：4.9 已完成 Fixtures 与测试收口。`datasource/emby/src/commonTest/resources/fixtures/emby/` 已补齐脱敏 `system_info_public`、`auth_success`、`views`、`items_movies`、`search_movie`、`item_detail_movie`、`item_detail_series`、`seasons_series`、`episodes_series`、`playbackinfo_directplay`、`playbackinfo_transcode` JSON 与同名说明文件；说明文件记录 Emby 4.9.5.0、2026-06-01 与脱敏范围。新增 `EmbyFixtureMappingTest` 读取 fixture 验证 DTO decode、views/items/search/details/seasons/episodes/playbackinfo mapper、ticks 换算、UserData resume / watched、ProviderIds、image URL 与 direct/transcode PlaybackInfo 映射；`RealMediaRepositoryTest` 补充认证失效、网络失败、响应失败的 data repository 编排测试。验证 `./gradlew.bat :datasource:emby:allTests :shared:data:allTests --quiet --console=plain` 通过；fixture 脱敏搜索只命中占位 token 与说明文本。本次未新增业务层固定超时、重试上限、截断、静默 fallback 或伪成功错误处理。
+
 目标：把真实协议响应沉淀为后续 mapper、播放 resolver、session 上报测试资产。
 
 任务：
@@ -484,7 +486,7 @@ Select-String -Path datasource\emby\src\**\*.kt,shared\data\src\**\*.kt -Pattern
 - [x] app 入口调用 `embyDatasourceModule()` 并传入 app-shell；app-shell 没有直接依赖 `datasource:emby`。
 - [ ] 可以登录真实 Emby 服务器。
 - [ ] 可以浏览媒体库、搜索、打开详情。
-- [ ] 列表、搜索和详情已读取 UserData 并映射 resume / watched 基础状态。
+- [x] 列表、搜索和详情已读取 UserData 并映射 resume / watched 基础状态。
 - [x] 可以获取 `DatasourcePlayback`。
 - [x] fixture 已脱敏并纳入 mapper 测试。
 - [x] feature、domain、video-player、playback 没有 Emby DTO / Ktor 泄漏。
@@ -512,3 +514,4 @@ Select-String -Path datasource\emby\src\**\*.kt,shared\data\src\**\*.kt -Pattern
 | 2026-06-01 | v2.3 | 在 4.7 任务与完成标准中补充 PlaybackInfo 实现边界限制 | 当前尚未实现阶段 5 播放业务层与阶段 6 真实播放器后端，4.7 只能验证 datasource PlaybackInfo 契约，不能验证真实播放或播放器设计完整正确性；后续阶段边界提醒记录到 `docs/stage-follow-ups.md` |
 | 2026-06-01 | v2.4 | 完成 4.7 PlaybackInfo datasource 契约实现，并补充 `DatasourcePlayback` 最小字段增量 | Emby PlaybackInfo 返回的 `PlaySessionId`、`MediaSourceInfo.Id` 与 `RequiredHttpHeaders` 是后续 resolver/session/真实播放器所需输入，需在 datasource-api 通用契约中保留且避免 Emby DTO 泄漏 |
 | 2026-06-01 | v2.5 | 完成 4.8 Data / App Shell 装配收口 | 正式 app 入口已选择真实 Emby datasource module 并传入 app-shell，preview/dev/test 仍保留 fake data；同步记录构建验证与依赖边界检查结果 |
+| 2026-06-01 | v2.6 | 完成 4.9 Fixtures 与测试收口 | 补齐阶段 4 所需脱敏 fixture 与说明文件，新增 fixture mapper 测试和 data repository 错误编排测试，并记录验证与脱敏检查结果 |

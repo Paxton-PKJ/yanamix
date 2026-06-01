@@ -1,0 +1,22 @@
+{
+  "Items": [
+    {
+      "Id": "movie-1",
+      "Name": "Example Movie",
+      "Type": "Movie",
+      "ParentId": "library-movies",
+      "Overview": "Example overview",
+      "RunTimeTicks": 54000000000,
+      "ProductionYear": 2024,
+      "ImageTags": {
+        "Primary": "primary-tag-placeholder"
+      },
+      "UserData": {
+        "PlaybackPositionTicks": 3000000000,
+        "Played": false,
+        "PlayCount": 0
+      }
+    }
+  ],
+  "TotalRecordCount": 1
+}

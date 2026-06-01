@@ -1,0 +1,19 @@
+{
+  "Id": "series-1",
+  "Name": "Example Series",
+  "Type": "Series",
+  "ParentId": "library-series",
+  "Overview": "Series overview",
+  "ProductionYear": 2020,
+  "ProviderIds": {
+    "Tvdb": "777"
+  },
+  "ImageTags": {
+    "Primary": "series-primary-tag-placeholder"
+  },
+  "UserData": {
+    "PlaybackPositionTicks": 0,
+    "Played": false,
+    "PlayCount": 0
+  }
+}

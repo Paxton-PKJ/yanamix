@@ -1,0 +1,17 @@
+{
+  "Items": [
+    {
+      "Id": "library-movies",
+      "Name": "Movies",
+      "Type": "CollectionFolder",
+      "CollectionType": "movies"
+    },
+    {
+      "Id": "library-series",
+      "Name": "Shows",
+      "Type": "CollectionFolder",
+      "CollectionType": "tvshows"
+    }
+  ],
+  "TotalRecordCount": 2
+}

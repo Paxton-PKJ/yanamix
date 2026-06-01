@@ -75,16 +75,52 @@ class RealMediaRepositoryTest {
         val serverId = ServerId("server-1")
         val settingsStore = MemorySettingsStore()
         val tokenStore = MemoryTokenStore()
-        settingsStore.writeString(
-            "emby.servers",
-            """
-            {"servers":[{"id":"server-1","baseUrl":"https://example.test","session":{"sessionId":"session-1","userId":"user-1","userName":"Demo"}}]}
-            """.trimIndent(),
-        )
-        tokenStore.write(RealServerRepository.tokenKey(serverId), "token-1")
+        writeStoredSession(settingsStore, tokenStore, serverId)
         val repository = RealMediaRepository(FailingDetailsDatasource(), settingsStore, tokenStore)
 
         val result = repository.details(MediaRef(serverId, MediaId("missing-media")))
+
+        val failure = assertIs<DomainResult.Failure>(result)
+        assertIs<DomainError.ExternalFailure>(failure.error)
+    }
+
+    @Test
+    fun browsePropagatesInvalidSessionAsUnauthorized() = runTest {
+        val serverId = ServerId("server-1")
+        val settingsStore = MemorySettingsStore()
+        val tokenStore = MemoryTokenStore()
+        writeStoredSession(settingsStore, tokenStore, serverId)
+        val repository = RealMediaRepository(FailingBrowseDatasource(DatasourceError.InvalidSession("expired")), settingsStore, tokenStore)
+
+        val result = repository.browse(MediaQuery(serverId))
+
+        val failure = assertIs<DomainResult.Failure>(result)
+        assertIs<DomainError.Unauthorized>(failure.error)
+    }
+
+    @Test
+    fun browsePropagatesNetworkFailureAsExternalFailure() = runTest {
+        val serverId = ServerId("server-1")
+        val settingsStore = MemorySettingsStore()
+        val tokenStore = MemoryTokenStore()
+        writeStoredSession(settingsStore, tokenStore, serverId)
+        val repository = RealMediaRepository(FailingBrowseDatasource(DatasourceError.NetworkFailure("offline")), settingsStore, tokenStore)
+
+        val result = repository.browse(MediaQuery(serverId))
+
+        val failure = assertIs<DomainResult.Failure>(result)
+        assertIs<DomainError.ExternalFailure>(failure.error)
+    }
+
+    @Test
+    fun browsePropagatesResponseFailureAsExternalFailure() = runTest {
+        val serverId = ServerId("server-1")
+        val settingsStore = MemorySettingsStore()
+        val tokenStore = MemoryTokenStore()
+        writeStoredSession(settingsStore, tokenStore, serverId)
+        val repository = RealMediaRepository(FailingBrowseDatasource(DatasourceError.ResponseFailure("bad response", statusCode = 500)), settingsStore, tokenStore)
+
+        val result = repository.browse(MediaQuery(serverId))
 
         val failure = assertIs<DomainResult.Failure>(result)
         assertIs<DomainError.ExternalFailure>(failure.error)
@@ -128,6 +164,25 @@ class RealMediaRepositoryTest {
     private class FailingDetailsDatasource : FakeLibraryDatasource() {
         override suspend fun details(session: DatasourceAuthSession, ref: MediaRef): DatasourceResult<MediaDetail> =
             DatasourceResult.Failure(DatasourceError.ResponseFailure("not found", statusCode = 404))
+    }
+
+    private class FailingBrowseDatasource(private val error: DatasourceError) : FakeLibraryDatasource() {
+        override suspend fun browse(session: DatasourceAuthSession, query: MediaQuery): DatasourceResult<PagedResult<MediaItem>> =
+            DatasourceResult.Failure(error)
+    }
+
+    private suspend fun writeStoredSession(
+        settingsStore: SettingsStore,
+        tokenStore: TokenStore,
+        serverId: ServerId,
+    ) {
+        settingsStore.writeString(
+            "emby.servers",
+            """
+            {"servers":[{"id":"${serverId.value}","baseUrl":"https://example.test","session":{"sessionId":"session-1","userId":"user-1","userName":"Demo"}}]}
+            """.trimIndent(),
+        )
+        tokenStore.write(RealServerRepository.tokenKey(serverId), "token-1")
     }
 
     private class MemoryTokenStore : TokenStore {

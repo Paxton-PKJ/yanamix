@@ -1,0 +1,29 @@
+{
+  "Items": [
+    {
+      "Id": "episode-1",
+      "Name": "Pilot",
+      "Type": "Episode",
+      "ParentIndexNumber": 1,
+      "IndexNumber": 1,
+      "RunTimeTicks": 34800000000
+    },
+    {
+      "Id": "episode-2",
+      "Name": "Second",
+      "Type": "Episode",
+      "ParentIndexNumber": 1,
+      "IndexNumber": 2,
+      "RunTimeTicks": 28800000000
+    },
+    {
+      "Id": "episode-3",
+      "Name": "Third",
+      "Type": "Episode",
+      "ParentIndexNumber": 2,
+      "IndexNumber": 1,
+      "RunTimeTicks": 28200000000
+    }
+  ],
+  "TotalRecordCount": 3
+}

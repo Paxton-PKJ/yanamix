@@ -1,0 +1,13 @@
+{
+  "AccessToken": "token-placeholder",
+  "ServerId": "server-placeholder",
+  "User": {
+    "Id": "user-placeholder",
+    "Name": "Fixture User"
+  },
+  "SessionInfo": {
+    "Id": "session-placeholder",
+    "UserId": "user-placeholder",
+    "DeviceId": "device-placeholder"
+  }
+}

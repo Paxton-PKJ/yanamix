@@ -1,0 +1,18 @@
+{
+  "Items": [
+    {
+      "Id": "season-1",
+      "Name": "Season 1",
+      "Type": "Season",
+      "IndexNumber": 1
+    },
+    {
+      "Id": "season-2",
+      "Name": "Season 2",
+      "Type": "Season",
+      "IndexNumber": 2,
+      "ChildCount": 1
+    }
+  ],
+  "TotalRecordCount": 2
+}

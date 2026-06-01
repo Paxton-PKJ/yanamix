@@ -1,0 +1,6 @@
+{
+  "Id": "server-placeholder",
+  "ServerName": "Yanamix Fixture Server",
+  "Version": "4.9.5.0",
+  "LocalAddress": "https://emby.example.test"
+}
