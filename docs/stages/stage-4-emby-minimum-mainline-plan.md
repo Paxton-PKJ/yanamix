@@ -281,6 +281,8 @@ datasource/emby/src/commonMain/kotlin/me/paxton/yanamix/datasource/emby/
 
 ### 4.8 Data / App Shell 装配
 
+> v2.5：4.8 已完成 Data / App Shell 装配收口。`shared/data` 已同时保留 `dataFakeModule` 与 `dataRealServerModule`，fake 装配绑定 `FakeServerRepository` / `FakeMediaRepository`，真实装配绑定 `RealServerRepository` / `RealMediaRepository` 并通过 DI 消费 `MediaDatasource`、`SettingsStore` 与 `TokenStore`；`datasource/emby` 已公开 `embyDatasourceModule()`；`YanamixApp` 根据外部是否传入 datasource module 选择真实或 fake data module。Android mobile、Android TV 与 desktop 正式入口均依赖 `datasource:emby`，调用 `embyDatasourceModule()` 并传入 app-shell；Compose preview 继续调用默认 `YanamixApp()` 使用 fake data。验证 `./gradlew.bat :shared:data:allTests :shared:app-shell:build :app:android-mobile:assembleDebug :app:android-tv:assembleDebug :app:desktop:build --quiet --console=plain` 通过；边界搜索确认 `shared/app-shell`、`shared/feature`、`shared/domain`、`shared/video-player` 无 `datasource.emby` / `embyDatasourceModule` / Emby DTO / Ktor 泄漏，app 入口无 Emby endpoint、DTO、Ktor 或 header 业务调用。本次未新增业务层固定超时、重试上限、截断、静默 fallback 或伪成功错误处理。
+
 目标：正式 app 使用真实 Emby data，preview/dev/test 仍可使用 fake data。
 
 任务：
@@ -477,9 +479,9 @@ Select-String -Path datasource\emby\src\**\*.kt,shared\data\src\**\*.kt -Pattern
 - [x] `datasource/emby` 已实现真实 HTTP 基础设施。
 - [x] `datasource/emby` 已实现连接测试、登录、session restore、logout。
 - [x] `shared/data` 已接入真实 Emby repository 编排。
-- [ ] 正式 app 入口默认使用真实 Emby data module。
-- [ ] fake data module 仍可用于 preview/dev/test。
-- [ ] app 入口调用 `embyDatasourceModule()` 并传入 app-shell；app-shell 没有直接依赖 `datasource:emby`。
+- [x] 正式 app 入口默认使用真实 Emby data module。
+- [x] fake data module 仍可用于 preview/dev/test。
+- [x] app 入口调用 `embyDatasourceModule()` 并传入 app-shell；app-shell 没有直接依赖 `datasource:emby`。
 - [ ] 可以登录真实 Emby 服务器。
 - [ ] 可以浏览媒体库、搜索、打开详情。
 - [ ] 列表、搜索和详情已读取 UserData 并映射 resume / watched 基础状态。
@@ -509,3 +511,4 @@ Select-String -Path datasource\emby\src\**\*.kt,shared\data\src\**\*.kt -Pattern
 | 2026-06-01 | v2.2 | 修复 Library 分类预览数量与根条目范围、Search 结果范围与状态保留、Details 季/集类型过滤和季集数补齐 | 根据本次产品反馈收敛 Stage 4 真实主链路体验；15 条预览上限与 Movie/Series 根条目范围有明确需求依据，搜索和详情修复不改变模块边界或阶段目标 |
 | 2026-06-01 | v2.3 | 在 4.7 任务与完成标准中补充 PlaybackInfo 实现边界限制 | 当前尚未实现阶段 5 播放业务层与阶段 6 真实播放器后端，4.7 只能验证 datasource PlaybackInfo 契约，不能验证真实播放或播放器设计完整正确性；后续阶段边界提醒记录到 `docs/stage-follow-ups.md` |
 | 2026-06-01 | v2.4 | 完成 4.7 PlaybackInfo datasource 契约实现，并补充 `DatasourcePlayback` 最小字段增量 | Emby PlaybackInfo 返回的 `PlaySessionId`、`MediaSourceInfo.Id` 与 `RequiredHttpHeaders` 是后续 resolver/session/真实播放器所需输入，需在 datasource-api 通用契约中保留且避免 Emby DTO 泄漏 |
+| 2026-06-01 | v2.5 | 完成 4.8 Data / App Shell 装配收口 | 正式 app 入口已选择真实 Emby datasource module 并传入 app-shell，preview/dev/test 仍保留 fake data；同步记录构建验证与依赖边界检查结果 |
