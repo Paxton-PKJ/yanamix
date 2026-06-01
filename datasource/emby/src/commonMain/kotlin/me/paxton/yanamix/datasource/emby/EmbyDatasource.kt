@@ -16,6 +16,8 @@ import me.paxton.yanamix.datasource.api.DatasourceUser
 import me.paxton.yanamix.datasource.emby.dto.EmbyAuthenticateByNameRequestDto
 import me.paxton.yanamix.datasource.emby.dto.EmbyAuthenticationResultDto
 import me.paxton.yanamix.datasource.emby.dto.EmbyBaseItemDto
+import me.paxton.yanamix.datasource.emby.dto.EmbyPlaybackInfoRequestDto
+import me.paxton.yanamix.datasource.emby.dto.EmbyPlaybackInfoResponseDto
 import me.paxton.yanamix.datasource.emby.dto.EmbyPublicSystemInfoDto
 import me.paxton.yanamix.datasource.emby.dto.EmbyQueryResultDto
 import me.paxton.yanamix.datasource.emby.dto.EmbySystemInfoDto
@@ -31,6 +33,7 @@ import me.paxton.yanamix.datasource.emby.http.post
 import me.paxton.yanamix.datasource.emby.mapper.imageUrl
 import me.paxton.yanamix.datasource.emby.mapper.toLibrarySummary
 import me.paxton.yanamix.datasource.emby.mapper.toEpisodeSummary
+import me.paxton.yanamix.datasource.emby.mapper.toDatasourcePlayback
 import me.paxton.yanamix.datasource.emby.mapper.toMediaDetail
 import me.paxton.yanamix.datasource.emby.mapper.toMediaItem
 import me.paxton.yanamix.datasource.emby.mapper.toSeasonSummary
@@ -74,7 +77,7 @@ internal class EmbyDatasource(
         supportsConnectionTest = true,
         supportsSessionRestore = true,
         supportsSearch = true,
-        supportsPlayback = PlaybackCapability.None,
+        supportsPlayback = PlaybackCapability.DirectStreamAndTranscoding,
         supportsPlaybackReporting = false,
     )
 
@@ -231,13 +234,27 @@ internal class EmbyDatasource(
     override suspend fun details(session: DatasourceAuthSession, ref: MediaRef): DatasourceResult<MediaDetail> =
         loadDetails(session, ref)
 
-    override suspend fun playback(session: DatasourceAuthSession, ref: MediaRef): DatasourceResult<DatasourcePlayback> =
-        unsupported()
+    override suspend fun playback(session: DatasourceAuthSession, ref: MediaRef): DatasourceResult<DatasourcePlayback> {
+        val context = authContext(session) ?: return missingTokenFailure()
+        val client = clientFactory(session.serverUrl, clientProfile, logger)
+        val result = client.send<EmbyPlaybackInfoRequestDto, EmbyPlaybackInfoResponseDto>(
+            request = EmbyRequest.post(EmbyEndpoint.itemPlaybackInfo(ref.mediaId.value)),
+            body = EmbyPlaybackInfoRequestDto(
+                id = ref.mediaId.value,
+                userId = session.user.id.value,
+            ),
+            authContext = context,
+        )
+        return when (result) {
+            is DatasourceResult.Success -> result.value.toDatasourcePlayback(
+                ref = ref,
+                resolveUrl = client::resolveUrl,
+            )
+            is DatasourceResult.Failure -> result
+        }
+    }
 
     override fun playbackReporter(session: DatasourceAuthSession): DatasourcePlaybackReporter? = null
-
-    private fun unsupported(): DatasourceResult.Failure =
-        DatasourceResult.Failure(DatasourceError.Unsupported("Emby datasource is a placeholder and is not implemented yet."))
 
     private suspend fun loadDetails(
         session: DatasourceAuthSession,

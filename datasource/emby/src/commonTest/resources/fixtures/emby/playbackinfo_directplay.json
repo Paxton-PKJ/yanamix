@@ -1,0 +1,21 @@
+{
+  "PlaySessionId": "play-session-1",
+  "MediaSources": [
+    {
+      "Id": "source-direct",
+      "Path": "https://media.example.invalid/movie-1.mkv",
+      "Protocol": "File",
+      "Container": "mp4",
+      "RunTimeTicks": 54000000000,
+      "SupportsDirectPlay": true,
+      "SupportsDirectStream": true,
+      "SupportsTranscoding": false,
+      "DirectStreamUrl": "/emby/Videos/movie-1/stream.mp4?Static=true&MediaSourceId=source-direct",
+      "MediaStreams": [
+        { "Index": 0, "Type": "Video", "Codec": "h264", "Width": 1920, "Height": 1080 },
+        { "Index": 1, "Type": "Audio", "Codec": "aac", "Language": "eng", "DisplayTitle": "English AAC" },
+        { "Index": 2, "Type": "Subtitle", "Codec": "srt", "Language": "eng", "DisplayTitle": "English SRT", "IsExternal": true }
+      ]
+    }
+  ]
+}

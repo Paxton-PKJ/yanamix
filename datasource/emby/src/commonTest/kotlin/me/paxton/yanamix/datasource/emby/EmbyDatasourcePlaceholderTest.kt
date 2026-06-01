@@ -32,6 +32,7 @@ class EmbyDatasourcePlaceholderTest {
     private fun fakeSession() = DatasourceAuthSession(
         sessionId = "session-1",
         serverId = serverId,
+        serverUrl = "https://example.test",
         user = DatasourceUser(
             id = UserId("user-1"),
             displayName = "Test User",
@@ -45,7 +46,7 @@ class EmbyDatasourcePlaceholderTest {
         assertTrue(caps.supportsConnectionTest, "should claim connection test support")
         assertTrue(caps.supportsSessionRestore, "should claim session restore support")
         assertTrue(caps.supportsSearch, "should claim search support")
-        assertTrue(caps.supportsPlayback == PlaybackCapability.None, "should not claim playback support")
+        assertTrue(caps.supportsPlayback == PlaybackCapability.DirectStreamAndTranscoding, "should claim PlaybackInfo support")
         assertTrue(!caps.supportsPlaybackReporting, "should not claim playback reporting support")
         assertTrue(caps.supportsDownload == DownloadCapability.None, "should not claim download support")
     }
@@ -101,10 +102,10 @@ class EmbyDatasourcePlaceholderTest {
     }
 
     @Test
-    fun playbackReturnsUnsupported() {
+    fun playbackWithoutTokenReturnsInvalidSession() {
         val result = runSuspend { datasource.playback(fakeSession(), mediaRef) }
         assertIs<DatasourceResult.Failure>(result)
-        assertIs<DatasourceError.Unsupported>(result.error)
+        assertIs<DatasourceError.InvalidSession>(result.error)
     }
 
     @Test

@@ -9,6 +9,7 @@ data class DatasourcePlayback(
     val mediaId: MediaId,
     val sources: List<DatasourcePlaybackSource>,
     val duration: Duration? = null,
+    val playSessionId: String? = null,
 )
 
 data class DatasourcePlaybackSource(
@@ -19,6 +20,8 @@ data class DatasourcePlaybackSource(
     val videoTracks: List<DatasourceVideoTrack> = emptyList(),
     val audioTracks: List<DatasourceAudioTrack> = emptyList(),
     val subtitleTracks: List<DatasourceSubtitleTrack> = emptyList(),
+    val mediaSourceId: String? = null,
+    val requiredHttpHeaders: Map<String, String> = emptyMap(),
 )
 
 enum class PlaybackDelivery {

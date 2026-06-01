@@ -257,6 +257,8 @@ datasource/emby/src/commonMain/kotlin/me/paxton/yanamix/datasource/emby/
 ### 4.7 PlaybackInfo
 
 > v2.3：4.7 的实现边界限定为 Emby PlaybackInfo datasource 契约验证：确认真实 Emby item 可以返回可映射的 `DatasourcePlayback`，并用 fixture 覆盖 direct stream / transcode 响应。4.7 不验证 `DatasourcePlayback -> PlayerMedia` 转换、`PlayerCapabilities` 能力适配、真实播放器播放、播放 session、进度上报或 resume/watched 写入；这些分别归属阶段 5 播放业务层与阶段 6 真实播放器后端，并记录到 `docs/stage-follow-ups.md`。
+>
+> v2.4：4.7 已完成 PlaybackInfo datasource 契约实现。`datasource-api` 已为 `DatasourcePlayback` 增加 `playSessionId`，为 `DatasourcePlaybackSource` 增加 `mediaSourceId` 与 `requiredHttpHeaders`，原因见 ADR-0010 Stage 4.7 补充决策；`datasource/emby` 已实现 `POST /Items/{Id}/PlaybackInfo`，请求体只携带协议确认的 `Id` 与 `UserId`，不提前硬编码 `DeviceProfile` 或真实播放器能力；PlaybackInfo 响应映射覆盖 `MediaSources`、`DirectStreamUrl`、`TranscodingUrl`、相对 URL 基于 server baseUrl 解析、duration、video/audio/subtitle tracks、playSessionId、mediaSourceId 与 required headers；新增脱敏 `playbackinfo_directplay` / `playbackinfo_transcode` fixtures 与 mapper 测试。本次未新增固定超时、重试上限、截断、静默 fallback 或伪成功错误处理。
 
 目标：拿到 datasource 层播放信息，为阶段 5 播放业务层做准备。
 
@@ -481,11 +483,11 @@ Select-String -Path datasource\emby\src\**\*.kt,shared\data\src\**\*.kt -Pattern
 - [ ] 可以登录真实 Emby 服务器。
 - [ ] 可以浏览媒体库、搜索、打开详情。
 - [ ] 列表、搜索和详情已读取 UserData 并映射 resume / watched 基础状态。
-- [ ] 可以获取 `DatasourcePlayback`。
-- [ ] fixture 已脱敏并纳入 mapper 测试。
-- [ ] feature、domain、video-player、playback 没有 Emby DTO / Ktor 泄漏。
+- [x] 可以获取 `DatasourcePlayback`。
+- [x] fixture 已脱敏并纳入 mapper 测试。
+- [x] feature、domain、video-player、playback 没有 Emby DTO / Ktor 泄漏。
 - [ ] Stage 4 follow-ups 已处理或记录延期原因。
-- [ ] 保护逻辑清单已人工过一遍。
+- [x] 保护逻辑清单已人工过一遍。
 - [ ] `./gradlew.bat build` 通过。
 
 ## 12. Revision History
@@ -506,3 +508,4 @@ Select-String -Path datasource\emby\src\**\*.kt,shared\data\src\**\*.kt -Pattern
 | 2026-06-01 | v2.1 | 完成 4.6 详情、季与集真实读取与展示 | 接入 Emby 单条详情、series seasons/episodes、data repository 编排、Details retry/UI 与 mapper 测试 |
 | 2026-06-01 | v2.2 | 修复 Library 分类预览数量与根条目范围、Search 结果范围与状态保留、Details 季/集类型过滤和季集数补齐 | 根据本次产品反馈收敛 Stage 4 真实主链路体验；15 条预览上限与 Movie/Series 根条目范围有明确需求依据，搜索和详情修复不改变模块边界或阶段目标 |
 | 2026-06-01 | v2.3 | 在 4.7 任务与完成标准中补充 PlaybackInfo 实现边界限制 | 当前尚未实现阶段 5 播放业务层与阶段 6 真实播放器后端，4.7 只能验证 datasource PlaybackInfo 契约，不能验证真实播放或播放器设计完整正确性；后续阶段边界提醒记录到 `docs/stage-follow-ups.md` |
+| 2026-06-01 | v2.4 | 完成 4.7 PlaybackInfo datasource 契约实现，并补充 `DatasourcePlayback` 最小字段增量 | Emby PlaybackInfo 返回的 `PlaySessionId`、`MediaSourceInfo.Id` 与 `RequiredHttpHeaders` 是后续 resolver/session/真实播放器所需输入，需在 datasource-api 通用契约中保留且避免 Emby DTO 泄漏 |

@@ -25,6 +25,10 @@
 
 - `MediaDetail` 增加通用 `watchedState: WatchedState?` 字段，用于承载 Stage 4.6 从 Emby 单条详情 `UserData` 读取到的 resume / watched 语义。字段类型继续来自 domain playback 模型，不暴露 Emby DTO 或字段名；UserData 写入、进度上报、已播阈值与收藏建模仍归后续阶段。
 
+补充决策（2026-06-01，Stage 4.7）:
+
+- `DatasourcePlayback` 增加 `playSessionId: String?`，`DatasourcePlaybackSource` 增加 `mediaSourceId: String?` 与 `requiredHttpHeaders: Map<String, String>`。原因：Emby `PlaybackInfoResponse` 的 `PlaySessionId`、`MediaSourceInfo.Id` 与 `RequiredHttpHeaders` 是阶段 5 播放会话、resolver 与阶段 6 真实播放器请求播放 URL 所需的 datasource 契约输入；若不在 Stage 4.7 保留，后续只能回头重新读取 Emby 专有 DTO 或丢失服务端要求的 header。该增量只扩展 datasource-api 的通用播放协商结果，不把 Emby DTO 暴露到 domain、feature、playback 或 video-player。
+
 ### 后果
 
 正面:
@@ -41,6 +45,7 @@
 - 当前 server/session 持久化使用 JSON 写入 `SettingsStore`，后续如接 SQLDelight 或多 datasource 账户体系，可能需要迁移存储结构。
 - `RealMediaRepository` 需要读取与 `RealServerRepository` 相同的 session metadata JSON；若后续存储结构迁移，应把 server/session record 读取收敛成共享 data 内部组件。
 - `EpisodeSummary` 当前仍不承载逐集 watched state；Stage 4.6 只保证单条详情本体读取 UserData，逐集状态如需进入 UI，需要后续单独扩展 domain 契约。
+- `DatasourcePlayback` 现在携带播放会话和媒体源标识，但 Stage 4.7 不消费这些字段；字段正确性需要由 Stage 5 resolver/session 与 Stage 6 真实播放器继续验证。
 
 ### 验证
 

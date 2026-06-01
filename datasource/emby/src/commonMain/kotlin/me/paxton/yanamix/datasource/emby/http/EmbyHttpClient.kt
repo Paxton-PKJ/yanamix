@@ -36,11 +36,27 @@ internal class EmbyHttpClient(
     private val ktorClient: HttpClient = createDefaultKtorClient(),
 ) {
     private val baseUrl: Url = normalizeBaseUrl(rawBaseUrl)
+    private val baseUrlString: String = baseUrl.toString().trimEnd('/')
+    private val originUrlString: String = buildString {
+        append(baseUrl.protocol.name)
+        append("://")
+        append(baseUrl.host)
+        if (baseUrl.port != baseUrl.protocol.defaultPort) append(":").append(baseUrl.port)
+    }
 
     internal fun buildUrl(request: EmbyRequest): Url = URLBuilder(baseUrl).apply {
         appendPathSegments(request.endpoint.pathSegments, encodeSlash = true)
         request.queryParameters.forEach { parameter -> parameters.append(parameter.name, parameter.value) }
     }.build()
+
+    internal fun resolveUrl(rawUrl: String): String {
+        val trimmedUrl = rawUrl.trim()
+        return when {
+            trimmedUrl.startsWith("http://") || trimmedUrl.startsWith("https://") -> trimmedUrl
+            trimmedUrl.startsWith("/") -> originUrlString + trimmedUrl
+            else -> "$baseUrlString/$trimmedUrl"
+        }
+    }
 
     internal suspend inline fun <reified Response : Any> send(
         request: EmbyRequest,
