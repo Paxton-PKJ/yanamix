@@ -154,6 +154,8 @@ datasource/emby/src/commonMain/kotlin/me/paxton/yanamix/datasource/emby/
 ### 4.3 连接测试、登录与 session 持久化
 
 > v1.4：4.3 已完成连接测试、登录与 session 持久化任务留痕。`datasource-api` 已按 ADR-0010 增加 `DatasourceConnectionRequest` 并让 `testConnection` 接收待添加 server URL；`datasource/emby` 已实现 public system info 连接测试、`POST /Users/AuthenticateByName` 登录、鉴权后 `GET /System/Info` session restore 与 `POST /Sessions/Logout`；`shared/data` 已新增 `RealServerRepository`，通过 `SettingsStore` 保存 server profile / session metadata / last active server，通过 `TokenStore` 保存 token；Server management UI 已支持添加 URL、测试连接、登录、选择当前 server 与退出登录；正式 Android mobile / Android TV / desktop 入口已传入 `embyDatasourceModule()`，app-shell 仍不 import `datasource:emby`。本次补齐 `ServerRepository.activeServer()` / `activateServer()`，让 app 重启后按 last active server 与 session restore 进入 Library 或要求重新登录。验证 `./gradlew.bat :datasource:datasource-api:build :shared:domain:build :shared:data:build :datasource:emby:build :shared:feature:server-management:build :shared:app-shell:build --quiet --console=plain` 输出 `BUILD_OK`。本次未新增业务层固定超时、重试上限、截断或静默 fallback；token 仅写入 `TokenStore`，未写入普通 UI state、日志或 settings。
+>
+> v1.9：4.3 已修复 Android 平台添加服务器联网权限缺失问题。发现 `app/android-mobile` 与 `app/android-tv` 的 manifest 只声明 `ACCESS_NETWORK_STATE`，未声明 Android 发起 Emby HTTP 连接测试与登录请求所必需的 `INTERNET` 权限，导致 Android 平台添加服务器链路无法真正联网。已在 mobile / TV manifest 中补充 `android.permission.INTERNET`，不改 datasource、repository、feature 业务链路。验证 `Select-String` 确认两个 manifest 均包含 `android.permission.INTERNET`，并验证 `./gradlew.bat :app:android-mobile:processDebugMainManifest :app:android-tv:processDebugMainManifest :shared:feature:server-management:build :shared:data:build :datasource:emby:build --quiet --console=plain` 通过。本次未新增业务层固定超时、重试上限、截断、静默 fallback 或伪成功错误处理；若后续真实服务器使用 `http://` 被 Android cleartext policy 拦截，需要另行记录依据后再调整网络安全配置。
 
 目标：完成 Server management 的真实接入。
 
@@ -485,3 +487,4 @@ Select-String -Path datasource\emby\src\**\*.kt,shared\data\src\**\*.kt -Pattern
 | 2026-05-31 | v1.6 | 修复 4.4 fake / real `MediaRepository` DI 绑定反转 | 真实 Emby 登录后 Library 应走 `RealMediaRepository`，fake/dev/test 链路应继续使用 `FakeMediaRepository` |
 | 2026-05-31 | v1.7 | 修复 Library 顶层页面切换返回时重复请求媒体库数据 | `LibraryStateHolder` 生命周期提升到 app-shell，按 active server 复用已加载 state，保留 retry 与切换 server 重新加载行为 |
 | 2026-05-31 | v1.8 | 完成 4.5 当前 server 真实搜索入口 | 接入 Emby Items 搜索、data repository 编排、Search state holder/UI 与 app-shell 详情跳转 |
+| 2026-06-01 | v1.9 | 修复 Android 添加服务器联网权限缺失 | Android mobile / TV 的 Emby 连接测试与登录需要 `INTERNET` 权限；补齐 manifest 权限并验证相关 manifest 与 server-management/data/emby 构建通过 |
