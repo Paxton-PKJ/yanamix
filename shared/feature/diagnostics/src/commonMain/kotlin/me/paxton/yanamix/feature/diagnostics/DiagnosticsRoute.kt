@@ -19,6 +19,11 @@ import me.paxton.yanamix.ui.adaptive.LayoutProfile
 import me.paxton.yanamix.ui.adaptive.WindowSizeClass
 
 data class PlatformDiagnosticsUiState(
+    val serverDataSource: String,
+    val mediaDataSource: String,
+    val playbackHistorySource: String,
+    val playerBackend: String,
+    val stageDescription: String,
     val platformType: String,
     val tokenStoreType: String,
     val settingsStoreType: String,
@@ -32,6 +37,11 @@ data class PlatformDiagnosticsUiState(
 )
 
 val FakePlatformDiagnosticsUiState = PlatformDiagnosticsUiState(
+    serverDataSource = "FakeServerRepository",
+    mediaDataSource = "FakeMediaRepository",
+    playbackHistorySource = "FakePlaybackHistoryRepository",
+    playerBackend = "FakeMediaPlayer (video-player-backend-fake)",
+    stageDescription = "预览/测试装配使用假数据与假播放器。",
     platformType = "内存假实现 (PlatformFakes)",
     tokenStoreType = "FakeTokenStore",
     settingsStoreType = "FakeSettingsStore",
@@ -69,10 +79,10 @@ fun DiagnosticsRoute(
         }
 
         Section("数据来源") {
-            InfoRow("服务器数据", "内存假数据 (FakeServerRepository)")
-            InfoRow("媒体数据", "内存假数据 (FakeMediaRepository)")
-            InfoRow("播放历史", "内存假数据 (FakePlaybackHistoryRepository)")
-            InfoRow("播放器", "FakeMediaPlayer (video-player-backend-fake)")
+            InfoRow("服务器数据", platformDiagnostics.serverDataSource)
+            InfoRow("媒体数据", platformDiagnostics.mediaDataSource)
+            InfoRow("播放历史", platformDiagnostics.playbackHistorySource)
+            InfoRow("播放器", platformDiagnostics.playerBackend)
             InfoRow("平台能力", platformDiagnostics.platformType)
         }
 
@@ -93,9 +103,7 @@ fun DiagnosticsRoute(
 
         Section("阶段说明") {
             Text(
-                text = "当前为阶段 3（平台能力实现）。" +
-                    "所有数据均为内存假数据，未连接真实 Emby/Jellyfin 服务器，" +
-                    "未接入 MediaMP 真实播放器后端；平台能力由 app 入口注入。",
+                text = platformDiagnostics.stageDescription,
                 style = MaterialTheme.typography.bodyMedium,
                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
             )

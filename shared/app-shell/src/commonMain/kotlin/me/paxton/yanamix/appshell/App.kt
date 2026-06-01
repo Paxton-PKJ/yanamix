@@ -65,14 +65,44 @@ fun YanamixApp(
     datasourceModule: Module? = null,
     platformDiagnosticsConfig: PlatformDiagnosticsConfig = PlatformDiagnosticsConfig.fake(),
 ) {
+    val dataDiagnosticsConfig = if (datasourceModule != null) DataDiagnosticsConfig.emby() else DataDiagnosticsConfig.fake()
     val dataModule = if (datasourceModule != null) dataRealServerModule else dataFakeModule
     val modules = listOfNotNull(appShellModule, dataModule, platformModule, datasourceModule)
     KoinApplication(application = { modules(modules) }) {
         YanamixTheme {
             AdaptiveScaffold(inputProfile = InputProfile.Touch) {
-                AppShell(platformDiagnosticsConfig = platformDiagnosticsConfig)
+                AppShell(
+                    platformDiagnosticsConfig = platformDiagnosticsConfig,
+                    dataDiagnosticsConfig = dataDiagnosticsConfig,
+                )
             }
         }
+    }
+}
+
+data class DataDiagnosticsConfig(
+    val serverDataSource: String,
+    val mediaDataSource: String,
+    val playbackHistorySource: String,
+    val playerBackend: String,
+    val stageDescription: String,
+) {
+    companion object {
+        fun fake(): DataDiagnosticsConfig = DataDiagnosticsConfig(
+            serverDataSource = "FakeServerRepository",
+            mediaDataSource = "FakeMediaRepository",
+            playbackHistorySource = "FakePlaybackHistoryRepository",
+            playerBackend = "FakeMediaPlayer (video-player-backend-fake)",
+            stageDescription = "预览/测试装配使用假数据与假播放器。",
+        )
+
+        fun emby(): DataDiagnosticsConfig = DataDiagnosticsConfig(
+            serverDataSource = "RealServerRepository + Emby datasource",
+            mediaDataSource = "RealMediaRepository + Emby datasource",
+            playbackHistorySource = "FakePlaybackHistoryRepository",
+            playerBackend = "FakeMediaPlayer (video-player-backend-fake)",
+            stageDescription = "当前为阶段 4（Emby 最小主链路）。正式入口接入真实 Emby 数据源；播放页仍使用假播放器，MediaMP 真实播放器后端留到后续阶段。",
+        )
     }
 }
 
@@ -118,6 +148,7 @@ data class PlatformDiagnosticsConfig(
 @Composable
 private fun AppShell(
     platformDiagnosticsConfig: PlatformDiagnosticsConfig,
+    dataDiagnosticsConfig: DataDiagnosticsConfig,
 ) {
     val nav = remember { AppNavigationState() }
     val currentRoute by nav.currentRoute.collectAsState()
@@ -230,7 +261,10 @@ private fun AppShell(
                     windowSizeClass = windowSizeClass,
                     layoutProfile = layoutProfile,
                     inputProfile = inputProfile,
-                    platformDiagnostics = platformServices.toDiagnosticsUiState(platformDiagnosticsConfig),
+                    platformDiagnostics = platformServices.toDiagnosticsUiState(
+                        platformDiagnosticsConfig = platformDiagnosticsConfig,
+                        dataDiagnosticsConfig = dataDiagnosticsConfig,
+                    ),
                 )
             }
         }
@@ -238,17 +272,23 @@ private fun AppShell(
 }
 
 private fun PlatformServices.toDiagnosticsUiState(
-    config: PlatformDiagnosticsConfig,
+    platformDiagnosticsConfig: PlatformDiagnosticsConfig,
+    dataDiagnosticsConfig: DataDiagnosticsConfig,
 ): PlatformDiagnosticsUiState {
     val directories = fileSystem.directories
     return PlatformDiagnosticsUiState(
-        platformType = config.platformType,
-        tokenStoreType = config.tokenStoreType,
-        settingsStoreType = config.settingsStoreType,
-        secureStorageType = config.secureStorageType,
-        networkMonitorType = config.networkMonitorType,
+        serverDataSource = dataDiagnosticsConfig.serverDataSource,
+        mediaDataSource = dataDiagnosticsConfig.mediaDataSource,
+        playbackHistorySource = dataDiagnosticsConfig.playbackHistorySource,
+        playerBackend = dataDiagnosticsConfig.playerBackend,
+        stageDescription = dataDiagnosticsConfig.stageDescription,
+        platformType = platformDiagnosticsConfig.platformType,
+        tokenStoreType = platformDiagnosticsConfig.tokenStoreType,
+        settingsStoreType = platformDiagnosticsConfig.settingsStoreType,
+        secureStorageType = platformDiagnosticsConfig.secureStorageType,
+        networkMonitorType = platformDiagnosticsConfig.networkMonitorType,
         networkState = networkMonitor.currentState.toDiagnosticsText(),
-        fileSystemType = config.fileSystemType,
+        fileSystemType = platformDiagnosticsConfig.fileSystemType,
         cacheDirectory = directories.cache.value,
         settingsDirectory = directories.settings.value,
         downloadsDirectory = directories.downloads.value,
