@@ -191,7 +191,16 @@ private fun AppShell(
                         )
                     }
                 }
-                is AppRoute.Search -> SearchRoute()
+                is AppRoute.Search -> {
+                    val server = activeServer
+                    if (server != null) {
+                        SearchRoute(
+                            mediaRepo = mediaRepo,
+                            activeServer = server,
+                            onMediaClick = { ref -> nav.navigateTo(AppRoute.Details(ref)) },
+                        )
+                    }
+                }
                 is AppRoute.Details -> {
                     val route = currentRoute as AppRoute.Details
                     DetailsRoute(

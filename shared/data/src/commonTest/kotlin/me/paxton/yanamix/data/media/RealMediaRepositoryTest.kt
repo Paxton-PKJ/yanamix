@@ -51,9 +51,11 @@ class RealMediaRepositoryTest {
 
         val libraries = assertIs<DomainResult.Success<List<LibrarySummary>>>(repository.libraries(LibraryQuery(serverId)))
         val browse = assertIs<DomainResult.Success<List<MediaItem>>>(repository.browse(MediaQuery(serverId, LibraryId("library-1"))))
+        val search = assertIs<DomainResult.Success<List<MediaItem>>>(repository.search(SearchQuery(serverId, keyword = "Movie")))
 
         assertEquals("library-1", libraries.value.first().id.value)
         assertEquals("media-1", browse.value.first().ref.mediaId.value)
+        assertEquals("media-1", search.value.first().ref.mediaId.value)
     }
 
     @Test
@@ -85,7 +87,9 @@ class RealMediaRepositoryTest {
             PagedResult(listOf(MediaItem(MediaRef(query.serverId, MediaId("media-1")), "Movie", MediaType.Movie, query.libraryId))),
         )
 
-        override suspend fun search(session: DatasourceAuthSession, query: SearchQuery): DatasourceResult<PagedResult<MediaItem>> = unsupported()
+        override suspend fun search(session: DatasourceAuthSession, query: SearchQuery): DatasourceResult<PagedResult<MediaItem>> = DatasourceResult.Success(
+            PagedResult(listOf(MediaItem(MediaRef(query.serverId, MediaId("media-1")), "Movie", MediaType.Movie))),
+        )
         override suspend fun details(session: DatasourceAuthSession, ref: MediaRef): DatasourceResult<MediaDetail> = unsupported()
         override suspend fun playback(session: DatasourceAuthSession, ref: MediaRef): DatasourceResult<DatasourcePlayback> = unsupported()
         override fun playbackReporter(session: DatasourceAuthSession): DatasourcePlaybackReporter? = null

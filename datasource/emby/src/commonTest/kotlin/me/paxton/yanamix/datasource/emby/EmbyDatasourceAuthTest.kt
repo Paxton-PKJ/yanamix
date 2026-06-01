@@ -31,6 +31,7 @@ import me.paxton.yanamix.domain.media.LibrarySummary
 import me.paxton.yanamix.domain.media.MediaItem
 import me.paxton.yanamix.domain.media.MediaQuery
 import me.paxton.yanamix.domain.media.MediaType
+import me.paxton.yanamix.domain.media.SearchQuery
 import me.paxton.yanamix.domain.playback.WatchStatus
 import me.paxton.yanamix.domain.id.ServerId
 import me.paxton.yanamix.domain.id.UserId
@@ -118,7 +119,26 @@ class EmbyDatasourceAuthTest {
         assertEquals(90, watchedState.position?.duration?.inWholeMinutes)
     }
 
-    private fun datasourceWith(status: HttpStatusCode, content: String): EmbyDatasource = EmbyDatasource(
+    @Test
+    fun searchMapsItemsAndUsesSearchQueryParameters() = runTest {
+        var requestedUrl = ""
+        val datasource = datasourceWith(HttpStatusCode.OK, itemsResponse) { requestedUrl = it }
+
+        val result = datasource.search(session(), SearchQuery(ServerId("server-1"), keyword = "Example Movie"))
+
+        val success = assertIs<DatasourceResult.Success<PagedResult<MediaItem>>>(result)
+        assertEquals(1, success.value.items.size)
+        assertTrue(requestedUrl.contains("/Users/user-1/Items"))
+        assertTrue(requestedUrl.contains("SearchTerm=Example+Movie"))
+        assertTrue(requestedUrl.contains("Recursive=true"))
+        assertTrue(requestedUrl.contains("EnableUserData=true"))
+    }
+
+    private fun datasourceWith(
+        status: HttpStatusCode,
+        content: String,
+        onRequestUrl: (String) -> Unit = {},
+    ): EmbyDatasource = EmbyDatasource(
         clientProfile = profile,
         clientFactory = { baseUrl, clientProfile, _ ->
             EmbyHttpClient(
@@ -127,7 +147,8 @@ class EmbyDatasourceAuthTest {
                 ktorClient = HttpClient(MockEngine) {
                     install(ContentNegotiation) { json(embyJson) }
                     engine {
-                        addHandler {
+                        addHandler { request ->
+                            onRequestUrl(request.url.toString())
                             respond(
                                 content = content,
                                 status = status,

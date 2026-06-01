@@ -205,6 +205,8 @@ datasource/emby/src/commonMain/kotlin/me/paxton/yanamix/datasource/emby/
 
 ### 4.5 搜索
 
+> v1.8：4.5 已完成真实搜索入口。`datasource/emby` 已实现 `GET /Users/{UserId}/Items?SearchTerm=...&Recursive=true`，并复用列表 mapper 映射 `MediaItem`、图片 URL、runtime ticks 与 UserData watched/resume 状态；`shared/data` 的 `RealMediaRepository.search` 已从已保存 session 调用 datasource；`SearchRoute` 已增加 state holder、关键词输入、加载、空、错误、结果列表与点击进入详情；app-shell 已将当前 active server 与 `MediaRepository` 传入 Search。搜索范围仅限当前激活 server，未实现跨 server 聚合。本次未新增最小输入长度、结果截断、固定分页上限、固定超时、重试上限或静默 fallback。验证 `./gradlew.bat :datasource:emby:build :shared:data:build :shared:feature:search:build :shared:app-shell:build --quiet --console=plain` 输出 `BUILD_OK`。
+
 目标：把 Search 从空壳升级为当前 server 的真实搜索。
 
 任务：
@@ -482,3 +484,4 @@ Select-String -Path datasource\emby\src\**\*.kt,shared\data\src\**\*.kt -Pattern
 | 2026-05-31 | v1.5 | 完成 4.4 媒体库与首页基础分组，并补充媒体读取显式 session 契约，见 ADR-0010 | Emby 媒体读取需要 userId/token；同时记录 Library 真实数据接线、UserData 读取映射、retry 修复与验证结果 |
 | 2026-05-31 | v1.6 | 修复 4.4 fake / real `MediaRepository` DI 绑定反转 | 真实 Emby 登录后 Library 应走 `RealMediaRepository`，fake/dev/test 链路应继续使用 `FakeMediaRepository` |
 | 2026-05-31 | v1.7 | 修复 Library 顶层页面切换返回时重复请求媒体库数据 | `LibraryStateHolder` 生命周期提升到 app-shell，按 active server 复用已加载 state，保留 retry 与切换 server 重新加载行为 |
+| 2026-05-31 | v1.8 | 完成 4.5 当前 server 真实搜索入口 | 接入 Emby Items 搜索、data repository 编排、Search state holder/UI 与 app-shell 详情跳转 |

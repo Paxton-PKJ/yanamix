@@ -68,7 +68,7 @@ internal class EmbyDatasource(
     override val capabilities: DatasourceCapabilities = DatasourceCapabilities(
         supportsConnectionTest = true,
         supportsSessionRestore = true,
-        supportsSearch = false,
+        supportsSearch = true,
         supportsPlayback = PlaybackCapability.None,
         supportsPlaybackReporting = false,
     )
@@ -194,8 +194,34 @@ internal class EmbyDatasource(
         }
     }
 
-    override suspend fun search(session: DatasourceAuthSession, query: SearchQuery): DatasourceResult<PagedResult<MediaItem>> =
-        unsupported()
+    override suspend fun search(
+        session: DatasourceAuthSession,
+        query: SearchQuery,
+    ): DatasourceResult<PagedResult<MediaItem>> {
+        val context = authContext(session) ?: return missingTokenFailure()
+        val client = clientFactory(session.serverUrl, clientProfile, logger)
+        val result = client.send<EmbyQueryResultDto<EmbyBaseItemDto>>(
+            request = EmbyRequest.get(
+                endpoint = EmbyEndpoint.userItems(session.user.id.value),
+                queryParameters = query.toEmbySearchQueryParameters(),
+            ),
+            authContext = context,
+        )
+        return when (result) {
+            is DatasourceResult.Success -> DatasourceResult.Success(
+                PagedResult(
+                    items = result.value.items.mapNotNull { item ->
+                        item.toMediaItem(
+                            serverId = query.serverId,
+                            userId = session.user.id,
+                            imageUrlFactory = client::imageUrl,
+                        )
+                    },
+                ),
+            )
+            is DatasourceResult.Failure -> result
+        }
+    }
 
     override suspend fun details(session: DatasourceAuthSession, ref: MediaRef): DatasourceResult<MediaDetail> =
         unsupported()
@@ -232,6 +258,18 @@ internal class EmbyDatasource(
             add(EmbyQueryParameter("SortBy", mediaSort.field.toEmbySortField()))
             add(EmbyQueryParameter("SortOrder", mediaSort.direction.toEmbySortOrder()))
         }
+    }
+
+    private fun SearchQuery.toEmbySearchQueryParameters(): List<EmbyQueryParameter> = buildList {
+        add(EmbyQueryParameter("SearchTerm", keyword))
+        add(EmbyQueryParameter("Recursive", "true"))
+        libraryId?.let { add(EmbyQueryParameter("ParentId", it.value)) }
+        mediaTypes.toIncludeItemTypes()?.let { add(EmbyQueryParameter("IncludeItemTypes", it)) }
+        add(EmbyQueryParameter("EnableUserData", "true"))
+        add(EmbyQueryParameter("EnableImages", "true"))
+        add(EmbyQueryParameter("Fields", "Overview,PrimaryImageAspectRatio,ProviderIds"))
+        page.offset.takeIf { it > 0 }?.let { add(EmbyQueryParameter("StartIndex", it.toString())) }
+        page.limit?.let { add(EmbyQueryParameter("Limit", it.toString())) }
     }
 
     private fun Set<me.paxton.yanamix.domain.media.MediaType>.toIncludeItemTypes(): String? =

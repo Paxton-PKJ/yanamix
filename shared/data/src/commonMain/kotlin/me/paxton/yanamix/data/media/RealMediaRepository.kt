@@ -46,8 +46,13 @@ class RealMediaRepository(
         }
     }
 
-    override suspend fun search(query: SearchQuery): DomainResult<List<MediaItem>> =
-        DomainResult.Failure(DomainError.Unsupported("Search is not implemented in Stage 4.4."))
+    override suspend fun search(query: SearchQuery): DomainResult<List<MediaItem>> = withStorageErrorMapping {
+        val session = readSession(query.serverId) ?: return@withStorageErrorMapping unauthorized(query.serverId)
+        when (val result = datasource.search(session, query)) {
+            is DatasourceResult.Success -> DomainResult.Success(result.value.items)
+            is DatasourceResult.Failure -> DomainResult.Failure(result.error.toDomainError())
+        }
+    }
 
     override suspend fun details(ref: MediaRef): DomainResult<MediaDetail> =
         DomainResult.Failure(DomainError.Unsupported("Details are not implemented in Stage 4.4."))

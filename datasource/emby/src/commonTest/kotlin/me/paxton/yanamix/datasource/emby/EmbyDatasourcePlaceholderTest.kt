@@ -44,7 +44,7 @@ class EmbyDatasourcePlaceholderTest {
         val caps = datasource.capabilities
         assertTrue(caps.supportsConnectionTest, "should claim connection test support")
         assertTrue(caps.supportsSessionRestore, "should claim session restore support")
-        assertTrue(!caps.supportsSearch, "should not claim search support")
+        assertTrue(caps.supportsSearch, "should claim search support")
         assertTrue(caps.supportsPlayback == PlaybackCapability.None, "should not claim playback support")
         assertTrue(!caps.supportsPlaybackReporting, "should not claim playback reporting support")
         assertTrue(caps.supportsDownload == DownloadCapability.None, "should not claim download support")
@@ -90,7 +90,7 @@ class EmbyDatasourcePlaceholderTest {
     fun searchReturnsUnsupported() {
         val result = runSuspend { datasource.search(fakeSession(), SearchQuery(serverId = serverId, keyword = "test")) }
         assertIs<DatasourceResult.Failure>(result)
-        assertIs<DatasourceError.Unsupported>(result.error)
+        assertIs<DatasourceError.InvalidSession>(result.error)
     }
 
     @Test
