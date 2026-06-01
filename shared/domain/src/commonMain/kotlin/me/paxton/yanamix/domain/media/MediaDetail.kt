@@ -3,6 +3,7 @@ package me.paxton.yanamix.domain.media
 import kotlin.time.Duration
 import me.paxton.yanamix.domain.id.LibraryId
 import me.paxton.yanamix.domain.id.MediaRef
+import me.paxton.yanamix.domain.playback.WatchedState
 
 data class MediaDetail(
     val ref: MediaRef,
@@ -14,6 +15,7 @@ data class MediaDetail(
     val productionYear: Int? = null,
     val externalIds: Map<ExternalIdSource, String> = emptyMap(),
     val images: List<MediaImage> = emptyList(),
+    val watchedState: WatchedState? = null,
     val seasons: List<SeasonSummary> = emptyList(),
     val episodes: List<EpisodeSummary> = emptyList(),
 )

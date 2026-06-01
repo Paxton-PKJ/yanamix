@@ -1,11 +1,9 @@
 package me.paxton.yanamix.feature.details
 
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
@@ -92,13 +90,6 @@ private fun DetailsContent(
             }
         }
 
-        Text(
-            text = "当前为假数据",
-            style = MaterialTheme.typography.labelMedium,
-            color = MaterialTheme.colorScheme.error,
-            modifier = Modifier.padding(horizontal = 16.dp),
-        )
-
         Spacer(Modifier.height(8.dp))
 
         Row(modifier = Modifier.padding(horizontal = 16.dp)) {
@@ -153,6 +144,27 @@ private fun DetailsContent(
             detail.seasons.forEach { season ->
                 Text(
                     text = "${season.title}（${season.episodeCount ?: "?"} 集）",
+                    style = MaterialTheme.typography.bodyMedium,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp),
+                )
+            }
+        }
+
+        if (detail.type == MediaType.Series && detail.episodes.isNotEmpty()) {
+            Spacer(Modifier.height(16.dp))
+            HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp))
+            Spacer(Modifier.height(8.dp))
+            Text(
+                text = "集",
+                style = MaterialTheme.typography.titleMedium,
+                modifier = Modifier.padding(horizontal = 16.dp),
+            )
+            detail.episodes.forEach { episode ->
+                val season = episode.seasonNumber?.let { "S$it" }.orEmpty()
+                val number = episode.episodeNumber?.let { "E$it" }.orEmpty()
+                val runtime = episode.runtime?.let { " · ${it.formatClock()}" }.orEmpty()
+                Text(
+                    text = listOf(season, number).filter { it.isNotBlank() }.joinToString(" ") + " ${episode.title}$runtime",
                     style = MaterialTheme.typography.bodyMedium,
                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp),
                 )

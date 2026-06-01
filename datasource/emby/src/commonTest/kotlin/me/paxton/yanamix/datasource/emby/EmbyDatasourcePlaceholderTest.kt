@@ -94,10 +94,10 @@ class EmbyDatasourcePlaceholderTest {
     }
 
     @Test
-    fun detailsReturnsUnsupported() {
+    fun detailsWithoutTokenReturnsInvalidSession() {
         val result = runSuspend { datasource.details(fakeSession(), mediaRef) }
         assertIs<DatasourceResult.Failure>(result)
-        assertIs<DatasourceError.Unsupported>(result.error)
+        assertIs<DatasourceError.InvalidSession>(result.error)
     }
 
     @Test

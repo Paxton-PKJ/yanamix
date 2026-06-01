@@ -30,7 +30,10 @@ import me.paxton.yanamix.datasource.emby.http.get
 import me.paxton.yanamix.datasource.emby.http.post
 import me.paxton.yanamix.datasource.emby.mapper.imageUrl
 import me.paxton.yanamix.datasource.emby.mapper.toLibrarySummary
+import me.paxton.yanamix.datasource.emby.mapper.toEpisodeSummary
+import me.paxton.yanamix.datasource.emby.mapper.toMediaDetail
 import me.paxton.yanamix.datasource.emby.mapper.toMediaItem
+import me.paxton.yanamix.datasource.emby.mapper.toSeasonSummary
 import me.paxton.yanamix.datasource.api.MediaDatasource
 import me.paxton.yanamix.datasource.api.PagedResult
 import me.paxton.yanamix.datasource.api.PlaybackCapability
@@ -224,7 +227,7 @@ internal class EmbyDatasource(
     }
 
     override suspend fun details(session: DatasourceAuthSession, ref: MediaRef): DatasourceResult<MediaDetail> =
-        unsupported()
+        loadDetails(session, ref)
 
     override suspend fun playback(session: DatasourceAuthSession, ref: MediaRef): DatasourceResult<DatasourcePlayback> =
         unsupported()
@@ -233,6 +236,61 @@ internal class EmbyDatasource(
 
     private fun unsupported(): DatasourceResult.Failure =
         DatasourceResult.Failure(DatasourceError.Unsupported("Emby datasource is a placeholder and is not implemented yet."))
+
+    private suspend fun loadDetails(
+        session: DatasourceAuthSession,
+        ref: MediaRef,
+    ): DatasourceResult<MediaDetail> {
+        val context = authContext(session) ?: return missingTokenFailure()
+        val client = clientFactory(session.serverUrl, clientProfile, logger)
+        val detailResult = client.send<EmbyBaseItemDto>(
+            request = EmbyRequest.get(EmbyEndpoint.userItem(session.user.id.value, ref.mediaId.value)),
+            authContext = context,
+        )
+        return when (detailResult) {
+            is DatasourceResult.Failure -> detailResult
+            is DatasourceResult.Success -> {
+                val detailItem = detailResult.value
+                val isSeries = detailItem.type == "Series"
+                val seasons = if (isSeries) {
+                    when (val seasonsResult = client.send<EmbyQueryResultDto<EmbyBaseItemDto>>(
+                        request = EmbyRequest.get(
+                            endpoint = EmbyEndpoint.seasons(ref.mediaId.value),
+                            queryParameters = seriesChildQueryParameters(session.user.id.value),
+                        ),
+                        authContext = context,
+                    )) {
+                        is DatasourceResult.Success -> seasonsResult.value.items.mapNotNull { it.toSeasonSummary() }
+                        is DatasourceResult.Failure -> return seasonsResult
+                    }
+                } else {
+                    emptyList()
+                }
+                val episodes = if (isSeries) {
+                    when (val episodesResult = client.send<EmbyQueryResultDto<EmbyBaseItemDto>>(
+                        request = EmbyRequest.get(
+                            endpoint = EmbyEndpoint.episodes(ref.mediaId.value),
+                            queryParameters = seriesChildQueryParameters(session.user.id.value),
+                        ),
+                        authContext = context,
+                    )) {
+                        is DatasourceResult.Success -> episodesResult.value.items.mapNotNull { it.toEpisodeSummary() }
+                        is DatasourceResult.Failure -> return episodesResult
+                    }
+                } else {
+                    emptyList()
+                }
+                detailItem.toMediaDetail(
+                    serverId = ref.serverId,
+                    userId = session.user.id,
+                    imageUrlFactory = client::imageUrl,
+                    seasons = seasons,
+                    episodes = episodes,
+                )?.let { DatasourceResult.Success(it) }
+                    ?: DatasourceResult.Failure(DatasourceError.ResponseFailure("Emby detail response is missing item id."))
+            }
+        }
+    }
 
     private fun authContext(session: DatasourceAuthSession): EmbyAuthContext? {
         val token = session.accessToken ?: return null
@@ -271,6 +329,13 @@ internal class EmbyDatasource(
         page.offset.takeIf { it > 0 }?.let { add(EmbyQueryParameter("StartIndex", it.toString())) }
         page.limit?.let { add(EmbyQueryParameter("Limit", it.toString())) }
     }
+
+    private fun seriesChildQueryParameters(userId: String): List<EmbyQueryParameter> = listOf(
+        EmbyQueryParameter("UserId", userId),
+        EmbyQueryParameter("EnableUserData", "true"),
+        EmbyQueryParameter("EnableImages", "true"),
+        EmbyQueryParameter("Fields", "Overview,PrimaryImageAspectRatio,ProviderIds"),
+    )
 
     private fun Set<me.paxton.yanamix.domain.media.MediaType>.toIncludeItemTypes(): String? =
         mapNotNull { type ->

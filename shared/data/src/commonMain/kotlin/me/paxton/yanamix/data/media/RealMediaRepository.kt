@@ -54,8 +54,13 @@ class RealMediaRepository(
         }
     }
 
-    override suspend fun details(ref: MediaRef): DomainResult<MediaDetail> =
-        DomainResult.Failure(DomainError.Unsupported("Details are not implemented in Stage 4.4."))
+    override suspend fun details(ref: MediaRef): DomainResult<MediaDetail> = withStorageErrorMapping {
+        val session = readSession(ref.serverId) ?: return@withStorageErrorMapping unauthorized(ref.serverId)
+        when (val result = datasource.details(session, ref)) {
+            is DatasourceResult.Success -> DomainResult.Success(result.value)
+            is DatasourceResult.Failure -> DomainResult.Failure(result.error.toDomainError())
+        }
+    }
 
     private suspend fun readSession(serverId: ServerId): DatasourceAuthSession? {
         val raw = settingsStore.readString(serversKey) ?: return null

@@ -18,6 +18,7 @@ internal data class EmbyBaseItemDto(
     @SerialName("RunTimeTicks") val runTimeTicks: Long? = null,
     @SerialName("IndexNumber") val indexNumber: Int? = null,
     @SerialName("ParentIndexNumber") val parentIndexNumber: Int? = null,
+    @SerialName("ChildCount") val childCount: Int? = null,
     @SerialName("ProviderIds") val providerIds: Map<String, String> = emptyMap(),
     @SerialName("ImageTags") val imageTags: Map<String, String> = emptyMap(),
     @SerialName("UserData") val userData: EmbyUserItemDataDto? = null,

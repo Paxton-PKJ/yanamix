@@ -12,7 +12,7 @@ import me.paxton.yanamix.domain.repository.MediaRepository
 class DetailsStateHolder(
     private val mediaRepo: MediaRepository,
     private val ref: MediaRef,
-    scope: CoroutineScope,
+    private val scope: CoroutineScope,
 ) {
     private val _state = MutableStateFlow<DetailsUiState>(DetailsUiState.Loading)
     val state: StateFlow<DetailsUiState> = _state.asStateFlow()
@@ -22,7 +22,7 @@ class DetailsStateHolder(
     }
 
     fun retry() {
-        _state.value = DetailsUiState.Loading
+        scope.launch { load() }
     }
 
     private suspend fun load() {

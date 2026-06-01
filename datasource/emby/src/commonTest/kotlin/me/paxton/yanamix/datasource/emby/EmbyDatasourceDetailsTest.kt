@@ -1,0 +1,195 @@
+package me.paxton.yanamix.datasource.emby
+
+import io.ktor.client.HttpClient
+import io.ktor.client.engine.mock.MockEngine
+import io.ktor.client.engine.mock.respond
+import io.ktor.client.plugins.contentnegotiation.ContentNegotiation
+import io.ktor.http.ContentType
+import io.ktor.http.HttpHeaders
+import io.ktor.http.HttpStatusCode
+import io.ktor.http.headersOf
+import io.ktor.serialization.kotlinx.json.json
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertIs
+import kotlin.test.assertNotNull
+import kotlin.test.assertTrue
+import kotlinx.coroutines.test.runTest
+import me.paxton.yanamix.datasource.api.DatasourceAuthSession
+import me.paxton.yanamix.datasource.api.DatasourceAuthState
+import me.paxton.yanamix.datasource.api.DatasourceError
+import me.paxton.yanamix.datasource.api.DatasourceResult
+import me.paxton.yanamix.datasource.api.DatasourceUser
+import me.paxton.yanamix.datasource.emby.http.EmbyClientProfile
+import me.paxton.yanamix.datasource.emby.http.EmbyHttpClient
+import me.paxton.yanamix.datasource.emby.http.embyJson
+import me.paxton.yanamix.domain.id.MediaId
+import me.paxton.yanamix.domain.id.MediaRef
+import me.paxton.yanamix.domain.id.ServerId
+import me.paxton.yanamix.domain.id.UserId
+import me.paxton.yanamix.domain.media.ExternalIdSource
+import me.paxton.yanamix.domain.media.MediaType
+import me.paxton.yanamix.domain.playback.WatchStatus
+
+class EmbyDatasourceDetailsTest {
+    private val profile = EmbyClientProfile(deviceId = "device-1", version = "0.1.0")
+    private val serverId = ServerId("server-1")
+
+    @Test
+    fun detailsMapsMovieMetadataProviderIdsImagesAndUserData() = runTest {
+        var requestedUrl = ""
+        val datasource = datasourceWith { url ->
+            requestedUrl = url
+            detailMovieResponse
+        }
+
+        val result = datasource.details(session(), MediaRef(serverId, MediaId("movie-1")))
+
+        val success = assertIs<DatasourceResult.Success<me.paxton.yanamix.domain.media.MediaDetail>>(result)
+        val detail = success.value
+        assertEquals("movie-1", detail.ref.mediaId.value)
+        assertEquals("Example Movie", detail.title)
+        assertEquals(MediaType.Movie, detail.type)
+        assertEquals("library-movies", detail.libraryId?.value)
+        assertEquals("Example overview", detail.overview)
+        assertEquals(90, detail.runtime?.inWholeMinutes)
+        assertEquals(2024, detail.productionYear)
+        assertEquals("12345", detail.externalIds[ExternalIdSource.TMDB])
+        assertEquals("tt1234567", detail.externalIds[ExternalIdSource.IMDB])
+        assertTrue(detail.images.first().url.startsWith("https://example.test/Items/movie-1/Images/Primary"))
+        assertTrue(detail.images.first().url.contains("Tag=primary-tag"))
+        val watchedState = assertNotNull(detail.watchedState)
+        assertEquals(WatchStatus.InProgress, watchedState.status)
+        assertEquals(5, watchedState.position?.position?.inWholeMinutes)
+        assertEquals(90, watchedState.position?.duration?.inWholeMinutes)
+        assertTrue(requestedUrl.contains("/Users/user-1/Items/movie-1"))
+    }
+
+    @Test
+    fun detailsMapsSeriesSeasonsAndEpisodes() = runTest {
+        val requestedUrls = mutableListOf<String>()
+        val datasource = datasourceWith { url ->
+            requestedUrls += url
+            when {
+                url.contains("/Users/user-1/Items/series-1") -> detailSeriesResponse
+                url.contains("/Shows/series-1/Seasons") -> seasonsResponse
+                url.contains("/Shows/series-1/Episodes") -> episodesResponse
+                else -> error("Unexpected URL: $url")
+            }
+        }
+
+        val result = datasource.details(session(), MediaRef(serverId, MediaId("series-1")))
+
+        val success = assertIs<DatasourceResult.Success<me.paxton.yanamix.domain.media.MediaDetail>>(result)
+        val detail = success.value
+        assertEquals(MediaType.Series, detail.type)
+        assertEquals(2, detail.seasons.size)
+        assertEquals("Season 1", detail.seasons[0].title)
+        assertEquals(1, detail.seasons[0].seasonNumber)
+        assertEquals(2, detail.seasons[0].episodeCount)
+        assertEquals(3, detail.episodes.size)
+        assertEquals("Pilot", detail.episodes[0].title)
+        assertEquals(1, detail.episodes[0].seasonNumber)
+        assertEquals(1, detail.episodes[0].episodeNumber)
+        assertEquals(58, detail.episodes[0].runtime?.inWholeMinutes)
+        assertTrue(requestedUrls.any { it.contains("UserId=user-1") && it.contains("EnableUserData=true") })
+    }
+
+    @Test
+    fun detailsWithoutTokenReturnsInvalidSession() = runTest {
+        val datasource = datasourceWith { detailMovieResponse }
+
+        val result = datasource.details(session(accessToken = null), MediaRef(serverId, MediaId("movie-1")))
+
+        val failure = assertIs<DatasourceResult.Failure>(result)
+        assertIs<DatasourceError.InvalidSession>(failure.error)
+    }
+
+    private fun datasourceWith(responseForUrl: (String) -> String): EmbyDatasource = EmbyDatasource(
+        clientProfile = profile,
+        clientFactory = { baseUrl, clientProfile, _ ->
+            EmbyHttpClient(
+                rawBaseUrl = baseUrl,
+                clientProfile = clientProfile,
+                ktorClient = HttpClient(MockEngine) {
+                    install(ContentNegotiation) { json(embyJson) }
+                    engine {
+                        addHandler { request ->
+                            val url = request.url.toString()
+                            respond(
+                                content = responseForUrl(url),
+                                status = HttpStatusCode.OK,
+                                headers = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString()),
+                            )
+                        }
+                    }
+                },
+            )
+        },
+    )
+
+    private fun session(accessToken: String? = "token-1"): DatasourceAuthSession = DatasourceAuthSession(
+        sessionId = "session-1",
+        serverId = serverId,
+        serverUrl = "https://example.test",
+        user = DatasourceUser(UserId("user-1"), "Demo"),
+        authState = DatasourceAuthState.Authenticated,
+        accessToken = accessToken,
+    )
+
+    private companion object {
+        const val detailMovieResponse = """
+            {
+              "Id": "movie-1",
+              "Name": "Example Movie",
+              "Type": "Movie",
+              "ParentId": "library-movies",
+              "Overview": "Example overview",
+              "RunTimeTicks": 54000000000,
+              "ProductionYear": 2024,
+              "ProviderIds": { "Tmdb": "12345", "Imdb": "tt1234567", "UnknownProvider": "ignored" },
+              "ImageTags": { "Primary": "primary-tag" },
+              "UserData": {
+                "PlaybackPositionTicks": 3000000000,
+                "Played": false,
+                "PlayCount": 0
+              }
+            }
+        """
+
+        const val detailSeriesResponse = """
+            {
+              "Id": "series-1",
+              "Name": "Example Series",
+              "Type": "Series",
+              "ParentId": "library-series",
+              "Overview": "Series overview",
+              "ProductionYear": 2020,
+              "ProviderIds": { "Tvdb": "777" },
+              "ImageTags": { "Primary": "series-primary-tag" },
+              "UserData": { "Played": false, "PlayCount": 0 }
+            }
+        """
+
+        const val seasonsResponse = """
+            {
+              "Items": [
+                { "Id": "season-1", "Name": "Season 1", "Type": "Season", "IndexNumber": 1, "ChildCount": 2 },
+                { "Id": "season-2", "Name": "Season 2", "Type": "Season", "IndexNumber": 2, "ChildCount": 1 }
+              ],
+              "TotalRecordCount": 2
+            }
+        """
+
+        const val episodesResponse = """
+            {
+              "Items": [
+                { "Id": "episode-1", "Name": "Pilot", "Type": "Episode", "ParentIndexNumber": 1, "IndexNumber": 1, "RunTimeTicks": 34800000000 },
+                { "Id": "episode-2", "Name": "Second", "Type": "Episode", "ParentIndexNumber": 1, "IndexNumber": 2, "RunTimeTicks": 28800000000 },
+                { "Id": "episode-3", "Name": "Third", "Type": "Episode", "ParentIndexNumber": 2, "IndexNumber": 1, "RunTimeTicks": 28200000000 }
+              ],
+              "TotalRecordCount": 3
+            }
+        """
+    }
+}

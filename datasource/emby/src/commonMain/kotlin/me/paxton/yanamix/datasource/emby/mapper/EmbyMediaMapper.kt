@@ -14,11 +14,15 @@ import me.paxton.yanamix.domain.id.MediaId
 import me.paxton.yanamix.domain.id.MediaRef
 import me.paxton.yanamix.domain.id.ServerId
 import me.paxton.yanamix.domain.id.UserId
+import me.paxton.yanamix.domain.media.EpisodeSummary
+import me.paxton.yanamix.domain.media.ExternalIdSource
 import me.paxton.yanamix.domain.media.LibrarySummary
+import me.paxton.yanamix.domain.media.MediaDetail
 import me.paxton.yanamix.domain.media.MediaImage
 import me.paxton.yanamix.domain.media.MediaImageKind
 import me.paxton.yanamix.domain.media.MediaItem
 import me.paxton.yanamix.domain.media.MediaType
+import me.paxton.yanamix.domain.media.SeasonSummary
 import me.paxton.yanamix.domain.playback.PlaybackPosition
 import me.paxton.yanamix.domain.playback.WatchStatus
 import me.paxton.yanamix.domain.playback.WatchedState
@@ -50,6 +54,52 @@ internal fun EmbyBaseItemDto.toMediaItem(
         productionYear = productionYear,
         images = imageTags.toMediaImages(itemId, imageUrlFactory),
         watchedState = userData?.toWatchedState(serverId, userId, MediaId(itemId), runTimeTicks.toDuration()),
+    )
+}
+
+internal fun EmbyBaseItemDto.toMediaDetail(
+    serverId: ServerId,
+    userId: UserId,
+    imageUrlFactory: (String, MediaImageKind, String?) -> String,
+    seasons: List<SeasonSummary> = emptyList(),
+    episodes: List<EpisodeSummary> = emptyList(),
+): MediaDetail? {
+    val itemId = id?.takeIf { it.isNotBlank() } ?: return null
+    val mediaId = MediaId(itemId)
+    return MediaDetail(
+        ref = MediaRef(serverId, mediaId),
+        title = name?.takeIf { it.isNotBlank() } ?: originalTitle?.takeIf { it.isNotBlank() } ?: itemId,
+        type = type.toMediaType(),
+        libraryId = parentId?.takeIf { it.isNotBlank() }?.let(::LibraryId),
+        overview = overview,
+        runtime = runTimeTicks.toDuration(),
+        productionYear = productionYear,
+        externalIds = providerIds.toExternalIds(),
+        images = imageTags.toMediaImages(itemId, imageUrlFactory),
+        watchedState = userData?.toWatchedState(serverId, userId, mediaId, runTimeTicks.toDuration()),
+        seasons = seasons,
+        episodes = episodes,
+    )
+}
+
+internal fun EmbyBaseItemDto.toSeasonSummary(): SeasonSummary? {
+    val itemId = id?.takeIf { it.isNotBlank() } ?: return null
+    return SeasonSummary(
+        id = MediaId(itemId),
+        title = name?.takeIf { it.isNotBlank() } ?: itemId,
+        seasonNumber = indexNumber,
+        episodeCount = childCount,
+    )
+}
+
+internal fun EmbyBaseItemDto.toEpisodeSummary(): EpisodeSummary? {
+    val itemId = id?.takeIf { it.isNotBlank() } ?: return null
+    return EpisodeSummary(
+        id = MediaId(itemId),
+        title = name?.takeIf { it.isNotBlank() } ?: itemId,
+        seasonNumber = parentIndexNumber,
+        episodeNumber = indexNumber,
+        runtime = runTimeTicks.toDuration(),
     )
 }
 
@@ -92,6 +142,17 @@ private fun Map<String, String>.toMediaImages(
     imageFor("Logo", MediaImageKind.Logo, itemId, imageUrlFactory),
     imageFor("Thumb", MediaImageKind.Thumbnail, itemId, imageUrlFactory),
 )
+
+private fun Map<String, String>.toExternalIds(): Map<ExternalIdSource, String> = mapNotNull { (source, value) ->
+    val cleanValue = value.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+    val externalSource = when (source.lowercase()) {
+        "tmdb" -> ExternalIdSource.TMDB
+        "tvdb" -> ExternalIdSource.TVDB
+        "imdb" -> ExternalIdSource.IMDB
+        else -> return@mapNotNull null
+    }
+    externalSource to cleanValue
+}.toMap()
 
 private fun Map<String, String>.imageFor(
     embyType: String,

@@ -85,6 +85,8 @@
 > v1.1：UserData 归属以 ADR-0009 为准：阶段 4 读取 Emby UserData 并映射到 domain 可表达的 resume / watched 状态；写入、同步、阈值和上报属于阶段 5。
 >
 > v1.5：4.4 媒体读取的有效认证模型以 ADR-0010 补充决策为准：`shared/data` 从 `SettingsStore` + `TokenStore` 恢复 `DatasourceAuthSession`，显式传给 `MediaDatasource.libraries/latest/browse/search/details/playback`；datasource 不维护隐藏登录态。`MediaItem.watchedState` 承载 Stage 4 列表条目的通用 resume / watched 语义。
+>
+> v2.0：4.6 详情 UserData 的有效 domain 契约以 ADR-0010 的 2026-06-01 补充决策为准：`MediaDetail.watchedState` 承载单条详情本体的通用 resume / watched 语义；逐集 watched state 暂不扩展 `EpisodeSummary`，如后续需要需另行记录契约变更。
 
 ### 4.1 协议参考与前置清理
 
@@ -225,6 +227,8 @@ datasource/emby/src/commonMain/kotlin/me/paxton/yanamix/datasource/emby/
 - 搜索失败显式展示错误，不能把失败伪装成空结果。
 
 ### 4.6 详情、季与集
+
+> v2.1：4.6 已完成详情、季与集任务留痕。`datasource/emby` 已实现 `GET /Users/{UserId}/Items/{Id}` 到 `MediaDetail` 的映射，并按协议路径为 series 读取 `GET /Shows/{Id}/Seasons` 与 `GET /Shows/{Id}/Episodes`；`ProviderIds` 已映射到通用 `ExternalIdSource`，`RunTimeTicks` / `PlaybackPositionTicks` 已转换为 `Duration`，详情本体 `UserData` 已映射到 `MediaDetail.watchedState`。`shared/data` 的 `RealMediaRepository.details` 已复用已保存 session metadata 与 `TokenStore` 调用 datasource；详情页移除假数据提示，修复 retry 重新加载，并展示剧集的季/集基础列表。验证 `./gradlew.bat :shared:domain:build :datasource:emby:build :shared:data:build :shared:feature:details:build --quiet --console=plain` 通过，`./gradlew.bat :datasource:emby:allTests :shared:data:allTests --quiet --console=plain` 通过。本次未新增业务层固定超时、重试上限、截断、静默 fallback 或伪成功错误处理；季/集逐条 watched state 暂不扩展 `EpisodeSummary`，如后续需要需另行记录契约变更。
 
 目标：真实详情页达到电影和剧集基础可用。
 
@@ -488,3 +492,5 @@ Select-String -Path datasource\emby\src\**\*.kt,shared\data\src\**\*.kt -Pattern
 | 2026-05-31 | v1.7 | 修复 Library 顶层页面切换返回时重复请求媒体库数据 | `LibraryStateHolder` 生命周期提升到 app-shell，按 active server 复用已加载 state，保留 retry 与切换 server 重新加载行为 |
 | 2026-05-31 | v1.8 | 完成 4.5 当前 server 真实搜索入口 | 接入 Emby Items 搜索、data repository 编排、Search state holder/UI 与 app-shell 详情跳转 |
 | 2026-06-01 | v1.9 | 修复 Android 添加服务器联网权限缺失 | Android mobile / TV 的 Emby 连接测试与登录需要 `INTERNET` 权限；补齐 manifest 权限并验证相关 manifest 与 server-management/data/emby 构建通过 |
+| 2026-06-01 | v2.0 | 补充 4.6 详情 UserData 的 domain 契约，见 ADR-0010 | 详情读取需要表达 Emby UserData 的 resume / watched 语义，`MediaDetail` 需与 `MediaItem` 使用同一通用状态模型 |
+| 2026-06-01 | v2.1 | 完成 4.6 详情、季与集真实读取与展示 | 接入 Emby 单条详情、series seasons/episodes、data repository 编排、Details retry/UI 与 mapper 测试 |
