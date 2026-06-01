@@ -256,22 +256,26 @@ datasource/emby/src/commonMain/kotlin/me/paxton/yanamix/datasource/emby/
 
 ### 4.7 PlaybackInfo
 
+> v2.3：4.7 的实现边界限定为 Emby PlaybackInfo datasource 契约验证：确认真实 Emby item 可以返回可映射的 `DatasourcePlayback`，并用 fixture 覆盖 direct stream / transcode 响应。4.7 不验证 `DatasourcePlayback -> PlayerMedia` 转换、`PlayerCapabilities` 能力适配、真实播放器播放、播放 session、进度上报或 resume/watched 写入；这些分别归属阶段 5 播放业务层与阶段 6 真实播放器后端，并记录到 `docs/stage-follow-ups.md`。
+
 目标：拿到 datasource 层播放信息，为阶段 5 播放业务层做准备。
 
 任务：
 
 - 实现 `playback(ref)`：调用 Emby PlaybackInfo 端点。
 - 阶段 4 优先实现 `POST /Items/{Id}/PlaybackInfo`，DeviceProfile 的真实能力映射留给阶段 5/6；本阶段只能使用协议允许且有依据的最小请求体。
+- 本阶段只验证 Emby PlaybackInfo 协议读取、错误映射、URL 处理与 `DatasourcePlayback` 契约是否足够承载阶段 5 的输入。
 - 映射 `MediaSources`、`MediaStreams` 为 `DatasourcePlaybackSource`、video/audio/subtitle tracks。
 - 优先使用 PlaybackInfo 返回的 stream URL 字段，不凭记忆手拼播放流地址。
 - 如果 PlaybackInfo 返回相对 URL，在 datasource 内部基于 server baseUrl 转为可用 uri。
 - 保留 playSessionId / mediaSourceId 等后续阶段必需信息的传递方式；如现有 `DatasourcePlayback` 无法表达，需要先做最小契约增量，并记录原因。
+- 不把 `DatasourcePlayback` 转换为 `PlayerMedia`，不根据真实播放器能力选择播放源，不提前实现阶段 5/6 的 resolver、session 或真实播放器逻辑。
 
 完成标准：
 
 - 对真实 Emby item 可以获得 `DatasourcePlayback`。
 - 可以通过测试 fixture 验证 direct stream 与 transcode 两类响应映射。
-- 播放页仍使用 fake player；真实播放成功不是阶段 4 验收条件。
+- 播放页仍使用 fake player；真实播放、音轨/字幕/清晰度选择效果、surface 生命周期、后端能力映射与播放进度回传不是阶段 4 验收条件。
 
 ### 4.8 Data / App Shell 装配
 
@@ -501,3 +505,4 @@ Select-String -Path datasource\emby\src\**\*.kt,shared\data\src\**\*.kt -Pattern
 | 2026-06-01 | v2.0 | 补充 4.6 详情 UserData 的 domain 契约，见 ADR-0010 | 详情读取需要表达 Emby UserData 的 resume / watched 语义，`MediaDetail` 需与 `MediaItem` 使用同一通用状态模型 |
 | 2026-06-01 | v2.1 | 完成 4.6 详情、季与集真实读取与展示 | 接入 Emby 单条详情、series seasons/episodes、data repository 编排、Details retry/UI 与 mapper 测试 |
 | 2026-06-01 | v2.2 | 修复 Library 分类预览数量与根条目范围、Search 结果范围与状态保留、Details 季/集类型过滤和季集数补齐 | 根据本次产品反馈收敛 Stage 4 真实主链路体验；15 条预览上限与 Movie/Series 根条目范围有明确需求依据，搜索和详情修复不改变模块边界或阶段目标 |
+| 2026-06-01 | v2.3 | 在 4.7 任务与完成标准中补充 PlaybackInfo 实现边界限制 | 当前尚未实现阶段 5 播放业务层与阶段 6 真实播放器后端，4.7 只能验证 datasource PlaybackInfo 契约，不能验证真实播放或播放器设计完整正确性；后续阶段边界提醒记录到 `docs/stage-follow-ups.md` |
