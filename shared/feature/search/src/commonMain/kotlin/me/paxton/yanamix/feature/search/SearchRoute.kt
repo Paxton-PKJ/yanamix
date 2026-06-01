@@ -17,8 +17,6 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
@@ -31,9 +29,9 @@ import me.paxton.yanamix.domain.error.DomainResult
 import me.paxton.yanamix.domain.id.MediaRef
 import me.paxton.yanamix.domain.id.ServerId
 import me.paxton.yanamix.domain.media.MediaItem
+import me.paxton.yanamix.domain.media.MediaType
 import me.paxton.yanamix.domain.media.SearchQuery
 import me.paxton.yanamix.domain.repository.MediaRepository
-import me.paxton.yanamix.domain.server.ServerProfile
 import me.paxton.yanamix.ui.foundation.component.MediaPoster
 import me.paxton.yanamix.ui.foundation.component.YanamixButton
 import me.paxton.yanamix.ui.foundation.state.ErrorState
@@ -41,14 +39,9 @@ import me.paxton.yanamix.ui.foundation.state.LoadingState
 
 @Composable
 fun SearchRoute(
-    mediaRepo: MediaRepository,
-    activeServer: ServerProfile,
+    holder: SearchStateHolder,
     onMediaClick: (MediaRef) -> Unit,
 ) {
-    val scope = rememberCoroutineScope()
-    val holder = remember(mediaRepo, activeServer.id) {
-        SearchStateHolder(mediaRepo, activeServer.id, scope)
-    }
     val state by holder.state.collectAsState()
 
     SearchScreen(
@@ -98,7 +91,15 @@ class SearchStateHolder(
 
     private suspend fun load(query: String) {
         _state.value = SearchUiState.Loading(query)
-        when (val result = mediaRepo.search(SearchQuery(serverId = serverId, keyword = query))) {
+        when (
+            val result = mediaRepo.search(
+                SearchQuery(
+                    serverId = serverId,
+                    keyword = query,
+                    mediaTypes = setOf(MediaType.Movie, MediaType.Series),
+                ),
+            )
+        ) {
             is DomainResult.Success -> {
                 _state.value = if (result.value.isEmpty()) {
                     SearchUiState.Empty(query)

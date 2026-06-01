@@ -185,6 +185,8 @@ datasource/emby/src/commonMain/kotlin/me/paxton/yanamix/datasource/emby/
 > v1.6：4.4 媒体库空态缺陷已修复。发现 `shared/data` 的 fake / real data module 中 `MediaRepository` 绑定反转：`dataFakeModule` 误用 `RealMediaRepository`，`dataRealServerModule` 误用 `FakeMediaRepository`，导致正式 Emby 登录后 Library 未稳定走真实 datasource。已将 fake module 恢复为 `FakeMediaRepository`，real module 改为 `RealMediaRepository`，并新增 data module 装配测试覆盖 fake/real repository 绑定。此修复不改变阶段目标，不新增业务层固定超时、重试上限、截断、静默 fallback 或伪成功错误处理。
 >
 > v1.7：4.4 已修复媒体库顶层页面切换后的重复加载问题。`LibraryStateHolder` 由 `LibraryRoute` 内部创建调整为 `AppShell` 按 `activeServer.id` 持有并传入 route；切换到 Search / Settings / ServerManagement 等顶层页面再返回 Library 时复用已加载 state，不重新请求媒体库数据。切换当前 server 或用户点击 retry 仍会重新加载。本次未新增缓存时长、过期阈值、固定超时、重试上限或静默 fallback。
+>
+> v2.2：4.4 已按产品需求将媒体库每个分类的预览请求限制为最新 15 个电影 / 剧集根条目。`LibraryStateHolder` 对每个 library browse 请求传入 `IncludeItemTypes=Movie,Series`、`SortBy=DateCreated`、`SortOrder=Descending` 与 `Limit=15`，该条数与类型限制只作用于 Library 顶层分类预览，用于避免分类预览一次加载全部条目并避免 Episode 集名进入预览；不改变搜索、详情、后续完整库浏览或分页能力。本次新增的条数限制依据为本次需求“媒体库页面每个分类的预览应当限制数量，加速加载，默认显示最新15个而不是全部”，类型限制依据为本次补充需求“媒体库显示的15条内容里面和搜索一样只允许电影和剧集根条目”，未新增固定超时、重试上限、截断、静默 fallback 或伪成功错误处理。
 
 目标：让 Library 使用真实 Emby 数据展示基础媒体库内容。
 
@@ -210,6 +212,8 @@ datasource/emby/src/commonMain/kotlin/me/paxton/yanamix/datasource/emby/
 ### 4.5 搜索
 
 > v1.8：4.5 已完成真实搜索入口。`datasource/emby` 已实现 `GET /Users/{UserId}/Items?SearchTerm=...&Recursive=true`，并复用列表 mapper 映射 `MediaItem`、图片 URL、runtime ticks 与 UserData watched/resume 状态；`shared/data` 的 `RealMediaRepository.search` 已从已保存 session 调用 datasource；`SearchRoute` 已增加 state holder、关键词输入、加载、空、错误、结果列表与点击进入详情；app-shell 已将当前 active server 与 `MediaRepository` 传入 Search。搜索范围仅限当前激活 server，未实现跨 server 聚合。本次未新增最小输入长度、结果截断、固定分页上限、固定超时、重试上限或静默 fallback。验证 `./gradlew.bat :datasource:emby:build :shared:data:build :shared:feature:search:build :shared:app-shell:build --quiet --console=plain` 输出 `BUILD_OK`。
+>
+> v2.2：4.5 已修复搜索结果范围与搜索页状态保留。`SearchStateHolder` 查询时显式传入 `mediaTypes = Movie, Series`，使 Emby 搜索请求包含 `IncludeItemTypes=Movie,Series`，搜索页只展示电影和剧集根条目，不展示 Episode 集名；`SearchStateHolder` 生命周期提升到 `AppShell` 并按 `activeServer.id` 复用，搜索页进入详情后返回、切换到导航栏其他页面再切回搜索时保留上次 query 与结果，切换服务器后随 active server key 重建并清空旧服务器结果。本次未新增搜索关键字长度限制、结果截断、缓存过期阈值、固定超时、重试上限或静默 fallback。
 
 目标：把 Search 从空壳升级为当前 server 的真实搜索。
 
@@ -229,6 +233,8 @@ datasource/emby/src/commonMain/kotlin/me/paxton/yanamix/datasource/emby/
 ### 4.6 详情、季与集
 
 > v2.1：4.6 已完成详情、季与集任务留痕。`datasource/emby` 已实现 `GET /Users/{UserId}/Items/{Id}` 到 `MediaDetail` 的映射，并按协议路径为 series 读取 `GET /Shows/{Id}/Seasons` 与 `GET /Shows/{Id}/Episodes`；`ProviderIds` 已映射到通用 `ExternalIdSource`，`RunTimeTicks` / `PlaybackPositionTicks` 已转换为 `Duration`，详情本体 `UserData` 已映射到 `MediaDetail.watchedState`。`shared/data` 的 `RealMediaRepository.details` 已复用已保存 session metadata 与 `TokenStore` 调用 datasource；详情页移除假数据提示，修复 retry 重新加载，并展示剧集的季/集基础列表。验证 `./gradlew.bat :shared:domain:build :datasource:emby:build :shared:data:build :shared:feature:details:build --quiet --console=plain` 通过，`./gradlew.bat :datasource:emby:allTests :shared:data:allTests --quiet --console=plain` 通过。本次未新增业务层固定超时、重试上限、截断、静默 fallback 或伪成功错误处理；季/集逐条 watched state 暂不扩展 `EpisodeSummary`，如后续需要需另行记录契约变更。
+>
+> v2.2：4.6 已修复剧集详情季/集查询类型不明确以及部分 Emby 响应缺少季 `ChildCount` 导致季后集数显示问号的问题。`GET /Shows/{Id}/Seasons` 请求显式增加 `IncludeItemTypes=Season`，`GET /Shows/{Id}/Episodes` 请求显式增加 `IncludeItemTypes=Episode`，避免非目标类型混入影响 `SeasonSummary.episodeCount` 与基础剧集列表映射；当 `ChildCount` 缺失但 episodes 列表已按 `ParentIndexNumber` 归属到季时，使用同一详情响应链路中的真实 episode 列表按季号计算集数，若缺少 season number 或无法归属则继续保留未知。本次未新增默认数量兜底、固定超时、重试上限、截断、静默 fallback 或伪成功错误处理。
 
 目标：真实详情页达到电影和剧集基础可用。
 
@@ -494,3 +500,4 @@ Select-String -Path datasource\emby\src\**\*.kt,shared\data\src\**\*.kt -Pattern
 | 2026-06-01 | v1.9 | 修复 Android 添加服务器联网权限缺失 | Android mobile / TV 的 Emby 连接测试与登录需要 `INTERNET` 权限；补齐 manifest 权限并验证相关 manifest 与 server-management/data/emby 构建通过 |
 | 2026-06-01 | v2.0 | 补充 4.6 详情 UserData 的 domain 契约，见 ADR-0010 | 详情读取需要表达 Emby UserData 的 resume / watched 语义，`MediaDetail` 需与 `MediaItem` 使用同一通用状态模型 |
 | 2026-06-01 | v2.1 | 完成 4.6 详情、季与集真实读取与展示 | 接入 Emby 单条详情、series seasons/episodes、data repository 编排、Details retry/UI 与 mapper 测试 |
+| 2026-06-01 | v2.2 | 修复 Library 分类预览数量与根条目范围、Search 结果范围与状态保留、Details 季/集类型过滤和季集数补齐 | 根据本次产品反馈收敛 Stage 4 真实主链路体验；15 条预览上限与 Movie/Series 根条目范围有明确需求依据，搜索和详情修复不改变模块边界或阶段目标 |

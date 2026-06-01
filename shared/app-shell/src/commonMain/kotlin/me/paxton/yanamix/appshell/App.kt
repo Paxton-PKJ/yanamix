@@ -35,6 +35,7 @@ import me.paxton.yanamix.feature.library.LibraryRoute
 import me.paxton.yanamix.feature.library.LibraryStateHolder
 import me.paxton.yanamix.feature.player.PlayerRoute
 import me.paxton.yanamix.feature.search.SearchRoute
+import me.paxton.yanamix.feature.search.SearchStateHolder
 import me.paxton.yanamix.feature.servermanagement.ServerManagementRoute
 import me.paxton.yanamix.feature.settings.SettingsRoute
 import me.paxton.yanamix.platform.api.PlatformServices
@@ -136,6 +137,9 @@ private fun AppShell(
     val libraryHolder = remember(mediaRepo, activeServer?.id) {
         activeServer?.let { server -> LibraryStateHolder(mediaRepo, server.id, appScope) }
     }
+    val searchHolder = remember(mediaRepo, activeServer?.id) {
+        activeServer?.let { server -> SearchStateHolder(mediaRepo, server.id, appScope) }
+    }
 
     LaunchedEffect(Unit) {
         val activeServerResult = serverRepo.activeServer()
@@ -192,11 +196,9 @@ private fun AppShell(
                     }
                 }
                 is AppRoute.Search -> {
-                    val server = activeServer
-                    if (server != null) {
+                    if (activeServer != null && searchHolder != null) {
                         SearchRoute(
-                            mediaRepo = mediaRepo,
-                            activeServer = server,
+                            holder = searchHolder,
                             onMediaClick = { ref -> nav.navigateTo(AppRoute.Details(ref)) },
                         )
                     }

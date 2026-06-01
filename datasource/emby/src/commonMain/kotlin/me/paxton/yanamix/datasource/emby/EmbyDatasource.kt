@@ -46,6 +46,8 @@ import me.paxton.yanamix.domain.media.MediaDetail
 import me.paxton.yanamix.domain.media.MediaItem
 import me.paxton.yanamix.domain.media.MediaQuery
 import me.paxton.yanamix.domain.media.SearchQuery
+import me.paxton.yanamix.domain.media.EpisodeSummary
+import me.paxton.yanamix.domain.media.SeasonSummary
 import me.paxton.yanamix.platform.api.logging.AppLogger
 
 internal class EmbyDatasource(
@@ -256,7 +258,7 @@ internal class EmbyDatasource(
                     when (val seasonsResult = client.send<EmbyQueryResultDto<EmbyBaseItemDto>>(
                         request = EmbyRequest.get(
                             endpoint = EmbyEndpoint.seasons(ref.mediaId.value),
-                            queryParameters = seriesChildQueryParameters(session.user.id.value),
+                            queryParameters = seriesChildQueryParameters(session.user.id.value, "Season"),
                         ),
                         authContext = context,
                     )) {
@@ -270,7 +272,7 @@ internal class EmbyDatasource(
                     when (val episodesResult = client.send<EmbyQueryResultDto<EmbyBaseItemDto>>(
                         request = EmbyRequest.get(
                             endpoint = EmbyEndpoint.episodes(ref.mediaId.value),
-                            queryParameters = seriesChildQueryParameters(session.user.id.value),
+                            queryParameters = seriesChildQueryParameters(session.user.id.value, "Episode"),
                         ),
                         authContext = context,
                     )) {
@@ -284,12 +286,18 @@ internal class EmbyDatasource(
                     serverId = ref.serverId,
                     userId = session.user.id,
                     imageUrlFactory = client::imageUrl,
-                    seasons = seasons,
+                    seasons = seasons.withEpisodeCounts(episodes),
                     episodes = episodes,
                 )?.let { DatasourceResult.Success(it) }
                     ?: DatasourceResult.Failure(DatasourceError.ResponseFailure("Emby detail response is missing item id."))
             }
         }
+    }
+
+    private fun List<SeasonSummary>.withEpisodeCounts(episodes: List<EpisodeSummary>): List<SeasonSummary> = map { season ->
+        if (season.episodeCount != null) return@map season
+        val seasonNumber = season.seasonNumber ?: return@map season
+        season.copy(episodeCount = episodes.count { episode -> episode.seasonNumber == seasonNumber })
     }
 
     private fun authContext(session: DatasourceAuthSession): EmbyAuthContext? {
@@ -330,8 +338,9 @@ internal class EmbyDatasource(
         page.limit?.let { add(EmbyQueryParameter("Limit", it.toString())) }
     }
 
-    private fun seriesChildQueryParameters(userId: String): List<EmbyQueryParameter> = listOf(
+    private fun seriesChildQueryParameters(userId: String, includeItemTypes: String): List<EmbyQueryParameter> = listOf(
         EmbyQueryParameter("UserId", userId),
+        EmbyQueryParameter("IncludeItemTypes", includeItemTypes),
         EmbyQueryParameter("EnableUserData", "true"),
         EmbyQueryParameter("EnableImages", "true"),
         EmbyQueryParameter("Fields", "Overview,PrimaryImageAspectRatio,ProviderIds"),

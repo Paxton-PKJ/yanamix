@@ -87,12 +87,15 @@ class EmbyDatasourceDetailsTest {
         assertEquals("Season 1", detail.seasons[0].title)
         assertEquals(1, detail.seasons[0].seasonNumber)
         assertEquals(2, detail.seasons[0].episodeCount)
+        assertEquals(1, detail.seasons[1].episodeCount)
         assertEquals(3, detail.episodes.size)
         assertEquals("Pilot", detail.episodes[0].title)
         assertEquals(1, detail.episodes[0].seasonNumber)
         assertEquals(1, detail.episodes[0].episodeNumber)
         assertEquals(58, detail.episodes[0].runtime?.inWholeMinutes)
         assertTrue(requestedUrls.any { it.contains("UserId=user-1") && it.contains("EnableUserData=true") })
+        assertTrue(requestedUrls.any { it.contains("/Shows/series-1/Seasons") && it.contains("IncludeItemTypes=Season") })
+        assertTrue(requestedUrls.any { it.contains("/Shows/series-1/Episodes") && it.contains("IncludeItemTypes=Episode") })
     }
 
     @Test
@@ -174,8 +177,8 @@ class EmbyDatasourceDetailsTest {
         const val seasonsResponse = """
             {
               "Items": [
-                { "Id": "season-1", "Name": "Season 1", "Type": "Season", "IndexNumber": 1, "ChildCount": 2 },
-                { "Id": "season-2", "Name": "Season 2", "Type": "Season", "IndexNumber": 2, "ChildCount": 1 }
+                                { "Id": "season-1", "Name": "Season 1", "Type": "Season", "IndexNumber": 1 },
+                                { "Id": "season-2", "Name": "Season 2", "Type": "Season", "IndexNumber": 2 }
               ],
               "TotalRecordCount": 2
             }

@@ -120,6 +120,32 @@ class EmbyDatasourceAuthTest {
     }
 
     @Test
+    fun browseIncludesRequestedMediaTypesLimitAndSort() = runTest {
+        var requestedUrl = ""
+        val datasource = datasourceWith(HttpStatusCode.OK, itemsResponse) { requestedUrl = it }
+
+        val result = datasource.browse(
+            session(),
+            MediaQuery(
+                serverId = ServerId("server-1"),
+                libraryId = me.paxton.yanamix.domain.id.LibraryId("library-movies"),
+                mediaTypes = setOf(MediaType.Movie, MediaType.Series),
+                sort = me.paxton.yanamix.domain.media.MediaSort(
+                    me.paxton.yanamix.domain.media.MediaSortField.CreatedAt,
+                    me.paxton.yanamix.domain.media.SortDirection.Descending,
+                ),
+                page = me.paxton.yanamix.domain.media.PageRequest(limit = 15),
+            ),
+        )
+
+        assertIs<DatasourceResult.Success<PagedResult<MediaItem>>>(result)
+        assertTrue(requestedUrl.contains("IncludeItemTypes=Movie%2CSeries"))
+        assertTrue(requestedUrl.contains("Limit=15"))
+        assertTrue(requestedUrl.contains("SortBy=DateCreated"))
+        assertTrue(requestedUrl.contains("SortOrder=Descending"))
+    }
+
+    @Test
     fun searchMapsItemsAndUsesSearchQueryParameters() = runTest {
         var requestedUrl = ""
         val datasource = datasourceWith(HttpStatusCode.OK, itemsResponse) { requestedUrl = it }
@@ -132,6 +158,24 @@ class EmbyDatasourceAuthTest {
         assertTrue(requestedUrl.contains("SearchTerm=Example+Movie"))
         assertTrue(requestedUrl.contains("Recursive=true"))
         assertTrue(requestedUrl.contains("EnableUserData=true"))
+    }
+
+    @Test
+    fun searchIncludesRequestedMediaTypes() = runTest {
+        var requestedUrl = ""
+        val datasource = datasourceWith(HttpStatusCode.OK, itemsResponse) { requestedUrl = it }
+
+        val result = datasource.search(
+            session(),
+            SearchQuery(
+                serverId = ServerId("server-1"),
+                keyword = "Example",
+                mediaTypes = setOf(MediaType.Movie, MediaType.Series),
+            ),
+        )
+
+        assertIs<DatasourceResult.Success<PagedResult<MediaItem>>>(result)
+        assertTrue(requestedUrl.contains("IncludeItemTypes=Movie%2CSeries"))
     }
 
     private fun datasourceWith(

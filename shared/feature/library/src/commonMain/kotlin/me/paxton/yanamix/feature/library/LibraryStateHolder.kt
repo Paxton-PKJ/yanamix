@@ -9,6 +9,11 @@ import me.paxton.yanamix.domain.error.DomainResult
 import me.paxton.yanamix.domain.id.ServerId
 import me.paxton.yanamix.domain.media.LibraryQuery
 import me.paxton.yanamix.domain.media.MediaQuery
+import me.paxton.yanamix.domain.media.MediaSort
+import me.paxton.yanamix.domain.media.MediaSortField
+import me.paxton.yanamix.domain.media.MediaType
+import me.paxton.yanamix.domain.media.PageRequest
+import me.paxton.yanamix.domain.media.SortDirection
 import me.paxton.yanamix.domain.repository.MediaRepository
 
 class LibraryStateHolder(
@@ -45,7 +50,16 @@ class LibraryStateHolder(
         }
 
         val sections = libraries.map { lib ->
-            val itemsResult = mediaRepo.browse(MediaQuery(serverId, libraryId = lib.id))
+            val itemsResult = mediaRepo.browse(
+                MediaQuery(
+                    serverId = serverId,
+                    libraryId = lib.id,
+                    mediaTypes = setOf(MediaType.Movie, MediaType.Series),
+                    sort = MediaSort(MediaSortField.CreatedAt, SortDirection.Descending),
+                    // Product requirement: category previews show the latest 15 movie/series root items only.
+                    page = PageRequest(limit = 15),
+                ),
+            )
             val items = when (itemsResult) {
                 is DomainResult.Success -> itemsResult.value
                 is DomainResult.Failure -> {
