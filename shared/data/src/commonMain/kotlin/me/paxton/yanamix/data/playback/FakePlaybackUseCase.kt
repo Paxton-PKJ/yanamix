@@ -3,9 +3,9 @@ package me.paxton.yanamix.data.playback
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.minutes
 import me.paxton.yanamix.data.fake.fakeMediaDetail
-import me.paxton.yanamix.data.fake.fakeServers
 import me.paxton.yanamix.domain.error.DomainError
 import me.paxton.yanamix.domain.error.DomainResult
+import me.paxton.yanamix.domain.error.PlaybackError
 import me.paxton.yanamix.domain.id.PlaybackSessionId
 import me.paxton.yanamix.domain.id.UserId
 import me.paxton.yanamix.domain.playback.PlaybackHistory
@@ -73,7 +73,7 @@ class FakePlaybackUseCase(
         position: Duration,
     ): DomainResult<Unit> {
         val request = sessions[session.id]
-            ?: return DomainResult.Failure(DomainError.NotFound("Session not found"))
+            ?: return DomainResult.Failure(PlaybackError.MissingSession("Session not found"))
         val ref = request.ref
         onHistoryUpsert(
             PlaybackHistory(
@@ -87,22 +87,39 @@ class FakePlaybackUseCase(
         return DomainResult.Success(Unit)
     }
 
+    override suspend fun reportStarted(
+        session: PlaybackSessionRef,
+        position: Duration,
+    ): DomainResult<Unit> {
+        return reportProgress(session, position)
+    }
+
     override suspend fun reportCompleted(
         session: PlaybackSessionRef,
+        position: Duration,
     ): DomainResult<Unit> {
         val request = sessions[session.id]
-            ?: return DomainResult.Failure(DomainError.NotFound("Session not found"))
+            ?: return DomainResult.Failure(PlaybackError.MissingSession("Session not found"))
         val ref = request.ref
         onHistoryUpsert(
             PlaybackHistory(
                 serverId = ref.serverId,
                 userId = UserId("u1"),
                 mediaId = ref.mediaId,
-                position = PlaybackPosition(Duration.ZERO),
+                position = PlaybackPosition(position),
                 status = WatchStatus.Watched,
             )
         )
         sessions.remove(session.id)
         return DomainResult.Success(Unit)
+    }
+
+    override suspend fun reportStopped(
+        session: PlaybackSessionRef,
+        position: Duration,
+    ): DomainResult<Unit> {
+        val result = reportProgress(session, position)
+        sessions.remove(session.id)
+        return result
     }
 }

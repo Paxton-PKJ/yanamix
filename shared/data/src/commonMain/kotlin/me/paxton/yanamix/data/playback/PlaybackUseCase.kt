@@ -18,6 +18,8 @@ data class PreparedPlayback(
 
 interface PlaybackUseCase {
     suspend fun prepare(request: PlaybackPrepareRequest): DomainResult<PreparedPlayback>
+    suspend fun reportStarted(session: PlaybackSessionRef, position: Duration): DomainResult<Unit>
     suspend fun reportProgress(session: PlaybackSessionRef, position: Duration): DomainResult<Unit>
-    suspend fun reportCompleted(session: PlaybackSessionRef): DomainResult<Unit>
+    suspend fun reportCompleted(session: PlaybackSessionRef, position: Duration): DomainResult<Unit>
+    suspend fun reportStopped(session: PlaybackSessionRef, position: Duration): DomainResult<Unit>
 }

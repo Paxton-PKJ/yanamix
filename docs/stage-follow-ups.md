@@ -15,7 +15,7 @@
 
 ## Stage 5
 
-- [ ] 在 Stage 5 补充：结合播放会话与 UserData 写入策略，评估是否需要把收藏状态纳入 domain 通用模型或独立用户数据模型。原因：Stage 4.4 已读取到 Emby `IsFavorite`，但当前 domain 只有 watched / resume 承载字段，收藏写入与同步不属于本阶段目标。
+- [x] 在 Stage 5 补充：结合播放会话与 UserData 写入策略，评估是否需要把收藏状态纳入 domain 通用模型或独立用户数据模型。原因：Stage 4.4 已读取到 Emby `IsFavorite`，但当前 domain 只有 watched / resume 承载字段，收藏写入与同步不属于本阶段目标。完成：见 ADR-0012；收藏状态不进入 Stage 5 domain / datasource-api 契约，延期到 Stage 8 独立处理。
 - [ ] 在 Stage 5 补充：验证 `DatasourcePlayback -> PlayerMedia` 的 resolver 边界，并用 fake player 完成真实 Emby item 的播放准备流程。原因：Stage 4.7 只验证 Emby PlaybackInfo datasource 契约，不验证 PlayerMedia 转换、播放 session、进度上报或 resume/watched 写入。
 
 ## Stage 6
@@ -28,6 +28,8 @@
 - [ ] 在 Stage 7 补充：为 `AppFileSystem` 增加大文件流式读写契约，避免下载视频或压缩包等大文件通过 `readBytes()` / `writeBytes()` 一次性进入 JVM 堆内存。原因：Stage 7 下载、离线与后台执行会引入大文件读写场景，当前 Stage 3 只实现既有基础文件契约。
 
 ## Stage 8
+
+- [ ] 在 Stage 8 补充：实现收藏状态的通用建模、展示与写入能力，并核对 `POST` / `DELETE /Users/{UserId}/FavoriteItems/{Id}`。原因：ADR-0012 已评估 `IsFavorite` 不属于 Stage 5 播放业务层交付范围，收藏会影响 domain、Details 动作和 datasource user-data 写入契约，应作为独立功能处理。
 
 ## Stage 9
 

@@ -1,0 +1,66 @@
+## ADR 0012: 阶段 5 播放上报、PlayerMediaSource headers 与 UserData 写入边界
+
+- 状态: 已接受
+- 日期: 2026-06-02
+- 相关: `docs/stages/stage-5-playback-business-plan.md`、`docs/protocols/01-emby.md`、ADR-0004、ADR-0009、ADR-0010
+
+### 背景
+
+阶段 5.1 需要在实现 resolver、session manager 与真实 Emby reporter 前，先固定以下契约：
+
+- Emby playback session 上报使用哪些 endpoint 与请求字段。
+- `DatasourcePlaybackReporter` 是否能表达 Emby `PlaybackStartInfo` / `PlaybackProgressInfo` / `PlaybackStopInfo` 的必要字段。
+- `DatasourcePlaybackSource.requiredHttpHeaders` 应如何进入 `video-player-api`，避免 Stage 6 真实播放器请求播放 URL 时丢失服务端要求的 header。
+- 自然播放完成与用户手动“标记已看 / 未看”之间的写入边界。
+- Stage 4 已发现的 `IsFavorite` 是否进入 Stage 5 domain / datasource-api 契约。
+
+### 决策
+
+阶段 5 使用 Emby SDK 4.9.5.0 本地包核对以下 endpoint：
+
+- `POST /Sessions/Playing`，body 为 `PlaybackStartInfo`。
+- `POST /Sessions/Playing/Progress`，body 为 `PlaybackProgressInfo`。
+- `POST /Sessions/Playing/Stopped`，body 为 `PlaybackStopInfo`。
+- `POST /Users/{UserId}/PlayedItems/{Id}` 用于用户手动标记已看。
+- `DELETE /Users/{UserId}/PlayedItems/{Id}` 用于用户手动标记未看。
+
+`PlaybackStartInfo` / `PlaybackProgressInfo` / `PlaybackStopInfo` 的 Stage 5 最小通用字段为：`ItemId`、`PlaySessionId`、`MediaSourceId`、`PositionTicks`，以及可用时的 `RunTimeTicks`。Emby DTO 只存在于 `datasource/emby` 内部；`Duration` 到 ticks 的转换在 datasource 边界完成。
+
+`DatasourcePlaybackReporter` 的 report model 增加 `playSessionId` 与 `mediaSourceId`。这些字段来自 Stage 4 已保留的 `DatasourcePlayback.playSessionId` 与 `DatasourcePlaybackSource.mediaSourceId`，由 playback session 保存并在 start / progress / stop 上报时传入 reporter。`reportWatchState` 不需要这两个字段，因为 `PlayedItems` 只依赖 `UserId` 与 `ItemId`。
+
+自然播放完成、退出播放与 resume 落点只调用 `reportStop` / `Sessions/Playing/Stopped`；不在同一次 completed / ended 事件中额外调用 `reportWatchState(Watched)` 或 `PlayedItems`。`PlayedItems` 只用于用户手动“标记已看 / 未看”，并由 `shared:data` 的独立 UserData / media use case 调用，不经过 playback-session。
+
+`PlayerMediaSource` 增加 `requiredHttpHeaders: Map<String, String>`，作为 `DatasourcePlaybackSource.requiredHttpHeaders` 在 `video-player-api` 的承载位置。resolver 必须原样保留这些 header；fake player 可以不使用 header，但 resolver / video-player-api 契约测试必须证明 header 没有丢失。
+
+`PlaybackUseCase.prepare` 继续返回 prepared 结果，loading 仍属于 `PlayerStateHolder` / `PlayerUiState`。播放业务错误使用独立 typed error 覆盖以下最小类别：missing session、reporter unsupported、authentication expired、network failure、response failure、resolver failure、storage failure。feature/player 可以按这些类型映射错误弹窗；现阶段不把 loading 下沉到 datasource、resolver 或 session manager。
+
+`IsFavorite` 在 Stage 5 不进入 domain 通用模型、独立用户数据模型或 datasource reporter 写入能力。原因是 Stage 5 的目标是播放业务层、session 上报与手动 watched / unwatched；收藏展示和写入会影响领域模型、页面动作与 UserData 能力边界，延期到 Stage 8 按独立功能处理。
+
+### 否决的替代方案
+
+1. **把 required headers 放进 `PlayerMedia.metadata`**：实现简单，但 metadata 没有结构化语义，真实播放器后端难以区分“请求播放 URL 必须携带的 header”和普通展示元数据。否决。
+2. **自然播放完成同时调用 `Sessions/Playing/Stopped` 与 `PlayedItems`**：看似能更快标记已看，但会让客户端阈值与 Emby 服务端 MaxResumePct / watched 规则冲突。否决。
+3. **Stage 5 同时新增 Favorite domain / reporter 契约**：会扩大阶段范围，并影响 Details 等非播放页面动作。否决，记录到 Stage 8 follow-up。
+4. **为 progress 上报立即固定节流间隔**：当前 Stage 5 只有 fake player 与事件接缝，没有真实播放器时钟依据。否决，节奏策略留到 Stage 6 基于真实后端事件决定。
+
+### 后果
+
+正面:
+
+- Stage 5 resolver 能在实现前拥有明确的 header 承载契约。
+- Emby reporter 的请求构造可以从通用 report model 获得必要的 `PlaySessionId` 与 `MediaSourceId`，不需要回读 Emby DTO。
+- 自然播放完成与手动 UserData 写入边界清晰，避免 watched / resume 双写。
+- 收藏状态不再停留在“已发现但无结论”，后续阶段有明确入口。
+
+负面/成本:
+
+- `video-player-api` 与 `datasource-api` 都有小幅契约增量，需要同步 fake 实现与契约测试。
+- Stage 6 真实播放器后端需要读取并使用 `PlayerMediaSource.requiredHttpHeaders`，否则真实播放 URL 请求仍可能失败。
+- 收藏功能继续延期，Stage 5 只保留已读的 watched / resume 状态。
+
+### 验证
+
+- `:datasource:datasource-api:build`
+- `:shared:video-player:video-player-api:build`
+- `:shared:data:build`
+- `:shared:feature:player:build`

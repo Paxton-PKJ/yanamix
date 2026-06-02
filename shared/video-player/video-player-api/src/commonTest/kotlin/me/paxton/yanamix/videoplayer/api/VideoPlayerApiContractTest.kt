@@ -128,6 +128,13 @@ class VideoPlayerApiContractTest {
         assertEquals(13, commands.size)
     }
 
+    @Test
+    fun mediaSourceCarriesRequiredHttpHeaders() {
+        val source = fakeMedia().sources.single()
+
+        assertEquals(mapOf("X-Test-Header" to "required"), source.requiredHttpHeaders)
+    }
+
     private fun <T> runSuspend(block: suspend () -> T): T {
         var outcome: Result<T>? = null
         block.startCoroutine(
@@ -160,6 +167,7 @@ class VideoPlayerApiContractTest {
                     container = "mp4",
                     mimeType = "video/mp4",
                     tracks = tracks,
+                    requiredHttpHeaders = mapOf("X-Test-Header" to "required"),
                 ),
             ),
         )

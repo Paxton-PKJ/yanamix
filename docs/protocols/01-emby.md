@@ -56,6 +56,9 @@
 | ticks | Emby ticks 为 100ns；OpenAPI 对 `StartTimeTicks` 标注 `1ms = 10000 ticks`。Stage 4 mapper 必须转换到 domain 的 `Duration` / 毫秒语义，不让 ticks 泄漏到上层。 | `Documentation/Download/openapi_v2_noversion.json` 的 video stream parameters；`SampleCode/RestApi/TypeScript/api.ts` 的 `RunTimeTicks` / `PlaybackPositionTicks` 字段 |
 | PlaybackInfo | Stage 4 优先 `POST /Items/{Id}/PlaybackInfo`，body 为 `PlaybackInfoRequest`；也存在 `GET /Items/{Id}/PlaybackInfo?UserId=...` 可用于核对。Response 为 `PlaybackInfoResponse`，含 `MediaSources`、`PlaySessionId`、`ErrorCode`。 | `Documentation/Download/openapi_v2_noversion.json` 的 `/Items/{Id}/PlaybackInfo`；`SampleCode/RestApi/TypeScript/api.ts` 的 `PlaybackInfoRequest` / `PlaybackInfoResponse` |
 | PlaybackInfo 媒体源字段 | `MediaSourceInfo` 中与 Stage 4 映射相关的字段包括 `Id`、`Path`、`Protocol`、`Container`、`RunTimeTicks`、`SupportsDirectPlay`、`SupportsDirectStream`、`SupportsTranscoding`、`MediaStreams`、`DirectStreamUrl`、`AddApiKeyToDirectStreamUrl`、`TranscodingUrl`、`RequiredHttpHeaders`。优先使用返回 URL，不手拼播放流地址。 | `SampleCode/RestApi/TypeScript/api.ts` 的 `MediaSourceInfo` / `MediaStream` |
+| Stage 5 播放会话上报 | `POST /Sessions/Playing`、`POST /Sessions/Playing/Progress`、`POST /Sessions/Playing/Stopped` 均要求 user authentication，body 分别为 `PlaybackStartInfo`、`PlaybackProgressInfo`、`PlaybackStopInfo`；Stage 5 最小通用字段为 `ItemId`、`PlaySessionId`、`MediaSourceId`、`PositionTicks`，可用时携带 `RunTimeTicks`。 | `SampleCode/RestApi/TypeScript/api.ts` 的 `postSessionsPlaying`、`postSessionsPlayingProgress`、`postSessionsPlayingStopped` 与 `PlaybackStartInfo` / `PlaybackProgressInfo` / `PlaybackStopInfo` |
+| Stage 5 手动已播/未播 | 手动标记已看使用 `POST /Users/{UserId}/PlayedItems/{Id}`；手动标记未看使用 `DELETE /Users/{UserId}/PlayedItems/{Id}`。SDK 还生成 `POST /Users/{UserId}/PlayedItems/{Id}/Delete` 兼容方法，但 Stage 5 采用 REST 语义更直接的 DELETE 路径。自然播放完成不调用 PlayedItems。 | `SampleCode/RestApi/TypeScript/api.ts` 的 `postUsersByUseridPlayeditemsById`、`deleteUsersByUseridPlayeditemsById`、`postUsersByUseridPlayeditemsByIdDelete` |
+| Stage 5 收藏状态决策 | `IsFavorite` 维持 Stage 4 已读取但未映射/未写入状态；收藏/取消收藏 endpoint 已在 SDK 中可定位为 `POST` / `DELETE /Users/{UserId}/FavoriteItems/{Id}`，但不进入 Stage 5 domain 或 datasource-api 契约。收藏功能延期到 Stage 8 独立处理。 | `SampleCode/RestApi/TypeScript/api.ts` 的 `postUsersByUseridFavoriteitemsById`、`deleteUsersByUseridFavoriteitemsById`；ADR-0012 |
 
 ---
 
@@ -103,8 +106,8 @@
 ### E. 用户数据与状态
 
 - [x] 〔S4 读 / S5 写〕条目上的 UserData：已核对 `PlaybackPositionTicks`、`Played`、`PlayCount`、`IsFavorite`、`PlayedPercentage`、`LastPlayedDate` 等字段。Stage 4 只读并映射通用 resume / watched；写入、同步、阈值和上报留到 Stage 5。
-- [ ] 〔S5〕手动标记已播 / 未播（候选：`POST` / `DELETE /Users/{UserId}/PlayedItems/{Id}`）→ 核对。该路径只用于用户显式“标记已看 / 未看”，不作为自然播放完成后的自动 watched 写入。
-- [ ] 〔S8+〕收藏 / 取消（候选：`POST` / `DELETE /Users/{UserId}/FavoriteItems/{Id}`）→ 可选。
+- [x] 〔S5〕手动标记已播 / 未播：`POST /Users/{UserId}/PlayedItems/{Id}` 标记已看，`DELETE /Users/{UserId}/PlayedItems/{Id}` 标记未看。SDK 还生成 `POST /Users/{UserId}/PlayedItems/{Id}/Delete`，Stage 5 采用 DELETE 路径。该路径只用于用户显式“标记已看 / 未看”，不作为自然播放完成后的自动 watched 写入。
+- [ ] 〔S8+〕收藏 / 取消（候选：`POST` / `DELETE /Users/{UserId}/FavoriteItems/{Id}`）→ Stage 5 已核对 SDK 可定位该能力，但 ADR-0012 决定不进入 Stage 5 domain / datasource-api 契约，延期到 Stage 8 独立处理。
 
 ### F. 播放协商（PlaybackInfo）
 
@@ -129,11 +132,11 @@
 
 > 与 `shared/playback/playback-session` 对接；进度上报要**节流**，不要每帧/每秒猛发。
 
-- [ ] 〔S5〕开始播放（候选：`POST /Sessions/Playing`，body 含 `ItemId`、`PlaySessionId`、`MediaSourceId` 等）。
-- [ ] 〔S5〕进度上报（候选：`POST /Sessions/Playing/Progress`，含 `PositionTicks`、`IsPaused` 等）。
-- [ ] 〔S5〕停止播放（候选：`POST /Sessions/Playing/Stopped`，含最终 `PositionTicks`）→ resume position 经此回传。
-- [ ] 〔S5〕自然播放完成 / 退出播放的 watched 与 resume 判定边界：优先只通过 `Sessions/Playing/Stopped` 带最终 `PositionTicks` 交给 Emby 服务端按自身规则处理；不要在同一次自然完成事件中额外调用 `PlayedItems`，避免客户端阈值与服务端规则冲突。
-- [ ] 〔S5〕核对节流间隔与 resume/watched 判定阈值由谁决定（应在 playback-session，不在 datasource）。
+- [x] 〔S5〕开始播放：`POST /Sessions/Playing`，body 为 `PlaybackStartInfo`。Stage 5 最小字段为 `ItemId`、`PlaySessionId`、`MediaSourceId`、`PositionTicks`，可用时携带 `RunTimeTicks`。
+- [x] 〔S5〕进度上报：`POST /Sessions/Playing/Progress`，body 为 `PlaybackProgressInfo`。Stage 5 最小字段为 `ItemId`、`PlaySessionId`、`MediaSourceId`、`PositionTicks`，可用时携带 `RunTimeTicks`；`IsPaused` 等播放器状态字段后续按真实事件需要补充。
+- [x] 〔S5〕停止播放：`POST /Sessions/Playing/Stopped`，body 为 `PlaybackStopInfo`，含最终 `PositionTicks`，resume position 经此回传。
+- [x] 〔S5〕自然播放完成 / 退出播放的 watched 与 resume 判定边界：只通过 `Sessions/Playing/Stopped` 带最终 `PositionTicks` 交给 Emby 服务端按自身规则处理；不要在同一次自然完成事件中额外调用 `PlayedItems`，避免客户端阈值与服务端规则冲突。
+- [x] 〔S5〕Stage 5 不固定节流间隔；进度上报由播放器事件显式触发。真实播放器事件流下的周期、pause、seek、exit 上报节奏留到 Stage 6 决定，已记录到 `docs/stage-follow-ups.md`。
 
 ### I. 下载与离线
 

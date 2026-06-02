@@ -132,6 +132,17 @@ Details / Player 入口 -> shared:data PlaybackUseCase
 - 收藏状态有明确阶段决策，不能继续处于“已发现但无处理结论”状态。
 - 若发生契约变更，ADR、stage plan、protocols、follow-ups 同步更新。
 
+#### 4.1 完成留痕
+
+v1.5：本节已完成阶段决策，详见 ADR-0012 与 `docs/protocols/01-emby.md` 的 Stage 5 核对记录。为避免直接覆盖原计划内容，本段记录完成结论，后续 4.2+ 实现以这些结论为输入：
+
+- Stage 5 playback / UserData 写接口已按 Emby SDK 4.9.5.0 核对：`POST /Sessions/Playing`、`POST /Sessions/Playing/Progress`、`POST /Sessions/Playing/Stopped`、`POST /Users/{UserId}/PlayedItems/{Id}`、`DELETE /Users/{UserId}/PlayedItems/{Id}`。
+- `DatasourcePlaybackReporter` 现有字段不足以表达 Emby reporter 请求，v1.5 已补充 `playSessionId` 与 `mediaSourceId`；这两个字段由 playback session 从 `DatasourcePlayback.playSessionId` / `DatasourcePlaybackSource.mediaSourceId` 保存并传递。
+- 自然播放完成、退出播放和 resume position 回传只走 `reportStop` / `Sessions/Playing/Stopped`；`PlayedItems` 只用于用户手动标记已看 / 未看，且由独立 UserData / media use case 调用，不经过 playback-session。
+- `PlaybackUseCase.prepare` 仍返回 ready / prepared 结果，loading 属于 `PlayerStateHolder` / `PlayerUiState`；v1.5 已新增 typed `PlaybackError`，覆盖 missing session、reporter unsupported、authentication expired、network failure、response failure、resolver failure、storage failure。
+- `requiredHttpHeaders` 的承载位置已确定为 `PlayerMediaSource.requiredHttpHeaders`；resolver 必须从 `DatasourcePlaybackSource.requiredHttpHeaders` 原样映射到该字段，并在后续 resolver 测试中继续验证。
+- 收藏状态已评估：Stage 5 不新增 domain 通用 `UserMediaState` / `FavoriteState`，不让 datasource reporter 增加 favorite 写入能力；`IsFavorite` 后续延期到 Stage 8 独立处理，已同步 `docs/stage-follow-ups.md`。
+
 ### 4.2 Playback Resolver
 
 目标：实现 `DatasourcePlayback -> PlayerMedia` 的稳定转换边界。
@@ -443,7 +454,7 @@ datasource:emby
 - `DatasourcePlayback -> PlayerMedia`。
 - Direct / Transcode source。
 - audio / subtitle / video tracks。
-- required headers 或 metadata 传递策略。
+- required headers 通过 `PlayerMediaSource.requiredHttpHeaders` 传递。
 - prepare 不触发 start，started 事件才触发 start。
 - started 上报带 resume/current position。
 - playback start / progress / stop / watched write。
@@ -538,3 +549,4 @@ Select-String -Path shared\playback\**\*.kt,shared\data\**\*.kt,datasource\emby\
 | 2026-06-02 | v1.2 | 明确 Stopped 与 PlayedItems 写入分工、事件翻译层、capabilities 来源、start position 与错误分层 | 避免自然播放完成时同时写 Stopped 与 PlayedItems 导致 Emby watched / resume 状态冲突，并补齐实现前必须确定的运行时输入与层间职责 |
 | 2026-06-02 | v1.3 | 明确手动标记已看 / 未看的归属并修正提交拆分措辞 | 手动 UserData 写入可能发生在无活跃播放 session 的详情页，不应耦合进 playback-session；提交拆分需与 v1.2 的 Stopped / PlayedItems 边界一致 |
 | 2026-06-02 | v1.4 | 将独立 UserData / media use case 纳入 Stage 5 交付并拆分 watched 测试表述 | Stage 5 已要求 PlayedItems reporter 能力与手动 watched/unwatched 测试，需补齐对应建造任务；同时避免把 watched state report 与 playback-session start/progress/stop 混列 |
+| 2026-06-02 | v1.5 | 完成 4.1 协议核对、playback reporter 字段增量、PlayerMediaSource header 契约、typed playback error 与收藏延期决策 | 见 ADR-0012；Stage 5 resolver/session/reporter 实现前必须先固定 Emby 写接口、PlayerMedia header 承载位置和 UserData 写入边界 |

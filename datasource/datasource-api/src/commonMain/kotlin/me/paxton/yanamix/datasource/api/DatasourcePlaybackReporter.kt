@@ -11,6 +11,8 @@ data class PlaybackStartReport(
     val userId: UserId,
     val mediaId: MediaId,
     val position: Duration,
+    val playSessionId: String? = null,
+    val mediaSourceId: String? = null,
 )
 
 data class PlaybackProgressReport(
@@ -19,6 +21,8 @@ data class PlaybackProgressReport(
     val mediaId: MediaId,
     val position: Duration,
     val duration: Duration? = null,
+    val playSessionId: String? = null,
+    val mediaSourceId: String? = null,
 )
 
 data class PlaybackStopReport(
@@ -27,6 +31,8 @@ data class PlaybackStopReport(
     val mediaId: MediaId,
     val position: Duration,
     val duration: Duration? = null,
+    val playSessionId: String? = null,
+    val mediaSourceId: String? = null,
 )
 
 data class WatchStateReport(

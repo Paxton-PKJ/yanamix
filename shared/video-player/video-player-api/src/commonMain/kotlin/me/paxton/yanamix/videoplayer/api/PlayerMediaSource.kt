@@ -6,4 +6,5 @@ data class PlayerMediaSource(
     val container: String? = null,
     val mimeType: String? = null,
     val tracks: PlayerTracks = PlayerTracks(),
+    val requiredHttpHeaders: Map<String, String> = emptyMap(),
 )
