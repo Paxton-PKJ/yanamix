@@ -103,7 +103,7 @@
 ### E. 用户数据与状态
 
 - [x] 〔S4 读 / S5 写〕条目上的 UserData：已核对 `PlaybackPositionTicks`、`Played`、`PlayCount`、`IsFavorite`、`PlayedPercentage`、`LastPlayedDate` 等字段。Stage 4 只读并映射通用 resume / watched；写入、同步、阈值和上报留到 Stage 5。
-- [ ] 〔S5〕标记已播 / 未播（候选：`POST` / `DELETE /Users/{UserId}/PlayedItems/{Id}`）→ 核对。
+- [ ] 〔S5〕手动标记已播 / 未播（候选：`POST` / `DELETE /Users/{UserId}/PlayedItems/{Id}`）→ 核对。该路径只用于用户显式“标记已看 / 未看”，不作为自然播放完成后的自动 watched 写入。
 - [ ] 〔S8+〕收藏 / 取消（候选：`POST` / `DELETE /Users/{UserId}/FavoriteItems/{Id}`）→ 可选。
 
 ### F. 播放协商（PlaybackInfo）
@@ -132,6 +132,7 @@
 - [ ] 〔S5〕开始播放（候选：`POST /Sessions/Playing`，body 含 `ItemId`、`PlaySessionId`、`MediaSourceId` 等）。
 - [ ] 〔S5〕进度上报（候选：`POST /Sessions/Playing/Progress`，含 `PositionTicks`、`IsPaused` 等）。
 - [ ] 〔S5〕停止播放（候选：`POST /Sessions/Playing/Stopped`，含最终 `PositionTicks`）→ resume position 经此回传。
+- [ ] 〔S5〕自然播放完成 / 退出播放的 watched 与 resume 判定边界：优先只通过 `Sessions/Playing/Stopped` 带最终 `PositionTicks` 交给 Emby 服务端按自身规则处理；不要在同一次自然完成事件中额外调用 `PlayedItems`，避免客户端阈值与服务端规则冲突。
 - [ ] 〔S5〕核对节流间隔与 resume/watched 判定阈值由谁决定（应在 playback-session，不在 datasource）。
 
 ### I. 下载与离线
