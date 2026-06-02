@@ -271,6 +271,18 @@ v1.7：本节已完成 `shared/playback/playback-session` 初版实现，后续 
 - fixture / fake HTTP 请求断言是 reporter 正确性的主要验证方式；真实服务器冒烟只能使用专门测试账号。
 - token、password、认证 header 不进入日志、UI 或 fixture。
 
+#### 4.4 完成留痕
+
+v1.8：本节已完成 `datasource/emby` 真实 playback reporter 实现，后续 4.5 data facade 可以通过 `MediaDatasource.playbackReporter(session)` 获取 Emby reporter：
+
+- `playbackReporter(session)` 不再固定返回 null，Emby datasource capabilities 已声明支持 playback reporting。
+- 已新增 `EmbyPlaybackReporter`，实现 `POST /Sessions/Playing`、`POST /Sessions/Playing/Progress`、`POST /Sessions/Playing/Stopped`、`POST /Users/{UserId}/PlayedItems/{Id}` 与 `DELETE /Users/{UserId}/PlayedItems/{Id}`。
+- 已新增 datasource 内部 `PlaybackStartInfo` / `PlaybackProgressInfo` / `PlaybackStopInfo` DTO；DTO 只存在于 `datasource/emby` 内部。
+- `Duration` 到 Emby ticks 的转换保留在 datasource/emby mapper 边界，未泄漏到 shared playback / data / feature。
+- 自然播放完成路径只由 `reportStop` 构造 `Sessions/Playing/Stopped`；`PlayedItems` 只由 `reportWatchState(Watched/Unwatched)` 构造，`InProgress` 会显式返回 unsupported。
+- 已保存脱敏 fixture：`sessions_playing`、`sessions_progress`、`sessions_stopped`、`played_item`、`unplayed_item`。
+- 已覆盖 start / progress / stop / watched / unwatched / missing token / response failure 测试，并通过 `.\gradlew.bat :datasource:emby:allTests` 验证。
+
 ### 4.5 Real PlaybackUseCase
 
 目标：让 `shared/data` 成为 feature 与播放业务层之间的唯一 facade。
@@ -574,3 +586,4 @@ Select-String -Path shared\playback\**\*.kt,shared\data\**\*.kt,datasource\emby\
 | 2026-06-02 | v1.5 | 完成 4.1 协议核对、playback reporter 字段增量、PlayerMediaSource header 契约、typed playback error 与收藏延期决策 | 见 ADR-0012；Stage 5 resolver/session/reporter 实现前必须先固定 Emby 写接口、PlayerMedia header 承载位置和 UserData 写入边界 |
 | 2026-06-02 | v1.6 | 完成 4.2 Playback Resolver 初版模块、实现与测试，并在 ADR-0012 补充 `PlayerMediaSource.delivery` 契约 | 按 Current Plan 建立 `DatasourcePlayback -> PlayerMedia` 转换边界，并验证 source、direct/transcode delivery、track、duration、required headers、用户偏好、capabilities 与空 source 错误 |
 | 2026-06-02 | v1.7 | 完成 4.3 Playback Session 初版模块、实现与测试 | 建立 prepared session、播放器事件基础入口、单活跃 session、reporter start/progress/stop 调用与 typed error 映射，为 data facade 接入真实 PlaybackUseCase 做准备 |
+| 2026-06-02 | v1.8 | 完成 4.4 Emby Playback Reporter 实现、脱敏 fixture 与 fake HTTP 请求断言测试 | 让 `datasource/emby.playbackReporter(session)` 返回真实 reporter，并按 ADR-0012 验证 start/progress/stop 与手动 PlayedItems 写入边界 |

@@ -78,7 +78,7 @@ internal class EmbyDatasource(
         supportsSessionRestore = true,
         supportsSearch = true,
         supportsPlayback = PlaybackCapability.DirectStreamAndTranscoding,
-        supportsPlaybackReporting = false,
+        supportsPlaybackReporting = true,
     )
 
     override suspend fun testConnection(request: DatasourceConnectionRequest): DatasourceResult<Unit> {
@@ -254,7 +254,10 @@ internal class EmbyDatasource(
         }
     }
 
-    override fun playbackReporter(session: DatasourceAuthSession): DatasourcePlaybackReporter? = null
+    override fun playbackReporter(session: DatasourceAuthSession): DatasourcePlaybackReporter = EmbyPlaybackReporter(
+        session = session,
+        client = clientFactory(session.serverUrl, clientProfile, logger),
+    )
 
     private suspend fun loadDetails(
         session: DatasourceAuthSession,

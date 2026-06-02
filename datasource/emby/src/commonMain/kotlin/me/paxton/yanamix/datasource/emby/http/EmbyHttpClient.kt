@@ -81,6 +81,19 @@ internal class EmbyHttpClient(
         authContext: EmbyAuthContext = EmbyAuthContext(),
     ): DatasourceResult<Unit> = execute(request, authContext) { Unit }
 
+    internal suspend inline fun <reified Body : Any> sendUnit(
+        request: EmbyRequest,
+        body: Body,
+        authContext: EmbyAuthContext = EmbyAuthContext(),
+    ): DatasourceResult<Unit> = execute(
+        request = request,
+        authContext = authContext,
+        configure = {
+            contentType(ContentType.Application.Json)
+            setBody(body)
+        },
+    ) { Unit }
+
     @PublishedApi
     internal suspend fun <Response> execute(
         request: EmbyRequest,
@@ -161,6 +174,17 @@ internal fun EmbyRequest.Companion.post(
     unauthorizedStrategy: EmbyUnauthorizedStrategy = EmbyUnauthorizedStrategy.InvalidSession,
 ): EmbyRequest = EmbyRequest(
     method = HttpMethod.Post,
+    endpoint = endpoint,
+    queryParameters = queryParameters,
+    unauthorizedStrategy = unauthorizedStrategy,
+)
+
+internal fun EmbyRequest.Companion.delete(
+    endpoint: EmbyEndpoint,
+    queryParameters: List<EmbyQueryParameter> = emptyList(),
+    unauthorizedStrategy: EmbyUnauthorizedStrategy = EmbyUnauthorizedStrategy.InvalidSession,
+): EmbyRequest = EmbyRequest(
+    method = HttpMethod.Delete,
     endpoint = endpoint,
     queryParameters = queryParameters,
     unauthorizedStrategy = unauthorizedStrategy,

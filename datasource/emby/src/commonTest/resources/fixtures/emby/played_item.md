@@ -1,0 +1,1 @@
+Fixture: Stage 5 manual watched request path, Emby SDK 4.9.5.0, generated 2026-06-02 with placeholder ids and no auth data.

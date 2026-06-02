@@ -116,6 +116,8 @@ internal fun EmbyHttpClient.imageUrl(
 
 internal fun Long?.toDuration(): Duration? = this?.let { (it / ticksPerMillisecond).milliseconds }
 
+internal fun Duration.toEmbyTicks(): Long = inWholeMilliseconds * ticksPerMillisecond
+
 private fun String?.toMediaType(): MediaType = when (this) {
     "Movie" -> MediaType.Movie
     "Series" -> MediaType.Series

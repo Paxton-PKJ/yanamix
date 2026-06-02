@@ -5,7 +5,7 @@ import kotlin.coroutines.EmptyCoroutineContext
 import kotlin.coroutines.startCoroutine
 import kotlin.test.Test
 import kotlin.test.assertIs
-import kotlin.test.assertNull
+import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 import me.paxton.yanamix.datasource.api.DatasourceAuthSession
 import me.paxton.yanamix.datasource.api.DatasourceAuthState
@@ -47,7 +47,7 @@ class EmbyDatasourcePlaceholderTest {
         assertTrue(caps.supportsSessionRestore, "should claim session restore support")
         assertTrue(caps.supportsSearch, "should claim search support")
         assertTrue(caps.supportsPlayback == PlaybackCapability.DirectStreamAndTranscoding, "should claim PlaybackInfo support")
-        assertTrue(!caps.supportsPlaybackReporting, "should not claim playback reporting support")
+        assertTrue(caps.supportsPlaybackReporting, "should claim playback reporting support")
         assertTrue(caps.supportsDownload == DownloadCapability.None, "should not claim download support")
     }
 
@@ -109,8 +109,8 @@ class EmbyDatasourcePlaceholderTest {
     }
 
     @Test
-    fun playbackReporterReturnsNull() {
-        assertNull(datasource.playbackReporter(fakeSession()))
+    fun playbackReporterReturnsReporter() {
+        assertNotNull(datasource.playbackReporter(fakeSession()))
     }
 
     private fun <T> runSuspend(block: suspend () -> T): T {

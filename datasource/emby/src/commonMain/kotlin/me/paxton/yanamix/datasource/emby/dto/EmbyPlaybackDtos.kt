@@ -56,3 +56,29 @@ internal data class EmbyMediaStreamDto(
     @SerialName("Width") val width: Int? = null,
     @SerialName("Height") val height: Int? = null,
 )
+
+@Serializable
+internal data class EmbyPlaybackStartInfoDto(
+    @SerialName("ItemId") val itemId: String,
+    @SerialName("PlaySessionId") val playSessionId: String? = null,
+    @SerialName("MediaSourceId") val mediaSourceId: String? = null,
+    @SerialName("PositionTicks") val positionTicks: Long,
+)
+
+@Serializable
+internal data class EmbyPlaybackProgressInfoDto(
+    @SerialName("ItemId") val itemId: String,
+    @SerialName("PlaySessionId") val playSessionId: String? = null,
+    @SerialName("MediaSourceId") val mediaSourceId: String? = null,
+    @SerialName("PositionTicks") val positionTicks: Long,
+    @SerialName("RunTimeTicks") val runTimeTicks: Long? = null,
+)
+
+@Serializable
+internal data class EmbyPlaybackStopInfoDto(
+    @SerialName("ItemId") val itemId: String,
+    @SerialName("PlaySessionId") val playSessionId: String? = null,
+    @SerialName("MediaSourceId") val mediaSourceId: String? = null,
+    @SerialName("PositionTicks") val positionTicks: Long,
+    @SerialName("RunTimeTicks") val runTimeTicks: Long? = null,
+)

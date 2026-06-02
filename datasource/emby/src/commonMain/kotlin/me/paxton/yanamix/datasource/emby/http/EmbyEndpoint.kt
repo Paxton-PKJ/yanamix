@@ -10,12 +10,17 @@ internal data class EmbyEndpoint(
         val publicSystemInfo: EmbyEndpoint = path("System", "Info", "Public")
         val authenticateByName: EmbyEndpoint = path("Users", "AuthenticateByName")
         val sessionsLogout: EmbyEndpoint = path("Sessions", "Logout")
+        val sessionsPlaying: EmbyEndpoint = path("Sessions", "Playing")
+        val sessionsPlayingProgress: EmbyEndpoint = path("Sessions", "Playing", "Progress")
+        val sessionsPlayingStopped: EmbyEndpoint = path("Sessions", "Playing", "Stopped")
 
         fun userViews(userId: String): EmbyEndpoint = path("Users", userId, "Views")
 
         fun userItems(userId: String): EmbyEndpoint = path("Users", userId, "Items")
 
         fun userItem(userId: String, itemId: String): EmbyEndpoint = path("Users", userId, "Items", itemId)
+
+        fun userPlayedItem(userId: String, itemId: String): EmbyEndpoint = path("Users", userId, "PlayedItems", itemId)
 
         fun seasons(seriesId: String): EmbyEndpoint = path("Shows", seriesId, "Seasons")
 
