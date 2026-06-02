@@ -8,6 +8,8 @@ import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import me.paxton.yanamix.platform.api.file.AppDirectories
 import me.paxton.yanamix.platform.api.file.AppFileSystem
 import me.paxton.yanamix.platform.api.file.FileRef
@@ -48,6 +50,7 @@ class PlatformApiContractTest {
         services.crashReporter.record(IllegalStateException("boom"))
         runSuspend { services.fileSystem.writeBytes(file, bytes) }
 
+        assertEquals(NetworkType.Wifi, services.networkMonitor.state.value.type)
         assertEquals(NetworkType.Wifi, services.networkMonitor.currentState.type)
         assertContentEquals(bytes, runSuspend { services.fileSystem.readBytes(file) })
         assertTrue(runSuspend { services.fileSystem.exists(file) })
@@ -146,9 +149,11 @@ class PlatformApiContractTest {
     }
 
     private class FixedNetworkMonitor : NetworkMonitor {
-        override val currentState: NetworkState = NetworkState(
+        override val state: StateFlow<NetworkState> = MutableStateFlow(
+            NetworkState(
             isOnline = true,
             type = NetworkType.Wifi,
+            ),
         )
     }
 

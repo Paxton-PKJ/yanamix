@@ -132,10 +132,7 @@ class RealServerRepository(
                         userName = session.user.displayName,
                     ),
                 )
-                writeRecord(record)
-                tokenStore.write(tokenKey(serverId), token)
-                settingsStore.writeString(lastActiveServerKey, serverId.value)
-                DomainResult.Success(record.toAuthenticatedUser()!!)
+                persistLogin(serverId, record, token)
             }
             is DatasourceResult.Failure -> DomainResult.Failure(auth.error.toDomainError())
         }
@@ -164,14 +161,105 @@ class RealServerRepository(
 
     private suspend fun writeRecord(record: ServerRecordDto) {
         val next = readRecords().filterNot { it.id == record.id } + record
-        settingsStore.writeString(serversKey, json.encodeToString(ServerRecordsDto(next)))
+        writeRecords(next)
+    }
+
+    private suspend fun writeRecords(records: List<ServerRecordDto>) {
+        settingsStore.writeString(serversKey, json.encodeToString(ServerRecordsDto(records)))
+    }
+
+    private suspend fun persistLogin(
+        serverId: ServerId,
+        record: ServerRecordDto,
+        token: String,
+    ): DomainResult<AuthenticatedUser> {
+        val storageTokenKey = tokenKey(serverId)
+        val previousRecords = try {
+            readRecords()
+        } catch (error: Throwable) {
+            return storageFailure("Failed to read saved Emby servers before login.", error)
+        }
+        val previousToken = try {
+            tokenStore.read(storageTokenKey)
+        } catch (error: Throwable) {
+            return storageFailure("Failed to read saved Emby token before login.", error)
+        }
+        val previousLastActiveServer = try {
+            settingsStore.readString(lastActiveServerKey)
+        } catch (error: Throwable) {
+            return storageFailure("Failed to read active Emby server before login.", error)
+        }
+
+        try {
+            tokenStore.write(storageTokenKey, token)
+        } catch (error: Throwable) {
+            return storageFailure("Failed to store Emby login token.", error)
+        }
+
+        try {
+            writeRecords(previousRecords.filterNot { it.id == record.id } + record)
+        } catch (error: Throwable) {
+            val rollback = rollbackLoginStorage(storageTokenKey, previousToken, previousRecords, previousLastActiveServer)
+            return storageFailure("Failed to store Emby server session.", error, rollback)
+        }
+
+        try {
+            settingsStore.writeString(lastActiveServerKey, serverId.value)
+        } catch (error: Throwable) {
+            val rollback = rollbackLoginStorage(storageTokenKey, previousToken, previousRecords, previousLastActiveServer)
+            return storageFailure("Failed to store active Emby server.", error, rollback)
+        }
+
+        return DomainResult.Success(record.toAuthenticatedUser()!!)
+    }
+
+    private suspend fun rollbackLoginStorage(
+        storageTokenKey: String,
+        previousToken: String?,
+        previousRecords: List<ServerRecordDto>,
+        previousLastActiveServer: String?,
+    ): String? {
+        val failures = mutableListOf<String>()
+        try {
+            tokenStore.write(storageTokenKey, previousToken)
+        } catch (error: Throwable) {
+            failures += "token rollback failed: ${error.toStorageCause()}"
+        }
+        try {
+            writeRecords(previousRecords)
+        } catch (error: Throwable) {
+            failures += "server rollback failed: ${error.toStorageCause()}"
+        }
+        try {
+            settingsStore.writeString(lastActiveServerKey, previousLastActiveServer)
+        } catch (error: Throwable) {
+            failures += "active server rollback failed: ${error.toStorageCause()}"
+        }
+        return failures.takeIf { it.isNotEmpty() }?.joinToString("; ")
     }
 
     private suspend inline fun <T> withStorageErrorMapping(block: suspend () -> DomainResult<T>): DomainResult<T> = try {
         block()
     } catch (error: Throwable) {
-        DomainResult.Failure(DomainError.ExternalFailure("Server repository storage failure.", error.message))
+        storageFailure<T>("Server repository storage failure.", error)
     }
+
+    private fun <T> storageFailure(
+        message: String,
+        error: Throwable,
+        rollbackFailure: String? = null,
+    ): DomainResult<T> = DomainResult.Failure(
+        DomainError.ExternalFailure(
+            message = message,
+            cause = buildString {
+                append(error.toStorageCause())
+                if (!rollbackFailure.isNullOrBlank()) {
+                    append("; rollback: ")
+                    append(rollbackFailure)
+                }
+            },
+        ),
+    )
 
     companion object {
         private const val serversKey = "emby.servers"
@@ -251,5 +339,11 @@ private data class SessionRecordDto(
 private fun DatasourceResult<Unit>.toDomainUnit(): DomainResult<Unit> = when (this) {
     is DatasourceResult.Success -> DomainResult.Success(Unit)
     is DatasourceResult.Failure -> DomainResult.Failure(error.toDomainError())
+}
+
+private fun Throwable.toStorageCause(): String {
+    val type = this::class.simpleName ?: "Throwable"
+    val detail = message?.takeIf { it.isNotBlank() }
+    return if (detail == null) type else "$type: $detail"
 }
 

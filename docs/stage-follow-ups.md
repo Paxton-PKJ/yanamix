@@ -10,8 +10,8 @@
 
 ## Stage 4
 
-- [ ] 在 Stage 4 补充：评估并设计 desktop 端系统级安全存储接入，例如 OS keychain / credential manager 或等价平台能力。原因：Stage 3 的 `DesktopSecureStorage` 只按既有契约提供基础本地文件实现，系统级安全存储涉及平台契约与依赖选型，不阻塞当前阶段目标。
-- [ ] 在 Stage 4 补充：扩展 `NetworkMonitor` 对真实网络链路的诊断能力，并评估是否需要 Flow 动态网络状态契约。原因：Stage 3 当前契约只有 `currentState`，真实 Emby HTTP 接入后才有明确调用方和诊断需求。
+- [x] 在 Stage 4 补充：评估并设计 desktop 端系统级安全存储接入，例如 OS keychain / credential manager 或等价平台能力。原因：Stage 3 的 `DesktopSecureStorage` 只按既有契约提供基础本地文件实现，系统级安全存储涉及平台契约与依赖选型，不阻塞当前阶段目标。完成：见 ADR-0011；desktop token / secure storage 已改为 Windows Credential Manager 或 Linux Secret Service。
+- [x] 在 Stage 4 补充：扩展 `NetworkMonitor` 对真实网络链路的诊断能力，并评估是否需要 Flow 动态网络状态契约。原因：Stage 3 当前契约只有 `currentState`，真实 Emby HTTP 接入后才有明确调用方和诊断需求。完成：见 ADR-0011；`NetworkMonitor` 已增加 `StateFlow<NetworkState>`，Diagnostics 订阅动态网络状态。
 
 ## Stage 5
 

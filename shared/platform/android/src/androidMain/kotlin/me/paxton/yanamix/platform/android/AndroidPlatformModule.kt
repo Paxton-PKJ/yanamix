@@ -3,12 +3,16 @@ package me.paxton.yanamix.platform.android
 import android.content.Context
 import android.content.SharedPreferences
 import android.net.ConnectivityManager
+import android.net.Network
 import android.net.NetworkCapabilities
 import android.util.Log
 import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKeys
 import java.io.File
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.withContext
 import me.paxton.yanamix.platform.api.PlatformServices
 import me.paxton.yanamix.platform.api.file.AppDirectories
@@ -121,25 +125,45 @@ class AndroidSecureStorage(context: Context) : SecureStorage {
 class AndroidNetworkMonitor(context: Context) : NetworkMonitor {
     private val connectivityManager =
         context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+    private val mutableState = MutableStateFlow(readCurrentState())
 
-    override val currentState: NetworkState
-        get() {
-            val network = connectivityManager.activeNetwork
-                ?: return NetworkState(isOnline = false, type = NetworkType.Offline)
-            val capabilities = connectivityManager.getNetworkCapabilities(network)
-                ?: return NetworkState(isOnline = false, type = NetworkType.Offline)
-            val type = when {
-                capabilities.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> NetworkType.Wifi
-                capabilities.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> NetworkType.Cellular
-                capabilities.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) -> NetworkType.Ethernet
-                capabilities.hasTransport(NetworkCapabilities.TRANSPORT_VPN) -> NetworkType.Other
-                else -> NetworkType.Other
-            }
-            return NetworkState(
-                isOnline = capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET),
-                type = type,
-            )
+    override val state: StateFlow<NetworkState> = mutableState.asStateFlow()
+
+    private val callback = object : ConnectivityManager.NetworkCallback() {
+        override fun onAvailable(network: Network) {
+            mutableState.value = readCurrentState()
         }
+
+        override fun onLost(network: Network) {
+            mutableState.value = readCurrentState()
+        }
+
+        override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
+            mutableState.value = readCurrentState()
+        }
+    }
+
+    init {
+        connectivityManager.registerDefaultNetworkCallback(callback)
+    }
+
+    private fun readCurrentState(): NetworkState {
+        val network = connectivityManager.activeNetwork
+            ?: return NetworkState(isOnline = false, type = NetworkType.Offline)
+        val capabilities = connectivityManager.getNetworkCapabilities(network)
+            ?: return NetworkState(isOnline = false, type = NetworkType.Offline)
+        val type = when {
+            capabilities.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> NetworkType.Wifi
+            capabilities.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> NetworkType.Cellular
+            capabilities.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) -> NetworkType.Ethernet
+            capabilities.hasTransport(NetworkCapabilities.TRANSPORT_VPN) -> NetworkType.Other
+            else -> NetworkType.Other
+        }
+        return NetworkState(
+            isOnline = capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET),
+            type = type,
+        )
+    }
 }
 
 class AndroidAppFileSystem(context: Context) : AppFileSystem {

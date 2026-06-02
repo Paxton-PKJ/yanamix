@@ -1,10 +1,25 @@
 package me.paxton.yanamix.platform.desktop
 
+import com.sun.jna.Memory
+import com.sun.jna.Native
+import com.sun.jna.Pointer
+import com.sun.jna.Structure
+import com.sun.jna.WString
+import com.sun.jna.ptr.PointerByReference
+import com.sun.jna.win32.StdCallLibrary
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.net.NetworkInterface
 import java.time.Instant
 import java.util.Properties
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -29,9 +44,9 @@ import org.koin.dsl.module
 
 fun desktopPlatformModule(): Module = module {
 	single { DesktopAppPaths() }
+	single { DesktopSystemSecureStorage() } bind SecureStorage::class
 	single { DesktopTokenStore(get()) } bind TokenStore::class
 	single { DesktopSettingsStore(get()) } bind SettingsStore::class
-	single { DesktopSecureStorage(get()) } bind SecureStorage::class
 	single { DesktopNetworkMonitor } bind NetworkMonitor::class
 	single { DesktopAppFileSystem(get()) } bind AppFileSystem::class
 	single { DesktopAppLogger } bind AppLogger::class
@@ -49,12 +64,10 @@ fun desktopPlatformModule(): Module = module {
 	} bind PlatformServices::class
 }
 
-class DesktopTokenStore(paths: DesktopAppPaths) : TokenStore {
-	private val store = DesktopStringFileStore(File(paths.configDirectory, "tokens.properties"))
+class DesktopTokenStore(private val secureStorage: SecureStorage) : TokenStore {
+	override suspend fun read(key: String): String? = secureStorage.read(SecureStorageKey("token.$key"))
 
-	override suspend fun read(key: String): String? = store.read(key)
-
-	override suspend fun write(key: String, value: String?) = store.write(key, value)
+	override suspend fun write(key: String, value: String?) = secureStorage.write(SecureStorageKey("token.$key"), value)
 }
 
 class DesktopSettingsStore(paths: DesktopAppPaths) : SettingsStore {
@@ -69,31 +82,57 @@ class DesktopSettingsStore(paths: DesktopAppPaths) : SettingsStore {
 	override suspend fun writeBoolean(key: String, value: Boolean?) = store.write(key, value?.toString())
 }
 
-class DesktopSecureStorage(paths: DesktopAppPaths) : SecureStorage {
-	private val store = DesktopStringFileStore(File(paths.configDirectory, "secure-storage.properties"))
+class DesktopSystemSecureStorage : SecureStorage {
+	private val backend: DesktopSecureStorageBackend = when {
+		isWindows() -> WindowsCredentialManagerStorage
+		isLinux() -> LinuxSecretServiceStorage
+		else -> UnsupportedDesktopSecureStorage
+	}
 
-	override suspend fun read(key: SecureStorageKey): String? = store.read(key.value)
+	override suspend fun read(key: SecureStorageKey): String? = backend.read(key)
 
-	override suspend fun write(key: SecureStorageKey, value: String?) = store.write(key.value, value)
+	override suspend fun write(key: SecureStorageKey, value: String?) {
+		if (value == null) {
+			backend.remove(key)
+		} else {
+			backend.write(key, value)
+		}
+	}
 
-	override suspend fun remove(key: SecureStorageKey) = store.write(key.value, null)
+	override suspend fun remove(key: SecureStorageKey) = backend.remove(key)
 }
 
 object DesktopNetworkMonitor : NetworkMonitor {
-	override val currentState: NetworkState
-		get() {
-			val hasActiveInterface = NetworkInterface.getNetworkInterfaces()
-				.asSequence()
-				.any { networkInterface ->
-					networkInterface.isUp && !networkInterface.isLoopback && !networkInterface.isVirtual
-				}
+	private val mutableState = MutableStateFlow(readCurrentState())
+	private val monitorScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
-			return if (hasActiveInterface) {
-				NetworkState(isOnline = true, type = NetworkType.Other)
-			} else {
-				NetworkState(isOnline = false, type = NetworkType.Offline)
+	override val state: StateFlow<NetworkState> = mutableState.asStateFlow()
+
+	init {
+		monitorScope.launch {
+			while (true) {
+				mutableState.value = readCurrentState()
+				// The JDK has no cross-platform network-interface change callback; polling keeps desktop diagnostics current.
+				delay(DESKTOP_NETWORK_POLL_INTERVAL_MS)
 			}
 		}
+	}
+
+	private fun readCurrentState(): NetworkState {
+		val hasActiveInterface = NetworkInterface.getNetworkInterfaces()
+			.asSequence()
+			.any { networkInterface ->
+				networkInterface.isUp && !networkInterface.isLoopback && !networkInterface.isVirtual
+			}
+
+		return if (hasActiveInterface) {
+			NetworkState(isOnline = true, type = NetworkType.Other)
+		} else {
+			NetworkState(isOnline = false, type = NetworkType.Offline)
+		}
+	}
+
+	private const val DESKTOP_NETWORK_POLL_INTERVAL_MS = 2_000L
 }
 
 class DesktopAppFileSystem(paths: DesktopAppPaths) : AppFileSystem {
@@ -159,11 +198,183 @@ class DesktopPlatformServices(
 	override val crashReporter: CrashReporter,
 ) : PlatformServices
 
+private interface DesktopSecureStorageBackend {
+	suspend fun read(key: SecureStorageKey): String?
+	suspend fun write(key: SecureStorageKey, value: String)
+	suspend fun remove(key: SecureStorageKey)
+}
+
+private object WindowsCredentialManagerStorage : DesktopSecureStorageBackend {
+	override suspend fun read(key: SecureStorageKey): String? = withContext(Dispatchers.IO) {
+		val credentialPointer = PointerByReference()
+		val exists = Advapi32.INSTANCE.CredReadW(WString(windowsTargetName(key)), CRED_TYPE_GENERIC, 0, credentialPointer)
+		if (!exists) {
+			val error = Native.getLastError()
+			if (error == ERROR_NOT_FOUND) return@withContext null
+			error("Failed to read Windows credential ${key.value}: Win32 error $error")
+		}
+		try {
+			val credential = CREDENTIAL(credentialPointer.value)
+			credential.read()
+			credential.CredentialBlob?.getByteArray(0, credential.CredentialBlobSize)?.decodeToString()
+		} finally {
+			Advapi32.INSTANCE.CredFree(credentialPointer.value)
+		}
+	}
+
+	override suspend fun write(key: SecureStorageKey, value: String) = withContext(Dispatchers.IO) {
+		val bytes = value.encodeToByteArray()
+		Memory(bytes.size.toLong()).use { blob ->
+			blob.write(0, bytes, 0, bytes.size)
+			val credential = CREDENTIAL().apply {
+				Flags = 0
+				Type = CRED_TYPE_GENERIC
+				TargetName = WString(windowsTargetName(key))
+				Comment = WString("Yanamix desktop secure storage")
+				CredentialBlobSize = bytes.size
+				CredentialBlob = blob
+				Persist = CRED_PERSIST_LOCAL_MACHINE
+				UserName = WString("Yanamix")
+			}
+			credential.write()
+			if (!Advapi32.INSTANCE.CredWriteW(credential, 0)) {
+				error("Failed to write Windows credential ${key.value}: Win32 error ${Native.getLastError()}")
+			}
+		}
+	}
+
+	override suspend fun remove(key: SecureStorageKey) = withContext(Dispatchers.IO) {
+		if (!Advapi32.INSTANCE.CredDeleteW(WString(windowsTargetName(key)), CRED_TYPE_GENERIC, 0)) {
+			val error = Native.getLastError()
+			if (error != ERROR_NOT_FOUND) {
+				error("Failed to delete Windows credential ${key.value}: Win32 error $error")
+			}
+		}
+	}
+
+	private fun windowsTargetName(key: SecureStorageKey): String = "Yanamix/${key.value}"
+
+	private const val CRED_TYPE_GENERIC = 1
+	private const val CRED_PERSIST_LOCAL_MACHINE = 2
+	private const val ERROR_NOT_FOUND = 1168
+}
+
+private object LinuxSecretServiceStorage : DesktopSecureStorageBackend {
+	override suspend fun read(key: SecureStorageKey): String? = withContext(Dispatchers.IO) {
+		val result = runSecretTool("lookup", key)
+		when (result.exitCode) {
+			0 -> result.output.trimEnd('\r', '\n')
+			1 -> null
+			else -> error(secretToolError("read", key, result))
+		}
+	}
+
+	override suspend fun write(key: SecureStorageKey, value: String) = withContext(Dispatchers.IO) {
+		val result = runSecretTool("store", key, "--label", "Yanamix ${key.value}", input = value)
+		if (result.exitCode != 0) {
+			error(secretToolError("write", key, result))
+		}
+	}
+
+	override suspend fun remove(key: SecureStorageKey) = withContext(Dispatchers.IO) {
+		val result = runSecretTool("clear", key)
+		if (result.exitCode != 0 && result.exitCode != 1) {
+			error(secretToolError("delete", key, result))
+		}
+	}
+
+	private fun runSecretTool(command: String, key: SecureStorageKey, vararg extraArgs: String, input: String? = null): ProcessResult {
+		val process = ProcessBuilder(
+			listOf("secret-tool", command) + extraArgs + listOf("application", "Yanamix", "key", key.value),
+		).redirectErrorStream(true).start()
+		if (input != null) {
+			process.outputStream.bufferedWriter().use { writer -> writer.write(input) }
+		} else {
+			process.outputStream.close()
+		}
+		val stdout = ByteArrayOutputStream()
+		process.inputStream.use { inputStream -> inputStream.copyTo(stdout) }
+		return ProcessResult(process.waitFor(), stdout.toString(Charsets.UTF_8))
+	}
+
+	private fun secretToolError(action: String, key: SecureStorageKey, result: ProcessResult): String =
+		"Failed to $action Linux Secret Service secret ${key.value}: exit ${result.exitCode}; ${result.output}"
+}
+
+private object UnsupportedDesktopSecureStorage : DesktopSecureStorageBackend {
+	override suspend fun read(key: SecureStorageKey): String? = unsupported()
+	override suspend fun write(key: SecureStorageKey, value: String) = unsupported()
+	override suspend fun remove(key: SecureStorageKey) = unsupported()
+
+	private fun unsupported(): Nothing = error(
+		"Desktop system secure storage is supported on Windows Credential Manager and Linux Secret Service only.",
+	)
+}
+
+private data class ProcessResult(
+	val exitCode: Int,
+	val output: String,
+)
+
+@Structure.FieldOrder(
+	"Flags",
+	"Type",
+	"TargetName",
+	"Comment",
+	"LastWritten",
+	"CredentialBlobSize",
+	"CredentialBlob",
+	"Persist",
+	"AttributeCount",
+	"Attributes",
+	"TargetAlias",
+	"UserName",
+)
+internal open class CREDENTIAL() : Structure() {
+	@JvmField var Flags: Int = 0
+	@JvmField var Type: Int = 0
+	@JvmField var TargetName: WString? = null
+	@JvmField var Comment: WString? = null
+	@JvmField var LastWritten: FILETIME = FILETIME()
+	@JvmField var CredentialBlobSize: Int = 0
+	@JvmField var CredentialBlob: Pointer? = null
+	@JvmField var Persist: Int = 0
+	@JvmField var AttributeCount: Int = 0
+	@JvmField var Attributes: Pointer? = null
+	@JvmField var TargetAlias: WString? = null
+	@JvmField var UserName: WString? = null
+
+	constructor(pointer: Pointer) : this() {
+		useMemory(pointer)
+	}
+}
+
+@Structure.FieldOrder("dwLowDateTime", "dwHighDateTime")
+internal open class FILETIME : Structure() {
+	@JvmField var dwLowDateTime: Int = 0
+	@JvmField var dwHighDateTime: Int = 0
+}
+
+internal interface Advapi32 : StdCallLibrary {
+	fun CredReadW(targetName: WString, type: Int, flags: Int, credential: PointerByReference): Boolean
+	fun CredWriteW(credential: CREDENTIAL, flags: Int): Boolean
+	fun CredDeleteW(targetName: WString, type: Int, flags: Int): Boolean
+	fun CredFree(buffer: Pointer)
+
+	companion object {
+		val INSTANCE: Advapi32 = Native.load("Advapi32", Advapi32::class.java)
+	}
+}
+
 class DesktopAppPaths {
 	val configDirectory: File = appDataRoot().resolve("Yanamix")
 	val cacheDirectory: File = cacheRoot().resolve("Yanamix")
 	val downloadsDirectory: File = File(System.getProperty("user.home"), "Downloads").resolve("Yanamix")
 }
+
+private fun isWindows(): Boolean = System.getProperty("os.name").lowercase().contains("win")
+
+private fun isLinux(): Boolean = System.getProperty("os.name").lowercase().contains("linux")
 
 private class DesktopStringFileStore(
 	private val file: File,

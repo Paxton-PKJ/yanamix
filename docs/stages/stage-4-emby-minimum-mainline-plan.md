@@ -304,6 +304,10 @@ datasource/emby/src/commonMain/kotlin/me/paxton/yanamix/datasource/emby/
 ### 4.9 Fixtures 与测试
 
 > v2.6：4.9 已完成 Fixtures 与测试收口。`datasource/emby/src/commonTest/resources/fixtures/emby/` 已补齐脱敏 `system_info_public`、`auth_success`、`views`、`items_movies`、`search_movie`、`item_detail_movie`、`item_detail_series`、`seasons_series`、`episodes_series`、`playbackinfo_directplay`、`playbackinfo_transcode` JSON 与同名说明文件；说明文件记录 Emby 4.9.5.0、2026-06-01 与脱敏范围。新增 `EmbyFixtureMappingTest` 读取 fixture 验证 DTO decode、views/items/search/details/seasons/episodes/playbackinfo mapper、ticks 换算、UserData resume / watched、ProviderIds、image URL 与 direct/transcode PlaybackInfo 映射；`RealMediaRepositoryTest` 补充认证失效、网络失败、响应失败的 data repository 编排测试。验证 `./gradlew.bat :datasource:emby:allTests :shared:data:allTests --quiet --console=plain` 通过；fixture 脱敏搜索只命中占位 token 与说明文本。本次未新增业务层固定超时、重试上限、截断、静默 fallback 或伪成功错误处理。
+>
+> v2.7：Stage 4 follow-ups 已完成，见 ADR-0011。desktop token / secure storage 已从本地 properties 文件改为系统级安全存储：Windows 使用 Credential Manager，Linux 使用 Secret Service `secret-tool`；不支持的平台或缺少系统能力时显式失败，不静默回退到文件存储。`NetworkMonitor` 已增加 `StateFlow<NetworkState>`，Android 使用系统网络回调更新，desktop 因 JDK 无跨 Windows/Linux 网络变更回调，使用 2 秒轮询刷新 diagnostics 状态；该固定间隔只影响 desktop Diagnostics 网络状态展示，不影响 Emby HTTP 超时、重试或业务链路。
+
+> v2.8：已修复 desktop 登录保存时 Windows Credential Manager/JNA 后端因私有 Kotlin structure 类型不可反射访问导致的 `Server repository storage failure`。`RealServerRepository.login` 现在按 token -> server session -> last active 顺序持久化，并在后续写入失败时恢复先前 token/server/last active 状态；Server management 会展示 `ExternalFailure.cause` 中的底层存储错误，避免只显示泛化仓库错误。本次不新增文件存储 fallback，不改变 ADR-0011 的系统级安全存储目标。
 
 目标：把真实协议响应沉淀为后续 mapper、播放 resolver、session 上报测试资产。
 
@@ -484,15 +488,15 @@ Select-String -Path datasource\emby\src\**\*.kt,shared\data\src\**\*.kt -Pattern
 - [x] 正式 app 入口默认使用真实 Emby data module。
 - [x] fake data module 仍可用于 preview/dev/test。
 - [x] app 入口调用 `embyDatasourceModule()` 并传入 app-shell；app-shell 没有直接依赖 `datasource:emby`。
-- [ ] 可以登录真实 Emby 服务器。
-- [ ] 可以浏览媒体库、搜索、打开详情。
+- [x] 可以登录真实 Emby 服务器。
+- [x] 可以浏览媒体库、搜索、打开详情。
 - [x] 列表、搜索和详情已读取 UserData 并映射 resume / watched 基础状态。
 - [x] 可以获取 `DatasourcePlayback`。
 - [x] fixture 已脱敏并纳入 mapper 测试。
 - [x] feature、domain、video-player、playback 没有 Emby DTO / Ktor 泄漏。
-- [ ] Stage 4 follow-ups 已处理或记录延期原因。
+- [x] Stage 4 follow-ups 已处理或记录延期原因。
 - [x] 保护逻辑清单已人工过一遍。
-- [ ] `./gradlew.bat build` 通过。
+- [x] `./gradlew.bat build` 通过。
 
 ## 12. Revision History
 
@@ -515,3 +519,5 @@ Select-String -Path datasource\emby\src\**\*.kt,shared\data\src\**\*.kt -Pattern
 | 2026-06-01 | v2.4 | 完成 4.7 PlaybackInfo datasource 契约实现，并补充 `DatasourcePlayback` 最小字段增量 | Emby PlaybackInfo 返回的 `PlaySessionId`、`MediaSourceInfo.Id` 与 `RequiredHttpHeaders` 是后续 resolver/session/真实播放器所需输入，需在 datasource-api 通用契约中保留且避免 Emby DTO 泄漏 |
 | 2026-06-01 | v2.5 | 完成 4.8 Data / App Shell 装配收口 | 正式 app 入口已选择真实 Emby datasource module 并传入 app-shell，preview/dev/test 仍保留 fake data；同步记录构建验证与依赖边界检查结果 |
 | 2026-06-01 | v2.6 | 完成 4.9 Fixtures 与测试收口 | 补齐阶段 4 所需脱敏 fixture 与说明文件，新增 fixture mapper 测试和 data repository 错误编排测试，并记录验证与脱敏检查结果 |
+| 2026-06-01 | v2.7 | 完成 Stage 4 平台安全存储与网络诊断补充，见 ADR-0011 | desktop token/secure storage 需要系统级安全存储；真实 Emby 网络链路需要 Diagnostics 可观察网络状态变化 |
+| 2026-06-02 | v2.8 | 修复 desktop 登录保存失败的系统安全存储回归，并增强登录持久化补偿与错误展示 | Windows Credential Manager JNA 私有 structure 可见性导致 token 保存失败；Repository 需要避免半成功状态并暴露底层错误 |

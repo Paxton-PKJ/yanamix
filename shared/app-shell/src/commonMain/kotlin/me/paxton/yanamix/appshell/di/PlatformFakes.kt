@@ -1,5 +1,8 @@
 package me.paxton.yanamix.appshell.di
 
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import me.paxton.yanamix.platform.api.PlatformServices
 import me.paxton.yanamix.platform.api.file.AppDirectories
 import me.paxton.yanamix.platform.api.file.AppFileSystem
@@ -53,7 +56,9 @@ class FakeSecureStorage : SecureStorage {
 }
 
 class FakeNetworkMonitor : NetworkMonitor {
-    override val currentState: NetworkState = NetworkState(isOnline = true)
+    private val mutableState = MutableStateFlow(NetworkState(isOnline = true))
+
+    override val state: StateFlow<NetworkState> = mutableState.asStateFlow()
 }
 
 class FakeAppFileSystem : AppFileSystem {

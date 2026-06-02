@@ -159,6 +159,7 @@ private fun AppShell(
     val playerFactory = koinInject<MediaPlayerFactory>()
     val settingsStore = koinInject<SettingsStore>()
     val platformServices = koinInject<PlatformServices>()
+    val networkState by platformServices.networkMonitor.state.collectAsState()
     val appScope = rememberCoroutineScope()
 
     val windowSizeClass = LocalWindowSizeClass.current
@@ -264,6 +265,7 @@ private fun AppShell(
                     platformDiagnostics = platformServices.toDiagnosticsUiState(
                         platformDiagnosticsConfig = platformDiagnosticsConfig,
                         dataDiagnosticsConfig = dataDiagnosticsConfig,
+                        networkState = networkState,
                     ),
                 )
             }
@@ -274,6 +276,7 @@ private fun AppShell(
 private fun PlatformServices.toDiagnosticsUiState(
     platformDiagnosticsConfig: PlatformDiagnosticsConfig,
     dataDiagnosticsConfig: DataDiagnosticsConfig,
+    networkState: NetworkState,
 ): PlatformDiagnosticsUiState {
     val directories = fileSystem.directories
     return PlatformDiagnosticsUiState(
@@ -287,7 +290,7 @@ private fun PlatformServices.toDiagnosticsUiState(
         settingsStoreType = platformDiagnosticsConfig.settingsStoreType,
         secureStorageType = platformDiagnosticsConfig.secureStorageType,
         networkMonitorType = platformDiagnosticsConfig.networkMonitorType,
-        networkState = networkMonitor.currentState.toDiagnosticsText(),
+        networkState = networkState.toDiagnosticsText(),
         fileSystemType = platformDiagnosticsConfig.fileSystemType,
         cacheDirectory = directories.cache.value,
         settingsDirectory = directories.settings.value,

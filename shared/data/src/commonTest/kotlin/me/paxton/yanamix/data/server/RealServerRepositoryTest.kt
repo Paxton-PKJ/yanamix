@@ -4,6 +4,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertIs
 import kotlin.test.assertNull
+import kotlin.test.assertTrue
 import kotlinx.coroutines.test.runTest
 import me.paxton.yanamix.datasource.api.DatasourceAuthRequest
 import me.paxton.yanamix.datasource.api.DatasourceAuthSession
@@ -20,6 +21,7 @@ import me.paxton.yanamix.datasource.api.DatasourceResult
 import me.paxton.yanamix.datasource.api.DatasourceUser
 import me.paxton.yanamix.datasource.api.MediaDatasource
 import me.paxton.yanamix.datasource.api.PagedResult
+import me.paxton.yanamix.domain.error.DomainError
 import me.paxton.yanamix.domain.error.DomainResult
 import me.paxton.yanamix.domain.id.MediaRef
 import me.paxton.yanamix.domain.id.ServerId
@@ -101,6 +103,55 @@ class RealServerRepositoryTest {
         assertNull(current.value)
     }
 
+    @Test
+    fun loginTokenWriteFailureIncludesCauseAndDoesNotPersistServer() = runTest {
+        val tokenStore = MemoryTokenStore(writeFailure = IllegalStateException("credential write denied"))
+        val settingsStore = MemorySettingsStore()
+        val repository = RealServerRepository(FakeAuthDatasource(), settingsStore, tokenStore)
+
+        val login = repository.login(ServerLoginRequest("https://emby.example.test", "demo", "secret"))
+
+        val failure = assertIs<DomainResult.Failure>(login)
+        val error = assertIs<DomainError.ExternalFailure>(failure.error)
+        assertEquals("Failed to store Emby login token.", error.message)
+        assertTrue(error.cause?.contains("credential write denied") == true)
+        assertEquals(emptyList(), assertIs<DomainResult.Success<List<me.paxton.yanamix.domain.server.ServerProfile>>>(repository.servers()).value)
+    }
+
+    @Test
+    fun loginServerRecordWriteFailureRestoresPreviousToken() = runTest {
+        val tokenStore = MemoryTokenStore()
+        val serverId = RealServerRepository.serverIdFromUrl("https://emby.example.test")
+        tokenStore.write(RealServerRepository.tokenKey(serverId), "previous-token")
+        val settingsStore = MemorySettingsStore(writeStringFailureKeys = setOf("emby.servers"))
+        val repository = RealServerRepository(FakeAuthDatasource(), settingsStore, tokenStore)
+
+        val login = repository.login(ServerLoginRequest("https://emby.example.test", "demo", "secret"))
+
+        val failure = assertIs<DomainResult.Failure>(login)
+        val error = assertIs<DomainError.ExternalFailure>(failure.error)
+        assertEquals("Failed to store Emby server session.", error.message)
+        assertTrue(error.cause?.contains("write failed for emby.servers") == true)
+        assertEquals("previous-token", tokenStore.read(RealServerRepository.tokenKey(serverId)))
+    }
+
+    @Test
+    fun loginLastActiveWriteFailureRollsBackServerAndToken() = runTest {
+        val tokenStore = MemoryTokenStore()
+        val settingsStore = MemorySettingsStore(writeStringFailureKeys = setOf("emby.lastActiveServer"))
+        val repository = RealServerRepository(FakeAuthDatasource(), settingsStore, tokenStore)
+        val serverId = RealServerRepository.serverIdFromUrl("https://emby.example.test")
+
+        val login = repository.login(ServerLoginRequest("https://emby.example.test", "demo", "secret"))
+
+        val failure = assertIs<DomainResult.Failure>(login)
+        val error = assertIs<DomainError.ExternalFailure>(failure.error)
+        assertEquals("Failed to store active Emby server.", error.message)
+        assertTrue(error.cause?.contains("write failed for emby.lastActiveServer") == true)
+        assertNull(tokenStore.read(RealServerRepository.tokenKey(serverId)))
+        assertEquals(emptyList(), assertIs<DomainResult.Success<List<me.paxton.yanamix.domain.server.ServerProfile>>>(repository.servers()).value)
+    }
+
     private class FakeAuthDatasource : MediaDatasource {
         override val identity = DatasourceIdentity(DatasourceId("emby"), DatasourceKind.MediaServer, "Emby")
         override val capabilities = DatasourceCapabilities()
@@ -133,19 +184,27 @@ class RealServerRepositoryTest {
         private fun unsupported(): DatasourceResult.Failure = DatasourceResult.Failure(DatasourceError.Unsupported("not needed"))
     }
 
-    private class MemoryTokenStore : TokenStore {
+    private class MemoryTokenStore(
+        private val writeFailure: Throwable? = null,
+    ) : TokenStore {
         private val values = mutableMapOf<String, String>()
         override suspend fun read(key: String): String? = values[key]
         override suspend fun write(key: String, value: String?) {
+            writeFailure?.let { throw it }
             if (value == null) values.remove(key) else values[key] = value
         }
     }
 
-    private class MemorySettingsStore : SettingsStore {
+    private class MemorySettingsStore(
+        private val writeStringFailureKeys: Set<String> = emptySet(),
+    ) : SettingsStore {
         private val strings = mutableMapOf<String, String>()
         private val booleans = mutableMapOf<String, Boolean>()
         override suspend fun readString(key: String): String? = strings[key]
         override suspend fun writeString(key: String, value: String?) {
+            if (key in writeStringFailureKeys) {
+                error("write failed for $key")
+            }
             if (value == null) strings.remove(key) else strings[key] = value
         }
         override suspend fun readBoolean(key: String): Boolean? = booleans[key]

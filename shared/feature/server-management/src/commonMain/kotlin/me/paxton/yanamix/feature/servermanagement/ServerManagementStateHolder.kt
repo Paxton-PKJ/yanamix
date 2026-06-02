@@ -5,6 +5,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import me.paxton.yanamix.domain.error.DomainError
 import me.paxton.yanamix.domain.error.DomainResult
 import me.paxton.yanamix.domain.repository.ServerLoginRequest
 import me.paxton.yanamix.domain.repository.ServerRepository
@@ -39,7 +40,7 @@ class ServerManagementStateHolder(
                 )
                 is DomainResult.Failure -> ServerManagementUiState.Content(
                     servers = previousServers,
-                    message = result.error.message,
+                    message = result.error.toDisplayMessage(),
                 )
             }
         }
@@ -60,7 +61,7 @@ class ServerManagementStateHolder(
                 is DomainResult.Failure -> {
                     _state.value = ServerManagementUiState.Content(
                         servers = previousServers,
-                        message = result.error.message,
+                        message = result.error.toDisplayMessage(),
                     )
                 }
             }
@@ -78,7 +79,7 @@ class ServerManagementStateHolder(
                 is DomainResult.Success -> load(message = "已退出登录")
                 is DomainResult.Failure -> _state.value = ServerManagementUiState.Content(
                     servers = previousServers,
-                    message = result.error.message,
+                    message = result.error.toDisplayMessage(),
                 )
             }
         }
@@ -91,7 +92,7 @@ class ServerManagementStateHolder(
                 is DomainResult.Success -> onActivated(server)
                 is DomainResult.Failure -> _state.value = ServerManagementUiState.Content(
                     servers = previousServers,
-                    message = result.error.message,
+                    message = result.error.toDisplayMessage(),
                 )
             }
         }
@@ -107,7 +108,7 @@ class ServerManagementStateHolder(
                 )
             }
             is DomainResult.Failure -> {
-                _state.value = ServerManagementUiState.Error(result.error.message)
+                _state.value = ServerManagementUiState.Error(result.error.toDisplayMessage())
             }
         }
     }
@@ -116,4 +117,9 @@ class ServerManagementStateHolder(
         is ServerManagementUiState.Content -> current.servers
         else -> emptyList()
     }
+}
+
+private fun DomainError.toDisplayMessage(): String = when (this) {
+    is DomainError.ExternalFailure -> cause?.takeIf { it.isNotBlank() }?.let { "$message $it" } ?: message
+    else -> message
 }
