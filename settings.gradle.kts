@@ -46,6 +46,7 @@ include(
     ":shared:platform:android",
     ":shared:platform:desktop",
     ":shared:playback:playback-resolver",
+    ":shared:playback:playback-session",
     ":shared:video-player:video-player-api",
     ":shared:video-player:video-player-backend-fake",
     ":shared:video-player:video-player-ui",

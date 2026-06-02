@@ -1,0 +1,40 @@
+package me.paxton.yanamix.playback.session
+
+import kotlin.time.Duration
+import me.paxton.yanamix.datasource.api.DatasourcePlaybackReporter
+import me.paxton.yanamix.domain.error.DomainResult
+import me.paxton.yanamix.domain.id.MediaRef
+import me.paxton.yanamix.domain.id.UserId
+import me.paxton.yanamix.domain.playback.PlaybackPosition
+import me.paxton.yanamix.domain.playback.PlaybackSessionRef
+import me.paxton.yanamix.videoplayer.api.PlayerMedia
+
+data class PlaybackSessionPrepareRequest(
+    val ref: MediaRef,
+    val userId: UserId,
+    val media: PlayerMedia,
+    val reporter: DatasourcePlaybackReporter?,
+    val playSessionId: String? = null,
+    val mediaSourceId: String? = null,
+    val resumePosition: PlaybackPosition? = null,
+)
+
+data class PreparedPlaybackSession(
+    val ref: PlaybackSessionRef,
+    val media: PlayerMedia,
+    val resumePosition: PlaybackPosition? = null,
+)
+
+interface PlaybackSessionManager {
+    suspend fun prepare(request: PlaybackSessionPrepareRequest): DomainResult<PreparedPlaybackSession>
+
+    suspend fun reportStarted(session: PlaybackSessionRef, position: Duration): DomainResult<Unit>
+
+    suspend fun reportProgress(session: PlaybackSessionRef, position: Duration): DomainResult<Unit>
+
+    suspend fun reportCompleted(session: PlaybackSessionRef, position: Duration): DomainResult<Unit>
+
+    suspend fun reportStopped(session: PlaybackSessionRef, position: Duration): DomainResult<Unit>
+
+    suspend fun close(session: PlaybackSessionRef): DomainResult<Unit>
+}

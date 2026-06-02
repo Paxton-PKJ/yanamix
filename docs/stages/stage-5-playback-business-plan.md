@@ -227,6 +227,18 @@ v1.6：本节已完成 `shared/playback/playback-resolver` 初版实现，后续
 - session 不存在、reporter 缺失、网络失败等错误不伪装成功。
 - 不新增无依据固定超时、重试上限或静默 fallback。
 
+#### 4.3 完成留痕
+
+v1.7：本节已完成 `shared/playback/playback-session` 初版实现，后续 4.5 data facade 可以组合 resolver 输出与 session manager 建立 prepared playback：
+
+- 已新增 `PlaybackSessionManager` / `DefaultPlaybackSessionManager`、`PlaybackSessionPrepareRequest` 与 `PreparedPlaybackSession`，prepare 只创建本地 prepared session，不调用 reporter start。
+- prepared session 已保存 `MediaRef`、`UserId`、`PlayerMedia`、`DatasourcePlayback.playSessionId`、当前 `mediaSourceId`、duration 与 resume 起点；resume 起点由调用方传入，不从 `DatasourcePlayback` 推断。
+- 已建立 data facade 可调用的基础事件入口：`reportStarted`、`reportProgress`、`reportCompleted`、`reportStopped` 与 `close`，session manager 不消费 `PlayerEvent`。
+- 已实现单活跃 session 策略：新 prepare 会 stop 已 started 的旧 session；未 started 的旧 session 只清理本地状态；退出 started session 会按最后已知 position stop。
+- completed / stopped 只调用 `DatasourcePlaybackReporter.reportStop`，不调用 `reportWatchState` / PlayedItems。
+- 已覆盖 prepared 不 start、started/progress/completed/stopped、resume/current start position、未 started 清理、替换旧 session、missing session、reporter unsupported、network/response/auth failure 测试。
+- 未新增固定进度节流、固定重试、固定超时、静默 fallback 或伪成功错误处理。
+
 ### 4.4 Emby Playback Reporter
 
 目标：让 `datasource/emby.playbackReporter(session)` 返回真实 reporter。
@@ -561,3 +573,4 @@ Select-String -Path shared\playback\**\*.kt,shared\data\**\*.kt,datasource\emby\
 | 2026-06-02 | v1.4 | 将独立 UserData / media use case 纳入 Stage 5 交付并拆分 watched 测试表述 | Stage 5 已要求 PlayedItems reporter 能力与手动 watched/unwatched 测试，需补齐对应建造任务；同时避免把 watched state report 与 playback-session start/progress/stop 混列 |
 | 2026-06-02 | v1.5 | 完成 4.1 协议核对、playback reporter 字段增量、PlayerMediaSource header 契约、typed playback error 与收藏延期决策 | 见 ADR-0012；Stage 5 resolver/session/reporter 实现前必须先固定 Emby 写接口、PlayerMedia header 承载位置和 UserData 写入边界 |
 | 2026-06-02 | v1.6 | 完成 4.2 Playback Resolver 初版模块、实现与测试，并在 ADR-0012 补充 `PlayerMediaSource.delivery` 契约 | 按 Current Plan 建立 `DatasourcePlayback -> PlayerMedia` 转换边界，并验证 source、direct/transcode delivery、track、duration、required headers、用户偏好、capabilities 与空 source 错误 |
+| 2026-06-02 | v1.7 | 完成 4.3 Playback Session 初版模块、实现与测试 | 建立 prepared session、播放器事件基础入口、单活跃 session、reporter start/progress/stop 调用与 typed error 映射，为 data facade 接入真实 PlaybackUseCase 做准备 |
