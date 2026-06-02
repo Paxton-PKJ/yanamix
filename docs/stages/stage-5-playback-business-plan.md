@@ -172,6 +172,16 @@ v1.5：本节已完成阶段决策，详见 ADR-0012 与 `docs/protocols/01-emby
 - `PlayerMedia` 不包含 Emby DTO 或 Emby 专有类型。
 - resolver 单元测试覆盖 source、track、duration、required headers、用户偏好、capabilities、空 source 错误。
 
+#### 4.2 完成留痕
+
+v1.6：本节已完成 `shared/playback/playback-resolver` 初版实现，后续 4.3+ 可以直接以 `PlaybackResolver` 输出的 `PlayerMedia` 作为播放 session 输入：
+
+- 已新增 `PlaybackResolver` / `DefaultPlaybackResolver` 与 `PlaybackPreference`，输入为 `DatasourcePlayback`、用户播放偏好和 `PlayerCapabilities`，输出为 `DomainResult<PlayerMedia>`。
+- 已按 4.1 决策把 `DatasourcePlaybackSource.requiredHttpHeaders` 原样映射到 `PlayerMediaSource.requiredHttpHeaders`，并用 resolver 测试覆盖。
+- 已映射 source id、uri、delivery、container、duration、audio / subtitle / video tracks 的 codec、language、displayName、resolution 与 external subtitle 状态；`PlayerMediaSource.delivery` 契约补充见 ADR-0012。
+- 已覆盖 direct source、transcode source、multi audio、multi subtitle、external subtitle、source preference、capabilities 与空 source typed failure 测试。
+- resolver 未依赖 Emby DTO、datasource implementation、Ktor、platform storage 或具体播放器后端。
+
 ### 4.3 Playback Session
 
 目标：建立播放业务 session 生命周期与进度/完成同步策略。
@@ -550,3 +560,4 @@ Select-String -Path shared\playback\**\*.kt,shared\data\**\*.kt,datasource\emby\
 | 2026-06-02 | v1.3 | 明确手动标记已看 / 未看的归属并修正提交拆分措辞 | 手动 UserData 写入可能发生在无活跃播放 session 的详情页，不应耦合进 playback-session；提交拆分需与 v1.2 的 Stopped / PlayedItems 边界一致 |
 | 2026-06-02 | v1.4 | 将独立 UserData / media use case 纳入 Stage 5 交付并拆分 watched 测试表述 | Stage 5 已要求 PlayedItems reporter 能力与手动 watched/unwatched 测试，需补齐对应建造任务；同时避免把 watched state report 与 playback-session start/progress/stop 混列 |
 | 2026-06-02 | v1.5 | 完成 4.1 协议核对、playback reporter 字段增量、PlayerMediaSource header 契约、typed playback error 与收藏延期决策 | 见 ADR-0012；Stage 5 resolver/session/reporter 实现前必须先固定 Emby 写接口、PlayerMedia header 承载位置和 UserData 写入边界 |
+| 2026-06-02 | v1.6 | 完成 4.2 Playback Resolver 初版模块、实现与测试，并在 ADR-0012 补充 `PlayerMediaSource.delivery` 契约 | 按 Current Plan 建立 `DatasourcePlayback -> PlayerMedia` 转换边界，并验证 source、direct/transcode delivery、track、duration、required headers、用户偏好、capabilities 与空 source 错误 |

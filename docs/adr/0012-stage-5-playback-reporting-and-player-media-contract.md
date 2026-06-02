@@ -32,6 +32,8 @@
 
 `PlayerMediaSource` 增加 `requiredHttpHeaders: Map<String, String>`，作为 `DatasourcePlaybackSource.requiredHttpHeaders` 在 `video-player-api` 的承载位置。resolver 必须原样保留这些 header；fake player 可以不使用 header，但 resolver / video-player-api 契约测试必须证明 header 没有丢失。
 
+`PlayerMediaSource` 增加通用 `delivery: PlayerMediaDelivery?`，用于承载 direct / transcoded source 类型。该字段不引入 Emby 专有类型，也不让 fake player 必须真实区分播放效果；它只为 Stage 6 真实后端基于能力做 source 选择提供结构化输入。
+
 `PlaybackUseCase.prepare` 继续返回 prepared 结果，loading 仍属于 `PlayerStateHolder` / `PlayerUiState`。播放业务错误使用独立 typed error 覆盖以下最小类别：missing session、reporter unsupported、authentication expired、network failure、response failure、resolver failure、storage failure。feature/player 可以按这些类型映射错误弹窗；现阶段不把 loading 下沉到 datasource、resolver 或 session manager。
 
 `IsFavorite` 在 Stage 5 不进入 domain 通用模型、独立用户数据模型或 datasource reporter 写入能力。原因是 Stage 5 的目标是播放业务层、session 上报与手动 watched / unwatched；收藏展示和写入会影响领域模型、页面动作与 UserData 能力边界，延期到 Stage 8 按独立功能处理。
@@ -55,6 +57,7 @@
 负面/成本:
 
 - `video-player-api` 与 `datasource-api` 都有小幅契约增量，需要同步 fake 实现与契约测试。
+- Stage 6 真实播放器后端可以基于 `PlayerMediaSource.delivery` 区分直连与转码，但仍需要结合真实后端能力和服务端返回源质量做最终选择。
 - Stage 6 真实播放器后端需要读取并使用 `PlayerMediaSource.requiredHttpHeaders`，否则真实播放 URL 请求仍可能失败。
 - 收藏功能继续延期，Stage 5 只保留已读的 watched / resume 状态。
 
