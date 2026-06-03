@@ -47,6 +47,7 @@ include(
     ":shared:platform:desktop",
     ":shared:playback:playback-resolver",
     ":shared:playback:playback-session",
+    ":shared:playback:playback-testing",
     ":shared:video-player:video-player-api",
     ":shared:video-player:video-player-backend-fake",
     ":shared:video-player:video-player-ui",

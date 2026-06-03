@@ -425,6 +425,17 @@ v1.11：本节已完成 Player Feature 与 fake player 的 Stage 5 接线，后�
 - 不依赖真实服务器即可测试 Stage 5 核心业务。
 - fixtures 不包含真实 token、用户名、域名、IP 或敏感路径。
 
+#### 4.8 完成留痕
+
+v1.12：本节已完成 `shared/playback/playback-testing` 测试资产模块，并让 resolver / session / data 核心测试复用该模块，作为 Stage 6 接真实播放器前的稳定测试基础：
+
+- 已新增并 include `:shared:playback:playback-testing`，提供 datasource playback fixture builder、direct / transcode source fixture、fake reporter、fake capabilities、fake session id factory 与 fake player factory。
+- resolver 测试已复用 playback-testing fixtures，继续覆盖 direct source、transcode source、multi audio、multi subtitle、external subtitle、empty source failure、required headers、用户偏好与 capabilities。
+- session 测试已复用 playback-testing fake reporter 与 fake session id factory，继续覆盖 prepared 不 start、started/progress/completed/stopped、自然 completed 只 stop 不写 PlayedItems、未 started 清理、替换旧 session、reporter missing 与 reporter failure。
+- data use case 测试已复用 playback-testing datasource playback fixture、fake reporter 与 fake player factory，继续覆盖 session restore、datasource playback failure、resolver failure、reporter failure，以及独立 Manual UserData watched / unwatched 写入。
+- 新增 playback-testing 自测，验证 fixture builder、fake reporter、fake session id factory 与 fake player factory 的基础行为。
+- fixtures 使用 `example.invalid` / `example.test`、placeholder token 与通用测试 id，不包含真实 token、用户名、域名、IP 或敏感路径。
+
 ## 5. 模块依赖方向
 
 目标依赖方向：
@@ -598,9 +609,9 @@ Select-String -Path shared\playback\**\*.kt,shared\data\**\*.kt,datasource\emby\
 - [ ] playback-session 已实现并测试。
 - [x] prepare 不触发 reporter start；started / progress / ended 事件驱动 reporter 路径已验证。
 - [x] 单活跃 session、退出 stop、未 started 清理策略已验证。
-- [ ] playback-testing 已提供 fixtures / reporter stub。
-- [ ] Emby playback reporter 已实现并测试。
-- [ ] 真实 `PlaybackUseCase` 已接入 data real module。
+- [x] playback-testing 已提供 fixtures / reporter stub。
+- [x] Emby playback reporter 已实现并测试。
+- [x] 真实 `PlaybackUseCase` 已接入 data real module。
 - [x] 独立 UserData / media use case 已建立，手动标记已看 / 未看有测试覆盖。
 - [x] fake playback use case 仍可用于 preview/dev/test。
 - [x] PlayerScreen 已能用 fake player 接收真实 Emby item 的 `PlayerMedia`。
@@ -608,7 +619,7 @@ Select-String -Path shared\playback\**\*.kt,shared\data\**\*.kt,datasource\emby\
 - [ ] 真实 reporter 冒烟使用专门测试账号；主要正确性验证来自 fixture / fake HTTP 请求断言。
 - [x] feature、domain、video-player、playback 没有 Emby DTO / Ktor 泄漏。
 - [x] 保护逻辑清单已人工检查。
-- [ ] `.\gradlew.bat build` 通过。
+- [x] `.\gradlew.bat build` 通过。
 
 ## 11. Revision History
 
@@ -626,3 +637,4 @@ Select-String -Path shared\playback\**\*.kt,shared\data\**\*.kt,datasource\emby\
 | 2026-06-02 | v1.9 | 完成 4.5 Real PlaybackUseCase、真实 data module 绑定与 data use case 测试 | 让 `shared:data` 成为 feature 与播放业务层之间的唯一 facade，组合 datasource、resolver、session manager、platform storage 与当前播放器 capabilities |
 | 2026-06-03 | v1.10 | 完成 4.6 Manual UserData UseCase、fake/real data module 绑定与 data use case 测试 | 为用户手动“标记已看 / 未看”提供不依赖活跃 playback session 的独立 data facade，并保持自然播放完成只走 session stop 上报 |
 | 2026-06-03 | v1.11 | 完成 4.7 Player Feature 接线、播放器事件桥与 fake player 验证测试 | 让 PlayerScreen 使用真实 PlaybackUseCase prepare 结果加载 fake player，并验证 started / progress / completed / close 事件路径不会绕过 data facade 或误触发 PlayedItems |
+| 2026-06-03 | v1.12 | 完成 4.8 Playback Testing，新增 playback-testing 测试资产模块并接入 resolver/session/data 测试 | 为阶段 6 接真实播放器前建立可复用 fixtures、fake reporter、fake capabilities、fake session factory 与 fake player factory，保证 Stage 5 核心业务可在无真实服务器环境下测试 |

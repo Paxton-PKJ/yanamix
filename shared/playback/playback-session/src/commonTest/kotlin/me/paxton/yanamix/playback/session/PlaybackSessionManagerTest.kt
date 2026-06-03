@@ -11,10 +11,6 @@ import kotlin.time.Duration.Companion.seconds
 import me.paxton.yanamix.datasource.api.DatasourceError
 import me.paxton.yanamix.datasource.api.DatasourcePlaybackReporter
 import me.paxton.yanamix.datasource.api.DatasourceResult
-import me.paxton.yanamix.datasource.api.PlaybackProgressReport
-import me.paxton.yanamix.datasource.api.PlaybackStartReport
-import me.paxton.yanamix.datasource.api.PlaybackStopReport
-import me.paxton.yanamix.datasource.api.WatchStateReport
 import me.paxton.yanamix.domain.error.DomainResult
 import me.paxton.yanamix.domain.error.PlaybackError
 import me.paxton.yanamix.domain.id.MediaId
@@ -24,13 +20,15 @@ import me.paxton.yanamix.domain.id.ServerId
 import me.paxton.yanamix.domain.id.UserId
 import me.paxton.yanamix.domain.playback.PlaybackPosition
 import me.paxton.yanamix.domain.playback.PlaybackSessionRef
+import me.paxton.yanamix.playback.testing.FakePlaybackReporter
+import me.paxton.yanamix.playback.testing.FakePlaybackSessionIdFactory
 import me.paxton.yanamix.videoplayer.api.PlayerMedia
 import me.paxton.yanamix.videoplayer.api.PlayerMediaSource
 
 class PlaybackSessionManagerTest {
     @Test
     fun prepareCreatesLocalSessionWithoutStartReport() {
-        val reporter = RecordingReporter()
+        val reporter = FakePlaybackReporter()
         val manager = manager()
 
         val prepared = assertSuccess(runSuspend { manager.prepare(request(reporter = reporter)) })
@@ -45,7 +43,7 @@ class PlaybackSessionManagerTest {
 
     @Test
     fun startedEventReportsStartWithCurrentPosition() {
-        val reporter = RecordingReporter()
+        val reporter = FakePlaybackReporter()
         val manager = manager()
         val session = assertSuccess(runSuspend { manager.prepare(request(reporter = reporter)) }).ref
 
@@ -62,7 +60,7 @@ class PlaybackSessionManagerTest {
 
     @Test
     fun startedReportUsesResumePositionWhenCallerProvidesIt() {
-        val reporter = RecordingReporter()
+        val reporter = FakePlaybackReporter()
         val manager = manager()
         val session = assertSuccess(
             runSuspend {
@@ -82,7 +80,7 @@ class PlaybackSessionManagerTest {
 
     @Test
     fun progressReportsProgressAndUpdatesLastKnownPosition() {
-        val reporter = RecordingReporter()
+        val reporter = FakePlaybackReporter()
         val manager = manager()
         val session = assertSuccess(runSuspend { manager.prepare(request(reporter = reporter)) }).ref
         assertIs<DomainResult.Success<Unit>>(runSuspend { manager.reportStarted(session, 10.seconds) })
@@ -98,7 +96,7 @@ class PlaybackSessionManagerTest {
 
     @Test
     fun completedStopsStartedSessionWithoutWatchStateWrite() {
-        val reporter = RecordingReporter()
+        val reporter = FakePlaybackReporter()
         val manager = manager()
         val session = assertSuccess(runSuspend { manager.prepare(request(reporter = reporter)) }).ref
         assertIs<DomainResult.Success<Unit>>(runSuspend { manager.reportStarted(session, 10.seconds) })
@@ -115,7 +113,7 @@ class PlaybackSessionManagerTest {
 
     @Test
     fun stoppedStopsStartedSession() {
-        val reporter = RecordingReporter()
+        val reporter = FakePlaybackReporter()
         val manager = manager()
         val session = assertSuccess(runSuspend { manager.prepare(request(reporter = reporter)) }).ref
         assertIs<DomainResult.Success<Unit>>(runSuspend { manager.reportStarted(session, 5.seconds) })
@@ -127,7 +125,7 @@ class PlaybackSessionManagerTest {
 
     @Test
     fun closingUnstartedSessionDoesNotReportStartOrStop() {
-        val reporter = RecordingReporter()
+        val reporter = FakePlaybackReporter()
         val manager = manager()
         val session = assertSuccess(runSuspend { manager.prepare(request(reporter = reporter)) }).ref
 
@@ -139,7 +137,7 @@ class PlaybackSessionManagerTest {
 
     @Test
     fun closeStartedSessionReportsStopWithLastKnownPosition() {
-        val reporter = RecordingReporter()
+        val reporter = FakePlaybackReporter()
         val manager = manager()
         val session = assertSuccess(runSuspend { manager.prepare(request(reporter = reporter)) }).ref
         assertIs<DomainResult.Success<Unit>>(runSuspend { manager.reportStarted(session, 5.seconds) })
@@ -152,7 +150,7 @@ class PlaybackSessionManagerTest {
 
     @Test
     fun unstartedPreparedSessionCanBeClearedAfterPlayerFailsBeforeStarted() {
-        val reporter = RecordingReporter()
+        val reporter = FakePlaybackReporter()
         val manager = manager()
         val session = assertSuccess(runSuspend { manager.prepare(request(reporter = reporter)) }).ref
 
@@ -164,7 +162,7 @@ class PlaybackSessionManagerTest {
 
     @Test
     fun newPrepareStopsPreviousStartedSession() {
-        val reporter = RecordingReporter()
+        val reporter = FakePlaybackReporter()
         val manager = manager()
         val first = assertSuccess(runSuspend { manager.prepare(request(reporter = reporter)) }).ref
         assertIs<DomainResult.Success<Unit>>(runSuspend { manager.reportStarted(first, 10.seconds) })
@@ -179,7 +177,7 @@ class PlaybackSessionManagerTest {
 
     @Test
     fun newPrepareClosesPreviousUnstartedSessionWithoutStop() {
-        val reporter = RecordingReporter()
+        val reporter = FakePlaybackReporter()
         val manager = manager()
         assertSuccess(runSuspend { manager.prepare(request(reporter = reporter)) })
 
@@ -210,7 +208,7 @@ class PlaybackSessionManagerTest {
 
     @Test
     fun reporterNetworkFailureIsExposed() {
-        val reporter = RecordingReporter(
+        val reporter = FakePlaybackReporter(
             progressResult = DatasourceResult.Failure(DatasourceError.NetworkFailure("network failed", cause = "offline")),
         )
         val manager = manager()
@@ -226,7 +224,7 @@ class PlaybackSessionManagerTest {
 
     @Test
     fun reporterResponseFailureIsExposed() {
-        val reporter = RecordingReporter(
+        val reporter = FakePlaybackReporter(
             stopResult = DatasourceResult.Failure(DatasourceError.ResponseFailure("server error", statusCode = 500)),
         )
         val manager = manager()
@@ -241,7 +239,7 @@ class PlaybackSessionManagerTest {
 
     @Test
     fun reporterAuthenticationFailureIsExposed() {
-        val reporter = RecordingReporter(
+        val reporter = FakePlaybackReporter(
             startResult = DatasourceResult.Failure(DatasourceError.InvalidSession("expired")),
         )
         val manager = manager()
@@ -254,11 +252,8 @@ class PlaybackSessionManagerTest {
     }
 
     private fun manager(): DefaultPlaybackSessionManager {
-        var nextId = 0
-        return DefaultPlaybackSessionManager {
-            nextId += 1
-            PlaybackSessionId("session-$nextId")
-        }
+        val sessionIds = FakePlaybackSessionIdFactory()
+        return DefaultPlaybackSessionManager(sessionIds::nextId)
     }
 
     private fun request(
@@ -304,35 +299,4 @@ class PlaybackSessionManagerTest {
         return outcome!!.getOrThrow()
     }
 
-    private class RecordingReporter(
-        private val startResult: DatasourceResult<Unit> = DatasourceResult.Success(Unit),
-        private val progressResult: DatasourceResult<Unit> = DatasourceResult.Success(Unit),
-        private val stopResult: DatasourceResult<Unit> = DatasourceResult.Success(Unit),
-        private val watchStateResult: DatasourceResult<Unit> = DatasourceResult.Success(Unit),
-    ) : DatasourcePlaybackReporter {
-        val starts = mutableListOf<PlaybackStartReport>()
-        val progresses = mutableListOf<PlaybackProgressReport>()
-        val stops = mutableListOf<PlaybackStopReport>()
-        val watchStates = mutableListOf<WatchStateReport>()
-
-        override suspend fun reportStart(report: PlaybackStartReport): DatasourceResult<Unit> {
-            starts += report
-            return startResult
-        }
-
-        override suspend fun reportProgress(report: PlaybackProgressReport): DatasourceResult<Unit> {
-            progresses += report
-            return progressResult
-        }
-
-        override suspend fun reportStop(report: PlaybackStopReport): DatasourceResult<Unit> {
-            stops += report
-            return stopResult
-        }
-
-        override suspend fun reportWatchState(report: WatchStateReport): DatasourceResult<Unit> {
-            watchStates += report
-            return watchStateResult
-        }
-    }
 }

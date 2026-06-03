@@ -4,17 +4,13 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertIs
 import kotlin.time.Duration.Companion.minutes
-import me.paxton.yanamix.datasource.api.DatasourceAudioTrack
-import me.paxton.yanamix.datasource.api.DatasourcePlayback
-import me.paxton.yanamix.datasource.api.DatasourcePlaybackSource
 import me.paxton.yanamix.datasource.api.DatasourceSubtitleTrack
-import me.paxton.yanamix.datasource.api.DatasourceVideoTrack
-import me.paxton.yanamix.datasource.api.PlaybackDelivery
 import me.paxton.yanamix.domain.error.DomainResult
 import me.paxton.yanamix.domain.error.PlaybackError
-import me.paxton.yanamix.domain.id.MediaId
-import me.paxton.yanamix.domain.id.ServerId
-import me.paxton.yanamix.videoplayer.api.PlayerCapabilities
+import me.paxton.yanamix.playback.testing.datasourcePlaybackFixture
+import me.paxton.yanamix.playback.testing.directPlaybackSourceFixture
+import me.paxton.yanamix.playback.testing.fakePlayerCapabilities
+import me.paxton.yanamix.playback.testing.transcodePlaybackSourceFixture
 import me.paxton.yanamix.videoplayer.api.PlayerMedia
 import me.paxton.yanamix.videoplayer.api.PlayerMediaDelivery
 
@@ -24,8 +20,8 @@ class PlaybackResolverTest {
     @Test
     fun directSourceMapsToPlayerMedia() {
         val result = resolver.resolve(
-            playback = playback(sources = listOf(directSource())),
-            capabilities = fullCapabilities(),
+            playback = datasourcePlaybackFixture(sources = listOf(directPlaybackSourceFixture())),
+            capabilities = fakePlayerCapabilities(),
         )
 
         val media = assertIs<DomainResult.Success<PlayerMedia>>(result).value
@@ -46,8 +42,8 @@ class PlaybackResolverTest {
     @Test
     fun transcodeSourceMapsToPlayerMediaAndPreservesSourceIdentity() {
         val result = resolver.resolve(
-            playback = playback(sources = listOf(transcodeSource())),
-            capabilities = fullCapabilities(),
+            playback = datasourcePlaybackFixture(sources = listOf(transcodePlaybackSourceFixture())),
+            capabilities = fakePlayerCapabilities(),
         )
 
         val source = assertIs<DomainResult.Success<PlayerMedia>>(result).value.sources.single()
@@ -60,9 +56,9 @@ class PlaybackResolverTest {
     @Test
     fun requiredHttpHeadersArePreservedOnPlayerMediaSource() {
         val result = resolver.resolve(
-            playback = playback(
+            playback = datasourcePlaybackFixture(
                 sources = listOf(
-                    directSource(
+                    directPlaybackSourceFixture(
                         requiredHttpHeaders = mapOf(
                             "Authorization" to "MediaBrowser Token=test-token",
                             "X-Required" to "true",
@@ -70,7 +66,7 @@ class PlaybackResolverTest {
                     )
                 ),
             ),
-            capabilities = fullCapabilities(),
+            capabilities = fakePlayerCapabilities(),
         )
 
         val source = assertIs<DomainResult.Success<PlayerMedia>>(result).value.sources.single()
@@ -86,8 +82,8 @@ class PlaybackResolverTest {
     @Test
     fun audioSubtitleAndVideoTracksKeepCommonFields() {
         val result = resolver.resolve(
-            playback = playback(sources = listOf(directSource())),
-            capabilities = fullCapabilities(),
+            playback = datasourcePlaybackFixture(sources = listOf(directPlaybackSourceFixture())),
+            capabilities = fakePlayerCapabilities(),
         )
 
         val tracks = assertIs<DomainResult.Success<PlayerMedia>>(result).value.tracks
@@ -109,17 +105,17 @@ class PlaybackResolverTest {
     @Test
     fun preferenceChoosesSourceAndDefaultAudioTrackWhenCapabilitiesAllowSelection() {
         val result = resolver.resolve(
-            playback = playback(
+            playback = datasourcePlaybackFixture(
                 sources = listOf(
-                    directSource(id = "direct-1"),
-                    transcodeSource(id = "transcode-1"),
+                    directPlaybackSourceFixture(id = "direct-1"),
+                    transcodePlaybackSourceFixture(id = "transcode-1"),
                 ),
             ),
             preference = PlaybackPreference(
                 preferredSourceId = "transcode-1",
                 preferredAudioLanguage = "eng",
             ),
-            capabilities = fullCapabilities(),
+            capabilities = fakePlayerCapabilities(),
         )
 
         val media = assertIs<DomainResult.Success<PlayerMedia>>(result).value
@@ -131,9 +127,9 @@ class PlaybackResolverTest {
     @Test
     fun capabilitiesWithoutExternalSubtitleSupportPreferEmbeddedSubtitlesFirst() {
         val result = resolver.resolve(
-            playback = playback(
+            playback = datasourcePlaybackFixture(
                 sources = listOf(
-                    directSource(
+                    directPlaybackSourceFixture(
                         subtitleTracks = listOf(
                             DatasourceSubtitleTrack("external-subtitle", "srt", "eng", "English External", external = true),
                             DatasourceSubtitleTrack("embedded-subtitle", "srt", "zho", "Chinese Embedded", external = false),
@@ -142,7 +138,7 @@ class PlaybackResolverTest {
                 ),
             ),
             preference = PlaybackPreference(preferredSubtitleLanguage = "eng"),
-            capabilities = fullCapabilities().copy(supportsExternalSubtitles = false),
+            capabilities = fakePlayerCapabilities(supportsExternalSubtitles = false),
         )
 
         val subtitles = assertIs<DomainResult.Success<PlayerMedia>>(result).value.tracks.subtitles
@@ -153,67 +149,11 @@ class PlaybackResolverTest {
     @Test
     fun emptySourceListReturnsResolverFailure() {
         val result = resolver.resolve(
-            playback = playback(sources = emptyList()),
-            capabilities = fullCapabilities(),
+            playback = datasourcePlaybackFixture(sources = emptyList()),
+            capabilities = fakePlayerCapabilities(),
         )
 
         val failure = assertIs<DomainResult.Failure>(result)
         assertIs<PlaybackError.ResolverFailure>(failure.error)
     }
-
-    private fun playback(
-        sources: List<DatasourcePlaybackSource>,
-    ): DatasourcePlayback = DatasourcePlayback(
-        serverId = ServerId("server-1"),
-        mediaId = MediaId("media-1"),
-        duration = 120.minutes,
-        playSessionId = "play-session-1",
-        sources = sources,
-    )
-
-    private fun directSource(
-        id: String = "direct-1",
-        requiredHttpHeaders: Map<String, String> = emptyMap(),
-        subtitleTracks: List<DatasourceSubtitleTrack> = listOf(
-            DatasourceSubtitleTrack("subtitle-1", "srt", "zho", "Chinese", external = false),
-        ),
-    ): DatasourcePlaybackSource = DatasourcePlaybackSource(
-        id = id,
-        uri = "https://media.example.invalid/direct.mp4",
-        delivery = PlaybackDelivery.Direct,
-        container = "mp4",
-        mediaSourceId = "media-source-direct",
-        requiredHttpHeaders = requiredHttpHeaders,
-        videoTracks = listOf(DatasourceVideoTrack("video-1", "h264", "und", width = 1920, height = 1080)),
-        audioTracks = listOf(
-            DatasourceAudioTrack("audio-1", "aac", "jpn", "Japanese"),
-            DatasourceAudioTrack("audio-2", "aac", "eng", "English"),
-        ),
-        subtitleTracks = subtitleTracks,
-    )
-
-    private fun transcodeSource(id: String = "transcode-1"): DatasourcePlaybackSource = DatasourcePlaybackSource(
-        id = id,
-        uri = "https://media.example.invalid/transcode.m3u8",
-        delivery = PlaybackDelivery.Transcoded,
-        container = "m3u8",
-        mediaSourceId = "media-source-transcode",
-        videoTracks = listOf(DatasourceVideoTrack("video-transcode", "h264", width = 1280, height = 720)),
-        audioTracks = listOf(
-            DatasourceAudioTrack("audio-transcode-1", "aac", "eng", "English"),
-            DatasourceAudioTrack("audio-transcode-2", "aac", "jpn", "Japanese"),
-        ),
-        subtitleTracks = listOf(DatasourceSubtitleTrack("subtitle-transcode", "webvtt", "eng", "English")),
-    )
-
-    private fun fullCapabilities(): PlayerCapabilities = PlayerCapabilities(
-        supportsSeek = true,
-        supportsMultipleAudioTracks = true,
-        supportsMultipleSubtitleTracks = true,
-        supportsExternalSubtitles = true,
-        supportsVideoTrackSelection = true,
-        supportsSourceSelection = true,
-        supportsPlaybackSpeedChange = true,
-        supportsSurfaceBinding = true,
-    )
 }

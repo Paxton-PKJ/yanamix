@@ -17,15 +17,9 @@ import me.paxton.yanamix.datasource.api.DatasourceId
 import me.paxton.yanamix.datasource.api.DatasourceKind
 import me.paxton.yanamix.datasource.api.DatasourcePlayback
 import me.paxton.yanamix.datasource.api.DatasourcePlaybackReporter
-import me.paxton.yanamix.datasource.api.DatasourcePlaybackSource
 import me.paxton.yanamix.datasource.api.DatasourceResult
 import me.paxton.yanamix.datasource.api.MediaDatasource
 import me.paxton.yanamix.datasource.api.PagedResult
-import me.paxton.yanamix.datasource.api.PlaybackDelivery
-import me.paxton.yanamix.datasource.api.PlaybackProgressReport
-import me.paxton.yanamix.datasource.api.PlaybackStartReport
-import me.paxton.yanamix.datasource.api.PlaybackStopReport
-import me.paxton.yanamix.datasource.api.WatchStateReport
 import me.paxton.yanamix.domain.error.DomainResult
 import me.paxton.yanamix.domain.error.PlaybackError
 import me.paxton.yanamix.domain.id.MediaId
@@ -44,11 +38,12 @@ import me.paxton.yanamix.domain.playback.WatchStatus
 import me.paxton.yanamix.domain.playback.WatchedState
 import me.paxton.yanamix.playback.resolver.DefaultPlaybackResolver
 import me.paxton.yanamix.playback.session.DefaultPlaybackSessionManager
+import me.paxton.yanamix.playback.testing.FakePlaybackReporter
+import me.paxton.yanamix.playback.testing.PlaybackTestMediaPlayerFactory
+import me.paxton.yanamix.playback.testing.datasourcePlaybackFixture
+import me.paxton.yanamix.playback.testing.directPlaybackSourceFixture
 import me.paxton.yanamix.platform.api.storage.SettingsStore
 import me.paxton.yanamix.platform.api.storage.TokenStore
-import me.paxton.yanamix.videoplayer.api.MediaPlayer
-import me.paxton.yanamix.videoplayer.api.MediaPlayerFactory
-import me.paxton.yanamix.videoplayer.api.PlayerCapabilities
 
 class RealPlaybackUseCaseTest {
     private val serverId = ServerId("server-1")
@@ -56,7 +51,7 @@ class RealPlaybackUseCaseTest {
 
     @Test
     fun prepareRestoresSessionResolvesMediaAndCreatesPreparedSessionWithoutStartReport() = runTest {
-        val reporter = RecordingReporter()
+        val reporter = FakePlaybackReporter()
         val datasource = FakePlaybackDatasource(reporter = reporter)
         val useCase = useCase(datasource)
 
@@ -124,7 +119,7 @@ class RealPlaybackUseCaseTest {
 
     @Test
     fun resolverFailureIsReturnedAsTypedResolverFailure() = runTest {
-        val useCase = useCase(FakePlaybackDatasource(playback = playback(sources = emptyList())))
+        val useCase = useCase(FakePlaybackDatasource(playback = datasourcePlaybackFixture(sources = emptyList())))
 
         val result = useCase.prepare(PlaybackPrepareRequest(mediaRef))
 
@@ -134,7 +129,7 @@ class RealPlaybackUseCaseTest {
 
     @Test
     fun startedProgressAndCompletedForwardToSessionManagerReporter() = runTest {
-        val reporter = RecordingReporter()
+        val reporter = FakePlaybackReporter()
         val useCase = useCase(FakePlaybackDatasource(reporter = reporter))
         val prepared = assertIs<DomainResult.Success<PreparedPlayback>>(useCase.prepare(PlaybackPrepareRequest(mediaRef))).value
 
@@ -152,7 +147,7 @@ class RealPlaybackUseCaseTest {
 
     @Test
     fun reporterFailureIsExposedThroughEventForwarding() = runTest {
-        val reporter = RecordingReporter(
+        val reporter = FakePlaybackReporter(
             progressResult = DatasourceResult.Failure(DatasourceError.ResponseFailure("server failed", statusCode = 500)),
         )
         val useCase = useCase(FakePlaybackDatasource(reporter = reporter))
@@ -178,7 +173,7 @@ class RealPlaybackUseCaseTest {
             tokenStore = tokenStore,
             resolver = DefaultPlaybackResolver(),
             sessionManager = DefaultPlaybackSessionManager { me.paxton.yanamix.domain.id.PlaybackSessionId("session-1") },
-            playerFactory = FakeMediaPlayerFactory(),
+            playerFactory = PlaybackTestMediaPlayerFactory(),
         )
     }
 
@@ -195,30 +190,21 @@ class RealPlaybackUseCaseTest {
         tokenStore.write(RealServerRepository.tokenKey(serverId), "token-1")
     }
 
-    private fun playback(
-        sources: List<DatasourcePlaybackSource> = listOf(source()),
-    ): DatasourcePlayback = DatasourcePlayback(
-        serverId = serverId,
-        mediaId = mediaRef.mediaId,
-        duration = 10.minutes,
-        playSessionId = "play-session-1",
-        sources = sources,
-    )
-
-    private fun source(): DatasourcePlaybackSource = DatasourcePlaybackSource(
-        id = "source-1",
-        uri = "https://media.example.invalid/media-1.mp4",
-        delivery = PlaybackDelivery.Direct,
-        container = "mp4",
-        mediaSourceId = "media-source-1",
-        requiredHttpHeaders = mapOf("Authorization" to "MediaBrowser Token=placeholder"),
-    )
-
     private inner class FakePlaybackDatasource(
-        private val playback: DatasourcePlayback = playback(),
+        private val playback: DatasourcePlayback = datasourcePlaybackFixture(
+            sources = listOf(
+                directPlaybackSourceFixture(
+                    id = "source-1",
+                    uri = "https://media.example.invalid/media-1.mp4",
+                    mediaSourceId = "media-source-1",
+                    requiredHttpHeaders = mapOf("Authorization" to "MediaBrowser Token=placeholder"),
+                )
+            ),
+            duration = 10.minutes,
+        ),
         private val playbackResult: DatasourceResult<DatasourcePlayback> = DatasourceResult.Success(playback),
         private val detail: MediaDetail = MediaDetail(ref = mediaRef, title = "Movie", type = MediaType.Movie),
-        private val reporter: DatasourcePlaybackReporter? = RecordingReporter(),
+        private val reporter: DatasourcePlaybackReporter? = FakePlaybackReporter(),
     ) : MediaDatasource {
         override val identity = DatasourceIdentity(DatasourceId("emby"), DatasourceKind.MediaServer, "Emby")
         override val capabilities = DatasourceCapabilities()
@@ -246,47 +232,6 @@ class RealPlaybackUseCaseTest {
         override fun playbackReporter(session: DatasourceAuthSession): DatasourcePlaybackReporter? = reporter
 
         private fun <T> unsupported(): DatasourceResult<T> = DatasourceResult.Failure(DatasourceError.Unsupported("not needed"))
-    }
-
-    private class RecordingReporter(
-        private val startResult: DatasourceResult<Unit> = DatasourceResult.Success(Unit),
-        private val progressResult: DatasourceResult<Unit> = DatasourceResult.Success(Unit),
-        private val stopResult: DatasourceResult<Unit> = DatasourceResult.Success(Unit),
-    ) : DatasourcePlaybackReporter {
-        val starts = mutableListOf<PlaybackStartReport>()
-        val progresses = mutableListOf<PlaybackProgressReport>()
-        val stops = mutableListOf<PlaybackStopReport>()
-        val watchStates = mutableListOf<WatchStateReport>()
-
-        override suspend fun reportStart(report: PlaybackStartReport): DatasourceResult<Unit> {
-            starts += report
-            return startResult
-        }
-
-        override suspend fun reportProgress(report: PlaybackProgressReport): DatasourceResult<Unit> {
-            progresses += report
-            return progressResult
-        }
-
-        override suspend fun reportStop(report: PlaybackStopReport): DatasourceResult<Unit> {
-            stops += report
-            return stopResult
-        }
-
-        override suspend fun reportWatchState(report: WatchStateReport): DatasourceResult<Unit> {
-            watchStates += report
-            return DatasourceResult.Success(Unit)
-        }
-    }
-
-    private class FakeMediaPlayerFactory : MediaPlayerFactory {
-        override val capabilities: PlayerCapabilities = PlayerCapabilities(
-            supportsMultipleAudioTracks = true,
-            supportsMultipleSubtitleTracks = true,
-            supportsExternalSubtitles = true,
-            supportsSourceSelection = true,
-        )
-        override suspend fun createPlayer(): MediaPlayer = error("not needed")
     }
 
     private class MemoryTokenStore : TokenStore {

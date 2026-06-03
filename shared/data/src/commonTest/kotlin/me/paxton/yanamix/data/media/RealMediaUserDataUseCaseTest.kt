@@ -18,10 +18,6 @@ import me.paxton.yanamix.datasource.api.DatasourcePlaybackReporter
 import me.paxton.yanamix.datasource.api.DatasourceResult
 import me.paxton.yanamix.datasource.api.MediaDatasource
 import me.paxton.yanamix.datasource.api.PagedResult
-import me.paxton.yanamix.datasource.api.PlaybackProgressReport
-import me.paxton.yanamix.datasource.api.PlaybackStartReport
-import me.paxton.yanamix.datasource.api.PlaybackStopReport
-import me.paxton.yanamix.datasource.api.WatchStateReport
 import me.paxton.yanamix.domain.error.DomainError
 import me.paxton.yanamix.domain.error.DomainResult
 import me.paxton.yanamix.domain.id.MediaId
@@ -34,6 +30,7 @@ import me.paxton.yanamix.domain.media.MediaItem
 import me.paxton.yanamix.domain.media.MediaQuery
 import me.paxton.yanamix.domain.media.SearchQuery
 import me.paxton.yanamix.domain.playback.WatchStatus
+import me.paxton.yanamix.playback.testing.FakePlaybackReporter
 import me.paxton.yanamix.platform.api.storage.SettingsStore
 import me.paxton.yanamix.platform.api.storage.TokenStore
 
@@ -43,7 +40,7 @@ class RealMediaUserDataUseCaseTest {
 
     @Test
     fun markWatchedWritesPlayedItemWithoutPlaybackSession() = runTest {
-        val reporter = RecordingReporter()
+        val reporter = FakePlaybackReporter()
         val datasource = FakeDatasource(reporter = reporter)
         val useCase = useCase(datasource)
 
@@ -62,7 +59,7 @@ class RealMediaUserDataUseCaseTest {
 
     @Test
     fun markUnwatchedWritesUnplayedItemWithoutPlaybackSession() = runTest {
-        val reporter = RecordingReporter()
+        val reporter = FakePlaybackReporter()
         val useCase = useCase(FakeDatasource(reporter = reporter))
 
         val result = useCase.markUnwatched(mediaRef)
@@ -96,7 +93,7 @@ class RealMediaUserDataUseCaseTest {
 
     @Test
     fun reporterFailureIsExposed() = runTest {
-        val reporter = RecordingReporter(
+        val reporter = FakePlaybackReporter(
             watchStateResult = DatasourceResult.Failure(DatasourceError.ResponseFailure("server failed", statusCode = 500)),
         )
         val useCase = useCase(FakeDatasource(reporter = reporter))
@@ -136,7 +133,7 @@ class RealMediaUserDataUseCaseTest {
     }
 
     private class FakeDatasource(
-        private val reporter: DatasourcePlaybackReporter? = RecordingReporter(),
+        private val reporter: DatasourcePlaybackReporter? = FakePlaybackReporter(),
     ) : MediaDatasource {
         override val identity = DatasourceIdentity(DatasourceId("emby"), DatasourceKind.MediaServer, "Emby")
         override val capabilities = DatasourceCapabilities()
@@ -154,35 +151,6 @@ class RealMediaUserDataUseCaseTest {
         override fun playbackReporter(session: DatasourceAuthSession): DatasourcePlaybackReporter? = reporter
 
         private fun <T> unsupported(): DatasourceResult<T> = DatasourceResult.Failure(DatasourceError.Unsupported("not needed"))
-    }
-
-    private class RecordingReporter(
-        private val watchStateResult: DatasourceResult<Unit> = DatasourceResult.Success(Unit),
-    ) : DatasourcePlaybackReporter {
-        val starts = mutableListOf<PlaybackStartReport>()
-        val progresses = mutableListOf<PlaybackProgressReport>()
-        val stops = mutableListOf<PlaybackStopReport>()
-        val watchStates = mutableListOf<WatchStateReport>()
-
-        override suspend fun reportStart(report: PlaybackStartReport): DatasourceResult<Unit> {
-            starts += report
-            return DatasourceResult.Success(Unit)
-        }
-
-        override suspend fun reportProgress(report: PlaybackProgressReport): DatasourceResult<Unit> {
-            progresses += report
-            return DatasourceResult.Success(Unit)
-        }
-
-        override suspend fun reportStop(report: PlaybackStopReport): DatasourceResult<Unit> {
-            stops += report
-            return DatasourceResult.Success(Unit)
-        }
-
-        override suspend fun reportWatchState(report: WatchStateReport): DatasourceResult<Unit> {
-            watchStates += report
-            return watchStateResult
-        }
     }
 
     private class MemoryTokenStore : TokenStore {
