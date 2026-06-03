@@ -4,6 +4,7 @@ import kotlin.test.Test
 import kotlin.test.assertIs
 import me.paxton.yanamix.data.fake.FakeMediaRepository
 import me.paxton.yanamix.data.media.RealMediaRepository
+import me.paxton.yanamix.data.playback.RealPlaybackUseCase
 import me.paxton.yanamix.datasource.api.DatasourceAuthRequest
 import me.paxton.yanamix.datasource.api.DatasourceAuthSession
 import me.paxton.yanamix.datasource.api.DatasourceCapabilities
@@ -27,6 +28,9 @@ import me.paxton.yanamix.domain.media.SearchQuery
 import me.paxton.yanamix.domain.repository.MediaRepository
 import me.paxton.yanamix.platform.api.storage.SettingsStore
 import me.paxton.yanamix.platform.api.storage.TokenStore
+import me.paxton.yanamix.videoplayer.api.MediaPlayer
+import me.paxton.yanamix.videoplayer.api.MediaPlayerFactory
+import me.paxton.yanamix.videoplayer.api.PlayerCapabilities
 import org.koin.core.context.startKoin
 import org.koin.core.context.stopKoin
 import org.koin.dsl.bind
@@ -49,10 +53,12 @@ class DataModuleTest {
             single { FakeDatasource() } bind MediaDatasource::class
             single { MemorySettingsStore() } bind SettingsStore::class
             single { MemoryTokenStore() } bind TokenStore::class
+            single { FakeMediaPlayerFactory() } bind MediaPlayerFactory::class
         }
         val koin = startKoin { modules(supportModule, dataRealServerModule) }.koin
         try {
             assertIs<RealMediaRepository>(koin.get<MediaRepository>())
+            assertIs<RealPlaybackUseCase>(koin.get<me.paxton.yanamix.data.playback.PlaybackUseCase>())
         } finally {
             stopKoin()
         }
@@ -96,5 +102,10 @@ class DataModuleTest {
         override suspend fun writeBoolean(key: String, value: Boolean?) {
             if (value == null) booleans.remove(key) else booleans[key] = value
         }
+    }
+
+    private class FakeMediaPlayerFactory : MediaPlayerFactory {
+        override val capabilities: PlayerCapabilities = PlayerCapabilities()
+        override suspend fun createPlayer(): MediaPlayer = error("not needed")
     }
 }

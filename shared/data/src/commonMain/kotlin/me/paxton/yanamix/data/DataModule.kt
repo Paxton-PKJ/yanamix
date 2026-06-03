@@ -6,12 +6,18 @@ import me.paxton.yanamix.data.fake.FakeServerRepository
 import me.paxton.yanamix.data.media.RealMediaRepository
 import me.paxton.yanamix.data.playback.FakePlaybackUseCase
 import me.paxton.yanamix.data.playback.PlaybackUseCase
+import me.paxton.yanamix.data.playback.RealPlaybackUseCase
 import me.paxton.yanamix.data.server.RealServerRepository
 import me.paxton.yanamix.domain.repository.MediaRepository
 import me.paxton.yanamix.domain.repository.PlaybackHistoryRepository
 import me.paxton.yanamix.domain.repository.ServerRepository
+import me.paxton.yanamix.playback.resolver.DefaultPlaybackResolver
+import me.paxton.yanamix.playback.resolver.PlaybackResolver
+import me.paxton.yanamix.playback.session.DefaultPlaybackSessionManager
+import me.paxton.yanamix.playback.session.PlaybackSessionManager
 import me.paxton.yanamix.platform.api.storage.SettingsStore
 import me.paxton.yanamix.platform.api.storage.TokenStore
+import me.paxton.yanamix.videoplayer.api.MediaPlayerFactory
 import org.koin.dsl.bind
 import org.koin.dsl.module
 
@@ -26,6 +32,8 @@ val dataFakeModule = module {
 }
 
 val dataRealServerModule = module {
+    single { DefaultPlaybackResolver() } bind PlaybackResolver::class
+    single { DefaultPlaybackSessionManager() } bind PlaybackSessionManager::class
     single {
         RealServerRepository(
             datasource = get(),
@@ -41,8 +49,14 @@ val dataRealServerModule = module {
         )
     } bind MediaRepository::class
     single {
-        val historyRepo: FakePlaybackHistoryRepository = get()
-        FakePlaybackUseCase(onHistoryUpsert = { historyRepo.upsert(it) })
+        RealPlaybackUseCase(
+            datasource = get(),
+            settingsStore = get<SettingsStore>(),
+            tokenStore = get<TokenStore>(),
+            resolver = get<PlaybackResolver>(),
+            sessionManager = get<PlaybackSessionManager>(),
+            playerFactory = get<MediaPlayerFactory>(),
+        )
     } bind PlaybackUseCase::class
     single { FakePlaybackHistoryRepository() } bind PlaybackHistoryRepository::class
 }

@@ -15,6 +15,8 @@ kotlin {
             implementation(projects.datasource.datasourceApi)
             implementation(projects.shared.domain)
             implementation(projects.shared.platform.api)
+            implementation(projects.shared.playback.playbackResolver)
+            implementation(projects.shared.playback.playbackSession)
             implementation(projects.shared.videoPlayer.videoPlayerApi)
             implementation(libs.kotlinx.serialization.json)
             implementation(libs.koin.core)

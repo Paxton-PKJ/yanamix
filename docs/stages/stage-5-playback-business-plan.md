@@ -307,6 +307,18 @@ v1.8：本节已完成 `datasource/emby` 真实 playback reporter 实现，后�
 - fake module 仍绑定 `FakePlaybackUseCase`。
 - app-shell 与 feature 无 Emby datasource / Ktor / resolver / session 直接依赖。
 
+#### 4.5 完成留痕
+
+v1.9：本节已完成 `shared:data` 真实 `PlaybackUseCase` 初版实现，后续 4.6/4.7 可以分别接入独立 UserData use case 与 PlayerScreen 事件流：
+
+- 已新增 `RealPlaybackUseCase`，组合 `MediaDatasource`、`SettingsStore`、`TokenStore`、`PlaybackResolver`、`PlaybackSessionManager` 与当前注入的 `MediaPlayerFactory.capabilities`。
+- `prepare` 会从 `SettingsStore` + `TokenStore` 恢复当前 `DatasourceAuthSession`，调用 `MediaDatasource.playback(session, ref)`，再通过 resolver 生成 `PlayerMedia`。
+- 当 `request.resume = true` 时，resume 起点来自 datasource detail 的 `watchedState.position`；无可用 resume position 时返回正常 prepared 结果，不伪造 resume。
+- `prepare` 只调用 session manager 创建 prepared session，不调用 reporter start；`reportStarted`、`reportProgress`、`reportCompleted`、`reportStopped` 仅转发到 session manager。
+- 真实 `dataRealServerModule` 已绑定 `DefaultPlaybackResolver`、`DefaultPlaybackSessionManager` 与 `RealPlaybackUseCase`；`dataFakeModule` 仍保留 `FakePlaybackUseCase`。
+- 已覆盖 session restore 成功、datasource playback failure、resolver failure、reporter failure、resume 起点、prepare 不触发 start、completed 只 stop 的 data use case 测试。
+- 已通过 `.\gradlew.bat :shared:data:allTests` 与 `.\gradlew.bat :shared:data:build` 验证，并完成 shared:data Emby DTO / endpoint / Ktor 边界搜索。
+
 ### 4.6 Manual UserData UseCase
 
 目标：为用户手动“标记已看 / 未看”提供独立 data facade，避免把非播放动作耦合进 playback-session。
@@ -587,3 +599,4 @@ Select-String -Path shared\playback\**\*.kt,shared\data\**\*.kt,datasource\emby\
 | 2026-06-02 | v1.6 | 完成 4.2 Playback Resolver 初版模块、实现与测试，并在 ADR-0012 补充 `PlayerMediaSource.delivery` 契约 | 按 Current Plan 建立 `DatasourcePlayback -> PlayerMedia` 转换边界，并验证 source、direct/transcode delivery、track、duration、required headers、用户偏好、capabilities 与空 source 错误 |
 | 2026-06-02 | v1.7 | 完成 4.3 Playback Session 初版模块、实现与测试 | 建立 prepared session、播放器事件基础入口、单活跃 session、reporter start/progress/stop 调用与 typed error 映射，为 data facade 接入真实 PlaybackUseCase 做准备 |
 | 2026-06-02 | v1.8 | 完成 4.4 Emby Playback Reporter 实现、脱敏 fixture 与 fake HTTP 请求断言测试 | 让 `datasource/emby.playbackReporter(session)` 返回真实 reporter，并按 ADR-0012 验证 start/progress/stop 与手动 PlayedItems 写入边界 |
+| 2026-06-02 | v1.9 | 完成 4.5 Real PlaybackUseCase、真实 data module 绑定与 data use case 测试 | 让 `shared:data` 成为 feature 与播放业务层之间的唯一 facade，组合 datasource、resolver、session manager、platform storage 与当前播放器 capabilities |

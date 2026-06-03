@@ -3,6 +3,7 @@ package me.paxton.yanamix.data.playback
 import kotlin.time.Duration
 import me.paxton.yanamix.domain.error.DomainResult
 import me.paxton.yanamix.domain.id.MediaRef
+import me.paxton.yanamix.domain.playback.PlaybackPosition
 import me.paxton.yanamix.domain.playback.PlaybackSessionRef
 import me.paxton.yanamix.videoplayer.api.PlayerMedia
 
@@ -14,6 +15,7 @@ data class PlaybackPrepareRequest(
 data class PreparedPlayback(
     val media: PlayerMedia,
     val session: PlaybackSessionRef,
+    val resumePosition: PlaybackPosition? = null,
 )
 
 interface PlaybackUseCase {
