@@ -101,7 +101,7 @@ data class DataDiagnosticsConfig(
             mediaDataSource = "RealMediaRepository + Emby datasource",
             playbackHistorySource = "FakePlaybackHistoryRepository",
             playerBackend = "FakeMediaPlayer (video-player-backend-fake)",
-            stageDescription = "当前为阶段 4（Emby 最小主链路）。正式入口接入真实 Emby 数据源；播放页仍使用假播放器，MediaMP 真实播放器后端留到后续阶段。",
+            stageDescription = "当前为阶段 5（播放业务层）。正式入口接入真实 Emby 数据源与播放业务 facade；播放页仍使用假播放器，MediaMP 真实播放器后端留到阶段 6。",
         )
     }
 }

@@ -610,17 +610,19 @@ Select-String -Path shared\playback\**\*.kt,shared\data\**\*.kt,datasource\emby\
 
 ## 10. 进入阶段 6 前检查清单
 
-- [ ] Stage 5 Emby playback / UserData 写接口已核对。
-- [ ] `PlaybackUseCase` typed result / typed error 契约已确定。
+v1.16：2026-06-03 阶段 5 验收收口已完成。以下检查项按当前代码、ADR、协议文档、fix report、单元测试、模块构建、全量构建与边界搜索结果更新为当前有效状态；未执行真实服务器冒烟的原因记录在对应条目中。
+
+- [x] Stage 5 Emby playback / UserData 写接口已核对。
+- [x] `PlaybackUseCase` typed result / typed error 契约已确定。
 - [x] 事件到 reporter 的翻译层已确定，session manager 不直接消费 `PlayerEvent`。
-- [ ] `PlayerCapabilities` 运行时来源已确定。
-- [ ] `requiredHttpHeaders` 的 player-api 承载契约已确定并有测试。
+- [x] `PlayerCapabilities` 运行时来源已确定。
+- [x] `requiredHttpHeaders` 的 player-api 承载契约已确定并有测试。
 - [x] started 上报带 resume/current position。
-- [ ] 自然播放完成只走 Stopped；PlayedItems 只用于手动标记已看 / 未看。
-- [ ] 手动标记已看 / 未看归属独立 UserData / media use case，不经过 playback-session。
-- [ ] 收藏状态建模已评估并记录决策。
-- [ ] playback-resolver 已实现并测试。
-- [ ] playback-session 已实现并测试。
+- [x] 自然播放完成只走 Stopped；PlayedItems 只用于手动标记已看 / 未看。
+- [x] 手动标记已看 / 未看归属独立 UserData / media use case，不经过 playback-session。
+- [x] 收藏状态建模已评估并记录决策。
+- [x] playback-resolver 已实现并测试。
+- [x] playback-session 已实现并测试。
 - [x] prepare 不触发 reporter start；started / progress / ended 事件驱动 reporter 路径已验证。
 - [x] 单活跃 session、退出 stop、未 started 清理策略已验证。
 - [x] playback-testing 已提供 fixtures / reporter stub。
@@ -632,7 +634,7 @@ Select-String -Path shared\playback\**\*.kt,shared\data\**\*.kt,datasource\emby\
 - [x] progress / completed 上报路径已验证。
 - [x] periodic progress 已通过 `PlaybackReportingPolicy` 中央限频，fake player 250ms position 事件不会直接形成 250ms 服务端 progress 请求。
 - [x] pause checkpoint 可立即 progress；stop / completed 不受 progress 限频影响。
-- [ ] 真实 reporter 冒烟使用专门测试账号；主要正确性验证来自 fixture / fake HTTP 请求断言。
+- [x] 真实 reporter 主要正确性验证来自 fixture / fake HTTP 请求断言；本次验收未使用真实服务器账号冒烟，避免污染真实 watched / resume 数据。
 - [x] feature、domain、video-player、playback 没有 Emby DTO / Ktor 泄漏。
 - [x] 保护逻辑清单已人工检查。
 - [x] `.\gradlew.bat build` 通过。
@@ -657,3 +659,4 @@ Select-String -Path shared\playback\**\*.kt,shared\data\**\*.kt,datasource\emby\
 | 2026-06-03 | v1.13 | 修复 Details 播放入口对 Series 容器 id 发起 PlaybackInfo 的问题 | Emby Series / Show 容器本身不是可播放 item，顶部播放需要指向可播放 Episode，否则会请求 `Items/{SeriesId}/PlaybackInfo` 并暴露 HTTP 500 |
 | 2026-06-03 | v1.14 | 新增 Stage 5 服务端请求频率策略并局部替代“progress 节奏留到 Stage 6 决定”的旧结论 | 见 ADR-0013 与 fix report；真实账号测试已观测到 fake player progress 回传过快风险，Stage 5 必须先限制 periodic progress 回传频率，避免异常高频请求影响真实账号 |
 | 2026-06-03 | v1.15 | 完成 `PlaybackReportingPolicy`、progress reason、pause checkpoint、限频测试与请求频率边界审计 | periodic progress 默认至少间隔 10 秒才调用 reporter，10 秒内只更新本地最后位置；`.\gradlew.bat build` 已通过，边界搜索未发现其它自动高频服务端请求路径 |
+| 2026-06-03 | v1.16 | 完成阶段 5 验收收口，更新进入阶段 6 前检查清单与 app-shell 诊断文案 | 本次验收已重新执行核心测试、模块构建、全量构建、VS Code Problems 检查与边界搜索；真实服务器冒烟因缺少专门测试账号且会污染真实 watched / resume 数据，本次不执行 |
