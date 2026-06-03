@@ -16,7 +16,7 @@
 ## Stage 5
 
 - [x] 在 Stage 5 补充：结合播放会话与 UserData 写入策略，评估是否需要把收藏状态纳入 domain 通用模型或独立用户数据模型。原因：Stage 4.4 已读取到 Emby `IsFavorite`，但当前 domain 只有 watched / resume 承载字段，收藏写入与同步不属于本阶段目标。完成：见 ADR-0012；收藏状态不进入 Stage 5 domain / datasource-api 契约，延期到 Stage 8 独立处理。
-- [ ] 在 Stage 5 补充：验证 `DatasourcePlayback -> PlayerMedia` 的 resolver 边界，并用 fake player 完成真实 Emby item 的播放准备流程。原因：Stage 4.7 只验证 Emby PlaybackInfo datasource 契约，不验证 PlayerMedia 转换、播放 session、进度上报或 resume/watched 写入。
+- [x] 在 Stage 5 补充：验证 `DatasourcePlayback -> PlayerMedia` 的 resolver 边界，并用 fake player 完成真实 Emby item 的播放准备流程。原因：Stage 4.7 只验证 Emby PlaybackInfo datasource 契约，不验证 PlayerMedia 转换、播放 session、进度上报或 resume/watched 写入。完成：见 Stage 5 plan v1.6 与 v1.11；resolver 已覆盖 PlayerMedia 转换，PlayerRoute 已接入真实 PlaybackUseCase prepare 与 fake player started/progress/completed 事件桥测试。
 
 ## Stage 6
 

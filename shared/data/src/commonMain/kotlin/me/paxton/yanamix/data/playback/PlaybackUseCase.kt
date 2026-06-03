@@ -24,4 +24,5 @@ interface PlaybackUseCase {
     suspend fun reportProgress(session: PlaybackSessionRef, position: Duration): DomainResult<Unit>
     suspend fun reportCompleted(session: PlaybackSessionRef, position: Duration): DomainResult<Unit>
     suspend fun reportStopped(session: PlaybackSessionRef, position: Duration): DomainResult<Unit>
+    suspend fun close(session: PlaybackSessionRef): DomainResult<Unit>
 }

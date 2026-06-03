@@ -91,6 +91,9 @@ class RealPlaybackUseCase(
     override suspend fun reportStopped(session: PlaybackSessionRef, position: Duration): DomainResult<Unit> =
         sessionManager.reportStopped(session, position)
 
+    override suspend fun close(session: PlaybackSessionRef): DomainResult<Unit> =
+        sessionManager.close(session)
+
     private suspend fun loadResumePosition(
         session: DatasourceAuthSession,
         ref: MediaRef,

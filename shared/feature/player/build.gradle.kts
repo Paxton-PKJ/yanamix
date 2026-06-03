@@ -23,5 +23,10 @@ kotlin {
             implementation(libs.compose.material3)
             implementation(libs.compose.ui)
         }
+        commonTest.dependencies {
+            implementation(projects.shared.videoPlayer.videoPlayerBackendFake)
+            implementation(libs.kotlin.test)
+            implementation(libs.kotlinx.coroutines.test)
+        }
     }
 }

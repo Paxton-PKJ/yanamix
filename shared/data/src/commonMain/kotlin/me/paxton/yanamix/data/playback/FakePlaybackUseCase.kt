@@ -122,4 +122,9 @@ class FakePlaybackUseCase(
         sessions.remove(session.id)
         return result
     }
+
+    override suspend fun close(session: PlaybackSessionRef): DomainResult<Unit> {
+        sessions.remove(session.id)
+        return DomainResult.Success(Unit)
+    }
 }

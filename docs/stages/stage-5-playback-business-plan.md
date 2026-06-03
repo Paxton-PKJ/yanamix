@@ -371,6 +371,19 @@ v1.10：本节已完成 `shared:data` 独立 Manual UserData / media use case，
 - prepare 成功但 fake player 未 started 时，不会产生 Emby Playing 上报。
 - Stage 6 仍负责真实播放正确性。
 
+#### 4.7 完成留痕
+
+v1.11：本节已完成 Player Feature 与 fake player 的 Stage 5 接线，后续 4.8 可以继续整理 playback-testing 资产，Stage 6 再接真实播放器后端：
+
+- `PlayerRoute` 进入时会调用 `PlaybackUseCase.prepare(mediaRef, resume)`，成功后创建当前注入的 `MediaPlayerFactory` player，并把 `PreparedPlayback.media` 交给 player `load` 与 `VideoPlayerUi`。
+- 已新增 `PlayerPlaybackEventBridge`，由 feature/player 消费 `PlayerEvent` 并调用 `PlaybackUseCase.reportStarted`、`reportProgress`、`reportCompleted`、`reportStopped`；`playback-session` 仍不直接消费 `PlayerEvent`。
+- prepare / load 成功本身不会触发 start；fake player `StateChanged(..., Playing)` 才触发 started 上报，`PositionChanged` 触发 progress，`PlaybackCompleted` 触发 completed/stop 路径。
+- resume 播放会先 seek 到 `PreparedPlayback.resumePosition`，started 上报以该位置作为起点；若 load / resume seek 失败，会关闭 prepared session 并显式进入错误状态。
+- PlayerRoute 退出或被替换时会通过 `PlaybackUseCase.close(session)` 清理 prepared session；未 started session 只关闭本地状态，已 started session 由 session manager 按最后已知 position stop。
+- 播放自然完成仍只走 playback stop 路径，不调用独立 Manual UserData `markWatched` / `markUnwatched`。
+- 已用 `FakeMediaPlayer` 测试覆盖：load 不触发 start、started/progress/completed 驱动 PlaybackUseCase、stop 只上报一次、close 可清理未 started prepared session。
+- 已通过 `.\gradlew.bat :shared:feature:player:allTests :shared:data:allTests` 与 `.\gradlew.bat :shared:feature:player:build` 验证，并完成 feature/player datasource / Ktor / playback internal 边界搜索。
+
 ### 4.8 Playback Testing
 
 目标：为阶段 6 接真实播放器前建立稳定测试资产。
@@ -574,27 +587,27 @@ Select-String -Path shared\playback\**\*.kt,shared\data\**\*.kt,datasource\emby\
 
 - [ ] Stage 5 Emby playback / UserData 写接口已核对。
 - [ ] `PlaybackUseCase` typed result / typed error 契约已确定。
-- [ ] 事件到 reporter 的翻译层已确定，session manager 不直接消费 `PlayerEvent`。
+- [x] 事件到 reporter 的翻译层已确定，session manager 不直接消费 `PlayerEvent`。
 - [ ] `PlayerCapabilities` 运行时来源已确定。
 - [ ] `requiredHttpHeaders` 的 player-api 承载契约已确定并有测试。
-- [ ] started 上报带 resume/current position。
+- [x] started 上报带 resume/current position。
 - [ ] 自然播放完成只走 Stopped；PlayedItems 只用于手动标记已看 / 未看。
 - [ ] 手动标记已看 / 未看归属独立 UserData / media use case，不经过 playback-session。
 - [ ] 收藏状态建模已评估并记录决策。
 - [ ] playback-resolver 已实现并测试。
 - [ ] playback-session 已实现并测试。
-- [ ] prepare 不触发 reporter start；started / progress / ended 事件驱动 reporter 路径已验证。
-- [ ] 单活跃 session、退出 stop、未 started 清理策略已验证。
+- [x] prepare 不触发 reporter start；started / progress / ended 事件驱动 reporter 路径已验证。
+- [x] 单活跃 session、退出 stop、未 started 清理策略已验证。
 - [ ] playback-testing 已提供 fixtures / reporter stub。
 - [ ] Emby playback reporter 已实现并测试。
 - [ ] 真实 `PlaybackUseCase` 已接入 data real module。
 - [x] 独立 UserData / media use case 已建立，手动标记已看 / 未看有测试覆盖。
-- [ ] fake playback use case 仍可用于 preview/dev/test。
-- [ ] PlayerScreen 已能用 fake player 接收真实 Emby item 的 `PlayerMedia`。
-- [ ] progress / completed 上报路径已验证。
+- [x] fake playback use case 仍可用于 preview/dev/test。
+- [x] PlayerScreen 已能用 fake player 接收真实 Emby item 的 `PlayerMedia`。
+- [x] progress / completed 上报路径已验证。
 - [ ] 真实 reporter 冒烟使用专门测试账号；主要正确性验证来自 fixture / fake HTTP 请求断言。
-- [ ] feature、domain、video-player、playback 没有 Emby DTO / Ktor 泄漏。
-- [ ] 保护逻辑清单已人工检查。
+- [x] feature、domain、video-player、playback 没有 Emby DTO / Ktor 泄漏。
+- [x] 保护逻辑清单已人工检查。
 - [ ] `.\gradlew.bat build` 通过。
 
 ## 11. Revision History
@@ -612,3 +625,4 @@ Select-String -Path shared\playback\**\*.kt,shared\data\**\*.kt,datasource\emby\
 | 2026-06-02 | v1.8 | 完成 4.4 Emby Playback Reporter 实现、脱敏 fixture 与 fake HTTP 请求断言测试 | 让 `datasource/emby.playbackReporter(session)` 返回真实 reporter，并按 ADR-0012 验证 start/progress/stop 与手动 PlayedItems 写入边界 |
 | 2026-06-02 | v1.9 | 完成 4.5 Real PlaybackUseCase、真实 data module 绑定与 data use case 测试 | 让 `shared:data` 成为 feature 与播放业务层之间的唯一 facade，组合 datasource、resolver、session manager、platform storage 与当前播放器 capabilities |
 | 2026-06-03 | v1.10 | 完成 4.6 Manual UserData UseCase、fake/real data module 绑定与 data use case 测试 | 为用户手动“标记已看 / 未看”提供不依赖活跃 playback session 的独立 data facade，并保持自然播放完成只走 session stop 上报 |
+| 2026-06-03 | v1.11 | 完成 4.7 Player Feature 接线、播放器事件桥与 fake player 验证测试 | 让 PlayerScreen 使用真实 PlaybackUseCase prepare 结果加载 fake player，并验证 started / progress / completed / close 事件路径不会绕过 data facade 或误触发 PlayedItems |

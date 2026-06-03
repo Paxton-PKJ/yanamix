@@ -5,7 +5,11 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import me.paxton.yanamix.data.playback.PlaybackPrepareRequest
 import me.paxton.yanamix.data.playback.PlaybackUseCase
 import me.paxton.yanamix.data.playback.PreparedPlayback
@@ -15,6 +19,7 @@ import me.paxton.yanamix.ui.foundation.state.ErrorState
 import me.paxton.yanamix.ui.foundation.state.LoadingState
 import me.paxton.yanamix.videoplayer.api.MediaPlayer
 import me.paxton.yanamix.videoplayer.api.MediaPlayerFactory
+import me.paxton.yanamix.videoplayer.api.PlayerPosition
 import me.paxton.yanamix.videoplayer.api.PlayerResult
 import me.paxton.yanamix.videoplayer.ui.VideoPlayerUi
 
@@ -28,17 +33,41 @@ fun PlayerRoute(
 ) {
     var prepared by remember { mutableStateOf<PreparedPlayback?>(null) }
     var player by remember { mutableStateOf<MediaPlayer?>(null) }
+    var eventBridge by remember { mutableStateOf<PlayerPlaybackEventBridge?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
+    val coroutineScope = rememberCoroutineScope()
 
-    LaunchedEffect(mediaRef) {
+    LaunchedEffect(mediaRef, resume) {
+        prepared = null
+        player = null
+        eventBridge = null
+        error = null
         when (val result = playbackUseCase.prepare(PlaybackPrepareRequest(mediaRef, resume))) {
             is DomainResult.Success -> {
                 val pb = result.value
-                prepared = pb
                 val p = playerFactory.createPlayer()
                 when (p.load(pb.media)) {
-                    is PlayerResult.Success -> { player = p }
-                    is PlayerResult.Failure -> { error = "加载媒体失败" }
+                    is PlayerResult.Success -> {
+                        val seekFailure = pb.resumePosition?.let { resumePosition ->
+                            when (val seekResult = p.seek(PlayerPosition(resumePosition.position, pb.media.duration))) {
+                                is PlayerResult.Success -> null
+                                is PlayerResult.Failure -> seekResult.error.message
+                            }
+                        }
+                        if (seekFailure != null) {
+                            playbackUseCase.close(pb.session)
+                            p.release()
+                            error = seekFailure
+                        } else {
+                            prepared = pb
+                            player = p
+                        }
+                    }
+                    is PlayerResult.Failure -> {
+                        playbackUseCase.close(pb.session)
+                        p.release()
+                        error = "加载媒体失败"
+                    }
                 }
             }
             is DomainResult.Failure -> {
@@ -47,16 +76,48 @@ fun PlayerRoute(
         }
     }
 
+    LaunchedEffect(player, prepared) {
+        val activePlayer = player ?: return@LaunchedEffect
+        val activePrepared = prepared ?: return@LaunchedEffect
+        val bridge = PlayerPlaybackEventBridge(
+            playbackUseCase = playbackUseCase,
+            session = activePrepared.session,
+            initialPosition = activePrepared.resumePosition?.position ?: kotlin.time.Duration.ZERO,
+        )
+        eventBridge = bridge
+        try {
+            activePlayer.events.collect { event ->
+                when (val result = bridge.onEvent(event)) {
+                    is DomainResult.Success -> Unit
+                    is DomainResult.Failure -> error = result.error.message
+                }
+            }
+        } finally {
+            withContext(NonCancellable) {
+                bridge.close()
+                activePlayer.release()
+            }
+            if (eventBridge == bridge) eventBridge = null
+        }
+    }
+
+    fun exitPlayer() {
+        coroutineScope.launch {
+            eventBridge?.close()
+            onExit()
+        }
+    }
+
     when {
         error != null -> ErrorState(
             message = error!!,
-            onRetry = { onExit() },
+            onRetry = { exitPlayer() },
         )
         player != null && prepared != null -> {
             VideoPlayerUi(
                 player = player!!,
                 media = prepared!!.media,
-                onExit = onExit,
+                onExit = { exitPlayer() },
             )
         }
         else -> LoadingState(message = "正在准备播放…")
