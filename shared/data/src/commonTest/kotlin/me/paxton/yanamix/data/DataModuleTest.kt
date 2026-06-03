@@ -3,7 +3,10 @@ package me.paxton.yanamix.data
 import kotlin.test.Test
 import kotlin.test.assertIs
 import me.paxton.yanamix.data.fake.FakeMediaRepository
+import me.paxton.yanamix.data.media.FakeMediaUserDataUseCase
+import me.paxton.yanamix.data.media.MediaUserDataUseCase
 import me.paxton.yanamix.data.media.RealMediaRepository
+import me.paxton.yanamix.data.media.RealMediaUserDataUseCase
 import me.paxton.yanamix.data.playback.RealPlaybackUseCase
 import me.paxton.yanamix.datasource.api.DatasourceAuthRequest
 import me.paxton.yanamix.datasource.api.DatasourceAuthSession
@@ -42,6 +45,7 @@ class DataModuleTest {
         val koin = startKoin { modules(dataFakeModule) }.koin
         try {
             assertIs<FakeMediaRepository>(koin.get<MediaRepository>())
+            assertIs<FakeMediaUserDataUseCase>(koin.get<MediaUserDataUseCase>())
         } finally {
             stopKoin()
         }
@@ -58,6 +62,7 @@ class DataModuleTest {
         val koin = startKoin { modules(supportModule, dataRealServerModule) }.koin
         try {
             assertIs<RealMediaRepository>(koin.get<MediaRepository>())
+            assertIs<RealMediaUserDataUseCase>(koin.get<MediaUserDataUseCase>())
             assertIs<RealPlaybackUseCase>(koin.get<me.paxton.yanamix.data.playback.PlaybackUseCase>())
         } finally {
             stopKoin()

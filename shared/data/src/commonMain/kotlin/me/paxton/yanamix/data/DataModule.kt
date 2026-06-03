@@ -3,7 +3,10 @@ package me.paxton.yanamix.data
 import me.paxton.yanamix.data.fake.FakeMediaRepository
 import me.paxton.yanamix.data.fake.FakePlaybackHistoryRepository
 import me.paxton.yanamix.data.fake.FakeServerRepository
+import me.paxton.yanamix.data.media.FakeMediaUserDataUseCase
+import me.paxton.yanamix.data.media.MediaUserDataUseCase
 import me.paxton.yanamix.data.media.RealMediaRepository
+import me.paxton.yanamix.data.media.RealMediaUserDataUseCase
 import me.paxton.yanamix.data.playback.FakePlaybackUseCase
 import me.paxton.yanamix.data.playback.PlaybackUseCase
 import me.paxton.yanamix.data.playback.RealPlaybackUseCase
@@ -24,6 +27,7 @@ import org.koin.dsl.module
 val dataFakeModule = module {
     single { FakeServerRepository() } bind ServerRepository::class
     single { FakeMediaRepository() } bind MediaRepository::class
+    single { FakeMediaUserDataUseCase() } bind MediaUserDataUseCase::class
     single {
         val historyRepo: FakePlaybackHistoryRepository = get()
         FakePlaybackUseCase(onHistoryUpsert = { historyRepo.upsert(it) })
@@ -48,6 +52,13 @@ val dataRealServerModule = module {
             tokenStore = get<TokenStore>(),
         )
     } bind MediaRepository::class
+    single {
+        RealMediaUserDataUseCase(
+            datasource = get(),
+            settingsStore = get<SettingsStore>(),
+            tokenStore = get<TokenStore>(),
+        )
+    } bind MediaUserDataUseCase::class
     single {
         RealPlaybackUseCase(
             datasource = get(),
