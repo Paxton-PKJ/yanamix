@@ -1,6 +1,7 @@
 package me.paxton.yanamix.feature.player
 
 import kotlin.time.Duration
+import me.paxton.yanamix.data.playback.PlaybackProgressReason
 import me.paxton.yanamix.data.playback.PlaybackUseCase
 import me.paxton.yanamix.domain.error.DomainResult
 import me.paxton.yanamix.domain.playback.PlaybackSessionRef
@@ -20,13 +21,14 @@ class PlayerPlaybackEventBridge(
         is PlayerEvent.PositionChanged -> {
             currentPosition = event.position.position
             if (started && !terminalReported) {
-                playbackUseCase.reportProgress(session, currentPosition)
+                playbackUseCase.reportProgress(session, currentPosition, PlaybackProgressReason.Periodic)
             } else {
                 DomainResult.Success(Unit)
             }
         }
         is PlayerEvent.StateChanged -> when (event.to) {
             PlayerState.Playing -> reportStartedOnce()
+            PlayerState.Paused -> reportProgressCheckpoint()
             PlayerState.Stopped -> reportStoppedOnce()
             else -> DomainResult.Success(Unit)
         }
@@ -60,6 +62,11 @@ class PlayerPlaybackEventBridge(
         if (terminalReported) return DomainResult.Success(Unit)
         terminalReported = true
         return playbackUseCase.reportStopped(session, currentPosition)
+    }
+
+    private suspend fun reportProgressCheckpoint(): DomainResult<Unit> {
+        if (!started || terminalReported) return DomainResult.Success(Unit)
+        return playbackUseCase.reportProgress(session, currentPosition, PlaybackProgressReason.Checkpoint)
     }
 
     private suspend fun reportCompletedOnce(): DomainResult<Unit> {

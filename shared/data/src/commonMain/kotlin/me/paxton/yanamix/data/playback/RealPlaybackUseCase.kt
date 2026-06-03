@@ -23,6 +23,7 @@ import me.paxton.yanamix.domain.playback.PlaybackPosition
 import me.paxton.yanamix.domain.playback.PlaybackSessionRef
 import me.paxton.yanamix.playback.resolver.PlaybackPreference
 import me.paxton.yanamix.playback.resolver.PlaybackResolver
+import me.paxton.yanamix.playback.session.PlaybackProgressReportReason
 import me.paxton.yanamix.playback.session.PlaybackSessionManager
 import me.paxton.yanamix.playback.session.PlaybackSessionPrepareRequest
 import me.paxton.yanamix.platform.api.storage.SettingsStore
@@ -82,8 +83,11 @@ class RealPlaybackUseCase(
     override suspend fun reportStarted(session: PlaybackSessionRef, position: Duration): DomainResult<Unit> =
         sessionManager.reportStarted(session, position)
 
-    override suspend fun reportProgress(session: PlaybackSessionRef, position: Duration): DomainResult<Unit> =
-        sessionManager.reportProgress(session, position)
+    override suspend fun reportProgress(
+        session: PlaybackSessionRef,
+        position: Duration,
+        reason: PlaybackProgressReason,
+    ): DomainResult<Unit> = sessionManager.reportProgress(session, position, reason.toSessionReason())
 
     override suspend fun reportCompleted(session: PlaybackSessionRef, position: Duration): DomainResult<Unit> =
         sessionManager.reportCompleted(session, position)
@@ -149,6 +153,11 @@ class RealPlaybackUseCase(
         val selectedSourceId = media.sources.firstOrNull()?.id
         return sources.firstOrNull { it.id == selectedSourceId }?.mediaSourceId
             ?: sources.firstOrNull()?.mediaSourceId
+    }
+
+    private fun PlaybackProgressReason.toSessionReason(): PlaybackProgressReportReason = when (this) {
+        PlaybackProgressReason.Periodic -> PlaybackProgressReportReason.Periodic
+        PlaybackProgressReason.Checkpoint -> PlaybackProgressReportReason.Checkpoint
     }
 
     private companion object {

@@ -56,6 +56,8 @@ Details / Player 入口 -> shared:data PlaybackUseCase
   - watched / unwatched 状态写入；仅提供给 `shared:data` 的独立 UserData / media use case，用于用户手动标记已看 / 未看，不由 playback-session 或自然播放完成自动调用
 - 在 `shared:data` 建立独立 UserData / media use case，提供手动标记已看 / 未看的业务入口，调用 datasource watch-state 写入能力；该 use case 不依赖活跃 playback session。
 - 设计“播放器事件 -> reporter 调用”的接缝：prepare 只解析媒体并创建本地 session，不调用 `reportStart`；`reportStart`、progress、stop 均由 fake / 真实播放器事件驱动。
+- 按 ADR-0013 建立服务端请求频率策略：播放 periodic progress 必须在 playback-session 中央层限频，默认至少间隔 10 秒；start / stop / completed 立即上报；pause checkpoint 可立即上报一次最新 position。
+- 在 fix report 中记录新增 progress 限频的触发条件、目的、影响范围、测试方式和风险，避免把频率限制变成无来源的隐藏兜底。
 - 明确单活跃 session 策略：新 prepare 到来时必须处理旧 session；已 started 的旧 session 先 stop，未 started 的旧 session 只关闭本地状态。
 - 结合 UserData 写入策略评估收藏状态：
   - 若仅评估不实现，需在 Stage 5 完成记录中说明继续延期原因。
@@ -70,9 +72,9 @@ Details / Player 入口 -> shared:data PlaybackUseCase
 - 不验证真实播放器是否能播放 URL，也不验证 surface 生命周期。
 - 不实现下载、离线缓存、SQLDelight schema；属于阶段 7。
 - 不实现 Android TV 专属遥控器/焦点体验；属于阶段 8。
-- 不引入无依据的固定进度上报节流时间、固定重试次数、固定播放准备超时、静默 fallback 或伪成功错误处理。
+- 不引入无依据的固定进度上报节流时间、固定重试次数、固定播放准备超时、静默 fallback 或伪成功错误处理。ADR-0013 的 10 秒 progress 限频是本次产品安全需求触发的服务端保护策略，必须保持可配置、可测试并记录在 fix report 中。
 - 不在 prepare 成功时调用 Emby `POST /Sessions/Playing`；prepare 成功但播放器开流失败时，不应向 Emby 报告一个从未真正播放的 session。
-- 不在 Stage 5 固定真实播放器进度上报节奏；Stage 5 只建立事件驱动接缝，真实播放时钟下的上报节奏留到 Stage 6 基于真实后端事件决定。
+- v1.14 Superseded：不再沿用“Stage 5 不固定真实播放器进度上报节奏，全部留到 Stage 6 决定”的旧边界。由于 fake player 已能驱动真实 Emby reporter 且真实账号已观测到过快回传风险，Stage 5 必须先建立 playback-session 中央 progress 限频；Stage 6 只继续验证真实播放器事件语义与 seek / pause / `IsPaused` 字段映射。
 - 不用个人或生产 Emby 账号验证 fake player 进度写入；真实 reporter 的主要验证应依赖脱敏 fixture / fake HTTP 请求断言。
 - 不让 Emby DTO、Ktor、Emby endpoint 泄漏到 `shared/playback`、`shared/data`、`shared/feature` 或 `shared/video-player`。
 
@@ -95,6 +97,8 @@ Details / Player 入口 -> shared:data PlaybackUseCase
 > v1.3：手动标记已看 / 未看不经过 playback-session。该动作可能发生在 Details 等非播放页面，归属 `shared:data` 的独立 UserData / media use case；playback-session 只处理活跃播放 session 的 start / progress / stop。
 >
 > v1.4：Stage 5 将独立 UserData / media use case 作为交付物，原因是本文已要求 datasource reporter 提供 PlayedItems 能力并覆盖手动标记测试；测试必须能追溯到明确建造任务。
+
+> v1.14：见 ADR-0013。Stage 5 新增服务端请求频率策略，局部取代 v1.1 / 3.2 / 4.3 / 6 中“progress 节奏留到 Stage 6 决定”的旧结论。`PlaybackSessionManager` 必须对 periodic progress 做中央限频，默认至少间隔 10 秒；10 秒内收到的 progress 只更新本地最后位置，不调用 datasource reporter；pause checkpoint 可立即上报一次；start / stop / completed 仍作为生命周期关键事件立即上报。
 
 ### 4.1 协议、API 契约与 UserData 写入决策
 
@@ -216,7 +220,7 @@ v1.6：本节已完成 `shared/playback/playback-resolver` 初版实现，后续
   - datasource 响应失败
   - 认证失效
 - 错误分层：resolver failure、storage failure 属于 `PlaybackUseCase.prepare` / data facade 层；session manager 只产生 session 生命周期与 reporter 调用相关错误。
-- 进度上报节流如需引入，必须有明确依据；Stage 5 先由播放器事件显式触发 reportProgress，不在业务层凭空加固定间隔。真实播放器时钟下的“每 N 秒、pause、seek、exit 时上报”等节奏策略留到 Stage 6 决定。
+- v1.14 Superseded：旧的“Stage 5 不在业务层固定 progress 间隔，真实播放器时钟下节奏留到 Stage 6 决定”已被 ADR-0013 局部替代。Stage 5 现在按产品安全需求在 playback-session 中央层实现 periodic progress 限频，默认至少间隔 10 秒；pause checkpoint 可立即上报一次；seek checkpoint 因当前 `PlayerEvent` 缺少独立 seek 事件，仍留到 Stage 6 真实播放器事件契约验证。
 
 完成标准：
 
@@ -237,7 +241,7 @@ v1.7：本节已完成 `shared/playback/playback-session` 初版实现，后续 
 - 已实现单活跃 session 策略：新 prepare 会 stop 已 started 的旧 session；未 started 的旧 session 只清理本地状态；退出 started session 会按最后已知 position stop。
 - completed / stopped 只调用 `DatasourcePlaybackReporter.reportStop`，不调用 `reportWatchState` / PlayedItems。
 - 已覆盖 prepared 不 start、started/progress/completed/stopped、resume/current start position、未 started 清理、替换旧 session、missing session、reporter unsupported、network/response/auth failure 测试。
-- 未新增固定进度节流、固定重试、固定超时、静默 fallback 或伪成功错误处理。
+- v1.14：已按 ADR-0013 新增可配置的 progress 回传限频，默认至少间隔 10 秒。该限制只作用于 periodic progress 服务端回传，10 秒内仍更新本地最后位置，不影响 start / stop / completed 正常路径；未新增固定重试、固定超时、静默 fallback 或伪成功错误处理。
 
 ### 4.4 Emby Playback Reporter
 
@@ -499,7 +503,7 @@ datasource:emby
 - resolver 验证是 Stage 5 必做项。
 - 收藏状态是 Stage 5 必评估项，但不一定必实现；若实现会影响 domain / datasource-api / feature 展示，应按中变更处理并记录 ADR。
 - 若收藏写入继续后延，应把 `docs/stage-follow-ups.md` 中 Stage 5 事项标记为“已评估，并延期到具体阶段”，不能保持无结论。
-- Stage 5 不固定真实播放器 progress 上报节奏；该节奏已作为 Stage 6 后续事项记录，等真实播放器事件流可观察后再定。
+- v1.14 Superseded：Stage 5 已按 ADR-0013 固定服务端 progress 回传的中央限频策略，Stage 6 后续事项调整为验证真实播放器事件流符合该策略，并补齐 seek、pause、`IsPaused` 等真实后端事件映射。
 
 ## 7. 建议提交拆分
 
@@ -546,6 +550,8 @@ datasource:emby
 - prepare 不触发 start，started 事件才触发 start。
 - started 上报带 resume/current position。
 - playback start / progress / stop / watched write。
+- periodic progress 默认至少间隔 10 秒才调用 reporter；10 秒内的 progress 只更新本地最后位置。
+- pause checkpoint 可立即触发一次 progress；stop / completed 不受 progress 限频影响。
 - 自然 completed 只 stop，不双写 PlayedItems；手动 watched / unwatched 通过独立 UserData / media use case 写 PlayedItems。
 - session missing / reporter missing / reporter failure。
 - 单活跃 session 替换、退出 stop、未 started 清理。
@@ -594,11 +600,12 @@ Select-String -Path shared\playback\**\*.kt,shared\data\**\*.kt,datasource\emby\
 - `datasource/emby.playbackReporter(session)` 实现真实 reporter 或明确记录未实现原因；若未实现真实 reporter，Stage 5 不可标记完成。
 - fake player 可以完成真实 Emby item 的播放准备流程。
 - fake player 的 started / progress / ended 事件可以驱动 reporter 路径；prepare 成功但未 started 不会向 Emby 上报 Playing。
+- fake player 的 250ms UI progress 事件不会直接变成 250ms Emby progress 请求；periodic progress 必须经过 `PlaybackReportingPolicy` 限频。
 - `feature/player` 不直接依赖 datasource、resolver、session 或具体 backend。
 - Emby DTO 不泄漏到 playback、data、feature、video-player。
 - 收藏状态 follow-up 已有明确决策并记录。
 - 真实 reporter 的验证以 fixture / fake HTTP 请求断言为主；真实服务器冒烟使用专门测试账号。
-- 未新增无依据固定超时、重试上限、截断、静默 fallback 或伪成功错误处理。
+- ADR-0013 的 progress 限频有产品安全依据、代码注释、fix report 和测试覆盖；未新增无依据固定超时、重试上限、截断、静默 fallback 或伪成功错误处理。
 - `.\gradlew.bat build` 通过，或仅存在与 Stage 5 无关且已记录的既有问题。
 
 ## 10. 进入阶段 6 前检查清单
@@ -623,6 +630,8 @@ Select-String -Path shared\playback\**\*.kt,shared\data\**\*.kt,datasource\emby\
 - [x] fake playback use case 仍可用于 preview/dev/test。
 - [x] PlayerScreen 已能用 fake player 接收真实 Emby item 的 `PlayerMedia`。
 - [x] progress / completed 上报路径已验证。
+- [x] periodic progress 已通过 `PlaybackReportingPolicy` 中央限频，fake player 250ms position 事件不会直接形成 250ms 服务端 progress 请求。
+- [x] pause checkpoint 可立即 progress；stop / completed 不受 progress 限频影响。
 - [ ] 真实 reporter 冒烟使用专门测试账号；主要正确性验证来自 fixture / fake HTTP 请求断言。
 - [x] feature、domain、video-player、playback 没有 Emby DTO / Ktor 泄漏。
 - [x] 保护逻辑清单已人工检查。
@@ -646,3 +655,5 @@ Select-String -Path shared\playback\**\*.kt,shared\data\**\*.kt,datasource\emby\
 | 2026-06-03 | v1.11 | 完成 4.7 Player Feature 接线、播放器事件桥与 fake player 验证测试 | 让 PlayerScreen 使用真实 PlaybackUseCase prepare 结果加载 fake player，并验证 started / progress / completed / close 事件路径不会绕过 data facade 或误触发 PlayedItems |
 | 2026-06-03 | v1.12 | 完成 4.8 Playback Testing，新增 playback-testing 测试资产模块并接入 resolver/session/data 测试 | 为阶段 6 接真实播放器前建立可复用 fixtures、fake reporter、fake capabilities、fake session factory 与 fake player factory，保证 Stage 5 核心业务可在无真实服务器环境下测试 |
 | 2026-06-03 | v1.13 | 修复 Details 播放入口对 Series 容器 id 发起 PlaybackInfo 的问题 | Emby Series / Show 容器本身不是可播放 item，顶部播放需要指向可播放 Episode，否则会请求 `Items/{SeriesId}/PlaybackInfo` 并暴露 HTTP 500 |
+| 2026-06-03 | v1.14 | 新增 Stage 5 服务端请求频率策略并局部替代“progress 节奏留到 Stage 6 决定”的旧结论 | 见 ADR-0013 与 fix report；真实账号测试已观测到 fake player progress 回传过快风险，Stage 5 必须先限制 periodic progress 回传频率，避免异常高频请求影响真实账号 |
+| 2026-06-03 | v1.15 | 完成 `PlaybackReportingPolicy`、progress reason、pause checkpoint、限频测试与请求频率边界审计 | periodic progress 默认至少间隔 10 秒才调用 reporter，10 秒内只更新本地最后位置；`.\gradlew.bat build` 已通过，边界搜索未发现其它自动高频服务端请求路径 |

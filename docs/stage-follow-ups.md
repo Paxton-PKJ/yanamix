@@ -21,7 +21,7 @@
 ## Stage 6
 
 - [ ] 在 Stage 6 补充：接入真实播放器后端时验证 `PlayerCapabilities` 能力适配、真实播放、音轨/字幕/清晰度选择效果、surface 生命周期与播放进度回传。原因：Stage 4.7 不验证 MediaMP 或其他真实后端是否能播放 PlaybackInfo 返回的 URL，真实播放器正确性属于 Stage 6 验收范围。
-- [ ] 在 Stage 6 补充：基于真实播放器事件流确定 progress 上报节奏，例如播放中周期、pause、seek、exit 时的上报策略。原因：Stage 5 只建立播放器事件到 reporter 的接缝，不在没有真实播放时钟依据时新增固定节流间隔。
+- [ ] 在 Stage 6 补充：接入真实播放器后端时验证 MediaMP 事件流符合 Stage 5 服务端请求频率策略，并补齐 seek、pause、`IsPaused` 等真实后端事件到 reporter 字段的映射。原因：ADR-0013 已在 Stage 5 建立播放 progress 中央限频，Stage 6 仍需验证真实播放器事件语义不会绕过该策略。
 
 ## Stage 7
 

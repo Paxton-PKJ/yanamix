@@ -18,10 +18,19 @@ data class PreparedPlayback(
     val resumePosition: PlaybackPosition? = null,
 )
 
+enum class PlaybackProgressReason {
+    Periodic,
+    Checkpoint,
+}
+
 interface PlaybackUseCase {
     suspend fun prepare(request: PlaybackPrepareRequest): DomainResult<PreparedPlayback>
     suspend fun reportStarted(session: PlaybackSessionRef, position: Duration): DomainResult<Unit>
-    suspend fun reportProgress(session: PlaybackSessionRef, position: Duration): DomainResult<Unit>
+    suspend fun reportProgress(
+        session: PlaybackSessionRef,
+        position: Duration,
+        reason: PlaybackProgressReason = PlaybackProgressReason.Periodic,
+    ): DomainResult<Unit>
     suspend fun reportCompleted(session: PlaybackSessionRef, position: Duration): DomainResult<Unit>
     suspend fun reportStopped(session: PlaybackSessionRef, position: Duration): DomainResult<Unit>
     suspend fun close(session: PlaybackSessionRef): DomainResult<Unit>

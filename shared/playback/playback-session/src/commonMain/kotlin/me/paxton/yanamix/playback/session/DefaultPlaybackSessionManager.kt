@@ -18,6 +18,8 @@ import me.paxton.yanamix.videoplayer.api.PlayerMedia
 
 class DefaultPlaybackSessionManager(
     private val sessionIdFactory: (() -> PlaybackSessionId)? = null,
+    private val reportingPolicy: PlaybackReportingPolicy = PlaybackReportingPolicy(),
+    private val reportClock: PlaybackReportClock = PlaybackReportClock.monotonic(),
 ) : PlaybackSessionManager {
     private var activeSession: PlaybackSessionState? = null
     private var nextSessionNumber: Long = 0
@@ -40,6 +42,7 @@ class DefaultPlaybackSessionManager(
             mediaSourceId = request.mediaSourceId,
             resumePosition = request.resumePosition,
             lastKnownPosition = request.resumePosition?.position,
+            lastProgressReportedAt = null,
             started = false,
         )
         return DomainResult.Success(
@@ -64,12 +67,25 @@ class DefaultPlaybackSessionManager(
                 mediaSourceId = state.mediaSourceId,
             )
         ).mapReporterResult {
-            activeSession = state.copy(started = true, lastKnownPosition = position)
+            activeSession = state.copy(
+                started = true,
+                lastKnownPosition = position,
+                lastProgressReportedAt = reportClock.now(),
+            )
         }
     }
 
-    override suspend fun reportProgress(session: PlaybackSessionRef, position: Duration): DomainResult<Unit> {
+    override suspend fun reportProgress(
+        session: PlaybackSessionRef,
+        position: Duration,
+        reason: PlaybackProgressReportReason,
+    ): DomainResult<Unit> {
         val state = activeSessionFor(session) ?: return missingSession(session)
+        val now = reportClock.now()
+        if (reason == PlaybackProgressReportReason.Periodic && !shouldReportPeriodicProgress(state, now)) {
+            activeSession = state.copy(lastKnownPosition = position)
+            return DomainResult.Success(Unit)
+        }
         val reporter = state.reporter ?: return reporterUnsupported()
         return reporter.reportProgress(
             PlaybackProgressReport(
@@ -82,7 +98,7 @@ class DefaultPlaybackSessionManager(
                 mediaSourceId = state.mediaSourceId,
             )
         ).mapReporterResult {
-            activeSession = state.copy(lastKnownPosition = position)
+            activeSession = state.copy(lastKnownPosition = position, lastProgressReportedAt = now)
         }
     }
 
@@ -154,6 +170,11 @@ class DefaultPlaybackSessionManager(
     private fun activeSessionFor(session: PlaybackSessionRef): PlaybackSessionState? =
         activeSession?.takeIf { it.ref == session }
 
+    private fun shouldReportPeriodicProgress(state: PlaybackSessionState, now: Duration): Boolean {
+        val lastProgressReportedAt = state.lastProgressReportedAt ?: return true
+        return now - lastProgressReportedAt >= reportingPolicy.minimumProgressInterval
+    }
+
     private fun missingSession(session: PlaybackSessionRef): DomainResult.Failure =
         DomainResult.Failure(PlaybackError.MissingSession("Playback session ${session.id.value} was not found."))
 
@@ -188,6 +209,7 @@ class DefaultPlaybackSessionManager(
         val mediaSourceId: String?,
         val resumePosition: PlaybackPosition?,
         val lastKnownPosition: Duration?,
+        val lastProgressReportedAt: Duration?,
         val started: Boolean,
     )
 }

@@ -133,10 +133,24 @@
 > 与 `shared/playback/playback-session` 对接；进度上报要**节流**，不要每帧/每秒猛发。
 
 - [x] 〔S5〕开始播放：`POST /Sessions/Playing`，body 为 `PlaybackStartInfo`。Stage 5 最小字段为 `ItemId`、`PlaySessionId`、`MediaSourceId`、`PositionTicks`，可用时携带 `RunTimeTicks`。
-- [x] 〔S5〕进度上报：`POST /Sessions/Playing/Progress`，body 为 `PlaybackProgressInfo`。Stage 5 最小字段为 `ItemId`、`PlaySessionId`、`MediaSourceId`、`PositionTicks`，可用时携带 `RunTimeTicks`；`IsPaused` 等播放器状态字段后续按真实事件需要补充。
+- [x] 〔S5〕进度上报：`POST /Sessions/Playing/Progress`，body 为 `PlaybackProgressInfo`。Stage 5 最小字段为 `ItemId`、`PlaySessionId`、`MediaSourceId`、`PositionTicks`，可用时携带 `RunTimeTicks`；`IsPaused` 等播放器状态字段后续按真实事件需要补充。Stage 5 通过 `PlaybackReportingPolicy` 将 periodic progress 默认限制为至少间隔 10 秒，pause checkpoint 可立即上报一次最新位置。
 - [x] 〔S5〕停止播放：`POST /Sessions/Playing/Stopped`，body 为 `PlaybackStopInfo`，含最终 `PositionTicks`，resume position 经此回传。
 - [x] 〔S5〕自然播放完成 / 退出播放的 watched 与 resume 判定边界：只通过 `Sessions/Playing/Stopped` 带最终 `PositionTicks` 交给 Emby 服务端按自身规则处理；不要在同一次自然完成事件中额外调用 `PlayedItems`，避免客户端阈值与服务端规则冲突。
-- [x] 〔S5〕Stage 5 不固定节流间隔；进度上报由播放器事件显式触发。真实播放器事件流下的周期、pause、seek、exit 上报节奏留到 Stage 6 决定，已记录到 `docs/stage-follow-ups.md`。
+- [x] 〔S5〕Stage 5 已按 ADR-0013 固定服务端 progress 回传策略：播放器事件仍是触发源，但 periodic progress 必须经过 playback-session 中央限频，默认 10 秒一次；start / stop / completed 作为生命周期关键事件立即上报，不受 progress 限频影响。Stage 6 只补充真实播放器事件语义验证与 seek / `IsPaused` 字段映射。
+
+### H.1 服务端请求频率原则
+
+| 能力 | 触发条件 | 自动周期请求 | Stage 5 频率结论 |
+| --- | --- | --- | --- |
+| 认证 / 登出 / 连接测试 | 用户显式登录、登出或测试连接 | 否 | 不做周期请求；失败显式暴露，不静默重试 |
+| 媒体库 / 搜索 / 详情 | 用户进入页面、切换库、输入搜索、打开详情 | 否 | 不做自动轮询；分页和条数限制只按对应 Stage Plan 已记录的产品需求或协议分页执行 |
+| PlaybackInfo | 用户进入播放页并 prepare 指定可播放 item | 否 | 每次 prepare 请求一次；不因 fake player 事件重复协商 |
+| 播放 start | 播放器进入 Playing 的 started 事件 | 否 | 立即上报一次；prepare 成功不触发 start |
+| 播放 progress | 播放中周期性 position 事件 | 是 | 由 `PlaybackReportingPolicy` 中央限频，默认至少间隔 10 秒；10 秒内只更新本地最后位置 |
+| pause checkpoint | 播放器进入 Paused 状态 | 否 | 可立即上报一次 progress，记录暂停位置 |
+| 播放 stop / completed | 播放停止、退出或自然完成 | 否 | 立即走 `Sessions/Playing/Stopped` 上报最终 position |
+| 手动 watched / unwatched | 用户显式标记已看 / 未看 | 否 | 立即走 PlayedItems；不属于 progress 周期节流 |
+| 后续后台同步 / 轮询 | 未来阶段另行定义 | 待定 | 必须先在对应 Stage Plan / ADR 写明频率依据和测试方式 |
 
 ### I. 下载与离线
 

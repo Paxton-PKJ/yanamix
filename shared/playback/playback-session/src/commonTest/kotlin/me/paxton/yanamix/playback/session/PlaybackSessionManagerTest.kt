@@ -6,6 +6,7 @@ import kotlin.coroutines.startCoroutine
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertIs
+import kotlin.time.Duration
 import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.seconds
 import me.paxton.yanamix.datasource.api.DatasourceError
@@ -81,10 +82,12 @@ class PlaybackSessionManagerTest {
     @Test
     fun progressReportsProgressAndUpdatesLastKnownPosition() {
         val reporter = FakePlaybackReporter()
-        val manager = manager()
+        val clock = FakePlaybackReportClock()
+        val manager = manager(clock = clock)
         val session = assertSuccess(runSuspend { manager.prepare(request(reporter = reporter)) }).ref
         assertIs<DomainResult.Success<Unit>>(runSuspend { manager.reportStarted(session, 10.seconds) })
 
+        clock.advance(10.seconds)
         assertIs<DomainResult.Success<Unit>>(runSuspend { manager.reportProgress(session, 30.seconds) })
 
         val progress = reporter.progresses.single()
@@ -92,6 +95,58 @@ class PlaybackSessionManagerTest {
         assertEquals(10.minutes, progress.duration)
         assertEquals("play-session-1", progress.playSessionId)
         assertEquals("media-source-1", progress.mediaSourceId)
+    }
+
+    @Test
+    fun periodicProgressBeforeMinimumIntervalUpdatesLastKnownPositionWithoutReporterCall() {
+        val reporter = FakePlaybackReporter()
+        val clock = FakePlaybackReportClock()
+        val manager = manager(clock = clock)
+        val session = assertSuccess(runSuspend { manager.prepare(request(reporter = reporter)) }).ref
+        assertIs<DomainResult.Success<Unit>>(runSuspend { manager.reportStarted(session, 5.seconds) })
+
+        clock.advance(1.seconds)
+        assertIs<DomainResult.Success<Unit>>(runSuspend { manager.reportProgress(session, 25.seconds) })
+        assertIs<DomainResult.Success<Unit>>(runSuspend { manager.close(session) })
+
+        assertEquals(0, reporter.progresses.size)
+        assertEquals(25.seconds, reporter.stops.single().position)
+    }
+
+    @Test
+    fun periodicProgressAfterMinimumIntervalReportsOnce() {
+        val reporter = FakePlaybackReporter()
+        val clock = FakePlaybackReportClock()
+        val manager = manager(clock = clock)
+        val session = assertSuccess(runSuspend { manager.prepare(request(reporter = reporter)) }).ref
+        assertIs<DomainResult.Success<Unit>>(runSuspend { manager.reportStarted(session, 0.seconds) })
+
+        clock.advance(9.seconds)
+        assertIs<DomainResult.Success<Unit>>(runSuspend { manager.reportProgress(session, 9.seconds) })
+        clock.advance(1.seconds)
+        assertIs<DomainResult.Success<Unit>>(runSuspend { manager.reportProgress(session, 10.seconds) })
+        clock.advance(1.seconds)
+        assertIs<DomainResult.Success<Unit>>(runSuspend { manager.reportProgress(session, 11.seconds) })
+
+        assertEquals(listOf(10.seconds), reporter.progresses.map { it.position })
+    }
+
+    @Test
+    fun checkpointProgressReportsImmediately() {
+        val reporter = FakePlaybackReporter()
+        val clock = FakePlaybackReportClock()
+        val manager = manager(clock = clock)
+        val session = assertSuccess(runSuspend { manager.prepare(request(reporter = reporter)) }).ref
+        assertIs<DomainResult.Success<Unit>>(runSuspend { manager.reportStarted(session, 0.seconds) })
+
+        clock.advance(1.seconds)
+        assertIs<DomainResult.Success<Unit>>(
+            runSuspend {
+                manager.reportProgress(session, 1.seconds, PlaybackProgressReportReason.Checkpoint)
+            }
+        )
+
+        assertEquals(1.seconds, reporter.progresses.single().position)
     }
 
     @Test
@@ -215,7 +270,7 @@ class PlaybackSessionManagerTest {
         val session = assertSuccess(runSuspend { manager.prepare(request(reporter = reporter)) }).ref
         assertIs<DomainResult.Success<Unit>>(runSuspend { manager.reportStarted(session, 1.seconds) })
 
-        val result = runSuspend { manager.reportProgress(session, 2.seconds) }
+        val result = runSuspend { manager.reportProgress(session, 2.seconds, PlaybackProgressReportReason.Checkpoint) }
 
         val failure = assertIs<DomainResult.Failure>(result)
         val error = assertIs<PlaybackError.NetworkFailure>(failure.error)
@@ -251,9 +306,12 @@ class PlaybackSessionManagerTest {
         assertIs<PlaybackError.AuthenticationExpired>(failure.error)
     }
 
-    private fun manager(): DefaultPlaybackSessionManager {
+    private fun manager(clock: FakePlaybackReportClock = FakePlaybackReportClock()): DefaultPlaybackSessionManager {
         val sessionIds = FakePlaybackSessionIdFactory()
-        return DefaultPlaybackSessionManager(sessionIds::nextId)
+        return DefaultPlaybackSessionManager(
+            sessionIdFactory = sessionIds::nextId,
+            reportClock = clock,
+        )
     }
 
     private fun request(
@@ -297,6 +355,16 @@ class PlaybackSessionManagerTest {
             },
         )
         return outcome!!.getOrThrow()
+    }
+
+    private class FakePlaybackReportClock : PlaybackReportClock {
+        private var current: Duration = Duration.ZERO
+
+        override fun now(): Duration = current
+
+        fun advance(duration: Duration) {
+            current += duration
+        }
     }
 
 }

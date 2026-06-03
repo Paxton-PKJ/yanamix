@@ -9,6 +9,7 @@ import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.flow.take
 import kotlinx.coroutines.test.runTest
 import me.paxton.yanamix.data.playback.PlaybackPrepareRequest
+import me.paxton.yanamix.data.playback.PlaybackProgressReason
 import me.paxton.yanamix.data.playback.PlaybackUseCase
 import me.paxton.yanamix.data.playback.PreparedPlayback
 import me.paxton.yanamix.domain.error.DomainResult
@@ -54,6 +55,7 @@ class PlayerPlaybackEventBridgeTest {
 
         assertEquals(listOf(Duration.ZERO), useCase.startedPositions)
         assertEquals(listOf(250.milliseconds), useCase.progressPositions)
+        assertEquals(listOf(PlaybackProgressReason.Periodic), useCase.progressReasons)
         assertEquals(listOf(250.milliseconds), useCase.completedPositions)
         assertEquals(0, useCase.stoppedPositions.size)
         assertEquals(0, useCase.closedSessions.size)
@@ -73,6 +75,23 @@ class PlayerPlaybackEventBridgeTest {
         assertEquals(listOf(12.seconds), useCase.startedPositions)
         assertEquals(listOf(12.seconds), useCase.stoppedPositions)
         assertEquals(0, useCase.completedPositions.size)
+    }
+
+    @Test
+    fun pausedStateReportsCheckpointProgress() = runTest {
+        val useCase = RecordingPlaybackUseCase()
+        val bridge = PlayerPlaybackEventBridge(useCase, session, initialPosition = 12.seconds)
+
+        assertIs<DomainResult.Success<Unit>>(bridge.onEvent(PlayerEvent.StateChanged(PlayerState.Ready, PlayerState.Playing)))
+        assertIs<DomainResult.Success<Unit>>(bridge.onEvent(PlayerEvent.PositionChanged(me.paxton.yanamix.videoplayer.api.PlayerPosition(14.seconds))))
+        assertIs<DomainResult.Success<Unit>>(bridge.onEvent(PlayerEvent.StateChanged(PlayerState.Playing, PlayerState.Paused)))
+
+        assertEquals(listOf(12.seconds), useCase.startedPositions)
+        assertEquals(listOf(14.seconds, 14.seconds), useCase.progressPositions)
+        assertEquals(
+            listOf(PlaybackProgressReason.Periodic, PlaybackProgressReason.Checkpoint),
+            useCase.progressReasons,
+        )
     }
 
     @Test
@@ -98,6 +117,7 @@ class PlayerPlaybackEventBridgeTest {
     private class RecordingPlaybackUseCase : PlaybackUseCase {
         val startedPositions = mutableListOf<Duration>()
         val progressPositions = mutableListOf<Duration>()
+        val progressReasons = mutableListOf<PlaybackProgressReason>()
         val completedPositions = mutableListOf<Duration>()
         val stoppedPositions = mutableListOf<Duration>()
         val closedSessions = mutableListOf<PlaybackSessionRef>()
@@ -109,8 +129,13 @@ class PlayerPlaybackEventBridgeTest {
             return DomainResult.Success(Unit)
         }
 
-        override suspend fun reportProgress(session: PlaybackSessionRef, position: Duration): DomainResult<Unit> {
+        override suspend fun reportProgress(
+            session: PlaybackSessionRef,
+            position: Duration,
+            reason: PlaybackProgressReason,
+        ): DomainResult<Unit> {
             progressPositions += position
+            progressReasons += reason
             return DomainResult.Success(Unit)
         }
 

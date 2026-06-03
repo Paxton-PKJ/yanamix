@@ -71,6 +71,7 @@ class FakePlaybackUseCase(
     override suspend fun reportProgress(
         session: PlaybackSessionRef,
         position: Duration,
+        reason: PlaybackProgressReason,
     ): DomainResult<Unit> {
         val request = sessions[session.id]
             ?: return DomainResult.Failure(PlaybackError.MissingSession("Session not found"))
@@ -91,7 +92,7 @@ class FakePlaybackUseCase(
         session: PlaybackSessionRef,
         position: Duration,
     ): DomainResult<Unit> {
-        return reportProgress(session, position)
+        return reportProgress(session, position, PlaybackProgressReason.Checkpoint)
     }
 
     override suspend fun reportCompleted(
@@ -118,7 +119,7 @@ class FakePlaybackUseCase(
         session: PlaybackSessionRef,
         position: Duration,
     ): DomainResult<Unit> {
-        val result = reportProgress(session, position)
+        val result = reportProgress(session, position, PlaybackProgressReason.Checkpoint)
         sessions.remove(session.id)
         return result
     }

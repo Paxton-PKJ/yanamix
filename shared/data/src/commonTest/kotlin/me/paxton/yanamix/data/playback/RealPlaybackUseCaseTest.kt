@@ -134,7 +134,9 @@ class RealPlaybackUseCaseTest {
         val prepared = assertIs<DomainResult.Success<PreparedPlayback>>(useCase.prepare(PlaybackPrepareRequest(mediaRef))).value
 
         assertIs<DomainResult.Success<Unit>>(useCase.reportStarted(prepared.session, 5.seconds))
-        assertIs<DomainResult.Success<Unit>>(useCase.reportProgress(prepared.session, 40.seconds))
+        assertIs<DomainResult.Success<Unit>>(
+            useCase.reportProgress(prepared.session, 40.seconds, PlaybackProgressReason.Checkpoint)
+        )
         assertIs<DomainResult.Success<Unit>>(useCase.reportCompleted(prepared.session, 10.minutes))
 
         assertEquals(5.seconds, reporter.starts.single().position)
@@ -154,7 +156,7 @@ class RealPlaybackUseCaseTest {
         val prepared = assertIs<DomainResult.Success<PreparedPlayback>>(useCase.prepare(PlaybackPrepareRequest(mediaRef))).value
         assertIs<DomainResult.Success<Unit>>(useCase.reportStarted(prepared.session, 1.seconds))
 
-        val result = useCase.reportProgress(prepared.session, 2.seconds)
+        val result = useCase.reportProgress(prepared.session, 2.seconds, PlaybackProgressReason.Checkpoint)
 
         val failure = assertIs<DomainResult.Failure>(result)
         assertIs<PlaybackError.ResponseFailure>(failure.error)
@@ -172,7 +174,9 @@ class RealPlaybackUseCaseTest {
             settingsStore = settingsStore,
             tokenStore = tokenStore,
             resolver = DefaultPlaybackResolver(),
-            sessionManager = DefaultPlaybackSessionManager { me.paxton.yanamix.domain.id.PlaybackSessionId("session-1") },
+            sessionManager = DefaultPlaybackSessionManager(
+                sessionIdFactory = { me.paxton.yanamix.domain.id.PlaybackSessionId("session-1") },
+            ),
             playerFactory = PlaybackTestMediaPlayerFactory(),
         )
     }

@@ -1,6 +1,8 @@
 package me.paxton.yanamix.playback.session
 
 import kotlin.time.Duration
+import kotlin.time.Duration.Companion.seconds
+import kotlin.time.TimeSource
 import me.paxton.yanamix.datasource.api.DatasourcePlaybackReporter
 import me.paxton.yanamix.domain.error.DomainResult
 import me.paxton.yanamix.domain.id.MediaRef
@@ -25,12 +27,38 @@ data class PreparedPlaybackSession(
     val resumePosition: PlaybackPosition? = null,
 )
 
+enum class PlaybackProgressReportReason {
+    Periodic,
+    Checkpoint,
+}
+
+data class PlaybackReportingPolicy(
+    // 2026-06-03 Stage 5 product safety requirement: prevent fake or real player clock ticks
+    // from becoming abnormally frequent Emby progress requests against real accounts.
+    val minimumProgressInterval: Duration = 10.seconds,
+)
+
+fun interface PlaybackReportClock {
+    fun now(): Duration
+
+    companion object {
+        fun monotonic(): PlaybackReportClock {
+            val startedAt = TimeSource.Monotonic.markNow()
+            return PlaybackReportClock { startedAt.elapsedNow() }
+        }
+    }
+}
+
 interface PlaybackSessionManager {
     suspend fun prepare(request: PlaybackSessionPrepareRequest): DomainResult<PreparedPlaybackSession>
 
     suspend fun reportStarted(session: PlaybackSessionRef, position: Duration): DomainResult<Unit>
 
-    suspend fun reportProgress(session: PlaybackSessionRef, position: Duration): DomainResult<Unit>
+    suspend fun reportProgress(
+        session: PlaybackSessionRef,
+        position: Duration,
+        reason: PlaybackProgressReportReason = PlaybackProgressReportReason.Periodic,
+    ): DomainResult<Unit>
 
     suspend fun reportCompleted(session: PlaybackSessionRef, position: Duration): DomainResult<Unit>
 
