@@ -384,6 +384,13 @@ v1.11：本节已完成 Player Feature 与 fake player 的 Stage 5 接线，后�
 - 已用 `FakeMediaPlayer` 测试覆盖：load 不触发 start、started/progress/completed 驱动 PlaybackUseCase、stop 只上报一次、close 可清理未 started prepared session。
 - 已通过 `.\gradlew.bat :shared:feature:player:allTests :shared:data:allTests` 与 `.\gradlew.bat :shared:feature:player:build` 验证，并完成 feature/player datasource / Ktor / playback internal 边界搜索。
 
+v1.13：本节补充修复 Details -> Player 播放入口，避免把 Emby Series / Show 容器 id 直接送入 `PlaybackUseCase.prepare` 并请求 `Items/{SeriesId}/PlaybackInfo`：
+
+- Details 顶部主播放目标现在按媒体类型选择：Movie / Episode 播放自身，Series 播放第一集；Series 无集、Season、Collection、Folder、Unknown 不再触发主播放请求。
+- Series 集列表中的每一集现在提供独立播放入口，点击时传入该 Episode 的 `MediaRef`。
+- 已新增 Details 播放目标选择测试，覆盖 Movie、Episode、Series 首集、Series 无集与非可播放容器。
+- 该修复不改变 playback-session、resolver、datasource 或 PlayerRoute 边界，不新增 retry、timeout、fallback 或静默成功逻辑。
+
 ### 4.8 Playback Testing
 
 目标：为阶段 6 接真实播放器前建立稳定测试资产。
@@ -638,3 +645,4 @@ Select-String -Path shared\playback\**\*.kt,shared\data\**\*.kt,datasource\emby\
 | 2026-06-03 | v1.10 | 完成 4.6 Manual UserData UseCase、fake/real data module 绑定与 data use case 测试 | 为用户手动“标记已看 / 未看”提供不依赖活跃 playback session 的独立 data facade，并保持自然播放完成只走 session stop 上报 |
 | 2026-06-03 | v1.11 | 完成 4.7 Player Feature 接线、播放器事件桥与 fake player 验证测试 | 让 PlayerScreen 使用真实 PlaybackUseCase prepare 结果加载 fake player，并验证 started / progress / completed / close 事件路径不会绕过 data facade 或误触发 PlayedItems |
 | 2026-06-03 | v1.12 | 完成 4.8 Playback Testing，新增 playback-testing 测试资产模块并接入 resolver/session/data 测试 | 为阶段 6 接真实播放器前建立可复用 fixtures、fake reporter、fake capabilities、fake session factory 与 fake player factory，保证 Stage 5 核心业务可在无真实服务器环境下测试 |
+| 2026-06-03 | v1.13 | 修复 Details 播放入口对 Series 容器 id 发起 PlaybackInfo 的问题 | Emby Series / Show 容器本身不是可播放 item，顶部播放需要指向可播放 Episode，否则会请求 `Items/{SeriesId}/PlaybackInfo` 并暴露 HTTP 500 |

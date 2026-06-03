@@ -93,10 +93,12 @@ private fun DetailsContent(
         Spacer(Modifier.height(8.dp))
 
         Row(modifier = Modifier.padding(horizontal = 16.dp)) {
+            val playbackRef = detail.primaryPlaybackRef()
             YanamixButton(
-                text = "播放",
-                onClick = { onPlay(detail.ref, false) },
+                text = detail.primaryPlaybackButtonText(),
+                onClick = { playbackRef?.let { onPlay(it, false) } },
                 modifier = Modifier.weight(1f),
+                enabled = playbackRef != null,
             )
         }
 
@@ -163,9 +165,9 @@ private fun DetailsContent(
                 val season = episode.seasonNumber?.let { "S$it" }.orEmpty()
                 val number = episode.episodeNumber?.let { "E$it" }.orEmpty()
                 val runtime = episode.runtime?.let { " · ${it.formatClock()}" }.orEmpty()
-                Text(
+                YanamixButton(
                     text = listOf(season, number).filter { it.isNotBlank() }.joinToString(" ") + " ${episode.title}$runtime",
-                    style = MaterialTheme.typography.bodyMedium,
+                    onClick = { onPlay(MediaRef(detail.ref.serverId, episode.id), false) },
                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp),
                 )
             }
