@@ -84,6 +84,8 @@ fun VideoPlayerUi(
                     selected = event.selected
                 }
                 is PlayerEvent.SourceChanged -> selected = selected.copy(sourceId = event.sourceId)
+                is PlayerEvent.SeekCompleted -> position = event.position
+                is PlayerEvent.PauseCheckpoint -> position = event.position
                 is PlayerEvent.ErrorOccurred -> playerError = event.error
                 PlayerEvent.PlaybackCompleted -> commandError = null
                 is PlayerEvent.StateChanged,

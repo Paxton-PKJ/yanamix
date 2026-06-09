@@ -18,6 +18,7 @@ import me.paxton.yanamix.domain.playback.PlaybackSessionRef
 import me.paxton.yanamix.videoplayer.api.PlayerEvent
 import me.paxton.yanamix.videoplayer.api.PlayerMedia
 import me.paxton.yanamix.videoplayer.api.PlayerMediaSource
+import me.paxton.yanamix.videoplayer.api.PlayerPosition
 import me.paxton.yanamix.videoplayer.api.PlayerState
 import me.paxton.yanamix.videoplayer.backend.fake.FakeMediaPlayer
 
@@ -83,7 +84,7 @@ class PlayerPlaybackEventBridgeTest {
         val bridge = PlayerPlaybackEventBridge(useCase, session, initialPosition = 12.seconds)
 
         assertIs<DomainResult.Success<Unit>>(bridge.onEvent(PlayerEvent.StateChanged(PlayerState.Ready, PlayerState.Playing)))
-        assertIs<DomainResult.Success<Unit>>(bridge.onEvent(PlayerEvent.PositionChanged(me.paxton.yanamix.videoplayer.api.PlayerPosition(14.seconds))))
+        assertIs<DomainResult.Success<Unit>>(bridge.onEvent(PlayerEvent.PositionChanged(PlayerPosition(14.seconds))))
         assertIs<DomainResult.Success<Unit>>(bridge.onEvent(PlayerEvent.StateChanged(PlayerState.Playing, PlayerState.Paused)))
 
         assertEquals(listOf(12.seconds), useCase.startedPositions)
@@ -92,6 +93,32 @@ class PlayerPlaybackEventBridgeTest {
             listOf(PlaybackProgressReason.Periodic, PlaybackProgressReason.Checkpoint),
             useCase.progressReasons,
         )
+    }
+
+    @Test
+    fun seekCompletedReportsCheckpointAtSeekPosition() = runTest {
+        val useCase = RecordingPlaybackUseCase()
+        val bridge = PlayerPlaybackEventBridge(useCase, session)
+
+        assertIs<DomainResult.Success<Unit>>(bridge.onEvent(PlayerEvent.StateChanged(PlayerState.Ready, PlayerState.Playing)))
+        assertIs<DomainResult.Success<Unit>>(bridge.onEvent(PlayerEvent.SeekCompleted(PlayerPosition(42.seconds))))
+
+        assertEquals(listOf(Duration.ZERO), useCase.startedPositions)
+        assertEquals(listOf(42.seconds), useCase.progressPositions)
+        assertEquals(listOf(PlaybackProgressReason.Checkpoint), useCase.progressReasons)
+    }
+
+    @Test
+    fun pauseCheckpointReportsCheckpointAtEventPosition() = runTest {
+        val useCase = RecordingPlaybackUseCase()
+        val bridge = PlayerPlaybackEventBridge(useCase, session, initialPosition = 12.seconds)
+
+        assertIs<DomainResult.Success<Unit>>(bridge.onEvent(PlayerEvent.StateChanged(PlayerState.Ready, PlayerState.Playing)))
+        assertIs<DomainResult.Success<Unit>>(bridge.onEvent(PlayerEvent.PauseCheckpoint(PlayerPosition(18.seconds))))
+
+        assertEquals(listOf(12.seconds), useCase.startedPositions)
+        assertEquals(listOf(18.seconds), useCase.progressPositions)
+        assertEquals(listOf(PlaybackProgressReason.Checkpoint), useCase.progressReasons)
     }
 
     @Test

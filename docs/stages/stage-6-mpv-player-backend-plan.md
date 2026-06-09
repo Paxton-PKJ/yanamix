@@ -235,6 +235,38 @@ feature/player
 - prepare 接线：`shared/data/src/commonMain/kotlin/me/paxton/yanamix/data/playback/RealPlaybackUseCase.kt`
 - contract tests：`shared/video-player/video-player-api/src/commonTest/kotlin/me/paxton/yanamix/videoplayer/api/VideoPlayerApiContractTest.kt`、`datasource/datasource-api/src/commonTest/kotlin/me/paxton/yanamix/datasource/api/DatasourceContractTest.kt`、`shared/data/src/commonTest/kotlin/me/paxton/yanamix/data/playback/RealPlaybackUseCaseTest.kt`
 
+##### v1.5（2026-06-10）
+
+状态：5.2 后续修复已完成并留痕。`PlayerEvent` 在 5.2 新增 `SeekCompleted` 与 `PauseCheckpoint` 后，`video-player-ui` 与 `feature/player` 的穷尽 `when` 分支未同步覆盖，导致 `:app:desktop:run` 在 `:shared:video-player:video-player-ui:compileKotlinDesktop` 编译失败。该失败不是预期结果。
+
+修复范围：
+
+- `video-player-ui` 显式处理 `SeekCompleted` 与 `PauseCheckpoint`，同步 UI position。
+- `feature/player` 的 `PlayerPlaybackEventBridge` 显式处理 `SeekCompleted` 与 `PauseCheckpoint`，按既有 `PlaybackProgressReason.Checkpoint` 上报 checkpoint progress。
+- `PlayerPlaybackEventBridgeTest` 增加 seek completed 与 pause checkpoint 桥接测试。
+
+验证：
+
+- Windows Gradle 命令：
+
+```powershell
+.\gradlew.bat :shared:feature:player:allTests :shared:video-player:video-player-ui:compileKotlinDesktop --console=plain
+.\gradlew.bat :app:desktop:classes --console=plain
+.\gradlew.bat :app:desktop:run --console=plain
+```
+
+- 结果：`feature/player` 测试与 `video-player-ui` desktop 编译 `BUILD SUCCESSFUL in 15s`；`:app:desktop:classes` `BUILD SUCCESSFUL in 10s`；`:app:desktop:run` 已进入运行态并发出 Emby 请求，收到 `System/Info` 与多个 `Items` 请求的 200 响应，随后手动中断常驻桌面进程。
+- 构建期间仍有既有 Skiko 版本不一致 warning，非本次失败原因。
+
+证据：
+
+- fix report：`docs/fix-reports/stage-6-desktop-run-player-event-exhaustive.md`
+- UI 修复：`shared/video-player/video-player-ui/src/commonMain/kotlin/me/paxton/yanamix/videoplayer/ui/PlayerUiPlaceholder.kt`
+- 事件桥修复：`shared/feature/player/src/commonMain/kotlin/me/paxton/yanamix/feature/player/PlayerPlaybackEventBridge.kt`
+- 测试：`shared/feature/player/src/commonTest/kotlin/me/paxton/yanamix/feature/player/PlayerPlaybackEventBridgeTest.kt`
+
+本次不改变 Stage 6 目标、模块边界或 5.3 之后顺序；未新增固定超时、重试上限、截断、静默 fallback 或伪成功错误处理。
+
 ### 5.3 Emby DeviceProfile 与播放协商
 
 目标：让 Emby PlaybackInfo 基于真实 mpv 能力协商播放源。
@@ -545,3 +577,4 @@ Select-String -Path shared\**\*.kt,datasource\**\*.kt -Pattern "timeout|Timeout|
 | 2026-06-09 | v1.2 | 补充 spike go/no-go 决策分支、spike 代码处置规则，并明确 DeviceProfile 编码声明按 decode 能力建模 | 见 ADR-0015 / ADR-0016；spike 需要能触发廉价转向，快脏 spike 代码不得绕过生产边界，硬解可用性不应在 PlaybackInfo 前把可 decode 内容保守转码 |
 | 2026-06-10 | v1.3 | 允许基于 Windows Desktop spike 先完成 5.2 datasource-neutral 契约建模，同时保留 Android 验证为 Stage 6 完成门禁 | 见 ADR-0017；当前 spike 已验证 Windows `--wid` surface 与 event bridge，但 Android 暂缓，公共 profile 可先落地，Android 能力不得宣称已验证 |
 | 2026-06-10 | v1.4 | 补充 5.1 Windows Desktop spike 执行留痕、5.2 契约建模完成留痕，并更新 5.2 相关检查清单 | 用户指出 5.1 / 5.2 缺少完成留痕；补齐证据路径、验证命令、未完成门禁和局部检查项状态 |
+| 2026-06-10 | v1.5 | 补充 `:app:desktop:run` PlayerEvent 穷尽匹配失败修复留痕与 fix report | 用户指出本次修复缺少留痕；5.2 扩展 `PlayerEvent` 后 UI 与事件桥消费者必须同步覆盖新增分支，否则 desktop run 编译失败 |

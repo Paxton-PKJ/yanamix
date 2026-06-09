@@ -26,6 +26,8 @@ class PlayerPlaybackEventBridge(
                 DomainResult.Success(Unit)
             }
         }
+        is PlayerEvent.SeekCompleted -> reportPositionCheckpoint(event.position.position)
+        is PlayerEvent.PauseCheckpoint -> reportPositionCheckpoint(event.position.position)
         is PlayerEvent.StateChanged -> when (event.to) {
             PlayerState.Playing -> reportStartedOnce()
             PlayerState.Paused -> reportProgressCheckpoint()
@@ -67,6 +69,11 @@ class PlayerPlaybackEventBridge(
     private suspend fun reportProgressCheckpoint(): DomainResult<Unit> {
         if (!started || terminalReported) return DomainResult.Success(Unit)
         return playbackUseCase.reportProgress(session, currentPosition, PlaybackProgressReason.Checkpoint)
+    }
+
+    private suspend fun reportPositionCheckpoint(position: Duration): DomainResult<Unit> {
+        currentPosition = position
+        return reportProgressCheckpoint()
     }
 
     private suspend fun reportCompletedOnce(): DomainResult<Unit> {
