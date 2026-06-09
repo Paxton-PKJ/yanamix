@@ -11,8 +11,8 @@
 - `app` 只作为平台应用入口，不承载业务分层。
 - `shared` 单独放在根目录，作为 Yanamix 的 KMP 主体。
 - `shared` 内以 `domain / data / platform` 为骨架；UI、feature 各自分组到 `shared/ui/` 与 `shared/feature/`；播放业务与播放器分别独立成层 `shared/playback/` 与 `shared/video-player/`。
-- 播放相关结构借鉴 Animeko 的集中式播放器模块思路，但不直接围绕 `MediampPlayer` 组织业务。
-- Yanamix 自己定义 `MediaPlayer` / `PlayerMedia` / `PlayerCapabilities` 等稳定接口，MediaMP 只是默认后端实现之一。
+- 播放相关结构借鉴 Animeko 的集中式播放器模块思路，但不直接围绕 mpv、MediaMP 或任何具体播放器后端组织业务。
+- Yanamix 自己定义 `MediaPlayer` / `PlayerMedia` / `PlayerCapabilities` 等稳定接口，阶段六默认真实后端为 mpv；MediaMP 已不再作为默认后端。
 - 播放 URL 解析、播放会话、进度上报、resume/watched 同步拆入 `shared/playback`，不放入具体播放器后端。
 - UI 不按 phone/tablet/tv/desktop 平台拆；按功能模块拆，运行时由 `shared/ui/adaptive` 提供的窗口/输入策略选择布局
 
@@ -24,13 +24,13 @@
 - 模块包名采用 `me.paxton.yanamix.<层>.<模块>` 形式，例如 `me.paxton.yanamix.feature.home`、`me.paxton.yanamix.videoplayer.api`、`me.paxton.yanamix.datasource.emby`。
 - 构建系统：Gradle 9 + Kotlin DSL，即 `settings.gradle.kts`、`build.gradle.kts`、`libs.versions.toml`。
 - UI：Compose Multiplatform。
-- 播放器后端：默认 `video-player-backend-mediamp`（基于 open-ani/mediamp）；`video-player-api` 不依赖任何具体后端，后期可平行加入 `video-player-backend-mpv`、`video-player-backend-vlc`、`video-player-backend-media3` 等实现而不改 feature 层。
+- 播放器后端：默认 `video-player-backend-mpv`（基于 mpv / libmpv）；`video-player-api` 不依赖任何具体后端，后期可平行加入 `video-player-backend-vlc`、`video-player-backend-media3`、`video-player-backend-mediamp` 等实现而不改 feature 层。
 - Desktop：优先使用 JVM desktop target 覆盖 Windows/Linux，即 `jvm("desktop")`。
 - Android：手机和平板共用 `app/android-mobile`；Android TV 独立 `app/android-tv`，便于 manifest、TV launcher、焦点/遥控器交互、商店发布策略分离。
 - Jellyfin：初期不支持，待 Emby 主链路、播放、缓存、下载等功能完善后再开发，作为 `datasource:jellyfin` 接入。
 - WebDAV 等文件挂载协议：最后阶段实现，作为 Yanamix 自构的虚拟媒体源，通过 `datasource:webdav` 等模块以 `MediaDatasource` 接口对外。初期 `settings.gradle.kts` 不 include。
 
-需要人工确认：Gradle、Kotlin、Compose Multiplatform、Android Gradle Plugin、MediaMP、Ktor、Koin、SQLDelight、Coil 的具体版本矩阵。
+需要人工确认：Gradle、Kotlin、Compose Multiplatform、Android Gradle Plugin、mpv / libmpv、Ktor、Koin、SQLDelight、Coil 的具体版本矩阵。
 
 ## 技术选型
 
@@ -127,7 +127,7 @@ Yanamix/
 │   └── video-player/
 │       ├── video-player-api/
 │       ├── video-player-ui/
-│       ├── video-player-backend-mediamp/
+│       ├── video-player-backend-mpv/
 │       └── video-player-backend-fake/
 ├── datasource/
 │   ├── datasource-api/
@@ -183,7 +183,7 @@ Yanamix/
 - 注入平台 actual/adapter。
 - 调用 `shared:app-shell` 暴露的根 Composable。
 
-`app/*` 不应包含：Emby/Jellyfin/WebDAV API 实现、播放 URL 决策、首页/详情/搜索业务状态、跨平台 UI 组件、MediaMP 直接业务调用。
+`app/*` 不应包含：Emby/Jellyfin/WebDAV API 实现、播放 URL 决策、首页/详情/搜索业务状态、跨平台 UI 组件、mpv / MediaMP 等具体播放器直接业务调用。
 
 入口职责按平台拆分：
 
@@ -193,7 +193,7 @@ Yanamix/
 
 ### `shared/domain`
 
-纯业务模型和业务接口，不依赖 Ktor、数据库、Android、Desktop、Compose、MediaMP。承载 `MediaItem` / `ServerProfile` / `PlaybackHistory` / `DownloadTask` 等业务实体，以及 `MediaRepository` / `PlaybackRepository` / `OfflineRepository` 等 repository / use case 接口。
+纯业务模型和业务接口，不依赖 Ktor、数据库、Android、Desktop、Compose 或任何具体播放器后端。承载 `MediaItem` / `ServerProfile` / `PlaybackHistory` / `DownloadTask` 等业务实体，以及 `MediaRepository` / `PlaybackRepository` / `OfflineRepository` 等 repository / use case 接口。
 
 跨服务器内容身份用 `MediaRef(serverId, mediaId)` 表达（裸 `mediaId` 在多 server 下会撞号、且不含 server 信息），列表项与详情都以它定位、导航；server 上下文本身是 app 级状态，不进入路由（详见 `docs/architecture/01-navigation-map.md`）。`MediaDetail` 携带通用外部 id `externalIds`（如 `Map<ExternalIdSource, String>`，覆盖 TMDB / TVDB / IMDb 等，**非任何具体 datasource 专有字段名**），作为跨 server「同一部」判同的比较键；`MediaItem` 不强制携带 `externalIds`。判同行为本身不在 domain，见 `shared/data`。
 
@@ -268,7 +268,7 @@ Emby/Jellyfin DTO 不放入 domain，属于 `datasource` 或 `shared/data` 的 m
 
 - `video-player-api`：Yanamix 自己的 `MediaPlayer` / `PlayerState` / `PlayerEvent` / `PlayerMedia` / `PlayerCapabilities` / `PlayerSurface`。所有 feature 只依赖这一层。**禁止任何后端依赖。**
 - `video-player-ui`：播放控件、进度条、音轨/字幕/清晰度面板、touch/remote/keyboard 控制 UI。依赖 `video-player-api`、`ui/foundation`、`ui/adaptive`；**禁止依赖任何具体 backend artifact、datasource 或 playback 模块**。
-- `video-player-backend-mediamp`：MediaMP 的 `MediaPlayer` 实现。**是唯一直接 `import org.openani.mediamp.*` 的模块。** 负责把 MediaMP 能力映射成 Yanamix 的 `PlayerCapabilities`。
+- `video-player-backend-mpv`：mpv 的 `MediaPlayer` 实现。**是唯一允许直接依赖 mpv / libmpv / mpv IPC 或平台 mpv binding 的模块。** 负责把 mpv 能力映射成 Yanamix 的 `PlayerCapabilities`。
 - `video-player-backend-fake`：纯 commonMain 的内存实现，用协程模拟 position 推进，供测试与 Compose Preview。
 
 新增播放器后端的步骤只有一条：在 `shared/video-player/` 下新建 `video-player-backend-<name>/` 实现 `MediaPlayer`，并在 DI 中替换工厂注入。`video-player-api`、`video-player-ui`、`playback-resolver`、`playback-session` 和所有 feature 不动。
@@ -340,9 +340,9 @@ shared:video-player:video-player-ui
   -> shared:ui:foundation
   -> shared:ui:adaptive
 
-shared:video-player:video-player-backend-mediamp
+shared:video-player:video-player-backend-mpv
   -> shared:video-player:video-player-api
-  -> MediaMP
+  -> mpv / libmpv
 
 datasource:*
   -> datasource:datasource-api
@@ -360,16 +360,16 @@ datasource:*
 
 禁止以下依赖（CI / detekt rule 应能扫描）：
 
-- `shared:domain` 依赖 `shared:data`、`shared:feature:*`、app、MediaMP、Ktor、SQLDelight。
+- `shared:domain` 依赖 `shared:data`、`shared:feature:*`、app、任何具体播放器后端、Ktor、SQLDelight。
 - `datasource:*` 依赖 UI、feature、video-player backend。
 - `shared:feature:*` 直接依赖 Emby/Jellyfin DTO；UI 只使用 domain model 或 feature ui state。
-- `shared:video-player:video-player-api`、`shared:video-player:video-player-ui` 依赖 MediaMP 或任何具体 backend artifact。
+- `shared:video-player:video-player-api`、`shared:video-player:video-player-ui` 依赖 mpv、MediaMP 或任何具体 backend artifact。
 - `shared:feature:player` 直接依赖 `shared:playback:playback-resolver`、`shared:playback:playback-session`、`datasource:*` 或任何具体播放器 backend；统一走 `shared:data`。
 - `shared:platform:*` 依赖 feature、ui、video-player、datasource 实现。
 - `shared:ui:foundation` 依赖 `shared:feature:*` 或 `shared:data`。
 - `app/*` 之外的普通业务模块直接读取 Android `Context` 或 desktop window API（除非该模块就是 `shared:platform:*`）。
 - 任何模块在 `build.gradle.kts` 中硬编码版本号——全部走 `libs.versions.toml`。
-- 除 `shared:video-player:video-player-backend-mediamp` 外，任何模块出现 `import org.openani.mediamp`。
+- 除 `shared:video-player:video-player-backend-mpv` 外，任何模块直接依赖 mpv / libmpv / mpv IPC / 平台 mpv binding。若后续新增 MediaMP 后端，则 MediaMP import 也只能出现在对应 `video-player-backend-mediamp` 模块内。
 
 ## Emby / Jellyfin / WebDAV 接入策略
 
@@ -456,7 +456,7 @@ include(
     ":shared:video-player",
     ":shared:video-player:video-player-api",
     ":shared:video-player:video-player-ui",
-    ":shared:video-player:video-player-backend-mediamp",
+    ":shared:video-player:video-player-backend-mpv",
     ":shared:video-player:video-player-backend-fake",
 
     ":datasource:datasource-api",
@@ -470,13 +470,14 @@ include(
 )
 ```
 
-## 与 Animeko / MediaMP 的对齐底线
+## 与 Animeko / 播放器后端的对齐底线
 
-只保留本文范围内的硬约束（具体讨论与决策记录见 `docs/adr/0004-video-player-abstraction.md`、`0005-mediamp-as-default-backend.md`）：
+只保留本文范围内的硬约束（具体讨论与决策记录见 `docs/adr/0004-video-player-abstraction.md`、`0005-mediamp-as-default-backend.md`、`0014-mpv-as-default-backend.md`、`0015-stage-6-player-profile-and-device-profile-boundary.md`、`0016-stage-6-libmpv-spike-render-thread-license-gates.md`）：
 
 - 保留 `video-player` 聚合模块，集中播放器 API、UI、后端适配。
-- Yanamix 以自己的 `MediaPlayer` / `PlayerMedia` / `PlayerCapabilities` 作为稳定边界，不向上暴露 MediaMP 类型。
-- MediaMP 只出现在 `video-player-backend-mediamp`。`video-player-api` 在 MediaMP API/ABI 稳定前必须独立设计，不向 MediaMP 类型暴露 typealias 或 inline 继承。
+- Yanamix 以自己的 `MediaPlayer` / `PlayerMedia` / `PlayerCapabilities` 作为稳定边界，不向上暴露 mpv、MediaMP 或其他具体后端类型。
+- mpv 只出现在 `video-player-backend-mpv`。`video-player-api` 必须独立设计，不向 mpv 类型、命令、property、event 或 native handle 暴露 typealias / inline 继承。
+- Stage 6 在公共 surface / capability / event 契约定型前必须先完成 libmpv 原生接入 spike，见 ADR-0016。
 - 外部媒体源放在独立 datasource 层，不放进播放器模块。
 - 播放 URL 解析、server reporting、resume/watched 同步属于 `shared/playback/*` 或 `shared/data`，不属于具体播放器后端。
 
@@ -488,4 +489,11 @@ include(
 - Kotlin Multiplatform hierarchy: https://kotlinlang.org/docs/multiplatform/multiplatform-hierarchy.html
 - Compose Multiplatform first app/project structure: https://kotlinlang.org/docs/multiplatform/compose-multiplatform-create-first-app.html
 - Animeko settings.gradle.kts: https://github.com/open-ani/animeko/blob/main/settings.gradle.kts
-- MediaMP repository: https://github.com/open-ani/mediamp
+- mpv repository: https://github.com/mpv-player/mpv
+
+## Revision History
+
+| Date | Version | Change | Reason |
+|---|---|---|---|
+| 2026-06-09 | v1.1 | 默认真实播放器后端从 MediaMP 改为 mpv，并同步模块目录、依赖图、禁止依赖规则、settings include 草案与参考链接 | 阶段六已决定不使用 MediaMP，改由 `video-player-backend-mpv` 统一 Android、Windows、Linux 三端 mpv 调用；见 `docs/initial-changes/2026-06-09-default-player-backend-mpv.md`、ADR-0014、ADR-0015 |
+| 2026-06-09 | v1.2 | 补充 Stage 6 libmpv 原生接入 spike 作为播放器公共契约定型前置门禁 | 原生渲染、线程模型、native packaging 和 license 会影响 `video-player-api` 的 surface / capability / event 契约，见 ADR-0016 |

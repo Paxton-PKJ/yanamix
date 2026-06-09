@@ -116,17 +116,17 @@
   - 优先实现 `POST /Items/{Id}/PlaybackInfo`，body 使用 `PlaybackInfoRequest`，可携带 `UserId`、`DeviceProfile`、直连/直流/转码开关、轨道索引、`MediaSourceId`、`CurrentPlaySessionId` 等。
   - 官方也存在 `GET /Items/{Id}/PlaybackInfo?UserId=...`，可用于简单核对，但阶段 4 以 POST 为准。
 - [x] 〔S4〕返回的 `MediaSources` / `MediaStreams`：`PlaybackInfoResponse` 包含 `MediaSources`、`PlaySessionId`、`ErrorCode`；`MediaSourceInfo` 包含 `Id`、`Path`、`Protocol`、`Container`、`RunTimeTicks`、`SupportsDirectPlay`、`SupportsDirectStream`、`SupportsTranscoding`、`MediaStreams`、`DirectStreamUrl`、`AddApiKeyToDirectStreamUrl`、`TranscodingUrl`、`RequiredHttpHeaders` 等。具体轨道字段继续以 `MediaStream` 生成类型与真实 fixture 交叉确认。
-- [ ] 〔S6〕`DeviceProfile`：决定服务器是否/如何转码。其内容应由 `PlayerCapabilities`（video-player 后端）映射而来，**不**在 datasource 里硬编码能力。
+- [ ] 〔S6〕`DeviceProfile`：决定服务器是否/如何转码。其内容应由 mpv 后端暴露的 `PlayerCapabilities` 或阶段六扩展后的播放器能力模型映射而来，**不**在 datasource 里硬编码能力。Stage 6 必须核对 DirectPlayProfiles、TranscodingProfiles、CodecProfiles、SubtitleProfiles delivery method；PGS 与音频 decode 能力声明必须和真实 pipeline 一致，避免多余转码或字幕失效。视频编码声明表示“能 decode”，软解和硬解都算；PlaybackInfo 前不得因无法预知硬解是否成功而保守缩窄 DeviceProfile。弱设备性能 gating 若要做，需后续独立建模。
 
 ### G. 播放流地址
 
 > ⚠️ **优先使用 PlaybackInfo 返回的** **`MediaSources`** **里给出的 URL（如** **`TranscodingUrl`**  **/**  **`DirectStreamUrl`**  **/**  **`Path`** **），不要凭记忆手拼**——手拼流地址是幻觉高发区。
 
 - [ ] 〔S6〕直链 / 直接 stream（候选：`/Videos/{Id}/stream`，带容器/容器扩展名与参数）→ 核对，优先用 PlaybackInfo 返回值。
-- [ ] 〔S6〕HLS 转码（候选：`/Videos/{Id}/master.m3u8`，带 `MediaSourceId`、`DeviceId`、`PlaySessionId` 等）→ 核对，优先用返回的 `TranscodingUrl`。
+- [ ] 〔S6〕HLS 转码（候选：`/Videos/{Id}/master.m3u8`，带 `MediaSourceId`、`DeviceId`、`PlaySessionId` 等）→ 核对，优先用返回的 `TranscodingUrl`。转码流 seek 需要单独验证：若 mpv 本地 seek 不能覆盖目标位置，应重新用 `startTimeTicks` 或等价参数协商新的 `TranscodingUrl`。
 - [ ] 〔S6〕音频流（候选：`/Audio/{Id}/...`）→ 按需核对。
 - [ ] 〔S6〕字幕投递（候选：`/Videos/{Id}/{MediaSourceId}/Subtitles/{Index}/Stream.{ext}`）→ 核对外挂字幕取法。
-- [ ] 〔S6〕结束转码会话 / 释放资源（候选：`DELETE /Videos/ActiveEncodings`，带 `PlaySessionId` / `DeviceId`）→ 退出播放时清理。
+- [ ] 〔S6〕结束转码会话 / 释放资源（候选：`DELETE /Videos/ActiveEncodings`，带 `PlaySessionId` / `DeviceId`）→ 退出播放或 mpv 后端 stop/release 完成后清理，具体 endpoint、参数、与 `Sessions/Playing/Stopped` 的顺序和幂等性需在 Stage 6 核对。
 
 ### H. 播放会话上报
 
@@ -201,3 +201,13 @@ bash
 - **非 Emby 数据源**（Jellyfin / WebDAV / 其他）走各自的协议文档；它们可复用本文的 HTTP/mapper/playback 经验，但差异通过 `DatasourceCapabilities` 与各自 datasource policy 处理，**不**写进本文。
 - 不在此定义 SQLDelight schema、UI 行为、播放器后端实现——本文只管 Emby 协议的读取与调用。
 - 受 Emby Premiere 限制的能力（部分 Sync 等）需在第 0 节标明订阅状态后再核对可用性。
+
+---
+
+## Revision History
+
+| Date | Version | Change | Reason |
+|---|---|---|---|
+| 2026-06-09 | v1.1 | 更新 Stage 6 `DeviceProfile` 与转码会话释放待办，使其指向 mpv 后端能力映射和 Stage 6 核对 | 阶段六默认真实后端已改为 mpv；PlaybackInfo 协商必须由后端能力驱动，见 ADR-0014、ADR-0015 |
+| 2026-06-09 | v1.2 | 补充 DeviceProfile 易错点、HLS/transcode seek 与转码释放顺序核对 | 见 ADR-0016；PGS delivery、音频 decode、TranscodingProfiles/CodecProfiles、HLS seek 和 ActiveEncodings 顺序会直接影响多余转码与播放正确性 |
+| 2026-06-09 | v1.3 | 明确 DeviceProfile 编码声明按 decode 能力建模，硬解成功与否不作为 PlaybackInfo 前置门槛 | 避免把“硬解能力可观测”误解为运行时 probe 后保守转码；弱设备性能 gating 不属于 Stage 6 P0，见 ADR-0015 / ADR-0016 |

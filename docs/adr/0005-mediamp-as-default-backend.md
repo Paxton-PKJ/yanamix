@@ -1,8 +1,12 @@
 ## ADR 0005:默认播放器后端采用 MediaMP
 
-- 状态:已接受
+- 状态:已废弃 / Superseded
 - 日期:2026-05-21(按实际决策日调整)
-- 相关:ADR 0004、`docs/01-initial-project-structure.md`
+- 相关:ADR 0004、ADR 0014、`docs/01-initial-project-structure.md`
+
+### Superseded 记录
+
+2026-06-09：阶段六准备期间确认 MediaMP 在 Android、Windows、Linux 不同后端策略上的开发和定制难度较高，默认真实播放器后端改为 `video-player-backend-mpv`。本 ADR 只作为历史决策保留；当前有效决策见 ADR-0014。
 
 ### 背景
 

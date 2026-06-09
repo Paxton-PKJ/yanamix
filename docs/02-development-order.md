@@ -40,7 +40,7 @@
 
 1. `shared/domain`
    - 定义媒体、服务器、用户、播放历史、下载任务等最小 domain model。
-   - 定义 repository/use case 接口，不引入 Ktor、SQLDelight、Compose、MediaMP。
+   - 定义 repository/use case 接口，不引入 Ktor、SQLDelight、Compose 或具体播放器后端。
 2. `datasource/datasource-api`
    - 定义 `MediaDatasource`、认证会话、媒体查询、详情、播放信息、进度上报等接口。
    - 定义 `DatasourceCapabilities`。
@@ -169,25 +169,34 @@
 
 ## 阶段 6：真实播放器后端
 
-目标：接入 MediaMP 作为默认后端，并验证播放页能播放真实 Emby 直链或转码地址。
+目标：接入 mpv 作为默认真实后端，构建 `video-player-backend-mpv` 统一 Android、Windows、Linux 三端 mpv 调用接口，并验证播放页能播放真实 Emby 直链或转码地址。
 
 开发顺序：
 
-1. `shared/video-player/video-player-backend-mediamp`
+1. libmpv 原生接入 spike
+   - Android 真机和 Windows / Linux 任一 desktop 先验证 libmpv 初始化、首帧渲染、Emby direct、HLS transcode 与 headers。
+   - 记录 Compose Desktop 渲染嵌入路径、event/render 线程模型、native dependency 来源、license 影响和 HLS/transcode seek 行为。
+   - spike 结论作为 `video-player-api` capability / surface / event 契约定型依据；spike 必须给出 go/no-go 结论，spike 代码默认废弃，生产 backend 基于定型后的公共契约重写。
+2. `shared/video-player/video-player-backend-mpv`
    - 实现 `MediaPlayer`。
-   - 映射 MediaMP 能力到 `PlayerCapabilities`。
-   - 处理 surface、生命周期、错误事件。
-2. DI 后端选择
+   - 封装 Android、Windows、Linux 的 mpv / libmpv 接入差异。
+   - 映射 mpv 能力到 `PlayerCapabilities`，并为 Emby `DeviceProfile` 提供后端能力输入。
+   - 处理 surface、render thread、event loop、生命周期、错误事件、headers、HLS、轨道切换、seek、pause 与 buffering 事件。
+3. DI 后端选择
    - debug/test 可选 fake backend。
-   - 默认使用 MediaMP backend。
-3. 播放页联调
+   - 默认使用 mpv backend。
+4. 播放页联调
    - 播放、暂停、seek、音轨/字幕/清晰度选择。
+   - direct / direct stream / transcode URL 与 `requiredHttpHeaders` 真正进入 mpv 播放请求。
+   - HLS/transcode seek、外挂字幕 header、PGS subtitle delivery、宽音频 decode 与转码释放顺序按 Stage 6 plan 验证。
    - 返回详情页或退出时正确结束 session。
 
 完成标准：
 
-- 除 `video-player-backend-mediamp` 外，没有任何模块 import MediaMP。
-- Android mobile 和 desktop 至少一端真实播放通过；另一端如果受 MediaMP 平台能力限制，需要明确记录。
+- 除 `video-player-backend-mpv` 外，没有任何模块直接依赖 mpv / libmpv / mpv IPC / 平台 mpv binding。
+- libmpv spike 已完成并用于校准公共 surface / capability / event 契约；若 spike 非 Go，已按 Stage 6 plan 分支处理。
+- Android mobile、Windows desktop、Linux desktop 都通过同一 Yanamix `MediaPlayer` 接口创建和控制 mpv 后端；若某端存在 mpv 客观分发或平台能力限制，需要在阶段六计划和验证记录中明确记录。
+- license 与 native packaging 决策明确；未完成时不能视为 Stage 6 可发布完成。
 - 播放退出后 resume position 能回传到 Emby 或本地测试 reporter。
 
 ## 阶段 7：缓存、离线与下载
@@ -235,7 +244,7 @@
 
 1. detekt/ktlint 全模块启用。
 2. 禁止依赖扫描：
-   - MediaMP import 只允许出现在 backend-mediamp。
+   - mpv / libmpv / mpv IPC / 平台 mpv binding 只允许出现在 `video-player-backend-mpv`。
    - feature 不允许依赖 datasource implementation。
    - video-player-api/ui 不允许依赖 backend。
    - domain 不允许依赖 data、feature、Compose、Ktor、SQLDelight。
@@ -289,3 +298,11 @@
 6. 跑通 `./gradlew build`。
 
 第一批完成后，再开始阶段 1 的真实 API 设计和阶段 2 的假数据 UI 闭环。
+
+## Revision History
+
+| Date | Version | Change | Reason |
+|---|---|---|---|
+| 2026-06-09 | v1.1 | 阶段 6 默认真实播放器后端从 MediaMP 改为 mpv，并同步阶段 9 依赖扫描约束 | 阶段六已决定通过 `video-player-backend-mpv` 统一 Android、Windows、Linux 三端 mpv 调用；见 ADR-0014、ADR-0015 与 `docs/stages/stage-6-mpv-player-backend-plan.md` |
+| 2026-06-09 | v1.2 | 将 Stage 6 libmpv 原生接入 spike 前置到契约定型前，并补充线程、HLS seek、license 与 native packaging gate | 见 ADR-0016；libmpv 渲染嵌入和平台分发风险需要先验证，否则公共 surface / event / capability 契约容易返工 |
+| 2026-06-09 | v1.3 | 补充 Stage 6 spike go/no-go 与 spike 代码处置要求 | 见 ADR-0016；spike 需要能触发转向，且一次性探路代码不得直接演化为生产 backend |

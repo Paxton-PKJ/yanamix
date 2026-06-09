@@ -305,11 +305,197 @@ docs/stage-follow-ups.md
 - 无理由修改阶段外模块
 - 无理由新增抽象层
 
-## Windows 终端命令调用指南
+## Java / Gradle 构建规则
 
-本项目默认运行环境为 **Windows**，终端优先使用 **PowerShell 7**。
+当前 Agent 可能运行在 WSL、PowerShell 或 Windows cmd 环境中，但本项目的 Gradle 构建必须使用 **Windows 侧的 Java 和 Gradle Wrapper**。
 
-不要默认使用 Bash 语法，不要默认使用 Linux 路径格式，PowerShell 中路径包含空格时必须加引号
+Windows Java 路径：
+
+```text
+C:\Program Files\Android\Android Studio\jbr
+```
+
+禁止使用：
+
+- `./gradlew`
+- `bash gradlew`
+- `JAVA_HOME=/mnt/c/... ./gradlew`
+- 直接把 `/mnt/c/.../java.exe` 当 Linux Java 用
+- `/tmp/.../bin/java` 这类临时 Java shim
+- WSL Bash Gradle + Windows java.exe 的混合方式
+
+所有 Gradle 命令必须通过 Windows `gradlew.bat` 执行。
+
+### 如果当前在 Windows / PowerShell 中
+
+使用 PowerShell 语法执行：
+
+```powershell
+$env:JAVA_HOME = "C:\Program Files\Android\Android Studio\jbr"
+$env:PATH = "$env:JAVA_HOME\bin;$env:PATH"
+.\gradlew.bat <tasks>
+```
+
+示例：
+
+```powershell
+$env:JAVA_HOME = "C:\Program Files\Android\Android Studio\jbr"
+$env:PATH = "$env:JAVA_HOME\bin;$env:PATH"
+.\gradlew.bat --version
+```
+
+### 如果当前在 WSL / Bash 中
+
+不要运行 `./gradlew`。
+
+必须先把当前 WSL 路径转换成 Windows 路径：
+
+```bash
+WIN_PWD=$(wslpath -w "$PWD")
+```
+
+然后通过 `cmd.exe` 调用 Windows `gradlew.bat`：
+
+```bash
+cmd.exe /S /C "cd /d \"$WIN_PWD\" && set \"JAVA_HOME=C:\Program Files\Android\Android Studio\jbr\" && set \"PATH=%JAVA_HOME%\bin;%PATH%\" && gradlew.bat <tasks>"
+```
+
+示例：
+
+```bash
+WIN_PWD=$(wslpath -w "$PWD")
+cmd.exe /S /C "cd /d \"$WIN_PWD\" && set \"JAVA_HOME=C:\Program Files\Android\Android Studio\jbr\" && set \"PATH=%JAVA_HOME%\bin;%PATH%\" && gradlew.bat --version"
+```
+
+如果 Gradle 命令失败，不要改用 Linux `./gradlew`。应修正 Windows `cmd.exe` / `gradlew.bat` 调用。
+
+
+## 终端与构建规则
+
+### 终端命令调用指南
+
+本项目主要位于 Windows 文件系统中，默认开发环境为 **Windows**，终端优先使用 **PowerShell 7**。
+
+但 Agent 不得只根据项目文档假设当前 shell 类型。**每次执行命令前，必须以实际运行环境为准**选择命令语法和路径格式。
+
+#### Windows / PowerShell 模式
+
+当当前 shell 是 PowerShell，或当前路径形如 `C:\...`、`D:\...` 等 Windows 路径时，按本模式执行：
+
+- 优先使用 PowerShell 7。
+- 不要默认使用 Bash 语法。
+- 不要默认使用 Linux 路径格式。
+- 路径包含空格时必须加引号。
+- Windows 路径示例：`D:\code\Yanamix`。
+
+#### WSL / Bash 模式
+
+当当前 shell 是 Bash/Zsh，或当前路径形如 `/mnt/d/code/...` 时，按本模式执行：
+
+- 可以使用 Bash 命令，但必须使用 WSL 路径格式。
+- Windows 盘符路径必须转换为 `/mnt/<drive>/...`：
+  - `D:\code\Yanamix` 对应 `/mnt/d/code/Yanamix`。
+  - `D:/code/Yanamix` 对应 `/mnt/d/code/Yanamix`。
+- 不要把 Windows 路径直接传给 Linux 的 Git、Node、Python 或 shell 工具。
+- 如果文档要求 Windows / PowerShell，但当前实际运行在 WSL / Bash，应在进度播报中说明当前实际环境，并使用 WSL 兼容命令。
+- **例外：Gradle 构建始终走 Windows 侧执行**（见下文「Java / Gradle 构建规则」），即使当前在 WSL / Bash 也不例外。
+
+### Java / Gradle 构建规则
+
+无论当前运行在 WSL、PowerShell 还是 Windows cmd 环境中，本项目的 Gradle 构建**必须使用 Windows 侧的 Java 和 `gradlew.bat`**。
+
+Windows Java 路径：
+
+```text
+C:\Program Files\Android\Android Studio\jbr
+```
+
+#### 通用禁止项
+
+- `./gradlew`
+- `bash gradlew`
+- `JAVA_HOME=/mnt/c/... ./gradlew`
+- 直接把 `/mnt/c/.../java.exe` 当 Linux Java 用
+- `/tmp/.../bin/java` 这类临时 Java shim
+- WSL Bash Gradle + Windows `java.exe` 的混合方式
+
+如果 Gradle 命令失败，**不要改用 Linux `./gradlew`**，应修正 Windows `gradlew.bat` 调用方式。
+
+#### Windows / PowerShell 下执行 Gradle
+
+```powershell
+$env:JAVA_HOME = "C:\Program Files\Android\Android Studio\jbr"
+$env:PATH = "${env:JAVA_HOME}\bin;$env:PATH"
+.\gradlew.bat <tasks>
+```
+
+示例：
+
+```powershell
+$env:JAVA_HOME = "C:\Program Files\Android\Android Studio\jbr"
+$env:PATH = "${env:JAVA_HOME}\bin;$env:PATH"
+.\gradlew.bat --version
+```
+
+#### WSL / Bash 下执行 Gradle
+
+即使当前运行在 WSL / Bash 中，也必须通过 **`cmd.exe + gradlew.bat + Windows JAVA_HOME`** 执行 Gradle。
+
+推荐命令格式：
+
+```bash
+cmd.exe /D /C 'cd /d D:\code\Yanamix.worktrees\attempt-fix-stageplan && set "JAVA_HOME=C:\Program Files\Android\Android Studio\jbr" && set "PATH=C:\Program Files\Android\Android Studio\jbr\bin;%PATH%" && call gradlew.bat <tasks>'
+```
+
+版本检查示例：
+
+```bash
+cmd.exe /D /C 'cd /d D:\code\Yanamix.worktrees\attempt-fix-stageplan && set "JAVA_HOME=C:\Program Files\Android\Android Studio\jbr" && set "PATH=C:\Program Files\Android\Android Studio\jbr\bin;%PATH%" && call gradlew.bat --version'
+```
+
+测试示例：
+
+```bash
+cmd.exe /D /C 'cd /d D:\code\Yanamix.worktrees\attempt-fix-stageplan && set "JAVA_HOME=C:\Program Files\Android\Android Studio\jbr" && set "PATH=C:\Program Files\Android\Android Studio\jbr\bin;%PATH%" && call gradlew.bat :shared:video-player:video-player-backend-mediamp:allTests :shared:playback:playback-resolver:allTests --rerun-tasks'
+```
+
+注意事项：
+
+- 使用 `cmd.exe /D /C`，不要优先使用复杂的 `/S /C` 引号格式。
+- 调用时使用 `call gradlew.bat`。
+- 直接写完整 Java bin 路径 `C:\Program Files\Android\Android Studio\jbr\bin`，**不要**在同一条 `cmd /C` 命令里写 `set "PATH=%JAVA_HOME%\bin;%PATH%"`（同条命令内变量展开不可靠）。
+- 不要使用 `./gradlew`。
+- 不要使用 `JAVA_HOME=/mnt/c/... ./gradlew`。
+- 不要创建 `/tmp/.../bin/java` shim。
+- 如需动态获取当前目录对应的 Windows 路径，可用 `wslpath -w "$PWD"` 替换上面命令中的硬编码路径。
+
+### Git Worktree 注意事项
+
+本仓库可能使用 Git worktree。Agent 在 Git 命令异常时，应先确认当前 `.git` 是目录还是文件：
+
+```bash
+cat .git
+```
+
+如果 `.git` 内容类似：
+
+```text
+gitdir: D:/code/Yanamix/.git/worktrees/attempt-fix-stageplan
+```
+
+且当前运行在 WSL / Bash 中，则 Linux Git 可能无法直接解析该 Windows `gitdir` 路径。此时应将其转换为 WSL 路径再读取或排查 Git 元数据：
+
+```text
+/mnt/d/code/Yanamix/.git/worktrees/attempt-fix-stageplan
+```
+
+例如确认当前 worktree 分支时，可读取：
+
+```bash
+cat /mnt/d/code/Yanamix/.git/worktrees/attempt-fix-stageplan/HEAD
+```
+
+**禁止因为 Git 命令在 WSL 下路径不兼容而直接假设仓库损坏。**
 
 ## 总结环节
 
