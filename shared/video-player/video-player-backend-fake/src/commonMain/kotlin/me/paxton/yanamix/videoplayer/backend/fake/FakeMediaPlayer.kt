@@ -34,14 +34,6 @@ import me.paxton.yanamix.videoplayer.api.SelectedTrackState
 
 class FakeMediaPlayer(
     private val duration: Duration = 10.minutes,
-) : MediaPlayer {
-
-    private val _state = MutableStateFlow(PlayerState.Idle)
-    override val state: StateFlow<PlayerState> = _state.asStateFlow()
-
-    private val _events = MutableSharedFlow<PlayerEvent>(replay = 32)
-    override val events: Flow<PlayerEvent> = _events.asSharedFlow()
-
     override val capabilities: PlayerCapabilities = PlayerCapabilities(
         supportsSeek = true,
         supportsMultipleAudioTracks = true,
@@ -50,7 +42,14 @@ class FakeMediaPlayer(
         supportsSourceSelection = true,
         supportsPlaybackSpeedChange = true,
         supportsSurfaceBinding = true,
-    )
+    ),
+) : MediaPlayer {
+
+    private val _state = MutableStateFlow(PlayerState.Idle)
+    override val state: StateFlow<PlayerState> = _state.asStateFlow()
+
+    private val _events = MutableSharedFlow<PlayerEvent>(replay = 32)
+    override val events: Flow<PlayerEvent> = _events.asSharedFlow()
 
     private val scope = CoroutineScope(SupervisorJob())
 

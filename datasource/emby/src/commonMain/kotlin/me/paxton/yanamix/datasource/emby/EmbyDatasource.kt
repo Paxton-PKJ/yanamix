@@ -10,6 +10,7 @@ import me.paxton.yanamix.datasource.api.DatasourceId
 import me.paxton.yanamix.datasource.api.DatasourceKind
 import me.paxton.yanamix.datasource.api.DatasourceAuthState
 import me.paxton.yanamix.datasource.api.DatasourcePlayback
+import me.paxton.yanamix.datasource.api.DatasourcePlaybackRequest
 import me.paxton.yanamix.datasource.api.DatasourcePlaybackReporter
 import me.paxton.yanamix.datasource.api.DatasourceResult
 import me.paxton.yanamix.datasource.api.DatasourceUser
@@ -234,9 +235,13 @@ internal class EmbyDatasource(
     override suspend fun details(session: DatasourceAuthSession, ref: MediaRef): DatasourceResult<MediaDetail> =
         loadDetails(session, ref)
 
-    override suspend fun playback(session: DatasourceAuthSession, ref: MediaRef): DatasourceResult<DatasourcePlayback> {
+    override suspend fun playback(
+        session: DatasourceAuthSession,
+        request: DatasourcePlaybackRequest,
+    ): DatasourceResult<DatasourcePlayback> {
         val context = authContext(session) ?: return missingTokenFailure()
         val client = clientFactory(session.serverUrl, clientProfile, logger)
+        val ref = request.ref
         val result = client.send<EmbyPlaybackInfoRequestDto, EmbyPlaybackInfoResponseDto>(
             request = EmbyRequest.post(EmbyEndpoint.itemPlaybackInfo(ref.mediaId.value)),
             body = EmbyPlaybackInfoRequestDto(

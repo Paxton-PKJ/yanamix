@@ -52,6 +52,31 @@ class DatasourceContractTest {
     fun fakeDatasourceCanReturnPlaybackInfo() {
         val datasource = FakeDatasource()
         val ref = MediaRef(serverId = ServerId("server-1"), mediaId = MediaId("media-1"))
+        val request = DatasourcePlaybackRequest(
+            ref = ref,
+            profile = DatasourcePlaybackProfile(
+                containers = setOf(DatasourceMediaContainer.Mkv, DatasourceMediaContainer.Mp4),
+                video = DatasourceVideoPlaybackCapabilities(
+                    decoders = setOf(DatasourceVideoDecoder.H264, DatasourceVideoDecoder.Hevc10Bit),
+                ),
+                audio = DatasourceAudioPlaybackCapabilities(
+                    decoders = setOf(DatasourceAudioCodec.Aac, DatasourceAudioCodec.Dts, DatasourceAudioCodec.Flac),
+                ),
+                subtitles = DatasourceSubtitlePlaybackCapabilities(
+                    profiles = setOf(
+                        DatasourceSubtitleProfile(
+                            DatasourceSubtitleFormat.Pgs,
+                            setOf(DatasourceSubtitleDelivery.Embedded),
+                        ),
+                    ),
+                ),
+                network = DatasourceNetworkPlaybackCapabilities(
+                    protocols = setOf(DatasourceStreamingProtocol.Http, DatasourceStreamingProtocol.Hls),
+                    supportsCustomHttpHeaders = true,
+                    supportsRangeSeek = true,
+                ),
+            ),
+        )
         val result = runSuspend {
             datasource.playback(
                 DatasourceAuthSession(
@@ -61,12 +86,13 @@ class DatasourceContractTest {
                     authState = DatasourceAuthState.Authenticated,
                     accessToken = "token-1",
                 ),
-                ref,
+                request,
             )
         }
 
         assertIs<DatasourceResult.Success<DatasourcePlayback>>(result)
         assertEquals(1, result.value.sources.size)
+        assertEquals(request, datasource.playbackRequests.single())
     }
 
     @Test
@@ -148,8 +174,15 @@ class DatasourceContractTest {
                 ),
             )
 
-        override suspend fun playback(session: DatasourceAuthSession, ref: MediaRef): DatasourceResult<DatasourcePlayback> =
-            DatasourceResult.Success(
+        val playbackRequests = mutableListOf<DatasourcePlaybackRequest>()
+
+        override suspend fun playback(
+            session: DatasourceAuthSession,
+            request: DatasourcePlaybackRequest,
+        ): DatasourceResult<DatasourcePlayback> {
+            playbackRequests += request
+            val ref = request.ref
+            return DatasourceResult.Success(
                 DatasourcePlayback(
                     serverId = ref.serverId,
                     mediaId = ref.mediaId,
@@ -164,6 +197,7 @@ class DatasourceContractTest {
                     ),
                 ),
             )
+        }
 
         override fun playbackReporter(session: DatasourceAuthSession): DatasourcePlaybackReporter? = null
 

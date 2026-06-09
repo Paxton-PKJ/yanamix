@@ -9,6 +9,7 @@ import me.paxton.yanamix.datasource.api.DatasourceAuthSession
 import me.paxton.yanamix.datasource.api.DatasourceAuthState
 import me.paxton.yanamix.datasource.api.DatasourceError
 import me.paxton.yanamix.datasource.api.DatasourcePlayback
+import me.paxton.yanamix.datasource.api.DatasourcePlaybackRequest
 import me.paxton.yanamix.datasource.api.DatasourcePlaybackReporter
 import me.paxton.yanamix.datasource.api.DatasourceResult
 import me.paxton.yanamix.datasource.api.DatasourceUser
@@ -41,7 +42,11 @@ class RealPlaybackUseCase(
 ) : PlaybackUseCase {
     override suspend fun prepare(request: PlaybackPrepareRequest): DomainResult<PreparedPlayback> = withStorageErrorMapping {
         val session = readSession(request.ref.serverId) ?: return@withStorageErrorMapping unauthorized(request.ref.serverId)
-        val playback = when (val result = datasource.playback(session, request.ref)) {
+        val playbackRequest = DatasourcePlaybackRequest(
+            ref = request.ref,
+            profile = playerFactory.capabilities.toDatasourcePlaybackProfile(),
+        )
+        val playback = when (val result = datasource.playback(session, playbackRequest)) {
             is DatasourceResult.Success -> result.value
             is DatasourceResult.Failure -> return@withStorageErrorMapping DomainResult.Failure(result.error.toPlaybackError())
         }

@@ -23,6 +23,14 @@ sealed interface PlayerEvent {
         val sourceId: String,
     ) : PlayerEvent
 
+    data class SeekCompleted(
+        val position: PlayerPosition,
+    ) : PlayerEvent
+
+    data class PauseCheckpoint(
+        val position: PlayerPosition,
+    ) : PlayerEvent
+
     data class SurfaceChanged(
         val handle: PlayerSurfaceHandle?,
     ) : PlayerEvent

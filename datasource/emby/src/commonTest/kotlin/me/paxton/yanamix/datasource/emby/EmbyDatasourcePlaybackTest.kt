@@ -18,6 +18,7 @@ import kotlinx.coroutines.test.runTest
 import me.paxton.yanamix.datasource.api.DatasourceAuthSession
 import me.paxton.yanamix.datasource.api.DatasourceAuthState
 import me.paxton.yanamix.datasource.api.DatasourceError
+import me.paxton.yanamix.datasource.api.DatasourcePlaybackRequest
 import me.paxton.yanamix.datasource.api.DatasourceResult
 import me.paxton.yanamix.datasource.api.DatasourceUser
 import me.paxton.yanamix.datasource.api.PlaybackDelivery
@@ -43,7 +44,7 @@ class EmbyDatasourcePlaybackTest {
             requestedBody = body
         }
 
-        val result = datasource.playback(session(), ref)
+        val result = datasource.playback(session(), DatasourcePlaybackRequest(ref))
 
         val success = assertIs<DatasourceResult.Success<me.paxton.yanamix.datasource.api.DatasourcePlayback>>(result)
         val playback = success.value
@@ -72,7 +73,7 @@ class EmbyDatasourcePlaybackTest {
     fun playbackMapsTranscodeResponse() = runTest {
         val datasource = datasourceWith(transcodePlaybackInfoResponse)
 
-        val result = datasource.playback(session(), ref)
+        val result = datasource.playback(session(), DatasourcePlaybackRequest(ref))
 
         val success = assertIs<DatasourceResult.Success<me.paxton.yanamix.datasource.api.DatasourcePlayback>>(result)
         val source = success.value.sources.first()
@@ -87,7 +88,7 @@ class EmbyDatasourcePlaybackTest {
     fun playbackWithoutTokenReturnsInvalidSession() = runTest {
         val datasource = datasourceWith(directPlaybackInfoResponse)
 
-        val result = datasource.playback(session(accessToken = null), ref)
+        val result = datasource.playback(session(accessToken = null), DatasourcePlaybackRequest(ref))
 
         val failure = assertIs<DatasourceResult.Failure>(result)
         assertIs<DatasourceError.InvalidSession>(failure.error)
@@ -97,7 +98,7 @@ class EmbyDatasourcePlaybackTest {
     fun playbackErrorCodeReturnsResponseFailure() = runTest {
         val datasource = datasourceWith("""{ "ErrorCode": "NoCompatibleStream", "MediaSources": [] }""")
 
-        val result = datasource.playback(session(), ref)
+        val result = datasource.playback(session(), DatasourcePlaybackRequest(ref))
 
         val failure = assertIs<DatasourceResult.Failure>(result)
         assertIs<DatasourceError.ResponseFailure>(failure.error)

@@ -167,3 +167,31 @@
 - **第三阶段（P2）**：Dolby Vision/Atmos、跳过片头片尾、Trickplay 预览、Live TV、投屏、预加载、逐帧/AB 循环等增强项。
 
 > 备注：DeviceProfile 与服务器交互的具体 API 字段建议以目标 Emby Server 版本的官方文档/Swagger 为准，不同版本接口可能略有差异。
+
+## Stage 6.2 公共能力字段审计
+
+Stage 6.2 已将 MVP/P0 能力拆到 Yanamix 自有公共字段，字段同时存在于 `video-player-api` 的播放器侧 profile 与 `datasource-api` 的 datasource-neutral playback profile。二者通过 `shared:data` mapper 转换，`datasource-api` 不依赖播放器 API，Emby DTO 仍只允许存在于 `datasource/emby` 内部。
+
+| 能力域 | 公共字段 |
+|---|---|
+| 容器 | `PlayerPlaybackProfile.containers` / `DatasourcePlaybackProfile.containers`：MKV/MKA、MP4/M4V/MOV、MPEG-TS/M2TS，并保留 WebM、AVI、FLV、ASF 扩展位 |
+| 视频 decode | `video.decoders`：H.264、HEVC 8bit、HEVC 10bit，并保留 VP9、AV1、MPEG-2、MPEG-4 ASP、VC-1；字段表示“能 decode”，不把硬解是否成功作为 PlaybackInfo 前置门槛 |
+| 硬件解码 | `video.hardwareAcceleration`：Android MediaCodec、Windows D3D11VA/DXVA2、Linux VAAPI/VDPAU、NVDEC；仅表达后端可尝试的硬解路径，不作为弱设备性能 gating |
+| 音频 | `audio.decoders` 与 `audio.passthrough` 分开：AAC、MP3、AC3、EAC3、DTS、FLAC、Opus、Vorbis、ALAC、TrueHD；不把“不做 passthrough”误写成“不能 decode” |
+| 字幕 | `subtitles.profiles`：SRT、WebVTT、ASS/SSA、PGS、VobSub/DVDSub/DVBSub 与 `Embedded`、`ExternalUrl`、`HlsSegment`、`BurnInRequired` delivery；PGS 必须显式表达支持直渲或烧录要求 |
+| 网络 | `network.protocols`、`supportsCustomHttpHeaders`、`supportsRangeSeek`：HTTP/HTTPS、HLS、自定义 header、Range seek |
+| 控制 | `controls` 与播放器既有布尔能力映射：play/pause/stop、seek/resume、音轨/字幕轨/视频轨/source 选择、倍速 |
+| Surface | `surface.supportedHosts` / `renderPaths`：Android surface、desktop child window、desktop OpenGL render target；Windows spike 当前只验证 desktop child window，Android 仍未验证 |
+| 事件 | `events`：state、position、buffering、tracks、source、surface、seek completed、pause checkpoint |
+
+当前验证边界：
+
+- Windows Desktop spike 已验证 `SwingPanel` + AWT heavyweight child window + `--wid` 的 surface 路径、seek、pause/play 与 wakeup callback 到 Flow 桥接。
+- Android libmpv surface、decode、headers 与 HDR 行为仍未验证；Stage 6.2 只能建模公共字段，不得把 Android 能力视为已通过。
+- Emby `DeviceProfile` DTO / mapper 属于 Stage 6.3，必须继续以本节字段为输入，不得在 datasource 内硬编码 mpv 能力。
+
+## Revision History
+
+| Date | Version | Change | Reason |
+|---|---|---|---|
+| 2026-06-10 | v1.1 | 补充 Stage 6.2 公共能力字段审计结果 | 阶段 6.2 需要把 MVP/P0 能力拆到 `video-player-api` 与 datasource-neutral profile，供后续 Emby DeviceProfile mapper 使用 |

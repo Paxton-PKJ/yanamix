@@ -135,6 +135,85 @@ class VideoPlayerApiContractTest {
         assertEquals(mapOf("X-Test-Header" to "required"), source.requiredHttpHeaders)
     }
 
+    @Test
+    fun capabilitiesCanRepresentStageSixPlaybackProfile() {
+        val capabilities = PlayerCapabilities(
+            supportsSeek = true,
+            supportsMultipleAudioTracks = true,
+            supportsMultipleSubtitleTracks = true,
+            supportsExternalSubtitles = true,
+            supportsSourceSelection = true,
+            supportsSurfaceBinding = true,
+            playbackProfile = PlayerPlaybackProfile(
+                containers = setOf(PlayerMediaContainer.Mkv, PlayerMediaContainer.Mp4, PlayerMediaContainer.MpegTs),
+                video = PlayerVideoCapabilities(
+                    decoders = setOf(PlayerVideoDecoder.H264, PlayerVideoDecoder.Hevc10Bit),
+                    hardwareAcceleration = setOf(PlayerHardwareAcceleration.WindowsD3d11va),
+                ),
+                audio = PlayerAudioCapabilities(
+                    decoders = setOf(
+                        PlayerAudioCodec.Aac,
+                        PlayerAudioCodec.Eac3,
+                        PlayerAudioCodec.Dts,
+                        PlayerAudioCodec.Flac,
+                        PlayerAudioCodec.Opus,
+                    ),
+                    passthrough = emptySet(),
+                ),
+                subtitles = PlayerSubtitleCapabilities(
+                    profiles = setOf(
+                        PlayerSubtitleProfile(
+                            PlayerSubtitleFormat.Ass,
+                            setOf(PlayerSubtitleDelivery.Embedded, PlayerSubtitleDelivery.ExternalUrl),
+                        ),
+                        PlayerSubtitleProfile(
+                            PlayerSubtitleFormat.Pgs,
+                            setOf(PlayerSubtitleDelivery.Embedded),
+                        ),
+                    ),
+                ),
+                network = PlayerNetworkCapabilities(
+                    protocols = setOf(PlayerStreamingProtocol.Http, PlayerStreamingProtocol.Https, PlayerStreamingProtocol.Hls),
+                    supportsCustomHttpHeaders = true,
+                    supportsRangeSeek = true,
+                ),
+            ),
+            surfaceCapabilities = PlayerSurfaceCapabilities(
+                supportedHosts = setOf(PlayerSurfaceHost.DesktopChildWindow),
+                renderPaths = setOf(PlayerRenderPath.DesktopChildWindow),
+            ),
+            eventCapabilities = PlayerEventCapabilities(
+                supportsBufferingChanged = true,
+                supportsTracksChanged = true,
+                supportsSurfaceChanged = true,
+                supportsSeekCompleted = true,
+                supportsPauseCheckpoint = true,
+            ),
+        )
+
+        assertEquals(true, capabilities.playbackProfile.network.supportsCustomHttpHeaders)
+        assertEquals(true, capabilities.playbackProfile.network.supportsRangeSeek)
+        assertEquals(emptySet(), capabilities.playbackProfile.audio.passthrough)
+        assertEquals(setOf(PlayerSurfaceHost.DesktopChildWindow), capabilities.surfaceCapabilities.supportedHosts)
+        assertEquals(true, capabilities.eventCapabilities.supportsSeekCompleted)
+        assertEquals(true, capabilities.eventCapabilities.supportsPauseCheckpoint)
+    }
+
+    @Test
+    fun surfaceAndEventContractsCanRepresentDesktopHostSeekAndPause() {
+        val surface = FakePlayerSurface()
+        val position = PlayerPosition(42.seconds)
+        val events = listOf(
+            PlayerEvent.SeekCompleted(position),
+            PlayerEvent.PauseCheckpoint(position),
+        )
+
+        assertEquals(PlayerSurfacePlatform.Test, surface.descriptor.platform)
+        assertEquals(PlayerSurfaceHost.TestSurface, surface.descriptor.host)
+        assertIs<PlayerEvent.SeekCompleted>(events[0])
+        assertIs<PlayerEvent.PauseCheckpoint>(events[1])
+    }
+
     private fun <T> runSuspend(block: suspend () -> T): T {
         var outcome: Result<T>? = null
         block.startCoroutine(
@@ -325,5 +404,10 @@ class VideoPlayerApiContractTest {
         private fun success(): PlayerResult.Success<Unit> = PlayerResult.Success(Unit)
     }
 
-    private class FakePlayerSurface : PlayerSurface
+    private class FakePlayerSurface : PlayerSurface {
+        override val descriptor: PlayerSurfaceDescriptor = PlayerSurfaceDescriptor(
+            platform = PlayerSurfacePlatform.Test,
+            host = PlayerSurfaceHost.TestSurface,
+        )
+    }
 }

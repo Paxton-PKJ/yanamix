@@ -32,7 +32,10 @@ interface MediaDatasource {
 
     suspend fun details(session: DatasourceAuthSession, ref: MediaRef): DatasourceResult<MediaDetail>
 
-    suspend fun playback(session: DatasourceAuthSession, ref: MediaRef): DatasourceResult<DatasourcePlayback>
+    suspend fun playback(
+        session: DatasourceAuthSession,
+        request: DatasourcePlaybackRequest,
+    ): DatasourceResult<DatasourcePlayback>
 
     fun playbackReporter(session: DatasourceAuthSession): DatasourcePlaybackReporter?
 }

@@ -3,6 +3,7 @@ package me.paxton.yanamix.data.playback
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertIs
+import kotlin.test.assertTrue
 import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.test.runTest
@@ -15,9 +16,17 @@ import me.paxton.yanamix.datasource.api.DatasourceError
 import me.paxton.yanamix.datasource.api.DatasourceIdentity
 import me.paxton.yanamix.datasource.api.DatasourceId
 import me.paxton.yanamix.datasource.api.DatasourceKind
+import me.paxton.yanamix.datasource.api.DatasourceAudioCodec
+import me.paxton.yanamix.datasource.api.DatasourceMediaContainer
 import me.paxton.yanamix.datasource.api.DatasourcePlayback
+import me.paxton.yanamix.datasource.api.DatasourcePlaybackRequest
 import me.paxton.yanamix.datasource.api.DatasourcePlaybackReporter
 import me.paxton.yanamix.datasource.api.DatasourceResult
+import me.paxton.yanamix.datasource.api.DatasourceStreamingProtocol
+import me.paxton.yanamix.datasource.api.DatasourceSubtitleDelivery
+import me.paxton.yanamix.datasource.api.DatasourceSubtitleFormat
+import me.paxton.yanamix.datasource.api.DatasourceSurfaceHost
+import me.paxton.yanamix.datasource.api.DatasourceVideoDecoder
 import me.paxton.yanamix.datasource.api.MediaDatasource
 import me.paxton.yanamix.datasource.api.PagedResult
 import me.paxton.yanamix.domain.error.DomainResult
@@ -42,6 +51,7 @@ import me.paxton.yanamix.playback.testing.FakePlaybackReporter
 import me.paxton.yanamix.playback.testing.PlaybackTestMediaPlayerFactory
 import me.paxton.yanamix.playback.testing.datasourcePlaybackFixture
 import me.paxton.yanamix.playback.testing.directPlaybackSourceFixture
+import me.paxton.yanamix.playback.testing.mpvDesktopPlayerCapabilitiesFixture
 import me.paxton.yanamix.platform.api.storage.SettingsStore
 import me.paxton.yanamix.platform.api.storage.TokenStore
 
@@ -64,9 +74,66 @@ class RealPlaybackUseCaseTest {
         assertEquals(null, prepared.resumePosition)
         assertEquals(1, datasource.playbackCalls)
         assertEquals("token-1", datasource.playbackSessions.single().accessToken)
+        assertEquals(mediaRef, datasource.playbackRequests.single().ref)
         assertEquals(0, reporter.starts.size)
         assertEquals(0, reporter.progresses.size)
         assertEquals(0, reporter.stops.size)
+    }
+
+    @Test
+    fun preparePassesCurrentPlayerProfileToDatasourcePlaybackRequest() = runTest {
+        val datasource = FakePlaybackDatasource()
+        val useCase = useCase(
+            datasource = datasource,
+            playerFactory = PlaybackTestMediaPlayerFactory(
+                capabilities = mpvDesktopPlayerCapabilitiesFixture(),
+            ),
+        )
+
+        val result = useCase.prepare(PlaybackPrepareRequest(mediaRef, resume = false))
+
+        assertIs<DomainResult.Success<PreparedPlayback>>(result)
+        val profile = datasource.playbackRequests.single().profile
+        assertEquals(
+            setOf(
+                DatasourceMediaContainer.Mkv,
+                DatasourceMediaContainer.Mka,
+                DatasourceMediaContainer.Mp4,
+                DatasourceMediaContainer.M4v,
+                DatasourceMediaContainer.Mov,
+                DatasourceMediaContainer.MpegTs,
+                DatasourceMediaContainer.M2ts,
+            ),
+            profile.containers,
+        )
+        assertTrue(DatasourceVideoDecoder.Hevc10Bit in profile.video.decoders)
+        assertTrue(DatasourceAudioCodec.Dts in profile.audio.decoders)
+        assertTrue(DatasourceAudioCodec.Flac in profile.audio.decoders)
+        assertTrue(profile.audio.passthrough.isEmpty())
+        assertTrue(
+            profile.subtitles.profiles.any { subtitle ->
+                subtitle.format == DatasourceSubtitleFormat.Pgs &&
+                    DatasourceSubtitleDelivery.Embedded in subtitle.deliveries
+            },
+        )
+        assertEquals(
+            setOf(
+                DatasourceStreamingProtocol.Http,
+                DatasourceStreamingProtocol.Https,
+                DatasourceStreamingProtocol.Hls,
+            ),
+            profile.network.protocols,
+        )
+        assertEquals(true, profile.network.supportsCustomHttpHeaders)
+        assertEquals(true, profile.network.supportsRangeSeek)
+        assertEquals(true, profile.controls.supportsPlayPause)
+        assertEquals(true, profile.controls.supportsStop)
+        assertEquals(true, profile.controls.supportsSeek)
+        assertEquals(true, profile.controls.supportsResume)
+        assertEquals(true, profile.controls.supportsAudioTrackSelection)
+        assertTrue(DatasourceSurfaceHost.DesktopChildWindow in profile.surface.supportedHosts)
+        assertEquals(true, profile.events.supportsSeekCompleted)
+        assertEquals(true, profile.events.supportsPauseCheckpoint)
     }
 
     @Test
@@ -165,6 +232,7 @@ class RealPlaybackUseCaseTest {
     private suspend fun useCase(
         datasource: MediaDatasource,
         writeSession: Boolean = true,
+        playerFactory: PlaybackTestMediaPlayerFactory = PlaybackTestMediaPlayerFactory(),
     ): RealPlaybackUseCase {
         val settingsStore = MemorySettingsStore()
         val tokenStore = MemoryTokenStore()
@@ -177,7 +245,7 @@ class RealPlaybackUseCaseTest {
             sessionManager = DefaultPlaybackSessionManager(
                 sessionIdFactory = { me.paxton.yanamix.domain.id.PlaybackSessionId("session-1") },
             ),
-            playerFactory = PlaybackTestMediaPlayerFactory(),
+            playerFactory = playerFactory,
         )
     }
 
@@ -215,6 +283,7 @@ class RealPlaybackUseCaseTest {
         var playbackCalls = 0
         var detailsCalls = 0
         val playbackSessions = mutableListOf<DatasourceAuthSession>()
+        val playbackRequests = mutableListOf<DatasourcePlaybackRequest>()
 
         override suspend fun testConnection(request: DatasourceConnectionRequest): DatasourceResult<Unit> = DatasourceResult.Success(Unit)
         override suspend fun authenticate(request: DatasourceAuthRequest): DatasourceResult<DatasourceAuthSession> = unsupported()
@@ -228,9 +297,13 @@ class RealPlaybackUseCaseTest {
             detailsCalls += 1
             return DatasourceResult.Success(detail)
         }
-        override suspend fun playback(session: DatasourceAuthSession, ref: MediaRef): DatasourceResult<DatasourcePlayback> {
+        override suspend fun playback(
+            session: DatasourceAuthSession,
+            request: DatasourcePlaybackRequest,
+        ): DatasourceResult<DatasourcePlayback> {
             playbackCalls += 1
             playbackSessions += session
+            playbackRequests += request
             return playbackResult
         }
         override fun playbackReporter(session: DatasourceAuthSession): DatasourcePlaybackReporter? = reporter

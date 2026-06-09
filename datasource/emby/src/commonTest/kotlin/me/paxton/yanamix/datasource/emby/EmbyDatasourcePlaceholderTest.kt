@@ -10,6 +10,7 @@ import kotlin.test.assertTrue
 import me.paxton.yanamix.datasource.api.DatasourceAuthSession
 import me.paxton.yanamix.datasource.api.DatasourceAuthState
 import me.paxton.yanamix.datasource.api.DatasourceError
+import me.paxton.yanamix.datasource.api.DatasourcePlaybackRequest
 import me.paxton.yanamix.datasource.api.DatasourceUser
 import me.paxton.yanamix.datasource.api.DatasourceId
 import me.paxton.yanamix.datasource.api.DatasourceKind
@@ -103,7 +104,7 @@ class EmbyDatasourcePlaceholderTest {
 
     @Test
     fun playbackWithoutTokenReturnsInvalidSession() {
-        val result = runSuspend { datasource.playback(fakeSession(), mediaRef) }
+        val result = runSuspend { datasource.playback(fakeSession(), DatasourcePlaybackRequest(mediaRef)) }
         assertIs<DatasourceResult.Failure>(result)
         assertIs<DatasourceError.InvalidSession>(result.error)
     }

@@ -20,5 +20,5 @@ class FakeMediaPlayerFactory(
         supportsSurfaceBinding = true,
     )
 
-    override suspend fun createPlayer(): MediaPlayer = FakeMediaPlayer(duration = duration)
+    override suspend fun createPlayer(): MediaPlayer = FakeMediaPlayer(duration = duration, capabilities = capabilities)
 }

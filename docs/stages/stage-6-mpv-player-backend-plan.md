@@ -1,6 +1,6 @@
 # Yanamix 阶段 6：mpv 真实播放器后端开发计划
 
-本文基于 `docs/01-initial-project-structure.md`、`docs/02-development-order.md`、`docs/stages/stage-5-playback-business-plan.md`、`docs/stage-follow-ups.md`、`docs/architecture/02-emby-player-capabilities.md`、`docs/protocols/01-emby.md`、ADR-0004、ADR-0012、ADR-0013、ADR-0014、ADR-0015 与 ADR-0016，指导 Yanamix 阶段 6「mpv 真实播放器后端」开发。
+本文基于 `docs/01-initial-project-structure.md`、`docs/02-development-order.md`、`docs/stages/stage-5-playback-business-plan.md`、`docs/stage-follow-ups.md`、`docs/architecture/02-emby-player-capabilities.md`、`docs/protocols/01-emby.md`、ADR-0004、ADR-0012、ADR-0013、ADR-0014、ADR-0015、ADR-0016 与 ADR-0017，指导 Yanamix 阶段 6「mpv 真实播放器后端」开发。
 
 ## 1. 阶段目标
 
@@ -58,9 +58,10 @@ feature/player
 - ADR-0014：默认播放器后端改为 mpv
 - ADR-0015：播放器能力与 Emby DeviceProfile 边界
 - ADR-0016：libmpv 原生接入 Spike、渲染线程与发布许可门禁
+- ADR-0017：Windows spike 后先推进 5.2 契约建模，Android 验证仍保留为 Stage 6 完成门禁
 - ADR-0005：已标记为已废弃 / Superseded
 
-本文的 `Current Plan` 是阶段 6 当前有效依据。若旧阶段计划、旧 ADR 或 `docs/02-development-order.md` 中仍出现 MediaMP 作为默认阶段六路径的历史描述，以本文、ADR-0014、ADR-0015 和 ADR-0016 为准；若实现过程中发现冲突，必须先更新对应文档并记录 Revision History。
+本文的 `Current Plan` 是阶段 6 当前有效依据。若旧阶段计划、旧 ADR 或 `docs/02-development-order.md` 中仍出现 MediaMP 作为默认阶段六路径的历史描述，以本文、ADR-0014、ADR-0015、ADR-0016 和 ADR-0017 为准；若实现过程中发现冲突，必须先更新对应文档并记录 Revision History。
 
 ## 4. 开发边界
 
@@ -97,6 +98,8 @@ feature/player
 > v1.1：见 ADR-0016。旧的“先做 5.1 契约审计与能力建模，再实现 mpv 后端”的顺序已被局部替代。Stage 6 现在必须先做 libmpv 原生接入 spike，用真实 Android 与至少一端 desktop 的渲染、headers、direct/HLS、线程和 license 结果反向校准 capability / surface / event 契约。
 >
 > v1.2：见 ADR-0016。5.1 spike 不只是“供料”步骤，也是一道 go/no-go 决策门禁。若 spike 暴露硬阻塞，必须按 5.1 决策分支处理，不能把“记录阻塞”当作 Stage 6 继续推进或完成的依据。spike 代码默认一次性废弃，生产 backend 基于定型后的公共契约重写。
+>
+> v1.3：见 ADR-0017。Windows Desktop spike 已给出 `--wid` surface、event bridge、seek/pause 和 license 基础结论；Android spike 暂缓。允许 5.2 先完成 datasource-neutral profile、PlaybackInfo request 和 shared:data mapper，但 Android 相关能力不得视为已验证，Stage 6 完成门禁与 Android backend 前置验证不变。
 
 ### 5.1 libmpv 原生接入与渲染 Spike
 
@@ -143,6 +146,32 @@ feature/player
 - spike report 包含 go/no-go 结论、阻塞分类、采用的渲染路径、被放弃路径和 spike 代码处置结论。
 - Stage 6 后续 capability / surface / event 契约必须引用 spike 结论。
 - license 决策已有明确记录；未完成 license 决策时不得进入“可发布完成”判断。
+#### 5.1 执行留痕
+
+##### v1.4 （2026-06-10）
+
+状态：5.1 已完成 Windows Desktop spike 留痕，但未满足原 5.1 全量完成标准。Android 真机 spike 仍未完成，继续作为 Stage 6 完成门禁；本记录不表示 Stage 6 可进入 Stage 7。
+
+已完成范围：
+
+- Windows Desktop libmpv 初始化、JNA 控制面、`SwingPanel` + AWT heavyweight `Canvas` + `--wid` 嵌入路径验证。
+- Windows Desktop seek、pause/play、wakeup callback 到 coroutine / Flow 桥接验证。
+- Windows Desktop HDR passthrough 与 SDR tone-map 配置档记录。
+- Windows Desktop native dependency 来源与 LGPL dev 包 license 观察记录。
+- spike 代码处置结论：代码保留在 ignored spike runtime 路径，不提升为生产 `video-player-backend-mpv`。
+
+未完成范围：
+
+- Android 真机 libmpv 初始化、首帧、direct/HLS、headers、surface 与 native packaging 验证未完成。
+- Linux desktop 真实验证未完成。
+- 桌面 HLS/transcode seek、外挂字幕请求 header 与 release-license 审计仍需后续验证或审计，不计入本次已完成范围。
+- Android 相关 capability / surface / event 能力不得视为已验证。
+
+证据：
+
+- spike report：`docs/spikes/stage-6.1-libmpv-native-render-validation.md`
+- 继续推进 5.2 的边界决策：ADR-0017 `docs/adr/0017-stage-6-contract-modeling-after-windows-spike.md`
+- Stage 6 完成门禁仍见本文第 8 节和第 9 节。
 
 ### 5.2 契约审计与能力建模
 
@@ -171,6 +200,40 @@ feature/player
 - 公共能力类型不包含 Emby DTO、mpv command/property/event/native handle。
 - surface / event 契约能表达 5.1 spike 中确认的渲染路径、线程限制、seek 和 pause 语义。
 - DeviceProfile 编码声明与 hwdec 成败解耦；弱设备性能 gating 不进入 Stage 6 P0，后续若需要按设备档位转码，记录到 Stage 8 follow-up。
+
+#### 5.2 执行留痕
+
+##### v1.4（2026-06-10）
+
+状态：5.2 已完成。公共能力模型、datasource-neutral playback profile、`shared:data` mapper 与测试已落地；Emby `DeviceProfile` DTO / mapper 未实现，按计划留到 5.3。
+
+已完成范围：
+
+- `video-player-api` 新增结构化能力表达：`PlayerPlaybackProfile`、容器、视频 decode、硬解路径、音频 decode / passthrough、字幕 delivery、网络、surface 与 event 能力。
+- `PlayerCapabilities` 扩展 `playbackProfile`、`surfaceCapabilities`、`eventCapabilities`；`PlayerSurface` 增加 backend-neutral descriptor；`PlayerEvent` 增加 `SeekCompleted` 与 `PauseCheckpoint`。
+- `datasource-api` 新增 `DatasourcePlaybackRequest` 与 `DatasourcePlaybackProfile`，并把 `MediaDatasource.playback` 改为接收 request。
+- `shared:data` 新增 `PlayerCapabilities -> DatasourcePlaybackProfile` mapper，`RealPlaybackUseCase.prepare` 已使用当前 `MediaPlayerFactory.capabilities` 构造 playback request。
+- fake/test 后端 profile 保持明确：fake 默认不伪装 mpv 能力，真实 DeviceProfile 相关测试使用 `mpvDesktopPlayerCapabilitiesFixture`。
+- `docs/architecture/02-emby-player-capabilities.md` 已补 Stage 6.2 公共能力字段审计。
+
+验证：
+
+- Windows Gradle 命令：
+
+```powershell
+.\gradlew.bat :shared:video-player:video-player-api:allTests :datasource:datasource-api:allTests :shared:data:allTests :datasource:emby:allTests :shared:video-player:video-player-backend-fake:allTests --console=plain
+```
+
+- 结果：`BUILD SUCCESSFUL in 1m 17s`，50 个 actionable tasks。
+- 边界扫描结果：`video-player-api` 未命中 `DeviceProfile` / `Emby` / `mpv` 公共类型；`shared:data` 未命中 Emby DTO / DeviceProfile / Emby endpoint；mpv 命名只出现在测试 fixture `mpvDesktopPlayerCapabilitiesFixture`。
+
+证据：
+
+- 公共播放器 profile：`shared/video-player/video-player-api/src/commonMain/kotlin/me/paxton/yanamix/videoplayer/api/PlayerPlaybackProfile.kt`
+- datasource-neutral profile：`datasource/datasource-api/src/commonMain/kotlin/me/paxton/yanamix/datasource/api/DatasourcePlaybackProfile.kt`
+- data mapper：`shared/data/src/commonMain/kotlin/me/paxton/yanamix/data/playback/PlayerPlaybackProfileMapper.kt`
+- prepare 接线：`shared/data/src/commonMain/kotlin/me/paxton/yanamix/data/playback/RealPlaybackUseCase.kt`
+- contract tests：`shared/video-player/video-player-api/src/commonTest/kotlin/me/paxton/yanamix/videoplayer/api/VideoPlayerApiContractTest.kt`、`datasource/datasource-api/src/commonTest/kotlin/me/paxton/yanamix/datasource/api/DatasourceContractTest.kt`、`shared/data/src/commonTest/kotlin/me/paxton/yanamix/data/playback/RealPlaybackUseCaseTest.kt`
 
 ### 5.3 Emby DeviceProfile 与播放协商
 
@@ -436,14 +499,15 @@ Select-String -Path shared\**\*.kt,datasource\**\*.kt -Pattern "timeout|Timeout|
 - [ ] ADR-0014 已接受，ADR-0005 已标记 Superseded。
 - [ ] ADR-0015 已接受，播放器能力与 DeviceProfile 边界已落地。
 - [ ] ADR-0016 已接受，libmpv spike、线程模型和 license gate 已落地。
+- [x] ADR-0017 已接受，5.2 契约建模边界已落地，Android 验证仍保留为 Stage 6 完成门禁。
 - [ ] Android 真机 libmpv spike 已完成：初始化、首帧、direct、HLS、headers。
 - [ ] Windows 或 Linux desktop libmpv spike 已完成：初始化、渲染路径、首帧、direct、HLS、headers。
 - [ ] spike report 已记录 native dependency 来源、ABI/OS、渲染路径、线程模型、HLS seek、外挂字幕 header 和 license 结论。
 - [ ] spike report 已给出 go/no-go 结论；非 Go 结果已按计划分支处理或新建 Stage Change Proposal。
 - [ ] spike 代码已废弃，或复用部分已按生产边界重写/评审并通过边界扫描。
-- [ ] `video-player-api` 能力 / surface / event 契约已满足真实 mpv 后端需要。
-- [ ] `datasource-api` playback request/profile 已实现并测试。
-- [ ] `shared:data` 会把当前播放器能力传入 datasource playback。
+- [x] `video-player-api` 能力 / surface / event 契约已满足 5.2 建模需要；后续 Android spike 若推翻假设需再修订。
+- [x] `datasource-api` playback request/profile 已实现并测试。
+- [x] `shared:data` 会把当前播放器能力传入 datasource playback。
 - [ ] `datasource/emby` DeviceProfile mapper 已实现并测试。
 - [ ] DeviceProfile mapper 覆盖 PGS subtitle delivery、宽音频 decode、TranscodingProfiles、CodecProfiles。
 - [ ] DeviceProfile 视频编码声明按 decode 能力建模，未把硬解是否成功作为 PlaybackInfo 前置门槛。
@@ -479,3 +543,5 @@ Select-String -Path shared\**\*.kt,datasource\**\*.kt -Pattern "timeout|Timeout|
 | 2026-06-09 | v1.0 | 创建阶段 6 mpv 真实播放器后端开发计划 | 用户明确决定阶段六不使用 MediaMP，改用 mpv，并要求 Android、Windows、Linux 三端通过 `video-player-backend-mpv` 暴露统一调用接口；同时需满足 Emby 播放器能力清单与 Stage 5 播放上报边界 |
 | 2026-06-09 | v1.1 | 将 libmpv 原生接入 spike 前置为契约定型门禁，并补充渲染线程、DeviceProfile、HLS seek、license 与三端 gate | 见 ADR-0016；libmpv 原生分发、Compose Desktop 渲染嵌入、event/render 线程、PGS/audio profile、transcode seek 和 license 是 Stage 6 最大不确定性，必须先验证再定公共 API |
 | 2026-06-09 | v1.2 | 补充 spike go/no-go 决策分支、spike 代码处置规则，并明确 DeviceProfile 编码声明按 decode 能力建模 | 见 ADR-0015 / ADR-0016；spike 需要能触发廉价转向，快脏 spike 代码不得绕过生产边界，硬解可用性不应在 PlaybackInfo 前把可 decode 内容保守转码 |
+| 2026-06-10 | v1.3 | 允许基于 Windows Desktop spike 先完成 5.2 datasource-neutral 契约建模，同时保留 Android 验证为 Stage 6 完成门禁 | 见 ADR-0017；当前 spike 已验证 Windows `--wid` surface 与 event bridge，但 Android 暂缓，公共 profile 可先落地，Android 能力不得宣称已验证 |
+| 2026-06-10 | v1.4 | 补充 5.1 Windows Desktop spike 执行留痕、5.2 契约建模完成留痕，并更新 5.2 相关检查清单 | 用户指出 5.1 / 5.2 缺少完成留痕；补齐证据路径、验证命令、未完成门禁和局部检查项状态 |

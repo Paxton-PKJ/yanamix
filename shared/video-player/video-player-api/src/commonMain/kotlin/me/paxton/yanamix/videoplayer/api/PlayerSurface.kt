@@ -1,6 +1,14 @@
 package me.paxton.yanamix.videoplayer.api
 
-interface PlayerSurface
+interface PlayerSurface {
+    val descriptor: PlayerSurfaceDescriptor
+        get() = PlayerSurfaceDescriptor()
+}
+
+data class PlayerSurfaceDescriptor(
+    val platform: PlayerSurfacePlatform = PlayerSurfacePlatform.Unknown,
+    val host: PlayerSurfaceHost = PlayerSurfaceHost.Unknown,
+)
 
 @JvmInline
 value class PlayerSurfaceHandle(val value: String)
