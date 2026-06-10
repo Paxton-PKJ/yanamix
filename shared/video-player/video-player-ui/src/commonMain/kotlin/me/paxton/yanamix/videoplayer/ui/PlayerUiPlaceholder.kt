@@ -115,6 +115,7 @@ fun VideoPlayerUi(
                 message = playerError?.message ?: commandError?.message ?: "播放器发生错误",
             )
             else -> PlayerSurfaceContent(
+                player = player,
                 media = media,
                 state = playerState,
                 position = position,
@@ -122,6 +123,10 @@ fun VideoPlayerUi(
                 tracks = tracks,
                 selected = selected,
                 commandError = commandError,
+                onSurfaceError = { error ->
+                    playerError = error
+                    commandError = error
+                },
                 onExit = onExit,
                 onPlayPause = {
                     if (playerState == PlayerState.Playing) {
@@ -144,6 +149,7 @@ fun VideoPlayerUi(
 
 @Composable
 private fun PlayerSurfaceContent(
+    player: MediaPlayer,
     media: PlayerMedia,
     state: PlayerState,
     position: PlayerPosition,
@@ -151,6 +157,7 @@ private fun PlayerSurfaceContent(
     tracks: PlayerTracks,
     selected: SelectedTrackState,
     commandError: PlayerError?,
+    onSurfaceError: (PlayerError) -> Unit,
     onExit: () -> Unit,
     onPlayPause: () -> Unit,
     onSeek: (Duration) -> Unit,
@@ -166,6 +173,12 @@ private fun PlayerSurfaceContent(
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.surface),
     ) {
+        PlayerSurfaceHost(
+            player = player,
+            onError = onSurfaceError,
+            modifier = Modifier.fillMaxSize(),
+        )
+
         PlaybackStateBanner(
             state = state,
             buffering = buffering,

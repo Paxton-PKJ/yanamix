@@ -424,6 +424,33 @@ feature/player
 - surface 失败显式进入 `PlayerError.SurfaceBindingFailed`，不静默黑屏。
 - event loop、wakeup callback、render thread、Flow collector 的线程边界有实现说明和测试 / 冒烟记录。
 
+#### 5.5 执行留痕
+
+##### v1.8（2026-06-10）
+
+状态：5.5 已完成实现级验证。Android / desktop surface carrier、Compose surface host、backend-mpv surface 生命周期和事件 Flow dispatcher 边界已落地；真实 Android / Windows native engine 冒烟、libmpv render API 首帧和真实 wakeup callback 仍按 5.9 阶段门禁验证，不因本记录视为 Stage 6 全量完成。
+
+已完成范围：
+
+- `video-player-api` 在平台 source set 增加 backend-neutral carrier：Android 为 `AndroidPlayerSurface(android.view.Surface)`，desktop 为 `DesktopOpenGlPlayerSurface(DesktopOpenGlRenderTarget)`；公共 API 不暴露 mpv command / property / event / native handle。
+- `video-player-ui` 增加 `PlayerSurfaceHost` expect/actual：Android 使用 `SurfaceView` 创建 Android surface，desktop 使用 desktop render target carrier 并提供 render-thread dispatcher；UI 只调用 `MediaPlayer.bindSurface` / `unbindSurface`，不依赖 `video-player-backend-mpv`。
+- `VideoPlayerUi` 把平台 surface host 放入播放区域，并把 surface bind / unbind 失败显式显示为 `PlayerError.SurfaceBindingFailed`，不静默黑屏。
+- `video-player-backend-mpv` 校验 surface descriptor 与当前 runtime capabilities；unsupported / unknown surface 会在调用 engine 前失败并进入 `SurfaceBindingFailed`。
+- `MpvMediaPlayer` 管理 active surface handle：首次 bind、尺寸变化导致的二次 bind、显式 unbind、player release 都会走清晰的 bind / unbind / release 顺序。
+- `MpvEventAdapter` 使用可注入 dispatcher 将 engine event Flow 与 collector 隔离；event bridge 不在 render target dispatcher 内执行。
+
+验证：
+
+- Windows Gradle 命令：
+
+```powershell
+.\gradlew.bat :shared:video-player:video-player-api:allTests :shared:video-player:video-player-ui:allTests :shared:video-player:video-player-backend-mpv:allTests --console=plain
+.\gradlew.bat :shared:video-player:video-player-backend-mpv:allTests :shared:video-player:video-player-api:compileAndroidMain :shared:video-player:video-player-ui:compileAndroidMain :shared:video-player:video-player-backend-mpv:compileAndroidMain --console=plain
+```
+
+- 结果：两组命令均 `BUILD SUCCESSFUL`。
+- 测试证据：`shared/video-player/video-player-backend-mpv/src/commonTest/kotlin/me/paxton/yanamix/videoplayer/backend/mpv/MpvSurfaceBindingTest.kt` 覆盖 Android / desktop surface bind / unbind、unknown surface、unsupported host、二次 bind 前解绑、release 前解绑、surface bind failure；`MpvEventAdapterTest.kt` 覆盖 dispatcher 注入的 Flow 桥接。
+
 ### 5.6 媒体加载、headers、source/track 控制与 transcode seek
 
 目标：让 `PlayerMedia` 的真实信息进入 mpv，而不是只调用一个 URL。
@@ -635,8 +662,8 @@ Select-String -Path shared\**\*.kt,datasource\**\*.kt -Pattern "timeout|Timeout|
 - [ ] mpv 后端 Android engine 已实现并冒烟。
 - [ ] mpv 后端 Windows desktop engine 已实现并冒烟。
 - [x] 已废弃 / Superseded：mpv 后端 Linux desktop engine 在当前 Stage 6 实现并冒烟。当前按 ADR-0018 不提供也不测试 Linux；后续恢复事项已记录。
-- [ ] surface bind / unbind / release 已验证。
-- [ ] event loop / wakeup callback / render thread / Flow bridge 线程模型已验证。
+- [x] surface bind / unbind / release 已验证。
+- [x] event loop / wakeup callback / render thread / Flow bridge 线程模型已完成 5.5 实现级验证；真实 native wakeup callback 冒烟仍随 Android / Windows engine 验证。
 - [ ] load / play / pause / stop / seek / release 已验证。
 - [ ] headers、HLS、external subtitles 已验证。
 - [ ] 外挂字幕请求携带鉴权 header 或有明确阻塞记录。
@@ -662,3 +689,4 @@ Select-String -Path shared\**\*.kt,datasource\**\*.kt -Pattern "timeout|Timeout|
 | 2026-06-10 | v1.5 | 补充 `:app:desktop:run` PlayerEvent 穷尽匹配失败修复留痕与 fix report | 用户指出本次修复缺少留痕；5.2 扩展 `PlayerEvent` 后 UI 与事件桥消费者必须同步覆盖新增分支，否则 desktop run 编译失败 |
 | 2026-06-10 | v1.6 | 完成 5.3 Emby DeviceProfile mapper、PlaybackInfo request 接线、外挂字幕 URL 契约补充与 ActiveEncodings endpoint 核对留痕 | 见 ADR-0012 v1.1；5.3 需要让 PlaybackInfo 基于当前播放器 profile 协商播放源，并为后续 mpv 外挂字幕加载提供 URL；显式转码释放 DELETE 需等待 mpv stop/release 路径验证顺序和幂等性 |
 | 2026-06-10 | v1.7 | 完成 5.4 mpv 后端模块骨架，并记录 LGPL native 来源、desktop render API 路径和 Linux 当前阶段延期 | 见 ADR-0018 与 Stage Change Proposal；用户明确要求 Windows 使用 `zhongfly/mpv-winbuild` LGPL 产物、Android 使用 `media-kit/libmpv-android-video-build` LGPL 产物、Linux 暂不提供不测试，Windows / Linux 使用 render API |
+| 2026-06-10 | v1.8 | 完成 5.5 Surface、渲染绑定与线程模型实现级验证 | 补齐平台 surface carrier、Compose surface host、backend-mpv surface 生命周期和 event Flow dispatcher 边界；真实 Android / Windows native engine 冒烟仍按后续门禁验证 |

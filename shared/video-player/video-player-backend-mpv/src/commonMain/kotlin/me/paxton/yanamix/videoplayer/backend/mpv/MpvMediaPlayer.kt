@@ -16,6 +16,8 @@ import me.paxton.yanamix.videoplayer.api.PlayerPosition
 import me.paxton.yanamix.videoplayer.api.PlayerResult
 import me.paxton.yanamix.videoplayer.api.PlayerState
 import me.paxton.yanamix.videoplayer.api.PlayerSurfaceHandle
+import me.paxton.yanamix.videoplayer.api.PlayerSurfaceHost
+import me.paxton.yanamix.videoplayer.api.PlayerSurfacePlatform
 import me.paxton.yanamix.videoplayer.api.PlayerSurfaceRequest
 import me.paxton.yanamix.videoplayer.api.PlaybackSpeed
 
@@ -30,6 +32,7 @@ internal class MpvMediaPlayer(
     private val _state = MutableStateFlow(PlayerState.Idle)
     private val localEvents = MutableSharedFlow<PlayerEvent>(replay = 32)
     private var initialized = false
+    private var activeSurfaceHandle: PlayerSurfaceHandle? = null
 
     override val state: StateFlow<PlayerState> = _state.asStateFlow()
     override val events: Flow<PlayerEvent> = merge(localEvents.asSharedFlow(), eventAdapter.events)
@@ -66,12 +69,17 @@ internal class MpvMediaPlayer(
 
     override suspend fun bindSurface(request: PlayerSurfaceRequest): PlayerResult<PlayerSurfaceHandle> {
         if (isReleased()) return invalidReleased()
+        val validationError = validateSurfaceRequest(request)
+        if (validationError != null) return fail(validationError)
+        val releaseError = unbindActiveSurface()
+        if (releaseError != null) return fail(releaseError)
         return when (val result = commands.bindSurface(request)) {
             is MpvEngineResult.Success -> {
+                activeSurfaceHandle = result.value
                 emit(PlayerEvent.SurfaceChanged(result.value))
                 PlayerResult.Success(result.value)
             }
-            is MpvEngineResult.Failure -> PlayerResult.Failure(errorMapper.map(result.failure))
+            is MpvEngineResult.Failure -> fail(errorMapper.map(result.failure))
         }
     }
 
@@ -79,19 +87,64 @@ internal class MpvMediaPlayer(
         if (isReleased()) return invalidReleased()
         return when (val result = commands.unbindSurface(handle)) {
             is MpvEngineResult.Success -> {
+                if (activeSurfaceHandle == handle) {
+                    activeSurfaceHandle = null
+                }
                 emit(PlayerEvent.SurfaceChanged(null))
                 PlayerResult.Success(Unit)
             }
-            is MpvEngineResult.Failure -> PlayerResult.Failure(errorMapper.map(result.failure))
+            is MpvEngineResult.Failure -> fail(errorMapper.map(result.failure))
         }
     }
 
-    override suspend fun release(): PlayerResult<Unit> = when (val result = commands.release()) {
-        is MpvEngineResult.Success -> {
-            transitionTo(PlayerState.Released)
-            PlayerResult.Success(Unit)
+    override suspend fun release(): PlayerResult<Unit> {
+        val surfaceReleaseError = unbindActiveSurface()
+        return when (val result = commands.release()) {
+            is MpvEngineResult.Success -> {
+                if (surfaceReleaseError != null) {
+                    activeSurfaceHandle = null
+                    transitionTo(PlayerState.Released)
+                    emit(PlayerEvent.ErrorOccurred(surfaceReleaseError))
+                    return PlayerResult.Failure(surfaceReleaseError)
+                }
+                activeSurfaceHandle = null
+                transitionTo(PlayerState.Released)
+                PlayerResult.Success(Unit)
+            }
+            is MpvEngineResult.Failure -> fail(errorMapper.map(result.failure))
         }
-        is MpvEngineResult.Failure -> fail(errorMapper.map(result.failure))
+    }
+
+    private fun validateSurfaceRequest(request: PlayerSurfaceRequest): PlayerError? {
+        if (!capabilities.supportsSurfaceBinding) {
+            return PlayerError.SurfaceBindingFailed("Surface binding is not supported by this mpv runtime.")
+        }
+        val descriptor = request.surface.descriptor
+        if (
+            descriptor.platform == PlayerSurfacePlatform.Unknown ||
+            descriptor.host == PlayerSurfaceHost.Unknown
+        ) {
+            return PlayerError.SurfaceBindingFailed("Surface descriptor must declare a platform and host.")
+        }
+        val host = descriptor.host
+        if (host !in capabilities.surfaceCapabilities.supportedHosts) {
+            return PlayerError.SurfaceBindingFailed(
+                "Surface host $host is not supported by this mpv runtime.",
+            )
+        }
+        return null
+    }
+
+    private suspend fun unbindActiveSurface(): PlayerError? {
+        val handle = activeSurfaceHandle ?: return null
+        return when (val result = commands.unbindSurface(handle)) {
+            is MpvEngineResult.Success -> {
+                activeSurfaceHandle = null
+                emit(PlayerEvent.SurfaceChanged(null))
+                null
+            }
+            is MpvEngineResult.Failure -> errorMapper.map(result.failure)
+        }
     }
 
     private suspend fun ensureInitialized(): PlayerError? {
