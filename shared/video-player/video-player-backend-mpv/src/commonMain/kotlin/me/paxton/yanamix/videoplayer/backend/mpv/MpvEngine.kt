@@ -1,0 +1,96 @@
+package me.paxton.yanamix.videoplayer.backend.mpv
+
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.emptyFlow
+import me.paxton.yanamix.videoplayer.api.PlayerMedia
+import me.paxton.yanamix.videoplayer.api.PlayerPosition
+import me.paxton.yanamix.videoplayer.api.PlayerSurfaceHandle
+import me.paxton.yanamix.videoplayer.api.PlayerSurfaceRequest
+import me.paxton.yanamix.videoplayer.api.PlaybackSpeed
+
+internal interface MpvEngine {
+    val events: Flow<MpvEngineEvent>
+
+    suspend fun initialize(): MpvEngineResult<Unit>
+    suspend fun load(media: PlayerMedia): MpvEngineResult<Unit>
+    suspend fun play(): MpvEngineResult<Unit>
+    suspend fun pause(): MpvEngineResult<Unit>
+    suspend fun stop(): MpvEngineResult<Unit>
+    suspend fun seek(position: PlayerPosition): MpvEngineResult<Unit>
+    suspend fun selectAudioTrack(trackId: String): MpvEngineResult<Unit>
+    suspend fun selectSubtitleTrack(trackId: String?): MpvEngineResult<Unit>
+    suspend fun selectVideoTrack(trackId: String): MpvEngineResult<Unit>
+    suspend fun selectSource(sourceId: String): MpvEngineResult<Unit>
+    suspend fun setPlaybackSpeed(speed: PlaybackSpeed): MpvEngineResult<Unit>
+    suspend fun bindSurface(request: PlayerSurfaceRequest): MpvEngineResult<PlayerSurfaceHandle>
+    suspend fun unbindSurface(handle: PlayerSurfaceHandle): MpvEngineResult<Unit>
+    suspend fun release(): MpvEngineResult<Unit>
+}
+
+internal sealed interface MpvEngineResult<out T> {
+    data class Success<T>(val value: T) : MpvEngineResult<T>
+    data class Failure(val failure: MpvEngineFailure) : MpvEngineResult<Nothing>
+}
+
+internal data class MpvEngineFailure(
+    val operation: MpvEngineOperation,
+    val message: String,
+    val cause: String? = null,
+)
+
+internal enum class MpvEngineOperation {
+    Initialize,
+    Load,
+    Play,
+    Pause,
+    Stop,
+    Seek,
+    SelectAudioTrack,
+    SelectSubtitleTrack,
+    SelectVideoTrack,
+    SelectSource,
+    SetPlaybackSpeed,
+    BindSurface,
+    UnbindSurface,
+    Release,
+}
+
+internal sealed interface MpvEngineEvent {
+    data class Player(val event: me.paxton.yanamix.videoplayer.api.PlayerEvent) : MpvEngineEvent
+}
+
+internal class UnavailableMpvEngine(
+    private val runtimeProfile: MpvRuntimeProfile,
+    private val reason: String,
+) : MpvEngine {
+    override val events: Flow<MpvEngineEvent> = emptyFlow()
+
+    override suspend fun initialize(): MpvEngineResult<Unit> = unavailable(MpvEngineOperation.Initialize)
+    override suspend fun load(media: PlayerMedia): MpvEngineResult<Unit> = unavailable(MpvEngineOperation.Load)
+    override suspend fun play(): MpvEngineResult<Unit> = unavailable(MpvEngineOperation.Play)
+    override suspend fun pause(): MpvEngineResult<Unit> = unavailable(MpvEngineOperation.Pause)
+    override suspend fun stop(): MpvEngineResult<Unit> = unavailable(MpvEngineOperation.Stop)
+    override suspend fun seek(position: PlayerPosition): MpvEngineResult<Unit> = unavailable(MpvEngineOperation.Seek)
+    override suspend fun selectAudioTrack(trackId: String): MpvEngineResult<Unit> =
+        unavailable(MpvEngineOperation.SelectAudioTrack)
+    override suspend fun selectSubtitleTrack(trackId: String?): MpvEngineResult<Unit> =
+        unavailable(MpvEngineOperation.SelectSubtitleTrack)
+    override suspend fun selectVideoTrack(trackId: String): MpvEngineResult<Unit> =
+        unavailable(MpvEngineOperation.SelectVideoTrack)
+    override suspend fun selectSource(sourceId: String): MpvEngineResult<Unit> =
+        unavailable(MpvEngineOperation.SelectSource)
+    override suspend fun setPlaybackSpeed(speed: PlaybackSpeed): MpvEngineResult<Unit> =
+        unavailable(MpvEngineOperation.SetPlaybackSpeed)
+    override suspend fun bindSurface(request: PlayerSurfaceRequest): MpvEngineResult<PlayerSurfaceHandle> =
+        unavailable(MpvEngineOperation.BindSurface)
+    override suspend fun unbindSurface(handle: PlayerSurfaceHandle): MpvEngineResult<Unit> =
+        unavailable(MpvEngineOperation.UnbindSurface)
+    override suspend fun release(): MpvEngineResult<Unit> = MpvEngineResult.Success(Unit)
+
+    private fun <T> unavailable(operation: MpvEngineOperation): MpvEngineResult<T> = MpvEngineResult.Failure(
+        MpvEngineFailure(
+            operation = operation,
+            message = "mpv native runtime is not available for ${runtimeProfile.platform}. $reason",
+        ),
+    )
+}

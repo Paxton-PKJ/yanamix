@@ -50,6 +50,7 @@ include(
     ":shared:playback:playback-testing",
     ":shared:video-player:video-player-api",
     ":shared:video-player:video-player-backend-fake",
+    ":shared:video-player:video-player-backend-mpv",
     ":shared:video-player:video-player-ui",
 
     ":shared:ui:foundation",

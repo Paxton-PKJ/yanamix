@@ -169,7 +169,7 @@
 
 ## 阶段 6：真实播放器后端
 
-目标：接入 mpv 作为默认真实后端，构建 `video-player-backend-mpv` 统一 Android、Windows、Linux 三端 mpv 调用接口，并验证播放页能播放真实 Emby 直链或转码地址。
+目标：接入 mpv 作为默认真实后端，构建 `video-player-backend-mpv` 统一 Android 与 Windows 的 mpv 调用接口，并验证播放页能播放真实 Emby 直链或转码地址。Linux 保留 desktop render API 方向，但当前阶段暂不提供 native runtime，也不做真实播放测试。
 
 开发顺序：
 
@@ -179,7 +179,7 @@
    - spike 结论作为 `video-player-api` capability / surface / event 契约定型依据；spike 必须给出 go/no-go 结论，spike 代码默认废弃，生产 backend 基于定型后的公共契约重写。
 2. `shared/video-player/video-player-backend-mpv`
    - 实现 `MediaPlayer`。
-   - 封装 Android、Windows、Linux 的 mpv / libmpv 接入差异。
+   - 封装 Android、Windows 的 mpv / libmpv 接入差异，并为 Linux 保留后续 render API 方向记录。
    - 映射 mpv 能力到 `PlayerCapabilities`，并为 Emby `DeviceProfile` 提供后端能力输入。
    - 处理 surface、render thread、event loop、生命周期、错误事件、headers、HLS、轨道切换、seek、pause 与 buffering 事件。
 3. DI 后端选择
@@ -195,7 +195,7 @@
 
 - 除 `video-player-backend-mpv` 外，没有任何模块直接依赖 mpv / libmpv / mpv IPC / 平台 mpv binding。
 - libmpv spike 已完成并用于校准公共 surface / capability / event 契约；若 spike 非 Go，已按 Stage 6 plan 分支处理。
-- Android mobile、Windows desktop、Linux desktop 都通过同一 Yanamix `MediaPlayer` 接口创建和控制 mpv 后端；若某端存在 mpv 客观分发或平台能力限制，需要在阶段六计划和验证记录中明确记录。
+- Android mobile、Windows desktop 都通过同一 Yanamix `MediaPlayer` 接口创建和控制 mpv 后端；Linux 当前阶段不提供不测试，后续恢复需补 native runtime sourcing、render API binding 和真实播放验证记录。
 - license 与 native packaging 决策明确；未完成时不能视为 Stage 6 可发布完成。
 - 播放退出后 resume position 能回传到 Emby 或本地测试 reporter。
 
@@ -306,3 +306,4 @@
 | 2026-06-09 | v1.1 | 阶段 6 默认真实播放器后端从 MediaMP 改为 mpv，并同步阶段 9 依赖扫描约束 | 阶段六已决定通过 `video-player-backend-mpv` 统一 Android、Windows、Linux 三端 mpv 调用；见 ADR-0014、ADR-0015 与 `docs/stages/stage-6-mpv-player-backend-plan.md` |
 | 2026-06-09 | v1.2 | 将 Stage 6 libmpv 原生接入 spike 前置到契约定型前，并补充线程、HLS seek、license 与 native packaging gate | 见 ADR-0016；libmpv 渲染嵌入和平台分发风险需要先验证，否则公共 surface / event / capability 契约容易返工 |
 | 2026-06-09 | v1.3 | 补充 Stage 6 spike go/no-go 与 spike 代码处置要求 | 见 ADR-0016；spike 需要能触发转向，且一次性探路代码不得直接演化为生产 backend |
+| 2026-06-10 | v1.4 | 调整 Stage 6 native 产物与平台范围：LGPL-only，Windows 使用 zhongfly/mpv-winbuild，Android 使用 media-kit/libmpv-android-video-build，Linux 当前阶段暂不提供不测试，desktop 使用 render API 方向 | 见 ADR-0018 与 `docs/stages/changes/stage-6-lgpl-native-renderapi-linux-deferral.md`；用户明确更新 Stage 6 native 与平台要求 |

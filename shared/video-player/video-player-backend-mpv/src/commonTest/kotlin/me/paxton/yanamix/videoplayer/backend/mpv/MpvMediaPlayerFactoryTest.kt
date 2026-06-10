@@ -1,0 +1,149 @@
+package me.paxton.yanamix.videoplayer.backend.mpv
+
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertIs
+import kotlin.test.assertTrue
+import kotlin.time.Duration.Companion.seconds
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.test.runTest
+import me.paxton.yanamix.videoplayer.api.PlayerError
+import me.paxton.yanamix.videoplayer.api.PlayerEvent
+import me.paxton.yanamix.videoplayer.api.PlayerMedia
+import me.paxton.yanamix.videoplayer.api.PlayerMediaSource
+import me.paxton.yanamix.videoplayer.api.PlayerRenderPath
+import me.paxton.yanamix.videoplayer.api.PlayerResult
+import me.paxton.yanamix.videoplayer.api.PlayerState
+import me.paxton.yanamix.videoplayer.api.PlayerStreamingProtocol
+import me.paxton.yanamix.videoplayer.api.PlayerSurfaceHost
+
+class MpvMediaPlayerFactoryTest {
+    @Test
+    fun windowsProfileUsesLgplZhongflyArtifactAndRenderApiSurface() {
+        val profile = windowsMpvRuntimeProfile()
+        val capabilities = mpvPlayerCapabilities(profile)
+
+        assertEquals(MpvNativeArtifact.ZhongflyMpvWinbuildLgpl, profile.nativeArtifact)
+        assertEquals(MpvDesktopRenderBinding.RenderApi, profile.desktopRenderBinding)
+        assertTrue(capabilities.supportsSurfaceBinding)
+        assertEquals(setOf(PlayerSurfaceHost.DesktopOpenGlRenderTarget), capabilities.surfaceCapabilities.supportedHosts)
+        assertEquals(setOf(PlayerRenderPath.SharedOpenGlContext), capabilities.surfaceCapabilities.renderPaths)
+        assertTrue(PlayerStreamingProtocol.Hls in capabilities.playbackProfile.network.protocols)
+        assertTrue(capabilities.playbackProfile.network.supportsCustomHttpHeaders)
+    }
+
+    @Test
+    fun androidProfileUsesLgplMediaKitArtifactAndAndroidSurface() {
+        val profile = androidMpvRuntimeProfile()
+        val capabilities = mpvPlayerCapabilities(profile)
+
+        assertEquals(MpvNativeArtifact.MediaKitLibmpvAndroidVideoBuildLgpl, profile.nativeArtifact)
+        assertTrue(capabilities.supportsSurfaceBinding)
+        assertEquals(setOf(PlayerSurfaceHost.AndroidSurface), capabilities.surfaceCapabilities.supportedHosts)
+        assertEquals(setOf(PlayerRenderPath.PlatformSurface), capabilities.surfaceCapabilities.renderPaths)
+    }
+
+    @Test
+    fun linuxProfileIsRecordedButDoesNotExposeRuntimeCapabilities() {
+        val profile = linuxMpvRuntimeProfile()
+        val capabilities = mpvPlayerCapabilities(profile)
+
+        assertEquals(MpvNativeArtifact.NotProvided, profile.nativeArtifact)
+        assertEquals(MpvDesktopRenderBinding.RenderApi, profile.desktopRenderBinding)
+        assertEquals(false, profile.nativeRuntimeProvided)
+        assertEquals(false, capabilities.supportsSurfaceBinding)
+        assertTrue(capabilities.playbackProfile.containers.isEmpty())
+    }
+
+    @Test
+    fun unavailableNativeRuntimeReturnsExplicitBackendFailure() = runTest {
+        val player = MpvMediaPlayerFactory(
+            engineFactory = UnavailableMpvEngineFactory(
+                runtimeProfile = windowsMpvRuntimeProfile(),
+                reason = "test runtime missing",
+            ),
+        ).createPlayer()
+
+        val result = player.load(fakeMedia())
+
+        val failure = assertIs<PlayerResult.Failure>(result)
+        assertIs<PlayerError.BackendFailure>(failure.error)
+        assertEquals(PlayerState.Error, player.state.value)
+    }
+
+    @Test
+    fun factoryCreatesPlayerWithInjectedEngineFactory() = runTest {
+        val engineFactory = RecordingMpvEngineFactory(windowsMpvRuntimeProfile())
+        val factory = MpvMediaPlayerFactory(engineFactory)
+        val player = factory.createPlayer()
+
+        val result = player.load(fakeMedia())
+
+        assertIs<PlayerResult.Success<Unit>>(result)
+        assertEquals(PlayerState.Ready, player.state.value)
+        assertEquals(
+            listOf(MpvEngineOperation.Initialize, MpvEngineOperation.Load),
+            engineFactory.engine.operations,
+        )
+    }
+
+    private fun fakeMedia(): PlayerMedia = PlayerMedia(
+        id = "media-1",
+        title = "Test",
+        duration = 60.seconds,
+        sources = listOf(
+            PlayerMediaSource(
+                id = "source-1",
+                uri = "https://example.invalid/video.mp4",
+                requiredHttpHeaders = mapOf("Authorization" to "MediaBrowser Token=test"),
+            ),
+        ),
+    )
+
+    private class RecordingMpvEngineFactory(
+        override val runtimeProfile: MpvRuntimeProfile,
+    ) : MpvEngineFactory {
+        val engine = RecordingMpvEngine()
+
+        override fun createEngine(): MpvEngine = engine
+    }
+
+    private class RecordingMpvEngine : MpvEngine {
+        override val events: Flow<MpvEngineEvent> = emptyFlow()
+        val operations = mutableListOf<MpvEngineOperation>()
+
+        override suspend fun initialize(): MpvEngineResult<Unit> = record(MpvEngineOperation.Initialize)
+        override suspend fun load(media: PlayerMedia): MpvEngineResult<Unit> = record(MpvEngineOperation.Load)
+        override suspend fun play(): MpvEngineResult<Unit> = record(MpvEngineOperation.Play)
+        override suspend fun pause(): MpvEngineResult<Unit> = record(MpvEngineOperation.Pause)
+        override suspend fun stop(): MpvEngineResult<Unit> = record(MpvEngineOperation.Stop)
+        override suspend fun seek(position: me.paxton.yanamix.videoplayer.api.PlayerPosition): MpvEngineResult<Unit> =
+            record(MpvEngineOperation.Seek)
+        override suspend fun selectAudioTrack(trackId: String): MpvEngineResult<Unit> =
+            record(MpvEngineOperation.SelectAudioTrack)
+        override suspend fun selectSubtitleTrack(trackId: String?): MpvEngineResult<Unit> =
+            record(MpvEngineOperation.SelectSubtitleTrack)
+        override suspend fun selectVideoTrack(trackId: String): MpvEngineResult<Unit> =
+            record(MpvEngineOperation.SelectVideoTrack)
+        override suspend fun selectSource(sourceId: String): MpvEngineResult<Unit> =
+            record(MpvEngineOperation.SelectSource)
+        override suspend fun setPlaybackSpeed(speed: me.paxton.yanamix.videoplayer.api.PlaybackSpeed): MpvEngineResult<Unit> =
+            record(MpvEngineOperation.SetPlaybackSpeed)
+        override suspend fun bindSurface(
+            request: me.paxton.yanamix.videoplayer.api.PlayerSurfaceRequest,
+        ): MpvEngineResult<me.paxton.yanamix.videoplayer.api.PlayerSurfaceHandle> {
+            operations += MpvEngineOperation.BindSurface
+            return MpvEngineResult.Success(me.paxton.yanamix.videoplayer.api.PlayerSurfaceHandle("surface-1"))
+        }
+        override suspend fun unbindSurface(
+            handle: me.paxton.yanamix.videoplayer.api.PlayerSurfaceHandle,
+        ): MpvEngineResult<Unit> = record(MpvEngineOperation.UnbindSurface)
+        override suspend fun release(): MpvEngineResult<Unit> = record(MpvEngineOperation.Release)
+
+        private fun record(operation: MpvEngineOperation): MpvEngineResult<Unit> {
+            operations += operation
+            return MpvEngineResult.Success(Unit)
+        }
+    }
+}

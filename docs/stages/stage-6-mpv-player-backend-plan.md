@@ -1,10 +1,10 @@
 # Yanamix 阶段 6：mpv 真实播放器后端开发计划
 
-本文基于 `docs/01-initial-project-structure.md`、`docs/02-development-order.md`、`docs/stages/stage-5-playback-business-plan.md`、`docs/stage-follow-ups.md`、`docs/architecture/02-emby-player-capabilities.md`、`docs/protocols/01-emby.md`、ADR-0004、ADR-0012、ADR-0013、ADR-0014、ADR-0015、ADR-0016 与 ADR-0017，指导 Yanamix 阶段 6「mpv 真实播放器后端」开发。
+本文基于 `docs/01-initial-project-structure.md`、`docs/02-development-order.md`、`docs/stages/stage-5-playback-business-plan.md`、`docs/stage-follow-ups.md`、`docs/architecture/02-emby-player-capabilities.md`、`docs/protocols/01-emby.md`、ADR-0004、ADR-0012、ADR-0013、ADR-0014、ADR-0015、ADR-0016、ADR-0017 与 ADR-0018，指导 Yanamix 阶段 6「mpv 真实播放器后端」开发。
 
 ## 1. 阶段目标
 
-阶段 6 的目标是用 mpv 替代原 Stage 6 MediaMP 默认路径，构建 `shared/video-player/video-player-backend-mpv`，统一 Android、Windows、Linux 三端 mpv 调用接口，并让真实 Emby 播放链路走通：
+阶段 6 的目标是用 mpv 替代原 Stage 6 MediaMP 默认路径，构建 `shared/video-player/video-player-backend-mpv`，统一 Android、Windows 两端 mpv 调用接口，并让真实 Emby 播放链路走通。Linux 保留 desktop render API 方向，但当前 Stage 6 暂不提供 native runtime，也不做真实播放测试：
 
 ```text
 feature/player
@@ -20,7 +20,7 @@ feature/player
 
 完成后应满足：
 
-- Android、Windows、Linux 都通过同一套 Yanamix `MediaPlayer` / `MediaPlayerFactory` 接口创建和控制 mpv 后端。
+- Android、Windows 都通过同一套 Yanamix `MediaPlayer` / `MediaPlayerFactory` 接口创建和控制 mpv 后端；Linux 当前 Stage 6 只保留后续 render API 方向。
 - `feature/player`、`shared:data`、`shared/playback`、`video-player-ui` 仍只依赖 `video-player-api`，不直接依赖 mpv、libmpv、JNI/JNA、native window 或平台 mpv binding。
 - mpv 后端能真实使用 `PlayerMediaSource.uri`、`delivery`、`requiredHttpHeaders`、track 和 selected source 信息。
 - Emby PlaybackInfo 请求中的 `DeviceProfile` 来自当前 mpv 后端能力映射，不在 `datasource/emby` 内硬编码默认播放器能力。
@@ -59,27 +59,28 @@ feature/player
 - ADR-0015：播放器能力与 Emby DeviceProfile 边界
 - ADR-0016：libmpv 原生接入 Spike、渲染线程与发布许可门禁
 - ADR-0017：Windows spike 后先推进 5.2 契约建模，Android 验证仍保留为 Stage 6 完成门禁
+- ADR-0018：LGPL native 产物来源、desktop render API 路径与 Linux 当前阶段延期
 - ADR-0005：已标记为已废弃 / Superseded
 
-本文的 `Current Plan` 是阶段 6 当前有效依据。若旧阶段计划、旧 ADR 或 `docs/02-development-order.md` 中仍出现 MediaMP 作为默认阶段六路径的历史描述，以本文、ADR-0014、ADR-0015、ADR-0016 和 ADR-0017 为准；若实现过程中发现冲突，必须先更新对应文档并记录 Revision History。
+本文的 `Current Plan` 是阶段 6 当前有效依据。若旧阶段计划、旧 ADR 或 `docs/02-development-order.md` 中仍出现 MediaMP 作为默认阶段六路径的历史描述，以本文、ADR-0014、ADR-0015、ADR-0016、ADR-0017 和 ADR-0018 为准；若实现过程中发现冲突，必须先更新对应文档并记录 Revision History。
 
 ## 4. 开发边界
 
 ### 4.1 本阶段要做
 
 - 新建 `shared/video-player/video-player-backend-mpv` 模块，并实现 `MediaPlayerFactory` / `MediaPlayer`。
-- 在公共契约定型前先完成 libmpv spike：Android 真机 + Windows 或 Linux desktop 至少各渲染一帧，并验证 Emby direct、HLS transcode 与 headers。
+- 在公共契约定型前先完成 libmpv spike：Android 真机 + Windows desktop 至少各渲染一帧，并验证 Emby direct、HLS transcode 与 headers。Linux 当前 Stage 6 不提供 runtime、不测试。
 - 在 `video-player-api` 补齐阶段六必需的播放器能力 profile、surface carrier、必要事件或命令语义。
 - 在 `datasource-api` 补齐播放协商 request/profile 入参，让 Emby `DeviceProfile` 由当前后端能力映射而来。
 - 在 `datasource/emby` 实现 PlaybackInfo request body 的 `DeviceProfile` 映射，并核对直链、HLS、外挂字幕和转码释放 endpoint。
-- 封装 Android、Windows、Linux 的 mpv 接入差异；平台差异只留在 `video-player-backend-mpv` 内部。
+- 封装 Android、Windows 的 mpv 接入差异；Linux 后续 render API 方向只留在 `video-player-backend-mpv` 内部记录，不扩散到上层。
 - 让 mpv 后端真实执行 load / play / pause / stop / seek / release、音轨/字幕/视频轨或 source 选择、倍速播放、surface bind / unbind。
 - 让 mpv 后端发布 `PlayerEvent`：state、position、buffering、tracks、source、surface、error、completed，以及 Stage 6 需要新增的明确 seek / pause 语义。
 - 明确 libmpv event loop / wakeup callback、coroutine / Flow 桥接、UI 主线程、mpv event 线程和 GL/render 线程的职责边界。
 - 在进入可发布完成前完成 native dependency license 决策；若采用 GPL 构建，必须记录发布影响。
 - 接入 DI：正式运行默认 mpv backend，preview/dev/test 仍可使用 fake backend。
 - 用真实 Emby 测试媒体验证 direct / direct stream / transcode 播放、headers、字幕、音轨切换、seek、pause、stop、resume 回传和转码会话释放。
-- 补充单元测试、fake mpv engine 测试、边界扫描与三端冒烟记录。
+- 补充单元测试、fake mpv engine 测试、边界扫描与 Android / Windows 冒烟记录；Linux 后续恢复事项记录到 follow-up。
 
 ### 4.2 本阶段不做
 
@@ -100,6 +101,8 @@ feature/player
 > v1.2：见 ADR-0016。5.1 spike 不只是“供料”步骤，也是一道 go/no-go 决策门禁。若 spike 暴露硬阻塞，必须按 5.1 决策分支处理，不能把“记录阻塞”当作 Stage 6 继续推进或完成的依据。spike 代码默认一次性废弃，生产 backend 基于定型后的公共契约重写。
 >
 > v1.3：见 ADR-0017。Windows Desktop spike 已给出 `--wid` surface、event bridge、seek/pause 和 license 基础结论；Android spike 暂缓。允许 5.2 先完成 datasource-neutral profile、PlaybackInfo request 和 shared:data mapper，但 Android 相关能力不得视为已验证，Stage 6 完成门禁与 Android backend 前置验证不变。
+>
+> v1.7：见 ADR-0018。用户明确要求 libmpv 使用 LGPL 产物：Windows 使用 `zhongfly/mpv-winbuild`，Android 使用 `media-kit/libmpv-android-video-build`，Linux 当前 Stage 6 暂不提供也不测试；Windows / Linux 桌面生产路径统一按 libmpv render API 建模。Stage 6.1 spike report 中仅已验证的 HDR passthrough / SDR tone-map 配置档可作为后续 Windows 配置输入，`--wid` harness 不作为生产渲染路径。
 
 ### 5.1 libmpv 原生接入与渲染 Spike
 
@@ -350,16 +353,53 @@ feature/player
   - `MpvTrackMapper`
   - `MpvErrorMapper`
   - `MpvMediaLoader`
-- androidMain / desktopMain 分别实现平台 mpv engine 与 surface 绑定。
-- Windows/Linux 可以共享 desktopMain 的公共 Kotlin 适配，但 native library loading、窗口句柄、WGL / GLX / EGL、AWT heavyweight 等差异一旦在 5.1 spike 中确认，必须在 backend-mpv 内部建立 OS strategy，不把“以后再拆”当默认假设。
-- 落地 mpv / libmpv 分发策略：Android native library / ABI、Windows/Linux 运行时依赖或打包方式、license 影响和开发机前置条件。该策略是 Stage 6 gate，不是普通记录项。
+- androidMain / desktopMain 分别建立平台 mpv engine factory 入口；5.4 阶段允许 native binding 未接入，但必须显式返回错误，不得伪造 fake player 成功。
+- Windows/Linux 可以共享 desktopMain 的公共 Kotlin 适配，但 native library loading、render API context、WGL / GLX / EGL 等差异一旦确认，必须在 backend-mpv 内部建立 OS strategy，不把“以后再拆”当默认假设。
+- 落地 mpv / libmpv 分发策略：Android native library / ABI、Windows 运行时依赖或打包方式、license 影响和开发机前置条件。Linux 当前 Stage 6 暂不提供 runtime，也不做测试，只记录后续 render API 方向。该策略是 Stage 6 gate，不是普通记录项。
+- 5.4 先记录 native 来源：Windows 使用 `zhongfly/mpv-winbuild` LGPL 产物，Android 使用 `media-kit/libmpv-android-video-build` LGPL 产物；实际打包版本、校验值和 license 文件在 native packaging 批次补齐。
+- 桌面生产路径按 libmpv render API 建模，不把 Stage 6.1 `--wid` harness 提升为生产路径。
 
 完成标准：
 
 - `:shared:video-player:video-player-backend-mpv:build` 通过。
 - backend-mpv 之外没有 mpv / libmpv / IPC / binding import。
 - 缺少 native runtime 时返回显式 `PlayerError.BackendFailure` 或 `MediaLoadFailed`，不伪造 fake player 成功。
-- native dependency 来源与 license 决策已记录，且与实际构建配置一致。
+- native dependency 来源与 license 决策已记录，且与实际构建配置一致；5.4 阶段允许仅记录来源和显式 runtime gate，实际 native 打包与 release-license 审计仍是后续发布门禁。
+
+#### 5.4 执行留痕
+
+##### v1.7（2026-06-10）
+
+状态：5.4 已完成 mpv 后端模块骨架。模块已 include，可执行 targeted tests；native binding 尚未接入，默认平台 engine 会显式返回 `BackendFailure`，不伪造 fake player 成功。
+
+已完成范围：
+
+- 新增 `:shared:video-player:video-player-backend-mpv` 模块。
+- `commonMain` 暴露 `MpvMediaPlayerFactory`，实现 Yanamix `MediaPlayerFactory`。
+- `commonMain` 建立后端内部边界：`MpvEngine`、`MpvCommandAdapter`、`MpvEventAdapter`、`MpvTrackMapper`、`MpvErrorMapper`、`MpvMediaLoader`。
+- `androidMain` / `desktopMain` 建立平台 engine factory 入口；native binding 未接入时统一走显式 unavailable engine。
+- Windows profile 记录 `zhongfly/mpv-winbuild` LGPL 产物与 desktop render API surface。
+- Android profile 记录 `media-kit/libmpv-android-video-build` LGPL 产物与 Android surface。
+- Linux profile 记录为当前 Stage 6 不提供 runtime、不做测试，但后续方向为 desktop render API。
+- `shared/playback/playback-testing` 的 mpv desktop 测试能力档已切换为 render API surface，不再使用 `DesktopChildWindow` 作为当前 mpv desktop fixture。
+
+验证：
+
+```powershell
+.\gradlew.bat :shared:video-player:video-player-backend-mpv:allTests --console=plain
+.\gradlew.bat :shared:video-player:video-player-backend-mpv:build --console=plain
+.\gradlew.bat :shared:video-player:video-player-backend-mpv:allTests :shared:video-player:video-player-api:allTests :shared:data:allTests --console=plain
+```
+
+结果：三条命令均 `BUILD SUCCESSFUL`；backend-mpv `build` 结果为 `BUILD SUCCESSFUL in 17s`，受影响模块测试结果为 `BUILD SUCCESSFUL in 33s`。
+
+证据：
+
+- 模块构建：`shared/video-player/video-player-backend-mpv/build.gradle.kts`
+- factory：`shared/video-player/video-player-backend-mpv/src/commonMain/kotlin/me/paxton/yanamix/videoplayer/backend/mpv/MpvMediaPlayerFactory.kt`
+- native 来源 profile：`shared/video-player/video-player-backend-mpv/src/commonMain/kotlin/me/paxton/yanamix/videoplayer/backend/mpv/MpvRuntimeProfile.kt`
+- 显式 runtime gate：`shared/video-player/video-player-backend-mpv/src/commonMain/kotlin/me/paxton/yanamix/videoplayer/backend/mpv/MpvEngine.kt`
+- 验证测试：`shared/video-player/video-player-backend-mpv/src/commonTest/kotlin/me/paxton/yanamix/videoplayer/backend/mpv/MpvMediaPlayerFactoryTest.kt`
 
 ### 5.5 Surface、渲染绑定与线程模型
 
@@ -370,7 +410,7 @@ feature/player
 - 审计当前 `PlayerSurface` marker contract 是否足够；若不足，在 `video-player-api` 平台 source set 中增加 backend-neutral surface carrier。
 - Android surface 只暴露 Android 平台 surface 语义，不暴露 mpv 类型。
 - Desktop surface 只暴露 desktop 平台 window/canvas/render target 语义，不暴露 mpv 类型。
-- Desktop 渲染路径必须基于 5.1 spike 选择或明确保留：SwingPanel/AWT heavyweight + `--wid`，或 libmpv render API + GL context。计划和实现不能假设 Compose Skia 自带原生 video surface。
+- Desktop 渲染路径按 ADR-0018 使用 libmpv render API + GL context；Stage 6.1 `--wid` harness 只作为 spike 证据，不作为生产路径。计划和实现不能假设 Compose Skia 自带原生 video surface。
 - `video-player-ui` 负责创建平台 surface host 并调用 `MediaPlayer.bindSurface` / `unbindSurface`，但不依赖 backend-mpv artifact。
 - backend-mpv 负责把公共 surface carrier 转换为 mpv 可用的渲染目标。
 - render context 相关调用必须发生在持有 GL/render context 的线程上；mpv event loop / wakeup callback 不直接跨线程调用 render context。
@@ -450,23 +490,23 @@ feature/player
 - 测试和 preview 可继续使用 fake backend。
 - 边界搜索没有具体后端 import 泄漏。
 
-### 5.9 三端真实播放验证与发布门禁
+### 5.9 Android / Windows 真实播放验证与发布门禁
 
-目标：验证阶段六不是“单端能播放”，而是统一后端接口覆盖 Android、Windows、Linux。
+目标：验证阶段六不是“单端能播放”，而是统一后端接口覆盖 Android、Windows。Linux 当前 Stage 6 不提供 runtime、不测试，后续恢复时再补 render API 验证。
 
 任务：
 
 - 使用专门测试 Emby 账号和可污染测试媒体，不使用个人或生产账号验证 watched/resume。
 - Android：验证 app 进入 PlayerScreen，mpv surface 显示画面，direct/HLS 至少一条真实播放通过。
 - Windows desktop：验证同一 PlayerScreen 真实播放、pause、seek、subtitle/audio 切换和退出 stop。
-- Linux desktop：验证同一 PlayerScreen 真实播放、headers、HLS/transcode 和退出释放。
+- Linux desktop：当前 Stage 6 不提供 runtime、不测试；后续恢复时验证同一 PlayerScreen 真实播放、headers、HLS/transcode 和退出释放。
 - 验证播放退出后 resume position 回传到 Emby 或 fake reporter；真实服务器验证需记录测试账号和媒体范围。
-- 如果某端因 mpv 客观分发、硬件解码、系统库缺失或平台 surface 限制无法完成，必须记录具体阻塞证据、影响范围和后续处理方案；但“已记录阻塞”不能替代阶段完成 gate，Android、Windows、Linux 三端未真实跑通时不得进入 Stage 7。
-- 发布门禁：license 决策、native dependency 来源、Android ABI 覆盖、Windows/Linux 打包策略必须有记录；GPL / LGPL 影响未明确时不得标记 Stage 6 完成。
+- 如果 Android 或 Windows 因 mpv 客观分发、硬件解码、系统库缺失或平台 surface 限制无法完成，必须记录具体阻塞证据、影响范围和后续处理方案；但“已记录阻塞”不能替代阶段完成 gate。Linux 当前按 ADR-0018 不属于 Stage 6 提供或测试范围。
+- 发布门禁：license 决策、native dependency 来源、Android ABI 覆盖、Windows 打包策略必须有记录；Linux 后续恢复事项必须保留记录；GPL / LGPL 影响未明确时不得标记 Stage 6 完成。
 
 完成标准：
 
-- Android、Windows、Linux 三端验证记录齐全。
+- Android、Windows 验证记录齐全；Linux 当前 Stage 6 不提供不测试，后续恢复事项已记录。
 - 至少一条 direct / direct stream 和一条 HLS/transcode 链路通过。
 - `requiredHttpHeaders` 已通过 mpv 请求生效验证。
 - license 与 native packaging gate 已完成。
@@ -476,7 +516,7 @@ feature/player
 1. 原生接入 spike 批次
    - ADR-0014 / ADR-0015 / ADR-0016 已建立。
    - Android 真机 libmpv 初始化、首帧渲染、direct/HLS、headers。
-   - Windows 或 Linux desktop libmpv 初始化、渲染路径评估、首帧渲染、direct/HLS、headers。
+   - Windows desktop libmpv 初始化、render API 渲染路径评估、首帧渲染、direct/HLS、headers。
    - 线程模型、HLS seek、外挂字幕 header、license 与 native packaging 记录。
 2. 文档与契约批次
    - 补 `video-player-api` capability / surface / event 契约。
@@ -491,7 +531,7 @@ feature/player
    - module include、build file、version catalog。
    - common fake mpv engine tests。
    - Android / desktop actual engine 初版。
-   - Android ABI、Windows DLL、Linux `.so`、license 和 packaging gate。
+   - Android ABI、Windows DLL、license 和 packaging gate；Linux `.so` 留后续恢复。
 5. 渲染、线程与控制批次
    - surface host / bind / unbind。
    - event loop / wakeup callback / render thread / Flow bridge。
@@ -502,8 +542,8 @@ feature/player
    - pause / seek / buffering / error 映射。
    - PlaybackUseCase event bridge 与 reporter 字段补齐。
    - `reportStopped` 与转码释放顺序 / 幂等验证。
-7. 三端验证批次
-   - Android、Windows、Linux 冒烟。
+7. Android / Windows 验证批次
+   - Android、Windows 冒烟；Linux 后续恢复时再补 render API 冒烟。
    - Emby direct/transcode/headers/subtitle/track/seek/resume 验证。
    - 边界扫描、构建、测试和阶段验收记录。
 
@@ -543,7 +583,7 @@ Select-String -Path shared\**\*.kt,datasource\**\*.kt -Pattern "timeout|Timeout|
 - libmpv spike 已完成并形成记录：Android 真机与至少一端 desktop 的初始化、首帧渲染、Emby direct、HLS transcode、headers、线程模型、HLS seek、license 和 native dependency 来源。
 - spike report 已给出 go/no-go 结论；若结论不是 Go，已按 Change render path / Platform blocker / Backend re-evaluation 分支完成处理，不以“记录阻塞”代替阶段通过。
 - spike 代码未直接进入生产 backend；若有复用，已按生产边界重写或评审，并通过边界扫描与线程/资源释放测试。
-- Android、Windows、Linux 的 mpv 后端都通过 Yanamix `MediaPlayer` 接口执行 load / play / pause / seek / stop / release。
+- Android、Windows 的 mpv 后端都通过 Yanamix `MediaPlayer` 接口执行 load / play / pause / seek / stop / release。Linux 当前 Stage 6 暂不提供也不测试；恢复 Linux 支持必须先补 native runtime sourcing、render API binding 和真实播放验证。
 - `PlayerMediaSource.requiredHttpHeaders` 被真实 mpv 请求使用。
 - 外挂字幕请求的鉴权 header 行为已验证；若未通过，不得标记外挂字幕链路完成。
 - Emby PlaybackInfo request 携带由当前后端能力映射出的 DeviceProfile。
@@ -561,20 +601,21 @@ Select-String -Path shared\**\*.kt,datasource\**\*.kt -Pattern "timeout|Timeout|
 - mpv progress 事件不绕过 ADR-0013 中央限频；pause checkpoint 与 `IsPaused` 字段按本阶段决策完成或有明确延期记录。
 - 转码会话释放 endpoint 已核对，`reportStopped` 与显式 `DELETE /Videos/ActiveEncodings` 的顺序、幂等和参数来源已记录并测试。
 - mpv seconds double 与 Emby ticks 的 progress / resume / seek 换算和取整有集中测试。
-- license 决策、Android ABI 覆盖、Windows/Linux native packaging 策略已完成；未完成时不得标记 Stage 6 完成。
+- license 决策、Android ABI 覆盖、Windows native packaging 策略已完成；Linux 当前 Stage 6 不提供 runtime、不做测试，后续恢复事项已记录。未完成时不得标记 Stage 6 完成。
 - 缺少 mpv native runtime、surface 绑定失败、媒体加载失败、网络失败、认证失败都显式暴露，不伪造成功。
 - 未新增无依据固定超时、重试上限、长度截断、静默 fallback 或伪成功错误处理；如新增限制，必须有代码注释、最终总结、fix report 和测试覆盖。
 - `.\gradlew.bat build` 通过，或仅存在与 Stage 6 无关且已记录的既有问题。
 
 ## 9. 进入阶段 7 前检查清单
 
-- [ ] Stage 6 change proposal 已记录并与当前计划一致。
+- [x] Stage 6 change proposal 已记录并与当前计划一致。
 - [ ] ADR-0014 已接受，ADR-0005 已标记 Superseded。
 - [ ] ADR-0015 已接受，播放器能力与 DeviceProfile 边界已落地。
 - [ ] ADR-0016 已接受，libmpv spike、线程模型和 license gate 已落地。
 - [x] ADR-0017 已接受，5.2 契约建模边界已落地，Android 验证仍保留为 Stage 6 完成门禁。
+- [x] ADR-0018 已接受，LGPL native 来源、desktop render API 路径和 Linux 当前阶段延期已记录。
 - [ ] Android 真机 libmpv spike 已完成：初始化、首帧、direct、HLS、headers。
-- [ ] Windows 或 Linux desktop libmpv spike 已完成：初始化、渲染路径、首帧、direct、HLS、headers。
+- [ ] Windows desktop libmpv render API spike 已完成：初始化、渲染路径、首帧、direct、HLS、headers。
 - [ ] spike report 已记录 native dependency 来源、ABI/OS、渲染路径、线程模型、HLS seek、外挂字幕 header 和 license 结论。
 - [ ] spike report 已给出 go/no-go 结论；非 Go 结果已按计划分支处理或新建 Stage Change Proposal。
 - [ ] spike 代码已废弃，或复用部分已按生产边界重写/评审并通过边界扫描。
@@ -587,13 +628,13 @@ Select-String -Path shared\**\*.kt,datasource\**\*.kt -Pattern "timeout|Timeout|
 - [x] `datasource/emby` direct / transcode / required headers fixture 仍通过。
 - [x] 转码会话释放 endpoint 已核对并接入或记录阻塞。
 - [ ] `reportStopped` 与转码释放 DELETE 的顺序、幂等和参数来源已验证。
-- [ ] `video-player-backend-mpv` 模块已 include 并构建通过。
+- [x] `video-player-backend-mpv` 模块已 include 并通过 targeted `allTests`。
 - [ ] Android ABI / native dependency packaging 策略已记录。
-- [ ] Windows/Linux native library loading 和 packaging 策略已记录。
-- [ ] license 决策已记录，GPL / LGPL 影响明确。
+- [ ] Windows native library loading 和 packaging 策略已记录；Linux 当前 Stage 6 不提供 runtime、不做测试，后续恢复事项已记录。
+- [x] license 决策已记录为 LGPL-only；实际 release-license 审计仍需在 native packaging 批次完成。
 - [ ] mpv 后端 Android engine 已实现并冒烟。
 - [ ] mpv 后端 Windows desktop engine 已实现并冒烟。
-- [ ] mpv 后端 Linux desktop engine 已实现并冒烟。
+- [x] 已废弃 / Superseded：mpv 后端 Linux desktop engine 在当前 Stage 6 实现并冒烟。当前按 ADR-0018 不提供也不测试 Linux；后续恢复事项已记录。
 - [ ] surface bind / unbind / release 已验证。
 - [ ] event loop / wakeup callback / render thread / Flow bridge 线程模型已验证。
 - [ ] load / play / pause / stop / seek / release 已验证。
@@ -604,7 +645,7 @@ Select-String -Path shared\**\*.kt,datasource\**\*.kt -Pattern "timeout|Timeout|
 - [ ] 音轨 / 字幕轨 / source 切换已验证。
 - [ ] mpv event -> PlayerEvent 映射已测试。
 - [ ] mpv event -> PlaybackUseCase 上报桥已验证，不绕过 progress 限频。
-- [ ] Android、Windows、Linux 三端真实播放验证记录已补充。
+- [ ] Android、Windows 真实播放验证记录已补充；Linux 当前按 ADR-0018 不属于 Stage 6 提供或测试范围。
 - [ ] 边界扫描确认 mpv import 未泄漏。
 - [ ] 保护逻辑清单已人工检查。
 - [ ] `.\gradlew.bat build` 通过或失败原因已记录。
@@ -620,3 +661,4 @@ Select-String -Path shared\**\*.kt,datasource\**\*.kt -Pattern "timeout|Timeout|
 | 2026-06-10 | v1.4 | 补充 5.1 Windows Desktop spike 执行留痕、5.2 契约建模完成留痕，并更新 5.2 相关检查清单 | 用户指出 5.1 / 5.2 缺少完成留痕；补齐证据路径、验证命令、未完成门禁和局部检查项状态 |
 | 2026-06-10 | v1.5 | 补充 `:app:desktop:run` PlayerEvent 穷尽匹配失败修复留痕与 fix report | 用户指出本次修复缺少留痕；5.2 扩展 `PlayerEvent` 后 UI 与事件桥消费者必须同步覆盖新增分支，否则 desktop run 编译失败 |
 | 2026-06-10 | v1.6 | 完成 5.3 Emby DeviceProfile mapper、PlaybackInfo request 接线、外挂字幕 URL 契约补充与 ActiveEncodings endpoint 核对留痕 | 见 ADR-0012 v1.1；5.3 需要让 PlaybackInfo 基于当前播放器 profile 协商播放源，并为后续 mpv 外挂字幕加载提供 URL；显式转码释放 DELETE 需等待 mpv stop/release 路径验证顺序和幂等性 |
+| 2026-06-10 | v1.7 | 完成 5.4 mpv 后端模块骨架，并记录 LGPL native 来源、desktop render API 路径和 Linux 当前阶段延期 | 见 ADR-0018 与 Stage Change Proposal；用户明确要求 Windows 使用 `zhongfly/mpv-winbuild` LGPL 产物、Android 使用 `media-kit/libmpv-android-video-build` LGPL 产物、Linux 暂不提供不测试，Windows / Linux 使用 render API |

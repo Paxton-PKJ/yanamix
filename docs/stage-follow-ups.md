@@ -38,3 +38,5 @@
 ## Stage 10
 
 ## 待分配阶段
+
+- [ ] 在待分配阶段补充：恢复 Linux libmpv render API native runtime sourcing、packaging 与真实播放验证。原因：Stage 6 当前按 ADR-0018 暂不提供 Linux runtime，也不做 Linux 测试，但 Linux 仍是长期目标平台。

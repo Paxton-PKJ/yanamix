@@ -262,8 +262,8 @@ fun mpvDesktopPlayerCapabilitiesFixture(): PlayerCapabilities = fakePlayerCapabi
         ),
     ),
     surfaceCapabilities = PlayerSurfaceCapabilities(
-        supportedHosts = setOf(PlayerSurfaceHost.DesktopChildWindow),
-        renderPaths = setOf(PlayerRenderPath.DesktopChildWindow),
+        supportedHosts = setOf(PlayerSurfaceHost.DesktopOpenGlRenderTarget),
+        renderPaths = setOf(PlayerRenderPath.SharedOpenGlContext),
     ),
     eventCapabilities = PlayerEventCapabilities(
         supportsStateChanged = true,
