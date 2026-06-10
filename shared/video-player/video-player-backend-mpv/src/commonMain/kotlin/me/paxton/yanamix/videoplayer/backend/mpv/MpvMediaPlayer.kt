@@ -7,6 +7,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.merge
+import kotlinx.coroutines.flow.onEach
 import me.paxton.yanamix.videoplayer.api.MediaPlayer
 import me.paxton.yanamix.videoplayer.api.PlayerCapabilities
 import me.paxton.yanamix.videoplayer.api.PlayerError
@@ -30,8 +31,12 @@ internal class MpvMediaPlayer(
 ) : MediaPlayer {
     private val commands = MpvCommandAdapter(engine)
     private val mediaLoader = MpvMediaLoader(commands)
-    private val eventAdapter = MpvEventAdapter(engine)
     private val _state = MutableStateFlow(PlayerState.Idle)
+    private val eventAdapter = MpvEventAdapter(
+        engine = engine,
+        initialState = { _state.value },
+        errorMapper = errorMapper,
+    )
     private val localEvents = MutableSharedFlow<PlayerEvent>(replay = 32)
     private var initialized = false
     private var activeSurfaceHandle: PlayerSurfaceHandle? = null
@@ -41,6 +46,7 @@ internal class MpvMediaPlayer(
 
     override val state: StateFlow<PlayerState> = _state.asStateFlow()
     override val events: Flow<PlayerEvent> = merge(localEvents.asSharedFlow(), eventAdapter.events)
+        .onEach { event -> applyObservedEvent(event) }
 
     override suspend fun load(media: PlayerMedia): PlayerResult<Unit> {
         if (isReleased()) return invalidReleased()
@@ -332,6 +338,22 @@ internal class MpvMediaPlayer(
 
     private suspend fun emit(event: PlayerEvent) {
         localEvents.emit(event)
+    }
+
+    private fun applyObservedEvent(event: PlayerEvent) {
+        when (event) {
+            is PlayerEvent.StateChanged -> _state.value = event.to
+            PlayerEvent.PlaybackCompleted -> _state.value = PlayerState.Completed
+            is PlayerEvent.ErrorOccurred -> _state.value = PlayerState.Error
+            is PlayerEvent.PositionChanged,
+            is PlayerEvent.BufferingChanged,
+            is PlayerEvent.TracksChanged,
+            is PlayerEvent.SourceChanged,
+            is PlayerEvent.SeekCompleted,
+            is PlayerEvent.PauseCheckpoint,
+            is PlayerEvent.SurfaceChanged,
+            -> Unit
+        }
     }
 
     private fun isReleased(): Boolean = _state.value == PlayerState.Released

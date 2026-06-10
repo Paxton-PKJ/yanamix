@@ -202,12 +202,18 @@ class RealPlaybackUseCaseTest {
 
         assertIs<DomainResult.Success<Unit>>(useCase.reportStarted(prepared.session, 5.seconds))
         assertIs<DomainResult.Success<Unit>>(
-            useCase.reportProgress(prepared.session, 40.seconds, PlaybackProgressReason.Checkpoint)
+            useCase.reportProgress(
+                prepared.session,
+                40.seconds,
+                PlaybackProgressReason.Checkpoint,
+                isPaused = true,
+            )
         )
         assertIs<DomainResult.Success<Unit>>(useCase.reportCompleted(prepared.session, 10.minutes))
 
         assertEquals(5.seconds, reporter.starts.single().position)
         assertEquals(40.seconds, reporter.progresses.single().position)
+        assertEquals(true, reporter.progresses.single().isPaused)
         assertEquals(10.minutes, reporter.stops.single().position)
         assertEquals("play-session-1", reporter.starts.single().playSessionId)
         assertEquals("media-source-1", reporter.progresses.single().mediaSourceId)

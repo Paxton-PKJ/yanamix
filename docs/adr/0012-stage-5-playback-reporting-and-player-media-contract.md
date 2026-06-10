@@ -2,7 +2,7 @@
 
 - 状态: 已接受
 - 日期: 2026-06-02
-- 相关: `docs/stages/stage-5-playback-business-plan.md`、`docs/protocols/01-emby.md`、ADR-0004、ADR-0009、ADR-0010
+- 相关: `docs/stages/stage-5-playback-business-plan.md`、`docs/stages/stage-6-mpv-player-backend-plan.md`、`docs/protocols/01-emby.md`、ADR-0004、ADR-0009、ADR-0010
 
 ### 背景
 
@@ -27,6 +27,8 @@
 `PlaybackStartInfo` / `PlaybackProgressInfo` / `PlaybackStopInfo` 的 Stage 5 最小通用字段为：`ItemId`、`PlaySessionId`、`MediaSourceId`、`PositionTicks`，以及可用时的 `RunTimeTicks`。Emby DTO 只存在于 `datasource/emby` 内部；`Duration` 到 ticks 的转换在 datasource 边界完成。
 
 `DatasourcePlaybackReporter` 的 report model 增加 `playSessionId` 与 `mediaSourceId`。这些字段来自 Stage 4 已保留的 `DatasourcePlayback.playSessionId` 与 `DatasourcePlaybackSource.mediaSourceId`，由 playback session 保存并在 start / progress / stop 上报时传入 reporter。`reportWatchState` 不需要这两个字段，因为 `PlayedItems` 只依赖 `UserId` 与 `ItemId`。
+
+Stage 6.5.7 补充：`PlaybackProgressReport` 增加 `isPaused: Boolean = false`。该字段只用于 progress 上报，来源是播放器 `PlayerEvent.StateChanged(..., Paused)` 或 `PlayerEvent.PauseCheckpoint` 进入 `PlayerPlaybackEventBridge` 后传入 `PlaybackUseCase.reportProgress(..., isPaused = true)`，再由 `playback-session` 统一交给 datasource reporter。普通 periodic progress 与 seek checkpoint 保持 `isPaused = false`。Emby datasource 将其映射为 `PlaybackProgressInfo.IsPaused`；字段仍不进入 start / stop report，也不让播放器后端直接依赖 Emby DTO。
 
 自然播放完成、退出播放与 resume 落点只调用 `reportStop` / `Sessions/Playing/Stopped`；不在同一次 completed / ended 事件中额外调用 `reportWatchState(Watched)` 或 `PlayedItems`。`PlayedItems` 只用于用户手动“标记已看 / 未看”，并由 `shared:data` 的独立 UserData / media use case 调用，不经过 playback-session。
 
@@ -70,9 +72,11 @@ Stage 6.3 补充：`DatasourceSubtitleTrack` 与 `PlayerSubtitleTrack` 增加通
 - `:shared:video-player:video-player-api:build`
 - `:shared:data:build`
 - `:shared:feature:player:build`
+- Stage 6.5.7 补充验证：`.\gradlew.bat :shared:video-player:video-player-backend-mpv:allTests :shared:feature:player:allTests :shared:playback:playback-session:allTests :shared:data:allTests :datasource:emby:allTests :datasource:datasource-api:allTests`
 
 ### Revision History
 
 | Date | Version | Change | Reason |
 |---|---|---|---|
 | 2026-06-10 | v1.1 | Stage 6.3 补充外挂字幕 URL 在 datasource / player 公共轨道契约中的承载字段 | Emby PlaybackInfo 可返回 `MediaStream.DeliveryUrl`，mpv 后端后续加载外挂字幕需要 URL；仅靠 `external` / `isExternal` 无法定位字幕资源，且不应在 backend 手拼 Emby 字幕 endpoint |
+| 2026-06-10 | v1.2 | Stage 6.5.7 补充 `PlaybackProgressReport.isPaused` 与 `PlaybackProgressInfo.IsPaused` 映射 | 真实 mpv pause 事件需要驱动 Emby progress 上报中的 paused 状态，同时仍必须经过 Stage 5 playback-session 中央限频和 checkpoint 策略 |

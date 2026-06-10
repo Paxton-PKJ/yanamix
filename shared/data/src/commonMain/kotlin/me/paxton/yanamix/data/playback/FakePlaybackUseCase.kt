@@ -72,6 +72,7 @@ class FakePlaybackUseCase(
         session: PlaybackSessionRef,
         position: Duration,
         reason: PlaybackProgressReason,
+        isPaused: Boolean,
     ): DomainResult<Unit> {
         val request = sessions[session.id]
             ?: return DomainResult.Failure(PlaybackError.MissingSession("Session not found"))

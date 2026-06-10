@@ -79,6 +79,7 @@ class DefaultPlaybackSessionManager(
         session: PlaybackSessionRef,
         position: Duration,
         reason: PlaybackProgressReportReason,
+        isPaused: Boolean,
     ): DomainResult<Unit> {
         val state = activeSessionFor(session) ?: return missingSession(session)
         val now = reportClock.now()
@@ -94,6 +95,7 @@ class DefaultPlaybackSessionManager(
                 mediaId = state.mediaRef.mediaId,
                 position = position,
                 duration = state.media.duration,
+                isPaused = isPaused,
                 playSessionId = state.playSessionId,
                 mediaSourceId = state.mediaSourceId,
             )

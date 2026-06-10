@@ -48,6 +48,7 @@ internal class EmbyPlaybackReporter(
                 mediaSourceId = report.mediaSourceId,
                 positionTicks = report.position.toEmbyTicks(),
                 runTimeTicks = report.duration?.toEmbyTicks(),
+                isPaused = report.isPaused,
             ),
             authContext = context,
         )

@@ -30,6 +30,7 @@ interface PlaybackUseCase {
         session: PlaybackSessionRef,
         position: Duration,
         reason: PlaybackProgressReason = PlaybackProgressReason.Periodic,
+        isPaused: Boolean = false,
     ): DomainResult<Unit>
     suspend fun reportCompleted(session: PlaybackSessionRef, position: Duration): DomainResult<Unit>
     suspend fun reportStopped(session: PlaybackSessionRef, position: Duration): DomainResult<Unit>

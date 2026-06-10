@@ -505,6 +505,8 @@ feature/player
 
 ### 5.7 mpv 事件映射与播放上报
 
+> v1.10：本节实现级验证已完成。`MpvEngineEvent` 增加 backend-neutral 原始事件模型，由 `MpvEventAdapter` 映射到 `PlayerEvent`；`PlayerPlaybackEventBridge` 继续复用 Stage 5 `PlaybackUseCase` / `PlaybackSessionManager` 上报链路，并补齐 `PlaybackProgressReport.isPaused -> Emby PlaybackProgressInfo.IsPaused`。本批次未接入显式 `DELETE /Videos/ActiveEncodings`，原因仍沿用 5.3 结论：需要真实 mpv stop/release 与转码链路验证顺序、幂等性和参数来源后再接入。
+
 目标：把 mpv 真实事件转换为 Yanamix `PlayerEvent`，并保持 Stage 5 上报策略。
 
 任务：
@@ -527,6 +529,15 @@ feature/player
 - Stage 5 的 `PlaybackReportingPolicy` 测试继续通过，mpv progress 事件不会绕过中央限频。
 - `IsPaused` / pause checkpoint 有 datasource reporter 请求测试或明确延期记录。
 - event loop / wakeup callback 到 Flow 的线程桥接有测试或真实冒烟记录。
+
+完成记录：
+
+- 代码证据：`shared/video-player/video-player-backend-mpv/src/commonMain/kotlin/me/paxton/yanamix/videoplayer/backend/mpv/MpvEngine.kt`、`MpvEventAdapter.kt`、`MpvMediaPlayer.kt`。
+- 上报证据：`shared/feature/player/src/commonMain/kotlin/me/paxton/yanamix/feature/player/PlayerPlaybackEventBridge.kt`、`shared/playback/playback-session/src/commonMain/kotlin/me/paxton/yanamix/playback/session/DefaultPlaybackSessionManager.kt`、`datasource/emby/src/commonMain/kotlin/me/paxton/yanamix/datasource/emby/EmbyPlaybackReporter.kt`。
+- 测试证据：`MpvEventAdapterTest.kt` 覆盖 raw mpv state / position / buffering / tracks / seek / completed / error 映射与 `MediaPlayer.state` 同步；`PlayerPlaybackEventBridgeTest.kt` 覆盖 pause checkpoint `isPaused=true`；`PlaybackSessionManagerTest.kt` 与 `RealPlaybackUseCaseTest.kt` 覆盖 `isPaused` 透传；`EmbyPlaybackReporterTest.kt` 覆盖 `IsPaused` 请求体。
+- 验证命令：`.\gradlew.bat :shared:video-player:video-player-backend-mpv:allTests :shared:feature:player:allTests :shared:playback:playback-session:allTests :shared:data:allTests :datasource:emby:allTests :datasource:datasource-api:allTests`。
+- 验证结果：`BUILD SUCCESSFUL`。
+- 保护逻辑检查：本批次未新增无依据固定超时、重试上限、长度截断、条数上限、静默 fallback 或伪成功错误处理；新增 `isPaused` 为显式 report 字段扩展，默认 `false` 仅表示非暂停 progress。
 
 ### 5.8 DI 与应用接线
 
@@ -700,8 +711,8 @@ Select-String -Path shared\**\*.kt,datasource\**\*.kt -Pattern "timeout|Timeout|
 - [ ] HLS/transcode seek 可行路径已验证。
 - [ ] mpv seconds double 与 Emby ticks 转换测试已覆盖。
 - [ ] 音轨 / 字幕轨 / source 切换已验证。
-- [ ] mpv event -> PlayerEvent 映射已测试。
-- [ ] mpv event -> PlaybackUseCase 上报桥已验证，不绕过 progress 限频。
+- [x] mpv event -> PlayerEvent 映射已测试。
+- [x] mpv event -> PlaybackUseCase 上报桥已验证，不绕过 progress 限频。
 - [ ] Android、Windows 真实播放验证记录已补充；Linux 当前按 ADR-0018 不属于 Stage 6 提供或测试范围。
 - [ ] 边界扫描确认 mpv import 未泄漏。
 - [ ] 保护逻辑清单已人工检查。
@@ -721,3 +732,4 @@ Select-String -Path shared\**\*.kt,datasource\**\*.kt -Pattern "timeout|Timeout|
 | 2026-06-10 | v1.7 | 完成 5.4 mpv 后端模块骨架，并记录 LGPL native 来源、desktop render API 路径和 Linux 当前阶段延期 | 见 ADR-0018 与 Stage Change Proposal；用户明确要求 Windows 使用 `zhongfly/mpv-winbuild` LGPL 产物、Android 使用 `media-kit/libmpv-android-video-build` LGPL 产物、Linux 暂不提供不测试，Windows / Linux 使用 render API |
 | 2026-06-10 | v1.8 | 完成 5.5 Surface、渲染绑定与线程模型实现级验证 | 补齐平台 surface carrier、Compose surface host、backend-mpv surface 生命周期和 event Flow dispatcher 边界；真实 Android / Windows native engine 冒烟仍按后续门禁验证 |
 | 2026-06-10 | v1.9 | 完成 5.6 媒体加载、headers、source/track 控制与 transcode seek command-plan 验证 | 补齐 mpv 内部 load/selection/seek 请求模型、external subtitle metadata/header 传递、unsupported capability 显式错误与 track mapper；真实 native direct/HLS load-play、subtitle header 和 HLS/transcode seek 仍按后续门禁验证 |
+| 2026-06-10 | v1.10 | 完成 5.7 mpv 事件映射与播放上报实现级验证，并扩展 `IsPaused` 上报字段 | 真实 mpv 事件需要先映射到 backend-neutral `PlayerEvent`，再复用 Stage 5 中央上报策略；`PlaybackProgressReport.isPaused` 已按中变更同步 ADR-0012 与 Emby 协议文档 |

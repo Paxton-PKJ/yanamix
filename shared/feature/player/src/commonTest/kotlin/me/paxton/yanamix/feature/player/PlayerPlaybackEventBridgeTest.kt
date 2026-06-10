@@ -93,6 +93,7 @@ class PlayerPlaybackEventBridgeTest {
             listOf(PlaybackProgressReason.Periodic, PlaybackProgressReason.Checkpoint),
             useCase.progressReasons,
         )
+        assertEquals(listOf(false, true), useCase.progressPausedStates)
     }
 
     @Test
@@ -106,6 +107,7 @@ class PlayerPlaybackEventBridgeTest {
         assertEquals(listOf(Duration.ZERO), useCase.startedPositions)
         assertEquals(listOf(42.seconds), useCase.progressPositions)
         assertEquals(listOf(PlaybackProgressReason.Checkpoint), useCase.progressReasons)
+        assertEquals(listOf(false), useCase.progressPausedStates)
     }
 
     @Test
@@ -119,6 +121,7 @@ class PlayerPlaybackEventBridgeTest {
         assertEquals(listOf(12.seconds), useCase.startedPositions)
         assertEquals(listOf(18.seconds), useCase.progressPositions)
         assertEquals(listOf(PlaybackProgressReason.Checkpoint), useCase.progressReasons)
+        assertEquals(listOf(true), useCase.progressPausedStates)
     }
 
     @Test
@@ -145,6 +148,7 @@ class PlayerPlaybackEventBridgeTest {
         val startedPositions = mutableListOf<Duration>()
         val progressPositions = mutableListOf<Duration>()
         val progressReasons = mutableListOf<PlaybackProgressReason>()
+        val progressPausedStates = mutableListOf<Boolean>()
         val completedPositions = mutableListOf<Duration>()
         val stoppedPositions = mutableListOf<Duration>()
         val closedSessions = mutableListOf<PlaybackSessionRef>()
@@ -160,9 +164,11 @@ class PlayerPlaybackEventBridgeTest {
             session: PlaybackSessionRef,
             position: Duration,
             reason: PlaybackProgressReason,
+            isPaused: Boolean,
         ): DomainResult<Unit> {
             progressPositions += position
             progressReasons += reason
+            progressPausedStates += isPaused
             return DomainResult.Success(Unit)
         }
 

@@ -80,6 +80,7 @@ class EmbyPlaybackReporterTest {
                 mediaId = mediaId,
                 position = 1.minutes,
                 duration = 90.minutes,
+                isPaused = true,
                 playSessionId = "play-session-1",
                 mediaSourceId = "source-1",
             ),
@@ -91,6 +92,7 @@ class EmbyPlaybackReporterTest {
         assertTrue(request.url.endsWith("/Sessions/Playing/Progress"))
         assertTrue(request.body.contains("\"PositionTicks\":600000000"))
         assertTrue(request.body.contains("\"RunTimeTicks\":54000000000"))
+        assertTrue(request.body.contains("\"IsPaused\":true"))
     }
 
     @Test

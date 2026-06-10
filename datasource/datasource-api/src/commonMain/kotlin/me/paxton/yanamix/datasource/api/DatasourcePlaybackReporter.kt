@@ -23,6 +23,7 @@ data class PlaybackProgressReport(
     val duration: Duration? = null,
     val playSessionId: String? = null,
     val mediaSourceId: String? = null,
+    val isPaused: Boolean = false,
 )
 
 data class PlaybackStopReport(

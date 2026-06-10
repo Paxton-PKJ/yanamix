@@ -142,11 +142,18 @@ class PlaybackSessionManagerTest {
         clock.advance(1.seconds)
         assertIs<DomainResult.Success<Unit>>(
             runSuspend {
-                manager.reportProgress(session, 1.seconds, PlaybackProgressReportReason.Checkpoint)
+                manager.reportProgress(
+                    session,
+                    1.seconds,
+                    PlaybackProgressReportReason.Checkpoint,
+                    isPaused = true,
+                )
             }
         )
 
-        assertEquals(1.seconds, reporter.progresses.single().position)
+        val progress = reporter.progresses.single()
+        assertEquals(1.seconds, progress.position)
+        assertEquals(true, progress.isPaused)
     }
 
     @Test

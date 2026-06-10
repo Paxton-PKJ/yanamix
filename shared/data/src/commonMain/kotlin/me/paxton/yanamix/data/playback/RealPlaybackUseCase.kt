@@ -92,7 +92,8 @@ class RealPlaybackUseCase(
         session: PlaybackSessionRef,
         position: Duration,
         reason: PlaybackProgressReason,
-    ): DomainResult<Unit> = sessionManager.reportProgress(session, position, reason.toSessionReason())
+        isPaused: Boolean,
+    ): DomainResult<Unit> = sessionManager.reportProgress(session, position, reason.toSessionReason(), isPaused)
 
     override suspend fun reportCompleted(session: PlaybackSessionRef, position: Duration): DomainResult<Unit> =
         sessionManager.reportCompleted(session, position)

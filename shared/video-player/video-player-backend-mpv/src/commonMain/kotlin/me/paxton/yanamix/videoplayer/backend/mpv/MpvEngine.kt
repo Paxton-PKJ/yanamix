@@ -2,9 +2,14 @@ package me.paxton.yanamix.videoplayer.backend.mpv
 
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.emptyFlow
+import me.paxton.yanamix.videoplayer.api.PlayerBufferingState
+import me.paxton.yanamix.videoplayer.api.PlayerPosition
+import me.paxton.yanamix.videoplayer.api.PlayerState
 import me.paxton.yanamix.videoplayer.api.PlayerSurfaceHandle
 import me.paxton.yanamix.videoplayer.api.PlayerSurfaceRequest
+import me.paxton.yanamix.videoplayer.api.PlayerTracks
 import me.paxton.yanamix.videoplayer.api.PlaybackSpeed
+import me.paxton.yanamix.videoplayer.api.SelectedTrackState
 
 internal interface MpvEngine {
     val events: Flow<MpvEngineEvent>
@@ -54,7 +59,48 @@ internal enum class MpvEngineOperation {
 }
 
 internal sealed interface MpvEngineEvent {
+    data class State(
+        val state: PlayerState,
+    ) : MpvEngineEvent
+
+    data class Position(
+        val position: PlayerPosition,
+    ) : MpvEngineEvent
+
+    data class Buffering(
+        val buffering: PlayerBufferingState,
+    ) : MpvEngineEvent
+
+    data class Tracks(
+        val tracks: PlayerTracks,
+        val selected: SelectedTrackState,
+    ) : MpvEngineEvent
+
+    data class Source(
+        val sourceId: String,
+    ) : MpvEngineEvent
+
+    data class SeekCompleted(
+        val position: PlayerPosition,
+    ) : MpvEngineEvent
+
+    data class EndFile(
+        val reason: MpvEndFileReason,
+        val position: PlayerPosition? = null,
+        val failure: MpvEngineFailure? = null,
+    ) : MpvEngineEvent
+
+    data class Error(
+        val failure: MpvEngineFailure,
+    ) : MpvEngineEvent
+
     data class Player(val event: me.paxton.yanamix.videoplayer.api.PlayerEvent) : MpvEngineEvent
+}
+
+internal enum class MpvEndFileReason {
+    Completed,
+    Stopped,
+    Error,
 }
 
 internal class UnavailableMpvEngine(

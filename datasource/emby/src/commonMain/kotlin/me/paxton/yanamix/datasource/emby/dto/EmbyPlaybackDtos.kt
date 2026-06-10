@@ -75,6 +75,7 @@ internal data class EmbyPlaybackProgressInfoDto(
     @SerialName("MediaSourceId") val mediaSourceId: String? = null,
     @SerialName("PositionTicks") val positionTicks: Long,
     @SerialName("RunTimeTicks") val runTimeTicks: Long? = null,
+    @SerialName("IsPaused") val isPaused: Boolean = false,
 )
 
 @Serializable

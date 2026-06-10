@@ -21,16 +21,21 @@ class PlayerPlaybackEventBridge(
         is PlayerEvent.PositionChanged -> {
             currentPosition = event.position.position
             if (started && !terminalReported) {
-                playbackUseCase.reportProgress(session, currentPosition, PlaybackProgressReason.Periodic)
+                playbackUseCase.reportProgress(
+                    session = session,
+                    position = currentPosition,
+                    reason = PlaybackProgressReason.Periodic,
+                    isPaused = false,
+                )
             } else {
                 DomainResult.Success(Unit)
             }
         }
-        is PlayerEvent.SeekCompleted -> reportPositionCheckpoint(event.position.position)
-        is PlayerEvent.PauseCheckpoint -> reportPositionCheckpoint(event.position.position)
+        is PlayerEvent.SeekCompleted -> reportPositionCheckpoint(event.position.position, isPaused = false)
+        is PlayerEvent.PauseCheckpoint -> reportPositionCheckpoint(event.position.position, isPaused = true)
         is PlayerEvent.StateChanged -> when (event.to) {
             PlayerState.Playing -> reportStartedOnce()
-            PlayerState.Paused -> reportProgressCheckpoint()
+            PlayerState.Paused -> reportProgressCheckpoint(isPaused = true)
             PlayerState.Stopped -> reportStoppedOnce()
             else -> DomainResult.Success(Unit)
         }
@@ -66,14 +71,22 @@ class PlayerPlaybackEventBridge(
         return playbackUseCase.reportStopped(session, currentPosition)
     }
 
-    private suspend fun reportProgressCheckpoint(): DomainResult<Unit> {
+    private suspend fun reportProgressCheckpoint(isPaused: Boolean): DomainResult<Unit> {
         if (!started || terminalReported) return DomainResult.Success(Unit)
-        return playbackUseCase.reportProgress(session, currentPosition, PlaybackProgressReason.Checkpoint)
+        return playbackUseCase.reportProgress(
+            session = session,
+            position = currentPosition,
+            reason = PlaybackProgressReason.Checkpoint,
+            isPaused = isPaused,
+        )
     }
 
-    private suspend fun reportPositionCheckpoint(position: Duration): DomainResult<Unit> {
+    private suspend fun reportPositionCheckpoint(
+        position: Duration,
+        isPaused: Boolean,
+    ): DomainResult<Unit> {
         currentPosition = position
-        return reportProgressCheckpoint()
+        return reportProgressCheckpoint(isPaused)
     }
 
     private suspend fun reportCompletedOnce(): DomainResult<Unit> {
