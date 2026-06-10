@@ -29,6 +29,7 @@ data class PlayerSubtitleTrack(
     val codec: String? = null,
     val language: String? = null,
     val displayName: String? = null,
+    val url: String? = null,
     val isForced: Boolean = false,
     val isExternal: Boolean = false,
 )

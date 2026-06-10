@@ -13,14 +13,31 @@ import io.ktor.serialization.kotlinx.json.json
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertIs
+import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import me.paxton.yanamix.datasource.api.DatasourceAudioCodec
+import me.paxton.yanamix.datasource.api.DatasourceAudioPlaybackCapabilities
 import me.paxton.yanamix.datasource.api.DatasourceAuthSession
 import me.paxton.yanamix.datasource.api.DatasourceAuthState
 import me.paxton.yanamix.datasource.api.DatasourceError
+import me.paxton.yanamix.datasource.api.DatasourceMediaContainer
+import me.paxton.yanamix.datasource.api.DatasourceNetworkPlaybackCapabilities
+import me.paxton.yanamix.datasource.api.DatasourcePlaybackControlCapabilities
+import me.paxton.yanamix.datasource.api.DatasourcePlaybackProfile
 import me.paxton.yanamix.datasource.api.DatasourcePlaybackRequest
 import me.paxton.yanamix.datasource.api.DatasourceResult
+import me.paxton.yanamix.datasource.api.DatasourceStreamingProtocol
+import me.paxton.yanamix.datasource.api.DatasourceSubtitleDelivery
+import me.paxton.yanamix.datasource.api.DatasourceSubtitleFormat
+import me.paxton.yanamix.datasource.api.DatasourceSubtitlePlaybackCapabilities
+import me.paxton.yanamix.datasource.api.DatasourceSubtitleProfile
 import me.paxton.yanamix.datasource.api.DatasourceUser
+import me.paxton.yanamix.datasource.api.DatasourceVideoDecoder
+import me.paxton.yanamix.datasource.api.DatasourceVideoPlaybackCapabilities
 import me.paxton.yanamix.datasource.api.PlaybackDelivery
 import me.paxton.yanamix.datasource.emby.http.EmbyClientProfile
 import me.paxton.yanamix.datasource.emby.http.EmbyHttpClient
@@ -44,7 +61,7 @@ class EmbyDatasourcePlaybackTest {
             requestedBody = body
         }
 
-        val result = datasource.playback(session(), DatasourcePlaybackRequest(ref))
+        val result = datasource.playback(session(), DatasourcePlaybackRequest(ref, playbackProfile()))
 
         val success = assertIs<DatasourceResult.Success<me.paxton.yanamix.datasource.api.DatasourcePlayback>>(result)
         val playback = success.value
@@ -65,8 +82,28 @@ class EmbyDatasourcePlaybackTest {
         assertEquals("English AAC", source.audioTracks.first().displayName)
         assertEquals("srt", source.subtitleTracks.first().codec)
         assertTrue(source.subtitleTracks.first().external)
+        assertEquals(
+            "https://example.test/emby/Videos/movie-1/source-direct/Subtitles/2/Stream.srt",
+            source.subtitleTracks.first().url,
+        )
         assertTrue(requestedUrl.contains("/Items/movie-1/PlaybackInfo"))
-        assertTrue(requestedBody.contains("\"UserId\":\"user-1\""))
+        val requestBody = embyJson.parseToJsonElement(requestedBody).jsonObject
+        assertEquals("movie-1", requestBody["Id"]?.jsonPrimitive?.content)
+        assertEquals("user-1", requestBody["UserId"]?.jsonPrimitive?.content)
+        val deviceProfile = assertNotNull(requestBody["DeviceProfile"]?.jsonObject)
+        val directPlayProfile = deviceProfile["DirectPlayProfiles"]?.jsonArray?.single()?.jsonObject
+        assertEquals("mkv,mp4", directPlayProfile?.get("Container")?.jsonPrimitive?.content)
+        assertEquals("h264,hevc", directPlayProfile?.get("VideoCodec")?.jsonPrimitive?.content)
+        assertEquals("aac,dts,flac,opus,vorbis", directPlayProfile?.get("AudioCodec")?.jsonPrimitive?.content)
+        val transcodingProfile = deviceProfile["TranscodingProfiles"]?.jsonArray?.single()?.jsonObject
+        assertEquals("hls", transcodingProfile?.get("Protocol")?.jsonPrimitive?.content)
+        assertEquals("Auto", transcodingProfile?.get("TranscodeSeekInfo")?.jsonPrimitive?.content)
+        val subtitleProfiles = deviceProfile["SubtitleProfiles"]?.jsonArray.orEmpty()
+        assertTrue(subtitleProfiles.any { subtitle ->
+            val profile = subtitle.jsonObject
+            profile["Format"]?.jsonPrimitive?.content == "pgssub" &&
+                profile["Method"]?.jsonPrimitive?.content == "Embed"
+        })
     }
 
     @Test
@@ -155,15 +192,71 @@ class EmbyDatasourcePlaybackTest {
                   "SupportsDirectStream": true,
                   "SupportsTranscoding": false,
                   "DirectStreamUrl": "/emby/Videos/movie-1/stream.mp4?Static=true&MediaSourceId=source-direct",
-                  "MediaStreams": [
+                "MediaStreams": [
                     { "Index": 0, "Type": "Video", "Codec": "h264", "Width": 1920, "Height": 1080 },
                     { "Index": 1, "Type": "Audio", "Codec": "aac", "Language": "eng", "DisplayTitle": "English AAC" },
-                    { "Index": 2, "Type": "Subtitle", "Codec": "srt", "Language": "eng", "DisplayTitle": "English SRT", "IsExternal": true }
+                    {
+                      "Index": 2,
+                      "Type": "Subtitle",
+                      "Codec": "srt",
+                      "Language": "eng",
+                      "DisplayTitle": "English SRT",
+                      "IsExternal": true,
+                      "DeliveryUrl": "/emby/Videos/movie-1/source-direct/Subtitles/2/Stream.srt",
+                      "DeliveryMethod": "External"
+                    }
                   ]
                 }
               ]
             }
         """
+
+        fun playbackProfile(): DatasourcePlaybackProfile = DatasourcePlaybackProfile(
+            containers = setOf(
+                DatasourceMediaContainer.Mkv,
+                DatasourceMediaContainer.Mp4,
+            ),
+            video = DatasourceVideoPlaybackCapabilities(
+                decoders = setOf(
+                    DatasourceVideoDecoder.H264,
+                    DatasourceVideoDecoder.Hevc10Bit,
+                ),
+            ),
+            audio = DatasourceAudioPlaybackCapabilities(
+                decoders = setOf(
+                    DatasourceAudioCodec.Aac,
+                    DatasourceAudioCodec.Dts,
+                    DatasourceAudioCodec.Flac,
+                    DatasourceAudioCodec.Opus,
+                    DatasourceAudioCodec.Vorbis,
+                ),
+            ),
+            subtitles = DatasourceSubtitlePlaybackCapabilities(
+                profiles = setOf(
+                    DatasourceSubtitleProfile(
+                        DatasourceSubtitleFormat.Srt,
+                        setOf(DatasourceSubtitleDelivery.Embedded, DatasourceSubtitleDelivery.ExternalUrl),
+                    ),
+                    DatasourceSubtitleProfile(
+                        DatasourceSubtitleFormat.Pgs,
+                        setOf(DatasourceSubtitleDelivery.Embedded),
+                    ),
+                ),
+            ),
+            network = DatasourceNetworkPlaybackCapabilities(
+                protocols = setOf(
+                    DatasourceStreamingProtocol.Http,
+                    DatasourceStreamingProtocol.Https,
+                    DatasourceStreamingProtocol.Hls,
+                ),
+                supportsCustomHttpHeaders = true,
+                supportsRangeSeek = true,
+            ),
+            controls = DatasourcePlaybackControlCapabilities(
+                supportsSeek = true,
+                supportsResume = true,
+            ),
+        )
 
         const val transcodePlaybackInfoResponse = """
             {

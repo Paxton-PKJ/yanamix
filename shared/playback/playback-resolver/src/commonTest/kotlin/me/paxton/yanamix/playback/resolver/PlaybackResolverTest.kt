@@ -131,7 +131,14 @@ class PlaybackResolverTest {
                 sources = listOf(
                     directPlaybackSourceFixture(
                         subtitleTracks = listOf(
-                            DatasourceSubtitleTrack("external-subtitle", "srt", "eng", "English External", external = true),
+                            DatasourceSubtitleTrack(
+                                "external-subtitle",
+                                "srt",
+                                "eng",
+                                "English External",
+                                url = "https://example.test/subtitles/english.srt",
+                                external = true,
+                            ),
                             DatasourceSubtitleTrack("embedded-subtitle", "srt", "zho", "Chinese Embedded", external = false),
                         ),
                     )
@@ -144,6 +151,7 @@ class PlaybackResolverTest {
         val subtitles = assertIs<DomainResult.Success<PlayerMedia>>(result).value.tracks.subtitles
         assertEquals("embedded-subtitle", subtitles.first().id)
         assertEquals("external-subtitle", subtitles.last().id)
+        assertEquals("https://example.test/subtitles/english.srt", subtitles.last().url)
     }
 
     @Test

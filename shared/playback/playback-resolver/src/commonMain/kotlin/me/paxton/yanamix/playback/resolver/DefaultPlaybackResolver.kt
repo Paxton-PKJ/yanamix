@@ -106,6 +106,7 @@ private fun DatasourceSubtitleTrack.toPlayerTrack(): PlayerSubtitleTrack = Playe
     codec = codec,
     language = language,
     displayName = displayName,
+    url = url,
     isExternal = external,
 )
 

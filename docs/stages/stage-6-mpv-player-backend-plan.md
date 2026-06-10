@@ -292,6 +292,47 @@ feature/player
 - direct / transcode fixtures 继续映射出 `requiredHttpHeaders`、`playSessionId`、`mediaSourceId`。
 - 转码释放 endpoint 已核对并有实现或明确记录阻塞原因。
 
+#### 5.3 执行留痕
+
+##### v1.6（2026-06-10）
+
+状态：5.3 已完成 DeviceProfile mapper、PlaybackInfo request 接线和播放协商测试；转码释放 endpoint 已核对并记录接入边界，显式 DELETE 调用保留到 mpv stop/release 路径验证。
+
+已完成范围：
+
+- `datasource/emby` 新增内部 DeviceProfile DTO 与 `DatasourcePlaybackProfile -> Emby DeviceProfile` mapper，输入来自 `shared:data` 已传入的 datasource-neutral profile，不在 datasource 内硬编码 mpv 能力。
+- PlaybackInfo request body 继续使用 `POST /Items/{Id}/PlaybackInfo`，携带 `Id`、`UserId` 与映射后的 `DeviceProfile`。
+- DeviceProfile 覆盖 `DirectPlayProfiles`、`TranscodingProfiles`、`CodecProfiles`、`SubtitleProfiles`；PGS 按 profile 显式映射为 `Embed` 或 `Encode`，宽音频 decode 覆盖 DTS / FLAC / Opus / Vorbis，HEVC 8/10bit 通过 `VideoBitDepth` 条件表达。
+- 复核 direct / transcode fixture 映射：`DirectStreamUrl`、`TranscodingUrl`、`RequiredHttpHeaders`、`PlaySessionId`、`MediaSourceId` 继续通过既有 datasource playback mapper。
+- 补充外挂字幕 URL 承载：Emby `MediaStream.DeliveryUrl` 映射到 `DatasourceSubtitleTrack.url`，resolver 原样传递到 `PlayerSubtitleTrack.url`；见 ADR-0012 v1.1。
+- 通过官方 C# client `ApiClient.StopTranscodingProcesses` 核对 `DELETE /Videos/ActiveEncodings`，query 使用 `DeviceId` 与可选 `PlaySessionId`。
+
+未接入范围：
+
+- 显式 `DELETE /Videos/ActiveEncodings` 暂不接入当前 `reportStop`。原因：Emby `Sessions/Playing/Stopped` 可能已经释放转码，且当前尚无生产 mpv backend 的 stop/release 触发点来验证 DELETE 与 stop 上报的顺序、幂等性和错误暴露策略。该验证仍保留在 5.7 / 阶段完成门禁。
+- Android / Linux 真实 mpv 字幕加载、外部字幕 header 与 HLS/transcode seek 尚未验证，仍按 5.6 / 5.9 后续门禁处理。
+
+验证：
+
+- Windows Gradle 命令：
+
+```powershell
+.\gradlew.bat :datasource:emby:allTests :datasource:datasource-api:allTests :shared:playback:playback-resolver:allTests --console=plain
+.\gradlew.bat build --console=plain
+```
+
+- 结果：相关模块测试 `BUILD SUCCESSFUL in 16s`，34 个 actionable tasks；全项目 `build` `BUILD SUCCESSFUL in 2m 4s`，930 个 actionable tasks。构建仍出现既有 Skiko 版本不一致 warning 与 Android native strip warning，非本次变更引入。
+
+证据：
+
+- DeviceProfile DTO：`datasource/emby/src/commonMain/kotlin/me/paxton/yanamix/datasource/emby/dto/EmbyDeviceProfileDtos.kt`
+- DeviceProfile mapper：`datasource/emby/src/commonMain/kotlin/me/paxton/yanamix/datasource/emby/mapper/EmbyDeviceProfileMapper.kt`
+- PlaybackInfo 接线：`datasource/emby/src/commonMain/kotlin/me/paxton/yanamix/datasource/emby/EmbyDatasource.kt`
+- 外挂字幕 URL 契约：`datasource/datasource-api/src/commonMain/kotlin/me/paxton/yanamix/datasource/api/DatasourcePlayback.kt`、`shared/video-player/video-player-api/src/commonMain/kotlin/me/paxton/yanamix/videoplayer/api/PlayerTrack.kt`
+- 测试：`datasource/emby/src/commonTest/kotlin/me/paxton/yanamix/datasource/emby/EmbyDeviceProfileMapperTest.kt`、`datasource/emby/src/commonTest/kotlin/me/paxton/yanamix/datasource/emby/EmbyDatasourcePlaybackTest.kt`、`shared/playback/playback-resolver/src/commonTest/kotlin/me/paxton/yanamix/playback/resolver/PlaybackResolverTest.kt`
+
+本次未新增固定超时、重试上限、长度截断、静默 fallback 或伪成功错误处理。
+
 ### 5.4 mpv 后端模块骨架
 
 目标：建立 `video-player-backend-mpv` 的 Gradle、source set 和内部边界。
@@ -540,11 +581,11 @@ Select-String -Path shared\**\*.kt,datasource\**\*.kt -Pattern "timeout|Timeout|
 - [x] `video-player-api` 能力 / surface / event 契约已满足 5.2 建模需要；后续 Android spike 若推翻假设需再修订。
 - [x] `datasource-api` playback request/profile 已实现并测试。
 - [x] `shared:data` 会把当前播放器能力传入 datasource playback。
-- [ ] `datasource/emby` DeviceProfile mapper 已实现并测试。
-- [ ] DeviceProfile mapper 覆盖 PGS subtitle delivery、宽音频 decode、TranscodingProfiles、CodecProfiles。
-- [ ] DeviceProfile 视频编码声明按 decode 能力建模，未把硬解是否成功作为 PlaybackInfo 前置门槛。
-- [ ] `datasource/emby` direct / transcode / required headers fixture 仍通过。
-- [ ] 转码会话释放 endpoint 已核对并接入或记录阻塞。
+- [x] `datasource/emby` DeviceProfile mapper 已实现并测试。
+- [x] DeviceProfile mapper 覆盖 PGS subtitle delivery、宽音频 decode、TranscodingProfiles、CodecProfiles。
+- [x] DeviceProfile 视频编码声明按 decode 能力建模，未把硬解是否成功作为 PlaybackInfo 前置门槛。
+- [x] `datasource/emby` direct / transcode / required headers fixture 仍通过。
+- [x] 转码会话释放 endpoint 已核对并接入或记录阻塞。
 - [ ] `reportStopped` 与转码释放 DELETE 的顺序、幂等和参数来源已验证。
 - [ ] `video-player-backend-mpv` 模块已 include 并构建通过。
 - [ ] Android ABI / native dependency packaging 策略已记录。
@@ -578,3 +619,4 @@ Select-String -Path shared\**\*.kt,datasource\**\*.kt -Pattern "timeout|Timeout|
 | 2026-06-10 | v1.3 | 允许基于 Windows Desktop spike 先完成 5.2 datasource-neutral 契约建模，同时保留 Android 验证为 Stage 6 完成门禁 | 见 ADR-0017；当前 spike 已验证 Windows `--wid` surface 与 event bridge，但 Android 暂缓，公共 profile 可先落地，Android 能力不得宣称已验证 |
 | 2026-06-10 | v1.4 | 补充 5.1 Windows Desktop spike 执行留痕、5.2 契约建模完成留痕，并更新 5.2 相关检查清单 | 用户指出 5.1 / 5.2 缺少完成留痕；补齐证据路径、验证命令、未完成门禁和局部检查项状态 |
 | 2026-06-10 | v1.5 | 补充 `:app:desktop:run` PlayerEvent 穷尽匹配失败修复留痕与 fix report | 用户指出本次修复缺少留痕；5.2 扩展 `PlayerEvent` 后 UI 与事件桥消费者必须同步覆盖新增分支，否则 desktop run 编译失败 |
+| 2026-06-10 | v1.6 | 完成 5.3 Emby DeviceProfile mapper、PlaybackInfo request 接线、外挂字幕 URL 契约补充与 ActiveEncodings endpoint 核对留痕 | 见 ADR-0012 v1.1；5.3 需要让 PlaybackInfo 基于当前播放器 profile 协商播放源，并为后续 mpv 外挂字幕加载提供 URL；显式转码释放 DELETE 需等待 mpv stop/release 路径验证顺序和幂等性 |

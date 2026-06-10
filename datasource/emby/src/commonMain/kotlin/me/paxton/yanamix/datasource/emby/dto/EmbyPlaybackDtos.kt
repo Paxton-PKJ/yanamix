@@ -7,6 +7,7 @@ import kotlinx.serialization.Serializable
 internal data class EmbyPlaybackInfoRequestDto(
     @SerialName("Id") val id: String? = null,
     @SerialName("UserId") val userId: String? = null,
+    @SerialName("DeviceProfile") val deviceProfile: EmbyDeviceProfileDto? = null,
     @SerialName("MediaSourceId") val mediaSourceId: String? = null,
     @SerialName("StartTimeTicks") val startTimeTicks: Long? = null,
     @SerialName("AudioStreamIndex") val audioStreamIndex: Int? = null,
@@ -51,6 +52,8 @@ internal data class EmbyMediaStreamDto(
     @SerialName("IsDefault") val isDefault: Boolean? = null,
     @SerialName("IsForced") val isForced: Boolean? = null,
     @SerialName("IsExternal") val isExternal: Boolean? = null,
+    @SerialName("DeliveryUrl") val deliveryUrl: String? = null,
+    @SerialName("DeliveryMethod") val deliveryMethod: String? = null,
     @SerialName("BitRate") val bitRate: Int? = null,
     @SerialName("Channels") val channels: Int? = null,
     @SerialName("Width") val width: Int? = null,

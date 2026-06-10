@@ -35,6 +35,7 @@ import me.paxton.yanamix.datasource.emby.mapper.imageUrl
 import me.paxton.yanamix.datasource.emby.mapper.toLibrarySummary
 import me.paxton.yanamix.datasource.emby.mapper.toEpisodeSummary
 import me.paxton.yanamix.datasource.emby.mapper.toDatasourcePlayback
+import me.paxton.yanamix.datasource.emby.mapper.toEmbyDeviceProfile
 import me.paxton.yanamix.datasource.emby.mapper.toMediaDetail
 import me.paxton.yanamix.datasource.emby.mapper.toMediaItem
 import me.paxton.yanamix.datasource.emby.mapper.toSeasonSummary
@@ -247,6 +248,7 @@ internal class EmbyDatasource(
             body = EmbyPlaybackInfoRequestDto(
                 id = ref.mediaId.value,
                 userId = session.user.id.value,
+                deviceProfile = request.profile.toEmbyDeviceProfile(),
             ),
             authContext = context,
         )
