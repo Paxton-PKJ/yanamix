@@ -8,6 +8,7 @@ plugins {
 dependencies {
     implementation(project(":shared:app-shell"))
     implementation(project(":shared:platform:desktop"))
+    implementation(project(":shared:video-player:video-player-backend-mpv"))
     implementation(project(":datasource:emby"))
 
     implementation(compose.desktop.currentOs)

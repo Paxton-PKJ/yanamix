@@ -5,11 +5,14 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.tooling.preview.Preview
 import me.paxton.yanamix.appshell.PlatformDiagnosticsConfig
+import me.paxton.yanamix.appshell.PlayerBackendDiagnosticsConfig
 import me.paxton.yanamix.appshell.YanamixApp
 import me.paxton.yanamix.datasource.emby.embyDatasourceModule
 import me.paxton.yanamix.platform.android.androidPlatformModule
+import me.paxton.yanamix.videoplayer.backend.mpv.mpvPlayerBackendModule
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -17,9 +20,14 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
 
         setContent {
+            val platformModule = remember { androidPlatformModule(applicationContext) }
+            val datasourceModule = remember { embyDatasourceModule() }
+            val playerBackendModule = remember { mpvPlayerBackendModule() }
             YanamixApp(
-                platformModule = androidPlatformModule(applicationContext),
-                datasourceModule = embyDatasourceModule(),
+                platformModule = platformModule,
+                datasourceModule = datasourceModule,
+                playerBackendModule = playerBackendModule,
+                playerBackendDiagnosticsConfig = PlayerBackendDiagnosticsConfig.mpv(),
                 platformDiagnosticsConfig = PlatformDiagnosticsConfig.android(),
             )
         }

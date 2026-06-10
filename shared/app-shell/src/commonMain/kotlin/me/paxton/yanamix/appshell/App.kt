@@ -55,19 +55,27 @@ import org.koin.core.module.Module
 import org.koin.dsl.bind
 import org.koin.dsl.module
 
-val appShellModule = module {
-    single { FakeMediaPlayerFactory() } bind MediaPlayerFactory::class
+val fakePlayerBackendModule: Module = mediaPlayerBackendModule { FakeMediaPlayerFactory() }
+
+internal fun mediaPlayerBackendModule(factory: () -> MediaPlayerFactory): Module = module {
+    single { factory() } bind MediaPlayerFactory::class
 }
 
 @Composable
 fun YanamixApp(
     platformModule: Module = platformFakeModule,
     datasourceModule: Module? = null,
+    playerBackendModule: Module = fakePlayerBackendModule,
+    playerBackendDiagnosticsConfig: PlayerBackendDiagnosticsConfig = PlayerBackendDiagnosticsConfig.fake(),
     platformDiagnosticsConfig: PlatformDiagnosticsConfig = PlatformDiagnosticsConfig.fake(),
 ) {
-    val dataDiagnosticsConfig = if (datasourceModule != null) DataDiagnosticsConfig.emby() else DataDiagnosticsConfig.fake()
+    val dataDiagnosticsConfig = if (datasourceModule != null) {
+        DataDiagnosticsConfig.emby(playerBackendDiagnosticsConfig)
+    } else {
+        DataDiagnosticsConfig.fake(playerBackendDiagnosticsConfig)
+    }
     val dataModule = if (datasourceModule != null) dataRealServerModule else dataFakeModule
-    val modules = listOfNotNull(appShellModule, dataModule, platformModule, datasourceModule)
+    val modules = listOfNotNull(dataModule, platformModule, playerBackendModule, datasourceModule)
     KoinApplication(application = { modules(modules) }) {
         YanamixTheme {
             AdaptiveScaffold(inputProfile = InputProfile.Touch) {
@@ -80,6 +88,23 @@ fun YanamixApp(
     }
 }
 
+data class PlayerBackendDiagnosticsConfig(
+    val playerBackend: String,
+    val stageDescription: String,
+) {
+    companion object {
+        fun fake(): PlayerBackendDiagnosticsConfig = PlayerBackendDiagnosticsConfig(
+            playerBackend = "FakeMediaPlayer (video-player-backend-fake)",
+            stageDescription = "预览/测试装配使用假播放器。",
+        )
+
+        fun mpv(): PlayerBackendDiagnosticsConfig = PlayerBackendDiagnosticsConfig(
+            playerBackend = "MpvMediaPlayer (video-player-backend-mpv)",
+            stageDescription = "正式入口默认使用 mpv 后端；native runtime 与真实播放验证继续按 Stage 6 门禁推进。",
+        )
+    }
+}
+
 data class DataDiagnosticsConfig(
     val serverDataSource: String,
     val mediaDataSource: String,
@@ -88,20 +113,24 @@ data class DataDiagnosticsConfig(
     val stageDescription: String,
 ) {
     companion object {
-        fun fake(): DataDiagnosticsConfig = DataDiagnosticsConfig(
+        fun fake(
+            playerBackendDiagnosticsConfig: PlayerBackendDiagnosticsConfig = PlayerBackendDiagnosticsConfig.fake(),
+        ): DataDiagnosticsConfig = DataDiagnosticsConfig(
             serverDataSource = "FakeServerRepository",
             mediaDataSource = "FakeMediaRepository",
             playbackHistorySource = "FakePlaybackHistoryRepository",
-            playerBackend = "FakeMediaPlayer (video-player-backend-fake)",
-            stageDescription = "预览/测试装配使用假数据与假播放器。",
+            playerBackend = playerBackendDiagnosticsConfig.playerBackend,
+            stageDescription = "预览/测试装配使用假数据。${playerBackendDiagnosticsConfig.stageDescription}",
         )
 
-        fun emby(): DataDiagnosticsConfig = DataDiagnosticsConfig(
+        fun emby(
+            playerBackendDiagnosticsConfig: PlayerBackendDiagnosticsConfig = PlayerBackendDiagnosticsConfig.fake(),
+        ): DataDiagnosticsConfig = DataDiagnosticsConfig(
             serverDataSource = "RealServerRepository + Emby datasource",
             mediaDataSource = "RealMediaRepository + Emby datasource",
             playbackHistorySource = "FakePlaybackHistoryRepository",
-            playerBackend = "FakeMediaPlayer (video-player-backend-fake)",
-            stageDescription = "当前为阶段 5（播放业务层）。正式入口接入真实 Emby 数据源与播放业务 facade；播放页仍使用假播放器，MediaMP 真实播放器后端留到阶段 6。",
+            playerBackend = playerBackendDiagnosticsConfig.playerBackend,
+            stageDescription = "当前为阶段 6（mpv 真实播放器后端）。正式入口接入真实 Emby 数据源、播放业务 facade 与当前播放器后端。${playerBackendDiagnosticsConfig.stageDescription}",
         )
     }
 }

@@ -541,6 +541,8 @@ feature/player
 
 ### 5.8 DI 与应用接线
 
+> v1.11：完成 DI 与应用接线。正式 app 入口默认注入 `MpvMediaPlayerFactory`，preview/test 仍通过无参 `YanamixApp()` 与 `fakePlayerBackendModule` 使用 fake 后端；backend-mpv 依赖只出现在 app 入口层。
+
 目标：让正式 app 使用 mpv 后端，同时保留 fake 后端用于测试和 preview。
 
 任务：
@@ -556,6 +558,16 @@ feature/player
 - 正式运行默认 mpv backend。
 - 测试和 preview 可继续使用 fake backend。
 - 边界搜索没有具体后端 import 泄漏。
+
+完成记录：
+
+- 代码证据：`shared/app-shell/src/commonMain/kotlin/me/paxton/yanamix/appshell/App.kt` 新增可注入的 `playerBackendModule`，默认仍为 `fakePlayerBackendModule`；`shared/video-player/video-player-backend-mpv/src/commonMain/kotlin/me/paxton/yanamix/videoplayer/backend/mpv/MpvPlayerBackendModule.kt` 只对外暴露 `MediaPlayerFactory` 绑定 module，不把 mpv 命令或 native 类型暴露给 feature / data / playback。
+- App 接线证据：`app/android-mobile/src/main/kotlin/me/paxton/yanamix/MainActivity.kt`、`app/android-tv/src/main/kotlin/me/paxton/yanamix/MainActivity.kt`、`app/desktop/src/main/kotlin/me/paxton/yanamix/main.kt` 正式入口传入 `mpvPlayerBackendModule()`；Compose Preview 继续调用无参 `YanamixApp()` 使用 fake。
+- 构建证据：`app/android-mobile/build.gradle.kts`、`app/android-tv/build.gradle.kts`、`app/desktop/build.gradle.kts` 仅在 app 入口层依赖 `:shared:video-player:video-player-backend-mpv`。
+- 测试证据：`shared/app-shell/src/commonTest/kotlin/me/paxton/yanamix/appshell/PlayerBackendModuleTest.kt` 覆盖 fake 默认 module 与自定义 factory module 替换。
+- 验证命令：`.\gradlew.bat :shared:app-shell:allTests :app:desktop:compileKotlin :app:android-mobile:compileDebugKotlin :app:android-tv:compileDebugKotlin --console=plain` 与 `.\gradlew.bat :shared:video-player:video-player-backend-mpv:allTests --console=plain`，结果均为 `BUILD SUCCESSFUL`。
+- 边界扫描：`rg "video-player-backend-mpv|backend\.mpv|mpv|Mpv|datasource\.emby|playback-resolver|playback-session" shared\feature shared\data shared\video-player\video-player-ui app -g "*.kt" -g "*.kts"`；命中仅为 app 入口选择、既有 test fixture 与允许的 datasource app 入口导入。
+- 保护逻辑检查：本批次未新增超时、重试上限、长度截断、条数上限、静默 fallback 或伪成功错误处理。
 
 ### 5.9 Android / Windows 真实播放验证与发布门禁
 
@@ -733,3 +745,4 @@ Select-String -Path shared\**\*.kt,datasource\**\*.kt -Pattern "timeout|Timeout|
 | 2026-06-10 | v1.8 | 完成 5.5 Surface、渲染绑定与线程模型实现级验证 | 补齐平台 surface carrier、Compose surface host、backend-mpv surface 生命周期和 event Flow dispatcher 边界；真实 Android / Windows native engine 冒烟仍按后续门禁验证 |
 | 2026-06-10 | v1.9 | 完成 5.6 媒体加载、headers、source/track 控制与 transcode seek command-plan 验证 | 补齐 mpv 内部 load/selection/seek 请求模型、external subtitle metadata/header 传递、unsupported capability 显式错误与 track mapper；真实 native direct/HLS load-play、subtitle header 和 HLS/transcode seek 仍按后续门禁验证 |
 | 2026-06-10 | v1.10 | 完成 5.7 mpv 事件映射与播放上报实现级验证，并扩展 `IsPaused` 上报字段 | 真实 mpv 事件需要先映射到 backend-neutral `PlayerEvent`，再复用 Stage 5 中央上报策略；`PlaybackProgressReport.isPaused` 已按中变更同步 ADR-0012 与 Emby 协议文档 |
+| 2026-06-10 | v1.11 | 完成 5.8 DI 与应用接线留痕 | 正式 app 入口默认注入 `MpvMediaPlayerFactory`，preview/test 默认保留 fake 后端；backend-mpv 依赖只出现在 app 入口层 |
