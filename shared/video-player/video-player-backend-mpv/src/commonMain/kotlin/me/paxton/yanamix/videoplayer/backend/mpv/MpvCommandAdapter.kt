@@ -1,7 +1,5 @@
 package me.paxton.yanamix.videoplayer.backend.mpv
 
-import me.paxton.yanamix.videoplayer.api.PlayerMedia
-import me.paxton.yanamix.videoplayer.api.PlayerPosition
 import me.paxton.yanamix.videoplayer.api.PlayerSurfaceHandle
 import me.paxton.yanamix.videoplayer.api.PlayerSurfaceRequest
 import me.paxton.yanamix.videoplayer.api.PlaybackSpeed
@@ -10,15 +8,18 @@ internal class MpvCommandAdapter(
     private val engine: MpvEngine,
 ) {
     suspend fun initialize(): MpvEngineResult<Unit> = engine.initialize()
-    suspend fun load(media: PlayerMedia): MpvEngineResult<Unit> = engine.load(media)
+    suspend fun load(request: MpvLoadRequest): MpvEngineResult<Unit> = engine.load(request)
     suspend fun play(): MpvEngineResult<Unit> = engine.play()
     suspend fun pause(): MpvEngineResult<Unit> = engine.pause()
     suspend fun stop(): MpvEngineResult<Unit> = engine.stop()
-    suspend fun seek(position: PlayerPosition): MpvEngineResult<Unit> = engine.seek(position)
-    suspend fun selectAudioTrack(trackId: String): MpvEngineResult<Unit> = engine.selectAudioTrack(trackId)
-    suspend fun selectSubtitleTrack(trackId: String?): MpvEngineResult<Unit> = engine.selectSubtitleTrack(trackId)
-    suspend fun selectVideoTrack(trackId: String): MpvEngineResult<Unit> = engine.selectVideoTrack(trackId)
-    suspend fun selectSource(sourceId: String): MpvEngineResult<Unit> = engine.selectSource(sourceId)
+    suspend fun seek(request: MpvSeekRequest): MpvEngineResult<Unit> = engine.seek(request)
+    suspend fun selectAudioTrack(selection: MpvTrackSelection): MpvEngineResult<Unit> =
+        engine.selectAudioTrack(selection)
+    suspend fun selectSubtitleTrack(selection: MpvSubtitleSelection): MpvEngineResult<Unit> =
+        engine.selectSubtitleTrack(selection)
+    suspend fun selectVideoTrack(selection: MpvTrackSelection): MpvEngineResult<Unit> =
+        engine.selectVideoTrack(selection)
+    suspend fun selectSource(selection: MpvSourceSelection): MpvEngineResult<Unit> = engine.selectSource(selection)
     suspend fun setPlaybackSpeed(speed: PlaybackSpeed): MpvEngineResult<Unit> = engine.setPlaybackSpeed(speed)
     suspend fun bindSurface(request: PlayerSurfaceRequest): MpvEngineResult<PlayerSurfaceHandle> =
         engine.bindSurface(request)

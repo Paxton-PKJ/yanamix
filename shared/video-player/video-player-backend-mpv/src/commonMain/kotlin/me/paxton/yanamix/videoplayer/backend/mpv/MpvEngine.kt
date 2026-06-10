@@ -2,8 +2,6 @@ package me.paxton.yanamix.videoplayer.backend.mpv
 
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.emptyFlow
-import me.paxton.yanamix.videoplayer.api.PlayerMedia
-import me.paxton.yanamix.videoplayer.api.PlayerPosition
 import me.paxton.yanamix.videoplayer.api.PlayerSurfaceHandle
 import me.paxton.yanamix.videoplayer.api.PlayerSurfaceRequest
 import me.paxton.yanamix.videoplayer.api.PlaybackSpeed
@@ -12,15 +10,15 @@ internal interface MpvEngine {
     val events: Flow<MpvEngineEvent>
 
     suspend fun initialize(): MpvEngineResult<Unit>
-    suspend fun load(media: PlayerMedia): MpvEngineResult<Unit>
+    suspend fun load(request: MpvLoadRequest): MpvEngineResult<Unit>
     suspend fun play(): MpvEngineResult<Unit>
     suspend fun pause(): MpvEngineResult<Unit>
     suspend fun stop(): MpvEngineResult<Unit>
-    suspend fun seek(position: PlayerPosition): MpvEngineResult<Unit>
-    suspend fun selectAudioTrack(trackId: String): MpvEngineResult<Unit>
-    suspend fun selectSubtitleTrack(trackId: String?): MpvEngineResult<Unit>
-    suspend fun selectVideoTrack(trackId: String): MpvEngineResult<Unit>
-    suspend fun selectSource(sourceId: String): MpvEngineResult<Unit>
+    suspend fun seek(request: MpvSeekRequest): MpvEngineResult<Unit>
+    suspend fun selectAudioTrack(selection: MpvTrackSelection): MpvEngineResult<Unit>
+    suspend fun selectSubtitleTrack(selection: MpvSubtitleSelection): MpvEngineResult<Unit>
+    suspend fun selectVideoTrack(selection: MpvTrackSelection): MpvEngineResult<Unit>
+    suspend fun selectSource(selection: MpvSourceSelection): MpvEngineResult<Unit>
     suspend fun setPlaybackSpeed(speed: PlaybackSpeed): MpvEngineResult<Unit>
     suspend fun bindSurface(request: PlayerSurfaceRequest): MpvEngineResult<PlayerSurfaceHandle>
     suspend fun unbindSurface(handle: PlayerSurfaceHandle): MpvEngineResult<Unit>
@@ -66,18 +64,18 @@ internal class UnavailableMpvEngine(
     override val events: Flow<MpvEngineEvent> = emptyFlow()
 
     override suspend fun initialize(): MpvEngineResult<Unit> = unavailable(MpvEngineOperation.Initialize)
-    override suspend fun load(media: PlayerMedia): MpvEngineResult<Unit> = unavailable(MpvEngineOperation.Load)
+    override suspend fun load(request: MpvLoadRequest): MpvEngineResult<Unit> = unavailable(MpvEngineOperation.Load)
     override suspend fun play(): MpvEngineResult<Unit> = unavailable(MpvEngineOperation.Play)
     override suspend fun pause(): MpvEngineResult<Unit> = unavailable(MpvEngineOperation.Pause)
     override suspend fun stop(): MpvEngineResult<Unit> = unavailable(MpvEngineOperation.Stop)
-    override suspend fun seek(position: PlayerPosition): MpvEngineResult<Unit> = unavailable(MpvEngineOperation.Seek)
-    override suspend fun selectAudioTrack(trackId: String): MpvEngineResult<Unit> =
+    override suspend fun seek(request: MpvSeekRequest): MpvEngineResult<Unit> = unavailable(MpvEngineOperation.Seek)
+    override suspend fun selectAudioTrack(selection: MpvTrackSelection): MpvEngineResult<Unit> =
         unavailable(MpvEngineOperation.SelectAudioTrack)
-    override suspend fun selectSubtitleTrack(trackId: String?): MpvEngineResult<Unit> =
+    override suspend fun selectSubtitleTrack(selection: MpvSubtitleSelection): MpvEngineResult<Unit> =
         unavailable(MpvEngineOperation.SelectSubtitleTrack)
-    override suspend fun selectVideoTrack(trackId: String): MpvEngineResult<Unit> =
+    override suspend fun selectVideoTrack(selection: MpvTrackSelection): MpvEngineResult<Unit> =
         unavailable(MpvEngineOperation.SelectVideoTrack)
-    override suspend fun selectSource(sourceId: String): MpvEngineResult<Unit> =
+    override suspend fun selectSource(selection: MpvSourceSelection): MpvEngineResult<Unit> =
         unavailable(MpvEngineOperation.SelectSource)
     override suspend fun setPlaybackSpeed(speed: PlaybackSpeed): MpvEngineResult<Unit> =
         unavailable(MpvEngineOperation.SetPlaybackSpeed)

@@ -114,19 +114,19 @@ class MpvMediaPlayerFactoryTest {
         val operations = mutableListOf<MpvEngineOperation>()
 
         override suspend fun initialize(): MpvEngineResult<Unit> = record(MpvEngineOperation.Initialize)
-        override suspend fun load(media: PlayerMedia): MpvEngineResult<Unit> = record(MpvEngineOperation.Load)
+        override suspend fun load(request: MpvLoadRequest): MpvEngineResult<Unit> = record(MpvEngineOperation.Load)
         override suspend fun play(): MpvEngineResult<Unit> = record(MpvEngineOperation.Play)
         override suspend fun pause(): MpvEngineResult<Unit> = record(MpvEngineOperation.Pause)
         override suspend fun stop(): MpvEngineResult<Unit> = record(MpvEngineOperation.Stop)
-        override suspend fun seek(position: me.paxton.yanamix.videoplayer.api.PlayerPosition): MpvEngineResult<Unit> =
+        override suspend fun seek(request: MpvSeekRequest): MpvEngineResult<Unit> =
             record(MpvEngineOperation.Seek)
-        override suspend fun selectAudioTrack(trackId: String): MpvEngineResult<Unit> =
+        override suspend fun selectAudioTrack(selection: MpvTrackSelection): MpvEngineResult<Unit> =
             record(MpvEngineOperation.SelectAudioTrack)
-        override suspend fun selectSubtitleTrack(trackId: String?): MpvEngineResult<Unit> =
+        override suspend fun selectSubtitleTrack(selection: MpvSubtitleSelection): MpvEngineResult<Unit> =
             record(MpvEngineOperation.SelectSubtitleTrack)
-        override suspend fun selectVideoTrack(trackId: String): MpvEngineResult<Unit> =
+        override suspend fun selectVideoTrack(selection: MpvTrackSelection): MpvEngineResult<Unit> =
             record(MpvEngineOperation.SelectVideoTrack)
-        override suspend fun selectSource(sourceId: String): MpvEngineResult<Unit> =
+        override suspend fun selectSource(selection: MpvSourceSelection): MpvEngineResult<Unit> =
             record(MpvEngineOperation.SelectSource)
         override suspend fun setPlaybackSpeed(speed: me.paxton.yanamix.videoplayer.api.PlaybackSpeed): MpvEngineResult<Unit> =
             record(MpvEngineOperation.SetPlaybackSpeed)

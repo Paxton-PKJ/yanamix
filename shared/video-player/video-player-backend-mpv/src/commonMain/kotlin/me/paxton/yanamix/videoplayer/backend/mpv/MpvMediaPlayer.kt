@@ -19,7 +19,9 @@ import me.paxton.yanamix.videoplayer.api.PlayerSurfaceHandle
 import me.paxton.yanamix.videoplayer.api.PlayerSurfaceHost
 import me.paxton.yanamix.videoplayer.api.PlayerSurfacePlatform
 import me.paxton.yanamix.videoplayer.api.PlayerSurfaceRequest
+import me.paxton.yanamix.videoplayer.api.PlayerTracks
 import me.paxton.yanamix.videoplayer.api.PlaybackSpeed
+import me.paxton.yanamix.videoplayer.api.SelectedTrackState
 
 internal class MpvMediaPlayer(
     private val engine: MpvEngine,
@@ -33,18 +35,29 @@ internal class MpvMediaPlayer(
     private val localEvents = MutableSharedFlow<PlayerEvent>(replay = 32)
     private var initialized = false
     private var activeSurfaceHandle: PlayerSurfaceHandle? = null
+    private var currentMedia: PlayerMedia? = null
+    private var currentLoadRequest: MpvLoadRequest? = null
+    private var selectedTracks: SelectedTrackState = SelectedTrackState()
 
     override val state: StateFlow<PlayerState> = _state.asStateFlow()
     override val events: Flow<PlayerEvent> = merge(localEvents.asSharedFlow(), eventAdapter.events)
 
     override suspend fun load(media: PlayerMedia): PlayerResult<Unit> {
         if (isReleased()) return invalidReleased()
+        currentMedia = null
+        currentLoadRequest = null
+        selectedTracks = SelectedTrackState()
         transitionTo(PlayerState.Loading)
         val initializationError = ensureInitialized()
         if (initializationError != null) return fail(initializationError)
         return when (val result = mediaLoader.load(media)) {
             is MpvEngineResult.Success -> {
+                currentMedia = media
+                currentLoadRequest = result.value
+                selectedTracks = result.value.selectedTracks
                 transitionTo(PlayerState.Ready)
+                emit(PlayerEvent.SourceChanged(result.value.sourceId))
+                emit(PlayerEvent.TracksChanged(result.value.tracks, selectedTracks))
                 PlayerResult.Success(Unit)
             }
             is MpvEngineResult.Failure -> fail(errorMapper.map(result.failure))
@@ -55,17 +68,137 @@ internal class MpvMediaPlayer(
     override suspend fun pause(): PlayerResult<Unit> = runPlaybackCommand(PlayerState.Paused) { commands.pause() }
     override suspend fun stop(): PlayerResult<Unit> = runPlaybackCommand(PlayerState.Stopped) { commands.stop() }
 
-    override suspend fun seek(position: PlayerPosition): PlayerResult<Unit> = runUnitCommand { commands.seek(position) }
-    override suspend fun selectAudioTrack(trackId: String): PlayerResult<Unit> =
-        runUnitCommand { commands.selectAudioTrack(trackId) }
-    override suspend fun selectSubtitleTrack(trackId: String?): PlayerResult<Unit> =
-        runUnitCommand { commands.selectSubtitleTrack(trackId) }
-    override suspend fun selectVideoTrack(trackId: String): PlayerResult<Unit> =
-        runUnitCommand { commands.selectVideoTrack(trackId) }
-    override suspend fun selectSource(sourceId: String): PlayerResult<Unit> =
-        runUnitCommand { commands.selectSource(sourceId) }
-    override suspend fun setPlaybackSpeed(speed: PlaybackSpeed): PlayerResult<Unit> =
-        runUnitCommand { commands.setPlaybackSpeed(speed) }
+    override suspend fun seek(position: PlayerPosition): PlayerResult<Unit> {
+        if (isReleased()) return invalidReleased()
+        if (!capabilities.supportsSeek) {
+            return fail(PlayerError.UnsupportedOperation("Seek is not supported by this mpv runtime."))
+        }
+        val loadRequest = currentLoadRequest ?: return fail(
+            PlayerError.InvalidState("Cannot seek before media is loaded."),
+        )
+        return when (
+            val result = commands.seek(
+                MpvSeekRequest(
+                    position = position,
+                    sourceId = loadRequest.sourceId,
+                    delivery = loadRequest.delivery,
+                ),
+            )
+        ) {
+            is MpvEngineResult.Success -> {
+                emit(PlayerEvent.PositionChanged(position))
+                emit(PlayerEvent.SeekCompleted(position))
+                PlayerResult.Success(Unit)
+            }
+            is MpvEngineResult.Failure -> fail(errorMapper.map(result.failure))
+        }
+    }
+
+    override suspend fun selectAudioTrack(trackId: String): PlayerResult<Unit> {
+        if (isReleased()) return invalidReleased()
+        if (!capabilities.supportsMultipleAudioTracks) {
+            return fail(PlayerError.UnsupportedOperation("Audio track selection is not supported by this mpv runtime."))
+        }
+        val loadRequest = currentLoadRequest ?: return fail(
+            PlayerError.InvalidState("Cannot select an audio track before media is loaded."),
+        )
+        if (loadRequest.tracks.audio.none { it.id == trackId }) {
+            return fail(PlayerError.InvalidState("Audio track $trackId is not available in the current source."))
+        }
+        return when (val result = commands.selectAudioTrack(MpvTrackSelection(trackId))) {
+            is MpvEngineResult.Success -> {
+                updateSelectedTracks(loadRequest.tracks, selectedTracks.copy(audioTrackId = trackId))
+                PlayerResult.Success(Unit)
+            }
+            is MpvEngineResult.Failure -> fail(errorMapper.map(result.failure))
+        }
+    }
+
+    override suspend fun selectSubtitleTrack(trackId: String?): PlayerResult<Unit> {
+        if (isReleased()) return invalidReleased()
+        if (!capabilities.supportsMultipleSubtitleTracks && !capabilities.supportsExternalSubtitles) {
+            return fail(PlayerError.UnsupportedOperation("Subtitle selection is not supported by this mpv runtime."))
+        }
+        val loadRequest = currentLoadRequest ?: return fail(
+            PlayerError.InvalidState("Cannot select a subtitle track before media is loaded."),
+        )
+        val externalSubtitle = if (trackId == null) {
+            null
+        } else {
+            val subtitle = loadRequest.tracks.subtitles.firstOrNull { it.id == trackId }
+                ?: return fail(
+                    PlayerError.InvalidState("Subtitle track $trackId is not available in the current source."),
+                )
+            if (subtitle.isExternal && !capabilities.supportsExternalSubtitles) {
+                return fail(PlayerError.UnsupportedOperation("External subtitles are not supported by this mpv runtime."))
+            }
+            loadRequest.externalSubtitles.firstOrNull { it.trackId == trackId }
+        }
+        return when (val result = commands.selectSubtitleTrack(MpvSubtitleSelection(trackId, externalSubtitle))) {
+            is MpvEngineResult.Success -> {
+                updateSelectedTracks(loadRequest.tracks, selectedTracks.copy(subtitleTrackId = trackId))
+                PlayerResult.Success(Unit)
+            }
+            is MpvEngineResult.Failure -> fail(errorMapper.map(result.failure))
+        }
+    }
+
+    override suspend fun selectVideoTrack(trackId: String): PlayerResult<Unit> {
+        if (isReleased()) return invalidReleased()
+        if (!capabilities.supportsVideoTrackSelection) {
+            return fail(PlayerError.UnsupportedOperation("Video track selection is not supported by this mpv runtime."))
+        }
+        val loadRequest = currentLoadRequest ?: return fail(
+            PlayerError.InvalidState("Cannot select a video track before media is loaded."),
+        )
+        if (loadRequest.tracks.video.none { it.id == trackId }) {
+            return fail(PlayerError.InvalidState("Video track $trackId is not available in the current source."))
+        }
+        return when (val result = commands.selectVideoTrack(MpvTrackSelection(trackId))) {
+            is MpvEngineResult.Success -> {
+                updateSelectedTracks(loadRequest.tracks, selectedTracks.copy(videoTrackId = trackId))
+                PlayerResult.Success(Unit)
+            }
+            is MpvEngineResult.Failure -> fail(errorMapper.map(result.failure))
+        }
+    }
+
+    override suspend fun selectSource(sourceId: String): PlayerResult<Unit> {
+        if (isReleased()) return invalidReleased()
+        if (!capabilities.supportsSourceSelection) {
+            return fail(PlayerError.UnsupportedOperation("Source selection is not supported by this mpv runtime."))
+        }
+        val media = currentMedia ?: return fail(
+            PlayerError.InvalidState("Cannot select a source before media is loaded."),
+        )
+        if (media.sources.none { it.id == sourceId }) {
+            return fail(PlayerError.InvalidState("Source $sourceId is not available in the current media."))
+        }
+        val loadRequest = when (val request = mediaLoader.buildLoadRequest(media, sourceId)) {
+            is MpvEngineResult.Success -> request.value
+            is MpvEngineResult.Failure -> return fail(errorMapper.map(request.failure))
+        }
+        return when (val result = commands.selectSource(MpvSourceSelection(loadRequest))) {
+            is MpvEngineResult.Success -> {
+                currentLoadRequest = loadRequest
+                selectedTracks = loadRequest.selectedTracks
+                emit(PlayerEvent.SourceChanged(sourceId))
+                emit(PlayerEvent.TracksChanged(loadRequest.tracks, selectedTracks))
+                PlayerResult.Success(Unit)
+            }
+            is MpvEngineResult.Failure -> fail(errorMapper.map(result.failure))
+        }
+    }
+
+    override suspend fun setPlaybackSpeed(speed: PlaybackSpeed): PlayerResult<Unit> {
+        if (isReleased()) return invalidReleased()
+        if (!capabilities.supportsPlaybackSpeedChange) {
+            return fail(
+                PlayerError.UnsupportedOperation("Playback speed changes are not supported by this mpv runtime."),
+            )
+        }
+        return runUnitCommand { commands.setPlaybackSpeed(speed) }
+    }
 
     override suspend fun bindSurface(request: PlayerSurfaceRequest): PlayerResult<PlayerSurfaceHandle> {
         if (isReleased()) return invalidReleased()
@@ -113,6 +246,14 @@ internal class MpvMediaPlayer(
             }
             is MpvEngineResult.Failure -> fail(errorMapper.map(result.failure))
         }
+    }
+
+    private suspend fun updateSelectedTracks(
+        tracks: PlayerTracks,
+        selected: SelectedTrackState,
+    ) {
+        selectedTracks = selected
+        emit(PlayerEvent.TracksChanged(tracks, selected))
     }
 
     private fun validateSurfaceRequest(request: PlayerSurfaceRequest): PlayerError? {

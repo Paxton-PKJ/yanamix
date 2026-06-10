@@ -1,0 +1,438 @@
+package me.paxton.yanamix.videoplayer.backend.mpv
+
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertIs
+import kotlin.test.assertTrue
+import kotlin.time.Duration.Companion.seconds
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.flow.take
+import kotlinx.coroutines.flow.toList
+import kotlinx.coroutines.test.runTest
+import me.paxton.yanamix.videoplayer.api.PlayerAudioTrack
+import me.paxton.yanamix.videoplayer.api.PlayerCapabilities
+import me.paxton.yanamix.videoplayer.api.PlayerError
+import me.paxton.yanamix.videoplayer.api.PlayerEvent
+import me.paxton.yanamix.videoplayer.api.PlayerMedia
+import me.paxton.yanamix.videoplayer.api.PlayerMediaDelivery
+import me.paxton.yanamix.videoplayer.api.PlayerMediaSource
+import me.paxton.yanamix.videoplayer.api.PlayerPosition
+import me.paxton.yanamix.videoplayer.api.PlayerResult
+import me.paxton.yanamix.videoplayer.api.PlayerSubtitleTrack
+import me.paxton.yanamix.videoplayer.api.PlayerSurfaceHandle
+import me.paxton.yanamix.videoplayer.api.PlayerSurfaceRequest
+import me.paxton.yanamix.videoplayer.api.PlayerTracks
+import me.paxton.yanamix.videoplayer.api.PlayerVideoTrack
+import me.paxton.yanamix.videoplayer.api.PlaybackSpeed
+
+class MpvMediaLoadingAndControlTest {
+    @Test
+    fun loadSendsCurrentSourceHeadersDeliveryAndExternalSubtitlesToMpvEngine() = runTest {
+        val engine = RecordingPlaybackEngine()
+        val player = mpvPlayer(engine)
+        val media = fakeMedia()
+
+        val result = player.load(media)
+
+        assertIs<PlayerResult.Success<Unit>>(result)
+        val request = engine.loadRequests.single()
+        assertEquals("media-1", request.mediaId)
+        assertEquals("direct", request.sourceId)
+        assertEquals("https://media.example.invalid/movie.mkv", request.uri)
+        assertEquals(PlayerMediaDelivery.Direct, request.delivery)
+        assertEquals("mkv", request.container)
+        assertEquals("video/x-matroska", request.mimeType)
+        assertEquals(directHeaders, request.httpHeaders)
+        assertEquals(listOf("v-main"), request.tracks.video.map { it.id })
+        assertEquals(listOf("a-eng", "a-jpn"), request.tracks.audio.map { it.id })
+
+        val subtitle = request.externalSubtitles.single()
+        assertEquals("s-ext-forced", subtitle.trackId)
+        assertEquals("https://media.example.invalid/subtitles/forced.srt", subtitle.url)
+        assertEquals("eng", subtitle.language)
+        assertEquals("Forced English", subtitle.displayName)
+        assertEquals(true, subtitle.isForced)
+        assertEquals(true, subtitle.isExternal)
+        assertEquals(directHeaders, subtitle.httpHeaders)
+
+        val events = player.events.take(4).toList()
+        assertTrue(events.contains(PlayerEvent.SourceChanged("direct")))
+        val tracksChanged = events.filterIsInstance<PlayerEvent.TracksChanged>().single()
+        assertEquals("direct", tracksChanged.selected.sourceId)
+    }
+
+    @Test
+    fun selectSourceSendsTranscodedSourceUriHeadersAndTracks() = runTest {
+        val engine = RecordingPlaybackEngine()
+        val player = mpvPlayer(engine)
+
+        assertIs<PlayerResult.Success<Unit>>(player.load(fakeMedia()))
+        val result = player.selectSource("transcode")
+
+        assertIs<PlayerResult.Success<Unit>>(result)
+        val selection = engine.sourceSelections.single()
+        assertEquals("transcode", selection.request.sourceId)
+        assertEquals("https://media.example.invalid/transcode/master.m3u8", selection.request.uri)
+        assertEquals(PlayerMediaDelivery.Transcoded, selection.request.delivery)
+        assertEquals("application/vnd.apple.mpegurl", selection.request.mimeType)
+        assertEquals(transcodeHeaders, selection.request.httpHeaders)
+        assertEquals(listOf("v-transcoded"), selection.request.tracks.video.map { it.id })
+        assertEquals("transcode", selection.request.selectedTracks.sourceId)
+    }
+
+    @Test
+    fun trackSelectionCommandsSendMpvRequestsAndUpdateSelectedTrackState() = runTest {
+        val engine = RecordingPlaybackEngine()
+        val player = mpvPlayer(engine)
+
+        assertIs<PlayerResult.Success<Unit>>(player.load(fakeMedia()))
+        assertIs<PlayerResult.Success<Unit>>(player.selectAudioTrack("a-jpn"))
+        assertIs<PlayerResult.Success<Unit>>(player.selectSubtitleTrack("s-ext-forced"))
+        assertIs<PlayerResult.Success<Unit>>(player.selectSubtitleTrack(null))
+        assertIs<PlayerResult.Success<Unit>>(player.selectVideoTrack("v-main"))
+
+        assertEquals(listOf(MpvTrackSelection("a-jpn")), engine.audioSelections)
+        assertEquals(
+            listOf(
+                MpvSubtitleSelection(
+                    trackId = "s-ext-forced",
+                    externalSubtitle = MpvExternalSubtitle(
+                        trackId = "s-ext-forced",
+                        url = "https://media.example.invalid/subtitles/forced.srt",
+                        language = "eng",
+                        displayName = "Forced English",
+                        isForced = true,
+                        isExternal = true,
+                        httpHeaders = directHeaders,
+                    ),
+                ),
+                MpvSubtitleSelection(trackId = null, externalSubtitle = null),
+            ),
+            engine.subtitleSelections,
+        )
+        assertEquals(listOf(MpvTrackSelection("v-main")), engine.videoSelections)
+
+        val trackEvents = player.events.take(8).toList().filterIsInstance<PlayerEvent.TracksChanged>()
+        assertEquals("a-jpn", trackEvents[1].selected.audioTrackId)
+        assertEquals("s-ext-forced", trackEvents[2].selected.subtitleTrackId)
+        assertEquals(null, trackEvents[3].selected.subtitleTrackId)
+        assertEquals("v-main", trackEvents[4].selected.videoTrackId)
+    }
+
+    @Test
+    fun unsupportedCapabilitiesReturnUnsupportedOperationBeforeCallingEngine() = runTest {
+        val engine = RecordingPlaybackEngine()
+        val player = MpvMediaPlayer(
+            engine = engine,
+            capabilities = PlayerCapabilities(
+                supportsSeek = false,
+                supportsMultipleAudioTracks = false,
+                supportsMultipleSubtitleTracks = false,
+                supportsExternalSubtitles = false,
+                supportsVideoTrackSelection = false,
+                supportsSourceSelection = false,
+                supportsPlaybackSpeedChange = false,
+            ),
+        )
+
+        assertIs<PlayerResult.Success<Unit>>(player.load(fakeMedia()))
+
+        assertIs<PlayerError.UnsupportedOperation>(
+            assertIs<PlayerResult.Failure>(player.selectAudioTrack("a-jpn")).error,
+        )
+        assertIs<PlayerError.UnsupportedOperation>(
+            assertIs<PlayerResult.Failure>(player.selectSubtitleTrack("s-ext-forced")).error,
+        )
+        assertIs<PlayerError.UnsupportedOperation>(
+            assertIs<PlayerResult.Failure>(player.selectVideoTrack("v-main")).error,
+        )
+        assertIs<PlayerError.UnsupportedOperation>(
+            assertIs<PlayerResult.Failure>(player.selectSource("transcode")).error,
+        )
+        assertIs<PlayerError.UnsupportedOperation>(
+            assertIs<PlayerResult.Failure>(player.seek(PlayerPosition(20.seconds))).error,
+        )
+        assertIs<PlayerError.UnsupportedOperation>(
+            assertIs<PlayerResult.Failure>(player.setPlaybackSpeed(PlaybackSpeed(1.25f))).error,
+        )
+
+        assertEquals(emptyList(), engine.audioSelections)
+        assertEquals(emptyList(), engine.subtitleSelections)
+        assertEquals(emptyList(), engine.videoSelections)
+        assertEquals(emptyList(), engine.sourceSelections)
+        assertEquals(emptyList(), engine.seekRequests)
+        assertEquals(emptyList(), engine.playbackSpeeds)
+    }
+
+    @Test
+    fun transcodeSeekSendsCurrentDeliveryAndEmitsExplicitSeekEvents() = runTest {
+        val engine = RecordingPlaybackEngine()
+        val player = mpvPlayer(engine)
+        val seekPosition = PlayerPosition(position = 42.seconds, duration = 600.seconds)
+
+        assertIs<PlayerResult.Success<Unit>>(player.load(fakeMedia()))
+        assertIs<PlayerResult.Success<Unit>>(player.selectSource("transcode"))
+        val result = player.seek(seekPosition)
+
+        assertIs<PlayerResult.Success<Unit>>(result)
+        assertEquals(
+            listOf(
+                MpvSeekRequest(
+                    position = seekPosition,
+                    sourceId = "transcode",
+                    delivery = PlayerMediaDelivery.Transcoded,
+                ),
+            ),
+            engine.seekRequests,
+        )
+        val events = player.events.take(8).toList()
+        assertTrue(events.contains(PlayerEvent.PositionChanged(seekPosition)))
+        assertTrue(events.contains(PlayerEvent.SeekCompleted(seekPosition)))
+    }
+
+    @Test
+    fun setPlaybackSpeedUsesPlaybackSpeedValueWithoutAdditionalRangeChecks() = runTest {
+        val engine = RecordingPlaybackEngine()
+        val player = mpvPlayer(engine)
+        val speed = PlaybackSpeed(2.5f)
+
+        val result = player.setPlaybackSpeed(speed)
+
+        assertIs<PlayerResult.Success<Unit>>(result)
+        assertEquals(listOf(speed), engine.playbackSpeeds)
+    }
+
+    @Test
+    fun loadWithoutSourcesFailsAsMediaLoadFailedBeforeEngineLoad() = runTest {
+        val engine = RecordingPlaybackEngine()
+        val player = mpvPlayer(engine)
+
+        val result = player.load(PlayerMedia(id = "empty", sources = emptyList()))
+
+        val failure = assertIs<PlayerResult.Failure>(result)
+        assertIs<PlayerError.MediaLoadFailed>(failure.error)
+        assertEquals(emptyList(), engine.loadRequests)
+    }
+
+    @Test
+    fun trackMapperMapsMpvTrackListAndSelectionToPlayerTracks() {
+        val mapper = MpvTrackMapper()
+
+        val mapped = mapper.map(
+            tracks = listOf(
+                MpvObservedTrack(
+                    id = "v1",
+                    type = MpvObservedTrackType.Video,
+                    codec = "h264",
+                    language = "und",
+                    width = 1920,
+                    height = 1080,
+                    bitrate = 8_000_000,
+                    displayName = "Main video",
+                ),
+                MpvObservedTrack(
+                    id = "a1",
+                    type = MpvObservedTrackType.Audio,
+                    codec = "aac",
+                    language = "eng",
+                    displayName = "English",
+                    isDefault = true,
+                ),
+                MpvObservedTrack(
+                    id = "s1",
+                    type = MpvObservedTrackType.Subtitle,
+                    codec = "srt",
+                    language = "eng",
+                    displayName = "English forced",
+                    isForced = true,
+                    externalUrl = "https://media.example.invalid/subtitles/forced.srt",
+                ),
+            ),
+            selected = MpvObservedTrackSelection(
+                videoTrackId = "v1",
+                audioTrackId = "a1",
+                subtitleTrackId = "s1",
+                sourceId = "direct",
+            ),
+        )
+
+        assertEquals(listOf("v1"), mapped.tracks.video.map { it.id })
+        assertEquals(1920, mapped.tracks.video.single().width)
+        assertEquals(true, mapped.tracks.audio.single().isDefault)
+        assertEquals(true, mapped.tracks.subtitles.single().isForced)
+        assertEquals(true, mapped.tracks.subtitles.single().isExternal)
+        assertEquals("direct", mapped.selected.sourceId)
+        assertEquals("s1", mapped.selected.subtitleTrackId)
+    }
+
+    private fun mpvPlayer(engine: RecordingPlaybackEngine): MpvMediaPlayer = MpvMediaPlayer(
+        engine = engine,
+        capabilities = mpvPlayerCapabilities(windowsMpvRuntimeProfile()),
+    )
+
+    private class RecordingPlaybackEngine : MpvEngine {
+        override val events: Flow<MpvEngineEvent> = emptyFlow()
+        val loadRequests = mutableListOf<MpvLoadRequest>()
+        val seekRequests = mutableListOf<MpvSeekRequest>()
+        val audioSelections = mutableListOf<MpvTrackSelection>()
+        val subtitleSelections = mutableListOf<MpvSubtitleSelection>()
+        val videoSelections = mutableListOf<MpvTrackSelection>()
+        val sourceSelections = mutableListOf<MpvSourceSelection>()
+        val playbackSpeeds = mutableListOf<PlaybackSpeed>()
+
+        override suspend fun initialize(): MpvEngineResult<Unit> = success()
+
+        override suspend fun load(request: MpvLoadRequest): MpvEngineResult<Unit> {
+            loadRequests += request
+            return success()
+        }
+
+        override suspend fun play(): MpvEngineResult<Unit> = success()
+        override suspend fun pause(): MpvEngineResult<Unit> = success()
+        override suspend fun stop(): MpvEngineResult<Unit> = success()
+
+        override suspend fun seek(request: MpvSeekRequest): MpvEngineResult<Unit> {
+            seekRequests += request
+            return success()
+        }
+
+        override suspend fun selectAudioTrack(selection: MpvTrackSelection): MpvEngineResult<Unit> {
+            audioSelections += selection
+            return success()
+        }
+
+        override suspend fun selectSubtitleTrack(selection: MpvSubtitleSelection): MpvEngineResult<Unit> {
+            subtitleSelections += selection
+            return success()
+        }
+
+        override suspend fun selectVideoTrack(selection: MpvTrackSelection): MpvEngineResult<Unit> {
+            videoSelections += selection
+            return success()
+        }
+
+        override suspend fun selectSource(selection: MpvSourceSelection): MpvEngineResult<Unit> {
+            sourceSelections += selection
+            return success()
+        }
+
+        override suspend fun setPlaybackSpeed(speed: PlaybackSpeed): MpvEngineResult<Unit> {
+            playbackSpeeds += speed
+            return success()
+        }
+
+        override suspend fun bindSurface(request: PlayerSurfaceRequest): MpvEngineResult<PlayerSurfaceHandle> =
+            MpvEngineResult.Success(PlayerSurfaceHandle("playback-test-surface"))
+
+        override suspend fun unbindSurface(handle: PlayerSurfaceHandle): MpvEngineResult<Unit> = success()
+        override suspend fun release(): MpvEngineResult<Unit> = success()
+
+        private fun success(): MpvEngineResult.Success<Unit> = MpvEngineResult.Success(Unit)
+    }
+
+    private companion object {
+        val directHeaders = mapOf(
+            "Authorization" to "MediaBrowser Token=direct-token",
+            "X-Emby-Authorization" to "direct-auth",
+        )
+        val transcodeHeaders = mapOf(
+            "Authorization" to "MediaBrowser Token=transcode-token",
+            "X-Emby-Authorization" to "transcode-auth",
+        )
+
+        fun fakeMedia(): PlayerMedia = PlayerMedia(
+            id = "media-1",
+            title = "Stage 6 Test",
+            duration = 600.seconds,
+            sources = listOf(
+                PlayerMediaSource(
+                    id = "direct",
+                    uri = "https://media.example.invalid/movie.mkv",
+                    delivery = PlayerMediaDelivery.Direct,
+                    container = "mkv",
+                    mimeType = "video/x-matroska",
+                    tracks = directTracks(),
+                    requiredHttpHeaders = directHeaders,
+                ),
+                PlayerMediaSource(
+                    id = "transcode",
+                    uri = "https://media.example.invalid/transcode/master.m3u8",
+                    delivery = PlayerMediaDelivery.Transcoded,
+                    container = "ts",
+                    mimeType = "application/vnd.apple.mpegurl",
+                    tracks = transcodeTracks(),
+                    requiredHttpHeaders = transcodeHeaders,
+                ),
+            ),
+            tracks = directTracks(),
+        )
+
+        fun directTracks(): PlayerTracks = PlayerTracks(
+            video = listOf(
+                PlayerVideoTrack(
+                    id = "v-main",
+                    codec = "h264",
+                    language = "und",
+                    width = 1920,
+                    height = 1080,
+                    displayName = "Main",
+                ),
+            ),
+            audio = listOf(
+                PlayerAudioTrack(
+                    id = "a-eng",
+                    codec = "aac",
+                    language = "eng",
+                    displayName = "English",
+                    isDefault = true,
+                ),
+                PlayerAudioTrack(
+                    id = "a-jpn",
+                    codec = "aac",
+                    language = "jpn",
+                    displayName = "Japanese",
+                ),
+            ),
+            subtitles = listOf(
+                PlayerSubtitleTrack(
+                    id = "s-embedded",
+                    codec = "ass",
+                    language = "eng",
+                    displayName = "English",
+                ),
+                PlayerSubtitleTrack(
+                    id = "s-ext-forced",
+                    codec = "srt",
+                    language = "eng",
+                    displayName = "Forced English",
+                    url = "https://media.example.invalid/subtitles/forced.srt",
+                    isForced = true,
+                    isExternal = true,
+                ),
+            ),
+        )
+
+        fun transcodeTracks(): PlayerTracks = PlayerTracks(
+            video = listOf(
+                PlayerVideoTrack(
+                    id = "v-transcoded",
+                    codec = "h264",
+                    width = 1280,
+                    height = 720,
+                    displayName = "HLS 720p",
+                ),
+            ),
+            audio = listOf(
+                PlayerAudioTrack(
+                    id = "a-transcoded",
+                    codec = "aac",
+                    language = "eng",
+                    displayName = "HLS English",
+                    isDefault = true,
+                ),
+            ),
+            subtitles = emptyList(),
+        )
+    }
+}

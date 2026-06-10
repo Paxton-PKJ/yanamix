@@ -474,6 +474,35 @@ feature/player
 - 外挂字幕 URL 鉴权 header 已验证，或记录为阻塞项并不得标记完整字幕通过。
 - 音轨/字幕切换效果可观察，失败时显式错误。
 
+#### 5.6 执行留痕
+
+##### v1.9（2026-06-10）
+
+状态：5.6 已完成实现级 command-plan 验证。`PlayerMediaSource` 的 URL、delivery、requiredHttpHeaders、source tracks 与 external subtitle 信息已进入 `video-player-backend-mpv` 内部 mpv 请求模型；source/track/speed/seek 命令已通过 fake engine 测试验证。真实 Android / Windows native engine 的 direct/HLS load-play、外挂字幕真实 HTTP header、HLS/transcode seek 可行路径仍按 5.9 与阶段级门禁验证，不能因本记录标记为完整真实播放通过。
+
+已完成范围：
+
+- `MpvLoadRequest` / `MpvSeekRequest` / `MpvTrackSelection` / `MpvSubtitleSelection` / `MpvSourceSelection` 作为 backend-mpv 内部请求模型承载 mpv 命令输入；公共 `video-player-api` 未暴露 mpv command / property。
+- `MpvMediaLoader.load(media)` 使用 resolver 已排序的第一个 source 作为当前 source，并把 `PlayerMediaSource.requiredHttpHeaders`、`delivery`、container、mimeType、tracks 传入 mpv load request；backend 不重新写 Emby source 选择规则。
+- external subtitle URL 被转换为 `MpvExternalSubtitle`，保留 language、displayName、forced/external，并携带当前 source 的 required headers；真实 subtitle HTTP 请求是否确实带 header 仍需 native request 观察验证。
+- `selectAudioTrack`、`selectSubtitleTrack`、`selectVideoTrack`、`selectSource` 映射到内部 mpv selection request；对应能力不支持时返回 `PlayerError.UnsupportedOperation`，并在调用 engine 前失败。
+- `selectSource` 会为目标 source 重新构建 load request，保留 transcode source 的 HLS URL、delivery 和 headers，并发布 `SourceChanged` / `TracksChanged`。
+- `seek` 在已加载 source 上发送 `MpvSeekRequest`，携带当前 sourceId 与 direct/transcoded delivery；成功后发布 `PositionChanged` 与明确的 `SeekCompleted`。HLS/transcode seek 当前仅完成请求语义验证，真实 seek 或重新协商 URL 仍未完成。
+- `setPlaybackSpeed` 直接使用 API 层 `PlaybackSpeed` 值，backend 未新增额外速率范围限制。
+- `MpvTrackMapper` 增加 mpv observed track list 到 `PlayerTracks` / `SelectedTrackState` 的映射测试，覆盖 video/audio/subtitle 与 external subtitle 元数据。
+
+验证：
+
+- Windows Gradle 命令：
+
+```powershell
+.\gradlew.bat :shared:video-player:video-player-backend-mpv:allTests --console=plain
+```
+
+- 结果：`BUILD SUCCESSFUL`。
+- 测试证据：`shared/video-player/video-player-backend-mpv/src/commonTest/kotlin/me/paxton/yanamix/videoplayer/backend/mpv/MpvMediaLoadingAndControlTest.kt` 覆盖 headers、URL、direct/transcoded delivery、external subtitle metadata/header、track/source/speed/seek command request、unsupported capability error、empty source load failure 与 track mapper 映射。
+- 保护逻辑检查：本批次未新增无依据超时、重试、文本截断、条数上限、静默 fallback 或隐藏降级；新增的 no source / no loaded media / unknown track-source / unsupported capability 分支均为显式契约错误。
+
 ### 5.7 mpv 事件映射与播放上报
 
 目标：把 mpv 真实事件转换为 Yanamix `PlayerEvent`，并保持 Stage 5 上报策略。
@@ -664,6 +693,7 @@ Select-String -Path shared\**\*.kt,datasource\**\*.kt -Pattern "timeout|Timeout|
 - [x] 已废弃 / Superseded：mpv 后端 Linux desktop engine 在当前 Stage 6 实现并冒烟。当前按 ADR-0018 不提供也不测试 Linux；后续恢复事项已记录。
 - [x] surface bind / unbind / release 已验证。
 - [x] event loop / wakeup callback / render thread / Flow bridge 线程模型已完成 5.5 实现级验证；真实 native wakeup callback 冒烟仍随 Android / Windows engine 验证。
+- [x] 5.6 fake mpv engine command-plan 已验证：URL、headers、external subtitles、track/source/speed/seek 请求模型。
 - [ ] load / play / pause / stop / seek / release 已验证。
 - [ ] headers、HLS、external subtitles 已验证。
 - [ ] 外挂字幕请求携带鉴权 header 或有明确阻塞记录。
@@ -690,3 +720,4 @@ Select-String -Path shared\**\*.kt,datasource\**\*.kt -Pattern "timeout|Timeout|
 | 2026-06-10 | v1.6 | 完成 5.3 Emby DeviceProfile mapper、PlaybackInfo request 接线、外挂字幕 URL 契约补充与 ActiveEncodings endpoint 核对留痕 | 见 ADR-0012 v1.1；5.3 需要让 PlaybackInfo 基于当前播放器 profile 协商播放源，并为后续 mpv 外挂字幕加载提供 URL；显式转码释放 DELETE 需等待 mpv stop/release 路径验证顺序和幂等性 |
 | 2026-06-10 | v1.7 | 完成 5.4 mpv 后端模块骨架，并记录 LGPL native 来源、desktop render API 路径和 Linux 当前阶段延期 | 见 ADR-0018 与 Stage Change Proposal；用户明确要求 Windows 使用 `zhongfly/mpv-winbuild` LGPL 产物、Android 使用 `media-kit/libmpv-android-video-build` LGPL 产物、Linux 暂不提供不测试，Windows / Linux 使用 render API |
 | 2026-06-10 | v1.8 | 完成 5.5 Surface、渲染绑定与线程模型实现级验证 | 补齐平台 surface carrier、Compose surface host、backend-mpv surface 生命周期和 event Flow dispatcher 边界；真实 Android / Windows native engine 冒烟仍按后续门禁验证 |
+| 2026-06-10 | v1.9 | 完成 5.6 媒体加载、headers、source/track 控制与 transcode seek command-plan 验证 | 补齐 mpv 内部 load/selection/seek 请求模型、external subtitle metadata/header 传递、unsupported capability 显式错误与 track mapper；真实 native direct/HLS load-play、subtitle header 和 HLS/transcode seek 仍按后续门禁验证 |

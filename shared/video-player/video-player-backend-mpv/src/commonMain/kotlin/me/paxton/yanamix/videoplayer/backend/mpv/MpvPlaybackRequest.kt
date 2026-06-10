@@ -1,0 +1,48 @@
+package me.paxton.yanamix.videoplayer.backend.mpv
+
+import me.paxton.yanamix.videoplayer.api.PlayerMediaDelivery
+import me.paxton.yanamix.videoplayer.api.PlayerPosition
+import me.paxton.yanamix.videoplayer.api.PlayerTracks
+import me.paxton.yanamix.videoplayer.api.SelectedTrackState
+
+internal data class MpvLoadRequest(
+    val mediaId: String,
+    val sourceId: String,
+    val uri: String,
+    val delivery: PlayerMediaDelivery?,
+    val container: String?,
+    val mimeType: String?,
+    val httpHeaders: Map<String, String>,
+    val externalSubtitles: List<MpvExternalSubtitle>,
+    val tracks: PlayerTracks,
+    val selectedTracks: SelectedTrackState,
+)
+
+internal data class MpvExternalSubtitle(
+    val trackId: String,
+    val url: String,
+    val language: String?,
+    val displayName: String?,
+    val isForced: Boolean,
+    val isExternal: Boolean,
+    val httpHeaders: Map<String, String>,
+)
+
+internal data class MpvSeekRequest(
+    val position: PlayerPosition,
+    val sourceId: String?,
+    val delivery: PlayerMediaDelivery?,
+)
+
+internal data class MpvTrackSelection(
+    val trackId: String,
+)
+
+internal data class MpvSubtitleSelection(
+    val trackId: String?,
+    val externalSubtitle: MpvExternalSubtitle?,
+)
+
+internal data class MpvSourceSelection(
+    val request: MpvLoadRequest,
+)

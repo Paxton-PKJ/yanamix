@@ -38,15 +38,15 @@ class MpvEventAdapterTest {
 private fun noOpMpvEngine(): MpvEngine = object : MpvEngine {
     override val events: Flow<MpvEngineEvent> = MutableSharedFlow()
     override suspend fun initialize(): MpvEngineResult<Unit> = success()
-    override suspend fun load(media: me.paxton.yanamix.videoplayer.api.PlayerMedia): MpvEngineResult<Unit> = success()
+    override suspend fun load(request: MpvLoadRequest): MpvEngineResult<Unit> = success()
     override suspend fun play(): MpvEngineResult<Unit> = success()
     override suspend fun pause(): MpvEngineResult<Unit> = success()
     override suspend fun stop(): MpvEngineResult<Unit> = success()
-    override suspend fun seek(position: me.paxton.yanamix.videoplayer.api.PlayerPosition): MpvEngineResult<Unit> = success()
-    override suspend fun selectAudioTrack(trackId: String): MpvEngineResult<Unit> = success()
-    override suspend fun selectSubtitleTrack(trackId: String?): MpvEngineResult<Unit> = success()
-    override suspend fun selectVideoTrack(trackId: String): MpvEngineResult<Unit> = success()
-    override suspend fun selectSource(sourceId: String): MpvEngineResult<Unit> = success()
+    override suspend fun seek(request: MpvSeekRequest): MpvEngineResult<Unit> = success()
+    override suspend fun selectAudioTrack(selection: MpvTrackSelection): MpvEngineResult<Unit> = success()
+    override suspend fun selectSubtitleTrack(selection: MpvSubtitleSelection): MpvEngineResult<Unit> = success()
+    override suspend fun selectVideoTrack(selection: MpvTrackSelection): MpvEngineResult<Unit> = success()
+    override suspend fun selectSource(selection: MpvSourceSelection): MpvEngineResult<Unit> = success()
     override suspend fun setPlaybackSpeed(speed: me.paxton.yanamix.videoplayer.api.PlaybackSpeed): MpvEngineResult<Unit> =
         success()
     override suspend fun bindSurface(request: me.paxton.yanamix.videoplayer.api.PlayerSurfaceRequest): MpvEngineResult<me.paxton.yanamix.videoplayer.api.PlayerSurfaceHandle> =
