@@ -1,51 +1,46 @@
-# ADR 0017: Stage 6 Windows Spike 后的 5.2 契约建模边界
+# ADR 0017: Stage 6.1 native validation boundary
 
 - 状态: 已接受
 - 日期: 2026-06-10
-- 相关: ADR-0015、ADR-0016、`docs/spikes/stage-6.1-libmpv-native-render-validation.md`、`docs/stages/stage-6-mpv-player-backend-plan.md`
+- 相关: ADR-0015、ADR-0016、ADR-0018、`docs/spikes/stage-6.1-libmpv-native-render-validation.md`、`docs/stages/stage-6-mpv-player-backend-plan.md`
 
 ## 背景
 
-ADR-0016 原要求在 `video-player-api` 契约定型前完成 Android 真机与至少一端 desktop 的 libmpv 初始化、首帧、direct/HLS、headers、线程和 license 基础验证。
+ADR-0016 要求在 `video-player-api` 契约定型前验证 libmpv 原生库、渲染 surface、headers、direct/HLS、线程模型、native packaging 与 license 影响。Stage 6.1 已重新验证 Windows 与 Android：
 
-Stage 6.1 已完成 Windows Desktop spike，并验证 `SwingPanel` + AWT heavyweight `Canvas` + `--wid`、libmpv 初始化、pause/play、seek、wakeup callback 到 Flow 桥接、HDR/SDR 输出配置和 LGPL dev 包来源。但 Android 端验证在该 spike 报告中被明确暂缓，报告也要求 5.2 中 Android 相关能力不得视为已验证。
+- Windows 使用 `zhongfly/mpv-winbuild`，通过 `--wid` child window 渲染。
+- Android 使用 `media-kit/libmpv-android-video-build` 的 `full-*` 变体，通过 Java `Surface` `--wid` 渲染。
+- Linux 当前 Stage 6 不提供、不测试。
 
-用户当前要求继续完成 Stage 6.2「契约审计与能力建模」。因此需要明确：5.2 可以落地哪些公共契约，哪些平台能力仍不能宣称已验证，以及 Stage 6 完成门禁是否变化。
+Android default 变体会缺失 PGS decoder，导致 Emby 内封 `hdmv_pgs_subtitle` 不渲染；full 变体已验证 HDR/SDR 下 PGS 字幕可见。
 
 ## 决策
 
-允许 Stage 6.2 先完成 datasource-neutral 的能力建模与播放协商契约，范围限于：
+允许 Stage 6.2 及后续契约/实现按以下边界推进：
 
-- 在 `video-player-api` 建立结构化播放能力模型，表达容器、视频 decode、音频 decode / passthrough、字幕、网络、控制、surface 和事件语义。
-- 在 `datasource-api` 建立 `DatasourcePlaybackRequest` 与 `DatasourcePlaybackProfile`，使 PlaybackInfo 协商由当前后端能力映射而来。
-- 在 `shared:data` 建立从 `MediaPlayerFactory.capabilities` 到 datasource-neutral profile 的 mapper，并让 `PlaybackUseCase.prepare` 使用新的 request。
-- 以 Windows Desktop spike 结论定型 desktop surface/event 的公共语义：desktop surface carrier 表达 AWT child window / host carrier 语义，不暴露 mpv 类型；event 语义可表达明确 seek completed 与 pause checkpoint。
-- Android surface 和 Android HDR / decode / headers 仍只按公共占位语义建模，不宣称已通过真实 Android libmpv 验证。
-
-本 ADR 不移除 Stage 6 的 Android gate：
-
-- Stage 6 进入 Stage 7 前仍必须完成 Android 真机 libmpv 初始化、首帧、direct/HLS、headers、surface 生命周期和 native packaging 验证，或另建 Stage Change Proposal 并经用户确认。
-- `video-player-backend-mpv` 的 Android 实现不得把本次 5.2 profile 当成真实 Android 能力通过证明。
-- 若后续 Android spike 推翻 5.2 中的 surface、capability 或 event 假设，必须按 Stage Plan 修订规则更新 ADR / Stage Plan / 相关契约。
+- Windows mpv surface 以 `--wid` child window 建模，不采用 libmpv render API 作为 Stage 6 Windows 生产路径。
+- Android mpv runtime 以 media-kit `full-*` 变体建模，不能使用 `default-*` 变体满足 Yanamix Emby 字幕矩阵。
+- Emby DeviceProfile 由当前 mpv playback profile 生成；libmpv 支持的字幕矩阵必须声明为原生渲染，不要求服务器字幕转码或烧录。
+- `video-player-api` 不暴露 mpv command/property/event/native handle；surface 只表达 Yanamix 自有 host/render path 语义。
+- Android 使用 `vo=gpu`、`gpu-context=android`、Java `Surface` `--wid`、`mediacodec-copy`；Windows HDR/SDR 的 `gpu-next` / D3D11 配置不套用到 Android。
 
 ## 后果
 
 正面:
 
-- 可以推进 Stage 6.2 的公共类型、datasource request/profile 和 shared:data mapper，解除 PlaybackInfo 无 DeviceProfile 的当前阻塞。
-- 公共 API 不把 mpv、Emby DTO 或 native handle 泄漏到 shared/data、feature 或 datasource-api。
-- Windows Desktop 已验证的 `--wid` surface 与 event bridge 结论可以进入契约，而 Android 未验证能力保持可见。
+- Windows 与 Android 的 Stage 6.1 原生验证均有证据，公共能力建模可以引用真实平台结论。
+- Android 字幕问题定位为 native artifact 能力不足，修复方式是切换 media-kit full 变体，不要求服务端转码。
+- Windows `--wid` 路径已被人工 HDR/SDR gate 验证，可作为 Stage 6 当前实现方向。
 
 成本:
 
-- ADR-0016 中“Android spike 在契约定型前完成”的顺序被局部调整；Android gate 从 5.2 前置门禁改为 Stage 6 完成门禁和 Android backend 实现前置门禁。
-- 后续 Android spike 可能要求修订 surface carrier 或平台 profile，届时必须记录修订历史。
+- Android full 变体需要在 native packaging 批次覆盖所有目标 ABI，并记录对应 license 文件。
+- Android HDR subtitle peak 相关选项在当前 media-kit 构建中返回 unsupported，不能宣称这些选项在 Android 生效。
+- Linux 后续恢复时需要单独补 native runtime sourcing、surface binding 与真实播放验证。
 
 ## 验证
 
-Stage 6.2 本批至少验证：
+Stage 6.1 重新验证已覆盖：
 
-- `datasource-api` contract test 覆盖 `DatasourcePlaybackRequest` / `DatasourcePlaybackProfile`。
-- `shared:data` 测试证明 `PlaybackUseCase.prepare` 会把当前播放器能力映射并传入 datasource。
-- `video-player-api` contract test 覆盖结构化 capability、desktop surface carrier、seek event 与 pause event 语义。
-- 边界扫描确认公共类型不包含 Emby DTO、mpv command/property/event 或 native handle。
+- Windows HDR 与 SDR：`--wid` child window、`vo=gpu-next`、D3D11、HEVC HDR 源、PGS 字幕轨选择，人工确认渲染正常。
+- Android HDR 与 SDR：media-kit full 变体、Java `Surface` `--wid`、`vo=gpu`、`gpu-context=android`、`mediacodec-copy`、PGS 字幕轨选择，人工确认字幕可见 / SDR 正常

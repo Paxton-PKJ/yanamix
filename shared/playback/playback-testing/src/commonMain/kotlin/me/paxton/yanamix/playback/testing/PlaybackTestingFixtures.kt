@@ -249,6 +249,18 @@ fun mpvDesktopPlayerCapabilitiesFixture(): PlayerCapabilities = fakePlayerCapabi
                     PlayerSubtitleFormat.Pgs,
                     setOf(PlayerSubtitleDelivery.Embedded),
                 ),
+                PlayerSubtitleProfile(
+                    PlayerSubtitleFormat.VobSub,
+                    setOf(PlayerSubtitleDelivery.Embedded),
+                ),
+                PlayerSubtitleProfile(
+                    PlayerSubtitleFormat.DvdSub,
+                    setOf(PlayerSubtitleDelivery.Embedded),
+                ),
+                PlayerSubtitleProfile(
+                    PlayerSubtitleFormat.DvbSub,
+                    setOf(PlayerSubtitleDelivery.Embedded),
+                ),
             ),
         ),
         network = PlayerNetworkCapabilities(
@@ -262,8 +274,8 @@ fun mpvDesktopPlayerCapabilitiesFixture(): PlayerCapabilities = fakePlayerCapabi
         ),
     ),
     surfaceCapabilities = PlayerSurfaceCapabilities(
-        supportedHosts = setOf(PlayerSurfaceHost.DesktopOpenGlRenderTarget),
-        renderPaths = setOf(PlayerRenderPath.SharedOpenGlContext),
+        supportedHosts = setOf(PlayerSurfaceHost.DesktopChildWindow),
+        renderPaths = setOf(PlayerRenderPath.DesktopChildWindow),
     ),
     eventCapabilities = PlayerEventCapabilities(
         supportsStateChanged = true,

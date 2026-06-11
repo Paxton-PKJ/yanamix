@@ -66,14 +66,14 @@
 |---|---|---|
 | SRT / WebVTT | P0 | 文本字幕 |
 | ASS / SSA（样式/特效/字体/定位） | P0 | 需完整渲染样式，含内封字体 |
-| PGS（图形字幕） | P1 | 蓝光常见，需叠加渲染 |
-| VobSub / DVD Sub / DVB Sub | P2 | 老片源兼容 |
+| PGS（图形字幕） | P0 | Stage 6 libmpv 必须原生叠加渲染，不要求服务端烧录 |
+| VobSub / DVD Sub / DVB Sub | P0 | Stage 6 libmpv 必须原生叠加渲染，不要求服务端烧录 |
 | 内封字幕加载 | P0 | 从容器读取字幕轨 |
 | 外挂字幕加载（含服务器下发 URL） | P0 | Emby 外挂字幕 |
 | 多字幕轨实时切换 | P0 | |
 | 字幕样式自定义（字体/字号/颜色/描边/位置） | P1 | |
 | 字幕时间轴偏移调整 | P1 | 不同步时手动校正 |
-| 字幕烧录（Burn-in）识别与处理 | P1 | 转码烧录字幕场景 |
+| 字幕烧录（Burn-in）识别与处理 | P1 | 只作为服务器返回状态识别；Stage 6 mpv profile 不得把能力矩阵字幕声明为必须烧录 |
 
 ## 6. 播放控制
 
@@ -162,8 +162,8 @@
 
 ## 建议的能力分层（供排期参考）
 
-- **MVP（第一阶段，全 P0）**：选定播放内核 → 主流容器/编码软硬解 → 基础字幕（SRT/ASS）→ 播放控制（播放/暂停/seek/续播/轨道切换）→ HTTP 直连 + HLS 转码流 → **DeviceProfile 上报 + PlaybackInfo + 三段进度回报 + 转码会话管理**。完成即可在 Emby 上正确点播、续播、状态同步。
-- **第二阶段（P1）**：HDR/Tone Mapping、音频直通与多声道、PGS 字幕、倍速/章节、ABR 与缓冲优化、系统媒体控制、直连失败降级、起播优化。
+- **MVP（第一阶段，全 P0）**：选定播放内核 → 主流容器/编码软硬解 → 字幕矩阵（SRT/WebVTT/ASS/SSA/PGS/VobSub/DVD Sub/DVB Sub）由 libmpv 原生渲染 → 播放控制（播放/暂停/seek/续播/轨道切换）→ HTTP 直连 + HLS 转码流 → **DeviceProfile 上报 + PlaybackInfo + 三段进度回报 + 转码会话管理**。完成即可在 Emby 上正确点播、续播、状态同步。
+- **第二阶段（P1）**：HDR/Tone Mapping、音频直通与多声道、倍速/章节、ABR 与缓冲优化、系统媒体控制、直连失败降级、起播优化。
 - **第三阶段（P2）**：Dolby Vision/Atmos、跳过片头片尾、Trickplay 预览、Live TV、投屏、预加载、逐帧/AB 循环等增强项。
 
 > 备注：DeviceProfile 与服务器交互的具体 API 字段建议以目标 Emby Server 版本的官方文档/Swagger 为准，不同版本接口可能略有差异。
@@ -178,16 +178,16 @@ Stage 6.2 已将 MVP/P0 能力拆到 Yanamix 自有公共字段，字段同时�
 | 视频 decode | `video.decoders`：H.264、HEVC 8bit、HEVC 10bit，并保留 VP9、AV1、MPEG-2、MPEG-4 ASP、VC-1；字段表示“能 decode”，不把硬解是否成功作为 PlaybackInfo 前置门槛 |
 | 硬件解码 | `video.hardwareAcceleration`：Android MediaCodec、Windows D3D11VA/DXVA2、Linux VAAPI/VDPAU、NVDEC；仅表达后端可尝试的硬解路径，不作为弱设备性能 gating |
 | 音频 | `audio.decoders` 与 `audio.passthrough` 分开：AAC、MP3、AC3、EAC3、DTS、FLAC、Opus、Vorbis、ALAC、TrueHD；不把“不做 passthrough”误写成“不能 decode” |
-| 字幕 | `subtitles.profiles`：SRT、WebVTT、ASS/SSA、PGS、VobSub/DVDSub/DVBSub 与 `Embedded`、`ExternalUrl`、`HlsSegment`、`BurnInRequired` delivery；PGS 必须显式表达支持直渲或烧录要求 |
+| 字幕 | `subtitles.profiles`：SRT、WebVTT、ASS/SSA、PGS、VobSub/DVDSub/DVBSub 与 `Embedded`、`ExternalUrl`、`HlsSegment`、`BurnInRequired` delivery；Stage 6 mpv profile 必须为能力矩阵字幕声明 libmpv 原生渲染，不得为这些格式生成 `BurnInRequired` |
 | 网络 | `network.protocols`、`supportsCustomHttpHeaders`、`supportsRangeSeek`：HTTP/HTTPS、HLS、自定义 header、Range seek |
 | 控制 | `controls` 与播放器既有布尔能力映射：play/pause/stop、seek/resume、音轨/字幕轨/视频轨/source 选择、倍速 |
-| Surface | `surface.supportedHosts` / `renderPaths`：Android surface、desktop child window、desktop OpenGL render target；Windows spike 当前只验证 desktop child window，Android 仍未验证 |
+| Surface | `surface.supportedHosts` / `renderPaths`：Android surface、desktop child window、desktop OpenGL render target 扩展位；Stage 6 当前已验证 Android surface 与 Windows desktop child window |
 | 事件 | `events`：state、position、buffering、tracks、source、surface、seek completed、pause checkpoint |
 
 当前验证边界：
 
-- Windows Desktop spike 已验证 `SwingPanel` + AWT heavyweight child window + `--wid` 的 surface 路径、seek、pause/play 与 wakeup callback 到 Flow 桥接。
-- Android libmpv surface、decode、headers 与 HDR 行为仍未验证；Stage 6.2 只能建模公共字段，不得把 Android 能力视为已通过。
+- Windows Desktop spike 已验证 `SwingPanel` + AWT heavyweight child window + `--wid` 的 surface 路径、seek、pause/play、HDR/SDR 与内封 PGS 字幕。
+- Android libmpv full 变体已验证 Java `Surface` `--wid`、decode、headers、HDR/SDR 与内封 PGS 字幕
 - Emby `DeviceProfile` DTO / mapper 属于 Stage 6.3，必须继续以本节字段为输入，不得在 datasource 内硬编码 mpv 能力。
 
 ## Revision History

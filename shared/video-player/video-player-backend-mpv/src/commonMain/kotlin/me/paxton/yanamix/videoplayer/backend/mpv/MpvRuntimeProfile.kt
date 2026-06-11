@@ -15,33 +15,32 @@ internal enum class MpvRuntimePlatform {
 }
 
 internal enum class MpvNativeArtifact {
-    MediaKitLibmpvAndroidVideoBuildLgpl,
+    MediaKitLibmpvAndroidVideoBuildLgplFull,
     ZhongflyMpvWinbuildLgpl,
     NotProvided,
 }
 
 internal enum class MpvDesktopRenderBinding {
-    RenderApi,
+    WindowId,
     NotApplicable,
 }
 
 internal fun androidMpvRuntimeProfile(): MpvRuntimeProfile = MpvRuntimeProfile(
     platform = MpvRuntimePlatform.Android,
-    nativeArtifact = MpvNativeArtifact.MediaKitLibmpvAndroidVideoBuildLgpl,
+    nativeArtifact = MpvNativeArtifact.MediaKitLibmpvAndroidVideoBuildLgplFull,
     nativeRuntimeProvided = true,
 )
 
 internal fun windowsMpvRuntimeProfile(): MpvRuntimeProfile = MpvRuntimeProfile(
     platform = MpvRuntimePlatform.Windows,
     nativeArtifact = MpvNativeArtifact.ZhongflyMpvWinbuildLgpl,
-    desktopRenderBinding = MpvDesktopRenderBinding.RenderApi,
+    desktopRenderBinding = MpvDesktopRenderBinding.WindowId,
     nativeRuntimeProvided = true,
 )
 
 internal fun linuxMpvRuntimeProfile(): MpvRuntimeProfile = MpvRuntimeProfile(
     platform = MpvRuntimePlatform.Linux,
     nativeArtifact = MpvNativeArtifact.NotProvided,
-    desktopRenderBinding = MpvDesktopRenderBinding.RenderApi,
     nativeRuntimeProvided = false,
 )
 

@@ -116,6 +116,13 @@ class RealPlaybackUseCaseTest {
                     DatasourceSubtitleDelivery.Embedded in subtitle.deliveries
             },
         )
+        assertTrue(
+            profile.subtitles.profiles.any { subtitle ->
+                subtitle.format == DatasourceSubtitleFormat.VobSub &&
+                    DatasourceSubtitleDelivery.Embedded in subtitle.deliveries &&
+                    DatasourceSubtitleDelivery.BurnInRequired !in subtitle.deliveries
+            },
+        )
         assertEquals(
             setOf(
                 DatasourceStreamingProtocol.Http,
@@ -131,7 +138,7 @@ class RealPlaybackUseCaseTest {
         assertEquals(true, profile.controls.supportsSeek)
         assertEquals(true, profile.controls.supportsResume)
         assertEquals(true, profile.controls.supportsAudioTrackSelection)
-        assertTrue(DatasourceSurfaceHost.DesktopOpenGlRenderTarget in profile.surface.supportedHosts)
+        assertTrue(DatasourceSurfaceHost.DesktopChildWindow in profile.surface.supportedHosts)
         assertEquals(true, profile.events.supportsSeekCompleted)
         assertEquals(true, profile.events.supportsPauseCheckpoint)
     }

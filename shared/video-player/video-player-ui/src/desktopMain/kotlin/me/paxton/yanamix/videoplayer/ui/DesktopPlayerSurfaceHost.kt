@@ -10,13 +10,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.awt.SwingPanel
 import androidx.compose.ui.graphics.Color
+import java.awt.BorderLayout
+import java.awt.Canvas
 import java.awt.event.ComponentAdapter
 import java.awt.event.ComponentEvent
-import java.util.concurrent.Executors
-import java.util.concurrent.atomic.AtomicLong
 import javax.swing.JPanel
-import me.paxton.yanamix.videoplayer.api.DesktopOpenGlPlayerSurface
-import me.paxton.yanamix.videoplayer.api.DesktopOpenGlRenderTarget
+import me.paxton.yanamix.videoplayer.api.DesktopChildWindowPlayerSurface
 import me.paxton.yanamix.videoplayer.api.MediaPlayer
 import me.paxton.yanamix.videoplayer.api.PlayerError
 import me.paxton.yanamix.videoplayer.api.PlayerSurfaceRequest
@@ -29,25 +28,25 @@ internal actual fun PlayerSurfaceHost(
     modifier: Modifier,
 ) {
     var surfaceRequest by remember { mutableStateOf<PlayerSurfaceRequest?>(null) }
-    val renderTarget = remember { ComposeDesktopOpenGlRenderTarget() }
-    val surface = remember(renderTarget) { DesktopOpenGlPlayerSurface(renderTarget) }
-
-    DisposableEffect(renderTarget) {
-        onDispose {
-            renderTarget.close()
-        }
-    }
+    val childWindow = remember { ComposeDesktopChildWindow() }
+    val surface = remember(childWindow) { DesktopChildWindowPlayerSurface(childWindow) }
 
     SwingPanel(
         factory = {
             DesktopSurfacePanel(
-                renderTarget = renderTarget,
+                childWindow = childWindow,
                 surface = surface,
                 onSurfaceRequestChanged = { surfaceRequest = it },
             )
         },
         modifier = modifier.background(Color.Black),
     )
+
+    DisposableEffect(childWindow) {
+        onDispose {
+            surfaceRequest = null
+        }
+    }
 
     BindPlayerSurfaceRequest(
         player = player,
@@ -57,12 +56,14 @@ internal actual fun PlayerSurfaceHost(
 }
 
 private class DesktopSurfacePanel(
-    private val renderTarget: ComposeDesktopOpenGlRenderTarget,
-    private val surface: DesktopOpenGlPlayerSurface,
+    private val childWindow: ComposeDesktopChildWindow,
+    private val surface: DesktopChildWindowPlayerSurface,
     private val onSurfaceRequestChanged: (PlayerSurfaceRequest?) -> Unit,
 ) : JPanel() {
     init {
+        layout = BorderLayout()
         background = java.awt.Color.BLACK
+        add(childWindow, BorderLayout.CENTER)
         addComponentListener(
             object : ComponentAdapter() {
                 override fun componentResized(e: ComponentEvent) {
@@ -88,7 +89,6 @@ private class DesktopSurfacePanel(
             return
         }
         val currentSize = PlayerSurfaceSize(width = width, height = height)
-        renderTarget.updateSize(currentSize)
         onSurfaceRequestChanged(
             PlayerSurfaceRequest(
                 surface = surface,
@@ -98,32 +98,8 @@ private class DesktopSurfacePanel(
     }
 }
 
-private class ComposeDesktopOpenGlRenderTarget : DesktopOpenGlRenderTarget {
-    override val id: String = "desktop-gl-${nextId.incrementAndGet()}"
-    @Volatile
-    private var currentSize: PlayerSurfaceSize? = null
-    private val renderExecutor = Executors.newSingleThreadExecutor { runnable ->
-        Thread(runnable, "yanamix-video-render-$id").apply {
-            isDaemon = true
-        }
-    }
-
-    override val size: PlayerSurfaceSize?
-        get() = currentSize
-
-    override fun dispatchOnRenderThread(block: () -> Unit) {
-        renderExecutor.execute(block)
-    }
-
-    fun updateSize(size: PlayerSurfaceSize) {
-        currentSize = size
-    }
-
-    fun close() {
-        renderExecutor.shutdown()
-    }
-
-    private companion object {
-        val nextId = AtomicLong(0)
+private class ComposeDesktopChildWindow : Canvas() {
+    init {
+        background = java.awt.Color.BLACK
     }
 }

@@ -9,7 +9,7 @@
 Stage 6 已决定用 `video-player-backend-mpv` 替代 MediaMP 默认后端。原计划把 libmpv 原生接入、平台分发、Compose 渲染嵌入、事件桥接与 license 影响放在普通实现批次内，但这些问题实际上是 Stage 6 最大的不确定性：
 
 - Android 需要按 ABI 交付 libmpv 及其 ffmpeg 等 native 依赖，并经 JNI 接入 KMP 模块。
-- Desktop 的 Compose Desktop 基于 Skia，不能假设天然存在可交给 mpv 的原生 video surface；可行路径通常是 SwingPanel/AWT heavyweight `--wid` 嵌入，或 libmpv render API + 共享 GL 上下文。
+- Desktop 的 Compose Desktop 基于 Skia，不能假设天然存在可交给 mpv 的原生 video surface；Stage 6 当前已选择并验证 SwingPanel/AWT heavyweight child window + `--wid` 嵌入，libmpv render API 不作为当前 Windows 生产路径。
 - libmpv 有事件循环、wakeup callback 与 render context 线程要求，事件桥到 coroutine / Flow 与渲染线程隔离处理不当会成为崩溃源。
 - libmpv / ffmpeg / x264 / x265 的构建配置可能让整体发布落入 GPL 约束，license 不是实现末尾的记录项，而是发布门禁。
 
@@ -27,7 +27,7 @@ Stage 6 在 `video-player-api` 契约定型前，先执行一次最小 libmpv �
 spike 结束后必须形成 go / no-go 决策，不能只“记录阻塞”后继续按原计划推进：
 
 - **Go**：Android 与至少一端 desktop 完成首帧、direct、HLS、headers、线程和 license 基础验证，且另一端 desktop 没有已知不可解 blocker。进入契约定型。
-- **Change render path**：若 desktop 仅渲染路径失败，但 native loading、headers 和播放链路成立，优先在 AWT `--wid` 与 libmpv render API 之间切换主路径，补充 spike 后再定 `PlayerSurface` 契约。
+- **Change render path**：若 Windows `--wid` 渲染路径失败，但 native loading、headers 和播放链路成立，必须重新记录可行 surface 方案，并先更新 ADR / Stage Plan 后再定 `PlayerSurface` 契约。
 - **Platform blocker**：若 Android、Windows 或 Linux 任一目标端存在 native 分发、渲染嵌入或线程模型硬阻塞，不得把“记录阻塞”当作 Stage 6 通过。需要先修复 blocker；若要把该端移出 Stage 6 必过范围，必须新建 Stage Change Proposal 并请求用户确认。
 - **Backend re-evaluation**：若 libmpv 在两类平台均无法在可接受实现复杂度内完成渲染与播放闭环，必须创建新的 Stage Change Proposal，比较 mpv、VLC、Media3 或分平台后端方案，不能继续按 `video-player-backend-mpv` 默默推进。
 
@@ -39,7 +39,7 @@ spike 代码处置规则：
 
 Stage 6 的契约定型以 spike 结果为输入：
 
-- `PlayerSurface` / surface carrier 不在不了解渲染路径前定死；Desktop 需要明确选择或至少验证 AWT `--wid` 与 libmpv render API 两条路径中的可行主路径。
+- `PlayerSurface` / surface carrier 不在不了解渲染路径前定死；Stage 6 当前 Windows 主路径是 AWT heavyweight child window + `--wid`，Android 主路径是 Java `Surface` `--wid`。
 - `MpvEventAdapter` 必须明确 libmpv event loop / wakeup callback 到 coroutine / Flow 的线程桥接规则。
 - render context 调用必须限定在持有 GL/render context 的线程上；UI 主线程、mpv event 线程、渲染线程之间的职责必须记录。
 - Windows 与 Linux 不再默认“先共享 desktopMain 后续再拆”；native library loading、窗口句柄、WGL/GLX/EGL 或 AWT heavyweight 行为一旦不同，就在 backend-mpv 内部建立 OS strategy。
@@ -52,7 +52,7 @@ Stage 6 的契约定型以 spike 结果为输入：
 
 Stage 6 的 Emby DeviceProfile mapper 必须避免多余转码：
 
-- `SubtitleProfile` 的 delivery method 必须与真实 pipeline 一致。PGS 即使不作为 UI 完整体验交付，也必须在 profile 中明确选择支持渲染还是触发服务端烧录；不得让 profile 与实际行为不一致。
+- `SubtitleProfile` 的 delivery method 必须与真实 pipeline 一致。Stage 6 mpv profile 必须为 Emby 字幕矩阵声明 libmpv 原生渲染，不得以服务端烧录或字幕转码作为修复路径。
 - 音频能力不能只声明 AAC / MP3 / AC3 / EAC3。mpv 软解能力覆盖 DTS、FLAC、Opus、Vorbis 等常见格式时，DeviceProfile 应按真实解码能力声明，直通能力另行建模，不把“不能 passthrough”误写成“不能 decode”。
 - DeviceProfile 必须包含 TranscodingProfiles 与带条件的 CodecProfiles，不能只写 DirectPlayProfiles。
 

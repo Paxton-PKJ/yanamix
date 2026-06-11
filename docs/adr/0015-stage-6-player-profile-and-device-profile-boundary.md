@@ -19,7 +19,7 @@ Stage 6 在实现真实 mpv 后端前，先补充播放器能力到播放协商�
 - `shared:data` 负责从当前注入的 `MediaPlayerFactory.capabilities` 或扩展后的播放器 profile 生成 `DatasourcePlaybackProfile`，再调用 datasource playback。
 - `datasource/emby` 只负责把 `DatasourcePlaybackProfile` 映射为 Emby 内部 `DeviceProfile` DTO。Emby DTO、DirectPlayProfile、TranscodingProfile、CodecProfile 等类型不得泄漏到 `shared:data`、`shared/playback`、`shared/video-player` 或 feature。
 - `DeviceProfile` 必须覆盖 DirectPlayProfiles、TranscodingProfiles 与带条件的 CodecProfiles，不能只声明 DirectPlayProfiles。
-- `SubtitleProfile` 的 delivery method 必须与真实 pipeline 一致。PGS 如果由 mpv 直接渲染，需要声明为可直接投递；如果阶段六不支持，需要明确触发服务端烧录或记录不支持，不能让 Emby 根据错误 profile 做静默转码或返回不可用字幕。
+- `SubtitleProfile` 的 delivery method 必须与真实 pipeline 一致。Stage 6 mpv profile 必须把 SRT、WebVTT、ASS、SSA、PGS、VobSub、DVD Sub、DVB Sub 声明为 libmpv 可原生渲染；不得为这些字幕要求 Emby 服务端烧录或字幕转码。
 - 音频能力按 decode 与 passthrough 分开建模。mpv 可软解 DTS、FLAC、Opus、Vorbis 等常见格式时，应按真实 decode 能力声明，不能只因阶段六不做 passthrough 就把这些音频排除在可播放能力外。
 - 视频编码能力同样按 decode 建模，软解与硬解都算。DeviceProfile 不应在 PlaybackInfo 前因为无法确定某条流是否能硬解而保守缩窄；硬解失败后的 hwdec -> sw decode 回退属于播放器运行时行为。
 - 面向弱设备的性能 gating 不进入 Stage 6 P0。若后续要按设备/平台档位限制 4K HEVC 10bit 等高负载内容 direct play，需要独立建模评估时点和粒度，不能用脆弱的运行时 probe 直接改通用 DeviceProfile。

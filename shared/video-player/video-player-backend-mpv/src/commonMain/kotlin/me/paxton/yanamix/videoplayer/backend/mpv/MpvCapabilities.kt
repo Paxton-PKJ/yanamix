@@ -98,6 +98,18 @@ private fun mpvPlaybackProfile(profile: MpvRuntimeProfile): PlayerPlaybackProfil
                 PlayerSubtitleFormat.Pgs,
                 setOf(PlayerSubtitleDelivery.Embedded),
             ),
+            PlayerSubtitleProfile(
+                PlayerSubtitleFormat.VobSub,
+                setOf(PlayerSubtitleDelivery.Embedded),
+            ),
+            PlayerSubtitleProfile(
+                PlayerSubtitleFormat.DvdSub,
+                setOf(PlayerSubtitleDelivery.Embedded),
+            ),
+            PlayerSubtitleProfile(
+                PlayerSubtitleFormat.DvbSub,
+                setOf(PlayerSubtitleDelivery.Embedded),
+            ),
         ),
     ),
     network = PlayerNetworkCapabilities(
@@ -116,12 +128,11 @@ private fun mpvSurfaceCapabilities(profile: MpvRuntimeProfile): PlayerSurfaceCap
         supportedHosts = setOf(PlayerSurfaceHost.AndroidSurface),
         renderPaths = setOf(PlayerRenderPath.PlatformSurface),
     )
-    MpvRuntimePlatform.Windows,
-    MpvRuntimePlatform.Linux,
-    -> PlayerSurfaceCapabilities(
-        supportedHosts = setOf(PlayerSurfaceHost.DesktopOpenGlRenderTarget),
-        renderPaths = setOf(PlayerRenderPath.SharedOpenGlContext),
+    MpvRuntimePlatform.Windows -> PlayerSurfaceCapabilities(
+        supportedHosts = setOf(PlayerSurfaceHost.DesktopChildWindow),
+        renderPaths = setOf(PlayerRenderPath.DesktopChildWindow),
     )
+    MpvRuntimePlatform.Linux,
     MpvRuntimePlatform.UnsupportedDesktop -> PlayerSurfaceCapabilities()
 }
 

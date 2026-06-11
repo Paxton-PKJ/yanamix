@@ -16,32 +16,58 @@ import me.paxton.yanamix.videoplayer.api.PlayerRenderPath
 import me.paxton.yanamix.videoplayer.api.PlayerResult
 import me.paxton.yanamix.videoplayer.api.PlayerState
 import me.paxton.yanamix.videoplayer.api.PlayerStreamingProtocol
+import me.paxton.yanamix.videoplayer.api.PlayerSubtitleDelivery
+import me.paxton.yanamix.videoplayer.api.PlayerSubtitleFormat
 import me.paxton.yanamix.videoplayer.api.PlayerSurfaceHost
 
 class MpvMediaPlayerFactoryTest {
     @Test
-    fun windowsProfileUsesLgplZhongflyArtifactAndRenderApiSurface() {
+    fun windowsProfileUsesLgplZhongflyArtifactAndWindowIdSurface() {
         val profile = windowsMpvRuntimeProfile()
         val capabilities = mpvPlayerCapabilities(profile)
 
         assertEquals(MpvNativeArtifact.ZhongflyMpvWinbuildLgpl, profile.nativeArtifact)
-        assertEquals(MpvDesktopRenderBinding.RenderApi, profile.desktopRenderBinding)
+        assertEquals(MpvDesktopRenderBinding.WindowId, profile.desktopRenderBinding)
         assertTrue(capabilities.supportsSurfaceBinding)
-        assertEquals(setOf(PlayerSurfaceHost.DesktopOpenGlRenderTarget), capabilities.surfaceCapabilities.supportedHosts)
-        assertEquals(setOf(PlayerRenderPath.SharedOpenGlContext), capabilities.surfaceCapabilities.renderPaths)
+        assertEquals(setOf(PlayerSurfaceHost.DesktopChildWindow), capabilities.surfaceCapabilities.supportedHosts)
+        assertEquals(setOf(PlayerRenderPath.DesktopChildWindow), capabilities.surfaceCapabilities.renderPaths)
         assertTrue(PlayerStreamingProtocol.Hls in capabilities.playbackProfile.network.protocols)
         assertTrue(capabilities.playbackProfile.network.supportsCustomHttpHeaders)
     }
 
     @Test
-    fun androidProfileUsesLgplMediaKitArtifactAndAndroidSurface() {
+    fun androidProfileUsesLgplMediaKitFullArtifactAndAndroidSurface() {
         val profile = androidMpvRuntimeProfile()
         val capabilities = mpvPlayerCapabilities(profile)
 
-        assertEquals(MpvNativeArtifact.MediaKitLibmpvAndroidVideoBuildLgpl, profile.nativeArtifact)
+        assertEquals(MpvNativeArtifact.MediaKitLibmpvAndroidVideoBuildLgplFull, profile.nativeArtifact)
         assertTrue(capabilities.supportsSurfaceBinding)
         assertEquals(setOf(PlayerSurfaceHost.AndroidSurface), capabilities.surfaceCapabilities.supportedHosts)
         assertEquals(setOf(PlayerRenderPath.PlatformSurface), capabilities.surfaceCapabilities.renderPaths)
+    }
+
+    @Test
+    fun mpvProfileDeclaresEmbySubtitleMatrixAsNativeRendered() {
+        val subtitles = mpvPlayerCapabilities(androidMpvRuntimeProfile()).playbackProfile.subtitles.profiles
+
+        setOf(
+            PlayerSubtitleFormat.Srt,
+            PlayerSubtitleFormat.WebVtt,
+            PlayerSubtitleFormat.Ass,
+            PlayerSubtitleFormat.Ssa,
+            PlayerSubtitleFormat.Pgs,
+            PlayerSubtitleFormat.VobSub,
+            PlayerSubtitleFormat.DvdSub,
+            PlayerSubtitleFormat.DvbSub,
+        ).forEach { format ->
+            assertTrue(
+                subtitles.any { profile ->
+                    profile.format == format &&
+                        PlayerSubtitleDelivery.Embedded in profile.deliveries &&
+                        PlayerSubtitleDelivery.BurnInRequired !in profile.deliveries
+                },
+            )
+        }
     }
 
     @Test
@@ -50,7 +76,7 @@ class MpvMediaPlayerFactoryTest {
         val capabilities = mpvPlayerCapabilities(profile)
 
         assertEquals(MpvNativeArtifact.NotProvided, profile.nativeArtifact)
-        assertEquals(MpvDesktopRenderBinding.RenderApi, profile.desktopRenderBinding)
+        assertEquals(MpvDesktopRenderBinding.NotApplicable, profile.desktopRenderBinding)
         assertEquals(false, profile.nativeRuntimeProvided)
         assertEquals(false, capabilities.supportsSurfaceBinding)
         assertTrue(capabilities.playbackProfile.containers.isEmpty())

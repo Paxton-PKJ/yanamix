@@ -40,13 +40,13 @@ class MpvSurfaceBindingTest {
     }
 
     @Test
-    fun desktopOpenGlSurfaceCanBindAndUnbindThroughMpvPlayer() = runTest {
+    fun desktopChildWindowSurfaceCanBindAndUnbindThroughMpvPlayer() = runTest {
         val engine = RecordingSurfaceEngine()
         val player = MpvMediaPlayer(
             engine = engine,
             capabilities = mpvPlayerCapabilities(windowsMpvRuntimeProfile()),
         )
-        val surface = DescriptorSurface(PlayerSurfacePlatform.Desktop, PlayerSurfaceHost.DesktopOpenGlRenderTarget)
+        val surface = DescriptorSurface(PlayerSurfacePlatform.Desktop, PlayerSurfaceHost.DesktopChildWindow)
 
         val bindResult = player.bindSurface(PlayerSurfaceRequest(surface, PlayerSurfaceSize(1280, 720)))
         val handle = assertIs<PlayerResult.Success<PlayerSurfaceHandle>>(bindResult).value
@@ -66,7 +66,7 @@ class MpvSurfaceBindingTest {
             engine = engine,
             capabilities = mpvPlayerCapabilities(androidMpvRuntimeProfile()),
         )
-        val desktopSurface = DescriptorSurface(PlayerSurfacePlatform.Desktop, PlayerSurfaceHost.DesktopOpenGlRenderTarget)
+        val desktopSurface = DescriptorSurface(PlayerSurfacePlatform.Desktop, PlayerSurfaceHost.DesktopChildWindow)
 
         val result = player.bindSurface(PlayerSurfaceRequest(desktopSurface))
 
@@ -99,7 +99,7 @@ class MpvSurfaceBindingTest {
             engine = engine,
             capabilities = mpvPlayerCapabilities(windowsMpvRuntimeProfile()),
         )
-        val surface = DescriptorSurface(PlayerSurfacePlatform.Desktop, PlayerSurfaceHost.DesktopOpenGlRenderTarget)
+        val surface = DescriptorSurface(PlayerSurfacePlatform.Desktop, PlayerSurfaceHost.DesktopChildWindow)
 
         assertIs<PlayerResult.Success<PlayerSurfaceHandle>>(player.bindSurface(PlayerSurfaceRequest(surface)))
         assertIs<PlayerResult.Success<PlayerSurfaceHandle>>(player.bindSurface(PlayerSurfaceRequest(surface, PlayerSurfaceSize(800, 450))))
@@ -121,7 +121,7 @@ class MpvSurfaceBindingTest {
             engine = engine,
             capabilities = mpvPlayerCapabilities(windowsMpvRuntimeProfile()),
         )
-        val surface = DescriptorSurface(PlayerSurfacePlatform.Desktop, PlayerSurfaceHost.DesktopOpenGlRenderTarget)
+        val surface = DescriptorSurface(PlayerSurfacePlatform.Desktop, PlayerSurfaceHost.DesktopChildWindow)
 
         assertIs<PlayerResult.Success<PlayerSurfaceHandle>>(player.bindSurface(PlayerSurfaceRequest(surface)))
         val releaseResult = player.release()
@@ -145,7 +145,7 @@ class MpvSurfaceBindingTest {
             engine = engine,
             capabilities = mpvPlayerCapabilities(windowsMpvRuntimeProfile()),
         )
-        val surface = DescriptorSurface(PlayerSurfacePlatform.Desktop, PlayerSurfaceHost.DesktopOpenGlRenderTarget)
+        val surface = DescriptorSurface(PlayerSurfacePlatform.Desktop, PlayerSurfaceHost.DesktopChildWindow)
 
         val result = player.bindSurface(PlayerSurfaceRequest(surface))
 

@@ -50,12 +50,16 @@ class EmbyDeviceProfileMapperTest {
         assertTrue("vorbis" in audioProfile.codec.orEmpty())
 
         assertTrue(deviceProfile.subtitleProfiles.any { it.format == "pgssub" && it.method == "Embed" })
+        assertTrue(deviceProfile.subtitleProfiles.any { it.format == "vobsub" && it.method == "Embed" })
+        assertTrue(deviceProfile.subtitleProfiles.any { it.format == "dvdsub" && it.method == "Embed" })
+        assertTrue(deviceProfile.subtitleProfiles.any { it.format == "dvbsub" && it.method == "Embed" })
         assertTrue(deviceProfile.subtitleProfiles.any { it.format == "srt" && it.method == "External" })
         assertTrue(deviceProfile.subtitleProfiles.any { it.format == "vtt" && it.method == "Hls" })
+        assertTrue(deviceProfile.subtitleProfiles.none { it.method == "Encode" })
     }
 
     @Test
-    fun pgsBurnInProfileMapsToEncodeDelivery() {
+    fun burnInProfileMapsToEncodeDeliveryOnlyWhenExplicitlyRequested() {
         val profile = DatasourcePlaybackProfile(
             subtitles = DatasourceSubtitlePlaybackCapabilities(
                 profiles = setOf(
@@ -118,6 +122,18 @@ class EmbyDeviceProfileMapperTest {
                 ),
                 DatasourceSubtitleProfile(
                     DatasourceSubtitleFormat.Pgs,
+                    setOf(DatasourceSubtitleDelivery.Embedded),
+                ),
+                DatasourceSubtitleProfile(
+                    DatasourceSubtitleFormat.VobSub,
+                    setOf(DatasourceSubtitleDelivery.Embedded),
+                ),
+                DatasourceSubtitleProfile(
+                    DatasourceSubtitleFormat.DvdSub,
+                    setOf(DatasourceSubtitleDelivery.Embedded),
+                ),
+                DatasourceSubtitleProfile(
+                    DatasourceSubtitleFormat.DvbSub,
                     setOf(DatasourceSubtitleDelivery.Embedded),
                 ),
             ),
