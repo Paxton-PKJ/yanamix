@@ -15,7 +15,7 @@ internal enum class MpvRuntimePlatform {
 }
 
 internal enum class MpvNativeArtifact {
-    MediaKitLibmpvAndroidVideoBuildLgplFull,
+    JarnedemeulemeesterLibmpvAndroidGpuNext,
     ZhongflyMpvWinbuildLgpl,
     NotProvided,
 }
@@ -27,7 +27,7 @@ internal enum class MpvDesktopRenderBinding {
 
 internal fun androidMpvRuntimeProfile(): MpvRuntimeProfile = MpvRuntimeProfile(
     platform = MpvRuntimePlatform.Android,
-    nativeArtifact = MpvNativeArtifact.MediaKitLibmpvAndroidVideoBuildLgplFull,
+    nativeArtifact = MpvNativeArtifact.JarnedemeulemeesterLibmpvAndroidGpuNext,
     nativeRuntimeProvided = true,
 )
 

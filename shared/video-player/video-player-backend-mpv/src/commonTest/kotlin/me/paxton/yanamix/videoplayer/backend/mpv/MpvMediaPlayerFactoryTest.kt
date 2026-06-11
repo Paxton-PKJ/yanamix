@@ -36,11 +36,11 @@ class MpvMediaPlayerFactoryTest {
     }
 
     @Test
-    fun androidProfileUsesLgplMediaKitFullArtifactAndAndroidSurface() {
+    fun androidProfileUsesJarnedemeulemeesterGpuNextArtifactAndAndroidSurface() {
         val profile = androidMpvRuntimeProfile()
         val capabilities = mpvPlayerCapabilities(profile)
 
-        assertEquals(MpvNativeArtifact.MediaKitLibmpvAndroidVideoBuildLgplFull, profile.nativeArtifact)
+        assertEquals(MpvNativeArtifact.JarnedemeulemeesterLibmpvAndroidGpuNext, profile.nativeArtifact)
         assertTrue(capabilities.supportsSurfaceBinding)
         assertEquals(setOf(PlayerSurfaceHost.AndroidSurface), capabilities.surfaceCapabilities.supportedHosts)
         assertEquals(setOf(PlayerRenderPath.PlatformSurface), capabilities.surfaceCapabilities.renderPaths)

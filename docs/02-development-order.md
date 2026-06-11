@@ -169,7 +169,7 @@
 
 ## 阶段 6：真实播放器后端
 
-目标：接入 mpv 作为默认真实后端，构建 `video-player-backend-mpv` 统一 Android 与 Windows 的 mpv 调用接口，并验证播放页能播放真实 Emby 直链或转码地址。Windows 使用 `--wid` child-window 渲染；Android 使用 `media-kit/libmpv-android-video-build` 的 `full-*` 变体；Linux 当前阶段暂不提供 native runtime，也不做真实播放测试。
+目标：接入 mpv 作为默认真实后端，构建 `video-player-backend-mpv` 统一 Android 与 Windows 的 mpv 调用接口，并验证播放页能播放真实 Emby 直链或转码地址。Windows 使用 `--wid` child-window 渲染；Android 使用 `jarnedemeulemeester/libmpv-android v1.0.0` 或等价自建 `gpu-next` 产物；Linux 当前阶段暂不提供 native runtime，也不做真实播放测试。
 
 开发顺序：
 
@@ -307,4 +307,4 @@
 | 2026-06-09 | v1.2 | 将 Stage 6 libmpv 原生接入 spike 前置到契约定型前，并补充线程、HLS seek、license 与 native packaging gate | 见 ADR-0016；libmpv 渲染嵌入和平台分发风险需要先验证，否则公共 surface / event / capability 契约容易返工 |
 | 2026-06-09 | v1.3 | 补充 Stage 6 spike go/no-go 与 spike 代码处置要求 | 见 ADR-0016；spike 需要能触发转向，且一次性探路代码不得直接演化为生产 backend |
 | 2026-06-10 | v1.4 | 已废弃 / Superseded：调整 Stage 6 native 产物与平台范围为 desktop render API 方向 | 见 ADR-0018 旧版；该 render API 决策已被 2026-06-11 Stage 6.1 重新验证取代 |
-| 2026-06-11 | v1.5 | 调整 Stage 6 native 产物与平台范围：Windows 使用 `--wid`，Android 使用 media-kit full 变体，Linux 当前阶段暂不提供不测试 | 见 ADR-0017、ADR-0018 与 Stage 6.1 spike report；Android default 变体缺失 PGS decoder，Emby 字幕矩阵必须由 libmpv 原生渲染 |
+| 2026-06-11 | v1.5 | 调整 Stage 6 native 产物与平台范围：Windows 使用 `--wid`，Android 使用 `jarnedemeulemeester/libmpv-android v1.0.0` 或等价自建 `gpu-next` 产物，Linux 当前阶段暂不提供不测试 | 见 ADR-0017、ADR-0018 与 Stage 6.1 spike report；Android media-kit full 可渲染 PGS 但不提供 `gpu-next`，当前 Android `gpu-next` 结论以 jarnedemeulemeester 产物为准 |
