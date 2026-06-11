@@ -134,7 +134,6 @@ data class DatasourceSurfacePlaybackCapabilities(
 enum class DatasourceSurfaceHost {
     AndroidSurface,
     DesktopChildWindow,
-    DesktopOpenGlRenderTarget,
     TestSurface,
     Unknown,
 }
@@ -142,7 +141,6 @@ enum class DatasourceSurfaceHost {
 enum class DatasourceRenderPath {
     PlatformSurface,
     DesktopChildWindow,
-    SharedOpenGlContext,
 }
 
 data class DatasourcePlaybackEventCapabilities(

@@ -119,7 +119,6 @@ enum class PlayerSurfacePlatform {
 enum class PlayerSurfaceHost {
     AndroidSurface,
     DesktopChildWindow,
-    DesktopOpenGlRenderTarget,
     TestSurface,
     Unknown,
 }
@@ -127,7 +126,6 @@ enum class PlayerSurfaceHost {
 enum class PlayerRenderPath {
     PlatformSurface,
     DesktopChildWindow,
-    SharedOpenGlContext,
 }
 
 data class PlayerEventCapabilities(

@@ -181,13 +181,13 @@ Stage 6.2 已将 MVP/P0 能力拆到 Yanamix 自有公共字段，字段同时�
 | 字幕 | `subtitles.profiles`：SRT、WebVTT、ASS/SSA、PGS、VobSub/DVDSub/DVBSub 与 `Embedded`、`ExternalUrl`、`HlsSegment`、`BurnInRequired` delivery；Stage 6 mpv profile 必须为能力矩阵字幕声明 libmpv 原生渲染，不得为这些格式生成 `BurnInRequired` |
 | 网络 | `network.protocols`、`supportsCustomHttpHeaders`、`supportsRangeSeek`：HTTP/HTTPS、HLS、自定义 header、Range seek |
 | 控制 | `controls` 与播放器既有布尔能力映射：play/pause/stop、seek/resume、音轨/字幕轨/视频轨/source 选择、倍速 |
-| Surface | `surface.supportedHosts` / `renderPaths`：Android surface、desktop child window、desktop OpenGL render target 扩展位；Stage 6 当前已验证 Android surface 与 Windows desktop child window |
+| Surface | `surface.supportedHosts` / `renderPaths`：Android Java `Surface`、Windows desktop child window；Stage 6 当前不提供 desktop OpenGL render target，也不提供 Linux surface runtime |
 | 事件 | `events`：state、position、buffering、tracks、source、surface、seek completed、pause checkpoint |
 
 当前验证边界：
 
 - Windows Desktop spike 已验证 `SwingPanel` + AWT heavyweight child window + `--wid` 的 surface 路径、seek、pause/play、HDR/SDR 与内封 PGS 字幕。
-- Android libmpv full 变体已验证 Java `Surface` `--wid`、decode、headers、HDR/SDR 与内封 PGS 字幕
+- Android `jarnedemeulemeester/libmpv-android v1.0.0` 已验证 Java `Surface` `--wid`、`vo=gpu-next`、decode、headers、HDR/SDR 与内封 PGS 字幕；旧 media-kit full 变体不作为当前 Android 集成依据
 - Emby `DeviceProfile` DTO / mapper 属于 Stage 6.3，必须继续以本节字段为输入，不得在 datasource 内硬编码 mpv 能力。
 
 ## Revision History
@@ -195,3 +195,4 @@ Stage 6.2 已将 MVP/P0 能力拆到 Yanamix 自有公共字段，字段同时�
 | Date | Version | Change | Reason |
 |---|---|---|---|
 | 2026-06-10 | v1.1 | 补充 Stage 6.2 公共能力字段审计结果 | 阶段 6.2 需要把 MVP/P0 能力拆到 `video-player-api` 与 datasource-neutral profile，供后续 Emby DeviceProfile mapper 使用 |
+| 2026-06-11 | v1.2 | 移除 Stage 6 公共 surface 契约中的 desktop OpenGL render target 扩展，并更新 Android native 结论 | Stage 6.1 spike 已确认 Windows 使用 `--wid` child-window，Android 使用 `jarnedemeulemeester/libmpv-android v1.0.0` / 等价 `gpu-next` 产物，旧 render API 与 media-kit full 结论不再作为集成依据 |

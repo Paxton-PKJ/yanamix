@@ -164,7 +164,6 @@ private fun PlayerStreamingProtocol.toDatasource(): DatasourceStreamingProtocol 
 private fun PlayerSurfaceHost.toDatasource(): DatasourceSurfaceHost = when (this) {
     PlayerSurfaceHost.AndroidSurface -> DatasourceSurfaceHost.AndroidSurface
     PlayerSurfaceHost.DesktopChildWindow -> DatasourceSurfaceHost.DesktopChildWindow
-    PlayerSurfaceHost.DesktopOpenGlRenderTarget -> DatasourceSurfaceHost.DesktopOpenGlRenderTarget
     PlayerSurfaceHost.TestSurface -> DatasourceSurfaceHost.TestSurface
     PlayerSurfaceHost.Unknown -> DatasourceSurfaceHost.Unknown
 }
@@ -172,5 +171,4 @@ private fun PlayerSurfaceHost.toDatasource(): DatasourceSurfaceHost = when (this
 private fun PlayerRenderPath.toDatasource(): DatasourceRenderPath = when (this) {
     PlayerRenderPath.PlatformSurface -> DatasourceRenderPath.PlatformSurface
     PlayerRenderPath.DesktopChildWindow -> DatasourceRenderPath.DesktopChildWindow
-    PlayerRenderPath.SharedOpenGlContext -> DatasourceRenderPath.SharedOpenGlContext
 }
