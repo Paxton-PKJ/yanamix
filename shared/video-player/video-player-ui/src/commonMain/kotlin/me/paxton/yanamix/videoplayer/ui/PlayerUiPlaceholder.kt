@@ -11,6 +11,8 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
@@ -75,6 +77,7 @@ fun VideoPlayerUi(
     var commandError by remember { mutableStateOf<PlayerError?>(null) }
 
     LaunchedEffect(player) {
+        var surfaceAutoplayStarted = false
         player.events.collect { event ->
             when (event) {
                 is PlayerEvent.PositionChanged -> position = event.position
@@ -89,8 +92,16 @@ fun VideoPlayerUi(
                 is PlayerEvent.ErrorOccurred -> playerError = event.error
                 PlayerEvent.PlaybackCompleted -> commandError = null
                 is PlayerEvent.StateChanged,
-                is PlayerEvent.SurfaceChanged,
                 -> Unit
+                is PlayerEvent.SurfaceChanged -> {
+                    if (event.handle != null && !surfaceAutoplayStarted && player.state.value != PlayerState.Playing) {
+                        surfaceAutoplayStarted = true
+                        when (val result = player.play()) {
+                            is PlayerResult.Success -> commandError = null
+                            is PlayerResult.Failure -> commandError = result.error
+                        }
+                    }
+                }
             }
         }
     }
@@ -168,28 +179,35 @@ private fun PlayerSurfaceContent(
 ) {
     val inputProfile = LocalInputProfile.current
 
-    Box(
+    Column(
         modifier = Modifier
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.surface),
     ) {
-        PlayerSurfaceHost(
-            player = player,
-            onError = onSurfaceError,
-            modifier = Modifier.fillMaxSize(),
-        )
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .background(MaterialTheme.colorScheme.surface),
+        ) {
+            PlayerSurfaceHost(
+                player = player,
+                onError = onSurfaceError,
+                modifier = Modifier.fillMaxSize(),
+            )
 
-        PlaybackStateBanner(
-            state = state,
-            buffering = buffering,
-            modifier = Modifier.align(Alignment.Center),
-        )
-
+            PlaybackStateBanner(
+                state = state,
+                buffering = buffering,
+                modifier = Modifier.align(Alignment.Center),
+            )
+        }
         Column(
             modifier = Modifier
-                .align(Alignment.BottomCenter)
+                .weight(0.45f)
                 .fillMaxWidth()
                 .background(MaterialTheme.colorScheme.surfaceVariant)
+                .verticalScroll(rememberScrollState())
                 .padding(spacingL),
         ) {
             Text(

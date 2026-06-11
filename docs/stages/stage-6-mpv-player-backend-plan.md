@@ -105,6 +105,38 @@ feature/player
 > 已废弃 / Superseded v1.7：见 ADR-0018 旧版。旧计划曾要求 Windows / Linux 桌面生产路径统一按 libmpv render API 建模，并把 `--wid` harness 排除在生产路径外。该假设已被 2026-06-11 Stage 6.1 重新验证推翻。
 >
 > v1.12：见 ADR-0017、ADR-0018 与 Stage 6.1 spike report。当前有效结论为：Windows 使用 `zhongfly/mpv-winbuild` 并采用 `--wid` child-window surface；Android 使用 `jarnedemeulemeester/libmpv-android v1.0.0` 或等价自建 `gpu-next` 产物；Linux 当前 Stage 6 暂不提供也不测试；Emby 能力矩阵中的字幕由 libmpv 原生渲染，DeviceProfile 不得为这些字幕要求服务器 `Encode` / burn-in。
+>
+> v1.13：Windows desktop production backend 已按 Stage 6.1 结论实现 libmpv JNA `--wid` engine。实现范围限定在 `video-player-backend-mpv`，通过 `DesktopChildWindowPlayerSurface` 取得 AWT HWND，使用 `vo=gpu-next` / D3D11 / `hwdec=d3d11va` 配置，load 在 surface bind 前会记录为待执行请求以适配当前 PlayerRoute 生命周期；Windows 真实播放冒烟与 packaging gate 仍归入 5.9。
+>
+> v1.14：修复 Windows desktop app 从子目录启动时无法发现 worktree `libmpv-2.dll` 的问题。`JnaWindowsMpvNativeApiProvider` 现在会从 `user.dir` 向上查找 Stage 6.1 worktree runtime，并把所有失败候选保留到初始化错误 cause；`PlayerRoute` 展示 `PlayerError.cause`，避免只显示泛化的 `Windows libmpv runtime could not be loaded.`。
+>
+> v1.15：修复 Windows 首帧后 `mpv_event` JNA `Structure` 读取崩溃。JNA 通过反射读取 structure 字段时要求 structure class 可访问，生产代码中的 top-level private `JnaMpvEvent*` class 会触发 `IllegalAccessException` 并中断 event loop；现已改为 backend 内部可访问 class，并在 event loop 中把 JNA 非 VM fatal event decoding `Error` 显式转成 `PlayerError` 事件。
+>
+> v1.16：修复 Windows 播放页进入后黑屏且没有 mpv 日志输出的问题。生产 Windows engine 现在按 Stage 6.1 spike 的验证方式调用 `mpv_request_log_messages("info")` 并输出 `MPV_EVENT_LOG_MESSAGE`；播放页进入后会自动启动播放；播放器控制区从 AWT `SwingPanel` 覆盖区域移出，避免 `--wid` child window 黑色画布遮住播放按钮和状态信息。
+>
+> v1.17：修复 Windows 有声音但无视频画面，mpv 日志显示 `vo/gpu-next/win32 unable to create window!` 的问题。生产 engine 原先在 `load()` 阶段先执行 `mpv_initialize()`，随后 surface bind 时才设置 `wid`；Stage 6.1 spike 的通过路径是先设置 `wid` 再 initialize。现已将 Windows libmpv core 初始化延迟到 desktop child-window surface bind 后，保证 `wid` 在 `mpv_initialize()` 前写入。
+>
+> v1.18：继续修复 Windows 黑屏且 mpv 仍报 `vo/gpu-next/win32 unable to create window!` 的问题。生产 UI 原先在 AWT child window 仅 `isDisplayable`、但尚未 `isShowing` 时就发布 surface request，mpv 可能拿到已经有 peer 但尚未附着到可见窗口的 HWND；现改为只在 child `Canvas` 已 displayable、showing 且尺寸为正时发布 `DesktopChildWindowPlayerSurface`，并在 backend 侧拒绝 hidden child window 绑定。
+>
+> v1.19：修复播放器控制器出现前已经有视频声音的问题。`PlayerRoute` 原先在准备阶段调用 `play()`，此时 `VideoPlayerUi` 与 desktop surface 尚未进入 composition；现改为准备阶段只完成 `load` / resume seek，自动播放由 `VideoPlayerUi` 在收到 `SurfaceChanged(handle != null)` 后触发，保证 surface 与控制器已创建后才启动音视频。
+>
+> v1.20：继续修复 Windows `--wid` 未被 VO 正确使用的问题。生产后端原先通过 `mpv_set_option_string("wid", hwnd.toString())` 传递 HWND；`wid` 在 libmpv native API 中是 `MPV_FORMAT_INT64` 句柄值，现改为 `mpv_set_option(..., MPV_FORMAT_INT64, &hwnd)`，避免窗口句柄经字符串解析路径后未按原生句柄生效。
+>
+> v1.21：修复播放器控制区按内容高度挤占视频 surface 的问题。用户日志显示绑定给 mpv 的 child window 只有 `944x47`，`wid` 已 showing 且初始化顺序正确，但 Windows `gpu-next` 仍无法创建 VO；现将控制区改为固定比例的可滚动区域，避免其把视频 `SwingPanel` 压缩到不可用高度。
+>
+> v1.22：修复 Windows 系统 HDR 关闭时字幕没有按 SDR profile 渲染的问题。生产 Windows options 原先使用 HDR passthrough 倾向的 `target-colorspace-hint=yes` / `hdr-compute-peak=no`，与当前测试环境“系统 HDR 关闭”不匹配；现默认改为 Stage 6.1 SDR tone-map profile，并保留 `blend-subtitles=no`、`sub-hdr-peak=sdr`、`image-subs-hdr-peak=sdr`。
+>
+> v1.23：继续修复 Windows《星际穿越》字幕位置和显色问题。用户复测显示 v1.22 后仍异常，且当前真实播放日志显示视频以 `h264 1920x1080` 进入 mpv，已不同于 Stage 6.1 spike 的 4K PGS 验证路径；生产 Windows profile 现在禁用用户 `mpv.conf` 干扰，改用 `blend-subtitles=video` 让 HDR subtitle peak 参与视频色彩管理路径，并启用 `image-subs-video-resolution=yes` 处理转码/缩放后 PGS 坐标系不匹配，同时输出 `option_snapshot` 日志验证实际生效值。
+>
+> v1.24：修复 Emby PlaybackInfo 默认字幕选择导致 PGS 被服务端烧录的问题。用户复测日志中 `sid=no`、无 `Subs --sid` 轨道，且视频已变为 `h264 1920x1080 bt.709`，说明当前字幕不在 mpv 字幕管线内，mpv SDR / PGS option 无法作用；现在 PlaybackInfo 请求显式设置 `SubtitleStreamIndex=-1`，阻止服务端选择并烧录默认字幕，让内封 PGS 轨道随直连/直流源交给 mpv 原生渲染。
+
+> v1.25：继续修复 v1.24 后 PGS 仍被服务端烧录的问题。复测日志仍显示 `sid=no` 且只有 H.264/AAC 转码视频，说明仅在 PlaybackInfo body 设置 `SubtitleStreamIndex=-1` 仍不足以约束当前服务端协商；现在将 `SubtitleStreamIndex=-1`、DirectPlay/DirectStream/Transcoding 开关和 `AlwaysBurnInSubtitleWhenTranscoding=false` 同步写入 PlaybackInfo query/body，并输出不含 URL/token/header value 的协商摘要日志，用于确认服务端实际返回直连、直流还是转码源及字幕轨状态。
+>
+> v1.26：继续修复 v1.25 后 PGS 仍被服务端烧录的问题。复测日志仍显示 mpv 收到的是 H.264/AAC 转码视频且无字幕轨，说明问题不只在字幕选择参数，也可能由生产 mpv profile 容器、视频或宽音频 decode 声明过窄触发服务器转码；现在按 Stage 6.2 能力矩阵补齐 mpv profile 的 WebM/AVI/FLV/ASF、VP9/AV1/MPEG-2/MPEG-4 ASP/VC-1、ALAC/TrueHD 声明，并同步 datasource profile 与 DeviceProfile mapper 测试，避免可直连片源因能力误报被迫转码后烧录 PGS。
+>
+> v1.27：继续修复 v1.26 后 PGS 仍被服务端烧录的问题。复测日志仍显示 mpv 收到 9.6Mbps H.264/AAC 转码源且 `sid=no`，且用户粘贴日志中未出现 PlaybackInfo response 摘要；当前有效假设是 PlaybackInfo 省略 `MaxStreamingBitrate` 后 Emby 使用服务端默认 streaming bitrate，拒绝高码率直连/直流源。现在按官方 `PlaybackInfoRequest.MaxStreamingBitrate` int64 字段设置 `Long.MAX_VALUE`，并同步写入 query/body 与请求摘要日志，表达 Yanamix/mpv 不施加客户端码率 ceiling，避免默认 9.6Mbps 转码路径继续吞掉内封 PGS 字幕。
+>
+> v1.28：修复直连 PGS 字幕位置异常和切换后消失的问题。v1.27 后用户复测显示 4K HEVC 直连和 PGS 显色已恢复，但 `image-subs-video-resolution=yes` 仍沿用旧 1080p 转码路径假设，会把直连 PGS 的 bitmap canvas 强制套到视频分辨率；同时 Emby `MediaStream.Index` 是全局流索引，而 mpv `sid` / `aid` / `vid` 使用类型内轨道 ID，直接把 `6` 写入 `sid` 会选到错误字幕或无字幕。现在 Windows profile 将 `image-subs-video-resolution` 恢复为 `no`，并在 mpv backend load request 内把数字全局流索引规范化为 mpv 类型内 ordinal；数字外挂字幕 ID 加 `external:` 前缀后继续走 `sub-add select`。
 
 ### 5.1 libmpv 原生接入与渲染 Spike
 
@@ -298,7 +330,8 @@ feature/player
 - PlaybackInfo request body 继续使用 `POST /Items/{Id}/PlaybackInfo`，并携带 `UserId`、`Id` 与映射后的 `DeviceProfile`。
 - DeviceProfile 必须包含 DirectPlayProfiles、TranscodingProfiles 与带条件的 CodecProfiles，不能只声明 DirectPlayProfiles。
 - SubtitleProfiles 的 delivery method 必须与真实 pipeline 一致：SRT、WebVTT、ASS/SSA、PGS、VobSub、DVD Sub、DVB Sub 由 libmpv 原生渲染；Stage 6 mpv profile 不得为这些格式声明 `BurnInRequired`。
-- 音频 profile 按 mpv decode 能力声明，不把“不做 passthrough”误写成“不能 decode”。DTS、FLAC、Opus、Vorbis 等常见软解能力需按 5.1 spike / mpv capability 记录评估。
+> v1.26：本条当前有效范围按 Stage 6.2 公共能力矩阵执行；mpv profile 需要覆盖现有公共枚举内可由 libmpv 解码的容器、视频和音频格式，避免因能力声明过窄触发不必要的服务端转码。
+- 音频 profile 按 mpv decode 能力声明，不把“不做 passthrough”误写成“不能 decode”。AAC、MP3、AC3、EAC3、DTS、FLAC、Opus、Vorbis、ALAC、TrueHD 等解码能力需按 5.1 spike / mpv capability 记录评估。
 - 复核 direct play、direct stream、transcode source 的字段：`DirectStreamUrl`、`TranscodingUrl`、`Path`、`RequiredHttpHeaders`、`PlaySessionId`、`MediaSourceId`。
 - 继续优先使用 PlaybackInfo 返回的 URL，不凭记忆手拼 `/Videos/{Id}/stream` 或 HLS URL。
 - 核对外挂字幕 URL 获取方式，确保 `DatasourceSubtitleTrack.external` 与 `PlayerSubtitleTrack.isExternal` 能被 mpv 后端使用。
@@ -597,6 +630,352 @@ feature/player
 - 边界扫描：`rg "video-player-backend-mpv|backend\.mpv|mpv|Mpv|datasource\.emby|playback-resolver|playback-session" shared\feature shared\data shared\video-player\video-player-ui app -g "*.kt" -g "*.kts"`；命中仅为 app 入口选择、既有 test fixture 与允许的 datasource app 入口导入。
 - 保护逻辑检查：本批次未新增超时、重试上限、长度截断、条数上限、静默 fallback 或伪成功错误处理。
 
+#### v1.13 Windows desktop native engine 实现留痕
+
+状态：Windows desktop backend 已从 unavailable 工厂切换为 `WindowsMpvEngineFactory`，真实播放冒烟、安装包 DLL 分发和发布 packaging 策略仍按 5.9 门禁补齐。
+
+完成范围：
+
+- `DesktopMpvPlatform` 在 Windows 返回 native `WindowsMpvEngineFactory`；Linux 和 unsupported desktop 仍显式 unavailable。
+- `WindowsMpvEngine` 使用 JNA 调用 libmpv client API，绑定 `DesktopChildWindowPlayerSurface` 的 AWT HWND 到 `wid`，并应用 Stage 6.1 验证过的 Windows `gpu-next` / D3D11 / `d3d11va` 基础配置。
+- native runtime 加载顺序为显式系统属性 `yanamix.mpv.windows.dll`、Stage 6.1 spike worktree runtime、JNA library path；全部失败时返回显式 backend failure，不伪造成功。
+- 由于当前 `PlayerRoute` 在 `VideoPlayerUi` surface 出现前调用 `load` / resume `seek`，Windows engine 会把 load 与早期 seek 记录为 pending，在 `bindSurface` 和 mpv `file-loaded` 后执行；后续真实失败仍通过 mpv event 暴露为 `PlayerError`。
+- `PlayerRoute` 不再把 `MediaPlayer.load` 失败固定覆盖成“加载媒体失败”，而是展示 `PlayerError.message`，便于定位 native runtime、surface 或媒体加载错误。
+- `http-header-fields` 使用 mpv string-list 转义，避免 header value 中的 comma/backslash 破坏列表解析。
+
+证据：
+
+- 代码：`shared/video-player/video-player-backend-mpv/src/desktopMain/kotlin/me/paxton/yanamix/videoplayer/backend/mpv/WindowsMpvEngine.kt`、`WindowsMpvNativeApi.kt`、`DesktopMpvPlatform.kt`、`shared/feature/player/src/commonMain/kotlin/me/paxton/yanamix/feature/player/PlayerRoute.kt`。
+- 测试：`shared/video-player/video-player-backend-mpv/src/desktopTest/kotlin/me/paxton/yanamix/videoplayer/backend/mpv/WindowsMpvEngineTest.kt` 覆盖 Windows factory、pending load 到 surface bind、play-before-bind 暂停状态、header 转义和 libmpv load 失败显式错误。
+- 验证命令：`.\gradlew.bat :shared:video-player:video-player-backend-mpv:compileKotlinDesktop --console=plain` 与 `.\gradlew.bat :shared:video-player:video-player-backend-mpv:allTests --console=plain`。
+- 验证结果：`BUILD SUCCESSFUL`。
+- 保护逻辑检查：未新增固定失败超时、固定重试、长度截断、条数上限、静默 fallback 或伪成功错误处理；`mpv_wait_event(0.0)` 仅用于 libmpv wakeup callback 后的非阻塞事件队列 drain，不作为播放准备超时或失败判定。
+
+#### v1.14 Windows runtime discovery 修复留痕
+
+状态：修复 Windows 播放时报 `Windows libmpv runtime could not be loaded.` 但无法看到具体候选路径的问题；真实播放冒烟和安装包 DLL 分发仍按 5.9 门禁补齐。
+
+问题：
+
+- v1.13 默认只按 `user.dir/shared/video-player/video-player-backend-mpv/build/spike-runtime/native/windows/libmpv-dev/libmpv-2.dll` 查找 worktree runtime。
+- 当 desktop app 从 `app/desktop` 或其他子目录启动时，`user.dir` 不一定是 worktree 根目录，导致默认 worktree runtime 路径失配。
+- `PlayerRoute` 只展示 `PlayerError.message`，会把包含候选路径和底层 JNA 错误的 `cause` 留在内部，不利于定位。
+
+修复范围：
+
+- `JnaWindowsMpvNativeApiProvider` 对显式系统属性支持文件或目录形式；目录形式会尝试 `libmpv-2.dll` 和 `mpv-2.dll`。
+- 默认 worktree runtime discovery 从 `user.dir` 向上查找祖先目录下的 Stage 6.1 `libmpv-dev/libmpv-2.dll`，适配 `app/desktop` 等子目录启动。
+- 所有 candidate 加载失败仍被记录到最终 initialization failure cause；没有静默成功、默认成功或隐藏降级。
+- `PlayerRoute` 对播放器错误展示 `message + cause`，便于看到具体 DLL 路径、JNA load error 和配置提示。
+
+证据：
+
+- 本机 DLL 检查：`LoadLibrary` 和 `mpv_client_api_version` / `mpv_create` 对 `shared/video-player/video-player-backend-mpv/build/spike-runtime/native/windows/libmpv-dev/libmpv-2.dll` 均成功。
+- 测试：`WindowsMpvEngineTest.defaultRuntimeDiscoverySearchesAncestorsOfUserDir` 覆盖从 `app/desktop` 子目录向上发现 worktree runtime。
+- 验证命令：`.\gradlew.bat :shared:video-player:video-player-backend-mpv:allTests :shared:feature:player:allTests --rerun-tasks --console=plain`。
+- 验证结果：`BUILD SUCCESSFUL`。
+- 保护逻辑检查：未新增固定失败超时、固定重试、长度截断、条数上限、静默 fallback 或伪成功错误处理；祖先目录查找是有限的文件系统父链遍历，不作为播放准备失败判定。
+
+#### v1.15 Windows JNA event structure 修复留痕
+
+状态：修复 Windows 播放首帧后 event loop 崩溃，用户堆栈为 `Exception reading field 'eventId' in class ... JnaMpvEvent`，底层原因为 JNA `Structure` 无法访问 Kotlin top-level private structure class。
+
+问题：
+
+- `JnaMpvEvent`、`JnaMpvEventProperty`、`JnaMpvEventEndFile` 原为 top-level private class。
+- JNA `Structure` 在 `read()` / layout 推导时通过反射读取字段；即使字段是 `@JvmField public`，外部 JNA class 仍不能访问非 public class 的成员。
+- `WindowsMpvEngine.consumeWakeups` 只捕获 `RuntimeException`，而 JNA `Structure` 会把该类反射失败包装为 `java.lang.Error`，导致 coroutine event loop 直接崩溃。
+
+修复范围：
+
+- 将三个 JNA event structure class 调整为 backend 内部可访问 class，保持在 `video-player-backend-mpv` 模块内，不暴露到公共 API。
+- `consumeWakeups` 对 JNA event decoding 的非 `VirtualMachineError` 级 `Error` 显式转成 `MpvEngineEvent.Error`，避免事件线程无声退出；根因仍通过 `PlayerError` 暴露，不伪造成功。
+- 补充 `jnaMpvEventStructureCanReadLibmpvEventFields` 单元测试，直接构造 native memory 验证 `eventId` / `error` / `replyUserdata` 可读。
+
+证据：
+
+- 验证命令：`.\gradlew.bat :shared:video-player:video-player-backend-mpv:allTests --rerun-tasks --console=plain`。
+- 验证结果：`BUILD SUCCESSFUL`。
+- 保护逻辑检查：未新增固定失败超时、固定重试、长度截断、条数上限、静默 fallback 或伪成功错误处理；event decoding error 会作为显式播放器错误暴露。
+
+#### v1.16 Windows 黑屏与 mpv 日志可观测性修复留痕
+
+状态：修复 Windows 播放页进入后只显示黑色 child-window 且终端没有 mpv 日志的问题。
+
+问题：
+
+- 生产 `WindowsMpvEngine` 只 drain 普通 mpv event/property，没有调用 `mpv_request_log_messages`，因此 VO 初始化、解码、网络和 `loadfile` 失败不会出现在终端；这与 Stage 6.1 Windows spike 的验证方式不一致。
+- 播放页 `load()` 成功后默认停在 Ready，由用户手动点播放；但 Windows `--wid` 使用 AWT heavyweight child window，`SwingPanel` 会覆盖 Compose overlay，黑色画布可能遮住播放按钮和状态文字。
+- 在上述组合下，真实播放没有启动或 VO 初始化失败时，用户只能看到黑屏，且缺少 mpv 侧证据。
+
+修复范围：
+
+- `WindowsMpvNativeApi` 增加 `mpv_request_log_messages` 和 `MPV_EVENT_LOG_MESSAGE` / `mpv_event_log_message` JNA 映射。
+- `WindowsMpvEngine.initialize` 按 spike 结论请求 `info` 级 mpv 日志；log-message event 输出为 `[Yanamix mpv][level][prefix] message`。
+- `PlayerRoute` 在 `load` / resume seek 成功后调用 `play()`，让从媒体库进入播放页即进入真实播放路径。
+- `VideoPlayerUi` 将 surface 与控制区改为上下布局，控制区不再绘制在 AWT `SwingPanel` 上层，避免 Windows child-window 遮挡。
+
+证据：
+
+- 单元测试新增 `initializeRequestsMpvLogMessagesBeforeInitialize` 与 `jnaMpvLogMessageStructureCanReadLibmpvLogFields`。
+- 验证命令：`.\gradlew.bat :shared:video-player:video-player-backend-mpv:allTests :shared:feature:player:allTests :app:desktop:compileKotlin --rerun-tasks --console=plain`。
+- 保护逻辑检查：未新增固定失败超时、固定重试、长度截断、条数上限或静默 fallback；日志订阅失败会作为明确初始化错误暴露，正常成功路径会输出 mpv 原生日志。
+
+#### v1.17 Windows `--wid` 初始化时序修复留痕
+
+状态：修复 Windows 播放有声音但无视频画面的问题，用户提供的 mpv 日志包含 `unable to create window!`、`Failed initializing any suitable GPU context!`、`Video: no video`。
+
+问题：
+
+- Stage 6.1 Windows spike 的通过顺序是：创建 HWND -> `set_option wid=<HWND>` -> `mpv_request_log_messages` / observe -> `mpv_initialize` -> `loadfile`。
+- 生产 engine 在 `PlayerRoute.load()` 阶段已经执行 `mpv_initialize()`，但此时 Compose/Swing surface 尚未创建；之后 `bindSurface()` 才设置 `wid`。
+- 对 Windows `vo=gpu-next` 的 `--wid` child-window 路径来说，VO 初始化时没有可用 window id 会触发 `vo/gpu-next/win32 unable to create window!`，音频仍可能继续播放。
+
+修复范围：
+
+- `WindowsMpvEngine.initialize()` 只创建 libmpv handle 并设置非 surface 初始化选项，不再立即执行 core `mpv_initialize()`。
+- `bindSurface()` 在拿到 HWND 后先写入 `wid`，再执行 property observe、`mpv_request_log_messages("info")`、`mpv_initialize()` 和 wakeup event loop 启动。
+- 如果在 surface bind 前已经 `load()` / `play()`，请求继续按 pending load 与 desired pause 状态保存，surface bind 后按正确时序执行。
+- 补充 `bindSurfaceSetsWidAndRequestsLogsBeforeCoreInitialize` 单元测试，验证 `option:wid` 与 `request-log:info` 均发生在 core `initialize` 之前。
+
+证据：
+
+- 用户日志：`[Yanamix mpv][error][vo/gpu-next/win32] unable to create window!`。
+- 验证命令：`.\gradlew.bat :shared:video-player:video-player-backend-mpv:allTests :shared:feature:player:allTests :app:desktop:compileKotlin --rerun-tasks --console=plain`。
+- 保护逻辑检查：未新增固定失败超时、固定重试、长度截断、条数上限或静默 fallback；初始化失败仍显式暴露为播放器错误。
+
+#### v1.18 Windows hidden child-window surface 修复留痕
+
+状态：继续修复 Windows 播放页控制组件可见但视频区域全黑的问题，用户确认 v1.17 后仍输出 `vo/gpu-next/win32 unable to create window!`。
+
+问题：
+
+- v1.17 已保证 `wid` 早于 `mpv_initialize()`，但 `DesktopPlayerSurfaceHost` 在 `JPanel.addNotify()` 和 resize 阶段会过早发布 surface。
+- AWT `component.isDisplayable` 只表示 native peer 已创建，不保证 `Canvas` 已经附着到可见窗口；`--wid` 绑定到尚未 showing 的 child HWND 时，Windows `gpu-next` 仍可能无法创建 VO window。
+- Spike 通过路径是在可见窗口中绑定 HWND，而不是仅有 displayable peer。
+
+修复范围：
+
+- `DesktopPlayerSurfaceHost` 只在 child `Canvas` 同时满足 `isDisplayable`、`isShowing`、宽高为正时发布 `PlayerSurfaceRequest`。
+- surface 发布监听 child `componentShown`、`componentResized` 和 hierarchy showing 变化；`addNotify()` 后使用 AWT event queue 的下一轮布局事件重新检查，不使用固定时间等待。
+- `JnaWindowsHwndProvider` 增加 `isShowing` 检查，避免 backend 绑定 hidden child window 并把问题伪装成 mpv VO 失败。
+
+证据：
+
+- 用户日志：`[Yanamix mpv][error][vo/gpu-next/win32] unable to create window!` 在 v1.17 后仍出现。
+- 验证命令：`.\gradlew.bat :shared:video-player:video-player-backend-mpv:allTests :shared:feature:player:allTests :app:desktop:compileKotlin --rerun-tasks --console=plain`。
+- 保护逻辑检查：未新增固定失败超时、固定重试、长度截断、条数上限或静默 fallback；只根据 AWT surface 可见性事件发布可绑定 surface。
+
+#### v1.19 Surface-ready autoplay 修复留痕
+
+状态：修复播放器控制器还没出现时已经有视频声音的问题。
+
+问题：
+
+- `PlayerRoute` 在 `PlaybackUseCase.prepare`、`MediaPlayer.load` 和 resume seek 完成后立即调用 `play()`。
+- 对 desktop mpv 来说，此时 `VideoPlayerUi` 还没进入 composition，`SwingPanel` child window 和控制器都尚未创建；音频会先启动，视频 surface 仍等待后续绑定。
+- 该时序也会放大 Windows `--wid` 绑定过早或绑定失败时的黑屏体验。
+
+修复范围：
+
+- `PlayerRoute` 准备阶段只负责 `load` 与 resume seek，成功后设置 `prepared/player` 进入播放器 UI。
+- `VideoPlayerUi` 收到 `PlayerEvent.SurfaceChanged(handle != null)` 后只触发一次自动 `play()`。
+- 若 surface bind 或 play 失败，错误仍通过播放器错误状态展示，不静默回退。
+
+证据：
+
+- 用户反馈：播放器控制器还没出现时，已经有视频的声音。
+- 验证命令：`.\gradlew.bat :shared:video-player:video-player-backend-mpv:allTests :shared:feature:player:allTests :app:desktop:compileKotlin --rerun-tasks --console=plain`。
+- 保护逻辑检查：未新增固定失败超时、固定重试、长度截断、条数上限或静默 fallback；自动播放触发点改为明确的 surface bound event。
+
+#### v1.20 Windows `wid` native int64 option 修复留痕
+
+状态：继续修复 Windows `vo/gpu-next/win32 unable to create window!`。
+
+问题：
+
+- `wid` 是 libmpv 的窗口句柄 option，native API 类型为 `MPV_FORMAT_INT64`。
+- 生产后端原先使用 `mpv_set_option_string("wid", hwnd.toString())`，虽然返回值可被 fake 测试覆盖，但真实 HWND 应走 native integer option 路径，避免字符串解析和句柄语义不一致。
+
+修复范围：
+
+- `WindowsMpvNativeApi` 增加 `mpv_set_option` JNA binding，并通过 `LongByReference` 写入 `MPV_FORMAT_INT64`。
+- `WindowsMpvEngine.bindSurface()` 在 core initialize 前用 INT64 option 写入 `wid`。
+- `WindowsMpvEngineTest` 记录并断言 `wid` 经 INT64 option 设置，避免回退到字符串路径。
+
+证据：
+
+- 用户日志：v1.18 / v1.19 后仍输出 `vo/gpu-next/win32 unable to create window!`。
+- 验证命令：`.\gradlew.bat :shared:video-player:video-player-backend-mpv:allTests :shared:feature:player:allTests :app:desktop:compileKotlin --rerun-tasks --console=plain`。
+- 保护逻辑检查：未新增固定失败超时、固定重试、长度截断、条数上限或静默 fallback；这是 native option 类型修正。
+
+#### v1.21 Video surface layout height 修复留痕
+
+状态：继续修复 Windows `vo/gpu-next/win32 unable to create window!`。
+
+问题：
+
+- backend 诊断日志显示 `bind --wid hwnd=48762302 displayable=true showing=true size=944x47 preferred=944x47 coreInitialized=false`。
+- 这说明 HWND、showing 状态和初始化顺序已经成立，但播放器 UI 控制区按内容高度占用了几乎全部垂直空间，导致传给 mpv 的 child window 只有 47px 高。
+- Windows `gpu-next` 在该极小 child window 上仍无法创建 VO，表现为音频可播、视频 `Video: no video`。
+
+修复范围：
+
+- `VideoPlayerUi` 将控制区改为与视频区共同按比例分配高度。
+- 控制区开启垂直滚动，避免媒体选择、标题、时间线和按钮按内容高度继续挤压视频 surface。
+- 视频 surface 不再被控制器压缩到几十像素。
+
+证据：
+
+- 用户日志：`size=944x47 preferred=944x47` 后仍输出 `vo/gpu-next/win32 unable to create window!`。
+- 验证命令：`.\gradlew.bat :shared:video-player:video-player-backend-mpv:allTests :shared:feature:player:allTests :app:desktop:compileKotlin --rerun-tasks --console=plain`。
+- 保护逻辑检查：未新增固定失败超时、固定重试、长度截断、条数上限或静默 fallback；这是 UI 布局尺寸约束修复。
+
+#### v1.22 Windows SDR subtitle profile 修复留痕
+
+状态：修复《星际穿越》播放测试中字幕位置/亮度渲染不正确，且字幕未按 SDR 功能渲染的问题。
+
+问题：
+
+- 用户明确当前 Windows 系统 HDR 关闭。
+- 生产 Windows mpv 初始配置仍采用 HDR passthrough 倾向配置：`target-colorspace-hint=yes`、`hdr-compute-peak=no`。
+- 该配置与 Stage 6.1 SDR spike profile 不一致，可能导致 `blend-subtitles=no`、`sub-hdr-peak=sdr`、`image-subs-hdr-peak=sdr` 的实际输出效果不符合 SDR 渲染预期。
+
+修复范围：
+
+- Windows 默认 profile 改为 SDR tone-map：`target-prim=bt.709`、`target-trc=gamma2.2`、`tone-mapping=bt.2390`、`tone-mapping-param=0.25`、`gamut-mapping-mode=perceptual`、`hdr-compute-peak=yes`、`hdr-contrast-recovery=0.25`。
+- 保留字幕 SDR 相关 option：`blend-subtitles=no`、`sub-hdr-peak=sdr`、`image-subs-hdr-peak=sdr`。
+- 补充 `windowsInitialOptionsUseSdrToneMappingProfile` 单元测试，避免配置回退。
+
+证据：
+
+- 用户反馈：系统 HDR 关闭；字幕位置渲染不正确，且字幕没有使用 SDR 功能渲染。
+- 验证命令：`.\gradlew.bat :shared:video-player:video-player-backend-mpv:allTests :shared:feature:player:allTests :app:desktop:compileKotlin --rerun-tasks --console=plain`。
+- 保护逻辑检查：未新增固定失败超时、固定重试、长度截断、条数上限或静默 fallback；这是按当前真实 HDR 状态选择 Windows 默认 mpv profile。
+
+#### v1.23 Windows PGS subtitle coordinate / SDR snapshot 修复留痕
+
+状态：继续修复《星际穿越》播放测试中字幕位置和显色不正确的问题。
+
+问题：
+
+- 用户复测 v1.22 后字幕位置依然不正常，字幕显色依然不正确。
+- 本次用户日志显示实际进入 mpv 的视频为 `h264 [Main] 1920x1080 23.976 fps`，而 Stage 6.1 通过的 Windows spike 记录为 `VO: [gpu-next] 3840x2160 d3d11[p010]` 且默认 PGS 字幕 `sid=3`。
+- 生产路径没有输出 spike 中的 `option_snapshot`，无法直接确认 `blend-subtitles`、`sub-hdr-peak`、`image-subs-hdr-peak`、`sid`、`sub-visibility` 等实际值。
+- 嵌入式播放器默认读取用户 `mpv.conf` 会让 Yanamix profile 被本机全局配置覆盖，导致同一媒体与 spike profile 行为不一致。
+
+修复：
+
+- Windows mpv 初始 option 首项设置 `config=no`，生产播放器不继承用户 `mpv.conf`。
+- 将 `blend-subtitles` 从 `no` 改为 `video`，让字幕在视频色彩管理路径中混合，使 `sub-hdr-peak=sdr` / `image-subs-hdr-peak=sdr` 对 HDR→SDR 字幕渲染有可验证效果。
+- 增加 `image-subs-video-resolution=yes`，用于处理视频被转码/缩放到 1080p 时 PGS 图形字幕仍按原始画布坐标定位造成的位置异常。
+- 增加 `mpv_get_property_string` JNA 绑定，并在 `after-initialize`、`file-loaded`、`video-reconfig` 输出 `option_snapshot`，包含 `blend-subtitles`、`sub-hdr-peak`、`image-subs-hdr-peak`、`image-subs-video-resolution`、`sid`、`sub-visibility`、`vo-configured` 与视频色彩参数。
+
+验证：
+
+- `WindowsMpvEngineTest.windowsInitialOptionsUseSdrToneMappingProfile` 覆盖 `config=no`、`blend-subtitles=video`、`image-subs-video-resolution=yes`。
+- 真实复测时日志应出现 `option_snapshot`，其中 `blend-subtitles=video`、`sub-hdr-peak=sdr`、`image-subs-hdr-peak=sdr`、`image-subs-video-resolution=yes`，并可核对 `sid` 是否为预期字幕轨。
+
+保护逻辑检查：未新增固定失败超时、固定重试、长度截断、条数上限、静默 fallback 或伪成功状态；`config=no` 是嵌入式播放器配置隔离，不改变正常成功路径。
+
+#### v1.24 Emby PlaybackInfo server-side subtitle burn-in 修复留痕
+
+状态：修复 PGS 字幕仍然位置异常、颜色异常的问题根因：当前播放源已不是 mpv 原生字幕渲染，而是 Emby 生成的带字幕画面的转码视频。
+
+问题：
+
+- 用户复测 v1.23 后仍异常。
+- 用户日志显示 `sid=no`、`secondary-sid=no`，且 mpv `cplayer` 只列出 Video / Audio，没有列出任何 `Subs --sid=...`。
+- 用户日志显示当前视频为 `h264 [Main] 1920x1080`，色彩参数为 `bt.709` / `bt.1886`；这与 Stage 6.1 spike 中 `3840x2160 d3d11[p010]` 且 `sid=3` 的内封 PGS 验证路径不同。
+- 因此截图中的字幕不是 mpv 正在渲染的字幕轨，而是服务端已合成到视频帧里的字幕；`blend-subtitles`、`sub-hdr-peak`、`image-subs-hdr-peak` 无法改变已烧录进视频的字幕位置或颜色。
+
+修复：
+
+- `EmbyPlaybackInfoRequestDto` 请求体显式设置 `SubtitleStreamIndex=-1`。
+- 该值表示不让 Emby 在 PlaybackInfo 阶段选择服务端字幕流；Yanamix 的字幕策略仍是由 mpv 对内封/外挂字幕进行原生渲染。
+- 保留 DeviceProfile 中 PGS `Embed` 能力声明，不请求 `Encode` / burn-in。
+
+验证：
+
+- `EmbyDatasourcePlaybackTest.playbackMapsDirectStreamResponse` 断言 PlaybackInfo 请求体包含 `SubtitleStreamIndex=-1`。
+- 真实复测时，mpv 日志应重新出现 `Subs --sid=...`，`option_snapshot` 中 `sid` 不应保持 `no`；视频也不应因为字幕默认选择被迫进入带烧录字幕的 H.264 转码路径。
+
+保护逻辑检查：未新增固定失败超时、固定重试、长度截断、条数上限、静默 fallback 或伪成功状态；这是 PlaybackInfo 字幕选择语义修正，不改变错误处理路径。
+
+#### v1.25 Emby PlaybackInfo query/body subtitle burn-in 修复留痕
+
+状态：继续修复 PGS 仍被服务端烧录的问题。v1.24 后用户复测日志仍显示 `sid=no`、无 `Subs --sid=...`，且当前播放源仍是 `h264 1920x1080` 转码视频。
+
+问题：
+
+- `SubtitleStreamIndex=-1` 只写入 PlaybackInfo body 后，当前服务端协商结果仍可能选择带烧录字幕的转码源。
+- mpv 日志没有字幕轨，证明问题仍发生在 Emby 播放源协商阶段，而不是 mpv 字幕渲染参数阶段。
+- 若继续只看 mpv `option_snapshot`，无法判断 Emby 返回的是仅转码源、直连+转码源，还是原始媒体流中已缺少字幕轨。
+
+修复：
+
+- PlaybackInfo query 和 body 同步设置 `SubtitleStreamIndex=-1`，兼容服务端优先读取 query 参数的协商路径。
+- PlaybackInfo query 和 body 显式设置 `EnableDirectPlay=true`、`EnableDirectStream=true`、`EnableTranscoding=true`，避免服务端因请求缺省值把直连/直流路径排除。
+- PlaybackInfo query 和 body 显式设置 `AlwaysBurnInSubtitleWhenTranscoding=false`，保留视频/音频转码能力，但不允许转码协商强制把字幕烧录进视频帧。
+- `EmbyPlaybackInfoResponseDto` 补充 `DirectPlayErrorCode`、`TranscodingContainer`、`TranscodingSubProtocol`、`TranscodingReasons` 字段用于诊断。
+- `EmbyDatasource` 输出 `playback_info_request` 和 `playback_info_response` 摘要日志；日志只包含能力、source id、direct/transcode flags、字幕流数量/codec/delivery、转码原因和 header name，不输出播放 URL、token 或 header value。
+- 保留 source 映射中的直连优先顺序；当服务端同时返回 direct 和 transcoded source 时，resolver 首选 direct source，让内封 PGS 交给 mpv 原生渲染。
+
+验证：
+
+- `EmbyDatasourcePlaybackTest.playbackMapsDirectStreamResponse` 断言 PlaybackInfo query/body 同时包含 `SubtitleStreamIndex=-1`、DirectPlay/DirectStream/Transcoding 开关和 `AlwaysBurnInSubtitleWhenTranscoding=false`。
+- `EmbyDatasourcePlaybackTest.playbackKeepsDirectSourceBeforeTranscodedSourceWhenBothAreReturned` 断言 direct source 在 transcoded source 前，并保留内封 `pgssub` 字幕轨。
+- 运行 `.\gradlew.bat :datasource:emby:allTests --rerun-tasks --console=plain` 通过。
+
+保护逻辑检查：未新增固定失败超时、固定重试、长度截断、条数上限、静默 fallback 或伪成功状态；这是 PlaybackInfo 协商参数和可观测性修复，不改变错误处理路径。
+
+#### v1.26 mpv profile decode matrix 修复留痕
+
+状态：继续修复 PGS 仍被服务端烧录的问题。v1.25 后用户复测仍无变化，mpv 仍只看到 H.264/AAC 转码视频且无字幕轨，说明仅靠 PlaybackInfo 字幕参数不足以让服务端返回携带内封 PGS 的直连/直流源。
+
+问题：
+
+- 生产 `mpvPlayerCapabilities` 只声明 MKV/MKA、MP4/M4V/MOV、TS/M2TS，视频只声明 H.264/HEVC，音频只声明到 DTS/FLAC/Opus/Vorbis。
+- Stage 6.2 已定义的公共能力矩阵包含 WebM/AVI/FLV/ASF、VP9/AV1/MPEG-2/MPEG-4 ASP/VC-1、ALAC/TrueHD；mpv/libmpv 也以 decode 能力而非 passthrough 能力参与 PlaybackInfo 协商。
+- 当真实片源包含未声明的容器、视频或宽音频格式时，Emby 会按客户端不支持处理，返回 HLS/transcode 源；若服务端同时处理默认 PGS 字幕，就会在 mpv 之前完成烧录，导致 `sid=no`。
+
+修复：
+
+- `MpvCapabilities` 补齐 Stage 6.2 既有容器、视频和音频 decode 矩阵。
+- `PlaybackTestingFixtures.mpvDesktopPlayerCapabilitiesFixture` 同步补齐，保证 data 层 datasource profile 测试覆盖同一能力矩阵。
+- `EmbyDeviceProfileMapperTest` 更新 DirectPlayProfiles / CodecProfiles 断言，覆盖 ALAC / TrueHD 与 P1 视频格式。
+
+验证：
+
+- `MpvMediaPlayerFactoryTest.mpvProfileDeclaresDecodeMatrixBroadEnoughForDirectPlaybackNegotiation` 覆盖生产 mpv profile。
+- `RealPlaybackUseCaseTest.preparePassesCurrentPlayerProfileToDatasourcePlaybackRequest` 覆盖 `shared:data` 传递到 datasource 的 profile。
+- `EmbyDeviceProfileMapperTest.mapsPlaybackProfileToDirectTranscodeCodecAndSubtitleProfiles` 覆盖 Emby DeviceProfile 输出。
+
+保护逻辑检查：未新增固定失败超时、固定重试、长度截断、条数上限、静默 fallback、强制禁用转码或伪成功状态；这是能力声明与协商测试修复。
+
+#### v1.28 Windows PGS position / track selection 修复留痕
+
+状态：修复 PGS 显色恢复后仍然位置异常，以及切换 PGS 字幕后字幕消失的问题。当前用户复测日志显示 mpv 已收到 `hevc 3840x2160` 直连视频、`VO: [gpu-next] 3840x2160 d3d11[p010]` 和内封 PGS 字幕轨，说明服务端烧录 / 转码问题已不再是当前主因。
+
+问题：
+
+- `image-subs-video-resolution=yes` 是 v1.23 针对当时 1080p H.264 转码路径的坐标修正；在当前直连 4K PGS 路径中继续强制该选项，会让图形字幕不再按 PGS 自身 bitmap canvas 定位。
+- Emby `MediaStream.Index` 来自容器全局流序号，例如视频 `0`、音频 `1..3`、字幕 `4..6`；mpv 的 `sid` / `aid` / `vid` 选择值是类型内轨道 ID。把 Emby 字幕全局索引直接写入 `sid`，会让切换 PGS 时选择错误轨道或选到不存在的轨道，表现为字幕消失。
+- Resolver 可能按语言偏好重排音轨 / 字幕列表，因此 mpv backend 不能用当前 UI 列表顺序推断 `sid`，必须基于数字全局索引排序后计算类型内 ordinal。
+
+修复：
+
+- Windows mpv 初始 profile 保留 `blend-subtitles=video`、`sub-hdr-peak=sdr`、`image-subs-hdr-peak=sdr`，仅将 `image-subs-video-resolution` 改为 `no`，让直连内封 PGS 保持自身画布坐标。
+- `MpvMediaLoader` 在构造 `MpvLoadRequest` 时将数字型内封 video/audio/subtitle track ID 按类型内升序规范化为 `1..n`，与 mpv `vid` / `aid` / `sid` 选择语义一致。
+- 数字型外挂字幕 ID 改写为 `external:<原ID>`，并同步写入 `MpvExternalSubtitle.trackId`，避免与内封 `sid` ordinal 冲突；外挂字幕选择仍通过 `sub-add select`，不走 `sid`。
+
+验证：
+
+- `MpvMediaLoadingAndControlTest.loadNormalizesEmbyNumericStreamIndexesToMpvSelectableTrackIds` 覆盖 Emby 数字全局流索引、重排后的音轨 / PGS 字幕、数字外挂字幕 ID 与选择命令。
+- `WindowsMpvEngineTest.windowsInitialOptionsUseSdrToneMappingProfile` 覆盖 `image-subs-video-resolution=no`，并继续覆盖 SDR 字幕显色相关 options。
+
+保护逻辑检查：未新增固定失败超时、固定重试、长度截断、条数上限、静默 fallback 或伪成功状态；这是 mpv 轨道 ID 语义适配和直连 PGS 坐标选项修复。
+
 ### 5.9 Android / Windows 真实播放验证与发布门禁
 
 目标：验证阶段六不是“单端能播放”，而是统一后端接口覆盖 Android、Windows。Linux 当前 Stage 6 不提供 runtime、不测试，后续恢复时再单独决定 native runtime 与 surface binding 方案。
@@ -740,7 +1119,8 @@ Select-String -Path shared\**\*.kt,datasource\**\*.kt -Pattern "timeout|Timeout|
 - [ ] Windows native library loading 和 packaging 策略已记录；Linux 当前 Stage 6 不提供 runtime、不做测试，后续恢复事项已记录。
 - [x] license gate 已记录：Windows 为 LGPL 来源；Android 当前 `jarnedemeulemeester/libmpv-android v1.0.0` 验证产物启用 GPL/version3，实际 release-license 审计仍需在 native packaging 批次完成。
 - [ ] mpv 后端 Android engine 已实现并冒烟。
-- [ ] mpv 后端 Windows desktop engine 已实现并冒烟。
+- [x] mpv 后端 Windows desktop engine 已实现并通过 fake-libmpv 单元测试。
+- [ ] mpv 后端 Windows desktop engine 真实播放冒烟已完成。
 - [x] 已废弃 / Superseded：mpv 后端 Linux desktop engine 在当前 Stage 6 实现并冒烟。当前按 ADR-0018 不提供也不测试 Linux；后续恢复事项已记录。
 - [x] surface bind / unbind / release 已验证。
 - [x] event loop / wakeup callback / render thread / Flow bridge 线程模型已完成 5.5 实现级验证；真实 native wakeup callback 冒烟仍随 Android / Windows engine 验证。
@@ -775,3 +1155,19 @@ Select-String -Path shared\**\*.kt,datasource\**\*.kt -Pattern "timeout|Timeout|
 | 2026-06-10 | v1.10 | 完成 5.7 mpv 事件映射与播放上报实现级验证，并扩展 `IsPaused` 上报字段 | 真实 mpv 事件需要先映射到 backend-neutral `PlayerEvent`，再复用 Stage 5 中央上报策略；`PlaybackProgressReport.isPaused` 已按中变更同步 ADR-0012 与 Emby 协议文档 |
 | 2026-06-10 | v1.11 | 完成 5.8 DI 与应用接线留痕 | 正式 app 入口默认注入 `MpvMediaPlayerFactory`，preview/test 默认保留 fake 后端；backend-mpv 依赖只出现在 app 入口层 |
 | 2026-06-11 | v1.12 | 重新记录 Stage 6.1 native 结论：Windows 使用 `--wid`，Android 使用 `jarnedemeulemeester/libmpv-android v1.0.0` `gpu-next` 产物，Emby 字幕矩阵由 libmpv 原生渲染，Linux 当前不提供不测试 | 见 ADR-0017、ADR-0018 与 `docs/spikes/stage-6.1-libmpv-native-render-validation.md`；Android media-kit full 可渲染 PGS 但不提供 `gpu-next`，服务端字幕转码/烧录不允许作为修复路径 |
+| 2026-06-11 | v1.13 | 实现 Windows desktop libmpv JNA `--wid` native engine，并记录真实冒烟仍属 5.9 门禁 | 基于 Stage 6.1 spike 结论修复 Windows 媒体库播放时 backend 仍返回 unavailable 的问题；实现生产边界内的 DLL 定位、HWND 绑定、pending load/seek、headers 和错误显式暴露 |
+| 2026-06-11 | v1.14 | 修复 Windows desktop app 从子目录启动时无法发现 worktree libmpv runtime，并展示初始化失败 cause | 用户反馈 Windows 播放提示 `Windows libmpv runtime could not be loaded.`；默认 runtime discovery 需要适配 `app/desktop` 等子目录启动，错误展示需要暴露候选路径和底层 JNA 原因 |
+| 2026-06-11 | v1.15 | 修复 Windows `mpv_event` JNA structure 读取崩溃并显式上报 event decoding error | 用户反馈首帧后卡住并抛出 `Exception reading field 'eventId'`；JNA `Structure` 不能反射访问 top-level private Kotlin class |
+| 2026-06-11 | v1.16 | 修复 Windows 播放页黑屏且无 mpv 日志输出 | 生产 engine 未订阅 `MPV_EVENT_LOG_MESSAGE`，且 Windows AWT `SwingPanel` child window 会遮挡 Compose overlay 控制区；进入播放页后应自动启动播放并保留 mpv 原生日志证据 |
+| 2026-06-11 | v1.17 | 修复 Windows `--wid` 设置晚于 `mpv_initialize()` 导致 VO 无法创建窗口 | 用户提供 mpv 日志显示 `vo/gpu-next/win32 unable to create window!`；生产路径需要与 Stage 6.1 spike 一样先绑定 HWND 再初始化 libmpv core |
+| 2026-06-11 | v1.18 | 修复 Windows surface request 在 AWT child window 尚未 showing 时过早发布 | 用户反馈 v1.17 后仍黑屏且 mpv 继续报 `vo/gpu-next/win32 unable to create window!`；`--wid` 需要绑定已附着到可见窗口的 child HWND |
+| 2026-06-11 | v1.19 | 将自动播放从 PlayerRoute 准备阶段后移到 surface bind 成功之后 | 用户反馈播放器控制器出现前已经有声音；播放应在 UI controller 和 surface 已创建后启动 |
+| 2026-06-11 | v1.20 | 将 Windows `wid` 从 string option 改为 libmpv INT64 native option | `wid` 是 HWND 句柄值，应按 `MPV_FORMAT_INT64` 写入，避免真实 VO 初始化时未获得有效窗口句柄 |
+| 2026-06-11 | v1.21 | 约束播放器控制区高度，避免视频 surface 被压缩到 47px | 用户 backend 日志显示 HWND 有效但 video child window 尺寸为 `944x47`；Windows `gpu-next` 需要可用尺寸的 child window |
+| 2026-06-11 | v1.22 | Windows 默认 mpv profile 改为 SDR tone-map 并保留字幕 SDR options | 用户强调系统 HDR 关闭；生产配置应与 Stage 6.1 SDR spike profile 一致，避免字幕 HDR peak 和 tone-map 行为不匹配 |
+| 2026-06-11 | v1.23 | Windows mpv profile 隔离用户配置，启用 video subtitle blending、PGS 视频分辨率坐标，并输出 option snapshot | 用户复测 v1.22 后字幕位置和显色仍异常；当前真实播放为 1080p h264 路径，需要处理转码后 PGS 坐标与 HDR→SDR 字幕混合，并提供实际生效参数日志 |
+| 2026-06-11 | v1.24 | Emby PlaybackInfo 请求禁用服务端字幕流选择，避免 PGS 被烧录进转码视频 | 用户复测日志显示 `sid=no` 且无 mpv 字幕轨，证明字幕不在 mpv 管线；应让 PGS 随直连/直流源交给 mpv 原生渲染，而不是由 Emby 选择并烧录默认字幕 |
+| 2026-06-11 | v1.25 | Emby PlaybackInfo query/body 同步禁用服务端字幕选择和强制 burn-in，并输出协商摘要日志 | 用户复测 v1.24 后仍显示 `sid=no` 且仍为 H.264/AAC 转码视频；需要兼容服务端 query 优先协商路径，并记录服务端实际返回的 source / subtitle / transcode reason |
+| 2026-06-11 | v1.26 | 补齐生产 mpv playback profile 的容器、视频和宽音频 decode 矩阵 | 用户复测 v1.25 后仍无变化且 mpv 仍收到 H.264/AAC 转码视频；生产能力声明需与 Stage 6.2 公共矩阵一致，避免可直连片源因 ALAC/TrueHD 等能力误报被迫转码后烧录 PGS |
+| 2026-06-12 | v1.27 | PlaybackInfo 请求设置 `MaxStreamingBitrate=Long.MAX_VALUE` 并记录新增 ceiling 的依据、测试与风险 | 用户复测 v1.26 后仍收到 9.6Mbps H.264/AAC 转码且无字幕轨；官方字段可表达客户端 streaming bitrate 能力，缺省时 Emby 可能使用服务端默认码率导致高码率源被迫转码 |
+| 2026-06-12 | v1.28 | 修复直连 PGS 坐标选项和 Emby 全局流索引到 mpv 类型内轨道 ID 的映射 | 用户复测显示颜色正确且直连 4K PGS 已恢复，但字幕位置仍异常，切换 PGS 后字幕消失；当前问题在 mpv 本地图形字幕坐标和 `sid` 选轨语义，不再是服务端烧录路径 |

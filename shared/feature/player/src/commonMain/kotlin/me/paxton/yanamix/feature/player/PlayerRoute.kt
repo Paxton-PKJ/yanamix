@@ -19,6 +19,7 @@ import me.paxton.yanamix.ui.foundation.state.ErrorState
 import me.paxton.yanamix.ui.foundation.state.LoadingState
 import me.paxton.yanamix.videoplayer.api.MediaPlayer
 import me.paxton.yanamix.videoplayer.api.MediaPlayerFactory
+import me.paxton.yanamix.videoplayer.api.PlayerError
 import me.paxton.yanamix.videoplayer.api.PlayerPosition
 import me.paxton.yanamix.videoplayer.api.PlayerResult
 import me.paxton.yanamix.videoplayer.ui.VideoPlayerUi
@@ -46,12 +47,12 @@ fun PlayerRoute(
             is DomainResult.Success -> {
                 val pb = result.value
                 val p = playerFactory.createPlayer()
-                when (p.load(pb.media)) {
+                when (val loadResult = p.load(pb.media)) {
                     is PlayerResult.Success -> {
                         val seekFailure = pb.resumePosition?.let { resumePosition ->
                             when (val seekResult = p.seek(PlayerPosition(resumePosition.position, pb.media.duration))) {
                                 is PlayerResult.Success -> null
-                                is PlayerResult.Failure -> seekResult.error.message
+                                is PlayerResult.Failure -> seekResult.error.displayMessage()
                             }
                         }
                         if (seekFailure != null) {
@@ -66,7 +67,7 @@ fun PlayerRoute(
                     is PlayerResult.Failure -> {
                         playbackUseCase.close(pb.session)
                         p.release()
-                        error = "加载媒体失败"
+                        error = loadResult.error.displayMessage()
                     }
                 }
             }
@@ -122,4 +123,17 @@ fun PlayerRoute(
         }
         else -> LoadingState(message = "正在准备播放…")
     }
+}
+
+private fun PlayerError.displayMessage(): String {
+    val cause = when (this) {
+        is PlayerError.BackendFailure -> cause
+        is PlayerError.MediaLoadFailed -> cause
+        is PlayerError.PlaybackFailed -> cause
+        is PlayerError.SurfaceBindingFailed -> cause
+        is PlayerError.InvalidState,
+        is PlayerError.UnsupportedOperation,
+        -> null
+    }
+    return if (cause.isNullOrBlank()) message else "$message\n$cause"
 }

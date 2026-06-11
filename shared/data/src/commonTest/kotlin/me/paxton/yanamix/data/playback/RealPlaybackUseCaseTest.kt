@@ -103,12 +103,21 @@ class RealPlaybackUseCaseTest {
                 DatasourceMediaContainer.Mov,
                 DatasourceMediaContainer.MpegTs,
                 DatasourceMediaContainer.M2ts,
+                DatasourceMediaContainer.WebM,
+                DatasourceMediaContainer.Avi,
+                DatasourceMediaContainer.Flv,
+                DatasourceMediaContainer.Asf,
             ),
             profile.containers,
         )
         assertTrue(DatasourceVideoDecoder.Hevc10Bit in profile.video.decoders)
+        assertTrue(DatasourceVideoDecoder.Vp9 in profile.video.decoders)
+        assertTrue(DatasourceVideoDecoder.Av1 in profile.video.decoders)
+        assertTrue(DatasourceVideoDecoder.Vc1 in profile.video.decoders)
         assertTrue(DatasourceAudioCodec.Dts in profile.audio.decoders)
         assertTrue(DatasourceAudioCodec.Flac in profile.audio.decoders)
+        assertTrue(DatasourceAudioCodec.Alac in profile.audio.decoders)
+        assertTrue(DatasourceAudioCodec.TrueHd in profile.audio.decoders)
         assertTrue(profile.audio.passthrough.isEmpty())
         assertTrue(
             profile.subtitles.profiles.any { subtitle ->

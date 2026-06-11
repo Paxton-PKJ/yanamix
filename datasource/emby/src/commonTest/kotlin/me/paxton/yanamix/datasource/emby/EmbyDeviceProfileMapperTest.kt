@@ -26,9 +26,9 @@ class EmbyDeviceProfileMapperTest {
 
         val directPlayProfile = deviceProfile.directPlayProfiles.single()
         assertEquals("Video", directPlayProfile.type)
-        assertEquals("mkv,mka,mp4,m4v,mov,ts,m2ts", directPlayProfile.container)
-        assertEquals("h264,hevc", directPlayProfile.videoCodec)
-        assertEquals("aac,mp3,ac3,eac3,dts,flac,opus,vorbis", directPlayProfile.audioCodec)
+        assertEquals("mkv,mka,mp4,m4v,mov,ts,m2ts,webm,avi,flv,asf", directPlayProfile.container)
+        assertEquals("h264,hevc,vp9,av1,mpeg2video,mpeg4,vc1", directPlayProfile.videoCodec)
+        assertEquals("aac,mp3,ac3,eac3,dts,flac,opus,vorbis,alac,truehd", directPlayProfile.audioCodec)
 
         val transcodingProfile = deviceProfile.transcodingProfiles.single()
         assertEquals("Video", transcodingProfile.type)
@@ -48,6 +48,8 @@ class EmbyDeviceProfileMapperTest {
         assertTrue("flac" in audioProfile.codec.orEmpty())
         assertTrue("opus" in audioProfile.codec.orEmpty())
         assertTrue("vorbis" in audioProfile.codec.orEmpty())
+        assertTrue("alac" in audioProfile.codec.orEmpty())
+        assertTrue("truehd" in audioProfile.codec.orEmpty())
 
         assertTrue(deviceProfile.subtitleProfiles.any { it.format == "pgssub" && it.method == "Embed" })
         assertTrue(deviceProfile.subtitleProfiles.any { it.format == "vobsub" && it.method == "Embed" })
@@ -86,12 +88,21 @@ class EmbyDeviceProfileMapperTest {
             DatasourceMediaContainer.Mov,
             DatasourceMediaContainer.MpegTs,
             DatasourceMediaContainer.M2ts,
+            DatasourceMediaContainer.WebM,
+            DatasourceMediaContainer.Avi,
+            DatasourceMediaContainer.Flv,
+            DatasourceMediaContainer.Asf,
         ),
         video = DatasourceVideoPlaybackCapabilities(
             decoders = setOf(
                 DatasourceVideoDecoder.H264,
                 DatasourceVideoDecoder.Hevc8Bit,
                 DatasourceVideoDecoder.Hevc10Bit,
+                DatasourceVideoDecoder.Vp9,
+                DatasourceVideoDecoder.Av1,
+                DatasourceVideoDecoder.Mpeg2,
+                DatasourceVideoDecoder.Mpeg4Asp,
+                DatasourceVideoDecoder.Vc1,
             ),
         ),
         audio = DatasourceAudioPlaybackCapabilities(
@@ -104,6 +115,8 @@ class EmbyDeviceProfileMapperTest {
                 DatasourceAudioCodec.Flac,
                 DatasourceAudioCodec.Opus,
                 DatasourceAudioCodec.Vorbis,
+                DatasourceAudioCodec.Alac,
+                DatasourceAudioCodec.TrueHd,
             ),
         ),
         subtitles = DatasourceSubtitlePlaybackCapabilities(

@@ -8,9 +8,11 @@ import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.test.runTest
+import me.paxton.yanamix.videoplayer.api.PlayerAudioCodec
 import me.paxton.yanamix.videoplayer.api.PlayerError
 import me.paxton.yanamix.videoplayer.api.PlayerEvent
 import me.paxton.yanamix.videoplayer.api.PlayerMedia
+import me.paxton.yanamix.videoplayer.api.PlayerMediaContainer
 import me.paxton.yanamix.videoplayer.api.PlayerMediaSource
 import me.paxton.yanamix.videoplayer.api.PlayerRenderPath
 import me.paxton.yanamix.videoplayer.api.PlayerResult
@@ -19,6 +21,7 @@ import me.paxton.yanamix.videoplayer.api.PlayerStreamingProtocol
 import me.paxton.yanamix.videoplayer.api.PlayerSubtitleDelivery
 import me.paxton.yanamix.videoplayer.api.PlayerSubtitleFormat
 import me.paxton.yanamix.videoplayer.api.PlayerSurfaceHost
+import me.paxton.yanamix.videoplayer.api.PlayerVideoDecoder
 
 class MpvMediaPlayerFactoryTest {
     @Test
@@ -68,6 +71,37 @@ class MpvMediaPlayerFactoryTest {
                 },
             )
         }
+    }
+
+    @Test
+    fun mpvProfileDeclaresDecodeMatrixBroadEnoughForDirectPlaybackNegotiation() {
+        val playbackProfile = mpvPlayerCapabilities(windowsMpvRuntimeProfile()).playbackProfile
+
+        assertEquals(
+            setOf(
+                PlayerMediaContainer.Mkv,
+                PlayerMediaContainer.Mka,
+                PlayerMediaContainer.Mp4,
+                PlayerMediaContainer.M4v,
+                PlayerMediaContainer.Mov,
+                PlayerMediaContainer.MpegTs,
+                PlayerMediaContainer.M2ts,
+                PlayerMediaContainer.WebM,
+                PlayerMediaContainer.Avi,
+                PlayerMediaContainer.Flv,
+                PlayerMediaContainer.Asf,
+            ),
+            playbackProfile.containers,
+        )
+        assertTrue(PlayerVideoDecoder.Hevc10Bit in playbackProfile.video.decoders)
+        assertTrue(PlayerVideoDecoder.Vp9 in playbackProfile.video.decoders)
+        assertTrue(PlayerVideoDecoder.Av1 in playbackProfile.video.decoders)
+        assertTrue(PlayerVideoDecoder.Vc1 in playbackProfile.video.decoders)
+        assertTrue(PlayerAudioCodec.Dts in playbackProfile.audio.decoders)
+        assertTrue(PlayerAudioCodec.Flac in playbackProfile.audio.decoders)
+        assertTrue(PlayerAudioCodec.Alac in playbackProfile.audio.decoders)
+        assertTrue(PlayerAudioCodec.TrueHd in playbackProfile.audio.decoders)
+        assertTrue(playbackProfile.audio.passthrough.isEmpty())
     }
 
     @Test

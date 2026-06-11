@@ -87,9 +87,22 @@ class EmbyDatasourcePlaybackTest {
             source.subtitleTracks.first().url,
         )
         assertTrue(requestedUrl.contains("/Items/movie-1/PlaybackInfo"))
+        assertTrue(requestedUrl.contains("UserId=user-1"))
+        assertTrue(requestedUrl.contains("MaxStreamingBitrate=9223372036854775807"))
+        assertTrue(requestedUrl.contains("SubtitleStreamIndex=-1"))
+        assertTrue(requestedUrl.contains("EnableDirectPlay=true"))
+        assertTrue(requestedUrl.contains("EnableDirectStream=true"))
+        assertTrue(requestedUrl.contains("EnableTranscoding=true"))
+        assertTrue(requestedUrl.contains("AlwaysBurnInSubtitleWhenTranscoding=false"))
         val requestBody = embyJson.parseToJsonElement(requestedBody).jsonObject
         assertEquals("movie-1", requestBody["Id"]?.jsonPrimitive?.content)
         assertEquals("user-1", requestBody["UserId"]?.jsonPrimitive?.content)
+        assertEquals("9223372036854775807", requestBody["MaxStreamingBitrate"]?.jsonPrimitive?.content)
+        assertEquals("-1", requestBody["SubtitleStreamIndex"]?.jsonPrimitive?.content)
+        assertEquals("true", requestBody["EnableDirectPlay"]?.jsonPrimitive?.content)
+        assertEquals("true", requestBody["EnableDirectStream"]?.jsonPrimitive?.content)
+        assertEquals("true", requestBody["EnableTranscoding"]?.jsonPrimitive?.content)
+        assertEquals("false", requestBody["AlwaysBurnInSubtitleWhenTranscoding"]?.jsonPrimitive?.content)
         val deviceProfile = assertNotNull(requestBody["DeviceProfile"]?.jsonObject)
         val directPlayProfile = deviceProfile["DirectPlayProfiles"]?.jsonArray?.single()?.jsonObject
         assertEquals("mkv,mp4", directPlayProfile?.get("Container")?.jsonPrimitive?.content)
@@ -119,6 +132,22 @@ class EmbyDatasourcePlaybackTest {
         assertEquals("https://example.test/emby/Videos/movie-1/master.m3u8?MediaSourceId=source-transcode&PlaySessionId=play-session-2", source.uri)
         assertEquals("hls", source.container)
         assertEquals("token-placeholder", source.requiredHttpHeaders["X-Playback-Token"])
+    }
+
+    @Test
+    fun playbackKeepsDirectSourceBeforeTranscodedSourceWhenBothAreReturned() = runTest {
+        val datasource = datasourceWith(directAndTranscodedPlaybackInfoResponse)
+
+        val result = datasource.playback(session(), DatasourcePlaybackRequest(ref, playbackProfile()))
+
+        val success = assertIs<DatasourceResult.Success<me.paxton.yanamix.datasource.api.DatasourcePlayback>>(result)
+        assertEquals(2, success.value.sources.size)
+        assertEquals("source-both:direct", success.value.sources[0].id)
+        assertEquals(PlaybackDelivery.Direct, success.value.sources[0].delivery)
+        assertEquals("pgssub", success.value.sources[0].subtitleTracks.single().codec)
+        assertEquals(false, success.value.sources[0].subtitleTracks.single().external)
+        assertEquals("source-both:transcoded", success.value.sources[1].id)
+        assertEquals(PlaybackDelivery.Transcoded, success.value.sources[1].delivery)
     }
 
     @Test
@@ -274,6 +303,37 @@ class EmbyDatasourcePlaybackTest {
                   "MediaStreams": [
                     { "Index": 0, "Type": "Video", "Codec": "h264", "Width": 1280, "Height": 720 },
                     { "Index": 1, "Type": "Audio", "Codec": "aac", "Language": "jpn", "DisplayTitle": "Japanese AAC" }
+                  ]
+                }
+              ]
+            }
+        """
+
+        const val directAndTranscodedPlaybackInfoResponse = """
+            {
+              "PlaySessionId": "play-session-3",
+              "MediaSources": [
+                {
+                  "Id": "source-both",
+                  "Container": "mkv",
+                  "RunTimeTicks": 54000000000,
+                  "SupportsDirectPlay": true,
+                  "SupportsDirectStream": true,
+                  "SupportsTranscoding": true,
+                  "DirectStreamUrl": "/emby/Videos/movie-1/stream.mkv?Static=true&MediaSourceId=source-both",
+                  "TranscodingUrl": "Videos/movie-1/master.m3u8?MediaSourceId=source-both&PlaySessionId=play-session-3",
+                  "MediaStreams": [
+                    { "Index": 0, "Type": "Video", "Codec": "hevc", "Width": 3840, "Height": 2160 },
+                    { "Index": 1, "Type": "Audio", "Codec": "dts", "Language": "eng", "DisplayTitle": "English DTS" },
+                    {
+                      "Index": 2,
+                      "Type": "Subtitle",
+                      "Codec": "pgssub",
+                      "Language": "zho",
+                      "DisplayTitle": "Chinese PGS",
+                      "IsExternal": false,
+                      "DeliveryMethod": "Embed"
+                    }
                   ]
                 }
               ]

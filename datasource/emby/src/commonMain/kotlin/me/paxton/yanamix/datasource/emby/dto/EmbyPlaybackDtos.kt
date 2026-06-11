@@ -7,6 +7,7 @@ import kotlinx.serialization.Serializable
 internal data class EmbyPlaybackInfoRequestDto(
     @SerialName("Id") val id: String? = null,
     @SerialName("UserId") val userId: String? = null,
+    @SerialName("MaxStreamingBitrate") val maxStreamingBitrate: Long? = null,
     @SerialName("DeviceProfile") val deviceProfile: EmbyDeviceProfileDto? = null,
     @SerialName("MediaSourceId") val mediaSourceId: String? = null,
     @SerialName("StartTimeTicks") val startTimeTicks: Long? = null,
@@ -15,6 +16,7 @@ internal data class EmbyPlaybackInfoRequestDto(
     @SerialName("EnableDirectPlay") val enableDirectPlay: Boolean? = null,
     @SerialName("EnableDirectStream") val enableDirectStream: Boolean? = null,
     @SerialName("EnableTranscoding") val enableTranscoding: Boolean? = null,
+    @SerialName("AlwaysBurnInSubtitleWhenTranscoding") val alwaysBurnInSubtitleWhenTranscoding: Boolean? = null,
     @SerialName("CurrentPlaySessionId") val currentPlaySessionId: String? = null,
 )
 
@@ -35,6 +37,10 @@ internal data class EmbyMediaSourceInfoDto(
     @SerialName("SupportsDirectPlay") val supportsDirectPlay: Boolean? = null,
     @SerialName("SupportsDirectStream") val supportsDirectStream: Boolean? = null,
     @SerialName("SupportsTranscoding") val supportsTranscoding: Boolean? = null,
+    @SerialName("DirectPlayErrorCode") val directPlayErrorCode: String? = null,
+    @SerialName("TranscodingSubProtocol") val transcodingSubProtocol: String? = null,
+    @SerialName("TranscodingContainer") val transcodingContainer: String? = null,
+    @SerialName("TranscodingReasons") val transcodingReasons: List<String> = emptyList(),
     @SerialName("MediaStreams") val mediaStreams: List<EmbyMediaStreamDto> = emptyList(),
     @SerialName("DirectStreamUrl") val directStreamUrl: String? = null,
     @SerialName("AddApiKeyToDirectStreamUrl") val addApiKeyToDirectStreamUrl: Boolean? = null,

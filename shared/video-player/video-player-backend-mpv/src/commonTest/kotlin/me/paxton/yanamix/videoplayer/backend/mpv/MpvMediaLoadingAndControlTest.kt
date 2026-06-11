@@ -121,6 +121,42 @@ class MpvMediaLoadingAndControlTest {
     }
 
     @Test
+    fun loadNormalizesEmbyNumericStreamIndexesToMpvSelectableTrackIds() = runTest {
+        val engine = RecordingPlaybackEngine()
+        val player = mpvPlayer(engine)
+
+        assertIs<PlayerResult.Success<Unit>>(player.load(fakeNumericStreamIndexMedia()))
+        val request = engine.loadRequests.single()
+
+        assertEquals(listOf("1"), request.tracks.video.map { it.id })
+        assertEquals(listOf("2", "1"), request.tracks.audio.map { it.id })
+        assertEquals(listOf("2", "1", "external:7"), request.tracks.subtitles.map { it.id })
+        assertEquals("external:7", request.externalSubtitles.single().trackId)
+
+        assertIs<PlayerResult.Success<Unit>>(player.selectSubtitleTrack("2"))
+        assertIs<PlayerResult.Success<Unit>>(player.selectSubtitleTrack("external:7"))
+
+        assertEquals(
+            listOf(
+                MpvSubtitleSelection(trackId = "2", externalSubtitle = null),
+                MpvSubtitleSelection(
+                    trackId = "external:7",
+                    externalSubtitle = MpvExternalSubtitle(
+                        trackId = "external:7",
+                        url = "https://media.example.invalid/subtitles/external.srt",
+                        language = "eng",
+                        displayName = "External English",
+                        isForced = false,
+                        isExternal = true,
+                        httpHeaders = directHeaders,
+                    ),
+                ),
+            ),
+            engine.subtitleSelections,
+        )
+    }
+
+    @Test
     fun unsupportedCapabilitiesReturnUnsupportedOperationBeforeCallingEngine() = runTest {
         val engine = RecordingPlaybackEngine()
         val player = MpvMediaPlayer(
@@ -433,6 +469,70 @@ class MpvMediaLoadingAndControlTest {
                 ),
             ),
             subtitles = emptyList(),
+        )
+
+        fun fakeNumericStreamIndexMedia(): PlayerMedia = PlayerMedia(
+            id = "numeric-media",
+            title = "Numeric Stream Index Test",
+            duration = 600.seconds,
+            sources = listOf(
+                PlayerMediaSource(
+                    id = "direct",
+                    uri = "https://media.example.invalid/movie.mkv",
+                    delivery = PlayerMediaDelivery.Direct,
+                    container = "mkv",
+                    mimeType = "video/x-matroska",
+                    tracks = PlayerTracks(
+                        video = listOf(
+                            PlayerVideoTrack(
+                                id = "0",
+                                codec = "hevc",
+                                width = 3840,
+                                height = 2160,
+                                displayName = "Main",
+                            ),
+                        ),
+                        audio = listOf(
+                            PlayerAudioTrack(
+                                id = "3",
+                                codec = "truehd",
+                                language = "eng",
+                                displayName = "English TrueHD",
+                            ),
+                            PlayerAudioTrack(
+                                id = "1",
+                                codec = "dts",
+                                language = "jpn",
+                                displayName = "Japanese DTS",
+                            ),
+                        ),
+                        subtitles = listOf(
+                            PlayerSubtitleTrack(
+                                id = "6",
+                                codec = "pgs",
+                                language = "zho",
+                                displayName = "Chinese PGS",
+                            ),
+                            PlayerSubtitleTrack(
+                                id = "4",
+                                codec = "pgs",
+                                language = "eng",
+                                displayName = "English PGS",
+                            ),
+                            PlayerSubtitleTrack(
+                                id = "7",
+                                codec = "srt",
+                                language = "eng",
+                                displayName = "External English",
+                                url = "https://media.example.invalid/subtitles/external.srt",
+                                isExternal = true,
+                            ),
+                        ),
+                    ),
+                    requiredHttpHeaders = directHeaders,
+                ),
+            ),
+            tracks = PlayerTracks(),
         )
     }
 }

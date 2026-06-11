@@ -42,6 +42,7 @@ import me.paxton.yanamix.datasource.emby.mapper.toSeasonSummary
 import me.paxton.yanamix.datasource.api.MediaDatasource
 import me.paxton.yanamix.datasource.api.PagedResult
 import me.paxton.yanamix.datasource.api.PlaybackCapability
+import me.paxton.yanamix.datasource.api.DatasourcePlaybackProfile
 import me.paxton.yanamix.domain.id.MediaRef
 import me.paxton.yanamix.domain.id.ServerId
 import me.paxton.yanamix.domain.id.UserId
@@ -54,6 +55,7 @@ import me.paxton.yanamix.domain.media.SearchQuery
 import me.paxton.yanamix.domain.media.EpisodeSummary
 import me.paxton.yanamix.domain.media.SeasonSummary
 import me.paxton.yanamix.platform.api.logging.AppLogger
+import me.paxton.yanamix.platform.api.logging.LogLevel
 
 internal class EmbyDatasource(
     private val clientProfile: EmbyClientProfile = EmbyClientProfile(
@@ -243,20 +245,44 @@ internal class EmbyDatasource(
         val context = authContext(session) ?: return missingTokenFailure()
         val client = clientFactory(session.serverUrl, clientProfile, logger)
         val ref = request.ref
+        val playbackInfoQueryParameters = playbackInfoQueryParameters(session.user.id.value)
+        logger?.log(
+            LogLevel.Info,
+            tag = embyLogTag,
+            message = request.profile.playbackInfoRequestSummary(ref.mediaId.value),
+        )
         val result = client.send<EmbyPlaybackInfoRequestDto, EmbyPlaybackInfoResponseDto>(
-            request = EmbyRequest.post(EmbyEndpoint.itemPlaybackInfo(ref.mediaId.value)),
+            request = EmbyRequest.post(
+                endpoint = EmbyEndpoint.itemPlaybackInfo(ref.mediaId.value),
+                queryParameters = playbackInfoQueryParameters,
+            ),
             body = EmbyPlaybackInfoRequestDto(
                 id = ref.mediaId.value,
                 userId = session.user.id.value,
+                maxStreamingBitrate = playbackInfoMaxStreamingBitrate,
                 deviceProfile = request.profile.toEmbyDeviceProfile(),
+                subtitleStreamIndex = disableServerSideSubtitleSelection,
+                enableDirectPlay = true,
+                enableDirectStream = true,
+                enableTranscoding = true,
+                // Emby/Jellyfin expose this PlaybackInfo switch for transcode negotiation.
+                // Yanamix keeps server transcoding available for video/audio, but subtitles must stay outside burn-in.
+                alwaysBurnInSubtitleWhenTranscoding = false,
             ),
             authContext = context,
         )
         return when (result) {
-            is DatasourceResult.Success -> result.value.toDatasourcePlayback(
-                ref = ref,
-                resolveUrl = client::resolveUrl,
-            )
+            is DatasourceResult.Success -> {
+                logger?.log(
+                    LogLevel.Info,
+                    tag = embyLogTag,
+                    message = result.value.playbackInfoResponseSummary(),
+                )
+                result.value.toDatasourcePlayback(
+                    ref = ref,
+                    resolveUrl = client::resolveUrl,
+                )
+            }
             is DatasourceResult.Failure -> result
         }
     }
@@ -337,6 +363,66 @@ internal class EmbyDatasource(
 
     private fun <T> missingTokenFailure(): DatasourceResult<T> =
         DatasourceResult.Failure(DatasourceError.InvalidSession("Missing Emby access token."))
+
+    private fun playbackInfoQueryParameters(userId: String): List<EmbyQueryParameter> = listOf(
+        EmbyQueryParameter("UserId", userId),
+        EmbyQueryParameter("MaxStreamingBitrate", playbackInfoMaxStreamingBitrate.toString()),
+        EmbyQueryParameter("SubtitleStreamIndex", disableServerSideSubtitleSelection.toString()),
+        EmbyQueryParameter("EnableDirectPlay", "true"),
+        EmbyQueryParameter("EnableDirectStream", "true"),
+        EmbyQueryParameter("EnableTranscoding", "true"),
+        EmbyQueryParameter("AlwaysBurnInSubtitleWhenTranscoding", "false"),
+    )
+
+    private fun DatasourcePlaybackProfile.playbackInfoRequestSummary(mediaId: String): String = buildString {
+        append("playback_info_request mediaId=").append(mediaId)
+        append(" maxStreamingBitrate=").append(playbackInfoMaxStreamingBitrate)
+        append(" subtitleStreamIndex=").append(disableServerSideSubtitleSelection)
+        append(" enableDirectPlay=true enableDirectStream=true enableTranscoding=true")
+        append(" alwaysBurnInSubtitleWhenTranscoding=false")
+        append(" containers=").append(containers.joinToString("|") { it.name })
+        append(" videoDecoders=").append(video.decoders.joinToString("|") { it.name })
+        append(" audioDecoders=").append(audio.decoders.joinToString("|") { it.name })
+        append(" subtitleProfiles=").append(
+            subtitles.profiles.joinToString("|") { profile ->
+                "${profile.format.name}:${profile.deliveries.joinToString("+") { it.name }}"
+            },
+        )
+    }
+
+    private fun EmbyPlaybackInfoResponseDto.playbackInfoResponseSummary(): String = buildString {
+        append("playback_info_response playSessionIdPresent=").append(!playSessionId.isNullOrBlank())
+        append(" errorCode=").append(errorCode ?: "none")
+        append(" mediaSources=").append(mediaSources.joinToString(";") { it.playbackInfoMediaSourceSummary() })
+    }
+
+    private fun me.paxton.yanamix.datasource.emby.dto.EmbyMediaSourceInfoDto.playbackInfoMediaSourceSummary(): String {
+        val videoCount = mediaStreams.count { it.type == "Video" }
+        val audioCount = mediaStreams.count { it.type == "Audio" }
+        val subtitleStreams = mediaStreams.filter { it.type == "Subtitle" }
+        val subtitleSummary = subtitleStreams.joinToString("|") { stream ->
+            "#${stream.index}:${stream.codec}:${stream.deliveryMethod}:external=${stream.isExternal}"
+        }.ifBlank { "none" }
+        val headerNames = requiredHttpHeaders.keys.sorted().joinToString("|").ifBlank { "none" }
+        return buildString {
+            append("id=").append(id ?: "<null>")
+            append(",container=").append(container ?: "<null>")
+            append(",directPlay=").append(supportsDirectPlay)
+            append(",directStream=").append(supportsDirectStream)
+            append(",transcoding=").append(supportsTranscoding)
+            append(",hasDirectStreamUrl=").append(!directStreamUrl.isNullOrBlank())
+            append(",hasTranscodingUrl=").append(!transcodingUrl.isNullOrBlank())
+            append(",directPlayError=").append(directPlayErrorCode ?: "none")
+            append(",transcodeContainer=").append(transcodingContainer ?: "none")
+            append(",transcodeSubProtocol=").append(transcodingSubProtocol ?: "none")
+            append(",transcodingReasons=").append(transcodingReasons.joinToString("|").ifBlank { "none" })
+            append(",streams=video:").append(videoCount)
+            append("/audio:").append(audioCount)
+            append("/subtitle:").append(subtitleStreams.size)
+            append("[").append(subtitleSummary).append("]")
+            append(",requiredHeaderNames=").append(headerNames)
+        }
+    }
 
     private fun MediaQuery.toEmbyItemQueryParameters(): List<EmbyQueryParameter> = buildList {
         libraryId?.let { add(EmbyQueryParameter("ParentId", it.value)) }
@@ -425,3 +511,14 @@ internal class EmbyDatasource(
         )
     }
 }
+
+// Emby/Jellyfin use -1 to mean "no server-side subtitle stream selected".
+// Yanamix lets mpv render subtitles natively; selecting a subtitle in PlaybackInfo can make the server burn PGS into video.
+private const val disableServerSideSubtitleSelection = -1
+
+// Emby PlaybackInfo documents MaxStreamingBitrate as int64. When this field is absent, the server can apply
+// its own streaming bitrate default; the current regression evidence is a forced 9.6 Mbps H.264/AAC transcode
+// with no subtitle track. Long.MAX_VALUE tells Emby that Yanamix/mpv is not imposing a client bitrate ceiling,
+// so direct/direct-stream sources are not rejected by an omitted client capability.
+private const val playbackInfoMaxStreamingBitrate = Long.MAX_VALUE
+private const val embyLogTag = "EmbyDatasource"

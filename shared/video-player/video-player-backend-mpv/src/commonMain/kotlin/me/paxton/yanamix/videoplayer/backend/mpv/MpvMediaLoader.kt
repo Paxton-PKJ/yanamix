@@ -1,7 +1,11 @@
 package me.paxton.yanamix.videoplayer.backend.mpv
 
+import me.paxton.yanamix.videoplayer.api.PlayerAudioTrack
 import me.paxton.yanamix.videoplayer.api.PlayerMedia
 import me.paxton.yanamix.videoplayer.api.PlayerMediaSource
+import me.paxton.yanamix.videoplayer.api.PlayerSubtitleTrack
+import me.paxton.yanamix.videoplayer.api.PlayerTracks
+import me.paxton.yanamix.videoplayer.api.PlayerVideoTrack
 import me.paxton.yanamix.videoplayer.api.SelectedTrackState
 
 internal class MpvMediaLoader(
@@ -44,7 +48,7 @@ internal class MpvMediaLoader(
         media: PlayerMedia,
         source: PlayerMediaSource,
     ): MpvLoadRequest {
-        val tracks = source.tracks
+        val tracks = source.tracks.toMpvSelectableTracks()
         return MpvLoadRequest(
             mediaId = media.id,
             sourceId = source.id,
@@ -71,3 +75,43 @@ internal class MpvMediaLoader(
         )
     }
 }
+
+private fun PlayerTracks.toMpvSelectableTracks(): PlayerTracks {
+    val videoIds = video.map { it.id }.toMpvOrdinalIdMap()
+    val audioIds = audio.map { it.id }.toMpvOrdinalIdMap()
+    val embeddedSubtitles = subtitles.filterNot { it.isExternal }
+    val subtitleIds = embeddedSubtitles.map { it.id }.toMpvOrdinalIdMap()
+
+    return PlayerTracks(
+        video = video.map { it.withMpvId(videoIds) },
+        audio = audio.map { it.withMpvId(audioIds) },
+        subtitles = subtitles.map { subtitle ->
+            if (subtitle.isExternal) {
+                subtitle.withMpvExternalId()
+            } else {
+                subtitle.withMpvId(subtitleIds)
+            }
+        },
+    )
+}
+
+private fun List<String>.toMpvOrdinalIdMap(): Map<String, String> {
+    val numericIds = mapNotNull { id -> id.toIntOrNull()?.let { id to it } }
+    if (numericIds.size != size) return emptyMap()
+    return numericIds
+        .sortedBy { it.second }
+        .mapIndexed { index, (id, _) -> id to (index + 1).toString() }
+        .toMap()
+}
+
+private fun PlayerVideoTrack.withMpvId(idMap: Map<String, String>): PlayerVideoTrack =
+    idMap[id]?.let { copy(id = it) } ?: this
+
+private fun PlayerAudioTrack.withMpvId(idMap: Map<String, String>): PlayerAudioTrack =
+    idMap[id]?.let { copy(id = it) } ?: this
+
+private fun PlayerSubtitleTrack.withMpvId(idMap: Map<String, String>): PlayerSubtitleTrack =
+    idMap[id]?.let { copy(id = it) } ?: this
+
+private fun PlayerSubtitleTrack.withMpvExternalId(): PlayerSubtitleTrack =
+    if (id.toIntOrNull() == null) this else copy(id = "external:$id")

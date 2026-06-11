@@ -12,8 +12,10 @@ import androidx.compose.ui.awt.SwingPanel
 import androidx.compose.ui.graphics.Color
 import java.awt.BorderLayout
 import java.awt.Canvas
+import java.awt.EventQueue
 import java.awt.event.ComponentAdapter
 import java.awt.event.ComponentEvent
+import java.awt.event.HierarchyEvent
 import javax.swing.JPanel
 import me.paxton.yanamix.videoplayer.api.DesktopChildWindowPlayerSurface
 import me.paxton.yanamix.videoplayer.api.MediaPlayer
@@ -71,11 +73,27 @@ private class DesktopSurfacePanel(
                 }
             },
         )
+        childWindow.addComponentListener(
+            object : ComponentAdapter() {
+                override fun componentShown(e: ComponentEvent) {
+                    publishSurface()
+                }
+
+                override fun componentResized(e: ComponentEvent) {
+                    publishSurface()
+                }
+            },
+        )
+        childWindow.addHierarchyListener { event ->
+            if ((event.changeFlags and HierarchyEvent.SHOWING_CHANGED.toLong()) != 0L) {
+                publishSurface()
+            }
+        }
     }
 
     override fun addNotify() {
         super.addNotify()
-        publishSurface()
+        EventQueue.invokeLater { publishSurface() }
     }
 
     override fun removeNotify() {
@@ -84,11 +102,16 @@ private class DesktopSurfacePanel(
     }
 
     private fun publishSurface() {
-        if (width <= 0 || height <= 0) {
+        if (
+            !childWindow.isDisplayable ||
+            !childWindow.isShowing ||
+            childWindow.width <= 0 ||
+            childWindow.height <= 0
+        ) {
             onSurfaceRequestChanged(null)
             return
         }
-        val currentSize = PlayerSurfaceSize(width = width, height = height)
+        val currentSize = PlayerSurfaceSize(width = childWindow.width, height = childWindow.height)
         onSurfaceRequestChanged(
             PlayerSurfaceRequest(
                 surface = surface,

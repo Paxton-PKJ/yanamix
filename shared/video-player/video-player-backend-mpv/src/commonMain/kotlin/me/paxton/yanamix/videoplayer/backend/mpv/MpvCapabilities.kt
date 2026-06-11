@@ -45,12 +45,21 @@ private fun mpvPlaybackProfile(profile: MpvRuntimeProfile): PlayerPlaybackProfil
         PlayerMediaContainer.Mov,
         PlayerMediaContainer.MpegTs,
         PlayerMediaContainer.M2ts,
+        PlayerMediaContainer.WebM,
+        PlayerMediaContainer.Avi,
+        PlayerMediaContainer.Flv,
+        PlayerMediaContainer.Asf,
     ),
     video = PlayerVideoCapabilities(
         decoders = setOf(
             PlayerVideoDecoder.H264,
             PlayerVideoDecoder.Hevc8Bit,
             PlayerVideoDecoder.Hevc10Bit,
+            PlayerVideoDecoder.Vp9,
+            PlayerVideoDecoder.Av1,
+            PlayerVideoDecoder.Mpeg2,
+            PlayerVideoDecoder.Mpeg4Asp,
+            PlayerVideoDecoder.Vc1,
         ),
         hardwareAcceleration = when (profile.platform) {
             MpvRuntimePlatform.Android -> setOf(PlayerHardwareAcceleration.AndroidMediaCodec)
@@ -69,6 +78,8 @@ private fun mpvPlaybackProfile(profile: MpvRuntimeProfile): PlayerPlaybackProfil
             PlayerAudioCodec.Flac,
             PlayerAudioCodec.Opus,
             PlayerAudioCodec.Vorbis,
+            PlayerAudioCodec.Alac,
+            PlayerAudioCodec.TrueHd,
         ),
         passthrough = emptySet(),
     ),
