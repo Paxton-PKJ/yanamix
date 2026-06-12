@@ -32,6 +32,7 @@ import me.paxton.yanamix.domain.media.SearchQuery
 import me.paxton.yanamix.domain.repository.MediaRepository
 import me.paxton.yanamix.platform.api.storage.SettingsStore
 import me.paxton.yanamix.platform.api.storage.TokenStore
+import me.paxton.yanamix.platform.api.system.SystemLanguageProvider
 import me.paxton.yanamix.videoplayer.api.MediaPlayer
 import me.paxton.yanamix.videoplayer.api.MediaPlayerFactory
 import me.paxton.yanamix.videoplayer.api.PlayerCapabilities
@@ -57,6 +58,7 @@ class DataModuleTest {
         val supportModule = module {
             single { FakeDatasource() } bind MediaDatasource::class
             single { MemorySettingsStore() } bind SettingsStore::class
+            single { TestSystemLanguageProvider() } bind SystemLanguageProvider::class
             single { MemoryTokenStore() } bind TokenStore::class
             single { FakeMediaPlayerFactory() } bind MediaPlayerFactory::class
         }
@@ -111,6 +113,10 @@ class DataModuleTest {
         override suspend fun writeBoolean(key: String, value: Boolean?) {
             if (value == null) booleans.remove(key) else booleans[key] = value
         }
+    }
+
+    private class TestSystemLanguageProvider : SystemLanguageProvider {
+        override fun currentLanguageTag(): String = "en"
     }
 
     private class FakeMediaPlayerFactory : MediaPlayerFactory {

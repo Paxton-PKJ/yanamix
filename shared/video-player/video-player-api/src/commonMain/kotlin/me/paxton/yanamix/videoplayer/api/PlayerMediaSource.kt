@@ -8,6 +8,7 @@ data class PlayerMediaSource(
     val mimeType: String? = null,
     val tracks: PlayerTracks = PlayerTracks(),
     val requiredHttpHeaders: Map<String, String> = emptyMap(),
+    val selectedTracks: SelectedTrackState = SelectedTrackState(sourceId = id),
 )
 
 enum class PlayerMediaDelivery {

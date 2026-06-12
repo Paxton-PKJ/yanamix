@@ -48,7 +48,7 @@ internal class MpvMediaLoader(
         media: PlayerMedia,
         source: PlayerMediaSource,
     ): MpvLoadRequest {
-        val tracks = source.tracks.toMpvSelectableTracks()
+        val selectableTracks = source.tracks.toMpvSelectableTracks()
         return MpvLoadRequest(
             mediaId = media.id,
             sourceId = source.id,
@@ -57,7 +57,7 @@ internal class MpvMediaLoader(
             container = source.container,
             mimeType = source.mimeType,
             httpHeaders = source.requiredHttpHeaders,
-            externalSubtitles = tracks.subtitles.mapNotNull { subtitle ->
+            externalSubtitles = selectableTracks.tracks.subtitles.mapNotNull { subtitle ->
                 val url = subtitle.url ?: return@mapNotNull null
                 if (!subtitle.isExternal) return@mapNotNull null
                 MpvExternalSubtitle(
@@ -70,30 +70,56 @@ internal class MpvMediaLoader(
                     httpHeaders = source.requiredHttpHeaders,
                 )
             },
-            tracks = tracks,
-            selectedTracks = SelectedTrackState(sourceId = source.id),
+            tracks = selectableTracks.tracks,
+            selectedTracks = selectableTracks.selectedTracks(source.selectedTracks, source.id),
         )
     }
 }
 
-private fun PlayerTracks.toMpvSelectableTracks(): PlayerTracks {
+private data class MpvSelectableTracks(
+    val tracks: PlayerTracks,
+    val videoIds: Map<String, String>,
+    val audioIds: Map<String, String>,
+    val subtitleIds: Map<String, String>,
+)
+
+private fun PlayerTracks.toMpvSelectableTracks(): MpvSelectableTracks {
     val videoIds = video.map { it.id }.toMpvOrdinalIdMap()
     val audioIds = audio.map { it.id }.toMpvOrdinalIdMap()
     val embeddedSubtitles = subtitles.filterNot { it.isExternal }
     val subtitleIds = embeddedSubtitles.map { it.id }.toMpvOrdinalIdMap()
 
-    return PlayerTracks(
-        video = video.map { it.withMpvId(videoIds) },
-        audio = audio.map { it.withMpvId(audioIds) },
-        subtitles = subtitles.map { subtitle ->
-            if (subtitle.isExternal) {
-                subtitle.withMpvExternalId()
-            } else {
-                subtitle.withMpvId(subtitleIds)
-            }
-        },
+    return MpvSelectableTracks(
+        tracks = PlayerTracks(
+            video = video.map { it.withMpvId(videoIds) },
+            audio = audio.map { it.withMpvId(audioIds) },
+            subtitles = subtitles.map { subtitle ->
+                if (subtitle.isExternal) {
+                    subtitle.withMpvExternalId()
+                } else {
+                    subtitle.withMpvId(subtitleIds)
+                }
+            },
+        ),
+        videoIds = videoIds,
+        audioIds = audioIds,
+        subtitleIds = subtitleIds,
     )
 }
+
+private fun MpvSelectableTracks.selectedTracks(
+    selected: SelectedTrackState,
+    sourceId: String,
+): SelectedTrackState = SelectedTrackState(
+    videoTrackId = selected.videoTrackId?.let { videoIds[it] ?: it },
+    audioTrackId = selected.audioTrackId?.let { audioIds[it] ?: it },
+    subtitleTrackId = selected.subtitleTrackId?.let { originalId ->
+        subtitleIds[originalId]
+            ?: tracks.subtitles.firstOrNull { it.id == "external:$originalId" }?.id
+            ?: originalId
+    },
+    sourceId = sourceId,
+)
 
 private fun List<String>.toMpvOrdinalIdMap(): Map<String, String> {
     val numericIds = mapNotNull { id -> id.toIntOrNull()?.let { id to it } }

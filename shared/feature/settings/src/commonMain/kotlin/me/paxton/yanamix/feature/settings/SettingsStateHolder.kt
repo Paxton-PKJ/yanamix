@@ -5,14 +5,20 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import me.paxton.yanamix.data.playback.PlaybackLanguageSettings
 import me.paxton.yanamix.platform.api.storage.SettingsStore
 
 class SettingsStateHolder(
     private val settingsStore: SettingsStore,
-    scope: CoroutineScope,
+    private val scope: CoroutineScope,
 ) {
     private val _state = MutableStateFlow<SettingsUiState>(
-        SettingsUiState.Content(isDarkTheme = true, diagnosticsAvailable = true)
+        SettingsUiState.Content(
+            isDarkTheme = true,
+            diagnosticsAvailable = true,
+            preferredAudioLanguage = null,
+            preferredSubtitleLanguage = null,
+        )
     )
     val state: StateFlow<SettingsUiState> = _state.asStateFlow()
 
@@ -22,6 +28,8 @@ class SettingsStateHolder(
             _state.value = SettingsUiState.Content(
                 isDarkTheme = dark,
                 diagnosticsAvailable = true,
+                preferredAudioLanguage = settingsStore.readString(PlaybackLanguageSettings.preferredAudioLanguageKey),
+                preferredSubtitleLanguage = settingsStore.readString(PlaybackLanguageSettings.preferredSubtitleLanguageKey),
             )
         }
     }
@@ -30,5 +38,21 @@ class SettingsStateHolder(
         val current = _state.value as? SettingsUiState.Content ?: return
         // Stage 2: theme is always dark, toggle is recorded but doesn't change UI
         _state.value = current.copy(isDarkTheme = !current.isDarkTheme)
+    }
+
+    fun selectPreferredAudioLanguage(languageCode: String?) {
+        val current = _state.value as? SettingsUiState.Content ?: return
+        _state.value = current.copy(preferredAudioLanguage = languageCode)
+        scope.launch {
+            settingsStore.writeString(PlaybackLanguageSettings.preferredAudioLanguageKey, languageCode)
+        }
+    }
+
+    fun selectPreferredSubtitleLanguage(languageCode: String?) {
+        val current = _state.value as? SettingsUiState.Content ?: return
+        _state.value = current.copy(preferredSubtitleLanguage = languageCode)
+        scope.launch {
+            settingsStore.writeString(PlaybackLanguageSettings.preferredSubtitleLanguageKey, languageCode)
+        }
     }
 }

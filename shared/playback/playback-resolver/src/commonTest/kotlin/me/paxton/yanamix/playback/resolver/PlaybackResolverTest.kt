@@ -114,6 +114,7 @@ class PlaybackResolverTest {
             preference = PlaybackPreference(
                 preferredSourceId = "transcode-1",
                 preferredAudioLanguage = "eng",
+                preferredSubtitleLanguage = "eng",
             ),
             capabilities = fakePlayerCapabilities(),
         )
@@ -122,6 +123,32 @@ class PlaybackResolverTest {
         assertEquals("transcode-1", media.sources.first().id)
         assertEquals("eng", media.sources.first().tracks.audio.first().language)
         assertEquals(true, media.sources.first().tracks.audio.first().isDefault)
+        assertEquals("audio-transcode-1", media.sources.first().selectedTracks.audioTrackId)
+        assertEquals("subtitle-transcode", media.sources.first().selectedTracks.subtitleTrackId)
+    }
+
+    @Test
+    fun languageAliasesMatchSystemLanguageTags() {
+        val result = resolver.resolve(
+            playback = datasourcePlaybackFixture(sources = listOf(directPlaybackSourceFixture())),
+            preference = PlaybackPreference(preferredSubtitleLanguage = "zh-CN"),
+            capabilities = fakePlayerCapabilities(),
+        )
+
+        val source = assertIs<DomainResult.Success<PlayerMedia>>(result).value.sources.single()
+        assertEquals("subtitle-1", source.selectedTracks.subtitleTrackId)
+    }
+
+    @Test
+    fun preferenceWithoutMatchingSubtitleKeepsSubtitleSelectionOff() {
+        val result = resolver.resolve(
+            playback = datasourcePlaybackFixture(sources = listOf(directPlaybackSourceFixture())),
+            preference = PlaybackPreference(preferredSubtitleLanguage = "rus"),
+            capabilities = fakePlayerCapabilities(),
+        )
+
+        val source = assertIs<DomainResult.Success<PlayerMedia>>(result).value.sources.single()
+        assertEquals(null, source.selectedTracks.subtitleTrackId)
     }
 
     @Test
@@ -148,10 +175,12 @@ class PlaybackResolverTest {
             capabilities = fakePlayerCapabilities(supportsExternalSubtitles = false),
         )
 
-        val subtitles = assertIs<DomainResult.Success<PlayerMedia>>(result).value.tracks.subtitles
+        val media = assertIs<DomainResult.Success<PlayerMedia>>(result).value
+        val subtitles = media.tracks.subtitles
         assertEquals("embedded-subtitle", subtitles.first().id)
         assertEquals("external-subtitle", subtitles.last().id)
         assertEquals("https://example.test/subtitles/english.srt", subtitles.last().url)
+        assertEquals(null, media.sources.single().selectedTracks.subtitleTrackId)
     }
 
     @Test

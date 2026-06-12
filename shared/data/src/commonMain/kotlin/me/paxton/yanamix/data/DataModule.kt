@@ -20,6 +20,7 @@ import me.paxton.yanamix.playback.session.DefaultPlaybackSessionManager
 import me.paxton.yanamix.playback.session.PlaybackSessionManager
 import me.paxton.yanamix.platform.api.storage.SettingsStore
 import me.paxton.yanamix.platform.api.storage.TokenStore
+import me.paxton.yanamix.platform.api.system.SystemLanguageProvider
 import me.paxton.yanamix.videoplayer.api.MediaPlayerFactory
 import org.koin.dsl.bind
 import org.koin.dsl.module
@@ -63,6 +64,7 @@ val dataRealServerModule = module {
         RealPlaybackUseCase(
             datasource = get(),
             settingsStore = get<SettingsStore>(),
+            systemLanguageProvider = get<SystemLanguageProvider>(),
             tokenStore = get<TokenStore>(),
             resolver = get<PlaybackResolver>(),
             sessionManager = get<PlaybackSessionManager>(),

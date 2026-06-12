@@ -54,6 +54,7 @@ import me.paxton.yanamix.playback.testing.directPlaybackSourceFixture
 import me.paxton.yanamix.playback.testing.mpvDesktopPlayerCapabilitiesFixture
 import me.paxton.yanamix.platform.api.storage.SettingsStore
 import me.paxton.yanamix.platform.api.storage.TokenStore
+import me.paxton.yanamix.platform.api.system.SystemLanguageProvider
 
 class RealPlaybackUseCaseTest {
     private val serverId = ServerId("server-1")
@@ -150,6 +151,43 @@ class RealPlaybackUseCaseTest {
         assertTrue(DatasourceSurfaceHost.DesktopChildWindow in profile.surface.supportedHosts)
         assertEquals(true, profile.events.supportsSeekCompleted)
         assertEquals(true, profile.events.supportsPauseCheckpoint)
+    }
+
+    @Test
+    fun prepareUsesStoredPlaybackLanguagePreferencesForDefaultTracks() = runTest {
+        val datasource = FakePlaybackDatasource()
+        val useCase = useCase(
+            datasource = datasource,
+            settings = mapOf(
+                PlaybackLanguageSettings.preferredAudioLanguageKey to "eng",
+                PlaybackLanguageSettings.preferredSubtitleLanguageKey to "zho",
+            ),
+        )
+
+        val prepared = assertIs<DomainResult.Success<PreparedPlayback>>(
+            useCase.prepare(PlaybackPrepareRequest(mediaRef, resume = false)),
+        ).value
+        val source = prepared.media.sources.single()
+
+        assertEquals("eng", source.tracks.audio.first().language)
+        assertEquals("audio-2", source.selectedTracks.audioTrackId)
+        assertEquals("subtitle-1", source.selectedTracks.subtitleTrackId)
+    }
+
+    @Test
+    fun prepareFallsBackToSystemLanguageWhenPlaybackLanguagePreferenceIsUnset() = runTest {
+        val datasource = FakePlaybackDatasource()
+        val useCase = useCase(
+            datasource = datasource,
+            systemLanguageTag = "zh-CN",
+        )
+
+        val prepared = assertIs<DomainResult.Success<PreparedPlayback>>(
+            useCase.prepare(PlaybackPrepareRequest(mediaRef, resume = false)),
+        ).value
+        val source = prepared.media.sources.single()
+
+        assertEquals("subtitle-1", source.selectedTracks.subtitleTrackId)
     }
 
     @Test
@@ -255,13 +293,17 @@ class RealPlaybackUseCaseTest {
         datasource: MediaDatasource,
         writeSession: Boolean = true,
         playerFactory: PlaybackTestMediaPlayerFactory = PlaybackTestMediaPlayerFactory(),
+        systemLanguageTag: String? = "en",
+        settings: Map<String, String> = emptyMap(),
     ): RealPlaybackUseCase {
         val settingsStore = MemorySettingsStore()
         val tokenStore = MemoryTokenStore()
         if (writeSession) writeStoredSession(settingsStore, tokenStore)
+        settings.forEach { (key, value) -> settingsStore.writeString(key, value) }
         return RealPlaybackUseCase(
             datasource = datasource,
             settingsStore = settingsStore,
+            systemLanguageProvider = TestSystemLanguageProvider(systemLanguageTag),
             tokenStore = tokenStore,
             resolver = DefaultPlaybackResolver(),
             sessionManager = DefaultPlaybackSessionManager(
@@ -339,6 +381,12 @@ class RealPlaybackUseCaseTest {
         override suspend fun write(key: String, value: String?) {
             if (value == null) values.remove(key) else values[key] = value
         }
+    }
+
+    private class TestSystemLanguageProvider(
+        private val languageTag: String?,
+    ) : SystemLanguageProvider {
+        override fun currentLanguageTag(): String? = languageTag
     }
 
     private class MemorySettingsStore : SettingsStore {

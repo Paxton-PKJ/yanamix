@@ -111,7 +111,6 @@ class FakeMediaPlayer(
 
         currentMedia = media
         currentPosition = Duration.ZERO
-        selectedTracks = SelectedTrackState(audioTrackId = "a1")
 
         val from = _state.value
         _state.value = PlayerState.Ready
@@ -121,6 +120,12 @@ class FakeMediaPlayer(
             media.tracks
         } else {
             fakeTracks
+        }
+        val sourceSelection = media.sources.firstOrNull()?.selectedTracks
+        selectedTracks = if (tracks == fakeTracks && sourceSelection?.audioTrackId == null) {
+            (sourceSelection ?: SelectedTrackState()).copy(audioTrackId = tracks.audio.firstOrNull { it.isDefault }?.id)
+        } else {
+            sourceSelection ?: SelectedTrackState()
         }
         emitEvent(PlayerEvent.TracksChanged(tracks, selectedTracks))
 

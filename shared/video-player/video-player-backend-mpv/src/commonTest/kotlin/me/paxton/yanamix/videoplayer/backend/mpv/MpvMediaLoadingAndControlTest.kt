@@ -25,6 +25,7 @@ import me.paxton.yanamix.videoplayer.api.PlayerSurfaceRequest
 import me.paxton.yanamix.videoplayer.api.PlayerTracks
 import me.paxton.yanamix.videoplayer.api.PlayerVideoTrack
 import me.paxton.yanamix.videoplayer.api.PlaybackSpeed
+import me.paxton.yanamix.videoplayer.api.SelectedTrackState
 
 class MpvMediaLoadingAndControlTest {
     @Test
@@ -132,6 +133,8 @@ class MpvMediaLoadingAndControlTest {
         assertEquals(listOf("2", "1"), request.tracks.audio.map { it.id })
         assertEquals(listOf("2", "1", "external:7"), request.tracks.subtitles.map { it.id })
         assertEquals("external:7", request.externalSubtitles.single().trackId)
+        assertEquals("2", request.selectedTracks.audioTrackId)
+        assertEquals("1", request.selectedTracks.subtitleTrackId)
 
         assertIs<PlayerResult.Success<Unit>>(player.selectSubtitleTrack("2"))
         assertIs<PlayerResult.Success<Unit>>(player.selectSubtitleTrack("external:7"))
@@ -528,6 +531,11 @@ class MpvMediaLoadingAndControlTest {
                                 isExternal = true,
                             ),
                         ),
+                    ),
+                    selectedTracks = SelectedTrackState(
+                        audioTrackId = "3",
+                        subtitleTrackId = "4",
+                        sourceId = "direct",
                     ),
                     requiredHttpHeaders = directHeaders,
                 ),

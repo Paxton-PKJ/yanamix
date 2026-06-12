@@ -71,7 +71,10 @@ fun VideoPlayerUi(
     var buffering by remember { mutableStateOf(PlayerBufferingState(isBuffering = false)) }
     var tracks by remember(media) { mutableStateOf(initialTracks) }
     var selected by remember(media) {
-        mutableStateOf(SelectedTrackState(sourceId = initialSources.firstOrNull()?.id))
+        mutableStateOf(
+            initialSources.firstOrNull()?.selectedTracks
+                ?: SelectedTrackState(sourceId = initialSources.firstOrNull()?.id),
+        )
     }
     var playerError by remember { mutableStateOf<PlayerError?>(null) }
     var commandError by remember { mutableStateOf<PlayerError?>(null) }

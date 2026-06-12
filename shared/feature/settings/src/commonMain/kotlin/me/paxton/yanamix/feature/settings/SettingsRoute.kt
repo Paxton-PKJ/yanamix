@@ -21,6 +21,8 @@ fun SettingsRoute(
     SettingsScreen(
         state = state,
         onToggleTheme = { holder.toggleTheme() },
+        onPreferredAudioLanguageSelected = holder::selectPreferredAudioLanguage,
+        onPreferredSubtitleLanguageSelected = holder::selectPreferredSubtitleLanguage,
         onNavigateToDiagnostics = onNavigateToDiagnostics,
     )
 }

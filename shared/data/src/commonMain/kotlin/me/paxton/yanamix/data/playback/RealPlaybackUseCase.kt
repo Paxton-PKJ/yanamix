@@ -29,12 +29,14 @@ import me.paxton.yanamix.playback.session.PlaybackSessionManager
 import me.paxton.yanamix.playback.session.PlaybackSessionPrepareRequest
 import me.paxton.yanamix.platform.api.storage.SettingsStore
 import me.paxton.yanamix.platform.api.storage.TokenStore
+import me.paxton.yanamix.platform.api.system.SystemLanguageProvider
 import me.paxton.yanamix.videoplayer.api.MediaPlayerFactory
 import me.paxton.yanamix.videoplayer.api.PlayerMedia
 
 class RealPlaybackUseCase(
     private val datasource: MediaDatasource,
     private val settingsStore: SettingsStore,
+    private val systemLanguageProvider: SystemLanguageProvider,
     private val tokenStore: TokenStore,
     private val resolver: PlaybackResolver,
     private val sessionManager: PlaybackSessionManager,
@@ -50,7 +52,13 @@ class RealPlaybackUseCase(
             is DatasourceResult.Success -> result.value
             is DatasourceResult.Failure -> return@withStorageErrorMapping DomainResult.Failure(result.error.toPlaybackError())
         }
-        val media = when (val result = resolver.resolve(playback, PlaybackPreference(), playerFactory.capabilities)) {
+        val media = when (
+            val result = resolver.resolve(
+                playback = playback,
+                preference = readPlaybackPreference(),
+                capabilities = playerFactory.capabilities,
+            )
+        ) {
             is DomainResult.Success -> result.value
             is DomainResult.Failure -> return@withStorageErrorMapping DomainResult.Failure(result.error.toResolverPlaybackError())
         }
@@ -127,6 +135,20 @@ class RealPlaybackUseCase(
             ),
             authState = DatasourceAuthState.Authenticated,
             accessToken = token,
+        )
+    }
+
+    private suspend fun readPlaybackPreference(): PlaybackPreference {
+        val systemLanguage = systemLanguageProvider.currentLanguageTag()?.takeIf { it.isNotBlank() }
+        val preferredAudioLanguage = settingsStore.readString(PlaybackLanguageSettings.preferredAudioLanguageKey)
+            ?.takeIf { it.isNotBlank() }
+            ?: systemLanguage
+        val preferredSubtitleLanguage = settingsStore.readString(PlaybackLanguageSettings.preferredSubtitleLanguageKey)
+            ?.takeIf { it.isNotBlank() }
+            ?: systemLanguage
+        return PlaybackPreference(
+            preferredAudioLanguage = preferredAudioLanguage,
+            preferredSubtitleLanguage = preferredSubtitleLanguage,
         )
     }
 

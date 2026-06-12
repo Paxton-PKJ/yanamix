@@ -16,6 +16,7 @@ import me.paxton.yanamix.platform.api.storage.SecureStorage
 import me.paxton.yanamix.platform.api.storage.SecureStorageKey
 import me.paxton.yanamix.platform.api.storage.SettingsStore
 import me.paxton.yanamix.platform.api.storage.TokenStore
+import me.paxton.yanamix.platform.api.system.SystemLanguageProvider
 import org.koin.core.module.dsl.singleOf
 import org.koin.dsl.bind
 import org.koin.dsl.module
@@ -61,6 +62,12 @@ class FakeNetworkMonitor : NetworkMonitor {
     override val state: StateFlow<NetworkState> = mutableState.asStateFlow()
 }
 
+class FakeSystemLanguageProvider(
+    private val languageTag: String? = "en",
+) : SystemLanguageProvider {
+    override fun currentLanguageTag(): String? = languageTag
+}
+
 class FakeAppFileSystem : AppFileSystem {
     override val directories: AppDirectories =
         AppDirectories(FileRef("cache"), FileRef("settings"), FileRef("downloads"))
@@ -80,6 +87,7 @@ class FakePlatformServices(
     override val tokenStore: TokenStore,
     override val secureStorage: SecureStorage,
     override val settingsStore: SettingsStore,
+    override val systemLanguageProvider: SystemLanguageProvider,
     override val networkMonitor: NetworkMonitor,
     override val fileSystem: AppFileSystem,
     override val logger: AppLogger,
@@ -89,6 +97,7 @@ class FakePlatformServices(
 val platformFakeModule = module {
     singleOf(::FakeTokenStore) bind TokenStore::class
     singleOf(::FakeSettingsStore) bind SettingsStore::class
+    singleOf(::FakeSystemLanguageProvider) bind SystemLanguageProvider::class
     singleOf(::FakeSecureStorage) bind SecureStorage::class
     singleOf(::FakeNetworkMonitor) bind NetworkMonitor::class
     singleOf(::FakeAppFileSystem) bind AppFileSystem::class
@@ -99,6 +108,7 @@ val platformFakeModule = module {
             tokenStore = get(),
             secureStorage = get(),
             settingsStore = get(),
+            systemLanguageProvider = get(),
             networkMonitor = get(),
             fileSystem = get(),
             logger = get(),

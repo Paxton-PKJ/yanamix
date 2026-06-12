@@ -23,6 +23,7 @@ import me.paxton.yanamix.platform.api.storage.SecureStorage
 import me.paxton.yanamix.platform.api.storage.SecureStorageKey
 import me.paxton.yanamix.platform.api.storage.SettingsStore
 import me.paxton.yanamix.platform.api.storage.TokenStore
+import me.paxton.yanamix.platform.api.system.SystemLanguageProvider
 
 class PlatformApiContractTest {
     @Test
@@ -52,6 +53,7 @@ class PlatformApiContractTest {
 
         assertEquals(NetworkType.Wifi, services.networkMonitor.state.value.type)
         assertEquals(NetworkType.Wifi, services.networkMonitor.currentState.type)
+        assertEquals("en", services.systemLanguageProvider.currentLanguageTag())
         assertContentEquals(bytes, runSuspend { services.fileSystem.readBytes(file) })
         assertTrue(runSuspend { services.fileSystem.exists(file) })
     }
@@ -85,6 +87,7 @@ class PlatformApiContractTest {
         override val tokenStore: TokenStore = MemoryTokenStore()
         override val secureStorage: SecureStorage = MemorySecureStorage()
         override val settingsStore: SettingsStore = MemorySettingsStore()
+        override val systemLanguageProvider: SystemLanguageProvider = FixedSystemLanguageProvider()
         override val networkMonitor: NetworkMonitor = FixedNetworkMonitor()
         override val fileSystem: AppFileSystem = MemoryFileSystem()
         override val logger: AppLogger = RecordingLogger()
@@ -155,6 +158,10 @@ class PlatformApiContractTest {
             type = NetworkType.Wifi,
             ),
         )
+    }
+
+    private class FixedSystemLanguageProvider : SystemLanguageProvider {
+        override fun currentLanguageTag(): String = "en"
     }
 
     private class MemoryFileSystem : AppFileSystem {

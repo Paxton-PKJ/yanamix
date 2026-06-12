@@ -11,6 +11,7 @@ import java.io.ByteArrayOutputStream
 import java.io.File
 import java.net.NetworkInterface
 import java.time.Instant
+import java.util.Locale
 import java.util.Properties
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -38,6 +39,7 @@ import me.paxton.yanamix.platform.api.storage.SecureStorage
 import me.paxton.yanamix.platform.api.storage.SecureStorageKey
 import me.paxton.yanamix.platform.api.storage.SettingsStore
 import me.paxton.yanamix.platform.api.storage.TokenStore
+import me.paxton.yanamix.platform.api.system.SystemLanguageProvider
 import org.koin.core.module.Module
 import org.koin.dsl.bind
 import org.koin.dsl.module
@@ -47,6 +49,7 @@ fun desktopPlatformModule(): Module = module {
 	single { DesktopSystemSecureStorage() } bind SecureStorage::class
 	single { DesktopTokenStore(get()) } bind TokenStore::class
 	single { DesktopSettingsStore(get()) } bind SettingsStore::class
+	single { DesktopSystemLanguageProvider } bind SystemLanguageProvider::class
 	single { DesktopNetworkMonitor } bind NetworkMonitor::class
 	single { DesktopAppFileSystem(get()) } bind AppFileSystem::class
 	single { DesktopAppLogger } bind AppLogger::class
@@ -56,6 +59,7 @@ fun desktopPlatformModule(): Module = module {
 			tokenStore = get(),
 			secureStorage = get(),
 			settingsStore = get(),
+			systemLanguageProvider = get(),
 			networkMonitor = get(),
 			fileSystem = get(),
 			logger = get(),
@@ -135,6 +139,10 @@ object DesktopNetworkMonitor : NetworkMonitor {
 	private const val DESKTOP_NETWORK_POLL_INTERVAL_MS = 2_000L
 }
 
+object DesktopSystemLanguageProvider : SystemLanguageProvider {
+	override fun currentLanguageTag(): String = Locale.getDefault().toLanguageTag()
+}
+
 class DesktopAppFileSystem(paths: DesktopAppPaths) : AppFileSystem {
 	override val directories: AppDirectories = AppDirectories(
 		cache = FileRef(paths.cacheDirectory.absolutePath),
@@ -192,6 +200,7 @@ class DesktopPlatformServices(
 	override val tokenStore: TokenStore,
 	override val secureStorage: SecureStorage,
 	override val settingsStore: SettingsStore,
+	override val systemLanguageProvider: SystemLanguageProvider,
 	override val networkMonitor: NetworkMonitor,
 	override val fileSystem: AppFileSystem,
 	override val logger: AppLogger,

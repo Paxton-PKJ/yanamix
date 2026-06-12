@@ -14,6 +14,10 @@ import me.paxton.yanamix.videoplayer.api.PlayerMediaSource
 import me.paxton.yanamix.videoplayer.api.PlayerPosition
 import me.paxton.yanamix.videoplayer.api.PlayerResult
 import me.paxton.yanamix.videoplayer.api.PlayerState
+import me.paxton.yanamix.videoplayer.api.PlayerTracks
+import me.paxton.yanamix.videoplayer.api.PlayerAudioTrack
+import me.paxton.yanamix.videoplayer.api.PlayerSubtitleTrack
+import me.paxton.yanamix.videoplayer.api.SelectedTrackState
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertIs
@@ -50,6 +54,44 @@ class FakeMediaPlayerTest {
         assertTrue(tracks.audio.isNotEmpty())
         assertTrue(tracks.video.isNotEmpty())
         assertTrue(tracks.subtitles.isNotEmpty())
+
+        player.release()
+    }
+
+    @Test
+    fun `load emits media selected tracks`() = runTest {
+        val player = FakeMediaPlayer()
+        player.load(
+            PlayerMedia(
+                id = "test-1",
+                sources = listOf(
+                    PlayerMediaSource(
+                        id = "src-1",
+                        uri = "http://fake/stream",
+                        tracks = PlayerTracks(
+                            audio = listOf(PlayerAudioTrack("a-jpn", language = "jpn")),
+                            subtitles = listOf(PlayerSubtitleTrack("s-zho", language = "zho")),
+                        ),
+                        selectedTracks = SelectedTrackState(
+                            audioTrackId = "a-jpn",
+                            subtitleTrackId = "s-zho",
+                            sourceId = "src-1",
+                        ),
+                    ),
+                ),
+                tracks = PlayerTracks(
+                    audio = listOf(PlayerAudioTrack("a-jpn", language = "jpn")),
+                    subtitles = listOf(PlayerSubtitleTrack("s-zho", language = "zho")),
+                ),
+            ),
+        )
+
+        val selected = player.events
+            .first { it is PlayerEvent.TracksChanged }
+            .let { (it as PlayerEvent.TracksChanged).selected }
+
+        assertEquals("a-jpn", selected.audioTrackId)
+        assertEquals("s-zho", selected.subtitleTrackId)
 
         player.release()
     }

@@ -16,6 +16,7 @@ import me.paxton.yanamix.videoplayer.api.PlayerMediaSource
 import me.paxton.yanamix.videoplayer.api.PlayerSubtitleTrack
 import me.paxton.yanamix.videoplayer.api.PlayerTracks
 import me.paxton.yanamix.videoplayer.api.PlayerVideoTrack
+import me.paxton.yanamix.videoplayer.api.SelectedTrackState
 
 class DefaultPlaybackResolver : PlaybackResolver {
     override fun resolve(
@@ -65,6 +66,7 @@ private fun DatasourcePlaybackSource.toPlayerSource(
         delivery = delivery.toPlayerDelivery(),
         container = container,
         tracks = tracks,
+        selectedTracks = tracks.selectedTrackState(id, preference, capabilities),
         requiredHttpHeaders = requiredHttpHeaders,
     )
 }
@@ -142,5 +144,72 @@ private fun List<PlayerSubtitleTrack>.orderSubtitleTracks(
 
 private fun String?.matchesPreference(preferred: String?): Boolean {
     if (this == null || preferred == null) return false
-    return equals(preferred, ignoreCase = true)
+    val current = normalizedLanguageCodes(this)
+    val preferredCodes = normalizedLanguageCodes(preferred)
+    return current.any { it in preferredCodes }
 }
+
+private fun PlayerTracks.selectedTrackState(
+    sourceId: String,
+    preference: PlaybackPreference,
+    capabilities: PlayerCapabilities,
+): SelectedTrackState {
+    val audioTrackId = if (capabilities.supportsMultipleAudioTracks) {
+        audio.firstOrNull { it.language.matchesPreference(preference.preferredAudioLanguage) }?.id
+    } else {
+        null
+    }
+    val subtitleTrackId = if (capabilities.supportsMultipleSubtitleTracks || capabilities.supportsExternalSubtitles) {
+        val selectableSubtitles = if (capabilities.supportsExternalSubtitles) {
+            subtitles
+        } else {
+            subtitles.filterNot { it.isExternal }
+        }
+        selectableSubtitles.firstOrNull { it.language.matchesPreference(preference.preferredSubtitleLanguage) }?.id
+    } else {
+        null
+    }
+    return SelectedTrackState(
+        audioTrackId = audioTrackId,
+        subtitleTrackId = subtitleTrackId,
+        sourceId = sourceId,
+    )
+}
+
+private fun normalizedLanguageCodes(language: String): Set<String> {
+    val normalized = language.trim().lowercase().replace('_', '-')
+    val base = normalized.substringBefore('-')
+    if (base.isBlank()) return emptySet()
+    return languageAliases[normalized] ?: languageAliases[base] ?: setOf(normalized, base)
+}
+
+private val languageAliases: Map<String, Set<String>> = mapOf(
+    "zh" to setOf("zh", "zho", "chi", "cmn", "zh-hans", "zh-hant"),
+    "zh-cn" to setOf("zh", "zho", "chi", "cmn", "zh-hans", "zh-hant"),
+    "zh-tw" to setOf("zh", "zho", "chi", "cmn", "zh-hans", "zh-hant"),
+    "zh-hk" to setOf("zh", "zho", "chi", "cmn", "zh-hans", "zh-hant"),
+    "zho" to setOf("zh", "zho", "chi", "cmn", "zh-hans", "zh-hant"),
+    "chi" to setOf("zh", "zho", "chi", "cmn", "zh-hans", "zh-hant"),
+    "cmn" to setOf("zh", "zho", "chi", "cmn", "zh-hans", "zh-hant"),
+    "en" to setOf("en", "eng"),
+    "eng" to setOf("en", "eng"),
+    "ja" to setOf("ja", "jpn", "jp"),
+    "jpn" to setOf("ja", "jpn", "jp"),
+    "jp" to setOf("ja", "jpn", "jp"),
+    "ko" to setOf("ko", "kor"),
+    "kor" to setOf("ko", "kor"),
+    "fr" to setOf("fr", "fra", "fre"),
+    "fra" to setOf("fr", "fra", "fre"),
+    "fre" to setOf("fr", "fra", "fre"),
+    "de" to setOf("de", "deu", "ger"),
+    "deu" to setOf("de", "deu", "ger"),
+    "ger" to setOf("de", "deu", "ger"),
+    "es" to setOf("es", "spa"),
+    "spa" to setOf("es", "spa"),
+    "pt" to setOf("pt", "por"),
+    "por" to setOf("pt", "por"),
+    "ru" to setOf("ru", "rus"),
+    "rus" to setOf("ru", "rus"),
+    "it" to setOf("it", "ita"),
+    "ita" to setOf("it", "ita"),
+)

@@ -9,6 +9,7 @@ import android.util.Log
 import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKeys
 import java.io.File
+import java.util.Locale
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -29,6 +30,7 @@ import me.paxton.yanamix.platform.api.storage.SecureStorage
 import me.paxton.yanamix.platform.api.storage.SecureStorageKey
 import me.paxton.yanamix.platform.api.storage.SettingsStore
 import me.paxton.yanamix.platform.api.storage.TokenStore
+import me.paxton.yanamix.platform.api.system.SystemLanguageProvider
 import org.koin.core.module.Module
 import org.koin.dsl.bind
 import org.koin.dsl.module
@@ -38,6 +40,7 @@ fun androidPlatformModule(context: Context): Module {
     return module {
         single { AndroidTokenStore(appContext) } bind TokenStore::class
         single { AndroidSettingsStore(appContext) } bind SettingsStore::class
+        single { AndroidSystemLanguageProvider } bind SystemLanguageProvider::class
         single { AndroidSecureStorage(appContext) } bind SecureStorage::class
         single { AndroidNetworkMonitor(appContext) } bind NetworkMonitor::class
         single { AndroidAppFileSystem(appContext) } bind AppFileSystem::class
@@ -48,6 +51,7 @@ fun androidPlatformModule(context: Context): Module {
                 tokenStore = get(),
                 secureStorage = get(),
                 settingsStore = get(),
+                systemLanguageProvider = get(),
                 networkMonitor = get(),
                 fileSystem = get(),
                 logger = get(),
@@ -166,6 +170,10 @@ class AndroidNetworkMonitor(context: Context) : NetworkMonitor {
     }
 }
 
+object AndroidSystemLanguageProvider : SystemLanguageProvider {
+    override fun currentLanguageTag(): String = Locale.getDefault().toLanguageTag()
+}
+
 class AndroidAppFileSystem(context: Context) : AppFileSystem {
     override val directories: AppDirectories = AppDirectories(
         cache = FileRef(context.cacheDir.absolutePath),
@@ -220,6 +228,7 @@ class AndroidPlatformServices(
     override val tokenStore: TokenStore,
     override val secureStorage: SecureStorage,
     override val settingsStore: SettingsStore,
+    override val systemLanguageProvider: SystemLanguageProvider,
     override val networkMonitor: NetworkMonitor,
     override val fileSystem: AppFileSystem,
     override val logger: AppLogger,

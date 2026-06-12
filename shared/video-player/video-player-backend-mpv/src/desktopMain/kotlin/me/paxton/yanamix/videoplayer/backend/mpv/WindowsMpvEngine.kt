@@ -341,9 +341,12 @@ internal class WindowsMpvEngine(
                     events += MpvEngineEvent.State(if (desiredPaused) PlayerState.Ready else PlayerState.Playing)
                     currentLoad?.sourceId?.let { events += MpvEngineEvent.Source(it) }
                     currentLoad?.let { load ->
+                        events += applyInitialTrackSelectionLocked(load)
                         events += MpvEngineEvent.Tracks(load.tracks, load.selectedTracks)
                     }
+                    val selectedSubtitleTrackId = currentLoad?.selectedTracks?.subtitleTrackId
                     pendingExternalSubtitles.forEach { subtitle ->
+                        if (subtitle.trackId == selectedSubtitleTrackId) return@forEach
                         val addResult = addExternalSubtitleLocked(subtitle, select = false)
                         if (addResult is MpvEngineResult.Failure) {
                             events += MpvEngineEvent.Error(addResult.failure)
@@ -495,6 +498,26 @@ internal class WindowsMpvEngine(
             subtitle.language?.let(::add)
         },
     )
+
+    private fun applyInitialTrackSelectionLocked(load: MpvLoadRequest): List<MpvEngineEvent.Error> = buildList {
+        load.selectedTracks.videoTrackId?.let { trackId ->
+            val result = setPropertyStringLocked(MpvEngineOperation.SelectVideoTrack, "vid", trackId)
+            if (result is MpvEngineResult.Failure) add(MpvEngineEvent.Error(result.failure))
+        }
+        load.selectedTracks.audioTrackId?.let { trackId ->
+            val result = setPropertyStringLocked(MpvEngineOperation.SelectAudioTrack, "aid", trackId)
+            if (result is MpvEngineResult.Failure) add(MpvEngineEvent.Error(result.failure))
+        }
+        load.selectedTracks.subtitleTrackId?.let { trackId ->
+            val externalSubtitle = load.externalSubtitles.firstOrNull { it.trackId == trackId }
+            val result = if (externalSubtitle != null) {
+                addExternalSubtitleLocked(externalSubtitle, select = true)
+            } else {
+                setPropertyStringLocked(MpvEngineOperation.SelectSubtitleTrack, "sid", trackId)
+            }
+            if (result is MpvEngineResult.Failure) add(MpvEngineEvent.Error(result.failure))
+        }
+    }
 
     private fun commandLocked(
         operation: MpvEngineOperation,
