@@ -147,6 +147,8 @@ feature/player
 > v1.32：见 ADR-0019。默认轨回退需要 datasource-api 与 video-player-api 透传默认轨标记：`DatasourceAudioTrack` / `DatasourceSubtitleTrack` 增加 `isDefault`，`PlayerSubtitleTrack` 增加 `isDefault`，`PlayerAudioTrack.isDefault` 改为保留 datasource 默认标记；resolver 自动选择顺序为语言偏好命中的第一个可选轨道，其次是第一个默认标记轨道，最后不伪造选择。
 >
 > v1.33：见 ADR-0019。播放器控制组件的视频轨列表改为优先显示 Emby PlaybackInfo 视频 `MediaStream.DisplayTitle`，并且即使只有一条视频轨也展示视频轨 section。为此 `DatasourceVideoTrack` 增加可选 `displayName`，`datasource/emby` 从视频 `DisplayTitle` 映射该字段，resolver 透传到 `PlayerVideoTrack.displayName`；字段缺失时继续使用宽高分辨率标签作为展示回退。
+>
+> v1.34：播放器控制组件的音轨主标题改为明确显示 Emby PlaybackInfo 音频 `MediaStream.DisplayTitle` 透传后的 `PlayerAudioTrack.displayName`，不再把 `Language` 作为主标题回退；`Language` 继续只用于副标题语言代码摘要。缺少 `DisplayTitle` 时保留轨道 ID 作为可点击行标签。
 
 ### 5.1 libmpv 原生接入与渲染 Spike
 
@@ -1186,3 +1188,4 @@ Select-String -Path shared\**\*.kt,datasource\**\*.kt -Pattern "timeout|Timeout|
 | 2026-06-13 | v1.31 | 补齐音轨/字幕轨语言摘要、常见语言偏好选项、默认轨回退和播放前 UI 自动选中状态 | 用户要求双语轨道完整显示两种语言代码，中文使用 BCP 47 `language-Script`，偏好未命中时使用默认轨，并在播放前将自动选择项目置为选中 |
 | 2026-06-13 | v1.32 | 补充默认轨标记透传契约，支持偏好未命中时选择 datasource 默认音轨 / 字幕轨 | 见 ADR-0019；默认轨回退不能靠列表第一项猜测，需要跨 datasource-api、resolver 与 player API 传递真实默认标记 |
 | 2026-06-14 | v1.33 | 视频轨展示改为优先使用 Emby `DisplayTitle`，并在单视频轨时仍显示视频轨列表 | 用户要求播放器控制组件的视频轨列表展示真实 DisplayTitle；该展示元数据需要从 datasource-api 透传到 video-player UI，见 ADR-0019 |
+| 2026-06-14 | v1.34 | 音轨主标题改为显示 Emby `DisplayTitle`，副标题继续使用语言摘要 | 用户要求音频轨道主标题展示 DisplayTitle；`Language` 不再作为音轨主标题回退，仅参与副标题语言代码摘要 |

@@ -63,7 +63,7 @@ fun MediaSelectSheet(
             TrackSectionHeader(title = "音轨")
             tracks.audio.forEach { track ->
                 TrackRow(
-                    label = track.displayName ?: track.language ?: track.id,
+                    label = audioTrackDisplayLabel(track),
                     subtitle = trackLanguageCodeSummary(track.language, track.displayName),
                     selected = selected.audioTrackId == track.id,
                     onClick = { onAudioSelected(track) },
@@ -114,6 +114,9 @@ fun MediaSelectSheet(
 
 internal fun videoTrackDisplayLabel(track: PlayerVideoTrack): String =
     track.displayName ?: track.resolutionLabel() ?: track.language ?: track.id
+
+internal fun audioTrackDisplayLabel(track: PlayerAudioTrack): String =
+    track.displayName ?: track.id
 
 private fun PlayerVideoTrack.resolutionLabel(): String? = when {
     width != null && height != null -> "${width}x${height}"
