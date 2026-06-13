@@ -1,130 +1,80 @@
-# Stage 6.1 libmpv 原生渲染验证报告
+# Stage 6.1 自建 LGPL libmpv 原生渲染验证报告
 
-**日期**：2026-06-11
-
-本报告完全覆盖旧版 Stage 6.1 spike 记录。旧报告中的 Android media-kit 结论只作为已验证失败/被取代的背景，不再作为当前集成依据。
-
-## 验证范围
-
-**平台结论**：
-
-* **Windows**：使用 `zhongfly/mpv-winbuild`，渲染路径固定为 `--wid` 子窗口。
-* **Android**：使用 `jarnedemeulemeester/libmpv-android v1.0.0`，渲染路径为 Java `Surface` `--wid`，视频输出为 `vo=gpu-next`。
-* **Linux**：Stage 6 暂不提供 native runtime，也不测试。
-
-**媒体来源**：
-
-* 使用本机本项目加密存储的 Emby 服务器资源。
-* 媒体项：`194319`，《星际穿越 (Interstellar)》。
-* 播放时间点：第 21 分钟，`start=1260`。
-* 播放来源：Emby `PlaybackInfo` 返回的 direct 原始 MKV URL。
-* 字幕要求：不允许要求服务端字幕转码或烧录；Emby 字幕能力矩阵必须由 libmpv 原生渲染。
-* 敏感信息：报告与日志摘录均不得包含 token、完整播放 URL 或原始认证 header。
-
-## Native Artifacts
-
-### Windows
-
-* 来源：`zhongfly/mpv-winbuild`
-* 版本：`2026-06-08-6444c05059`
-* 开发包：`mpv-dev-lgpl-x86_64-20260608-git-6444c05059.7z`
-  * SHA256: `173FB74BE1B8F0648EF7B557235177CE4A668201001E2AFD053472360F6221F9`
-* 运行库：`mpv-x86_64-20260608-git-6444c05059.7z`
-  * SHA256: `240E4A49CA8098A6B4DA017740ABB8882A22D566BDEB60A4C09752B3C9C7E478`
-* 渲染路径：AWT heavyweight child window HWND，通过 `--wid` 传给 mpv。
-* 当前结论：通过 HDR / SDR 人工验收。
-
-### Android
-
-#### 当前采用：`jarnedemeulemeester/libmpv-android`
-
-* 来源：`jarnedemeulemeester/libmpv-android`
-* 版本：`v1.0.0`
-* 产物：`libmpv-release.aar`
-* SHA256: `DF146592480FC8418415A06B1F1A1D6318B0088E21F52254B0E9A82B61CA8FA2`
-* AAR 大小：`47574467` bytes
-* ABI：`arm64-v8a`、`armeabi-v7a`、`x86_64`、`x86`
-* 测试 ABI：`arm64-v8a`
-* mpv 版本：`mpv v0.41.0`
-* libplacebo：`v7.360.1`
-* FFmpeg：构建脚本记录为 `v_ffmpeg=8.1`
-* Android minSdk：`26`
-* 渲染路径：AAR 自带 `dev.jdtech.mpv.MPVLib.attachSurface(Surface)`，native 层将 Java `Surface` global ref 作为 `wid` 传给 mpv。
-* 当前结论：通过 Android HDR / SDR `vo=gpu-next` 验证。
-
-**license 观察**：
-
-* AAR wrapper 项目声明 MIT license。
-* 上游构建脚本 `buildscripts/scripts/ffmpeg.sh` 启用 `--enable-gpl --enable-version3`。
-* 因此该 Android native stack 不能按 LGPL-only 产物记录。生产发布若继续采用该 AAR，必须接受并处理 GPL/version3 发布义务；若产品必须保持 LGPL-only，则需要自建等价的 mpv 0.41+、libplacebo、`gpu-next` Android 产物。
-
-#### 被取代：`media-kit/libmpv-android-video-build`
-
-* `default-*` 变体：拒绝采用，缺失 `hdmv_pgs_subtitle` 解码能力，无法满足 Emby 字幕矩阵。
-* `full-arm64-v8a-v1.1.11.jar`：可原生渲染 PGS 字幕，但 mpv 版本为 `v0.36.0-549-g78d43740f5-dirty`，构建配置禁用 `libplacebo`，运行 `vo=gpu-next` 会失败。
-* 旧 media-kit full 路径已被本次 `jarnedemeulemeester/libmpv-android v1.0.0` 取代。
-
-## Windows 验证
-
-### HDR passthrough 配置
-
-```text
-vo=gpu-next
-gpu-api=d3d11
-gpu-context=d3d11
-hwdec=d3d11va
-target-colorspace-hint=yes
-hdr-compute-peak=no
-blend-subtitles=no
-sub-hdr-peak=sdr
-image-subs-hdr-peak=sdr
-```
-
-### SDR tone-map 配置
-
-```text
-vo=gpu-next
-gpu-api=d3d11
-gpu-context=d3d11
-hwdec=d3d11va
-target-prim=bt.709
-target-trc=gamma2.2
-tone-mapping=bt.2390
-tone-mapping-param=0.25
-gamut-mapping-mode=perceptual
-hdr-compute-peak=yes
-hdr-contrast-recovery=0.25
-blend-subtitles=no
-sub-hdr-peak=sdr
-image-subs-hdr-peak=sdr
-```
-
-### Windows 结果
-
-* `set_option start=1260 code=0`
-* `set_option wid=<HWND> code=0`
-* `VO: [gpu-next] 3840x2160 d3d11[p010]`
-* `hwdec-current=d3d11va`
-* `video-params/primaries=bt.2020`
-* `video-params/gamma=pq`
-* `track_count=11`
-* 已选字幕轨：`sid=3`, `hdmv_pgs_subtitle`, `chs&eng`
-* HDR：用户确认渲染正常。
-* SDR：用户确认渲染正常。
+本报告由 Android 与 Windows 自建 LGPL libmpv 验证记录合并而成，覆盖旧版 Stage 6.1 原生渲染报告。
 
 ## Android 验证
 
-### 测试沙盒
 
-* 路径：`shared/video-player/video-player-backend-mpv/build/spike-runtime/android-app/`
-* 包名：`me.paxton.yanamix.mpvspike`
-* APK：`build/outputs/apk/debug/YanamixMpvAndroidSpike-debug.apk`
-* 设备：`4cc7e3f0`，`M2012K11C`，`arm64-v8a`
-* AAR 解包路径：`vendor/jarnedemeulemeester-v1.0.0/`
+**日期**：2026-06-13
 
-### Android gpu-next 基础配置
+## 结论
 
-Android 不使用 Windows 的 D3D11 配置。当前 Android `gpu-next` 配置为：
+**Go：`Paxton-PKJ/libmpv` 自构建 LGPL `libmpv-lgpl-android-arm64-v8a.zip` 能在 Android 端按 Stage 6.1 参数播放《星际穿越》。**
+
+HDR 与 SDR 各复测一次，均能完成 libmpv 初始化、打开 Emby direct MKV URL、识别 11 条媒体轨、选中 PGS 字幕轨、输出 `gpu-next` 视频画面并推进 `time-pos`。两次测试均触发 30 秒自动关闭，日志记录 `auto_close_observed=true`。
+
+本轮未再出现上一版产物的 HTTPS/networking 失败：
+
+```text
+https protocol not found
+Protocol not found
+```
+
+## 验证对象
+
+* 来源：`Paxton-PKJ/libmpv`
+* 当前附件：`C:\Users\52563\Downloads\libmpv-lgpl-android-arm64-v8a.zip`
+* SHA256：`7207F115CAF92CB902F3FD798A726CE0EF37F9448E9C2A41244D749BFE5E222D`
+* ABI：`arm64-v8a`
+* zip 内容：
+  * `libmpv.so`
+  * `libavcodec.so` / `libavdevice.so` / `libavfilter.so` / `libavformat.so` / `libavutil.so` / `libswresample.so` / `libswscale.so`
+  * `libplacebo.so`
+  * `include/mpv/*.h`
+
+补充附件：
+
+* `C:\Users\52563\Downloads\libmpv-lgpl-android-armeabi-v7a.zip`
+* SHA256：`8CD9E2F2211E81757F6722E5437518AF4D9C00947C60105BEB088068C2BB4BE8`
+* ABI：`armeabi-v7a`
+* zip 内容与 arm64-v8a 同构：`libmpv.so`、FFmpeg LGPL 动态库、`libplacebo.so`、`include/mpv/*.h`
+
+## 环境
+
+* 设备：`4cc7e3f0`
+* 型号：`M2012K11C`
+* Android：`14`
+* CPU ABI：`arm64-v8a`
+* APK：`shared/video-player/video-player-backend-mpv/build/spike-runtime/android-app/build/outputs/apk/debug/YanamixMpvAndroidSpike-debug.apk`
+
+APK native 清单：
+
+```text
+lib/arm64-v8a/libavcodec.so
+lib/arm64-v8a/libavdevice.so
+lib/arm64-v8a/libavfilter.so
+lib/arm64-v8a/libavformat.so
+lib/arm64-v8a/libavutil.so
+lib/arm64-v8a/libc++_shared.so
+lib/arm64-v8a/libmpv.so
+lib/arm64-v8a/libplacebo.so
+lib/arm64-v8a/libswresample.so
+lib/arm64-v8a/libswscale.so
+lib/arm64-v8a/libyanamix_mpv_spike.so
+```
+
+## 播放输入
+
+播放输入沿用 Stage 6.1 Android 验证参数：
+
+* 媒体项：`194319`，《星际穿越》
+* 起播点：`start=1260`，第 21 分钟
+* 来源：Emby `PlaybackInfo` 返回的 direct 原始 MKV URL
+* 输入协商结果：`source_delivery=direct`
+* 轨道计数：`video=1`、`audio=3`、`subtitle=7`
+* 请求 header 数量：`2`
+
+HDR 参数：
 
 ```text
 vo=gpu-next
@@ -132,22 +82,8 @@ gpu-api=opengl
 gpu-context=android
 opengl-es=yes
 force-window=yes
-android-surface-size=<actual-surface-size>
+android-surface-size=2320x1080
 hwdec=mediacodec-copy
-blend-subtitles=no
-sub-hdr-peak=sdr
-image-subs-hdr-peak=sdr
-```
-
-**关键约束**：
-
-* `android-surface-size` 必须使用实际 `surfaceChanged` 尺寸同步更新。
-* 若只在启动时使用旧的纵屏尺寸，例如 `1080x2320`，而实际横屏 surface 为 `2320x1080`，画面会被压扁。
-* 本次修复后日志记录为 `set_option android-surface-size=2320x1080 code=0`，画面比例恢复正常。
-
-### Android HDR 配置
-
-```text
 target-colorspace-hint=yes
 hdr-compute-peak=no
 blend-subtitles=no
@@ -155,34 +91,16 @@ sub-hdr-peak=sdr
 image-subs-hdr-peak=sdr
 ```
 
-### Android HDR 结果
-
-* `spike=stage-6.1-android-jarnedemeulemeester profile=hdr`
-* `artifact=jarnedemeulemeester/libmpv-android v1.0.0`
-* `set_option vo=gpu-next code=0`
-* `set_option gpu-api=opengl code=0`
-* `set_option gpu-context=android code=0`
-* `set_option hwdec=mediacodec-copy code=0`
-* `set_option sub-hdr-peak=sdr code=0`
-* `set_option image-subs-hdr-peak=sdr code=0`
-* `set_option target-colorspace-hint=yes code=0`
-* `set_option hdr-compute-peak=no code=0`
-* `Initialized libplacebo v7.360.1`
-* `Using underlying hw-decoder 'hevc_mediacodec'`
-* `Using subtitle decoder pgssub`
-* `track-list/count=11`
-* `sid=3`
-* `video-params/primaries=bt.2020`
-* `video-params/gamma=pq`
-* `video-out-params/primaries=bt.2020`
-* `video-out-params/gamma=pq`
-* `VO: [gpu-next] 3840x2160 nv12`
-* 时间从 `1260` 持续推进。
-* 用户确认 HDR 测试完成，画面正常。
-
-### Android SDR 配置
+SDR 参数：
 
 ```text
+vo=gpu-next
+gpu-api=opengl
+gpu-context=android
+opengl-es=yes
+force-window=yes
+android-surface-size=2320x1080
+hwdec=mediacodec-copy
 target-prim=bt.709
 target-trc=gamma2.2
 tone-mapping=bt.2390
@@ -195,82 +113,368 @@ sub-hdr-peak=sdr
 image-subs-hdr-peak=sdr
 ```
 
-### Android SDR 结果
+## Harness
 
-* `spike=stage-6.1-android-jarnedemeulemeester profile=sdr`
-* `artifact=jarnedemeulemeester/libmpv-android v1.0.0`
-* `set_option vo=gpu-next code=0`
-* `set_option gpu-api=opengl code=0`
-* `set_option gpu-context=android code=0`
-* `set_option hwdec=mediacodec-copy code=0`
-* `set_option target-prim=bt.709 code=0`
-* `set_option target-trc=gamma2.2 code=0`
-* `set_option tone-mapping=bt.2390 code=0`
-* `set_option tone-mapping-param=0.25 code=0`
-* `set_option gamut-mapping-mode=perceptual code=0`
-* `set_option hdr-compute-peak=yes code=0`
-* `set_option hdr-contrast-recovery=0.25 code=0`
-* `Initialized libplacebo v7.360.1`
-* `Using underlying hw-decoder 'hevc_mediacodec'`
-* `Using subtitle decoder pgssub`
-* `track-list/count=11`
-* `sid=3`
-* `VO: [gpu-next] 3840x2160 nv12`
-* 时间从 `1260` 持续推进。
-* 用户确认 SDR 测试正常，并已手动关闭。
+验证使用临时 spike APK 中的自编 JNI wrapper：`libyanamix_mpv_spike.so`，直接链接用户自建 `libmpv.so` 与 `libavcodec.so`。APK 未包含旧的第三方 `libplayer.so` wrapper。
 
-**SDR 属性观察**：
-
-* SDR tone-map 相关 option 均返回 `code=0`。
-* 测试日志中的 `video-out-params/primaries` 与 `video-out-params/gamma` 仍报告为 `bt.2020` / `pq`。因此本次只记录“选项被接受且人工 SDR gate 正常”，不把这些 property 解读为 Android 输出已经被 mpv property 证明为 `bt.709` / `gamma2.2`。
-
-### Android 关闭日志说明
-
-手动关闭或 surface 销毁后，结果文件中可能出现：
+为适配本次 zip 展开结构，spike 工程的 NDK include 路径指向：
 
 ```text
-surface_destroyed detach_surface=ok
-Error opening/initializing the VO window.
-Error opening/initializing the selected video_out (--vo) device.
+vendor/self-built-lgpl-arm64-v8a/mpv-install-android-arm64-v8a/include
 ```
 
-该日志发生在测试结束的 surface detach / Activity 关闭路径之后，不作为播放阶段 `gpu-next` 初始化失败判断。播放阶段已经记录 `VO: [gpu-next] 3840x2160 nv12`、`vo-configured=yes`、`time-pos` 持续推进，并由用户确认正常。
+## HDR 结果
 
-## Emby 字幕结论
+日志路径：
 
-* `default-*` media-kit 变体缺失 PGS decoder，不能满足 Yanamix Emby 字幕矩阵。
-* `jarnedemeulemeester/libmpv-android v1.0.0` 已验证 `hdmv_pgs_subtitle` 内封 PGS 字幕轨可由 `pgssub` 原生解码。
-* Emby `DeviceProfile` 不能为 SRT、WebVTT、ASS、SSA、PGS、VobSub、DVD Sub、DVB Sub 默认要求 `Encode` 或 burn-in。
-* 服务端转码仍可用于视频/音频交付，但不能作为这些字幕格式的渲染修复方案。
+```text
+shared/video-player/video-player-backend-mpv/build/spike-runtime/android-app/result-hdr-gpu-next-self-built-lgpl-android.txt
+```
 
-## Go / No-Go
+关键证据：
 
-**结论：Windows 与 Android Stage 6.1 native 渲染验证 Go。**
+```text
+spike=stage-6.1-android-self-built-lgpl-direct-jni profile=hdr
+artifact=self-built/libmpv-lgpl-android-arm64-v8a.zip sha256=7207F115CAF92CB902F3FD798A726CE0EF37F9448E9C2A41244D749BFE5E222D
+av_jni_set_java_vm=0
+set_option vo=gpu-next code=0
+set_option gpu-api=opengl code=0
+set_option gpu-context=android code=0
+set_option hwdec=mediacodec-copy code=0
+set_option target-colorspace-hint=yes code=0
+set_option hdr-compute-peak=no code=0
+mpv_initialize code=0
+loadfile code=0 url=<redacted>
+property label=file-loaded track-list/count=11
+property-change hwdec-current=mediacodec-copy
+property-change sid=3
+AO: [audiotrack] 48000Hz 5.1 6ch s16
+VO: [gpu-next] 3840x2160 nv12
+property-change time-pos=1260.000000
+property-change time-pos=1274.440000
+auto_close_observed=true
+```
 
-当前有效约束：
+HDR 色彩观察：
 
-* Windows 使用 `zhongfly/mpv-winbuild` + `--wid` child window + `vo=gpu-next` D3D11。
-* Android 使用 `jarnedemeulemeester/libmpv-android v1.0.0` + Java `Surface` `--wid` + `vo=gpu-next` OpenGL ES。
-* Android 的 `android-surface-size` 必须跟随实际 surface size 更新。
-* Android 当前 validated artifact 不是 LGPL-only native stack；生产发布必须处理 GPL/version3 义务，或替换为自建 LGPL-only 等价产物。
-* Linux 当前 Stage 6 仍不提供、不测试。
+```text
+property-change video-params/primaries=bt.2020
+property-change video-params/gamma=pq
+property label=video-reconfig video-out-params/primaries=bt.2020
+property label=video-reconfig video-out-params/gamma=pq
+```
 
-## 生产影响
+## SDR 结果
 
-* Android 当前 profile 应从 media-kit full 切换为 `jarnedemeulemeester/libmpv-android v1.0.0` 或等价自建产物。
-* Android `PlayerRenderPath` 仍是平台 surface；底层通过 Java `Surface` `--wid` 绑定。
-* Android `gpu-next` profile 使用 OpenGL ES：`vo=gpu-next`、`gpu-api=opengl`、`gpu-context=android`、`hwdec=mediacodec-copy`。
-* Android surface 生命周期必须处理 `surfaceChanged` 尺寸更新，否则可能出现画面比例错误。
-* 发布许可 gate 需要重新评估：`jarnedemeulemeester/libmpv-android v1.0.0` 的 FFmpeg 构建启用了 GPL/version3。
+日志路径：
 
-## 凭证文件
+```text
+shared/video-player/video-player-backend-mpv/build/spike-runtime/android-app/result-sdr-gpu-next-self-built-lgpl-android.txt
+```
 
-本地忽略的凭证路径：
+关键证据：
 
-* `shared/video-player/video-player-backend-mpv/build/spike-runtime/wid-win32/result-hdr-wid.txt`
-* `shared/video-player/video-player-backend-mpv/build/spike-runtime/wid-win32/result-sdr-wid.txt`
-* `shared/video-player/video-player-backend-mpv/build/spike-runtime/android-app/vendor/jarnedemeulemeester-v1.0.0/libmpv-release.aar`
-* `shared/video-player/video-player-backend-mpv/build/spike-runtime/android-app/result-hdr-gpu-next-jarnedemeulemeester-android.txt`
-* `shared/video-player/video-player-backend-mpv/build/spike-runtime/android-app/result-sdr-gpu-next-jarnedemeulemeester-android.txt`
-* `shared/video-player/video-player-backend-mpv/build/spike-runtime/android-app/android-hdr-gpu-next-jarnedemeulemeester-current.png`
-* `shared/video-player/video-player-backend-mpv/build/spike-runtime/android-app/android-sdr-gpu-next-jarnedemeulemeester-current.png`
+```text
+spike=stage-6.1-android-self-built-lgpl-direct-jni profile=sdr
+artifact=self-built/libmpv-lgpl-android-arm64-v8a.zip sha256=7207F115CAF92CB902F3FD798A726CE0EF37F9448E9C2A41244D749BFE5E222D
+av_jni_set_java_vm=0
+set_option vo=gpu-next code=0
+set_option gpu-api=opengl code=0
+set_option gpu-context=android code=0
+set_option hwdec=mediacodec-copy code=0
+set_option target-prim=bt.709 code=0
+set_option target-trc=gamma2.2 code=0
+set_option tone-mapping=bt.2390 code=0
+set_option tone-mapping-param=0.25 code=0
+set_option gamut-mapping-mode=perceptual code=0
+set_option hdr-compute-peak=yes code=0
+set_option hdr-contrast-recovery=0.25 code=0
+mpv_initialize code=0
+loadfile code=0 url=<redacted>
+property label=file-loaded track-list/count=11
+property-change hwdec-current=mediacodec-copy
+property-change sid=3
+AO: [audiotrack] 48000Hz 5.1 6ch s16
+VO: [gpu-next] 3840x2160 nv12
+property-change time-pos=1260.000000
+property-change time-pos=1277.443000
+auto_close_observed=true
+```
+
+SDR 色彩观察：
+
+```text
+property-change video-params/primaries=bt.2020
+property-change video-params/gamma=pq
+property label=video-reconfig video-out-params/primaries=bt.2020
+property label=video-reconfig video-out-params/gamma=pq
+```
+
+## 自动关闭说明
+
+本次 spike harness 按验证条件保留 30 秒自动关闭：
+
+* 触发条件：Activity native start 后延迟 `30000ms` 调用 `finish()`。
+* 目的：自动结束一次 HDR / SDR 真机验证，避免人工关闭影响记录。
+* 影响范围：仅 `build/spike-runtime/android-app` 临时 spike APK，不进入生产播放器后端。
+* 结果：HDR / SDR 日志均记录 `auto_close_observed=true`。
+
+由于播放初始化、demux 与首帧输出会占用启动时间，日志中可见的 `time-pos` 推进分别约为 HDR `14.44s`、SDR `17.443s`；同时两次均已进入真实播放链路并输出 `VO: [gpu-next] 3840x2160 nv12`。
+
+## 非阻塞观察项
+
+以下日志仍出现，但未阻止本轮 HDR / SDR 播放：
+
+```text
+set_option sub-hdr-peak=sdr code=-5
+set_option image-subs-hdr-peak=sdr code=-5
+pl_gpu_create_gl: OpenGL error: GL_INVALID_OPERATION
+libplacebo compiled without LittleCMS 2 support!
+hevc_mediacodec: Both surface and native_window are NULL
+```
+
+其中 `sub-hdr-peak` / `image-subs-hdr-peak` 返回 `code=-5` 表示当前 libmpv 对这两个选项未接受；`hevc_mediacodec` 的初始 surface 日志之后，播放器仍成功进入 `hwdec-current=mediacodec-copy` 和 `VO: [gpu-next]`。
+
+## 结论摘要
+
+* HTTPS/networking：通过，未再出现 protocol not found。
+* mpv 初始化：HDR / SDR 均 `mpv_initialize code=0`。
+* 媒体打开：HDR / SDR 均 `loadfile code=0`。
+* 真实轨道：HDR / SDR 均 `track-list/count=11`。
+* 视频输出：HDR / SDR 均 `VO: [gpu-next] 3840x2160 nv12`。
+* 硬解状态：HDR / SDR 均观察到 `hwdec-current=mediacodec-copy`。
+* 字幕轨：HDR / SDR 均观察到 `sid=3`，对应 `chs&eng` PGS 字幕。
+* 自动关闭：HDR / SDR 均 `auto_close_observed=true`。
+
+## Windows 验证
+
+
+**日期**：2026-06-13
+
+## 结论
+
+**Go：`Paxton-PKJ/libmpv` 自构建 LGPL `libmpv-lgpl-windows-x86_64.zip` 能在 Windows 端按 Stage 6.1 参数播放《星际穿越》，且本轮 `d3d11va` 硬解已成功启用。**
+
+HDR 与 SDR 各测试一次，均完成 libmpv 初始化、打开 Emby direct MKV URL、识别 11 条媒体轨、选中内封 PGS 字幕轨、使用 `gpu-next` + D3D11 输出 4K HEVC Main10 画面，并在视频输出配置后继续播放 30 秒自动关闭。
+
+本轮与上一版自建 Windows 产物的关键差异是：
+
+```text
+set_option gpu-api=d3d11 code=0
+set_option gpu-context=d3d11 code=0
+option_snapshot ... hwdec=d3d11va hwdec-current=d3d11va ...
+Using hardware decoding (d3d11va).
+VO: [gpu-next] 3840x2160 d3d11[p010]
+```
+
+因此，上一轮记录的 `d3d11va` 零拷贝硬解失败问题已由新构建产物修复。
+
+## 验证对象
+
+* 来源：`Paxton-PKJ/libmpv`
+* 当前附件：`C:\Users\52563\Downloads\libmpv-lgpl-windows-x86_64.zip`
+* 压缩包 SHA256：`A68E26D9F51682F43A10A994FCF610F55451B8201F3ABC0BF61E445435E3CC72`
+* `bin/libmpv-2.dll` SHA256：`3B74300892E3DCB956739597E6B4F8F0E0C087EBE9DEDFEC579CB6A8DB06537E`
+* 平台：Windows x86_64
+* 自建 runtime 展开目录：`shared/video-player/video-player-backend-mpv/build/spike-runtime/native/windows/self-built-lgpl-x86_64/`
+* 主要内容：
+  * `bin/libmpv-2.dll`
+  * FFmpeg LGPL 动态库：`avcodec-60.dll`、`avdevice-60.dll`、`avfilter-9.dll`、`avformat-60.dll`、`avutil-58.dll`、`swresample-4.dll`、`swscale-7.dll`
+  * `libplacebo-338.dll`
+  * `libshaderc_shared.dll`、`libspirv-cross-c-shared.dll`
+  * `libass-9.dll`、FreeType、FriBidi、HarfBuzz 等字幕依赖
+  * `include/mpv/*.h`
+
+## 环境
+
+* 渲染路径：Win32 top-level window HWND + libmpv `wid`
+* 测试 harness：`shared/video-player/video-player-backend-mpv/build/spike-runtime/wid-win32/mpv_wid_spike.exe`
+* 运行脚本：`shared/video-player/video-player-backend-mpv/build/spike-runtime/wid-win32/run_wid_spike.ps1`
+* 编译器：`C:\environments\msys64\ucrt64\bin\g++.exe`
+
+## 播放输入
+
+播放输入沿用 Stage 6.1 Windows 验证参数：
+
+* 媒体项：《星际穿越》
+* 起播点：`start=1260`，第 21 分钟
+* 来源：Emby `PlaybackInfo` 返回的 direct 原始 MKV URL
+* 输入协商结果：`source_delivery=direct`
+* 轨道计数：`video=1`、`audio=3`、`subtitle=7`
+* 请求 header 数量：`2`
+
+HDR 参数：
+
+```text
+vo=gpu-next
+gpu-api=d3d11
+gpu-context=d3d11
+hwdec=d3d11va
+target-colorspace-hint=yes
+hdr-compute-peak=no
+blend-subtitles=no
+sub-hdr-peak=sdr
+image-subs-hdr-peak=sdr
+```
+
+SDR 参数：
+
+```text
+vo=gpu-next
+gpu-api=d3d11
+gpu-context=d3d11
+hwdec=d3d11va
+target-prim=bt.709
+target-trc=gamma2.2
+tone-mapping=bt.2390
+tone-mapping-param=0.25
+gamut-mapping-mode=perceptual
+hdr-compute-peak=yes
+hdr-contrast-recovery=0.25
+blend-subtitles=no
+sub-hdr-peak=sdr
+image-subs-hdr-peak=sdr
+```
+
+## Harness 说明
+
+本次复测复用 `wid-win32` spike harness：
+
+* 脚本优先加载 `native/windows/self-built-lgpl-x86_64/bin/libmpv-2.dll`，并将该 `bin` 目录加入进程 `PATH`，满足 Windows DLL 依赖搜索规则。
+* harness 在 `vo-configured=yes` 后第一次采样到 `time-pos` 时记录 `playback_started`，再播放 30 秒后自动发送 `WM_CLOSE` 并记录 `auto_close_observed=true`。
+* harness 支持诊断用 `-Hwdec` / `-LogLevel` 参数；本轮正式 HDR / SDR 验证均使用默认值 `hwdec=d3d11va`、`LogLevel=info`。
+
+## HDR 结果
+
+日志路径：
+
+```text
+shared/video-player/video-player-backend-mpv/build/spike-runtime/wid-win32/result-hdr-wid-self-built-lgpl-windows.txt
+```
+
+关键证据：
+
+```text
+spike=stage-6.1-windows-wid profile=hdr
+set_option start=1260 code=0
+set_option wid=<HWND> code=0
+set_option vo=gpu-next code=0
+set_option gpu-api=d3d11 code=0
+set_option gpu-context=d3d11 code=0
+set_option hwdec=d3d11va code=0
+set_option target-colorspace-hint=yes code=0
+set_option hdr-compute-peak=no code=0
+mpv_initialize code=0
+loadfile code=0 url=<redacted>
+option_snapshot label=file-loaded ... gpu-api=d3d11 gpu-context=d3d11 hwdec=d3d11va hwdec-current=d3d11va ... sid=3 ...
+track_count=11
+track index=6 id=3 type=sub codec=hdmv_pgs_subtitle lang=zh-Hans title="chs&eng" selected=yes
+Using hardware decoding (d3d11va).
+AO: [wasapi] 96000Hz 7.1 8ch float
+VO: [gpu-next] 3840x2160 d3d11[p010]
+playback_started first_time_pos=1263.387 auto_close_after_ms=30000
+sample time-pos=1293.417000 ... hwdec-current=d3d11va vo-configured=yes ... sid=3 ...
+auto_close_observed=true elapsed_ms=30000 first_time_pos=1263.387 last_time_pos=1293.417
+summary profile=hdr saw_file_loaded=1 saw_video_reconfig=1 saw_first_time_pos=1 auto_close_observed=1
+```
+
+HDR 色彩观察：
+
+```text
+video-params/primaries=bt.2020
+video-params/gamma=pq
+video-out-params/primaries=bt.2020
+video-out-params/gamma=pq
+```
+
+## SDR 结果
+
+日志路径：
+
+```text
+shared/video-player/video-player-backend-mpv/build/spike-runtime/wid-win32/result-sdr-wid-self-built-lgpl-windows.txt
+```
+
+关键证据：
+
+```text
+spike=stage-6.1-windows-wid profile=sdr
+set_option start=1260 code=0
+set_option wid=<HWND> code=0
+set_option vo=gpu-next code=0
+set_option gpu-api=d3d11 code=0
+set_option gpu-context=d3d11 code=0
+set_option hwdec=d3d11va code=0
+set_option target-prim=bt.709 code=0
+set_option target-trc=gamma2.2 code=0
+set_option tone-mapping=bt.2390 code=0
+set_option tone-mapping-param=0.25 code=0
+set_option gamut-mapping-mode=perceptual code=0
+set_option hdr-compute-peak=yes code=0
+set_option hdr-contrast-recovery=0.25 code=0
+mpv_initialize code=0
+loadfile code=0 url=<redacted>
+option_snapshot label=file-loaded ... gpu-api=d3d11 gpu-context=d3d11 hwdec=d3d11va hwdec-current=d3d11va ... sid=3 ...
+track_count=11
+track index=6 id=3 type=sub codec=hdmv_pgs_subtitle lang=zh-Hans title="chs&eng" selected=yes
+Using hardware decoding (d3d11va).
+AO: [wasapi] 96000Hz 7.1 8ch float
+VO: [gpu-next] 3840x2160 d3d11[p010]
+playback_started first_time_pos=1261.802 auto_close_after_ms=30000
+sample time-pos=1291.832000 ... hwdec-current=d3d11va vo-configured=yes ... sid=3 ...
+auto_close_observed=true elapsed_ms=30000 first_time_pos=1261.802 last_time_pos=1291.832
+summary profile=sdr saw_file_loaded=1 saw_video_reconfig=1 saw_first_time_pos=1 auto_close_observed=1
+```
+
+SDR 属性观察：
+
+```text
+video-params/primaries=bt.2020
+video-params/gamma=pq
+video-out-params/primaries=bt.2020
+video-out-params/gamma=pq
+```
+
+SDR tone-map 相关 option 均被当前 libmpv 接受，但本次日志中的 `video-out-params` 仍报告 `bt.2020` / `pq`。因此本报告只把 SDR 结论限定为“SDR profile 参数被接受且播放链路通过”，不把 `video-out-params` 解读为已经由 mpv property 证明输出为 `bt.709` / `gamma2.2`。
+
+## 自动关闭说明
+
+本次 spike harness 按用户要求保留 30 秒自动关闭：
+
+* 触发条件：`vo-configured=yes` 后第一次采样到 `time-pos`，记录为 `playback_started`，随后经过 `30000ms` 发送 `WM_CLOSE`。
+* 目的：自动结束一次 HDR / SDR Windows 验证，避免人工关闭影响记录。
+* 影响范围：仅 `build/spike-runtime/wid-win32` 临时 spike 程序，不进入生产播放器后端。
+* 结果：HDR / SDR 日志均记录 `auto_close_observed=true`，且最终 `time-pos` 分别推进到 `1293.417` 与 `1291.832`。
+
+## 非阻塞观察项
+
+以下日志仍出现，但未阻止本轮 HDR / SDR 播放：
+
+```text
+set_option sub-hdr-peak=sdr code=-5
+set_option image-subs-hdr-peak=sdr code=-5
+libplacebo compiled without LittleCMS 2 support!
+```
+
+与上一版失败结论不同，本轮以下关键项均已进入成功路径：
+
+```text
+set_option gpu-api=d3d11 code=0
+set_option gpu-context=d3d11 code=0
+Using hardware decoding (d3d11va).
+VO: [gpu-next] 3840x2160 d3d11[p010]
+hwdec-current=d3d11va
+```
+
+## 结论摘要
+
+* DLL 加载：通过；需要将 self-built `bin` 目录加入进程 `PATH` 以解析依赖 DLL。
+* mpv 初始化：HDR / SDR 均 `mpv_initialize code=0`。
+* 媒体打开：HDR / SDR 均 `loadfile code=0`。
+* 真实轨道：HDR / SDR 均 `track_count=11`。
+* 视频输出：HDR / SDR 均 `VO: [gpu-next] 3840x2160 d3d11[p010]`。
+* 硬解：HDR / SDR 均 `Using hardware decoding (d3d11va)`，且 `hwdec-current=d3d11va`。
+* 字幕轨：HDR / SDR 均选中 `sid=3`，`chs&eng` PGS 字幕。
+* 播放推进：HDR `1263.387 -> 1293.417`；SDR `1261.802 -> 1291.832`。
+* 自动关闭：HDR / SDR 均 `auto_close_observed=true`。
+* 结论：新版 Windows 自建 LGPL libmpv 产物通过 Stage 6.1 Windows `--wid` HDR / SDR 播放验证，并恢复 D3D11VA 零拷贝硬解路径。

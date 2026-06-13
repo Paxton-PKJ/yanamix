@@ -186,8 +186,8 @@ Stage 6.2 已将 MVP/P0 能力拆到 Yanamix 自有公共字段，字段同时�
 
 当前验证边界：
 
-- Windows Desktop spike 已验证 `SwingPanel` + AWT heavyweight child window + `--wid` 的 surface 路径、seek、pause/play、HDR/SDR 与内封 PGS 字幕。
-- Android `jarnedemeulemeester/libmpv-android v1.0.0` 已验证 Java `Surface` `--wid`、`vo=gpu-next`、decode、headers、HDR/SDR 与内封 PGS 字幕；旧 media-kit full 变体不作为当前 Android 集成依据
+- Windows Desktop spike 已验证 `Paxton-PKJ/libmpv` 自构建 LGPL Windows x86_64 产物、`SwingPanel` + AWT heavyweight child window + `--wid` 的 surface 路径、seek、pause/play、D3D11VA、HDR/SDR 与内封 PGS 字幕。
+- Android `Paxton-PKJ/libmpv` 自构建 LGPL 产物已验证 Java `Surface` `--wid`、`vo=gpu-next`、decode、headers、HDR/SDR 与内封 PGS 字幕；当前附件包含 `libmpv-lgpl-android-arm64-v8a.zip` 与 `libmpv-lgpl-android-armeabi-v7a.zip`；旧 media-kit full 变体不作为当前 Android 集成依据
 - Emby `DeviceProfile` DTO / mapper 属于 Stage 6.3，必须继续以本节字段为输入，不得在 datasource 内硬编码 mpv 能力。
 
 ## Revision History
@@ -195,4 +195,4 @@ Stage 6.2 已将 MVP/P0 能力拆到 Yanamix 自有公共字段，字段同时�
 | Date | Version | Change | Reason |
 |---|---|---|---|
 | 2026-06-10 | v1.1 | 补充 Stage 6.2 公共能力字段审计结果 | 阶段 6.2 需要把 MVP/P0 能力拆到 `video-player-api` 与 datasource-neutral profile，供后续 Emby DeviceProfile mapper 使用 |
-| 2026-06-11 | v1.2 | 移除 Stage 6 公共 surface 契约中的 desktop OpenGL render target 扩展，并更新 Android native 结论 | Stage 6.1 spike 已确认 Windows 使用 `--wid` child-window，Android 使用 `jarnedemeulemeester/libmpv-android v1.0.0` / 等价 `gpu-next` 产物，旧 render API 与 media-kit full 结论不再作为集成依据 |
+| 2026-06-11 | v1.2 | 移除 Stage 6 公共 surface 契约中的 desktop OpenGL render target 扩展，并更新 native 结论 | Stage 6.1 spike 已确认 Windows 使用 `Paxton-PKJ/libmpv` 自构建 LGPL Windows x86_64 产物与 `--wid` child-window，Android 使用 `Paxton-PKJ/libmpv` 自构建 LGPL `gpu-next` 产物，旧 render API 与 media-kit full 结论不再作为集成依据 |

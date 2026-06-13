@@ -10,33 +10,31 @@ Stage 6 默认后端已改为 mpv。进入 native backend 时，必须先固定 
 
 当前 Stage 6.1 验证结论：
 
-- Windows 使用 `zhongfly/mpv-winbuild`，并使用 `--wid` child window 渲染。
-- Android 使用 `jarnedemeulemeester/libmpv-android v1.0.0`，并使用 Java `Surface` `--wid` 渲染。
+- Windows 使用 `Paxton-PKJ/libmpv` 自构建 LGPL Windows x86_64 产物，并使用 `--wid` child window 渲染。
+- Android 使用 `Paxton-PKJ/libmpv` 自构建 LGPL 产物，并使用 Java `Surface` `--wid` 渲染。
 - Android 已验证 `vo=gpu-next`、libplacebo、PGS 字幕原生渲染、HDR/SDR。
 - Linux 暂不提供也不测试。
 - Emby 能力矩阵中的字幕必须由 libmpv 原生渲染，不要求服务器转码或烧录字幕。
 
 ## 决策
 
-- Windows native 来源为 `zhongfly/mpv-winbuild` 的 LGPL 产物；Stage 6 Windows surface 绑定为 `--wid` child window。
-- Android 当前验证来源为 `jarnedemeulemeester/libmpv-android v1.0.0`；Stage 6 Android surface 绑定为 Java `Surface` `--wid`。
+- Windows native 来源为 `Paxton-PKJ/libmpv` 自构建 LGPL Windows x86_64 产物；Stage 6 Windows surface 绑定为 `--wid` child window。
+- Android 当前验证来源为 `Paxton-PKJ/libmpv` 自构建 LGPL 产物；Stage 6 Android surface 绑定为 Java `Surface` `--wid`。
 - Android `gpu-next` profile 使用 `vo=gpu-next`、`gpu-api=opengl`、`gpu-context=android`、`hwdec=mediacodec-copy`。
 - Android `android-surface-size` 必须跟随真实 surface size 更新。
 - Linux 当前 Stage 6 不提供 libmpv runtime，也不做真实播放测试；不把 Linux render API 作为当前 Stage 6 gate。
 - `video-player-backend-mpv` 的当前 profile 必须声明：
   - Windows: `MpvDesktopRenderBinding.WindowId`
-  - Android: `MpvNativeArtifact.JarnedemeulemeesterLibmpvAndroidGpuNext`
+  - Android: `MpvNativeArtifact.PaxtonPkjLibmpvAndroidLgplGpuNext`
   - Linux: `nativeRuntimeProvided=false`
 - mpv playback profile 必须把 SRT、WebVTT、ASS、SSA、PGS、VobSub、DVD Sub、DVB Sub 声明为 libmpv 可原生渲染的字幕能力；不得为这些格式生成 `BurnInRequired` / `Encode` 作为默认要求。
 - native binding 未接入时，默认 engine 必须返回显式 `PlayerError.BackendFailure` 或对应显式错误，不得伪造 fake player 成功。
 
 ## License Gate
 
-- `jarnedemeulemeester/libmpv-android v1.0.0` 的 AAR wrapper 项目声明 MIT license。
-- 该仓库构建脚本中的 FFmpeg 配置启用 `--enable-gpl --enable-version3`。
-- 因此 Android 当前验证产物不能被记录为 LGPL-only native stack。
-- 若发布策略要求 LGPL-only，必须自建等价 Android libmpv 产物，并重新通过 `gpu-next`、PGS 字幕、HDR/SDR 验证。
-- 若继续采用该 AAR 发布，必须接受并处理 GPL/version3 发布义务。
+- Android 当前验证产物记录为 `Paxton-PKJ/libmpv` 自构建 LGPL native stack。
+- Windows 当前验证产物记录为 `Paxton-PKJ/libmpv` 自构建 LGPL native stack。
+- arm64-v8a 产物已通过 `gpu-next`、PGS 字幕、HDR/SDR 验证；`armeabi-v7a` 产物已提供，生产接入时仍需补设备覆盖记录。
 
 ## 否决的替代方案
 
@@ -56,8 +54,7 @@ Stage 6 默认后端已改为 mpv。进入 native backend 时，必须先固定 
 
 成本:
 
-- Android 发布许可 gate 需要重新评估，不能沿用 LGPL-only 结论。
-- Android minSdk 受当前 AAR 的 `minSdk=26` 约束，或需自建兼容产物。
+- Android native packaging 需要按 zip 结构装配 `libmpv.so`、FFmpeg LGPL 动态库、`libplacebo.so` 与 headers。
 - Windows `--wid` 绑定需要 desktop UI 提供重量级 child window surface。
 - Linux 后续恢复时需要单独补 native runtime sourcing、surface binding、打包和真实播放验证。
 
@@ -67,8 +64,8 @@ Stage 6.4+ 至少验证：
 
 - `video-player-backend-mpv` 已 include 且可构建。
 - `MpvMediaPlayerFactory` 暴露为 `MediaPlayerFactory` 实现。
-- Windows profile 记录 `zhongfly/mpv-winbuild` LGPL 来源与 `--wid` child-window surface。
-- Android profile 记录 `jarnedemeulemeester/libmpv-android v1.0.0`、Java `Surface` `--wid`、`gpu-next`、license gate。
+- Windows profile 记录 `Paxton-PKJ/libmpv` 自构建 LGPL Windows x86_64 来源与 `--wid` child-window surface。
+- Android profile 记录 `Paxton-PKJ/libmpv` 自构建 LGPL 产物、Java `Surface` `--wid`、`gpu-next`、ABI 与 packaging gate。
 - Linux profile 记录为当前不提供 runtime，默认不宣称可用播放能力。
 - Emby DeviceProfile mapper 对 mpv profile 生成字幕 `Embed` / `External` / `Hls` 能力，不为 mpv 字幕矩阵生成 `Encode`。
 - native binding 未接入时，mpv player 命令返回显式错误，不伪造成功。

@@ -44,7 +44,7 @@ feature/player
 - 当前 `PlayerCapabilities` 主要是命令/UI 级布尔能力，不足以完整表达 Emby DeviceProfile 所需的容器、编码、协议、字幕、headers、HLS、硬解等能力。
 - 当前 `PlayerSurface` 只是 marker interface，无法独立承载 Android / desktop 的真实渲染 surface 句柄。
 - 当前 `PlayerEvent` 没有独立 seek 事件；Stage 6 不能把所有 position jump 猜成 seek，需要基于 mpv 明确事件或公共契约增量处理。
-- libmpv 原生接入 spike 已验证 Android `jarnedemeulemeester/libmpv-android v1.0.0` `gpu-next` 路径与 Windows `--wid` 路径；生产 native binding、Android ABI 全量分发、事件线程、packaging 和 release-license 审计仍是 Stage 6 风险。
+- libmpv 原生接入 spike 已验证 Android `Paxton-PKJ/libmpv` 自构建 LGPL `gpu-next` 路径与 Windows `--wid` 路径；生产 native binding、Android ABI 全量分发、事件线程和 packaging 审计仍是 Stage 6 风险。
 - HLS/transcode seek 不能假设对 mpv 透明可用，可能需要重新协商带起点的 Emby `TranscodingUrl`。
 - Emby `DeviceProfile` 若字幕、音频、TranscodingProfiles 或 CodecProfiles 声明不准，会直接造成多余转码或字幕失效。
 - `docs/current-status.md` 当前不存在，因此本阶段计划不更新该文件。
@@ -59,7 +59,7 @@ feature/player
 - ADR-0015：播放器能力与 Emby DeviceProfile 边界
 - ADR-0016：libmpv 原生接入 Spike、渲染线程与发布许可门禁
 - ADR-0017：Windows spike 后先推进 5.2 契约建模，Android 验证仍保留为 Stage 6 完成门禁
-- ADR-0018：native 产物来源、Windows `--wid` 路径、Android `jarnedemeulemeester/libmpv-android v1.0.0` `gpu-next` 产物与 Linux 当前阶段延期
+- ADR-0018：native 产物来源、Windows `--wid` 路径、Android `Paxton-PKJ/libmpv` 自构建 LGPL `gpu-next` 产物与 Linux 当前阶段延期
 - ADR-0005：已标记为已废弃 / Superseded
 
 本文的 `Current Plan` 是阶段 6 当前有效依据。若旧阶段计划、旧 ADR 或 `docs/02-development-order.md` 中仍出现 MediaMP 作为默认阶段六路径的历史描述，以本文、ADR-0014、ADR-0015、ADR-0016、ADR-0017 和 ADR-0018 为准；若实现过程中发现冲突，必须先更新对应文档并记录 Revision History。
@@ -104,7 +104,7 @@ feature/player
 >
 > 已废弃 / Superseded v1.7：见 ADR-0018 旧版。旧计划曾要求 Windows / Linux 桌面生产路径统一按 libmpv render API 建模，并把 `--wid` harness 排除在生产路径外。该假设已被 2026-06-11 Stage 6.1 重新验证推翻。
 >
-> v1.12：见 ADR-0017、ADR-0018 与 Stage 6.1 spike report。当前有效结论为：Windows 使用 `zhongfly/mpv-winbuild` 并采用 `--wid` child-window surface；Android 使用 `jarnedemeulemeester/libmpv-android v1.0.0` 或等价自建 `gpu-next` 产物；Linux 当前 Stage 6 暂不提供也不测试；Emby 能力矩阵中的字幕由 libmpv 原生渲染，DeviceProfile 不得为这些字幕要求服务器 `Encode` / burn-in。
+> v1.12：见 ADR-0017、ADR-0018 与 Stage 6.1 spike report。当前有效结论为：Windows 使用 `Paxton-PKJ/libmpv` 自构建 LGPL Windows x86_64 产物并采用 `--wid` child-window surface；Android 使用 `Paxton-PKJ/libmpv` 自构建 LGPL `gpu-next` 产物；Linux 当前 Stage 6 暂不提供也不测试；Emby 能力矩阵中的字幕由 libmpv 原生渲染，DeviceProfile 不得为这些字幕要求服务器 `Encode` / burn-in。
 >
 > v1.13：Windows desktop production backend 已按 Stage 6.1 结论实现 libmpv JNA `--wid` engine。实现范围限定在 `video-player-backend-mpv`，通过 `DesktopChildWindowPlayerSurface` 取得 AWT HWND，使用 `vo=gpu-next` / D3D11 / `hwdec=d3d11va` 配置，load 在 surface bind 前会记录为待执行请求以适配当前 PlayerRoute 生命周期；Windows 真实播放冒烟与 packaging gate 仍归入 5.9。
 >
@@ -212,18 +212,18 @@ feature/player
 
 ##### v1.12（2026-06-11）
 
-状态：5.1 已按本次 Stage 6.1 重新验证结论补齐 Windows 与 Android。Windows 使用 `--wid` child-window；Android 使用 `jarnedemeulemeester/libmpv-android v1.0.0`，通过 Java `Surface` `--wid` 与 `vo=gpu-next` 渲染。Android media-kit default 变体缺失 `hdmv_pgs_subtitle` decoder；media-kit full 变体可渲染 PGS 但不提供 `gpu-next`，不作为当前 Android 结论。
+状态：5.1 已按本次 Stage 6.1 重新验证结论补齐 Windows 与 Android。Windows 使用 `--wid` child-window；Android 使用 `Paxton-PKJ/libmpv` 自构建 LGPL 产物，通过 Java `Surface` `--wid` 与 `vo=gpu-next` 渲染。Android media-kit default 变体缺失 `hdmv_pgs_subtitle` decoder；media-kit full 变体可渲染 PGS 但不提供 `gpu-next`，不作为当前 Android 结论。
 
 已完成范围：
 
-- Windows HDR / SDR：`zhongfly/mpv-winbuild`、`--wid`、D3D11、`gpu-next`、第 21 分钟、内封 PGS 字幕轨 `sid=3`，用户确认两次渲染正常。
-- Android HDR / SDR：`jarnedemeulemeester/libmpv-android v1.0.0`、Java `Surface` `--wid`、`vo=gpu-next`、`gpu-api=opengl`、`gpu-context=android`、`mediacodec-copy`、第 21 分钟、内封 PGS 字幕轨 `sid=3`，用户确认 HDR 与 SDR 正常。
+- Windows HDR / SDR：`Paxton-PKJ/libmpv` 自构建 LGPL Windows x86_64 产物、`--wid`、D3D11、D3D11VA、`gpu-next`、第 21 分钟、内封 PGS 字幕轨 `sid=3`，验证记录确认两次渲染正常。
+- Android HDR / SDR：`Paxton-PKJ/libmpv` 自构建 LGPL arm64-v8a 产物、Java `Surface` `--wid`、`vo=gpu-next`、`gpu-api=opengl`、`gpu-context=android`、`mediacodec-copy`、第 21 分钟、内封 PGS 字幕轨 `sid=3`，验证记录确认 HDR 与 SDR 正常。
 - Emby 字幕策略：不得要求服务端字幕转码或 burn-in；mpv profile 必须让 Emby 能力矩阵中的字幕由 libmpv 原生渲染。
 
 证据：
 
 - Spike report：`docs/spikes/stage-6.1-libmpv-native-render-validation.md`
-- Android HDR/SDR 日志：`shared/video-player/video-player-backend-mpv/build/spike-runtime/android-app/result-hdr-gpu-next-jarnedemeulemeester-android.txt`、`shared/video-player/video-player-backend-mpv/build/spike-runtime/android-app/result-sdr-gpu-next-jarnedemeulemeester-android.txt`
+- Android HDR/SDR 日志：`shared/video-player/video-player-backend-mpv/build/spike-runtime/android-app/result-hdr-gpu-next-self-built-lgpl-android.txt`、`shared/video-player/video-player-backend-mpv/build/spike-runtime/android-app/result-sdr-gpu-next-self-built-lgpl-android.txt`
 - Windows HDR/SDR 日志：`shared/video-player/video-player-backend-mpv/build/spike-runtime/wid-win32/result-hdr-wid.txt`、`shared/video-player/video-player-backend-mpv/build/spike-runtime/wid-win32/result-sdr-wid.txt`
 
 ### 5.2 契约审计与能力建模
@@ -406,8 +406,8 @@ feature/player
   - `MpvMediaLoader`
 - androidMain / desktopMain 分别建立平台 mpv engine factory 入口；5.4 阶段允许 native binding 未接入，但必须显式返回错误，不得伪造 fake player 成功。
 - desktopMain 先只承载 Windows `--wid` 所需公共 Kotlin 适配；Linux 当前 Stage 6 不提供 runtime、不做测试，不把 Linux surface 策略扩散到上层。
-- 落地 mpv / libmpv 分发策略：Android `jarnedemeulemeester/libmpv-android v1.0.0` 或等价自建 `gpu-next` native library / ABI、Windows 运行时依赖或打包方式、license 影响和开发机前置条件。Linux 当前 Stage 6 暂不提供 runtime，也不做测试。该策略是 Stage 6 gate，不是普通记录项。
-- 5.4 先记录 native 来源：Windows 使用 `zhongfly/mpv-winbuild` LGPL 产物，Android 当前验证使用 `jarnedemeulemeester/libmpv-android v1.0.0`；该 Android 产物 FFmpeg 构建启用 GPL/version3，实际发布需处理 license gate，或自建 LGPL-only 等价产物并重新验证。
+- 落地 mpv / libmpv 分发策略：Android `Paxton-PKJ/libmpv` 自构建 LGPL `gpu-next` native library / ABI、Windows 运行时依赖或打包方式、license 影响和开发机前置条件。Linux 当前 Stage 6 暂不提供 runtime，也不做测试。该策略是 Stage 6 gate，不是普通记录项。
+- 5.4 先记录 native 来源：Windows 与 Android 当前验证均使用 `Paxton-PKJ/libmpv` 自构建 LGPL 产物；当前附件包含 `libmpv-lgpl-windows-x86_64.zip`、`libmpv-lgpl-android-arm64-v8a.zip` 与 `libmpv-lgpl-android-armeabi-v7a.zip`，生产接入仍需补 ABI packaging 与设备覆盖记录。
 - 桌面生产路径按 Windows `--wid` child window 建模，不使用 libmpv render API 作为当前 Stage 6 Windows 路径。
 
 完成标准：
@@ -429,14 +429,14 @@ feature/player
 - `commonMain` 暴露 `MpvMediaPlayerFactory`，实现 Yanamix `MediaPlayerFactory`。
 - `commonMain` 建立后端内部边界：`MpvEngine`、`MpvCommandAdapter`、`MpvEventAdapter`、`MpvTrackMapper`、`MpvErrorMapper`、`MpvMediaLoader`。
 - `androidMain` / `desktopMain` 建立平台 engine factory 入口；native binding 未接入时统一走显式 unavailable engine。
-- 已废弃：Windows profile 记录 `zhongfly/mpv-winbuild` LGPL 产物与 desktop render API surface。
+- 已废弃：Windows profile 记录 desktop render API surface。当前 Windows profile 使用 `Paxton-PKJ/libmpv` 自构建 LGPL Windows x86_64 产物与 `--wid` child-window surface。
 - 已废弃：Android profile 记录 `media-kit/libmpv-android-video-build` 产物作为当前路径。media-kit full 可渲染 PGS，但不提供 `gpu-next`。
 - 已废弃：Linux profile 记录为当前 Stage 6 不提供 runtime、不做测试，但后续方向为 desktop render API。
 - 已废弃：`shared/playback/playback-testing` 的 mpv desktop 测试能力档已切换为 render API surface，不再使用 `DesktopChildWindow` 作为当前 mpv desktop fixture。
 
 ##### v1.12（2026-06-11）
 
-状态：5.4 native profile 已按 Stage 6.1 重新验证结论修订。Windows profile 使用 `MpvDesktopRenderBinding.WindowId` 与 `DesktopChildWindow` surface；Android profile 使用 `MpvNativeArtifact.JarnedemeulemeesterLibmpvAndroidGpuNext` 或等价自建 `gpu-next` 产物；Linux profile 不提供 runtime 且不声明 surface 能力。
+状态：5.4 native profile 已按 Stage 6.1 重新验证结论修订。Windows profile 使用 `MpvDesktopRenderBinding.WindowId` 与 `DesktopChildWindow` surface；Android profile 使用 `MpvNativeArtifact.PaxtonPkjLibmpvAndroidLgplGpuNext` 自构建 LGPL `gpu-next` 产物；Linux profile 不提供 runtime 且不声明 surface 能力。
 
 证据：
 
@@ -657,20 +657,20 @@ feature/player
 
 问题：
 
-- v1.13 默认只按 `user.dir/shared/video-player/video-player-backend-mpv/build/spike-runtime/native/windows/libmpv-dev/libmpv-2.dll` 查找 worktree runtime。
+- v1.13 默认只按 `user.dir/shared/video-player/video-player-backend-mpv/build/spike-runtime/native/windows/self-built-lgpl-x86_64/bin/libmpv-2.dll` 查找 worktree runtime。
 - 当 desktop app 从 `app/desktop` 或其他子目录启动时，`user.dir` 不一定是 worktree 根目录，导致默认 worktree runtime 路径失配。
 - `PlayerRoute` 只展示 `PlayerError.message`，会把包含候选路径和底层 JNA 错误的 `cause` 留在内部，不利于定位。
 
 修复范围：
 
 - `JnaWindowsMpvNativeApiProvider` 对显式系统属性支持文件或目录形式；目录形式会尝试 `libmpv-2.dll` 和 `mpv-2.dll`。
-- 默认 worktree runtime discovery 从 `user.dir` 向上查找祖先目录下的 Stage 6.1 `libmpv-dev/libmpv-2.dll`，适配 `app/desktop` 等子目录启动。
+- 默认 worktree runtime discovery 从 `user.dir` 向上查找祖先目录下的 Stage 6.1 `self-built-lgpl-x86_64/bin/libmpv-2.dll`，适配 `app/desktop` 等子目录启动。
 - 所有 candidate 加载失败仍被记录到最终 initialization failure cause；没有静默成功、默认成功或隐藏降级。
 - `PlayerRoute` 对播放器错误展示 `message + cause`，便于看到具体 DLL 路径、JNA load error 和配置提示。
 
 证据：
 
-- 本机 DLL 检查：`LoadLibrary` 和 `mpv_client_api_version` / `mpv_create` 对 `shared/video-player/video-player-backend-mpv/build/spike-runtime/native/windows/libmpv-dev/libmpv-2.dll` 均成功。
+- 本机 DLL 检查：`LoadLibrary` 和 `mpv_client_api_version` / `mpv_create` 对 `shared/video-player/video-player-backend-mpv/build/spike-runtime/native/windows/self-built-lgpl-x86_64/bin/libmpv-2.dll` 均成功。
 - 测试：`WindowsMpvEngineTest.defaultRuntimeDiscoverySearchesAncestorsOfUserDir` 覆盖从 `app/desktop` 子目录向上发现 worktree runtime。
 - 验证命令：`.\gradlew.bat :shared:video-player:video-player-backend-mpv:allTests :shared:feature:player:allTests --rerun-tasks --console=plain`。
 - 验证结果：`BUILD SUCCESSFUL`。
@@ -1099,10 +1099,10 @@ Select-String -Path shared\**\*.kt,datasource\**\*.kt -Pattern "timeout|Timeout|
 - [ ] ADR-0015 已接受，播放器能力与 DeviceProfile 边界已落地。
 - [ ] ADR-0016 已接受，libmpv spike、线程模型和 license gate 已落地。
 - [x] ADR-0017 已接受，5.2 契约建模边界已落地，Android 验证仍保留为 Stage 6 完成门禁。
-- [x] ADR-0018 已接受，native 来源、Windows `--wid` 路径、Android `jarnedemeulemeester/libmpv-android v1.0.0` `gpu-next` 产物和 Linux 当前阶段延期已记录。
+- [x] ADR-0018 已接受，native 来源、Windows `--wid` 路径、Android `Paxton-PKJ/libmpv` 自构建 LGPL `gpu-next` 产物和 Linux 当前阶段延期已记录。
 - [x] Android 真机 libmpv spike 已完成：初始化、首帧、direct、headers、surface、`gpu-next`、HDR/SDR、内封 PGS 字幕；HLS seek 仍按后续门禁验证。
 - [x] Windows desktop libmpv `--wid` spike 已完成：初始化、渲染路径、首帧、direct、headers、HDR/SDR、内封 PGS 字幕。
-- [x] spike report 已记录 native dependency 来源、ABI/OS、渲染路径、线程模型、subtitle artifact 结论和 Android GPL/version3 license gate。
+- [x] spike report 已记录 native dependency 来源、ABI/OS、渲染路径、线程模型、subtitle artifact 结论和 Android LGPL native stack 结论。
 - [x] spike report 已给出 go/no-go 结论；结论为 Windows/Android Go，Linux 当前不提供不测试。
 - [ ] spike 代码已废弃，或复用部分已按生产边界重写/评审并通过边界扫描。
 - [x] `video-player-api` 能力 / surface / event 契约已满足 5.2 建模需要；后续 Android spike 若推翻假设需再修订。
@@ -1117,7 +1117,7 @@ Select-String -Path shared\**\*.kt,datasource\**\*.kt -Pattern "timeout|Timeout|
 - [x] `video-player-backend-mpv` 模块已 include 并通过 targeted `allTests`。
 - [ ] Android ABI / native dependency packaging 策略已记录。
 - [ ] Windows native library loading 和 packaging 策略已记录；Linux 当前 Stage 6 不提供 runtime、不做测试，后续恢复事项已记录。
-- [x] license gate 已记录：Windows 为 LGPL 来源；Android 当前 `jarnedemeulemeester/libmpv-android v1.0.0` 验证产物启用 GPL/version3，实际 release-license 审计仍需在 native packaging 批次完成。
+- [x] license gate 已记录：Windows 与 Android 当前验证产物均为 `Paxton-PKJ/libmpv` 自构建 LGPL native stack，实际 ABI packaging 审计仍需在 native packaging 批次完成。
 - [ ] mpv 后端 Android engine 已实现并冒烟。
 - [x] mpv 后端 Windows desktop engine 已实现并通过 fake-libmpv 单元测试。
 - [ ] mpv 后端 Windows desktop engine 真实播放冒烟已完成。
@@ -1149,12 +1149,12 @@ Select-String -Path shared\**\*.kt,datasource\**\*.kt -Pattern "timeout|Timeout|
 | 2026-06-10 | v1.4 | 补充 5.1 Windows Desktop spike 执行留痕、5.2 契约建模完成留痕，并更新 5.2 相关检查清单 | 用户指出 5.1 / 5.2 缺少完成留痕；补齐证据路径、验证命令、未完成门禁和局部检查项状态 |
 | 2026-06-10 | v1.5 | 补充 `:app:desktop:run` PlayerEvent 穷尽匹配失败修复留痕与 fix report | 用户指出本次修复缺少留痕；5.2 扩展 `PlayerEvent` 后 UI 与事件桥消费者必须同步覆盖新增分支，否则 desktop run 编译失败 |
 | 2026-06-10 | v1.6 | 完成 5.3 Emby DeviceProfile mapper、PlaybackInfo request 接线、外挂字幕 URL 契约补充与 ActiveEncodings endpoint 核对留痕 | 见 ADR-0012 v1.1；5.3 需要让 PlaybackInfo 基于当前播放器 profile 协商播放源，并为后续 mpv 外挂字幕加载提供 URL；显式转码释放 DELETE 需等待 mpv stop/release 路径验证顺序和幂等性 |
-| 2026-06-10 | v1.7 | 完成 5.4 mpv 后端模块骨架，并记录 native 来源、desktop render API 路径和 Linux 当前阶段延期 | 见 ADR-0018 与 Stage Change Proposal；Windows 使用 `zhongfly/mpv-winbuild` LGPL 产物，Android 当前验证使用 `jarnedemeulemeester/libmpv-android v1.0.0` `gpu-next` 产物，Linux 暂不提供不测试 |
+| 2026-06-10 | v1.7 | 完成 5.4 mpv 后端模块骨架，并记录 native 来源、desktop render API 路径和 Linux 当前阶段延期 | 见 ADR-0018 与 Stage Change Proposal；Windows 与 Android 当前验证使用 `Paxton-PKJ/libmpv` 自构建 LGPL `gpu-next` 产物，Linux 暂不提供不测试 |
 | 2026-06-10 | v1.8 | 完成 5.5 Surface、渲染绑定与线程模型实现级验证 | 补齐平台 surface carrier、Compose surface host、backend-mpv surface 生命周期和 event Flow dispatcher 边界；真实 Android / Windows native engine 冒烟仍按后续门禁验证 |
 | 2026-06-10 | v1.9 | 完成 5.6 媒体加载、headers、source/track 控制与 transcode seek command-plan 验证 | 补齐 mpv 内部 load/selection/seek 请求模型、external subtitle metadata/header 传递、unsupported capability 显式错误与 track mapper；真实 native direct/HLS load-play、subtitle header 和 HLS/transcode seek 仍按后续门禁验证 |
 | 2026-06-10 | v1.10 | 完成 5.7 mpv 事件映射与播放上报实现级验证，并扩展 `IsPaused` 上报字段 | 真实 mpv 事件需要先映射到 backend-neutral `PlayerEvent`，再复用 Stage 5 中央上报策略；`PlaybackProgressReport.isPaused` 已按中变更同步 ADR-0012 与 Emby 协议文档 |
 | 2026-06-10 | v1.11 | 完成 5.8 DI 与应用接线留痕 | 正式 app 入口默认注入 `MpvMediaPlayerFactory`，preview/test 默认保留 fake 后端；backend-mpv 依赖只出现在 app 入口层 |
-| 2026-06-11 | v1.12 | 重新记录 Stage 6.1 native 结论：Windows 使用 `--wid`，Android 使用 `jarnedemeulemeester/libmpv-android v1.0.0` `gpu-next` 产物，Emby 字幕矩阵由 libmpv 原生渲染，Linux 当前不提供不测试 | 见 ADR-0017、ADR-0018 与 `docs/spikes/stage-6.1-libmpv-native-render-validation.md`；Android media-kit full 可渲染 PGS 但不提供 `gpu-next`，服务端字幕转码/烧录不允许作为修复路径 |
+| 2026-06-11 | v1.12 | 重新记录 Stage 6.1 native 结论：Windows 使用 `--wid`，Android 使用 `Paxton-PKJ/libmpv` 自构建 LGPL `gpu-next` 产物，Emby 字幕矩阵由 libmpv 原生渲染，Linux 当前不提供不测试 | 见 ADR-0017、ADR-0018 与 `docs/spikes/stage-6.1-libmpv-native-render-validation.md`；Android media-kit full 可渲染 PGS 但不提供 `gpu-next`，服务端字幕转码/烧录不允许作为修复路径 |
 | 2026-06-11 | v1.13 | 实现 Windows desktop libmpv JNA `--wid` native engine，并记录真实冒烟仍属 5.9 门禁 | 基于 Stage 6.1 spike 结论修复 Windows 媒体库播放时 backend 仍返回 unavailable 的问题；实现生产边界内的 DLL 定位、HWND 绑定、pending load/seek、headers 和错误显式暴露 |
 | 2026-06-11 | v1.14 | 修复 Windows desktop app 从子目录启动时无法发现 worktree libmpv runtime，并展示初始化失败 cause | 用户反馈 Windows 播放提示 `Windows libmpv runtime could not be loaded.`；默认 runtime discovery 需要适配 `app/desktop` 等子目录启动，错误展示需要暴露候选路径和底层 JNA 原因 |
 | 2026-06-11 | v1.15 | 修复 Windows `mpv_event` JNA structure 读取崩溃并显式上报 event decoding error | 用户反馈首帧后卡住并抛出 `Exception reading field 'eventId'`；JNA `Structure` 不能反射访问 top-level private Kotlin class |

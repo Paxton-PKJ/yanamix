@@ -8,11 +8,10 @@ Stage 6 要求在生产环境后端能够真实宣告 Emby 播放能力之前，
 
 当前已验证的要求如下：
 
-* **Windows 构建版本**：使用 `zhongfly/mpv-winbuild`。
+* **Windows 构建版本**：使用 `Paxton-PKJ/libmpv` 自构建 LGPL Windows x86_64 产物。
 * **Windows 渲染方式**：使用 `--wid` 子窗口（Child Window）。
-* **Android 构建版本**：使用 `jarnedemeulemeester/libmpv-android v1.0.0`。
+* **Android 构建版本**：使用 `Paxton-PKJ/libmpv` 自构建 LGPL 产物。
 * **Android 渲染方式**：使用 Java `Surface` `--wid`，并使用 `vo=gpu-next`。
-* **Android 旧 media-kit 结论**：`default-*` 缺失 PGS decoder；`full-*` 可渲染 PGS，但 mpv 0.36 构建不提供 `vo=gpu-next`。
 * **Linux 支持状态**：在 Stage 6 中不提供且不进行测试。
 * **Emby 字幕矩阵格式**：必须由 libmpv 进行原生渲染，不允许通过服务端字幕转码（Transcode）或烧录（Burn-in）来实现。
 
@@ -20,29 +19,28 @@ Stage 6 要求在生产环境后端能够真实宣告 Emby 播放能力之前，
 
 原生构件的选择和表面绑定直接影响到 `video-player-backend-mpv`、`PlayerSurface` 契约、Emby `DeviceProfile` 的生成、原生打包以及 Stage 6 的验证门禁。
 
-media-kit `full-*` 变体解决了 PGS 字幕，但不满足 Android `gpu-next` 目标。`jarnedemeulemeester/libmpv-android v1.0.0` 同时提供 mpv 0.41、libplacebo、`vo=gpu-next` 与 PGS 字幕解码，是本次 Android native spike 的当前有效结论。
+media-kit `full-*` 变体解决了 PGS 字幕，但不满足 Android `gpu-next` 目标。`Paxton-PKJ/libmpv` 自构建 LGPL 产物提供 libplacebo、`vo=gpu-next` 与 PGS 字幕解码，是本次 Android native spike 的当前有效结论。
 
 ### 备选方案（Options）
 
-1. 保持旧版 Windows/Linux render API 计划。
-2. 使用 Windows `--wid`、Android media-kit `full-*`，将 Linux 排除在 Stage 6 之外。
-3. **（采用）** 使用 Windows `--wid`、Android `jarnedemeulemeester/libmpv-android v1.0.0` + `gpu-next`，将 Linux 排除在 Stage 6 之外，并要求 libmpv 进行原生字幕渲染。
-4. 将 Windows 和 Android 拆分为独立的播放器后端。
-5. 针对 Android 默认 libmpv 无法解码的字幕格式，要求 Emby 进行字幕转码或烧录。
+1. 使用 Windows `--wid`、Android media-kit `full-*`，将 Linux 排除在 Stage 6 之外。
+2. **（采用）** 使用 Windows `Paxton-PKJ/libmpv` 自构建 LGPL Windows x86_64 产物 + `--wid`，Android `Paxton-PKJ/libmpv` 自构建 LGPL `gpu-next` 产物，将 Linux 排除在 Stage 6 之外，并要求 libmpv 进行原生字幕渲染。
+3. 将 Windows 和 Android 拆分为独立的播放器后端。
+4. 针对 Android 默认 libmpv 无法解码的字幕格式，要求 Emby 进行字幕转码或烧录。
 
 ### 最终决策（Decision）
 
-采用方案 3。
+采用方案 2。
 
 Stage 6.4+ 将在 `video-player-backend-mpv` 中记录原生配置文件的决策：
 
-* **Windows**: `zhongfly/mpv-winbuild` + `MpvDesktopRenderBinding.WindowId`。
-* **Android**: `jarnedemeulemeester/libmpv-android v1.0.0` + `MpvNativeArtifact.JarnedemeulemeesterLibmpvAndroidGpuNext`。
+* **Windows**: `Paxton-PKJ/libmpv` 自构建 LGPL Windows x86_64 产物。
+* **Android**: `Paxton-PKJ/libmpv` 自构建 LGPL 产物。
 * **Linux**: 在 Stage 6 中无运行时，亦无实际播放测试。
 
 mpv 播放配置文件必须包含对以下格式的原生字幕渲染能力：SRT、WebVTT、ASS、SSA、PGS、VobSub、DVD Sub 以及 DVB Sub。生产环境的 `DeviceProfile` 生成逻辑绝不能针对这些格式请求 `Encode`（转码）。
 
-`jarnedemeulemeester/libmpv-android v1.0.0` 的 FFmpeg 构建启用了 GPL/version3。发布阶段必须处理该 license gate；如需 LGPL-only 发布，需要自建等价 Android libmpv 产物并重新验证。
+`Paxton-PKJ/libmpv` 自构建 LGPL 产物已通过 arm64-v8a Android HDR / SDR `gpu-next` 验证；当前附件还提供 `armeabi-v7a` 产物，生产接入时需补 ABI packaging 与设备覆盖记录。
 
 ### 影响范围（Impact）
 
@@ -79,7 +77,7 @@ mpv 播放配置文件必须包含对以下格式的原生字幕渲染能力：S
 * [x] 更新 Stage 6.1 技术调研报告 (Spike Report)
 * [x] 更新阶段后续跟进事项 (Stage Follow-ups)
 * [x] 更新 mpv 运行时配置文件及表面能力测试 (Runtime Profile & Surface Capability Tests)
-* [ ] **Stage 6.5+**: Android 原生绑定切换到 `jarnedemeulemeester/libmpv-android v1.0.0` 或等价自建 `gpu-next` 产物
-* [ ] **Stage 6.5+**: 处理 Android GPL/version3 license gate；如需 LGPL-only，补自建产物验证
+* [ ] **Stage 6.5+**: Android 原生绑定切换到 `Paxton-PKJ/libmpv` 自构建 LGPL `gpu-next` 产物
+* [ ] **Stage 6.5+**: 补 Android ABI packaging 与 `armeabi-v7a` 设备覆盖记录
 * [ ] **Stage 6.5+**: 实现 Windows `--wid` 原生绑定
 * [ ] **后续阶段**: 决定并验证 Linux 原生运行时的来源、表面绑定及打包方案
