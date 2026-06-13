@@ -1,0 +1,680 @@
+package me.paxton.yanamix.videoplayer.backend.mpv
+
+import android.util.Log
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.time.Duration.Companion.seconds
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import me.paxton.yanamix.videoplayer.api.AndroidPlayerSurface
+import me.paxton.yanamix.videoplayer.api.PlayerBufferingState
+import me.paxton.yanamix.videoplayer.api.PlayerPosition
+import me.paxton.yanamix.videoplayer.api.PlayerState
+import me.paxton.yanamix.videoplayer.api.PlayerSurfaceHandle
+import me.paxton.yanamix.videoplayer.api.PlayerSurfaceRequest
+import me.paxton.yanamix.videoplayer.api.PlaybackSpeed
+
+internal class AndroidMpvEngineFactory(
+    private val nativeApiProvider: AndroidMpvNativeApiProvider = JniAndroidMpvNativeApiProvider(),
+) : MpvEngineFactory {
+    override val runtimeProfile: MpvRuntimeProfile = androidMpvRuntimeProfile()
+
+    override fun createEngine(): MpvEngine = AndroidMpvEngine(nativeApiProvider = nativeApiProvider)
+}
+
+internal class AndroidMpvEngine(
+    private val nativeApiProvider: AndroidMpvNativeApiProvider = JniAndroidMpvNativeApiProvider(),
+    private val logSink: AndroidMpvLogSink = AndroidMpvLogSink.androidLog,
+    private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
+) : MpvEngine {
+    private val eventFlow = MutableSharedFlow<MpvEngineEvent>()
+    private val mutex = Mutex()
+    private val eventLoopActive = AtomicBoolean(false)
+
+    private var nativeApi: AndroidMpvNativeApi? = null
+    private var handle: Long = 0L
+    private var coreInitialized: Boolean = false
+    private var eventJob: Job? = null
+    private var activeSurfaceHandle: PlayerSurfaceHandle? = null
+    private var activeSurfaceRef: Long = 0L
+    private var pendingLoad: MpvLoadRequest? = null
+    private var pendingSeek: MpvSeekRequest? = null
+    private var pendingExternalSubtitles: List<MpvExternalSubtitle> = emptyList()
+    private var currentLoad: MpvLoadRequest? = null
+    private var desiredPaused: Boolean = true
+    private var fileLoaded: Boolean = false
+    private var lastPositionSeconds: Double = 0.0
+    private var lastDurationSeconds: Double? = null
+
+    override val events: Flow<MpvEngineEvent> = eventFlow.asSharedFlow()
+
+    override suspend fun initialize(): MpvEngineResult<Unit> = mutex.withLock {
+        if (handle != 0L) return@withLock success()
+        val api = nativeApiProvider.load().getOrElse {
+            return@withLock failure(
+                operation = MpvEngineOperation.Initialize,
+                message = "Android libmpv runtime could not be loaded.",
+                cause = it.message ?: it::class.qualifiedName,
+            )
+        }
+        val createdHandle = try {
+            api.create()
+        } catch (error: RuntimeException) {
+            return@withLock failure(
+                operation = MpvEngineOperation.Initialize,
+                message = "mpv_create failed before returning a handle.",
+                cause = error.message,
+            )
+        }
+        if (createdHandle == 0L) {
+            return@withLock failure(
+                operation = MpvEngineOperation.Initialize,
+                message = "mpv_create returned a null handle.",
+            )
+        }
+
+        nativeApi = api
+        handle = createdHandle
+        for ((name, value) in androidMpvInitialOptions()) {
+            val result = setOptionStringLocked(MpvEngineOperation.Initialize, name, value)
+            if (result is MpvEngineResult.Failure) {
+                destroyFailedInitializationLocked(api, createdHandle)
+                return@withLock result
+            }
+        }
+        success()
+    }
+
+    override suspend fun load(request: MpvLoadRequest): MpvEngineResult<Unit> = mutex.withLock {
+        val initialized = requireInitializedLocked(MpvEngineOperation.Load)
+        if (initialized is MpvEngineResult.Failure) return@withLock initialized
+        currentLoad = request
+        fileLoaded = false
+        pendingSeek = null
+        if (activeSurfaceRef == 0L) {
+            pendingLoad = request
+            return@withLock success()
+        }
+        val coreResult = initializeCoreLocked()
+        if (coreResult is MpvEngineResult.Failure) return@withLock coreResult
+        executeLoadLocked(request)
+    }
+
+    override suspend fun play(): MpvEngineResult<Unit> = mutex.withLock {
+        desiredPaused = false
+        setPropertyStringLocked(MpvEngineOperation.Play, "pause", "no")
+    }
+
+    override suspend fun pause(): MpvEngineResult<Unit> = mutex.withLock {
+        desiredPaused = true
+        setPropertyStringLocked(MpvEngineOperation.Pause, "pause", "yes")
+    }
+
+    override suspend fun stop(): MpvEngineResult<Unit> = mutex.withLock {
+        desiredPaused = true
+        fileLoaded = false
+        pendingLoad = null
+        pendingSeek = null
+        pendingExternalSubtitles = emptyList()
+        commandLocked(MpvEngineOperation.Stop, arrayOf("stop"))
+    }
+
+    override suspend fun seek(request: MpvSeekRequest): MpvEngineResult<Unit> = mutex.withLock {
+        if (!fileLoaded) {
+            if (currentLoad == null && pendingLoad == null) {
+                return@withLock failure(
+                    operation = MpvEngineOperation.Seek,
+                    message = "Cannot seek before a media load has been accepted by mpv.",
+                )
+            }
+            pendingSeek = request
+            return@withLock success()
+        }
+        executeSeekLocked(request)
+    }
+
+    override suspend fun selectAudioTrack(selection: MpvTrackSelection): MpvEngineResult<Unit> = mutex.withLock {
+        setPropertyStringLocked(MpvEngineOperation.SelectAudioTrack, "aid", selection.trackId)
+    }
+
+    override suspend fun selectSubtitleTrack(selection: MpvSubtitleSelection): MpvEngineResult<Unit> = mutex.withLock {
+        val externalSubtitle = selection.externalSubtitle
+        if (externalSubtitle != null) {
+            addExternalSubtitleLocked(externalSubtitle, select = true)
+        } else {
+            setPropertyStringLocked(
+                operation = MpvEngineOperation.SelectSubtitleTrack,
+                name = "sid",
+                value = selection.trackId ?: "no",
+            )
+        }
+    }
+
+    override suspend fun selectVideoTrack(selection: MpvTrackSelection): MpvEngineResult<Unit> = mutex.withLock {
+        setPropertyStringLocked(MpvEngineOperation.SelectVideoTrack, "vid", selection.trackId)
+    }
+
+    override suspend fun selectSource(selection: MpvSourceSelection): MpvEngineResult<Unit> =
+        load(selection.request)
+
+    override suspend fun setPlaybackSpeed(speed: PlaybackSpeed): MpvEngineResult<Unit> = mutex.withLock {
+        setPropertyStringLocked(MpvEngineOperation.SetPlaybackSpeed, "speed", speed.rate.toString())
+    }
+
+    override suspend fun bindSurface(request: PlayerSurfaceRequest): MpvEngineResult<PlayerSurfaceHandle> =
+        mutex.withLock {
+            val initialized = requireInitializedLocked(MpvEngineOperation.BindSurface)
+            if (initialized is MpvEngineResult.Failure) return@withLock initialized
+            val surface = request.surface as? AndroidPlayerSurface
+                ?: return@withLock failure(
+                    operation = MpvEngineOperation.BindSurface,
+                    message = "Android mpv --wid requires AndroidPlayerSurface.",
+                )
+            val api = nativeApi ?: return@withLock notInitialized(MpvEngineOperation.BindSurface)
+            val currentHandle = handle.takeIf { it != 0L }
+                ?: return@withLock notInitialized(MpvEngineOperation.BindSurface)
+            request.preferredSize?.let { size ->
+                val sizeResult = setOptionStringLocked(
+                    operation = MpvEngineOperation.BindSurface,
+                    name = "android-surface-size",
+                    value = "${size.width}x${size.height}",
+                )
+                if (sizeResult is MpvEngineResult.Failure) return@withLock sizeResult
+            }
+            val surfaceRef = try {
+                api.bindAndroidSurface(currentHandle, surface.surface)
+            } catch (error: RuntimeException) {
+                return@withLock failure(
+                    operation = MpvEngineOperation.BindSurface,
+                    message = "Android libmpv surface could not be bound.",
+                    cause = error.message,
+                )
+            }
+            if (surfaceRef < 0) {
+                return@withLock nativeFailure(MpvEngineOperation.BindSurface, "set option wid", surfaceRef.toInt())
+            }
+            val previousSurfaceRef = activeSurfaceRef
+            activeSurfaceRef = surfaceRef
+            val coreResult = initializeCoreLocked()
+            if (coreResult is MpvEngineResult.Failure) {
+                api.deleteSurfaceRef(surfaceRef)
+                activeSurfaceRef = 0L
+                activeSurfaceHandle = null
+                return@withLock coreResult
+            }
+            if (previousSurfaceRef != 0L) {
+                api.deleteSurfaceRef(previousSurfaceRef)
+            }
+            val handle = PlayerSurfaceHandle("android-surface:$surfaceRef")
+            activeSurfaceHandle = handle
+            pendingLoad?.let { load ->
+                val loadResult = executeLoadLocked(load)
+                if (loadResult is MpvEngineResult.Failure) return@withLock loadResult
+            }
+            MpvEngineResult.Success(handle)
+        }
+
+    override suspend fun unbindSurface(handle: PlayerSurfaceHandle): MpvEngineResult<Unit> = mutex.withLock {
+        if (activeSurfaceHandle == handle) {
+            nativeApi?.deleteSurfaceRef(activeSurfaceRef)
+            activeSurfaceRef = 0L
+            activeSurfaceHandle = null
+        }
+        success()
+    }
+
+    override suspend fun release(): MpvEngineResult<Unit> {
+        val releasePlan = mutex.withLock {
+            val api = nativeApi
+            val currentHandle = handle
+            val currentSurfaceRef = activeSurfaceRef
+            val currentEventJob = eventJob
+            nativeApi = null
+            handle = 0L
+            coreInitialized = false
+            activeSurfaceHandle = null
+            activeSurfaceRef = 0L
+            pendingLoad = null
+            pendingSeek = null
+            pendingExternalSubtitles = emptyList()
+            currentLoad = null
+            fileLoaded = false
+            eventLoopActive.set(false)
+            if (api != null && currentHandle != 0L) {
+                api.wakeup(currentHandle)
+            }
+            AndroidReleasePlan(api, currentHandle, currentSurfaceRef, currentEventJob)
+        }
+        releasePlan.eventJob?.cancelAndJoin()
+        releasePlan.api?.let { api ->
+            try {
+                if (releasePlan.surfaceRef != 0L) {
+                    api.deleteSurfaceRef(releasePlan.surfaceRef)
+                }
+                if (releasePlan.handle != 0L) {
+                    api.terminateDestroy(releasePlan.handle)
+                }
+            } catch (error: RuntimeException) {
+                return failure(
+                    operation = MpvEngineOperation.Release,
+                    message = "Failed to release Android libmpv runtime.",
+                    cause = error.message,
+                )
+            }
+        }
+        scope.cancel()
+        return success()
+    }
+
+    private suspend fun consumeEvents(api: AndroidMpvNativeApi, currentHandle: Long) {
+        try {
+            while (currentCoroutineContext().isActive && eventLoopActive.get()) {
+                val event = try {
+                    api.waitEvent(currentHandle)
+                } catch (error: RuntimeException) {
+                    eventFlow.emit(eventProcessingFailure(error))
+                    continue
+                }
+                if (event == null) continue
+                if (event.eventId == AndroidMpvConstants.EventNone && !eventLoopActive.get()) break
+                val events = mutex.withLock { processEventLocked(event) }
+                for (mapped in events) {
+                    eventFlow.emit(mapped)
+                }
+            }
+        } catch (error: CancellationException) {
+            throw error
+        }
+    }
+
+    private fun eventProcessingFailure(error: Throwable): MpvEngineEvent.Error = MpvEngineEvent.Error(
+        MpvEngineFailure(
+            operation = MpvEngineOperation.Initialize,
+            message = "Android libmpv event processing failed.",
+            cause = error.message ?: error::class.qualifiedName,
+        ),
+    )
+
+    private fun processEventLocked(event: AndroidMpvNativeEvent): List<MpvEngineEvent> = buildList {
+        when (event.eventId) {
+            AndroidMpvConstants.EventNone -> Unit
+            AndroidMpvConstants.EventShutdown -> add(MpvEngineEvent.State(PlayerState.Stopped))
+            AndroidMpvConstants.EventStartFile -> add(MpvEngineEvent.State(PlayerState.Loading))
+            AndroidMpvConstants.EventFileLoaded -> {
+                fileLoaded = true
+                pendingLoad = null
+                add(MpvEngineEvent.State(if (desiredPaused) PlayerState.Ready else PlayerState.Playing))
+                currentLoad?.sourceId?.let { add(MpvEngineEvent.Source(it)) }
+                currentLoad?.let { load ->
+                    addAll(applyInitialTrackSelectionLocked(load))
+                    add(MpvEngineEvent.Tracks(load.tracks, load.selectedTracks))
+                }
+                val selectedSubtitleTrackId = currentLoad?.selectedTracks?.subtitleTrackId
+                pendingExternalSubtitles.forEach { subtitle ->
+                    if (subtitle.trackId == selectedSubtitleTrackId) return@forEach
+                    val addResult = addExternalSubtitleLocked(subtitle, select = false)
+                    if (addResult is MpvEngineResult.Failure) {
+                        add(MpvEngineEvent.Error(addResult.failure))
+                    }
+                }
+                pendingExternalSubtitles = emptyList()
+                pendingSeek?.let { seek ->
+                    val seekResult = executeSeekLocked(seek)
+                    if (seekResult is MpvEngineResult.Failure) {
+                        add(MpvEngineEvent.Error(seekResult.failure))
+                    }
+                }
+            }
+            AndroidMpvConstants.EventVideoReconfig -> Unit
+            AndroidMpvConstants.EventSeek -> add(MpvEngineEvent.State(PlayerState.Buffering))
+            AndroidMpvConstants.EventPlaybackRestart -> {
+                pendingSeek?.let { seek ->
+                    pendingSeek = null
+                    add(MpvEngineEvent.SeekCompleted(positionFromSeconds(seek.position.position.inWholeMilliseconds / 1000.0)))
+                }
+                add(MpvEngineEvent.State(if (desiredPaused) PlayerState.Paused else PlayerState.Playing))
+            }
+            AndroidMpvConstants.EventLogMessage -> logSink.log(event)
+            AndroidMpvConstants.EventEndFile -> add(endFileEvent(event))
+            AndroidMpvConstants.EventPropertyChange -> propertyEvent(event)?.let(::add)
+            AndroidMpvConstants.EventQueueOverflow -> add(
+                MpvEngineEvent.Error(
+                    MpvEngineFailure(
+                        operation = MpvEngineOperation.Initialize,
+                        message = "Android libmpv event queue overflowed before the backend could drain it.",
+                    ),
+                ),
+            )
+        }
+    }
+
+    private fun propertyEvent(event: AndroidMpvNativeEvent): MpvEngineEvent? {
+        if (event.dataType != AndroidMpvConstants.DataProperty) return null
+        return when (event.propertyName) {
+            "time-pos" -> {
+                lastPositionSeconds = event.doubleValue
+                MpvEngineEvent.Position(positionFromSeconds(event.doubleValue))
+            }
+            "duration" -> {
+                lastDurationSeconds = event.doubleValue
+                null
+            }
+            "pause" -> {
+                desiredPaused = event.booleanValue
+                if (fileLoaded) {
+                    MpvEngineEvent.State(if (event.booleanValue) PlayerState.Paused else PlayerState.Playing)
+                } else {
+                    null
+                }
+            }
+            "paused-for-cache" -> MpvEngineEvent.Buffering(
+                PlayerBufferingState(isBuffering = event.booleanValue),
+            )
+            else -> null
+        }
+    }
+
+    private fun endFileEvent(event: AndroidMpvNativeEvent): MpvEngineEvent {
+        fileLoaded = false
+        pendingExternalSubtitles = emptyList()
+        val reason = when (event.endFileReason) {
+            AndroidMpvConstants.EndFileReasonEof -> MpvEndFileReason.Completed
+            AndroidMpvConstants.EndFileReasonStop,
+            AndroidMpvConstants.EndFileReasonQuit,
+            -> MpvEndFileReason.Stopped
+            else -> MpvEndFileReason.Error
+        }
+        return MpvEngineEvent.EndFile(
+            reason = reason,
+            position = positionFromSeconds(lastPositionSeconds),
+            failure = if (reason == MpvEndFileReason.Error) {
+                MpvEngineFailure(
+                    operation = MpvEngineOperation.Load,
+                    message = "mpv ended playback with an error.",
+                    cause = event.error.takeIf { it != 0 }?.let { nativeApi?.errorString(it) ?: "mpv error $it" },
+                )
+            } else {
+                null
+            },
+        )
+    }
+
+    private fun executeLoadLocked(request: MpvLoadRequest): MpvEngineResult<Unit> {
+        val headerResult = setOptionStringLocked(
+            operation = MpvEngineOperation.Load,
+            name = "http-header-fields",
+            value = request.httpHeaders.toMpvHttpHeaderFields(),
+        )
+        if (headerResult is MpvEngineResult.Failure) return headerResult
+        val pauseResult = setPropertyStringLocked(
+            operation = MpvEngineOperation.Load,
+            name = "pause",
+            value = if (desiredPaused) "yes" else "no",
+        )
+        if (pauseResult is MpvEngineResult.Failure) return pauseResult
+
+        currentLoad = request
+        pendingLoad = null
+        fileLoaded = false
+        pendingExternalSubtitles = request.externalSubtitles
+        return commandAsyncLocked(
+            operation = MpvEngineOperation.Load,
+            replyUserdata = LoadCommandReplyUserdata,
+            args = arrayOf("loadfile", request.uri, "replace"),
+        )
+    }
+
+    private fun executeSeekLocked(request: MpvSeekRequest): MpvEngineResult<Unit> {
+        pendingSeek = request
+        return commandLocked(
+            operation = MpvEngineOperation.Seek,
+            args = arrayOf(
+                "seek",
+                request.position.position.inWholeMilliseconds.div(1000.0).toString(),
+                "absolute",
+                "exact",
+            ),
+        )
+    }
+
+    private fun addExternalSubtitleLocked(
+        subtitle: MpvExternalSubtitle,
+        select: Boolean,
+    ): MpvEngineResult<Unit> = commandLocked(
+        operation = MpvEngineOperation.SelectSubtitleTrack,
+        args = buildList {
+            add("sub-add")
+            add(subtitle.url)
+            add(if (select) "select" else "auto")
+            add(subtitle.displayName ?: subtitle.trackId)
+            subtitle.language?.let(::add)
+        }.toTypedArray(),
+    )
+
+    private fun applyInitialTrackSelectionLocked(load: MpvLoadRequest): List<MpvEngineEvent.Error> = buildList {
+        load.selectedTracks.videoTrackId?.let { trackId ->
+            val result = setPropertyStringLocked(MpvEngineOperation.SelectVideoTrack, "vid", trackId)
+            if (result is MpvEngineResult.Failure) add(MpvEngineEvent.Error(result.failure))
+        }
+        load.selectedTracks.audioTrackId?.let { trackId ->
+            val result = setPropertyStringLocked(MpvEngineOperation.SelectAudioTrack, "aid", trackId)
+            if (result is MpvEngineResult.Failure) add(MpvEngineEvent.Error(result.failure))
+        }
+        load.selectedTracks.subtitleTrackId?.let { trackId ->
+            val externalSubtitle = load.externalSubtitles.firstOrNull { it.trackId == trackId }
+            val result = if (externalSubtitle != null) {
+                addExternalSubtitleLocked(externalSubtitle, select = true)
+            } else {
+                setPropertyStringLocked(MpvEngineOperation.SelectSubtitleTrack, "sid", trackId)
+            }
+            if (result is MpvEngineResult.Failure) add(MpvEngineEvent.Error(result.failure))
+        }
+    }
+
+    private fun commandLocked(operation: MpvEngineOperation, args: Array<String>): MpvEngineResult<Unit> {
+        val api = nativeApi ?: return notInitialized(operation)
+        val currentHandle = handle.takeIf { it != 0L } ?: return notInitialized(operation)
+        return try {
+            val code = api.command(currentHandle, args)
+            if (code < 0) nativeFailure(operation, args.firstOrNull() ?: "mpv command", code) else success()
+        } catch (error: RuntimeException) {
+            failure(operation, "Android libmpv command failed.", error.message)
+        }
+    }
+
+    private fun commandAsyncLocked(
+        operation: MpvEngineOperation,
+        replyUserdata: Long,
+        args: Array<String>,
+    ): MpvEngineResult<Unit> {
+        val api = nativeApi ?: return notInitialized(operation)
+        val currentHandle = handle.takeIf { it != 0L } ?: return notInitialized(operation)
+        return try {
+            val code = api.commandAsync(currentHandle, replyUserdata, args)
+            if (code < 0) nativeFailure(operation, args.firstOrNull() ?: "mpv async command", code) else success()
+        } catch (error: RuntimeException) {
+            failure(operation, "Android libmpv async command failed.", error.message)
+        }
+    }
+
+    private fun setOptionStringLocked(
+        operation: MpvEngineOperation,
+        name: String,
+        value: String,
+    ): MpvEngineResult<Unit> {
+        val api = nativeApi ?: return notInitialized(operation)
+        val currentHandle = handle.takeIf { it != 0L } ?: return notInitialized(operation)
+        return try {
+            val code = api.setOptionString(currentHandle, name, value)
+            if (code < 0) nativeFailure(operation, "set option $name", code) else success()
+        } catch (error: RuntimeException) {
+            failure(operation, "Android libmpv option $name could not be set.", error.message)
+        }
+    }
+
+    private fun setPropertyStringLocked(
+        operation: MpvEngineOperation,
+        name: String,
+        value: String,
+    ): MpvEngineResult<Unit> {
+        val api = nativeApi ?: return notInitialized(operation)
+        val currentHandle = handle.takeIf { it != 0L } ?: return notInitialized(operation)
+        return try {
+            val code = api.setPropertyString(currentHandle, name, value)
+            if (code < 0) nativeFailure(operation, "set property $name", code) else success()
+        } catch (error: RuntimeException) {
+            failure(operation, "Android libmpv property $name could not be set.", error.message)
+        }
+    }
+
+    private fun initializeCoreLocked(): MpvEngineResult<Unit> {
+        if (coreInitialized) return success()
+        val api = nativeApi ?: return notInitialized(MpvEngineOperation.Initialize)
+        val currentHandle = handle.takeIf { it != 0L } ?: return notInitialized(MpvEngineOperation.Initialize)
+        for (property in androidMpvObservedProperties) {
+            val code = api.observeProperty(currentHandle, property.userdata, property.name, property.format)
+            if (code < 0) {
+                destroyFailedInitializationLocked(api, currentHandle)
+                return nativeFailure(
+                    operation = MpvEngineOperation.Initialize,
+                    action = "observe property ${property.name}",
+                    code = code,
+                )
+            }
+        }
+        val logCode = api.requestLogMessages(currentHandle, AndroidMpvLogLevel)
+        if (logCode < 0) {
+            destroyFailedInitializationLocked(api, currentHandle)
+            return nativeFailure(
+                operation = MpvEngineOperation.Initialize,
+                action = "mpv_request_log_messages",
+                code = logCode,
+            )
+        }
+        val initCode = api.initialize(currentHandle)
+        if (initCode < 0) {
+            destroyFailedInitializationLocked(api, currentHandle)
+            return nativeFailure(
+                operation = MpvEngineOperation.Initialize,
+                action = "mpv_initialize",
+                code = initCode,
+            )
+        }
+        coreInitialized = true
+        eventLoopActive.set(true)
+        eventJob = scope.launch { consumeEvents(api, currentHandle) }
+        return success()
+    }
+
+    private fun requireInitializedLocked(operation: MpvEngineOperation): MpvEngineResult<Unit> =
+        if (nativeApi != null && handle != 0L) success() else notInitialized(operation)
+
+    private fun destroyFailedInitializationLocked(api: AndroidMpvNativeApi, currentHandle: Long) {
+        try {
+            api.terminateDestroy(currentHandle)
+        } finally {
+            nativeApi = null
+            handle = 0L
+            coreInitialized = false
+            eventLoopActive.set(false)
+        }
+    }
+
+    private fun positionFromSeconds(seconds: Double): PlayerPosition = PlayerPosition(
+        position = seconds.seconds,
+        duration = lastDurationSeconds?.seconds,
+    )
+
+    private fun nativeFailure(
+        operation: MpvEngineOperation,
+        action: String,
+        code: Int,
+    ): MpvEngineResult.Failure = failure(
+        operation = operation,
+        message = "$action failed with mpv error $code.",
+        cause = nativeApi?.errorString(code),
+    )
+
+    private fun notInitialized(operation: MpvEngineOperation): MpvEngineResult.Failure = failure(
+        operation = operation,
+        message = "Android libmpv engine is not initialized.",
+    )
+
+    private fun <T> success(value: T): MpvEngineResult.Success<T> = MpvEngineResult.Success(value)
+    private fun success(): MpvEngineResult.Success<Unit> = success(Unit)
+
+    private fun failure(
+        operation: MpvEngineOperation,
+        message: String,
+        cause: String? = null,
+    ): MpvEngineResult.Failure = MpvEngineResult.Failure(
+        MpvEngineFailure(
+            operation = operation,
+            message = message,
+            cause = cause,
+        ),
+    )
+
+    private data class AndroidReleasePlan(
+        val api: AndroidMpvNativeApi?,
+        val handle: Long,
+        val surfaceRef: Long,
+        val eventJob: Job?,
+    )
+
+    private data class ObservedProperty(
+        val userdata: Long,
+        val name: String,
+        val format: Int,
+    )
+
+    private companion object {
+        const val LoadCommandReplyUserdata = 2001L
+        const val AndroidMpvLogLevel = "info"
+
+        val androidMpvObservedProperties = listOf(
+            ObservedProperty(1L, "time-pos", AndroidMpvConstants.FormatDouble),
+            ObservedProperty(2L, "duration", AndroidMpvConstants.FormatDouble),
+            ObservedProperty(3L, "pause", AndroidMpvConstants.FormatFlag),
+            ObservedProperty(4L, "paused-for-cache", AndroidMpvConstants.FormatFlag),
+        )
+    }
+}
+
+internal fun androidMpvInitialOptions(): List<Pair<String, String>> = listOf(
+    "config" to "no",
+    "terminal" to "no",
+    "force-window" to "yes",
+    "opengl-es" to "yes",
+    "vo" to "gpu-next",
+    "gpu-api" to "opengl",
+    "gpu-context" to "android",
+    "hwdec" to "mediacodec-copy",
+    "blend-subtitles" to "no",
+    "sub-hdr-peak" to "sdr",
+    "image-subs-hdr-peak" to "sdr",
+    "pause" to "yes",
+)
+
+internal fun interface AndroidMpvLogSink {
+    fun log(message: AndroidMpvNativeEvent)
+
+    companion object {
+        val androidLog = AndroidMpvLogSink { message ->
+            val text = message.logText?.trimEnd().orEmpty()
+            Log.i("Yanamix mpv", "[${message.logLevel}][${message.logPrefix}] $text")
+        }
+    }
+}

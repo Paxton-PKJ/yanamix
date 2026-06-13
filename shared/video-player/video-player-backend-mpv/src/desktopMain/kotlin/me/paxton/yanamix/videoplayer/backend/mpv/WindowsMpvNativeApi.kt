@@ -132,10 +132,10 @@ internal class JnaWindowsMpvNativeApiProvider(
             "video-player",
             "video-player-backend-mpv",
             "build",
-            "spike-runtime",
-            "native",
-            "windows",
-            "libmpv-dev",
+            "generated",
+            "libmpv",
+            "windows-x86_64",
+            "bin",
             "libmpv-2.dll",
         )
         return userDirAncestors()

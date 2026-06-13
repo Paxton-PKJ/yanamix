@@ -137,6 +137,8 @@ feature/player
 > v1.27：继续修复 v1.26 后 PGS 仍被服务端烧录的问题。复测日志仍显示 mpv 收到 9.6Mbps H.264/AAC 转码源且 `sid=no`，且用户粘贴日志中未出现 PlaybackInfo response 摘要；当前有效假设是 PlaybackInfo 省略 `MaxStreamingBitrate` 后 Emby 使用服务端默认 streaming bitrate，拒绝高码率直连/直流源。现在按官方 `PlaybackInfoRequest.MaxStreamingBitrate` int64 字段设置 `Long.MAX_VALUE`，并同步写入 query/body 与请求摘要日志，表达 Yanamix/mpv 不施加客户端码率 ceiling，避免默认 9.6Mbps 转码路径继续吞掉内封 PGS 字幕。
 >
 > v1.28：修复直连 PGS 字幕位置异常和切换后消失的问题。v1.27 后用户复测显示 4K HEVC 直连和 PGS 显色已恢复，但 `image-subs-video-resolution=yes` 仍沿用旧 1080p 转码路径假设，会把直连 PGS 的 bitmap canvas 强制套到视频分辨率；同时 Emby `MediaStream.Index` 是全局流索引，而 mpv `sid` / `aid` / `vid` 使用类型内轨道 ID，直接把 `6` 写入 `sid` 会选到错误字幕或无字幕。现在 Windows profile 将 `image-subs-video-resolution` 恢复为 `no`，并在 mpv backend load request 内把数字全局流索引规范化为 mpv 类型内 ordinal；数字外挂字幕 ID 加 `external:` 前缀后继续走 `sub-add select`。
+>
+> v1.29：将当前生产 native runtime 切换为 `docs/external/Paxton-PKJ/libmpv` 下的自构建 LGPL 产物，只接入 Windows 与 Android。Windows loader 当前优先使用显式 `yanamix.mpv.windows.dll`，正式 desktop run 由 Gradle 展开 `libmpv-lgpl-windows-x86_64.zip` 到 `shared/video-player/video-player-backend-mpv/build/generated/libmpv/windows-x86_64/bin/libmpv-2.dll` 并传入该路径；Android 通过 Gradle 展开 `libmpv-lgpl-android-arm64-v8a.zip` / `libmpv-lgpl-android-armeabi-v7a.zip`，用 NDK 编译 backend 内部 JNI wrapper `libyanamix_mpv.so`，并让 mobile / TV APK 打包对应 ABI 的 `libmpv.so`、FFmpeg LGPL 动态库、`libplacebo.so` 与 wrapper。Linux 仍保持 Stage 6 不提供、不测试；Android 真机播放冒烟仍是后续门禁，不因 APK 构建通过而视为完成。
 
 ### 5.1 libmpv 原生接入与渲染 Spike
 
@@ -1171,3 +1173,4 @@ Select-String -Path shared\**\*.kt,datasource\**\*.kt -Pattern "timeout|Timeout|
 | 2026-06-11 | v1.26 | 补齐生产 mpv playback profile 的容器、视频和宽音频 decode 矩阵 | 用户复测 v1.25 后仍无变化且 mpv 仍收到 H.264/AAC 转码视频；生产能力声明需与 Stage 6.2 公共矩阵一致，避免可直连片源因 ALAC/TrueHD 等能力误报被迫转码后烧录 PGS |
 | 2026-06-12 | v1.27 | PlaybackInfo 请求设置 `MaxStreamingBitrate=Long.MAX_VALUE` 并记录新增 ceiling 的依据、测试与风险 | 用户复测 v1.26 后仍收到 9.6Mbps H.264/AAC 转码且无字幕轨；官方字段可表达客户端 streaming bitrate 能力，缺省时 Emby 可能使用服务端默认码率导致高码率源被迫转码 |
 | 2026-06-12 | v1.28 | 修复直连 PGS 坐标选项和 Emby 全局流索引到 mpv 类型内轨道 ID 的映射 | 用户复测显示颜色正确且直连 4K PGS 已恢复，但字幕位置仍异常，切换 PGS 后字幕消失；当前问题在 mpv 本地图形字幕坐标和 `sid` 选轨语义，不再是服务端烧录路径 |
+| 2026-06-13 | v1.29 | 将生产 native runtime staging 切换到 `docs/external/Paxton-PKJ/libmpv` 自构建 LGPL 产物，并补 Android JNI wrapper / ABI packaging | 用户要求当前生产播放后端使用自构建 libmpv 且只接入 Windows 与 Android；Linux 仍按 ADR-0018 延后，Android 真机播放冒烟继续作为后续门禁 |

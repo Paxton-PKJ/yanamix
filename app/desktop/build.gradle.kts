@@ -1,4 +1,5 @@
 import org.jetbrains.compose.desktop.application.dsl.TargetFormat
+import org.gradle.api.tasks.JavaExec
 
 plugins {
     id("yanamix.jvm.desktop")
@@ -15,6 +16,20 @@ dependencies {
     implementation(libs.kotlinx.coroutinesSwing)
 
     implementation(libs.compose.uiToolingPreview)
+}
+
+val unpackWindowsLibmpv = ":shared:video-player:video-player-backend-mpv:unpackWindowsLibmpv"
+val windowsLibmpvBinDir = rootProject.layout.projectDirectory.dir(
+    "shared/video-player/video-player-backend-mpv/build/generated/libmpv/windows-x86_64/bin",
+)
+
+tasks.withType<JavaExec>().configureEach {
+    dependsOn(unpackWindowsLibmpv)
+    jvmArgs("-Dyanamix.mpv.windows.dll=${windowsLibmpvBinDir.file("libmpv-2.dll").asFile.absolutePath}")
+    environment(
+        "PATH",
+        windowsLibmpvBinDir.asFile.absolutePath + System.getProperty("path.separator") + System.getenv("PATH").orEmpty(),
+    )
 }
 
 compose.desktop {

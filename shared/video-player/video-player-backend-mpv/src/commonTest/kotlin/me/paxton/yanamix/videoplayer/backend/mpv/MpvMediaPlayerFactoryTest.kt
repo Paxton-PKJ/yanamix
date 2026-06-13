@@ -25,11 +25,11 @@ import me.paxton.yanamix.videoplayer.api.PlayerVideoDecoder
 
 class MpvMediaPlayerFactoryTest {
     @Test
-    fun windowsProfileUsesLgplZhongflyArtifactAndWindowIdSurface() {
+    fun windowsProfileUsesPaxtonPkjLgplArtifactAndWindowIdSurface() {
         val profile = windowsMpvRuntimeProfile()
         val capabilities = mpvPlayerCapabilities(profile)
 
-        assertEquals(MpvNativeArtifact.ZhongflyMpvWinbuildLgpl, profile.nativeArtifact)
+        assertEquals(MpvNativeArtifact.PaxtonPkjLibmpvWindowsLgpl, profile.nativeArtifact)
         assertEquals(MpvDesktopRenderBinding.WindowId, profile.desktopRenderBinding)
         assertTrue(capabilities.supportsSurfaceBinding)
         assertEquals(setOf(PlayerSurfaceHost.DesktopChildWindow), capabilities.surfaceCapabilities.supportedHosts)
@@ -39,11 +39,11 @@ class MpvMediaPlayerFactoryTest {
     }
 
     @Test
-    fun androidProfileUsesJarnedemeulemeesterGpuNextArtifactAndAndroidSurface() {
+    fun androidProfileUsesPaxtonPkjGpuNextArtifactAndAndroidSurface() {
         val profile = androidMpvRuntimeProfile()
         val capabilities = mpvPlayerCapabilities(profile)
 
-        assertEquals(MpvNativeArtifact.JarnedemeulemeesterLibmpvAndroidGpuNext, profile.nativeArtifact)
+        assertEquals(MpvNativeArtifact.PaxtonPkjLibmpvAndroidLgplGpuNext, profile.nativeArtifact)
         assertTrue(capabilities.supportsSurfaceBinding)
         assertEquals(setOf(PlayerSurfaceHost.AndroidSurface), capabilities.surfaceCapabilities.supportedHosts)
         assertEquals(setOf(PlayerRenderPath.PlatformSurface), capabilities.surfaceCapabilities.renderPaths)

@@ -146,9 +146,7 @@ class WindowsMpvEngineTest {
     fun defaultRuntimeDiscoverySearchesAncestorsOfUserDir() {
         val root = createTempDirectory("yanamix-mpv-runtime-test")
         val nestedUserDir = root.resolve("app").resolve("desktop").createDirectories()
-        val dll = root.resolve(
-            "shared/video-player/video-player-backend-mpv/build/spike-runtime/native/windows/libmpv-dev/libmpv-2.dll",
-        )
+        val dll = root.resolve("shared/video-player/video-player-backend-mpv/build/generated/libmpv/windows-x86_64/bin/libmpv-2.dll")
         dll.parent.createDirectories()
         Files.write(dll, byteArrayOf(1))
 
