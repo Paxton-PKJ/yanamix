@@ -78,6 +78,7 @@ class EmbyDatasourcePlaybackTest {
         assertEquals("mp4", source.container)
         assertEquals("h264", source.videoTracks.first().codec)
         assertEquals(1920, source.videoTracks.first().width)
+        assertEquals("1080p H.264", source.videoTracks.first().displayName)
         assertEquals("aac", source.audioTracks.first().codec)
         assertEquals("English AAC", source.audioTracks.first().displayName)
         assertEquals(true, source.audioTracks.first().isDefault)
@@ -249,7 +250,7 @@ class EmbyDatasourcePlaybackTest {
                   "SupportsTranscoding": false,
                   "DirectStreamUrl": "/emby/Videos/movie-1/stream.mp4?Static=true&MediaSourceId=source-direct",
                 "MediaStreams": [
-                    { "Index": 0, "Type": "Video", "Codec": "h264", "Width": 1920, "Height": 1080 },
+                    { "Index": 0, "Type": "Video", "Codec": "h264", "Width": 1920, "Height": 1080, "DisplayTitle": "1080p H.264" },
                     { "Index": 1, "Type": "Audio", "Codec": "aac", "Language": "eng", "DisplayTitle": "English AAC", "IsDefault": true },
                     {
                       "Index": 2,

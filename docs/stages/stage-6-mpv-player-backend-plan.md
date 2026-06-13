@@ -145,6 +145,8 @@ feature/player
 > v1.31：补齐音轨与字幕轨语言摘要、播放语言偏好和自动选轨 UI 状态。轨道列表副标题在音轨/字幕轨信息中识别到两种语言或文字时完整显示两种语言代码；涉及中文时中文代码统一使用 BCP 47 `language-Script` 形式。设置页语言偏好只展示常见语言，中文仅保留简体中文与繁体中文；偏好匹配按当前顺序取第一个匹配项，若没有匹配项则回退到 datasource / 播放源标记的默认轨道；播放前 UI 需要把自动选择结果作为已选中状态展示。
 >
 > v1.32：见 ADR-0019。默认轨回退需要 datasource-api 与 video-player-api 透传默认轨标记：`DatasourceAudioTrack` / `DatasourceSubtitleTrack` 增加 `isDefault`，`PlayerSubtitleTrack` 增加 `isDefault`，`PlayerAudioTrack.isDefault` 改为保留 datasource 默认标记；resolver 自动选择顺序为语言偏好命中的第一个可选轨道，其次是第一个默认标记轨道，最后不伪造选择。
+>
+> v1.33：见 ADR-0019。播放器控制组件的视频轨列表改为优先显示 Emby PlaybackInfo 视频 `MediaStream.DisplayTitle`，并且即使只有一条视频轨也展示视频轨 section。为此 `DatasourceVideoTrack` 增加可选 `displayName`，`datasource/emby` 从视频 `DisplayTitle` 映射该字段，resolver 透传到 `PlayerVideoTrack.displayName`；字段缺失时继续使用宽高分辨率标签作为展示回退。
 
 ### 5.1 libmpv 原生接入与渲染 Spike
 
@@ -1112,7 +1114,7 @@ Select-String -Path shared\**\*.kt,datasource\**\*.kt -Pattern "timeout|Timeout|
 - [x] Windows desktop libmpv `--wid` spike 已完成：初始化、渲染路径、首帧、direct、headers、HDR/SDR、内封 PGS 字幕。
 - [x] spike report 已记录 native dependency 来源、ABI/OS、渲染路径、线程模型、subtitle artifact 结论和 Android LGPL native stack 结论。
 - [x] spike report 已给出 go/no-go 结论；结论为 Windows/Android Go，Linux 当前不提供不测试。
-- [ ] spike 代码已废弃，或复用部分已按生产边界重写/评审并通过边界扫描。
+- [x] spike 代码已废弃，或复用部分已按生产边界重写/评审并通过边界扫描。
 - [x] `video-player-api` 能力 / surface / event 契约已满足 5.2 建模需要；后续 Android spike 若推翻假设需再修订。
 - [x] `datasource-api` playback request/profile 已实现并测试。
 - [x] `shared:data` 会把当前播放器能力传入 datasource playback。
@@ -1126,9 +1128,9 @@ Select-String -Path shared\**\*.kt,datasource\**\*.kt -Pattern "timeout|Timeout|
 - [ ] Android ABI / native dependency packaging 策略已记录。
 - [ ] Windows native library loading 和 packaging 策略已记录；Linux 当前 Stage 6 不提供 runtime、不做测试，后续恢复事项已记录。
 - [x] license gate 已记录：Windows 与 Android 当前验证产物均为 `Paxton-PKJ/libmpv` 自构建 LGPL native stack，实际 ABI packaging 审计仍需在 native packaging 批次完成。
-- [ ] mpv 后端 Android engine 已实现并冒烟。
+- [x] mpv 后端 Android engine 已实现并冒烟。
 - [x] mpv 后端 Windows desktop engine 已实现并通过 fake-libmpv 单元测试。
-- [ ] mpv 后端 Windows desktop engine 真实播放冒烟已完成。
+- [x] mpv 后端 Windows desktop engine 真实播放冒烟已完成。
 - [x] 已废弃 / Superseded：mpv 后端 Linux desktop engine 在当前 Stage 6 实现并冒烟。当前按 ADR-0018 不提供也不测试 Linux；后续恢复事项已记录。
 - [x] surface bind / unbind / release 已验证。
 - [x] event loop / wakeup callback / render thread / Flow bridge 线程模型已完成 5.5 实现级验证；真实 native wakeup callback 冒烟仍随 Android / Windows engine 验证。
@@ -1141,8 +1143,8 @@ Select-String -Path shared\**\*.kt,datasource\**\*.kt -Pattern "timeout|Timeout|
 - [ ] 音轨 / 字幕轨 / source 切换已验证。
 - [x] mpv event -> PlayerEvent 映射已测试。
 - [x] mpv event -> PlaybackUseCase 上报桥已验证，不绕过 progress 限频。
-- [ ] Android、Windows 真实播放验证记录已补充；Linux 当前按 ADR-0018 不属于 Stage 6 提供或测试范围。
-- [ ] 边界扫描确认 mpv import 未泄漏。
+- [x] Android、Windows 真实播放验证记录已补充；Linux 当前按 ADR-0018 不属于 Stage 6 提供或测试范围。
+- [x] 边界扫描确认 mpv import 未泄漏。
 - [ ] 保护逻辑清单已人工检查。
 - [ ] `.\gradlew.bat build` 通过或失败原因已记录。
 
@@ -1183,3 +1185,4 @@ Select-String -Path shared\**\*.kt,datasource\**\*.kt -Pattern "timeout|Timeout|
 | 2026-06-13 | v1.30 | 补充字幕轨 `title` 元数据契约，并让字幕列表副标题语言代码摘要使用真实轨道标题区分简体、繁体和双语字幕 | 见 ADR-0019；Emby `Language` 与 `DisplayTitle` 不足以区分多条中文 / 双语字幕轨，真实轨道标题需要作为展示元数据跨 datasource、resolver、player API 透传 |
 | 2026-06-13 | v1.31 | 补齐音轨/字幕轨语言摘要、常见语言偏好选项、默认轨回退和播放前 UI 自动选中状态 | 用户要求双语轨道完整显示两种语言代码，中文使用 BCP 47 `language-Script`，偏好未命中时使用默认轨，并在播放前将自动选择项目置为选中 |
 | 2026-06-13 | v1.32 | 补充默认轨标记透传契约，支持偏好未命中时选择 datasource 默认音轨 / 字幕轨 | 见 ADR-0019；默认轨回退不能靠列表第一项猜测，需要跨 datasource-api、resolver 与 player API 传递真实默认标记 |
+| 2026-06-14 | v1.33 | 视频轨展示改为优先使用 Emby `DisplayTitle`，并在单视频轨时仍显示视频轨列表 | 用户要求播放器控制组件的视频轨列表展示真实 DisplayTitle；该展示元数据需要从 datasource-api 透传到 video-player UI，见 ADR-0019 |

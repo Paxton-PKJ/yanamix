@@ -41,6 +41,7 @@ data class DatasourceVideoTrack(
     override val language: String? = null,
     val width: Int? = null,
     val height: Int? = null,
+    val displayName: String? = null,
 ) : DatasourceMediaStream
 
 data class DatasourceAudioTrack(

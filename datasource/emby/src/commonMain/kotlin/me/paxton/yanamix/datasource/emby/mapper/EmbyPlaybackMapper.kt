@@ -94,6 +94,7 @@ private fun EmbyMediaStreamDto.toVideoTrack(): DatasourceVideoTrack? {
         language = language,
         width = width,
         height = height,
+        displayName = displayTitle,
     )
 }
 

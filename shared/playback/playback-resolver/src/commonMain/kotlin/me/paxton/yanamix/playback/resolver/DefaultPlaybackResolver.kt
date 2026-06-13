@@ -87,7 +87,7 @@ private fun DatasourceVideoTrack.toPlayerTrack(): PlayerVideoTrack = PlayerVideo
     language = language,
     width = width,
     height = height,
-    displayName = resolutionLabel(),
+    displayName = displayName ?: resolutionLabel(),
 )
 
 private fun DatasourceVideoTrack.resolutionLabel(): String? = when {

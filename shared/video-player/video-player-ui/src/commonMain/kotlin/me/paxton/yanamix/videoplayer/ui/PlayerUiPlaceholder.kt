@@ -153,6 +153,7 @@ fun VideoPlayerUi(
                     runCommand { seek(PlayerPosition(seekPosition, position.duration)) }
                 },
                 onStop = { runCommand { stop() } },
+                onVideoSelected = { track -> runCommand { selectVideoTrack(track.id) } },
                 onAudioSelected = { track -> runCommand { selectAudioTrack(track.id) } },
                 onSubtitleSelected = { track -> runCommand { selectSubtitleTrack(track?.id) } },
                 onSourceSelected = { source -> runCommand { selectSource(source.id) } },
@@ -176,6 +177,7 @@ private fun PlayerSurfaceContent(
     onPlayPause: () -> Unit,
     onSeek: (Duration) -> Unit,
     onStop: () -> Unit,
+    onVideoSelected: (me.paxton.yanamix.videoplayer.api.PlayerVideoTrack) -> Unit,
     onAudioSelected: (me.paxton.yanamix.videoplayer.api.PlayerAudioTrack) -> Unit,
     onSubtitleSelected: (me.paxton.yanamix.videoplayer.api.PlayerSubtitleTrack?) -> Unit,
     onSourceSelected: (me.paxton.yanamix.videoplayer.api.PlayerMediaSource) -> Unit,
@@ -246,6 +248,7 @@ private fun PlayerSurfaceContent(
                 tracks = tracks,
                 selected = selected,
                 sources = media.sources,
+                onVideoSelected = onVideoSelected,
                 onAudioSelected = onAudioSelected,
                 onSubtitleSelected = onSubtitleSelected,
                 onSourceSelected = onSourceSelected,

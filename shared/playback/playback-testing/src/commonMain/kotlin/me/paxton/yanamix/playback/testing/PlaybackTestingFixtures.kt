@@ -86,7 +86,7 @@ fun directPlaybackSourceFixture(
     mediaSourceId: String? = "media-source-direct",
     requiredHttpHeaders: Map<String, String> = emptyMap(),
     videoTracks: List<DatasourceVideoTrack> = listOf(
-        DatasourceVideoTrack("video-1", "h264", "und", width = 1920, height = 1080),
+        DatasourceVideoTrack("video-1", "h264", "und", width = 1920, height = 1080, displayName = "1080p H.264"),
     ),
     audioTracks: List<DatasourceAudioTrack> = listOf(
         DatasourceAudioTrack("audio-1", "aac", "jpn", "Japanese"),
@@ -113,7 +113,7 @@ fun transcodePlaybackSourceFixture(
     container: String? = "m3u8",
     mediaSourceId: String? = "media-source-transcode",
     videoTracks: List<DatasourceVideoTrack> = listOf(
-        DatasourceVideoTrack("video-transcode", "h264", width = 1280, height = 720),
+        DatasourceVideoTrack("video-transcode", "h264", width = 1280, height = 720, displayName = "720p H.264"),
     ),
     audioTracks: List<DatasourceAudioTrack> = listOf(
         DatasourceAudioTrack("audio-transcode-1", "aac", "eng", "English", isDefault = true),

@@ -116,6 +116,7 @@
   - 优先实现 `POST /Items/{Id}/PlaybackInfo`，body 使用 `PlaybackInfoRequest`，可携带 `UserId`、`DeviceProfile`、直连/直流/转码开关、轨道索引、`MediaSourceId`、`CurrentPlaySessionId` 等。
   - 官方也存在 `GET /Items/{Id}/PlaybackInfo?UserId=...`，可用于简单核对，但阶段 4 以 POST 为准。
 - [x] 〔S4〕返回的 `MediaSources` / `MediaStreams`：`PlaybackInfoResponse` 包含 `MediaSources`、`PlaySessionId`、`ErrorCode`；`MediaSourceInfo` 包含 `Id`、`Path`、`Protocol`、`Container`、`RunTimeTicks`、`SupportsDirectPlay`、`SupportsDirectStream`、`SupportsTranscoding`、`MediaStreams`、`DirectStreamUrl`、`AddApiKeyToDirectStreamUrl`、`TranscodingUrl`、`RequiredHttpHeaders` 等。具体轨道字段继续以 `MediaStream` 生成类型与真实 fixture 交叉确认。
+- [x] 〔S6 / v1.8〕视频轨展示标题：PlaybackInfo 视频 `MediaStream.DisplayTitle` 映射到 `DatasourceVideoTrack.displayName`，再由 resolver 透传到 `PlayerVideoTrack.displayName`。播放器控制组件的视频轨列表优先显示该字段；字段缺失时才回退到分辨率或轨道 ID。
 - [x] 〔S6.3 / v1.6〕`DeviceProfile`：决定服务器是否/如何转码。其内容由 `shared:data` 传入的 datasource-neutral `DatasourcePlaybackProfile` 映射而来，**不**在 datasource 里硬编码 mpv 能力。Stage 6.3 已实现 `DatasourcePlaybackProfile -> Emby DeviceProfile`，覆盖 `DirectPlayProfiles`、`TranscodingProfiles`、`CodecProfiles`、`SubtitleProfiles` delivery method；PGS 按 profile 显式映射为 `Embed` 或 `Encode`，音频 decode 声明包含 AAC / MP3 / AC3 / EAC3 / DTS / FLAC / Opus / Vorbis / ALAC / TrueHD，不把“不做 passthrough”误写成“不能 decode”。视频编码声明表示“能 decode”，HEVC 8/10bit 通过 `VideoBitDepth <= 8/10` 条件表达，不把硬解是否成功作为 PlaybackInfo 前置门槛。弱设备性能 gating 若要做，需后续独立建模。实现证据：`datasource/emby/src/commonMain/kotlin/me/paxton/yanamix/datasource/emby/mapper/EmbyDeviceProfileMapper.kt`。
 - [x] 〔S6.3 / v1.7〕`MaxStreamingBitrate`：官方 `PlaybackInfoRequest` 将该字段声明为 `integer (int64)` / `long?`。Stage 6 生产请求将其设置为 `Long.MAX_VALUE` 并同步写入 query/body，语义是“Yanamix/mpv 不施加客户端 streaming bitrate ceiling”。这样避免字段缺失时 Emby 使用服务端默认 streaming bitrate，导致 4K / 高码率片源被压成 9.6Mbps H.264/AAC 转码流，进而让内封 PGS 不再进入 mpv 字幕管线。该值不是产品清晰度限制；若未来要按设备性能或网络状态限制码率，必须另行建模为可观测、可配置的播放策略。
 
@@ -216,3 +217,4 @@ bash
 | 2026-06-10 | v1.5 | 补充 Stage 6.5.7 `PlaybackProgressInfo.IsPaused` 映射结论 | mpv paused 事件需要进入 Emby progress 上报字段，同时仍经过 playback-session 中央限频与 checkpoint 策略 |
 | 2026-06-11 | v1.6 | 明确 DeviceProfile 音频 decode 声明包含 ALAC / TrueHD | Stage 6.2 能力矩阵已区分 decode 与 passthrough；生产 mpv profile 需避免因宽音频能力漏报导致 Emby 不必要转码 |
 | 2026-06-12 | v1.7 | 记录 PlaybackInfo `MaxStreamingBitrate=Long.MAX_VALUE` 的协议依据与风险 | 用户复测仍显示 9.6Mbps H.264/AAC 转码且无字幕轨；省略该字段会让 Emby 可能套用服务端默认 streaming bitrate，阻断直连/直流与 mpv 原生 PGS 渲染 |
+| 2026-06-14 | v1.8 | 记录视频轨 `DisplayTitle` 展示字段映射 | 用户要求播放器控制组件的视频轨列表显示 Emby `DisplayTitle`，且单视频轨也要展示；见 ADR-0019 |

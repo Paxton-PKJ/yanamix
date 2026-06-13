@@ -32,14 +32,34 @@ fun MediaSelectSheet(
     tracks: PlayerTracks,
     selected: SelectedTrackState,
     sources: List<PlayerMediaSource>,
+    onVideoSelected: (PlayerVideoTrack) -> Unit,
     onAudioSelected: (PlayerAudioTrack) -> Unit,
     onSubtitleSelected: (PlayerSubtitleTrack?) -> Unit,
     onSourceSelected: (PlayerMediaSource) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     Column(modifier = modifier.padding(horizontal = spacingM)) {
+        // -- Video tracks --
+        if (tracks.video.isNotEmpty()) {
+            TrackSectionHeader(title = "视频轨")
+            tracks.video.forEach { track ->
+                TrackRow(
+                    label = videoTrackDisplayLabel(track),
+                    subtitle = null,
+                    selected = selected.videoTrackId == track.id ||
+                        (selected.videoTrackId == null && tracks.video.size == 1),
+                    onClick = { onVideoSelected(track) },
+                )
+            }
+            Spacer(modifier = Modifier.height(spacingM))
+        }
+
         // -- Audio tracks --
         if (tracks.audio.isNotEmpty()) {
+            if (tracks.video.isNotEmpty()) {
+                HorizontalDivider()
+                Spacer(modifier = Modifier.height(spacingS))
+            }
             TrackSectionHeader(title = "音轨")
             tracks.audio.forEach { track ->
                 TrackRow(
@@ -90,6 +110,15 @@ fun MediaSelectSheet(
             }
         }
     }
+}
+
+internal fun videoTrackDisplayLabel(track: PlayerVideoTrack): String =
+    track.displayName ?: track.resolutionLabel() ?: track.language ?: track.id
+
+private fun PlayerVideoTrack.resolutionLabel(): String? = when {
+    width != null && height != null -> "${width}x${height}"
+    height != null -> "${height}p"
+    else -> null
 }
 
 @Composable
