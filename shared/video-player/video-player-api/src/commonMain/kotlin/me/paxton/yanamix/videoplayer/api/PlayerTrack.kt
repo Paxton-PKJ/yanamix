@@ -32,6 +32,8 @@ data class PlayerSubtitleTrack(
     val url: String? = null,
     val isForced: Boolean = false,
     val isExternal: Boolean = false,
+    val title: String? = null,
+    val isDefault: Boolean = false,
 )
 
 data class SelectedTrackState(

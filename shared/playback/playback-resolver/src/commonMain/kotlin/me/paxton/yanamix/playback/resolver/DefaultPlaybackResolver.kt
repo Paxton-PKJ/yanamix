@@ -101,6 +101,7 @@ private fun DatasourceAudioTrack.toPlayerTrack(): PlayerAudioTrack = PlayerAudio
     codec = codec,
     language = language,
     displayName = displayName,
+    isDefault = isDefault,
 )
 
 private fun DatasourceSubtitleTrack.toPlayerTrack(): PlayerSubtitleTrack = PlayerSubtitleTrack(
@@ -110,6 +111,8 @@ private fun DatasourceSubtitleTrack.toPlayerTrack(): PlayerSubtitleTrack = Playe
     displayName = displayName,
     url = url,
     isExternal = external,
+    title = title,
+    isDefault = isDefault,
 )
 
 private fun List<PlayerMediaSource>.orderByPreference(
@@ -126,7 +129,6 @@ private fun List<PlayerAudioTrack>.orderAudioTracks(
 ): List<PlayerAudioTrack> {
     if (!capabilities.supportsMultipleAudioTracks) return this
     return sortedWith(compareBy<PlayerAudioTrack> { !it.language.matchesPreference(preference.preferredAudioLanguage) })
-        .mapIndexed { index, track -> track.copy(isDefault = index == 0) }
 }
 
 private fun List<PlayerSubtitleTrack>.orderSubtitleTracks(
@@ -154,8 +156,10 @@ private fun PlayerTracks.selectedTrackState(
     preference: PlaybackPreference,
     capabilities: PlayerCapabilities,
 ): SelectedTrackState {
+    // Language preferences can miss a media source; the datasource default flag is the explicit fallback signal.
     val audioTrackId = if (capabilities.supportsMultipleAudioTracks) {
         audio.firstOrNull { it.language.matchesPreference(preference.preferredAudioLanguage) }?.id
+            ?: audio.firstOrNull { it.isDefault }?.id
     } else {
         null
     }
@@ -166,6 +170,7 @@ private fun PlayerTracks.selectedTrackState(
             subtitles.filterNot { it.isExternal }
         }
         selectableSubtitles.firstOrNull { it.language.matchesPreference(preference.preferredSubtitleLanguage) }?.id
+            ?: selectableSubtitles.firstOrNull { it.isDefault }?.id
     } else {
         null
     }
@@ -185,9 +190,17 @@ private fun normalizedLanguageCodes(language: String): Set<String> {
 
 private val languageAliases: Map<String, Set<String>> = mapOf(
     "zh" to setOf("zh", "zho", "chi", "cmn", "zh-hans", "zh-hant"),
-    "zh-cn" to setOf("zh", "zho", "chi", "cmn", "zh-hans", "zh-hant"),
-    "zh-tw" to setOf("zh", "zho", "chi", "cmn", "zh-hans", "zh-hant"),
-    "zh-hk" to setOf("zh", "zho", "chi", "cmn", "zh-hans", "zh-hant"),
+    "zh-cn" to setOf("zh", "zho", "chi", "cmn", "zh-hans"),
+    "zh-sg" to setOf("zh", "zho", "chi", "cmn", "zh-hans"),
+    "zh-hans" to setOf("zh", "zho", "chi", "cmn", "zh-hans"),
+    "cmn-hans" to setOf("zh", "zho", "chi", "cmn", "zh-hans"),
+    "chs" to setOf("zh", "zho", "chi", "cmn", "zh-hans"),
+    "zh-tw" to setOf("zh", "zho", "chi", "cmn", "zh-hant"),
+    "zh-hk" to setOf("zh", "zho", "chi", "cmn", "zh-hant"),
+    "zh-mo" to setOf("zh", "zho", "chi", "cmn", "zh-hant"),
+    "zh-hant" to setOf("zh", "zho", "chi", "cmn", "zh-hant"),
+    "cmn-hant" to setOf("zh", "zho", "chi", "cmn", "zh-hant"),
+    "cht" to setOf("zh", "zho", "chi", "cmn", "zh-hant"),
     "zho" to setOf("zh", "zho", "chi", "cmn", "zh-hans", "zh-hant"),
     "chi" to setOf("zh", "zho", "chi", "cmn", "zh-hans", "zh-hant"),
     "cmn" to setOf("zh", "zho", "chi", "cmn", "zh-hans", "zh-hant"),

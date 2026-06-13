@@ -139,6 +139,12 @@ feature/player
 > v1.28：修复直连 PGS 字幕位置异常和切换后消失的问题。v1.27 后用户复测显示 4K HEVC 直连和 PGS 显色已恢复，但 `image-subs-video-resolution=yes` 仍沿用旧 1080p 转码路径假设，会把直连 PGS 的 bitmap canvas 强制套到视频分辨率；同时 Emby `MediaStream.Index` 是全局流索引，而 mpv `sid` / `aid` / `vid` 使用类型内轨道 ID，直接把 `6` 写入 `sid` 会选到错误字幕或无字幕。现在 Windows profile 将 `image-subs-video-resolution` 恢复为 `no`，并在 mpv backend load request 内把数字全局流索引规范化为 mpv 类型内 ordinal；数字外挂字幕 ID 加 `external:` 前缀后继续走 `sub-add select`。
 >
 > v1.29：将当前生产 native runtime 切换为 `docs/external/Paxton-PKJ/libmpv` 下的自构建 LGPL 产物，只接入 Windows 与 Android。Windows loader 当前优先使用显式 `yanamix.mpv.windows.dll`，正式 desktop run 由 Gradle 展开 `libmpv-lgpl-windows-x86_64.zip` 到 `shared/video-player/video-player-backend-mpv/build/generated/libmpv/windows-x86_64/bin/libmpv-2.dll` 并传入该路径；Android 通过 Gradle 展开 `libmpv-lgpl-android-arm64-v8a.zip` / `libmpv-lgpl-android-armeabi-v7a.zip`，用 NDK 编译 backend 内部 JNI wrapper `libyanamix_mpv.so`，并让 mobile / TV APK 打包对应 ABI 的 `libmpv.so`、FFmpeg LGPL 动态库、`libplacebo.so` 与 wrapper。Linux 仍保持 Stage 6 不提供、不测试；Android 真机播放冒烟仍是后续门禁，不因 APK 构建通过而视为完成。
+>
+> v1.30：见 ADR-0019。为修复字幕轨列表副标题语言代码无法区分真实轨道组合的问题，`DatasourceSubtitleTrack` 与 `PlayerSubtitleTrack` 增加可选 `title` 元数据；Emby mapper 读取 `MediaStreams[].Title` 但不替换 `DisplayTitle` 主标题，`ui/mediaselect` 仅在副标题语言代码摘要中优先使用该标题推断 `eng`、`zh-Hans`、`zh-Hant` 以及双语字幕的组合代码。
+>
+> v1.31：补齐音轨与字幕轨语言摘要、播放语言偏好和自动选轨 UI 状态。轨道列表副标题在音轨/字幕轨信息中识别到两种语言或文字时完整显示两种语言代码；涉及中文时中文代码统一使用 BCP 47 `language-Script` 形式。设置页语言偏好只展示常见语言，中文仅保留简体中文与繁体中文；偏好匹配按当前顺序取第一个匹配项，若没有匹配项则回退到 datasource / 播放源标记的默认轨道；播放前 UI 需要把自动选择结果作为已选中状态展示。
+>
+> v1.32：见 ADR-0019。默认轨回退需要 datasource-api 与 video-player-api 透传默认轨标记：`DatasourceAudioTrack` / `DatasourceSubtitleTrack` 增加 `isDefault`，`PlayerSubtitleTrack` 增加 `isDefault`，`PlayerAudioTrack.isDefault` 改为保留 datasource 默认标记；resolver 自动选择顺序为语言偏好命中的第一个可选轨道，其次是第一个默认标记轨道，最后不伪造选择。
 
 ### 5.1 libmpv 原生接入与渲染 Spike
 
@@ -1174,3 +1180,6 @@ Select-String -Path shared\**\*.kt,datasource\**\*.kt -Pattern "timeout|Timeout|
 | 2026-06-12 | v1.27 | PlaybackInfo 请求设置 `MaxStreamingBitrate=Long.MAX_VALUE` 并记录新增 ceiling 的依据、测试与风险 | 用户复测 v1.26 后仍收到 9.6Mbps H.264/AAC 转码且无字幕轨；官方字段可表达客户端 streaming bitrate 能力，缺省时 Emby 可能使用服务端默认码率导致高码率源被迫转码 |
 | 2026-06-12 | v1.28 | 修复直连 PGS 坐标选项和 Emby 全局流索引到 mpv 类型内轨道 ID 的映射 | 用户复测显示颜色正确且直连 4K PGS 已恢复，但字幕位置仍异常，切换 PGS 后字幕消失；当前问题在 mpv 本地图形字幕坐标和 `sid` 选轨语义，不再是服务端烧录路径 |
 | 2026-06-13 | v1.29 | 将生产 native runtime staging 切换到 `docs/external/Paxton-PKJ/libmpv` 自构建 LGPL 产物，并补 Android JNI wrapper / ABI packaging | 用户要求当前生产播放后端使用自构建 libmpv 且只接入 Windows 与 Android；Linux 仍按 ADR-0018 延后，Android 真机播放冒烟继续作为后续门禁 |
+| 2026-06-13 | v1.30 | 补充字幕轨 `title` 元数据契约，并让字幕列表副标题语言代码摘要使用真实轨道标题区分简体、繁体和双语字幕 | 见 ADR-0019；Emby `Language` 与 `DisplayTitle` 不足以区分多条中文 / 双语字幕轨，真实轨道标题需要作为展示元数据跨 datasource、resolver、player API 透传 |
+| 2026-06-13 | v1.31 | 补齐音轨/字幕轨语言摘要、常见语言偏好选项、默认轨回退和播放前 UI 自动选中状态 | 用户要求双语轨道完整显示两种语言代码，中文使用 BCP 47 `language-Script`，偏好未命中时使用默认轨，并在播放前将自动选择项目置为选中 |
+| 2026-06-13 | v1.32 | 补充默认轨标记透传契约，支持偏好未命中时选择 datasource 默认音轨 / 字幕轨 | 见 ADR-0019；默认轨回退不能靠列表第一项猜测，需要跨 datasource-api、resolver 与 player API 传递真实默认标记 |

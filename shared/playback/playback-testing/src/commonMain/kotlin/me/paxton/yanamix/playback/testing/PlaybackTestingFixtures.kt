@@ -90,7 +90,7 @@ fun directPlaybackSourceFixture(
     ),
     audioTracks: List<DatasourceAudioTrack> = listOf(
         DatasourceAudioTrack("audio-1", "aac", "jpn", "Japanese"),
-        DatasourceAudioTrack("audio-2", "aac", "eng", "English"),
+        DatasourceAudioTrack("audio-2", "aac", "eng", "English", isDefault = true),
     ),
     subtitleTracks: List<DatasourceSubtitleTrack> = listOf(
         DatasourceSubtitleTrack("subtitle-1", "srt", "zho", "Chinese", external = false),
@@ -116,11 +116,11 @@ fun transcodePlaybackSourceFixture(
         DatasourceVideoTrack("video-transcode", "h264", width = 1280, height = 720),
     ),
     audioTracks: List<DatasourceAudioTrack> = listOf(
-        DatasourceAudioTrack("audio-transcode-1", "aac", "eng", "English"),
+        DatasourceAudioTrack("audio-transcode-1", "aac", "eng", "English", isDefault = true),
         DatasourceAudioTrack("audio-transcode-2", "aac", "jpn", "Japanese"),
     ),
     subtitleTracks: List<DatasourceSubtitleTrack> = listOf(
-        DatasourceSubtitleTrack("subtitle-transcode", "webvtt", "eng", "English"),
+        DatasourceSubtitleTrack("subtitle-transcode", "webvtt", "eng", "English", isDefault = true),
     ),
 ): DatasourcePlaybackSource = DatasourcePlaybackSource(
     id = id,

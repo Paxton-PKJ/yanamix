@@ -44,7 +44,7 @@ fun MediaSelectSheet(
             tracks.audio.forEach { track ->
                 TrackRow(
                     label = track.displayName ?: track.language ?: track.id,
-                    subtitle = track.language,
+                    subtitle = trackLanguageCodeSummary(track.language, track.displayName),
                     selected = selected.audioTrackId == track.id,
                     onClick = { onAudioSelected(track) },
                 )
@@ -65,8 +65,8 @@ fun MediaSelectSheet(
             )
             tracks.subtitles.forEach { track ->
                 TrackRow(
-                    label = track.displayName ?: track.language ?: track.id,
-                    subtitle = track.language,
+                    label = track.displayName ?: track.title ?: track.language ?: track.id,
+                    subtitle = subtitleLanguageCodeSummary(track.language, track.title ?: track.displayName),
                     selected = selected.subtitleTrackId == track.id,
                     onClick = { onSubtitleSelected(track) },
                 )

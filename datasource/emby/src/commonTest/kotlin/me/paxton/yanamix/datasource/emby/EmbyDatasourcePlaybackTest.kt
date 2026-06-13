@@ -80,7 +80,9 @@ class EmbyDatasourcePlaybackTest {
         assertEquals(1920, source.videoTracks.first().width)
         assertEquals("aac", source.audioTracks.first().codec)
         assertEquals("English AAC", source.audioTracks.first().displayName)
+        assertEquals(true, source.audioTracks.first().isDefault)
         assertEquals("srt", source.subtitleTracks.first().codec)
+        assertEquals(true, source.subtitleTracks.first().isDefault)
         assertTrue(source.subtitleTracks.first().external)
         assertEquals(
             "https://example.test/emby/Videos/movie-1/source-direct/Subtitles/2/Stream.srt",
@@ -148,6 +150,31 @@ class EmbyDatasourcePlaybackTest {
         assertEquals(false, success.value.sources[0].subtitleTracks.single().external)
         assertEquals("source-both:transcoded", success.value.sources[1].id)
         assertEquals(PlaybackDelivery.Transcoded, success.value.sources[1].delivery)
+    }
+
+    @Test
+    fun playbackKeepsSubtitleTitleSeparateFromDisplayTitle() = runTest {
+        val datasource = datasourceWith(subtitleTitlePlaybackInfoResponse)
+
+        val result = datasource.playback(session(), DatasourcePlaybackRequest(ref, playbackProfile()))
+
+        val success = assertIs<DatasourceResult.Success<me.paxton.yanamix.datasource.api.DatasourcePlayback>>(result)
+        val subtitles = success.value.sources.single().subtitleTracks
+        assertEquals(
+            listOf(
+                "English (默认 PGSSUB)",
+                "Chinese Simplified (PGSSUB)",
+                "Chinese Simplified (PGSSUB)",
+                "Chinese Simplified (PGSSUB)",
+                "Chinese Simplified (PGSSUB)",
+                "Chinese Simplified (PGSSUB)",
+            ),
+            subtitles.map { it.displayName },
+        )
+        assertEquals(
+            listOf("英文", "六区简中", "简中", "繁中", "简英", "繁英"),
+            subtitles.map { it.title },
+        )
     }
 
     @Test
@@ -223,13 +250,14 @@ class EmbyDatasourcePlaybackTest {
                   "DirectStreamUrl": "/emby/Videos/movie-1/stream.mp4?Static=true&MediaSourceId=source-direct",
                 "MediaStreams": [
                     { "Index": 0, "Type": "Video", "Codec": "h264", "Width": 1920, "Height": 1080 },
-                    { "Index": 1, "Type": "Audio", "Codec": "aac", "Language": "eng", "DisplayTitle": "English AAC" },
+                    { "Index": 1, "Type": "Audio", "Codec": "aac", "Language": "eng", "DisplayTitle": "English AAC", "IsDefault": true },
                     {
                       "Index": 2,
                       "Type": "Subtitle",
                       "Codec": "srt",
                       "Language": "eng",
                       "DisplayTitle": "English SRT",
+                      "IsDefault": true,
                       "IsExternal": true,
                       "DeliveryUrl": "/emby/Videos/movie-1/source-direct/Subtitles/2/Stream.srt",
                       "DeliveryMethod": "External"
@@ -334,6 +362,33 @@ class EmbyDatasourcePlaybackTest {
                       "IsExternal": false,
                       "DeliveryMethod": "Embed"
                     }
+                  ]
+                }
+              ]
+            }
+        """
+
+        const val subtitleTitlePlaybackInfoResponse = """
+            {
+              "PlaySessionId": "play-session-4",
+              "MediaSources": [
+                {
+                  "Id": "source-subtitles",
+                  "Container": "mkv",
+                  "RunTimeTicks": 54000000000,
+                  "SupportsDirectPlay": true,
+                  "SupportsDirectStream": true,
+                  "SupportsTranscoding": false,
+                  "DirectStreamUrl": "/emby/Videos/movie-1/stream.mkv?Static=true&MediaSourceId=source-subtitles",
+                  "MediaStreams": [
+                    { "Index": 0, "Type": "Video", "Codec": "hevc", "Width": 3840, "Height": 2160 },
+                    { "Index": 1, "Type": "Audio", "Codec": "dts", "Language": "eng", "DisplayTitle": "English DTS" },
+                    { "Index": 2, "Type": "Subtitle", "Codec": "pgssub", "Language": "eng", "Title": "英文", "DisplayTitle": "English (默认 PGSSUB)", "IsExternal": false, "DeliveryMethod": "Embed" },
+                    { "Index": 3, "Type": "Subtitle", "Codec": "pgssub", "Language": "zho", "Title": "六区简中", "DisplayTitle": "Chinese Simplified (PGSSUB)", "IsExternal": false, "DeliveryMethod": "Embed" },
+                    { "Index": 4, "Type": "Subtitle", "Codec": "pgssub", "Language": "zho", "Title": "简中", "DisplayTitle": "Chinese Simplified (PGSSUB)", "IsExternal": false, "DeliveryMethod": "Embed" },
+                    { "Index": 5, "Type": "Subtitle", "Codec": "pgssub", "Language": "zho", "Title": "繁中", "DisplayTitle": "Chinese Simplified (PGSSUB)", "IsExternal": false, "DeliveryMethod": "Embed" },
+                    { "Index": 6, "Type": "Subtitle", "Codec": "pgssub", "Language": "zho", "Title": "简英", "DisplayTitle": "Chinese Simplified (PGSSUB)", "IsExternal": false, "DeliveryMethod": "Embed" },
+                    { "Index": 7, "Type": "Subtitle", "Codec": "pgssub", "Language": "zho", "Title": "繁英", "DisplayTitle": "Chinese Simplified (PGSSUB)", "IsExternal": false, "DeliveryMethod": "Embed" }
                   ]
                 }
               ]

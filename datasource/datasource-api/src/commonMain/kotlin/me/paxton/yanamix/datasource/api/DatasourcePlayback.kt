@@ -48,6 +48,7 @@ data class DatasourceAudioTrack(
     override val codec: String? = null,
     override val language: String? = null,
     val displayName: String? = null,
+    val isDefault: Boolean = false,
 ) : DatasourceMediaStream
 
 data class DatasourceSubtitleTrack(
@@ -57,4 +58,6 @@ data class DatasourceSubtitleTrack(
     val displayName: String? = null,
     val url: String? = null,
     val external: Boolean = false,
+    val title: String? = null,
+    val isDefault: Boolean = false,
 ) : DatasourceMediaStream

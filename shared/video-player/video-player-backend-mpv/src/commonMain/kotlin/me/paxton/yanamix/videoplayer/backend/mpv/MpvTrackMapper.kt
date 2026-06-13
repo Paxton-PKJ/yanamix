@@ -18,6 +18,7 @@ internal data class MpvObservedTrack(
     val codec: String? = null,
     val language: String? = null,
     val displayName: String? = null,
+    val title: String? = null,
     val width: Int? = null,
     val height: Int? = null,
     val bitrate: Long? = null,
@@ -75,6 +76,8 @@ internal class MpvTrackMapper {
                     url = track.externalUrl,
                     isForced = track.isForced,
                     isExternal = track.externalUrl != null,
+                    title = track.title,
+                    isDefault = track.isDefault,
                 )
             },
         )

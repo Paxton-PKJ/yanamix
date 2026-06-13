@@ -191,6 +191,18 @@ class RealPlaybackUseCaseTest {
     }
 
     @Test
+    fun playbackLanguageOptionsExposeCommonLanguagesWithScriptedChineseOnly() {
+        assertEquals(
+            listOf("zh-Hans", "zh-Hant", "eng", "jpn", "kor", "fra", "deu", "spa", "por", "rus", "ita"),
+            PlaybackLanguageSettings.commonLanguageOptions.map { it.code },
+        )
+        assertEquals(
+            listOf("简体中文", "繁体中文"),
+            PlaybackLanguageSettings.commonLanguageOptions.take(2).map { it.label },
+        )
+    }
+
+    @Test
     fun prepareWithResumeUsesWatchedStatePositionFromDetails() = runTest {
         val resumePosition = PlaybackPosition(position = 90.seconds, duration = 10.minutes)
         val datasource = FakePlaybackDatasource(

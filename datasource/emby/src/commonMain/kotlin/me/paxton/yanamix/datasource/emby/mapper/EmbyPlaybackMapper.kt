@@ -105,6 +105,7 @@ private fun EmbyMediaStreamDto.toAudioTrack(): DatasourceAudioTrack? {
         codec = codec,
         language = language,
         displayName = displayTitle,
+        isDefault = isDefault == true,
     )
 }
 
@@ -119,8 +120,12 @@ private fun EmbyMediaStreamDto.toSubtitleTrack(resolveUrl: (String) -> String): 
         displayName = displayTitle,
         url = subtitleUrl,
         external = isExternal == true || subtitleUrl != null,
+        title = title.takeIfNotBlank(),
+        isDefault = isDefault == true,
     )
 }
 
 private fun String.isHttpLikeUrl(): Boolean =
     startsWith("http://") || startsWith("https://") || startsWith("/")
+
+private fun String?.takeIfNotBlank(): String? = this?.takeIf { it.isNotBlank() }

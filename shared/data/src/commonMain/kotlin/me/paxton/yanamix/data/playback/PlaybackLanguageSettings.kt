@@ -10,7 +10,8 @@ object PlaybackLanguageSettings {
     const val preferredSubtitleLanguageKey = "playback.preferredSubtitleLanguage"
 
     val commonLanguageOptions: List<PlaybackLanguageOption> = listOf(
-        PlaybackLanguageOption("zho", "中文"),
+        PlaybackLanguageOption("zh-Hans", "简体中文"),
+        PlaybackLanguageOption("zh-Hant", "繁体中文"),
         PlaybackLanguageOption("eng", "English"),
         PlaybackLanguageOption("jpn", "日本語"),
         PlaybackLanguageOption("kor", "한국어"),

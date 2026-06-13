@@ -152,6 +152,59 @@ class PlaybackResolverTest {
     }
 
     @Test
+    fun preferenceWithoutMatchingTracksUsesDefaultMarkedTracks() {
+        val result = resolver.resolve(
+            playback = datasourcePlaybackFixture(
+                sources = listOf(
+                    directPlaybackSourceFixture(
+                        audioTracks = listOf(
+                            me.paxton.yanamix.datasource.api.DatasourceAudioTrack(
+                                id = "audio-jpn",
+                                codec = "aac",
+                                language = "jpn",
+                                displayName = "Japanese",
+                            ),
+                            me.paxton.yanamix.datasource.api.DatasourceAudioTrack(
+                                id = "audio-eng-default",
+                                codec = "aac",
+                                language = "eng",
+                                displayName = "English",
+                                isDefault = true,
+                            ),
+                        ),
+                        subtitleTracks = listOf(
+                            DatasourceSubtitleTrack(
+                                id = "subtitle-jpn",
+                                codec = "srt",
+                                language = "jpn",
+                                displayName = "Japanese",
+                                external = false,
+                            ),
+                            DatasourceSubtitleTrack(
+                                id = "subtitle-eng-default",
+                                codec = "srt",
+                                language = "eng",
+                                displayName = "English",
+                                external = false,
+                                isDefault = true,
+                            ),
+                        ),
+                    )
+                ),
+            ),
+            preference = PlaybackPreference(
+                preferredAudioLanguage = "rus",
+                preferredSubtitleLanguage = "rus",
+            ),
+            capabilities = fakePlayerCapabilities(),
+        )
+
+        val source = assertIs<DomainResult.Success<PlayerMedia>>(result).value.sources.single()
+        assertEquals("audio-eng-default", source.selectedTracks.audioTrackId)
+        assertEquals("subtitle-eng-default", source.selectedTracks.subtitleTrackId)
+    }
+
+    @Test
     fun capabilitiesWithoutExternalSubtitleSupportPreferEmbeddedSubtitlesFirst() {
         val result = resolver.resolve(
             playback = datasourcePlaybackFixture(

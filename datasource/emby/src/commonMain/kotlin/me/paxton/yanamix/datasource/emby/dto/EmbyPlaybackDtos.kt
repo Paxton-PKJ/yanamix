@@ -54,6 +54,7 @@ internal data class EmbyMediaStreamDto(
     @SerialName("Type") val type: String? = null,
     @SerialName("Codec") val codec: String? = null,
     @SerialName("Language") val language: String? = null,
+    @SerialName("Title") val title: String? = null,
     @SerialName("DisplayTitle") val displayTitle: String? = null,
     @SerialName("IsDefault") val isDefault: Boolean? = null,
     @SerialName("IsForced") val isForced: Boolean? = null,
