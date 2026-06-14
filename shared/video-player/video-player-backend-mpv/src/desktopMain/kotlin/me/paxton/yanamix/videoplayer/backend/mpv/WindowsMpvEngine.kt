@@ -223,7 +223,9 @@ internal class WindowsMpvEngine(
                     "preferred=${request.preferredSize?.width}x${request.preferredSize?.height} " +
                     "coreInitialized=$coreInitialized",
             )
-            if (boundWindowId != hwnd) {
+            val previousWindowId = boundWindowId
+            val windowChanged = previousWindowId != hwnd
+            if (windowChanged) {
                 val widResult = if (coreInitialized) {
                     setPropertyStringLocked(
                         operation = MpvEngineOperation.BindSurface,
@@ -248,6 +250,10 @@ internal class WindowsMpvEngine(
             pendingLoad?.let { load ->
                 val loadResult = executeLoadLocked(load)
                 if (loadResult is MpvEngineResult.Failure) return@withLock loadResult
+            }
+            if (windowChanged && previousWindowId != null) {
+                val recoveryResult = reselectVideoAfterWindowChangeIfVoIsMissingLocked(previousWindowId, hwnd)
+                if (recoveryResult is MpvEngineResult.Failure) return@withLock recoveryResult
             }
             MpvEngineResult.Success(handle)
         }
@@ -517,6 +523,37 @@ internal class WindowsMpvEngine(
             }
             if (result is MpvEngineResult.Failure) add(MpvEngineEvent.Error(result.failure))
         }
+    }
+
+    private fun reselectVideoAfterWindowChangeIfVoIsMissingLocked(
+        previousWindowId: Long,
+        currentWindowId: Long,
+    ): MpvEngineResult<Unit> {
+        if (currentLoad == null) return success()
+        val api = nativeApi ?: return notInitialized(MpvEngineOperation.BindSurface)
+        val currentHandle = handle ?: return notInitialized(MpvEngineOperation.BindSurface)
+        val voConfigured = api.getPropertyString(currentHandle, "vo-configured")
+        if (voConfigured == "yes") return success()
+        val trackId = currentVideoTrackIdLocked()
+        logBackend(
+            "reselect video after --wid change previous=$previousWindowId current=$currentWindowId " +
+                "vo-configured=${voConfigured ?: "<null>"} vid=$trackId",
+        )
+        return setPropertyStringLocked(MpvEngineOperation.BindSurface, "vid", trackId)
+    }
+
+    private fun currentVideoTrackIdLocked(): String {
+        val currentMpvVideoId = nativeApi
+            ?.let { api -> handle?.let { currentHandle -> api.getPropertyString(currentHandle, "vid") } }
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() && it != "no" }
+        return currentMpvVideoId
+            ?: currentLoad?.selectedTracks?.videoTrackId
+            ?: currentLoad?.tracks?.video?.singleOrNull()?.id
+            // If the current media has multiple video tracks but no explicit selection has been
+            // observed yet, mpv's own auto selection is the only protocol-level way to re-open VO
+            // without inventing a track choice in Yanamix.
+            ?: "auto"
     }
 
     private fun commandLocked(

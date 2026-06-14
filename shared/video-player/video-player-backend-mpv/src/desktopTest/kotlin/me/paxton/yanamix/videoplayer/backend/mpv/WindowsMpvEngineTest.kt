@@ -9,15 +9,24 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertIs
 import kotlin.test.assertTrue
+import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
 import kotlin.io.path.createDirectories
 import kotlin.io.path.createTempDirectory
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runTest
 import me.paxton.yanamix.videoplayer.api.DesktopChildWindowPlayerSurface
 import me.paxton.yanamix.videoplayer.api.PlayerMediaDelivery
 import me.paxton.yanamix.videoplayer.api.PlayerPosition
 import me.paxton.yanamix.videoplayer.api.PlayerSurfaceRequest
 import me.paxton.yanamix.videoplayer.api.PlayerTracks
+import me.paxton.yanamix.videoplayer.api.PlayerVideoTrack
 import me.paxton.yanamix.videoplayer.api.PlaybackSpeed
 import me.paxton.yanamix.videoplayer.api.SelectedTrackState
 
@@ -70,6 +79,88 @@ class WindowsMpvEngineTest {
         assertEquals(listOf("info"), api.requestedLogLevels)
         assertTrue(api.calls.indexOf("option:wid") < api.calls.indexOf("initialize"))
         assertTrue(api.calls.indexOf("request-log:info") < api.calls.indexOf("initialize"))
+
+        assertIs<MpvEngineResult.Success<Unit>>(engine.release())
+    }
+
+    @Test
+    fun rebindingNewDesktopHwndReselectsVideoWhenVoIsNotConfigured() = runTest {
+        val api = RecordingWindowsMpvNativeApi()
+        val hwnds = ArrayDeque(listOf(111L, 222L))
+        val engine = WindowsMpvEngine(
+            nativeApiProvider = WindowsMpvNativeApiProvider { Result.success(api) },
+            hwndProvider = WindowsHwndProvider { Result.success(hwnds.removeFirst()) },
+        )
+        val request = loadRequest(
+            tracks = PlayerTracks(video = listOf(PlayerVideoTrack(id = "1", codec = "h264"))),
+            selectedTracks = SelectedTrackState(videoTrackId = "1", sourceId = "source-1"),
+        )
+
+        assertIs<MpvEngineResult.Success<Unit>>(engine.initialize())
+        assertIs<MpvEngineResult.Success<Unit>>(engine.load(request))
+        assertIs<MpvEngineResult.Success<*>>(
+            engine.bindSurface(PlayerSurfaceRequest(DesktopChildWindowPlayerSurface(Canvas()))),
+        )
+
+        assertEquals(emptyList(), api.properties.filter { it.first == "vid" })
+
+        assertIs<MpvEngineResult.Success<*>>(
+            engine.bindSurface(PlayerSurfaceRequest(DesktopChildWindowPlayerSurface(Canvas()))),
+        )
+
+        assertEquals(listOf(111L), api.int64Options.filter { it.first == "wid" }.map { it.second })
+        assertEquals("222", api.properties.last { it.first == "wid" }.second)
+        assertEquals("1", api.properties.last { it.first == "vid" }.second)
+
+        assertIs<MpvEngineResult.Success<Unit>>(engine.release())
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun propertyEventsConvertMpvSecondDoublesToPlayerPositionDuration() = runTest {
+        val api = RecordingWindowsMpvNativeApi()
+        val engine = testEngine(
+            api = api,
+            scope = CoroutineScope(SupervisorJob() + StandardTestDispatcher(testScheduler)),
+        )
+        val positionEvent = async {
+            engine.events.first { it is MpvEngineEvent.Position }
+        }
+
+        advanceUntilIdle()
+        assertIs<MpvEngineResult.Success<Unit>>(engine.initialize())
+        assertIs<MpvEngineResult.Success<*>>(
+            engine.bindSurface(PlayerSurfaceRequest(DesktopChildWindowPlayerSurface(Canvas()))),
+        )
+        advanceUntilIdle()
+
+        api.emit(
+            WindowsMpvNativeEvent(
+                eventId = WindowsMpvConstants.EventPropertyChange,
+                error = 0,
+                replyUserdata = 2L,
+                data = WindowsMpvNativeEventData.PropertyChange(
+                    name = "duration",
+                    format = WindowsMpvConstants.FormatDouble,
+                    value = 600.5,
+                ),
+            ),
+            WindowsMpvNativeEvent(
+                eventId = WindowsMpvConstants.EventPropertyChange,
+                error = 0,
+                replyUserdata = 1L,
+                data = WindowsMpvNativeEventData.PropertyChange(
+                    name = "time-pos",
+                    format = WindowsMpvConstants.FormatDouble,
+                    value = 42.123,
+                ),
+            ),
+        )
+        advanceUntilIdle()
+
+        val position = assertIs<MpvEngineEvent.Position>(positionEvent.await()).position
+        assertEquals(42.seconds + 123.milliseconds, position.position)
+        assertEquals(600.seconds + 500.milliseconds, position.duration)
 
         assertIs<MpvEngineResult.Success<Unit>>(engine.release())
     }
@@ -203,7 +294,19 @@ class WindowsMpvEngineTest {
         hwndProvider = WindowsHwndProvider { Result.success(TestHwnd) },
     )
 
-    private fun loadRequest(): MpvLoadRequest = MpvLoadRequest(
+    private fun testEngine(
+        api: RecordingWindowsMpvNativeApi,
+        scope: CoroutineScope,
+    ): WindowsMpvEngine = WindowsMpvEngine(
+        nativeApiProvider = WindowsMpvNativeApiProvider { Result.success(api) },
+        hwndProvider = WindowsHwndProvider { Result.success(TestHwnd) },
+        scope = scope,
+    )
+
+    private fun loadRequest(
+        tracks: PlayerTracks = PlayerTracks(),
+        selectedTracks: SelectedTrackState = SelectedTrackState(sourceId = "source-1"),
+    ): MpvLoadRequest = MpvLoadRequest(
         mediaId = "media-1",
         sourceId = "source-1",
         uri = "https://media.example.invalid/movie.mkv",
@@ -212,8 +315,8 @@ class WindowsMpvEngineTest {
         mimeType = "video/x-matroska",
         httpHeaders = mapOf("Authorization" to "MediaBrowser Token=test"),
         externalSubtitles = emptyList(),
-        tracks = PlayerTracks(),
-        selectedTracks = SelectedTrackState(sourceId = "source-1"),
+        tracks = tracks,
+        selectedTracks = selectedTracks,
     )
 
     private fun stringMemory(value: String): Memory =
@@ -232,6 +335,13 @@ class WindowsMpvEngineTest {
         val commands = mutableListOf<List<String>>()
         val asyncCommands = mutableListOf<List<String>>()
         private val handle = Pointer.createConstant(1)
+        private val events = ArrayDeque<WindowsMpvNativeEvent>()
+        private var wakeupCallback: WindowsMpvWakeupCallback? = null
+
+        fun emit(vararg nativeEvents: WindowsMpvNativeEvent) {
+            nativeEvents.forEach(events::addLast)
+            wakeupCallback?.invoke(null)
+        }
 
         override fun create(): Pointer = handle
         override fun initialize(handle: Pointer): Int {
@@ -266,6 +376,8 @@ class WindowsMpvEngineTest {
                     it.first == "image-subs-video-resolution"
                 }?.second
                 "pause" -> properties.lastOrNull { it.first == "pause" }?.second
+                "vo-configured" -> "no"
+                "vid" -> properties.lastOrNull { it.first == "vid" }?.second ?: "1"
                 else -> null
             }
         override fun command(handle: Pointer, args: List<String>): Int {
@@ -282,9 +394,15 @@ class WindowsMpvEngineTest {
             calls += "request-log:$minLevel"
             return 0
         }
-        override fun setWakeupCallback(handle: Pointer, callback: WindowsMpvWakeupCallback?) = Unit
+        override fun setWakeupCallback(handle: Pointer, callback: WindowsMpvWakeupCallback?) {
+            wakeupCallback = callback
+        }
         override fun pollEvent(handle: Pointer): WindowsMpvNativeEvent =
-            WindowsMpvNativeEvent(WindowsMpvConstants.EventNone, error = 0, replyUserdata = 0L)
+            if (events.isEmpty()) {
+                WindowsMpvNativeEvent(WindowsMpvConstants.EventNone, error = 0, replyUserdata = 0L)
+            } else {
+                events.removeFirst()
+            }
         override fun errorString(code: Int): String = "mpv error $code"
     }
 

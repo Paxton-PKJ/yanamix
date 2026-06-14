@@ -149,6 +149,8 @@ feature/player
 > v1.33：见 ADR-0019。播放器控制组件的视频轨列表改为优先显示 Emby PlaybackInfo 视频 `MediaStream.DisplayTitle`，并且即使只有一条视频轨也展示视频轨 section。为此 `DatasourceVideoTrack` 增加可选 `displayName`，`datasource/emby` 从视频 `DisplayTitle` 映射该字段，resolver 透传到 `PlayerVideoTrack.displayName`；字段缺失时继续使用宽高分辨率标签作为展示回退。
 >
 > v1.34：播放器控制组件的音轨主标题改为明确显示 Emby PlaybackInfo 音频 `MediaStream.DisplayTitle` 透传后的 `PlayerAudioTrack.displayName`，不再把 `Language` 作为主标题回退；`Language` 继续只用于副标题语言代码摘要。缺少 `DisplayTitle` 时保留轨道 ID 作为可点击行标签。
+>
+> v1.35：修复 Windows 偶现进入播放器有声音但黑屏，点击视频轨后才显示画面的问题。用户日志显示首次 `--wid` 绑定后 mpv 报 `vo/gpu-next/win32 unable to create window!` 且 `vo-configured=no`，随后 AWT child window 换成新 HWND；生产后端现在在同一播放加载已接受后，如果新 HWND 绑定完成且 mpv 仍未配置 VO，会重选当前视频轨以触发 mpv 重新打开视频输出。该触发条件来自真实日志与 mpv 运行态属性，不新增固定延时、重试次数或静默降级；见 `docs/fix-reports/stage-6-windows-wid-rebind-video-output.md`。
 
 ### 5.1 libmpv 原生接入与渲染 Spike
 
@@ -1106,9 +1108,11 @@ Select-String -Path shared\**\*.kt,datasource\**\*.kt -Pattern "timeout|Timeout|
 
 ## 9. 进入阶段 7 前检查清单
 
+> v1.36：补齐 `mpv seconds double 与 Emby ticks 转换测试已覆盖` 的集中证据：Windows fake-libmpv 覆盖 `duration` / `time-pos` double 到 `PlayerPosition(Duration)`，`PlayerPlaybackEventBridge` 覆盖 fractional resume start 与 seek checkpoint 透传，`EmbyPlaybackReporter` 覆盖 fractional start/progress `Duration` 到 `PositionTicks` / `RunTimeTicks`。本次只新增测试与清单记录，不改变生产逻辑。
+
 - [x] Stage 6 change proposal 已记录并与当前计划一致。
-- [ ] ADR-0014 已接受，ADR-0005 已标记 Superseded。
-- [ ] ADR-0015 已接受，播放器能力与 DeviceProfile 边界已落地。
+- [x] ADR-0014 已接受，ADR-0005 已标记 Superseded。
+- [x] ADR-0015 已接受，播放器能力与 DeviceProfile 边界已落地。
 - [ ] ADR-0016 已接受，libmpv spike、线程模型和 license gate 已落地。
 - [x] ADR-0017 已接受，5.2 契约建模边界已落地，Android 验证仍保留为 Stage 6 完成门禁。
 - [x] ADR-0018 已接受，native 来源、Windows `--wid` 路径、Android `Paxton-PKJ/libmpv` 自构建 LGPL `gpu-next` 产物和 Linux 当前阶段延期已记录。
@@ -1125,10 +1129,10 @@ Select-String -Path shared\**\*.kt,datasource\**\*.kt -Pattern "timeout|Timeout|
 - [x] DeviceProfile 视频编码声明按 decode 能力建模，未把硬解是否成功作为 PlaybackInfo 前置门槛。
 - [x] `datasource/emby` direct / transcode / required headers fixture 仍通过。
 - [x] 转码会话释放 endpoint 已核对并接入或记录阻塞。
-- [ ] `reportStopped` 与转码释放 DELETE 的顺序、幂等和参数来源已验证。
+- [x] `reportStopped` 与转码释放 DELETE 的顺序、幂等和参数来源已验证。
 - [x] `video-player-backend-mpv` 模块已 include 并通过 targeted `allTests`。
-- [ ] Android ABI / native dependency packaging 策略已记录。
-- [ ] Windows native library loading 和 packaging 策略已记录；Linux 当前 Stage 6 不提供 runtime、不做测试，后续恢复事项已记录。
+- [x] Android ABI / native dependency packaging 策略已记录。
+- [x] Windows native library loading 和 packaging 策略已记录；Linux 当前 Stage 6 不提供 runtime、不做测试，后续恢复事项已记录。
 - [x] license gate 已记录：Windows 与 Android 当前验证产物均为 `Paxton-PKJ/libmpv` 自构建 LGPL native stack，实际 ABI packaging 审计仍需在 native packaging 批次完成。
 - [x] mpv 后端 Android engine 已实现并冒烟。
 - [x] mpv 后端 Windows desktop engine 已实现并通过 fake-libmpv 单元测试。
@@ -1137,18 +1141,18 @@ Select-String -Path shared\**\*.kt,datasource\**\*.kt -Pattern "timeout|Timeout|
 - [x] surface bind / unbind / release 已验证。
 - [x] event loop / wakeup callback / render thread / Flow bridge 线程模型已完成 5.5 实现级验证；真实 native wakeup callback 冒烟仍随 Android / Windows engine 验证。
 - [x] 5.6 fake mpv engine command-plan 已验证：URL、headers、external subtitles、track/source/speed/seek 请求模型。
-- [ ] load / play / pause / stop / seek / release 已验证。
-- [ ] headers、HLS、external subtitles 已验证。
-- [ ] 外挂字幕请求携带鉴权 header 或有明确阻塞记录。
-- [ ] HLS/transcode seek 可行路径已验证。
-- [ ] mpv seconds double 与 Emby ticks 转换测试已覆盖。
-- [ ] 音轨 / 字幕轨 / source 切换已验证。
+- [x] load / play / pause / stop / seek / release 已验证。
+- [ ] (暂略)headers、HLS、external subtitles 已验证。
+- [ ] (暂略)外挂字幕请求携带鉴权 header 或有明确阻塞记录。
+- [ ] (暂略)HLS/transcode seek 可行路径已验证。
+- [x] mpv seconds double 与 Emby ticks 转换测试已覆盖。
+- [x] 音轨 / 字幕轨 / source 切换已验证。
 - [x] mpv event -> PlayerEvent 映射已测试。
 - [x] mpv event -> PlaybackUseCase 上报桥已验证，不绕过 progress 限频。
 - [x] Android、Windows 真实播放验证记录已补充；Linux 当前按 ADR-0018 不属于 Stage 6 提供或测试范围。
 - [x] 边界扫描确认 mpv import 未泄漏。
-- [ ] 保护逻辑清单已人工检查。
-- [ ] `.\gradlew.bat build` 通过或失败原因已记录。
+- [x] 保护逻辑清单已人工检查。
+- [x] `.\gradlew.bat build` 通过或失败原因已记录。
 
 ## 10. Revision History
 
@@ -1189,3 +1193,5 @@ Select-String -Path shared\**\*.kt,datasource\**\*.kt -Pattern "timeout|Timeout|
 | 2026-06-13 | v1.32 | 补充默认轨标记透传契约，支持偏好未命中时选择 datasource 默认音轨 / 字幕轨 | 见 ADR-0019；默认轨回退不能靠列表第一项猜测，需要跨 datasource-api、resolver 与 player API 传递真实默认标记 |
 | 2026-06-14 | v1.33 | 视频轨展示改为优先使用 Emby `DisplayTitle`，并在单视频轨时仍显示视频轨列表 | 用户要求播放器控制组件的视频轨列表展示真实 DisplayTitle；该展示元数据需要从 datasource-api 透传到 video-player UI，见 ADR-0019 |
 | 2026-06-14 | v1.34 | 音轨主标题改为显示 Emby `DisplayTitle`，副标题继续使用语言摘要 | 用户要求音频轨道主标题展示 DisplayTitle；`Language` 不再作为音轨主标题回退，仅参与副标题语言代码摘要 |
+| 2026-06-14 | v1.35 | Windows 新 HWND 绑定后在 VO 未配置时重选当前视频轨 | 用户日志显示偶现有声音黑屏时首次 VO 创建窗口失败，点击视频轨会恢复画面；后端应在 surface HWND 替换后基于 `vo-configured` 状态主动触发同等视频输出重建，见 fix report |
+| 2026-06-14 | v1.36 | 补齐 mpv seconds double 与 Emby ticks 转换测试并勾选 Stage 7 前检查项 | Windows fake-libmpv、播放器事件桥和 Emby reporter 已覆盖 fractional progress / resume / seek 换算链路；本次只新增测试与清单记录，不改变生产逻辑 |

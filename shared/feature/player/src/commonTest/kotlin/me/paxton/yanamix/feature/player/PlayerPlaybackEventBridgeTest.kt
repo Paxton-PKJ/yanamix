@@ -79,6 +79,17 @@ class PlayerPlaybackEventBridgeTest {
     }
 
     @Test
+    fun startedStatePreservesFractionalResumePosition() = runTest {
+        val useCase = RecordingPlaybackUseCase()
+        val resumePosition = 12.seconds + 345.milliseconds
+        val bridge = PlayerPlaybackEventBridge(useCase, session, initialPosition = resumePosition)
+
+        assertIs<DomainResult.Success<Unit>>(bridge.onEvent(PlayerEvent.StateChanged(PlayerState.Ready, PlayerState.Playing)))
+
+        assertEquals(listOf(resumePosition), useCase.startedPositions)
+    }
+
+    @Test
     fun pausedStateReportsCheckpointProgress() = runTest {
         val useCase = RecordingPlaybackUseCase()
         val bridge = PlayerPlaybackEventBridge(useCase, session, initialPosition = 12.seconds)
@@ -108,6 +119,20 @@ class PlayerPlaybackEventBridgeTest {
         assertEquals(listOf(42.seconds), useCase.progressPositions)
         assertEquals(listOf(PlaybackProgressReason.Checkpoint), useCase.progressReasons)
         assertEquals(listOf(false), useCase.progressPausedStates)
+    }
+
+    @Test
+    fun seekCompletedPreservesFractionalMillisecondPosition() = runTest {
+        val useCase = RecordingPlaybackUseCase()
+        val bridge = PlayerPlaybackEventBridge(useCase, session)
+        val seekPosition = 42.seconds + 123.milliseconds
+
+        assertIs<DomainResult.Success<Unit>>(bridge.onEvent(PlayerEvent.StateChanged(PlayerState.Ready, PlayerState.Playing)))
+        assertIs<DomainResult.Success<Unit>>(bridge.onEvent(PlayerEvent.SeekCompleted(PlayerPosition(seekPosition))))
+
+        assertEquals(listOf(Duration.ZERO), useCase.startedPositions)
+        assertEquals(listOf(seekPosition), useCase.progressPositions)
+        assertEquals(listOf(PlaybackProgressReason.Checkpoint), useCase.progressReasons)
     }
 
     @Test

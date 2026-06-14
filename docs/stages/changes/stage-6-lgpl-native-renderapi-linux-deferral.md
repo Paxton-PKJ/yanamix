@@ -77,7 +77,7 @@ mpv 播放配置文件必须包含对以下格式的原生字幕渲染能力：S
 * [x] 更新 Stage 6.1 技术调研报告 (Spike Report)
 * [x] 更新阶段后续跟进事项 (Stage Follow-ups)
 * [x] 更新 mpv 运行时配置文件及表面能力测试 (Runtime Profile & Surface Capability Tests)
-* [ ] **Stage 6.5+**: Android 原生绑定切换到 `Paxton-PKJ/libmpv` 自构建 LGPL `gpu-next` 产物
+* [x] **Stage 6.5+**: Android 原生绑定切换到 `Paxton-PKJ/libmpv` 自构建 LGPL `gpu-next` 产物
 * [ ] **Stage 6.5+**: 补 Android ABI packaging 与 `armeabi-v7a` 设备覆盖记录
-* [ ] **Stage 6.5+**: 实现 Windows `--wid` 原生绑定
+* [x] **Stage 6.5+**: 实现 Windows `--wid` 原生绑定
 * [ ] **后续阶段**: 决定并验证 Linux 原生运行时的来源、表面绑定及打包方案

@@ -61,6 +61,6 @@
 - [x] 标记 ADR-0005 为已废弃 / Superseded
 - [x] 更新初始结构规划中的默认后端
 - [x] 更新 Stage 6 follow-ups 与 Emby 协议待办说明
-- [ ] Stage 6 实现时补充真实平台验证记录
-- [ ] Stage 6 实现时如新增能力字段或平台限制，同步 ADR / protocol / fix report
-- [ ] Stage 6 实现时补充 libmpv spike report、go/no-go 结论、spike 代码处置结论与 license / native packaging 记录
+- [x] Stage 6 实现时补充真实平台验证记录
+- [x] Stage 6 实现时如新增能力字段或平台限制，同步 ADR / protocol / fix report
+- [x] Stage 6 实现时补充 libmpv spike report、go/no-go 结论、spike 代码处置结论与 license / native packaging 记录

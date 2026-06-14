@@ -15,6 +15,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertIs
 import kotlin.test.assertTrue
+import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.test.runTest
@@ -69,6 +70,28 @@ class EmbyPlaybackReporterTest {
     }
 
     @Test
+    fun reportStartConvertsFractionalResumePositionToEmbyTicks() = runTest {
+        val requests = mutableListOf<CapturedRequest>()
+        val reporter = reporterWith(requests = requests)
+
+        val result = reporter.reportStart(
+            PlaybackStartReport(
+                serverId = serverId,
+                userId = userId,
+                mediaId = mediaId,
+                position = 42.seconds + 123.milliseconds,
+                playSessionId = "play-session-1",
+                mediaSourceId = "source-1",
+            ),
+        )
+
+        assertIs<DatasourceResult.Success<Unit>>(result)
+        val request = requests.single()
+        assertTrue(request.url.endsWith("/Sessions/Playing"))
+        assertTrue(request.body.contains("\"PositionTicks\":421230000"))
+    }
+
+    @Test
     fun reportProgressPostsProgressRequestWithDurationTicks() = runTest {
         val requests = mutableListOf<CapturedRequest>()
         val reporter = reporterWith(requests = requests)
@@ -93,6 +116,29 @@ class EmbyPlaybackReporterTest {
         assertTrue(request.body.contains("\"PositionTicks\":600000000"))
         assertTrue(request.body.contains("\"RunTimeTicks\":54000000000"))
         assertTrue(request.body.contains("\"IsPaused\":true"))
+    }
+
+    @Test
+    fun reportProgressConvertsFractionalSecondDurationsToEmbyTicks() = runTest {
+        val requests = mutableListOf<CapturedRequest>()
+        val reporter = reporterWith(requests = requests)
+
+        val result = reporter.reportProgress(
+            PlaybackProgressReport(
+                serverId = serverId,
+                userId = userId,
+                mediaId = mediaId,
+                position = 42.seconds + 123.milliseconds,
+                duration = 600.seconds + 500.milliseconds,
+                playSessionId = "play-session-1",
+                mediaSourceId = "source-1",
+            ),
+        )
+
+        assertIs<DatasourceResult.Success<Unit>>(result)
+        val request = requests.single()
+        assertTrue(request.body.contains("\"PositionTicks\":421230000"))
+        assertTrue(request.body.contains("\"RunTimeTicks\":6005000000"))
     }
 
     @Test
