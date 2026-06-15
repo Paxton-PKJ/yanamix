@@ -175,6 +175,26 @@ P0 结果记录在 `docs/stages/stage-8-p0-document-contract-calibration.md`：
 - TV 入口即使暂不做完整焦点，也能在 CompositionLocal 中表达 `Remote` / `Tv`。
 - feature 只读取 adaptive local，不直接读取 Android `Context`、desktop window 或 app module 类型。
 
+<!-- v1.5: 记录 P2 adaptive 输入模式与形态模型实现结果与验证证据。 -->
+#### P2 完成记录（v1.5）
+
+本轮已完成 `shared/ui/adaptive` 的输入模式与形态模型落地，范围限定为 P2 模型、CompositionLocal、入口注入和 Diagnostics 可观测项；导航 shell 视觉重构仍按 P3 执行。
+
+完成内容：
+
+- 新增 `InputMode.Touch` / `Pointer` / `Remote`，并保留 `InputProfile` 作为兼容别名。
+- 新增 `UiFormFactor.Handheld` / `Tablet` / `Desktop` / `Tv`。
+- 新增 `AdaptiveLayoutSize`、`OrientationUi` 以及 `LocalInputMode`、`LocalAdaptiveLayoutSize`、`LocalUiFormFactor`、`LocalIsTv`、`LocalOrientationUi`。
+- `YanamixApp` 增加 `inputMode` 与 `uiFormFactor` 注入参数；Android mobile 注入 `Touch` / `Handheld`，desktop 注入 `Pointer` / `Desktop`，Android TV 注入 `Remote` / `Tv`。
+- Diagnostics 展示当前 window size、layout profile、input mode、layout size、form factor、TV 形态与导航形态。
+
+验证证据：
+
+- `.\gradlew.bat :shared:ui:adaptive:allTests :shared:feature:diagnostics:allTests :shared:app-shell:allTests` 通过。
+- `.\gradlew.bat :app:android-mobile:compileDebugKotlin :app:android-tv:compileDebugKotlin :app:desktop:compileKotlin` 通过。
+- `rg -n "InputProfile.Touch\\)|AdaptiveScaffold\\(inputProfile|LocalInputProfile provides" shared\app-shell shared\ui\adaptive app` 无匹配，确认 app-shell 不再固定注入 `InputProfile.Touch`。
+- 本轮未新增内容长度截断、条数上限、固定超时、重试上限、静默回退或降级逻辑。
+
 ### 5.4 P3：导航 shell 重构
 
 任务：
@@ -294,6 +314,7 @@ $env:PATH = "${env:JAVA_HOME}\bin;$env:PATH"
 
 | Date | Version | Change | Reason |
 |---|---|---|---|
+| 2026-06-15 | v1.5 | 记录 P2 adaptive 输入模式与形态模型实现结果、入口注入策略与验证证据 | P2 已补齐 InputMode、UiFormFactor、LocalIsTv 等 adaptive 契约；导航 shell 视觉重构继续按 P3 执行 |
 | 2026-06-15 | v1.4 | 记录 P1 Material3 foundation wrapper 完整化实现结果、验证证据与后续调用点迁移边界 | P1 已补齐 foundation wrapper API；业务页面调用收口仍按 P3/P4/P5 迁移清单继续，避免把后续页面重构静默并入 P1 |
 | 2026-06-15 | v1.3 | 明确 Stage 8 adaptive UI 调整/重构以现有导航契约为基线，并补充对应阶段范围 | 用户补充当前阶段意图：在现有导航基础上调整/重构自适应 UI，计划需把该约束作为当前有效依据 |
 | 2026-06-15 | v1.2 | 记录 P0 文档与契约校准结果，并引用迁移清单文档 | P0 已完成 adaptive UI 文档校准、wrapper 命名决策、裸 UI 使用点扫描与导航契约范围确认 |

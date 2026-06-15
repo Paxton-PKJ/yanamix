@@ -16,7 +16,7 @@ kotlin {
             implementation(projects.shared.data)
             implementation(projects.shared.platform.api)
             implementation(projects.shared.ui.foundation)
-            implementation(projects.shared.ui.adaptive)
+            api(projects.shared.ui.adaptive)
             implementation(projects.shared.videoPlayer.videoPlayerApi)
             implementation(projects.shared.videoPlayer.videoPlayerBackendFake)
             implementation(projects.shared.feature.serverManagement)

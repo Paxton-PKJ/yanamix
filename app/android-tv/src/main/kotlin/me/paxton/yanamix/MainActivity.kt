@@ -12,6 +12,8 @@ import me.paxton.yanamix.appshell.PlayerBackendDiagnosticsConfig
 import me.paxton.yanamix.appshell.YanamixApp
 import me.paxton.yanamix.datasource.emby.embyDatasourceModule
 import me.paxton.yanamix.platform.android.androidPlatformModule
+import me.paxton.yanamix.ui.adaptive.InputMode
+import me.paxton.yanamix.ui.adaptive.UiFormFactor
 import me.paxton.yanamix.videoplayer.backend.mpv.mpvPlayerBackendModule
 
 class MainActivity : ComponentActivity() {
@@ -31,6 +33,8 @@ class MainActivity : ComponentActivity() {
                 platformDiagnosticsConfig = PlatformDiagnosticsConfig.android(
                     platformType = "Android TV 实现 (shared/platform/android)",
                 ),
+                inputMode = InputMode.Remote,
+                uiFormFactor = UiFormFactor.Tv,
             )
         }
     }

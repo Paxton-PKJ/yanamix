@@ -14,8 +14,11 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import me.paxton.yanamix.ui.adaptive.AdaptiveLayoutSize
 import me.paxton.yanamix.ui.adaptive.InputProfile
 import me.paxton.yanamix.ui.adaptive.LayoutProfile
+import me.paxton.yanamix.ui.adaptive.OrientationUi
+import me.paxton.yanamix.ui.adaptive.UiFormFactor
 import me.paxton.yanamix.ui.adaptive.WindowSizeClass
 
 data class PlatformDiagnosticsUiState(
@@ -59,6 +62,13 @@ fun DiagnosticsRoute(
     windowSizeClass: WindowSizeClass,
     layoutProfile: LayoutProfile,
     inputProfile: InputProfile,
+    adaptiveLayoutSize: AdaptiveLayoutSize = AdaptiveLayoutSize.from(
+        inputMode = inputProfile,
+        uiFormFactor = UiFormFactor.Handheld,
+    ),
+    uiFormFactor: UiFormFactor = UiFormFactor.Handheld,
+    isTv: Boolean = uiFormFactor == UiFormFactor.Tv,
+    orientationUi: OrientationUi = OrientationUi.fromWindowSizeClass(windowSizeClass),
     platformDiagnostics: PlatformDiagnosticsUiState = FakePlatformDiagnosticsUiState,
 ) {
     Column(
@@ -76,6 +86,10 @@ fun DiagnosticsRoute(
             InfoRow("窗口尺寸", windowSizeClass.name)
             InfoRow("布局策略", layoutProfile.name)
             InfoRow("输入模式", inputProfile.name)
+            InfoRow("布局档位", adaptiveLayoutSize.name)
+            InfoRow("运行形态", uiFormFactor.name)
+            InfoRow("TV 形态", isTv.toString())
+            InfoRow("导航形态", orientationUi.name)
         }
 
         Section("数据来源") {

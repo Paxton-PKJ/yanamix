@@ -1,6 +1,6 @@
 package me.paxton.yanamix.ui.adaptive
 
-enum class InputProfile {
+enum class InputMode {
 
     Touch,
 
@@ -8,3 +8,5 @@ enum class InputProfile {
 
     Remote;
 }
+
+typealias InputProfile = InputMode

@@ -42,10 +42,15 @@ import me.paxton.yanamix.platform.api.PlatformServices
 import me.paxton.yanamix.platform.api.network.NetworkState
 import me.paxton.yanamix.platform.api.storage.SettingsStore
 import me.paxton.yanamix.ui.adaptive.AdaptiveScaffold
-import me.paxton.yanamix.ui.adaptive.InputProfile
+import me.paxton.yanamix.ui.adaptive.InputMode
+import me.paxton.yanamix.ui.adaptive.LocalAdaptiveLayoutSize
 import me.paxton.yanamix.ui.adaptive.LocalInputProfile
+import me.paxton.yanamix.ui.adaptive.LocalIsTv
 import me.paxton.yanamix.ui.adaptive.LocalLayoutProfile
+import me.paxton.yanamix.ui.adaptive.LocalOrientationUi
+import me.paxton.yanamix.ui.adaptive.LocalUiFormFactor
 import me.paxton.yanamix.ui.adaptive.LocalWindowSizeClass
+import me.paxton.yanamix.ui.adaptive.UiFormFactor
 import me.paxton.yanamix.ui.foundation.theme.YanamixTheme
 import me.paxton.yanamix.videoplayer.api.MediaPlayerFactory
 import me.paxton.yanamix.videoplayer.backend.fake.FakeMediaPlayerFactory
@@ -68,6 +73,8 @@ fun YanamixApp(
     playerBackendModule: Module = fakePlayerBackendModule,
     playerBackendDiagnosticsConfig: PlayerBackendDiagnosticsConfig = PlayerBackendDiagnosticsConfig.fake(),
     platformDiagnosticsConfig: PlatformDiagnosticsConfig = PlatformDiagnosticsConfig.fake(),
+    inputMode: InputMode = InputMode.Touch,
+    uiFormFactor: UiFormFactor = UiFormFactor.Handheld,
 ) {
     val dataDiagnosticsConfig = if (datasourceModule != null) {
         DataDiagnosticsConfig.emby(playerBackendDiagnosticsConfig)
@@ -78,7 +85,10 @@ fun YanamixApp(
     val modules = listOfNotNull(dataModule, platformModule, playerBackendModule, datasourceModule)
     KoinApplication(application = { modules(modules) }) {
         YanamixTheme {
-            AdaptiveScaffold(inputProfile = InputProfile.Touch) {
+            AdaptiveScaffold(
+                inputMode = inputMode,
+                uiFormFactor = uiFormFactor,
+            ) {
                 AppShell(
                     platformDiagnosticsConfig = platformDiagnosticsConfig,
                     dataDiagnosticsConfig = dataDiagnosticsConfig,
@@ -194,6 +204,10 @@ private fun AppShell(
     val windowSizeClass = LocalWindowSizeClass.current
     val layoutProfile = LocalLayoutProfile.current
     val inputProfile = LocalInputProfile.current
+    val adaptiveLayoutSize = LocalAdaptiveLayoutSize.current
+    val uiFormFactor = LocalUiFormFactor.current
+    val isTv = LocalIsTv.current
+    val orientationUi = LocalOrientationUi.current
 
     val libraryHolder = remember(mediaRepo, activeServer?.id) {
         activeServer?.let { server -> LibraryStateHolder(mediaRepo, server.id, appScope) }
@@ -291,6 +305,10 @@ private fun AppShell(
                     windowSizeClass = windowSizeClass,
                     layoutProfile = layoutProfile,
                     inputProfile = inputProfile,
+                    adaptiveLayoutSize = adaptiveLayoutSize,
+                    uiFormFactor = uiFormFactor,
+                    isTv = isTv,
+                    orientationUi = orientationUi,
                     platformDiagnostics = platformServices.toDiagnosticsUiState(
                         platformDiagnosticsConfig = platformDiagnosticsConfig,
                         dataDiagnosticsConfig = dataDiagnosticsConfig,

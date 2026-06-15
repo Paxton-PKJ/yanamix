@@ -12,6 +12,8 @@ import me.paxton.yanamix.appshell.PlayerBackendDiagnosticsConfig
 import me.paxton.yanamix.appshell.YanamixApp
 import me.paxton.yanamix.datasource.emby.embyDatasourceModule
 import me.paxton.yanamix.platform.android.androidPlatformModule
+import me.paxton.yanamix.ui.adaptive.InputMode
+import me.paxton.yanamix.ui.adaptive.UiFormFactor
 import me.paxton.yanamix.videoplayer.backend.mpv.mpvPlayerBackendModule
 
 class MainActivity : ComponentActivity() {
@@ -29,6 +31,8 @@ class MainActivity : ComponentActivity() {
                 playerBackendModule = playerBackendModule,
                 playerBackendDiagnosticsConfig = PlayerBackendDiagnosticsConfig.mpv(),
                 platformDiagnosticsConfig = PlatformDiagnosticsConfig.android(),
+                inputMode = InputMode.Touch,
+                uiFormFactor = UiFormFactor.Handheld,
             )
         }
     }
