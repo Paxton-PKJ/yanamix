@@ -6,7 +6,7 @@
 
 阶段 8 的核心目标是把阶段 2 到阶段 6 形成的可运行界面升级成一套可长期维护的 Material3 设计系统和导航体验，同时为后续 TV 适配预埋低成本扩展点。
 
-### 1.1 当前有效计划（v1.3）
+### 1.1 当前有效计划
 
 <!-- v1.3: 明确 adaptive UI 调整/重构以现有导航契约为基线。 -->
 Stage 8 当前有效计划是：在 `docs/architecture/01-navigation-map.md` 已定义的 route key、route 参数、顶层目的地和 ADR-0006 app-shell 自有导航状态边界之上，调整 / 重构 `shared/ui/adaptive` 的形态与输入策略、导航 shell 的响应式呈现，以及核心页面的 layout policy。换言之，本阶段优先重构“同一套导航在不同窗口、输入和形态下如何呈现”，而不是把 adaptive UI 重构解释为新增 route、改顶层目的地、替换导航状态模型或引入新的导航库。
@@ -138,6 +138,26 @@ P0 结果记录在 `docs/stages/stage-8-p0-document-contract-calibration.md`：
 - 新增或重构后的业务交互点均通过 foundation wrapper。
 - `shared/ui/foundation` 不依赖 feature、data、datasource、playback 或平台实现。
 - wrapper 不引入无依据的内容长度截断、条数上限或固定超时。
+
+<!-- v1.4: 记录 P1 foundation wrapper 完整化实现结果与验证证据。 -->
+#### P1 完成记录（v1.4）
+
+本轮已完成 `shared/ui/foundation` 的 Material3 foundation wrapper 补齐，范围限定为 foundation 设计系统 API，不在 P1 直接重构 feature / app-shell / video-player-ui 页面调用点；P0 迁移清单中的业务调用收口继续按 P3 / P4 / P5 执行。
+
+完成内容：
+
+- 扩展 `YanamixButton` 系列：补齐 primary、tonal、text、icon button 入口。
+- 新增 `YanamixActionSurface` 与 `YanamixSurfaceContainer`，集中承载 click、enabled、role、语义描述与后续 focus 入口。
+- 新增 `YanamixTextField`、`YanamixDialog`、`YanamixModalSheet` 与 `YanamixDialogActions`。
+- 新增 `YanamixListItem`、`YanamixSettingsRow`、`YanamixSwitchRow`、`YanamixSelectionRow`。
+- 新增 `YanamixSegmentedControl`。
+- 新增 `YanamixList`、`YanamixMediaRail`、`YanamixMediaGrid`，为后续业务 Lazy 列表 / 横排 / 网格迁移提供统一 wrapper。
+
+验证证据：
+
+- `.\gradlew.bat :shared:ui:foundation:allTests` 通过。
+- `rg -n "me\.paxton\.yanamix\.(feature|data|datasource|playback|platform)" shared\ui\foundation\src\commonMain\kotlin` 无匹配，确认 foundation 未新增 feature、data、datasource、playback 或 platform 依赖。
+- 本轮未新增内容长度截断、条数上限、固定超时、重试上限、静默回退或降级逻辑。
 
 ### 5.3 P2：adaptive 输入模式与形态模型
 
@@ -274,6 +294,7 @@ $env:PATH = "${env:JAVA_HOME}\bin;$env:PATH"
 
 | Date | Version | Change | Reason |
 |---|---|---|---|
+| 2026-06-15 | v1.4 | 记录 P1 Material3 foundation wrapper 完整化实现结果、验证证据与后续调用点迁移边界 | P1 已补齐 foundation wrapper API；业务页面调用收口仍按 P3/P4/P5 迁移清单继续，避免把后续页面重构静默并入 P1 |
 | 2026-06-15 | v1.3 | 明确 Stage 8 adaptive UI 调整/重构以现有导航契约为基线，并补充对应阶段范围 | 用户补充当前阶段意图：在现有导航基础上调整/重构自适应 UI，计划需把该约束作为当前有效依据 |
 | 2026-06-15 | v1.2 | 记录 P0 文档与契约校准结果，并引用迁移清单文档 | P0 已完成 adaptive UI 文档校准、wrapper 命名决策、裸 UI 使用点扫描与导航契约范围确认 |
 | 2026-06-14 | v1.1 | 同步 Stage 8 基线，引用已补齐的 adaptive UI 文档 | `docs/architecture/03-adaptive-ui.md` 已补充竖屏/横屏与输入尺寸策略，避免计划仍描述文档缺失 |

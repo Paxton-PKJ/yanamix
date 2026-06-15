@@ -1,0 +1,83 @@
+package me.paxton.yanamix.ui.foundation.component
+
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyGridScope
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.Dp
+import me.paxton.yanamix.ui.foundation.theme.spacingL
+import me.paxton.yanamix.ui.foundation.theme.spacingS
+
+@Composable
+fun YanamixList(
+    modifier: Modifier = Modifier,
+    contentPadding: PaddingValues = PaddingValues(spacingL),
+    verticalArrangement: Arrangement.Vertical = Arrangement.spacedBy(spacingS),
+    content: LazyListScope.() -> Unit,
+) {
+    LazyColumn(
+        modifier = modifier,
+        contentPadding = contentPadding,
+        verticalArrangement = verticalArrangement,
+        content = content,
+    )
+}
+
+@Composable
+fun YanamixMediaRail(
+    modifier: Modifier = Modifier,
+    contentPadding: PaddingValues = PaddingValues(horizontal = spacingL),
+    horizontalArrangement: Arrangement.Horizontal = Arrangement.spacedBy(spacingS),
+    content: LazyListScope.() -> Unit,
+) {
+    LazyRow(
+        modifier = modifier,
+        contentPadding = contentPadding,
+        horizontalArrangement = horizontalArrangement,
+        content = content,
+    )
+}
+
+@Composable
+fun YanamixMediaGrid(
+    columns: GridCells,
+    modifier: Modifier = Modifier,
+    contentPadding: PaddingValues = PaddingValues(spacingL),
+    verticalArrangement: Arrangement.Vertical = Arrangement.spacedBy(spacingS),
+    horizontalArrangement: Arrangement.Horizontal = Arrangement.spacedBy(spacingS),
+    content: LazyGridScope.() -> Unit,
+) {
+    LazyVerticalGrid(
+        columns = columns,
+        modifier = modifier,
+        contentPadding = contentPadding,
+        verticalArrangement = verticalArrangement,
+        horizontalArrangement = horizontalArrangement,
+        content = content,
+    )
+}
+
+@Composable
+fun YanamixMediaGrid(
+    minCellWidth: Dp,
+    modifier: Modifier = Modifier,
+    contentPadding: PaddingValues = PaddingValues(spacingL),
+    verticalArrangement: Arrangement.Vertical = Arrangement.spacedBy(spacingS),
+    horizontalArrangement: Arrangement.Horizontal = Arrangement.spacedBy(spacingS),
+    content: LazyGridScope.() -> Unit,
+) {
+    YanamixMediaGrid(
+        columns = GridCells.Adaptive(minCellWidth),
+        modifier = modifier,
+        contentPadding = contentPadding,
+        verticalArrangement = verticalArrangement,
+        horizontalArrangement = horizontalArrangement,
+        content = content,
+    )
+}
