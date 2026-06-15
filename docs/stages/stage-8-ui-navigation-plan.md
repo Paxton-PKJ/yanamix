@@ -19,7 +19,7 @@ Stage 8 当前有效计划是：在 `docs/architecture/01-navigation-map.md` 已
 - `shared/ui/adaptive` 具备明确的输入模式与形态模型，至少提供 `LocalInputMode` 与 `LocalIsTv` 或等价 CompositionLocal；手机端、桌面端先作为 no-op / 策略输入，不提前实现完整 TV 焦点系统。
 - 自适应 UI 重构以现有导航契约为起点：先调整导航呈现、adaptive local、页面 layout policy 和诊断可观测项，不静默改变 route key、route 参数、顶层目的地或 back stack 语义。
 - 屏幕层保留按形态切换 layout 的扩展点，尤其 `Library` / `Search` / `Details` 这类浏览页不能只靠 WindowSizeClass 拉宽。
-- 顶层导航改为 Material3 响应式导航：紧凑触摸使用底部导航，中大屏/桌面可使用 rail 或 side navigation，TV 先保留十英尺布局入口，不在本阶段强行完成遥控器全量体验。
+- 顶层导航改为 Material3 响应式导航：紧凑触摸使用底部导航，中大屏/桌面使用左侧侧边栏，侧边栏支持展开完整标签与收起仅图标两态，TV 先保留十英尺布局入口，不在本阶段强行完成遥控器全量体验。
 - 播放页、详情页、媒体库、搜索、服务器管理和设置页完成一次一致的视觉、信息密度和交互梳理。
 - `docs/stage-follow-ups.md` 中 Stage 8 已登记事项纳入计划：收藏状态通用建模、弱设备播放性能 gating 评估。
 
@@ -60,7 +60,7 @@ Stage 8 当前有效计划是：在 `docs/architecture/01-navigation-map.md` 已
   - 让 app 入口按平台与窗口注入形态/输入策略，业务屏幕只读 adaptive local。
 - 规划并落地 Material3 响应式导航 shell：
   - 紧凑触摸：底部导航。
-  - 平板/桌面：NavigationRail 或持久侧栏。
+- 平板/桌面：左侧侧边栏，支持展开完整标签与收起仅图标两态。
   - TV：保留横向浏览与十英尺 layout 入口，不把 TV 当成“手机 + 焦点”。
 - 重构核心页面：
   - `Library`：首页化媒体浏览，使用统一 media rail/grid，保留 TV 横向排布局扩展点。
@@ -200,7 +200,7 @@ P0 结果记录在 `docs/stages/stage-8-p0-document-contract-calibration.md`：
 任务：
 
 - 把当前 `AppNavigationBar` 抽为自有 wrapper，例如 `YanamixNavigationScaffold`。
-- 根据 adaptive profile 选择底部导航、NavigationRail 或侧栏。
+- 根据 adaptive profile 选择底部导航或左侧侧边栏；横屏左侧栏按输入档位决定默认收起 / 展开状态。
 - 顶层目的地继续遵守 `ServerManagement` / `Library` / `Search` / `Settings` tab 语义，除非先完成导航地图更新。
 - 为 `Details` / `Player` / `Diagnostics` 提供一致的 back affordance，避免每个 screen 自行拼接返回入口。
 - 增加导航选择状态、禁用状态和无服务器状态下 Library/Search 的明确空态。
@@ -210,6 +210,29 @@ P0 结果记录在 `docs/stages/stage-8-p0-document-contract-calibration.md`：
 - app-shell 中不直接散落裸 `NavigationBar` / `NavigationBarItem`。
 - 导航视觉与布局可由 adaptive profile 切换。
 - ADR-0006 的自有导航状态边界仍成立，或已有新的 ADR 说明替代方案。
+
+<!-- v1.8: 修正横屏侧边栏收起/展开说明：Rail/Side 不再表示两套侧栏组件，而是同一个左侧栏的默认收起/展开状态。 -->
+<!-- v1.6: 记录 P3 导航 shell 重构实现结果与验证证据。 -->
+#### P3 完成记录（v1.6）
+
+本轮已完成导航 shell 重构，范围限定为导航视觉壳、adaptive 导航布局切换、push 页面统一返回入口和无服务器空态；未新增 route，未修改 `ServerManagement` / `Library` / `Search` / `Settings` 顶层 tab 语义，也未替换 ADR-0006 的 app-shell 自有导航状态。
+
+完成内容：
+
+- 新增 `YanamixNavigationScaffold`、`YanamixNavigationItem`、`YanamixNavigationLayout` 与 `YanamixNavigationPlacement`，将底部导航、横屏左侧栏和竖屏完整抽屉收口到 foundation wrapper。
+- `shared/app-shell` 按 `OrientationUi` 与 `AdaptiveLayoutSize` 选择底部导航或横屏左侧栏；`Rail` / `Side` 只决定横屏左侧栏的默认收起 / 展开状态。
+- 竖屏底部导航只显示服务器、媒体库、缓存占位；竖屏顶部展开按钮打开完整导航抽屉，包含搜索、服务器、媒体库、缓存占位和设置。
+- 横屏侧边栏顶部提供固定展开 / 收起按钮；展开时显示完整侧边栏，收起时保留左侧栏并仅显示图标，不打开抽屉、不覆盖内容区。
+- 缓存入口保持显式禁用占位，不新增 `AppRoute.Cache`，点击不触发导航。
+- `Details` / `Player` / `Diagnostics` 由 shell 提供统一返回 affordance。
+- `Library` / `Search` 在无 active server 时展示明确空态，并提供进入服务器管理的操作。
+
+验证证据：
+
+- `.\gradlew.bat :shared:ui:foundation:allTests :shared:app-shell:allTests` 通过。
+- `.\gradlew.bat :app:android-mobile:compileDebugKotlin :app:android-tv:compileDebugKotlin :app:desktop:compileKotlin` 通过。
+- `rg -n "NavigationBar|NavigationBarItem|AppNavigationBar|YanamixNavigationScaffold" shared\app-shell shared\ui\foundation` 显示 app-shell 只引用 `YanamixNavigationScaffold`，裸 Material3 导航组件仅存在于 foundation wrapper。
+- 本轮未新增 route key、route 参数、顶层目的地、内容长度截断、条数上限、固定超时、重试上限、静默回退或降级逻辑。
 
 ### 5.5 P4：核心浏览页面 UI 重构
 
@@ -314,6 +337,9 @@ $env:PATH = "${env:JAVA_HOME}\bin;$env:PATH"
 
 | Date | Version | Change | Reason |
 |---|---|---|---|
+| 2026-06-15 | v1.8 | 修正 P3 横屏侧边栏收起 / 展开实现记录，移除把 `NavigationRail` 作为独立侧栏组件的表述 | 用户指出收起侧边栏行为被误实现为错误布局；P3 要求是同一个左侧栏展开显示标签、收起仅显示图标，内容区保留在右侧 |
+| 2026-06-15 | v1.7 | 补充 P3 横屏侧边栏顶部展开 / 收起按钮实现记录 | 用户指出 P3 交付遗漏侧边栏展开按钮；该修正补齐 `03-adaptive-ui.md` 的横屏侧边栏顶部固定展开按钮要求：展开完整侧边栏，收起后侧边栏仅显示图标 |
+| 2026-06-15 | v1.6 | 记录 P3 导航 shell 重构实现结果、缓存禁用占位、统一返回入口和验证证据 | P3 已将 app-shell 裸导航组件收口到 foundation wrapper，并保持 ADR-0006 自有导航状态与导航地图 route 契约不变 |
 | 2026-06-15 | v1.5 | 记录 P2 adaptive 输入模式与形态模型实现结果、入口注入策略与验证证据 | P2 已补齐 InputMode、UiFormFactor、LocalIsTv 等 adaptive 契约；导航 shell 视觉重构继续按 P3 执行 |
 | 2026-06-15 | v1.4 | 记录 P1 Material3 foundation wrapper 完整化实现结果、验证证据与后续调用点迁移边界 | P1 已补齐 foundation wrapper API；业务页面调用收口仍按 P3/P4/P5 迁移清单继续，避免把后续页面重构静默并入 P1 |
 | 2026-06-15 | v1.3 | 明确 Stage 8 adaptive UI 调整/重构以现有导航契约为基线，并补充对应阶段范围 | 用户补充当前阶段意图：在现有导航基础上调整/重构自适应 UI，计划需把该约束作为当前有效依据 |

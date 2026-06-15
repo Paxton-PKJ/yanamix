@@ -86,7 +86,7 @@ rg -n "LazyRow|LazyColumn|LazyVerticalGrid|LazyHorizontalGrid" shared\feature sh
 
 Material3 交互与容器：
 
-- [ ] P3：`shared/app-shell/src/commonMain/kotlin/me/paxton/yanamix/appshell/App.kt:8`、`:9` 的 `NavigationBar` / `NavigationBarItem` 迁移到 `YanamixNavigationScaffold` 或等价导航 wrapper。
+- [x] P3：`shared/app-shell/src/commonMain/kotlin/me/paxton/yanamix/appshell/App.kt:8`、`:9` 的 `NavigationBar` / `NavigationBarItem` 迁移到 `YanamixNavigationScaffold` 或等价导航 wrapper。完成：见 Stage 8 plan v1.6。
 - [ ] P4：`shared/feature/search/src/commonMain/kotlin/me/paxton/yanamix/feature/search/SearchRoute.kt:15` 的 `OutlinedTextField` 迁移到 `YanamixTextField` 或等价 wrapper。
 - [ ] P5：`shared/feature/server-management/src/commonMain/kotlin/me/paxton/yanamix/feature/servermanagement/ServerManagementScreen.kt:14`、`:15`、`:17`、`:19` 的 `AlertDialog` / `Button` / `OutlinedTextField` / `TextButton` 迁移到统一 dialog、button、text field wrapper。
 - [ ] P5：`shared/feature/settings/src/commonMain/kotlin/me/paxton/yanamix/feature/settings/SettingsScreen.kt:13`、`:16`、`:17`、`:19` 的 `AlertDialog` / `RadioButton` / `Switch` / `TextButton` 迁移到统一 settings、selection、dialog wrapper。

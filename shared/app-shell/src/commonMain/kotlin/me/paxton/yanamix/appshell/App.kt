@@ -5,9 +5,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.NavigationBar
-import androidx.compose.material3.NavigationBarItem
-import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -24,10 +21,8 @@ import me.paxton.yanamix.data.dataFakeModule
 import me.paxton.yanamix.data.dataRealServerModule
 import me.paxton.yanamix.data.playback.PlaybackUseCase
 import me.paxton.yanamix.domain.error.DomainResult
-import me.paxton.yanamix.domain.id.MediaRef
 import me.paxton.yanamix.domain.repository.MediaRepository
 import me.paxton.yanamix.domain.repository.ServerRepository
-import me.paxton.yanamix.domain.server.ServerProfile
 import me.paxton.yanamix.feature.details.DetailsRoute
 import me.paxton.yanamix.feature.diagnostics.DiagnosticsRoute
 import me.paxton.yanamix.feature.diagnostics.PlatformDiagnosticsUiState
@@ -42,6 +37,7 @@ import me.paxton.yanamix.platform.api.PlatformServices
 import me.paxton.yanamix.platform.api.network.NetworkState
 import me.paxton.yanamix.platform.api.storage.SettingsStore
 import me.paxton.yanamix.ui.adaptive.AdaptiveScaffold
+import me.paxton.yanamix.ui.adaptive.AdaptiveLayoutSize
 import me.paxton.yanamix.ui.adaptive.InputMode
 import me.paxton.yanamix.ui.adaptive.LocalAdaptiveLayoutSize
 import me.paxton.yanamix.ui.adaptive.LocalInputProfile
@@ -50,7 +46,13 @@ import me.paxton.yanamix.ui.adaptive.LocalLayoutProfile
 import me.paxton.yanamix.ui.adaptive.LocalOrientationUi
 import me.paxton.yanamix.ui.adaptive.LocalUiFormFactor
 import me.paxton.yanamix.ui.adaptive.LocalWindowSizeClass
+import me.paxton.yanamix.ui.adaptive.OrientationUi
 import me.paxton.yanamix.ui.adaptive.UiFormFactor
+import me.paxton.yanamix.ui.foundation.component.YanamixNavigationItem
+import me.paxton.yanamix.ui.foundation.component.YanamixNavigationLayout
+import me.paxton.yanamix.ui.foundation.component.YanamixNavigationPlacement
+import me.paxton.yanamix.ui.foundation.component.YanamixNavigationScaffold
+import me.paxton.yanamix.ui.foundation.state.EmptyState
 import me.paxton.yanamix.ui.foundation.theme.YanamixTheme
 import me.paxton.yanamix.videoplayer.api.MediaPlayerFactory
 import me.paxton.yanamix.videoplayer.backend.fake.FakeMediaPlayerFactory
@@ -239,17 +241,27 @@ private fun AppShell(
         }
     }
 
-    val showNavBar = currentRoute !is AppRoute.Splash
+    val showNavigation = currentRoute !is AppRoute.Splash
+    val navigationItems = appNavigationItems(currentRoute)
+    val compactNavigationItems = navigationItems.filter { item ->
+        item.id == NavId.ServerManagement ||
+            item.id == NavId.Library ||
+            item.id == NavId.Cache
+    }
+    val navigationLayout = navigationLayoutFor(
+        orientationUi = orientationUi,
+        adaptiveLayoutSize = adaptiveLayoutSize,
+    )
+    val backLabel = currentRoute.backLabel()
 
-    Scaffold(
-        bottomBar = {
-            if (showNavBar) {
-                AppNavigationBar(
-                    currentRoute = currentRoute,
-                    onNavigate = { nav.navigateTo(it) },
-                )
-            }
-        },
+    YanamixNavigationScaffold(
+        layout = navigationLayout,
+        items = navigationItems,
+        compactItems = compactNavigationItems,
+        onItemSelected = { id -> navRouteFor(id)?.let { route -> nav.navigateTo(route) } },
+        showNavigation = showNavigation,
+        backLabel = backLabel,
+        onBack = { nav.goBack() },
     ) { padding ->
         Box(modifier = Modifier.fillMaxSize().padding(padding)) {
             when (currentRoute) {
@@ -268,6 +280,11 @@ private fun AppShell(
                             holder = libraryHolder,
                             onMediaClick = { ref -> nav.navigateTo(AppRoute.Details(ref)) },
                         )
+                    } else {
+                        MissingServerContent(
+                            message = "请先添加并选择服务器后再浏览媒体库。",
+                            onOpenServerManagement = { nav.navigateTo(AppRoute.ServerManagement) },
+                        )
                     }
                 }
                 is AppRoute.Search -> {
@@ -275,6 +292,11 @@ private fun AppShell(
                         SearchRoute(
                             holder = searchHolder,
                             onMediaClick = { ref -> nav.navigateTo(AppRoute.Details(ref)) },
+                        )
+                    } else {
+                        MissingServerContent(
+                            message = "请先添加并选择服务器后再搜索媒体。",
+                            onOpenServerManagement = { nav.navigateTo(AppRoute.ServerManagement) },
                         )
                     }
                 }
@@ -351,6 +373,18 @@ private fun NetworkState.toDiagnosticsText(): String {
 }
 
 @Composable
+private fun MissingServerContent(
+    message: String,
+    onOpenServerManagement: () -> Unit,
+) {
+    EmptyState(
+        message = message,
+        actionLabel = "打开服务器管理",
+        onAction = onOpenServerManagement,
+    )
+}
+
+@Composable
 private fun SplashContent() {
     Box(
         modifier = Modifier.fillMaxSize(),
@@ -371,32 +405,81 @@ private fun SplashContent() {
     }
 }
 
-private data class NavItem(
-    val route: AppRoute,
-    val label: String,
+private object NavId {
+    const val ServerManagement = "server-management"
+    const val Library = "library"
+    const val Search = "search"
+    const val Settings = "settings"
+    const val Cache = "cache"
+}
+
+private fun appNavigationItems(currentRoute: AppRoute): List<YanamixNavigationItem> = listOf(
+    YanamixNavigationItem(
+        id = NavId.Search,
+        label = "搜索",
+        iconText = "搜",
+        selected = currentRoute is AppRoute.Search,
+        placement = YanamixNavigationPlacement.Top,
+    ),
+    YanamixNavigationItem(
+        id = NavId.ServerManagement,
+        label = "服务器",
+        iconText = "服",
+        selected = currentRoute is AppRoute.ServerManagement,
+    ),
+    YanamixNavigationItem(
+        id = NavId.Library,
+        label = "媒体库",
+        iconText = "库",
+        selected = currentRoute is AppRoute.Library,
+    ),
+    YanamixNavigationItem(
+        id = NavId.Cache,
+        label = "缓存",
+        iconText = "缓",
+        selected = false,
+        enabled = false,
+        disabledLabel = "未接入",
+    ),
+    YanamixNavigationItem(
+        id = NavId.Settings,
+        label = "设置",
+        iconText = "设",
+        selected = currentRoute is AppRoute.Settings,
+        placement = YanamixNavigationPlacement.Bottom,
+    ),
 )
 
-@Composable
-private fun AppNavigationBar(
-    currentRoute: AppRoute,
-    onNavigate: (AppRoute) -> Unit,
-) {
-    val items = listOf(
-        NavItem(AppRoute.ServerManagement, "服务器"),
-        NavItem(AppRoute.Library, "媒体库"),
-        NavItem(AppRoute.Search, "搜索"),
-        NavItem(AppRoute.Settings, "设置"),
-    )
+private fun navRouteFor(id: String): AppRoute? = when (id) {
+    NavId.ServerManagement -> AppRoute.ServerManagement
+    NavId.Library -> AppRoute.Library
+    NavId.Search -> AppRoute.Search
+    NavId.Settings -> AppRoute.Settings
+    NavId.Cache -> null
+    else -> null
+}
 
-    NavigationBar {
-        items.forEach { item ->
-            val selected = currentRoute::class == item.route::class
-            NavigationBarItem(
-                selected = selected,
-                onClick = { onNavigate(item.route) },
-                icon = { Text(item.label.first().toString()) },
-                label = { Text(item.label) },
-            )
-        }
+private fun navigationLayoutFor(
+    orientationUi: OrientationUi,
+    adaptiveLayoutSize: AdaptiveLayoutSize,
+): YanamixNavigationLayout = when (orientationUi) {
+    OrientationUi.PortraitUi -> YanamixNavigationLayout.Bottom
+    OrientationUi.LandscapeUi -> when (adaptiveLayoutSize) {
+        AdaptiveLayoutSize.Touch -> YanamixNavigationLayout.Rail
+        AdaptiveLayoutSize.Pointer,
+        AdaptiveLayoutSize.Remote,
+        -> YanamixNavigationLayout.Side
     }
+}
+
+private fun AppRoute.backLabel(): String? = when (this) {
+    is AppRoute.Details -> "返回详情来源"
+    is AppRoute.Player -> "退出播放"
+    is AppRoute.Diagnostics -> "返回设置"
+    AppRoute.Splash,
+    AppRoute.ServerManagement,
+    AppRoute.Library,
+    AppRoute.Search,
+    AppRoute.Settings,
+    -> null
 }
