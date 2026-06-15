@@ -2,6 +2,7 @@
 
 > **范围**：跨屏导航的单一事实来源——启动流程、屏幕清单、路由与参数、屏间跳转、根导航与导航栏结构。
 > **不在范围**：单屏的布局、组件、视觉与交互细节——那些由各 feature 的 `Screen` / `UiState` 代码承载，本文不重复。
+> **与自适应 UI 的关系**：本表是**导航契约**（目的地、路由、参数、跳转）的单一事实来源；导航栏的**呈现形态**——竖屏底部导航 vs 横屏左侧侧边栏，以及竖屏底部栏只展示高频子集——由 `docs/architecture/03-adaptive-ui.md` 决定，本表不重复。两文档冲突时：目的地 / 路由 / 参数契约以本表为准，呈现形态以自适应 UI 文档为准；顶层目的地集合须两文档保持一致。
 
 ## 1. 启动与根导航
 
@@ -10,7 +11,9 @@ app 启动先显示 **Splash（启动动画 + logo）**，期间读取 fake `Ser
 - **无 `Server`** → 进入 `ServerManagementScreen`（起始目的地，Splash 不入后退栈）。
 - **有 `Server`** → 将「上次关闭前的 `Server`」置为**当前激活 Server**，进入其 `LibraryScreen`（起始目的地，Splash 不入后退栈）。
 
-进入主区域后，导航栏提供**四个顶层目的地**：`ServerManagementScreen` / `LibraryScreen` / `SearchScreen` / `SettingsScreen`，相互切换不深入后退栈。`DetailsScreen` / `PlayerScreen` / `DiagnosticsScreen` 由顶层 push 进入，返回回到来源。
+进入主区域后，导航栏提供**四个已接入顶层目的地**：`ServerManagementScreen` / `LibraryScreen` / `SearchScreen` / `SettingsScreen`，相互切换不深入后退栈；另有一个**预留顶层 slot「缓存」，当前尚未接入 route**（见 §2 / §4）。`DetailsScreen` / `PlayerScreen` / `DiagnosticsScreen` 由顶层 push 进入，返回回到来源。
+
+> **顶层目的地 ≠ 始终出现在底部导航**：按 `03-adaptive-ui.md`，竖屏底部导航只展示高频子集（服务器、媒体库，以及处于不可用占位状态的缓存），搜索与设置经左上角展开按钮进入的**完整侧边栏**到达；横屏形态下全部顶层入口位于**左侧侧边栏**。本表只规定顶层目的地与路由契约，不规定它们在何种形态下如何排布。
 
 > 无 `Server` 时 Splash 直接进入 `ServerManagementScreen`，此时尚无媒体库；点击LibraryScreen切换到媒体库页将显示空白并提示添加媒体库
 
@@ -28,6 +31,7 @@ app 启动先显示 **Splash（启动动画 + logo）**，期间读取 fake `Ser
 | 播放页 | `PlayerScreen` | `PlayerRoute` | `mediaRef: MediaRef`、`resume: Boolean = false` | 播放入口、播放控制、fake player 联调 |
 | 设置页 | `SettingsScreen` | `SettingsRoute` | — | 应用设置、播放偏好、外观设置 |
 | 诊断页 | `DiagnosticsScreen` | `DiagnosticsRoute` | — | 网络、平台能力、日志、错误诊断 |
+| 缓存（预留） | `CacheScreen`（暂定） | **route 未接入（待定）** | 待定 | **预留顶层 slot**，当前阶段尚未接入正式 route。在导航栏与侧边栏中只能以**显式不可用占位**出现，点击不触发导航；接入为正式顶层目的地前，须先在本表登记 route 与参数并补必要 ADR（见 §4） |
 
 内容身份用 `MediaRef(serverId, mediaId)`，而非裸 `mediaId`：这样一条结果（包括聚合搜索里来自其他 server 的结果）能被唯一定位到「哪台 server 的哪个条目」，并据此取详情 / 播放。其余参数一律用 domain 类型，不传 DTO，也不传整个 model。
 
@@ -74,6 +78,8 @@ flowchart TD
 | Diagnostics | 返回 | Settings | — | 返回 |
 | Details | 其他服务器上的同一部 | Details | 目标 `mediaRef` | **后续阶段**；跨 server 判同后跳到另一 server 的同一部 |
 
+> **缓存为预留顶层 slot，当前无已接入跳转**，故不出现在上图与边表；其 route 接入后再补登记进入 / 返回跳转。
+
 阶段 2 假数据主链路：`Library → Details → Player`（`Search` 预留后同理 `Search → Details → Player`）。
 
 > 跨 server 导航（均经 `MediaRef`，均为**后续阶段**功能，不在阶段 2 实现）：① 聚合搜索结果可能来自其他 server，点击后用结果自带的 `mediaRef` 进入该 server 的 Details；② Details 的「其他服务器上的同一部」用判同得到的目标 `mediaRef` 跳到另一 server 的 Details。两者都不依赖「当前激活 Server」。
@@ -83,7 +89,15 @@ flowchart TD
 - **登录是 `ServerManagementScreen` 内的对话框**，不是独立 Screen、不是 Route、不入导航栈；在此输入服务器地址与账号信息。
 - **Splash 不入后退栈**：判定后用 replace 进入起始目的地，无法返回 Splash。
 - **导航栏四顶层（ServerManagement / Library / Search / Settings）**为 tab 切换语义，互相切换不堆后退栈；`Details` / `Player` / `Diagnostics` 为 push，返回回到来源。`ServerManagementScreen` 经导航栏进入，不从设置页进入。
+- **导航栏呈现以 `03-adaptive-ui.md` 为准**：顶层目的地集合在本表定义，但竖屏底部导航 / 横屏侧边栏的具体排布、以及竖屏底部栏只展示高频子集（顶层目的地不等于始终出现在底部导航），由自适应 UI 文档决定。
+- **缓存为预留顶层 slot，当前未接入**：在 route 接入前，缓存入口在底部导航与侧边栏中只能以**显式不可用占位**呈现（禁用态加标签），不得伪装为可用功能；将其升级为正式顶层目的地，必须先在本表登记 route 与参数、补必要 ADR，再放开占位。
 - **当前激活 Server** 为 app 级状态，启动时取持久化 lastServerId，在 `ServerManagementScreen` 切换；聚合搜索不改变它。
 - **内容身份用 `MediaRef(serverId, mediaId)`**：Details / Player 以它为入参，跨 server 结果（聚合搜索、详情判同）才可寻址；server 上下文是状态、不进路由。
 - 路由 key 与参数是**稳定契约**：屏内实现可随意改，但改路由 key / 参数算导航契约变更，需同步本表。
 - **新增屏幕先在本表登记路由与跳转，再写屏代码。**
+
+## 变更记录
+
+| 日期 | 变更 | 原因 |
+| --- | --- | --- |
+| 2026-06-15 | 登记「缓存」预留顶层 slot（未接入占位）；明确导航栏呈现以 `03-adaptive-ui.md` 为准、顶层目的地不等于始终出现在底部导航；补充两文档冲突时的优先级约定 | 与 `03-adaptive-ui.md` v1.1 对齐，消除缓存缺失与导航栏呈现两处不吻合 |
