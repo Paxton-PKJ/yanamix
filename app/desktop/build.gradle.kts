@@ -13,6 +13,8 @@ dependencies {
     implementation(project(":datasource:emby"))
 
     implementation(compose.desktop.currentOs)
+    implementation(libs.compose.foundation)
+    implementation(libs.compose.material3)
     implementation(libs.kotlinx.coroutinesSwing)
 
     implementation(libs.compose.uiToolingPreview)

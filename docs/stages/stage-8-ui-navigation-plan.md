@@ -114,14 +114,24 @@ Stage 8 当前有效计划是：在 `docs/architecture/01-navigation-map.md` 已
 - wrapper 命名和导入边界明确。
 - Stage 8 的 route 变更范围明确；无静默修改导航契约。
 
-#### P0 校准结果（v1.2）
+#### 5.1 执行留痕
 
-P0 结果记录在 `docs/stages/stage-8-p0-document-contract-calibration.md`：
+##### v1.2（2026-06-15）
+
+状态：P0 文档与契约校准已完成。
+
+已完成范围：
 
 - adaptive UI 架构文档已存在，并补齐 `WindowSizeClass`、`LayoutProfile`、`InputMode`、`UiFormFactor`、`LocalIsTv` 与现有 adaptive 代码的迁移关系。
 - wrapper 命名决策为继续沿用 `Yanamix*`，不迁移到 `App*`，因此无需新增 ADR。
 - 已扫描裸 Material3 交互组件、业务 `.clickable` 与业务 Lazy 使用点，并形成 P1-P5 迁移清单。
 - 当前 Stage 8 只调整导航视觉壳和 adaptive 呈现，不修改 route key、route 参数或顶层目的地契约；如后续接入缓存 route，必须先更新导航地图并重新判断 ADR 需求。
+
+证据：
+
+- P0 校准结果记录：`docs/stages/stage-8-p0-document-contract-calibration.md`
+- adaptive UI 架构文档：`docs/architecture/03-adaptive-ui.md`
+- 导航地图：`docs/architecture/01-navigation-map.md`
 
 ### 5.2 P1：Material3 foundation wrapper 完整化
 
@@ -139,12 +149,14 @@ P0 结果记录在 `docs/stages/stage-8-p0-document-contract-calibration.md`：
 - `shared/ui/foundation` 不依赖 feature、data、datasource、playback 或平台实现。
 - wrapper 不引入无依据的内容长度截断、条数上限或固定超时。
 
+#### 5.2 执行留痕
+
 <!-- v1.4: 记录 P1 foundation wrapper 完整化实现结果与验证证据。 -->
-#### P1 完成记录（v1.4）
+##### v1.4（2026-06-15）
 
-本轮已完成 `shared/ui/foundation` 的 Material3 foundation wrapper 补齐，范围限定为 foundation 设计系统 API，不在 P1 直接重构 feature / app-shell / video-player-ui 页面调用点；P0 迁移清单中的业务调用收口继续按 P3 / P4 / P5 执行。
+状态：P1 Material3 foundation wrapper 完整化已完成。范围限定为 foundation 设计系统 API，不在 P1 直接重构 feature / app-shell / video-player-ui 页面调用点；P0 迁移清单中的业务调用收口继续按 P3 / P4 / P5 执行。
 
-完成内容：
+已完成范围：
 
 - 扩展 `YanamixButton` 系列：补齐 primary、tonal、text、icon button 入口。
 - 新增 `YanamixActionSurface` 与 `YanamixSurfaceContainer`，集中承载 click、enabled、role、语义描述与后续 focus 入口。
@@ -153,11 +165,15 @@ P0 结果记录在 `docs/stages/stage-8-p0-document-contract-calibration.md`：
 - 新增 `YanamixSegmentedControl`。
 - 新增 `YanamixList`、`YanamixMediaRail`、`YanamixMediaGrid`，为后续业务 Lazy 列表 / 横排 / 网格迁移提供统一 wrapper。
 
-验证证据：
+验证：
 
-- `.\gradlew.bat :shared:ui:foundation:allTests` 通过。
-- `rg -n "me\.paxton\.yanamix\.(feature|data|datasource|playback|platform)" shared\ui\foundation\src\commonMain\kotlin` 无匹配，确认 foundation 未新增 feature、data、datasource、playback 或 platform 依赖。
+- Windows Gradle 命令：`.\gradlew.bat :shared:ui:foundation:allTests`，结果：`BUILD SUCCESSFUL`。
+- 边界扫描：`rg -n "me\.paxton\.yanamix\.(feature|data|datasource|playback|platform)" shared\ui\foundation\src\commonMain\kotlin` 无匹配，确认 foundation 未新增 feature、data、datasource、playback 或 platform 依赖。
 - 本轮未新增内容长度截断、条数上限、固定超时、重试上限、静默回退或降级逻辑。
+
+证据：
+
+- foundation wrapper API：`shared/ui/foundation/src/commonMain/kotlin/me/paxton/yanamix/ui/foundation/component/`
 
 ### 5.3 P2：adaptive 输入模式与形态模型
 
@@ -175,12 +191,14 @@ P0 结果记录在 `docs/stages/stage-8-p0-document-contract-calibration.md`：
 - TV 入口即使暂不做完整焦点，也能在 CompositionLocal 中表达 `Remote` / `Tv`。
 - feature 只读取 adaptive local，不直接读取 Android `Context`、desktop window 或 app module 类型。
 
+#### 5.3 执行留痕
+
 <!-- v1.5: 记录 P2 adaptive 输入模式与形态模型实现结果与验证证据。 -->
-#### P2 完成记录（v1.5）
+##### v1.5（2026-06-15）
 
-本轮已完成 `shared/ui/adaptive` 的输入模式与形态模型落地，范围限定为 P2 模型、CompositionLocal、入口注入和 Diagnostics 可观测项；导航 shell 视觉重构仍按 P3 执行。
+状态：P2 adaptive 输入模式与形态模型已完成。范围限定为 P2 模型、CompositionLocal、入口注入和 Diagnostics 可观测项；导航 shell 视觉重构仍按 P3 执行。
 
-完成内容：
+已完成范围：
 
 - 新增 `InputMode.Touch` / `Pointer` / `Remote`，并保留 `InputProfile` 作为兼容别名。
 - 新增 `UiFormFactor.Handheld` / `Tablet` / `Desktop` / `Tv`。
@@ -188,12 +206,22 @@ P0 结果记录在 `docs/stages/stage-8-p0-document-contract-calibration.md`：
 - `YanamixApp` 增加 `inputMode` 与 `uiFormFactor` 注入参数；Android mobile 注入 `Touch` / `Handheld`，desktop 注入 `Pointer` / `Desktop`，Android TV 注入 `Remote` / `Tv`。
 - Diagnostics 展示当前 window size、layout profile、input mode、layout size、form factor、TV 形态与导航形态。
 
-验证证据：
+验证：
 
-- `.\gradlew.bat :shared:ui:adaptive:allTests :shared:feature:diagnostics:allTests :shared:app-shell:allTests` 通过。
-- `.\gradlew.bat :app:android-mobile:compileDebugKotlin :app:android-tv:compileDebugKotlin :app:desktop:compileKotlin` 通过。
-- `rg -n "InputProfile.Touch\\)|AdaptiveScaffold\\(inputProfile|LocalInputProfile provides" shared\app-shell shared\ui\adaptive app` 无匹配，确认 app-shell 不再固定注入 `InputProfile.Touch`。
+- Windows Gradle 命令：
+  ```powershell
+  .\gradlew.bat :shared:ui:adaptive:allTests :shared:feature:diagnostics:allTests :shared:app-shell:allTests
+  .\gradlew.bat :app:android-mobile:compileDebugKotlin :app:android-tv:compileDebugKotlin :app:desktop:compileKotlin
+  ```
+  结果：均 `BUILD SUCCESSFUL`。
+- 边界扫描：`rg -n "InputProfile.Touch\\)|AdaptiveScaffold\\(inputProfile|LocalInputProfile provides" shared\app-shell shared\ui\adaptive app` 无匹配，确认 app-shell 不再固定注入 `InputProfile.Touch`。
 - 本轮未新增内容长度截断、条数上限、固定超时、重试上限、静默回退或降级逻辑。
+
+证据：
+
+- adaptive 模型与 CompositionLocal：`shared/ui/adaptive/src/commonMain/kotlin/me/paxton/yanamix/ui/adaptive/`
+- 入口注入：`shared/app-shell/src/commonMain/kotlin/me/paxton/yanamix/appshell/App.kt`
+- Diagnostics 可观测：`shared/feature/diagnostics/src/commonMain/kotlin/me/paxton/yanamix/feature/diagnostics/DiagnosticsScreen.kt`
 
 ### 5.4 P3：导航 shell 重构
 
@@ -203,6 +231,10 @@ P0 结果记录在 `docs/stages/stage-8-p0-document-contract-calibration.md`：
 - 根据 adaptive profile 选择底部导航或左侧侧边栏；横屏左侧栏按输入档位决定默认收起 / 展开状态。
 - 顶层目的地继续遵守 `ServerManagement` / `Library` / `Search` / `Settings` tab 语义，除非先完成导航地图更新。
 - 为 `Details` / `Player` / `Diagnostics` 提供一致的 back affordance，避免每个 screen 自行拼接返回入口。
+<!-- v1.10: 修正 desktop 窗口控制呈现：不保留顶部标题栏占位，导航侧栏与页面内容覆盖完整 y 轴。 -->
+- Desktop 入口隐藏系统原生标题栏，并在应用 UI 右上角叠加 Windows 系统图标字体风格的最小化、最大化 / 还原、关闭控制；侧边栏与页面内容从 y=0 开始铺满窗口，实现只落在 `app/desktop` 与 app-shell 的 `windowOverlay` 可选覆盖层槽位，不把 desktop window API 泄漏到 feature。
+<!-- v1.11: 补充 desktop 透明拖拽区，不恢复可见标题栏。 -->
+- Desktop 入口在顶部叠加透明窗口拖拽区，用于无标题栏窗口移动；拖拽实现只落在 `app/desktop`，不改变 app-shell / feature 的平台边界。
 - 增加导航选择状态、禁用状态和无服务器状态下 Library/Search 的明确空态。
 
 完成标准：
@@ -211,13 +243,15 @@ P0 结果记录在 `docs/stages/stage-8-p0-document-contract-calibration.md`：
 - 导航视觉与布局可由 adaptive profile 切换。
 - ADR-0006 的自有导航状态边界仍成立，或已有新的 ADR 说明替代方案。
 
+#### 5.4 执行留痕
+
 <!-- v1.8: 修正横屏侧边栏收起/展开说明：Rail/Side 不再表示两套侧栏组件，而是同一个左侧栏的默认收起/展开状态。 -->
 <!-- v1.6: 记录 P3 导航 shell 重构实现结果与验证证据。 -->
-#### P3 完成记录（v1.6）
+##### v1.6（2026-06-15）
 
-本轮已完成导航 shell 重构，范围限定为导航视觉壳、adaptive 导航布局切换、push 页面统一返回入口和无服务器空态；未新增 route，未修改 `ServerManagement` / `Library` / `Search` / `Settings` 顶层 tab 语义，也未替换 ADR-0006 的 app-shell 自有导航状态。
+状态：P3 导航 shell 重构已完成。范围限定为导航视觉壳、adaptive 导航布局切换、push 页面统一返回入口和无服务器空态；未新增 route，未修改 `ServerManagement` / `Library` / `Search` / `Settings` 顶层 tab 语义，也未替换 ADR-0006 的 app-shell 自有导航状态。
 
-完成内容：
+已完成范围：
 
 - 新增 `YanamixNavigationScaffold`、`YanamixNavigationItem`、`YanamixNavigationLayout` 与 `YanamixNavigationPlacement`，将底部导航、横屏左侧栏和竖屏完整抽屉收口到 foundation wrapper。
 - `shared/app-shell` 按 `OrientationUi` 与 `AdaptiveLayoutSize` 选择底部导航或横屏左侧栏；`Rail` / `Side` 只决定横屏左侧栏的默认收起 / 展开状态。
@@ -227,12 +261,139 @@ P0 结果记录在 `docs/stages/stage-8-p0-document-contract-calibration.md`：
 - `Details` / `Player` / `Diagnostics` 由 shell 提供统一返回 affordance。
 - `Library` / `Search` 在无 active server 时展示明确空态，并提供进入服务器管理的操作。
 
-验证证据：
+验证：
 
-- `.\gradlew.bat :shared:ui:foundation:allTests :shared:app-shell:allTests` 通过。
-- `.\gradlew.bat :app:android-mobile:compileDebugKotlin :app:android-tv:compileDebugKotlin :app:desktop:compileKotlin` 通过。
-- `rg -n "NavigationBar|NavigationBarItem|AppNavigationBar|YanamixNavigationScaffold" shared\app-shell shared\ui\foundation` 显示 app-shell 只引用 `YanamixNavigationScaffold`，裸 Material3 导航组件仅存在于 foundation wrapper。
+- Windows Gradle 命令：
+  ```powershell
+  .\gradlew.bat :shared:ui:foundation:allTests :shared:app-shell:allTests
+  .\gradlew.bat :app:android-mobile:compileDebugKotlin :app:android-tv:compileDebugKotlin :app:desktop:compileKotlin
+  ```
+  结果：均 `BUILD SUCCESSFUL`。
+- 边界扫描：`rg -n "NavigationBar|NavigationBarItem|AppNavigationBar|YanamixNavigationScaffold" shared\app-shell shared\ui\foundation` 显示 app-shell 只引用 `YanamixNavigationScaffold`，裸 Material3 导航组件仅存在于 foundation wrapper。
 - 本轮未新增 route key、route 参数、顶层目的地、内容长度截断、条数上限、固定超时、重试上限、静默回退或降级逻辑。
+
+证据：
+
+- navigation wrapper：`shared/ui/foundation/src/commonMain/kotlin/me/paxton/yanamix/ui/foundation/component/YanamixNavigationScaffold.kt`
+- app-shell 导航：`shared/app-shell/src/commonMain/kotlin/me/paxton/yanamix/appshell/navigation/`
+
+##### v1.7（2026-06-15）
+
+状态：补充 P3 横屏侧边栏顶部展开 / 收起按钮实现记录。用户指出 P3 交付遗漏侧边栏展开按钮。
+
+已完成范围：
+
+- 横屏侧边栏顶部增加固定展开 / 收起按钮。
+- 点击展开按钮时，侧边栏从收起状态（仅图标）切换为展开状态（完整标签）。
+- 点击收起按钮时，侧边栏从展开状态切换为收起状态，仅保留图标，不打开抽屉、不覆盖内容区。
+- 该修正补齐 `docs/architecture/03-adaptive-ui.md` 的横屏侧边栏顶部固定展开按钮要求。
+
+验证：
+
+- Windows Gradle 命令：
+  ```powershell
+  .\gradlew.bat :shared:ui:foundation:allTests :shared:app-shell:allTests
+  ```
+  结果：`BUILD SUCCESSFUL`。
+
+证据：
+
+- navigation scaffold：`shared/ui/foundation/src/commonMain/kotlin/me/paxton/yanamix/ui/foundation/component/YanamixNavigationScaffold.kt`
+- app-shell 导航状态：`shared/app-shell/src/commonMain/kotlin/me/paxton/yanamix/appshell/navigation/`
+
+##### v1.8（2026-06-15）
+
+状态：修正 P3 横屏侧边栏收起 / 展开实现记录。用户指出收起侧边栏行为被误实现为错误布局。
+
+已完成范围：
+
+- 修正文档描述：`NavigationRail` / `Side` 不再表示两套独立的侧栏组件。
+- 明确横屏左侧栏是同一个组件的两种状态：展开状态显示完整标签，收起状态仅显示图标。
+- 收起后左侧栏仍保留在左侧，内容区继续在右侧，不打开抽屉覆盖。
+- 本次只修正文档描述和实现理解，不改变代码逻辑（代码已按正确理解实现）。
+
+验证：
+
+- 本次为文档修正，无需重新构建。
+
+证据：
+
+- 修正后的文档描述：本文件 5.4 节 v1.6 记录
+
+##### v1.9（2026-06-16）
+
+状态：补充 desktop 应用内窗口控制。参考 Animeko 的应用内窗口控制方向，改为隐藏系统原生标题栏，并通过 app-shell 可选标题栏槽位嵌入 Compose 标题栏、拖拽区和窗口控制按钮；不新增 route、不改变导航状态模型。
+
+已完成范围：
+
+- desktop 入口隐藏系统原生标题栏。
+- app-shell 增加可选标题栏槽位 `windowTitleBar`。
+- desktop 入口传入自绘标题栏：包含应用名称、窗口控制按钮（最小化、最大化/还原、关闭）。
+- 窗口控制按钮使用 Compose 实现，调用 desktop window API 执行最小化、最大化、关闭操作。
+- 标题栏与控制按钮实现限定在 `app/desktop` 与 app-shell 的 `windowTitleBar` 槽位，不把 desktop window API 泄漏到 feature。
+
+验证：
+
+- Windows Gradle 命令：
+  ```powershell
+  .\gradlew.bat :app:desktop:compileKotlin
+  .\gradlew.bat :shared:app-shell:allTests
+  ```
+  结果：均 `BUILD SUCCESSFUL`。
+
+证据：
+
+- desktop 窗口控制修复记录：`docs/fix-reports/stage-8-desktop-embedded-titlebar.md`
+- desktop 入口实现：`app/desktop/src/main/kotlin/me/paxton/yanamix/main.kt`
+- app-shell 标题栏槽位：`shared/app-shell/src/commonMain/kotlin/me/paxton/yanamix/appshell/App.kt`
+
+##### v1.10（2026-06-16）
+
+状态：修正 desktop 窗口控制呈现。用户指出顶部显眼类标题栏不需要，侧边栏和页面区域应直接覆盖完整 y 轴，并要求控制组件使用系统风格。
+
+已完成范围：
+
+- 移除顶部整条标题栏与 app-shell 顶部高度占位。
+- 改为在应用 UI 右上角叠加 Windows 系统图标字体风格的最小化、最大化/还原、关闭控制。
+- 侧边栏与页面内容从 y=0 开始铺满窗口，覆盖完整 y 轴。
+- 窗口控制实现继续只落在 `app/desktop` 与 app-shell 的 `windowOverlay` 可选覆盖层槽位，不把 desktop window API 泄漏到 feature。
+
+验证：
+
+- Windows Gradle 命令：
+  ```powershell
+  .\gradlew.bat :app:desktop:compileKotlin
+  .\gradlew.bat :shared:app-shell:allTests
+  ```
+  结果：均 `BUILD SUCCESSFUL`。
+
+证据：
+
+- desktop 入口实现：`app/desktop/src/main/kotlin/me/paxton/yanamix/main.kt`
+- app-shell 覆盖层槽位：`shared/app-shell/src/commonMain/kotlin/me/paxton/yanamix/appshell/App.kt`
+
+##### v1.11（2026-06-16）
+
+状态：补充 desktop 顶部透明窗口拖拽区。用户确认标题与控制组件效果正确后要求增加窗口可拖拽区域；该变更只影响 desktop 窗口壳。
+
+已完成范围：
+
+- desktop 入口在顶部叠加透明窗口拖拽区，用于无标题栏窗口移动。
+- 拖拽区覆盖顶部区域，不遮挡窗口控制按钮和侧边栏展开/收起按钮。
+- 拖拽实现调用 desktop window API，限定在 `app/desktop`，不改变 app-shell / feature 的平台边界。
+- 保持 v1.10 的右上角控制覆盖层和完整 y 轴布局。
+
+验证：
+
+- Windows Gradle 命令：
+  ```powershell
+  .\gradlew.bat :app:desktop:compileKotlin
+  ```
+  结果：`BUILD SUCCESSFUL`。
+
+证据：
+
+- desktop 入口实现：`app/desktop/src/main/kotlin/me/paxton/yanamix/main.kt`
 
 ### 5.5 P4：核心浏览页面 UI 重构
 
@@ -337,6 +498,9 @@ $env:PATH = "${env:JAVA_HOME}\bin;$env:PATH"
 
 | Date | Version | Change | Reason |
 |---|---|---|---|
+| 2026-06-16 | v1.11 | 补充 desktop 顶部透明窗口拖拽区 | 用户确认标题与控制组件效果正确后要求增加窗口可拖拽区域；该变更只影响 desktop 窗口壳 |
+| 2026-06-16 | v1.10 | 修正 desktop 窗口控制呈现：移除顶部标题栏占位，改为右上角系统图标字体控制覆盖层 | 用户指出顶部显眼类标题栏不需要，侧边栏和页面区域应直接覆盖完整 y 轴，并要求控制组件使用系统风格 |
+| 2026-06-16 | v1.9 | 补充 desktop 自绘标题栏与应用内窗口控制任务，并记录实现结果 | 用户要求调研 Animeko Windows 端隐藏系统标题栏并将控制组件嵌入应用 UI 的做法后应用到本项目；该变更属于 desktop 导航 shell 视觉壳，不改变导航契约 |
 | 2026-06-15 | v1.8 | 修正 P3 横屏侧边栏收起 / 展开实现记录，移除把 `NavigationRail` 作为独立侧栏组件的表述 | 用户指出收起侧边栏行为被误实现为错误布局；P3 要求是同一个左侧栏展开显示标签、收起仅显示图标，内容区保留在右侧 |
 | 2026-06-15 | v1.7 | 补充 P3 横屏侧边栏顶部展开 / 收起按钮实现记录 | 用户指出 P3 交付遗漏侧边栏展开按钮；该修正补齐 `03-adaptive-ui.md` 的横屏侧边栏顶部固定展开按钮要求：展开完整侧边栏，收起后侧边栏仅显示图标 |
 | 2026-06-15 | v1.6 | 记录 P3 导航 shell 重构实现结果、缓存禁用占位、统一返回入口和验证证据 | P3 已将 app-shell 裸导航组件收口到 foundation wrapper，并保持 ADR-0006 自有导航状态与导航地图 route 契约不变 |

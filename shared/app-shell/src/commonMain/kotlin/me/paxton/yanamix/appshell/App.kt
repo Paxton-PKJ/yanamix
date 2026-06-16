@@ -77,6 +77,7 @@ fun YanamixApp(
     platformDiagnosticsConfig: PlatformDiagnosticsConfig = PlatformDiagnosticsConfig.fake(),
     inputMode: InputMode = InputMode.Touch,
     uiFormFactor: UiFormFactor = UiFormFactor.Handheld,
+    windowOverlay: (@Composable () -> Unit)? = null,
 ) {
     val dataDiagnosticsConfig = if (datasourceModule != null) {
         DataDiagnosticsConfig.emby(playerBackendDiagnosticsConfig)
@@ -94,6 +95,7 @@ fun YanamixApp(
                 AppShell(
                     platformDiagnosticsConfig = platformDiagnosticsConfig,
                     dataDiagnosticsConfig = dataDiagnosticsConfig,
+                    windowOverlay = windowOverlay,
                 )
             }
         }
@@ -190,6 +192,7 @@ data class PlatformDiagnosticsConfig(
 private fun AppShell(
     platformDiagnosticsConfig: PlatformDiagnosticsConfig,
     dataDiagnosticsConfig: DataDiagnosticsConfig,
+    windowOverlay: (@Composable () -> Unit)?,
 ) {
     val nav = remember { AppNavigationState() }
     val currentRoute by nav.currentRoute.collectAsState()
@@ -254,91 +257,95 @@ private fun AppShell(
     )
     val backLabel = currentRoute.backLabel()
 
-    YanamixNavigationScaffold(
-        layout = navigationLayout,
-        items = navigationItems,
-        compactItems = compactNavigationItems,
-        onItemSelected = { id -> navRouteFor(id)?.let { route -> nav.navigateTo(route) } },
-        showNavigation = showNavigation,
-        backLabel = backLabel,
-        onBack = { nav.goBack() },
-    ) { padding ->
-        Box(modifier = Modifier.fillMaxSize().padding(padding)) {
-            when (currentRoute) {
-                is AppRoute.Splash -> SplashContent()
-                is AppRoute.ServerManagement -> ServerManagementRoute(
-                    serverRepo = serverRepo,
-                    onServerActivated = { server ->
-                        nav.setActiveServer(server)
-                        nav.navigateTo(AppRoute.Library)
-                    },
-                )
-                is AppRoute.Library -> {
-                    val server = activeServer
-                    if (server != null && libraryHolder != null) {
-                        LibraryRoute(
-                            holder = libraryHolder,
-                            onMediaClick = { ref -> nav.navigateTo(AppRoute.Details(ref)) },
-                        )
-                    } else {
-                        MissingServerContent(
-                            message = "请先添加并选择服务器后再浏览媒体库。",
-                            onOpenServerManagement = { nav.navigateTo(AppRoute.ServerManagement) },
+    Box(modifier = Modifier.fillMaxSize()) {
+        YanamixNavigationScaffold(
+            layout = navigationLayout,
+            items = navigationItems,
+            compactItems = compactNavigationItems,
+            onItemSelected = { id -> navRouteFor(id)?.let { route -> nav.navigateTo(route) } },
+            modifier = Modifier.fillMaxSize(),
+            showNavigation = showNavigation,
+            backLabel = backLabel,
+            onBack = { nav.goBack() },
+        ) { padding ->
+            Box(modifier = Modifier.fillMaxSize().padding(padding)) {
+                when (currentRoute) {
+                    is AppRoute.Splash -> SplashContent()
+                    is AppRoute.ServerManagement -> ServerManagementRoute(
+                        serverRepo = serverRepo,
+                        onServerActivated = { server ->
+                            nav.setActiveServer(server)
+                            nav.navigateTo(AppRoute.Library)
+                        },
+                    )
+                    is AppRoute.Library -> {
+                        val server = activeServer
+                        if (server != null && libraryHolder != null) {
+                            LibraryRoute(
+                                holder = libraryHolder,
+                                onMediaClick = { ref -> nav.navigateTo(AppRoute.Details(ref)) },
+                            )
+                        } else {
+                            MissingServerContent(
+                                message = "请先添加并选择服务器后再浏览媒体库。",
+                                onOpenServerManagement = { nav.navigateTo(AppRoute.ServerManagement) },
+                            )
+                        }
+                    }
+                    is AppRoute.Search -> {
+                        if (activeServer != null && searchHolder != null) {
+                            SearchRoute(
+                                holder = searchHolder,
+                                onMediaClick = { ref -> nav.navigateTo(AppRoute.Details(ref)) },
+                            )
+                        } else {
+                            MissingServerContent(
+                                message = "请先添加并选择服务器后再搜索媒体。",
+                                onOpenServerManagement = { nav.navigateTo(AppRoute.ServerManagement) },
+                            )
+                        }
+                    }
+                    is AppRoute.Details -> {
+                        val route = currentRoute as AppRoute.Details
+                        DetailsRoute(
+                            mediaRef = route.mediaRef,
+                            mediaRepo = mediaRepo,
+                            onPlay = { ref, resume -> nav.navigateTo(AppRoute.Player(ref, resume)) },
+                            onBack = { nav.goBack() },
                         )
                     }
-                }
-                is AppRoute.Search -> {
-                    if (activeServer != null && searchHolder != null) {
-                        SearchRoute(
-                            holder = searchHolder,
-                            onMediaClick = { ref -> nav.navigateTo(AppRoute.Details(ref)) },
-                        )
-                    } else {
-                        MissingServerContent(
-                            message = "请先添加并选择服务器后再搜索媒体。",
-                            onOpenServerManagement = { nav.navigateTo(AppRoute.ServerManagement) },
+                    is AppRoute.Player -> {
+                        val route = currentRoute as AppRoute.Player
+                        PlayerRoute(
+                            mediaRef = route.mediaRef,
+                            resume = route.resume,
+                            playbackUseCase = playbackUseCase,
+                            playerFactory = playerFactory,
+                            onExit = { nav.goBack() },
                         )
                     }
-                }
-                is AppRoute.Details -> {
-                    val route = currentRoute as AppRoute.Details
-                    DetailsRoute(
-                        mediaRef = route.mediaRef,
-                        mediaRepo = mediaRepo,
-                        onPlay = { ref, resume -> nav.navigateTo(AppRoute.Player(ref, resume)) },
-                        onBack = { nav.goBack() },
+                    is AppRoute.Settings -> SettingsRoute(
+                        settingsStore = settingsStore,
+                        onNavigateToDiagnostics = { nav.navigateTo(AppRoute.Diagnostics) },
+                    )
+                    is AppRoute.Diagnostics -> DiagnosticsRoute(
+                        windowSizeClass = windowSizeClass,
+                        layoutProfile = layoutProfile,
+                        inputProfile = inputProfile,
+                        adaptiveLayoutSize = adaptiveLayoutSize,
+                        uiFormFactor = uiFormFactor,
+                        isTv = isTv,
+                        orientationUi = orientationUi,
+                        platformDiagnostics = platformServices.toDiagnosticsUiState(
+                            platformDiagnosticsConfig = platformDiagnosticsConfig,
+                            dataDiagnosticsConfig = dataDiagnosticsConfig,
+                            networkState = networkState,
+                        ),
                     )
                 }
-                is AppRoute.Player -> {
-                    val route = currentRoute as AppRoute.Player
-                    PlayerRoute(
-                        mediaRef = route.mediaRef,
-                        resume = route.resume,
-                        playbackUseCase = playbackUseCase,
-                        playerFactory = playerFactory,
-                        onExit = { nav.goBack() },
-                    )
-                }
-                is AppRoute.Settings -> SettingsRoute(
-                    settingsStore = settingsStore,
-                    onNavigateToDiagnostics = { nav.navigateTo(AppRoute.Diagnostics) },
-                )
-                is AppRoute.Diagnostics -> DiagnosticsRoute(
-                    windowSizeClass = windowSizeClass,
-                    layoutProfile = layoutProfile,
-                    inputProfile = inputProfile,
-                    adaptiveLayoutSize = adaptiveLayoutSize,
-                    uiFormFactor = uiFormFactor,
-                    isTv = isTv,
-                    orientationUi = orientationUi,
-                    platformDiagnostics = platformServices.toDiagnosticsUiState(
-                        platformDiagnosticsConfig = platformDiagnosticsConfig,
-                        dataDiagnosticsConfig = dataDiagnosticsConfig,
-                        networkState = networkState,
-                    ),
-                )
             }
         }
+        windowOverlay?.invoke()
     }
 }
 

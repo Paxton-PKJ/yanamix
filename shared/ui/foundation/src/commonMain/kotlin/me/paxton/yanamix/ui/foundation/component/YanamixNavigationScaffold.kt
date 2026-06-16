@@ -134,7 +134,6 @@ fun YanamixNavigationScaffold(
             YanamixNavigationLayout.Side,
             -> Scaffold(
                 modifier = modifier,
-                topBar = topBar,
             ) { innerPadding ->
                 Row(
                     modifier = Modifier
@@ -145,6 +144,8 @@ fun YanamixNavigationScaffold(
                         SideNavigation(
                             items = items,
                             expanded = sideNavigationExpanded,
+                            backLabel = backLabel,
+                            onBack = onBack,
                             onExpandedChange = { sideNavigationExpanded = it },
                             onItemSelected = onItemSelected,
                         )
@@ -205,6 +206,8 @@ private fun BottomNavigation(
 private fun SideNavigation(
     items: List<YanamixNavigationItem>,
     expanded: Boolean,
+    backLabel: String?,
+    onBack: (() -> Unit)?,
     onExpandedChange: (Boolean) -> Unit,
     onItemSelected: (String) -> Unit,
 ) {
@@ -220,6 +223,14 @@ private fun SideNavigation(
                 .fillMaxHeight()
                 .padding(vertical = spacingM),
         ) {
+            if (backLabel != null && onBack != null) {
+                SideNavigationBackItem(
+                    expanded = expanded,
+                    backLabel = backLabel,
+                    onBack = onBack,
+                )
+                HorizontalDivider(modifier = Modifier.padding(horizontal = spacingL, vertical = spacingS))
+            }
             SideNavigationToggle(
                 expanded = expanded,
                 onExpandedChange = onExpandedChange,
@@ -235,6 +246,32 @@ private fun SideNavigation(
                     )
                 },
             )
+        }
+    }
+}
+
+@Composable
+private fun SideNavigationBackItem(
+    expanded: Boolean,
+    backLabel: String,
+    onBack: () -> Unit,
+) {
+    if (expanded) {
+        NavigationDrawerItem(
+            selected = false,
+            onClick = onBack,
+            icon = { Text(text = "<") },
+            label = { Text(text = backLabel) },
+            modifier = Modifier.padding(horizontal = spacingS),
+        )
+    } else {
+        CollapsedNavigationSurface(
+            selected = false,
+            enabled = true,
+            contentDescription = backLabel,
+            onClick = onBack,
+        ) {
+            Text(text = "<")
         }
     }
 }
