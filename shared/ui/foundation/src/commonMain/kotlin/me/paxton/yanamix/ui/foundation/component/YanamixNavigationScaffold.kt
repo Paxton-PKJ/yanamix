@@ -10,6 +10,7 @@ import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
@@ -26,6 +27,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
@@ -88,6 +90,7 @@ private val SideNavigationItemHeight = 56.dp
 private val SideNavigationIconSlotSize = SideNavigationItemHeight
 private val SideNavigationIconBoxSize = 24.dp
 private val PortraitNavigationActionSize = 48.dp
+private val NavigationContentCornerRadius = 24.dp
 
 @Composable
 fun YanamixNavigationScaffold(
@@ -261,14 +264,27 @@ fun YanamixNavigationScaffold(
                         onExpandedChange = { sideNavigationExpanded = it },
                         onItemSelected = onItemSelected,
                         animateWidth = true,
+                        contentOverlap = NavigationContentCornerRadius,
                     )
                 }
-                Box(
+                BoxWithConstraints(
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxHeight(),
                 ) {
-                    content(PaddingValues())
+                    // 页面面板左上 / 左下角为圆角，并向左偏移 overlap 伸入侧边栏，
+                    // 圆角缺口处露出底下的侧边栏色，形成页面圆角嵌入侧边栏的边界效果。
+                    val overlap = NavigationContentCornerRadius
+                    Surface(
+                        modifier = Modifier
+                            .width(maxWidth + overlap)
+                            .fillMaxHeight()
+                            .offset(x = -overlap),
+                        shape = RoundedCornerShape(topStart = overlap, bottomStart = overlap),
+                        color = MaterialTheme.colorScheme.background,
+                    ) {
+                        content(PaddingValues(start = overlap))
+                    }
                 }
             }
         }
@@ -336,18 +352,11 @@ private fun SideNavigation(
     modifier: Modifier = Modifier,
     applyStatusBarPadding: Boolean = false,
     animateWidth: Boolean = false,
+    contentOverlap: Dp = 0.dp,
 ) {
     val targetWidth = if (expanded) SideNavigationExpandedWidth else SideNavigationCollapsedWidth
     val animatedWidth by animateDpAsState(targetValue = targetWidth)
     val currentWidth = if (animateWidth) animatedWidth else targetWidth
-    val expansionProgress = if (animateWidth) {
-        ((currentWidth.value - SideNavigationCollapsedWidth.value) /
-            (SideNavigationExpandedWidth.value - SideNavigationCollapsedWidth.value)).coerceIn(0f, 1f)
-    } else if (expanded) {
-        1f
-    } else {
-        0f
-    }
     val showExpandedContent = expanded || (animateWidth && currentWidth != targetWidth)
     Surface(
         modifier = modifier
@@ -367,7 +376,7 @@ private fun SideNavigation(
                 SideNavigationBackItem(
                     expanded = showExpandedContent,
                     currentWidth = currentWidth,
-                    expansionProgress = expansionProgress,
+                    contentOverlap = contentOverlap,
                     backLabel = backLabel,
                     onBack = onBack,
                 )
@@ -376,7 +385,7 @@ private fun SideNavigation(
             SideNavigationToggle(
                 expanded = showExpandedContent,
                 currentWidth = currentWidth,
-                expansionProgress = expansionProgress,
+                contentOverlap = contentOverlap,
                 onExpandedChange = onExpandedChange,
             )
             HorizontalDivider(modifier = Modifier.padding(horizontal = spacingL, vertical = spacingS))
@@ -387,7 +396,7 @@ private fun SideNavigation(
                         item = item,
                         expanded = showExpandedContent,
                         currentWidth = currentWidth,
-                        expansionProgress = expansionProgress,
+                        contentOverlap = contentOverlap,
                         onClick = { onItemSelected(item.id) },
                     )
                 },
@@ -400,7 +409,7 @@ private fun SideNavigation(
 private fun SideNavigationBackItem(
     expanded: Boolean,
     currentWidth: Dp,
-    expansionProgress: Float,
+    contentOverlap: Dp,
     backLabel: String,
     onBack: () -> Unit,
 ) {
@@ -410,7 +419,7 @@ private fun SideNavigationBackItem(
         contentDescription = backLabel,
         onClick = onBack,
         currentWidth = currentWidth,
-        expansionProgress = expansionProgress,
+        contentOverlap = contentOverlap,
         label = if (expanded) {
             { NavigationSingleLineText(text = backLabel) }
         } else {
@@ -426,7 +435,7 @@ private fun SideNavigationBackItem(
 private fun SideNavigationToggle(
     expanded: Boolean,
     currentWidth: Dp,
-    expansionProgress: Float,
+    contentOverlap: Dp,
     onExpandedChange: (Boolean) -> Unit,
 ) {
     if (expanded) {
@@ -436,7 +445,7 @@ private fun SideNavigationToggle(
             contentDescription = "收起侧边栏",
             onClick = { onExpandedChange(false) },
             currentWidth = currentWidth,
-            expansionProgress = expansionProgress,
+            contentOverlap = contentOverlap,
             label = { NavigationSingleLineText(text = "收起") },
             icon = { Text(text = "<") },
         )
@@ -447,7 +456,7 @@ private fun SideNavigationToggle(
             contentDescription = "展开侧边栏",
             onClick = { onExpandedChange(true) },
             currentWidth = currentWidth,
-            expansionProgress = expansionProgress,
+            contentOverlap = contentOverlap,
             label = null,
             icon = { Text(text = ">") },
         )
@@ -459,7 +468,7 @@ private fun SideNavigationItem(
     item: YanamixNavigationItem,
     expanded: Boolean,
     currentWidth: Dp,
-    expansionProgress: Float,
+    contentOverlap: Dp,
     onClick: () -> Unit,
 ) {
     SideNavigationActionSurface(
@@ -468,7 +477,7 @@ private fun SideNavigationItem(
         contentDescription = item.navigationContentDescription(),
         onClick = { if (item.enabled) onClick() },
         currentWidth = currentWidth,
-        expansionProgress = expansionProgress,
+        contentOverlap = contentOverlap,
         modifier = Modifier.navigationDisabledSemantics(item),
         label = if (expanded) {
             { NavigationItemLabel(item, singleLine = true) }
@@ -488,15 +497,15 @@ private fun SideNavigationActionSurface(
     contentDescription: String,
     onClick: () -> Unit,
     currentWidth: Dp,
-    expansionProgress: Float,
+    contentOverlap: Dp,
     modifier: Modifier = Modifier,
     label: (@Composable () -> Unit)? = null,
     icon: @Composable () -> Unit,
 ) {
     val buttonWidth = currentWidth - spacingS - spacingS
-    val collapsedIconCenter = (SideNavigationCollapsedWidth - spacingS - spacingS) / 2f
-    val expandedIconCenter = SideNavigationIconSlotSize / 2f
-    val iconCenter = collapsedIconCenter + (expandedIconCenter - collapsedIconCenter) * expansionProgress
+    // 图标位置固定在收起态可见区域中轴，展开收起过程不移动。
+    // 页面面板从右侧遮挡 contentOverlap，收起态按钮宽度减去遮挡部分取中点。
+    val iconCenter = (SideNavigationCollapsedWidth - spacingS - spacingS - contentOverlap) / 2f
     val labelStart = SideNavigationIconSlotSize
     val labelWidth = (buttonWidth - labelStart - spacingS).coerceAtLeast(0.dp)
     Surface(
