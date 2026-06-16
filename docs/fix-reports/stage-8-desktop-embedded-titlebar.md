@@ -46,3 +46,62 @@ Yanamix 当前目标是先完成 Windows desktop 应用内窗口控制，不引�
 ## Guardrail Audit
 
 本次未新增固定超时、长度上限、条数上限、重试上限、截断逻辑、静默降级或隐藏回退逻辑。
+
+---
+
+## Update 2026-06-16：保留系统窗口框架 + JNA 窗口过程接管（v1.24，见 ADR-0020）
+
+### Background
+
+上文（initial）方案采用 `undecorated = true` + Compose 透明拖拽，Risks 中已记录其丢失系统窗口动画、阴影、Aero Snap、原生缩放与系统菜单，并把“引入 JNA / Win32 窗口过程接管”列为后续单独评估项。用户要求参考 Animeko 的 customize-but-keep-system-frame 方法落地，并选择“完整原生 + 几何命中”实现范围。
+
+### Decision
+
+- desktop 入口改回标准（非 undecorated）窗口，保留 `WS_CAPTION | WS_THICKFRAME`，由 DWM 继续提供系统窗口动画、Aero Snap、阴影与原生边缘缩放。
+- 通过 JNA `SetWindowLongPtr(GWL_WNDPROC)` 接管窗口过程：
+  - `WM_NCCALCSIZE` 返回 0 隐藏标题栏（最大化时按 `SM_CXFRAME + SM_CXPADDEDBORDER` 内缩）。
+  - `WM_NCHITTEST` 按几何返回缩放边框 / 标题区命中码（DPI 感知）。
+  - `DwmExtendFrameIntoClientArea(-1,-1,-1,-1)` 恢复阴影，`SetWindowPos(SWP_FRAMECHANGED)` 使框架立即生效。
+- 子渲染窗口装命中测试窗口过程：客户区 HTCLIENT 交给 Compose，标题区 / 缩放边框 HTTRANSPARENT 透传回父窗口；子窗口用纯 Win32 `EnumChildWindows` 定位（不依赖 Skiko API），无子窗口时父过程独立工作。
+- 几何命中：控制按钮 Compose `boundsInWindow` 上报为客户区保持可点击；左上角导航控件按竖屏（约 56dp）/ 横屏（220dp）固定让位。
+- 未复制 Animeko 的 AGPL 代码；为原创实现。未引入 Animeko 的 Compose 内部反射命中（避免对 Compose 1.11 内部实现的版本敏感依赖）。
+
+### Changed Files
+
+- `gradle/libs.versions.toml`（新增 `jna-platform`）
+- `app/desktop/build.gradle.kts`（依赖 `jna` + `jna-platform`）
+- `app/desktop/src/main/kotlin/me/paxton/yanamix/main.kt`（标准窗口 + 安装窗口过程 + 控制按钮上报 bounds）
+- `app/desktop/src/main/kotlin/me/paxton/yanamix/window/WindowsNativeApi.kt`（新增：ExtendedUser32 / Dwmapi / Win32 常量）
+- `app/desktop/src/main/kotlin/me/paxton/yanamix/window/WindowsCaptionHitState.kt`（新增：命中结果枚举 + 标题几何状态）
+- `app/desktop/src/main/kotlin/me/paxton/yanamix/window/WindowsWindowProcedure.kt`（新增：父 / 子窗口过程安装、卸载、命中计算）
+- `docs/adr/0020-stage-8-windows-custom-titlebar-windowproc.md`（新增）
+- `docs/stages/stage-8-ui-navigation-plan.md`（P3 任务说明 + v1.24 执行留痕 + Revision History）
+
+### Verification
+
+- `.\gradlew.bat :app:desktop:compileKotlin` 通过（Windows `JAVA_HOME=C:\Program Files\Android\Android Studio\jbr`，`BUILD SUCCESSFUL in 48s`）。
+- JNA platform 关键 API 签名已对 jna-platform 实物核对：`SetWindowLongPtr(HWND,int,Pointer):Pointer`、`CallWindowProc(Pointer,...)`、`GetWindowPlacement(...):BOOL`、`EnumChildWindows`、`GetClientRect`、`SetWindowPos`、`WinUser.WindowProc` / `WNDENUMPROC` 签名、`WINDOWPLACEMENT.showCmd`、`RECT` / `POINT` 字段与构造器；`ScreenToClient` / `GetDpiForWindow` / `GetSystemMetricsForDpi` 不在基础 `User32` 中，已在 `ExtendedUser32` 声明。
+- **运行期窗口行为未在本环境验证**：本次实现环境无 GUI，只能编译、不能观察窗口。需在 Windows 11 实跑确认下列清单。
+
+### Runtime Validation Checklist（需在 Windows 实跑）
+
+- 标题栏隐藏，内容铺满窗口，顶部 1px 边框线 / 阴影正常。
+- 最小化 / 最大化 / 还原有系统动画；拖到屏幕边缘触发 Aero Snap；双击标题区最大化 / 还原。
+- 窗口四边 / 四角可原生缩放（非最大化时）。
+- 标题区空白可拖拽移动窗口；右上角控制按钮可点击且 hover 反馈正常。
+- 左上角导航控件（竖屏浮层按钮 / 横屏侧栏顶部展开 / 返回控件）不被拖拽区吞没、可点击。
+- 高 DPI（如 150%）下拖拽区与按钮命中对齐正确。
+- 标题区右键弹出系统菜单（保留 `WS_SYSMENU`）。
+
+### Risks / Follow-ups
+
+- 标题可拖拽区让位区与 `YanamixNavigationScaffold` 控件尺寸存在文档化耦合，导航控件尺寸变化需同步 `app/desktop` 让位常量。
+- 未实现 Win11 最大化按钮悬停 snap 布局浮层（控制按钮判为 HTCLIENT 以保证点击稳健）；如需可作为后续 follow-up（需 HTMAXBUTTON + 非客户区消息转发）。
+- 未做 Windows 10 (<22000) 背景擦除 workaround 与 DWM 标题栏配色同步；目标为 Windows 11。
+- 高 DPI 下 `boundsInWindow`（物理像素）与 `ScreenToClient`（物理像素）一致性为本方案前提，需实测确认。
+
+### Guardrail Audit（本次）
+
+- 未新增固定超时、长度上限、条数上限、重试上限、截断逻辑。
+- 唯一“回退”为窗口过程安装失败时回退系统标准标题栏：已显式 `System.err` 打印错误与堆栈，窗口仍可见可用，属可观测行为，非静默吞异常或伪造成功。
+- 最大化时按 `SM_CXFRAME + SM_CXPADDEDBORDER` 内缩客户区，是 Windows 最大化窗口客观存在的边框外扩约束（否则内容被裁出屏幕），非无依据硬编码。

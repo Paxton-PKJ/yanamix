@@ -262,6 +262,8 @@ Stage 8 当前有效计划是：在 `docs/architecture/01-navigation-map.md` 已
 - Desktop 入口隐藏系统原生标题栏，并在应用 UI 右上角叠加 Windows 系统图标字体风格的最小化、最大化 / 还原、关闭控制；侧边栏与页面内容从 y=0 开始铺满窗口，实现只落在 `app/desktop` 与 app-shell 的 `windowOverlay` 可选覆盖层槽位，不把 desktop window API 泄漏到 feature。
 <!-- v1.11: 补充 desktop 透明拖拽区，不恢复可见标题栏。 -->
 - Desktop 入口在顶部叠加透明窗口拖拽区，用于无标题栏窗口移动；拖拽实现只落在 `app/desktop`，不改变 app-shell / feature 的平台边界。
+<!-- v1.24: v1.9-v1.11 的 undecorated + Compose 透明拖拽方案已废弃 / Superseded；改为保留系统窗口框架 + JNA 窗口过程接管，见 ADR-0020。 -->
+- Desktop 入口改为保留标准（非 undecorated）窗口框架，通过 JNA 自定义窗口过程隐藏标题栏（`WM_NCCALCSIZE` 返回 0）并把拖拽 / 缩放命中交回系统（`WM_NCHITTEST`），从而恢复系统级最小化 / 最大化 / 还原动画、Aero Snap、阴影与原生边缘缩放；窗口控制按钮继续由 `windowOverlay` 自绘并上报 bounds，标题可拖拽区用几何命中、左上角导航控件固定让位。该实现替代 v1.9–v1.11 的 undecorated + 透明拖拽方案，仍只落在 `app/desktop` 与 app-shell `windowOverlay`，不把 desktop window API 泄漏到 feature。见 ADR-0020。
 - 增加导航选择状态、禁用状态和无服务器状态下 Library/Search 的明确空态。
 <!-- v1.13: 调整竖屏 Android 导航呈现，不使用标题栏和全屏覆盖抽屉。 -->
 - 竖屏 UI 取消顶部标题栏；左上角导航按钮以浮层按钮呈现，展开后显示定宽侧边栏，不使用全屏覆盖式导航页。
@@ -716,6 +718,37 @@ Stage 8 当前有效计划是：在 `docs/architecture/01-navigation-map.md` 已
 - navigation wrapper：`shared/ui/foundation/src/commonMain/kotlin/me/paxton/yanamix/ui/foundation/component/YanamixNavigationScaffold.kt`
 - adaptive UI 文档：`docs/architecture/03-adaptive-ui.md`
 
+##### v1.24（2026-06-16）
+
+状态：重构 desktop 窗口控制为“保留系统窗口框架 + JNA 窗口过程接管”，替代 v1.9–v1.11 的 `undecorated` + Compose 透明拖拽方案。用户要求参考 Animeko 隐藏标题栏 / 应用内窗口控制 / 系统窗口动画的实现方法落地；该变更属于 desktop 窗口壳实现契约的中变更，不新增 route、不改变顶层目的地、不改变 ADR-0006 导航状态边界。实现范围按用户选择的“完整原生 + 几何命中”，见 ADR-0020。
+
+已完成范围：
+
+- desktop 入口改回标准（非 undecorated）窗口，保留 `WS_CAPTION | WS_THICKFRAME`，让 DWM 继续提供最小化 / 最大化 / 还原动画、Aero Snap、阴影与原生边缘缩放。
+- 通过 JNA `SetWindowLongPtr(GWL_WNDPROC)` 安装父窗口过程：`WM_NCCALCSIZE` 返回 0 隐藏标题栏（最大化按 frame+padding 内缩），`WM_NCHITTEST` 按几何返回缩放边框 / 标题区命中码，`DwmExtendFrameIntoClientArea` 恢复阴影。
+- 给填满客户区的子渲染窗口安装命中测试窗口过程：客户区返回 HTCLIENT 交给 Compose，标题区 / 缩放边框返回 HTTRANSPARENT 透传回父窗口；子窗口用纯 Win32 `EnumChildWindows` 定位，不依赖 Skiko API。
+- 标题可拖拽区用几何命中：控制按钮 bounds 经 Compose `boundsInWindow` 上报为客户区保持可点击，左上角导航控件按竖屏 / 横屏固定让位。
+- 控制按钮点击仍走 `WindowState` 触发原生最小化 / 最大化动画。
+- version catalog 新增 `jna-platform`，`app/desktop` 依赖 `jna` + `jna-platform`；新增 `me.paxton.yanamix.window` 下的 Win32 绑定、命中状态与窗口过程实现。
+- 未引入 Compose 内部反射命中、未实现 Win11 最大化按钮 snap 浮层、未做 Win10 背景擦除 workaround；安装失败时显式报错并回退系统标准标题栏，不静默吞异常。
+- 本次未新增超时、长度上限、条数上限、重试上限、截断、降级或静默回退逻辑（窗口过程安装失败的回退已显式打印错误且回退为可见系统标题栏，属可观测行为）。
+
+验证：
+
+- Windows Gradle 命令：
+  ```powershell
+  .\gradlew.bat :app:desktop:compileKotlin
+  ```
+  结果：`BUILD SUCCESSFUL`。
+- 运行期窗口行为需在 Windows 实跑验证（本次实现环境无 GUI，无法观察窗口动画 / 命中），验证清单见 ADR-0020 与 fix report。
+
+证据：
+
+- ADR：`docs/adr/0020-stage-8-windows-custom-titlebar-windowproc.md`
+- desktop 入口实现：`app/desktop/src/main/kotlin/me/paxton/yanamix/main.kt`
+- 窗口过程实现：`app/desktop/src/main/kotlin/me/paxton/yanamix/window/`
+- fix report：`docs/fix-reports/stage-8-desktop-embedded-titlebar.md`
+
 ### 5.5 P4：核心浏览页面 UI 重构
 
 任务：
@@ -819,6 +852,7 @@ $env:PATH = "${env:JAVA_HOME}\bin;$env:PATH"
 
 | Date | Version | Change | Reason |
 |---|---|---|---|
+| 2026-06-16 | v1.24 | 重构 desktop 窗口控制为保留系统窗口框架 + JNA 窗口过程接管，替代 v1.9–v1.11 的 undecorated + 透明拖拽方案 | 用户要求参考 Animeko 隐藏标题栏 / 应用内窗口控制 / 系统窗口动画的实现方法落地；恢复系统级窗口动画、Aero Snap、阴影与原生缩放，见 ADR-0020 |
 | 2026-06-16 | v1.23 | 补充竖屏侧边栏拖动过程中的位置跟随 | 用户要求拖动过程中侧边栏要跟随 |
 | 2026-06-16 | v1.22 | 细化竖屏侧边栏拖动关闭为松手时按最后一段方向判定，并移除外部点击关闭层的点击反馈 | 用户要求拖动关闭可长按保持，按最后一段拖动方向决定关闭或保持开启，且点击非侧边栏区域关闭不要焦点高亮和点击动画 |
 | 2026-06-16 | v1.21 | 补充侧边栏中段入口取消垂直居中，并为竖屏展开侧边栏增加点击外部关闭与左滑关闭 | 用户要求侧边栏中段图标取消居中，竖屏 UI 展开侧边栏可点击非侧边栏区域收起并可向左滑动关闭 |

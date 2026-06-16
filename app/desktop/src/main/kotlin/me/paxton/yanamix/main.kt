@@ -2,33 +2,34 @@ package me.paxton.yanamix
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.awaitEachGesture
-import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.gestures.drag
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.width
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.ExperimentalTextApi
 import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.unit.sp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Window
 import androidx.compose.ui.window.WindowPlacement
 import androidx.compose.ui.window.WindowState
@@ -40,32 +41,65 @@ import me.paxton.yanamix.appshell.YanamixApp
 import me.paxton.yanamix.datasource.emby.embyDatasourceModule
 import me.paxton.yanamix.platform.desktop.desktopPlatformModule
 import me.paxton.yanamix.ui.adaptive.InputMode
+import me.paxton.yanamix.ui.adaptive.LocalOrientationUi
+import me.paxton.yanamix.ui.adaptive.OrientationUi
 import me.paxton.yanamix.ui.adaptive.UiFormFactor
 import me.paxton.yanamix.videoplayer.backend.mpv.mpvPlayerBackendModule
+import me.paxton.yanamix.window.CaptionRect
+import me.paxton.yanamix.window.WindowsCaptionHitState
+import me.paxton.yanamix.window.installWindowsCustomTitleBar
 import java.awt.Dimension
-import java.awt.MouseInfo
-import java.awt.Point
 
 private val DesktopMinimumWindowSize = Dimension(360, 480)
-private val DesktopDragAreaHeight = 32.dp
 private val DesktopCaptionButtonHeight = 32.dp
 private val DesktopCaptionButtonWidth = 48.dp
 private val DesktopCaptionButtonHoverColor = Color(0x1A000000)
 private val DesktopCaptionCloseHoverColor = Color(0xFFC42B1C)
+
+// 标题可拖拽区为左上角导航控件固定让出的水平区域（见 ADR-0020 的几何命中方案）。
+// 取值需覆盖 shared/ui/foundation `YanamixNavigationScaffold` 中锚定在左上角的导航控件：
+// - 竖屏：浮层导航按钮 `PortraitNavigationActionSize` = 48dp，留 56dp 含间距。
+// - 横屏：左侧栏展开宽度 `SideNavigationExpandedWidth` = 220dp（侧栏顶部为整宽展开/返回控件，
+//   故让位区取展开宽度，避免拖拽区覆盖这些可点击控件）。
+private val PortraitNavReservedWidth = 56.dp
+private val LandscapeNavReservedWidth = 220.dp
+
+// Segoe Fluent Icons 私有区字形：最小化 / 最大化 / 还原 / 关闭。
+private const val GlyphMinimize = ""
+private const val GlyphMaximize = ""
+private const val GlyphRestore = ""
+private const val GlyphClose = ""
+
 @OptIn(ExperimentalTextApi::class)
 private val WindowsCaptionIconFont = FontFamily("Segoe Fluent Icons")
 
 fun main() = application {
     val windowState = rememberWindowState()
+    // 保留标准（非 undecorated）窗口框架：让 DWM 继续提供最小化/最大化/还原动画、Aero Snap、
+    // 阴影与原生边缘缩放；标题栏的隐藏与拖拽/缩放命中改由自定义窗口过程接管（见 ADR-0020）。
     Window(
         onCloseRequest = ::exitApplication,
         state = windowState,
         title = "Yanamix",
-        undecorated = true,
     ) {
         // The adaptive UI spec requires desktop to shrink to a half-screen portrait phone baseline.
         // Keeping the minimum width below the compact breakpoint lets Diagnostics verify Compact / PortraitUi.
         window.minimumSize = DesktopMinimumWindowSize
+
+        val hitState = remember { WindowsCaptionHitState() }
+        DisposableEffect(window) {
+            val handle = try {
+                installWindowsCustomTitleBar(window, hitState)
+            } catch (t: Throwable) {
+                // 显式暴露失败原因而非静默吞掉：接管失败时窗口回退为系统标准标题栏（可见、可用），
+                // 不伪造成功，也不让应用崩溃。
+                System.err.println("安装 Windows 自定义标题栏失败，回退系统标题栏：${t.message}")
+                t.printStackTrace()
+                null
+            }
+            onDispose { handle?.close() }
+        }
+
         val platformModule = remember { desktopPlatformModule() }
         val datasourceModule = remember { embyDatasourceModule() }
         val playerBackendModule = remember { mpvPlayerBackendModule() }
@@ -80,19 +114,7 @@ fun main() = application {
             windowOverlay = {
                 DesktopWindowOverlay(
                     windowState = windowState,
-                    onDragStart = {
-                        DesktopWindowDragState(
-                            pointerLocation = Point(MouseInfo.getPointerInfo().location),
-                            windowLocation = Point(window.location),
-                        )
-                    },
-                    onDrag = { dragState ->
-                        val pointerLocation = MouseInfo.getPointerInfo().location
-                        window.setLocation(
-                            dragState.windowLocation.x + pointerLocation.x - dragState.pointerLocation.x,
-                            dragState.windowLocation.y + pointerLocation.y - dragState.pointerLocation.y,
-                        )
-                    },
+                    hitState = hitState,
                     onMinimize = { windowState.isMinimized = true },
                     onToggleMaximize = {
                         windowState.placement = if (windowState.placement == WindowPlacement.Maximized) {
@@ -108,88 +130,59 @@ fun main() = application {
     }
 }
 
-private data class DesktopWindowDragState(
-    val pointerLocation: Point,
-    val windowLocation: Point,
-)
-
 @Composable
 private fun DesktopWindowOverlay(
     windowState: WindowState,
-    onDragStart: () -> DesktopWindowDragState,
-    onDrag: (DesktopWindowDragState) -> Unit,
+    hitState: WindowsCaptionHitState,
     onMinimize: () -> Unit,
     onToggleMaximize: () -> Unit,
     onClose: () -> Unit,
 ) {
-    Box(modifier = Modifier.fillMaxSize()) {
-        DesktopWindowDragArea(
-            onDragStart = onDragStart,
-            onDrag = onDrag,
-        )
-        DesktopWindowControlsOverlay(
-            windowState = windowState,
-            onMinimize = onMinimize,
-            onToggleMaximize = onToggleMaximize,
-            onClose = onClose,
-        )
+    val density = LocalDensity.current
+    val orientation = LocalOrientationUi.current
+    // 上报标题可拖拽区几何：顶部高度对齐控制按钮行高，左侧让位区按竖屏/横屏切换。
+    val captionHeightPx = with(density) { DesktopCaptionButtonHeight.toPx() }
+    val leftInsetPx = with(density) {
+        when (orientation) {
+            OrientationUi.PortraitUi -> PortraitNavReservedWidth
+            OrientationUi.LandscapeUi -> LandscapeNavReservedWidth
+        }.toPx()
     }
-}
+    SideEffect {
+        hitState.captionHeightPx = captionHeightPx
+        hitState.leftInsetPx = leftInsetPx
+    }
 
-@Composable
-private fun DesktopWindowDragArea(
-    onDragStart: () -> DesktopWindowDragState,
-    onDrag: (DesktopWindowDragState) -> Unit,
-) {
-    Box(
-        modifier = Modifier
-            .fillMaxWidth()
-            .height(DesktopDragAreaHeight)
-            .pointerInput(onDragStart, onDrag) {
-                awaitEachGesture {
-                    val down = awaitFirstDown(requireUnconsumed = false)
-                    val dragState = onDragStart()
-                    drag(down.id) { change ->
-                        onDrag(dragState)
-                        change.consume()
-                    }
-                }
-            },
-    )
-}
+    // 收集三个控制按钮的窗口坐标矩形，供窗口过程把按钮区域判为客户区（保持可点击）。
+    val buttonRects = remember { mutableStateMapOf<String, CaptionRect>() }
+    SideEffect { hitState.buttonRects = buttonRects.values.toList() }
 
-@Composable
-private fun DesktopWindowControlsOverlay(
-    windowState: WindowState,
-    onMinimize: () -> Unit,
-    onToggleMaximize: () -> Unit,
-    onClose: () -> Unit,
-) {
     Box(
         modifier = Modifier.fillMaxSize(),
         contentAlignment = Alignment.TopEnd,
     ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
             DesktopCaptionButton(
-                glyph = "\uE921",
+                glyph = GlyphMinimize,
                 contentDescription = "最小化窗口",
+                onBoundsChanged = { buttonRects["min"] = it },
                 onClick = onMinimize,
             )
             DesktopCaptionButton(
-                glyph = if (windowState.placement == WindowPlacement.Maximized) "\uE923" else "\uE922",
+                glyph = if (windowState.placement == WindowPlacement.Maximized) GlyphRestore else GlyphMaximize,
                 contentDescription = if (windowState.placement == WindowPlacement.Maximized) {
                     "还原窗口"
                 } else {
                     "最大化窗口"
                 },
+                onBoundsChanged = { buttonRects["max"] = it },
                 onClick = onToggleMaximize,
             )
             DesktopCaptionButton(
-                glyph = "\uE8BB",
+                glyph = GlyphClose,
                 contentDescription = "关闭窗口",
                 isClose = true,
+                onBoundsChanged = { buttonRects["close"] = it },
                 onClick = onClose,
             )
         }
@@ -200,6 +193,7 @@ private fun DesktopWindowControlsOverlay(
 private fun DesktopCaptionButton(
     glyph: String,
     contentDescription: String,
+    onBoundsChanged: (CaptionRect) -> Unit,
     isClose: Boolean = false,
     onClick: () -> Unit,
 ) {
@@ -220,6 +214,10 @@ private fun DesktopCaptionButton(
         modifier = Modifier
             .width(DesktopCaptionButtonWidth)
             .height(DesktopCaptionButtonHeight)
+            .onGloballyPositioned { coordinates ->
+                val bounds = coordinates.boundsInWindow()
+                onBoundsChanged(CaptionRect(bounds.left, bounds.top, bounds.right, bounds.bottom))
+            }
             .background(backgroundColor)
             .clickable(
                 interactionSource = interactionSource,
