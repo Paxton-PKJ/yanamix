@@ -184,6 +184,8 @@ Stage 8 当前有效计划是：在 `docs/architecture/01-navigation-map.md` 已
 - 增加 `UiFormFactor` 与 `LocalIsTv`，避免 TV 只由 expanded width 推断。
 - 为 Android mobile、desktop、Android TV 入口定义默认注入策略。
 - Diagnostics 展示当前 window size、layout profile、input mode、form factor，便于验证。
+<!-- v1.12: 补充 Android 方向切换时保持 Activity / Compose 内容树，只更新 adaptive 布局。 -->
+- Android mobile 与 Android TV 入口声明处理方向相关配置变化，使屏幕方向切换不重新创建应用内容、不重新加载数据，只由窗口尺寸变化触发布局更新。
 
 完成标准：
 
@@ -223,6 +225,31 @@ Stage 8 当前有效计划是：在 `docs/architecture/01-navigation-map.md` 已
 - 入口注入：`shared/app-shell/src/commonMain/kotlin/me/paxton/yanamix/appshell/App.kt`
 - Diagnostics 可观测：`shared/feature/diagnostics/src/commonMain/kotlin/me/paxton/yanamix/feature/diagnostics/DiagnosticsScreen.kt`
 
+##### v1.12（2026-06-16）
+
+状态：补充 Android 方向切换布局更新行为。用户要求 Android 端屏幕方向切换时不重新加载内容，只更新布局；该变更属于 Android app 入口与 adaptive 布局契约补充，不改变 route、导航状态模型或 feature 模块边界。
+
+已完成范围：
+
+- Android mobile `MainActivity` 在 manifest 中声明处理 `orientation`、`screenLayout`、`screenSize`、`keyboardHidden` 配置变化。
+- Android TV `MainActivity` 同步声明相同配置变化处理，保持 Android 入口行为一致。
+- 方向切换后保留当前 Activity 与 Compose 内容树，`AdaptiveScaffold` 继续通过窗口尺寸变化重新计算 `WindowSizeClass` 与 `OrientationUi`，从而只更新布局。
+- 本次未新增超时、长度上限、条数上限、重试上限、截断、降级或静默回退逻辑。
+
+验证：
+
+- Windows Gradle 命令：
+  ```powershell
+  .\gradlew.bat :app:android-mobile:compileDebugKotlin :app:android-tv:compileDebugKotlin
+  .\gradlew.bat :app:android-mobile:processDebugMainManifest :app:android-tv:processDebugMainManifest
+  ```
+  结果：均 `BUILD SUCCESSFUL`。
+
+证据：
+
+- Android mobile manifest：`app/android-mobile/src/main/AndroidManifest.xml`
+- Android TV manifest：`app/android-tv/src/main/AndroidManifest.xml`
+
 ### 5.4 P3：导航 shell 重构
 
 任务：
@@ -236,6 +263,30 @@ Stage 8 当前有效计划是：在 `docs/architecture/01-navigation-map.md` 已
 <!-- v1.11: 补充 desktop 透明拖拽区，不恢复可见标题栏。 -->
 - Desktop 入口在顶部叠加透明窗口拖拽区，用于无标题栏窗口移动；拖拽实现只落在 `app/desktop`，不改变 app-shell / feature 的平台边界。
 - 增加导航选择状态、禁用状态和无服务器状态下 Library/Search 的明确空态。
+<!-- v1.13: 调整竖屏 Android 导航呈现，不使用标题栏和全屏覆盖抽屉。 -->
+- 竖屏 UI 取消顶部标题栏；左上角导航按钮以浮层按钮呈现，展开后显示定宽侧边栏，不使用全屏覆盖式导航页。
+<!-- v1.14: 补充竖屏悬浮按钮融合与侧边栏过渡动画。 -->
+- 竖屏左上角导航按钮保持悬浮可见，展开时与定宽侧边栏顶部控制融合；竖屏侧边栏出现 / 退出和横屏侧边栏展开 / 收起均使用过渡动画。
+<!-- v1.15: 补充竖屏标题避让与横屏侧边栏标签显示时机。 -->
+- 竖屏 UI 存在左上角浮层导航 / 返回按钮时，导航 shell 为页面内容预留顶部安全空间，确保任意页面标题不与按钮重合；横屏侧边栏展开时，完整标签在宽度过渡完成后再显示，避免窄宽度下文本竖排换行。
+<!-- v1.16: v1.15 的横屏标签延后显示方案已废弃 / Superseded；改为横排裁剪式露出。 -->
+- 横屏侧边栏展开时，完整标签从展开开始保持单行横排渲染，由侧边栏当前宽度裁剪，并随着宽度扩大逐步露出完整文本。
+<!-- v1.17: 补充横屏收起时横排标签逐步收入与图标稳定。 -->
+- 横屏侧边栏收起时，宽度动画期间继续保持单行横排标签并随宽度缩小逐步收入；收起态图标与动画期间图标保持一致的起点对齐，避免图标弹跳。
+<!-- v1.18: v1.17 的收起态图标起点对齐方案已废弃 / Superseded；收起态图标改为按钮内居中。 -->
+- 横屏侧边栏收起完成后的仅图标按钮中，图标必须位于按钮中心。
+<!-- v1.19: 补充横屏侧边栏图标随宽度动画同步移动。 -->
+- 横屏侧边栏打开 / 收起过程中，图标应随侧边栏宽度动画在展开态图标位置与收起态按钮中心之间同步移动。
+<!-- v1.20: v1.19 中用当前侧边栏宽度作为收起态端点的实现已废弃 / Superseded；改为固定端点插值，避免左右弹跳。 -->
+- 横屏侧边栏打开 / 收起过程中，图标位置必须只在固定的收起态按钮中心与固定的展开态图标槽位之间插值：展开时从收起态按钮中心略微左移到展开态位置，收起时从展开态位置略微右移回收起态按钮中心。
+<!-- v1.21: 补充侧边栏中段入口布局与竖屏展开关闭交互。 -->
+- 侧边栏中段入口不再通过上下弹性留白垂直居中，改为紧跟顶部入口区排列；底部入口仍固定在底部。
+- 竖屏 UI 侧边栏展开后，点击非侧边栏覆盖页面区域应收起侧边栏；在展开侧边栏内向左滑动也应收起侧边栏。
+<!-- v1.22: 细化竖屏侧边栏拖动关闭与外部点击层反馈。 -->
+- 竖屏 UI 展开侧边栏的拖动关闭不得在拖动过程中立即触发；用户长按或拖动停顿时保持展开，松手时按最后一段水平拖动方向决定：最后向左则关闭，最后向右或无水平拖动则保持展开。
+- 竖屏 UI 展开侧边栏外部覆盖区域的点击关闭层不显示焦点高亮、ripple 或点击动画。
+<!-- v1.23: 补充竖屏侧边栏拖动过程位置跟随。 -->
+- 竖屏 UI 展开侧边栏在水平拖动过程中应跟随手指移动；松手后仍按最后一段水平拖动方向决定关闭或保持展开。
 
 完成标准：
 
@@ -395,6 +446,276 @@ Stage 8 当前有效计划是：在 `docs/architecture/01-navigation-map.md` 已
 
 - desktop 入口实现：`app/desktop/src/main/kotlin/me/paxton/yanamix/main.kt`
 
+##### v1.13（2026-06-16）
+
+状态：修正竖屏 Android 导航呈现。用户要求竖屏 UI 安卓端侧边栏展开不能覆盖全屏，并取消竖屏 UI 安卓端标题栏；该变更只调整导航 shell 呈现，不新增 route、不改变顶层目的地、不改变 ADR-0006 导航状态边界。
+
+已完成范围：
+
+- `YanamixNavigationScaffold` 的竖屏 `Bottom` 布局移除 `TopAppBar` 标题栏。
+- 竖屏普通页面保留左上角浮层导航按钮；push 页面保留左上角浮层返回按钮。
+- 竖屏导航展开改为复用定宽 `SideNavigation` 面板，不再使用 Material3 `ModalNavigationDrawer` 的全屏覆盖式呈现。
+- 展开面板内仍保留搜索、服务器、媒体库、缓存占位和设置入口。
+- 本次未新增超时、长度上限、条数上限、重试上限、截断、降级或静默回退逻辑。
+
+验证：
+
+- Windows Gradle 命令：
+  ```powershell
+  .\gradlew.bat :shared:ui:foundation:allTests :shared:app-shell:allTests :app:android-mobile:compileDebugKotlin
+  .\gradlew.bat :app:android-tv:compileDebugKotlin
+  ```
+  结果：均 `BUILD SUCCESSFUL`。
+
+证据：
+
+- navigation wrapper：`shared/ui/foundation/src/commonMain/kotlin/me/paxton/yanamix/ui/foundation/component/YanamixNavigationScaffold.kt`
+- adaptive UI 文档：`docs/architecture/03-adaptive-ui.md`
+
+##### v1.14（2026-06-16）
+
+状态：补充侧边栏按钮与展开 / 收起动画。用户要求竖屏 UI 侧边栏展开按钮悬浮显示在左上角，展开侧边栏时和侧边栏融合，并为竖屏 UI 与横屏 UI 的侧边栏展开 / 收起添加过渡动画；该变更只调整导航 shell 视觉呈现，不新增 route、不改变顶层目的地、不改变 ADR-0006 导航状态边界。
+
+已完成范围：
+
+- 竖屏导航按钮继续悬浮在左上角；展开定宽侧边栏时，按钮位置由侧边栏顶部的展开 / 收起控制承接，避免视觉上消失。
+- 竖屏定宽侧边栏出现 / 退出增加滑入滑出与淡入淡出过渡。
+- 横屏侧边栏展开 / 收起增加宽度与内容尺寸过渡。
+- 动画使用 Compose 默认动画规格，未新增硬编码动画时长。
+- 本次未新增超时、长度上限、条数上限、重试上限、截断、降级或静默回退逻辑。
+
+验证：
+
+- Windows Gradle 命令：
+  ```powershell
+  .\gradlew.bat :shared:ui:foundation:allTests :shared:app-shell:allTests :app:android-mobile:compileDebugKotlin :app:android-tv:compileDebugKotlin
+  ```
+  结果：`BUILD SUCCESSFUL`。构建仍输出既有 Skiko 版本兼容 warning，本轮未处理该既有依赖告警。
+
+证据：
+
+- navigation wrapper：`shared/ui/foundation/src/commonMain/kotlin/me/paxton/yanamix/ui/foundation/component/YanamixNavigationScaffold.kt`
+- adaptive UI 文档：`docs/architecture/03-adaptive-ui.md`
+
+##### v1.15（2026-06-16）
+
+状态：修正竖屏标题避让与横屏侧边栏展开瞬间文本换行。用户要求任意页面的竖屏 UI 标题不能与侧边栏展开按钮重合，并修复横屏 UI 侧边栏展开时出现一瞬间文本从竖排到横排切换的问题；该变更只调整 navigation scaffold 的内容 padding 与侧边栏标签显示时机，不新增 route、不改变顶层目的地、不改变 ADR-0006 导航状态边界。横屏标签“宽度过渡完成后再显示”的实现方案已废弃 / Superseded by v1.16。
+
+已完成范围：
+
+- 竖屏 `Bottom` 布局在存在左上角浮层导航 / 返回按钮时，为页面内容追加顶部安全 padding；页面标题统一通过 app-shell 内容容器避让按钮，不要求每个 feature 页面自行加间距。
+- 横屏侧边栏展开 / 收起仍使用宽度过渡；展开过程中先保持图标态，待侧边栏达到展开宽度后再渲染完整标签，避免标签在窄宽度下被挤压成竖排。
+- 竖屏定宽侧边栏展开、横屏侧边栏宽度动画和既有导航契约保持不变。
+- 本次未新增超时、长度上限、条数上限、重试上限、截断、降级或静默回退逻辑。
+
+验证：
+
+- Windows Gradle 命令：
+  ```powershell
+  .\gradlew.bat :shared:ui:foundation:allTests :shared:app-shell:allTests :app:android-mobile:compileDebugKotlin :app:android-tv:compileDebugKotlin
+  ```
+  结果：`BUILD SUCCESSFUL`。构建仍输出既有 Skiko 版本兼容 warning，本轮未处理该既有依赖告警。
+
+证据：
+
+- navigation wrapper：`shared/ui/foundation/src/commonMain/kotlin/me/paxton/yanamix/ui/foundation/component/YanamixNavigationScaffold.kt`
+- adaptive UI 文档：`docs/architecture/03-adaptive-ui.md`
+
+##### v1.16（2026-06-16）
+
+状态：调整横屏侧边栏展开文字动画。用户要求横屏 UI 侧边栏展开的文本动画效果是保持横排文字，但随着侧边栏宽度扩大逐渐伸出完整文本；该变更替代 v1.15 中“宽度过渡完成后再显示完整标签”的方案，只调整标签渲染方式，不新增 route、不改变顶层目的地、不改变 ADR-0006 导航状态边界。
+
+已完成范围：
+
+- 横屏侧边栏展开时立即渲染完整标签内容，但标签文本设置为单行、不换行，并使用裁剪溢出。
+- 侧边栏宽度动画过程中，文本始终保持横排，由当前侧边栏宽度裁剪，随宽度扩大逐步露出完整文本。
+- 底部导航标签保持原有多行能力，避免竖屏底部导航受横屏侧边栏动画策略影响。
+- 本次未新增超时、长度上限、条数上限、重试上限、截断、降级或静默回退逻辑。
+
+验证：
+
+- Windows Gradle 命令：
+  ```powershell
+  .\gradlew.bat :shared:ui:foundation:allTests :shared:app-shell:allTests :app:android-mobile:compileDebugKotlin :app:android-tv:compileDebugKotlin
+  ```
+  结果：`BUILD SUCCESSFUL`。构建仍输出既有 Skiko 版本兼容 warning，本轮未处理该既有依赖告警。
+
+证据：
+
+- navigation wrapper：`shared/ui/foundation/src/commonMain/kotlin/me/paxton/yanamix/ui/foundation/component/YanamixNavigationScaffold.kt`
+- adaptive UI 文档：`docs/architecture/03-adaptive-ui.md`
+
+##### v1.17（2026-06-16）
+
+状态：补充横屏侧边栏收起动画与图标稳定性。用户要求横屏 UI 收起动画也要做横排文本的逐渐收入，同时修复收起时图标会弹跳一下的问题；该变更只调整侧边栏收起过渡期间的内容态与收起态图标对齐方式，不新增 route、不改变顶层目的地、不改变 ADR-0006 导航状态边界。收起态图标“起点对齐”方案已废弃 / Superseded by v1.18。
+
+已完成范围：
+
+- 横屏侧边栏收起宽度动画期间继续使用展开态条目内容，标签保持单行横排并随当前宽度裁剪，从而随侧边栏宽度缩小逐步收入。
+- 宽度动画完成后再切回收起态图标条目，避免收起开始时文本立即消失。
+- 收起态图标改为与展开态条目的图标起点对齐，不再在收起过程中按侧边栏当前宽度居中移动，避免视觉弹跳。
+- 本次未新增超时、长度上限、条数上限、重试上限、截断、降级或静默回退逻辑。
+
+验证：
+
+- Windows Gradle 命令：
+  ```powershell
+  .\gradlew.bat :shared:ui:foundation:allTests :shared:app-shell:allTests :app:android-mobile:compileDebugKotlin :app:android-tv:compileDebugKotlin
+  ```
+  结果：`BUILD SUCCESSFUL`。构建仍输出既有 Skiko 版本兼容 warning，本轮未处理该既有依赖告警。
+
+证据：
+
+- navigation wrapper：`shared/ui/foundation/src/commonMain/kotlin/me/paxton/yanamix/ui/foundation/component/YanamixNavigationScaffold.kt`
+- adaptive UI 文档：`docs/architecture/03-adaptive-ui.md`
+
+##### v1.18（2026-06-16）
+
+状态：调整侧边栏收起态图标位置。用户要求侧边栏图标位于按钮居中；该变更替代 v1.17 中收起态图标起点对齐方案，只调整收起态按钮内部图标对齐方式，不新增 route、不改变顶层目的地、不改变 ADR-0006 导航状态边界。
+
+已完成范围：
+
+- 收起态 `CollapsedNavigationSurface` 内部图标改为按钮中心对齐。
+- 横屏侧边栏展开 / 收起的宽度动画、横排标签裁剪收入，以及竖屏导航行为保持不变。
+- 本次未新增超时、长度上限、条数上限、重试上限、截断、降级或静默回退逻辑。
+
+验证：
+
+- Windows Gradle 命令：
+  ```powershell
+  .\gradlew.bat :shared:ui:foundation:allTests :shared:app-shell:allTests :app:android-mobile:compileDebugKotlin :app:android-tv:compileDebugKotlin
+  ```
+  结果：`BUILD SUCCESSFUL`。构建仍输出既有 Skiko 版本兼容 warning，本轮未处理该既有依赖告警。
+
+证据：
+
+- navigation wrapper：`shared/ui/foundation/src/commonMain/kotlin/me/paxton/yanamix/ui/foundation/component/YanamixNavigationScaffold.kt`
+- adaptive UI 文档：`docs/architecture/03-adaptive-ui.md`
+
+##### v1.19（2026-06-16）
+
+状态：补充横屏侧边栏图标随动画同步移动。用户建议收起侧边栏时图标同步移动到按钮居中位置，打开侧边栏时也同步移动；该变更只调整侧边栏条目内部布局和宽度动画进度映射，不新增 route、不改变顶层目的地、不改变 ADR-0006 导航状态边界。图标位置由当前侧边栏宽度计算的方案已废弃 / Superseded by v1.20。
+
+已完成范围：
+
+- 横屏侧边栏条目改为统一的内部布局，图标位置由当前侧边栏宽度计算，在展开态图标位置与收起态按钮中心之间插值移动。
+- 打开侧边栏时，图标从收起态按钮中心随宽度动画移动到展开态图标位置。
+- 收起侧边栏时，图标随宽度动画移动到按钮中心；横排标签继续随宽度缩小逐步收入。
+- 本次未新增超时、长度上限、条数上限、重试上限、截断、降级或静默回退逻辑。
+
+验证：
+
+- Windows Gradle 命令：
+  ```powershell
+  .\gradlew.bat :shared:ui:foundation:allTests :shared:app-shell:allTests :app:android-mobile:compileDebugKotlin :app:android-tv:compileDebugKotlin
+  ```
+  结果：`BUILD SUCCESSFUL`。构建仍输出既有 Skiko 版本兼容 warning，本轮未处理该既有依赖告警。
+
+证据：
+
+- navigation wrapper：`shared/ui/foundation/src/commonMain/kotlin/me/paxton/yanamix/ui/foundation/component/YanamixNavigationScaffold.kt`
+- adaptive UI 文档：`docs/architecture/03-adaptive-ui.md`
+
+##### v1.20（2026-06-16）
+
+状态：修正横屏侧边栏图标同步动画端点。用户明确要求展开时图标从原按钮中心位置同步略微左移到展开后位置，收起时图标从展开后位置同步右移到收起后按钮中心位置；该变更只修正图标插值端点，不新增 route、不改变顶层目的地、不改变 ADR-0006 导航状态边界。
+
+已完成范围：
+
+- 横屏侧边栏图标插值改为固定端点：收起态按钮中心使用收起宽度下的按钮中心，展开态使用展开后图标槽位中心。
+- 展开过程中图标从收起态按钮中心连续左移到展开态图标槽位；收起过程中图标从展开态图标槽位连续右移到收起态按钮中心。
+- 不再用当前侧边栏宽度重新计算收起态端点，避免图标在动画过程中先右移再左移或结束时弹跳。
+- 横排标签逐步露出 / 收入、收起完成后图标按钮居中、竖屏导航行为保持不变。
+- 本次未新增超时、长度上限、条数上限、重试上限、截断、降级或静默回退逻辑。
+
+验证：
+
+- Windows Gradle 命令：
+  ```powershell
+  .\gradlew.bat :shared:ui:foundation:allTests :shared:app-shell:allTests :app:android-mobile:compileDebugKotlin :app:android-tv:compileDebugKotlin
+  ```
+  结果：`BUILD SUCCESSFUL`。构建仍输出既有 Skiko 版本兼容 warning，本轮未处理该既有依赖告警。
+
+证据：
+
+- navigation wrapper：`shared/ui/foundation/src/commonMain/kotlin/me/paxton/yanamix/ui/foundation/component/YanamixNavigationScaffold.kt`
+- adaptive UI 文档：`docs/architecture/03-adaptive-ui.md`
+
+##### v1.21（2026-06-16）
+
+状态：补充侧边栏中段布局与竖屏展开关闭交互。用户要求侧边栏中段图标取消居中，并要求竖屏 UI 侧边栏展开时可以点击非侧边栏覆盖页面部分收起，以及在展开状态下向左滑动关闭；该变更只调整导航 shell 布局与交互，不新增 route、不改变顶层目的地、不改变 ADR-0006 导航状态边界。
+
+已完成范围：
+
+- 侧边栏中段入口不再由上下两个弹性留白垂直居中，改为紧跟顶部入口区排列。
+- 底部入口继续由弹性留白推到侧边栏底部，保持设置等底部入口位置稳定。
+- 竖屏 UI 侧边栏展开时，在侧边栏外的页面覆盖区增加点击关闭层，点击即可收起侧边栏。
+- 竖屏 UI 展开的侧边栏支持向左水平拖动关闭。
+- 本次未新增超时、长度上限、条数上限、重试上限、截断、降级或静默回退逻辑。
+
+验证：
+
+- Windows Gradle 命令：
+  ```powershell
+  .\gradlew.bat :shared:ui:foundation:allTests :shared:app-shell:allTests :app:android-mobile:compileDebugKotlin :app:android-tv:compileDebugKotlin
+  ```
+  结果：`BUILD SUCCESSFUL`。构建仍输出既有 Skiko 版本兼容 warning，本轮未处理该既有依赖告警。
+
+证据：
+
+- navigation wrapper：`shared/ui/foundation/src/commonMain/kotlin/me/paxton/yanamix/ui/foundation/component/YanamixNavigationScaffold.kt`
+- adaptive UI 文档：`docs/architecture/03-adaptive-ui.md`
+
+##### v1.22（2026-06-16）
+
+状态：细化竖屏侧边栏拖动关闭与外部点击层反馈。用户说明拖动关闭应支持长按保持，并按最后一段拖动方向决定关闭还是保持开启；点击非侧边栏区域关闭不应有焦点高亮和点击动画。该变更只调整竖屏侧边栏交互，不新增 route、不改变顶层目的地、不改变 ADR-0006 导航状态边界。
+
+已完成范围：
+
+- 竖屏侧边栏拖动时不再因为任意一次向左拖动立即关闭。
+- 拖动过程中可长按或停顿保持展开，只有手势结束时才根据最后一段水平拖动方向判定。
+- 最后一段水平拖动向左时关闭侧边栏；最后一段向右或没有水平拖动时保持展开。
+- 非侧边栏覆盖页面区域的点击关闭层改为 pointer input 处理，不使用 Material `Surface(onClick)`，避免焦点高亮、ripple 或点击动画。
+- 本次未新增超时、长度上限、条数上限、重试上限、截断、降级或静默回退逻辑。
+
+验证：
+
+- Windows Gradle 命令：
+  ```powershell
+  .\gradlew.bat :shared:ui:foundation:allTests :shared:app-shell:allTests :app:android-mobile:compileDebugKotlin :app:android-tv:compileDebugKotlin
+  ```
+  结果：`BUILD SUCCESSFUL`。构建仍输出既有 Skiko 版本兼容 warning，本轮未处理该既有依赖告警。
+
+证据：
+
+- navigation wrapper：`shared/ui/foundation/src/commonMain/kotlin/me/paxton/yanamix/ui/foundation/component/YanamixNavigationScaffold.kt`
+- adaptive UI 文档：`docs/architecture/03-adaptive-ui.md`
+
+##### v1.23（2026-06-16）
+
+状态：补充竖屏侧边栏拖动过程位置跟随。用户要求拖动过程中侧边栏要跟随；该变更只调整竖屏侧边栏拖动反馈，不新增 route、不改变顶层目的地、不改变 ADR-0006 导航状态边界。
+
+已完成范围：
+
+- 竖屏侧边栏展开后，水平拖动期间侧边栏按当前拖动偏移移动。
+- 拖动偏移限制在侧边栏自身宽度范围内，避免拖出自身几何范围或向右超过打开位置。
+- 松手时仍按最后一段水平拖动方向判定：最后向左关闭，最后向右或无水平拖动回到打开位置。
+- 外部点击关闭层继续保持无焦点高亮、ripple 或点击动画。
+- 本次未新增超时、长度上限、条数上限、重试上限、截断、降级或静默回退逻辑。
+
+验证：
+
+- Windows Gradle 命令：
+  ```powershell
+  .\gradlew.bat :shared:ui:foundation:allTests :shared:app-shell:allTests :app:android-mobile:compileDebugKotlin :app:android-tv:compileDebugKotlin
+  ```
+  结果：`BUILD SUCCESSFUL`。构建仍输出既有 Skiko 版本兼容 warning，本轮未处理该既有依赖告警。
+
+证据：
+
+- navigation wrapper：`shared/ui/foundation/src/commonMain/kotlin/me/paxton/yanamix/ui/foundation/component/YanamixNavigationScaffold.kt`
+- adaptive UI 文档：`docs/architecture/03-adaptive-ui.md`
+
 ### 5.5 P4：核心浏览页面 UI 重构
 
 任务：
@@ -498,6 +819,18 @@ $env:PATH = "${env:JAVA_HOME}\bin;$env:PATH"
 
 | Date | Version | Change | Reason |
 |---|---|---|---|
+| 2026-06-16 | v1.23 | 补充竖屏侧边栏拖动过程中的位置跟随 | 用户要求拖动过程中侧边栏要跟随 |
+| 2026-06-16 | v1.22 | 细化竖屏侧边栏拖动关闭为松手时按最后一段方向判定，并移除外部点击关闭层的点击反馈 | 用户要求拖动关闭可长按保持，按最后一段拖动方向决定关闭或保持开启，且点击非侧边栏区域关闭不要焦点高亮和点击动画 |
+| 2026-06-16 | v1.21 | 补充侧边栏中段入口取消垂直居中，并为竖屏展开侧边栏增加点击外部关闭与左滑关闭 | 用户要求侧边栏中段图标取消居中，竖屏 UI 展开侧边栏可点击非侧边栏区域收起并可向左滑动关闭 |
+| 2026-06-16 | v1.20 | 修正横屏侧边栏图标同步动画为固定端点插值，替代 v1.19 的当前宽度端点方案 | 用户指出展开 / 收起时图标应只在收起态按钮中心与展开态位置之间略微左右移动，当前写法会导致左右弹跳 |
+| 2026-06-16 | v1.19 | 补充横屏侧边栏图标随展开 / 收起宽度动画同步移动 | 用户建议收起侧边栏时图标同步移动到按钮居中位置，打开侧边栏时也同步移动 |
+| 2026-06-16 | v1.18 | 将横屏侧边栏收起态图标调整为按钮内居中，替代 v1.17 的起点对齐方案 | 用户要求侧边栏图标位于按钮居中 |
+| 2026-06-16 | v1.17 | 补充横屏侧边栏收起时横排标签随宽度缩小逐步收入，并稳定收起态图标对齐 | 用户要求横屏 UI 收起动画也要做横排文本的逐渐收入，同时修复收起时图标会弹跳一下的问题 |
+| 2026-06-16 | v1.16 | 将横屏侧边栏展开标签改为横排裁剪式逐步露出，替代 v1.15 的延后显示方案 | 用户要求横屏 UI 侧边栏展开的文本动画保持横排文字，并随着侧边栏宽度扩大逐渐伸出完整文本 |
+| 2026-06-16 | v1.15 | 补充竖屏页面标题避让浮层按钮，并延后横屏侧边栏完整标签显示到宽度过渡完成后 | 用户要求任意页面竖屏 UI 标题不能与侧边栏展开按钮重合，并修复横屏侧边栏展开瞬间文本从竖排到横排切换 |
+| 2026-06-16 | v1.14 | 补充竖屏悬浮导航按钮与侧边栏融合，并为竖屏 / 横屏侧边栏展开收起添加过渡动画 | 用户要求竖屏 UI 侧边栏展开按钮悬浮显示在左上角，展开侧边栏时和侧边栏融合，并为竖屏 UI 和横屏 UI 侧边栏展开收起添加过渡动画 |
+| 2026-06-16 | v1.13 | 修正竖屏 Android 导航呈现：取消顶部标题栏，侧边栏展开改为定宽面板而非全屏覆盖 | 用户要求竖屏 UI 安卓端侧边栏不能展开时覆盖全屏，并取消竖屏 UI 安卓端标题栏 |
+| 2026-06-16 | v1.12 | 补充 Android 方向切换时保持 Activity / Compose 内容树，只更新 adaptive 布局 | 用户要求 Android 端屏幕方向切换时不重新加载内容，只更新布局 |
 | 2026-06-16 | v1.11 | 补充 desktop 顶部透明窗口拖拽区 | 用户确认标题与控制组件效果正确后要求增加窗口可拖拽区域；该变更只影响 desktop 窗口壳 |
 | 2026-06-16 | v1.10 | 修正 desktop 窗口控制呈现：移除顶部标题栏占位，改为右上角系统图标字体控制覆盖层 | 用户指出顶部显眼类标题栏不需要，侧边栏和页面区域应直接覆盖完整 y 轴，并要求控制组件使用系统风格 |
 | 2026-06-16 | v1.9 | 补充 desktop 自绘标题栏与应用内窗口控制任务，并记录实现结果 | 用户要求调研 Animeko Windows 端隐藏系统标题栏并将控制组件嵌入应用 UI 的做法后应用到本项目；该变更属于 desktop 导航 shell 视觉壳，不改变导航契约 |

@@ -1,48 +1,64 @@
 package me.paxton.yanamix.ui.foundation.component
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
-import androidx.compose.material3.DrawerValue
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalDrawerSheet
-import androidx.compose.material3.ModalNavigationDrawer
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
-import androidx.compose.material3.NavigationDrawerItem
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.disabled
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
-import kotlinx.coroutines.launch
+import androidx.compose.ui.zIndex
 import me.paxton.yanamix.ui.foundation.theme.spacingL
 import me.paxton.yanamix.ui.foundation.theme.spacingM
 import me.paxton.yanamix.ui.foundation.theme.spacingS
+import kotlin.math.roundToInt
 
 enum class YanamixNavigationLayout {
     Bottom,
@@ -69,8 +85,10 @@ data class YanamixNavigationItem(
 private val SideNavigationExpandedWidth = 220.dp
 private val SideNavigationCollapsedWidth = 80.dp
 private val SideNavigationItemHeight = 56.dp
+private val SideNavigationIconSlotSize = SideNavigationItemHeight
+private val SideNavigationIconBoxSize = 24.dp
+private val PortraitNavigationActionSize = 48.dp
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun YanamixNavigationScaffold(
     layout: YanamixNavigationLayout,
@@ -79,107 +97,212 @@ fun YanamixNavigationScaffold(
     onItemSelected: (String) -> Unit,
     modifier: Modifier = Modifier,
     showNavigation: Boolean = true,
-    title: String = "Yanamix",
     backLabel: String? = null,
     onBack: (() -> Unit)? = null,
     content: @Composable (PaddingValues) -> Unit,
 ) {
-    val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
-    val scope = rememberCoroutineScope()
-    val canOpenDrawer = showNavigation && layout == YanamixNavigationLayout.Bottom
+    val canOpenPortraitNavigation = showNavigation && layout == YanamixNavigationLayout.Bottom
+    var portraitNavigationExpanded by remember(layout) {
+        mutableStateOf(false)
+    }
+    var portraitNavigationDragOffsetPx by remember(layout) {
+        mutableStateOf(0f)
+    }
+    var portraitNavigationWidthPx by remember(layout) {
+        mutableStateOf(0)
+    }
     var sideNavigationExpanded by remember(layout) {
         mutableStateOf(layout == YanamixNavigationLayout.Side)
     }
-
-    val topBar: @Composable () -> Unit = {
-        if (backLabel != null || canOpenDrawer) {
-            TopAppBar(
-                title = { Text(text = backLabel ?: title) },
-                navigationIcon = {
-                    when {
-                        backLabel != null && onBack != null -> YanamixIconButton(
-                            onClick = onBack,
-                            contentDescription = backLabel,
-                        ) {
-                            Text(text = "<")
-                        }
-                        canOpenDrawer -> YanamixIconButton(
-                            onClick = { scope.launch { drawerState.open() } },
-                            contentDescription = "打开导航",
-                        ) {
-                            Text(text = "...")
-                        }
-                    }
-                },
-            )
+    LaunchedEffect(canOpenPortraitNavigation) {
+        if (!canOpenPortraitNavigation) {
+            portraitNavigationExpanded = false
+        }
+    }
+    LaunchedEffect(portraitNavigationExpanded) {
+        if (portraitNavigationExpanded) {
+            portraitNavigationDragOffsetPx = 0f
         }
     }
 
-    val scaffoldContent: @Composable () -> Unit = {
-        when (layout) {
-            YanamixNavigationLayout.Bottom -> Scaffold(
-                modifier = modifier,
-                topBar = topBar,
-                bottomBar = {
-                    if (showNavigation) {
-                        BottomNavigation(
-                            items = compactItems,
-                            onItemSelected = onItemSelected,
-                        )
-                    }
-                },
-                content = content,
-            )
-            YanamixNavigationLayout.Rail,
-            YanamixNavigationLayout.Side,
-            -> Scaffold(
-                modifier = modifier,
-            ) { innerPadding ->
-                Row(
+    when (layout) {
+        YanamixNavigationLayout.Bottom -> Scaffold(
+            modifier = modifier,
+            bottomBar = {
+                if (showNavigation) {
+                    BottomNavigation(
+                        items = compactItems,
+                        onItemSelected = onItemSelected,
+                    )
+                }
+            },
+        ) { padding ->
+            val hasPortraitNavigationAction = (backLabel != null && onBack != null) || canOpenPortraitNavigation
+            val portraitContentPadding = if (hasPortraitNavigationAction) {
+                TopAddedPaddingValues(
+                    base = padding,
+                    extraTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding() +
+                        spacingS +
+                        PortraitNavigationActionSize +
+                        spacingS,
+                )
+            } else {
+                padding
+            }
+            Box(modifier = Modifier.fillMaxSize()) {
+                content(portraitContentPadding)
+                PortraitNavigationAction(
+                    canOpenNavigation = canOpenPortraitNavigation,
+                    backLabel = backLabel,
+                    onBack = onBack,
+                    onOpenNavigation = { portraitNavigationExpanded = true },
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .statusBarsPadding()
+                        .padding(start = spacingS, top = spacingS)
+                        .zIndex(1f),
+                )
+                AnimatedVisibility(
+                    visible = portraitNavigationExpanded,
+                    enter = fadeIn(),
+                    exit = fadeOut(),
                     modifier = Modifier
                         .fillMaxSize()
-                        .padding(innerPadding),
+                        .zIndex(1.5f),
                 ) {
-                    if (showNavigation) {
-                        SideNavigation(
-                            items = items,
-                            expanded = sideNavigationExpanded,
-                            backLabel = backLabel,
-                            onBack = onBack,
-                            onExpandedChange = { sideNavigationExpanded = it },
-                            onItemSelected = onItemSelected,
-                        )
-                    }
                     Box(
                         modifier = Modifier
-                            .weight(1f)
-                            .fillMaxHeight(),
-                    ) {
-                        content(PaddingValues())
-                    }
+                            .fillMaxSize()
+                            .pointerInput(Unit) {
+                                detectTapGestures {
+                                    portraitNavigationDragOffsetPx = 0f
+                                    portraitNavigationExpanded = false
+                                }
+                            }
+                            .semantics {
+                                contentDescription = "关闭导航"
+                            },
+                    )
+                }
+                AnimatedVisibility(
+                    visible = portraitNavigationExpanded,
+                    enter = slideInHorizontally(initialOffsetX = { width -> -width }) + fadeIn(),
+                    exit = slideOutHorizontally(targetOffsetX = { width -> -width }) + fadeOut(),
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .zIndex(2f),
+                ) {
+                    SideNavigation(
+                        items = items,
+                        expanded = true,
+                        backLabel = backLabel,
+                        onBack = onBack,
+                        onExpandedChange = { portraitNavigationExpanded = it },
+                        onItemSelected = { id ->
+                            onItemSelected(id)
+                            portraitNavigationExpanded = false
+                        },
+                        modifier = Modifier
+                            .offset {
+                                IntOffset(portraitNavigationDragOffsetPx.roundToInt(), 0)
+                            }
+                            .onSizeChanged { size ->
+                                portraitNavigationWidthPx = size.width
+                            }
+                            .pointerInput(Unit) {
+                                var lastHorizontalDragAmount = 0f
+                                detectHorizontalDragGestures(
+                                    onDragStart = {
+                                        lastHorizontalDragAmount = 0f
+                                    },
+                                    onDragEnd = {
+                                        if (lastHorizontalDragAmount < 0f) {
+                                            portraitNavigationExpanded = false
+                                        } else {
+                                            portraitNavigationDragOffsetPx = 0f
+                                        }
+                                    },
+                                    onDragCancel = {
+                                        lastHorizontalDragAmount = 0f
+                                        portraitNavigationDragOffsetPx = 0f
+                                    },
+                                    onHorizontalDrag = { change, dragAmount ->
+                                        if (dragAmount != 0f) {
+                                            lastHorizontalDragAmount = dragAmount
+                                        }
+                                        val minOffset = -portraitNavigationWidthPx.toFloat()
+                                        portraitNavigationDragOffsetPx =
+                                            (portraitNavigationDragOffsetPx + dragAmount).coerceIn(minOffset, 0f)
+                                        change.consume()
+                                    },
+                                )
+                            },
+                        applyStatusBarPadding = true,
+                    )
+                }
+            }
+        }
+        YanamixNavigationLayout.Rail,
+        YanamixNavigationLayout.Side,
+        -> Scaffold(
+            modifier = modifier,
+        ) { innerPadding ->
+            Row(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding),
+            ) {
+                if (showNavigation) {
+                    SideNavigation(
+                        items = items,
+                        expanded = sideNavigationExpanded,
+                        backLabel = backLabel,
+                        onBack = onBack,
+                        onExpandedChange = { sideNavigationExpanded = it },
+                        onItemSelected = onItemSelected,
+                        animateWidth = true,
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight(),
+                ) {
+                    content(PaddingValues())
                 }
             }
         }
     }
+}
 
-    if (canOpenDrawer) {
-        ModalNavigationDrawer(
-            drawerState = drawerState,
-            drawerContent = {
-                ModalDrawerSheet {
-                    DrawerNavigation(
-                        items = items,
-                        onItemSelected = { id ->
-                            onItemSelected(id)
-                            scope.launch { drawerState.close() }
-                        },
-                    )
-                }
-            },
-            content = scaffoldContent,
-        )
-    } else {
-        scaffoldContent()
+@Composable
+private fun PortraitNavigationAction(
+    canOpenNavigation: Boolean,
+    backLabel: String?,
+    onBack: (() -> Unit)?,
+    onOpenNavigation: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    AnimatedVisibility(
+        visible = (backLabel != null && onBack != null) || canOpenNavigation,
+        enter = fadeIn(),
+        exit = fadeOut(),
+        modifier = modifier,
+    ) {
+        when {
+            backLabel != null && onBack != null -> YanamixIconButton(
+                onClick = onBack,
+                contentDescription = backLabel,
+            ) {
+                Text(text = "<")
+            }
+            canOpenNavigation -> YanamixIconButton(
+                onClick = onOpenNavigation,
+                contentDescription = "打开导航",
+            ) {
+                Text(text = "...")
+            }
+        }
     }
 }
 
@@ -210,10 +333,25 @@ private fun SideNavigation(
     onBack: (() -> Unit)?,
     onExpandedChange: (Boolean) -> Unit,
     onItemSelected: (String) -> Unit,
+    modifier: Modifier = Modifier,
+    applyStatusBarPadding: Boolean = false,
+    animateWidth: Boolean = false,
 ) {
+    val targetWidth = if (expanded) SideNavigationExpandedWidth else SideNavigationCollapsedWidth
+    val animatedWidth by animateDpAsState(targetValue = targetWidth)
+    val currentWidth = if (animateWidth) animatedWidth else targetWidth
+    val expansionProgress = if (animateWidth) {
+        ((currentWidth.value - SideNavigationCollapsedWidth.value) /
+            (SideNavigationExpandedWidth.value - SideNavigationCollapsedWidth.value)).coerceIn(0f, 1f)
+    } else if (expanded) {
+        1f
+    } else {
+        0f
+    }
+    val showExpandedContent = expanded || (animateWidth && currentWidth != targetWidth)
     Surface(
-        modifier = Modifier
-            .width(if (expanded) SideNavigationExpandedWidth else SideNavigationCollapsedWidth)
+        modifier = modifier
+            .width(currentWidth)
             .fillMaxHeight(),
         color = MaterialTheme.colorScheme.surface,
         tonalElevation = 1.dp,
@@ -221,18 +359,24 @@ private fun SideNavigation(
         Column(
             modifier = Modifier
                 .fillMaxHeight()
-                .padding(vertical = spacingM),
+                .then(if (applyStatusBarPadding) Modifier.statusBarsPadding() else Modifier)
+                .padding(vertical = spacingM)
+                .animateContentSize(),
         ) {
             if (backLabel != null && onBack != null) {
                 SideNavigationBackItem(
-                    expanded = expanded,
+                    expanded = showExpandedContent,
+                    currentWidth = currentWidth,
+                    expansionProgress = expansionProgress,
                     backLabel = backLabel,
                     onBack = onBack,
                 )
                 HorizontalDivider(modifier = Modifier.padding(horizontal = spacingL, vertical = spacingS))
             }
             SideNavigationToggle(
-                expanded = expanded,
+                expanded = showExpandedContent,
+                currentWidth = currentWidth,
+                expansionProgress = expansionProgress,
                 onExpandedChange = onExpandedChange,
             )
             HorizontalDivider(modifier = Modifier.padding(horizontal = spacingL, vertical = spacingS))
@@ -241,7 +385,9 @@ private fun SideNavigation(
                 mainItem = { item ->
                     SideNavigationItem(
                         item = item,
-                        expanded = expanded,
+                        expanded = showExpandedContent,
+                        currentWidth = currentWidth,
+                        expansionProgress = expansionProgress,
                         onClick = { onItemSelected(item.id) },
                     )
                 },
@@ -253,51 +399,58 @@ private fun SideNavigation(
 @Composable
 private fun SideNavigationBackItem(
     expanded: Boolean,
+    currentWidth: Dp,
+    expansionProgress: Float,
     backLabel: String,
     onBack: () -> Unit,
 ) {
-    if (expanded) {
-        NavigationDrawerItem(
-            selected = false,
-            onClick = onBack,
-            icon = { Text(text = "<") },
-            label = { Text(text = backLabel) },
-            modifier = Modifier.padding(horizontal = spacingS),
-        )
-    } else {
-        CollapsedNavigationSurface(
-            selected = false,
-            enabled = true,
-            contentDescription = backLabel,
-            onClick = onBack,
-        ) {
+    SideNavigationActionSurface(
+        selected = false,
+        enabled = true,
+        contentDescription = backLabel,
+        onClick = onBack,
+        currentWidth = currentWidth,
+        expansionProgress = expansionProgress,
+        label = if (expanded) {
+            { NavigationSingleLineText(text = backLabel) }
+        } else {
+            null
+        },
+        icon = {
             Text(text = "<")
-        }
-    }
+        },
+    )
 }
 
 @Composable
 private fun SideNavigationToggle(
     expanded: Boolean,
+    currentWidth: Dp,
+    expansionProgress: Float,
     onExpandedChange: (Boolean) -> Unit,
 ) {
     if (expanded) {
-        NavigationDrawerItem(
+        SideNavigationActionSurface(
             selected = false,
+            enabled = true,
+            contentDescription = "收起侧边栏",
             onClick = { onExpandedChange(false) },
+            currentWidth = currentWidth,
+            expansionProgress = expansionProgress,
+            label = { NavigationSingleLineText(text = "收起") },
             icon = { Text(text = "<") },
-            label = { Text(text = "收起") },
-            modifier = Modifier.padding(horizontal = spacingS),
         )
     } else {
-        CollapsedNavigationSurface(
+        SideNavigationActionSurface(
             selected = false,
             enabled = true,
             contentDescription = "展开侧边栏",
             onClick = { onExpandedChange(true) },
-        ) {
-            Text(text = ">")
-        }
+            currentWidth = currentWidth,
+            expansionProgress = expansionProgress,
+            label = null,
+            icon = { Text(text = ">") },
+        )
     }
 }
 
@@ -305,40 +458,47 @@ private fun SideNavigationToggle(
 private fun SideNavigationItem(
     item: YanamixNavigationItem,
     expanded: Boolean,
+    currentWidth: Dp,
+    expansionProgress: Float,
     onClick: () -> Unit,
 ) {
-    if (expanded) {
-        NavigationDrawerItem(
-            selected = item.selected,
-            onClick = { if (item.enabled) onClick() },
-            icon = { Text(text = item.iconText) },
-            label = { NavigationItemLabel(item) },
-            modifier = Modifier
-                .padding(horizontal = spacingS)
-                .navigationDisabledSemantics(item),
-        )
-    } else {
-        CollapsedNavigationSurface(
-            selected = item.selected,
-            enabled = item.enabled,
-            contentDescription = item.navigationContentDescription(),
-            onClick = onClick,
-            modifier = Modifier.navigationDisabledSemantics(item),
-        ) {
+    SideNavigationActionSurface(
+        selected = item.selected,
+        enabled = item.enabled,
+        contentDescription = item.navigationContentDescription(),
+        onClick = { if (item.enabled) onClick() },
+        currentWidth = currentWidth,
+        expansionProgress = expansionProgress,
+        modifier = Modifier.navigationDisabledSemantics(item),
+        label = if (expanded) {
+            { NavigationItemLabel(item, singleLine = true) }
+        } else {
+            null
+        },
+        icon = {
             Text(text = item.iconText)
-        }
-    }
+        },
+    )
 }
 
 @Composable
-private fun CollapsedNavigationSurface(
+private fun SideNavigationActionSurface(
     selected: Boolean,
     enabled: Boolean,
     contentDescription: String,
     onClick: () -> Unit,
+    currentWidth: Dp,
+    expansionProgress: Float,
     modifier: Modifier = Modifier,
-    content: @Composable () -> Unit,
+    label: (@Composable () -> Unit)? = null,
+    icon: @Composable () -> Unit,
 ) {
+    val buttonWidth = currentWidth - spacingS - spacingS
+    val collapsedIconCenter = (SideNavigationCollapsedWidth - spacingS - spacingS) / 2f
+    val expandedIconCenter = SideNavigationIconSlotSize / 2f
+    val iconCenter = collapsedIconCenter + (expandedIconCenter - collapsedIconCenter) * expansionProgress
+    val labelStart = SideNavigationIconSlotSize
+    val labelWidth = (buttonWidth - labelStart - spacingS).coerceAtLeast(0.dp)
     Surface(
         onClick = onClick,
         enabled = enabled,
@@ -363,33 +523,29 @@ private fun CollapsedNavigationSurface(
     ) {
         Box(
             modifier = Modifier.fillMaxSize(),
-            contentAlignment = Alignment.Center,
         ) {
-            content()
-        }
-    }
-}
-
-@Composable
-private fun DrawerNavigation(
-    items: List<YanamixNavigationItem>,
-    onItemSelected: (String) -> Unit,
-) {
-    Column(modifier = Modifier.padding(vertical = spacingM)) {
-        PlacedNavigationItems(
-            items = items,
-            mainItem = { item ->
-                NavigationDrawerItem(
-                    selected = item.selected,
-                    onClick = { if (item.enabled) onItemSelected(item.id) },
-                    icon = { Text(text = item.iconText) },
-                    label = { NavigationItemLabel(item) },
+            Box(
+                modifier = Modifier
+                    .offset(x = iconCenter - SideNavigationIconBoxSize / 2f)
+                    .width(SideNavigationIconBoxSize)
+                    .fillMaxHeight(),
+                contentAlignment = Alignment.Center,
+            ) {
+                icon()
+            }
+            if (label != null) {
+                Box(
                     modifier = Modifier
-                        .padding(horizontal = spacingS)
-                        .navigationDisabledSemantics(item),
-                )
-            },
-        )
+                        .offset(x = labelStart)
+                        .width(labelWidth)
+                        .fillMaxHeight()
+                        .clipToBounds(),
+                    contentAlignment = Alignment.CenterStart,
+                ) {
+                    label()
+                }
+            }
+        }
     }
 }
 
@@ -406,7 +562,6 @@ private fun ColumnScope.PlacedNavigationItems(
     if (topItems.isNotEmpty()) {
         HorizontalDivider(modifier = Modifier.padding(horizontal = spacingL, vertical = spacingS))
     }
-    Spacer(modifier = Modifier.weight(1f))
     mainItems.forEach { item -> mainItem(item) }
     Spacer(modifier = Modifier.weight(1f))
     if (bottomItems.isNotEmpty()) {
@@ -416,17 +571,64 @@ private fun ColumnScope.PlacedNavigationItems(
 }
 
 @Composable
-private fun NavigationItemLabel(item: YanamixNavigationItem) {
+private fun NavigationItemLabel(
+    item: YanamixNavigationItem,
+    singleLine: Boolean = false,
+) {
     Column {
-        Text(
+        NavigationSingleLineText(
             text = item.label,
             color = if (item.enabled) Color.Unspecified else MaterialTheme.colorScheme.onSurfaceVariant,
+            enabled = singleLine,
         )
         if (!item.enabled && item.disabledLabel != null) {
-            Text(
+            NavigationSingleLineText(
                 text = item.disabledLabel,
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
+                enabled = singleLine,
+            )
+        }
+    }
+}
+
+@Composable
+private fun NavigationSingleLineText(
+    text: String,
+    color: Color = Color.Unspecified,
+    style: TextStyle? = null,
+    enabled: Boolean = true,
+) {
+    if (enabled) {
+        if (style != null) {
+            Text(
+                text = text,
+                color = color,
+                style = style,
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Clip,
+            )
+        } else {
+            Text(
+                text = text,
+                color = color,
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Clip,
+            )
+        }
+    } else {
+        if (style != null) {
+            Text(
+                text = text,
+                color = color,
+                style = style,
+            )
+        } else {
+            Text(
+                text = text,
+                color = color,
             )
         }
     }
@@ -434,6 +636,23 @@ private fun NavigationItemLabel(item: YanamixNavigationItem) {
 
 private fun Modifier.navigationDisabledSemantics(item: YanamixNavigationItem): Modifier =
     if (item.enabled) this else semantics { disabled() }
+
+private class TopAddedPaddingValues(
+    private val base: PaddingValues,
+    private val extraTop: Dp,
+) : PaddingValues {
+    override fun calculateLeftPadding(layoutDirection: LayoutDirection): Dp =
+        base.calculateLeftPadding(layoutDirection)
+
+    override fun calculateTopPadding(): Dp =
+        base.calculateTopPadding() + extraTop
+
+    override fun calculateRightPadding(layoutDirection: LayoutDirection): Dp =
+        base.calculateRightPadding(layoutDirection)
+
+    override fun calculateBottomPadding(): Dp =
+        base.calculateBottomPadding()
+}
 
 private fun YanamixNavigationItem.navigationContentDescription(): String =
     if (!enabled && disabledLabel != null) {
