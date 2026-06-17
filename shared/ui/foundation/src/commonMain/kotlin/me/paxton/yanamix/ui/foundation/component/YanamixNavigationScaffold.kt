@@ -269,11 +269,14 @@ fun YanamixNavigationScaffold(
                     .padding(innerPadding),
             ) {
                 if (showNavigation) {
+                    // 横屏侧边栏只承载导航入口与侧边栏自身的展开/收起控件，不放入页面返回按钮
+                    // （见 ADR-0022）：故横屏分支不向 SideNavigation 传 backLabel/onBack，
+                    // 返回入口改由下方内容区左上角浮层提供。
                     SideNavigation(
                         items = items,
                         expanded = sideNavigationExpanded,
-                        backLabel = backLabel,
-                        onBack = onBack,
+                        backLabel = null,
+                        onBack = null,
                         onExpandedChange = { sideNavigationExpanded = it },
                         onItemSelected = onItemSelected,
                         animateWidth = true,
@@ -288,6 +291,16 @@ fun YanamixNavigationScaffold(
                     // 页面面板左上 / 左下角为圆角，并向左偏移 overlap 伸入侧边栏，
                     // 圆角缺口处露出底下的侧边栏色，形成页面圆角嵌入侧边栏的边界效果。
                     val overlap = NavigationContentCornerRadius
+                    val backText = backLabel
+                    val backAction = onBack
+                    val hasBack = backText != null && backAction != null
+                    // 横屏返回入口为内容区左上角浮层（见 ADR-0022）。有返回时为页面内容预留顶部
+                    // 安全空间，避免页面标题与返回浮层重合，与竖屏浮层避让保持一致。
+                    val contentTop = if (hasBack) {
+                        contentTopInset + spacingS + PortraitNavigationActionSize
+                    } else {
+                        contentTopInset
+                    }
                     Surface(
                         modifier = Modifier
                             .width(maxWidth + overlap)
@@ -296,7 +309,21 @@ fun YanamixNavigationScaffold(
                         shape = RoundedCornerShape(topStart = overlap, bottomStart = overlap),
                         color = MaterialTheme.colorScheme.background,
                     ) {
-                        content(PaddingValues(start = overlap, top = contentTopInset))
+                        content(PaddingValues(start = overlap, top = contentTop))
+                    }
+                    if (backText != null && backAction != null) {
+                        // 返回浮层锚定内容区左上角；top 取 contentTopInset（桌面=标题栏高度）之下，
+                        // 避开 desktop 标题拖拽带（见 ADR-0020），否则浮层会被窗口过程判为标题区而不可点击。
+                        YanamixIconButton(
+                            onClick = backAction,
+                            contentDescription = backText,
+                            modifier = Modifier
+                                .align(Alignment.TopStart)
+                                .padding(start = spacingS, top = contentTopInset + spacingS)
+                                .zIndex(1f),
+                        ) {
+                            Text(text = "<")
+                        }
                     }
                 }
             }

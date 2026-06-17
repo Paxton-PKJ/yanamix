@@ -70,3 +70,4 @@ Stage 8 P3 早期实现把 desktop 窗口改为 `Window(undecorated = true)`，�
 ## 后续修订
 
 - 2026-06-17（stage plan v1.25）：Windows 实跑发现标题区拖拽与原生边缘缩放不可用。根因为渲染子窗口在窗口首帧之后才创建，初始一次性 `findRenderChild` 找不到目标，子窗口以默认过程把命中返回 `HTCLIENT` 独吞鼠标。修复保持本 ADR 的窗口框架与命中策略决策不变，仅把子窗口命中过程改为延迟安装（`ensureChildProc()` 在 `init` 与父窗口 `WM_WINDOWPOSCHANGED` 中重复尝试，直到成功安装一次）。详见 `docs/fix-reports/stage-8-desktop-embedded-titlebar.md` 的 2026-06-17 更新。
+- 2026-06-17（stage plan v1.38，见 ADR-0022）：横屏页面返回入口移出左侧栏、改为内容区左上角浮层。本 ADR 决策中“横屏让位区覆盖侧栏顶部整宽展开 / **返回**控件”一句中的“返回”已不再适用：侧栏顶部现仅保留整宽**展开 / 收起**控件，`LandscapeNavReservedWidth = 220dp` 让位区因该控件仍然有效、数值不变。新的横屏返回浮层锚定在 `contentTopInset`（标题栏高度）之下、落在标题拖拽带以外，位于让位区右侧的内容区内，无需额外让位。`app/desktop/main.kt` 让位区注释已同步更新。

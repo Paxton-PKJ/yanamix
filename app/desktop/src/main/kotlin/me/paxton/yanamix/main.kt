@@ -60,8 +60,10 @@ private const val DesktopCaptionButtonHoverAlpha = 0.12f
 // 标题可拖拽区为左上角导航控件固定让出的水平区域（见 ADR-0020 的几何命中方案）。
 // 取值需覆盖 shared/ui/foundation `YanamixNavigationScaffold` 中锚定在左上角的导航控件：
 // - 竖屏：浮层导航按钮 `PortraitNavigationActionSize` = 48dp，留 56dp 含间距。
-// - 横屏：左侧栏展开宽度 `SideNavigationExpandedWidth` = 220dp（侧栏顶部为整宽展开/返回控件，
-//   故让位区取展开宽度，避免拖拽区覆盖这些可点击控件）。
+// - 横屏：左侧栏展开宽度 `SideNavigationExpandedWidth` = 220dp（侧栏顶部为整宽展开/收起控件，
+//   故让位区取展开宽度，避免拖拽区覆盖该可点击控件）。横屏页面返回入口已移出侧栏、改为内容区
+//   左上角浮层（见 ADR-0022）；该浮层锚定在 `contentTopInset`（标题栏高度）之下、落在标题
+//   拖拽带以外，无需额外让位。
 private val PortraitNavReservedWidth = 56.dp
 private val LandscapeNavReservedWidth = 220.dp
 

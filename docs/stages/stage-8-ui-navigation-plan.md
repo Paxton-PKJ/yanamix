@@ -905,6 +905,36 @@ Stage 8 当前有效计划是：在 `docs/architecture/01-navigation-map.md` 已
 - navigation scaffold：`shared/ui/foundation/src/commonMain/kotlin/me/paxton/yanamix/ui/foundation/component/YanamixNavigationScaffold.kt`
 - adaptive UI 文档：`docs/architecture/03-adaptive-ui.md`
 
+##### v1.38（2026-06-17）
+
+状态：用户要求横屏 UI 下拥有返回按钮的页面不允许把返回按钮加入侧边栏，且之后除非用户指定，任何按钮不准加入侧边栏。复核发现横屏（`Rail` / `Side`）此前把页面 `backLabel` / `onBack` 传入左侧栏 `SideNavigation`、由侧栏顶部渲染返回项，且各页面自身未渲染返回按钮（如 `DetailsContent` 接收 `onBack` 但未使用），侧栏返回项是横屏唯一返回途径。按用户选择，横屏返回入口改为内容区左上角浮层（与竖屏一致）。该变更只调整横屏返回入口的呈现位置与侧边栏内容边界，不新增 route、不改变顶层目的地、不改变 ADR-0006 导航状态边界，见 ADR-0022。
+
+已完成范围：
+
+- `YanamixNavigationScaffold` 横屏分支调用 `SideNavigation` 改传 `backLabel = null` / `onBack = null`，侧栏不再渲染返回项；侧栏顶部保留整宽展开 / 收起控件与导航入口。
+- 横屏内容区 `BoxWithConstraints` 左上角新增返回浮层（`YanamixIconButton`）；有返回时为内容预留顶部安全空间（`contentTopInset + spacingS + PortraitNavigationActionSize`），避免页面标题与浮层重合。
+- 返回浮层 `top` 锚定在 `contentTopInset`（桌面 = 标题栏高度）之下，落在 desktop 标题拖拽带以外，保证浮层可点击（见 ADR-0020）。
+- `app/desktop/main.kt` 让位区注释同步更新：侧栏顶部现仅为展开 / 收起控件，`LandscapeNavReservedWidth = 220dp` 因该控件仍有效、数值不变。
+- 竖屏抽屉 `SideNavigation` 仍传入 `backLabel` / `onBack`，竖屏返回呈现不变（本规则仅约束横屏）。
+- 同步文档：新增 ADR-0022；`docs/architecture/03-adaptive-ui.md` 补充 v1.19；ADR-0020 追加后续修订。
+- 本次未新增超时、长度上限、条数上限、重试上限、截断、降级或静默回退逻辑。
+
+验证：
+
+- Windows Gradle 命令（Git Bash + Windows JBR）：
+  ```bash
+  MSYS_NO_PATHCONV=1 JAVA_HOME="C:\Program Files\Android\Android Studio\jbr" ./gradlew.bat :shared:ui:foundation:allTests :shared:app-shell:allTests :app:android-mobile:compileDebugKotlin :app:desktop:compileKotlin
+  ```
+  结果：`BUILD SUCCESSFUL in 57s`（`:app:desktop:compileKotlin` 执行、`:shared:app-shell:allTests` 通过）。
+- 运行期需实跑确认：横屏侧边栏无返回项；横屏 Details / Player / Diagnostics 内容区左上角出现返回浮层并可返回；桌面横屏返回浮层在标题栏之下可点击、不被拖拽带吞没；页面标题不与返回浮层重合。
+
+证据：
+
+- navigation scaffold：`shared/ui/foundation/src/commonMain/kotlin/me/paxton/yanamix/ui/foundation/component/YanamixNavigationScaffold.kt`
+- desktop 让位区：`app/desktop/src/main/kotlin/me/paxton/yanamix/main.kt`
+- ADR：`docs/adr/0022-stage-8-landscape-back-out-of-sidebar.md`、`docs/adr/0020-stage-8-windows-custom-titlebar-windowproc.md`
+- adaptive UI 文档：`docs/architecture/03-adaptive-ui.md`
+
 ### 5.5 P4：核心浏览页面 UI 重构
 
 任务：
@@ -1186,6 +1216,7 @@ $env:PATH = "${env:JAVA_HOME}\bin;$env:PATH"
 
 | Date | Version | Change | Reason |
 |---|---|---|---|
+| 2026-06-17 | v1.38 | 横屏页面返回入口移出左侧栏、改为内容区左上角浮层，并固化“未经指定不向横屏侧边栏新增任何按钮” | 用户要求横屏 UI 拥有返回按钮的页面不得把返回按钮加入侧边栏，且之后除非指定任何按钮不准加入侧边栏；横屏原仅靠侧栏返回项返回，故同时新增内容区左上角返回浮层，见 ADR-0022 |
 | 2026-06-17 | v1.37 | 修复添加 / 编辑服务器弹窗聚焦切换时的高度抖动，弹窗尺寸只随增删备选线路变化 | 多轮排查后定位根因为 Material 浮动标签上浮 / 下沉动画（叠加必填提示文本）使输入框测量高度在动画期间变化；按用户决定保留浮动标签并新增 `Modifier.lockGrownHeight()` 锁定字段高度只增不减。曾尝试的“聚焦关闭自动滚动”方案经用户复核确认非根因、已回退恢复默认 `BringIntoViewRequester` |
 | 2026-06-17 | v1.36 | 修复添加服务器弹窗输入框聚焦时的细微抖动 | 用户反馈添加服务器窗口每个输入框拿到焦点时整个弹窗会轻微抖动；稳定 Dialog 文本区域与表单输入行宽度测量 |
 | 2026-06-17 | v1.35 | 补充服务器弹窗端口默认值、连接成功绿色提示和服务器列表编辑选项 | 用户要求 http/https 地址默认填充端口并可覆盖、测试连接成功提示为绿色、服务器列表通过选项菜单提供编辑入口 |
