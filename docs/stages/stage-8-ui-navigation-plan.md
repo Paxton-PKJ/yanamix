@@ -264,6 +264,11 @@ Stage 8 当前有效计划是：在 `docs/architecture/01-navigation-map.md` 已
 - Desktop 入口在顶部叠加透明窗口拖拽区，用于无标题栏窗口移动；拖拽实现只落在 `app/desktop`，不改变 app-shell / feature 的平台边界。
 <!-- v1.24: v1.9-v1.11 的 undecorated + Compose 透明拖拽方案已废弃 / Superseded；改为保留系统窗口框架 + JNA 窗口过程接管，见 ADR-0020。 -->
 - Desktop 入口改为保留标准（非 undecorated）窗口框架，通过 JNA 自定义窗口过程隐藏标题栏（`WM_NCCALCSIZE` 返回 0）并把拖拽 / 缩放命中交回系统（`WM_NCHITTEST`），从而恢复系统级最小化 / 最大化 / 还原动画、Aero Snap、阴影与原生边缘缩放；窗口控制按钮继续由 `windowOverlay` 自绘并上报 bounds，标题可拖拽区用几何命中、左上角导航控件固定让位。该实现替代 v1.9–v1.11 的 undecorated + 透明拖拽方案，仍只落在 `app/desktop` 与 app-shell `windowOverlay`，不把 desktop window API 泄漏到 feature。见 ADR-0020。
+<!-- v1.25: 修复 v1.24 JNA 方案运行期窗口拖拽 / 边缘缩放失效、控制按钮悬停反馈、内容与控制组件重合、竖屏侧边栏遮罩。 -->
+- Desktop 窗口拖拽与原生边缘缩放修复：v1.24 的窗口过程在子渲染窗口未及时安装命中过程时会被 Compose / Skiko 子窗口独吞鼠标，导致标题拖拽与边缘缩放失效；改为延迟并在父窗口 `WM_WINDOWPOSCHANGED` 中重复安装子窗口命中过程，直到成功一次为止（子窗口可能在窗口首帧后才创建）。
+- Desktop 窗口控制按钮最小化 / 最大化（还原）补齐灰色悬停高亮：悬停背景改用 `onSurface` 半透明叠加（跟随浅 / 深色主题），与关闭按钮红色悬停一致提供可见反馈。
+- Desktop 内容顶部安全区：为页面内容预留与窗口控制按钮等高的顶部 inset（经 `YanamixApp.windowContentTopPadding` → app-shell → `YanamixNavigationScaffold.contentTopInset` 注入），避免横屏 / 竖屏内容与右上角窗口控制组件重合。
+- 竖屏侧边栏展开呈现：展开侧边栏与遮罩停在底部导航栏上方（不延伸到导航栏之后），并为非侧边栏覆盖区域加浅灰色遮罩，明确展开态并保留点击 / 拖动收起；遮罩不显示焦点高亮、ripple 或点击动画。
 - 增加导航选择状态、禁用状态和无服务器状态下 Library/Search 的明确空态。
 <!-- v1.13: 调整竖屏 Android 导航呈现，不使用标题栏和全屏覆盖抽屉。 -->
 - 竖屏 UI 取消顶部标题栏；左上角导航按钮以浮层按钮呈现，展开后显示定宽侧边栏，不使用全屏覆盖式导航页。
@@ -749,6 +754,106 @@ Stage 8 当前有效计划是：在 `docs/architecture/01-navigation-map.md` 已
 - 窗口过程实现：`app/desktop/src/main/kotlin/me/paxton/yanamix/window/`
 - fix report：`docs/fix-reports/stage-8-desktop-embedded-titlebar.md`
 
+##### v1.25（2026-06-17）
+
+状态：修复 v1.24 desktop 窗口控制运行期遗留问题。用户在 Windows 实跑后反馈：窗口拖拽区与边缘缩放不可用；窗口控制只有关闭有红色悬停，最小化 / 最大化无悬停反馈；两种 UI 内容与右上角窗口控制组件重合；竖屏侧边栏展开缺少遮罩且未让出底部导航栏。该变更继续落在 `app/desktop`、app-shell `windowOverlay` 与导航 shell 呈现，不新增 route、不改变顶层目的地、不改变 ADR-0006 导航状态边界，沿用 ADR-0020 的窗口框架决策。
+
+已完成范围：
+
+- 点 1 / 点 2（窗口拖拽 + 边缘缩放）：v1.24 在窗口创建初期一次性查找并安装渲染子窗口命中过程；当 Compose / Skiko 重量级渲染子窗口在首帧之后才创建时，子窗口以默认过程把标题区 / 缩放边框命中返回 `HTCLIENT` 独吞鼠标，标题拖拽与原生边缘缩放全部失效。改为延迟安装：`WindowsCustomTitleBar` 提供 `ensureChildProc()`，在 `init` 与父窗口稳定收到的 `WM_WINDOWPOSCHANGED` 中重复尝试，直到成功安装一次为止；单一渲染窗口（无子窗口）时父窗口过程独立工作不受影响。
+- 点 3（控制按钮悬停）：最小化 / 最大化（还原）按钮悬停背景改用 `MaterialTheme.colorScheme.onSurface` 半透明叠加（跟随浅 / 深色主题），与关闭按钮红色悬停一致提供可见反馈；移除原 10% 固定黑悬停色。
+- 点 4（内容与控制组件重合）：新增 `YanamixApp.windowContentTopPadding` → `AppShell` → `YanamixNavigationScaffold.contentTopInset` 注入链；desktop 入口传入与窗口控制按钮等高的顶部 inset，横屏侧栏内容与竖屏内容均为右上角窗口控制组件让出顶部安全区。
+- 点 5（竖屏侧边栏遮罩与底部导航让位）：竖屏展开侧边栏与遮罩按底部导航栏高度收底，停在底部导航栏上方；非侧边栏覆盖区域加浅灰色遮罩（半透明黑），遮罩沿用 pointer input 点击收起，不显示焦点高亮、ripple 或点击动画。
+- 本次未新增超时、长度上限、条数上限、重试上限、截断、降级或静默回退逻辑；子窗口命中过程的“重复安装直到成功一次”有明确根因（子窗口延迟创建），且为幂等的一次性安装，非无依据重试上限。
+
+验证：
+
+- Windows Gradle 命令：
+  ```powershell
+  .\gradlew.bat :shared:ui:foundation:allTests :shared:app-shell:allTests :app:desktop:compileKotlin
+  ```
+- 运行期窗口拖拽 / 边缘缩放 / 悬停 / 让位 / 遮罩需在 Windows 实跑确认（验证清单见 ADR-0020 与 fix report）。
+
+证据：
+
+- desktop 入口实现：`app/desktop/src/main/kotlin/me/paxton/yanamix/main.kt`
+- 窗口过程实现：`app/desktop/src/main/kotlin/me/paxton/yanamix/window/WindowsWindowProcedure.kt`、`WindowsNativeApi.kt`
+- navigation scaffold：`shared/ui/foundation/src/commonMain/kotlin/me/paxton/yanamix/ui/foundation/component/YanamixNavigationScaffold.kt`
+- app-shell 注入：`shared/app-shell/src/commonMain/kotlin/me/paxton/yanamix/appshell/App.kt`
+- fix report：`docs/fix-reports/stage-8-desktop-embedded-titlebar.md`
+
+##### v1.26（2026-06-17）
+
+状态：修复 v1.25 引入 / 暴露的两处问题。用户反馈：(1) 窗口控制按钮在横屏 / 竖屏均不可点击；(2) 竖屏侧边栏展开应覆盖底部导航栏，即侧边栏高度覆盖整个应用纵轴（推翻 v1.25 “停在底部导航栏上方”的理解）。该变更继续落在 `app/desktop`、app-shell `windowOverlay` 与导航 shell 呈现，不新增 route、不改变顶层目的地、不改变 ADR-0006 导航状态边界，沿用 ADR-0020 窗口框架决策。
+
+已完成范围：
+
+- 点 1（控制按钮不可点击）：v1.25 把渲染子窗口命中过程可靠安装后，子窗口会把标题区 / 边框命中透传回父窗口；此时控制按钮能否点击取决于窗口过程能否正确把按钮区域判为客户区。问题根因为高 DPI 缩放下 Win32 `ScreenToClient` 物理像素坐标与 Compose `boundsInWindow` 上报几何不在同一坐标空间，按钮被误判为标题区而透传给系统（变成拖拽）不可点击。修复：desktop 覆盖层经 `onGloballyPositioned` 上报 Compose 覆盖层根尺寸；窗口过程对标题 / 按钮命中按 `物理客户区尺寸 / Compose 覆盖层尺寸` 实测比例把物理坐标换算回 Compose 像素再比较；缩放边框命中仍用物理坐标。尺寸未上报时按 1:1 处理（等价无缩放）。
+- 点 2（竖屏侧边栏覆盖底部导航栏）：`YanamixNavigationScaffold` 竖屏 `Bottom` 布局把展开侧边栏与遮罩从 `Scaffold` 内容槽内移到 `Scaffold` 之上整窗渲染，侧边栏与遮罩铺满整个纵轴、覆盖底部导航栏；移除 v1.25 的底部导航让位 inset。遮罩浅灰色与无 ripple 点击 / 拖动收起保持不变。
+- 本次未新增超时、长度上限、条数上限、重试上限、截断、降级或静默回退逻辑；坐标换算在尺寸未上报时按 1:1 处理为明确定义行为，非静默兜底伪装。
+
+验证：
+
+- Windows Gradle 命令：
+  ```powershell
+  .\gradlew.bat :shared:ui:foundation:allTests :shared:app-shell:allTests :app:desktop:compileKotlin
+  ```
+- 运行期需在 Windows 实跑确认：窗口控制按钮在横屏 / 竖屏（含高 DPI）可点击且 hover 正常、标题区可拖拽、边缘可缩放；竖屏侧边栏展开覆盖底部导航栏、非侧边栏区域浅灰遮罩、点击 / 左滑收起。
+
+证据：
+
+- desktop 入口实现：`app/desktop/src/main/kotlin/me/paxton/yanamix/main.kt`
+- 窗口过程实现：`app/desktop/src/main/kotlin/me/paxton/yanamix/window/WindowsWindowProcedure.kt`、`WindowsCaptionHitState.kt`
+- navigation scaffold：`shared/ui/foundation/src/commonMain/kotlin/me/paxton/yanamix/ui/foundation/component/YanamixNavigationScaffold.kt`
+- fix report：`docs/fix-reports/stage-8-desktop-embedded-titlebar.md`
+
+##### v1.27（2026-06-17）
+
+状态：v1.26 后用户反馈窗口控制按钮仍无法点击、也无法触发悬停高亮（横屏 / 竖屏均如此），并提示排查是否被透明组件覆盖等渲染层级问题。复核后定位为窗口过程命中坐标的**坐标系原点错位**，与渲染层级无关；该变更继续落在 `app/desktop`，沿用 ADR-0020 决策。
+
+已完成范围：
+
+- 排查渲染层级：app-shell 中 `windowOverlay` 在导航 shell 之后调用，为最上层；覆盖层内仅三个控制按钮注册指针输入，空白区域不消费事件、不遮挡，确认 Compose 侧无透明组件覆盖按钮。
+- 定位根因：按钮悬停与点击同时失效，说明按钮像素的鼠标事件根本没送达 Compose（被系统判为非客户区标题）。`computeHitResult` 被父窗口过程与子渲染窗口过程共用，却始终用 `ScreenToClient(parentHandle)` 换算；而 Compose `boundsInWindow`（按钮矩形）与覆盖层尺寸都相对**渲染根窗口（Skiko 子渲染窗口）客户区原点**。当子渲染窗口相对父窗口客户区存在偏移（AWT 内容面板内缩 / 下移）时，按钮矩形与命中点整体错位，按钮落到标题区判定，既不可点击也无悬停。
+- 修复：`computeHitResult(lParam, target)` 改为按**实际接收 `WM_NCHITTEST` 的窗口**做 `ScreenToClient` 与客户区尺寸读取（父窗口过程传父窗口，子渲染窗口过程传子窗口，各自的 `hwnd`），使命中点与 `boundsInWindow` 原点一致；缩放边框按该窗口客户区尺寸判定；DPI 实测比例换算保留。
+- 本次未新增超时、长度上限、条数上限、重试上限、截断、降级或静默回退逻辑。
+
+验证：
+
+- Windows Gradle 命令：
+  ```powershell
+  .\gradlew.bat :app:desktop:compileKotlin :shared:ui:foundation:allTests :shared:app-shell:allTests
+  ```
+- 运行期需在 Windows 实跑确认：横屏 / 竖屏（含高 DPI）控制按钮可点击且悬停高亮正常、标题区可拖拽、边缘可缩放。
+
+证据：
+
+- 窗口过程实现：`app/desktop/src/main/kotlin/me/paxton/yanamix/window/WindowsWindowProcedure.kt`
+- fix report：`docs/fix-reports/stage-8-desktop-embedded-titlebar.md`
+
+##### v1.28（2026-06-17）
+
+状态：v1.27 后用户实测仍无效，窗口控制按钮仍无法点击且无悬停高亮。继续观察当前 Git 修改后，定位为 Compose 覆盖层虽然在最上层，但按钮矩形没有可靠发布到 Win32 命中状态；该变更继续落在 `app/desktop`，沿用 ADR-0020 决策。
+
+已完成范围：
+
+- 定位根因：`DesktopWindowOverlay` 原先用 `mutableStateMapOf` 收集三个按钮的 `boundsInWindow()`，再用 `SideEffect { hitState.buttonRects = buttonRects.values.toList() }` 发布给窗口过程。`onGloballyPositioned` 在布局阶段更新 map，不保证触发该 `SideEffect` 再次运行；若初次 SideEffect 发生在按钮 bounds 写入前，窗口过程会持续读取空 `buttonRects`，于是顶部控制按钮区域被判为 `HTCAPTION`，Compose 收不到鼠标移动和点击。
+- 修复：按钮 `onBoundsChanged` 每次收到新矩形时直接更新本地 `mutableMapOf` 并立即写入 `hitState.buttonRects`，取消依赖 `SideEffect` 转发。这样窗口过程的按钮客户区命中数据与实际布局回调同步。
+- 本次未新增超时、长度上限、条数上限、重试上限、截断、降级或静默回退逻辑。
+
+验证：
+
+- Windows Gradle 命令：
+  ```powershell
+  .\gradlew.bat :app:desktop:compileKotlin :shared:ui:foundation:allTests :shared:app-shell:allTests
+  ```
+- 运行期需在 Windows 实跑确认：横屏 / 竖屏控制按钮可点击且悬停高亮正常；标题区拖拽、边缘缩放继续可用。
+
+证据：
+
+- desktop 入口实现：`app/desktop/src/main/kotlin/me/paxton/yanamix/main.kt`
+- fix report：`docs/fix-reports/stage-8-desktop-embedded-titlebar.md`
+
 ### 5.5 P4：核心浏览页面 UI 重构
 
 任务：
@@ -852,6 +957,10 @@ $env:PATH = "${env:JAVA_HOME}\bin;$env:PATH"
 
 | Date | Version | Change | Reason |
 |---|---|---|---|
+| 2026-06-17 | v1.28 | 修复 desktop 控制按钮矩形未可靠发布到 Win32 命中状态，解决按钮继续被判为标题区的问题 | 用户反馈 v1.27 后仍不可点击且无悬停；定位为 `SideEffect` 不保证在 `onGloballyPositioned` 更新按钮 bounds 后重跑，窗口过程可能持续读取空按钮矩形 |
+| 2026-06-17 | v1.27 | 修复 desktop 控制按钮命中坐标系原点错位（按接收消息窗口而非固定父窗口换算），解决按钮不可点击 / 无悬停 | 用户反馈 v1.26 后按钮仍不可点击且无悬停高亮，提示排查渲染层级；定位为子渲染窗口偏移导致命中点与 boundsInWindow 原点错位 |
+| 2026-06-17 | v1.26 | 修复 desktop 控制按钮在横竖屏不可点击（高 DPI 坐标换算），并将竖屏侧边栏展开改为覆盖整个纵轴（含底部导航栏） | 用户反馈 v1.25 后控制按钮不可点击、竖屏侧边栏应覆盖底部导航栏 |
+| 2026-06-17 | v1.25 | 修复 v1.24 desktop 窗口拖拽 / 边缘缩放失效、补齐最小化 / 最大化悬停高亮、为内容预留窗口控制顶部安全区、竖屏侧边栏展开加浅灰遮罩并让出底部导航栏 | 用户 Windows 实跑反馈窗口拖拽 / 缩放不可用、控制按钮悬停缺失、内容与控制组件重合、竖屏侧边栏缺遮罩；沿用 ADR-0020 窗口框架决策修复运行期行为 |
 | 2026-06-16 | v1.24 | 重构 desktop 窗口控制为保留系统窗口框架 + JNA 窗口过程接管，替代 v1.9–v1.11 的 undecorated + 透明拖拽方案 | 用户要求参考 Animeko 隐藏标题栏 / 应用内窗口控制 / 系统窗口动画的实现方法落地；恢复系统级窗口动画、Aero Snap、阴影与原生缩放，见 ADR-0020 |
 | 2026-06-16 | v1.23 | 补充竖屏侧边栏拖动过程中的位置跟随 | 用户要求拖动过程中侧边栏要跟随 |
 | 2026-06-16 | v1.22 | 细化竖屏侧边栏拖动关闭为松手时按最后一段方向判定，并移除外部点击关闭层的点击反馈 | 用户要求拖动关闭可长按保持，按最后一段拖动方向决定关闭或保持开启，且点击非侧边栏区域关闭不要焦点高亮和点击动画 |

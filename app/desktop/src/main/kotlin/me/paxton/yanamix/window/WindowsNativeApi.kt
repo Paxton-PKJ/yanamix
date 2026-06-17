@@ -101,6 +101,7 @@ internal object Win32 {
     // 窗口消息
     const val WM_NCCALCSIZE: Int = 0x0083
     const val WM_NCHITTEST: Int = 0x0084
+    const val WM_WINDOWPOSCHANGED: Int = 0x0047
 
     /** lParam 低 16 位，按有符号短整型解释（多显示器下坐标可能为负）。 */
     fun loWordSigned(value: Long): Int = (value and 0xFFFF).toShort().toInt()

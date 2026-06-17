@@ -14,6 +14,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
 import me.paxton.yanamix.appshell.di.platformFakeModule
 import me.paxton.yanamix.appshell.navigation.AppNavigationState
 import me.paxton.yanamix.appshell.route.AppRoute
@@ -78,6 +80,7 @@ fun YanamixApp(
     inputMode: InputMode = InputMode.Touch,
     uiFormFactor: UiFormFactor = UiFormFactor.Handheld,
     windowOverlay: (@Composable () -> Unit)? = null,
+    windowContentTopPadding: Dp = 0.dp,
 ) {
     val dataDiagnosticsConfig = if (datasourceModule != null) {
         DataDiagnosticsConfig.emby(playerBackendDiagnosticsConfig)
@@ -96,6 +99,7 @@ fun YanamixApp(
                     platformDiagnosticsConfig = platformDiagnosticsConfig,
                     dataDiagnosticsConfig = dataDiagnosticsConfig,
                     windowOverlay = windowOverlay,
+                    windowContentTopPadding = windowContentTopPadding,
                 )
             }
         }
@@ -193,6 +197,7 @@ private fun AppShell(
     platformDiagnosticsConfig: PlatformDiagnosticsConfig,
     dataDiagnosticsConfig: DataDiagnosticsConfig,
     windowOverlay: (@Composable () -> Unit)?,
+    windowContentTopPadding: Dp,
 ) {
     val nav = remember { AppNavigationState() }
     val currentRoute by nav.currentRoute.collectAsState()
@@ -267,6 +272,7 @@ private fun AppShell(
             showNavigation = showNavigation,
             backLabel = backLabel,
             onBack = { nav.goBack() },
+            contentTopInset = windowContentTopPadding,
         ) { padding ->
             Box(modifier = Modifier.fillMaxSize().padding(padding)) {
                 when (currentRoute) {

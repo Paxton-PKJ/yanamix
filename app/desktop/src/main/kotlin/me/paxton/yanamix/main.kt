@@ -15,7 +15,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -53,8 +52,10 @@ import java.awt.Dimension
 private val DesktopMinimumWindowSize = Dimension(360, 480)
 private val DesktopCaptionButtonHeight = 32.dp
 private val DesktopCaptionButtonWidth = 48.dp
-private val DesktopCaptionButtonHoverColor = Color(0x1A000000)
 private val DesktopCaptionCloseHoverColor = Color(0xFFC42B1C)
+// 最小化 / 最大化（还原）按钮的悬停高亮不透明度：用 onSurface 叠加表达系统风格的灰色 hover，
+// 跟随浅色 / 深色主题自动反色，比固定 10% 黑更清晰可见（点 3）。
+private const val DesktopCaptionButtonHoverAlpha = 0.12f
 
 // 标题可拖拽区为左上角导航控件固定让出的水平区域（见 ADR-0020 的几何命中方案）。
 // 取值需覆盖 shared/ui/foundation `YanamixNavigationScaffold` 中锚定在左上角的导航控件：
@@ -111,6 +112,8 @@ fun main() = application {
             platformDiagnosticsConfig = PlatformDiagnosticsConfig.desktop(),
             inputMode = InputMode.Pointer,
             uiFormFactor = UiFormFactor.Desktop,
+            // 为页面内容预留与窗口控制按钮等高的顶部安全区，避免内容与右上角控制组件重合（点 4）。
+            windowContentTopPadding = DesktopCaptionButtonHeight,
             windowOverlay = {
                 DesktopWindowOverlay(
                     windowState = windowState,
@@ -154,18 +157,30 @@ private fun DesktopWindowOverlay(
     }
 
     // 收集三个控制按钮的窗口坐标矩形，供窗口过程把按钮区域判为客户区（保持可点击）。
-    val buttonRects = remember { mutableStateMapOf<String, CaptionRect>() }
-    SideEffect { hitState.buttonRects = buttonRects.values.toList() }
+    // onGloballyPositioned 写入发生在布局阶段，不保证触发只在 composition 后运行的 SideEffect；
+    // 因此每次按钮矩形变化时直接发布到 hitState，避免窗口过程一直读取到空矩形。
+    val buttonRects = remember { mutableMapOf<String, CaptionRect>() }
+    fun updateButtonRect(key: String, rect: CaptionRect) {
+        buttonRects[key] = rect
+        hitState.buttonRects = buttonRects.values.toList()
+    }
 
     Box(
-        modifier = Modifier.fillMaxSize(),
+        modifier = Modifier
+            .fillMaxSize()
+            // 上报 Compose 覆盖层根尺寸（Compose 像素），供窗口过程把物理客户区命中坐标按实测比例
+            // 换算回 Compose 像素，确保高 DPI 缩放下控制按钮命中与 boundsInWindow 几何一致、可点击。
+            .onGloballyPositioned { coordinates ->
+                hitState.sceneWidthPx = coordinates.size.width.toFloat()
+                hitState.sceneHeightPx = coordinates.size.height.toFloat()
+            },
         contentAlignment = Alignment.TopEnd,
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             DesktopCaptionButton(
                 glyph = GlyphMinimize,
                 contentDescription = "最小化窗口",
-                onBoundsChanged = { buttonRects["min"] = it },
+                onBoundsChanged = { updateButtonRect("min", it) },
                 onClick = onMinimize,
             )
             DesktopCaptionButton(
@@ -175,14 +190,14 @@ private fun DesktopWindowOverlay(
                 } else {
                     "最大化窗口"
                 },
-                onBoundsChanged = { buttonRects["max"] = it },
+                onBoundsChanged = { updateButtonRect("max", it) },
                 onClick = onToggleMaximize,
             )
             DesktopCaptionButton(
                 glyph = GlyphClose,
                 contentDescription = "关闭窗口",
                 isClose = true,
-                onBoundsChanged = { buttonRects["close"] = it },
+                onBoundsChanged = { updateButtonRect("close", it) },
                 onClick = onClose,
             )
         }
@@ -201,7 +216,7 @@ private fun DesktopCaptionButton(
     val hovered by interactionSource.collectIsHoveredAsState()
     val backgroundColor = when {
         hovered && isClose -> DesktopCaptionCloseHoverColor
-        hovered -> DesktopCaptionButtonHoverColor
+        hovered -> MaterialTheme.colorScheme.onSurface.copy(alpha = DesktopCaptionButtonHoverAlpha)
         else -> Color.Transparent
     }
     val contentColor = if (hovered && isClose) {

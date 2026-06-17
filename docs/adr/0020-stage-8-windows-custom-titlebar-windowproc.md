@@ -66,3 +66,7 @@ Stage 8 P3 早期实现把 desktop 窗口改为 `Window(undecorated = true)`，�
 
 - `:app:desktop:compileKotlin` 通过（Windows JBR）：新增 JNA 窗口过程接管代码与 main.kt 改写可编译。
 - 运行期验证需在 Windows 实跑（本次实现环境无 GUI，无法观察窗口行为），重点确认：标题栏隐藏、最小化/最大化/还原动画、Aero Snap、阴影、边缘缩放、标题区拖拽、控制按钮可点击、左上角导航控件不被拖拽区吞没、高 DPI 下命中对齐。
+
+## 后续修订
+
+- 2026-06-17（stage plan v1.25）：Windows 实跑发现标题区拖拽与原生边缘缩放不可用。根因为渲染子窗口在窗口首帧之后才创建，初始一次性 `findRenderChild` 找不到目标，子窗口以默认过程把命中返回 `HTCLIENT` 独吞鼠标。修复保持本 ADR 的窗口框架与命中策略决策不变，仅把子窗口命中过程改为延迟安装（`ensureChildProc()` 在 `init` 与父窗口 `WM_WINDOWPOSCHANGED` 中重复尝试，直到成功安装一次）。详见 `docs/fix-reports/stage-8-desktop-embedded-titlebar.md` 的 2026-06-17 更新。

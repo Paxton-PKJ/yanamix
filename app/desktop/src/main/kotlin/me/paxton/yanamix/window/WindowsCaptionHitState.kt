@@ -62,6 +62,23 @@ internal class WindowsCaptionHitState {
     var buttonRects: List<CaptionRect> = emptyList()
 
     /**
+     * Compose 覆盖层根的尺寸（Compose 像素），由 desktop 入口覆盖层的 `onGloballyPositioned` 写入。
+     *
+     * 用于把窗口过程从 `ScreenToClient` 得到的客户区**物理**坐标，按
+     * `物理客户区尺寸 / Compose 覆盖层尺寸` 的实测比例换算回 Compose 像素，再与本类其余字段
+     * （[captionHeightPx] / [leftInsetPx] / [buttonRects]，均为 Compose 像素）比较。
+     *
+     * 这样无需假设 Compose `boundsInWindow` 与 Win32 客户区坐标是否同为物理像素：高 DPI 缩放下
+     * 二者若不一致，会导致窗口控制按钮判为标题区而无法点击；用实测比例换算可消除该不一致。
+     * 当尺寸尚未上报（为 0）时按 1:1 处理，等价于无缩放，不做静默兜底伪装。
+     */
+    @Volatile
+    var sceneWidthPx: Float = 0f
+
+    @Volatile
+    var sceneHeightPx: Float = 0f
+
+    /**
      * 在窗口客户区坐标 ([x], [y]) 上判定标题区 / 客户区。
      *
      * 仅区分 [WindowsWindowHitResult.CAPTION] 与 [WindowsWindowHitResult.CLIENT]；缩放边框由

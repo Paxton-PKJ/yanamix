@@ -46,12 +46,13 @@ private class WindowsCustomTitleBar(
     private val parentHandle = HWND(Native.getWindowPointer(window))
 
     private val parentProc = FrameWindowProc()
-    private val childHandle: HWND? = findRenderChild(parentHandle)
-    private val childProc: HitTestWindowProc? = childHandle?.let { HitTestWindowProc(it) }
+    // 渲染子窗口的命中测试过程：Skiko 重量级渲染子窗口可能在窗口首帧之后才创建，
+    // 因此延迟到能找到子窗口时再安装（见 [ensureChildProc]）。
+    private var childProc: HitTestWindowProc? = null
 
     init {
         parentProc.install(parentHandle)
-        childProc?.install()
+        ensureChildProc()
         // 在 WM_NCCALCSIZE 返回 0 后恢复 DWM 阴影；margins 全 -1 把框架延伸到整个客户区，
         // 同时保留系统阴影与顶部 1px 边框线。
         Dwmapi.INSTANCE.DwmExtendFrameIntoClientArea(parentHandle, Dwmapi.Margins(-1, -1, -1, -1))
@@ -63,28 +64,65 @@ private class WindowsCustomTitleBar(
         )
     }
 
+    /**
+     * 安装渲染子窗口的命中测试窗口过程；已安装则直接返回。
+     *
+     * Compose Desktop / Skiko 在 Windows 上用一个填满客户区的重量级子窗口承载渲染并接收鼠标，
+     * 该子窗口可能在窗口首次显示 / 首帧之后才创建。若安装时机早于子窗口创建，子窗口会以默认过程
+     * 把标题区 / 缩放边框命中返回 `HTCLIENT`、独吞鼠标，导致标题拖拽与原生边缘缩放全部失效。
+     * 因此本方法被 [FrameWindowProc] 在父窗口稳定收到的 `WM_WINDOWPOSCHANGED` 中重复调用，
+     * 直到成功安装一次为止；若渲染模型为单一窗口（无子窗口），保持 null，父窗口过程独立工作。
+     */
+    private fun ensureChildProc() {
+        if (childProc != null) return
+        val child = findRenderChild(parentHandle) ?: return
+        childProc = HitTestWindowProc(child).also { it.install() }
+    }
+
     override fun close() {
         childProc?.close()
         parentProc.close()
     }
 
-    /** 把屏幕坐标的 `WM_NCHITTEST` 命中码计算为客户区坐标下的命中结果。 */
-    private fun computeHitResult(lParam: LPARAM): WindowsWindowHitResult {
+    /**
+     * 把屏幕坐标的 `WM_NCHITTEST` 命中码计算为命中结果。
+     *
+     * [target] 是实际接收该 `WM_NCHITTEST` 的窗口：父窗口过程传父窗口，子渲染窗口过程传子窗口。
+     * Compose `boundsInWindow` 与覆盖层尺寸都相对**渲染根窗口（即子渲染窗口）客户区原点**上报，
+     * 因此命中点必须按接收消息的同一窗口做 `ScreenToClient`。否则当子渲染窗口相对父窗口客户区存在
+     * 偏移（AWT 内容面板内缩 / 下移）时，按钮矩形与命中点会整体错位，控制按钮被误判为标题区，
+     * 既无法点击也无法触发悬停。
+     */
+    private fun computeHitResult(lParam: LPARAM, target: HWND): WindowsWindowHitResult {
         val point = POINT(Win32.loWordSigned(lParam.toLong()), Win32.hiWordSigned(lParam.toLong()))
-        // 统一换算到父窗口客户区坐标，与 Compose boundsInWindow 上报的按钮 / 让位区坐标一致。
-        user32.ScreenToClient(parentHandle, point)
-        val x = point.x.toFloat()
-        val y = point.y.toFloat()
+        // 换算到接收消息窗口自身的客户区物理像素坐标，与 Compose boundsInWindow 的原点一致。
+        user32.ScreenToClient(target, point)
+        val size = clientSize(target)
 
-        if (!isMaximized()) {
-            val border = hitResizeBorder(point.x, point.y)
+        // 缩放边框命中用物理坐标判定（系统度量也是物理像素），与 Compose 几何无关。
+        if (!isMaximized() && size != null) {
+            val border = hitResizeBorder(point.x, point.y, size)
             if (border != null) return border
         }
-        return hitState.hitCaptionOrClient(x, y)
+
+        // 标题区 / 控制按钮命中需与 Compose boundsInWindow 上报的几何比较：按
+        // 物理客户区尺寸 / Compose 覆盖层尺寸 的实测比例把物理坐标换算回 Compose 像素再比较，
+        // 自动消除高 DPI 缩放带来的尺度差异。尺寸未上报时按 1:1 处理（等价无缩放）。
+        val sceneWidth = hitState.sceneWidthPx
+        val sceneHeight = hitState.sceneHeightPx
+        val composeX: Float
+        val composeY: Float
+        if (size != null && size.width > 0 && size.height > 0 && sceneWidth > 0f && sceneHeight > 0f) {
+            composeX = point.x.toFloat() * sceneWidth / size.width.toFloat()
+            composeY = point.y.toFloat() * sceneHeight / size.height.toFloat()
+        } else {
+            composeX = point.x.toFloat()
+            composeY = point.y.toFloat()
+        }
+        return hitState.hitCaptionOrClient(composeX, composeY)
     }
 
-    private fun hitResizeBorder(x: Int, y: Int): WindowsWindowHitResult? {
-        val size = clientSize() ?: return null
+    private fun hitResizeBorder(x: Int, y: Int, size: WindowSize): WindowsWindowHitResult? {
         val dpi: UINT = user32.GetDpiForWindow(parentHandle)
         val padded = user32.GetSystemMetricsForDpi(Win32.SM_CXPADDEDBORDER, dpi)
         val frameX = user32.GetSystemMetricsForDpi(Win32.SM_CXFRAME, dpi) + padded
@@ -107,9 +145,9 @@ private class WindowsCustomTitleBar(
         }
     }
 
-    private fun clientSize(): WindowSize? {
+    private fun clientSize(handle: HWND): WindowSize? {
         val rect = RECT()
-        if (!user32.GetClientRect(parentHandle, rect)) return null
+        if (!user32.GetClientRect(handle, rect)) return null
         return WindowSize(rect.right - rect.left, rect.bottom - rect.top)
     }
 
@@ -163,7 +201,14 @@ private class WindowsCustomTitleBar(
                     }
                 }
 
-                Win32.WM_NCHITTEST -> LRESULT(computeHitResult(lParam).code.toLong())
+                Win32.WM_NCHITTEST -> LRESULT(computeHitResult(lParam, hwnd).code.toLong())
+
+                Win32.WM_WINDOWPOSCHANGED -> {
+                    // 渲染子窗口可能在窗口显示后才创建；借助父窗口稳定收到的位置 / 显示变更消息补装
+                    // 子窗口命中过程，确保标题拖拽与原生边缘缩放在子窗口就绪后立即可用。
+                    ensureChildProc()
+                    user32.CallWindowProc(previous, hwnd, uMsg, wParam, lParam)
+                }
 
                 else -> user32.CallWindowProc(previous, hwnd, uMsg, wParam, lParam)
             }
@@ -207,7 +252,7 @@ private class WindowsCustomTitleBar(
 
         override fun callback(hwnd: HWND, uMsg: Int, wParam: WPARAM, lParam: LPARAM): LRESULT {
             if (uMsg == Win32.WM_NCHITTEST) {
-                val result = computeHitResult(lParam)
+                val result = computeHitResult(lParam, hwnd)
                 // 客户区由本子窗口（Compose）处理；标题区 / 缩放边框透传给父窗口，由系统完成
                 // 原生拖拽、缩放、Aero Snap。
                 val code = if (result == WindowsWindowHitResult.CLIENT) {

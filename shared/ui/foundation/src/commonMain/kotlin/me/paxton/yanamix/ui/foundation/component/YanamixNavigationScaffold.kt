@@ -7,6 +7,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Box
@@ -92,6 +93,10 @@ private val SideNavigationIconBoxSize = 24.dp
 private val PortraitNavigationActionSize = 48.dp
 private val NavigationContentCornerRadius = 24.dp
 
+// 竖屏侧边栏展开时，非侧边栏区域的浅灰色遮罩。用半透明黑表达浅灰，
+// 同时让用户明确侧边栏处于展开态并可点击遮罩收起。
+private val PortraitNavigationScrimColor = Color.Black.copy(alpha = 0.2f)
+
 @Composable
 fun YanamixNavigationScaffold(
     layout: YanamixNavigationLayout,
@@ -102,6 +107,7 @@ fun YanamixNavigationScaffold(
     showNavigation: Boolean = true,
     backLabel: String? = null,
     onBack: (() -> Unit)? = null,
+    contentTopInset: Dp = 0.dp,
     content: @Composable (PaddingValues) -> Unit,
 ) {
     val canOpenPortraitNavigation = showNavigation && layout == YanamixNavigationLayout.Bottom
@@ -129,120 +135,124 @@ fun YanamixNavigationScaffold(
     }
 
     when (layout) {
-        YanamixNavigationLayout.Bottom -> Scaffold(
-            modifier = modifier,
-            bottomBar = {
-                if (showNavigation) {
-                    BottomNavigation(
-                        items = compactItems,
-                        onItemSelected = onItemSelected,
+        YanamixNavigationLayout.Bottom -> Box(modifier = modifier.fillMaxSize()) {
+            Scaffold(
+                modifier = Modifier.fillMaxSize(),
+                bottomBar = {
+                    if (showNavigation) {
+                        BottomNavigation(
+                            items = compactItems,
+                            onItemSelected = onItemSelected,
+                        )
+                    }
+                },
+            ) { padding ->
+                val hasPortraitNavigationAction =
+                    (backLabel != null && onBack != null) || canOpenPortraitNavigation
+                val portraitContentPadding = if (hasPortraitNavigationAction) {
+                    TopAddedPaddingValues(
+                        base = padding,
+                        extraTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding() +
+                            spacingS +
+                            PortraitNavigationActionSize +
+                            spacingS,
                     )
+                } else if (contentTopInset > 0.dp) {
+                    TopAddedPaddingValues(base = padding, extraTop = contentTopInset)
+                } else {
+                    padding
                 }
-            },
-        ) { padding ->
-            val hasPortraitNavigationAction = (backLabel != null && onBack != null) || canOpenPortraitNavigation
-            val portraitContentPadding = if (hasPortraitNavigationAction) {
-                TopAddedPaddingValues(
-                    base = padding,
-                    extraTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding() +
-                        spacingS +
-                        PortraitNavigationActionSize +
-                        spacingS,
-                )
-            } else {
-                padding
-            }
-            Box(modifier = Modifier.fillMaxSize()) {
-                content(portraitContentPadding)
-                PortraitNavigationAction(
-                    canOpenNavigation = canOpenPortraitNavigation,
-                    backLabel = backLabel,
-                    onBack = onBack,
-                    onOpenNavigation = { portraitNavigationExpanded = true },
-                    modifier = Modifier
-                        .align(Alignment.TopStart)
-                        .statusBarsPadding()
-                        .padding(start = spacingS, top = spacingS)
-                        .zIndex(1f),
-                )
-                AnimatedVisibility(
-                    visible = portraitNavigationExpanded,
-                    enter = fadeIn(),
-                    exit = fadeOut(),
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .zIndex(1.5f),
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .pointerInput(Unit) {
-                                detectTapGestures {
-                                    portraitNavigationDragOffsetPx = 0f
-                                    portraitNavigationExpanded = false
-                                }
-                            }
-                            .semantics {
-                                contentDescription = "关闭导航"
-                            },
-                    )
-                }
-                AnimatedVisibility(
-                    visible = portraitNavigationExpanded,
-                    enter = slideInHorizontally(initialOffsetX = { width -> -width }) + fadeIn(),
-                    exit = slideOutHorizontally(targetOffsetX = { width -> -width }) + fadeOut(),
-                    modifier = Modifier
-                        .align(Alignment.TopStart)
-                        .zIndex(2f),
-                ) {
-                    SideNavigation(
-                        items = items,
-                        expanded = true,
+                Box(modifier = Modifier.fillMaxSize()) {
+                    content(portraitContentPadding)
+                    PortraitNavigationAction(
+                        canOpenNavigation = canOpenPortraitNavigation,
                         backLabel = backLabel,
                         onBack = onBack,
-                        onExpandedChange = { portraitNavigationExpanded = it },
-                        onItemSelected = { id ->
-                            onItemSelected(id)
-                            portraitNavigationExpanded = false
-                        },
+                        onOpenNavigation = { portraitNavigationExpanded = true },
                         modifier = Modifier
-                            .offset {
-                                IntOffset(portraitNavigationDragOffsetPx.roundToInt(), 0)
-                            }
-                            .onSizeChanged { size ->
-                                portraitNavigationWidthPx = size.width
-                            }
-                            .pointerInput(Unit) {
-                                var lastHorizontalDragAmount = 0f
-                                detectHorizontalDragGestures(
-                                    onDragStart = {
-                                        lastHorizontalDragAmount = 0f
-                                    },
-                                    onDragEnd = {
-                                        if (lastHorizontalDragAmount < 0f) {
-                                            portraitNavigationExpanded = false
-                                        } else {
-                                            portraitNavigationDragOffsetPx = 0f
-                                        }
-                                    },
-                                    onDragCancel = {
-                                        lastHorizontalDragAmount = 0f
-                                        portraitNavigationDragOffsetPx = 0f
-                                    },
-                                    onHorizontalDrag = { change, dragAmount ->
-                                        if (dragAmount != 0f) {
-                                            lastHorizontalDragAmount = dragAmount
-                                        }
-                                        val minOffset = -portraitNavigationWidthPx.toFloat()
-                                        portraitNavigationDragOffsetPx =
-                                            (portraitNavigationDragOffsetPx + dragAmount).coerceIn(minOffset, 0f)
-                                        change.consume()
-                                    },
-                                )
-                            },
-                        applyStatusBarPadding = true,
+                            .align(Alignment.TopStart)
+                            .statusBarsPadding()
+                            .padding(start = spacingS, top = spacingS)
+                            .zIndex(1f),
                     )
                 }
+            }
+            // 竖屏侧边栏展开时需覆盖整个应用纵轴（含底部导航栏），因此遮罩与侧边栏置于
+            // Scaffold 之上整窗渲染，而不是落在 Scaffold 内容槽内被底部导航栏盖住。
+            AnimatedVisibility(
+                visible = portraitNavigationExpanded,
+                enter = fadeIn(),
+                exit = fadeOut(),
+                modifier = Modifier.fillMaxSize(),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(PortraitNavigationScrimColor)
+                        .pointerInput(Unit) {
+                            detectTapGestures {
+                                portraitNavigationDragOffsetPx = 0f
+                                portraitNavigationExpanded = false
+                            }
+                        }
+                        .semantics {
+                            contentDescription = "关闭导航"
+                        },
+                )
+            }
+            AnimatedVisibility(
+                visible = portraitNavigationExpanded,
+                enter = slideInHorizontally(initialOffsetX = { width -> -width }) + fadeIn(),
+                exit = slideOutHorizontally(targetOffsetX = { width -> -width }) + fadeOut(),
+                modifier = Modifier.align(Alignment.TopStart),
+            ) {
+                SideNavigation(
+                    items = items,
+                    expanded = true,
+                    backLabel = backLabel,
+                    onBack = onBack,
+                    onExpandedChange = { portraitNavigationExpanded = it },
+                    onItemSelected = { id ->
+                        onItemSelected(id)
+                        portraitNavigationExpanded = false
+                    },
+                    modifier = Modifier
+                        .offset {
+                            IntOffset(portraitNavigationDragOffsetPx.roundToInt(), 0)
+                        }
+                        .onSizeChanged { size ->
+                            portraitNavigationWidthPx = size.width
+                        }
+                        .pointerInput(Unit) {
+                            var lastHorizontalDragAmount = 0f
+                            detectHorizontalDragGestures(
+                                onDragStart = {
+                                    lastHorizontalDragAmount = 0f
+                                },
+                                onDragEnd = {
+                                    if (lastHorizontalDragAmount < 0f) {
+                                        portraitNavigationExpanded = false
+                                    } else {
+                                        portraitNavigationDragOffsetPx = 0f
+                                    }
+                                },
+                                onDragCancel = {
+                                    lastHorizontalDragAmount = 0f
+                                    portraitNavigationDragOffsetPx = 0f
+                                },
+                                onHorizontalDrag = { change, dragAmount ->
+                                    if (dragAmount != 0f) {
+                                        lastHorizontalDragAmount = dragAmount
+                                    }
+                                    val minOffset = -portraitNavigationWidthPx.toFloat()
+                                    portraitNavigationDragOffsetPx =
+                                        (portraitNavigationDragOffsetPx + dragAmount).coerceIn(minOffset, 0f)
+                                    change.consume()
+                                },
+                            )
+                        },
+                    applyStatusBarPadding = true,
+                )
             }
         }
         YanamixNavigationLayout.Rail,
@@ -283,7 +293,7 @@ fun YanamixNavigationScaffold(
                         shape = RoundedCornerShape(topStart = overlap, bottomStart = overlap),
                         color = MaterialTheme.colorScheme.background,
                     ) {
-                        content(PaddingValues(start = overlap))
+                        content(PaddingValues(start = overlap, top = contentTopInset))
                     }
                 }
             }
