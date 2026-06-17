@@ -3,20 +3,13 @@ package me.paxton.yanamix.feature.servermanagement
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
-import me.paxton.yanamix.domain.repository.ServerRepository
 import me.paxton.yanamix.domain.server.ServerProfile
 
 @Composable
 fun ServerManagementRoute(
-    serverRepo: ServerRepository,
+    holder: ServerManagementStateHolder,
     onServerActivated: (ServerProfile) -> Unit,
 ) {
-    val scope = rememberCoroutineScope()
-    val holder = remember(serverRepo) {
-        ServerManagementStateHolder(serverRepo, scope)
-    }
     val state by holder.state.collectAsState()
 
     ServerManagementScreen(

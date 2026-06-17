@@ -950,6 +950,36 @@ Stage 8 当前有效计划是：在 `docs/architecture/01-navigation-map.md` 已
 - app-shell、feature、video-player-ui 的业务交互导入基本收口到 foundation / mediaselect / adaptive wrapper。
 - 播放页不直接依赖任何具体 backend，仍只通过 `video-player-api` 与注入的 `MediaPlayerFactory`。
 
+#### 5.6 执行留痕
+
+<!-- v1.31: 记录服务器管理页短加载防闪与竖屏标题高度对齐。 -->
+##### v1.31（2026-06-17）
+
+状态：修复服务器管理页在顶层导航切换时的短加载闪屏，并统一竖屏 UI 下服务器管理页与媒体库页的页面标题高度。该变更只调整 app-shell 中服务器管理页状态持有范围、foundation 加载状态的可选显示延迟，以及 ServerManagement 页面标题布局；不新增 route、不改变顶层目的地、不改变 ADR-0006 导航状态边界。
+
+已完成范围：
+
+- `ServerManagementStateHolder` 提升为 app-shell 长期持有，避免每次切到服务器管理页都重新创建 holder 并重新进入初始 Loading。
+- `LoadingState` 增加可选 `visibilityDelay` 参数，默认保持立即显示；服务器管理页单独设置 150ms 加载指示器显示延迟，用于短加载不显示“正在加载服务器…”。
+- 服务器管理页标题栏改为与媒体库页标题相同的标题垂直 padding，右侧“添加”按钮不再撑高标题栏。
+- 新增加载显示阈值说明见 fix report：`docs/fix-reports/stage-8-server-management-loading-and-title.md`。
+- 本次未新增数据请求超时、失败判定超时、长度上限、条数上限、重试上限、截断、降级或静默回退逻辑；150ms 只影响加载指示器何时显示，不影响数据加载、错误暴露或成功路径。
+
+验证：
+
+- Windows Gradle 命令：
+  ```powershell
+  .\gradlew.bat :shared:ui:foundation:allTests :shared:feature:server-management:allTests :shared:app-shell:allTests :app:android-mobile:compileDebugKotlin
+  ```
+- 结果：`BUILD SUCCESSFUL`。
+
+证据：
+
+- server route 持有范围：`shared/app-shell/src/commonMain/kotlin/me/paxton/yanamix/appshell/App.kt`
+- server screen：`shared/feature/server-management/src/commonMain/kotlin/me/paxton/yanamix/feature/servermanagement/ServerManagementScreen.kt`
+- loading state：`shared/ui/foundation/src/commonMain/kotlin/me/paxton/yanamix/ui/foundation/state/LoadingState.kt`
+- fix report：`docs/fix-reports/stage-8-server-management-loading-and-title.md`
+
 ### 5.7 P6：Stage 8 follow-ups 落地
 
 任务：
@@ -1008,6 +1038,7 @@ $env:PATH = "${env:JAVA_HOME}\bin;$env:PATH"
 
 | Date | Version | Change | Reason |
 |---|---|---|---|
+| 2026-06-17 | v1.31 | 服务器管理页 state holder 提升到 app-shell 长期持有，短加载延迟显示加载指示器，并将标题高度对齐媒体库页 | 用户要求切换服务器管理页时短加载不显示“加载中”以避免屏闪，并统一竖屏 UI 下服务器管理页和媒体库页页面标题高度 |
 | 2026-06-17 | v1.30 | Android edge-to-edge 竖屏内容避让改为状态栏 + 顶部间距 + 半个悬浮按钮高度，桌面竖屏保持完整按钮高度避让 | 用户截图指出 v1.29 后 Android 页面标题与左上角展开按钮间隙仍过大，且桌面端竖屏无此问题；v1.29 的完整按钮高度避让仍过于保守 |
 | 2026-06-17 | v1.29 | 收紧 Android 竖屏内容顶部安全空间，减少页面内容与展开悬浮栏之间的间隙 | 用户反馈 Android 竖屏 UI 页面内容和展开悬浮栏之间间隙过大；定位为 `portraitContentPadding` 额外底部间距导致页面内容整体下推 |
 | 2026-06-17 | v1.28 | 修复 desktop 控制按钮矩形未可靠发布到 Win32 命中状态，解决按钮继续被判为标题区的问题 | 用户反馈 v1.27 后仍不可点击且无悬停；定位为 `SideEffect` 不保证在 `onGloballyPositioned` 更新按钮 bounds 后重跑，窗口过程可能持续读取空按钮矩形 |

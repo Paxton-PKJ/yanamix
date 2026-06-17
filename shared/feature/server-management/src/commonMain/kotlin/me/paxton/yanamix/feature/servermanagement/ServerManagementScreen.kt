@@ -31,6 +31,11 @@ import me.paxton.yanamix.ui.foundation.component.YanamixCard
 import me.paxton.yanamix.ui.foundation.state.EmptyState
 import me.paxton.yanamix.ui.foundation.state.ErrorState
 import me.paxton.yanamix.ui.foundation.state.LoadingState
+import kotlin.time.Duration.Companion.milliseconds
+
+// Product requirement: short server-management loads should not flash a loading indicator
+// during tab switches. This only delays the visual spinner; data loading and errors remain unchanged.
+private val ServerManagementLoadingIndicatorDelay = 150.milliseconds
 
 @Composable
 fun ServerManagementScreen(
@@ -42,7 +47,10 @@ fun ServerManagementScreen(
     onServerActivated: (ServerProfile) -> Unit,
 ) {
     when (state) {
-        is ServerManagementUiState.Loading -> LoadingState(message = "正在加载服务器…")
+        is ServerManagementUiState.Loading -> LoadingState(
+            message = "正在加载服务器…",
+            visibilityDelay = ServerManagementLoadingIndicatorDelay,
+        )
         is ServerManagementUiState.Error -> ErrorState(
             message = state.message,
             onRetry = onRetry,
@@ -75,18 +83,18 @@ private fun ServerListContent(
     var showAddDialog by remember { mutableStateOf(false) }
 
     Column(modifier = Modifier.fillMaxSize()) {
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
+        Box(modifier = Modifier.fillMaxWidth()) {
             Text(
                 text = "服务器管理",
                 style = MaterialTheme.typography.headlineMedium,
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
             )
             YanamixButton(
                 text = "添加",
                 onClick = { showAddDialog = true },
+                modifier = Modifier
+                    .align(Alignment.CenterEnd)
+                    .padding(end = 16.dp),
             )
         }
 

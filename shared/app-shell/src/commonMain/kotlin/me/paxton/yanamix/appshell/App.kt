@@ -34,6 +34,7 @@ import me.paxton.yanamix.feature.player.PlayerRoute
 import me.paxton.yanamix.feature.search.SearchRoute
 import me.paxton.yanamix.feature.search.SearchStateHolder
 import me.paxton.yanamix.feature.servermanagement.ServerManagementRoute
+import me.paxton.yanamix.feature.servermanagement.ServerManagementStateHolder
 import me.paxton.yanamix.feature.settings.SettingsRoute
 import me.paxton.yanamix.platform.api.PlatformServices
 import me.paxton.yanamix.platform.api.network.NetworkState
@@ -219,6 +220,9 @@ private fun AppShell(
     val isTv = LocalIsTv.current
     val orientationUi = LocalOrientationUi.current
 
+    val serverManagementHolder = remember(serverRepo) {
+        ServerManagementStateHolder(serverRepo, appScope)
+    }
     val libraryHolder = remember(mediaRepo, activeServer?.id) {
         activeServer?.let { server -> LibraryStateHolder(mediaRepo, server.id, appScope) }
     }
@@ -278,7 +282,7 @@ private fun AppShell(
                 when (currentRoute) {
                     is AppRoute.Splash -> SplashContent()
                     is AppRoute.ServerManagement -> ServerManagementRoute(
-                        serverRepo = serverRepo,
+                        holder = serverManagementHolder,
                         onServerActivated = { server ->
                             nav.setActiveServer(server)
                             nav.navigateTo(AppRoute.Library)
