@@ -24,6 +24,7 @@ fun YanamixTextField(
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
     singleLine: Boolean = true,
+    placeholder: String? = null,
     supportingText: String? = null,
     isError: Boolean = false,
     visualTransformation: VisualTransformation = VisualTransformation.None,
@@ -34,6 +35,9 @@ fun YanamixTextField(
         modifier = modifier,
         enabled = enabled,
         label = { Text(label) },
+        placeholder = placeholder?.let { text ->
+            { Text(text) }
+        },
         singleLine = singleLine,
         supportingText = supportingText?.let { text ->
             { Text(text) }

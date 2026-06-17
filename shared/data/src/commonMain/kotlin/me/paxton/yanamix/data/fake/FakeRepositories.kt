@@ -31,6 +31,7 @@ import me.paxton.yanamix.domain.repository.ServerLoginRequest
 import me.paxton.yanamix.domain.repository.ServerRepository
 import me.paxton.yanamix.domain.server.AuthSessionRef
 import me.paxton.yanamix.domain.server.AuthenticatedUser
+import me.paxton.yanamix.domain.server.ServerConnectionLine
 import me.paxton.yanamix.domain.server.ServerProfile
 import me.paxton.yanamix.domain.server.ServerType
 import me.paxton.yanamix.domain.server.UserProfile
@@ -225,9 +226,15 @@ class FakeServerRepository(
     override suspend fun login(request: ServerLoginRequest): DomainResult<AuthenticatedUser> {
         val server = ServerProfile(
             id = ServerId("fake-${request.serverUrl.hashCode().toUInt().toString(16)}"),
-            name = request.serverUrl,
+            name = request.serverName?.trim()?.takeIf { it.isNotBlank() } ?: request.serverUrl,
             baseUrl = request.serverUrl,
             type = ServerType.Emby,
+            alternateLines = request.alternateLines.map { line ->
+                ServerConnectionLine(
+                    name = line.name.trim(),
+                    baseUrl = line.baseUrl.trim(),
+                )
+            },
         )
         return DomainResult.Success(
             AuthenticatedUser(

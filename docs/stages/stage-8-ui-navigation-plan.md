@@ -980,6 +980,64 @@ Stage 8 当前有效计划是：在 `docs/architecture/01-navigation-map.md` 已
 - loading state：`shared/ui/foundation/src/commonMain/kotlin/me/paxton/yanamix/ui/foundation/state/LoadingState.kt`
 - fix report：`docs/fix-reports/stage-8-server-management-loading-and-title.md`
 
+<!-- v1.32: 记录添加服务器弹窗结构化表单与备选线路契约扩展。 -->
+##### v1.32（2026-06-17）
+
+状态：添加 Emby 服务器弹窗已改为结构化表单，并将备选线路从纯 UI 状态提升为 domain/data 可持久化的服务器连接线路契约。该变更影响 `ServerProfile`、`ServerLoginRequest` 与 `RealServerRepository` 的服务器记录结构，属于中变更；见 ADR-0021。不新增 route、不改变顶层目的地、不改变 ADR-0006 导航状态边界。
+
+已完成范围：
+
+- 主线路表单改为四行：服务器名称（placeholder：选填，自动获取）、服务器地址 + 端口、路径（placeholder：选填，无则留空）、用户名 + 密码。
+- 弹窗左下角增加“添加备选线路”按钮；每次点击在下方增加备选线路的名称、地址 + 端口、路径三行表单。
+- 每条备选线路分割线上提供“删除备选线路”按钮；线路名称为空时标记为必填并阻止提交。
+- 新增 `ServerConnectionLine`，`ServerProfile` 增加 `alternateLines`，`ServerLoginRequest` 增加 `serverName` 与 `alternateLines`。
+- `RealServerRepository` 登录成功后持久化服务器名称和备选线路；旧记录按空备选线路读取。
+- 本次只完成表单、登录请求和持久化；备选线路的手动切换 / 自动故障切换和诊断展示已记录到 `docs/stage-follow-ups.md`，不伪装为已完成。
+- 本次未新增超时、长度上限、条数上限、重试上限、截断、降级或静默回退逻辑。
+
+验证：
+
+- Windows Gradle 命令：
+  ```powershell
+  .\gradlew.bat :shared:data:desktopTest :shared:ui:foundation:allTests :shared:feature:server-management:allTests :shared:app-shell:allTests :app:android-mobile:compileDebugKotlin
+  ```
+- 结果：`BUILD SUCCESSFUL`。
+
+证据：
+
+- ADR：`docs/adr/0021-stage-8-server-connection-lines.md`
+- server screen：`shared/feature/server-management/src/commonMain/kotlin/me/paxton/yanamix/feature/servermanagement/ServerManagementScreen.kt`
+- server contract：`shared/domain/src/commonMain/kotlin/me/paxton/yanamix/domain/server/ServerProfile.kt`
+- login request：`shared/domain/src/commonMain/kotlin/me/paxton/yanamix/domain/repository/ServerRepository.kt`
+- persistence：`shared/data/src/commonMain/kotlin/me/paxton/yanamix/data/server/RealServerRepository.kt`
+- fix report：`docs/fix-reports/stage-8-server-dialog-connection-lines.md`
+
+<!-- v1.33: 修正添加服务器弹窗必填字段与触发式错误展示。 -->
+##### v1.33（2026-06-17）
+
+状态：修正添加 Emby 服务器弹窗表单校验。用户明确只有标注“选填”的服务器名称和路径是选填；其余字段应为必填，且初始不标红，只在字段失焦一次后仍为空，或点击登录后统一展示缺失必填项。
+
+已完成范围：
+
+- 主线路必填字段调整为：服务器地址、端口、用户名、密码。
+- 备选线路必填字段调整为：线路名称、服务器地址、端口；路径仍为选填。
+- 必填字段初始不显示错误；字段获得过焦点并失焦后若仍为空则标红并显示“必填”。
+- 点击“登录”时，如果存在缺失必填项，不提交登录请求，并标红所有缺失必填字段。
+- 本次未新增超时、长度上限、条数上限、重试上限、截断、降级或静默回退逻辑。
+
+验证：
+
+- Windows Gradle 命令：
+  ```powershell
+  .\gradlew.bat :shared:feature:server-management:allTests :shared:app-shell:allTests :app:android-mobile:compileDebugKotlin
+  ```
+- 结果：`BUILD SUCCESSFUL`。
+
+证据：
+
+- server screen：`shared/feature/server-management/src/commonMain/kotlin/me/paxton/yanamix/feature/servermanagement/ServerManagementScreen.kt`
+- fix report：`docs/fix-reports/stage-8-server-dialog-connection-lines.md`
+
 ### 5.7 P6：Stage 8 follow-ups 落地
 
 任务：
@@ -1038,6 +1096,8 @@ $env:PATH = "${env:JAVA_HOME}\bin;$env:PATH"
 
 | Date | Version | Change | Reason |
 |---|---|---|---|
+| 2026-06-17 | v1.33 | 修正添加服务器弹窗必填字段范围和触发式错误展示 | 用户明确只有写明“选填”的字段才可选；其余字段初始不标红，失焦后或点击登录后才展示缺失必填错误 |
+| 2026-06-17 | v1.32 | 添加服务器弹窗改为结构化表单，并扩展服务器连接线路 domain/data 契约 | 用户要求添加 Emby 服务器弹窗支持服务器名称、地址/端口、路径、账号密码和可增删的备选线路；备选线路不能只停留在 UI state，见 ADR-0021 |
 | 2026-06-17 | v1.31 | 服务器管理页 state holder 提升到 app-shell 长期持有，短加载延迟显示加载指示器，并将标题高度对齐媒体库页 | 用户要求切换服务器管理页时短加载不显示“加载中”以避免屏闪，并统一竖屏 UI 下服务器管理页和媒体库页页面标题高度 |
 | 2026-06-17 | v1.30 | Android edge-to-edge 竖屏内容避让改为状态栏 + 顶部间距 + 半个悬浮按钮高度，桌面竖屏保持完整按钮高度避让 | 用户截图指出 v1.29 后 Android 页面标题与左上角展开按钮间隙仍过大，且桌面端竖屏无此问题；v1.29 的完整按钮高度避让仍过于保守 |
 | 2026-06-17 | v1.29 | 收紧 Android 竖屏内容顶部安全空间，减少页面内容与展开悬浮栏之间的间隙 | 用户反馈 Android 竖屏 UI 页面内容和展开悬浮栏之间间隙过大；定位为 `portraitContentPadding` 额外底部间距导致页面内容整体下推 |

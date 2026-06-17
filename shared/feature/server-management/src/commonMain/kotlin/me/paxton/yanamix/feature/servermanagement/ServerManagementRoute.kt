@@ -16,8 +16,8 @@ fun ServerManagementRoute(
         state = state,
         onRetry = { holder.retry() },
         onTestConnection = { url -> holder.testConnection(url) },
-        onLogin = { url, username, password ->
-            holder.login(url, username, password, onServerActivated)
+        onLogin = { serverName, url, alternateLines, username, password ->
+            holder.login(serverName, url, alternateLines, username, password, onServerActivated)
         },
         onLogout = { server -> holder.logout(server) },
         onServerActivated = { server -> holder.activateServer(server, onServerActivated) },

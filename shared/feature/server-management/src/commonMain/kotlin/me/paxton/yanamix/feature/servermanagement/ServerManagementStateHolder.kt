@@ -9,6 +9,7 @@ import me.paxton.yanamix.domain.error.DomainError
 import me.paxton.yanamix.domain.error.DomainResult
 import me.paxton.yanamix.domain.repository.ServerLoginRequest
 import me.paxton.yanamix.domain.repository.ServerRepository
+import me.paxton.yanamix.domain.server.ServerConnectionLine
 import me.paxton.yanamix.domain.server.ServerProfile
 
 class ServerManagementStateHolder(
@@ -46,14 +47,31 @@ class ServerManagementStateHolder(
         }
     }
 
-    fun login(serverUrl: String, username: String, password: String, onAuthenticated: (ServerProfile) -> Unit) {
+    fun login(
+        serverName: String,
+        serverUrl: String,
+        alternateLines: List<ServerConnectionLine>,
+        username: String,
+        password: String,
+        onAuthenticated: (ServerProfile) -> Unit,
+    ) {
         scope.launch {
             val previousServers = currentServers()
             _state.value = ServerManagementUiState.Content(
                 servers = previousServers,
                 operation = ServerManagementOperation.LoggingIn,
             )
-            when (val result = serverRepo.login(ServerLoginRequest(serverUrl, username, password))) {
+            when (
+                val result = serverRepo.login(
+                    ServerLoginRequest(
+                        serverUrl = serverUrl,
+                        username = username,
+                        password = password,
+                        serverName = serverName.trim().takeIf { it.isNotBlank() },
+                        alternateLines = alternateLines,
+                    ),
+                )
+            ) {
                 is DomainResult.Success -> {
                     load(message = "登录成功")
                     onAuthenticated(result.value.server)

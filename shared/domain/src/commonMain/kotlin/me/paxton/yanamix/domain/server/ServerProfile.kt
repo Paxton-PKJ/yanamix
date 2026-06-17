@@ -7,4 +7,10 @@ data class ServerProfile(
     val name: String,
     val baseUrl: String,
     val type: ServerType = ServerType.Unknown,
+    val alternateLines: List<ServerConnectionLine> = emptyList(),
+)
+
+data class ServerConnectionLine(
+    val name: String,
+    val baseUrl: String,
 )

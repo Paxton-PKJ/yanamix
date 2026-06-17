@@ -34,6 +34,7 @@ import me.paxton.yanamix.domain.media.MediaItem
 import me.paxton.yanamix.domain.media.MediaQuery
 import me.paxton.yanamix.domain.media.SearchQuery
 import me.paxton.yanamix.domain.repository.ServerLoginRequest
+import me.paxton.yanamix.domain.server.ServerConnectionLine
 import me.paxton.yanamix.platform.api.storage.SettingsStore
 import me.paxton.yanamix.platform.api.storage.TokenStore
 
@@ -50,6 +51,13 @@ class RealServerRepositoryTest {
                 serverUrl = "https://emby.example.test/",
                 username = "demo",
                 password = "secret",
+                serverName = "家庭服务器",
+                alternateLines = listOf(
+                    ServerConnectionLine(
+                        name = "公网线路",
+                        baseUrl = "https://public.example.test/emby/",
+                    ),
+                ),
             ),
         )
 
@@ -58,7 +66,12 @@ class RealServerRepositoryTest {
 
         val servers = assertIs<DomainResult.Success<List<me.paxton.yanamix.domain.server.ServerProfile>>>(repository.servers())
         assertEquals(1, servers.value.size)
+        assertEquals("家庭服务器", servers.value.first().name)
         assertEquals("https://emby.example.test", servers.value.first().baseUrl)
+        assertEquals(
+            listOf(ServerConnectionLine("公网线路", "https://public.example.test/emby")),
+            servers.value.first().alternateLines,
+        )
         assertEquals("token-1", tokenStore.read(RealServerRepository.tokenKey(servers.value.first().id)))
 
         val active = assertIs<DomainResult.Success<me.paxton.yanamix.domain.server.ServerProfile?>>(repository.activeServer())

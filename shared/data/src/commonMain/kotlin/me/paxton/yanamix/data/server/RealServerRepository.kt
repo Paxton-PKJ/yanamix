@@ -20,6 +20,7 @@ import me.paxton.yanamix.domain.repository.ServerLoginRequest
 import me.paxton.yanamix.domain.repository.ServerRepository
 import me.paxton.yanamix.domain.server.AuthSessionRef
 import me.paxton.yanamix.domain.server.AuthenticatedUser
+import me.paxton.yanamix.domain.server.ServerConnectionLine
 import me.paxton.yanamix.domain.server.ServerProfile
 import me.paxton.yanamix.domain.server.ServerType
 import me.paxton.yanamix.domain.server.UserProfile
@@ -101,6 +102,11 @@ class RealServerRepository(
     override suspend fun login(request: ServerLoginRequest): DomainResult<AuthenticatedUser> = withStorageErrorMapping {
         val normalizedUrl = normalizeServerUrl(request.serverUrl)
             ?: return@withStorageErrorMapping DomainResult.Failure(DomainError.Validation("Server URL cannot be blank."))
+        val alternateLines = when (val result = normalizeAlternateLines(request.alternateLines)) {
+            is DomainResult.Success -> result.value
+            is DomainResult.Failure -> return@withStorageErrorMapping result
+        }
+        val requestedName = request.serverName?.trim()?.takeIf { it.isNotBlank() }
         val serverId = serverIdFromUrl(normalizedUrl)
         val auth = datasource.authenticate(
             me.paxton.yanamix.datasource.api.DatasourceAuthRequest(
@@ -117,15 +123,17 @@ class RealServerRepository(
                     ?: return@withStorageErrorMapping DomainResult.Failure(DomainError.Unauthorized("Emby login succeeded without an access token."))
                 val profile = ServerProfile(
                     id = serverId,
-                    name = normalizedUrl,
+                    name = requestedName ?: normalizedUrl,
                     baseUrl = normalizedUrl,
                     type = ServerType.Emby,
+                    alternateLines = alternateLines,
                 )
                 val record = ServerRecordDto(
                     id = profile.id.value,
-                    name = session.user.displayName.ifBlank { profile.name },
+                    name = requestedName ?: session.user.displayName.ifBlank { profile.name },
                     baseUrl = profile.baseUrl,
                     type = profile.type.name,
+                    alternateLines = alternateLines.map { it.toRecord() },
                     session = SessionRecordDto(
                         sessionId = session.sessionId,
                         userId = session.user.id.value,
@@ -261,6 +269,20 @@ class RealServerRepository(
         ),
     )
 
+    private fun normalizeAlternateLines(lines: List<ServerConnectionLine>): DomainResult<List<ServerConnectionLine>> {
+        val normalized = mutableListOf<ServerConnectionLine>()
+        lines.forEach { line ->
+            val name = line.name.trim()
+            if (name.isBlank()) {
+                return DomainResult.Failure(DomainError.Validation("Alternative server line name cannot be blank."))
+            }
+            val baseUrl = normalizeServerUrl(line.baseUrl)
+                ?: return DomainResult.Failure(DomainError.Validation("Alternative server line URL cannot be blank."))
+            normalized += ServerConnectionLine(name = name, baseUrl = baseUrl)
+        }
+        return DomainResult.Success(normalized)
+    }
+
     companion object {
         private const val serversKey = "emby.servers"
         private const val lastActiveServerKey = "emby.lastActiveServer"
@@ -291,6 +313,7 @@ private data class ServerRecordDto(
     @SerialName("name") val name: String,
     @SerialName("baseUrl") val baseUrl: String,
     @SerialName("type") val type: String,
+    @SerialName("alternateLines") val alternateLines: List<ServerConnectionLineRecordDto> = emptyList(),
     @SerialName("session") val session: SessionRecordDto? = null,
 ) {
     fun toProfile(): ServerProfile = ServerProfile(
@@ -298,6 +321,7 @@ private data class ServerRecordDto(
         name = name,
         baseUrl = baseUrl,
         type = ServerType.entries.find { it.name == type } ?: ServerType.Unknown,
+        alternateLines = alternateLines.map { it.toDomain() },
     )
 
     fun toAuthenticatedUser(): AuthenticatedUser? {
@@ -312,6 +336,22 @@ private data class ServerRecordDto(
         )
     }
 }
+
+@Serializable
+private data class ServerConnectionLineRecordDto(
+    @SerialName("name") val name: String,
+    @SerialName("baseUrl") val baseUrl: String,
+) {
+    fun toDomain(): ServerConnectionLine = ServerConnectionLine(
+        name = name,
+        baseUrl = baseUrl,
+    )
+}
+
+private fun ServerConnectionLine.toRecord(): ServerConnectionLineRecordDto = ServerConnectionLineRecordDto(
+    name = name,
+    baseUrl = baseUrl,
+)
 
 @Serializable
 private data class SessionRecordDto(

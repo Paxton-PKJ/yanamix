@@ -9,25 +9,34 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
+import me.paxton.yanamix.domain.server.ServerConnectionLine
 import me.paxton.yanamix.domain.server.ServerProfile
 import me.paxton.yanamix.ui.foundation.component.YanamixButton
 import me.paxton.yanamix.ui.foundation.component.YanamixCard
+import me.paxton.yanamix.ui.foundation.component.YanamixDialog
+import me.paxton.yanamix.ui.foundation.component.YanamixTextButton
+import me.paxton.yanamix.ui.foundation.component.YanamixTextField
 import me.paxton.yanamix.ui.foundation.state.EmptyState
 import me.paxton.yanamix.ui.foundation.state.ErrorState
 import me.paxton.yanamix.ui.foundation.state.LoadingState
@@ -42,7 +51,7 @@ fun ServerManagementScreen(
     state: ServerManagementUiState,
     onRetry: () -> Unit,
     onTestConnection: (String) -> Unit,
-    onLogin: (String, String, String) -> Unit,
+    onLogin: (String, String, List<ServerConnectionLine>, String, String) -> Unit,
     onLogout: (ServerProfile) -> Unit,
     onServerActivated: (ServerProfile) -> Unit,
 ) {
@@ -75,7 +84,7 @@ private fun ServerListContent(
     operation: ServerManagementOperation,
     message: String?,
     onTestConnection: (String) -> Unit,
-    onLogin: (String, String, String) -> Unit,
+    onLogin: (String, String, List<ServerConnectionLine>, String, String) -> Unit,
     onLogout: (ServerProfile) -> Unit,
     onServerActivated: (ServerProfile) -> Unit,
 ) {
@@ -137,12 +146,8 @@ private fun ServerListContent(
                         )
                         Spacer(Modifier.height(8.dp))
                         Row(horizontalArrangement = Arrangement.End, modifier = Modifier.fillMaxWidth()) {
-                            TextButton(onClick = { onLogout(server) }) {
-                                Text("退出")
-                            }
-                            TextButton(onClick = { onServerActivated(server) }) {
-                                Text("使用")
-                            }
+                            YanamixTextButton(text = "退出", onClick = { onLogout(server) })
+                            YanamixTextButton(text = "使用", onClick = { onServerActivated(server) })
                             YanamixButton(
                                 text = "登录",
                                 onClick = { loginTarget = server },
@@ -158,12 +163,13 @@ private fun ServerListContent(
         ServerLoginDialog(
             title = "添加 Emby 服务器",
             initialServerUrl = "",
+            initialServerName = "",
             operation = operation,
             onDismiss = { showAddDialog = false },
             onTestConnection = onTestConnection,
-            onLogin = { url, username, password ->
+            onLogin = { serverName, url, alternateLines, username, password ->
                 showAddDialog = false
-                onLogin(url, username, password)
+                onLogin(serverName, url, alternateLines, username, password)
             },
         )
     }
@@ -172,12 +178,14 @@ private fun ServerListContent(
         ServerLoginDialog(
             title = "登录 ${server.name}",
             initialServerUrl = server.baseUrl,
+            initialServerName = server.name,
+            initialAlternateLines = server.alternateLines,
             operation = operation,
             onDismiss = { loginTarget = null },
             onTestConnection = onTestConnection,
-            onLogin = { url, username, password ->
+            onLogin = { serverName, url, alternateLines, username, password ->
                 loginTarget = null
-                onLogin(url, username, password)
+                onLogin(serverName, url, alternateLines, username, password)
             },
         )
     }
@@ -187,66 +195,428 @@ private fun ServerListContent(
 private fun ServerLoginDialog(
     title: String,
     initialServerUrl: String,
+    initialServerName: String,
+    initialAlternateLines: List<ServerConnectionLine> = emptyList(),
     operation: ServerManagementOperation,
     onDismiss: () -> Unit,
     onTestConnection: (String) -> Unit,
-    onLogin: (String, String, String) -> Unit,
+    onLogin: (String, String, List<ServerConnectionLine>, String, String) -> Unit,
 ) {
-    var serverUrl by remember(initialServerUrl) { mutableStateOf(initialServerUrl) }
+    val initialEndpoint = remember(initialServerUrl) {
+        ServerEndpointDraft.fromUrl(initialServerUrl)
+    }
+    var serverName by remember(initialServerName) { mutableStateOf(initialServerName) }
+    var serverAddress by remember(initialEndpoint.address) { mutableStateOf(initialEndpoint.address) }
+    var serverPort by remember(initialEndpoint.port) { mutableStateOf(initialEndpoint.port) }
+    var serverPath by remember(initialEndpoint.path) { mutableStateOf(initialEndpoint.path) }
     var username by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
+    var serverAddressTouched by remember { mutableStateOf(false) }
+    var serverPortTouched by remember { mutableStateOf(false) }
+    var usernameTouched by remember { mutableStateOf(false) }
+    var passwordTouched by remember { mutableStateOf(false) }
+    var submitAttempted by remember { mutableStateOf(false) }
+    val initialAlternateLineDrafts = remember(initialAlternateLines) {
+        initialAlternateLines.mapIndexed { index, line ->
+            ServerEndpointDraft.fromConnectionLine(index, line)
+        }
+    }
+    var nextAlternateLineId by remember(initialAlternateLineDrafts) { mutableStateOf(initialAlternateLineDrafts.size) }
+    val alternateLines = remember(initialAlternateLineDrafts) {
+        mutableStateListOf<ServerEndpointDraft>().apply {
+            addAll(initialAlternateLineDrafts)
+        }
+    }
     val busy = operation != ServerManagementOperation.Idle
+    val primaryServerUrl = buildServerUrl(
+        address = serverAddress,
+        port = serverPort,
+        path = serverPath,
+    )
+    val hasMissingRequiredFields =
+        serverAddress.isBlank() ||
+            serverPort.isBlank() ||
+            username.isBlank() ||
+            password.isBlank() ||
+            alternateLines.any { it.hasMissingRequiredFields() }
 
-    AlertDialog(
+    YanamixDialog(
+        title = title,
         onDismissRequest = onDismiss,
-        title = { Text(title) },
-        text = {
-            Column {
-                OutlinedTextField(
-                    value = serverUrl,
-                    onValueChange = { serverUrl = it },
-                    label = { Text("服务器地址") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
+        dismissButton = {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                YanamixTextButton(
+                    text = "添加备选线路",
+                    onClick = {
+                        alternateLines += ServerEndpointDraft(id = nextAlternateLineId)
+                        nextAlternateLineId += 1
+                    },
+                    enabled = !busy,
                 )
-                Spacer(Modifier.height(8.dp))
-                OutlinedTextField(
-                    value = username,
-                    onValueChange = { username = it },
-                    label = { Text("用户名") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                Spacer(Modifier.height(8.dp))
-                OutlinedTextField(
-                    value = password,
-                    onValueChange = { password = it },
-                    label = { Text("密码") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
+                YanamixTextButton(
+                    text = "取消",
+                    onClick = onDismiss,
+                    enabled = !busy,
                 )
             }
         },
         confirmButton = {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                TextButton(
-                    onClick = { onTestConnection(serverUrl) },
+                YanamixTextButton(
+                    text = "测试连接",
+                    onClick = { onTestConnection(primaryServerUrl) },
                     enabled = !busy,
-                ) {
-                    Text("测试连接")
-                }
-                Button(
-                    onClick = { onLogin(serverUrl, username, password) },
+                )
+                YanamixButton(
+                    text = "登录",
+                    onClick = {
+                        submitAttempted = true
+                        if (hasMissingRequiredFields) {
+                            return@YanamixButton
+                        }
+                        onLogin(
+                            serverName,
+                            primaryServerUrl,
+                            alternateLines.map { line ->
+                                ServerConnectionLine(
+                                    name = line.name,
+                                    baseUrl = buildServerUrl(
+                                        address = line.address,
+                                        port = line.port,
+                                        path = line.path,
+                                    ),
+                                )
+                            },
+                            username,
+                            password,
+                        )
+                    },
                     enabled = !busy,
-                ) {
-                    Text("登录")
-                }
+                )
             }
         },
-        dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text("取消")
+    ) {
+        Column(
+            modifier = Modifier.verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            ServerEndpointFields(
+                nameLabel = "服务器名称",
+                name = serverName,
+                onNameChange = { serverName = it },
+                namePlaceholder = "选填，自动获取",
+                address = serverAddress,
+                onAddressChange = { serverAddress = it },
+                addressTouched = serverAddressTouched,
+                onAddressBlur = { serverAddressTouched = true },
+                port = serverPort,
+                onPortChange = { serverPort = it },
+                portTouched = serverPortTouched,
+                onPortBlur = { serverPortTouched = true },
+                path = serverPath,
+                onPathChange = { serverPath = it },
+                submitAttempted = submitAttempted,
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                RequiredServerTextField(
+                    value = username,
+                    onValueChange = { username = it },
+                    label = "用户名",
+                    touched = usernameTouched,
+                    onBlur = { usernameTouched = true },
+                    submitAttempted = submitAttempted,
+                    modifier = Modifier.weight(1f),
+                )
+                RequiredServerTextField(
+                    value = password,
+                    onValueChange = { password = it },
+                    label = "密码",
+                    touched = passwordTouched,
+                    onBlur = { passwordTouched = true },
+                    submitAttempted = submitAttempted,
+                    modifier = Modifier.weight(1f),
+                    visualTransformation = PasswordVisualTransformation(),
+                )
+            }
+
+            alternateLines.forEachIndexed { index, line ->
+                key(line.id) {
+                    AlternateLineDivider(
+                        onDelete = { alternateLines.removeAt(index) },
+                    )
+                    ServerEndpointFields(
+                        nameLabel = "线路名称",
+                        name = line.name,
+                        onNameChange = { value ->
+                            alternateLines[index] = alternateLines[index].copy(name = value)
+                        },
+                        nameRequired = true,
+                        nameTouched = line.nameTouched,
+                        onNameBlur = {
+                            alternateLines[index] = alternateLines[index].copy(nameTouched = true)
+                        },
+                        address = line.address,
+                        onAddressChange = { value ->
+                            alternateLines[index] = alternateLines[index].copy(address = value)
+                        },
+                        addressTouched = line.addressTouched,
+                        onAddressBlur = {
+                            alternateLines[index] = alternateLines[index].copy(addressTouched = true)
+                        },
+                        port = line.port,
+                        onPortChange = { value ->
+                            alternateLines[index] = alternateLines[index].copy(port = value)
+                        },
+                        portTouched = line.portTouched,
+                        onPortBlur = {
+                            alternateLines[index] = alternateLines[index].copy(portTouched = true)
+                        },
+                        path = line.path,
+                        onPathChange = { value ->
+                            alternateLines[index] = alternateLines[index].copy(path = value)
+                        },
+                        submitAttempted = submitAttempted,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ServerEndpointFields(
+    nameLabel: String,
+    name: String,
+    onNameChange: (String) -> Unit,
+    address: String,
+    onAddressChange: (String) -> Unit,
+    addressTouched: Boolean,
+    onAddressBlur: () -> Unit,
+    port: String,
+    onPortChange: (String) -> Unit,
+    portTouched: Boolean,
+    onPortBlur: () -> Unit,
+    path: String,
+    onPathChange: (String) -> Unit,
+    submitAttempted: Boolean,
+    modifier: Modifier = Modifier,
+    namePlaceholder: String? = null,
+    nameRequired: Boolean = false,
+    nameTouched: Boolean = false,
+    onNameBlur: () -> Unit = {},
+) {
+    Column(
+        modifier = modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        if (nameRequired) {
+            RequiredServerTextField(
+                value = name,
+                onValueChange = onNameChange,
+                label = nameLabel,
+                touched = nameTouched,
+                onBlur = onNameBlur,
+                submitAttempted = submitAttempted,
+                modifier = Modifier.fillMaxWidth(),
+            )
+        } else {
+            YanamixTextField(
+                value = name,
+                onValueChange = onNameChange,
+                label = nameLabel,
+                placeholder = namePlaceholder,
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            RequiredServerTextField(
+                value = address,
+                onValueChange = onAddressChange,
+                label = "服务器地址",
+                touched = addressTouched,
+                onBlur = onAddressBlur,
+                submitAttempted = submitAttempted,
+                modifier = Modifier.weight(1f),
+            )
+            RequiredServerTextField(
+                value = port,
+                onValueChange = onPortChange,
+                label = "端口",
+                touched = portTouched,
+                onBlur = onPortBlur,
+                submitAttempted = submitAttempted,
+                modifier = Modifier.width(104.dp),
+            )
+        }
+        YanamixTextField(
+            value = path,
+            onValueChange = onPathChange,
+            label = "路径",
+            placeholder = "选填，无则留空",
+            modifier = Modifier.fillMaxWidth(),
+        )
+    }
+}
+
+@Composable
+private fun RequiredServerTextField(
+    value: String,
+    onValueChange: (String) -> Unit,
+    label: String,
+    touched: Boolean,
+    onBlur: () -> Unit,
+    submitAttempted: Boolean,
+    modifier: Modifier = Modifier,
+    visualTransformation: VisualTransformation = VisualTransformation.None,
+) {
+    var hasFocused by remember { mutableStateOf(false) }
+    val showError = value.isBlank() && (touched || submitAttempted)
+
+    YanamixTextField(
+        value = value,
+        onValueChange = onValueChange,
+        label = label,
+        modifier = modifier.onFocusChanged { focusState ->
+            if (hasFocused && !focusState.isFocused) {
+                onBlur()
+            }
+            if (focusState.isFocused) {
+                hasFocused = true
             }
         },
+        supportingText = if (showError) "必填" else null,
+        isError = showError,
+        visualTransformation = visualTransformation,
     )
+}
+
+@Composable
+private fun AlternateLineDivider(
+    onDelete: () -> Unit,
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        HorizontalDivider(modifier = Modifier.weight(1f))
+        YanamixTextButton(
+            text = "删除备选线路",
+            onClick = onDelete,
+        )
+    }
+}
+
+private data class ServerEndpointDraft(
+    val id: Int,
+    val name: String = "",
+    val address: String = "",
+    val port: String = "",
+    val path: String = "",
+    val nameTouched: Boolean = false,
+    val addressTouched: Boolean = false,
+    val portTouched: Boolean = false,
+) {
+    fun hasMissingRequiredFields(): Boolean =
+        name.isBlank() || address.isBlank() || port.isBlank()
+
+    companion object {
+        fun fromUrl(url: String): ServerEndpointDraft {
+            val trimmed = url.trim()
+            if (trimmed.isBlank()) {
+                return ServerEndpointDraft(id = 0)
+            }
+            val baseAndPath = splitBaseAndPath(trimmed)
+            val portSeparator = findPortSeparator(baseAndPath.base)
+            return if (portSeparator >= 0) {
+                ServerEndpointDraft(
+                    id = 0,
+                    address = baseAndPath.base.take(portSeparator),
+                    port = baseAndPath.base.drop(portSeparator + 1),
+                    path = baseAndPath.path,
+                )
+            } else {
+                ServerEndpointDraft(
+                    id = 0,
+                    address = baseAndPath.base,
+                    path = baseAndPath.path,
+                )
+            }
+        }
+
+        fun fromConnectionLine(id: Int, line: ServerConnectionLine): ServerEndpointDraft =
+            fromUrl(line.baseUrl).copy(id = id, name = line.name)
+    }
+}
+
+private data class BaseAndPath(
+    val base: String,
+    val path: String,
+)
+
+private fun buildServerUrl(
+    address: String,
+    port: String,
+    path: String,
+): String {
+    val trimmedAddress = address.trim().trimEnd('/')
+    if (trimmedAddress.isBlank()) {
+        return ""
+    }
+    val baseAndPath = splitBaseAndPath(trimmedAddress)
+    val baseWithPort = applyPort(baseAndPath.base, port.trim())
+    val explicitPath = path.trim().trim('/')
+    val embeddedPath = baseAndPath.path.trim().trim('/')
+    val resolvedPath = explicitPath.ifBlank { embeddedPath }
+    return if (resolvedPath.isBlank()) {
+        baseWithPort
+    } else {
+        "$baseWithPort/$resolvedPath"
+    }
+}
+
+private fun splitBaseAndPath(url: String): BaseAndPath {
+    val schemeEnd = url.indexOf("://")
+    val pathSearchStart = if (schemeEnd >= 0) schemeEnd + 3 else 0
+    val pathStart = url.indexOf('/', startIndex = pathSearchStart)
+    return if (pathStart >= 0) {
+        BaseAndPath(
+            base = url.take(pathStart),
+            path = url.drop(pathStart + 1),
+        )
+    } else {
+        BaseAndPath(base = url, path = "")
+    }
+}
+
+private fun applyPort(base: String, port: String): String {
+    if (port.isBlank()) {
+        return base
+    }
+    val portSeparator = findPortSeparator(base)
+    return if (portSeparator >= 0) {
+        "${base.take(portSeparator)}:$port"
+    } else {
+        "$base:$port"
+    }
+}
+
+private fun findPortSeparator(base: String): Int {
+    val schemeEnd = base.indexOf("://")
+    val authorityStart = if (schemeEnd >= 0) schemeEnd + 3 else 0
+    if (authorityStart >= base.length) {
+        return -1
+    }
+    if (base[authorityStart] == '[') {
+        val bracketEnd = base.indexOf(']', startIndex = authorityStart)
+        val separator = bracketEnd + 1
+        return if (bracketEnd >= 0 && separator < base.length && base[separator] == ':') {
+            separator
+        } else {
+            -1
+        }
+    }
+    val firstColon = base.indexOf(':', startIndex = authorityStart)
+    val lastColon = base.lastIndexOf(':')
+    return if (firstColon >= 0 && firstColon == lastColon) firstColon else -1
 }
