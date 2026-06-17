@@ -13,16 +13,12 @@ dependencies {
     implementation(project(":datasource:emby"))
 
     implementation(compose.desktop.currentOs)
-    implementation(libs.compose.foundation)
-    implementation(libs.compose.material3)
     implementation(libs.kotlinx.coroutinesSwing)
 
     // Windows 自定义标题栏：通过 JNA 接管窗口过程（WM_NCCALCSIZE / WM_NCHITTEST），
     // 在隐藏系统标题栏的同时保留 DWM 提供的系统窗口动画、阴影、Aero Snap 与原生缩放。
     implementation(libs.jna)
     implementation(libs.jna.platform)
-
-    implementation(libs.compose.uiToolingPreview)
 }
 
 val unpackWindowsLibmpv = ":shared:video-player:video-player-backend-mpv:unpackWindowsLibmpv"

@@ -264,6 +264,8 @@ Stage 8 当前有效计划是：在 `docs/architecture/01-navigation-map.md` 已
 - Desktop 入口在顶部叠加透明窗口拖拽区，用于无标题栏窗口移动；拖拽实现只落在 `app/desktop`，不改变 app-shell / feature 的平台边界。
 <!-- v1.24: v1.9-v1.11 的 undecorated + Compose 透明拖拽方案已废弃 / Superseded；改为保留系统窗口框架 + JNA 窗口过程接管，见 ADR-0020。 -->
 - Desktop 入口改为保留标准（非 undecorated）窗口框架，通过 JNA 自定义窗口过程隐藏标题栏（`WM_NCCALCSIZE` 返回 0）并把拖拽 / 缩放命中交回系统（`WM_NCHITTEST`），从而恢复系统级最小化 / 最大化 / 还原动画、Aero Snap、阴影与原生边缘缩放；窗口控制按钮继续由 `windowOverlay` 自绘并上报 bounds，标题可拖拽区用几何命中、左上角导航控件固定让位。该实现替代 v1.9–v1.11 的 undecorated + 透明拖拽方案，仍只落在 `app/desktop` 与 app-shell `windowOverlay`，不把 desktop window API 泄漏到 feature。见 ADR-0020。
+<!-- v1.39: 修正 desktop 窗口 chrome 的 app/shared 边界；v1.24 中“窗口控制按钮视觉仍落在 app/desktop”的表述已废弃 / Superseded。 -->
+- Desktop 窗口 chrome 当前边界：`app/desktop` 只保留 Compose Desktop `Window` 创建、Windows JNA / Win32 窗口过程接管、窗口状态回调与命中状态适配；窗口控制按钮视觉、hover、语义、bounds 上报组件放在 `shared/ui/foundation`，desktop window chrome overlay 与 adaptive 让位几何放在 `shared/app-shell`。`app/desktop` 不直接依赖 Compose Material3 / foundation 视觉组件，不保留非必要 UI 代码。见 ADR-0020 v1.39 修订。
 <!-- v1.25: 修复 v1.24 JNA 方案运行期窗口拖拽 / 边缘缩放失效、控制按钮悬停反馈、内容与控制组件重合、竖屏侧边栏遮罩。 -->
 - Desktop 窗口拖拽与原生边缘缩放修复：v1.24 的窗口过程在子渲染窗口未及时安装命中过程时会被 Compose / Skiko 子窗口独吞鼠标，导致标题拖拽与边缘缩放失效；改为延迟并在父窗口 `WM_WINDOWPOSCHANGED` 中重复安装子窗口命中过程，直到成功一次为止（子窗口可能在窗口首帧后才创建）。
 - Desktop 窗口控制按钮最小化 / 最大化（还原）补齐灰色悬停高亮：悬停背景改用 `onSurface` 半透明叠加（跟随浅 / 深色主题），与关闭按钮红色悬停一致提供可见反馈。
@@ -935,6 +937,44 @@ Stage 8 当前有效计划是：在 `docs/architecture/01-navigation-map.md` 已
 - ADR：`docs/adr/0022-stage-8-landscape-back-out-of-sidebar.md`、`docs/adr/0020-stage-8-windows-custom-titlebar-windowproc.md`
 - adaptive UI 文档：`docs/architecture/03-adaptive-ui.md`
 
+##### v1.39（2026-06-18）
+
+状态：按 `docs/01-initial-project-structure.md` 的优先边界修正 desktop window chrome 实现。此前 v1.24-v1.38 把 Win32/JNA 窗口过程和窗口控制按钮视觉都放在 `app/desktop`，虽然没有泄漏 desktop window API 到 feature，但仍让 app 承载了非必要 UI 代码。用户要求按“app 只作为应用入口，UI 使用 shared 自适应 UI”拆分代码。本次属于模块边界中变更，已同步修订 ADR-0020。
+
+已完成范围：
+
+- 新增 `shared/ui/foundation` 的窗口控制组件：承载最小化、最大化 / 还原、关闭按钮视觉、hover、语义与 `boundsInWindow` 上报；desktop actual 保留 Segoe Fluent Icons glyph，Android actual 使用通用符号兜底以保证 common 组件可编译。
+- 新增 `shared/app-shell` 的 desktop window chrome overlay：承载 `windowOverlay` 可视层组合、窗口控制顶部安全区、竖屏 / 横屏标题命中让位几何。
+- `app/desktop` 精简为平台入口：创建 Compose Desktop `Window`、设置 minimum size、安装 Windows JNA / Win32 自定义标题栏、接收 shared 上报的几何并写入 `WindowsCaptionHitState`、把按钮回调适配到 `WindowState` / `exitApplication`。
+- 移除 `app/desktop` 对 Compose Material3 / foundation 视觉依赖；保留 `compose.desktop.currentOs` 与 JNA / platform / datasource / backend 入口依赖。
+- 删除 Android mobile / TV app 内仅用于预览的 `@Preview` root Composable，并移除 app 预览工具依赖；Android app 仍只通过 `setContent { YanamixApp(...) }` 做入口装配。
+- 同步 ADR-0020：明确可视窗口 chrome 在 shared，`app/desktop` 只保留窗口和平台适配。
+- 本次未新增超时、长度上限、条数上限、重试上限、截断、降级或静默回退逻辑。
+
+验证：
+
+- 边界扫描：
+  ```powershell
+  rg -n "androidx\.compose\.(foundation|material3)|@Composable|@Preview|\.clickable\s*\{|Text\(|Button\(|IconButton|compose\.foundation|compose\.material3|uiToolingPreview|uiTooling" app
+  ```
+  结果：无匹配，确认 app 未残留扫描范围内的非必要 UI 代码 / 预览依赖。
+- Windows Gradle 命令：
+  ```powershell
+  $env:JAVA_HOME = "C:\Program Files\Android\Android Studio\jbr"
+  $env:PATH = "${env:JAVA_HOME}\bin;$env:PATH"
+  .\gradlew.bat :shared:ui:foundation:allTests :shared:app-shell:allTests :app:desktop:compileKotlin :app:android-mobile:compileDebugKotlin :app:android-tv:compileDebugKotlin
+  ```
+  结果：`BUILD SUCCESSFUL in 14s`；仍输出既有 Coil / Skiko 版本兼容 warning，本轮未处理该既有依赖告警。
+- 运行期需在 Windows 实跑确认：窗口控制按钮视觉、hover、点击、标题拖拽、边缘缩放、高 DPI 命中仍与 v1.38 行为一致。
+
+证据：
+
+- shared window controls：`shared/ui/foundation/src/commonMain/kotlin/me/paxton/yanamix/ui/foundation/component/YanamixWindowChrome.kt`
+- shared window control glyph actuals：`shared/ui/foundation/src/desktopMain/kotlin/me/paxton/yanamix/ui/foundation/component/WindowChromeGlyphs.desktop.kt`、`shared/ui/foundation/src/androidMain/kotlin/me/paxton/yanamix/ui/foundation/component/WindowChromeGlyphs.android.kt`
+- shared chrome overlay：`shared/app-shell/src/commonMain/kotlin/me/paxton/yanamix/appshell/DesktopWindowChromeOverlay.kt`
+- desktop entry：`app/desktop/src/main/kotlin/me/paxton/yanamix/main.kt`
+- ADR：`docs/adr/0020-stage-8-windows-custom-titlebar-windowproc.md`
+
 ### 5.5 P4：核心浏览页面 UI 重构
 
 任务：
@@ -1216,6 +1256,7 @@ $env:PATH = "${env:JAVA_HOME}\bin;$env:PATH"
 
 | Date | Version | Change | Reason |
 |---|---|---|---|
+| 2026-06-18 | v1.39 | 修正 desktop window chrome 的 app/shared 边界，移出 app 中非必要 UI 代码 | 用户要求 app 只作为应用入口、UI 使用 shared 自适应 UI；此前 v1.24-v1.38 将窗口控制按钮视觉留在 `app/desktop`，现改为 shared 承载可视 UI、app 仅保留窗口创建与 Win32/JNA 适配，见 ADR-0020 修订 |
 | 2026-06-17 | v1.38 | 横屏页面返回入口移出左侧栏、改为内容区左上角浮层，并固化“未经指定不向横屏侧边栏新增任何按钮” | 用户要求横屏 UI 拥有返回按钮的页面不得把返回按钮加入侧边栏，且之后除非指定任何按钮不准加入侧边栏；横屏原仅靠侧栏返回项返回，故同时新增内容区左上角返回浮层，见 ADR-0022 |
 | 2026-06-17 | v1.37 | 修复添加 / 编辑服务器弹窗聚焦切换时的高度抖动，弹窗尺寸只随增删备选线路变化 | 多轮排查后定位根因为 Material 浮动标签上浮 / 下沉动画（叠加必填提示文本）使输入框测量高度在动画期间变化；按用户决定保留浮动标签并新增 `Modifier.lockGrownHeight()` 锁定字段高度只增不减。曾尝试的“聚焦关闭自动滚动”方案经用户复核确认非根因、已回退恢复默认 `BringIntoViewRequester` |
 | 2026-06-17 | v1.36 | 修复添加服务器弹窗输入框聚焦时的细微抖动 | 用户反馈添加服务器窗口每个输入框拿到焦点时整个弹窗会轻微抖动；稳定 Dialog 文本区域与表单输入行宽度测量 |
