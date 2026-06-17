@@ -50,7 +50,7 @@ private val ServerManagementLoadingIndicatorDelay = 150.milliseconds
 fun ServerManagementScreen(
     state: ServerManagementUiState,
     onRetry: () -> Unit,
-    onTestConnection: (String) -> Unit,
+    onDialogMessageCleared: () -> Unit,
     onLogin: (String, String, List<ServerConnectionLine>, String, String) -> Unit,
     onLogout: (ServerProfile) -> Unit,
     onServerActivated: (ServerProfile) -> Unit,
@@ -69,7 +69,8 @@ fun ServerManagementScreen(
                 servers = state.servers,
                 operation = state.operation,
                 message = state.message,
-                onTestConnection = onTestConnection,
+                dialogMessage = state.dialogMessage,
+                onDialogMessageCleared = onDialogMessageCleared,
                 onLogin = onLogin,
                 onLogout = onLogout,
                 onServerActivated = onServerActivated,
@@ -83,7 +84,8 @@ private fun ServerListContent(
     servers: List<ServerProfile>,
     operation: ServerManagementOperation,
     message: String?,
-    onTestConnection: (String) -> Unit,
+    dialogMessage: String?,
+    onDialogMessageCleared: () -> Unit,
     onLogin: (String, String, List<ServerConnectionLine>, String, String) -> Unit,
     onLogout: (ServerProfile) -> Unit,
     onServerActivated: (ServerProfile) -> Unit,
@@ -100,20 +102,25 @@ private fun ServerListContent(
             )
             YanamixButton(
                 text = "添加",
-                onClick = { showAddDialog = true },
+                onClick = {
+                    onDialogMessageCleared()
+                    showAddDialog = true
+                },
                 modifier = Modifier
                     .align(Alignment.CenterEnd)
                     .padding(end = 16.dp),
             )
         }
 
-        message?.let {
-            Text(
-                text = it,
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(horizontal = 16.dp),
-            )
+        if (!showAddDialog && loginTarget == null) {
+            message?.let {
+                Text(
+                    text = it,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = 16.dp),
+                )
+            }
         }
 
         Spacer(Modifier.height(8.dp))
@@ -150,7 +157,10 @@ private fun ServerListContent(
                             YanamixTextButton(text = "使用", onClick = { onServerActivated(server) })
                             YanamixButton(
                                 text = "登录",
-                                onClick = { loginTarget = server },
+                                onClick = {
+                                    onDialogMessageCleared()
+                                    loginTarget = server
+                                },
                             )
                         }
                     }
@@ -165,10 +175,13 @@ private fun ServerListContent(
             initialServerUrl = "",
             initialServerName = "",
             operation = operation,
-            onDismiss = { showAddDialog = false },
-            onTestConnection = onTestConnection,
-            onLogin = { serverName, url, alternateLines, username, password ->
+            message = dialogMessage,
+            onDismiss = {
                 showAddDialog = false
+                onDialogMessageCleared()
+            },
+            onDialogMessageCleared = onDialogMessageCleared,
+            onLogin = { serverName, url, alternateLines, username, password ->
                 onLogin(serverName, url, alternateLines, username, password)
             },
         )
@@ -181,10 +194,13 @@ private fun ServerListContent(
             initialServerName = server.name,
             initialAlternateLines = server.alternateLines,
             operation = operation,
-            onDismiss = { loginTarget = null },
-            onTestConnection = onTestConnection,
-            onLogin = { serverName, url, alternateLines, username, password ->
+            message = dialogMessage,
+            onDismiss = {
                 loginTarget = null
+                onDialogMessageCleared()
+            },
+            onDialogMessageCleared = onDialogMessageCleared,
+            onLogin = { serverName, url, alternateLines, username, password ->
                 onLogin(serverName, url, alternateLines, username, password)
             },
         )
@@ -198,8 +214,9 @@ private fun ServerLoginDialog(
     initialServerName: String,
     initialAlternateLines: List<ServerConnectionLine> = emptyList(),
     operation: ServerManagementOperation,
+    message: String?,
     onDismiss: () -> Unit,
-    onTestConnection: (String) -> Unit,
+    onDialogMessageCleared: () -> Unit,
     onLogin: (String, String, List<ServerConnectionLine>, String, String) -> Unit,
 ) {
     val initialEndpoint = remember(initialServerUrl) {
@@ -261,45 +278,56 @@ private fun ServerLoginDialog(
             }
         },
         confirmButton = {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                YanamixTextButton(
-                    text = "测试连接",
-                    onClick = { onTestConnection(primaryServerUrl) },
-                    enabled = !busy,
-                )
-                YanamixButton(
-                    text = "登录",
-                    onClick = {
-                        submitAttempted = true
-                        if (hasMissingRequiredFields) {
-                            return@YanamixButton
-                        }
-                        onLogin(
-                            serverName,
-                            primaryServerUrl,
-                            alternateLines.map { line ->
-                                ServerConnectionLine(
-                                    name = line.name,
-                                    baseUrl = buildServerUrl(
-                                        address = line.address,
-                                        port = line.port,
-                                        path = line.path,
-                                    ),
-                                )
-                            },
-                            username,
-                            password,
-                        )
-                    },
-                    enabled = !busy,
-                )
-            }
+            YanamixButton(
+                text = "登录",
+                onClick = {
+                    submitAttempted = true
+                    if (hasMissingRequiredFields) {
+                        onDialogMessageCleared()
+                        return@YanamixButton
+                    }
+                    onLogin(
+                        serverName,
+                        primaryServerUrl,
+                        alternateLines.map { line ->
+                            ServerConnectionLine(
+                                name = line.name,
+                                baseUrl = buildServerUrl(
+                                    address = line.address,
+                                    port = line.port,
+                                    path = line.path,
+                                ),
+                            )
+                        },
+                        username,
+                        password,
+                    )
+                },
+                enabled = !busy,
+            )
         },
     ) {
         Column(
             modifier = Modifier.verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
+            val statusMessage = when {
+                operation == ServerManagementOperation.LoggingIn -> "正在登录…"
+                message != null -> message
+                else -> null
+            }
+            statusMessage?.let {
+                Text(
+                    text = it,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = if (operation == ServerManagementOperation.LoggingIn) {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    } else {
+                        MaterialTheme.colorScheme.error
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
             ServerEndpointFields(
                 nameLabel = "服务器名称",
                 name = serverName,

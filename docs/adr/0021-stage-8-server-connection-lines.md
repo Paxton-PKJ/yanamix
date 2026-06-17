@@ -14,7 +14,9 @@
 - `ServerProfile` 增加 `alternateLines: List<ServerConnectionLine>`，主线路继续由既有 `baseUrl` 表达。
 - `ServerLoginRequest` 增加 `serverName: String?` 与 `alternateLines: List<ServerConnectionLine>`，feature 不直接接触 datasource 或平台存储。
 - `RealServerRepository` 在登录成功后把 `serverName` 与 `alternateLines` 写入现有 server record JSON；旧记录缺少 `alternateLines` 时按空列表读取。
-- 添加服务器弹窗负责把“地址 + 端口 + 路径”组合成主线路与备选线路 URL。当前连接测试与登录仍只使用主线路；备选线路只完成表单录入和持久化，不在本轮实现自动故障切换。
+- 添加服务器弹窗负责把“地址 + 端口 + 路径”组合成主线路与备选线路 URL。
+- 服务器管理页不再提供独立测试连接按钮；登录是唯一的连接与账号校验动作。主线路通过 `authenticate` 校验连接和账号密码，备选线路在保存前用本次登录得到的 session 校验线路可用性和认证有效性。
+- 备选线路仍只完成表单录入、登录前校验和持久化，不在本轮实现手动切换或自动故障切换。
 
 ### 后果
 
@@ -26,7 +28,7 @@
 
 风险:
 
-- 当前媒体读取、播放信息、图片加载等网络路径仍使用 `ServerProfile.baseUrl` 和恢复出的 session `serverUrl`，不会自动尝试备选线路。
+- 当前媒体读取、播放信息、图片加载等网络路径仍使用 `ServerProfile.baseUrl` 和恢复出的 session `serverUrl`，不会自动尝试备选线路；备选线路只在登录保存前做可用性与认证有效性校验。
 - 自动线路切换需要额外定义 data/datasource 网络策略、错误分类、观测和用户控制，不应混入本次弹窗 UI 变更。
 
 ### 验证
@@ -35,3 +37,9 @@
 - `:shared:feature:server-management:allTests`
 - `:shared:app-shell:allTests`
 - `:app:android-mobile:compileDebugKotlin`
+
+### 修订记录
+
+| 日期 | 变更 | 原因 |
+| --- | --- | --- |
+| 2026-06-17 | 将“连接测试与登录仍只使用主线路”修订为“无独立测试连接按钮，登录时校验主线路并在保存前校验备选线路” | 用户要求不需要测试连接按钮，登录时判断连接、线路和账号密码是否正确，并在添加服务器窗口内提示 |

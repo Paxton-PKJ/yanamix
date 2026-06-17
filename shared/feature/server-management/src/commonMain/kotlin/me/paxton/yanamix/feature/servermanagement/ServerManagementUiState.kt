@@ -8,13 +8,13 @@ sealed interface ServerManagementUiState {
         val servers: List<ServerProfile>,
         val operation: ServerManagementOperation = ServerManagementOperation.Idle,
         val message: String? = null,
+        val dialogMessage: String? = null,
     ) : ServerManagementUiState
     data class Error(val message: String) : ServerManagementUiState
 }
 
 enum class ServerManagementOperation {
     Idle,
-    TestingConnection,
     LoggingIn,
     LoggingOut,
 }

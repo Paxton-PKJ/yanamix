@@ -27,23 +27,10 @@ class ServerManagementStateHolder(
         scope.launch { load() }
     }
 
-    fun testConnection(serverUrl: String) {
-        scope.launch {
-            val previousServers = currentServers()
-            _state.value = ServerManagementUiState.Content(
-                servers = previousServers,
-                operation = ServerManagementOperation.TestingConnection,
-            )
-            _state.value = when (val result = serverRepo.testConnection(serverUrl)) {
-                is DomainResult.Success -> ServerManagementUiState.Content(
-                    servers = previousServers,
-                    message = "连接测试成功",
-                )
-                is DomainResult.Failure -> ServerManagementUiState.Content(
-                    servers = previousServers,
-                    message = result.error.toDisplayMessage(),
-                )
-            }
+    fun clearDialogMessage() {
+        val current = _state.value
+        if (current is ServerManagementUiState.Content && current.dialogMessage != null) {
+            _state.value = current.copy(dialogMessage = null)
         }
     }
 
@@ -73,13 +60,13 @@ class ServerManagementStateHolder(
                 )
             ) {
                 is DomainResult.Success -> {
-                    load(message = "登录成功")
+                    load()
                     onAuthenticated(result.value.server)
                 }
                 is DomainResult.Failure -> {
                     _state.value = ServerManagementUiState.Content(
                         servers = previousServers,
-                        message = result.error.toDisplayMessage(),
+                        dialogMessage = result.error.toDisplayMessage(),
                     )
                 }
             }

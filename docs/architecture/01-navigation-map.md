@@ -24,7 +24,7 @@ app 启动先显示 **Splash（启动动画 + logo）**，期间读取 fake `Ser
 | 中文概念 | Screen | Route | 入参 | 用途 |
 | --- | --- | --- | --- | --- |
 | 启动页 | `SplashScreen` | `SplashRoute` | — | 启动动画 + logo，判定起始目的地（属 app-shell 启动逻辑，非 feature 模块） |
-| 服务器管理页 | `ServerManagementScreen` | `ServerManagementRoute` | — | **导航栏顶层目的地**；添加 / 选择服务器、测试连接、展示服务器；**登录在此页弹窗输入，不单独建 Screen** |
+| 服务器管理页 | `ServerManagementScreen` | `ServerManagementRoute` | — | **导航栏顶层目的地**；添加 / 选择服务器、展示服务器；**登录在此页弹窗输入并校验连接与账号，不单独建 Screen** |
 | 媒体库页 | `LibraryScreen` | `LibraryRoute` | —（读当前激活 Server） | 媒体库主页，主区域起点（兼任「首页」） |
 | 搜索页 | `SearchScreen` | `SearchRoute` | —（读当前激活 Server） | 搜索媒体；带「当前 server / 聚合（跨 server）」scope 开关，聚合结果各带自己的 serverId；**阶段二预留**，可先做空壳 |
 | 详情页 | `DetailsScreen` | `DetailsRoute` | `mediaRef: MediaRef` | 展示电影 / 剧集 / 季 / 集详情 |
@@ -102,3 +102,4 @@ flowchart TD
 | --- | --- | --- |
 | 2026-06-15 | 登记「缓存」预留顶层 slot（未接入占位）；明确导航栏呈现以 `03-adaptive-ui.md` 为准、顶层目的地不等于始终出现在底部导航；补充两文档冲突时的优先级约定 | 与 `03-adaptive-ui.md` v1.1 对齐，消除缓存缺失与导航栏呈现两处不吻合 |
 | 2026-06-16 | 澄清竖屏完整侧边栏为定宽侧边栏，经左上角导航按钮打开，不是全屏覆盖式导航页 | 与 `03-adaptive-ui.md` v1.4 对齐，响应竖屏 Android 导航呈现调整 |
+| 2026-06-17 | 移除服务器管理页独立测试连接职责描述，改为登录弹窗内校验连接、线路和账号结果 | 用户要求不再提供测试连接按钮，登录时直接判断并在添加服务器窗口内提示 |

@@ -121,6 +121,13 @@ class RealServerRepository(
                 val session = auth.value
                 val token = session.accessToken
                     ?: return@withStorageErrorMapping DomainResult.Failure(DomainError.Unauthorized("Emby login succeeded without an access token."))
+                val alternateLineCheck = verifyAlternateLineSessions(
+                    primarySession = session,
+                    alternateLines = alternateLines,
+                )
+                if (alternateLineCheck is DomainResult.Failure) {
+                    return@withStorageErrorMapping alternateLineCheck
+                }
                 val profile = ServerProfile(
                     id = serverId,
                     name = requestedName ?: normalizedUrl,
@@ -144,6 +151,24 @@ class RealServerRepository(
             }
             is DatasourceResult.Failure -> DomainResult.Failure(auth.error.toDomainError())
         }
+    }
+
+    private suspend fun verifyAlternateLineSessions(
+        primarySession: DatasourceAuthSession,
+        alternateLines: List<ServerConnectionLine>,
+    ): DomainResult<Unit> {
+        alternateLines.forEach { line ->
+            val restore = datasource.restoreSession(
+                primarySession.copy(
+                    serverId = serverIdFromUrl(line.baseUrl),
+                    serverUrl = line.baseUrl,
+                ),
+            )
+            if (restore is DatasourceResult.Failure) {
+                return DomainResult.Failure(restore.error.toAlternateLineDomainError(line.name))
+            }
+        }
+        return DomainResult.Success(Unit)
     }
 
     override suspend fun logout(serverId: ServerId): DomainResult<Unit> = withStorageErrorMapping {
@@ -379,6 +404,21 @@ private data class SessionRecordDto(
 private fun DatasourceResult<Unit>.toDomainUnit(): DomainResult<Unit> = when (this) {
     is DatasourceResult.Success -> DomainResult.Success(Unit)
     is DatasourceResult.Failure -> DomainResult.Failure(error.toDomainError())
+}
+
+private fun DatasourceError.toAlternateLineDomainError(lineName: String): DomainError {
+    val prefix = "备选线路“$lineName”登录校验失败："
+    return when (val mapped = toDomainError()) {
+        is DomainError.ExternalFailure -> DomainError.ExternalFailure(
+            message = prefix + mapped.message,
+            cause = mapped.cause,
+        )
+        is DomainError.Unauthorized -> DomainError.Unauthorized(prefix + mapped.message)
+        is DomainError.Unsupported -> DomainError.Unsupported(prefix + mapped.message)
+        is DomainError.Validation -> DomainError.Validation(prefix + mapped.message)
+        is DomainError.NotFound -> DomainError.NotFound(prefix + mapped.message)
+        else -> DomainError.ExternalFailure(prefix + mapped.message)
+    }
 }
 
 private fun Throwable.toStorageCause(): String {
