@@ -45,13 +45,19 @@ class ServerManagementStateHolder(
                 is DomainResult.Success -> {
                     _state.value = ServerManagementUiState.Content(
                         servers = previousServers,
-                        dialogMessage = "连接测试成功",
+                        dialogMessage = ServerManagementDialogMessage(
+                            text = "连接测试成功",
+                            type = ServerManagementDialogMessageType.Success,
+                        ),
                     )
                 }
                 is DomainResult.Failure -> {
                     _state.value = ServerManagementUiState.Content(
                         servers = previousServers,
-                        dialogMessage = result.error.toDisplayMessage(),
+                        dialogMessage = ServerManagementDialogMessage(
+                            text = result.error.toDisplayMessage(),
+                            type = ServerManagementDialogMessageType.Error,
+                        ),
                     )
                 }
             }
@@ -90,7 +96,10 @@ class ServerManagementStateHolder(
                 is DomainResult.Failure -> {
                     _state.value = ServerManagementUiState.Content(
                         servers = previousServers,
-                        dialogMessage = result.error.toDisplayMessage(),
+                        dialogMessage = ServerManagementDialogMessage(
+                            text = result.error.toDisplayMessage(),
+                            type = ServerManagementDialogMessageType.Error,
+                        ),
                     )
                 }
             }

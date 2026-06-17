@@ -35,11 +35,15 @@ import me.paxton.yanamix.domain.server.ServerProfile
 import me.paxton.yanamix.ui.foundation.component.YanamixButton
 import me.paxton.yanamix.ui.foundation.component.YanamixCard
 import me.paxton.yanamix.ui.foundation.component.YanamixDialog
+import me.paxton.yanamix.ui.foundation.component.YanamixDropdownMenu
+import me.paxton.yanamix.ui.foundation.component.YanamixDropdownMenuItem
+import me.paxton.yanamix.ui.foundation.component.YanamixIconButton
 import me.paxton.yanamix.ui.foundation.component.YanamixTextButton
 import me.paxton.yanamix.ui.foundation.component.YanamixTextField
 import me.paxton.yanamix.ui.foundation.state.EmptyState
 import me.paxton.yanamix.ui.foundation.state.ErrorState
 import me.paxton.yanamix.ui.foundation.state.LoadingState
+import me.paxton.yanamix.ui.foundation.theme.ColorSuccess
 import kotlin.time.Duration.Companion.milliseconds
 
 // Product requirement: short server-management loads should not flash a loading indicator
@@ -86,14 +90,14 @@ private fun ServerListContent(
     servers: List<ServerProfile>,
     operation: ServerManagementOperation,
     message: String?,
-    dialogMessage: String?,
+    dialogMessage: ServerManagementDialogMessage?,
     onDialogMessageCleared: () -> Unit,
     onTestConnection: (String) -> Unit,
     onLogin: (String, String, List<ServerConnectionLine>, String, String) -> Unit,
     onLogout: (ServerProfile) -> Unit,
     onServerActivated: (ServerProfile) -> Unit,
 ) {
-    var loginTarget by remember { mutableStateOf<ServerProfile?>(null) }
+    var editTarget by remember { mutableStateOf<ServerProfile?>(null) }
     var showAddDialog by remember { mutableStateOf(false) }
 
     Column(modifier = Modifier.fillMaxSize()) {
@@ -115,7 +119,7 @@ private fun ServerListContent(
             )
         }
 
-        if (!showAddDialog && loginTarget == null) {
+        if (!showAddDialog && editTarget == null) {
             message?.let {
                 Text(
                     text = it,
@@ -140,31 +144,37 @@ private fun ServerListContent(
             items(servers, key = { it.id.value }) { server ->
                 YanamixCard {
                     Column(modifier = Modifier.padding(4.dp)) {
-                        Text(
-                            text = server.name,
-                            style = MaterialTheme.typography.titleMedium,
-                        )
-                        Text(
-                            text = server.baseUrl,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        Text(
-                            text = "类型: ${server.type.name}",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.Top,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = server.name,
+                                    style = MaterialTheme.typography.titleMedium,
+                                )
+                                Text(
+                                    text = server.baseUrl,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                                Text(
+                                    text = "类型: ${server.type.name}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            ServerOptionsButton(
+                                onEdit = {
+                                    onDialogMessageCleared()
+                                    editTarget = server
+                                },
+                            )
+                        }
                         Spacer(Modifier.height(8.dp))
                         Row(horizontalArrangement = Arrangement.End, modifier = Modifier.fillMaxWidth()) {
                             YanamixTextButton(text = "退出", onClick = { onLogout(server) })
                             YanamixTextButton(text = "使用", onClick = { onServerActivated(server) })
-                            YanamixButton(
-                                text = "登录",
-                                onClick = {
-                                    onDialogMessageCleared()
-                                    loginTarget = server
-                                },
-                            )
                         }
                     }
                 }
@@ -179,7 +189,7 @@ private fun ServerListContent(
             initialServerName = "",
             operation = operation,
             message = dialogMessage,
-            isAddMode = true,
+            confirmText = "添加",
             onDismiss = {
                 showAddDialog = false
                 onDialogMessageCleared()
@@ -192,17 +202,17 @@ private fun ServerListContent(
         )
     }
 
-    loginTarget?.let { server ->
+    editTarget?.let { server ->
         ServerLoginDialog(
-            title = "登录 ${server.name}",
+            title = "编辑服务器",
             initialServerUrl = server.baseUrl,
             initialServerName = server.name,
             initialAlternateLines = server.alternateLines,
             operation = operation,
             message = dialogMessage,
-            isAddMode = false,
+            confirmText = "保存",
             onDismiss = {
-                loginTarget = null
+                editTarget = null
                 onDialogMessageCleared()
             },
             onDialogMessageCleared = onDialogMessageCleared,
@@ -215,14 +225,45 @@ private fun ServerListContent(
 }
 
 @Composable
+private fun ServerOptionsButton(
+    onEdit: () -> Unit,
+) {
+    var expanded by remember { mutableStateOf(false) }
+
+    Box {
+        YanamixIconButton(
+            onClick = { expanded = true },
+            contentDescription = "服务器选项",
+        ) {
+            Text(
+                text = "...",
+                style = MaterialTheme.typography.titleMedium,
+            )
+        }
+        YanamixDropdownMenu(
+            expanded = expanded,
+            onDismissRequest = { expanded = false },
+        ) {
+            YanamixDropdownMenuItem(
+                text = "编辑",
+                onClick = {
+                    expanded = false
+                    onEdit()
+                },
+            )
+        }
+    }
+}
+
+@Composable
 private fun ServerLoginDialog(
     title: String,
     initialServerUrl: String,
     initialServerName: String,
     initialAlternateLines: List<ServerConnectionLine> = emptyList(),
     operation: ServerManagementOperation,
-    message: String?,
-    isAddMode: Boolean,
+    message: ServerManagementDialogMessage?,
+    confirmText: String,
     onDismiss: () -> Unit,
     onDialogMessageCleared: () -> Unit,
     onTestConnection: (String) -> Unit,
@@ -233,7 +274,9 @@ private fun ServerLoginDialog(
     }
     var serverName by remember(initialServerName) { mutableStateOf(initialServerName) }
     var serverAddress by remember(initialEndpoint.address) { mutableStateOf(initialEndpoint.address) }
-    var serverPort by remember(initialEndpoint.port) { mutableStateOf(initialEndpoint.port) }
+    var serverPort by remember(initialEndpoint.address, initialEndpoint.port) {
+        mutableStateOf(initialEndpoint.port.ifBlank { defaultPortForAddress(initialEndpoint.address).orEmpty() })
+    }
     var serverPath by remember(initialEndpoint.path) { mutableStateOf(initialEndpoint.path) }
     var username by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
@@ -288,7 +331,7 @@ private fun ServerLoginDialog(
         },
         confirmButton = {
             YanamixButton(
-                text = if (isAddMode) "添加" else "登录",
+                text = confirmText,
                 onClick = {
                     submitAttempted = true
                     if (hasMissingRequiredFields) {
@@ -323,17 +366,18 @@ private fun ServerLoginDialog(
             val statusMessage = when {
                 operation == ServerManagementOperation.TestingConnection -> "正在测试连接…"
                 operation == ServerManagementOperation.LoggingIn -> "正在登录…"
-                message != null -> message
+                message != null -> message.text
                 else -> null
             }
             statusMessage?.let {
                 Text(
                     text = it,
                     style = MaterialTheme.typography.labelMedium,
-                    color = if (operation == ServerManagementOperation.LoggingIn || operation == ServerManagementOperation.TestingConnection) {
-                        MaterialTheme.colorScheme.onSurfaceVariant
-                    } else {
-                        MaterialTheme.colorScheme.error
+                    color = when {
+                        operation == ServerManagementOperation.LoggingIn ||
+                            operation == ServerManagementOperation.TestingConnection -> MaterialTheme.colorScheme.onSurfaceVariant
+                        message?.type == ServerManagementDialogMessageType.Success -> ColorSuccess
+                        else -> MaterialTheme.colorScheme.error
                     },
                     modifier = Modifier.fillMaxWidth(),
                 )
@@ -344,7 +388,10 @@ private fun ServerLoginDialog(
                 onNameChange = { serverName = it },
                 namePlaceholder = "选填，自动获取",
                 address = serverAddress,
-                onAddressChange = { serverAddress = it },
+                onAddressChange = { value ->
+                    serverAddress = value
+                    serverPort = defaultPortForAddressChange(serverPort, value)
+                },
                 addressTouched = serverAddressTouched,
                 onAddressBlur = { serverAddressTouched = true },
                 port = serverPort,
@@ -355,7 +402,9 @@ private fun ServerLoginDialog(
                 onPathChange = { serverPath = it },
                 submitAttempted = submitAttempted,
                 showTestButton = true,
-                testButtonEnabled = !busy && serverAddress.isNotBlank() && serverPort.isNotBlank(),
+                testButtonEnabled = !busy &&
+                    serverAddress.isNotBlank() &&
+                    serverPort.isNotBlank(),
                 onTestConnection = {
                     onDialogMessageCleared()
                     onTestConnection(primaryServerUrl)
@@ -406,7 +455,10 @@ private fun ServerLoginDialog(
                         },
                         address = line.address,
                         onAddressChange = { value ->
-                            alternateLines[index] = alternateLines[index].copy(address = value)
+                            alternateLines[index] = alternateLines[index].copy(
+                                address = value,
+                                port = defaultPortForAddressChange(line.port, value),
+                            )
                         },
                         addressTouched = line.addressTouched,
                         onAddressBlur = {
@@ -426,7 +478,9 @@ private fun ServerLoginDialog(
                         },
                         submitAttempted = submitAttempted,
                         showTestButton = true,
-                        testButtonEnabled = !busy && line.address.isNotBlank() && line.port.isNotBlank(),
+                        testButtonEnabled = !busy &&
+                            line.address.isNotBlank() &&
+                            line.port.isNotBlank(),
                         onTestConnection = {
                             onDialogMessageCleared()
                             onTestConnection(alternateUrl)
@@ -486,6 +540,7 @@ private fun ServerEndpointFields(
                 modifier = Modifier.fillMaxWidth(),
             )
         }
+        val defaultPort = defaultPortForAddress(address)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             RequiredServerTextField(
                 value = address,
@@ -502,8 +557,17 @@ private fun ServerEndpointFields(
                 label = "端口",
                 touched = portTouched,
                 onBlur = onPortBlur,
+                placeholder = defaultPort,
                 submitAttempted = submitAttempted,
                 modifier = Modifier.width(104.dp),
+            )
+        }
+        defaultPort?.let { port ->
+            Text(
+                text = "默认 $port，可覆盖",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.fillMaxWidth(),
             )
         }
         YanamixTextField(
@@ -533,6 +597,7 @@ private fun RequiredServerTextField(
     onBlur: () -> Unit,
     submitAttempted: Boolean,
     modifier: Modifier = Modifier,
+    placeholder: String? = null,
     visualTransformation: VisualTransformation = VisualTransformation.None,
 ) {
     var hasFocused by remember { mutableStateOf(false) }
@@ -550,6 +615,7 @@ private fun RequiredServerTextField(
                 hasFocused = true
             }
         },
+        placeholder = placeholder,
         supportingText = if (showError) "必填" else null,
         isError = showError,
         visualTransformation = visualTransformation,
@@ -595,16 +661,20 @@ private data class ServerEndpointDraft(
             val baseAndPath = splitBaseAndPath(trimmed)
             val portSeparator = findPortSeparator(baseAndPath.base)
             return if (portSeparator >= 0) {
+                val address = baseAndPath.base.take(portSeparator)
+                val port = baseAndPath.base.drop(portSeparator + 1)
                 ServerEndpointDraft(
                     id = 0,
-                    address = baseAndPath.base.take(portSeparator),
-                    port = baseAndPath.base.drop(portSeparator + 1),
+                    address = address,
+                    port = port,
                     path = baseAndPath.path,
                 )
             } else {
+                val defaultPort = defaultPortForAddress(baseAndPath.base).orEmpty()
                 ServerEndpointDraft(
                     id = 0,
                     address = baseAndPath.base,
+                    port = defaultPort,
                     path = baseAndPath.path,
                 )
             }
@@ -619,6 +689,27 @@ private data class BaseAndPath(
     val base: String,
     val path: String,
 )
+
+private fun defaultPortForAddress(address: String): String? {
+    val normalized = address.trim().lowercase()
+    return when {
+        normalized == "http" || normalized == "http:" || normalized.startsWith("http://") -> "80"
+        normalized == "https" || normalized == "https:" || normalized.startsWith("https://") -> "443"
+        else -> null
+    }
+}
+
+private fun defaultPortForAddressChange(
+    currentPort: String,
+    address: String,
+): String {
+    val defaultPort = defaultPortForAddress(address)
+    return if (defaultPort != null && (currentPort.isBlank() || currentPort == "80" || currentPort == "443")) {
+        defaultPort
+    } else {
+        currentPort
+    }
+}
 
 private fun buildServerUrl(
     address: String,

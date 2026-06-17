@@ -39,6 +39,9 @@ val ColorOnError = Color(0xFF690005)
 val ColorErrorContainer = Color(0xFF93000A)
 val ColorOnErrorContainer = Color(0xFFFFDAD6)
 
+// Success
+val ColorSuccess = Color(0xFF6FCF97)
+
 // Outline
 val ColorOutline = Color(0xFF8E9099)
 val ColorOutlineVariant = Color(0xFF44474F)

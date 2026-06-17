@@ -1038,6 +1038,35 @@ Stage 8 当前有效计划是：在 `docs/architecture/01-navigation-map.md` 已
 - server screen：`shared/feature/server-management/src/commonMain/kotlin/me/paxton/yanamix/feature/servermanagement/ServerManagementScreen.kt`
 - fix report：`docs/fix-reports/stage-8-server-dialog-connection-lines.md`
 
+<!-- v1.35: 补充服务器弹窗端口默认值、连接成功提示色和列表编辑入口。 -->
+##### v1.35（2026-06-17）
+
+状态：按用户要求补充服务器管理细节交互。v1.34 中“移除测试连接按钮”的表述已被本次用户要求对测试连接成功反馈的要求覆盖，当前有效行为以 v1.35 为准。该变更只调整服务器管理页 UI 状态、表单默认值和 foundation 菜单 wrapper；不新增 route、不改变顶层目的地、不改变 domain/data 持久化契约。
+
+已完成范围：
+
+- 测试连接成功时，添加 / 编辑服务器弹窗内提示文本显示为绿色；失败仍显示错误色并保留真实错误文本。
+- 服务器地址填写 `http` / `http://...` 时端口提示显示 `80` 并默认填充 `80`；填写 `https` / `https://...` 时端口提示显示 `443` 并默认填充 `443`；用户直接填写端口后保持用户输入。
+- 服务器列表中每个服务器增加选项按钮；当前选项列表只提供“编辑”。
+- 点击“编辑”后复用添加服务器窗口结构，标题改为“编辑服务器”，确认按钮改为“保存”，并回填服务器名称、主线路和备选线路。
+- 本次未新增超时、长度上限、条数上限、重试上限、截断、降级或静默回退逻辑。
+
+验证：
+
+- Windows Gradle 命令：
+  ```powershell
+  .\gradlew.bat :shared:ui:foundation:allTests :shared:feature:server-management:allTests :shared:app-shell:allTests :app:android-mobile:compileDebugKotlin
+  ```
+- 结果：`BUILD SUCCESSFUL`。
+
+证据：
+
+- server screen：`shared/feature/server-management/src/commonMain/kotlin/me/paxton/yanamix/feature/servermanagement/ServerManagementScreen.kt`
+- server state：`shared/feature/server-management/src/commonMain/kotlin/me/paxton/yanamix/feature/servermanagement/ServerManagementUiState.kt`
+- foundation menu：`shared/ui/foundation/src/commonMain/kotlin/me/paxton/yanamix/ui/foundation/component/YanamixMenu.kt`
+- success color token：`shared/ui/foundation/src/commonMain/kotlin/me/paxton/yanamix/ui/foundation/theme/Color.kt`
+- fix report：`docs/fix-reports/stage-8-server-dialog-connection-lines.md`
+
 ### 5.7 P6：Stage 8 follow-ups 落地
 
 任务：
@@ -1096,6 +1125,7 @@ $env:PATH = "${env:JAVA_HOME}\bin;$env:PATH"
 
 | Date | Version | Change | Reason |
 |---|---|---|---|
+| 2026-06-17 | v1.35 | 补充服务器弹窗端口默认值、连接成功绿色提示和服务器列表编辑选项 | 用户要求 http/https 地址默认填充端口并可覆盖、测试连接成功提示为绿色、服务器列表通过选项菜单提供编辑入口 |
 | 2026-06-17 | v1.34 | 移除服务器管理页独立测试连接按钮，并将登录/连接/账号密码失败反馈收回到添加服务器弹窗内 | 用户要求不需要测试连接按钮，登录时直接判断连接与线路账号密码是否正确，不在服务器管理页面显示连接测试信息 |
 | 2026-06-17 | v1.33 | 修正添加服务器弹窗必填字段范围和触发式错误展示 | 用户明确只有写明“选填”的字段才可选；其余字段初始不标红，失焦后或点击登录后才展示缺失必填错误 |
 | 2026-06-17 | v1.32 | 添加服务器弹窗改为结构化表单，并扩展服务器连接线路 domain/data 契约 | 用户要求添加 Emby 服务器弹窗支持服务器名称、地址/端口、路径、账号密码和可增删的备选线路；备选线路不能只停留在 UI state，见 ADR-0021 |
