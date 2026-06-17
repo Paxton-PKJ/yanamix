@@ -51,6 +51,7 @@ fun ServerManagementScreen(
     state: ServerManagementUiState,
     onRetry: () -> Unit,
     onDialogMessageCleared: () -> Unit,
+    onTestConnection: (String) -> Unit,
     onLogin: (String, String, List<ServerConnectionLine>, String, String) -> Unit,
     onLogout: (ServerProfile) -> Unit,
     onServerActivated: (ServerProfile) -> Unit,
@@ -71,6 +72,7 @@ fun ServerManagementScreen(
                 message = state.message,
                 dialogMessage = state.dialogMessage,
                 onDialogMessageCleared = onDialogMessageCleared,
+                onTestConnection = onTestConnection,
                 onLogin = onLogin,
                 onLogout = onLogout,
                 onServerActivated = onServerActivated,
@@ -86,6 +88,7 @@ private fun ServerListContent(
     message: String?,
     dialogMessage: String?,
     onDialogMessageCleared: () -> Unit,
+    onTestConnection: (String) -> Unit,
     onLogin: (String, String, List<ServerConnectionLine>, String, String) -> Unit,
     onLogout: (ServerProfile) -> Unit,
     onServerActivated: (ServerProfile) -> Unit,
@@ -171,16 +174,18 @@ private fun ServerListContent(
 
     if (showAddDialog) {
         ServerLoginDialog(
-            title = "添加 Emby 服务器",
+            title = "添加服务器",
             initialServerUrl = "",
             initialServerName = "",
             operation = operation,
             message = dialogMessage,
+            isAddMode = true,
             onDismiss = {
                 showAddDialog = false
                 onDialogMessageCleared()
             },
             onDialogMessageCleared = onDialogMessageCleared,
+            onTestConnection = onTestConnection,
             onLogin = { serverName, url, alternateLines, username, password ->
                 onLogin(serverName, url, alternateLines, username, password)
             },
@@ -195,11 +200,13 @@ private fun ServerListContent(
             initialAlternateLines = server.alternateLines,
             operation = operation,
             message = dialogMessage,
+            isAddMode = false,
             onDismiss = {
                 loginTarget = null
                 onDialogMessageCleared()
             },
             onDialogMessageCleared = onDialogMessageCleared,
+            onTestConnection = onTestConnection,
             onLogin = { serverName, url, alternateLines, username, password ->
                 onLogin(serverName, url, alternateLines, username, password)
             },
@@ -215,8 +222,10 @@ private fun ServerLoginDialog(
     initialAlternateLines: List<ServerConnectionLine> = emptyList(),
     operation: ServerManagementOperation,
     message: String?,
+    isAddMode: Boolean,
     onDismiss: () -> Unit,
     onDialogMessageCleared: () -> Unit,
+    onTestConnection: (String) -> Unit,
     onLogin: (String, String, List<ServerConnectionLine>, String, String) -> Unit,
 ) {
     val initialEndpoint = remember(initialServerUrl) {
@@ -279,7 +288,7 @@ private fun ServerLoginDialog(
         },
         confirmButton = {
             YanamixButton(
-                text = "登录",
+                text = if (isAddMode) "添加" else "登录",
                 onClick = {
                     submitAttempted = true
                     if (hasMissingRequiredFields) {
@@ -312,6 +321,7 @@ private fun ServerLoginDialog(
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             val statusMessage = when {
+                operation == ServerManagementOperation.TestingConnection -> "正在测试连接…"
                 operation == ServerManagementOperation.LoggingIn -> "正在登录…"
                 message != null -> message
                 else -> null
@@ -320,7 +330,7 @@ private fun ServerLoginDialog(
                 Text(
                     text = it,
                     style = MaterialTheme.typography.labelMedium,
-                    color = if (operation == ServerManagementOperation.LoggingIn) {
+                    color = if (operation == ServerManagementOperation.LoggingIn || operation == ServerManagementOperation.TestingConnection) {
                         MaterialTheme.colorScheme.onSurfaceVariant
                     } else {
                         MaterialTheme.colorScheme.error
@@ -344,6 +354,12 @@ private fun ServerLoginDialog(
                 path = serverPath,
                 onPathChange = { serverPath = it },
                 submitAttempted = submitAttempted,
+                showTestButton = true,
+                testButtonEnabled = !busy && serverAddress.isNotBlank() && serverPort.isNotBlank(),
+                onTestConnection = {
+                    onDialogMessageCleared()
+                    onTestConnection(primaryServerUrl)
+                },
             )
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 RequiredServerTextField(
@@ -371,6 +387,11 @@ private fun ServerLoginDialog(
                 key(line.id) {
                     AlternateLineDivider(
                         onDelete = { alternateLines.removeAt(index) },
+                    )
+                    val alternateUrl = buildServerUrl(
+                        address = line.address,
+                        port = line.port,
+                        path = line.path,
                     )
                     ServerEndpointFields(
                         nameLabel = "线路名称",
@@ -404,6 +425,12 @@ private fun ServerLoginDialog(
                             alternateLines[index] = alternateLines[index].copy(path = value)
                         },
                         submitAttempted = submitAttempted,
+                        showTestButton = true,
+                        testButtonEnabled = !busy && line.address.isNotBlank() && line.port.isNotBlank(),
+                        onTestConnection = {
+                            onDialogMessageCleared()
+                            onTestConnection(alternateUrl)
+                        },
                     )
                 }
             }
@@ -432,6 +459,9 @@ private fun ServerEndpointFields(
     nameRequired: Boolean = false,
     nameTouched: Boolean = false,
     onNameBlur: () -> Unit = {},
+    showTestButton: Boolean = false,
+    testButtonEnabled: Boolean = false,
+    onTestConnection: () -> Unit = {},
 ) {
     Column(
         modifier = modifier.fillMaxWidth(),
@@ -483,6 +513,14 @@ private fun ServerEndpointFields(
             placeholder = "选填，无则留空",
             modifier = Modifier.fillMaxWidth(),
         )
+        if (showTestButton) {
+            YanamixButton(
+                text = "测试连通性",
+                onClick = onTestConnection,
+                enabled = testButtonEnabled,
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
     }
 }
 

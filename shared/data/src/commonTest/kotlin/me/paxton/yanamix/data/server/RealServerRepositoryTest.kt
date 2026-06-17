@@ -82,33 +82,6 @@ class RealServerRepositoryTest {
     }
 
     @Test
-    fun loginChecksAlternateLineSessionBeforePersisting() = runTest {
-        val tokenStore = MemoryTokenStore()
-        val settingsStore = MemorySettingsStore()
-        val datasource = FakeAuthDatasource(
-            restoreFailures = mapOf(
-                "https://backup.example.test" to DatasourceError.AuthenticationFailed("Invalid username or password."),
-            ),
-        )
-        val repository = RealServerRepository(datasource, settingsStore, tokenStore)
-
-        val login = repository.login(
-            ServerLoginRequest(
-                serverUrl = "https://emby.example.test",
-                username = "demo",
-                password = "secret",
-                alternateLines = listOf(ServerConnectionLine("备份线路", "https://backup.example.test")),
-            ),
-        )
-
-        val failure = assertIs<DomainResult.Failure>(login)
-        val error = assertIs<DomainError.Unauthorized>(failure.error)
-        assertEquals("备选线路“备份线路”登录校验失败：Invalid username or password.", error.message)
-        assertEquals(emptyList(), assertIs<DomainResult.Success<List<me.paxton.yanamix.domain.server.ServerProfile>>>(repository.servers()).value)
-        assertNull(tokenStore.read(RealServerRepository.tokenKey(RealServerRepository.serverIdFromUrl("https://emby.example.test"))))
-    }
-
-    @Test
     fun activateServerPersistsLastActiveServer() = runTest {
         val tokenStore = MemoryTokenStore()
         val settingsStore = MemorySettingsStore()

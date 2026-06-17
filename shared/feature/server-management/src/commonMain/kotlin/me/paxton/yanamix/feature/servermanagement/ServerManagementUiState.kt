@@ -17,4 +17,5 @@ enum class ServerManagementOperation {
     Idle,
     LoggingIn,
     LoggingOut,
+    TestingConnection,
 }

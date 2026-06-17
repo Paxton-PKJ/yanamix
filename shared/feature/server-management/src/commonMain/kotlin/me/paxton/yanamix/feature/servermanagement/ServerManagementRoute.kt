@@ -16,6 +16,7 @@ fun ServerManagementRoute(
         state = state,
         onRetry = { holder.retry() },
         onDialogMessageCleared = { holder.clearDialogMessage() },
+        onTestConnection = { serverUrl -> holder.testConnection(serverUrl) },
         onLogin = { serverName, url, alternateLines, username, password ->
             holder.login(serverName, url, alternateLines, username, password, onServerActivated)
         },

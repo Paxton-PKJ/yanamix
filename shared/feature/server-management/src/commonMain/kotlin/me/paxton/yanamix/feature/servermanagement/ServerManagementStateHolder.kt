@@ -34,6 +34,30 @@ class ServerManagementStateHolder(
         }
     }
 
+    fun testConnection(serverUrl: String) {
+        scope.launch {
+            val previousServers = currentServers()
+            _state.value = ServerManagementUiState.Content(
+                servers = previousServers,
+                operation = ServerManagementOperation.TestingConnection,
+            )
+            when (val result = serverRepo.testConnection(serverUrl)) {
+                is DomainResult.Success -> {
+                    _state.value = ServerManagementUiState.Content(
+                        servers = previousServers,
+                        dialogMessage = "连接测试成功",
+                    )
+                }
+                is DomainResult.Failure -> {
+                    _state.value = ServerManagementUiState.Content(
+                        servers = previousServers,
+                        dialogMessage = result.error.toDisplayMessage(),
+                    )
+                }
+            }
+        }
+    }
+
     fun login(
         serverName: String,
         serverUrl: String,

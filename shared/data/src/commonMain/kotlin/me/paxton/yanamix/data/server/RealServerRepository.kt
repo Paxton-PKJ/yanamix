@@ -121,13 +121,6 @@ class RealServerRepository(
                 val session = auth.value
                 val token = session.accessToken
                     ?: return@withStorageErrorMapping DomainResult.Failure(DomainError.Unauthorized("Emby login succeeded without an access token."))
-                val alternateLineCheck = verifyAlternateLineSessions(
-                    primarySession = session,
-                    alternateLines = alternateLines,
-                )
-                if (alternateLineCheck is DomainResult.Failure) {
-                    return@withStorageErrorMapping alternateLineCheck
-                }
                 val profile = ServerProfile(
                     id = serverId,
                     name = requestedName ?: normalizedUrl,
