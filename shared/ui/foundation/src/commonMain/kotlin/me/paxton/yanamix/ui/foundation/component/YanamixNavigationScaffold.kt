@@ -149,13 +149,16 @@ fun YanamixNavigationScaffold(
             ) { padding ->
                 val hasPortraitNavigationAction =
                     (backLabel != null && onBack != null) || canOpenPortraitNavigation
+                val statusBarTopPadding = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+                val portraitActionContentTopPadding = if (statusBarTopPadding > 0.dp) {
+                    statusBarTopPadding + spacingS + PortraitNavigationActionSize / 2
+                } else {
+                    spacingS + PortraitNavigationActionSize
+                }
                 val portraitContentPadding = if (hasPortraitNavigationAction) {
                     TopAddedPaddingValues(
                         base = padding,
-                        extraTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding() +
-                            spacingS +
-                            PortraitNavigationActionSize +
-                            spacingS,
+                        extraTop = portraitActionContentTopPadding,
                     )
                 } else if (contentTopInset > 0.dp) {
                     TopAddedPaddingValues(base = padding, extraTop = contentTopInset)

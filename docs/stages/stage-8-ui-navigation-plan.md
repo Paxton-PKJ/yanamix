@@ -854,6 +854,57 @@ Stage 8 当前有效计划是：在 `docs/architecture/01-navigation-map.md` 已
 - desktop 入口实现：`app/desktop/src/main/kotlin/me/paxton/yanamix/main.kt`
 - fix report：`docs/fix-reports/stage-8-desktop-embedded-titlebar.md`
 
+##### v1.29（2026-06-17）
+
+状态：用户反馈 Android 竖屏 UI 页面内容和展开悬浮栏之间的间隙过大。复核后定位为竖屏 `YanamixNavigationScaffold` 对存在左上角悬浮导航按钮 / 返回按钮的页面内容追加了状态栏、顶部间距、按钮高度和额外底部间距；其中额外底部间距会把所有页面内容整体继续下推，导致视觉间隙偏大。该变更只调整竖屏导航 shell 的内容顶部安全空间，不新增 route、不改变顶层目的地、不改变 ADR-0006 导航状态边界。
+
+已完成范围：
+
+- `portraitContentPadding` 的顶部预留改为状态栏高度 + 顶部间距 + 悬浮按钮高度，移除按钮下方额外 `spacingS`。
+- 页面内容仍从悬浮按钮命中区域之后开始，保留“不与左上角悬浮按钮 / 返回按钮重合”的安全空间；各页面自身标题的垂直 padding 继续提供视觉呼吸感。
+- `docs/architecture/03-adaptive-ui.md` 同步补充 v1.17，明确竖屏顶部安全空间应收紧到不重叠所需的最小范围。
+- 本次未新增超时、长度上限、条数上限、重试上限、截断、降级或静默回退逻辑。
+
+验证：
+
+- Windows Gradle 命令：
+  ```powershell
+  .\gradlew.bat :shared:ui:foundation:allTests :shared:app-shell:allTests :app:android-mobile:compileDebugKotlin
+  ```
+  结果：`BUILD SUCCESSFUL`。
+- 运行期需在 Android 竖屏实跑确认：左上角悬浮按钮 / 返回按钮不遮挡页面标题，展开侧边栏仍覆盖整个应用纵轴并可点击遮罩或左滑收起，页面内容与展开悬浮栏的空白明显缩小。
+
+证据：
+
+- navigation scaffold：`shared/ui/foundation/src/commonMain/kotlin/me/paxton/yanamix/ui/foundation/component/YanamixNavigationScaffold.kt`
+- adaptive UI 文档：`docs/architecture/03-adaptive-ui.md`
+
+##### v1.30（2026-06-17）
+
+状态：用户提供对比截图后指出 v1.29 没有明显改善，实际问题是 Android 竖屏页面标题与左上角展开按钮之间仍存在过大垂直距离，而桌面端竖屏 UI 无此问题。复核后确认 v1.29 只移除了额外 `spacingS`，保留了“状态栏 + 顶部间距 + 完整 48dp 悬浮按钮高度”的内容避让；在 Android edge-to-edge 状态栏场景下，这仍会把标题下推得过多。该变更继续只调整竖屏导航 shell 的内容顶部安全空间，不新增 route、不改变顶层目的地、不改变 ADR-0006 导航状态边界。
+
+已完成范围：
+
+- `portraitContentPadding` 改为先读取 `WindowInsets.statusBars`。
+- 当状态栏 inset 大于 0dp 时，内容顶部预留改为状态栏高度 + 顶部间距 + 半个悬浮按钮高度，使标题更接近左上角展开按钮，解决 Android 竖屏截图中的大间隙。
+- 当状态栏 inset 为 0dp 时，仍使用顶部间距 + 完整悬浮按钮高度，保持桌面端竖屏当前无问题的观感。
+- `docs/architecture/03-adaptive-ui.md` 同步补充 v1.18，记录 v1.17 的完整按钮高度避让对 Android 仍偏保守，并标明新的当前有效策略。
+- 本次未新增超时、长度上限、条数上限、重试上限、截断、降级或静默回退逻辑。
+
+验证：
+
+- Windows Gradle 命令：
+  ```powershell
+  .\gradlew.bat :shared:ui:foundation:allTests :shared:app-shell:allTests :app:android-mobile:compileDebugKotlin
+  ```
+  结果：`BUILD SUCCESSFUL`。
+- 运行期需在 Android 竖屏实跑确认：页面标题明显上移并接近左上角展开按钮，标题与按钮无视觉重合；桌面竖屏 UI 保持原有标题位置。
+
+证据：
+
+- navigation scaffold：`shared/ui/foundation/src/commonMain/kotlin/me/paxton/yanamix/ui/foundation/component/YanamixNavigationScaffold.kt`
+- adaptive UI 文档：`docs/architecture/03-adaptive-ui.md`
+
 ### 5.5 P4：核心浏览页面 UI 重构
 
 任务：
@@ -957,6 +1008,8 @@ $env:PATH = "${env:JAVA_HOME}\bin;$env:PATH"
 
 | Date | Version | Change | Reason |
 |---|---|---|---|
+| 2026-06-17 | v1.30 | Android edge-to-edge 竖屏内容避让改为状态栏 + 顶部间距 + 半个悬浮按钮高度，桌面竖屏保持完整按钮高度避让 | 用户截图指出 v1.29 后 Android 页面标题与左上角展开按钮间隙仍过大，且桌面端竖屏无此问题；v1.29 的完整按钮高度避让仍过于保守 |
+| 2026-06-17 | v1.29 | 收紧 Android 竖屏内容顶部安全空间，减少页面内容与展开悬浮栏之间的间隙 | 用户反馈 Android 竖屏 UI 页面内容和展开悬浮栏之间间隙过大；定位为 `portraitContentPadding` 额外底部间距导致页面内容整体下推 |
 | 2026-06-17 | v1.28 | 修复 desktop 控制按钮矩形未可靠发布到 Win32 命中状态，解决按钮继续被判为标题区的问题 | 用户反馈 v1.27 后仍不可点击且无悬停；定位为 `SideEffect` 不保证在 `onGloballyPositioned` 更新按钮 bounds 后重跑，窗口过程可能持续读取空按钮矩形 |
 | 2026-06-17 | v1.27 | 修复 desktop 控制按钮命中坐标系原点错位（按接收消息窗口而非固定父窗口换算），解决按钮不可点击 / 无悬停 | 用户反馈 v1.26 后按钮仍不可点击且无悬停高亮，提示排查渲染层级；定位为子渲染窗口偏移导致命中点与 boundsInWindow 原点错位 |
 | 2026-06-17 | v1.26 | 修复 desktop 控制按钮在横竖屏不可点击（高 DPI 坐标换算），并将竖屏侧边栏展开改为覆盖整个纵轴（含底部导航栏） | 用户反馈 v1.25 后控制按钮不可点击、竖屏侧边栏应覆盖底部导航栏 |
