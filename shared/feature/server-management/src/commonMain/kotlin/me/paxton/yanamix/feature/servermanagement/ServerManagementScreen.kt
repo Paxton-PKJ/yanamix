@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
@@ -27,6 +28,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
@@ -360,7 +363,9 @@ private fun ServerLoginDialog(
         },
     ) {
         Column(
-            modifier = Modifier.verticalScroll(rememberScrollState()),
+            modifier = Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             val statusMessage = when {
@@ -410,7 +415,10 @@ private fun ServerLoginDialog(
                     onTestConnection(primaryServerUrl)
                 },
             )
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
                 RequiredServerTextField(
                     value = username,
                     onValueChange = { username = it },
@@ -537,11 +545,14 @@ private fun ServerEndpointFields(
                 onValueChange = onNameChange,
                 label = nameLabel,
                 placeholder = namePlaceholder,
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier.fillMaxWidth().lockGrownHeight(),
             )
         }
         val defaultPort = defaultPortForAddress(address)
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
             RequiredServerTextField(
                 value = address,
                 onValueChange = onAddressChange,
@@ -575,7 +586,7 @@ private fun ServerEndpointFields(
             onValueChange = onPathChange,
             label = "路径",
             placeholder = "选填，无则留空",
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier.fillMaxWidth().lockGrownHeight(),
         )
         if (showTestButton) {
             YanamixButton(
@@ -607,19 +618,49 @@ private fun RequiredServerTextField(
         value = value,
         onValueChange = onValueChange,
         label = label,
-        modifier = modifier.onFocusChanged { focusState ->
-            if (hasFocused && !focusState.isFocused) {
-                onBlur()
+        modifier = modifier
+            .onFocusChanged { focusState ->
+                if (hasFocused && !focusState.isFocused) {
+                    onBlur()
+                }
+                if (focusState.isFocused) {
+                    hasFocused = true
+                }
             }
-            if (focusState.isFocused) {
-                hasFocused = true
-            }
-        },
+            .lockGrownHeight(),
         placeholder = placeholder,
-        supportingText = if (showError) "必填" else null,
+        // 必填错误文本出现 / 消失会改变 OutlinedTextField 高度，导致聚焦切换时弹窗抖动、报错时弹窗被撑高。
+        // 这里无论是否报错都恒定保留一行 supporting text 高度（报错显示“必填”，否则占位空行），
+        // 使弹窗高度不随报错切换或字段失焦变化；尺寸变化只来自显式增删备选线路。
+        supportingText = if (showError) "必填" else " ",
         isError = showError,
         visualTransformation = visualTransformation,
     )
+}
+
+// 锁定输入框高度只增不减。根因：OutlinedTextField 在“空输入框聚焦 / 失焦时标签的上浮 / 下沉动画”
+// 期间，以及必填提示文本出现 / 消失时，测量高度会有细微变化；在弹窗里两个输入框切换聚焦时，这会让
+// 聚焦框以下的元素在标签动画时长内出现一次高度方向的微小弹跳（用户反馈的现象）。
+// 这里记录字段出现过的最大高度，并用 heightIn(min) 把高度钉在该最大值上：字段只会增大、不会在聚焦 /
+// 失焦 / 报错切换时回缩，因此动画期间布局不再变化。字体放大等导致内容更高的合法情况仍可继续增大、
+// 不会裁剪内容。仅用于添加 / 编辑服务器弹窗内的输入框，不改变其它页面的默认行为。
+@Composable
+private fun Modifier.lockGrownHeight(): Modifier {
+    var maxHeightPx by remember { mutableStateOf(0) }
+    val density = LocalDensity.current
+    return this
+        .onSizeChanged { size ->
+            if (size.height > maxHeightPx) {
+                maxHeightPx = size.height
+            }
+        }
+        .then(
+            if (maxHeightPx > 0) {
+                Modifier.heightIn(min = with(density) { maxHeightPx.toDp() })
+            } else {
+                Modifier
+            },
+        )
 }
 
 @Composable

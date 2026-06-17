@@ -2,6 +2,7 @@ package me.paxton.yanamix.ui.foundation.component
 
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.width
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -61,7 +62,10 @@ fun YanamixDialog(
         modifier = modifier,
         title = { Text(title) },
         text = {
-            androidx.compose.foundation.layout.Column(content = content)
+            androidx.compose.foundation.layout.Column(
+                modifier = Modifier.fillMaxWidth(),
+                content = content,
+            )
         },
         confirmButton = confirmButton,
         dismissButton = dismissButton,

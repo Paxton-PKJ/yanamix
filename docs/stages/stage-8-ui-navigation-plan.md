@@ -1067,6 +1067,67 @@ Stage 8 当前有效计划是：在 `docs/architecture/01-navigation-map.md` 已
 - success color token：`shared/ui/foundation/src/commonMain/kotlin/me/paxton/yanamix/ui/foundation/theme/Color.kt`
 - fix report：`docs/fix-reports/stage-8-server-dialog-connection-lines.md`
 
+<!-- v1.36: 修复添加服务器弹窗输入框聚焦时的细微抖动。 -->
+##### v1.36（2026-06-17）
+
+状态：修复添加 / 编辑服务器弹窗中输入框获得焦点时整个弹窗细微抖动的问题。该变更只稳定 Dialog 文本区域与成对输入行的宽度测量，不新增 route、不改变顶层目的地、不改变 domain/data 持久化契约，也不改变表单校验与登录逻辑。
+
+已完成范围：
+
+- `YanamixDialog` 的文本内容容器改为填满 Dialog 可用宽度，避免内容按当前 focus 状态的 intrinsic 宽度反复测量。
+- 添加 / 编辑服务器弹窗的可滚动表单容器、地址 / 端口行、用户名 / 密码行显式填满可用宽度，稳定带权重输入框的布局计算。
+- 本次未新增超时、长度上限、条数上限、重试上限、截断、降级或静默回退逻辑。
+
+验证：
+
+- Windows Gradle 命令：
+  ```powershell
+  .\gradlew.bat :shared:ui:foundation:allTests :shared:feature:server-management:allTests :shared:app-shell:allTests :app:android-mobile:compileDebugKotlin
+  ```
+- 结果：`BUILD SUCCESSFUL`。
+
+证据：
+
+- server screen：`shared/feature/server-management/src/commonMain/kotlin/me/paxton/yanamix/feature/servermanagement/ServerManagementScreen.kt`
+- dialog wrapper：`shared/ui/foundation/src/commonMain/kotlin/me/paxton/yanamix/ui/foundation/component/YanamixForm.kt`
+- fix report：`docs/fix-reports/stage-8-server-dialog-connection-lines.md`
+
+<!-- v1.37: 修复添加 / 编辑服务器弹窗聚焦时的高度抖动，保持浮动标签并锁定字段高度；弹窗尺寸只随增删备选线路变化。 -->
+##### v1.37（2026-06-17）
+
+状态：在 v1.36 宽度稳定基础上修复添加 / 编辑服务器弹窗高度方向的尺寸变化，要求除显式增删备选线路外整个弹窗不应有尺寸变化。本条记录经多轮排查与用户复核，最终定位与方案如下。
+
+排查过程（含已废弃方案）：
+
+1. 必填提示撑高 / 失焦报错：必填输入框无论是否报错都恒定保留一行 supporting text 高度（保留）。
+2. 已废弃 / Superseded：曾推断聚焦瞬间弹跳来自可滚动弹窗的 `BringIntoViewRequester` 自动滚动，并用 `LocalBringIntoViewSpec` 在指针 / 遥控输入下关闭“聚焦即滚动”。**用户复核确认抖动并非聚焦自动滚动导致**，且该改动会移除聚焦自动滚动这一有用能力，故本轮已回退该方案、恢复默认 `BringIntoViewRequester` 行为。
+3. 当前方案：用户精确观察到——单独点击一个输入框无抖动；切换点击两个输入框时，在两个输入框 label 上浮 / 下沉动画时长内出现一次轻微抖动；若切换发生在两个有“必填”提示的输入框间抖动稍大。据此定位根因为 **Material 浮动标签（label）在空输入框聚焦 / 失焦时的上浮 / 下沉动画，叠加必填提示文本出现 / 消失，使 OutlinedTextField 在动画期间测量高度发生细微变化**，从而让聚焦框以下元素弹跳。按用户决定：**保留浮动标签，锁定字段高度**。
+
+该变更只调整必填输入框 supporting text 高度占位与弹窗内输入框的高度锁定，不新增 route、不改变顶层目的地、不改变 domain/data 持久化契约，也不改变必填判定与提交校验逻辑，且恢复了聚焦自动滚动能力。
+
+已完成范围：
+
+- `RequiredServerTextField` 无论是否报错都恒定保留一行 supporting text 高度：报错时显示“必填”并标红，未报错时使用不可见占位空行。
+- 新增 `Modifier.lockGrownHeight()`：记录弹窗内输入框出现过的最大高度，用 `heightIn(min)` 钉住，使字段高度只增不减、不随聚焦 / 失焦 / 报错回缩，label 动画期间布局不再变化；字体放大等更高需求仍可继续增大、不裁剪。已应用到主表单与备选线路的服务器名称 / 线路名称、服务器地址、端口、路径、用户名、密码等输入框。
+- 回退“聚焦关闭自动滚动”方案，恢复默认 `BringIntoViewRequester`：聚焦输入框仍会按 Compose 默认滚动进可视区（保留该能力，且在 Android 软键盘下不回归）。
+- 弹窗宽度沿用 v1.36 的 `fillMaxWidth` 稳定方案；尺寸变化只来自显式增删备选线路。
+- 状态提示文本与端口默认值提示由测试连接 / 登录 / 地址输入触发，不在聚焦路径上，本轮未改动其显示策略。
+- 本次未新增超时、长度上限、条数上限、重试上限、截断、降级或静默回退逻辑；高度锁定为“只增不减”的稳定策略、有代码注释说明依据，不裁剪合法内容、不静默降级。
+
+验证：
+
+- Windows Gradle 命令（Git Bash 经 `cmd.exe` 调用 Windows `gradlew.bat`，因 Git Bash 导出 `NoDefaultCurrentDirectoryInExePath` 需用 `.\gradlew.bat` 显式相对路径）：
+  ```bash
+  MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*' cmd.exe /D /C 'cd /d D:\code\Yanamix.worktrees\try-mpv && set "JAVA_HOME=C:\Program Files\Android\Android Studio\jbr" && call .\gradlew.bat :shared:feature:server-management:allTests :shared:ui:foundation:allTests'
+  MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*' cmd.exe /D /C 'cd /d D:\code\Yanamix.worktrees\try-mpv && set "JAVA_HOME=C:\Program Files\Android\Android Studio\jbr" && call .\gradlew.bat :shared:app-shell:allTests :app:android-mobile:compileDebugKotlin'
+  ```
+- 结果：两条命令均 `BUILD SUCCESSFUL`；`server-management` 的 `compileKotlinDesktop` / `compileAndroidMain` 实际执行通过，`app-shell` 的 `desktopTest` / `allTests` 通过。构建仍输出既有 Skiko 版本兼容 warning，本轮未处理该既有依赖告警。`Modifier.lockGrownHeight()` 已编译通过；高度锁定为运行期交互表现，建议在真机 / 真实窗口手动复核聚焦切换不再弹跳。
+
+证据：
+
+- server screen：`shared/feature/server-management/src/commonMain/kotlin/me/paxton/yanamix/feature/servermanagement/ServerManagementScreen.kt`（`Modifier.lockGrownHeight()` 及其在必填 / 普通输入框上的应用）
+- fix report：`docs/fix-reports/stage-8-server-dialog-connection-lines.md`
+
 ### 5.7 P6：Stage 8 follow-ups 落地
 
 任务：
@@ -1125,6 +1186,8 @@ $env:PATH = "${env:JAVA_HOME}\bin;$env:PATH"
 
 | Date | Version | Change | Reason |
 |---|---|---|---|
+| 2026-06-17 | v1.37 | 修复添加 / 编辑服务器弹窗聚焦切换时的高度抖动，弹窗尺寸只随增删备选线路变化 | 多轮排查后定位根因为 Material 浮动标签上浮 / 下沉动画（叠加必填提示文本）使输入框测量高度在动画期间变化；按用户决定保留浮动标签并新增 `Modifier.lockGrownHeight()` 锁定字段高度只增不减。曾尝试的“聚焦关闭自动滚动”方案经用户复核确认非根因、已回退恢复默认 `BringIntoViewRequester` |
+| 2026-06-17 | v1.36 | 修复添加服务器弹窗输入框聚焦时的细微抖动 | 用户反馈添加服务器窗口每个输入框拿到焦点时整个弹窗会轻微抖动；稳定 Dialog 文本区域与表单输入行宽度测量 |
 | 2026-06-17 | v1.35 | 补充服务器弹窗端口默认值、连接成功绿色提示和服务器列表编辑选项 | 用户要求 http/https 地址默认填充端口并可覆盖、测试连接成功提示为绿色、服务器列表通过选项菜单提供编辑入口 |
 | 2026-06-17 | v1.34 | 移除服务器管理页独立测试连接按钮，并将登录/连接/账号密码失败反馈收回到添加服务器弹窗内 | 用户要求不需要测试连接按钮，登录时直接判断连接与线路账号密码是否正确，不在服务器管理页面显示连接测试信息 |
 | 2026-06-17 | v1.33 | 修正添加服务器弹窗必填字段范围和触发式错误展示 | 用户明确只有写明“选填”的字段才可选；其余字段初始不标红，失焦后或点击登录后才展示缺失必填错误 |
