@@ -263,6 +263,17 @@ class FakeMediaRepository(
             )
         }
 
+    override suspend fun latest(query: MediaQuery): DomainResult<List<MediaItem>> =
+        when (scenario) {
+            FakeDataScenario.Normal -> DomainResult.Success(
+                fakeMediaItems(query.serverId, query.libraryId)
+            )
+            FakeDataScenario.Empty -> DomainResult.Success(emptyList())
+            FakeDataScenario.Error -> DomainResult.Failure(
+                DomainError.ExternalFailure("Fake latest error")
+            )
+        }
+
     override suspend fun browse(query: MediaQuery): DomainResult<List<MediaItem>> =
         when (scenario) {
             FakeDataScenario.Normal -> DomainResult.Success(

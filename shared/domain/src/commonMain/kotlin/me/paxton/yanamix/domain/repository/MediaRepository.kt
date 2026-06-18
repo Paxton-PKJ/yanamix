@@ -12,6 +12,8 @@ import me.paxton.yanamix.domain.media.SearchQuery
 interface MediaRepository {
     suspend fun libraries(query: LibraryQuery): DomainResult<List<LibrarySummary>>
 
+    suspend fun latest(query: MediaQuery): DomainResult<List<MediaItem>>
+
     suspend fun browse(query: MediaQuery): DomainResult<List<MediaItem>>
 
     suspend fun search(query: SearchQuery): DomainResult<List<MediaItem>>

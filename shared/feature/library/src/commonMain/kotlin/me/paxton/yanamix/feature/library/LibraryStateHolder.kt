@@ -35,6 +35,18 @@ class LibraryStateHolder(
     private suspend fun load() {
         _state.value = LibraryUiState.Loading
 
+        // Fetch latest items for the recommendation carousel.
+        // If latest fails, we still build library sections; the carousel
+        // will simply have zero recommendations without blocking the page.
+        val latestItemsResult = mediaRepo.latest(
+            MediaQuery(
+                serverId = serverId,
+                mediaTypes = setOf(MediaType.Movie, MediaType.Series),
+                page = PageRequest(limit = 15),
+            ),
+        )
+        val latestItems = (latestItemsResult as? DomainResult.Success)?.value.orEmpty()
+
         val libsResult = mediaRepo.libraries(LibraryQuery(serverId))
         val libraries = when (libsResult) {
             is DomainResult.Success -> libsResult.value
@@ -70,6 +82,9 @@ class LibraryStateHolder(
             LibrarySection(library = lib, items = items)
         }
 
-        _state.value = LibraryUiState.Content(sections = sections)
+        _state.value = LibraryUiState.Content(
+            latestItems = latestItems,
+            sections = sections,
+        )
     }
 }

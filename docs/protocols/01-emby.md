@@ -1,4 +1,4 @@
-# Emby 协议接入指引
+# Emby ,议接入指引
 
 > 本文是一份**协议索引**，不是 API 全文。它的目的：给实现者（人或 AI agent）一份
 > 「权威来源 + 阶段 4 端点清单 + 必须核对项 + fixtures 约定」，
@@ -89,7 +89,7 @@
 - [x] 〔S4〕用户的库 / 视图：`GET /Users/{UserId}/Views`，`IncludeExternalContent` 在 OpenAPI 中为 required query boolean，返回 `QueryResult<BaseItemDto>`。
 - [x] 〔S4〕库内条目：`GET /Users/{UserId}/Items`，Stage 4 主要参数为 `ParentId` / `IncludeItemTypes` / `Recursive` / `SortBy` / `Fields` / `StartIndex` / `Limit` / `EnableUserData` / `EnableImages` / `ImageTypeLimit` / `EnableImageTypes`；返回 `Items` 与 `TotalRecordCount`。
 - [x] 〔S4〕季 / 集：`GET /Shows/{Id}/Seasons`、`GET /Shows/{Id}/Episodes`，带 `UserId` / `Fields` / `EnableUserData`；Episodes 可带 `Season` / `SeasonId`。
-- [ ] 〔S7/S8+〕首页行：最近添加 / 继续观看 / 下一集（候选：`/Users/{UserId}/Items/Latest`、`/Users/{UserId}/Items/Resume`、`/Shows/NextUp`）→ 阶段 4 库兼首页可先不做，丰富首页时再接。
+- [x] 〔S8〕首页行：最近添加（`/Users/{UserId}/Items/Latest`）。SDK 4.9.5.0 TypeScript client 方法 `getUsersByUseridItemsLatest`，描述为 "Gets latest media"，参数：`UserId`(path, required)、`Limit`、`ParentId`、`Fields`、`IncludeItemTypes`、`MediaTypes`、`IsFolder`、`IsPlayed`、`GroupItems`、`EnableImages`、`ImageTypeLimit`、`EnableImageTypes`、`EnableUserData`；HTTP 返回 `QueryResult<BaseItemDto>`（SDK client 侧解包为 `Array<BaseItemDto>`）。Stage 8 媒体库顶端推荐轮播使用此端点，携带 `ParentId`(libraryId)、`IncludeItemTypes`、`Limit`、`EnableUserData`、`EnableImages`、`Fields`。
 - [ ] 〔S8+〕分类浏览：类型 / 工作室 / 人物（候选：`/Genres`、`/Studios`、`/Persons`）→ 可选。
 
 ### C. 搜索

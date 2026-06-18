@@ -10,7 +10,10 @@ data class LibrarySection(
 
 sealed interface LibraryUiState {
     data object Loading : LibraryUiState
-    data class Content(val sections: List<LibrarySection>) : LibraryUiState
+    data class Content(
+        val latestItems: List<MediaItem>,
+        val sections: List<LibrarySection>,
+    ) : LibraryUiState
     data object Empty : LibraryUiState
     data class Error(val message: String) : LibraryUiState
 }

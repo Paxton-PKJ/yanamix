@@ -99,6 +99,9 @@ class DomainContractTest {
         override suspend fun libraries(query: LibraryQuery): DomainResult<List<LibrarySummary>> =
             DomainResult.Success(emptyList())
 
+        override suspend fun latest(query: MediaQuery): DomainResult<List<MediaItem>> =
+            DomainResult.Success(emptyList())
+
         override suspend fun browse(query: MediaQuery): DomainResult<List<MediaItem>> =
             DomainResult.Success(emptyList())
 
