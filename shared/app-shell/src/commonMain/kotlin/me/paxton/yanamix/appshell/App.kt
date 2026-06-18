@@ -6,6 +6,12 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Dns
+import androidx.compose.material.icons.filled.VideoLibrary
+import androidx.compose.material.icons.filled.Storage
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -434,26 +440,26 @@ private fun appNavigationItems(currentRoute: AppRoute): List<YanamixNavigationIt
     YanamixNavigationItem(
         id = NavId.Search,
         label = "搜索",
-        iconText = "搜",
+        icon = Icons.Filled.Search,
         selected = currentRoute is AppRoute.Search,
         placement = YanamixNavigationPlacement.Top,
     ),
     YanamixNavigationItem(
         id = NavId.ServerManagement,
         label = "服务器",
-        iconText = "服",
+        icon = Icons.Filled.Dns,
         selected = currentRoute is AppRoute.ServerManagement,
     ),
     YanamixNavigationItem(
         id = NavId.Library,
         label = "媒体库",
-        iconText = "库",
+        icon = Icons.Filled.VideoLibrary,
         selected = currentRoute is AppRoute.Library,
     ),
     YanamixNavigationItem(
         id = NavId.Cache,
         label = "缓存",
-        iconText = "缓",
+        icon = Icons.Filled.Storage,
         selected = false,
         enabled = false,
         disabledLabel = "未接入",
@@ -461,7 +467,7 @@ private fun appNavigationItems(currentRoute: AppRoute): List<YanamixNavigationIt
     YanamixNavigationItem(
         id = NavId.Settings,
         label = "设置",
-        iconText = "设",
+        icon = Icons.Filled.Settings,
         selected = currentRoute is AppRoute.Settings,
         placement = YanamixNavigationPlacement.Bottom,
     ),

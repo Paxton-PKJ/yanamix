@@ -36,6 +36,11 @@ import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.Icon
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.ArrowForward
+import androidx.compose.material.icons.filled.Menu
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -51,6 +56,7 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.disabled
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -78,7 +84,7 @@ enum class YanamixNavigationPlacement {
 data class YanamixNavigationItem(
     val id: String,
     val label: String,
-    val iconText: String,
+    val icon: ImageVector,
     val selected: Boolean,
     val enabled: Boolean = true,
     val disabledLabel: String? = null,
@@ -322,7 +328,10 @@ fun YanamixNavigationScaffold(
                                 .padding(start = spacingS, top = contentTopInset + spacingS)
                                 .zIndex(1f),
                         ) {
-                            Text(text = "<")
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                                contentDescription = backText,
+                            )
                         }
                     }
                 }
@@ -350,13 +359,19 @@ private fun PortraitNavigationAction(
                 onClick = onBack,
                 contentDescription = backLabel,
             ) {
-                Text(text = "<")
+                Icon(
+                    imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                    contentDescription = backLabel,
+                )
             }
             canOpenNavigation -> YanamixIconButton(
                 onClick = onOpenNavigation,
                 contentDescription = "打开导航",
             ) {
-                Text(text = "...")
+                Icon(
+                    imageVector = Icons.Filled.Menu,
+                    contentDescription = "打开导航",
+                )
             }
         }
     }
@@ -373,7 +388,7 @@ private fun BottomNavigation(
                 selected = item.selected,
                 enabled = item.enabled,
                 onClick = { onItemSelected(item.id) },
-                icon = { Text(text = item.iconText) },
+                icon = { Icon(imageVector = item.icon, contentDescription = item.label) },
                 label = { NavigationItemLabel(item) },
                 alwaysShowLabel = true,
             )
@@ -466,7 +481,10 @@ private fun SideNavigationBackItem(
             null
         },
         icon = {
-            Text(text = "<")
+            Icon(
+                imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                contentDescription = backLabel,
+            )
         },
     )
 }
@@ -487,7 +505,12 @@ private fun SideNavigationToggle(
             currentWidth = currentWidth,
             contentOverlap = contentOverlap,
             label = { NavigationSingleLineText(text = "收起") },
-            icon = { Text(text = "<") },
+            icon = {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                    contentDescription = "收起侧边栏",
+                )
+            },
         )
     } else {
         SideNavigationActionSurface(
@@ -498,7 +521,12 @@ private fun SideNavigationToggle(
             currentWidth = currentWidth,
             contentOverlap = contentOverlap,
             label = null,
-            icon = { Text(text = ">") },
+            icon = {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Filled.ArrowForward,
+                    contentDescription = "展开侧边栏",
+                )
+            },
         )
     }
 }
@@ -525,7 +553,7 @@ private fun SideNavigationItem(
             null
         },
         icon = {
-            Text(text = item.iconText)
+            Icon(imageVector = item.icon, contentDescription = item.label)
         },
     )
 }

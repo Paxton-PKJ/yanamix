@@ -28,6 +28,9 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -43,6 +46,7 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import me.paxton.yanamix.domain.server.ServerConnectionLine
 import me.paxton.yanamix.domain.server.ServerProfile
@@ -215,10 +219,10 @@ private fun ServerListContent(
                 .padding(16.dp),
             containerColor = MaterialTheme.colorScheme.primaryContainer,
         ) {
-            Text(
-                text = "+",
-                style = MaterialTheme.typography.headlineMedium,
-                color = MaterialTheme.colorScheme.onPrimaryContainer,
+            Icon(
+                imageVector = Icons.Filled.Add,
+                contentDescription = "添加服务器",
+                tint = MaterialTheme.colorScheme.onPrimaryContainer,
             )
         }
     }
@@ -301,9 +305,9 @@ private fun ServerMenuButton(
             onClick = { expanded = true },
             contentDescription = "服务器选项菜单",
         ) {
-            Text(
-                text = "...",
-                style = MaterialTheme.typography.titleMedium,
+            Icon(
+                imageVector = Icons.Filled.MoreVert,
+                contentDescription = "服务器选项菜单",
             )
         }
         YanamixDropdownMenu(
@@ -347,16 +351,22 @@ private fun ServerCardItem(
                     Text(
                         text = server.name,
                         style = MaterialTheme.typography.titleMedium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
                     Text(
                         text = server.baseUrl,
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
                     Text(
                         text = "类型: ${server.type.name}",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
                 ServerCardOptionsButton(
@@ -380,9 +390,9 @@ private fun ServerCardOptionsButton(
             onClick = { expanded = true },
             contentDescription = "服务器选项",
         ) {
-            Text(
-                text = "...",
-                style = MaterialTheme.typography.titleMedium,
+            Icon(
+                imageVector = Icons.Filled.MoreVert,
+                contentDescription = "服务器选项",
             )
         }
         YanamixDropdownMenu(
