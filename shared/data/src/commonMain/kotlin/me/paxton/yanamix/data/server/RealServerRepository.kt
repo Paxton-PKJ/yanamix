@@ -10,6 +10,7 @@ import me.paxton.yanamix.datasource.api.DatasourceAuthState
 import me.paxton.yanamix.datasource.api.DatasourceConnectionRequest
 import me.paxton.yanamix.datasource.api.DatasourceError
 import me.paxton.yanamix.datasource.api.DatasourceResult
+import me.paxton.yanamix.datasource.api.DatasourceServerNameRequest
 import me.paxton.yanamix.datasource.api.DatasourceUser
 import me.paxton.yanamix.datasource.api.MediaDatasource
 import me.paxton.yanamix.domain.error.DomainError
@@ -121,16 +122,25 @@ class RealServerRepository(
                 val session = auth.value
                 val token = session.accessToken
                     ?: return@withStorageErrorMapping DomainResult.Failure(DomainError.Unauthorized("Emby login succeeded without an access token."))
+                // 用户未填写服务器名称时，向数据源询问服务器自报名称：
+                // 先尝试无鉴权公共信息端点，再用登录获得的 token 尝试鉴权端点；都没有名称则回退到用户名。
+                val resolvedName = requestedName ?: resolveServerName(
+                    serverUrl = normalizedUrl,
+                    token = token,
+                    userId = session.user.id,
+                )
+                val fallbackName = request.username.trim().ifBlank { normalizedUrl }
+                val serverName = resolvedName ?: fallbackName
                 val profile = ServerProfile(
                     id = serverId,
-                    name = requestedName ?: normalizedUrl,
+                    name = serverName,
                     baseUrl = normalizedUrl,
                     type = ServerType.Emby,
                     alternateLines = alternateLines,
                 )
                 val record = ServerRecordDto(
                     id = profile.id.value,
-                    name = requestedName ?: session.user.displayName.ifBlank { profile.name },
+                    name = serverName,
                     baseUrl = profile.baseUrl,
                     type = profile.type.name,
                     alternateLines = alternateLines.map { it.toRecord() },
@@ -143,6 +153,27 @@ class RealServerRepository(
                 persistLogin(serverId, record, token)
             }
             is DatasourceResult.Failure -> DomainResult.Failure(auth.error.toDomainError())
+        }
+    }
+
+    /**
+     * 解析服务器自报名称。失败时返回 null，由调用方决定后备名称，不在此处吞错伪造成功名称。
+     */
+    private suspend fun resolveServerName(
+        serverUrl: String,
+        token: String,
+        userId: UserId,
+    ): String? {
+        val result = datasource.resolveServerName(
+            DatasourceServerNameRequest(
+                serverUrl = serverUrl,
+                accessToken = token,
+                userId = userId,
+            ),
+        )
+        return when (result) {
+            is DatasourceResult.Success -> result.value?.trim()?.takeIf { it.isNotBlank() }
+            is DatasourceResult.Failure -> null
         }
     }
 

@@ -102,6 +102,39 @@ internal class EmbyDatasource(
         }
     }
 
+    override suspend fun resolveServerName(
+        request: me.paxton.yanamix.datasource.api.DatasourceServerNameRequest,
+    ): DatasourceResult<String?> {
+        val client = clientFactory(request.serverUrl, clientProfile, logger)
+        // 先尝试无鉴权的公共系统信息端点。部分 Emby 部署对 /System/Info/Public 仍要求鉴权，
+        // 因此这里只把它当作“可能可用”的来源，失败或缺名都继续走鉴权端点。
+        val publicName = when (
+            val publicResult = client.send<EmbyPublicSystemInfoDto>(EmbyRequest.get(EmbyEndpoint.publicSystemInfo))
+        ) {
+            is DatasourceResult.Success -> publicResult.value.serverName?.trim()?.takeIf { it.isNotBlank() }
+            is DatasourceResult.Failure -> null
+        }
+        if (publicName != null) {
+            return DatasourceResult.Success(publicName)
+        }
+
+        val token = request.accessToken?.takeIf { it.isNotBlank() }
+            ?: return DatasourceResult.Success(null)
+        val userId = request.userId
+            ?: return DatasourceResult.Success(null)
+        // 带鉴权访问 /System/Info 获取 ServerName。
+        val authedName = when (
+            val systemResult = client.send<EmbySystemInfoDto>(
+                request = EmbyRequest.get(EmbyEndpoint.systemInfo),
+                authContext = EmbyAuthContext(userId = userId, accessToken = token),
+            )
+        ) {
+            is DatasourceResult.Success -> systemResult.value.serverName?.trim()?.takeIf { it.isNotBlank() }
+            is DatasourceResult.Failure -> null
+        }
+        return DatasourceResult.Success(authedName)
+    }
+
     override suspend fun authenticate(request: DatasourceAuthRequest): DatasourceResult<DatasourceAuthSession> {
         val client = clientFactory(request.serverUrl, clientProfile, logger)
         val result = client.send<EmbyAuthenticateByNameRequestDto, EmbyAuthenticationResultDto>(

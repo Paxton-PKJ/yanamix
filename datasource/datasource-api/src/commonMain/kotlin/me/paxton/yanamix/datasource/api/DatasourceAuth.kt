@@ -15,6 +15,16 @@ data class DatasourceConnectionRequest(
     val serverUrl: String,
 )
 
+/**
+ * 解析服务器名称时使用的请求。当用户未填写服务器名称时，data 层用它向数据源询问服务器自报名称。
+ * [accessToken] / [userId] 为可选鉴权信息：数据源应先尝试无鉴权的公共信息端点，再在有 token 时尝试鉴权端点。
+ */
+data class DatasourceServerNameRequest(
+    val serverUrl: String,
+    val accessToken: String? = null,
+    val userId: UserId? = null,
+)
+
 data class DatasourceAuthSession(
     val sessionId: String,
     val serverId: ServerId,

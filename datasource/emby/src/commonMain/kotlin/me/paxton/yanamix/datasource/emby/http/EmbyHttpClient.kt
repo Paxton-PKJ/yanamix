@@ -2,6 +2,7 @@ package me.paxton.yanamix.datasource.emby.http
 
 import io.ktor.client.HttpClient
 import io.ktor.client.call.body
+import io.ktor.client.plugins.HttpRedirect
 import io.ktor.client.plugins.contentnegotiation.ContentNegotiation
 import io.ktor.client.plugins.logging.Logger
 import io.ktor.client.plugins.logging.Logging
@@ -133,6 +134,13 @@ internal class EmbyHttpClient(
             expectSuccess = false
             install(ContentNegotiation) {
                 json(embyJson)
+            }
+            // 许多 Emby 部署会把入口地址（如 http→https、裸域名→/emby 子路径、反向代理统一入口）
+            // 通过 307/308 重定向到真实服务地址。Ktor 的 HttpRedirect 默认 checkHttpMethod=true，
+            // 只对 GET/HEAD 跟随重定向，导致 POST /Users/AuthenticateByName 等登录请求直接以 307 失败。
+            // 307/308 在协议语义上要求保持原方法与请求体，这里关闭方法校验以让登录/上报等 POST 也能跟随重定向。
+            install(HttpRedirect) {
+                checkHttpMethod = false
             }
             install(Logging) {
                 level = KtorLogLevel.INFO

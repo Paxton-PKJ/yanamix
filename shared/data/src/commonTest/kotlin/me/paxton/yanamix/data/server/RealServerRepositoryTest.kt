@@ -166,13 +166,60 @@ class RealServerRepositoryTest {
         assertEquals(emptyList(), assertIs<DomainResult.Success<List<me.paxton.yanamix.domain.server.ServerProfile>>>(repository.servers()).value)
     }
 
+    @Test
+    fun loginWithoutServerNameUsesDatasourceResolvedName() = runTest {
+        val tokenStore = MemoryTokenStore()
+        val settingsStore = MemorySettingsStore()
+        val datasource = FakeAuthDatasource(resolvedServerName = "我的影院")
+        val repository = RealServerRepository(datasource, settingsStore, tokenStore)
+
+        val login = repository.login(
+            ServerLoginRequest(
+                serverUrl = "https://emby.example.test",
+                username = "demo",
+                password = "secret",
+                serverName = null,
+            ),
+        )
+
+        assertIs<DomainResult.Success<me.paxton.yanamix.domain.server.AuthenticatedUser>>(login)
+        val servers = assertIs<DomainResult.Success<List<me.paxton.yanamix.domain.server.ServerProfile>>>(repository.servers())
+        assertEquals("我的影院", servers.value.first().name)
+    }
+
+    @Test
+    fun loginWithoutServerNameFallsBackToUsernameWhenDatasourceHasNoName() = runTest {
+        val tokenStore = MemoryTokenStore()
+        val settingsStore = MemorySettingsStore()
+        val datasource = FakeAuthDatasource(resolvedServerName = null)
+        val repository = RealServerRepository(datasource, settingsStore, tokenStore)
+
+        val login = repository.login(
+            ServerLoginRequest(
+                serverUrl = "https://emby.example.test",
+                username = "demo",
+                password = "secret",
+                serverName = null,
+            ),
+        )
+
+        assertIs<DomainResult.Success<me.paxton.yanamix.domain.server.AuthenticatedUser>>(login)
+        val servers = assertIs<DomainResult.Success<List<me.paxton.yanamix.domain.server.ServerProfile>>>(repository.servers())
+        assertEquals("demo", servers.value.first().name)
+    }
+
     private class FakeAuthDatasource(
         private val restoreFailures: Map<String, DatasourceError> = emptyMap(),
+        private val resolvedServerName: String? = null,
     ) : MediaDatasource {
         override val identity = DatasourceIdentity(DatasourceId("emby"), DatasourceKind.MediaServer, "Emby")
         override val capabilities = DatasourceCapabilities()
 
         override suspend fun testConnection(request: DatasourceConnectionRequest): DatasourceResult<Unit> = DatasourceResult.Success(Unit)
+
+        override suspend fun resolveServerName(
+            request: me.paxton.yanamix.datasource.api.DatasourceServerNameRequest,
+        ): DatasourceResult<String?> = DatasourceResult.Success(resolvedServerName)
 
         override suspend fun authenticate(request: DatasourceAuthRequest): DatasourceResult<DatasourceAuthSession> = DatasourceResult.Success(
             DatasourceAuthSession(

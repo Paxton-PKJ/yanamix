@@ -16,6 +16,15 @@ interface MediaDatasource {
 
     suspend fun testConnection(request: DatasourceConnectionRequest): DatasourceResult<Unit>
 
+    /**
+     * 解析服务器自报名称。当用户未填写服务器名称时由 data 层调用：
+     * 实现应先尝试无鉴权的公共系统信息端点，再在 [DatasourceServerNameRequest.accessToken] 存在时尝试鉴权端点。
+     * 当数据源无法提供名称（字段缺失）时返回 `Success(null)`，由上层决定后备名称。
+     * 默认实现返回 `Success(null)`，便于不支持该能力的数据源与测试桩沿用。
+     */
+    suspend fun resolveServerName(request: DatasourceServerNameRequest): DatasourceResult<String?> =
+        DatasourceResult.Success(null)
+
     suspend fun authenticate(request: DatasourceAuthRequest): DatasourceResult<DatasourceAuthSession>
 
     suspend fun restoreSession(session: DatasourceAuthSession): DatasourceResult<DatasourceAuthSession>
