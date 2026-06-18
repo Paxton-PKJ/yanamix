@@ -1,21 +1,32 @@
 package me.paxton.yanamix.feature.library
 
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.SizeTransform
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.calculateEndPadding
+import androidx.compose.foundation.layout.calculateStartPadding
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ChevronLeft
@@ -24,19 +35,23 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.RectangleShape
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.runtime.rememberCoroutineScope
-import kotlinx.coroutines.launch
 import me.paxton.yanamix.domain.id.MediaRef
 import me.paxton.yanamix.domain.media.MediaImageKind
 import me.paxton.yanamix.domain.media.MediaItem
@@ -44,7 +59,6 @@ import me.paxton.yanamix.ui.foundation.component.MediaPoster
 import me.paxton.yanamix.ui.foundation.component.SectionHeader
 import me.paxton.yanamix.ui.foundation.component.YanamixActionSurface
 import me.paxton.yanamix.ui.foundation.component.YanamixIconButton
-import me.paxton.yanamix.ui.foundation.component.YanamixList
 import me.paxton.yanamix.ui.foundation.component.YanamixMediaRail
 import me.paxton.yanamix.ui.foundation.image.AsyncMediaImage
 import me.paxton.yanamix.ui.foundation.state.EmptyState
@@ -58,6 +72,7 @@ fun LibraryScreen(
     state: LibraryUiState,
     onRetry: () -> Unit,
     onMediaClick: (MediaRef) -> Unit,
+    contentPadding: PaddingValues = PaddingValues(0.dp),
 ) {
     when (state) {
         is LibraryUiState.Loading -> LoadingState(message = "正在加载媒体库…")
@@ -67,6 +82,7 @@ fun LibraryScreen(
             latestItems = state.latestItems,
             sections = state.sections,
             onMediaClick = onMediaClick,
+            contentPadding = contentPadding,
         )
     }
 }
@@ -76,122 +92,190 @@ private fun LibraryContent(
     latestItems: List<MediaItem>,
     sections: List<LibrarySection>,
     onMediaClick: (MediaRef) -> Unit,
+    contentPadding: PaddingValues,
 ) {
-    YanamixList {
+    val layoutDirection = LocalLayoutDirection.current
+    // 推荐轮播为全幅 hero：横向铺满非侧边栏区域、纵向顶到应用边框。其余内容（标题、
+    // 分区）仍保留来自 scaffold 的左右安全内边距，避免贴边或落入侧边栏圆角缺口。
+    val startInset = contentPadding.calculateStartPadding(layoutDirection)
+    val endInset = contentPadding.calculateEndPadding(layoutDirection)
+    val bottomInset = contentPadding.calculateBottomPadding()
+
+    // BoxWithConstraints outside LazyColumn to get the real viewport height
+    // (inside a lazy item, maxHeight is unbounded).
+    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+        // Pager occupies 45% of the available content-area height.
+        val pagerHeight = maxHeight * 0.45f
+
+        LazyColumn(
+            modifier = Modifier.fillMaxSize(),
+            // 顶部不留内边距，让 hero 直达应用边框上边界；底部沿用 scaffold 安全区。
+            contentPadding = PaddingValues(bottom = bottomInset),
+            verticalArrangement = Arrangement.spacedBy(spacingS),
+        ) {
+            if (latestItems.isNotEmpty()) {
+                item {
+                    RecommendationPager(
+                        items = latestItems,
+                        onMediaClick = onMediaClick,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(pagerHeight),
+                    )
+                }
+            }
+
         item {
             Text(
                 text = "媒体库",
                 style = MaterialTheme.typography.headlineMedium,
-                modifier = Modifier.padding(horizontal = spacingL, vertical = 12.dp),
+                modifier = Modifier.padding(
+                    start = startInset + spacingL,
+                    end = endInset + spacingL,
+                    top = 12.dp,
+                    bottom = 12.dp,
+                ),
             )
-        }
-
-        if (latestItems.isNotEmpty()) {
-            item {
-                RecommendationCarousel(
-                    items = latestItems,
-                    onMediaClick = onMediaClick,
-                )
-            }
         }
 
         sections.forEach { section ->
             item {
                 SectionHeader(
                     title = section.library.name,
-                    modifier = Modifier.padding(top = 8.dp),
+                    modifier = Modifier.padding(
+                        start = startInset + spacingL,
+                        top = 8.dp,
+                        end = endInset + spacingL,
+                    ),
                 )
             }
             item {
                 MediaRow(
                     items = section.items,
                     onMediaClick = onMediaClick,
+                    contentPadding = PaddingValues(
+                        start = startInset + spacingL,
+                        end = endInset + spacingL,
+                    ),
                 )
             }
         }
+    }
     }
 }
 
 @Composable
-private fun RecommendationCarousel(
+private fun RecommendationPager(
     items: List<MediaItem>,
     onMediaClick: (MediaRef) -> Unit,
+    modifier: Modifier = Modifier,
 ) {
-    val listState = rememberLazyListState()
+    var currentIndex by remember { mutableIntStateOf(0) }
+    var dragAccumulator by remember { mutableStateOf(0f) }
+    val density = LocalDensity.current
+    val dragThresholdPx = with(density) { 60.dp.toPx() }
     val interactionSource = remember { MutableInteractionSource() }
     val isHovered by interactionSource.collectIsHoveredAsState()
 
-    val canScrollBack by remember {
-        derivedStateOf { listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 0 }
+    // 循环翻页：到首页再往前回到末页、到末页再往后回到首页。
+    fun goPrev() {
+        currentIndex = (currentIndex - 1 + items.size) % items.size
     }
-    val canScrollForward by remember {
-        derivedStateOf {
-            val lastItem = listState.layoutInfo.visibleItemsInfo.lastOrNull() ?: return@derivedStateOf true
-            lastItem.index < items.lastIndex
-        }
+    fun goNext() {
+        currentIndex = (currentIndex + 1) % items.size
     }
-    val scope = rememberCoroutineScope()
 
     Box(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(bottom = spacingS),
-        contentAlignment = Alignment.Center,
-    ) {
-        // Background carousel with backdrop images
-        LazyRow(
-            state = listState,
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(220.dp),
-            contentPadding = PaddingValues(horizontal = spacingL),
-            horizontalArrangement = Arrangement.spacedBy(spacingS),
-        ) {
-            items(items.size, key = { items[it].ref.mediaId.value }) { index ->
-                val media = items[index]
-                RecommendationCard(
-                    media = media,
-                    onClick = { onMediaClick(media.ref) },
+        modifier = modifier
+            .background(Color.Black.copy(alpha = 0.85f))
+            .hoverable(interactionSource)
+            .pointerInput(items.size) {
+                detectHorizontalDragGestures(
+                    onHorizontalDrag = { _, dragAmount ->
+                        dragAccumulator += dragAmount
+                    },
+                    onDragEnd = {
+                        if (items.size > 1) {
+                            if (dragAccumulator < -dragThresholdPx) {
+                                goNext()
+                            } else if (dragAccumulator > dragThresholdPx) {
+                                goPrev()
+                            }
+                        }
+                        dragAccumulator = 0f
+                    },
+                    onDragCancel = {
+                        dragAccumulator = 0f
+                    },
                 )
-            }
+            },
+    ) {
+        AnimatedContent(
+            targetState = currentIndex,
+            modifier = Modifier.fillMaxSize(),
+            transitionSpec = {
+                val direction = if (targetState > initialState) 1 else -1
+                (slideInHorizontally(
+                    animationSpec = tween(300),
+                    initialOffsetX = { fullWidth -> direction * fullWidth },
+                ) + fadeIn(tween(300)))
+                    .togetherWith(
+                        slideOutHorizontally(
+                            animationSpec = tween(300),
+                            targetOffsetX = { fullWidth -> -direction * fullWidth },
+                        ) + fadeOut(tween(300))
+                    )
+                    .using(SizeTransform(clip = false))
+            },
+            label = "RecommendationPager",
+        ) { index ->
+            val media = items[index]
+            RecommendationPage(
+                media = media,
+                onClick = { onMediaClick(media.ref) },
+            )
         }
 
-        // Left arrow — visible only on hover and when can scroll back
+        // 翻页按钮仅在悬停推荐区域时显示；循环翻页下两个方向始终可用。
         AnimatedVisibility(
-            visible = isHovered && canScrollBack,
+            visible = items.size > 1 && isHovered,
             enter = fadeIn(),
             exit = fadeOut(),
             modifier = Modifier.align(Alignment.CenterStart),
         ) {
             CarouselArrowButton(
                 direction = CarouselDirection.LEFT,
-                onClick = {
-                    val targetIndex = (listState.firstVisibleItemIndex - 1).coerceAtLeast(0)
-                    scope.launch { listState.animateScrollToItem(targetIndex) }
-                },
+                onClick = { goPrev() },
             )
         }
 
-        // Right arrow — visible only on hover and when can scroll forward
         AnimatedVisibility(
-            visible = isHovered && canScrollForward,
+            visible = items.size > 1 && isHovered,
             enter = fadeIn(),
             exit = fadeOut(),
             modifier = Modifier.align(Alignment.CenterEnd),
         ) {
             CarouselArrowButton(
                 direction = CarouselDirection.RIGHT,
-                onClick = {
-                    val targetIndex = (listState.firstVisibleItemIndex + 1).coerceAtMost(items.lastIndex)
-                    scope.launch { listState.animateScrollToItem(targetIndex) }
-                },
+                onClick = { goNext() },
+            )
+        }
+
+        // Dot indicators — always visible when more than one item
+        if (items.size > 1) {
+            PagerIndicator(
+                total = items.size,
+                current = currentIndex,
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(bottom = 12.dp),
             )
         }
     }
 }
 
 @Composable
-private fun RecommendationCard(
+private fun RecommendationPage(
     media: MediaItem,
     onClick: () -> Unit,
 ) {
@@ -203,15 +287,16 @@ private fun RecommendationCard(
     YanamixActionSurface(
         onClick = onClick,
         contentDescription = media.title,
-        color = MaterialTheme.colorScheme.surface,
+        color = Color.Transparent,
+        // hero 为全幅 banner：用直角矩形而非默认圆角，避免轮播向左溢出侧边栏后左侧圆角被
+        // 隐藏、右侧圆角仍可见，造成右边界看起来没贴到应用边框的不对称错觉。
+        shape = RectangleShape,
         contentPadding = PaddingValues(0.dp),
     ) {
         Box(
-            modifier = Modifier
-                .width(320.dp)
-                .height(200.dp)
-                .clip(MaterialTheme.shapes.medium),
+            modifier = Modifier.fillMaxSize(),
         ) {
+            // Full-bleed backdrop
             if (backdropUrl != null) {
                 AsyncMediaImage(
                     url = backdropUrl,
@@ -236,16 +321,41 @@ private fun RecommendationCard(
                     ),
             )
 
-            // Title and type label
+            // Title
             Text(
                 text = media.title,
-                style = MaterialTheme.typography.titleMedium,
+                style = MaterialTheme.typography.titleLarge,
                 color = Color.White,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier
                     .align(Alignment.BottomStart)
-                    .padding(spacingS),
+                    .padding(spacingL),
+            )
+        }
+    }
+}
+
+@Composable
+private fun PagerIndicator(
+    total: Int,
+    current: Int,
+    modifier: Modifier = Modifier,
+) {
+    Row(
+        modifier = modifier,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        for (i in 0 until total) {
+            Box(
+                modifier = Modifier
+                    .size(if (i == current) 8.dp else 6.dp)
+                    .clip(CircleShape)
+                    .background(
+                        if (i == current) Color.White
+                        else Color.White.copy(alpha = 0.4f),
+                    ),
             )
         }
     }
@@ -257,6 +367,7 @@ private enum class CarouselDirection { LEFT, RIGHT }
 private fun CarouselArrowButton(
     direction: CarouselDirection,
     onClick: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     val icon = when (direction) {
         CarouselDirection.LEFT -> Icons.Filled.ChevronLeft
@@ -268,7 +379,7 @@ private fun CarouselArrowButton(
     }
 
     Box(
-        modifier = Modifier
+        modifier = modifier
             .padding(horizontal = spacingS)
             .clip(CircleShape)
             .background(Color.Black.copy(alpha = 0.5f)),
@@ -290,18 +401,20 @@ private fun CarouselArrowButton(
 private fun MediaRow(
     items: List<MediaItem>,
     onMediaClick: (MediaRef) -> Unit,
+    contentPadding: PaddingValues,
 ) {
     if (items.isEmpty()) {
         Text(
             text = "此媒体库中没有内容",
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.padding(horizontal = spacingL, vertical = 8.dp),
+            modifier = Modifier.padding(contentPadding).padding(vertical = 8.dp),
         )
         return
     }
 
     YanamixMediaRail(
+        contentPadding = contentPadding,
         horizontalArrangement = Arrangement.spacedBy(spacingS),
     ) {
         items(items.size, key = { items[it].ref.mediaId.value }) { index ->

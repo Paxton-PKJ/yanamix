@@ -52,6 +52,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.disabled
@@ -309,9 +310,21 @@ fun YanamixNavigationScaffold(
                     }
                     Surface(
                         modifier = Modifier
-                            .width(maxWidth + overlap)
                             .fillMaxHeight()
-                            .offset(x = -overlap),
+                            // 面板需向左伸入侧边栏 overlap（露出左侧圆角缺口），同时右边界精确贴到
+                            // 内容区右边框。requiredWidth + offset 不可靠：requiredWidth 把超出父约束的
+                            // 子项居中放置，再叠加 offset 会让右边界短 overlap/2。改用确定性 layout：
+                            // 以 (maxWidth + overlap) 测量，强制放在 x = -overlap，右边界正好落在 maxWidth。
+                            .layout { measurable, constraints ->
+                                val overlapPx = overlap.roundToPx()
+                                val fullWidth = constraints.maxWidth + overlapPx
+                                val placeable = measurable.measure(
+                                    constraints.copy(minWidth = fullWidth, maxWidth = fullWidth),
+                                )
+                                layout(constraints.maxWidth, placeable.height) {
+                                    placeable.place(-overlapPx, 0)
+                                }
+                            },
                         shape = RoundedCornerShape(topStart = overlap, bottomStart = overlap),
                         color = MaterialTheme.colorScheme.background,
                     ) {

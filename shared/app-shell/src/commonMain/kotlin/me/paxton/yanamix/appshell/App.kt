@@ -284,7 +284,15 @@ private fun AppShell(
             onBack = { nav.goBack() },
             contentTopInset = windowContentTopPadding,
         ) { padding ->
-            Box(modifier = Modifier.fillMaxSize().padding(padding)) {
+            Box(modifier = Modifier.fillMaxSize()) {
+                // 媒体库直接拿到 scaffold 内边距自行决定如何应用：hero 轮播铺满非侧边栏区域、
+                // 顶到应用边框，正文再补回安全内边距。其余页面沿用统一的 padding 包裹。
+                val contentModifier = if (currentRoute is AppRoute.Library) {
+                    Modifier.fillMaxSize()
+                } else {
+                    Modifier.fillMaxSize().padding(padding)
+                }
+                Box(modifier = contentModifier) {
                 when (currentRoute) {
                     is AppRoute.Splash -> SplashContent()
                     is AppRoute.ServerManagement -> ServerManagementRoute(
@@ -300,6 +308,7 @@ private fun AppShell(
                             LibraryRoute(
                                 holder = libraryHolder,
                                 onMediaClick = { ref -> nav.navigateTo(AppRoute.Details(ref)) },
+                                contentPadding = padding,
                             )
                         } else {
                             MissingServerContent(
@@ -358,6 +367,7 @@ private fun AppShell(
                             networkState = networkState,
                         ),
                     )
+                }
                 }
             }
         }
