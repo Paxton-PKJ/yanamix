@@ -9,6 +9,7 @@ sealed interface ServerManagementUiState {
         val operation: ServerManagementOperation = ServerManagementOperation.Idle,
         val message: String? = null,
         val dialogMessage: ServerManagementDialogMessage? = null,
+        val displayMode: ServerDisplayMode = ServerDisplayMode.List,
     ) : ServerManagementUiState
     data class Error(val message: String) : ServerManagementUiState
 }
@@ -28,4 +29,10 @@ enum class ServerManagementOperation {
     LoggingIn,
     LoggingOut,
     TestingConnection,
+    Deleting,
+}
+
+enum class ServerDisplayMode {
+    List,
+    Grid,
 }

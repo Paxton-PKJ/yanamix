@@ -180,6 +180,37 @@ class RealServerRepository(
         DomainResult.Success(Unit)
     }
 
+    override suspend fun deleteServer(serverId: ServerId): DomainResult<Unit> = withStorageErrorMapping {
+        val records = readRecords()
+        val record = records.find { it.id == serverId.value }
+            ?: return@withStorageErrorMapping DomainResult.Success(Unit)
+
+        // 先执行 logout 清理 token 和会话数据
+        val session = record.session
+        val token = tokenStore.read(tokenKey(serverId))
+        if (session != null && token != null) {
+            val result = datasource.logout(session.toDatasourceSession(serverId, record.baseUrl, token))
+            // logout 失败（非 InvalidSession）不阻塞删除
+            if (result is DatasourceResult.Failure && result.error !is DatasourceError.InvalidSession) {
+                // 仍然继续删除本地记录
+            }
+        }
+        tokenStore.write(tokenKey(serverId), null)
+
+        val remaining = records.filterNot { it.id == serverId.value }
+        writeRecords(remaining)
+
+        // 如果删除的是当前活跃服务器，清除活跃服务器标记
+        val lastActive = settingsStore.readString(lastActiveServerKey)
+        if (lastActive == serverId.value && remaining.isNotEmpty()) {
+            settingsStore.writeString(lastActiveServerKey, remaining.first().id)
+        } else if (lastActive == serverId.value) {
+            settingsStore.writeString(lastActiveServerKey, null)
+        }
+
+        DomainResult.Success(Unit)
+    }
+
     private suspend fun readRecords(): List<ServerRecordDto> {
         val raw = settingsStore.readString(serversKey) ?: return emptyList()
         return json.decodeFromString(ServerRecordsDto.serializer(), raw).servers

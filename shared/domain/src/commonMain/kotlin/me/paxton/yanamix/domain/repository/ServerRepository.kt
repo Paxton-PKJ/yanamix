@@ -30,4 +30,6 @@ interface ServerRepository {
     suspend fun login(request: ServerLoginRequest): DomainResult<AuthenticatedUser>
 
     suspend fun logout(serverId: ServerId): DomainResult<Unit>
+
+    suspend fun deleteServer(serverId: ServerId): DomainResult<Unit>
 }

@@ -22,5 +22,7 @@ fun ServerManagementRoute(
         },
         onLogout = { server -> holder.logout(server) },
         onServerActivated = { server -> holder.activateServer(server, onServerActivated) },
+        onDeleteServer = { server -> holder.deleteServer(server) },
+        onDisplayModeChanged = { mode -> holder.setDisplayMode(mode) },
     )
 }

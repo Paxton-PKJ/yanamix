@@ -136,6 +136,37 @@ class ServerManagementStateHolder(
         }
     }
 
+    fun deleteServer(server: ServerProfile) {
+        scope.launch {
+            val previousServers = currentServers()
+            _state.value = ServerManagementUiState.Content(
+                servers = previousServers,
+                operation = ServerManagementOperation.Deleting,
+            )
+            when (val result = serverRepo.deleteServer(server.id)) {
+                is DomainResult.Success -> {
+                    // 直接更新状态而不是走 load()→Loading→Content，
+                    // 避免 Loading 闪烁中断 item 消失动画和网格重排动画。
+                    val remainingServers = previousServers.filter { it.id != server.id }
+                    _state.value = ServerManagementUiState.Content(
+                        servers = remainingServers,
+                    )
+                }
+                is DomainResult.Failure -> _state.value = ServerManagementUiState.Content(
+                    servers = previousServers,
+                    message = result.error.toDisplayMessage(),
+                )
+            }
+        }
+    }
+
+    fun setDisplayMode(mode: ServerDisplayMode) {
+        val current = _state.value
+        if (current is ServerManagementUiState.Content) {
+            _state.value = current.copy(displayMode = mode)
+        }
+    }
+
     private suspend fun load(message: String? = null) {
         _state.value = ServerManagementUiState.Loading
         when (val result = serverRepo.servers()) {

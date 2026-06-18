@@ -246,6 +246,8 @@ class FakeServerRepository(
     }
 
     override suspend fun logout(serverId: ServerId): DomainResult<Unit> = DomainResult.Success(Unit)
+
+    override suspend fun deleteServer(serverId: ServerId): DomainResult<Unit> = DomainResult.Success(Unit)
 }
 
 class FakeMediaRepository(

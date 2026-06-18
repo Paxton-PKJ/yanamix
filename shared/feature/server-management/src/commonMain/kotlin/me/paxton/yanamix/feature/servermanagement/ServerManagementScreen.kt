@@ -1,8 +1,12 @@
 package me.paxton.yanamix.feature.servermanagement
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -10,12 +14,18 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -28,6 +38,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -38,6 +49,7 @@ import me.paxton.yanamix.domain.server.ServerProfile
 import me.paxton.yanamix.ui.foundation.component.YanamixButton
 import me.paxton.yanamix.ui.foundation.component.YanamixCard
 import me.paxton.yanamix.ui.foundation.component.YanamixDialog
+import me.paxton.yanamix.ui.foundation.component.YanamixDialogActions
 import me.paxton.yanamix.ui.foundation.component.YanamixDropdownMenu
 import me.paxton.yanamix.ui.foundation.component.YanamixDropdownMenuItem
 import me.paxton.yanamix.ui.foundation.component.YanamixIconButton
@@ -62,6 +74,8 @@ fun ServerManagementScreen(
     onLogin: (String, String, List<ServerConnectionLine>, String, String) -> Unit,
     onLogout: (ServerProfile) -> Unit,
     onServerActivated: (ServerProfile) -> Unit,
+    onDeleteServer: (ServerProfile) -> Unit,
+    onDisplayModeChanged: (ServerDisplayMode) -> Unit,
 ) {
     when (state) {
         is ServerManagementUiState.Loading -> LoadingState(
@@ -75,6 +89,7 @@ fun ServerManagementScreen(
         is ServerManagementUiState.Content -> {
             ServerListContent(
                 servers = state.servers,
+                displayMode = state.displayMode,
                 operation = state.operation,
                 message = state.message,
                 dialogMessage = state.dialogMessage,
@@ -83,6 +98,8 @@ fun ServerManagementScreen(
                 onLogin = onLogin,
                 onLogout = onLogout,
                 onServerActivated = onServerActivated,
+                onDeleteServer = onDeleteServer,
+                onDisplayModeChanged = onDisplayModeChanged,
             )
         }
     }
@@ -91,6 +108,7 @@ fun ServerManagementScreen(
 @Composable
 private fun ServerListContent(
     servers: List<ServerProfile>,
+    displayMode: ServerDisplayMode,
     operation: ServerManagementOperation,
     message: String?,
     dialogMessage: ServerManagementDialogMessage?,
@@ -99,89 +117,133 @@ private fun ServerListContent(
     onLogin: (String, String, List<ServerConnectionLine>, String, String) -> Unit,
     onLogout: (ServerProfile) -> Unit,
     onServerActivated: (ServerProfile) -> Unit,
+    onDeleteServer: (ServerProfile) -> Unit,
+    onDisplayModeChanged: (ServerDisplayMode) -> Unit,
 ) {
     var editTarget by remember { mutableStateOf<ServerProfile?>(null) }
     var showAddDialog by remember { mutableStateOf(false) }
+    var deleteConfirmTarget by remember { mutableStateOf<ServerProfile?>(null) }
 
-    Column(modifier = Modifier.fillMaxSize()) {
-        Box(modifier = Modifier.fillMaxWidth()) {
-            Text(
-                text = "服务器管理",
-                style = MaterialTheme.typography.headlineMedium,
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
-            )
-            YanamixButton(
-                text = "添加",
-                onClick = {
-                    onDialogMessageCleared()
-                    showAddDialog = true
-                },
-                modifier = Modifier
-                    .align(Alignment.CenterEnd)
-                    .padding(end = 16.dp),
-            )
-        }
-
-        if (!showAddDialog && editTarget == null) {
-            message?.let {
+    Box(modifier = Modifier.fillMaxSize()) {
+        // Main content area
+        Column(modifier = Modifier.fillMaxSize()) {
+            // Header: title + menu button
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
                 Text(
-                    text = it,
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(horizontal = 16.dp),
+                    text = "服务器管理",
+                    style = MaterialTheme.typography.headlineMedium,
+                    modifier = Modifier.weight(1f),
+                )
+                ServerMenuButton(
+                    displayMode = displayMode,
+                    onDisplayModeChanged = onDisplayModeChanged,
                 )
             }
-        }
 
-        Spacer(Modifier.height(8.dp))
+            if (!showAddDialog && editTarget == null && deleteConfirmTarget == null) {
+                message?.let {
+                    Text(
+                        text = it,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 16.dp),
+                    )
+                }
+            }
 
-        if (servers.isEmpty()) {
-            EmptyState(message = "没有已配置的服务器")
-            return@Column
-        }
+            if (servers.isEmpty()) {
+                EmptyState(message = "没有已配置的服务器")
+                return@Column
+            }
 
-        LazyColumn(
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-            modifier = Modifier.padding(horizontal = 16.dp),
-        ) {
-            items(servers, key = { it.id.value }) { server ->
-                YanamixCard {
-                    Column(modifier = Modifier.padding(4.dp)) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.Top,
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = server.name,
-                                    style = MaterialTheme.typography.titleMedium,
-                                )
-                                Text(
-                                    text = server.baseUrl,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                                Text(
-                                    text = "类型: ${server.type.name}",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
-                            ServerOptionsButton(
+            when (displayMode) {
+                ServerDisplayMode.List -> {
+                    LazyColumn(
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.padding(horizontal = 16.dp),
+                    ) {
+                        items(servers, key = { it.id.value }) { server ->
+                            ServerCardItem(
+                                server = server,
                                 onEdit = {
                                     onDialogMessageCleared()
                                     editTarget = server
                                 },
+                                onClick = { onServerActivated(server) },
+                                onDeleteRequested = { deleteConfirmTarget = server },
+                                modifier = Modifier.animateItem(),
                             )
                         }
-                        Spacer(Modifier.height(8.dp))
-                        Row(horizontalArrangement = Arrangement.End, modifier = Modifier.fillMaxWidth()) {
-                            YanamixTextButton(text = "退出", onClick = { onLogout(server) })
-                            YanamixTextButton(text = "使用", onClick = { onServerActivated(server) })
+                    }
+                }
+                ServerDisplayMode.Grid -> {
+                    LazyVerticalGrid(
+                        columns = GridCells.Adaptive(minSize = 180.dp),
+                        contentPadding = PaddingValues(horizontal = 16.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.fillMaxSize(),
+                    ) {
+                        items(servers, key = { it.id.value }) { server ->
+                            ServerCardItem(
+                                server = server,
+                                onEdit = {
+                                    onDialogMessageCleared()
+                                    editTarget = server
+                                },
+                                onClick = { onServerActivated(server) },
+                                onDeleteRequested = { deleteConfirmTarget = server },
+                                modifier = Modifier.animateItem(),
+                            )
                         }
                     }
                 }
             }
+        }
+
+        // FAB in bottom-end corner
+        FloatingActionButton(
+            onClick = {
+                onDialogMessageCleared()
+                showAddDialog = true
+            },
+            modifier = Modifier
+                .align(Alignment.BottomEnd)
+                .padding(16.dp),
+            containerColor = MaterialTheme.colorScheme.primaryContainer,
+        ) {
+            Text(
+                text = "+",
+                style = MaterialTheme.typography.headlineMedium,
+                color = MaterialTheme.colorScheme.onPrimaryContainer,
+            )
+        }
+    }
+
+    // Delete confirmation dialog
+    deleteConfirmTarget?.let { server ->
+        YanamixDialog(
+            title = "删除服务器",
+            onDismissRequest = { deleteConfirmTarget = null },
+            confirmButton = {
+                YanamixDialogActions(
+                    primaryText = "删除",
+                    onPrimaryClick = {
+                        onDeleteServer(server)
+                        deleteConfirmTarget = null
+                    },
+                    dismissText = "取消",
+                    onDismissClick = { deleteConfirmTarget = null },
+                )
+            },
+        ) {
+            Text(
+                text = "确定要删除服务器「${server.name}」吗？\n该操作不可撤销。",
+                style = MaterialTheme.typography.bodyMedium,
+            )
         }
     }
 
@@ -228,8 +290,88 @@ private fun ServerListContent(
 }
 
 @Composable
-private fun ServerOptionsButton(
+private fun ServerMenuButton(
+    displayMode: ServerDisplayMode,
+    onDisplayModeChanged: (ServerDisplayMode) -> Unit,
+) {
+    var expanded by remember { mutableStateOf(false) }
+
+    Box {
+        YanamixIconButton(
+            onClick = { expanded = true },
+            contentDescription = "服务器选项菜单",
+        ) {
+            Text(
+                text = "...",
+                style = MaterialTheme.typography.titleMedium,
+            )
+        }
+        YanamixDropdownMenu(
+            expanded = expanded,
+            onDismissRequest = { expanded = false },
+        ) {
+            YanamixDropdownMenuItem(
+                text = when (displayMode) {
+                    ServerDisplayMode.List -> "切换为网格视图"
+                    ServerDisplayMode.Grid -> "切换为列表视图"
+                },
+                onClick = {
+                    expanded = false
+                    onDisplayModeChanged(
+                        when (displayMode) {
+                            ServerDisplayMode.List -> ServerDisplayMode.Grid
+                            ServerDisplayMode.Grid -> ServerDisplayMode.List
+                        },
+                    )
+                },
+            )
+        }
+    }
+}
+
+@Composable
+private fun ServerCardItem(
+    server: ServerProfile,
     onEdit: () -> Unit,
+    onClick: () -> Unit,
+    onDeleteRequested: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    YanamixCard(onClick = onClick, modifier = modifier) {
+        Column(modifier = Modifier.padding(4.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.Top,
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = server.name,
+                        style = MaterialTheme.typography.titleMedium,
+                    )
+                    Text(
+                        text = server.baseUrl,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Text(
+                        text = "类型: ${server.type.name}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                ServerCardOptionsButton(
+                    onEdit = onEdit,
+                    onDeleteRequested = onDeleteRequested,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ServerCardOptionsButton(
+    onEdit: () -> Unit,
+    onDeleteRequested: () -> Unit,
 ) {
     var expanded by remember { mutableStateOf(false) }
 
@@ -253,6 +395,14 @@ private fun ServerOptionsButton(
                     expanded = false
                     onEdit()
                 },
+            )
+            YanamixDropdownMenuItem(
+                text = "删除",
+                onClick = {
+                    expanded = false
+                    onDeleteRequested()
+                },
+                textColor = MaterialTheme.colorScheme.error,
             )
         }
     }
