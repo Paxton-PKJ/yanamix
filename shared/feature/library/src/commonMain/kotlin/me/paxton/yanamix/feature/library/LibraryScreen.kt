@@ -1,15 +1,8 @@
 package me.paxton.yanamix.feature.library
 
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -19,9 +12,14 @@ import me.paxton.yanamix.domain.media.MediaItem
 import me.paxton.yanamix.domain.id.MediaRef
 import me.paxton.yanamix.ui.foundation.component.MediaPoster
 import me.paxton.yanamix.ui.foundation.component.SectionHeader
+import me.paxton.yanamix.ui.foundation.component.YanamixActionSurface
+import me.paxton.yanamix.ui.foundation.component.YanamixList
+import me.paxton.yanamix.ui.foundation.component.YanamixMediaRail
 import me.paxton.yanamix.ui.foundation.state.EmptyState
 import me.paxton.yanamix.ui.foundation.state.ErrorState
 import me.paxton.yanamix.ui.foundation.state.LoadingState
+import me.paxton.yanamix.ui.foundation.theme.spacingL
+import me.paxton.yanamix.ui.foundation.theme.spacingS
 
 @Composable
 fun LibraryScreen(
@@ -45,15 +43,12 @@ private fun LibraryContent(
     sections: List<LibrarySection>,
     onMediaClick: (MediaRef) -> Unit,
 ) {
-    LazyColumn(
-        modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(bottom = 16.dp),
-    ) {
+    YanamixList {
         item {
             Text(
                 text = "媒体库",
                 style = MaterialTheme.typography.headlineMedium,
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                modifier = Modifier.padding(horizontal = spacingL, vertical = 12.dp),
             )
         }
 
@@ -84,17 +79,22 @@ private fun MediaRow(
             text = "此媒体库中没有内容",
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+            modifier = Modifier.padding(horizontal = spacingL, vertical = 8.dp),
         )
         return
     }
 
-    LazyRow(
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        contentPadding = PaddingValues(horizontal = 16.dp),
+    YanamixMediaRail(
+        horizontalArrangement = Arrangement.spacedBy(spacingS),
     ) {
-        items(items, key = { it.ref.mediaId.value }) { media ->
-            Box(modifier = Modifier.clickable { onMediaClick(media.ref) }) {
+        items(items.size, key = { items[it].ref.mediaId.value }) { index ->
+            val media = items[index]
+            YanamixActionSurface(
+                onClick = { onMediaClick(media.ref) },
+                contentDescription = media.title,
+                color = MaterialTheme.colorScheme.surface,
+                contentPadding = PaddingValues(0.dp),
+            ) {
                 MediaPoster(
                     images = media.images,
                     title = media.title,

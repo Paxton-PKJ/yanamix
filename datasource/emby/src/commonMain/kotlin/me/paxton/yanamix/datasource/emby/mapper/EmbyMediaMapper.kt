@@ -77,6 +77,7 @@ internal fun EmbyBaseItemDto.toMediaDetail(
         externalIds = providerIds.toExternalIds(),
         images = imageTags.toMediaImages(itemId, imageUrlFactory),
         watchedState = userData?.toWatchedState(serverId, userId, mediaId, runTimeTicks.toDuration()),
+        isFavorite = userData?.isFavorite ?: false,
         seasons = seasons,
         episodes = episodes,
     )

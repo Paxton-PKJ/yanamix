@@ -103,6 +103,13 @@ class EmbyDatasourcePlaceholderTest {
     }
 
     @Test
+    fun setFavoriteWithoutTokenReturnsInvalidSession() {
+        val result = runSuspend { datasource.setFavorite(fakeSession(), mediaRef, favorite = true) }
+        assertIs<DatasourceResult.Failure>(result)
+        assertIs<DatasourceError.InvalidSession>(result.error)
+    }
+
+    @Test
     fun playbackWithoutTokenReturnsInvalidSession() {
         val result = runSuspend { datasource.playback(fakeSession(), DatasourcePlaybackRequest(mediaRef)) }
         assertIs<DatasourceResult.Failure>(result)

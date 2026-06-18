@@ -16,6 +16,7 @@ data class MediaDetail(
     val externalIds: Map<ExternalIdSource, String> = emptyMap(),
     val images: List<MediaImage> = emptyList(),
     val watchedState: WatchedState? = null,
+    val isFavorite: Boolean = false,
     val seasons: List<SeasonSummary> = emptyList(),
     val episodes: List<EpisodeSummary> = emptyList(),
 )

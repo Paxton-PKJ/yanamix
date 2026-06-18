@@ -11,6 +11,7 @@ import io.ktor.http.headersOf
 import io.ktor.serialization.kotlinx.json.json
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
@@ -62,6 +63,7 @@ class EmbyDatasourceDetailsTest {
         assertEquals(WatchStatus.InProgress, watchedState.status)
         assertEquals(5, watchedState.position?.position?.inWholeMinutes)
         assertEquals(90, watchedState.position?.duration?.inWholeMinutes)
+        assertFalse(detail.isFavorite)
         assertTrue(requestedUrl.contains("/Users/user-1/Items/movie-1"))
     }
 

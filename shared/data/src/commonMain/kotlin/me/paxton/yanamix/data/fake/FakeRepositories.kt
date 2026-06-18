@@ -293,6 +293,9 @@ class FakeMediaRepository(
         return if (detail != null) DomainResult.Success(detail)
         else DomainResult.Failure(DomainError.NotFound("Media not found: ${ref.mediaId.value}"))
     }
+
+    override suspend fun setFavorite(ref: MediaRef, favorite: Boolean): DomainResult<Unit> =
+        DomainResult.Success(Unit)
 }
 
 class FakePlaybackHistoryRepository(

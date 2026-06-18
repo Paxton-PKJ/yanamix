@@ -87,21 +87,21 @@ rg -n "LazyRow|LazyColumn|LazyVerticalGrid|LazyHorizontalGrid" shared\feature sh
 Material3 交互与容器：
 
 - [x] P3：`shared/app-shell/src/commonMain/kotlin/me/paxton/yanamix/appshell/App.kt:8`、`:9` 的 `NavigationBar` / `NavigationBarItem` 迁移到 `YanamixNavigationScaffold` 或等价导航 wrapper。完成：见 Stage 8 plan v1.6。
-- [ ] P4：`shared/feature/search/src/commonMain/kotlin/me/paxton/yanamix/feature/search/SearchRoute.kt:15` 的 `OutlinedTextField` 迁移到 `YanamixTextField` 或等价 wrapper。
+- [x] P4：`shared/feature/search/src/commonMain/kotlin/me/paxton/yanamix/feature/search/SearchRoute.kt:15` 的 `OutlinedTextField` 迁移到 `YanamixTextField` 或等价 wrapper。完成：见 Stage 8 plan v1.40。
 - [ ] P5：`shared/feature/server-management/src/commonMain/kotlin/me/paxton/yanamix/feature/servermanagement/ServerManagementScreen.kt:14`、`:15`、`:17`、`:19` 的 `AlertDialog` / `Button` / `OutlinedTextField` / `TextButton` 迁移到统一 dialog、button、text field wrapper。
 - [ ] P5：`shared/feature/settings/src/commonMain/kotlin/me/paxton/yanamix/feature/settings/SettingsScreen.kt:13`、`:16`、`:17`、`:19` 的 `AlertDialog` / `RadioButton` / `Switch` / `TextButton` 迁移到统一 settings、selection、dialog wrapper。
 - [ ] P5：`shared/video-player/video-player-ui/src/commonMain/kotlin/me/paxton/yanamix/videoplayer/ui/PlayerUiPlaceholder.kt:19`、`:20` 的 `Slider` / `Surface` 迁移到播放器控制和 surface wrapper。
 
 业务 `.clickable`：
 
-- [ ] P4：`shared/feature/library/src/commonMain/kotlin/me/paxton/yanamix/feature/library/LibraryScreen.kt:97` 的媒体 poster 点击迁移到 `YanamixActionSurface`、media card 或 media rail wrapper。
-- [ ] P4：`shared/feature/search/src/commonMain/kotlin/me/paxton/yanamix/feature/search/SearchRoute.kt:228` 的搜索结果行点击迁移到 list row / action surface wrapper。
+- [x] P4：`shared/feature/library/src/commonMain/kotlin/me/paxton/yanamix/feature/library/LibraryScreen.kt:97` 的媒体 poster 点击迁移到 `YanamixActionSurface`、media card 或 media rail wrapper。完成：见 Stage 8 plan v1.40。
+- [x] P4：`shared/feature/search/src/commonMain/kotlin/me/paxton/yanamix/feature/search/SearchRoute.kt:228` 的搜索结果行点击迁移到 list row / action surface wrapper。完成：见 Stage 8 plan v1.40。
 - [ ] P5：`shared/feature/settings/src/commonMain/kotlin/me/paxton/yanamix/feature/settings/SettingsScreen.kt:100`、`:146`、`:204` 的诊断入口、语言偏好行和语言选项行迁移到 settings row / selection row wrapper。
 
 业务 Lazy 列表与横排：
 
-- [ ] P4：`shared/feature/library/src/commonMain/kotlin/me/paxton/yanamix/feature/library/LibraryScreen.kt:48`、`:92` 的 `LazyColumn` / `LazyRow` 迁移到 `YanamixList` / `YanamixMediaRail` 或等价 wrapper。
-- [ ] P4：`shared/feature/search/src/commonMain/kotlin/me/paxton/yanamix/feature/search/SearchRoute.kt:211` 的 `LazyColumn` 迁移到搜索结果 list wrapper。
+- [x] P4：`shared/feature/library/src/commonMain/kotlin/me/paxton/yanamix/feature/library/LibraryScreen.kt:48`、`:92` 的 `LazyColumn` / `LazyRow` 迁移到 `YanamixList` / `YanamixMediaRail` 或等价 wrapper。完成：见 Stage 8 plan v1.40。
+- [x] P4：`shared/feature/search/src/commonMain/kotlin/me/paxton/yanamix/feature/search/SearchRoute.kt:211` 的 `LazyColumn` 迁移到搜索结果 list wrapper。完成：见 Stage 8 plan v1.40。
 - [ ] P5：`shared/feature/server-management/src/commonMain/kotlin/me/paxton/yanamix/feature/servermanagement/ServerManagementScreen.kt:109` 的 `LazyColumn` 迁移到服务器列表 wrapper。
 
 ## 5. 导航契约范围

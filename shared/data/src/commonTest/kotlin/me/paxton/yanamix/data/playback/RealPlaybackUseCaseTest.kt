@@ -373,6 +373,8 @@ class RealPlaybackUseCaseTest {
             detailsCalls += 1
             return DatasourceResult.Success(detail)
         }
+        override suspend fun setFavorite(session: DatasourceAuthSession, ref: MediaRef, favorite: Boolean): DatasourceResult<Unit> =
+            unsupported()
         override suspend fun playback(
             session: DatasourceAuthSession,
             request: DatasourcePlaybackRequest,

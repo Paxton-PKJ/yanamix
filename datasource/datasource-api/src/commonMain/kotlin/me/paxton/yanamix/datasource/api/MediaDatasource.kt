@@ -32,6 +32,12 @@ interface MediaDatasource {
 
     suspend fun details(session: DatasourceAuthSession, ref: MediaRef): DatasourceResult<MediaDetail>
 
+    suspend fun setFavorite(
+        session: DatasourceAuthSession,
+        ref: MediaRef,
+        favorite: Boolean,
+    ): DatasourceResult<Unit>
+
     suspend fun playback(
         session: DatasourceAuthSession,
         request: DatasourcePlaybackRequest,

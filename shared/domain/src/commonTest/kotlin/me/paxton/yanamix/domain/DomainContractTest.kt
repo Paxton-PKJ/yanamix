@@ -114,5 +114,8 @@ class DomainContractTest {
                     externalIds = mapOf(ExternalIdSource.TMDB to "12345"),
                 ),
             )
+
+        override suspend fun setFavorite(ref: MediaRef, favorite: Boolean): DomainResult<Unit> =
+            DomainResult.Success(Unit)
     }
 }

@@ -1,6 +1,5 @@
 package me.paxton.yanamix.feature.search
 
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -9,10 +8,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
@@ -33,9 +29,14 @@ import me.paxton.yanamix.domain.media.MediaType
 import me.paxton.yanamix.domain.media.SearchQuery
 import me.paxton.yanamix.domain.repository.MediaRepository
 import me.paxton.yanamix.ui.foundation.component.MediaPoster
+import me.paxton.yanamix.ui.foundation.component.YanamixActionSurface
 import me.paxton.yanamix.ui.foundation.component.YanamixButton
+import me.paxton.yanamix.ui.foundation.component.YanamixList
+import me.paxton.yanamix.ui.foundation.component.YanamixTextField
 import me.paxton.yanamix.ui.foundation.state.ErrorState
 import me.paxton.yanamix.ui.foundation.state.LoadingState
+import me.paxton.yanamix.ui.foundation.theme.spacingL
+import me.paxton.yanamix.ui.foundation.theme.spacingS
 
 @Composable
 fun SearchRoute(
@@ -156,21 +157,20 @@ private fun SearchHeader(
     onQueryChange: (String) -> Unit,
     onSearch: () -> Unit,
 ) {
-    Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
+    Column(modifier = Modifier.padding(horizontal = spacingL, vertical = 12.dp)) {
         Text(
             text = "搜索",
             style = MaterialTheme.typography.headlineMedium,
         )
         Row(
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalArrangement = Arrangement.spacedBy(spacingS),
             verticalAlignment = Alignment.CenterVertically,
             modifier = Modifier.fillMaxWidth().padding(top = 12.dp),
         ) {
-            OutlinedTextField(
+            YanamixTextField(
                 value = query,
                 onValueChange = onQueryChange,
-                label = { Text("关键词") },
-                singleLine = true,
+                label = "关键词",
                 modifier = Modifier.weight(1f),
             )
             YanamixButton(
@@ -208,13 +208,11 @@ private fun SearchResults(
     results: List<MediaItem>,
     onMediaClick: (MediaRef) -> Unit,
 ) {
-    LazyColumn(
-        modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
+    YanamixList(
+        verticalArrangement = Arrangement.spacedBy(spacingS),
     ) {
-        items(results, key = { it.ref.mediaId.value }) { media ->
-            SearchResultRow(media = media, onMediaClick = onMediaClick)
+        items(results.size, key = { results[it].ref.mediaId.value }) { index ->
+            SearchResultRow(media = results[index], onMediaClick = onMediaClick)
         }
     }
 }
@@ -224,28 +222,37 @@ private fun SearchResultRow(
     media: MediaItem,
     onMediaClick: (MediaRef) -> Unit,
 ) {
-    Row(
-        modifier = Modifier.fillMaxWidth().clickable { onMediaClick(media.ref) }.padding(vertical = 4.dp),
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-        verticalAlignment = Alignment.CenterVertically,
+    YanamixActionSurface(
+        onClick = { onMediaClick(media.ref) },
+        modifier = Modifier.fillMaxWidth(),
+        contentDescription = media.title,
+        color = MaterialTheme.colorScheme.surface,
+        contentColor = MaterialTheme.colorScheme.onSurface,
+        contentPadding = PaddingValues(spacingS),
     ) {
-        MediaPoster(
-            images = media.images,
-            title = media.title,
-        )
-        Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = media.title,
-                style = MaterialTheme.typography.titleMedium,
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            MediaPoster(
+                images = media.images,
+                title = media.title,
             )
-            Text(
-                text = buildList {
-                    add(media.type.name)
-                    media.productionYear?.let { add(it.toString()) }
-                }.joinToString(" / "),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = media.title,
+                    style = MaterialTheme.typography.titleMedium,
+                )
+                Text(
+                    text = buildList {
+                        add(media.type.name)
+                        media.productionYear?.let { add(it.toString()) }
+                    }.joinToString(" / "),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
         }
     }
 }

@@ -62,6 +62,14 @@ class RealMediaRepository(
         }
     }
 
+    override suspend fun setFavorite(ref: MediaRef, favorite: Boolean): DomainResult<Unit> = withStorageErrorMapping {
+        val session = readSession(ref.serverId) ?: return@withStorageErrorMapping unauthorized(ref.serverId)
+        when (val result = datasource.setFavorite(session, ref, favorite)) {
+            is DatasourceResult.Success -> DomainResult.Success(Unit)
+            is DatasourceResult.Failure -> DomainResult.Failure(result.error.toDomainError())
+        }
+    }
+
     private suspend fun readSession(serverId: ServerId): DatasourceAuthSession? {
         val raw = settingsStore.readString(serversKey) ?: return null
         val record = json.decodeFromString(ServerRecordsDto.serializer(), raw).servers.find { it.id == serverId.value } ?: return null

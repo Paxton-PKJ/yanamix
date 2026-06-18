@@ -17,4 +17,6 @@ interface MediaRepository {
     suspend fun search(query: SearchQuery): DomainResult<List<MediaItem>>
 
     suspend fun details(ref: MediaRef): DomainResult<MediaDetail>
+
+    suspend fun setFavorite(ref: MediaRef, favorite: Boolean): DomainResult<Unit>
 }

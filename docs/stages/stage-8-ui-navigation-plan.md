@@ -997,6 +997,69 @@ Stage 8 当前有效计划是：在 `docs/architecture/01-navigation-map.md` 已
 - TV layout 入口存在，但完整遥控器焦点体验不作为本阶段完成标准。
 - Details 收藏动作具备明确 loading/error/success 表达。
 
+#### 5.5 执行留痕
+
+<!-- v1.40: 记录 P4 核心浏览页面 UI 重构实现结果与验证证据。 -->
+##### v1.40（2026-06-18）
+
+状态：P4 核心浏览页面 UI 重构已完成。范围包含 Library / Search / Details 三个页面的 wrapper 迁移、布局重整、收藏功能全栈落地；未新增 route、未修改顶层目的地、未改变 ADR-0006 导航状态边界。
+
+已完成范围：
+
+- **收藏功能全栈建模**（Stage 8 follow-up）：
+  - domain：`MediaDetail` 新增 `isFavorite: Boolean = false`；`MediaRepository` 新增 `setFavorite(ref, favorite)`。
+  - datasource-api：`MediaDatasource` 新增 `setFavorite(session, ref, favorite)`。
+  - emby：`EmbyEndpoint` 新增 `userFavoriteItem`；`EmbyDatasource` 实现 `POST` / `DELETE /Users/{UserId}/FavoriteItems/{Id}`；`toMediaDetail` mapper 从 `UserData.IsFavorite` 解析。
+  - data：`RealMediaRepository` 实现 `setFavorite`，经 datasource 边界转发；`FakeMediaRepository` 补充空实现。
+  - 同步更新所有受影响的测试 fixture（domain contract、emby placeholder/details、data fake datasource、playback use case、server repository test）。
+  - 收藏请求不经过 UI 层的 `if (emby)` 判断，状态与写入经 domain/data/datasource-api 边界。
+
+- **Library 页面重构**：
+  - `LazyColumn` → `YanamixList`，`LazyRow` → `YanamixMediaRail`。
+  - 媒体卡点击 `.clickable { }` → `YanamixActionSurface`，统一承载点击、enabled、语义描述与后续 focus 入口。
+  - 内边距改用 foundation theme spacing tokens（`spacingL` / `spacingS`）。
+
+- **Search 页面重构**：
+  - `OutlinedTextField` → `YanamixTextField`（搜索输入框）。
+  - `LazyColumn` + `.clickable` 搜索结果行 → `YanamixList` + `YanamixActionSurface`。
+  - 内边距改用 foundation theme spacing tokens。
+
+- **Details 页面重构**：
+  - 布局重组：Hero（poster + 元数据）、操作按钮行（播放 + 收藏）、简介、季/集列表、外部 ID 诊断区。
+  - 播放操作与收藏操作并排呈现为 `YanamixButton` + `YanamixTonalButton`。
+  - 剧集列表按钮 `YanamixActionSurface` 替代 `YanamixButton`，单集长文本适应。
+  - `DetailsStateHolder` 新增 `toggleFavorite()` / `clearFavoriteError()`；`DetailsUiState.Content` 增加 `favoriteError` 字段，错误显式展示不伪装成功。
+  - 外部 ID 区使用 `onSurfaceVariant` 淡化处理，不竞争主要观看路径。
+
+验证：
+
+- Windows Gradle 全平台编译 + 测试：
+  ```powershell
+  $env:JAVA_HOME = "C:\Program Files\Android\Android Studio\jbr"
+  $env:PATH = "${env:JAVA_HOME}\bin;$env:PATH"
+  .\gradlew.bat :shared:ui:foundation:allTests :shared:feature:library:allTests :shared:feature:search:allTests :shared:feature:details:allTests :shared:app-shell:allTests :shared:domain:allTests :shared:data:allTests :datasource:emby:allTests :app:android-mobile:compileDebugKotlin :app:android-tv:compileDebugKotlin :app:desktop:compileKotlin
+  ```
+  结果：`BUILD SUCCESSFUL`。
+
+- 边界扫描：Library / Search / Details feature 模块无残留裸 M3 交互组件 (`OutlinedTextField` / `Button` / `Card` 等)、无 `.clickable` 调用、无裸 `LazyColumn` / `LazyRow`。
+
+- 本轮未新增超时、长度上限、条数上限、重试上限、截断、降级或静默回退逻辑。
+
+证据：
+
+- domain model：`shared/domain/src/commonMain/kotlin/me/paxton/yanamix/domain/media/MediaDetail.kt`
+- repository contract：`shared/domain/src/commonMain/kotlin/me/paxton/yanamix/domain/repository/MediaRepository.kt`
+- datasource contract：`datasource/datasource-api/src/commonMain/kotlin/me/paxton/yanamix/datasource/api/MediaDatasource.kt`
+- emby endpoint：`datasource/emby/src/commonMain/kotlin/me/paxton/yanamix/datasource/emby/http/EmbyEndpoint.kt`
+- emby datasource：`datasource/emby/src/commonMain/kotlin/me/paxton/yanamix/datasource/emby/EmbyDatasource.kt`
+- emby mapper：`datasource/emby/src/commonMain/kotlin/me/paxton/yanamix/datasource/emby/mapper/EmbyMediaMapper.kt`
+- real repository：`shared/data/src/commonMain/kotlin/me/paxton/yanamix/data/media/RealMediaRepository.kt`
+- Library screen：`shared/feature/library/src/commonMain/kotlin/me/paxton/yanamix/feature/library/LibraryScreen.kt`
+- Search screen：`shared/feature/search/src/commonMain/kotlin/me/paxton/yanamix/feature/search/SearchRoute.kt`
+- Details screen：`shared/feature/details/src/commonMain/kotlin/me/paxton/yanamix/feature/details/DetailsScreen.kt`
+- Details state holder：`shared/feature/details/src/commonMain/kotlin/me/paxton/yanamix/feature/details/DetailsStateHolder.kt`
+- Details UI state：`shared/feature/details/src/commonMain/kotlin/me/paxton/yanamix/feature/details/DetailsUiState.kt`
+
 ### 5.6 P5：管理、设置、诊断和播放器控制 UI 重构
 
 任务：

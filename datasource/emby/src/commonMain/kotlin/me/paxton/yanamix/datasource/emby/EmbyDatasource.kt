@@ -30,6 +30,7 @@ import me.paxton.yanamix.datasource.emby.http.EmbyQueryParameter
 import me.paxton.yanamix.datasource.emby.http.EmbyRequest
 import me.paxton.yanamix.datasource.emby.http.EmbyUnauthorizedStrategy
 import me.paxton.yanamix.datasource.emby.http.get
+import me.paxton.yanamix.datasource.emby.http.delete
 import me.paxton.yanamix.datasource.emby.http.post
 import me.paxton.yanamix.datasource.emby.mapper.imageUrl
 import me.paxton.yanamix.datasource.emby.mapper.toLibrarySummary
@@ -237,6 +238,32 @@ internal class EmbyDatasource(
 
     override suspend fun details(session: DatasourceAuthSession, ref: MediaRef): DatasourceResult<MediaDetail> =
         loadDetails(session, ref)
+
+    override suspend fun setFavorite(
+        session: DatasourceAuthSession,
+        ref: MediaRef,
+        favorite: Boolean,
+    ): DatasourceResult<Unit> {
+        val context = authContext(session) ?: return missingTokenFailure()
+        val client = clientFactory(session.serverUrl, clientProfile, logger)
+        return if (favorite) {
+            client.sendUnit(
+                request = EmbyRequest.post(
+                    endpoint = EmbyEndpoint.userFavoriteItem(session.user.id.value, ref.mediaId.value),
+                    unauthorizedStrategy = EmbyUnauthorizedStrategy.InvalidSession,
+                ),
+                authContext = context,
+            )
+        } else {
+            client.sendUnit(
+                request = EmbyRequest.delete(
+                    endpoint = EmbyEndpoint.userFavoriteItem(session.user.id.value, ref.mediaId.value),
+                    unauthorizedStrategy = EmbyUnauthorizedStrategy.InvalidSession,
+                ),
+                authContext = context,
+            )
+        }
+    }
 
     override suspend fun playback(
         session: DatasourceAuthSession,

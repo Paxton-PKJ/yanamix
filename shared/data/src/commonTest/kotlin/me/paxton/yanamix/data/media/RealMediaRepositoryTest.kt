@@ -156,6 +156,8 @@ class RealMediaRepositoryTest {
                 type = MediaType.Movie,
             ),
         )
+        override suspend fun setFavorite(session: DatasourceAuthSession, ref: MediaRef, favorite: Boolean): DatasourceResult<Unit> =
+            DatasourceResult.Success(Unit)
         override suspend fun playback(
             session: DatasourceAuthSession,
             request: DatasourcePlaybackRequest,

@@ -25,6 +25,8 @@ fun DetailsRoute(
         state = state,
         onRetry = { holder.retry() },
         onPlay = onPlay,
+        onToggleFavorite = { holder.toggleFavorite() },
+        onClearFavoriteError = { holder.clearFavoriteError() },
         onBack = onBack,
     )
 }

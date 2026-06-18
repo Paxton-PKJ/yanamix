@@ -1,9 +1,11 @@
 package me.paxton.yanamix.feature.details
 
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
@@ -13,15 +15,21 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import me.paxton.yanamix.domain.media.MediaDetail
 import me.paxton.yanamix.domain.id.MediaRef
 import me.paxton.yanamix.domain.media.MediaType
 import me.paxton.yanamix.ui.foundation.component.MediaPoster
+import me.paxton.yanamix.ui.foundation.component.YanamixActionSurface
 import me.paxton.yanamix.ui.foundation.component.YanamixButton
+import me.paxton.yanamix.ui.foundation.component.YanamixTonalButton
 import me.paxton.yanamix.ui.foundation.state.ErrorState
 import me.paxton.yanamix.ui.foundation.state.LoadingState
+import me.paxton.yanamix.ui.foundation.theme.spacingL
+import me.paxton.yanamix.ui.foundation.theme.spacingM
+import me.paxton.yanamix.ui.foundation.theme.spacingS
 import kotlin.time.Duration
 
 @Composable
@@ -29,6 +37,8 @@ fun DetailsScreen(
     state: DetailsUiState,
     onRetry: () -> Unit,
     onPlay: (MediaRef, Boolean) -> Unit,
+    onToggleFavorite: () -> Unit,
+    onClearFavoriteError: () -> Unit,
     onBack: () -> Unit,
 ) {
     when (state) {
@@ -36,7 +46,10 @@ fun DetailsScreen(
         is DetailsUiState.Error -> ErrorState(message = state.message, onRetry = onRetry)
         is DetailsUiState.Content -> DetailsContent(
             detail = state.detail,
+            favoriteError = state.favoriteError,
             onPlay = onPlay,
+            onToggleFavorite = onToggleFavorite,
+            onClearFavoriteError = onClearFavoriteError,
             onBack = onBack,
         )
     }
@@ -45,20 +58,23 @@ fun DetailsScreen(
 @Composable
 private fun DetailsContent(
     detail: MediaDetail,
+    favoriteError: String?,
     onPlay: (MediaRef, Boolean) -> Unit,
+    onToggleFavorite: () -> Unit,
+    onClearFavoriteError: () -> Unit,
     onBack: () -> Unit,
 ) {
     Column(
-        modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
+        modifier = Modifier.verticalScroll(rememberScrollState()),
     ) {
-        Row(modifier = Modifier.padding(16.dp)) {
+        // Hero area: poster + metadata side by side
+        Row(modifier = Modifier.padding(spacingL)) {
             MediaPoster(
                 images = detail.images,
                 title = "",
-                modifier = Modifier,
             )
 
-            Spacer(Modifier.width(16.dp))
+            Spacer(Modifier.width(spacingL))
 
             Column(modifier = Modifier.weight(1f)) {
                 Text(
@@ -90,9 +106,11 @@ private fun DetailsContent(
             }
         }
 
-        Spacer(Modifier.height(8.dp))
-
-        Row(modifier = Modifier.padding(horizontal = 16.dp)) {
+        // Action buttons: Play + Favorite
+        Row(
+            modifier = Modifier.padding(horizontal = spacingL),
+            horizontalArrangement = Arrangement.spacedBy(spacingS),
+        ) {
             val playbackRef = detail.primaryPlaybackRef()
             YanamixButton(
                 text = detail.primaryPlaybackButtonText(),
@@ -100,75 +118,110 @@ private fun DetailsContent(
                 modifier = Modifier.weight(1f),
                 enabled = playbackRef != null,
             )
+
+            YanamixTonalButton(
+                text = if (detail.isFavorite) "已收藏" else "收藏",
+                onClick = onToggleFavorite,
+                modifier = Modifier.weight(1f),
+            )
         }
 
+        // Favorite error feedback
+        if (favoriteError != null) {
+            Text(
+                text = favoriteError,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.error,
+                modifier = Modifier.padding(horizontal = spacingL, vertical = spacingS),
+            )
+        }
+
+        // Overview
         detail.overview?.let { overview ->
-            Spacer(Modifier.height(16.dp))
+            Spacer(Modifier.height(spacingM))
             Text(
                 text = "简介",
                 style = MaterialTheme.typography.titleMedium,
-                modifier = Modifier.padding(horizontal = 16.dp),
+                modifier = Modifier.padding(horizontal = spacingL),
             )
             Text(
                 text = overview,
                 style = MaterialTheme.typography.bodyMedium,
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+                modifier = Modifier.padding(horizontal = spacingL, vertical = 4.dp),
             )
         }
 
-        if (detail.externalIds.isNotEmpty()) {
-            Spacer(Modifier.height(16.dp))
-            HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp))
-            Spacer(Modifier.height(8.dp))
-            Text(
-                text = "外部 ID",
-                style = MaterialTheme.typography.titleMedium,
-                modifier = Modifier.padding(horizontal = 16.dp),
-            )
-            detail.externalIds.forEach { (source, id) ->
-                Text(
-                    text = "${source.name}: $id",
-                    style = MaterialTheme.typography.bodySmall,
-                    modifier = Modifier.padding(horizontal = 16.dp),
-                )
-            }
-        }
-
+        // Seasons (Series only)
         if (detail.type == MediaType.Series && detail.seasons.isNotEmpty()) {
-            Spacer(Modifier.height(16.dp))
-            HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp))
-            Spacer(Modifier.height(8.dp))
+            Spacer(Modifier.height(spacingM))
+            HorizontalDivider(modifier = Modifier.padding(horizontal = spacingL))
+            Spacer(Modifier.height(spacingS))
             Text(
                 text = "季",
                 style = MaterialTheme.typography.titleMedium,
-                modifier = Modifier.padding(horizontal = 16.dp),
+                modifier = Modifier.padding(horizontal = spacingL),
             )
             detail.seasons.forEach { season ->
                 Text(
                     text = "${season.title}（${season.episodeCount ?: "?"} 集）",
                     style = MaterialTheme.typography.bodyMedium,
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp),
+                    modifier = Modifier.padding(horizontal = spacingL, vertical = 2.dp),
                 )
             }
         }
 
+        // Episodes (Series only)
         if (detail.type == MediaType.Series && detail.episodes.isNotEmpty()) {
-            Spacer(Modifier.height(16.dp))
-            HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp))
-            Spacer(Modifier.height(8.dp))
+            Spacer(Modifier.height(spacingM))
+            HorizontalDivider(modifier = Modifier.padding(horizontal = spacingL))
+            Spacer(Modifier.height(spacingS))
             Text(
                 text = "集",
                 style = MaterialTheme.typography.titleMedium,
-                modifier = Modifier.padding(horizontal = 16.dp),
+                modifier = Modifier.padding(horizontal = spacingL),
             )
             detail.episodes.forEach { episode ->
                 val season = episode.seasonNumber?.let { "S$it" }.orEmpty()
                 val number = episode.episodeNumber?.let { "E$it" }.orEmpty()
                 val runtime = episode.runtime?.let { " · ${it.formatClock()}" }.orEmpty()
-                YanamixButton(
-                    text = listOf(season, number).filter { it.isNotBlank() }.joinToString(" ") + " ${episode.title}$runtime",
+                val label = listOf(season, number).filter { it.isNotBlank() }.joinToString(" ") +
+                    " ${episode.title}$runtime"
+                YanamixActionSurface(
                     onClick = { onPlay(MediaRef(detail.ref.serverId, episode.id), false) },
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp),
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = spacingL, vertical = 2.dp),
+                    contentDescription = label,
+                    color = MaterialTheme.colorScheme.surfaceVariant,
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(
+                            text = label,
+                            style = MaterialTheme.typography.bodyMedium,
+                        )
+                    }
+                }
+            }
+        }
+
+        // External IDs (diagnostic, low priority)
+        if (detail.externalIds.isNotEmpty()) {
+            Spacer(Modifier.height(spacingM))
+            HorizontalDivider(modifier = Modifier.padding(horizontal = spacingL))
+            Spacer(Modifier.height(spacingS))
+            Text(
+                text = "外部 ID",
+                style = MaterialTheme.typography.titleMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(horizontal = spacingL),
+            )
+            detail.externalIds.forEach { (source, id) ->
+                Text(
+                    text = "${source.name}: $id",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = spacingL),
                 )
             }
         }
