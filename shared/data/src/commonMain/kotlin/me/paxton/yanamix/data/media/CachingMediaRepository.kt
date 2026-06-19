@@ -1,0 +1,270 @@
+package me.paxton.yanamix.data.media
+
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.launch
+import kotlinx.serialization.json.Json
+import me.paxton.yanamix.data.cache.YanamixCache
+import me.paxton.yanamix.data.cache.currentEpochMs
+import me.paxton.yanamix.data.cache.toDomain
+import me.paxton.yanamix.data.server.RealServerRepository
+import me.paxton.yanamix.data.toDomainError
+import me.paxton.yanamix.datasource.api.DatasourceAuthSession
+import me.paxton.yanamix.datasource.api.DatasourceAuthState
+import me.paxton.yanamix.datasource.api.DatasourceResult
+import me.paxton.yanamix.datasource.api.DatasourceUser
+import me.paxton.yanamix.datasource.api.MediaDatasource
+import me.paxton.yanamix.domain.error.DomainError
+import me.paxton.yanamix.domain.error.DomainResult
+import me.paxton.yanamix.domain.id.MediaRef
+import me.paxton.yanamix.domain.id.ServerId
+import me.paxton.yanamix.domain.id.UserId
+import me.paxton.yanamix.domain.media.CachePolicy
+import me.paxton.yanamix.domain.media.LibraryQuery
+import me.paxton.yanamix.domain.media.LibrarySummary
+import me.paxton.yanamix.domain.media.MediaDetail
+import me.paxton.yanamix.domain.media.MediaItem
+import me.paxton.yanamix.domain.media.MediaQuery
+import me.paxton.yanamix.domain.media.SearchQuery
+import me.paxton.yanamix.domain.repository.MediaRepository
+import me.paxton.yanamix.platform.api.storage.SettingsStore
+import me.paxton.yanamix.platform.api.storage.TokenStore
+
+class CachingMediaRepository(
+    private val datasource: MediaDatasource,
+    private val cache: YanamixCache,
+    private val settingsStore: SettingsStore,
+    private val tokenStore: TokenStore,
+    private val refreshScope: CoroutineScope,
+    private val clock: () -> Long = { currentEpochMs() },
+    private val cacheMaxAgeMs: Long = 12 * 60 * 60 * 1000L,
+) : MediaRepository {
+
+    override suspend fun libraries(query: LibraryQuery): DomainResult<List<LibrarySummary>> = withStorageErrorMapping {
+        if (query.cachePolicy == CachePolicy.ForceRefresh) {
+            return@withStorageErrorMapping refreshLibraries(query)
+        }
+        val cached = readCachedLibraries(query.serverId)
+        if (cached != null) {
+            if (isStale("libraries:${query.serverId.value}")) {
+                refreshScope.launch { refreshLibraries(query) }
+            }
+            return@withStorageErrorMapping DomainResult.Success(cached)
+        }
+        refreshLibraries(query)
+    }
+
+    override suspend fun latest(query: MediaQuery): DomainResult<List<MediaItem>> = withStorageErrorMapping {
+        val cacheKey = "latest:${query.serverId.value}"
+        if (query.cachePolicy == CachePolicy.ForceRefresh) {
+            return@withStorageErrorMapping refreshLatest(query, cacheKey)
+        }
+        val cached = readCachedItems(query.serverId, cacheKey)
+        if (cached != null) {
+            if (isStale(cacheKey)) {
+                refreshScope.launch { refreshLatest(query, cacheKey) }
+            }
+            return@withStorageErrorMapping DomainResult.Success(cached)
+        }
+        refreshLatest(query, cacheKey)
+    }
+
+    override suspend fun browse(query: MediaQuery): DomainResult<List<MediaItem>> = withStorageErrorMapping {
+        val cacheKey = "browse:${query.serverId.value}:${query.libraryId?.value.orEmpty()}"
+        if (query.cachePolicy == CachePolicy.ForceRefresh) {
+            return@withStorageErrorMapping refreshBrowse(query, cacheKey)
+        }
+        val cached = readCachedItems(query.serverId, cacheKey)
+        if (cached != null) {
+            if (isStale(cacheKey)) {
+                refreshScope.launch { refreshBrowse(query, cacheKey) }
+            }
+            return@withStorageErrorMapping DomainResult.Success(cached)
+        }
+        refreshBrowse(query, cacheKey)
+    }
+
+    override suspend fun search(query: SearchQuery): DomainResult<List<MediaItem>> = withStorageErrorMapping {
+        val session = readSession(query.serverId) ?: return@withStorageErrorMapping unauthorized(query.serverId)
+        when (val result = datasource.search(session, query)) {
+            is DatasourceResult.Success -> DomainResult.Success(result.value.items)
+            is DatasourceResult.Failure -> DomainResult.Failure(result.error.toDomainError())
+        }
+    }
+
+    override suspend fun details(ref: MediaRef): DomainResult<MediaDetail> = withStorageErrorMapping {
+        val session = readSession(ref.serverId) ?: return@withStorageErrorMapping unauthorized(ref.serverId)
+        when (val result = datasource.details(session, ref)) {
+            is DatasourceResult.Success -> DomainResult.Success(result.value)
+            is DatasourceResult.Failure -> DomainResult.Failure(result.error.toDomainError())
+        }
+    }
+
+    override suspend fun setFavorite(ref: MediaRef, favorite: Boolean): DomainResult<Unit> = withStorageErrorMapping {
+        val session = readSession(ref.serverId) ?: return@withStorageErrorMapping unauthorized(ref.serverId)
+        when (val result = datasource.setFavorite(session, ref, favorite)) {
+            is DatasourceResult.Success -> DomainResult.Success(Unit)
+            is DatasourceResult.Failure -> DomainResult.Failure(result.error.toDomainError())
+        }
+    }
+
+    // --- Cache read helpers ---
+
+    private fun isStale(cacheKey: String): Boolean {
+        val metadata = cache.cacheMetadataQueries.selectByKey(cacheKey).executeAsOneOrNull()
+            ?: return true
+        return (clock() - metadata.last_refresh_epoch_ms) > cacheMaxAgeMs
+    }
+
+    private fun readCachedLibraries(serverId: ServerId): List<LibrarySummary>? {
+        val rows = cache.cachedLibraryQueries.selectByServer(serverId.value).executeAsList()
+        if (rows.isEmpty()) return null
+        return rows.map { it.toDomain() }
+    }
+
+    private fun readCachedItems(serverId: ServerId, cacheKey: String): List<MediaItem>? {
+        val refs = cache.cachedQueryResultQueries.selectByKey(cacheKey).executeAsList()
+        if (refs.isEmpty()) return null
+        val mediaIds = refs.map { it.media_id }
+        val items = cache.cachedMediaItemQueries.selectByIds(serverId.value, mediaIds).executeAsList()
+        if (items.isEmpty()) return null
+        val allImages = cache.cachedMediaImageQueries.selectByMediaIds(serverId.value, mediaIds).executeAsList()
+        val imagesByMedia = allImages.groupBy { it.media_id }
+        val itemsById = items.associateBy { it.media_id }
+        return refs.mapNotNull { ref ->
+            val item = itemsById[ref.media_id] ?: return@mapNotNull null
+            item.toDomain(imagesByMedia[ref.media_id].orEmpty())
+        }
+    }
+
+    // --- Cache write + network refresh ---
+
+    private suspend fun refreshLibraries(query: LibraryQuery): DomainResult<List<LibrarySummary>> {
+        val session = readSession(query.serverId) ?: return unauthorized(query.serverId)
+        return when (val result = datasource.libraries(session, query)) {
+            is DatasourceResult.Success -> {
+                writeCachedLibraries(query.serverId, result.value)
+                DomainResult.Success(result.value)
+            }
+            is DatasourceResult.Failure -> DomainResult.Failure(result.error.toDomainError())
+        }
+    }
+
+    private suspend fun refreshLatest(query: MediaQuery, cacheKey: String): DomainResult<List<MediaItem>> {
+        val session = readSession(query.serverId) ?: return unauthorized(query.serverId)
+        return when (val result = datasource.latest(session, query)) {
+            is DatasourceResult.Success -> {
+                writeCachedItems(query.serverId, cacheKey, result.value.items)
+                DomainResult.Success(result.value.items)
+            }
+            is DatasourceResult.Failure -> DomainResult.Failure(result.error.toDomainError())
+        }
+    }
+
+    private suspend fun refreshBrowse(query: MediaQuery, cacheKey: String): DomainResult<List<MediaItem>> {
+        val session = readSession(query.serverId) ?: return unauthorized(query.serverId)
+        return when (val result = datasource.browse(session, query)) {
+            is DatasourceResult.Success -> {
+                writeCachedItems(query.serverId, cacheKey, result.value.items)
+                DomainResult.Success(result.value.items)
+            }
+            is DatasourceResult.Failure -> DomainResult.Failure(result.error.toDomainError())
+        }
+    }
+
+    private fun writeCachedLibraries(serverId: ServerId, libraries: List<LibrarySummary>) {
+        val now = clock()
+        cache.transaction {
+            libraries.forEach { lib ->
+                cache.cachedLibraryQueries.insertOrReplace(
+                    server_id = serverId.value,
+                    library_id = lib.id.value,
+                    name = lib.name,
+                    supported_types = lib.supportedTypes.joinToString(",") { it.name },
+                    cached_at_epoch_ms = now,
+                )
+            }
+            cache.cacheMetadataQueries.upsert(
+                cache_key = "libraries:${serverId.value}",
+                server_id = serverId.value,
+                last_refresh_epoch_ms = now,
+            )
+        }
+    }
+
+    private fun writeCachedItems(serverId: ServerId, cacheKey: String, items: List<MediaItem>) {
+        val now = clock()
+        cache.transaction {
+            cache.cachedQueryResultQueries.deleteByCacheKey(cacheKey)
+            items.forEachIndexed { index, item ->
+                cache.cachedMediaItemQueries.insertOrReplace(
+                    server_id = serverId.value,
+                    media_id = item.ref.mediaId.value,
+                    title = item.title,
+                    type = item.type.name,
+                    library_id = item.libraryId?.value,
+                    overview = item.overview,
+                    runtime_ms = item.runtime?.inWholeMilliseconds,
+                    production_year = item.productionYear?.toLong(),
+                    cached_at_epoch_ms = now,
+                )
+                item.images.forEach { image ->
+                    cache.cachedMediaImageQueries.insertOrReplace(
+                        server_id = serverId.value,
+                        media_id = item.ref.mediaId.value,
+                        url = image.url,
+                        kind = image.kind.name,
+                    )
+                }
+                cache.cachedQueryResultQueries.insertOrReplace(
+                    cache_key = cacheKey,
+                    media_id = item.ref.mediaId.value,
+                    server_id = serverId.value,
+                    position = index.toLong(),
+                )
+            }
+            cache.cacheMetadataQueries.upsert(
+                cache_key = cacheKey,
+                server_id = serverId.value,
+                last_refresh_epoch_ms = now,
+            )
+        }
+    }
+
+    // --- Session resolution (same as old RealMediaRepository) ---
+
+    private suspend fun readSession(serverId: ServerId): DatasourceAuthSession? {
+        val raw = settingsStore.readString(serversKey) ?: return null
+        val record = json.decodeFromString(ServerRecordsDto.serializer(), raw).servers.find { it.id == serverId.value } ?: return null
+        val session = record.session ?: return null
+        val token = tokenStore.read(RealServerRepository.tokenKey(serverId)) ?: return null
+        return DatasourceAuthSession(
+            sessionId = session.sessionId,
+            serverId = serverId,
+            serverUrl = record.baseUrl,
+            user = DatasourceUser(
+                id = UserId(session.userId),
+                displayName = session.userName,
+            ),
+            authState = DatasourceAuthState.Authenticated,
+            accessToken = token,
+        )
+    }
+
+    private suspend inline fun <T> withStorageErrorMapping(block: suspend () -> DomainResult<T>): DomainResult<T> = try {
+        block()
+    } catch (error: Throwable) {
+        DomainResult.Failure(DomainError.ExternalFailure("Media repository storage failure.", error.message))
+    }
+
+    private fun <T> unauthorized(serverId: ServerId): DomainResult<T> =
+        DomainResult.Failure(DomainError.Unauthorized("No active Emby session for server: ${serverId.value}"))
+
+    private companion object {
+        const val serversKey = "emby.servers"
+
+        val json = Json {
+            ignoreUnknownKeys = true
+            encodeDefaults = false
+        }
+    }
+}

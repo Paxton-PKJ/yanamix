@@ -23,10 +23,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import me.paxton.yanamix.appshell.di.platformFakeModule
+import me.paxton.yanamix.appshell.image.createImageHttpClient
 import me.paxton.yanamix.appshell.navigation.AppNavigationState
 import me.paxton.yanamix.appshell.route.AppRoute
 import me.paxton.yanamix.data.dataFakeModule
 import me.paxton.yanamix.data.dataRealServerModule
+import me.paxton.yanamix.data.image.ServerTokenResolver
 import me.paxton.yanamix.data.playback.PlaybackUseCase
 import me.paxton.yanamix.domain.error.DomainResult
 import me.paxton.yanamix.domain.repository.MediaRepository
@@ -45,6 +47,13 @@ import me.paxton.yanamix.feature.settings.SettingsRoute
 import me.paxton.yanamix.platform.api.PlatformServices
 import me.paxton.yanamix.platform.api.network.NetworkState
 import me.paxton.yanamix.platform.api.storage.SettingsStore
+import coil3.ImageLoader
+import coil3.compose.setSingletonImageLoaderFactory
+import coil3.disk.DiskCache
+import coil3.memory.MemoryCache
+import coil3.network.ktor3.KtorNetworkFetcherFactory
+import okio.FileSystem
+import okio.Path.Companion.toPath
 import me.paxton.yanamix.ui.adaptive.AdaptiveScaffold
 import me.paxton.yanamix.ui.adaptive.AdaptiveLayoutSize
 import me.paxton.yanamix.ui.adaptive.InputMode
@@ -217,6 +226,29 @@ private fun AppShell(
     val platformServices = koinInject<PlatformServices>()
     val networkState by platformServices.networkMonitor.state.collectAsState()
     val appScope = rememberCoroutineScope()
+
+    val tokenResolver = koinInject<ServerTokenResolver>()
+    val cacheDir = platformServices.fileSystem.directories.cache.value
+    setSingletonImageLoaderFactory { context ->
+        val imageHttpClient = createImageHttpClient(tokenResolver)
+        ImageLoader.Builder(context)
+            .components {
+                add(KtorNetworkFetcherFactory(httpClient = imageHttpClient))
+            }
+            .memoryCache {
+                MemoryCache.Builder()
+                    .maxSizePercent(context, 0.25)
+                    .build()
+            }
+            .diskCache {
+                DiskCache.Builder()
+                    .directory("$cacheDir/images".toPath())
+                    .fileSystem(FileSystem.SYSTEM)
+                    .maxSizeBytes(512L * 1024 * 1024)
+                    .build()
+            }
+            .build()
+    }
 
     val windowSizeClass = LocalWindowSizeClass.current
     val layoutProfile = LocalLayoutProfile.current

@@ -1,0 +1,22 @@
+CREATE TABLE CachedQueryResult (
+    cache_key TEXT NOT NULL,
+    media_id TEXT NOT NULL,
+    server_id TEXT NOT NULL,
+    position INTEGER NOT NULL,
+    PRIMARY KEY (cache_key, media_id, server_id)
+);
+
+selectByKey:
+SELECT media_id, server_id FROM CachedQueryResult
+WHERE cache_key = ?
+ORDER BY position ASC;
+
+insertOrReplace:
+INSERT OR REPLACE INTO CachedQueryResult (cache_key, media_id, server_id, position)
+VALUES (?, ?, ?, ?);
+
+deleteByCacheKey:
+DELETE FROM CachedQueryResult WHERE cache_key = ?;
+
+deleteByServer:
+DELETE FROM CachedQueryResult WHERE server_id = ?;

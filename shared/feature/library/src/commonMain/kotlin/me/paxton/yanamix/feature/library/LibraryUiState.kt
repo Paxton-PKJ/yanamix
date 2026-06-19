@@ -13,6 +13,7 @@ sealed interface LibraryUiState {
     data class Content(
         val latestItems: List<MediaItem>,
         val sections: List<LibrarySection>,
+        val isRefreshing: Boolean = false,
     ) : LibraryUiState
     data object Empty : LibraryUiState
     data class Error(val message: String) : LibraryUiState

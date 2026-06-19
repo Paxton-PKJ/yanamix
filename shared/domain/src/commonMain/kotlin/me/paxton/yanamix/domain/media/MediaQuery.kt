@@ -9,4 +9,5 @@ data class MediaQuery(
     val mediaTypes: Set<MediaType> = emptySet(),
     val sort: MediaSort? = null,
     val page: PageRequest = PageRequest(),
+    val cachePolicy: CachePolicy = CachePolicy.Default,
 )

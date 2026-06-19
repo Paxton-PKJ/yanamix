@@ -1,7 +1,5 @@
 package me.paxton.yanamix.data.media
 
-import kotlinx.serialization.SerialName
-import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import me.paxton.yanamix.data.server.RealServerRepository
 import me.paxton.yanamix.data.toDomainError
@@ -114,22 +112,3 @@ class RealMediaRepository(
         }
     }
 }
-
-@Serializable
-private data class ServerRecordsDto(
-    @SerialName("servers") val servers: List<ServerRecordDto> = emptyList(),
-)
-
-@Serializable
-private data class ServerRecordDto(
-    @SerialName("id") val id: String,
-    @SerialName("baseUrl") val baseUrl: String,
-    @SerialName("session") val session: SessionRecordDto? = null,
-)
-
-@Serializable
-private data class SessionRecordDto(
-    @SerialName("sessionId") val sessionId: String,
-    @SerialName("userId") val userId: String,
-    @SerialName("userName") val userName: String,
-)

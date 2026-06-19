@@ -7,6 +7,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import me.paxton.yanamix.domain.error.DomainResult
 import me.paxton.yanamix.domain.id.ServerId
+import me.paxton.yanamix.domain.media.CachePolicy
 import me.paxton.yanamix.domain.media.LibraryQuery
 import me.paxton.yanamix.domain.media.MediaQuery
 import me.paxton.yanamix.domain.media.MediaSort
@@ -25,29 +26,35 @@ class LibraryStateHolder(
     val state: StateFlow<LibraryUiState> = _state.asStateFlow()
 
     init {
-        scope.launch { load() }
+        scope.launch { load(CachePolicy.Default) }
     }
 
     fun retry() {
-        scope.launch { load() }
+        scope.launch {
+            val current = _state.value
+            if (current is LibraryUiState.Content) {
+                _state.value = current.copy(isRefreshing = true)
+            }
+            load(CachePolicy.ForceRefresh)
+        }
     }
 
-    private suspend fun load() {
-        _state.value = LibraryUiState.Loading
+    private suspend fun load(cachePolicy: CachePolicy) {
+        if (_state.value !is LibraryUiState.Content) {
+            _state.value = LibraryUiState.Loading
+        }
 
-        // Fetch latest items for the recommendation carousel.
-        // If latest fails, we still build library sections; the carousel
-        // will simply have zero recommendations without blocking the page.
         val latestItemsResult = mediaRepo.latest(
             MediaQuery(
                 serverId = serverId,
                 mediaTypes = setOf(MediaType.Movie, MediaType.Series),
                 page = PageRequest(limit = 15),
+                cachePolicy = cachePolicy,
             ),
         )
         val latestItems = (latestItemsResult as? DomainResult.Success)?.value.orEmpty()
 
-        val libsResult = mediaRepo.libraries(LibraryQuery(serverId))
+        val libsResult = mediaRepo.libraries(LibraryQuery(serverId, cachePolicy = cachePolicy))
         val libraries = when (libsResult) {
             is DomainResult.Success -> libsResult.value
             is DomainResult.Failure -> {
@@ -68,8 +75,8 @@ class LibraryStateHolder(
                     libraryId = lib.id,
                     mediaTypes = setOf(MediaType.Movie, MediaType.Series),
                     sort = MediaSort(MediaSortField.CreatedAt, SortDirection.Descending),
-                    // Product requirement: category previews show the latest 15 movie/series root items only.
                     page = PageRequest(limit = 15),
+                    cachePolicy = cachePolicy,
                 ),
             )
             val items = when (itemsResult) {

@@ -1,0 +1,24 @@
+CREATE TABLE CachedMediaItem (
+    server_id TEXT NOT NULL,
+    media_id TEXT NOT NULL,
+    title TEXT NOT NULL,
+    type TEXT NOT NULL,
+    library_id TEXT,
+    overview TEXT,
+    runtime_ms INTEGER,
+    production_year INTEGER,
+    cached_at_epoch_ms INTEGER NOT NULL,
+    PRIMARY KEY (server_id, media_id)
+);
+
+selectByIds:
+SELECT * FROM CachedMediaItem WHERE server_id = ? AND media_id IN ?;
+
+insertOrReplace:
+INSERT OR REPLACE INTO CachedMediaItem (
+    server_id, media_id, title, type, library_id, overview,
+    runtime_ms, production_year, cached_at_epoch_ms
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?);
+
+deleteByServer:
+DELETE FROM CachedMediaItem WHERE server_id = ?;

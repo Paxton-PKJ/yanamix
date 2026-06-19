@@ -1,6 +1,7 @@
 plugins {
     id("yanamix.kotlin.multiplatform")
     id("yanamix.serialization")
+    alias(libs.plugins.sqldelight)
 }
 
 kotlin {
@@ -20,11 +21,28 @@ kotlin {
             implementation(projects.shared.videoPlayer.videoPlayerApi)
             implementation(libs.kotlinx.serialization.json)
             implementation(libs.koin.core)
+            implementation(libs.sqldelight.coroutines)
+        }
+        androidMain.dependencies {
+            implementation(libs.sqldelight.driver.android)
+        }
+        getByName("desktopMain") {
+            dependencies {
+                implementation(libs.sqldelight.driver.jvm)
+            }
         }
         commonTest.dependencies {
             implementation(libs.kotlin.test)
             implementation(libs.kotlinx.coroutines.test)
             implementation(projects.shared.playback.playbackTesting)
+        }
+    }
+}
+
+sqldelight {
+    databases {
+        create("YanamixCache") {
+            packageName.set("me.paxton.yanamix.data.cache")
         }
     }
 }

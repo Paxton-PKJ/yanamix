@@ -1,11 +1,17 @@
 package me.paxton.yanamix.data
 
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import me.paxton.yanamix.data.cache.YanamixCache
+import me.paxton.yanamix.data.cache.createCacheDriver
 import me.paxton.yanamix.data.fake.FakeMediaRepository
 import me.paxton.yanamix.data.fake.FakePlaybackHistoryRepository
 import me.paxton.yanamix.data.fake.FakeServerRepository
+import me.paxton.yanamix.data.image.ServerTokenResolver
+import me.paxton.yanamix.data.media.CachingMediaRepository
 import me.paxton.yanamix.data.media.FakeMediaUserDataUseCase
 import me.paxton.yanamix.data.media.MediaUserDataUseCase
-import me.paxton.yanamix.data.media.RealMediaRepository
 import me.paxton.yanamix.data.media.RealMediaUserDataUseCase
 import me.paxton.yanamix.data.playback.FakePlaybackUseCase
 import me.paxton.yanamix.data.playback.PlaybackUseCase
@@ -40,6 +46,18 @@ val dataRealServerModule = module {
     single { DefaultPlaybackResolver() } bind PlaybackResolver::class
     single { DefaultPlaybackSessionManager() } bind PlaybackSessionManager::class
     single {
+        val platformServices = get<me.paxton.yanamix.platform.api.PlatformServices>()
+        val cacheDir = platformServices.fileSystem.directories.cache.value
+        val driver = createCacheDriver(cacheDir)
+        YanamixCache(driver)
+    }
+    single {
+        ServerTokenResolver(
+            settingsStore = get<SettingsStore>(),
+            tokenStore = get<TokenStore>(),
+        )
+    }
+    single {
         RealServerRepository(
             datasource = get(),
             settingsStore = get<SettingsStore>(),
@@ -47,10 +65,12 @@ val dataRealServerModule = module {
         )
     } bind ServerRepository::class
     single {
-        RealMediaRepository(
+        CachingMediaRepository(
             datasource = get(),
+            cache = get<YanamixCache>(),
             settingsStore = get<SettingsStore>(),
             tokenStore = get<TokenStore>(),
+            refreshScope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
         )
     } bind MediaRepository::class
     single {
