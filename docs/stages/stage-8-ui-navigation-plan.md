@@ -1319,6 +1319,7 @@ $env:PATH = "${env:JAVA_HOME}\bin;$env:PATH"
 
 | Date | Version | Change | Reason |
 |---|---|---|---|
+| 2026-06-19 | v1.40 | 修复 Emby Backdrop 图片标签映射缺失，推荐页和详情页顶部不再回退到居中海报 | Emby `BaseItemDto` 的 Backdrop 标签存放在独立的 `BackdropImageTags` 数组字段而非 `ImageTags` 字典；原 mapper 只在 `ImageTags` 字典里找 `Backdrop` 键，导致 Backdrop 永远映射不出来，UI 回退到 Primary 居中海报。已在 `EmbyBaseItemDto` 新增 `BackdropImageTags` 字段，mapper 从该数组取首个标签生成 Backdrop `MediaImage` |
 | 2026-06-18 | v1.39 | 修正 desktop window chrome 的 app/shared 边界，移出 app 中非必要 UI 代码 | 用户要求 app 只作为应用入口、UI 使用 shared 自适应 UI；此前 v1.24-v1.38 将窗口控制按钮视觉留在 `app/desktop`，现改为 shared 承载可视 UI、app 仅保留窗口创建与 Win32/JNA 适配，见 ADR-0020 修订 |
 | 2026-06-17 | v1.38 | 横屏页面返回入口移出左侧栏、改为内容区左上角浮层，并固化“未经指定不向横屏侧边栏新增任何按钮” | 用户要求横屏 UI 拥有返回按钮的页面不得把返回按钮加入侧边栏，且之后除非指定任何按钮不准加入侧边栏；横屏原仅靠侧栏返回项返回，故同时新增内容区左上角返回浮层，见 ADR-0022 |
 | 2026-06-17 | v1.37 | 修复添加 / 编辑服务器弹窗聚焦切换时的高度抖动，弹窗尺寸只随增删备选线路变化 | 多轮排查后定位根因为 Material 浮动标签上浮 / 下沉动画（叠加必填提示文本）使输入框测量高度在动画期间变化；按用户决定保留浮动标签并新增 `Modifier.lockGrownHeight()` 锁定字段高度只增不减。曾尝试的“聚焦关闭自动滚动”方案经用户复核确认非根因、已回退恢复默认 `BringIntoViewRequester` |

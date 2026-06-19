@@ -516,7 +516,8 @@ internal class EmbyDatasource(
         if (libraryId != null) add(EmbyQueryParameter("Recursive", "true"))
         add(EmbyQueryParameter("EnableUserData", "true"))
         add(EmbyQueryParameter("EnableImages", "true"))
-        add(EmbyQueryParameter("Fields", "Overview,PrimaryImageAspectRatio,ProviderIds"))
+        add(EmbyQueryParameter("EnableImageTypes", embyImageTypes))
+        add(EmbyQueryParameter("Fields", "Overview,PrimaryImageAspectRatio,ProviderIds,ImageTags"))
         page.offset.takeIf { it > 0 }?.let { add(EmbyQueryParameter("StartIndex", it.toString())) }
         page.limit?.let { add(EmbyQueryParameter("Limit", it.toString())) }
         sort?.let { mediaSort ->
@@ -532,7 +533,8 @@ internal class EmbyDatasource(
         mediaTypes.toIncludeItemTypes()?.let { add(EmbyQueryParameter("IncludeItemTypes", it)) }
         add(EmbyQueryParameter("EnableUserData", "true"))
         add(EmbyQueryParameter("EnableImages", "true"))
-        add(EmbyQueryParameter("Fields", "Overview,PrimaryImageAspectRatio,ProviderIds"))
+        add(EmbyQueryParameter("EnableImageTypes", embyImageTypes))
+        add(EmbyQueryParameter("Fields", "Overview,PrimaryImageAspectRatio,ProviderIds,ImageTags"))
         page.limit?.let { add(EmbyQueryParameter("Limit", it.toString())) }
     }
 
@@ -543,7 +545,8 @@ internal class EmbyDatasource(
         mediaTypes.toIncludeItemTypes()?.let { add(EmbyQueryParameter("IncludeItemTypes", it)) }
         add(EmbyQueryParameter("EnableUserData", "true"))
         add(EmbyQueryParameter("EnableImages", "true"))
-        add(EmbyQueryParameter("Fields", "Overview,PrimaryImageAspectRatio,ProviderIds"))
+        add(EmbyQueryParameter("EnableImageTypes", embyImageTypes))
+        add(EmbyQueryParameter("Fields", "Overview,PrimaryImageAspectRatio,ProviderIds,ImageTags"))
         page.offset.takeIf { it > 0 }?.let { add(EmbyQueryParameter("StartIndex", it.toString())) }
         page.limit?.let { add(EmbyQueryParameter("Limit", it.toString())) }
     }
@@ -553,7 +556,8 @@ internal class EmbyDatasource(
         EmbyQueryParameter("IncludeItemTypes", includeItemTypes),
         EmbyQueryParameter("EnableUserData", "true"),
         EmbyQueryParameter("EnableImages", "true"),
-        EmbyQueryParameter("Fields", "Overview,PrimaryImageAspectRatio,ProviderIds"),
+        EmbyQueryParameter("EnableImageTypes", embyImageTypes),
+        EmbyQueryParameter("Fields", "Overview,PrimaryImageAspectRatio,ProviderIds,ImageTags"),
     )
 
     private fun Set<me.paxton.yanamix.domain.media.MediaType>.toIncludeItemTypes(): String? =
@@ -619,3 +623,4 @@ private const val disableServerSideSubtitleSelection = -1
 // so direct/direct-stream sources are not rejected by an omitted client capability.
 private const val playbackInfoMaxStreamingBitrate = Long.MAX_VALUE
 private const val embyLogTag = "EmbyDatasource"
+private const val embyImageTypes = "Primary,Backdrop,Logo,Thumb"

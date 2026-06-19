@@ -154,6 +154,10 @@ class EmbyFixtureMappingTest {
         assertEquals("library-movies", item.libraryId?.value)
         assertEquals(90, item.runtime?.inWholeMinutes)
         assertTrue(item.images.any { it.kind == MediaImageKind.Primary })
+        // Backdrop 标签在 Emby 中存放在独立的 BackdropImageTags 数组字段，不在 ImageTags 字典里。
+        val backdrop = item.images.firstOrNull { it.kind == MediaImageKind.Backdrop }
+        assertNotNull(backdrop, "Backdrop image should be mapped from BackdropImageTags")
+        assertTrue(backdrop.url.contains("backdrop-tag-placeholder"), "Backdrop URL should use tag from BackdropImageTags: ${backdrop.url}")
     }
 
     private fun fixture(name: String): String = requireNotNull(javaClass.classLoader.getResource("fixtures/emby/$name")) {

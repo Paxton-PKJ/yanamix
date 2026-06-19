@@ -317,12 +317,11 @@ private fun AppShell(
             contentTopInset = windowContentTopPadding,
         ) { padding ->
             Box(modifier = Modifier.fillMaxSize()) {
-                // 媒体库直接拿到 scaffold 内边距自行决定如何应用：hero 轮播铺满非侧边栏区域、
-                // 顶到应用边框，正文再补回安全内边距。其余页面沿用统一的 padding 包裹。
-                val contentModifier = if (currentRoute is AppRoute.Library) {
-                    Modifier.fillMaxSize()
-                } else {
-                    Modifier.fillMaxSize().padding(padding)
+                // 媒体库和详情页直接拿到 scaffold 内边距自行决定如何应用：hero / 背景铺满
+                // 非侧边栏区域、顶到应用边框，正文再补回安全内边距。其余页面沿用统一的 padding 包裹。
+                val contentModifier = when (currentRoute) {
+                    is AppRoute.Library, is AppRoute.Details -> Modifier.fillMaxSize()
+                    else -> Modifier.fillMaxSize().padding(padding)
                 }
                 Box(modifier = contentModifier) {
                 when (currentRoute) {
@@ -369,6 +368,7 @@ private fun AppShell(
                             mediaRepo = mediaRepo,
                             onPlay = { ref, resume -> nav.navigateTo(AppRoute.Player(ref, resume)) },
                             onBack = { nav.goBack() },
+                            contentPadding = padding,
                         )
                     }
                     is AppRoute.Player -> {

@@ -29,6 +29,7 @@ import me.paxton.yanamix.domain.id.MediaRef
 import me.paxton.yanamix.domain.id.ServerId
 import me.paxton.yanamix.domain.id.UserId
 import me.paxton.yanamix.domain.media.ExternalIdSource
+import me.paxton.yanamix.domain.media.MediaImageKind
 import me.paxton.yanamix.domain.media.MediaType
 import me.paxton.yanamix.domain.playback.WatchStatus
 
@@ -59,6 +60,11 @@ class EmbyDatasourceDetailsTest {
         assertEquals("tt1234567", detail.externalIds[ExternalIdSource.IMDB])
         assertTrue(detail.images.first().url.startsWith("https://example.test/Items/movie-1/Images/Primary"))
         assertTrue(detail.images.first().url.contains("Tag=primary-tag"))
+        // Backdrop 标签在 Emby 中存放在独立的 BackdropImageTags 数组字段。
+        val backdrop = detail.images.firstOrNull { it.kind == MediaImageKind.Backdrop }
+        assertNotNull(backdrop, "Backdrop image should be mapped from BackdropImageTags")
+        assertTrue(backdrop.url.contains("/Images/Backdrop"), "Backdrop URL should target Backdrop image type: ${backdrop.url}")
+        assertTrue(backdrop.url.contains("Tag=backdrop-tag"), "Backdrop URL should use tag from BackdropImageTags: ${backdrop.url}")
         val watchedState = assertNotNull(detail.watchedState)
         assertEquals(WatchStatus.InProgress, watchedState.status)
         assertEquals(5, watchedState.position?.position?.inWholeMinutes)
@@ -154,6 +160,7 @@ class EmbyDatasourceDetailsTest {
               "ProductionYear": 2024,
               "ProviderIds": { "Tmdb": "12345", "Imdb": "tt1234567", "UnknownProvider": "ignored" },
               "ImageTags": { "Primary": "primary-tag" },
+              "BackdropImageTags": ["backdrop-tag"],
               "UserData": {
                 "PlaybackPositionTicks": 3000000000,
                 "Played": false,
@@ -172,6 +179,7 @@ class EmbyDatasourceDetailsTest {
               "ProductionYear": 2020,
               "ProviderIds": { "Tvdb": "777" },
               "ImageTags": { "Primary": "series-primary-tag" },
+              "BackdropImageTags": ["series-backdrop-tag"],
               "UserData": { "Played": false, "PlayCount": 0 }
             }
         """

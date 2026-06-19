@@ -21,6 +21,10 @@ internal data class EmbyBaseItemDto(
     @SerialName("ChildCount") val childCount: Int? = null,
     @SerialName("ProviderIds") val providerIds: Map<String, String> = emptyMap(),
     @SerialName("ImageTags") val imageTags: Map<String, String> = emptyMap(),
+    // Emby BaseItemDto 把 Backdrop 图片标签放在独立的 BackdropImageTags 数组字段，
+    // 而不是 ImageTags 字典里，因为一个 item 可以有多张 Backdrop。
+    // 见 docs/external/emby-sdk Documentation: BaseItemDto.BackdropImageTags: string[]。
+    @SerialName("BackdropImageTags") val backdropImageTags: List<String> = emptyList(),
     @SerialName("UserData") val userData: EmbyUserItemDataDto? = null,
 )
 

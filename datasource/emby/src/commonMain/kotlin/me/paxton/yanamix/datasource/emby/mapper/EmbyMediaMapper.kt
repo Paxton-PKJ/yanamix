@@ -52,7 +52,7 @@ internal fun EmbyBaseItemDto.toMediaItem(
         overview = overview,
         runtime = runTimeTicks.toDuration(),
         productionYear = productionYear,
-        images = imageTags.toMediaImages(itemId, imageUrlFactory),
+        images = toMediaImages(itemId, imageUrlFactory),
         watchedState = userData?.toWatchedState(serverId, userId, MediaId(itemId), runTimeTicks.toDuration()),
     )
 }
@@ -75,7 +75,7 @@ internal fun EmbyBaseItemDto.toMediaDetail(
         runtime = runTimeTicks.toDuration(),
         productionYear = productionYear,
         externalIds = providerIds.toExternalIds(),
-        images = imageTags.toMediaImages(itemId, imageUrlFactory),
+        images = toMediaImages(itemId, imageUrlFactory),
         watchedState = userData?.toWatchedState(serverId, userId, mediaId, runTimeTicks.toDuration()),
         isFavorite = userData?.isFavorite ?: false,
         seasons = seasons,
@@ -136,14 +136,20 @@ private fun collectionTypeToSupportedTypes(collectionType: String?): Set<MediaTy
     else -> emptySet()
 }
 
-private fun Map<String, String>.toMediaImages(
+private fun EmbyBaseItemDto.toMediaImages(
     itemId: String,
     imageUrlFactory: (String, MediaImageKind, String?) -> String,
 ): List<MediaImage> = listOfNotNull(
-    imageFor("Primary", MediaImageKind.Primary, itemId, imageUrlFactory),
-    imageFor("Backdrop", MediaImageKind.Backdrop, itemId, imageUrlFactory),
-    imageFor("Logo", MediaImageKind.Logo, itemId, imageUrlFactory),
-    imageFor("Thumb", MediaImageKind.Thumbnail, itemId, imageUrlFactory),
+    imageTags.imageFor("Primary", MediaImageKind.Primary, itemId, imageUrlFactory),
+    // Emby 把 Backdrop 标签放在独立的 BackdropImageTags 数组字段，不在 ImageTags 字典里。
+    backdropImageTags.firstOrNull()?.let { tag ->
+        MediaImage(
+            url = imageUrlFactory(itemId, MediaImageKind.Backdrop, tag),
+            kind = MediaImageKind.Backdrop,
+        )
+    },
+    imageTags.imageFor("Logo", MediaImageKind.Logo, itemId, imageUrlFactory),
+    imageTags.imageFor("Thumb", MediaImageKind.Thumbnail, itemId, imageUrlFactory),
 )
 
 private fun Map<String, String>.toExternalIds(): Map<ExternalIdSource, String> = mapNotNull { (source, value) ->

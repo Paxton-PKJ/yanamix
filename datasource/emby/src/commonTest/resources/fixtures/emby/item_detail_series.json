@@ -11,6 +11,7 @@
   "ImageTags": {
     "Primary": "series-primary-tag-placeholder"
   },
+  "BackdropImageTags": ["series-backdrop-tag-placeholder"],
   "UserData": {
     "PlaybackPositionTicks": 0,
     "Played": false,
