@@ -1,0 +1,36 @@
+# Yanamix
+
+Yanamix 是一个 Kotlin Multiplatform + Compose Multiplatform 媒体播放应用，优先支持 Emby 媒体服务器，覆盖 Android 手机/平板/TV 与 Windows/Linux 桌面。本上下文定义播放管线与轨道选择相关的核心领域术语。
+
+## Language
+
+### 播放管线
+
+**DatasourcePlayback**:
+datasource 层协商出的播放候选，包含 source 列表、可选 track 与 playSessionId。顺序与内容反映 datasource 原始意图（如 Emby 的 direct/transcode 优先级、全局流索引）。
+_Avoid_: PlaybackInfo（Emby DTO 名，易与 Emby PlaybackInfo 请求混淆）
+
+**PlayerMedia**:
+resolver 加工后给播放器的就绪指令，已选默认 source、已按用户偏好重排 track、已注入播放器能力约束。`PlayerMedia.tracks` 中的 track id 是 datasource 层稳定 id。
+_Avoid_: PlaybackInfo
+
+**PlayerMediaSource**:
+`PlayerMedia` 内的单个播放源。track id 在 resolver 产出时是 datasource id；进入 mpv backend 内部后被规范化为 mpv 类型内 ordinal。公共 API（`PlayerTracks`、`SelectedTrackState`）中的 track id 始终是 datasource id。
+_Avoid_: MediaSource（Emby DTO 名）
+
+**SelectedTrackState**:
+播放器层"当前选中轨道"的状态快照。`videoTrackId` / `audioTrackId` / `subtitleTrackId` 在 backend 边界外是 datasource id；在 mpv backend 内部是 ordinal。回写 `TrackSelectionRepository` 时必须是 datasource id。
+_Avoid_: TrackSelection（易与 `UserTrackSelection` 混淆）
+
+### 轨道选择
+
+**UserTrackSelection**:
+用户对某 media 的轨道选择偏好（视频/音频/字幕 track id），持久化在 `TrackSelectionRepository`，key 为 `serverId + mediaId`。track id 是 datasource 层稳定 id（如 Emby `MediaStream.Index` 字符串化），不是 mpv ordinal。
+_Avoid_: TrackPreference, TrackSettings
+
+**PlaybackTarget**:
+给定一个 series，用户应继续播放的 episode。由 `ResolvePlaybackTargetUseCase` 计算：取该 series 所有 episodes 中 `WatchedState.lastPlayedDate` 最大且非 `Watched` 的集；无记录则第 1 季第 1 集。电影返回自身。
+_Avoid_: ResumeTarget, NextEpisode
+
+**TrackChangeOrigin**:
+`PlayerEvent.TracksChanged` 事件的来源标记。`User` 表示用户主动切轨（点 UI），`System` 表示 resolver 自动选轨或 mpv 运行时变更。只有 `User` 触发 `UserTrackSelection` 回写——避免 resolver 自动选轨被固化为用户选择。

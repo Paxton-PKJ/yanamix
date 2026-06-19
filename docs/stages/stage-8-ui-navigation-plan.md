@@ -1352,6 +1352,7 @@ $env:PATH = "${env:JAVA_HOME}\bin;$env:PATH"
 
 | Date | Version | Change | Reason |
 |---|---|---|---|
+| 2026-06-20 | v1.44 | 详情页布局重构与轨道选择持久化计划经 grilling 校准，新增 ADR-0023、根 CONTEXT.md，并登记 stage-follow-ups | 见 ADR-0023 与 `PLAN.md`；grilling 澄清了轨道选择回写模型、`TrackChangeOrigin` 公共契约、mpv ordinal 反向映射边界、`ResolvePlaybackTargetUseCase` 独立拆分等 7 项架构决策 |
 | 2026-06-19 | v1.43 | Compose Multiplatform plugin 由 1.11.0 升级到 1.11.1，消除"runtime dependencies' versions don't match with plugin version"告警 | JB compose plugin 1.11.0 的 BOM 将运行时库约束到 1.11.1（patch），导致 plugin 1.11.0 与库 1.11.1 不匹配告警；升级 plugin 到 1.11.1 使二者对齐；属小变更 |
 | 2026-06-19 | v1.42 | 消除构建期 Skiko 版本兼容告警：material-icons 由 `androidx.compose.material:material-icons-*:1.7.6` 改为 `org.jetbrains.compose.material:material-icons-*:1.7.3`（JB 坐标，由 compose BOM 对齐到 1.11.x，不再传递拉入旧 `androidx.compose.ui:ui-*-desktop:1.6.0` + skiko 0.7.7）；coil 由 3.0.4 升级到 3.5.0（其 skiko 约束由 0.8.4 升至 0.144.6，与 Compose Multiplatform 1.11.0 对齐） | 既有依赖告警长期未处理；属小变更，不改 route/导航契约/模块边界，仅调整 version catalog 坐标与版本 |
 | 2026-06-19 | v1.41 | Details hero 布局重排：hero 高度 35%→55%，海报/名称/元数据/简介预览上移叠加到 hero 下边缘，渐变遮罩加强，播放/收藏按钮保留在 hero 下方，完整简介保留在下方独立区 | 用户要求将海报、名称、简介放到顶部媒体展示图片靠下边缘并适当加宽该图片展示部分；属于 P4 范围内小变更，不改 route/导航契约/模块边界 |

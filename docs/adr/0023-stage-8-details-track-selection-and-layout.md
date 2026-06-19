@@ -1,0 +1,46 @@
+# Stage 8 Details Track Selection and Playback Target Resolution
+
+详情页轨道选择持久化与续播目标解析的架构决策。覆盖轨道选择回写模型、`TrackChangeOrigin` 公共契约、mpv ordinal 反向映射边界，以及 `ResolvePlaybackTargetUseCase` 的独立拆分。
+
+## 轨道选择回写模型
+
+轨道选择在详情页和播放器内都是发生点。用户在详情页选轨道 → 持久化到 `TrackSelectionRepository`；用户在播放器内改轨道 → `PlayerPlaybackEventBridge` 监听 `PlayerEvent.TracksChanged` 回写同一 repository。点播放时 `RealPlaybackUseCase.prepare` 读 repository 并传给 resolver，resolver 有 `userSelection` 时直接覆盖 `selectedTracks`，不再走语言偏好/isDefault 自动选轨。
+
+**Why:** 详情页需要预览轨道（调 `PlaybackUseCase.resolvePlayback`），播放器内也可能临时调整。统一回写让两次进入同一 media 的选择一致。不回写（只当会话临时状态）会丢失用户调整，违反"选轨只在详情页"的单一发生点原则——但实际播放器内改轨道也是合理发生点，所以接受双发生点 + 统一回写。
+
+**Rejected alternative:** 播放器内改轨道不回写（只当会话临时状态）。被否决因为用户在播放器里调的轨道下次进详情页会丢失，体验代价不值得换模型简单性。
+
+## `TrackChangeOrigin` 公共契约
+
+`PlayerEvent.TracksChanged` 新增 `origin: TrackChangeOrigin`（`User` / `System`）。`User` = 用户主动切轨（响应 `selectAudioTrack` 等命令），`System` = resolver 自动选轨或 mpv 运行时变更（响应 property 观察）。`PlayerPlaybackEventBridge` 只在 `origin == User` 时回写 `TrackSelectionRepository`。
+
+**Why:** 不区分会导致 resolver 的自动选轨（语言偏好/isDefault）被当成用户选择持久化。下次用户在设置页改了语言偏好，再进同一 media 时 resolver 读到持久化的 `userSelection` 直接覆盖，绕过新的语言偏好——用户的语言偏好变更对该 media 失效。
+
+**Rejected alternative:** bridge 持有 `initialSelectedTracks`，首次 `TracksChanged` 与之相同则不回写（路径 2 比较法）。被否决因为 mpv 可能在 load 后异步发现真实轨道列表，首次 `TracksChanged` 可能已带 mpv 自己的默认选择（≠ resolver 选择），路径 2 会把 mpv 默认选择当用户选择回写。
+
+## mpv ordinal → datasource id 反向映射在 backend 内部
+
+`MpvMediaLoader` 在把 `PlayerTracks` 的 track id 替换成 mpv ordinal 时，保留 `ordinalToOriginalId: Map<String, String>`（mpv ordinal → datasource id），传给 `MpvMediaPlayer`。`MpvEventAdapter` 发 `TracksChanged` 前用此 map 把 `selected.audioTrackId` / `subtitleTrackId` / `videoTrackId` 反查成 datasource id。查不到的保留 mpv ordinal 并设 `TracksChanged.containsUnmappedTracks = true`，bridge 跳过回写。
+
+**Why:** `TracksChanged.selected` 出 backend 边界时必须是 datasource id，否则 bridge 回写的是 mpv ordinal，下次 prepare 时 resolver 拿 ordinal 去 `PlayerTracks`（datasource id 集）找不到，回退 isDefault，等于白写。把反查收在 backend 内部符合 ADR-0015"公共 API 只表达 Yanamix 自有语义"——`TrackChangeOrigin` 和 `containsUnmappedTracks` 是 Yanamix 语义，mpv ordinal 不外泄。
+
+**Rejected alternatives:**
+- bridge 持有 `PlayerMedia` + backend 暴露 `ordinalToDatasourceIdMap`：让 bridge 依赖 backend 内部映射表，跨层泄漏 mpv 概念。
+- `PlayerTracks` 增加 `originalId` 字段：污染所有 backend（fake backend 不需要 `originalId`）。
+
+## `ResolvePlaybackTargetUseCase` 独立于 `PlaybackUseCase`
+
+新增 `ResolvePlaybackTargetUseCase`（`shared/data`），依赖 `MediaRepository`，签名 `suspend fun resolve(ref: MediaRef): DomainResult<MediaRef>`——输入 series ref，输出续播 episode ref（电影返回自身）。详情页和未来的"继续观看"列表共用此逻辑。
+
+**Why:** 续播目标判定依赖 `MediaDetail.episodes` 的 `watchedState` + `lastPlayedDate`（来自 `MediaRepository.details`）。`PlaybackUseCase` 当前不依赖 `MediaRepository`，把目标解析塞进去会让它新增 `MediaRepository` 依赖，职责膨胀。独立 use case 让"给定 series 算续播集"这条规则有单一归属，避免详情页和未来"继续观看"重复实现。
+
+**Rejected alternative:** 逻辑放 `DetailsStateHolder`（划法 A），等"继续观看"出现时再上提。被否决因为用户已明确"继续观看"也要用此逻辑，说明已有第二个调用方预期，现在不上提等于 knowingly 制造未来重复。
+
+## Consequences
+
+- `video-player-api` 公共契约变更：`PlayerEvent.TracksChanged` 增加字段。所有 backend（mpv / fake）需同步实现 `origin` 与 `containsUnmappedTracks`。
+- `PlayerPlaybackEventBridge` 构造函数增加 `media: PlayerMedia` 参数（回写时不再需要反查——因为 `TracksChanged.selected` 已是 datasource id，直接写即可）。
+- `MpvMediaLoader` / `MpvMediaPlayer` / `MpvEventAdapter` 内部增加 `ordinalToOriginalId` map 的保留与传递。
+- `shared/data` 新增 `ResolvePlaybackTargetUseCase` 与 `RealResolvePlaybackTargetUseCase`。
+- `PlaybackUseCase` 新增 `resolvePlayback(ref)` 方法（不开会话）。
+- `DetailsStateHolder` 新增 `ResolvePlaybackTargetUseCase`、`PlaybackUseCase`、`TrackSelectionRepository` 依赖。
