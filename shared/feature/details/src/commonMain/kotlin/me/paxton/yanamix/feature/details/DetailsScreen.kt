@@ -1,5 +1,6 @@
 package me.paxton.yanamix.feature.details
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -15,6 +16,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
@@ -23,23 +25,26 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.blur
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import me.paxton.yanamix.domain.id.MediaRef
 import me.paxton.yanamix.domain.media.MediaDetail
 import me.paxton.yanamix.domain.media.MediaImageKind
 import me.paxton.yanamix.domain.media.MediaType
-import me.paxton.yanamix.ui.foundation.component.MediaPoster
 import me.paxton.yanamix.ui.foundation.component.YanamixActionSurface
 import me.paxton.yanamix.ui.foundation.component.YanamixButton
 import me.paxton.yanamix.ui.foundation.component.YanamixTonalButton
 import me.paxton.yanamix.ui.foundation.image.AsyncMediaImage
 import me.paxton.yanamix.ui.foundation.state.ErrorState
 import me.paxton.yanamix.ui.foundation.state.LoadingState
+import me.paxton.yanamix.ui.foundation.theme.cornerRadiusM
 import me.paxton.yanamix.ui.foundation.theme.spacingL
 import me.paxton.yanamix.ui.foundation.theme.spacingM
 import me.paxton.yanamix.ui.foundation.theme.spacingS
@@ -86,7 +91,8 @@ private fun DetailsContent(
     val bottomInset = contentPadding.calculateBottomPadding()
 
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-        val heroHeight = maxHeight * 0.35f
+        // hero 加高到 55%，为叠加在 hero 下边缘的海报/名称/元数据/简介预览留出空间。
+        val heroHeight = maxHeight * 0.55f
 
         Column(
             modifier = Modifier
@@ -95,6 +101,8 @@ private fun DetailsContent(
         ) {
             DetailsHeroBackdrop(
                 detail = detail,
+                startInset = startInset,
+                endInset = endInset,
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(heroHeight),
@@ -105,38 +113,6 @@ private fun DetailsContent(
                     start = startInset + spacingL,
                     end = endInset + spacingL,
                     top = spacingL,
-                ),
-            ) {
-                MediaPoster(images = detail.images, title = "")
-                Spacer(Modifier.width(spacingL))
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(text = detail.title, style = MaterialTheme.typography.headlineSmall)
-                    detail.productionYear?.let { year ->
-                        Text(
-                            text = year.toString(),
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                    detail.runtime?.let { runtime ->
-                        Text(
-                            text = runtime.formatClock(),
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                    Text(
-                        text = detail.type.name,
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.primary,
-                    )
-                }
-            }
-            Row(
-                modifier = Modifier.padding(
-                    start = startInset + spacingL,
-                    end = endInset + spacingL,
-                    top = spacingM,
                 ),
                 horizontalArrangement = Arrangement.spacedBy(spacingS),
             ) {
@@ -269,7 +245,12 @@ private fun DetailsContent(
 }
 
 @Composable
-private fun DetailsHeroBackdrop(detail: MediaDetail, modifier: Modifier = Modifier) {
+private fun DetailsHeroBackdrop(
+    detail: MediaDetail,
+    startInset: Dp,
+    endInset: Dp,
+    modifier: Modifier = Modifier,
+) {
     val backdropUrl = detail.images.firstOrNull { it.kind == MediaImageKind.Backdrop }?.url
     val thumbUrl = detail.images.firstOrNull { it.kind == MediaImageKind.Thumbnail }?.url
     val primaryUrl = detail.images.firstOrNull { it.kind == MediaImageKind.Primary }?.url
@@ -303,16 +284,92 @@ private fun DetailsHeroBackdrop(detail: MediaDetail, modifier: Modifier = Modifi
                 )
             }
         }
+
+        // 渐变遮罩：起点上移到 35%，两段渐变让 hero 下边缘足够暗以承载叠加文字。
         val gradientColor = MaterialTheme.colorScheme.background
         Box(
             modifier = Modifier.fillMaxSize().drawWithCache {
                 val brush = Brush.verticalGradient(
-                    colors = listOf(Color.Transparent, gradientColor),
-                    startY = size.height * 0.5f,
+                    colors = listOf(
+                        Color.Transparent,
+                        gradientColor.copy(alpha = 0.6f),
+                        gradientColor,
+                    ),
+                    startY = size.height * 0.35f,
+                    endY = size.height,
                 )
                 onDrawBehind { drawRect(brush) }
             },
         )
+
+        // 叠加层：海报 + 名称/元数据/简介预览，贴 hero 下边缘。
+        // hero 内直接用 AsyncMediaImage 构建海报框，避免 MediaPoster 空 title 占位影响贴底对齐。
+        val posterUrl = primaryUrl
+            ?: detail.images.firstOrNull { it.kind == MediaImageKind.Backdrop }?.url
+        Row(
+            modifier = Modifier
+                .align(Alignment.BottomStart)
+                .fillMaxWidth()
+                .padding(
+                    start = startInset + spacingL,
+                    end = endInset + spacingL,
+                    bottom = spacingL,
+                ),
+        ) {
+            Box(
+                modifier = Modifier
+                    .width(100.dp)
+                    .height(150.dp)
+                    .clip(RoundedCornerShape(cornerRadiusM))
+                    .background(MaterialTheme.colorScheme.surfaceVariant),
+                contentAlignment = Alignment.Center,
+            ) {
+                if (posterUrl != null) {
+                    AsyncMediaImage(
+                        url = posterUrl,
+                        contentDescription = detail.title,
+                        modifier = Modifier.matchParentSize(),
+                        contentScale = ContentScale.Crop,
+                    )
+                }
+            }
+
+            Spacer(Modifier.width(spacingL))
+
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = detail.title,
+                    style = MaterialTheme.typography.headlineSmall,
+                    color = Color.White,
+                )
+                val metaParts = buildList {
+                    detail.productionYear?.let { add(it.toString()) }
+                    detail.runtime?.let { add(it.formatClock()) }
+                }
+                if (metaParts.isNotEmpty()) {
+                    Text(
+                        text = metaParts.joinToString(" · "),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = Color.White.copy(alpha = 0.7f),
+                    )
+                }
+                Text(
+                    text = detail.type.name,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = Color.White.copy(alpha = 0.7f),
+                )
+                detail.overview?.let { overview ->
+                    Spacer(Modifier.height(spacingS))
+                    Text(
+                        text = overview,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = Color.White.copy(alpha = 0.85f),
+                        maxLines = 3,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+        }
     }
 }
 
