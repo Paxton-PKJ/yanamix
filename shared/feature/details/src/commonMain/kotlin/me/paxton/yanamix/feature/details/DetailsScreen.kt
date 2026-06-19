@@ -1,10 +1,12 @@
 package me.paxton.yanamix.feature.details
 
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -17,14 +19,21 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.blur
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.unit.dp
 import me.paxton.yanamix.domain.media.MediaDetail
+import me.paxton.yanamix.domain.media.MediaImageKind
 import me.paxton.yanamix.domain.id.MediaRef
 import me.paxton.yanamix.domain.media.MediaType
 import me.paxton.yanamix.ui.foundation.component.MediaPoster
 import me.paxton.yanamix.ui.foundation.component.YanamixActionSurface
 import me.paxton.yanamix.ui.foundation.component.YanamixButton
 import me.paxton.yanamix.ui.foundation.component.YanamixTonalButton
+import me.paxton.yanamix.ui.foundation.image.AsyncMediaImage
 import me.paxton.yanamix.ui.foundation.state.ErrorState
 import me.paxton.yanamix.ui.foundation.state.LoadingState
 import me.paxton.yanamix.ui.foundation.theme.spacingL
@@ -67,7 +76,10 @@ private fun DetailsContent(
     Column(
         modifier = Modifier.verticalScroll(rememberScrollState()),
     ) {
-        // Hero area: poster + metadata side by side
+        // Hero backdrop area
+        DetailsHeroBackdrop(detail = detail)
+
+        // Poster + metadata side by side
         Row(modifier = Modifier.padding(spacingL)) {
             MediaPoster(
                 images = detail.images,
@@ -227,6 +239,70 @@ private fun DetailsContent(
         }
 
         Spacer(Modifier.height(24.dp))
+    }
+}
+
+@Composable
+private fun DetailsHeroBackdrop(detail: MediaDetail) {
+    val backdropUrl = detail.images.firstOrNull { it.kind == MediaImageKind.Backdrop }?.url
+    val thumbUrl = detail.images.firstOrNull { it.kind == MediaImageKind.Thumbnail }?.url
+    val primaryUrl = detail.images.firstOrNull { it.kind == MediaImageKind.Primary }?.url
+
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(220.dp),
+    ) {
+        when {
+            backdropUrl != null -> {
+                AsyncMediaImage(
+                    url = backdropUrl,
+                    contentDescription = detail.title,
+                    modifier = Modifier.fillMaxSize(),
+                    contentScale = ContentScale.Crop,
+                )
+            }
+            thumbUrl != null -> {
+                AsyncMediaImage(
+                    url = thumbUrl,
+                    contentDescription = detail.title,
+                    modifier = Modifier.fillMaxSize(),
+                    contentScale = ContentScale.Crop,
+                )
+            }
+            primaryUrl != null -> {
+                AsyncMediaImage(
+                    url = primaryUrl,
+                    contentDescription = "",
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .blur(32.dp),
+                    contentScale = ContentScale.Crop,
+                )
+                AsyncMediaImage(
+                    url = primaryUrl,
+                    contentDescription = detail.title,
+                    modifier = Modifier
+                        .align(Alignment.Center)
+                        .fillMaxSize(0.35f),
+                    contentScale = ContentScale.Fit,
+                )
+            }
+        }
+
+        // startY 用像素计算：verticalGradient.startY 是像素而非比例，写 0.5f 会从顶部铺满整高而非仅下半部分渐变。
+        val gradientColor = MaterialTheme.colorScheme.background
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .drawWithCache {
+                    val brush = Brush.verticalGradient(
+                        colors = listOf(Color.Transparent, gradientColor),
+                        startY = size.height * 0.5f,
+                    )
+                    onDrawBehind { drawRect(brush) }
+                },
+        )
     }
 }
 

@@ -42,7 +42,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
@@ -279,59 +281,94 @@ private fun RecommendationPage(
     media: MediaItem,
     onClick: () -> Unit,
 ) {
-    val backdropUrl = media.images
-        .firstOrNull { it.kind == MediaImageKind.Backdrop }
-        ?.url
-        ?: media.images.firstOrNull()?.url
+    val backdropUrl = media.images.firstOrNull { it.kind == MediaImageKind.Backdrop }?.url
+    val thumbUrl = media.images.firstOrNull { it.kind == MediaImageKind.Thumbnail }?.url
+    val primaryUrl = media.images.firstOrNull { it.kind == MediaImageKind.Primary }?.url
+    val logoUrl = media.images.firstOrNull { it.kind == MediaImageKind.Logo }?.url
 
     YanamixActionSurface(
         onClick = onClick,
         contentDescription = media.title,
         color = Color.Transparent,
-        // hero 为全幅 banner：用直角矩形而非默认圆角，避免轮播向左溢出侧边栏后左侧圆角被
-        // 隐藏、右侧圆角仍可见，造成右边界看起来没贴到应用边框的不对称错觉。
         shape = RectangleShape,
         contentPadding = PaddingValues(0.dp),
     ) {
         Box(
             modifier = Modifier.fillMaxSize(),
         ) {
-            // Full-bleed backdrop
-            if (backdropUrl != null) {
-                AsyncMediaImage(
-                    url = backdropUrl,
-                    contentDescription = media.title,
-                    modifier = Modifier.fillMaxSize(),
-                    contentScale = ContentScale.Crop,
-                )
+            when {
+                backdropUrl != null -> {
+                    AsyncMediaImage(
+                        url = backdropUrl,
+                        contentDescription = media.title,
+                        modifier = Modifier.fillMaxSize(),
+                        contentScale = ContentScale.Crop,
+                    )
+                }
+                thumbUrl != null -> {
+                    AsyncMediaImage(
+                        url = thumbUrl,
+                        contentDescription = media.title,
+                        modifier = Modifier.fillMaxSize(),
+                        contentScale = ContentScale.Crop,
+                    )
+                }
+                primaryUrl != null -> {
+                    AsyncMediaImage(
+                        url = primaryUrl,
+                        contentDescription = "",
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .blur(32.dp),
+                        contentScale = ContentScale.Crop,
+                    )
+                    AsyncMediaImage(
+                        url = primaryUrl,
+                        contentDescription = media.title,
+                        modifier = Modifier
+                            .align(Alignment.Center)
+                            .fillMaxSize(0.4f),
+                        contentScale = ContentScale.Fit,
+                    )
+                }
             }
 
-            // Gradient overlay at the bottom for text readability
+            // startY 用像素计算：verticalGradient.startY 是像素而非比例，写 0.5f 会从顶部铺满整高而非仅下半部分渐变。
+            val gradientColor = MaterialTheme.colorScheme.background
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(
-                        Brush.verticalGradient(
-                            colors = listOf(
-                                Color.Transparent,
-                                Color.Black.copy(alpha = 0.7f),
-                            ),
-                            startY = 0.3f,
-                        ),
-                    ),
+                    .drawWithCache {
+                        val brush = Brush.verticalGradient(
+                            colors = listOf(Color.Transparent, gradientColor),
+                            startY = size.height * 0.5f,
+                        )
+                        onDrawBehind { drawRect(brush) }
+                    },
             )
 
-            // Title
-            Text(
-                text = media.title,
-                style = MaterialTheme.typography.titleLarge,
-                color = Color.White,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier
-                    .align(Alignment.BottomStart)
-                    .padding(spacingL),
-            )
+            if (logoUrl != null) {
+                AsyncMediaImage(
+                    url = logoUrl,
+                    contentDescription = media.title,
+                    modifier = Modifier
+                        .align(Alignment.BottomStart)
+                        .padding(spacingL)
+                        .height(48.dp),
+                    contentScale = ContentScale.FillHeight,
+                )
+            } else {
+                Text(
+                    text = media.title,
+                    style = MaterialTheme.typography.titleLarge,
+                    color = Color.White,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier
+                        .align(Alignment.BottomStart)
+                        .padding(spacingL),
+                )
+            }
         }
     }
 }

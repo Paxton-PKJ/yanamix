@@ -38,6 +38,7 @@ import org.koin.dsl.module
 fun androidPlatformModule(context: Context): Module {
     val appContext = context.applicationContext
     return module {
+        single { appContext }
         single { AndroidTokenStore(appContext) } bind TokenStore::class
         single { AndroidSettingsStore(appContext) } bind SettingsStore::class
         single { AndroidSystemLanguageProvider } bind SystemLanguageProvider::class

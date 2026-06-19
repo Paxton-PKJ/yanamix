@@ -3,8 +3,9 @@ package me.paxton.yanamix.data.cache
 import app.cash.sqldelight.db.SqlDriver
 import app.cash.sqldelight.driver.jdbc.sqlite.JdbcSqliteDriver
 import java.io.File
+import org.koin.core.scope.Scope
 
-actual fun createCacheDriver(cacheDirPath: String): SqlDriver {
+actual fun Scope.createCacheDriver(cacheDirPath: String): SqlDriver {
     val dir = File(cacheDirPath)
     if (!dir.exists()) dir.mkdirs()
     val dbFile = File(dir, "yanamix_cache.db")
