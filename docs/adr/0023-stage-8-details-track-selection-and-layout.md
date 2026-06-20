@@ -62,6 +62,14 @@ hero 底部标题区优先用剧集 Logo 图替代文字标题。Emby 提供 `Lo
 
 **Protocol note:** `docs/protocols/01-emby.md` 已记录 SDK 4.9.5.0 的 direct detail 方法不暴露 `Fields` query；因此本实现不把 `Fields=People` 猜测性挂到 `/Users/{UserId}/Items/{Id}`，而是使用已记录的 `Items?Ids=...&Fields=...` 路径。
 
+## 应用展示语言占位与演职人员标签
+
+`shared/domain/settings` 新增 `AppDisplayLanguage` 与 `AppLanguageSettings`。当前应用展示语言锁定为 `SimplifiedChinese (zh-Hans)`；Settings 页面展示常见应用语言选项，但选项禁用、点击不改变状态、不写入 `SettingsStore`。详情页演职人员 `category` 标签通过当前应用展示语言格式化：简体中文下把 `Actor / Director / Writer / Producer / GuestStar` 显示为 `演员 / 导演 / 编剧 / 制片 / 客串`，未知 category 保留原值以暴露真实数据。
+
+**Why:** 用户要求演职人员内容信息按应用展示语言显示，同时要求设置中预留应用语言设置、当前点击无效并锁定简体中文。把语言枚举放在 domain，可让 Settings 与 Details 使用同一个当前语言来源；暂不接入持久化可避免伪造一个可切换但实际未生效的设置。
+
+**Rejected alternative:** 继续在 Details 内硬编码中文演职人员标签。被否决，因为这会让“应用展示语言”无法成为后续解锁语言切换时的单一入口。
+
 
 - `video-player-api` 公共契约变更：`PlayerEvent.TracksChanged` 增加字段。所有 backend（mpv / fake）需同步实现 `origin` 与 `containsUnmappedTracks`。
 - `PlayerPlaybackEventBridge` 构造函数增加 `media: PlayerMedia` 参数（回写时不再需要反查——因为 `TracksChanged.selected` 已是 datasource id，直接写即可）。

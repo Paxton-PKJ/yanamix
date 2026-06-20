@@ -1200,6 +1200,33 @@ Stage 8 当前有效计划是：在 `docs/architecture/01-navigation-map.md` 已
 - data fake：`shared/data/src/commonMain/kotlin/me/paxton/yanamix/data/fake/FakeRepositories.kt`
 - feature：`shared/feature/details/src/commonMain/kotlin/me/paxton/yanamix/feature/details/DetailsScreen.kt`
 
+<!-- v1.48: 记录应用展示语言占位与演职人员标签语言来源。 -->
+##### v1.48（2026-06-20）
+
+状态：设置页应用语言占位与演职人员标签语言来源已完成。该变更在 P4/P5 范围内补充 Settings 与 Details 的共享应用展示语言入口，并新增 `AppDisplayLanguage` / `AppLanguageSettings`；因涉及 domain / settings feature / details feature 的数据流与接口字段扩展，按中变更处理：已更新 ADR-0023 与本 Stage Plan Revision History，不改变 Stage 8 目标、不新增 route、不修改顶层目的地、不改变 ADR-0006 导航状态边界。
+
+已完成范围：
+
+- **Domain**：新增 `AppDisplayLanguage`、`AppDisplayLanguageOption` 与 `AppLanguageSettings`；当前 `lockedDisplayLanguage` 固定为 `SimplifiedChinese (zh-Hans)`，并列出常见应用语言选项。
+- **Settings**：设置页新增“应用语言”行；弹窗展示常见语种，但所有应用语言选项禁用，当前选中“简体中文”，点击不会改变状态、不写入 `SettingsStore`。
+- **Details**：演职人员 `category` 标签通过当前应用展示语言格式化；简体中文下显示 `演员 / 导演 / 编剧 / 制片 / 客串`，未知 category 保留原值。
+
+验证：
+
+- Windows Gradle 命令：
+  ```powershell
+  .\gradlew.bat :shared:domain:allTests :shared:feature:settings:allTests :shared:feature:details:allTests --console=plain
+  ```
+- 结果：`BUILD SUCCESSFUL`。
+- 本轮未新增超时、条数上限、重试上限、文本长度截断、静默降级或隐藏兜底；“应用语言锁定简体中文”是本次用户明确要求的当前行为。
+
+证据：
+
+- ADR：`docs/adr/0023-stage-8-details-track-selection-and-layout.md`
+- domain：`shared/domain/src/commonMain/kotlin/me/paxton/yanamix/domain/settings/AppDisplayLanguage.kt`
+- settings：`shared/feature/settings/src/commonMain/kotlin/me/paxton/yanamix/feature/settings/SettingsScreen.kt`、`SettingsStateHolder.kt`、`SettingsUiState.kt`
+- details：`shared/feature/details/src/commonMain/kotlin/me/paxton/yanamix/feature/details/DetailsScreen.kt`
+
 ### 5.6 P5：管理、设置、诊断和播放器控制 UI 重构
 
 任务：
@@ -1459,6 +1486,7 @@ $env:PATH = "${env:JAVA_HOME}\bin;$env:PATH"
 
 | Date | Version | Change | Reason |
 |---|---|---|---|
+| 2026-06-20 | v1.48 | 设置页预留应用语言设置并锁定简体中文，演职人员类别标签改为按当前应用展示语言格式化 | 用户要求演职人员内容信息按应用展示语言显示，并要求应用语言选项目前点击无效、锁定简体中文；见 ADR-0023 |
 | 2026-06-20 | v1.47 | 详情页在“季”下方新增演职人员卡片，并补充 `MediaDetail.credits` / Emby `People` 映射链路 | 用户要求媒体详情页“季”的下方增加演职人员卡片；字段流影响 domain / datasource / data fake / feature，见 ADR-0023 与 `docs/protocols/01-emby.md` |
 | 2026-06-20 | v1.46 | 详情页四项体验修复：hero Logo 明暗自动选择 + 尺寸自适应、播放按钮进度可见且消除胶囊/圆角叠加、新增 Source（版本）选择器替代永不显示的视频轨选择器、简介上移至操作行下方并支持 ModalBottomSheet 全文 | 见 §5.5 P4 v1.46、根 `PLAN.md`、ADR-0023 与 `docs/fix-reports/stage-8-details-four-experience-fixes.md` |
 | 2026-06-20 | v1.45 | 补登详情页布局重构与轨道选择持久化全栈实现的执行留痕（§5.5 P4 Details 新增 v1.45 实现留痕块） | 实现提交 `24a0add` 落地了 v1.44 计划（domain / datasource / data / resolver / video-player 契约 / feature 全栈），但仅新增了根 `PLAN.md` 与一行 `stage-follow-ups.md`，未按 `PLAN.md` 第 93 行要求在阶段计划补执行留痕；本条补齐实现落地与验证留痕，ADR-0023 / CONTEXT.md 已于 v1.44 建立 |

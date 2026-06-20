@@ -63,6 +63,8 @@ import me.paxton.yanamix.domain.media.MediaImageKind
 import me.paxton.yanamix.domain.media.MediaType
 import me.paxton.yanamix.domain.media.SeasonSummary
 import me.paxton.yanamix.domain.playback.WatchStatus
+import me.paxton.yanamix.domain.settings.AppDisplayLanguage
+import me.paxton.yanamix.domain.settings.AppLanguageSettings
 import me.paxton.yanamix.ui.foundation.component.YanamixDropdownMenu
 import me.paxton.yanamix.ui.foundation.component.YanamixDropdownMenuItem
 import me.paxton.yanamix.ui.foundation.component.YanamixIconButton
@@ -125,6 +127,7 @@ private fun DetailsContent(
     val endInset = contentPadding.calculateEndPadding(layoutDirection)
     val bottomInset = contentPadding.calculateBottomPadding()
     val horizontal = Modifier.padding(start = startInset + spacingL, end = endInset + spacingL)
+    val appDisplayLanguage = AppLanguageSettings.lockedDisplayLanguage
 
     var showOverviewSheet by remember { mutableStateOf(false) }
 
@@ -239,6 +242,7 @@ private fun DetailsContent(
                 Spacer(Modifier.height(spacingS))
                 CreditRail(
                     credits = detail.credits,
+                    appDisplayLanguage = appDisplayLanguage,
                     contentPadding = PaddingValues(start = startInset + spacingL, end = endInset + spacingL),
                 )
             }
@@ -561,17 +565,20 @@ private fun PlayerMediaSource.buildTags(): List<String> = buildList {
     video?.videoRange?.let { add(it) }
 }
 
-private fun MediaCredit.subtitle(): String? = buildList {
-    category?.toCreditCategoryLabel()?.let { add(it) }
+private fun MediaCredit.subtitle(appDisplayLanguage: AppDisplayLanguage): String? = buildList {
+    category?.toCreditCategoryLabel(appDisplayLanguage)?.let { add(it) }
     role?.let { add(it) }
 }.joinToString(" · ").takeIf { it.isNotBlank() }
 
-private fun String.toCreditCategoryLabel(): String = when (this) {
-    "Actor" -> "演员"
-    "Director" -> "导演"
-    "Writer" -> "编剧"
-    "Producer" -> "制片"
-    "GuestStar" -> "客串"
+private fun String.toCreditCategoryLabel(appDisplayLanguage: AppDisplayLanguage): String = when (appDisplayLanguage) {
+    AppDisplayLanguage.SimplifiedChinese -> when (this) {
+        "Actor" -> "演员"
+        "Director" -> "导演"
+        "Writer" -> "编剧"
+        "Producer" -> "制片"
+        "GuestStar" -> "客串"
+        else -> this
+    }
     else -> this
 }
 
@@ -713,6 +720,7 @@ private fun EpisodeCard(
 @Composable
 private fun CreditRail(
     credits: List<MediaCredit>,
+    appDisplayLanguage: AppDisplayLanguage,
     contentPadding: PaddingValues,
 ) {
     LazyRow(
@@ -721,13 +729,16 @@ private fun CreditRail(
         horizontalArrangement = Arrangement.spacedBy(spacingM),
     ) {
         items(credits) { credit ->
-            CreditCard(credit = credit)
+            CreditCard(credit = credit, appDisplayLanguage = appDisplayLanguage)
         }
     }
 }
 
 @Composable
-private fun CreditCard(credit: MediaCredit) {
+private fun CreditCard(
+    credit: MediaCredit,
+    appDisplayLanguage: AppDisplayLanguage,
+) {
     Column(modifier = Modifier.width(120.dp)) {
         Box(
             modifier = Modifier
@@ -758,7 +769,7 @@ private fun CreditCard(credit: MediaCredit) {
             style = MaterialTheme.typography.bodyMedium,
             modifier = Modifier.padding(top = spacingXS),
         )
-        val subtitle = credit.subtitle()
+        val subtitle = credit.subtitle(appDisplayLanguage)
         if (subtitle != null) {
             Text(
                 text = subtitle,

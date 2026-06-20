@@ -26,6 +26,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import me.paxton.yanamix.data.playback.PlaybackLanguageSettings
+import me.paxton.yanamix.domain.settings.AppDisplayLanguage
+import me.paxton.yanamix.domain.settings.AppLanguageSettings
 
 @Composable
 fun SettingsScreen(
@@ -78,8 +80,16 @@ fun SettingsScreen(
         HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp))
 
         LanguagePreferenceRow(
+            title = "应用语言",
+            summary = appDisplayLanguageSummary(content.appDisplayLanguage),
+            onClick = { languageDialog = LanguageDialogTarget.AppDisplay },
+        )
+
+        HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp))
+
+        LanguagePreferenceRow(
             title = "默认音轨语言",
-            value = content.preferredAudioLanguage,
+            summary = playbackLanguageSummary(content.preferredAudioLanguage),
             onClick = { languageDialog = LanguageDialogTarget.Audio },
         )
 
@@ -87,7 +97,7 @@ fun SettingsScreen(
 
         LanguagePreferenceRow(
             title = "默认字幕语言",
-            value = content.preferredSubtitleLanguage,
+            summary = playbackLanguageSummary(content.preferredSubtitleLanguage),
             onClick = { languageDialog = LanguageDialogTarget.Subtitle },
         )
 
@@ -115,16 +125,21 @@ fun SettingsScreen(
     languageDialog?.let { target ->
         LanguagePreferenceDialog(
             title = when (target) {
+                LanguageDialogTarget.AppDisplay -> "应用语言"
                 LanguageDialogTarget.Audio -> "默认音轨语言"
                 LanguageDialogTarget.Subtitle -> "默认字幕语言"
             },
-            selectedCode = when (target) {
+            target = target,
+            appDisplayLanguage = content.appDisplayLanguage,
+            selectedPlaybackCode = when (target) {
+                LanguageDialogTarget.AppDisplay -> null
                 LanguageDialogTarget.Audio -> content.preferredAudioLanguage
                 LanguageDialogTarget.Subtitle -> content.preferredSubtitleLanguage
             },
             onDismiss = { languageDialog = null },
-            onSelected = { code ->
+            onPlaybackSelected = { code ->
                 when (target) {
+                    LanguageDialogTarget.AppDisplay -> Unit
                     LanguageDialogTarget.Audio -> onPreferredAudioLanguageSelected(code)
                     LanguageDialogTarget.Subtitle -> onPreferredSubtitleLanguageSelected(code)
                 }
@@ -137,7 +152,7 @@ fun SettingsScreen(
 @Composable
 private fun LanguagePreferenceRow(
     title: String,
-    value: String?,
+    summary: String,
     onClick: () -> Unit,
 ) {
     Row(
@@ -150,7 +165,7 @@ private fun LanguagePreferenceRow(
         Column(modifier = Modifier.weight(1f)) {
             Text(text = title, style = MaterialTheme.typography.bodyLarge)
             Text(
-                text = languageSummary(value),
+                text = summary,
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -161,26 +176,44 @@ private fun LanguagePreferenceRow(
 @Composable
 private fun LanguagePreferenceDialog(
     title: String,
-    selectedCode: String?,
+    target: LanguageDialogTarget,
+    appDisplayLanguage: AppDisplayLanguage,
+    selectedPlaybackCode: String?,
     onDismiss: () -> Unit,
-    onSelected: (String?) -> Unit,
+    onPlaybackSelected: (String?) -> Unit,
 ) {
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(title) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                LanguageOptionRow(
-                    label = "跟随系统语言",
-                    selected = selectedCode == null,
-                    onClick = { onSelected(null) },
-                )
-                PlaybackLanguageSettings.commonLanguageOptions.forEach { option ->
-                    LanguageOptionRow(
-                        label = option.label,
-                        selected = selectedCode == option.code,
-                        onClick = { onSelected(option.code) },
+                if (target == LanguageDialogTarget.AppDisplay) {
+                    Text(
+                        text = "当前锁定为简体中文",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
+                    AppLanguageSettings.commonDisplayLanguageOptions.forEach { option ->
+                        LanguageOptionRow(
+                            label = option.label,
+                            selected = appDisplayLanguage == option.language,
+                            enabled = false,
+                            onClick = {},
+                        )
+                    }
+                } else {
+                    LanguageOptionRow(
+                        label = "跟随系统语言",
+                        selected = selectedPlaybackCode == null,
+                        onClick = { onPlaybackSelected(null) },
+                    )
+                    PlaybackLanguageSettings.commonLanguageOptions.forEach { option ->
+                        LanguageOptionRow(
+                            label = option.label,
+                            selected = selectedPlaybackCode == option.code,
+                            onClick = { onPlaybackSelected(option.code) },
+                        )
+                    }
                 }
             }
         },
@@ -196,34 +229,44 @@ private fun LanguagePreferenceDialog(
 private fun LanguageOptionRow(
     label: String,
     selected: Boolean,
+    enabled: Boolean = true,
     onClick: () -> Unit,
 ) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(onClick = onClick)
+            .clickable(enabled = enabled, onClick = onClick)
             .padding(vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         RadioButton(
             selected = selected,
             onClick = null,
+            enabled = enabled,
         )
         Spacer(modifier = Modifier.width(8.dp))
         Text(
             text = label,
             style = MaterialTheme.typography.bodyMedium,
-            color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+            color = when {
+                selected -> MaterialTheme.colorScheme.primary
+                enabled -> MaterialTheme.colorScheme.onSurface
+                else -> MaterialTheme.colorScheme.onSurfaceVariant
+            },
         )
     }
 }
 
-private fun languageSummary(value: String?): String =
+private fun playbackLanguageSummary(value: String?): String =
     value?.let { code ->
         PlaybackLanguageSettings.commonLanguageOptions.firstOrNull { it.code == code }?.label ?: code
     } ?: "跟随系统语言"
 
+private fun appDisplayLanguageSummary(value: AppDisplayLanguage): String =
+    AppLanguageSettings.commonDisplayLanguageOptions.firstOrNull { it.language == value }?.label ?: value.tag
+
 private enum class LanguageDialogTarget {
+    AppDisplay,
     Audio,
     Subtitle,
 }

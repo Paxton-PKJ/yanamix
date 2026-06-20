@@ -6,6 +6,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import me.paxton.yanamix.data.playback.PlaybackLanguageSettings
+import me.paxton.yanamix.domain.settings.AppLanguageSettings
 import me.paxton.yanamix.platform.api.storage.SettingsStore
 
 class SettingsStateHolder(
@@ -16,6 +17,7 @@ class SettingsStateHolder(
         SettingsUiState.Content(
             isDarkTheme = true,
             diagnosticsAvailable = true,
+            appDisplayLanguage = AppLanguageSettings.lockedDisplayLanguage,
             preferredAudioLanguage = null,
             preferredSubtitleLanguage = null,
         )
@@ -28,6 +30,7 @@ class SettingsStateHolder(
             _state.value = SettingsUiState.Content(
                 isDarkTheme = dark,
                 diagnosticsAvailable = true,
+                appDisplayLanguage = AppLanguageSettings.lockedDisplayLanguage,
                 preferredAudioLanguage = settingsStore.readString(PlaybackLanguageSettings.preferredAudioLanguageKey),
                 preferredSubtitleLanguage = settingsStore.readString(PlaybackLanguageSettings.preferredSubtitleLanguageKey),
             )
