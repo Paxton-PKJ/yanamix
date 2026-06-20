@@ -1134,6 +1134,39 @@ Stage 8 当前有效计划是：在 `docs/architecture/01-navigation-map.md` 已
 - data：`shared/data/src/commonMain/kotlin/me/paxton/yanamix/data/playback/RealTrackSelectionRepository.kt`、`RealResolvePlaybackTargetUseCase.kt`、`ResolvePlaybackTargetUseCase.kt`、`shared/data/src/commonMain/kotlin/me/paxton/yanamix/data/DataModule.kt`
 - feature：`shared/feature/details/src/commonMain/kotlin/me/paxton/yanamix/feature/details/DetailsScreen.kt`、`DetailsStateHolder.kt`、`DetailsPlaybackTarget.kt`、`DetailsUiState.kt`、`shared/feature/player/src/commonMain/kotlin/me/paxton/yanamix/feature/player/PlayerPlaybackEventBridge.kt`
 
+<!-- v1.46: 记录详情页四项体验修复的实现结果与验证证据。 -->
+##### v1.46（2026-06-20）
+
+状态：详情页四项体验修复已完成。该变更在 P4 Details 范围内调整 UI 呈现，并对 Source（版本）选择补充 additive 契约字段；因涉及 domain / datasource-api / data / playback-resolver / video-player-api / feature 的数据流与接口字段扩展，按中变更处理：已更新 ADR-0023 与本 Stage Plan Revision History，不改变 Stage 8 目标、不新增 route、不修改顶层目的地、不改变 ADR-0006 导航状态边界，也不改变 `AppRoute.Player(ref, resume)` 路由参数契约。
+
+已完成范围：
+
+- **Hero Logo**：`MediaImageKind` 新增 `LogoLight`；Emby `LogoLightColor` 映射到浅色 Logo；`DetailsHeroBackdrop` 按 `colorScheme.background.luminance()` 在普通 Logo / 浅色 Logo 间选择，并用 `heroHeight` / `maxWidth` 约束自适应尺寸，替代固定 320x96。
+- **播放按钮**：`PlayButton` 改为单一胶囊 `Box` 自绘，进度填充在同一裁剪容器内显示，避免旧实现中进度层被不透明 Button 遮挡以及胶囊 / 圆角矩形叠加。
+- **Source（版本）选择器**：删除实际难以出现的视频轨选择器门控，改为列出 `PlayerMedia.sources`；`UserTrackSelection.preferredSourceId` 持久化所选 Source，`RealPlaybackUseCase` 经 `PlaybackPreference.preferredSourceId` 传给 resolver，resolver 将匹配 source 排到首位；视频流 `title` / `bitRate` / `videoRange` 从 Emby DTO 透传到 datasource-api 与 video-player-api，用于 Source 选项展示。
+- **简介位置与全文**：简介移到操作行下方、剧集列表上方；页面内展示为 4 行预览，点击后用 `ModalBottomSheet` 展示完整简介。该 4 行限制是可见 UI 预览约束，不截断数据、不影响播放/持久化路径，完整内容仍可访问。
+- **研究文档**：新增 `docs/research/danmaku-engine-integration.md` 记录弹幕引擎集成调研，作为后续讨论材料，不改变本次 Details 交付范围。
+
+验证：
+
+- Windows Gradle 命令：
+  ```powershell
+  .\gradlew.bat :shared:feature:details:allTests :datasource:emby:desktopTest :shared:domain:allTests :shared:playback:playback-resolver:allTests
+  ```
+- 结果：`BUILD SUCCESSFUL`（验证记录见根 `PLAN.md` 与本次 fix report）。
+- 追加文档检查：`git diff --cached --check` 未发现暂存区空白错误。
+- 本轮未新增超时、条数上限、重试上限、静默降级或隐藏兜底；UI 预览行数与选择器标签单行省略只影响可视呈现，不改变合法内容的数据链路。
+
+证据：
+
+- 计划：根 `PLAN.md`
+- ADR：`docs/adr/0023-stage-8-details-track-selection-and-layout.md`
+- fix report：`docs/fix-reports/stage-8-details-four-experience-fixes.md`
+- domain：`shared/domain/src/commonMain/kotlin/me/paxton/yanamix/domain/media/MediaImage.kt`、`shared/domain/src/commonMain/kotlin/me/paxton/yanamix/domain/playback/UserTrackSelection.kt`
+- datasource：`datasource/datasource-api/src/commonMain/kotlin/me/paxton/yanamix/datasource/api/DatasourcePlayback.kt`、`datasource/emby/src/commonMain/kotlin/me/paxton/yanamix/datasource/emby/dto/EmbyPlaybackDtos.kt`、`datasource/emby/src/commonMain/kotlin/me/paxton/yanamix/datasource/emby/mapper/EmbyMediaMapper.kt`、`datasource/emby/src/commonMain/kotlin/me/paxton/yanamix/datasource/emby/mapper/EmbyPlaybackMapper.kt`
+- data / resolver：`shared/data/src/commonMain/kotlin/me/paxton/yanamix/data/playback/RealPlaybackUseCase.kt`、`shared/data/src/commonMain/kotlin/me/paxton/yanamix/data/playback/RealTrackSelectionRepository.kt`、`shared/playback/playback-resolver/src/commonMain/kotlin/me/paxton/yanamix/playback/resolver/DefaultPlaybackResolver.kt`
+- feature / video-player：`shared/feature/details/src/commonMain/kotlin/me/paxton/yanamix/feature/details/DetailsScreen.kt`、`DetailsStateHolder.kt`、`DetailsUiState.kt`、`DetailsRoute.kt`、`shared/video-player/video-player-api/src/commonMain/kotlin/me/paxton/yanamix/videoplayer/api/PlayerTrack.kt`
+
 ### 5.6 P5：管理、设置、诊断和播放器控制 UI 重构
 
 任务：
@@ -1393,6 +1426,7 @@ $env:PATH = "${env:JAVA_HOME}\bin;$env:PATH"
 
 | Date | Version | Change | Reason |
 |---|---|---|---|
+| 2026-06-20 | v1.46 | 详情页四项体验修复：hero Logo 明暗自动选择 + 尺寸自适应、播放按钮进度可见且消除胶囊/圆角叠加、新增 Source（版本）选择器替代永不显示的视频轨选择器、简介上移至操作行下方并支持 ModalBottomSheet 全文 | 见 §5.5 P4 v1.46、根 `PLAN.md`、ADR-0023 与 `docs/fix-reports/stage-8-details-four-experience-fixes.md` |
 | 2026-06-20 | v1.45 | 补登详情页布局重构与轨道选择持久化全栈实现的执行留痕（§5.5 P4 Details 新增 v1.45 实现留痕块） | 实现提交 `24a0add` 落地了 v1.44 计划（domain / datasource / data / resolver / video-player 契约 / feature 全栈），但仅新增了根 `PLAN.md` 与一行 `stage-follow-ups.md`，未按 `PLAN.md` 第 93 行要求在阶段计划补执行留痕；本条补齐实现落地与验证留痕，ADR-0023 / CONTEXT.md 已于 v1.44 建立 |
 | 2026-06-20 | v1.44 | 详情页布局重构与轨道选择持久化计划经 grilling 校准，新增 ADR-0023、根 CONTEXT.md，并登记 stage-follow-ups | 见 ADR-0023 与 `PLAN.md`；grilling 澄清了轨道选择回写模型、`TrackChangeOrigin` 公共契约、mpv ordinal 反向映射边界、`ResolvePlaybackTargetUseCase` 独立拆分等 7 项架构决策 |
 | 2026-06-19 | v1.43 | Compose Multiplatform plugin 由 1.11.0 升级到 1.11.1，消除"runtime dependencies' versions don't match with plugin version"告警 | JB compose plugin 1.11.0 的 BOM 将运行时库约束到 1.11.1（patch），导致 plugin 1.11.0 与库 1.11.1 不匹配告警；升级 plugin 到 1.11.1 使二者对齐；属小变更 |

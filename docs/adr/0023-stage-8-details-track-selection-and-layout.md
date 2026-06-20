@@ -36,7 +36,22 @@
 
 **Rejected alternative:** 逻辑放 `DetailsStateHolder`（划法 A），等"继续观看"出现时再上提。被否决因为用户已明确"继续观看"也要用此逻辑，说明已有第二个调用方预期，现在不上提等于 knowingly 制造未来重复。
 
-## Consequences
+## 明暗 Logo 选择（hero 标题区）
+
+hero 底部标题区优先用剧集 Logo 图替代文字标题。Emby 提供 `Logo`（深色透明底）与 `LogoLightColor`（浅色）两种类型，分别映射到 `MediaImageKind.Logo` 与 `MediaImageKind.LogoLight`。渲染时对 hero 渐变遮罩底色（`colorScheme.background`）做 `Color.luminance()` 判定：暗底（< 0.5）选浅色 Logo，亮底选深色 Logo；缺失则回退到另一种 Logo，两者皆无再回退到文字标题。尺寸用 `heightIn(min=56dp, max=heroHeight*0.22).widthIn(max=maxWidth*0.62) + ContentScale.Fit` 自适应，不再固定 320x96。
+
+**Why:** 固定 `widthIn(max=320).height(96)` 会把宽幅 Logo 裁窄后再被 Fit 压矮，显示过小。明暗判定挂在 `colorScheme.background` 上天然随主题走，未来加亮色主题自动翻转，无需额外条件分支。
+
+**Rejected alternative:** 始终用单一 `Logo` 图、靠阴影/发光保证可读。被否决因为 Emby 已提供现成的浅色 Logo，按亮度直接选比叠加视觉特效更简单可靠。
+
+## 版本选择器语义（Source 级，非 video track）
+
+详情页操作行的"版本"选择器列出 `PlayerMedia.sources`（Emby MediaSource 级），不是某个 source 内部的 video track。选中结果存到 `UserTrackSelection.preferredSourceId`，经已有的 `PlaybackPreference.preferredSourceId` 链路被 resolver 消费（resolver 把匹配 source 排到首位）。选项主文本取该 source 首条视频流的 `title`，回退 `displayName`、再回退 source id；副行按分辨率 → 容器 → BitRate → Codec → VideoRange 顺序拼接有值标签。
+
+**Why:** 同一 item 的多个 MediaSource（不同清晰度/容器版本）才是用户真正要切的"版本"。原"视频轨选择器"被 `tracks.video.size > 1` 门控，单 source 多视频轨极罕见，实际永不显示。改门控为 `sources.size > 1` 让多版本 item 能选版本。`preferredSourceId` 复用既有 resolver 链路，无需新增解析路径。
+
+**Rejected alternative:** 保留 source 内 video track 选择。被否决因为 Emby 单 source 通常只有一条视频流，该选择器没有实际选项，是无效 UI。
+
 
 - `video-player-api` 公共契约变更：`PlayerEvent.TracksChanged` 增加字段。所有 backend（mpv / fake）需同步实现 `origin` 与 `containsUnmappedTracks`。
 - `PlayerPlaybackEventBridge` 构造函数增加 `media: PlayerMedia` 参数（回写时不再需要反查——因为 `TracksChanged.selected` 已是 datasource id，直接写即可）。

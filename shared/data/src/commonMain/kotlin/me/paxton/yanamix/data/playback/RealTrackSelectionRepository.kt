@@ -62,12 +62,14 @@ class RealTrackSelectionRepository(
         videoTrackId = videoTrackId,
         audioTrackId = audioTrackId,
         subtitleTrackId = subtitleTrackId,
+        preferredSourceId = preferredSourceId,
     )
 
     private fun UserTrackSelection.toDto(): UserTrackSelectionDto = UserTrackSelectionDto(
         videoTrackId = videoTrackId,
         audioTrackId = audioTrackId,
         subtitleTrackId = subtitleTrackId,
+        preferredSourceId = preferredSourceId,
     )
 
     private companion object {
@@ -85,6 +87,7 @@ private data class UserTrackSelectionDto(
     @SerialName("videoTrackId") val videoTrackId: String? = null,
     @SerialName("audioTrackId") val audioTrackId: String? = null,
     @SerialName("subtitleTrackId") val subtitleTrackId: String? = null,
+    @SerialName("preferredSourceId") val preferredSourceId: String? = null,
 )
 
 @Serializable

@@ -1,7 +1,9 @@
 package me.paxton.yanamix.feature.details
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -11,9 +13,11 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.calculateEndPadding
 import androidx.compose.foundation.layout.calculateStartPadding
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
@@ -25,8 +29,10 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.AssistChip
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
 import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
@@ -36,10 +42,12 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.text.font.FontWeight
@@ -54,18 +62,19 @@ import me.paxton.yanamix.domain.media.MediaImageKind
 import me.paxton.yanamix.domain.media.MediaType
 import me.paxton.yanamix.domain.media.SeasonSummary
 import me.paxton.yanamix.domain.playback.WatchStatus
-import me.paxton.yanamix.ui.foundation.component.YanamixButton
 import me.paxton.yanamix.ui.foundation.component.YanamixDropdownMenu
 import me.paxton.yanamix.ui.foundation.component.YanamixDropdownMenuItem
 import me.paxton.yanamix.ui.foundation.component.YanamixIconButton
 import me.paxton.yanamix.ui.foundation.image.AsyncMediaImage
 import me.paxton.yanamix.ui.foundation.state.ErrorState
 import me.paxton.yanamix.ui.foundation.state.LoadingState
+import me.paxton.yanamix.ui.foundation.theme.buttonMinHeight
 import me.paxton.yanamix.ui.foundation.theme.cornerRadiusM
 import me.paxton.yanamix.ui.foundation.theme.spacingL
 import me.paxton.yanamix.ui.foundation.theme.spacingM
 import me.paxton.yanamix.ui.foundation.theme.spacingS
 import me.paxton.yanamix.ui.foundation.theme.spacingXS
+import me.paxton.yanamix.videoplayer.api.PlayerMediaSource
 
 @Composable
 fun DetailsScreen(
@@ -75,7 +84,7 @@ fun DetailsScreen(
     onSelectSeason: (Int?) -> Unit,
     onSelectAudioTrack: (String?) -> Unit,
     onSelectSubtitleTrack: (String?) -> Unit,
-    onSelectVideoTrack: (String?) -> Unit,
+    onSelectSource: (String?) -> Unit,
     onToggleFavorite: () -> Unit,
     onClearFavoriteError: () -> Unit,
     onBack: () -> Unit,
@@ -90,13 +99,14 @@ fun DetailsScreen(
             onSelectSeason = onSelectSeason,
             onSelectAudioTrack = onSelectAudioTrack,
             onSelectSubtitleTrack = onSelectSubtitleTrack,
-            onSelectVideoTrack = onSelectVideoTrack,
+            onSelectSource = onSelectSource,
             onToggleFavorite = onToggleFavorite,
             contentPadding = contentPadding,
         )
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun DetailsContent(
     state: DetailsUiState.Content,
@@ -104,7 +114,7 @@ private fun DetailsContent(
     onSelectSeason: (Int?) -> Unit,
     onSelectAudioTrack: (String?) -> Unit,
     onSelectSubtitleTrack: (String?) -> Unit,
-    onSelectVideoTrack: (String?) -> Unit,
+    onSelectSource: (String?) -> Unit,
     onToggleFavorite: () -> Unit,
     contentPadding: PaddingValues,
 ) {
@@ -114,6 +124,8 @@ private fun DetailsContent(
     val endInset = contentPadding.calculateEndPadding(layoutDirection)
     val bottomInset = contentPadding.calculateBottomPadding()
     val horizontal = Modifier.padding(start = startInset + spacingL, end = endInset + spacingL)
+
+    var showOverviewSheet by remember { mutableStateOf(false) }
 
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         val heroHeight = maxHeight * 0.55f
@@ -125,6 +137,7 @@ private fun DetailsContent(
         ) {
             DetailsHeroBackdrop(
                 detail = detail,
+                heroHeight = heroHeight,
                 modifier = Modifier.fillMaxWidth().height(heroHeight),
             )
 
@@ -156,7 +169,7 @@ private fun DetailsContent(
                 onPlay = onPlay,
                 onSelectAudioTrack = onSelectAudioTrack,
                 onSelectSubtitleTrack = onSelectSubtitleTrack,
-                onSelectVideoTrack = onSelectVideoTrack,
+                onSelectSource = onSelectSource,
                 onToggleFavorite = onToggleFavorite,
                 modifier = horizontal,
             )
@@ -178,6 +191,21 @@ private fun DetailsContent(
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.error,
                     modifier = horizontal,
+                )
+            }
+
+            // 简介：操作行下方、剧集上方，限 4 行，点击弹出全文
+            state.overview?.let { overview ->
+                Spacer(Modifier.height(spacingM))
+                Text(
+                    text = overview,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 4,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = horizontal.then(
+                        Modifier.widthIn(max = 600.dp).clickable { showOverviewSheet = true }
+                    ),
                 )
             }
 
@@ -204,18 +232,22 @@ private fun DetailsContent(
                 )
             }
 
-            state.overview?.let { overview ->
-                Spacer(Modifier.height(spacingL))
-                SectionTitle("简介", modifier = horizontal)
-                Spacer(Modifier.height(spacingXS))
+            Spacer(Modifier.height(bottomInset + 24.dp))
+        }
+    }
+
+    // ModalBottomSheet 显示全文简介
+    if (showOverviewSheet) {
+        state.overview?.let { overview ->
+            ModalBottomSheet(onDismissRequest = { showOverviewSheet = false }) {
                 Text(
                     text = overview,
                     style = MaterialTheme.typography.bodyMedium,
-                    modifier = horizontal,
+                    modifier = Modifier
+                        .padding(horizontal = 24.dp, vertical = 16.dp)
+                        .verticalScroll(rememberScrollState()),
                 )
             }
-
-            Spacer(Modifier.height(bottomInset + 24.dp))
         }
     }
 }
@@ -223,13 +255,14 @@ private fun DetailsContent(
 @Composable
 private fun DetailsHeroBackdrop(
     detail: MediaDetail,
+    heroHeight: Dp,
     modifier: Modifier = Modifier,
 ) {
     val backdropUrl = detail.images.firstOrNull { it.kind == MediaImageKind.Backdrop }?.url
         ?: detail.images.firstOrNull { it.kind == MediaImageKind.Thumbnail }?.url
         ?: detail.images.firstOrNull { it.kind == MediaImageKind.Primary }?.url
-    // Logo 仅取 series/movie 级（即 detail.images），季/集级图片不参与 Logo 渲染。
     val logoUrl = detail.images.firstOrNull { it.kind == MediaImageKind.Logo }?.url
+    val lightLogoUrl = detail.images.firstOrNull { it.kind == MediaImageKind.LogoLight }?.url
 
     Box(modifier = modifier) {
         if (backdropUrl != null) {
@@ -253,19 +286,25 @@ private fun DetailsHeroBackdrop(
             },
         )
 
-        // 媒体名居中偏下：有 Logo 图片显示 Logo，否则纯文本标题。
-        Box(
+        BoxWithConstraints(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .fillMaxWidth()
                 .padding(horizontal = spacingL, vertical = spacingL),
             contentAlignment = Alignment.Center,
         ) {
-            if (logoUrl != null) {
+            val useLightLogo = gradientColor.luminance() < 0.5f
+            val resolvedLogoUrl = if (useLightLogo) (lightLogoUrl ?: logoUrl) else (logoUrl ?: lightLogoUrl)
+            val logoMaxHeight = heroHeight * 0.22f
+            val logoMaxWidth = maxWidth * 0.62f
+
+            if (resolvedLogoUrl != null) {
                 AsyncMediaImage(
-                    url = logoUrl,
+                    url = resolvedLogoUrl,
                     contentDescription = detail.title,
-                    modifier = Modifier.widthIn(max = 320.dp).height(96.dp),
+                    modifier = Modifier
+                        .heightIn(min = 56.dp, max = logoMaxHeight)
+                        .widthIn(max = logoMaxWidth),
                     contentScale = ContentScale.Fit,
                 )
             } else {
@@ -300,14 +339,16 @@ private fun ActionRow(
     onPlay: (MediaRef, Boolean) -> Unit,
     onSelectAudioTrack: (String?) -> Unit,
     onSelectSubtitleTrack: (String?) -> Unit,
-    onSelectVideoTrack: (String?) -> Unit,
+    onSelectSource: (String?) -> Unit,
     onToggleFavorite: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val tracks = state.tracks
+    val selectedSource = state.sources.firstOrNull { it.id == state.selectedTracks.preferredSourceId }
+        ?: state.sources.firstOrNull()
     Row(
         modifier = modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
+        verticalAlignment = Alignment.Top,
         horizontalArrangement = Arrangement.spacedBy(spacingS),
     ) {
         PlayButton(
@@ -315,43 +356,55 @@ private fun ActionRow(
             onClick = { state.playbackTargetRef?.let { onPlay(it, true) } },
         )
 
-        VerticalDivider(modifier = Modifier.height(32.dp))
-
-        if (tracks != null) {
-            // 视频轨选择器仅当视频轨 >1 时显示。
-            if (tracks.video.size > 1) {
-                TrackSelector(
-                    label = "画质",
-                    options = tracks.video.map { TrackOption(it.id, it.displayName ?: it.id) },
-                    selectedId = state.selectedTracks.videoTrackId,
-                    includeOff = false,
-                    onSelect = onSelectVideoTrack,
-                )
-            }
-            // 音轨选择器始终显示。
-            TrackSelector(
-                label = "音轨",
-                options = tracks.audio.map { TrackOption(it.id, it.displayName ?: it.language ?: it.id) },
-                selectedId = state.selectedTracks.audioTrackId,
-                includeOff = false,
-                onSelect = onSelectAudioTrack,
-            )
-            // 字幕轨选择器始终显示（含“关闭”）。
-            TrackSelector(
-                label = "字幕",
-                options = tracks.subtitles.map { TrackOption(it.id, it.displayName ?: it.language ?: it.id) },
-                selectedId = state.selectedTracks.subtitleTrackId,
-                includeOff = true,
-                onSelect = onSelectSubtitleTrack,
-            )
+        Box(
+            modifier = Modifier.height(buttonMinHeight),
+            contentAlignment = Alignment.Center,
+        ) {
+            VerticalDivider(modifier = Modifier.height(32.dp))
         }
 
-        Spacer(Modifier.width(spacingS))
-        YanamixIconButton(
-            onClick = onToggleFavorite,
-            contentDescription = if (state.detail.isFavorite) "已收藏" else "收藏",
-        ) {
-            Text(text = if (state.detail.isFavorite) "♥" else "♡", style = MaterialTheme.typography.titleLarge)
+        Column(modifier = Modifier.weight(1f)) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(buttonMinHeight),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(spacingS),
+            ) {
+                if (selectedSource != null) {
+                    SourceSelector(
+                        sources = state.sources,
+                        selectedSource = selectedSource,
+                        onSelect = onSelectSource,
+                    )
+                }
+
+                if (tracks != null) {
+                    TrackSelector(
+                        label = "音轨",
+                        options = tracks.audio.map { TrackOption(it.id, it.displayName ?: it.language ?: it.id) },
+                        selectedId = state.selectedTracks.audioTrackId,
+                        includeOff = false,
+                        onSelect = onSelectAudioTrack,
+                    )
+                    TrackSelector(
+                        label = "字幕",
+                        options = tracks.subtitles.map { TrackOption(it.id, it.displayName ?: it.language ?: it.id) },
+                        selectedId = state.selectedTracks.subtitleTrackId,
+                        includeOff = true,
+                        onSelect = onSelectSubtitleTrack,
+                    )
+                }
+
+                Spacer(Modifier.width(spacingS))
+                YanamixIconButton(
+                    onClick = onToggleFavorite,
+                    contentDescription = if (state.detail.isFavorite) "已收藏" else "收藏",
+                ) {
+                    Text(text = if (state.detail.isFavorite) "♥" else "♡", style = MaterialTheme.typography.titleLarge)
+                }
+            }
+            selectedSource?.let { SourceTagRow(it) }
         }
     }
 }
@@ -361,26 +414,141 @@ private fun PlayButton(
     button: PlaybackButtonState,
     onClick: () -> Unit,
 ) {
-    Box {
-        // 进度填充背景：按 position/duration 百分比，duration 缺失则不填。
+    val shape = RoundedCornerShape(percent = 50)
+    Box(
+        modifier = Modifier
+            .height(buttonMinHeight)
+            .clip(shape)
+            .background(MaterialTheme.colorScheme.primary)
+            .alpha(if (button.enabled) 1f else 0.38f)
+            .clickable(enabled = button.enabled, onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        // 进度填充：按 position/duration 百分比，duration 缺失则不填；与外层共享胶囊裁剪。
         button.progressFraction?.let { fraction ->
             Box(
                 modifier = Modifier
-                    .matchParentSize()
-                    .clip(RoundedCornerShape(cornerRadiusM))
+                    .align(Alignment.CenterStart)
+                    .fillMaxHeight()
                     .fillMaxWidth(fraction)
                     .background(MaterialTheme.colorScheme.primaryContainer),
             )
         }
-        YanamixButton(
+        Text(
             text = button.text,
-            onClick = onClick,
-            enabled = button.enabled,
+            style = MaterialTheme.typography.labelLarge,
+            color = MaterialTheme.colorScheme.onPrimary,
+            maxLines = 1,
+            modifier = Modifier.padding(horizontal = spacingL),
         )
     }
 }
 
 private data class TrackOption(val id: String, val label: String)
+
+@Composable
+private fun SourceSelector(
+    sources: List<PlayerMediaSource>,
+    selectedSource: PlayerMediaSource,
+    onSelect: (String?) -> Unit,
+) {
+    val selectedLabel = selectedSource.sourceTitle()
+    var expanded by remember { mutableStateOf(false) }
+    Box {
+        AssistChip(
+            onClick = { expanded = true },
+            label = { Text("版本：$selectedLabel", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+        )
+        YanamixDropdownMenu(
+            expanded = expanded,
+            onDismissRequest = { expanded = false },
+        ) {
+            sources.forEach { source ->
+                SourceDropdownItem(
+                    source = source,
+                    onClick = {
+                        expanded = false
+                        onSelect(source.id)
+                    },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun SourceDropdownItem(
+    source: PlayerMediaSource,
+    onClick: () -> Unit,
+) {
+    val tags = source.buildTags()
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .padding(horizontal = spacingL, vertical = spacingS),
+    ) {
+        Text(
+            text = source.sourceTitle(),
+            style = MaterialTheme.typography.bodyMedium,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        if (tags.isNotEmpty()) {
+            Spacer(Modifier.height(spacingXS))
+            Row(horizontalArrangement = Arrangement.spacedBy(spacingXS)) {
+                tags.forEach { tag -> SourceTag(tag) }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SourceTagRow(source: PlayerMediaSource) {
+    val tags = source.buildTags()
+    if (tags.isEmpty()) return
+    Row(
+        modifier = Modifier
+            .horizontalScroll(rememberScrollState())
+            .padding(top = spacingXS),
+        horizontalArrangement = Arrangement.spacedBy(spacingXS),
+    ) {
+        tags.forEach { tag -> SourceTag(tag) }
+    }
+}
+
+@Composable
+private fun SourceTag(text: String) {
+    Text(
+        text = text,
+        style = MaterialTheme.typography.labelSmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        maxLines = 1,
+        modifier = Modifier
+            .border(
+                width = 1.dp,
+                color = MaterialTheme.colorScheme.outlineVariant,
+                shape = RoundedCornerShape(spacingXS),
+            )
+            .padding(horizontal = spacingS, vertical = 2.dp),
+    )
+}
+
+private fun PlayerMediaSource.sourceTitle(): String {
+    val video = tracks.video.firstOrNull()
+    return video?.title ?: video?.displayName ?: id
+}
+
+private fun PlayerMediaSource.buildTags(): List<String> = buildList {
+    val video = tracks.video.firstOrNull()
+    video?.let { v ->
+        if (v.width != null && v.height != null) add("${v.width}x${v.height}")
+    }
+    container?.let { add(it) }
+    video?.bitrate?.let { add("${it / 1000} kbps") }
+    video?.codec?.let { add(it) }
+    video?.videoRange?.let { add(it) }
+}
 
 @Composable
 private fun TrackSelector(

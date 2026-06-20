@@ -9,5 +9,6 @@ enum class MediaImageKind {
     Primary,
     Backdrop,
     Logo,
+    LogoLight,
     Thumbnail,
 }

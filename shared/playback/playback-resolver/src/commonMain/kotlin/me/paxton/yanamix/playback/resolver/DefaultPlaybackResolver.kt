@@ -90,6 +90,9 @@ private fun DatasourceVideoTrack.toPlayerTrack(): PlayerVideoTrack = PlayerVideo
     language = language,
     width = width,
     height = height,
+    bitrate = bitRate?.toLong(),
+    videoRange = videoRange,
+    title = title,
     displayName = displayName ?: resolutionLabel(),
 )
 

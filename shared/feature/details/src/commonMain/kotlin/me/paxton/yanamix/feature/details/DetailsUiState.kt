@@ -5,6 +5,7 @@ import me.paxton.yanamix.domain.media.EpisodeSummary
 import me.paxton.yanamix.domain.media.MediaDetail
 import me.paxton.yanamix.domain.media.SeasonSummary
 import me.paxton.yanamix.domain.playback.UserTrackSelection
+import me.paxton.yanamix.videoplayer.api.PlayerMediaSource
 import me.paxton.yanamix.videoplayer.api.PlayerTracks
 
 sealed interface DetailsUiState {
@@ -18,6 +19,7 @@ sealed interface DetailsUiState {
         val playbackTargetRef: MediaRef? = null,
         val playbackButton: PlaybackButtonState = PlaybackButtonState(),
         val tracks: PlayerTracks? = null,
+        val sources: List<PlayerMediaSource> = emptyList(),
         val selectedTracks: UserTrackSelection = UserTrackSelection(),
         val tracksError: String? = null,
         val favoriteError: String? = null,

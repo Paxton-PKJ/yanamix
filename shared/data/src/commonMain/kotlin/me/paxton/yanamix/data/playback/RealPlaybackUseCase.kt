@@ -61,7 +61,7 @@ class RealPlaybackUseCase(
         val media = when (
             val result = resolver.resolve(
                 playback = playback,
-                preference = readPlaybackPreference(),
+                preference = readPlaybackPreference().copy(preferredSourceId = userSelection?.preferredSourceId),
                 capabilities = playerFactory.capabilities,
                 userSelection = userSelection,
             )
@@ -117,7 +117,7 @@ class RealPlaybackUseCase(
         when (
             val result = resolver.resolve(
                 playback = playback,
-                preference = readPlaybackPreference(),
+                preference = readPlaybackPreference().copy(preferredSourceId = userSelection?.preferredSourceId),
                 capabilities = playerFactory.capabilities,
                 userSelection = userSelection,
             )

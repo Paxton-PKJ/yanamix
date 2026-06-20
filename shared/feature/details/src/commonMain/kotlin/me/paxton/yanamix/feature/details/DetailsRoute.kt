@@ -44,7 +44,7 @@ fun DetailsRoute(
         onSelectSeason = { holder.selectSeason(it) },
         onSelectAudioTrack = { holder.selectAudioTrack(it) },
         onSelectSubtitleTrack = { holder.selectSubtitleTrack(it) },
-        onSelectVideoTrack = { holder.selectVideoTrack(it) },
+        onSelectSource = { holder.selectSource(it) },
         onToggleFavorite = { holder.toggleFavorite() },
         onClearFavoriteError = { holder.clearFavoriteError() },
         onBack = onBack,

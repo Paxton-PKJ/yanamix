@@ -41,6 +41,9 @@ data class DatasourceVideoTrack(
     override val language: String? = null,
     val width: Int? = null,
     val height: Int? = null,
+    val bitRate: Int? = null,
+    val videoRange: String? = null,
+    val title: String? = null,
     val displayName: String? = null,
 ) : DatasourceMediaStream
 

@@ -65,6 +65,7 @@ internal data class EmbyMediaStreamDto(
     @SerialName("Channels") val channels: Int? = null,
     @SerialName("Width") val width: Int? = null,
     @SerialName("Height") val height: Int? = null,
+    @SerialName("VideoRange") val videoRange: String? = null,
 )
 
 @Serializable

@@ -81,6 +81,8 @@ class DetailsStateHolder(
 
     fun selectVideoTrack(trackId: String?) = updateSelection { it.copy(videoTrackId = trackId) }
 
+    fun selectSource(sourceId: String?) = updateSelection { it.copy(preferredSourceId = sourceId) }
+
     private fun updateSelection(transform: (UserTrackSelection) -> UserTrackSelection) {
         val current = _state.value as? DetailsUiState.Content ?: return
         val updated = transform(current.selectedTracks)
@@ -143,11 +145,13 @@ class DetailsStateHolder(
         val selected = media.sources.firstOrNull()?.selectedTracks
         _state.value = current.copy(
             tracks = media.tracks,
+            sources = media.sources,
             tracksError = null,
             selectedTracks = UserTrackSelection(
                 videoTrackId = selected?.videoTrackId,
                 audioTrackId = selected?.audioTrackId,
                 subtitleTrackId = selected?.subtitleTrackId,
+                preferredSourceId = current.selectedTracks.preferredSourceId,
             ),
         )
     }

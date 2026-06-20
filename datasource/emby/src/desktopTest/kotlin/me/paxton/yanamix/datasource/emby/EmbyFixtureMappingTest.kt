@@ -92,6 +92,13 @@ class EmbyFixtureMappingTest {
         assertEquals("tt1234567", detail.externalIds[ExternalIdSource.IMDB])
         assertEquals(90, detail.runtime?.inWholeMinutes)
         assertEquals(WatchStatus.InProgress, detail.watchedState?.status)
+        // LogoLightColor 标签映射到 MediaImageKind.LogoLight，与普通 Logo 区分。
+        val logo = detail.images.firstOrNull { it.kind == MediaImageKind.Logo }
+        assertNotNull(logo, "Logo image should be mapped from ImageTags.Logo")
+        assertTrue(logo.url.contains("logo-tag-placeholder"), "Logo URL should use Logo tag: ${logo.url}")
+        val lightLogo = detail.images.firstOrNull { it.kind == MediaImageKind.LogoLight }
+        assertNotNull(lightLogo, "LogoLight image should be mapped from ImageTags.LogoLightColor")
+        assertTrue(lightLogo.url.contains("logo-light-tag-placeholder"), "LogoLight URL should use LogoLightColor tag: ${lightLogo.url}")
     }
 
     @Test

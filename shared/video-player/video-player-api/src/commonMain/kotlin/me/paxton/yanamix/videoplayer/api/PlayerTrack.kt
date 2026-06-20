@@ -13,6 +13,8 @@ data class PlayerVideoTrack(
     val width: Int? = null,
     val height: Int? = null,
     val bitrate: Long? = null,
+    val videoRange: String? = null,
+    val title: String? = null,
     val displayName: String? = null,
 )
 

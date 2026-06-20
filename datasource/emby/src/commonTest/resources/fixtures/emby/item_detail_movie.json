@@ -12,7 +12,9 @@
     "UnknownProvider": "ignored-placeholder"
   },
   "ImageTags": {
-    "Primary": "primary-tag-placeholder"
+    "Primary": "primary-tag-placeholder",
+    "Logo": "logo-tag-placeholder",
+    "LogoLightColor": "logo-light-tag-placeholder"
   },
   "BackdropImageTags": ["backdrop-tag-placeholder"],
   "UserData": {

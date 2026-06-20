@@ -165,6 +165,7 @@ private fun EmbyBaseItemDto.toMediaImages(
         )
     },
     imageTags.imageFor("Logo", MediaImageKind.Logo, itemId, imageUrlFactory),
+    imageTags.imageFor("LogoLightColor", MediaImageKind.LogoLight, itemId, imageUrlFactory),
     imageTags.imageFor("Thumb", MediaImageKind.Thumbnail, itemId, imageUrlFactory),
 )
 
@@ -204,6 +205,7 @@ private fun MediaImageKind.toEmbyImageType(): String = when (this) {
     MediaImageKind.Primary -> "Primary"
     MediaImageKind.Backdrop -> "Backdrop"
     MediaImageKind.Logo -> "Logo"
+    MediaImageKind.LogoLight -> "LogoLightColor"
     MediaImageKind.Thumbnail -> "Thumb"
 }
 
