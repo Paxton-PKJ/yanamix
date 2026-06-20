@@ -72,8 +72,51 @@ internal class MpvMediaLoader(
             },
             tracks = selectableTracks.tracks,
             selectedTracks = selectableTracks.selectedTracks(source.selectedTracks, source.id),
+            videoOrdinalToOriginalId = selectableTracks.videoIds.reverse(),
+            audioOrdinalToOriginalId = selectableTracks.audioIds.reverse(),
+            subtitleOrdinalToOriginalId = selectableTracks.subtitleReverseIds(),
         )
     }
+}
+
+private fun Map<String, String>.reverse(): Map<String, String> =
+    entries.associate { (originalId, mpvOrdinal) -> mpvOrdinal to originalId }
+
+internal data class MpvReverseMappedSelection(
+    val selected: SelectedTrackState,
+    val containsUnmappedTracks: Boolean,
+)
+
+/**
+ * Reverse-maps an mpv-ordinal [SelectedTrackState] back to datasource ids using the per-type
+ * maps captured at load time, so [me.paxton.yanamix.videoplayer.api.PlayerEvent.TracksChanged]
+ * leaves the backend boundary carrying datasource ids (see ADR-0023). A non-null selected id
+ * with no reverse entry while remapping was active means mpv reported a track Yanamix did not
+ * supply; those keep the mpv ordinal and set [MpvReverseMappedSelection.containsUnmappedTracks].
+ */
+internal fun SelectedTrackState.toDatasourceSelection(request: MpvLoadRequest): MpvReverseMappedSelection {
+    val video = reverseTrackId(videoTrackId, request.videoOrdinalToOriginalId)
+    val audio = reverseTrackId(audioTrackId, request.audioOrdinalToOriginalId)
+    val subtitle = reverseTrackId(subtitleTrackId, request.subtitleOrdinalToOriginalId)
+    return MpvReverseMappedSelection(
+        selected = SelectedTrackState(
+            videoTrackId = video.id,
+            audioTrackId = audio.id,
+            subtitleTrackId = subtitle.id,
+            sourceId = sourceId,
+        ),
+        containsUnmappedTracks = video.unmapped || audio.unmapped || subtitle.unmapped,
+    )
+}
+
+private data class ReversedTrackId(val id: String?, val unmapped: Boolean)
+
+private fun reverseTrackId(id: String?, reverseMap: Map<String, String>): ReversedTrackId {
+    if (id == null) return ReversedTrackId(null, unmapped = false)
+    reverseMap[id]?.let { return ReversedTrackId(it, unmapped = false) }
+    // No reverse entry. If remapping was active for this track type (map non-empty), mpv reported
+    // an id Yanamix did not map → unmapped. Otherwise ids were never remapped (already datasource ids).
+    return ReversedTrackId(id, unmapped = reverseMap.isNotEmpty())
 }
 
 private data class MpvSelectableTracks(
@@ -120,6 +163,17 @@ private fun MpvSelectableTracks.selectedTracks(
     },
     sourceId = sourceId,
 )
+
+// mpv subtitle id (ordinal or "external:<datasource id>") -> datasource id.
+// Embedded tracks reverse the ordinal map; external tracks strip the "external:" prefix.
+private fun MpvSelectableTracks.subtitleReverseIds(): Map<String, String> = buildMap {
+    subtitleIds.forEach { (originalId, mpvOrdinal) -> put(mpvOrdinal, originalId) }
+    tracks.subtitles.forEach { subtitle ->
+        if (subtitle.isExternal && subtitle.id.startsWith("external:")) {
+            put(subtitle.id, subtitle.id.removePrefix("external:"))
+        }
+    }
+}
 
 private fun List<String>.toMpvOrdinalIdMap(): Map<String, String> {
     val numericIds = mapNotNull { id -> id.toIntOrNull()?.let { id to it } }

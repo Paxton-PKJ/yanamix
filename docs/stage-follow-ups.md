@@ -34,6 +34,7 @@
 - [ ] 在 Stage 8 补充：评估弱设备播放性能 gating，例如按设备/平台档位决定高负载 HEVC 10bit / 4K 内容是否请求转码。原因：Stage 6 P0 的 DeviceProfile 按”能 decode”声明，硬解失败由 mpv 运行时回退处理；性能策略需要设备档位、体验阈值和可观测指标，不适合作为 Stage 6 P0 前置条件。
 - [ ] 在 Stage 8 补充：轨道选择持久化的 TV 焦点体验。原因：详情页轨道选择器在 Stage 8 只建立 wrapper 与 layout 扩展点，DPAD 焦点记忆、focusGroup 边界等完整遥控器体验留给后续 TV 深化阶段。见 ADR-0023。
 - [ ] 在 Stage 8 补充：轨道选择持久化 key 从 `serverId + mediaId` 迁移到 `serverId + externalIds`。原因：`mediaId` 来自 Emby `Item.Id`，服务器重扫可能失效；episode 级 `externalIds` 当前不映射且 Emby 常缺失，迁移需先补 episode ProviderIds 映射与回退策略。见 ADR-0023 Assumptions。
+- [ ] 在 Stage 8 补充：修复 `DataModuleTest.realServerModuleUsesRealMediaRepositoryWhenPlatformAndDatasourceAreProvided` 陈旧断言。原因：`dataRealServerModule` 早已将 `MediaRepository` 绑定从 `RealMediaRepository` 改为 `CachingMediaRepository`（依赖 `PlatformServices` 构造 `YanamixCache` SQLDelight driver），但该测试仍只注入 Fake 支撑依赖且断言 `RealMediaRepository`，导致 `NoDefinitionFoundException: PlatformServices`。该失败在本计划改动前的干净 HEAD 即存在（已用 git stash 验证），与详情页布局/轨道选择无关；修复需补 commonTest 侧可用的 Fake `PlatformServices` 与 cache driver，属独立测试基建工作。
 
 ## Stage 9
 

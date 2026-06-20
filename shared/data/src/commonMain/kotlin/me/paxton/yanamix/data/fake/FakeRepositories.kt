@@ -23,12 +23,14 @@ import me.paxton.yanamix.domain.media.SearchQuery
 import me.paxton.yanamix.domain.media.SeasonSummary
 import me.paxton.yanamix.domain.playback.PlaybackHistory
 import me.paxton.yanamix.domain.playback.PlaybackPosition
+import me.paxton.yanamix.domain.playback.UserTrackSelection
 import me.paxton.yanamix.domain.playback.WatchStatus
 import me.paxton.yanamix.domain.playback.WatchedState
 import me.paxton.yanamix.domain.repository.MediaRepository
 import me.paxton.yanamix.domain.repository.PlaybackHistoryRepository
 import me.paxton.yanamix.domain.repository.ServerLoginRequest
 import me.paxton.yanamix.domain.repository.ServerRepository
+import me.paxton.yanamix.domain.repository.TrackSelectionRepository
 import me.paxton.yanamix.domain.server.AuthSessionRef
 import me.paxton.yanamix.domain.server.AuthenticatedUser
 import me.paxton.yanamix.domain.server.ServerConnectionLine
@@ -312,7 +314,6 @@ class FakeMediaRepository(
 class FakePlaybackHistoryRepository(
     var scenario: FakeDataScenario = FakeDataScenario.Normal,
 ) : PlaybackHistoryRepository {
-
     private val storage = mutableMapOf<MediaId, PlaybackHistory>()
 
     fun upsert(entry: PlaybackHistory) {
@@ -352,3 +353,16 @@ class FakePlaybackHistoryRepository(
         )
     }
 }
+
+class FakeTrackSelectionRepository : TrackSelectionRepository {
+    private val storage = mutableMapOf<MediaRef, UserTrackSelection>()
+
+    override suspend fun get(ref: MediaRef): DomainResult<UserTrackSelection?> =
+        DomainResult.Success(storage[ref])
+
+    override suspend fun set(ref: MediaRef, selection: UserTrackSelection): DomainResult<Unit> {
+        storage[ref] = selection
+        return DomainResult.Success(Unit)
+    }
+}
+

@@ -15,6 +15,7 @@ import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
+import kotlin.time.Instant
 import kotlinx.coroutines.test.runTest
 import me.paxton.yanamix.datasource.api.DatasourceAuthSession
 import me.paxton.yanamix.datasource.api.DatasourceAuthState
@@ -56,6 +57,9 @@ class EmbyDatasourceDetailsTest {
         assertEquals("Example overview", detail.overview)
         assertEquals(90, detail.runtime?.inWholeMinutes)
         assertEquals(2024, detail.productionYear)
+        assertEquals("PG-13", detail.contentRating)
+        assertEquals(8.4, detail.communityRating)
+        assertEquals(listOf("Action", "Sci-Fi"), detail.genres)
         assertEquals("12345", detail.externalIds[ExternalIdSource.TMDB])
         assertEquals("tt1234567", detail.externalIds[ExternalIdSource.IMDB])
         assertTrue(detail.images.first().url.startsWith("https://example.test/Items/movie-1/Images/Primary"))
@@ -69,8 +73,32 @@ class EmbyDatasourceDetailsTest {
         assertEquals(WatchStatus.InProgress, watchedState.status)
         assertEquals(5, watchedState.position?.position?.inWholeMinutes)
         assertEquals(90, watchedState.position?.duration?.inWholeMinutes)
+        assertEquals(Instant.parse("2026-05-01T12:30:00.0000000Z"), watchedState.lastPlayedDate)
         assertFalse(detail.isFavorite)
         assertTrue(requestedUrl.contains("/Users/user-1/Items/movie-1"))
+    }
+
+    @Test
+    fun detailsMapsEpisodeWatchedStateAndImages() = runTest {
+        val datasource = datasourceWith { url ->
+            when {
+                url.contains("/Users/user-1/Items/series-1") -> detailSeriesResponse
+                url.contains("/Shows/series-1/Seasons") -> seasonsResponse
+                url.contains("/Shows/series-1/Episodes") -> episodesResponse
+                else -> error("Unexpected URL: $url")
+            }
+        }
+
+        val result = datasource.details(session(), MediaRef(serverId, MediaId("series-1")))
+
+        val detail = assertIs<DatasourceResult.Success<me.paxton.yanamix.domain.media.MediaDetail>>(result).value
+        val inProgressEpisode = detail.episodes.first { it.id.value == "episode-1" }
+        assertEquals(WatchStatus.InProgress, inProgressEpisode.watchedState?.status)
+        assertEquals(10, inProgressEpisode.watchedState?.position?.position?.inWholeMinutes)
+        assertTrue(inProgressEpisode.images.any { it.kind == MediaImageKind.Primary })
+        assertTrue(inProgressEpisode.images.none { it.kind == MediaImageKind.Backdrop })
+        // 季 Primary 海报也被映射。
+        assertTrue(detail.seasons.first().images.any { it.kind == MediaImageKind.Primary })
     }
 
     @Test
@@ -158,13 +186,17 @@ class EmbyDatasourceDetailsTest {
               "Overview": "Example overview",
               "RunTimeTicks": 54000000000,
               "ProductionYear": 2024,
+              "OfficialRating": "PG-13",
+              "CommunityRating": 8.4,
+              "Genres": ["Action", "Sci-Fi"],
               "ProviderIds": { "Tmdb": "12345", "Imdb": "tt1234567", "UnknownProvider": "ignored" },
               "ImageTags": { "Primary": "primary-tag" },
               "BackdropImageTags": ["backdrop-tag"],
               "UserData": {
                 "PlaybackPositionTicks": 3000000000,
                 "Played": false,
-                "PlayCount": 0
+                "PlayCount": 0,
+                "LastPlayedDate": "2026-05-01T12:30:00.0000000Z"
               }
             }
         """
@@ -187,7 +219,7 @@ class EmbyDatasourceDetailsTest {
         const val seasonsResponse = """
             {
               "Items": [
-                                { "Id": "season-1", "Name": "Season 1", "Type": "Season", "IndexNumber": 1 },
+                                { "Id": "season-1", "Name": "Season 1", "Type": "Season", "IndexNumber": 1, "ImageTags": { "Primary": "season-1-primary" } },
                                 { "Id": "season-2", "Name": "Season 2", "Type": "Season", "IndexNumber": 2 }
               ],
               "TotalRecordCount": 2
@@ -197,7 +229,7 @@ class EmbyDatasourceDetailsTest {
         const val episodesResponse = """
             {
               "Items": [
-                { "Id": "episode-1", "Name": "Pilot", "Type": "Episode", "ParentIndexNumber": 1, "IndexNumber": 1, "RunTimeTicks": 34800000000 },
+                { "Id": "episode-1", "Name": "Pilot", "Type": "Episode", "ParentIndexNumber": 1, "IndexNumber": 1, "RunTimeTicks": 34800000000, "ImageTags": { "Primary": "episode-1-primary" }, "UserData": { "PlaybackPositionTicks": 6000000000, "Played": false, "PlayCount": 0, "LastPlayedDate": "2026-05-02T10:00:00.0000000Z" } },
                 { "Id": "episode-2", "Name": "Second", "Type": "Episode", "ParentIndexNumber": 1, "IndexNumber": 2, "RunTimeTicks": 28800000000 },
                 { "Id": "episode-3", "Name": "Third", "Type": "Episode", "ParentIndexNumber": 2, "IndexNumber": 1, "RunTimeTicks": 28200000000 }
               ],

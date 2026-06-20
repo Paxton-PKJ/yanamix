@@ -8,6 +8,7 @@ import me.paxton.yanamix.data.cache.createCacheDriver
 import me.paxton.yanamix.data.fake.FakeMediaRepository
 import me.paxton.yanamix.data.fake.FakePlaybackHistoryRepository
 import me.paxton.yanamix.data.fake.FakeServerRepository
+import me.paxton.yanamix.data.fake.FakeTrackSelectionRepository
 import me.paxton.yanamix.data.image.ServerTokenResolver
 import me.paxton.yanamix.data.media.CachingMediaRepository
 import me.paxton.yanamix.data.media.FakeMediaUserDataUseCase
@@ -16,10 +17,14 @@ import me.paxton.yanamix.data.media.RealMediaUserDataUseCase
 import me.paxton.yanamix.data.playback.FakePlaybackUseCase
 import me.paxton.yanamix.data.playback.PlaybackUseCase
 import me.paxton.yanamix.data.playback.RealPlaybackUseCase
+import me.paxton.yanamix.data.playback.RealResolvePlaybackTargetUseCase
+import me.paxton.yanamix.data.playback.RealTrackSelectionRepository
+import me.paxton.yanamix.data.playback.ResolvePlaybackTargetUseCase
 import me.paxton.yanamix.data.server.RealServerRepository
 import me.paxton.yanamix.domain.repository.MediaRepository
 import me.paxton.yanamix.domain.repository.PlaybackHistoryRepository
 import me.paxton.yanamix.domain.repository.ServerRepository
+import me.paxton.yanamix.domain.repository.TrackSelectionRepository
 import me.paxton.yanamix.playback.resolver.DefaultPlaybackResolver
 import me.paxton.yanamix.playback.resolver.PlaybackResolver
 import me.paxton.yanamix.playback.session.DefaultPlaybackSessionManager
@@ -35,6 +40,10 @@ val dataFakeModule = module {
     single { FakeServerRepository() } bind ServerRepository::class
     single { FakeMediaRepository() } bind MediaRepository::class
     single { FakeMediaUserDataUseCase() } bind MediaUserDataUseCase::class
+    single { FakeTrackSelectionRepository() } bind TrackSelectionRepository::class
+    single {
+        RealResolvePlaybackTargetUseCase(mediaRepository = get())
+    } bind ResolvePlaybackTargetUseCase::class
     single {
         val historyRepo: FakePlaybackHistoryRepository = get()
         FakePlaybackUseCase(onHistoryUpsert = { historyRepo.upsert(it) })
@@ -81,6 +90,12 @@ val dataRealServerModule = module {
         )
     } bind MediaUserDataUseCase::class
     single {
+        RealTrackSelectionRepository(settingsStore = get<SettingsStore>())
+    } bind TrackSelectionRepository::class
+    single {
+        RealResolvePlaybackTargetUseCase(mediaRepository = get())
+    } bind ResolvePlaybackTargetUseCase::class
+    single {
         RealPlaybackUseCase(
             datasource = get(),
             settingsStore = get<SettingsStore>(),
@@ -89,6 +104,7 @@ val dataRealServerModule = module {
             resolver = get<PlaybackResolver>(),
             sessionManager = get<PlaybackSessionManager>(),
             playerFactory = get<MediaPlayerFactory>(),
+            trackSelectionRepository = get<TrackSelectionRepository>(),
         )
     } bind PlaybackUseCase::class
     single { FakePlaybackHistoryRepository() } bind PlaybackHistoryRepository::class

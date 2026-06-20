@@ -322,6 +322,7 @@ class RealPlaybackUseCaseTest {
                 sessionIdFactory = { me.paxton.yanamix.domain.id.PlaybackSessionId("session-1") },
             ),
             playerFactory = playerFactory,
+            trackSelectionRepository = RealTrackSelectionRepository(settingsStore),
         )
     }
 

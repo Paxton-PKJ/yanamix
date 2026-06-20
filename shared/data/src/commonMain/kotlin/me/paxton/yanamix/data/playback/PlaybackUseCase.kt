@@ -25,6 +25,7 @@ enum class PlaybackProgressReason {
 
 interface PlaybackUseCase {
     suspend fun prepare(request: PlaybackPrepareRequest): DomainResult<PreparedPlayback>
+    suspend fun resolvePlayback(ref: MediaRef): DomainResult<PlayerMedia>
     suspend fun reportStarted(session: PlaybackSessionRef, position: Duration): DomainResult<Unit>
     suspend fun reportProgress(
         session: PlaybackSessionRef,

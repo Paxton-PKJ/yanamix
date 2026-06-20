@@ -1,0 +1,89 @@
+package me.paxton.yanamix.data.playback
+
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertIs
+import kotlin.test.assertNull
+import kotlinx.coroutines.test.runTest
+import me.paxton.yanamix.domain.error.DomainResult
+import me.paxton.yanamix.domain.id.MediaId
+import me.paxton.yanamix.domain.id.MediaRef
+import me.paxton.yanamix.domain.id.ServerId
+import me.paxton.yanamix.domain.playback.UserTrackSelection
+import me.paxton.yanamix.platform.api.storage.SettingsStore
+
+class RealTrackSelectionRepositoryTest {
+    private val serverId = ServerId("server-1")
+    private val ref = MediaRef(serverId, MediaId("media-1"))
+
+    private val sessionJson = """
+        {"servers":[{"id":"server-1","baseUrl":"https://example.test","session":{"sessionId":"s","userId":"user-1","userName":"Demo"}}]}
+    """.trimIndent()
+
+    @Test
+    fun setThenGetReturnsPersistedSelection() = runTest {
+        val store = MemorySettingsStore()
+        store.writeString("emby.servers", sessionJson)
+        val repo = RealTrackSelectionRepository(store)
+
+        val selection = UserTrackSelection(audioTrackId = "2", subtitleTrackId = "5")
+        assertIs<DomainResult.Success<Unit>>(repo.set(ref, selection))
+
+        val result = assertIs<DomainResult.Success<UserTrackSelection?>>(repo.get(ref))
+        assertEquals(selection, result.value)
+    }
+
+    @Test
+    fun getReturnsNullWhenNoSelectionStored() = runTest {
+        val store = MemorySettingsStore()
+        store.writeString("emby.servers", sessionJson)
+        val repo = RealTrackSelectionRepository(store)
+
+        val result = assertIs<DomainResult.Success<UserTrackSelection?>>(repo.get(ref))
+        assertNull(result.value)
+    }
+
+    @Test
+    fun selectionsAreScopedPerMedia() = runTest {
+        val store = MemorySettingsStore()
+        store.writeString("emby.servers", sessionJson)
+        val repo = RealTrackSelectionRepository(store)
+        val other = MediaRef(serverId, MediaId("media-2"))
+
+        repo.set(ref, UserTrackSelection(audioTrackId = "1"))
+        repo.set(other, UserTrackSelection(audioTrackId = "9"))
+
+        assertEquals("1", (repo.get(ref) as DomainResult.Success).value?.audioTrackId)
+        assertEquals("9", (repo.get(other) as DomainResult.Success).value?.audioTrackId)
+    }
+
+    @Test
+    fun getWithoutSessionReturnsNullWithoutFabricating() = runTest {
+        val store = MemorySettingsStore()
+        val repo = RealTrackSelectionRepository(store)
+
+        val result = assertIs<DomainResult.Success<UserTrackSelection?>>(repo.get(ref))
+        assertNull(result.value)
+    }
+
+    @Test
+    fun setWithoutSessionReturnsUnauthorizedFailure() = runTest {
+        val store = MemorySettingsStore()
+        val repo = RealTrackSelectionRepository(store)
+
+        assertIs<DomainResult.Failure>(repo.set(ref, UserTrackSelection(audioTrackId = "1")))
+    }
+
+    private class MemorySettingsStore : SettingsStore {
+        private val strings = mutableMapOf<String, String>()
+        private val booleans = mutableMapOf<String, Boolean>()
+        override suspend fun readString(key: String): String? = strings[key]
+        override suspend fun writeString(key: String, value: String?) {
+            if (value == null) strings.remove(key) else strings[key] = value
+        }
+        override suspend fun readBoolean(key: String): Boolean? = booleans[key]
+        override suspend fun writeBoolean(key: String, value: Boolean?) {
+            if (value == null) booleans.remove(key) else booleans[key] = value
+        }
+    }
+}

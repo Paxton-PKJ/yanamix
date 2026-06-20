@@ -2,6 +2,7 @@ package me.paxton.yanamix.datasource.emby.mapper
 
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.milliseconds
+import kotlin.time.Instant
 import me.paxton.yanamix.datasource.emby.dto.EmbyBaseItemDto
 import me.paxton.yanamix.datasource.emby.dto.EmbyUserItemDataDto
 import me.paxton.yanamix.datasource.emby.http.EmbyEndpoint
@@ -74,6 +75,9 @@ internal fun EmbyBaseItemDto.toMediaDetail(
         overview = overview,
         runtime = runTimeTicks.toDuration(),
         productionYear = productionYear,
+        contentRating = officialRating?.takeIf { it.isNotBlank() },
+        communityRating = communityRating,
+        genres = genres.filter { it.isNotBlank() },
         externalIds = providerIds.toExternalIds(),
         images = toMediaImages(itemId, imageUrlFactory),
         watchedState = userData?.toWatchedState(serverId, userId, mediaId, runTimeTicks.toDuration()),
@@ -83,24 +87,36 @@ internal fun EmbyBaseItemDto.toMediaDetail(
     )
 }
 
-internal fun EmbyBaseItemDto.toSeasonSummary(): SeasonSummary? {
+internal fun EmbyBaseItemDto.toSeasonSummary(
+    imageUrlFactory: (String, MediaImageKind, String?) -> String,
+): SeasonSummary? {
     val itemId = id?.takeIf { it.isNotBlank() } ?: return null
     return SeasonSummary(
         id = MediaId(itemId),
         title = name?.takeIf { it.isNotBlank() } ?: itemId,
         seasonNumber = indexNumber,
         episodeCount = childCount,
+        overview = overview,
+        images = primaryImageOnly(itemId, imageUrlFactory),
     )
 }
 
-internal fun EmbyBaseItemDto.toEpisodeSummary(): EpisodeSummary? {
+internal fun EmbyBaseItemDto.toEpisodeSummary(
+    serverId: ServerId,
+    userId: UserId,
+    imageUrlFactory: (String, MediaImageKind, String?) -> String,
+): EpisodeSummary? {
     val itemId = id?.takeIf { it.isNotBlank() } ?: return null
+    val mediaId = MediaId(itemId)
     return EpisodeSummary(
-        id = MediaId(itemId),
+        id = mediaId,
         title = name?.takeIf { it.isNotBlank() } ?: itemId,
         seasonNumber = parentIndexNumber,
         episodeNumber = indexNumber,
         runtime = runTimeTicks.toDuration(),
+        overview = overview,
+        images = primaryImageOnly(itemId, imageUrlFactory),
+        watchedState = userData?.toWatchedState(serverId, userId, mediaId, runTimeTicks.toDuration()),
     )
 }
 
@@ -152,6 +168,14 @@ private fun EmbyBaseItemDto.toMediaImages(
     imageTags.imageFor("Thumb", MediaImageKind.Thumbnail, itemId, imageUrlFactory),
 )
 
+// Season/episode 卡片只需要 Primary 海报/缩略图，缺失时返回空列表，不引入专用 image mapper。
+private fun EmbyBaseItemDto.primaryImageOnly(
+    itemId: String,
+    imageUrlFactory: (String, MediaImageKind, String?) -> String,
+): List<MediaImage> = listOfNotNull(
+    imageTags.imageFor("Primary", MediaImageKind.Primary, itemId, imageUrlFactory),
+)
+
 private fun Map<String, String>.toExternalIds(): Map<ExternalIdSource, String> = mapNotNull { (source, value) ->
     val cleanValue = value.takeIf { it.isNotBlank() } ?: return@mapNotNull null
     val externalSource = when (source.lowercase()) {
@@ -201,6 +225,10 @@ private fun EmbyUserItemDataDto.toWatchedState(
         mediaId = mediaId,
         status = status,
         position = resumePosition?.let { PlaybackPosition(position = it, duration = duration) },
+        lastPlayedDate = lastPlayedDate?.takeIf { it.isNotBlank() }?.let { raw ->
+            // Emby UserData.LastPlayedDate 是 ISO-8601 时间戳；解析失败时按缺失处理，不伪造时间。
+            runCatching { Instant.parse(raw) }.getOrNull()
+        },
     )
 }
 

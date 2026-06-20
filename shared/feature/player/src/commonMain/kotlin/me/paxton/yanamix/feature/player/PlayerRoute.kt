@@ -15,6 +15,7 @@ import me.paxton.yanamix.data.playback.PlaybackUseCase
 import me.paxton.yanamix.data.playback.PreparedPlayback
 import me.paxton.yanamix.domain.error.DomainResult
 import me.paxton.yanamix.domain.id.MediaRef
+import me.paxton.yanamix.domain.repository.TrackSelectionRepository
 import me.paxton.yanamix.ui.foundation.state.ErrorState
 import me.paxton.yanamix.ui.foundation.state.LoadingState
 import me.paxton.yanamix.videoplayer.api.MediaPlayer
@@ -30,6 +31,7 @@ fun PlayerRoute(
     resume: Boolean,
     playbackUseCase: PlaybackUseCase,
     playerFactory: MediaPlayerFactory,
+    trackSelectionRepository: TrackSelectionRepository,
     onExit: () -> Unit,
 ) {
     var prepared by remember { mutableStateOf<PreparedPlayback?>(null) }
@@ -83,6 +85,8 @@ fun PlayerRoute(
         val bridge = PlayerPlaybackEventBridge(
             playbackUseCase = playbackUseCase,
             session = activePrepared.session,
+            ref = mediaRef,
+            trackSelectionRepository = trackSelectionRepository,
             initialPosition = activePrepared.resumePosition?.position ?: kotlin.time.Duration.ZERO,
         )
         eventBridge = bridge

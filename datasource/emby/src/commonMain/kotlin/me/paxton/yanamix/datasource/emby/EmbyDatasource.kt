@@ -401,7 +401,9 @@ internal class EmbyDatasource(
                         ),
                         authContext = context,
                     )) {
-                        is DatasourceResult.Success -> seasonsResult.value.items.mapNotNull { it.toSeasonSummary() }
+                        is DatasourceResult.Success -> seasonsResult.value.items.mapNotNull {
+                            it.toSeasonSummary(client::imageUrl)
+                        }
                         is DatasourceResult.Failure -> return seasonsResult
                     }
                 } else {
@@ -415,7 +417,9 @@ internal class EmbyDatasource(
                         ),
                         authContext = context,
                     )) {
-                        is DatasourceResult.Success -> episodesResult.value.items.mapNotNull { it.toEpisodeSummary() }
+                        is DatasourceResult.Success -> episodesResult.value.items.mapNotNull {
+                            it.toEpisodeSummary(ref.serverId, session.user.id, client::imageUrl)
+                        }
                         is DatasourceResult.Failure -> return episodesResult
                     }
                 } else {

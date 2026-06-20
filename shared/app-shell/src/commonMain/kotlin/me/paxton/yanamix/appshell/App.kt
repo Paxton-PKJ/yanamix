@@ -30,9 +30,11 @@ import me.paxton.yanamix.data.dataFakeModule
 import me.paxton.yanamix.data.dataRealServerModule
 import me.paxton.yanamix.data.image.ServerTokenResolver
 import me.paxton.yanamix.data.playback.PlaybackUseCase
+import me.paxton.yanamix.data.playback.ResolvePlaybackTargetUseCase
 import me.paxton.yanamix.domain.error.DomainResult
 import me.paxton.yanamix.domain.repository.MediaRepository
 import me.paxton.yanamix.domain.repository.ServerRepository
+import me.paxton.yanamix.domain.repository.TrackSelectionRepository
 import me.paxton.yanamix.feature.details.DetailsRoute
 import me.paxton.yanamix.feature.diagnostics.DiagnosticsRoute
 import me.paxton.yanamix.feature.diagnostics.PlatformDiagnosticsUiState
@@ -222,6 +224,8 @@ private fun AppShell(
     val mediaRepo = koinInject<MediaRepository>()
     val playbackUseCase = koinInject<PlaybackUseCase>()
     val playerFactory = koinInject<MediaPlayerFactory>()
+    val trackSelectionRepository = koinInject<TrackSelectionRepository>()
+    val resolvePlaybackTargetUseCase = koinInject<ResolvePlaybackTargetUseCase>()
     val settingsStore = koinInject<SettingsStore>()
     val platformServices = koinInject<PlatformServices>()
     val networkState by platformServices.networkMonitor.state.collectAsState()
@@ -366,6 +370,9 @@ private fun AppShell(
                         DetailsRoute(
                             mediaRef = route.mediaRef,
                             mediaRepo = mediaRepo,
+                            playbackUseCase = playbackUseCase,
+                            resolvePlaybackTargetUseCase = resolvePlaybackTargetUseCase,
+                            trackSelectionRepository = trackSelectionRepository,
                             onPlay = { ref, resume -> nav.navigateTo(AppRoute.Player(ref, resume)) },
                             onBack = { nav.goBack() },
                             contentPadding = padding,
@@ -378,6 +385,7 @@ private fun AppShell(
                             resume = route.resume,
                             playbackUseCase = playbackUseCase,
                             playerFactory = playerFactory,
+                            trackSelectionRepository = trackSelectionRepository,
                             onExit = { nav.goBack() },
                         )
                     }

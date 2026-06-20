@@ -4,13 +4,19 @@ import kotlin.time.Duration
 import me.paxton.yanamix.data.playback.PlaybackProgressReason
 import me.paxton.yanamix.data.playback.PlaybackUseCase
 import me.paxton.yanamix.domain.error.DomainResult
+import me.paxton.yanamix.domain.id.MediaRef
 import me.paxton.yanamix.domain.playback.PlaybackSessionRef
+import me.paxton.yanamix.domain.playback.UserTrackSelection
+import me.paxton.yanamix.domain.repository.TrackSelectionRepository
 import me.paxton.yanamix.videoplayer.api.PlayerEvent
 import me.paxton.yanamix.videoplayer.api.PlayerState
+import me.paxton.yanamix.videoplayer.api.TrackChangeOrigin
 
 class PlayerPlaybackEventBridge(
     private val playbackUseCase: PlaybackUseCase,
     private val session: PlaybackSessionRef,
+    private val ref: MediaRef,
+    private val trackSelectionRepository: TrackSelectionRepository,
     initialPosition: Duration = Duration.ZERO,
 ) {
     private var currentPosition: Duration = initialPosition
@@ -40,8 +46,8 @@ class PlayerPlaybackEventBridge(
             else -> DomainResult.Success(Unit)
         }
         PlayerEvent.PlaybackCompleted -> reportCompletedOnce()
+        is PlayerEvent.TracksChanged -> persistUserTrackSelection(event)
         is PlayerEvent.BufferingChanged,
-        is PlayerEvent.TracksChanged,
         is PlayerEvent.SourceChanged,
         is PlayerEvent.SurfaceChanged,
         is PlayerEvent.ErrorOccurred,
@@ -52,6 +58,23 @@ class PlayerPlaybackEventBridge(
         if (terminalReported) return DomainResult.Success(Unit)
         terminalReported = true
         return playbackUseCase.close(session)
+    }
+
+    // Player-internal track changes are a valid selection origin (see ADR-0023). Only persist when
+    // the user actively switched tracks (origin == User) and every selected id mapped back to a
+    // datasource id; an unmapped id (mpv runtime-discovered track) would corrupt the stored value.
+    private suspend fun persistUserTrackSelection(event: PlayerEvent.TracksChanged): DomainResult<Unit> {
+        if (event.origin != TrackChangeOrigin.User || event.containsUnmappedTracks) {
+            return DomainResult.Success(Unit)
+        }
+        return trackSelectionRepository.set(
+            ref = ref,
+            selection = UserTrackSelection(
+                videoTrackId = event.selected.videoTrackId,
+                audioTrackId = event.selected.audioTrackId,
+                subtitleTrackId = event.selected.subtitleTrackId,
+            ),
+        )
     }
 
     private suspend fun reportStartedOnce(): DomainResult<Unit> {

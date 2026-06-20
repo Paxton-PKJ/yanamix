@@ -97,8 +97,10 @@ class EmbyFixtureMappingTest {
     @Test
     fun mapsSeriesDetailSeasonsAndEpisodesFixtures() {
         val detailItem = fixtureJson.decodeFromString(EmbyBaseItemDto.serializer(), fixture("item_detail_series.json"))
-        val seasons = decodeItemResult("seasons_series.json").items.mapNotNull { it.toSeasonSummary() }
-        val episodes = decodeItemResult("episodes_series.json").items.mapNotNull { it.toEpisodeSummary() }
+        val seasons = decodeItemResult("seasons_series.json").items.mapNotNull { it.toSeasonSummary(imageUrlFactory) }
+        val episodes = decodeItemResult("episodes_series.json").items.mapNotNull {
+            it.toEpisodeSummary(serverId, userId, imageUrlFactory)
+        }
         val detail = assertNotNull(detailItem.toMediaDetail(serverId, userId, imageUrlFactory, seasons, episodes))
 
         assertEquals(MediaType.Series, detail.type)

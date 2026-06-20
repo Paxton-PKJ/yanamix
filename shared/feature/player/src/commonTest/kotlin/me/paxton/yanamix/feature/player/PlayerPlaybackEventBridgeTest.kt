@@ -13,22 +13,43 @@ import me.paxton.yanamix.data.playback.PlaybackProgressReason
 import me.paxton.yanamix.data.playback.PlaybackUseCase
 import me.paxton.yanamix.data.playback.PreparedPlayback
 import me.paxton.yanamix.domain.error.DomainResult
+import me.paxton.yanamix.domain.id.MediaId
 import me.paxton.yanamix.domain.id.PlaybackSessionId
+import me.paxton.yanamix.domain.id.MediaRef
+import me.paxton.yanamix.domain.id.ServerId
 import me.paxton.yanamix.domain.playback.PlaybackSessionRef
+import me.paxton.yanamix.domain.playback.UserTrackSelection
+import me.paxton.yanamix.domain.repository.TrackSelectionRepository
 import me.paxton.yanamix.videoplayer.api.PlayerEvent
 import me.paxton.yanamix.videoplayer.api.PlayerMedia
 import me.paxton.yanamix.videoplayer.api.PlayerMediaSource
 import me.paxton.yanamix.videoplayer.api.PlayerPosition
 import me.paxton.yanamix.videoplayer.api.PlayerState
+import me.paxton.yanamix.videoplayer.api.PlayerTracks
+import me.paxton.yanamix.videoplayer.api.SelectedTrackState
+import me.paxton.yanamix.videoplayer.api.TrackChangeOrigin
 import me.paxton.yanamix.videoplayer.backend.fake.FakeMediaPlayer
 
 class PlayerPlaybackEventBridgeTest {
     private val session = PlaybackSessionRef(PlaybackSessionId("session-1"))
+    private val ref = MediaRef(ServerId("server-1"), MediaId("media-1"))
+
+    private fun bridge(
+        useCase: PlaybackUseCase,
+        trackSelectionRepository: TrackSelectionRepository = RecordingTrackSelectionRepository(),
+        initialPosition: Duration = Duration.ZERO,
+    ): PlayerPlaybackEventBridge = PlayerPlaybackEventBridge(
+        playbackUseCase = useCase,
+        session = session,
+        ref = ref,
+        trackSelectionRepository = trackSelectionRepository,
+        initialPosition = initialPosition,
+    )
 
     @Test
     fun loadEventsDoNotReportPlaybackStart() = runTest {
         val useCase = RecordingPlaybackUseCase()
-        val bridge = PlayerPlaybackEventBridge(useCase, session)
+        val bridge = bridge(useCase)
         val player = FakeMediaPlayer(duration = 500.milliseconds)
 
         player.load(fakeMedia())
@@ -45,7 +66,7 @@ class PlayerPlaybackEventBridgeTest {
     @Test
     fun fakePlayerStartedProgressAndCompletedDrivePlaybackUseCase() = runTest {
         val useCase = RecordingPlaybackUseCase()
-        val bridge = PlayerPlaybackEventBridge(useCase, session)
+        val bridge = bridge(useCase)
         val player = FakeMediaPlayer(duration = 250.milliseconds)
 
         player.load(fakeMedia())
@@ -67,7 +88,7 @@ class PlayerPlaybackEventBridgeTest {
     @Test
     fun stoppedStateReportsStopOnce() = runTest {
         val useCase = RecordingPlaybackUseCase()
-        val bridge = PlayerPlaybackEventBridge(useCase, session, initialPosition = 12.seconds)
+        val bridge = bridge(useCase, initialPosition = 12.seconds)
 
         assertIs<DomainResult.Success<Unit>>(bridge.onEvent(PlayerEvent.StateChanged(PlayerState.Ready, PlayerState.Playing)))
         assertIs<DomainResult.Success<Unit>>(bridge.onEvent(PlayerEvent.StateChanged(PlayerState.Playing, PlayerState.Stopped)))
@@ -82,7 +103,7 @@ class PlayerPlaybackEventBridgeTest {
     fun startedStatePreservesFractionalResumePosition() = runTest {
         val useCase = RecordingPlaybackUseCase()
         val resumePosition = 12.seconds + 345.milliseconds
-        val bridge = PlayerPlaybackEventBridge(useCase, session, initialPosition = resumePosition)
+        val bridge = bridge(useCase, initialPosition = resumePosition)
 
         assertIs<DomainResult.Success<Unit>>(bridge.onEvent(PlayerEvent.StateChanged(PlayerState.Ready, PlayerState.Playing)))
 
@@ -92,7 +113,7 @@ class PlayerPlaybackEventBridgeTest {
     @Test
     fun pausedStateReportsCheckpointProgress() = runTest {
         val useCase = RecordingPlaybackUseCase()
-        val bridge = PlayerPlaybackEventBridge(useCase, session, initialPosition = 12.seconds)
+        val bridge = bridge(useCase, initialPosition = 12.seconds)
 
         assertIs<DomainResult.Success<Unit>>(bridge.onEvent(PlayerEvent.StateChanged(PlayerState.Ready, PlayerState.Playing)))
         assertIs<DomainResult.Success<Unit>>(bridge.onEvent(PlayerEvent.PositionChanged(PlayerPosition(14.seconds))))
@@ -110,7 +131,7 @@ class PlayerPlaybackEventBridgeTest {
     @Test
     fun seekCompletedReportsCheckpointAtSeekPosition() = runTest {
         val useCase = RecordingPlaybackUseCase()
-        val bridge = PlayerPlaybackEventBridge(useCase, session)
+        val bridge = bridge(useCase)
 
         assertIs<DomainResult.Success<Unit>>(bridge.onEvent(PlayerEvent.StateChanged(PlayerState.Ready, PlayerState.Playing)))
         assertIs<DomainResult.Success<Unit>>(bridge.onEvent(PlayerEvent.SeekCompleted(PlayerPosition(42.seconds))))
@@ -124,7 +145,7 @@ class PlayerPlaybackEventBridgeTest {
     @Test
     fun seekCompletedPreservesFractionalMillisecondPosition() = runTest {
         val useCase = RecordingPlaybackUseCase()
-        val bridge = PlayerPlaybackEventBridge(useCase, session)
+        val bridge = bridge(useCase)
         val seekPosition = 42.seconds + 123.milliseconds
 
         assertIs<DomainResult.Success<Unit>>(bridge.onEvent(PlayerEvent.StateChanged(PlayerState.Ready, PlayerState.Playing)))
@@ -138,7 +159,7 @@ class PlayerPlaybackEventBridgeTest {
     @Test
     fun pauseCheckpointReportsCheckpointAtEventPosition() = runTest {
         val useCase = RecordingPlaybackUseCase()
-        val bridge = PlayerPlaybackEventBridge(useCase, session, initialPosition = 12.seconds)
+        val bridge = bridge(useCase, initialPosition = 12.seconds)
 
         assertIs<DomainResult.Success<Unit>>(bridge.onEvent(PlayerEvent.StateChanged(PlayerState.Ready, PlayerState.Playing)))
         assertIs<DomainResult.Success<Unit>>(bridge.onEvent(PlayerEvent.PauseCheckpoint(PlayerPosition(18.seconds))))
@@ -152,7 +173,7 @@ class PlayerPlaybackEventBridgeTest {
     @Test
     fun closeClearsPreparedSessionWithoutReportingStop() = runTest {
         val useCase = RecordingPlaybackUseCase()
-        val bridge = PlayerPlaybackEventBridge(useCase, session)
+        val bridge = bridge(useCase)
 
         assertIs<DomainResult.Success<Unit>>(bridge.close())
 
@@ -162,12 +183,89 @@ class PlayerPlaybackEventBridgeTest {
         assertEquals(0, useCase.completedPositions.size)
     }
 
+    @Test
+    fun userTrackChangeWithMappedTracksWritesSelection() = runTest {
+        val useCase = RecordingPlaybackUseCase()
+        val trackRepo = RecordingTrackSelectionRepository()
+        val bridge = bridge(useCase, trackSelectionRepository = trackRepo)
+
+        assertIs<DomainResult.Success<Unit>>(
+            bridge.onEvent(
+                PlayerEvent.TracksChanged(
+                    tracks = PlayerTracks(),
+                    selected = SelectedTrackState(audioTrackId = "2", subtitleTrackId = "5"),
+                    origin = TrackChangeOrigin.User,
+                    containsUnmappedTracks = false,
+                ),
+            ),
+        )
+
+        assertEquals(
+            listOf(ref to UserTrackSelection(audioTrackId = "2", subtitleTrackId = "5")),
+            trackRepo.writes,
+        )
+    }
+
+    @Test
+    fun systemTrackChangeDoesNotWriteSelection() = runTest {
+        val useCase = RecordingPlaybackUseCase()
+        val trackRepo = RecordingTrackSelectionRepository()
+        val bridge = bridge(useCase, trackSelectionRepository = trackRepo)
+
+        assertIs<DomainResult.Success<Unit>>(
+            bridge.onEvent(
+                PlayerEvent.TracksChanged(
+                    tracks = PlayerTracks(),
+                    selected = SelectedTrackState(audioTrackId = "2"),
+                    origin = TrackChangeOrigin.System,
+                    containsUnmappedTracks = false,
+                ),
+            ),
+        )
+
+        assertEquals(0, trackRepo.writes.size)
+    }
+
+    @Test
+    fun unmappedUserTrackChangeIsSkipped() = runTest {
+        val useCase = RecordingPlaybackUseCase()
+        val trackRepo = RecordingTrackSelectionRepository()
+        val bridge = bridge(useCase, trackSelectionRepository = trackRepo)
+
+        assertIs<DomainResult.Success<Unit>>(
+            bridge.onEvent(
+                PlayerEvent.TracksChanged(
+                    tracks = PlayerTracks(),
+                    selected = SelectedTrackState(audioTrackId = "99"),
+                    origin = TrackChangeOrigin.User,
+                    containsUnmappedTracks = true,
+                ),
+            ),
+        )
+
+        assertEquals(0, trackRepo.writes.size)
+    }
+
     private fun fakeMedia(): PlayerMedia = PlayerMedia(
         id = "media-1",
         title = "Movie",
         duration = 250.milliseconds,
         sources = listOf(PlayerMediaSource(id = "source-1", uri = "fake://media-1")),
     )
+
+    private class RecordingTrackSelectionRepository : TrackSelectionRepository {
+        val writes = mutableListOf<Pair<MediaRef, UserTrackSelection>>()
+        private val storage = mutableMapOf<MediaRef, UserTrackSelection>()
+
+        override suspend fun get(ref: MediaRef): DomainResult<UserTrackSelection?> =
+            DomainResult.Success(storage[ref])
+
+        override suspend fun set(ref: MediaRef, selection: UserTrackSelection): DomainResult<Unit> {
+            writes += ref to selection
+            storage[ref] = selection
+            return DomainResult.Success(Unit)
+        }
+    }
 
     private class RecordingPlaybackUseCase : PlaybackUseCase {
         val startedPositions = mutableListOf<Duration>()
@@ -179,6 +277,8 @@ class PlayerPlaybackEventBridgeTest {
         val closedSessions = mutableListOf<PlaybackSessionRef>()
 
         override suspend fun prepare(request: PlaybackPrepareRequest): DomainResult<PreparedPlayback> = error("not needed")
+
+        override suspend fun resolvePlayback(ref: MediaRef): DomainResult<PlayerMedia> = error("not needed")
 
         override suspend fun reportStarted(session: PlaybackSessionRef, position: Duration): DomainResult<Unit> {
             startedPositions += position

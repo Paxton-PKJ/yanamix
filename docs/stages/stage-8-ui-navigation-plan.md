@@ -1093,6 +1093,47 @@ Stage 8 当前有效计划是：在 `docs/architecture/01-navigation-map.md` 已
 
 - Details screen：`shared/feature/details/src/commonMain/kotlin/me/paxton/yanamix/feature/details/DetailsScreen.kt`
 
+<!-- v1.45: 记录详情页布局重构与轨道选择持久化全栈实现结果与验证证据（对应 commit 24a0add，补 PLAN.md 第 93 行要求的执行留痕）。 -->
+##### v1.45（2026-06-20）
+
+状态：详情页布局重构与轨道选择持久化全栈实现已完成（commit `24a0add`）。架构决策见 ADR-0023，领域术语见 `CONTEXT.md`，计划见根 `PLAN.md`。本块为该实现提交补登执行留痕——实现提交本身只新增了 `PLAN.md` 与一行 `stage-follow-ups.md`，未在阶段计划留痕，此处补齐。范围跨 domain / datasource / data / playback-resolver / video-player 公共契约 / feature，未新增 route、未修改顶层目的地、未改变 ADR-0006 导航状态边界、未改变 `AppRoute.Player(ref, resume)` 路由参数契约。
+
+已完成范围：
+
+- **Domain（additive）**：
+  - `MediaDetail` 新增 `contentRating` / `communityRating` / `genres`。
+  - `SeasonSummary` 新增 `images`(Primary) / `overview`；`EpisodeSummary` 新增 `images`(Primary) / `overview` / `watchedState`。
+  - `WatchedState` 新增 `lastPlayedDate`（续播目标判定）。
+  - 新增 `UserTrackSelection` 与 `TrackSelectionRepository` 契约。
+- **Emby datasource**：
+  - DTO 新增 `OfficialRating` / `CommunityRating` / `Genres`。
+  - mapper 映射分级 / 评分 / 标签、季集 Primary 图与简介、集 `watchedState` 与 `lastPlayedDate`（ISO-8601 解析失败按缺失处理，不伪造时间）。
+- **Playback resolver**：`resolve` 增 `userSelection` 参数——非空直接覆盖选轨，空则走「语言偏好 > isDefault」。
+- **video-player 公共契约**：`PlayerEvent.TracksChanged` 新增 `origin: TrackChangeOrigin` 与 `containsUnmappedTracks`；新增 `TrackChangeOrigin` 枚举；backend-fake 同步；backend-mpv 内部完成 ordinal→datasource id 反向映射，查不到则标记 `containsUnmappedTracks`。
+- **Data 层**：新增 `RealTrackSelectionRepository`（SettingsStore JSON，key=`serverId + userId`）、`RealResolvePlaybackTargetUseCase`；`DataModule` 注册，Fake 实现供预览 / 测试；`PlaybackUseCase` 新增 `resolvePlayback`（不开会话、读选轨预览）。
+- **Feature**：
+  - `DetailsScreen` 重排：hero 叠加 Logo / 标题、分级·年份·评分、标签流式排布、播放按钮（进度填充）+ 分割线 + 视频 / 音频 / 字幕选择器、集卡片（缩略图 + 时长 + 播放态 + 进度 + 剩余时间）在季卡片上方、按选中季联动简介。
+  - `DetailsStateHolder` 接入续播目标解析、切季联动、轨道预览与持久化、`resolvePlayback` 失败显式报错（不伪造空轨道）。
+  - `PlayerPlaybackEventBridge` 仅在 `origin == User` 且无 unmapped 时回写选轨。
+  - `App.kt` / `DetailsRoute` / `PlayerRoute` DI 全链路接线。
+
+验证（依据实现提交 `24a0add` 的收尾验证记录）：
+
+- 以下模块 `allTests` 全绿：`:shared:domain`、`:datasource:emby`、`:shared:playback:playback-resolver`、`:shared:data`(playback)、`video-player-api` / `-mpv` / `-fake`、`:shared:feature:details`、`:shared:feature:player`。
+- 收尾验证暴露两处陈旧断言并修复（生产代码本身正确）：`EmbyDatasourceDetailsTest` 改为比较 `Instant` 值而非 `toString()` 原始字符串；`MpvMediaLoadingAndControlTest` 改为先 `filterIsInstance` 再 `take(2)`（User 源 `TracksChanged` 为 load 后第 5 个事件，原 `take(4)` 会丢弃）。
+- `DataModuleTest` 为计划改动前干净 HEAD 即存在的失败（`CachingMediaRepository` 绑定需 `PlatformServices`，测试未更新），与本实现无关，已登记到 `stage-follow-ups.md` Stage 8。
+- 本轮未新增无依据的超时、长度上限、条数上限、重试上限、截断、降级或静默回退逻辑。
+
+证据：
+
+- 计划：根 `PLAN.md`；ADR：`docs/adr/0023-stage-8-details-track-selection-and-layout.md`；术语：根 `CONTEXT.md`
+- domain：`shared/domain/src/commonMain/kotlin/me/paxton/yanamix/domain/playback/UserTrackSelection.kt`、`shared/domain/src/commonMain/kotlin/me/paxton/yanamix/domain/repository/TrackSelectionRepository.kt`、`shared/domain/src/commonMain/kotlin/me/paxton/yanamix/domain/media/MediaDetail.kt`、`SeasonSummary.kt`、`EpisodeSummary.kt`、`shared/domain/src/commonMain/kotlin/me/paxton/yanamix/domain/playback/WatchedState.kt`
+- emby mapper：`datasource/emby/src/commonMain/kotlin/me/paxton/yanamix/datasource/emby/mapper/EmbyMediaMapper.kt`、DTO：`datasource/emby/src/commonMain/kotlin/me/paxton/yanamix/datasource/emby/dto/EmbyItemDtos.kt`
+- resolver：`shared/playback/playback-resolver/src/commonMain/kotlin/me/paxton/yanamix/playback/resolver/DefaultPlaybackResolver.kt`、`PlaybackResolver.kt`
+- video-player 契约：`shared/video-player/video-player-api/src/commonMain/kotlin/me/paxton/yanamix/videoplayer/api/TrackChangeOrigin.kt`、`PlayerEvent.kt`；mpv：`MpvEventAdapter.kt`、`MpvMediaLoader.kt`、`MpvMediaPlayer.kt`
+- data：`shared/data/src/commonMain/kotlin/me/paxton/yanamix/data/playback/RealTrackSelectionRepository.kt`、`RealResolvePlaybackTargetUseCase.kt`、`ResolvePlaybackTargetUseCase.kt`、`shared/data/src/commonMain/kotlin/me/paxton/yanamix/data/DataModule.kt`
+- feature：`shared/feature/details/src/commonMain/kotlin/me/paxton/yanamix/feature/details/DetailsScreen.kt`、`DetailsStateHolder.kt`、`DetailsPlaybackTarget.kt`、`DetailsUiState.kt`、`shared/feature/player/src/commonMain/kotlin/me/paxton/yanamix/feature/player/PlayerPlaybackEventBridge.kt`
+
 ### 5.6 P5：管理、设置、诊断和播放器控制 UI 重构
 
 任务：
@@ -1352,6 +1393,7 @@ $env:PATH = "${env:JAVA_HOME}\bin;$env:PATH"
 
 | Date | Version | Change | Reason |
 |---|---|---|---|
+| 2026-06-20 | v1.45 | 补登详情页布局重构与轨道选择持久化全栈实现的执行留痕（§5.5 P4 Details 新增 v1.45 实现留痕块） | 实现提交 `24a0add` 落地了 v1.44 计划（domain / datasource / data / resolver / video-player 契约 / feature 全栈），但仅新增了根 `PLAN.md` 与一行 `stage-follow-ups.md`，未按 `PLAN.md` 第 93 行要求在阶段计划补执行留痕；本条补齐实现落地与验证留痕，ADR-0023 / CONTEXT.md 已于 v1.44 建立 |
 | 2026-06-20 | v1.44 | 详情页布局重构与轨道选择持久化计划经 grilling 校准，新增 ADR-0023、根 CONTEXT.md，并登记 stage-follow-ups | 见 ADR-0023 与 `PLAN.md`；grilling 澄清了轨道选择回写模型、`TrackChangeOrigin` 公共契约、mpv ordinal 反向映射边界、`ResolvePlaybackTargetUseCase` 独立拆分等 7 项架构决策 |
 | 2026-06-19 | v1.43 | Compose Multiplatform plugin 由 1.11.0 升级到 1.11.1，消除"runtime dependencies' versions don't match with plugin version"告警 | JB compose plugin 1.11.0 的 BOM 将运行时库约束到 1.11.1（patch），导致 plugin 1.11.0 与库 1.11.1 不匹配告警；升级 plugin 到 1.11.1 使二者对齐；属小变更 |
 | 2026-06-19 | v1.42 | 消除构建期 Skiko 版本兼容告警：material-icons 由 `androidx.compose.material:material-icons-*:1.7.6` 改为 `org.jetbrains.compose.material:material-icons-*:1.7.3`（JB 坐标，由 compose BOM 对齐到 1.11.x，不再传递拉入旧 `androidx.compose.ui:ui-*-desktop:1.6.0` + skiko 0.7.7）；coil 由 3.0.4 升级到 3.5.0（其 skiko 约束由 0.8.4 升至 0.144.6，与 Compose Multiplatform 1.11.0 对齐） | 既有依赖告警长期未处理；属小变更，不改 route/导航契约/模块边界，仅调整 version catalog 坐标与版本 |

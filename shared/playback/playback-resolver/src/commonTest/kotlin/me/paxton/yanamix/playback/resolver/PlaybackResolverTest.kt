@@ -7,6 +7,7 @@ import kotlin.time.Duration.Companion.minutes
 import me.paxton.yanamix.datasource.api.DatasourceSubtitleTrack
 import me.paxton.yanamix.domain.error.DomainResult
 import me.paxton.yanamix.domain.error.PlaybackError
+import me.paxton.yanamix.domain.playback.UserTrackSelection
 import me.paxton.yanamix.playback.testing.datasourcePlaybackFixture
 import me.paxton.yanamix.playback.testing.directPlaybackSourceFixture
 import me.paxton.yanamix.playback.testing.fakePlayerCapabilities
@@ -247,5 +248,55 @@ class PlaybackResolverTest {
 
         val failure = assertIs<DomainResult.Failure>(result)
         assertIs<PlaybackError.ResolverFailure>(failure.error)
+    }
+
+    @Test
+    fun userSelectionOverridesLanguagePreferenceAndDefaultTracks() {
+        val result = resolver.resolve(
+            playback = datasourcePlaybackFixture(sources = listOf(directPlaybackSourceFixture())),
+            preference = PlaybackPreference(
+                preferredAudioLanguage = "eng",
+                preferredSubtitleLanguage = "zho",
+            ),
+            capabilities = fakePlayerCapabilities(),
+            userSelection = UserTrackSelection(
+                videoTrackId = "video-1",
+                audioTrackId = "audio-1",
+                subtitleTrackId = "subtitle-1",
+            ),
+        )
+
+        val source = assertIs<DomainResult.Success<PlayerMedia>>(result).value.sources.single()
+        assertEquals("video-1", source.selectedTracks.videoTrackId)
+        assertEquals("audio-1", source.selectedTracks.audioTrackId)
+        assertEquals("subtitle-1", source.selectedTracks.subtitleTrackId)
+    }
+
+    @Test
+    fun userSelectionWithNullSubtitlePreservesSubtitlesOff() {
+        val result = resolver.resolve(
+            playback = datasourcePlaybackFixture(sources = listOf(directPlaybackSourceFixture())),
+            preference = PlaybackPreference(preferredSubtitleLanguage = "zho"),
+            capabilities = fakePlayerCapabilities(),
+            userSelection = UserTrackSelection(audioTrackId = "audio-1", subtitleTrackId = null),
+        )
+
+        val source = assertIs<DomainResult.Success<PlayerMedia>>(result).value.sources.single()
+        assertEquals("audio-1", source.selectedTracks.audioTrackId)
+        assertEquals(null, source.selectedTracks.subtitleTrackId)
+    }
+
+    @Test
+    fun nullUserSelectionFallsBackToLanguagePreferenceThenDefault() {
+        val result = resolver.resolve(
+            playback = datasourcePlaybackFixture(sources = listOf(directPlaybackSourceFixture())),
+            preference = PlaybackPreference(preferredAudioLanguage = "eng"),
+            capabilities = fakePlayerCapabilities(),
+            userSelection = null,
+        )
+
+        val source = assertIs<DomainResult.Success<PlayerMedia>>(result).value.sources.single()
+        // "eng" matches audio-2; subtitle has no eng so falls back to default-marked (none) → null.
+        assertEquals("audio-2", source.selectedTracks.audioTrackId)
     }
 }

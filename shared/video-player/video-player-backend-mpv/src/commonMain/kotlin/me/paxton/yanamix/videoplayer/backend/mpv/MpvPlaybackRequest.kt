@@ -16,6 +16,11 @@ internal data class MpvLoadRequest(
     val externalSubtitles: List<MpvExternalSubtitle>,
     val tracks: PlayerTracks,
     val selectedTracks: SelectedTrackState,
+    // mpv ordinal -> datasource id, per track type. mpv assigns vid/aid/sid in independent
+    // ordinal namespaces, so a single combined map would lose entries on ordinal collisions.
+    val videoOrdinalToOriginalId: Map<String, String> = emptyMap(),
+    val audioOrdinalToOriginalId: Map<String, String> = emptyMap(),
+    val subtitleOrdinalToOriginalId: Map<String, String> = emptyMap(),
 )
 
 internal data class MpvExternalSubtitle(

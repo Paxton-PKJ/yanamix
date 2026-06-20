@@ -17,6 +17,8 @@ sealed interface PlayerEvent {
     data class TracksChanged(
         val tracks: PlayerTracks,
         val selected: SelectedTrackState,
+        val origin: TrackChangeOrigin = TrackChangeOrigin.System,
+        val containsUnmappedTracks: Boolean = false,
     ) : PlayerEvent
 
     data class SourceChanged(

@@ -23,6 +23,7 @@ import me.paxton.yanamix.videoplayer.api.PlayerSurfaceRequest
 import me.paxton.yanamix.videoplayer.api.PlayerTracks
 import me.paxton.yanamix.videoplayer.api.PlaybackSpeed
 import me.paxton.yanamix.videoplayer.api.SelectedTrackState
+import me.paxton.yanamix.videoplayer.api.TrackChangeOrigin
 
 internal class MpvMediaPlayer(
     private val engine: MpvEngine,
@@ -36,6 +37,7 @@ internal class MpvMediaPlayer(
         engine = engine,
         initialState = { _state.value },
         errorMapper = errorMapper,
+        currentLoadRequest = { currentLoadRequest },
     )
     private val localEvents = MutableSharedFlow<PlayerEvent>(replay = 32)
     private var initialized = false
@@ -63,7 +65,7 @@ internal class MpvMediaPlayer(
                 selectedTracks = result.value.selectedTracks
                 transitionTo(PlayerState.Ready)
                 emit(PlayerEvent.SourceChanged(result.value.sourceId))
-                emit(PlayerEvent.TracksChanged(result.value.tracks, selectedTracks))
+                emitTracksChanged(result.value.tracks, selectedTracks, TrackChangeOrigin.System)
                 PlayerResult.Success(Unit)
             }
             is MpvEngineResult.Failure -> fail(errorMapper.map(result.failure))
@@ -189,7 +191,7 @@ internal class MpvMediaPlayer(
                 currentLoadRequest = loadRequest
                 selectedTracks = loadRequest.selectedTracks
                 emit(PlayerEvent.SourceChanged(sourceId))
-                emit(PlayerEvent.TracksChanged(loadRequest.tracks, selectedTracks))
+                emitTracksChanged(loadRequest.tracks, selectedTracks, TrackChangeOrigin.System)
                 PlayerResult.Success(Unit)
             }
             is MpvEngineResult.Failure -> fail(errorMapper.map(result.failure))
@@ -259,7 +261,25 @@ internal class MpvMediaPlayer(
         selected: SelectedTrackState,
     ) {
         selectedTracks = selected
-        emit(PlayerEvent.TracksChanged(tracks, selected))
+        emitTracksChanged(tracks, selected, TrackChangeOrigin.User)
+    }
+
+    // Reverse-maps mpv-ordinal selection ids back to datasource ids before the event leaves the
+    // backend boundary, so TracksChanged.selected is always datasource ids (see ADR-0023).
+    private suspend fun emitTracksChanged(
+        tracks: PlayerTracks,
+        selected: SelectedTrackState,
+        origin: TrackChangeOrigin,
+    ) {
+        val reverseMapped = currentLoadRequest?.let { selected.toDatasourceSelection(it) }
+        emit(
+            PlayerEvent.TracksChanged(
+                tracks = tracks,
+                selected = reverseMapped?.selected ?: selected,
+                origin = origin,
+                containsUnmappedTracks = reverseMapped?.containsUnmappedTracks ?: false,
+            ),
+        )
     }
 
     private fun validateSurfaceRequest(request: PlayerSurfaceRequest): PlayerError? {

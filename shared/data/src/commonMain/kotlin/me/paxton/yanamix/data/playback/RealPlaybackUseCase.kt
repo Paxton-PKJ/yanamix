@@ -22,6 +22,7 @@ import me.paxton.yanamix.domain.id.ServerId
 import me.paxton.yanamix.domain.id.UserId
 import me.paxton.yanamix.domain.playback.PlaybackPosition
 import me.paxton.yanamix.domain.playback.PlaybackSessionRef
+import me.paxton.yanamix.domain.repository.TrackSelectionRepository
 import me.paxton.yanamix.playback.resolver.PlaybackPreference
 import me.paxton.yanamix.playback.resolver.PlaybackResolver
 import me.paxton.yanamix.playback.session.PlaybackProgressReportReason
@@ -41,6 +42,7 @@ class RealPlaybackUseCase(
     private val resolver: PlaybackResolver,
     private val sessionManager: PlaybackSessionManager,
     private val playerFactory: MediaPlayerFactory,
+    private val trackSelectionRepository: TrackSelectionRepository,
 ) : PlaybackUseCase {
     override suspend fun prepare(request: PlaybackPrepareRequest): DomainResult<PreparedPlayback> = withStorageErrorMapping {
         val session = readSession(request.ref.serverId) ?: return@withStorageErrorMapping unauthorized(request.ref.serverId)
@@ -52,11 +54,16 @@ class RealPlaybackUseCase(
             is DatasourceResult.Success -> result.value
             is DatasourceResult.Failure -> return@withStorageErrorMapping DomainResult.Failure(result.error.toPlaybackError())
         }
+        val userSelection = when (val result = trackSelectionRepository.get(request.ref)) {
+            is DomainResult.Success -> result.value
+            is DomainResult.Failure -> return@withStorageErrorMapping DomainResult.Failure(result.error.toResolverPlaybackError())
+        }
         val media = when (
             val result = resolver.resolve(
                 playback = playback,
                 preference = readPlaybackPreference(),
                 capabilities = playerFactory.capabilities,
+                userSelection = userSelection,
             )
         ) {
             is DomainResult.Success -> result.value
@@ -90,6 +97,33 @@ class RealPlaybackUseCase(
                 )
             )
             is DomainResult.Failure -> DomainResult.Failure(prepared.error)
+        }
+    }
+
+    override suspend fun resolvePlayback(ref: MediaRef): DomainResult<PlayerMedia> = withStorageErrorMapping {
+        val session = readSession(ref.serverId) ?: return@withStorageErrorMapping unauthorized(ref.serverId)
+        val playbackRequest = DatasourcePlaybackRequest(
+            ref = ref,
+            profile = playerFactory.capabilities.toDatasourcePlaybackProfile(),
+        )
+        val playback = when (val result = datasource.playback(session, playbackRequest)) {
+            is DatasourceResult.Success -> result.value
+            is DatasourceResult.Failure -> return@withStorageErrorMapping DomainResult.Failure(result.error.toPlaybackError())
+        }
+        val userSelection = when (val result = trackSelectionRepository.get(ref)) {
+            is DomainResult.Success -> result.value
+            is DomainResult.Failure -> return@withStorageErrorMapping DomainResult.Failure(result.error.toResolverPlaybackError())
+        }
+        when (
+            val result = resolver.resolve(
+                playback = playback,
+                preference = readPlaybackPreference(),
+                capabilities = playerFactory.capabilities,
+                userSelection = userSelection,
+            )
+        ) {
+            is DomainResult.Success -> DomainResult.Success(result.value)
+            is DomainResult.Failure -> DomainResult.Failure(result.error.toResolverPlaybackError())
         }
     }
 

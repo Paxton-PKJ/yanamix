@@ -31,6 +31,7 @@ import me.paxton.yanamix.videoplayer.api.PlayerTracks
 import me.paxton.yanamix.videoplayer.api.PlayerVideoTrack
 import me.paxton.yanamix.videoplayer.api.PlaybackSpeed
 import me.paxton.yanamix.videoplayer.api.SelectedTrackState
+import me.paxton.yanamix.videoplayer.api.TrackChangeOrigin
 
 class FakeMediaPlayer(
     private val duration: Duration = 10.minutes,
@@ -127,7 +128,7 @@ class FakeMediaPlayer(
         } else {
             sourceSelection ?: SelectedTrackState()
         }
-        emitEvent(PlayerEvent.TracksChanged(tracks, selectedTracks))
+        emitEvent(PlayerEvent.TracksChanged(tracks, selectedTracks, origin = TrackChangeOrigin.System))
 
         return PlayerResult.Success(Unit)
     }
@@ -187,26 +188,26 @@ class FakeMediaPlayer(
 
     override suspend fun selectAudioTrack(trackId: String): PlayerResult<Unit> {
         selectedTracks = selectedTracks.copy(audioTrackId = trackId)
-        emitTracksChanged()
+        emitTracksChanged(TrackChangeOrigin.User)
         return PlayerResult.Success(Unit)
     }
 
     override suspend fun selectSubtitleTrack(trackId: String?): PlayerResult<Unit> {
         selectedTracks = selectedTracks.copy(subtitleTrackId = trackId)
-        emitTracksChanged()
+        emitTracksChanged(TrackChangeOrigin.User)
         return PlayerResult.Success(Unit)
     }
 
     override suspend fun selectVideoTrack(trackId: String): PlayerResult<Unit> {
         selectedTracks = selectedTracks.copy(videoTrackId = trackId)
-        emitTracksChanged()
+        emitTracksChanged(TrackChangeOrigin.User)
         return PlayerResult.Success(Unit)
     }
 
     override suspend fun selectSource(sourceId: String): PlayerResult<Unit> {
         selectedTracks = selectedTracks.copy(sourceId = sourceId)
         emitEvent(PlayerEvent.SourceChanged(sourceId))
-        emitTracksChanged()
+        emitTracksChanged(TrackChangeOrigin.System)
         return PlayerResult.Success(Unit)
     }
 
@@ -259,13 +260,13 @@ class FakeMediaPlayer(
         positionJob = null
     }
 
-    private fun emitTracksChanged() {
+    private fun emitTracksChanged(origin: TrackChangeOrigin) {
         val tracks = if (currentMedia?.tracks?.audio?.isNotEmpty() == true) {
             currentMedia!!.tracks
         } else {
             fakeTracks
         }
-        emitEvent(PlayerEvent.TracksChanged(tracks, selectedTracks))
+        emitEvent(PlayerEvent.TracksChanged(tracks, selectedTracks, origin = origin))
     }
 
     private fun emitEvent(event: PlayerEvent) {
