@@ -28,7 +28,17 @@ internal data class EmbyBaseItemDto(
     // 而不是 ImageTags 字典里，因为一个 item 可以有多张 Backdrop。
     // 见 docs/external/emby-sdk Documentation: BaseItemDto.BackdropImageTags: string[]。
     @SerialName("BackdropImageTags") val backdropImageTags: List<String> = emptyList(),
+    @SerialName("People") val people: List<EmbyPersonDto> = emptyList(),
     @SerialName("UserData") val userData: EmbyUserItemDataDto? = null,
+)
+
+@Serializable
+internal data class EmbyPersonDto(
+    @SerialName("Id") val id: String? = null,
+    @SerialName("Name") val name: String? = null,
+    @SerialName("Role") val role: String? = null,
+    @SerialName("Type") val type: String? = null,
+    @SerialName("PrimaryImageTag") val primaryImageTag: String? = null,
 )
 
 @Serializable

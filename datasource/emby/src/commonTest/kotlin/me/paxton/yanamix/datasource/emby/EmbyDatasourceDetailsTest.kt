@@ -64,6 +64,16 @@ class EmbyDatasourceDetailsTest {
         assertEquals("tt1234567", detail.externalIds[ExternalIdSource.IMDB])
         assertTrue(detail.images.first().url.startsWith("https://example.test/Items/movie-1/Images/Primary"))
         assertTrue(detail.images.first().url.contains("Tag=primary-tag"))
+        assertEquals(2, detail.credits.size)
+        assertEquals("Actor One", detail.credits[0].name)
+        assertEquals("Lead", detail.credits[0].role)
+        assertEquals("Actor", detail.credits[0].category)
+        assertTrue(
+            detail.credits[0].image?.url?.contains("/Items/person-1/Images/Primary") == true,
+            "Person image should use the person item id: ${detail.credits[0].image?.url}",
+        )
+        assertEquals("Director One", detail.credits[1].name)
+        assertEquals("Director", detail.credits[1].category)
         // Backdrop 标签在 Emby 中存放在独立的 BackdropImageTags 数组字段。
         val backdrop = detail.images.firstOrNull { it.kind == MediaImageKind.Backdrop }
         assertNotNull(backdrop, "Backdrop image should be mapped from BackdropImageTags")
@@ -75,14 +85,16 @@ class EmbyDatasourceDetailsTest {
         assertEquals(90, watchedState.position?.duration?.inWholeMinutes)
         assertEquals(Instant.parse("2026-05-01T12:30:00.0000000Z"), watchedState.lastPlayedDate)
         assertFalse(detail.isFavorite)
-        assertTrue(requestedUrl.contains("/Users/user-1/Items/movie-1"))
+        assertTrue(requestedUrl.contains("/Users/user-1/Items?"))
+        assertTrue(requestedUrl.contains("Ids=movie-1"))
+        assertTrue(requestedUrl.contains("Fields=Overview%2CPrimaryImageAspectRatio%2CProviderIds%2CImageTags%2CPeople"))
     }
 
     @Test
     fun detailsMapsEpisodeWatchedStateAndImages() = runTest {
         val datasource = datasourceWith { url ->
             when {
-                url.contains("/Users/user-1/Items/series-1") -> detailSeriesResponse
+                url.contains("/Users/user-1/Items?") && url.contains("Ids=series-1") -> detailSeriesResponse
                 url.contains("/Shows/series-1/Seasons") -> seasonsResponse
                 url.contains("/Shows/series-1/Episodes") -> episodesResponse
                 else -> error("Unexpected URL: $url")
@@ -107,7 +119,7 @@ class EmbyDatasourceDetailsTest {
         val datasource = datasourceWith { url ->
             requestedUrls += url
             when {
-                url.contains("/Users/user-1/Items/series-1") -> detailSeriesResponse
+                url.contains("/Users/user-1/Items?") && url.contains("Ids=series-1") -> detailSeriesResponse
                 url.contains("/Shows/series-1/Seasons") -> seasonsResponse
                 url.contains("/Shows/series-1/Episodes") -> episodesResponse
                 else -> error("Unexpected URL: $url")
@@ -179,40 +191,54 @@ class EmbyDatasourceDetailsTest {
     private companion object {
         const val detailMovieResponse = """
             {
-              "Id": "movie-1",
-              "Name": "Example Movie",
-              "Type": "Movie",
-              "ParentId": "library-movies",
-              "Overview": "Example overview",
-              "RunTimeTicks": 54000000000,
-              "ProductionYear": 2024,
-              "OfficialRating": "PG-13",
-              "CommunityRating": 8.4,
-              "Genres": ["Action", "Sci-Fi"],
-              "ProviderIds": { "Tmdb": "12345", "Imdb": "tt1234567", "UnknownProvider": "ignored" },
-              "ImageTags": { "Primary": "primary-tag" },
-              "BackdropImageTags": ["backdrop-tag"],
-              "UserData": {
-                "PlaybackPositionTicks": 3000000000,
-                "Played": false,
-                "PlayCount": 0,
-                "LastPlayedDate": "2026-05-01T12:30:00.0000000Z"
-              }
+              "Items": [
+                {
+                  "Id": "movie-1",
+                  "Name": "Example Movie",
+                  "Type": "Movie",
+                  "ParentId": "library-movies",
+                  "Overview": "Example overview",
+                  "RunTimeTicks": 54000000000,
+                  "ProductionYear": 2024,
+                  "OfficialRating": "PG-13",
+                  "CommunityRating": 8.4,
+                  "Genres": ["Action", "Sci-Fi"],
+                  "ProviderIds": { "Tmdb": "12345", "Imdb": "tt1234567", "UnknownProvider": "ignored" },
+                  "ImageTags": { "Primary": "primary-tag" },
+                  "BackdropImageTags": ["backdrop-tag"],
+                  "People": [
+                    { "Id": "person-1", "Name": "Actor One", "Role": "Lead", "Type": "Actor", "PrimaryImageTag": "person-1-primary" },
+                    { "Id": "person-2", "Name": "Director One", "Type": "Director" }
+                  ],
+                  "UserData": {
+                    "PlaybackPositionTicks": 3000000000,
+                    "Played": false,
+                    "PlayCount": 0,
+                    "LastPlayedDate": "2026-05-01T12:30:00.0000000Z"
+                  }
+                }
+              ],
+              "TotalRecordCount": 1
             }
         """
 
         const val detailSeriesResponse = """
             {
-              "Id": "series-1",
-              "Name": "Example Series",
-              "Type": "Series",
-              "ParentId": "library-series",
-              "Overview": "Series overview",
-              "ProductionYear": 2020,
-              "ProviderIds": { "Tvdb": "777" },
-              "ImageTags": { "Primary": "series-primary-tag" },
-              "BackdropImageTags": ["series-backdrop-tag"],
-              "UserData": { "Played": false, "PlayCount": 0 }
+              "Items": [
+                {
+                  "Id": "series-1",
+                  "Name": "Example Series",
+                  "Type": "Series",
+                  "ParentId": "library-series",
+                  "Overview": "Series overview",
+                  "ProductionYear": 2020,
+                  "ProviderIds": { "Tvdb": "777" },
+                  "ImageTags": { "Primary": "series-primary-tag" },
+                  "BackdropImageTags": ["series-backdrop-tag"],
+                  "UserData": { "Played": false, "PlayCount": 0 }
+                }
+              ],
+              "TotalRecordCount": 1
             }
         """
 

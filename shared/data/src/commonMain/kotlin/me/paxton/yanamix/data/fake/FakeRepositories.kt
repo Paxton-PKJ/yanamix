@@ -13,6 +13,7 @@ import me.paxton.yanamix.domain.media.EpisodeSummary
 import me.paxton.yanamix.domain.media.ExternalIdSource
 import me.paxton.yanamix.domain.media.LibraryQuery
 import me.paxton.yanamix.domain.media.LibrarySummary
+import me.paxton.yanamix.domain.media.MediaCredit
 import me.paxton.yanamix.domain.media.MediaDetail
 import me.paxton.yanamix.domain.media.MediaImage
 import me.paxton.yanamix.domain.media.MediaImageKind
@@ -99,6 +100,12 @@ private fun poster() = listOf(
     MediaImage(backdropUrl, MediaImageKind.Backdrop),
 )
 
+private fun fakeCredits(): List<MediaCredit> = listOf(
+    MediaCredit(name = "Bryan Cranston", role = "Walter White", category = "Actor"),
+    MediaCredit(name = "Vince Gilligan", category = "Director"),
+    MediaCredit(name = "Hayao Miyazaki", category = "Writer"),
+)
+
 private fun allFakeItems(): List<MediaItem> = listOf(
     MediaItem(MediaRef(serverS1, mInception), "盗梦空间", MediaType.Movie, libMoviesS1, "一部关于梦境的科幻电影", 148.minutes, 2010, poster()),
     MediaItem(MediaRef(serverS1, mShawshank), "肖申克的救赎", MediaType.Movie, libMoviesS1, "希望是美好的", 142.minutes, 1994, poster()),
@@ -118,6 +125,7 @@ private fun allFakeDetails(): Map<MediaRef, MediaDetail> = mapOf(
         productionYear = 2010,
         externalIds = mapOf(ExternalIdSource.TMDB to "27205", ExternalIdSource.IMDB to "tt1375666"),
         images = poster(),
+        credits = fakeCredits(),
     ),
     MediaRef(serverS1, mShawshank) to MediaDetail(
         ref = MediaRef(serverS1, mShawshank),
@@ -129,6 +137,7 @@ private fun allFakeDetails(): Map<MediaRef, MediaDetail> = mapOf(
         productionYear = 1994,
         externalIds = mapOf(ExternalIdSource.TMDB to "278", ExternalIdSource.IMDB to "tt0111161"),
         images = poster(),
+        credits = fakeCredits(),
     ),
     MediaRef(serverS1, mBreakingBad) to MediaDetail(
         ref = MediaRef(serverS1, mBreakingBad),
@@ -139,6 +148,7 @@ private fun allFakeDetails(): Map<MediaRef, MediaDetail> = mapOf(
         productionYear = 2008,
         externalIds = mapOf(ExternalIdSource.TMDB to "1396", ExternalIdSource.IMDB to "tt0903747"),
         images = poster(),
+        credits = fakeCredits(),
         seasons = listOf(
             SeasonSummary(sBrBaS1, "第一季", 1, 7),
             SeasonSummary(sBrBaS2, "第二季", 2, 13),
@@ -159,6 +169,7 @@ private fun allFakeDetails(): Map<MediaRef, MediaDetail> = mapOf(
         productionYear = 2001,
         externalIds = mapOf(ExternalIdSource.TMDB to "129", ExternalIdSource.IMDB to "tt0245429"),
         images = poster(),
+        credits = fakeCredits(),
     ),
     MediaRef(serverS2, mAttackOnTitan) to MediaDetail(
         ref = MediaRef(serverS2, mAttackOnTitan),
@@ -169,6 +180,7 @@ private fun allFakeDetails(): Map<MediaRef, MediaDetail> = mapOf(
         productionYear = 2013,
         externalIds = mapOf(ExternalIdSource.TMDB to "1429"),
         images = poster(),
+        credits = fakeCredits(),
         seasons = listOf(SeasonSummary(sAotS1, "第一季", 1, 25)),
         episodes = emptyList(),
     ),

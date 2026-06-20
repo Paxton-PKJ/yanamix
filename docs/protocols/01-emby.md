@@ -99,6 +99,7 @@
 ### D. 详情与元数据
 
 - [x] 〔S4〕单条详情：`GET /Users/{UserId}/Items/{Id}` 返回 `BaseItemDto`。SDK 4.9.5.0 的 direct detail 方法不暴露 `Fields` query；如需强制拉取 `ProviderIds`、`Overview`、`People` 等，使用 `GET /Users/{UserId}/Items?Ids=...&Fields=...&EnableUserData=true` 复核，不猜测 detail endpoint 参数。
+- [x] 〔S8〕详情演职人员：为读取 `People`，详情实现使用 `GET /Users/{UserId}/Items?Ids={Id}&Fields=Overview,PrimaryImageAspectRatio,ProviderIds,ImageTags,People&EnableUserData=true&EnableImages=true&EnableImageTypes=...` 获取单条 `BaseItemDto`，再映射 `People[].Name / Role / Type / PrimaryImageTag` 到 domain `MediaCredit`。
 - [x] 〔S4〕外部 ID：domain `MediaDetail.externalIds` ↔ Emby `ProviderIds`，注意 key 映射（Tmdb / Tvdb / Imdb），保持通用键、**不**用 datasource 专有字段名。
 - [x] 〔S4〕图片 URL：`/Items/{Id}/Images/{Type}` 与 `/Items/{Id}/Images/{Type}/{Index}`；可带 `Tag`、`MaxWidth`、`MaxHeight`、`Width`、`Height`、`Quality` 等参数。
 - [ ] 〔S8+〕相似 / 推荐（候选：`/Items/{Id}/Similar`）→ 可选。
@@ -218,3 +219,4 @@ bash
 | 2026-06-11 | v1.6 | 明确 DeviceProfile 音频 decode 声明包含 ALAC / TrueHD | Stage 6.2 能力矩阵已区分 decode 与 passthrough；生产 mpv profile 需避免因宽音频能力漏报导致 Emby 不必要转码 |
 | 2026-06-12 | v1.7 | 记录 PlaybackInfo `MaxStreamingBitrate=Long.MAX_VALUE` 的协议依据与风险 | 用户复测仍显示 9.6Mbps H.264/AAC 转码且无字幕轨；省略该字段会让 Emby 可能套用服务端默认 streaming bitrate，阻断直连/直流与 mpv 原生 PGS 渲染 |
 | 2026-06-14 | v1.8 | 记录视频轨 `DisplayTitle` 展示字段映射 | 用户要求播放器控制组件的视频轨列表显示 Emby `DisplayTitle`，且单视频轨也要展示；见 ADR-0019 |
+| 2026-06-20 | v1.9 | 记录 Stage 8 详情演职人员 `People` 字段读取路径 | 详情页新增演职人员卡片；按既有协议约束使用 `Items?Ids=...&Fields=People`，不猜测 `/Items/{Id}` 的 `Fields` query |

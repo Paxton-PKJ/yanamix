@@ -384,14 +384,20 @@ internal class EmbyDatasource(
     ): DatasourceResult<MediaDetail> {
         val context = authContext(session) ?: return missingTokenFailure()
         val client = clientFactory(session.serverUrl, clientProfile, logger)
-        val detailResult = client.send<EmbyBaseItemDto>(
-            request = EmbyRequest.get(EmbyEndpoint.userItem(session.user.id.value, ref.mediaId.value)),
+        val detailResult = client.send<EmbyQueryResultDto<EmbyBaseItemDto>>(
+            request = EmbyRequest.get(
+                endpoint = EmbyEndpoint.userItems(session.user.id.value),
+                queryParameters = detailQueryParameters(ref.mediaId.value),
+            ),
             authContext = context,
         )
         return when (detailResult) {
             is DatasourceResult.Failure -> detailResult
             is DatasourceResult.Success -> {
-                val detailItem = detailResult.value
+                val detailItem = detailResult.value.items.firstOrNull()
+                    ?: return DatasourceResult.Failure(
+                        DatasourceError.ResponseFailure("Emby detail response is missing item id."),
+                    )
                 val isSeries = detailItem.type == "Series"
                 val seasons = if (isSeries) {
                     when (val seasonsResult = client.send<EmbyQueryResultDto<EmbyBaseItemDto>>(
@@ -462,6 +468,14 @@ internal class EmbyDatasource(
         EmbyQueryParameter("EnableDirectStream", "true"),
         EmbyQueryParameter("EnableTranscoding", "true"),
         EmbyQueryParameter("AlwaysBurnInSubtitleWhenTranscoding", "false"),
+    )
+
+    private fun detailQueryParameters(mediaId: String): List<EmbyQueryParameter> = listOf(
+        EmbyQueryParameter("Ids", mediaId),
+        EmbyQueryParameter("EnableUserData", "true"),
+        EmbyQueryParameter("EnableImages", "true"),
+        EmbyQueryParameter("EnableImageTypes", embyImageTypes),
+        EmbyQueryParameter("Fields", "Overview,PrimaryImageAspectRatio,ProviderIds,ImageTags,People"),
     )
 
     private fun DatasourcePlaybackProfile.playbackInfoRequestSummary(mediaId: String): String = buildString {

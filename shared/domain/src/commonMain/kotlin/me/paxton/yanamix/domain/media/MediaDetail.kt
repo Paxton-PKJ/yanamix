@@ -18,6 +18,7 @@ data class MediaDetail(
     val genres: List<String> = emptyList(),
     val externalIds: Map<ExternalIdSource, String> = emptyMap(),
     val images: List<MediaImage> = emptyList(),
+    val credits: List<MediaCredit> = emptyList(),
     val watchedState: WatchedState? = null,
     val isFavorite: Boolean = false,
     val seasons: List<SeasonSummary> = emptyList(),

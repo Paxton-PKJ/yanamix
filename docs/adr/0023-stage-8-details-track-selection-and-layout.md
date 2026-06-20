@@ -52,6 +52,16 @@ hero 底部标题区优先用剧集 Logo 图替代文字标题。Emby 提供 `Lo
 
 **Rejected alternative:** 保留 source 内 video track 选择。被否决因为 Emby 单 source 通常只有一条视频流，该选择器没有实际选项，是无效 UI。
 
+## 详情演职人员映射
+
+`MediaDetail` 新增通用 `credits: List<MediaCredit>`，承载详情页演职人员。`MediaCredit` 只表达跨 datasource 可复用的 `name`、`role`、`category` 与可选 `image`，不暴露 Emby `People` DTO。Emby datasource 通过 `GET /Users/{UserId}/Items?Ids=...&Fields=Overview,PrimaryImageAspectRatio,ProviderIds,ImageTags,People&EnableUserData=true` 获取单条详情，按 `People[].Name / Role / Type / PrimaryImageTag` 映射到 `MediaCredit`。详情页在“季”卡片行下方渲染一行演职人员卡片；电影没有“季”时仍在同一详情信息流中展示。
+
+**Why:** 用户需要在媒体详情页直接看到演职人员，且 feature 层不能依赖 Emby DTO 或写 datasource-specific 判断。把人物信息放进 `MediaDetail` 可复用现有详情读取链路，也让 fake 数据与真实 Emby 数据保持同一 UI surface。
+
+**Rejected alternative:** Details UI 直接从 datasource 拉取 People。被否决，因为这会让 feature 绕过 `MediaRepository.details`，并把 Emby 字段语义泄漏到 UI 层。
+
+**Protocol note:** `docs/protocols/01-emby.md` 已记录 SDK 4.9.5.0 的 direct detail 方法不暴露 `Fields` query；因此本实现不把 `Fields=People` 猜测性挂到 `/Users/{UserId}/Items/{Id}`，而是使用已记录的 `Items?Ids=...&Fields=...` 路径。
+
 
 - `video-player-api` 公共契约变更：`PlayerEvent.TracksChanged` 增加字段。所有 backend（mpv / fake）需同步实现 `origin` 与 `containsUnmappedTracks`。
 - `PlayerPlaybackEventBridge` 构造函数增加 `media: PlayerMedia` 参数（回写时不再需要反查——因为 `TracksChanged.selected` 已是 datasource id，直接写即可）。

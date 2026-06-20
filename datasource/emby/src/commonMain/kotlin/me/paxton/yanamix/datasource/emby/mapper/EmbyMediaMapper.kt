@@ -4,6 +4,7 @@ import kotlin.time.Duration
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Instant
 import me.paxton.yanamix.datasource.emby.dto.EmbyBaseItemDto
+import me.paxton.yanamix.datasource.emby.dto.EmbyPersonDto
 import me.paxton.yanamix.datasource.emby.dto.EmbyUserItemDataDto
 import me.paxton.yanamix.datasource.emby.http.EmbyEndpoint
 import me.paxton.yanamix.datasource.emby.http.EmbyQueryParameter
@@ -18,6 +19,7 @@ import me.paxton.yanamix.domain.id.UserId
 import me.paxton.yanamix.domain.media.EpisodeSummary
 import me.paxton.yanamix.domain.media.ExternalIdSource
 import me.paxton.yanamix.domain.media.LibrarySummary
+import me.paxton.yanamix.domain.media.MediaCredit
 import me.paxton.yanamix.domain.media.MediaDetail
 import me.paxton.yanamix.domain.media.MediaImage
 import me.paxton.yanamix.domain.media.MediaImageKind
@@ -80,6 +82,7 @@ internal fun EmbyBaseItemDto.toMediaDetail(
         genres = genres.filter { it.isNotBlank() },
         externalIds = providerIds.toExternalIds(),
         images = toMediaImages(itemId, imageUrlFactory),
+        credits = people.mapNotNull { it.toMediaCredit(imageUrlFactory) },
         watchedState = userData?.toWatchedState(serverId, userId, mediaId, runTimeTicks.toDuration()),
         isFavorite = userData?.isFavorite ?: false,
         seasons = seasons,
@@ -117,6 +120,24 @@ internal fun EmbyBaseItemDto.toEpisodeSummary(
         overview = overview,
         images = primaryImageOnly(itemId, imageUrlFactory),
         watchedState = userData?.toWatchedState(serverId, userId, mediaId, runTimeTicks.toDuration()),
+    )
+}
+
+private fun EmbyPersonDto.toMediaCredit(
+    imageUrlFactory: (String, MediaImageKind, String?) -> String,
+): MediaCredit? {
+    val displayName = name?.takeIf { it.isNotBlank() } ?: return null
+    val personId = id?.takeIf { it.isNotBlank() }
+    return MediaCredit(
+        name = displayName,
+        role = role?.takeIf { it.isNotBlank() },
+        category = type?.takeIf { it.isNotBlank() },
+        image = personId?.let {
+            MediaImage(
+                url = imageUrlFactory(it, MediaImageKind.Primary, primaryImageTag),
+                kind = MediaImageKind.Primary,
+            )
+        },
     )
 }
 

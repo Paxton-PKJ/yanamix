@@ -17,6 +17,20 @@
     "LogoLightColor": "logo-light-tag-placeholder"
   },
   "BackdropImageTags": ["backdrop-tag-placeholder"],
+  "People": [
+    {
+      "Id": "person-1",
+      "Name": "Actor Placeholder",
+      "Role": "Lead Placeholder",
+      "Type": "Actor",
+      "PrimaryImageTag": "person-1-primary-placeholder"
+    },
+    {
+      "Id": "person-2",
+      "Name": "Director Placeholder",
+      "Type": "Director"
+    }
+  ],
   "UserData": {
     "PlaybackPositionTicks": 3000000000,
     "Played": false,

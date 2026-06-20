@@ -1167,6 +1167,39 @@ Stage 8 当前有效计划是：在 `docs/architecture/01-navigation-map.md` 已
 - data / resolver：`shared/data/src/commonMain/kotlin/me/paxton/yanamix/data/playback/RealPlaybackUseCase.kt`、`shared/data/src/commonMain/kotlin/me/paxton/yanamix/data/playback/RealTrackSelectionRepository.kt`、`shared/playback/playback-resolver/src/commonMain/kotlin/me/paxton/yanamix/playback/resolver/DefaultPlaybackResolver.kt`
 - feature / video-player：`shared/feature/details/src/commonMain/kotlin/me/paxton/yanamix/feature/details/DetailsScreen.kt`、`DetailsStateHolder.kt`、`DetailsUiState.kt`、`DetailsRoute.kt`、`shared/video-player/video-player-api/src/commonMain/kotlin/me/paxton/yanamix/videoplayer/api/PlayerTrack.kt`
 
+<!-- v1.47: 记录详情页演职人员卡片与 MediaDetail credits 数据链路。 -->
+##### v1.47（2026-06-20）
+
+状态：详情页“季”下方演职人员卡片已完成。该变更在 P4 Details 范围内补充详情信息展示，并新增 `MediaDetail.credits` / `MediaCredit` 通用字段；因涉及 domain / datasource / data fake / feature 的数据流与接口字段扩展，按中变更处理：已更新 ADR-0023、本 Stage Plan Revision History 与 Emby 协议文档，不改变 Stage 8 目标、不新增 route、不修改顶层目的地、不改变 ADR-0006 导航状态边界，也不改变 `AppRoute.Player(ref, resume)` 路由参数契约。
+
+已完成范围：
+
+- **Domain**：`MediaDetail` 新增 `credits: List<MediaCredit>`，`MediaCredit` 承载姓名、职责、类别与可选头像，默认空列表兼容既有调用方。
+- **Emby datasource**：`EmbyBaseItemDto` 增加 `People` / `EmbyPersonDto`；详情读取按协议文档使用 `GET /Users/{UserId}/Items?Ids=...&Fields=...,People&EnableUserData=true`，不把 `Fields=People` 猜测性挂到 `/Users/{UserId}/Items/{Id}`；mapper 将 `Name / Role / Type / PrimaryImageTag` 映射为通用 `MediaCredit`。
+- **Fake data**：补充 fake `MediaDetail.credits`，无真实服务器时也能查看新卡片行。
+- **Details UI**：在“季”横排卡片下方新增“演职人员”横排；电影没有“季”时仍在详情信息流中展示该区块；无头像人物显示“无图”占位，不伪造图片。
+- **文档**：ADR-0023 补充“详情演职人员映射”；`docs/protocols/01-emby.md` 记录 Stage 8 People 字段读取路径。
+
+验证：
+
+- Windows Gradle 命令：
+  ```powershell
+  .\gradlew.bat :shared:domain:allTests :datasource:emby:allTests :shared:data:compileKotlinDesktop :shared:feature:details:allTests --console=plain
+  .\gradlew.bat :app:android-mobile:compileDebugKotlin :app:android-tv:compileDebugKotlin :app:desktop:compileKotlin --console=plain
+  git diff --check
+  ```
+- 结果：两条 Gradle 命令均 `BUILD SUCCESSFUL`；`git diff --check` 无空白错误，仅提示 Windows 工作区 LF/CRLF 转换 warning。
+- 本轮未新增超时、条数上限、重试上限、文本长度截断、静默降级或隐藏兜底。
+
+证据：
+
+- ADR：`docs/adr/0023-stage-8-details-track-selection-and-layout.md`
+- Emby 协议：`docs/protocols/01-emby.md`
+- domain：`shared/domain/src/commonMain/kotlin/me/paxton/yanamix/domain/media/MediaDetail.kt`、`MediaCredit.kt`
+- datasource：`datasource/emby/src/commonMain/kotlin/me/paxton/yanamix/datasource/emby/EmbyDatasource.kt`、`dto/EmbyItemDtos.kt`、`mapper/EmbyMediaMapper.kt`
+- data fake：`shared/data/src/commonMain/kotlin/me/paxton/yanamix/data/fake/FakeRepositories.kt`
+- feature：`shared/feature/details/src/commonMain/kotlin/me/paxton/yanamix/feature/details/DetailsScreen.kt`
+
 ### 5.6 P5：管理、设置、诊断和播放器控制 UI 重构
 
 任务：
@@ -1426,6 +1459,7 @@ $env:PATH = "${env:JAVA_HOME}\bin;$env:PATH"
 
 | Date | Version | Change | Reason |
 |---|---|---|---|
+| 2026-06-20 | v1.47 | 详情页在“季”下方新增演职人员卡片，并补充 `MediaDetail.credits` / Emby `People` 映射链路 | 用户要求媒体详情页“季”的下方增加演职人员卡片；字段流影响 domain / datasource / data fake / feature，见 ADR-0023 与 `docs/protocols/01-emby.md` |
 | 2026-06-20 | v1.46 | 详情页四项体验修复：hero Logo 明暗自动选择 + 尺寸自适应、播放按钮进度可见且消除胶囊/圆角叠加、新增 Source（版本）选择器替代永不显示的视频轨选择器、简介上移至操作行下方并支持 ModalBottomSheet 全文 | 见 §5.5 P4 v1.46、根 `PLAN.md`、ADR-0023 与 `docs/fix-reports/stage-8-details-four-experience-fixes.md` |
 | 2026-06-20 | v1.45 | 补登详情页布局重构与轨道选择持久化全栈实现的执行留痕（§5.5 P4 Details 新增 v1.45 实现留痕块） | 实现提交 `24a0add` 落地了 v1.44 计划（domain / datasource / data / resolver / video-player 契约 / feature 全栈），但仅新增了根 `PLAN.md` 与一行 `stage-follow-ups.md`，未按 `PLAN.md` 第 93 行要求在阶段计划补执行留痕；本条补齐实现落地与验证留痕，ADR-0023 / CONTEXT.md 已于 v1.44 建立 |
 | 2026-06-20 | v1.44 | 详情页布局重构与轨道选择持久化计划经 grilling 校准，新增 ADR-0023、根 CONTEXT.md，并登记 stage-follow-ups | 见 ADR-0023 与 `PLAN.md`；grilling 澄清了轨道选择回写模型、`TrackChangeOrigin` 公共契约、mpv ordinal 反向映射边界、`ResolvePlaybackTargetUseCase` 独立拆分等 7 项架构决策 |

@@ -57,6 +57,7 @@ import androidx.compose.ui.unit.dp
 import kotlin.time.Duration
 import me.paxton.yanamix.domain.id.MediaRef
 import me.paxton.yanamix.domain.media.EpisodeSummary
+import me.paxton.yanamix.domain.media.MediaCredit
 import me.paxton.yanamix.domain.media.MediaDetail
 import me.paxton.yanamix.domain.media.MediaImageKind
 import me.paxton.yanamix.domain.media.MediaType
@@ -228,6 +229,16 @@ private fun DetailsContent(
                     seasons = detail.seasons,
                     selectedSeasonNumber = state.selectedSeasonNumber,
                     onSelectSeason = onSelectSeason,
+                    contentPadding = PaddingValues(start = startInset + spacingL, end = endInset + spacingL),
+                )
+            }
+
+            if (detail.credits.isNotEmpty()) {
+                Spacer(Modifier.height(spacingL))
+                SectionTitle("演职人员", modifier = horizontal)
+                Spacer(Modifier.height(spacingS))
+                CreditRail(
+                    credits = detail.credits,
                     contentPadding = PaddingValues(start = startInset + spacingL, end = endInset + spacingL),
                 )
             }
@@ -550,6 +561,20 @@ private fun PlayerMediaSource.buildTags(): List<String> = buildList {
     video?.videoRange?.let { add(it) }
 }
 
+private fun MediaCredit.subtitle(): String? = buildList {
+    category?.toCreditCategoryLabel()?.let { add(it) }
+    role?.let { add(it) }
+}.joinToString(" · ").takeIf { it.isNotBlank() }
+
+private fun String.toCreditCategoryLabel(): String = when (this) {
+    "Actor" -> "演员"
+    "Director" -> "导演"
+    "Writer" -> "编剧"
+    "Producer" -> "制片"
+    "GuestStar" -> "客串"
+    else -> this
+}
+
 @Composable
 private fun TrackSelector(
     label: String,
@@ -680,6 +705,65 @@ private fun EpisodeCard(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
+@Composable
+private fun CreditRail(
+    credits: List<MediaCredit>,
+    contentPadding: PaddingValues,
+) {
+    LazyRow(
+        modifier = Modifier.fillMaxWidth(),
+        contentPadding = contentPadding,
+        horizontalArrangement = Arrangement.spacedBy(spacingM),
+    ) {
+        items(credits) { credit ->
+            CreditCard(credit = credit)
+        }
+    }
+}
+
+@Composable
+private fun CreditCard(credit: MediaCredit) {
+    Column(modifier = Modifier.width(120.dp)) {
+        Box(
+            modifier = Modifier
+                .width(120.dp)
+                .height(180.dp)
+                .clip(RoundedCornerShape(cornerRadiusM))
+                .background(MaterialTheme.colorScheme.surfaceVariant),
+            contentAlignment = Alignment.Center,
+        ) {
+            val imageUrl = credit.image?.url
+            if (imageUrl != null) {
+                AsyncMediaImage(
+                    url = imageUrl,
+                    contentDescription = credit.name,
+                    modifier = Modifier.matchParentSize(),
+                    contentScale = ContentScale.Crop,
+                )
+            } else {
+                Text(
+                    text = "无图",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+        Text(
+            text = credit.name,
+            style = MaterialTheme.typography.bodyMedium,
+            modifier = Modifier.padding(top = spacingXS),
+        )
+        val subtitle = credit.subtitle()
+        if (subtitle != null) {
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
     }
