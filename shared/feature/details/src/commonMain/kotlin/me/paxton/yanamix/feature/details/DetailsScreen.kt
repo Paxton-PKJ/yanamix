@@ -30,7 +30,6 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
@@ -54,7 +53,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import kotlin.time.Duration
 import me.paxton.yanamix.domain.id.MediaRef
 import me.paxton.yanamix.domain.id.PersonRef
 import me.paxton.yanamix.domain.media.EpisodeSummary
@@ -367,57 +365,25 @@ private fun ActionRow(
     val tracks = state.tracks
     val selectedSource = state.sources.firstOrNull { it.id == state.selectedTracks.preferredSourceId }
         ?: state.sources.firstOrNull()
-    Row(
-        modifier = modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.Top,
-        horizontalArrangement = Arrangement.spacedBy(spacingS),
-    ) {
-        PlayButton(
-            button = state.playbackButton,
-            onClick = { state.playbackTargetRef?.let { onPlay(it, true) } },
-        )
+    val orientationUi = me.paxton.yanamix.ui.adaptive.LocalOrientationUi.current
+    val isPortrait = orientationUi == me.paxton.yanamix.ui.adaptive.OrientationUi.PortraitUi
 
-        Box(
-            modifier = Modifier.height(buttonMinHeight),
-            contentAlignment = Alignment.Center,
+    if (isPortrait) {
+        // 竖屏 UI：三行居中 —— 第一行播放按钮+收藏；第二行三轨道选择器均分宽度；第三行版本标签。
+        Column(
+            modifier = modifier.fillMaxWidth(),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(spacingS),
         ) {
-            VerticalDivider(modifier = Modifier.height(32.dp))
-        }
-
-        Column(modifier = Modifier.weight(1f)) {
+            // 第一行：播放按钮 + 收藏
             Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(buttonMinHeight),
-                verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(spacingS),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                if (selectedSource != null) {
-                    SourceSelector(
-                        sources = state.sources,
-                        selectedSource = selectedSource,
-                        onSelect = onSelectSource,
-                    )
-                }
-
-                if (tracks != null) {
-                    TrackSelector(
-                        label = "音轨",
-                        options = tracks.audio.map { TrackOption(it.id, it.displayName ?: it.language ?: it.id) },
-                        selectedId = state.selectedTracks.audioTrackId,
-                        includeOff = false,
-                        onSelect = onSelectAudioTrack,
-                    )
-                    TrackSelector(
-                        label = "字幕",
-                        options = tracks.subtitles.map { TrackOption(it.id, it.displayName ?: it.language ?: it.id) },
-                        selectedId = state.selectedTracks.subtitleTrackId,
-                        includeOff = true,
-                        onSelect = onSelectSubtitleTrack,
-                    )
-                }
-
-                Spacer(Modifier.width(spacingS))
+                PlayButton(
+                    button = state.playbackButton,
+                    onClick = { state.playbackTargetRef?.let { onPlay(it, true) } },
+                )
                 YanamixIconButton(
                     onClick = onToggleFavorite,
                     contentDescription = if (state.detail.isFavorite) "已收藏" else "收藏",
@@ -425,7 +391,107 @@ private fun ActionRow(
                     Text(text = if (state.detail.isFavorite) "♥" else "♡", style = MaterialTheme.typography.titleLarge)
                 }
             }
+            // 第二行：版本 + 音轨 + 字幕，均匀分配宽度
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(spacingS),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (selectedSource != null) {
+                    Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.Center) {
+                        SourceSelector(
+                            sources = state.sources,
+                            selectedSource = selectedSource,
+                            onSelect = onSelectSource,
+                        )
+                    }
+                }
+                if (tracks != null) {
+                    Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.Center) {
+                        TrackSelector(
+                            label = "音轨",
+                            options = tracks.audio.map { TrackOption(it.id, it.displayName ?: it.language ?: it.id) },
+                            selectedId = state.selectedTracks.audioTrackId,
+                            includeOff = false,
+                            onSelect = onSelectAudioTrack,
+                        )
+                    }
+                    Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.Center) {
+                        TrackSelector(
+                            label = "字幕",
+                            options = tracks.subtitles.map { TrackOption(it.id, it.displayName ?: it.language ?: it.id) },
+                            selectedId = state.selectedTracks.subtitleTrackId,
+                            includeOff = true,
+                            onSelect = onSelectSubtitleTrack,
+                        )
+                    }
+                }
+            }
+            // 第三行：版本标签
             selectedSource?.let { SourceTagRow(it) }
+        }
+    } else {
+        // 横屏 UI：保持原有单行布局。
+        Row(
+            modifier = modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.Top,
+            horizontalArrangement = Arrangement.spacedBy(spacingS),
+        ) {
+            PlayButton(
+                button = state.playbackButton,
+                onClick = { state.playbackTargetRef?.let { onPlay(it, true) } },
+            )
+
+            Box(
+                modifier = Modifier.height(buttonMinHeight),
+                contentAlignment = Alignment.Center,
+            ) {
+                VerticalDivider(modifier = Modifier.height(32.dp))
+            }
+
+            Column(modifier = Modifier.weight(1f)) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(buttonMinHeight),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(spacingS),
+                ) {
+                    if (selectedSource != null) {
+                        SourceSelector(
+                            sources = state.sources,
+                            selectedSource = selectedSource,
+                            onSelect = onSelectSource,
+                        )
+                    }
+
+                    if (tracks != null) {
+                        TrackSelector(
+                            label = "音轨",
+                            options = tracks.audio.map { TrackOption(it.id, it.displayName ?: it.language ?: it.id) },
+                            selectedId = state.selectedTracks.audioTrackId,
+                            includeOff = false,
+                            onSelect = onSelectAudioTrack,
+                        )
+                        TrackSelector(
+                            label = "字幕",
+                            options = tracks.subtitles.map { TrackOption(it.id, it.displayName ?: it.language ?: it.id) },
+                            selectedId = state.selectedTracks.subtitleTrackId,
+                            includeOff = true,
+                            onSelect = onSelectSubtitleTrack,
+                        )
+                    }
+
+                    Spacer(Modifier.width(spacingS))
+                    YanamixIconButton(
+                        onClick = onToggleFavorite,
+                        contentDescription = if (state.detail.isFavorite) "已收藏" else "收藏",
+                    ) {
+                        Text(text = if (state.detail.isFavorite) "♥" else "♡", style = MaterialTheme.typography.titleLarge)
+                    }
+                }
+                selectedSource?.let { SourceTagRow(it) }
+            }
         }
     }
 }
@@ -702,16 +768,12 @@ private fun EpisodeCard(
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.padding(top = spacingXS),
         )
-        val subtitle = buildList {
-            episode.runtime?.let { add(it.formatClock()) }
-            episode.remainingLabel()?.let { add(it) }
-        }
-        if (subtitle.isNotEmpty()) {
+        episode.overview?.let { overview ->
             Text(
-                text = subtitle.joinToString(" · "),
+                text = overview,
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
         }
@@ -875,18 +937,10 @@ private fun SectionTitle(text: String, modifier: Modifier = Modifier) {
 }
 
 private fun EpisodeSummary.episodeTitle(): String {
-    val number = episodeNumber?.let { "$it. " }.orEmpty()
-    return "$number$title"
-}
-
-private fun EpisodeSummary.remainingLabel(): String? {
-    val state = watchedState ?: return null
-    if (state.status != WatchStatus.InProgress) return null
-    val pos = state.position ?: return null
-    val duration = pos.duration ?: return null
-    val remaining = duration - pos.position
-    if (remaining <= Duration.ZERO) return null
-    return "剩 ${remaining.formatClock()}"
+    val s = seasonNumber?.let { "S$it" }.orEmpty()
+    val e = episodeNumber?.let { "E$it" }.orEmpty()
+    val prefix = "$s$e".takeIf { it.isNotBlank() }?.let { "$it. " }.orEmpty()
+    return "$prefix$title"
 }
 
 private fun me.paxton.yanamix.domain.playback.WatchedState.progressFraction(): Float? {
@@ -900,13 +954,4 @@ private fun me.paxton.yanamix.domain.playback.WatchedState.progressFraction(): F
 private fun formatRating(value: Double): String {
     val rounded = (value * 10).toLong() / 10.0
     return rounded.toString()
-}
-
-private fun Duration.formatClock(): String {
-    val totalSeconds = inWholeSeconds
-    val h = totalSeconds / 3600
-    val m = (totalSeconds % 3600) / 60
-    val s = totalSeconds % 60
-    return if (h > 0) "${h}:${m.toString().padStart(2, '0')}:${s.toString().padStart(2, '0')}"
-    else "${m}:${s.toString().padStart(2, '0')}"
 }
