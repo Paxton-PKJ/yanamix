@@ -24,8 +24,10 @@ import androidx.compose.foundation.layout.calculateStartPadding
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
@@ -48,6 +50,7 @@ import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
@@ -57,6 +60,9 @@ import androidx.compose.ui.unit.dp
 import me.paxton.yanamix.domain.id.MediaRef
 import me.paxton.yanamix.domain.media.MediaImageKind
 import me.paxton.yanamix.domain.media.MediaItem
+import me.paxton.yanamix.domain.media.MediaType
+import me.paxton.yanamix.domain.settings.AppDisplayLanguage
+import me.paxton.yanamix.domain.settings.AppLanguageSettings
 import me.paxton.yanamix.ui.foundation.component.MediaPoster
 import me.paxton.yanamix.ui.foundation.component.SectionHeader
 import me.paxton.yanamix.ui.foundation.component.YanamixActionSurface
@@ -123,6 +129,19 @@ private fun LibraryContent(
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(pagerHeight),
+                    )
+                }
+            }
+
+            if (sections.isNotEmpty()) {
+                item {
+                    CategoryRail(
+                        sections = sections,
+                        contentPadding = PaddingValues(
+                            start = startInset + spacingL,
+                            end = endInset + spacingL,
+                            top = spacingS,
+                        ),
                     )
                 }
             }
@@ -285,6 +304,7 @@ private fun RecommendationPage(
     val thumbUrl = media.images.firstOrNull { it.kind == MediaImageKind.Thumbnail }?.url
     val primaryUrl = media.images.firstOrNull { it.kind == MediaImageKind.Primary }?.url
     val logoUrl = media.images.firstOrNull { it.kind == MediaImageKind.Logo }?.url
+    val lightLogoUrl = media.images.firstOrNull { it.kind == MediaImageKind.LogoLight }?.url
 
     YanamixActionSurface(
         onClick = onClick,
@@ -292,10 +312,13 @@ private fun RecommendationPage(
         color = Color.Transparent,
         shape = RectangleShape,
         contentPadding = PaddingValues(0.dp),
+        interactionSource = remember { NoHoverInteractionSource() },
     ) {
-        Box(
+        BoxWithConstraints(
             modifier = Modifier.fillMaxSize(),
         ) {
+            val heroHeight = maxHeight
+            val heroWidth = maxWidth
             when {
                 backdropUrl != null -> {
                     AsyncMediaImage(
@@ -333,7 +356,6 @@ private fun RecommendationPage(
                 }
             }
 
-            // startY 用像素计算：verticalGradient.startY 是像素而非比例，写 0.5f 会从顶部铺满整高而非仅下半部分渐变。
             val gradientColor = MaterialTheme.colorScheme.background
             Box(
                 modifier = Modifier
@@ -347,15 +369,21 @@ private fun RecommendationPage(
                     },
             )
 
-            if (logoUrl != null) {
+            val useLightLogo = gradientColor.luminance() < 0.5f
+            val resolvedLogoUrl = if (useLightLogo) (lightLogoUrl ?: logoUrl) else (logoUrl ?: lightLogoUrl)
+            val logoMaxHeight = heroHeight * 0.22f
+            val logoMaxWidth = heroWidth * 0.62f
+
+            if (resolvedLogoUrl != null) {
                 AsyncMediaImage(
-                    url = logoUrl,
+                    url = resolvedLogoUrl,
                     contentDescription = media.title,
                     modifier = Modifier
                         .align(Alignment.BottomStart)
                         .padding(spacingL)
-                        .height(48.dp),
-                    contentScale = ContentScale.FillHeight,
+                        .heightIn(min = 40.dp, max = logoMaxHeight)
+                        .widthIn(max = logoMaxWidth),
+                    contentScale = ContentScale.Fit,
                 )
             } else {
                 Text(
@@ -465,9 +493,76 @@ private fun MediaRow(
                 MediaPoster(
                     images = media.images,
                     title = media.title,
-                    subtitle = media.type.name,
+                    subtitle = media.formattedSubtitle(),
                 )
             }
         }
+    }
+}
+
+@Composable
+private fun CategoryRail(
+    sections: List<LibrarySection>,
+    contentPadding: PaddingValues,
+) {
+    val lang = AppLanguageSettings.lockedDisplayLanguage
+    YanamixMediaRail(
+        contentPadding = contentPadding,
+        horizontalArrangement = Arrangement.spacedBy(spacingS),
+    ) {
+        items(sections.size, key = { sections[it].library.id.value }) { index ->
+            val library = sections[index].library
+            val typeLabel = library.supportedTypes
+                .firstOrNull()
+                ?.toDisplayLabel(lang)
+                ?: library.name
+            YanamixActionSurface(
+                onClick = {},
+                contentDescription = library.name,
+                contentPadding = PaddingValues(horizontal = spacingL, vertical = spacingS),
+            ) {
+                Text(
+                    text = library.name,
+                    style = MaterialTheme.typography.labelLarge,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+    }
+}
+
+private fun MediaItem.formattedSubtitle(): String {
+    val lang = AppLanguageSettings.lockedDisplayLanguage
+    val typeName = type.toDisplayLabel(lang)
+    return productionYear?.let { "$typeName · $it" } ?: typeName
+}
+
+private fun MediaType.toDisplayLabel(language: AppDisplayLanguage): String = when (language) {
+    AppDisplayLanguage.SimplifiedChinese -> when (this) {
+        MediaType.Movie -> "电影"
+        MediaType.Series -> "剧集"
+        MediaType.Episode -> "单集"
+        MediaType.Season -> "季"
+        MediaType.Collection -> "合集"
+        MediaType.Folder -> "文件夹"
+        MediaType.Unknown -> "未知"
+    }
+    else -> name
+}
+
+private class NoHoverInteractionSource : MutableInteractionSource {
+    override val interactions = kotlinx.coroutines.flow.MutableSharedFlow<androidx.compose.foundation.interaction.Interaction>()
+    override suspend fun emit(interaction: androidx.compose.foundation.interaction.Interaction) {
+        if (interaction is androidx.compose.foundation.interaction.HoverInteraction.Enter ||
+            interaction is androidx.compose.foundation.interaction.HoverInteraction.Exit
+        ) return
+        interactions.emit(interaction)
+    }
+    override fun tryEmit(interaction: androidx.compose.foundation.interaction.Interaction): Boolean {
+        if (interaction is androidx.compose.foundation.interaction.HoverInteraction.Enter ||
+            interaction is androidx.compose.foundation.interaction.HoverInteraction.Exit
+        ) return true
+        return interactions.tryEmit(interaction)
     }
 }
