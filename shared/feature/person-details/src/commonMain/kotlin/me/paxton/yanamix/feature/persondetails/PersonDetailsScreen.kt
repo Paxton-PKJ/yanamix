@@ -25,6 +25,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -150,13 +151,24 @@ private fun PersonHero(
         ?: detail.images.firstOrNull()?.url
 
     Box(modifier = modifier) {
-        // 没有人物 Primary 图片时使用主题背景占位，不回退到来源媒体 backdrop。
         if (photoUrl != null) {
+            // 背景层：同一图片放大 + 模糊，模拟图片边缘色扩展填充。
+            AsyncMediaImage(
+                url = photoUrl,
+                contentDescription = "",
+                modifier = Modifier
+                    .fillMaxSize()
+                    .blur(48.dp),
+                contentScale = ContentScale.Crop,
+            )
+            // 前景层：头像完整显示、不裁切。
             AsyncMediaImage(
                 url = photoUrl,
                 contentDescription = detail.name,
-                modifier = Modifier.fillMaxSize(),
-                contentScale = ContentScale.Crop,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(horizontal = spacingL),
+                contentScale = ContentScale.Fit,
             )
         }
 
@@ -165,7 +177,7 @@ private fun PersonHero(
             modifier = Modifier.fillMaxSize().drawWithCache {
                 val brush = Brush.verticalGradient(
                     colors = listOf(Color.Transparent, gradientColor.copy(alpha = 0.6f), gradientColor),
-                    startY = size.height * 0.35f,
+                    startY = size.height * 0.65f,
                     endY = size.height,
                 )
                 onDrawBehind { drawRect(brush) }

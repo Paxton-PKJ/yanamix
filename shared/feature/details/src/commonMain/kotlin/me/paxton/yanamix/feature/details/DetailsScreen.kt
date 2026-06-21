@@ -571,11 +571,6 @@ private fun PlayerMediaSource.buildTags(): List<String> = buildList {
     video?.videoRange?.let { add(it) }
 }
 
-private fun MediaCredit.subtitle(appDisplayLanguage: AppDisplayLanguage): String? = buildList {
-    category?.toCreditCategoryLabel(appDisplayLanguage)?.let { add(it) }
-    role?.let { add(it) }
-}.joinToString(" · ").takeIf { it.isNotBlank() }
-
 private fun String.toCreditCategoryLabel(appDisplayLanguage: AppDisplayLanguage): String = when (appDisplayLanguage) {
     AppDisplayLanguage.SimplifiedChinese -> when (this) {
         "Actor" -> "演员"
@@ -780,14 +775,26 @@ private fun CreditCard(
         Text(
             text = credit.name,
             style = MaterialTheme.typography.bodyMedium,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
             modifier = Modifier.padding(top = spacingXS),
         )
-        val subtitle = credit.subtitle(appDisplayLanguage)
-        if (subtitle != null) {
+        credit.role?.let { role ->
             Text(
-                text = subtitle,
+                text = role,
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        credit.category?.toCreditCategoryLabel(appDisplayLanguage)?.let { label ->
+            Text(
+                text = label,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
             )
         }
     }
