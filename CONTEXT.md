@@ -34,3 +34,13 @@ _Avoid_: ResumeTarget, NextEpisode
 
 **TrackChangeOrigin**:
 `PlayerEvent.TracksChanged` 事件的来源标记。`User` 表示用户主动切轨（点 UI），`System` 表示 resolver 自动选轨或 mpv 运行时变更。只有 `User` 触发 `UserTrackSelection` 回写——避免 resolver 自动选轨被固化为用户选择。
+
+### 演职人员
+
+**PersonRef**:
+跨服务器定位一个演职人员的引用，由 `serverId`、Emby 人物 `personId` 和人物 `name` 共同组成，并作为可序列化路由参数进入 `AppRoute.PersonDetails`。`personId` 用于稳定寻址与作品查询，`name` 用于 Emby 人物详情接口，不作为唯一身份。
+_Avoid_: ActorRef, CreditRef
+
+**PersonDetail**:
+演职人员详情，包含人物简介、图片、外部 provider ID，以及该人物参与的电影和剧集。参与的电影和剧集使用 `MediaItem` 表达；外部 provider ID 复用 `ExternalIdSource`，不建立人物专用 provider 词表。
+_Avoid_: ActorDetail, CastDetail

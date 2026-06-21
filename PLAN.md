@@ -1,142 +1,57 @@
-# 媒体详情页四项改进
+# 演职人员详情页计划
 
-## Context
+## Summary
 
-Stage-8 详情页布局重构（v1.41）已落地 hero 叠加、轨道选择持久化、续播目标解析。当前页面仍有四个体验缺陷需要修复：
+为媒体详情页演职人员卡片增加点击跳转：进入新的演职人员详情页，使用人物照片作为背景，展示人物简介、参与电影、参与剧集，以及 TMDB / IMDb 外部链接。数据来源采用用户确认的 **Emby 优先**：简介、作品列表和外部 ID 都从当前 Emby 会话读取；不新增 TMDB API 或密钥。
 
-1. **Logo 显示**：hero 底部的剧集 Logo 用固定 `widthIn(max=320.dp).height(96.dp)`，宽幅 Logo 被裁到 320px 后高度被 `ContentScale.Fit` 压得很矮，有的剧集 Logo 显示过小；且未利用 Emby 的明/暗 Logo 区分（Emby 提供 `Logo`、`LogoLight`、`LogoLightColor` 三种图片类型）。
-2. **播放按钮进度**：进度填充 Box 被画在不透明的 Material `Button` **背后**，永远不可见（进度"无效"）；进度填充用 `RoundedCornerShape(8dp)` 而 Button 是胶囊形 → 出现"半圆按钮 + 圆角矩形按钮叠加"的视觉 bug。
-3. **没有视轨（实为版本选择器）**：当前"视频轨选择器"被 `tracks.video.size > 1` 门控永远不显示。实际需求是一个 **Source（版本）选择器**，以视频流元数据作为显示内容。
-4. **简介位置**：简介当前渲染在最底部、"季"之下，且无行数限制。需移到操作行下方、剧集上方，点击弹出全文。
+执行时直接覆盖根目录 `PLAN.md`，不保留旧内容。
 
----
+## Key Changes
 
-## 1. Logo：尺寸自适应 + 明暗自动选择
+- 新增 domain 契约：`PersonId`、`PersonRef(serverId, personId, name)`、`PersonDetail(ref, name, overview, images, externalIds, movies, series)`；`MediaCredit` 增加可空 `personRef`，已有构造保持兼容。`personId` 用于稳定寻址与作品查询，`name` 用于 Emby `/Persons/{Name}` 人物详情接口。`PersonDetail.externalIds` 复用现有 `ExternalIdSource`，因为这里表达的是外部 provider 来源，不新增人物专用 provider 枚举。`movies` 与 `series` 直接使用 `List<MediaItem>`，不新增人物页专用媒体条目包装。
+- 新增数据接口：`MediaDatasource.personDetails(session, personRef)` 与 `MediaRepository.personDetails(personRef)`；`RealMediaRepository`、`CachingMediaRepository`、fake repository 同步实现。
+- 本次不为 `PersonDetail` 新增 SQLDelight 缓存表或迁移；`CachingMediaRepository.personDetails` 与 `RealMediaRepository.personDetails` 一样直接读取当前 datasource。该决策只影响人物详情数据缓存，不影响现有 Coil 图片内存/磁盘缓存。
+- Emby 实现：
+  - 人物详情：`GET /Persons/{Name}?UserId={UserId}`，按返回的 `BaseItemDto` 映射 `Overview`、`ProviderIds`、`ImageTags` 等人物字段。
+  - 参演作品：`GET /Users/{UserId}/Items?Recursive=true&PersonIds={personId}&IncludeItemTypes=Movie,Series&EnableUserData=true&EnableImages=true&EnableImageTypes=...&Fields=Overview,PrimaryImageAspectRatio,ProviderIds,ImageTags`
+  - 按 `Movie` / `Series` 拆分为电影和剧集列表，列表顺序跟随 Emby 返回顺序，不在客户端按年份、名称或热度重排；不新增固定条数上限、超时、截断或静默兜底。
+- 新增 `shared:feature:person-details` 模块，提供 `PersonDetailsRoute`、state holder 和 screen；注册到 `settings.gradle.kts` 与 `shared:app-shell`。该页面有独立路由、状态和数据契约，后续也可能从搜索或分类入口复用，因此不并入 `feature/details`。
+- `PersonDetailsStateHolder` 将人物详情与参演作品视为同一个页面加载事务；加载中显示一个整页加载态，不为简介、电影、剧集、外链分别做局部骨架屏。任一请求失败即进入错误态并通过现有 `ErrorState(message, onRetry)` 展示真实错误，用户点击重试时重新拉取人物详情与参演作品两类页面数据，不做自动重试、重试次数上限或静默部分成功。
+- 导航新增 `AppRoute.PersonDetails(personRef)`，`PersonRef` 以可序列化路由参数携带 `serverId`、`personId`、`name`，不传运行时对象引用，以支持导航栈恢复；`name` 只是 Emby 人物详情接口所需参数，不作为唯一身份。详情页 `CreditCard` 使用 `YanamixCard(onClick = ...)` 跳转；无完整 `personRef` 的卡片保留姓名、角色和照片展示，使用 `YanamixCard(onClick = null)`，不额外显示不可点击文案，也不伪造跳转。`PersonDetailsRoute` 只携带人物身份，不携带当前媒体中的角色或演职类别；角色是媒体详情页局部语义，不作为人物页标题、副标题或路由参数。
+- 人物页视觉：顶部使用人物 Primary 图片全宽背景，叠加渐变与姓名；没有人物 Primary 图片时使用主题背景/占位，不回退到来源媒体 backdrop，因为人物页不携带来源媒体且同一人物页面应保持稳定。下方展示简介、电影横排、剧集横排、TMDB / IMDb 链接按钮；简介为空时隐藏简介区，不显示“暂无简介”占位。电影/剧集条目复用现有媒体卡片组件、媒体导航语义和图片加载链路，点击后按 `MediaItem.ref` 进入 `DetailsRoute`；同一海报 URL 可继续命中 app-shell 单例 Coil `ImageLoader` 的内存/磁盘缓存。电影或剧集单个分区为空时隐藏该分区；两者都为空时在作品区显示“暂无参与作品”。链接由 `externalIds` 生成：TMDB `https://www.themoviedb.org/person/{id}`，IMDb `https://www.imdb.com/name/{id}/`；缺失某个 provider ID 时隐藏对应按钮，两者都缺失时隐藏整个外部链接区，不显示“暂无外部链接”占位。
+- 从人物页点击作品进入 `DetailsRoute` 后，返回人物页时保持原滚动位置；实现优先沿用现有页面的 `rememberSaveable` / list state 模式，不新增持久化存储。
+- 外部链接使用 Compose `LocalUriHandler.openUri`，不新增 `PlatformServices.externalLinkOpener`；打开失败时在页面显式展示错误信息，不伪装成功。
+- 文档同步：新增 ADR-0024，更新 `docs/architecture/01-navigation-map.md`、`docs/stages/stage-8-ui-navigation-plan.md` Revision History、`docs/protocols/01-emby.md`；如 `docs/current-status.md` 不存在则不新增。
 
-### 决策
+## Out of Scope
 
-- **明暗选择机制**：对 hero 渐变遮罩底色做 `Color.luminance()` 判定。暗底色→选浅色 Logo，亮底色→选深色 Logo。遮罩底色来自 `colorScheme.background`，天然随主题走，未来加亮色主题时自动翻转，无需额外逻辑。
-- **三档回退**：
-  1. 有浅色 Logo（`LogoLightColor`/`LogoLight`）+ 普通 Logo → 按亮度选
-  2. 只有普通 Logo → 使用它，加阴影/发光（`shadow` elevation 或 `drawBehind` glow）保证在暗背景上可读
-  3. 无 Logo → 回退到文字标题 + text shadow
-- **尺寸自适应**：高度随 hero（`heroHeight * 0.22`），宽度随屏宽（`maxWidth * 0.62`），`ContentScale.Fit` 保持宽高比。最小高度 `56.dp` 保底。
+- 人物详情页本次不接入最近访问或浏览历史，不改动历史模型、历史入口展示或历史清理策略。
 
-### 实现
+## Test Plan
 
-#### 1a. 领域模型
-- [MediaImage.kt](shared/domain/src/commonMain/kotlin/me/paxton/yanamix/domain/media/MediaImage.kt)：`MediaImageKind` 枚举新增 `LogoLight`。
+- Domain / datasource contract tests：覆盖 `MediaCredit.personRef`、`PersonDetail`、`MediaDatasource.personDetails`。
+- Emby tests：验证 People 映射出 `PersonRef`；验证人物详情请求参数、作品请求参数、ProviderIds 到 TMDB / IMDb 映射、电影/剧集拆分。
+- Data tests：验证 repository 正确读取 session、透传 success、显式映射 failure。
+- Feature tests：验证人物页 loading/content/error，外部链接 URL 生成，点击演职人员卡片触发 `PersonDetails` 路由。
+- App-shell tests：验证 `PersonDetails` push 入栈、返回来源、back label。
+- Gradle 验证使用 Windows Java 与 `gradlew.bat`：
+  `.\gradlew.bat :shared:domain:allTests :datasource:datasource-api:allTests :datasource:emby:allTests :shared:data:allTests :shared:feature:details:allTests :shared:feature:person-details:allTests :shared:app-shell:allTests`
 
-#### 1b. Emby 映射
-- [EmbyMediaMapper.kt:167](datasource/emby/src/commonMain/kotlin/me/paxton/yanamix/datasource/emby/mapper/EmbyMediaMapper.kt#L167) `toMediaImages`：在现有 `imageFor("Logo", Logo, …)` 之后新增 `imageFor("LogoLightColor", LogoLight, …)`。沿用现有 `imageFor` 工具，`ImageTags` 已在所有 `Fields` 查询里请求，无需改查询。
+## Assumptions
 
-#### 1c. hero 渲染
-- [DetailsScreen.kt](shared/feature/details/src/commonMain/kotlin/me/paxton/yanamix/feature/details/DetailsScreen.kt) `DetailsHeroBackdrop`：
-  - Logo URL 选择：`val overlayColor = colorScheme.background; val useLightLogo = overlayColor.luminance() < 0.5; val logoUrl = if (useLightLogo) lightLogoUrl ?: logoUrl else logoUrl ?: lightLogoUrl`
-  - 尺寸约束：`heightIn(min = 56.dp, max = heroHeight * 0.22f).widthIn(max = maxWidth * 0.62f)` + `ContentScale.Fit`
-  - 只有 Logo 时加 `Modifier.shadow(elevation = 4.dp, shape = RectangleShape)` 或等效 glow
-  - 无 Logo 时 `Text(title)` + `shadow` style
+- 人物简介、作品列表和外部 ID 均来自 Emby；TMDB / IMDb 只作为外部链接目标，不调用外部 API。
+- Emby 返回的 People 缺少 `Id` 或 `Name` 时无法同时满足人物详情与参演作品查询，因此该卡片只展示不可点击状态。
+- 作品列表不新增人为数量限制；如后续需要分页或上限，必须先补需求依据、注释、测试和风险说明。
+- 本阶段没有离线人物详情需求，因此不新增人物详情数据缓存；后续如要离线人物页，再单独设计缓存 schema、迁移与失效策略。
+- 新增人物页属于导航契约与 datasource/repository 契约变更，按中变更处理：需要 ADR 与导航地图同步。
 
----
+## Commit Message
 
-## 2. 播放按钮：进度可见 + 消除形状叠加
+`feat: 新增演职人员详情页计划`
 
-### 决策
-
-- 进度语义 = 续播目标集（PlaybackTarget episode）的观看进度，数据链路不变
-- 弃用 `YanamixButton`，就地自绘单一胶囊容器，不抽公共组件
-
-### 实现
-
-- [DetailsScreen.kt:359-381](shared/feature/details/src/commonMain/kotlin/me/paxton/yanamix/feature/details/DetailsScreen.kt#L359-L381) `PlayButton` 重写：
-  - 外层 `Box`：`height(buttonMinHeight)`、`clip(RoundedCornerShape(percent = 50))`、底色 `primary`、`clickable(enabled)`
-  - 进度层：`progressFraction` 非 null 时，内嵌 `Box.fillMaxHeight().fillMaxWidth(fraction)`，对齐 `Alignment.CenterStart`，色 `primaryContainer`，**与外层共享胶囊裁剪**
-  - 文本层：居中 `Text(button.text)`，色 `onPrimary`
-  - `enabled=false` 时 `alpha(0.38f)` + 禁用点击
-
----
-
-## 3. 版本选择器（原"视轨"）
-
-### 决策
-
-- **语义重定义**：这是一个 **Source 选择器**（Emby MediaSource 级），不是 source 内部的 video track 选择。UI 标签改为"版本"。
-- **选择生效时机**：详情页选、播放时生效。选中结果存到 `UserTrackSelection.preferredSourceId`，resolver 通过已有的 `PlaybackPreference.preferredSourceId` 链路消费。
-- **显示内容**：
-  - 选项主文本：视频流的 `title` 字段，无 title 时用 `displayTitle`
-  - 选项副行（标签 chip 样式）：分辨率 → 容器格式 → BitRate → Codec → VideoRange，有值才显示，按固定顺序横向排列
-  - 收起态：显示当前选中 source 的 title，下方固定高度单行横向标签栏（不换行）
-
-### 实现
-
-#### 3a. 数据层扩展
-- [EmbyPlaybackDtos.kt:52-68](datasource/emby/src/commonMain/kotlin/me/paxton/yanamix/datasource/emby/dto/EmbyPlaybackDtos.kt#L52-L68) `EmbyMediaStreamDto`：新增 `@SerialName("VideoRange") val videoRange: String? = null`
-- [DatasourcePlayback.kt:38-45](datasource/datasource-api/src/commonMain/kotlin/me/paxton/yanamix/datasource/api/DatasourcePlayback.kt#L38-L45) `DatasourceVideoTrack`：新增 `val title: String? = null`、`val bitRate: Int? = null`、`val videoRange: String? = null`
-- [EmbyPlaybackMapper.kt:88-98](datasource/emby/src/commonMain/kotlin/me/paxton/yanamix/datasource/emby/mapper/EmbyPlaybackMapper.kt#L88-L98) `toVideoTrack()`：映射 `title = title`、`bitRate = bitRate`、`videoRange = videoRange`、`displayName = displayTitle`
-- [PlayerVideoTrack](shared/video-player/video-player-api/src/commonMain/kotlin/me/paxton/yanamix/videoplayer/api/) 相应新增字段透传
-
-#### 3b. 领域/持久化
-- [UserTrackSelection.kt](shared/domain/src/commonMain/kotlin/me/paxton/yanamix/domain/playback/UserTrackSelection.kt)：新增 `val preferredSourceId: String? = null`
-- [RealTrackSelectionRepository.kt:84-88](shared/data/src/commonMain/kotlin/me/paxton/yanamix/data/playback/RealTrackSelectionRepository.kt#L84-L88) `UserTrackSelectionDto`：新增 `@SerialName("preferredSourceId") val preferredSourceId: String? = null`。向后兼容（默认 null）。
-- 调用 resolver 时将 `userSelection.preferredSourceId` 传入 `PlaybackPreference(preferredSourceId = ...)`
-
-#### 3c. UI
-- [DetailsScreen.kt](shared/feature/details/src/commonMain/kotlin/me/paxton/yanamix/feature/details/DetailsScreen.kt)：
-  - 把原"视频轨选择器"（`if (tracks.video.size > 1)`）替换为**版本选择器**：列出 `PlayerMedia.sources`，门控改为 `sources.isNotEmpty()`
-  - 每个选项：主文本 = `source.tracks.video.firstOrNull()?.title ?: source.tracks.video.firstOrNull()?.displayName ?: source.id`
-  - 副行（标签 chip）：按顺序拼接有值字段（分辨率 `${width}x${height}` / 容器 `source.container` / BitRate / Codec / VideoRange）
-  - 收起态固定高度、标签横向单行
-  - 选中后 save `preferredSourceId = source.id` 到 `UserTrackSelection`
-
----
-
-## 4. 简介：上移 + ModalBottomSheet 全文
-
-### 决策
-
-- 位置：操作行下方、剧集上方
-- 交互：页面内限制显示行数（约 4 行）+ 限制行宽，点击简介文本弹出 ModalBottomSheet 显示全文
-
-### 实现
-
-- [DetailsScreen.kt](shared/feature/details/src/commonMain/kotlin/me/paxton/yanamix/feature/details/DetailsScreen.kt) `DetailsContent`：
-  - 简介块从末尾移到 ActionRow/错误提示之后、剧集区之前
-  - `Text(overview, maxLines = 4, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 600.dp).clickable { showSheet = true })`
-  - `var showSheet by remember { mutableStateOf(false) }`
-  - `if (showSheet) ModalBottomSheet(onDismissRequest = { showSheet = false }) { Text(overview, modifier = Modifier.padding(24.dp).verticalScroll(rememberScrollState())) }`
-
----
-
-## 关键文件
-
-| 模块 | 文件 | 改动 |
-|------|------|------|
-| domain | `MediaImage.kt` | 新增 `LogoLight` |
-| domain | `UserTrackSelection.kt` | 新增 `preferredSourceId` |
-| datasource-api | `DatasourcePlayback.kt` | `DatasourceVideoTrack` 新增 title/bitRate/videoRange |
-| emby | `EmbyPlaybackDtos.kt` | DTO 新增 `videoRange` |
-| emby | `EmbyPlaybackMapper.kt` | 映射 title/bitRate/videoRange + LogoLightColor |
-| emby | `EmbyMediaMapper.kt` | 映射 LogoLightColor |
-| video-player-api | `PlayerVideoTrack.kt` | 透传 title/bitRate/videoRange |
-| data | `RealTrackSelectionRepository.kt` | DTO 新增 preferredSourceId |
-| feature/details | `DetailsScreen.kt` | 四项 UI 改动主战场 |
-| docs | `ADR-0023` / stage-8 plan | 文档同步 |
-
----
-
-## 文档同步
-
-- ADR-0023 增补"明暗 Logo 选择"与"版本选择器语义（Source 级）"两段决策
-- stage-8 plan `Revision History` 增加本次四项修正记录
-
----
-
-## 验证
-
-- Gradle 测试：`:shared:feature:details:allTests`、`:datasource:emby:desktopTest`、`:shared:domain:allTests`、`:shared:playback:playback-resolver:allTests`
-- 补充测试：Emby mapper 测试增加 `LogoLightColor → LogoLight` 断言；playback resolver 测试增加 `preferredSourceId` 排序断言
-- 实跑确认：
-  - 宽幅 Logo 不再过小、有 LogoLightColor 的剧集用浅色 Logo
-  - 播放按钮进度条可见、单一胶囊无叠加
-  - 版本选择器出现且显示正确元数据
-  - 简介位于操作行与剧集之间、点击弹出 BottomSheet 全文
+- 覆盖根目录 `PLAN.md` 为演职人员详情页实施计划
+- 规划 Person domain / datasource / repository 契约
+- 规划 Emby 人物详情与参演作品读取链路
+- 规划详情页演职人员卡片跳转、人物页 UI 和外部链接
+- 规划 ADR、导航地图、Stage 8 plan 与协议文档同步
+- 规划相关单元测试与 Gradle 验证任务

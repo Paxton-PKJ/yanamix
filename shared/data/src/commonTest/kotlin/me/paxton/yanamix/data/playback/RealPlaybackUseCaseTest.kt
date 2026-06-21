@@ -374,6 +374,10 @@ class RealPlaybackUseCaseTest {
             detailsCalls += 1
             return DatasourceResult.Success(detail)
         }
+        override suspend fun personDetails(
+            session: DatasourceAuthSession,
+            ref: me.paxton.yanamix.domain.id.PersonRef,
+        ): DatasourceResult<me.paxton.yanamix.domain.media.PersonDetail> = unsupported()
         override suspend fun setFavorite(session: DatasourceAuthSession, ref: MediaRef, favorite: Boolean): DatasourceResult<Unit> =
             unsupported()
         override suspend fun playback(

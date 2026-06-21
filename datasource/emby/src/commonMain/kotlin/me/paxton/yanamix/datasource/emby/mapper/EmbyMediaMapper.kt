@@ -14,6 +14,8 @@ import me.paxton.yanamix.datasource.emby.http.get
 import me.paxton.yanamix.domain.id.LibraryId
 import me.paxton.yanamix.domain.id.MediaId
 import me.paxton.yanamix.domain.id.MediaRef
+import me.paxton.yanamix.domain.id.PersonId
+import me.paxton.yanamix.domain.id.PersonRef
 import me.paxton.yanamix.domain.id.ServerId
 import me.paxton.yanamix.domain.id.UserId
 import me.paxton.yanamix.domain.media.EpisodeSummary
@@ -25,6 +27,7 @@ import me.paxton.yanamix.domain.media.MediaImage
 import me.paxton.yanamix.domain.media.MediaImageKind
 import me.paxton.yanamix.domain.media.MediaItem
 import me.paxton.yanamix.domain.media.MediaType
+import me.paxton.yanamix.domain.media.PersonDetail
 import me.paxton.yanamix.domain.media.SeasonSummary
 import me.paxton.yanamix.domain.playback.PlaybackPosition
 import me.paxton.yanamix.domain.playback.WatchStatus
@@ -82,7 +85,7 @@ internal fun EmbyBaseItemDto.toMediaDetail(
         genres = genres.filter { it.isNotBlank() },
         externalIds = providerIds.toExternalIds(),
         images = toMediaImages(itemId, imageUrlFactory),
-        credits = people.mapNotNull { it.toMediaCredit(imageUrlFactory) },
+        credits = people.mapNotNull { it.toMediaCredit(serverId, imageUrlFactory) },
         watchedState = userData?.toWatchedState(serverId, userId, mediaId, runTimeTicks.toDuration()),
         isFavorite = userData?.isFavorite ?: false,
         seasons = seasons,
@@ -124,6 +127,7 @@ internal fun EmbyBaseItemDto.toEpisodeSummary(
 }
 
 private fun EmbyPersonDto.toMediaCredit(
+    serverId: ServerId,
     imageUrlFactory: (String, MediaImageKind, String?) -> String,
 ): MediaCredit? {
     val displayName = name?.takeIf { it.isNotBlank() } ?: return null
@@ -138,6 +142,27 @@ private fun EmbyPersonDto.toMediaCredit(
                 kind = MediaImageKind.Primary,
             )
         },
+        // 同时需要 personId 与 name 才能寻址人物详情与参演作品；缺任一只展示不可跳转。
+        personRef = personId?.let { PersonRef(serverId, PersonId(it), displayName) },
+    )
+}
+
+// 人物详情：人物条目的 BaseItemDto + 参演作品列表（已按 Movie / Series 拆分）。
+internal fun EmbyBaseItemDto.toPersonDetail(
+    ref: PersonRef,
+    imageUrlFactory: (String, MediaImageKind, String?) -> String,
+    movies: List<MediaItem>,
+    series: List<MediaItem>,
+): PersonDetail {
+    val itemId = id?.takeIf { it.isNotBlank() }
+    return PersonDetail(
+        ref = ref,
+        name = name?.takeIf { it.isNotBlank() } ?: ref.name,
+        overview = overview?.takeIf { it.isNotBlank() },
+        images = itemId?.let { primaryImageOnly(it, imageUrlFactory) }.orEmpty(),
+        externalIds = providerIds.toExternalIds(),
+        movies = movies,
+        series = series,
     )
 }
 

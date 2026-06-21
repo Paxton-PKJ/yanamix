@@ -109,6 +109,7 @@ class RealResolvePlaybackTargetUseCaseTest {
         override suspend fun search(query: SearchQuery): DomainResult<List<MediaItem>> = error("not needed")
         override suspend fun details(ref: MediaRef): DomainResult<MediaDetail> =
             detail?.let { DomainResult.Success(it) } ?: DomainResult.Failure(DomainError.NotFound("missing"))
+        override suspend fun personDetails(ref: me.paxton.yanamix.domain.id.PersonRef) = error("not needed")
         override suspend fun setFavorite(ref: MediaRef, favorite: Boolean): DomainResult<Unit> = error("not needed")
     }
 }

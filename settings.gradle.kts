@@ -61,6 +61,7 @@ include(
     ":shared:feature:library",
     ":shared:feature:search",
     ":shared:feature:details",
+    ":shared:feature:person-details",
     ":shared:feature:player",
     ":shared:feature:settings",
     ":shared:feature:diagnostics",

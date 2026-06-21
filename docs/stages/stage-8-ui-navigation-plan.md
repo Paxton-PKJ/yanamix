@@ -1487,6 +1487,7 @@ $env:PATH = "${env:JAVA_HOME}\bin;$env:PATH"
 | Date | Version | Change | Reason |
 |---|---|---|---|
 | 2026-06-20 | v1.48 | 设置页预留应用语言设置并锁定简体中文，演职人员类别标签改为按当前应用展示语言格式化 | 用户要求演职人员内容信息按应用展示语言显示，并要求应用语言选项目前点击无效、锁定简体中文；见 ADR-0023 |
+| 2026-06-21 | v1.49 | 新增演职人员详情页：`shared:feature:person-details` 模块、`PersonDetailsRoute`、`AppRoute.PersonDetails`、Emby 人物详情与参演作品读取、详情页 CreditCard 可点击跳转 | 见 ADR-0024、`PLAN.md`；人物页独立路由与状态，不并入 `feature/details` |
 | 2026-06-20 | v1.47 | 详情页在“季”下方新增演职人员卡片，并补充 `MediaDetail.credits` / Emby `People` 映射链路 | 用户要求媒体详情页“季”的下方增加演职人员卡片；字段流影响 domain / datasource / data fake / feature，见 ADR-0023 与 `docs/protocols/01-emby.md` |
 | 2026-06-20 | v1.46 | 详情页四项体验修复：hero Logo 明暗自动选择 + 尺寸自适应、播放按钮进度可见且消除胶囊/圆角叠加、新增 Source（版本）选择器替代永不显示的视频轨选择器、简介上移至操作行下方并支持 ModalBottomSheet 全文 | 见 §5.5 P4 v1.46、根 `PLAN.md`、ADR-0023 与 `docs/fix-reports/stage-8-details-four-experience-fixes.md` |
 | 2026-06-20 | v1.45 | 补登详情页布局重构与轨道选择持久化全栈实现的执行留痕（§5.5 P4 Details 新增 v1.45 实现留痕块） | 实现提交 `24a0add` 落地了 v1.44 计划（domain / datasource / data / resolver / video-player 契约 / feature 全栈），但仅新增了根 `PLAN.md` 与一行 `stage-follow-ups.md`，未按 `PLAN.md` 第 93 行要求在阶段计划补执行留痕；本条补齐实现落地与验证留痕，ADR-0023 / CONTEXT.md 已于 v1.44 建立 |

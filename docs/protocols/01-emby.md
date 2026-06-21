@@ -220,3 +220,4 @@ bash
 | 2026-06-12 | v1.7 | 记录 PlaybackInfo `MaxStreamingBitrate=Long.MAX_VALUE` 的协议依据与风险 | 用户复测仍显示 9.6Mbps H.264/AAC 转码且无字幕轨；省略该字段会让 Emby 可能套用服务端默认 streaming bitrate，阻断直连/直流与 mpv 原生 PGS 渲染 |
 | 2026-06-14 | v1.8 | 记录视频轨 `DisplayTitle` 展示字段映射 | 用户要求播放器控制组件的视频轨列表显示 Emby `DisplayTitle`，且单视频轨也要展示；见 ADR-0019 |
 | 2026-06-20 | v1.9 | 记录 Stage 8 详情演职人员 `People` 字段读取路径 | 详情页新增演职人员卡片；按既有协议约束使用 `Items?Ids=...&Fields=People`，不猜测 `/Items/{Id}` 的 `Fields` query |
+| 2026-06-21 | v1.10 | 记录 Stage 8 演职人员详情页使用的 `/Persons/{Name}` 与 `PersonIds` 参演作品查询 | 见 ADR-0024；人物详情 `GET /Persons/{Name}?UserId=...`，参演作品 `GET /Users/{UserId}/Items?PersonIds=...&IncludeItemTypes=Movie,Series` |

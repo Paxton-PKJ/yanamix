@@ -40,6 +40,7 @@ import me.paxton.yanamix.feature.diagnostics.DiagnosticsRoute
 import me.paxton.yanamix.feature.diagnostics.PlatformDiagnosticsUiState
 import me.paxton.yanamix.feature.library.LibraryRoute
 import me.paxton.yanamix.feature.library.LibraryStateHolder
+import me.paxton.yanamix.feature.persondetails.PersonDetailsRoute
 import me.paxton.yanamix.feature.player.PlayerRoute
 import me.paxton.yanamix.feature.search.SearchRoute
 import me.paxton.yanamix.feature.search.SearchStateHolder
@@ -324,7 +325,7 @@ private fun AppShell(
                 // 媒体库和详情页直接拿到 scaffold 内边距自行决定如何应用：hero / 背景铺满
                 // 非侧边栏区域、顶到应用边框，正文再补回安全内边距。其余页面沿用统一的 padding 包裹。
                 val contentModifier = when (currentRoute) {
-                    is AppRoute.Library, is AppRoute.Details -> Modifier.fillMaxSize()
+                    is AppRoute.Library, is AppRoute.Details, is AppRoute.PersonDetails -> Modifier.fillMaxSize()
                     else -> Modifier.fillMaxSize().padding(padding)
                 }
                 Box(modifier = contentModifier) {
@@ -374,6 +375,17 @@ private fun AppShell(
                             resolvePlaybackTargetUseCase = resolvePlaybackTargetUseCase,
                             trackSelectionRepository = trackSelectionRepository,
                             onPlay = { ref, resume -> nav.navigateTo(AppRoute.Player(ref, resume)) },
+                            onPersonClick = { personRef -> nav.navigateTo(AppRoute.PersonDetails(personRef)) },
+                            onBack = { nav.goBack() },
+                            contentPadding = padding,
+                        )
+                    }
+                    is AppRoute.PersonDetails -> {
+                        val route = currentRoute as AppRoute.PersonDetails
+                        PersonDetailsRoute(
+                            personRef = route.personRef,
+                            mediaRepo = mediaRepo,
+                            onMediaClick = { ref -> nav.navigateTo(AppRoute.Details(ref)) },
                             onBack = { nav.goBack() },
                             contentPadding = padding,
                         )
@@ -547,6 +559,7 @@ private fun navigationLayoutFor(
 
 private fun AppRoute.backLabel(): String? = when (this) {
     is AppRoute.Details -> "返回详情来源"
+    is AppRoute.PersonDetails -> "返回"
     is AppRoute.Player -> "退出播放"
     is AppRoute.Diagnostics -> "返回设置"
     AppRoute.Splash,

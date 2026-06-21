@@ -1,12 +1,14 @@
 package me.paxton.yanamix.datasource.api
 
 import me.paxton.yanamix.domain.id.MediaRef
+import me.paxton.yanamix.domain.id.PersonRef
 import me.paxton.yanamix.domain.id.ServerId
 import me.paxton.yanamix.domain.media.LibraryQuery
 import me.paxton.yanamix.domain.media.LibrarySummary
 import me.paxton.yanamix.domain.media.MediaDetail
 import me.paxton.yanamix.domain.media.MediaItem
 import me.paxton.yanamix.domain.media.MediaQuery
+import me.paxton.yanamix.domain.media.PersonDetail
 import me.paxton.yanamix.domain.media.SearchQuery
 
 interface MediaDatasource {
@@ -40,6 +42,8 @@ interface MediaDatasource {
     suspend fun search(session: DatasourceAuthSession, query: SearchQuery): DatasourceResult<PagedResult<MediaItem>>
 
     suspend fun details(session: DatasourceAuthSession, ref: MediaRef): DatasourceResult<MediaDetail>
+
+    suspend fun personDetails(session: DatasourceAuthSession, ref: PersonRef): DatasourceResult<PersonDetail>
 
     suspend fun setFavorite(
         session: DatasourceAuthSession,

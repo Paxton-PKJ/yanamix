@@ -174,6 +174,12 @@ class DatasourceContractTest {
                 ),
             )
 
+        override suspend fun personDetails(
+            session: DatasourceAuthSession,
+            ref: me.paxton.yanamix.domain.id.PersonRef,
+        ): DatasourceResult<me.paxton.yanamix.domain.media.PersonDetail> =
+            DatasourceResult.Success(me.paxton.yanamix.domain.media.PersonDetail(ref = ref, name = ref.name))
+
         val playbackRequests = mutableListOf<DatasourcePlaybackRequest>()
 
         override suspend fun playback(
@@ -200,6 +206,12 @@ class DatasourceContractTest {
         }
 
         override fun playbackReporter(session: DatasourceAuthSession): DatasourcePlaybackReporter? = null
+
+        override suspend fun setFavorite(
+            session: DatasourceAuthSession,
+            ref: MediaRef,
+            favorite: Boolean,
+        ): DatasourceResult<Unit> = DatasourceResult.Success(Unit)
 
         private fun fakeItem(serverId: ServerId): MediaItem = MediaItem(
             ref = MediaRef(serverId = serverId, mediaId = MediaId("media-1")),

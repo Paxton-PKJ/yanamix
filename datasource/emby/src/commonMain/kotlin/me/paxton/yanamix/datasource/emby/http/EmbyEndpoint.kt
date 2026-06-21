@@ -30,6 +30,9 @@ internal data class EmbyEndpoint(
 
         fun episodes(seriesId: String): EmbyEndpoint = path("Shows", seriesId, "Episodes")
 
+        // Emby 人物详情按人物名称寻址：GET /Persons/{Name}。
+        fun person(name: String): EmbyEndpoint = path("Persons", name)
+
         fun itemImage(itemId: String, type: String): EmbyEndpoint = path("Items", itemId, "Images", type)
 
         fun itemPlaybackInfo(itemId: String): EmbyEndpoint = path("Items", itemId, "PlaybackInfo")

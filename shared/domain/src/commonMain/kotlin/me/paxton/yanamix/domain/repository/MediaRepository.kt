@@ -2,11 +2,13 @@ package me.paxton.yanamix.domain.repository
 
 import me.paxton.yanamix.domain.error.DomainResult
 import me.paxton.yanamix.domain.id.MediaRef
+import me.paxton.yanamix.domain.id.PersonRef
 import me.paxton.yanamix.domain.media.LibraryQuery
 import me.paxton.yanamix.domain.media.LibrarySummary
 import me.paxton.yanamix.domain.media.MediaDetail
 import me.paxton.yanamix.domain.media.MediaItem
 import me.paxton.yanamix.domain.media.MediaQuery
+import me.paxton.yanamix.domain.media.PersonDetail
 import me.paxton.yanamix.domain.media.SearchQuery
 
 interface MediaRepository {
@@ -19,6 +21,8 @@ interface MediaRepository {
     suspend fun search(query: SearchQuery): DomainResult<List<MediaItem>>
 
     suspend fun details(ref: MediaRef): DomainResult<MediaDetail>
+
+    suspend fun personDetails(ref: PersonRef): DomainResult<PersonDetail>
 
     suspend fun setFavorite(ref: MediaRef, favorite: Boolean): DomainResult<Unit>
 }

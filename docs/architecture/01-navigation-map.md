@@ -31,6 +31,7 @@ app 启动先显示 **Splash（启动动画 + logo）**，期间读取 fake `Ser
 | 播放页 | `PlayerScreen` | `PlayerRoute` | `mediaRef: MediaRef`、`resume: Boolean = false` | 播放入口、播放控制、fake player 联调 |
 | 设置页 | `SettingsScreen` | `SettingsRoute` | — | 应用设置、播放偏好、外观设置 |
 | 诊断页 | `DiagnosticsScreen` | `DiagnosticsRoute` | — | 网络、平台能力、日志、错误诊断 |
+| 演职人员详情页 | `PersonDetailsScreen` | `PersonDetailsRoute` | `personRef: PersonRef` | 人物简介、参与作品、外部链接 |
 | 缓存（预留） | `CacheScreen`（暂定） | **route 未接入（待定）** | 待定 | **预留顶层 slot**，当前阶段尚未接入正式 route。在导航栏与侧边栏中只能以**显式不可用占位**出现，点击不触发导航；接入为正式顶层目的地前，须先在本表登记 route 与参数并补必要 ADR（见 §4） |
 
 内容身份用 `MediaRef(serverId, mediaId)`，而非裸 `mediaId`：这样一条结果（包括聚合搜索里来自其他 server 的结果）能被唯一定位到「哪台 server 的哪个条目」，并据此取详情 / 播放。其余参数一律用 domain 类型，不传 DTO，也不传整个 model。
@@ -73,6 +74,8 @@ flowchart TD
 | Search | 选择媒体 | Details | `mediaRef` | 阶段二预留；聚合结果带各自 serverId |
 | ServerManagement / Library / Search / Settings | 导航栏切换 | 彼此 | — | tab 切换，不深入后退栈 |
 | Details | 确认播放 | Player | `mediaRef`、`resume` | — |
+| Details | 选择演职人员 | PersonDetails | `personRef` | personRef 非空时卡片可点击 |
+| PersonDetails | 选择作品 | Details | `mediaRef` | 点击参与电影/剧集条目 |
 | Player | 退出 | Details | — | 返回 |
 | Settings | 诊断 | Diagnostics | — | — |
 | Diagnostics | 返回 | Settings | — | 返回 |
@@ -103,3 +106,4 @@ flowchart TD
 | 2026-06-15 | 登记「缓存」预留顶层 slot（未接入占位）；明确导航栏呈现以 `03-adaptive-ui.md` 为准、顶层目的地不等于始终出现在底部导航；补充两文档冲突时的优先级约定 | 与 `03-adaptive-ui.md` v1.1 对齐，消除缓存缺失与导航栏呈现两处不吻合 |
 | 2026-06-16 | 澄清竖屏完整侧边栏为定宽侧边栏，经左上角导航按钮打开，不是全屏覆盖式导航页 | 与 `03-adaptive-ui.md` v1.4 对齐，响应竖屏 Android 导航呈现调整 |
 | 2026-06-17 | 移除服务器管理页独立测试连接职责描述，改为登录弹窗内校验连接、线路和账号结果 | 用户要求不再提供测试连接按钮，登录时直接判断并在添加服务器窗口内提示 |
+| 2026-06-21 | 登记 `PersonDetailsRoute(personRef)` 与 Details↔PersonDetails 跳转 | 新增演职人员详情页，见 ADR-0024 |

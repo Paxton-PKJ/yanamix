@@ -198,6 +198,7 @@ class DetailsStateHolderTest {
         override suspend fun browse(query: me.paxton.yanamix.domain.media.MediaQuery) = error("not needed")
         override suspend fun search(query: me.paxton.yanamix.domain.media.SearchQuery) = error("not needed")
         override suspend fun details(ref: MediaRef): DomainResult<MediaDetail> = DomainResult.Success(detail)
+        override suspend fun personDetails(ref: me.paxton.yanamix.domain.id.PersonRef) = error("not needed")
         override suspend fun setFavorite(ref: MediaRef, favorite: Boolean): DomainResult<Unit> = DomainResult.Success(Unit)
     }
 

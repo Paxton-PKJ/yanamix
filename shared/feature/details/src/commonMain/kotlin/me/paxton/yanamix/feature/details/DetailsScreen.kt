@@ -56,6 +56,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import kotlin.time.Duration
 import me.paxton.yanamix.domain.id.MediaRef
+import me.paxton.yanamix.domain.id.PersonRef
 import me.paxton.yanamix.domain.media.EpisodeSummary
 import me.paxton.yanamix.domain.media.MediaCredit
 import me.paxton.yanamix.domain.media.MediaDetail
@@ -65,6 +66,7 @@ import me.paxton.yanamix.domain.media.SeasonSummary
 import me.paxton.yanamix.domain.playback.WatchStatus
 import me.paxton.yanamix.domain.settings.AppDisplayLanguage
 import me.paxton.yanamix.domain.settings.AppLanguageSettings
+import me.paxton.yanamix.ui.foundation.component.YanamixCard
 import me.paxton.yanamix.ui.foundation.component.YanamixDropdownMenu
 import me.paxton.yanamix.ui.foundation.component.YanamixDropdownMenuItem
 import me.paxton.yanamix.ui.foundation.component.YanamixIconButton
@@ -84,6 +86,7 @@ fun DetailsScreen(
     state: DetailsUiState,
     onRetry: () -> Unit,
     onPlay: (MediaRef, Boolean) -> Unit,
+    onPersonClick: (PersonRef) -> Unit,
     onSelectSeason: (Int?) -> Unit,
     onSelectAudioTrack: (String?) -> Unit,
     onSelectSubtitleTrack: (String?) -> Unit,
@@ -99,6 +102,7 @@ fun DetailsScreen(
         is DetailsUiState.Content -> DetailsContent(
             state = state,
             onPlay = onPlay,
+            onPersonClick = onPersonClick,
             onSelectSeason = onSelectSeason,
             onSelectAudioTrack = onSelectAudioTrack,
             onSelectSubtitleTrack = onSelectSubtitleTrack,
@@ -114,6 +118,7 @@ fun DetailsScreen(
 private fun DetailsContent(
     state: DetailsUiState.Content,
     onPlay: (MediaRef, Boolean) -> Unit,
+    onPersonClick: (PersonRef) -> Unit,
     onSelectSeason: (Int?) -> Unit,
     onSelectAudioTrack: (String?) -> Unit,
     onSelectSubtitleTrack: (String?) -> Unit,
@@ -243,6 +248,7 @@ private fun DetailsContent(
                 CreditRail(
                     credits = detail.credits,
                     appDisplayLanguage = appDisplayLanguage,
+                    onPersonClick = onPersonClick,
                     contentPadding = PaddingValues(start = startInset + spacingL, end = endInset + spacingL),
                 )
             }
@@ -721,6 +727,7 @@ private fun EpisodeCard(
 private fun CreditRail(
     credits: List<MediaCredit>,
     appDisplayLanguage: AppDisplayLanguage,
+    onPersonClick: (PersonRef) -> Unit,
     contentPadding: PaddingValues,
 ) {
     LazyRow(
@@ -729,7 +736,7 @@ private fun CreditRail(
         horizontalArrangement = Arrangement.spacedBy(spacingM),
     ) {
         items(credits) { credit ->
-            CreditCard(credit = credit, appDisplayLanguage = appDisplayLanguage)
+            CreditCard(credit = credit, appDisplayLanguage = appDisplayLanguage, onPersonClick = onPersonClick)
         }
     }
 }
@@ -738,8 +745,14 @@ private fun CreditRail(
 private fun CreditCard(
     credit: MediaCredit,
     appDisplayLanguage: AppDisplayLanguage,
+    onPersonClick: (PersonRef) -> Unit,
 ) {
-    Column(modifier = Modifier.width(120.dp)) {
+    // 有完整 personRef 才可点击跳转人物页；否则保留展示但不可点击、不伪造跳转。
+    val personRef = credit.personRef
+    YanamixCard(
+        onClick = personRef?.let { ref -> { onPersonClick(ref) } },
+        modifier = Modifier.width(120.dp),
+    ) {
         Box(
             modifier = Modifier
                 .width(120.dp)

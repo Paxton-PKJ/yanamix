@@ -118,6 +118,9 @@ class DomainContractTest {
                 ),
             )
 
+        override suspend fun personDetails(ref: me.paxton.yanamix.domain.id.PersonRef): DomainResult<me.paxton.yanamix.domain.media.PersonDetail> =
+            DomainResult.Success(me.paxton.yanamix.domain.media.PersonDetail(ref = ref, name = ref.name))
+
         override suspend fun setFavorite(ref: MediaRef, favorite: Boolean): DomainResult<Unit> =
             DomainResult.Success(Unit)
     }

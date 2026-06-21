@@ -6,6 +6,8 @@ import me.paxton.yanamix.domain.error.DomainResult
 import me.paxton.yanamix.domain.id.LibraryId
 import me.paxton.yanamix.domain.id.MediaId
 import me.paxton.yanamix.domain.id.MediaRef
+import me.paxton.yanamix.domain.id.PersonId
+import me.paxton.yanamix.domain.id.PersonRef
 import me.paxton.yanamix.domain.id.PlaybackSessionId
 import me.paxton.yanamix.domain.id.ServerId
 import me.paxton.yanamix.domain.id.UserId
@@ -20,6 +22,7 @@ import me.paxton.yanamix.domain.media.MediaImageKind
 import me.paxton.yanamix.domain.media.MediaItem
 import me.paxton.yanamix.domain.media.MediaQuery
 import me.paxton.yanamix.domain.media.MediaType
+import me.paxton.yanamix.domain.media.PersonDetail
 import me.paxton.yanamix.domain.media.SearchQuery
 import me.paxton.yanamix.domain.media.SeasonSummary
 import me.paxton.yanamix.domain.playback.PlaybackHistory
@@ -64,6 +67,11 @@ private val epBrBaS2E1 = MediaId("ep-brb-s2e1")
 
 private val posterUrl = "https://fake-cdn.yanamix.test/poster.jpg"
 private val backdropUrl = "https://fake-cdn.yanamix.test/backdrop.jpg"
+private val personPhotoUrl = "https://fake-cdn.yanamix.test/person.jpg"
+
+private val personCranston = PersonId("p-cranston")
+private val personGilligan = PersonId("p-gilligan")
+private val personMiyazaki = PersonId("p-miyazaki")
 
 fun fakeServers(): List<ServerProfile> = listOf(
     ServerProfile(serverS1, "我家 NAS", "https://nas.local:8096", ServerType.Emby),
@@ -89,20 +97,68 @@ fun fakeMediaItems(serverId: ServerId, libraryId: LibraryId?): List<MediaItem> =
 
 fun fakeMediaDetail(ref: MediaRef): MediaDetail? = allFakeDetails()[ref]
 
+fun fakePersonDetail(ref: PersonRef): PersonDetail? {
+    // 仅当 serverId 与 personId 命中种子数据时返回；name 不参与匹配（与真实链路一致，仅作接口参数）。
+    val seed = fakePersonSeeds[ref.personId] ?: return null
+    return PersonDetail(
+        ref = ref,
+        name = seed.name,
+        overview = seed.overview,
+        images = listOf(MediaImage(personPhotoUrl, MediaImageKind.Primary)),
+        externalIds = seed.externalIds,
+        movies = allFakeItems().filter { it.ref.serverId == ref.serverId && it.type == MediaType.Movie },
+        series = allFakeItems().filter { it.ref.serverId == ref.serverId && it.type == MediaType.Series },
+    )
+}
+
 fun fakeSearchItems(serverId: ServerId, keyword: String): List<MediaItem> =
     allFakeItems().filter { item ->
         item.ref.serverId == serverId &&
             item.title.contains(keyword, ignoreCase = true)
     }
 
+private class FakePersonSeed(
+    val name: String,
+    val overview: String?,
+    val externalIds: Map<ExternalIdSource, String>,
+)
+
+private val fakePersonSeeds: Map<PersonId, FakePersonSeed> = mapOf(
+    personCranston to FakePersonSeed(
+        name = "Bryan Cranston",
+        overview = "美国男演员、导演、编剧，因在《绝命毒师》中饰演沃尔特·怀特而广为人知。",
+        externalIds = mapOf(ExternalIdSource.TMDB to "17419", ExternalIdSource.IMDB to "nm0186505"),
+    ),
+    personGilligan to FakePersonSeed(
+        name = "Vince Gilligan",
+        overview = "美国编剧、制片人、导演，《绝命毒师》主创。",
+        externalIds = mapOf(ExternalIdSource.TMDB to "66633"),
+    ),
+    personMiyazaki to FakePersonSeed(
+        name = "Hayao Miyazaki",
+        overview = null,
+        externalIds = emptyMap(),
+    ),
+)
+
 private fun poster() = listOf(
     MediaImage(posterUrl, MediaImageKind.Primary),
     MediaImage(backdropUrl, MediaImageKind.Backdrop),
 )
 
-private fun fakeCredits(): List<MediaCredit> = listOf(
-    MediaCredit(name = "Bryan Cranston", role = "Walter White", category = "Actor"),
-    MediaCredit(name = "Vince Gilligan", category = "Director"),
+private fun fakeCredits(serverId: ServerId): List<MediaCredit> = listOf(
+    MediaCredit(
+        name = "Bryan Cranston",
+        role = "Walter White",
+        category = "Actor",
+        personRef = PersonRef(serverId, personCranston, "Bryan Cranston"),
+    ),
+    MediaCredit(
+        name = "Vince Gilligan",
+        category = "Director",
+        personRef = PersonRef(serverId, personGilligan, "Vince Gilligan"),
+    ),
+    // 无 personRef 的演职人员：详情页只展示、不可跳转。
     MediaCredit(name = "Hayao Miyazaki", category = "Writer"),
 )
 
@@ -125,7 +181,7 @@ private fun allFakeDetails(): Map<MediaRef, MediaDetail> = mapOf(
         productionYear = 2010,
         externalIds = mapOf(ExternalIdSource.TMDB to "27205", ExternalIdSource.IMDB to "tt1375666"),
         images = poster(),
-        credits = fakeCredits(),
+        credits = fakeCredits(serverS1),
     ),
     MediaRef(serverS1, mShawshank) to MediaDetail(
         ref = MediaRef(serverS1, mShawshank),
@@ -137,7 +193,7 @@ private fun allFakeDetails(): Map<MediaRef, MediaDetail> = mapOf(
         productionYear = 1994,
         externalIds = mapOf(ExternalIdSource.TMDB to "278", ExternalIdSource.IMDB to "tt0111161"),
         images = poster(),
-        credits = fakeCredits(),
+        credits = fakeCredits(serverS1),
     ),
     MediaRef(serverS1, mBreakingBad) to MediaDetail(
         ref = MediaRef(serverS1, mBreakingBad),
@@ -148,7 +204,7 @@ private fun allFakeDetails(): Map<MediaRef, MediaDetail> = mapOf(
         productionYear = 2008,
         externalIds = mapOf(ExternalIdSource.TMDB to "1396", ExternalIdSource.IMDB to "tt0903747"),
         images = poster(),
-        credits = fakeCredits(),
+        credits = fakeCredits(serverS1),
         seasons = listOf(
             SeasonSummary(sBrBaS1, "第一季", 1, 7),
             SeasonSummary(sBrBaS2, "第二季", 2, 13),
@@ -169,7 +225,7 @@ private fun allFakeDetails(): Map<MediaRef, MediaDetail> = mapOf(
         productionYear = 2001,
         externalIds = mapOf(ExternalIdSource.TMDB to "129", ExternalIdSource.IMDB to "tt0245429"),
         images = poster(),
-        credits = fakeCredits(),
+        credits = fakeCredits(serverS2),
     ),
     MediaRef(serverS2, mAttackOnTitan) to MediaDetail(
         ref = MediaRef(serverS2, mAttackOnTitan),
@@ -180,7 +236,7 @@ private fun allFakeDetails(): Map<MediaRef, MediaDetail> = mapOf(
         productionYear = 2013,
         externalIds = mapOf(ExternalIdSource.TMDB to "1429"),
         images = poster(),
-        credits = fakeCredits(),
+        credits = fakeCredits(serverS2),
         seasons = listOf(SeasonSummary(sAotS1, "第一季", 1, 25)),
         episodes = emptyList(),
     ),
@@ -317,6 +373,15 @@ class FakeMediaRepository(
         val detail = fakeMediaDetail(ref)
         return if (detail != null) DomainResult.Success(detail)
         else DomainResult.Failure(DomainError.NotFound("Media not found: ${ref.mediaId.value}"))
+    }
+
+    override suspend fun personDetails(ref: PersonRef): DomainResult<PersonDetail> {
+        if (scenario == FakeDataScenario.Error) {
+            return DomainResult.Failure(DomainError.ExternalFailure("Fake person detail error"))
+        }
+        val detail = fakePersonDetail(ref)
+        return if (detail != null) DomainResult.Success(detail)
+        else DomainResult.Failure(DomainError.NotFound("Person not found: ${ref.personId.value}"))
     }
 
     override suspend fun setFavorite(ref: MediaRef, favorite: Boolean): DomainResult<Unit> =

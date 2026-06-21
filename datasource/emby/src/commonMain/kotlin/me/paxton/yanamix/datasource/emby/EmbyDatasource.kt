@@ -39,12 +39,14 @@ import me.paxton.yanamix.datasource.emby.mapper.toDatasourcePlayback
 import me.paxton.yanamix.datasource.emby.mapper.toEmbyDeviceProfile
 import me.paxton.yanamix.datasource.emby.mapper.toMediaDetail
 import me.paxton.yanamix.datasource.emby.mapper.toMediaItem
+import me.paxton.yanamix.datasource.emby.mapper.toPersonDetail
 import me.paxton.yanamix.datasource.emby.mapper.toSeasonSummary
 import me.paxton.yanamix.datasource.api.MediaDatasource
 import me.paxton.yanamix.datasource.api.PagedResult
 import me.paxton.yanamix.datasource.api.PlaybackCapability
 import me.paxton.yanamix.datasource.api.DatasourcePlaybackProfile
 import me.paxton.yanamix.domain.id.MediaRef
+import me.paxton.yanamix.domain.id.PersonRef
 import me.paxton.yanamix.domain.id.ServerId
 import me.paxton.yanamix.domain.id.UserId
 import me.paxton.yanamix.domain.media.LibraryQuery
@@ -52,6 +54,7 @@ import me.paxton.yanamix.domain.media.LibrarySummary
 import me.paxton.yanamix.domain.media.MediaDetail
 import me.paxton.yanamix.domain.media.MediaItem
 import me.paxton.yanamix.domain.media.MediaQuery
+import me.paxton.yanamix.domain.media.PersonDetail
 import me.paxton.yanamix.domain.media.SearchQuery
 import me.paxton.yanamix.domain.media.EpisodeSummary
 import me.paxton.yanamix.domain.media.SeasonSummary
@@ -298,6 +301,9 @@ internal class EmbyDatasource(
     override suspend fun details(session: DatasourceAuthSession, ref: MediaRef): DatasourceResult<MediaDetail> =
         loadDetails(session, ref)
 
+    override suspend fun personDetails(session: DatasourceAuthSession, ref: PersonRef): DatasourceResult<PersonDetail> =
+        loadPersonDetails(session, ref)
+
     override suspend fun setFavorite(
         session: DatasourceAuthSession,
         ref: MediaRef,
@@ -443,6 +449,53 @@ internal class EmbyDatasource(
         }
     }
 
+    private suspend fun loadPersonDetails(
+        session: DatasourceAuthSession,
+        ref: PersonRef,
+    ): DatasourceResult<PersonDetail> {
+        val context = authContext(session) ?: return missingTokenFailure()
+        val client = clientFactory(session.serverUrl, clientProfile, logger)
+        // 人物详情：GET /Persons/{Name}?UserId=...，按返回的 BaseItemDto 映射 Overview / ProviderIds / ImageTags。
+        val personResult = client.send<EmbyBaseItemDto>(
+            request = EmbyRequest.get(
+                endpoint = EmbyEndpoint.person(ref.name),
+                queryParameters = personQueryParameters(session.user.id.value),
+            ),
+            authContext = context,
+        )
+        val personItem = when (personResult) {
+            is DatasourceResult.Success -> personResult.value
+            is DatasourceResult.Failure -> return personResult
+        }
+        // 参演作品：GET /Users/{UserId}/Items?Recursive=true&PersonIds={personId}&IncludeItemTypes=Movie,Series。
+        val worksResult = client.send<EmbyQueryResultDto<EmbyBaseItemDto>>(
+            request = EmbyRequest.get(
+                endpoint = EmbyEndpoint.userItems(session.user.id.value),
+                queryParameters = personWorksQueryParameters(ref.personId.value),
+            ),
+            authContext = context,
+        )
+        val works = when (worksResult) {
+            is DatasourceResult.Success -> worksResult.value.items.mapNotNull { item ->
+                item.toMediaItem(
+                    serverId = ref.serverId,
+                    userId = session.user.id,
+                    imageUrlFactory = client::imageUrl,
+                )
+            }
+            is DatasourceResult.Failure -> return worksResult
+        }
+        // 按 Emby 返回顺序拆分电影 / 剧集，不在客户端重排，不设上限或静默截断。
+        return DatasourceResult.Success(
+            personItem.toPersonDetail(
+                ref = ref,
+                imageUrlFactory = client::imageUrl,
+                movies = works.filter { it.type == me.paxton.yanamix.domain.media.MediaType.Movie },
+                series = works.filter { it.type == me.paxton.yanamix.domain.media.MediaType.Series },
+            ),
+        )
+    }
+
     private fun List<SeasonSummary>.withEpisodeCounts(episodes: List<EpisodeSummary>): List<SeasonSummary> = map { season ->
         if (season.episodeCount != null) return@map season
         val seasonNumber = season.seasonNumber ?: return@map season
@@ -476,6 +529,22 @@ internal class EmbyDatasource(
         EmbyQueryParameter("EnableImages", "true"),
         EmbyQueryParameter("EnableImageTypes", embyImageTypes),
         EmbyQueryParameter("Fields", "Overview,PrimaryImageAspectRatio,ProviderIds,ImageTags,People"),
+    )
+
+    private fun personQueryParameters(userId: String): List<EmbyQueryParameter> = listOf(
+        EmbyQueryParameter("UserId", userId),
+        EmbyQueryParameter("Fields", "Overview,ProviderIds,ImageTags"),
+    )
+
+    // 参演作品：递归查询该人物参与的 Movie / Series，携带卡片所需 UserData / 图片 / 字段。
+    private fun personWorksQueryParameters(personId: String): List<EmbyQueryParameter> = listOf(
+        EmbyQueryParameter("Recursive", "true"),
+        EmbyQueryParameter("PersonIds", personId),
+        EmbyQueryParameter("IncludeItemTypes", "Movie,Series"),
+        EmbyQueryParameter("EnableUserData", "true"),
+        EmbyQueryParameter("EnableImages", "true"),
+        EmbyQueryParameter("EnableImageTypes", embyImageTypes),
+        EmbyQueryParameter("Fields", "Overview,PrimaryImageAspectRatio,ProviderIds,ImageTags"),
     )
 
     private fun DatasourcePlaybackProfile.playbackInfoRequestSummary(mediaId: String): String = buildString {

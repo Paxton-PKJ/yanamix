@@ -10,6 +10,7 @@ import androidx.compose.ui.unit.dp
 import me.paxton.yanamix.data.playback.PlaybackUseCase
 import me.paxton.yanamix.data.playback.ResolvePlaybackTargetUseCase
 import me.paxton.yanamix.domain.id.MediaRef
+import me.paxton.yanamix.domain.id.PersonRef
 import me.paxton.yanamix.domain.repository.MediaRepository
 import me.paxton.yanamix.domain.repository.TrackSelectionRepository
 
@@ -21,6 +22,7 @@ fun DetailsRoute(
     resolvePlaybackTargetUseCase: ResolvePlaybackTargetUseCase,
     trackSelectionRepository: TrackSelectionRepository,
     onPlay: (MediaRef, Boolean) -> Unit,
+    onPersonClick: (PersonRef) -> Unit,
     onBack: () -> Unit,
     contentPadding: PaddingValues = PaddingValues(0.dp),
 ) {
@@ -41,6 +43,7 @@ fun DetailsRoute(
         state = state,
         onRetry = { holder.retry() },
         onPlay = onPlay,
+        onPersonClick = onPersonClick,
         onSelectSeason = { holder.selectSeason(it) },
         onSelectAudioTrack = { holder.selectAudioTrack(it) },
         onSelectSubtitleTrack = { holder.selectSubtitleTrack(it) },
