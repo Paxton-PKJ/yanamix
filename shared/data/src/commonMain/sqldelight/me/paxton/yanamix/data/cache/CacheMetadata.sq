@@ -13,3 +13,6 @@ VALUES (?, ?, ?);
 
 deleteByServer:
 DELETE FROM CacheMetadata WHERE server_id = ?;
+
+deleteAll:
+DELETE FROM CacheMetadata;

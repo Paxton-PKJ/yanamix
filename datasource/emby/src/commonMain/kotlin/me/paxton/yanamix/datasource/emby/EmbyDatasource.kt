@@ -195,13 +195,18 @@ internal class EmbyDatasource(
         val result = client.send<EmbyQueryResultDto<EmbyBaseItemDto>>(
             request = EmbyRequest.get(
                 endpoint = EmbyEndpoint.userViews(session.user.id.value),
-                queryParameters = listOf(EmbyQueryParameter("IncludeExternalContent", "false")),
+                queryParameters = listOf(
+                    EmbyQueryParameter("IncludeExternalContent", "false"),
+                    EmbyQueryParameter("EnableImages", "true"),
+                    EmbyQueryParameter("EnableImageTypes", embyImageTypes),
+                    EmbyQueryParameter("Fields", "PrimaryImageAspectRatio,ImageTags"),
+                ),
             ),
             authContext = context,
         )
         return when (result) {
             is DatasourceResult.Success -> DatasourceResult.Success(
-                result.value.items.mapNotNull { it.toLibrarySummary(query.serverId) }.filter { library ->
+                result.value.items.mapNotNull { it.toLibrarySummary(query.serverId, client::imageUrl) }.filter { library ->
                     query.mediaTypes.isEmpty() || library.supportedTypes.isEmpty() || library.supportedTypes.any { it in query.mediaTypes }
                 },
             )

@@ -16,6 +16,7 @@ kotlin {
             implementation(projects.shared.data)
             implementation(projects.shared.ui.foundation)
             implementation(projects.shared.ui.adaptive)
+            implementation(projects.shared.ui.mediaselect)
             implementation(projects.shared.videoPlayer.videoPlayerApi)
             implementation(libs.compose.runtime)
             implementation(libs.compose.foundation)

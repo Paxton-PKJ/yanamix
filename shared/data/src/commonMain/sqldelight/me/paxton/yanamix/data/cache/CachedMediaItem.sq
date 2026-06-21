@@ -22,3 +22,9 @@ INSERT OR REPLACE INTO CachedMediaItem (
 
 deleteByServer:
 DELETE FROM CachedMediaItem WHERE server_id = ?;
+
+deleteAll:
+DELETE FROM CachedMediaItem;
+
+countAll:
+SELECT COUNT(*) FROM CachedMediaItem;

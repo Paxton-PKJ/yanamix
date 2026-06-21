@@ -1227,6 +1227,57 @@ Stage 8 当前有效计划是：在 `docs/architecture/01-navigation-map.md` 已
 - settings：`shared/feature/settings/src/commonMain/kotlin/me/paxton/yanamix/feature/settings/SettingsScreen.kt`、`SettingsStateHolder.kt`、`SettingsUiState.kt`
 - details：`shared/feature/details/src/commonMain/kotlin/me/paxton/yanamix/feature/details/DetailsScreen.kt`
 
+<!-- v1.50: 媒体库卡片缩略图、缓存清理功能、字幕轨道语言摘要。 -->
+##### v1.50（2026-06-21）
+
+状态：媒体库分类栏缩略图、设置页缓存清理功能和详情页字幕轨道语言摘要已完成。变更跨 P4（Library / Details）与 P5（Settings），同时涉及 domain / datasource / data / foundation；未新增 route、未修改顶层目的地、未改变 ADR-0006 导航状态边界。
+
+已完成范围：
+
+- **Domain**：`LibrarySummary` 新增 `images: List<MediaImage>` 字段，支持媒体库级图片元数据。
+- **Emby datasource**：
+  - `EmbyDatasource.getLibraries` 请求新增 `EnableImages`、`EnableImageTypes`、`Fields=PrimaryImageAspectRatio,ImageTags` 参数。
+  - `EmbyMediaMapper.toLibrarySummary` 新增 `imageUrlFactory` 参数并映射库图片。
+- **Data 层**：
+  - `CacheMappers.CachedLibrary.toDomain` 新增 images 参数并读取缓存图片。
+  - `CachingMediaRepository.readCachedLibraries` 批量读取库图片缓存；`cacheLibraries` 写入库图片。
+  - SQLDelight：`CacheMetadata.sq`、`CachedLibrary.sq`、`CachedMediaImage.sq`、`CachedMediaItem.sq`、`CachedQueryResult.sq` 新增 `deleteAll` 查询；`CachedLibrary`、`CachedMediaImage`、`CachedMediaItem` 新增 `countAll` 查询。
+  - 新增 `CacheCleaner`：统一清理 SQL 缓存（事务内清空所有表）与 Coil 磁盘图片缓存，并提供 `totalSizeBytes()` 估算（图片磁盘缓存 + 数据库记录数 × 200B）。
+- **App-shell**：
+  - `DiskCache` 实例提升为 `remember` 级别，传入 `CacheCleaner` 构造。
+  - `SettingsRoute` 注入 `cacheCleaner`。
+- **Feature Library**：
+  - `CategoryRail` 重构为带缩略图的卡片式布局（180dp × 100dp + 库名）；优先使用 Primary 图，无图时显示 `surfaceVariant` 占位背景。
+- **Feature Details**：
+  - 字幕轨道选择器使用 `subtitleLanguageCodeSummary` 显示语言代码摘要副标题。
+  - `TrackOption` 新增 `subtitle` 字段。
+  - 模块新增 `shared:ui:mediaselect` 依赖。
+- **Feature Settings**：
+  - 设置页新增「清理缓存」入口，显示当前缓存大小（格式化 B/KB/MB/GB）。
+  - 点击弹出确认对话框，确认后异步清理并更新缓存大小显示。
+  - `SettingsUiState.Content` 新增 `cacheSizeBytes` / `isClearingCache`。
+  - `SettingsStateHolder` 新增 `clearCache()` 方法。
+- **Foundation**：
+  - `YanamixDropdownMenuItem` 新增 `subtitle` 参数，支持菜单项显示副标题（bodySmall / onSurfaceVariant）。
+- **UI Mediaselect**：
+  - `trackLanguageCodeSummary` / `subtitleLanguageCodeSummary` 由 `internal` 改为 `public`，供 `feature:details` 跨模块使用。
+
+本轮未新增超时、条数上限、重试上限、文本长度截断、静默降级或隐藏兜底。`CacheCleaner.totalSizeBytes()` 使用记录数 × 200B 估算数据库大小，属于轻量近似，不引入硬编码数据限制。
+
+证据：
+
+- domain：`shared/domain/src/commonMain/kotlin/me/paxton/yanamix/domain/media/LibrarySummary.kt`
+- emby datasource：`datasource/emby/src/commonMain/kotlin/me/paxton/yanamix/datasource/emby/EmbyDatasource.kt`、`mapper/EmbyMediaMapper.kt`
+- data cache：`shared/data/src/commonMain/kotlin/me/paxton/yanamix/data/cache/CacheCleaner.kt`、`CacheMappers.kt`
+- data repository：`shared/data/src/commonMain/kotlin/me/paxton/yanamix/data/media/CachingMediaRepository.kt`
+- SQLDelight：`shared/data/src/commonMain/sqldelight/me/paxton/yanamix/data/cache/*.sq`
+- app-shell：`shared/app-shell/src/commonMain/kotlin/me/paxton/yanamix/appshell/App.kt`
+- library：`shared/feature/library/src/commonMain/kotlin/me/paxton/yanamix/feature/library/LibraryScreen.kt`
+- details：`shared/feature/details/src/commonMain/kotlin/me/paxton/yanamix/feature/details/DetailsScreen.kt`
+- settings：`shared/feature/settings/src/commonMain/kotlin/me/paxton/yanamix/feature/settings/SettingsScreen.kt`、`SettingsStateHolder.kt`、`SettingsRoute.kt`、`SettingsUiState.kt`
+- foundation：`shared/ui/foundation/src/commonMain/kotlin/me/paxton/yanamix/ui/foundation/component/YanamixMenu.kt`
+- mediaselect：`shared/ui/mediaselect/src/commonMain/kotlin/me/paxton/yanamix/ui/mediaselect/TrackLanguageCodeFormatter.kt`
+
 ### 5.6 P5：管理、设置、诊断和播放器控制 UI 重构
 
 任务：
@@ -1487,6 +1538,7 @@ $env:PATH = "${env:JAVA_HOME}\bin;$env:PATH"
 | Date | Version | Change | Reason |
 |---|---|---|---|
 | 2026-06-20 | v1.48 | 设置页预留应用语言设置并锁定简体中文，演职人员类别标签改为按当前应用展示语言格式化 | 用户要求演职人员内容信息按应用展示语言显示，并要求应用语言选项目前点击无效、锁定简体中文；见 ADR-0023 |
+| 2026-06-21 | v1.50 | 媒体库分类栏缩略图卡片、设置页缓存清理功能、详情页字幕轨道语言摘要副标题、`YanamixDropdownMenuItem` subtitle 支持 | Library CategoryRail 改为带库图片的卡片式布局，Settings 新增清理缓存入口与确认弹窗，Details 字幕选择器显示语言代码摘要；涉及 domain / datasource / data / app-shell / foundation / feature 跨层 |
 | 2026-06-21 | v1.49 | 新增演职人员详情页：`shared:feature:person-details` 模块、`PersonDetailsRoute`、`AppRoute.PersonDetails`、Emby 人物详情与参演作品读取、详情页 CreditCard 可点击跳转 | 见 ADR-0024、`PLAN.md`；人物页独立路由与状态，不并入 `feature/details` |
 | 2026-06-20 | v1.47 | 详情页在“季”下方新增演职人员卡片，并补充 `MediaDetail.credits` / Emby `People` 映射链路 | 用户要求媒体详情页“季”的下方增加演职人员卡片；字段流影响 domain / datasource / data fake / feature，见 ADR-0023 与 `docs/protocols/01-emby.md` |
 | 2026-06-20 | v1.46 | 详情页四项体验修复：hero Logo 明暗自动选择 + 尺寸自适应、播放按钮进度可见且消除胶囊/圆角叠加、新增 Source（版本）选择器替代永不显示的视频轨选择器、简介上移至操作行下方并支持 ModalBottomSheet 全文 | 见 §5.5 P4 v1.46、根 `PLAN.md`、ADR-0023 与 `docs/fix-reports/stage-8-details-four-experience-fixes.md` |

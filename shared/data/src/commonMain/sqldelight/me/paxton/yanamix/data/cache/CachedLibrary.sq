@@ -16,3 +16,9 @@ VALUES (?, ?, ?, ?, ?);
 
 deleteByServer:
 DELETE FROM CachedLibrary WHERE server_id = ?;
+
+deleteAll:
+DELETE FROM CachedLibrary;
+
+countAll:
+SELECT COUNT(*) FROM CachedLibrary;

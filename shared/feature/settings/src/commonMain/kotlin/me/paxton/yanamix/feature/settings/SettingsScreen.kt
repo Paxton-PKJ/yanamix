@@ -36,9 +36,11 @@ fun SettingsScreen(
     onPreferredAudioLanguageSelected: (String?) -> Unit,
     onPreferredSubtitleLanguageSelected: (String?) -> Unit,
     onNavigateToDiagnostics: () -> Unit,
+    onClearCache: () -> Unit,
 ) {
     val content = state as? SettingsUiState.Content ?: return
     var languageDialog by remember { mutableStateOf<LanguageDialogTarget?>(null) }
+    var showClearCacheDialog by remember { mutableStateOf(false) }
 
     Column(modifier = Modifier.fillMaxSize()) {
         Text(
@@ -103,6 +105,27 @@ fun SettingsScreen(
 
         HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp))
 
+        // Clear cache
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable(enabled = !content.isClearingCache) { showClearCacheDialog = true }
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(text = "清理缓存", style = MaterialTheme.typography.bodyLarge)
+                Text(
+                    text = if (content.isClearingCache) "正在清理…"
+                    else "当前缓存：${formatSizeBytes(content.cacheSizeBytes)}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+
+        HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp))
+
         // Diagnostics entry
         Row(
             modifier = Modifier
@@ -120,6 +143,29 @@ fun SettingsScreen(
                 )
             }
         }
+    }
+
+    if (showClearCacheDialog) {
+        AlertDialog(
+            onDismissRequest = { showClearCacheDialog = false },
+            title = { Text("清理缓存") },
+            text = {
+                Text("确定要清理所有服务器缓存吗？这将清除本地缓存的媒体库数据和图片缓存（${formatSizeBytes(content.cacheSizeBytes)}），不会影响服务器上的数据。")
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    showClearCacheDialog = false
+                    onClearCache()
+                }) {
+                    Text("确认清理")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showClearCacheDialog = false }) {
+                    Text("取消")
+                }
+            },
+        )
     }
 
     languageDialog?.let { target ->
@@ -255,6 +301,13 @@ private fun LanguageOptionRow(
             },
         )
     }
+}
+
+private fun formatSizeBytes(bytes: Long): String = when {
+    bytes < 1024L -> "$bytes B"
+    bytes < 1024L * 1024L -> "${"%.1f".format(bytes / 1024.0)} KB"
+    bytes < 1024L * 1024L * 1024L -> "${"%.1f".format(bytes / (1024.0 * 1024.0))} MB"
+    else -> "${"%.2f".format(bytes / (1024.0 * 1024.0 * 1024.0))} GB"
 }
 
 private fun playbackLanguageSummary(value: String?): String =

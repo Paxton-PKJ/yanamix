@@ -9,5 +9,7 @@ sealed interface SettingsUiState {
         val appDisplayLanguage: AppDisplayLanguage,
         val preferredAudioLanguage: String?,
         val preferredSubtitleLanguage: String?,
+        val cacheSizeBytes: Long = 0L,
+        val isClearingCache: Boolean = false,
     ) : SettingsUiState
 }

@@ -11,7 +11,7 @@ import me.paxton.yanamix.domain.media.MediaImageKind
 import me.paxton.yanamix.domain.media.MediaItem
 import me.paxton.yanamix.domain.media.MediaType
 
-internal fun CachedLibrary.toDomain(): LibrarySummary = LibrarySummary(
+internal fun CachedLibrary.toDomain(images: List<CachedMediaImage>): LibrarySummary = LibrarySummary(
     id = LibraryId(library_id),
     serverId = ServerId(server_id),
     name = name,
@@ -19,6 +19,7 @@ internal fun CachedLibrary.toDomain(): LibrarySummary = LibrarySummary(
         .filter { it.isNotBlank() }
         .mapNotNull { runCatching { MediaType.valueOf(it) }.getOrNull() }
         .toSet(),
+    images = images.map { it.toDomain() },
 )
 
 internal fun CachedMediaItem.toDomain(images: List<CachedMediaImage>): MediaItem = MediaItem(

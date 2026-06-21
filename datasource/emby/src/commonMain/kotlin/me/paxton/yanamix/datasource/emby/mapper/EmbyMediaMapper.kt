@@ -33,13 +33,17 @@ import me.paxton.yanamix.domain.playback.PlaybackPosition
 import me.paxton.yanamix.domain.playback.WatchStatus
 import me.paxton.yanamix.domain.playback.WatchedState
 
-internal fun EmbyBaseItemDto.toLibrarySummary(serverId: ServerId): LibrarySummary? {
+internal fun EmbyBaseItemDto.toLibrarySummary(
+    serverId: ServerId,
+    imageUrlFactory: (String, MediaImageKind, String?) -> String,
+): LibrarySummary? {
     val itemId = id?.takeIf { it.isNotBlank() } ?: return null
     return LibrarySummary(
         id = LibraryId(itemId),
         serverId = serverId,
         name = name?.takeIf { it.isNotBlank() } ?: itemId,
         supportedTypes = collectionTypeToSupportedTypes(collectionType),
+        images = toMediaImages(itemId, imageUrlFactory),
     )
 }
 

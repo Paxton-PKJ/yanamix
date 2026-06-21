@@ -78,6 +78,7 @@ import me.paxton.yanamix.ui.foundation.theme.spacingM
 import me.paxton.yanamix.ui.foundation.theme.spacingS
 import me.paxton.yanamix.ui.foundation.theme.spacingXS
 import me.paxton.yanamix.videoplayer.api.PlayerMediaSource
+import me.paxton.yanamix.ui.mediaselect.subtitleLanguageCodeSummary
 
 @Composable
 fun DetailsScreen(
@@ -419,7 +420,13 @@ private fun ActionRow(
                     Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.Center) {
                         TrackSelector(
                             label = "字幕",
-                            options = tracks.subtitles.map { TrackOption(it.id, it.displayName ?: it.language ?: it.id) },
+                            options = tracks.subtitles.map {
+                                TrackOption(
+                                    id = it.id,
+                                    label = it.displayName ?: it.title ?: it.language ?: it.id,
+                                    subtitle = subtitleLanguageCodeSummary(it.language, it.title ?: it.displayName),
+                                )
+                            },
                             selectedId = state.selectedTracks.subtitleTrackId,
                             includeOff = true,
                             onSelect = onSelectSubtitleTrack,
@@ -475,7 +482,13 @@ private fun ActionRow(
                         )
                         TrackSelector(
                             label = "字幕",
-                            options = tracks.subtitles.map { TrackOption(it.id, it.displayName ?: it.language ?: it.id) },
+                            options = tracks.subtitles.map {
+                                TrackOption(
+                                    id = it.id,
+                                    label = it.displayName ?: it.title ?: it.language ?: it.id,
+                                    subtitle = subtitleLanguageCodeSummary(it.language, it.title ?: it.displayName),
+                                )
+                            },
                             selectedId = state.selectedTracks.subtitleTrackId,
                             includeOff = true,
                             onSelect = onSelectSubtitleTrack,
@@ -531,7 +544,7 @@ private fun PlayButton(
     }
 }
 
-private data class TrackOption(val id: String, val label: String)
+private data class TrackOption(val id: String, val label: String, val subtitle: String? = null)
 
 @Composable
 private fun SourceSelector(
@@ -682,6 +695,7 @@ private fun TrackSelector(
             options.forEach { option ->
                 YanamixDropdownMenuItem(
                     text = option.label,
+                    subtitle = option.subtitle,
                     onClick = {
                         expanded = false
                         onSelect(option.id)

@@ -129,7 +129,10 @@ class CachingMediaRepository(
     private fun readCachedLibraries(serverId: ServerId): List<LibrarySummary>? {
         val rows = cache.cachedLibraryQueries.selectByServer(serverId.value).executeAsList()
         if (rows.isEmpty()) return null
-        return rows.map { it.toDomain() }
+        val libraryIds = rows.map { it.library_id }
+        val allImages = cache.cachedMediaImageQueries.selectByMediaIds(serverId.value, libraryIds).executeAsList()
+        val imagesByLibrary = allImages.groupBy { it.media_id }
+        return rows.map { it.toDomain(imagesByLibrary[it.library_id].orEmpty()) }
     }
 
     private fun readCachedItems(serverId: ServerId, cacheKey: String): List<MediaItem>? {
@@ -193,6 +196,14 @@ class CachingMediaRepository(
                     supported_types = lib.supportedTypes.joinToString(",") { it.name },
                     cached_at_epoch_ms = now,
                 )
+                lib.images.forEach { image ->
+                    cache.cachedMediaImageQueries.insertOrReplace(
+                        server_id = serverId.value,
+                        media_id = lib.id.value,
+                        url = image.url,
+                        kind = image.kind.name,
+                    )
+                }
             }
             cache.cacheMetadataQueries.upsert(
                 cache_key = "libraries:${serverId.value}",

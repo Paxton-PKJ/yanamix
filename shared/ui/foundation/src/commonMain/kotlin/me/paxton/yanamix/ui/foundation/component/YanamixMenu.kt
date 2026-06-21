@@ -1,5 +1,6 @@
 package me.paxton.yanamix.ui.foundation.component
 
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -29,11 +30,23 @@ fun YanamixDropdownMenuItem(
     text: String,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    subtitle: String? = null,
     enabled: Boolean = true,
     textColor: Color = MaterialTheme.colorScheme.onSurface,
 ) {
     DropdownMenuItem(
-        text = { Text(text, color = textColor) },
+        text = {
+            Column {
+                Text(text, color = textColor)
+                if (subtitle != null) {
+                    Text(
+                        text = subtitle,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+        },
         onClick = onClick,
         modifier = modifier,
         enabled = enabled,

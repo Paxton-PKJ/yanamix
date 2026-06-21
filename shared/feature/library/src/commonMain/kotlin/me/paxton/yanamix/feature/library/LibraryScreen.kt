@@ -17,6 +17,7 @@ import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.calculateEndPadding
@@ -27,6 +28,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
@@ -55,6 +57,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import me.paxton.yanamix.domain.id.MediaRef
@@ -133,19 +136,6 @@ private fun LibraryContent(
                 }
             }
 
-            if (sections.isNotEmpty()) {
-                item {
-                    CategoryRail(
-                        sections = sections,
-                        contentPadding = PaddingValues(
-                            start = startInset + spacingL,
-                            end = endInset + spacingL,
-                            top = spacingS,
-                        ),
-                    )
-                }
-            }
-
         item {
             Text(
                 text = "媒体库",
@@ -157,6 +147,18 @@ private fun LibraryContent(
                     bottom = 12.dp,
                 ),
             )
+        }
+
+        if (sections.isNotEmpty()) {
+            item {
+                CategoryRail(
+                    sections = sections,
+                    contentPadding = PaddingValues(
+                        start = startInset + spacingL,
+                        end = endInset + spacingL,
+                    ),
+                )
+            }
         }
 
         sections.forEach { section ->
@@ -505,27 +507,44 @@ private fun CategoryRail(
     sections: List<LibrarySection>,
     contentPadding: PaddingValues,
 ) {
-    val lang = AppLanguageSettings.lockedDisplayLanguage
     YanamixMediaRail(
         contentPadding = contentPadding,
         horizontalArrangement = Arrangement.spacedBy(spacingS),
     ) {
         items(sections.size, key = { sections[it].library.id.value }) { index ->
             val library = sections[index].library
-            val typeLabel = library.supportedTypes
-                .firstOrNull()
-                ?.toDisplayLabel(lang)
-                ?: library.name
-            YanamixActionSurface(
-                onClick = {},
-                contentDescription = library.name,
-                contentPadding = PaddingValues(horizontal = spacingL, vertical = spacingS),
+            val imageUrl = library.images.firstOrNull { it.kind == MediaImageKind.Primary }?.url
+                ?: library.images.firstOrNull()?.url
+            Column(
+                modifier = Modifier.width(180.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
             ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(100.dp)
+                        .clip(MaterialTheme.shapes.medium)
+                        .background(MaterialTheme.colorScheme.surfaceVariant),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    if (imageUrl != null) {
+                        AsyncMediaImage(
+                            url = imageUrl,
+                            contentDescription = library.name,
+                            modifier = Modifier.matchParentSize(),
+                            contentScale = ContentScale.Crop,
+                        )
+                    }
+                }
                 Text(
                     text = library.name,
-                    style = MaterialTheme.typography.labelLarge,
+                    style = MaterialTheme.typography.titleSmall,
+                    textAlign = TextAlign.Center,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = spacingS),
                 )
             }
         }

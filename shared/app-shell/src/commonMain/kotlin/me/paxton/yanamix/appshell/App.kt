@@ -50,6 +50,8 @@ import me.paxton.yanamix.feature.settings.SettingsRoute
 import me.paxton.yanamix.platform.api.PlatformServices
 import me.paxton.yanamix.platform.api.network.NetworkState
 import me.paxton.yanamix.platform.api.storage.SettingsStore
+import me.paxton.yanamix.data.cache.CacheCleaner
+import me.paxton.yanamix.data.cache.YanamixCache
 import coil3.ImageLoader
 import coil3.compose.setSingletonImageLoaderFactory
 import coil3.disk.DiskCache
@@ -234,6 +236,13 @@ private fun AppShell(
 
     val tokenResolver = koinInject<ServerTokenResolver>()
     val cacheDir = platformServices.fileSystem.directories.cache.value
+    val imageDiskCache = remember(cacheDir) {
+        DiskCache.Builder()
+            .directory("$cacheDir/images".toPath())
+            .fileSystem(FileSystem.SYSTEM)
+            .maxSizeBytes(512L * 1024 * 1024)
+            .build()
+    }
     setSingletonImageLoaderFactory { context ->
         val imageHttpClient = createImageHttpClient(tokenResolver)
         ImageLoader.Builder(context)
@@ -245,14 +254,16 @@ private fun AppShell(
                     .maxSizePercent(context, 0.25)
                     .build()
             }
-            .diskCache {
-                DiskCache.Builder()
-                    .directory("$cacheDir/images".toPath())
-                    .fileSystem(FileSystem.SYSTEM)
-                    .maxSizeBytes(512L * 1024 * 1024)
-                    .build()
-            }
+            .diskCache { imageDiskCache }
             .build()
+    }
+    val sqlCache = koinInject<YanamixCache>()
+    val cacheCleaner = remember(sqlCache, imageDiskCache) {
+        CacheCleaner(
+            sqlCache = sqlCache,
+            imageCacheSizeBytes = { imageDiskCache.size },
+            clearImageCache = { imageDiskCache.clear() },
+        )
     }
 
     val windowSizeClass = LocalWindowSizeClass.current
@@ -403,6 +414,7 @@ private fun AppShell(
                     }
                     is AppRoute.Settings -> SettingsRoute(
                         settingsStore = settingsStore,
+                        cacheCleaner = cacheCleaner,
                         onNavigateToDiagnostics = { nav.navigateTo(AppRoute.Diagnostics) },
                     )
                     is AppRoute.Diagnostics -> DiagnosticsRoute(

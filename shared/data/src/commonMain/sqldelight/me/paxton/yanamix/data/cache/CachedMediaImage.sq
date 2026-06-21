@@ -18,3 +18,9 @@ SELECT url FROM CachedMediaImage WHERE server_id = ?;
 
 deleteByServer:
 DELETE FROM CachedMediaImage WHERE server_id = ?;
+
+deleteAll:
+DELETE FROM CachedMediaImage;
+
+countAll:
+SELECT COUNT(*) FROM CachedMediaImage;
