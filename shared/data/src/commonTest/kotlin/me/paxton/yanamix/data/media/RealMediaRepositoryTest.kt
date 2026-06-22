@@ -25,6 +25,8 @@ import me.paxton.yanamix.domain.id.LibraryId
 import me.paxton.yanamix.domain.id.MediaId
 import me.paxton.yanamix.domain.id.MediaRef
 import me.paxton.yanamix.domain.id.ServerId
+import me.paxton.yanamix.domain.media.Genre
+import me.paxton.yanamix.domain.media.GenreQuery
 import me.paxton.yanamix.domain.media.LibraryQuery
 import me.paxton.yanamix.domain.media.LibrarySummary
 import me.paxton.yanamix.domain.media.MediaDetail
@@ -145,6 +147,9 @@ class RealMediaRepositoryTest {
         override suspend fun browse(session: DatasourceAuthSession, query: MediaQuery): DatasourceResult<PagedResult<MediaItem>> = DatasourceResult.Success(
             PagedResult(listOf(MediaItem(MediaRef(query.serverId, MediaId("media-1")), "Movie", MediaType.Movie, query.libraryId))),
         )
+
+        override suspend fun genres(session: DatasourceAuthSession, query: GenreQuery): DatasourceResult<List<Genre>> =
+            DatasourceResult.Success(emptyList())
 
         override suspend fun search(session: DatasourceAuthSession, query: SearchQuery): DatasourceResult<PagedResult<MediaItem>> = DatasourceResult.Success(
             PagedResult(listOf(MediaItem(MediaRef(query.serverId, MediaId("media-1")), "Movie", MediaType.Movie))),

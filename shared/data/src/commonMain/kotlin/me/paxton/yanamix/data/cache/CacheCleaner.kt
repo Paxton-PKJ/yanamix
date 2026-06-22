@@ -8,6 +8,7 @@ class CacheCleaner(
     fun clearAll() {
         sqlCache.transaction {
             sqlCache.cachedLibraryQueries.deleteAll()
+            sqlCache.cachedGenreQueries.deleteAll()
             sqlCache.cachedMediaItemQueries.deleteAll()
             sqlCache.cachedMediaImageQueries.deleteAll()
             sqlCache.cachedQueryResultQueries.deleteAll()
@@ -20,7 +21,8 @@ class CacheCleaner(
         val imageCacheSize = imageCacheSizeBytes()
         val dbRecordCount = sqlCache.cachedMediaItemQueries.countAll().executeAsOne() +
             sqlCache.cachedMediaImageQueries.countAll().executeAsOne() +
-            sqlCache.cachedLibraryQueries.countAll().executeAsOne()
+            sqlCache.cachedLibraryQueries.countAll().executeAsOne() +
+            sqlCache.cachedGenreQueries.countAll().executeAsOne()
         val estimatedDbSize = dbRecordCount * 200L
         return imageCacheSize + estimatedDbSize
     }

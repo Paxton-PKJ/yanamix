@@ -32,14 +32,19 @@ import me.paxton.yanamix.data.image.ServerTokenResolver
 import me.paxton.yanamix.data.playback.PlaybackUseCase
 import me.paxton.yanamix.data.playback.ResolvePlaybackTargetUseCase
 import me.paxton.yanamix.domain.error.DomainResult
+import me.paxton.yanamix.domain.media.MediaListFilter
 import me.paxton.yanamix.domain.repository.MediaRepository
 import me.paxton.yanamix.domain.repository.ServerRepository
 import me.paxton.yanamix.domain.repository.TrackSelectionRepository
+import me.paxton.yanamix.domain.settings.AppDisplayLanguage
+import me.paxton.yanamix.domain.settings.AppLanguageSettings
 import me.paxton.yanamix.feature.details.DetailsRoute
 import me.paxton.yanamix.feature.diagnostics.DiagnosticsRoute
 import me.paxton.yanamix.feature.diagnostics.PlatformDiagnosticsUiState
 import me.paxton.yanamix.feature.library.LibraryRoute
 import me.paxton.yanamix.feature.library.LibraryStateHolder
+import me.paxton.yanamix.feature.librarybrowser.LibraryBrowserRoute
+import me.paxton.yanamix.feature.librarybrowser.MediaListRoute
 import me.paxton.yanamix.feature.persondetails.PersonDetailsRoute
 import me.paxton.yanamix.feature.player.PlayerRoute
 import me.paxton.yanamix.feature.search.SearchRoute
@@ -102,6 +107,7 @@ fun YanamixApp(
     uiFormFactor: UiFormFactor = UiFormFactor.Handheld,
     windowOverlay: (@Composable () -> Unit)? = null,
     windowContentTopPadding: Dp = 0.dp,
+    systemBackHandler: @Composable (enabled: Boolean, onBack: () -> Unit) -> Unit = { _, _ -> },
 ) {
     val dataDiagnosticsConfig = if (datasourceModule != null) {
         DataDiagnosticsConfig.emby(playerBackendDiagnosticsConfig)
@@ -121,6 +127,7 @@ fun YanamixApp(
                     dataDiagnosticsConfig = dataDiagnosticsConfig,
                     windowOverlay = windowOverlay,
                     windowContentTopPadding = windowContentTopPadding,
+                    systemBackHandler = systemBackHandler,
                 )
             }
         }
@@ -219,9 +226,11 @@ private fun AppShell(
     dataDiagnosticsConfig: DataDiagnosticsConfig,
     windowOverlay: (@Composable () -> Unit)?,
     windowContentTopPadding: Dp,
+    systemBackHandler: @Composable (enabled: Boolean, onBack: () -> Unit) -> Unit,
 ) {
     val nav = remember { AppNavigationState() }
     val currentRoute by nav.currentRoute.collectAsState()
+    val canGoBack by nav.canGoBack.collectAsState()
     val activeServer by nav.activeServer.collectAsState()
     val serverRepo = koinInject<ServerRepository>()
     val mediaRepo = koinInject<MediaRepository>()
@@ -318,7 +327,12 @@ private fun AppShell(
         orientationUi = orientationUi,
         adaptiveLayoutSize = adaptiveLayoutSize,
     )
-    val backLabel = currentRoute.backLabel()
+    val strings = appShellStrings()
+    val backLabel = currentRoute.backLabel(strings)
+
+    systemBackHandler(canGoBack) {
+        nav.goBack()
+    }
 
     Box(modifier = Modifier.fillMaxSize()) {
         YanamixNavigationScaffold(
@@ -336,7 +350,12 @@ private fun AppShell(
                 // 媒体库和详情页直接拿到 scaffold 内边距自行决定如何应用：hero / 背景铺满
                 // 非侧边栏区域、顶到应用边框，正文再补回安全内边距。其余页面沿用统一的 padding 包裹。
                 val contentModifier = when (currentRoute) {
-                    is AppRoute.Library, is AppRoute.Details, is AppRoute.PersonDetails -> Modifier.fillMaxSize()
+                    is AppRoute.Library,
+                    is AppRoute.Details,
+                    is AppRoute.PersonDetails,
+                    is AppRoute.LibraryBrowse,
+                    is AppRoute.MediaList,
+                    -> Modifier.fillMaxSize()
                     else -> Modifier.fillMaxSize().padding(padding)
                 }
                 Box(modifier = contentModifier) {
@@ -355,6 +374,7 @@ private fun AppShell(
                             LibraryRoute(
                                 holder = libraryHolder,
                                 onMediaClick = { ref -> nav.navigateTo(AppRoute.Details(ref)) },
+                                onLibraryClick = { lib -> nav.navigateTo(AppRoute.LibraryBrowse(lib.id, lib.name)) },
                                 contentPadding = padding,
                             )
                         } else {
@@ -398,6 +418,57 @@ private fun AppShell(
                             mediaRepo = mediaRepo,
                             onMediaClick = { ref -> nav.navigateTo(AppRoute.Details(ref)) },
                             onBack = { nav.goBack() },
+                            contentPadding = padding,
+                        )
+                    }
+                    is AppRoute.LibraryBrowse -> {
+                        val route = currentRoute as AppRoute.LibraryBrowse
+                        val server = activeServer
+                        if (server != null) {
+                            LibraryBrowserRoute(
+                                serverId = server.id,
+                                libraryId = route.libraryId,
+                                libraryName = route.libraryName,
+                                mediaRepo = mediaRepo,
+                                onMediaClick = { ref -> nav.navigateTo(AppRoute.Details(ref)) },
+                                onGenreClick = { genreRef ->
+                                    nav.navigateTo(
+                                        AppRoute.MediaList(
+                                            serverId = server.id,
+                                            libraryId = route.libraryId,
+                                            title = genreRef.name,
+                                            filter = MediaListFilter.Genre(genreRef),
+                                        ),
+                                    )
+                                },
+                                onFolderClick = { folderRef, folderTitle ->
+                                    nav.navigateTo(
+                                        AppRoute.MediaList(
+                                            serverId = server.id,
+                                            libraryId = route.libraryId,
+                                            title = folderTitle,
+                                            filter = MediaListFilter.Folder(folderRef),
+                                        ),
+                                    )
+                                },
+                                contentPadding = padding,
+                            )
+                        } else {
+                            MissingServerContent(
+                                message = strings.missingServerForLibrary,
+                                onOpenServerManagement = { nav.navigateTo(AppRoute.ServerManagement) },
+                            )
+                        }
+                    }
+                    is AppRoute.MediaList -> {
+                        val route = currentRoute as AppRoute.MediaList
+                        MediaListRoute(
+                            serverId = route.serverId,
+                            libraryId = route.libraryId,
+                            title = route.title,
+                            filter = route.filter,
+                            mediaRepo = mediaRepo,
+                            onMediaClick = { ref -> nav.navigateTo(AppRoute.Details(ref)) },
                             contentPadding = padding,
                         )
                     }
@@ -528,7 +599,9 @@ private fun appNavigationItems(currentRoute: AppRoute): List<YanamixNavigationIt
         id = NavId.Library,
         label = "媒体库",
         icon = Icons.Filled.VideoLibrary,
-        selected = currentRoute is AppRoute.Library,
+        selected = currentRoute is AppRoute.Library ||
+            currentRoute is AppRoute.LibraryBrowse ||
+            currentRoute is AppRoute.MediaList,
     ),
     YanamixNavigationItem(
         id = NavId.Cache,
@@ -569,9 +642,11 @@ private fun navigationLayoutFor(
     }
 }
 
-private fun AppRoute.backLabel(): String? = when (this) {
+private fun AppRoute.backLabel(strings: AppShellStrings): String? = when (this) {
     is AppRoute.Details -> "返回详情来源"
     is AppRoute.PersonDetails -> "返回"
+    is AppRoute.LibraryBrowse -> strings.backToLibrary
+    is AppRoute.MediaList -> strings.back
     is AppRoute.Player -> "退出播放"
     is AppRoute.Diagnostics -> "返回设置"
     AppRoute.Splash,
@@ -581,3 +656,22 @@ private fun AppRoute.backLabel(): String? = when (this) {
     AppRoute.Settings,
     -> null
 }
+
+private fun appShellStrings(): AppShellStrings = when (AppLanguageSettings.lockedDisplayLanguage) {
+    AppDisplayLanguage.SimplifiedChinese -> AppShellStrings(
+        back = "返回",
+        backToLibrary = "返回媒体库",
+        missingServerForLibrary = "请先添加并选择服务器后再浏览媒体库。",
+    )
+    else -> AppShellStrings(
+        back = "Back",
+        backToLibrary = "Back to library",
+        missingServerForLibrary = "Add and select a server before browsing libraries.",
+    )
+}
+
+private data class AppShellStrings(
+    val back: String,
+    val backToLibrary: String,
+    val missingServerForLibrary: String,
+)

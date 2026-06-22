@@ -55,7 +55,7 @@ class EmbyFixtureMappingTest {
     @Test
     fun mapsViewsFixtureToLibrarySummaries() {
         val views = decodeItemResult("views.json")
-        val libraries = views.items.mapNotNull { it.toLibrarySummary(serverId) }
+        val libraries = views.items.mapNotNull { it.toLibrarySummary(serverId, imageUrlFactory) }
 
         assertEquals(2, libraries.size)
         assertLibrary(libraries[0], "library-movies", "Movies", MediaType.Movie)

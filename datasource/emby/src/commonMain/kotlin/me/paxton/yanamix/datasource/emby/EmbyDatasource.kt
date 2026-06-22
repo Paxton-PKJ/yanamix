@@ -37,6 +37,7 @@ import me.paxton.yanamix.datasource.emby.mapper.toLibrarySummary
 import me.paxton.yanamix.datasource.emby.mapper.toEpisodeSummary
 import me.paxton.yanamix.datasource.emby.mapper.toDatasourcePlayback
 import me.paxton.yanamix.datasource.emby.mapper.toEmbyDeviceProfile
+import me.paxton.yanamix.datasource.emby.mapper.toGenre
 import me.paxton.yanamix.datasource.emby.mapper.toMediaDetail
 import me.paxton.yanamix.datasource.emby.mapper.toMediaItem
 import me.paxton.yanamix.datasource.emby.mapper.toPersonDetail
@@ -49,6 +50,8 @@ import me.paxton.yanamix.domain.id.MediaRef
 import me.paxton.yanamix.domain.id.PersonRef
 import me.paxton.yanamix.domain.id.ServerId
 import me.paxton.yanamix.domain.id.UserId
+import me.paxton.yanamix.domain.media.Genre
+import me.paxton.yanamix.domain.media.GenreQuery
 import me.paxton.yanamix.domain.media.LibraryQuery
 import me.paxton.yanamix.domain.media.LibrarySummary
 import me.paxton.yanamix.domain.media.MediaDetail
@@ -269,6 +272,36 @@ internal class EmbyDatasource(
                         )
                     },
                 ),
+            )
+            is DatasourceResult.Failure -> result
+        }
+    }
+
+    override suspend fun genres(
+        session: DatasourceAuthSession,
+        query: GenreQuery,
+    ): DatasourceResult<List<Genre>> {
+        val context = authContext(session) ?: return missingTokenFailure()
+        val client = clientFactory(session.serverUrl, clientProfile, logger)
+        val result = client.send<EmbyQueryResultDto<EmbyBaseItemDto>>(
+            request = EmbyRequest.get(
+                endpoint = EmbyEndpoint.genres(),
+                queryParameters = genreQueryParameters(
+                    userId = session.user.id.value,
+                    libraryId = query.libraryId.value,
+                ),
+            ),
+            authContext = context,
+        )
+        return when (result) {
+            is DatasourceResult.Success -> DatasourceResult.Success(
+                result.value.items.mapNotNull { item ->
+                    item.toGenre(
+                        serverId = query.serverId,
+                        libraryId = query.libraryId,
+                        imageUrlFactory = client::imageUrl,
+                    )
+                },
             )
             is DatasourceResult.Failure -> result
         }
@@ -552,6 +585,13 @@ internal class EmbyDatasource(
         EmbyQueryParameter("Fields", "Overview,PrimaryImageAspectRatio,ProviderIds,ImageTags"),
     )
 
+    private fun genreQueryParameters(userId: String, libraryId: String): List<EmbyQueryParameter> = listOf(
+        EmbyQueryParameter("UserId", userId),
+        EmbyQueryParameter("ParentId", libraryId),
+        EmbyQueryParameter("EnableImages", "true"),
+        EmbyQueryParameter("Fields", "PrimaryImageAspectRatio,ImageTags"),
+    )
+
     private fun DatasourcePlaybackProfile.playbackInfoRequestSummary(mediaId: String): String = buildString {
         append("playback_info_request mediaId=").append(mediaId)
         append(" maxStreamingBitrate=").append(playbackInfoMaxStreamingBitrate)
@@ -604,8 +644,11 @@ internal class EmbyDatasource(
 
     private fun MediaQuery.toEmbyItemQueryParameters(): List<EmbyQueryParameter> = buildList {
         libraryId?.let { add(EmbyQueryParameter("ParentId", it.value)) }
+        genreId?.let { add(EmbyQueryParameter("GenreIds", it.value)) }
         mediaTypes.toIncludeItemTypes()?.let { add(EmbyQueryParameter("IncludeItemTypes", it)) }
-        if (libraryId != null) add(EmbyQueryParameter("Recursive", "true"))
+        // recursive == null preserves the existing Emby browse behavior: derive Recursive=true from ParentId.
+        recursive?.let { add(EmbyQueryParameter("Recursive", it.toString())) }
+            ?: libraryId?.let { add(EmbyQueryParameter("Recursive", "true")) }
         add(EmbyQueryParameter("EnableUserData", "true"))
         add(EmbyQueryParameter("EnableImages", "true"))
         add(EmbyQueryParameter("EnableImageTypes", embyImageTypes))

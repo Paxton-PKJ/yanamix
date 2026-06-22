@@ -14,6 +14,8 @@ import me.paxton.yanamix.domain.id.MediaRef
 import me.paxton.yanamix.domain.id.PersonRef
 import me.paxton.yanamix.domain.id.ServerId
 import me.paxton.yanamix.domain.id.UserId
+import me.paxton.yanamix.domain.media.Genre
+import me.paxton.yanamix.domain.media.GenreQuery
 import me.paxton.yanamix.domain.media.LibraryQuery
 import me.paxton.yanamix.domain.media.LibrarySummary
 import me.paxton.yanamix.domain.media.MediaDetail
@@ -50,6 +52,14 @@ class RealMediaRepository(
         val session = readSession(query.serverId) ?: return@withStorageErrorMapping unauthorized(query.serverId)
         when (val result = datasource.browse(session, query)) {
             is DatasourceResult.Success -> DomainResult.Success(result.value.items)
+            is DatasourceResult.Failure -> DomainResult.Failure(result.error.toDomainError())
+        }
+    }
+
+    override suspend fun genres(query: GenreQuery): DomainResult<List<Genre>> = withStorageErrorMapping {
+        val session = readSession(query.serverId) ?: return@withStorageErrorMapping unauthorized(query.serverId)
+        when (val result = datasource.genres(session, query)) {
+            is DatasourceResult.Success -> DomainResult.Success(result.value)
             is DatasourceResult.Failure -> DomainResult.Failure(result.error.toDomainError())
         }
     }

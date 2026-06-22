@@ -20,6 +20,8 @@ import me.paxton.yanamix.domain.id.ServerId
 import me.paxton.yanamix.domain.id.UserId
 import me.paxton.yanamix.domain.media.EpisodeSummary
 import me.paxton.yanamix.domain.media.ExternalIdSource
+import me.paxton.yanamix.domain.media.Genre
+import me.paxton.yanamix.domain.media.GenreId
 import me.paxton.yanamix.domain.media.LibrarySummary
 import me.paxton.yanamix.domain.media.MediaCredit
 import me.paxton.yanamix.domain.media.MediaDetail
@@ -43,6 +45,21 @@ internal fun EmbyBaseItemDto.toLibrarySummary(
         serverId = serverId,
         name = name?.takeIf { it.isNotBlank() } ?: itemId,
         supportedTypes = collectionTypeToSupportedTypes(collectionType),
+        images = toMediaImages(itemId, imageUrlFactory),
+    )
+}
+
+internal fun EmbyBaseItemDto.toGenre(
+    serverId: ServerId,
+    libraryId: LibraryId,
+    imageUrlFactory: (String, MediaImageKind, String?) -> String,
+): Genre? {
+    val itemId = id?.takeIf { it.isNotBlank() } ?: return null
+    return Genre(
+        id = GenreId(itemId),
+        serverId = serverId,
+        libraryId = libraryId,
+        name = name?.takeIf { it.isNotBlank() } ?: itemId,
         images = toMediaImages(itemId, imageUrlFactory),
     )
 }

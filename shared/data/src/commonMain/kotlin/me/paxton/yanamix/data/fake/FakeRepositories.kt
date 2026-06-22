@@ -13,6 +13,9 @@ import me.paxton.yanamix.domain.id.ServerId
 import me.paxton.yanamix.domain.id.UserId
 import me.paxton.yanamix.domain.media.EpisodeSummary
 import me.paxton.yanamix.domain.media.ExternalIdSource
+import me.paxton.yanamix.domain.media.Genre
+import me.paxton.yanamix.domain.media.GenreId
+import me.paxton.yanamix.domain.media.GenreQuery
 import me.paxton.yanamix.domain.media.LibraryQuery
 import me.paxton.yanamix.domain.media.LibrarySummary
 import me.paxton.yanamix.domain.media.MediaCredit
@@ -57,6 +60,12 @@ private val mShawshank = MediaId("m-shawshank")
 private val mBreakingBad = MediaId("m-breaking-bad")
 private val mSpiritedAway = MediaId("m-spirited-away")
 private val mAttackOnTitan = MediaId("m-aot")
+private val fMoviesDirectors = MediaId("f-movies-directors")
+private val fSeriesCrime = MediaId("f-series-crime")
+
+private val gSciFi = GenreId("g-sci-fi")
+private val gDrama = GenreId("g-drama")
+private val gAnime = GenreId("g-anime")
 
 private val sBrBaS1 = MediaId("s-brb-s1")
 private val sBrBaS2 = MediaId("s-brb-s2")
@@ -94,6 +103,20 @@ fun fakeMediaItems(serverId: ServerId, libraryId: LibraryId?): List<MediaItem> =
         item.ref.serverId == serverId &&
             (libraryId == null || item.libraryId == libraryId)
     }
+
+fun fakeGenres(serverId: ServerId, libraryId: LibraryId): List<Genre> = when (libraryId) {
+    libMoviesS1 -> listOf(
+        Genre(gSciFi, serverId, libraryId, "科幻", poster()),
+        Genre(gDrama, serverId, libraryId, "剧情", poster()),
+    )
+    libSeriesS1 -> listOf(
+        Genre(gDrama, serverId, libraryId, "剧情", poster()),
+    )
+    libAnimS2 -> listOf(
+        Genre(gAnime, serverId, libraryId, "动画", poster()),
+    )
+    else -> emptyList()
+}
 
 fun fakeMediaDetail(ref: MediaRef): MediaDetail? = allFakeDetails()[ref]
 
@@ -165,7 +188,9 @@ private fun fakeCredits(serverId: ServerId): List<MediaCredit> = listOf(
 private fun allFakeItems(): List<MediaItem> = listOf(
     MediaItem(MediaRef(serverS1, mInception), "盗梦空间", MediaType.Movie, libMoviesS1, "一部关于梦境的科幻电影", 148.minutes, 2010, poster()),
     MediaItem(MediaRef(serverS1, mShawshank), "肖申克的救赎", MediaType.Movie, libMoviesS1, "希望是美好的", 142.minutes, 1994, poster()),
+    MediaItem(MediaRef(serverS1, fMoviesDirectors), "导演收藏", MediaType.Folder, libMoviesS1, "电影库直接子文件夹", null, null, poster()),
     MediaItem(MediaRef(serverS1, mBreakingBad), "绝命毒师", MediaType.Series, libSeriesS1, "一名化学教师的转变", null, 2008, poster()),
+    MediaItem(MediaRef(serverS1, fSeriesCrime), "犯罪剧", MediaType.Folder, libSeriesS1, "电视剧库直接子文件夹", null, null, poster()),
     MediaItem(MediaRef(serverS2, mSpiritedAway), "千与千寻", MediaType.Movie, libAnimS2, "宫崎骏经典动画", 125.minutes, 2001, poster()),
     MediaItem(MediaRef(serverS2, mAttackOnTitan), "进击的巨人", MediaType.Series, libAnimS2, "人类与巨人的战争", null, 2013, poster()),
 )
@@ -347,11 +372,22 @@ class FakeMediaRepository(
     override suspend fun browse(query: MediaQuery): DomainResult<List<MediaItem>> =
         when (scenario) {
             FakeDataScenario.Normal -> DomainResult.Success(
-                fakeMediaItems(query.serverId, query.libraryId)
+                fakeMediaItems(query.serverId, query.libraryId).filter { item ->
+                    query.mediaTypes.isEmpty() || item.type in query.mediaTypes
+                },
             )
             FakeDataScenario.Empty -> DomainResult.Success(emptyList())
             FakeDataScenario.Error -> DomainResult.Failure(
                 DomainError.ExternalFailure("Fake browse error")
+            )
+        }
+
+    override suspend fun genres(query: GenreQuery): DomainResult<List<Genre>> =
+        when (scenario) {
+            FakeDataScenario.Normal -> DomainResult.Success(fakeGenres(query.serverId, query.libraryId))
+            FakeDataScenario.Empty -> DomainResult.Success(emptyList())
+            FakeDataScenario.Error -> DomainResult.Failure(
+                DomainError.ExternalFailure("Fake genres error")
             )
         }
 

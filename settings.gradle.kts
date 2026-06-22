@@ -59,6 +59,7 @@ include(
 
     ":shared:feature:server-management",
     ":shared:feature:library",
+    ":shared:feature:library-browser",
     ":shared:feature:search",
     ":shared:feature:details",
     ":shared:feature:person-details",

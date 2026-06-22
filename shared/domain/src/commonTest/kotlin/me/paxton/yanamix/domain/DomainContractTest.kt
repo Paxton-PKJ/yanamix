@@ -105,6 +105,9 @@ class DomainContractTest {
         override suspend fun browse(query: MediaQuery): DomainResult<List<MediaItem>> =
             DomainResult.Success(emptyList())
 
+        override suspend fun genres(query: me.paxton.yanamix.domain.media.GenreQuery): DomainResult<List<me.paxton.yanamix.domain.media.Genre>> =
+            DomainResult.Success(emptyList())
+
         override suspend fun search(query: SearchQuery): DomainResult<List<MediaItem>> =
             DomainResult.Success(emptyList())
 

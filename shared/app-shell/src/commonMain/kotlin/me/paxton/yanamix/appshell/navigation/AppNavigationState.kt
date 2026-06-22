@@ -14,6 +14,9 @@ class AppNavigationState {
     private val _activeServer = MutableStateFlow<ServerProfile?>(null)
     val activeServer: StateFlow<ServerProfile?> = _activeServer.asStateFlow()
 
+    private val _canGoBack = MutableStateFlow(false)
+    val canGoBack: StateFlow<Boolean> = _canGoBack.asStateFlow()
+
     private val backStack = mutableListOf<AppRoute>()
 
     fun navigateTo(route: AppRoute) {
@@ -27,15 +30,23 @@ class AppNavigationState {
             else -> backStack.add(_currentRoute.value)
         }
         _currentRoute.value = route
+        syncCanGoBack()
     }
 
     fun goBack(): Boolean {
         if (backStack.isEmpty()) return false
-        _currentRoute.value = backStack.removeLast()
+        // Android runtime may not provide Java's list tail-removal API; keep removal on the
+        // long-supported MutableList.removeAt path.
+        _currentRoute.value = backStack.removeAt(backStack.lastIndex)
+        syncCanGoBack()
         return true
     }
 
     fun setActiveServer(server: ServerProfile) {
         _activeServer.value = server
+    }
+
+    private fun syncCanGoBack() {
+        _canGoBack.value = backStack.isNotEmpty()
     }
 }

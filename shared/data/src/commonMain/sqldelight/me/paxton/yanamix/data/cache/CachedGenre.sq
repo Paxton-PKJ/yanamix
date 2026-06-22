@@ -1,0 +1,30 @@
+CREATE TABLE CachedGenre (
+    server_id TEXT NOT NULL,
+    library_id TEXT NOT NULL,
+    genre_id TEXT NOT NULL,
+    name TEXT NOT NULL,
+    cached_at_epoch_ms INTEGER NOT NULL,
+    PRIMARY KEY (server_id, library_id, genre_id)
+);
+
+selectByLibrary:
+SELECT * FROM CachedGenre
+WHERE server_id = ? AND library_id = ?
+ORDER BY name COLLATE NOCASE ASC;
+
+insertOrReplace:
+INSERT OR REPLACE INTO CachedGenre (server_id, library_id, genre_id, name, cached_at_epoch_ms)
+VALUES (?, ?, ?, ?, ?);
+
+deleteByLibrary:
+DELETE FROM CachedGenre WHERE server_id = ? AND library_id = ?;
+
+deleteByServer:
+DELETE FROM CachedGenre WHERE server_id = ?;
+
+deleteAll:
+DELETE FROM CachedGenre;
+
+countAll:
+SELECT COUNT(*) FROM CachedGenre;
+

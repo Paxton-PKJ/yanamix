@@ -1,7 +1,10 @@
 package me.paxton.yanamix.appshell.route
 
+import me.paxton.yanamix.domain.id.LibraryId
 import me.paxton.yanamix.domain.id.MediaRef
 import me.paxton.yanamix.domain.id.PersonRef
+import me.paxton.yanamix.domain.id.ServerId
+import me.paxton.yanamix.domain.media.MediaListFilter
 
 sealed interface AppRoute {
     data object Splash : AppRoute
@@ -11,6 +14,13 @@ sealed interface AppRoute {
     data object Settings : AppRoute
     data class Details(val mediaRef: MediaRef) : AppRoute
     data class PersonDetails(val personRef: PersonRef) : AppRoute
+    data class LibraryBrowse(val libraryId: LibraryId, val libraryName: String) : AppRoute
+    data class MediaList(
+        val serverId: ServerId,
+        val libraryId: LibraryId,
+        val title: String,
+        val filter: MediaListFilter,
+    ) : AppRoute
     data class Player(val mediaRef: MediaRef, val resume: Boolean = false) : AppRoute
     data object Diagnostics : AppRoute
 }

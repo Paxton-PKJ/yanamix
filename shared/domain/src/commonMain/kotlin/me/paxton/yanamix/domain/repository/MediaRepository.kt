@@ -3,6 +3,8 @@ package me.paxton.yanamix.domain.repository
 import me.paxton.yanamix.domain.error.DomainResult
 import me.paxton.yanamix.domain.id.MediaRef
 import me.paxton.yanamix.domain.id.PersonRef
+import me.paxton.yanamix.domain.media.Genre
+import me.paxton.yanamix.domain.media.GenreQuery
 import me.paxton.yanamix.domain.media.LibraryQuery
 import me.paxton.yanamix.domain.media.LibrarySummary
 import me.paxton.yanamix.domain.media.MediaDetail
@@ -17,6 +19,8 @@ interface MediaRepository {
     suspend fun latest(query: MediaQuery): DomainResult<List<MediaItem>>
 
     suspend fun browse(query: MediaQuery): DomainResult<List<MediaItem>>
+
+    suspend fun genres(query: GenreQuery): DomainResult<List<Genre>>
 
     suspend fun search(query: SearchQuery): DomainResult<List<MediaItem>>
 

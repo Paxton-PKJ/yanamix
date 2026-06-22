@@ -21,6 +21,7 @@ kotlin {
             implementation(projects.shared.videoPlayer.videoPlayerBackendFake)
             implementation(projects.shared.feature.serverManagement)
             implementation(projects.shared.feature.library)
+            implementation(projects.shared.feature.libraryBrowser)
             implementation(projects.shared.feature.search)
             implementation(projects.shared.feature.details)
             implementation(projects.shared.feature.personDetails)

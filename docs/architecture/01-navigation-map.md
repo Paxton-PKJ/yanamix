@@ -32,6 +32,8 @@ app 启动先显示 **Splash（启动动画 + logo）**，期间读取 fake `Ser
 | 设置页 | `SettingsScreen` | `SettingsRoute` | — | 应用设置、播放偏好、外观设置 |
 | 诊断页 | `DiagnosticsScreen` | `DiagnosticsRoute` | — | 网络、平台能力、日志、错误诊断 |
 | 演职人员详情页 | `PersonDetailsScreen` | `PersonDetailsRoute` | `personRef: PersonRef` | 人物简介、参与作品、外部链接 |
+| 媒体库浏览页 | `LibraryBrowseScreen` | `LibraryBrowseRoute` | `libraryId: LibraryId`, `libraryName: String` | 某媒体库内全部/类型/文件夹三 tab 浏览（点库卡片进入） |
+| 媒体列表页 | `MediaListScreen` | `MediaListRoute` | `serverId: ServerId`, `libraryId: LibraryId`, `title: String`, `filter: MediaListFilter` | 按类型（`MediaListFilter.Genre(genreRef)`）或文件夹（`MediaListFilter.Folder(folderRef)`）过滤的媒体列表（单层下钻，不递归子文件夹） |
 | 缓存（预留） | `CacheScreen`（暂定） | **route 未接入（待定）** | 待定 | **预留顶层 slot**，当前阶段尚未接入正式 route。在导航栏与侧边栏中只能以**显式不可用占位**出现，点击不触发导航；接入为正式顶层目的地前，须先在本表登记 route 与参数并补必要 ADR（见 §4） |
 
 内容身份用 `MediaRef(serverId, mediaId)`，而非裸 `mediaId`：这样一条结果（包括聚合搜索里来自其他 server 的结果）能被唯一定位到「哪台 server 的哪个条目」，并据此取详情 / 播放。其余参数一律用 domain 类型，不传 DTO，也不传整个 model。
@@ -70,6 +72,10 @@ flowchart TD
 | Splash | 有 Server | Library | 激活 lastServer | replace，不入栈 |
 | ServerManagement | 添加服务器 | （本页登录对话框） | — | 对话框，非 Route |
 | ServerManagement | 登录成功 / 选择服务器 | Library | 置为当前激活 Server | — |
+| Library | 选择媒体库卡片 | LibraryBrowse | `libraryId`, `libraryName` | 点库卡片进入浏览页；push |
+| LibraryBrowse | 选择类型/文件夹卡片 | MediaList | `serverId`, `libraryId`, `title`, `filter: MediaListFilter` | 单层下钻，不递归子文件夹；push |
+| LibraryBrowse | 选择媒体（「全部」tab） | Details | `mediaRef` | push |
+| MediaList | 选择媒体 | Details | `mediaRef` | push；无 MediaList→MediaList 自递归 |
 | Library | 选择媒体 | Details | `mediaRef` | — |
 | Search | 选择媒体 | Details | `mediaRef` | 阶段二预留；聚合结果带各自 serverId |
 | ServerManagement / Library / Search / Settings | 导航栏切换 | 彼此 | — | tab 切换，不深入后退栈 |
@@ -107,3 +113,4 @@ flowchart TD
 | 2026-06-16 | 澄清竖屏完整侧边栏为定宽侧边栏，经左上角导航按钮打开，不是全屏覆盖式导航页 | 与 `03-adaptive-ui.md` v1.4 对齐，响应竖屏 Android 导航呈现调整 |
 | 2026-06-17 | 移除服务器管理页独立测试连接职责描述，改为登录弹窗内校验连接、线路和账号结果 | 用户要求不再提供测试连接按钮，登录时直接判断并在添加服务器窗口内提示 |
 | 2026-06-21 | 登记 `PersonDetailsRoute(personRef)` 与 Details↔PersonDetails 跳转 | 新增演职人员详情页，见 ADR-0024 |
+| 2026-06-22 | 登记 `LibraryBrowseRoute(libraryId, libraryName)` 与 `MediaListRoute(serverId, libraryId, title, filter)` 及 Library→LibraryBrowse、LibraryBrowse→MediaList/Details、MediaList→Details 跳转 | 新增媒体库分类浏览页（全部/类型/文件夹三 tab）与媒体列表页；路由参数用 domain 引用（不传整个 model），见 ADR-0025 |

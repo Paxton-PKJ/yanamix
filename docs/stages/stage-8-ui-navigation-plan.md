@@ -258,6 +258,10 @@ Stage 8 当前有效计划是：在 `docs/architecture/01-navigation-map.md` 已
 - 根据 adaptive profile 选择底部导航或左侧侧边栏；横屏左侧栏按输入档位决定默认收起 / 展开状态。
 - 顶层目的地继续遵守 `ServerManagement` / `Library` / `Search` / `Settings` tab 语义，除非先完成导航地图更新。
 - 为 `Details` / `Player` / `Diagnostics` 提供一致的 back affordance，避免每个 screen 自行拼接返回入口。
+<!-- v1.54: 补充 Android 系统返回键接入 app-shell 自有导航返回栈。 -->
+- Android mobile 与 Android TV 入口将系统返回键通过可注入槽位交给 app-shell；push 页面优先调用 `AppNavigationState.goBack()` 返回来源，顶层页面保留 Android 默认退出行为。
+<!-- v1.55: 修正 Android runtime 不兼容的返回栈弹出实现。 -->
+- `AppNavigationState.goBack()` 不得使用会在 Android 字节码中解析为 `java.util.List.removeLast()` 的调用；返回栈弹出使用 Android 兼容的索引删除路径。
 <!-- v1.10: 修正 desktop 窗口控制呈现：不保留顶部标题栏占位，导航侧栏与页面内容覆盖完整 y 轴。 -->
 - Desktop 入口隐藏系统原生标题栏，并在应用 UI 右上角叠加 Windows 系统图标字体风格的最小化、最大化 / 还原、关闭控制；侧边栏与页面内容从 y=0 开始铺满窗口，实现只落在 `app/desktop` 与 app-shell 的 `windowOverlay` 可选覆盖层槽位，不把 desktop window API 泄漏到 feature。
 <!-- v1.11: 补充 desktop 透明拖拽区，不恢复可见标题栏。 -->
@@ -975,6 +979,73 @@ Stage 8 当前有效计划是：在 `docs/architecture/01-navigation-map.md` 已
 - desktop entry：`app/desktop/src/main/kotlin/me/paxton/yanamix/main.kt`
 - ADR：`docs/adr/0020-stage-8-windows-custom-titlebar-windowproc.md`
 
+<!-- v1.54: 记录 Android 系统返回键崩溃修复与验证证据。 -->
+##### v1.54（2026-06-22）
+
+状态：Android 系统返回键接入 app-shell 自有返回栈已完成。该变更修复 Android 端点击系统返回键时绕过 `AppNavigationState` 的问题；范围限定为 Android app 入口注入返回事件与 app-shell 导航状态可观测项，不新增 route、不修改 route 参数、不改变顶层目的地、不改变 ADR-0006 导航状态边界。
+
+已完成范围：
+
+- `AppNavigationState` 新增 `canGoBack` 状态，随 push / pop / 顶层 tab 切换同步更新。
+- `YanamixApp` 新增 `systemBackHandler` 可组合槽位，默认 no-op；app-shell 仅在 `canGoBack == true` 时消费系统返回。
+- Android mobile 与 Android TV 入口通过已有 `androidx.activity.compose.BackHandler` 注入系统返回处理；desktop 入口保持默认 no-op。
+- 新增 `AppNavigationStateTest` 覆盖 push 后可返回、返回后清空可返回状态、顶层导航清空返回栈。
+- 本轮未新增内容长度截断、条数上限、固定超时、重试上限、静默回退或降级逻辑。
+
+验证：
+
+```powershell
+$env:JAVA_HOME = "C:\Program Files\Android\Android Studio\jbr"
+$env:PATH = "$env:JAVA_HOME\bin;$env:PATH"
+.\gradlew.bat :shared:app-shell:allTests :app:android-mobile:compileDebugKotlin :app:android-tv:compileDebugKotlin
+```
+
+结果：`BUILD SUCCESSFUL`。当前本机 `adb devices` 未发现连接设备，因此未能抓取真机 logcat；真机复核重点是 Android push 页面点击系统返回键后回到来源页，顶层页系统返回仍按 Android 默认行为退出。
+
+证据：
+
+- app-shell 返回状态：`shared/app-shell/src/commonMain/kotlin/me/paxton/yanamix/appshell/navigation/AppNavigationState.kt`
+- app-shell 返回处理槽位：`shared/app-shell/src/commonMain/kotlin/me/paxton/yanamix/appshell/App.kt`
+- Android mobile 注入：`app/android-mobile/src/main/kotlin/me/paxton/yanamix/MainActivity.kt`
+- Android TV 注入：`app/android-tv/src/main/kotlin/me/paxton/yanamix/MainActivity.kt`
+- 回归测试：`shared/app-shell/src/commonTest/kotlin/me/paxton/yanamix/appshell/navigation/AppNavigationStateTest.kt`
+
+<!-- v1.55: 记录 Android 返回栈 removeLast runtime 崩溃修复与字节码验证。 -->
+##### v1.55（2026-06-22）
+
+状态：修复 v1.54 后仍崩溃的真实根因。用户提供 logcat 证明页面内返回按钮和系统返回都会崩在 `AppNavigationState.goBack(AppNavigationState.kt:38)`；反汇编 Android class 后确认 `backStack.removeLast()` 被编译为 `java/util/List.removeLast()`，Android 运行时不保证该方法存在，因此主线程抛出未捕获异常并强退。
+
+已完成范围：
+
+- 将 `backStack.removeLast()` 改为 `backStack.removeAt(backStack.lastIndex)`，保留同样的“弹出最后一个 route”语义。
+- 保留 v1.54 的 Android 系统返回接入；本次修复同时覆盖系统返回和页面内统一返回按钮，因为二者最终都调用 `AppNavigationState.goBack()`。
+- 增加代码注释说明为何不能使用 `removeLast()`，避免后续重构重新引入 Android runtime 不兼容调用。
+- 本轮未新增内容长度截断、条数上限、固定超时、重试上限、静默回退或降级逻辑。
+
+验证：
+
+```powershell
+$env:JAVA_HOME = "C:\Program Files\Android\Android Studio\jbr"
+$env:PATH = "$env:JAVA_HOME\bin;$env:PATH"
+.\gradlew.bat :shared:app-shell:compileAndroidMain
+```
+
+随后反汇编 `AppNavigationState` 并断言输出不包含 `java/util/List.removeLast`，结果：
+
+```text
+PASS: AppNavigationState.goBack does not call java/util/List.removeLast
+```
+
+完整回归：
+
+```powershell
+$env:JAVA_HOME = "C:\Program Files\Android\Android Studio\jbr"
+$env:PATH = "$env:JAVA_HOME\bin;$env:PATH"
+.\gradlew.bat :shared:app-shell:allTests :app:android-mobile:compileDebugKotlin :app:android-tv:compileDebugKotlin :app:desktop:compileKotlin
+```
+
+结果：`BUILD SUCCESSFUL`。真机仍需复核点击页面内返回按钮与系统返回键均不再崩溃。
+
 ### 5.5 P4：核心浏览页面 UI 重构
 
 任务：
@@ -1278,6 +1349,85 @@ Stage 8 当前有效计划是：在 `docs/architecture/01-navigation-map.md` 已
 - foundation：`shared/ui/foundation/src/commonMain/kotlin/me/paxton/yanamix/ui/foundation/component/YanamixMenu.kt`
 - mediaselect：`shared/ui/mediaselect/src/commonMain/kotlin/me/paxton/yanamix/ui/mediaselect/TrackLanguageCodeFormatter.kt`
 
+##### v1.51（2026-06-22）
+
+状态：**计划校准（未实现）**。媒体库分类浏览页（全部/类型/文件夹三 tab）与媒体列表页计划经 grilling + 实跑校准定稿，见 ADR-0025 与根 `PLAN.md`。实现完成后在此补执行留痕。
+
+校准要点（grilling 5 项决策 + 实跑反转 1 项）：
+
+- **Q1=A**：文件夹下钻把 folderId 当 `MediaQuery.libraryId` 传（复用 `ParentId` 语义），接受 `MediaId`/`LibraryId` 同为 `value class(String)` 的类型权衡。
+- **Q2=B**：`Genre` 不带 `itemCount`（`BaseItemDto` 无 `ItemCounts` 字段，`api.ts:1491-1539` 只有 `RecursiveItemCount`/`ChildCount`）；类型卡片主标题只显类型名。
+- **Q3=C**：`MediaListFilter` 定义在 domain，只装引用（`Genre(genreRef)` / `Folder(folderRef: MediaRef)`）；`LibraryBrowse(libraryId, libraryName)`、`MediaList(serverId, libraryId, title, filter)` 不传整个 model（遵守导航地图 line 37）。
+- **Q4=A**：新建 `feature:library-browser` 模块（对齐 ADR-0024）；`build.gradle.kts` 砍 `:shared:data` 依赖，`MediaRepository` 从 app-shell 注入。
+- **Q5=B（实跑反转 A'）**：`Filters=IsFolder` 经 nyamedia 实跑排除（库级返回 Series/Genre/Studio/Tag 等非子文件夹项），`IncludeItemTypes=Folder` 未验证；folder 列表走 `browse(libraryId, recursive=false)` + StateHolder 客户端过滤 `type==MediaType.Folder`，datasource 零改动。
+- 缓存原则（泛化 ADR-0024）：列表/目录读缓存 12h SWR，单条详情不缓存；browse 缓存键扩展修复 `CachingMediaRepository.kt:74` 的键冲突。
+
+<!-- v1.52: 记录媒体库分类浏览页实现、验证结果与缓存表兼容维护。 -->
+##### v1.52（2026-06-22）
+
+状态：媒体库分类浏览页与媒体列表页已实现。该实现落地 ADR-0025 与根 `PLAN.md` 的当前计划：点击媒体库卡片进入 `LibraryBrowse`，三 tab 展示全部媒体、类型和直接子文件夹；点击类型或文件夹进入单层 `MediaList`，媒体卡片继续跳转详情页。
+
+已完成范围：
+
+- Domain 增加 `Genre` / `GenreQuery` / `MediaListFilter`，`MediaQuery` 增加 `genreId` 与三态 `recursive`，`MediaRepository` 增加 `genres()`。
+- Datasource API 与 Emby 实现增加 `/Genres` 读取，`/Users/{UserId}/Items` 查询支持 `GenreIds` 与三态 `Recursive`；`Recursive=null` 保留既有“由 libraryId 派生”行为。
+- Data 层增加 `genres` 12h SWR 缓存、`CachedGenre` SQLDelight 表、browse 缓存键筛选维度扩展，以及旧缓存 DB 的 additive 表创建维护。
+- 新增 `shared:feature:library-browser` 模块；模块只依赖 domain、foundation、adaptive 和 Compose，不依赖 `shared:data` 或 datasource 实现。
+- App-shell 新增 `LibraryBrowse` 与 `MediaList` push 路由，并将媒体库首页卡片接入点击跳转；两个新路由仍归媒体库导航项选中态。
+- 新增用户可见文本集中在 `AppLanguageSettings.lockedDisplayLanguage` 分支中；本次未新增无依据超时、长度上限、条数上限、重试上限、截断或静默回退逻辑。
+- 缓存表兼容维护说明见 fix report：`docs/fix-reports/stage-8-library-browser-cache-schema.md`。
+
+验证：
+
+- Windows Gradle 命令：
+  ```powershell
+  .\gradlew.bat :shared:domain:allTests :datasource:datasource-api:allTests :datasource:emby:compileKotlinDesktop :shared:data:compileKotlinDesktop :shared:feature:library-browser:compileKotlinDesktop :shared:feature:library:compileKotlinDesktop :shared:app-shell:compileKotlinDesktop
+  .\gradlew.bat :app:android-mobile:compileDebugKotlin :app:desktop:compileKotlin
+  .\gradlew.bat :shared:data:compileKotlinDesktop :shared:data:compileAndroidMain :app:android-mobile:compileDebugKotlin :app:desktop:compileKotlin
+  ```
+- 结果：上述命令均 `BUILD SUCCESSFUL`。
+- 全量 `:shared:data:allTests` 仍受既有陈旧断言影响失败：`DataModuleTest.realServerModuleUsesRealMediaRepositoryWhenPlatformAndDatasourceAreProvided` 仍按旧 `RealMediaRepository` 绑定断言，且未注入 `PlatformServices`；该问题已登记在 `docs/stage-follow-ups.md`，不属于本次功能实现引入。
+- 边界扫描：`rg "if \(emby\)" shared/feature/library-browser`、`rg "projects.shared.data" shared/feature/library-browser/build.gradle.kts`、`rg "datasource|shared\.data" shared/feature/library-browser/src/commonMain/kotlin` 均无匹配。
+- `git diff --check` 未发现空白错误，仅输出既有行尾转换 warning。
+
+证据：
+
+- 新页面模块：`shared/feature/library-browser/`
+- 路由接线：`shared/app-shell/src/commonMain/kotlin/me/paxton/yanamix/appshell/App.kt`
+- domain 契约：`shared/domain/src/commonMain/kotlin/me/paxton/yanamix/domain/media/`
+- Emby 实现：`datasource/emby/src/commonMain/kotlin/me/paxton/yanamix/datasource/emby/EmbyDatasource.kt`
+- 缓存实现：`shared/data/src/commonMain/kotlin/me/paxton/yanamix/data/media/CachingMediaRepository.kt`
+- cache schema 维护：`shared/data/src/commonMain/kotlin/me/paxton/yanamix/data/cache/CacheSchemaMaintenance.kt`
+
+<!-- v1.53: 按用户实跑反馈修正媒体库分类浏览卡片与返回布局。 -->
+##### v1.53（2026-06-22）
+
+状态：媒体库分类浏览页体验修正。该变更不新增 route、不改变导航栈语义；在 ADR-0025 范围内补充 `Genre.images` additive 字段，并统一三类浏览卡片与媒体库页面竖向卡片行为。
+
+已完成范围：
+
+- 全部 tab 与类型/文件夹下钻媒体列表的 `MediaQuery.mediaTypes` 调整为 `Movie` / `Series`，与媒体库首页保持一致。
+- 全部、类型、文件夹及下钻媒体列表卡片均复用 `YanamixActionSurface` + `MediaPoster`，横向间隙使用媒体库页面同一 `spacingS`。
+- 卡片点击和悬停范围限制到 `posterWidth`，避免 LazyGrid 单元格右侧空白区域被一并高亮。
+- 类型卡片使用 `Genre.images` 展示服务器返回图片，主标题只显示类型名；文件夹卡片使用 `MediaItem.images`，主标题只显示文件夹名。
+- 删除 `feature:library-browser` 内自建文字返回按钮，保留 app-shell 统一左箭头返回入口；页面标题放到返回箭头下方，与诊断信息页面的标题位置关系一致。
+- ADR-0025 同步修订：记录 `Genre.images`、服务器类型图片映射、电影/剧集过滤范围和卡片复用要求。
+- 本次未新增超时、长度上限、条数上限、重试上限、截断、降级或静默回退逻辑。
+
+验证：
+
+- Windows Gradle 命令：
+  ```powershell
+  .\gradlew.bat :shared:domain:allTests :datasource:datasource-api:allTests :datasource:emby:compileKotlinDesktop :shared:data:compileKotlinDesktop :shared:feature:library-browser:compileKotlinDesktop :shared:app-shell:compileKotlinDesktop
+  .\gradlew.bat :shared:data:compileAndroidMain :shared:feature:library-browser:compileAndroidMain :app:android-mobile:compileDebugKotlin :app:desktop:compileKotlin
+  .\gradlew.bat :datasource:emby:allTests
+  .\gradlew.bat :shared:feature:library-browser:allTests
+  ```
+- 结果：均 `BUILD SUCCESSFUL`。
+- 复核 `.\gradlew.bat :shared:data:allTests`：仍失败于既有 `DataModuleTest.realServerModuleUsesRealMediaRepositoryWhenPlatformAndDatasourceAreProvided`，原因是陈旧断言与缺少 `PlatformServices` 注入；该问题已登记在 `docs/stage-follow-ups.md`，与本轮卡片/图片/返回布局修正无关。
+- 边界扫描：`rg "if \(emby\)" shared\feature\library-browser`、`rg "projects.shared.data" shared\feature\library-browser\build.gradle.kts`、`rg "datasource|shared\.data" shared\feature\library-browser\src\commonMain\kotlin` 均无匹配。
+- `git diff --check` 未发现空白错误，仅输出既有 LF/CRLF 行尾转换 warning。
+
 ### 5.6 P5：管理、设置、诊断和播放器控制 UI 重构
 
 任务：
@@ -1537,6 +1687,11 @@ $env:PATH = "${env:JAVA_HOME}\bin;$env:PATH"
 
 | Date | Version | Change | Reason |
 |---|---|---|---|
+| 2026-06-22 | v1.55 | 修复 `AppNavigationState.goBack()` 使用 `removeLast()` 在 Android runtime 触发崩溃的问题 | 用户提供 logcat 证明页面内返回和系统返回均崩在 `goBack()`；Android 字节码中 `removeLast()` 解析为 `java/util/List.removeLast()`，改为 `removeAt(lastIndex)` 并用字节码检查验证 |
+| 2026-06-22 | v1.54 | 修复 Android 系统返回键未接入 app-shell 返回栈导致返回崩溃/异常退出的问题 | 用户反馈 Android 端任意页面点击返回按钮应用崩溃；通过 app 入口注入 `BackHandler`，由 `AppNavigationState` 统一消费 push 页面返回，见 `docs/fix-reports/stage-8-android-system-back.md` |
+| 2026-06-22 | v1.53 | 修正媒体库分类浏览页卡片与返回布局：全部/下钻仅显示电影和剧集，类型/文件夹卡片复用媒体库竖向卡片并使用服务器图片，删除页面内自建返回按钮 | 用户实跑反馈全部、类型、文件夹及下钻页面需与媒体库页面卡片和返回入口保持一致 |
+| 2026-06-22 | v1.52 | 记录媒体库分类浏览页与媒体列表页实现落地、验证结果、feature 依赖边界扫描和 CachedGenre 兼容表创建维护 | v1.51 只完成计划校准；本轮已按 ADR-0025 完成代码实现并补充执行留痕 |
+| 2026-06-22 | v1.51 | 新增媒体库分类浏览页（全部/类型/文件夹三 tab）与媒体列表页计划，经 grilling + 实跑校准定稿：`Genre` 无 itemCount、`MediaQuery.recursive` 三态、`MediaListFilter` 在 domain 装引用、新模块 `feature:library-browser` 砍 `:shared:data` 依赖、`Filters=IsFolder`/`IncludeItemTypes=Folder` 实跑排除（folder 列表改客户端 `type==Folder` 过滤） | 见 ADR-0025；点击媒体库卡片进入浏览页，点类型/文件夹卡片进入媒体列表页，单层下钻 |
 | 2026-06-20 | v1.48 | 设置页预留应用语言设置并锁定简体中文，演职人员类别标签改为按当前应用展示语言格式化 | 用户要求演职人员内容信息按应用展示语言显示，并要求应用语言选项目前点击无效、锁定简体中文；见 ADR-0023 |
 | 2026-06-21 | v1.50 | 媒体库分类栏缩略图卡片、设置页缓存清理功能、详情页字幕轨道语言摘要副标题、`YanamixDropdownMenuItem` subtitle 支持 | Library CategoryRail 改为带库图片的卡片式布局，Settings 新增清理缓存入口与确认弹窗，Details 字幕选择器显示语言代码摘要；涉及 domain / datasource / data / app-shell / foundation / feature 跨层 |
 | 2026-06-21 | v1.49 | 新增演职人员详情页：`shared:feature:person-details` 模块、`PersonDetailsRoute`、`AppRoute.PersonDetails`、Emby 人物详情与参演作品读取、详情页 CreditCard 可点击跳转 | 见 ADR-0024、`PLAN.md`；人物页独立路由与状态，不并入 `feature/details` |

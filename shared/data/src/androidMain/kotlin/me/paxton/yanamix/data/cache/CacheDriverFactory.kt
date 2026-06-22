@@ -13,5 +13,5 @@ actual fun Scope.createCacheDriver(cacheDirPath: String): SqlDriver {
         schema = YanamixCache.Schema,
         context = get<Context>(),
         name = File(dir, "yanamix_cache.db").absolutePath,
-    )
+    ).also { it.ensureGenreCacheTable() }
 }

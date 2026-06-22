@@ -90,7 +90,8 @@
 - [x] 〔S4〕库内条目：`GET /Users/{UserId}/Items`，Stage 4 主要参数为 `ParentId` / `IncludeItemTypes` / `Recursive` / `SortBy` / `Fields` / `StartIndex` / `Limit` / `EnableUserData` / `EnableImages` / `ImageTypeLimit` / `EnableImageTypes`；返回 `Items` 与 `TotalRecordCount`。
 - [x] 〔S4〕季 / 集：`GET /Shows/{Id}/Seasons`、`GET /Shows/{Id}/Episodes`，带 `UserId` / `Fields` / `EnableUserData`；Episodes 可带 `Season` / `SeasonId`。
 - [x] 〔S8〕首页行：最近添加（`/Users/{UserId}/Items/Latest`）。SDK 4.9.5.0 TypeScript client 方法 `getUsersByUseridItemsLatest`，描述为 "Gets latest media"，参数：`UserId`(path, required)、`Limit`、`ParentId`、`Fields`、`IncludeItemTypes`、`MediaTypes`、`IsFolder`、`IsPlayed`、`GroupItems`、`EnableImages`、`ImageTypeLimit`、`EnableImageTypes`、`EnableUserData`；HTTP 返回 `QueryResult<BaseItemDto>`（SDK client 侧解包为 `Array<BaseItemDto>`）。Stage 8 媒体库顶端推荐轮播使用此端点，携带 `ParentId`(libraryId)、`IncludeItemTypes`、`Limit`、`EnableUserData`、`EnableImages`、`Fields`。
-- [ ] 〔S8+〕分类浏览：类型 / 工作室 / 人物（候选：`/Genres`、`/Studios`、`/Persons`）→ 可选。
+- [x] 〔S8〕分类浏览：类型 = Genres（已核实 + 实跑）。`GET /Genres`（`getGenres` `api.ts:32453`，返回 `QueryResult<BaseItemDto>`；端点 `openapi_v3.json:7877`，summary "Gets all genres from a given item, folder, or the entire library"），接受 `ParentId`/`UserId`/`IncludeItemTypes`/`Fields`/`StartIndex`/`Limit`/`Recursive`/`EnableImages`。按 `ParentId={libraryId}` 取库内类型列表，mapper 取 `Name`/`Id`（**不取 `ItemCounts`——`BaseItemDto` 无此字段**，`api.ts:1491-1539` 只有 `RecursiveItemCount`/`ChildCount`）。类型下钻过滤媒体用 `GenreIds={genreId}`（`ApiBaseItemsRequest.GenreIds?: string`，`api.ts:427`）。**实跑排除 `Filters=IsFolder` 与 `IncludeItemTypes=Folder` 作为文件夹列表取数方式**（nyamedia / Emby 4.8.0.62）：`ParentId={tvshows库}&Filters=IsFolder` 返回 `Type=Series`（45 项），`ParentId={playlists库}` 返回 `Type=Genre/Studio/Tag`（1299 项）——`IsFolder` 是布尔位，返回所有 folder-like 项（Series/Season/CollectionFolder/Genre/Studio/Tag），不是子文件夹；`IncludeItemTypes=Folder` 无 SDK 枚举、未验证有静默空风险。文件夹列表改走非递归 `browse` + 客户端过滤 `type==MediaType.Folder`。见 ADR-0025。
+- [ ] 〔S8+〕分类浏览：工作室 / 人物（候选：`/Studios`、`/Persons`）→ 可选。`/Persons/{Name}` 与 `PersonIds` 参演作品查询已用于演职人员详情页（见 v1.10 / ADR-0024）。
 
 ### C. 搜索
 
@@ -221,3 +222,4 @@ bash
 | 2026-06-14 | v1.8 | 记录视频轨 `DisplayTitle` 展示字段映射 | 用户要求播放器控制组件的视频轨列表显示 Emby `DisplayTitle`，且单视频轨也要展示；见 ADR-0019 |
 | 2026-06-20 | v1.9 | 记录 Stage 8 详情演职人员 `People` 字段读取路径 | 详情页新增演职人员卡片；按既有协议约束使用 `Items?Ids=...&Fields=People`，不猜测 `/Items/{Id}` 的 `Fields` query |
 | 2026-06-21 | v1.10 | 记录 Stage 8 演职人员详情页使用的 `/Persons/{Name}` 与 `PersonIds` 参演作品查询 | 见 ADR-0024；人物详情 `GET /Persons/{Name}?UserId=...`，参演作品 `GET /Users/{UserId}/Items?PersonIds=...&IncludeItemTypes=Movie,Series` |
+| 2026-06-22 | v1.11 | 勾选 §B「分类浏览 类型 = Genres」，记录 `/Genres` 端点（`api.ts:32453` / `openapi_v3.json:7877`）、`GenreIds` query（`api.ts:427`）、`BaseItemDto` 无 `ItemCounts` 字段，以及实跑排除 `Filters=IsFolder` / `IncludeItemTypes=Folder` 的结论（folder 列表改客户端过滤） | 见 ADR-0025；`IsFolder` 是布尔位返回所有 folder-like 项（Series/Genre/Studio/Tag），不是子文件夹 |

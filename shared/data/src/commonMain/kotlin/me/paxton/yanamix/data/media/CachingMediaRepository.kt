@@ -19,6 +19,9 @@ import me.paxton.yanamix.domain.id.MediaRef
 import me.paxton.yanamix.domain.id.PersonRef
 import me.paxton.yanamix.domain.id.ServerId
 import me.paxton.yanamix.domain.id.UserId
+import me.paxton.yanamix.domain.media.Genre
+import me.paxton.yanamix.domain.media.GenreId
+import me.paxton.yanamix.domain.media.GenreQuery
 import me.paxton.yanamix.domain.media.CachePolicy
 import me.paxton.yanamix.domain.media.LibraryQuery
 import me.paxton.yanamix.domain.media.LibrarySummary
@@ -71,7 +74,7 @@ class CachingMediaRepository(
     }
 
     override suspend fun browse(query: MediaQuery): DomainResult<List<MediaItem>> = withStorageErrorMapping {
-        val cacheKey = "browse:${query.serverId.value}:${query.libraryId?.value.orEmpty()}"
+        val cacheKey = query.browseCacheKey()
         if (query.cachePolicy == CachePolicy.ForceRefresh) {
             return@withStorageErrorMapping refreshBrowse(query, cacheKey)
         }
@@ -83,6 +86,21 @@ class CachingMediaRepository(
             return@withStorageErrorMapping DomainResult.Success(cached)
         }
         refreshBrowse(query, cacheKey)
+    }
+
+    override suspend fun genres(query: GenreQuery): DomainResult<List<Genre>> = withStorageErrorMapping {
+        val cacheKey = "genres:${query.serverId.value}:${query.libraryId.value}"
+        if (query.cachePolicy == CachePolicy.ForceRefresh) {
+            return@withStorageErrorMapping refreshGenres(query, cacheKey)
+        }
+        val cached = readCachedGenres(query)
+        if (cached != null) {
+            if (isStale(cacheKey)) {
+                refreshScope.launch { refreshGenres(query, cacheKey) }
+            }
+            return@withStorageErrorMapping DomainResult.Success(cached)
+        }
+        refreshGenres(query, cacheKey)
     }
 
     override suspend fun search(query: SearchQuery): DomainResult<List<MediaItem>> = withStorageErrorMapping {
@@ -150,6 +168,26 @@ class CachingMediaRepository(
         }
     }
 
+    private fun readCachedGenres(query: GenreQuery): List<Genre>? {
+        val rows = cache.cachedGenreQueries.selectByLibrary(
+            server_id = query.serverId.value,
+            library_id = query.libraryId.value,
+        ).executeAsList()
+        if (rows.isEmpty()) return null
+        val genreIds = rows.map { it.genre_id }
+        val allImages = cache.cachedMediaImageQueries.selectByMediaIds(query.serverId.value, genreIds).executeAsList()
+        val imagesByGenre = allImages.groupBy { it.media_id }
+        return rows.map { row ->
+            Genre(
+                id = GenreId(row.genre_id),
+                serverId = ServerId(row.server_id),
+                libraryId = me.paxton.yanamix.domain.id.LibraryId(row.library_id),
+                name = row.name,
+                images = imagesByGenre[row.genre_id].orEmpty().map { it.toDomain() },
+            )
+        }
+    }
+
     // --- Cache write + network refresh ---
 
     private suspend fun refreshLibraries(query: LibraryQuery): DomainResult<List<LibrarySummary>> {
@@ -180,6 +218,17 @@ class CachingMediaRepository(
             is DatasourceResult.Success -> {
                 writeCachedItems(query.serverId, cacheKey, result.value.items)
                 DomainResult.Success(result.value.items)
+            }
+            is DatasourceResult.Failure -> DomainResult.Failure(result.error.toDomainError())
+        }
+    }
+
+    private suspend fun refreshGenres(query: GenreQuery, cacheKey: String): DomainResult<List<Genre>> {
+        val session = readSession(query.serverId) ?: return unauthorized(query.serverId)
+        return when (val result = datasource.genres(session, query)) {
+            is DatasourceResult.Success -> {
+                writeCachedGenres(query.serverId, query.libraryId, cacheKey, result.value)
+                DomainResult.Success(result.value)
             }
             is DatasourceResult.Failure -> DomainResult.Failure(result.error.toDomainError())
         }
@@ -250,6 +299,52 @@ class CachingMediaRepository(
                 last_refresh_epoch_ms = now,
             )
         }
+    }
+
+    private fun writeCachedGenres(
+        serverId: ServerId,
+        libraryId: me.paxton.yanamix.domain.id.LibraryId,
+        cacheKey: String,
+        genres: List<Genre>,
+    ) {
+        val now = clock()
+        cache.transaction {
+            cache.cachedGenreQueries.deleteByLibrary(serverId.value, libraryId.value)
+            genres.forEach { genre ->
+                cache.cachedGenreQueries.insertOrReplace(
+                    server_id = serverId.value,
+                    library_id = libraryId.value,
+                    genre_id = genre.id.value,
+                    name = genre.name,
+                    cached_at_epoch_ms = now,
+                )
+                genre.images.forEach { image ->
+                    cache.cachedMediaImageQueries.insertOrReplace(
+                        server_id = serverId.value,
+                        media_id = genre.id.value,
+                        url = image.url,
+                        kind = image.kind.name,
+                    )
+                }
+            }
+            cache.cacheMetadataQueries.upsert(
+                cache_key = cacheKey,
+                server_id = serverId.value,
+                last_refresh_epoch_ms = now,
+            )
+        }
+    }
+
+    private fun MediaQuery.browseCacheKey(): String = buildString {
+        append("browse:").append(serverId.value)
+        append(":").append(libraryId?.value.orEmpty())
+        append(":").append(genreId?.value.orEmpty())
+        append(":").append(mediaTypes.map { it.name }.sorted().joinToString(","))
+        append(":").append(recursive?.toString().orEmpty())
+        append(":").append(sort?.field?.name.orEmpty())
+        append(":").append(sort?.direction?.name.orEmpty())
+        append(":").append(page.offset)
+        append(":").append(page.limit?.toString().orEmpty())
     }
 
     // --- Session resolution (same as old RealMediaRepository) ---

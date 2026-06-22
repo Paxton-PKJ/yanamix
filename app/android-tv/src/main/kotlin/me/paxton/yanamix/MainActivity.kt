@@ -2,6 +2,7 @@ package me.paxton.yanamix
 
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.runtime.remember
@@ -33,6 +34,12 @@ class MainActivity : ComponentActivity() {
                 ),
                 inputMode = InputMode.Remote,
                 uiFormFactor = UiFormFactor.Tv,
+                systemBackHandler = { enabled, onBack ->
+                    BackHandler(
+                        enabled = enabled,
+                        onBack = onBack,
+                    )
+                },
             )
         }
     }

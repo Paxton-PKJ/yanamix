@@ -6,11 +6,13 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.unit.dp
 import me.paxton.yanamix.domain.id.MediaRef
+import me.paxton.yanamix.domain.media.LibrarySummary
 
 @Composable
 fun LibraryRoute(
     holder: LibraryStateHolder,
     onMediaClick: (MediaRef) -> Unit,
+    onLibraryClick: (LibrarySummary) -> Unit,
     contentPadding: PaddingValues = PaddingValues(0.dp),
 ) {
     val state by holder.state.collectAsState()
@@ -19,6 +21,7 @@ fun LibraryRoute(
         state = state,
         onRetry = { holder.retry() },
         onMediaClick = onMediaClick,
+        onLibraryClick = onLibraryClick,
         contentPadding = contentPadding,
     )
 }

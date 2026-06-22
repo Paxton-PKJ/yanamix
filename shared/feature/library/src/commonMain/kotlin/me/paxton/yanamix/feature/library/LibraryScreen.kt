@@ -61,6 +61,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import me.paxton.yanamix.domain.id.MediaRef
+import me.paxton.yanamix.domain.media.LibrarySummary
 import me.paxton.yanamix.domain.media.MediaImageKind
 import me.paxton.yanamix.domain.media.MediaItem
 import me.paxton.yanamix.domain.media.MediaType
@@ -83,6 +84,7 @@ fun LibraryScreen(
     state: LibraryUiState,
     onRetry: () -> Unit,
     onMediaClick: (MediaRef) -> Unit,
+    onLibraryClick: (LibrarySummary) -> Unit,
     contentPadding: PaddingValues = PaddingValues(0.dp),
 ) {
     when (state) {
@@ -93,6 +95,7 @@ fun LibraryScreen(
             latestItems = state.latestItems,
             sections = state.sections,
             onMediaClick = onMediaClick,
+            onLibraryClick = onLibraryClick,
             contentPadding = contentPadding,
         )
     }
@@ -103,6 +106,7 @@ private fun LibraryContent(
     latestItems: List<MediaItem>,
     sections: List<LibrarySection>,
     onMediaClick: (MediaRef) -> Unit,
+    onLibraryClick: (LibrarySummary) -> Unit,
     contentPadding: PaddingValues,
 ) {
     val layoutDirection = LocalLayoutDirection.current
@@ -153,6 +157,7 @@ private fun LibraryContent(
             item {
                 CategoryRail(
                     sections = sections,
+                    onLibraryClick = onLibraryClick,
                     contentPadding = PaddingValues(
                         start = startInset + spacingL,
                         end = endInset + spacingL,
@@ -505,6 +510,7 @@ private fun MediaRow(
 @Composable
 private fun CategoryRail(
     sections: List<LibrarySection>,
+    onLibraryClick: (LibrarySummary) -> Unit,
     contentPadding: PaddingValues,
 ) {
     YanamixMediaRail(
@@ -515,37 +521,44 @@ private fun CategoryRail(
             val library = sections[index].library
             val imageUrl = library.images.firstOrNull { it.kind == MediaImageKind.Primary }?.url
                 ?: library.images.firstOrNull()?.url
-            Column(
-                modifier = Modifier.width(180.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
+            YanamixActionSurface(
+                onClick = { onLibraryClick(library) },
+                contentDescription = library.name,
+                color = MaterialTheme.colorScheme.surface,
+                contentPadding = PaddingValues(0.dp),
             ) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(100.dp)
-                        .clip(MaterialTheme.shapes.medium)
-                        .background(MaterialTheme.colorScheme.surfaceVariant),
-                    contentAlignment = Alignment.Center,
+                Column(
+                    modifier = Modifier.width(180.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
-                    if (imageUrl != null) {
-                        AsyncMediaImage(
-                            url = imageUrl,
-                            contentDescription = library.name,
-                            modifier = Modifier.matchParentSize(),
-                            contentScale = ContentScale.Crop,
-                        )
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(100.dp)
+                            .clip(MaterialTheme.shapes.medium)
+                            .background(MaterialTheme.colorScheme.surfaceVariant),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        if (imageUrl != null) {
+                            AsyncMediaImage(
+                                url = imageUrl,
+                                contentDescription = library.name,
+                                modifier = Modifier.matchParentSize(),
+                                contentScale = ContentScale.Crop,
+                            )
+                        }
                     }
+                    Text(
+                        text = library.name,
+                        style = MaterialTheme.typography.titleSmall,
+                        textAlign = TextAlign.Center,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = spacingS),
+                    )
                 }
-                Text(
-                    text = library.name,
-                    style = MaterialTheme.typography.titleSmall,
-                    textAlign = TextAlign.Center,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(top = spacingS),
-                )
             }
         }
     }
