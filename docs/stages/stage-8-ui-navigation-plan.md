@@ -1445,6 +1445,8 @@ $env:PATH = "$env:JAVA_HOME\bin;$env:PATH"
   - 控制按钮、进度条、轨道选择入口走 wrapper。
   - 按 `InputMode` 预留 touch/pointer/remote 控制层布局入口。
   - 不在本阶段新增 DPAD 特殊按键、焦点记忆或复杂 focus state。
+<!-- v1.57: 用户补充播放器区域不覆盖侧边栏。 -->
+  - Desktop 播放页当前有效呈现：不做播放器独占整窗；mpv `--wid` child window 只绑定在 app-shell 页面内容区域内，播放器区域不得覆盖横屏侧边栏；播放器控制组件仍通过透明 overlay 叠加在视频上，但 overlay bounds 只跟随播放器页面区域，并继续保留 app-shell 提供的页面返回按钮、窗口控制、窗口拖拽和边缘缩放。
 
 完成标准：
 
@@ -1452,6 +1454,57 @@ $env:PATH = "$env:JAVA_HOME\bin;$env:PATH"
 - 播放页不直接依赖任何具体 backend，仍只通过 `video-player-api` 与注入的 `MediaPlayerFactory`。
 
 #### 5.6 执行留痕
+
+<!-- v1.56: 记录 desktop 播放器回到应用页面区域。 -->
+##### v1.56（2026-06-23）
+
+状态：Desktop 播放器先不做播放器独占整窗，改为只加载到应用页面内容区域；播放器控制组件仍使用透明 overlay 叠加方案，但 overlay bounds 只跟随播放器页面区域。该变更属于 P5 播放器控制 UI 的小变更：不新增 route、不修改顶层目的地、不改变 ADR-0006 导航状态边界、不改变 `AppRoute.Player(ref, resume)` 路由参数契约、不改变播放器公共 API 或 mpv backend 边界。
+
+已完成范围：
+
+- `PlatformPlayerSurfaceContent` 的 desktop actual 继续创建 `DesktopPlayerOverlayWindow` 承载控制 overlay，但 overlay 同步范围从主窗口客户区改为 `VideoPlayerUi` 页面 bounds。
+- `AppRoute.Player` 不再跳过 `YanamixNavigationScaffold` 的内容 padding；播放器仍隐藏顶层导航，但保留 app-shell 统一返回浮层与 desktop 窗口控制顶部安全区。（已废弃 / Superseded by v1.57：播放器区域不得覆盖横屏侧边栏，因此 Player 路由保持顶层导航可见。）
+- 保留既有透明 overlay 调研和历史记录；当前 v1.56 只收窄 overlay 覆盖范围，不取消控制层 overlay。
+- 本次未新增超时、长度上限、条数上限、重试上限、截断、降级或静默回退逻辑。
+
+验证：
+
+- Windows Gradle 命令：
+  ```powershell
+  .\gradlew.bat :shared:video-player:video-player-ui:allTests :shared:app-shell:allTests :app:desktop:compileKotlin
+  ```
+- 结果：`BUILD SUCCESSFUL`。
+
+证据：
+
+- desktop player page area：`shared/video-player/video-player-ui/src/desktopMain/kotlin/me/paxton/yanamix/videoplayer/ui/DesktopPlayerSurfaceContent.kt`
+- app-shell player padding：`shared/app-shell/src/commonMain/kotlin/me/paxton/yanamix/appshell/App.kt`
+- fix report：`docs/fix-reports/stage-8-player-inline-page-region.md`
+
+<!-- v1.57: 记录播放器区域不得覆盖横屏侧边栏。 -->
+##### v1.57（2026-06-23）
+
+状态：用户补充播放器区域不覆盖侧边栏。该变更延续 v1.56 的页面内播放器方案，属于 P5 播放器控制 UI 的小变更：不新增 route、不修改顶层目的地、不改变 ADR-0006 导航状态边界、不改变播放器公共 API 或 mpv backend 边界。
+
+已完成范围：
+
+- `AppRoute.Player` 不再隐藏顶层导航；横屏侧边栏保持由 `YanamixNavigationScaffold` 渲染，播放器页面内容区位于侧边栏右侧。
+- `PlatformPlayerSurfaceContent` 继续用页面内容区 `boundsInWindow()` 同步 `DesktopPlayerOverlayWindow`，控制组件仍是透明 overlay 叠加在视频区域内，不扩展到侧边栏。
+- 本次未新增超时、长度上限、条数上限、重试上限、截断、降级或静默回退逻辑。
+
+验证：
+
+- Windows Gradle 命令：
+  ```powershell
+  .\gradlew.bat :shared:video-player:video-player-ui:allTests :shared:app-shell:allTests :app:desktop:compileKotlin
+  ```
+- 结果：`BUILD SUCCESSFUL`。
+
+证据：
+
+- app-shell player navigation visibility：`shared/app-shell/src/commonMain/kotlin/me/paxton/yanamix/appshell/App.kt`
+- desktop player page area：`shared/video-player/video-player-ui/src/desktopMain/kotlin/me/paxton/yanamix/videoplayer/ui/DesktopPlayerSurfaceContent.kt`
+- fix report：`docs/fix-reports/stage-8-player-inline-page-region.md`
 
 <!-- v1.31: 记录服务器管理页短加载防闪与竖屏标题高度对齐。 -->
 ##### v1.31（2026-06-17）
@@ -1687,6 +1740,8 @@ $env:PATH = "${env:JAVA_HOME}\bin;$env:PATH"
 
 | Date | Version | Change | Reason |
 |---|---|---|---|
+| 2026-06-23 | v1.57 | Desktop 播放器区域不覆盖横屏侧边栏；`AppRoute.Player` 保持顶层导航可见，播放器视频 surface 与透明 overlay 均限制在侧边栏右侧的页面内容区 | 用户补充播放器区域不覆盖侧边栏；该变更延续 v1.56 的页面内播放器与透明 overlay 方案，只修正导航占位边界 |
+| 2026-06-23 | v1.56 | Desktop 播放器进入时先不做播放器独占整窗，改为只加载到应用页面区域；控制组件仍使用透明 overlay 叠加，但 overlay bounds 跟随播放器页面区域，并让 `AppRoute.Player` 遵守 app-shell 返回浮层与窗口控制安全区 | 用户要求进入播放器时保持应用边缘缩放、窗口控制组件、窗口拖拽和页面返回按钮均生效，并补充播放器控制组件仍然使用叠加方案；该变更只调整播放器呈现范围，不改变 route、导航状态、模块边界或播放器 API |
 | 2026-06-22 | v1.55 | 修复 `AppNavigationState.goBack()` 使用 `removeLast()` 在 Android runtime 触发崩溃的问题 | 用户提供 logcat 证明页面内返回和系统返回均崩在 `goBack()`；Android 字节码中 `removeLast()` 解析为 `java/util/List.removeLast()`，改为 `removeAt(lastIndex)` 并用字节码检查验证 |
 | 2026-06-22 | v1.54 | 修复 Android 系统返回键未接入 app-shell 返回栈导致返回崩溃/异常退出的问题 | 用户反馈 Android 端任意页面点击返回按钮应用崩溃；通过 app 入口注入 `BackHandler`，由 `AppNavigationState` 统一消费 push 页面返回，见 `docs/fix-reports/stage-8-android-system-back.md` |
 | 2026-06-22 | v1.53 | 修正媒体库分类浏览页卡片与返回布局：全部/下钻仅显示电影和剧集，类型/文件夹卡片复用媒体库竖向卡片并使用服务器图片，删除页面内自建返回按钮 | 用户实跑反馈全部、类型、文件夹及下钻页面需与媒体库页面卡片和返回入口保持一致 |

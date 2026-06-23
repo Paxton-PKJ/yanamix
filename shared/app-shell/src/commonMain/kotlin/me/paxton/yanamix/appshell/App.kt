@@ -316,7 +316,7 @@ private fun AppShell(
         }
     }
 
-    val showNavigation = currentRoute !is AppRoute.Splash && currentRoute !is AppRoute.Player
+    val showNavigation = currentRoute !is AppRoute.Splash
     val navigationItems = appNavigationItems(currentRoute)
     val compactNavigationItems = navigationItems.filter { item ->
         item.id == NavId.ServerManagement ||
@@ -348,7 +348,6 @@ private fun AppShell(
         ) { padding ->
             Box(modifier = Modifier.fillMaxSize()) {
                 // 媒体库和详情页直接拿到 scaffold 内边距自行决定如何应用：hero / 背景铺满
-                // 播放器路由填满整个窗口客户区（不应用 padding）
                 // 非侧边栏区域、顶到应用边框，正文再补回安全内边距。其余页面沿用统一的 padding 包裹。
                 val contentModifier = when (currentRoute) {
                     is AppRoute.Library,
@@ -356,7 +355,6 @@ private fun AppShell(
                     is AppRoute.PersonDetails,
                     is AppRoute.LibraryBrowse,
                     is AppRoute.MediaList,
-                    is AppRoute.Player,
                     -> Modifier.fillMaxSize()
                     else -> Modifier.fillMaxSize().padding(padding)
                 }

@@ -32,7 +32,7 @@ import me.paxton.yanamix.videoplayer.api.SelectedTrackState
  * 平台特定的播放器 Surface 内容实现
  *
  * - Android 端：使用 Box { SurfaceView + PlayerOverlayContent } 叠加布局
- * - 桌面端：暂时保持分栏布局（Step 3 才改为透明 overlay 窗口）
+ * - 桌面端：mpv child window 留在应用页面区域，控制层用透明 overlay 叠加并跟随页面 bounds
  */
 @Composable
 internal expect fun PlatformPlayerSurfaceContent(
