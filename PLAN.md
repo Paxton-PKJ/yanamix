@@ -415,41 +415,46 @@ Box(modifier = Modifier.fillMaxSize()) {
 
 ---
 
-### Step 2：提取共享控件组合到 commonMain
+### Step 2：提取共享控件组合到 commonMain ✅
 
-**新建**：`shared/video-player/video-player-ui/src/commonMain/../ui/PlayerOverlayContent.kt`
+**目标**：从现有播放器 UI 提取控件到 commonMain，为桌面透明 overlay 和 Android 叠加布局做准备。
 
-从现有 `PlayerUiPlaceholder.kt` 的 `PlayerSurfaceContent` 提取：
+**执行状态**：✅ 已完成
 
-- `PlaybackStateBanner`
-- `TimelineControl`
-- `ControlRow`
-- `MediaSelectSheet` 入口
+**新建文件**：
 
-组装为 `PlayerOverlayContent` 可组合函数：
+1. `shared/video-player/video-player-ui/src/commonMain/.../PlayerOverlayContent.kt`
+   - 提取 `PlaybackStateBanner`、`TimelineControl`、`ControlRow`
+   - 改为全屏 Box 布局，底部渐变背景条
+   - 文字改为白色，适配深色视频背景
 
-```kotlin
-@Composable
-fun PlayerOverlayContent(
-    state: PlayerState,           // 调用者 collect
-    position: PlayerPosition,     // 调用者 collect
-    onCommand: (PlayerCommand) -> Unit,  // 不直接持有 player
-    media: PlayerMedia,
-    // ... 其他 callbacks ...
-    modifier: Modifier = Modifier,
-)
-```
+2. `shared/video-player/video-player-ui/src/androidMain/.../AndroidPlayerSurfaceContent.kt`
+   - Android 端使用 `Box { SurfaceView + PlayerOverlayContent }` 叠加布局
+   - SurfaceView 自然支持 Compose 上层叠加
+
+3. `shared/video-player/video-player-ui/src/desktopMain/.../DesktopPlayerSurfaceContent.kt`
+   - 桌面端暂时保持分栏布局（上方视频，下方控件）
+   - Step 3 才改为透明 overlay 窗口
+
+**修改文件**：
+
+1. `shared/video-player/video-player-ui/src/commonMain/.../PlayerUiPlaceholder.kt`
+   - 添加 `PlatformPlayerSurfaceContent` expect 声明
+   - 清理已迁移到 `PlayerOverlayContent` 的辅助函数
+   - 简化为事件处理 + 平台路由
+
+**构建验证**：✅ BUILD SUCCESSFUL in 40s, 98 actionable tasks
 
 **职责划分**：
 
-- `PlayerOverlayContent` 只依赖 `shared/ui/adaptive` 提供的 commonMain local（`LocalOrientationUi` / `LocalAdaptiveLayoutSize`），不读取桌面端 specific 的 local
-- 调用者负责 `val state by player.state.collectAsState()`，避免内部绑定 `MediaPlayer` 实例（更易测试、更易 preview）
-- 布局改为：全屏 Box，控件底部对齐 + 半透明渐变背景条。顶部居中保留 `PlaybackStateBanner`
+- `PlayerOverlayContent`：纯 UI 展示，不持有 MediaPlayer，只接收 state/position
+- `PlatformPlayerSurfaceContent`：平台特定布局实现
+- `VideoPlayerUi`：事件处理和状态管理
 
-**`PlayerSurfaceContent`** **提取后**：
+**后续工作（Step 3）**：
 
-- 桌面端变为只包含 `PlayerSurfaceHost(player, onError, modifier)`，不再包含控件
-- Android 端保留 `Box { AndroidView(SurfaceView) + PlayerOverlayContent(...) }` 结构
+- 桌面端创建透明 overlay 窗口
+- 实现 owned 关系、WndProc 同步、热区穿透
 
 ---
 
