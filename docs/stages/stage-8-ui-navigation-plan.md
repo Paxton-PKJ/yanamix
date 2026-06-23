@@ -116,22 +116,12 @@ Stage 8 当前有效计划是：在 `docs/architecture/01-navigation-map.md` 已
 
 #### 5.1 执行留痕
 
-##### v1.2（2026-06-15）
+<!-- v1.61: 详细执行留痕已迁移到 docs/stages/stage-8-ui-navigation-history.md；本计划只保留版本号与日期索引。 -->
+详细留痕见：`docs/stages/stage-8-ui-navigation-history.md`。
 
-状态：P0 文档与契约校准已完成。
-
-已完成范围：
-
-- adaptive UI 架构文档已存在，并补齐 `WindowSizeClass`、`LayoutProfile`、`InputMode`、`UiFormFactor`、`LocalIsTv` 与现有 adaptive 代码的迁移关系。
-- wrapper 命名决策为继续沿用 `Yanamix*`，不迁移到 `App*`，因此无需新增 ADR。
-- 已扫描裸 Material3 交互组件、业务 `.clickable` 与业务 Lazy 使用点，并形成 P1-P5 迁移清单。
-- 当前 Stage 8 只调整导航视觉壳和 adaptive 呈现，不修改 route key、route 参数或顶层目的地契约；如后续接入缓存 route，必须先更新导航地图并重新判断 ADR 需求。
-
-证据：
-
-- P0 校准结果记录：`docs/stages/stage-8-p0-document-contract-calibration.md`
-- adaptive UI 架构文档：`docs/architecture/03-adaptive-ui.md`
-- 导航地图：`docs/architecture/01-navigation-map.md`
+| Version | Date |
+|---|---|
+| v1.2 | 2026-06-15 |
 
 ### 5.2 P1：Material3 foundation wrapper 完整化
 
@@ -151,29 +141,12 @@ Stage 8 当前有效计划是：在 `docs/architecture/01-navigation-map.md` 已
 
 #### 5.2 执行留痕
 
-<!-- v1.4: 记录 P1 foundation wrapper 完整化实现结果与验证证据。 -->
-##### v1.4（2026-06-15）
+<!-- v1.61: 详细执行留痕已迁移到 docs/stages/stage-8-ui-navigation-history.md；本计划只保留版本号与日期索引。 -->
+详细留痕见：`docs/stages/stage-8-ui-navigation-history.md`。
 
-状态：P1 Material3 foundation wrapper 完整化已完成。范围限定为 foundation 设计系统 API，不在 P1 直接重构 feature / app-shell / video-player-ui 页面调用点；P0 迁移清单中的业务调用收口继续按 P3 / P4 / P5 执行。
-
-已完成范围：
-
-- 扩展 `YanamixButton` 系列：补齐 primary、tonal、text、icon button 入口。
-- 新增 `YanamixActionSurface` 与 `YanamixSurfaceContainer`，集中承载 click、enabled、role、语义描述与后续 focus 入口。
-- 新增 `YanamixTextField`、`YanamixDialog`、`YanamixModalSheet` 与 `YanamixDialogActions`。
-- 新增 `YanamixListItem`、`YanamixSettingsRow`、`YanamixSwitchRow`、`YanamixSelectionRow`。
-- 新增 `YanamixSegmentedControl`。
-- 新增 `YanamixList`、`YanamixMediaRail`、`YanamixMediaGrid`，为后续业务 Lazy 列表 / 横排 / 网格迁移提供统一 wrapper。
-
-验证：
-
-- Windows Gradle 命令：`.\gradlew.bat :shared:ui:foundation:allTests`，结果：`BUILD SUCCESSFUL`。
-- 边界扫描：`rg -n "me\.paxton\.yanamix\.(feature|data|datasource|playback|platform)" shared\ui\foundation\src\commonMain\kotlin` 无匹配，确认 foundation 未新增 feature、data、datasource、playback 或 platform 依赖。
-- 本轮未新增内容长度截断、条数上限、固定超时、重试上限、静默回退或降级逻辑。
-
-证据：
-
-- foundation wrapper API：`shared/ui/foundation/src/commonMain/kotlin/me/paxton/yanamix/ui/foundation/component/`
+| Version | Date |
+|---|---|
+| v1.4 | 2026-06-15 |
 
 ### 5.3 P2：adaptive 输入模式与形态模型
 
@@ -195,60 +168,13 @@ Stage 8 当前有效计划是：在 `docs/architecture/01-navigation-map.md` 已
 
 #### 5.3 执行留痕
 
-<!-- v1.5: 记录 P2 adaptive 输入模式与形态模型实现结果与验证证据。 -->
-##### v1.5（2026-06-15）
+<!-- v1.61: 详细执行留痕已迁移到 docs/stages/stage-8-ui-navigation-history.md；本计划只保留版本号与日期索引。 -->
+详细留痕见：`docs/stages/stage-8-ui-navigation-history.md`。
 
-状态：P2 adaptive 输入模式与形态模型已完成。范围限定为 P2 模型、CompositionLocal、入口注入和 Diagnostics 可观测项；导航 shell 视觉重构仍按 P3 执行。
-
-已完成范围：
-
-- 新增 `InputMode.Touch` / `Pointer` / `Remote`，并保留 `InputProfile` 作为兼容别名。
-- 新增 `UiFormFactor.Handheld` / `Tablet` / `Desktop` / `Tv`。
-- 新增 `AdaptiveLayoutSize`、`OrientationUi` 以及 `LocalInputMode`、`LocalAdaptiveLayoutSize`、`LocalUiFormFactor`、`LocalIsTv`、`LocalOrientationUi`。
-- `YanamixApp` 增加 `inputMode` 与 `uiFormFactor` 注入参数；Android mobile 注入 `Touch` / `Handheld`，desktop 注入 `Pointer` / `Desktop`，Android TV 注入 `Remote` / `Tv`。
-- Diagnostics 展示当前 window size、layout profile、input mode、layout size、form factor、TV 形态与导航形态。
-
-验证：
-
-- Windows Gradle 命令：
-  ```powershell
-  .\gradlew.bat :shared:ui:adaptive:allTests :shared:feature:diagnostics:allTests :shared:app-shell:allTests
-  .\gradlew.bat :app:android-mobile:compileDebugKotlin :app:android-tv:compileDebugKotlin :app:desktop:compileKotlin
-  ```
-  结果：均 `BUILD SUCCESSFUL`。
-- 边界扫描：`rg -n "InputProfile.Touch\\)|AdaptiveScaffold\\(inputProfile|LocalInputProfile provides" shared\app-shell shared\ui\adaptive app` 无匹配，确认 app-shell 不再固定注入 `InputProfile.Touch`。
-- 本轮未新增内容长度截断、条数上限、固定超时、重试上限、静默回退或降级逻辑。
-
-证据：
-
-- adaptive 模型与 CompositionLocal：`shared/ui/adaptive/src/commonMain/kotlin/me/paxton/yanamix/ui/adaptive/`
-- 入口注入：`shared/app-shell/src/commonMain/kotlin/me/paxton/yanamix/appshell/App.kt`
-- Diagnostics 可观测：`shared/feature/diagnostics/src/commonMain/kotlin/me/paxton/yanamix/feature/diagnostics/DiagnosticsScreen.kt`
-
-##### v1.12（2026-06-16）
-
-状态：补充 Android 方向切换布局更新行为。用户要求 Android 端屏幕方向切换时不重新加载内容，只更新布局；该变更属于 Android app 入口与 adaptive 布局契约补充，不改变 route、导航状态模型或 feature 模块边界。
-
-已完成范围：
-
-- Android mobile `MainActivity` 在 manifest 中声明处理 `orientation`、`screenLayout`、`screenSize`、`keyboardHidden` 配置变化。
-- Android TV `MainActivity` 同步声明相同配置变化处理，保持 Android 入口行为一致。
-- 方向切换后保留当前 Activity 与 Compose 内容树，`AdaptiveScaffold` 继续通过窗口尺寸变化重新计算 `WindowSizeClass` 与 `OrientationUi`，从而只更新布局。
-- 本次未新增超时、长度上限、条数上限、重试上限、截断、降级或静默回退逻辑。
-
-验证：
-
-- Windows Gradle 命令：
-  ```powershell
-  .\gradlew.bat :app:android-mobile:compileDebugKotlin :app:android-tv:compileDebugKotlin
-  .\gradlew.bat :app:android-mobile:processDebugMainManifest :app:android-tv:processDebugMainManifest
-  ```
-  结果：均 `BUILD SUCCESSFUL`。
-
-证据：
-
-- Android mobile manifest：`app/android-mobile/src/main/AndroidManifest.xml`
-- Android TV manifest：`app/android-tv/src/main/AndroidManifest.xml`
+| Version | Date |
+|---|---|
+| v1.5 | 2026-06-15 |
+| v1.12 | 2026-06-16 |
 
 ### 5.4 P3：导航 shell 重构
 
@@ -309,742 +235,39 @@ Stage 8 当前有效计划是：在 `docs/architecture/01-navigation-map.md` 已
 
 #### 5.4 执行留痕
 
-<!-- v1.8: 修正横屏侧边栏收起/展开说明：Rail/Side 不再表示两套侧栏组件，而是同一个左侧栏的默认收起/展开状态。 -->
-<!-- v1.6: 记录 P3 导航 shell 重构实现结果与验证证据。 -->
-##### v1.6（2026-06-15）
-
-状态：P3 导航 shell 重构已完成。范围限定为导航视觉壳、adaptive 导航布局切换、push 页面统一返回入口和无服务器空态；未新增 route，未修改 `ServerManagement` / `Library` / `Search` / `Settings` 顶层 tab 语义，也未替换 ADR-0006 的 app-shell 自有导航状态。
-
-已完成范围：
-
-- 新增 `YanamixNavigationScaffold`、`YanamixNavigationItem`、`YanamixNavigationLayout` 与 `YanamixNavigationPlacement`，将底部导航、横屏左侧栏和竖屏完整抽屉收口到 foundation wrapper。
-- `shared/app-shell` 按 `OrientationUi` 与 `AdaptiveLayoutSize` 选择底部导航或横屏左侧栏；`Rail` / `Side` 只决定横屏左侧栏的默认收起 / 展开状态。
-- 竖屏底部导航只显示服务器、媒体库、缓存占位；竖屏顶部展开按钮打开完整导航抽屉，包含搜索、服务器、媒体库、缓存占位和设置。
-- 横屏侧边栏顶部提供固定展开 / 收起按钮；展开时显示完整侧边栏，收起时保留左侧栏并仅显示图标，不打开抽屉、不覆盖内容区。
-- 缓存入口保持显式禁用占位，不新增 `AppRoute.Cache`，点击不触发导航。
-- `Details` / `Player` / `Diagnostics` 由 shell 提供统一返回 affordance。
-- `Library` / `Search` 在无 active server 时展示明确空态，并提供进入服务器管理的操作。
-
-验证：
-
-- Windows Gradle 命令：
-  ```powershell
-  .\gradlew.bat :shared:ui:foundation:allTests :shared:app-shell:allTests
-  .\gradlew.bat :app:android-mobile:compileDebugKotlin :app:android-tv:compileDebugKotlin :app:desktop:compileKotlin
-  ```
-  结果：均 `BUILD SUCCESSFUL`。
-- 边界扫描：`rg -n "NavigationBar|NavigationBarItem|AppNavigationBar|YanamixNavigationScaffold" shared\app-shell shared\ui\foundation` 显示 app-shell 只引用 `YanamixNavigationScaffold`，裸 Material3 导航组件仅存在于 foundation wrapper。
-- 本轮未新增 route key、route 参数、顶层目的地、内容长度截断、条数上限、固定超时、重试上限、静默回退或降级逻辑。
-
-证据：
-
-- navigation wrapper：`shared/ui/foundation/src/commonMain/kotlin/me/paxton/yanamix/ui/foundation/component/YanamixNavigationScaffold.kt`
-- app-shell 导航：`shared/app-shell/src/commonMain/kotlin/me/paxton/yanamix/appshell/navigation/`
-
-##### v1.7（2026-06-15）
-
-状态：补充 P3 横屏侧边栏顶部展开 / 收起按钮实现记录。用户指出 P3 交付遗漏侧边栏展开按钮。
-
-已完成范围：
-
-- 横屏侧边栏顶部增加固定展开 / 收起按钮。
-- 点击展开按钮时，侧边栏从收起状态（仅图标）切换为展开状态（完整标签）。
-- 点击收起按钮时，侧边栏从展开状态切换为收起状态，仅保留图标，不打开抽屉、不覆盖内容区。
-- 该修正补齐 `docs/architecture/03-adaptive-ui.md` 的横屏侧边栏顶部固定展开按钮要求。
-
-验证：
-
-- Windows Gradle 命令：
-  ```powershell
-  .\gradlew.bat :shared:ui:foundation:allTests :shared:app-shell:allTests
-  ```
-  结果：`BUILD SUCCESSFUL`。
-
-证据：
-
-- navigation scaffold：`shared/ui/foundation/src/commonMain/kotlin/me/paxton/yanamix/ui/foundation/component/YanamixNavigationScaffold.kt`
-- app-shell 导航状态：`shared/app-shell/src/commonMain/kotlin/me/paxton/yanamix/appshell/navigation/`
-
-##### v1.8（2026-06-15）
-
-状态：修正 P3 横屏侧边栏收起 / 展开实现记录。用户指出收起侧边栏行为被误实现为错误布局。
-
-已完成范围：
-
-- 修正文档描述：`NavigationRail` / `Side` 不再表示两套独立的侧栏组件。
-- 明确横屏左侧栏是同一个组件的两种状态：展开状态显示完整标签，收起状态仅显示图标。
-- 收起后左侧栏仍保留在左侧，内容区继续在右侧，不打开抽屉覆盖。
-- 本次只修正文档描述和实现理解，不改变代码逻辑（代码已按正确理解实现）。
-
-验证：
-
-- 本次为文档修正，无需重新构建。
-
-证据：
-
-- 修正后的文档描述：本文件 5.4 节 v1.6 记录
-
-##### v1.9（2026-06-16）
-
-状态：补充 desktop 应用内窗口控制。参考 Animeko 的应用内窗口控制方向，改为隐藏系统原生标题栏，并通过 app-shell 可选标题栏槽位嵌入 Compose 标题栏、拖拽区和窗口控制按钮；不新增 route、不改变导航状态模型。
-
-已完成范围：
-
-- desktop 入口隐藏系统原生标题栏。
-- app-shell 增加可选标题栏槽位 `windowTitleBar`。
-- desktop 入口传入自绘标题栏：包含应用名称、窗口控制按钮（最小化、最大化/还原、关闭）。
-- 窗口控制按钮使用 Compose 实现，调用 desktop window API 执行最小化、最大化、关闭操作。
-- 标题栏与控制按钮实现限定在 `app/desktop` 与 app-shell 的 `windowTitleBar` 槽位，不把 desktop window API 泄漏到 feature。
-
-验证：
-
-- Windows Gradle 命令：
-  ```powershell
-  .\gradlew.bat :app:desktop:compileKotlin
-  .\gradlew.bat :shared:app-shell:allTests
-  ```
-  结果：均 `BUILD SUCCESSFUL`。
-
-证据：
-
-- desktop 窗口控制修复记录：`docs/fix-reports/stage-8-desktop-embedded-titlebar.md`
-- desktop 入口实现：`app/desktop/src/main/kotlin/me/paxton/yanamix/main.kt`
-- app-shell 标题栏槽位：`shared/app-shell/src/commonMain/kotlin/me/paxton/yanamix/appshell/App.kt`
-
-##### v1.10（2026-06-16）
-
-状态：修正 desktop 窗口控制呈现。用户指出顶部显眼类标题栏不需要，侧边栏和页面区域应直接覆盖完整 y 轴，并要求控制组件使用系统风格。
-
-已完成范围：
-
-- 移除顶部整条标题栏与 app-shell 顶部高度占位。
-- 改为在应用 UI 右上角叠加 Windows 系统图标字体风格的最小化、最大化/还原、关闭控制。
-- 侧边栏与页面内容从 y=0 开始铺满窗口，覆盖完整 y 轴。
-- 窗口控制实现继续只落在 `app/desktop` 与 app-shell 的 `windowOverlay` 可选覆盖层槽位，不把 desktop window API 泄漏到 feature。
-
-验证：
-
-- Windows Gradle 命令：
-  ```powershell
-  .\gradlew.bat :app:desktop:compileKotlin
-  .\gradlew.bat :shared:app-shell:allTests
-  ```
-  结果：均 `BUILD SUCCESSFUL`。
-
-证据：
-
-- desktop 入口实现：`app/desktop/src/main/kotlin/me/paxton/yanamix/main.kt`
-- app-shell 覆盖层槽位：`shared/app-shell/src/commonMain/kotlin/me/paxton/yanamix/appshell/App.kt`
-
-##### v1.11（2026-06-16）
-
-状态：补充 desktop 顶部透明窗口拖拽区。用户确认标题与控制组件效果正确后要求增加窗口可拖拽区域；该变更只影响 desktop 窗口壳。
-
-已完成范围：
-
-- desktop 入口在顶部叠加透明窗口拖拽区，用于无标题栏窗口移动。
-- 拖拽区覆盖顶部区域，不遮挡窗口控制按钮和侧边栏展开/收起按钮。
-- 拖拽实现调用 desktop window API，限定在 `app/desktop`，不改变 app-shell / feature 的平台边界。
-- 保持 v1.10 的右上角控制覆盖层和完整 y 轴布局。
-
-验证：
-
-- Windows Gradle 命令：
-  ```powershell
-  .\gradlew.bat :app:desktop:compileKotlin
-  ```
-  结果：`BUILD SUCCESSFUL`。
-
-证据：
-
-- desktop 入口实现：`app/desktop/src/main/kotlin/me/paxton/yanamix/main.kt`
-
-##### v1.13（2026-06-16）
-
-状态：修正竖屏 Android 导航呈现。用户要求竖屏 UI 安卓端侧边栏展开不能覆盖全屏，并取消竖屏 UI 安卓端标题栏；该变更只调整导航 shell 呈现，不新增 route、不改变顶层目的地、不改变 ADR-0006 导航状态边界。
-
-已完成范围：
-
-- `YanamixNavigationScaffold` 的竖屏 `Bottom` 布局移除 `TopAppBar` 标题栏。
-- 竖屏普通页面保留左上角浮层导航按钮；push 页面保留左上角浮层返回按钮。
-- 竖屏导航展开改为复用定宽 `SideNavigation` 面板，不再使用 Material3 `ModalNavigationDrawer` 的全屏覆盖式呈现。
-- 展开面板内仍保留搜索、服务器、媒体库、缓存占位和设置入口。
-- 本次未新增超时、长度上限、条数上限、重试上限、截断、降级或静默回退逻辑。
-
-验证：
-
-- Windows Gradle 命令：
-  ```powershell
-  .\gradlew.bat :shared:ui:foundation:allTests :shared:app-shell:allTests :app:android-mobile:compileDebugKotlin
-  .\gradlew.bat :app:android-tv:compileDebugKotlin
-  ```
-  结果：均 `BUILD SUCCESSFUL`。
-
-证据：
-
-- navigation wrapper：`shared/ui/foundation/src/commonMain/kotlin/me/paxton/yanamix/ui/foundation/component/YanamixNavigationScaffold.kt`
-- adaptive UI 文档：`docs/architecture/03-adaptive-ui.md`
-
-##### v1.14（2026-06-16）
-
-状态：补充侧边栏按钮与展开 / 收起动画。用户要求竖屏 UI 侧边栏展开按钮悬浮显示在左上角，展开侧边栏时和侧边栏融合，并为竖屏 UI 与横屏 UI 的侧边栏展开 / 收起添加过渡动画；该变更只调整导航 shell 视觉呈现，不新增 route、不改变顶层目的地、不改变 ADR-0006 导航状态边界。
-
-已完成范围：
-
-- 竖屏导航按钮继续悬浮在左上角；展开定宽侧边栏时，按钮位置由侧边栏顶部的展开 / 收起控制承接，避免视觉上消失。
-- 竖屏定宽侧边栏出现 / 退出增加滑入滑出与淡入淡出过渡。
-- 横屏侧边栏展开 / 收起增加宽度与内容尺寸过渡。
-- 动画使用 Compose 默认动画规格，未新增硬编码动画时长。
-- 本次未新增超时、长度上限、条数上限、重试上限、截断、降级或静默回退逻辑。
-
-验证：
-
-- Windows Gradle 命令：
-  ```powershell
-  .\gradlew.bat :shared:ui:foundation:allTests :shared:app-shell:allTests :app:android-mobile:compileDebugKotlin :app:android-tv:compileDebugKotlin
-  ```
-  结果：`BUILD SUCCESSFUL`。构建仍输出既有 Skiko 版本兼容 warning，本轮未处理该既有依赖告警。
-
-证据：
-
-- navigation wrapper：`shared/ui/foundation/src/commonMain/kotlin/me/paxton/yanamix/ui/foundation/component/YanamixNavigationScaffold.kt`
-- adaptive UI 文档：`docs/architecture/03-adaptive-ui.md`
-
-##### v1.15（2026-06-16）
-
-状态：修正竖屏标题避让与横屏侧边栏展开瞬间文本换行。用户要求任意页面的竖屏 UI 标题不能与侧边栏展开按钮重合，并修复横屏 UI 侧边栏展开时出现一瞬间文本从竖排到横排切换的问题；该变更只调整 navigation scaffold 的内容 padding 与侧边栏标签显示时机，不新增 route、不改变顶层目的地、不改变 ADR-0006 导航状态边界。横屏标签“宽度过渡完成后再显示”的实现方案已废弃 / Superseded by v1.16。
-
-已完成范围：
-
-- 竖屏 `Bottom` 布局在存在左上角浮层导航 / 返回按钮时，为页面内容追加顶部安全 padding；页面标题统一通过 app-shell 内容容器避让按钮，不要求每个 feature 页面自行加间距。
-- 横屏侧边栏展开 / 收起仍使用宽度过渡；展开过程中先保持图标态，待侧边栏达到展开宽度后再渲染完整标签，避免标签在窄宽度下被挤压成竖排。
-- 竖屏定宽侧边栏展开、横屏侧边栏宽度动画和既有导航契约保持不变。
-- 本次未新增超时、长度上限、条数上限、重试上限、截断、降级或静默回退逻辑。
-
-验证：
-
-- Windows Gradle 命令：
-  ```powershell
-  .\gradlew.bat :shared:ui:foundation:allTests :shared:app-shell:allTests :app:android-mobile:compileDebugKotlin :app:android-tv:compileDebugKotlin
-  ```
-  结果：`BUILD SUCCESSFUL`。构建仍输出既有 Skiko 版本兼容 warning，本轮未处理该既有依赖告警。
-
-证据：
-
-- navigation wrapper：`shared/ui/foundation/src/commonMain/kotlin/me/paxton/yanamix/ui/foundation/component/YanamixNavigationScaffold.kt`
-- adaptive UI 文档：`docs/architecture/03-adaptive-ui.md`
-
-##### v1.16（2026-06-16）
-
-状态：调整横屏侧边栏展开文字动画。用户要求横屏 UI 侧边栏展开的文本动画效果是保持横排文字，但随着侧边栏宽度扩大逐渐伸出完整文本；该变更替代 v1.15 中“宽度过渡完成后再显示完整标签”的方案，只调整标签渲染方式，不新增 route、不改变顶层目的地、不改变 ADR-0006 导航状态边界。
-
-已完成范围：
-
-- 横屏侧边栏展开时立即渲染完整标签内容，但标签文本设置为单行、不换行，并使用裁剪溢出。
-- 侧边栏宽度动画过程中，文本始终保持横排，由当前侧边栏宽度裁剪，随宽度扩大逐步露出完整文本。
-- 底部导航标签保持原有多行能力，避免竖屏底部导航受横屏侧边栏动画策略影响。
-- 本次未新增超时、长度上限、条数上限、重试上限、截断、降级或静默回退逻辑。
-
-验证：
-
-- Windows Gradle 命令：
-  ```powershell
-  .\gradlew.bat :shared:ui:foundation:allTests :shared:app-shell:allTests :app:android-mobile:compileDebugKotlin :app:android-tv:compileDebugKotlin
-  ```
-  结果：`BUILD SUCCESSFUL`。构建仍输出既有 Skiko 版本兼容 warning，本轮未处理该既有依赖告警。
-
-证据：
-
-- navigation wrapper：`shared/ui/foundation/src/commonMain/kotlin/me/paxton/yanamix/ui/foundation/component/YanamixNavigationScaffold.kt`
-- adaptive UI 文档：`docs/architecture/03-adaptive-ui.md`
-
-##### v1.17（2026-06-16）
-
-状态：补充横屏侧边栏收起动画与图标稳定性。用户要求横屏 UI 收起动画也要做横排文本的逐渐收入，同时修复收起时图标会弹跳一下的问题；该变更只调整侧边栏收起过渡期间的内容态与收起态图标对齐方式，不新增 route、不改变顶层目的地、不改变 ADR-0006 导航状态边界。收起态图标“起点对齐”方案已废弃 / Superseded by v1.18。
-
-已完成范围：
-
-- 横屏侧边栏收起宽度动画期间继续使用展开态条目内容，标签保持单行横排并随当前宽度裁剪，从而随侧边栏宽度缩小逐步收入。
-- 宽度动画完成后再切回收起态图标条目，避免收起开始时文本立即消失。
-- 收起态图标改为与展开态条目的图标起点对齐，不再在收起过程中按侧边栏当前宽度居中移动，避免视觉弹跳。
-- 本次未新增超时、长度上限、条数上限、重试上限、截断、降级或静默回退逻辑。
-
-验证：
-
-- Windows Gradle 命令：
-  ```powershell
-  .\gradlew.bat :shared:ui:foundation:allTests :shared:app-shell:allTests :app:android-mobile:compileDebugKotlin :app:android-tv:compileDebugKotlin
-  ```
-  结果：`BUILD SUCCESSFUL`。构建仍输出既有 Skiko 版本兼容 warning，本轮未处理该既有依赖告警。
-
-证据：
-
-- navigation wrapper：`shared/ui/foundation/src/commonMain/kotlin/me/paxton/yanamix/ui/foundation/component/YanamixNavigationScaffold.kt`
-- adaptive UI 文档：`docs/architecture/03-adaptive-ui.md`
-
-##### v1.18（2026-06-16）
-
-状态：调整侧边栏收起态图标位置。用户要求侧边栏图标位于按钮居中；该变更替代 v1.17 中收起态图标起点对齐方案，只调整收起态按钮内部图标对齐方式，不新增 route、不改变顶层目的地、不改变 ADR-0006 导航状态边界。
-
-已完成范围：
-
-- 收起态 `CollapsedNavigationSurface` 内部图标改为按钮中心对齐。
-- 横屏侧边栏展开 / 收起的宽度动画、横排标签裁剪收入，以及竖屏导航行为保持不变。
-- 本次未新增超时、长度上限、条数上限、重试上限、截断、降级或静默回退逻辑。
-
-验证：
-
-- Windows Gradle 命令：
-  ```powershell
-  .\gradlew.bat :shared:ui:foundation:allTests :shared:app-shell:allTests :app:android-mobile:compileDebugKotlin :app:android-tv:compileDebugKotlin
-  ```
-  结果：`BUILD SUCCESSFUL`。构建仍输出既有 Skiko 版本兼容 warning，本轮未处理该既有依赖告警。
-
-证据：
-
-- navigation wrapper：`shared/ui/foundation/src/commonMain/kotlin/me/paxton/yanamix/ui/foundation/component/YanamixNavigationScaffold.kt`
-- adaptive UI 文档：`docs/architecture/03-adaptive-ui.md`
-
-##### v1.19（2026-06-16）
-
-状态：补充横屏侧边栏图标随动画同步移动。用户建议收起侧边栏时图标同步移动到按钮居中位置，打开侧边栏时也同步移动；该变更只调整侧边栏条目内部布局和宽度动画进度映射，不新增 route、不改变顶层目的地、不改变 ADR-0006 导航状态边界。图标位置由当前侧边栏宽度计算的方案已废弃 / Superseded by v1.20。
-
-已完成范围：
-
-- 横屏侧边栏条目改为统一的内部布局，图标位置由当前侧边栏宽度计算，在展开态图标位置与收起态按钮中心之间插值移动。
-- 打开侧边栏时，图标从收起态按钮中心随宽度动画移动到展开态图标位置。
-- 收起侧边栏时，图标随宽度动画移动到按钮中心；横排标签继续随宽度缩小逐步收入。
-- 本次未新增超时、长度上限、条数上限、重试上限、截断、降级或静默回退逻辑。
-
-验证：
-
-- Windows Gradle 命令：
-  ```powershell
-  .\gradlew.bat :shared:ui:foundation:allTests :shared:app-shell:allTests :app:android-mobile:compileDebugKotlin :app:android-tv:compileDebugKotlin
-  ```
-  结果：`BUILD SUCCESSFUL`。构建仍输出既有 Skiko 版本兼容 warning，本轮未处理该既有依赖告警。
-
-证据：
-
-- navigation wrapper：`shared/ui/foundation/src/commonMain/kotlin/me/paxton/yanamix/ui/foundation/component/YanamixNavigationScaffold.kt`
-- adaptive UI 文档：`docs/architecture/03-adaptive-ui.md`
-
-##### v1.20（2026-06-16）
-
-状态：修正横屏侧边栏图标同步动画端点。用户明确要求展开时图标从原按钮中心位置同步略微左移到展开后位置，收起时图标从展开后位置同步右移到收起后按钮中心位置；该变更只修正图标插值端点，不新增 route、不改变顶层目的地、不改变 ADR-0006 导航状态边界。
-
-已完成范围：
-
-- 横屏侧边栏图标插值改为固定端点：收起态按钮中心使用收起宽度下的按钮中心，展开态使用展开后图标槽位中心。
-- 展开过程中图标从收起态按钮中心连续左移到展开态图标槽位；收起过程中图标从展开态图标槽位连续右移到收起态按钮中心。
-- 不再用当前侧边栏宽度重新计算收起态端点，避免图标在动画过程中先右移再左移或结束时弹跳。
-- 横排标签逐步露出 / 收入、收起完成后图标按钮居中、竖屏导航行为保持不变。
-- 本次未新增超时、长度上限、条数上限、重试上限、截断、降级或静默回退逻辑。
-
-验证：
-
-- Windows Gradle 命令：
-  ```powershell
-  .\gradlew.bat :shared:ui:foundation:allTests :shared:app-shell:allTests :app:android-mobile:compileDebugKotlin :app:android-tv:compileDebugKotlin
-  ```
-  结果：`BUILD SUCCESSFUL`。构建仍输出既有 Skiko 版本兼容 warning，本轮未处理该既有依赖告警。
-
-证据：
-
-- navigation wrapper：`shared/ui/foundation/src/commonMain/kotlin/me/paxton/yanamix/ui/foundation/component/YanamixNavigationScaffold.kt`
-- adaptive UI 文档：`docs/architecture/03-adaptive-ui.md`
-
-##### v1.21（2026-06-16）
-
-状态：补充侧边栏中段布局与竖屏展开关闭交互。用户要求侧边栏中段图标取消居中，并要求竖屏 UI 侧边栏展开时可以点击非侧边栏覆盖页面部分收起，以及在展开状态下向左滑动关闭；该变更只调整导航 shell 布局与交互，不新增 route、不改变顶层目的地、不改变 ADR-0006 导航状态边界。
-
-已完成范围：
-
-- 侧边栏中段入口不再由上下两个弹性留白垂直居中，改为紧跟顶部入口区排列。
-- 底部入口继续由弹性留白推到侧边栏底部，保持设置等底部入口位置稳定。
-- 竖屏 UI 侧边栏展开时，在侧边栏外的页面覆盖区增加点击关闭层，点击即可收起侧边栏。
-- 竖屏 UI 展开的侧边栏支持向左水平拖动关闭。
-- 本次未新增超时、长度上限、条数上限、重试上限、截断、降级或静默回退逻辑。
-
-验证：
-
-- Windows Gradle 命令：
-  ```powershell
-  .\gradlew.bat :shared:ui:foundation:allTests :shared:app-shell:allTests :app:android-mobile:compileDebugKotlin :app:android-tv:compileDebugKotlin
-  ```
-  结果：`BUILD SUCCESSFUL`。构建仍输出既有 Skiko 版本兼容 warning，本轮未处理该既有依赖告警。
-
-证据：
-
-- navigation wrapper：`shared/ui/foundation/src/commonMain/kotlin/me/paxton/yanamix/ui/foundation/component/YanamixNavigationScaffold.kt`
-- adaptive UI 文档：`docs/architecture/03-adaptive-ui.md`
-
-##### v1.22（2026-06-16）
-
-状态：细化竖屏侧边栏拖动关闭与外部点击层反馈。用户说明拖动关闭应支持长按保持，并按最后一段拖动方向决定关闭还是保持开启；点击非侧边栏区域关闭不应有焦点高亮和点击动画。该变更只调整竖屏侧边栏交互，不新增 route、不改变顶层目的地、不改变 ADR-0006 导航状态边界。
-
-已完成范围：
-
-- 竖屏侧边栏拖动时不再因为任意一次向左拖动立即关闭。
-- 拖动过程中可长按或停顿保持展开，只有手势结束时才根据最后一段水平拖动方向判定。
-- 最后一段水平拖动向左时关闭侧边栏；最后一段向右或没有水平拖动时保持展开。
-- 非侧边栏覆盖页面区域的点击关闭层改为 pointer input 处理，不使用 Material `Surface(onClick)`，避免焦点高亮、ripple 或点击动画。
-- 本次未新增超时、长度上限、条数上限、重试上限、截断、降级或静默回退逻辑。
-
-验证：
-
-- Windows Gradle 命令：
-  ```powershell
-  .\gradlew.bat :shared:ui:foundation:allTests :shared:app-shell:allTests :app:android-mobile:compileDebugKotlin :app:android-tv:compileDebugKotlin
-  ```
-  结果：`BUILD SUCCESSFUL`。构建仍输出既有 Skiko 版本兼容 warning，本轮未处理该既有依赖告警。
-
-证据：
-
-- navigation wrapper：`shared/ui/foundation/src/commonMain/kotlin/me/paxton/yanamix/ui/foundation/component/YanamixNavigationScaffold.kt`
-- adaptive UI 文档：`docs/architecture/03-adaptive-ui.md`
-
-##### v1.23（2026-06-16）
-
-状态：补充竖屏侧边栏拖动过程位置跟随。用户要求拖动过程中侧边栏要跟随；该变更只调整竖屏侧边栏拖动反馈，不新增 route、不改变顶层目的地、不改变 ADR-0006 导航状态边界。
-
-已完成范围：
-
-- 竖屏侧边栏展开后，水平拖动期间侧边栏按当前拖动偏移移动。
-- 拖动偏移限制在侧边栏自身宽度范围内，避免拖出自身几何范围或向右超过打开位置。
-- 松手时仍按最后一段水平拖动方向判定：最后向左关闭，最后向右或无水平拖动回到打开位置。
-- 外部点击关闭层继续保持无焦点高亮、ripple 或点击动画。
-- 本次未新增超时、长度上限、条数上限、重试上限、截断、降级或静默回退逻辑。
-
-验证：
-
-- Windows Gradle 命令：
-  ```powershell
-  .\gradlew.bat :shared:ui:foundation:allTests :shared:app-shell:allTests :app:android-mobile:compileDebugKotlin :app:android-tv:compileDebugKotlin
-  ```
-  结果：`BUILD SUCCESSFUL`。构建仍输出既有 Skiko 版本兼容 warning，本轮未处理该既有依赖告警。
-
-证据：
-
-- navigation wrapper：`shared/ui/foundation/src/commonMain/kotlin/me/paxton/yanamix/ui/foundation/component/YanamixNavigationScaffold.kt`
-- adaptive UI 文档：`docs/architecture/03-adaptive-ui.md`
-
-##### v1.24（2026-06-16）
-
-状态：重构 desktop 窗口控制为“保留系统窗口框架 + JNA 窗口过程接管”，替代 v1.9–v1.11 的 `undecorated` + Compose 透明拖拽方案。用户要求参考 Animeko 隐藏标题栏 / 应用内窗口控制 / 系统窗口动画的实现方法落地；该变更属于 desktop 窗口壳实现契约的中变更，不新增 route、不改变顶层目的地、不改变 ADR-0006 导航状态边界。实现范围按用户选择的“完整原生 + 几何命中”，见 ADR-0020。
-
-已完成范围：
-
-- desktop 入口改回标准（非 undecorated）窗口，保留 `WS_CAPTION | WS_THICKFRAME`，让 DWM 继续提供最小化 / 最大化 / 还原动画、Aero Snap、阴影与原生边缘缩放。
-- 通过 JNA `SetWindowLongPtr(GWL_WNDPROC)` 安装父窗口过程：`WM_NCCALCSIZE` 返回 0 隐藏标题栏（最大化按 frame+padding 内缩），`WM_NCHITTEST` 按几何返回缩放边框 / 标题区命中码，`DwmExtendFrameIntoClientArea` 恢复阴影。
-- 给填满客户区的子渲染窗口安装命中测试窗口过程：客户区返回 HTCLIENT 交给 Compose，标题区 / 缩放边框返回 HTTRANSPARENT 透传回父窗口；子窗口用纯 Win32 `EnumChildWindows` 定位，不依赖 Skiko API。
-- 标题可拖拽区用几何命中：控制按钮 bounds 经 Compose `boundsInWindow` 上报为客户区保持可点击，左上角导航控件按竖屏 / 横屏固定让位。
-- 控制按钮点击仍走 `WindowState` 触发原生最小化 / 最大化动画。
-- version catalog 新增 `jna-platform`，`app/desktop` 依赖 `jna` + `jna-platform`；新增 `me.paxton.yanamix.window` 下的 Win32 绑定、命中状态与窗口过程实现。
-- 未引入 Compose 内部反射命中、未实现 Win11 最大化按钮 snap 浮层、未做 Win10 背景擦除 workaround；安装失败时显式报错并回退系统标准标题栏，不静默吞异常。
-- 本次未新增超时、长度上限、条数上限、重试上限、截断、降级或静默回退逻辑（窗口过程安装失败的回退已显式打印错误且回退为可见系统标题栏，属可观测行为）。
-
-验证：
-
-- Windows Gradle 命令：
-  ```powershell
-  .\gradlew.bat :app:desktop:compileKotlin
-  ```
-  结果：`BUILD SUCCESSFUL`。
-- 运行期窗口行为需在 Windows 实跑验证（本次实现环境无 GUI，无法观察窗口动画 / 命中），验证清单见 ADR-0020 与 fix report。
-
-证据：
-
-- ADR：`docs/adr/0020-stage-8-windows-custom-titlebar-windowproc.md`
-- desktop 入口实现：`app/desktop/src/main/kotlin/me/paxton/yanamix/main.kt`
-- 窗口过程实现：`app/desktop/src/main/kotlin/me/paxton/yanamix/window/`
-- fix report：`docs/fix-reports/stage-8-desktop-embedded-titlebar.md`
-
-##### v1.25（2026-06-17）
-
-状态：修复 v1.24 desktop 窗口控制运行期遗留问题。用户在 Windows 实跑后反馈：窗口拖拽区与边缘缩放不可用；窗口控制只有关闭有红色悬停，最小化 / 最大化无悬停反馈；两种 UI 内容与右上角窗口控制组件重合；竖屏侧边栏展开缺少遮罩且未让出底部导航栏。该变更继续落在 `app/desktop`、app-shell `windowOverlay` 与导航 shell 呈现，不新增 route、不改变顶层目的地、不改变 ADR-0006 导航状态边界，沿用 ADR-0020 的窗口框架决策。
-
-已完成范围：
-
-- 点 1 / 点 2（窗口拖拽 + 边缘缩放）：v1.24 在窗口创建初期一次性查找并安装渲染子窗口命中过程；当 Compose / Skiko 重量级渲染子窗口在首帧之后才创建时，子窗口以默认过程把标题区 / 缩放边框命中返回 `HTCLIENT` 独吞鼠标，标题拖拽与原生边缘缩放全部失效。改为延迟安装：`WindowsCustomTitleBar` 提供 `ensureChildProc()`，在 `init` 与父窗口稳定收到的 `WM_WINDOWPOSCHANGED` 中重复尝试，直到成功安装一次为止；单一渲染窗口（无子窗口）时父窗口过程独立工作不受影响。
-- 点 3（控制按钮悬停）：最小化 / 最大化（还原）按钮悬停背景改用 `MaterialTheme.colorScheme.onSurface` 半透明叠加（跟随浅 / 深色主题），与关闭按钮红色悬停一致提供可见反馈；移除原 10% 固定黑悬停色。
-- 点 4（内容与控制组件重合）：新增 `YanamixApp.windowContentTopPadding` → `AppShell` → `YanamixNavigationScaffold.contentTopInset` 注入链；desktop 入口传入与窗口控制按钮等高的顶部 inset，横屏侧栏内容与竖屏内容均为右上角窗口控制组件让出顶部安全区。
-- 点 5（竖屏侧边栏遮罩与底部导航让位）：竖屏展开侧边栏与遮罩按底部导航栏高度收底，停在底部导航栏上方；非侧边栏覆盖区域加浅灰色遮罩（半透明黑），遮罩沿用 pointer input 点击收起，不显示焦点高亮、ripple 或点击动画。
-- 本次未新增超时、长度上限、条数上限、重试上限、截断、降级或静默回退逻辑；子窗口命中过程的“重复安装直到成功一次”有明确根因（子窗口延迟创建），且为幂等的一次性安装，非无依据重试上限。
-
-验证：
-
-- Windows Gradle 命令：
-  ```powershell
-  .\gradlew.bat :shared:ui:foundation:allTests :shared:app-shell:allTests :app:desktop:compileKotlin
-  ```
-- 运行期窗口拖拽 / 边缘缩放 / 悬停 / 让位 / 遮罩需在 Windows 实跑确认（验证清单见 ADR-0020 与 fix report）。
-
-证据：
-
-- desktop 入口实现：`app/desktop/src/main/kotlin/me/paxton/yanamix/main.kt`
-- 窗口过程实现：`app/desktop/src/main/kotlin/me/paxton/yanamix/window/WindowsWindowProcedure.kt`、`WindowsNativeApi.kt`
-- navigation scaffold：`shared/ui/foundation/src/commonMain/kotlin/me/paxton/yanamix/ui/foundation/component/YanamixNavigationScaffold.kt`
-- app-shell 注入：`shared/app-shell/src/commonMain/kotlin/me/paxton/yanamix/appshell/App.kt`
-- fix report：`docs/fix-reports/stage-8-desktop-embedded-titlebar.md`
-
-##### v1.26（2026-06-17）
-
-状态：修复 v1.25 引入 / 暴露的两处问题。用户反馈：(1) 窗口控制按钮在横屏 / 竖屏均不可点击；(2) 竖屏侧边栏展开应覆盖底部导航栏，即侧边栏高度覆盖整个应用纵轴（推翻 v1.25 “停在底部导航栏上方”的理解）。该变更继续落在 `app/desktop`、app-shell `windowOverlay` 与导航 shell 呈现，不新增 route、不改变顶层目的地、不改变 ADR-0006 导航状态边界，沿用 ADR-0020 窗口框架决策。
-
-已完成范围：
-
-- 点 1（控制按钮不可点击）：v1.25 把渲染子窗口命中过程可靠安装后，子窗口会把标题区 / 边框命中透传回父窗口；此时控制按钮能否点击取决于窗口过程能否正确把按钮区域判为客户区。问题根因为高 DPI 缩放下 Win32 `ScreenToClient` 物理像素坐标与 Compose `boundsInWindow` 上报几何不在同一坐标空间，按钮被误判为标题区而透传给系统（变成拖拽）不可点击。修复：desktop 覆盖层经 `onGloballyPositioned` 上报 Compose 覆盖层根尺寸；窗口过程对标题 / 按钮命中按 `物理客户区尺寸 / Compose 覆盖层尺寸` 实测比例把物理坐标换算回 Compose 像素再比较；缩放边框命中仍用物理坐标。尺寸未上报时按 1:1 处理（等价无缩放）。
-- 点 2（竖屏侧边栏覆盖底部导航栏）：`YanamixNavigationScaffold` 竖屏 `Bottom` 布局把展开侧边栏与遮罩从 `Scaffold` 内容槽内移到 `Scaffold` 之上整窗渲染，侧边栏与遮罩铺满整个纵轴、覆盖底部导航栏；移除 v1.25 的底部导航让位 inset。遮罩浅灰色与无 ripple 点击 / 拖动收起保持不变。
-- 本次未新增超时、长度上限、条数上限、重试上限、截断、降级或静默回退逻辑；坐标换算在尺寸未上报时按 1:1 处理为明确定义行为，非静默兜底伪装。
-
-验证：
-
-- Windows Gradle 命令：
-  ```powershell
-  .\gradlew.bat :shared:ui:foundation:allTests :shared:app-shell:allTests :app:desktop:compileKotlin
-  ```
-- 运行期需在 Windows 实跑确认：窗口控制按钮在横屏 / 竖屏（含高 DPI）可点击且 hover 正常、标题区可拖拽、边缘可缩放；竖屏侧边栏展开覆盖底部导航栏、非侧边栏区域浅灰遮罩、点击 / 左滑收起。
-
-证据：
-
-- desktop 入口实现：`app/desktop/src/main/kotlin/me/paxton/yanamix/main.kt`
-- 窗口过程实现：`app/desktop/src/main/kotlin/me/paxton/yanamix/window/WindowsWindowProcedure.kt`、`WindowsCaptionHitState.kt`
-- navigation scaffold：`shared/ui/foundation/src/commonMain/kotlin/me/paxton/yanamix/ui/foundation/component/YanamixNavigationScaffold.kt`
-- fix report：`docs/fix-reports/stage-8-desktop-embedded-titlebar.md`
-
-##### v1.27（2026-06-17）
-
-状态：v1.26 后用户反馈窗口控制按钮仍无法点击、也无法触发悬停高亮（横屏 / 竖屏均如此），并提示排查是否被透明组件覆盖等渲染层级问题。复核后定位为窗口过程命中坐标的**坐标系原点错位**，与渲染层级无关；该变更继续落在 `app/desktop`，沿用 ADR-0020 决策。
-
-已完成范围：
-
-- 排查渲染层级：app-shell 中 `windowOverlay` 在导航 shell 之后调用，为最上层；覆盖层内仅三个控制按钮注册指针输入，空白区域不消费事件、不遮挡，确认 Compose 侧无透明组件覆盖按钮。
-- 定位根因：按钮悬停与点击同时失效，说明按钮像素的鼠标事件根本没送达 Compose（被系统判为非客户区标题）。`computeHitResult` 被父窗口过程与子渲染窗口过程共用，却始终用 `ScreenToClient(parentHandle)` 换算；而 Compose `boundsInWindow`（按钮矩形）与覆盖层尺寸都相对**渲染根窗口（Skiko 子渲染窗口）客户区原点**。当子渲染窗口相对父窗口客户区存在偏移（AWT 内容面板内缩 / 下移）时，按钮矩形与命中点整体错位，按钮落到标题区判定，既不可点击也无悬停。
-- 修复：`computeHitResult(lParam, target)` 改为按**实际接收 `WM_NCHITTEST` 的窗口**做 `ScreenToClient` 与客户区尺寸读取（父窗口过程传父窗口，子渲染窗口过程传子窗口，各自的 `hwnd`），使命中点与 `boundsInWindow` 原点一致；缩放边框按该窗口客户区尺寸判定；DPI 实测比例换算保留。
-- 本次未新增超时、长度上限、条数上限、重试上限、截断、降级或静默回退逻辑。
-
-验证：
-
-- Windows Gradle 命令：
-  ```powershell
-  .\gradlew.bat :app:desktop:compileKotlin :shared:ui:foundation:allTests :shared:app-shell:allTests
-  ```
-- 运行期需在 Windows 实跑确认：横屏 / 竖屏（含高 DPI）控制按钮可点击且悬停高亮正常、标题区可拖拽、边缘可缩放。
-
-证据：
-
-- 窗口过程实现：`app/desktop/src/main/kotlin/me/paxton/yanamix/window/WindowsWindowProcedure.kt`
-- fix report：`docs/fix-reports/stage-8-desktop-embedded-titlebar.md`
-
-##### v1.28（2026-06-17）
-
-状态：v1.27 后用户实测仍无效，窗口控制按钮仍无法点击且无悬停高亮。继续观察当前 Git 修改后，定位为 Compose 覆盖层虽然在最上层，但按钮矩形没有可靠发布到 Win32 命中状态；该变更继续落在 `app/desktop`，沿用 ADR-0020 决策。
-
-已完成范围：
-
-- 定位根因：`DesktopWindowOverlay` 原先用 `mutableStateMapOf` 收集三个按钮的 `boundsInWindow()`，再用 `SideEffect { hitState.buttonRects = buttonRects.values.toList() }` 发布给窗口过程。`onGloballyPositioned` 在布局阶段更新 map，不保证触发该 `SideEffect` 再次运行；若初次 SideEffect 发生在按钮 bounds 写入前，窗口过程会持续读取空 `buttonRects`，于是顶部控制按钮区域被判为 `HTCAPTION`，Compose 收不到鼠标移动和点击。
-- 修复：按钮 `onBoundsChanged` 每次收到新矩形时直接更新本地 `mutableMapOf` 并立即写入 `hitState.buttonRects`，取消依赖 `SideEffect` 转发。这样窗口过程的按钮客户区命中数据与实际布局回调同步。
-- 本次未新增超时、长度上限、条数上限、重试上限、截断、降级或静默回退逻辑。
-
-验证：
-
-- Windows Gradle 命令：
-  ```powershell
-  .\gradlew.bat :app:desktop:compileKotlin :shared:ui:foundation:allTests :shared:app-shell:allTests
-  ```
-- 运行期需在 Windows 实跑确认：横屏 / 竖屏控制按钮可点击且悬停高亮正常；标题区拖拽、边缘缩放继续可用。
-
-证据：
-
-- desktop 入口实现：`app/desktop/src/main/kotlin/me/paxton/yanamix/main.kt`
-- fix report：`docs/fix-reports/stage-8-desktop-embedded-titlebar.md`
-
-##### v1.29（2026-06-17）
-
-状态：用户反馈 Android 竖屏 UI 页面内容和展开悬浮栏之间的间隙过大。复核后定位为竖屏 `YanamixNavigationScaffold` 对存在左上角悬浮导航按钮 / 返回按钮的页面内容追加了状态栏、顶部间距、按钮高度和额外底部间距；其中额外底部间距会把所有页面内容整体继续下推，导致视觉间隙偏大。该变更只调整竖屏导航 shell 的内容顶部安全空间，不新增 route、不改变顶层目的地、不改变 ADR-0006 导航状态边界。
-
-已完成范围：
-
-- `portraitContentPadding` 的顶部预留改为状态栏高度 + 顶部间距 + 悬浮按钮高度，移除按钮下方额外 `spacingS`。
-- 页面内容仍从悬浮按钮命中区域之后开始，保留“不与左上角悬浮按钮 / 返回按钮重合”的安全空间；各页面自身标题的垂直 padding 继续提供视觉呼吸感。
-- `docs/architecture/03-adaptive-ui.md` 同步补充 v1.17，明确竖屏顶部安全空间应收紧到不重叠所需的最小范围。
-- 本次未新增超时、长度上限、条数上限、重试上限、截断、降级或静默回退逻辑。
-
-验证：
-
-- Windows Gradle 命令：
-  ```powershell
-  .\gradlew.bat :shared:ui:foundation:allTests :shared:app-shell:allTests :app:android-mobile:compileDebugKotlin
-  ```
-  结果：`BUILD SUCCESSFUL`。
-- 运行期需在 Android 竖屏实跑确认：左上角悬浮按钮 / 返回按钮不遮挡页面标题，展开侧边栏仍覆盖整个应用纵轴并可点击遮罩或左滑收起，页面内容与展开悬浮栏的空白明显缩小。
-
-证据：
-
-- navigation scaffold：`shared/ui/foundation/src/commonMain/kotlin/me/paxton/yanamix/ui/foundation/component/YanamixNavigationScaffold.kt`
-- adaptive UI 文档：`docs/architecture/03-adaptive-ui.md`
-
-##### v1.30（2026-06-17）
-
-状态：用户提供对比截图后指出 v1.29 没有明显改善，实际问题是 Android 竖屏页面标题与左上角展开按钮之间仍存在过大垂直距离，而桌面端竖屏 UI 无此问题。复核后确认 v1.29 只移除了额外 `spacingS`，保留了“状态栏 + 顶部间距 + 完整 48dp 悬浮按钮高度”的内容避让；在 Android edge-to-edge 状态栏场景下，这仍会把标题下推得过多。该变更继续只调整竖屏导航 shell 的内容顶部安全空间，不新增 route、不改变顶层目的地、不改变 ADR-0006 导航状态边界。
-
-已完成范围：
-
-- `portraitContentPadding` 改为先读取 `WindowInsets.statusBars`。
-- 当状态栏 inset 大于 0dp 时，内容顶部预留改为状态栏高度 + 顶部间距 + 半个悬浮按钮高度，使标题更接近左上角展开按钮，解决 Android 竖屏截图中的大间隙。
-- 当状态栏 inset 为 0dp 时，仍使用顶部间距 + 完整悬浮按钮高度，保持桌面端竖屏当前无问题的观感。
-- `docs/architecture/03-adaptive-ui.md` 同步补充 v1.18，记录 v1.17 的完整按钮高度避让对 Android 仍偏保守，并标明新的当前有效策略。
-- 本次未新增超时、长度上限、条数上限、重试上限、截断、降级或静默回退逻辑。
-
-验证：
-
-- Windows Gradle 命令：
-  ```powershell
-  .\gradlew.bat :shared:ui:foundation:allTests :shared:app-shell:allTests :app:android-mobile:compileDebugKotlin
-  ```
-  结果：`BUILD SUCCESSFUL`。
-- 运行期需在 Android 竖屏实跑确认：页面标题明显上移并接近左上角展开按钮，标题与按钮无视觉重合；桌面竖屏 UI 保持原有标题位置。
-
-证据：
-
-- navigation scaffold：`shared/ui/foundation/src/commonMain/kotlin/me/paxton/yanamix/ui/foundation/component/YanamixNavigationScaffold.kt`
-- adaptive UI 文档：`docs/architecture/03-adaptive-ui.md`
-
-##### v1.38（2026-06-17）
-
-状态：用户要求横屏 UI 下拥有返回按钮的页面不允许把返回按钮加入侧边栏，且之后除非用户指定，任何按钮不准加入侧边栏。复核发现横屏（`Rail` / `Side`）此前把页面 `backLabel` / `onBack` 传入左侧栏 `SideNavigation`、由侧栏顶部渲染返回项，且各页面自身未渲染返回按钮（如 `DetailsContent` 接收 `onBack` 但未使用），侧栏返回项是横屏唯一返回途径。按用户选择，横屏返回入口改为内容区左上角浮层（与竖屏一致）。该变更只调整横屏返回入口的呈现位置与侧边栏内容边界，不新增 route、不改变顶层目的地、不改变 ADR-0006 导航状态边界，见 ADR-0022。
-
-已完成范围：
-
-- `YanamixNavigationScaffold` 横屏分支调用 `SideNavigation` 改传 `backLabel = null` / `onBack = null`，侧栏不再渲染返回项；侧栏顶部保留整宽展开 / 收起控件与导航入口。
-- 横屏内容区 `BoxWithConstraints` 左上角新增返回浮层（`YanamixIconButton`）；有返回时为内容预留顶部安全空间（`contentTopInset + spacingS + PortraitNavigationActionSize`），避免页面标题与浮层重合。
-- 返回浮层 `top` 锚定在 `contentTopInset`（桌面 = 标题栏高度）之下，落在 desktop 标题拖拽带以外，保证浮层可点击（见 ADR-0020）。
-- `app/desktop/main.kt` 让位区注释同步更新：侧栏顶部现仅为展开 / 收起控件，`LandscapeNavReservedWidth = 220dp` 因该控件仍有效、数值不变。
-- 竖屏抽屉 `SideNavigation` 仍传入 `backLabel` / `onBack`，竖屏返回呈现不变（本规则仅约束横屏）。
-- 同步文档：新增 ADR-0022；`docs/architecture/03-adaptive-ui.md` 补充 v1.19；ADR-0020 追加后续修订。
-- 本次未新增超时、长度上限、条数上限、重试上限、截断、降级或静默回退逻辑。
-
-验证：
-
-- Windows Gradle 命令（Git Bash + Windows JBR）：
-  ```bash
-  MSYS_NO_PATHCONV=1 JAVA_HOME="C:\Program Files\Android\Android Studio\jbr" ./gradlew.bat :shared:ui:foundation:allTests :shared:app-shell:allTests :app:android-mobile:compileDebugKotlin :app:desktop:compileKotlin
-  ```
-  结果：`BUILD SUCCESSFUL in 57s`（`:app:desktop:compileKotlin` 执行、`:shared:app-shell:allTests` 通过）。
-- 运行期需实跑确认：横屏侧边栏无返回项；横屏 Details / Player / Diagnostics 内容区左上角出现返回浮层并可返回；桌面横屏返回浮层在标题栏之下可点击、不被拖拽带吞没；页面标题不与返回浮层重合。
-
-证据：
-
-- navigation scaffold：`shared/ui/foundation/src/commonMain/kotlin/me/paxton/yanamix/ui/foundation/component/YanamixNavigationScaffold.kt`
-- desktop 让位区：`app/desktop/src/main/kotlin/me/paxton/yanamix/main.kt`
-- ADR：`docs/adr/0022-stage-8-landscape-back-out-of-sidebar.md`、`docs/adr/0020-stage-8-windows-custom-titlebar-windowproc.md`
-- adaptive UI 文档：`docs/architecture/03-adaptive-ui.md`
-
-##### v1.39（2026-06-18）
-
-状态：按 `docs/01-initial-project-structure.md` 的优先边界修正 desktop window chrome 实现。此前 v1.24-v1.38 把 Win32/JNA 窗口过程和窗口控制按钮视觉都放在 `app/desktop`，虽然没有泄漏 desktop window API 到 feature，但仍让 app 承载了非必要 UI 代码。用户要求按“app 只作为应用入口，UI 使用 shared 自适应 UI”拆分代码。本次属于模块边界中变更，已同步修订 ADR-0020。
-
-已完成范围：
-
-- 新增 `shared/ui/foundation` 的窗口控制组件：承载最小化、最大化 / 还原、关闭按钮视觉、hover、语义与 `boundsInWindow` 上报；desktop actual 保留 Segoe Fluent Icons glyph，Android actual 使用通用符号兜底以保证 common 组件可编译。
-- 新增 `shared/app-shell` 的 desktop window chrome overlay：承载 `windowOverlay` 可视层组合、窗口控制顶部安全区、竖屏 / 横屏标题命中让位几何。
-- `app/desktop` 精简为平台入口：创建 Compose Desktop `Window`、设置 minimum size、安装 Windows JNA / Win32 自定义标题栏、接收 shared 上报的几何并写入 `WindowsCaptionHitState`、把按钮回调适配到 `WindowState` / `exitApplication`。
-- 移除 `app/desktop` 对 Compose Material3 / foundation 视觉依赖；保留 `compose.desktop.currentOs` 与 JNA / platform / datasource / backend 入口依赖。
-- 删除 Android mobile / TV app 内仅用于预览的 `@Preview` root Composable，并移除 app 预览工具依赖；Android app 仍只通过 `setContent { YanamixApp(...) }` 做入口装配。
-- 同步 ADR-0020：明确可视窗口 chrome 在 shared，`app/desktop` 只保留窗口和平台适配。
-- 本次未新增超时、长度上限、条数上限、重试上限、截断、降级或静默回退逻辑。
-
-验证：
-
-- 边界扫描：
-  ```powershell
-  rg -n "androidx\.compose\.(foundation|material3)|@Composable|@Preview|\.clickable\s*\{|Text\(|Button\(|IconButton|compose\.foundation|compose\.material3|uiToolingPreview|uiTooling" app
-  ```
-  结果：无匹配，确认 app 未残留扫描范围内的非必要 UI 代码 / 预览依赖。
-- Windows Gradle 命令：
-  ```powershell
-  $env:JAVA_HOME = "C:\Program Files\Android\Android Studio\jbr"
-  $env:PATH = "${env:JAVA_HOME}\bin;$env:PATH"
-  .\gradlew.bat :shared:ui:foundation:allTests :shared:app-shell:allTests :app:desktop:compileKotlin :app:android-mobile:compileDebugKotlin :app:android-tv:compileDebugKotlin
-  ```
-  结果：`BUILD SUCCESSFUL in 14s`；仍输出既有 Coil / Skiko 版本兼容 warning，本轮未处理该既有依赖告警。
-- 运行期需在 Windows 实跑确认：窗口控制按钮视觉、hover、点击、标题拖拽、边缘缩放、高 DPI 命中仍与 v1.38 行为一致。
-
-证据：
-
-- shared window controls：`shared/ui/foundation/src/commonMain/kotlin/me/paxton/yanamix/ui/foundation/component/YanamixWindowChrome.kt`
-- shared window control glyph actuals：`shared/ui/foundation/src/desktopMain/kotlin/me/paxton/yanamix/ui/foundation/component/WindowChromeGlyphs.desktop.kt`、`shared/ui/foundation/src/androidMain/kotlin/me/paxton/yanamix/ui/foundation/component/WindowChromeGlyphs.android.kt`
-- shared chrome overlay：`shared/app-shell/src/commonMain/kotlin/me/paxton/yanamix/appshell/DesktopWindowChromeOverlay.kt`
-- desktop entry：`app/desktop/src/main/kotlin/me/paxton/yanamix/main.kt`
-- ADR：`docs/adr/0020-stage-8-windows-custom-titlebar-windowproc.md`
-
-<!-- v1.54: 记录 Android 系统返回键崩溃修复与验证证据。 -->
-##### v1.54（2026-06-22）
-
-状态：Android 系统返回键接入 app-shell 自有返回栈已完成。该变更修复 Android 端点击系统返回键时绕过 `AppNavigationState` 的问题；范围限定为 Android app 入口注入返回事件与 app-shell 导航状态可观测项，不新增 route、不修改 route 参数、不改变顶层目的地、不改变 ADR-0006 导航状态边界。
-
-已完成范围：
-
-- `AppNavigationState` 新增 `canGoBack` 状态，随 push / pop / 顶层 tab 切换同步更新。
-- `YanamixApp` 新增 `systemBackHandler` 可组合槽位，默认 no-op；app-shell 仅在 `canGoBack == true` 时消费系统返回。
-- Android mobile 与 Android TV 入口通过已有 `androidx.activity.compose.BackHandler` 注入系统返回处理；desktop 入口保持默认 no-op。
-- 新增 `AppNavigationStateTest` 覆盖 push 后可返回、返回后清空可返回状态、顶层导航清空返回栈。
-- 本轮未新增内容长度截断、条数上限、固定超时、重试上限、静默回退或降级逻辑。
-
-验证：
-
-```powershell
-$env:JAVA_HOME = "C:\Program Files\Android\Android Studio\jbr"
-$env:PATH = "$env:JAVA_HOME\bin;$env:PATH"
-.\gradlew.bat :shared:app-shell:allTests :app:android-mobile:compileDebugKotlin :app:android-tv:compileDebugKotlin
-```
-
-结果：`BUILD SUCCESSFUL`。当前本机 `adb devices` 未发现连接设备，因此未能抓取真机 logcat；真机复核重点是 Android push 页面点击系统返回键后回到来源页，顶层页系统返回仍按 Android 默认行为退出。
-
-证据：
-
-- app-shell 返回状态：`shared/app-shell/src/commonMain/kotlin/me/paxton/yanamix/appshell/navigation/AppNavigationState.kt`
-- app-shell 返回处理槽位：`shared/app-shell/src/commonMain/kotlin/me/paxton/yanamix/appshell/App.kt`
-- Android mobile 注入：`app/android-mobile/src/main/kotlin/me/paxton/yanamix/MainActivity.kt`
-- Android TV 注入：`app/android-tv/src/main/kotlin/me/paxton/yanamix/MainActivity.kt`
-- 回归测试：`shared/app-shell/src/commonTest/kotlin/me/paxton/yanamix/appshell/navigation/AppNavigationStateTest.kt`
-
-<!-- v1.55: 记录 Android 返回栈 removeLast runtime 崩溃修复与字节码验证。 -->
-##### v1.55（2026-06-22）
-
-状态：修复 v1.54 后仍崩溃的真实根因。用户提供 logcat 证明页面内返回按钮和系统返回都会崩在 `AppNavigationState.goBack(AppNavigationState.kt:38)`；反汇编 Android class 后确认 `backStack.removeLast()` 被编译为 `java/util/List.removeLast()`，Android 运行时不保证该方法存在，因此主线程抛出未捕获异常并强退。
-
-已完成范围：
-
-- 将 `backStack.removeLast()` 改为 `backStack.removeAt(backStack.lastIndex)`，保留同样的“弹出最后一个 route”语义。
-- 保留 v1.54 的 Android 系统返回接入；本次修复同时覆盖系统返回和页面内统一返回按钮，因为二者最终都调用 `AppNavigationState.goBack()`。
-- 增加代码注释说明为何不能使用 `removeLast()`，避免后续重构重新引入 Android runtime 不兼容调用。
-- 本轮未新增内容长度截断、条数上限、固定超时、重试上限、静默回退或降级逻辑。
-
-验证：
-
-```powershell
-$env:JAVA_HOME = "C:\Program Files\Android\Android Studio\jbr"
-$env:PATH = "$env:JAVA_HOME\bin;$env:PATH"
-.\gradlew.bat :shared:app-shell:compileAndroidMain
-```
-
-随后反汇编 `AppNavigationState` 并断言输出不包含 `java/util/List.removeLast`，结果：
-
-```text
-PASS: AppNavigationState.goBack does not call java/util/List.removeLast
-```
-
-完整回归：
-
-```powershell
-$env:JAVA_HOME = "C:\Program Files\Android\Android Studio\jbr"
-$env:PATH = "$env:JAVA_HOME\bin;$env:PATH"
-.\gradlew.bat :shared:app-shell:allTests :app:android-mobile:compileDebugKotlin :app:android-tv:compileDebugKotlin :app:desktop:compileKotlin
-```
-
-结果：`BUILD SUCCESSFUL`。真机仍需复核点击页面内返回按钮与系统返回键均不再崩溃。
+<!-- v1.61: 详细执行留痕已迁移到 docs/stages/stage-8-ui-navigation-history.md；本计划只保留版本号与日期索引。 -->
+详细留痕见：`docs/stages/stage-8-ui-navigation-history.md`。
+
+| Version | Date |
+|---|---|
+| v1.6 | 2026-06-15 |
+| v1.7 | 2026-06-15 |
+| v1.8 | 2026-06-15 |
+| v1.9 | 2026-06-16 |
+| v1.10 | 2026-06-16 |
+| v1.11 | 2026-06-16 |
+| v1.13 | 2026-06-16 |
+| v1.14 | 2026-06-16 |
+| v1.15 | 2026-06-16 |
+| v1.16 | 2026-06-16 |
+| v1.17 | 2026-06-16 |
+| v1.18 | 2026-06-16 |
+| v1.19 | 2026-06-16 |
+| v1.20 | 2026-06-16 |
+| v1.21 | 2026-06-16 |
+| v1.22 | 2026-06-16 |
+| v1.23 | 2026-06-16 |
+| v1.24 | 2026-06-16 |
+| v1.25 | 2026-06-17 |
+| v1.26 | 2026-06-17 |
+| v1.27 | 2026-06-17 |
+| v1.28 | 2026-06-17 |
+| v1.29 | 2026-06-17 |
+| v1.30 | 2026-06-17 |
+| v1.38 | 2026-06-17 |
+| v1.39 | 2026-06-18 |
+| v1.54 | 2026-06-22 |
+| v1.55 | 2026-06-22 |
 
 ### 5.5 P4：核心浏览页面 UI 重构
 
@@ -1070,363 +293,21 @@ $env:PATH = "$env:JAVA_HOME\bin;$env:PATH"
 
 #### 5.5 执行留痕
 
-<!-- v1.40: 记录 P4 核心浏览页面 UI 重构实现结果与验证证据。 -->
-##### v1.40（2026-06-18）
-
-状态：P4 核心浏览页面 UI 重构已完成。范围包含 Library / Search / Details 三个页面的 wrapper 迁移、布局重整、收藏功能全栈落地；未新增 route、未修改顶层目的地、未改变 ADR-0006 导航状态边界。
-
-已完成范围：
-
-- **收藏功能全栈建模**（Stage 8 follow-up）：
-  - domain：`MediaDetail` 新增 `isFavorite: Boolean = false`；`MediaRepository` 新增 `setFavorite(ref, favorite)`。
-  - datasource-api：`MediaDatasource` 新增 `setFavorite(session, ref, favorite)`。
-  - emby：`EmbyEndpoint` 新增 `userFavoriteItem`；`EmbyDatasource` 实现 `POST` / `DELETE /Users/{UserId}/FavoriteItems/{Id}`；`toMediaDetail` mapper 从 `UserData.IsFavorite` 解析。
-  - data：`RealMediaRepository` 实现 `setFavorite`，经 datasource 边界转发；`FakeMediaRepository` 补充空实现。
-  - 同步更新所有受影响的测试 fixture（domain contract、emby placeholder/details、data fake datasource、playback use case、server repository test）。
-  - 收藏请求不经过 UI 层的 `if (emby)` 判断，状态与写入经 domain/data/datasource-api 边界。
-
-- **Library 页面重构**：
-  - `LazyColumn` → `YanamixList`，`LazyRow` → `YanamixMediaRail`。
-  - 媒体卡点击 `.clickable { }` → `YanamixActionSurface`，统一承载点击、enabled、语义描述与后续 focus 入口。
-  - 内边距改用 foundation theme spacing tokens（`spacingL` / `spacingS`）。
-
-- **Search 页面重构**：
-  - `OutlinedTextField` → `YanamixTextField`（搜索输入框）。
-  - `LazyColumn` + `.clickable` 搜索结果行 → `YanamixList` + `YanamixActionSurface`。
-  - 内边距改用 foundation theme spacing tokens。
-
-- **Details 页面重构**：
-  - 布局重组：Hero（poster + 元数据）、操作按钮行（播放 + 收藏）、简介、季/集列表、外部 ID 诊断区。
-  - 播放操作与收藏操作并排呈现为 `YanamixButton` + `YanamixTonalButton`。
-  - 剧集列表按钮 `YanamixActionSurface` 替代 `YanamixButton`，单集长文本适应。
-  - `DetailsStateHolder` 新增 `toggleFavorite()` / `clearFavoriteError()`；`DetailsUiState.Content` 增加 `favoriteError` 字段，错误显式展示不伪装成功。
-  - 外部 ID 区使用 `onSurfaceVariant` 淡化处理，不竞争主要观看路径。
-
-验证：
-
-- Windows Gradle 全平台编译 + 测试：
-  ```powershell
-  $env:JAVA_HOME = "C:\Program Files\Android\Android Studio\jbr"
-  $env:PATH = "${env:JAVA_HOME}\bin;$env:PATH"
-  .\gradlew.bat :shared:ui:foundation:allTests :shared:feature:library:allTests :shared:feature:search:allTests :shared:feature:details:allTests :shared:app-shell:allTests :shared:domain:allTests :shared:data:allTests :datasource:emby:allTests :app:android-mobile:compileDebugKotlin :app:android-tv:compileDebugKotlin :app:desktop:compileKotlin
-  ```
-  结果：`BUILD SUCCESSFUL`。
-
-- 边界扫描：Library / Search / Details feature 模块无残留裸 M3 交互组件 (`OutlinedTextField` / `Button` / `Card` 等)、无 `.clickable` 调用、无裸 `LazyColumn` / `LazyRow`。
-
-- 本轮未新增超时、长度上限、条数上限、重试上限、截断、降级或静默回退逻辑。
-
-证据：
-
-- domain model：`shared/domain/src/commonMain/kotlin/me/paxton/yanamix/domain/media/MediaDetail.kt`
-- repository contract：`shared/domain/src/commonMain/kotlin/me/paxton/yanamix/domain/repository/MediaRepository.kt`
-- datasource contract：`datasource/datasource-api/src/commonMain/kotlin/me/paxton/yanamix/datasource/api/MediaDatasource.kt`
-- emby endpoint：`datasource/emby/src/commonMain/kotlin/me/paxton/yanamix/datasource/emby/http/EmbyEndpoint.kt`
-- emby datasource：`datasource/emby/src/commonMain/kotlin/me/paxton/yanamix/datasource/emby/EmbyDatasource.kt`
-- emby mapper：`datasource/emby/src/commonMain/kotlin/me/paxton/yanamix/datasource/emby/mapper/EmbyMediaMapper.kt`
-- real repository：`shared/data/src/commonMain/kotlin/me/paxton/yanamix/data/media/RealMediaRepository.kt`
-- Library screen：`shared/feature/library/src/commonMain/kotlin/me/paxton/yanamix/feature/library/LibraryScreen.kt`
-- Search screen：`shared/feature/search/src/commonMain/kotlin/me/paxton/yanamix/feature/search/SearchRoute.kt`
-- Details screen：`shared/feature/details/src/commonMain/kotlin/me/paxton/yanamix/feature/details/DetailsScreen.kt`
-- Details state holder：`shared/feature/details/src/commonMain/kotlin/me/paxton/yanamix/feature/details/DetailsStateHolder.kt`
-- Details UI state：`shared/feature/details/src/commonMain/kotlin/me/paxton/yanamix/feature/details/DetailsUiState.kt`
-
-<!-- v1.41: Details hero 布局重排，海报/名称/元数据/简介预览上移叠加到 hero 下边缘。 -->
-##### v1.41（2026-06-19）
-
-状态：Details 页面 hero 区域布局重排完成。属于 P4 范围内小变更，未新增 route、未修改顶层目的地、未改变 ADR-0006 导航状态边界、未触及模块边界或数据流，不建 ADR。
-
-已完成范围：
-
-- hero 高度比例由屏幕高度 35% 提高到 55%，为叠加内容留出空间。
-- 海报、名称、年份/时长元数据、类型、简介预览从 hero 下方独立区上移，叠加到 hero 下边缘（`align(Alignment.BottomStart)`），带 start/end inset + spacingL 内边距。
-- hero 内简介预览限制 3 行并 `TextOverflow.Ellipsis` 截断；完整简介仍保留在 hero 下方独立"简介"区，不截断。
-- 渐变遮罩起点由 `size.height * 0.5f` 上移到 `size.height * 0.35f`，改为三段渐变（透明 → background 0.6 alpha → 完全 background），保证 hero 下边缘足够暗以承载叠加文字。
-- 叠加层文字颜色显式指定浅色：标题 `Color.White`，元数据/类型 `Color.White.copy(alpha = 0.7f)`，简介预览 `Color.White.copy(alpha = 0.85f)`，避免 `onSurfaceVariant` 在暗背景上不可读。
-- hero 内海报改用 `AsyncMediaImage` 直接构建 100×150dp 圆角框（沿用 `cornerRadiusM`），避免 `MediaPoster` 空 title 占位影响贴底对齐；海报图源优先 Primary，回退 Backdrop。
-- 播放/收藏按钮行保留在 hero 下方，位置不变；收藏错误提示、季/集列表、外部 ID 区不变。
-
-验证：
-
-- Windows Gradle 编译 + details 模块测试：
-  ```powershell
-  $env:JAVA_HOME = "C:\Program Files\Android\Android Studio\jbr"
-  $env:PATH = "${env:JAVA_HOME}\bin;$env:PATH"
-  .\gradlew.bat :shared:feature:details:allTests :app:desktop:compileKotlin :app:android-mobile:compileDebugKotlin
-  ```
-  结果：`BUILD SUCCESSFUL in 22s`；仍输出既有 Skiko / Coil 版本兼容 warning，本轮未处理该既有依赖告警。
-
-- 运行期需在 Windows / Android 实跑确认：hero 区域明显加高且海报/名称/元数据/简介预览叠加在下边缘；渐变遮罩在 backdrop 场景与 primary blur 兜底场景下都保证文字可读；简介预览超 3 行显示省略号；播放/收藏按钮行仍在 hero 下方；完整简介区内容完整不截断；竖屏/横屏形态下 hero 比例都合理（横屏 55% 高度若偏高，后续按小变更补 `OrientationUi` 分支）。
-
-- 本轮未新增超时、长度上限（3 行省略号为 UI 呈现约束，非数据截断）、条数上限、重试上限、截断、降级或静默回退逻辑。
-
-证据：
-
-- Details screen：`shared/feature/details/src/commonMain/kotlin/me/paxton/yanamix/feature/details/DetailsScreen.kt`
-
-<!-- v1.45: 记录详情页布局重构与轨道选择持久化全栈实现结果与验证证据（对应 commit 24a0add，补 PLAN.md 第 93 行要求的执行留痕）。 -->
-##### v1.45（2026-06-20）
-
-状态：详情页布局重构与轨道选择持久化全栈实现已完成（commit `24a0add`）。架构决策见 ADR-0023，领域术语见 `CONTEXT.md`，计划见根 `PLAN.md`。本块为该实现提交补登执行留痕——实现提交本身只新增了 `PLAN.md` 与一行 `stage-follow-ups.md`，未在阶段计划留痕，此处补齐。范围跨 domain / datasource / data / playback-resolver / video-player 公共契约 / feature，未新增 route、未修改顶层目的地、未改变 ADR-0006 导航状态边界、未改变 `AppRoute.Player(ref, resume)` 路由参数契约。
-
-已完成范围：
-
-- **Domain（additive）**：
-  - `MediaDetail` 新增 `contentRating` / `communityRating` / `genres`。
-  - `SeasonSummary` 新增 `images`(Primary) / `overview`；`EpisodeSummary` 新增 `images`(Primary) / `overview` / `watchedState`。
-  - `WatchedState` 新增 `lastPlayedDate`（续播目标判定）。
-  - 新增 `UserTrackSelection` 与 `TrackSelectionRepository` 契约。
-- **Emby datasource**：
-  - DTO 新增 `OfficialRating` / `CommunityRating` / `Genres`。
-  - mapper 映射分级 / 评分 / 标签、季集 Primary 图与简介、集 `watchedState` 与 `lastPlayedDate`（ISO-8601 解析失败按缺失处理，不伪造时间）。
-- **Playback resolver**：`resolve` 增 `userSelection` 参数——非空直接覆盖选轨，空则走「语言偏好 > isDefault」。
-- **video-player 公共契约**：`PlayerEvent.TracksChanged` 新增 `origin: TrackChangeOrigin` 与 `containsUnmappedTracks`；新增 `TrackChangeOrigin` 枚举；backend-fake 同步；backend-mpv 内部完成 ordinal→datasource id 反向映射，查不到则标记 `containsUnmappedTracks`。
-- **Data 层**：新增 `RealTrackSelectionRepository`（SettingsStore JSON，key=`serverId + userId`）、`RealResolvePlaybackTargetUseCase`；`DataModule` 注册，Fake 实现供预览 / 测试；`PlaybackUseCase` 新增 `resolvePlayback`（不开会话、读选轨预览）。
-- **Feature**：
-  - `DetailsScreen` 重排：hero 叠加 Logo / 标题、分级·年份·评分、标签流式排布、播放按钮（进度填充）+ 分割线 + 视频 / 音频 / 字幕选择器、集卡片（缩略图 + 时长 + 播放态 + 进度 + 剩余时间）在季卡片上方、按选中季联动简介。
-  - `DetailsStateHolder` 接入续播目标解析、切季联动、轨道预览与持久化、`resolvePlayback` 失败显式报错（不伪造空轨道）。
-  - `PlayerPlaybackEventBridge` 仅在 `origin == User` 且无 unmapped 时回写选轨。
-  - `App.kt` / `DetailsRoute` / `PlayerRoute` DI 全链路接线。
-
-验证（依据实现提交 `24a0add` 的收尾验证记录）：
-
-- 以下模块 `allTests` 全绿：`:shared:domain`、`:datasource:emby`、`:shared:playback:playback-resolver`、`:shared:data`(playback)、`video-player-api` / `-mpv` / `-fake`、`:shared:feature:details`、`:shared:feature:player`。
-- 收尾验证暴露两处陈旧断言并修复（生产代码本身正确）：`EmbyDatasourceDetailsTest` 改为比较 `Instant` 值而非 `toString()` 原始字符串；`MpvMediaLoadingAndControlTest` 改为先 `filterIsInstance` 再 `take(2)`（User 源 `TracksChanged` 为 load 后第 5 个事件，原 `take(4)` 会丢弃）。
-- `DataModuleTest` 为计划改动前干净 HEAD 即存在的失败（`CachingMediaRepository` 绑定需 `PlatformServices`，测试未更新），与本实现无关，已登记到 `stage-follow-ups.md` Stage 8。
-- 本轮未新增无依据的超时、长度上限、条数上限、重试上限、截断、降级或静默回退逻辑。
-
-证据：
-
-- 计划：根 `PLAN.md`；ADR：`docs/adr/0023-stage-8-details-track-selection-and-layout.md`；术语：根 `CONTEXT.md`
-- domain：`shared/domain/src/commonMain/kotlin/me/paxton/yanamix/domain/playback/UserTrackSelection.kt`、`shared/domain/src/commonMain/kotlin/me/paxton/yanamix/domain/repository/TrackSelectionRepository.kt`、`shared/domain/src/commonMain/kotlin/me/paxton/yanamix/domain/media/MediaDetail.kt`、`SeasonSummary.kt`、`EpisodeSummary.kt`、`shared/domain/src/commonMain/kotlin/me/paxton/yanamix/domain/playback/WatchedState.kt`
-- emby mapper：`datasource/emby/src/commonMain/kotlin/me/paxton/yanamix/datasource/emby/mapper/EmbyMediaMapper.kt`、DTO：`datasource/emby/src/commonMain/kotlin/me/paxton/yanamix/datasource/emby/dto/EmbyItemDtos.kt`
-- resolver：`shared/playback/playback-resolver/src/commonMain/kotlin/me/paxton/yanamix/playback/resolver/DefaultPlaybackResolver.kt`、`PlaybackResolver.kt`
-- video-player 契约：`shared/video-player/video-player-api/src/commonMain/kotlin/me/paxton/yanamix/videoplayer/api/TrackChangeOrigin.kt`、`PlayerEvent.kt`；mpv：`MpvEventAdapter.kt`、`MpvMediaLoader.kt`、`MpvMediaPlayer.kt`
-- data：`shared/data/src/commonMain/kotlin/me/paxton/yanamix/data/playback/RealTrackSelectionRepository.kt`、`RealResolvePlaybackTargetUseCase.kt`、`ResolvePlaybackTargetUseCase.kt`、`shared/data/src/commonMain/kotlin/me/paxton/yanamix/data/DataModule.kt`
-- feature：`shared/feature/details/src/commonMain/kotlin/me/paxton/yanamix/feature/details/DetailsScreen.kt`、`DetailsStateHolder.kt`、`DetailsPlaybackTarget.kt`、`DetailsUiState.kt`、`shared/feature/player/src/commonMain/kotlin/me/paxton/yanamix/feature/player/PlayerPlaybackEventBridge.kt`
-
-<!-- v1.46: 记录详情页四项体验修复的实现结果与验证证据。 -->
-##### v1.46（2026-06-20）
-
-状态：详情页四项体验修复已完成。该变更在 P4 Details 范围内调整 UI 呈现，并对 Source（版本）选择补充 additive 契约字段；因涉及 domain / datasource-api / data / playback-resolver / video-player-api / feature 的数据流与接口字段扩展，按中变更处理：已更新 ADR-0023 与本 Stage Plan Revision History，不改变 Stage 8 目标、不新增 route、不修改顶层目的地、不改变 ADR-0006 导航状态边界，也不改变 `AppRoute.Player(ref, resume)` 路由参数契约。
-
-已完成范围：
-
-- **Hero Logo**：`MediaImageKind` 新增 `LogoLight`；Emby `LogoLightColor` 映射到浅色 Logo；`DetailsHeroBackdrop` 按 `colorScheme.background.luminance()` 在普通 Logo / 浅色 Logo 间选择，并用 `heroHeight` / `maxWidth` 约束自适应尺寸，替代固定 320x96。
-- **播放按钮**：`PlayButton` 改为单一胶囊 `Box` 自绘，进度填充在同一裁剪容器内显示，避免旧实现中进度层被不透明 Button 遮挡以及胶囊 / 圆角矩形叠加。
-- **Source（版本）选择器**：删除实际难以出现的视频轨选择器门控，改为列出 `PlayerMedia.sources`；`UserTrackSelection.preferredSourceId` 持久化所选 Source，`RealPlaybackUseCase` 经 `PlaybackPreference.preferredSourceId` 传给 resolver，resolver 将匹配 source 排到首位；视频流 `title` / `bitRate` / `videoRange` 从 Emby DTO 透传到 datasource-api 与 video-player-api，用于 Source 选项展示。
-- **简介位置与全文**：简介移到操作行下方、剧集列表上方；页面内展示为 4 行预览，点击后用 `ModalBottomSheet` 展示完整简介。该 4 行限制是可见 UI 预览约束，不截断数据、不影响播放/持久化路径，完整内容仍可访问。
-- **研究文档**：新增 `docs/research/danmaku-engine-integration.md` 记录弹幕引擎集成调研，作为后续讨论材料，不改变本次 Details 交付范围。
-
-验证：
-
-- Windows Gradle 命令：
-  ```powershell
-  .\gradlew.bat :shared:feature:details:allTests :datasource:emby:desktopTest :shared:domain:allTests :shared:playback:playback-resolver:allTests
-  ```
-- 结果：`BUILD SUCCESSFUL`（验证记录见根 `PLAN.md` 与本次 fix report）。
-- 追加文档检查：`git diff --cached --check` 未发现暂存区空白错误。
-- 本轮未新增超时、条数上限、重试上限、静默降级或隐藏兜底；UI 预览行数与选择器标签单行省略只影响可视呈现，不改变合法内容的数据链路。
-
-证据：
-
-- 计划：根 `PLAN.md`
-- ADR：`docs/adr/0023-stage-8-details-track-selection-and-layout.md`
-- fix report：`docs/fix-reports/stage-8-details-four-experience-fixes.md`
-- domain：`shared/domain/src/commonMain/kotlin/me/paxton/yanamix/domain/media/MediaImage.kt`、`shared/domain/src/commonMain/kotlin/me/paxton/yanamix/domain/playback/UserTrackSelection.kt`
-- datasource：`datasource/datasource-api/src/commonMain/kotlin/me/paxton/yanamix/datasource/api/DatasourcePlayback.kt`、`datasource/emby/src/commonMain/kotlin/me/paxton/yanamix/datasource/emby/dto/EmbyPlaybackDtos.kt`、`datasource/emby/src/commonMain/kotlin/me/paxton/yanamix/datasource/emby/mapper/EmbyMediaMapper.kt`、`datasource/emby/src/commonMain/kotlin/me/paxton/yanamix/datasource/emby/mapper/EmbyPlaybackMapper.kt`
-- data / resolver：`shared/data/src/commonMain/kotlin/me/paxton/yanamix/data/playback/RealPlaybackUseCase.kt`、`shared/data/src/commonMain/kotlin/me/paxton/yanamix/data/playback/RealTrackSelectionRepository.kt`、`shared/playback/playback-resolver/src/commonMain/kotlin/me/paxton/yanamix/playback/resolver/DefaultPlaybackResolver.kt`
-- feature / video-player：`shared/feature/details/src/commonMain/kotlin/me/paxton/yanamix/feature/details/DetailsScreen.kt`、`DetailsStateHolder.kt`、`DetailsUiState.kt`、`DetailsRoute.kt`、`shared/video-player/video-player-api/src/commonMain/kotlin/me/paxton/yanamix/videoplayer/api/PlayerTrack.kt`
-
-<!-- v1.47: 记录详情页演职人员卡片与 MediaDetail credits 数据链路。 -->
-##### v1.47（2026-06-20）
-
-状态：详情页“季”下方演职人员卡片已完成。该变更在 P4 Details 范围内补充详情信息展示，并新增 `MediaDetail.credits` / `MediaCredit` 通用字段；因涉及 domain / datasource / data fake / feature 的数据流与接口字段扩展，按中变更处理：已更新 ADR-0023、本 Stage Plan Revision History 与 Emby 协议文档，不改变 Stage 8 目标、不新增 route、不修改顶层目的地、不改变 ADR-0006 导航状态边界，也不改变 `AppRoute.Player(ref, resume)` 路由参数契约。
-
-已完成范围：
-
-- **Domain**：`MediaDetail` 新增 `credits: List<MediaCredit>`，`MediaCredit` 承载姓名、职责、类别与可选头像，默认空列表兼容既有调用方。
-- **Emby datasource**：`EmbyBaseItemDto` 增加 `People` / `EmbyPersonDto`；详情读取按协议文档使用 `GET /Users/{UserId}/Items?Ids=...&Fields=...,People&EnableUserData=true`，不把 `Fields=People` 猜测性挂到 `/Users/{UserId}/Items/{Id}`；mapper 将 `Name / Role / Type / PrimaryImageTag` 映射为通用 `MediaCredit`。
-- **Fake data**：补充 fake `MediaDetail.credits`，无真实服务器时也能查看新卡片行。
-- **Details UI**：在“季”横排卡片下方新增“演职人员”横排；电影没有“季”时仍在详情信息流中展示该区块；无头像人物显示“无图”占位，不伪造图片。
-- **文档**：ADR-0023 补充“详情演职人员映射”；`docs/protocols/01-emby.md` 记录 Stage 8 People 字段读取路径。
-
-验证：
-
-- Windows Gradle 命令：
-  ```powershell
-  .\gradlew.bat :shared:domain:allTests :datasource:emby:allTests :shared:data:compileKotlinDesktop :shared:feature:details:allTests --console=plain
-  .\gradlew.bat :app:android-mobile:compileDebugKotlin :app:android-tv:compileDebugKotlin :app:desktop:compileKotlin --console=plain
-  git diff --check
-  ```
-- 结果：两条 Gradle 命令均 `BUILD SUCCESSFUL`；`git diff --check` 无空白错误，仅提示 Windows 工作区 LF/CRLF 转换 warning。
-- 本轮未新增超时、条数上限、重试上限、文本长度截断、静默降级或隐藏兜底。
-
-证据：
-
-- ADR：`docs/adr/0023-stage-8-details-track-selection-and-layout.md`
-- Emby 协议：`docs/protocols/01-emby.md`
-- domain：`shared/domain/src/commonMain/kotlin/me/paxton/yanamix/domain/media/MediaDetail.kt`、`MediaCredit.kt`
-- datasource：`datasource/emby/src/commonMain/kotlin/me/paxton/yanamix/datasource/emby/EmbyDatasource.kt`、`dto/EmbyItemDtos.kt`、`mapper/EmbyMediaMapper.kt`
-- data fake：`shared/data/src/commonMain/kotlin/me/paxton/yanamix/data/fake/FakeRepositories.kt`
-- feature：`shared/feature/details/src/commonMain/kotlin/me/paxton/yanamix/feature/details/DetailsScreen.kt`
-
-<!-- v1.48: 记录应用展示语言占位与演职人员标签语言来源。 -->
-##### v1.48（2026-06-20）
-
-状态：设置页应用语言占位与演职人员标签语言来源已完成。该变更在 P4/P5 范围内补充 Settings 与 Details 的共享应用展示语言入口，并新增 `AppDisplayLanguage` / `AppLanguageSettings`；因涉及 domain / settings feature / details feature 的数据流与接口字段扩展，按中变更处理：已更新 ADR-0023 与本 Stage Plan Revision History，不改变 Stage 8 目标、不新增 route、不修改顶层目的地、不改变 ADR-0006 导航状态边界。
-
-已完成范围：
-
-- **Domain**：新增 `AppDisplayLanguage`、`AppDisplayLanguageOption` 与 `AppLanguageSettings`；当前 `lockedDisplayLanguage` 固定为 `SimplifiedChinese (zh-Hans)`，并列出常见应用语言选项。
-- **Settings**：设置页新增“应用语言”行；弹窗展示常见语种，但所有应用语言选项禁用，当前选中“简体中文”，点击不会改变状态、不写入 `SettingsStore`。
-- **Details**：演职人员 `category` 标签通过当前应用展示语言格式化；简体中文下显示 `演员 / 导演 / 编剧 / 制片 / 客串`，未知 category 保留原值。
-
-验证：
-
-- Windows Gradle 命令：
-  ```powershell
-  .\gradlew.bat :shared:domain:allTests :shared:feature:settings:allTests :shared:feature:details:allTests --console=plain
-  ```
-- 结果：`BUILD SUCCESSFUL`。
-- 本轮未新增超时、条数上限、重试上限、文本长度截断、静默降级或隐藏兜底；“应用语言锁定简体中文”是本次用户明确要求的当前行为。
-
-证据：
-
-- ADR：`docs/adr/0023-stage-8-details-track-selection-and-layout.md`
-- domain：`shared/domain/src/commonMain/kotlin/me/paxton/yanamix/domain/settings/AppDisplayLanguage.kt`
-- settings：`shared/feature/settings/src/commonMain/kotlin/me/paxton/yanamix/feature/settings/SettingsScreen.kt`、`SettingsStateHolder.kt`、`SettingsUiState.kt`
-- details：`shared/feature/details/src/commonMain/kotlin/me/paxton/yanamix/feature/details/DetailsScreen.kt`
-
-<!-- v1.50: 媒体库卡片缩略图、缓存清理功能、字幕轨道语言摘要。 -->
-##### v1.50（2026-06-21）
-
-状态：媒体库分类栏缩略图、设置页缓存清理功能和详情页字幕轨道语言摘要已完成。变更跨 P4（Library / Details）与 P5（Settings），同时涉及 domain / datasource / data / foundation；未新增 route、未修改顶层目的地、未改变 ADR-0006 导航状态边界。
-
-已完成范围：
-
-- **Domain**：`LibrarySummary` 新增 `images: List<MediaImage>` 字段，支持媒体库级图片元数据。
-- **Emby datasource**：
-  - `EmbyDatasource.getLibraries` 请求新增 `EnableImages`、`EnableImageTypes`、`Fields=PrimaryImageAspectRatio,ImageTags` 参数。
-  - `EmbyMediaMapper.toLibrarySummary` 新增 `imageUrlFactory` 参数并映射库图片。
-- **Data 层**：
-  - `CacheMappers.CachedLibrary.toDomain` 新增 images 参数并读取缓存图片。
-  - `CachingMediaRepository.readCachedLibraries` 批量读取库图片缓存；`cacheLibraries` 写入库图片。
-  - SQLDelight：`CacheMetadata.sq`、`CachedLibrary.sq`、`CachedMediaImage.sq`、`CachedMediaItem.sq`、`CachedQueryResult.sq` 新增 `deleteAll` 查询；`CachedLibrary`、`CachedMediaImage`、`CachedMediaItem` 新增 `countAll` 查询。
-  - 新增 `CacheCleaner`：统一清理 SQL 缓存（事务内清空所有表）与 Coil 磁盘图片缓存，并提供 `totalSizeBytes()` 估算（图片磁盘缓存 + 数据库记录数 × 200B）。
-- **App-shell**：
-  - `DiskCache` 实例提升为 `remember` 级别，传入 `CacheCleaner` 构造。
-  - `SettingsRoute` 注入 `cacheCleaner`。
-- **Feature Library**：
-  - `CategoryRail` 重构为带缩略图的卡片式布局（180dp × 100dp + 库名）；优先使用 Primary 图，无图时显示 `surfaceVariant` 占位背景。
-- **Feature Details**：
-  - 字幕轨道选择器使用 `subtitleLanguageCodeSummary` 显示语言代码摘要副标题。
-  - `TrackOption` 新增 `subtitle` 字段。
-  - 模块新增 `shared:ui:mediaselect` 依赖。
-- **Feature Settings**：
-  - 设置页新增「清理缓存」入口，显示当前缓存大小（格式化 B/KB/MB/GB）。
-  - 点击弹出确认对话框，确认后异步清理并更新缓存大小显示。
-  - `SettingsUiState.Content` 新增 `cacheSizeBytes` / `isClearingCache`。
-  - `SettingsStateHolder` 新增 `clearCache()` 方法。
-- **Foundation**：
-  - `YanamixDropdownMenuItem` 新增 `subtitle` 参数，支持菜单项显示副标题（bodySmall / onSurfaceVariant）。
-- **UI Mediaselect**：
-  - `trackLanguageCodeSummary` / `subtitleLanguageCodeSummary` 由 `internal` 改为 `public`，供 `feature:details` 跨模块使用。
-
-本轮未新增超时、条数上限、重试上限、文本长度截断、静默降级或隐藏兜底。`CacheCleaner.totalSizeBytes()` 使用记录数 × 200B 估算数据库大小，属于轻量近似，不引入硬编码数据限制。
-
-证据：
-
-- domain：`shared/domain/src/commonMain/kotlin/me/paxton/yanamix/domain/media/LibrarySummary.kt`
-- emby datasource：`datasource/emby/src/commonMain/kotlin/me/paxton/yanamix/datasource/emby/EmbyDatasource.kt`、`mapper/EmbyMediaMapper.kt`
-- data cache：`shared/data/src/commonMain/kotlin/me/paxton/yanamix/data/cache/CacheCleaner.kt`、`CacheMappers.kt`
-- data repository：`shared/data/src/commonMain/kotlin/me/paxton/yanamix/data/media/CachingMediaRepository.kt`
-- SQLDelight：`shared/data/src/commonMain/sqldelight/me/paxton/yanamix/data/cache/*.sq`
-- app-shell：`shared/app-shell/src/commonMain/kotlin/me/paxton/yanamix/appshell/App.kt`
-- library：`shared/feature/library/src/commonMain/kotlin/me/paxton/yanamix/feature/library/LibraryScreen.kt`
-- details：`shared/feature/details/src/commonMain/kotlin/me/paxton/yanamix/feature/details/DetailsScreen.kt`
-- settings：`shared/feature/settings/src/commonMain/kotlin/me/paxton/yanamix/feature/settings/SettingsScreen.kt`、`SettingsStateHolder.kt`、`SettingsRoute.kt`、`SettingsUiState.kt`
-- foundation：`shared/ui/foundation/src/commonMain/kotlin/me/paxton/yanamix/ui/foundation/component/YanamixMenu.kt`
-- mediaselect：`shared/ui/mediaselect/src/commonMain/kotlin/me/paxton/yanamix/ui/mediaselect/TrackLanguageCodeFormatter.kt`
-
-##### v1.51（2026-06-22）
-
-状态：**计划校准（未实现）**。媒体库分类浏览页（全部/类型/文件夹三 tab）与媒体列表页计划经 grilling + 实跑校准定稿，见 ADR-0025 与根 `PLAN.md`。实现完成后在此补执行留痕。
-
-校准要点（grilling 5 项决策 + 实跑反转 1 项）：
-
-- **Q1=A**：文件夹下钻把 folderId 当 `MediaQuery.libraryId` 传（复用 `ParentId` 语义），接受 `MediaId`/`LibraryId` 同为 `value class(String)` 的类型权衡。
-- **Q2=B**：`Genre` 不带 `itemCount`（`BaseItemDto` 无 `ItemCounts` 字段，`api.ts:1491-1539` 只有 `RecursiveItemCount`/`ChildCount`）；类型卡片主标题只显类型名。
-- **Q3=C**：`MediaListFilter` 定义在 domain，只装引用（`Genre(genreRef)` / `Folder(folderRef: MediaRef)`）；`LibraryBrowse(libraryId, libraryName)`、`MediaList(serverId, libraryId, title, filter)` 不传整个 model（遵守导航地图 line 37）。
-- **Q4=A**：新建 `feature:library-browser` 模块（对齐 ADR-0024）；`build.gradle.kts` 砍 `:shared:data` 依赖，`MediaRepository` 从 app-shell 注入。
-- **Q5=B（实跑反转 A'）**：`Filters=IsFolder` 经 nyamedia 实跑排除（库级返回 Series/Genre/Studio/Tag 等非子文件夹项），`IncludeItemTypes=Folder` 未验证；folder 列表走 `browse(libraryId, recursive=false)` + StateHolder 客户端过滤 `type==MediaType.Folder`，datasource 零改动。
-- 缓存原则（泛化 ADR-0024）：列表/目录读缓存 12h SWR，单条详情不缓存；browse 缓存键扩展修复 `CachingMediaRepository.kt:74` 的键冲突。
-
-<!-- v1.52: 记录媒体库分类浏览页实现、验证结果与缓存表兼容维护。 -->
-##### v1.52（2026-06-22）
-
-状态：媒体库分类浏览页与媒体列表页已实现。该实现落地 ADR-0025 与根 `PLAN.md` 的当前计划：点击媒体库卡片进入 `LibraryBrowse`，三 tab 展示全部媒体、类型和直接子文件夹；点击类型或文件夹进入单层 `MediaList`，媒体卡片继续跳转详情页。
-
-已完成范围：
-
-- Domain 增加 `Genre` / `GenreQuery` / `MediaListFilter`，`MediaQuery` 增加 `genreId` 与三态 `recursive`，`MediaRepository` 增加 `genres()`。
-- Datasource API 与 Emby 实现增加 `/Genres` 读取，`/Users/{UserId}/Items` 查询支持 `GenreIds` 与三态 `Recursive`；`Recursive=null` 保留既有“由 libraryId 派生”行为。
-- Data 层增加 `genres` 12h SWR 缓存、`CachedGenre` SQLDelight 表、browse 缓存键筛选维度扩展，以及旧缓存 DB 的 additive 表创建维护。
-- 新增 `shared:feature:library-browser` 模块；模块只依赖 domain、foundation、adaptive 和 Compose，不依赖 `shared:data` 或 datasource 实现。
-- App-shell 新增 `LibraryBrowse` 与 `MediaList` push 路由，并将媒体库首页卡片接入点击跳转；两个新路由仍归媒体库导航项选中态。
-- 新增用户可见文本集中在 `AppLanguageSettings.lockedDisplayLanguage` 分支中；本次未新增无依据超时、长度上限、条数上限、重试上限、截断或静默回退逻辑。
-- 缓存表兼容维护说明见 fix report：`docs/fix-reports/stage-8-library-browser-cache-schema.md`。
-
-验证：
-
-- Windows Gradle 命令：
-  ```powershell
-  .\gradlew.bat :shared:domain:allTests :datasource:datasource-api:allTests :datasource:emby:compileKotlinDesktop :shared:data:compileKotlinDesktop :shared:feature:library-browser:compileKotlinDesktop :shared:feature:library:compileKotlinDesktop :shared:app-shell:compileKotlinDesktop
-  .\gradlew.bat :app:android-mobile:compileDebugKotlin :app:desktop:compileKotlin
-  .\gradlew.bat :shared:data:compileKotlinDesktop :shared:data:compileAndroidMain :app:android-mobile:compileDebugKotlin :app:desktop:compileKotlin
-  ```
-- 结果：上述命令均 `BUILD SUCCESSFUL`。
-- 全量 `:shared:data:allTests` 仍受既有陈旧断言影响失败：`DataModuleTest.realServerModuleUsesRealMediaRepositoryWhenPlatformAndDatasourceAreProvided` 仍按旧 `RealMediaRepository` 绑定断言，且未注入 `PlatformServices`；该问题已登记在 `docs/stage-follow-ups.md`，不属于本次功能实现引入。
-- 边界扫描：`rg "if \(emby\)" shared/feature/library-browser`、`rg "projects.shared.data" shared/feature/library-browser/build.gradle.kts`、`rg "datasource|shared\.data" shared/feature/library-browser/src/commonMain/kotlin` 均无匹配。
-- `git diff --check` 未发现空白错误，仅输出既有行尾转换 warning。
-
-证据：
-
-- 新页面模块：`shared/feature/library-browser/`
-- 路由接线：`shared/app-shell/src/commonMain/kotlin/me/paxton/yanamix/appshell/App.kt`
-- domain 契约：`shared/domain/src/commonMain/kotlin/me/paxton/yanamix/domain/media/`
-- Emby 实现：`datasource/emby/src/commonMain/kotlin/me/paxton/yanamix/datasource/emby/EmbyDatasource.kt`
-- 缓存实现：`shared/data/src/commonMain/kotlin/me/paxton/yanamix/data/media/CachingMediaRepository.kt`
-- cache schema 维护：`shared/data/src/commonMain/kotlin/me/paxton/yanamix/data/cache/CacheSchemaMaintenance.kt`
-
-<!-- v1.53: 按用户实跑反馈修正媒体库分类浏览卡片与返回布局。 -->
-##### v1.53（2026-06-22）
-
-状态：媒体库分类浏览页体验修正。该变更不新增 route、不改变导航栈语义；在 ADR-0025 范围内补充 `Genre.images` additive 字段，并统一三类浏览卡片与媒体库页面竖向卡片行为。
-
-已完成范围：
-
-- 全部 tab 与类型/文件夹下钻媒体列表的 `MediaQuery.mediaTypes` 调整为 `Movie` / `Series`，与媒体库首页保持一致。
-- 全部、类型、文件夹及下钻媒体列表卡片均复用 `YanamixActionSurface` + `MediaPoster`，横向间隙使用媒体库页面同一 `spacingS`。
-- 卡片点击和悬停范围限制到 `posterWidth`，避免 LazyGrid 单元格右侧空白区域被一并高亮。
-- 类型卡片使用 `Genre.images` 展示服务器返回图片，主标题只显示类型名；文件夹卡片使用 `MediaItem.images`，主标题只显示文件夹名。
-- 删除 `feature:library-browser` 内自建文字返回按钮，保留 app-shell 统一左箭头返回入口；页面标题放到返回箭头下方，与诊断信息页面的标题位置关系一致。
-- ADR-0025 同步修订：记录 `Genre.images`、服务器类型图片映射、电影/剧集过滤范围和卡片复用要求。
-- 本次未新增超时、长度上限、条数上限、重试上限、截断、降级或静默回退逻辑。
-
-验证：
-
-- Windows Gradle 命令：
-  ```powershell
-  .\gradlew.bat :shared:domain:allTests :datasource:datasource-api:allTests :datasource:emby:compileKotlinDesktop :shared:data:compileKotlinDesktop :shared:feature:library-browser:compileKotlinDesktop :shared:app-shell:compileKotlinDesktop
-  .\gradlew.bat :shared:data:compileAndroidMain :shared:feature:library-browser:compileAndroidMain :app:android-mobile:compileDebugKotlin :app:desktop:compileKotlin
-  .\gradlew.bat :datasource:emby:allTests
-  .\gradlew.bat :shared:feature:library-browser:allTests
-  ```
-- 结果：均 `BUILD SUCCESSFUL`。
-- 复核 `.\gradlew.bat :shared:data:allTests`：仍失败于既有 `DataModuleTest.realServerModuleUsesRealMediaRepositoryWhenPlatformAndDatasourceAreProvided`，原因是陈旧断言与缺少 `PlatformServices` 注入；该问题已登记在 `docs/stage-follow-ups.md`，与本轮卡片/图片/返回布局修正无关。
-- 边界扫描：`rg "if \(emby\)" shared\feature\library-browser`、`rg "projects.shared.data" shared\feature\library-browser\build.gradle.kts`、`rg "datasource|shared\.data" shared\feature\library-browser\src\commonMain\kotlin` 均无匹配。
-- `git diff --check` 未发现空白错误，仅输出既有 LF/CRLF 行尾转换 warning。
+<!-- v1.61: 详细执行留痕已迁移到 docs/stages/stage-8-ui-navigation-history.md；本计划只保留版本号与日期索引。 -->
+详细留痕见：`docs/stages/stage-8-ui-navigation-history.md`。
+
+| Version | Date |
+|---|---|
+| v1.40 | 2026-06-18 |
+| v1.41 | 2026-06-19 |
+| v1.45 | 2026-06-20 |
+| v1.46 | 2026-06-20 |
+| v1.47 | 2026-06-20 |
+| v1.48 | 2026-06-20 |
+| v1.50 | 2026-06-21 |
+| v1.51 | 2026-06-22 |
+| v1.52 | 2026-06-22 |
+| v1.53 | 2026-06-22 |
 
 ### 5.6 P5：管理、设置、诊断和播放器控制 UI 重构
 
@@ -1459,326 +340,22 @@ $env:PATH = "$env:JAVA_HOME\bin;$env:PATH"
 
 #### 5.6 执行留痕
 
-<!-- v1.60: 记录 desktop player overlay 改用主窗口客户区坐标定位，替代 v1.59 的 child HWND rect 几何源。 -->
-##### v1.60（2026-06-23）
-
-状态：补记提交 `b23c83c` 的文档记录。用户反馈播放器 overlay 现有定位准确性和稳定性不足，并提出播放器 UI 层改用主应用窗口定位，同时避免侧边栏展开 / 收起和主窗口 resize 期间由子窗口几何刷新节奏造成错误定位。该变更属于 P5 播放器控制 UI 内部几何源修正：不新增 route、不修改顶层目的地、不改变 ADR-0006 导航状态边界、不改变播放器公共 API 或 mpv backend 边界。
-
-已完成范围：
-
-- 标记 v1.59 中“以 mpv 实际 AWT child window HWND 的 `GetWindowRect` 作为 overlay 单一几何权威”为已废弃方案；该方案减少了 `PlayerSurfaceRequest` resize 重绑问题，但 overlay UI 仍受 child HWND rect 发布 / 刷新节奏影响。
-- 新增 `PlayerContentBounds(leftPx, topPx, widthPx, heightPx)`，表示 Compose 播放器内容区在主窗口客户区内的坐标与尺寸；删除 `PlayerOverlayScreenBounds(sourceHwnd, x, y, width, height)` 与 `latestUsableOverlayBounds()`。
-- `DesktopPlayerSurfaceContent` 通过 `onGloballyPositioned` / `positionInWindow()` 记录播放器内容区 bounds，并以 `contentBounds` 有效性作为 overlay 创建条件。
-- `PlayerOverlayWindowSync` 持有 owner HWND 与 overlay HWND；同步时用 `ClientToScreen(ownerHwnd, POINT(contentBounds.leftPx, contentBounds.topPx))` 将主窗口客户区坐标转换为屏幕坐标，再通过 `DeferWindowPos` 定位 overlay。
-- `DesktopPlayerSurfaceHost` 移除 AWT `ComponentListener` bounds 发布和 child HWND `GetWindowRect` 读取，只保留 surface request 出现 / 消失职责；`PlayerSurfaceHost` expect / actual 签名移除 `onDesktopScreenBoundsChanged`。
-- `User32Ext` 新增 `ClientToScreen` JNA 绑定；`WM_WINDOWPOSCHANGED` 继续用于主窗口移动 / 缩放后的补充同步触发。
-- 本次未新增用户可见文本、超时、长度上限、条数上限、重试上限、截断、降级或静默回退逻辑；overlay 创建条件仅检查内容 bounds 正尺寸，不伪造成功状态。
-
-验证：
-
-- Windows Gradle 命令：`.\gradlew.bat :shared:video-player:video-player-ui:compileKotlinDesktop`
-- Windows Gradle 命令：`.\gradlew.bat :shared:video-player:video-player-ui:desktopTest`
-- Windows Gradle 命令：`.\gradlew.bat :shared:video-player:video-player-ui:compileAndroidMain`
-- 结果：附件聊天记录显示 Desktop 编译、Desktop 测试、Android 编译均通过；`compileAndroidMain` 结果为 `BUILD SUCCESSFUL in 18s`。
-- Desktop GUI 人工冒烟尚未在本轮执行，仍需在真实窗口环境复核进入播放器、主窗口缩放和侧边栏展开 / 收起期间 overlay 与播放画面对齐。
-
-证据：
-
-- commit：`b23c83c5266dc3cfafe592ccf3c9072e8dfb0122`
-- chat log：`C:\Users\52563\Documents\ee6da4b7-868a-4076-b101-4b4a271bf79c.jsonl`
-- content bounds：`shared/video-player/video-player-ui/src/commonMain/kotlin/me/paxton/yanamix/videoplayer/ui/PlayerSurfaceGeometry.kt`
-- desktop content bounds publisher：`shared/video-player/video-player-ui/src/desktopMain/kotlin/me/paxton/yanamix/videoplayer/ui/DesktopPlayerSurfaceContent.kt`
-- desktop overlay sync：`shared/video-player/video-player-ui/src/desktopMain/kotlin/me/paxton/yanamix/videoplayer/ui/DesktopPlayerOverlayWindow.kt`
-- desktop surface host：`shared/video-player/video-player-ui/src/desktopMain/kotlin/me/paxton/yanamix/videoplayer/ui/DesktopPlayerSurfaceHost.kt`
-- Win32 binding：`shared/video-player/video-player-ui/src/desktopMain/kotlin/me/paxton/yanamix/videoplayer/ui/platform/User32Ext.kt`
-- geometry tests：`shared/video-player/video-player-ui/src/desktopTest/kotlin/me/paxton/yanamix/videoplayer/ui/DesktopPlayerOverlayGeometryTest.kt`
-- fix report：`docs/fix-reports/stage-8-player-inline-page-region.md`
-
-<!-- v1.59: 记录 desktop player overlay 几何刷新重构。 -->
-##### v1.59（2026-06-23）
-
-状态：用户反馈播放器 UI 定位和尺寸刷新逻辑存在系统性缺陷：初始进入大概率不准确、主窗口尺寸变化时频闪、侧边栏展开/收起导致播放器和 overlay 抖动并留下错误定位。该变更属于 P5 播放器控制 UI 内部几何刷新重构：不新增 route、不修改顶层目的地、不改变 ADR-0006 导航状态边界、不改变播放器公共 API 或 mpv backend 边界。已废弃 / Superseded by v1.60：后续实现改用主窗口客户区内的 `PlayerContentBounds` + `ClientToScreen(ownerHwnd)` 定位 overlay，不再以 child HWND `GetWindowRect` 作为 overlay 几何源。
-
-已完成范围：
-
-- 标记 v1.58 中“Compose scene bounds + owner client physical size 换算”为已废弃方案；该方案修正了部分 DPI 尺度问题，但仍让 overlay 与 mpv surface 使用不同几何来源。
-- `PlayerSurfaceHost` 在 desktop 端以 mpv 实际绑定的 AWT Canvas / child HWND 为几何权威，发布 `PlayerOverlayScreenBounds(sourceHwnd, x, y, width, height)`。
-- Desktop `PlayerSurfaceRequest` 不再把 resize 期间变化的 `preferredSize` 写入请求；同一 AWT Canvas / HWND 在侧边栏动画或主窗口缩放期间保持同一个 surface request，避免 `BindPlayerSurfaceRequest` 因 request 值变化而反复 unbind/bind mpv `--wid` surface。
-- `DesktopPlayerOverlayWindow` 不再从 owner client 推导 overlay 位置；同步时重新读取 source HWND 的 `GetWindowRect`，让 overlay 与播放画面使用同一个 Win32 窗口矩形。
-- overlay 安装后先隐藏，首次成功应用有效 surface 几何后再 `SW_SHOWNOACTIVATE` 显示，避免进入播放器瞬间出现默认尺寸/位置的 overlay。
-- `PlayerOverlayWindowSync` 通过 AWT EDT 下一轮任务合并同一布局轮中的多次 move/resize 通知，只应用最新完整 surface HWND snapshot；该合并不是固定时间 debounce，不新增超时、重试上限或静默回退。
-- 本次未新增用户可见文本、超时、长度上限、条数上限、重试上限、截断、降级或静默回退逻辑。
-
-验证：
-
-- Windows Gradle 命令：`.\gradlew.bat :shared:video-player:video-player-ui:desktopTest :shared:ui:foundation:allTests :shared:app-shell:allTests :app:desktop:compileKotlin`
-- 结果：`BUILD SUCCESSFUL in 10s`。
-- Desktop GUI 人工冒烟尚未在本轮执行，仍需在真实窗口环境复核进入播放器、主窗口缩放和侧边栏展开/收起期间 overlay 与播放画面对齐。
-
-证据：
-
-- desktop surface geometry source：`shared/video-player/video-player-ui/src/desktopMain/kotlin/me/paxton/yanamix/videoplayer/ui/DesktopPlayerSurfaceHost.kt`
-- desktop overlay sync：`shared/video-player/video-player-ui/src/desktopMain/kotlin/me/paxton/yanamix/videoplayer/ui/DesktopPlayerOverlayWindow.kt`
-- geometry tests：`shared/video-player/video-player-ui/src/desktopTest/kotlin/me/paxton/yanamix/videoplayer/ui/DesktopPlayerOverlayGeometryTest.kt`
-- fix report：`docs/fix-reports/stage-8-player-inline-page-region.md`
-
-<!-- v1.58: 记录 desktop player overlay 跟随主窗口与竖屏进入播放切横屏。 -->
-##### v1.58（2026-06-23）
-
-状态：用户要求横屏 UI 窗口状态下，播放器 UI 只能跟随应用主窗口移动 / 缩放，不能单独被鼠标拖动或触发自身缩放；同时修复播放器 overlay 偶发尺寸小于播放画面和定位不正确；点击播放时若处于竖屏 UI，必须切换为横屏 UI 且侧边栏处于收起状态。该变更属于 P5 播放器控制 UI 小变更：不新增 route、不修改顶层目的地、不改变 ADR-0006 导航状态边界、不改变播放器公共 API 或 mpv backend 边界。
-
-已完成范围：
-
-- `DesktopPlayerOverlayWindow` 保持透明 overlay 方案，但设为不可 resize，并移除 overlay HWND 的 caption / thick frame style；`WM_NCHITTEST` 只在控制区域返回 `HTCLIENT`，其余区域透传给 owner，不产生 overlay 自身拖动 / 缩放命中。
-- `DesktopPlayerSurfaceContent` 记录播放器区域在 Compose scene 中的 bounds 与 scene size；overlay 同步时读取 owner client physical size 并按比例换算到 Win32 physical client 坐标，修复高 DPI / 客户区比例差异造成的 overlay 小于视频或定位偏移。
-- `YanamixApp` 增加进入播放器前的竖屏 UI 回调；desktop 入口在竖屏 UI 点击播放时把浮动窗口宽度提升到横屏 UI 断点；`YanamixNavigationScaffold` 在进入 Player route 时将横屏侧边栏初始收起。
-- 新增 `DesktopPlayerOverlayGeometryTest` 覆盖 bounds 物理换算与 overlay 命中策略。
-- 本次未新增超时、长度上限、条数上限、重试上限、截断、降级或静默回退逻辑。
-
-验证：
-
-- Windows Gradle 命令：
-  ```powershell
-  .\gradlew.bat :shared:video-player:video-player-ui:desktopTest :shared:ui:foundation:allTests :shared:app-shell:allTests :app:desktop:compileKotlin
-  ```
-- 结果：`BUILD SUCCESSFUL`。
-
-证据：
-
-- overlay geometry：`shared/video-player/video-player-ui/src/desktopMain/kotlin/me/paxton/yanamix/videoplayer/ui/DesktopPlayerOverlayGeometry.kt`
-- overlay window：`shared/video-player/video-player-ui/src/desktopMain/kotlin/me/paxton/yanamix/videoplayer/ui/DesktopPlayerOverlayWindow.kt`
-- player surface bounds：`shared/video-player/video-player-ui/src/desktopMain/kotlin/me/paxton/yanamix/videoplayer/ui/DesktopPlayerSurfaceContent.kt`
-- desktop portrait-to-landscape request：`app/desktop/src/main/kotlin/me/paxton/yanamix/main.kt`
-- navigation collapse on Player：`shared/ui/foundation/src/commonMain/kotlin/me/paxton/yanamix/ui/foundation/component/YanamixNavigationScaffold.kt`
-- test：`shared/video-player/video-player-ui/src/desktopTest/kotlin/me/paxton/yanamix/videoplayer/ui/DesktopPlayerOverlayGeometryTest.kt`
-- fix report：`docs/fix-reports/stage-8-player-inline-page-region.md`
-
-<!-- v1.56: 记录 desktop 播放器回到应用页面区域。 -->
-##### v1.56（2026-06-23）
-
-状态：Desktop 播放器先不做播放器独占整窗，改为只加载到应用页面内容区域；播放器控制组件仍使用透明 overlay 叠加方案，但 overlay bounds 只跟随播放器页面区域。该变更属于 P5 播放器控制 UI 的小变更：不新增 route、不修改顶层目的地、不改变 ADR-0006 导航状态边界、不改变 `AppRoute.Player(ref, resume)` 路由参数契约、不改变播放器公共 API 或 mpv backend 边界。
-
-已完成范围：
-
-- `PlatformPlayerSurfaceContent` 的 desktop actual 继续创建 `DesktopPlayerOverlayWindow` 承载控制 overlay，但 overlay 同步范围从主窗口客户区改为 `VideoPlayerUi` 页面 bounds。
-- `AppRoute.Player` 不再跳过 `YanamixNavigationScaffold` 的内容 padding；播放器仍隐藏顶层导航，但保留 app-shell 统一返回浮层与 desktop 窗口控制顶部安全区。（已废弃 / Superseded by v1.57：播放器区域不得覆盖横屏侧边栏，因此 Player 路由保持顶层导航可见。）
-- 保留既有透明 overlay 调研和历史记录；当前 v1.56 只收窄 overlay 覆盖范围，不取消控制层 overlay。
-- 本次未新增超时、长度上限、条数上限、重试上限、截断、降级或静默回退逻辑。
-
-验证：
-
-- Windows Gradle 命令：
-  ```powershell
-  .\gradlew.bat :shared:video-player:video-player-ui:allTests :shared:app-shell:allTests :app:desktop:compileKotlin
-  ```
-- 结果：`BUILD SUCCESSFUL`。
-
-证据：
-
-- desktop player page area：`shared/video-player/video-player-ui/src/desktopMain/kotlin/me/paxton/yanamix/videoplayer/ui/DesktopPlayerSurfaceContent.kt`
-- app-shell player padding：`shared/app-shell/src/commonMain/kotlin/me/paxton/yanamix/appshell/App.kt`
-- fix report：`docs/fix-reports/stage-8-player-inline-page-region.md`
-
-<!-- v1.57: 记录播放器区域不得覆盖横屏侧边栏。 -->
-##### v1.57（2026-06-23）
-
-状态：用户补充播放器区域不覆盖侧边栏。该变更延续 v1.56 的页面内播放器方案，属于 P5 播放器控制 UI 的小变更：不新增 route、不修改顶层目的地、不改变 ADR-0006 导航状态边界、不改变播放器公共 API 或 mpv backend 边界。
-
-已完成范围：
-
-- `AppRoute.Player` 不再隐藏顶层导航；横屏侧边栏保持由 `YanamixNavigationScaffold` 渲染，播放器页面内容区位于侧边栏右侧。
-- `PlatformPlayerSurfaceContent` 继续用页面内容区 `boundsInWindow()` 同步 `DesktopPlayerOverlayWindow`，控制组件仍是透明 overlay 叠加在视频区域内，不扩展到侧边栏。
-- 本次未新增超时、长度上限、条数上限、重试上限、截断、降级或静默回退逻辑。
-
-验证：
-
-- Windows Gradle 命令：
-  ```powershell
-  .\gradlew.bat :shared:video-player:video-player-ui:allTests :shared:app-shell:allTests :app:desktop:compileKotlin
-  ```
-- 结果：`BUILD SUCCESSFUL`。
-
-证据：
-
-- app-shell player navigation visibility：`shared/app-shell/src/commonMain/kotlin/me/paxton/yanamix/appshell/App.kt`
-- desktop player page area：`shared/video-player/video-player-ui/src/desktopMain/kotlin/me/paxton/yanamix/videoplayer/ui/DesktopPlayerSurfaceContent.kt`
-- fix report：`docs/fix-reports/stage-8-player-inline-page-region.md`
-
-<!-- v1.31: 记录服务器管理页短加载防闪与竖屏标题高度对齐。 -->
-##### v1.31（2026-06-17）
-
-状态：修复服务器管理页在顶层导航切换时的短加载闪屏，并统一竖屏 UI 下服务器管理页与媒体库页的页面标题高度。该变更只调整 app-shell 中服务器管理页状态持有范围、foundation 加载状态的可选显示延迟，以及 ServerManagement 页面标题布局；不新增 route、不改变顶层目的地、不改变 ADR-0006 导航状态边界。
-
-已完成范围：
-
-- `ServerManagementStateHolder` 提升为 app-shell 长期持有，避免每次切到服务器管理页都重新创建 holder 并重新进入初始 Loading。
-- `LoadingState` 增加可选 `visibilityDelay` 参数，默认保持立即显示；服务器管理页单独设置 150ms 加载指示器显示延迟，用于短加载不显示“正在加载服务器…”。
-- 服务器管理页标题栏改为与媒体库页标题相同的标题垂直 padding，右侧“添加”按钮不再撑高标题栏。
-- 新增加载显示阈值说明见 fix report：`docs/fix-reports/stage-8-server-management-loading-and-title.md`。
-- 本次未新增数据请求超时、失败判定超时、长度上限、条数上限、重试上限、截断、降级或静默回退逻辑；150ms 只影响加载指示器何时显示，不影响数据加载、错误暴露或成功路径。
-
-验证：
-
-- Windows Gradle 命令：
-  ```powershell
-  .\gradlew.bat :shared:ui:foundation:allTests :shared:feature:server-management:allTests :shared:app-shell:allTests :app:android-mobile:compileDebugKotlin
-  ```
-- 结果：`BUILD SUCCESSFUL`。
-
-证据：
-
-- server route 持有范围：`shared/app-shell/src/commonMain/kotlin/me/paxton/yanamix/appshell/App.kt`
-- server screen：`shared/feature/server-management/src/commonMain/kotlin/me/paxton/yanamix/feature/servermanagement/ServerManagementScreen.kt`
-- loading state：`shared/ui/foundation/src/commonMain/kotlin/me/paxton/yanamix/ui/foundation/state/LoadingState.kt`
-- fix report：`docs/fix-reports/stage-8-server-management-loading-and-title.md`
-
-<!-- v1.32: 记录添加服务器弹窗结构化表单与备选线路契约扩展。 -->
-##### v1.32（2026-06-17）
-
-状态：添加 Emby 服务器弹窗已改为结构化表单，并将备选线路从纯 UI 状态提升为 domain/data 可持久化的服务器连接线路契约。该变更影响 `ServerProfile`、`ServerLoginRequest` 与 `RealServerRepository` 的服务器记录结构，属于中变更；见 ADR-0021。不新增 route、不改变顶层目的地、不改变 ADR-0006 导航状态边界。
-
-已完成范围：
-
-- 主线路表单改为四行：服务器名称（placeholder：选填，自动获取）、服务器地址 + 端口、路径（placeholder：选填，无则留空）、用户名 + 密码。
-- 弹窗左下角增加“添加备选线路”按钮；每次点击在下方增加备选线路的名称、地址 + 端口、路径三行表单。
-- 每条备选线路分割线上提供“删除备选线路”按钮；线路名称为空时标记为必填并阻止提交。
-- 新增 `ServerConnectionLine`，`ServerProfile` 增加 `alternateLines`，`ServerLoginRequest` 增加 `serverName` 与 `alternateLines`。
-- `RealServerRepository` 登录成功后持久化服务器名称和备选线路；旧记录按空备选线路读取。
-- 本次只完成表单、登录请求和持久化；备选线路的手动切换 / 自动故障切换和诊断展示已记录到 `docs/stage-follow-ups.md`，不伪装为已完成。
-- 本次未新增超时、长度上限、条数上限、重试上限、截断、降级或静默回退逻辑。
-
-验证：
-
-- Windows Gradle 命令：
-  ```powershell
-  .\gradlew.bat :shared:data:desktopTest :shared:ui:foundation:allTests :shared:feature:server-management:allTests :shared:app-shell:allTests :app:android-mobile:compileDebugKotlin
-  ```
-- 结果：`BUILD SUCCESSFUL`。
-
-证据：
-
-- ADR：`docs/adr/0021-stage-8-server-connection-lines.md`
-- server screen：`shared/feature/server-management/src/commonMain/kotlin/me/paxton/yanamix/feature/servermanagement/ServerManagementScreen.kt`
-- server contract：`shared/domain/src/commonMain/kotlin/me/paxton/yanamix/domain/server/ServerProfile.kt`
-- login request：`shared/domain/src/commonMain/kotlin/me/paxton/yanamix/domain/repository/ServerRepository.kt`
-- persistence：`shared/data/src/commonMain/kotlin/me/paxton/yanamix/data/server/RealServerRepository.kt`
-- fix report：`docs/fix-reports/stage-8-server-dialog-connection-lines.md`
-
-<!-- v1.33: 修正添加服务器弹窗必填字段与触发式错误展示。 -->
-##### v1.33（2026-06-17）
-
-状态：修正添加 Emby 服务器弹窗表单校验。用户明确只有标注“选填”的服务器名称和路径是选填；其余字段应为必填，且初始不标红，只在字段失焦一次后仍为空，或点击登录后统一展示缺失必填项。
-
-已完成范围：
-
-- 主线路必填字段调整为：服务器地址、端口、用户名、密码。
-- 备选线路必填字段调整为：线路名称、服务器地址、端口；路径仍为选填。
-- 必填字段初始不显示错误；字段获得过焦点并失焦后若仍为空则标红并显示“必填”。
-- 点击“登录”时，如果存在缺失必填项，不提交登录请求，并标红所有缺失必填字段。
-- 本次未新增超时、长度上限、条数上限、重试上限、截断、降级或静默回退逻辑。
-
-验证：
-
-- Windows Gradle 命令：
-  ```powershell
-  .\gradlew.bat :shared:feature:server-management:allTests :shared:app-shell:allTests :app:android-mobile:compileDebugKotlin
-  ```
-- 结果：`BUILD SUCCESSFUL`。
-
-证据：
-
-- server screen：`shared/feature/server-management/src/commonMain/kotlin/me/paxton/yanamix/feature/servermanagement/ServerManagementScreen.kt`
-- fix report：`docs/fix-reports/stage-8-server-dialog-connection-lines.md`
-
-<!-- v1.35: 补充服务器弹窗端口默认值、连接成功提示色和列表编辑入口。 -->
-##### v1.35（2026-06-17）
-
-状态：按用户要求补充服务器管理细节交互。v1.34 中“移除测试连接按钮”的表述已被本次用户要求对测试连接成功反馈的要求覆盖，当前有效行为以 v1.35 为准。该变更只调整服务器管理页 UI 状态、表单默认值和 foundation 菜单 wrapper；不新增 route、不改变顶层目的地、不改变 domain/data 持久化契约。
-
-已完成范围：
-
-- 测试连接成功时，添加 / 编辑服务器弹窗内提示文本显示为绿色；失败仍显示错误色并保留真实错误文本。
-- 服务器地址填写 `http` / `http://...` 时端口提示显示 `80` 并默认填充 `80`；填写 `https` / `https://...` 时端口提示显示 `443` 并默认填充 `443`；用户直接填写端口后保持用户输入。
-- 服务器列表中每个服务器增加选项按钮；当前选项列表只提供“编辑”。
-- 点击“编辑”后复用添加服务器窗口结构，标题改为“编辑服务器”，确认按钮改为“保存”，并回填服务器名称、主线路和备选线路。
-- 本次未新增超时、长度上限、条数上限、重试上限、截断、降级或静默回退逻辑。
-
-验证：
-
-- Windows Gradle 命令：
-  ```powershell
-  .\gradlew.bat :shared:ui:foundation:allTests :shared:feature:server-management:allTests :shared:app-shell:allTests :app:android-mobile:compileDebugKotlin
-  ```
-- 结果：`BUILD SUCCESSFUL`。
-
-证据：
-
-- server screen：`shared/feature/server-management/src/commonMain/kotlin/me/paxton/yanamix/feature/servermanagement/ServerManagementScreen.kt`
-- server state：`shared/feature/server-management/src/commonMain/kotlin/me/paxton/yanamix/feature/servermanagement/ServerManagementUiState.kt`
-- foundation menu：`shared/ui/foundation/src/commonMain/kotlin/me/paxton/yanamix/ui/foundation/component/YanamixMenu.kt`
-- success color token：`shared/ui/foundation/src/commonMain/kotlin/me/paxton/yanamix/ui/foundation/theme/Color.kt`
-- fix report：`docs/fix-reports/stage-8-server-dialog-connection-lines.md`
-
-<!-- v1.36: 修复添加服务器弹窗输入框聚焦时的细微抖动。 -->
-##### v1.36（2026-06-17）
-
-状态：修复添加 / 编辑服务器弹窗中输入框获得焦点时整个弹窗细微抖动的问题。该变更只稳定 Dialog 文本区域与成对输入行的宽度测量，不新增 route、不改变顶层目的地、不改变 domain/data 持久化契约，也不改变表单校验与登录逻辑。
-
-已完成范围：
-
-- `YanamixDialog` 的文本内容容器改为填满 Dialog 可用宽度，避免内容按当前 focus 状态的 intrinsic 宽度反复测量。
-- 添加 / 编辑服务器弹窗的可滚动表单容器、地址 / 端口行、用户名 / 密码行显式填满可用宽度，稳定带权重输入框的布局计算。
-- 本次未新增超时、长度上限、条数上限、重试上限、截断、降级或静默回退逻辑。
-
-验证：
-
-- Windows Gradle 命令：
-  ```powershell
-  .\gradlew.bat :shared:ui:foundation:allTests :shared:feature:server-management:allTests :shared:app-shell:allTests :app:android-mobile:compileDebugKotlin
-  ```
-- 结果：`BUILD SUCCESSFUL`。
-
-证据：
-
-- server screen：`shared/feature/server-management/src/commonMain/kotlin/me/paxton/yanamix/feature/servermanagement/ServerManagementScreen.kt`
-- dialog wrapper：`shared/ui/foundation/src/commonMain/kotlin/me/paxton/yanamix/ui/foundation/component/YanamixForm.kt`
-- fix report：`docs/fix-reports/stage-8-server-dialog-connection-lines.md`
-
-<!-- v1.37: 修复添加 / 编辑服务器弹窗聚焦时的高度抖动，保持浮动标签并锁定字段高度；弹窗尺寸只随增删备选线路变化。 -->
-##### v1.37（2026-06-17）
-
-状态：在 v1.36 宽度稳定基础上修复添加 / 编辑服务器弹窗高度方向的尺寸变化，要求除显式增删备选线路外整个弹窗不应有尺寸变化。本条记录经多轮排查与用户复核，最终定位与方案如下。
-
-排查过程（含已废弃方案）：
-
-1. 必填提示撑高 / 失焦报错：必填输入框无论是否报错都恒定保留一行 supporting text 高度（保留）。
-2. 已废弃 / Superseded：曾推断聚焦瞬间弹跳来自可滚动弹窗的 `BringIntoViewRequester` 自动滚动，并用 `LocalBringIntoViewSpec` 在指针 / 遥控输入下关闭“聚焦即滚动”。**用户复核确认抖动并非聚焦自动滚动导致**，且该改动会移除聚焦自动滚动这一有用能力，故本轮已回退该方案、恢复默认 `BringIntoViewRequester` 行为。
-3. 当前方案：用户精确观察到——单独点击一个输入框无抖动；切换点击两个输入框时，在两个输入框 label 上浮 / 下沉动画时长内出现一次轻微抖动；若切换发生在两个有“必填”提示的输入框间抖动稍大。据此定位根因为 **Material 浮动标签（label）在空输入框聚焦 / 失焦时的上浮 / 下沉动画，叠加必填提示文本出现 / 消失，使 OutlinedTextField 在动画期间测量高度发生细微变化**，从而让聚焦框以下元素弹跳。按用户决定：**保留浮动标签，锁定字段高度**。
-
-该变更只调整必填输入框 supporting text 高度占位与弹窗内输入框的高度锁定，不新增 route、不改变顶层目的地、不改变 domain/data 持久化契约，也不改变必填判定与提交校验逻辑，且恢复了聚焦自动滚动能力。
-
-已完成范围：
-
-- `RequiredServerTextField` 无论是否报错都恒定保留一行 supporting text 高度：报错时显示“必填”并标红，未报错时使用不可见占位空行。
-- 新增 `Modifier.lockGrownHeight()`：记录弹窗内输入框出现过的最大高度，用 `heightIn(min)` 钉住，使字段高度只增不减、不随聚焦 / 失焦 / 报错回缩，label 动画期间布局不再变化；字体放大等更高需求仍可继续增大、不裁剪。已应用到主表单与备选线路的服务器名称 / 线路名称、服务器地址、端口、路径、用户名、密码等输入框。
-- 回退“聚焦关闭自动滚动”方案，恢复默认 `BringIntoViewRequester`：聚焦输入框仍会按 Compose 默认滚动进可视区（保留该能力，且在 Android 软键盘下不回归）。
-- 弹窗宽度沿用 v1.36 的 `fillMaxWidth` 稳定方案；尺寸变化只来自显式增删备选线路。
-- 状态提示文本与端口默认值提示由测试连接 / 登录 / 地址输入触发，不在聚焦路径上，本轮未改动其显示策略。
-- 本次未新增超时、长度上限、条数上限、重试上限、截断、降级或静默回退逻辑；高度锁定为“只增不减”的稳定策略、有代码注释说明依据，不裁剪合法内容、不静默降级。
-
-验证：
-
-- Windows Gradle 命令（Git Bash 经 `cmd.exe` 调用 Windows `gradlew.bat`，因 Git Bash 导出 `NoDefaultCurrentDirectoryInExePath` 需用 `.\gradlew.bat` 显式相对路径）：
-  ```bash
-  MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*' cmd.exe /D /C 'cd /d D:\code\Yanamix.worktrees\try-mpv && set "JAVA_HOME=C:\Program Files\Android\Android Studio\jbr" && call .\gradlew.bat :shared:feature:server-management:allTests :shared:ui:foundation:allTests'
-  MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*' cmd.exe /D /C 'cd /d D:\code\Yanamix.worktrees\try-mpv && set "JAVA_HOME=C:\Program Files\Android\Android Studio\jbr" && call .\gradlew.bat :shared:app-shell:allTests :app:android-mobile:compileDebugKotlin'
-  ```
-- 结果：两条命令均 `BUILD SUCCESSFUL`；`server-management` 的 `compileKotlinDesktop` / `compileAndroidMain` 实际执行通过，`app-shell` 的 `desktopTest` / `allTests` 通过。构建仍输出既有 Skiko 版本兼容 warning，本轮未处理该既有依赖告警。`Modifier.lockGrownHeight()` 已编译通过；高度锁定为运行期交互表现，建议在真机 / 真实窗口手动复核聚焦切换不再弹跳。
-
-证据：
-
-- server screen：`shared/feature/server-management/src/commonMain/kotlin/me/paxton/yanamix/feature/servermanagement/ServerManagementScreen.kt`（`Modifier.lockGrownHeight()` 及其在必填 / 普通输入框上的应用）
-- fix report：`docs/fix-reports/stage-8-server-dialog-connection-lines.md`
+<!-- v1.61: 详细执行留痕已迁移到 docs/stages/stage-8-ui-navigation-history.md；本计划只保留版本号与日期索引。 -->
+详细留痕见：`docs/stages/stage-8-ui-navigation-history.md`。
+
+| Version | Date |
+|---|---|
+| v1.60 | 2026-06-23 |
+| v1.59 | 2026-06-23 |
+| v1.58 | 2026-06-23 |
+| v1.56 | 2026-06-23 |
+| v1.57 | 2026-06-23 |
+| v1.31 | 2026-06-17 |
+| v1.32 | 2026-06-17 |
+| v1.33 | 2026-06-17 |
+| v1.35 | 2026-06-17 |
+| v1.36 | 2026-06-17 |
+| v1.37 | 2026-06-17 |
 
 ### 5.7 P6：Stage 8 follow-ups 落地
 
@@ -1836,65 +413,69 @@ $env:PATH = "${env:JAVA_HOME}\bin;$env:PATH"
 
 ## Revision History
 
-| Date | Version | Change | Reason |
-|---|---|---|---|
-| 2026-06-23 | v1.60 | Desktop 播放器 overlay 改用主窗口客户区内容坐标定位，替代 v1.59 的 child HWND `GetWindowRect` 几何源；`PlayerSurfaceHost` 不再发布 overlay bounds，sync 层持有 owner HWND 并用 `ClientToScreen` 转屏幕坐标 | 用户反馈现有播放器 UI 定位准确性和稳定性不足，并要求评估改用主应用窗口定位；提交 `b23c83c` 已完成代码重构但缺少文档记录，本条补齐执行留痕和 fix report |
-| 2026-06-23 | v1.59 | Desktop 播放器几何刷新重构：废弃 Compose scene bounds + owner client physical size 换算，改为以 mpv AWT child window HWND 的 `GetWindowRect` 作为唯一位置尺寸来源；desktop surface request 不再随 resize preferredSize 变化反复重绑；首次有效几何前隐藏 overlay | 用户反馈初始进入、主窗口缩放和侧边栏展开/收起时播放器 UI 频繁错位、抖动和频闪；排查确认旧方案仍混用 Compose scene、owner client 与 AWT child window 坐标/刷新节奏，且 resize preferredSize 变化会触发 mpv `--wid` surface unbind/bind |
-| 2026-06-23 | v1.58 | Desktop 播放器 overlay 只能跟随主窗口移动 / 缩放，不允许自身拖动 / 缩放；按 owner client physical size 修复 overlay 偶发尺寸和定位偏差；竖屏 UI 点击播放时切到横屏 UI 并让 Player 初始收起侧边栏 | 用户要求横屏 UI 播放器 UI 不能作为独立可拖拽/缩放窗口，并反馈 overlay 偶发小于播放画面且定位不正确，同时要求竖屏 UI 进入播放自动切横屏并收起侧边栏 |
-| 2026-06-23 | v1.57 | Desktop 播放器区域不覆盖横屏侧边栏；`AppRoute.Player` 保持顶层导航可见，播放器视频 surface 与透明 overlay 均限制在侧边栏右侧的页面内容区 | 用户补充播放器区域不覆盖侧边栏；该变更延续 v1.56 的页面内播放器与透明 overlay 方案，只修正导航占位边界 |
-| 2026-06-23 | v1.56 | Desktop 播放器进入时先不做播放器独占整窗，改为只加载到应用页面区域；控制组件仍使用透明 overlay 叠加，但 overlay bounds 跟随播放器页面区域，并让 `AppRoute.Player` 遵守 app-shell 返回浮层与窗口控制安全区 | 用户要求进入播放器时保持应用边缘缩放、窗口控制组件、窗口拖拽和页面返回按钮均生效，并补充播放器控制组件仍然使用叠加方案；该变更只调整播放器呈现范围，不改变 route、导航状态、模块边界或播放器 API |
-| 2026-06-22 | v1.55 | 修复 `AppNavigationState.goBack()` 使用 `removeLast()` 在 Android runtime 触发崩溃的问题 | 用户提供 logcat 证明页面内返回和系统返回均崩在 `goBack()`；Android 字节码中 `removeLast()` 解析为 `java/util/List.removeLast()`，改为 `removeAt(lastIndex)` 并用字节码检查验证 |
-| 2026-06-22 | v1.54 | 修复 Android 系统返回键未接入 app-shell 返回栈导致返回崩溃/异常退出的问题 | 用户反馈 Android 端任意页面点击返回按钮应用崩溃；通过 app 入口注入 `BackHandler`，由 `AppNavigationState` 统一消费 push 页面返回，见 `docs/fix-reports/stage-8-android-system-back.md` |
-| 2026-06-22 | v1.53 | 修正媒体库分类浏览页卡片与返回布局：全部/下钻仅显示电影和剧集，类型/文件夹卡片复用媒体库竖向卡片并使用服务器图片，删除页面内自建返回按钮 | 用户实跑反馈全部、类型、文件夹及下钻页面需与媒体库页面卡片和返回入口保持一致 |
-| 2026-06-22 | v1.52 | 记录媒体库分类浏览页与媒体列表页实现落地、验证结果、feature 依赖边界扫描和 CachedGenre 兼容表创建维护 | v1.51 只完成计划校准；本轮已按 ADR-0025 完成代码实现并补充执行留痕 |
-| 2026-06-22 | v1.51 | 新增媒体库分类浏览页（全部/类型/文件夹三 tab）与媒体列表页计划，经 grilling + 实跑校准定稿：`Genre` 无 itemCount、`MediaQuery.recursive` 三态、`MediaListFilter` 在 domain 装引用、新模块 `feature:library-browser` 砍 `:shared:data` 依赖、`Filters=IsFolder`/`IncludeItemTypes=Folder` 实跑排除（folder 列表改客户端 `type==Folder` 过滤） | 见 ADR-0025；点击媒体库卡片进入浏览页，点类型/文件夹卡片进入媒体列表页，单层下钻 |
-| 2026-06-20 | v1.48 | 设置页预留应用语言设置并锁定简体中文，演职人员类别标签改为按当前应用展示语言格式化 | 用户要求演职人员内容信息按应用展示语言显示，并要求应用语言选项目前点击无效、锁定简体中文；见 ADR-0023 |
-| 2026-06-21 | v1.50 | 媒体库分类栏缩略图卡片、设置页缓存清理功能、详情页字幕轨道语言摘要副标题、`YanamixDropdownMenuItem` subtitle 支持 | Library CategoryRail 改为带库图片的卡片式布局，Settings 新增清理缓存入口与确认弹窗，Details 字幕选择器显示语言代码摘要；涉及 domain / datasource / data / app-shell / foundation / feature 跨层 |
-| 2026-06-21 | v1.49 | 新增演职人员详情页：`shared:feature:person-details` 模块、`PersonDetailsRoute`、`AppRoute.PersonDetails`、Emby 人物详情与参演作品读取、详情页 CreditCard 可点击跳转 | 见 ADR-0024、`PLAN.md`；人物页独立路由与状态，不并入 `feature/details` |
-| 2026-06-20 | v1.47 | 详情页在“季”下方新增演职人员卡片，并补充 `MediaDetail.credits` / Emby `People` 映射链路 | 用户要求媒体详情页“季”的下方增加演职人员卡片；字段流影响 domain / datasource / data fake / feature，见 ADR-0023 与 `docs/protocols/01-emby.md` |
-| 2026-06-20 | v1.46 | 详情页四项体验修复：hero Logo 明暗自动选择 + 尺寸自适应、播放按钮进度可见且消除胶囊/圆角叠加、新增 Source（版本）选择器替代永不显示的视频轨选择器、简介上移至操作行下方并支持 ModalBottomSheet 全文 | 见 §5.5 P4 v1.46、根 `PLAN.md`、ADR-0023 与 `docs/fix-reports/stage-8-details-four-experience-fixes.md` |
-| 2026-06-20 | v1.45 | 补登详情页布局重构与轨道选择持久化全栈实现的执行留痕（§5.5 P4 Details 新增 v1.45 实现留痕块） | 实现提交 `24a0add` 落地了 v1.44 计划（domain / datasource / data / resolver / video-player 契约 / feature 全栈），但仅新增了根 `PLAN.md` 与一行 `stage-follow-ups.md`，未按 `PLAN.md` 第 93 行要求在阶段计划补执行留痕；本条补齐实现落地与验证留痕，ADR-0023 / CONTEXT.md 已于 v1.44 建立 |
-| 2026-06-20 | v1.44 | 详情页布局重构与轨道选择持久化计划经 grilling 校准，新增 ADR-0023、根 CONTEXT.md，并登记 stage-follow-ups | 见 ADR-0023 与 `PLAN.md`；grilling 澄清了轨道选择回写模型、`TrackChangeOrigin` 公共契约、mpv ordinal 反向映射边界、`ResolvePlaybackTargetUseCase` 独立拆分等 7 项架构决策 |
-| 2026-06-19 | v1.43 | Compose Multiplatform plugin 由 1.11.0 升级到 1.11.1，消除"runtime dependencies' versions don't match with plugin version"告警 | JB compose plugin 1.11.0 的 BOM 将运行时库约束到 1.11.1（patch），导致 plugin 1.11.0 与库 1.11.1 不匹配告警；升级 plugin 到 1.11.1 使二者对齐；属小变更 |
-| 2026-06-19 | v1.42 | 消除构建期 Skiko 版本兼容告警：material-icons 由 `androidx.compose.material:material-icons-*:1.7.6` 改为 `org.jetbrains.compose.material:material-icons-*:1.7.3`（JB 坐标，由 compose BOM 对齐到 1.11.x，不再传递拉入旧 `androidx.compose.ui:ui-*-desktop:1.6.0` + skiko 0.7.7）；coil 由 3.0.4 升级到 3.5.0（其 skiko 约束由 0.8.4 升至 0.144.6，与 Compose Multiplatform 1.11.0 对齐） | 既有依赖告警长期未处理；属小变更，不改 route/导航契约/模块边界，仅调整 version catalog 坐标与版本 |
-| 2026-06-19 | v1.41 | Details hero 布局重排：hero 高度 35%→55%，海报/名称/元数据/简介预览上移叠加到 hero 下边缘，渐变遮罩加强，播放/收藏按钮保留在 hero 下方，完整简介保留在下方独立区 | 用户要求将海报、名称、简介放到顶部媒体展示图片靠下边缘并适当加宽该图片展示部分；属于 P4 范围内小变更，不改 route/导航契约/模块边界 |
-| 2026-06-18 | v1.39 | 修正 desktop window chrome 的 app/shared 边界，移出 app 中非必要 UI 代码 | 用户要求 app 只作为应用入口、UI 使用 shared 自适应 UI；此前 v1.24-v1.38 将窗口控制按钮视觉留在 `app/desktop`，现改为 shared 承载可视 UI、app 仅保留窗口创建与 Win32/JNA 适配，见 ADR-0020 修订 |
-| 2026-06-17 | v1.38 | 横屏页面返回入口移出左侧栏、改为内容区左上角浮层，并固化“未经指定不向横屏侧边栏新增任何按钮” | 用户要求横屏 UI 拥有返回按钮的页面不得把返回按钮加入侧边栏，且之后除非指定任何按钮不准加入侧边栏；横屏原仅靠侧栏返回项返回，故同时新增内容区左上角返回浮层，见 ADR-0022 |
-| 2026-06-17 | v1.37 | 修复添加 / 编辑服务器弹窗聚焦切换时的高度抖动，弹窗尺寸只随增删备选线路变化 | 多轮排查后定位根因为 Material 浮动标签上浮 / 下沉动画（叠加必填提示文本）使输入框测量高度在动画期间变化；按用户决定保留浮动标签并新增 `Modifier.lockGrownHeight()` 锁定字段高度只增不减。曾尝试的“聚焦关闭自动滚动”方案经用户复核确认非根因、已回退恢复默认 `BringIntoViewRequester` |
-| 2026-06-17 | v1.36 | 修复添加服务器弹窗输入框聚焦时的细微抖动 | 用户反馈添加服务器窗口每个输入框拿到焦点时整个弹窗会轻微抖动；稳定 Dialog 文本区域与表单输入行宽度测量 |
-| 2026-06-17 | v1.35 | 补充服务器弹窗端口默认值、连接成功绿色提示和服务器列表编辑选项 | 用户要求 http/https 地址默认填充端口并可覆盖、测试连接成功提示为绿色、服务器列表通过选项菜单提供编辑入口 |
-| 2026-06-17 | v1.34 | 移除服务器管理页独立测试连接按钮，并将登录/连接/账号密码失败反馈收回到添加服务器弹窗内 | 用户要求不需要测试连接按钮，登录时直接判断连接与线路账号密码是否正确，不在服务器管理页面显示连接测试信息 |
-| 2026-06-17 | v1.33 | 修正添加服务器弹窗必填字段范围和触发式错误展示 | 用户明确只有写明“选填”的字段才可选；其余字段初始不标红，失焦后或点击登录后才展示缺失必填错误 |
-| 2026-06-17 | v1.32 | 添加服务器弹窗改为结构化表单，并扩展服务器连接线路 domain/data 契约 | 用户要求添加 Emby 服务器弹窗支持服务器名称、地址/端口、路径、账号密码和可增删的备选线路；备选线路不能只停留在 UI state，见 ADR-0021 |
-| 2026-06-17 | v1.31 | 服务器管理页 state holder 提升到 app-shell 长期持有，短加载延迟显示加载指示器，并将标题高度对齐媒体库页 | 用户要求切换服务器管理页时短加载不显示“加载中”以避免屏闪，并统一竖屏 UI 下服务器管理页和媒体库页页面标题高度 |
-| 2026-06-17 | v1.30 | Android edge-to-edge 竖屏内容避让改为状态栏 + 顶部间距 + 半个悬浮按钮高度，桌面竖屏保持完整按钮高度避让 | 用户截图指出 v1.29 后 Android 页面标题与左上角展开按钮间隙仍过大，且桌面端竖屏无此问题；v1.29 的完整按钮高度避让仍过于保守 |
-| 2026-06-17 | v1.29 | 收紧 Android 竖屏内容顶部安全空间，减少页面内容与展开悬浮栏之间的间隙 | 用户反馈 Android 竖屏 UI 页面内容和展开悬浮栏之间间隙过大；定位为 `portraitContentPadding` 额外底部间距导致页面内容整体下推 |
-| 2026-06-17 | v1.28 | 修复 desktop 控制按钮矩形未可靠发布到 Win32 命中状态，解决按钮继续被判为标题区的问题 | 用户反馈 v1.27 后仍不可点击且无悬停；定位为 `SideEffect` 不保证在 `onGloballyPositioned` 更新按钮 bounds 后重跑，窗口过程可能持续读取空按钮矩形 |
-| 2026-06-17 | v1.27 | 修复 desktop 控制按钮命中坐标系原点错位（按接收消息窗口而非固定父窗口换算），解决按钮不可点击 / 无悬停 | 用户反馈 v1.26 后按钮仍不可点击且无悬停高亮，提示排查渲染层级；定位为子渲染窗口偏移导致命中点与 boundsInWindow 原点错位 |
-| 2026-06-17 | v1.26 | 修复 desktop 控制按钮在横竖屏不可点击（高 DPI 坐标换算），并将竖屏侧边栏展开改为覆盖整个纵轴（含底部导航栏） | 用户反馈 v1.25 后控制按钮不可点击、竖屏侧边栏应覆盖底部导航栏 |
-| 2026-06-17 | v1.25 | 修复 v1.24 desktop 窗口拖拽 / 边缘缩放失效、补齐最小化 / 最大化悬停高亮、为内容预留窗口控制顶部安全区、竖屏侧边栏展开加浅灰遮罩并让出底部导航栏 | 用户 Windows 实跑反馈窗口拖拽 / 缩放不可用、控制按钮悬停缺失、内容与控制组件重合、竖屏侧边栏缺遮罩；沿用 ADR-0020 窗口框架决策修复运行期行为 |
-| 2026-06-16 | v1.24 | 重构 desktop 窗口控制为保留系统窗口框架 + JNA 窗口过程接管，替代 v1.9–v1.11 的 undecorated + 透明拖拽方案 | 用户要求参考 Animeko 隐藏标题栏 / 应用内窗口控制 / 系统窗口动画的实现方法落地；恢复系统级窗口动画、Aero Snap、阴影与原生缩放，见 ADR-0020 |
-| 2026-06-16 | v1.23 | 补充竖屏侧边栏拖动过程中的位置跟随 | 用户要求拖动过程中侧边栏要跟随 |
-| 2026-06-16 | v1.22 | 细化竖屏侧边栏拖动关闭为松手时按最后一段方向判定，并移除外部点击关闭层的点击反馈 | 用户要求拖动关闭可长按保持，按最后一段拖动方向决定关闭或保持开启，且点击非侧边栏区域关闭不要焦点高亮和点击动画 |
-| 2026-06-16 | v1.21 | 补充侧边栏中段入口取消垂直居中，并为竖屏展开侧边栏增加点击外部关闭与左滑关闭 | 用户要求侧边栏中段图标取消居中，竖屏 UI 展开侧边栏可点击非侧边栏区域收起并可向左滑动关闭 |
-| 2026-06-16 | v1.20 | 修正横屏侧边栏图标同步动画为固定端点插值，替代 v1.19 的当前宽度端点方案 | 用户指出展开 / 收起时图标应只在收起态按钮中心与展开态位置之间略微左右移动，当前写法会导致左右弹跳 |
-| 2026-06-16 | v1.19 | 补充横屏侧边栏图标随展开 / 收起宽度动画同步移动 | 用户建议收起侧边栏时图标同步移动到按钮居中位置，打开侧边栏时也同步移动 |
-| 2026-06-16 | v1.18 | 将横屏侧边栏收起态图标调整为按钮内居中，替代 v1.17 的起点对齐方案 | 用户要求侧边栏图标位于按钮居中 |
-| 2026-06-16 | v1.17 | 补充横屏侧边栏收起时横排标签随宽度缩小逐步收入，并稳定收起态图标对齐 | 用户要求横屏 UI 收起动画也要做横排文本的逐渐收入，同时修复收起时图标会弹跳一下的问题 |
-| 2026-06-16 | v1.16 | 将横屏侧边栏展开标签改为横排裁剪式逐步露出，替代 v1.15 的延后显示方案 | 用户要求横屏 UI 侧边栏展开的文本动画保持横排文字，并随着侧边栏宽度扩大逐渐伸出完整文本 |
-| 2026-06-16 | v1.15 | 补充竖屏页面标题避让浮层按钮，并延后横屏侧边栏完整标签显示到宽度过渡完成后 | 用户要求任意页面竖屏 UI 标题不能与侧边栏展开按钮重合，并修复横屏侧边栏展开瞬间文本从竖排到横排切换 |
-| 2026-06-16 | v1.14 | 补充竖屏悬浮导航按钮与侧边栏融合，并为竖屏 / 横屏侧边栏展开收起添加过渡动画 | 用户要求竖屏 UI 侧边栏展开按钮悬浮显示在左上角，展开侧边栏时和侧边栏融合，并为竖屏 UI 和横屏 UI 侧边栏展开收起添加过渡动画 |
-| 2026-06-16 | v1.13 | 修正竖屏 Android 导航呈现：取消顶部标题栏，侧边栏展开改为定宽面板而非全屏覆盖 | 用户要求竖屏 UI 安卓端侧边栏不能展开时覆盖全屏，并取消竖屏 UI 安卓端标题栏 |
-| 2026-06-16 | v1.12 | 补充 Android 方向切换时保持 Activity / Compose 内容树，只更新 adaptive 布局 | 用户要求 Android 端屏幕方向切换时不重新加载内容，只更新布局 |
-| 2026-06-16 | v1.11 | 补充 desktop 顶部透明窗口拖拽区 | 用户确认标题与控制组件效果正确后要求增加窗口可拖拽区域；该变更只影响 desktop 窗口壳 |
-| 2026-06-16 | v1.10 | 修正 desktop 窗口控制呈现：移除顶部标题栏占位，改为右上角系统图标字体控制覆盖层 | 用户指出顶部显眼类标题栏不需要，侧边栏和页面区域应直接覆盖完整 y 轴，并要求控制组件使用系统风格 |
-| 2026-06-16 | v1.9 | 补充 desktop 自绘标题栏与应用内窗口控制任务，并记录实现结果 | 用户要求调研 Animeko Windows 端隐藏系统标题栏并将控制组件嵌入应用 UI 的做法后应用到本项目；该变更属于 desktop 导航 shell 视觉壳，不改变导航契约 |
-| 2026-06-15 | v1.8 | 修正 P3 横屏侧边栏收起 / 展开实现记录，移除把 `NavigationRail` 作为独立侧栏组件的表述 | 用户指出收起侧边栏行为被误实现为错误布局；P3 要求是同一个左侧栏展开显示标签、收起仅显示图标，内容区保留在右侧 |
-| 2026-06-15 | v1.7 | 补充 P3 横屏侧边栏顶部展开 / 收起按钮实现记录 | 用户指出 P3 交付遗漏侧边栏展开按钮；该修正补齐 `03-adaptive-ui.md` 的横屏侧边栏顶部固定展开按钮要求：展开完整侧边栏，收起后侧边栏仅显示图标 |
-| 2026-06-15 | v1.6 | 记录 P3 导航 shell 重构实现结果、缓存禁用占位、统一返回入口和验证证据 | P3 已将 app-shell 裸导航组件收口到 foundation wrapper，并保持 ADR-0006 自有导航状态与导航地图 route 契约不变 |
-| 2026-06-15 | v1.5 | 记录 P2 adaptive 输入模式与形态模型实现结果、入口注入策略与验证证据 | P2 已补齐 InputMode、UiFormFactor、LocalIsTv 等 adaptive 契约；导航 shell 视觉重构继续按 P3 执行 |
-| 2026-06-15 | v1.4 | 记录 P1 Material3 foundation wrapper 完整化实现结果、验证证据与后续调用点迁移边界 | P1 已补齐 foundation wrapper API；业务页面调用收口仍按 P3/P4/P5 迁移清单继续，避免把后续页面重构静默并入 P1 |
-| 2026-06-15 | v1.3 | 明确 Stage 8 adaptive UI 调整/重构以现有导航契约为基线，并补充对应阶段范围 | 用户补充当前阶段意图：在现有导航基础上调整/重构自适应 UI，计划需把该约束作为当前有效依据 |
-| 2026-06-15 | v1.2 | 记录 P0 文档与契约校准结果，并引用迁移清单文档 | P0 已完成 adaptive UI 文档校准、wrapper 命名决策、裸 UI 使用点扫描与导航契约范围确认 |
-| 2026-06-14 | v1.1 | 同步 Stage 8 基线，引用已补齐的 adaptive UI 文档 | `docs/architecture/03-adaptive-ui.md` 已补充竖屏/横屏与输入尺寸策略，避免计划仍描述文档缺失 |
-| 2026-06-14 | v1.0 | 新增阶段 8 Material3 UI 与导航体验重构计划 | 用户要求阶段 8 大幅优化 UI 和导航，并在计划中融入组件封装、输入模式开关、TV 后续适配扩展点；同时暂时忽略阶段 6 已忽略任务与阶段 7 功能 |
+<!-- v1.61: 详细 Revision History 已迁移到 docs/stages/stage-8-ui-navigation-history.md；本计划只保留版本号与修改日期。 -->
+详细修订说明见：`docs/stages/stage-8-ui-navigation-history.md`。
+
+| Date | Version |
+|---|---|
+| 2026-06-24 | v1.61 |
+| 2026-06-23 | v1.60 |
+| 2026-06-23 | v1.59 |
+| 2026-06-23 | v1.58 |
+| 2026-06-23 | v1.57 |
+| 2026-06-23 | v1.56 |
+| 2026-06-22 | v1.55 |
+| 2026-06-22 | v1.54 |
+| 2026-06-22 | v1.53 |
+| 2026-06-22 | v1.52 |
+| 2026-06-22 | v1.51 |
+| 2026-06-20 | v1.48 |
+| 2026-06-21 | v1.50 |
+| 2026-06-21 | v1.49 |
+| 2026-06-20 | v1.47 |
+| 2026-06-20 | v1.46 |
+| 2026-06-20 | v1.45 |
+| 2026-06-20 | v1.44 |
+| 2026-06-19 | v1.43 |
+| 2026-06-19 | v1.42 |
+| 2026-06-19 | v1.41 |
+| 2026-06-18 | v1.39 |
+| 2026-06-17 | v1.38 |
+| 2026-06-17 | v1.37 |
+| 2026-06-17 | v1.36 |
+| 2026-06-17 | v1.35 |
+| 2026-06-17 | v1.34 |
+| 2026-06-17 | v1.33 |
+| 2026-06-17 | v1.32 |
+| 2026-06-17 | v1.31 |
+| 2026-06-17 | v1.30 |
+| 2026-06-17 | v1.29 |
+| 2026-06-17 | v1.28 |
+| 2026-06-17 | v1.27 |
+| 2026-06-17 | v1.26 |
+| 2026-06-17 | v1.25 |
+| 2026-06-16 | v1.24 |
+| 2026-06-16 | v1.23 |
+| 2026-06-16 | v1.22 |
+| 2026-06-16 | v1.21 |
+| 2026-06-16 | v1.20 |
+| 2026-06-16 | v1.19 |
+| 2026-06-16 | v1.18 |
+| 2026-06-16 | v1.17 |
+| 2026-06-16 | v1.16 |
+| 2026-06-16 | v1.15 |
+| 2026-06-16 | v1.14 |
+| 2026-06-16 | v1.13 |
+| 2026-06-16 | v1.12 |
+| 2026-06-16 | v1.11 |
+| 2026-06-16 | v1.10 |
+| 2026-06-16 | v1.9 |
+| 2026-06-15 | v1.8 |
+| 2026-06-15 | v1.7 |
+| 2026-06-15 | v1.6 |
+| 2026-06-15 | v1.5 |
+| 2026-06-15 | v1.4 |
+| 2026-06-15 | v1.3 |
+| 2026-06-15 | v1.2 |
+| 2026-06-14 | v1.1 |
+| 2026-06-14 | v1.0 |
