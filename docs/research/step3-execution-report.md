@@ -1,5 +1,7 @@
 # Step 3 执行报告：创建桌面端透明叠加窗口核心组件
 
+> v1.1 修订：本报告保留 Step 3 核心组件初始执行记录。当前代码已在 `PlatformPlayerSurfaceContent` 中实际创建 `DesktopPlayerOverlayWindow` 并安装 owner / overlay WndProc；真实桌面拖动、最小化、z-order、DPI 与性能冒烟仍未完成。
+
 ## 任务概述
 
 按照 PLAN.md Step 3 要求，创建桌面端透明 overlay 窗口的核心组件，包括 Win32 API 封装、窗口创建、owned 关系建立、位置同步等。
@@ -99,7 +101,7 @@ internal fun DesktopPlayerOverlayWindow(
 **改动**：
 - 移除分栏布局，改为全屏 Canvas
 - 移除 `PlaybackStateBanner`、`TimelineControl`、`ControlRow`（已迁移到 PlayerOverlayContent）
-- 添加 TODO 注释说明 overlay 集成步骤
+- 已废弃 / Superseded：初始实现曾只添加 overlay 集成说明，当前代码已实际接入 overlay 窗口。
 
 **当前状态**：
 - 只渲染 `PlayerSurfaceHost`（全屏 Canvas）

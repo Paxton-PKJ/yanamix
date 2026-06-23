@@ -1,10 +1,8 @@
 package me.paxton.yanamix.videoplayer.ui.platform
 
 import com.sun.jna.Callback
-import com.sun.jna.Pointer
 import com.sun.jna.platform.win32.WinDef
 import com.sun.jna.platform.win32.BaseTSD.LONG_PTR
-import java.awt.EventQueue
 
 /**
  * Windows 窗口过程（WndProc）回调接口

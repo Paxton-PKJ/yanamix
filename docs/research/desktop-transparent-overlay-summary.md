@@ -22,10 +22,7 @@ Compose Desktop 透明窗口**不使用**传统的 `WS_EX_LAYERED` + `UpdateLaye
 1. **DwmExtendFrameIntoClientArea** + D3D11/OpenGL swapchain（最有可能）
 2. 直接 D3D11/OpenGL 渲染 + per-pixel alpha blending
 
-这意味着：
-- ✅ Skia 走 hardware backend（D3D11 或 OpenGL）
-- ✅ 与 mpv D3D11 Canvas 混合时，**不会触发 DWM 降级到 software composition**
-- ✅ 4K 视频 + 透明 overlay 动画的性能预期良好
+这意味着当前窗口样式不是传统 layered-window GDI 路径。4K 视频 + 透明 overlay 的 FPS / GPU 占用尚未记录，不能标记为已完成性能验证。
 
 **证据**：
 - Probe 项目实测输出：`WS_EX_LAYERED: false`
@@ -35,7 +32,7 @@ Compose Desktop 透明窗口**不使用**传统的 `WS_EX_LAYERED` + `UpdateLaye
 
 ---
 
-### 🟢 维度 B：Owned + transparent 稳定性 — 待验证
+### 🟡 维度 B：Owned + transparent 稳定性 — B2（部分验证）
 
 **已验证**：
 - ✅ Owned 关系可以成功建立（`SetWindowLongPtrA(GWL_HWNDPARENT, ownerHwnd)`）
@@ -46,7 +43,7 @@ Compose Desktop 透明窗口**不使用**传统的 `WS_EX_LAYERED` + `UpdateLaye
 - [ ] 最小化主窗口，Overlay 是否自动隐藏
 - [ ] 切换到其他应用，Overlay 是否正确处理 z-order
 
-**初步评级**：**B1 (绿)** — 无明显问题，API 调用成功
+**评级**：**B2 (黄)** — API 调用成功，但真实拖动、最小化和 z-order 行为仍需人工冒烟
 
 ---
 
@@ -71,7 +68,7 @@ Compose Desktop 透明窗口**不使用**传统的 `WS_EX_LAYERED` + `UpdateLaye
 
 **决策结论**：**继续 Step 2**
 
-不需要触发 Fallback 评估流程。透明 overlay 方案从渲染后端角度是可行的。
+不需要触发 Fallback 评估流程。透明 overlay 方案从渲染后端角度通过 gate，但兼容性冒烟未完成。
 
 ---
 
@@ -96,11 +93,7 @@ Compose Desktop 透明窗口**不使用**传统的 `WS_EX_LAYERED` + `UpdateLaye
    - 进行 hardware-accelerated alpha blending
    - 与下层窗口合成
 
-这种方案的优势：
-- ✅ 完全 hardware-accelerated，无 GDI 开销
-- ✅ 与 mpv D3D11 Canvas 同为 D3D backend，DWM 可以高效合成
-- ✅ 支持 4K + 60 FPS 动画
-- ✅ 现代 Windows 应用（Chrome、Firefox、VS Code）都采用类似方案
+这种方案的预期优势是避免 GDI layered-window 路径；实际 mpv 叠加性能仍以 Step 3.5 / Step 8 的真实冒烟为准。
 
 ### JNA Win32 API 封装
 
@@ -120,7 +113,7 @@ Compose Desktop 透明窗口**不使用**传统的 `WS_EX_LAYERED` + `UpdateLaye
 - [x] 确认渲染后端不会触发 DWM 降级
 - [ ] 手动验证 Owned 窗口稳定性（拖动、最小化、z-order）
 - [ ] 手动验证高 DPI 兼容性
-- [ ] 补充 probe 项目的 FPS 测量数据
+- [ ] 补充 probe 或真实 mpv 场景的 FPS / GPU 占用数据
 
 ### Step 2 准备
 
@@ -138,4 +131,4 @@ Compose Desktop 透明窗口**不使用**传统的 `WS_EX_LAYERED` + `UpdateLaye
 
 **文档版本**：v1.0  
 **作者**：Claude Code  
-**状态**：Step 1 核心结论已完成，等待手动验证补充
+**状态**：Step 1 gate passed / compatibility smoke pending

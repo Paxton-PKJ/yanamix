@@ -38,6 +38,7 @@ internal interface User32Ext : StdCallLibrary {
     ): LONG_PTR
     fun EndDeferWindowPos(hWinPosInfo: LONG_PTR): Boolean
     fun GetWindowRect(hWnd: WinDef.HWND, lpRect: WinDef.RECT): Boolean
+    fun ShowWindow(hWnd: WinDef.HWND, nCmdShow: Int): Boolean
     fun CallWindowProcA(
         lpPrevWndFunc: LONG_PTR,
         hWnd: WinDef.HWND,
@@ -83,6 +84,10 @@ internal interface User32Ext : StdCallLibrary {
         const val WA_INACTIVE = 0
         const val WA_ACTIVE = 1
         const val WA_CLICKACTIVE = 2
+
+        // ShowWindow commands
+        const val SW_HIDE = 0
+        const val SW_SHOWNOACTIVATE = 4
     }
 }
 

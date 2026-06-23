@@ -1,5 +1,7 @@
 ## Compose Desktop mpv 播放器 UI 透明叠加 — 实施计划
 
+> v3.1 修订：本文件前半段为旧版历史计划，已废弃 / Superseded，仅保留追溯；当前有效依据是下方“实施计划 v3”以及 v3.1 修订记录。本次修复属于小变更：纠正 Step1-5 的完成状态、补齐证据路径，并记录仍需人工验证的项目。
+
 ### 背景
 
 桌面端 mpv 通过 JNA + `--wid` 嵌入 AWT Canvas（独立 HWND, D3D11 渲染）。Compose 内容由 SkiaLayer 渲染在主窗口的 graphics context 上，并非独立子 HWND，因此无法在同一窗口内通过 z-order 让 Compose 覆盖 mpv Canvas。方案：创建透明 owned Compose 窗口作为控件叠加层。
@@ -331,13 +333,23 @@ Box(modifier = Modifier.fillMaxSize()) {
 
 ## Compose Desktop mpv 播放器 UI 透明叠加 — 实施计划 v3
 
+> v3.1 修订：以下 v3 计划为当前有效计划。若旧版段落与本节冲突，以本节和 Revision History 为准。
+
 ### 背景
 
 桌面端 mpv 通过 JNA + `--wid` 嵌入 AWT Canvas（独立 HWND, D3D11 渲染）。Compose 内容由 SkiaLayer 渲染在主窗口的 graphics context 上，并非独立子 HWND，因此无法在同一窗口内通过 z-order 让 Compose 覆盖 mpv Canvas。方案：创建透明 owned Compose 窗口作为控件叠加层。
 
+### Revision History
+
+| Date | Version | Change | Reason |
+|---|---|---|---|
+| 2026-06-23 | v3.1 | 修复 Step1-5 完成状态：Step1 改为 gate passed / compatibility smoke pending；Step2 补齐 MediaSelectSheet 与 commandError 接线；Step3 改为源码接入完成但真实桌面冒烟待验证；Step4 限定为 App Shell 路由层完成；Step5 更正 Hidden 行为与自动隐藏证据 | 审计发现旧文档把未验证内容写成完成，且 detailed research 报告仍有占位项 |
+
 ---
 
 ### Step 1：调研 Compose Desktop 透明窗口底层实现
+
+> v3.1 修订：Step 1 只判定 Go/No-Go gate 通过，不再声明 B/C 兼容性或 4K 性能已完成。详细结论见 `docs/research/desktop-transparent-overlay.md` v1.1。
 
 **目标**：确认 `ComposeWindow(transparent = true)` 的 Win32 实现细节，评估透明叠加方案可行性。
 
@@ -393,6 +405,13 @@ Box(modifier = Modifier.fillMaxSize()) {
 - 调研报告禁止出现"看起来可能可以"、"应该没问题"这种模糊判断
 - 要么有引用证据（源码 / 文档 / issue），要么用 probe 实证
 
+**当前执行状态（v3.1）**：
+
+- ✅ A1 gate 通过：probe 实测 `WS_EX_LAYERED=false`、`WS_EX_NOACTIVATE=true`，未触发 A2 GDI layered-window fallback。
+- 🟡 B2：owned/no-activate API 路径可用，但拖动、最小化、z-order 仍需真实桌面冒烟。
+- 🟡 C2：高 DPI / 多显示器仍需真实桌面冒烟。
+- ✅ Step 1.5 决策：GO，继续 Step 2；兼容性冒烟保留到 Step 8。
+
 ---
 
 ### Step 1.5：渲染路径可行性评估（Go/No-Go Gate）
@@ -424,6 +443,8 @@ Box(modifier = Modifier.fillMaxSize()) {
 
 ### Step 2：提取共享控件组合到 commonMain ✅
 
+> v3.1 修订：Step 2 已完成到当前调用链。`PlayerOverlayContent` 已接收 tracks / selected / sources / commandError 和轨道、字幕、source 选择回调；Android actual 已传入这些参数。
+
 **目标**：从现有播放器 UI 提取控件到 commonMain，为桌面透明 overlay 和 Android 叠加布局做准备。
 
 **执行状态**：✅ 已完成
@@ -434,14 +455,16 @@ Box(modifier = Modifier.fillMaxSize()) {
    - 提取 `PlaybackStateBanner`、`TimelineControl`、`ControlRow`
    - 改为全屏 Box 布局，底部渐变背景条
    - 文字改为白色，适配深色视频背景
+   - 接入 `MediaSelectSheet`、`commandError` 展示和轨道 / source 选择回调
 
 2. `shared/video-player/video-player-ui/src/androidMain/.../AndroidPlayerSurfaceContent.kt`
    - Android 端使用 `Box { SurfaceView + PlayerOverlayContent }` 叠加布局
    - SurfaceView 自然支持 Compose 上层叠加
+   - 向 `PlayerOverlayContent` 传入 tracks、selected、sources、commandError 和选择回调
 
 3. `shared/video-player/video-player-ui/src/desktopMain/.../DesktopPlayerSurfaceContent.kt`
-   - 桌面端暂时保持分栏布局（上方视频，下方控件）
-   - Step 3 才改为透明 overlay 窗口
+   - 正常 desktop 路径渲染全尺寸 `PlayerSurfaceHost`，控件由 Step 3 的透明 overlay 窗口承载
+   - 若暂时无法取得 desktop owner window，保留 inline controls 作为可操作路径，并在 fix report 记录触发条件和风险
 
 **修改文件**：
 
@@ -450,7 +473,7 @@ Box(modifier = Modifier.fillMaxSize()) {
    - 清理已迁移到 `PlayerOverlayContent` 的辅助函数
    - 简化为事件处理 + 平台路由
 
-**构建验证**：✅ BUILD SUCCESSFUL in 40s, 98 actionable tasks
+**构建验证**：✅ `:shared:video-player:video-player-ui:compileKotlinDesktop :shared:video-player:video-player-ui:compileAndroidMain :shared:video-player:video-player-ui:compileKotlinMetadata` 已通过
 
 **职责划分**：
 
@@ -458,18 +481,19 @@ Box(modifier = Modifier.fillMaxSize()) {
 - `PlatformPlayerSurfaceContent`：平台特定布局实现
 - `VideoPlayerUi`：事件处理和状态管理
 
-**后续工作（Step 3）**：
+**后续工作（Step 3/8）**：
 
-- 桌面端创建透明 overlay 窗口
-- 实现 owned 关系、WndProc 同步、热区穿透
+- 真实桌面播放窗口中验证 overlay 跟随、最小化、z-order、DPI 与多显示器。
 
 ---
 
 ### Step 3：创建桌面端透明叠加窗口 ✅
 
+> v3.1 修订：Step 3 的源码接线已完成；真实桌面视觉/交互冒烟未完成，不能标记为最终验证完成。
+
 **目标**：创建桌面端透明 overlay 窗口的核心组件，实现热区穿透。
 
-**执行状态**：✅ 已完成（核心组件 + 热区穿透）
+**执行状态**：✅ 源码接线完成；🟡 真实桌面冒烟待验证
 
 **新建文件**：
 
@@ -494,8 +518,9 @@ Box(modifier = Modifier.fillMaxSize()) {
 **修改文件**：
 
 1. `shared/video-player/video-player-ui/src/desktopMain/.../DesktopPlayerSurfaceContent.kt`
-   - 改为全屏 Canvas 布局（移除分栏）
-   - 添加 TODO 注释说明 overlay 集成步骤
+   - 正常路径改为全尺寸 `PlayerSurfaceHost` + `DesktopPlayerOverlayWindow`
+   - 通过 `KeyboardFocusManager.activeWindow` 与 `Window.getWindows()` 寻找 owner window
+   - owner window 未找到时保留 inline controls 路径，避免播放页不可操作
 
 2. `shared/video-player/video-player-ui/build.gradle.kts`
    - 添加 desktopMain JNA 依赖
@@ -513,21 +538,20 @@ Box(modifier = Modifier.fillMaxSize()) {
   - 底部控制条：HTCLIENT（接收事件）
   - 中间视频区：HTTRANSPARENT（穿透到主窗口）
 - ✅ MainWindowProc：响应主窗口消息（WM_WINDOWPOSCHANGED、WM_SIZE、WM_ACTIVATE）
+- ✅ `PlatformPlayerSurfaceContent` 实际创建 `DesktopPlayerOverlayWindow`
+- ✅ 安装 owner WndProc 与 overlay WndProc，并在 dispose 时恢复 owner/overlay WndProc 与原 owner 关系
+- ✅ 最小化时隐藏 overlay，恢复/激活时重新显示并强制同步位置
 
-**待集成**：
+**待人工验证**：
 
-- ⚠️ 从 PlatformPlayerSurfaceContent 实际创建 overlay 窗口
-- ⚠️ 子类化主窗口 WndProc（调用 MainWindowProc）
-- ⚠️ 完整测试拖动跟随、最小化隐藏
+- ⚠️ 快速拖动和缩放主窗口时 overlay 是否无明显错位
+- ⚠️ Win+D / Alt+Tab / 切换应用时 overlay 是否隐藏与恢复正确
+- ⚠️ 多 DPI / 多显示器下 overlay 是否对齐
+- ⚠️ 真实 mpv 4K 播放 + overlay 动画的 FPS / GPU 占用
 
 **说明**：
 
-Step 3 的所有核心技术组件已完成并编译通过。剩余的集成工作需要：
-1. 获取主窗口的 java.awt.Window 引用
-2. 在播放状态时创建 DesktopPlayerOverlayWindow
-3. 子类化主窗口 WndProc 使用 MainWindowProc
-
-这些集成工作依赖于播放器窗口的创建流程，可以在实际使用时完成。
+Step 3 的源码集成已完成并编译通过。剩余工作是 Step 8 中的真实桌面冒烟；不得把编译通过等同于视觉/交互验证通过。
 
 ---
 - `@Volatile var disableSync: Boolean` 用于全屏过渡期间跳过同步
@@ -565,11 +589,21 @@ Step 3 的所有核心技术组件已完成并编译通过。剩余的集成工�
 
 ### Step 4：播放器路由全屏化 + 隐藏侧边栏
 
+> v3.1 修订：Step 4 本次只按 App Shell 路由层验收。导航 keep-alive、mpv handle 常驻策略未实现，也不作为 Step1-5 修复的完成项。
+
+**执行状态**：✅ 已完成（App Shell 路由层）
+
 **修改**：`shared/app-shell/src/commonMain/.../appshell/App.kt`
 
 ```kotlin
 val showNavigation = currentRoute !is AppRoute.Splash && currentRoute !is AppRoute.Player
 ```
+
+**已实现**：
+
+- Player 路由隐藏侧边栏导航。
+- Player 路由内容使用 `Modifier.fillMaxSize()`，不应用 scaffold padding。
+- Player 路由 back label 使用既有“退出播放”。
 
 **Player 路由下的主窗口 Compose 内容**：
 
@@ -588,11 +622,11 @@ val showNavigation = currentRoute !is AppRoute.Splash && currentRoute !is AppRou
 
 **导航 shell 状态保持**：
 
-导航 shell 不渲染但保留 composition 状态：不要从 composition tree 中真的移除，否则 ViewModel/订阅/状态全部销毁，退出播放器回主界面体验糟糕。
+导航 shell 状态保持仍是设计讨论项，当前代码未实现保留所有路由 composition 的 cache 机制；本次不把它记为已完成。
 
 **注意**：当前项目使用自定义导航（`AppNavigationState` + `StateFlow<AppRoute>` + `when` 分支），没有 Decompose / Voyager 的内建 keep-alive 机制。`when (currentRoute)` 结构意味着切到 `AppRoute.Player` 时，其他路由的 Composable 直接不被调用，composition 状态自然销毁。
 
-**实现建议**：在 App.kt 中保留所有路由的 composition（用 `Box` + `Modifier.alpha(0f).size(0.dp)` 隐藏非当前路由），或者在 `AppNavigationState` 中引入简单的 composition cache 机制。具体方案在 Step 4 实现前确定。
+**实现建议（未实现）**：如后续需要保留所有路由的 composition，应单独设计并记录变更原因；不得在 Step 4 当前完成状态中隐含该能力。
 
 **WindowsCustomTitleBar 处理**：
 
@@ -601,46 +635,78 @@ val showNavigation = currentRoute !is AppRoute.Splash && currentRoute !is AppRou
 
 **mpv Canvas / handle 生命周期策略**：
 
-在 Step 4 实现前确定以下两种方案之一：
+当前未实现以下策略，本次 Step1-5 修复不扩大到该范围：
 
 1. **推荐**：mpv handle 常驻，Canvas 跟随 PlayerRoute 创建销毁；销毁时 `mpv_set_option_string("wid", "0")` 解绑，不销毁 handle
 2. **或者**：每次进入播放器都重新创建 handle，简单但每次有初始化延迟
 
-确定后在 `docs/research/` 下记录选择理由。
+如后续实现，需要在 `docs/research/` 或对应 Stage Plan 中记录选择理由。
 
 ---
 
-### Step 5：控件自动隐藏
+### Step 5：控件自动隐藏 ✅
+
+> v3.1 修订：Hidden 状态不再描述为“透明度归零但仍渲染”。当前代码在 Hidden 时跳过底部控件 Column；全屏 overlay Box 的 pointer input 仍存在，desktop WndProc 仍采用静态顶部/底部热区。
+
+**执行状态**：✅ 已完成
 
 **文件**：`PlayerOverlayContent.kt` (commonMain)
 
-```kotlin
-enum class OverlayVisibilityState { Visible, FadingOut, Hidden }
+已实现功能：
 
-var visibilityState by mutableStateOf(OverlayVisibilityState.Visible)
+1. **可见性状态枚举**（第52-56行）
+   ```kotlin
+   enum class OverlayVisibilityState {
+       Visible,    // 完全可见
+       FadingOut,  // 淡出动画中
+       Hidden,     // 完全隐藏
+   }
+   ```
 
-// 3秒无操作 → FadingOut → 动画完成 → Hidden
-// 鼠标移动 → Visible + 重置计时器
-```
+2. **自动隐藏逻辑**（第93-110行）
+   - 初始状态：Visible
+   - 播放中时：3秒无操作 → FadingOut（300ms动画）→ Hidden
+   - 非播放状态（暂停/停止/缓冲）：始终显示控件
+   - 用户交互（鼠标移动/点击）→ 立即 Visible + 重置计时器
+   - 3 秒和 300ms 只用于 UI 控件显示节奏，不作为播放、加载、API 或流式输出的失败超时
 
-**鼠标闭环**（简化版）：
+3. **透明度动画**（第112-122行）
+   - 使用 `animateFloatAsState` 实现平滑淡入淡出
+   - 动画时长：300ms
+   - 背景渐变透明度随控件透明度变化
 
-- 用户鼠标移入热区（底部或顶部）→ overlay 收到 `WM_MOUSEMOVE` → Compose `pointerInput` 检测移动 → 切到 Visible + 重置 3秒计时
-- 3 秒无操作 → FadingOut → 动画完成 → Hidden
-- Hidden 状态下，热区仍然 HTCLIENT（静态热区方案）
-- 鼠标再次移入热区 → 立即恢复 Visible
+4. **用户交互检测**（第133-148行）
+   - 使用 `pointerInput` 监听鼠标移动和点击事件
+   - 检测到交互时立即恢复可见状态并重置计时器
 
-**视频区交互**：
+5. **控件透明度与 Hidden 行为**
+   - `TimelineControl` 添加 `alpha` 参数，文字颜色应用透明度
+   - `ControlRow` 添加 `alpha` 参数，并对整行 controls 应用透明度
+   - `visibilityState == Hidden` 时不渲染底部控件 `Column`
+   - 顶部 `PlaybackStateBanner` 和全屏 `pointerInput` 仍保留
 
-视频区永远 HTTRANSPARENT，鼠标点击穿透到主窗口的 mpv Canvas。单击播放/暂停、双击全屏等手势通过 mpv `input.conf` 处理：
+**实现特点**：
 
-```
-# input.conf
-MBTN_LEFT     cycle pause
-MBTN_LEFT_DBL cycle fullscreen
-```
+- ✅ **简化版静态热区方案**：不依赖桌面端 WndProc 动态切换 HTCLIENT/HTTRANSPARENT
+- ✅ **commonMain 共享**：Android 和桌面端共用同一套自动隐藏逻辑
+- ✅ **播放状态感知**：只在播放中时自动隐藏，暂停/缓冲时始终显示
+- ✅ **平滑动画**：300ms 淡入淡出动画，用户体验友好
+- ✅ **交互响应**：任意鼠标移动或点击立即恢复控件显示
 
-推荐使用 mpv 的 input system，成熟稳定，远比 JNA subclass WndProc 简单。
+**后续工作**（桌面端 WndProc 集成）：
+
+PLAN.md 原方案提到桌面端 WndProc 读取 `visibilityState` 动态切换 HTCLIENT/HTTRANSPARENT。当前实现：
+
+- 控件 Hidden 时跳过底部控件 Column，避免继续绘制不可见 control bar
+- Overlay 根 `Box` 的 `pointerInput` 仍覆盖 overlay 内容区域，收到移动/点击时恢复 Visible
+- Desktop `OverlayWindowProc` 仍使用静态热区：顶部 / 底部返回 HTCLIENT，中间视频区返回 HTTRANSPARENT
+- 静态热区能否满足所有真实窗口鼠标闭环，仍需 Step 8 人工验证
+
+如需进一步优化性能（Hidden 时完全不渲染控件），可在桌面端 DesktopPlayerOverlayWindow 实现：
+- 主窗口监听鼠标移动 → 鼠标进入热区时通知 overlay → 恢复 Visible
+- overlay WndProc 根据 `visibilityState` 动态返回 HTCLIENT/HTTRANSPARENT
+
+**说明**：当前实现已满足 Step 5 源码要求并通过编译验证；桌面端完整鼠标闭环仍以 Step 8 冒烟结果为准。
 
 ---
 

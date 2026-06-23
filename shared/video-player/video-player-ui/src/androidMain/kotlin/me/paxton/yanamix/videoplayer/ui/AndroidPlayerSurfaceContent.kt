@@ -66,16 +66,19 @@ internal actual fun PlatformPlayerSurfaceContent(
             state = state,
             position = position,
             buffering = buffering,
+            tracks = tracks,
+            selected = selected,
+            sources = media.sources,
+            commandError = commandError,
             onPlayPause = onPlayPause,
             onSeek = onSeek,
             onStop = onStop,
             onExit = onExit,
+            onVideoSelected = onVideoSelected,
+            onAudioSelected = onAudioSelected,
+            onSubtitleSelected = onSubtitleSelected,
+            onSourceSelected = onSourceSelected,
             modifier = Modifier.fillMaxSize(),
         )
     }
-
-    // TODO: Step 后续阶段补充
-    // - commandError 提示
-    // - MediaSelectSheet（轨道选择）
-    // 当前仅实现核心播放控件
 }

@@ -1,5 +1,7 @@
 # Step 1 执行报告：Compose Desktop 透明窗口底层实现调研
 
+> v1.1 修订：本报告保留 Step 1 原始执行记录。当前有效结论以 `docs/research/desktop-transparent-overlay.md` v1.1 为准：Step 1 gate passed / compatibility smoke pending；B/C 兼容性、FPS/GPU 数据和高 DPI / 多显示器仍未完成。
+
 ## 任务概述
 
 按照 PLAN.md Step 1 要求，通过实证验证方式调研 Compose Desktop 透明窗口的底层实现机制。

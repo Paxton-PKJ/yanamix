@@ -2,192 +2,119 @@
 
 ## 调研目标
 
-确认 `ComposeWindow(transparent = true)` 的 Win32 实现细节，评估透明叠加方案的可行性。
+确认 `ComposeWindow(transparent = true)` 的 Win32 窗口样式与 owned/no-activate 组合是否阻塞桌面 mpv 透明叠加方案。
 
 ## 调研方法
 
-### 方法 1：源码阅读
+### 源码阅读
 
-阅读 JetBrains Compose Multiplatform 源码中与透明窗口相关的实现。
+本次没有拿到可作为 gate 证据的 Compose Desktop 源码路径结论。因此 Step 1 的 gate 证据以独立 probe 实测为准，源码阅读不单独支撑完成状态。
 
-**调研对象**：
-- `SkiaWindow.kt`
-- `ComposeWindow`
-- `SkiaLayerComponent`
+### 实证验证
 
-**关键问题**：
-1. `transparent = true` 时是否设置 `WS_EX_LAYERED`？
-2. 渲染路径是 `UpdateLayeredWindow`（GDI）还是 `DwmExtendFrameIntoClientArea` + D3D/OpenGL swapchain？
-3. Skia 的 surface type 是 `kRaster_GrBackend` 还是 `kOpenGL_GrBackend` / `kDirect3D_GrBackend`？
+Probe 项目：`experiments/transparent-overlay-probe/`
 
-**源码阅读结果**：
+测试内容：
 
-TODO: 填入源码阅读结果
+- 主窗口渲染旋转色块，模拟 mpv 输出区域。
+- 透明 overlay 窗口渲染半透明控件条和动画。
+- 通过 JNA 设置 owned 关系与 `WS_EX_NOACTIVATE`。
+- 通过 JNA 读取 overlay 扩展窗口样式。
 
-### 方法 2：实证验证（Probe 项目）
+测试环境：
 
-创建独立的最小 demo 项目 `experiments/transparent-overlay-probe/`，实测验证以下内容：
+- 操作系统：Windows 11 Home 10.0.26200。
+- JDK：Android Studio JBR (`C:\Program Files\Android\Android Studio\jbr`)。
+- Compose Desktop：1.7.0-beta01。
+- Kotlin：2.0.0。
+- 显示器、CPU、GPU、FPS 与 GPU 占用：未记录，不能作为已验证结论。
 
-**测试环境**：
-- 操作系统：Windows 11 Home 10.0.26200
-- 显示器：TODO
-- CPU：TODO
-- GPU：TODO
-- JDK：Android Studio JBR (C:\Program Files\Android\Android Studio\jbr)
-- Compose Desktop 版本：1.7.0-beta01
-- Kotlin 版本：2.0.0
+执行证据：`docs/research/step1-execution-report.md`、`experiments/transparent-overlay-probe/src/main/kotlin/Main.kt`。
 
-**测试项目结构**：
-```
-experiments/transparent-overlay-probe/
-├── build.gradle.kts
-└── src/main/kotlin/
-    ├── Main.kt          # 主测试窗口 + 透明 overlay 窗口
-    └── User32Ext.kt     # JNA Win32 API 封装
+实测输出：
+
+```text
+主窗口 HWND: native@0x4620cf2
+Overlay HWND: native@0x1a0496
+WS_EX_LAYERED: false
+WS_EX_NOACTIVATE: true
 ```
 
-**测试场景**：
-1. 主窗口渲染旋转色块（模拟 mpv D3D11 输出）
-2. 透明 overlay 窗口渲染半透明控件条，带淡入淡出动画
-3. Overlay 窗口设置 owned 关系 + `WS_EX_NOACTIVATE`
+## 维度 A：渲染后端
 
-**测试执行**：
-```bash
-gradlew.bat :experiments:transparent-overlay-probe:run
-```
+评级：A1（绿，gate 通过）。
 
-**测试结果**：
+证据：
 
-#### 维度 A：渲染后端
+- Probe 读取 `WS_EX_LAYERED=false`。
+- Probe 能创建透明 overlay 并显示下层主窗口内容。
+- 未发现 `UpdateLayeredWindow` / GDI layered window 路径的窗口样式证据。
 
-**测试方法**：
-- 通过 JNA 读取 overlay 窗口的 `WS_EX_LAYERED` 标志
-- 观察 FPS 和 GPU 占用情况
+边界：
 
-**实测数据**：
+- 本次没有记录 FPS、CPU/GPU 占用或 4K mpv 播放叠加性能数据。
+- `WS_EX_LAYERED=false` 能排除传统 layered-window GDI 路径作为当前窗口样式，但不能替代 Step 3.5 / Step 8 的真实 mpv 性能冒烟。
 
-TODO: 填入实测数据
+## 维度 B：Owned + transparent 稳定性
 
-- `WS_EX_LAYERED`: TODO (true/false)
-- `WS_EX_NOACTIVATE`: TODO (true/false)
-- 主窗口 FPS（旋转色块）: TODO
-- Overlay 窗口 FPS（淡入淡出动画）: TODO
-- GPU 占用: TODO
+评级：B2（黄，API 路径可用，真实窗口行为待人工冒烟）。
 
-**结论**：
+已验证：
 
-- [ ] A1 (绿)：Skia 走 D3D/OpenGL hardware，与 mpv D3D11 混合无 DWM 降级
-- [ ] A2 (红)：强制 GDI raster + `UpdateLayeredWindow`
-- [ ] A3 (黄)：D3D 可用但需显式配置
+- `SetWindowLongPtrA(GWL_HWNDPARENT, ownerHwnd)` 调用路径可用。
+- `WS_EX_NOACTIVATE=true` 设置成功。
+- 生产代码已接入 owner / overlay WndProc 安装与释放：`DesktopPlayerOverlayWindow.kt`。
 
-**证据**：TODO
+未验证：
 
-#### 维度 B：Owned + transparent 稳定性
+- 快速拖动 / 缩放主窗口时 overlay 是否肉眼无错位。
+- 最小化、Win+D、Alt+Tab、切换应用后的隐藏与 z-order 行为。
+- 与 app/desktop 现有自定义标题栏 WndProc 链式调用的真实交互。
 
-**测试方法**：
-- 设置 owned 关系（`GWL_HWNDPARENT`）
-- 拖动主窗口，观察 overlay 是否跟随
-- 最小化主窗口，观察 overlay 是否自动隐藏
-- 切换到其他应用，观察 overlay 是否遮挡
+结论：没有 B3 blocker 证据；允许继续 Step 2，但 Step 8 必须保留人工验证项。
 
-**实测现象**：
+## 维度 C：跨场景兼容性
 
-TODO: 填入实测现象
+评级：C2（黄，跨 DPI / 多显示器待人工冒烟）。
 
-**结论**：
+已验证：
 
-- [ ] B1 (绿)：无已知 issue
-- [ ] B2 (黄)：有 workaround 的已知 issue
-- [ ] B3 (红)：blocker issue 无 workaround
+- 当前 Windows 11 单环境可创建透明 overlay 并读取窗口样式。
 
-**证据**：TODO
+未验证：
 
-#### 维度 C：跨场景兼容性
+- 高 DPI 缩放。
+- 多显示器。
+- 不同 DPI 显示器之间拖动。
 
-**测试方法**：
-- 在不同 DPI 显示器间拖动窗口
-- 在多显示器环境下测试
+结论：没有阻塞 gate 的红色结论；跨场景兼容性不能标记为完成。
 
-**实测现象**：
+## Go/No-Go 决策
 
-TODO: 填入实测现象
+决策：GO，允许继续 Step 2。
 
-**结论**：
+理由：
 
-- [ ] C1 (绿)：Win10/11 + 高DPI + 多显示器无已知问题
-- [ ] C2 (黄)：特定场景需 workaround
+- 维度 A 未触发 A2；当前透明窗口不是 `WS_EX_LAYERED` GDI layered-window 路径。
+- 维度 B 未发现 B3 blocker；owned/no-activate API 路径可用。
+- 维度 B/C 的黄项属于真实桌面交互冒烟，不阻塞 Step 2，但不得被记录为已完成。
 
-**证据**：TODO
+当前状态：Step 1 gate passed / compatibility smoke pending。
 
-## 决策矩阵
+## 后续验证
 
-根据三个维度的评估结果，按照 PLAN.md Step 1.5 的决策规则：
-
-- **全绿 (A1 + B1 + C1)**：继续 Step 2
-- **部分黄 (A3 / B2 / C2)**：锁定版本 / 记录 workaround / 增加回归测试，继续 Step 2
-- **渲染后端红 (A2)**：触发 Fallback 评估流程
-- **Owned 稳定性红 (B3)**：停止计划上报
-
-**当前决策**：TODO
-
-## 技术细节
-
-### Compose Desktop 透明窗口实现机制
-
-TODO: 根据源码阅读和实测结果总结
-
-### JNA Win32 API 封装
-
-项目中实现了自定义的 `User32Ext` 接口，封装以下 Win32 API：
-- `GetClientRect`: 获取窗口客户区尺寸
-- `ClientToScreen`: 将客户区坐标转换为屏幕坐标
-- `SetWindowPos`: 设置窗口位置和尺寸
-- `GetWindowLong` / `SetWindowLong`: 读写窗口属性
-
-关键常量：
-- `WS_EX_LAYERED` (0x00080000): 分层窗口标志
-- `WS_EX_NOACTIVATE` (0x08000000): 不抢焦点标志
-- `GWL_EXSTYLE` (-20): 扩展样式索引
-- `GWL_HWNDPARENT` (-8): 父窗口句柄索引
-
-### Owned 窗口关系
-
-通过 `SetWindowLong(overlayHwnd, GWL_HWNDPARENT, ownerHwnd)` 建立 owned 关系：
-- Overlay 窗口在 z-order 上始终高于 owner
-- Overlay 窗口随 owner 最小化而隐藏
-- Overlay 窗口不会遮挡其他应用
+- [ ] 拖动、缩放、最小化、Win+D、Alt+Tab、切换应用 z-order。
+- [ ] 高 DPI 与多显示器。
+- [ ] 4K mpv + 透明 overlay 的 FPS / GPU 占用。
 
 ## 参考资料
 
-- [JetBrains Compose Multiplatform GitHub](https://github.com/JetBrains/compose-multiplatform)
 - [Microsoft Docs - Layered Windows](https://docs.microsoft.com/en-us/windows/win32/winmsg/window-features#layered-windows)
 - [Microsoft Docs - Window Styles](https://docs.microsoft.com/en-us/windows/win32/winmsg/window-styles)
 - [JNA Platform User32](https://github.com/java-native-access/jna/blob/master/contrib/platform/src/com/sun/jna/platform/win32/User32.java)
 
-## 附录
-
-### Probe 项目代码结构
-
-**Main.kt**:
-- `main()`: 应用入口，创建主窗口和 overlay 窗口
-- `RotatingContent()`: 主窗口内容（模拟 mpv 输出）
-- `TransparentOverlayWindow()`: 透明 overlay 窗口
-- `OverlayContent()`: Overlay 内容（半透明控件条 + 动画）
-- `syncBounds()`: 同步 overlay 窗口位置到主窗口
-
-**User32Ext.kt**:
-- JNA 接口定义，封装 Win32 API
-
-### 后续工作
-
-- [ ] 运行 probe 项目并记录实测数据
-- [ ] 填写调研报告的所有 TODO 项
-- [ ] 根据决策矩阵确定是否继续 Step 2 或触发 Fallback 评估
-
 ---
 
 **调研执行时间**：2026-06-23
-
-**调研执行人**：Claude Code
-
-**文档版本**：v1.0
+**文档版本**：v1.1
+**状态**：gate passed / compatibility smoke pending

@@ -1,5 +1,7 @@
 # Step 2 执行报告：提取共享控件组合到 commonMain
 
+> v1.1 修订：本报告保留 Step 2 初始执行记录。当前代码已补齐 `MediaSelectSheet`、`commandError` 和轨道 / source 选择回调接线，旧文中的“MediaSelectSheet 留待后续”已不再代表当前状态。
+
 ## 任务概述
 
 按照 PLAN.md Step 2 要求，将播放器 UI 控件从平台特定实现中提取到 commonMain，实现代码复用，并为桌面端透明 overlay 窗口（Step 3）做准备。
@@ -71,7 +73,7 @@ Box(fillMaxSize) {
 **关键改动**：
 - 文字颜色改为白色（原 `MaterialTheme.colorScheme.onSurface`）
 - 底部背景改为渐变（`Brush.verticalGradient` 从透明到黑色 0.7 alpha）
-- 移除 `MediaSelectSheet`（Step 后续阶段补充）
+- 已废弃 / Superseded：初始实现曾移除 `MediaSelectSheet`，当前代码已在 `PlayerOverlayContent` 中重新接入。
 
 ### 3. 创建平台特定实现
 
