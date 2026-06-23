@@ -3,23 +3,41 @@ package me.paxton.yanamix.videoplayer.ui
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
+import androidx.compose.material.icons.filled.HighQuality
+import androidx.compose.material.icons.filled.Movie
+import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Stop
+import androidx.compose.material.icons.filled.Subtitles
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.PlainTooltip
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
+import androidx.compose.material3.TooltipAnchorPosition
+import androidx.compose.material3.TooltipBox
+import androidx.compose.material3.TooltipDefaults
+import androidx.compose.material3.rememberTooltipState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -33,19 +51,25 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
 import me.paxton.yanamix.ui.adaptive.InputProfile
 import me.paxton.yanamix.ui.adaptive.LocalInputProfile
-import me.paxton.yanamix.ui.foundation.component.YanamixButton
+import me.paxton.yanamix.ui.foundation.component.YanamixDropdownMenu
+import me.paxton.yanamix.ui.foundation.component.YanamixDropdownMenuItem
+import me.paxton.yanamix.ui.foundation.component.YanamixIconButton
+import me.paxton.yanamix.ui.foundation.i18n.localizedAppText
 import me.paxton.yanamix.ui.foundation.theme.spacingL
 import me.paxton.yanamix.ui.foundation.theme.spacingM
 import me.paxton.yanamix.ui.foundation.theme.spacingS
-import me.paxton.yanamix.ui.mediaselect.MediaSelectSheet
+import me.paxton.yanamix.ui.mediaselect.subtitleLanguageCodeSummary
+import me.paxton.yanamix.ui.mediaselect.trackLanguageCodeSummary
 import me.paxton.yanamix.videoplayer.api.PlayerAudioTrack
 import me.paxton.yanamix.videoplayer.api.PlayerBufferingState
 import me.paxton.yanamix.videoplayer.api.PlayerError
@@ -59,6 +83,15 @@ import me.paxton.yanamix.videoplayer.api.SelectedTrackState
 
 private val OverlayAutoHideDelay = 3.seconds
 private val OverlayFadeDuration = 300.milliseconds
+private val PlayerIconButtonSize = 48.dp
+private val PlayerMenuMinWidth = 220.dp
+
+private enum class PlayerOptionMenu {
+    Source,
+    Video,
+    Audio,
+    Subtitle,
+}
 
 /**
  * 控件叠加层可见性状态
@@ -74,7 +107,7 @@ enum class OverlayVisibilityState {
  *
  * 设计为全屏 Box 布局：
  * - 顶部居中：PlaybackStateBanner
- * - 底部对齐：半透明渐变背景条 + TimelineControl + ControlRow
+ * - 底部对齐：半透明渐变背景条 + TimelineControl + 图标控制条
  *
  * 自动隐藏逻辑：
  * - 初始状态：Visible
@@ -109,16 +142,17 @@ fun PlayerOverlayContent(
     onSourceSelected: (PlayerMediaSource) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val inputProfile = LocalInputProfile.current
+    val strings = playerOverlayStrings()
 
     // 控件可见性状态管理
     var visibilityState by remember { mutableStateOf(OverlayVisibilityState.Visible) }
     var interactionVersion by remember { mutableIntStateOf(0) }
+    var menuExpanded by remember { mutableStateOf(false) }
 
     // 自动隐藏只影响控件可见性，不作为业务超时或失败判定；固定时长来自视频播放器控制层的交互预期。
-    LaunchedEffect(interactionVersion, state) {
-        // 只有在播放中时才自动隐藏控件
-        if (state == PlayerState.Playing) {
+    LaunchedEffect(interactionVersion, state, menuExpanded) {
+        // 只有在播放中且没有弹出菜单时才自动隐藏控件
+        if (state == PlayerState.Playing && !menuExpanded) {
             visibilityState = OverlayVisibilityState.Visible
             delay(OverlayAutoHideDelay)
             visibilityState = OverlayVisibilityState.FadingOut
@@ -127,7 +161,7 @@ fun PlayerOverlayContent(
                 visibilityState = OverlayVisibilityState.Hidden
             }
         } else {
-            // 非播放状态时始终显示控件
+            // 非播放状态或菜单展开时始终显示控件
             visibilityState = OverlayVisibilityState.Visible
         }
     }
@@ -141,14 +175,15 @@ fun PlayerOverlayContent(
     val overlayAlpha by animateFloatAsState(
         targetValue = targetAlpha,
         animationSpec = tween(durationMillis = OverlayFadeDuration.inWholeMilliseconds.toInt()),
-        label = "overlayAlpha"
+        label = "overlayAlpha",
     )
 
     // 用户交互处理
     fun onUserInteraction() {
         interactionVersion += 1
         if (visibilityState == OverlayVisibilityState.Hidden ||
-            visibilityState == OverlayVisibilityState.FadingOut) {
+            visibilityState == OverlayVisibilityState.FadingOut
+        ) {
             visibilityState = OverlayVisibilityState.Visible
         }
     }
@@ -167,18 +202,66 @@ fun PlayerOverlayContent(
                         }
                     }
                 }
-            }
+            },
     ) {
         // 顶部居中：播放状态 Banner（始终显示，不受自动隐藏影响）
         PlaybackStateBanner(
             state = state,
             buffering = buffering,
+            strings = strings,
+            contentColor = Color.White,
             modifier = Modifier.align(Alignment.Center),
         )
 
         // 底部对齐：控件条（可自动隐藏）
         if (visibilityState != OverlayVisibilityState.Hidden) {
-            Column(
+            PlayerOverlayControls(
+                state = state,
+                position = position,
+                tracks = tracks,
+                selected = selected,
+                sources = sources,
+                commandError = commandError,
+                onPlayPause = {
+                    onUserInteraction()
+                    onPlayPause()
+                },
+                onSeek = { seekPos ->
+                    onUserInteraction()
+                    onSeek(seekPos)
+                },
+                onStop = {
+                    onUserInteraction()
+                    onStop()
+                },
+                onExit = {
+                    onUserInteraction()
+                    onExit()
+                },
+                onVideoSelected = {
+                    onUserInteraction()
+                    onVideoSelected(it)
+                },
+                onAudioSelected = {
+                    onUserInteraction()
+                    onAudioSelected(it)
+                },
+                onSubtitleSelected = {
+                    onUserInteraction()
+                    onSubtitleSelected(it)
+                },
+                onSourceSelected = {
+                    onUserInteraction()
+                    onSourceSelected(it)
+                },
+                onMenuExpandedChange = { expanded ->
+                    menuExpanded = expanded
+                    onUserInteraction()
+                },
+                strings = strings,
+                contentColor = Color.White,
+                errorColor = MaterialTheme.colorScheme.error,
+                alpha = overlayAlpha,
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .fillMaxWidth()
@@ -186,86 +269,85 @@ fun PlayerOverlayContent(
                         brush = Brush.verticalGradient(
                             colors = listOf(
                                 Color.Transparent,
-                                Color.Black.copy(alpha = 0.7f * overlayAlpha),
+                                Color.Black.copy(alpha = 0.72f * overlayAlpha),
                             ),
                         ),
                     )
-                    .verticalScroll(rememberScrollState())
                     .padding(horizontal = spacingL, vertical = spacingM),
-            ) {
-                TimelineControl(
-                    position = position,
-                    onSeek = { seekPos ->
-                        onUserInteraction()
-                        onSeek(seekPos)
-                    },
-                    alpha = overlayAlpha,
-                )
-                Spacer(modifier = Modifier.height(spacingM))
-                ControlRow(
-                    state = state,
-                    inputProfile = inputProfile,
-                    onPlayPause = {
-                        onUserInteraction()
-                        onPlayPause()
-                    },
-                    onStop = {
-                        onUserInteraction()
-                        onStop()
-                    },
-                    onExit = {
-                        onUserInteraction()
-                        onExit()
-                    },
-                    alpha = overlayAlpha,
-                )
-                if (commandError != null) {
-                    Spacer(modifier = Modifier.height(spacingS))
-                    Text(
-                        text = commandError.message,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = Color.White.copy(alpha = overlayAlpha),
-                    )
-                }
-                if (tracks.hasAnyTrack() || sources.size > 1) {
-                    Spacer(modifier = Modifier.height(spacingM))
-                    HorizontalDivider(color = Color.White.copy(alpha = 0.24f * overlayAlpha))
-                    Spacer(modifier = Modifier.height(spacingS))
-                    MediaSelectSheet(
-                        tracks = tracks,
-                        selected = selected,
-                        sources = sources,
-                        onVideoSelected = {
-                            onUserInteraction()
-                            onVideoSelected(it)
-                        },
-                        onAudioSelected = {
-                            onUserInteraction()
-                            onAudioSelected(it)
-                        },
-                        onSubtitleSelected = {
-                            onUserInteraction()
-                            onSubtitleSelected(it)
-                        },
-                        onSourceSelected = {
-                            onUserInteraction()
-                            onSourceSelected(it)
-                        },
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                }
-            }
+            )
         }
     }
 }
 
-private fun PlayerTracks.hasAnyTrack(): Boolean = video.isNotEmpty() || audio.isNotEmpty() || subtitles.isNotEmpty()
+@Composable
+internal fun PlayerOverlayControls(
+    state: PlayerState,
+    position: PlayerPosition,
+    tracks: PlayerTracks,
+    selected: SelectedTrackState,
+    sources: List<PlayerMediaSource>,
+    commandError: PlayerError?,
+    onPlayPause: () -> Unit,
+    onSeek: (Duration) -> Unit,
+    onStop: () -> Unit,
+    onExit: () -> Unit,
+    onVideoSelected: (PlayerVideoTrack) -> Unit,
+    onAudioSelected: (PlayerAudioTrack) -> Unit,
+    onSubtitleSelected: (PlayerSubtitleTrack?) -> Unit,
+    onSourceSelected: (PlayerMediaSource) -> Unit,
+    modifier: Modifier = Modifier,
+    strings: PlayerOverlayStrings = playerOverlayStrings(),
+    contentColor: Color = MaterialTheme.colorScheme.onSurface,
+    errorColor: Color = MaterialTheme.colorScheme.error,
+    alpha: Float = 1f,
+    onMenuExpandedChange: (Boolean) -> Unit = {},
+) {
+    val inputProfile = LocalInputProfile.current
+
+    Column(
+        modifier = modifier.alpha(alpha),
+    ) {
+        TimelineControl(
+            position = position,
+            onSeek = onSeek,
+            contentColor = contentColor,
+        )
+        if (commandError != null) {
+            Spacer(modifier = Modifier.height(spacingS))
+            Text(
+                text = commandError.message,
+                style = MaterialTheme.typography.bodySmall,
+                color = errorColor,
+            )
+        }
+        Spacer(modifier = Modifier.height(spacingM))
+        PlayerControlRow(
+            state = state,
+            inputProfile = inputProfile,
+            tracks = tracks,
+            selected = selected,
+            sources = sources,
+            strings = strings,
+            contentColor = contentColor,
+            onPlayPause = onPlayPause,
+            onStop = onStop,
+            onExit = onExit,
+            onVideoSelected = onVideoSelected,
+            onAudioSelected = onAudioSelected,
+            onSubtitleSelected = onSubtitleSelected,
+            onSourceSelected = onSourceSelected,
+            onMenuExpandedChange = onMenuExpandedChange,
+        )
+    }
+}
 
 @Composable
-private fun PlaybackStateBanner(
+internal fun PlaybackStateBanner(
     state: PlayerState,
     buffering: PlayerBufferingState,
     modifier: Modifier = Modifier,
+    strings: PlayerOverlayStrings = playerOverlayStrings(),
+    contentColor: Color = MaterialTheme.colorScheme.onSurface,
 ) {
     Column(
         modifier = modifier.padding(spacingL),
@@ -273,39 +355,39 @@ private fun PlaybackStateBanner(
     ) {
         when {
             buffering.isBuffering || state == PlayerState.Buffering -> {
-                CircularProgressIndicator(color = Color.White)
+                CircularProgressIndicator(color = contentColor)
                 Spacer(modifier = Modifier.height(spacingM))
-                Text("正在缓冲", color = Color.White)
+                Text(strings.buffering, color = contentColor)
             }
             state == PlayerState.Playing -> Text(
-                text = "播放中",
+                text = strings.playing,
                 style = MaterialTheme.typography.headlineMedium,
-                color = Color.White,
+                color = contentColor,
             )
             state == PlayerState.Paused -> Text(
-                text = "已暂停",
+                text = strings.paused,
                 style = MaterialTheme.typography.headlineMedium,
-                color = Color.White,
+                color = contentColor,
             )
             state == PlayerState.Completed -> Text(
-                text = "播放完成",
+                text = strings.completed,
                 style = MaterialTheme.typography.headlineMedium,
-                color = Color.White,
+                color = contentColor,
             )
             state == PlayerState.Ready -> Text(
-                text = "准备就绪",
+                text = strings.ready,
                 style = MaterialTheme.typography.headlineMedium,
-                color = Color.White,
+                color = contentColor,
             )
             state == PlayerState.Stopped -> Text(
-                text = "已停止",
+                text = strings.stopped,
                 style = MaterialTheme.typography.headlineMedium,
-                color = Color.White,
+                color = contentColor,
             )
             else -> Text(
                 text = state.name,
                 style = MaterialTheme.typography.headlineMedium,
-                color = Color.White,
+                color = contentColor,
             )
         }
     }
@@ -315,7 +397,7 @@ private fun PlaybackStateBanner(
 private fun TimelineControl(
     position: PlayerPosition,
     onSeek: (Duration) -> Unit,
-    alpha: Float = 1f,
+    contentColor: Color,
 ) {
     val duration = position.duration
     val positionMillis = position.position.inWholeMilliseconds
@@ -337,58 +419,394 @@ private fun TimelineControl(
             Text(
                 text = position.position.formatClock(),
                 style = MaterialTheme.typography.bodySmall,
-                color = Color.White.copy(alpha = alpha),
+                color = contentColor,
             )
             Text(
                 text = duration?.formatClock() ?: "--:--",
                 style = MaterialTheme.typography.bodySmall,
-                color = Color.White.copy(alpha = alpha),
+                color = contentColor,
             )
         }
     }
 }
 
 @Composable
-private fun ControlRow(
+private fun PlayerControlRow(
     state: PlayerState,
     inputProfile: InputProfile,
+    tracks: PlayerTracks,
+    selected: SelectedTrackState,
+    sources: List<PlayerMediaSource>,
+    strings: PlayerOverlayStrings,
+    contentColor: Color,
     onPlayPause: () -> Unit,
     onStop: () -> Unit,
     onExit: () -> Unit,
-    alpha: Float = 1f,
+    onVideoSelected: (PlayerVideoTrack) -> Unit,
+    onAudioSelected: (PlayerAudioTrack) -> Unit,
+    onSubtitleSelected: (PlayerSubtitleTrack?) -> Unit,
+    onSourceSelected: (PlayerMediaSource) -> Unit,
+    onMenuExpandedChange: (Boolean) -> Unit,
 ) {
     val arrangement = when (inputProfile) {
         InputProfile.Touch -> Arrangement.spacedBy(spacingS)
         InputProfile.Pointer -> Arrangement.spacedBy(spacingM)
         InputProfile.Remote -> Arrangement.spacedBy(spacingL)
     }
+    var expandedMenu by remember { mutableStateOf<PlayerOptionMenu?>(null) }
+    fun setExpandedMenu(menu: PlayerOptionMenu, expanded: Boolean) {
+        expandedMenu = if (expanded) menu else null
+        onMenuExpandedChange(expandedMenu != null)
+    }
+
     Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .alpha(alpha),
-        horizontalArrangement = arrangement,
+        modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        YanamixButton(
-            text = if (state == PlayerState.Playing) "暂停" else "播放",
-            onClick = onPlayPause,
-            enabled = state != PlayerState.Released,
-            modifier = Modifier.weight(1f),
-        )
-        YanamixButton(
-            text = "停止",
-            onClick = onStop,
-            enabled = state != PlayerState.Idle && state != PlayerState.Released,
-            modifier = Modifier.weight(1f),
-        )
-        Spacer(modifier = Modifier.width(spacingS))
-        YanamixButton(
-            text = "退出",
-            onClick = onExit,
-            modifier = Modifier.weight(1f),
-        )
+        Row(
+            horizontalArrangement = arrangement,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            PlayerIconButton(
+                icon = Icons.AutoMirrored.Filled.ArrowBack,
+                label = strings.exit,
+                contentColor = contentColor,
+                onClick = onExit,
+            )
+            PlayerIconButton(
+                icon = Icons.Filled.Stop,
+                label = strings.stop,
+                contentColor = contentColor,
+                enabled = state != PlayerState.Idle && state != PlayerState.Released,
+                onClick = onStop,
+            )
+            PlayerIconButton(
+                icon = if (state == PlayerState.Playing) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+                label = if (state == PlayerState.Playing) strings.pause else strings.play,
+                contentColor = contentColor,
+                enabled = state != PlayerState.Released,
+                onClick = onPlayPause,
+            )
+        }
+        Spacer(modifier = Modifier.weight(1f))
+        Row(
+            modifier = Modifier.horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(spacingS),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (sources.size > 1) {
+                SourceMenu(
+                    sources = sources,
+                    selected = selected,
+                    strings = strings,
+                    contentColor = contentColor,
+                    expanded = expandedMenu == PlayerOptionMenu.Source,
+                    onSourceSelected = onSourceSelected,
+                    onExpandedChange = { expanded -> setExpandedMenu(PlayerOptionMenu.Source, expanded) },
+                )
+            }
+            if (tracks.video.isNotEmpty()) {
+                VideoTrackMenu(
+                    tracks = tracks.video,
+                    selected = selected,
+                    strings = strings,
+                    contentColor = contentColor,
+                    expanded = expandedMenu == PlayerOptionMenu.Video,
+                    onVideoSelected = onVideoSelected,
+                    onExpandedChange = { expanded -> setExpandedMenu(PlayerOptionMenu.Video, expanded) },
+                )
+            }
+            if (tracks.audio.isNotEmpty()) {
+                AudioTrackMenu(
+                    tracks = tracks.audio,
+                    selected = selected,
+                    strings = strings,
+                    contentColor = contentColor,
+                    expanded = expandedMenu == PlayerOptionMenu.Audio,
+                    onAudioSelected = onAudioSelected,
+                    onExpandedChange = { expanded -> setExpandedMenu(PlayerOptionMenu.Audio, expanded) },
+                )
+            }
+            if (tracks.subtitles.isNotEmpty()) {
+                SubtitleTrackMenu(
+                    tracks = tracks.subtitles,
+                    selected = selected,
+                    strings = strings,
+                    contentColor = contentColor,
+                    expanded = expandedMenu == PlayerOptionMenu.Subtitle,
+                    onSubtitleSelected = onSubtitleSelected,
+                    onExpandedChange = { expanded -> setExpandedMenu(PlayerOptionMenu.Subtitle, expanded) },
+                )
+            }
+        }
     }
 }
+
+@Composable
+private fun SourceMenu(
+    sources: List<PlayerMediaSource>,
+    selected: SelectedTrackState,
+    strings: PlayerOverlayStrings,
+    contentColor: Color,
+    expanded: Boolean,
+    onSourceSelected: (PlayerMediaSource) -> Unit,
+    onExpandedChange: (Boolean) -> Unit,
+) {
+    PlayerOptionIconMenu(
+        icon = Icons.Filled.HighQuality,
+        label = strings.source,
+        contentColor = contentColor,
+        expanded = expanded,
+        onExpandedChange = onExpandedChange,
+    ) { closeMenu ->
+        sources.forEach { source ->
+            PlayerMenuItem(
+                text = sourceDisplayLabel(source),
+                selected = selected.sourceId == source.id,
+                onClick = {
+                    closeMenu()
+                    onSourceSelected(source)
+                },
+            )
+        }
+    }
+}
+
+@Composable
+private fun VideoTrackMenu(
+    tracks: List<PlayerVideoTrack>,
+    selected: SelectedTrackState,
+    strings: PlayerOverlayStrings,
+    contentColor: Color,
+    expanded: Boolean,
+    onVideoSelected: (PlayerVideoTrack) -> Unit,
+    onExpandedChange: (Boolean) -> Unit,
+) {
+    PlayerOptionIconMenu(
+        icon = Icons.Filled.Movie,
+        label = strings.videoTrack,
+        contentColor = contentColor,
+        expanded = expanded,
+        onExpandedChange = onExpandedChange,
+    ) { closeMenu ->
+        tracks.forEach { track ->
+            PlayerMenuItem(
+                text = videoTrackDisplayLabel(track),
+                selected = selected.videoTrackId == track.id ||
+                    (selected.videoTrackId == null && tracks.size == 1),
+                onClick = {
+                    closeMenu()
+                    onVideoSelected(track)
+                },
+            )
+        }
+    }
+}
+
+@Composable
+private fun AudioTrackMenu(
+    tracks: List<PlayerAudioTrack>,
+    selected: SelectedTrackState,
+    strings: PlayerOverlayStrings,
+    contentColor: Color,
+    expanded: Boolean,
+    onAudioSelected: (PlayerAudioTrack) -> Unit,
+    onExpandedChange: (Boolean) -> Unit,
+) {
+    PlayerOptionIconMenu(
+        icon = Icons.AutoMirrored.Filled.VolumeUp,
+        label = strings.audioTrack,
+        contentColor = contentColor,
+        expanded = expanded,
+        onExpandedChange = onExpandedChange,
+    ) { closeMenu ->
+        tracks.forEach { track ->
+            PlayerMenuItem(
+                text = audioTrackDisplayLabel(track),
+                subtitle = trackLanguageCodeSummary(track.language, track.displayName),
+                selected = selected.audioTrackId == track.id,
+                onClick = {
+                    closeMenu()
+                    onAudioSelected(track)
+                },
+            )
+        }
+    }
+}
+
+@Composable
+private fun SubtitleTrackMenu(
+    tracks: List<PlayerSubtitleTrack>,
+    selected: SelectedTrackState,
+    strings: PlayerOverlayStrings,
+    contentColor: Color,
+    expanded: Boolean,
+    onSubtitleSelected: (PlayerSubtitleTrack?) -> Unit,
+    onExpandedChange: (Boolean) -> Unit,
+) {
+    PlayerOptionIconMenu(
+        icon = Icons.Filled.Subtitles,
+        label = strings.subtitleTrack,
+        contentColor = contentColor,
+        expanded = expanded,
+        onExpandedChange = onExpandedChange,
+    ) { closeMenu ->
+        PlayerMenuItem(
+            text = strings.subtitlesOff,
+            selected = selected.subtitleTrackId == null,
+            onClick = {
+                closeMenu()
+                onSubtitleSelected(null)
+            },
+        )
+        tracks.forEach { track ->
+            PlayerMenuItem(
+                text = subtitleTrackDisplayLabel(track),
+                subtitle = subtitleLanguageCodeSummary(track.language, track.title ?: track.displayName),
+                selected = selected.subtitleTrackId == track.id,
+                onClick = {
+                    closeMenu()
+                    onSubtitleSelected(track)
+                },
+            )
+        }
+    }
+}
+
+@Composable
+private fun PlayerOptionIconMenu(
+    icon: ImageVector,
+    label: String,
+    contentColor: Color,
+    expanded: Boolean,
+    onExpandedChange: (Boolean) -> Unit,
+    menuContent: @Composable ColumnScope.(closeMenu: () -> Unit) -> Unit,
+) {
+    fun setExpanded(value: Boolean) {
+        onExpandedChange(value)
+    }
+    Box {
+        PlayerIconButton(
+            icon = icon,
+            label = label,
+            contentColor = contentColor,
+            onClick = { setExpanded(!expanded) },
+        )
+        YanamixDropdownMenu(
+            expanded = expanded,
+            onDismissRequest = { setExpanded(false) },
+            modifier = Modifier.widthIn(min = PlayerMenuMinWidth),
+        ) {
+            menuContent { setExpanded(false) }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun PlayerIconButton(
+    icon: ImageVector,
+    label: String,
+    contentColor: Color,
+    onClick: () -> Unit,
+    enabled: Boolean = true,
+) {
+    TooltipBox(
+        positionProvider = TooltipDefaults.rememberTooltipPositionProvider(TooltipAnchorPosition.Above),
+        tooltip = {
+            PlainTooltip {
+                Text(label)
+            }
+        },
+        state = rememberTooltipState(),
+    ) {
+        YanamixIconButton(
+            onClick = onClick,
+            contentDescription = label,
+            enabled = enabled,
+            modifier = Modifier.size(PlayerIconButtonSize),
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = if (enabled) contentColor else contentColor.copy(alpha = 0.38f),
+            )
+        }
+    }
+}
+
+@Composable
+private fun PlayerMenuItem(
+    text: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    subtitle: String? = null,
+) {
+    YanamixDropdownMenuItem(
+        text = text,
+        subtitle = subtitle,
+        onClick = onClick,
+        textColor = if (selected) {
+            MaterialTheme.colorScheme.primary
+        } else {
+            MaterialTheme.colorScheme.onSurface
+        },
+    )
+}
+
+private fun sourceDisplayLabel(source: PlayerMediaSource): String =
+    source.container?.uppercase() ?: source.mimeType ?: source.id
+
+private fun videoTrackDisplayLabel(track: PlayerVideoTrack): String =
+    track.displayName ?: track.title ?: track.resolutionLabel() ?: track.language ?: track.id
+
+private fun audioTrackDisplayLabel(track: PlayerAudioTrack): String =
+    track.displayName ?: track.id
+
+private fun subtitleTrackDisplayLabel(track: PlayerSubtitleTrack): String =
+    track.displayName ?: track.title ?: track.language ?: track.id
+
+private fun PlayerVideoTrack.resolutionLabel(): String? = when {
+    width != null && height != null -> "${width}x${height}"
+    height != null -> "${height}p"
+    else -> null
+}
+
+internal data class PlayerOverlayStrings(
+    val play: String,
+    val pause: String,
+    val stop: String,
+    val exit: String,
+    val videoTrack: String,
+    val audioTrack: String,
+    val subtitleTrack: String,
+    val source: String,
+    val subtitlesOff: String,
+    val buffering: String,
+    val playing: String,
+    val paused: String,
+    val completed: String,
+    val ready: String,
+    val stopped: String,
+)
+
+private fun playerOverlayStrings(): PlayerOverlayStrings = PlayerOverlayStrings(
+    play = localizedAppText(simplifiedChinese = "播放", english = "Play"),
+    pause = localizedAppText(simplifiedChinese = "暂停", english = "Pause"),
+    stop = localizedAppText(simplifiedChinese = "停止", english = "Stop"),
+    exit = localizedAppText(simplifiedChinese = "退出播放", english = "Exit player"),
+    videoTrack = localizedAppText(simplifiedChinese = "视频轨", english = "Video track"),
+    audioTrack = localizedAppText(simplifiedChinese = "音轨", english = "Audio track"),
+    subtitleTrack = localizedAppText(simplifiedChinese = "字幕", english = "Subtitles"),
+    source = localizedAppText(simplifiedChinese = "清晰度", english = "Quality"),
+    subtitlesOff = localizedAppText(simplifiedChinese = "关闭字幕", english = "Subtitles off"),
+    buffering = localizedAppText(simplifiedChinese = "正在缓冲", english = "Buffering"),
+    playing = localizedAppText(simplifiedChinese = "播放中", english = "Playing"),
+    paused = localizedAppText(simplifiedChinese = "已暂停", english = "Paused"),
+    completed = localizedAppText(simplifiedChinese = "播放完成", english = "Playback complete"),
+    ready = localizedAppText(simplifiedChinese = "准备就绪", english = "Ready"),
+    stopped = localizedAppText(simplifiedChinese = "已停止", english = "Stopped"),
+)
 
 private fun Duration.formatClock(): String {
     val totalSeconds = inWholeSeconds
