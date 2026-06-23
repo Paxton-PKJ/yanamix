@@ -69,4 +69,6 @@ include(
 
     ":datasource:datasource-api",
     ":datasource:emby",
+
+    ":experiments:transparent-overlay-probe",
 )
