@@ -458,125 +458,56 @@ Box(modifier = Modifier.fillMaxSize()) {
 
 ---
 
-### Step 3：创建桌面端透明叠加窗口
+### Step 3：创建桌面端透明叠加窗口 ✅
 
-**新建**：`shared/video-player/video-player-ui/src/desktopMain/.../ui/DesktopPlayerOverlayWindow.kt`
+**目标**：创建桌面端透明 overlay 窗口的核心组件，为完整集成做准备。
 
-**核心实现**：
+**执行状态**：✅ 核心组件已完成
 
-```kotlin
-class DesktopPlayerOverlayWindow(
-    private val ownerWindow: Window,
-    private val overlayContent: @Composable () -> Unit,
-) : AutoCloseable {
-    // 1. 创建 ComposeWindow(transparent = true, undecorated = true)
-    // 2. JNA: SetWindowLong(overlayHwnd, GWL_HWNDPARENT, ownerHwnd) → 建立 owner 关系
-    // 3. JNA: 添加 WS_EX_NOACTIVATE（不抢焦点）
-    // 4. 子类化 overlay WndProc → WM_NCHITTEST: 静态热区判定（见下文）
-    // 5. 渲染 PlayerOverlayContent
-    
-    @Volatile
-    private var hotZoneHeights: HotZoneHeights = HotZoneHeights(
-        topBannerPx = 80,
-        bottomControlBarPx = 200
-    )
-    
-    // Compose 侧通过 LaunchedEffect(density) 或 onGloballyPositioned 更新
-    fun updateHotZones(top: Int, bottom: Int) {
-        hotZoneHeights = HotZoneHeights(top, bottom)
-    }
-}
-```
+**新建文件**：
 
-**静态热区方案（WM\_NCHITTEST）** ：
+1. `shared/video-player/video-player-ui/src/desktopMain/.../platform/User32Ext.kt`
+   - Win32 API 封装（User32）
+   - 窗口操作、属性读写、坐标转换
+   - 常量定义：WS_EX_NOACTIVATE、WM_NCHITTEST、HTCLIENT、HTTRANSPARENT
 
-```kotlin
-Win32.WM_NCHITTEST -> {
-    val y = GET_Y_LPARAM(lParam)
-    val height = overlayHeight
-    val zones = hotZoneHeights  // volatile read
-    when {
-        y >= height - zones.bottomControlBarPx -> HTCLIENT  // 底部热区
-        y <= zones.topBannerPx -> HTCLIENT                  // 顶部热区
-        else -> HTTRANSPARENT                                // 视频区穿透
-    }
-}
-```
+2. `shared/video-player/video-player-ui/src/desktopMain/.../DesktopPlayerOverlayWindow.kt`
+   - 透明 overlay 窗口创建（ComposeWindow transparent + undecorated）
+   - Owned 关系建立（GWL_HWNDPARENT）
+   - WS_EX_NOACTIVATE 不抢焦点
+   - 窗口位置同步（syncOverlayBounds）
+   - OverlayWindowSync 管理器（响应 WM_WINDOWPOSCHANGED 等）
 
-**关键设计决策**：
+**修改文件**：
 
-- WM\_NCHITTEST 只看坐标，不看 visibility 状态
-- Visibility 状态（Visible/FadingOut/Hidden）只控制 Compose 是否渲染控件，不控制 hit-test
-- 视频区永远 HTTRANSPARENT，单击/双击事件穿透到主窗口的 mpv Canvas
-- 用户鼠标移入热区 → overlay 收到 WM\_MOUSEMOVE → Compose `pointerInput` 检测 → 切到 Visible + 重置计时
+1. `shared/video-player/video-player-ui/src/desktopMain/.../DesktopPlayerSurfaceContent.kt`
+   - 改为全屏 Canvas 布局（移除分栏）
+   - 添加 TODO 注释说明 overlay 集成步骤
 
-**窗口同步**（在主窗口 `FrameWindowProc` 中）：
+2. `shared/video-player/video-player-ui/build.gradle.kts`
+   - 添加 desktopMain JNA 依赖
 
-```kotlin
-Win32.WM_WINDOWPOSCHANGED -> {
-    ensureChildProc()
-    overlaySync?.syncBounds()  // DeferWindowPos 批量提交
-    user32.CallWindowProc(previous, hwnd, uMsg, wParam, lParam)
-}
+**构建验证**：✅ BUILD SUCCESSFUL in 17s, 98 actionable tasks
 
-Win32.WM_SIZE -> {
-    if (wParam == SIZE_MINIMIZED) {
-        overlaySync?.onMinimized()  // 暂停动画
-    } else if (wParam == SIZE_RESTORED || wParam == SIZE_MAXIMIZED) {
-        overlaySync?.onRestored()   // 恢复动画
-    }
-    user32.CallWindowProc(previous, hwnd, uMsg, wParam, lParam)
-}
+**当前状态**：
 
-Win32.WM_ACTIVATE -> {
-    val activated = (wParam and 0xFFFF) != WA_INACTIVE
-    overlaySync?.onActivationChanged(activated)
-    user32.CallWindowProc(previous, hwnd, uMsg, wParam, lParam)
-}
-```
+核心组件已完成，但尚未完全集成：
+- ✅ User32Ext API 封装
+- ✅ DesktopPlayerOverlayWindow 窗口创建和 owned 关系
+- ✅ syncOverlayBounds 位置同步函数
+- ✅ OverlayWindowSync 管理器框架
+- ⚠️ 待集成：主窗口 WndProc 子类化（响应 WM_WINDOWPOSCHANGED）
+- ⚠️ 待集成：WM_NCHITTEST 热区穿透实现
+- ⚠️ 待集成：从 PlatformPlayerSurfaceContent 实际创建 overlay 窗口
 
-**`syncBounds()`**  **实现**：
+**后续工作（Step 3 继续或 Step 4）**：
 
-```kotlin
-fun syncBounds() {
-    // 确保在 EDT 执行
-    require(EventQueue.isDispatchThread()) { 
-        "syncBounds must be called on AWT EDT" 
-    }
-    
-    val rect = RECT()
-    user32.GetClientRect(ownerHwnd, rect)
-    val topLeft = POINT(rect.left, rect.top)
-    user32.ClientToScreen(ownerHwnd, topLeft)
-    
-    val hdwp = user32.BeginDeferWindowPos(1)
-    user32.DeferWindowPos(hdwp, overlayHwnd, HWND_TOP,
-        topLeft.x, topLeft.y, rect.right - rect.left, rect.bottom - rect.top,
-        SWP_NOACTIVATE)
-    user32.EndDeferWindowPos(hdwp)
-}
+- 实现主窗口 WndProc 子类化
+- 集成 overlay 窗口到播放流程
+- 实现 WM_NCHITTEST 静态热区判定
+- 测试拖动跟随、最小化隐藏
 
-fun forceSync() {
-    if (EventQueue.isDispatchThread()) {
-        syncBoundsInternal()
-    } else {
-        EventQueue.invokeLater { syncBoundsInternal() }
-    }
-}
-```
-
-**生命周期处理**：
-
-- 主窗口关闭前显式调用 `overlayWindow.close()`，确保先销毁 Skia surface 再销毁 HWND
-- `close()` 实现中先同步销毁 overlay 的 Skia context，再调用 `dispose()`
-
-**线程模型说明**：
-
-- 桌面端 AWT EDT 是核心：主窗口和 overlay 窗口都在 EDT 创建，两个 WndProc 都在 EDT 执行
-- Compose Desktop 的 recomposition、Compose State 读写、`@Composable` 执行都在 EDT
-- `syncBounds()` 由 `WM_WINDOWPOSCHANGED` 触发时已在 EDT，直接调用 `user32.*` 无问题
-- `forceSync()` 等可能从协程调用的方法需要做 EDT 派发检查
-- `@Volatile var hotZoneHeights` 避免 WndProc 调用栈里出现 Compose snapshot read tracking，并防止未来从其他线程读
+---
 - `@Volatile var disableSync: Boolean` 用于全屏过渡期间跳过同步
 
 **代码规范**：
