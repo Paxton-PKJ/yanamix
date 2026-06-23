@@ -107,6 +107,7 @@ fun YanamixApp(
     uiFormFactor: UiFormFactor = UiFormFactor.Handheld,
     windowOverlay: (@Composable () -> Unit)? = null,
     windowContentTopPadding: Dp = 0.dp,
+    onPortraitPlayerNavigationRequested: () -> Unit = {},
     systemBackHandler: @Composable (enabled: Boolean, onBack: () -> Unit) -> Unit = { _, _ -> },
 ) {
     val dataDiagnosticsConfig = if (datasourceModule != null) {
@@ -127,6 +128,7 @@ fun YanamixApp(
                     dataDiagnosticsConfig = dataDiagnosticsConfig,
                     windowOverlay = windowOverlay,
                     windowContentTopPadding = windowContentTopPadding,
+                    onPortraitPlayerNavigationRequested = onPortraitPlayerNavigationRequested,
                     systemBackHandler = systemBackHandler,
                 )
             }
@@ -226,6 +228,7 @@ private fun AppShell(
     dataDiagnosticsConfig: DataDiagnosticsConfig,
     windowOverlay: (@Composable () -> Unit)?,
     windowContentTopPadding: Dp,
+    onPortraitPlayerNavigationRequested: () -> Unit,
     systemBackHandler: @Composable (enabled: Boolean, onBack: () -> Unit) -> Unit,
 ) {
     val nav = remember { AppNavigationState() }
@@ -317,6 +320,7 @@ private fun AppShell(
     }
 
     val showNavigation = currentRoute !is AppRoute.Splash
+    val playerRoute = currentRoute as? AppRoute.Player
     val navigationItems = appNavigationItems(currentRoute)
     val compactNavigationItems = navigationItems.filter { item ->
         item.id == NavId.ServerManagement ||
@@ -345,6 +349,8 @@ private fun AppShell(
             backLabel = backLabel,
             onBack = { nav.goBack() },
             contentTopInset = windowContentTopPadding,
+            sideNavigationResetSignal = playerRoute,
+            sideNavigationResetExpanded = playerRoute?.let { false },
         ) { padding ->
             Box(modifier = Modifier.fillMaxSize()) {
                 // 媒体库和详情页直接拿到 scaffold 内边距自行决定如何应用：hero / 背景铺满
@@ -405,7 +411,12 @@ private fun AppShell(
                             playbackUseCase = playbackUseCase,
                             resolvePlaybackTargetUseCase = resolvePlaybackTargetUseCase,
                             trackSelectionRepository = trackSelectionRepository,
-                            onPlay = { ref, resume -> nav.navigateTo(AppRoute.Player(ref, resume)) },
+                            onPlay = { ref, resume ->
+                                if (orientationUi == OrientationUi.PortraitUi) {
+                                    onPortraitPlayerNavigationRequested()
+                                }
+                                nav.navigateTo(AppRoute.Player(ref, resume))
+                            },
                             onPersonClick = { personRef -> nav.navigateTo(AppRoute.PersonDetails(personRef)) },
                             onBack = { nav.goBack() },
                             contentPadding = padding,

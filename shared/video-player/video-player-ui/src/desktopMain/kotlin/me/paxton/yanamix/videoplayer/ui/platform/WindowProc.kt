@@ -3,7 +3,9 @@ package me.paxton.yanamix.videoplayer.ui.platform
 import com.sun.jna.Callback
 import com.sun.jna.platform.win32.BaseTSD.LONG_PTR
 import com.sun.jna.platform.win32.WinDef
+import me.paxton.yanamix.videoplayer.ui.PlayerOverlayHitResult
 import me.paxton.yanamix.videoplayer.ui.PlayerOverlayWindowSync
+import me.paxton.yanamix.videoplayer.ui.hitPlayerOverlayChrome
 
 internal interface WindowProc : Callback {
     fun callback(
@@ -50,10 +52,9 @@ internal class OverlayWindowProc(
 
         val clientY = screenY - rect.top
         val height = rect.bottom - rect.top
-        return when {
-            clientY <= topBannerHeightPx -> LONG_PTR(User32Ext.HTCLIENT.toLong())
-            clientY >= height - bottomControlBarHeightPx -> LONG_PTR(User32Ext.HTCLIENT.toLong())
-            else -> LONG_PTR(User32Ext.HTTRANSPARENT.toLong())
+        return when (hitPlayerOverlayChrome(clientY, height, topBannerHeightPx, bottomControlBarHeightPx)) {
+            PlayerOverlayHitResult.Client -> LONG_PTR(User32Ext.HTCLIENT.toLong())
+            PlayerOverlayHitResult.Transparent -> LONG_PTR(User32Ext.HTTRANSPARENT.toLong())
         }
     }
 }

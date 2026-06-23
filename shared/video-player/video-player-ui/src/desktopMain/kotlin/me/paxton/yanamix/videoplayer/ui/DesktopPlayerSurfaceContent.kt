@@ -12,12 +12,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.layout.boundsInWindow
-import androidx.compose.ui.layout.onGloballyPositioned
-import androidx.compose.ui.unit.IntRect
 import java.awt.KeyboardFocusManager
 import java.awt.Window
-import kotlin.math.roundToInt
 import kotlin.time.Duration
 import me.paxton.yanamix.videoplayer.api.MediaPlayer
 import me.paxton.yanamix.videoplayer.api.PlayerBufferingState
@@ -55,7 +51,7 @@ internal actual fun PlatformPlayerSurfaceContent(
     onSourceSelected: (me.paxton.yanamix.videoplayer.api.PlayerMediaSource) -> Unit,
 ) {
     var ownerWindow by remember { mutableStateOf(findDesktopOwnerWindow()) }
-    var playerBoundsInWindow by remember { mutableStateOf<IntRect?>(null) }
+    var playerBounds by remember { mutableStateOf<PlayerOverlayScreenBounds?>(null) }
 
     LaunchedEffect(Unit) {
         ownerWindow = findDesktopOwnerWindow()
@@ -64,21 +60,13 @@ internal actual fun PlatformPlayerSurfaceContent(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(MaterialTheme.colorScheme.surface)
-            .onGloballyPositioned { coordinates ->
-                val bounds = coordinates.boundsInWindow()
-                playerBoundsInWindow = IntRect(
-                    left = bounds.left.roundToInt(),
-                    top = bounds.top.roundToInt(),
-                    right = bounds.right.roundToInt(),
-                    bottom = bounds.bottom.roundToInt(),
-                )
-            },
+            .background(MaterialTheme.colorScheme.surface),
     ) {
         PlayerSurfaceHost(
             player = player,
             onError = onSurfaceError,
             modifier = Modifier.fillMaxSize(),
+            onDesktopScreenBoundsChanged = { playerBounds = it },
         )
 
         if (ownerWindow == null) {
@@ -90,11 +78,14 @@ internal actual fun PlatformPlayerSurfaceContent(
         }
 
         val activeOwnerWindow = ownerWindow
-        val activeBounds = playerBoundsInWindow
-        if (activeOwnerWindow != null && activeBounds != null && activeBounds.width > 0 && activeBounds.height > 0) {
+        val activeBounds = latestUsableOverlayBounds(playerBounds)
+        if (
+            activeOwnerWindow != null &&
+            activeBounds != null
+        ) {
             DesktopPlayerOverlayWindow(
                 ownerWindow = activeOwnerWindow,
-                playerBoundsInWindow = activeBounds,
+                playerBounds = activeBounds,
                 state = state,
                 position = position,
                 buffering = buffering,

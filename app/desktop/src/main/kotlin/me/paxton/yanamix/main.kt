@@ -2,6 +2,8 @@ package me.paxton.yanamix
 
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.remember
+import androidx.compose.ui.unit.DpSize
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Window
 import androidx.compose.ui.window.WindowPlacement
 import androidx.compose.ui.window.application
@@ -22,6 +24,7 @@ import me.paxton.yanamix.window.installWindowsCustomTitleBar
 import java.awt.Dimension
 
 private val DesktopMinimumWindowSize = Dimension(360, 480)
+private val DesktopLandscapeUiMinimumWidth = 600.dp
 
 fun main() = application {
     val windowState = rememberWindowState()
@@ -62,6 +65,16 @@ fun main() = application {
             inputMode = InputMode.Pointer,
             uiFormFactor = UiFormFactor.Desktop,
             windowContentTopPadding = DesktopWindowChromeContentTopPadding,
+            onPortraitPlayerNavigationRequested = {
+                if (windowState.placement == WindowPlacement.Floating &&
+                    windowState.size.width < DesktopLandscapeUiMinimumWidth
+                ) {
+                    windowState.size = DpSize(
+                        width = DesktopLandscapeUiMinimumWidth,
+                        height = windowState.size.height,
+                    )
+                }
+            },
             windowOverlay = {
                 DesktopWindowChromeOverlay(
                     isMaximized = windowState.placement == WindowPlacement.Maximized,

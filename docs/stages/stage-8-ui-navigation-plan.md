@@ -1447,6 +1447,9 @@ $env:PATH = "$env:JAVA_HOME\bin;$env:PATH"
   - 不在本阶段新增 DPAD 特殊按键、焦点记忆或复杂 focus state。
 <!-- v1.57: 用户补充播放器区域不覆盖侧边栏。 -->
   - Desktop 播放页当前有效呈现：不做播放器独占整窗；mpv `--wid` child window 只绑定在 app-shell 页面内容区域内，播放器区域不得覆盖横屏侧边栏；播放器控制组件仍通过透明 overlay 叠加在视频上，但 overlay bounds 只跟随播放器页面区域，并继续保留 app-shell 提供的页面返回按钮、窗口控制、窗口拖拽和边缘缩放。
+<!-- v1.58: 已废弃 / Superseded。旧方案让 overlay bounds 使用 Compose scene bounds 与 owner client physical size 换算；后续排查确认该方案仍会混用 Compose 渲染根窗口、顶层 owner client 与 AWT child window 的坐标/刷新节奏。 -->
+<!-- v1.59: 用户反馈播放器 UI 初始定位尺寸错误、主窗口变化频闪、侧边栏展开收起抖动；重构为以 mpv 实际 AWT child window HWND 为单一几何权威。 -->
+  - Desktop 播放页 overlay 当前有效行为：透明 overlay window 只作为播放器控件叠加层，不能被鼠标单独拖动或触发自身缩放；其位置与尺寸只跟随 mpv 实际绑定的 AWT child window HWND。`PlayerSurfaceHost` 发布实际 surface HWND 与当前屏幕矩形，overlay 在主窗口移动/缩放、侧边栏动画或 surface 布局变化时重新读取该 HWND 的 `GetWindowRect` 后同步；首次有效 surface 几何同步前 overlay 保持隐藏，避免默认窗口尺寸闪现。若从竖屏 UI 点击播放，desktop 入口将窗口宽度提升到横屏 UI 断点，Player 进入时横屏侧边栏初始收起。
 
 完成标准：
 
@@ -1454,6 +1457,65 @@ $env:PATH = "$env:JAVA_HOME\bin;$env:PATH"
 - 播放页不直接依赖任何具体 backend，仍只通过 `video-player-api` 与注入的 `MediaPlayerFactory`。
 
 #### 5.6 执行留痕
+
+<!-- v1.59: 记录 desktop player overlay 几何刷新重构。 -->
+##### v1.59（2026-06-23）
+
+状态：用户反馈播放器 UI 定位和尺寸刷新逻辑存在系统性缺陷：初始进入大概率不准确、主窗口尺寸变化时频闪、侧边栏展开/收起导致播放器和 overlay 抖动并留下错误定位。该变更属于 P5 播放器控制 UI 内部几何刷新重构：不新增 route、不修改顶层目的地、不改变 ADR-0006 导航状态边界、不改变播放器公共 API 或 mpv backend 边界。
+
+已完成范围：
+
+- 标记 v1.58 中“Compose scene bounds + owner client physical size 换算”为已废弃方案；该方案修正了部分 DPI 尺度问题，但仍让 overlay 与 mpv surface 使用不同几何来源。
+- `PlayerSurfaceHost` 在 desktop 端以 mpv 实际绑定的 AWT Canvas / child HWND 为几何权威，发布 `PlayerOverlayScreenBounds(sourceHwnd, x, y, width, height)`。
+- Desktop `PlayerSurfaceRequest` 不再把 resize 期间变化的 `preferredSize` 写入请求；同一 AWT Canvas / HWND 在侧边栏动画或主窗口缩放期间保持同一个 surface request，避免 `BindPlayerSurfaceRequest` 因 request 值变化而反复 unbind/bind mpv `--wid` surface。
+- `DesktopPlayerOverlayWindow` 不再从 owner client 推导 overlay 位置；同步时重新读取 source HWND 的 `GetWindowRect`，让 overlay 与播放画面使用同一个 Win32 窗口矩形。
+- overlay 安装后先隐藏，首次成功应用有效 surface 几何后再 `SW_SHOWNOACTIVATE` 显示，避免进入播放器瞬间出现默认尺寸/位置的 overlay。
+- `PlayerOverlayWindowSync` 通过 AWT EDT 下一轮任务合并同一布局轮中的多次 move/resize 通知，只应用最新完整 surface HWND snapshot；该合并不是固定时间 debounce，不新增超时、重试上限或静默回退。
+- 本次未新增用户可见文本、超时、长度上限、条数上限、重试上限、截断、降级或静默回退逻辑。
+
+验证：
+
+- Windows Gradle 命令：`.\gradlew.bat :shared:video-player:video-player-ui:desktopTest :shared:ui:foundation:allTests :shared:app-shell:allTests :app:desktop:compileKotlin`
+- 结果：`BUILD SUCCESSFUL in 10s`。
+- Desktop GUI 人工冒烟尚未在本轮执行，仍需在真实窗口环境复核进入播放器、主窗口缩放和侧边栏展开/收起期间 overlay 与播放画面对齐。
+
+证据：
+
+- desktop surface geometry source：`shared/video-player/video-player-ui/src/desktopMain/kotlin/me/paxton/yanamix/videoplayer/ui/DesktopPlayerSurfaceHost.kt`
+- desktop overlay sync：`shared/video-player/video-player-ui/src/desktopMain/kotlin/me/paxton/yanamix/videoplayer/ui/DesktopPlayerOverlayWindow.kt`
+- geometry tests：`shared/video-player/video-player-ui/src/desktopTest/kotlin/me/paxton/yanamix/videoplayer/ui/DesktopPlayerOverlayGeometryTest.kt`
+- fix report：`docs/fix-reports/stage-8-player-inline-page-region.md`
+
+<!-- v1.58: 记录 desktop player overlay 跟随主窗口与竖屏进入播放切横屏。 -->
+##### v1.58（2026-06-23）
+
+状态：用户要求横屏 UI 窗口状态下，播放器 UI 只能跟随应用主窗口移动 / 缩放，不能单独被鼠标拖动或触发自身缩放；同时修复播放器 overlay 偶发尺寸小于播放画面和定位不正确；点击播放时若处于竖屏 UI，必须切换为横屏 UI 且侧边栏处于收起状态。该变更属于 P5 播放器控制 UI 小变更：不新增 route、不修改顶层目的地、不改变 ADR-0006 导航状态边界、不改变播放器公共 API 或 mpv backend 边界。
+
+已完成范围：
+
+- `DesktopPlayerOverlayWindow` 保持透明 overlay 方案，但设为不可 resize，并移除 overlay HWND 的 caption / thick frame style；`WM_NCHITTEST` 只在控制区域返回 `HTCLIENT`，其余区域透传给 owner，不产生 overlay 自身拖动 / 缩放命中。
+- `DesktopPlayerSurfaceContent` 记录播放器区域在 Compose scene 中的 bounds 与 scene size；overlay 同步时读取 owner client physical size 并按比例换算到 Win32 physical client 坐标，修复高 DPI / 客户区比例差异造成的 overlay 小于视频或定位偏移。
+- `YanamixApp` 增加进入播放器前的竖屏 UI 回调；desktop 入口在竖屏 UI 点击播放时把浮动窗口宽度提升到横屏 UI 断点；`YanamixNavigationScaffold` 在进入 Player route 时将横屏侧边栏初始收起。
+- 新增 `DesktopPlayerOverlayGeometryTest` 覆盖 bounds 物理换算与 overlay 命中策略。
+- 本次未新增超时、长度上限、条数上限、重试上限、截断、降级或静默回退逻辑。
+
+验证：
+
+- Windows Gradle 命令：
+  ```powershell
+  .\gradlew.bat :shared:video-player:video-player-ui:desktopTest :shared:ui:foundation:allTests :shared:app-shell:allTests :app:desktop:compileKotlin
+  ```
+- 结果：`BUILD SUCCESSFUL`。
+
+证据：
+
+- overlay geometry：`shared/video-player/video-player-ui/src/desktopMain/kotlin/me/paxton/yanamix/videoplayer/ui/DesktopPlayerOverlayGeometry.kt`
+- overlay window：`shared/video-player/video-player-ui/src/desktopMain/kotlin/me/paxton/yanamix/videoplayer/ui/DesktopPlayerOverlayWindow.kt`
+- player surface bounds：`shared/video-player/video-player-ui/src/desktopMain/kotlin/me/paxton/yanamix/videoplayer/ui/DesktopPlayerSurfaceContent.kt`
+- desktop portrait-to-landscape request：`app/desktop/src/main/kotlin/me/paxton/yanamix/main.kt`
+- navigation collapse on Player：`shared/ui/foundation/src/commonMain/kotlin/me/paxton/yanamix/ui/foundation/component/YanamixNavigationScaffold.kt`
+- test：`shared/video-player/video-player-ui/src/desktopTest/kotlin/me/paxton/yanamix/videoplayer/ui/DesktopPlayerOverlayGeometryTest.kt`
+- fix report：`docs/fix-reports/stage-8-player-inline-page-region.md`
 
 <!-- v1.56: 记录 desktop 播放器回到应用页面区域。 -->
 ##### v1.56（2026-06-23）
@@ -1740,6 +1802,8 @@ $env:PATH = "${env:JAVA_HOME}\bin;$env:PATH"
 
 | Date | Version | Change | Reason |
 |---|---|---|---|
+| 2026-06-23 | v1.59 | Desktop 播放器几何刷新重构：废弃 Compose scene bounds + owner client physical size 换算，改为以 mpv AWT child window HWND 的 `GetWindowRect` 作为唯一位置尺寸来源；desktop surface request 不再随 resize preferredSize 变化反复重绑；首次有效几何前隐藏 overlay | 用户反馈初始进入、主窗口缩放和侧边栏展开/收起时播放器 UI 频繁错位、抖动和频闪；排查确认旧方案仍混用 Compose scene、owner client 与 AWT child window 坐标/刷新节奏，且 resize preferredSize 变化会触发 mpv `--wid` surface unbind/bind |
+| 2026-06-23 | v1.58 | Desktop 播放器 overlay 只能跟随主窗口移动 / 缩放，不允许自身拖动 / 缩放；按 owner client physical size 修复 overlay 偶发尺寸和定位偏差；竖屏 UI 点击播放时切到横屏 UI 并让 Player 初始收起侧边栏 | 用户要求横屏 UI 播放器 UI 不能作为独立可拖拽/缩放窗口，并反馈 overlay 偶发小于播放画面且定位不正确，同时要求竖屏 UI 进入播放自动切横屏并收起侧边栏 |
 | 2026-06-23 | v1.57 | Desktop 播放器区域不覆盖横屏侧边栏；`AppRoute.Player` 保持顶层导航可见，播放器视频 surface 与透明 overlay 均限制在侧边栏右侧的页面内容区 | 用户补充播放器区域不覆盖侧边栏；该变更延续 v1.56 的页面内播放器与透明 overlay 方案，只修正导航占位边界 |
 | 2026-06-23 | v1.56 | Desktop 播放器进入时先不做播放器独占整窗，改为只加载到应用页面区域；控制组件仍使用透明 overlay 叠加，但 overlay bounds 跟随播放器页面区域，并让 `AppRoute.Player` 遵守 app-shell 返回浮层与窗口控制安全区 | 用户要求进入播放器时保持应用边缘缩放、窗口控制组件、窗口拖拽和页面返回按钮均生效，并补充播放器控制组件仍然使用叠加方案；该变更只调整播放器呈现范围，不改变 route、导航状态、模块边界或播放器 API |
 | 2026-06-22 | v1.55 | 修复 `AppNavigationState.goBack()` 使用 `removeLast()` 在 Android runtime 触发崩溃的问题 | 用户提供 logcat 证明页面内返回和系统返回均崩在 `goBack()`；Android 字节码中 `removeLast()` 解析为 `java/util/List.removeLast()`，改为 `removeAt(lastIndex)` 并用字节码检查验证 |

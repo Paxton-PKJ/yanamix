@@ -16,6 +16,7 @@ internal expect fun PlayerSurfaceHost(
     player: MediaPlayer,
     onError: (PlayerError) -> Unit,
     modifier: Modifier = Modifier,
+    onDesktopScreenBoundsChanged: (PlayerOverlayScreenBounds?) -> Unit = {},
 )
 
 @Composable

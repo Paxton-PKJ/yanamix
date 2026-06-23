@@ -115,6 +115,8 @@ fun YanamixNavigationScaffold(
     backLabel: String? = null,
     onBack: (() -> Unit)? = null,
     contentTopInset: Dp = 0.dp,
+    sideNavigationResetSignal: Any? = null,
+    sideNavigationResetExpanded: Boolean? = null,
     content: @Composable (PaddingValues) -> Unit,
 ) {
     val canOpenPortraitNavigation = showNavigation && layout == YanamixNavigationLayout.Bottom
@@ -129,6 +131,12 @@ fun YanamixNavigationScaffold(
     }
     var sideNavigationExpanded by remember(layout) {
         mutableStateOf(layout == YanamixNavigationLayout.Side)
+    }
+    LaunchedEffect(sideNavigationResetSignal) {
+        val resetExpanded = sideNavigationResetExpanded
+        if (sideNavigationResetSignal != null && resetExpanded != null) {
+            sideNavigationExpanded = resetExpanded
+        }
     }
     LaunchedEffect(canOpenPortraitNavigation) {
         if (!canOpenPortraitNavigation) {

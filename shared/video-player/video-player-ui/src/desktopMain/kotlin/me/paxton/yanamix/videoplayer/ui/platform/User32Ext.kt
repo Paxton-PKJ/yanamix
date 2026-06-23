@@ -8,7 +8,6 @@ import com.sun.jna.win32.StdCallLibrary
 
 /** Windows User32 API used by the desktop player controls overlay. */
 internal interface User32Ext : StdCallLibrary {
-    fun ClientToScreen(hWnd: WinDef.HWND, lpPoint: WinDef.POINT): Boolean
     fun SetWindowLongPtrA(hWnd: WinDef.HWND, nIndex: Int, dwNewLong: LONG_PTR): LONG_PTR
     fun GetWindowLongPtrA(hWnd: WinDef.HWND, nIndex: Int): LONG_PTR
     fun BeginDeferWindowPos(nNumWindows: Int): LONG_PTR
@@ -23,6 +22,7 @@ internal interface User32Ext : StdCallLibrary {
         uFlags: Int,
     ): LONG_PTR
     fun EndDeferWindowPos(hWinPosInfo: LONG_PTR): Boolean
+    fun GetClientRect(hWnd: WinDef.HWND, lpRect: WinDef.RECT): Boolean
     fun GetWindowRect(hWnd: WinDef.HWND, lpRect: WinDef.RECT): Boolean
     fun ShowWindow(hWnd: WinDef.HWND, nCmdShow: Int): Boolean
     fun CallWindowProcA(
@@ -39,10 +39,13 @@ internal interface User32Ext : StdCallLibrary {
         const val SWP_NOACTIVATE = 0x0010
 
         const val GWL_EXSTYLE = -20
+        const val GWL_STYLE = -16
         const val GWL_HWNDPARENT = -8
         const val GWL_WNDPROC = -4
 
         const val WS_EX_NOACTIVATE = 0x08000000
+        const val WS_CAPTION = 0x00C00000
+        const val WS_THICKFRAME = 0x00040000
 
         const val HTCLIENT = 1
         const val HTTRANSPARENT = -1
