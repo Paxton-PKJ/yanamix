@@ -25,6 +25,7 @@ internal interface User32Ext : StdCallLibrary {
     fun GetClientRect(hWnd: WinDef.HWND, lpRect: WinDef.RECT): Boolean
     fun GetWindowRect(hWnd: WinDef.HWND, lpRect: WinDef.RECT): Boolean
     fun ShowWindow(hWnd: WinDef.HWND, nCmdShow: Int): Boolean
+    fun ClientToScreen(hWnd: WinDef.HWND, lpPoint: WinDef.POINT): Boolean
     fun CallWindowProcA(
         lpPrevWndFunc: LONG_PTR,
         hWnd: WinDef.HWND,

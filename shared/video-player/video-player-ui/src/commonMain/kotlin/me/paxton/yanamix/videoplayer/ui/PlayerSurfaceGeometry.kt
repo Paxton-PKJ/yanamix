@@ -1,14 +1,10 @@
 package me.paxton.yanamix.videoplayer.ui
 
-internal data class PlayerOverlayScreenBounds(
-    val x: Int,
-    val y: Int,
-    val width: Int,
-    val height: Int,
-    val sourceHwnd: Long,
+internal data class PlayerContentBounds(
+    val leftPx: Int,
+    val topPx: Int,
+    val widthPx: Int,
+    val heightPx: Int,
 ) {
-    val isUsable: Boolean = width > 0 && height > 0 && sourceHwnd != 0L
+    val isUsable: Boolean = widthPx > 0 && heightPx > 0
 }
-
-internal fun latestUsableOverlayBounds(bounds: PlayerOverlayScreenBounds?): PlayerOverlayScreenBounds? =
-    bounds?.takeIf { it.isUsable }

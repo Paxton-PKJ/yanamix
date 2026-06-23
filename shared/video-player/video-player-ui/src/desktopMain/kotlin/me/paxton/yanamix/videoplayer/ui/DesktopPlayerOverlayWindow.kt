@@ -35,7 +35,7 @@ import me.paxton.yanamix.videoplayer.ui.platform.User32Ext
 @Composable
 internal fun DesktopPlayerOverlayWindow(
     ownerWindow: java.awt.Window,
-    playerBounds: PlayerOverlayScreenBounds,
+    contentBounds: PlayerContentBounds,
     state: PlayerState,
     position: PlayerPosition,
     buffering: PlayerBufferingState,
@@ -53,8 +53,8 @@ internal fun DesktopPlayerOverlayWindow(
     onSourceSelected: (PlayerMediaSource) -> Unit,
 ) {
     val density = LocalDensity.current
-    val initialWidth = with(density) { playerBounds.width.toDp() }
-    val initialHeight = with(density) { playerBounds.height.toDp() }
+    val initialWidth = with(density) { contentBounds.widthPx.toDp() }
+    val initialHeight = with(density) { contentBounds.heightPx.toDp() }
     Window(
         onCloseRequest = { /* Overlay follows the player page lifecycle. */ },
         transparent = true,
@@ -77,8 +77,8 @@ internal fun DesktopPlayerOverlayWindow(
             }
         }
 
-        DisposableEffect(installation, playerBounds) {
-            installation?.syncBounds(playerBounds)
+        DisposableEffect(installation, contentBounds) {
+            installation?.syncBounds(contentBounds)
             onDispose { }
         }
 
@@ -138,7 +138,7 @@ private fun setupOverlayWindow(ownerHwnd: WinDef.HWND, overlayHwnd: WinDef.HWND)
         LONG_PTR(Pointer.nativeValue(CallbackReference.getFunctionPointer(overlayProc))),
     )
 
-    val sync = PlayerOverlayWindowSync(overlayHwnd)
+    val sync = PlayerOverlayWindowSync(ownerHwnd, overlayHwnd)
     val originalOwnerProc = User32Ext.INSTANCE.GetWindowLongPtrA(ownerHwnd, User32Ext.GWL_WNDPROC)
     val mainProc = MainWindowProc(originalOwnerProc, sync)
     User32Ext.INSTANCE.SetWindowLongPtrA(
@@ -169,7 +169,7 @@ private class PlayerOverlayWindowInstallation(
     @Suppress("unused") private val mainProc: MainWindowProc,
     private val sync: PlayerOverlayWindowSync,
 ) : AutoCloseable {
-    fun syncBounds(bounds: PlayerOverlayScreenBounds) {
+    fun syncBounds(bounds: PlayerContentBounds) {
         sync.syncBounds(bounds)
     }
 
@@ -182,15 +182,16 @@ private class PlayerOverlayWindowInstallation(
 }
 
 internal class PlayerOverlayWindowSync(
+    private val ownerHwnd: WinDef.HWND,
     private val overlayHwnd: WinDef.HWND,
 ) {
     @Volatile
-    private var lastBounds: PlayerOverlayScreenBounds? = null
+    private var lastBounds: PlayerContentBounds? = null
 
     @Volatile
     private var syncPending: Boolean = false
 
-    fun syncBounds(bounds: PlayerOverlayScreenBounds) {
+    fun syncBounds(bounds: PlayerContentBounds) {
         lastBounds = bounds
         scheduleSync()
     }
@@ -206,9 +207,6 @@ internal class PlayerOverlayWindowSync(
         }
         if (syncPending) return
         syncPending = true
-        // AWT/SwingPanel can publish several resize/move notifications during one layout pass.
-        // Posting one EDT task applies only the latest complete surface HWND snapshot without
-        // adding a timed debounce or dropping the final geometry update.
         EventQueue.invokeLater {
             syncPending = false
             syncNow()
@@ -216,8 +214,8 @@ internal class PlayerOverlayWindowSync(
     }
 
     private fun syncNow() {
-        val bounds = latestUsableOverlayBounds(lastBounds)
-        if (bounds == null || !syncOverlayBounds(overlayHwnd, bounds)) {
+        val bounds = lastBounds?.takeIf { it.widthPx > 0 && it.heightPx > 0 }
+        if (bounds == null || !syncOverlayBounds(ownerHwnd, overlayHwnd, bounds)) {
             User32Ext.INSTANCE.ShowWindow(overlayHwnd, User32Ext.SW_HIDE)
         }
     }
@@ -243,14 +241,15 @@ internal class PlayerOverlayWindowSync(
     }
 }
 
-private fun syncOverlayBounds(overlayHwnd: WinDef.HWND, bounds: PlayerOverlayScreenBounds): Boolean {
+private fun syncOverlayBounds(
+    ownerHwnd: WinDef.HWND,
+    overlayHwnd: WinDef.HWND,
+    bounds: PlayerContentBounds,
+): Boolean {
     require(EventQueue.isDispatchThread()) { "syncOverlayBounds must be called on AWT EDT" }
-    val sourceHwnd = WinDef.HWND(Pointer(bounds.sourceHwnd))
-    val rect = WinDef.RECT()
-    if (!User32Ext.INSTANCE.GetWindowRect(sourceHwnd, rect)) return false
-    val width = rect.right - rect.left
-    val height = rect.bottom - rect.top
-    if (width <= 0 || height <= 0) return false
+
+    val topLeft = WinDef.POINT(bounds.leftPx, bounds.topPx)
+    if (!User32Ext.INSTANCE.ClientToScreen(ownerHwnd, topLeft)) return false
 
     val hdwp = User32Ext.INSTANCE.BeginDeferWindowPos(1)
     if (hdwp.toLong() == 0L) return false
@@ -258,10 +257,10 @@ private fun syncOverlayBounds(overlayHwnd: WinDef.HWND, bounds: PlayerOverlayScr
         hdwp,
         overlayHwnd,
         HWND_TOP,
-        rect.left,
-        rect.top,
-        width,
-        height,
+        topLeft.x,
+        topLeft.y,
+        bounds.widthPx,
+        bounds.heightPx,
         User32Ext.SWP_NOACTIVATE,
     )
     if (hdwp2.toLong() == 0L) return false

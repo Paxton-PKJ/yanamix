@@ -1448,8 +1448,9 @@ $env:PATH = "$env:JAVA_HOME\bin;$env:PATH"
 <!-- v1.57: 用户补充播放器区域不覆盖侧边栏。 -->
   - Desktop 播放页当前有效呈现：不做播放器独占整窗；mpv `--wid` child window 只绑定在 app-shell 页面内容区域内，播放器区域不得覆盖横屏侧边栏；播放器控制组件仍通过透明 overlay 叠加在视频上，但 overlay bounds 只跟随播放器页面区域，并继续保留 app-shell 提供的页面返回按钮、窗口控制、窗口拖拽和边缘缩放。
 <!-- v1.58: 已废弃 / Superseded。旧方案让 overlay bounds 使用 Compose scene bounds 与 owner client physical size 换算；后续排查确认该方案仍会混用 Compose 渲染根窗口、顶层 owner client 与 AWT child window 的坐标/刷新节奏。 -->
-<!-- v1.59: 用户反馈播放器 UI 初始定位尺寸错误、主窗口变化频闪、侧边栏展开收起抖动；重构为以 mpv 实际 AWT child window HWND 为单一几何权威。 -->
-  - Desktop 播放页 overlay 当前有效行为：透明 overlay window 只作为播放器控件叠加层，不能被鼠标单独拖动或触发自身缩放；其位置与尺寸只跟随 mpv 实际绑定的 AWT child window HWND。`PlayerSurfaceHost` 发布实际 surface HWND 与当前屏幕矩形，overlay 在主窗口移动/缩放、侧边栏动画或 surface 布局变化时重新读取该 HWND 的 `GetWindowRect` 后同步；首次有效 surface 几何同步前 overlay 保持隐藏，避免默认窗口尺寸闪现。若从竖屏 UI 点击播放，desktop 入口将窗口宽度提升到横屏 UI 断点，Player 进入时横屏侧边栏初始收起。
+<!-- v1.59: 已废弃 / Superseded by v1.60。该方案以 mpv 实际 AWT child window HWND 为单一几何权威；后续确认 overlay UI 应跟随主应用窗口客户区内的播放器内容 bounds，避免依赖子窗口 HWND rect 的刷新节奏。 -->
+<!-- v1.60: 记录 desktop player overlay 改用主窗口客户区坐标定位。 -->
+  - Desktop 播放页 overlay 当前有效行为：透明 overlay window 只作为播放器控件叠加层，不能被鼠标单独拖动或触发自身缩放；其位置与尺寸跟随 Compose 页面内容区在主窗口客户区内的 `PlayerContentBounds`。`DesktopPlayerSurfaceContent` 通过 `onGloballyPositioned` 获取播放器内容区相对主窗口的坐标与尺寸，overlay sync 层持有 owner HWND 并用 `ClientToScreen(ownerHwnd, topLeft)` 转换为屏幕坐标后定位 overlay；不再由 `PlayerSurfaceHost` 发布 child window `sourceHwnd`，也不再在 overlay 同步路径中读取 child HWND `GetWindowRect`。`WM_WINDOWPOSCHANGED` 仍作为主窗口移动 / 缩放后的补充同步触发。若从竖屏 UI 点击播放，desktop 入口将窗口宽度提升到横屏 UI 断点，Player 进入时横屏侧边栏初始收起。
 
 完成标准：
 
@@ -1458,10 +1459,45 @@ $env:PATH = "$env:JAVA_HOME\bin;$env:PATH"
 
 #### 5.6 执行留痕
 
+<!-- v1.60: 记录 desktop player overlay 改用主窗口客户区坐标定位，替代 v1.59 的 child HWND rect 几何源。 -->
+##### v1.60（2026-06-23）
+
+状态：补记提交 `b23c83c` 的文档记录。用户反馈播放器 overlay 现有定位准确性和稳定性不足，并提出播放器 UI 层改用主应用窗口定位，同时避免侧边栏展开 / 收起和主窗口 resize 期间由子窗口几何刷新节奏造成错误定位。该变更属于 P5 播放器控制 UI 内部几何源修正：不新增 route、不修改顶层目的地、不改变 ADR-0006 导航状态边界、不改变播放器公共 API 或 mpv backend 边界。
+
+已完成范围：
+
+- 标记 v1.59 中“以 mpv 实际 AWT child window HWND 的 `GetWindowRect` 作为 overlay 单一几何权威”为已废弃方案；该方案减少了 `PlayerSurfaceRequest` resize 重绑问题，但 overlay UI 仍受 child HWND rect 发布 / 刷新节奏影响。
+- 新增 `PlayerContentBounds(leftPx, topPx, widthPx, heightPx)`，表示 Compose 播放器内容区在主窗口客户区内的坐标与尺寸；删除 `PlayerOverlayScreenBounds(sourceHwnd, x, y, width, height)` 与 `latestUsableOverlayBounds()`。
+- `DesktopPlayerSurfaceContent` 通过 `onGloballyPositioned` / `positionInWindow()` 记录播放器内容区 bounds，并以 `contentBounds` 有效性作为 overlay 创建条件。
+- `PlayerOverlayWindowSync` 持有 owner HWND 与 overlay HWND；同步时用 `ClientToScreen(ownerHwnd, POINT(contentBounds.leftPx, contentBounds.topPx))` 将主窗口客户区坐标转换为屏幕坐标，再通过 `DeferWindowPos` 定位 overlay。
+- `DesktopPlayerSurfaceHost` 移除 AWT `ComponentListener` bounds 发布和 child HWND `GetWindowRect` 读取，只保留 surface request 出现 / 消失职责；`PlayerSurfaceHost` expect / actual 签名移除 `onDesktopScreenBoundsChanged`。
+- `User32Ext` 新增 `ClientToScreen` JNA 绑定；`WM_WINDOWPOSCHANGED` 继续用于主窗口移动 / 缩放后的补充同步触发。
+- 本次未新增用户可见文本、超时、长度上限、条数上限、重试上限、截断、降级或静默回退逻辑；overlay 创建条件仅检查内容 bounds 正尺寸，不伪造成功状态。
+
+验证：
+
+- Windows Gradle 命令：`.\gradlew.bat :shared:video-player:video-player-ui:compileKotlinDesktop`
+- Windows Gradle 命令：`.\gradlew.bat :shared:video-player:video-player-ui:desktopTest`
+- Windows Gradle 命令：`.\gradlew.bat :shared:video-player:video-player-ui:compileAndroidMain`
+- 结果：附件聊天记录显示 Desktop 编译、Desktop 测试、Android 编译均通过；`compileAndroidMain` 结果为 `BUILD SUCCESSFUL in 18s`。
+- Desktop GUI 人工冒烟尚未在本轮执行，仍需在真实窗口环境复核进入播放器、主窗口缩放和侧边栏展开 / 收起期间 overlay 与播放画面对齐。
+
+证据：
+
+- commit：`b23c83c5266dc3cfafe592ccf3c9072e8dfb0122`
+- chat log：`C:\Users\52563\Documents\ee6da4b7-868a-4076-b101-4b4a271bf79c.jsonl`
+- content bounds：`shared/video-player/video-player-ui/src/commonMain/kotlin/me/paxton/yanamix/videoplayer/ui/PlayerSurfaceGeometry.kt`
+- desktop content bounds publisher：`shared/video-player/video-player-ui/src/desktopMain/kotlin/me/paxton/yanamix/videoplayer/ui/DesktopPlayerSurfaceContent.kt`
+- desktop overlay sync：`shared/video-player/video-player-ui/src/desktopMain/kotlin/me/paxton/yanamix/videoplayer/ui/DesktopPlayerOverlayWindow.kt`
+- desktop surface host：`shared/video-player/video-player-ui/src/desktopMain/kotlin/me/paxton/yanamix/videoplayer/ui/DesktopPlayerSurfaceHost.kt`
+- Win32 binding：`shared/video-player/video-player-ui/src/desktopMain/kotlin/me/paxton/yanamix/videoplayer/ui/platform/User32Ext.kt`
+- geometry tests：`shared/video-player/video-player-ui/src/desktopTest/kotlin/me/paxton/yanamix/videoplayer/ui/DesktopPlayerOverlayGeometryTest.kt`
+- fix report：`docs/fix-reports/stage-8-player-inline-page-region.md`
+
 <!-- v1.59: 记录 desktop player overlay 几何刷新重构。 -->
 ##### v1.59（2026-06-23）
 
-状态：用户反馈播放器 UI 定位和尺寸刷新逻辑存在系统性缺陷：初始进入大概率不准确、主窗口尺寸变化时频闪、侧边栏展开/收起导致播放器和 overlay 抖动并留下错误定位。该变更属于 P5 播放器控制 UI 内部几何刷新重构：不新增 route、不修改顶层目的地、不改变 ADR-0006 导航状态边界、不改变播放器公共 API 或 mpv backend 边界。
+状态：用户反馈播放器 UI 定位和尺寸刷新逻辑存在系统性缺陷：初始进入大概率不准确、主窗口尺寸变化时频闪、侧边栏展开/收起导致播放器和 overlay 抖动并留下错误定位。该变更属于 P5 播放器控制 UI 内部几何刷新重构：不新增 route、不修改顶层目的地、不改变 ADR-0006 导航状态边界、不改变播放器公共 API 或 mpv backend 边界。已废弃 / Superseded by v1.60：后续实现改用主窗口客户区内的 `PlayerContentBounds` + `ClientToScreen(ownerHwnd)` 定位 overlay，不再以 child HWND `GetWindowRect` 作为 overlay 几何源。
 
 已完成范围：
 
@@ -1802,6 +1838,7 @@ $env:PATH = "${env:JAVA_HOME}\bin;$env:PATH"
 
 | Date | Version | Change | Reason |
 |---|---|---|---|
+| 2026-06-23 | v1.60 | Desktop 播放器 overlay 改用主窗口客户区内容坐标定位，替代 v1.59 的 child HWND `GetWindowRect` 几何源；`PlayerSurfaceHost` 不再发布 overlay bounds，sync 层持有 owner HWND 并用 `ClientToScreen` 转屏幕坐标 | 用户反馈现有播放器 UI 定位准确性和稳定性不足，并要求评估改用主应用窗口定位；提交 `b23c83c` 已完成代码重构但缺少文档记录，本条补齐执行留痕和 fix report |
 | 2026-06-23 | v1.59 | Desktop 播放器几何刷新重构：废弃 Compose scene bounds + owner client physical size 换算，改为以 mpv AWT child window HWND 的 `GetWindowRect` 作为唯一位置尺寸来源；desktop surface request 不再随 resize preferredSize 变化反复重绑；首次有效几何前隐藏 overlay | 用户反馈初始进入、主窗口缩放和侧边栏展开/收起时播放器 UI 频繁错位、抖动和频闪；排查确认旧方案仍混用 Compose scene、owner client 与 AWT child window 坐标/刷新节奏，且 resize preferredSize 变化会触发 mpv `--wid` surface unbind/bind |
 | 2026-06-23 | v1.58 | Desktop 播放器 overlay 只能跟随主窗口移动 / 缩放，不允许自身拖动 / 缩放；按 owner client physical size 修复 overlay 偶发尺寸和定位偏差；竖屏 UI 点击播放时切到横屏 UI 并让 Player 初始收起侧边栏 | 用户要求横屏 UI 播放器 UI 不能作为独立可拖拽/缩放窗口，并反馈 overlay 偶发小于播放画面且定位不正确，同时要求竖屏 UI 进入播放自动切横屏并收起侧边栏 |
 | 2026-06-23 | v1.57 | Desktop 播放器区域不覆盖横屏侧边栏；`AppRoute.Player` 保持顶层导航可见，播放器视频 surface 与透明 overlay 均限制在侧边栏右侧的页面内容区 | 用户补充播放器区域不覆盖侧边栏；该变更延续 v1.56 的页面内播放器与透明 overlay 方案，只修正导航占位边界 |

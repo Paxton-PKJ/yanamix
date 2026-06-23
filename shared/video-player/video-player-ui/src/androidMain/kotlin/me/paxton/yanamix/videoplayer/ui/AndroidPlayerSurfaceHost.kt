@@ -31,7 +31,6 @@ internal actual fun PlayerSurfaceHost(
     player: MediaPlayer,
     onError: (PlayerError) -> Unit,
     modifier: Modifier,
-    onDesktopScreenBoundsChanged: (PlayerOverlayScreenBounds?) -> Unit,
 ) {
     var surfaceRequest by remember { mutableStateOf<PlayerSurfaceRequest?>(null) }
 

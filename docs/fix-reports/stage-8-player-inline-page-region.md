@@ -43,8 +43,45 @@
 - v1.59 Windows Gradle 验证已执行：`.\gradlew.bat :shared:video-player:video-player-ui:desktopTest :shared:ui:foundation:allTests :shared:app-shell:allTests :app:desktop:compileKotlin`，结果 `BUILD SUCCESSFUL in 10s`。
 - Desktop 人工冒烟尚未在本轮执行。
 
+---
+
+## Update 2026-06-23: overlay 改用主窗口客户区坐标定位（stage plan v1.60）
+
+### Background
+
+提交 `b23c83c5266dc3cfafe592ccf3c9072e8dfb0122` 修复了上一次实现后的文档缺口。用户在 grilling 会话中继续指出：播放器 UI overlay 的定位准确性和稳定性不足，倾向改为以主应用窗口定位，而不是读取播放器 child window rect；同时主窗口频繁 resize、侧边栏展开 / 收起时，播放器窗口不应因子窗口几何刷新节奏造成错误定位或崩溃风险。
+
+v1.59 曾把 mpv 实际 AWT child window HWND 的 `GetWindowRect` 作为 overlay 几何源。该方案仍让 overlay UI 依赖 child HWND rect 的发布 / 刷新节奏。v1.60 将 overlay 几何改为主窗口客户区内的 Compose 播放器内容 bounds，再由 owner HWND 转换到屏幕坐标。
+
+### Change
+
+- 新增 `PlayerContentBounds(leftPx, topPx, widthPx, heightPx)` 表示播放器内容区在主窗口客户区内的坐标和尺寸。
+- 删除 `PlayerOverlayScreenBounds` 的 `sourceHwnd` 路径和 `latestUsableOverlayBounds()`。
+- `DesktopPlayerSurfaceContent` 通过 `onGloballyPositioned` / `positionInWindow()` 获取播放器内容 bounds，并用正尺寸 bounds 作为 overlay 创建条件。
+- `PlayerOverlayWindowSync` 持有 owner HWND；同步时用 `ClientToScreen(ownerHwnd, POINT(leftPx, topPx))` 转为屏幕坐标，再通过 `DeferWindowPos` 定位 overlay。
+- `DesktopPlayerSurfaceHost` 不再通过 AWT `ComponentListener` 发布 overlay bounds，也不再读取 child HWND `GetWindowRect`；该类只负责 surface request 的出现 / 消失。
+- `PlayerSurfaceHost` expect / actual 签名移除 `onDesktopScreenBoundsChanged`，Android actual 同步精简。
+- `User32Ext` 新增 `ClientToScreen` JNA 绑定；`WM_WINDOWPOSCHANGED` 仍保留为主窗口移动 / 缩放后的补充同步触发。
+
+### Limits / Guards
+
+本次未新增任何超时、长度上限、条数上限、重试上限、截断、降级或静默回退逻辑。
+
+overlay 创建条件只检查 `PlayerContentBounds` 是否为正尺寸；无有效内容 bounds 时不创建 / 不显示 overlay，不伪造定位成功。`PlayerOverlayWindowSync` 沿用事件队列合并方式，仅在同一 AWT EDT 事件轮中合并同步请求，不基于固定时间等待，也不会因等待时间较长判失败。
+
+### Verification
+
+- 附件聊天记录显示 Desktop 编译通过：`:shared:video-player:video-player-ui:compileKotlinDesktop`。
+- 附件聊天记录显示 Desktop 测试通过：`:shared:video-player:video-player-ui:desktopTest`。
+- 附件聊天记录显示 Android 编译通过：`:shared:video-player:video-player-ui:compileAndroidMain`，结果 `BUILD SUCCESSFUL in 18s`。
+- Desktop GUI 人工冒烟尚未在本轮执行，仍需在真实窗口环境复核进入播放器、主窗口缩放和侧边栏展开 / 收起期间 overlay 与播放画面对齐。
+
+### Risk
+
+该修复把 overlay UI 的几何源切回主窗口客户区内的 Compose 内容 bounds，而 mpv 视频仍渲染在 AWT child window 中。理论上可避免读取 child HWND rect 的刷新节奏问题，但仍需真实窗口冒烟确认 Compose 内容 bounds 与 AWT child window 在 DPI、侧边栏动画和窗口 resize 期间保持视觉一致。
+
 ## Risk
 
-- 透明 overlay 仍是单独 owned Compose 窗口，但位置和尺寸改由 mpv surface HWND 的真实屏幕矩形驱动；仍需实跑验证拖动、缩放、DPI 变化和侧边栏动画期间与页面区域的同步精度。
+- 已废弃 / Superseded by stage plan v1.60：v1.59 风险曾记录“透明 overlay 仍是单独 owned Compose 窗口，但位置和尺寸改由 mpv surface HWND 的真实屏幕矩形驱动”。当前几何源已改为主窗口客户区内的 `PlayerContentBounds`，详见上方 2026-06-23 更新段落。
 - 页面区域内的控制 overlay 可能仍与视频内容重叠；这是播放器控制组件继续使用叠加方案的预期行为，不应扩展到窗口控制或返回按钮区域。
 - 竖屏 UI 进入播放时 desktop 入口只在浮动窗口状态下提升窗口宽度；最大化状态本身已满足横屏 UI 空间，仍需人工冒烟确认实际窗口管理器行为。

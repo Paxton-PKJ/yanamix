@@ -2,45 +2,28 @@ package me.paxton.yanamix.videoplayer.ui
 
 import kotlin.test.Test
 import kotlin.test.assertEquals
-import kotlin.test.assertNull
+import kotlin.test.assertFalse
+import kotlin.test.assertTrue
 
 class DesktopPlayerOverlayGeometryTest {
     @Test
-    fun latestUsableOverlayBoundsKeepsSurfaceHwndSnapshot() {
-        val bounds = PlayerOverlayScreenBounds(
-            x = 120,
-            y = 180,
-            width = 1200,
-            height = 900,
-            sourceHwnd = 42L,
+    fun contentBoundsIsUsableWhenPositive() {
+        val bounds = PlayerContentBounds(
+            leftPx = 80,
+            topPx = 0,
+            widthPx = 1200,
+            heightPx = 900,
         )
-
-        assertEquals(bounds, latestUsableOverlayBounds(bounds))
+        assertTrue(bounds.isUsable)
     }
 
     @Test
-    fun unusableOverlayBoundsAreRejected() {
-        assertNull(
-            latestUsableOverlayBounds(
-                PlayerOverlayScreenBounds(
-                    x = 120,
-                    y = 180,
-                    width = 0,
-                    height = 900,
-                    sourceHwnd = 42L,
-                ),
-            ),
+    fun contentBoundsIsNotUsableWhenZeroSize() {
+        assertFalse(
+            PlayerContentBounds(leftPx = 80, topPx = 0, widthPx = 0, heightPx = 900).isUsable,
         )
-        assertNull(
-            latestUsableOverlayBounds(
-                PlayerOverlayScreenBounds(
-                    x = 120,
-                    y = 180,
-                    width = 1200,
-                    height = 900,
-                    sourceHwnd = 0L,
-                ),
-            ),
+        assertFalse(
+            PlayerContentBounds(leftPx = 80, topPx = 0, widthPx = 1200, heightPx = 0).isUsable,
         )
     }
 

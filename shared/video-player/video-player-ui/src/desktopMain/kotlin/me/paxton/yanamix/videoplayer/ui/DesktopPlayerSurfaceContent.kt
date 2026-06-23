@@ -4,14 +4,16 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInWindow
 import java.awt.KeyboardFocusManager
 import java.awt.Window
 import kotlin.time.Duration
@@ -51,7 +53,7 @@ internal actual fun PlatformPlayerSurfaceContent(
     onSourceSelected: (me.paxton.yanamix.videoplayer.api.PlayerMediaSource) -> Unit,
 ) {
     var ownerWindow by remember { mutableStateOf(findDesktopOwnerWindow()) }
-    var playerBounds by remember { mutableStateOf<PlayerOverlayScreenBounds?>(null) }
+    var contentBounds by remember { mutableStateOf(PlayerContentBounds(0, 0, 0, 0)) }
 
     LaunchedEffect(Unit) {
         ownerWindow = findDesktopOwnerWindow()
@@ -65,8 +67,17 @@ internal actual fun PlatformPlayerSurfaceContent(
         PlayerSurfaceHost(
             player = player,
             onError = onSurfaceError,
-            modifier = Modifier.fillMaxSize(),
-            onDesktopScreenBoundsChanged = { playerBounds = it },
+            modifier = Modifier
+                .fillMaxSize()
+                .onGloballyPositioned { coordinates ->
+                    val pos = coordinates.positionInWindow()
+                    contentBounds = PlayerContentBounds(
+                        leftPx = pos.x.toInt(),
+                        topPx = pos.y.toInt(),
+                        widthPx = coordinates.size.width,
+                        heightPx = coordinates.size.height,
+                    )
+                },
         )
 
         if (ownerWindow == null) {
@@ -78,14 +89,14 @@ internal actual fun PlatformPlayerSurfaceContent(
         }
 
         val activeOwnerWindow = ownerWindow
-        val activeBounds = latestUsableOverlayBounds(playerBounds)
         if (
             activeOwnerWindow != null &&
-            activeBounds != null
+            contentBounds.widthPx > 0 &&
+            contentBounds.heightPx > 0
         ) {
             DesktopPlayerOverlayWindow(
                 ownerWindow = activeOwnerWindow,
-                playerBounds = activeBounds,
+                contentBounds = contentBounds,
                 state = state,
                 position = position,
                 buffering = buffering,
