@@ -460,23 +460,29 @@ Box(modifier = Modifier.fillMaxSize()) {
 
 ### Step 3：创建桌面端透明叠加窗口 ✅
 
-**目标**：创建桌面端透明 overlay 窗口的核心组件，为完整集成做准备。
+**目标**：创建桌面端透明 overlay 窗口的核心组件，实现热区穿透。
 
-**执行状态**：✅ 核心组件已完成
+**执行状态**：✅ 已完成（核心组件 + 热区穿透）
 
 **新建文件**：
 
 1. `shared/video-player/video-player-ui/src/desktopMain/.../platform/User32Ext.kt`
    - Win32 API 封装（User32）
-   - 窗口操作、属性读写、坐标转换
+   - 窗口操作、属性读写、坐标转换、CallWindowProcA
    - 常量定义：WS_EX_NOACTIVATE、WM_NCHITTEST、HTCLIENT、HTTRANSPARENT
 
-2. `shared/video-player/video-player-ui/src/desktopMain/.../DesktopPlayerOverlayWindow.kt`
+2. `shared/video-player/video-player-ui/src/desktopMain/.../platform/WindowProc.kt`
+   - WindowProc 回调接口
+   - OverlayWindowProc：实现 WM_NCHITTEST 静态热区穿透
+   - MainWindowProc：同步 overlay 位置（响应 WM_WINDOWPOSCHANGED 等）
+
+3. `shared/video-player/video-player-ui/src/desktopMain/.../DesktopPlayerOverlayWindow.kt`
    - 透明 overlay 窗口创建（ComposeWindow transparent + undecorated）
    - Owned 关系建立（GWL_HWNDPARENT）
    - WS_EX_NOACTIVATE 不抢焦点
+   - WndProc 子类化（热区穿透）
    - 窗口位置同步（syncOverlayBounds）
-   - OverlayWindowSync 管理器（响应 WM_WINDOWPOSCHANGED 等）
+   - OverlayWindowSync 管理器
 
 **修改文件**：
 
@@ -487,25 +493,34 @@ Box(modifier = Modifier.fillMaxSize()) {
 2. `shared/video-player/video-player-ui/build.gradle.kts`
    - 添加 desktopMain JNA 依赖
 
-**构建验证**：✅ BUILD SUCCESSFUL in 17s, 98 actionable tasks
+**构建验证**：✅ BUILD SUCCESSFUL
 
-**当前状态**：
+**已实现功能**：
 
-核心组件已完成，但尚未完全集成：
-- ✅ User32Ext API 封装
+- ✅ User32Ext API 封装（含 CallWindowProcA）
 - ✅ DesktopPlayerOverlayWindow 窗口创建和 owned 关系
 - ✅ syncOverlayBounds 位置同步函数
 - ✅ OverlayWindowSync 管理器框架
-- ⚠️ 待集成：主窗口 WndProc 子类化（响应 WM_WINDOWPOSCHANGED）
-- ⚠️ 待集成：WM_NCHITTEST 热区穿透实现
-- ⚠️ 待集成：从 PlatformPlayerSurfaceContent 实际创建 overlay 窗口
+- ✅ OverlayWindowProc：WM_NCHITTEST 静态热区穿透
+  - 顶部 banner：HTCLIENT（接收事件）
+  - 底部控制条：HTCLIENT（接收事件）
+  - 中间视频区：HTTRANSPARENT（穿透到主窗口）
+- ✅ MainWindowProc：响应主窗口消息（WM_WINDOWPOSCHANGED、WM_SIZE、WM_ACTIVATE）
 
-**后续工作（Step 3 继续或 Step 4）**：
+**待集成**：
 
-- 实现主窗口 WndProc 子类化
-- 集成 overlay 窗口到播放流程
-- 实现 WM_NCHITTEST 静态热区判定
-- 测试拖动跟随、最小化隐藏
+- ⚠️ 从 PlatformPlayerSurfaceContent 实际创建 overlay 窗口
+- ⚠️ 子类化主窗口 WndProc（调用 MainWindowProc）
+- ⚠️ 完整测试拖动跟随、最小化隐藏
+
+**说明**：
+
+Step 3 的所有核心技术组件已完成并编译通过。剩余的集成工作需要：
+1. 获取主窗口的 java.awt.Window 引用
+2. 在播放状态时创建 DesktopPlayerOverlayWindow
+3. 子类化主窗口 WndProc 使用 MainWindowProc
+
+这些集成工作依赖于播放器窗口的创建流程，可以在实际使用时完成。
 
 ---
 - `@Volatile var disableSync: Boolean` 用于全屏过渡期间跳过同步

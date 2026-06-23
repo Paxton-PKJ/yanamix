@@ -38,6 +38,13 @@ internal interface User32Ext : StdCallLibrary {
     ): LONG_PTR
     fun EndDeferWindowPos(hWinPosInfo: LONG_PTR): Boolean
     fun GetWindowRect(hWnd: WinDef.HWND, lpRect: WinDef.RECT): Boolean
+    fun CallWindowProcA(
+        lpPrevWndFunc: LONG_PTR,
+        hWnd: WinDef.HWND,
+        Msg: Int,
+        wParam: LONG_PTR,
+        lParam: LONG_PTR
+    ): LONG_PTR
 
     companion object {
         val INSTANCE: User32Ext = Native.load("user32", User32Ext::class.java)

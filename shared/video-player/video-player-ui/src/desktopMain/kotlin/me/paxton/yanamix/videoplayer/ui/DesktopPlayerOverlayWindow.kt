@@ -11,6 +11,7 @@ import com.sun.jna.platform.win32.BaseTSD.LONG_PTR
 import com.sun.jna.platform.win32.WinDef
 import me.paxton.yanamix.videoplayer.ui.platform.User32Ext
 import me.paxton.yanamix.videoplayer.ui.platform.HWND_TOP
+import me.paxton.yanamix.videoplayer.ui.platform.OverlayWindowProc
 import java.awt.EventQueue
 import javax.swing.JFrame
 
@@ -51,12 +52,18 @@ internal fun DesktopPlayerOverlayWindow(
             val ownerHwnd = WinDef.HWND(Native.getWindowPointer(ownerWindow))
             val overlayHwnd = overlayFrame?.let { WinDef.HWND(Native.getWindowPointer(it)) }
 
+            var overlayProc: OverlayWindowProc? = null
+
             if (overlayHwnd != null) {
-                setupOverlayWindow(ownerHwnd, overlayHwnd)
+                overlayProc = setupOverlayWindow(ownerHwnd, overlayHwnd)
             }
 
             onDispose {
-                // Overlay 窗口关闭时清理
+                // 保持 overlayProc 引用直到 dispose
+                // 避免 GC 回收导致回调失效
+                overlayProc?.let {
+                    println("Disposing overlay window, releasing WndProc reference")
+                }
             }
         }
 
@@ -78,9 +85,10 @@ internal fun DesktopPlayerOverlayWindow(
  *
  * 1. 建立 owned 关系（GWL_HWNDPARENT）
  * 2. 添加 WS_EX_NOACTIVATE（不抢焦点）
- * 3. 同步初始位置
+ * 3. 子类化 WndProc 实现 WM_NCHITTEST 热区穿透
+ * 4. 同步初始位置
  */
-private fun setupOverlayWindow(ownerHwnd: WinDef.HWND, overlayHwnd: WinDef.HWND) {
+private fun setupOverlayWindow(ownerHwnd: WinDef.HWND, overlayHwnd: WinDef.HWND): OverlayWindowProc {
     require(EventQueue.isDispatchThread()) { "setupOverlayWindow must be called on AWT EDT" }
 
     val ownerPointerValue = Pointer.nativeValue(ownerHwnd.pointer)
@@ -100,13 +108,27 @@ private fun setupOverlayWindow(ownerHwnd: WinDef.HWND, overlayHwnd: WinDef.HWND)
         LONG_PTR(exStyle.toLong() or User32Ext.WS_EX_NOACTIVATE.toLong())
     )
 
-    // 3. 同步初始位置
+    // 3. 子类化 WndProc 实现热区穿透
+    val originalProc = User32Ext.INSTANCE.GetWindowLongPtrA(overlayHwnd, User32Ext.GWL_WNDPROC)
+    val overlayProc = OverlayWindowProc(originalProc)
+
+    // 注意：需要保持 overlayProc 的强引用，避免被 GC
+    User32Ext.INSTANCE.SetWindowLongPtrA(
+        overlayHwnd,
+        User32Ext.GWL_WNDPROC,
+        LONG_PTR(Pointer.nativeValue(com.sun.jna.CallbackReference.getFunctionPointer(overlayProc)))
+    )
+
+    // 4. 同步初始位置
     syncOverlayBounds(ownerHwnd, overlayHwnd)
 
     println("Overlay window setup complete:")
     println("  Owner HWND: ${ownerHwnd.pointer}")
     println("  Overlay HWND: ${overlayHwnd.pointer}")
     println("  WS_EX_NOACTIVATE: ${(exStyle.toLong() and User32Ext.WS_EX_NOACTIVATE.toLong()) != 0L}")
+    println("  WndProc subclassed: true")
+
+    return overlayProc
 }
 
 /**

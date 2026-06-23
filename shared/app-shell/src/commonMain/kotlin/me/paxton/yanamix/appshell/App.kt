@@ -316,7 +316,7 @@ private fun AppShell(
         }
     }
 
-    val showNavigation = currentRoute !is AppRoute.Splash
+    val showNavigation = currentRoute !is AppRoute.Splash && currentRoute !is AppRoute.Player
     val navigationItems = appNavigationItems(currentRoute)
     val compactNavigationItems = navigationItems.filter { item ->
         item.id == NavId.ServerManagement ||
