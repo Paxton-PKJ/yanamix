@@ -173,19 +173,26 @@ fun syncBounds() {
 
 ---
 
-### Step 4：播放器路由全屏化 + 隐藏侧边栏
+### Step 4：播放器路由全屏化 + 隐藏侧边栏 ✅
+
+**执行状态**：✅ 已完成
 
 **修改**：`shared/app-shell/src/commonMain/.../appshell/App.kt`
 
-```kotlin
-val showNavigation = currentRoute !is AppRoute.Splash && currentRoute !is AppRoute.Player
-```
+已实现：
+- ✅ `showNavigation` 逻辑：`currentRoute !is AppRoute.Splash && currentRoute !is AppRoute.Player`
+- ✅ `contentModifier` 添加 `is AppRoute.Player`：播放器路由使用 `Modifier.fillMaxSize()` 填满整个窗口客户区，不应用 scaffold padding
+- ✅ `backLabel` 为 Player 路由设置为"退出播放"
 
-**修改**：桌面端 `PlayerRoute` — 进入播放状态时：
+**后续工作**（Step 5+）：
+- 桌面端实际创建 `DesktopPlayerOverlayWindow`（Step 3 核心组件已完成，需集成到播放流程）
+- 触发 overlay 窗口创建时机和生命周期管理
+- 退出播放时清理 overlay 窗口
 
-- mpv Canvas 填满主窗口整个客户区（移除 Column weight分栏）
-- 触发 `DesktopPlayerOverlayWindow` 创建
-- 退出播放时 `overlayWindow.close()`，恢复正常导航
+**说明**：
+- 当前 Step 4 完成了 App Shell 层面的路由和导航隐藏
+- 播放器内容通过 `PlayerRoute` → `VideoPlayerUi` → `PlatformPlayerSurfaceContent` 渲染
+- 桌面端当前仍使用分栏布局（临时），透明 overlay 集成在后续步骤完成
 
 ---
 
