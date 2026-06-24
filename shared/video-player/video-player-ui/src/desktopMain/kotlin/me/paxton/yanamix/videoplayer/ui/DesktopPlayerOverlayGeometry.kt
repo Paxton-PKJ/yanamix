@@ -62,6 +62,17 @@ internal data class PlayerOverlayPreallocatedSizeResult(
     val source: PlayerOverlayPreallocatedSizeSource,
 )
 
+internal data class PlayerOverlayWindowRegion(
+    val leftPx: Int,
+    val topPx: Int,
+    val rightPx: Int,
+    val bottomPx: Int,
+) {
+    val isUsable: Boolean = rightPx > leftPx && bottomPx > topPx
+    val widthPx: Int = rightPx - leftPx
+    val heightPx: Int = bottomPx - topPx
+}
+
 internal fun largestMonitorWorkAreaSize(
     workAreas: Iterable<PlayerOverlayWorkArea>,
 ): PlayerOverlayPreallocatedSize? = workAreas
@@ -109,6 +120,19 @@ internal fun playerOverlayPreallocatedBounds(
         topPx = viewportBounds.topPx,
         widthPx = preallocatedSize.widthPx,
         heightPx = preallocatedSize.heightPx,
+    )
+} else {
+    null
+}
+
+internal fun playerOverlayWindowRegion(
+    viewportBounds: PlayerContentBounds,
+): PlayerOverlayWindowRegion? = if (viewportBounds.isUsable) {
+    PlayerOverlayWindowRegion(
+        leftPx = 0,
+        topPx = 0,
+        rightPx = viewportBounds.widthPx,
+        bottomPx = viewportBounds.heightPx,
     )
 } else {
     null

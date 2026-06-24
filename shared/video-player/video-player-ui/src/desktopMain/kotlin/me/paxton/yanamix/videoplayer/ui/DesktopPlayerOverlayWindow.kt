@@ -39,6 +39,7 @@ import me.paxton.yanamix.videoplayer.api.PlayerSubtitleTrack
 import me.paxton.yanamix.videoplayer.api.PlayerTracks
 import me.paxton.yanamix.videoplayer.api.PlayerVideoTrack
 import me.paxton.yanamix.videoplayer.api.SelectedTrackState
+import me.paxton.yanamix.videoplayer.ui.platform.Gdi32Ext
 import me.paxton.yanamix.videoplayer.ui.platform.MainWindowProc
 import me.paxton.yanamix.videoplayer.ui.platform.OverlayWindowProc
 import me.paxton.yanamix.videoplayer.ui.platform.User32Ext
@@ -598,6 +599,16 @@ private fun syncOverlayBounds(
         ),
     )
     if (!setWindowPosResult) return false
+    if (!applyOverlayWindowRegion(
+            overlayHwnd = overlayHwnd,
+            viewportBounds = viewportBounds,
+            probeSession = probeSession,
+            sequence = sequence,
+        )
+    ) {
+        // Without the region, the preallocated HWND would again block clicks outside the player viewport.
+        return false
+    }
 
     viewportState.update(viewportBounds)
     probeSession?.markApplied(sequence)
@@ -627,6 +638,72 @@ private fun syncOverlayBounds(
         User32Ext.INSTANCE.ShowWindow(overlayHwnd, User32Ext.SW_SHOWNOACTIVATE)
     }
     return true
+}
+
+private fun applyOverlayWindowRegion(
+    overlayHwnd: WinDef.HWND,
+    viewportBounds: PlayerContentBounds,
+    probeSession: PlayerOverlayProbeSession?,
+    sequence: PlayerOverlayProbeSequence?,
+): Boolean {
+    val regionBounds = playerOverlayWindowRegion(viewportBounds) ?: return false
+    val region = Gdi32Ext.INSTANCE.CreateRectRgn(
+        regionBounds.leftPx,
+        regionBounds.topPx,
+        regionBounds.rightPx,
+        regionBounds.bottomPx,
+    )
+    if (region == null) {
+        val lastError = Native.getLastError()
+        logOverlayBridgeError(
+            "Overlay window region could not be created. " +
+                "region=${regionBounds.widthPx}x${regionBounds.heightPx}; lastError=$lastError.",
+            null,
+        )
+        probeSession?.logEvent(
+            event = "window-region",
+            sequence = sequence,
+            fields = mapOf(
+                "status" to "create-failed",
+                "left" to regionBounds.leftPx,
+                "top" to regionBounds.topPx,
+                "right" to regionBounds.rightPx,
+                "bottom" to regionBounds.bottomPx,
+                "width" to regionBounds.widthPx,
+                "height" to regionBounds.heightPx,
+                "lastError" to lastError,
+            ),
+        )
+        return false
+    }
+
+    val setRegionResult = User32Ext.INSTANCE.SetWindowRgn(overlayHwnd, region, true)
+    val success = setRegionResult != 0
+    val setRegionLastError = if (success) null else Native.getLastError()
+    if (!success) {
+        Gdi32Ext.INSTANCE.DeleteObject(region)
+        logOverlayBridgeError(
+            "Overlay window region could not be applied. " +
+                "region=${regionBounds.widthPx}x${regionBounds.heightPx}; lastError=$setRegionLastError.",
+            null,
+        )
+    }
+    probeSession?.logEvent(
+        event = "window-region",
+        sequence = sequence,
+        fields = mapOf(
+            "status" to if (success) "applied" else "set-failed",
+            "left" to regionBounds.leftPx,
+            "top" to regionBounds.topPx,
+            "right" to regionBounds.rightPx,
+            "bottom" to regionBounds.bottomPx,
+            "width" to regionBounds.widthPx,
+            "height" to regionBounds.heightPx,
+            "result" to setRegionResult,
+            "lastError" to setRegionLastError,
+        ),
+    )
+    return success
 }
 
 private fun resolvePreallocatedOverlaySize(

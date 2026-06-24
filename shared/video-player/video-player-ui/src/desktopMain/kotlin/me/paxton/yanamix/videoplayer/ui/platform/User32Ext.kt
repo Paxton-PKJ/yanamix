@@ -19,6 +19,7 @@ internal interface User32Ext : StdCallLibrary {
         cy: Int,
         uFlags: Int,
     ): Boolean
+    fun SetWindowRgn(hWnd: WinDef.HWND, hRgn: WinDef.HRGN?, bRedraw: Boolean): Int
     fun GetClientRect(hWnd: WinDef.HWND, lpRect: WinDef.RECT): Boolean
     fun GetWindowRect(hWnd: WinDef.HWND, lpRect: WinDef.RECT): Boolean
     fun ShowWindow(hWnd: WinDef.HWND, nCmdShow: Int): Boolean

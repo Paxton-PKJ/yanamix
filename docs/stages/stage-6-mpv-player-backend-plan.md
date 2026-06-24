@@ -155,6 +155,8 @@ feature/player
 > 已废弃 / Superseded v1.37：修复 Windows 主窗口拖边缩放期间 player overlay 画布不扩展的问题。36 轮诊断证明 HWND 几何同步和 Compose `scene.size` bridge 可用，但 frame pump、flush 与 `Direct3DRedrawer.changeSize` 都不能作为干净生产路径；旧方案采用 G1 fallback：`WM_ENTERSIZEMOVE` 隐藏 overlay，拖拽中继续同步 HWND 几何与 Compose scene size，`WM_EXITSIZEMOVE` 后先完成最终同步再 `SW_SHOWNOACTIVATE` 显示 overlay。实际运行观察证明移动主窗口不需要隐藏 overlay，且拖边扩展时真正问题是初始 backing canvas 不足；该默认隐藏/恢复策略已被 v1.38 替代。见 `docs/fix-reports/overlay-resize-windows.md`。
 >
 > v1.38：Windows player overlay 改为预扩画布策略。overlay 安装时枚举所有显示器 `work area`，取面积最大的单个显示器宽高作为预扩物理像素尺寸；枚举失败时记录 `[Yanamix overlay][error]` 并按用户明确要求 fallback 到 `2560x1440`。播放页生命周期内 overlay HWND 与 Compose scene 保持该预扩尺寸，左上角锚定实际播放器 viewport 左上，允许右/下超出屏幕；控件布局仍限制在实际播放器 viewport 内，viewport 外 hit-test 全部透传，viewport 内继续只让顶部/底部控制区接收事件。预扩成功时不再在 `WM_ENTERSIZEMOVE` 隐藏 overlay；显示器拓扑 / DPI 变化后优先重建 overlay，不在线扩容旧 overlay。见 `docs/fix-reports/overlay-resize-windows.md`。
+>
+> v1.39：修复 v1.38 预扩 HWND 右/下透明区域阻挡其他应用点击获取焦点的问题。`HTTRANSPARENT` 只作为 overlay 内部控制区 / 视频区命中判定，不再作为预扩 HWND 跨进程输入区域裁剪的唯一依据；生产路径保留预扩 HWND 与 Compose scene 尺寸，但每次同步时用 Win32 `SetWindowRgn` 将 overlay 原生 window region 裁到实际播放器 viewport。这样预扩 backing canvas 仍能覆盖拖拽扩展，viewport 之外的其他应用窗口也不再处于 overlay HWND 原生区域内。`CreateRectRgn` / `SetWindowRgn` 失败时记录 `[Yanamix overlay][error]` 并让本次 sync 失败进入隐藏 overlay 路径，避免继续显示会阻挡其他应用点击的预扩窗口；正常成功路径不隐藏 overlay。
 
 ### 5.1 libmpv 原生接入与渲染 Spike
 
@@ -1201,3 +1203,4 @@ Select-String -Path shared\**\*.kt,datasource\**\*.kt -Pattern "timeout|Timeout|
 | 2026-06-14 | v1.36 | 补齐 mpv seconds double 与 Emby ticks 转换测试并勾选 Stage 7 前检查项 | Windows fake-libmpv、播放器事件桥和 Emby reporter 已覆盖 fractional progress / resume / seek 换算链路；本次只新增测试与清单记录，不改变生产逻辑 |
 | 2026-06-24 | v1.37 | 已废弃 / Superseded：Windows player overlay resize 采用 G1 隐藏/恢复 fallback，并保留 Compose scene size bridge | 36 轮诊断证明当前 Compose Desktop / Skiko 在 Win32 modal resize loop 下没有不改上游源码的非 EDT 安全 surface resize 生产入口；实际运行观察后由 v1.38 预扩画布策略替代；见 `docs/fix-reports/overlay-resize-windows.md` |
 | 2026-06-25 | v1.38 | Windows player overlay resize 改为最大显示器 work area 预扩画布、viewport 裁剪和 viewport 外透传 | 用户实际观察证明主窗口移动不需要隐藏 overlay，扩大拖边时问题来自初始 overlay backing canvas 不足；预扩 overlay HWND / Compose scene 避免拖拽扩展时动态扩容 Skiko surface，`2560x1440` fallback 为用户明确要求的 monitor 枚举失败路径 |
+| 2026-06-25 | v1.39 | Windows player overlay 预扩 HWND 增加 viewport window region 裁剪 | 用户复测发现预扩透明区域会阻挡其他应用点击获取焦点；仅返回 `HTTRANSPARENT` 不足以作为跨进程输入区域裁剪依据，需用 `SetWindowRgn` 将原生 window region 限定到实际播放器 viewport |

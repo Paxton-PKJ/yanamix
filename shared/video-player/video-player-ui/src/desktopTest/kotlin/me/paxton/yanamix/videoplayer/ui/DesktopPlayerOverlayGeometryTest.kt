@@ -139,6 +139,22 @@ class DesktopPlayerOverlayGeometryTest {
     }
 
     @Test
+    fun overlayWindowRegionUsesViewportInsteadOfPreallocatedCanvas() {
+        val viewportBounds = PlayerContentBounds(leftPx = 80, topPx = 12, widthPx = 1200, heightPx = 800)
+        assertEquals(
+            PlayerContentBounds(leftPx = 80, topPx = 12, widthPx = 2560, heightPx = 1440),
+            playerOverlayPreallocatedBounds(
+                viewportBounds = viewportBounds,
+                preallocatedSize = PlayerOverlayPreallocatedSize(widthPx = 2560, heightPx = 1440),
+            ),
+        )
+        assertEquals(
+            PlayerOverlayWindowRegion(leftPx = 0, topPx = 0, rightPx = 1200, bottomPx = 800),
+            playerOverlayWindowRegion(viewportBounds),
+        )
+    }
+
+    @Test
     fun overlayMiddleAreaIsTransparentToOwnerWindow() {
         assertEquals(
             PlayerOverlayHitResult.Transparent,

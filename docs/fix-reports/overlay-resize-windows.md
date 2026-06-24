@@ -47,6 +47,28 @@ Windows desktop 播放页使用 libmpv `--wid` child window 渲染视频，播�
 - 预扩成功时不再在 `WM_ENTERSIZEMOVE` 隐藏 overlay；`WM_ENTERSIZEMOVE` 只记录拖拽状态和起始偏移，`WM_EXITSIZEMOVE` 做最终 viewport 同步。
 - 显示器拓扑 / DPI 变化时优先重建 overlay，不在线扩容旧 overlay。
 
+## Update 2026-06-25: 原生 window region 裁剪预扩 HWND 输入范围
+
+### Background
+
+v1.38 后用户复测发现：overlay 预扩 HWND 从播放器定位点向右 / 向下覆盖的透明区域，即使没有实际渲染 UI，也会阻挡其他应用窗口通过点击获取焦点。
+
+原因是 v1.38 只在 `WM_NCHITTEST` 中对 viewport 外返回 `HTTRANSPARENT`，但预扩 overlay 仍是一个很大的原生 HWND。该返回值不足以把跨进程窗口从 overlay 原生输入区域中移除；结果是其他应用可见但点击焦点被 overlay 所在窗口链路截获。
+
+### Decision
+
+- 保留 v1.38 的预扩 HWND / Compose scene 尺寸策略，避免回到拖边扩展时动态扩容 Skiko surface。
+- 每次 overlay sync 时，根据实际播放器 viewport 创建 `CreateRectRgn(0, 0, viewportWidth, viewportHeight)`。
+- 用 `SetWindowRgn` 将 overlay 原生 window region 裁到实际 viewport，viewport 之外不再属于 overlay HWND 的原生可见 / 可命中区域。
+- `WM_NCHITTEST` 继续负责 viewport 内部控制区与视频区的命中：顶部 / 底部控制区为 `HTCLIENT`，中间视频区为 `HTTRANSPARENT`。
+- `CreateRectRgn` / `SetWindowRgn` 失败时记录 `[Yanamix overlay][error]`，并让本次 sync 返回失败，沿用现有隐藏 overlay 路径。
+
+### Limits / Guards
+
+region 失败路径的触发条件仅限 Win32 `CreateRectRgn` 或 `SetWindowRgn` 返回失败。该路径的目的不是降级成功，而是避免继续显示一个未裁剪的预扩 HWND，因为它会复现“透明区域阻挡其他应用点击”的回归。
+
+影响范围：region 失败时本次 overlay sync 会隐藏 overlay，播放器视频仍在原窗口中；下一次成功 sync 或 overlay rebuild 可恢复控制层。正常 region 成功路径不隐藏 overlay，不改变预扩画布尺寸，也不改变 monitor 枚举 fallback。
+
 ### Limits / Guards
 
 `2560x1440` fallback 只在 monitor work area 枚举没有任何有效结果时触发。该 fallback 是用户明确要求，用于避免 monitor API 异常时完全没有 overlay；它不是正常成功路径，也不改变正常 monitor 枚举成功时的最大 work area 选择。
@@ -59,6 +81,7 @@ Windows desktop 播放页使用 libmpv `--wid` child window 渲染视频，播�
   - 多个显示器 work area 时选择面积最大的单个 work area。
   - monitor 枚举失败时 fallback 到 `2560x1440` 并标记 fallback。
   - overlay bounds 的 `x/y` 跟随 viewport 左上，`width/height` 保持预扩尺寸。
+  - overlay window region 使用实际 viewport 尺寸，而不是预扩 canvas 尺寸。
   - viewport 外 hit-test 透传；viewport 内顶部 / 底部控制区命中；中间视频区透传。
   - 实际播放器 bounds 变大 / 变小时，预扩尺寸不变，viewport 更新。
 - Gradle：
@@ -71,6 +94,7 @@ Windows desktop 播放页使用 libmpv `--wid` child window 渲染视频，播�
   - 右、下、右下、左、上、左上方向都检查。
   - 侧边栏展开 / 收起后 overlay viewport 对齐。
   - 窗口按钮、拖拽区、返回按钮、侧边栏在 overlay 大透明区域下仍可点击。
+  - overlay 定位点右 / 下透明预扩区域覆盖到其他应用时，其他应用可通过点击获得焦点。
   - 多屏下验证移动到较小屏、较大屏后不裁切；无法多屏实测时记录未覆盖风险。
 
 ## Rejected Paths
