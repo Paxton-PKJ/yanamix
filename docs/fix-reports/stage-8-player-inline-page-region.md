@@ -82,6 +82,88 @@ overlay 创建条件只检查 `PlayerContentBounds` 是否为正尺寸；无有�
 
 ## Risk
 
-- 已废弃 / Superseded by stage plan v1.60：v1.59 风险曾记录“透明 overlay 仍是单独 owned Compose 窗口，但位置和尺寸改由 mpv surface HWND 的真实屏幕矩形驱动”。当前几何源已改为主窗口客户区内的 `PlayerContentBounds`，详见上方 2026-06-23 更新段落。
+- 已废弃 / Superseded by stage plan v1.60：v1.59 风险曾记录”透明 overlay 仍是单独 owned Compose 窗口，但位置和尺寸改由 mpv surface HWND 的真实屏幕矩形驱动”。当前几何源已改为主窗口客户区内的 `PlayerContentBounds`，详见上方 2026-06-23 更新段落。
 - 页面区域内的控制 overlay 可能仍与视频内容重叠；这是播放器控制组件继续使用叠加方案的预期行为，不应扩展到窗口控制或返回按钮区域。
 - 竖屏 UI 进入播放时 desktop 入口只在浮动窗口状态下提升窗口宽度；最大化状态本身已满足横屏 UI 空间，仍需人工冒烟确认实际窗口管理器行为。
+
+---
+
+## Update 2026-06-24: 修复 overlay 位置振荡与尺寸不跟随（v1.61）
+
+### Background
+
+v1.60 上线后用户冒烟发现三个问题：
+
+1. **视频未加载完成时调整主窗口尺寸，overlay 不跟随。** 加载完成后尺寸和位置都不正确。
+2. **展开/收起侧边栏触发重定位后仍有向左上方固定偏移。**
+3. **偶发振荡：** 窗口焦点回到应用时，overlay 在左上和正确位置间反复运动，直到拖动窗口或调整尺寸。
+
+### Root Cause
+
+通过 grilling 分析确认根因：
+
+1. **双权威竞争（主因）：** `DesktopPlayerOverlayWindow` 每次 `contentBounds` 变化时重新计算 `initialWidth`/`initialHeight` 并构造新 `WindowState`，其 `position = WindowPosition.PlatformDefault`。Compose Desktop 在重组时将 `WindowState` 应用到原生窗口（移向平台默认位置），而 `DeferWindowPos` 随后又纠正回来。两个权威交替控制 → 振荡。
+2. **`WM_ACTIVATE` 放大振荡：** 焦点回到应用时 `onActivationChanged(true)` 触发 sync，此时 Compose 正好重组并争夺位置 → 无限循环。
+3. **Compose sync 延迟一帧：** 即使已在 EDT 上，`scheduleSync()` 仍通过 `invokeLater` 额外延迟一个 event-loop turn 才执行实际定位。窗口 resize 或侧边栏动画时 overlay 永远慢一帧。
+
+### Change
+
+- `WindowState` 改为 `remember` 创建一次（`position = PlatformDefault`, 固定初始尺寸 800x600dp），后续不再随 `contentBounds` 变化重建。Compose 不再参与 overlay 几何管理，`DeferWindowPos` 是唯一权威。
+- `syncBounds(bounds: PlayerContentBounds)` 从 Compose 调用时，如果已在 EDT 则直接执行 `syncNow()`，不再额外 `invokeLater`。实现逐帧跟随。
+- Win32 消息驱动的 `syncBounds()`（无参数版，用 `lastBounds`）保留 coalescing，避免 `WM_WINDOWPOSCHANGED` 高频冗余调用。
+- 移除 `WM_ACTIVATE` 触发的 sync 和 `onActivationChanged` 方法。Owned window 的 z-order 由 Windows 自动维护，激活事件不应触发位置重算。
+- 清理 `User32Ext` 中不再使用的 `WM_ACTIVATE` 和 `WA_INACTIVE` 常量。
+
+### Limits / Guards
+
+本次未新增任何超时、长度上限、条数上限、重试上限、截断、降级或静默回退逻辑。
+
+`PlayerOverlayWindowSync` 的同步策略区分两条路径：Compose bounds 更新时同步执行（不延迟），Win32 消息驱动时保留事件队列合并（避免高频冗余）。两条路径都不基于固定时间等待，不会因等待较久而判失败。
+
+### Verification
+
+- Desktop 编译验证待执行。
+- Desktop GUI 人工冒烟待执行：进入播放器后调整主窗口尺寸（视频加载前后）、展开/收起侧边栏、切换窗口焦点，确认 overlay 逐帧跟随且无振荡。
+
+### Risk
+
+- `WindowState` 初始尺寸 800x600dp 仅用于 Compose window 创建时的瞬间，首次 `syncNow()` 会立即用 `DeferWindowPos` 覆盖为正确尺寸。如果首次 sync 延迟（overlay HWND 初始化慢），用户可能看到一帧错误尺寸的 overlay——但 `setupOverlayWindow` 已先 `SW_HIDE`，直到首次 sync 成功才 `SW_SHOWNOACTIVATE`，所以实际不可见。
+- 移除 `WM_ACTIVATE` sync 后，如果 Windows 在某些极端情况下不维护 owned window z-order（理论上不应发生），overlay 可能被遮挡。发生时需重新引入仅做 z-order 提升（`SWP_NOMOVE | SWP_NOSIZE`）的 activate 处理。
+
+---
+
+## Update 2026-06-24: 修复主窗口原生拖拽 resize 期间 overlay 不跟随（v1.62）
+
+### Background
+
+用户继续反馈：通过应用主窗口边缘拖拽调整尺寸时，播放器 overlay UI 的尺寸不会跟随调整；通过 AltSnap 触发的主窗口尺寸调整，overlay 能跟随。grilling 结论是：Windows 原生边缘拖拽进入 modal size/move loop 后，主窗口 composition 与 overlay `Window` composition 都不会运行。旧实现依赖 `DisposableEffect(installation, contentBounds)` 与 `lastBounds` 的最新尺寸，因此在 modal loop 期间读到 stale bounds；AltSnap resize 不走同一 modal loop，表现正常。
+
+### Change
+
+- `WM_WINDOWPOSCHANGED` 只作为同步触发，不再依赖 `WINDOWPOS` 推导几何。
+- 几何源统一为 `GetClientRect(ownerHwnd)` + `ClientToScreen(ownerHwnd, POINT(...))`，避免手算 non-client 区、DPI、`WM_NCCALCSIZE` hook 与系统主题差异。
+- `WM_ENTERSIZEMOVE` 记录 `isDragging` 与 `dragStartLeftPx` / `dragStartTopPx`；拖拽中用起始偏移和实时 owner client size 计算 overlay bounds；`WM_EXITSIZEMOVE` 先沿用拖拽算法最终同步一次，再清空拖拽状态。
+- `WM_ENTERSIZEMOVE` 时若 `lastBounds == null`，拖拽起始偏移按 `(0, 0)` 记录；该路径只覆盖 overlay 还未拿到 Compose 内容 bounds 时的原生拖拽，后续 Compose relayout 会写入真实 `lastBounds`。
+- `DisposableEffect(installation, contentBounds)` 移到主窗口 composition 作用域，非拖拽路径继续把 Compose relayout 后的 `PlayerContentBounds` 写入 `lastBounds`，不再依赖 overlay `Window` composition 执行。
+- overlay 原生定位使用 `SetWindowPos(overlayHwnd, null, x, y, width, height, SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOREDRAW | SWP_NOCOPYBITS)`。当前 overlay 已通过 `GWL_HWNDPARENT` 建立 owned window 关系，因此不使用运行时 `HWND_TOPMOST` 纠正 z-order。
+- 几何同步入口增加 `IsIconic(ownerHwnd)` guard，最小化期间跳过 owner client 几何读取和 overlay 定位。
+
+### Limits / Guards
+
+本次未新增任何超时、长度上限、条数上限、重试上限、截断或静默 fallback。
+
+Win32 拖拽同步路径假设从 `WM_ENTERSIZEMOVE` 到 `WM_EXITSIZEMOVE` 期间，播放器内容区在 owner client 内的偏移保持为该次拖拽开始时 `lastBounds` 记录的值。侧边栏可在拖拽前后展开或收起；这类布局变化由 Compose relayout 更新 `lastBounds`，不在 Win32 拖拽同步路径中重新推导。拖拽过程中跨响应式布局断点时，overlay 按起始偏移定位，`WM_EXITSIZEMOVE` 后 relayout 纠正，可能视觉跳变。
+
+`IsIconic(ownerHwnd)` guard 不是超时 / 重试类防御逻辑；它基于 Win32 最小化窗口 client 几何不可作为 overlay 定位依据的客观限制，影响范围仅为最小化期间跳过几何同步。
+
+### Verification
+
+- 红色反馈 loop：`.\gradlew.bat :shared:video-player:video-player-ui:desktopTest --console=plain` 曾失败于 `playerOverlayBoundsInOwnerClient` 未实现。
+- Windows Gradle 验证已执行：`.\gradlew.bat :shared:video-player:video-player-ui:desktopTest --console=plain`，结果 `BUILD SUCCESSFUL in 6s`。
+- Windows Gradle 验证已执行：`.\gradlew.bat :shared:video-player:video-player-ui:desktopTest :shared:app-shell:allTests :app:desktop:compileKotlin --console=plain`，结果 `BUILD SUCCESSFUL in 24s`。
+- Desktop GUI 人工冒烟尚未执行；仍需真实窗口复核：主窗口边缘拖拽时 overlay 跟手、AltSnap resize 不回归、`WM_EXITSIZEMOVE` 后最终状态不回弹 / 不跳到旧尺寸、最小化 / 恢复 / 最大化确认 owned window 自动可见性。
+
+### Risk
+
+- 拖拽期间跨响应式布局断点时可能在松手后发生一次视觉纠正跳变；该限制来自不在 modal resize loop 中运行 Compose relayout，也不在 Win32 路径推导响应式布局。
+- 当前仍保留 `WM_SIZE` 的最小化 / 恢复分支。若后续真实桌面冒烟确认 owned window 已自动隐藏 / 恢复，可删除该分支；若不自动恢复，则保留并在验证记录中说明依据。

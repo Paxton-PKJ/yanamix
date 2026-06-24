@@ -69,19 +69,20 @@ internal class MainWindowProc(
         wParam: LONG_PTR,
         lParam: LONG_PTR,
     ): LONG_PTR {
+        if (uMsg == User32Ext.WM_ENTERSIZEMOVE) {
+            overlaySync.onOwnerEnterSizeMove()
+        }
+        val result = User32Ext.INSTANCE.CallWindowProcA(originalProc, hWnd, uMsg, wParam, lParam)
         when (uMsg) {
-            User32Ext.WM_WINDOWPOSCHANGED -> overlaySync.syncBounds()
+            User32Ext.WM_WINDOWPOSCHANGED -> overlaySync.onOwnerWindowPosChanged()
+            User32Ext.WM_EXITSIZEMOVE -> overlaySync.onOwnerExitSizeMove()
             User32Ext.WM_SIZE -> when (wParam.toInt()) {
                 User32Ext.SIZE_MINIMIZED -> overlaySync.onMinimized()
                 User32Ext.SIZE_RESTORED,
                 User32Ext.SIZE_MAXIMIZED,
                 -> overlaySync.onRestored()
             }
-            User32Ext.WM_ACTIVATE -> {
-                val activated = (wParam.toInt() and 0xFFFF) != User32Ext.WA_INACTIVE
-                overlaySync.onActivationChanged(activated)
-            }
         }
-        return User32Ext.INSTANCE.CallWindowProcA(originalProc, hWnd, uMsg, wParam, lParam)
+        return result
     }
 }

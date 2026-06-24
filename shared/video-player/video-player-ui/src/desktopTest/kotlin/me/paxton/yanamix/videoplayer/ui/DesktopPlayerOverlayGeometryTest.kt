@@ -28,6 +28,54 @@ class DesktopPlayerOverlayGeometryTest {
     }
 
     @Test
+    fun ownerClientBoundsUseContentOffsetAndCurrentClientSize() {
+        assertEquals(
+            PlayerContentBounds(leftPx = 80, topPx = 0, widthPx = 1200, heightPx = 900),
+            playerOverlayBoundsInOwnerClient(
+                contentLeftPx = 80,
+                contentTopPx = 0,
+                ownerClientWidthPx = 1280,
+                ownerClientHeightPx = 900,
+            ),
+        )
+    }
+
+    @Test
+    fun ownerClientBoundsSupportCollapsedSidebarOffset() {
+        assertEquals(
+            PlayerContentBounds(leftPx = 24, topPx = 0, widthPx = 1256, heightPx = 900),
+            playerOverlayBoundsInOwnerClient(
+                contentLeftPx = 24,
+                contentTopPx = 0,
+                ownerClientWidthPx = 1280,
+                ownerClientHeightPx = 900,
+            ),
+        )
+    }
+
+    @Test
+    fun ownerClientBoundsAreNullWhenClientIsSmallerThanContentOffset() {
+        assertEquals(
+            null,
+            playerOverlayBoundsInOwnerClient(
+                contentLeftPx = 1280,
+                contentTopPx = 0,
+                ownerClientWidthPx = 1280,
+                ownerClientHeightPx = 900,
+            ),
+        )
+        assertEquals(
+            null,
+            playerOverlayBoundsInOwnerClient(
+                contentLeftPx = 80,
+                contentTopPx = 900,
+                ownerClientWidthPx = 1280,
+                ownerClientHeightPx = 900,
+            ),
+        )
+    }
+
+    @Test
     fun overlayMiddleAreaIsTransparentToOwnerWindow() {
         assertEquals(
             PlayerOverlayHitResult.Transparent,

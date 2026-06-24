@@ -6,9 +6,9 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Window
+import androidx.compose.ui.window.WindowPosition
 import androidx.compose.ui.window.WindowState
 import com.sun.jna.CallbackReference
 import com.sun.jna.Native
@@ -27,7 +27,6 @@ import me.paxton.yanamix.videoplayer.api.PlayerSubtitleTrack
 import me.paxton.yanamix.videoplayer.api.PlayerTracks
 import me.paxton.yanamix.videoplayer.api.PlayerVideoTrack
 import me.paxton.yanamix.videoplayer.api.SelectedTrackState
-import me.paxton.yanamix.videoplayer.ui.platform.HWND_TOP
 import me.paxton.yanamix.videoplayer.ui.platform.MainWindowProc
 import me.paxton.yanamix.videoplayer.ui.platform.OverlayWindowProc
 import me.paxton.yanamix.videoplayer.ui.platform.User32Ext
@@ -52,34 +51,38 @@ internal fun DesktopPlayerOverlayWindow(
     onSubtitleSelected: (PlayerSubtitleTrack?) -> Unit,
     onSourceSelected: (PlayerMediaSource) -> Unit,
 ) {
-    val density = LocalDensity.current
-    val initialWidth = with(density) { contentBounds.widthPx.toDp() }
-    val initialHeight = with(density) { contentBounds.heightPx.toDp() }
+    val overlayWindowState = remember {
+        WindowState(
+            position = WindowPosition.PlatformDefault,
+            width = 800.dp,
+            height = 600.dp,
+        )
+    }
+    var installation by remember { mutableStateOf<PlayerOverlayWindowInstallation?>(null) }
+
+    DisposableEffect(installation, contentBounds) {
+        installation?.syncBounds(contentBounds)
+        onDispose { }
+    }
+
     Window(
         onCloseRequest = { /* Overlay follows the player page lifecycle. */ },
         transparent = true,
         undecorated = true,
         resizable = false,
-        state = WindowState(width = initialWidth, height = initialHeight),
+        state = overlayWindowState,
         title = "Player Overlay",
     ) {
-        var installation by remember { mutableStateOf<PlayerOverlayWindowInstallation?>(null) }
-
         DisposableEffect(ownerWindow) {
             val overlayFrame = window as? JFrame
             val ownerHwnd = WinDef.HWND(Native.getWindowPointer(ownerWindow))
             val overlayHwnd = overlayFrame?.let { WinDef.HWND(Native.getWindowPointer(it)) }
-            installation = overlayHwnd?.let { setupOverlayWindow(ownerHwnd, it) }
+            installation = overlayHwnd?.let { setupOverlayWindow(ownerHwnd, it, contentBounds) }
 
             onDispose {
                 installation?.close()
                 installation = null
             }
-        }
-
-        DisposableEffect(installation, contentBounds) {
-            installation?.syncBounds(contentBounds)
-            onDispose { }
         }
 
         PlayerOverlayContent(
@@ -102,7 +105,11 @@ internal fun DesktopPlayerOverlayWindow(
     }
 }
 
-private fun setupOverlayWindow(ownerHwnd: WinDef.HWND, overlayHwnd: WinDef.HWND): PlayerOverlayWindowInstallation {
+private fun setupOverlayWindow(
+    ownerHwnd: WinDef.HWND,
+    overlayHwnd: WinDef.HWND,
+    initialBounds: PlayerContentBounds,
+): PlayerOverlayWindowInstallation {
     require(EventQueue.isDispatchThread()) { "setupOverlayWindow must be called on AWT EDT" }
 
     val ownerPointerValue = Pointer.nativeValue(ownerHwnd.pointer)
@@ -146,6 +153,7 @@ private fun setupOverlayWindow(ownerHwnd: WinDef.HWND, overlayHwnd: WinDef.HWND)
         User32Ext.GWL_WNDPROC,
         LONG_PTR(Pointer.nativeValue(CallbackReference.getFunctionPointer(mainProc))),
     )
+    sync.syncBounds(initialBounds)
 
     return PlayerOverlayWindowInstallation(
         ownerHwnd = ownerHwnd,
@@ -191,13 +199,48 @@ internal class PlayerOverlayWindowSync(
     @Volatile
     private var syncPending: Boolean = false
 
+    @Volatile
+    private var isDragging: Boolean = false
+
+    @Volatile
+    private var dragStartLeftPx: Int = 0
+
+    @Volatile
+    private var dragStartTopPx: Int = 0
+
     fun syncBounds(bounds: PlayerContentBounds) {
         lastBounds = bounds
-        scheduleSync()
+        if (isDragging) return
+        if (EventQueue.isDispatchThread()) {
+            syncLatestContentBounds()
+        } else {
+            EventQueue.invokeLater {
+                if (!isDragging) syncLatestContentBounds()
+            }
+        }
     }
 
-    fun syncBounds() {
-        scheduleSync()
+    fun onOwnerWindowPosChanged() {
+        syncFromCurrentOwnerClient()
+    }
+
+    fun onOwnerEnterSizeMove() {
+        val bounds = lastBounds
+        // Native resize enters a modal Win32 loop where Compose layouts do not run.
+        // Keep the content offset from the start of this drag; breakpoint/layout changes
+        // are corrected by the next Compose relayout after WM_EXITSIZEMOVE.
+        dragStartLeftPx = bounds?.leftPx ?: 0
+        dragStartTopPx = bounds?.topPx ?: 0
+        isDragging = true
+    }
+
+    fun onOwnerExitSizeMove() {
+        if (isDragging) {
+            syncFromCurrentOwnerClient()
+        }
+        isDragging = false
+        dragStartLeftPx = 0
+        dragStartTopPx = 0
     }
 
     private fun scheduleSync() {
@@ -209,12 +252,42 @@ internal class PlayerOverlayWindowSync(
         syncPending = true
         EventQueue.invokeLater {
             syncPending = false
-            syncNow()
+            syncFromCurrentOwnerClient()
         }
     }
 
-    private fun syncNow() {
+    private fun syncLatestContentBounds() {
+        // Minimized owner windows do not provide a meaningful client rectangle for overlay placement.
+        if (User32Ext.INSTANCE.IsIconic(ownerHwnd)) return
         val bounds = lastBounds?.takeIf { it.widthPx > 0 && it.heightPx > 0 }
+        if (bounds == null || !syncOverlayBounds(ownerHwnd, overlayHwnd, bounds)) {
+            User32Ext.INSTANCE.ShowWindow(overlayHwnd, User32Ext.SW_HIDE)
+        }
+    }
+
+    private fun syncFromCurrentOwnerClient() {
+        // Minimized owner windows do not provide a meaningful client rectangle for overlay placement.
+        if (User32Ext.INSTANCE.IsIconic(ownerHwnd)) return
+        val offsetBounds = lastBounds
+        val leftPx = if (isDragging) dragStartLeftPx else offsetBounds?.leftPx
+        val topPx = if (isDragging) dragStartTopPx else offsetBounds?.topPx
+        if (leftPx == null || topPx == null) {
+            User32Ext.INSTANCE.ShowWindow(overlayHwnd, User32Ext.SW_HIDE)
+            return
+        }
+
+        val clientRect = WinDef.RECT()
+        if (!User32Ext.INSTANCE.GetClientRect(ownerHwnd, clientRect)) {
+            User32Ext.INSTANCE.ShowWindow(overlayHwnd, User32Ext.SW_HIDE)
+            return
+        }
+
+        val bounds = playerOverlayBoundsInOwnerClient(
+            contentLeftPx = leftPx,
+            contentTopPx = topPx,
+            ownerClientWidthPx = clientRect.right - clientRect.left,
+            ownerClientHeightPx = clientRect.bottom - clientRect.top,
+        )
         if (bounds == null || !syncOverlayBounds(ownerHwnd, overlayHwnd, bounds)) {
             User32Ext.INSTANCE.ShowWindow(overlayHwnd, User32Ext.SW_HIDE)
         }
@@ -235,10 +308,6 @@ internal class PlayerOverlayWindowSync(
         }
         scheduleSync()
     }
-
-    fun onActivationChanged(activated: Boolean) {
-        if (activated) scheduleSync()
-    }
 }
 
 private fun syncOverlayBounds(
@@ -246,25 +315,24 @@ private fun syncOverlayBounds(
     overlayHwnd: WinDef.HWND,
     bounds: PlayerContentBounds,
 ): Boolean {
-    require(EventQueue.isDispatchThread()) { "syncOverlayBounds must be called on AWT EDT" }
-
     val topLeft = WinDef.POINT(bounds.leftPx, bounds.topPx)
     if (!User32Ext.INSTANCE.ClientToScreen(ownerHwnd, topLeft)) return false
 
-    val hdwp = User32Ext.INSTANCE.BeginDeferWindowPos(1)
-    if (hdwp.toLong() == 0L) return false
-    val hdwp2 = User32Ext.INSTANCE.DeferWindowPos(
-        hdwp,
+    if (!User32Ext.INSTANCE.SetWindowPos(
         overlayHwnd,
-        HWND_TOP,
+        null,
         topLeft.x,
         topLeft.y,
         bounds.widthPx,
         bounds.heightPx,
-        User32Ext.SWP_NOACTIVATE,
-    )
-    if (hdwp2.toLong() == 0L) return false
-    if (!User32Ext.INSTANCE.EndDeferWindowPos(hdwp2)) return false
+        OVERLAY_SET_WINDOW_POS_FLAGS,
+    )) return false
     User32Ext.INSTANCE.ShowWindow(overlayHwnd, User32Ext.SW_SHOWNOACTIVATE)
     return true
 }
+
+private const val OVERLAY_SET_WINDOW_POS_FLAGS =
+    User32Ext.SWP_NOACTIVATE or
+        User32Ext.SWP_NOZORDER or
+        User32Ext.SWP_NOREDRAW or
+        User32Ext.SWP_NOCOPYBITS

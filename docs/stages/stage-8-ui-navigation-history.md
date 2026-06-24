@@ -1212,6 +1212,46 @@ $env:PATH = "$env:JAVA_HOME\bin;$env:PATH"
 
 #### 5.6 执行留痕
 
+<!-- v1.62: 记录 Windows 原生拖拽 resize 期间 overlay 同步修复。 -->
+##### v1.62（2026-06-24）
+
+状态：修复用户反馈的 desktop 播放页通过主窗口边缘拖拽调整尺寸时，overlay 控制 UI 不跟随 resize，而 AltSnap 触发的窗口尺寸调整可以跟随的问题。该变更属于 P5 播放器控制 UI 的 Win32 同步路径小修复：不新增 route、不修改顶层目的地、不改变 ADR-0006 导航状态边界、不改变播放器公共 API 或 mpv backend 边界。
+
+已完成范围：
+
+- `DesktopPlayerOverlayWindow` 将 `DisposableEffect(installation, contentBounds)` 移到主窗口 composition 作用域，使非拖拽路径的 `lastBounds` 更新不依赖 overlay `Window` 自身 composition。
+- `PlayerOverlayWindowSync` 新增 `WM_ENTERSIZEMOVE` / `WM_EXITSIZEMOVE` 状态机：进入拖拽时保存 `dragStartLeftPx` / `dragStartTopPx` 与 `isDragging`，拖拽中使用起始偏移 + 实时 owner client size，退出拖拽时先按同一路径最终同步，再清空状态。
+- `WM_WINDOWPOSCHANGED` 只作为触发信号；几何读取统一使用 `GetClientRect(ownerHwnd)` 与 `ClientToScreen(ownerHwnd, POINT(...))`，不从 `WINDOWPOS` 推导 client area。
+- `WM_ENTERSIZEMOVE` 时若 `lastBounds == null`，拖拽起始偏移按 `(0, 0)` 记录；这只影响 overlay 还未拿到 Compose 内容 bounds 时的原生拖拽路径，后续 Compose relayout 会写入真实 `lastBounds`。
+- overlay 原生定位改为 `SetWindowPos(overlayHwnd, null, x, y, width, height, SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOREDRAW | SWP_NOCOPYBITS)`；owned window 的 z-order 继续交给 Windows 维护，不使用每帧 `HWND_TOPMOST` 纠正。
+- 几何同步入口新增 `IsIconic(ownerHwnd)` guard，最小化期间跳过 `GetClientRect` / `ClientToScreen` / `SetWindowPos`，避免用最小化窗口的无效 client 几何定位 overlay。
+- 新增 `playerOverlayBoundsInOwnerClient(...)` 纯函数，并补充 desktop 几何测试覆盖展开侧边栏偏移、收起侧边栏偏移和 owner client 小于偏移时不可用。
+- 当前仍保留 `WM_SIZE` 的最小化 / 恢复分支，后续需通过真实桌面冒烟确认 owned window 是否已自动隐藏 / 恢复；若系统自动管理可再删除该分支。
+- 本次未新增用户可见文本、超时、长度上限、条数上限、重试上限、截断或静默 fallback。
+
+已知限制：
+
+- Win32 拖拽同步路径假设从 `WM_ENTERSIZEMOVE` 到 `WM_EXITSIZEMOVE` 期间，播放器内容区在 owner client 内的偏移保持为该次拖拽开始时 `lastBounds` 记录的值。侧边栏可在拖拽前后展开或收起；这类布局变化由 Compose relayout 更新 `lastBounds`，不在 Win32 拖拽同步路径中重新推导。
+- 拖拽过程中跨响应式布局断点时，overlay 按起始偏移定位，`WM_EXITSIZEMOVE` 后 relayout 纠正，可能视觉跳变。
+
+验证：
+
+- 红色反馈 loop：`.\gradlew.bat :shared:video-player:video-player-ui:desktopTest --console=plain` 曾失败于 `playerOverlayBoundsInOwnerClient` 未实现。
+- Windows Gradle 命令：`.\gradlew.bat :shared:video-player:video-player-ui:desktopTest --console=plain`
+- 结果：`BUILD SUCCESSFUL in 6s`。
+- Windows Gradle 命令：`.\gradlew.bat :shared:video-player:video-player-ui:desktopTest :shared:app-shell:allTests :app:desktop:compileKotlin --console=plain`
+- 结果：`BUILD SUCCESSFUL in 24s`。
+- Desktop GUI 人工冒烟尚未执行；仍需真实窗口复核：主窗口边缘拖拽时 overlay 跟手、AltSnap resize 不回归、`WM_EXITSIZEMOVE` 后最终状态不回弹 / 不跳到旧尺寸、最小化 / 恢复 / 最大化确认 owned window 自动可见性。
+
+证据：
+
+- desktop overlay sync：`shared/video-player/video-player-ui/src/desktopMain/kotlin/me/paxton/yanamix/videoplayer/ui/DesktopPlayerOverlayWindow.kt`
+- overlay geometry：`shared/video-player/video-player-ui/src/desktopMain/kotlin/me/paxton/yanamix/videoplayer/ui/DesktopPlayerOverlayGeometry.kt`
+- Win32 proc：`shared/video-player/video-player-ui/src/desktopMain/kotlin/me/paxton/yanamix/videoplayer/ui/platform/WindowProc.kt`
+- Win32 binding：`shared/video-player/video-player-ui/src/desktopMain/kotlin/me/paxton/yanamix/videoplayer/ui/platform/User32Ext.kt`
+- geometry tests：`shared/video-player/video-player-ui/src/desktopTest/kotlin/me/paxton/yanamix/videoplayer/ui/DesktopPlayerOverlayGeometryTest.kt`
+- fix report：`docs/fix-reports/stage-8-player-inline-page-region.md`
+
 <!-- v1.60: 记录 desktop player overlay 改用主窗口客户区坐标定位，替代 v1.59 的 child HWND rect 几何源。 -->
 ##### v1.60（2026-06-23）
 
@@ -1537,6 +1577,7 @@ $env:PATH = "$env:JAVA_HOME\bin;$env:PATH"
 
 | Date | Version | Change | Reason |
 |---|---|---|---|
+| 2026-06-24 | v1.62 | 修复 Windows 主窗口原生边缘拖拽 resize 期间 overlay 不跟随：拖拽期间使用起始 `lastBounds` 偏移 + 实时 owner client rect 同步，新增 `IsIconic` guard 与几何纯函数测试 | 模态 resize 循环期间 Compose main / overlay composition 都不运行，旧路径依赖 stale `lastBounds` 和 overlay composition 触发，导致主窗口拖拽 resize 时 overlay 尺寸不跟随；AltSnap 路径不进入同一模态循环所以表现正常 |
 | 2026-06-24 | v1.61 | 将详细执行留痕与完整 Revision History 从 Stage 8 plan 迁移到独立历史文件，主计划只保留版本号和修改日期索引 | 用户反馈 Stage 8 计划被修订记录塞满，需要降低主计划噪音，同时保留历史记录可追溯 |
 | 2026-06-23 | v1.60 | Desktop 播放器 overlay 改用主窗口客户区内容坐标定位，替代 v1.59 的 child HWND `GetWindowRect` 几何源；`PlayerSurfaceHost` 不再发布 overlay bounds，sync 层持有 owner HWND 并用 `ClientToScreen` 转屏幕坐标 | 用户反馈现有播放器 UI 定位准确性和稳定性不足，并要求评估改用主应用窗口定位；提交 `b23c83c` 已完成代码重构但缺少文档记录，本条补齐执行留痕和 fix report |
 | 2026-06-23 | v1.59 | Desktop 播放器几何刷新重构：废弃 Compose scene bounds + owner client physical size 换算，改为以 mpv AWT child window HWND 的 `GetWindowRect` 作为唯一位置尺寸来源；desktop surface request 不再随 resize preferredSize 变化反复重绑；首次有效几何前隐藏 overlay | 用户反馈初始进入、主窗口缩放和侧边栏展开/收起时播放器 UI 频繁错位、抖动和频闪；排查确认旧方案仍混用 Compose scene、owner client 与 AWT child window 坐标/刷新节奏，且 resize preferredSize 变化会触发 mpv `--wid` surface unbind/bind |
