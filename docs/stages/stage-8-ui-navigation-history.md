@@ -1212,6 +1212,30 @@ $env:PATH = "$env:JAVA_HOME\bin;$env:PATH"
 
 #### 5.6 执行留痕
 
+<!-- v1.63: 修正 overlay resize flags，移除 SWP_NOREDRAW。 -->
+##### v1.63（2026-06-24）
+
+状态：修复用户补充反馈的“主窗口右边缘原生 resize 期间 overlay 绝大多数不跟手，只有刚被鼠标唤出时偶现能够重新布局”。该变更属于 v1.62 Win32 同步路径的小修正：不新增 route、不修改顶层目的地、不改变 ADR-0006 导航状态边界、不改变播放器公共 API 或 mpv backend 边界。
+
+已完成范围：
+
+- `SetWindowPos` flags 从 `SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOREDRAW | SWP_NOCOPYBITS` 改为 `SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOCOPYBITS`。
+- 保留 `SWP_NOACTIVATE`：overlay resize 不激活透明控件窗口。
+- 保留 `SWP_NOZORDER`：overlay 已通过 `GWL_HWNDPARENT` 建立 owned window 关系，z-order 继续交给 Windows 维护。
+- 保留 `SWP_NOCOPYBITS`：透明 / layered 风格 overlay 不依赖旧 bits 拷贝，避免旧内容残留。
+- 移除 `SWP_NOREDRAW`：用户确认成功样本发生在 overlay 刚被唤出时，说明 hover / 自动隐藏 / alpha animation 产生的额外 invalidation 才偶然驱动 overlay resize relayout；继续抑制 redraw 会让大多数原生边缘拖拽缺少稳定绘制触发。
+- 本次未新增 `InvalidateRect`、固定超时、长度上限、条数上限、重试上限、截断或静默 fallback。
+
+验证：
+
+```powershell
+$env:JAVA_HOME = "C:\Program Files\Android\Android Studio\jbr"
+$env:PATH = "${env:JAVA_HOME}\bin;$env:PATH"
+.\gradlew.bat :shared:video-player:video-player-ui:desktopTest :app:desktop:compileKotlin --console=plain
+```
+
+结果：`BUILD SUCCESSFUL`，131 actionable tasks（45 executed，86 up-to-date）。
+
 <!-- v1.62: 记录 Windows 原生拖拽 resize 期间 overlay 同步修复。 -->
 ##### v1.62（2026-06-24）
 
@@ -1577,6 +1601,7 @@ $env:PATH = "$env:JAVA_HOME\bin;$env:PATH"
 
 | Date | Version | Change | Reason |
 |---|---|---|---|
+| 2026-06-24 | v1.63 | 移除 desktop player overlay `SetWindowPos` 的 `SWP_NOREDRAW`，保留 `SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOCOPYBITS` | 用户补充确认偶现跟手发生在 overlay 刚被鼠标唤出时，说明动画 / 交互 invalidation 偶然补足了被 `SWP_NOREDRAW` 抑制的重绘；透明 Compose overlay resize 需要允许正常 redraw 触发稳定 relayout |
 | 2026-06-24 | v1.62 | 修复 Windows 主窗口原生边缘拖拽 resize 期间 overlay 不跟随：拖拽期间使用起始 `lastBounds` 偏移 + 实时 owner client rect 同步，新增 `IsIconic` guard 与几何纯函数测试 | 模态 resize 循环期间 Compose main / overlay composition 都不运行，旧路径依赖 stale `lastBounds` 和 overlay composition 触发，导致主窗口拖拽 resize 时 overlay 尺寸不跟随；AltSnap 路径不进入同一模态循环所以表现正常 |
 | 2026-06-24 | v1.61 | 将详细执行留痕与完整 Revision History 从 Stage 8 plan 迁移到独立历史文件，主计划只保留版本号和修改日期索引 | 用户反馈 Stage 8 计划被修订记录塞满，需要降低主计划噪音，同时保留历史记录可追溯 |
 | 2026-06-23 | v1.60 | Desktop 播放器 overlay 改用主窗口客户区内容坐标定位，替代 v1.59 的 child HWND `GetWindowRect` 几何源；`PlayerSurfaceHost` 不再发布 overlay bounds，sync 层持有 owner HWND 并用 `ClientToScreen` 转屏幕坐标 | 用户反馈现有播放器 UI 定位准确性和稳定性不足，并要求评估改用主应用窗口定位；提交 `b23c83c` 已完成代码重构但缺少文档记录，本条补齐执行留痕和 fix report |

@@ -334,6 +334,8 @@ Stage 8 当前有效计划是：在 `docs/architecture/01-navigation-map.md` 已
   - Desktop 播放页 overlay 当前有效行为：透明 overlay window 只作为播放器控件叠加层，不能被鼠标单独拖动或触发自身缩放；其位置与尺寸跟随 Compose 页面内容区在主窗口客户区内的 `PlayerContentBounds`。`DesktopPlayerSurfaceContent` 通过 `onGloballyPositioned` 获取播放器内容区相对主窗口的坐标与尺寸，overlay sync 层持有 owner HWND 并用 `ClientToScreen(ownerHwnd, topLeft)` 转换为屏幕坐标后定位 overlay；不再由 `PlayerSurfaceHost` 发布 child window `sourceHwnd`，也不再在 overlay 同步路径中读取 child HWND `GetWindowRect`。`WM_WINDOWPOSCHANGED` 仍作为主窗口移动 / 缩放后的补充同步触发。若从竖屏 UI 点击播放，desktop 入口将窗口宽度提升到横屏 UI 断点，Player 进入时横屏侧边栏初始收起。
 <!-- v1.62: 补充 Windows 原生拖拽 resize 期间的 overlay 同步策略。 -->
   - Desktop 播放页 overlay 在 Windows 主窗口原生边缘拖拽 / AltSnap resize 期间的同步策略：`WM_WINDOWPOSCHANGED` 只作为触发信号，几何以 `GetClientRect(ownerHwnd)` 与 `ClientToScreen(ownerHwnd, POINT(...))` 为准。`WM_ENTERSIZEMOVE` 保存该次拖拽开始时 `lastBounds.leftPx/topPx`，拖拽中用该起始偏移与实时 owner client 尺寸计算 overlay bounds；`WM_EXITSIZEMOVE` 先按同一路径做最终同步，再等 Compose relayout 纠正响应式断点变化。已知限制：拖拽过程中跨响应式布局断点时，overlay 按起始偏移定位，`WM_EXITSIZEMOVE` 后 relayout 纠正，可能视觉跳变。最小化期间用 `IsIconic(ownerHwnd)` 跳过几何同步。
+<!-- v1.63: 修正 overlay resize flags，移除会抑制透明 overlay 重绘的 SWP_NOREDRAW。 -->
+  - Desktop 播放页 overlay 原生定位使用 `SetWindowPos(overlayHwnd, null, x, y, width, height, SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOCOPYBITS)`。不再传 `SWP_NOREDRAW`：实测用户反馈显示，只有 overlay 刚被鼠标唤出并存在动画 / 交互 invalidation 时才偶现跟手，说明抑制 redraw 会让透明 Compose overlay 的 resize relayout 缺少稳定绘制触发。
 
 完成标准：
 
@@ -347,6 +349,7 @@ Stage 8 当前有效计划是：在 `docs/architecture/01-navigation-map.md` 已
 
 | Version | Date |
 |---|---|
+| v1.63 | 2026-06-24 |
 | v1.62 | 2026-06-24 |
 | v1.60 | 2026-06-23 |
 | v1.59 | 2026-06-23 |
@@ -421,6 +424,7 @@ $env:PATH = "${env:JAVA_HOME}\bin;$env:PATH"
 
 | Date | Version |
 |---|---|
+| 2026-06-24 | v1.63 |
 | 2026-06-24 | v1.62 |
 | 2026-06-24 | v1.61 |
 | 2026-06-23 | v1.60 |

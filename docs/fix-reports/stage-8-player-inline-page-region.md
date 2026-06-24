@@ -145,8 +145,14 @@ v1.60 上线后用户冒烟发现三个问题：
 - `WM_ENTERSIZEMOVE` 记录 `isDragging` 与 `dragStartLeftPx` / `dragStartTopPx`；拖拽中用起始偏移和实时 owner client size 计算 overlay bounds；`WM_EXITSIZEMOVE` 先沿用拖拽算法最终同步一次，再清空拖拽状态。
 - `WM_ENTERSIZEMOVE` 时若 `lastBounds == null`，拖拽起始偏移按 `(0, 0)` 记录；该路径只覆盖 overlay 还未拿到 Compose 内容 bounds 时的原生拖拽，后续 Compose relayout 会写入真实 `lastBounds`。
 - `DisposableEffect(installation, contentBounds)` 移到主窗口 composition 作用域，非拖拽路径继续把 Compose relayout 后的 `PlayerContentBounds` 写入 `lastBounds`，不再依赖 overlay `Window` composition 执行。
-- overlay 原生定位使用 `SetWindowPos(overlayHwnd, null, x, y, width, height, SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOREDRAW | SWP_NOCOPYBITS)`。当前 overlay 已通过 `GWL_HWNDPARENT` 建立 owned window 关系，因此不使用运行时 `HWND_TOPMOST` 纠正 z-order。
+- overlay 原生定位使用 `SetWindowPos(overlayHwnd, null, x, y, width, height, SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOCOPYBITS)`。当前 overlay 已通过 `GWL_HWNDPARENT` 建立 owned window 关系，因此不使用运行时 `HWND_TOPMOST` 纠正 z-order；`SWP_NOREDRAW` 已在 v1.63 移除，避免透明 Compose overlay resize 只在偶然动画 / 交互 invalidation 时才重新布局。
 - 几何同步入口增加 `IsIconic(ownerHwnd)` guard，最小化期间跳过 owner client 几何读取和 overlay 定位。
+
+### Update 2026-06-24: 移除 overlay resize 的 `SWP_NOREDRAW`（v1.63）
+
+用户补充确认：主窗口右边缘原生 resize 期间，overlay 只有在刚被鼠标唤出、控制层显示且存在动画 / 交互 invalidation 时偶现能够跟随重新布局。该证据反证了 v1.62 中“Skiko 自己管理 overlay 重绘，因此可以传 `SWP_NOREDRAW`”的假设。
+
+处理方式：`SetWindowPos` flags 改为 `SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOCOPYBITS`，只移除 `SWP_NOREDRAW`，不额外叠加 `InvalidateRect`。这样让 Windows 在 overlay native bounds 改变时按正常路径触发重绘；不激活、不改变 z-order、不拷贝旧 bits 的约束保持不变。
 
 ### Limits / Guards
 

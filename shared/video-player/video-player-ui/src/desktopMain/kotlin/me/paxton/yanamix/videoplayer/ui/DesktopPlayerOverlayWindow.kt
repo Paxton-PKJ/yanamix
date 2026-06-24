@@ -6,6 +6,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Window
 import androidx.compose.ui.window.WindowPosition
@@ -15,8 +16,12 @@ import com.sun.jna.Native
 import com.sun.jna.Pointer
 import com.sun.jna.platform.win32.BaseTSD.LONG_PTR
 import com.sun.jna.platform.win32.WinDef
+import java.awt.Component
 import java.awt.EventQueue
+import java.lang.reflect.Field
+import java.lang.reflect.Method
 import javax.swing.JFrame
+import kotlin.coroutines.CoroutineContext
 import me.paxton.yanamix.videoplayer.api.PlayerAudioTrack
 import me.paxton.yanamix.videoplayer.api.PlayerBufferingState
 import me.paxton.yanamix.videoplayer.api.PlayerError
@@ -59,6 +64,11 @@ internal fun DesktopPlayerOverlayWindow(
         )
     }
     var installation by remember { mutableStateOf<PlayerOverlayWindowInstallation?>(null) }
+    val probeSession = if (PROBE_ENABLED) {
+        remember { PlayerOverlayProbeSession() }
+    } else {
+        null
+    }
 
     DisposableEffect(installation, contentBounds) {
         installation?.syncBounds(contentBounds)
@@ -77,7 +87,17 @@ internal fun DesktopPlayerOverlayWindow(
             val overlayFrame = window as? JFrame
             val ownerHwnd = WinDef.HWND(Native.getWindowPointer(ownerWindow))
             val overlayHwnd = overlayFrame?.let { WinDef.HWND(Native.getWindowPointer(it)) }
-            installation = overlayHwnd?.let { setupOverlayWindow(ownerHwnd, it, contentBounds) }
+            installation = if (overlayFrame != null && overlayHwnd != null) {
+                setupOverlayWindow(
+                    ownerHwnd = ownerHwnd,
+                    overlayHwnd = overlayHwnd,
+                    overlayFrame = overlayFrame,
+                    initialBounds = contentBounds,
+                    probeSession = probeSession,
+                )
+            } else {
+                null
+            }
 
             onDispose {
                 installation?.close()
@@ -85,32 +105,47 @@ internal fun DesktopPlayerOverlayWindow(
             }
         }
 
-        PlayerOverlayContent(
-            state = state,
-            position = position,
-            buffering = buffering,
-            tracks = tracks,
-            selected = selected,
-            sources = sources,
-            commandError = commandError,
-            onPlayPause = onPlayPause,
-            onSeek = onSeek,
-            onStop = onStop,
-            onExit = onExit,
-            onVideoSelected = onVideoSelected,
-            onAudioSelected = onAudioSelected,
-            onSubtitleSelected = onSubtitleSelected,
-            onSourceSelected = onSourceSelected,
-        )
+        val overlayContent: @Composable () -> Unit = {
+            PlayerOverlayContent(
+                state = state,
+                position = position,
+                buffering = buffering,
+                tracks = tracks,
+                selected = selected,
+                sources = sources,
+                commandError = commandError,
+                onPlayPause = onPlayPause,
+                onSeek = onSeek,
+                onStop = onStop,
+                onExit = onExit,
+                onVideoSelected = onVideoSelected,
+                onAudioSelected = onAudioSelected,
+                onSubtitleSelected = onSubtitleSelected,
+                onSourceSelected = onSourceSelected,
+            )
+        }
+        if (probeSession != null) {
+            PlayerOverlayProbeRoot(
+                probeSession = probeSession,
+                content = overlayContent,
+            )
+        } else {
+            overlayContent()
+        }
     }
 }
 
 private fun setupOverlayWindow(
     ownerHwnd: WinDef.HWND,
     overlayHwnd: WinDef.HWND,
+    overlayFrame: JFrame,
     initialBounds: PlayerContentBounds,
+    probeSession: PlayerOverlayProbeSession?,
 ): PlayerOverlayWindowInstallation {
     require(EventQueue.isDispatchThread()) { "setupOverlayWindow must be called on AWT EDT" }
+
+    probeSession?.resetForOverlay(overlayFrame)
+    val composeSizeBridge = OverlayComposeSizeBridge.createOrNull(overlayFrame, probeSession)
 
     val ownerPointerValue = Pointer.nativeValue(ownerHwnd.pointer)
     val originalOwner = User32Ext.INSTANCE.GetWindowLongPtrA(overlayHwnd, User32Ext.GWL_HWNDPARENT)
@@ -138,14 +173,19 @@ private fun setupOverlayWindow(
     User32Ext.INSTANCE.ShowWindow(overlayHwnd, User32Ext.SW_HIDE)
 
     val originalOverlayProc = User32Ext.INSTANCE.GetWindowLongPtrA(overlayHwnd, User32Ext.GWL_WNDPROC)
-    val overlayProc = OverlayWindowProc(originalOverlayProc)
+    val overlayProc = OverlayWindowProc(originalOverlayProc, probeSession)
     User32Ext.INSTANCE.SetWindowLongPtrA(
         overlayHwnd,
         User32Ext.GWL_WNDPROC,
         LONG_PTR(Pointer.nativeValue(CallbackReference.getFunctionPointer(overlayProc))),
     )
 
-    val sync = PlayerOverlayWindowSync(ownerHwnd, overlayHwnd)
+    val sync = PlayerOverlayWindowSync(
+        ownerHwnd,
+        overlayHwnd,
+        probeSession,
+        composeSizeBridge,
+    )
     val originalOwnerProc = User32Ext.INSTANCE.GetWindowLongPtrA(ownerHwnd, User32Ext.GWL_WNDPROC)
     val mainProc = MainWindowProc(originalOwnerProc, sync)
     User32Ext.INSTANCE.SetWindowLongPtrA(
@@ -153,7 +193,7 @@ private fun setupOverlayWindow(
         User32Ext.GWL_WNDPROC,
         LONG_PTR(Pointer.nativeValue(CallbackReference.getFunctionPointer(mainProc))),
     )
-    sync.syncBounds(initialBounds)
+    sync.syncInitialBounds(initialBounds)
 
     return PlayerOverlayWindowInstallation(
         ownerHwnd = ownerHwnd,
@@ -163,6 +203,7 @@ private fun setupOverlayWindow(
         originalOverlayProc = originalOverlayProc,
         overlayProc = overlayProc,
         mainProc = mainProc,
+        composeSizeBridge = composeSizeBridge,
         sync = sync,
     )
 }
@@ -175,6 +216,7 @@ private class PlayerOverlayWindowInstallation(
     private val originalOverlayProc: LONG_PTR,
     @Suppress("unused") private val overlayProc: OverlayWindowProc,
     @Suppress("unused") private val mainProc: MainWindowProc,
+    @Suppress("unused") private val composeSizeBridge: OverlayComposeSizeBridge?,
     private val sync: PlayerOverlayWindowSync,
 ) : AutoCloseable {
     fun syncBounds(bounds: PlayerContentBounds) {
@@ -192,6 +234,8 @@ private class PlayerOverlayWindowInstallation(
 internal class PlayerOverlayWindowSync(
     private val ownerHwnd: WinDef.HWND,
     private val overlayHwnd: WinDef.HWND,
+    private val probeSession: PlayerOverlayProbeSession?,
+    private val composeSizeBridge: OverlayComposeSizeBridge?,
 ) {
     @Volatile
     private var lastBounds: PlayerContentBounds? = null
@@ -208,23 +252,45 @@ internal class PlayerOverlayWindowSync(
     @Volatile
     private var dragStartTopPx: Int = 0
 
+    @Volatile
+    private var ownerCallbackDiagnosticsLogged: Boolean = false
+
     fun syncBounds(bounds: PlayerContentBounds) {
         lastBounds = bounds
         if (isDragging) return
         if (EventQueue.isDispatchThread()) {
-            syncLatestContentBounds()
+            syncLatestContentBounds(TRIGGER_COMPOSE_BOUNDS)
         } else {
             EventQueue.invokeLater {
-                if (!isDragging) syncLatestContentBounds()
+                if (!isDragging) syncLatestContentBounds(TRIGGER_COMPOSE_BOUNDS)
             }
         }
     }
 
-    fun onOwnerWindowPosChanged() {
-        syncFromCurrentOwnerClient()
+    fun syncInitialBounds(bounds: PlayerContentBounds) {
+        lastBounds = bounds
+        syncLatestContentBounds(TRIGGER_SETUP_INITIAL)
     }
 
-    fun onOwnerEnterSizeMove() {
+    fun onOwnerWindowPosChanged(callbackHwnd: WinDef.HWND) {
+        val sequence = probeSession?.newSequence(TRIGGER_NATIVE_WINDOWPOS)
+        probeSession?.logEvent(
+            event = "owner-windowpos",
+            sequence = sequence,
+            fields = mapOf(
+                "callbackHwnd" to pointerValue(callbackHwnd),
+                "ownerHwnd" to pointerValue(ownerHwnd),
+            ),
+        )
+        logOwnerCallbackDiagnostics("owner-windowpos", callbackHwnd)
+        syncFromCurrentOwnerClient(
+            sequence = sequence,
+            ownerCallbackHwnd = callbackHwnd,
+            showOverlay = !isDragging,
+        )
+    }
+
+    fun onOwnerEnterSizeMove(callbackHwnd: WinDef.HWND) {
         val bounds = lastBounds
         // Native resize enters a modal Win32 loop where Compose layouts do not run.
         // Keep the content offset from the start of this drag; breakpoint/layout changes
@@ -232,40 +298,94 @@ internal class PlayerOverlayWindowSync(
         dragStartLeftPx = bounds?.leftPx ?: 0
         dragStartTopPx = bounds?.topPx ?: 0
         isDragging = true
+        // Skiko surface resize cannot be safely driven from this AWT-Windows callback.
+        // Hide the overlay during the Win32 modal resize loop, then reshow it after
+        // HWND geometry and Compose scene size have both been synchronized.
+        User32Ext.INSTANCE.ShowWindow(overlayHwnd, User32Ext.SW_HIDE)
+        val sequence = probeSession?.newSequence(TRIGGER_NATIVE_ENTER_SIZEMOVE)
+        logOwnerCallbackDiagnostics("owner-enter", callbackHwnd)
+        probeSession?.logEvent(
+            event = "owner-enter",
+            sequence = sequence,
+            fields = mapOf(
+                "dragStartLeftPx" to dragStartLeftPx,
+                "dragStartTopPx" to dragStartTopPx,
+                "hadLastBounds" to (bounds != null),
+                "callbackHwnd" to pointerValue(callbackHwnd),
+                "ownerHwnd" to pointerValue(ownerHwnd),
+                "overlayVisibility" to "hidden",
+            ),
+        )
     }
 
-    fun onOwnerExitSizeMove() {
+    fun onOwnerExitSizeMove(callbackHwnd: WinDef.HWND) {
+        val sequence = probeSession?.newSequence(TRIGGER_NATIVE_EXIT_SIZEMOVE)
+        logOwnerCallbackDiagnostics("owner-exit", callbackHwnd)
+        probeSession?.logEvent(
+            event = "owner-exit",
+            sequence = sequence,
+            fields = mapOf(
+                "callbackHwnd" to pointerValue(callbackHwnd),
+                "ownerHwnd" to pointerValue(ownerHwnd),
+            ),
+        )
         if (isDragging) {
-            syncFromCurrentOwnerClient()
+            syncFromCurrentOwnerClient(
+                sequence = sequence,
+                ownerCallbackHwnd = callbackHwnd,
+                showOverlay = true,
+            )
         }
         isDragging = false
         dragStartLeftPx = 0
         dragStartTopPx = 0
     }
 
-    private fun scheduleSync() {
+    private fun scheduleSync(sequence: PlayerOverlayProbeSequence?) {
         if (!EventQueue.isDispatchThread()) {
-            EventQueue.invokeLater { scheduleSync() }
+            EventQueue.invokeLater { scheduleSync(sequence) }
             return
         }
         if (syncPending) return
         syncPending = true
         EventQueue.invokeLater {
             syncPending = false
-            syncFromCurrentOwnerClient()
+            syncFromCurrentOwnerClient(
+                sequence = sequence,
+                ownerCallbackHwnd = ownerHwnd,
+                showOverlay = true,
+            )
         }
     }
 
-    private fun syncLatestContentBounds() {
+    private fun syncLatestContentBounds(trigger: String) {
         // Minimized owner windows do not provide a meaningful client rectangle for overlay placement.
         if (User32Ext.INSTANCE.IsIconic(ownerHwnd)) return
         val bounds = lastBounds?.takeIf { it.widthPx > 0 && it.heightPx > 0 }
-        if (bounds == null || !syncOverlayBounds(ownerHwnd, overlayHwnd, bounds)) {
+        val sequence = bounds?.let { probeSession?.newSequence(trigger, it.toProbeRect()) }
+        if (bounds != null) {
+            probeSession?.logEvent(trigger, sequence)
+        }
+        if (bounds == null || !syncOverlayBounds(
+                ownerHwnd = ownerHwnd,
+                overlayHwnd = overlayHwnd,
+                bounds = bounds,
+                probeSession = probeSession,
+                sequence = sequence,
+                composeSizeBridge = composeSizeBridge,
+                ownerCallbackHwnd = ownerHwnd,
+                showOverlay = true,
+            )
+        ) {
             User32Ext.INSTANCE.ShowWindow(overlayHwnd, User32Ext.SW_HIDE)
         }
     }
 
-    private fun syncFromCurrentOwnerClient() {
+    private fun syncFromCurrentOwnerClient(
+        sequence: PlayerOverlayProbeSequence?,
+        ownerCallbackHwnd: WinDef.HWND,
+        showOverlay: Boolean,
+    ) {
         // Minimized owner windows do not provide a meaningful client rectangle for overlay placement.
         if (User32Ext.INSTANCE.IsIconic(ownerHwnd)) return
         val offsetBounds = lastBounds
@@ -288,7 +408,18 @@ internal class PlayerOverlayWindowSync(
             ownerClientWidthPx = clientRect.right - clientRect.left,
             ownerClientHeightPx = clientRect.bottom - clientRect.top,
         )
-        if (bounds == null || !syncOverlayBounds(ownerHwnd, overlayHwnd, bounds)) {
+        probeSession?.updateExpectedRect(sequence, bounds?.toProbeRect())
+        if (bounds == null || !syncOverlayBounds(
+                ownerHwnd = ownerHwnd,
+                overlayHwnd = overlayHwnd,
+                bounds = bounds,
+                probeSession = probeSession,
+                sequence = sequence,
+                composeSizeBridge = composeSizeBridge,
+                ownerCallbackHwnd = ownerCallbackHwnd,
+                showOverlay = showOverlay,
+            )
+        ) {
             User32Ext.INSTANCE.ShowWindow(overlayHwnd, User32Ext.SW_HIDE)
         }
     }
@@ -301,12 +432,39 @@ internal class PlayerOverlayWindowSync(
         User32Ext.INSTANCE.ShowWindow(overlayHwnd, User32Ext.SW_HIDE)
     }
 
-    fun onRestored() {
+    fun onRestored(callbackHwnd: WinDef.HWND) {
         if (!EventQueue.isDispatchThread()) {
-            EventQueue.invokeLater { onRestored() }
+            EventQueue.invokeLater { onRestored(callbackHwnd) }
             return
         }
-        scheduleSync()
+        val sequence = probeSession?.newSequence(TRIGGER_NATIVE_SIZE_RESTORE)
+        probeSession?.logEvent(
+            event = "owner-size-restore",
+            sequence = sequence,
+            fields = mapOf(
+                "callbackHwnd" to pointerValue(callbackHwnd),
+                "ownerHwnd" to pointerValue(ownerHwnd),
+            ),
+        )
+        scheduleSync(sequence)
+    }
+
+    private fun logOwnerCallbackDiagnostics(sourceEvent: String, callbackHwnd: WinDef.HWND) {
+        if (ownerCallbackDiagnosticsLogged) return
+        ownerCallbackDiagnosticsLogged = true
+        probeSession?.logEvent(
+            event = "owner-callback-thread",
+            sequence = null,
+            fields = mapOf(
+                "sourceEvent" to sourceEvent,
+                "threadName" to Thread.currentThread().name,
+                "isDispatchThread" to EventQueue.isDispatchThread(),
+                "ownerHwnd" to pointerValue(ownerHwnd),
+                "overlayHwnd" to pointerValue(overlayHwnd),
+                "callbackHwnd" to pointerValue(callbackHwnd),
+                "stackTrace" to Throwable("owner window callback stack").stackTraceToString(),
+            ),
+        )
     }
 }
 
@@ -314,22 +472,1224 @@ private fun syncOverlayBounds(
     ownerHwnd: WinDef.HWND,
     overlayHwnd: WinDef.HWND,
     bounds: PlayerContentBounds,
+    probeSession: PlayerOverlayProbeSession?,
+    sequence: PlayerOverlayProbeSequence?,
+    composeSizeBridge: OverlayComposeSizeBridge?,
+    ownerCallbackHwnd: WinDef.HWND,
+    showOverlay: Boolean,
 ): Boolean {
     val topLeft = WinDef.POINT(bounds.leftPx, bounds.topPx)
     if (!User32Ext.INSTANCE.ClientToScreen(ownerHwnd, topLeft)) return false
 
-    if (!User32Ext.INSTANCE.SetWindowPos(
-        overlayHwnd,
-        null,
-        topLeft.x,
-        topLeft.y,
-        bounds.widthPx,
-        bounds.heightPx,
-        OVERLAY_SET_WINDOW_POS_FLAGS,
-    )) return false
-    User32Ext.INSTANCE.ShowWindow(overlayHwnd, User32Ext.SW_SHOWNOACTIVATE)
+    probeSession?.beginSetWindowPos(sequence)
+    val setWindowPosResult = try {
+        User32Ext.INSTANCE.SetWindowPos(
+            overlayHwnd,
+            null,
+            topLeft.x,
+            topLeft.y,
+            bounds.widthPx,
+            bounds.heightPx,
+            OVERLAY_SET_WINDOW_POS_FLAGS,
+        )
+    } finally {
+        probeSession?.endSetWindowPos()
+    }
+    probeSession?.logEvent(
+        event = "set-window-pos",
+        sequence = sequence,
+        fields = mapOf(
+            "x" to topLeft.x,
+            "y" to topLeft.y,
+            "width" to bounds.widthPx,
+            "height" to bounds.heightPx,
+            "flags" to OVERLAY_SET_WINDOW_POS_FLAGS,
+            "result" to setWindowPosResult,
+            "showOverlay" to showOverlay,
+        ),
+    )
+
+    val overlayRect = WinDef.RECT()
+    val overlayRectResult = User32Ext.INSTANCE.GetWindowRect(overlayHwnd, overlayRect)
+    probeSession?.logEvent(
+        event = "overlay-rect-after-set",
+        sequence = sequence,
+        fields = mapOf(
+            "result" to overlayRectResult,
+            "left" to overlayRect.left,
+            "top" to overlayRect.top,
+            "right" to overlayRect.right,
+            "bottom" to overlayRect.bottom,
+            "width" to (overlayRect.right - overlayRect.left),
+            "height" to (overlayRect.bottom - overlayRect.top),
+        ),
+    )
+    if (!setWindowPosResult) return false
+
+    probeSession?.markApplied(sequence)
+    if (composeSizeBridge != null) {
+        composeSizeBridge.setSceneSize(sequence, bounds.widthPx, bounds.heightPx, ownerHwnd, ownerCallbackHwnd)
+    } else {
+        probeSession?.logEvent(
+            event = "scene-set-size",
+            sequence = sequence,
+            fields = mapOf(
+                "status" to "skipped",
+                "reason" to "bridge-unavailable",
+                "threadName" to Thread.currentThread().name,
+                "isDispatchThread" to EventQueue.isDispatchThread(),
+                "ownerHwnd" to pointerValue(ownerHwnd),
+                "callbackHwnd" to pointerValue(ownerCallbackHwnd),
+            ),
+        )
+    }
+    if (showOverlay) {
+        User32Ext.INSTANCE.ShowWindow(overlayHwnd, User32Ext.SW_SHOWNOACTIVATE)
+    }
     return true
 }
+
+internal class OverlaySkikoSurfaceBridge private constructor(
+    private val probeSession: PlayerOverlayProbeSession?,
+    private val composePanel: Any,
+    private val composeContainer: Any,
+    private val mediator: Any,
+    private val contentComponent: Any,
+    private val clipComponents: Any,
+    private val redrawerManager: Any,
+    private val redrawer: Any,
+    private val changeSizeMethod: Method,
+    private val stateFields: Map<String, Field>,
+    private val dimensionFields: List<Field>,
+    private val surfaceAvailable: Boolean,
+) {
+    private val composePanelIdentity: Int = System.identityHashCode(composePanel)
+    private val composeContainerIdentity: Int = System.identityHashCode(composeContainer)
+    private val mediatorIdentity: Int = System.identityHashCode(mediator)
+    private val contentComponentIdentity: Int = System.identityHashCode(contentComponent)
+    private val clipComponentsIdentity: Int = System.identityHashCode(clipComponents)
+    private val redrawerManagerIdentity: Int = System.identityHashCode(redrawerManager)
+    private val redrawerIdentity: Int = System.identityHashCode(redrawer)
+
+    fun changeSize(
+        sequence: PlayerOverlayProbeSequence?,
+        nativeWidth: Int,
+        nativeHeight: Int,
+        ownerHwnd: WinDef.HWND,
+        callbackHwnd: WinDef.HWND,
+    ) {
+        if (!SURFACE_ENABLED) {
+            logSkipped(sequence, "surface-disabled", nativeWidth, nativeHeight, ownerHwnd, callbackHwnd)
+            return
+        }
+        if (!surfaceAvailable) {
+            logSkipped(sequence, "precheck-failed", nativeWidth, nativeHeight, ownerHwnd, callbackHwnd)
+            return
+        }
+
+        val requestedWidth = surfaceRequestedWidth(nativeWidth)
+        val requestedHeight = surfaceRequestedHeight(nativeHeight)
+        val requestedSource = surfaceRequestedSource()
+        val beforeThread = Thread.currentThread().name
+        val beforeIsDispatchThread = EventQueue.isDispatchThread()
+        val beforeState = readSurfaceState()
+        probeSession?.logEvent(
+            event = "surface-change-size",
+            sequence = sequence,
+            fields = mapOf(
+                "phase" to "before",
+                "status" to "calling",
+                "threadName" to beforeThread,
+                "isDispatchThread" to beforeIsDispatchThread,
+                "ownerHwnd" to pointerValue(ownerHwnd),
+                "callbackHwnd" to pointerValue(callbackHwnd),
+                "nativeWidth" to nativeWidth,
+                "nativeHeight" to nativeHeight,
+                "requestedSource" to requestedSource,
+                "requestedWidth" to requestedWidth,
+                "requestedHeight" to requestedHeight,
+                "redrawerIdentity" to redrawerIdentity,
+            ) + beforeState.toFields("before"),
+        )
+
+        var returned = false
+        var returnValue: Any? = null
+        var exception: Throwable? = null
+        try {
+            returnValue = changeSizeMethod.invoke(redrawer, requestedWidth, requestedHeight)
+            returned = true
+        } catch (error: Throwable) {
+            exception = error
+        }
+
+        val afterThread = Thread.currentThread().name
+        val afterIsDispatchThread = EventQueue.isDispatchThread()
+        val afterState = readSurfaceState()
+        probeSession?.logEvent(
+            event = "surface-change-size",
+            sequence = sequence,
+            fields = mapOf(
+                "phase" to "after",
+                "status" to if (returned) "returned" else "error",
+                "returned" to returned,
+                "returnValue" to returnValue,
+                "exception" to exception?.stackTraceToString(),
+                "threadName" to afterThread,
+                "isDispatchThread" to afterIsDispatchThread,
+                "ownerHwnd" to pointerValue(ownerHwnd),
+                "callbackHwnd" to pointerValue(callbackHwnd),
+                "nativeWidth" to nativeWidth,
+                "nativeHeight" to nativeHeight,
+                "requestedSource" to requestedSource,
+                "requestedWidth" to requestedWidth,
+                "requestedHeight" to requestedHeight,
+                "redrawerIdentity" to redrawerIdentity,
+                "redrawerWidthMismatch" to afterState.redrawerWidth?.let { it != requestedWidth },
+                "redrawerHeightMismatch" to afterState.redrawerHeight?.let { it != requestedHeight },
+            ) + afterState.toFields("after"),
+        )
+    }
+
+    private fun logSkipped(
+        sequence: PlayerOverlayProbeSequence?,
+        reason: String,
+        nativeWidth: Int,
+        nativeHeight: Int,
+        ownerHwnd: WinDef.HWND,
+        callbackHwnd: WinDef.HWND,
+    ) {
+        probeSession?.logEvent(
+            event = "surface-change-size",
+            sequence = sequence,
+            fields = mapOf(
+                "status" to "skipped",
+                "reason" to reason,
+                "threadName" to Thread.currentThread().name,
+                "isDispatchThread" to EventQueue.isDispatchThread(),
+                "ownerHwnd" to pointerValue(ownerHwnd),
+                "callbackHwnd" to pointerValue(callbackHwnd),
+                "nativeWidth" to nativeWidth,
+                "nativeHeight" to nativeHeight,
+                "requestedSource" to surfaceRequestedSource(),
+                "requestedWidth" to surfaceRequestedWidth(nativeWidth),
+                "requestedHeight" to surfaceRequestedHeight(nativeHeight),
+                "redrawerIdentity" to redrawerIdentity,
+            ),
+        )
+    }
+
+    private fun readSurfaceState(): SurfaceStateSnapshot {
+        val layer = stateFields["layer"]?.readSurfaceValue(redrawer)
+        val dimensionValues = dimensionFields.associate { field ->
+            field.name to field.readSurfaceValue(redrawer).surfaceLogValue()
+        }
+        val redrawerWidth = dimensionValues["width"] as? Int
+        val redrawerHeight = dimensionValues["height"] as? Int
+        return SurfaceStateSnapshot(
+            swapChainInitialized = stateFields["isSwapChainInitialized"]?.readSurfaceValue(redrawer) as? Boolean,
+            device = stateFields["device"]?.readSurfaceValue(redrawer) as? Long,
+            adapterMemorySize = stateFields["adapterMemorySize"]?.readSurfaceValue(redrawer) as? Long,
+            adapterName = stateFields["adapterName"]?.readSurfaceValue(redrawer) as? String,
+            contextHandler = stateFields["contextHandler"]?.readSurfaceValue(redrawer),
+            layer = layer,
+            properties = stateFields["properties"]?.readSurfaceValue(redrawer),
+            redrawerWidth = redrawerWidth,
+            redrawerHeight = redrawerHeight,
+            dimensionValues = dimensionValues,
+            contentComponentSize = contentComponent.surfaceComponentSize(),
+            clipComponentsSize = clipComponents.surfaceComponentSize(),
+            layerSize = layer.surfaceComponentSize(),
+        )
+    }
+
+    companion object {
+        fun createOrNull(
+            overlayFrame: JFrame,
+            probeSession: PlayerOverlayProbeSession?,
+        ): OverlaySkikoSurfaceBridge? {
+            if (!SURFACE_ENABLED) return null
+
+            val resolved = runCatching {
+                val composePanel = overlayFrame.javaClass.field("composePanel").get(overlayFrame)
+                val composeContainer = composePanel.javaClass.field("_composeContainer").get(composePanel)
+                val mediator = composeContainer.javaClass.field("mediator").get(composeContainer)
+                val contentComponent = mediator.javaClass.field("contentComponent\$receiver").get(mediator)
+                val clipComponents = contentComponent.javaClass.field("clipComponents\$receiver").get(contentComponent)
+                val redrawerManager = clipComponents.javaClass.field("redrawerManager").get(clipComponents)
+                val redrawer = redrawerManager.javaClass.field("redrawer").get(redrawerManager)
+                val changeSizeMethod = redrawer.javaClass.declaredMethod(
+                    "changeSize",
+                    java.lang.Integer.TYPE,
+                    java.lang.Integer.TYPE,
+                )
+                val stateFields = redrawer.javaClass.surfaceAllFields()
+                    .filter { field ->
+                        field.name in SURFACE_STATE_FIELD_NAMES
+                    }
+                    .associateBy { it.name }
+                val dimensionFields = redrawer.javaClass.surfaceAllFields()
+                    .filter { field ->
+                        field.name.equals("width", ignoreCase = true) ||
+                            field.name.equals("height", ignoreCase = true) ||
+                            field.name.contains("size", ignoreCase = true)
+                    }
+                    .distinctBy { field -> field.declaringClass.name + "#" + field.name }
+                SurfaceResolved(
+                    composePanel = composePanel,
+                    composeContainer = composeContainer,
+                    mediator = mediator,
+                    contentComponent = contentComponent,
+                    clipComponents = clipComponents,
+                    redrawerManager = redrawerManager,
+                    redrawer = redrawer,
+                    changeSizeMethod = changeSizeMethod,
+                    stateFields = stateFields,
+                    dimensionFields = dimensionFields,
+                )
+            }
+            val resolveError = resolved.exceptionOrNull()
+            val surfaceResolved = resolved.getOrNull()
+                ?: run {
+                    probeSession?.logEvent(
+                        event = "skiko-surface-precheck",
+                        sequence = null,
+                        fields = mapOf(
+                            "surfaceAvailable" to false,
+                            "surfaceEnabled" to SURFACE_ENABLED,
+                            "hardcodedSizeEnabled" to SURFACE_HARDCODED_SIZE_ENABLED,
+                            "hardcodedWidth" to SURFACE_HARDCODED_WIDTH,
+                            "hardcodedHeight" to SURFACE_HARDCODED_HEIGHT,
+                            "resolveError" to resolveError?.stackTraceToString(),
+                        ),
+                    )
+                    return null
+                }
+
+            val redrawerTypeOk = surfaceResolved.redrawer.javaClass.name == DIRECT3D_REDRAWER_CLASS_NAME
+            val changeSizeMethodOk = surfaceResolved.changeSizeMethod.parameterTypes.contentEquals(
+                arrayOf(java.lang.Integer.TYPE, java.lang.Integer.TYPE),
+            ) && surfaceResolved.changeSizeMethod.returnType == java.lang.Boolean.TYPE
+            val surfaceAvailable = redrawerTypeOk && changeSizeMethodOk
+            val bridge = OverlaySkikoSurfaceBridge(
+                probeSession = probeSession,
+                composePanel = surfaceResolved.composePanel,
+                composeContainer = surfaceResolved.composeContainer,
+                mediator = surfaceResolved.mediator,
+                contentComponent = surfaceResolved.contentComponent,
+                clipComponents = surfaceResolved.clipComponents,
+                redrawerManager = surfaceResolved.redrawerManager,
+                redrawer = surfaceResolved.redrawer,
+                changeSizeMethod = surfaceResolved.changeSizeMethod,
+                stateFields = surfaceResolved.stateFields,
+                dimensionFields = surfaceResolved.dimensionFields,
+                surfaceAvailable = surfaceAvailable,
+            )
+            val precheckState = bridge.readSurfaceState()
+            probeSession?.logEvent(
+                event = "skiko-surface-precheck",
+                sequence = null,
+                fields = mapOf(
+                    "surfaceAvailable" to surfaceAvailable,
+                    "surfaceEnabled" to SURFACE_ENABLED,
+                    "hardcodedSizeEnabled" to SURFACE_HARDCODED_SIZE_ENABLED,
+                    "hardcodedWidth" to SURFACE_HARDCODED_WIDTH,
+                    "hardcodedHeight" to SURFACE_HARDCODED_HEIGHT,
+                    "redrawerTypeOk" to redrawerTypeOk,
+                    "changeSizeMethodOk" to changeSizeMethodOk,
+                    "path" to SURFACE_REDRAWER_PATH,
+                    "composePanelClass" to surfaceResolved.composePanel.javaClass.name,
+                    "composeContainerClass" to surfaceResolved.composeContainer.javaClass.name,
+                    "mediatorClass" to surfaceResolved.mediator.javaClass.name,
+                    "contentComponentClass" to surfaceResolved.contentComponent.javaClass.name,
+                    "clipComponentsClass" to surfaceResolved.clipComponents.javaClass.name,
+                    "redrawerManagerClass" to surfaceResolved.redrawerManager.javaClass.name,
+                    "redrawerClass" to surfaceResolved.redrawer.javaClass.name,
+                    "changeSizeDeclaringClass" to surfaceResolved.changeSizeMethod.declaringClass.name,
+                    "changeSizeSignature" to surfaceResolved.changeSizeMethod.toGenericString(),
+                    "changeSizeReturnType" to surfaceResolved.changeSizeMethod.returnType.name,
+                    "stateFieldNames" to surfaceResolved.stateFields.keys,
+                    "dimensionFieldNames" to surfaceResolved.dimensionFields.map { field ->
+                        "${field.declaringClass.name}.${field.name}:${field.type.name}"
+                    },
+                    "composePanelIdentity" to bridge.composePanelIdentity,
+                    "composeContainerIdentity" to bridge.composeContainerIdentity,
+                    "mediatorIdentity" to bridge.mediatorIdentity,
+                    "contentComponentIdentity" to bridge.contentComponentIdentity,
+                    "clipComponentsIdentity" to bridge.clipComponentsIdentity,
+                    "redrawerManagerIdentity" to bridge.redrawerManagerIdentity,
+                    "redrawerIdentity" to bridge.redrawerIdentity,
+                ) + precheckState.toFields("precheck"),
+            )
+
+            return bridge
+        }
+    }
+}
+
+internal class OverlayFlushDispatcherBridge private constructor(
+    private val probeSession: PlayerOverlayProbeSession?,
+    private val sceneRecomposer: Any,
+    private val flushDispatcher: Any,
+    private val flushMethod: Method,
+    private val immediateTasksField: Field?,
+    private val flushAvailable: Boolean,
+    private val relatedRecomposers: List<FlushRecomposerInfo>,
+) {
+    private val sceneRecomposerIdentity: Int = System.identityHashCode(sceneRecomposer)
+    private val flushDispatcherIdentity: Int = System.identityHashCode(flushDispatcher)
+
+    fun queueSizeFields(prefix: String): Map<String, Any?> =
+        readFlushDispatcherQueueSize().toFields(prefix)
+
+    fun flush(
+        sequence: PlayerOverlayProbeSequence?,
+        ownerHwnd: WinDef.HWND,
+        callbackHwnd: WinDef.HWND,
+    ) {
+        if (!FLUSH_ENABLED) {
+            logSkipped(sequence, "flush-disabled", ownerHwnd, callbackHwnd)
+            return
+        }
+        if (!flushAvailable) {
+            logSkipped(sequence, "precheck-failed", ownerHwnd, callbackHwnd)
+            return
+        }
+
+        val beforeThread = Thread.currentThread().name
+        val beforeIsDispatchThread = EventQueue.isDispatchThread()
+        val queueBeforeFlush = queueSizeFields("queueBeforeFlush")
+        probeSession?.beginFlush(sequence)
+        probeSession?.logEvent(
+            event = "flush-called",
+            sequence = sequence,
+            fields = mapOf(
+                "phase" to "before",
+                "status" to "calling",
+                "threadName" to beforeThread,
+                "isDispatchThread" to beforeIsDispatchThread,
+                "ownerHwnd" to pointerValue(ownerHwnd),
+                "callbackHwnd" to pointerValue(callbackHwnd),
+                "sceneRecomposerIdentity" to sceneRecomposerIdentity,
+                "flushDispatcherIdentity" to flushDispatcherIdentity,
+            ) + queueBeforeFlush,
+        )
+
+        var returned = false
+        var exception: Throwable? = null
+        try {
+            flushMethod.invoke(flushDispatcher)
+            returned = true
+        } catch (error: Throwable) {
+            exception = error
+        }
+
+        val recomposeDuringFlush = probeSession?.endFlush() ?: 0L
+        val afterThread = Thread.currentThread().name
+        val afterIsDispatchThread = EventQueue.isDispatchThread()
+        val queueAfterFlush = queueSizeFields("queueAfterFlush")
+        if (recomposeDuringFlush == 0L) {
+            probeSession?.logEvent(
+                event = "flush-during-thread-check",
+                sequence = sequence,
+                fields = mapOf(
+                    "phase" to "after",
+                    "observed" to false,
+                    "flushThreadName" to beforeThread,
+                    "currentThreadName" to afterThread,
+                    "sceneRecomposerIdentity" to sceneRecomposerIdentity,
+                    "flushDispatcherIdentity" to flushDispatcherIdentity,
+                ),
+            )
+        }
+        probeSession?.logEvent(
+            event = "flush-called",
+            sequence = sequence,
+            fields = mapOf(
+                "phase" to "after",
+                "status" to if (returned) "returned" else "error",
+                "returned" to returned,
+                "exception" to exception?.stackTraceToString(),
+                "threadName" to afterThread,
+                "isDispatchThread" to afterIsDispatchThread,
+                "ownerHwnd" to pointerValue(ownerHwnd),
+                "callbackHwnd" to pointerValue(callbackHwnd),
+                "sceneRecomposerIdentity" to sceneRecomposerIdentity,
+                "flushDispatcherIdentity" to flushDispatcherIdentity,
+                "recomposeDuringFlush" to recomposeDuringFlush,
+            ) + queueAfterFlush,
+        )
+    }
+
+    private fun readFlushDispatcherQueueSize(): ProbeQueueSize {
+        val field = immediateTasksField
+            ?: return ProbeQueueSize(
+                size = null,
+                valueClass = null,
+                valueIdentity = null,
+                error = "immediateTasks field not resolved",
+            )
+        return runCatching {
+            val value = field.get(flushDispatcher)
+            val reflectedSize = value?.javaClass?.methods
+                ?.firstOrNull { method ->
+                    method.name == "size" &&
+                        method.parameterTypes.isEmpty() &&
+                        method.returnType == java.lang.Integer.TYPE
+                }
+                ?.invoke(value) as? Int
+            ProbeQueueSize(
+                size = (value as? Collection<*>)?.size ?: reflectedSize,
+                valueClass = value?.javaClass?.name,
+                valueIdentity = value?.let { System.identityHashCode(it) },
+                error = null,
+            )
+        }.getOrElse { error ->
+            ProbeQueueSize(
+                size = null,
+                valueClass = null,
+                valueIdentity = null,
+                error = error.stackTraceToString(),
+            )
+        }
+    }
+
+    private fun logSkipped(
+        sequence: PlayerOverlayProbeSequence?,
+        reason: String,
+        ownerHwnd: WinDef.HWND,
+        callbackHwnd: WinDef.HWND,
+    ) {
+        probeSession?.logEvent(
+            event = "flush-called",
+            sequence = sequence,
+            fields = mapOf(
+                "status" to "skipped",
+                "reason" to reason,
+                "threadName" to Thread.currentThread().name,
+                "isDispatchThread" to EventQueue.isDispatchThread(),
+                "ownerHwnd" to pointerValue(ownerHwnd),
+                "callbackHwnd" to pointerValue(callbackHwnd),
+                "sceneRecomposerIdentity" to sceneRecomposerIdentity,
+                "flushDispatcherIdentity" to flushDispatcherIdentity,
+            ) + queueSizeFields("queueAtFlushSkipped"),
+        )
+    }
+
+    companion object {
+        fun createOrNull(
+            overlayFrame: JFrame,
+            probeSession: PlayerOverlayProbeSession?,
+        ): OverlayFlushDispatcherBridge? {
+            if (!FLUSH_ENABLED) return null
+
+            val resolved = runCatching {
+                val composePanel = overlayFrame.javaClass.field("composePanel").get(overlayFrame)
+                val composeContainer = composePanel.javaClass.field("_composeContainer").get(composePanel)
+                val mediator = composeContainer.javaClass.field("mediator").get(composeContainer)
+                val sceneDelegate = mediator.javaClass.field("scene\$delegate").get(mediator) as Lazy<*>
+                val scene = sceneDelegate.value ?: error("Compose scene delegate returned null")
+                val composeSceneRecomposer = scene.javaClass.field("recomposer").get(scene)
+                    ?: error("Compose scene recomposer wrapper is null")
+                val sceneRecomposer = compositionParentRecomposer(scene)
+                    ?: composeSceneRecomposerActualRecomposer(composeSceneRecomposer)
+                    ?: error("Overlay scene androidx.compose.runtime.Recomposer not found")
+                val flushDispatcher = sceneRecomposer.flushDispatcher()
+                    ?: error("FlushCoroutineDispatcher not found in scene recomposer effectCoroutineContext")
+                val flushMethod = flushDispatcher.javaClass.declaredMethod("flush")
+                val immediateTasksField = flushDispatcher.javaClass.field("immediateTasks")
+                val relatedRecomposers = relatedOverlayRecomposers(scene, composeSceneRecomposer, sceneRecomposer)
+                FlushResolved(
+                    scene = scene,
+                    sceneRecomposer = sceneRecomposer,
+                    flushDispatcher = flushDispatcher,
+                    flushMethod = flushMethod,
+                    immediateTasksField = immediateTasksField,
+                    relatedRecomposers = relatedRecomposers,
+                )
+            }
+
+            val resolveError = resolved.exceptionOrNull()
+            val flushResolved = resolved.getOrNull()
+            if (flushResolved == null) {
+                probeSession?.logEvent(
+                    event = "flush-dispatcher-precheck",
+                    sequence = null,
+                    fields = mapOf(
+                        "flushAvailable" to false,
+                        "resolveError" to resolveError?.stackTraceToString(),
+                    ),
+                )
+                return null
+            }
+
+            val sceneRecomposerTypeOk = flushResolved.sceneRecomposer.javaClass.name == RECOMPOSER_CLASS_NAME
+            val flushDispatcherTypeOk = flushResolved.flushDispatcher.javaClass.name == FLUSH_DISPATCHER_CLASS_NAME
+            val flushMethodOk = flushResolved.flushMethod.parameterTypes.isEmpty() &&
+                flushResolved.flushMethod.returnType == Void.TYPE
+            val flushAvailable = sceneRecomposerTypeOk && flushDispatcherTypeOk && flushMethodOk
+            val precheckQueueSize = OverlayFlushDispatcherBridge(
+                probeSession = probeSession,
+                sceneRecomposer = flushResolved.sceneRecomposer,
+                flushDispatcher = flushResolved.flushDispatcher,
+                flushMethod = flushResolved.flushMethod,
+                immediateTasksField = flushResolved.immediateTasksField,
+                flushAvailable = flushAvailable,
+                relatedRecomposers = flushResolved.relatedRecomposers,
+            ).queueSizeFields("precheckQueue")
+            val flushIdentities = flushResolved.relatedRecomposers.map { it.flushDispatcherIdentity }
+            val nonNullFlushIdentities = flushIdentities.filterNotNull()
+            probeSession?.logEvent(
+                event = "flush-dispatcher-precheck",
+                sequence = null,
+                fields = mapOf(
+                    "sceneRecomposerTypeOk" to sceneRecomposerTypeOk,
+                    "flushDispatcherTypeOk" to flushDispatcherTypeOk,
+                    "flushMethodOk" to flushMethodOk,
+                    "flushAvailable" to flushAvailable,
+                    "sceneClass" to flushResolved.scene.javaClass.name,
+                    "sceneRecomposerClass" to flushResolved.sceneRecomposer.javaClass.name,
+                    "flushDispatcherClass" to flushResolved.flushDispatcher.javaClass.name,
+                    "flushMethodDeclaringClass" to flushResolved.flushMethod.declaringClass.name,
+                    "flushMethodSignature" to flushResolved.flushMethod.toGenericString(),
+                    "immediateTasksFieldOk" to true,
+                    "immediateTasksFieldDeclaringClass" to flushResolved.immediateTasksField.declaringClass.name,
+                    "immediateTasksFieldType" to flushResolved.immediateTasksField.type.name,
+                    "sceneIdentity" to System.identityHashCode(flushResolved.scene),
+                    "sceneRecomposerIdentity" to System.identityHashCode(flushResolved.sceneRecomposer),
+                    "flushDispatcherIdentity" to System.identityHashCode(flushResolved.flushDispatcher),
+                    "relatedRecomposerLabels" to flushResolved.relatedRecomposers.map { it.label },
+                    "relatedRecomposerIdentities" to flushResolved.relatedRecomposers.map { it.recomposerIdentity },
+                    "relatedFlushDispatcherIdentities" to flushIdentities,
+                    "relatedFlushDispatcherClasses" to flushResolved.relatedRecomposers.map { it.flushDispatcherClass },
+                    "relatedRecomposersShareFlushDispatcher" to (
+                        nonNullFlushIdentities.isNotEmpty() &&
+                            nonNullFlushIdentities.distinct().size == 1
+                    ),
+                ) + precheckQueueSize,
+            )
+
+            return OverlayFlushDispatcherBridge(
+                probeSession = probeSession,
+                sceneRecomposer = flushResolved.sceneRecomposer,
+                flushDispatcher = flushResolved.flushDispatcher,
+                flushMethod = flushResolved.flushMethod,
+                immediateTasksField = flushResolved.immediateTasksField,
+                flushAvailable = flushAvailable,
+                relatedRecomposers = flushResolved.relatedRecomposers,
+            )
+        }
+
+        private fun relatedOverlayRecomposers(
+            scene: Any,
+            composeSceneRecomposer: Any,
+            selectedRecomposer: Any,
+        ): List<FlushRecomposerInfo> {
+            val result = linkedMapOf<Int, FlushRecomposerInfo>()
+            fun add(label: String, recomposer: Any?) {
+                if (recomposer == null || recomposer.javaClass.name != RECOMPOSER_CLASS_NAME) return
+                val flush = recomposer.flushDispatcher()
+                result.putIfAbsent(
+                    System.identityHashCode(recomposer),
+                    FlushRecomposerInfo(
+                        label = label,
+                        recomposerIdentity = System.identityHashCode(recomposer),
+                        flushDispatcherIdentity = flush?.let { System.identityHashCode(it) },
+                        flushDispatcherClass = flush?.javaClass?.name,
+                    ),
+                )
+            }
+            add("selected-overlay-recomposer", selectedRecomposer)
+            add("scene.composition.observerHolder.parent", compositionParentRecomposer(scene))
+            add("scene.recomposer.actual", composeSceneRecomposerActualRecomposer(composeSceneRecomposer))
+            return result.values.toList()
+        }
+
+        private fun compositionParentRecomposer(scene: Any): Any? =
+            runCatching {
+                val composition = scene.javaClass.field("composition").get(scene)
+                val observerHolder = composition.javaClass.field("observerHolder").get(composition)
+                observerHolder.javaClass.field("parent").get(observerHolder)
+            }.getOrNull()
+
+        private fun composeSceneRecomposerActualRecomposer(composeSceneRecomposer: Any): Any? =
+            findNestedRecomposer(
+                instance = composeSceneRecomposer,
+                visited = HashSet(),
+            )
+
+        private fun findNestedRecomposer(
+            instance: Any?,
+            visited: MutableSet<Int>,
+        ): Any? {
+            if (instance == null) return null
+            val identity = System.identityHashCode(instance)
+            if (!visited.add(identity)) return null
+            if (instance.javaClass.name == RECOMPOSER_CLASS_NAME) return instance
+            for (field in instance.javaClass.stageB3TraversalFields()) {
+                val value = runCatching {
+                    field.isAccessible = true
+                    field.get(instance)
+                }.getOrNull()
+                val found = findNestedRecomposer(value, visited)
+                if (found != null) return found
+            }
+            return null
+        }
+
+        private fun Class<*>.stageB3TraversalFields(): List<java.lang.reflect.Field> =
+            generateSequence(this) { it.superclass }
+                .takeWhile { it != Any::class.java }
+                .flatMap { it.declaredFields.asSequence() }
+                .filter { field ->
+                    val text = (
+                        field.name + " " +
+                            field.type.name + " " +
+                            field.genericType.typeName
+                        ).lowercase()
+                    !field.type.isPrimitive &&
+                        field.type.name != "java.lang.String" &&
+                        (
+                            text.contains("recomposer") ||
+                                text.contains("coroutine") ||
+                                text.contains("context") ||
+                                text.contains("job") ||
+                                text.contains("handler") ||
+                                text.contains("completion")
+                            )
+                }
+                .toList()
+    }
+}
+
+internal class OverlayComposeSizeBridge private constructor(
+    private val probeSession: PlayerOverlayProbeSession?,
+    private val composePanel: Any,
+    private val composeContainer: Any,
+    private val mediator: Any,
+    private val scene: Any,
+    private val setSceneSizeMethod: Method,
+    private val getSceneSizeMethod: Method,
+    private val intSizePackedValueMethod: Method,
+    private val intSizeWidthMethod: Method,
+    private val intSizeHeightMethod: Method,
+    private val bridgeAvailable: Boolean,
+) {
+    private val identityHash: Int = System.identityHashCode(composeContainer)
+    private val mediatorIdentityHash: Int = System.identityHashCode(mediator)
+    private val sceneIdentityHash: Int = System.identityHashCode(scene)
+
+    fun setSceneSize(
+        sequence: PlayerOverlayProbeSequence?,
+        width: Int,
+        height: Int,
+        ownerHwnd: WinDef.HWND,
+        callbackHwnd: WinDef.HWND,
+    ) {
+        if (!bridgeAvailable) {
+            logSkipped(sequence, "precheck-failed", ownerHwnd, callbackHwnd)
+            return
+        }
+
+        probeSession?.markBridgeInjected(sequence)
+        val beforeThread = Thread.currentThread().name
+        val beforeIsDispatchThread = EventQueue.isDispatchThread()
+        val beforeSceneSize = readSceneSize()
+        probeSession?.logEvent(
+            event = "bridge-call-thread",
+            sequence = sequence,
+            fields = mapOf(
+                "phase" to "before",
+                "threadName" to beforeThread,
+                "isDispatchThread" to beforeIsDispatchThread,
+                "ownerHwnd" to pointerValue(ownerHwnd),
+                "callbackHwnd" to pointerValue(callbackHwnd),
+            ),
+        )
+        probeSession?.logEvent(
+            event = "scene-set-size",
+            sequence = sequence,
+            fields = mapOf(
+                "phase" to "before",
+                "status" to "calling",
+                "threadName" to beforeThread,
+                "isDispatchThread" to beforeIsDispatchThread,
+                "ownerHwnd" to pointerValue(ownerHwnd),
+                "callbackHwnd" to pointerValue(callbackHwnd),
+                "composeContainerIdentity" to identityHash,
+                "mediatorIdentity" to mediatorIdentityHash,
+                "sceneIdentity" to sceneIdentityHash,
+                "requestedWidth" to width,
+                "requestedHeight" to height,
+            ) + beforeSceneSize.toFields("beforeScene"),
+        )
+        var returned = false
+        var exception: Throwable? = null
+        try {
+            setSceneSizeMethod.invoke(scene, IntSize(width, height))
+            returned = true
+        } catch (error: Throwable) {
+            exception = error
+        }
+
+        val afterThread = Thread.currentThread().name
+        val afterIsDispatchThread = EventQueue.isDispatchThread()
+        val afterSceneSize = readSceneSize()
+        probeSession?.logEvent(
+            event = "scene-set-size",
+            sequence = sequence,
+            fields = mapOf(
+                "phase" to "after",
+                "status" to if (returned) "returned" else "error",
+                "returned" to returned,
+                "exception" to exception?.stackTraceToString(),
+                "threadName" to afterThread,
+                "isDispatchThread" to afterIsDispatchThread,
+                "ownerHwnd" to pointerValue(ownerHwnd),
+                "callbackHwnd" to pointerValue(callbackHwnd),
+                "composeContainerIdentity" to identityHash,
+                "mediatorIdentity" to mediatorIdentityHash,
+                "sceneIdentity" to sceneIdentityHash,
+                "requestedWidth" to width,
+                "requestedHeight" to height,
+                "sceneWidthMismatch" to afterSceneSize.width?.let { it != width },
+                "sceneHeightMismatch" to afterSceneSize.height?.let { it != height },
+                "mismatch" to (
+                    afterSceneSize.width?.let { it != width } == true ||
+                        afterSceneSize.height?.let { it != height } == true
+                    ),
+            ) + afterSceneSize.toFields("afterScene"),
+        )
+        probeSession?.logEvent(
+            event = "bridge-call-thread",
+            sequence = sequence,
+            fields = mapOf(
+                "phase" to "after",
+                "threadName" to afterThread,
+                "isDispatchThread" to afterIsDispatchThread,
+                "ownerHwnd" to pointerValue(ownerHwnd),
+                "callbackHwnd" to pointerValue(callbackHwnd),
+            ),
+        )
+    }
+
+    private fun readSceneSize(): ProbeDimension =
+        runCatching {
+            val intSize = getSceneSizeMethod.invoke(scene)
+            if (intSize == null) {
+                ProbeDimension(
+                    width = null,
+                    height = null,
+                    raw = "null",
+                    error = null,
+                )
+            } else {
+                val packedValue = intSizePackedValueMethod.invoke(intSize) as Long
+                ProbeDimension(
+                    width = intSizeWidthMethod.invoke(null, packedValue) as Int,
+                    height = intSizeHeightMethod.invoke(null, packedValue) as Int,
+                    raw = intSize.toString(),
+                    error = null,
+                )
+            }
+        }.getOrElse { error ->
+            ProbeDimension(
+                width = null,
+                height = null,
+                raw = null,
+                error = error.stackTraceToString(),
+            )
+        }
+
+    private fun logSkipped(
+        sequence: PlayerOverlayProbeSequence?,
+        reason: String,
+        ownerHwnd: WinDef.HWND,
+        callbackHwnd: WinDef.HWND,
+    ) {
+        probeSession?.logEvent(
+            event = "scene-set-size",
+            sequence = sequence,
+            fields = mapOf(
+                "status" to "skipped",
+                "reason" to reason,
+                "threadName" to Thread.currentThread().name,
+                "isDispatchThread" to EventQueue.isDispatchThread(),
+                "ownerHwnd" to pointerValue(ownerHwnd),
+                "callbackHwnd" to pointerValue(callbackHwnd),
+                "composeContainerIdentity" to identityHash,
+                "mediatorIdentity" to mediatorIdentityHash,
+                "sceneIdentity" to sceneIdentityHash,
+            ),
+        )
+    }
+
+    companion object {
+        fun createOrNull(
+            overlayFrame: JFrame,
+            probeSession: PlayerOverlayProbeSession?,
+        ): OverlayComposeSizeBridge? {
+            val resolved = runCatching {
+                val composePanel = overlayFrame.javaClass.field("composePanel").get(overlayFrame)
+                val composeContainer = composePanel.javaClass.field("_composeContainer").get(composePanel)
+                val mediator = composeContainer.javaClass.field("mediator").get(composeContainer)
+                val sceneDelegate = mediator.javaClass.field("scene\$delegate").get(mediator) as Lazy<*>
+                val scene = sceneDelegate.value ?: error("Compose scene delegate returned null")
+                val getSceneSizeMethod = scene.javaClass.declaredMethod("getSize-bOM6tXw")
+                val intSizeClass = getSceneSizeMethod.returnType
+                val setSceneSizeMethod = scene.javaClass.declaredMethod("setSize-fhxjrPA", intSizeClass)
+                val intSizePackedValueMethod = intSizeClass.declaredMethod("getPackedValue")
+                val intSizeWidthMethod = intSizeClass.declaredMethod("getWidth-impl", java.lang.Long.TYPE)
+                val intSizeHeightMethod = intSizeClass.declaredMethod("getHeight-impl", java.lang.Long.TYPE)
+                BridgeResolved(
+                    composePanel = composePanel,
+                    composeContainer = composeContainer,
+                    mediator = mediator,
+                    scene = scene,
+                    setSceneSizeMethod = setSceneSizeMethod,
+                    getSceneSizeMethod = getSceneSizeMethod,
+                    intSizePackedValueMethod = intSizePackedValueMethod,
+                    intSizeWidthMethod = intSizeWidthMethod,
+                    intSizeHeightMethod = intSizeHeightMethod,
+                )
+            }
+            val resolveError = resolved.exceptionOrNull()
+            val bridgeResolved = resolved.getOrNull()
+                ?: run {
+                    logOverlayBridgeError(
+                        "Compose scene size bridge could not be resolved.",
+                        resolveError,
+                    )
+                    probeSession?.logEvent(
+                        event = "compose-bridge-precheck",
+                        sequence = null,
+                        fields = mapOf(
+                            "bridgeAvailable" to false,
+                            "resolveError" to resolveError?.stackTraceToString(),
+                        ),
+                    )
+                    return null
+                }
+
+            val sceneSize = OverlayComposeSizeBridge(
+                probeSession = probeSession,
+                composePanel = bridgeResolved.composePanel,
+                composeContainer = bridgeResolved.composeContainer,
+                mediator = bridgeResolved.mediator,
+                scene = bridgeResolved.scene,
+                setSceneSizeMethod = bridgeResolved.setSceneSizeMethod,
+                getSceneSizeMethod = bridgeResolved.getSceneSizeMethod,
+                intSizePackedValueMethod = bridgeResolved.intSizePackedValueMethod,
+                intSizeWidthMethod = bridgeResolved.intSizeWidthMethod,
+                intSizeHeightMethod = bridgeResolved.intSizeHeightMethod,
+                bridgeAvailable = true,
+            ).readSceneSize()
+            val composeContainerTypeOk = bridgeResolved.composeContainer.javaClass.name == COMPOSE_CONTAINER_CLASS_NAME
+            val sceneTypeOk = bridgeResolved.scene.javaClass.name == COMPOSE_SCENE_CLASS_NAME
+            val bridgeAvailable = composeContainerTypeOk &&
+                sceneTypeOk &&
+                sceneSize.error == null
+            if (!bridgeAvailable) {
+                logOverlayBridgeError(
+                    "Compose scene size bridge precheck failed: " +
+                        "composeContainerTypeOk=$composeContainerTypeOk, " +
+                        "sceneTypeOk=$sceneTypeOk, " +
+                        "sceneSizeReadable=${sceneSize.error == null}.",
+                    sceneSize.error?.let(::IllegalStateException),
+                )
+            }
+
+            probeSession?.logEvent(
+                event = "compose-bridge-precheck",
+                sequence = null,
+                fields = mapOf(
+                    "composeContainerTypeOk" to composeContainerTypeOk,
+                    "sceneTypeOk" to sceneTypeOk,
+                    "setSceneSizeMethodOk" to true,
+                    "getSceneSizeMethodOk" to true,
+                    "mediatorOk" to true,
+                    "sceneOk" to true,
+                    "sceneSizeReadable" to (sceneSize.error == null),
+                    "bridgeAvailable" to bridgeAvailable,
+                    "composePanelClass" to bridgeResolved.composePanel.javaClass.name,
+                    "composeContainerClass" to bridgeResolved.composeContainer.javaClass.name,
+                    "mediatorClass" to bridgeResolved.mediator.javaClass.name,
+                    "sceneClass" to bridgeResolved.scene.javaClass.name,
+                    "setSceneSizeDeclaringClass" to bridgeResolved.setSceneSizeMethod.declaringClass.name,
+                    "setSceneSizeSignature" to bridgeResolved.setSceneSizeMethod.toGenericString(),
+                    "getSceneSizeDeclaringClass" to bridgeResolved.getSceneSizeMethod.declaringClass.name,
+                    "getSceneSizeSignature" to bridgeResolved.getSceneSizeMethod.toGenericString(),
+                    "intSizeClass" to bridgeResolved.getSceneSizeMethod.returnType.name,
+                    "composeContainerIdentity" to System.identityHashCode(bridgeResolved.composeContainer),
+                    "mediatorIdentity" to System.identityHashCode(bridgeResolved.mediator),
+                    "sceneIdentity" to System.identityHashCode(bridgeResolved.scene),
+                ) + sceneSize.toFields("precheckScene"),
+            )
+
+            return OverlayComposeSizeBridge(
+                probeSession = probeSession,
+                composePanel = bridgeResolved.composePanel,
+                composeContainer = bridgeResolved.composeContainer,
+                mediator = bridgeResolved.mediator,
+                scene = bridgeResolved.scene,
+                setSceneSizeMethod = bridgeResolved.setSceneSizeMethod,
+                getSceneSizeMethod = bridgeResolved.getSceneSizeMethod,
+                intSizePackedValueMethod = bridgeResolved.intSizePackedValueMethod,
+                intSizeWidthMethod = bridgeResolved.intSizeWidthMethod,
+                intSizeHeightMethod = bridgeResolved.intSizeHeightMethod,
+                bridgeAvailable = bridgeAvailable,
+            )
+        }
+    }
+}
+
+private data class BridgeResolved(
+    val composePanel: Any,
+    val composeContainer: Any,
+    val mediator: Any,
+    val scene: Any,
+    val setSceneSizeMethod: Method,
+    val getSceneSizeMethod: Method,
+    val intSizePackedValueMethod: Method,
+    val intSizeWidthMethod: Method,
+    val intSizeHeightMethod: Method,
+)
+
+private data class SurfaceResolved(
+    val composePanel: Any,
+    val composeContainer: Any,
+    val mediator: Any,
+    val contentComponent: Any,
+    val clipComponents: Any,
+    val redrawerManager: Any,
+    val redrawer: Any,
+    val changeSizeMethod: Method,
+    val stateFields: Map<String, Field>,
+    val dimensionFields: List<Field>,
+)
+
+private data class SurfaceStateSnapshot(
+    val swapChainInitialized: Boolean?,
+    val device: Long?,
+    val adapterMemorySize: Long?,
+    val adapterName: String?,
+    val contextHandler: Any?,
+    val layer: Any?,
+    val properties: Any?,
+    val redrawerWidth: Int?,
+    val redrawerHeight: Int?,
+    val dimensionValues: Map<String, Any?>,
+    val contentComponentSize: ProbeDimension,
+    val clipComponentsSize: ProbeDimension,
+    val layerSize: ProbeDimension,
+) {
+    fun toFields(prefix: String): Map<String, Any?> {
+        val fields = LinkedHashMap<String, Any?>()
+        fields["${prefix}SwapChainInitialized"] = swapChainInitialized
+        fields["${prefix}Device"] = device
+        fields["${prefix}AdapterMemorySize"] = adapterMemorySize
+        fields["${prefix}AdapterName"] = adapterName
+        fields["${prefix}ContextHandlerClass"] = contextHandler.surfaceLogClass()
+        fields["${prefix}ContextHandlerIdentity"] = contextHandler.surfaceLogIdentity()
+        fields["${prefix}ContextHandlerValue"] = contextHandler.surfaceLogValue()
+        fields["${prefix}LayerClass"] = layer.surfaceLogClass()
+        fields["${prefix}LayerIdentity"] = layer.surfaceLogIdentity()
+        fields["${prefix}LayerValue"] = layer.surfaceLogValue()
+        fields["${prefix}PropertiesClass"] = properties.surfaceLogClass()
+        fields["${prefix}PropertiesIdentity"] = properties.surfaceLogIdentity()
+        fields["${prefix}PropertiesValue"] = properties.surfaceLogValue()
+        fields["${prefix}RedrawerWidth"] = redrawerWidth
+        fields["${prefix}RedrawerHeight"] = redrawerHeight
+        for ((name, value) in dimensionValues) {
+            fields["${prefix}RedrawerDimension_$name"] = value
+        }
+        fields.putAll(contentComponentSize.toFields("${prefix}ContentComponent"))
+        fields.putAll(clipComponentsSize.toFields("${prefix}ClipComponents"))
+        fields.putAll(layerSize.toFields("${prefix}Layer"))
+        return fields
+    }
+}
+
+private data class FlushResolved(
+    val scene: Any,
+    val sceneRecomposer: Any,
+    val flushDispatcher: Any,
+    val flushMethod: Method,
+    val immediateTasksField: Field,
+    val relatedRecomposers: List<FlushRecomposerInfo>,
+)
+
+private data class FlushRecomposerInfo(
+    val label: String,
+    val recomposerIdentity: Int,
+    val flushDispatcherIdentity: Int?,
+    val flushDispatcherClass: String?,
+)
+
+private data class ProbeDimension(
+    val width: Int?,
+    val height: Int?,
+    val raw: String?,
+    val error: String?,
+) {
+    fun toFields(prefix: String): Map<String, Any?> = mapOf(
+        "${prefix}Width" to width,
+        "${prefix}Height" to height,
+        "${prefix}Raw" to raw,
+        "${prefix}Error" to error,
+    )
+}
+
+private data class ProbeQueueSize(
+    val size: Int?,
+    val valueClass: String?,
+    val valueIdentity: Int?,
+    val error: String?,
+) {
+    fun toFields(prefix: String): Map<String, Any?> = mapOf(
+        "${prefix}Size" to size,
+        "${prefix}ValueClass" to valueClass,
+        "${prefix}ValueIdentity" to valueIdentity,
+        "${prefix}Error" to error,
+    )
+}
+
+private data class SurfaceFieldReadError(
+    val stackTrace: String,
+)
+
+private fun PlayerContentBounds.toProbeRect(): OverlayProbeRect = OverlayProbeRect(
+    leftPx = leftPx,
+    topPx = topPx,
+    widthPx = widthPx,
+    heightPx = heightPx,
+)
+
+private fun Class<*>.field(name: String): java.lang.reflect.Field {
+    var current: Class<*>? = this
+    while (current != null) {
+        try {
+            return current.getDeclaredField(name).apply { isAccessible = true }
+        } catch (_: NoSuchFieldException) {
+            current = current.superclass
+        }
+    }
+    error("Field $name not found in ${this.name}")
+}
+
+private fun Class<*>.declaredMethod(name: String, vararg parameterTypes: Class<*>): Method =
+    getDeclaredMethod(name, *parameterTypes).apply { isAccessible = true }
+
+private fun logOverlayBridgeError(message: String, cause: Throwable?) {
+    System.err.println("[Yanamix overlay][error] $message")
+    cause?.printStackTrace(System.err)
+}
+
+private fun Class<*>.surfaceAllFields(): List<Field> =
+    generateSequence(this) { it.superclass }
+        .takeWhile { it != Any::class.java }
+        .flatMap { clazz -> clazz.declaredFields.asSequence() }
+        .onEach { field -> field.isAccessible = true }
+        .toList()
+
+private fun Field.readSurfaceValue(instance: Any): Any? =
+    runCatching {
+        isAccessible = true
+        get(instance)
+    }.getOrElse { error ->
+        SurfaceFieldReadError(error.stackTraceToString())
+    }
+
+private fun Any?.surfaceComponentSize(): ProbeDimension =
+    when (this) {
+        null -> ProbeDimension(width = null, height = null, raw = "null", error = null)
+        is Component -> runCatching {
+            ProbeDimension(
+                width = width,
+                height = height,
+                raw = size.toString(),
+                error = null,
+            )
+        }.getOrElse { error ->
+            ProbeDimension(
+                width = null,
+                height = null,
+                raw = null,
+                error = error.stackTraceToString(),
+            )
+        }
+        else -> ProbeDimension(
+            width = null,
+            height = null,
+            raw = null,
+            error = "not java.awt.Component: ${javaClass.name}",
+        )
+    }
+
+private fun Any?.surfaceLogClass(): String? = when (this) {
+    null -> null
+    is SurfaceFieldReadError -> SurfaceFieldReadError::class.java.name
+    else -> javaClass.name
+}
+
+private fun Any?.surfaceLogIdentity(): Int? = when (this) {
+    null,
+    is SurfaceFieldReadError,
+    -> null
+    else -> System.identityHashCode(this)
+}
+
+private fun Any?.surfaceLogValue(): Any? = when (this) {
+    null -> null
+    is Number,
+    is Boolean,
+    is String,
+    -> this
+    is SurfaceFieldReadError -> this.stackTrace
+    else -> "${javaClass.name}@${System.identityHashCode(this)}"
+}
+
+private fun surfaceRequestedSource(): String =
+    if (SURFACE_HARDCODED_SIZE_ENABLED) "hardcoded" else "native"
+
+private fun surfaceRequestedWidth(nativeWidth: Int): Int =
+    if (SURFACE_HARDCODED_SIZE_ENABLED) SURFACE_HARDCODED_WIDTH else nativeWidth
+
+private fun surfaceRequestedHeight(nativeHeight: Int): Int =
+    if (SURFACE_HARDCODED_SIZE_ENABLED) SURFACE_HARDCODED_HEIGHT else nativeHeight
+
+private fun Any.flushDispatcher(): Any? {
+    val context = runCatching {
+        javaClass.field("effectCoroutineContext").get(this) as? CoroutineContext
+    }.getOrNull() ?: return null
+    var dispatcher: Any? = null
+    context.fold(Unit) { _, element ->
+        if (element.javaClass.name == FLUSH_DISPATCHER_CLASS_NAME) {
+            dispatcher = element
+        }
+    }
+    return dispatcher
+}
+
+private fun pointerValue(hwnd: WinDef.HWND): Long =
+    Pointer.nativeValue(hwnd.pointer)
+
+private const val COMPOSE_CONTAINER_CLASS_NAME = "androidx.compose.ui.scene.ComposeContainer"
+private const val COMPOSE_SCENE_CLASS_NAME = "androidx.compose.ui.scene.CanvasLayersComposeSceneImpl"
+private const val RECOMPOSER_CLASS_NAME = "androidx.compose.runtime.Recomposer"
+private const val FLUSH_DISPATCHER_CLASS_NAME = "androidx.compose.ui.platform.FlushCoroutineDispatcher"
+private const val DIRECT3D_REDRAWER_CLASS_NAME = "org.jetbrains.skiko.redrawer.Direct3DRedrawer"
+private const val SURFACE_REDRAWER_PATH =
+    "ComposePanel._composeContainer.mediator.contentComponent\$receiver.clipComponents\$receiver.redrawerManager.redrawer"
+
+private val SURFACE_STATE_FIELD_NAMES = setOf(
+    "adapterMemorySize",
+    "adapterName",
+    "contextHandler",
+    "device",
+    "isSwapChainInitialized",
+    "layer",
+    "properties",
+)
 
 private const val OVERLAY_SET_WINDOW_POS_FLAGS =
     User32Ext.SWP_NOACTIVATE or
