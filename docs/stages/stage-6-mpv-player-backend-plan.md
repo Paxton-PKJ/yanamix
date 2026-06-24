@@ -152,7 +152,9 @@ feature/player
 >
 > v1.35：修复 Windows 偶现进入播放器有声音但黑屏，点击视频轨后才显示画面的问题。用户日志显示首次 `--wid` 绑定后 mpv 报 `vo/gpu-next/win32 unable to create window!` 且 `vo-configured=no`，随后 AWT child window 换成新 HWND；生产后端现在在同一播放加载已接受后，如果新 HWND 绑定完成且 mpv 仍未配置 VO，会重选当前视频轨以触发 mpv 重新打开视频输出。该触发条件来自真实日志与 mpv 运行态属性，不新增固定延时、重试次数或静默降级；见 `docs/fix-reports/stage-6-windows-wid-rebind-video-output.md`。
 >
-> v1.37：修复 Windows 主窗口拖边缩放期间 player overlay 画布不扩展的问题。36 轮诊断证明 HWND 几何同步和 Compose `scene.size` bridge 可用，但 frame pump、flush 与 `Direct3DRedrawer.changeSize` 都不能作为干净生产路径；当前采用 G1 fallback：`WM_ENTERSIZEMOVE` 隐藏 overlay，拖拽中继续同步 HWND 几何与 Compose scene size，`WM_EXITSIZEMOVE` 后先完成最终同步再 `SW_SHOWNOACTIVATE` 显示 overlay。见 `docs/fix-reports/overlay-resize-windows.md`。
+> 已废弃 / Superseded v1.37：修复 Windows 主窗口拖边缩放期间 player overlay 画布不扩展的问题。36 轮诊断证明 HWND 几何同步和 Compose `scene.size` bridge 可用，但 frame pump、flush 与 `Direct3DRedrawer.changeSize` 都不能作为干净生产路径；旧方案采用 G1 fallback：`WM_ENTERSIZEMOVE` 隐藏 overlay，拖拽中继续同步 HWND 几何与 Compose scene size，`WM_EXITSIZEMOVE` 后先完成最终同步再 `SW_SHOWNOACTIVATE` 显示 overlay。实际运行观察证明移动主窗口不需要隐藏 overlay，且拖边扩展时真正问题是初始 backing canvas 不足；该默认隐藏/恢复策略已被 v1.38 替代。见 `docs/fix-reports/overlay-resize-windows.md`。
+>
+> v1.38：Windows player overlay 改为预扩画布策略。overlay 安装时枚举所有显示器 `work area`，取面积最大的单个显示器宽高作为预扩物理像素尺寸；枚举失败时记录 `[Yanamix overlay][error]` 并按用户明确要求 fallback 到 `2560x1440`。播放页生命周期内 overlay HWND 与 Compose scene 保持该预扩尺寸，左上角锚定实际播放器 viewport 左上，允许右/下超出屏幕；控件布局仍限制在实际播放器 viewport 内，viewport 外 hit-test 全部透传，viewport 内继续只让顶部/底部控制区接收事件。预扩成功时不再在 `WM_ENTERSIZEMOVE` 隐藏 overlay；显示器拓扑 / DPI 变化后优先重建 overlay，不在线扩容旧 overlay。见 `docs/fix-reports/overlay-resize-windows.md`。
 
 ### 5.1 libmpv 原生接入与渲染 Spike
 
@@ -1197,4 +1199,5 @@ Select-String -Path shared\**\*.kt,datasource\**\*.kt -Pattern "timeout|Timeout|
 | 2026-06-14 | v1.34 | 音轨主标题改为显示 Emby `DisplayTitle`，副标题继续使用语言摘要 | 用户要求音频轨道主标题展示 DisplayTitle；`Language` 不再作为音轨主标题回退，仅参与副标题语言代码摘要 |
 | 2026-06-14 | v1.35 | Windows 新 HWND 绑定后在 VO 未配置时重选当前视频轨 | 用户日志显示偶现有声音黑屏时首次 VO 创建窗口失败，点击视频轨会恢复画面；后端应在 surface HWND 替换后基于 `vo-configured` 状态主动触发同等视频输出重建，见 fix report |
 | 2026-06-14 | v1.36 | 补齐 mpv seconds double 与 Emby ticks 转换测试并勾选 Stage 7 前检查项 | Windows fake-libmpv、播放器事件桥和 Emby reporter 已覆盖 fractional progress / resume / seek 换算链路；本次只新增测试与清单记录，不改变生产逻辑 |
-| 2026-06-24 | v1.37 | Windows player overlay resize 采用 G1 隐藏/恢复 fallback，并保留 Compose scene size bridge | 36 轮诊断证明当前 Compose Desktop / Skiko 在 Win32 modal resize loop 下没有不改上游源码的非 EDT 安全 surface resize 生产入口；见 `docs/fix-reports/overlay-resize-windows.md` |
+| 2026-06-24 | v1.37 | 已废弃 / Superseded：Windows player overlay resize 采用 G1 隐藏/恢复 fallback，并保留 Compose scene size bridge | 36 轮诊断证明当前 Compose Desktop / Skiko 在 Win32 modal resize loop 下没有不改上游源码的非 EDT 安全 surface resize 生产入口；实际运行观察后由 v1.38 预扩画布策略替代；见 `docs/fix-reports/overlay-resize-windows.md` |
+| 2026-06-25 | v1.38 | Windows player overlay resize 改为最大显示器 work area 预扩画布、viewport 裁剪和 viewport 外透传 | 用户实际观察证明主窗口移动不需要隐藏 overlay，扩大拖边时问题来自初始 overlay backing canvas 不足；预扩 overlay HWND / Compose scene 避免拖拽扩展时动态扩容 Skiko surface，`2560x1440` fallback 为用户明确要求的 monitor 枚举失败路径 |

@@ -1,11 +1,17 @@
 package me.paxton.yanamix.videoplayer.ui
 
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Window
@@ -16,6 +22,7 @@ import com.sun.jna.Native
 import com.sun.jna.Pointer
 import com.sun.jna.platform.win32.BaseTSD.LONG_PTR
 import com.sun.jna.platform.win32.WinDef
+import com.sun.jna.platform.win32.WinUser
 import java.awt.Component
 import java.awt.EventQueue
 import java.lang.reflect.Field
@@ -64,6 +71,7 @@ internal fun DesktopPlayerOverlayWindow(
         )
     }
     var installation by remember { mutableStateOf<PlayerOverlayWindowInstallation?>(null) }
+    var rebuildToken by remember { mutableIntStateOf(0) }
     val probeSession = if (PROBE_ENABLED) {
         remember { PlayerOverlayProbeSession() }
     } else {
@@ -83,7 +91,7 @@ internal fun DesktopPlayerOverlayWindow(
         state = overlayWindowState,
         title = "Player Overlay",
     ) {
-        DisposableEffect(ownerWindow) {
+        DisposableEffect(ownerWindow, rebuildToken) {
             val overlayFrame = window as? JFrame
             val ownerHwnd = WinDef.HWND(Native.getWindowPointer(ownerWindow))
             val overlayHwnd = overlayFrame?.let { WinDef.HWND(Native.getWindowPointer(it)) }
@@ -94,6 +102,7 @@ internal fun DesktopPlayerOverlayWindow(
                     overlayFrame = overlayFrame,
                     initialBounds = contentBounds,
                     probeSession = probeSession,
+                    requestRebuild = { rebuildToken += 1 },
                 )
             } else {
                 null
@@ -106,23 +115,25 @@ internal fun DesktopPlayerOverlayWindow(
         }
 
         val overlayContent: @Composable () -> Unit = {
-            PlayerOverlayContent(
-                state = state,
-                position = position,
-                buffering = buffering,
-                tracks = tracks,
-                selected = selected,
-                sources = sources,
-                commandError = commandError,
-                onPlayPause = onPlayPause,
-                onSeek = onSeek,
-                onStop = onStop,
-                onExit = onExit,
-                onVideoSelected = onVideoSelected,
-                onAudioSelected = onAudioSelected,
-                onSubtitleSelected = onSubtitleSelected,
-                onSourceSelected = onSourceSelected,
-            )
+            DesktopPlayerOverlayViewport(contentBounds) {
+                PlayerOverlayContent(
+                    state = state,
+                    position = position,
+                    buffering = buffering,
+                    tracks = tracks,
+                    selected = selected,
+                    sources = sources,
+                    commandError = commandError,
+                    onPlayPause = onPlayPause,
+                    onSeek = onSeek,
+                    onStop = onStop,
+                    onExit = onExit,
+                    onVideoSelected = onVideoSelected,
+                    onAudioSelected = onAudioSelected,
+                    onSubtitleSelected = onSubtitleSelected,
+                    onSourceSelected = onSourceSelected,
+                )
+            }
         }
         if (probeSession != null) {
             PlayerOverlayProbeRoot(
@@ -135,17 +146,36 @@ internal fun DesktopPlayerOverlayWindow(
     }
 }
 
+@Composable
+private fun DesktopPlayerOverlayViewport(
+    bounds: PlayerContentBounds,
+    content: @Composable () -> Unit,
+) {
+    if (!bounds.isUsable) return
+    val density = LocalDensity.current
+    Box(
+        modifier = Modifier
+            .width(with(density) { bounds.widthPx.toDp() })
+            .height(with(density) { bounds.heightPx.toDp() }),
+    ) {
+        content()
+    }
+}
+
 private fun setupOverlayWindow(
     ownerHwnd: WinDef.HWND,
     overlayHwnd: WinDef.HWND,
     overlayFrame: JFrame,
     initialBounds: PlayerContentBounds,
     probeSession: PlayerOverlayProbeSession?,
+    requestRebuild: () -> Unit,
 ): PlayerOverlayWindowInstallation {
     require(EventQueue.isDispatchThread()) { "setupOverlayWindow must be called on AWT EDT" }
 
     probeSession?.resetForOverlay(overlayFrame)
     val composeSizeBridge = OverlayComposeSizeBridge.createOrNull(overlayFrame, probeSession)
+    val preallocatedSizeResult = resolvePreallocatedOverlaySize(probeSession)
+    val viewportState = PlayerOverlayViewportState(initialBounds.takeIf { it.isUsable })
 
     val ownerPointerValue = Pointer.nativeValue(ownerHwnd.pointer)
     val originalOwner = User32Ext.INSTANCE.GetWindowLongPtrA(overlayHwnd, User32Ext.GWL_HWNDPARENT)
@@ -173,7 +203,7 @@ private fun setupOverlayWindow(
     User32Ext.INSTANCE.ShowWindow(overlayHwnd, User32Ext.SW_HIDE)
 
     val originalOverlayProc = User32Ext.INSTANCE.GetWindowLongPtrA(overlayHwnd, User32Ext.GWL_WNDPROC)
-    val overlayProc = OverlayWindowProc(originalOverlayProc, probeSession)
+    val overlayProc = OverlayWindowProc(originalOverlayProc, probeSession, viewportState)
     User32Ext.INSTANCE.SetWindowLongPtrA(
         overlayHwnd,
         User32Ext.GWL_WNDPROC,
@@ -185,6 +215,9 @@ private fun setupOverlayWindow(
         overlayHwnd,
         probeSession,
         composeSizeBridge,
+        preallocatedSizeResult.size,
+        viewportState,
+        requestRebuild,
     )
     val originalOwnerProc = User32Ext.INSTANCE.GetWindowLongPtrA(ownerHwnd, User32Ext.GWL_WNDPROC)
     val mainProc = MainWindowProc(originalOwnerProc, sync)
@@ -206,6 +239,18 @@ private fun setupOverlayWindow(
         composeSizeBridge = composeSizeBridge,
         sync = sync,
     )
+}
+
+internal class PlayerOverlayViewportState(
+    initialViewport: PlayerContentBounds? = null,
+) {
+    @Volatile
+    var viewport: PlayerContentBounds? = initialViewport
+        private set
+
+    fun update(viewport: PlayerContentBounds?) {
+        this.viewport = viewport?.takeIf { it.isUsable }
+    }
 }
 
 private class PlayerOverlayWindowInstallation(
@@ -236,6 +281,9 @@ internal class PlayerOverlayWindowSync(
     private val overlayHwnd: WinDef.HWND,
     private val probeSession: PlayerOverlayProbeSession?,
     private val composeSizeBridge: OverlayComposeSizeBridge?,
+    private val preallocatedSize: PlayerOverlayPreallocatedSize,
+    private val viewportState: PlayerOverlayViewportState,
+    private val requestRebuild: () -> Unit,
 ) {
     @Volatile
     private var lastBounds: PlayerContentBounds? = null
@@ -286,7 +334,7 @@ internal class PlayerOverlayWindowSync(
         syncFromCurrentOwnerClient(
             sequence = sequence,
             ownerCallbackHwnd = callbackHwnd,
-            showOverlay = !isDragging,
+            showOverlay = true,
         )
     }
 
@@ -298,10 +346,6 @@ internal class PlayerOverlayWindowSync(
         dragStartLeftPx = bounds?.leftPx ?: 0
         dragStartTopPx = bounds?.topPx ?: 0
         isDragging = true
-        // Skiko surface resize cannot be safely driven from this AWT-Windows callback.
-        // Hide the overlay during the Win32 modal resize loop, then reshow it after
-        // HWND geometry and Compose scene size have both been synchronized.
-        User32Ext.INSTANCE.ShowWindow(overlayHwnd, User32Ext.SW_HIDE)
         val sequence = probeSession?.newSequence(TRIGGER_NATIVE_ENTER_SIZEMOVE)
         logOwnerCallbackDiagnostics("owner-enter", callbackHwnd)
         probeSession?.logEvent(
@@ -313,7 +357,7 @@ internal class PlayerOverlayWindowSync(
                 "hadLastBounds" to (bounds != null),
                 "callbackHwnd" to pointerValue(callbackHwnd),
                 "ownerHwnd" to pointerValue(ownerHwnd),
-                "overlayVisibility" to "hidden",
+                "overlayVisibility" to "visible-preallocated",
             ),
         )
     }
@@ -369,7 +413,9 @@ internal class PlayerOverlayWindowSync(
         if (bounds == null || !syncOverlayBounds(
                 ownerHwnd = ownerHwnd,
                 overlayHwnd = overlayHwnd,
-                bounds = bounds,
+                viewportBounds = bounds,
+                preallocatedSize = preallocatedSize,
+                viewportState = viewportState,
                 probeSession = probeSession,
                 sequence = sequence,
                 composeSizeBridge = composeSizeBridge,
@@ -412,7 +458,9 @@ internal class PlayerOverlayWindowSync(
         if (bounds == null || !syncOverlayBounds(
                 ownerHwnd = ownerHwnd,
                 overlayHwnd = overlayHwnd,
-                bounds = bounds,
+                viewportBounds = bounds,
+                preallocatedSize = preallocatedSize,
+                viewportState = viewportState,
                 probeSession = probeSession,
                 sequence = sequence,
                 composeSizeBridge = composeSizeBridge,
@@ -449,6 +497,24 @@ internal class PlayerOverlayWindowSync(
         scheduleSync(sequence)
     }
 
+    fun onDisplayConfigurationChanged(callbackHwnd: WinDef.HWND, message: Int) {
+        if (!EventQueue.isDispatchThread()) {
+            EventQueue.invokeLater { onDisplayConfigurationChanged(callbackHwnd, message) }
+            return
+        }
+        User32Ext.INSTANCE.ShowWindow(overlayHwnd, User32Ext.SW_HIDE)
+        probeSession?.logEvent(
+            event = "owner-display-config-changed",
+            sequence = null,
+            fields = mapOf(
+                "message" to message,
+                "callbackHwnd" to pointerValue(callbackHwnd),
+                "ownerHwnd" to pointerValue(ownerHwnd),
+            ),
+        )
+        requestRebuild()
+    }
+
     private fun logOwnerCallbackDiagnostics(sourceEvent: String, callbackHwnd: WinDef.HWND) {
         if (ownerCallbackDiagnosticsLogged) return
         ownerCallbackDiagnosticsLogged = true
@@ -471,14 +537,17 @@ internal class PlayerOverlayWindowSync(
 private fun syncOverlayBounds(
     ownerHwnd: WinDef.HWND,
     overlayHwnd: WinDef.HWND,
-    bounds: PlayerContentBounds,
+    viewportBounds: PlayerContentBounds,
+    preallocatedSize: PlayerOverlayPreallocatedSize,
+    viewportState: PlayerOverlayViewportState,
     probeSession: PlayerOverlayProbeSession?,
     sequence: PlayerOverlayProbeSequence?,
     composeSizeBridge: OverlayComposeSizeBridge?,
     ownerCallbackHwnd: WinDef.HWND,
     showOverlay: Boolean,
 ): Boolean {
-    val topLeft = WinDef.POINT(bounds.leftPx, bounds.topPx)
+    val overlayBounds = playerOverlayPreallocatedBounds(viewportBounds, preallocatedSize) ?: return false
+    val topLeft = WinDef.POINT(overlayBounds.leftPx, overlayBounds.topPx)
     if (!User32Ext.INSTANCE.ClientToScreen(ownerHwnd, topLeft)) return false
 
     probeSession?.beginSetWindowPos(sequence)
@@ -488,8 +557,8 @@ private fun syncOverlayBounds(
             null,
             topLeft.x,
             topLeft.y,
-            bounds.widthPx,
-            bounds.heightPx,
+            overlayBounds.widthPx,
+            overlayBounds.heightPx,
             OVERLAY_SET_WINDOW_POS_FLAGS,
         )
     } finally {
@@ -501,8 +570,12 @@ private fun syncOverlayBounds(
         fields = mapOf(
             "x" to topLeft.x,
             "y" to topLeft.y,
-            "width" to bounds.widthPx,
-            "height" to bounds.heightPx,
+            "width" to overlayBounds.widthPx,
+            "height" to overlayBounds.heightPx,
+            "viewportLeft" to viewportBounds.leftPx,
+            "viewportTop" to viewportBounds.topPx,
+            "viewportWidth" to viewportBounds.widthPx,
+            "viewportHeight" to viewportBounds.heightPx,
             "flags" to OVERLAY_SET_WINDOW_POS_FLAGS,
             "result" to setWindowPosResult,
             "showOverlay" to showOverlay,
@@ -526,9 +599,16 @@ private fun syncOverlayBounds(
     )
     if (!setWindowPosResult) return false
 
+    viewportState.update(viewportBounds)
     probeSession?.markApplied(sequence)
     if (composeSizeBridge != null) {
-        composeSizeBridge.setSceneSize(sequence, bounds.widthPx, bounds.heightPx, ownerHwnd, ownerCallbackHwnd)
+        composeSizeBridge.setSceneSize(
+            sequence,
+            overlayBounds.widthPx,
+            overlayBounds.heightPx,
+            ownerHwnd,
+            ownerCallbackHwnd,
+        )
     } else {
         probeSession?.logEvent(
             event = "scene-set-size",
@@ -547,6 +627,67 @@ private fun syncOverlayBounds(
         User32Ext.INSTANCE.ShowWindow(overlayHwnd, User32Ext.SW_SHOWNOACTIVATE)
     }
     return true
+}
+
+private fun resolvePreallocatedOverlaySize(
+    probeSession: PlayerOverlayProbeSession?,
+): PlayerOverlayPreallocatedSizeResult {
+    val workAreas = mutableListOf<PlayerOverlayWorkArea>()
+    val errors = mutableListOf<String>()
+    val callback = WinUser.MONITORENUMPROC { monitor, _, _, _ ->
+        val monitorInfo = WinUser.MONITORINFO()
+        monitorInfo.cbSize = monitorInfo.size()
+        val infoResult = runCatching {
+            User32Ext.INSTANCE.GetMonitorInfoA(monitor, monitorInfo)
+        }.getOrElse { error ->
+            errors += "GetMonitorInfoA threw ${error::class.qualifiedName}: ${error.message}"
+            false
+        }
+        if (infoResult) {
+            val work = monitorInfo.rcWork
+            workAreas += PlayerOverlayWorkArea(
+                leftPx = work.left,
+                topPx = work.top,
+                widthPx = work.right - work.left,
+                heightPx = work.bottom - work.top,
+            )
+        } else {
+            errors += "GetMonitorInfoA returned false lastError=${Native.getLastError()}"
+        }
+        1
+    }
+    val enumResult = runCatching {
+        User32Ext.INSTANCE.EnumDisplayMonitors(null, null, callback, WinDef.LPARAM(0))
+    }.getOrElse { error ->
+        errors += "EnumDisplayMonitors threw ${error::class.qualifiedName}: ${error.message}"
+        false
+    }
+    if (!enumResult) {
+        errors += "EnumDisplayMonitors returned false lastError=${Native.getLastError()}"
+    }
+
+    val result = preallocatedOverlaySizeOrFallback(workAreas)
+    if (result.source == PlayerOverlayPreallocatedSizeSource.Fallback2k) {
+        logOverlayBridgeError(
+            "Monitor work area enumeration failed; using user-requested " +
+                "${FALLBACK_PREALLOCATED_OVERLAY_WIDTH_PX}x${FALLBACK_PREALLOCATED_OVERLAY_HEIGHT_PX} " +
+                "overlay fallback. workAreaCount=${workAreas.size}; errors=${errors.joinToString(" | ")}",
+            null,
+        )
+    }
+    probeSession?.logEvent(
+        event = "monitor-work-area",
+        sequence = null,
+        fields = mapOf(
+            "enumResult" to enumResult,
+            "workAreaCount" to workAreas.size,
+            "source" to result.source.name,
+            "width" to result.size.widthPx,
+            "height" to result.size.heightPx,
+            "errors" to errors,
+        ),
+    )
+    return result
 }
 
 internal class OverlaySkikoSurfaceBridge private constructor(
@@ -1694,5 +1835,4 @@ private val SURFACE_STATE_FIELD_NAMES = setOf(
 private const val OVERLAY_SET_WINDOW_POS_FLAGS =
     User32Ext.SWP_NOACTIVATE or
         User32Ext.SWP_NOZORDER or
-        User32Ext.SWP_NOREDRAW or
         User32Ext.SWP_NOCOPYBITS

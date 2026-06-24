@@ -3,6 +3,7 @@ package me.paxton.yanamix.videoplayer.ui.platform
 import com.sun.jna.Native
 import com.sun.jna.platform.win32.BaseTSD.LONG_PTR
 import com.sun.jna.platform.win32.WinDef
+import com.sun.jna.platform.win32.WinUser
 import com.sun.jna.win32.StdCallLibrary
 
 /** Windows User32 API used by the desktop player controls overlay. */
@@ -23,6 +24,13 @@ internal interface User32Ext : StdCallLibrary {
     fun ShowWindow(hWnd: WinDef.HWND, nCmdShow: Int): Boolean
     fun IsIconic(hWnd: WinDef.HWND): Boolean
     fun ClientToScreen(hWnd: WinDef.HWND, lpPoint: WinDef.POINT): Boolean
+    fun EnumDisplayMonitors(
+        hdc: WinDef.HDC?,
+        lprcClip: WinDef.RECT?,
+        lpfnEnum: WinUser.MONITORENUMPROC,
+        dwData: WinDef.LPARAM?,
+    ): Boolean
+    fun GetMonitorInfoA(hMonitor: WinUser.HMONITOR, lpmi: WinUser.MONITORINFO): Boolean
     fun CallWindowProcA(
         lpPrevWndFunc: LONG_PTR,
         hWnd: WinDef.HWND,
@@ -36,7 +44,6 @@ internal interface User32Ext : StdCallLibrary {
 
         const val SWP_NOACTIVATE = 0x0010
         const val SWP_NOZORDER = 0x0004
-        const val SWP_NOREDRAW = 0x0008
         const val SWP_NOCOPYBITS = 0x0100
 
         const val GWL_EXSTYLE = -20
@@ -56,6 +63,8 @@ internal interface User32Ext : StdCallLibrary {
         const val WM_ENTERSIZEMOVE = 0x0231
         const val WM_EXITSIZEMOVE = 0x0232
         const val WM_SIZE = 0x0005
+        const val WM_DISPLAYCHANGE = 0x007E
+        const val WM_DPICHANGED = 0x02E0
 
         const val SIZE_RESTORED = 0
         const val SIZE_MINIMIZED = 1
@@ -65,6 +74,9 @@ internal interface User32Ext : StdCallLibrary {
         const val SW_SHOWNOACTIVATE = 4
     }
 }
+
+internal fun GET_X_LPARAM(lParam: Long): Int =
+    (lParam and 0xFFFF).toInt().toShort().toInt()
 
 internal fun GET_Y_LPARAM(lParam: Long): Int =
     ((lParam shr 16) and 0xFFFF).toInt().toShort().toInt()

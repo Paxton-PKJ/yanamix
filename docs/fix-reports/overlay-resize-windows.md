@@ -16,13 +16,62 @@ Windows desktop 播放页使用 libmpv `--wid` child window 渲染视频，播�
 
 ## Decision
 
-采用 fallback G1：
+已废弃 / Superseded：采用 fallback G1：
 
 - `WM_ENTERSIZEMOVE`：立即 `ShowWindow(overlayHwnd, SW_HIDE)` 隐藏 overlay。
 - 拖拽期间：继续同步 overlay HWND 几何和 Compose `scene.size`，但不显示 overlay。
 - `WM_EXITSIZEMOVE`：先按最终主窗口客户区同步 overlay HWND 几何，再同步 Compose `scene.size`，最后 `ShowWindow(overlayHwnd, SW_SHOWNOACTIVATE)` 显示 overlay。
 
 同时保留生产 scene size bridge：overlay installation 创建时解析并缓存 Compose scene size setter，后续每次 overlay 几何同步后调用一次。该 bridge 绑定到当前 overlay installation 生命周期，不放入 application-scoped singleton。
+
+## Update 2026-06-25: 预扩 overlay 画布替代 G1 隐藏/恢复
+
+### Background
+
+实际运行观察补充了两点：
+
+- 主窗口移动时 overlay 已能稳定跟随，不需要隐藏。
+- 主窗口边缘拖拽缩小时，overlay UI 能正常跟随；向更大方向扩展时，控件布局位置会更新，但 Compose / Skiko backing canvas 仍停留在初始尺寸，导致控件移动到旧画布外后不可见。
+
+因此 G1 的默认隐藏 / 恢复策略会遮蔽可见交互，也没有利用“缩小时已有画布足够大”的事实。新策略改为在 overlay 安装时一次性预分配足够大的透明 overlay HWND 与 Compose scene，避免拖拽扩展期间要求 Skiko 动态扩容 surface。
+
+### Decision
+
+- overlay 安装时枚举所有显示器 `work area`，取面积最大的单个显示器宽高作为预扩物理像素尺寸。
+- monitor 枚举失败时记录 `[Yanamix overlay][error]`，并按用户明确要求 fallback 到 `2560x1440` 物理像素。
+- 播放页生命周期内 overlay HWND 和 Compose scene 保持预扩尺寸，不在普通 move / resize 后收回到播放器实际区域。
+- overlay HWND 左上角始终锚定实际播放器 viewport 左上；允许预扩窗口右侧或底部超出屏幕，不做 keep-on-screen 修正。
+- `WindowState` 只作为创建窗口占位；真实几何由 Win32 `SetWindowPos` 和 Compose scene size bridge 写入物理像素尺寸。
+- 控件布局 viewport 与预扩 backing canvas 分离：`PlayerOverlayContent` 只在实际播放器 viewport 内布局，预扩画布只作为裁切缓冲。
+- hit-test 先检查实际播放器 viewport：viewport 外全部 `HTTRANSPARENT`，viewport 内继续只让顶部 banner 和底部控制区返回 `HTCLIENT`，中间视频区域透传。
+- 预扩成功时不再在 `WM_ENTERSIZEMOVE` 隐藏 overlay；`WM_ENTERSIZEMOVE` 只记录拖拽状态和起始偏移，`WM_EXITSIZEMOVE` 做最终 viewport 同步。
+- 显示器拓扑 / DPI 变化时优先重建 overlay，不在线扩容旧 overlay。
+
+### Limits / Guards
+
+`2560x1440` fallback 只在 monitor work area 枚举没有任何有效结果时触发。该 fallback 是用户明确要求，用于避免 monitor API 异常时完全没有 overlay；它不是正常成功路径，也不改变正常 monitor 枚举成功时的最大 work area 选择。
+
+该 fallback 的风险是：如果真实可用屏幕大于 `2560x1440` 且 monitor 枚举同时失败，向更大方向拖拽仍可能再次出现 backing canvas 裁切。日志必须记录枚举失败原因，便于排查为什么未能取得真实 work area。
+
+### Test Plan
+
+- 单元测试：
+  - 多个显示器 work area 时选择面积最大的单个 work area。
+  - monitor 枚举失败时 fallback 到 `2560x1440` 并标记 fallback。
+  - overlay bounds 的 `x/y` 跟随 viewport 左上，`width/height` 保持预扩尺寸。
+  - viewport 外 hit-test 透传；viewport 内顶部 / 底部控制区命中；中间视频区透传。
+  - 实际播放器 bounds 变大 / 变小时，预扩尺寸不变，viewport 更新。
+- Gradle：
+  - `.\gradlew.bat :shared:video-player:video-player-ui:desktopTest --console=plain`
+  - `.\gradlew.bat :shared:video-player:video-player-ui:compileKotlinDesktop --console=plain`
+- Windows GUI 冒烟：
+  - 主窗口移动时 overlay 不隐藏且跟随。
+  - 边缘拖拽向更大方向扩展时，overlay 控件不被旧画布裁切。
+  - 边缘拖拽向更小方向缩小时不回归。
+  - 右、下、右下、左、上、左上方向都检查。
+  - 侧边栏展开 / 收起后 overlay viewport 对齐。
+  - 窗口按钮、拖拽区、返回按钮、侧边栏在 overlay 大透明区域下仍可点击。
+  - 多屏下验证移动到较小屏、较大屏后不裁切；无法多屏实测时记录未覆盖风险。
 
 ## Rejected Paths
 
@@ -45,7 +94,9 @@ Windows desktop 播放页使用 libmpv `--wid` child window 渲染视频，播�
 
 ## Known Limitation
 
-拖拽主窗口边缘缩放期间 overlay 暂时不可见。松手后 overlay 在最终几何和 `scene.size` 同步完成后无激活显示。该限制是当前 Compose Desktop / Skiko 在 Win32 modal resize loop 下缺少非 EDT 安全 surface resize 入口的工程妥协。
+已废弃 / Superseded by 2026-06-25 update：拖拽主窗口边缘缩放期间 overlay 暂时不可见。松手后 overlay 在最终几何和 `scene.size` 同步完成后无激活显示。该限制是当前 Compose Desktop / Skiko 在 Win32 modal resize loop 下缺少非 EDT 安全 surface resize 入口的工程妥协。
+
+当前限制：预扩画布不会强制 Win32 modal resize loop 中的 Compose relayout。拖拽中 native viewport / hit-test 可实时更新；控件布局是否逐帧变化仍取决于 Compose Desktop 是否实际 relayout。松手后必须同步到最终 viewport。
 
 ## Upstream
 
@@ -74,7 +125,7 @@ Windows desktop 播放页使用 libmpv `--wid` child window 渲染视频，播�
 - `.\gradlew.bat :shared:video-player:video-player-ui:compileKotlinDesktop`
 - 人工复测 Windows desktop 播放页：
   - 拖边缩放各方向；
-  - 拖拽期间 overlay 是否隐藏；
+  - 拖拽期间 overlay 不应因预扩成功而隐藏；
   - 松手后 overlay 是否恢复到正确位置和尺寸；
   - 快速反复拖拽是否出现旧画布残留；
   - 最大化、恢复、最小化、跨屏 DPI 变化。

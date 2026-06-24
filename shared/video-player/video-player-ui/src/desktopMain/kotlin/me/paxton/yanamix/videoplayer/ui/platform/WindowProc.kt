@@ -5,9 +5,10 @@ import com.sun.jna.platform.win32.BaseTSD.LONG_PTR
 import com.sun.jna.platform.win32.WinDef
 import me.paxton.yanamix.videoplayer.ui.PlayerOverlayHitResult
 import me.paxton.yanamix.videoplayer.ui.PROBE_ENABLED
+import me.paxton.yanamix.videoplayer.ui.PlayerOverlayViewportState
 import me.paxton.yanamix.videoplayer.ui.PlayerOverlayProbeSession
 import me.paxton.yanamix.videoplayer.ui.PlayerOverlayWindowSync
-import me.paxton.yanamix.videoplayer.ui.hitPlayerOverlayChrome
+import me.paxton.yanamix.videoplayer.ui.hitPlayerOverlayViewportChrome
 
 internal interface WindowProc : Callback {
     fun callback(
@@ -21,6 +22,7 @@ internal interface WindowProc : Callback {
 internal class OverlayWindowProc(
     private val originalProc: LONG_PTR,
     private val probeSession: PlayerOverlayProbeSession?,
+    private val viewportState: PlayerOverlayViewportState,
 ) : WindowProc {
     @Volatile
     private var topBannerHeightPx: Int = 80
@@ -55,6 +57,7 @@ internal class OverlayWindowProc(
     }
 
     private fun handleNcHitTest(hWnd: WinDef.HWND, lParam: LONG_PTR): LONG_PTR {
+        val screenX = GET_X_LPARAM(lParam.toLong())
         val screenY = GET_Y_LPARAM(lParam.toLong())
         val rect = WinDef.RECT()
         if (!User32Ext.INSTANCE.GetWindowRect(hWnd, rect)) {
@@ -67,9 +70,19 @@ internal class OverlayWindowProc(
             )
         }
 
+        val viewport = viewportState.viewport
+        val clientX = screenX - rect.left
         val clientY = screenY - rect.top
-        val height = rect.bottom - rect.top
-        return when (hitPlayerOverlayChrome(clientY, height, topBannerHeightPx, bottomControlBarHeightPx)) {
+        return when (
+            hitPlayerOverlayViewportChrome(
+                x = clientX,
+                y = clientY,
+                viewportWidthPx = viewport?.widthPx ?: 0,
+                viewportHeightPx = viewport?.heightPx ?: 0,
+                topBannerHeightPx = topBannerHeightPx,
+                bottomControlBarHeightPx = bottomControlBarHeightPx,
+            )
+        ) {
             PlayerOverlayHitResult.Client -> LONG_PTR(User32Ext.HTCLIENT.toLong())
             PlayerOverlayHitResult.Transparent -> LONG_PTR(User32Ext.HTTRANSPARENT.toLong())
         }
@@ -96,6 +109,9 @@ internal class MainWindowProc(
         when (uMsg) {
             User32Ext.WM_WINDOWPOSCHANGED -> overlaySync.onOwnerWindowPosChanged(hWnd)
             User32Ext.WM_EXITSIZEMOVE -> overlaySync.onOwnerExitSizeMove(hWnd)
+            User32Ext.WM_DISPLAYCHANGE,
+            User32Ext.WM_DPICHANGED,
+            -> overlaySync.onDisplayConfigurationChanged(hWnd, uMsg)
             User32Ext.WM_SIZE -> when (wParam.toInt()) {
                 User32Ext.SIZE_MINIMIZED -> overlaySync.onMinimized()
                 User32Ext.SIZE_RESTORED,
