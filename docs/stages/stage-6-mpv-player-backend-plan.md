@@ -157,6 +157,10 @@ feature/player
 > v1.38：Windows player overlay 改为预扩画布策略。overlay 安装时枚举所有显示器 `work area`，取面积最大的单个显示器宽高作为预扩物理像素尺寸；枚举失败时记录 `[Yanamix overlay][error]` 并按用户明确要求 fallback 到 `2560x1440`。播放页生命周期内 overlay HWND 与 Compose scene 保持该预扩尺寸，左上角锚定实际播放器 viewport 左上，允许右/下超出屏幕；控件布局仍限制在实际播放器 viewport 内，viewport 外 hit-test 全部透传，viewport 内继续只让顶部/底部控制区接收事件。预扩成功时不再在 `WM_ENTERSIZEMOVE` 隐藏 overlay；显示器拓扑 / DPI 变化后优先重建 overlay，不在线扩容旧 overlay。见 `docs/fix-reports/overlay-resize-windows.md`。
 >
 > v1.39：修复 v1.38 预扩 HWND 右/下透明区域阻挡其他应用点击获取焦点的问题。`HTTRANSPARENT` 只作为 overlay 内部控制区 / 视频区命中判定，不再作为预扩 HWND 跨进程输入区域裁剪的唯一依据；生产路径保留预扩 HWND 与 Compose scene 尺寸，但每次同步时用 Win32 `SetWindowRgn` 将 overlay 原生 window region 裁到实际播放器 viewport。这样预扩 backing canvas 仍能覆盖拖拽扩展，viewport 之外的其他应用窗口也不再处于 overlay HWND 原生区域内。`CreateRectRgn` / `SetWindowRgn` 失败时记录 `[Yanamix overlay][error]` 并让本次 sync 失败进入隐藏 overlay 路径，避免继续显示会阻挡其他应用点击的预扩窗口；正常成功路径不隐藏 overlay。
+>
+> v1.40：为 AltSnap / 全局窗口管理器这类组合快捷键工具补充 overlay 命中透传。overlay `WM_NCHITTEST` 现在会先检查常见组合起始修饰键：`Alt`、`Ctrl`、`Shift`、`Win` 的聚合键与左右实体键；任一处于按下状态时，overlay 全域返回 `HTTRANSPARENT`，让工具优先命中主窗口或下层渲染窗口。未按修饰键时继续执行 v1.39 的 viewport / 控制区命中规则。该策略会让 overlay 自身不接收 `Alt/Ctrl/Shift/Win + 鼠标点击` 组合交互；当前播放器 overlay 没有这类交互需求，后续如增加需重新评估。
+>
+> v1.41：修复 v1.40 后 AltSnap 仍选中 overlay HWND 的问题。实测说明 AltSnap 目标选择不能只依赖 `WM_NCHITTEST`，因此 Windows overlay 安装期间按一帧节奏读取 Win32 全局键鼠状态；当 `Alt` / `Ctrl` / `Shift` / `Win` 任一修饰键按下且鼠标位于实际播放器 viewport 内时，临时 `SW_HIDE` overlay HWND。隐藏状态会保持到鼠标按键释放，期间主窗口移动 / 缩放仍继续同步 overlay 位置、region、viewport 和 Compose scene size，但不重新显示 overlay；释放修饰键与鼠标后通过现有 bounds 同步路径 `SW_SHOWNOACTIVATE` 恢复。`16ms` 为检测节奏，不是超时或重试上限，原因、测试和风险记录在 `docs/fix-reports/overlay-resize-windows.md`。
 
 ### 5.1 libmpv 原生接入与渲染 Spike
 
@@ -1204,3 +1208,5 @@ Select-String -Path shared\**\*.kt,datasource\**\*.kt -Pattern "timeout|Timeout|
 | 2026-06-24 | v1.37 | 已废弃 / Superseded：Windows player overlay resize 采用 G1 隐藏/恢复 fallback，并保留 Compose scene size bridge | 36 轮诊断证明当前 Compose Desktop / Skiko 在 Win32 modal resize loop 下没有不改上游源码的非 EDT 安全 surface resize 生产入口；实际运行观察后由 v1.38 预扩画布策略替代；见 `docs/fix-reports/overlay-resize-windows.md` |
 | 2026-06-25 | v1.38 | Windows player overlay resize 改为最大显示器 work area 预扩画布、viewport 裁剪和 viewport 外透传 | 用户实际观察证明主窗口移动不需要隐藏 overlay，扩大拖边时问题来自初始 overlay backing canvas 不足；预扩 overlay HWND / Compose scene 避免拖拽扩展时动态扩容 Skiko surface，`2560x1440` fallback 为用户明确要求的 monitor 枚举失败路径 |
 | 2026-06-25 | v1.39 | Windows player overlay 预扩 HWND 增加 viewport window region 裁剪 | 用户复测发现预扩透明区域会阻挡其他应用点击获取焦点；仅返回 `HTTRANSPARENT` 不足以作为跨进程输入区域裁剪依据，需用 `SetWindowRgn` 将原生 window region 限定到实际播放器 viewport |
+| 2026-06-25 | v1.40 | Windows player overlay 在常见组合起始修饰键按下时全域命中透传 | 用户要求 AltSnap 等组合快捷键工具从 overlay 上方触发时操作主应用窗口；`Alt` / `Ctrl` / `Shift` / `Win` 按下时 overlay 返回 `HTTRANSPARENT`，普通鼠标交互仍沿用既有控制区命中规则 |
+| 2026-06-25 | v1.41 | Windows player overlay 对 AltSnap 等组合快捷键工具增加主动隐藏 HWND 路径 | 用户复测 v1.40 后 AltSnap 仍选中 overlay，说明目标选择不只依赖 `WM_NCHITTEST`；修饰键按下且鼠标位于播放器 viewport 内时临时隐藏 overlay，鼠标释放后按现有同步路径恢复 |

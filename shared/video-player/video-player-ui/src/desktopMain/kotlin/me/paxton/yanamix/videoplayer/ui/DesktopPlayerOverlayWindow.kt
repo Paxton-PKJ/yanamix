@@ -28,6 +28,7 @@ import java.awt.EventQueue
 import java.lang.reflect.Field
 import java.lang.reflect.Method
 import javax.swing.JFrame
+import javax.swing.Timer
 import kotlin.coroutines.CoroutineContext
 import me.paxton.yanamix.videoplayer.api.PlayerAudioTrack
 import me.paxton.yanamix.videoplayer.api.PlayerBufferingState
@@ -43,6 +44,9 @@ import me.paxton.yanamix.videoplayer.ui.platform.Gdi32Ext
 import me.paxton.yanamix.videoplayer.ui.platform.MainWindowProc
 import me.paxton.yanamix.videoplayer.ui.platform.OverlayWindowProc
 import me.paxton.yanamix.videoplayer.ui.platform.User32Ext
+import me.paxton.yanamix.videoplayer.ui.platform.isPointerButtonDown
+import me.paxton.yanamix.videoplayer.ui.platform.isShortcutModifierDown
+import me.paxton.yanamix.videoplayer.ui.platform.shouldKeepOverlayHiddenForShortcutBypass
 
 @Composable
 internal fun DesktopPlayerOverlayWindow(
@@ -203,14 +207,6 @@ private fun setupOverlayWindow(
     )
     User32Ext.INSTANCE.ShowWindow(overlayHwnd, User32Ext.SW_HIDE)
 
-    val originalOverlayProc = User32Ext.INSTANCE.GetWindowLongPtrA(overlayHwnd, User32Ext.GWL_WNDPROC)
-    val overlayProc = OverlayWindowProc(originalOverlayProc, probeSession, viewportState)
-    User32Ext.INSTANCE.SetWindowLongPtrA(
-        overlayHwnd,
-        User32Ext.GWL_WNDPROC,
-        LONG_PTR(Pointer.nativeValue(CallbackReference.getFunctionPointer(overlayProc))),
-    )
-
     val sync = PlayerOverlayWindowSync(
         ownerHwnd,
         overlayHwnd,
@@ -220,6 +216,19 @@ private fun setupOverlayWindow(
         viewportState,
         requestRebuild,
     )
+    val originalOverlayProc = User32Ext.INSTANCE.GetWindowLongPtrA(overlayHwnd, User32Ext.GWL_WNDPROC)
+    val overlayProc = OverlayWindowProc(
+        originalProc = originalOverlayProc,
+        probeSession = probeSession,
+        viewportState = viewportState,
+        onShortcutBypassRequested = sync::onShortcutBypassRequested,
+    )
+    User32Ext.INSTANCE.SetWindowLongPtrA(
+        overlayHwnd,
+        User32Ext.GWL_WNDPROC,
+        LONG_PTR(Pointer.nativeValue(CallbackReference.getFunctionPointer(overlayProc))),
+    )
+
     val originalOwnerProc = User32Ext.INSTANCE.GetWindowLongPtrA(ownerHwnd, User32Ext.GWL_WNDPROC)
     val mainProc = MainWindowProc(originalOwnerProc, sync)
     User32Ext.INSTANCE.SetWindowLongPtrA(
@@ -228,6 +237,7 @@ private fun setupOverlayWindow(
         LONG_PTR(Pointer.nativeValue(CallbackReference.getFunctionPointer(mainProc))),
     )
     sync.syncInitialBounds(initialBounds)
+    sync.startShortcutBypassPolling()
 
     return PlayerOverlayWindowInstallation(
         ownerHwnd = ownerHwnd,
@@ -271,6 +281,7 @@ private class PlayerOverlayWindowInstallation(
 
     override fun close() {
         require(EventQueue.isDispatchThread()) { "PlayerOverlayWindowInstallation.close must be called on AWT EDT" }
+        sync.close()
         User32Ext.INSTANCE.SetWindowLongPtrA(ownerHwnd, User32Ext.GWL_WNDPROC, originalOwnerProc)
         User32Ext.INSTANCE.SetWindowLongPtrA(overlayHwnd, User32Ext.GWL_WNDPROC, originalOverlayProc)
         User32Ext.INSTANCE.SetWindowLongPtrA(overlayHwnd, User32Ext.GWL_HWNDPARENT, originalOwner)
@@ -304,6 +315,16 @@ internal class PlayerOverlayWindowSync(
     @Volatile
     private var ownerCallbackDiagnosticsLogged: Boolean = false
 
+    @Volatile
+    private var hiddenForShortcutBypass: Boolean = false
+
+    private val shortcutBypassPollTimer = Timer(SHORTCUT_BYPASS_POLL_INTERVAL_MS) {
+        pollShortcutBypassState()
+    }.apply {
+        isRepeats = true
+        setCoalesce(true)
+    }
+
     fun syncBounds(bounds: PlayerContentBounds) {
         lastBounds = bounds
         if (isDragging) return
@@ -319,6 +340,29 @@ internal class PlayerOverlayWindowSync(
     fun syncInitialBounds(bounds: PlayerContentBounds) {
         lastBounds = bounds
         syncLatestContentBounds(TRIGGER_SETUP_INITIAL)
+    }
+
+    fun startShortcutBypassPolling() {
+        require(EventQueue.isDispatchThread()) {
+            "PlayerOverlayWindowSync.startShortcutBypassPolling must be called on AWT EDT"
+        }
+        pollShortcutBypassState()
+        shortcutBypassPollTimer.start()
+    }
+
+    fun close() {
+        require(EventQueue.isDispatchThread()) { "PlayerOverlayWindowSync.close must be called on AWT EDT" }
+        shortcutBypassPollTimer.stop()
+    }
+
+    fun onShortcutBypassRequested() {
+        hideForShortcutBypass(
+            source = "nchittest",
+            sequence = null,
+            modifierDown = true,
+            pointerButtonDown = isPointerButtonDown(),
+            cursorInViewport = true,
+        )
     }
 
     fun onOwnerWindowPosChanged(callbackHwnd: WinDef.HWND) {
@@ -411,6 +455,10 @@ internal class PlayerOverlayWindowSync(
         if (bounds != null) {
             probeSession?.logEvent(trigger, sequence)
         }
+        val suppressOverlayShow = refreshShortcutBypassHiddenState(
+            source = trigger,
+            sequence = sequence,
+        )
         if (bounds == null || !syncOverlayBounds(
                 ownerHwnd = ownerHwnd,
                 overlayHwnd = overlayHwnd,
@@ -421,7 +469,7 @@ internal class PlayerOverlayWindowSync(
                 sequence = sequence,
                 composeSizeBridge = composeSizeBridge,
                 ownerCallbackHwnd = ownerHwnd,
-                showOverlay = true,
+                showOverlay = !suppressOverlayShow,
             )
         ) {
             User32Ext.INSTANCE.ShowWindow(overlayHwnd, User32Ext.SW_HIDE)
@@ -456,6 +504,10 @@ internal class PlayerOverlayWindowSync(
             ownerClientHeightPx = clientRect.bottom - clientRect.top,
         )
         probeSession?.updateExpectedRect(sequence, bounds?.toProbeRect())
+        val suppressOverlayShow = refreshShortcutBypassHiddenState(
+            source = "owner-client-sync",
+            sequence = sequence,
+        )
         if (bounds == null || !syncOverlayBounds(
                 ownerHwnd = ownerHwnd,
                 overlayHwnd = overlayHwnd,
@@ -466,7 +518,7 @@ internal class PlayerOverlayWindowSync(
                 sequence = sequence,
                 composeSizeBridge = composeSizeBridge,
                 ownerCallbackHwnd = ownerCallbackHwnd,
-                showOverlay = showOverlay,
+                showOverlay = showOverlay && !suppressOverlayShow,
             )
         ) {
             User32Ext.INSTANCE.ShowWindow(overlayHwnd, User32Ext.SW_HIDE)
@@ -514,6 +566,99 @@ internal class PlayerOverlayWindowSync(
             ),
         )
         requestRebuild()
+    }
+
+    private fun pollShortcutBypassState() {
+        if (!EventQueue.isDispatchThread()) {
+            EventQueue.invokeLater { pollShortcutBypassState() }
+            return
+        }
+        val wasHidden = hiddenForShortcutBypass
+        val keepHidden = refreshShortcutBypassHiddenState(
+            source = "poll",
+            sequence = null,
+        )
+        if (wasHidden && !keepHidden) {
+            syncLatestContentBounds(TRIGGER_SHORTCUT_BYPASS_RESTORE)
+        }
+    }
+
+    private fun refreshShortcutBypassHiddenState(
+        source: String,
+        sequence: PlayerOverlayProbeSequence?,
+    ): Boolean {
+        val cursorInViewport = isCursorInsideOverlayViewport()
+        val modifierDown = isShortcutModifierDown() && cursorInViewport
+        val pointerButtonDown = isPointerButtonDown()
+        val keepHidden = shouldKeepOverlayHiddenForShortcutBypass(
+            modifierDown = modifierDown,
+            pointerButtonDown = pointerButtonDown,
+            hiddenForShortcutBypass = hiddenForShortcutBypass,
+        )
+        if (keepHidden) {
+            hideForShortcutBypass(
+                source = source,
+                sequence = sequence,
+                modifierDown = modifierDown,
+                pointerButtonDown = pointerButtonDown,
+                cursorInViewport = cursorInViewport,
+            )
+            return true
+        }
+        if (hiddenForShortcutBypass) {
+            hiddenForShortcutBypass = false
+            probeSession?.logEvent(
+                event = "shortcut-bypass-visibility",
+                sequence = sequence,
+                fields = mapOf(
+                    "status" to "restore-ready",
+                    "source" to source,
+                    "modifierDown" to modifierDown,
+                    "pointerButtonDown" to pointerButtonDown,
+                    "cursorInViewport" to cursorInViewport,
+                ),
+            )
+        }
+        return false
+    }
+
+    private fun hideForShortcutBypass(
+        source: String,
+        sequence: PlayerOverlayProbeSequence?,
+        modifierDown: Boolean,
+        pointerButtonDown: Boolean,
+        cursorInViewport: Boolean,
+    ) {
+        if (hiddenForShortcutBypass) return
+        hiddenForShortcutBypass = true
+        val previousVisible = User32Ext.INSTANCE.ShowWindow(overlayHwnd, User32Ext.SW_HIDE)
+        probeSession?.logEvent(
+            event = "shortcut-bypass-visibility",
+            sequence = sequence,
+            fields = mapOf(
+                "status" to "hidden",
+                "source" to source,
+                "modifierDown" to modifierDown,
+                "pointerButtonDown" to pointerButtonDown,
+                "cursorInViewport" to cursorInViewport,
+                "showWindowPreviousVisible" to previousVisible,
+                "pollIntervalMs" to SHORTCUT_BYPASS_POLL_INTERVAL_MS,
+            ),
+        )
+    }
+
+    private fun isCursorInsideOverlayViewport(): Boolean {
+        val viewport = viewportState.viewport ?: return false
+        val cursor = WinDef.POINT()
+        if (!User32Ext.INSTANCE.GetCursorPos(cursor)) return false
+        val overlayRect = WinDef.RECT()
+        if (!User32Ext.INSTANCE.GetWindowRect(overlayHwnd, overlayRect)) return false
+        val x = cursor.x - overlayRect.left
+        val y = cursor.y - overlayRect.top
+        return x >= 0 &&
+            y >= 0 &&
+            x < viewport.widthPx &&
+            y < viewport.heightPx
     }
 
     private fun logOwnerCallbackDiagnostics(sourceEvent: String, callbackHwnd: WinDef.HWND) {
@@ -1913,3 +2058,9 @@ private const val OVERLAY_SET_WINDOW_POS_FLAGS =
     User32Ext.SWP_NOACTIVATE or
         User32Ext.SWP_NOZORDER or
         User32Ext.SWP_NOCOPYBITS
+
+// AltSnap can choose the top HWND with WindowFromPoint before sending WM_NCHITTEST,
+// and this no-activate owned overlay does not receive global modifier-only key events.
+// The one-frame Swing timer is an observation cadence while the overlay exists, not a timeout,
+// so the overlay can hide before modifier+mouse window operations select their target.
+private const val SHORTCUT_BYPASS_POLL_INTERVAL_MS = 16

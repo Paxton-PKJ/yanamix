@@ -4,6 +4,9 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
+import me.paxton.yanamix.videoplayer.ui.platform.User32Ext
+import me.paxton.yanamix.videoplayer.ui.platform.shouldKeepOverlayHiddenForShortcutBypass
+import me.paxton.yanamix.videoplayer.ui.platform.shouldBypassOverlayHitTestForShortcutModifier
 
 class DesktopPlayerOverlayGeometryTest {
     @Test
@@ -237,6 +240,71 @@ class DesktopPlayerOverlayGeometryTest {
                 viewportHeightPx = 900,
                 topBannerHeightPx = 80,
                 bottomControlBarHeightPx = 200,
+            ),
+        )
+    }
+
+    @Test
+    fun shortcutModifierPassthroughIsActiveForCommonStartKeys() {
+        val modifierKeys = listOf(
+            User32Ext.VK_SHIFT,
+            User32Ext.VK_CONTROL,
+            User32Ext.VK_MENU,
+            User32Ext.VK_LSHIFT,
+            User32Ext.VK_RSHIFT,
+            User32Ext.VK_LCONTROL,
+            User32Ext.VK_RCONTROL,
+            User32Ext.VK_LMENU,
+            User32Ext.VK_RMENU,
+            User32Ext.VK_LWIN,
+            User32Ext.VK_RWIN,
+        )
+
+        for (pressedKey in modifierKeys) {
+            assertTrue(
+                shouldBypassOverlayHitTestForShortcutModifier { virtualKey -> virtualKey == pressedKey },
+                "Expected shortcut passthrough for virtual key $pressedKey",
+            )
+        }
+    }
+
+    @Test
+    fun shortcutModifierPassthroughIsInactiveWhenNoCommonStartKeyIsPressed() {
+        assertFalse(
+            shouldBypassOverlayHitTestForShortcutModifier { virtualKey ->
+                virtualKey == User32Ext.VK_RETURN
+            },
+        )
+    }
+
+    @Test
+    fun shortcutBypassKeepsOverlayHiddenUntilMouseButtonIsReleased() {
+        assertTrue(
+            shouldKeepOverlayHiddenForShortcutBypass(
+                modifierDown = true,
+                pointerButtonDown = false,
+                hiddenForShortcutBypass = false,
+            ),
+        )
+        assertTrue(
+            shouldKeepOverlayHiddenForShortcutBypass(
+                modifierDown = false,
+                pointerButtonDown = true,
+                hiddenForShortcutBypass = true,
+            ),
+        )
+        assertFalse(
+            shouldKeepOverlayHiddenForShortcutBypass(
+                modifierDown = false,
+                pointerButtonDown = false,
+                hiddenForShortcutBypass = true,
+            ),
+        )
+        assertFalse(
+            shouldKeepOverlayHiddenForShortcutBypass(
+                modifierDown = false,
+                pointerButtonDown = true,
+                hiddenForShortcutBypass = false,
             ),
         )
     }

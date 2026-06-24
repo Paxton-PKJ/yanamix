@@ -22,6 +22,7 @@ internal interface User32Ext : StdCallLibrary {
     fun SetWindowRgn(hWnd: WinDef.HWND, hRgn: WinDef.HRGN?, bRedraw: Boolean): Int
     fun GetClientRect(hWnd: WinDef.HWND, lpRect: WinDef.RECT): Boolean
     fun GetWindowRect(hWnd: WinDef.HWND, lpRect: WinDef.RECT): Boolean
+    fun GetCursorPos(lpPoint: WinDef.POINT): Boolean
     fun ShowWindow(hWnd: WinDef.HWND, nCmdShow: Int): Boolean
     fun IsIconic(hWnd: WinDef.HWND): Boolean
     fun ClientToScreen(hWnd: WinDef.HWND, lpPoint: WinDef.POINT): Boolean
@@ -32,6 +33,7 @@ internal interface User32Ext : StdCallLibrary {
         dwData: WinDef.LPARAM?,
     ): Boolean
     fun GetMonitorInfoA(hMonitor: WinUser.HMONITOR, lpmi: WinUser.MONITORINFO): Boolean
+    fun GetAsyncKeyState(vKey: Int): Short
     fun CallWindowProcA(
         lpPrevWndFunc: LONG_PTR,
         hWnd: WinDef.HWND,
@@ -59,6 +61,11 @@ internal interface User32Ext : StdCallLibrary {
         const val HTCLIENT = 1
         const val HTTRANSPARENT = -1
 
+        const val VK_LBUTTON = 0x01
+        const val VK_RBUTTON = 0x02
+        const val VK_MBUTTON = 0x04
+        const val VK_XBUTTON1 = 0x05
+        const val VK_XBUTTON2 = 0x06
         const val WM_NCHITTEST = 0x0084
         const val WM_WINDOWPOSCHANGED = 0x0047
         const val WM_ENTERSIZEMOVE = 0x0231
@@ -73,6 +80,19 @@ internal interface User32Ext : StdCallLibrary {
 
         const val SW_HIDE = 0
         const val SW_SHOWNOACTIVATE = 4
+
+        const val VK_SHIFT = 0x10
+        const val VK_CONTROL = 0x11
+        const val VK_MENU = 0x12
+        const val VK_RETURN = 0x0D
+        const val VK_LWIN = 0x5B
+        const val VK_RWIN = 0x5C
+        const val VK_LSHIFT = 0xA0
+        const val VK_RSHIFT = 0xA1
+        const val VK_LCONTROL = 0xA2
+        const val VK_RCONTROL = 0xA3
+        const val VK_LMENU = 0xA4
+        const val VK_RMENU = 0xA5
     }
 }
 

@@ -69,6 +69,50 @@ region 失败路径的触发条件仅限 Win32 `CreateRectRgn` 或 `SetWindowRgn
 
 影响范围：region 失败时本次 overlay sync 会隐藏 overlay，播放器视频仍在原窗口中；下一次成功 sync 或 overlay rebuild 可恢复控制层。正常 region 成功路径不隐藏 overlay，不改变预扩画布尺寸，也不改变 monitor 枚举 fallback。
 
+## Update 2026-06-25: 组合快捷键起始修饰键命中透传
+
+### Background
+
+AltSnap 这类外部窗口管理工具通常从鼠标所在 HWND 开始决定移动 / 缩放目标。播放器 overlay 位于视频区域上方，即使 v1.39 已把原生 region 裁到实际 viewport，工具在 viewport 内启动时仍可能选择 overlay HWND，而不是主应用窗口。
+
+用户确认希望所有常见组合快捷键的起始按键按下时都触发同类处理，不只覆盖默认 AltSnap 的 `Alt`。
+
+### Decision
+
+- overlay `WM_NCHITTEST` 优先检查以下修饰键：`Alt` / `Ctrl` / `Shift` / `Win`。
+- 检查同时覆盖 Win32 聚合虚拟键与左右实体键：`VK_MENU`、`VK_CONTROL`、`VK_SHIFT`、`VK_LMENU`、`VK_RMENU`、`VK_LCONTROL`、`VK_RCONTROL`、`VK_LSHIFT`、`VK_RSHIFT`、`VK_LWIN`、`VK_RWIN`。
+- 任一修饰键按下时，overlay 全域返回 `HTTRANSPARENT`，使 AltSnap、FancyZones、全局鼠标手势等工具更容易命中主窗口或下层渲染窗口。
+- 未按这些修饰键时，继续执行 v1.39 的 viewport region 和 viewport 内控制区 hit-test 策略。
+
+### Limits / Guards
+
+该策略的影响范围只在 `WM_NCHITTEST` 期间读取实时键态，不隐藏 overlay、不移动 overlay、不改变 region，也不拦截键盘事件。
+
+副作用是 overlay 自身无法接收 `Alt/Ctrl/Shift/Win + 鼠标点击` 组合交互。当前播放器 overlay 没有这类组合鼠标操作需求；如果后续加入 Shift+点击或 Ctrl+点击等控件语义，需要收窄修饰键集合或增加更精确的命中策略。
+
+## Update 2026-06-25: AltSnap 主动隐藏 overlay HWND
+
+### Background
+
+用户复测 v1.40 后确认 AltSnap 仍会选中 overlay HWND。该现象说明仅在 `WM_NCHITTEST` 返回 `HTTRANSPARENT` 不足以覆盖 AltSnap 的目标选择路径；AltSnap 很可能在鼠标点上直接选择顶层 HWND，或在 `WM_NCHITTEST` 之前已经完成目标窗口选择。
+
+### Decision
+
+- 保留 v1.40 的 `WM_NCHITTEST` 修饰键透传。
+- overlay 安装期间启动一个 Swing Timer，按 `16ms` 节奏读取 Win32 全局键鼠状态：`Alt` / `Ctrl` / `Shift` / `Win` 修饰键、鼠标按键、鼠标屏幕坐标与 overlay viewport。
+- 当修饰键按下且鼠标位于实际播放器 viewport 内时，立即 `ShowWindow(SW_HIDE)` 隐藏 overlay HWND，让 AltSnap 的后续目标选择落到主应用窗口或下层渲染窗口。
+- overlay 一旦因快捷键绕过隐藏，即使修饰键先释放，只要鼠标按键仍处于按下状态就继续隐藏；直到修饰键与鼠标按键都释放后，通过现有 overlay bounds 同步路径恢复显示。
+- `WM_NCHITTEST` 发现修饰键时也会请求同一隐藏路径，减少轮询间隔内的竞态窗口。
+- 隐藏期间主窗口 `WM_WINDOWPOSCHANGED` 仍会更新 overlay 的位置、region、viewport 和 Compose scene size，只是不执行 `SW_SHOWNOACTIVATE`。
+
+### Limits / Guards
+
+`16ms` 是检测节奏，不是失败超时、重试上限或判错阈值。必须有这层节奏的原因是：no-activate overlay 不会收到全局“仅修饰键按下”的键盘事件，而 AltSnap 可能在 `WM_NCHITTEST` 之前按屏幕点选择顶层 HWND；如果不提前隐藏 overlay，v1.40 已被实测证明仍会选中 overlay。
+
+该节奏只在播放器 overlay 安装期间运行，页面销毁时停止；常量集中为 `SHORTCUT_BYPASS_POLL_INTERVAL_MS`，并在 probe 日志中记录 `pollIntervalMs`，后续可按真实冒烟结果调整。正常无修饰键路径不隐藏 overlay、不改变窗口同步成功路径。
+
+触发范围限定为 Windows desktop overlay：修饰键按下、鼠标位于播放器 viewport 内。副作用是触发期间 overlay 控件短暂不可见；当前需求优先保证 AltSnap / 同类窗口管理器选择主应用窗口。
+
 ### Limits / Guards
 
 `2560x1440` fallback 只在 monitor work area 枚举没有任何有效结果时触发。该 fallback 是用户明确要求，用于避免 monitor API 异常时完全没有 overlay；它不是正常成功路径，也不改变正常 monitor 枚举成功时的最大 work area 选择。
@@ -82,6 +126,8 @@ region 失败路径的触发条件仅限 Win32 `CreateRectRgn` 或 `SetWindowRgn
   - monitor 枚举失败时 fallback 到 `2560x1440` 并标记 fallback。
   - overlay bounds 的 `x/y` 跟随 viewport 左上，`width/height` 保持预扩尺寸。
   - overlay window region 使用实际 viewport 尺寸，而不是预扩 canvas 尺寸。
+  - 常见组合起始修饰键按下时 shortcut passthrough 为 active；非修饰键按下时 inactive。
+  - shortcut bypass 隐藏状态在触发后保持到鼠标按键释放，未触发隐藏时单独鼠标按下不会隐藏。
   - viewport 外 hit-test 透传；viewport 内顶部 / 底部控制区命中；中间视频区透传。
   - 实际播放器 bounds 变大 / 变小时，预扩尺寸不变，viewport 更新。
 - Gradle：
@@ -95,6 +141,8 @@ region 失败路径的触发条件仅限 Win32 `CreateRectRgn` 或 `SetWindowRgn
   - 侧边栏展开 / 收起后 overlay viewport 对齐。
   - 窗口按钮、拖拽区、返回按钮、侧边栏在 overlay 大透明区域下仍可点击。
   - overlay 定位点右 / 下透明预扩区域覆盖到其他应用时，其他应用可通过点击获得焦点。
+  - 按住 `Alt` / `Ctrl` / `Shift` / `Win` 且鼠标位于播放器 viewport 内时，overlay 应短暂隐藏；从 overlay 上方触发 AltSnap 或同类工具时，目标应为主应用窗口或下层渲染窗口，而不是 overlay HWND。
+  - 松开鼠标和修饰键后 overlay 应按最终主窗口几何恢复，不残留隐藏状态。
   - 多屏下验证移动到较小屏、较大屏后不裁切；无法多屏实测时记录未覆盖风险。
 
 ## Rejected Paths
@@ -112,9 +160,10 @@ region 失败路径的触发条件仅限 Win32 `CreateRectRgn` 或 `SetWindowRgn
 - Windows desktop 播放页；
 - overlay window 已安装；
 - owner HWND 收到 `WM_ENTERSIZEMOVE` / `WM_EXITSIZEMOVE`；
+- v1.41 快捷键路径中，`Alt` / `Ctrl` / `Shift` / `Win` 任一修饰键按下且鼠标位于播放器 viewport 内；
 - 当前路径是 Compose Desktop overlay window + libmpv `--wid` child window。
 
-本次没有新增固定超时、重试次数、长度上限、条数上限、节流、截断逻辑、静默回退或默认成功状态。
+v1.41 新增 `16ms` 快捷键状态检测节奏，触发条件、目的、影响范围、测试方式和风险已在上方 "AltSnap 主动隐藏 overlay HWND" 段落记录。除此之外，本修复没有新增固定超时、重试次数、长度上限、条数上限、截断逻辑、静默回退或默认成功状态。
 
 ## Known Limitation
 

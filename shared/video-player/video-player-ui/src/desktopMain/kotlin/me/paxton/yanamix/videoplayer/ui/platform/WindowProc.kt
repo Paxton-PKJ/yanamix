@@ -23,6 +23,7 @@ internal class OverlayWindowProc(
     private val originalProc: LONG_PTR,
     private val probeSession: PlayerOverlayProbeSession?,
     private val viewportState: PlayerOverlayViewportState,
+    private val onShortcutBypassRequested: () -> Unit,
 ) : WindowProc {
     @Volatile
     private var topBannerHeightPx: Int = 80
@@ -57,6 +58,10 @@ internal class OverlayWindowProc(
     }
 
     private fun handleNcHitTest(hWnd: WinDef.HWND, lParam: LONG_PTR): LONG_PTR {
+        if (isShortcutModifierDown()) {
+            onShortcutBypassRequested()
+            return LONG_PTR(User32Ext.HTTRANSPARENT.toLong())
+        }
         val screenX = GET_X_LPARAM(lParam.toLong())
         val screenY = GET_Y_LPARAM(lParam.toLong())
         val rect = WinDef.RECT()
@@ -88,6 +93,49 @@ internal class OverlayWindowProc(
         }
     }
 }
+
+internal fun shouldBypassOverlayHitTestForShortcutModifier(
+    isVirtualKeyDown: (Int) -> Boolean,
+): Boolean = SHORTCUT_PASSTHROUGH_MODIFIER_KEYS.any(isVirtualKeyDown)
+
+internal fun shouldKeepOverlayHiddenForShortcutBypass(
+    modifierDown: Boolean,
+    pointerButtonDown: Boolean,
+    hiddenForShortcutBypass: Boolean,
+): Boolean = modifierDown || (hiddenForShortcutBypass && pointerButtonDown)
+
+internal fun isShortcutModifierDown(): Boolean =
+    shouldBypassOverlayHitTestForShortcutModifier(::isVirtualKeyDown)
+
+internal fun isPointerButtonDown(): Boolean =
+    SHORTCUT_BYPASS_POINTER_KEYS.any(::isVirtualKeyDown)
+
+private fun isVirtualKeyDown(virtualKey: Int): Boolean =
+    User32Ext.INSTANCE.GetAsyncKeyState(virtualKey).toInt() and KEY_PRESSED_MASK != 0
+
+private val SHORTCUT_BYPASS_POINTER_KEYS = intArrayOf(
+    User32Ext.VK_LBUTTON,
+    User32Ext.VK_RBUTTON,
+    User32Ext.VK_MBUTTON,
+    User32Ext.VK_XBUTTON1,
+    User32Ext.VK_XBUTTON2,
+)
+
+private val SHORTCUT_PASSTHROUGH_MODIFIER_KEYS = intArrayOf(
+    User32Ext.VK_SHIFT,
+    User32Ext.VK_CONTROL,
+    User32Ext.VK_MENU,
+    User32Ext.VK_LSHIFT,
+    User32Ext.VK_RSHIFT,
+    User32Ext.VK_LCONTROL,
+    User32Ext.VK_RCONTROL,
+    User32Ext.VK_LMENU,
+    User32Ext.VK_RMENU,
+    User32Ext.VK_LWIN,
+    User32Ext.VK_RWIN,
+)
+
+private const val KEY_PRESSED_MASK = 0x8000
 
 internal class MainWindowProc(
     private val originalProc: LONG_PTR,
