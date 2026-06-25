@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.calculateEndPadding
 import androidx.compose.foundation.layout.calculateStartPadding
@@ -48,7 +49,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.layout.SubcomposeLayout
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.font.FontWeight
@@ -152,7 +153,9 @@ private fun DetailsContent(
                 detail = detail,
                 heroHeight = heroHeight,
                 modifier = Modifier.fillMaxWidth().height(heroHeight),
-            )
+            ) {
+                FavoriteButton(state = state, onToggleFavorite = onToggleFavorite)
+            }
 
             Spacer(Modifier.height(spacingM))
 
@@ -183,7 +186,6 @@ private fun DetailsContent(
                 onSelectAudioTrack = onSelectAudioTrack,
                 onSelectSubtitleTrack = onSelectSubtitleTrack,
                 onSelectSource = onSelectSource,
-                onToggleFavorite = onToggleFavorite,
                 modifier = horizontal,
             )
 
@@ -282,6 +284,7 @@ private fun DetailsHeroBackdrop(
     detail: MediaDetail,
     heroHeight: Dp,
     modifier: Modifier = Modifier,
+    logoActions: @Composable RowScope.() -> Unit = {},
 ) {
     val backdropUrl = detail.images.firstOrNull { it.kind == MediaImageKind.Backdrop }?.url
         ?: detail.images.firstOrNull { it.kind == MediaImageKind.Thumbnail }?.url
@@ -323,21 +326,29 @@ private fun DetailsHeroBackdrop(
             val logoMaxHeight = heroHeight * 0.22f
             val logoMaxWidth = maxWidth * 0.62f
 
-            if (resolvedLogoUrl != null) {
-                AsyncMediaImage(
-                    url = resolvedLogoUrl,
-                    contentDescription = detail.title,
-                    modifier = Modifier
-                        .heightIn(min = 56.dp, max = logoMaxHeight)
-                        .widthIn(max = logoMaxWidth),
-                    contentScale = ContentScale.Fit,
-                )
-            } else {
-                Text(
-                    text = detail.title,
-                    style = MaterialTheme.typography.headlineMedium,
-                    color = Color.White,
-                    fontWeight = FontWeight.Bold,
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                if (resolvedLogoUrl != null) {
+                    AsyncMediaImage(
+                        url = resolvedLogoUrl,
+                        contentDescription = detail.title,
+                        modifier = Modifier
+                            .heightIn(min = 56.dp, max = logoMaxHeight)
+                            .widthIn(max = logoMaxWidth),
+                        contentScale = ContentScale.Fit,
+                    )
+                } else {
+                    Text(
+                        text = detail.title,
+                        style = MaterialTheme.typography.headlineMedium,
+                        color = Color.White,
+                        fontWeight = FontWeight.Bold,
+                    )
+                }
+                Spacer(Modifier.height(spacingS))
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(spacingS),
+                    verticalAlignment = Alignment.CenterVertically,
+                    content = logoActions,
                 )
             }
         }
@@ -365,7 +376,6 @@ private fun ActionRow(
     onSelectAudioTrack: (String?) -> Unit,
     onSelectSubtitleTrack: (String?) -> Unit,
     onSelectSource: (String?) -> Unit,
-    onToggleFavorite: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val tracks = state.tracks
@@ -375,29 +385,18 @@ private fun ActionRow(
     val isPortrait = orientationUi == me.paxton.yanamix.ui.adaptive.OrientationUi.PortraitUi
 
     if (isPortrait) {
-        // 竖屏 UI：三行居中 —— 第一行播放按钮+收藏；第二行三轨道选择器均分宽度；第三行版本标签。
+        // 竖屏 UI：三行居中 —— 第一行播放按钮；第二行三轨道选择器均分宽度；第三行版本标签。
         Column(
             modifier = modifier.fillMaxWidth(),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(spacingS),
         ) {
-            // 第一行：播放按钮 + 收藏
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(spacingS),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                PlayButton(
-                    button = state.playbackButton,
-                    modifier = Modifier.width(DetailsPlayButtonWidth),
-                    onClick = { state.playbackTargetRef?.let { onPlay(it, true) } },
-                )
-                YanamixIconButton(
-                    onClick = onToggleFavorite,
-                    contentDescription = if (state.detail.isFavorite) "已收藏" else "收藏",
-                ) {
-                    Text(text = if (state.detail.isFavorite) "♥" else "♡", style = MaterialTheme.typography.titleLarge)
-                }
-            }
+            // 第一行：播放按钮
+            PlayButton(
+                button = state.playbackButton,
+                modifier = Modifier.width(DetailsPlayButtonWidth),
+                onClick = { state.playbackTargetRef?.let { onPlay(it, true) } },
+            )
             // 第二行：版本 + 音轨 + 字幕，均匀分配宽度
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -454,15 +453,16 @@ private fun ActionRow(
                     onClick = { state.playbackTargetRef?.let { onPlay(it, true) } },
                 )
             },
-            controls = {
+            controls = { stacked, includeSourceTags ->
                 LandscapeActionControls(
                     state = state,
                     tracks = tracks,
                     selectedSource = selectedSource,
+                    stacked = stacked,
+                    includeSourceTags = includeSourceTags,
                     onSelectAudioTrack = onSelectAudioTrack,
                     onSelectSubtitleTrack = onSelectSubtitleTrack,
                     onSelectSource = onSelectSource,
-                    onToggleFavorite = onToggleFavorite,
                 )
             },
         )
@@ -472,108 +472,173 @@ private fun ActionRow(
 @Composable
 private fun LandscapeActionLayout(
     playButton: @Composable () -> Unit,
-    controls: @Composable () -> Unit,
+    controls: @Composable (stacked: Boolean, includeSourceTags: Boolean) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    Layout(
-        modifier = modifier,
-        content = {
+    SubcomposeLayout(modifier = modifier) { constraints ->
+        val looseConstraints = Constraints(
+            minWidth = 0,
+            maxWidth = Constraints.Infinity,
+            minHeight = 0,
+            maxHeight = constraints.maxHeight,
+        )
+        val gap = spacingS.roundToPx()
+        val playPlaceable = subcompose(LandscapeActionSlot.Play) {
             Box { playButton() }
+        }.first().measure(looseConstraints)
+        val dividerPlaceable = subcompose(LandscapeActionSlot.Divider) {
             Box(
                 modifier = Modifier.height(buttonMinHeight),
                 contentAlignment = Alignment.Center,
             ) {
                 VerticalDivider(modifier = Modifier.height(32.dp))
             }
-            Box { controls() }
-        },
-    ) { measurables, constraints ->
-        val looseConstraints = Constraints(
-            minWidth = 0,
-            maxWidth = constraints.maxWidth,
-            minHeight = 0,
-            maxHeight = constraints.maxHeight,
-        )
-        val gap = spacingS.roundToPx()
-        val playPlaceable = measurables[0].measure(looseConstraints)
-        val dividerPlaceable = measurables[1].measure(looseConstraints)
-        val controlsPlaceable = measurables[2].measure(looseConstraints)
-        val oneLineWidth = playPlaceable.width + gap + dividerPlaceable.width + gap + controlsPlaceable.width
+        }.first().measure(looseConstraints)
+        val inlineControlsHeaderPlaceable = subcompose(LandscapeActionSlot.InlineControlsHeader) {
+            Box { controls(false, false) }
+        }.first().measure(looseConstraints)
+        val oneLineWidth = playPlaceable.width + gap + dividerPlaceable.width + gap + inlineControlsHeaderPlaceable.width
         val useOneLine = oneLineWidth <= constraints.maxWidth
 
         if (useOneLine) {
-            val height = maxOf(playPlaceable.height, dividerPlaceable.height, controlsPlaceable.height)
+            val controlsX = playPlaceable.width + gap + dividerPlaceable.width + gap
+            val inlineControlsPlaceable = subcompose(LandscapeActionSlot.InlineControls) {
+                Box { controls(false, true) }
+            }.first().measure(
+                Constraints(
+                    minWidth = 0,
+                    maxWidth = (constraints.maxWidth - controlsX).coerceAtLeast(0),
+                    minHeight = 0,
+                    maxHeight = constraints.maxHeight,
+                )
+            )
+            val height = maxOf(playPlaceable.height, dividerPlaceable.height, inlineControlsPlaceable.height)
             layout(width = constraints.maxWidth, height = height) {
                 playPlaceable.placeRelative(0, 0)
                 val dividerX = playPlaceable.width + gap
                 dividerPlaceable.placeRelative(dividerX, 0)
-                controlsPlaceable.placeRelative(dividerX + dividerPlaceable.width + gap, 0)
+                inlineControlsPlaceable.placeRelative(controlsX, 0)
             }
         } else {
-            val height = playPlaceable.height + gap + controlsPlaceable.height
+            val stackedControlsPlaceable = subcompose(LandscapeActionSlot.StackedControls) {
+                Box { controls(true, true) }
+            }.first().measure(
+                Constraints(
+                    minWidth = 0,
+                    maxWidth = constraints.maxWidth,
+                    minHeight = 0,
+                    maxHeight = constraints.maxHeight,
+                )
+            )
+            val height = playPlaceable.height + gap + stackedControlsPlaceable.height
             layout(width = constraints.maxWidth, height = height) {
                 playPlaceable.placeRelative(0, 0)
-                controlsPlaceable.placeRelative(0, playPlaceable.height + gap)
+                stackedControlsPlaceable.placeRelative(0, playPlaceable.height + gap)
             }
         }
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
+private enum class LandscapeActionSlot { Play, Divider, InlineControlsHeader, InlineControls, StackedControls }
+
 @Composable
 private fun LandscapeActionControls(
+    state: DetailsUiState.Content,
+    tracks: me.paxton.yanamix.videoplayer.api.PlayerTracks?,
+    selectedSource: PlayerMediaSource?,
+    stacked: Boolean,
+    includeSourceTags: Boolean,
+    onSelectAudioTrack: (String?) -> Unit,
+    onSelectSubtitleTrack: (String?) -> Unit,
+    onSelectSource: (String?) -> Unit,
+) {
+    Column {
+        if (stacked) {
+            Column(
+                verticalArrangement = Arrangement.spacedBy(spacingXS),
+                horizontalAlignment = Alignment.Start,
+            ) {
+                LandscapeTrackSelectors(
+                    state = state,
+                    tracks = tracks,
+                    selectedSource = selectedSource,
+                    onSelectAudioTrack = onSelectAudioTrack,
+                    onSelectSubtitleTrack = onSelectSubtitleTrack,
+                    onSelectSource = onSelectSource,
+                )
+            }
+        } else {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(spacingS),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                LandscapeTrackSelectors(
+                    state = state,
+                    tracks = tracks,
+                    selectedSource = selectedSource,
+                    onSelectAudioTrack = onSelectAudioTrack,
+                    onSelectSubtitleTrack = onSelectSubtitleTrack,
+                    onSelectSource = onSelectSource,
+                )
+            }
+        }
+        if (includeSourceTags) {
+            selectedSource?.let { SourceTagRow(it) }
+        }
+    }
+}
+
+@Composable
+private fun LandscapeTrackSelectors(
     state: DetailsUiState.Content,
     tracks: me.paxton.yanamix.videoplayer.api.PlayerTracks?,
     selectedSource: PlayerMediaSource?,
     onSelectAudioTrack: (String?) -> Unit,
     onSelectSubtitleTrack: (String?) -> Unit,
     onSelectSource: (String?) -> Unit,
+) {
+    if (selectedSource != null) {
+        SourceSelector(
+            sources = state.sources,
+            selectedSource = selectedSource,
+            onSelect = onSelectSource,
+        )
+    }
+
+    if (tracks != null) {
+        TrackSelector(
+            label = "音轨",
+            options = tracks.audio.map { TrackOption(it.id, it.displayName ?: it.language ?: it.id) },
+            selectedId = state.selectedTracks.audioTrackId,
+            includeOff = false,
+            onSelect = onSelectAudioTrack,
+        )
+        TrackSelector(
+            label = "字幕",
+            options = tracks.subtitles.map {
+                TrackOption(
+                    id = it.id,
+                    label = it.displayName ?: it.title ?: it.language ?: it.id,
+                    subtitle = subtitleLanguageCodeSummary(it.language, it.title ?: it.displayName),
+                )
+            },
+            selectedId = state.selectedTracks.subtitleTrackId,
+            includeOff = true,
+            onSelect = onSelectSubtitleTrack,
+        )
+    }
+}
+
+@Composable
+private fun FavoriteButton(
+    state: DetailsUiState.Content,
     onToggleFavorite: () -> Unit,
 ) {
-    Column {
-        FlowRow(
-            horizontalArrangement = Arrangement.spacedBy(spacingS),
-            verticalArrangement = Arrangement.spacedBy(spacingS),
-        ) {
-            if (selectedSource != null) {
-                SourceSelector(
-                    sources = state.sources,
-                    selectedSource = selectedSource,
-                    onSelect = onSelectSource,
-                )
-            }
-
-            if (tracks != null) {
-                TrackSelector(
-                    label = "音轨",
-                    options = tracks.audio.map { TrackOption(it.id, it.displayName ?: it.language ?: it.id) },
-                    selectedId = state.selectedTracks.audioTrackId,
-                    includeOff = false,
-                    onSelect = onSelectAudioTrack,
-                )
-                TrackSelector(
-                    label = "字幕",
-                    options = tracks.subtitles.map {
-                        TrackOption(
-                            id = it.id,
-                            label = it.displayName ?: it.title ?: it.language ?: it.id,
-                            subtitle = subtitleLanguageCodeSummary(it.language, it.title ?: it.displayName),
-                        )
-                    },
-                    selectedId = state.selectedTracks.subtitleTrackId,
-                    includeOff = true,
-                    onSelect = onSelectSubtitleTrack,
-                )
-            }
-
-            YanamixIconButton(
-                onClick = onToggleFavorite,
-                contentDescription = if (state.detail.isFavorite) "已收藏" else "收藏",
-            ) {
-                Text(text = if (state.detail.isFavorite) "♥" else "♡", style = MaterialTheme.typography.titleLarge)
-            }
-        }
-        selectedSource?.let { SourceTagRow(it) }
+    YanamixIconButton(
+        onClick = onToggleFavorite,
+        contentDescription = if (state.detail.isFavorite) "已收藏" else "收藏",
+    ) {
+        Text(text = if (state.detail.isFavorite) "♥" else "♡", style = MaterialTheme.typography.titleLarge)
     }
 }
 
