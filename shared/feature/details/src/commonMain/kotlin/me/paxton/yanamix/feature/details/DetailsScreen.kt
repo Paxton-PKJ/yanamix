@@ -50,6 +50,7 @@ import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
@@ -66,7 +67,7 @@ import me.paxton.yanamix.domain.media.SeasonSummary
 import me.paxton.yanamix.domain.playback.WatchStatus
 import me.paxton.yanamix.domain.settings.AppDisplayLanguage
 import me.paxton.yanamix.domain.settings.AppLanguageSettings
-import me.paxton.yanamix.ui.foundation.component.YanamixCard
+import me.paxton.yanamix.ui.foundation.component.YanamixActionSurface
 import me.paxton.yanamix.ui.foundation.component.YanamixDropdownMenu
 import me.paxton.yanamix.ui.foundation.component.YanamixDropdownMenuItem
 import me.paxton.yanamix.ui.foundation.component.YanamixIconButton
@@ -888,58 +889,71 @@ private fun CreditCard(
 ) {
     // 有完整 personRef 才可点击跳转人物页；否则保留展示但不可点击、不伪造跳转。
     val personRef = credit.personRef
-    YanamixCard(
-        onClick = personRef?.let { ref -> { onPersonClick(ref) } },
-        modifier = Modifier.width(120.dp),
+    YanamixActionSurface(
+        onClick = { personRef?.let { onPersonClick(it) } },
+        enabled = personRef != null,
+        contentDescription = credit.name,
+        color = MaterialTheme.colorScheme.surface,
+        contentPadding = PaddingValues(0.dp),
     ) {
-        Box(
-            modifier = Modifier
-                .width(120.dp)
-                .height(180.dp)
-                .clip(RoundedCornerShape(cornerRadiusM))
-                .background(MaterialTheme.colorScheme.surfaceVariant),
-            contentAlignment = Alignment.Center,
+        Column(
+            modifier = Modifier.width(120.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            val imageUrl = credit.image?.url
-            if (imageUrl != null) {
-                AsyncMediaImage(
-                    url = imageUrl,
-                    contentDescription = credit.name,
-                    modifier = Modifier.matchParentSize(),
-                    contentScale = ContentScale.Crop,
-                )
-            } else {
+            Box(
+                modifier = Modifier
+                    .width(120.dp)
+                    .height(180.dp)
+                    .clip(RoundedCornerShape(cornerRadiusM))
+                    .background(MaterialTheme.colorScheme.surfaceVariant),
+                contentAlignment = Alignment.Center,
+            ) {
+                val imageUrl = credit.image?.url
+                if (imageUrl != null) {
+                    AsyncMediaImage(
+                        url = imageUrl,
+                        contentDescription = credit.name,
+                        modifier = Modifier.matchParentSize(),
+                        contentScale = ContentScale.Crop,
+                    )
+                } else {
+                    Text(
+                        text = "无图",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+            Text(
+                text = credit.name,
+                style = MaterialTheme.typography.titleSmall,
+                textAlign = TextAlign.Center,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(top = spacingXS).fillMaxWidth(),
+            )
+            credit.role?.let { role ->
                 Text(
-                    text = "无图",
-                    style = MaterialTheme.typography.bodyMedium,
+                    text = role,
+                    style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.fillMaxWidth(),
                 )
             }
-        }
-        Text(
-            text = credit.name,
-            style = MaterialTheme.typography.bodyMedium,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.padding(top = spacingXS),
-        )
-        credit.role?.let { role ->
-            Text(
-                text = role,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
-        credit.category?.toCreditCategoryLabel(appDisplayLanguage)?.let { label ->
-            Text(
-                text = label,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
+            credit.category?.toCreditCategoryLabel(appDisplayLanguage)?.let { label ->
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
         }
     }
 }
