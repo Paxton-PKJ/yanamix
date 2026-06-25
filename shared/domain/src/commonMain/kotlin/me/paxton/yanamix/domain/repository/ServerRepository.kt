@@ -34,5 +34,7 @@ interface ServerRepository {
 
     suspend fun deleteServer(serverId: ServerId): DomainResult<Unit>
 
+    suspend fun reorderServers(serverIds: List<ServerId>): DomainResult<Unit>
+
     suspend fun updateServerCustomIcon(serverId: ServerId, icon: ServerCustomIcon?): DomainResult<Unit>
 }

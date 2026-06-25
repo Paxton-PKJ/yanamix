@@ -7,8 +7,11 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import me.paxton.yanamix.domain.error.DomainError
 import me.paxton.yanamix.domain.error.DomainResult
+import me.paxton.yanamix.domain.id.ServerId
 import me.paxton.yanamix.domain.repository.ServerLoginRequest
 import me.paxton.yanamix.domain.repository.ServerRepository
+import me.paxton.yanamix.domain.settings.AppDisplayLanguage
+import me.paxton.yanamix.domain.settings.AppLanguageSettings
 import me.paxton.yanamix.domain.server.ServerConnectionLine
 import me.paxton.yanamix.domain.server.ServerProfile
 
@@ -210,6 +213,31 @@ class ServerManagementStateHolder(
         }
     }
 
+    fun reorderServers(orderedServerIds: List<ServerId>) {
+        val previous = currentContent() ?: return
+        val currentServerIds = previous.servers.map { it.id }
+        if (orderedServerIds == currentServerIds) {
+            return
+        }
+        val serversById = previous.servers.associateBy { it.id }
+        if (orderedServerIds.size != currentServerIds.size || orderedServerIds.toSet() != currentServerIds.toSet()) {
+            _state.value = previous.copy(
+                message = serverOrderSaveFailedMessage(
+                    DomainError.Validation("Server order does not match current servers."),
+                ),
+            )
+            return
+        }
+        val nextServers = orderedServerIds.map { id -> serversById.getValue(id) }
+        _state.value = previous.copy(servers = nextServers, message = null)
+        scope.launch {
+            when (val result = serverRepo.reorderServers(orderedServerIds)) {
+                is DomainResult.Success -> Unit
+                is DomainResult.Failure -> applyReorderFailure(previous, orderedServerIds, result.error)
+            }
+        }
+    }
+
     private suspend fun load(message: String? = null) {
         val previous = currentContent()
         val iconPresentation = previous?.iconPresentation ?: readIconPresentation()
@@ -230,6 +258,20 @@ class ServerManagementStateHolder(
     }
 
     private fun currentContent(): ServerManagementUiState.Content? = _state.value as? ServerManagementUiState.Content
+
+    private fun applyReorderFailure(
+        previous: ServerManagementUiState.Content,
+        attemptedServerIds: List<ServerId>,
+        error: DomainError,
+    ) {
+        val latest = currentContent() ?: return
+        val message = serverOrderSaveFailedMessage(error)
+        _state.value = if (latest.servers.map { it.id } == attemptedServerIds) {
+            previous.copy(message = message)
+        } else {
+            latest.copy(message = message)
+        }
+    }
 }
 
 private fun ServerManagementUiState.Content?.displayModeOrDefault(): ServerDisplayMode =
@@ -241,4 +283,12 @@ private fun ServerManagementUiState.Content?.iconPresentationOrDefault(): Server
 private fun DomainError.toDisplayMessage(): String = when (this) {
     is DomainError.ExternalFailure -> cause?.takeIf { it.isNotBlank() }?.let { "$message $it" } ?: message
     else -> message
+}
+
+private fun serverOrderSaveFailedMessage(error: DomainError): String {
+    val detail = error.toDisplayMessage()
+    return when (AppLanguageSettings.lockedDisplayLanguage) {
+        AppDisplayLanguage.SimplifiedChinese -> "服务器顺序保存失败：$detail"
+        else -> "Failed to save server order: $detail"
+    }
 }

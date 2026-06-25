@@ -281,9 +281,10 @@ class FakeServerRepository(
 ) : ServerRepository {
     private var activeServerId: ServerId? = null
     private val customIcons = mutableMapOf<ServerId, ServerCustomIcon>()
+    private val serverOrder = fakeServers().map { it.id }.toMutableList()
 
     override suspend fun servers(): DomainResult<List<ServerProfile>> = when (scenario) {
-        FakeDataScenario.Normal -> DomainResult.Success(fakeServers().map { it.withCustomIcon() })
+        FakeDataScenario.Normal -> DomainResult.Success(orderedFakeServers().map { it.withCustomIcon() })
         FakeDataScenario.Empty -> DomainResult.Success(emptyList())
         FakeDataScenario.Error -> DomainResult.Failure(
             DomainError.ExternalFailure("Fake server load error")
@@ -350,12 +351,27 @@ class FakeServerRepository(
 
     override suspend fun deleteServer(serverId: ServerId): DomainResult<Unit> = DomainResult.Success(Unit)
 
+    override suspend fun reorderServers(serverIds: List<ServerId>): DomainResult<Unit> {
+        val availableIds = fakeServers().map { it.id }
+        if (serverIds.size != availableIds.size || serverIds.toSet() != availableIds.toSet()) {
+            return DomainResult.Failure(DomainError.Validation("Server order does not match saved servers."))
+        }
+        serverOrder.clear()
+        serverOrder.addAll(serverIds)
+        return DomainResult.Success(Unit)
+    }
+
     override suspend fun updateServerCustomIcon(serverId: ServerId, icon: ServerCustomIcon?): DomainResult<Unit> {
         if (fakeServers().none { it.id == serverId }) {
             return DomainResult.Failure(DomainError.NotFound("Server not found: ${serverId.value}"))
         }
         if (icon == null) customIcons.remove(serverId) else customIcons[serverId] = icon
         return DomainResult.Success(Unit)
+    }
+
+    private fun orderedFakeServers(): List<ServerProfile> {
+        val serversById = fakeServers().associateBy { it.id }
+        return serverOrder.mapNotNull { id -> serversById[id] }
     }
 
     private fun ServerProfile.withCustomIcon(): ServerProfile = copy(customIcon = customIcons[id])

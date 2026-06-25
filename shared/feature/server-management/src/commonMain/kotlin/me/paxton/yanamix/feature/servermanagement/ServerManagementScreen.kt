@@ -1,8 +1,14 @@
 package me.paxton.yanamix.feature.servermanagement
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.animateOffsetAsState
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
@@ -34,9 +40,11 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -44,17 +52,24 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.boundsInParent
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.zIndex
 import me.paxton.yanamix.domain.icon.ServerCustomIcon
+import me.paxton.yanamix.domain.id.ServerId
 import me.paxton.yanamix.domain.settings.AppDisplayLanguage
 import me.paxton.yanamix.domain.settings.AppLanguageSettings
 import me.paxton.yanamix.domain.server.ServerConnectionLine
@@ -78,6 +93,15 @@ import kotlin.time.Duration.Companion.milliseconds
 // Product requirement: short server-management loads should not flash a loading indicator
 // during tab switches. This only delays the visual spinner; data loading and errors remain unchanged.
 private val ServerManagementLoadingIndicatorDelay = 150.milliseconds
+private const val ServerCardDraggingScale = 1.08f
+private val ServerCardDraggingScaleAnimation = spring<Float>(
+    dampingRatio = Spring.DampingRatioMediumBouncy,
+    stiffness = Spring.StiffnessMediumLow,
+)
+private val ServerCardDraggingReturnAnimation = spring<Offset>(
+    dampingRatio = Spring.DampingRatioNoBouncy,
+    stiffness = Spring.StiffnessMediumLow,
+)
 
 @Composable
 fun ServerManagementScreen(
@@ -91,6 +115,7 @@ fun ServerManagementScreen(
     onDeleteServer: (ServerProfile) -> Unit,
     onDisplayModeChanged: (ServerDisplayMode) -> Unit,
     onIconPresentationChanged: (ServerIconPresentation) -> Unit,
+    onServerOrderChanged: (List<ServerId>) -> Unit,
     onManageIcons: () -> Unit,
     onPickServerIcon: (ServerProfile) -> Unit,
 ) {
@@ -119,6 +144,7 @@ fun ServerManagementScreen(
                 onDeleteServer = onDeleteServer,
                 onDisplayModeChanged = onDisplayModeChanged,
                 onIconPresentationChanged = onIconPresentationChanged,
+                onServerOrderChanged = onServerOrderChanged,
                 onManageIcons = onManageIcons,
                 onPickServerIcon = onPickServerIcon,
             )
@@ -142,6 +168,7 @@ private fun ServerListContent(
     onDeleteServer: (ServerProfile) -> Unit,
     onDisplayModeChanged: (ServerDisplayMode) -> Unit,
     onIconPresentationChanged: (ServerIconPresentation) -> Unit,
+    onServerOrderChanged: (List<ServerId>) -> Unit,
     onManageIcons: () -> Unit,
     onPickServerIcon: (ServerProfile) -> Unit,
 ) {
@@ -149,6 +176,52 @@ private fun ServerListContent(
     var showAddDialog by remember { mutableStateOf(false) }
     var deleteConfirmTarget by remember { mutableStateOf<ServerProfile?>(null) }
     val iconStrings = serverManagementIconStrings()
+    var orderedServers by remember { mutableStateOf(servers) }
+    var draggingServerId by remember { mutableStateOf<ServerId?>(null) }
+    var dragInitialServers by remember { mutableStateOf<List<ServerProfile>?>(null) }
+    var dragVisualCenter by remember { mutableStateOf<Offset?>(null) }
+    val cardBounds = remember { mutableStateMapOf<ServerId, Rect>() }
+
+    LaunchedEffect(servers) {
+        if (draggingServerId == null) {
+            orderedServers = servers
+        }
+    }
+
+    fun resetDrag() {
+        draggingServerId = null
+        dragInitialServers = null
+        dragVisualCenter = null
+    }
+
+    fun updateDrag(delta: Offset) {
+        val draggedId = draggingServerId ?: return
+        val currentCenter = dragVisualCenter ?: cardBounds[draggedId]?.center ?: return
+        val nextCenter = currentCenter + delta
+        dragVisualCenter = nextCenter
+        val fromIndex = orderedServers.indexOfFirst { it.id == draggedId }
+        val targetIndex = reorderTargetIndexForDrag(
+            displayMode = displayMode,
+            servers = orderedServers,
+            draggedId = draggedId,
+            itemBounds = cardBounds,
+            draggedCenter = nextCenter,
+        )
+        if (fromIndex >= 0 && targetIndex != null && fromIndex != targetIndex) {
+            orderedServers = orderedServers.moved(fromIndex, targetIndex)
+        }
+    }
+
+    fun finishDrag(commit: Boolean) {
+        val initialServers = dragInitialServers
+        val nextServers = orderedServers
+        if (!commit && initialServers != null) {
+            orderedServers = initialServers
+        } else if (commit && initialServers != null && nextServers.map { it.id } != initialServers.map { it.id }) {
+            onServerOrderChanged(nextServers.map { it.id })
+        }
+        resetDrag()
+    }
 
     Box(modifier = Modifier.fillMaxSize()) {
         // Main content area
@@ -193,9 +266,37 @@ private fun ServerListContent(
                 ServerDisplayMode.List -> {
                     LazyColumn(
                         verticalArrangement = Arrangement.spacedBy(8.dp),
-                        modifier = Modifier.padding(horizontal = 16.dp),
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(horizontal = 16.dp),
                     ) {
-                        items(servers, key = { it.id.value }) { server ->
+                        items(orderedServers, key = { it.id.value }) { server ->
+                            val isServerDragging = draggingServerId == server.id
+                            val currentBounds = cardBounds[server.id]
+                            val currentDragVisualCenter = dragVisualCenter
+                            val rawDragTranslation = if (
+                                isServerDragging &&
+                                currentDragVisualCenter != null &&
+                                currentBounds != null
+                            ) {
+                                currentDragVisualCenter - currentBounds.center
+                            } else {
+                                Offset.Zero
+                            }
+                            val dragTranslation by animateOffsetAsState(
+                                targetValue = rawDragTranslation,
+                                animationSpec = if (isServerDragging) {
+                                    snap()
+                                } else {
+                                    ServerCardDraggingReturnAnimation
+                                },
+                                label = "server-card-dragging-translation",
+                            )
+                            val draggingScale by animateFloatAsState(
+                                targetValue = if (isServerDragging) ServerCardDraggingScale else 1f,
+                                animationSpec = ServerCardDraggingScaleAnimation,
+                                label = "server-card-dragging-scale",
+                            )
                             ServerCardItem(
                                 server = server,
                                 onEdit = {
@@ -207,7 +308,25 @@ private fun ServerListContent(
                                 onPickServerIcon = { onPickServerIcon(server) },
                                 iconPresentation = iconPresentation,
                                 iconStrings = iconStrings,
-                                modifier = Modifier.animateItem(),
+                                modifier = Modifier
+                                    .animateItem()
+                                    .serverCardReorderModifier(
+                                        serverId = server.id,
+                                        isDragging = isServerDragging,
+                                        draggingScale = draggingScale,
+                                        dragTranslation = dragTranslation,
+                                        onBoundsChanged = { bounds -> cardBounds[server.id] = bounds },
+                                        onDragStart = {
+                                            cardBounds[server.id]?.let { bounds ->
+                                                draggingServerId = server.id
+                                                dragInitialServers = orderedServers
+                                                dragVisualCenter = bounds.center
+                                            }
+                                        },
+                                        onDrag = { delta -> updateDrag(delta) },
+                                        onDragEnd = { finishDrag(commit = true) },
+                                        onDragCancel = { finishDrag(commit = false) },
+                                    ),
                             )
                         }
                     }
@@ -220,7 +339,33 @@ private fun ServerListContent(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         modifier = Modifier.fillMaxSize(),
                     ) {
-                        items(servers, key = { it.id.value }) { server ->
+                        items(orderedServers, key = { it.id.value }) { server ->
+                            val isServerDragging = draggingServerId == server.id
+                            val currentBounds = cardBounds[server.id]
+                            val currentDragVisualCenter = dragVisualCenter
+                            val rawDragTranslation = if (
+                                isServerDragging &&
+                                currentDragVisualCenter != null &&
+                                currentBounds != null
+                            ) {
+                                currentDragVisualCenter - currentBounds.center
+                            } else {
+                                Offset.Zero
+                            }
+                            val dragTranslation by animateOffsetAsState(
+                                targetValue = rawDragTranslation,
+                                animationSpec = if (isServerDragging) {
+                                    snap()
+                                } else {
+                                    ServerCardDraggingReturnAnimation
+                                },
+                                label = "server-card-dragging-translation",
+                            )
+                            val draggingScale by animateFloatAsState(
+                                targetValue = if (isServerDragging) ServerCardDraggingScale else 1f,
+                                animationSpec = ServerCardDraggingScaleAnimation,
+                                label = "server-card-dragging-scale",
+                            )
                             ServerCardItem(
                                 server = server,
                                 onEdit = {
@@ -232,7 +377,25 @@ private fun ServerListContent(
                                 onPickServerIcon = { onPickServerIcon(server) },
                                 iconPresentation = iconPresentation,
                                 iconStrings = iconStrings,
-                                modifier = Modifier.animateItem(),
+                                modifier = Modifier
+                                    .animateItem()
+                                    .serverCardReorderModifier(
+                                        serverId = server.id,
+                                        isDragging = isServerDragging,
+                                        draggingScale = draggingScale,
+                                        dragTranslation = dragTranslation,
+                                        onBoundsChanged = { bounds -> cardBounds[server.id] = bounds },
+                                        onDragStart = {
+                                            cardBounds[server.id]?.let { bounds ->
+                                                draggingServerId = server.id
+                                                dragInitialServers = orderedServers
+                                                dragVisualCenter = bounds.center
+                                            }
+                                        },
+                                        onDrag = { delta -> updateDrag(delta) },
+                                        onDragEnd = { finishDrag(commit = true) },
+                                        onDragCancel = { finishDrag(commit = false) },
+                                    ),
                             )
                         }
                     }
@@ -538,6 +701,104 @@ private fun String.toLocalImageModel(): String = when {
     startsWith('/') -> "file://$this"
     else -> "file:///${replace('\\', '/')}"
 }
+
+private fun Modifier.serverCardReorderModifier(
+    serverId: ServerId,
+    isDragging: Boolean,
+    draggingScale: Float,
+    dragTranslation: Offset,
+    onBoundsChanged: (Rect) -> Unit,
+    onDragStart: () -> Unit,
+    onDrag: (Offset) -> Unit,
+    onDragEnd: () -> Unit,
+    onDragCancel: () -> Unit,
+): Modifier = this
+    .onGloballyPositioned { coordinates -> onBoundsChanged(coordinates.boundsInParent()) }
+    .then(
+        if (isDragging || draggingScale != 1f || dragTranslation != Offset.Zero) {
+            Modifier
+                .zIndex(1f)
+                .graphicsLayer {
+                    translationX = dragTranslation.x
+                    translationY = dragTranslation.y
+                    scaleX = draggingScale
+                    scaleY = draggingScale
+                }
+        } else {
+            Modifier
+        },
+    )
+    .pointerInput(serverId) {
+        detectDragGesturesAfterLongPress(
+            onDragStart = { onDragStart() },
+            onDragEnd = onDragEnd,
+            onDragCancel = onDragCancel,
+            onDrag = { change, dragAmount ->
+                change.consume()
+                onDrag(dragAmount)
+            },
+        )
+    }
+
+private fun reorderTargetIndexForDrag(
+    displayMode: ServerDisplayMode,
+    servers: List<ServerProfile>,
+    draggedId: ServerId,
+    itemBounds: Map<ServerId, Rect>,
+    draggedCenter: Offset,
+): Int? {
+    val fromIndex = servers.indexOfFirst { it.id == draggedId }
+    if (fromIndex < 0) {
+        return null
+    }
+    return servers.mapIndexedNotNull { index, server ->
+        if (server.id == draggedId || index == fromIndex) {
+            null
+        } else {
+            val bounds = itemBounds[server.id] ?: return@mapIndexedNotNull null
+            if (hasCrossedReorderTarget(displayMode, fromIndex, index, draggedCenter, bounds)) {
+                index to distanceSquared(draggedCenter, bounds.center)
+            } else {
+                null
+            }
+        }
+    }.minByOrNull { it.second }?.first
+}
+
+private fun hasCrossedReorderTarget(
+    displayMode: ServerDisplayMode,
+    fromIndex: Int,
+    targetIndex: Int,
+    draggedCenter: Offset,
+    targetBounds: Rect,
+): Boolean {
+    val targetCenter = targetBounds.center
+    return if (targetIndex > fromIndex) {
+        when (displayMode) {
+            ServerDisplayMode.List -> draggedCenter.y > targetCenter.y
+            ServerDisplayMode.Grid -> draggedCenter.y > targetCenter.y ||
+                (draggedCenter.y in targetBounds.top..targetBounds.bottom && draggedCenter.x > targetCenter.x)
+        }
+    } else {
+        when (displayMode) {
+            ServerDisplayMode.List -> draggedCenter.y < targetCenter.y
+            ServerDisplayMode.Grid -> draggedCenter.y < targetCenter.y ||
+                (draggedCenter.y in targetBounds.top..targetBounds.bottom && draggedCenter.x < targetCenter.x)
+        }
+    }
+}
+
+private fun distanceSquared(first: Offset, second: Offset): Float {
+    val dx = first.x - second.x
+    val dy = first.y - second.y
+    return dx * dx + dy * dy
+}
+
+private fun List<ServerProfile>.moved(fromIndex: Int, toIndex: Int): List<ServerProfile> =
+    toMutableList().apply {
+        val item = removeAt(fromIndex)
+        add(toIndex, item)
+    }
 
 private fun serverManagementIconStrings(): ServerManagementIconStrings =
     when (AppLanguageSettings.lockedDisplayLanguage) {

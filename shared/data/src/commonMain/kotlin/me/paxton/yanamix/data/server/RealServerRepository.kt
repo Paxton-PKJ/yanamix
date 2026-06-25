@@ -246,6 +246,20 @@ class RealServerRepository(
         DomainResult.Success(Unit)
     }
 
+    override suspend fun reorderServers(serverIds: List<ServerId>): DomainResult<Unit> = withStorageErrorMapping {
+        val records = readRecords()
+        val orderedIds = serverIds.map { it.value }
+        val existingIds = records.map { it.id }
+        if (orderedIds.size != existingIds.size || orderedIds.toSet() != existingIds.toSet()) {
+            return@withStorageErrorMapping DomainResult.Failure(
+                DomainError.Validation("Server order does not match saved servers."),
+            )
+        }
+        val recordsById = records.associateBy { it.id }
+        writeRecords(orderedIds.map { id -> recordsById.getValue(id) })
+        DomainResult.Success(Unit)
+    }
+
     override suspend fun updateServerCustomIcon(serverId: ServerId, icon: ServerCustomIcon?): DomainResult<Unit> =
         withStorageErrorMapping {
             val records = readRecords()

@@ -27,6 +27,7 @@ fun ServerManagementRoute(
         onDeleteServer = { server -> holder.deleteServer(server) },
         onDisplayModeChanged = { mode -> holder.setDisplayMode(mode) },
         onIconPresentationChanged = { presentation -> holder.setIconPresentation(presentation) },
+        onServerOrderChanged = { serverIds -> holder.reorderServers(serverIds) },
         onManageIcons = onManageIcons,
         onPickServerIcon = onPickServerIcon,
     )

@@ -13,6 +13,11 @@ Stage 8 当前有效计划是：在 `docs/architecture/01-navigation-map.md` 已
 
 如果后续为了 adaptive 体验确需改变导航契约，必须先更新 `docs/architecture/01-navigation-map.md`，并按影响范围判断是否需要 ADR；在文档完成前，不把该类变更混入普通 UI 重构任务。
 
+<!-- v1.68: 修复服务器卡片拖拽松手归位闪现，改为回归动画。 -->
+<!-- v1.67: 增强服务器卡片长按进入拖拽态的提示动画。 -->
+<!-- v1.66: 修复列表视图拖拽卡片移出已有卡片覆盖范围后不可见。 -->
+<!-- v1.65: 服务器卡片拖拽态增加放大提示，并在拖拽过程中实时预览重排。 -->
+<!-- v1.64: 服务器卡片在两种图标展示方式下支持长按拖拽排序，并持久化服务器顺序。 -->
 <!-- v1.63: 服务器卡片图标展示方式菜单合并为单项切换，并持久化显示模式，见下文 v1.63 执行留痕。 -->
 <!-- v1.62: 背景图标模式改为右下角贴边显示，见下文 v1.62 执行留痕。 -->
 <!-- v1.61: 修复服务器选择图标后服务器管理页未刷新，并调整左侧图标垂直居中，见下文 v1.61 执行留痕。 -->
@@ -37,6 +42,21 @@ Stage 8 当前有效计划是：在 `docs/architecture/01-navigation-map.md` 已
 
 <!-- v1.62: 调整背景图标位置。 -->
 服务器卡片背景图标模式下，水印图标显示在卡片右下角，图标区域穿过 `YanamixCard` 内容内边距并紧贴卡片右边缘和下边缘，不在边缘处保留空隙。
+
+<!-- v1.64: 补充服务器卡片长按拖拽排序。 -->
+服务器管理页服务器卡片在左侧图标模式和背景图标模式下均支持长按拖拽调整顺序；列表布局和网格布局共享同一服务器顺序，拖拽完成后的顺序写回服务器列表持久化存储，下一次应用启动或重新读取服务器列表时继续使用用户调整后的顺序。该交互只改变服务器列表排序，不改变 `ServerProfile` 字段、服务器自定义图标保存格式、图标包缓存语义或导航契约。
+
+<!-- v1.65: 补充拖拽态视觉反馈与实时预览重排。 -->
+服务器卡片进入长按拖拽态后应略微放大，作为进入拖拽状态的视觉提示；拖拽过程中卡片跨过最近目标卡片中心时，列表 / 网格立即在本地预览新的卡片顺序并让其他卡片实时让位。拖拽松手后只提交最终顺序并执行一次持久化写入，避免拖动过程中反复写设置存储。该变更只调整服务器管理页拖拽视觉和拖拽中本地预览排序，不改变服务器顺序持久化契约。
+
+<!-- v1.66: 修复列表拖拽可见范围。 -->
+列表视图的拖拽承载区域必须填满服务器管理页剩余内容区域，避免服务器数量较少时 `LazyColumn` 只包住已有卡片高度，导致拖拽卡片移动到当前页面空白区域后被列表自身边界裁剪不可见。该修复只调整列表视图容器尺寸，不改变排序提交时机、服务器顺序持久化契约或网格视图行为。
+
+<!-- v1.67: 增强拖拽进入态提示动画。 -->
+服务器卡片长按进入拖拽态时的放大提示需要比 v1.65 更明显：进入拖拽态后使用更高的卡片缩放幅度，并通过缩放动画表达已进入拖拽状态；拖拽过程中的实时预览排序、拖拽结束提交一次最终顺序、服务器顺序持久化契约和两种图标展示方式保持不变。
+
+<!-- v1.68: 修复拖拽松手归位闪现。 -->
+服务器卡片拖拽松手后不应瞬间清除拖拽位移导致卡片闪现归位，而应从松手位置通过位移动画回到最终卡片槽位；拖拽过程中仍必须即时跟随指针并实时预览重排，拖拽结束仍只提交一次最终顺序，服务器顺序持久化契约和图标展示方式保持不变。
 
 完成后应满足：
 
@@ -1822,6 +1842,145 @@ $env:PATH = "$env:JAVA_HOME\bin;$env:PATH"
 
 - server screen：`shared/feature/server-management/src/commonMain/kotlin/me/paxton/yanamix/feature/servermanagement/ServerManagementScreen.kt`
 
+<!-- v1.68: 记录服务器卡片拖拽松手归位动画。 -->
+##### v1.68（2026-06-26）
+
+状态：服务器卡片拖拽松手后已改为通过位移动画回到最终卡片槽位。本次为小变更，只调整服务器管理页拖拽释放视觉反馈，不改变拖拽排序算法、拖拽中实时预览排序、`ServerRepository.reorderServers(serverIds)` 持久化契约、服务器 profile 字段、图标包缓存语义或导航契约。
+
+已完成范围：
+
+- 拖拽位移从直接由 `graphicsLayer` 读取当前拖拽中心改为由 `animateOffsetAsState` 管理。
+- 拖拽过程中位移动画使用 `snap()`，保持卡片即时跟随指针。
+- 松手或取消拖拽后，位移通过 spring 动画回到 `Offset.Zero`，避免立即清空拖拽位移导致卡片闪现归位。
+- 缩放提示动画、列表 / 网格实时预览重排和拖拽结束只提交最终顺序的行为保持不变。
+- 本次未新增无依据的固定超时、长度上限、条数上限、重试上限、截断、降级或静默回退逻辑；spring 和 snap 仅属于 UI 呈现动画参数。
+
+验证：
+
+- Windows Gradle 命令：
+  ```powershell
+  .\gradlew.bat :shared:feature:server-management:allTests :shared:data:allTests
+  .\gradlew.bat :app:android-mobile:compileDebugKotlin :app:android-tv:compileDebugKotlin :app:desktop:compileKotlin
+  ```
+- 结果：均 `BUILD SUCCESSFUL`。
+- 过程记录：首次测试编译暴露 `dragVisualCenter` delegated state 无法 smart cast 的 Kotlin 编译错误，已改为先保存局部 `currentDragVisualCenter` 后重新验证通过。
+
+证据：
+
+- server screen：`shared/feature/server-management/src/commonMain/kotlin/me/paxton/yanamix/feature/servermanagement/ServerManagementScreen.kt`
+- Stage Plan：`docs/stages/stage-8-ui-navigation-plan.md`
+
+<!-- v1.67: 记录服务器卡片拖拽进入态提示动画增强。 -->
+##### v1.67（2026-06-26）
+
+状态：服务器卡片长按进入拖拽状态的提示动画已增强。本次为小变更，只调整服务器管理页拖拽视觉反馈，不改变拖拽排序算法、实时预览排序、`ServerRepository.reorderServers(serverIds)` 持久化契约、服务器 profile 字段、图标包缓存语义或导航契约。
+
+已完成范围：
+
+- 拖拽态卡片缩放幅度从 `1.03f` 提高到 `1.08f`，长按进入拖拽状态时反馈更明显。
+- 列表视图和网格视图的服务器卡片均接入同一缩放动画；两种图标展示方式继续共用 `ServerCardItem`，因此提示动画一致。
+- 拖拽中的位移跟随、跨目标中心实时预览重排、拖拽结束只提交最终顺序的行为保持不变。
+- 本次未新增无依据的固定超时、长度上限、条数上限、重试上限、截断、降级或静默回退逻辑；缩放幅度和 spring 动画仅属于 UI 呈现参数。
+
+验证：
+
+- Windows Gradle 命令：
+  ```powershell
+  .\gradlew.bat :shared:feature:server-management:allTests :shared:data:allTests
+  .\gradlew.bat :app:android-mobile:compileDebugKotlin :app:android-tv:compileDebugKotlin :app:desktop:compileKotlin
+  ```
+- 结果：均 `BUILD SUCCESSFUL`。
+
+证据：
+
+- server screen：`shared/feature/server-management/src/commonMain/kotlin/me/paxton/yanamix/feature/servermanagement/ServerManagementScreen.kt`
+- Stage Plan：`docs/stages/stage-8-ui-navigation-plan.md`
+
+<!-- v1.66: 记录列表视图拖拽可见范围修复。 -->
+##### v1.66（2026-06-26）
+
+状态：列表视图拖拽卡片移出已有卡片覆盖范围后不可见的问题已修复。本次为小变更，只调整服务器管理页列表视图承载区域尺寸，不改变拖拽排序提交时机、`ServerRepository.reorderServers(serverIds)` 持久化契约、服务器 profile 字段、图标包缓存语义或网格视图行为。
+
+已完成范围：
+
+- 列表视图 `LazyColumn` 改为填满服务器管理页剩余内容区域，避免服务器数量较少时列表只包住已有卡片高度。
+- 拖拽卡片继续使用既有图层位移和实时预览排序逻辑；移动到当前页面空白区域时不再被列表自身边界裁剪为不可见。
+- 网格视图原本已填满承载区域，本次未调整网格分支。
+- 本次未新增无依据的固定超时、长度上限、条数上限、重试上限、截断、降级或静默回退逻辑。
+
+验证：
+
+- Windows Gradle 命令：
+  ```powershell
+  .\gradlew.bat :shared:feature:server-management:allTests :shared:data:allTests
+  .\gradlew.bat :app:android-mobile:compileDebugKotlin :app:android-tv:compileDebugKotlin :app:desktop:compileKotlin
+  ```
+- 结果：均 `BUILD SUCCESSFUL`。
+
+证据：
+
+- server screen：`shared/feature/server-management/src/commonMain/kotlin/me/paxton/yanamix/feature/servermanagement/ServerManagementScreen.kt`
+- Stage Plan：`docs/stages/stage-8-ui-navigation-plan.md`
+
+<!-- v1.65: 记录服务器卡片拖拽视觉反馈与实时预览重排。 -->
+##### v1.65（2026-06-26）
+
+状态：服务器卡片进入拖拽态后已增加轻微放大提示，拖拽过程中已改为本地实时预览重排。本次为小变更，只调整服务器管理页拖拽视觉和拖拽中预览排序，不改变 `ServerRepository.reorderServers(serverIds)` 持久化契约、服务器 profile 字段、图标包缓存语义或导航契约。
+
+已完成范围：
+
+- 拖拽态卡片使用图层位移跟随指针，并将卡片轻微放大，提示用户已进入拖拽状态。
+- 拖拽中以卡片视觉中心判断是否跨过目标卡片中心；跨过后立即更新本地 `orderedServers`，让列表 / 网格中的其他卡片实时让位。
+- 拖拽取消时恢复拖拽前本地顺序；拖拽结束时只提交最终顺序并执行一次 `onServerOrderChanged`，避免拖动过程中反复写设置存储。
+- 列表视图按 y 轴中心判断重排；网格视图按 y 轴和同一行 x 轴中心判断重排，继续共享同一服务器顺序。
+- 本次未新增无依据的固定超时、长度上限、条数上限、重试上限、截断、降级或静默回退逻辑。
+
+验证：
+
+- Windows Gradle 命令：
+  ```powershell
+  .\gradlew.bat :shared:feature:server-management:allTests :shared:data:allTests
+  .\gradlew.bat :app:android-mobile:compileDebugKotlin :app:android-tv:compileDebugKotlin :app:desktop:compileKotlin
+  ```
+- 结果：均 `BUILD SUCCESSFUL`。
+
+证据：
+
+- server screen：`shared/feature/server-management/src/commonMain/kotlin/me/paxton/yanamix/feature/servermanagement/ServerManagementScreen.kt`
+- Stage Plan：`docs/stages/stage-8-ui-navigation-plan.md`
+
+<!-- v1.64: 记录服务器卡片长按拖拽排序与顺序持久化。 -->
+##### v1.64（2026-06-26）
+
+状态：服务器管理页服务器卡片已支持长按拖拽排序，并将排序结果持久化到服务器列表存储顺序。本次为小变更，只调整服务器管理页排序交互、`ServerRepository` 服务器列表顺序写回能力和相关测试，不改变服务器 profile 字段、图标包缓存语义、`IconManagementRoute(mode)` 或导航契约。
+
+已完成范围：
+
+- 服务器管理页列表布局和网格布局均接入长按拖拽：拖动中的卡片跟随指针偏移，松手后按最近目标卡片调整顺序。
+- 左侧图标模式和背景图标模式共用同一个 `ServerCardItem`，因此两种图标展示方式均具备同一拖拽排序能力。
+- `ServerRepository` 新增 `reorderServers(serverIds)`；`RealServerRepository` 按给定 server id 顺序重写 `emby.servers` 记录顺序，`servers()` 下一次读取即返回用户排序后的顺序。
+- `FakeServerRepository` 与 server-management 测试 stub 同步实现排序契约。
+- `ServerManagementStateHolder.reorderServers` 在拖拽提交后立即更新 UI 顺序，并在持久化失败时按 `AppLanguageSettings.lockedDisplayLanguage` 分支显示失败提示、恢复当前持久化顺序对应的 UI 状态。
+- 新增 `ServerManagementStateHolderTest.reorderServersUpdatesUiAndPersistsOrder` 和 `RealServerRepositoryTest.reorderServersPersistsListOrder` 覆盖状态更新与真实存储顺序恢复。
+- 本次未新增无依据的固定超时、长度上限、条数上限、重试上限、截断、降级或静默回退逻辑。
+
+验证：
+
+- Windows Gradle 命令：
+  ```powershell
+  .\gradlew.bat :shared:feature:server-management:allTests :shared:data:allTests
+  .\gradlew.bat :app:android-mobile:compileDebugKotlin :app:android-tv:compileDebugKotlin :app:desktop:compileKotlin
+  ```
+- 结果：均 `BUILD SUCCESSFUL`。
+
+证据：
+
+- server repository contract：`shared/domain/src/commonMain/kotlin/me/paxton/yanamix/domain/repository/ServerRepository.kt`
+- real server repository：`shared/data/src/commonMain/kotlin/me/paxton/yanamix/data/server/RealServerRepository.kt`
+- server state holder：`shared/feature/server-management/src/commonMain/kotlin/me/paxton/yanamix/feature/servermanagement/ServerManagementStateHolder.kt`
+- server screen：`shared/feature/server-management/src/commonMain/kotlin/me/paxton/yanamix/feature/servermanagement/ServerManagementScreen.kt`
+- tests：`shared/feature/server-management/src/commonTest/kotlin/me/paxton/yanamix/feature/servermanagement/ServerManagementStateHolderTest.kt`、`shared/data/src/commonTest/kotlin/me/paxton/yanamix/data/server/RealServerRepositoryTest.kt`
+
 <!-- v1.63: 记录服务器卡片图标展示方式菜单合并与持久化。 -->
 ##### v1.63（2026-06-26）
 
@@ -1947,6 +2106,11 @@ $env:PATH = "${env:JAVA_HOME}\bin;$env:PATH"
 
 | Date | Version | Change | Reason |
 |---|---|---|---|
+| 2026-06-26 | v1.68 | 修复服务器卡片拖拽松手归位闪现，改为回归动画 | 用户反馈拖拽松手时归位不应闪现，而应有回归动画过程；该变更只调整服务器管理页拖拽释放视觉反馈，不改变排序或持久化契约 |
+| 2026-06-26 | v1.67 | 增强服务器卡片长按进入拖拽态的提示动画 | 用户反馈长按进入拖拽状态的提示动画还应更明显；该变更只调整服务器管理页拖拽视觉反馈，不改变排序或持久化契约 |
+| 2026-06-26 | v1.66 | 修复列表视图拖拽卡片移出已有卡片覆盖范围后不可见 | 用户反馈列表视图拖动重排时卡片只能在已有卡片覆盖范围内可见；根因为列表容器未填满剩余页面导致拖拽图层被自身边界裁剪 |
+| 2026-06-26 | v1.65 | 服务器卡片拖拽态增加轻微放大提示，并在拖拽过程中实时预览重排 | 用户要求进入拖拽时卡片略微放大，拖拽过程中实时调整卡片位置；该变更只影响服务器管理页拖拽视觉和本地预览排序 |
+| 2026-06-26 | v1.64 | 服务器管理页服务器卡片在两种图标展示方式下支持长按拖拽排序，并持久化服务器顺序 | 用户要求服务器卡片两种显示模式均可长按拖拽调整顺序；该变更只影响服务器管理页排序交互和服务器列表持久化顺序 |
 | 2026-06-26 | v1.63 | 服务器管理页图标展示方式菜单合并为单项反向切换，并要求持久化显示模式 | 用户要求右上角菜单不要同时显示两种图标展示选项，且应用重启后保留上次选择；该变更只影响服务器管理页 UI 偏好 |
 | 2026-06-25 | v1.62 | 服务器卡片背景图标模式改为右下角贴边显示 | 用户要求背景模式在右下角显示，且图标紧贴卡片边缘不能留有空隙；本次只调整服务器管理页卡片视觉，见 v1.62 执行留痕 |
 | 2026-06-25 | v1.61 | 修复服务器图标选择后服务器管理页未刷新导致图标偶发不显示，并将左侧图标模式改为卡片 y 轴居中 | 用户反馈设置服务器图标后概率无效、左侧图标需垂直居中；根因为 app-shell 选择完成后只返回未刷新长期持有的服务器管理状态；见 v1.61 执行留痕 |

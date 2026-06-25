@@ -103,6 +103,31 @@ class RealServerRepositoryTest {
     }
 
     @Test
+    fun reorderServersPersistsListOrder() = runTest {
+        val tokenStore = MemoryTokenStore()
+        val settingsStore = MemorySettingsStore()
+        val datasource = FakeAuthDatasource()
+        val repository = RealServerRepository(datasource, settingsStore, tokenStore)
+        val first = assertIs<DomainResult.Success<me.paxton.yanamix.domain.server.AuthenticatedUser>>(
+            repository.login(ServerLoginRequest("https://first.example.test", "demo", "secret", serverName = "First")),
+        ).value.server
+        val second = assertIs<DomainResult.Success<me.paxton.yanamix.domain.server.AuthenticatedUser>>(
+            repository.login(ServerLoginRequest("https://second.example.test", "demo", "secret", serverName = "Second")),
+        ).value.server
+        val third = assertIs<DomainResult.Success<me.paxton.yanamix.domain.server.AuthenticatedUser>>(
+            repository.login(ServerLoginRequest("https://third.example.test", "demo", "secret", serverName = "Third")),
+        ).value.server
+
+        assertIs<DomainResult.Success<Unit>>(repository.reorderServers(listOf(third.id, first.id, second.id)))
+
+        val servers = assertIs<DomainResult.Success<List<me.paxton.yanamix.domain.server.ServerProfile>>>(repository.servers())
+        assertEquals(listOf(third.id, first.id, second.id), servers.value.map { it.id })
+        val restored = RealServerRepository(datasource, settingsStore, tokenStore)
+        val restoredServers = assertIs<DomainResult.Success<List<me.paxton.yanamix.domain.server.ServerProfile>>>(restored.servers())
+        assertEquals(listOf("Third", "First", "Second"), restoredServers.value.map { it.name })
+    }
+
+    @Test
     fun logoutClearsTokenAndCurrentUser() = runTest {
         val tokenStore = MemoryTokenStore()
         val settingsStore = MemorySettingsStore()

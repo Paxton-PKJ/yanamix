@@ -13,6 +13,7 @@ import me.paxton.yanamix.domain.repository.ServerLoginRequest
 import me.paxton.yanamix.domain.repository.ServerRepository
 import me.paxton.yanamix.domain.server.AuthenticatedUser
 import me.paxton.yanamix.domain.server.ServerProfile
+import me.paxton.yanamix.domain.server.ServerType
 
 class ServerManagementStateHolderTest {
     @Test
@@ -56,8 +57,44 @@ class ServerManagementStateHolderTest {
         )
     }
 
-    private class MemoryServerRepository : ServerRepository {
-        override suspend fun servers(): DomainResult<List<ServerProfile>> = DomainResult.Success(emptyList())
+    @Test
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun reorderServersUpdatesUiAndPersistsOrder() = runTest {
+        val first = server("s1", "第一台")
+        val second = server("s2", "第二台")
+        val third = server("s3", "第三台")
+        val serverRepository = MemoryServerRepository(listOf(first, second, third))
+        val holder = ServerManagementStateHolder(
+            serverRepo = serverRepository,
+            scope = this,
+            readIconPresentation = { ServerIconPresentation.Leading },
+            writeIconPresentation = {},
+        )
+        advanceUntilIdle()
+
+        holder.reorderServers(listOf(third.id, first.id, second.id))
+        advanceUntilIdle()
+
+        val content = assertIs<ServerManagementUiState.Content>(holder.state.value)
+        assertEquals(listOf(third.id, first.id, second.id), content.servers.map { it.id })
+        assertEquals(listOf(third.id, first.id, second.id), serverRepository.persistedOrder)
+    }
+
+    private fun server(id: String, name: String): ServerProfile = ServerProfile(
+        id = ServerId(id),
+        name = name,
+        baseUrl = "https://$id.example.test",
+        type = ServerType.Emby,
+    )
+
+    private class MemoryServerRepository(
+        initialServers: List<ServerProfile> = emptyList(),
+    ) : ServerRepository {
+        private var storedServers = initialServers
+        var persistedOrder: List<ServerId> = initialServers.map { it.id }
+            private set
+
+        override suspend fun servers(): DomainResult<List<ServerProfile>> = DomainResult.Success(storedServers)
 
         override suspend fun server(id: ServerId): DomainResult<ServerProfile> = unsupported()
 
@@ -74,6 +111,13 @@ class ServerManagementStateHolderTest {
         override suspend fun logout(serverId: ServerId): DomainResult<Unit> = unsupported()
 
         override suspend fun deleteServer(serverId: ServerId): DomainResult<Unit> = unsupported()
+
+        override suspend fun reorderServers(serverIds: List<ServerId>): DomainResult<Unit> {
+            val serversById = storedServers.associateBy { it.id }
+            storedServers = serverIds.map { id -> serversById.getValue(id) }
+            persistedOrder = serverIds
+            return DomainResult.Success(Unit)
+        }
 
         override suspend fun updateServerCustomIcon(
             serverId: ServerId,
