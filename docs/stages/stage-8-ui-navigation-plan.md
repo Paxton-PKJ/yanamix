@@ -13,6 +13,30 @@ Stage 8 当前有效计划是：在 `docs/architecture/01-navigation-map.md` 已
 
 如果后续为了 adaptive 体验确需改变导航契约，必须先更新 `docs/architecture/01-navigation-map.md`，并按影响范围判断是否需要 ADR；在文档完成前，不把该类变更混入普通 UI 重构任务。
 
+<!-- v1.62: 背景图标模式改为右下角贴边显示，见下文 v1.62 执行留痕。 -->
+<!-- v1.61: 修复服务器选择图标后服务器管理页未刷新，并调整左侧图标垂直居中，见下文 v1.61 执行留痕。 -->
+<!-- v1.60: 补充服务器卡片自定义图标展示方式切换，见下文 v1.60 执行留痕。 -->
+<!-- v1.59: 调整图标管理卡片和标签条视觉，见下文 v1.59 执行留痕。 -->
+<!-- v1.58: 修订图标管理标签页样式与缓存语义，见 ADR-0026 修订和下文 v1.58 执行留痕。 -->
+<!-- v1.57: 校准图标管理页面交互与导入修复，见下文 v1.57 执行留痕。 -->
+<!-- v1.56: 新增服务器图标管理 push 页面与本地图标包缓存能力，见 ADR-0026。 -->
+服务器管理页在 Stage 8 追加图标管理能力：服务器管理页右上角可进入图标管理页管理图标包；服务器卡片选项可进入同一页面的选择模式，为目标服务器设置自定义图标。图标包通过来源 URL 导入/更新；已废弃 / Superseded：导入与更新时缓存包内所有图标到本地。当前有效方案：导入/更新只等待 JSON 元数据完成并立即展示卡片，图标图片按当前窗口可见顺序优先写入本地缓存；服务器保存图标包图标引用与当前本地缓存文件路径。该变更新增 `IconManagementRoute(mode)` push 页面，不改变顶层目的地集合，不接入 Stage 7 下载/离线体系。
+
+<!-- v1.57: 校准图标管理页导入入口、搜索语义与 GitHub 文件页导入。 -->
+图标管理页的图标包导入只通过页面右上角选项进入，不在搜索框旁放置独立导入按钮；搜索框只过滤当前选中图标包内的图标名称，不过滤图标包标签条。导入图标包链接支持常见 GitHub 文件页链接归一化为 raw 内容链接，并用仓储测试覆盖导入后落库与本地图标缓存。
+
+<!-- v1.59: 调整图标管理展示视觉。 -->
+图标管理页当前视觉要求：图标卡片为小型纵向卡片，图标统一放在正方形区域内渲染；非正方形图标保持原比例等比缩放，不裁剪；图标包标签条使用横向滚动的下划线式标签，选中项以主色文字和底部指示条表达。
+
+<!-- v1.60: 补充服务器卡片图标展示方式。 -->
+服务器管理页右上角选项提供服务器卡片自定义图标展示方式切换：左侧图标模式直接在服务器卡片左侧显示已配置图标；已废弃 / Superseded：背景图标模式将已配置图标放在卡片左下角。当前有效方案：背景图标模式将已配置图标按低透明度、提亮处理后放在卡片右下角，图标区域贴住卡片右边缘和下边缘并裁切为水印式图形。该切换只影响服务器管理页卡片视觉，不改变服务器自定义图标保存格式、图标包缓存语义或导航契约。
+
+<!-- v1.61: 修复服务器图标选择后的列表刷新与左侧图标对齐。 -->
+服务器卡片从图标管理页选择图标成功后，app-shell 必须刷新长期持有的 `ServerManagementStateHolder` 再返回服务器管理页，确保服务器列表读取到刚写入的 `ServerProfile.customIcon`；左侧图标模式下图标按服务器卡片 y 轴居中显示。
+
+<!-- v1.62: 调整背景图标位置。 -->
+服务器卡片背景图标模式下，水印图标显示在卡片右下角，图标区域穿过 `YanamixCard` 内容内边距并紧贴卡片右边缘和下边缘，不在边缘处保留空隙。
+
 完成后应满足：
 
 - 所有可交互 Material3 组件、可点击行为和媒体横排/列表都经过 Yanamix 自有封装层，业务 feature 不再散落裸 `Button`、`Card`、`Surface`、`.clickable {}`、`LazyRow` 等调用点。
@@ -1629,6 +1653,210 @@ $env:PATH = "$env:JAVA_HOME\bin;$env:PATH"
 - server screen：`shared/feature/server-management/src/commonMain/kotlin/me/paxton/yanamix/feature/servermanagement/ServerManagementScreen.kt`（`Modifier.lockGrownHeight()` 及其在必填 / 普通输入框上的应用）
 - fix report：`docs/fix-reports/stage-8-server-dialog-connection-lines.md`
 
+<!-- v1.56: 记录服务器图标管理页面、本地图标包缓存与服务器自定义图标实现结果。 -->
+##### v1.56（2026-06-25）
+
+状态：服务器图标管理与服务器自定义图标入口已完成。该变更按 ADR-0026 作为 Stage 8 中变更落地：新增 `IconManagementRoute(mode)` push 页面，不改变 `ServerManagement` / `Library` / `Search` / `Settings` 顶层目的地，不接入 Stage 7 下载 / 离线体系。
+
+已完成范围：
+
+- 新增 `shared:feature:icon-management`，同一页面支持 `ManageOnly` 与 `PickForServer` 两种模式；从服务器管理页右上角进入时，点击图标卡片无动作；从服务器卡片“自定义图标”进入时，点击图标卡片写回目标服务器图标并返回。
+- 服务器管理页右上角选项新增“图标管理”，服务器卡片选项新增“自定义图标”；新增 UI 文案按 `AppLanguageSettings.lockedDisplayLanguage` 分支。
+- 图标管理页提供搜索框、图标包横向单选标签条、图标包更新 / 删除选项、顶部添加图标包 / 更新所有图标包选项，以及图标卡片网格展示。
+- 新增 `IconPackRepository` 与 `RealIconPackRepository`，支持按图标包链接导入、更新单个图标包、更新全部、删除图标包和本地图标缓存；图标包身份按来源 URL 归一化。
+- `ServerProfile` 增加可选 `ServerCustomIcon`，`ServerRepository` / `RealServerRepository` 增加服务器自定义图标写回与持久化；删除被服务器使用的图标包时会清理对应服务器图标引用。
+- 图标包仓储层新增错误文案按 `AppLanguageSettings.lockedDisplayLanguage` 分支，避免本轮新增的用户可见错误提示硬编码单一语言。
+- 修复 `DataModuleTest` 对 `dataRealServerModule` 绑定的陈旧断言，补齐 commonTest 侧 `PlatformServices` fake，并将断言更新为当前真实绑定 `CachingMediaRepository`。
+- 本次未新增无依据的固定超时、长度上限、条数上限、重试上限、截断、降级或静默回退逻辑；导入 / 更新失败会暴露真实错误，更新现有图标包失败时不覆盖旧包。
+
+验证：
+
+- Windows Gradle 命令：
+  ```powershell
+  .\gradlew.bat :shared:data:allTests :shared:feature:icon-management:allTests :shared:feature:server-management:allTests :shared:app-shell:allTests
+  .\gradlew.bat :app:android-mobile:compileDebugKotlin :app:android-tv:compileDebugKotlin :app:desktop:compileKotlin
+  ```
+- 结果：均 `BUILD SUCCESSFUL`。
+
+证据：
+
+- ADR：`docs/adr/0026-stage-8-server-icon-management.md`
+- 导航地图：`docs/architecture/01-navigation-map.md`
+- icon feature：`shared/feature/icon-management/src/commonMain/kotlin/me/paxton/yanamix/feature/iconmanagement/`
+- icon data：`shared/data/src/commonMain/kotlin/me/paxton/yanamix/data/icon/RealIconPackRepository.kt`
+- server persistence：`shared/data/src/commonMain/kotlin/me/paxton/yanamix/data/server/RealServerRepository.kt`
+- server screen：`shared/feature/server-management/src/commonMain/kotlin/me/paxton/yanamix/feature/servermanagement/ServerManagementScreen.kt`
+
+<!-- v1.57: 记录图标管理页面交互校准与导入修复。 -->
+##### v1.57（2026-06-25）
+
+状态：图标管理页面交互校准与导入修复已完成。本次为小变更，不改变路由集合、模块边界或 ADR-0026 决策，仅修正实现与需求 / ADR 之间的偏差。
+
+已完成范围：
+
+- 移除图标管理页面内独立的"导入图标包"按钮，导入入口统一收敛到右上角选项菜单（添加图标包）。
+- 搜索框语义从"按图标包名称过滤图标包列表"改为"按图标名称过滤当前选中图标包内的图标"，搜索框标签同步更新为"搜索图标名称"。
+- 修复导入功能无效：`RealIconPackRepository.normalizeSourceUrl` 新增 GitHub 文件页链接（`github.com/owner/repo/blob/branch/path`）到 raw 链接（`raw.githubusercontent.com/owner/repo/branch/path`）的规范化，用户粘贴 GitHub 网页链接时不再把 HTML 当 JSON 解析失败。
+- 导入成功后自动选中新导入的图标包，避免用户认为"没有变化"。
+- 新增 `RealIconPackRepositoryTest` 回归测试，用 Ktor MockEngine 验证 GitHub blob 链接导入后图标包落库且图标字节缓存到本地。
+- 本次未新增无依据的固定超时、长度上限、条数上限、重试上限、截断、降级或静默回退逻辑。
+
+验证：
+
+- Windows Gradle 命令：
+  ```powershell
+  .\gradlew.bat :shared:data:allTests :shared:feature:icon-management:allTests :shared:feature:server-management:allTests :shared:app-shell:allTests
+  .\gradlew.bat :app:android-mobile:compileDebugKotlin :app:android-tv:compileDebugKotlin :app:desktop:compileKotlin
+  ```
+- 结果：均 `BUILD SUCCESSFUL`。
+
+证据：
+
+- icon feature：`shared/feature/icon-management/src/commonMain/kotlin/me/paxton/yanamix/feature/iconmanagement/IconManagementScreen.kt`
+- icon data：`shared/data/src/commonMain/kotlin/me/paxton/yanamix/data/icon/RealIconPackRepository.kt`
+- icon test：`shared/data/src/commonTest/kotlin/me/paxton/yanamix/data/icon/RealIconPackRepositoryTest.kt`
+<!-- v1.58: 记录图标管理标签页样式与可视区优先缓存修订。 -->
+##### v1.58（2026-06-25）
+
+状态：图标管理标签页样式与导入 / 缓存语义修订已完成。该变更修订 ADR-0026 的图标缓存契约：导入 / 更新只等待 JSON 元数据，不再等待全部图标图片下载；图标图片按当前窗口可见顺序优先缓存到本地。
+
+已完成范围：
+
+- 图标包切换器从分段按钮改为类似浏览器标签页的横向标签条；每个标签固定宽度，标签过多时横向滚动，每个标签内保留更新 / 删除选项按钮。
+- 图标包链接导入成功后，JSON 元数据落库即展示图标卡片；未缓存图标先使用远程图片 URL 展示，不继续用全屏“正在导入”遮罩等待图片缓存。
+- `IconPackRepository.cacheIcons(packId, iconNames)` 支持按调用方传入顺序缓存图标；图标管理页通过 `LazyGridState.layoutInfo.visibleItemsInfo` 按实时可见卡片顺序触发缓存。
+- 服务器选择未缓存图标时，`setServerIcon` 会先缓存该单个图标，再保存服务器自定义图标引用和本地路径。
+- `RealIconPackRepositoryTest` 改为验证导入阶段只请求 JSON，随后 `cacheIcons` 按 `second`、`first` 的可视顺序请求图片并写入本地缓存。
+- 本次未新增无依据的固定超时、长度上限、条数上限、重试上限、截断、降级或静默回退逻辑；固定标签宽度只是 UI 尺寸约束，不限制图标包数量。
+
+验证：
+
+- Windows Gradle 命令：
+  ```powershell
+  .\gradlew.bat :shared:data:allTests :shared:feature:icon-management:allTests
+  ```
+- 结果：`BUILD SUCCESSFUL`。
+
+证据：
+
+- ADR：`docs/adr/0026-stage-8-server-icon-management.md`
+- icon feature：`shared/feature/icon-management/src/commonMain/kotlin/me/paxton/yanamix/feature/iconmanagement/IconManagementScreen.kt`
+- icon state holder：`shared/feature/icon-management/src/commonMain/kotlin/me/paxton/yanamix/feature/iconmanagement/IconManagementStateHolder.kt`
+- icon data：`shared/data/src/commonMain/kotlin/me/paxton/yanamix/data/icon/RealIconPackRepository.kt`
+- icon test：`shared/data/src/commonTest/kotlin/me/paxton/yanamix/data/icon/RealIconPackRepositoryTest.kt`
+
+<!-- v1.59: 记录图标管理卡片和标签条视觉调整。 -->
+##### v1.59（2026-06-25）
+
+状态：图标管理展示视觉调整已完成。本次为小变更，只调整 `IconManagementScreen` 展示样式，不改变 `IconManagementRoute(mode)`、图标包导入 / 缓存契约或服务器自定义图标数据流。
+
+已完成范围：
+
+- 图标卡片改为更紧凑的小型纵向卡片，网格自适应最小宽度收紧为更小卡片密度。
+- 每个图标统一在正方形显示区域内渲染，`AsyncMediaImage` 使用 `ContentScale.Fit`，非正方形图标按原比例等比缩放，不裁剪。
+- 图标包标签条改为接近附件的横向下划线式标签：标签文字与三点菜单横向排布，选中标签使用主色文字和底部主色指示条，底部保留细分隔线。
+- 标签条继续保持横向滚动；标签固定宽度和图标正方形显示区域均为 UI 尺寸约束，不限制图标包数量、图标数量或图片内容。
+- 本次未新增无依据的固定超时、长度上限、条数上限、重试上限、截断、降级或静默回退逻辑。
+
+验证：
+
+- Windows Gradle 命令：
+  ```powershell
+  .\gradlew.bat :shared:feature:icon-management:allTests
+  ```
+- 结果：`BUILD SUCCESSFUL`。
+
+证据：
+
+- icon feature：`shared/feature/icon-management/src/commonMain/kotlin/me/paxton/yanamix/feature/iconmanagement/IconManagementScreen.kt`
+
+<!-- v1.60: 记录服务器卡片图标展示方式切换。 -->
+##### v1.60（2026-06-25）
+
+状态：服务器卡片自定义图标展示方式切换已完成。本次为小变更，只调整服务器管理页卡片视觉与页面内 UI 状态，不改变 `ServerProfile.customIcon`、图标包缓存契约、`IconManagementRoute(mode)` 或顶层导航目的地。
+
+已完成范围：
+
+- 服务器管理页右上角选项新增两种图标展示方式：左侧图标、背景图标；新增文案按 `AppLanguageSettings.lockedDisplayLanguage` 分支。
+- `ServerManagementUiState.Content` 增加页面内 `ServerIconPresentation`，`ServerManagementStateHolder` 在测试连接、登录、退出、删除、重新加载等状态切换中保留当前展示方式。
+- 左侧图标模式沿用服务器卡片左侧展示，改为 `ContentScale.Fit` 等比显示。
+- 背景图标模式将服务器自定义图标放在卡片左下角，使用低透明度和白色提亮叠色，并向左下偏移裁切为约五分之四可见的水印式背景。
+- 本次未新增无依据的固定超时、长度上限、条数上限、重试上限、截断、降级或静默回退逻辑；固定图标尺寸和裁切偏移只是 UI 尺寸约束，不限制图标内容或数量。
+
+验证：
+
+- Windows Gradle 命令：
+  ```powershell
+  .\gradlew.bat :shared:feature:server-management:allTests
+  .\gradlew.bat :app:android-mobile:compileDebugKotlin :app:android-tv:compileDebugKotlin :app:desktop:compileKotlin
+  ```
+- 结果：均 `BUILD SUCCESSFUL`。
+
+证据：
+
+- server feature：`shared/feature/server-management/src/commonMain/kotlin/me/paxton/yanamix/feature/servermanagement/`
+
+<!-- v1.62: 记录服务器卡片背景图标右下角贴边调整。 -->
+##### v1.62（2026-06-25）
+
+状态：服务器卡片背景图标模式已改为右下角贴边显示。本次为小变更，只调整服务器管理页卡片视觉，不改变 `ServerProfile.customIcon`、图标包缓存契约、`IconManagementRoute(mode)` 或导航契约。
+
+已完成范围：
+
+- 背景图标模式从卡片左下角改为右下角显示。
+- 背景图标区域改为右下方向偏移裁切，使图标紧贴卡片右边缘和下边缘，不在边缘处留下空隙。
+- 移除服务器卡片内部内容框的 `clipToBounds()`，避免图标被裁在 `YanamixCard` 默认内容内边距以内；最终裁切交给 Card 外形完成。
+- 背景图标使用 `ContentScale.Crop` 填充水印区域，避免非正方形图片在背景区域内留下空白。
+- 本次未新增无依据的固定超时、长度上限、条数上限、重试上限、截断、降级或静默回退逻辑；固定水印尺寸、裁切偏移和移除内部裁切只是 UI 呈现约束，不限制图标内容或数量。
+
+验证：
+
+- Windows Gradle 命令：
+  ```powershell
+  .\gradlew.bat :shared:feature:server-management:allTests
+  ```
+- 结果：`BUILD SUCCESSFUL`。
+
+证据：
+
+- server screen：`shared/feature/server-management/src/commonMain/kotlin/me/paxton/yanamix/feature/servermanagement/ServerManagementScreen.kt`
+
+<!-- v1.61: 记录服务器图标设置刷新修复与左侧图标居中。 -->
+##### v1.61（2026-06-25）
+
+状态：服务器自定义图标设置后偶发不显示的问题已修复，左侧图标模式已改为按卡片 y 轴居中。该变更为小修复，不改变 `ServerProfile.customIcon`、`IconPackRepository.setServerIcon`、图标包缓存语义或导航契约。
+
+问题与根因：
+
+- 用户在图标管理页为服务器选择图标后，图标仓储已写入服务器自定义图标，但 app-shell 的 `onDone` 只执行 `nav.goBack()`。
+- 服务器管理页的 `ServerManagementStateHolder` 被 app-shell 长期持有，返回时不会自动重新读取服务器列表，因此页面可能继续显示选择前的旧 `servers` 状态，看起来像“设置后无效”。
+
+已完成范围：
+
+- 新增 `handleServerIconSelectionDone(refreshServerManagement, goBack)`，图标选择成功后先刷新 `ServerManagementStateHolder`，再返回上一页。
+- 新增 `ServerManagementStateHolder.refreshAfterExternalChange()`，复用既有 `load()` 读取服务器列表，并保留当前列表 / 图标展示 UI 模式。
+- 新增 `ServerIconSelectionCompletionTest`，先验证旧行为只触发 `back` 会失败，再验证修复后调用顺序为 `refresh` -> `back`。
+- 左侧图标模式下服务器卡片行改为 y 轴居中对齐，并保留 72dp 最小高度，使图标位于卡片视觉中线。
+- 本次未新增无依据的固定超时、长度上限、条数上限、重试上限、截断、降级或静默回退逻辑。
+
+验证：
+
+- 红测：`.\gradlew.bat :shared:app-shell:allTests`，`ServerIconSelectionCompletionTest.iconSelectionRefreshesServerManagementBeforeReturning` 失败，实际只执行 `back`。
+- Windows Gradle 命令：
+  ```powershell
+  .\gradlew.bat :shared:app-shell:allTests
+  .\gradlew.bat :shared:feature:server-management:allTests
+  .\gradlew.bat :app:android-mobile:compileDebugKotlin :app:android-tv:compileDebugKotlin :app:desktop:compileKotlin
+  ```
+- 结果：修复后均 `BUILD SUCCESSFUL`。
+
+证据：
+
+- app-shell：`shared/app-shell/src/commonMain/kotlin/me/paxton/yanamix/appshell/App.kt`
+- app-shell test：`shared/app-shell/src/commonTest/kotlin/me/paxton/yanamix/appshell/ServerIconSelectionCompletionTest.kt`
+- server state holder：`shared/feature/server-management/src/commonMain/kotlin/me/paxton/yanamix/feature/servermanagement/ServerManagementStateHolder.kt`
+- server screen：`shared/feature/server-management/src/commonMain/kotlin/me/paxton/yanamix/feature/servermanagement/ServerManagementScreen.kt`
+
 ### 5.7 P6：Stage 8 follow-ups 落地
 
 任务：
@@ -1687,6 +1915,12 @@ $env:PATH = "${env:JAVA_HOME}\bin;$env:PATH"
 
 | Date | Version | Change | Reason |
 |---|---|---|---|
+| 2026-06-25 | v1.62 | 服务器卡片背景图标模式改为右下角贴边显示 | 用户要求背景模式在右下角显示，且图标紧贴卡片边缘不能留有空隙；本次只调整服务器管理页卡片视觉，见 v1.62 执行留痕 |
+| 2026-06-25 | v1.61 | 修复服务器图标选择后服务器管理页未刷新导致图标偶发不显示，并将左侧图标模式改为卡片 y 轴居中 | 用户反馈设置服务器图标后概率无效、左侧图标需垂直居中；根因为 app-shell 选择完成后只返回未刷新长期持有的服务器管理状态；见 v1.61 执行留痕 |
+| 2026-06-25 | v1.60 | 服务器管理页右上角选项新增服务器卡片图标展示方式切换：左侧直接显示与左下角水印式背景显示 | 用户要求为已配置自定义图标的服务器卡片提供两种展示方式，并从服务器页面右上角选项切换；见 v1.60 执行留痕 |
+| 2026-06-25 | v1.56 | 新增服务器图标管理页面计划：图标包导入/更新/删除、本地图标缓存、服务器卡片自定义图标入口与 `IconManagementRoute(mode)` push 路由 | 用户要求服务器管理页和服务器卡片提供图标管理/选择能力；该能力影响导航契约、服务器 profile 与 data 缓存，见 ADR-0026 与导航地图 2026-06-25 记录 |
+| 2026-06-25 | v1.58 | 修订图标管理标签页与图标缓存语义：浏览器式固定宽度横向滚动标签，导入/更新只等待 JSON 元数据，图标按可视区顺序本地缓存 | 用户要求标签页不使用按钮样式、标签过多可横向滚动，并要求 JSON 获取完成后立即布局卡片且图标按实时窗口定位顺序优先加载；见 ADR-0026 修订与 v1.58 执行留痕 |
+| 2026-06-25 | v1.57 | 校准图标管理页面交互（导入仅从右上角菜单、搜索过滤图标包内图标）并修复 GitHub 文件页链接导入无效 | 用户反馈导入功能无效且页面内不应有独立导入按钮、搜索应过滤图标而非图标包；见 v1.57 执行留痕 |
 | 2026-06-22 | v1.55 | 修复 `AppNavigationState.goBack()` 使用 `removeLast()` 在 Android runtime 触发崩溃的问题 | 用户提供 logcat 证明页面内返回和系统返回均崩在 `goBack()`；Android 字节码中 `removeLast()` 解析为 `java/util/List.removeLast()`，改为 `removeAt(lastIndex)` 并用字节码检查验证 |
 | 2026-06-22 | v1.54 | 修复 Android 系统返回键未接入 app-shell 返回栈导致返回崩溃/异常退出的问题 | 用户反馈 Android 端任意页面点击返回按钮应用崩溃；通过 app 入口注入 `BackHandler`，由 `AppNavigationState` 统一消费 push 页面返回，见 `docs/fix-reports/stage-8-android-system-back.md` |
 | 2026-06-22 | v1.53 | 修正媒体库分类浏览页卡片与返回布局：全部/下钻仅显示电影和剧集，类型/文件夹卡片复用媒体库竖向卡片并使用服务器图片，删除页面内自建返回按钮 | 用户实跑反馈全部、类型、文件夹及下钻页面需与媒体库页面卡片和返回入口保持一致 |

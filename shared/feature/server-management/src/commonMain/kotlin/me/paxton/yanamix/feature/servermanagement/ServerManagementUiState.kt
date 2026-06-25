@@ -10,6 +10,7 @@ sealed interface ServerManagementUiState {
         val message: String? = null,
         val dialogMessage: ServerManagementDialogMessage? = null,
         val displayMode: ServerDisplayMode = ServerDisplayMode.List,
+        val iconPresentation: ServerIconPresentation = ServerIconPresentation.Leading,
     ) : ServerManagementUiState
     data class Error(val message: String) : ServerManagementUiState
 }
@@ -35,4 +36,9 @@ enum class ServerManagementOperation {
 enum class ServerDisplayMode {
     List,
     Grid,
+}
+
+enum class ServerIconPresentation {
+    Leading,
+    Background,
 }

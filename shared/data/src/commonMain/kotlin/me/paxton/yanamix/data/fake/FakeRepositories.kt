@@ -3,6 +3,11 @@ package me.paxton.yanamix.data.fake
 import kotlin.time.Duration.Companion.minutes
 import me.paxton.yanamix.domain.error.DomainError
 import me.paxton.yanamix.domain.error.DomainResult
+import me.paxton.yanamix.domain.icon.IconPack
+import me.paxton.yanamix.domain.icon.IconPackDeletePreview
+import me.paxton.yanamix.domain.icon.IconPackIcon
+import me.paxton.yanamix.domain.icon.IconPackId
+import me.paxton.yanamix.domain.icon.ServerCustomIcon
 import me.paxton.yanamix.domain.id.LibraryId
 import me.paxton.yanamix.domain.id.MediaId
 import me.paxton.yanamix.domain.id.MediaRef
@@ -275,9 +280,10 @@ class FakeServerRepository(
     var scenario: FakeDataScenario = FakeDataScenario.Normal,
 ) : ServerRepository {
     private var activeServerId: ServerId? = null
+    private val customIcons = mutableMapOf<ServerId, ServerCustomIcon>()
 
     override suspend fun servers(): DomainResult<List<ServerProfile>> = when (scenario) {
-        FakeDataScenario.Normal -> DomainResult.Success(fakeServers())
+        FakeDataScenario.Normal -> DomainResult.Success(fakeServers().map { it.withCustomIcon() })
         FakeDataScenario.Empty -> DomainResult.Success(emptyList())
         FakeDataScenario.Error -> DomainResult.Failure(
             DomainError.ExternalFailure("Fake server load error")
@@ -285,7 +291,7 @@ class FakeServerRepository(
     }
 
     override suspend fun server(id: ServerId): DomainResult<ServerProfile> {
-        val found = fakeServers().find { it.id == id }
+        val found = fakeServers().find { it.id == id }?.withCustomIcon()
         return if (found != null) DomainResult.Success(found)
         else DomainResult.Failure(DomainError.NotFound("Server not found: ${id.value}"))
     }
@@ -306,7 +312,7 @@ class FakeServerRepository(
     }
 
     override suspend fun currentUser(serverId: ServerId): DomainResult<AuthenticatedUser?> {
-        val srv = fakeServers().find { it.id == serverId }
+        val srv = fakeServers().find { it.id == serverId }?.withCustomIcon()
             ?: return DomainResult.Failure(DomainError.NotFound("Server not found"))
         val user = AuthenticatedUser(
             server = srv,
@@ -343,6 +349,64 @@ class FakeServerRepository(
     override suspend fun logout(serverId: ServerId): DomainResult<Unit> = DomainResult.Success(Unit)
 
     override suspend fun deleteServer(serverId: ServerId): DomainResult<Unit> = DomainResult.Success(Unit)
+
+    override suspend fun updateServerCustomIcon(serverId: ServerId, icon: ServerCustomIcon?): DomainResult<Unit> {
+        if (fakeServers().none { it.id == serverId }) {
+            return DomainResult.Failure(DomainError.NotFound("Server not found: ${serverId.value}"))
+        }
+        if (icon == null) customIcons.remove(serverId) else customIcons[serverId] = icon
+        return DomainResult.Success(Unit)
+    }
+
+    private fun ServerProfile.withCustomIcon(): ServerProfile = copy(customIcon = customIcons[id])
+}
+
+class FakeIconPackRepository : me.paxton.yanamix.domain.repository.IconPackRepository {
+    private val packs = mutableListOf(
+        IconPack(
+            id = IconPackId("fake-pack-1"),
+            sourceUrl = "https://example.test/icon-pack.json",
+            name = "示例图标包",
+            description = "Fake icon pack for preview.",
+            icons = listOf(
+                IconPackIcon(
+                    packId = IconPackId("fake-pack-1"),
+                    name = "emby",
+                    remoteUrl = "https://example.test/emby.png",
+                    localFilePath = "https://example.test/emby.png",
+                ),
+                IconPackIcon(
+                    packId = IconPackId("fake-pack-1"),
+                    name = "jellyfin",
+                    remoteUrl = "https://example.test/jellyfin.png",
+                    localFilePath = "https://example.test/jellyfin.png",
+                ),
+            ),
+        ),
+    )
+
+    override suspend fun iconPacks(): DomainResult<List<IconPack>> = DomainResult.Success(packs.toList())
+
+    override suspend fun importOrUpdate(sourceUrl: String): DomainResult<IconPack> = DomainResult.Success(packs.first())
+
+    override suspend fun update(packId: IconPackId): DomainResult<IconPack> =
+        packs.find { it.id == packId }?.let { DomainResult.Success(it) }
+            ?: DomainResult.Failure(DomainError.NotFound("Icon pack not found: ${packId.value}"))
+
+    override suspend fun updateAll(): DomainResult<List<IconPack>> = DomainResult.Success(packs.toList())
+
+    override suspend fun cacheIcons(packId: IconPackId, iconNames: List<String>): DomainResult<IconPack> =
+        packs.find { it.id == packId }?.let { DomainResult.Success(it) }
+            ?: DomainResult.Failure(DomainError.NotFound("Icon pack not found: ${packId.value}"))
+
+    override suspend fun deletePreview(packId: IconPackId): DomainResult<IconPackDeletePreview> =
+        packs.find { it.id == packId }?.let { pack ->
+            DomainResult.Success(IconPackDeletePreview(pack, affectedServers = 0))
+        } ?: DomainResult.Failure(DomainError.NotFound("Icon pack not found: ${packId.value}"))
+
+    override suspend fun delete(packId: IconPackId, clearServerIcons: Boolean): DomainResult<Unit> = DomainResult.Success(Unit)
+
+    override suspend fun setServerIcon(serverId: ServerId, icon: IconPackIcon): DomainResult<Unit> = DomainResult.Success(Unit)
 }
 
 class FakeMediaRepository(
@@ -478,4 +542,3 @@ class FakeTrackSelectionRepository : TrackSelectionRepository {
         return DomainResult.Success(Unit)
     }
 }
-

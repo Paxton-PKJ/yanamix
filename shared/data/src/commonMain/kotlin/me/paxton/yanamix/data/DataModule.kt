@@ -7,8 +7,10 @@ import me.paxton.yanamix.data.cache.YanamixCache
 import me.paxton.yanamix.data.cache.createCacheDriver
 import me.paxton.yanamix.data.fake.FakeMediaRepository
 import me.paxton.yanamix.data.fake.FakePlaybackHistoryRepository
+import me.paxton.yanamix.data.fake.FakeIconPackRepository
 import me.paxton.yanamix.data.fake.FakeServerRepository
 import me.paxton.yanamix.data.fake.FakeTrackSelectionRepository
+import me.paxton.yanamix.data.icon.RealIconPackRepository
 import me.paxton.yanamix.data.image.ServerTokenResolver
 import me.paxton.yanamix.data.media.CachingMediaRepository
 import me.paxton.yanamix.data.media.FakeMediaUserDataUseCase
@@ -22,6 +24,7 @@ import me.paxton.yanamix.data.playback.RealTrackSelectionRepository
 import me.paxton.yanamix.data.playback.ResolvePlaybackTargetUseCase
 import me.paxton.yanamix.data.server.RealServerRepository
 import me.paxton.yanamix.domain.repository.MediaRepository
+import me.paxton.yanamix.domain.repository.IconPackRepository
 import me.paxton.yanamix.domain.repository.PlaybackHistoryRepository
 import me.paxton.yanamix.domain.repository.ServerRepository
 import me.paxton.yanamix.domain.repository.TrackSelectionRepository
@@ -38,6 +41,7 @@ import org.koin.dsl.module
 
 val dataFakeModule = module {
     single { FakeServerRepository() } bind ServerRepository::class
+    single { FakeIconPackRepository() } bind IconPackRepository::class
     single { FakeMediaRepository() } bind MediaRepository::class
     single { FakeMediaUserDataUseCase() } bind MediaUserDataUseCase::class
     single { FakeTrackSelectionRepository() } bind TrackSelectionRepository::class
@@ -66,6 +70,13 @@ val dataRealServerModule = module {
             tokenStore = get<TokenStore>(),
         )
     }
+    single {
+        RealIconPackRepository(
+            settingsStore = get<SettingsStore>(),
+            fileSystem = get<me.paxton.yanamix.platform.api.PlatformServices>().fileSystem,
+            serverRepository = get(),
+        )
+    } bind IconPackRepository::class
     single {
         RealServerRepository(
             datasource = get(),

@@ -5,6 +5,7 @@ import me.paxton.yanamix.domain.id.MediaRef
 import me.paxton.yanamix.domain.id.PersonRef
 import me.paxton.yanamix.domain.id.ServerId
 import me.paxton.yanamix.domain.media.MediaListFilter
+import me.paxton.yanamix.feature.iconmanagement.IconManagementMode
 
 sealed interface AppRoute {
     data object Splash : AppRoute
@@ -21,6 +22,7 @@ sealed interface AppRoute {
         val title: String,
         val filter: MediaListFilter,
     ) : AppRoute
+    data class IconManagement(val mode: IconManagementMode) : AppRoute
     data class Player(val mediaRef: MediaRef, val resume: Boolean = false) : AppRoute
     data object Diagnostics : AppRoute
 }

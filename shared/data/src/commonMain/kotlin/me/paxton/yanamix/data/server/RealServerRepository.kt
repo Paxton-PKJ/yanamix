@@ -15,6 +15,8 @@ import me.paxton.yanamix.datasource.api.DatasourceUser
 import me.paxton.yanamix.datasource.api.MediaDatasource
 import me.paxton.yanamix.domain.error.DomainError
 import me.paxton.yanamix.domain.error.DomainResult
+import me.paxton.yanamix.domain.icon.IconPackId
+import me.paxton.yanamix.domain.icon.ServerCustomIcon
 import me.paxton.yanamix.domain.id.ServerId
 import me.paxton.yanamix.domain.id.UserId
 import me.paxton.yanamix.domain.repository.ServerLoginRequest
@@ -131,6 +133,7 @@ class RealServerRepository(
                 )
                 val fallbackName = request.username.trim().ifBlank { normalizedUrl }
                 val serverName = resolvedName ?: fallbackName
+                val previousCustomIcon = readRecords().find { it.id == serverId.value }?.customIcon
                 val profile = ServerProfile(
                     id = serverId,
                     name = serverName,
@@ -144,6 +147,7 @@ class RealServerRepository(
                     baseUrl = profile.baseUrl,
                     type = profile.type.name,
                     alternateLines = alternateLines.map { it.toRecord() },
+                    customIcon = previousCustomIcon,
                     session = SessionRecordDto(
                         sessionId = session.sessionId,
                         userId = session.user.id.value,
@@ -241,6 +245,17 @@ class RealServerRepository(
 
         DomainResult.Success(Unit)
     }
+
+    override suspend fun updateServerCustomIcon(serverId: ServerId, icon: ServerCustomIcon?): DomainResult<Unit> =
+        withStorageErrorMapping {
+            val records = readRecords()
+            val record = records.find { it.id == serverId.value }
+                ?: return@withStorageErrorMapping DomainResult.Failure(DomainError.NotFound("Server not found: ${serverId.value}"))
+            writeRecords(records.map { item ->
+                if (item.id == record.id) item.copy(customIcon = icon?.toRecord()) else item
+            })
+            DomainResult.Success(Unit)
+        }
 
     private suspend fun readRecords(): List<ServerRecordDto> {
         val raw = settingsStore.readString(serversKey) ?: return emptyList()
@@ -394,6 +409,7 @@ private data class ServerRecordDto(
     @SerialName("baseUrl") val baseUrl: String,
     @SerialName("type") val type: String,
     @SerialName("alternateLines") val alternateLines: List<ServerConnectionLineRecordDto> = emptyList(),
+    @SerialName("customIcon") val customIcon: ServerCustomIconRecordDto? = null,
     @SerialName("session") val session: SessionRecordDto? = null,
 ) {
     fun toProfile(): ServerProfile = ServerProfile(
@@ -402,6 +418,7 @@ private data class ServerRecordDto(
         baseUrl = baseUrl,
         type = ServerType.entries.find { it.name == type } ?: ServerType.Unknown,
         alternateLines = alternateLines.map { it.toDomain() },
+        customIcon = customIcon?.toDomain(),
     )
 
     fun toAuthenticatedUser(): AuthenticatedUser? {
@@ -416,6 +433,25 @@ private data class ServerRecordDto(
         )
     }
 }
+
+@Serializable
+private data class ServerCustomIconRecordDto(
+    @SerialName("packId") val packId: String,
+    @SerialName("iconName") val iconName: String,
+    @SerialName("localFilePath") val localFilePath: String,
+) {
+    fun toDomain(): ServerCustomIcon = ServerCustomIcon(
+        packId = IconPackId(packId),
+        iconName = iconName,
+        localFilePath = localFilePath,
+    )
+}
+
+private fun ServerCustomIcon.toRecord(): ServerCustomIconRecordDto = ServerCustomIconRecordDto(
+    packId = packId.value,
+    iconName = iconName,
+    localFilePath = localFilePath,
+)
 
 @Serializable
 private data class ServerConnectionLineRecordDto(

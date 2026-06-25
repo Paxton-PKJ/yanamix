@@ -9,6 +9,8 @@ import me.paxton.yanamix.domain.server.ServerProfile
 fun ServerManagementRoute(
     holder: ServerManagementStateHolder,
     onServerActivated: (ServerProfile) -> Unit,
+    onManageIcons: () -> Unit,
+    onPickServerIcon: (ServerProfile) -> Unit,
 ) {
     val state by holder.state.collectAsState()
 
@@ -24,5 +26,8 @@ fun ServerManagementRoute(
         onServerActivated = { server -> holder.activateServer(server, onServerActivated) },
         onDeleteServer = { server -> holder.deleteServer(server) },
         onDisplayModeChanged = { mode -> holder.setDisplayMode(mode) },
+        onIconPresentationChanged = { presentation -> holder.setIconPresentation(presentation) },
+        onManageIcons = onManageIcons,
+        onPickServerIcon = onPickServerIcon,
     )
 }

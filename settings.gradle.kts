@@ -64,6 +64,7 @@ include(
     ":shared:feature:details",
     ":shared:feature:person-details",
     ":shared:feature:player",
+    ":shared:feature:icon-management",
     ":shared:feature:settings",
     ":shared:feature:diagnostics",
 

@@ -19,9 +19,18 @@ kotlin {
             implementation(projects.shared.playback.playbackResolver)
             implementation(projects.shared.playback.playbackSession)
             implementation(projects.shared.videoPlayer.videoPlayerApi)
+            implementation(libs.ktor.client.core)
             implementation(libs.kotlinx.serialization.json)
             implementation(libs.koin.core)
             implementation(libs.sqldelight.coroutines)
+        }
+        androidMain.dependencies {
+            implementation(libs.ktor.client.okhttp)
+        }
+        getByName("desktopMain") {
+            dependencies {
+                implementation(libs.ktor.client.okhttp)
+            }
         }
         androidMain.dependencies {
             implementation(libs.sqldelight.driver.android)
@@ -34,6 +43,7 @@ kotlin {
         commonTest.dependencies {
             implementation(libs.kotlin.test)
             implementation(libs.kotlinx.coroutines.test)
+            implementation(libs.ktor.client.mock)
             implementation(projects.shared.playback.playbackTesting)
         }
     }

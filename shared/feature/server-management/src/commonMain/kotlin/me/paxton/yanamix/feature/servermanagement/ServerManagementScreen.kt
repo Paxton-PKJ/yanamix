@@ -5,6 +5,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -13,6 +14,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -40,14 +42,21 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import me.paxton.yanamix.domain.icon.ServerCustomIcon
+import me.paxton.yanamix.domain.settings.AppDisplayLanguage
+import me.paxton.yanamix.domain.settings.AppLanguageSettings
 import me.paxton.yanamix.domain.server.ServerConnectionLine
 import me.paxton.yanamix.domain.server.ServerProfile
 import me.paxton.yanamix.ui.foundation.component.YanamixButton
@@ -59,6 +68,7 @@ import me.paxton.yanamix.ui.foundation.component.YanamixDropdownMenuItem
 import me.paxton.yanamix.ui.foundation.component.YanamixIconButton
 import me.paxton.yanamix.ui.foundation.component.YanamixTextButton
 import me.paxton.yanamix.ui.foundation.component.YanamixTextField
+import me.paxton.yanamix.ui.foundation.image.AsyncMediaImage
 import me.paxton.yanamix.ui.foundation.state.EmptyState
 import me.paxton.yanamix.ui.foundation.state.ErrorState
 import me.paxton.yanamix.ui.foundation.state.LoadingState
@@ -80,6 +90,9 @@ fun ServerManagementScreen(
     onServerActivated: (ServerProfile) -> Unit,
     onDeleteServer: (ServerProfile) -> Unit,
     onDisplayModeChanged: (ServerDisplayMode) -> Unit,
+    onIconPresentationChanged: (ServerIconPresentation) -> Unit,
+    onManageIcons: () -> Unit,
+    onPickServerIcon: (ServerProfile) -> Unit,
 ) {
     when (state) {
         is ServerManagementUiState.Loading -> LoadingState(
@@ -94,6 +107,7 @@ fun ServerManagementScreen(
             ServerListContent(
                 servers = state.servers,
                 displayMode = state.displayMode,
+                iconPresentation = state.iconPresentation,
                 operation = state.operation,
                 message = state.message,
                 dialogMessage = state.dialogMessage,
@@ -104,6 +118,9 @@ fun ServerManagementScreen(
                 onServerActivated = onServerActivated,
                 onDeleteServer = onDeleteServer,
                 onDisplayModeChanged = onDisplayModeChanged,
+                onIconPresentationChanged = onIconPresentationChanged,
+                onManageIcons = onManageIcons,
+                onPickServerIcon = onPickServerIcon,
             )
         }
     }
@@ -113,6 +130,7 @@ fun ServerManagementScreen(
 private fun ServerListContent(
     servers: List<ServerProfile>,
     displayMode: ServerDisplayMode,
+    iconPresentation: ServerIconPresentation,
     operation: ServerManagementOperation,
     message: String?,
     dialogMessage: ServerManagementDialogMessage?,
@@ -123,10 +141,14 @@ private fun ServerListContent(
     onServerActivated: (ServerProfile) -> Unit,
     onDeleteServer: (ServerProfile) -> Unit,
     onDisplayModeChanged: (ServerDisplayMode) -> Unit,
+    onIconPresentationChanged: (ServerIconPresentation) -> Unit,
+    onManageIcons: () -> Unit,
+    onPickServerIcon: (ServerProfile) -> Unit,
 ) {
     var editTarget by remember { mutableStateOf<ServerProfile?>(null) }
     var showAddDialog by remember { mutableStateOf(false) }
     var deleteConfirmTarget by remember { mutableStateOf<ServerProfile?>(null) }
+    val iconStrings = serverManagementIconStrings()
 
     Box(modifier = Modifier.fillMaxSize()) {
         // Main content area
@@ -143,7 +165,11 @@ private fun ServerListContent(
                 )
                 ServerMenuButton(
                     displayMode = displayMode,
+                    iconPresentation = iconPresentation,
+                    strings = iconStrings,
                     onDisplayModeChanged = onDisplayModeChanged,
+                    onIconPresentationChanged = onIconPresentationChanged,
+                    onManageIcons = onManageIcons,
                 )
             }
 
@@ -178,6 +204,9 @@ private fun ServerListContent(
                                 },
                                 onClick = { onServerActivated(server) },
                                 onDeleteRequested = { deleteConfirmTarget = server },
+                                onPickServerIcon = { onPickServerIcon(server) },
+                                iconPresentation = iconPresentation,
+                                iconStrings = iconStrings,
                                 modifier = Modifier.animateItem(),
                             )
                         }
@@ -200,6 +229,9 @@ private fun ServerListContent(
                                 },
                                 onClick = { onServerActivated(server) },
                                 onDeleteRequested = { deleteConfirmTarget = server },
+                                onPickServerIcon = { onPickServerIcon(server) },
+                                iconPresentation = iconPresentation,
+                                iconStrings = iconStrings,
                                 modifier = Modifier.animateItem(),
                             )
                         }
@@ -296,7 +328,11 @@ private fun ServerListContent(
 @Composable
 private fun ServerMenuButton(
     displayMode: ServerDisplayMode,
+    iconPresentation: ServerIconPresentation,
+    strings: ServerManagementIconStrings,
     onDisplayModeChanged: (ServerDisplayMode) -> Unit,
+    onIconPresentationChanged: (ServerIconPresentation) -> Unit,
+    onManageIcons: () -> Unit,
 ) {
     var expanded by remember { mutableStateOf(false) }
 
@@ -314,6 +350,29 @@ private fun ServerMenuButton(
             expanded = expanded,
             onDismissRequest = { expanded = false },
         ) {
+            YanamixDropdownMenuItem(
+                text = strings.iconManagement,
+                onClick = {
+                    expanded = false
+                    onManageIcons()
+                },
+            )
+            YanamixDropdownMenuItem(
+                text = strings.leadingIconPresentation,
+                subtitle = if (iconPresentation == ServerIconPresentation.Leading) strings.currentPresentation else null,
+                onClick = {
+                    expanded = false
+                    onIconPresentationChanged(ServerIconPresentation.Leading)
+                },
+            )
+            YanamixDropdownMenuItem(
+                text = strings.backgroundIconPresentation,
+                subtitle = if (iconPresentation == ServerIconPresentation.Background) strings.currentPresentation else null,
+                onClick = {
+                    expanded = false
+                    onIconPresentationChanged(ServerIconPresentation.Background)
+                },
+            )
             YanamixDropdownMenuItem(
                 text = when (displayMode) {
                     ServerDisplayMode.List -> "切换为网格视图"
@@ -339,14 +398,40 @@ private fun ServerCardItem(
     onEdit: () -> Unit,
     onClick: () -> Unit,
     onDeleteRequested: () -> Unit,
+    onPickServerIcon: () -> Unit,
+    iconPresentation: ServerIconPresentation,
+    iconStrings: ServerManagementIconStrings,
     modifier: Modifier = Modifier,
 ) {
     YanamixCard(onClick = onClick, modifier = modifier) {
-        Column(modifier = Modifier.padding(4.dp)) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 72.dp),
+        ) {
+            if (iconPresentation == ServerIconPresentation.Background) {
+                server.customIcon?.let { icon ->
+                    ServerCardBackgroundIcon(icon = icon)
+                }
+            }
             Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.Top,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 72.dp)
+                    .padding(4.dp),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
+                if (iconPresentation == ServerIconPresentation.Leading) {
+                    server.customIcon?.let { icon ->
+                        AsyncMediaImage(
+                            url = icon.localFilePath.toLocalImageModel(),
+                            contentDescription = icon.iconName,
+                            modifier = Modifier.size(48.dp),
+                            contentScale = ContentScale.Fit,
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                    }
+                }
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = server.name,
@@ -372,6 +457,8 @@ private fun ServerCardItem(
                 ServerCardOptionsButton(
                     onEdit = onEdit,
                     onDeleteRequested = onDeleteRequested,
+                    onPickServerIcon = onPickServerIcon,
+                    strings = iconStrings,
                 )
             }
         }
@@ -379,9 +466,32 @@ private fun ServerCardItem(
 }
 
 @Composable
+private fun BoxScope.ServerCardBackgroundIcon(icon: ServerCustomIcon) {
+    AsyncMediaImage(
+        url = icon.localFilePath.toLocalImageModel(),
+        contentDescription = icon.iconName,
+        contentScale = ContentScale.Crop,
+        modifier = Modifier
+            .align(Alignment.BottomEnd)
+            .offset(x = 18.dp, y = 18.dp)
+            .size(96.dp)
+            .graphicsLayer(alpha = 0.20f)
+            .drawWithContent {
+                drawContent()
+                drawRect(
+                    color = Color.White.copy(alpha = 0.28f),
+                    blendMode = BlendMode.SrcAtop,
+                )
+            },
+    )
+}
+
+@Composable
 private fun ServerCardOptionsButton(
     onEdit: () -> Unit,
     onDeleteRequested: () -> Unit,
+    onPickServerIcon: () -> Unit,
+    strings: ServerManagementIconStrings,
 ) {
     var expanded by remember { mutableStateOf(false) }
 
@@ -400,6 +510,13 @@ private fun ServerCardOptionsButton(
             onDismissRequest = { expanded = false },
         ) {
             YanamixDropdownMenuItem(
+                text = strings.customIcon,
+                onClick = {
+                    expanded = false
+                    onPickServerIcon()
+                },
+            )
+            YanamixDropdownMenuItem(
                 text = "编辑",
                 onClick = {
                     expanded = false
@@ -417,6 +534,38 @@ private fun ServerCardOptionsButton(
         }
     }
 }
+
+private fun String.toLocalImageModel(): String = when {
+    startsWith("http://") || startsWith("https://") || startsWith("file://") -> this
+    startsWith('/') -> "file://$this"
+    else -> "file:///${replace('\\', '/')}"
+}
+
+private fun serverManagementIconStrings(): ServerManagementIconStrings =
+    when (AppLanguageSettings.lockedDisplayLanguage) {
+        AppDisplayLanguage.SimplifiedChinese -> ServerManagementIconStrings(
+            iconManagement = "图标管理",
+            customIcon = "自定义图标",
+            leadingIconPresentation = "图标显示：左侧",
+            backgroundIconPresentation = "图标显示：背景",
+            currentPresentation = "当前",
+        )
+        else -> ServerManagementIconStrings(
+            iconManagement = "Icon management",
+            customIcon = "Custom icon",
+            leadingIconPresentation = "Icon display: leading",
+            backgroundIconPresentation = "Icon display: background",
+            currentPresentation = "Current",
+        )
+    }
+
+private data class ServerManagementIconStrings(
+    val iconManagement: String,
+    val customIcon: String,
+    val leadingIconPresentation: String,
+    val backgroundIconPresentation: String,
+    val currentPresentation: String,
+)
 
 @Composable
 private fun ServerLoginDialog(

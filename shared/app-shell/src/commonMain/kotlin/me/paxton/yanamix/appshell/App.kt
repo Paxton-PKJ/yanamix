@@ -31,6 +31,7 @@ import me.paxton.yanamix.data.dataRealServerModule
 import me.paxton.yanamix.data.image.ServerTokenResolver
 import me.paxton.yanamix.data.playback.PlaybackUseCase
 import me.paxton.yanamix.data.playback.ResolvePlaybackTargetUseCase
+import me.paxton.yanamix.domain.repository.IconPackRepository
 import me.paxton.yanamix.domain.error.DomainResult
 import me.paxton.yanamix.domain.media.MediaListFilter
 import me.paxton.yanamix.domain.repository.MediaRepository
@@ -40,6 +41,8 @@ import me.paxton.yanamix.domain.settings.AppDisplayLanguage
 import me.paxton.yanamix.domain.settings.AppLanguageSettings
 import me.paxton.yanamix.feature.details.DetailsRoute
 import me.paxton.yanamix.feature.diagnostics.DiagnosticsRoute
+import me.paxton.yanamix.feature.iconmanagement.IconManagementMode
+import me.paxton.yanamix.feature.iconmanagement.IconManagementRoute
 import me.paxton.yanamix.feature.diagnostics.PlatformDiagnosticsUiState
 import me.paxton.yanamix.feature.library.LibraryRoute
 import me.paxton.yanamix.feature.library.LibraryStateHolder
@@ -234,6 +237,7 @@ private fun AppShell(
     val activeServer by nav.activeServer.collectAsState()
     val serverRepo = koinInject<ServerRepository>()
     val mediaRepo = koinInject<MediaRepository>()
+    val iconPackRepo = koinInject<IconPackRepository>()
     val playbackUseCase = koinInject<PlaybackUseCase>()
     val playerFactory = koinInject<MediaPlayerFactory>()
     val trackSelectionRepository = koinInject<TrackSelectionRepository>()
@@ -359,13 +363,19 @@ private fun AppShell(
                     else -> Modifier.fillMaxSize().padding(padding)
                 }
                 Box(modifier = contentModifier) {
-                when (currentRoute) {
+                    when (currentRoute) {
                     is AppRoute.Splash -> SplashContent()
                     is AppRoute.ServerManagement -> ServerManagementRoute(
                         holder = serverManagementHolder,
                         onServerActivated = { server ->
                             nav.setActiveServer(server)
                             nav.navigateTo(AppRoute.Library)
+                        },
+                        onManageIcons = {
+                            nav.navigateTo(AppRoute.IconManagement(IconManagementMode.ManageOnly))
+                        },
+                        onPickServerIcon = { server ->
+                            nav.navigateTo(AppRoute.IconManagement(IconManagementMode.PickForServer(server.id)))
                         },
                     )
                     is AppRoute.Library -> {
@@ -502,12 +512,35 @@ private fun AppShell(
                             networkState = networkState,
                         ),
                     )
+                    is AppRoute.IconManagement -> {
+                        val route = currentRoute as AppRoute.IconManagement
+                        IconManagementRoute(
+                            mode = route.mode,
+                            iconPackRepository = iconPackRepo,
+                            serverRepository = serverRepo,
+                            onBack = { nav.goBack() },
+                            onDone = {
+                                handleServerIconSelectionDone(
+                                    refreshServerManagement = serverManagementHolder::refreshAfterExternalChange,
+                                    goBack = nav::goBack,
+                                )
+                            },
+                        )
+                    }
                 }
                 }
             }
         }
         windowOverlay?.invoke()
     }
+}
+
+internal fun handleServerIconSelectionDone(
+    refreshServerManagement: () -> Unit,
+    goBack: () -> Boolean,
+) {
+    refreshServerManagement()
+    goBack()
 }
 
 private fun PlatformServices.toDiagnosticsUiState(
@@ -647,6 +680,7 @@ private fun AppRoute.backLabel(strings: AppShellStrings): String? = when (this) 
     is AppRoute.PersonDetails -> "返回"
     is AppRoute.LibraryBrowse -> strings.backToLibrary
     is AppRoute.MediaList -> strings.back
+    is AppRoute.IconManagement -> strings.back
     is AppRoute.Player -> "退出播放"
     is AppRoute.Diagnostics -> "返回设置"
     AppRoute.Splash,

@@ -1,6 +1,7 @@
 package me.paxton.yanamix.domain.repository
 
 import me.paxton.yanamix.domain.error.DomainResult
+import me.paxton.yanamix.domain.icon.ServerCustomIcon
 import me.paxton.yanamix.domain.id.ServerId
 import me.paxton.yanamix.domain.server.AuthenticatedUser
 import me.paxton.yanamix.domain.server.ServerConnectionLine
@@ -32,4 +33,6 @@ interface ServerRepository {
     suspend fun logout(serverId: ServerId): DomainResult<Unit>
 
     suspend fun deleteServer(serverId: ServerId): DomainResult<Unit>
+
+    suspend fun updateServerCustomIcon(serverId: ServerId, icon: ServerCustomIcon?): DomainResult<Unit>
 }
