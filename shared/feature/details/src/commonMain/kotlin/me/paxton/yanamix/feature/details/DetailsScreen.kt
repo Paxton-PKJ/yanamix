@@ -48,9 +48,11 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import me.paxton.yanamix.domain.id.MediaRef
@@ -79,6 +81,8 @@ import me.paxton.yanamix.ui.foundation.theme.spacingS
 import me.paxton.yanamix.ui.foundation.theme.spacingXS
 import me.paxton.yanamix.videoplayer.api.PlayerMediaSource
 import me.paxton.yanamix.ui.mediaselect.subtitleLanguageCodeSummary
+
+private val DetailsPlayButtonWidth = 144.dp
 
 @Composable
 fun DetailsScreen(
@@ -383,6 +387,7 @@ private fun ActionRow(
             ) {
                 PlayButton(
                     button = state.playbackButton,
+                    modifier = Modifier.width(DetailsPlayButtonWidth),
                     onClick = { state.playbackTargetRef?.let { onPlay(it, true) } },
                 )
                 YanamixIconButton(
@@ -438,74 +443,136 @@ private fun ActionRow(
             selectedSource?.let { SourceTagRow(it) }
         }
     } else {
-        // 横屏 UI：保持原有单行布局。
-        Row(
+        // 横屏 UI：宽度不足时，轨道选择器与版本标签整体换到播放按钮下方。
+        LandscapeActionLayout(
             modifier = modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.Top,
-            horizontalArrangement = Arrangement.spacedBy(spacingS),
-        ) {
-            PlayButton(
-                button = state.playbackButton,
-                onClick = { state.playbackTargetRef?.let { onPlay(it, true) } },
-            )
+            playButton = {
+                PlayButton(
+                    button = state.playbackButton,
+                    modifier = Modifier.width(DetailsPlayButtonWidth),
+                    onClick = { state.playbackTargetRef?.let { onPlay(it, true) } },
+                )
+            },
+            controls = {
+                LandscapeActionControls(
+                    state = state,
+                    tracks = tracks,
+                    selectedSource = selectedSource,
+                    onSelectAudioTrack = onSelectAudioTrack,
+                    onSelectSubtitleTrack = onSelectSubtitleTrack,
+                    onSelectSource = onSelectSource,
+                    onToggleFavorite = onToggleFavorite,
+                )
+            },
+        )
+    }
+}
 
+@Composable
+private fun LandscapeActionLayout(
+    playButton: @Composable () -> Unit,
+    controls: @Composable () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Layout(
+        modifier = modifier,
+        content = {
+            Box { playButton() }
             Box(
                 modifier = Modifier.height(buttonMinHeight),
                 contentAlignment = Alignment.Center,
             ) {
                 VerticalDivider(modifier = Modifier.height(32.dp))
             }
+            Box { controls() }
+        },
+    ) { measurables, constraints ->
+        val looseConstraints = Constraints(
+            minWidth = 0,
+            maxWidth = constraints.maxWidth,
+            minHeight = 0,
+            maxHeight = constraints.maxHeight,
+        )
+        val gap = spacingS.roundToPx()
+        val playPlaceable = measurables[0].measure(looseConstraints)
+        val dividerPlaceable = measurables[1].measure(looseConstraints)
+        val controlsPlaceable = measurables[2].measure(looseConstraints)
+        val oneLineWidth = playPlaceable.width + gap + dividerPlaceable.width + gap + controlsPlaceable.width
+        val useOneLine = oneLineWidth <= constraints.maxWidth
 
-            Column(modifier = Modifier.weight(1f)) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(buttonMinHeight),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(spacingS),
-                ) {
-                    if (selectedSource != null) {
-                        SourceSelector(
-                            sources = state.sources,
-                            selectedSource = selectedSource,
-                            onSelect = onSelectSource,
-                        )
-                    }
-
-                    if (tracks != null) {
-                        TrackSelector(
-                            label = "音轨",
-                            options = tracks.audio.map { TrackOption(it.id, it.displayName ?: it.language ?: it.id) },
-                            selectedId = state.selectedTracks.audioTrackId,
-                            includeOff = false,
-                            onSelect = onSelectAudioTrack,
-                        )
-                        TrackSelector(
-                            label = "字幕",
-                            options = tracks.subtitles.map {
-                                TrackOption(
-                                    id = it.id,
-                                    label = it.displayName ?: it.title ?: it.language ?: it.id,
-                                    subtitle = subtitleLanguageCodeSummary(it.language, it.title ?: it.displayName),
-                                )
-                            },
-                            selectedId = state.selectedTracks.subtitleTrackId,
-                            includeOff = true,
-                            onSelect = onSelectSubtitleTrack,
-                        )
-                    }
-
-                    Spacer(Modifier.width(spacingS))
-                    YanamixIconButton(
-                        onClick = onToggleFavorite,
-                        contentDescription = if (state.detail.isFavorite) "已收藏" else "收藏",
-                    ) {
-                        Text(text = if (state.detail.isFavorite) "♥" else "♡", style = MaterialTheme.typography.titleLarge)
-                    }
-                }
-                selectedSource?.let { SourceTagRow(it) }
+        if (useOneLine) {
+            val height = maxOf(playPlaceable.height, dividerPlaceable.height, controlsPlaceable.height)
+            layout(width = constraints.maxWidth, height = height) {
+                playPlaceable.placeRelative(0, 0)
+                val dividerX = playPlaceable.width + gap
+                dividerPlaceable.placeRelative(dividerX, 0)
+                controlsPlaceable.placeRelative(dividerX + dividerPlaceable.width + gap, 0)
+            }
+        } else {
+            val height = playPlaceable.height + gap + controlsPlaceable.height
+            layout(width = constraints.maxWidth, height = height) {
+                playPlaceable.placeRelative(0, 0)
+                controlsPlaceable.placeRelative(0, playPlaceable.height + gap)
             }
         }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun LandscapeActionControls(
+    state: DetailsUiState.Content,
+    tracks: me.paxton.yanamix.videoplayer.api.PlayerTracks?,
+    selectedSource: PlayerMediaSource?,
+    onSelectAudioTrack: (String?) -> Unit,
+    onSelectSubtitleTrack: (String?) -> Unit,
+    onSelectSource: (String?) -> Unit,
+    onToggleFavorite: () -> Unit,
+) {
+    Column {
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(spacingS),
+            verticalArrangement = Arrangement.spacedBy(spacingS),
+        ) {
+            if (selectedSource != null) {
+                SourceSelector(
+                    sources = state.sources,
+                    selectedSource = selectedSource,
+                    onSelect = onSelectSource,
+                )
+            }
+
+            if (tracks != null) {
+                TrackSelector(
+                    label = "音轨",
+                    options = tracks.audio.map { TrackOption(it.id, it.displayName ?: it.language ?: it.id) },
+                    selectedId = state.selectedTracks.audioTrackId,
+                    includeOff = false,
+                    onSelect = onSelectAudioTrack,
+                )
+                TrackSelector(
+                    label = "字幕",
+                    options = tracks.subtitles.map {
+                        TrackOption(
+                            id = it.id,
+                            label = it.displayName ?: it.title ?: it.language ?: it.id,
+                            subtitle = subtitleLanguageCodeSummary(it.language, it.title ?: it.displayName),
+                        )
+                    },
+                    selectedId = state.selectedTracks.subtitleTrackId,
+                    includeOff = true,
+                    onSelect = onSelectSubtitleTrack,
+                )
+            }
+
+            YanamixIconButton(
+                onClick = onToggleFavorite,
+                contentDescription = if (state.detail.isFavorite) "已收藏" else "收藏",
+            ) {
+                Text(text = if (state.detail.isFavorite) "♥" else "♡", style = MaterialTheme.typography.titleLarge)
+            }
+        }
+        selectedSource?.let { SourceTagRow(it) }
     }
 }
 
@@ -513,10 +580,11 @@ private fun ActionRow(
 private fun PlayButton(
     button: PlaybackButtonState,
     onClick: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     val shape = RoundedCornerShape(percent = 50)
     Box(
-        modifier = Modifier
+        modifier = modifier
             .height(buttonMinHeight)
             .clip(shape)
             .background(MaterialTheme.colorScheme.primary)
