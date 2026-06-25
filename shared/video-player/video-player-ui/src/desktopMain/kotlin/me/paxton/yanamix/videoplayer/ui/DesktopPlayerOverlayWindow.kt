@@ -465,6 +465,7 @@ internal class PlayerOverlayWindowSync(
                 ownerHwnd = ownerHwnd,
                 overlayHwnd = overlayHwnd,
                 viewportBounds = bounds,
+                ownerClientSize = currentOwnerClientSize(ownerHwnd),
                 preallocatedSize = preallocatedSize,
                 viewportState = viewportState,
                 probeSession = probeSession,
@@ -514,6 +515,10 @@ internal class PlayerOverlayWindowSync(
                 ownerHwnd = ownerHwnd,
                 overlayHwnd = overlayHwnd,
                 viewportBounds = bounds,
+                ownerClientSize = PlayerOverlayOwnerClientSize(
+                    widthPx = clientRect.right - clientRect.left,
+                    heightPx = clientRect.bottom - clientRect.top,
+                ),
                 preallocatedSize = preallocatedSize,
                 viewportState = viewportState,
                 probeSession = probeSession,
@@ -686,6 +691,7 @@ private fun syncOverlayBounds(
     ownerHwnd: WinDef.HWND,
     overlayHwnd: WinDef.HWND,
     viewportBounds: PlayerContentBounds,
+    ownerClientSize: PlayerOverlayOwnerClientSize?,
     preallocatedSize: PlayerOverlayPreallocatedSize,
     viewportState: PlayerOverlayViewportState,
     probeSession: PlayerOverlayProbeSession?,
@@ -747,8 +753,10 @@ private fun syncOverlayBounds(
     )
     if (!setWindowPosResult) return false
     if (!applyOverlayWindowRegion(
+            ownerHwnd = ownerHwnd,
             overlayHwnd = overlayHwnd,
             viewportBounds = viewportBounds,
+            ownerClientSize = ownerClientSize,
             probeSession = probeSession,
             sequence = sequence,
         )
@@ -788,12 +796,19 @@ private fun syncOverlayBounds(
 }
 
 private fun applyOverlayWindowRegion(
+    ownerHwnd: WinDef.HWND,
     overlayHwnd: WinDef.HWND,
     viewportBounds: PlayerContentBounds,
+    ownerClientSize: PlayerOverlayOwnerClientSize?,
     probeSession: PlayerOverlayProbeSession?,
     sequence: PlayerOverlayProbeSequence?,
 ): Boolean {
-    val regionBounds = playerOverlayWindowRegion(viewportBounds) ?: return false
+    val resizeBorder = playerOverlayResizeBorder(ownerHwnd)
+    val regionBounds = playerOverlayWindowRegion(
+        viewportBounds = viewportBounds,
+        ownerClientSize = ownerClientSize,
+        resizeBorder = resizeBorder,
+    ) ?: return false
     val region = Gdi32Ext.INSTANCE.CreateRectRgn(
         regionBounds.leftPx,
         regionBounds.topPx,
@@ -851,6 +866,24 @@ private fun applyOverlayWindowRegion(
         ),
     )
     return success
+}
+
+private fun currentOwnerClientSize(ownerHwnd: WinDef.HWND): PlayerOverlayOwnerClientSize? {
+    val clientRect = WinDef.RECT()
+    if (!User32Ext.INSTANCE.GetClientRect(ownerHwnd, clientRect)) return null
+    return PlayerOverlayOwnerClientSize(
+        widthPx = clientRect.right - clientRect.left,
+        heightPx = clientRect.bottom - clientRect.top,
+    ).takeIf { it.isUsable }
+}
+
+private fun playerOverlayResizeBorder(ownerHwnd: WinDef.HWND): PlayerOverlayResizeBorder {
+    val dpi = User32Ext.INSTANCE.GetDpiForWindow(ownerHwnd)
+    val padded = User32Ext.INSTANCE.GetSystemMetricsForDpi(User32Ext.SM_CXPADDEDBORDER, dpi)
+    return PlayerOverlayResizeBorder(
+        widthPx = User32Ext.INSTANCE.GetSystemMetricsForDpi(User32Ext.SM_CXFRAME, dpi) + padded,
+        heightPx = User32Ext.INSTANCE.GetSystemMetricsForDpi(User32Ext.SM_CYFRAME, dpi) + padded,
+    )
 }
 
 private fun resolvePreallocatedOverlaySize(

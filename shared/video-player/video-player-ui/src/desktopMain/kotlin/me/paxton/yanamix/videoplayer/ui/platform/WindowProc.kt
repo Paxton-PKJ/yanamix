@@ -58,10 +58,6 @@ internal class OverlayWindowProc(
     }
 
     private fun handleNcHitTest(hWnd: WinDef.HWND, lParam: LONG_PTR): LONG_PTR {
-        if (isShortcutModifierDown()) {
-            onShortcutBypassRequested()
-            return LONG_PTR(User32Ext.HTTRANSPARENT.toLong())
-        }
         val screenX = GET_X_LPARAM(lParam.toLong())
         val screenY = GET_Y_LPARAM(lParam.toLong())
         val rect = WinDef.RECT()
@@ -78,6 +74,10 @@ internal class OverlayWindowProc(
         val viewport = viewportState.viewport
         val clientX = screenX - rect.left
         val clientY = screenY - rect.top
+        if (isShortcutModifierDown()) {
+            onShortcutBypassRequested()
+            return LONG_PTR(User32Ext.HTTRANSPARENT.toLong())
+        }
         return when (
             hitPlayerOverlayViewportChrome(
                 x = clientX,

@@ -1,6 +1,7 @@
 package me.paxton.yanamix.videoplayer.ui
 
 import androidx.compose.foundation.background
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
@@ -9,7 +10,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.awt.SwingPanel
-import androidx.compose.ui.graphics.Color
+import com.sun.jna.Native
+import com.sun.jna.platform.win32.WinDef
 import java.awt.BorderLayout
 import java.awt.Canvas
 import java.awt.EventQueue
@@ -21,6 +23,8 @@ import me.paxton.yanamix.videoplayer.api.DesktopChildWindowPlayerSurface
 import me.paxton.yanamix.videoplayer.api.MediaPlayer
 import me.paxton.yanamix.videoplayer.api.PlayerError
 import me.paxton.yanamix.videoplayer.api.PlayerSurfaceRequest
+import me.paxton.yanamix.videoplayer.ui.platform.Gdi32Ext
+import me.paxton.yanamix.videoplayer.ui.platform.User32Ext
 
 @Composable
 internal actual fun PlayerSurfaceHost(
@@ -32,7 +36,14 @@ internal actual fun PlayerSurfaceHost(
     val childWindow = remember { ComposeDesktopChildWindow() }
     val surface = remember(childWindow) { DesktopChildWindowPlayerSurface(childWindow) }
 
+    // The mpv Canvas yields its resize-border strip via SetWindowRgn; the carved strip reveals the
+    // Compose interop fill behind the heavyweight Canvas. Painting that fill with the page surface
+    // color (instead of SwingPanel's default white) makes the strip read as the page, so the video
+    // looks embedded in the page rather than framed by a white gap.
+    val pageColor = MaterialTheme.colorScheme.surface
+
     SwingPanel(
+        background = pageColor,
         factory = {
             DesktopSurfacePanel(
                 childWindow = childWindow,
@@ -40,7 +51,7 @@ internal actual fun PlayerSurfaceHost(
                 onSurfaceRequestChanged = { surfaceRequest = it },
             )
         },
-        modifier = modifier.background(Color.Black),
+        modifier = modifier.background(pageColor),
     )
 
     DisposableEffect(childWindow) {
@@ -69,16 +80,23 @@ private class DesktopSurfacePanel(
             object : ComponentAdapter() {
                 override fun componentShown(e: ComponentEvent) {
                     publishSurface()
+                    childWindow.refreshResizeBorderRegion()
                 }
 
                 override fun componentResized(e: ComponentEvent) {
                     publishSurface()
+                    childWindow.refreshResizeBorderRegion()
+                }
+
+                override fun componentMoved(e: ComponentEvent) {
+                    childWindow.refreshResizeBorderRegion()
                 }
             },
         )
         childWindow.addHierarchyListener { event ->
             if ((event.changeFlags and HierarchyEvent.SHOWING_CHANGED.toLong()) != 0L) {
                 publishSurface()
+                childWindow.refreshResizeBorderRegion()
             }
         }
     }
@@ -114,5 +132,78 @@ private class DesktopSurfacePanel(
 private class ComposeDesktopChildWindow : Canvas() {
     init {
         background = java.awt.Color.BLACK
+    }
+
+    /**
+     * Carve the owner window's native resize-border strip out of this mpv `--wid` Canvas so a cursor
+     * on a touched main-window edge falls through to the main window and triggers the system resize
+     * cursor. `SetWindowRgn` also clips mpv's own child render window, so the whole video surface layer
+     * yields the edge — the overlay above already does the same, but the overlay alone is not the top
+     * hit-test target on the video region; this Canvas is.
+     */
+    fun refreshResizeBorderRegion() {
+        if (!isDisplayable || !isShowing || width <= 0 || height <= 0) return
+        applyMpvSurfaceResizeBorderRegion(this)
+    }
+}
+
+private fun applyMpvSurfaceResizeBorderRegion(canvas: Canvas) {
+    val canvasPointer = Native.getComponentPointer(canvas) ?: return
+    val canvasHwnd = WinDef.HWND(canvasPointer)
+    val ownerHwnd = User32Ext.INSTANCE.GetAncestor(canvasHwnd, User32Ext.GA_ROOT) ?: return
+
+    val canvasRect = WinDef.RECT()
+    if (!User32Ext.INSTANCE.GetWindowRect(canvasHwnd, canvasRect)) return
+    val canvasWidthPx = canvasRect.right - canvasRect.left
+    val canvasHeightPx = canvasRect.bottom - canvasRect.top
+    if (canvasWidthPx <= 0 || canvasHeightPx <= 0) return
+
+    val ownerClientRect = WinDef.RECT()
+    if (!User32Ext.INSTANCE.GetClientRect(ownerHwnd, ownerClientRect)) return
+    val ownerClientSize = PlayerOverlayOwnerClientSize(
+        widthPx = ownerClientRect.right - ownerClientRect.left,
+        heightPx = ownerClientRect.bottom - ownerClientRect.top,
+    )
+    if (!ownerClientSize.isUsable) return
+
+    val canvasTopLeft = WinDef.POINT(canvasRect.left, canvasRect.top)
+    if (!User32Ext.INSTANCE.ScreenToClient(ownerHwnd, canvasTopLeft)) return
+
+    val dpi = User32Ext.INSTANCE.GetDpiForWindow(ownerHwnd)
+    val padded = User32Ext.INSTANCE.GetSystemMetricsForDpi(User32Ext.SM_CXPADDEDBORDER, dpi)
+    val resizeBorder = PlayerOverlayResizeBorder(
+        widthPx = User32Ext.INSTANCE.GetSystemMetricsForDpi(User32Ext.SM_CXFRAME, dpi) + padded,
+        heightPx = User32Ext.INSTANCE.GetSystemMetricsForDpi(User32Ext.SM_CYFRAME, dpi) + padded,
+    )
+
+    val regionBounds = playerOverlayWindowRegion(
+        viewportBounds = PlayerContentBounds(
+            leftPx = canvasTopLeft.x,
+            topPx = canvasTopLeft.y,
+            widthPx = canvasWidthPx,
+            heightPx = canvasHeightPx,
+        ),
+        ownerClientSize = ownerClientSize,
+        resizeBorder = resizeBorder,
+    ) ?: return
+
+    val region = Gdi32Ext.INSTANCE.CreateRectRgn(
+        regionBounds.leftPx,
+        regionBounds.topPx,
+        regionBounds.rightPx,
+        regionBounds.bottomPx,
+    ) ?: run {
+        System.err.println(
+            "[Yanamix overlay][error] mpv surface resize-border region could not be created " +
+                "(${regionBounds.widthPx}x${regionBounds.heightPx}); lastError=${Native.getLastError()}.",
+        )
+        return
+    }
+    if (User32Ext.INSTANCE.SetWindowRgn(canvasHwnd, region, true) == 0) {
+        Gdi32Ext.INSTANCE.DeleteObject(region)
+        System.err.println(
+            "[Yanamix overlay][error] mpv surface resize-border region could not be applied; " +
+                "lastError=${Native.getLastError()}.",
+        )
     }
 }

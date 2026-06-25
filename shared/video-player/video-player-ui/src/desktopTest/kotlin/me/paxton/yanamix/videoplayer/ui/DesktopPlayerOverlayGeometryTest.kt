@@ -162,6 +162,30 @@ class DesktopPlayerOverlayGeometryTest {
     }
 
     @Test
+    fun overlayWindowRegionExcludesOwnerResizeBorders() {
+        assertEquals(
+            PlayerOverlayWindowRegion(leftPx = 8, topPx = 6, rightPx = 1192, bottomPx = 894),
+            playerOverlayWindowRegion(
+                viewportBounds = PlayerContentBounds(leftPx = 0, topPx = 0, widthPx = 1200, heightPx = 900),
+                ownerClientSize = PlayerOverlayOwnerClientSize(widthPx = 1200, heightPx = 900),
+                resizeBorder = PlayerOverlayResizeBorder(widthPx = 8, heightPx = 6),
+            ),
+        )
+    }
+
+    @Test
+    fun overlayWindowRegionExcludesOnlyTouchedOwnerResizeBorders() {
+        assertEquals(
+            PlayerOverlayWindowRegion(leftPx = 0, topPx = 6, rightPx = 1192, bottomPx = 894),
+            playerOverlayWindowRegion(
+                viewportBounds = PlayerContentBounds(leftPx = 80, topPx = 0, widthPx = 1200, heightPx = 900),
+                ownerClientSize = PlayerOverlayOwnerClientSize(widthPx = 1280, heightPx = 900),
+                resizeBorder = PlayerOverlayResizeBorder(widthPx = 8, heightPx = 6),
+            ),
+        )
+    }
+
+    @Test
     fun overlayMenuPositionUsesViewportHeightInsteadOfPreallocatedCanvas() {
         val anchorBounds = IntRect(
             offset = IntOffset(x = 960, y = 740),

@@ -73,6 +73,18 @@ internal data class PlayerOverlayWindowRegion(
     val heightPx: Int = bottomPx - topPx
 }
 
+internal data class PlayerOverlayOwnerClientSize(
+    val widthPx: Int,
+    val heightPx: Int,
+) {
+    val isUsable: Boolean = widthPx > 0 && heightPx > 0
+}
+
+internal data class PlayerOverlayResizeBorder(
+    val widthPx: Int,
+    val heightPx: Int,
+)
+
 internal fun largestMonitorWorkAreaSize(
     workAreas: Iterable<PlayerOverlayWorkArea>,
 ): PlayerOverlayPreallocatedSize? = workAreas
@@ -127,15 +139,45 @@ internal fun playerOverlayPreallocatedBounds(
 
 internal fun playerOverlayWindowRegion(
     viewportBounds: PlayerContentBounds,
-): PlayerOverlayWindowRegion? = if (viewportBounds.isUsable) {
-    PlayerOverlayWindowRegion(
-        leftPx = 0,
-        topPx = 0,
-        rightPx = viewportBounds.widthPx,
-        bottomPx = viewportBounds.heightPx,
-    )
-} else {
-    null
+    ownerClientSize: PlayerOverlayOwnerClientSize? = null,
+    resizeBorder: PlayerOverlayResizeBorder = PlayerOverlayResizeBorder(widthPx = 0, heightPx = 0),
+): PlayerOverlayWindowRegion? {
+    if (!viewportBounds.isUsable) return null
+    var leftPx = 0
+    var topPx = 0
+    var rightPx = viewportBounds.widthPx
+    var bottomPx = viewportBounds.heightPx
+
+    if (ownerClientSize?.isUsable == true) {
+        val viewportRightInOwner = viewportBounds.leftPx + viewportBounds.widthPx
+        val viewportBottomInOwner = viewportBounds.topPx + viewportBounds.heightPx
+
+        if (resizeBorder.widthPx > 0) {
+            if (viewportBounds.leftPx < resizeBorder.widthPx) {
+                leftPx = resizeBorder.widthPx - viewportBounds.leftPx
+            }
+            val resizeRightStartPx = ownerClientSize.widthPx - resizeBorder.widthPx
+            if (viewportRightInOwner > resizeRightStartPx) {
+                rightPx = resizeRightStartPx - viewportBounds.leftPx
+            }
+        }
+        if (resizeBorder.heightPx > 0) {
+            if (viewportBounds.topPx < resizeBorder.heightPx) {
+                topPx = resizeBorder.heightPx - viewportBounds.topPx
+            }
+            val resizeBottomStartPx = ownerClientSize.heightPx - resizeBorder.heightPx
+            if (viewportBottomInOwner > resizeBottomStartPx) {
+                bottomPx = resizeBottomStartPx - viewportBounds.topPx
+            }
+        }
+    }
+
+    return PlayerOverlayWindowRegion(
+        leftPx = leftPx,
+        topPx = topPx,
+        rightPx = rightPx,
+        bottomPx = bottomPx,
+    ).takeIf { it.isUsable }
 }
 
 internal fun playerOverlayBoundsInOwnerClient(

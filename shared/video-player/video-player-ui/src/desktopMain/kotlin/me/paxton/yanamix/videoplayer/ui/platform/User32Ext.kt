@@ -4,6 +4,7 @@ import com.sun.jna.Native
 import com.sun.jna.platform.win32.BaseTSD.LONG_PTR
 import com.sun.jna.platform.win32.WinDef
 import com.sun.jna.platform.win32.WinUser
+import com.sun.jna.platform.win32.WinDef.UINT
 import com.sun.jna.win32.StdCallLibrary
 
 /** Windows User32 API used by the desktop player controls overlay. */
@@ -26,6 +27,8 @@ internal interface User32Ext : StdCallLibrary {
     fun ShowWindow(hWnd: WinDef.HWND, nCmdShow: Int): Boolean
     fun IsIconic(hWnd: WinDef.HWND): Boolean
     fun ClientToScreen(hWnd: WinDef.HWND, lpPoint: WinDef.POINT): Boolean
+    fun ScreenToClient(hWnd: WinDef.HWND, lpPoint: WinDef.POINT): Boolean
+    fun GetAncestor(hWnd: WinDef.HWND, gaFlags: Int): WinDef.HWND?
     fun EnumDisplayMonitors(
         hdc: WinDef.HDC?,
         lprcClip: WinDef.RECT?,
@@ -34,6 +37,8 @@ internal interface User32Ext : StdCallLibrary {
     ): Boolean
     fun GetMonitorInfoA(hMonitor: WinUser.HMONITOR, lpmi: WinUser.MONITORINFO): Boolean
     fun GetAsyncKeyState(vKey: Int): Short
+    fun GetDpiForWindow(hWnd: WinDef.HWND): UINT
+    fun GetSystemMetricsForDpi(nIndex: Int, dpi: UINT): Int
     fun CallWindowProcA(
         lpPrevWndFunc: LONG_PTR,
         hWnd: WinDef.HWND,
@@ -57,6 +62,12 @@ internal interface User32Ext : StdCallLibrary {
         const val WS_EX_NOACTIVATE = 0x08000000
         const val WS_CAPTION = 0x00C00000
         const val WS_THICKFRAME = 0x00040000
+
+        const val SM_CXFRAME = 32
+        const val SM_CYFRAME = 33
+        const val SM_CXPADDEDBORDER = 92
+
+        const val GA_ROOT = 2
 
         const val HTCLIENT = 1
         const val HTTRANSPARENT = -1

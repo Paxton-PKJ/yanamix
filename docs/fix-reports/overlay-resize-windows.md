@@ -185,6 +185,184 @@ AltSnap 这类外部窗口管理工具通常从鼠标所在 HWND 开始决定移
 
 当前实现复用 Compose `Popup` 和 Material3 `Surface` / `DropdownMenuItem` 外观，不再使用 Material3 私有 `DropdownMenuPositionProvider`。风险是菜单开合动画与官方 `DropdownMenu` 不完全一致；本次优先保证 overlay 特有的真实 viewport 定位正确性。
 
+## Update 2026-06-25: overlay 让出主窗口 resize 边缘
+
+> 已废弃 / Superseded（hide 部分）by 2026-06-25「真正阻挡者是 overlay 下层的 mpv `--wid` Canvas」与「移除 resize 边缘强制隐藏」：本节的 window region 让出**保留**，但其中依赖 `WM_NCHITTEST` 主动隐藏 overlay 的描述已废弃。
+
+### Background
+
+预扩 overlay HWND 左上锚定播放器 viewport，且 window region 限定到实际 viewport 后，若播放器 viewport 贴到主窗口客户区边缘，overlay region 仍会覆盖主窗口自定义标题栏方案用于 `WM_NCHITTEST` 的系统 resize 边缘。结果是鼠标落在被 overlay 接触的主窗口边缘时，命中先进入 overlay HWND，主窗口拿不到边缘缩放命中，无法触发拖拽缩放。
+
+仅让 overlay 在 `WM_NCHITTEST` 返回 `HTTRANSPARENT` 不足以完全解决该问题：此前 AltSnap 验证已证明部分路径会先按顶层 HWND 选择目标；本次 resize 边缘应从 overlay 原生 window region 中直接剔除，让 Windows 从命中枚举层面落回主窗口。
+
+### Decision
+
+- overlay region 继续基于真实播放器 viewport，而不是预扩 canvas。
+- 当 viewport 与 owner client 的左 / 右 / 上 / 下 resize 边缘重叠时，从 overlay region 中剔除对应边缘条带。
+- resize 边缘厚度使用 Win32 `GetSystemMetricsForDpi(SM_CXFRAME / SM_CYFRAME + SM_CXPADDEDBORDER)`，与主窗口 `WindowsWindowProcedure` 的原生 resize hit-test 规则一致。
+- 剔除只发生在 viewport 实际触碰 owner client 对应边缘时；例如左侧有导航栏偏移时，不会剔除 overlay 左边缘。
+
+### 新增限制说明
+
+本次没有新增固定超时、重试上限、长度上限、条数上限或硬编码边缘宽度。overlay 剔除范围来自当前 owner window 的 Win32 DPI 系统度量，属于平台客观 resize hit-test 边界。
+
+极小窗口下如果 viewport 全部落在系统 resize 边缘内，overlay region 可能没有可用面积，现有同步路径会隐藏 overlay；这是为了优先保证主窗口原生 resize 命中，不伪造 overlay 可用状态。
+
+### Test Plan
+
+- 单元测试：
+  - overlay window region 在 viewport 贴满 owner client 时剔除四侧 resize border。
+  - overlay window region 只剔除实际触碰 owner client 的边缘，保留未触碰侧。
+- Gradle：
+  - `& '.\gradlew.bat' :shared:video-player:video-player-ui:desktopTest --console=plain`
+  - `& '.\gradlew.bat' :shared:video-player:video-player-ui:compileKotlinDesktop --console=plain`
+- Windows GUI 冒烟：
+  - 播放页 overlay 可见时，将鼠标移动到被 overlay 接触的主窗口左 / 右 / 上 / 下 / 角落边缘，应出现系统 resize 光标并可拖拽缩放。
+  - 播放器底部控制区、顶部 banner 和菜单仍可在非 resize 边缘区域正常交互。
+
+### Risk
+
+resize 边缘条带内 overlay 控件不会接收鼠标，这是目标行为；若未来在播放器 viewport 极靠边的位置放置小控件，需要避免把关键点击目标放进系统 resize border 区域。
+
+## Update 2026-06-25: resize 边缘增加实时 hover 让出
+
+> 已废弃 / Superseded by 2026-06-25「移除 resize 边缘强制隐藏」：本节新增的 `WM_NCHITTEST` + 16ms 轮询主动隐藏 overlay 路径已整体移除。原因见下：真正阻挡命中的是 overlay 下层的 mpv `--wid` Canvas，已由 Canvas window region 内缩让出解决，overlay 自身无需再隐藏。
+
+### Background
+
+用户复测确认仅靠 `SetWindowRgn` 剔除 resize 边缘仍无效：overlay 接触的主窗口边缘仍无法触发拖拽缩放。该现象说明当前真实路径中仍存在顶层 overlay HWND 先被选中或 region 更新时机不足的问题，不能只依赖静态 region 裁剪。
+
+### Decision
+
+- 保留上一节的 window region 裁剪，继续从原生输入区域中剔除 owner resize border。
+- 在 overlay `WM_NCHITTEST` 中优先判断鼠标是否位于被 viewport 接触的 owner resize border；命中时立即请求隐藏 overlay 并返回 `HTTRANSPARENT`。
+- 复用现有 16ms overlay 状态轮询，在鼠标仍停留于 resize border 时保持 overlay 隐藏，离开边缘后通过现有 bounds 同步路径恢复显示。
+- resize border 判断仍使用 Win32 DPI 系统度量，不引入固定像素阈值。
+
+### 新增限制说明
+
+本次没有新增新的超时、重试上限、长度上限、条数上限或硬编码边缘宽度。新增的实时隐藏路径复用 v1.41 已记录的 16ms 状态检测节奏；该节奏仍是观察 cadence，不是失败判定阈值。
+
+### Test Plan
+
+- 单元测试：
+  - `playerOverlayShouldBypassResizeBorder` 在 viewport 触碰 owner 边缘时命中对应 resize border。
+  - viewport 未触碰的 owner 边缘不会触发 overlay 隐藏。
+- Gradle：
+  - `& '.\gradlew.bat' :shared:video-player:video-player-ui:desktopTest --console=plain`
+  - `& '.\gradlew.bat' :shared:video-player:video-player-ui:compileKotlinDesktop --console=plain`
+- Windows GUI 冒烟：
+  - 鼠标移动到被 overlay 接触的主窗口边缘时，overlay 应先隐藏或让出命中，随后系统 resize 光标出现并可拖拽缩放。
+  - 鼠标离开 resize border 后 overlay 恢复显示，非边缘控制区交互保持可用。
+
+### Risk
+
+鼠标停留在主窗口 resize border 内时 overlay 会临时不可见，这是为了保证原生缩放命中优先。影响范围仅限 viewport 实际接触 owner resize border 的边缘条带。
+
+## Update 2026-06-25: 真正阻挡者是 overlay 下层的 mpv `--wid` Canvas
+
+### Background
+
+前面多轮（v1.39 region 裁剪、v1.40/v1.41 修饰键透传与隐藏、resize 边缘静态 region + 实时 hover 隐藏）全部只改 overlay 顶层窗口，但用户复测始终复现“被播放器区域接触的主窗口边缘无法触发系统 resize 光标”。复盘窗口层叠后定位到真正原因：
+
+播放页在被接触边缘的命中点上从上到下为：
+
+1. overlay owned 透明窗（region 已剔除 resize 边缘，已让位）；
+2. **mpv `--wid` 绑定的 AWT `Canvas` 子窗口**（`DesktopPlayerSurfaceHost.ComposeDesktopChildWindow`）；
+3. Compose / Skiko 渲染子窗口（`app/desktop` 的 `HitTestWindowProc` 会把 resize 边缘透传回主窗口）；
+4. 主窗口 `FrameWindowProc`（产生 `HTLEFT/HTRIGHT/...` 的系统缩放命中）。
+
+第 3 层的渲染子窗口在应用启动时由 `installWindowsCustomTitleBar` 选“客户区面积最大的后代窗口”装命中透传 proc。进入播放器后，mpv 的 `--wid` Canvas（经 `SwingPanel` interop）覆盖在视频区的 Skiko 窗之上，但它没有任何命中透传，默认窗口过程对 `WM_NCHITTEST` 返回 `HTCLIENT`。因此即使 overlay 完美让位，命中仍落到第 2 层 Canvas 并被吞掉，主窗口拿不到边缘缩放。这解释了为什么所有只改 overlay 的方案都无效。
+
+### Decision
+
+- 复用 overlay 已验证的 `playerOverlayWindowRegion` + `CreateRectRgn` + `SetWindowRgn` 几何与机制，把同一套 owner resize border 剔除应用到 mpv `--wid` 的 Canvas HWND。
+- `SetWindowRgn` 会连带裁剪 mpv 自己的渲染子窗口，因此整个视频 surface 层在被接触的 owner 边缘条带让出命中，Windows 命中枚举回落到主窗口 `FrameWindowProc`。
+- Canvas region 在 `componentShown` / `componentResized` / `componentMoved` / 显示状态变化时刷新；owner 由 `GetAncestor(canvasHwnd, GA_ROOT)` 解析，viewport 偏移由 `ScreenToClient(ownerHwnd, canvasTopLeft)` 得到，边缘厚度仍用 `GetSystemMetricsForDpi(SM_CXFRAME / SM_CYFRAME + SM_CXPADDEDBORDER)`，与主窗口原生 resize hit-test 一致。
+- 同时修复 overlay 一侧确定的坐标系 bug：`OverlayWindowProc.handleNcHitTest` 与 `PlayerOverlayWindowSync.refreshResizeBorderHiddenState` 此前把“相对 overlay 原点”的光标坐标传给期望“owner 客户区坐标”的 `playerOverlayShouldBypassResizeBorder`，二者相差 viewport 在 owner 客户区内的偏移（如侧边栏宽度），导致侧边栏存在时左/右边缘判定整体错位。改为统一用 `ScreenToClient(ownerHwnd, ...)` 求 owner 客户区坐标。
+
+### 新增限制说明
+
+本次没有新增固定超时、重试上限、长度上限、条数上限、截断逻辑、静默回退或默认成功状态。
+
+Canvas region 的剔除范围来自当前 owner window 的 Win32 DPI 系统度量，属于平台客观 resize hit-test 边界，与 overlay region 同源。`CreateRectRgn` / `SetWindowRgn` 失败时向 stderr 输出 `[Yanamix overlay][error]` 并保留 Canvas 原状（不静默伪装成功）；正常路径不改变 Canvas 尺寸、不隐藏 surface、不影响视频渲染区域。
+
+极小窗口下若 Canvas 全部落在系统 resize 边缘内，`playerOverlayWindowRegion` 返回 null，本次跳过不设置 region；这与 overlay 既有策略一致，优先保证主窗口原生 resize 命中，不伪造可用状态。
+
+### Test Plan
+
+- 单元测试：复用现有 `overlayWindowRegionExcludesOnlyTouchedOwnerResizeBorders`（leftPx=80，仅右边缘接触 owner）覆盖 Canvas region 复用的 `playerOverlayWindowRegion` 几何；Canvas 侧新增逻辑为 JNA 原生坐标映射（`GetAncestor` / `ScreenToClient` / `GetSystemMetricsForDpi`），本仓库不 mock JNA，故不新增等价单测。
+- Gradle：
+  - `.\gradlew.bat :shared:video-player:video-player-ui:compileKotlinDesktop --console=plain` → `BUILD SUCCESSFUL`
+  - `.\gradlew.bat :shared:video-player:video-player-ui:desktopTest --console=plain` → `BUILD SUCCESSFUL`
+- Windows GUI 冒烟（待用户复测）：
+  - 播放页 overlay 可见时，将鼠标移动到被播放器视频区接触的主窗口左 / 右 / 上 / 下 / 角落边缘，应出现系统 resize 光标并可拖拽缩放。
+  - 侧边栏展开 / 收起后，未接触 owner 的一侧（如左侧有导航栏偏移）不应误让出。
+  - 播放器底部控制区、顶部 banner、菜单仍可在非 resize 边缘区域正常交互。
+  - 拖边缩放各方向后 overlay 与视频画面仍对齐，不裁切、不残留隐藏。
+
+### Risk
+
+- Canvas region 依赖 `Native.getComponentPointer(canvas)` 与 `GetAncestor` 在 AWT Canvas realize 后稳定返回有效 HWND；首次 realize 早于 region 刷新时，`componentShown` / `HierarchyEvent` 会补一次刷新。
+- resize 边缘条带内 mpv 视频 surface 不接收鼠标，这是目标行为；该条带很窄（系统 frame 度量），不影响视频可视区域，但若未来在视频区极靠边放置交互控件需避让该条带。
+- overlay 自身的 window region 让出仍保留（同样从 overlay 原生输入区剔除 owner resize border）；它与 Canvas region 叠加，最终命中权威是主窗口 `FrameWindowProc`。
+
+## Update 2026-06-25: 移除 resize 边缘强制隐藏
+
+### Background
+
+Canvas window region 内缩（上一节）经用户复测确认：被播放器视频区接触的主窗口边缘已能稳定触发系统 resize 光标与拖拽缩放。此前为绕过“overlay 下层 Canvas 吞命中”而叠加的 overlay resize 边缘**强制隐藏**机制（v1.41/v1.42：`WM_NCHITTEST` 命中 resize border 即 `SW_HIDE` + 16ms 轮询维持隐藏）因此失去前提——真正阻挡者已在 Canvas 层用静态 region 让出解决，overlay 不必再隐藏。
+
+### Decision
+
+- 移除 overlay resize 边缘的整套强制隐藏路径：
+  - `OverlayWindowProc` 删除 `onResizeBorderBypassRequested` 回调、`ownerHwnd` 依赖与 `shouldBypassResizeBorder` 命中判定；`WM_NCHITTEST` 不再因 resize border 返回 `HTTRANSPARENT` 并触发隐藏。
+  - `PlayerOverlayWindowSync` 删除 `hiddenForResizeBorderBypass` 状态、`onResizeBorderBypassRequested`、`refreshResizeBorderHiddenState`、`restoreResizeBorderHiddenStateIfNeeded`、`hideForResizeBorderBypass`，以及三处同步路径里对应的 `|| refreshResizeBorderHiddenState(...)` 隐藏分支。
+  - 删除已无引用的纯函数 `playerOverlayShouldBypassResizeBorder` 及其 2 个单元测试。
+- **保留** overlay 与 Canvas 两层的 window region resize 边缘让出（`playerOverlayWindowRegion` + `SetWindowRgn`），它们是静态、无副作用的命中让出，不隐藏 overlay。
+- **保留** AltSnap / 组合快捷键的 overlay 隐藏路径（修饰键 + 鼠标，`hiddenForShortcutBypass` 与 16ms 轮询）；该路径解决的是另一类问题（外部窗口管理器按顶层 HWND 选目标），与 resize 边缘无关。
+
+### Limits / Guards
+
+本次为删除冗余逻辑，未新增任何超时、重试上限、长度上限、条数上限、截断、降级或静默回退。删除后 resize 边缘让出只依赖静态 window region；overlay 在 resize 边缘不再有“临时不可见”状态，原 v1.42 记录的该副作用随之消除。16ms 轮询节奏仍服务于快捷键隐藏路径，保持不变。
+
+### Test Plan
+
+- Gradle：
+  - `.\gradlew.bat :shared:video-player:video-player-ui:desktopTest :shared:video-player:video-player-ui:compileKotlinDesktop --rerun-tasks --console=plain` → `BUILD SUCCESSFUL`
+- Windows GUI 冒烟（待用户复测）：
+  - 鼠标移动到被播放器视频区接触的主窗口边缘，系统 resize 光标出现并可拖拽缩放（行为不回归）。
+  - overlay 控制区、顶部 banner、菜单在非边缘区域正常交互；移动到 resize 边缘时 overlay **不再闪隐**。
+  - 按住 `Alt`/`Ctrl`/`Shift`/`Win` 在 viewport 内触发 AltSnap，仍按既有逻辑临时隐藏 overlay（该路径未改）。
+
+### Risk
+
+- 若后续发现某些窗口尺寸 / DPI 下静态 Canvas region 仍不足以让出某条边缘，需回到 Canvas region 刷新时机或 region 计算排查，而不是恢复 overlay 隐藏——overlay 隐藏对 Canvas 层吞命中无效，已被本轮证伪。
+
+## Update 2026-06-25: 内缩间隙用页面色填充（嵌入视觉）
+
+### Background
+
+Canvas window region 内缩让出 resize 边缘后，被让出的边缘条带不再属于 mpv Canvas 的原生像素。该条带暴露的是 Compose 在 heavyweight Canvas 背后的 interop 填充。用户复测发现该间隙显示为白色，视觉上像播放器被一圈白边框住，而不是嵌入页面。
+
+### Root Cause
+
+`PlayerSurfaceHost` 的 `SwingPanel` 只在 `modifier.background(Color.Black)` 设置了 Compose 层背景，但没有设置 `SwingPanel(background = …)` 参数。该参数用于填充 Compose 在 heavyweight 互操作区域背后的 interop hole，缺省值为 `Color.White`。Canvas region 内缩暴露的正是这块缺省白色填充。
+
+### Decision
+
+- `SwingPanel` 显式传入 `background = MaterialTheme.colorScheme.surface`（与 `DesktopPlayerSurfaceContent` 页面底色同源），并把 `modifier.background` 从 `Color.Black` 改为同一页面色。
+- mpv Canvas / `DesktopSurfacePanel` 自身仍为黑色，保证视频 viewport 内的 letterbox 不变；只有被 region 让出的边缘条带改为页面色。
+
+### Limits / Guards
+
+本次为视觉填充色调整，未新增任何超时、重试、长度 / 条数上限、截断、降级或静默回退。页面色取自当前 `MaterialTheme.colorScheme.surface`，跟随主题与应用展示语言无关，不引入硬编码颜色。
+
+### Test Plan
+
+- Gradle：`.\gradlew.bat :shared:video-player:video-player-ui:compileKotlinDesktop --console=plain` → `BUILD SUCCESSFUL`
+- Windows GUI 冒烟（待用户复测）：播放器视频区贴到主窗口边缘时，被让出的 resize 边缘条带显示为页面底色而非白色；视频 viewport 内 letterbox 仍为黑色。
+
 ## Trigger And Scope
 
 触发条件限定为：
@@ -195,8 +373,10 @@ AltSnap 这类外部窗口管理工具通常从鼠标所在 HWND 开始决定移
 - v1.41 快捷键路径中，`Alt` / `Ctrl` / `Shift` / `Win` 任一修饰键按下且鼠标位于播放器 viewport 内；
 - 当前路径是 Compose Desktop overlay window + libmpv `--wid` child window。
 - overlay 选项菜单展开时，按当前真实 viewport 约束菜单位置和容器高度。
+- overlay viewport 贴到 owner client resize 边缘时，overlay 与 mpv `--wid` Canvas 两层 window region 都让出 Win32 DPI 系统 resize border。
+- 被播放器视频区接触的 owner resize border 命中由 Canvas window region 内缩让出（回落主窗口 `FrameWindowProc`），overlay 不再为 resize 边缘主动隐藏。
 
-v1.41 新增 `16ms` 快捷键状态检测节奏，触发条件、目的、影响范围、测试方式和风险已在上方 "AltSnap 主动隐藏 overlay HWND" 段落记录。overlay 菜单新增的 viewport 高度约束已在上方 "overlay 选项菜单按真实 viewport 定位" 段落记录。除此之外，本修复没有新增固定超时、重试次数、长度上限、条数上限、截断逻辑、静默回退或默认成功状态。
+v1.41 新增 `16ms` 快捷键状态检测节奏，触发条件、目的、影响范围、测试方式和风险已在上方 "AltSnap 主动隐藏 overlay HWND" 段落记录。overlay 菜单新增的 viewport 高度约束已在上方 "overlay 选项菜单按真实 viewport 定位" 段落记录。overlay resize 边缘让出使用 Win32 DPI 系统度量；resize 边缘的命中让出现由 overlay 与 mpv Canvas 两层静态 window region 承担，原 "resize 边缘增加实时 hover 让出" 的 overlay 强制隐藏路径已在 "移除 resize 边缘强制隐藏" 段落整体移除。除此之外，本修复没有新增固定超时、重试次数、长度上限、条数上限、截断逻辑、静默回退或默认成功状态。
 
 ## Known Limitation
 
