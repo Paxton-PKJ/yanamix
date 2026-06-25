@@ -51,6 +51,7 @@ internal actual fun PlatformPlayerSurfaceContent(
     onAudioSelected: (me.paxton.yanamix.videoplayer.api.PlayerAudioTrack) -> Unit,
     onSubtitleSelected: (me.paxton.yanamix.videoplayer.api.PlayerSubtitleTrack?) -> Unit,
     onSourceSelected: (me.paxton.yanamix.videoplayer.api.PlayerMediaSource) -> Unit,
+    onToggleStats: (() -> Unit)?,
 ) {
     var ownerWindow by remember { mutableStateOf(findDesktopOwnerWindow()) }
     var contentBounds by remember { mutableStateOf(PlayerContentBounds(0, 0, 0, 0)) }
@@ -112,6 +113,7 @@ internal actual fun PlatformPlayerSurfaceContent(
                 onAudioSelected = onAudioSelected,
                 onSubtitleSelected = onSubtitleSelected,
                 onSourceSelected = onSourceSelected,
+                onToggleStats = onToggleStats,
             )
         }
     }

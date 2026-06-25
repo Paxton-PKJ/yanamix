@@ -208,6 +208,19 @@ internal class MpvMediaPlayer(
         return runUnitCommand { commands.setPlaybackSpeed(speed) }
     }
 
+    override suspend fun toggleStatsOverlay(): PlayerResult<Unit> {
+        if (isReleased()) return invalidReleased()
+        if (!capabilities.supportsStatsOverlay) {
+            return fail(
+                PlayerError.UnsupportedOperation("The stats overlay is not supported by this mpv runtime."),
+            )
+        }
+        if (currentLoadRequest == null) {
+            return fail(PlayerError.InvalidState("Cannot toggle the stats overlay before media is loaded."))
+        }
+        return runUnitCommand { commands.toggleStatsOverlay() }
+    }
+
     override suspend fun bindSurface(request: PlayerSurfaceRequest): PlayerResult<PlayerSurfaceHandle> {
         if (isReleased()) return invalidReleased()
         val validationError = validateSurfaceRequest(request)

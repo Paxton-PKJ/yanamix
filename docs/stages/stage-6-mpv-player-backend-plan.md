@@ -161,6 +161,8 @@ feature/player
 > v1.40：为 AltSnap / 全局窗口管理器这类组合快捷键工具补充 overlay 命中透传。overlay `WM_NCHITTEST` 现在会先检查常见组合起始修饰键：`Alt`、`Ctrl`、`Shift`、`Win` 的聚合键与左右实体键；任一处于按下状态时，overlay 全域返回 `HTTRANSPARENT`，让工具优先命中主窗口或下层渲染窗口。未按修饰键时继续执行 v1.39 的 viewport / 控制区命中规则。该策略会让 overlay 自身不接收 `Alt/Ctrl/Shift/Win + 鼠标点击` 组合交互；当前播放器 overlay 没有这类交互需求，后续如增加需重新评估。
 >
 > v1.41：修复 v1.40 后 AltSnap 仍选中 overlay HWND 的问题。实测说明 AltSnap 目标选择不能只依赖 `WM_NCHITTEST`，因此 Windows overlay 安装期间按一帧节奏读取 Win32 全局键鼠状态；当 `Alt` / `Ctrl` / `Shift` / `Win` 任一修饰键按下且鼠标位于实际播放器 viewport 内时，临时 `SW_HIDE` overlay HWND。隐藏状态会保持到鼠标按键释放，期间主窗口移动 / 缩放仍继续同步 overlay 位置、region、viewport 和 Compose scene size，但不重新显示 overlay；释放修饰键与鼠标后通过现有 bounds 同步路径 `SW_SHOWNOACTIVATE` 恢复。`16ms` 为检测节奏，不是超时或重试上限，原因、测试和风险记录在 `docs/fix-reports/overlay-resize-windows.md`。
+>
+> v1.42：见 ADR-0026。播放器 overlay 增加 libmpv 播放统计数据层开关。`video-player-api` 的 `MediaPlayer` 新增后端中性 `toggleStatsOverlay()`，`PlayerCapabilities` 新增 `supportsStatsOverlay`；统计层由 libmpv 自身 OSD `osd-msg1` + `${property}` 模板实时渲染（File / Video / Audio / Cache，对齐 stats.lua page 1），不依赖 Lua——当前 `Paxton-PKJ/libmpv` 自构建 LGPL 产物无 Lua，`script-binding stats/display-stats-toggle` 返回 `MPV_ERROR_COMMAND`(-12)。能力门控 + 需已加载媒体，否则显式 `UnsupportedOperation` / `InvalidState`；overlay 按钮仅在后端声明支持时显示，文案经 `localizedAppText`。桌面端已验证显示并实时刷新；Android OSD 文本受 libmpv libass 无 font provider 限制暂不渲染，engine 已加入 libass 字体配置路径，实际生效待 native 构建侧字体捆绑确认，记录于 `docs/fix-reports/stage-6-mpv-stats-overlay.md` 与 `docs/stage-follow-ups.md`。
 
 ### 5.1 libmpv 原生接入与渲染 Spike
 
@@ -1210,3 +1212,4 @@ Select-String -Path shared\**\*.kt,datasource\**\*.kt -Pattern "timeout|Timeout|
 | 2026-06-25 | v1.39 | Windows player overlay 预扩 HWND 增加 viewport window region 裁剪 | 用户复测发现预扩透明区域会阻挡其他应用点击获取焦点；仅返回 `HTTRANSPARENT` 不足以作为跨进程输入区域裁剪依据，需用 `SetWindowRgn` 将原生 window region 限定到实际播放器 viewport |
 | 2026-06-25 | v1.40 | Windows player overlay 在常见组合起始修饰键按下时全域命中透传 | 用户要求 AltSnap 等组合快捷键工具从 overlay 上方触发时操作主应用窗口；`Alt` / `Ctrl` / `Shift` / `Win` 按下时 overlay 返回 `HTTRANSPARENT`，普通鼠标交互仍沿用既有控制区命中规则 |
 | 2026-06-25 | v1.41 | Windows player overlay 对 AltSnap 等组合快捷键工具增加主动隐藏 HWND 路径 | 用户复测 v1.40 后 AltSnap 仍选中 overlay，说明目标选择不只依赖 `WM_NCHITTEST`；修饰键按下且鼠标位于播放器 viewport 内时临时隐藏 overlay，鼠标释放后按现有同步路径恢复 |
+| 2026-06-25 | v1.42 | 播放器 overlay 增加 libmpv 播放统计数据层开关 | 见 ADR-0026；`MediaPlayer` 新增中性 `toggleStatsOverlay()` 与 `supportsStatsOverlay` 能力，统计层用 libmpv `osd-msg1` 渲染（当前自构建 LGPL libmpv 无 Lua，`script-binding stats/display-stats-toggle` 返回 -12）；桌面端已验证，Android OSD 文本渲染待 native libass 字体捆绑，见 `docs/fix-reports/stage-6-mpv-stats-overlay.md` 与 follow-up |

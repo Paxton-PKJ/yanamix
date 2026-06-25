@@ -367,6 +367,12 @@ class VideoPlayerApiContractTest {
             return success()
         }
 
+        override suspend fun toggleStatsOverlay(): PlayerResult<Unit> {
+            val invalid = requireLoaded()
+            if (invalid != null) return invalid
+            return success()
+        }
+
         override suspend fun bindSurface(request: PlayerSurfaceRequest): PlayerResult<PlayerSurfaceHandle> {
             val handle = PlayerSurfaceHandle("surface-1")
             publish(PlayerEvent.SurfaceChanged(handle))

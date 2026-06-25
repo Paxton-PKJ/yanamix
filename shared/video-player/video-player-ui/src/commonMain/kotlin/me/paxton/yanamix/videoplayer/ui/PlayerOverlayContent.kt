@@ -25,6 +25,7 @@ import androidx.compose.material.icons.filled.HighQuality
 import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.QueryStats
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.Subtitles
 import androidx.compose.material3.CircularProgressIndicator
@@ -140,6 +141,7 @@ fun PlayerOverlayContent(
     onAudioSelected: (PlayerAudioTrack) -> Unit,
     onSubtitleSelected: (PlayerSubtitleTrack?) -> Unit,
     onSourceSelected: (PlayerMediaSource) -> Unit,
+    onToggleStats: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val strings = playerOverlayStrings()
@@ -254,6 +256,12 @@ fun PlayerOverlayContent(
                     onUserInteraction()
                     onSourceSelected(it)
                 },
+                onToggleStats = onToggleStats?.let { toggle ->
+                    {
+                        onUserInteraction()
+                        toggle()
+                    }
+                },
                 onMenuExpandedChange = { expanded ->
                     menuExpanded = expanded
                     onUserInteraction()
@@ -300,6 +308,7 @@ internal fun PlayerOverlayControls(
     contentColor: Color = MaterialTheme.colorScheme.onSurface,
     errorColor: Color = MaterialTheme.colorScheme.error,
     alpha: Float = 1f,
+    onToggleStats: (() -> Unit)? = null,
     onMenuExpandedChange: (Boolean) -> Unit = {},
 ) {
     val inputProfile = LocalInputProfile.current
@@ -336,6 +345,7 @@ internal fun PlayerOverlayControls(
             onAudioSelected = onAudioSelected,
             onSubtitleSelected = onSubtitleSelected,
             onSourceSelected = onSourceSelected,
+            onToggleStats = onToggleStats,
             onMenuExpandedChange = onMenuExpandedChange,
         )
     }
@@ -447,6 +457,7 @@ private fun PlayerControlRow(
     onSubtitleSelected: (PlayerSubtitleTrack?) -> Unit,
     onSourceSelected: (PlayerMediaSource) -> Unit,
     onMenuExpandedChange: (Boolean) -> Unit,
+    onToggleStats: (() -> Unit)? = null,
 ) {
     val arrangement = when (inputProfile) {
         InputProfile.Touch -> Arrangement.spacedBy(spacingS)
@@ -536,6 +547,14 @@ private fun PlayerControlRow(
                     expanded = expandedMenu == PlayerOptionMenu.Subtitle,
                     onSubtitleSelected = onSubtitleSelected,
                     onExpandedChange = { expanded -> setExpandedMenu(PlayerOptionMenu.Subtitle, expanded) },
+                )
+            }
+            if (onToggleStats != null) {
+                PlayerIconButton(
+                    icon = Icons.Filled.QueryStats,
+                    label = strings.statsOverlay,
+                    contentColor = contentColor,
+                    onClick = onToggleStats,
                 )
             }
         }
@@ -782,6 +801,7 @@ internal data class PlayerOverlayStrings(
     val subtitleTrack: String,
     val source: String,
     val subtitlesOff: String,
+    val statsOverlay: String,
     val buffering: String,
     val playing: String,
     val paused: String,
@@ -800,6 +820,7 @@ private fun playerOverlayStrings(): PlayerOverlayStrings = PlayerOverlayStrings(
     subtitleTrack = localizedAppText(simplifiedChinese = "字幕", english = "Subtitles"),
     source = localizedAppText(simplifiedChinese = "清晰度", english = "Quality"),
     subtitlesOff = localizedAppText(simplifiedChinese = "关闭字幕", english = "Subtitles off"),
+    statsOverlay = localizedAppText(simplifiedChinese = "播放统计数据", english = "Playback stats"),
     buffering = localizedAppText(simplifiedChinese = "正在缓冲", english = "Buffering"),
     playing = localizedAppText(simplifiedChinese = "播放中", english = "Playing"),
     paused = localizedAppText(simplifiedChinese = "已暂停", english = "Paused"),

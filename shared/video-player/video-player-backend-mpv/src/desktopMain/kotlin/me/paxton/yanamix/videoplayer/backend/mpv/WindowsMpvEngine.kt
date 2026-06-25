@@ -86,6 +86,7 @@ internal class WindowsMpvEngine(
     private var currentLoad: MpvLoadRequest? = null
     private var desiredPaused: Boolean = true
     private var fileLoaded: Boolean = false
+    private var statsOverlayVisible: Boolean = false
     private var lastPositionSeconds: Double = 0.0
     private var lastDurationSeconds: Double? = null
 
@@ -201,6 +202,19 @@ internal class WindowsMpvEngine(
         setPropertyStringLocked(MpvEngineOperation.SetPlaybackSpeed, "speed", speed.rate.toString())
     }
 
+    override suspend fun toggleStatsOverlay(): MpvEngineResult<Unit> = mutex.withLock {
+        // Lua-free stats layer: flip libmpv's persistent osd-msg1 between the live property template
+        // and an empty value. See MpvStatsOverlay for why the builtin stats.lua binding is unavailable.
+        val nextVisible = !statsOverlayVisible
+        val result = setPropertyStringLocked(
+            operation = MpvEngineOperation.ToggleStatsOverlay,
+            name = MPV_STATS_OVERLAY_OSD_PROPERTY,
+            value = if (nextVisible) MPV_STATS_OVERLAY_OSD_TEMPLATE else MPV_STATS_OVERLAY_OSD_CLEARED,
+        )
+        if (result is MpvEngineResult.Success) statsOverlayVisible = nextVisible
+        result
+    }
+
     override suspend fun bindSurface(request: PlayerSurfaceRequest): MpvEngineResult<PlayerSurfaceHandle> =
         mutex.withLock {
             val initialized = requireInitializedLocked(MpvEngineOperation.BindSurface)
@@ -279,6 +293,7 @@ internal class WindowsMpvEngine(
             pendingExternalSubtitles = emptyList()
             currentLoad = null
             fileLoaded = false
+            statsOverlayVisible = false
             wakeups.close()
             if (api != null && currentHandle != null) {
                 try {

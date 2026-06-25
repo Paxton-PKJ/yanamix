@@ -48,6 +48,7 @@ internal actual fun PlatformPlayerSurfaceContent(
     onAudioSelected: (me.paxton.yanamix.videoplayer.api.PlayerAudioTrack) -> Unit,
     onSubtitleSelected: (me.paxton.yanamix.videoplayer.api.PlayerSubtitleTrack?) -> Unit,
     onSourceSelected: (me.paxton.yanamix.videoplayer.api.PlayerMediaSource) -> Unit,
+    onToggleStats: (() -> Unit)?,
 ) {
     Box(
         modifier = Modifier
@@ -78,6 +79,7 @@ internal actual fun PlatformPlayerSurfaceContent(
             onAudioSelected = onAudioSelected,
             onSubtitleSelected = onSubtitleSelected,
             onSourceSelected = onSourceSelected,
+            onToggleStats = onToggleStats,
             modifier = Modifier.fillMaxSize(),
         )
     }

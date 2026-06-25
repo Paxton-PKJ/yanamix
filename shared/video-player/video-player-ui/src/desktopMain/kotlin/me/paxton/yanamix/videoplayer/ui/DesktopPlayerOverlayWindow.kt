@@ -67,6 +67,7 @@ internal fun DesktopPlayerOverlayWindow(
     onAudioSelected: (PlayerAudioTrack) -> Unit,
     onSubtitleSelected: (PlayerSubtitleTrack?) -> Unit,
     onSourceSelected: (PlayerMediaSource) -> Unit,
+    onToggleStats: (() -> Unit)?,
 ) {
     val overlayWindowState = remember {
         WindowState(
@@ -137,6 +138,7 @@ internal fun DesktopPlayerOverlayWindow(
                     onAudioSelected = onAudioSelected,
                     onSubtitleSelected = onSubtitleSelected,
                     onSourceSelected = onSourceSelected,
+                    onToggleStats = onToggleStats,
                 )
             }
         }

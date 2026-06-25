@@ -216,6 +216,8 @@ class FakeMediaPlayer(
         return PlayerResult.Success(Unit)
     }
 
+    override suspend fun toggleStatsOverlay(): PlayerResult<Unit> = PlayerResult.Success(Unit)
+
     override suspend fun bindSurface(request: PlayerSurfaceRequest): PlayerResult<PlayerSurfaceHandle> {
         val handle = PlayerSurfaceHandle("fake-surface-${request.hashCode()}")
         emitEvent(PlayerEvent.SurfaceChanged(handle))

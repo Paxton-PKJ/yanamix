@@ -247,6 +247,44 @@ class MpvMediaLoadingAndControlTest {
     }
 
     @Test
+    fun toggleStatsOverlaySendsMpvScriptBindingAfterMediaIsLoaded() = runTest {
+        val engine = RecordingPlaybackEngine()
+        val player = mpvPlayer(engine)
+
+        assertIs<PlayerResult.Success<Unit>>(player.load(fakeMedia()))
+        val result = player.toggleStatsOverlay()
+
+        assertIs<PlayerResult.Success<Unit>>(result)
+        assertEquals(1, engine.statsToggleCount)
+    }
+
+    @Test
+    fun toggleStatsOverlayBeforeLoadFailsWithoutCallingEngine() = runTest {
+        val engine = RecordingPlaybackEngine()
+        val player = mpvPlayer(engine)
+
+        val result = player.toggleStatsOverlay()
+
+        assertIs<PlayerError.InvalidState>(assertIs<PlayerResult.Failure>(result).error)
+        assertEquals(0, engine.statsToggleCount)
+    }
+
+    @Test
+    fun toggleStatsOverlayUnsupportedReturnsUnsupportedOperationBeforeCallingEngine() = runTest {
+        val engine = RecordingPlaybackEngine()
+        val player = MpvMediaPlayer(
+            engine = engine,
+            capabilities = PlayerCapabilities(supportsStatsOverlay = false),
+        )
+
+        assertIs<PlayerResult.Success<Unit>>(player.load(fakeMedia()))
+        val result = player.toggleStatsOverlay()
+
+        assertIs<PlayerError.UnsupportedOperation>(assertIs<PlayerResult.Failure>(result).error)
+        assertEquals(0, engine.statsToggleCount)
+    }
+
+    @Test
     fun loadWithoutSourcesFailsAsMediaLoadFailedBeforeEngineLoad() = runTest {
         val engine = RecordingPlaybackEngine()
         val player = mpvPlayer(engine)
@@ -369,6 +407,8 @@ class MpvMediaLoadingAndControlTest {
         val videoSelections = mutableListOf<MpvTrackSelection>()
         val sourceSelections = mutableListOf<MpvSourceSelection>()
         val playbackSpeeds = mutableListOf<PlaybackSpeed>()
+        var statsToggleCount = 0
+            private set
 
         override suspend fun initialize(): MpvEngineResult<Unit> = success()
 
@@ -411,6 +451,11 @@ class MpvMediaLoadingAndControlTest {
             return success()
         }
 
+        override suspend fun toggleStatsOverlay(): MpvEngineResult<Unit> {
+            statsToggleCount += 1
+            return success()
+        }
+
         override suspend fun bindSurface(request: PlayerSurfaceRequest): MpvEngineResult<PlayerSurfaceHandle> =
             MpvEngineResult.Success(PlayerSurfaceHandle("playback-test-surface"))
 
@@ -436,6 +481,7 @@ class MpvMediaLoadingAndControlTest {
         override suspend fun selectVideoTrack(selection: MpvTrackSelection): MpvEngineResult<Unit> = MpvEngineResult.Success(Unit)
         override suspend fun selectSource(selection: MpvSourceSelection): MpvEngineResult<Unit> = MpvEngineResult.Success(Unit)
         override suspend fun setPlaybackSpeed(speed: PlaybackSpeed): MpvEngineResult<Unit> = MpvEngineResult.Success(Unit)
+        override suspend fun toggleStatsOverlay(): MpvEngineResult<Unit> = MpvEngineResult.Success(Unit)
         override suspend fun bindSurface(request: PlayerSurfaceRequest): MpvEngineResult<PlayerSurfaceHandle> =
             MpvEngineResult.Success(PlayerSurfaceHandle("replay-surface"))
         override suspend fun unbindSurface(handle: PlayerSurfaceHandle): MpvEngineResult<Unit> = MpvEngineResult.Success(Unit)

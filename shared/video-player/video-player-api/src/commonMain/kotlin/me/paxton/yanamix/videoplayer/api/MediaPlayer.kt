@@ -18,6 +18,7 @@ interface MediaPlayer {
     suspend fun selectVideoTrack(trackId: String): PlayerResult<Unit>
     suspend fun selectSource(sourceId: String): PlayerResult<Unit>
     suspend fun setPlaybackSpeed(speed: PlaybackSpeed): PlayerResult<Unit>
+    suspend fun toggleStatsOverlay(): PlayerResult<Unit>
     suspend fun bindSurface(request: PlayerSurfaceRequest): PlayerResult<PlayerSurfaceHandle>
     suspend fun unbindSurface(handle: PlayerSurfaceHandle): PlayerResult<Unit>
     suspend fun release(): PlayerResult<Unit>

@@ -8,6 +8,7 @@ data class PlayerCapabilities(
     val supportsVideoTrackSelection: Boolean = false,
     val supportsSourceSelection: Boolean = false,
     val supportsPlaybackSpeedChange: Boolean = false,
+    val supportsStatsOverlay: Boolean = false,
     val supportsSurfaceBinding: Boolean = true,
     val playbackProfile: PlayerPlaybackProfile = PlayerPlaybackProfile(),
     val surfaceCapabilities: PlayerSurfaceCapabilities = PlayerSurfaceCapabilities(),

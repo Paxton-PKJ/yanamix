@@ -55,6 +55,7 @@ internal class AndroidMpvEngine(
     private var currentLoad: MpvLoadRequest? = null
     private var desiredPaused: Boolean = true
     private var fileLoaded: Boolean = false
+    private var statsOverlayVisible: Boolean = false
     private var lastPositionSeconds: Double = 0.0
     private var lastDurationSeconds: Double? = null
 
@@ -173,6 +174,19 @@ internal class AndroidMpvEngine(
         setPropertyStringLocked(MpvEngineOperation.SetPlaybackSpeed, "speed", speed.rate.toString())
     }
 
+    override suspend fun toggleStatsOverlay(): MpvEngineResult<Unit> = mutex.withLock {
+        // Lua-free stats layer: flip libmpv's persistent osd-msg1 between the live property template
+        // and an empty value. See MpvStatsOverlay for why the builtin stats.lua binding is unavailable.
+        val nextVisible = !statsOverlayVisible
+        val result = setPropertyStringLocked(
+            operation = MpvEngineOperation.ToggleStatsOverlay,
+            name = MPV_STATS_OVERLAY_OSD_PROPERTY,
+            value = if (nextVisible) MPV_STATS_OVERLAY_OSD_TEMPLATE else MPV_STATS_OVERLAY_OSD_CLEARED,
+        )
+        if (result is MpvEngineResult.Success) statsOverlayVisible = nextVisible
+        result
+    }
+
     override suspend fun bindSurface(request: PlayerSurfaceRequest): MpvEngineResult<PlayerSurfaceHandle> =
         mutex.withLock {
             val initialized = requireInitializedLocked(MpvEngineOperation.BindSurface)
@@ -251,6 +265,7 @@ internal class AndroidMpvEngine(
             pendingExternalSubtitles = emptyList()
             currentLoad = null
             fileLoaded = false
+            statsOverlayVisible = false
             eventLoopActive.set(false)
             if (api != null && currentHandle != 0L) {
                 api.wakeup(currentHandle)
@@ -653,20 +668,48 @@ internal class AndroidMpvEngine(
     }
 }
 
-internal fun androidMpvInitialOptions(): List<Pair<String, String>> = listOf(
-    "config" to "no",
-    "terminal" to "no",
-    "force-window" to "yes",
-    "opengl-es" to "yes",
-    "vo" to "gpu-next",
-    "gpu-api" to "opengl",
-    "gpu-context" to "android",
-    "hwdec" to "mediacodec-copy",
-    "blend-subtitles" to "no",
-    "sub-hdr-peak" to "sdr",
-    "image-subs-hdr-peak" to "sdr",
-    "pause" to "yes",
-)
+internal fun androidMpvInitialOptions(): List<Pair<String, String>> = buildList {
+    add("config" to "no")
+    add("terminal" to "no")
+    add("force-window" to "yes")
+    add("opengl-es" to "yes")
+    add("vo" to "gpu-next")
+    add("gpu-api" to "opengl")
+    add("gpu-context" to "android")
+    add("hwdec" to "mediacodec-copy")
+    add("blend-subtitles" to "no")
+    add("sub-hdr-peak" to "sdr")
+    add("image-subs-hdr-peak" to "sdr")
+    // Android libmpv has no runtime font provider (device logs: "can't find selected font provider"),
+    // so libass cannot select fonts by name. It does load every font in sub-fonts-dir as an embedded
+    // memory font, so we point it at the Android system font directory and name a face that exists
+    // there. Without this, OSD text (the stats data layer) and text subtitles render nothing even
+    // though their properties are set. If no known system font dir exists the block is skipped.
+    androidLibassFont()?.let { font ->
+        add("sub-fonts-dir" to font.dir)
+        add("sub-font" to font.family)
+        add("osd-font" to font.family)
+    }
+    add("pause" to "yes")
+}
+
+private data class AndroidLibassFont(val dir: String, val family: String)
+
+// First readable Android system font, paired with the family name embedded in that file so libass can
+// select it once the directory is loaded as embedded memory fonts. Returns null when none are present,
+// leaving mpv's font behaviour unchanged.
+private fun androidLibassFont(): AndroidLibassFont? {
+    val systemFonts = "/system/fonts"
+    if (!java.io.File(systemFonts).isDirectory) return null
+    val family = listOf(
+        "Roboto-Regular.ttf" to "Roboto",
+        "RobotoStatic-Regular.ttf" to "Roboto",
+        "DroidSans.ttf" to "Droid Sans",
+        "NotoSans-Regular.ttf" to "Noto Sans",
+    ).firstOrNull { (file, _) -> java.io.File(systemFonts, file).canRead() }?.second ?: return null
+    return AndroidLibassFont(dir = systemFonts, family = family)
+}
+
 
 internal fun interface AndroidMpvLogSink {
     fun log(message: AndroidMpvNativeEvent)

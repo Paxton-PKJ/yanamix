@@ -53,6 +53,7 @@ internal expect fun PlatformPlayerSurfaceContent(
     onAudioSelected: (me.paxton.yanamix.videoplayer.api.PlayerAudioTrack) -> Unit,
     onSubtitleSelected: (me.paxton.yanamix.videoplayer.api.PlayerSubtitleTrack?) -> Unit,
     onSourceSelected: (me.paxton.yanamix.videoplayer.api.PlayerMediaSource) -> Unit,
+    onToggleStats: (() -> Unit)?,
 )
 
 @Composable
@@ -158,6 +159,11 @@ fun VideoPlayerUi(
                 onAudioSelected = { track -> runCommand { selectAudioTrack(track.id) } },
                 onSubtitleSelected = { track -> runCommand { selectSubtitleTrack(track?.id) } },
                 onSourceSelected = { source -> runCommand { selectSource(source.id) } },
+                onToggleStats = if (player.capabilities.supportsStatsOverlay) {
+                    { runCommand { toggleStatsOverlay() } }
+                } else {
+                    null
+                },
             )
         }
     }

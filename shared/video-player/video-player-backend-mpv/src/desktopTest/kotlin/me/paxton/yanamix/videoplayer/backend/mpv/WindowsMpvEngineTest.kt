@@ -183,6 +183,23 @@ class WindowsMpvEngineTest {
     }
 
     @Test
+    fun toggleStatsOverlaySetsAndClearsOsdMessagePropertyWithoutLuaScriptBinding() = runTest {
+        val api = RecordingWindowsMpvNativeApi()
+        val engine = testEngine(api)
+
+        assertIs<MpvEngineResult.Success<Unit>>(engine.initialize())
+        assertIs<MpvEngineResult.Success<Unit>>(engine.toggleStatsOverlay())
+
+        assertEquals(MPV_STATS_OVERLAY_OSD_TEMPLATE, api.properties.last { it.first == "osd-msg1" }.second)
+        assertTrue(api.commands.none { it.firstOrNull() == "script-binding" })
+
+        assertIs<MpvEngineResult.Success<Unit>>(engine.toggleStatsOverlay())
+        assertEquals("", api.properties.last { it.first == "osd-msg1" }.second)
+
+        assertIs<MpvEngineResult.Success<Unit>>(engine.release())
+    }
+
+    @Test
     fun httpHeadersAreEscapedForMpvStringListOption() {
         val fields = mapOf(
             "Authorization" to "MediaBrowser Token=a,b",
