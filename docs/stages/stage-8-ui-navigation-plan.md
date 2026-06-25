@@ -13,6 +13,7 @@ Stage 8 当前有效计划是：在 `docs/architecture/01-navigation-map.md` 已
 
 如果后续为了 adaptive 体验确需改变导航契约，必须先更新 `docs/architecture/01-navigation-map.md`，并按影响范围判断是否需要 ADR；在文档完成前，不把该类变更混入普通 UI 重构任务。
 
+<!-- v1.63: 服务器卡片图标展示方式菜单合并为单项切换，并持久化显示模式，见下文 v1.63 执行留痕。 -->
 <!-- v1.62: 背景图标模式改为右下角贴边显示，见下文 v1.62 执行留痕。 -->
 <!-- v1.61: 修复服务器选择图标后服务器管理页未刷新，并调整左侧图标垂直居中，见下文 v1.61 执行留痕。 -->
 <!-- v1.60: 补充服务器卡片自定义图标展示方式切换，见下文 v1.60 执行留痕。 -->
@@ -29,7 +30,7 @@ Stage 8 当前有效计划是：在 `docs/architecture/01-navigation-map.md` 已
 图标管理页当前视觉要求：图标卡片为小型纵向卡片，图标统一放在正方形区域内渲染；非正方形图标保持原比例等比缩放，不裁剪；图标包标签条使用横向滚动的下划线式标签，选中项以主色文字和底部指示条表达。
 
 <!-- v1.60: 补充服务器卡片图标展示方式。 -->
-服务器管理页右上角选项提供服务器卡片自定义图标展示方式切换：左侧图标模式直接在服务器卡片左侧显示已配置图标；已废弃 / Superseded：背景图标模式将已配置图标放在卡片左下角。当前有效方案：背景图标模式将已配置图标按低透明度、提亮处理后放在卡片右下角，图标区域贴住卡片右边缘和下边缘并裁切为水印式图形。该切换只影响服务器管理页卡片视觉，不改变服务器自定义图标保存格式、图标包缓存语义或导航契约。
+服务器管理页右上角选项提供服务器卡片自定义图标展示方式切换：左侧图标模式直接在服务器卡片左侧显示已配置图标；已废弃 / Superseded：背景图标模式将已配置图标放在卡片左下角。当前有效方案：背景图标模式将已配置图标按低透明度、提亮处理后放在卡片右下角，图标区域贴住卡片右边缘和下边缘并裁切为水印式图形。右上角菜单只显示一个与当前模式相反的切换选项：当前为左侧图标时显示切换为背景图标，当前为背景图标时显示切换为左侧图标；切换后的显示模式通过既有 `SettingsStore` 保存，下一次应用启动继续使用用户上次选择。该切换只影响服务器管理页卡片视觉，不改变服务器自定义图标保存格式、图标包缓存语义或导航契约。
 
 <!-- v1.61: 修复服务器图标选择后的列表刷新与左侧图标对齐。 -->
 服务器卡片从图标管理页选择图标成功后，app-shell 必须刷新长期持有的 `ServerManagementStateHolder` 再返回服务器管理页，确保服务器列表读取到刚写入的 `ServerProfile.customIcon`；左侧图标模式下图标按服务器卡片 y 轴居中显示。
@@ -1821,6 +1822,37 @@ $env:PATH = "$env:JAVA_HOME\bin;$env:PATH"
 
 - server screen：`shared/feature/server-management/src/commonMain/kotlin/me/paxton/yanamix/feature/servermanagement/ServerManagementScreen.kt`
 
+<!-- v1.63: 记录服务器卡片图标展示方式菜单合并与持久化。 -->
+##### v1.63（2026-06-26）
+
+状态：服务器管理页图标展示方式菜单已合并为单项反向切换，显示模式已持久化。本次为小变更，只调整服务器管理页 UI 偏好和 app-shell 注入，不改变 `ServerProfile.customIcon`、图标包缓存契约、`IconManagementRoute(mode)` 或导航契约。
+
+已完成范围：
+
+- 服务器管理页右上角菜单移除“左侧 / 背景”两个并列图标展示项，改为单个反向切换项：当前为左侧图标时显示“切换为背景图标”，当前为背景图标时显示“切换为左侧图标”。
+- 新增文案继续按 `AppLanguageSettings.lockedDisplayLanguage` 分支提供，避免新增用户可见文本硬编码为单一语言。
+- `AppShell` 通过已注入的 `SettingsStore` 保存背景图标布尔状态，并向长期持有的 `ServerManagementStateHolder` 注入图标展示方式读写函数。
+- `ServerManagementStateHolder` 初次加载时通过注入函数读取该状态；未保存过时沿用既有左侧图标默认模式，且不新增 `server-management` feature 到 `platform:api` 的直接依赖。
+- 新增 `ServerManagementStateHolderTest.iconPresentationIsPersistedAndRestored` 覆盖切换后重建 holder 能恢复背景图标模式。
+- 本次未新增无依据的固定超时、长度上限、条数上限、重试上限、截断、降级或静默回退逻辑。
+
+验证：
+
+- Windows Gradle 命令：
+  ```powershell
+  .\gradlew.bat :shared:feature:server-management:allTests :shared:app-shell:allTests
+  .\gradlew.bat :shared:feature:server-management:allTests
+  .\gradlew.bat :app:android-mobile:compileDebugKotlin :app:android-tv:compileDebugKotlin :app:desktop:compileKotlin
+  ```
+- 结果：均 `BUILD SUCCESSFUL`。
+
+证据：
+
+- server state holder：`shared/feature/server-management/src/commonMain/kotlin/me/paxton/yanamix/feature/servermanagement/ServerManagementStateHolder.kt`
+- server screen：`shared/feature/server-management/src/commonMain/kotlin/me/paxton/yanamix/feature/servermanagement/ServerManagementScreen.kt`
+- server state holder test：`shared/feature/server-management/src/commonTest/kotlin/me/paxton/yanamix/feature/servermanagement/ServerManagementStateHolderTest.kt`
+- app-shell：`shared/app-shell/src/commonMain/kotlin/me/paxton/yanamix/appshell/App.kt`
+
 <!-- v1.61: 记录服务器图标设置刷新修复与左侧图标居中。 -->
 ##### v1.61（2026-06-25）
 
@@ -1915,6 +1947,7 @@ $env:PATH = "${env:JAVA_HOME}\bin;$env:PATH"
 
 | Date | Version | Change | Reason |
 |---|---|---|---|
+| 2026-06-26 | v1.63 | 服务器管理页图标展示方式菜单合并为单项反向切换，并要求持久化显示模式 | 用户要求右上角菜单不要同时显示两种图标展示选项，且应用重启后保留上次选择；该变更只影响服务器管理页 UI 偏好 |
 | 2026-06-25 | v1.62 | 服务器卡片背景图标模式改为右下角贴边显示 | 用户要求背景模式在右下角显示，且图标紧贴卡片边缘不能留有空隙；本次只调整服务器管理页卡片视觉，见 v1.62 执行留痕 |
 | 2026-06-25 | v1.61 | 修复服务器图标选择后服务器管理页未刷新导致图标偶发不显示，并将左侧图标模式改为卡片 y 轴居中 | 用户反馈设置服务器图标后概率无效、左侧图标需垂直居中；根因为 app-shell 选择完成后只返回未刷新长期持有的服务器管理状态；见 v1.61 执行留痕 |
 | 2026-06-25 | v1.60 | 服务器管理页右上角选项新增服务器卡片图标展示方式切换：左侧直接显示与左下角水印式背景显示 | 用户要求为已配置自定义图标的服务器卡片提供两种展示方式，并从服务器页面右上角选项切换；见 v1.60 执行留痕 |

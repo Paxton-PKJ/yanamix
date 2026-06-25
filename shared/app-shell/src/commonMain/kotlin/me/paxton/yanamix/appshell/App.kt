@@ -52,6 +52,7 @@ import me.paxton.yanamix.feature.persondetails.PersonDetailsRoute
 import me.paxton.yanamix.feature.player.PlayerRoute
 import me.paxton.yanamix.feature.search.SearchRoute
 import me.paxton.yanamix.feature.search.SearchStateHolder
+import me.paxton.yanamix.feature.servermanagement.ServerIconPresentation
 import me.paxton.yanamix.feature.servermanagement.ServerManagementRoute
 import me.paxton.yanamix.feature.servermanagement.ServerManagementStateHolder
 import me.paxton.yanamix.feature.settings.SettingsRoute
@@ -287,8 +288,20 @@ private fun AppShell(
     val isTv = LocalIsTv.current
     val orientationUi = LocalOrientationUi.current
 
-    val serverManagementHolder = remember(serverRepo) {
-        ServerManagementStateHolder(serverRepo, appScope)
+    val serverManagementHolder = remember(serverRepo, settingsStore) {
+        ServerManagementStateHolder(
+            serverRepo = serverRepo,
+            scope = appScope,
+            readIconPresentation = {
+                settingsStore.readBoolean(ServerIconPresentationBackgroundKey).toServerIconPresentation()
+            },
+            writeIconPresentation = { presentation ->
+                settingsStore.writeBoolean(
+                    ServerIconPresentationBackgroundKey,
+                    presentation == ServerIconPresentation.Background,
+                )
+            },
+        )
     }
     val libraryHolder = remember(mediaRepo, activeServer?.id) {
         activeServer?.let { server -> LibraryStateHolder(mediaRepo, server.id, appScope) }
@@ -542,6 +555,11 @@ internal fun handleServerIconSelectionDone(
     refreshServerManagement()
     goBack()
 }
+
+private const val ServerIconPresentationBackgroundKey = "serverManagement.iconPresentation.background"
+
+private fun Boolean?.toServerIconPresentation(): ServerIconPresentation =
+    if (this == true) ServerIconPresentation.Background else ServerIconPresentation.Leading
 
 private fun PlatformServices.toDiagnosticsUiState(
     platformDiagnosticsConfig: PlatformDiagnosticsConfig,

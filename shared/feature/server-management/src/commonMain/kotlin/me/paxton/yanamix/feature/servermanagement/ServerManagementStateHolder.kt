@@ -15,6 +15,8 @@ import me.paxton.yanamix.domain.server.ServerProfile
 class ServerManagementStateHolder(
     private val serverRepo: ServerRepository,
     private val scope: CoroutineScope,
+    private val readIconPresentation: suspend () -> ServerIconPresentation,
+    private val writeIconPresentation: suspend (ServerIconPresentation) -> Unit,
 ) {
     private val _state = MutableStateFlow<ServerManagementUiState>(ServerManagementUiState.Loading)
     val state: StateFlow<ServerManagementUiState> = _state.asStateFlow()
@@ -202,11 +204,15 @@ class ServerManagementStateHolder(
         val current = _state.value
         if (current is ServerManagementUiState.Content) {
             _state.value = current.copy(iconPresentation = presentation)
+            scope.launch {
+                writeIconPresentation(presentation)
+            }
         }
     }
 
     private suspend fun load(message: String? = null) {
         val previous = currentContent()
+        val iconPresentation = previous?.iconPresentation ?: readIconPresentation()
         _state.value = ServerManagementUiState.Loading
         when (val result = serverRepo.servers()) {
             is DomainResult.Success -> {
@@ -214,7 +220,7 @@ class ServerManagementStateHolder(
                     servers = result.value,
                     message = message,
                     displayMode = previous.displayModeOrDefault(),
-                    iconPresentation = previous.iconPresentationOrDefault(),
+                    iconPresentation = iconPresentation,
                 )
             }
             is DomainResult.Failure -> {

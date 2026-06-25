@@ -335,6 +335,10 @@ private fun ServerMenuButton(
     onManageIcons: () -> Unit,
 ) {
     var expanded by remember { mutableStateOf(false) }
+    val targetIconPresentation = when (iconPresentation) {
+        ServerIconPresentation.Leading -> ServerIconPresentation.Background
+        ServerIconPresentation.Background -> ServerIconPresentation.Leading
+    }
 
     Box {
         YanamixIconButton(
@@ -358,19 +362,13 @@ private fun ServerMenuButton(
                 },
             )
             YanamixDropdownMenuItem(
-                text = strings.leadingIconPresentation,
-                subtitle = if (iconPresentation == ServerIconPresentation.Leading) strings.currentPresentation else null,
-                onClick = {
-                    expanded = false
-                    onIconPresentationChanged(ServerIconPresentation.Leading)
+                text = when (targetIconPresentation) {
+                    ServerIconPresentation.Leading -> strings.switchToLeadingIconPresentation
+                    ServerIconPresentation.Background -> strings.switchToBackgroundIconPresentation
                 },
-            )
-            YanamixDropdownMenuItem(
-                text = strings.backgroundIconPresentation,
-                subtitle = if (iconPresentation == ServerIconPresentation.Background) strings.currentPresentation else null,
                 onClick = {
                     expanded = false
-                    onIconPresentationChanged(ServerIconPresentation.Background)
+                    onIconPresentationChanged(targetIconPresentation)
                 },
             )
             YanamixDropdownMenuItem(
@@ -546,25 +544,22 @@ private fun serverManagementIconStrings(): ServerManagementIconStrings =
         AppDisplayLanguage.SimplifiedChinese -> ServerManagementIconStrings(
             iconManagement = "图标管理",
             customIcon = "自定义图标",
-            leadingIconPresentation = "图标显示：左侧",
-            backgroundIconPresentation = "图标显示：背景",
-            currentPresentation = "当前",
+            switchToLeadingIconPresentation = "切换为左侧图标",
+            switchToBackgroundIconPresentation = "切换为背景图标",
         )
         else -> ServerManagementIconStrings(
             iconManagement = "Icon management",
             customIcon = "Custom icon",
-            leadingIconPresentation = "Icon display: leading",
-            backgroundIconPresentation = "Icon display: background",
-            currentPresentation = "Current",
+            switchToLeadingIconPresentation = "Switch to leading icon",
+            switchToBackgroundIconPresentation = "Switch to background icon",
         )
     }
 
 private data class ServerManagementIconStrings(
     val iconManagement: String,
     val customIcon: String,
-    val leadingIconPresentation: String,
-    val backgroundIconPresentation: String,
-    val currentPresentation: String,
+    val switchToLeadingIconPresentation: String,
+    val switchToBackgroundIconPresentation: String,
 )
 
 @Composable

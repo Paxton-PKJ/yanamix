@@ -22,5 +22,9 @@ kotlin {
             implementation(libs.compose.ui)
             implementation(libs.compose.material.icons.extended)
         }
+
+        commonTest.dependencies {
+            implementation(libs.kotlinx.coroutines.test)
+        }
     }
 }
