@@ -153,6 +153,38 @@ AltSnap 这类外部窗口管理工具通常从鼠标所在 HWND 开始决定移
 - `Direct3DRedrawer.changeSize`: B5 证明会破坏 D3D device 生命周期。
 - 继续显示旧 overlay: 用户看到的是半失效画布和被裁切控件，比拖拽期间暂时隐藏更差。
 
+## Update 2026-06-25: overlay 选项菜单按真实 viewport 定位
+
+### Background
+
+预扩画布后，Windows overlay HWND 与 Compose scene 可能大于真实播放器 viewport。上一轮把视频轨、音轨、字幕轨菜单做成固定向上偏移，只改变了菜单相对按钮的位置；但 Material3 `DropdownMenu` 仍以扩展后的 popup window / scene 尺寸判断可用空间，底部按钮菜单在某些窗口尺寸下仍可能被放进真实 viewport 之外，随后被 overlay window region 裁切。
+
+### Decision
+
+- 播放器 overlay 菜单不再使用通用 `YanamixDropdownMenu` 的固定 `offset`。
+- `PlayerOverlayContent` 通过根布局 `onSizeChanged` 记录当前实际可见 viewport 尺寸，并传入底部选项菜单。
+- 播放器选项菜单改用 overlay 专用 `PopupPositionProvider`：纵向优先把菜单底部对齐到按钮顶部；若上方空间不足，再在真实 viewport 高度内夹紧。横向同样按真实 viewport 宽度夹紧。
+- 源、视频轨、音轨、字幕轨菜单使用同一定位策略，避免同类 overlay 菜单行为分裂。
+
+### 新增限制说明
+
+新增的 `heightIn(max = viewportHeight)` 只在 overlay 根布局已测得真实 viewport 高度后生效。触发条件是：播放器 overlay 菜单展开，且菜单内容高度大于当前真实 viewport 高度。目的：让菜单内容在真实播放器可见区域内滚动，而不是继续按预扩 canvas 高度布局后被 Win32 window region 裁切。
+
+该限制不改变菜单数据、不截断轨道列表、不隐藏合法选项；只是限制 popup 容器的可见高度，内容仍通过滚动访问。影响范围仅为播放器 overlay 的源 / 视频轨 / 音轨 / 字幕轨选项菜单，不影响应用其它 `YanamixDropdownMenu`。
+
+### Test Plan
+
+- 单元测试：
+  - overlay 菜单纵向位置使用真实 viewport 高度，底部按钮场景下优先向上弹出；若错误使用预扩 canvas 高度，会得到不同 y 坐标。
+  - overlay 菜单横向位置在真实 viewport 宽度内夹紧。
+- Gradle：
+  - `& '.\gradlew.bat' :shared:video-player:video-player-ui:desktopTest --console=plain`
+  - `& '.\gradlew.bat' :shared:ui:foundation:compileKotlinMetadata :shared:video-player:video-player-ui:compileKotlinDesktop`
+
+### Risk
+
+当前实现复用 Compose `Popup` 和 Material3 `Surface` / `DropdownMenuItem` 外观，不再使用 Material3 私有 `DropdownMenuPositionProvider`。风险是菜单开合动画与官方 `DropdownMenu` 不完全一致；本次优先保证 overlay 特有的真实 viewport 定位正确性。
+
 ## Trigger And Scope
 
 触发条件限定为：
@@ -162,8 +194,9 @@ AltSnap 这类外部窗口管理工具通常从鼠标所在 HWND 开始决定移
 - owner HWND 收到 `WM_ENTERSIZEMOVE` / `WM_EXITSIZEMOVE`；
 - v1.41 快捷键路径中，`Alt` / `Ctrl` / `Shift` / `Win` 任一修饰键按下且鼠标位于播放器 viewport 内；
 - 当前路径是 Compose Desktop overlay window + libmpv `--wid` child window。
+- overlay 选项菜单展开时，按当前真实 viewport 约束菜单位置和容器高度。
 
-v1.41 新增 `16ms` 快捷键状态检测节奏，触发条件、目的、影响范围、测试方式和风险已在上方 "AltSnap 主动隐藏 overlay HWND" 段落记录。除此之外，本修复没有新增固定超时、重试次数、长度上限、条数上限、截断逻辑、静默回退或默认成功状态。
+v1.41 新增 `16ms` 快捷键状态检测节奏，触发条件、目的、影响范围、测试方式和风险已在上方 "AltSnap 主动隐藏 overlay HWND" 段落记录。overlay 菜单新增的 viewport 高度约束已在上方 "overlay 选项菜单按真实 viewport 定位" 段落记录。除此之外，本修复没有新增固定超时、重试次数、长度上限、条数上限、截断逻辑、静默回退或默认成功状态。
 
 ## Known Limitation
 

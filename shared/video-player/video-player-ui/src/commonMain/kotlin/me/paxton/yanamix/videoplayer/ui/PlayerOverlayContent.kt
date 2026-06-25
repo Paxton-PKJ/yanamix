@@ -8,16 +8,19 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
@@ -31,9 +34,11 @@ import androidx.compose.material.icons.filled.Subtitles
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
+import androidx.compose.material3.MenuDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.PlainTooltip
 import androidx.compose.material3.Slider
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TooltipAnchorPosition
 import androidx.compose.material3.TooltipBox
@@ -55,14 +60,22 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntRect
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Popup
+import androidx.compose.ui.window.PopupPositionProvider
+import androidx.compose.ui.window.PopupProperties
 import kotlinx.coroutines.delay
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
 import me.paxton.yanamix.ui.adaptive.InputProfile
 import me.paxton.yanamix.ui.adaptive.LocalInputProfile
-import me.paxton.yanamix.ui.foundation.component.YanamixDropdownMenu
 import me.paxton.yanamix.ui.foundation.component.YanamixDropdownMenuItem
 import me.paxton.yanamix.ui.foundation.component.YanamixIconButton
 import me.paxton.yanamix.ui.foundation.i18n.localizedAppText
@@ -86,6 +99,7 @@ private val OverlayAutoHideDelay = 3.seconds
 private val OverlayFadeDuration = 300.milliseconds
 private val PlayerIconButtonSize = 48.dp
 private val PlayerMenuMinWidth = 220.dp
+private val PlayerMenuVerticalPadding = 8.dp
 
 private enum class PlayerOptionMenu {
     Source,
@@ -150,6 +164,7 @@ fun PlayerOverlayContent(
     var visibilityState by remember { mutableStateOf(OverlayVisibilityState.Visible) }
     var interactionVersion by remember { mutableIntStateOf(0) }
     var menuExpanded by remember { mutableStateOf(false) }
+    var overlayViewportSize by remember { mutableStateOf(IntSize.Zero) }
 
     // 自动隐藏只影响控件可见性，不作为业务超时或失败判定；固定时长来自视频播放器控制层的交互预期。
     LaunchedEffect(interactionVersion, state, menuExpanded) {
@@ -193,6 +208,7 @@ fun PlayerOverlayContent(
     Box(
         modifier = modifier
             .fillMaxSize()
+            .onSizeChanged { overlayViewportSize = it }
             .pointerInput(Unit) {
                 awaitPointerEventScope {
                     while (true) {
@@ -270,6 +286,7 @@ fun PlayerOverlayContent(
                 contentColor = Color.White,
                 errorColor = MaterialTheme.colorScheme.error,
                 alpha = overlayAlpha,
+                overlayViewportSize = overlayViewportSize,
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .fillMaxWidth()
@@ -308,6 +325,7 @@ internal fun PlayerOverlayControls(
     contentColor: Color = MaterialTheme.colorScheme.onSurface,
     errorColor: Color = MaterialTheme.colorScheme.error,
     alpha: Float = 1f,
+    overlayViewportSize: IntSize = IntSize.Zero,
     onToggleStats: (() -> Unit)? = null,
     onMenuExpandedChange: (Boolean) -> Unit = {},
 ) {
@@ -347,6 +365,7 @@ internal fun PlayerOverlayControls(
             onSourceSelected = onSourceSelected,
             onToggleStats = onToggleStats,
             onMenuExpandedChange = onMenuExpandedChange,
+            overlayViewportSize = overlayViewportSize,
         )
     }
 }
@@ -457,6 +476,7 @@ private fun PlayerControlRow(
     onSubtitleSelected: (PlayerSubtitleTrack?) -> Unit,
     onSourceSelected: (PlayerMediaSource) -> Unit,
     onMenuExpandedChange: (Boolean) -> Unit,
+    overlayViewportSize: IntSize,
     onToggleStats: (() -> Unit)? = null,
 ) {
     val arrangement = when (inputProfile) {
@@ -514,6 +534,7 @@ private fun PlayerControlRow(
                     expanded = expandedMenu == PlayerOptionMenu.Source,
                     onSourceSelected = onSourceSelected,
                     onExpandedChange = { expanded -> setExpandedMenu(PlayerOptionMenu.Source, expanded) },
+                    overlayViewportSize = overlayViewportSize,
                 )
             }
             if (tracks.video.isNotEmpty()) {
@@ -525,6 +546,7 @@ private fun PlayerControlRow(
                     expanded = expandedMenu == PlayerOptionMenu.Video,
                     onVideoSelected = onVideoSelected,
                     onExpandedChange = { expanded -> setExpandedMenu(PlayerOptionMenu.Video, expanded) },
+                    overlayViewportSize = overlayViewportSize,
                 )
             }
             if (tracks.audio.isNotEmpty()) {
@@ -536,6 +558,7 @@ private fun PlayerControlRow(
                     expanded = expandedMenu == PlayerOptionMenu.Audio,
                     onAudioSelected = onAudioSelected,
                     onExpandedChange = { expanded -> setExpandedMenu(PlayerOptionMenu.Audio, expanded) },
+                    overlayViewportSize = overlayViewportSize,
                 )
             }
             if (tracks.subtitles.isNotEmpty()) {
@@ -547,6 +570,7 @@ private fun PlayerControlRow(
                     expanded = expandedMenu == PlayerOptionMenu.Subtitle,
                     onSubtitleSelected = onSubtitleSelected,
                     onExpandedChange = { expanded -> setExpandedMenu(PlayerOptionMenu.Subtitle, expanded) },
+                    overlayViewportSize = overlayViewportSize,
                 )
             }
             if (onToggleStats != null) {
@@ -570,12 +594,14 @@ private fun SourceMenu(
     expanded: Boolean,
     onSourceSelected: (PlayerMediaSource) -> Unit,
     onExpandedChange: (Boolean) -> Unit,
+    overlayViewportSize: IntSize,
 ) {
     PlayerOptionIconMenu(
         icon = Icons.Filled.HighQuality,
         label = strings.source,
         contentColor = contentColor,
         expanded = expanded,
+        overlayViewportSize = overlayViewportSize,
         onExpandedChange = onExpandedChange,
     ) { closeMenu ->
         sources.forEach { source ->
@@ -600,12 +626,14 @@ private fun VideoTrackMenu(
     expanded: Boolean,
     onVideoSelected: (PlayerVideoTrack) -> Unit,
     onExpandedChange: (Boolean) -> Unit,
+    overlayViewportSize: IntSize,
 ) {
     PlayerOptionIconMenu(
         icon = Icons.Filled.Movie,
         label = strings.videoTrack,
         contentColor = contentColor,
         expanded = expanded,
+        overlayViewportSize = overlayViewportSize,
         onExpandedChange = onExpandedChange,
     ) { closeMenu ->
         tracks.forEach { track ->
@@ -631,12 +659,14 @@ private fun AudioTrackMenu(
     expanded: Boolean,
     onAudioSelected: (PlayerAudioTrack) -> Unit,
     onExpandedChange: (Boolean) -> Unit,
+    overlayViewportSize: IntSize,
 ) {
     PlayerOptionIconMenu(
         icon = Icons.AutoMirrored.Filled.VolumeUp,
         label = strings.audioTrack,
         contentColor = contentColor,
         expanded = expanded,
+        overlayViewportSize = overlayViewportSize,
         onExpandedChange = onExpandedChange,
     ) { closeMenu ->
         tracks.forEach { track ->
@@ -662,12 +692,14 @@ private fun SubtitleTrackMenu(
     expanded: Boolean,
     onSubtitleSelected: (PlayerSubtitleTrack?) -> Unit,
     onExpandedChange: (Boolean) -> Unit,
+    overlayViewportSize: IntSize,
 ) {
     PlayerOptionIconMenu(
         icon = Icons.Filled.Subtitles,
         label = strings.subtitleTrack,
         contentColor = contentColor,
         expanded = expanded,
+        overlayViewportSize = overlayViewportSize,
         onExpandedChange = onExpandedChange,
     ) { closeMenu ->
         PlayerMenuItem(
@@ -698,6 +730,7 @@ private fun PlayerOptionIconMenu(
     label: String,
     contentColor: Color,
     expanded: Boolean,
+    overlayViewportSize: IntSize,
     onExpandedChange: (Boolean) -> Unit,
     menuContent: @Composable ColumnScope.(closeMenu: () -> Unit) -> Unit,
 ) {
@@ -711,13 +744,121 @@ private fun PlayerOptionIconMenu(
             contentColor = contentColor,
             onClick = { setExpanded(!expanded) },
         )
-        YanamixDropdownMenu(
+        PlayerOverlayDropdownMenu(
             expanded = expanded,
             onDismissRequest = { setExpanded(false) },
+            overlayViewportSize = overlayViewportSize,
             modifier = Modifier.widthIn(min = PlayerMenuMinWidth),
         ) {
             menuContent { setExpanded(false) }
         }
+    }
+}
+
+@Composable
+private fun PlayerOverlayDropdownMenu(
+    expanded: Boolean,
+    onDismissRequest: () -> Unit,
+    overlayViewportSize: IntSize,
+    modifier: Modifier = Modifier,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    if (!expanded) return
+
+    val density = LocalDensity.current
+    // The Windows overlay HWND can be larger than the real viewport; once measured, cap only the
+    // popup container to the viewport so menu items scroll inside the visible player area instead
+    // of being placed into the clipped preallocated canvas.
+    val viewportHeightLimit = overlayViewportSize.height
+        .takeIf { it > 0 }
+        ?.let { heightPx -> with(density) { heightPx.toDp() } }
+    val positionProvider = remember(overlayViewportSize) {
+        PlayerOverlayMenuPositionProvider(overlayViewportSize)
+    }
+
+    Popup(
+        popupPositionProvider = positionProvider,
+        onDismissRequest = onDismissRequest,
+        properties = PopupProperties(focusable = true),
+    ) {
+        Surface(
+            modifier = modifier,
+            shape = MenuDefaults.shape,
+            color = MenuDefaults.containerColor,
+            tonalElevation = MenuDefaults.TonalElevation,
+            shadowElevation = MenuDefaults.ShadowElevation,
+        ) {
+            Column(
+                modifier = Modifier
+                    .width(IntrinsicSize.Max)
+                    .then(
+                        if (viewportHeightLimit != null) {
+                            Modifier.heightIn(max = viewportHeightLimit)
+                        } else {
+                            Modifier
+                        },
+                    )
+                    .verticalScroll(rememberScrollState())
+                    .padding(vertical = PlayerMenuVerticalPadding),
+                content = content,
+            )
+        }
+    }
+}
+
+private class PlayerOverlayMenuPositionProvider(
+    private val overlayViewportSize: IntSize,
+) : PopupPositionProvider {
+    override fun calculatePosition(
+        anchorBounds: IntRect,
+        windowSize: IntSize,
+        layoutDirection: LayoutDirection,
+        popupContentSize: IntSize,
+    ): IntOffset {
+        val visibleWindowSize = overlayViewportSize.takeIf { it.width > 0 && it.height > 0 } ?: windowSize
+        val x = playerOverlayMenuHorizontalPosition(
+            anchorBounds = anchorBounds,
+            visibleWindowWidth = visibleWindowSize.width,
+            menuWidth = popupContentSize.width,
+            layoutDirection = layoutDirection,
+        )
+        val y = playerOverlayMenuVerticalPosition(
+            anchorBounds = anchorBounds,
+            visibleWindowHeight = visibleWindowSize.height,
+            menuHeight = popupContentSize.height,
+        )
+        return IntOffset(x, y)
+    }
+}
+
+internal fun playerOverlayMenuHorizontalPosition(
+    anchorBounds: IntRect,
+    visibleWindowWidth: Int,
+    menuWidth: Int,
+    layoutDirection: LayoutDirection,
+): Int {
+    if (visibleWindowWidth <= 0) return anchorBounds.left
+    val preferred = if (layoutDirection == LayoutDirection.Ltr) {
+        anchorBounds.left
+    } else {
+        anchorBounds.right - menuWidth
+    }
+    return preferred.coerceIn(0, (visibleWindowWidth - menuWidth).coerceAtLeast(0))
+}
+
+internal fun playerOverlayMenuVerticalPosition(
+    anchorBounds: IntRect,
+    visibleWindowHeight: Int,
+    menuHeight: Int,
+): Int {
+    if (visibleWindowHeight <= 0) return anchorBounds.top - menuHeight
+    val above = anchorBounds.top - menuHeight
+    val below = anchorBounds.bottom
+    val maxTop = (visibleWindowHeight - menuHeight).coerceAtLeast(0)
+    return if (above >= 0) {
+        above
+    } else {
+        below.coerceIn(0, maxTop)
     }
 }
 

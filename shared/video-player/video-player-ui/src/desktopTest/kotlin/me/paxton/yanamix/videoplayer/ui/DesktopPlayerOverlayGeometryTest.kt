@@ -1,5 +1,9 @@
 package me.paxton.yanamix.videoplayer.ui
 
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntRect
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.LayoutDirection
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -154,6 +158,50 @@ class DesktopPlayerOverlayGeometryTest {
         assertEquals(
             PlayerOverlayWindowRegion(leftPx = 0, topPx = 0, rightPx = 1200, bottomPx = 800),
             playerOverlayWindowRegion(viewportBounds),
+        )
+    }
+
+    @Test
+    fun overlayMenuPositionUsesViewportHeightInsteadOfPreallocatedCanvas() {
+        val anchorBounds = IntRect(
+            offset = IntOffset(x = 960, y = 740),
+            size = IntSize(width = 48, height = 48),
+        )
+
+        assertEquals(
+            40,
+            playerOverlayMenuVerticalPosition(
+                anchorBounds = anchorBounds,
+                visibleWindowHeight = 800,
+                menuHeight = 760,
+            ),
+        )
+
+        assertEquals(
+            680,
+            playerOverlayMenuVerticalPosition(
+                anchorBounds = anchorBounds,
+                visibleWindowHeight = 1440,
+                menuHeight = 760,
+            ),
+        )
+    }
+
+    @Test
+    fun overlayMenuPositionStaysInsideViewportWidth() {
+        val anchorBounds = IntRect(
+            offset = IntOffset(x = 1150, y = 740),
+            size = IntSize(width = 48, height = 48),
+        )
+
+        assertEquals(
+            900,
+            playerOverlayMenuHorizontalPosition(
+                anchorBounds = anchorBounds,
+                visibleWindowWidth = 1200,
+                menuWidth = 300,
+                layoutDirection = LayoutDirection.Ltr,
+            ),
         )
     }
 
