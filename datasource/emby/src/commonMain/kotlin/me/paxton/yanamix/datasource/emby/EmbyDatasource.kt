@@ -17,10 +17,13 @@ import me.paxton.yanamix.datasource.api.DatasourceUser
 import me.paxton.yanamix.datasource.emby.dto.EmbyAuthenticateByNameRequestDto
 import me.paxton.yanamix.datasource.emby.dto.EmbyAuthenticationResultDto
 import me.paxton.yanamix.datasource.emby.dto.EmbyBaseItemDto
+import me.paxton.yanamix.datasource.emby.dto.EmbyFilterOptionDto
 import me.paxton.yanamix.datasource.emby.dto.EmbyPlaybackInfoRequestDto
 import me.paxton.yanamix.datasource.emby.dto.EmbyPlaybackInfoResponseDto
 import me.paxton.yanamix.datasource.emby.dto.EmbyPublicSystemInfoDto
 import me.paxton.yanamix.datasource.emby.dto.EmbyQueryResultDto
+import me.paxton.yanamix.datasource.emby.dto.EmbySearchHintDto
+import me.paxton.yanamix.datasource.emby.dto.EmbySearchHintResultDto
 import me.paxton.yanamix.datasource.emby.dto.EmbySystemInfoDto
 import me.paxton.yanamix.datasource.emby.http.EmbyAuthContext
 import me.paxton.yanamix.datasource.emby.http.EmbyClientProfile
@@ -31,6 +34,7 @@ import me.paxton.yanamix.datasource.emby.http.EmbyRequest
 import me.paxton.yanamix.datasource.emby.http.EmbyUnauthorizedStrategy
 import me.paxton.yanamix.datasource.emby.http.get
 import me.paxton.yanamix.datasource.emby.http.delete
+import me.paxton.yanamix.datasource.emby.http.embyJson
 import me.paxton.yanamix.datasource.emby.http.post
 import me.paxton.yanamix.datasource.emby.mapper.imageUrl
 import me.paxton.yanamix.datasource.emby.mapper.toLibrarySummary
@@ -41,6 +45,7 @@ import me.paxton.yanamix.datasource.emby.mapper.toGenre
 import me.paxton.yanamix.datasource.emby.mapper.toMediaDetail
 import me.paxton.yanamix.datasource.emby.mapper.toMediaItem
 import me.paxton.yanamix.datasource.emby.mapper.toPersonDetail
+import me.paxton.yanamix.datasource.emby.mapper.toPersonSearchItem
 import me.paxton.yanamix.datasource.emby.mapper.toSeasonSummary
 import me.paxton.yanamix.datasource.api.MediaDatasource
 import me.paxton.yanamix.datasource.api.PagedResult
@@ -57,12 +62,23 @@ import me.paxton.yanamix.domain.media.LibrarySummary
 import me.paxton.yanamix.domain.media.MediaDetail
 import me.paxton.yanamix.domain.media.MediaItem
 import me.paxton.yanamix.domain.media.MediaQuery
+import me.paxton.yanamix.domain.media.MediaType
+import me.paxton.yanamix.domain.media.PageRequest
 import me.paxton.yanamix.domain.media.PersonDetail
 import me.paxton.yanamix.domain.media.SearchQuery
+import me.paxton.yanamix.domain.media.SearchFilterOptions
+import me.paxton.yanamix.domain.media.SearchFilterOptionsQuery
+import me.paxton.yanamix.domain.media.SearchResult
+import me.paxton.yanamix.domain.media.SearchSuggestionQuery
 import me.paxton.yanamix.domain.media.EpisodeSummary
 import me.paxton.yanamix.domain.media.SeasonSummary
 import me.paxton.yanamix.platform.api.logging.AppLogger
 import me.paxton.yanamix.platform.api.logging.LogLevel
+import kotlinx.serialization.SerializationException
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.decodeFromJsonElement
 
 internal class EmbyDatasource(
     private val clientProfile: EmbyClientProfile = EmbyClientProfile(
@@ -363,6 +379,169 @@ internal class EmbyDatasource(
             )
             is DatasourceResult.Failure -> result
         }
+    }
+
+    override suspend fun searchResults(
+        session: DatasourceAuthSession,
+        query: SearchQuery,
+    ): DatasourceResult<PagedResult<SearchResult>> {
+        val context = authContext(session) ?: return missingTokenFailure()
+        val client = clientFactory(session.serverUrl, clientProfile, logger)
+        val results = mutableListOf<SearchResult>()
+        if (query.mediaTypes.isNotEmpty()) {
+            when (val mediaResult = search(session, query.copy(includePeople = false))) {
+                is DatasourceResult.Success -> results += mediaResult.value.items.map { SearchResult.Media(it) }
+                is DatasourceResult.Failure -> return mediaResult
+            }
+        }
+        if (query.includePeople) {
+            val peopleResult = client.send<EmbyQueryResultDto<EmbyBaseItemDto>>(
+                request = EmbyRequest.get(
+                    endpoint = EmbyEndpoint.persons(),
+                    queryParameters = query.toEmbyPersonSearchQueryParameters(session.user.id.value),
+                ),
+                authContext = context,
+            )
+            when (peopleResult) {
+                is DatasourceResult.Success -> {
+                    results += peopleResult.value.items.mapNotNull { item ->
+                        item.toPersonSearchItem(
+                            serverId = query.serverId,
+                            imageUrlFactory = client::imageUrl,
+                        )
+                    }.map { SearchResult.Person(it) }
+                }
+                is DatasourceResult.Failure -> return peopleResult
+            }
+        }
+        return DatasourceResult.Success(PagedResult(results))
+    }
+
+    override suspend fun searchSuggestions(
+        session: DatasourceAuthSession,
+        query: SearchSuggestionQuery,
+    ): DatasourceResult<List<String>> {
+        val context = authContext(session) ?: return missingTokenFailure()
+        val client = clientFactory(session.serverUrl, clientProfile, logger)
+        val result = client.send<JsonElement>(
+            request = EmbyRequest.get(
+                endpoint = EmbyEndpoint.searchHints(),
+                queryParameters = searchSuggestionQueryParameters(session.user.id.value),
+            ),
+            authContext = context,
+        )
+        return when (result) {
+            is DatasourceResult.Success -> {
+                val searchHints = when (val value = result.value) {
+                    is JsonArray -> decodeSearchHints {
+                        embyJson.decodeFromJsonElement<List<EmbySearchHintDto>>(value)
+                    }
+                    is JsonObject -> decodeSearchHints {
+                        embyJson.decodeFromJsonElement<EmbySearchHintResultDto>(value).searchHints
+                    }
+                    else -> return DatasourceResult.Failure(
+                        DatasourceError.ResponseFailure("Unexpected Emby search hints response shape."),
+                    )
+                }
+                when (searchHints) {
+                    is DatasourceResult.Success -> {
+                        val suggestions = searchHints.value
+                            .mapNotNull { hint ->
+                                hint.matchedTerm?.trim()?.takeIf { it.isNotBlank() }
+                                    ?: hint.name?.trim()?.takeIf { it.isNotBlank() }
+                            }
+                            .distinct()
+                        if (suggestions.isNotEmpty()) {
+                            DatasourceResult.Success(suggestions)
+                        } else {
+                            loadLatestSuggestionTexts(
+                                session = session,
+                                serverId = query.serverId,
+                                client = client,
+                                authContext = context,
+                            )
+                        }
+                    }
+                    is DatasourceResult.Failure -> searchHints
+                }
+            }
+            is DatasourceResult.Failure -> result
+        }
+    }
+
+    private fun decodeSearchHints(
+        decode: () -> List<EmbySearchHintDto>,
+    ): DatasourceResult<List<EmbySearchHintDto>> = try {
+        DatasourceResult.Success(decode())
+    } catch (error: SerializationException) {
+        DatasourceResult.Failure(
+            DatasourceError.ResponseFailure("Failed to decode Emby search hints response: ${error.message.orEmpty()}"),
+        )
+    }
+
+    private suspend fun loadLatestSuggestionTexts(
+        session: DatasourceAuthSession,
+        serverId: ServerId,
+        client: EmbyHttpClient,
+        authContext: EmbyAuthContext,
+    ): DatasourceResult<List<String>> {
+        // /Search/Hints can return [] for an empty SearchTerm. The empty search page still needs
+        // server-provided text suggestions, so use the existing latest-media endpoint as the second source.
+        // Emby applies its own small default when Latest omits Limit; request a documented prefetch batch
+        // so the UI can lazily compose enough suggestions for larger windows without re-querying on resize.
+        val result = client.send<List<EmbyBaseItemDto>>(
+            request = EmbyRequest.get(
+                endpoint = EmbyEndpoint.userLatestItems(session.user.id.value),
+                queryParameters = MediaQuery(
+                    serverId = serverId,
+                    mediaTypes = setOf(MediaType.Movie, MediaType.Series),
+                    page = PageRequest(limit = searchSuggestionLatestPrefetchLimit),
+                ).toEmbyLatestQueryParameters(),
+            ),
+            authContext = authContext,
+        )
+        return when (result) {
+            is DatasourceResult.Success -> DatasourceResult.Success(
+                result.value
+                    .mapNotNull { item -> item.name?.trim()?.takeIf { it.isNotBlank() } }
+                    .distinct(),
+            )
+            is DatasourceResult.Failure -> result
+        }
+    }
+
+    override suspend fun searchFilterOptions(
+        session: DatasourceAuthSession,
+        query: SearchFilterOptionsQuery,
+    ): DatasourceResult<SearchFilterOptions> {
+        val context = authContext(session) ?: return missingTokenFailure()
+        val client = clientFactory(session.serverUrl, clientProfile, logger)
+        val mediaParameters = searchFilterOptionsMediaQueryParameters(session.user.id.value)
+
+        val genres = when (val result = client.loadFilterOptions(EmbyEndpoint.genres(), mediaParameters, context)) {
+            is DatasourceResult.Success -> result.value.mapNotNull { it.name?.trim()?.takeIf { name -> name.isNotBlank() } }.distinct().sorted()
+            is DatasourceResult.Failure -> return result
+        }
+        val tags = when (val result = client.loadFilterOptions(EmbyEndpoint.tags(), mediaParameters, context)) {
+            is DatasourceResult.Success -> result.value.mapNotNull { it.name?.trim()?.takeIf { name -> name.isNotBlank() } }.distinct().sorted()
+            is DatasourceResult.Failure -> return result
+        }
+        val years = when (val result = client.loadFilterOptions(EmbyEndpoint.years(), mediaParameters, context)) {
+            is DatasourceResult.Success -> result.value.mapNotNull { it.toProductionYearOrNull() }.distinct().sortedDescending()
+            is DatasourceResult.Failure -> return result
+        }
+        val officialRatings = when (val result = client.loadFilterOptions(EmbyEndpoint.officialRatings(), mediaParameters, context)) {
+            is DatasourceResult.Success -> result.value.mapNotNull { it.name?.trim()?.takeIf { rating -> rating.isNotBlank() } }.distinct().sorted()
+            is DatasourceResult.Failure -> return result
+        }
+        return DatasourceResult.Success(
+            SearchFilterOptions(
+                genres = genres,
+                tags = tags,
+                years = years,
+                officialRatings = officialRatings,
+            ),
+        )
     }
 
     override suspend fun details(session: DatasourceAuthSession, ref: MediaRef): DatasourceResult<MediaDetail> =
@@ -681,7 +860,7 @@ internal class EmbyDatasource(
         add(EmbyQueryParameter("EnableUserData", "true"))
         add(EmbyQueryParameter("EnableImages", "true"))
         add(EmbyQueryParameter("EnableImageTypes", embyImageTypes))
-        add(EmbyQueryParameter("Fields", "Overview,PrimaryImageAspectRatio,ProviderIds,ImageTags"))
+        add(EmbyQueryParameter("Fields", "Overview,PrimaryImageAspectRatio,ProviderIds,ImageTags,Genres,Tags"))
         page.offset.takeIf { it > 0 }?.let { add(EmbyQueryParameter("StartIndex", it.toString())) }
         page.limit?.let { add(EmbyQueryParameter("Limit", it.toString())) }
         sort?.let { mediaSort ->
@@ -710,9 +889,89 @@ internal class EmbyDatasource(
         add(EmbyQueryParameter("EnableUserData", "true"))
         add(EmbyQueryParameter("EnableImages", "true"))
         add(EmbyQueryParameter("EnableImageTypes", embyImageTypes))
-        add(EmbyQueryParameter("Fields", "Overview,PrimaryImageAspectRatio,ProviderIds,ImageTags"))
+        add(EmbyQueryParameter("Fields", "Overview,PrimaryImageAspectRatio,ProviderIds,ImageTags,Genres,Tags"))
         page.offset.takeIf { it > 0 }?.let { add(EmbyQueryParameter("StartIndex", it.toString())) }
         page.limit?.let { add(EmbyQueryParameter("Limit", it.toString())) }
+    }
+
+    private fun SearchQuery.toEmbyPersonSearchQueryParameters(userId: String): List<EmbyQueryParameter> = buildList {
+        add(EmbyQueryParameter("SearchTerm", keyword))
+        add(EmbyQueryParameter("UserId", userId))
+        add(EmbyQueryParameter("EnableImages", "true"))
+        add(EmbyQueryParameter("EnableImageTypes", "Primary"))
+        add(EmbyQueryParameter("Fields", "Overview,ProviderIds,ImageTags"))
+        page.offset.takeIf { it > 0 }?.let { add(EmbyQueryParameter("StartIndex", it.toString())) }
+        page.limit?.let { add(EmbyQueryParameter("Limit", it.toString())) }
+    }
+
+    private fun searchSuggestionQueryParameters(userId: String): List<EmbyQueryParameter> = listOf(
+        EmbyQueryParameter("SearchTerm", ""),
+        EmbyQueryParameter("UserId", userId),
+    )
+
+    private fun searchFilterOptionsMediaQueryParameters(userId: String): List<EmbyQueryParameter> = listOf(
+        EmbyQueryParameter("UserId", userId),
+        EmbyQueryParameter("Recursive", "true"),
+        EmbyQueryParameter("IncludeItemTypes", "Movie,Series"),
+    )
+
+    private suspend fun EmbyHttpClient.loadFilterOptions(
+        endpoint: EmbyEndpoint,
+        queryParameters: List<EmbyQueryParameter>,
+        authContext: EmbyAuthContext,
+    ): DatasourceResult<List<EmbyFilterOptionDto>> {
+        val loaded = mutableListOf<EmbyFilterOptionDto>()
+        var totalRecordCount: Int? = null
+        while (totalRecordCount == null || loaded.size < totalRecordCount) {
+            val pageParameters = if (loaded.isEmpty()) {
+                queryParameters
+            } else {
+                queryParameters + EmbyQueryParameter("StartIndex", loaded.size.toString())
+            }
+            val result = loadFilterOptionPage(endpoint, pageParameters, authContext)
+            when (result) {
+                is DatasourceResult.Success -> {
+                    if (totalRecordCount == null) {
+                        totalRecordCount = result.value.totalRecordCount
+                    }
+                    if (result.value.items.isEmpty() && loaded.size < result.value.totalRecordCount) {
+                        return DatasourceResult.Failure(
+                            DatasourceError.ResponseFailure(
+                                "Emby filter option pagination stopped before TotalRecordCount was reached.",
+                            ),
+                        )
+                    }
+                    loaded += result.value.items
+                }
+                is DatasourceResult.Failure -> return result
+            }
+        }
+        return DatasourceResult.Success(loaded)
+    }
+
+    private suspend fun EmbyHttpClient.loadFilterOptionPage(
+        endpoint: EmbyEndpoint,
+        queryParameters: List<EmbyQueryParameter>,
+        authContext: EmbyAuthContext,
+    ): DatasourceResult<EmbyQueryResultDto<EmbyFilterOptionDto>> {
+        val result = send<EmbyQueryResultDto<EmbyFilterOptionDto>>(
+            request = EmbyRequest.get(
+                endpoint = endpoint,
+                queryParameters = queryParameters,
+            ),
+            authContext = authContext,
+        )
+        return when (result) {
+            is DatasourceResult.Success -> result
+            is DatasourceResult.Failure -> result
+        }
+    }
+
+    private fun EmbyFilterOptionDto.toProductionYearOrNull(): Int? {
+        // Emby /Years is a production-year option endpoint. Values such as "1" have been observed
+        // in compatible responses but cannot represent a real production year in the UI filter.
+        val value = name?.trim()?.takeIf { it.matches(productionYearOptionRegex) } ?: return null
+        return value.toIntOrNull()
     }
 
     private fun SearchQuery.toEmbySearchQueryParameters(): List<EmbyQueryParameter> = buildList {
@@ -723,7 +982,7 @@ internal class EmbyDatasource(
         add(EmbyQueryParameter("EnableUserData", "true"))
         add(EmbyQueryParameter("EnableImages", "true"))
         add(EmbyQueryParameter("EnableImageTypes", embyImageTypes))
-        add(EmbyQueryParameter("Fields", "Overview,PrimaryImageAspectRatio,ProviderIds,ImageTags"))
+        add(EmbyQueryParameter("Fields", "Overview,PrimaryImageAspectRatio,ProviderIds,ImageTags,Genres,Tags"))
         page.offset.takeIf { it > 0 }?.let { add(EmbyQueryParameter("StartIndex", it.toString())) }
         page.limit?.let { add(EmbyQueryParameter("Limit", it.toString())) }
     }
@@ -800,4 +1059,9 @@ private const val disableServerSideSubtitleSelection = -1
 // so direct/direct-stream sources are not rejected by an omitted client capability.
 private const val playbackInfoMaxStreamingBitrate = Long.MAX_VALUE
 private const val embyLogTag = "EmbyDatasource"
-private const val embyImageTypes = "Primary,Backdrop,Logo,Thumb"
+private const val embyImageTypes = "Primary,Backdrop,Logo,Thumb,Banner"
+private val productionYearOptionRegex = Regex("\\d{4}")
+
+// The empty search page needs more than Emby's omitted-Limit Latest default to fill desktop grids.
+// This is a request prefetch size, not a result truncation after the server responds.
+private const val searchSuggestionLatestPrefetchLimit = 100

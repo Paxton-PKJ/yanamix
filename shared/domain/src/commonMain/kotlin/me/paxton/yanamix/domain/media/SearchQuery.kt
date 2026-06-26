@@ -8,5 +8,6 @@ data class SearchQuery(
     val keyword: String,
     val libraryId: LibraryId? = null,
     val mediaTypes: Set<MediaType> = emptySet(),
+    val includePeople: Boolean = false,
     val page: PageRequest = PageRequest(),
 )

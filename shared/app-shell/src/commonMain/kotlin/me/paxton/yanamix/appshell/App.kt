@@ -306,8 +306,16 @@ private fun AppShell(
     val libraryHolder = remember(mediaRepo, activeServer?.id) {
         activeServer?.let { server -> LibraryStateHolder(mediaRepo, server.id, appScope) }
     }
-    val searchHolder = remember(mediaRepo, activeServer?.id) {
-        activeServer?.let { server -> SearchStateHolder(mediaRepo, server.id, appScope) }
+    val searchHolder = remember(mediaRepo, settingsStore, activeServer?.id) {
+        activeServer?.let { server ->
+            SearchStateHolder(
+                mediaRepo = mediaRepo,
+                serverId = server.id,
+                scope = appScope,
+                readSetting = settingsStore::readString,
+                writeSetting = settingsStore::writeString,
+            )
+        }
     }
 
     LaunchedEffect(Unit) {
@@ -415,6 +423,7 @@ private fun AppShell(
                             SearchRoute(
                                 holder = searchHolder,
                                 onMediaClick = { ref -> nav.navigateTo(AppRoute.Details(ref)) },
+                                onPersonClick = { personRef -> nav.navigateTo(AppRoute.PersonDetails(personRef)) },
                             )
                         } else {
                             MissingServerContent(

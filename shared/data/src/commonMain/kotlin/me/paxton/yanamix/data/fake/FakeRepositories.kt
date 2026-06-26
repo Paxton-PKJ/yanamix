@@ -31,7 +31,12 @@ import me.paxton.yanamix.domain.media.MediaItem
 import me.paxton.yanamix.domain.media.MediaQuery
 import me.paxton.yanamix.domain.media.MediaType
 import me.paxton.yanamix.domain.media.PersonDetail
+import me.paxton.yanamix.domain.media.PersonSearchItem
 import me.paxton.yanamix.domain.media.SearchQuery
+import me.paxton.yanamix.domain.media.SearchFilterOptions
+import me.paxton.yanamix.domain.media.SearchFilterOptionsQuery
+import me.paxton.yanamix.domain.media.SearchResult
+import me.paxton.yanamix.domain.media.SearchSuggestionQuery
 import me.paxton.yanamix.domain.media.SeasonSummary
 import me.paxton.yanamix.domain.playback.PlaybackHistory
 import me.paxton.yanamix.domain.playback.PlaybackPosition
@@ -146,6 +151,25 @@ fun fakeSearchItems(serverId: ServerId, keyword: String): List<MediaItem> =
             item.title.contains(keyword, ignoreCase = true)
     }
 
+fun fakeSearchPeople(serverId: ServerId, keyword: String): List<PersonSearchItem> =
+    fakePersonSeeds.mapNotNull { (personId, seed) ->
+        if (!seed.name.contains(keyword, ignoreCase = true)) return@mapNotNull null
+        PersonSearchItem(
+            ref = PersonRef(serverId, personId, seed.name),
+            name = seed.name,
+            overview = seed.overview,
+            images = listOf(MediaImage(personPhotoUrl, MediaImageKind.Primary)),
+        )
+    }
+
+fun fakeSearchSuggestions(serverId: ServerId): List<String> =
+    (
+        allFakeItems()
+            .filter { it.ref.serverId == serverId }
+            .map { it.title } +
+            fakePersonSeeds.values.map { it.name }
+        ).distinct()
+
 fun fakeWatchHistoryItems(serverId: ServerId): List<MediaItem> = when (serverId) {
     serverS1 -> listOf(
         MediaItem(
@@ -254,13 +278,13 @@ private fun fakeCredits(serverId: ServerId): List<MediaCredit> = listOf(
 )
 
 private fun allFakeItems(): List<MediaItem> = listOf(
-    MediaItem(MediaRef(serverS1, mInception), "盗梦空间", MediaType.Movie, libMoviesS1, "一部关于梦境的科幻电影", 148.minutes, 2010, poster()),
-    MediaItem(MediaRef(serverS1, mShawshank), "肖申克的救赎", MediaType.Movie, libMoviesS1, "希望是美好的", 142.minutes, 1994, poster()),
+    MediaItem(MediaRef(serverS1, mInception), "盗梦空间", MediaType.Movie, libMoviesS1, "一部关于梦境的科幻电影", 148.minutes, 2010, poster(), contentRating = "PG-13", tags = listOf("科幻", "梦境")),
+    MediaItem(MediaRef(serverS1, mShawshank), "肖申克的救赎", MediaType.Movie, libMoviesS1, "希望是美好的", 142.minutes, 1994, poster(), contentRating = "R", tags = listOf("剧情")),
     MediaItem(MediaRef(serverS1, fMoviesDirectors), "导演收藏", MediaType.Folder, libMoviesS1, "电影库直接子文件夹", null, null, poster()),
-    MediaItem(MediaRef(serverS1, mBreakingBad), "绝命毒师", MediaType.Series, libSeriesS1, "一名化学教师的转变", null, 2008, poster()),
+    MediaItem(MediaRef(serverS1, mBreakingBad), "绝命毒师", MediaType.Series, libSeriesS1, "一名化学教师的转变", null, 2008, poster(), contentRating = "TV-MA", tags = listOf("犯罪", "剧情"), episodeCount = 62),
     MediaItem(MediaRef(serverS1, fSeriesCrime), "犯罪剧", MediaType.Folder, libSeriesS1, "电视剧库直接子文件夹", null, null, poster()),
-    MediaItem(MediaRef(serverS2, mSpiritedAway), "千与千寻", MediaType.Movie, libAnimS2, "宫崎骏经典动画", 125.minutes, 2001, poster()),
-    MediaItem(MediaRef(serverS2, mAttackOnTitan), "进击的巨人", MediaType.Series, libAnimS2, "人类与巨人的战争", null, 2013, poster()),
+    MediaItem(MediaRef(serverS2, mSpiritedAway), "千与千寻", MediaType.Movie, libAnimS2, "宫崎骏经典动画", 125.minutes, 2001, poster(), contentRating = "PG", tags = listOf("动画")),
+    MediaItem(MediaRef(serverS2, mAttackOnTitan), "进击的巨人", MediaType.Series, libAnimS2, "人类与巨人的战争", null, 2013, poster(), contentRating = "TV-MA", tags = listOf("动画", "动作"), episodeCount = 94),
 )
 
 private fun allFakeDetails(): Map<MediaRef, MediaDetail> = mapOf(
@@ -550,11 +574,66 @@ class FakeMediaRepository(
     override suspend fun search(query: SearchQuery): DomainResult<List<MediaItem>> =
         when (scenario) {
             FakeDataScenario.Normal -> DomainResult.Success(
-                fakeSearchItems(query.serverId, query.keyword)
+                fakeSearchItems(query.serverId, query.keyword).filter { item ->
+                    query.mediaTypes.isEmpty() || item.type in query.mediaTypes
+                }
             )
             FakeDataScenario.Empty -> DomainResult.Success(emptyList())
             FakeDataScenario.Error -> DomainResult.Failure(
                 DomainError.ExternalFailure("Fake search error")
+            )
+        }
+
+    override suspend fun searchResults(query: SearchQuery): DomainResult<List<SearchResult>> =
+        when (scenario) {
+            FakeDataScenario.Normal -> {
+                val mediaResults = if (query.mediaTypes.isEmpty()) {
+                    emptyList()
+                } else {
+                    fakeSearchItems(query.serverId, query.keyword)
+                        .filter { item -> item.type in query.mediaTypes }
+                        .map { SearchResult.Media(it) }
+                }
+                val personResults = if (query.includePeople) {
+                    fakeSearchPeople(query.serverId, query.keyword).map { SearchResult.Person(it) }
+                } else {
+                    emptyList()
+                }
+                DomainResult.Success(mediaResults + personResults)
+            }
+            FakeDataScenario.Empty -> DomainResult.Success(emptyList())
+            FakeDataScenario.Error -> DomainResult.Failure(
+                DomainError.ExternalFailure("Fake search error")
+            )
+        }
+
+    override suspend fun searchSuggestions(query: SearchSuggestionQuery): DomainResult<List<String>> =
+        when (scenario) {
+            FakeDataScenario.Normal -> DomainResult.Success(fakeSearchSuggestions(query.serverId))
+            FakeDataScenario.Empty -> DomainResult.Success(emptyList())
+            FakeDataScenario.Error -> DomainResult.Failure(
+                DomainError.ExternalFailure("Fake search suggestions error")
+            )
+        }
+
+    override suspend fun searchFilterOptions(query: SearchFilterOptionsQuery): DomainResult<SearchFilterOptions> =
+        when (scenario) {
+            FakeDataScenario.Normal -> {
+                val items = fakeMediaItems(query.serverId, libraryId = null)
+                DomainResult.Success(
+                    SearchFilterOptions(
+                        mediaTypes = items.map { it.type }.distinct(),
+                        tags = items.flatMap { it.tags }.filter { it.isNotBlank() }.distinct().sorted(),
+                        years = items.mapNotNull { it.productionYear }.distinct().sortedDescending(),
+                        officialRatings = items.mapNotNull { it.contentRating?.takeIf { rating -> rating.isNotBlank() } }
+                            .distinct()
+                            .sorted(),
+                    ),
+                )
+            }
+            FakeDataScenario.Empty -> DomainResult.Success(SearchFilterOptions())
+            FakeDataScenario.Error -> DomainResult.Failure(
+                DomainError.ExternalFailure("Fake search filter options error")
             )
         }
 

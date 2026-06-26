@@ -19,4 +19,9 @@ data class MediaItem(
     val seriesRef: MediaRef? = null,
     val seasonNumber: Int? = null,
     val episodeNumber: Int? = null,
+    val contentRating: String? = null,
+    val genres: List<String> = emptyList(),
+    val tags: List<String> = emptyList(),
+    val episodeCount: Int? = null,
+    val isFavorite: Boolean = false,
 )

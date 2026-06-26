@@ -30,12 +30,24 @@ internal data class EmbyEndpoint(
 
         fun userFavoriteItem(userId: String, itemId: String): EmbyEndpoint = path("Users", userId, "FavoriteItems", itemId)
 
+        fun itemTypes(): EmbyEndpoint = path("ItemTypes")
+
+        fun tags(): EmbyEndpoint = path("Tags")
+
+        fun years(): EmbyEndpoint = path("Years")
+
+        fun officialRatings(): EmbyEndpoint = path("OfficialRatings")
+
         fun seasons(seriesId: String): EmbyEndpoint = path("Shows", seriesId, "Seasons")
 
         fun episodes(seriesId: String): EmbyEndpoint = path("Shows", seriesId, "Episodes")
 
         // Emby 人物详情按人物名称寻址：GET /Persons/{Name}。
         fun person(name: String): EmbyEndpoint = path("Persons", name)
+
+        fun persons(): EmbyEndpoint = path("Persons")
+
+        fun searchHints(): EmbyEndpoint = path("Search", "Hints")
 
         fun itemImage(itemId: String, type: String): EmbyEndpoint = path("Items", itemId, "Images", type)
 

@@ -13,6 +13,10 @@ import me.paxton.yanamix.domain.media.MediaItem
 import me.paxton.yanamix.domain.media.MediaQuery
 import me.paxton.yanamix.domain.media.PersonDetail
 import me.paxton.yanamix.domain.media.SearchQuery
+import me.paxton.yanamix.domain.media.SearchFilterOptions
+import me.paxton.yanamix.domain.media.SearchFilterOptionsQuery
+import me.paxton.yanamix.domain.media.SearchResult
+import me.paxton.yanamix.domain.media.SearchSuggestionQuery
 
 interface MediaRepository {
     suspend fun libraries(query: LibraryQuery): DomainResult<List<LibrarySummary>>
@@ -27,6 +31,18 @@ interface MediaRepository {
     suspend fun genres(query: GenreQuery): DomainResult<List<Genre>>
 
     suspend fun search(query: SearchQuery): DomainResult<List<MediaItem>>
+
+    suspend fun searchResults(query: SearchQuery): DomainResult<List<SearchResult>> =
+        when (val result = search(query)) {
+            is DomainResult.Success -> DomainResult.Success(result.value.map { SearchResult.Media(it) })
+            is DomainResult.Failure -> result
+        }
+
+    suspend fun searchSuggestions(query: SearchSuggestionQuery): DomainResult<List<String>> =
+        DomainResult.Failure(DomainError.Unsupported("Search suggestions are not supported by this repository."))
+
+    suspend fun searchFilterOptions(query: SearchFilterOptionsQuery): DomainResult<SearchFilterOptions> =
+        DomainResult.Failure(DomainError.Unsupported("Search filter options are not supported by this repository."))
 
     suspend fun details(ref: MediaRef): DomainResult<MediaDetail>
 

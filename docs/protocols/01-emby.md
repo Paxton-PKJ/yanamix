@@ -50,10 +50,12 @@
 | 用户视图 | `GET /Users/{UserId}/Views`；`UserId` 为 path 参数，`IncludeExternalContent` 在 OpenAPI 中为 required query boolean；返回 `QueryResult<BaseItemDto>`。 | `Documentation/Download/openapi_v2_noversion.json` 的 `/Users/{UserId}/Views` |
 | Items / browse / search | `GET /Users/{UserId}/Items`；Stage 4 主要 query 为 `ParentId`、`IncludeItemTypes`、`Recursive`、`SearchTerm`、`SortBy`、`Fields`、`StartIndex`、`Limit`、`Ids`、`EnableUserData`、`EnableImages`、`ImageTypeLimit`、`EnableImageTypes`；返回 `QueryResult<BaseItemDto>`，分页字段为 `Items` 与 `TotalRecordCount`。 | `Documentation/Download/openapi_v2_noversion.json` 的 `/Users/{UserId}/Items`、`QueryResult_BaseItemDto`；`SampleCode/RestApi/TypeScript/api.ts` 的 `getUsersByUseridItems` |
 | Continue Watching / Resume | `GET /Users/{UserId}/Items/Resume`；Stage 8 媒体库继续观看行使用 `IncludeItemTypes=Movie,Episode`、`Recursive=true`、`EnableUserData=true`、`EnableImages=true`、`EnableImageTypes=Primary,Backdrop,Logo,Thumb`、`Fields=Overview,PrimaryImageAspectRatio,ProviderIds,ImageTags`；返回 `QueryResult<BaseItemDto>`。Episode 展示依赖 `BaseItemDto.SeriesName`、`ParentIndexNumber`、`IndexNumber` 和 `Name`；同页详情导航依赖 episode 的 `SeriesId` 作为所属剧集 ref。 | `Documentation/Download/openapi_v2_noversion.json` 的 `/Users/{UserId}/Items/Resume`、`BaseItemDto.SeriesName` / `SeriesId` / `ParentIndexNumber` / `IndexNumber`；`SampleCode/RestApi/TypeScript/api.ts` 的 `BaseItemDto.SeriesName` |
+| Search filter options | Stage 8 搜索筛选项以服务器为单位读取：筛选“类型”使用 `GET /Genres` 表示服务器全库媒体类型/Genre；标签、年份、官方分级使用 `GET /Tags`、`GET /Years`、`GET /OfficialRatings`。这些端点携带 `UserId`、`Recursive=true`、`IncludeItemTypes=Movie,Series`，按 `TotalRecordCount` 使用 `StartIndex` 分页拉取全部选项；`/Years` 只接受四位生产年份文本。已废弃 / Superseded：使用 `/ItemTypes` 作为筛选“类型”来源。搜索结果请求携带 `Fields=...,Genres,Tags`，将 `BaseItemDto.Genres` 映射到 `MediaItem.genres` 用于客户端类型筛选。 | `SampleCode/RestApi/TypeScript/api.ts` 的 `getGenres`、`getTags`、`getYears`、`getOfficialRatings`；ADR-0028 |
 | 单条详情 | `GET /Users/{UserId}/Items/{Id}` 返回 `BaseItemDto`；SDK 4.9.5.0 的该方法不暴露 `Fields` query。若 Stage 4 详情需要强制指定 `ProviderIds`、`Overview`、`People` 等字段，优先用 `GET /Users/{UserId}/Items?Ids=...&Fields=...&EnableUserData=true` 复核，不在代码中猜测 detail endpoint 的额外 query。 | `Documentation/Download/openapi_v2_noversion.json` 的 `/Users/{UserId}/Items/{Id}`；`SampleCode/RestApi/TypeScript/api.ts` 的 `getUsersByUseridItemsById` |
 | 季 / 集 | `GET /Shows/{Id}/Seasons` 与 `GET /Shows/{Id}/Episodes`；二者支持 `UserId`、`Fields`、`EnableUserData` 等查询参数；Episodes 额外支持 `Season` / `SeasonId`。 | `Documentation/Download/openapi_v2_noversion.json` 的 `/Shows/{Id}/Seasons`、`/Shows/{Id}/Episodes`；`SampleCode/RestApi/TypeScript/api.ts` 的 TvShowsService |
 | 图片 | 媒体项图片使用 `GET /Items/{Id}/Images/{Type}` 或 `GET /Items/{Id}/Images/{Type}/{Index}`；可带 `MaxWidth`、`MaxHeight`、`Width`、`Height`、`Quality`、`Tag` 等 query。Stage 4 只生成图片 URL，不把 token 放入 UI 文案。 | `Documentation/Download/openapi_v2_noversion.json` 的 image paths；`Documentation/index.json` Images |
 | UserData 读取 | `BaseItemDto.UserData` / `UserItemDataDto` 字段包括 `PlaybackPositionTicks`、`PlayCount`、`IsFavorite`、`LastPlayedDate`、`Played`、`PlayedPercentage`。Stage 4 只读并映射通用 resume / watched；写入留到 Stage 5。 | `SampleCode/RestApi/TypeScript/api.ts` 的 `BaseItemDto`、`UserItemDataDto` |
+| Search favorite filter | Stage 8 搜索页收藏筛选读取 `BaseItemDto.UserData.IsFavorite` 并映射到 domain `MediaItem.isFavorite`；筛选仍在当前搜索结果集上客户端执行，不额外请求收藏列表。 | `SampleCode/RestApi/TypeScript/api.ts` 的 `UserItemDataDto.IsFavorite`；ADR-0028 |
 | ticks | Emby ticks 为 100ns；OpenAPI 对 `StartTimeTicks` 标注 `1ms = 10000 ticks`。Stage 4 mapper 必须转换到 domain 的 `Duration` / 毫秒语义，不让 ticks 泄漏到上层。 | `Documentation/Download/openapi_v2_noversion.json` 的 video stream parameters；`SampleCode/RestApi/TypeScript/api.ts` 的 `RunTimeTicks` / `PlaybackPositionTicks` 字段 |
 | PlaybackInfo | Stage 4 优先 `POST /Items/{Id}/PlaybackInfo`，body 为 `PlaybackInfoRequest`；也存在 `GET /Items/{Id}/PlaybackInfo?UserId=...` 可用于核对。Response 为 `PlaybackInfoResponse`，含 `MediaSources`、`PlaySessionId`、`ErrorCode`。 | `Documentation/Download/openapi_v2_noversion.json` 的 `/Items/{Id}/PlaybackInfo`；`SampleCode/RestApi/TypeScript/api.ts` 的 `PlaybackInfoRequest` / `PlaybackInfoResponse` |
 | PlaybackInfo 媒体源字段 | `MediaSourceInfo` 中与 Stage 4 映射相关的字段包括 `Id`、`Path`、`Protocol`、`Container`、`RunTimeTicks`、`SupportsDirectPlay`、`SupportsDirectStream`、`SupportsTranscoding`、`MediaStreams`、`DirectStreamUrl`、`AddApiKeyToDirectStreamUrl`、`TranscodingUrl`、`RequiredHttpHeaders`。优先使用返回 URL，不手拼播放流地址。 | `SampleCode/RestApi/TypeScript/api.ts` 的 `MediaSourceInfo` / `MediaStream` |
@@ -96,7 +98,10 @@
 
 ### C. 搜索
 
-- [x] 〔S4〕搜索：使用 `GET /Users/{UserId}/Items?SearchTerm=...&IncludeItemTypes=...&Recursive=true`。`/Search/Hints` 不进入 Stage 4 主链路，后续若做建议/自动补全再核对。
+- [x] 〔S4〕搜索：使用 `GET /Users/{UserId}/Items?SearchTerm=...&IncludeItemTypes=...&Recursive=true`。
+- [x] 〔S8〕搜索人物：使用 `GET /Persons?SearchTerm=...&UserId=...` 返回独立人物结果；Stage 8 搜索页的电影 / 剧集仍走 Items 搜索，演员范围开启时追加 Persons 搜索。人物结果使用 `Id`、`Name`、`Overview`、`ImageTags.Primary` 映射为 domain 搜索人物结果，点击进入既有 `PersonDetailsRoute`。搜索页筛选使用 Items 返回的 `Tags` 与 `OfficialRating`，展示样式横幅卡片使用 `ImageTags.Banner`；剧集卡片右上角总集数使用 Items 返回的 `ChildCount` 映射为 `MediaItem.episodeCount`，不为角标追加 `/Shows/{Id}/Episodes` 请求。来源：`docs/external/emby-sdk/SampleCode/RestApi/TypeScript/api.ts` 的 `PersonsServiceApi.getPersons`。
+- [x] 〔S8〕搜索建议：用户未输入搜索词时优先使用 `GET /Search/Hints?SearchTerm=&UserId=...` 获取服务器搜索建议；响应可为 `SearchHintResult.SearchHints[]` 对象包装或原始 `SearchHint[]` 数组，建议文本优先取 `MatchedTerm`，缺失时取 `Name`。真实 Emby 可对空 `SearchTerm` 成功返回 `[]`，此时使用 `GET /Users/{UserId}/Items/Latest?IncludeItemTypes=Movie,Series&Limit=100` 的 Movie / Series 标题作为未输入状态建议文本。搜索页不使用该端点返回的图片或类型信息。
+- [x] 〔S8〕搜索筛选项：类型、标签、年份、官方分级不再从当前结果集派生。类型使用 `GET /Genres` 从整个服务器所有媒体库读取 Genre；标签、年份、官方分级使用 `GET /Tags`、`GET /Years`、`GET /OfficialRatings`。这些请求携带 `UserId`、`Recursive=true`、`IncludeItemTypes=Movie,Series`，并按 `TotalRecordCount` 用 `StartIndex` 分页拉取全部选项。年份只接受四位生产年份文本，兼容响应中的 `1` 这类非年份数字不进入 UI 筛选项。搜索结果 Items 请求携带 `Fields=...,Genres,Tags`，收藏筛选读取 Items 搜索结果的 `UserData.IsFavorite`。已废弃 / Superseded：使用 `/ItemTypes` 映射 Movie / Series 作为筛选“类型”来源。
 
 ### D. 详情与元数据
 
@@ -214,6 +219,15 @@ bash
 
 | Date | Version | Change | Reason |
 |---|---|---|---|
+| 2026-06-26 | v1.20 | 搜索筛选“类型”改用 `/Genres` 按服务器全库读取，搜索结果请求补 `Genres` 字段用于客户端过滤，并废弃 `/ItemTypes` 方案 | 用户确认筛选类型应来自整个服务器所有媒体库的类型，当前 `/ItemTypes` 实现语义错误且选框无数据 |
+| 2026-06-26 | v1.19 | 修正搜索筛选项协议记录：`/ItemTypes` 不携带 `IncludeItemTypes` 且优先按 `Id` 映射，标签/年份/分级按 `TotalRecordCount` 分页，年份只接受四位生产年份 | 用户反馈类型为空、标签未按服务器全量拉取、年份出现异常数字 `1` |
+| 2026-06-26 | v1.18 | 记录 Stage 8 搜索筛选项使用 `/ItemTypes`、`/Tags`、`/Years`、`/OfficialRatings` 按服务器读取，并记录搜索收藏筛选读取 `UserData.IsFavorite` | 用户要求年份、标签、类型、分级选项内容直接以服务器为单位获取，搜索筛选新增收藏状态 |
+| 2026-06-26 | v1.17 | 记录空搜索建议的 Latest 回退显式携带 `Limit=100` | 用户反馈建议内容过少；省略 `Limit` 会使用 Emby 服务端较小默认返回量 |
+| 2026-06-26 | v1.16 | 记录 `/Search/Hints` 对空搜索词返回空数组时，使用 `/Users/{UserId}/Items/Latest` 的 Movie / Series 标题作为未输入状态搜索建议 | 用户反馈搜索页不显示建议，并强调需要的是未开始输入时搜索结果区域的建议 |
+| 2026-06-26 | v1.15 | 补充 `/Search/Hints` 可返回原始 `SearchHint[]` 数组，`[]` 为成功空建议响应 | 用户反馈进入搜索页时报 `Expected start of the object '{', but had '['`；真实 Emby 服务返回数组形态 |
+| 2026-06-26 | v1.14 | 记录 Stage 8 搜索页空输入建议使用 `/Search/Hints?SearchTerm=&UserId=...`，并从 `SearchHints[].MatchedTerm` / `Name` 映射文本建议 | 用户要求未输入搜索词时展示服务器接口获取的文本搜索建议；见 ADR-0028 修订 |
+| 2026-06-26 | v1.13 | 记录 Stage 8 搜索页剧集总集数角标使用 Items 返回的 `ChildCount` 映射到 `MediaItem.episodeCount` | 用户要求剧集搜索结果在卡片右上角显示包含所有季的集数；见 ADR-0028 修订 |
+| 2026-06-26 | v1.12 | 记录 Stage 8 搜索页人物搜索 `/Persons`、Items 搜索筛选字段 `Tags` / `OfficialRating` 与 Banner 图片使用 | 用户要求搜索页支持演员搜索、筛选标签/官方分级和横幅卡片展示；见 ADR-0028 |
 | 2026-06-09 | v1.1 | 更新 Stage 6 `DeviceProfile` 与转码会话释放待办，使其指向 mpv 后端能力映射和 Stage 6 核对 | 阶段六默认真实后端已改为 mpv；PlaybackInfo 协商必须由后端能力驱动，见 ADR-0014、ADR-0015 |
 | 2026-06-09 | v1.2 | 补充 DeviceProfile 易错点、HLS/transcode seek 与转码释放顺序核对 | 见 ADR-0016；PGS delivery、音频 decode、TranscodingProfiles/CodecProfiles、HLS seek 和 ActiveEncodings 顺序会直接影响多余转码与播放正确性 |
 | 2026-06-09 | v1.3 | 明确 DeviceProfile 编码声明按 decode 能力建模，硬解成功与否不作为 PlaybackInfo 前置门槛 | 避免把“硬解能力可观测”误解为运行时 probe 后保守转码；弱设备性能 gating 不属于 Stage 6 P0，见 ADR-0015 / ADR-0016 |

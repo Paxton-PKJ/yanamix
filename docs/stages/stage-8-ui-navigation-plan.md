@@ -14,6 +14,21 @@ Stage 8 当前有效计划是：在 `docs/architecture/01-navigation-map.md` 已
 如果后续为了 adaptive 体验确需改变导航契约，必须先更新 `docs/architecture/01-navigation-map.md`，并按影响范围判断是否需要 ADR；在文档完成前，不把该类变更混入普通 UI 重构任务。
 
 <!-- v1.76: 媒体库横排图片加载按当前窗口可见顺序触发。 -->
+<!-- v1.77: 搜索页新增范围选项、结果筛选/排序/展示样式和人物结果，见 ADR-0028。 -->
+<!-- v1.78: 搜索页移除独立搜索按钮，输入框完成提交时触发搜索。 -->
+<!-- v1.79: 搜索页背景图横版卡片和横幅卡片改为网格，并为剧集卡片显示总集数。 -->
+<!-- v1.80: 搜索页媒体卡片、背景横版卡片和横幅卡片的主副标题移到卡片下方居中显示。 -->
+<!-- v1.81: 搜索页空输入时展示服务器搜索建议文本气泡网格，见 ADR-0028 修订。 -->
+<!-- v1.82: 修复 Emby 搜索建议原始数组响应导致搜索页进入失败。 -->
+<!-- v1.83: 空 SearchHints 时改用服务器最近媒体标题作为未输入状态建议。 -->
+<!-- v1.84: 空 SearchHints 的 Latest 回退显式请求 100 条预取批量，搜索建议改用懒网格按视口组合。 -->
+<!-- v1.85: 搜索建议气泡改为紧凑流式布局，宽度随单行文本内容变化，气泡之间不留网格列空隙。 -->
+<!-- v1.86: 搜索范围电影/剧集/演员改为靠左排列的高亮状态按钮，不使用勾选框或一行均分宽度。 -->
+<!-- v1.87: 搜索建议气泡云每行居中排列，并用 spacingS 稍微拉开 x/y 间距。 -->
+<!-- v1.88: 搜索筛选项改为服务器级读取，年份/标签/类型/分级点击后进入二级多选窗口并在行下方展示已选标签。 -->
+<!-- v1.89: 修正搜索筛选项容器、年份年代筛选和 Emby 筛选项分页/映射。 -->
+<!-- v1.90: 搜索筛选“类型”改为服务器全库 Genre，废弃 `/ItemTypes` 作为筛选类型来源。 -->
+搜索页在 Stage 8 追加搜索体验增强：搜索范围提供电影、剧集、演员三项，默认电影和剧集开启、演员关闭，至少保留一个范围开启；范围选项使用靠左排列的状态按钮，选中时高亮、未选中时不高亮，不使用勾选框，也不按三等分占满一整行。电影 / 剧集通过既有 Emby Items 搜索，演员通过 `/Persons` 返回独立人物结果并进入既有人物详情页。搜索输入区不放置独立搜索按钮，输入框通过键盘 Search / Done 完成提交时触发既有搜索动作。用户未输入搜索词时，搜索结果区域通过服务器搜索建议接口展示只含文本的不等大气泡网格；气泡使用流式布局，宽度只随单行文本内容变化，气泡之间使用 `spacingS` 在 x/y 方向稍微拉开，每行按居中对齐排布，不保留固定网格列空隙。Emby 当前优先使用 `/Search/Hints?SearchTerm=&UserId=...`，响应可为 `SearchHintResult.SearchHints[]` 对象包装或原始 `SearchHint[]` 数组；若该端点成功但返回空建议，则使用 `/Users/{UserId}/Items/Latest?IncludeItemTypes=Movie,Series&Limit=100` 的 Movie / Series 标题作为未输入状态建议文本，点击建议后填入搜索词并复用既有搜索结果请求。搜索结果支持客户端筛选类型、标签、年份、官方分级、收藏状态和播放状态，筛选项内容以服务器为单位读取：已废弃 / Superseded：Emby 使用 `/ItemTypes` 作为筛选“类型”来源。当前有效方案：筛选“类型”表示服务器全库媒体类型/Genre，Emby 使用 `/Genres` 按服务器读取并限定 `IncludeItemTypes=Movie,Series`；标签、年份和官方分级使用 `/Tags`、`/Years`、`/OfficialRatings`，同样携带 `IncludeItemTypes=Movie,Series` 并按 `TotalRecordCount` 分页拉取全部选项；年份只接受四位生产年份，忽略兼容响应中的非年份数值。搜索结果请求携带 `Fields=...,Genres,Tags`，以便客户端按 Genre 与标签过滤。播放状态为固定枚举，收藏状态来自搜索结果媒体项 `UserData.IsFavorite`。筛选弹窗中类型、标签、年份、官方分级四行点击后打开二级多选窗口，完成选择后在同一筛选行容器内以文本标签展示已选项；年份二级窗口在年份列表上方按已存在年份归并展示年代选项，例如存在 1967 时展示 `1960s`。搜索结果支持相关性 / 标题 / 年份 / 播放状态排序，并支持列表、媒体库海报卡片、背景横版卡片、横幅长卡片四种展示样式。背景横版卡片和横幅长卡片都使用网格卡片布局，按 adaptive grid 最小单元宽度控制卡片大小和每行列数；媒体卡片、背景横版卡片和横幅长卡片的主副标题均不显示在卡片内，统一显示在卡片下方并居中；剧集搜索结果卡片右上角显示 Emby `ChildCount` 映射得到的总集数。展示样式通过 `SettingsStore` 持久化；搜索范围、筛选和排序不持久化。该变更不新增 route、不改变顶层目的地、不改变 ADR-0006 导航状态边界；中变更记录见 ADR-0028。
 <!-- v1.75: 服务器未设置自定义图标时按类型显示应用内置默认图标，并修复图标选择网格重复 key。 -->
 <!-- v1.74: 媒体库顶部推荐区域拖拽切换改为实时跟手。 -->
 <!-- v1.73: 继续观看 episode 进入同一剧集详情页，并指定目标集用于播放按钮、进度和选轨。 -->
@@ -1502,6 +1517,269 @@ $env:PATH = "$env:JAVA_HOME\bin;$env:PATH"
 - 边界扫描：`rg "if \(emby\)" shared\feature\library-browser`、`rg "projects.shared.data" shared\feature\library-browser\build.gradle.kts`、`rg "datasource|shared\.data" shared\feature\library-browser\src\commonMain\kotlin` 均无匹配。
 - `git diff --check` 未发现空白错误，仅输出既有 LF/CRLF 行尾转换 warning。
 
+<!-- v1.77: 搜索页结果体验增强实现落地。 -->
+##### v1.77（2026-06-26）
+
+状态：搜索页范围选项、人物结果、筛选 / 排序 / 展示样式已完成。该变更按 ADR-0028 作为 Stage 8 中变更落地；不新增 route、不改变顶层目的地、不改变 ADR-0006 app-shell 自有导航状态边界。
+
+已完成范围：
+
+- `SearchQuery` 增加 `includePeople`，`MediaRepository` / `MediaDatasource` 增加兼容旧 `search()` 的 `searchResults()` union 结果接口。
+- `MediaItem` 增加 `contentRating` / `tags`，`MediaImageKind` 增加 `Banner`；Emby mapper 映射 `OfficialRating`、`Tags` 与 `ImageTags.Banner`。
+- Emby 搜索在媒体范围开启时使用 Items 搜索，在演员范围开启时使用 `/Persons`，人物结果点击进入既有 `PersonDetailsRoute`。
+- 搜索页新增电影 / 剧集 / 演员范围勾选、筛选底部弹窗、排序底部弹窗、展示样式底部弹窗；展示样式写入 `SettingsStore`。
+- 新增 UI 文案集中通过 `AppLanguageSettings.lockedDisplayLanguage` / `AppDisplayLanguage` 分支提供。
+- 本次未新增超时、长度上限、条数上限、重试上限、截断、降级或静默回退逻辑。
+
+验证：
+
+- Windows Gradle 命令：
+  ```powershell
+  .\gradlew.bat :shared:feature:search:allTests :datasource:emby:allTests
+  .\gradlew.bat :shared:domain:allTests :datasource:datasource-api:allTests :shared:data:allTests :datasource:emby:allTests :shared:feature:search:allTests :shared:app-shell:compileKotlinMetadata
+  .\gradlew.bat :app:desktop:compileKotlin :app:android-mobile:compileDebugKotlin :app:android-tv:compileDebugKotlin
+  ```
+- 结果：均 `BUILD SUCCESSFUL`。
+
+<!-- v1.78: 搜索页输入完成触发搜索。 -->
+##### v1.78（2026-06-26）
+
+状态：搜索页移除输入框旁的独立搜索按钮，改为输入框键盘 Search / Done 完成提交时调用既有搜索动作。该变更只调整搜索页交互与 foundation 输入框参数透出，不新增 route、不改变搜索数据契约、不改变 ADR-0006 app-shell 自有导航状态边界。
+
+已完成范围：
+
+- `YanamixTextField` additive 透出 `KeyboardOptions` 与 `KeyboardActions`，供页面配置输入完成动作。
+- `SearchHeader` 使用 `ImeAction.Search`，并在 Search / Done 键盘动作中调用既有 `onSearch`。
+- 移除搜索页显式搜索按钮及其已无使用场景的新增文案字段。
+- 本次未新增超时、长度上限、条数上限、重试上限、截断、降级或静默回退逻辑。
+
+验证：
+
+- Windows Gradle 命令：
+  ```powershell
+  .\gradlew.bat :shared:ui:foundation:compileKotlinMetadata :shared:feature:search:allTests
+  .\gradlew.bat :app:desktop:compileKotlin :app:android-mobile:compileDebugKotlin :app:android-tv:compileDebugKotlin
+  ```
+- 结果：均 `BUILD SUCCESSFUL`。
+
+<!-- v1.79: 搜索结果横版/横幅网格与剧集总集数角标。 -->
+##### v1.79（2026-06-26）
+
+状态：搜索页背景横版卡片和横幅卡片已从列表改为网格卡片布局；剧集搜索结果卡片右上角显示总集数。该变更按 ADR-0028 修订作为 Stage 8 中变更落地；不新增 route、不改变顶层目的地、不改变 ADR-0006 app-shell 自有导航状态边界。
+
+已完成范围：
+
+- `SearchDisplayStyle.BackdropCards` 与 `SearchDisplayStyle.BannerCards` 改走 `YanamixMediaGrid`，分别用不同最小单元宽度控制卡片大小与每行列数。
+- `MediaItem` 增加可选 `episodeCount`，Emby mapper 将剧集 `BaseItemDto.ChildCount` 映射为该字段。
+- 搜索页卡片右上角新增剧集总集数角标；新增文案通过 `AppLanguageSettings.lockedDisplayLanguage` / `AppDisplayLanguage` 分支提供。
+- Emby datasource 测试覆盖搜索结果中剧集 `ChildCount` 到 `episodeCount` 的映射。
+- 本次未新增超时、长度上限、条数上限、重试上限、截断、降级或静默回退逻辑。
+
+验证：
+
+- Windows Gradle 命令：
+  ```powershell
+  .\gradlew.bat :shared:domain:allTests :datasource:emby:allTests :shared:data:allTests :shared:feature:search:allTests
+  .\gradlew.bat :app:desktop:compileKotlin :app:android-mobile:compileDebugKotlin :app:android-tv:compileDebugKotlin
+  ```
+- 结果：均 `BUILD SUCCESSFUL`；Android 编译仍输出既有 `kotlinx.io.IOException` deprecation warning。
+
+<!-- v1.80: 搜索结果卡片标题移到卡片下方。 -->
+##### v1.80（2026-06-26）
+
+状态：搜索页媒体卡片、背景横版卡片和横幅卡片的主副标题已从卡片内部移到卡片下方，并居中显示。该变更只调整搜索页结果卡片展示，不新增 route、不改变数据契约、不改变 ADR-0006 app-shell 自有导航状态边界。
+
+已完成范围：
+
+- 媒体卡片不再通过 `MediaPoster` 在卡片内绘制主副标题，改为卡片下方统一标题区。
+- 背景横版卡片与横幅卡片移除图片底部标题遮罩，主副标题改为卡片下方居中显示。
+- 剧集总集数角标仍保留在卡片右上角。
+- 本次未新增超时、长度上限、条数上限、重试上限、截断、降级或静默回退逻辑。
+
+验证：
+
+- `.\gradlew.bat :shared:feature:search:allTests`
+- `.\gradlew.bat :app:desktop:compileKotlin :app:android-mobile:compileDebugKotlin :app:android-tv:compileDebugKotlin`
+- 结果：均 `BUILD SUCCESSFUL`。
+
+<!-- v1.81: 搜索页空输入搜索建议。 -->
+##### v1.81（2026-06-26）
+
+状态：搜索页用户未输入搜索词时，结果区域展示由服务器接口获取的只含文本搜索建议；建议以不等大文本气泡网格显示，点击建议后填入搜索词并触发既有搜索。该变更按 ADR-0028 修订作为 Stage 8 中变更落地；不新增 route、不改变顶层目的地、不改变 ADR-0006 app-shell 自有导航状态边界。
+
+已完成范围：
+
+- `MediaRepository` / `MediaDatasource` 增加 `searchSuggestions(SearchSuggestionQuery)`，不支持的数据源显式返回 `Unsupported`。
+- `RealMediaRepository` 与 `CachingMediaRepository` 转发当前服务器 session 下的搜索建议请求。
+- Emby datasource 使用 `GET /Search/Hints?SearchTerm=&UserId=...`，从 `SearchHints[].MatchedTerm` / `Name` 映射文本建议。
+- 搜索页 `Idle` 状态加载并展示建议气泡；建议气泡只展示文本，点击后进入既有搜索结果链路。
+- 新增 UI 文案集中通过 `AppLanguageSettings.lockedDisplayLanguage` / `AppDisplayLanguage` 分支提供。
+- 本次未新增超时、长度上限、条数上限、重试上限、截断、降级或静默回退逻辑。
+
+验证：
+
+- `.\gradlew.bat :shared:domain:allTests :datasource:datasource-api:allTests :shared:data:allTests :datasource:emby:allTests :shared:feature:search:allTests`
+- `.\gradlew.bat :app:desktop:compileKotlin :app:android-mobile:compileDebugKotlin :app:android-tv:compileDebugKotlin`
+- 结果：均 `BUILD SUCCESSFUL`；Android 编译仍输出既有 `kotlinx.io.IOException` deprecation warning 与 app-shell `ExperimentalCoilApi` opt-in warning。
+
+<!-- v1.82: Emby 搜索建议响应形态修复。 -->
+##### v1.82（2026-06-26）
+
+状态：修复进入搜索页时，Emby `/Search/Hints?SearchTerm=&UserId=...` 返回原始数组 `[]` 导致 datasource 按对象包装解码失败的问题。Emby 搜索建议响应现在接受 `SearchHintResult.SearchHints[]` 对象包装和原始 `SearchHint[]` 数组两种成功形态；原始空数组映射为空建议列表，未知 JSON 形态仍显式返回 `ResponseFailure`。
+
+已完成范围：
+
+- `EmbyDatasource.searchSuggestions()` 先解析为 `JsonElement`，再按 `JsonObject` / `JsonArray` 分支解码搜索建议。
+- 新增 `searchSuggestionsAcceptsRawArrayResponse` 回归测试覆盖真实服务器返回 `[]` 的场景。
+- 本次未新增超时、长度上限、条数上限、重试上限、截断、降级或静默回退逻辑；`[]` 作为已观察到的成功响应形态处理。
+
+验证：
+
+- `.\gradlew.bat :datasource:emby:allTests`
+- 结果：`BUILD SUCCESSFUL`；仍输出既有 `kotlinx.io.IOException` deprecation warning。
+
+<!-- v1.83: 空输入搜索建议可见性修复。 -->
+##### v1.83（2026-06-26）
+
+状态：修复搜索页未输入状态不显示搜索建议的问题。根因是 Emby `/Search/Hints?SearchTerm=&UserId=...` 对空 `SearchTerm` 可成功返回原始空数组 `[]`，v1.82 仅避免崩溃并把它映射为空建议，导致页面回到“输入关键词”空态。当前实现保留 `/Search/Hints` 作为第一来源；当该端点成功但建议为空时，改从同一服务器的 `/Users/{UserId}/Items/Latest` 读取 Movie / Series 标题作为未输入状态建议文本。
+
+已完成范围：
+
+- `EmbyDatasource.searchSuggestions()` 在 hints 非空时仍直接使用 `MatchedTerm` / `Name`。
+- 当 hints 成功但为空时，调用 `/Users/{UserId}/Items/Latest` 并从返回的媒体 `Name` 映射建议文本；该分支只在空 hints 时触发。
+- 新增 `searchSuggestionsUsesLatestTitlesWhenHintsAreEmpty` 回归测试覆盖真实 `[]` 后仍展示服务器建议的场景。
+- 该修复不改变搜索框输入行为，不新增输入联想弹窗，不改变搜索页路由或顶层导航。
+
+新增受控分支说明：
+
+- 触发条件：`/Search/Hints?SearchTerm=&UserId=...` 请求成功，但返回空建议列表。
+- 目的：满足“用户未输入搜索词时，在搜索结果区域显示服务器获取的建议”需求。
+- 影响范围：仅 Emby datasource 的 `searchSuggestions()`；失败时仍返回真实 datasource failure，不伪装成功空结果。
+- 测试方式：`searchSuggestionsUsesLatestTitlesWhenHintsAreEmpty` 使用 `[]` + `/Users/{UserId}/Items/Latest` fixture 验证建议文本。
+
+验证：
+
+- `.\gradlew.bat :datasource:emby:allTests`
+- 结果：`BUILD SUCCESSFUL`；仍输出既有 `kotlinx.io.IOException` deprecation warning。
+
+<!-- v1.84: 搜索建议预取批量与懒网格。 -->
+##### v1.84（2026-06-26）
+
+状态：搜索页未输入状态的建议内容偏少，根因是空 `/Search/Hints` 后回退到 `/Users/{UserId}/Items/Latest` 时未显式携带 `Limit`，会落入 Emby 服务端较小默认返回量；同时 UI 使用 `FlowRow` 一次性组合全部建议，不是按屏幕可见范围懒加载。当前实现将 Latest 回退请求改为 `Limit=100` 的预取批量，并将建议气泡展示改为 `LazyVerticalGrid`，由 Compose 按当前窗口可见区域组合和追加建议项。
+
+已完成范围：
+
+- `EmbyDatasource.searchSuggestions()` 的空 hints 回退分支请求 `/Users/{UserId}/Items/Latest` 时显式使用 `PageRequest(limit = 100)`。
+- `SearchSuggestionGrid` 从 `FlowRow` + `verticalScroll` 改为 `LazyVerticalGrid(GridCells.Adaptive(minSize = 128.dp))`，保持只含文本的气泡样式和点击触发搜索行为。
+- `searchSuggestionsUsesLatestTitlesWhenHintsAreEmpty` 补充断言 Latest 请求包含 `Limit=100`。
+
+新增受控限制说明：
+
+- 触发条件：仅 `/Search/Hints?SearchTerm=&UserId=...` 成功但返回空建议，需要使用 Latest 作为第二来源时触发。
+- 目的：避免省略 `Limit` 时 Emby 采用服务端小默认值，无法填充桌面或大屏搜索建议区。
+- 影响范围：仅未输入搜索词的建议预取请求；不是对搜索结果或服务器响应后的客户端静默截断。
+- 测试方式：Emby datasource 单测验证请求 URL 携带 `Limit=100`。
+
+验证：
+
+- `.\gradlew.bat :datasource:emby:allTests :shared:feature:search:allTests`
+- `.\gradlew.bat :app:desktop:compileKotlin :app:android-mobile:compileDebugKotlin :app:android-tv:compileDebugKotlin`
+- 结果：均 `BUILD SUCCESSFUL`；仍输出既有 `kotlinx.io.IOException` deprecation warning。
+
+<!-- v1.85: 搜索建议紧凑文本气泡。 -->
+##### v1.85（2026-06-26）
+
+状态：修复搜索页未输入建议气泡间距过大的视觉问题。v1.84 的 `LazyVerticalGrid(GridCells.Adaptive(minSize = 128.dp))` 会让每个短文本气泡占用固定列宽，并在行列之间留下网格空白；该展示方式已废弃 / Superseded by v1.85。当前实现改回紧凑 `FlowRow`，但明确气泡文本单行展示、不换行，气泡之间 x/y 方向间距为 0，使每个气泡只按文本内容和既有内边距决定宽度与高度。
+
+已完成范围：
+
+- `SearchSuggestionGrid` 从固定单元宽度的 `LazyVerticalGrid` 改为 `FlowRow` + `verticalScroll`。
+- 气泡文本设置 `maxLines = 1`、`softWrap = false`，避免长文本换行导致高度变化。
+- 气泡之间 `horizontalArrangement` / `verticalArrangement` 使用 `Arrangement.spacedBy(0.dp)`，消除固定网格列空隙。
+- 本次未新增超时、长度上限、条数上限、重试上限、截断、降级或回退逻辑；`Limit=100` 预取批量沿用 v1.84 已记录依据。
+
+验证：
+
+- `.\gradlew.bat :shared:feature:search:allTests`
+- `.\gradlew.bat :app:desktop:compileKotlin :app:android-mobile:compileDebugKotlin :app:android-tv:compileDebugKotlin`
+- 结果：均 `BUILD SUCCESSFUL`。
+
+<!-- v1.86: 搜索范围状态按钮。 -->
+##### v1.86（2026-06-26）
+
+状态：搜索页顶部电影 / 剧集 / 演员范围选项从勾选框行改为靠左排列的状态按钮。选中项使用主题高亮容器，未选中项使用普通 surface + outline，不显示勾选框，也不再通过 `Modifier.weight(1f)` 三等分占满一整行。该变更只调整搜索范围控件视觉与布局，不改变 `SearchOptions` 状态模型、至少保留一个范围开启的约束、搜索请求参数或搜索页导航边界。
+
+已完成范围：
+
+- `SearchHeader` 使用 `SearchScopeButton` 渲染电影 / 剧集 / 演员三个范围选项。
+- `SearchScopeButton` 复用 `YanamixActionSurface`，选中时高亮，未选中时仅普通轮廓。
+- 范围选项 `Row` 保持靠左排列，按钮按文本内容自身宽度布局。
+- 本次未新增用户可见文本，未新增超时、长度上限、条数上限、重试上限、截断、降级或回退逻辑。
+
+验证：
+
+- `.\gradlew.bat :shared:feature:search:allTests`
+- `.\gradlew.bat :app:desktop:compileKotlin :app:android-mobile:compileDebugKotlin :app:android-tv:compileDebugKotlin`
+- 结果：均 `BUILD SUCCESSFUL`。
+
+<!-- v1.87: 搜索建议气泡云居中与间距。 -->
+##### v1.87（2026-06-26）
+
+状态：搜索页未输入建议气泡云从左对齐的零间距紧贴排列调整为每行居中排列，并使用既有 `spacingS` 作为 x/y 方向的轻量间距。v1.85 关于废弃固定列懒网格、保留文本单行和宽度随内容变化的决策继续有效；其中 `Arrangement.spacedBy(0.dp)` 的零间距细节已废弃 / Superseded by v1.87。
+
+已完成范围：
+
+- `SearchSuggestionGrid` 的 `FlowRow.horizontalArrangement` 改为 `Arrangement.spacedBy(spacingS, Alignment.CenterHorizontally)`。
+- `SearchSuggestionGrid` 的 `FlowRow.verticalArrangement` 改为 `Arrangement.spacedBy(spacingS)`。
+- 气泡仍只显示单行文本，宽度仍由文本内容和既有内边距决定。
+- 本次未新增用户可见文本，未新增超时、长度上限、条数上限、重试上限、截断、降级或回退逻辑。
+
+验证：
+
+- `.\gradlew.bat :shared:feature:search:allTests`
+- `.\gradlew.bat :app:desktop:compileKotlin :app:android-mobile:compileDebugKotlin :app:android-tv:compileDebugKotlin`
+- 结果：均 `BUILD SUCCESSFUL`。
+
+<!-- v1.88: 搜索筛选项服务器级读取与二级多选。 -->
+##### v1.88（2026-06-26）
+
+状态：搜索页筛选弹窗已按服务器级筛选项和二级多选交互更新。类型、标签、年份、官方分级选项通过当前服务器 datasource 读取；点击对应筛选行后打开多选窗口，选择完成后已选项以标签文本显示在该行下方。该变更按 ADR-0028 修订作为 Stage 8 中变更落地；不新增 route、不改变顶层目的地、不改变 ADR-0006 app-shell 自有导航状态边界。
+
+已完成范围：
+
+- 新增 domain `SearchFilterOptions` / `SearchFilterOptionsQuery`，并在 `MediaRepository`、`MediaDatasource`、`RealMediaRepository`、`CachingMediaRepository` 和 fake repository 中接入。
+- 已废弃 / Superseded：Emby datasource 使用 `/ItemTypes` 读取筛选“类型”。当前有效方案见 v1.90。
+- Emby datasource 使用 `/Tags`、`/Years`、`/OfficialRatings` 读取服务器级筛选项，携带 `UserId`、`Recursive=true`、`IncludeItemTypes=Movie,Series`。
+- Emby mapper 将 `UserData.IsFavorite` 映射到 `MediaItem.isFavorite`，搜索页收藏筛选基于当前结果集执行。
+- 搜索筛选弹窗保留播放状态下拉和收藏开关；类型、标签、年份、官方分级行点击进入二级多选窗口，已选内容以标签展示在行下方。
+- 新增 UI 文案通过 `AppLanguageSettings.lockedDisplayLanguage` / `AppDisplayLanguage` 分支提供。
+- 本次未新增超时、长度上限、条数上限、重试上限、截断、降级或回退逻辑。
+
+验证：
+
+- `.\gradlew.bat :shared:domain:allTests :datasource:datasource-api:allTests :shared:data:allTests :datasource:emby:allTests :shared:feature:search:allTests`
+- `.\gradlew.bat :app:desktop:compileKotlin :app:android-mobile:compileDebugKotlin :app:android-tv:compileDebugKotlin`
+- `git diff --check`
+- 结果：Gradle 命令均 `BUILD SUCCESSFUL`；`git diff --check` 无空白错误，仅输出既有 CRLF 替换提示。Gradle 仍输出既有 `kotlinx.io.IOException` deprecation warning 与 app-shell `ExperimentalCoilApi` opt-in warning。
+
+<!-- v1.90: 搜索筛选类型改为服务器全库 Genre。 -->
+##### v1.90（2026-06-26）
+
+状态：搜索页筛选“类型”已改为从当前服务器全库 Genre 获取，不再使用 `/ItemTypes` 的 Movie / Series 媒体对象类型。
+
+已完成范围：
+
+- `SearchFilterOptions` 新增 `genres`，`MediaItem` 新增 `genres`，Emby 搜索结果将 `BaseItemDto.Genres` 映射到 `MediaItem.genres`。
+- Emby datasource 的 `searchFilterOptions()` 使用 `/Genres`、`/Tags`、`/Years`、`/OfficialRatings` 读取服务器级筛选项，并按 `TotalRecordCount` 分页。
+- 搜索结果请求 `Fields` 补充 `Genres,Tags`，筛选弹窗“类型”行展示 `/Genres` 返回的 Genre 文本并按 `MediaItem.genres` 过滤结果。
+- `/ItemTypes` 作为筛选“类型”来源已废弃 / Superseded；电影 / 剧集 / 演员仍由搜索范围按钮控制。
+- 本次未新增超时、长度上限、条数上限、重试上限、截断、降级或回退逻辑。
+
+验证：
+
+- `.\gradlew.bat :datasource:emby:allTests :shared:feature:search:allTests --rerun-tasks`
+- 结果：`BUILD SUCCESSFUL`。
+
 ### 5.6 P5：管理、设置、诊断和播放器控制 UI 重构
 
 任务：
@@ -2344,6 +2622,20 @@ $env:PATH = "${env:JAVA_HOME}\bin;$env:PATH"
 
 | Date | Version | Change | Reason |
 |---|---|---|---|
+| 2026-06-26 | v1.90 | 搜索筛选“类型”改为从 Emby `/Genres` 按服务器全库读取，并让搜索结果携带 `Genres` 供客户端过滤；废弃 `/ItemTypes` 作为筛选类型来源 | 用户再次确认筛选“类型”应从整个服务器所有媒体库的类型获取，当前 `/ItemTypes` 实现导致选框无数据且语义不符 |
+| 2026-06-26 | v1.89 | 修正搜索筛选项已选标签容器、年份年代筛选，以及 Emby `/ItemTypes` 映射、标签分页和 `/Years` 非年份值过滤 | 用户反馈筛选选项和已选标签应在同一容器、年份应提供年代筛选，且年份出现 `1`、标签未全量拉取、类型为空不符合服务器内容 |
+| 2026-06-26 | v1.88 | 搜索筛选项改为服务器级读取，类型/标签/年份/官方分级行点击后进入二级多选窗口，选择完成后在行下方展示已选标签 | 用户要求年份、标签、类型、分级选项内容直接以服务器为单位获取，并要求点击选项后弹窗多选 |
+| 2026-06-26 | v1.87 | 搜索建议气泡云每行改为居中排列，并使用 `spacingS` 稍微拉开 x/y 间距 | 用户反馈气泡云当前左对齐过于规整，x/y 轴间距需要稍微拉大 |
+| 2026-06-26 | v1.86 | 搜索范围电影 / 剧集 / 演员从勾选框行改为靠左排列的状态按钮，选中高亮、未选中不高亮，并取消三等分占满整行 | 用户要求范围选项不要做勾选框，不要均分一行宽度 |
+| 2026-06-26 | v1.85 | 搜索建议气泡从固定列懒网格改为紧凑流式布局，文本单行显示，气泡宽度随文本变化且 x/y 方向不保留网格列空隙 | 用户反馈气泡应只按文本改变宽度、不换行或改变高度，当前固定网格空隙过大 |
+| 2026-06-26 | v1.84 | 搜索页未输入建议的 Latest 回退显式请求 100 条预取批量，并把建议气泡展示改为 `LazyVerticalGrid` 按视口懒组合 | 用户反馈建议内容过少，建议一次获取较多内容后根据屏幕可见数量动态加载；Emby 省略 `Limit` 时会使用服务端较小默认值 |
+| 2026-06-26 | v1.83 | 修复搜索页未输入状态不显示搜索建议：当 `/Search/Hints` 成功返回空建议时，使用服务器最近 Movie / Series 标题作为建议文本 | 用户强调需要的是未输入状态搜索结果区域的搜索建议，不是搜索框输入联想；真实 Emby 对空 `SearchTerm` 返回 `[]` 会导致无可展示建议 |
+| 2026-06-26 | v1.82 | 修复 Emby `/Search/Hints` 返回原始数组 `[]` 时搜索页进入失败，搜索建议解析兼容对象包装和原始数组响应 | 用户反馈进入搜索页面报错；真实服务器返回数组形态，而既有 datasource 只按 `SearchHintResult` 对象包装解码 |
+| 2026-06-26 | v1.81 | 搜索页空输入时展示服务器接口返回的文本搜索建议气泡网格，并点击建议触发既有搜索 | 用户要求未输入搜索词时在搜索结果区域展示服务器获取的只含文本搜索建议；该变更影响搜索数据契约和 Emby `/Search/Hints` 调用，见 ADR-0028 修订 |
+| 2026-06-26 | v1.80 | 搜索页媒体卡片、背景横版卡片和横幅卡片的主副标题从卡片内部移到卡片下方，并居中显示 | 用户要求三种卡片都不要在卡片内显示主副标题，而是在卡片下方居中显示；该变更只影响搜索页结果卡片视觉 |
+| 2026-06-26 | v1.79 | 搜索页背景横版卡片和横幅卡片改为网格卡片布局，并为剧集搜索结果卡片右上角显示 Emby `ChildCount` 映射得到的总集数 | 用户要求背景图横版卡片和横幅卡片均为网格卡片布局，并要求剧集搜索结果显示包含所有季的集数；该变更影响 domain `MediaItem` additive 字段与 Emby 映射，见 ADR-0028 修订 |
+| 2026-06-26 | v1.78 | 搜索页移除显式搜索按钮，输入框通过键盘 Search / Done 完成提交触发既有搜索动作；`YanamixTextField` 透出键盘动作参数 | 用户要求不需要搜索按钮，输入完成直接触发搜索；该变更只影响搜索页交互与 foundation wrapper additive 参数 |
+| 2026-06-26 | v1.77 | 搜索页新增电影 / 剧集 / 演员搜索范围、人物结果、客户端筛选/排序、四种结果展示样式和展示样式持久化 | 用户要求搜索页面提供搜索选项、筛选底部弹窗、排序底部弹窗和展示样式底部弹窗；该变更影响搜索数据契约、Emby `/Persons` 协议与页面状态，见 ADR-0028 |
 | 2026-06-26 | v1.76 | 媒体库横向媒体行、继续观看行和媒体库分类行的图片加载改为按当前窗口可见项顺序触发，窗口尺寸或可见项变化时继续追加新可见图片 | 用户要求媒体库页面加载图片的顺序逻辑和图标管理页面的图标图片加载逻辑一样，跟随窗口修改加载顺序 |
 | 2026-06-26 | v1.75 | 服务器未设置自定义图标时按类型显示应用内置默认图标，当前覆盖 Emby；图标管理网格 key 补充列表位置以区分同包完全重复图标项 | 用户要求未设置图标时按服务器类型显示本地默认图标且与图标包文件/缓存区分；同时反馈为服务器设置图标时同包重复 Emby 图标触发 LazyGrid duplicate key 崩溃 |
 | 2026-06-26 | v1.74 | 媒体库顶部推荐区域拖拽切换改为实时跟手，拖拽中同步位移当前页和相邻页，并覆盖拖拽位移计算测试 | 用户要求媒体库页面顶部推荐区域的拖拽切换功能能完全跟手；原实现只累计拖拽距离并在松手超过阈值后用 `AnimatedContent` 切页，拖拽过程中页面不随指针移动 |

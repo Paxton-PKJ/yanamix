@@ -11,4 +11,5 @@ enum class MediaImageKind {
     Logo,
     LogoLight,
     Thumbnail,
+    Banner,
 }

@@ -31,7 +31,10 @@ import me.paxton.yanamix.domain.media.LibrarySummary
 import me.paxton.yanamix.domain.media.MediaItem
 import me.paxton.yanamix.domain.media.MediaQuery
 import me.paxton.yanamix.domain.media.MediaType
+import me.paxton.yanamix.domain.media.SearchFilterOptionsQuery
 import me.paxton.yanamix.domain.media.SearchQuery
+import me.paxton.yanamix.domain.media.SearchResult
+import me.paxton.yanamix.domain.media.SearchSuggestionQuery
 import me.paxton.yanamix.domain.playback.WatchStatus
 import me.paxton.yanamix.domain.id.ServerId
 import me.paxton.yanamix.domain.id.UserId
@@ -209,6 +212,181 @@ class EmbyDatasourceAuthTest {
         assertTrue(requestedUrl.contains("IncludeItemTypes=Movie%2CSeries"))
     }
 
+    @Test
+    fun searchMapsSeriesEpisodeCountFromChildCount() = runTest {
+        val datasource = datasourceWith(HttpStatusCode.OK, seriesItemsResponse)
+
+        val result = datasource.search(
+            session(),
+            SearchQuery(
+                serverId = ServerId("server-1"),
+                keyword = "Example Series",
+                mediaTypes = setOf(MediaType.Series),
+            ),
+        )
+
+        val success = assertIs<DatasourceResult.Success<PagedResult<MediaItem>>>(result)
+        val series = success.value.items.single()
+        assertEquals(MediaType.Series, series.type)
+        assertEquals(62, series.episodeCount)
+    }
+
+    @Test
+    fun searchResultsCombinesMediaAndPersonResults() = runTest {
+        val requestedUrls = mutableListOf<String>()
+        val datasource = datasourceWith { url ->
+            requestedUrls += url
+            when {
+                url.contains("/Users/user-1/Items") -> itemsResponse
+                url.contains("/Persons?") -> personsResponse
+                else -> error("Unexpected URL: $url")
+            }
+        }
+
+        val result = datasource.searchResults(
+            session(),
+            SearchQuery(
+                serverId = ServerId("server-1"),
+                keyword = "Example",
+                mediaTypes = setOf(MediaType.Movie),
+                includePeople = true,
+            ),
+        )
+
+        val success = assertIs<DatasourceResult.Success<PagedResult<SearchResult>>>(result)
+        assertEquals(2, success.value.items.size)
+        val media = assertIs<SearchResult.Media>(success.value.items[0]).item
+        assertEquals("PG-13", media.contentRating)
+        assertEquals(listOf("Action", "Sci-Fi"), media.genres)
+        assertEquals(listOf("Sci-Fi", "Dream"), media.tags)
+        assertTrue(media.images.any { it.kind.name == "Banner" })
+        val person = assertIs<SearchResult.Person>(success.value.items[1]).person
+        assertEquals("person-1", person.ref.personId.value)
+        assertEquals("Actor One", person.name)
+        assertTrue(requestedUrls.any { it.contains("/Users/user-1/Items") && it.contains("IncludeItemTypes=Movie") })
+        assertTrue(requestedUrls.any { it.contains("/Users/user-1/Items") && it.contains("Genres") })
+        assertTrue(requestedUrls.any { it.contains("/Persons?") && it.contains("SearchTerm=Example") && it.contains("UserId=user-1") })
+    }
+
+    @Test
+    fun searchSuggestionsUseSearchHintsEndpointAndMapText() = runTest {
+        var requestedUrl = ""
+        val datasource = datasourceWith(HttpStatusCode.OK, searchHintsResponse) { requestedUrl = it }
+
+        val result = datasource.searchSuggestions(session(), SearchSuggestionQuery(ServerId("server-1")))
+
+        val success = assertIs<DatasourceResult.Success<List<String>>>(result)
+        assertEquals(listOf("Inception", "Breaking Bad"), success.value)
+        assertTrue(requestedUrl.contains("/Search/Hints"))
+        assertTrue(requestedUrl.contains("SearchTerm="))
+        assertTrue(requestedUrl.contains("UserId=user-1"))
+    }
+
+    @Test
+    fun searchSuggestionsAcceptsRawArrayResponse() = runTest {
+        var requestedUrl = ""
+        val datasource = datasourceWith(
+            HttpStatusCode.OK,
+            """
+                [
+                    {
+                        "Name": "Inception",
+                        "MatchedTerm": "Inception"
+                    },
+                    {
+                        "Name": "Breaking Bad"
+                    }
+                ]
+            """,
+        ) { requestedUrl = it }
+
+        val result = datasource.searchSuggestions(session(), SearchSuggestionQuery(ServerId("server-1")))
+
+        val success = assertIs<DatasourceResult.Success<List<String>>>(result)
+        assertEquals(listOf("Inception", "Breaking Bad"), success.value)
+        assertTrue(requestedUrl.contains("/Search/Hints"))
+        assertTrue(requestedUrl.contains("SearchTerm="))
+        assertTrue(requestedUrl.contains("UserId=user-1"))
+    }
+
+    @Test
+    fun searchSuggestionsUsesLatestTitlesWhenHintsAreEmpty() = runTest {
+        val requestedUrls = mutableListOf<String>()
+        val datasource = datasourceWith { url ->
+            requestedUrls += url
+            when {
+                url.contains("/Search/Hints") -> "[]"
+                url.contains("/Users/user-1/Items/Latest") -> latestSuggestionItemsResponse
+                else -> error("Unexpected URL: $url")
+            }
+        }
+
+        val result = datasource.searchSuggestions(session(), SearchSuggestionQuery(ServerId("server-1")))
+
+        val success = assertIs<DatasourceResult.Success<List<String>>>(result)
+        assertEquals(listOf("Latest Movie", "Latest Series"), success.value)
+        assertTrue(requestedUrls.any { it.contains("/Search/Hints") && it.contains("SearchTerm=") })
+        assertTrue(
+            requestedUrls.any {
+                it.contains("/Users/user-1/Items/Latest") &&
+                    it.contains("IncludeItemTypes=Movie%2CSeries") &&
+                    it.contains("Limit=100")
+            },
+        )
+    }
+
+    @Test
+    fun searchFilterOptionsUseServerOptionEndpoints() = runTest {
+        val requestedUrls = mutableListOf<String>()
+        val datasource = datasourceWith { url ->
+            requestedUrls += url
+            when {
+                url.contains("/Genres") && !url.contains("StartIndex") -> filterOptionResponse(
+                    FilterOption("Drama"),
+                    FilterOption("Sci-Fi"),
+                    totalRecordCount = 3,
+                )
+                url.contains("/Genres") && url.contains("StartIndex=2") -> filterOptionResponse(
+                    FilterOption("Library-wide genre"),
+                    totalRecordCount = 3,
+                )
+                url.contains("/Tags") && !url.contains("StartIndex") -> filterOptionResponse(
+                    FilterOption("Drama"),
+                    FilterOption("Sci-Fi"),
+                    totalRecordCount = 3,
+                )
+                url.contains("/Tags") && url.contains("StartIndex=2") -> filterOptionResponse(
+                    FilterOption("Library-wide tag"),
+                    totalRecordCount = 3,
+                )
+                url.contains("/Years") -> filterOptionResponse("1", "1967", "2024")
+                url.contains("/OfficialRatings") -> filterOptionResponse("PG-13", "TV-MA")
+                else -> error("Unexpected URL: $url")
+            }
+        }
+
+        val result = datasource.searchFilterOptions(session(), SearchFilterOptionsQuery(ServerId("server-1")))
+
+        val success = assertIs<DatasourceResult.Success<me.paxton.yanamix.domain.media.SearchFilterOptions>>(result)
+        assertEquals(listOf("Drama", "Library-wide genre", "Sci-Fi"), success.value.genres)
+        assertEquals(listOf("Drama", "Library-wide tag", "Sci-Fi"), success.value.tags)
+        assertEquals(listOf(2024, 1967), success.value.years)
+        assertEquals(listOf("PG-13", "TV-MA"), success.value.officialRatings)
+        assertTrue(requestedUrls.any { it.contains("/Genres") })
+        assertTrue(requestedUrls.any { it.contains("/Tags") })
+        assertTrue(requestedUrls.any { it.contains("/Years") })
+        assertTrue(requestedUrls.any { it.contains("/OfficialRatings") })
+        assertTrue(requestedUrls.any { it.contains("/Genres") && it.contains("StartIndex=2") })
+        assertTrue(requestedUrls.any { it.contains("/Tags") && it.contains("StartIndex=2") })
+        requestedUrls.forEach { url ->
+            assertTrue(url.contains("UserId=user-1"))
+            assertTrue(url.contains("Recursive=true"))
+        }
+        requestedUrls.forEach { url ->
+            assertTrue(url.contains("IncludeItemTypes=Movie%2CSeries"))
+        }
+    }
+
     private fun datasourceWith(
         status: HttpStatusCode,
         content: String,
@@ -227,6 +405,28 @@ class EmbyDatasourceAuthTest {
                             respond(
                                 content = content,
                                 status = status,
+                                headers = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString()),
+                            )
+                        }
+                    }
+                },
+            )
+        },
+    )
+
+    private fun datasourceWith(responseForUrl: (String) -> String): EmbyDatasource = EmbyDatasource(
+        clientProfile = profile,
+        clientFactory = { baseUrl, clientProfile, _ ->
+            EmbyHttpClient(
+                rawBaseUrl = baseUrl,
+                clientProfile = clientProfile,
+                ktorClient = HttpClient(MockEngine) {
+                    install(ContentNegotiation) { json(embyJson) }
+                    engine {
+                        addHandler { request ->
+                            respond(
+                                content = responseForUrl(request.url.toString()),
+                                status = HttpStatusCode.OK,
                                 headers = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString()),
                             )
                         }
@@ -275,7 +475,10 @@ class EmbyDatasourceAuthTest {
                                     "Overview": "Example overview",
                                     "RunTimeTicks": 54000000000,
                                     "ProductionYear": 2024,
-                                    "ImageTags": { "Primary": "primary-tag" },
+                                    "OfficialRating": "PG-13",
+                                    "Genres": ["Action", "Sci-Fi"],
+                                    "Tags": ["Sci-Fi", "Dream"],
+                                    "ImageTags": { "Primary": "primary-tag", "Banner": "banner-tag" },
                                     "UserData": {
                                         "PlaybackPositionTicks": 3000000000,
                                         "Played": false,
@@ -287,9 +490,25 @@ class EmbyDatasourceAuthTest {
                         }
                 """
 
-                const val resumeItemsResponse = """
+        const val seriesItemsResponse = """
+                {
+                    "Items": [
                         {
-                            "Items": [
+                            "Id": "series-1",
+                            "Name": "Example Series",
+                            "Type": "Series",
+                            "ChildCount": 62,
+                            "ImageTags": { "Primary": "series-primary-tag", "Banner": "series-banner-tag" },
+                            "BackdropImageTags": ["series-backdrop-tag"]
+                        }
+                    ],
+                    "TotalRecordCount": 1
+                }
+        """
+
+        const val resumeItemsResponse = """
+                {
+                    "Items": [
                                 {
                                     "Id": "episode-1",
                                     "Name": "Pilot",
@@ -322,5 +541,71 @@ class EmbyDatasourceAuthTest {
                             "TotalRecordCount": 2
                         }
                 """
+
+                const val personsResponse = """
+                        {
+                            "Items": [
+                                {
+                                    "Id": "person-1",
+                                    "Name": "Actor One",
+                                    "Type": "Person",
+                                    "Overview": "Bio text",
+                                    "ImageTags": { "Primary": "person-primary" }
+                                }
+                            ],
+                            "TotalRecordCount": 1
+                        }
+                """
+
+        const val searchHintsResponse = """
+                {
+                    "SearchHints": [
+                        {
+                            "Name": "Inception",
+                            "MatchedTerm": "Inception"
+                        },
+                        {
+                            "Name": "Breaking Bad"
+                        }
+                    ],
+                    "TotalRecordCount": 2
+                }
+        """
+
+        const val latestSuggestionItemsResponse = """
+                [
+                    {
+                        "Id": "latest-movie",
+                        "Name": "Latest Movie",
+                        "Type": "Movie"
+                    },
+                    {
+                        "Id": "latest-series",
+                        "Name": "Latest Series",
+                        "Type": "Series"
+                    }
+                ]
+        """
+
+        data class FilterOption(val name: String, val id: String? = null)
+
+        fun filterOptionResponse(vararg names: String): String =
+            filterOptionResponse(*names.map { FilterOption(it) }.toTypedArray())
+
+        fun filterOptionResponse(
+            vararg options: FilterOption,
+            totalRecordCount: Int = options.size,
+        ): String =
+            options.joinToString(
+                prefix = """{"Items":[""",
+                separator = ",",
+                postfix = """],"TotalRecordCount":$totalRecordCount}""",
+            ) { option ->
+                buildString {
+                    append("""{"Name":"${option.name}"""")
+                    option.id?.let { id -> append(""","Id":"$id"""") }
+                    append("}")
+                }
+            }
     }
 }

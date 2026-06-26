@@ -19,6 +19,7 @@ internal data class EmbyBaseItemDto(
     @SerialName("OfficialRating") val officialRating: String? = null,
     @SerialName("CommunityRating") val communityRating: Double? = null,
     @SerialName("Genres") val genres: List<String> = emptyList(),
+    @SerialName("Tags") val tags: List<String> = emptyList(),
     @SerialName("RunTimeTicks") val runTimeTicks: Long? = null,
     @SerialName("IndexNumber") val indexNumber: Int? = null,
     @SerialName("ParentIndexNumber") val parentIndexNumber: Int? = null,
@@ -50,4 +51,22 @@ internal data class EmbyUserItemDataDto(
     @SerialName("Played") val played: Boolean? = null,
     @SerialName("PlayedPercentage") val playedPercentage: Double? = null,
     @SerialName("LastPlayedDate") val lastPlayedDate: String? = null,
+)
+
+@Serializable
+internal data class EmbySearchHintResultDto(
+    @SerialName("SearchHints") val searchHints: List<EmbySearchHintDto> = emptyList(),
+    @SerialName("TotalRecordCount") val totalRecordCount: Int? = null,
+)
+
+@Serializable
+internal data class EmbySearchHintDto(
+    @SerialName("Name") val name: String? = null,
+    @SerialName("MatchedTerm") val matchedTerm: String? = null,
+)
+
+@Serializable
+internal data class EmbyFilterOptionDto(
+    @SerialName("Name") val name: String? = null,
+    @SerialName("Id") val id: String? = null,
 )

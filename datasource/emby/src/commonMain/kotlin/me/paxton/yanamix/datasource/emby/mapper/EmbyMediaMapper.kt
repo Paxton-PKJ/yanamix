@@ -30,6 +30,7 @@ import me.paxton.yanamix.domain.media.MediaImageKind
 import me.paxton.yanamix.domain.media.MediaItem
 import me.paxton.yanamix.domain.media.MediaType
 import me.paxton.yanamix.domain.media.PersonDetail
+import me.paxton.yanamix.domain.media.PersonSearchItem
 import me.paxton.yanamix.domain.media.SeasonSummary
 import me.paxton.yanamix.domain.playback.PlaybackPosition
 import me.paxton.yanamix.domain.playback.WatchStatus
@@ -85,6 +86,11 @@ internal fun EmbyBaseItemDto.toMediaItem(
         seriesRef = seriesId?.takeIf { it.isNotBlank() }?.let { MediaRef(serverId, MediaId(it)) },
         seasonNumber = parentIndexNumber,
         episodeNumber = indexNumber,
+        contentRating = officialRating?.takeIf { it.isNotBlank() },
+        genres = genres.filter { it.isNotBlank() },
+        tags = tags.filter { it.isNotBlank() },
+        episodeCount = if (mediaType == MediaType.Series) childCount else null,
+        isFavorite = userData?.isFavorite ?: false,
     )
 }
 
@@ -191,6 +197,20 @@ internal fun EmbyBaseItemDto.toPersonDetail(
     )
 }
 
+internal fun EmbyBaseItemDto.toPersonSearchItem(
+    serverId: ServerId,
+    imageUrlFactory: (String, MediaImageKind, String?) -> String,
+): PersonSearchItem? {
+    val itemId = id?.takeIf { it.isNotBlank() } ?: return null
+    val displayName = name?.takeIf { it.isNotBlank() } ?: itemId
+    return PersonSearchItem(
+        ref = PersonRef(serverId, PersonId(itemId), displayName),
+        name = displayName,
+        overview = overview?.takeIf { it.isNotBlank() },
+        images = primaryImageOnly(itemId, imageUrlFactory),
+    )
+}
+
 internal fun EmbyHttpClient.imageUrl(
     itemId: String,
     kind: MediaImageKind,
@@ -238,6 +258,7 @@ private fun EmbyBaseItemDto.toMediaImages(
     imageTags.imageFor("Logo", MediaImageKind.Logo, itemId, imageUrlFactory),
     imageTags.imageFor("LogoLightColor", MediaImageKind.LogoLight, itemId, imageUrlFactory),
     imageTags.imageFor("Thumb", MediaImageKind.Thumbnail, itemId, imageUrlFactory),
+    imageTags.imageFor("Banner", MediaImageKind.Banner, itemId, imageUrlFactory),
 )
 
 // Season/episode 卡片只需要 Primary 海报/缩略图，缺失时返回空列表，不引入专用 image mapper。
@@ -278,6 +299,7 @@ private fun MediaImageKind.toEmbyImageType(): String = when (this) {
     MediaImageKind.Logo -> "Logo"
     MediaImageKind.LogoLight -> "LogoLightColor"
     MediaImageKind.Thumbnail -> "Thumb"
+    MediaImageKind.Banner -> "Banner"
 }
 
 private fun EmbyUserItemDataDto.toWatchedState(

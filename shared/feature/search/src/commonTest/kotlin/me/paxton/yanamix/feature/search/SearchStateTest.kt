@@ -1,0 +1,286 @@
+package me.paxton.yanamix.feature.search
+
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertIs
+import kotlin.test.assertNull
+import kotlin.time.Duration.Companion.minutes
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import me.paxton.yanamix.domain.error.DomainResult
+import me.paxton.yanamix.domain.media.Genre
+import me.paxton.yanamix.domain.media.GenreQuery
+import me.paxton.yanamix.domain.media.LibraryQuery
+import me.paxton.yanamix.domain.media.LibrarySummary
+import me.paxton.yanamix.domain.media.MediaDetail
+import me.paxton.yanamix.domain.media.MediaQuery
+import me.paxton.yanamix.domain.id.MediaId
+import me.paxton.yanamix.domain.id.MediaRef
+import me.paxton.yanamix.domain.id.PersonId
+import me.paxton.yanamix.domain.id.PersonRef
+import me.paxton.yanamix.domain.id.ServerId
+import me.paxton.yanamix.domain.id.UserId
+import me.paxton.yanamix.domain.media.MediaItem
+import me.paxton.yanamix.domain.media.MediaType
+import me.paxton.yanamix.domain.media.PersonSearchItem
+import me.paxton.yanamix.domain.media.SearchFilterOptions
+import me.paxton.yanamix.domain.media.SearchResult
+import me.paxton.yanamix.domain.media.SearchQuery
+import me.paxton.yanamix.domain.media.SearchSuggestionQuery
+import me.paxton.yanamix.domain.playback.PlaybackPosition
+import me.paxton.yanamix.domain.playback.WatchStatus
+import me.paxton.yanamix.domain.playback.WatchedState
+import me.paxton.yanamix.domain.repository.MediaRepository
+
+class SearchStateTest {
+    private val serverId = ServerId("server-1")
+
+    @Test
+    fun searchOptionsKeepAtLeastOneScopeEnabled() {
+        val onlyMovies = SearchOptions(includeMovies = true, includeSeries = false, includeActors = false)
+
+        assertNull(onlyMovies.withOption(SearchScopeOption.Movies, checked = false))
+        assertEquals(SearchOptions(includeMovies = true, includeSeries = true, includeActors = false), onlyMovies.withOption(SearchScopeOption.Series, checked = true))
+    }
+
+    @Test
+    fun availableFiltersDeriveFromCurrentResults() {
+        val filters = sampleResults().availableFilters()
+
+        assertEquals(listOf(SearchResultType.Movie, SearchResultType.Series, SearchResultType.Actor), filters.types)
+        assertEquals(listOf("Crime", "Drama", "Sci-Fi"), filters.genres)
+        assertEquals(listOf("Crime", "Drama", "Sci-Fi"), filters.tags)
+        assertEquals(listOf(2024, 2008), filters.years)
+        assertEquals(listOf("PG-13", "TV-MA"), filters.ratings)
+    }
+
+    @Test
+    fun serverFilterOptionsMapToAvailableFilters() {
+        val filters = SearchFilterOptions(
+            mediaTypes = listOf(MediaType.Series, MediaType.Movie, MediaType.Episode),
+            genres = listOf("Sci-Fi", "Drama", "Drama"),
+            tags = listOf("Sci-Fi", "Drama", "Drama"),
+            years = listOf(2008, 2024, 2008),
+            officialRatings = listOf("TV-MA", "", "PG-13"),
+        ).toAvailableSearchFilters(SearchOptions(includeActors = true))
+
+        assertEquals(listOf(SearchResultType.Series, SearchResultType.Movie, SearchResultType.Actor), filters.types)
+        assertEquals(listOf("Drama", "Sci-Fi"), filters.genres)
+        assertEquals(listOf("Drama", "Sci-Fi"), filters.tags)
+        assertEquals(listOf(2024, 2008), filters.years)
+        assertEquals(listOf(2020, 2000), filters.yearDecades)
+        assertEquals(listOf("PG-13", "TV-MA"), filters.ratings)
+    }
+
+    @Test
+    fun yearDecadesDeriveFromAvailableYearsAndFilterResults() {
+        val filters = SearchFilterOptions(
+            mediaTypes = listOf(MediaType.Movie),
+            years = listOf(1967, 1969, 2024),
+        ).toAvailableSearchFilters(SearchOptions())
+
+        assertEquals(listOf(2020, 1960), filters.yearDecades)
+
+        val filtered = applySearchResultView(
+            results = listOf(
+                SearchResult.Media(
+                    MediaItem(
+                        ref = MediaRef(serverId, MediaId("movie-1967")),
+                        title = "Movie 1967",
+                        type = MediaType.Movie,
+                        productionYear = 1967,
+                    ),
+                ),
+                SearchResult.Media(
+                    MediaItem(
+                        ref = MediaRef(serverId, MediaId("movie-2024")),
+                        title = "Movie 2024",
+                        type = MediaType.Movie,
+                        productionYear = 2024,
+                    ),
+                ),
+            ),
+            filter = SearchFilterState(selectedYearDecades = setOf(1960)),
+            sortOption = SearchSortOption.Relevance,
+            sortDirection = SearchSortDirection.Ascending,
+        )
+
+        assertEquals(listOf("Movie 1967"), filtered.mapTitle())
+    }
+
+    @Test
+    fun filtersByTagRatingTypeYearFavoriteAndPlayback() {
+        val filtered = applySearchResultView(
+            results = sampleResults(),
+            filter = SearchFilterState(
+                selectedTypes = setOf(SearchResultType.Series),
+                selectedGenres = setOf("Crime"),
+                selectedTags = setOf("Crime"),
+                selectedYears = setOf(2008),
+                selectedRatings = setOf("TV-MA"),
+                playback = SearchPlaybackFilter.InProgress,
+                favoriteOnly = true,
+            ),
+            sortOption = SearchSortOption.Relevance,
+            sortDirection = SearchSortDirection.Ascending,
+        )
+
+        assertEquals(listOf("Breaking Bad"), filtered.map { (it as SearchResult.Media).item.title })
+    }
+
+    @Test
+    fun sortsByTitleAndPlaybackState() {
+        val byTitle = applySearchResultView(
+            results = sampleResults(),
+            filter = SearchFilterState(),
+            sortOption = SearchSortOption.Title,
+            sortDirection = SearchSortDirection.Descending,
+        )
+
+        assertEquals(listOf("Movie Z", "Bryan Cranston", "Breaking Bad"), byTitle.mapTitle())
+
+        val byPlayback = applySearchResultView(
+            results = sampleResults(),
+            filter = SearchFilterState(),
+            sortOption = SearchSortOption.Playback,
+            sortDirection = SearchSortDirection.Descending,
+        )
+
+        assertEquals(listOf("Breaking Bad", "Movie Z", "Bryan Cranston"), byPlayback.mapTitle())
+    }
+
+    @Test
+    fun displayStyleStorageRoundTrips() {
+        SearchDisplayStyle.values().forEach { style ->
+            assertEquals(style, SearchDisplayStyle.fromStorageValue(style.storageValue))
+        }
+        assertNull(SearchDisplayStyle.fromStorageValue("unknown"))
+    }
+
+    @Test
+    fun holderLoadsSearchSuggestionsOnInit() {
+        val holder = SearchStateHolder(
+            mediaRepo = RecordingSearchRepository(suggestions = listOf("Inception", "Breaking Bad")),
+            serverId = serverId,
+            scope = CoroutineScope(Dispatchers.Unconfined),
+        )
+
+        val state = assertIs<SearchUiState.Idle>(holder.state.value)
+        val suggestions = assertIs<SearchSuggestionUiState.Content>(state.suggestions)
+        assertEquals(listOf("Inception", "Breaking Bad"), suggestions.suggestions)
+    }
+
+    @Test
+    fun holderSearchesWhenSuggestionIsSelected() {
+        val repository = RecordingSearchRepository(suggestions = listOf("Inception"))
+        val holder = SearchStateHolder(
+            mediaRepo = repository,
+            serverId = serverId,
+            scope = CoroutineScope(Dispatchers.Unconfined),
+        )
+
+        holder.selectSuggestion("Inception")
+
+        val state = assertIs<SearchUiState.Content>(holder.state.value)
+        assertEquals("Inception", state.query)
+        assertEquals("Inception", repository.lastSearchQuery?.keyword)
+    }
+
+    private fun sampleResults(): List<SearchResult> = listOf(
+        SearchResult.Media(
+            MediaItem(
+                ref = MediaRef(serverId, MediaId("movie-z")),
+                title = "Movie Z",
+                type = MediaType.Movie,
+                productionYear = 2024,
+                watchedState = watched("movie-z", WatchStatus.Unwatched),
+                contentRating = "PG-13",
+                genres = listOf("Sci-Fi", "Drama"),
+                tags = listOf("Sci-Fi", "Drama"),
+            ),
+        ),
+        SearchResult.Media(
+            MediaItem(
+                ref = MediaRef(serverId, MediaId("series-a")),
+                title = "Breaking Bad",
+                type = MediaType.Series,
+                productionYear = 2008,
+                watchedState = watched("series-a", WatchStatus.InProgress),
+                contentRating = "TV-MA",
+                genres = listOf("Crime", "Drama"),
+                tags = listOf("Crime", "Drama"),
+                isFavorite = true,
+            ),
+        ),
+        SearchResult.Person(
+            PersonSearchItem(
+                ref = PersonRef(serverId, PersonId("person-1"), "Bryan Cranston"),
+                name = "Bryan Cranston",
+            ),
+        ),
+    )
+
+    private fun watched(mediaId: String, status: WatchStatus): WatchedState = WatchedState(
+        serverId = serverId,
+        userId = UserId("user-1"),
+        mediaId = MediaId(mediaId),
+        status = status,
+        position = if (status == WatchStatus.InProgress) PlaybackPosition(10.minutes, 50.minutes) else null,
+    )
+
+    private fun List<SearchResult>.mapTitle(): List<String> = map {
+        when (it) {
+            is SearchResult.Media -> it.item.title
+            is SearchResult.Person -> it.person.name
+        }
+    }
+
+    private class RecordingSearchRepository(
+        private val suggestions: List<String>,
+    ) : MediaRepository {
+        var lastSearchQuery: SearchQuery? = null
+
+        override suspend fun libraries(query: LibraryQuery): DomainResult<List<LibrarySummary>> =
+            DomainResult.Success(emptyList())
+
+        override suspend fun latest(query: MediaQuery): DomainResult<List<MediaItem>> =
+            DomainResult.Success(emptyList())
+
+        override suspend fun browse(query: MediaQuery): DomainResult<List<MediaItem>> =
+            DomainResult.Success(emptyList())
+
+        override suspend fun genres(query: GenreQuery): DomainResult<List<Genre>> =
+            DomainResult.Success(emptyList())
+
+        override suspend fun search(query: SearchQuery): DomainResult<List<MediaItem>> =
+            DomainResult.Success(emptyList())
+
+        override suspend fun searchResults(query: SearchQuery): DomainResult<List<SearchResult>> {
+            lastSearchQuery = query
+            return DomainResult.Success(
+                listOf(
+                    SearchResult.Media(
+                        MediaItem(
+                            ref = MediaRef(query.serverId, MediaId("suggested-media")),
+                            title = query.keyword,
+                            type = MediaType.Movie,
+                        ),
+                    ),
+                ),
+            )
+        }
+
+        override suspend fun searchSuggestions(query: SearchSuggestionQuery): DomainResult<List<String>> =
+            DomainResult.Success(suggestions)
+
+        override suspend fun details(ref: MediaRef): DomainResult<MediaDetail> =
+            DomainResult.Success(MediaDetail(ref = ref, title = "Movie", type = MediaType.Movie))
+
+        override suspend fun personDetails(ref: PersonRef): DomainResult<me.paxton.yanamix.domain.media.PersonDetail> =
+            DomainResult.Success(me.paxton.yanamix.domain.media.PersonDetail(ref = ref, name = ref.name))
+
+        override suspend fun setFavorite(ref: MediaRef, favorite: Boolean): DomainResult<Unit> =
+            DomainResult.Success(Unit)
+    }
+}

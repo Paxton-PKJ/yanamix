@@ -12,6 +12,10 @@ import me.paxton.yanamix.domain.media.MediaItem
 import me.paxton.yanamix.domain.media.MediaQuery
 import me.paxton.yanamix.domain.media.PersonDetail
 import me.paxton.yanamix.domain.media.SearchQuery
+import me.paxton.yanamix.domain.media.SearchFilterOptions
+import me.paxton.yanamix.domain.media.SearchFilterOptionsQuery
+import me.paxton.yanamix.domain.media.SearchResult
+import me.paxton.yanamix.domain.media.SearchSuggestionQuery
 
 interface MediaDatasource {
     val identity: DatasourceIdentity
@@ -50,6 +54,29 @@ interface MediaDatasource {
     suspend fun genres(session: DatasourceAuthSession, query: GenreQuery): DatasourceResult<List<Genre>>
 
     suspend fun search(session: DatasourceAuthSession, query: SearchQuery): DatasourceResult<PagedResult<MediaItem>>
+
+    suspend fun searchResults(
+        session: DatasourceAuthSession,
+        query: SearchQuery,
+    ): DatasourceResult<PagedResult<SearchResult>> =
+        when (val result = search(session, query)) {
+            is DatasourceResult.Success -> DatasourceResult.Success(
+                PagedResult(result.value.items.map { SearchResult.Media(it) }, result.value.nextPage),
+            )
+            is DatasourceResult.Failure -> result
+        }
+
+    suspend fun searchSuggestions(
+        session: DatasourceAuthSession,
+        query: SearchSuggestionQuery,
+    ): DatasourceResult<List<String>> =
+        DatasourceResult.Failure(DatasourceError.Unsupported("Search suggestions are not supported by this datasource."))
+
+    suspend fun searchFilterOptions(
+        session: DatasourceAuthSession,
+        query: SearchFilterOptionsQuery,
+    ): DatasourceResult<SearchFilterOptions> =
+        DatasourceResult.Failure(DatasourceError.Unsupported("Search filter options are not supported by this datasource."))
 
     suspend fun details(session: DatasourceAuthSession, ref: MediaRef): DatasourceResult<MediaDetail>
 
