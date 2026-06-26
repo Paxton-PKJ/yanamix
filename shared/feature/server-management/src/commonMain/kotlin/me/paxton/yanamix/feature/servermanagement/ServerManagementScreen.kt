@@ -8,6 +8,8 @@ import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -50,12 +52,14 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.boundsInParent
@@ -74,6 +78,7 @@ import me.paxton.yanamix.domain.settings.AppDisplayLanguage
 import me.paxton.yanamix.domain.settings.AppLanguageSettings
 import me.paxton.yanamix.domain.server.ServerConnectionLine
 import me.paxton.yanamix.domain.server.ServerProfile
+import me.paxton.yanamix.domain.server.ServerType
 import me.paxton.yanamix.ui.foundation.component.YanamixButton
 import me.paxton.yanamix.ui.foundation.component.YanamixCard
 import me.paxton.yanamix.ui.foundation.component.YanamixDialog
@@ -88,6 +93,10 @@ import me.paxton.yanamix.ui.foundation.state.EmptyState
 import me.paxton.yanamix.ui.foundation.state.ErrorState
 import me.paxton.yanamix.ui.foundation.state.LoadingState
 import me.paxton.yanamix.ui.foundation.theme.ColorSuccess
+import kotlin.math.PI
+import kotlin.math.cos
+import kotlin.math.min
+import kotlin.math.sin
 import kotlin.time.Duration.Companion.milliseconds
 
 // Product requirement: short server-management loads should not flash a loading indicator
@@ -102,6 +111,28 @@ private val ServerCardDraggingReturnAnimation = spring<Offset>(
     dampingRatio = Spring.DampingRatioNoBouncy,
     stiffness = Spring.StiffnessMediumLow,
 )
+
+internal enum class ServerDefaultIconKind {
+    Emby,
+}
+
+internal sealed interface ServerCardIconSource {
+    data class Custom(val icon: ServerCustomIcon) : ServerCardIconSource
+    data class Default(val kind: ServerDefaultIconKind) : ServerCardIconSource
+}
+
+internal fun serverCardIconSource(server: ServerProfile): ServerCardIconSource? =
+    server.customIcon?.let { ServerCardIconSource.Custom(it) }
+        ?: defaultServerIconKind(server.type)?.let { ServerCardIconSource.Default(it) }
+
+internal fun defaultServerIconKind(type: ServerType): ServerDefaultIconKind? = when (type) {
+    ServerType.Emby -> ServerDefaultIconKind.Emby
+    ServerType.Jellyfin,
+    ServerType.WebDav,
+    ServerType.Local,
+    ServerType.Unknown,
+    -> null
+}
 
 @Composable
 fun ServerManagementScreen(
@@ -576,6 +607,7 @@ private fun ServerCardItem(
     iconStrings: ServerManagementIconStrings,
     modifier: Modifier = Modifier,
 ) {
+    val iconSource = serverCardIconSource(server)
     YanamixCard(onClick = onClick, modifier = modifier) {
         Box(
             modifier = Modifier
@@ -583,7 +615,7 @@ private fun ServerCardItem(
                 .heightIn(min = 72.dp),
         ) {
             if (iconPresentation == ServerIconPresentation.Background) {
-                server.customIcon?.let { icon ->
+                iconSource?.let { icon ->
                     ServerCardBackgroundIcon(icon = icon)
                 }
             }
@@ -595,13 +627,8 @@ private fun ServerCardItem(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 if (iconPresentation == ServerIconPresentation.Leading) {
-                    server.customIcon?.let { icon ->
-                        AsyncMediaImage(
-                            url = icon.localFilePath.toLocalImageModel(),
-                            contentDescription = icon.iconName,
-                            modifier = Modifier.size(48.dp),
-                            contentScale = ContentScale.Fit,
-                        )
+                    iconSource?.let { icon ->
+                        ServerCardLeadingIcon(icon = icon)
                         Spacer(modifier = Modifier.width(8.dp))
                     }
                 }
@@ -639,24 +666,115 @@ private fun ServerCardItem(
 }
 
 @Composable
-private fun BoxScope.ServerCardBackgroundIcon(icon: ServerCustomIcon) {
-    AsyncMediaImage(
-        url = icon.localFilePath.toLocalImageModel(),
-        contentDescription = icon.iconName,
-        contentScale = ContentScale.Crop,
-        modifier = Modifier
-            .align(Alignment.BottomEnd)
-            .offset(x = 18.dp, y = 18.dp)
-            .size(96.dp)
-            .graphicsLayer(alpha = 0.20f)
-            .drawWithContent {
-                drawContent()
-                drawRect(
-                    color = Color.White.copy(alpha = 0.28f),
-                    blendMode = BlendMode.SrcAtop,
-                )
-            },
-    )
+private fun ServerCardLeadingIcon(icon: ServerCardIconSource) {
+    when (icon) {
+        is ServerCardIconSource.Custom -> AsyncMediaImage(
+            url = icon.icon.localFilePath.toLocalImageModel(),
+            contentDescription = icon.icon.iconName,
+            modifier = Modifier.size(48.dp),
+            contentScale = ContentScale.Fit,
+        )
+        is ServerCardIconSource.Default -> ServerDefaultIcon(
+            kind = icon.kind,
+            modifier = Modifier.size(48.dp),
+            showContainer = true,
+        )
+    }
+}
+
+@Composable
+private fun BoxScope.ServerCardBackgroundIcon(icon: ServerCardIconSource) {
+    val modifier = Modifier
+        .align(Alignment.BottomEnd)
+        .offset(x = 18.dp, y = 18.dp)
+        .size(96.dp)
+        .graphicsLayer(alpha = 0.20f)
+        .drawWithContent {
+            drawContent()
+            drawRect(
+                color = Color.White.copy(alpha = 0.28f),
+                blendMode = BlendMode.SrcAtop,
+            )
+        }
+    when (icon) {
+        is ServerCardIconSource.Custom -> AsyncMediaImage(
+            url = icon.icon.localFilePath.toLocalImageModel(),
+            contentDescription = icon.icon.iconName,
+            contentScale = ContentScale.Crop,
+            modifier = modifier,
+        )
+        is ServerCardIconSource.Default -> ServerDefaultIcon(
+            kind = icon.kind,
+            modifier = modifier,
+            showContainer = false,
+        )
+    }
+}
+
+@Composable
+private fun ServerDefaultIcon(
+    kind: ServerDefaultIconKind,
+    modifier: Modifier = Modifier,
+    showContainer: Boolean,
+) {
+    val markColor = when (kind) {
+        ServerDefaultIconKind.Emby -> Color(0xFF52B54B)
+    }
+    val markHighlightColor = when (kind) {
+        ServerDefaultIconKind.Emby -> Color(0xFF75D662)
+    }
+    val containerColor = when (kind) {
+        ServerDefaultIconKind.Emby -> Color(0xFF101C16)
+    }
+    val iconModifier = if (showContainer) {
+        modifier
+            .clip(MaterialTheme.shapes.medium)
+            .background(containerColor)
+            .padding(8.dp)
+    } else {
+        modifier
+    }
+
+    Canvas(modifier = iconModifier.fillMaxSize()) {
+        val center = Offset(size.width / 2f, size.height / 2f)
+        val radius = min(size.width, size.height) * 0.46f
+        val outer = Path()
+        repeat(6) { index ->
+            val angle = -PI / 2.0 + index * PI / 3.0
+            val point = Offset(
+                x = center.x + (cos(angle) * radius).toFloat(),
+                y = center.y + (sin(angle) * radius).toFloat(),
+            )
+            if (index == 0) {
+                outer.moveTo(point.x, point.y)
+            } else {
+                outer.lineTo(point.x, point.y)
+            }
+        }
+        outer.close()
+        drawPath(path = outer, color = markColor)
+
+        val inner = Path()
+        repeat(6) { index ->
+            val angle = -PI / 2.0 + index * PI / 3.0
+            val point = Offset(
+                x = center.x + (cos(angle) * radius * 0.56f).toFloat(),
+                y = center.y + (sin(angle) * radius * 0.56f).toFloat(),
+            )
+            if (index == 0) {
+                inner.moveTo(point.x, point.y)
+            } else {
+                inner.lineTo(point.x, point.y)
+            }
+        }
+        inner.close()
+        drawPath(path = inner, color = containerColor)
+        drawCircle(
+            color = markHighlightColor,
+            radius = radius * 0.18f,
+            center = center,
+        )
+    }
 }
 
 @Composable

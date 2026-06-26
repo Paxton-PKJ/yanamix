@@ -19,9 +19,11 @@ This affects navigation, server profile persistence, icon-pack metadata/cache pe
 - Import/update icon packs by source URL. The normalized source URL is the unique identity; importing the same URL updates the existing pack, while different URLs with the same pack name can coexist.
 - Superseded 2026-06-25 v1.58: import/update no longer downloads every icon before the pack becomes visible. Import/update fetches and persists JSON metadata first; icon cards render from that metadata immediately. Uncached icons use their remote URL for display and are cached locally later by the current viewport order. Updating an existing pack still keeps the previous pack available if JSON fetch or parse fails.
 - Server custom icons store a pack/icon reference and the current local cached image path. If the user picks an icon that has not been cached yet, `setServerIcon` first caches that single icon and then persists the server reference. Updating a pack can update the server card icon when the referenced icon name still exists.
+- 2026-06-26 revision: when a server has no custom icon, server-management may display an app-owned built-in default icon by `ServerType`. The built-in default icon is not part of any imported icon pack, is not written to the icon cache, and does not populate `ServerProfile.customIcon`. The current built-in default set only covers Emby.
 - Deleting an unused pack removes its metadata and local cached files. Deleting a pack used by servers requires explicit confirmation and clears those servers' custom icon references before deletion.
 - Searching filters icons only within the selected pack by icon name.
 - In manage-only mode, clicking an icon card has no behavior and no clickable affordance. In pick-for-server mode, clicking an icon assigns it and returns to server management.
+- Icon grid item identity must remain unique even if an imported pack contains duplicate entries with the same pack id, icon name and remote URL; when no stronger icon identity exists, the item's position in the visible pack list is included only in the UI LazyGrid key. This does not change icon-pack metadata or server custom icon persistence.
 
 ## Consequences
 

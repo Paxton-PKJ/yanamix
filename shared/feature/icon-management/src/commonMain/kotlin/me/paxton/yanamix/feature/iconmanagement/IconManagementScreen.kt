@@ -15,7 +15,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -252,7 +252,7 @@ private fun IconManagementContent(
                 horizontalArrangement = Arrangement.spacedBy(spacingS),
                 modifier = Modifier.fillMaxSize(),
             ) {
-                items(visibleIcons, key = { it.iconGridKey() }) { icon ->
+                itemsIndexed(visibleIcons, key = { index, icon -> icon.iconGridKey(index) }) { _, icon ->
                     val iconClick: (() -> Unit)? = when (mode) {
                         IconManagementMode.ManageOnly -> null
                         is IconManagementMode.PickForServer -> ({ onPickIcon(icon) })
@@ -326,16 +326,18 @@ private fun IconManagementContent(
 
 private fun IconPackIcon.displayImageModel(): String = localFilePath.ifBlank { remoteUrl }.toImageModel()
 
-internal fun IconPackIcon.iconGridKey(): IconPackIconGridKey = IconPackIconGridKey(
+internal fun IconPackIcon.iconGridKey(index: Int): IconPackIconGridKey = IconPackIconGridKey(
     packId = packId.value,
     name = name,
     remoteUrl = remoteUrl,
+    index = index,
 )
 
 internal data class IconPackIconGridKey(
     val packId: String,
     val name: String,
     val remoteUrl: String,
+    val index: Int,
 )
 
 private fun String.toImageModel(): String = when {

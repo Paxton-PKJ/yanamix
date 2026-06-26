@@ -13,6 +13,7 @@ Stage 8 当前有效计划是：在 `docs/architecture/01-navigation-map.md` 已
 
 如果后续为了 adaptive 体验确需改变导航契约，必须先更新 `docs/architecture/01-navigation-map.md`，并按影响范围判断是否需要 ADR；在文档完成前，不把该类变更混入普通 UI 重构任务。
 
+<!-- v1.75: 服务器未设置自定义图标时按类型显示应用内置默认图标，并修复图标选择网格重复 key。 -->
 <!-- v1.74: 媒体库顶部推荐区域拖拽切换改为实时跟手。 -->
 <!-- v1.73: 继续观看 episode 进入同一剧集详情页，并指定目标集用于播放按钮、进度和选轨。 -->
 <!-- v1.72: 继续观看卡片改用详情页集横版卡片，剩余时长显示在右下角。 -->
@@ -42,6 +43,9 @@ Stage 8 当前有效计划是：在 `docs/architecture/01-navigation-map.md` 已
 
 <!-- v1.69: 修复图标卡片 key 身份。 -->
 图标管理页图标网格的 LazyGrid item key 必须包含图标包身份，不能只使用图标名称；不同图标包允许存在同名图标，图标卡片 key 以图标包 id、图标名和远程图片 URL 组成，避免导入或切换到同名图标时触发 Compose duplicate key 崩溃。该修复只影响 UI 列表 item 身份，不改变图标包导入、缓存、选择、服务器自定义图标持久化格式或导航契约。
+
+<!-- v1.75: 服务器默认图标与图标网格重复项 key。 -->
+服务器管理页服务器未设置自定义图标时，按 `ServerType` 显示应用内置默认图标；当前只提供 Emby 默认图标。默认图标不属于导入图标包、不写入图标包缓存，也不填充 `ServerProfile.customIcon`，仅作为服务器卡片 UI 派生展示；用户设置自定义图标后仍优先显示自定义图标。图标管理页图标网格 key 在 v1.69 的 pack id / name / remote URL 基础上，还必须能区分同一图标包中完全重复的图标项；当图标包元数据没有更强唯一身份时，可把当前可见图标列表位置纳入 LazyGrid UI key，但不得改变图标包元数据或服务器自定义图标持久化格式。
 
 <!-- v1.60: 补充服务器卡片图标展示方式。 -->
 服务器管理页右上角选项提供服务器卡片自定义图标展示方式切换：左侧图标模式直接在服务器卡片左侧显示已配置图标；已废弃 / Superseded：背景图标模式将已配置图标放在卡片左下角。当前有效方案：背景图标模式将已配置图标按低透明度、提亮处理后放在卡片右下角，图标区域贴住卡片右边缘和下边缘并裁切为水印式图形。右上角菜单只显示一个与当前模式相反的切换选项：当前为左侧图标时显示切换为背景图标，当前为背景图标时显示切换为左侧图标；切换后的显示模式通过既有 `SettingsStore` 保存，下一次应用启动继续使用用户上次选择。该切换只影响服务器管理页卡片视觉，不改变服务器自定义图标保存格式、图标包缓存语义或导航契约。
@@ -1891,6 +1895,34 @@ $env:PATH = "$env:JAVA_HOME\bin;$env:PATH"
 - server screen：`shared/feature/server-management/src/commonMain/kotlin/me/paxton/yanamix/feature/servermanagement/ServerManagementScreen.kt`
 - Stage Plan：`docs/stages/stage-8-ui-navigation-plan.md`
 
+<!-- v1.75: 记录服务器类型默认图标与图标选择重复 key 修正。 -->
+##### v1.75（2026-06-26）
+
+状态：服务器管理页未设置自定义图标时已按服务器类型显示应用内置默认图标；当前只覆盖 Emby。图标管理页为服务器选择图标时，同一图标包内完全重复的图标项不再触发 LazyGrid duplicate key 崩溃。本次为小变更，只调整 server-management / icon-management UI 派生展示和列表 key；不新增 route，不改变 `ServerProfile.customIcon` 持久化格式，不改变图标包元数据或缓存目录语义。
+
+已完成范围：
+
+- `ServerCardItem` 将图标来源抽象为自定义图标优先、服务器类型默认图标其次；Emby 默认图标由应用内置绘制，不属于导入图标包，也不写入图标缓存。
+- 左侧图标模式和背景图标模式均支持默认图标展示；设置自定义图标后仍显示用户选择的图标。
+- `IconManagementScreen` 的图标网格改用 `itemsIndexed`，在 pack id / icon name / remote URL 基础上加入当前图标列表位置作为 UI key，用于区分同包同名同 URL 的重复项。
+- 新增 server-management 测试覆盖 Emby 默认图标、自定义图标优先、暂未支持类型不显示默认图标。
+- 新增 icon-management 测试覆盖同包同名同 URL 重复项的 key 唯一性。
+- 本次未新增固定超时、重试上限、文本截断、静默回退或隐藏降级。
+
+验证：
+
+- `.\gradlew.bat :shared:feature:server-management:allTests --rerun-tasks`：BUILD SUCCESSFUL。
+- `.\gradlew.bat :shared:feature:icon-management:allTests --rerun-tasks`：BUILD SUCCESSFUL。
+- `.\gradlew.bat :app:android-mobile:compileDebugKotlin :app:android-tv:compileDebugKotlin :app:desktop:compileKotlin`：BUILD SUCCESSFUL。
+
+证据：
+
+- server-management：`shared/feature/server-management/src/commonMain/kotlin/me/paxton/yanamix/feature/servermanagement/ServerManagementScreen.kt`
+- server-management test：`shared/feature/server-management/src/commonTest/kotlin/me/paxton/yanamix/feature/servermanagement/ServerManagementDefaultIconTest.kt`
+- icon-management：`shared/feature/icon-management/src/commonMain/kotlin/me/paxton/yanamix/feature/iconmanagement/IconManagementScreen.kt`
+- icon-management test：`shared/feature/icon-management/src/commonTest/kotlin/me/paxton/yanamix/feature/iconmanagement/IconManagementScreenTest.kt`
+- ADR：`docs/adr/0026-stage-8-server-icon-management.md`
+
 <!-- v1.74: 记录媒体库顶部推荐区域拖拽跟手修正。 -->
 ##### v1.74（2026-06-26）
 
@@ -2282,6 +2314,7 @@ $env:PATH = "${env:JAVA_HOME}\bin;$env:PATH"
 
 | Date | Version | Change | Reason |
 |---|---|---|---|
+| 2026-06-26 | v1.75 | 服务器未设置自定义图标时按类型显示应用内置默认图标，当前覆盖 Emby；图标管理网格 key 补充列表位置以区分同包完全重复图标项 | 用户要求未设置图标时按服务器类型显示本地默认图标且与图标包文件/缓存区分；同时反馈为服务器设置图标时同包重复 Emby 图标触发 LazyGrid duplicate key 崩溃 |
 | 2026-06-26 | v1.74 | 媒体库顶部推荐区域拖拽切换改为实时跟手，拖拽中同步位移当前页和相邻页，并覆盖拖拽位移计算测试 | 用户要求媒体库页面顶部推荐区域的拖拽切换功能能完全跟手；原实现只累计拖拽距离并在松手超过阈值后用 `AnimatedContent` 切页，拖拽过程中页面不随指针移动 |
 | 2026-06-26 | v1.73 | 继续观看 episode 进入同一剧集详情页并指定目标集，详情页播放按钮、进度和选轨跟随该集；同步调整继续观看卡片剩余时长和标题样式 | 用户要求继续观看入口与普通媒体卡片进入同一媒体详情页，播放按钮和选轨对应继续观看集，同时要求剩余时长文本放大、背景跟随主题、主副标题居中；见 ADR-0027 与 ADR-0023 修订 |
 | 2026-06-26 | v1.72 | 继续观看卡片改用媒体详情页集的横版卡片形态，并将剩余时长显示到横图右下角 | 用户要求剩余时长在卡片右下角显示，展示卡片改用媒体详情页的集横版卡片；该变更只调整继续观看行 UI 呈现，不改数据契约 |
