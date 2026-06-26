@@ -32,6 +32,8 @@
 
 新增 `ResolvePlaybackTargetUseCase`（`shared/data`），依赖 `MediaRepository`，签名 `suspend fun resolve(ref: MediaRef): DomainResult<MediaRef>`——输入 series ref，输出续播 episode ref（电影返回自身）。详情页和未来的"继续观看"列表共用此逻辑。
 
+2026-06-26 修订：`DetailsRoute` 允许接收可选 `playbackTargetRef`。继续观看 episode 使用 series ref 打开同一个 Details 页面，同时传入 episode ref 作为目标集；详情页优先使用该目标集来选择季、播放按钮进度和轨道预览。用户在详情页选择音轨 / 字幕 / 版本时，持久化 key 使用当前 `playbackTargetRef`，保证点播放时 `PlaybackUseCase.prepare(episodeRef)` 读取到同一集的选轨。
+
 **Why:** 续播目标判定依赖 `MediaDetail.episodes` 的 `watchedState` + `lastPlayedDate`（来自 `MediaRepository.details`）。`PlaybackUseCase` 当前不依赖 `MediaRepository`，把目标解析塞进去会让它新增 `MediaRepository` 依赖，职责膨胀。独立 use case 让"给定 series 算续播集"这条规则有单一归属，避免详情页和未来"继续观看"重复实现。
 
 **Rejected alternative:** 逻辑放 `DetailsStateHolder`（划法 A），等"继续观看"出现时再上提。被否决因为用户已明确"继续观看"也要用此逻辑，说明已有第二个调用方预期，现在不上提等于 knowingly 制造未来重复。

@@ -109,6 +109,36 @@ class DetailsStateHolderTest {
     }
 
     @Test
+    fun requestedPlaybackTargetUsesThatEpisodeForButtonSeasonAndTracks() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val scope = TestScope(dispatcher)
+        val requestedTarget = MediaRef(serverId, MediaId("s2e1"))
+        val playbackUseCase = FakePlaybackUseCase()
+        val detail = seriesDetail(
+            seasons = listOf(season(1), season(2)),
+            episodes = listOf(
+                episode("e1", 1, 1, WatchStatus.InProgress, lastPlayed = "2026-03-01T00:00:00Z"),
+                episode("s2e1", 2, 1, WatchStatus.InProgress, lastPlayed = "2026-02-01T00:00:00Z"),
+            ),
+        )
+        val holder = holder(
+            scope = scope,
+            detail = detail,
+            targetEpisodeId = "e1",
+            playbackUseCase = playbackUseCase,
+            requestedPlaybackTargetRef = requestedTarget,
+        )
+
+        scope.advanceUntilIdle()
+
+        val content = assertIs<DetailsUiState.Content>(holder.state.value)
+        assertEquals(2, content.selectedSeasonNumber)
+        assertEquals(requestedTarget, content.playbackTargetRef)
+        assertEquals("继续 季2 - 集1", content.playbackButton.text)
+        assertEquals(requestedTarget, playbackUseCase.lastResolvedRef)
+    }
+
+    @Test
     fun resolvePlaybackFailureSurfacesTracksErrorWithoutFabricatingTracks() = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
         val scope = TestScope(dispatcher)
@@ -138,18 +168,47 @@ class DetailsStateHolderTest {
         assertEquals("a2", trackRepo.lastWritten?.audioTrackId)
     }
 
+    @Test
+    fun selectAudioTrackPersistsSelectionForPlaybackTarget() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val scope = TestScope(dispatcher)
+        val targetRef = MediaRef(serverId, MediaId("s2e1"))
+        val trackRepo = RecordingTrackSelectionRepository()
+        val detail = seriesDetail(
+            seasons = listOf(season(2)),
+            episodes = listOf(episode("s2e1", 2, 1, WatchStatus.InProgress)),
+        )
+        val holder = holder(
+            scope = scope,
+            detail = detail,
+            targetEpisodeId = "s2e1",
+            requestedPlaybackTargetRef = targetRef,
+            trackRepo = trackRepo,
+        )
+        scope.advanceUntilIdle()
+
+        holder.selectAudioTrack("a2")
+        scope.advanceUntilIdle()
+
+        assertEquals(targetRef, trackRepo.lastWrittenRef)
+        assertEquals("a2", trackRepo.lastWritten?.audioTrackId)
+    }
+
     private fun holder(
         scope: TestScope,
         detail: MediaDetail,
         targetEpisodeId: String?,
         resolvePlaybackFails: Boolean = false,
+        playbackUseCase: FakePlaybackUseCase = FakePlaybackUseCase(resolvePlaybackFails),
+        requestedPlaybackTargetRef: MediaRef? = null,
         trackRepo: TrackSelectionRepository = RecordingTrackSelectionRepository(),
     ): DetailsStateHolder = DetailsStateHolder(
         mediaRepo = FakeMediaRepository(detail),
-        playbackUseCase = FakePlaybackUseCase(resolvePlaybackFails),
+        playbackUseCase = playbackUseCase,
         resolvePlaybackTargetUseCase = FakeResolvePlaybackTargetUseCase(targetEpisodeId, detail.ref),
         trackSelectionRepository = trackRepo,
         ref = detail.ref,
+        requestedPlaybackTargetRef = requestedPlaybackTargetRef,
         scope = scope,
     )
 
@@ -212,9 +271,12 @@ class DetailsStateHolderTest {
         )
     }
 
-    private class FakePlaybackUseCase(private val fails: Boolean) : PlaybackUseCase {
+    private class FakePlaybackUseCase(private val fails: Boolean = false) : PlaybackUseCase {
+        var lastResolvedRef: MediaRef? = null
+
         override suspend fun prepare(request: PlaybackPrepareRequest): DomainResult<PreparedPlayback> = error("not needed")
         override suspend fun resolvePlayback(ref: MediaRef): DomainResult<PlayerMedia> {
+            lastResolvedRef = ref
             if (fails) return DomainResult.Failure(DomainError.ExternalFailure("resolve failed"))
             val tracks = PlayerTracks(
                 audio = listOf(PlayerAudioTrack("a1", "aac", "eng"), PlayerAudioTrack("a2", "aac", "jpn")),
@@ -242,10 +304,12 @@ class DetailsStateHolderTest {
     }
 
     private class RecordingTrackSelectionRepository : TrackSelectionRepository {
+        var lastWrittenRef: MediaRef? = null
         var lastWritten: UserTrackSelection? = null
         private val storage = mutableMapOf<MediaRef, UserTrackSelection>()
         override suspend fun get(ref: MediaRef): DomainResult<UserTrackSelection?> = DomainResult.Success(storage[ref])
         override suspend fun set(ref: MediaRef, selection: UserTrackSelection): DomainResult<Unit> {
+            lastWrittenRef = ref
             lastWritten = selection
             storage[ref] = selection
             return DomainResult.Success(Unit)

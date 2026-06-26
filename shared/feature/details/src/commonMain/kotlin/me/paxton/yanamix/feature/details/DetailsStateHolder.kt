@@ -23,6 +23,7 @@ class DetailsStateHolder(
     private val resolvePlaybackTargetUseCase: ResolvePlaybackTargetUseCase,
     private val trackSelectionRepository: TrackSelectionRepository,
     private val ref: MediaRef,
+    private val requestedPlaybackTargetRef: MediaRef? = null,
     private val scope: CoroutineScope,
 ) {
     private val _state = MutableStateFlow<DetailsUiState>(DetailsUiState.Loading)
@@ -87,7 +88,8 @@ class DetailsStateHolder(
         val current = _state.value as? DetailsUiState.Content ?: return
         val updated = transform(current.selectedTracks)
         _state.value = current.copy(selectedTracks = updated)
-        scope.launch { trackSelectionRepository.set(ref, updated) }
+        val selectionRef = current.playbackTargetRef ?: ref
+        scope.launch { trackSelectionRepository.set(selectionRef, updated) }
     }
 
     private suspend fun load() {
@@ -117,13 +119,22 @@ class DetailsStateHolder(
         targetRef?.let { resolveTracks(it) }
     }
 
-    private suspend fun resolvePlaybackTarget(detail: MediaDetail): MediaRef? = when (detail.type) {
-        MediaType.Movie, MediaType.Episode -> ref
-        MediaType.Series -> when (val result = resolvePlaybackTargetUseCase.resolve(ref)) {
-            is DomainResult.Success -> result.value
-            is DomainResult.Failure -> null
+    private suspend fun resolvePlaybackTarget(detail: MediaDetail): MediaRef? {
+        if (detail.type == MediaType.Series) {
+            requestedPlaybackTargetRef
+                ?.takeIf { requested ->
+                    requested.serverId == ref.serverId && detail.episodes.any { it.id == requested.mediaId }
+                }
+                ?.let { return it }
         }
-        else -> null
+        return when (detail.type) {
+            MediaType.Movie, MediaType.Episode -> ref
+            MediaType.Series -> when (val result = resolvePlaybackTargetUseCase.resolve(ref)) {
+                is DomainResult.Success -> result.value
+                is DomainResult.Failure -> null
+            }
+            else -> null
+        }
     }
 
     private fun resolveTracks(targetRef: MediaRef) {

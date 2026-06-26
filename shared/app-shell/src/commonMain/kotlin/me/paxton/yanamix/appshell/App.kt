@@ -397,6 +397,9 @@ private fun AppShell(
                             LibraryRoute(
                                 holder = libraryHolder,
                                 onMediaClick = { ref -> nav.navigateTo(AppRoute.Details(ref)) },
+                                onWatchHistoryClick = { detailsRef, playbackTargetRef ->
+                                    nav.navigateTo(AppRoute.Details(detailsRef, playbackTargetRef))
+                                },
                                 onLibraryClick = { lib -> nav.navigateTo(AppRoute.LibraryBrowse(lib.id, lib.name)) },
                                 contentPadding = padding,
                             )
@@ -424,6 +427,7 @@ private fun AppShell(
                         val route = currentRoute as AppRoute.Details
                         DetailsRoute(
                             mediaRef = route.mediaRef,
+                            playbackTargetRef = route.playbackTargetRef,
                             mediaRepo = mediaRepo,
                             playbackUseCase = playbackUseCase,
                             resolvePlaybackTargetUseCase = resolvePlaybackTargetUseCase,

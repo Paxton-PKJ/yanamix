@@ -17,6 +17,7 @@ import me.paxton.yanamix.domain.repository.TrackSelectionRepository
 @Composable
 fun DetailsRoute(
     mediaRef: MediaRef,
+    playbackTargetRef: MediaRef? = null,
     mediaRepo: MediaRepository,
     playbackUseCase: PlaybackUseCase,
     resolvePlaybackTargetUseCase: ResolvePlaybackTargetUseCase,
@@ -27,13 +28,14 @@ fun DetailsRoute(
     contentPadding: PaddingValues = PaddingValues(0.dp),
 ) {
     val scope = rememberCoroutineScope()
-    val holder = remember(mediaRef) {
+    val holder = remember(mediaRef, playbackTargetRef) {
         DetailsStateHolder(
             mediaRepo = mediaRepo,
             playbackUseCase = playbackUseCase,
             resolvePlaybackTargetUseCase = resolvePlaybackTargetUseCase,
             trackSelectionRepository = trackSelectionRepository,
             ref = mediaRef,
+            requestedPlaybackTargetRef = playbackTargetRef,
             scope = scope,
         )
     }

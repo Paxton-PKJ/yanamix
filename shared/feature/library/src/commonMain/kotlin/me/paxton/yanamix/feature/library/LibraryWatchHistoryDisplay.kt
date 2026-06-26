@@ -3,6 +3,7 @@ package me.paxton.yanamix.feature.library
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.time.Duration
+import me.paxton.yanamix.domain.id.MediaRef
 import me.paxton.yanamix.domain.media.MediaItem
 import me.paxton.yanamix.domain.media.MediaType
 import me.paxton.yanamix.domain.settings.AppDisplayLanguage
@@ -13,6 +14,11 @@ internal data class WatchHistoryCardDisplay(
     val subtitle: String?,
     val progressFraction: Float?,
     val remainingLabel: String?,
+)
+
+internal data class WatchHistoryNavigation(
+    val detailsRef: MediaRef,
+    val playbackTargetRef: MediaRef?,
 )
 
 internal fun MediaItem.toWatchHistoryCardDisplay(
@@ -45,6 +51,15 @@ internal fun watchHistorySectionTitle(
     AppDisplayLanguage.Portuguese -> "Continuar assistindo"
     AppDisplayLanguage.Russian -> "Продолжить просмотр"
     AppDisplayLanguage.Italian -> "Continua a guardare"
+}
+
+internal fun MediaItem.toWatchHistoryNavigation(): WatchHistoryNavigation {
+    val series = seriesRef
+    return if (type == MediaType.Episode && series != null) {
+        WatchHistoryNavigation(detailsRef = series, playbackTargetRef = ref)
+    } else {
+        WatchHistoryNavigation(detailsRef = ref, playbackTargetRef = null)
+    }
 }
 
 private fun MediaItem.watchHistoryTitle(): String =

@@ -32,6 +32,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ChevronLeft
 import androidx.compose.material.icons.filled.ChevronRight
@@ -76,14 +77,18 @@ import me.paxton.yanamix.ui.foundation.image.AsyncMediaImage
 import me.paxton.yanamix.ui.foundation.state.EmptyState
 import me.paxton.yanamix.ui.foundation.state.ErrorState
 import me.paxton.yanamix.ui.foundation.state.LoadingState
+import me.paxton.yanamix.ui.foundation.theme.cornerRadiusM
 import me.paxton.yanamix.ui.foundation.theme.spacingL
+import me.paxton.yanamix.ui.foundation.theme.spacingM
 import me.paxton.yanamix.ui.foundation.theme.spacingS
+import me.paxton.yanamix.ui.foundation.theme.spacingXS
 
 @Composable
 fun LibraryScreen(
     state: LibraryUiState,
     onRetry: () -> Unit,
     onMediaClick: (MediaRef) -> Unit,
+    onWatchHistoryClick: (MediaRef, MediaRef?) -> Unit,
     onLibraryClick: (LibrarySummary) -> Unit,
     contentPadding: PaddingValues = PaddingValues(0.dp),
 ) {
@@ -96,6 +101,7 @@ fun LibraryScreen(
             watchHistoryItems = state.watchHistoryItems,
             sections = state.sections,
             onMediaClick = onMediaClick,
+            onWatchHistoryClick = onWatchHistoryClick,
             onLibraryClick = onLibraryClick,
             contentPadding = contentPadding,
         )
@@ -108,6 +114,7 @@ private fun LibraryContent(
     watchHistoryItems: List<MediaItem>,
     sections: List<LibrarySection>,
     onMediaClick: (MediaRef) -> Unit,
+    onWatchHistoryClick: (MediaRef, MediaRef?) -> Unit,
     onLibraryClick: (LibrarySummary) -> Unit,
     contentPadding: PaddingValues,
 ) {
@@ -182,7 +189,7 @@ private fun LibraryContent(
             item {
                 WatchHistoryRow(
                     items = watchHistoryItems,
-                    onMediaClick = onMediaClick,
+                    onWatchHistoryClick = onWatchHistoryClick,
                     contentPadding = PaddingValues(
                         start = startInset + spacingL,
                         end = endInset + spacingL,
@@ -497,30 +504,101 @@ private fun CarouselArrowButton(
 @Composable
 private fun WatchHistoryRow(
     items: List<MediaItem>,
-    onMediaClick: (MediaRef) -> Unit,
+    onWatchHistoryClick: (MediaRef, MediaRef?) -> Unit,
     contentPadding: PaddingValues,
 ) {
     YanamixMediaRail(
         contentPadding = contentPadding,
-        horizontalArrangement = Arrangement.spacedBy(spacingS),
+        horizontalArrangement = Arrangement.spacedBy(spacingM),
     ) {
         items(items.size, key = { items[it].ref.mediaId.value }) { index ->
             val media = items[index]
             val display = media.toWatchHistoryCardDisplay()
+            val navigation = media.toWatchHistoryNavigation()
             YanamixActionSurface(
-                onClick = { onMediaClick(media.ref) },
+                onClick = { onWatchHistoryClick(navigation.detailsRef, navigation.playbackTargetRef) },
                 contentDescription = display.title,
                 color = MaterialTheme.colorScheme.surface,
                 contentPadding = PaddingValues(0.dp),
             ) {
-                MediaPoster(
-                    images = media.images,
-                    title = display.title,
-                    subtitle = display.subtitle,
-                    progressFraction = display.progressFraction,
-                    footer = display.remainingLabel,
+                WatchHistoryLandscapeCard(media = media, display = display)
+            }
+        }
+    }
+}
+
+@Composable
+private fun WatchHistoryLandscapeCard(
+    media: MediaItem,
+    display: WatchHistoryCardDisplay,
+) {
+    val imageUrl = media.images.firstOrNull { it.kind == MediaImageKind.Primary }?.url
+        ?: media.images.firstOrNull { it.kind == MediaImageKind.Thumbnail }?.url
+        ?: media.images.firstOrNull()?.url
+
+    Column(
+        modifier = Modifier.width(200.dp),
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(112.dp)
+                .clip(MaterialTheme.shapes.medium)
+                .background(MaterialTheme.colorScheme.surfaceVariant),
+        ) {
+            if (imageUrl != null) {
+                AsyncMediaImage(
+                    url = imageUrl,
+                    contentDescription = display.title,
+                    modifier = Modifier.matchParentSize(),
+                    contentScale = ContentScale.Crop,
                 )
             }
+            display.remainingLabel?.let { label ->
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.inverseOnSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(end = spacingXS, bottom = spacingXS + 3.dp)
+                        .background(
+                            color = MaterialTheme.colorScheme.inverseSurface.copy(alpha = 0.86f),
+                            shape = RoundedCornerShape(cornerRadiusM),
+                        )
+                        .padding(horizontal = spacingXS, vertical = 1.dp),
+                )
+            }
+            display.progressFraction?.let { fraction ->
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomStart)
+                        .fillMaxWidth(fraction)
+                        .height(3.dp)
+                        .background(MaterialTheme.colorScheme.primary),
+                )
+            }
+        }
+        Text(
+            text = display.title,
+            style = MaterialTheme.typography.bodyMedium,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            textAlign = TextAlign.Center,
+            modifier = Modifier.padding(top = spacingXS).fillMaxWidth(),
+        )
+        display.subtitle?.let { subtitle ->
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.fillMaxWidth(),
+            )
         }
     }
 }

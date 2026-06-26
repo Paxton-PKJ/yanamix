@@ -27,7 +27,7 @@ app 启动先显示 **Splash（启动动画 + logo）**，期间读取 fake `Ser
 | 服务器管理页 | `ServerManagementScreen` | `ServerManagementRoute` | — | **导航栏顶层目的地**；添加 / 选择服务器、展示服务器；**登录在此页弹窗输入并校验连接与账号，不单独建 Screen** |
 | 媒体库页 | `LibraryScreen` | `LibraryRoute` | —（读当前激活 Server） | 媒体库主页，主区域起点（兼任「首页」） |
 | 搜索页 | `SearchScreen` | `SearchRoute` | —（读当前激活 Server） | 搜索媒体；带「当前 server / 聚合（跨 server）」scope 开关，聚合结果各带自己的 serverId；**阶段二预留**，可先做空壳 |
-| 详情页 | `DetailsScreen` | `DetailsRoute` | `mediaRef: MediaRef` | 展示电影 / 剧集 / 季 / 集详情 |
+| 详情页 | `DetailsScreen` | `DetailsRoute` | `mediaRef: MediaRef`, `playbackTargetRef: MediaRef? = null` | 展示电影 / 剧集 / 季 / 集详情；继续观看 episode 可用 `mediaRef=seriesRef` 打开剧集详情，同时用 `playbackTargetRef=episodeRef` 指定播放按钮、进度与选轨目标 |
 | 播放页 | `PlayerScreen` | `PlayerRoute` | `mediaRef: MediaRef`、`resume: Boolean = false` | 播放入口、播放控制、fake player 联调 |
 | 设置页 | `SettingsScreen` | `SettingsRoute` | — | 应用设置、播放偏好、外观设置 |
 | 诊断页 | `DiagnosticsScreen` | `DiagnosticsRoute` | — | 网络、平台能力、日志、错误诊断 |
@@ -80,6 +80,8 @@ flowchart TD
 | LibraryBrowse | 选择媒体（「全部」tab） | Details | `mediaRef` | push |
 | MediaList | 选择媒体 | Details | `mediaRef` | push；无 MediaList→MediaList 自递归 |
 | Library | 选择媒体 | Details | `mediaRef` | — |
+| Library | 选择继续观看 episode | Details | `mediaRef=seriesRef`, `playbackTargetRef=episodeRef` | push；仍进入同一个 Details 页面，播放按钮、进度和选轨目标为该 episode |
+| Library | 选择继续观看 movie | Details | `mediaRef` | push；movie 不需要额外播放目标参数 |
 | Search | 选择媒体 | Details | `mediaRef` | 阶段二预留；聚合结果带各自 serverId |
 | ServerManagement / Library / Search / Settings | 导航栏切换 | 彼此 | — | tab 切换，不深入后退栈 |
 | Details | 确认播放 | Player | `mediaRef`、`resume` | — |
@@ -119,3 +121,4 @@ flowchart TD
 | 2026-06-21 | 登记 `PersonDetailsRoute(personRef)` 与 Details↔PersonDetails 跳转 | 新增演职人员详情页，见 ADR-0024 |
 | 2026-06-22 | 登记 `LibraryBrowseRoute(libraryId, libraryName)` 与 `MediaListRoute(serverId, libraryId, title, filter)` 及 Library→LibraryBrowse、LibraryBrowse→MediaList/Details、MediaList→Details 跳转 | 新增媒体库分类浏览页（全部/类型/文件夹三 tab）与媒体列表页；路由参数用 domain 引用（不传整个 model），见 ADR-0025 |
 | 2026-06-25 | 登记 `IconManagementRoute(mode)` 及服务器管理页到图标管理页的管理/选择跳转 | 新增服务器自定义图标与图标包管理页面，见 ADR-0026 |
+| 2026-06-26 | `DetailsRoute` 增加可选 `playbackTargetRef`，登记 Library 继续观看 episode 进入同一剧集详情页但指定目标集 | 用户要求通过继续观看进入媒体详情页与点击媒体卡片进入媒体详情页为同一页面，播放按钮与选轨直接对应继续观看集；见 ADR-0027 修订 |

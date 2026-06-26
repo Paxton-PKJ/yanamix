@@ -16,6 +16,7 @@ data class MediaItem(
     val images: List<MediaImage> = emptyList(),
     val watchedState: WatchedState? = null,
     val seriesTitle: String? = null,
+    val seriesRef: MediaRef? = null,
     val seasonNumber: Int? = null,
     val episodeNumber: Int? = null,
 )

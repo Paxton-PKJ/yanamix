@@ -27,6 +27,7 @@ class LibraryWatchHistoryDisplayTest {
             runtime = 45.minutes,
             watchedState = watchedState("episode-1", 10.minutes, 45.minutes),
             seriesTitle = "Example Series",
+            seriesRef = MediaRef(serverId, MediaId("series-1")),
             seasonNumber = 1,
             episodeNumber = 2,
         )
@@ -37,6 +38,23 @@ class LibraryWatchHistoryDisplayTest {
         assertEquals("S01 · E02 Pilot", display.subtitle)
         assertEquals(10f / 45f, display.progressFraction)
         assertEquals("剩余 35分钟", display.remainingLabel)
+    }
+
+    @Test
+    fun episodeNavigationOpensSeriesDetailsWithEpisodePlaybackTarget() {
+        val episodeRef = MediaRef(serverId, MediaId("episode-1"))
+        val seriesRef = MediaRef(serverId, MediaId("series-1"))
+        val item = MediaItem(
+            ref = episodeRef,
+            title = "Pilot",
+            type = MediaType.Episode,
+            seriesRef = seriesRef,
+        )
+
+        val navigation = item.toWatchHistoryNavigation()
+
+        assertEquals(seriesRef, navigation.detailsRef)
+        assertEquals(episodeRef, navigation.playbackTargetRef)
     }
 
     @Test

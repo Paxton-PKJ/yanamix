@@ -165,6 +165,7 @@ class EmbyDatasourceAuthTest {
         assertEquals(MediaType.Episode, episode.type)
         assertEquals("Pilot", episode.title)
         assertEquals("Example Series", episode.seriesTitle)
+        assertEquals("series-1", episode.seriesRef?.mediaId?.value)
         assertEquals(1, episode.seasonNumber)
         assertEquals(2, episode.episodeNumber)
         assertEquals(10, episode.watchedState?.position?.position?.inWholeMinutes)
@@ -293,6 +294,7 @@ class EmbyDatasourceAuthTest {
                                     "Id": "episode-1",
                                     "Name": "Pilot",
                                     "Type": "Episode",
+                                    "SeriesId": "series-1",
                                     "SeriesName": "Example Series",
                                     "ParentIndexNumber": 1,
                                     "IndexNumber": 2,

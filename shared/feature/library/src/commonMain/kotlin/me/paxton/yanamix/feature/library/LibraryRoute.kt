@@ -12,6 +12,7 @@ import me.paxton.yanamix.domain.media.LibrarySummary
 fun LibraryRoute(
     holder: LibraryStateHolder,
     onMediaClick: (MediaRef) -> Unit,
+    onWatchHistoryClick: (MediaRef, MediaRef?) -> Unit,
     onLibraryClick: (LibrarySummary) -> Unit,
     contentPadding: PaddingValues = PaddingValues(0.dp),
 ) {
@@ -21,6 +22,7 @@ fun LibraryRoute(
         state = state,
         onRetry = { holder.retry() },
         onMediaClick = onMediaClick,
+        onWatchHistoryClick = onWatchHistoryClick,
         onLibraryClick = onLibraryClick,
         contentPadding = contentPadding,
     )

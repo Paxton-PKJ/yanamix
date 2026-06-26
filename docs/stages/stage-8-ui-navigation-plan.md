@@ -13,6 +13,8 @@ Stage 8 当前有效计划是：在 `docs/architecture/01-navigation-map.md` 已
 
 如果后续为了 adaptive 体验确需改变导航契约，必须先更新 `docs/architecture/01-navigation-map.md`，并按影响范围判断是否需要 ADR；在文档完成前，不把该类变更混入普通 UI 重构任务。
 
+<!-- v1.73: 继续观看 episode 进入同一剧集详情页，并指定目标集用于播放按钮、进度和选轨。 -->
+<!-- v1.72: 继续观看卡片改用详情页集横版卡片，剩余时长显示在右下角。 -->
 <!-- v1.71: 媒体库分类行下方新增服务器继续观看行，见 ADR-0027。 -->
 <!-- v1.70: 优化服务器卡片拖拽重排判定，减少抖动和大偏移需求。 -->
 <!-- v1.69: 修复图标管理页同名图标 LazyGrid key 冲突。 -->
@@ -68,7 +70,10 @@ Stage 8 当前有效计划是：在 `docs/architecture/01-navigation-map.md` 已
 服务器卡片拖拽开始时记录当前可见卡片槽位快照；拖拽过程中用稳定槽位快照计算拖拽中心最近的目标槽位，并从拖拽开始时的原始服务器顺序重新生成预览顺序。列表模式下只按纵向距离选择最近槽位，网格模式下按二维距离选择最近槽位。这样拖拽越过相邻槽位中点即可触发位移，并避免其他卡片 `animateItem()` 过程中移动的 bounds 反过来导致预览顺序来回抖动。该变更只影响拖拽过程中的本地预览重排，不改变拖拽结束只提交一次最终顺序、不改变 `ServerRepository.reorderServers(serverIds)` 持久化契约、不改变服务器 profile 字段或导航契约。
 
 <!-- v1.71: 媒体库继续观看行。 -->
-媒体库页在媒体库分类展示行下方、各媒体库内容行上方新增继续观看行；数据通过 `MediaRepository.watchHistory(MediaQuery)` 从服务器读取，Emby 实现使用 `GET /Users/{UserId}/Items/Resume`。继续观看卡片复用 `MediaPoster`，并显示观看进度条与剩余时长。Episode 条目主标题显示剧名，副标题显示 `S01 · E02 集名称`；Movie 条目主标题直接显示电影名。该变更不新增 route、不改变顶层目的地、不改变 `onMediaClick(media.ref)` 路由行为，不接入 Stage 7 离线缓存；中变更记录见 ADR-0027。
+媒体库页在媒体库分类展示行下方、各媒体库内容行上方新增继续观看行；数据通过 `MediaRepository.watchHistory(MediaQuery)` 从服务器读取，Emby 实现使用 `GET /Users/{UserId}/Items/Resume`。继续观看卡片使用与媒体详情页“集”一致的横版缩略图卡片形态，横图底部显示观看进度条，剩余时长显示在横图右下角。Episode 条目主标题显示剧名，副标题显示 `S01 · E02 集名称`；Movie 条目主标题直接显示电影名。该变更不新增 route、不改变顶层目的地、不改变 `onMediaClick(media.ref)` 路由行为，不接入 Stage 7 离线缓存；中变更记录见 ADR-0027。
+
+<!-- v1.73: 继续观看详情入口目标集。 -->
+继续观看 episode 卡片进入与普通剧集媒体卡片相同的 Details 页面：使用 `seriesRef` 作为 `DetailsRoute.mediaRef`，并通过可选 `DetailsRoute.playbackTargetRef` 传入被点击的 episode ref。详情页优先用该目标集决定默认季、播放按钮文案/进度和轨道预览；详情页选轨写入当前播放目标 ref，保证点播放时读取的是该集内容。继续观看 movie 卡片仍直接进入 movie 详情。该变更不新增页面、不改变顶层目的地、不改变 Player 路由语义；中变更记录见 ADR-0027 与 ADR-0023 修订。
 
 完成后应满足：
 
@@ -1882,6 +1887,55 @@ $env:PATH = "$env:JAVA_HOME\bin;$env:PATH"
 - server screen：`shared/feature/server-management/src/commonMain/kotlin/me/paxton/yanamix/feature/servermanagement/ServerManagementScreen.kt`
 - Stage Plan：`docs/stages/stage-8-ui-navigation-plan.md`
 
+<!-- v1.73: 记录继续观看详情入口目标集修正。 -->
+##### v1.73（2026-06-26）
+
+状态：继续观看 episode 卡片已改为进入同一个剧集 Details 页面，并通过可选 `playbackTargetRef` 指定被点击的 episode 作为播放目标。本次为中变更，影响导航参数、domain episode 所属剧集引用、feature:library 继续观看导航、feature:details 目标集和选轨持久化键；已修订 ADR-0027、ADR-0023、导航地图和 Emby 协议文档。不新增页面，不改变顶层目的地，不改变 Player 路由语义。
+
+已完成范围：
+
+- `MediaItem` 增加可选 `seriesRef`；Emby mapper 从 `BaseItemDto.SeriesId` 映射 episode 所属剧集引用。
+- 继续观看 episode 点击进入 `DetailsRoute(mediaRef = seriesRef, playbackTargetRef = episodeRef)`；movie 继续进入自身详情。
+- `DetailsRoute` / `AppRoute.Details` 增加可选 `playbackTargetRef`；详情页优先用它决定默认季、播放按钮文案/进度和轨道预览。
+- 详情页选轨持久化改为写入当前 `playbackTargetRef`，保证点击播放该集时读取同一集的选择。
+- 继续观看卡片剩余时长文本放大，浮层背景改用主题 `inverseSurface` / `inverseOnSurface`，主副标题居中。
+- 本次未新增固定超时、重试上限、文本截断、静默回退或隐藏降级。
+
+验证：
+
+- `.\gradlew.bat :shared:feature:library:allTests :shared:feature:details:allTests :datasource:emby:allTests --rerun-tasks`：BUILD SUCCESSFUL。
+- `.\gradlew.bat :app:android-mobile:compileDebugKotlin :app:android-tv:compileDebugKotlin :app:desktop:compileKotlin`：BUILD SUCCESSFUL。
+- 过程记录：首次测试编译暴露 `MediaItem.seriesRef` 为跨模块 public 属性无法 smart cast，已改为局部变量后重新验证通过；构建只出现既有 Emby `kotlinx.io.IOException` deprecated warning 与 app-shell Coil experimental warning。
+
+证据：
+
+- library：`shared/feature/library/src/commonMain/kotlin/me/paxton/yanamix/feature/library/LibraryScreen.kt`
+- details：`shared/feature/details/src/commonMain/kotlin/me/paxton/yanamix/feature/details/DetailsStateHolder.kt`
+- navigation：`shared/app-shell/src/commonMain/kotlin/me/paxton/yanamix/appshell/route/AppRoute.kt`
+- ADR：`docs/adr/0027-stage-8-library-watch-history-row.md`、`docs/adr/0023-stage-8-details-track-selection-and-layout.md`
+
+<!-- v1.72: 记录继续观看横版卡片展示修正。 -->
+##### v1.72（2026-06-26）
+
+状态：继续观看行卡片展示已从竖版海报改为媒体详情页“集”同款横版缩略图卡片，剩余时长已移动到横图右下角。本次为小变更，只调整 `feature:library` 继续观看行的 UI 呈现，并修订 ADR-0027 中的展示描述；不改变 `MediaRepository.watchHistory` / `MediaDatasource.watchHistory` 数据契约，不改变 Emby Resume endpoint，不新增 route，不改变导航契约。
+
+已完成范围：
+
+- `WatchHistoryRow` 改为横版卡片宽度与详情页集卡片一致，图片区域使用 200dp x 112dp 横向缩略图。
+- 观看进度条显示在横图底部，剩余时长以右下角浮层显示。
+- 标题与副标题显示在横图下方：episode 主标题仍为剧名，副标题仍为 `S01 · E02 集名称`；movie 仍直接显示电影名。
+- 移除上一版为 `MediaPoster` 添加的继续观看专用进度/footer 参数，避免污染通用竖版媒体卡片。
+
+验证：
+
+- `.\gradlew.bat :shared:feature:library:allTests --rerun-tasks`：BUILD SUCCESSFUL。
+- `.\gradlew.bat :app:android-mobile:compileDebugKotlin :app:android-tv:compileDebugKotlin :app:desktop:compileKotlin`：BUILD SUCCESSFUL。
+
+证据：
+
+- library screen：`shared/feature/library/src/commonMain/kotlin/me/paxton/yanamix/feature/library/LibraryScreen.kt`
+- ADR：`docs/adr/0027-stage-8-library-watch-history-row.md`
+
 <!-- v1.71: 记录媒体库继续观看行。 -->
 ##### v1.71（2026-06-26）
 
@@ -2201,6 +2255,8 @@ $env:PATH = "${env:JAVA_HOME}\bin;$env:PATH"
 
 | Date | Version | Change | Reason |
 |---|---|---|---|
+| 2026-06-26 | v1.73 | 继续观看 episode 进入同一剧集详情页并指定目标集，详情页播放按钮、进度和选轨跟随该集；同步调整继续观看卡片剩余时长和标题样式 | 用户要求继续观看入口与普通媒体卡片进入同一媒体详情页，播放按钮和选轨对应继续观看集，同时要求剩余时长文本放大、背景跟随主题、主副标题居中；见 ADR-0027 与 ADR-0023 修订 |
+| 2026-06-26 | v1.72 | 继续观看卡片改用媒体详情页集的横版卡片形态，并将剩余时长显示到横图右下角 | 用户要求剩余时长在卡片右下角显示，展示卡片改用媒体详情页的集横版卡片；该变更只调整继续观看行 UI 呈现，不改数据契约 |
 | 2026-06-26 | v1.71 | 媒体库分类行下方新增服务器继续观看行，卡片展示观看进度、剩余时长和 episode 剧名/季集号信息 | 用户要求媒体库页面在分类展示行下方、媒体库类型展示上方增加从服务器获取的观看记录行；该变更影响 domain / datasource / data / feature 展示契约，见 ADR-0027 |
 | 2026-06-26 | v1.70 | 优化服务器卡片拖拽重排判定，减少其他卡片抖动和大偏移需求 | 用户反馈服务器管理页卡片拖拽不顺手，拖拽时其他卡片会反复抖动或需要很大偏移才使其他卡片位移；根因为重排判定依赖动画中的实时 bounds 且需跨过目标卡片中心，本次改为基于拖拽开始时稳定槽位快照选择最近槽位 |
 | 2026-06-26 | v1.69 | 修复图标管理页同名图标 LazyGrid key 冲突 | 用户反馈添加图标包后若两个图标包存在同名图标会触发 `Key "Emby" was already used`；根因为图标网格 item key 只使用图标名，本次改为包含图标包 id、图标名和远程图片 URL |
