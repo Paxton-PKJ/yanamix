@@ -26,20 +26,64 @@ import me.paxton.yanamix.videoplayer.api.PlayerSurfaceRequest
 import me.paxton.yanamix.videoplayer.ui.platform.Gdi32Ext
 import me.paxton.yanamix.videoplayer.ui.platform.User32Ext
 
+internal class PlayerSurfaceHandlesRef {
+    var canvasHwnd: WinDef.HWND? by mutableStateOf(null)
+        private set
+    var canvas: Canvas? by mutableStateOf(null)
+        private set
+    var panel: JPanel? by mutableStateOf(null)
+        private set
+
+    internal fun set(canvas: Canvas, panel: JPanel) {
+        this.canvas = canvas
+        this.panel = panel
+        if (canvas.isDisplayable) {
+            val ptr = Native.getComponentPointer(canvas)
+            this.canvasHwnd = ptr?.let { WinDef.HWND(it) }
+        } else {
+            canvas.addHierarchyListener { event ->
+                if ((event.changeFlags and HierarchyEvent.DISPLAYABILITY_CHANGED.toLong()) != 0L &&
+                    canvas.isDisplayable
+                ) {
+                    val ptr = Native.getComponentPointer(canvas)
+                    this.canvasHwnd = ptr?.let { WinDef.HWND(it) }
+                }
+            }
+        }
+    }
+
+    internal fun clear() {
+        canvasHwnd = null
+        canvas = null
+        panel = null
+    }
+}
+
 @Composable
 internal actual fun PlayerSurfaceHost(
     player: MediaPlayer,
     onError: (PlayerError) -> Unit,
     modifier: Modifier,
 ) {
+    PlayerSurfaceHostWithHandles(
+        player = player,
+        onError = onError,
+        handlesRef = null,
+        modifier = modifier,
+    )
+}
+
+@Composable
+internal fun PlayerSurfaceHostWithHandles(
+    player: MediaPlayer,
+    onError: (PlayerError) -> Unit,
+    handlesRef: PlayerSurfaceHandlesRef?,
+    modifier: Modifier = Modifier,
+) {
     var surfaceRequest by remember { mutableStateOf<PlayerSurfaceRequest?>(null) }
     val childWindow = remember { ComposeDesktopChildWindow() }
     val surface = remember(childWindow) { DesktopChildWindowPlayerSurface(childWindow) }
 
-    // The mpv Canvas yields its resize-border strip via SetWindowRgn; the carved strip reveals the
-    // Compose interop fill behind the heavyweight Canvas. Painting that fill with the page surface
-    // color (instead of SwingPanel's default white) makes the strip read as the page, so the video
-    // looks embedded in the page rather than framed by a white gap.
     val pageColor = MaterialTheme.colorScheme.surface
 
     SwingPanel(
@@ -49,7 +93,9 @@ internal actual fun PlayerSurfaceHost(
                 childWindow = childWindow,
                 surface = surface,
                 onSurfaceRequestChanged = { surfaceRequest = it },
-            )
+            ).also { panel ->
+                handlesRef?.set(childWindow, panel)
+            }
         },
         modifier = modifier.background(pageColor),
     )
@@ -57,6 +103,7 @@ internal actual fun PlayerSurfaceHost(
     DisposableEffect(childWindow) {
         onDispose {
             surfaceRequest = null
+            handlesRef?.clear()
         }
     }
 

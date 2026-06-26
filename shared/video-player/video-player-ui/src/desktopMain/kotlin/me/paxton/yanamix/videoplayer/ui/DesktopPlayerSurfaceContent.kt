@@ -5,7 +5,9 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -25,6 +27,7 @@ import me.paxton.yanamix.videoplayer.api.PlayerPosition
 import me.paxton.yanamix.videoplayer.api.PlayerState
 import me.paxton.yanamix.videoplayer.api.PlayerTracks
 import me.paxton.yanamix.videoplayer.api.SelectedTrackState
+import me.paxton.yanamix.videoplayer.ui.fullscreen.Win32PlayerFullscreenController
 
 /**
  * 桌面端播放器 Surface 内容。
@@ -58,8 +61,53 @@ internal actual fun PlatformPlayerSurfaceContent(
     var ownerWindow by remember { mutableStateOf(findDesktopOwnerWindow()) }
     var contentBounds by remember { mutableStateOf(PlayerContentBounds(0, 0, 0, 0)) }
 
+    val fullscreenController = remember { Win32PlayerFullscreenController() }
+    val surfaceHandlesRef = remember { PlayerSurfaceHandlesRef() }
+    val overlayHandlesRef = remember { OverlayWindowHandlesRef() }
+    val fullscreenState by fullscreenController.isFullscreen.collectAsState()
+
+    DisposableEffect(surfaceHandlesRef, overlayHandlesRef) {
+        onDispose {
+            fullscreenController.unregisterHandles()
+        }
+    }
+
     LaunchedEffect(Unit) {
         ownerWindow = findDesktopOwnerWindow()
+    }
+
+    LaunchedEffect(
+        surfaceHandlesRef.canvasHwnd,
+        surfaceHandlesRef.canvas,
+        surfaceHandlesRef.panel,
+        overlayHandlesRef.overlayHwnd,
+        overlayHandlesRef.overlayOriginalOwner,
+        overlayHandlesRef.onSyncDisable,
+        overlayHandlesRef.onSyncEnable,
+    ) {
+        val canvasHwnd = surfaceHandlesRef.canvasHwnd
+        val canvas = surfaceHandlesRef.canvas
+        val panel = surfaceHandlesRef.panel
+        val overlayHwnd = overlayHandlesRef.overlayHwnd
+        val overlayOriginalOwner = overlayHandlesRef.overlayOriginalOwner
+        val syncDisable = overlayHandlesRef.onSyncDisable
+        val syncEnable = overlayHandlesRef.onSyncEnable
+        if (canvasHwnd != null && canvas != null && panel != null &&
+            overlayHwnd != null && overlayOriginalOwner != null &&
+            syncDisable != null && syncEnable != null
+        ) {
+            fullscreenController.registerHandles(
+                canvasHwnd = canvasHwnd,
+                canvas = canvas,
+                panel = panel,
+                overlayHwnd = overlayHwnd,
+                overlayOriginalOwner = overlayOriginalOwner,
+                onSyncDisable = syncDisable,
+                onSyncEnable = syncEnable,
+            )
+        } else {
+            fullscreenController.unregisterHandles()
+        }
     }
 
     Box(
@@ -67,9 +115,10 @@ internal actual fun PlatformPlayerSurfaceContent(
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.surface),
     ) {
-        PlayerSurfaceHost(
+        PlayerSurfaceHostWithHandles(
             player = player,
             onError = onSurfaceError,
+            handlesRef = surfaceHandlesRef,
             modifier = Modifier
                 .fillMaxSize()
                 .onGloballyPositioned { coordinates ->
@@ -116,8 +165,12 @@ internal actual fun PlatformPlayerSurfaceContent(
                 onSubtitleSelected = onSubtitleSelected,
                 onSourceSelected = onSourceSelected,
                 onToggleStats = onToggleStats,
-                isFullscreen = isFullscreen,
-                onToggleFullscreen = onToggleFullscreen,
+                isFullscreen = fullscreenState,
+                onToggleFullscreen = {
+                    fullscreenController.toggle()
+                    onToggleFullscreen?.invoke()
+                },
+                overlayHandlesRef = overlayHandlesRef,
             )
         }
     }

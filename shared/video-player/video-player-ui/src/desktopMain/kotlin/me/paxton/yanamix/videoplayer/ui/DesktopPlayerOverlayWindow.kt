@@ -1,6 +1,7 @@
 package me.paxton.yanamix.videoplayer.ui
 
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.Composable
@@ -48,6 +49,36 @@ import me.paxton.yanamix.videoplayer.ui.platform.isPointerButtonDown
 import me.paxton.yanamix.videoplayer.ui.platform.isShortcutModifierDown
 import me.paxton.yanamix.videoplayer.ui.platform.shouldKeepOverlayHiddenForShortcutBypass
 
+internal class OverlayWindowHandlesRef {
+    var overlayHwnd: WinDef.HWND? by mutableStateOf(null)
+        private set
+    var overlayOriginalOwner: WinDef.HWND? by mutableStateOf(null)
+        private set
+    var onSyncDisable: (() -> Unit)? by mutableStateOf(null)
+        private set
+    var onSyncEnable: (() -> Unit)? by mutableStateOf(null)
+        private set
+
+    internal fun set(
+        overlayHwnd: WinDef.HWND,
+        overlayOriginalOwner: WinDef.HWND,
+        onSyncDisable: () -> Unit,
+        onSyncEnable: () -> Unit,
+    ) {
+        this.overlayHwnd = overlayHwnd
+        this.overlayOriginalOwner = overlayOriginalOwner
+        this.onSyncDisable = onSyncDisable
+        this.onSyncEnable = onSyncEnable
+    }
+
+    internal fun clear() {
+        overlayHwnd = null
+        overlayOriginalOwner = null
+        onSyncDisable = null
+        onSyncEnable = null
+    }
+}
+
 @Composable
 internal fun DesktopPlayerOverlayWindow(
     ownerWindow: java.awt.Window,
@@ -70,6 +101,7 @@ internal fun DesktopPlayerOverlayWindow(
     onToggleStats: (() -> Unit)?,
     isFullscreen: Boolean,
     onToggleFullscreen: (() -> Unit)?,
+    overlayHandlesRef: OverlayWindowHandlesRef? = null,
 ) {
     val overlayWindowState = remember {
         WindowState(
@@ -103,7 +135,7 @@ internal fun DesktopPlayerOverlayWindow(
             val overlayFrame = window as? JFrame
             val ownerHwnd = WinDef.HWND(Native.getWindowPointer(ownerWindow))
             val overlayHwnd = overlayFrame?.let { WinDef.HWND(Native.getWindowPointer(it)) }
-            installation = if (overlayFrame != null && overlayHwnd != null) {
+            val inst = if (overlayFrame != null && overlayHwnd != null) {
                 setupOverlayWindow(
                     ownerHwnd = ownerHwnd,
                     overlayHwnd = overlayHwnd,
@@ -115,15 +147,25 @@ internal fun DesktopPlayerOverlayWindow(
             } else {
                 null
             }
+            installation = inst
+            if (inst != null && overlayHwnd != null) {
+                overlayHandlesRef?.set(
+                    overlayHwnd = overlayHwnd,
+                    overlayOriginalOwner = ownerHwnd,
+                    onSyncDisable = { inst.disableSync() },
+                    onSyncEnable = { inst.enableSync() },
+                )
+            }
 
             onDispose {
+                overlayHandlesRef?.clear()
                 installation?.close()
                 installation = null
             }
         }
 
         val overlayContent: @Composable () -> Unit = {
-            DesktopPlayerOverlayViewport(contentBounds) {
+            DesktopPlayerOverlayViewport(contentBounds, isFullscreen) {
                 PlayerOverlayContent(
                     state = state,
                     position = position,
@@ -160,14 +202,19 @@ internal fun DesktopPlayerOverlayWindow(
 @Composable
 private fun DesktopPlayerOverlayViewport(
     bounds: PlayerContentBounds,
+    isFullscreen: Boolean,
     content: @Composable () -> Unit,
 ) {
-    if (!bounds.isUsable) return
+    if (!isFullscreen && !bounds.isUsable) return
     val density = LocalDensity.current
     Box(
-        modifier = Modifier
-            .width(with(density) { bounds.widthPx.toDp() })
-            .height(with(density) { bounds.heightPx.toDp() }),
+        modifier = if (isFullscreen) {
+            Modifier.fillMaxSize()
+        } else {
+            Modifier
+                .width(with(density) { bounds.widthPx.toDp() })
+                .height(with(density) { bounds.heightPx.toDp() })
+        },
     ) {
         content()
     }
@@ -285,6 +332,14 @@ private class PlayerOverlayWindowInstallation(
         sync.syncBounds(bounds)
     }
 
+    fun disableSync() {
+        sync.disable()
+    }
+
+    fun enableSync() {
+        sync.enable()
+    }
+
     override fun close() {
         require(EventQueue.isDispatchThread()) { "PlayerOverlayWindowInstallation.close must be called on AWT EDT" }
         sync.close()
@@ -313,6 +368,27 @@ internal class PlayerOverlayWindowSync(
     private var isDragging: Boolean = false
 
     @Volatile
+    private var disabled: Boolean = false
+
+    fun disable() {
+        disabled = true
+        shortcutBypassPollTimer.stop()
+    }
+
+    fun enable() {
+        disabled = false
+        if (EventQueue.isDispatchThread()) {
+            syncLatestContentBounds(TRIGGER_COMPOSE_BOUNDS)
+            shortcutBypassPollTimer.start()
+        } else {
+            EventQueue.invokeLater {
+                syncLatestContentBounds(TRIGGER_COMPOSE_BOUNDS)
+                shortcutBypassPollTimer.start()
+            }
+        }
+    }
+
+    @Volatile
     private var dragStartLeftPx: Int = 0
 
     @Volatile
@@ -333,12 +409,13 @@ internal class PlayerOverlayWindowSync(
 
     fun syncBounds(bounds: PlayerContentBounds) {
         lastBounds = bounds
+        if (disabled) return
         if (isDragging) return
         if (EventQueue.isDispatchThread()) {
             syncLatestContentBounds(TRIGGER_COMPOSE_BOUNDS)
         } else {
             EventQueue.invokeLater {
-                if (!isDragging) syncLatestContentBounds(TRIGGER_COMPOSE_BOUNDS)
+                if (!isDragging && !disabled) syncLatestContentBounds(TRIGGER_COMPOSE_BOUNDS)
             }
         }
     }

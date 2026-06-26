@@ -1,6 +1,7 @@
 package me.paxton.yanamix.videoplayer.ui.platform
 
 import com.sun.jna.Native
+import com.sun.jna.Pointer
 import com.sun.jna.platform.win32.BaseTSD.LONG_PTR
 import com.sun.jna.platform.win32.WinDef
 import com.sun.jna.platform.win32.WinUser
@@ -47,6 +48,23 @@ internal interface User32Ext : StdCallLibrary {
         lParam: LONG_PTR,
     ): LONG_PTR
 
+    fun SetParent(hWndChild: WinDef.HWND, hWndNewParent: WinDef.HWND?): WinDef.HWND?
+    fun SetFocus(hWnd: WinDef.HWND): WinDef.HWND?
+    fun MonitorFromWindow(hWnd: WinDef.HWND, dwFlags: Int): WinUser.HMONITOR
+    fun BeginDeferWindowPos(nNumWindows: Int): Pointer?
+    fun DeferWindowPos(
+        hWinPosInfo: Pointer,
+        hWnd: WinDef.HWND,
+        hWndInsertAfter: WinDef.HWND?,
+        x: Int,
+        y: Int,
+        cx: Int,
+        cy: Int,
+        uFlags: Int,
+    ): Pointer?
+    fun EndDeferWindowPos(hWinPosInfo: Pointer): Boolean
+    fun SetThreadDpiAwarenessContext(dpiContext: Pointer): Pointer?
+
     companion object {
         val INSTANCE: User32Ext = Native.load("user32", User32Ext::class.java)
 
@@ -67,6 +85,7 @@ internal interface User32Ext : StdCallLibrary {
         const val SM_CYFRAME = 33
         const val SM_CXPADDEDBORDER = 92
 
+        const val GA_PARENT = 1
         const val GA_ROOT = 2
 
         const val HTCLIENT = 1
@@ -104,6 +123,28 @@ internal interface User32Ext : StdCallLibrary {
         const val VK_RCONTROL = 0xA3
         const val VK_LMENU = 0xA4
         const val VK_RMENU = 0xA5
+
+        const val MONITOR_DEFAULTTONEAREST = 0x00000002
+
+        const val SWP_FRAMECHANGED = 0x0020
+        const val SWP_SHOWWINDOW = 0x0040
+        const val SWP_HIDEWINDOW = 0x0080
+        const val SWP_NOMOVE = 0x0002
+        const val SWP_NOSIZE = 0x0001
+
+        const val WS_CHILD = 0x40000000
+        const val WS_POPUP = -0x80000000 // 0x80000000 as signed int
+
+        const val WM_GETMINMAXINFO = 0x0024
+        const val WM_WINDOWPOSCHANGING = 0x0046
+        const val WM_ACTIVATE = 0x0006
+        const val WM_SETFOCUS = 0x0007
+        const val WM_DESTROY = 0x0002
+
+        const val WA_INACTIVE = 0
+
+        val HWND_TOP = WinDef.HWND(Pointer(0))
+        val DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2 = Pointer(-4L)
     }
 }
 
