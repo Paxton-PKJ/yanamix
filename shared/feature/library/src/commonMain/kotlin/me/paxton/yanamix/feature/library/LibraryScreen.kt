@@ -1,14 +1,10 @@
 package me.paxton.yanamix.feature.library
 
-import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.SizeTransform
+import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInHorizontally
-import androidx.compose.animation.slideOutHorizontally
-import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.hoverable
@@ -26,6 +22,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -44,6 +41,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -56,11 +54,16 @@ import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import kotlin.math.roundToInt
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
 import me.paxton.yanamix.domain.id.MediaRef
 import me.paxton.yanamix.domain.media.LibrarySummary
 import me.paxton.yanamix.domain.media.MediaImageKind
@@ -231,67 +234,129 @@ private fun RecommendationPager(
     modifier: Modifier = Modifier,
 ) {
     var currentIndex by remember { mutableIntStateOf(0) }
-    var dragAccumulator by remember { mutableStateOf(0f) }
+    var dragOffsetPx by remember { mutableStateOf(0f) }
+    var pageWidthPx by remember { mutableStateOf(0f) }
+    var settleJob by remember { mutableStateOf<Job?>(null) }
     val density = LocalDensity.current
     val dragThresholdPx = with(density) { 60.dp.toPx() }
     val interactionSource = remember { MutableInteractionSource() }
     val isHovered by interactionSource.collectIsHoveredAsState()
+    val coroutineScope = rememberCoroutineScope()
 
     // 循环翻页：到首页再往前回到末页、到末页再往后回到首页。
+    fun previousIndex(index: Int): Int = (index - 1 + items.size) % items.size
+    fun nextIndex(index: Int): Int = (index + 1) % items.size
+    fun shiftIndex(index: Int, delta: Int): Int = (index + delta).floorMod(items.size)
+
+    fun stopSettling() {
+        settleJob?.cancel()
+        settleJob = null
+    }
+
+    fun settleTo(targetOffsetPx: Float) {
+        if (items.size <= 1) {
+            dragOffsetPx = 0f
+            return
+        }
+        stopSettling()
+        if (pageWidthPx <= 0f) {
+            dragOffsetPx = 0f
+            return
+        }
+        settleJob = coroutineScope.launch {
+            animate(
+                initialValue = dragOffsetPx,
+                targetValue = targetOffsetPx,
+                animationSpec = tween(180),
+            ) { value, _ ->
+                dragOffsetPx = value
+            }
+            when {
+                targetOffsetPx < 0f -> currentIndex = nextIndex(currentIndex)
+                targetOffsetPx > 0f -> currentIndex = previousIndex(currentIndex)
+            }
+            dragOffsetPx = 0f
+            settleJob = null
+        }
+    }
+
+    fun settleDrag() {
+        val targetOffsetPx = recommendationPagerSettleTargetOffset(
+            dragOffsetPx = dragOffsetPx,
+            dragThresholdPx = dragThresholdPx,
+            pageWidthPx = pageWidthPx,
+        )
+        settleTo(targetOffsetPx)
+    }
+
     fun goPrev() {
-        currentIndex = (currentIndex - 1 + items.size) % items.size
+        settleTo(pageWidthPx)
     }
     fun goNext() {
-        currentIndex = (currentIndex + 1) % items.size
+        settleTo(-pageWidthPx)
     }
 
     Box(
         modifier = modifier
             .background(Color.Black.copy(alpha = 0.85f))
             .hoverable(interactionSource)
+            .onSizeChanged { pageWidthPx = it.width.toFloat() }
             .pointerInput(items.size) {
                 detectHorizontalDragGestures(
+                    onDragStart = {
+                        stopSettling()
+                    },
                     onHorizontalDrag = { _, dragAmount ->
-                        dragAccumulator += dragAmount
+                        if (items.size > 1) {
+                            val step = recommendationPagerStepDrag(
+                                dragOffsetPx = dragOffsetPx,
+                                dragAmountPx = dragAmount,
+                                pageWidthPx = pageWidthPx,
+                            )
+                            if (step.indexDelta != 0) {
+                                currentIndex = shiftIndex(currentIndex, step.indexDelta)
+                            }
+                            dragOffsetPx = step.dragOffsetPx
+                        }
                     },
                     onDragEnd = {
-                        if (items.size > 1) {
-                            if (dragAccumulator < -dragThresholdPx) {
-                                goNext()
-                            } else if (dragAccumulator > dragThresholdPx) {
-                                goPrev()
-                            }
-                        }
-                        dragAccumulator = 0f
+                        settleDrag()
                     },
                     onDragCancel = {
-                        dragAccumulator = 0f
+                        settleTo(0f)
                     },
                 )
             },
     ) {
-        AnimatedContent(
-            targetState = currentIndex,
-            modifier = Modifier.fillMaxSize(),
-            transitionSpec = {
-                val direction = if (targetState > initialState) 1 else -1
-                (slideInHorizontally(
-                    animationSpec = tween(300),
-                    initialOffsetX = { fullWidth -> direction * fullWidth },
-                ) + fadeIn(tween(300)))
-                    .togetherWith(
-                        slideOutHorizontally(
-                            animationSpec = tween(300),
-                            targetOffsetX = { fullWidth -> -direction * fullWidth },
-                        ) + fadeOut(tween(300))
-                    )
-                    .using(SizeTransform(clip = false))
-            },
-            label = "RecommendationPager",
-        ) { index ->
-            val media = items[index]
-            RecommendationPage(
+        val pageOffsets = recommendationPagerPageOffsets(
+            dragOffsetPx = dragOffsetPx,
+            pageWidthPx = pageWidthPx,
+        )
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .clip(RectangleShape),
+        ) {
+            pageOffsets.previousOffsetPx?.let { offsetPx ->
+                val media = items[previousIndex(currentIndex)]
+                RecommendationPageLayer(
+                    media = media,
+                    offsetPx = offsetPx,
+                    onClick = { onMediaClick(media.ref) },
+                )
+            }
+            pageOffsets.nextOffsetPx?.let { offsetPx ->
+                val media = items[nextIndex(currentIndex)]
+                RecommendationPageLayer(
+                    media = media,
+                    offsetPx = offsetPx,
+                    onClick = { onMediaClick(media.ref) },
+                )
+            }
+            val media = items[currentIndex]
+            RecommendationPageLayer(
                 media = media,
+                offsetPx = pageOffsets.currentOffsetPx,
                 onClick = { onMediaClick(media.ref) },
             )
         }
@@ -333,6 +398,99 @@ private fun RecommendationPager(
         }
     }
 }
+
+@Composable
+private fun RecommendationPageLayer(
+    media: MediaItem,
+    offsetPx: Float,
+    onClick: () -> Unit,
+) {
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .offset { IntOffset(offsetPx.roundToInt(), 0) },
+    ) {
+        RecommendationPage(
+            media = media,
+            onClick = onClick,
+        )
+    }
+}
+
+internal data class RecommendationPagerPageOffsets(
+    val currentOffsetPx: Float,
+    val previousOffsetPx: Float?,
+    val nextOffsetPx: Float?,
+)
+
+internal data class RecommendationPagerDragStep(
+    val indexDelta: Int,
+    val dragOffsetPx: Float,
+)
+
+internal fun recommendationPagerPageOffsets(
+    dragOffsetPx: Float,
+    pageWidthPx: Float,
+): RecommendationPagerPageOffsets {
+    if (pageWidthPx <= 0f) {
+        return RecommendationPagerPageOffsets(
+            currentOffsetPx = 0f,
+            previousOffsetPx = null,
+            nextOffsetPx = null,
+        )
+    }
+
+    return RecommendationPagerPageOffsets(
+        currentOffsetPx = dragOffsetPx,
+        previousOffsetPx = if (dragOffsetPx > 0f) dragOffsetPx - pageWidthPx else null,
+        nextOffsetPx = if (dragOffsetPx < 0f) dragOffsetPx + pageWidthPx else null,
+    )
+}
+
+internal fun recommendationPagerStepDrag(
+    dragOffsetPx: Float,
+    dragAmountPx: Float,
+    pageWidthPx: Float,
+): RecommendationPagerDragStep {
+    if (pageWidthPx <= 0f) {
+        return RecommendationPagerDragStep(
+            indexDelta = 0,
+            dragOffsetPx = 0f,
+        )
+    }
+
+    var indexDelta = 0
+    var nextOffsetPx = dragOffsetPx + dragAmountPx
+    while (nextOffsetPx <= -pageWidthPx) {
+        indexDelta += 1
+        nextOffsetPx += pageWidthPx
+    }
+    while (nextOffsetPx >= pageWidthPx) {
+        indexDelta -= 1
+        nextOffsetPx -= pageWidthPx
+    }
+    return RecommendationPagerDragStep(
+        indexDelta = indexDelta,
+        dragOffsetPx = nextOffsetPx,
+    )
+}
+
+internal fun recommendationPagerSettleTargetOffset(
+    dragOffsetPx: Float,
+    dragThresholdPx: Float,
+    pageWidthPx: Float,
+): Float {
+    if (pageWidthPx <= 0f) {
+        return 0f
+    }
+    return when {
+        dragOffsetPx < -dragThresholdPx -> -pageWidthPx
+        dragOffsetPx > dragThresholdPx -> pageWidthPx
+        else -> 0f
+    }
+}
+
+private fun Int.floorMod(modulus: Int): Int = ((this % modulus) + modulus) % modulus
 
 @Composable
 private fun RecommendationPage(

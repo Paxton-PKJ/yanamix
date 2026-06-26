@@ -13,6 +13,7 @@ Stage 8 当前有效计划是：在 `docs/architecture/01-navigation-map.md` 已
 
 如果后续为了 adaptive 体验确需改变导航契约，必须先更新 `docs/architecture/01-navigation-map.md`，并按影响范围判断是否需要 ADR；在文档完成前，不把该类变更混入普通 UI 重构任务。
 
+<!-- v1.74: 媒体库顶部推荐区域拖拽切换改为实时跟手。 -->
 <!-- v1.73: 继续观看 episode 进入同一剧集详情页，并指定目标集用于播放按钮、进度和选轨。 -->
 <!-- v1.72: 继续观看卡片改用详情页集横版卡片，剩余时长显示在右下角。 -->
 <!-- v1.71: 媒体库分类行下方新增服务器继续观看行，见 ADR-0027。 -->
@@ -74,6 +75,9 @@ Stage 8 当前有效计划是：在 `docs/architecture/01-navigation-map.md` 已
 
 <!-- v1.73: 继续观看详情入口目标集。 -->
 继续观看 episode 卡片进入与普通剧集媒体卡片相同的 Details 页面：使用 `seriesRef` 作为 `DetailsRoute.mediaRef`，并通过可选 `DetailsRoute.playbackTargetRef` 传入被点击的 episode ref。详情页优先用该目标集决定默认季、播放按钮文案/进度和轨道预览；详情页选轨写入当前播放目标 ref，保证点播放时读取的是该集内容。继续观看 movie 卡片仍直接进入 movie 详情。该变更不新增页面、不改变顶层目的地、不改变 Player 路由语义；中变更记录见 ADR-0027 与 ADR-0023 修订。
+
+<!-- v1.74: 推荐区域拖拽跟手。 -->
+媒体库顶部推荐区域拖拽切换必须在拖拽过程中实时移动当前页和相邻页，不再只在松手超过阈值后触发 `AnimatedContent` 切页动画。拖拽跨过整页宽度时当前推荐索引实时推进，并保留余下拖拽位移继续跟随指针；松手后沿用既有 60dp 切页阈值决定吸附到相邻页或回弹到当前页。该变更只调整 `feature:library` 推荐区域 UI 交互，不新增用户可见文本，不改变媒体点击导航契约或数据契约。
 
 完成后应满足：
 
@@ -1887,6 +1891,29 @@ $env:PATH = "$env:JAVA_HOME\bin;$env:PATH"
 - server screen：`shared/feature/server-management/src/commonMain/kotlin/me/paxton/yanamix/feature/servermanagement/ServerManagementScreen.kt`
 - Stage Plan：`docs/stages/stage-8-ui-navigation-plan.md`
 
+<!-- v1.74: 记录媒体库顶部推荐区域拖拽跟手修正。 -->
+##### v1.74（2026-06-26）
+
+状态：媒体库顶部推荐区域拖拽切换已改为实时跟手。本次为小变更，只调整 `feature:library` 推荐区域 UI 交互；不新增用户可见文本，不改变媒体点击进入详情页的导航契约，不改变推荐数据来源或媒体数据契约。
+
+已完成范围：
+
+- `RecommendationPager` 移除释放后才执行的 `AnimatedContent` 切页呈现，改为在拖拽过程中同时渲染当前页与相邻页并按 `dragOffsetPx` 实时位移。
+- 拖拽跨过整页宽度时实时推进当前推荐索引，并保留剩余拖拽距离继续跟随指针，避免页面在整页宽度处停住。
+- 松手吸附继续沿用既有 60dp 切页阈值；小于阈值回弹，大于阈值吸附到相邻推荐页。
+- 新增 commonTest 覆盖轻微左右拖动的即时位移、跨整页拖动后的索引推进与余量保留、既有阈值吸附规则。
+- 本次未新增固定超时、重试上限、文本截断、静默回退或隐藏降级。
+
+验证：
+
+- `.\gradlew.bat :shared:feature:library:allTests --rerun-tasks`：BUILD SUCCESSFUL。
+- `.\gradlew.bat :app:android-mobile:compileDebugKotlin :app:android-tv:compileDebugKotlin :app:desktop:compileKotlin`：BUILD SUCCESSFUL。
+
+证据：
+
+- library screen：`shared/feature/library/src/commonMain/kotlin/me/paxton/yanamix/feature/library/LibraryScreen.kt`
+- library test：`shared/feature/library/src/commonTest/kotlin/me/paxton/yanamix/feature/library/LibraryRecommendationPagerDragTest.kt`
+
 <!-- v1.73: 记录继续观看详情入口目标集修正。 -->
 ##### v1.73（2026-06-26）
 
@@ -2255,6 +2282,7 @@ $env:PATH = "${env:JAVA_HOME}\bin;$env:PATH"
 
 | Date | Version | Change | Reason |
 |---|---|---|---|
+| 2026-06-26 | v1.74 | 媒体库顶部推荐区域拖拽切换改为实时跟手，拖拽中同步位移当前页和相邻页，并覆盖拖拽位移计算测试 | 用户要求媒体库页面顶部推荐区域的拖拽切换功能能完全跟手；原实现只累计拖拽距离并在松手超过阈值后用 `AnimatedContent` 切页，拖拽过程中页面不随指针移动 |
 | 2026-06-26 | v1.73 | 继续观看 episode 进入同一剧集详情页并指定目标集，详情页播放按钮、进度和选轨跟随该集；同步调整继续观看卡片剩余时长和标题样式 | 用户要求继续观看入口与普通媒体卡片进入同一媒体详情页，播放按钮和选轨对应继续观看集，同时要求剩余时长文本放大、背景跟随主题、主副标题居中；见 ADR-0027 与 ADR-0023 修订 |
 | 2026-06-26 | v1.72 | 继续观看卡片改用媒体详情页集的横版卡片形态，并将剩余时长显示到横图右下角 | 用户要求剩余时长在卡片右下角显示，展示卡片改用媒体详情页的集横版卡片；该变更只调整继续观看行 UI 呈现，不改数据契约 |
 | 2026-06-26 | v1.71 | 媒体库分类行下方新增服务器继续观看行，卡片展示观看进度、剩余时长和 episode 剧名/季集号信息 | 用户要求媒体库页面在分类展示行下方、媒体库类型展示上方增加从服务器获取的观看记录行；该变更影响 domain / datasource / data / feature 展示契约，见 ADR-0027 |
