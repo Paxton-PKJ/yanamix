@@ -3,11 +3,13 @@ package me.paxton.yanamix.ui.foundation.component
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyGridScope
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.Dp
@@ -32,12 +34,14 @@ fun YanamixList(
 @Composable
 fun YanamixMediaRail(
     modifier: Modifier = Modifier,
+    state: LazyListState = rememberLazyListState(),
     contentPadding: PaddingValues = PaddingValues(horizontal = spacingL),
     horizontalArrangement: Arrangement.Horizontal = Arrangement.spacedBy(spacingS),
     content: LazyListScope.() -> Unit,
 ) {
     LazyRow(
         modifier = modifier,
+        state = state,
         contentPadding = contentPadding,
         horizontalArrangement = horizontalArrangement,
         content = content,

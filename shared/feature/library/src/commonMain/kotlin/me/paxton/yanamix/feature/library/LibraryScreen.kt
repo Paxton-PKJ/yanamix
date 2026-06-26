@@ -28,6 +28,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -37,12 +39,15 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.blur
@@ -63,6 +68,7 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import kotlin.math.roundToInt
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import me.paxton.yanamix.domain.id.MediaRef
 import me.paxton.yanamix.domain.media.LibrarySummary
@@ -665,12 +671,21 @@ private fun WatchHistoryRow(
     onWatchHistoryClick: (MediaRef, MediaRef?) -> Unit,
     contentPadding: PaddingValues,
 ) {
+    val railState = rememberLazyListState()
+    val imageLoadKeys = rememberVisibleRailImageLoadKeys(
+        items = items,
+        state = railState,
+        keyOf = { it.ref.mediaId.value },
+    )
+
     YanamixMediaRail(
+        state = railState,
         contentPadding = contentPadding,
         horizontalArrangement = Arrangement.spacedBy(spacingM),
     ) {
         items(items.size, key = { items[it].ref.mediaId.value }) { index ->
             val media = items[index]
+            val imageLoadKey = media.ref.mediaId.value
             val display = media.toWatchHistoryCardDisplay()
             val navigation = media.toWatchHistoryNavigation()
             YanamixActionSurface(
@@ -679,7 +694,11 @@ private fun WatchHistoryRow(
                 color = MaterialTheme.colorScheme.surface,
                 contentPadding = PaddingValues(0.dp),
             ) {
-                WatchHistoryLandscapeCard(media = media, display = display)
+                WatchHistoryLandscapeCard(
+                    media = media,
+                    display = display,
+                    loadImage = imageLoadKey in imageLoadKeys,
+                )
             }
         }
     }
@@ -689,6 +708,7 @@ private fun WatchHistoryRow(
 private fun WatchHistoryLandscapeCard(
     media: MediaItem,
     display: WatchHistoryCardDisplay,
+    loadImage: Boolean = true,
 ) {
     val imageUrl = media.images.firstOrNull { it.kind == MediaImageKind.Primary }?.url
         ?: media.images.firstOrNull { it.kind == MediaImageKind.Thumbnail }?.url
@@ -704,7 +724,7 @@ private fun WatchHistoryLandscapeCard(
                 .clip(MaterialTheme.shapes.medium)
                 .background(MaterialTheme.colorScheme.surfaceVariant),
         ) {
-            if (imageUrl != null) {
+            if (imageUrl != null && loadImage) {
                 AsyncMediaImage(
                     url = imageUrl,
                     contentDescription = display.title,
@@ -777,12 +797,21 @@ private fun MediaRow(
         return
     }
 
+    val railState = rememberLazyListState()
+    val imageLoadKeys = rememberVisibleRailImageLoadKeys(
+        items = items,
+        state = railState,
+        keyOf = { it.ref.mediaId.value },
+    )
+
     YanamixMediaRail(
+        state = railState,
         contentPadding = contentPadding,
         horizontalArrangement = Arrangement.spacedBy(spacingS),
     ) {
         items(items.size, key = { items[it].ref.mediaId.value }) { index ->
             val media = items[index]
+            val imageLoadKey = media.ref.mediaId.value
             YanamixActionSurface(
                 onClick = { onMediaClick(media.ref) },
                 contentDescription = media.title,
@@ -793,6 +822,7 @@ private fun MediaRow(
                     images = media.images,
                     title = media.title,
                     subtitle = media.formattedSubtitle(),
+                    loadImage = imageLoadKey in imageLoadKeys,
                 )
             }
         }
@@ -805,12 +835,21 @@ private fun CategoryRail(
     onLibraryClick: (LibrarySummary) -> Unit,
     contentPadding: PaddingValues,
 ) {
+    val railState = rememberLazyListState()
+    val imageLoadKeys = rememberVisibleRailImageLoadKeys(
+        items = sections,
+        state = railState,
+        keyOf = { it.library.id.value },
+    )
+
     YanamixMediaRail(
+        state = railState,
         contentPadding = contentPadding,
         horizontalArrangement = Arrangement.spacedBy(spacingS),
     ) {
         items(sections.size, key = { sections[it].library.id.value }) { index ->
             val library = sections[index].library
+            val imageLoadKey = library.id.value
             val imageUrl = library.images.firstOrNull { it.kind == MediaImageKind.Primary }?.url
                 ?: library.images.firstOrNull()?.url
             YanamixActionSurface(
@@ -831,7 +870,7 @@ private fun CategoryRail(
                             .background(MaterialTheme.colorScheme.surfaceVariant),
                         contentAlignment = Alignment.Center,
                     ) {
-                        if (imageUrl != null) {
+                        if (imageUrl != null && imageLoadKey in imageLoadKeys) {
                             AsyncMediaImage(
                                 url = imageUrl,
                                 contentDescription = library.name,
@@ -854,6 +893,49 @@ private fun CategoryRail(
             }
         }
     }
+}
+
+@Composable
+private fun <T> rememberVisibleRailImageLoadKeys(
+    items: List<T>,
+    state: LazyListState,
+    keyOf: (T) -> String,
+): List<String> {
+    val loadedKeys = remember(items) { mutableStateListOf<String>() }
+
+    LaunchedEffect(items, state) {
+        snapshotFlow {
+            state.layoutInfo.visibleItemsInfo.mapNotNull { visibleItem ->
+                items.getOrNull(visibleItem.index)?.let(keyOf)
+            }
+        }
+            .distinctUntilChanged()
+            .collect { visibleKeys ->
+                val nextKeys = appendVisibleImageLoadKeys(
+                    loadedKeys = loadedKeys,
+                    visibleKeys = visibleKeys,
+                )
+                if (nextKeys.size != loadedKeys.size) {
+                    loadedKeys.clear()
+                    loadedKeys.addAll(nextKeys)
+                }
+            }
+    }
+
+    return loadedKeys
+}
+
+internal fun <T> appendVisibleImageLoadKeys(
+    loadedKeys: List<T>,
+    visibleKeys: List<T>,
+): List<T> {
+    val nextKeys = loadedKeys.toMutableList()
+    visibleKeys.forEach { key ->
+        if (key !in nextKeys) {
+            nextKeys += key
+        }
+    }
+    return nextKeys
 }
 
 private fun MediaItem.formattedSubtitle(): String {

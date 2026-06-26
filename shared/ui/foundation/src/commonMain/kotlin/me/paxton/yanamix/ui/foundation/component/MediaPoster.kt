@@ -35,6 +35,7 @@ fun MediaPoster(
     modifier: Modifier = Modifier,
     width: Dp = posterWidth,
     height: Dp = posterHeight,
+    loadImage: Boolean = true,
 ) {
     val posterUrl = images
         .firstOrNull { it.kind == MediaImageKind.Primary }
@@ -52,7 +53,7 @@ fun MediaPoster(
                 .background(MaterialTheme.colorScheme.surfaceVariant),
             contentAlignment = Alignment.Center,
         ) {
-            if (posterUrl != null) {
+            if (posterUrl != null && loadImage) {
                 AsyncMediaImage(
                     url = posterUrl,
                     contentDescription = title,

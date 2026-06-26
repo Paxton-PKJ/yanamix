@@ -13,6 +13,7 @@ Stage 8 当前有效计划是：在 `docs/architecture/01-navigation-map.md` 已
 
 如果后续为了 adaptive 体验确需改变导航契约，必须先更新 `docs/architecture/01-navigation-map.md`，并按影响范围判断是否需要 ADR；在文档完成前，不把该类变更混入普通 UI 重构任务。
 
+<!-- v1.76: 媒体库横排图片加载按当前窗口可见顺序触发。 -->
 <!-- v1.75: 服务器未设置自定义图标时按类型显示应用内置默认图标，并修复图标选择网格重复 key。 -->
 <!-- v1.74: 媒体库顶部推荐区域拖拽切换改为实时跟手。 -->
 <!-- v1.73: 继续观看 episode 进入同一剧集详情页，并指定目标集用于播放按钮、进度和选轨。 -->
@@ -46,6 +47,9 @@ Stage 8 当前有效计划是：在 `docs/architecture/01-navigation-map.md` 已
 
 <!-- v1.75: 服务器默认图标与图标网格重复项 key。 -->
 服务器管理页服务器未设置自定义图标时，按 `ServerType` 显示应用内置默认图标；当前只提供 Emby 默认图标。默认图标不属于导入图标包、不写入图标包缓存，也不填充 `ServerProfile.customIcon`，仅作为服务器卡片 UI 派生展示；用户设置自定义图标后仍优先显示自定义图标。图标管理页图标网格 key 在 v1.69 的 pack id / name / remote URL 基础上，还必须能区分同一图标包中完全重复的图标项；当图标包元数据没有更强唯一身份时，可把当前可见图标列表位置纳入 LazyGrid UI key，但不得改变图标包元数据或服务器自定义图标持久化格式。
+
+<!-- v1.76: 媒体库图片加载顺序。 -->
+媒体库页面横向媒体行、继续观看行和媒体库分类行的图片加载按当前窗口可见项顺序触发，行为与图标管理页按 LazyGrid 可见项优先缓存一致：先布局卡片和文字，再根据 `LazyListState.layoutInfo.visibleItemsInfo` 将当前可见卡片加入图片加载队列；窗口宽度变化、横向滚动或可见项集合变化时，新进入可见区域的图片按当前可见顺序继续加入。该变更只调整 `feature:library` 图片请求触发时机，不新增用户可见文本，不改变媒体数据来源、媒体点击导航契约或图片缓存契约。
 
 <!-- v1.60: 补充服务器卡片图标展示方式。 -->
 服务器管理页右上角选项提供服务器卡片自定义图标展示方式切换：左侧图标模式直接在服务器卡片左侧显示已配置图标；已废弃 / Superseded：背景图标模式将已配置图标放在卡片左下角。当前有效方案：背景图标模式将已配置图标按低透明度、提亮处理后放在卡片右下角，图标区域贴住卡片右边缘和下边缘并裁切为水印式图形。右上角菜单只显示一个与当前模式相反的切换选项：当前为左侧图标时显示切换为背景图标，当前为背景图标时显示切换为左侧图标；切换后的显示模式通过既有 `SettingsStore` 保存，下一次应用启动继续使用用户上次选择。该切换只影响服务器管理页卡片视觉，不改变服务器自定义图标保存格式、图标包缓存语义或导航契约。
@@ -1895,6 +1899,32 @@ $env:PATH = "$env:JAVA_HOME\bin;$env:PATH"
 - server screen：`shared/feature/server-management/src/commonMain/kotlin/me/paxton/yanamix/feature/servermanagement/ServerManagementScreen.kt`
 - Stage Plan：`docs/stages/stage-8-ui-navigation-plan.md`
 
+<!-- v1.76: 记录媒体库横排图片可见顺序加载。 -->
+##### v1.76（2026-06-26）
+
+状态：媒体库页面横向媒体行、继续观看行和媒体库分类行已改为按当前窗口可见项顺序触发图片加载。本次为小变更，只调整 `feature:library` 图片请求触发时机和 foundation 媒体卡片的图片加载开关；不新增用户可见文本，不改变媒体数据来源、图片缓存契约、媒体点击导航契约或顶层目的地。
+
+已完成范围：
+
+- `YanamixMediaRail` 暴露 `LazyListState` 参数，允许业务行读取当前横向可见项。
+- `WatchHistoryRow`、`MediaRow`、`CategoryRail` 分别持有横向列表 state，并通过 `layoutInfo.visibleItemsInfo` 按当前可见顺序加入图片加载队列。
+- 非可见项仍正常渲染卡片尺寸、背景和标题文本，但暂不创建 `AsyncMediaImage`，避免不可见图片抢占当前窗口可见图片加载。
+- `MediaPoster` 增加默认开启的 `loadImage` 参数，既有调用保持原行为；媒体库页面按可见加载队列决定是否传入图片加载。
+- 新增 commonTest 覆盖可见项按顺序追加、窗口扩大时追加新增可见项、可见顺序变化时不重复加入已加载项。
+- 本次未新增固定超时、重试上限、条数上限、文本截断、静默回退或隐藏降级。
+
+验证：
+
+- `.\gradlew.bat :shared:feature:library:allTests --rerun-tasks`：BUILD SUCCESSFUL。
+- `.\gradlew.bat :app:android-mobile:compileDebugKotlin :app:android-tv:compileDebugKotlin :app:desktop:compileKotlin`：BUILD SUCCESSFUL。
+
+证据：
+
+- library screen：`shared/feature/library/src/commonMain/kotlin/me/paxton/yanamix/feature/library/LibraryScreen.kt`
+- library test：`shared/feature/library/src/commonTest/kotlin/me/paxton/yanamix/feature/library/LibraryVisibleImageLoadOrderTest.kt`
+- foundation lazy rail：`shared/ui/foundation/src/commonMain/kotlin/me/paxton/yanamix/ui/foundation/component/YanamixLazy.kt`
+- media poster：`shared/ui/foundation/src/commonMain/kotlin/me/paxton/yanamix/ui/foundation/component/MediaPoster.kt`
+
 <!-- v1.75: 记录服务器类型默认图标与图标选择重复 key 修正。 -->
 ##### v1.75（2026-06-26）
 
@@ -2314,6 +2344,7 @@ $env:PATH = "${env:JAVA_HOME}\bin;$env:PATH"
 
 | Date | Version | Change | Reason |
 |---|---|---|---|
+| 2026-06-26 | v1.76 | 媒体库横向媒体行、继续观看行和媒体库分类行的图片加载改为按当前窗口可见项顺序触发，窗口尺寸或可见项变化时继续追加新可见图片 | 用户要求媒体库页面加载图片的顺序逻辑和图标管理页面的图标图片加载逻辑一样，跟随窗口修改加载顺序 |
 | 2026-06-26 | v1.75 | 服务器未设置自定义图标时按类型显示应用内置默认图标，当前覆盖 Emby；图标管理网格 key 补充列表位置以区分同包完全重复图标项 | 用户要求未设置图标时按服务器类型显示本地默认图标且与图标包文件/缓存区分；同时反馈为服务器设置图标时同包重复 Emby 图标触发 LazyGrid duplicate key 崩溃 |
 | 2026-06-26 | v1.74 | 媒体库顶部推荐区域拖拽切换改为实时跟手，拖拽中同步位移当前页和相邻页，并覆盖拖拽位移计算测试 | 用户要求媒体库页面顶部推荐区域的拖拽切换功能能完全跟手；原实现只累计拖拽距离并在松手超过阈值后用 `AnimatedContent` 切页，拖拽过程中页面不随指针移动 |
 | 2026-06-26 | v1.73 | 继续观看 episode 进入同一剧集详情页并指定目标集，详情页播放按钮、进度和选轨跟随该集；同步调整继续观看卡片剩余时长和标题样式 | 用户要求继续观看入口与普通媒体卡片进入同一媒体详情页，播放按钮和选轨对应继续观看集，同时要求剩余时长文本放大、背景跟随主题、主副标题居中；见 ADR-0027 与 ADR-0023 修订 |
