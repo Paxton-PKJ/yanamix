@@ -13,6 +13,7 @@ Stage 8 当前有效计划是：在 `docs/architecture/01-navigation-map.md` 已
 
 如果后续为了 adaptive 体验确需改变导航契约，必须先更新 `docs/architecture/01-navigation-map.md`，并按影响范围判断是否需要 ADR；在文档完成前，不把该类变更混入普通 UI 重构任务。
 
+<!-- v1.70: 优化服务器卡片拖拽重排判定，减少抖动和大偏移需求。 -->
 <!-- v1.69: 修复图标管理页同名图标 LazyGrid key 冲突。 -->
 <!-- v1.68: 修复服务器卡片拖拽松手归位闪现，改为回归动画。 -->
 <!-- v1.67: 增强服务器卡片长按进入拖拽态的提示动画。 -->
@@ -51,7 +52,7 @@ Stage 8 当前有效计划是：在 `docs/architecture/01-navigation-map.md` 已
 服务器管理页服务器卡片在左侧图标模式和背景图标模式下均支持长按拖拽调整顺序；列表布局和网格布局共享同一服务器顺序，拖拽完成后的顺序写回服务器列表持久化存储，下一次应用启动或重新读取服务器列表时继续使用用户调整后的顺序。该交互只改变服务器列表排序，不改变 `ServerProfile` 字段、服务器自定义图标保存格式、图标包缓存语义或导航契约。
 
 <!-- v1.65: 补充拖拽态视觉反馈与实时预览重排。 -->
-服务器卡片进入长按拖拽态后应略微放大，作为进入拖拽状态的视觉提示；拖拽过程中卡片跨过最近目标卡片中心时，列表 / 网格立即在本地预览新的卡片顺序并让其他卡片实时让位。拖拽松手后只提交最终顺序并执行一次持久化写入，避免拖动过程中反复写设置存储。该变更只调整服务器管理页拖拽视觉和拖拽中本地预览排序，不改变服务器顺序持久化契约。
+服务器卡片进入长按拖拽态后应略微放大，作为进入拖拽状态的视觉提示；已废弃 / Superseded：拖拽过程中卡片跨过最近目标卡片中心时，列表 / 网格立即在本地预览新的卡片顺序并让其他卡片实时让位。当前有效方案见 v1.70。拖拽松手后只提交最终顺序并执行一次持久化写入，避免拖动过程中反复写设置存储。该变更只调整服务器管理页拖拽视觉和拖拽中本地预览排序，不改变服务器顺序持久化契约。
 
 <!-- v1.66: 修复列表拖拽可见范围。 -->
 列表视图的拖拽承载区域必须填满服务器管理页剩余内容区域，避免服务器数量较少时 `LazyColumn` 只包住已有卡片高度，导致拖拽卡片移动到当前页面空白区域后被列表自身边界裁剪不可见。该修复只调整列表视图容器尺寸，不改变排序提交时机、服务器顺序持久化契约或网格视图行为。
@@ -61,6 +62,9 @@ Stage 8 当前有效计划是：在 `docs/architecture/01-navigation-map.md` 已
 
 <!-- v1.68: 修复拖拽松手归位闪现。 -->
 服务器卡片拖拽松手后不应瞬间清除拖拽位移导致卡片闪现归位，而应从松手位置通过位移动画回到最终卡片槽位；拖拽过程中仍必须即时跟随指针并实时预览重排，拖拽结束仍只提交一次最终顺序，服务器顺序持久化契约和图标展示方式保持不变。
+
+<!-- v1.70: 优化拖拽重排判定。 -->
+服务器卡片拖拽开始时记录当前可见卡片槽位快照；拖拽过程中用稳定槽位快照计算拖拽中心最近的目标槽位，并从拖拽开始时的原始服务器顺序重新生成预览顺序。列表模式下只按纵向距离选择最近槽位，网格模式下按二维距离选择最近槽位。这样拖拽越过相邻槽位中点即可触发位移，并避免其他卡片 `animateItem()` 过程中移动的 bounds 反过来导致预览顺序来回抖动。该变更只影响拖拽过程中的本地预览重排，不改变拖拽结束只提交一次最终顺序、不改变 `ServerRepository.reorderServers(serverIds)` 持久化契约、不改变服务器 profile 字段或导航契约。
 
 完成后应满足：
 
@@ -1874,6 +1878,33 @@ $env:PATH = "$env:JAVA_HOME\bin;$env:PATH"
 - server screen：`shared/feature/server-management/src/commonMain/kotlin/me/paxton/yanamix/feature/servermanagement/ServerManagementScreen.kt`
 - Stage Plan：`docs/stages/stage-8-ui-navigation-plan.md`
 
+<!-- v1.70: 记录服务器卡片拖拽重排稳定性优化。 -->
+##### v1.70（2026-06-26）
+
+状态：服务器卡片拖拽过程中其他卡片反复抖动、以及需要较大偏移才触发换位的问题已修复。本次为小变更，只调整服务器管理页拖拽过程中的本地预览重排算法，不改变拖拽结束提交时机、`ServerRepository.reorderServers(serverIds)` 持久化契约、服务器 profile 字段、图标包语义或导航契约。
+
+已完成范围：
+
+- 拖拽开始时记录当前卡片槽位快照，后续重排目标基于该稳定快照计算，不再使用 `animateItem()` 过程中不断变化的其他卡片 bounds 参与反复判定。
+- 每次拖拽更新都从拖拽开始时的原始服务器顺序重新生成预览顺序，拖回起始槽位时可恢复初始预览顺序，避免增量移动带来的来回抖动。
+- 重排目标从“跨过目标卡片中心”改为“当前拖拽中心最近的稳定槽位”：列表模式按纵向距离，网格模式按二维距离；相邻槽位中点即为自然换位边界。
+- 新增 `ServerManagementDragReorderTest.listDragMovesToNextSlotAfterCrossingSlotMidpoint`，覆盖列表拖拽越过相邻槽位中点即可换位。
+- 本次未新增无依据的固定超时、长度上限、条数上限、重试上限、截断、降级或静默回退逻辑；最近槽位判定只使用现有卡片几何位置。
+
+验证：
+
+- Windows Gradle 命令：
+  ```powershell
+  .\gradlew.bat :shared:feature:server-management:allTests --rerun-tasks
+  ```
+- 结果：先以旧判定确认新增测试失败，再修复后同一命令 `BUILD SUCCESSFUL`。
+
+证据：
+
+- server screen：`shared/feature/server-management/src/commonMain/kotlin/me/paxton/yanamix/feature/servermanagement/ServerManagementScreen.kt`
+- regression test：`shared/feature/server-management/src/commonTest/kotlin/me/paxton/yanamix/feature/servermanagement/ServerManagementDragReorderTest.kt`
+- fix report：`docs/fix-reports/stage-8-server-card-drag-reorder-stability.md`
+
 <!-- v1.69: 记录图标管理页同名图标 LazyGrid key 修复。 -->
 ##### v1.69（2026-06-26）
 
@@ -2135,6 +2166,7 @@ $env:PATH = "${env:JAVA_HOME}\bin;$env:PATH"
 
 | Date | Version | Change | Reason |
 |---|---|---|---|
+| 2026-06-26 | v1.70 | 优化服务器卡片拖拽重排判定，减少其他卡片抖动和大偏移需求 | 用户反馈服务器管理页卡片拖拽不顺手，拖拽时其他卡片会反复抖动或需要很大偏移才使其他卡片位移；根因为重排判定依赖动画中的实时 bounds 且需跨过目标卡片中心，本次改为基于拖拽开始时稳定槽位快照选择最近槽位 |
 | 2026-06-26 | v1.69 | 修复图标管理页同名图标 LazyGrid key 冲突 | 用户反馈添加图标包后若两个图标包存在同名图标会触发 `Key "Emby" was already used`；根因为图标网格 item key 只使用图标名，本次改为包含图标包 id、图标名和远程图片 URL |
 | 2026-06-26 | v1.68 | 修复服务器卡片拖拽松手归位闪现，改为回归动画 | 用户反馈拖拽松手时归位不应闪现，而应有回归动画过程；该变更只调整服务器管理页拖拽释放视觉反馈，不改变排序或持久化契约 |
 | 2026-06-26 | v1.67 | 增强服务器卡片长按进入拖拽态的提示动画 | 用户反馈长按进入拖拽状态的提示动画还应更明显；该变更只调整服务器管理页拖拽视觉反馈，不改变排序或持久化契约 |

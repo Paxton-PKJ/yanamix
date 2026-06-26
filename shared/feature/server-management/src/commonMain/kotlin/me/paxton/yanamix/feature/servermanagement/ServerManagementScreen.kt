@@ -179,6 +179,7 @@ private fun ServerListContent(
     var orderedServers by remember { mutableStateOf(servers) }
     var draggingServerId by remember { mutableStateOf<ServerId?>(null) }
     var dragInitialServers by remember { mutableStateOf<List<ServerProfile>?>(null) }
+    var dragInitialCardBounds by remember { mutableStateOf<Map<ServerId, Rect>>(emptyMap()) }
     var dragVisualCenter by remember { mutableStateOf<Offset?>(null) }
     val cardBounds = remember { mutableStateMapOf<ServerId, Rect>() }
 
@@ -191,24 +192,29 @@ private fun ServerListContent(
     fun resetDrag() {
         draggingServerId = null
         dragInitialServers = null
+        dragInitialCardBounds = emptyMap()
         dragVisualCenter = null
     }
 
     fun updateDrag(delta: Offset) {
         val draggedId = draggingServerId ?: return
+        val initialServers = dragInitialServers ?: orderedServers
         val currentCenter = dragVisualCenter ?: cardBounds[draggedId]?.center ?: return
         val nextCenter = currentCenter + delta
         dragVisualCenter = nextCenter
-        val fromIndex = orderedServers.indexOfFirst { it.id == draggedId }
+        val fromIndex = initialServers.indexOfFirst { it.id == draggedId }
         val targetIndex = reorderTargetIndexForDrag(
             displayMode = displayMode,
-            servers = orderedServers,
+            servers = initialServers,
             draggedId = draggedId,
-            itemBounds = cardBounds,
+            itemBounds = dragInitialCardBounds.ifEmpty { cardBounds },
             draggedCenter = nextCenter,
         )
-        if (fromIndex >= 0 && targetIndex != null && fromIndex != targetIndex) {
-            orderedServers = orderedServers.moved(fromIndex, targetIndex)
+        if (fromIndex >= 0 && targetIndex != null) {
+            val nextServers = initialServers.moved(fromIndex, targetIndex)
+            if (orderedServers.map { it.id } != nextServers.map { it.id }) {
+                orderedServers = nextServers
+            }
         }
     }
 
@@ -320,6 +326,9 @@ private fun ServerListContent(
                                             cardBounds[server.id]?.let { bounds ->
                                                 draggingServerId = server.id
                                                 dragInitialServers = orderedServers
+                                                dragInitialCardBounds = orderedServers.mapNotNull { currentServer ->
+                                                    cardBounds[currentServer.id]?.let { currentServer.id to it }
+                                                }.toMap()
                                                 dragVisualCenter = bounds.center
                                             }
                                         },
@@ -389,6 +398,9 @@ private fun ServerListContent(
                                             cardBounds[server.id]?.let { bounds ->
                                                 draggingServerId = server.id
                                                 dragInitialServers = orderedServers
+                                                dragInitialCardBounds = orderedServers.mapNotNull { currentServer ->
+                                                    cardBounds[currentServer.id]?.let { currentServer.id to it }
+                                                }.toMap()
                                                 dragVisualCenter = bounds.center
                                             }
                                         },
@@ -740,7 +752,7 @@ private fun Modifier.serverCardReorderModifier(
         )
     }
 
-private fun reorderTargetIndexForDrag(
+internal fun reorderTargetIndexForDrag(
     displayMode: ServerDisplayMode,
     servers: List<ServerProfile>,
     draggedId: ServerId,
@@ -752,41 +764,23 @@ private fun reorderTargetIndexForDrag(
         return null
     }
     return servers.mapIndexedNotNull { index, server ->
-        if (server.id == draggedId || index == fromIndex) {
-            null
-        } else {
-            val bounds = itemBounds[server.id] ?: return@mapIndexedNotNull null
-            if (hasCrossedReorderTarget(displayMode, fromIndex, index, draggedCenter, bounds)) {
-                index to distanceSquared(draggedCenter, bounds.center)
-            } else {
-                null
-            }
-        }
+        val bounds = itemBounds[server.id] ?: return@mapIndexedNotNull null
+        index to reorderDistanceSquared(displayMode, draggedCenter, bounds.center)
     }.minByOrNull { it.second }?.first
 }
 
-private fun hasCrossedReorderTarget(
+private fun reorderDistanceSquared(
     displayMode: ServerDisplayMode,
-    fromIndex: Int,
-    targetIndex: Int,
     draggedCenter: Offset,
-    targetBounds: Rect,
-): Boolean {
-    val targetCenter = targetBounds.center
-    return if (targetIndex > fromIndex) {
-        when (displayMode) {
-            ServerDisplayMode.List -> draggedCenter.y > targetCenter.y
-            ServerDisplayMode.Grid -> draggedCenter.y > targetCenter.y ||
-                (draggedCenter.y in targetBounds.top..targetBounds.bottom && draggedCenter.x > targetCenter.x)
+    targetCenter: Offset,
+): Float =
+    when (displayMode) {
+        ServerDisplayMode.List -> {
+            val dy = draggedCenter.y - targetCenter.y
+            dy * dy
         }
-    } else {
-        when (displayMode) {
-            ServerDisplayMode.List -> draggedCenter.y < targetCenter.y
-            ServerDisplayMode.Grid -> draggedCenter.y < targetCenter.y ||
-                (draggedCenter.y in targetBounds.top..targetBounds.bottom && draggedCenter.x < targetCenter.x)
-        }
+        ServerDisplayMode.Grid -> distanceSquared(draggedCenter, targetCenter)
     }
-}
 
 private fun distanceSquared(first: Offset, second: Offset): Float {
     val dx = first.x - second.x
