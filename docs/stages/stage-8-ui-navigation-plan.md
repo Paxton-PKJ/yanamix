@@ -13,6 +13,7 @@ Stage 8 当前有效计划是：在 `docs/architecture/01-navigation-map.md` 已
 
 如果后续为了 adaptive 体验确需改变导航契约，必须先更新 `docs/architecture/01-navigation-map.md`，并按影响范围判断是否需要 ADR；在文档完成前，不把该类变更混入普通 UI 重构任务。
 
+<!-- v1.69: 修复图标管理页同名图标 LazyGrid key 冲突。 -->
 <!-- v1.68: 修复服务器卡片拖拽松手归位闪现，改为回归动画。 -->
 <!-- v1.67: 增强服务器卡片长按进入拖拽态的提示动画。 -->
 <!-- v1.66: 修复列表视图拖拽卡片移出已有卡片覆盖范围后不可见。 -->
@@ -33,6 +34,9 @@ Stage 8 当前有效计划是：在 `docs/architecture/01-navigation-map.md` 已
 
 <!-- v1.59: 调整图标管理展示视觉。 -->
 图标管理页当前视觉要求：图标卡片为小型纵向卡片，图标统一放在正方形区域内渲染；非正方形图标保持原比例等比缩放，不裁剪；图标包标签条使用横向滚动的下划线式标签，选中项以主色文字和底部指示条表达。
+
+<!-- v1.69: 修复图标卡片 key 身份。 -->
+图标管理页图标网格的 LazyGrid item key 必须包含图标包身份，不能只使用图标名称；不同图标包允许存在同名图标，图标卡片 key 以图标包 id、图标名和远程图片 URL 组成，避免导入或切换到同名图标时触发 Compose duplicate key 崩溃。该修复只影响 UI 列表 item 身份，不改变图标包导入、缓存、选择、服务器自定义图标持久化格式或导航契约。
 
 <!-- v1.60: 补充服务器卡片图标展示方式。 -->
 服务器管理页右上角选项提供服务器卡片自定义图标展示方式切换：左侧图标模式直接在服务器卡片左侧显示已配置图标；已废弃 / Superseded：背景图标模式将已配置图标放在卡片左下角。当前有效方案：背景图标模式将已配置图标按低透明度、提亮处理后放在卡片右下角，图标区域贴住卡片右边缘和下边缘并裁切为水印式图形。右上角菜单只显示一个与当前模式相反的切换选项：当前为左侧图标时显示切换为背景图标，当前为背景图标时显示切换为左侧图标；切换后的显示模式通过既有 `SettingsStore` 保存，下一次应用启动继续使用用户上次选择。该切换只影响服务器管理页卡片视觉，不改变服务器自定义图标保存格式、图标包缓存语义或导航契约。
@@ -1870,6 +1874,31 @@ $env:PATH = "$env:JAVA_HOME\bin;$env:PATH"
 - server screen：`shared/feature/server-management/src/commonMain/kotlin/me/paxton/yanamix/feature/servermanagement/ServerManagementScreen.kt`
 - Stage Plan：`docs/stages/stage-8-ui-navigation-plan.md`
 
+<!-- v1.69: 记录图标管理页同名图标 LazyGrid key 修复。 -->
+##### v1.69（2026-06-26）
+
+状态：图标管理页同名图标导致 LazyGrid duplicate key 崩溃的问题已修复。本次为小变更，只调整图标卡片的 UI item key 生成方式，不改变图标包导入/更新、图标缓存、服务器图标选择、服务器 `customIcon` 持久化格式、`IconManagementRoute(mode)` 导航契约或 Stage 8 目标。
+
+已完成范围：
+
+- 图标网格 item key 从只使用 `IconPackIcon.name` 改为结构化 key：图标包 id、图标名和远程图片 URL。
+- 新增 `IconManagementScreenTest.iconGridKeyDistinguishesSameIconNameFromDifferentPacks`，覆盖两个图标包中同名 `Emby` 图标不会生成相同 key。
+- 本次未新增无依据的固定超时、长度上限、条数上限、重试上限、截断、降级或静默回退逻辑；key 组成只表达已有图标身份字段，不限制图标包数量或图标名称。
+
+验证：
+
+- Windows Gradle 命令：
+  ```powershell
+  .\gradlew.bat :shared:feature:icon-management:allTests --rerun-tasks
+  ```
+- 结果：先以旧 key 行为确认测试失败，再修复后同一命令 `BUILD SUCCESSFUL`。
+
+证据：
+
+- icon management screen：`shared/feature/icon-management/src/commonMain/kotlin/me/paxton/yanamix/feature/iconmanagement/IconManagementScreen.kt`
+- regression test：`shared/feature/icon-management/src/commonTest/kotlin/me/paxton/yanamix/feature/iconmanagement/IconManagementScreenTest.kt`
+- fix report：`docs/fix-reports/stage-8-icon-management-duplicate-icon-key.md`
+
 <!-- v1.67: 记录服务器卡片拖拽进入态提示动画增强。 -->
 ##### v1.67（2026-06-26）
 
@@ -2106,6 +2135,7 @@ $env:PATH = "${env:JAVA_HOME}\bin;$env:PATH"
 
 | Date | Version | Change | Reason |
 |---|---|---|---|
+| 2026-06-26 | v1.69 | 修复图标管理页同名图标 LazyGrid key 冲突 | 用户反馈添加图标包后若两个图标包存在同名图标会触发 `Key "Emby" was already used`；根因为图标网格 item key 只使用图标名，本次改为包含图标包 id、图标名和远程图片 URL |
 | 2026-06-26 | v1.68 | 修复服务器卡片拖拽松手归位闪现，改为回归动画 | 用户反馈拖拽松手时归位不应闪现，而应有回归动画过程；该变更只调整服务器管理页拖拽释放视觉反馈，不改变排序或持久化契约 |
 | 2026-06-26 | v1.67 | 增强服务器卡片长按进入拖拽态的提示动画 | 用户反馈长按进入拖拽状态的提示动画还应更明显；该变更只调整服务器管理页拖拽视觉反馈，不改变排序或持久化契约 |
 | 2026-06-26 | v1.66 | 修复列表视图拖拽卡片移出已有卡片覆盖范围后不可见 | 用户反馈列表视图拖动重排时卡片只能在已有卡片覆盖范围内可见；根因为列表容器未填满剩余页面导致拖拽图层被自身边界裁剪 |

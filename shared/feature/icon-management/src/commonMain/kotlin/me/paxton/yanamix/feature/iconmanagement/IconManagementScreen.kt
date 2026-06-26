@@ -252,7 +252,7 @@ private fun IconManagementContent(
                 horizontalArrangement = Arrangement.spacedBy(spacingS),
                 modifier = Modifier.fillMaxSize(),
             ) {
-                items(visibleIcons, key = { it.name }) { icon ->
+                items(visibleIcons, key = { it.iconGridKey() }) { icon ->
                     val iconClick: (() -> Unit)? = when (mode) {
                         IconManagementMode.ManageOnly -> null
                         is IconManagementMode.PickForServer -> ({ onPickIcon(icon) })
@@ -325,6 +325,18 @@ private fun IconManagementContent(
 }
 
 private fun IconPackIcon.displayImageModel(): String = localFilePath.ifBlank { remoteUrl }.toImageModel()
+
+internal fun IconPackIcon.iconGridKey(): IconPackIconGridKey = IconPackIconGridKey(
+    packId = packId.value,
+    name = name,
+    remoteUrl = remoteUrl,
+)
+
+internal data class IconPackIconGridKey(
+    val packId: String,
+    val name: String,
+    val remoteUrl: String,
+)
 
 private fun String.toImageModel(): String = when {
     startsWith("http://") || startsWith("https://") || startsWith("file://") -> this
