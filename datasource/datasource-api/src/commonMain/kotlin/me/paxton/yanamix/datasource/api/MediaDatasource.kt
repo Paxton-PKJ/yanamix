@@ -39,6 +39,12 @@ interface MediaDatasource {
 
     suspend fun latest(session: DatasourceAuthSession, query: MediaQuery): DatasourceResult<PagedResult<MediaItem>>
 
+    suspend fun watchHistory(
+        session: DatasourceAuthSession,
+        query: MediaQuery,
+    ): DatasourceResult<PagedResult<MediaItem>> =
+        DatasourceResult.Failure(DatasourceError.Unsupported("Media watch history is not supported by this datasource."))
+
     suspend fun browse(session: DatasourceAuthSession, query: MediaQuery): DatasourceResult<PagedResult<MediaItem>>
 
     suspend fun genres(session: DatasourceAuthSession, query: GenreQuery): DatasourceResult<List<Genre>>

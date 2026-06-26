@@ -248,6 +248,35 @@ internal class EmbyDatasource(
         }
     }
 
+    override suspend fun watchHistory(
+        session: DatasourceAuthSession,
+        query: MediaQuery,
+    ): DatasourceResult<PagedResult<MediaItem>> {
+        val context = authContext(session) ?: return missingTokenFailure()
+        val client = clientFactory(session.serverUrl, clientProfile, logger)
+        val result = client.send<EmbyQueryResultDto<EmbyBaseItemDto>>(
+            request = EmbyRequest.get(
+                endpoint = EmbyEndpoint.userResumeItems(session.user.id.value),
+                queryParameters = query.toEmbyResumeQueryParameters(),
+            ),
+            authContext = context,
+        )
+        return when (result) {
+            is DatasourceResult.Success -> DatasourceResult.Success(
+                PagedResult(
+                    items = result.value.items.mapNotNull { item ->
+                        item.toMediaItem(
+                            serverId = query.serverId,
+                            userId = session.user.id,
+                            imageUrlFactory = client::imageUrl,
+                        )
+                    },
+                ),
+            )
+            is DatasourceResult.Failure -> result
+        }
+    }
+
     override suspend fun browse(
         session: DatasourceAuthSession,
         query: MediaQuery,
@@ -670,6 +699,19 @@ internal class EmbyDatasource(
         add(EmbyQueryParameter("EnableImages", "true"))
         add(EmbyQueryParameter("EnableImageTypes", embyImageTypes))
         add(EmbyQueryParameter("Fields", "Overview,PrimaryImageAspectRatio,ProviderIds,ImageTags"))
+        page.limit?.let { add(EmbyQueryParameter("Limit", it.toString())) }
+    }
+
+    private fun MediaQuery.toEmbyResumeQueryParameters(): List<EmbyQueryParameter> = buildList {
+        libraryId?.let { add(EmbyQueryParameter("ParentId", it.value)) }
+        mediaTypes.toIncludeItemTypes()?.let { add(EmbyQueryParameter("IncludeItemTypes", it)) }
+        recursive?.let { add(EmbyQueryParameter("Recursive", it.toString())) }
+            ?: add(EmbyQueryParameter("Recursive", "true"))
+        add(EmbyQueryParameter("EnableUserData", "true"))
+        add(EmbyQueryParameter("EnableImages", "true"))
+        add(EmbyQueryParameter("EnableImageTypes", embyImageTypes))
+        add(EmbyQueryParameter("Fields", "Overview,PrimaryImageAspectRatio,ProviderIds,ImageTags"))
+        page.offset.takeIf { it > 0 }?.let { add(EmbyQueryParameter("StartIndex", it.toString())) }
         page.limit?.let { add(EmbyQueryParameter("Limit", it.toString())) }
     }
 

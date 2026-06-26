@@ -48,6 +48,14 @@ class RealMediaRepository(
         }
     }
 
+    override suspend fun watchHistory(query: MediaQuery): DomainResult<List<MediaItem>> = withStorageErrorMapping {
+        val session = readSession(query.serverId) ?: return@withStorageErrorMapping unauthorized(query.serverId)
+        when (val result = datasource.watchHistory(session, query)) {
+            is DatasourceResult.Success -> DomainResult.Success(result.value.items)
+            is DatasourceResult.Failure -> DomainResult.Failure(result.error.toDomainError())
+        }
+    }
+
     override suspend fun browse(query: MediaQuery): DomainResult<List<MediaItem>> = withStorageErrorMapping {
         val session = readSession(query.serverId) ?: return@withStorageErrorMapping unauthorized(query.serverId)
         when (val result = datasource.browse(session, query)) {

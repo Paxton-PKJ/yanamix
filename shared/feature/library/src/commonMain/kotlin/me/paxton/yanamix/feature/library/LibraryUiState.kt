@@ -12,6 +12,7 @@ sealed interface LibraryUiState {
     data object Loading : LibraryUiState
     data class Content(
         val latestItems: List<MediaItem>,
+        val watchHistoryItems: List<MediaItem>,
         val sections: List<LibrarySection>,
         val isRefreshing: Boolean = false,
     ) : LibraryUiState

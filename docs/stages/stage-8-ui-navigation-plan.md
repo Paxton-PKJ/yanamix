@@ -13,6 +13,7 @@ Stage 8 当前有效计划是：在 `docs/architecture/01-navigation-map.md` 已
 
 如果后续为了 adaptive 体验确需改变导航契约，必须先更新 `docs/architecture/01-navigation-map.md`，并按影响范围判断是否需要 ADR；在文档完成前，不把该类变更混入普通 UI 重构任务。
 
+<!-- v1.71: 媒体库分类行下方新增服务器继续观看行，见 ADR-0027。 -->
 <!-- v1.70: 优化服务器卡片拖拽重排判定，减少抖动和大偏移需求。 -->
 <!-- v1.69: 修复图标管理页同名图标 LazyGrid key 冲突。 -->
 <!-- v1.68: 修复服务器卡片拖拽松手归位闪现，改为回归动画。 -->
@@ -65,6 +66,9 @@ Stage 8 当前有效计划是：在 `docs/architecture/01-navigation-map.md` 已
 
 <!-- v1.70: 优化拖拽重排判定。 -->
 服务器卡片拖拽开始时记录当前可见卡片槽位快照；拖拽过程中用稳定槽位快照计算拖拽中心最近的目标槽位，并从拖拽开始时的原始服务器顺序重新生成预览顺序。列表模式下只按纵向距离选择最近槽位，网格模式下按二维距离选择最近槽位。这样拖拽越过相邻槽位中点即可触发位移，并避免其他卡片 `animateItem()` 过程中移动的 bounds 反过来导致预览顺序来回抖动。该变更只影响拖拽过程中的本地预览重排，不改变拖拽结束只提交一次最终顺序、不改变 `ServerRepository.reorderServers(serverIds)` 持久化契约、不改变服务器 profile 字段或导航契约。
+
+<!-- v1.71: 媒体库继续观看行。 -->
+媒体库页在媒体库分类展示行下方、各媒体库内容行上方新增继续观看行；数据通过 `MediaRepository.watchHistory(MediaQuery)` 从服务器读取，Emby 实现使用 `GET /Users/{UserId}/Items/Resume`。继续观看卡片复用 `MediaPoster`，并显示观看进度条与剩余时长。Episode 条目主标题显示剧名，副标题显示 `S01 · E02 集名称`；Movie 条目主标题直接显示电影名。该变更不新增 route、不改变顶层目的地、不改变 `onMediaClick(media.ref)` 路由行为，不接入 Stage 7 离线缓存；中变更记录见 ADR-0027。
 
 完成后应满足：
 
@@ -1878,6 +1882,37 @@ $env:PATH = "$env:JAVA_HOME\bin;$env:PATH"
 - server screen：`shared/feature/server-management/src/commonMain/kotlin/me/paxton/yanamix/feature/servermanagement/ServerManagementScreen.kt`
 - Stage Plan：`docs/stages/stage-8-ui-navigation-plan.md`
 
+<!-- v1.71: 记录媒体库继续观看行。 -->
+##### v1.71（2026-06-26）
+
+状态：媒体库页面继续观看行已接入。本次为中变更，影响 domain / datasource-api / data / datasource:emby / ui foundation / feature:library 的数据流与展示契约；已新增 ADR-0027，并同步 Emby 协议文档。不新增 route，不改变顶层目的地，不改变 ADR-0006 导航状态边界。
+
+已完成范围：
+
+- `MediaRepository` / `MediaDatasource` 新增 `watchHistory` 入口；Emby 实现接入 `GET /Users/{UserId}/Items/Resume`。
+- `MediaItem` additive 增加 episode 展示元数据：`seriesTitle`、`seasonNumber`、`episodeNumber`，Emby mapper 从 `SeriesName`、`ParentIndexNumber`、`IndexNumber` 映射。
+- `LibraryStateHolder` 加载服务器继续观看条目；`LibraryScreen` 在分类行下方、各媒体库内容行上方展示继续观看行。
+- `MediaPoster` additive 增加进度条和 footer 文案能力；继续观看卡片展示观看进度和剩余时长。
+- 新增 `LibraryWatchHistoryDisplayTest`、`EmbyDatasourceAuthTest.watchHistoryUsesResumeEndpointAndMapsEpisodeDisplayMetadata`，并更新 datasource / repository contract 测试。
+- 本次未新增固定超时、重试上限、文本截断、静默回退或隐藏降级；继续观看失败会显示真实错误。
+
+验证：
+
+- Windows Gradle 命令：
+  ```powershell
+  .\gradlew.bat :shared:feature:library:allTests :shared:data:allTests :datasource:datasource-api:allTests :datasource:emby:allTests --rerun-tasks
+  .\gradlew.bat :app:android-mobile:compileDebugKotlin :app:android-tv:compileDebugKotlin :app:desktop:compileKotlin
+  ```
+- 结果：均 `BUILD SUCCESSFUL`。
+- 过程记录：构建只出现既有 `kotlinx.io.IOException` deprecated warning 与 app-shell Coil experimental warning，未出现本次继续观看行相关编译或测试失败。
+
+证据：
+
+- ADR：`docs/adr/0027-stage-8-library-watch-history-row.md`
+- Emby protocol：`docs/protocols/01-emby.md`
+- library feature：`shared/feature/library/src/commonMain/kotlin/me/paxton/yanamix/feature/library`
+- Emby datasource：`datasource/emby/src/commonMain/kotlin/me/paxton/yanamix/datasource/emby`
+
 <!-- v1.70: 记录服务器卡片拖拽重排稳定性优化。 -->
 ##### v1.70（2026-06-26）
 
@@ -2166,6 +2201,7 @@ $env:PATH = "${env:JAVA_HOME}\bin;$env:PATH"
 
 | Date | Version | Change | Reason |
 |---|---|---|---|
+| 2026-06-26 | v1.71 | 媒体库分类行下方新增服务器继续观看行，卡片展示观看进度、剩余时长和 episode 剧名/季集号信息 | 用户要求媒体库页面在分类展示行下方、媒体库类型展示上方增加从服务器获取的观看记录行；该变更影响 domain / datasource / data / feature 展示契约，见 ADR-0027 |
 | 2026-06-26 | v1.70 | 优化服务器卡片拖拽重排判定，减少其他卡片抖动和大偏移需求 | 用户反馈服务器管理页卡片拖拽不顺手，拖拽时其他卡片会反复抖动或需要很大偏移才使其他卡片位移；根因为重排判定依赖动画中的实时 bounds 且需跨过目标卡片中心，本次改为基于拖拽开始时稳定槽位快照选择最近槽位 |
 | 2026-06-26 | v1.69 | 修复图标管理页同名图标 LazyGrid key 冲突 | 用户反馈添加图标包后若两个图标包存在同名图标会触发 `Key "Emby" was already used`；根因为图标网格 item key 只使用图标名，本次改为包含图标包 id、图标名和远程图片 URL |
 | 2026-06-26 | v1.68 | 修复服务器卡片拖拽松手归位闪现，改为回归动画 | 用户反馈拖拽松手时归位不应闪现，而应有回归动画过程；该变更只调整服务器管理页拖拽释放视觉反馈，不改变排序或持久化契约 |

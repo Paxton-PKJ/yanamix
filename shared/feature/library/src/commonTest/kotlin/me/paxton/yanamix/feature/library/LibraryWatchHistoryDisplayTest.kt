@@ -1,0 +1,71 @@
+package me.paxton.yanamix.feature.library
+
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.time.Duration.Companion.minutes
+import me.paxton.yanamix.domain.id.MediaId
+import me.paxton.yanamix.domain.id.MediaRef
+import me.paxton.yanamix.domain.id.ServerId
+import me.paxton.yanamix.domain.id.UserId
+import me.paxton.yanamix.domain.media.MediaItem
+import me.paxton.yanamix.domain.media.MediaType
+import me.paxton.yanamix.domain.playback.PlaybackPosition
+import me.paxton.yanamix.domain.playback.WatchStatus
+import me.paxton.yanamix.domain.playback.WatchedState
+import me.paxton.yanamix.domain.settings.AppDisplayLanguage
+
+class LibraryWatchHistoryDisplayTest {
+    private val serverId = ServerId("server-1")
+    private val userId = UserId("user-1")
+
+    @Test
+    fun episodeUsesSeriesTitleAndEpisodeSubtitle() {
+        val item = MediaItem(
+            ref = MediaRef(serverId, MediaId("episode-1")),
+            title = "Pilot",
+            type = MediaType.Episode,
+            runtime = 45.minutes,
+            watchedState = watchedState("episode-1", 10.minutes, 45.minutes),
+            seriesTitle = "Example Series",
+            seasonNumber = 1,
+            episodeNumber = 2,
+        )
+
+        val display = item.toWatchHistoryCardDisplay(AppDisplayLanguage.SimplifiedChinese)
+
+        assertEquals("Example Series", display.title)
+        assertEquals("S01 · E02 Pilot", display.subtitle)
+        assertEquals(10f / 45f, display.progressFraction)
+        assertEquals("剩余 35分钟", display.remainingLabel)
+    }
+
+    @Test
+    fun movieUsesMovieTitleWithoutSubtitle() {
+        val item = MediaItem(
+            ref = MediaRef(serverId, MediaId("movie-1")),
+            title = "Example Movie",
+            type = MediaType.Movie,
+            runtime = 100.minutes,
+            watchedState = watchedState("movie-1", 75.minutes, 100.minutes),
+        )
+
+        val display = item.toWatchHistoryCardDisplay(AppDisplayLanguage.SimplifiedChinese)
+
+        assertEquals("Example Movie", display.title)
+        assertEquals(null, display.subtitle)
+        assertEquals(0.75f, display.progressFraction)
+        assertEquals("剩余 25分钟", display.remainingLabel)
+    }
+
+    private fun watchedState(
+        mediaId: String,
+        position: kotlin.time.Duration,
+        duration: kotlin.time.Duration,
+    ): WatchedState = WatchedState(
+        serverId = serverId,
+        userId = userId,
+        mediaId = MediaId(mediaId),
+        status = WatchStatus.InProgress,
+        position = PlaybackPosition(position, duration),
+    )
+}

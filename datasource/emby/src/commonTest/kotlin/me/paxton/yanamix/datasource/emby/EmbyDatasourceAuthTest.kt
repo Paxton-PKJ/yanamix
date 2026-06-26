@@ -146,6 +146,36 @@ class EmbyDatasourceAuthTest {
     }
 
     @Test
+    fun watchHistoryUsesResumeEndpointAndMapsEpisodeDisplayMetadata() = runTest {
+        var requestedUrl = ""
+        val datasource = datasourceWith(HttpStatusCode.OK, resumeItemsResponse) { requestedUrl = it }
+
+        val result = datasource.watchHistory(
+            session(),
+            MediaQuery(
+                serverId = ServerId("server-1"),
+                mediaTypes = setOf(MediaType.Movie, MediaType.Episode),
+            ),
+        )
+
+        val success = assertIs<DatasourceResult.Success<PagedResult<MediaItem>>>(result)
+        assertEquals(2, success.value.items.size)
+        val episode = success.value.items.first()
+        assertEquals("episode-1", episode.ref.mediaId.value)
+        assertEquals(MediaType.Episode, episode.type)
+        assertEquals("Pilot", episode.title)
+        assertEquals("Example Series", episode.seriesTitle)
+        assertEquals(1, episode.seasonNumber)
+        assertEquals(2, episode.episodeNumber)
+        assertEquals(10, episode.watchedState?.position?.position?.inWholeMinutes)
+        assertEquals(45, episode.watchedState?.position?.duration?.inWholeMinutes)
+        assertTrue(requestedUrl.contains("/Users/user-1/Items/Resume"))
+        assertTrue(requestedUrl.contains("IncludeItemTypes=Movie%2CEpisode"))
+        assertTrue(requestedUrl.contains("Recursive=true"))
+        assertTrue(requestedUrl.contains("EnableUserData=true"))
+    }
+
+    @Test
     fun searchMapsItemsAndUsesSearchQueryParameters() = runTest {
         var requestedUrl = ""
         val datasource = datasourceWith(HttpStatusCode.OK, itemsResponse) { requestedUrl = it }
@@ -253,6 +283,41 @@ class EmbyDatasourceAuthTest {
                                 }
                             ],
                             "TotalRecordCount": 1
+                        }
+                """
+
+                const val resumeItemsResponse = """
+                        {
+                            "Items": [
+                                {
+                                    "Id": "episode-1",
+                                    "Name": "Pilot",
+                                    "Type": "Episode",
+                                    "SeriesName": "Example Series",
+                                    "ParentIndexNumber": 1,
+                                    "IndexNumber": 2,
+                                    "RunTimeTicks": 27000000000,
+                                    "ImageTags": { "Primary": "episode-primary-tag" },
+                                    "UserData": {
+                                        "PlaybackPositionTicks": 6000000000,
+                                        "Played": false,
+                                        "PlayCount": 0
+                                    }
+                                },
+                                {
+                                    "Id": "movie-1",
+                                    "Name": "Example Movie",
+                                    "Type": "Movie",
+                                    "RunTimeTicks": 54000000000,
+                                    "ImageTags": { "Primary": "movie-primary-tag" },
+                                    "UserData": {
+                                        "PlaybackPositionTicks": 3000000000,
+                                        "Played": false,
+                                        "PlayCount": 0
+                                    }
+                                }
+                            ],
+                            "TotalRecordCount": 2
                         }
                 """
     }

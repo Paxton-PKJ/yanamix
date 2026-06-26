@@ -20,6 +20,8 @@ internal data class EmbyEndpoint(
 
         fun userLatestItems(userId: String): EmbyEndpoint = path("Users", userId, "Items", "Latest")
 
+        fun userResumeItems(userId: String): EmbyEndpoint = path("Users", userId, "Items", "Resume")
+
         fun genres(): EmbyEndpoint = path("Genres")
 
         fun userItem(userId: String, itemId: String): EmbyEndpoint = path("Users", userId, "Items", itemId)

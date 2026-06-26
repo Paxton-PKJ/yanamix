@@ -81,6 +81,9 @@ internal fun EmbyBaseItemDto.toMediaItem(
         productionYear = productionYear,
         images = toMediaImages(itemId, imageUrlFactory),
         watchedState = userData?.toWatchedState(serverId, userId, MediaId(itemId), runTimeTicks.toDuration()),
+        seriesTitle = seriesName?.takeIf { it.isNotBlank() },
+        seasonNumber = parentIndexNumber,
+        episodeNumber = indexNumber,
     )
 }
 

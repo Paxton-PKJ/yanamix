@@ -54,11 +54,13 @@ class RealMediaRepositoryTest {
 
         val libraries = assertIs<DomainResult.Success<List<LibrarySummary>>>(repository.libraries(LibraryQuery(serverId)))
         val browse = assertIs<DomainResult.Success<List<MediaItem>>>(repository.browse(MediaQuery(serverId, LibraryId("library-1"))))
+        val watchHistory = assertIs<DomainResult.Success<List<MediaItem>>>(repository.watchHistory(MediaQuery(serverId)))
         val search = assertIs<DomainResult.Success<List<MediaItem>>>(repository.search(SearchQuery(serverId, keyword = "Movie")))
         val details = assertIs<DomainResult.Success<MediaDetail>>(repository.details(MediaRef(serverId, MediaId("media-1"))))
 
         assertEquals("library-1", libraries.value.first().id.value)
         assertEquals("media-1", browse.value.first().ref.mediaId.value)
+        assertEquals("media-1", watchHistory.value.first().ref.mediaId.value)
         assertEquals("media-1", search.value.first().ref.mediaId.value)
         assertEquals("media-1", details.value.ref.mediaId.value)
     }
@@ -143,6 +145,11 @@ class RealMediaRepositoryTest {
         )
 
         override suspend fun latest(session: DatasourceAuthSession, query: MediaQuery): DatasourceResult<PagedResult<MediaItem>> = browse(session, query)
+
+        override suspend fun watchHistory(
+            session: DatasourceAuthSession,
+            query: MediaQuery,
+        ): DatasourceResult<PagedResult<MediaItem>> = browse(session, query)
 
         override suspend fun browse(session: DatasourceAuthSession, query: MediaQuery): DatasourceResult<PagedResult<MediaItem>> = DatasourceResult.Success(
             PagedResult(listOf(MediaItem(MediaRef(query.serverId, MediaId("media-1")), "Movie", MediaType.Movie, query.libraryId))),

@@ -93,6 +93,7 @@ fun LibraryScreen(
         is LibraryUiState.Empty -> EmptyState(message = "媒体库为空")
         is LibraryUiState.Content -> LibraryContent(
             latestItems = state.latestItems,
+            watchHistoryItems = state.watchHistoryItems,
             sections = state.sections,
             onMediaClick = onMediaClick,
             onLibraryClick = onLibraryClick,
@@ -104,6 +105,7 @@ fun LibraryScreen(
 @Composable
 private fun LibraryContent(
     latestItems: List<MediaItem>,
+    watchHistoryItems: List<MediaItem>,
     sections: List<LibrarySection>,
     onMediaClick: (MediaRef) -> Unit,
     onLibraryClick: (LibrarySummary) -> Unit,
@@ -158,6 +160,29 @@ private fun LibraryContent(
                 CategoryRail(
                     sections = sections,
                     onLibraryClick = onLibraryClick,
+                    contentPadding = PaddingValues(
+                        start = startInset + spacingL,
+                        end = endInset + spacingL,
+                    ),
+                )
+            }
+        }
+
+        if (watchHistoryItems.isNotEmpty()) {
+            item {
+                SectionHeader(
+                    title = watchHistorySectionTitle(),
+                    modifier = Modifier.padding(
+                        start = startInset + spacingL,
+                        top = 8.dp,
+                        end = endInset + spacingL,
+                    ),
+                )
+            }
+            item {
+                WatchHistoryRow(
+                    items = watchHistoryItems,
+                    onMediaClick = onMediaClick,
                     contentPadding = PaddingValues(
                         start = startInset + spacingL,
                         end = endInset + spacingL,
@@ -465,6 +490,37 @@ private fun CarouselArrowButton(
                 contentDescription = null,
                 tint = Color.White,
             )
+        }
+    }
+}
+
+@Composable
+private fun WatchHistoryRow(
+    items: List<MediaItem>,
+    onMediaClick: (MediaRef) -> Unit,
+    contentPadding: PaddingValues,
+) {
+    YanamixMediaRail(
+        contentPadding = contentPadding,
+        horizontalArrangement = Arrangement.spacedBy(spacingS),
+    ) {
+        items(items.size, key = { items[it].ref.mediaId.value }) { index ->
+            val media = items[index]
+            val display = media.toWatchHistoryCardDisplay()
+            YanamixActionSurface(
+                onClick = { onMediaClick(media.ref) },
+                contentDescription = display.title,
+                color = MaterialTheme.colorScheme.surface,
+                contentPadding = PaddingValues(0.dp),
+            ) {
+                MediaPoster(
+                    images = media.images,
+                    title = display.title,
+                    subtitle = display.subtitle,
+                    progressFraction = display.progressFraction,
+                    footer = display.remainingLabel,
+                )
+            }
         }
     }
 }

@@ -78,6 +78,7 @@ private val sAotS1 = MediaId("s-aot-s1")
 private val epBrBaS1E1 = MediaId("ep-brb-s1e1")
 private val epBrBaS1E2 = MediaId("ep-brb-s1e2")
 private val epBrBaS2E1 = MediaId("ep-brb-s2e1")
+private val epAotS1E1 = MediaId("ep-aot-s1e1")
 
 private val posterUrl = "https://fake-cdn.yanamix.test/poster.jpg"
 private val backdropUrl = "https://fake-cdn.yanamix.test/backdrop.jpg"
@@ -144,6 +145,66 @@ fun fakeSearchItems(serverId: ServerId, keyword: String): List<MediaItem> =
         item.ref.serverId == serverId &&
             item.title.contains(keyword, ignoreCase = true)
     }
+
+fun fakeWatchHistoryItems(serverId: ServerId): List<MediaItem> = when (serverId) {
+    serverS1 -> listOf(
+        MediaItem(
+            ref = MediaRef(serverS1, epBrBaS1E1),
+            title = "试播集",
+            type = MediaType.Episode,
+            libraryId = libSeriesS1,
+            runtime = 58.minutes,
+            images = poster(),
+            watchedState = WatchedState(
+                serverId = serverS1,
+                userId = userU1,
+                mediaId = epBrBaS1E1,
+                status = WatchStatus.InProgress,
+                position = PlaybackPosition(18.minutes, 58.minutes),
+            ),
+            seriesTitle = "绝命毒师",
+            seasonNumber = 1,
+            episodeNumber = 1,
+        ),
+        MediaItem(
+            ref = MediaRef(serverS1, mInception),
+            title = "盗梦空间",
+            type = MediaType.Movie,
+            libraryId = libMoviesS1,
+            runtime = 148.minutes,
+            productionYear = 2010,
+            images = poster(),
+            watchedState = WatchedState(
+                serverId = serverS1,
+                userId = userU1,
+                mediaId = mInception,
+                status = WatchStatus.InProgress,
+                position = PlaybackPosition(62.minutes, 148.minutes),
+            ),
+        ),
+    )
+    serverS2 -> listOf(
+        MediaItem(
+            ref = MediaRef(serverS2, epAotS1E1),
+            title = "致二千年后的你",
+            type = MediaType.Episode,
+            libraryId = libAnimS2,
+            runtime = 24.minutes,
+            images = poster(),
+            watchedState = WatchedState(
+                serverId = serverS2,
+                userId = userU1,
+                mediaId = epAotS1E1,
+                status = WatchStatus.InProgress,
+                position = PlaybackPosition(8.minutes, 24.minutes),
+            ),
+            seriesTitle = "进击的巨人",
+            seasonNumber = 1,
+            episodeNumber = 1,
+        ),
+    )
+    else -> emptyList()
+}
 
 private class FakePersonSeed(
     val name: String,
@@ -446,6 +507,19 @@ class FakeMediaRepository(
             FakeDataScenario.Empty -> DomainResult.Success(emptyList())
             FakeDataScenario.Error -> DomainResult.Failure(
                 DomainError.ExternalFailure("Fake latest error")
+            )
+        }
+
+    override suspend fun watchHistory(query: MediaQuery): DomainResult<List<MediaItem>> =
+        when (scenario) {
+            FakeDataScenario.Normal -> DomainResult.Success(
+                fakeWatchHistoryItems(query.serverId).filter { item ->
+                    query.mediaTypes.isEmpty() || item.type in query.mediaTypes
+                },
+            )
+            FakeDataScenario.Empty -> DomainResult.Success(emptyList())
+            FakeDataScenario.Error -> DomainResult.Failure(
+                DomainError.ExternalFailure("Fake watch history error")
             )
         }
 

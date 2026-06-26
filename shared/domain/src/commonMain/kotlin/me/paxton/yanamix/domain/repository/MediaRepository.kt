@@ -1,6 +1,7 @@
 package me.paxton.yanamix.domain.repository
 
 import me.paxton.yanamix.domain.error.DomainResult
+import me.paxton.yanamix.domain.error.DomainError
 import me.paxton.yanamix.domain.id.MediaRef
 import me.paxton.yanamix.domain.id.PersonRef
 import me.paxton.yanamix.domain.media.Genre
@@ -17,6 +18,9 @@ interface MediaRepository {
     suspend fun libraries(query: LibraryQuery): DomainResult<List<LibrarySummary>>
 
     suspend fun latest(query: MediaQuery): DomainResult<List<MediaItem>>
+
+    suspend fun watchHistory(query: MediaQuery): DomainResult<List<MediaItem>> =
+        DomainResult.Failure(DomainError.Unsupported("Media watch history is not supported by this repository."))
 
     suspend fun browse(query: MediaQuery): DomainResult<List<MediaItem>>
 

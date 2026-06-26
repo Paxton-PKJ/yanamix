@@ -37,12 +37,14 @@ class DatasourceContractTest {
         )
 
         val browse = runSuspend { datasource.browse(session, MediaQuery(serverId = serverId)) }
+        val watchHistory = runSuspend { datasource.watchHistory(session, MediaQuery(serverId = serverId)) }
         val detail = runSuspend { datasource.details(session, ref) }
         val search = runSuspend {
             datasource.search(session, SearchQuery(serverId = serverId, keyword = "movie"))
         }
 
         assertIs<DatasourceResult.Success<PagedResult<MediaItem>>>(browse)
+        assertIs<DatasourceResult.Success<PagedResult<MediaItem>>>(watchHistory)
         assertIs<DatasourceResult.Success<MediaDetail>>(detail)
         assertIs<DatasourceResult.Success<PagedResult<MediaItem>>>(search)
         assertEquals("Fake Movie", detail.value.title)
@@ -158,6 +160,12 @@ class DatasourceContractTest {
 
         override suspend fun latest(session: DatasourceAuthSession, query: MediaQuery): DatasourceResult<PagedResult<MediaItem>> =
             browse(session, query)
+
+        override suspend fun watchHistory(
+            session: DatasourceAuthSession,
+            query: MediaQuery,
+        ): DatasourceResult<PagedResult<MediaItem>> =
+            DatasourceResult.Success(PagedResult(listOf(fakeItem(query.serverId))))
 
         override suspend fun browse(session: DatasourceAuthSession, query: MediaQuery): DatasourceResult<PagedResult<MediaItem>> =
             DatasourceResult.Success(PagedResult(listOf(fakeItem(query.serverId))))

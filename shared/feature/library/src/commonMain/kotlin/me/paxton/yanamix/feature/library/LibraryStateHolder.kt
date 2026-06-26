@@ -54,6 +54,21 @@ class LibraryStateHolder(
         )
         val latestItems = (latestItemsResult as? DomainResult.Success)?.value.orEmpty()
 
+        val watchHistoryResult = mediaRepo.watchHistory(
+            MediaQuery(
+                serverId = serverId,
+                mediaTypes = setOf(MediaType.Movie, MediaType.Episode),
+                cachePolicy = cachePolicy,
+            ),
+        )
+        val watchHistoryItems = when (watchHistoryResult) {
+            is DomainResult.Success -> watchHistoryResult.value
+            is DomainResult.Failure -> {
+                _state.value = LibraryUiState.Error(watchHistoryResult.error.message)
+                return
+            }
+        }
+
         val libsResult = mediaRepo.libraries(LibraryQuery(serverId, cachePolicy = cachePolicy))
         val libraries = when (libsResult) {
             is DomainResult.Success -> libsResult.value
@@ -91,6 +106,7 @@ class LibraryStateHolder(
 
         _state.value = LibraryUiState.Content(
             latestItems = latestItems,
+            watchHistoryItems = watchHistoryItems,
             sections = sections,
         )
     }
