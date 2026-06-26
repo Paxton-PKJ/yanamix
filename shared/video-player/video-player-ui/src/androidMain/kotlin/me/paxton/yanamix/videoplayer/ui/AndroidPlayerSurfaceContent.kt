@@ -49,6 +49,8 @@ internal actual fun PlatformPlayerSurfaceContent(
     onSubtitleSelected: (me.paxton.yanamix.videoplayer.api.PlayerSubtitleTrack?) -> Unit,
     onSourceSelected: (me.paxton.yanamix.videoplayer.api.PlayerMediaSource) -> Unit,
     onToggleStats: (() -> Unit)?,
+    isFullscreen: Boolean,
+    onToggleFullscreen: (() -> Unit)?,
 ) {
     Box(
         modifier = Modifier
@@ -80,6 +82,8 @@ internal actual fun PlatformPlayerSurfaceContent(
             onSubtitleSelected = onSubtitleSelected,
             onSourceSelected = onSourceSelected,
             onToggleStats = onToggleStats,
+            isFullscreen = isFullscreen,
+            onToggleFullscreen = onToggleFullscreen,
             modifier = Modifier.fillMaxSize(),
         )
     }

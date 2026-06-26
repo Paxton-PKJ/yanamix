@@ -20,6 +20,7 @@ import me.paxton.yanamix.ui.adaptive.UiFormFactor
 import me.paxton.yanamix.videoplayer.backend.mpv.mpvPlayerBackendModule
 import me.paxton.yanamix.window.CaptionRect
 import me.paxton.yanamix.window.WindowsCaptionHitState
+import me.paxton.yanamix.window.WindowsFullscreenController
 import me.paxton.yanamix.window.installWindowsCustomTitleBar
 import java.awt.Dimension
 
@@ -52,6 +53,9 @@ fun main() = application {
             }
             onDispose { handle?.close() }
         }
+
+        // 方案一全屏控制器：进入全屏时整窗 SetWindowPos 铺满显示器，退出时还原原始外框（见 ADR-0027）。
+        val fullscreenController = remember(window) { WindowsFullscreenController(window) }
 
         val platformModule = remember { desktopPlatformModule() }
         val datasourceModule = remember { embyDatasourceModule() }
@@ -106,6 +110,9 @@ fun main() = application {
                     },
                     onClose = ::exitApplication,
                 )
+            },
+            onPlayerFullscreenChanged = { fullscreen ->
+                fullscreenController.apply(fullscreen)
             },
         )
     }

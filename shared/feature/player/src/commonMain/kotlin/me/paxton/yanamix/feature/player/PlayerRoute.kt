@@ -33,6 +33,8 @@ fun PlayerRoute(
     playerFactory: MediaPlayerFactory,
     trackSelectionRepository: TrackSelectionRepository,
     onExit: () -> Unit,
+    isFullscreen: Boolean = false,
+    onToggleFullscreen: (() -> Unit)? = null,
 ) {
     var prepared by remember { mutableStateOf<PreparedPlayback?>(null) }
     var player by remember { mutableStateOf<MediaPlayer?>(null) }
@@ -123,6 +125,8 @@ fun PlayerRoute(
                 player = player!!,
                 media = prepared!!.media,
                 onExit = { exitPlayer() },
+                isFullscreen = isFullscreen,
+                onToggleFullscreen = onToggleFullscreen,
             )
         }
         else -> LoadingState(message = "正在准备播放…")

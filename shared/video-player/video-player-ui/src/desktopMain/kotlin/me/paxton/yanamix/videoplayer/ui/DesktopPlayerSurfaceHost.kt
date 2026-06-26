@@ -169,12 +169,18 @@ private fun applyMpvSurfaceResizeBorderRegion(canvas: Canvas) {
     val canvasTopLeft = WinDef.POINT(canvasRect.left, canvasRect.top)
     if (!User32Ext.INSTANCE.ScreenToClient(ownerHwnd, canvasTopLeft)) return
 
-    val dpi = User32Ext.INSTANCE.GetDpiForWindow(ownerHwnd)
-    val padded = User32Ext.INSTANCE.GetSystemMetricsForDpi(User32Ext.SM_CXPADDEDBORDER, dpi)
-    val resizeBorder = PlayerOverlayResizeBorder(
-        widthPx = User32Ext.INSTANCE.GetSystemMetricsForDpi(User32Ext.SM_CXFRAME, dpi) + padded,
-        heightPx = User32Ext.INSTANCE.GetSystemMetricsForDpi(User32Ext.SM_CYFRAME, dpi) + padded,
-    )
+    // 全屏铺满时 owner 窗口被去除 WS_THICKFRAME（见 WindowsFullscreenController）以锁定尺寸；
+    // 此时无 resize 边缘可让，用零边框让 Canvas region 铺满，画面贴到显示器边缘、消除页面色让出间隙。
+    val resizeBorder = if (ownerWindowHasResizableFrame(ownerHwnd)) {
+        val dpi = User32Ext.INSTANCE.GetDpiForWindow(ownerHwnd)
+        val padded = User32Ext.INSTANCE.GetSystemMetricsForDpi(User32Ext.SM_CXPADDEDBORDER, dpi)
+        PlayerOverlayResizeBorder(
+            widthPx = User32Ext.INSTANCE.GetSystemMetricsForDpi(User32Ext.SM_CXFRAME, dpi) + padded,
+            heightPx = User32Ext.INSTANCE.GetSystemMetricsForDpi(User32Ext.SM_CYFRAME, dpi) + padded,
+        )
+    } else {
+        PlayerOverlayResizeBorder(widthPx = 0, heightPx = 0)
+    }
 
     val regionBounds = playerOverlayWindowRegion(
         viewportBounds = PlayerContentBounds(

@@ -24,6 +24,9 @@
 - [x] 在 Stage 6 补充：接入 mpv 真实播放器后端时验证 mpv 事件流符合 Stage 5 服务端请求频率策略，并补齐 seek、pause、`IsPaused`、buffering、错误事件等真实后端事件到 reporter 字段的映射。原因：ADR-0013 已在 Stage 5 建立播放 progress 中央限频，Stage 6 仍需验证真实播放器事件语义不会绕过该策略。
 - [x] 在 Stage 6 补充：先完成 libmpv 原生接入 spike，验证 Android 真机与至少一端 desktop 的首帧渲染、direct/HLS、headers、线程模型、HLS seek、native packaging 与 license gate。原因：公共 surface / capability / event 契约必须建立在真实 libmpv 约束上，见 ADR-0016。
 - [ ] 在 Stage 6 补充：让 Android mpv OSD 文本（播放统计数据层 / 文本字幕）真正渲染。原因：播放统计数据层（ADR-0026）通过 libmpv `osd-msg1` 渲染，桌面端正常；当前 `Paxton-PKJ/libmpv` Android 构建的 libass 无可用 font provider（设备日志 `can't find selected font provider`），即使设置 `sub-fonts-dir` 指向 `/system/fonts` 仍无法选字。需要 native 构建侧确认 libass 字体 provider / 字体捆绑（如随 APK 捆绑 `subfont.ttf` 并经 app 可写目录加载）。按钮与命令链已接通，见 `docs/fix-reports/stage-6-mpv-stats-overlay.md`。
+- [ ] 在 Stage 6 补充：真机 / 真实多显示器验证播放器全屏（ADR-0027）。桌面端方案一（整窗 `SetWindowPos` 铺满显示器）需在多显示器、不同 DPI、最大化态下验证 owner 窗口铺满后 mpv child Canvas 与 overlay 是否仍正确跟随、退出后能否还原到原始 RECT；若出现裁剪 / 不铺满 / 还原偏移，切换到方案二（reparent mpv child Canvas 覆盖整块显示器）。原因：方案一已编译通过但仅静态验证，真实窗口几何行为需真机复测。
+- [ ] 在 Stage 6 补充：真机验证全屏尺寸锁定与边缘消白边（ADR-0027 / Stage 6 v1.48）。进入全屏后去除 `WS_THICKFRAME`，需验证：所有边缘 / 四角无法通过拖拽、双击、Aero Snap 触发缩放；边缘不再出现页面色让出间隙（“白边”），mpv 画面贴到显示器边缘；退出全屏后 `WS_THICKFRAME` 恢复、边缘缩放与正常 resize 边缘让出恢复正常。原因：样式变更与三处让出 / 命中判定的联动已编译并通过几何单测，但 `SetWindowRgn` 让出与 `WM_NCHITTEST` 命中的实际视觉 / 交互需真机复测。
+- [ ] 在 Stage 6 补充：Android 真机验证全屏沉浸式与方向锁（ADR-0027）。移动端验证进入全屏后系统栏隐藏 + 锁横屏、退出后系统栏恢复 + 方向恢复 `UNSPECIFIED`；TV 验证进入播放器即自动全屏、沉浸式隐藏系统栏、不锁横屏，返回键直接退播放器。原因：`applyFullscreen` 已编译通过，沉浸式 / 方向 / 返回键时序需真机复测。
 
 ## Stage 7
 

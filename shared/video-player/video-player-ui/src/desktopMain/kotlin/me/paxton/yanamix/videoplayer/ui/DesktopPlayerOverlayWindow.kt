@@ -68,6 +68,8 @@ internal fun DesktopPlayerOverlayWindow(
     onSubtitleSelected: (PlayerSubtitleTrack?) -> Unit,
     onSourceSelected: (PlayerMediaSource) -> Unit,
     onToggleStats: (() -> Unit)?,
+    isFullscreen: Boolean,
+    onToggleFullscreen: (() -> Unit)?,
 ) {
     val overlayWindowState = remember {
         WindowState(
@@ -139,6 +141,8 @@ internal fun DesktopPlayerOverlayWindow(
                     onSubtitleSelected = onSubtitleSelected,
                     onSourceSelected = onSourceSelected,
                     onToggleStats = onToggleStats,
+                    isFullscreen = isFullscreen,
+                    onToggleFullscreen = onToggleFullscreen,
                 )
             }
         }
@@ -878,12 +882,28 @@ private fun currentOwnerClientSize(ownerHwnd: WinDef.HWND): PlayerOverlayOwnerCl
 }
 
 private fun playerOverlayResizeBorder(ownerHwnd: WinDef.HWND): PlayerOverlayResizeBorder {
+    // 全屏铺满时 owner 窗口被去除 WS_THICKFRAME（见 WindowsFullscreenController）以锁定尺寸；
+    // 此时无 resize 边缘可让，返回零边框，使 overlay 区域不再内缩，画面贴到显示器边缘、消除页面色让出间隙。
+    if (!ownerWindowHasResizableFrame(ownerHwnd)) {
+        return PlayerOverlayResizeBorder(widthPx = 0, heightPx = 0)
+    }
     val dpi = User32Ext.INSTANCE.GetDpiForWindow(ownerHwnd)
     val padded = User32Ext.INSTANCE.GetSystemMetricsForDpi(User32Ext.SM_CXPADDEDBORDER, dpi)
     return PlayerOverlayResizeBorder(
         widthPx = User32Ext.INSTANCE.GetSystemMetricsForDpi(User32Ext.SM_CXFRAME, dpi) + padded,
         heightPx = User32Ext.INSTANCE.GetSystemMetricsForDpi(User32Ext.SM_CYFRAME, dpi) + padded,
     )
+}
+
+/**
+ * owner 窗口是否仍保留可缩放边框（`WS_THICKFRAME`）。
+ *
+ * 全屏铺满时 `WindowsFullscreenController` 去除该样式以在系统层面锁定尺寸；overlay 与 mpv Canvas 的
+ * resize 边缘让出据此跳过，使全屏画面贴到显示器边缘、消除页面色让出间隙（“白边”）。
+ */
+internal fun ownerWindowHasResizableFrame(ownerHwnd: WinDef.HWND): Boolean {
+    val style = User32Ext.INSTANCE.GetWindowLongPtrA(ownerHwnd, User32Ext.GWL_STYLE).toLong()
+    return (style and User32Ext.WS_THICKFRAME.toLong()) != 0L
 }
 
 private fun resolvePreallocatedOverlaySize(

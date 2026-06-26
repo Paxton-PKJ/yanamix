@@ -54,6 +54,8 @@ internal expect fun PlatformPlayerSurfaceContent(
     onSubtitleSelected: (me.paxton.yanamix.videoplayer.api.PlayerSubtitleTrack?) -> Unit,
     onSourceSelected: (me.paxton.yanamix.videoplayer.api.PlayerMediaSource) -> Unit,
     onToggleStats: (() -> Unit)?,
+    isFullscreen: Boolean,
+    onToggleFullscreen: (() -> Unit)?,
 )
 
 @Composable
@@ -62,6 +64,8 @@ fun VideoPlayerUi(
     media: PlayerMedia?,
     onExit: () -> Unit,
     modifier: Modifier = Modifier,
+    isFullscreen: Boolean = false,
+    onToggleFullscreen: (() -> Unit)? = null,
 ) {
     val playerState by player.state.collectAsState()
     val coroutineScope = rememberCoroutineScope()
@@ -164,6 +168,8 @@ fun VideoPlayerUi(
                 } else {
                     null
                 },
+                isFullscreen = isFullscreen,
+                onToggleFullscreen = onToggleFullscreen,
             )
         }
     }

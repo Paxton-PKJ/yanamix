@@ -3,6 +3,7 @@ package me.paxton.yanamix.videoplayer.ui
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -26,6 +27,8 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.HighQuality
 import androidx.compose.material.icons.filled.Movie
+import androidx.compose.material.icons.filled.Fullscreen
+import androidx.compose.material.icons.filled.FullscreenExit
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.QueryStats
@@ -156,9 +159,12 @@ fun PlayerOverlayContent(
     onSubtitleSelected: (PlayerSubtitleTrack?) -> Unit,
     onSourceSelected: (PlayerMediaSource) -> Unit,
     onToggleStats: (() -> Unit)? = null,
+    isFullscreen: Boolean = false,
+    onToggleFullscreen: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val strings = playerOverlayStrings()
+    val inputProfile = LocalInputProfile.current
 
     // 控件可见性状态管理
     var visibilityState by remember { mutableStateOf(OverlayVisibilityState.Visible) }
@@ -220,7 +226,22 @@ fun PlayerOverlayContent(
                         }
                     }
                 }
-            },
+            }
+            // 双击切换全屏：仅指针环境（桌面）生效；触摸/遥控不绑定双击手势。
+            .then(
+                if (inputProfile == InputProfile.Pointer && onToggleFullscreen != null) {
+                    Modifier.pointerInput(onToggleFullscreen) {
+                        detectTapGestures(
+                            onDoubleTap = {
+                                onUserInteraction()
+                                onToggleFullscreen()
+                            },
+                        )
+                    }
+                } else {
+                    Modifier
+                },
+            ),
     ) {
         // 顶部居中：播放状态 Banner（始终显示，不受自动隐藏影响）
         PlaybackStateBanner(
@@ -278,6 +299,13 @@ fun PlayerOverlayContent(
                         toggle()
                     }
                 },
+                isFullscreen = isFullscreen,
+                onToggleFullscreen = onToggleFullscreen?.let { toggle ->
+                    {
+                        onUserInteraction()
+                        toggle()
+                    }
+                },
                 onMenuExpandedChange = { expanded ->
                     menuExpanded = expanded
                     onUserInteraction()
@@ -327,6 +355,8 @@ internal fun PlayerOverlayControls(
     alpha: Float = 1f,
     overlayViewportSize: IntSize = IntSize.Zero,
     onToggleStats: (() -> Unit)? = null,
+    isFullscreen: Boolean = false,
+    onToggleFullscreen: (() -> Unit)? = null,
     onMenuExpandedChange: (Boolean) -> Unit = {},
 ) {
     val inputProfile = LocalInputProfile.current
@@ -364,6 +394,8 @@ internal fun PlayerOverlayControls(
             onSubtitleSelected = onSubtitleSelected,
             onSourceSelected = onSourceSelected,
             onToggleStats = onToggleStats,
+            isFullscreen = isFullscreen,
+            onToggleFullscreen = onToggleFullscreen,
             onMenuExpandedChange = onMenuExpandedChange,
             overlayViewportSize = overlayViewportSize,
         )
@@ -478,6 +510,8 @@ private fun PlayerControlRow(
     onMenuExpandedChange: (Boolean) -> Unit,
     overlayViewportSize: IntSize,
     onToggleStats: (() -> Unit)? = null,
+    isFullscreen: Boolean = false,
+    onToggleFullscreen: (() -> Unit)? = null,
 ) {
     val arrangement = when (inputProfile) {
         InputProfile.Touch -> Arrangement.spacedBy(spacingS)
@@ -579,6 +613,14 @@ private fun PlayerControlRow(
                     label = strings.statsOverlay,
                     contentColor = contentColor,
                     onClick = onToggleStats,
+                )
+            }
+            if (onToggleFullscreen != null) {
+                PlayerIconButton(
+                    icon = if (isFullscreen) Icons.Filled.FullscreenExit else Icons.Filled.Fullscreen,
+                    label = if (isFullscreen) strings.exitFullscreen else strings.fullscreen,
+                    contentColor = contentColor,
+                    onClick = onToggleFullscreen,
                 )
             }
         }
@@ -943,6 +985,8 @@ internal data class PlayerOverlayStrings(
     val source: String,
     val subtitlesOff: String,
     val statsOverlay: String,
+    val fullscreen: String,
+    val exitFullscreen: String,
     val buffering: String,
     val playing: String,
     val paused: String,
@@ -962,6 +1006,8 @@ private fun playerOverlayStrings(): PlayerOverlayStrings = PlayerOverlayStrings(
     source = localizedAppText(simplifiedChinese = "清晰度", english = "Quality"),
     subtitlesOff = localizedAppText(simplifiedChinese = "关闭字幕", english = "Subtitles off"),
     statsOverlay = localizedAppText(simplifiedChinese = "播放统计数据", english = "Playback stats"),
+    fullscreen = localizedAppText(simplifiedChinese = "全屏", english = "Fullscreen"),
+    exitFullscreen = localizedAppText(simplifiedChinese = "退出全屏", english = "Exit fullscreen"),
     buffering = localizedAppText(simplifiedChinese = "正在缓冲", english = "Buffering"),
     playing = localizedAppText(simplifiedChinese = "播放中", english = "Playing"),
     paused = localizedAppText(simplifiedChinese = "已暂停", english = "Paused"),

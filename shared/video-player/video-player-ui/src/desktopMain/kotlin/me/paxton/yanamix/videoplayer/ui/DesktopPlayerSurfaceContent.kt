@@ -52,6 +52,8 @@ internal actual fun PlatformPlayerSurfaceContent(
     onSubtitleSelected: (me.paxton.yanamix.videoplayer.api.PlayerSubtitleTrack?) -> Unit,
     onSourceSelected: (me.paxton.yanamix.videoplayer.api.PlayerMediaSource) -> Unit,
     onToggleStats: (() -> Unit)?,
+    isFullscreen: Boolean,
+    onToggleFullscreen: (() -> Unit)?,
 ) {
     var ownerWindow by remember { mutableStateOf(findDesktopOwnerWindow()) }
     var contentBounds by remember { mutableStateOf(PlayerContentBounds(0, 0, 0, 0)) }
@@ -114,6 +116,8 @@ internal actual fun PlatformPlayerSurfaceContent(
                 onSubtitleSelected = onSubtitleSelected,
                 onSourceSelected = onSourceSelected,
                 onToggleStats = onToggleStats,
+                isFullscreen = isFullscreen,
+                onToggleFullscreen = onToggleFullscreen,
             )
         }
     }

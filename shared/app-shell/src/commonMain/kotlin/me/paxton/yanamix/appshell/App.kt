@@ -16,8 +16,10 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.Dp
@@ -109,6 +111,7 @@ fun YanamixApp(
     windowContentTopPadding: Dp = 0.dp,
     onPortraitPlayerNavigationRequested: () -> Unit = {},
     systemBackHandler: @Composable (enabled: Boolean, onBack: () -> Unit) -> Unit = { _, _ -> },
+    onPlayerFullscreenChanged: (Boolean) -> Unit = {},
 ) {
     val dataDiagnosticsConfig = if (datasourceModule != null) {
         DataDiagnosticsConfig.emby(playerBackendDiagnosticsConfig)
@@ -130,6 +133,7 @@ fun YanamixApp(
                     windowContentTopPadding = windowContentTopPadding,
                     onPortraitPlayerNavigationRequested = onPortraitPlayerNavigationRequested,
                     systemBackHandler = systemBackHandler,
+                    onPlayerFullscreenChanged = onPlayerFullscreenChanged,
                 )
             }
         }
@@ -230,6 +234,7 @@ private fun AppShell(
     windowContentTopPadding: Dp,
     onPortraitPlayerNavigationRequested: () -> Unit,
     systemBackHandler: @Composable (enabled: Boolean, onBack: () -> Unit) -> Unit,
+    onPlayerFullscreenChanged: (Boolean) -> Unit,
 ) {
     val nav = remember { AppNavigationState() }
     val currentRoute by nav.currentRoute.collectAsState()
@@ -319,8 +324,26 @@ private fun AppShell(
         }
     }
 
-    val showNavigation = currentRoute !is AppRoute.Splash
     val playerRoute = currentRoute as? AppRoute.Player
+    val playerActive = playerRoute != null
+
+    // 全屏状态由 app-shell 持有、不持久化。退出播放器路由时复位；TV 进入播放器即自动全屏。
+    var playerFullscreen by remember { mutableStateOf(false) }
+    LaunchedEffect(playerActive, isTv) {
+        playerFullscreen = when {
+            !playerActive -> false
+            isTv -> true
+            else -> playerFullscreen
+        }
+    }
+    val fullscreenActive = playerActive && playerFullscreen
+    // 全屏状态上提给平台入口：桌面移动窗口铺满显示器、Android 沉浸式隐藏系统栏并锁横屏。
+    LaunchedEffect(fullscreenActive) {
+        onPlayerFullscreenChanged(fullscreenActive)
+    }
+
+    // 全屏时隐藏导航骨架与窗口标题栏，播放铺满整个客户区。
+    val showNavigation = currentRoute !is AppRoute.Splash && !fullscreenActive
     val navigationItems = appNavigationItems(currentRoute)
     val compactNavigationItems = navigationItems.filter { item ->
         item.id == NavId.ServerManagement ||
@@ -334,8 +357,13 @@ private fun AppShell(
     val strings = appShellStrings()
     val backLabel = currentRoute.backLabel(strings)
 
+    // 返回键优先级：非 TV 全屏时先退全屏，再退播放器；TV 返回直接退出播放器。
     systemBackHandler(canGoBack) {
-        nav.goBack()
+        if (fullscreenActive && !isTv) {
+            playerFullscreen = false
+        } else {
+            nav.goBack()
+        }
     }
 
     Box(modifier = Modifier.fillMaxSize()) {
@@ -492,6 +520,13 @@ private fun AppShell(
                             playerFactory = playerFactory,
                             trackSelectionRepository = trackSelectionRepository,
                             onExit = { nav.goBack() },
+                            isFullscreen = fullscreenActive,
+                            // TV 不显示全屏按钮（进入即自动全屏，返回直接退出播放器）。
+                            onToggleFullscreen = if (isTv) {
+                                null
+                            } else {
+                                { playerFullscreen = !playerFullscreen }
+                            },
                         )
                     }
                     is AppRoute.Settings -> SettingsRoute(
@@ -517,7 +552,10 @@ private fun AppShell(
                 }
             }
         }
-        windowOverlay?.invoke()
+        // 全屏时隐藏窗口标题栏 chrome（桌面自定义标题栏），让播放铺满整个客户区。
+        if (!fullscreenActive) {
+            windowOverlay?.invoke()
+        }
     }
 }
 

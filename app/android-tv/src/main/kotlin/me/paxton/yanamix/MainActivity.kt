@@ -6,6 +6,8 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.runtime.remember
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import me.paxton.yanamix.appshell.PlatformDiagnosticsConfig
 import me.paxton.yanamix.appshell.PlayerBackendDiagnosticsConfig
 import me.paxton.yanamix.appshell.YanamixApp
@@ -40,7 +42,22 @@ class MainActivity : ComponentActivity() {
                         onBack = onBack,
                     )
                 },
+                // TV 全屏语义：进入播放器即自动全屏，沉浸式隐藏系统栏；不锁横屏（TV 固定横屏）。
+                onPlayerFullscreenChanged = { fullscreen ->
+                    applyFullscreen(fullscreen)
+                },
             )
+        }
+    }
+
+    private fun applyFullscreen(fullscreen: Boolean) {
+        val controller = WindowInsetsControllerCompat(window, window.decorView)
+        if (fullscreen) {
+            controller.systemBarsBehavior =
+                WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            controller.hide(WindowInsetsCompat.Type.systemBars())
+        } else {
+            controller.show(WindowInsetsCompat.Type.systemBars())
         }
     }
 }
