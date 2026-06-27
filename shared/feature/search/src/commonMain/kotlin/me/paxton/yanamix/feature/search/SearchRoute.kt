@@ -87,6 +87,8 @@ import me.paxton.yanamix.ui.foundation.component.YanamixTextField
 import me.paxton.yanamix.ui.foundation.image.AsyncMediaImage
 import me.paxton.yanamix.ui.foundation.state.ErrorState
 import me.paxton.yanamix.ui.foundation.state.LoadingState
+import me.paxton.yanamix.ui.adaptive.LocalWindowSizeClass
+import me.paxton.yanamix.ui.adaptive.WindowSizeClass
 import me.paxton.yanamix.ui.foundation.theme.cornerRadiusM
 import me.paxton.yanamix.ui.foundation.theme.spacingL
 import me.paxton.yanamix.ui.foundation.theme.spacingM
@@ -574,13 +576,29 @@ private fun SearchSuggestionGrid(
     suggestions: List<String>,
     onSuggestionClick: (String) -> Unit,
 ) {
+    val windowSizeClass = LocalWindowSizeClass.current
+    val chipTextStyle = when (windowSizeClass) {
+        WindowSizeClass.Compact -> MaterialTheme.typography.bodyLarge
+        WindowSizeClass.Medium -> MaterialTheme.typography.titleSmall
+        WindowSizeClass.Expanded -> MaterialTheme.typography.titleMedium
+    }
+    val chipContentPadding = when (windowSizeClass) {
+        WindowSizeClass.Compact -> PaddingValues(horizontal = spacingM, vertical = spacingS)
+        WindowSizeClass.Medium -> PaddingValues(horizontal = spacingL, vertical = spacingM)
+        WindowSizeClass.Expanded -> PaddingValues(horizontal = 24.dp, vertical = spacingM)
+    }
+    val chipSpacing = when (windowSizeClass) {
+        WindowSizeClass.Compact -> spacingS
+        WindowSizeClass.Medium -> spacingS
+        WindowSizeClass.Expanded -> spacingM
+    }
     FlowRow(
         modifier = Modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
             .padding(horizontal = spacingL, vertical = spacingM),
-        horizontalArrangement = Arrangement.spacedBy(spacingS, Alignment.CenterHorizontally),
-        verticalArrangement = Arrangement.spacedBy(spacingS),
+        horizontalArrangement = Arrangement.spacedBy(chipSpacing, Alignment.CenterHorizontally),
+        verticalArrangement = Arrangement.spacedBy(chipSpacing),
     ) {
         suggestions.forEach { suggestion ->
             YanamixActionSurface(
@@ -589,11 +607,11 @@ private fun SearchSuggestionGrid(
                 shape = RoundedCornerShape(100.dp),
                 color = MaterialTheme.colorScheme.secondaryContainer,
                 contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
-                contentPadding = PaddingValues(horizontal = spacingL, vertical = spacingM),
+                contentPadding = chipContentPadding,
             ) {
                 Text(
                     text = suggestion,
-                    style = MaterialTheme.typography.titleMedium,
+                    style = chipTextStyle,
                     textAlign = TextAlign.Center,
                     maxLines = 1,
                     softWrap = false,
