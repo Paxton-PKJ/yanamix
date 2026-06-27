@@ -92,6 +92,7 @@ internal fun EmbyBaseItemDto.toMediaItem(
         tags = tags.filter { it.isNotBlank() },
         episodeCount = if (mediaType == MediaType.Series) childCount else null,
         isFavorite = userData?.isFavorite ?: false,
+        communityRating = communityRating,
     )
 }
 

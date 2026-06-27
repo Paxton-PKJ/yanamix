@@ -25,4 +25,5 @@ data class MediaItem(
     val episodeCount: Int? = null,
     val isFavorite: Boolean = false,
     val productionEndYear: Int? = null,
+    val communityRating: Double? = null,
 )

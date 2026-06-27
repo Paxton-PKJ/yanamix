@@ -578,28 +578,57 @@ private fun RecommendationPage(
             val logoMaxHeight = heroHeight * 0.22f
             val logoMaxWidth = heroWidth * 0.62f
 
-            if (resolvedLogoUrl != null) {
-                AsyncMediaImage(
-                    url = resolvedLogoUrl,
-                    contentDescription = media.title,
-                    modifier = Modifier
-                        .align(Alignment.BottomStart)
-                        .padding(spacingL)
-                        .heightIn(min = 40.dp, max = logoMaxHeight)
-                        .widthIn(max = logoMaxWidth),
-                    contentScale = ContentScale.Fit,
-                )
-            } else {
+            Column(
+                modifier = Modifier
+                    .align(Alignment.BottomStart)
+                    .padding(spacingL)
+                    .widthIn(max = heroWidth * 0.7f),
+            ) {
+                if (resolvedLogoUrl != null) {
+                    AsyncMediaImage(
+                        url = resolvedLogoUrl,
+                        contentDescription = media.title,
+                        modifier = Modifier
+                            .heightIn(min = 40.dp, max = logoMaxHeight)
+                            .widthIn(max = logoMaxWidth),
+                        contentScale = ContentScale.Fit,
+                    )
+                } else {
+                    Text(
+                        text = media.title,
+                        style = MaterialTheme.typography.titleLarge,
+                        color = Color.White,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+
+                val lang = AppLanguageSettings.lockedDisplayLanguage
+                val metaParts = buildList {
+                    media.communityRating?.let { add("★ ${formatRating(it)}") }
+                    media.productionYear?.let { add(it.toString()) }
+                    add(media.type.toDisplayLabel(lang))
+                    media.contentRating?.let { add(it) }
+                }
                 Text(
-                    text = media.title,
-                    style = MaterialTheme.typography.titleLarge,
-                    color = Color.White,
+                    text = metaParts.joinToString("  ·  "),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = Color.White.copy(alpha = 0.8f),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier
-                        .align(Alignment.BottomStart)
-                        .padding(spacingL),
+                    modifier = Modifier.padding(top = spacingXS),
                 )
+
+                media.overview?.takeIf { it.isNotBlank() }?.let { overview ->
+                    Text(
+                        text = overview,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = Color.White.copy(alpha = 0.7f),
+                        maxLines = 3,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(top = spacingXS),
+                    )
+                }
             }
         }
     }
@@ -972,6 +1001,11 @@ private fun MediaType.toDisplayLabel(language: AppDisplayLanguage): String = whe
         MediaType.Unknown -> "未知"
     }
     else -> name
+}
+
+private fun formatRating(value: Double): String {
+    val rounded = (value * 10).toLong() / 10.0
+    return rounded.toString()
 }
 
 private class NoHoverInteractionSource : MutableInteractionSource {
