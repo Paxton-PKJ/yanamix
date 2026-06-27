@@ -38,6 +38,7 @@ import me.paxton.yanamix.ui.foundation.state.ErrorState
 import me.paxton.yanamix.ui.foundation.state.LoadingState
 import me.paxton.yanamix.ui.foundation.theme.posterWidth
 import me.paxton.yanamix.ui.foundation.theme.spacingL
+import me.paxton.yanamix.ui.foundation.theme.spacingXXL
 import me.paxton.yanamix.ui.foundation.theme.spacingM
 import me.paxton.yanamix.ui.foundation.theme.spacingS
 
@@ -211,7 +212,7 @@ private fun MediaGrid(
     YanamixMediaGrid(
         minCellWidth = posterWidth,
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(bottom = bottomInset + spacingL),
+        contentPadding = PaddingValues(bottom = bottomInset + spacingXXL),
         verticalArrangement = Arrangement.spacedBy(spacingM),
         horizontalArrangement = Arrangement.spacedBy(spacingS),
     ) {
@@ -240,7 +241,7 @@ private fun GenreGrid(
     YanamixMediaGrid(
         minCellWidth = posterWidth,
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(bottom = bottomInset + spacingL),
+        contentPadding = PaddingValues(bottom = bottomInset + spacingXXL),
         verticalArrangement = Arrangement.spacedBy(spacingM),
         horizontalArrangement = Arrangement.spacedBy(spacingS),
     ) {
@@ -277,7 +278,7 @@ private fun FolderGrid(
     YanamixMediaGrid(
         minCellWidth = posterWidth,
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(bottom = bottomInset + spacingL),
+        contentPadding = PaddingValues(bottom = bottomInset + spacingXXL),
         verticalArrangement = Arrangement.spacedBy(spacingM),
         horizontalArrangement = Arrangement.spacedBy(spacingS),
     ) {

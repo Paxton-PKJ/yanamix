@@ -88,6 +88,7 @@ import me.paxton.yanamix.ui.foundation.state.ErrorState
 import me.paxton.yanamix.ui.foundation.state.LoadingState
 import me.paxton.yanamix.ui.foundation.theme.cornerRadiusM
 import me.paxton.yanamix.ui.foundation.theme.spacingL
+import me.paxton.yanamix.ui.foundation.theme.spacingXXL
 import me.paxton.yanamix.ui.foundation.theme.spacingM
 import me.paxton.yanamix.ui.foundation.theme.spacingS
 import me.paxton.yanamix.ui.foundation.theme.spacingXS
@@ -143,7 +144,7 @@ private fun LibraryContent(
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
             // 顶部不留内边距，让 hero 直达应用边框上边界；底部沿用 scaffold 安全区。
-            contentPadding = PaddingValues(bottom = bottomInset),
+            contentPadding = PaddingValues(bottom = bottomInset + spacingXXL),
             verticalArrangement = Arrangement.spacedBy(spacingS),
         ) {
             if (latestItems.isNotEmpty()) {
