@@ -19,10 +19,10 @@ internal class FullscreenTransition(
     private var savedPanelLayout: LayoutManager? = null
     private var subclassInstallation: FullscreenSubclassInstallation? = null
 
-    fun enter() {
+    fun enter(): Boolean {
         val user32 = User32Ext.INSTANCE
 
-        // Step 2: save state
+        // Step 1: save state
         // The canvas is heavyweight; its Win32 parent is the panel's native peer container.
         savedCanvasParent = user32.GetAncestor(handles.canvasHwnd, User32Ext.GA_PARENT)
 
@@ -38,22 +38,69 @@ internal class FullscreenTransition(
 
         savedPanelLayout = handles.panel.layout
 
-        // Step 3: ignore repaint
-        handles.canvas.ignoreRepaint = true
-
-        // Step 4: null layout
+        // Step 2: null layout so AWT doLayout() cannot reposition the canvas mid-transition.
+        // Deliberately NOT setting canvas.ignoreRepaint=true: the canvas IS the fullscreen
+        // window here, and while mpv is still loading (no VO/first frame yet) AWT's background
+        // fill is the only thing that paints it. Suppressing repaint left it white during load.
         handles.panel.layout = null
 
-        // Step 5: DPI context
+        // Step 3: DPI context
         val oldDpiContext = user32.SetThreadDpiAwarenessContext(
             User32Ext.DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2
         )
 
         try {
-            // Step 6: get monitor rect
-            val monitorRect = queryMonitorRect(handles.canvasHwnd) ?: return
+            // Step 4: get monitor rect. Resolve before any structural change so the failure
+            // path leaves the windows untouched (only the null layout needs restoring).
+            val monitorRect = queryMonitorRect(handles.canvasHwnd) ?: run {
+                handles.panel.layout = savedPanelLayout
+                return false
+            }
 
-            // Step 7: change canvas style from WS_CHILD to WS_POPUP
+            val left = monitorRect.left
+            val top = monitorRect.top
+            val width = monitorRect.right - monitorRect.left
+            val height = monitorRect.bottom - monitorRect.top
+
+            // Step 5: install WndProc subclass and arm fullscreen guards. ourPositionChangeInProgress
+            // is true for the whole structural phase so our own SetParent / SetWindowPos / setSize
+            // pass through, while external AWT/DPI reposition attempts are intercepted.
+            val installation = installFullscreenSubclass(
+                canvasHwnd = handles.canvasHwnd,
+                overlayHwnd = handles.overlayHwnd,
+                onCanvasDestroyed = { handleCanvasDestroyed() },
+                onOverlayDestroyed = { handleOverlayDestroyed() },
+            )
+            subclassInstallation = installation
+            installation.canvasSubclass.isFullscreen = true
+            installation.overlaySubclass.isFullscreen = true
+            installation.canvasSubclass.ourPositionChangeInProgress = true
+            installation.overlaySubclass.ourPositionChangeInProgress = true
+            // Pin target so the canvas WndProc can rewrite any external reposition to the monitor rect.
+            installation.canvasSubclass.monitorLeft = left
+            installation.canvasSubclass.monitorTop = top
+            installation.canvasSubclass.monitorWidth = width
+            installation.canvasSubclass.monitorHeight = height
+
+            // Step 6: stop overlay sync so Compose bounds updates cannot revert positions.
+            handles.onSyncDisable()
+
+            // Step 7: hide BOTH windows before any reparent/restyle/resize. Every structural
+            // change below then happens off-screen, so Windows never composites the intermediate
+            // geometry (embedded size at stale top-left coords). This is the core fix for the
+            // visible "top-left then expand" transition for both the canvas and the overlay.
+            user32.SetWindowPos(
+                handles.canvasHwnd, null, 0, 0, 0, 0,
+                User32Ext.SWP_NOMOVE or User32Ext.SWP_NOSIZE or
+                    User32Ext.SWP_NOZORDER or User32Ext.SWP_HIDEWINDOW,
+            )
+            user32.SetWindowPos(
+                handles.overlayHwnd, null, 0, 0, 0, 0,
+                User32Ext.SWP_NOMOVE or User32Ext.SWP_NOSIZE or
+                    User32Ext.SWP_NOZORDER or User32Ext.SWP_HIDEWINDOW,
+            )
+
+            // Step 8: change canvas style from WS_CHILD to WS_POPUP (still hidden)
             val newStyle = (savedCanvasStyle and User32Ext.WS_CHILD.toLong().inv()) or
                 User32Ext.WS_POPUP.toLong()
             user32.SetWindowLongPtrA(
@@ -62,25 +109,10 @@ internal class FullscreenTransition(
                 LONG_PTR(newStyle),
             )
 
-            // Step 8: install WndProc subclass
-            val installation = installFullscreenSubclass(
-                canvasHwnd = handles.canvasHwnd,
-                overlayHwnd = handles.overlayHwnd,
-                onCanvasDestroyed = { handleCanvasDestroyed() },
-                onOverlayDestroyed = { handleOverlayDestroyed() },
-            )
-            subclassInstallation = installation
-
-            // Step 9: set flags
-            installation.canvasSubclass.isFullscreen = true
-            installation.overlaySubclass.isFullscreen = true
-            installation.canvasSubclass.ourPositionChangeInProgress = true
-            installation.overlaySubclass.ourPositionChangeInProgress = true
-
-            // Step 10: reparent canvas to desktop (null parent = top-level)
+            // Step 9: reparent canvas to desktop (null parent = top-level), still hidden
             user32.SetParent(handles.canvasHwnd, null)
 
-            // Step 11: set overlay owner to canvas for Z-order
+            // Step 10: set overlay owner to canvas for Z-order, still hidden
             user32.SetWindowLongPtrA(
                 handles.overlayHwnd,
                 User32Ext.GWL_HWNDPARENT,
@@ -90,74 +122,52 @@ internal class FullscreenTransition(
                 handles.overlayHwnd,
                 handles.canvasHwnd,
                 0, 0, 0, 0,
-                User32Ext.SWP_NOMOVE or User32Ext.SWP_NOSIZE or User32Ext.SWP_NOACTIVATE,
+                User32Ext.SWP_NOMOVE or User32Ext.SWP_NOSIZE or
+                    User32Ext.SWP_NOACTIVATE or User32Ext.SWP_NOZORDER,
             )
 
-            // Disable overlay sync before repositioning to prevent Compose recomposition
-            // from triggering syncBounds() which would revert the overlay position.
-            handles.onSyncDisable()
-
-            // Step 12: clear window regions (resize-border clip) and position both windows
+            // Step 11: clear window regions (resize-border clip), still hidden
             user32.SetWindowRgn(handles.canvasHwnd, null, false)
             user32.SetWindowRgn(handles.overlayHwnd, null, false)
 
-            val left = monitorRect.left
-            val top = monitorRect.top
-            val width = monitorRect.right - monitorRect.left
-            val height = monitorRect.bottom - monitorRect.top
+            // Step 12: size the overlay Compose scene to fullscreen BEFORE it is shown, so the
+            // overlay never appears at the old embedded size. Must run while
+            // ourPositionChangeInProgress=true so the overlay WndProc lets the size change through.
+            forceOverlayComposeResize(handles.overlayHwnd, width, height)
 
-            System.err.println(
-                "[Yanamix fullscreen] monitor rect: left=$left top=$top " +
-                    "width=$width height=$height"
-            )
-
+            // Step 13: show the canvas at the monitor rect (video goes fullscreen immediately),
+            // and position the overlay at the same rect but keep it HIDDEN. The overlay's Compose
+            // content only switches to fillMaxSize when the async isFullscreen state recomposes; if
+            // shown now it would flash embedded-size controls at the top-left for a frame. The
+            // overlay reveals itself after its fullscreen content has laid out (LaunchedEffect +
+            // withFrameNanos in DesktopPlayerOverlayWindow).
             val canvasResult = user32.SetWindowPos(
                 handles.canvasHwnd,
                 User32Ext.HWND_TOP,
                 left, top, width, height,
                 User32Ext.SWP_FRAMECHANGED or User32Ext.SWP_SHOWWINDOW,
             )
-            System.err.println("[Yanamix fullscreen] SetWindowPos canvas: $canvasResult")
 
-            // Diagnostic: confirm actual window rect after positioning
-            val actualRect = WinDef.RECT()
-            user32.GetWindowRect(handles.canvasHwnd, actualRect)
-            System.err.println(
-                "[Yanamix fullscreen] actual canvas rect: " +
-                    "${actualRect.left},${actualRect.top} " +
-                    "${actualRect.right - actualRect.left}x${actualRect.bottom - actualRect.top}"
-            )
-
-            val overlayResult = user32.SetWindowPos(
+            user32.SetWindowPos(
                 handles.overlayHwnd,
                 handles.canvasHwnd,
                 left, top, width, height,
-                User32Ext.SWP_FRAMECHANGED or User32Ext.SWP_SHOWWINDOW,
-            )
-            System.err.println("[Yanamix fullscreen] SetWindowPos overlay: $overlayResult")
-
-            // Diagnostic: confirm actual overlay rect after positioning
-            val actualOverlayRect = WinDef.RECT()
-            user32.GetWindowRect(handles.overlayHwnd, actualOverlayRect)
-            System.err.println(
-                "[Yanamix fullscreen] actual overlay rect: " +
-                    "${actualOverlayRect.left},${actualOverlayRect.top} " +
-                    "${actualOverlayRect.right - actualOverlayRect.left}x${actualOverlayRect.bottom - actualOverlayRect.top}"
+                User32Ext.SWP_FRAMECHANGED or User32Ext.SWP_NOACTIVATE,
             )
 
-            // Force Compose render surface to match the new fullscreen size.
-            // Must run while ourPositionChangeInProgress=true so the WndProc subclass
-            // allows Win32 size-change messages triggered by AWT setBounds through.
-            forceOverlayComposeResize(handles.overlayHwnd, width, height)
-
-            // Step 13: clear position-change-in-progress flag
+            // Step 14: clear position-change-in-progress flag
             installation.canvasSubclass.ourPositionChangeInProgress = false
             installation.overlaySubclass.ourPositionChangeInProgress = false
 
+            // Step 15: fit any already-created mpv VO child window to the fullscreen canvas (the
+            // "enter fullscreen while playing" case where the child already exists at embedded size).
+            installation.canvasSubclass.resizeMpvSurfaceToFullscreen(handles.canvasHwnd)
+
             // Step 16: set focus to overlay
             user32.SetFocus(handles.overlayHwnd)
+            return canvasResult
         } finally {
-            // Step 14: restore DPI context
+            // Step 17: restore DPI context
             if (oldDpiContext != null) {
                 user32.SetThreadDpiAwarenessContext(oldDpiContext)
             }
@@ -269,10 +279,7 @@ internal class FullscreenTransition(
         // Step 12: restore layout
         handles.panel.layout = savedPanelLayout
 
-        // Step 13: restore repaint
-        handles.canvas.ignoreRepaint = false
-
-        // Step 14: revalidate panel
+        // Step 13: revalidate panel
         handles.panel.revalidate()
 
         // Step 15: restore sync

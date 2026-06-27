@@ -39,6 +39,7 @@ internal actual fun PlatformPlayerSurfaceContent(
     tracks: PlayerTracks,
     selected: SelectedTrackState,
     commandError: PlayerError?,
+    @Suppress("UNUSED_PARAMETER") hasRenderedFirstFrame: Boolean,
     onSurfaceError: (PlayerError) -> Unit,
     onExit: () -> Unit,
     onPlayPause: () -> Unit,

@@ -1,7 +1,7 @@
 # ADR 0027: 播放器全屏（Desktop canvas+overlay 独立全屏 + Android 沉浸式锁横屏）
 
-- 状态: 已接受（v2，2026-06-26 修订）
-- 日期: 2026-06-25（初版）；2026-06-26（v2 修订：Desktop 方案一 → 方案二）
+- 状态: 已接受（v5，2026-06-27 修订）
+- 日期: 2026-06-25（初版）；2026-06-26（v2 修订：Desktop 方案一 → 方案二）；2026-06-27（v3 修订：进入全屏改为隐藏态结构变更 + 原子显示，消除「先左上后铺满」与加载白屏）；2026-06-27（v4 修订：定性「加载态进全屏左上残留白框」= mpv d3d11 swapchain 绑定尺寸，改用 overlay 遮黑）；2026-06-27（v5 修订：遮黑门控由 `state==Loading` 改为「首帧事件」`FirstFrameRendered`——实测 mpv 在 file-loaded 即报 Playing 但尚未出首帧，旧门控过早揭开）
 - 相关: ADR-0004、ADR-0020、ADR-0026、`docs/stages/stage-6-mpv-player-backend-plan.md`
 
 ## 背景
@@ -53,6 +53,71 @@
 - 主 Compose 窗口保持原位、原 size，被 canvas + overlay 完全遮挡。
 
 #### 进入全屏序列
+
+> v3（2026-06-27 修订）：改为「先隐藏两窗 → 隐藏态完成所有结构变更与尺寸调整 → 原子显示到显示器矩形」。
+> 旧版（v2，已废弃 / Superseded）见本节末「v2 进入序列（已废弃）」。修订原因：v2 在 canvas / overlay
+> **可见**状态下 `SetParent` + 改 style，新顶层 WS_POPUP 以旧 child 几何（≈屏幕左上、嵌入尺寸）先出现，
+> 再由后续 `SetWindowPos` 扩展，Windows 会合成这一中间帧——用户看到「先定位左上再铺满」。同时 v2 的
+> `canvas.setIgnoreRepaint(true)` 在 mpv 仍在加载（无 VO、无首帧）时阻止 AWT 背景填充，导致 canvas 白屏。
+> v3 让所有结构变更发生在隐藏态，显示即为最终全屏帧；并移除 `setIgnoreRepaint`，加载期间由 AWT 背景填充保持黑底。
+
+```
+1.  保存状态：canvas 原 parent HWND、style、相对 parent 的 rect；overlay 原 owner、原 rect；JPanel 原 layoutManager
+2.  JPanel.setLayout(null)（阻止 AWT doLayout 干扰 canvas 位置；不再 setIgnoreRepaint）
+3.  SetThreadDpiAwarenessContext(PER_MONITOR_AWARE_V2) — 保存旧 context
+4.  GetMonitorInfo(MonitorFromWindow(canvasHwnd, MONITOR_DEFAULTTONEAREST)) → rcMonitor
+    （失败则还原 layout 并返回 false，不做任何结构变更）
+5.  安装 canvas/overlay WndProc subclass；g_isFullscreen=true、g_ourPositionChangeInProgress=true
+6.  overlay sync 禁用（全屏期间不跟踪 Compose bounds）
+7.  隐藏两窗：SetWindowPos(canvas, SWP_HIDEWINDOW)、SetWindowPos(overlay, SWP_HIDEWINDOW)
+    —— 之后全部结构变更在隐藏态进行，Windows 不合成任何中间几何
+8.  canvas HWND: GetWindowLong → 去 WS_CHILD 加 WS_POPUP → SetWindowLong（隐藏态）
+9.  SetParent(canvasHwnd, NULL)（隐藏态）
+10. SetWindowLongPtr(overlay, GWLP_HWNDPARENT, canvasHwnd)
+    SetWindowPos(overlay, canvas, SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE|SWP_NOZORDER)（隐藏态）
+11. SetWindowRgn(canvas, NULL)、SetWindowRgn(overlay, NULL) 清除 resize 边缘 region（隐藏态）
+12. forceOverlayComposeResize(overlay, rcMonitor 宽高)：显示前先把 overlay Compose scene / Skia surface
+    调到全屏尺寸，使 overlay 不会以旧嵌入尺寸出现（隐藏态，ourPositionChangeInProgress=true 放行尺寸消息）
+13. 显示并定位到 rcMonitor：
+      SetWindowPos(canvas, HWND_TOP, rcMonitor, SWP_FRAMECHANGED|SWP_SHOWWINDOW)
+      SetWindowPos(overlay, canvas, rcMonitor, SWP_FRAMECHANGED|SWP_SHOWWINDOW)
+    —— 两窗首次出现即为最终全屏帧
+14. g_ourPositionChangeInProgress = false
+15. SetFocus(overlayHwnd)；返回 true（controller 据此 emit isFullscreen=true）
+```
+
+> isTransitioning 由 controller 在调用 enter() 前后用 try/finally 管理；enter() 返回 false（monitor 查询失败）
+> 时 controller 不 emit fullscreen 状态。
+
+#### 加载态进全屏「左上残留白框」根因与修复（v4 定性 / v5 修正门控，2026-06-27）
+
+##### 现象
+
+仅当「片源加载未完成（mpv 尚无 VO / 首帧）」时进入全屏才出现：全屏黑底左上角残留一个约嵌入尺寸（如 720×512，随嵌入布局变化）的白边框，内部黑、边缘白。保持全屏直到加载完成、mpv 出首帧后白框自行消失；「播放中进全屏」永不出现。
+
+##### 定性（经探针实测坐实，非推断）
+
+白框**不在任何窗口几何层**。带周期采样的诊断（enter() 后每 100ms 快照 canvas `GetWindowRect`/`GetClientRect`、`EnumChildWindows` 子窗口、mpv `osd-width/height`/`vo-configured`）证明：enter() 之后 canvas HWND、mpv 渲染子窗口全部恒为显示器尺寸（2560×1440），mpv `osd` 从 `0×0` 直接跳到 `2560×1440`，从无 720 中间值。即 720 这个尺寸对 `GetWindowRect`/`GetClientRect`/`EnumChildWindows`/`osd-width` 全部不可见。
+
+决定性探针：让合成在 canvas 之上的 owned overlay 在全屏期间画满不透明黑。白框被完全覆盖 → 白框位于 overlay 之下的 **canvas 表面层**。结合 mpv 日志 `bind --wid ... size=720x512` 与 `vo=gpu-next / gpu-api=d3d11`（直接渲进 `--wid`，无独立子窗口），坐实白框 = **mpv 的 d3d11/DXGI swapchain，按 `--wid` 绑定时的客户区尺寸 720×512 创建**，合成在 canvas GDI 之上、overlay 之下。它对所有 Win32 窗口 API 不可见、仅全屏出现、随 mpv 首帧（VO 按当前 2560 客户区重配 swapchain）自愈。
+
+> 这解释了为何此前 14 次窗口层尝试（`SetWindowPos` / `WM_SIZE` / 子窗口 resize / delta jiggle / 重写 `--wid` / vid toggle / `notifySurfaceResized`）全部无效或有破坏性：目标尺寸根本不在窗口层，而在 mpv 内部 swapchain；任何 `wid=0` / vid toggle 会让 VO 归零、闪屏、reconfig 死循环。
+
+##### 修复
+
+不去碰 mpv 内部（窗口 resize 无法移动其 swapchain，控制通道写入有破坏性），改为**用已在 canvas 之上的 overlay 在首帧前遮黑**：overlay 的全屏内容 Box 当 `isFullscreen && !hasRenderedFirstFrame` 时填充不透明黑（`maskFullscreenUntilFirstFrame`），收到「首帧已渲染」信号后转全透明，露出视频。
+
+> **门控信号（v5 修订，关键）**：v4 曾用 `state == Loading` 做门控，实测**错误**——见截图：进入全屏后状态已是 `Playing`（position 00:00）但白框仍在。原因：mpv 在 `file-loaded` 事件即上报 `Playing`，**早于**其 VO/swapchain 按全屏客户区重配；`Loading` 在首帧前就结束，遮黑过早揭开。白框真正的生命周期是「`enter()` → mpv 首帧呈现」，不对应任何播放*意图*状态。
+>
+> v5 改用 mpv 的**首帧事件**：libmpv 在每次 load 后首个 `MPV_EVENT_PLAYBACK_RESTART`（无论起播还是起播即暂停都会触发）呈现首帧。后端在该事件每 load 一次性发 `PlayerEvent.FirstFrameRendered`（`WindowsMpvEngine`，按 `start-file` 复位 `firstFrameRendered` 标志）；`VideoPlayerUi` 收集为 `hasRenderedFirstFrame`（`StateChanged→Loading` 时复位，下次 load 重新遮黑），下传到 overlay 作为遮黑门控。
+
+- 非破坏性、可逆、不引入超时 / 重试 / 截断 / 静默兜底；与既有「加载态 canvas WM_ERASEBKGND 黑刷」叠加（后者保证 canvas 自身在无 VO 时为黑底，前者保证 swapchain 残留框被 overlay 盖住）。
+- `FirstFrameRendered` 按首个 `PLAYBACK_RESTART` 触发，seek 后的 `PLAYBACK_RESTART` 因标志已置位不会重发；播放中途 `Buffering` 保留 mpv 末帧、遮黑早已揭开，不受影响。
+
+代码：`DesktopPlayerOverlayWindow.maskFullscreenUntilFirstFrame`、`PlayerEvent.FirstFrameRendered`、`WindowsMpvEngine` PLAYBACK_RESTART 分支、`VideoPlayerUi.hasRenderedFirstFrame`。
+
+
+##### v2 进入序列（已废弃 / Superseded by v3）
 
 ```
 1.  isTransitioning = true

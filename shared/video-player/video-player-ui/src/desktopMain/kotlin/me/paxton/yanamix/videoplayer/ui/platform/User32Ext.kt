@@ -50,6 +50,7 @@ internal interface User32Ext : StdCallLibrary {
 
     fun SetParent(hWndChild: WinDef.HWND, hWndNewParent: WinDef.HWND?): WinDef.HWND?
     fun SetFocus(hWnd: WinDef.HWND): WinDef.HWND?
+    fun FillRect(hDC: WinDef.HDC, lprc: WinDef.RECT, hbr: WinDef.HBRUSH?): Int
     fun MonitorFromWindow(hWnd: WinDef.HWND, dwFlags: Int): WinUser.HMONITOR
     fun BeginDeferWindowPos(nNumWindows: Int): Pointer?
     fun DeferWindowPos(
@@ -140,6 +141,7 @@ internal interface User32Ext : StdCallLibrary {
         const val WM_ACTIVATE = 0x0006
         const val WM_SETFOCUS = 0x0007
         const val WM_DESTROY = 0x0002
+        const val WM_ERASEBKGND = 0x0014
 
         const val WA_INACTIVE = 0
 

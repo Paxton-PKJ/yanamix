@@ -44,6 +44,7 @@ internal expect fun PlatformPlayerSurfaceContent(
     tracks: PlayerTracks,
     selected: SelectedTrackState,
     commandError: PlayerError?,
+    hasRenderedFirstFrame: Boolean,
     onSurfaceError: (PlayerError) -> Unit,
     onExit: () -> Unit,
     onPlayPause: () -> Unit,
@@ -84,6 +85,10 @@ fun VideoPlayerUi(
     }
     var playerError by remember { mutableStateOf<PlayerError?>(null) }
     var commandError by remember { mutableStateOf<PlayerError?>(null) }
+    // True once the backend reports its first rendered frame for the current media. Distinct from the
+    // Playing state (mpv reports Playing at file-loaded, before its video output is configured). The
+    // desktop fullscreen overlay masks mpv's stale embedded-size swapchain until this flips true.
+    var hasRenderedFirstFrame by remember(media) { mutableStateOf(false) }
 
     LaunchedEffect(player) {
         var surfaceAutoplayStarted = false
@@ -100,8 +105,12 @@ fun VideoPlayerUi(
                 is PlayerEvent.PauseCheckpoint -> position = event.position
                 is PlayerEvent.ErrorOccurred -> playerError = event.error
                 PlayerEvent.PlaybackCompleted -> commandError = null
-                is PlayerEvent.StateChanged,
-                -> Unit
+                PlayerEvent.FirstFrameRendered -> hasRenderedFirstFrame = true
+                is PlayerEvent.StateChanged -> {
+                    // A new load restarts the render lifecycle; re-arm the first-frame gate so the
+                    // fullscreen mask covers the next load's stale swapchain until its first frame.
+                    if (event.to == PlayerState.Loading) hasRenderedFirstFrame = false
+                }
                 is PlayerEvent.SurfaceChanged -> {
                     if (event.handle != null && !surfaceAutoplayStarted && player.state.value != PlayerState.Playing) {
                         surfaceAutoplayStarted = true
@@ -143,6 +152,7 @@ fun VideoPlayerUi(
                 tracks = tracks,
                 selected = selected,
                 commandError = commandError,
+                hasRenderedFirstFrame = hasRenderedFirstFrame,
                 onSurfaceError = { error ->
                     playerError = error
                     commandError = error

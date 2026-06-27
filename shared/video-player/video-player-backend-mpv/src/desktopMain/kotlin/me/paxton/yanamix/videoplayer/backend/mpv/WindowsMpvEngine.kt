@@ -20,6 +20,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import me.paxton.yanamix.videoplayer.api.DesktopChildWindowPlayerSurface
 import me.paxton.yanamix.videoplayer.api.PlayerBufferingState
+import me.paxton.yanamix.videoplayer.api.PlayerEvent
 import me.paxton.yanamix.videoplayer.api.PlayerPosition
 import me.paxton.yanamix.videoplayer.api.PlayerState
 import me.paxton.yanamix.videoplayer.api.PlayerSurfaceHandle
@@ -86,6 +87,9 @@ internal class WindowsMpvEngine(
     private var currentLoad: MpvLoadRequest? = null
     private var desiredPaused: Boolean = true
     private var fileLoaded: Boolean = false
+    // Tracks whether mpv has presented its first frame (first playback-restart) for the current load,
+    // so FirstFrameRendered is emitted exactly once per load. Reset wherever fileLoaded is reset.
+    private var firstFrameRendered: Boolean = false
     private var statsOverlayVisible: Boolean = false
     private var lastPositionSeconds: Double = 0.0
     private var lastDurationSeconds: Double? = null
@@ -354,7 +358,10 @@ internal class WindowsMpvEngine(
             if (event.eventId == WindowsMpvConstants.EventNone) break
             when (event.eventId) {
                 WindowsMpvConstants.EventShutdown -> events += MpvEngineEvent.State(PlayerState.Stopped)
-                WindowsMpvConstants.EventStartFile -> events += MpvEngineEvent.State(PlayerState.Loading)
+                WindowsMpvConstants.EventStartFile -> {
+                    firstFrameRendered = false
+                    events += MpvEngineEvent.State(PlayerState.Loading)
+                }
                 WindowsMpvConstants.EventFileLoaded -> {
                     fileLoaded = true
                     pendingLoad = null
@@ -391,6 +398,13 @@ internal class WindowsMpvEngine(
                         events += MpvEngineEvent.SeekCompleted(
                             positionFromSeconds(seek.position.position.inWholeMilliseconds / 1000.0),
                         )
+                    }
+                    // mpv presents its first decoded frame at the first playback-restart after a load
+                    // (fired whether starting paused or playing). Emit FirstFrameRendered once per load
+                    // so surface consumers can tell "actually rendering" from the earlier Playing state.
+                    if (!firstFrameRendered) {
+                        firstFrameRendered = true
+                        events += MpvEngineEvent.Player(PlayerEvent.FirstFrameRendered)
                     }
                     events += MpvEngineEvent.State(if (desiredPaused) PlayerState.Paused else PlayerState.Playing)
                 }

@@ -129,6 +129,7 @@ class FakeMediaPlayer(
             sourceSelection ?: SelectedTrackState()
         }
         emitEvent(PlayerEvent.TracksChanged(tracks, selectedTracks, origin = TrackChangeOrigin.System))
+        emitEvent(PlayerEvent.FirstFrameRendered)
 
         return PlayerResult.Success(Unit)
     }

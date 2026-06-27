@@ -385,6 +385,7 @@ internal class MpvMediaPlayer(
             is PlayerEvent.SeekCompleted,
             is PlayerEvent.PauseCheckpoint,
             is PlayerEvent.SurfaceChanged,
+            PlayerEvent.FirstFrameRendered,
             -> Unit
         }
     }

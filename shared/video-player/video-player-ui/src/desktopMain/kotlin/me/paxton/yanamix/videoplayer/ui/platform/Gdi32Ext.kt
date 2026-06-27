@@ -15,7 +15,11 @@ internal interface Gdi32Ext : StdCallLibrary {
 
     fun DeleteObject(handle: WinDef.HRGN?): Boolean
 
+    fun GetStockObject(fnObject: Int): WinDef.HBRUSH?
+
     companion object {
         val INSTANCE: Gdi32Ext = Native.load("gdi32", Gdi32Ext::class.java)
+
+        const val BLACK_BRUSH = 4
     }
 }

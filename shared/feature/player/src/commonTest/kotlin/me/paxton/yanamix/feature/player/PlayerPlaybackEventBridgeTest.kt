@@ -71,7 +71,10 @@ class PlayerPlaybackEventBridgeTest {
 
         player.load(fakeMedia())
         player.play()
-        player.events.take(6).collect { event ->
+        // load() emits StateChanged(Ready), TracksChanged, FirstFrameRendered; play() emits
+        // StateChanged(Playing); progress emits PositionChanged, StateChanged(Completed),
+        // PlaybackCompleted. Collect through PlaybackCompleted to drive the full lifecycle.
+        player.events.take(7).collect { event ->
             assertIs<DomainResult.Success<Unit>>(bridge.onEvent(event))
         }
 

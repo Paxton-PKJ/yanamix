@@ -1,17 +1,21 @@
 package me.paxton.yanamix.videoplayer.ui
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
@@ -90,6 +94,7 @@ internal fun DesktopPlayerOverlayWindow(
     selected: SelectedTrackState,
     sources: List<PlayerMediaSource>,
     commandError: PlayerError?,
+    hasRenderedFirstFrame: Boolean,
     onPlayPause: () -> Unit,
     onSeek: (kotlin.time.Duration) -> Unit,
     onStop: () -> Unit,
@@ -121,6 +126,22 @@ internal fun DesktopPlayerOverlayWindow(
     DisposableEffect(installation, contentBounds) {
         installation?.syncBounds(contentBounds)
         onDispose { }
+    }
+
+    // Reveal the overlay only after its fullscreen content has laid out. enter() positions the
+    // overlay HWND fullscreen-sized but hidden (and disables sync), because the overlay content
+    // Box only switches to fillMaxSize once the async isFullscreen state recomposes. Showing it
+    // before that would flash embedded-size controls at the top-left for a frame. withFrameNanos
+    // returns after Compose has laid out the new (fullscreen) content for the upcoming frame, so
+    // by the time we ShowWindow the controls already occupy the full monitor.
+    LaunchedEffect(isFullscreen, installation) {
+        if (isFullscreen && installation != null) {
+            val overlayHwnd = overlayHandlesRef?.overlayHwnd
+            if (overlayHwnd != null) {
+                withFrameNanos { }
+                User32Ext.INSTANCE.ShowWindow(overlayHwnd, User32Ext.SW_SHOWNOACTIVATE)
+            }
+        }
     }
 
     Window(
@@ -165,7 +186,7 @@ internal fun DesktopPlayerOverlayWindow(
         }
 
         val overlayContent: @Composable () -> Unit = {
-            DesktopPlayerOverlayViewport(contentBounds, isFullscreen) {
+            DesktopPlayerOverlayViewport(contentBounds, isFullscreen, hasRenderedFirstFrame) {
                 PlayerOverlayContent(
                     state = state,
                     position = position,
@@ -203,21 +224,42 @@ internal fun DesktopPlayerOverlayWindow(
 private fun DesktopPlayerOverlayViewport(
     bounds: PlayerContentBounds,
     isFullscreen: Boolean,
+    hasRenderedFirstFrame: Boolean,
     content: @Composable () -> Unit,
 ) {
     if (!isFullscreen && !bounds.isUsable) return
     val density = LocalDensity.current
     Box(
-        modifier = if (isFullscreen) {
+        modifier = (if (isFullscreen) {
             Modifier.fillMaxSize()
         } else {
             Modifier
                 .width(with(density) { bounds.widthPx.toDp() })
                 .height(with(density) { bounds.heightPx.toDp() })
-        },
+        }).maskFullscreenUntilFirstFrame(isFullscreen, hasRenderedFirstFrame),
     ) {
         content()
     }
+}
+
+/**
+ * Between entering fullscreen and mpv presenting its first frame, mpv's `--wid` d3d11 swapchain is
+ * still sized to the embedded bind size (e.g. 720x512) and renders that stale box into the top-left of
+ * the fullscreen canvas. That surface is invisible to every Win32 window API (the canvas HWND, its
+ * child, and mpv's osd are all already monitor-sized) and composites above the canvas GDI, so no
+ * window resize or GDI repaint can cover it. The overlay is the one layer composited above the canvas;
+ * fill it opaque black until the backend reports the first rendered frame, then go fully transparent so
+ * the video shows. Keyed on the first-frame signal, NOT the player state: mpv reports Playing at
+ * file-loaded — before its video output is reconfigured to the fullscreen size — so a state-based gate
+ * lifts the mask while the stale swapchain box is still on screen.
+ */
+private fun Modifier.maskFullscreenUntilFirstFrame(
+    isFullscreen: Boolean,
+    hasRenderedFirstFrame: Boolean,
+): Modifier = if (isFullscreen && !hasRenderedFirstFrame) {
+    background(Color.Black)
+} else {
+    this
 }
 
 private fun setupOverlayWindow(

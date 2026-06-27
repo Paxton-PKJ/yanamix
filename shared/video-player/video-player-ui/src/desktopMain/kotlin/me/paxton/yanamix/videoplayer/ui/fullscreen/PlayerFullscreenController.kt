@@ -66,12 +66,14 @@ internal class Win32PlayerFullscreenController : PlayerFullscreenController {
         val t = transition ?: return
         require(EventQueue.isDispatchThread()) { "enter() must be called on AWT EDT" }
         isTransitioning = true
-        try {
+        val entered = try {
             t.enter()
         } finally {
             isTransitioning = false
         }
-        _isFullscreen.value = true
+        if (entered) {
+            _isFullscreen.value = true
+        }
     }
 
     override fun exit() {
