@@ -239,28 +239,43 @@ internal class EmbyDatasource(
     ): DatasourceResult<PagedResult<MediaItem>> {
         val context = authContext(session) ?: return missingTokenFailure()
         val client = clientFactory(session.serverUrl, clientProfile, logger)
-        // Emby /Users/{UserId}/Items/Latest returns a raw array, not QueryResult wrapper.
-        // Confirmed: OpenAPI v2 (4.9.5.0) schema = "type: array, items: BaseItemDto".
-        val result = client.send<List<EmbyBaseItemDto>>(
+        // Step 1: /Items/Latest returns IDs quickly but with incomplete fields.
+        val idsResult = client.send<List<EmbyBaseItemDto>>(
             request = EmbyRequest.get(
                 endpoint = EmbyEndpoint.userLatestItems(session.user.id.value),
-                queryParameters = query.toEmbyLatestQueryParameters(),
+                queryParameters = query.toEmbyLatestIdsQueryParameters(),
             ),
             authContext = context,
         )
-        return when (result) {
-            is DatasourceResult.Success -> DatasourceResult.Success(
-                PagedResult(
-                    items = result.value.mapNotNull { item ->
-                        item.toMediaItem(
-                            serverId = query.serverId,
-                            userId = session.user.id,
-                            imageUrlFactory = client::imageUrl,
-                        )
-                    },
-                ),
-            )
-            is DatasourceResult.Failure -> result
+        val ids = when (idsResult) {
+            is DatasourceResult.Success -> idsResult.value.mapNotNull { it.id?.takeIf(String::isNotBlank) }
+            is DatasourceResult.Failure -> return idsResult
+        }
+        if (ids.isEmpty()) return DatasourceResult.Success(PagedResult(items = emptyList()))
+        // Step 2: /Items?Ids=... returns complete metadata for all requested fields.
+        val detailResult = client.send<EmbyQueryResultDto<EmbyBaseItemDto>>(
+            request = EmbyRequest.get(
+                endpoint = EmbyEndpoint.userItems(session.user.id.value),
+                queryParameters = latestDetailQueryParameters(ids),
+            ),
+            authContext = context,
+        )
+        return when (detailResult) {
+            is DatasourceResult.Success -> {
+                val itemsById = detailResult.value.items.associateBy { it.id }
+                DatasourceResult.Success(
+                    PagedResult(
+                        items = ids.mapNotNull { id ->
+                            itemsById[id]?.toMediaItem(
+                                serverId = query.serverId,
+                                userId = session.user.id,
+                                imageUrlFactory = client::imageUrl,
+                            )
+                        },
+                    ),
+                )
+            }
+            is DatasourceResult.Failure -> detailResult
         }
     }
 
@@ -489,20 +504,23 @@ internal class EmbyDatasource(
         // server-provided text suggestions, so use the existing latest-media endpoint as the second source.
         // Emby applies its own small default when Latest omits Limit; request a documented prefetch batch
         // so the UI can lazily compose enough suggestions for larger windows without re-querying on resize.
-        val result = client.send<List<EmbyBaseItemDto>>(
+        val result = client.send<EmbyQueryResultDto<EmbyBaseItemDto>>(
             request = EmbyRequest.get(
-                endpoint = EmbyEndpoint.userLatestItems(session.user.id.value),
-                queryParameters = MediaQuery(
-                    serverId = serverId,
-                    mediaTypes = setOf(MediaType.Movie, MediaType.Series),
-                    page = PageRequest(limit = searchSuggestionLatestPrefetchLimit),
-                ).toEmbyLatestQueryParameters(),
+                endpoint = EmbyEndpoint.userItems(session.user.id.value),
+                queryParameters = buildList {
+                    add(EmbyQueryParameter("IncludeItemTypes", "Movie,Series"))
+                    add(EmbyQueryParameter("Recursive", "true"))
+                    add(EmbyQueryParameter("SortBy", "DateCreated"))
+                    add(EmbyQueryParameter("SortOrder", "Descending"))
+                    add(EmbyQueryParameter("EnableImages", "false"))
+                    add(EmbyQueryParameter("Limit", searchSuggestionLatestPrefetchLimit.toString()))
+                },
             ),
             authContext = authContext,
         )
         return when (result) {
             is DatasourceResult.Success -> DatasourceResult.Success(
-                result.value
+                result.value.items
                     .mapNotNull { item -> item.name?.trim()?.takeIf { it.isNotBlank() } }
                     .distinct(),
             )
@@ -869,17 +887,20 @@ internal class EmbyDatasource(
         }
     }
 
-    // Emby /Users/{UserId}/Items/Latest uses server-side ordering;
-    // SortBy / SortOrder / StartIndex are not applicable.
-    private fun MediaQuery.toEmbyLatestQueryParameters(): List<EmbyQueryParameter> = buildList {
+    private fun MediaQuery.toEmbyLatestIdsQueryParameters(): List<EmbyQueryParameter> = buildList {
         libraryId?.let { add(EmbyQueryParameter("ParentId", it.value)) }
         mediaTypes.toIncludeItemTypes()?.let { add(EmbyQueryParameter("IncludeItemTypes", it)) }
-        add(EmbyQueryParameter("EnableUserData", "true"))
-        add(EmbyQueryParameter("EnableImages", "true"))
-        add(EmbyQueryParameter("EnableImageTypes", embyImageTypes))
-        add(EmbyQueryParameter("Fields", "Overview,PrimaryImageAspectRatio,ProviderIds,ImageTags,PremiereDate,EndDate"))
+        add(EmbyQueryParameter("EnableImages", "false"))
         page.limit?.let { add(EmbyQueryParameter("Limit", it.toString())) }
     }
+
+    private fun latestDetailQueryParameters(ids: List<String>): List<EmbyQueryParameter> = listOf(
+        EmbyQueryParameter("Ids", ids.joinToString(",")),
+        EmbyQueryParameter("EnableUserData", "true"),
+        EmbyQueryParameter("EnableImages", "true"),
+        EmbyQueryParameter("EnableImageTypes", embyImageTypes),
+        EmbyQueryParameter("Fields", "Overview,PrimaryImageAspectRatio,ProviderIds,ImageTags,PremiereDate,EndDate,CommunityRating,OfficialRating,Genres"),
+    )
 
     private fun MediaQuery.toEmbyResumeQueryParameters(): List<EmbyQueryParameter> = buildList {
         libraryId?.let { add(EmbyQueryParameter("ParentId", it.value)) }

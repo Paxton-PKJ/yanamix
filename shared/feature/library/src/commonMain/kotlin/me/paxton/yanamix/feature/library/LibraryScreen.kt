@@ -581,7 +581,7 @@ private fun RecommendationPage(
             Column(
                 modifier = Modifier
                     .align(Alignment.BottomStart)
-                    .padding(spacingL)
+                    .padding(start = spacingL, end = spacingL, top = spacingL, bottom = spacingXXL)
                     .widthIn(max = heroWidth * 0.7f),
             ) {
                 if (resolvedLogoUrl != null) {
@@ -603,11 +603,12 @@ private fun RecommendationPage(
                     )
                 }
 
-                val lang = AppLanguageSettings.lockedDisplayLanguage
                 val metaParts = buildList {
+                    val lang = AppLanguageSettings.lockedDisplayLanguage
                     media.communityRating?.let { add("★ ${formatRating(it)}") }
                     media.productionYear?.let { add(it.toString()) }
-                    add(media.type.toDisplayLabel(lang))
+                    if (media.type != MediaType.Unknown) add(media.type.toDisplayLabel(lang))
+                    media.genres.firstOrNull()?.let { add(it) }
                     media.contentRating?.let { add(it) }
                 }
                 Text(
