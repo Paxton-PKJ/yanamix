@@ -28,7 +28,11 @@ Stage 8 当前有效计划是：在 `docs/architecture/01-navigation-map.md` 已
 <!-- v1.88: 搜索筛选项改为服务器级读取，年份/标签/类型/分级点击后进入二级多选窗口并在行下方展示已选标签。 -->
 <!-- v1.89: 修正搜索筛选项容器、年份年代筛选和 Emby 筛选项分页/映射。 -->
 <!-- v1.90: 搜索筛选“类型”改为服务器全库 Genre，废弃 `/ItemTypes` 作为筛选类型来源。 -->
-搜索页在 Stage 8 追加搜索体验增强：搜索范围提供电影、剧集、演员三项，默认电影和剧集开启、演员关闭，至少保留一个范围开启；范围选项使用靠左排列的状态按钮，选中时高亮、未选中时不高亮，不使用勾选框，也不按三等分占满一整行。电影 / 剧集通过既有 Emby Items 搜索，演员通过 `/Persons` 返回独立人物结果并进入既有人物详情页。搜索输入区不放置独立搜索按钮，输入框通过键盘 Search / Done 完成提交时触发既有搜索动作。用户未输入搜索词时，搜索结果区域通过服务器搜索建议接口展示只含文本的不等大气泡网格；气泡使用流式布局，宽度只随单行文本内容变化，气泡之间使用 `spacingS` 在 x/y 方向稍微拉开，每行按居中对齐排布，不保留固定网格列空隙。Emby 当前优先使用 `/Search/Hints?SearchTerm=&UserId=...`，响应可为 `SearchHintResult.SearchHints[]` 对象包装或原始 `SearchHint[]` 数组；若该端点成功但返回空建议，则使用 `/Users/{UserId}/Items/Latest?IncludeItemTypes=Movie,Series&Limit=100` 的 Movie / Series 标题作为未输入状态建议文本，点击建议后填入搜索词并复用既有搜索结果请求。搜索结果支持客户端筛选类型、标签、年份、官方分级、收藏状态和播放状态，筛选项内容以服务器为单位读取：已废弃 / Superseded：Emby 使用 `/ItemTypes` 作为筛选“类型”来源。当前有效方案：筛选“类型”表示服务器全库媒体类型/Genre，Emby 使用 `/Genres` 按服务器读取并限定 `IncludeItemTypes=Movie,Series`；标签、年份和官方分级使用 `/Tags`、`/Years`、`/OfficialRatings`，同样携带 `IncludeItemTypes=Movie,Series` 并按 `TotalRecordCount` 分页拉取全部选项；年份只接受四位生产年份，忽略兼容响应中的非年份数值。搜索结果请求携带 `Fields=...,Genres,Tags`，以便客户端按 Genre 与标签过滤。播放状态为固定枚举，收藏状态来自搜索结果媒体项 `UserData.IsFavorite`。筛选弹窗中类型、标签、年份、官方分级四行点击后打开二级多选窗口，完成选择后在同一筛选行容器内以文本标签展示已选项；年份二级窗口在年份列表上方按已存在年份归并展示年代选项，例如存在 1967 时展示 `1960s`。搜索结果支持相关性 / 标题 / 年份 / 播放状态排序，并支持列表、媒体库海报卡片、背景横版卡片、横幅长卡片四种展示样式。背景横版卡片和横幅长卡片都使用网格卡片布局，按 adaptive grid 最小单元宽度控制卡片大小和每行列数；媒体卡片、背景横版卡片和横幅长卡片的主副标题均不显示在卡片内，统一显示在卡片下方并居中；剧集搜索结果卡片右上角显示 Emby `ChildCount` 映射得到的总集数。展示样式通过 `SettingsStore` 持久化；搜索范围、筛选和排序不持久化。该变更不新增 route、不改变顶层目的地、不改变 ADR-0006 导航状态边界；中变更记录见 ADR-0028。
+<!-- v1.93: 媒体库分类内容行和搜索结果按 PremiereDate 补开始年份，搜索结果显示年份跨度，Latest/Resume 不为该规则请求日期字段。 -->
+<!-- v1.92: Series 缺少 EndDate 时显示至今，见 ADR-0029 修订。 -->
+<!-- v1.91: 媒体库分类内容行媒体卡片副标题改为类型与年份范围，见 ADR-0029。 -->
+媒体库 `Library` 页面在 Stage 8 追加媒体卡片副标题规则：除推荐轮播、媒体库分类卡片、继续观看卡片之外，媒体库分类内容行内列出的媒体卡片副标题统一显示为 `类型 · 年份`；跨年份内容在有开始年份与结束年份且二者不同时显示为 `类型 · 开始年份-结束年份`；Series 有开始年份但缺少结束年份时显示为 `类型 · 开始年份-至今`。类型名称和 `至今` 继续通过 `AppLanguageSettings.lockedDisplayLanguage` 对应的 `AppDisplayLanguage` 分支提供。Emby 数据源从 `BaseItemDto.ProductionYear ?: BaseItemDto.PremiereDate.year` 与 `BaseItemDto.EndDate.year` 映射开始/结束年份，列表缓存同步保存结束年份；Browse / Items 请求为该规则请求 `PremiereDate,EndDate`，推荐轮播 Latest 与继续观看 Resume 不为该规则请求年份或日期字段。该变更不新增 route、不改变顶层目的地、不改变媒体点击导航契约，不影响推荐轮播、媒体库分类卡片或继续观看卡片的展示；中变更记录见 ADR-0029。
+搜索页在 Stage 8 追加搜索体验增强：搜索范围提供电影、剧集、演员三项，默认电影和剧集开启、演员关闭，至少保留一个范围开启；范围选项使用靠左排列的状态按钮，选中时高亮、未选中时不高亮，不使用勾选框，也不按三等分占满一整行。电影 / 剧集通过既有 Emby Items 搜索，演员通过 `/Persons` 返回独立人物结果并进入既有人物详情页。搜索输入区不放置独立搜索按钮，输入框通过键盘 Search / Done 完成提交时触发既有搜索动作。用户未输入搜索词时，搜索结果区域通过服务器搜索建议接口展示只含文本的不等大气泡网格；气泡使用流式布局，宽度只随单行文本内容变化，气泡之间使用 `spacingS` 在 x/y 方向稍微拉开，每行按居中对齐排布，不保留固定网格列空隙。Emby 当前优先使用 `/Search/Hints?SearchTerm=&UserId=...`，响应可为 `SearchHintResult.SearchHints[]` 对象包装或原始 `SearchHint[]` 数组；若该端点成功但返回空建议，则使用 `/Users/{UserId}/Items/Latest?IncludeItemTypes=Movie,Series&Limit=100` 的 Movie / Series 标题作为未输入状态建议文本，点击建议后填入搜索词并复用既有搜索结果请求。搜索结果支持客户端筛选类型、标签、年份、官方分级、收藏状态和播放状态，筛选项内容以服务器为单位读取：已废弃 / Superseded：Emby 使用 `/ItemTypes` 作为筛选“类型”来源。当前有效方案：筛选“类型”表示服务器全库媒体类型/Genre，Emby 使用 `/Genres` 按服务器读取并限定 `IncludeItemTypes=Movie,Series`；标签、年份和官方分级使用 `/Tags`、`/Years`、`/OfficialRatings`，同样携带 `IncludeItemTypes=Movie,Series` 并按 `TotalRecordCount` 分页拉取全部选项；年份只接受四位生产年份，忽略兼容响应中的非年份数值。搜索结果请求携带 `Fields=...,Genres,Tags,PremiereDate,EndDate`，以便客户端按 Genre 与标签过滤并显示年份跨度；媒体结果副标题显示类型、年份信息与官方分级，其中年份信息使用 `ProductionYear ?: PremiereDate.year` 和 `EndDate.year`，Series 缺少结束年份时显示 `开始年份-至今`。播放状态为固定枚举，收藏状态来自搜索结果媒体项 `UserData.IsFavorite`。筛选弹窗中类型、标签、年份、官方分级四行点击后打开二级多选窗口，完成选择后在同一筛选行容器内以文本标签展示已选项；年份二级窗口在年份列表上方按已存在年份归并展示年代选项，例如存在 1967 时展示 `1960s`。搜索结果支持相关性 / 标题 / 年份 / 播放状态排序，并支持列表、媒体库海报卡片、背景横版卡片、横幅长卡片四种展示样式。背景横版卡片和横幅长卡片都使用网格卡片布局，按 adaptive grid 最小单元宽度控制卡片大小和每行列数；媒体卡片、背景横版卡片和横幅长卡片的主副标题均不显示在卡片内，统一显示在卡片下方并居中；剧集搜索结果卡片右上角显示 Emby `ChildCount` 映射得到的总集数。展示样式通过 `SettingsStore` 持久化；搜索范围、筛选和排序不持久化。该变更不新增 route、不改变顶层目的地、不改变 ADR-0006 导航状态边界；中变更记录见 ADR-0028。
 <!-- v1.75: 服务器未设置自定义图标时按类型显示应用内置默认图标，并修复图标选择网格重复 key。 -->
 <!-- v1.74: 媒体库顶部推荐区域拖拽切换改为实时跟手。 -->
 <!-- v1.73: 继续观看 episode 进入同一剧集详情页，并指定目标集用于播放按钮、进度和选轨。 -->
@@ -2203,6 +2207,75 @@ $env:PATH = "$env:JAVA_HOME\bin;$env:PATH"
 - foundation lazy rail：`shared/ui/foundation/src/commonMain/kotlin/me/paxton/yanamix/ui/foundation/component/YanamixLazy.kt`
 - media poster：`shared/ui/foundation/src/commonMain/kotlin/me/paxton/yanamix/ui/foundation/component/MediaPoster.kt`
 
+<!-- v1.91: 记录媒体库分类内容行媒体卡片副标题年份范围。 -->
+##### v1.91（2026-06-26）
+
+状态：媒体库分类内容行媒体卡片副标题已按 `类型 · 年份` / `类型 · 开始年份-结束年份` 展示。本次为中变更，影响 `MediaItem` additive 字段、Emby `BaseItemDto.EndDate` 映射、媒体列表缓存和 `feature:library` 展示规则；已新增 ADR-0029 并同步 Emby 协议文档。不新增 route，不改变顶层目的地，不改变媒体点击导航契约，不影响推荐轮播、媒体库分类卡片或继续观看卡片。
+
+已完成范围：
+
+- `MediaItem` 增加可选 `productionEndYear`；Emby mapper 从 `BaseItemDto.EndDate` 解析结束年份。
+- 已废弃 / Superseded by v1.93：Items / Latest / Resume 列表请求 `Fields` 补充 `EndDate`，确保服务器可返回结束日期。当前有效方案为 Browse / Items 与 Search Items 请求 `PremiereDate,EndDate`，Latest / Resume 不为该副标题规则请求日期字段。
+- `CachedMediaItem` 增加可空 `production_end_year`，缓存写入和读取同步映射该字段；旧缓存库缺少该列时，启动后的 schema maintenance 会显式补列，影响范围仅为可丢弃媒体列表缓存。
+- `MediaRow` 媒体卡片副标题使用 `libraryMediaCardSubtitle()`，类型名称遵守当前应用展示语言；跨年份只在开始和结束年份都存在且不同时时展示范围。
+- 推荐轮播、`CategoryRail` 和 `WatchHistoryRow` 保持既有展示路径。
+- 本次未新增固定超时、重试上限、文本截断、条数上限、静默回退或隐藏降级。
+
+<!-- v1.92: 修订 Series 缺少 EndDate 时的媒体库卡片年份显示。 -->
+##### v1.92（2026-06-27）
+
+状态：媒体库分类内容行 Series 卡片在有开始年份但缺少 `EndDate` 时，副标题从单年份修订为 `类型 · 开始年份-至今`。本次为 ADR-0029 的规则修订，仍只影响 `feature:library` 的 `MediaRow` 副标题展示与相关测试 / 文档；不新增 route，不改变顶层目的地，不改变媒体点击导航契约，不影响推荐轮播、媒体库分类卡片或继续观看卡片。
+
+实现要点：
+
+- `libraryMediaCardSubtitle()` 在 Series 缺少 `productionEndYear` 时显示 `开始年份-至今`。
+- `至今` 通过 `AppDisplayLanguage` 分支提供，遵守 `AppLanguageSettings.lockedDisplayLanguage`。
+- Movie 等非 Series 缺少结束年份时仍显示单年份，不显示 `至今`。
+- 更新 ADR-0029 与 Emby 协议文档，补充副标题测试覆盖。
+
+验证（v1.91 + v1.92 当前累计）：
+
+- `.\gradlew.bat :shared:feature:library:allTests :datasource:emby:allTests :shared:data:allTests --rerun-tasks`：BUILD SUCCESSFUL。
+- `.\gradlew.bat :app:android-mobile:compileDebugKotlin :app:android-tv:compileDebugKotlin :app:desktop:compileKotlin`：BUILD SUCCESSFUL。
+- 构建只出现既有 Emby `kotlinx.io.IOException` deprecated warning。
+- v1.92 补充覆盖：Series 缺少 `productionEndYear` 显示 `开始年份-至今`；Movie 缺少 `productionEndYear` 仍显示单年份。
+
+证据：
+
+- ADR：`docs/adr/0029-stage-8-library-media-subtitle-year-range.md`
+- library screen：`shared/feature/library/src/commonMain/kotlin/me/paxton/yanamix/feature/library/LibraryScreen.kt`
+- domain media item：`shared/domain/src/commonMain/kotlin/me/paxton/yanamix/domain/media/MediaItem.kt`
+- Emby mapper：`datasource/emby/src/commonMain/kotlin/me/paxton/yanamix/datasource/emby/mapper/EmbyMediaMapper.kt`
+- cache schema：`shared/data/src/commonMain/sqldelight/me/paxton/yanamix/data/cache/CachedMediaItem.sq`
+
+<!-- v1.93: 修订媒体库与搜索年份字段请求和搜索年份跨度展示。 -->
+##### v1.93（2026-06-27）
+
+状态：媒体库分类内容行和搜索结果的年份请求 / 显示策略已修订。该变更在 ADR-0029 基础上补齐 `ProductionYear` 缺失时的开始年份来源，并将搜索结果媒体副标题纳入年份跨度显示；同时明确推荐轮播 Latest 与继续观看 Resume 不为本规则请求 `PremiereDate` 或 `EndDate`。本次仍为中变更，影响 Emby DTO / mapper / Items 字段请求、`feature:search` 副标题规则、ADR-0028 / ADR-0029 与 Emby 协议文档；不新增 route，不改变顶层目的地，不改变媒体点击导航契约。
+
+已完成范围：
+
+- `EmbyBaseItemDto` 增加 `PremiereDate`；`toMediaItem()` 将开始年份映射为 `ProductionYear ?: PremiereDate.year`，结束年份继续使用 `EndDate.year`。
+- Browse / Items 请求 `Fields` 包含 `PremiereDate,EndDate`，用于媒体库分类内容行补齐年份与显示跨度。
+- Search Items 请求 `Fields` 包含 `PremiereDate,EndDate`，搜索媒体结果副标题显示类型、年份跨度与官方分级。
+- Latest 推荐轮播与 Resume 继续观看请求不再携带 `PremiereDate` 或 `EndDate`。
+- 搜索 Series 有开始年份但缺少结束年份时显示 `开始年份-至今`；`至今` 通过 `AppDisplayLanguage` 分支提供。
+- 本次未新增固定超时、重试上限、文本截断、条数上限、静默回退或隐藏降级。
+
+验证：
+
+- `.\gradlew.bat :datasource:emby:allTests :shared:feature:library:allTests :shared:feature:search:allTests :shared:data:allTests --rerun-tasks`：BUILD SUCCESSFUL。
+- `.\gradlew.bat :app:android-mobile:compileDebugKotlin :app:android-tv:compileDebugKotlin :app:desktop:compileKotlin`：BUILD SUCCESSFUL。
+- `git diff --check`：通过；仅提示当前工作区文件下次 Git 写入时 LF 会替换为 CRLF。
+
+证据：
+
+- ADR-0028：`docs/adr/0028-stage-8-search-results-experience.md`
+- ADR-0029：`docs/adr/0029-stage-8-library-media-subtitle-year-range.md`
+- Emby datasource：`datasource/emby/src/commonMain/kotlin/me/paxton/yanamix/datasource/emby/EmbyDatasource.kt`
+- Emby mapper：`datasource/emby/src/commonMain/kotlin/me/paxton/yanamix/datasource/emby/mapper/EmbyMediaMapper.kt`
+- Search screen：`shared/feature/search/src/commonMain/kotlin/me/paxton/yanamix/feature/search/SearchRoute.kt`
+
 <!-- v1.75: 记录服务器类型默认图标与图标选择重复 key 修正。 -->
 ##### v1.75（2026-06-26）
 
@@ -2622,6 +2695,9 @@ $env:PATH = "${env:JAVA_HOME}\bin;$env:PATH"
 
 | Date | Version | Change | Reason |
 |---|---|---|---|
+| 2026-06-27 | v1.93 | 修订媒体库分类内容行与搜索结果年份字段策略：Browse/Search 请求 `PremiereDate,EndDate`，开始年份按 `ProductionYear ?: PremiereDate.year` 映射，Latest/Resume 不为该副标题规则请求日期字段；搜索媒体副标题显示年份跨度 | 用户反馈部分媒体卡片缺年份、部分跨度不正确，并要求推荐轮播/继续观看不请求年份日期信息、搜索结果也显示年份跨度；见 ADR-0028、ADR-0029 |
+| 2026-06-27 | v1.92 | 修订媒体库分类内容行 Series 卡片年份规则：缺少 `EndDate` 时显示 `开始年份-至今`，并同步 ADR-0029 与 Emby 协议文档 | 用户确认 Series 结束年份仍使用 `EndDate`，但 `EndDate` 不存在时应填充“至今” |
+| 2026-06-26 | v1.91 | 媒体库分类内容行媒体卡片副标题统一为类型与年份范围，跨年份使用 `ProductionYear-EndDate.year` 展示，并同步 domain / datasource / 缓存字段 | 用户要求 Library 页面除推荐、媒体库分类卡片、继续观看卡片外，剩余分类内媒体卡片副标题改为 `类型 · 年份`，跨年份按跨年份显示；见 ADR-0029 |
 | 2026-06-26 | v1.90 | 搜索筛选“类型”改为从 Emby `/Genres` 按服务器全库读取，并让搜索结果携带 `Genres` 供客户端过滤；废弃 `/ItemTypes` 作为筛选类型来源 | 用户再次确认筛选“类型”应从整个服务器所有媒体库的类型获取，当前 `/ItemTypes` 实现导致选框无数据且语义不符 |
 | 2026-06-26 | v1.89 | 修正搜索筛选项已选标签容器、年份年代筛选，以及 Emby `/ItemTypes` 映射、标签分页和 `/Years` 非年份值过滤 | 用户反馈筛选选项和已选标签应在同一容器、年份应提供年代筛选，且年份出现 `1`、标签未全量拉取、类型为空不符合服务器内容 |
 | 2026-06-26 | v1.88 | 搜索筛选项改为服务器级读取，类型/标签/年份/官方分级行点击后进入二级多选窗口，选择完成后在行下方展示已选标签 | 用户要求年份、标签、类型、分级选项内容直接以服务器为单位获取，并要求点击选项后弹窗多选 |

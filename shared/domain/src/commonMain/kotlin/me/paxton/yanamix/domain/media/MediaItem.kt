@@ -24,4 +24,5 @@ data class MediaItem(
     val tags: List<String> = emptyList(),
     val episodeCount: Int? = null,
     val isFavorite: Boolean = false,
+    val productionEndYear: Int? = null,
 )

@@ -32,6 +32,7 @@ import me.paxton.yanamix.domain.playback.PlaybackPosition
 import me.paxton.yanamix.domain.playback.WatchStatus
 import me.paxton.yanamix.domain.playback.WatchedState
 import me.paxton.yanamix.domain.repository.MediaRepository
+import me.paxton.yanamix.domain.settings.AppDisplayLanguage
 
 class SearchStateTest {
     private val serverId = ServerId("server-1")
@@ -156,6 +157,29 @@ class SearchStateTest {
             assertEquals(style, SearchDisplayStyle.fromStorageValue(style.storageValue))
         }
         assertNull(SearchDisplayStyle.fromStorageValue("unknown"))
+    }
+
+    @Test
+    fun mediaSearchYearLabelUsesRangeAndPresentForSeries() {
+        assertEquals(
+            "2008-2013",
+            MediaItem(
+                ref = MediaRef(serverId, MediaId("series-ended")),
+                title = "Ended Series",
+                type = MediaType.Series,
+                productionYear = 2008,
+                productionEndYear = 2013,
+            ).searchYearRangeLabel(AppDisplayLanguage.SimplifiedChinese),
+        )
+        assertEquals(
+            "2008-至今",
+            MediaItem(
+                ref = MediaRef(serverId, MediaId("series-ongoing")),
+                title = "Ongoing Series",
+                type = MediaType.Series,
+                productionYear = 2008,
+            ).searchYearRangeLabel(AppDisplayLanguage.SimplifiedChinese),
+        )
     }
 
     @Test

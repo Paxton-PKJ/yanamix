@@ -860,7 +860,7 @@ internal class EmbyDatasource(
         add(EmbyQueryParameter("EnableUserData", "true"))
         add(EmbyQueryParameter("EnableImages", "true"))
         add(EmbyQueryParameter("EnableImageTypes", embyImageTypes))
-        add(EmbyQueryParameter("Fields", "Overview,PrimaryImageAspectRatio,ProviderIds,ImageTags,Genres,Tags"))
+        add(EmbyQueryParameter("Fields", "Overview,PrimaryImageAspectRatio,ProviderIds,ImageTags,Genres,Tags,PremiereDate,EndDate"))
         page.offset.takeIf { it > 0 }?.let { add(EmbyQueryParameter("StartIndex", it.toString())) }
         page.limit?.let { add(EmbyQueryParameter("Limit", it.toString())) }
         sort?.let { mediaSort ->
@@ -877,7 +877,7 @@ internal class EmbyDatasource(
         add(EmbyQueryParameter("EnableUserData", "true"))
         add(EmbyQueryParameter("EnableImages", "true"))
         add(EmbyQueryParameter("EnableImageTypes", embyImageTypes))
-        add(EmbyQueryParameter("Fields", "Overview,PrimaryImageAspectRatio,ProviderIds,ImageTags"))
+        add(EmbyQueryParameter("Fields", "Overview,PrimaryImageAspectRatio,ProviderIds,ImageTags,PremiereDate,EndDate"))
         page.limit?.let { add(EmbyQueryParameter("Limit", it.toString())) }
     }
 
@@ -982,7 +982,7 @@ internal class EmbyDatasource(
         add(EmbyQueryParameter("EnableUserData", "true"))
         add(EmbyQueryParameter("EnableImages", "true"))
         add(EmbyQueryParameter("EnableImageTypes", embyImageTypes))
-        add(EmbyQueryParameter("Fields", "Overview,PrimaryImageAspectRatio,ProviderIds,ImageTags,Genres,Tags"))
+        add(EmbyQueryParameter("Fields", "Overview,PrimaryImageAspectRatio,ProviderIds,ImageTags,Genres,Tags,PremiereDate,EndDate"))
         page.offset.takeIf { it > 0 }?.let { add(EmbyQueryParameter("StartIndex", it.toString())) }
         page.limit?.let { add(EmbyQueryParameter("Limit", it.toString())) }
     }

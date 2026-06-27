@@ -312,6 +312,7 @@ class CachingMediaRepository(
                     overview = item.overview,
                     runtime_ms = item.runtime?.inWholeMilliseconds,
                     production_year = item.productionYear?.toLong(),
+                    production_end_year = item.productionEndYear?.toLong(),
                     cached_at_epoch_ms = now,
                 )
                 item.images.forEach { image ->

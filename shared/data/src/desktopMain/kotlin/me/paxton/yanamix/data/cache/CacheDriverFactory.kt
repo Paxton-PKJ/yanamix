@@ -14,5 +14,5 @@ actual fun Scope.createCacheDriver(cacheDirPath: String): SqlDriver {
         JdbcSqliteDriver(url)
     } else {
         JdbcSqliteDriver(url).also { YanamixCache.Schema.create(it) }
-    }.also { it.ensureGenreCacheTable() }
+    }.also { it.ensureCacheSchemaMaintenance() }
 }

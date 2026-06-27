@@ -1,6 +1,12 @@
 package me.paxton.yanamix.data.cache
 
 import app.cash.sqldelight.db.SqlDriver
+import app.cash.sqldelight.db.QueryResult
+
+internal fun SqlDriver.ensureCacheSchemaMaintenance() {
+    ensureGenreCacheTable()
+    ensureCachedMediaItemProductionEndYearColumn()
+}
 
 internal fun SqlDriver.ensureGenreCacheTable() {
     // Existing cache databases may predate CachedGenre. The table is additive and only stores
@@ -21,4 +27,32 @@ internal fun SqlDriver.ensureGenreCacheTable() {
         binders = null,
     )
 }
+
+private fun SqlDriver.ensureCachedMediaItemProductionEndYearColumn() {
+    // Existing cache databases may predate the additive production_end_year column; without this
+    // idempotent schema maintenance, the next cached media write would fail on old cache files.
+    if (cachedMediaItemHasColumn("production_end_year")) return
+    execute(
+        identifier = null,
+        sql = "ALTER TABLE CachedMediaItem ADD COLUMN production_end_year INTEGER",
+        parameters = 0,
+        binders = null,
+    )
+}
+
+private fun SqlDriver.cachedMediaItemHasColumn(columnName: String): Boolean = executeQuery(
+    identifier = null,
+    sql = "PRAGMA table_info(CachedMediaItem)",
+    mapper = { cursor ->
+        var exists = false
+        while (cursor.next().value) {
+            if (cursor.getString(1) == columnName) {
+                exists = true
+            }
+        }
+        QueryResult.Value(exists)
+    },
+    parameters = 0,
+    binders = null,
+).value
 

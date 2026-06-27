@@ -26,6 +26,8 @@ Stage 8 已把搜索页从占位页推进到可扫描结果页。当前新需求
 
 2026-06-26 追加确认：筛选“类型”不是 Movie / Series / Actor 这种搜索范围或媒体对象类型，而是从整个服务器所有媒体库获取的媒体类型/Genre；当前 `/ItemTypes` 方案语义错误，导致类型选框没有用户验证过的服务器类型数据。
 
+2026-06-27 追加需求：搜索结果中的媒体卡片也要显示年份，并且 Series 等跨年份内容需要显示年份跨度。搜索结果不应只显示单个 `ProductionYear`，否则缺少 `ProductionYear` 但有 `PremiereDate` 的条目会没有年份，且有 `EndDate` 的剧集无法展示跨度。
+
 ## Decision
 
 搜索页采用以下方案：
@@ -37,10 +39,11 @@ Stage 8 已把搜索页从占位页推进到可扫描结果页。当前新需求
 - 搜索范围变化重新请求服务器；结果类型、标签、年份、官方分级、收藏状态、播放状态筛选，以及排序和展示样式均在当前结果集上客户端处理。
 - 筛选项内容按服务器获取，不再从当前搜索结果集派生。已废弃 / Superseded：筛选“类型”使用 `GET /ItemTypes` 并映射 Movie / Series。当前有效方案：筛选“类型”表示服务器全库媒体类型/Genre，Emby 使用 `GET /Genres` 携带 `UserId`、`Recursive=true`、`IncludeItemTypes=Movie,Series` 按服务器读取，并按 `TotalRecordCount` 使用 `StartIndex` 分页拉取全部 Genre。`GET /Tags`、`GET /Years`、`GET /OfficialRatings` 同样携带 `UserId`、`Recursive=true`、`IncludeItemTypes=Movie,Series` 并按 `TotalRecordCount` 分页。
 - `/Years` 只接受四位生产年份文本；兼容响应中的 `1` 不是可展示生产年份，过滤掉而不是进入年份筛选。
-- 搜索结果请求携带 `Fields=Overview,PrimaryImageAspectRatio,ProviderIds,ImageTags,Genres,Tags`，`BaseItemDto.Genres` 映射到 `MediaItem.genres`，客户端按选中的 Genre 过滤媒体结果；人物结果在选择 Genre 时不匹配该条件。
+- 搜索结果请求携带 `Fields=Overview,PrimaryImageAspectRatio,ProviderIds,ImageTags,Genres,Tags,PremiereDate,EndDate`，`BaseItemDto.Genres` 映射到 `MediaItem.genres`，客户端按选中的 Genre 过滤媒体结果；`ProductionYear` 缺失时从 `PremiereDate` 映射开始年份，`EndDate` 映射结束年份；人物结果在选择 Genre 时不匹配该条件。
 - 筛选底部弹窗采用主筛选页 + 二级多选窗口：类型、标签、年份、官方分级四行点击后打开多选窗口；用户勾选完成并确认后，已选项以文本标签显示在对应筛选行同一容器内。年份多选窗口在具体年份列表上方展示年代项，年代由服务器返回的已有年份归并得到，例如存在 1967 时展示 `1960s`，重复年代合并。播放状态保留单选下拉，收藏筛选保留开关。
 - 排序支持相关性、标题、年份、播放状态。相关性保留 Emby 返回顺序；标题和年份支持升序 / 降序；播放状态固定为继续观看、未观看、已观看。
 - 展示样式支持现有列表、媒体库海报卡片、背景横版卡片、横幅长卡片。横幅长卡片使用 Emby Banner 图片；缺 Banner 时以卡片占位展示标题，不用其他图片伪装为横幅。
+- 搜索结果媒体副标题显示媒体类型、年份信息和官方分级；年份信息按 `ProductionYear ?: PremiereDate.year` 与 `EndDate.year` 组成，Series 有开始年份但缺少结束年份时显示 `开始年份-至今`，`至今` 通过 `AppDisplayLanguage` 分支提供。
 - 背景横版卡片和横幅长卡片都使用网格卡片布局，不使用列表布局；卡片列数通过 adaptive grid 的最小单元宽度控制，保证窄屏一列、宽屏按可用宽度增加列数。
 - 剧集搜索结果在卡片右上角显示总集数。数据来源使用 Emby Items 返回的 `BaseItemDto.ChildCount`，映射到 domain `MediaItem.episodeCount`；不为角标额外请求详情或集列表。
 - 用户未输入搜索词时，搜索页通过 `MediaRepository.searchSuggestions(SearchSuggestionQuery)` 获取当前服务器搜索建议；Emby 实现优先使用 `GET /Search/Hints?SearchTerm=&UserId=...`，服务端响应可为 `SearchHintResult.SearchHints[]` 对象包装或原始 `SearchHint[]` 数组，建议文本从 `MatchedTerm` / `Name` 映射。若该端点成功但返回空建议，则使用 `GET /Users/{UserId}/Items/Latest?IncludeItemTypes=Movie,Series&Limit=100` 的 Movie / Series 标题作为未输入状态建议文本。
@@ -67,5 +70,12 @@ Stage 8 已把搜索页从占位页推进到可扫描结果页。当前新需求
 - search feature 测试覆盖至少一个搜索范围、筛选、排序和展示样式持久化。
 - Emby datasource 测试覆盖 `/Search/Hints` 空 `SearchTerm` 请求、对象包装响应文本映射、原始数组响应，以及空 hints 后使用 `/Users/{UserId}/Items/Latest` 标题生成未输入状态建议；search feature 测试覆盖建议初始化加载与点击建议触发搜索。
 - Emby datasource 测试覆盖 Latest 回退请求携带 `Limit=100`；人工验证搜索页空输入建议在不同窗口尺寸下按文本气泡流式排列，气泡每行居中且 x/y 间距轻量分隔。
-- Emby datasource 测试覆盖 `/Genres`、`/Tags`、`/Years`、`/OfficialRatings` 请求参数和映射，包含 `/Genres` 按 `TotalRecordCount` 分页、搜索结果请求携带并映射 `Genres`、`/Tags` 按 `TotalRecordCount` 分页、`/Years` 过滤非四位年份值；search feature 测试覆盖服务器筛选项映射、Genre 类型筛选、年份年代筛选和收藏筛选。
+- Emby datasource 测试覆盖 `/Genres`、`/Tags`、`/Years`、`/OfficialRatings` 请求参数和映射，包含 `/Genres` 按 `TotalRecordCount` 分页、搜索结果请求携带并映射 `Genres`、`PremiereDate`、`EndDate`、`/Tags` 按 `TotalRecordCount` 分页、`/Years` 过滤非四位年份值；search feature 测试覆盖服务器筛选项映射、Genre 类型筛选、年份年代筛选、收藏筛选和搜索媒体年份跨度显示。
+
+## Revision History
+
+| Date | Version | Change | Reason |
+|---|---|---|---|
+| 2026-06-27 | v1.1 | 搜索结果媒体卡片补充年份跨度显示，并要求 Items 搜索请求 `PremiereDate,EndDate` | 用户要求搜索结果媒体卡片也显示年份且需要显示跨度；只依赖 `ProductionYear` 会导致部分条目缺年份 |
+| 2026-06-26 | v1.0 | 新增搜索范围、筛选、排序、展示样式、人物结果与搜索建议体验决策 | Stage 8 搜索结果体验增强 |
 - Gradle 验证目标包含 `:shared:domain:allTests`、`:datasource:datasource-api:allTests`、`:datasource:emby:allTests`、`:shared:data:allTests`、`:shared:feature:search:allTests`。

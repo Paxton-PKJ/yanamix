@@ -1507,13 +1507,28 @@ private fun SearchResult.title(): String = when (this) {
 }
 
 private fun SearchResult.subtitle(strings: SearchStrings): String = when (this) {
-    is SearchResult.Media -> buildList {
-        add(strings.mediaTypeLabel(item.type))
-        item.productionYear?.let { add(it.toString()) }
-        item.contentRating?.takeIf { it.isNotBlank() }?.let { add(it) }
-    }.joinToString(" / ")
+    is SearchResult.Media -> {
+        val typeName = strings.mediaTypeLabel(item.type)
+        val yearLabel = item.searchYearRangeLabel(strings.language)
+        yearLabel?.let { "$typeName · $it" } ?: typeName
+    }
     is SearchResult.Person -> strings.actorResult
 }
+
+internal fun MediaItem.searchYearRangeLabel(language: AppDisplayLanguage): String? {
+    val startYear = productionYear
+    val endYear = productionEndYear
+    return when {
+        startYear != null && endYear != null && endYear != startYear -> "$startYear-$endYear"
+        startYear != null && type == MediaType.Series && endYear == null -> "$startYear-${language.ongoingYearLabel()}"
+        startYear != null -> startYear.toString()
+        endYear != null -> endYear.toString()
+        else -> null
+    }
+}
+
+private fun AppDisplayLanguage.ongoingYearLabel(): String =
+    if (this == AppDisplayLanguage.SimplifiedChinese) "至今" else "Present"
 
 private fun SearchResult.images(): List<MediaImage> = when (this) {
     is SearchResult.Media -> item.images
@@ -1704,4 +1719,5 @@ private data class SearchStrings(
     }
 
     fun decadeLabel(decade: Int): String = "${decade}s"
+
 }

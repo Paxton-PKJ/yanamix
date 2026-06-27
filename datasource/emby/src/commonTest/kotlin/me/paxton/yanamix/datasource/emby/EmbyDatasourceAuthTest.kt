@@ -11,6 +11,7 @@ import io.ktor.http.headersOf
 import io.ktor.serialization.kotlinx.json.json
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
@@ -113,6 +114,8 @@ class EmbyDatasourceAuthTest {
         assertEquals("movie-1", item.ref.mediaId.value)
         assertEquals("Example Movie", item.title)
         assertEquals(MediaType.Movie, item.type)
+        assertEquals(2024, item.productionYear)
+        assertEquals(2024, item.productionEndYear)
         assertEquals(90, item.runtime?.inWholeMinutes)
         assertTrue(item.images.first().url.startsWith("https://example.test/Items/movie-1/Images/Primary"))
         assertTrue(item.images.first().url.contains("Tag=primary-tag"))
@@ -120,6 +123,19 @@ class EmbyDatasourceAuthTest {
         assertEquals(WatchStatus.InProgress, watchedState.status)
         assertEquals(5, watchedState.position?.position?.inWholeMinutes)
         assertEquals(90, watchedState.position?.duration?.inWholeMinutes)
+    }
+
+    @Test
+    fun browseMapsPremiereDateToProductionYearWhenProductionYearIsMissing() = runTest {
+        val datasource = datasourceWith(HttpStatusCode.OK, premiereDateOnlyItemsResponse)
+
+        val result = datasource.browse(session(), MediaQuery(ServerId("server-1")))
+
+        val success = assertIs<DatasourceResult.Success<PagedResult<MediaItem>>>(result)
+        val item = success.value.items.single()
+        assertEquals("movie-premiere-only", item.ref.mediaId.value)
+        assertEquals(1999, item.productionYear)
+        assertEquals(1999, item.productionEndYear)
     }
 
     @Test
@@ -146,6 +162,27 @@ class EmbyDatasourceAuthTest {
         assertTrue(requestedUrl.contains("Limit=15"))
         assertTrue(requestedUrl.contains("SortBy=DateCreated"))
         assertTrue(requestedUrl.contains("SortOrder=Descending"))
+        assertTrue(requestedUrl.contains("PremiereDate"))
+        assertTrue(requestedUrl.contains("EndDate"))
+    }
+
+    @Test
+    fun latestDoesNotRequestDateFields() = runTest {
+        var requestedUrl = ""
+        val datasource = datasourceWith(HttpStatusCode.OK, latestSuggestionItemsResponse) { requestedUrl = it }
+
+        val result = datasource.latest(
+            session(),
+            MediaQuery(
+                serverId = ServerId("server-1"),
+                mediaTypes = setOf(MediaType.Movie, MediaType.Series),
+            ),
+        )
+
+        assertIs<DatasourceResult.Success<PagedResult<MediaItem>>>(result)
+        assertTrue(requestedUrl.contains("/Users/user-1/Items/Latest"))
+        assertFalse(requestedUrl.contains("PremiereDate"))
+        assertFalse(requestedUrl.contains("EndDate"))
     }
 
     @Test
@@ -177,6 +214,8 @@ class EmbyDatasourceAuthTest {
         assertTrue(requestedUrl.contains("IncludeItemTypes=Movie%2CEpisode"))
         assertTrue(requestedUrl.contains("Recursive=true"))
         assertTrue(requestedUrl.contains("EnableUserData=true"))
+        assertFalse(requestedUrl.contains("PremiereDate"))
+        assertFalse(requestedUrl.contains("EndDate"))
     }
 
     @Test
@@ -192,6 +231,8 @@ class EmbyDatasourceAuthTest {
         assertTrue(requestedUrl.contains("SearchTerm=Example+Movie"))
         assertTrue(requestedUrl.contains("Recursive=true"))
         assertTrue(requestedUrl.contains("EnableUserData=true"))
+        assertTrue(requestedUrl.contains("PremiereDate"))
+        assertTrue(requestedUrl.contains("EndDate"))
     }
 
     @Test
@@ -228,6 +269,8 @@ class EmbyDatasourceAuthTest {
         val success = assertIs<DatasourceResult.Success<PagedResult<MediaItem>>>(result)
         val series = success.value.items.single()
         assertEquals(MediaType.Series, series.type)
+        assertEquals(2008, series.productionYear)
+        assertEquals(2013, series.productionEndYear)
         assertEquals(62, series.episodeCount)
     }
 
@@ -475,6 +518,7 @@ class EmbyDatasourceAuthTest {
                                     "Overview": "Example overview",
                                     "RunTimeTicks": 54000000000,
                                     "ProductionYear": 2024,
+                                    "EndDate": "2024-12-31T00:00:00.0000000Z",
                                     "OfficialRating": "PG-13",
                                     "Genres": ["Action", "Sci-Fi"],
                                     "Tags": ["Sci-Fi", "Dream"],
@@ -497,9 +541,26 @@ class EmbyDatasourceAuthTest {
                             "Id": "series-1",
                             "Name": "Example Series",
                             "Type": "Series",
+                            "ProductionYear": 2008,
+                            "EndDate": "2013-09-29T00:00:00.0000000Z",
                             "ChildCount": 62,
                             "ImageTags": { "Primary": "series-primary-tag", "Banner": "series-banner-tag" },
                             "BackdropImageTags": ["series-backdrop-tag"]
+                        }
+                    ],
+                    "TotalRecordCount": 1
+                }
+        """
+
+        const val premiereDateOnlyItemsResponse = """
+                {
+                    "Items": [
+                        {
+                            "Id": "movie-premiere-only",
+                            "Name": "Premiere Only Movie",
+                            "Type": "Movie",
+                            "PremiereDate": "1999-03-31T00:00:00.0000000Z",
+                            "EndDate": "1999-12-31T00:00:00.0000000Z"
                         }
                     ],
                     "TotalRecordCount": 1

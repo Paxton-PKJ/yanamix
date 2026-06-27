@@ -30,6 +30,7 @@ internal fun CachedMediaItem.toDomain(images: List<CachedMediaImage>): MediaItem
     overview = overview,
     runtime = runtime_ms?.let { it.milliseconds },
     productionYear = production_year?.toInt(),
+    productionEndYear = production_end_year?.toInt(),
     images = images.map { it.toDomain() },
     watchedState = null,
 )

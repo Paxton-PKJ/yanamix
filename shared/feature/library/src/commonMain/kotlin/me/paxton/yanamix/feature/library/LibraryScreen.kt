@@ -821,7 +821,7 @@ private fun MediaRow(
                 MediaPoster(
                     images = media.images,
                     title = media.title,
-                    subtitle = media.formattedSubtitle(),
+                    subtitle = media.libraryMediaCardSubtitle(),
                     loadImage = imageLoadKey in imageLoadKeys,
                 )
             }
@@ -938,10 +938,26 @@ internal fun <T> appendVisibleImageLoadKeys(
     return nextKeys
 }
 
-private fun MediaItem.formattedSubtitle(): String {
+internal fun MediaItem.libraryMediaCardSubtitle(): String {
     val lang = AppLanguageSettings.lockedDisplayLanguage
     val typeName = type.toDisplayLabel(lang)
-    return productionYear?.let { "$typeName · $it" } ?: typeName
+    val yearLabel = productionYearRangeLabel(lang)
+    return yearLabel?.let { "$typeName · $it" } ?: typeName
+}
+
+private fun MediaItem.productionYearRangeLabel(language: AppDisplayLanguage): String? {
+    val startYear = productionYear ?: return productionEndYear?.toString()
+    val endYear = productionEndYear
+    return when {
+        endYear != null && endYear != startYear -> "$startYear-$endYear"
+        endYear == null && type == MediaType.Series -> "$startYear-${language.ongoingYearLabel()}"
+        else -> startYear.toString()
+    }
+}
+
+private fun AppDisplayLanguage.ongoingYearLabel(): String = when (this) {
+    AppDisplayLanguage.SimplifiedChinese -> "至今"
+    else -> "Present"
 }
 
 private fun MediaType.toDisplayLabel(language: AppDisplayLanguage): String = when (language) {

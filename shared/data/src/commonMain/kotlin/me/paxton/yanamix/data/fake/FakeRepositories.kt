@@ -281,10 +281,10 @@ private fun allFakeItems(): List<MediaItem> = listOf(
     MediaItem(MediaRef(serverS1, mInception), "盗梦空间", MediaType.Movie, libMoviesS1, "一部关于梦境的科幻电影", 148.minutes, 2010, poster(), contentRating = "PG-13", tags = listOf("科幻", "梦境")),
     MediaItem(MediaRef(serverS1, mShawshank), "肖申克的救赎", MediaType.Movie, libMoviesS1, "希望是美好的", 142.minutes, 1994, poster(), contentRating = "R", tags = listOf("剧情")),
     MediaItem(MediaRef(serverS1, fMoviesDirectors), "导演收藏", MediaType.Folder, libMoviesS1, "电影库直接子文件夹", null, null, poster()),
-    MediaItem(MediaRef(serverS1, mBreakingBad), "绝命毒师", MediaType.Series, libSeriesS1, "一名化学教师的转变", null, 2008, poster(), contentRating = "TV-MA", tags = listOf("犯罪", "剧情"), episodeCount = 62),
+    MediaItem(MediaRef(serverS1, mBreakingBad), "绝命毒师", MediaType.Series, libSeriesS1, "一名化学教师的转变", null, 2008, poster(), contentRating = "TV-MA", tags = listOf("犯罪", "剧情"), episodeCount = 62, productionEndYear = 2013),
     MediaItem(MediaRef(serverS1, fSeriesCrime), "犯罪剧", MediaType.Folder, libSeriesS1, "电视剧库直接子文件夹", null, null, poster()),
     MediaItem(MediaRef(serverS2, mSpiritedAway), "千与千寻", MediaType.Movie, libAnimS2, "宫崎骏经典动画", 125.minutes, 2001, poster(), contentRating = "PG", tags = listOf("动画")),
-    MediaItem(MediaRef(serverS2, mAttackOnTitan), "进击的巨人", MediaType.Series, libAnimS2, "人类与巨人的战争", null, 2013, poster(), contentRating = "TV-MA", tags = listOf("动画", "动作"), episodeCount = 94),
+    MediaItem(MediaRef(serverS2, mAttackOnTitan), "进击的巨人", MediaType.Series, libAnimS2, "人类与巨人的战争", null, 2013, poster(), contentRating = "TV-MA", tags = listOf("动画", "动作"), episodeCount = 94, productionEndYear = 2023),
 )
 
 private fun allFakeDetails(): Map<MediaRef, MediaDetail> = mapOf(

@@ -79,7 +79,8 @@ internal fun EmbyBaseItemDto.toMediaItem(
         libraryId = parentId?.takeIf { it.isNotBlank() }?.let(::LibraryId),
         overview = overview,
         runtime = runTimeTicks.toDuration(),
-        productionYear = productionYear,
+        productionYear = productionYear ?: premiereDate.toIsoYearOrNull(),
+        productionEndYear = endDate.toIsoYearOrNull(),
         images = toMediaImages(itemId, imageUrlFactory),
         watchedState = userData?.toWatchedState(serverId, userId, MediaId(itemId), runTimeTicks.toDuration()),
         seriesTitle = seriesName?.takeIf { it.isNotBlank() },
@@ -328,3 +329,10 @@ private fun EmbyUserItemDataDto.toWatchedState(
 }
 
 private const val ticksPerMillisecond = 10_000L
+
+private val isoYearPrefixRegex = Regex("^(\\d{4})-")
+
+internal fun String?.toIsoYearOrNull(): Int? {
+    val value = this?.trim()?.takeIf { it.isNotBlank() } ?: return null
+    return isoYearPrefixRegex.find(value)?.groupValues?.getOrNull(1)?.toIntOrNull()
+}
