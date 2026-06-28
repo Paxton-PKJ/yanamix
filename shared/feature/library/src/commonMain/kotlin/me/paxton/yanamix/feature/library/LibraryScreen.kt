@@ -50,6 +50,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithCache
@@ -244,6 +245,8 @@ private fun RecommendationPager(
     var dragOffsetPx by remember { mutableStateOf(0f) }
     var pageWidthPx by remember { mutableStateOf(0f) }
     var settleJob by remember { mutableStateOf<Job?>(null) }
+    val imageLoadIndexes = remember(items) { mutableStateListOf<Int>() }
+    val primaryImageLoadedIndexes = remember(items) { mutableStateListOf<Int>() }
     val density = LocalDensity.current
     val dragThresholdPx = with(density) { 60.dp.toPx() }
     val interactionSource = remember { MutableInteractionSource() }
@@ -254,6 +257,27 @@ private fun RecommendationPager(
     fun previousIndex(index: Int): Int = (index - 1 + items.size) % items.size
     fun nextIndex(index: Int): Int = (index + 1) % items.size
     fun shiftIndex(index: Int, delta: Int): Int = (index + delta).floorMod(items.size)
+
+    fun allowImageLoad(index: Int) {
+        if (index !in imageLoadIndexes) {
+            imageLoadIndexes += index
+        }
+    }
+
+    LaunchedEffect(items, currentIndex) {
+        allowImageLoad(currentIndex)
+    }
+
+    fun onPagePrimaryImageLoaded(index: Int) {
+        if (index !in primaryImageLoadedIndexes) {
+            primaryImageLoadedIndexes += index
+        }
+        recommendationNextImageLoadIndex(
+            loadedIndex = index,
+            currentIndex = currentIndex,
+            itemCount = items.size,
+        )?.let(::allowImageLoad)
+    }
 
     fun stopSettling() {
         settleJob?.cancel()
@@ -345,28 +369,45 @@ private fun RecommendationPager(
                 .clip(RectangleShape),
         ) {
             pageOffsets.previousOffsetPx?.let { offsetPx ->
-                val media = items[previousIndex(currentIndex)]
+                val index = previousIndex(currentIndex)
+                val media = items[index]
                 RecommendationPageLayer(
                     media = media,
                     offsetPx = offsetPx,
+                    loadImages = index in imageLoadIndexes,
+                    onPrimaryImageLoaded = { onPagePrimaryImageLoaded(index) },
                     onClick = { onMediaClick(media.ref) },
                 )
             }
             pageOffsets.nextOffsetPx?.let { offsetPx ->
-                val media = items[nextIndex(currentIndex)]
+                val index = nextIndex(currentIndex)
+                val media = items[index]
                 RecommendationPageLayer(
                     media = media,
                     offsetPx = offsetPx,
+                    loadImages = index in imageLoadIndexes,
+                    onPrimaryImageLoaded = { onPagePrimaryImageLoaded(index) },
                     onClick = { onMediaClick(media.ref) },
                 )
             }
+            val index = currentIndex
             val media = items[currentIndex]
             RecommendationPageLayer(
                 media = media,
                 offsetPx = pageOffsets.currentOffsetPx,
+                loadImages = index in imageLoadIndexes,
+                onPrimaryImageLoaded = { onPagePrimaryImageLoaded(index) },
                 onClick = { onMediaClick(media.ref) },
             )
         }
+
+        RecommendationImagePreloadLayers(
+            items = items,
+            loadIndexes = imageLoadIndexes,
+            loadedIndexes = primaryImageLoadedIndexes,
+            currentIndex = currentIndex,
+            onPrimaryImageLoaded = ::onPagePrimaryImageLoaded,
+        )
 
         // 翻页按钮仅在悬停推荐区域时显示；循环翻页下两个方向始终可用。
         AnimatedVisibility(
@@ -407,9 +448,73 @@ private fun RecommendationPager(
 }
 
 @Composable
+private fun RecommendationImagePreloadLayers(
+    items: List<MediaItem>,
+    loadIndexes: List<Int>,
+    loadedIndexes: List<Int>,
+    currentIndex: Int,
+    onPrimaryImageLoaded: (Int) -> Unit,
+) {
+    val preloadIndex = loadIndexes.firstOrNull { index ->
+        index != currentIndex && index !in loadedIndexes
+    } ?: return
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .alpha(0f),
+    ) {
+        RecommendationPageImagePreloader(
+            media = items[preloadIndex],
+            onPrimaryImageLoaded = { onPrimaryImageLoaded(preloadIndex) },
+        )
+    }
+}
+
+@Composable
+private fun RecommendationPageImagePreloader(
+    media: MediaItem,
+    onPrimaryImageLoaded: () -> Unit,
+) {
+    val primaryVisualUrl = media.images.firstOrNull { it.kind == MediaImageKind.Backdrop }?.url
+        ?: media.images.firstOrNull { it.kind == MediaImageKind.Thumbnail }?.url
+        ?: media.images.firstOrNull { it.kind == MediaImageKind.Primary }?.url
+    val logoUrl = media.images.firstOrNull { it.kind == MediaImageKind.Logo }?.url
+    val lightLogoUrl = media.images.firstOrNull { it.kind == MediaImageKind.LogoLight }?.url
+
+    if (primaryVisualUrl != null) {
+        AsyncMediaImage(
+            url = primaryVisualUrl,
+            contentDescription = "",
+            modifier = Modifier.fillMaxSize(),
+            contentScale = ContentScale.Crop,
+            placeholderLabel = null,
+            onSuccess = onPrimaryImageLoaded,
+        )
+    } else {
+        LaunchedEffect(media.ref) {
+            onPrimaryImageLoaded()
+        }
+    }
+
+    val resolvedLogoUrl = logoUrl ?: lightLogoUrl
+    if (resolvedLogoUrl != null) {
+        AsyncMediaImage(
+            url = resolvedLogoUrl,
+            contentDescription = "",
+            modifier = Modifier.fillMaxSize(),
+            contentScale = ContentScale.Fit,
+            placeholderLabel = null,
+        )
+    }
+}
+
+@Composable
 private fun RecommendationPageLayer(
     media: MediaItem,
     offsetPx: Float,
+    loadImages: Boolean,
+    onPrimaryImageLoaded: () -> Unit,
     onClick: () -> Unit,
 ) {
     Box(
@@ -419,6 +524,8 @@ private fun RecommendationPageLayer(
     ) {
         RecommendationPage(
             media = media,
+            loadImages = loadImages,
+            onPrimaryImageLoaded = onPrimaryImageLoaded,
             onClick = onClick,
         )
     }
@@ -497,11 +604,24 @@ internal fun recommendationPagerSettleTargetOffset(
     }
 }
 
+internal fun recommendationNextImageLoadIndex(
+    loadedIndex: Int,
+    currentIndex: Int,
+    itemCount: Int,
+): Int? {
+    if (itemCount <= 1) return null
+    val lastIndex = (currentIndex + itemCount - 1).floorMod(itemCount)
+    if (loadedIndex == lastIndex) return null
+    return (loadedIndex + 1).floorMod(itemCount)
+}
+
 private fun Int.floorMod(modulus: Int): Int = ((this % modulus) + modulus) % modulus
 
 @Composable
 private fun RecommendationPage(
     media: MediaItem,
+    loadImages: Boolean,
+    onPrimaryImageLoaded: () -> Unit,
     onClick: () -> Unit,
 ) {
     val backdropUrl = media.images.firstOrNull { it.kind == MediaImageKind.Backdrop }?.url
@@ -523,13 +643,21 @@ private fun RecommendationPage(
         ) {
             val heroHeight = maxHeight
             val heroWidth = maxWidth
+            if (loadImages && backdropUrl == null && thumbUrl == null && primaryUrl == null) {
+                LaunchedEffect(media.ref) {
+                    onPrimaryImageLoaded()
+                }
+            }
             when {
+                !loadImages -> Unit
                 backdropUrl != null -> {
                     AsyncMediaImage(
                         url = backdropUrl,
                         contentDescription = media.title,
                         modifier = Modifier.fillMaxSize(),
                         contentScale = ContentScale.Crop,
+                        placeholderLabel = null,
+                        onSuccess = onPrimaryImageLoaded,
                     )
                 }
                 thumbUrl != null -> {
@@ -538,6 +666,8 @@ private fun RecommendationPage(
                         contentDescription = media.title,
                         modifier = Modifier.fillMaxSize(),
                         contentScale = ContentScale.Crop,
+                        placeholderLabel = null,
+                        onSuccess = onPrimaryImageLoaded,
                     )
                 }
                 primaryUrl != null -> {
@@ -548,6 +678,8 @@ private fun RecommendationPage(
                             .fillMaxSize()
                             .blur(32.dp),
                         contentScale = ContentScale.Crop,
+                        placeholderLabel = null,
+                        onSuccess = onPrimaryImageLoaded,
                     )
                     AsyncMediaImage(
                         url = primaryUrl,
@@ -556,6 +688,7 @@ private fun RecommendationPage(
                             .align(Alignment.Center)
                             .fillMaxSize(0.4f),
                         contentScale = ContentScale.Fit,
+                        placeholderLabel = null,
                     )
                 }
             }
@@ -584,7 +717,7 @@ private fun RecommendationPage(
                     .padding(start = spacingL, end = spacingL, top = spacingL, bottom = spacingXXL)
                     .widthIn(max = heroWidth * 0.7f),
             ) {
-                if (resolvedLogoUrl != null) {
+                if (resolvedLogoUrl != null && loadImages) {
                     AsyncMediaImage(
                         url = resolvedLogoUrl,
                         contentDescription = media.title,
@@ -592,15 +725,11 @@ private fun RecommendationPage(
                             .heightIn(min = 40.dp, max = logoMaxHeight)
                             .widthIn(max = logoMaxWidth),
                         contentScale = ContentScale.Fit,
+                        loadingContent = { RecommendationLogoText(media.title) },
+                        errorContent = { RecommendationLogoText(media.title) },
                     )
                 } else {
-                    Text(
-                        text = media.title,
-                        style = MaterialTheme.typography.titleLarge,
-                        color = Color.White,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+                    RecommendationLogoText(media.title)
                 }
 
                 val metaParts = buildList {
@@ -633,6 +762,17 @@ private fun RecommendationPage(
             }
         }
     }
+}
+
+@Composable
+private fun RecommendationLogoText(title: String) {
+    Text(
+        text = title,
+        style = MaterialTheme.typography.titleLarge,
+        color = Color.White,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+    )
 }
 
 @Composable

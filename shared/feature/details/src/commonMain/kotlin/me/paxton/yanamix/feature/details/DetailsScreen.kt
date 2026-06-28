@@ -299,6 +299,7 @@ private fun DetailsHeroBackdrop(
                 contentDescription = detail.title,
                 modifier = Modifier.fillMaxSize(),
                 contentScale = ContentScale.Crop,
+                placeholderLabel = null,
             )
         }
 
@@ -335,14 +336,11 @@ private fun DetailsHeroBackdrop(
                             .heightIn(min = 56.dp, max = logoMaxHeight)
                             .widthIn(max = logoMaxWidth),
                         contentScale = ContentScale.Fit,
+                        loadingContent = { DetailsLogoText(detail.title) },
+                        errorContent = { DetailsLogoText(detail.title) },
                     )
                 } else {
-                    Text(
-                        text = detail.title,
-                        style = MaterialTheme.typography.headlineMedium,
-                        color = Color.White,
-                        fontWeight = FontWeight.Bold,
-                    )
+                    DetailsLogoText(detail.title)
                 }
                 Spacer(Modifier.height(spacingS))
                 Row(
@@ -353,6 +351,16 @@ private fun DetailsHeroBackdrop(
             }
         }
     }
+}
+
+@Composable
+private fun DetailsLogoText(title: String) {
+    Text(
+        text = title,
+        style = MaterialTheme.typography.headlineMedium,
+        color = Color.White,
+        fontWeight = FontWeight.Bold,
+    )
 }
 
 @OptIn(ExperimentalLayoutApi::class)

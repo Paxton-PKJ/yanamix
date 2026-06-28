@@ -21,23 +21,28 @@ fun AsyncMediaImage(
     contentDescription: String,
     modifier: Modifier = Modifier,
     contentScale: ContentScale = ContentScale.Crop,
+    placeholderLabel: String? = contentDescription,
+    loadingContent: (@Composable () -> Unit)? = null,
+    errorContent: (@Composable () -> Unit)? = null,
+    onSuccess: () -> Unit = {},
 ) {
     SubcomposeAsyncImage(
         model = url,
         contentDescription = contentDescription,
         modifier = modifier,
         contentScale = contentScale,
+        onSuccess = { onSuccess() },
         loading = {
-            ImagePlaceholder(contentDescription)
+            loadingContent?.invoke() ?: ImagePlaceholder(placeholderLabel)
         },
         error = {
-            ImagePlaceholder(contentDescription)
+            errorContent?.invoke() ?: ImagePlaceholder(placeholderLabel)
         },
     )
 }
 
 @Composable
-private fun ImagePlaceholder(label: String) {
+private fun ImagePlaceholder(label: String?) {
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -45,11 +50,13 @@ private fun ImagePlaceholder(label: String) {
             .background(MaterialTheme.colorScheme.surfaceVariant),
         contentAlignment = Alignment.Center,
     ) {
-        Text(
-            text = label,
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            textAlign = TextAlign.Center,
-        )
+        if (label != null) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                textAlign = TextAlign.Center,
+            )
+        }
     }
 }

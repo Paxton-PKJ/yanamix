@@ -60,4 +60,50 @@ class LibraryRecommendationPagerDragTest {
             ),
         )
     }
+
+    @Test
+    fun nextImageLoadIndexStartsAfterLoadedPageAndStopsBeforeLoopingToCurrent() {
+        assertEquals(
+            1,
+            recommendationNextImageLoadIndex(
+                loadedIndex = 0,
+                currentIndex = 0,
+                itemCount = 4,
+            ),
+        )
+        assertEquals(
+            3,
+            recommendationNextImageLoadIndex(
+                loadedIndex = 2,
+                currentIndex = 0,
+                itemCount = 4,
+            ),
+        )
+        assertNull(
+            recommendationNextImageLoadIndex(
+                loadedIndex = 3,
+                currentIndex = 0,
+                itemCount = 4,
+            ),
+        )
+    }
+
+    @Test
+    fun nextImageLoadIndexWrapsWhenCurrentPageIsNotFirst() {
+        assertEquals(
+            0,
+            recommendationNextImageLoadIndex(
+                loadedIndex = 3,
+                currentIndex = 2,
+                itemCount = 4,
+            ),
+        )
+        assertNull(
+            recommendationNextImageLoadIndex(
+                loadedIndex = 1,
+                currentIndex = 2,
+                itemCount = 4,
+            ),
+        )
+    }
 }
