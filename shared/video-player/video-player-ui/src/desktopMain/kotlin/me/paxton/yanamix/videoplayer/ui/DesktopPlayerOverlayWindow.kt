@@ -107,6 +107,10 @@ internal fun DesktopPlayerOverlayWindow(
     isFullscreen: Boolean,
     onToggleFullscreen: (() -> Unit)?,
     logoUrl: String?,
+    episodeLabel: String?,
+    showEpisodeNavigation: Boolean,
+    onPlayPrevious: (() -> Unit)?,
+    onPlayNext: (() -> Unit)?,
     overlayHandlesRef: OverlayWindowHandlesRef? = null,
 ) {
     val overlayWindowState = remember {
@@ -208,6 +212,10 @@ internal fun DesktopPlayerOverlayWindow(
                     isFullscreen = isFullscreen,
                     onToggleFullscreen = onToggleFullscreen,
                     logoUrl = logoUrl,
+                    episodeLabel = episodeLabel,
+                    showEpisodeNavigation = showEpisodeNavigation,
+                    onPlayPrevious = onPlayPrevious,
+                    onPlayNext = onPlayNext,
                 )
             }
         }

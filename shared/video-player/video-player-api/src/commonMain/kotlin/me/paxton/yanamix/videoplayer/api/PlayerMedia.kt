@@ -10,4 +10,29 @@ data class PlayerMedia(
     val duration: Duration? = null,
     val tracks: PlayerTracks = PlayerTracks(),
     val metadata: Map<String, String> = emptyMap(),
+    // Sibling-episode context for a series episode. Null for movies or when the series list is
+    // unavailable. Drives the overlay's prev/next buttons and the SxxExx episode label, and is the
+    // single data source a future in-overlay episode picker reuses.
+    val episodeContext: PlayerEpisodeContext? = null,
+)
+
+/**
+ * The full sibling-episode list plus the index of the one currently playing. The player stays free of
+ * domain ids: [PlayerEpisode.id] is an opaque media id string the host (PlayerRoute) maps back to a
+ * MediaRef when the user navigates.
+ */
+data class PlayerEpisodeContext(
+    val episodes: List<PlayerEpisode>,
+    val currentIndex: Int,
+) {
+    val current: PlayerEpisode? get() = episodes.getOrNull(currentIndex)
+    val previous: PlayerEpisode? get() = episodes.getOrNull(currentIndex - 1)
+    val next: PlayerEpisode? get() = episodes.getOrNull(currentIndex + 1)
+}
+
+data class PlayerEpisode(
+    val id: String,
+    val title: String,
+    val seasonNumber: Int? = null,
+    val episodeNumber: Int? = null,
 )

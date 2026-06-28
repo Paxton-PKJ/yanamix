@@ -220,6 +220,27 @@ class WindowsMpvEngineTest {
     }
 
     @Test
+    fun loadRequestStartPositionFoldsIntoStartOptionWithoutPostLoadSeek() = runTest {
+        val api = RecordingWindowsMpvNativeApi()
+        val engine = testEngine(api)
+
+        assertIs<MpvEngineResult.Success<Unit>>(engine.initialize())
+        assertIs<MpvEngineResult.Success<*>>(
+            engine.bindSurface(PlayerSurfaceRequest(DesktopChildWindowPlayerSurface(Canvas()))),
+        )
+        // An in-place switch loads with the resume position already on the request (surface bound, so
+        // the load executes immediately) — it must reach mpv via `start`, not a post-load `seek`.
+        assertIs<MpvEngineResult.Success<Unit>>(
+            engine.load(loadRequest(startPosition = PlayerPosition(120.seconds, null))),
+        )
+
+        assertEquals("120.0", api.options.last { it.first == "start" }.second)
+        assertTrue(api.commands.none { it.firstOrNull() == "seek" })
+
+        assertIs<MpvEngineResult.Success<Unit>>(engine.release())
+    }
+
+    @Test
     fun toggleStatsOverlaySetsAndClearsOsdMessagePropertyWithoutLuaScriptBinding() = runTest {
         val api = RecordingWindowsMpvNativeApi()
         val engine = testEngine(api)
@@ -360,6 +381,7 @@ class WindowsMpvEngineTest {
     private fun loadRequest(
         tracks: PlayerTracks = PlayerTracks(),
         selectedTracks: SelectedTrackState = SelectedTrackState(sourceId = "source-1"),
+        startPosition: PlayerPosition? = null,
     ): MpvLoadRequest = MpvLoadRequest(
         mediaId = "media-1",
         sourceId = "source-1",
@@ -371,6 +393,7 @@ class WindowsMpvEngineTest {
         externalSubtitles = emptyList(),
         tracks = tracks,
         selectedTracks = selectedTracks,
+        startPosition = startPosition,
     )
 
     private fun stringMemory(value: String): Memory =

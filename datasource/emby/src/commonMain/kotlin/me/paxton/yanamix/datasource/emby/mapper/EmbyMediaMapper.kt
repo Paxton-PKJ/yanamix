@@ -97,6 +97,7 @@ internal fun EmbyBaseItemDto.toMediaDetail(
         ref = MediaRef(serverId, mediaId),
         title = name?.takeIf { it.isNotBlank() } ?: originalTitle?.takeIf { it.isNotBlank() } ?: itemId,
         type = type.toMediaType(),
+        seriesId = seriesId?.takeIf { it.isNotBlank() }?.let(::MediaId),
         libraryId = parentId?.takeIf { it.isNotBlank() }?.let(::LibraryId),
         overview = overview,
         runtime = runTimeTicks.toDuration(),

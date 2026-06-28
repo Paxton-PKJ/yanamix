@@ -49,7 +49,7 @@ internal class MpvMediaPlayer(
     override val events: Flow<PlayerEvent> = merge(localEvents.asSharedFlow(), eventAdapter.events)
         .onEach { event -> applyObservedEvent(event) }
 
-    override suspend fun load(media: PlayerMedia): PlayerResult<Unit> {
+    override suspend fun load(media: PlayerMedia, startPosition: PlayerPosition?): PlayerResult<Unit> {
         if (isReleased()) return invalidReleased()
         currentMedia = null
         currentLoadRequest = null
@@ -57,7 +57,7 @@ internal class MpvMediaPlayer(
         transitionTo(PlayerState.Loading)
         val initializationError = ensureInitialized()
         if (initializationError != null) return fail(initializationError)
-        return when (val result = mediaLoader.load(media)) {
+        return when (val result = mediaLoader.load(media, startPosition)) {
             is MpvEngineResult.Success -> {
                 currentMedia = media
                 currentLoadRequest = result.value

@@ -32,6 +32,8 @@ import androidx.compose.material.icons.filled.FullscreenExit
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.QueryStats
+import androidx.compose.material.icons.filled.SkipNext
+import androidx.compose.material.icons.filled.SkipPrevious
 import androidx.compose.material.icons.filled.Subtitles
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -169,6 +171,14 @@ fun PlayerOverlayContent(
     isFullscreen: Boolean = false,
     onToggleFullscreen: (() -> Unit)? = null,
     logoUrl: String? = null,
+    // Episode caption shown above the timeline (e.g. "S01E02 · Title"); null hides it.
+    episodeLabel: String? = null,
+    // Whether the prev/next episode button pair is shown at all. True only for a series episode with a
+    // sibling list; a movie hides the pair. When shown, a null command greys the button out (the user
+    // is at the first/last episode) rather than removing it.
+    showEpisodeNavigation: Boolean = false,
+    onPlayPrevious: (() -> Unit)? = null,
+    onPlayNext: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val strings = playerOverlayStrings()
@@ -337,6 +347,20 @@ fun PlayerOverlayContent(
                     menuExpanded = expanded
                     onUserInteraction()
                 },
+                episodeLabel = episodeLabel,
+                showEpisodeNavigation = showEpisodeNavigation,
+                onPlayPrevious = onPlayPrevious?.let { play ->
+                    {
+                        onUserInteraction()
+                        play()
+                    }
+                },
+                onPlayNext = onPlayNext?.let { play ->
+                    {
+                        onUserInteraction()
+                        play()
+                    }
+                },
                 strings = strings,
                 contentColor = Color.White,
                 errorColor = MaterialTheme.colorScheme.error,
@@ -383,12 +407,24 @@ internal fun PlayerOverlayControls(
     isFullscreen: Boolean = false,
     onToggleFullscreen: (() -> Unit)? = null,
     onMenuExpandedChange: (Boolean) -> Unit = {},
+    episodeLabel: String? = null,
+    showEpisodeNavigation: Boolean = false,
+    onPlayPrevious: (() -> Unit)? = null,
+    onPlayNext: (() -> Unit)? = null,
 ) {
     val inputProfile = LocalInputProfile.current
 
     Column(
         modifier = modifier.alpha(alpha),
     ) {
+        if (episodeLabel != null) {
+            Text(
+                text = episodeLabel,
+                style = MaterialTheme.typography.titleSmall,
+                color = contentColor,
+                modifier = Modifier.padding(start = spacingS, bottom = spacingS),
+            )
+        }
         TimelineControl(
             position = position,
             onSeek = onSeek,
@@ -421,6 +457,9 @@ internal fun PlayerOverlayControls(
             onToggleFullscreen = onToggleFullscreen,
             onMenuExpandedChange = onMenuExpandedChange,
             overlayViewportSize = overlayViewportSize,
+            showEpisodeNavigation = showEpisodeNavigation,
+            onPlayPrevious = onPlayPrevious,
+            onPlayNext = onPlayNext,
         )
     }
 }
@@ -564,6 +603,9 @@ private fun PlayerControlRow(
     onToggleStats: (() -> Unit)? = null,
     isFullscreen: Boolean = false,
     onToggleFullscreen: (() -> Unit)? = null,
+    showEpisodeNavigation: Boolean = false,
+    onPlayPrevious: (() -> Unit)? = null,
+    onPlayNext: (() -> Unit)? = null,
 ) {
     val arrangement = when (inputProfile) {
         InputProfile.Touch -> Arrangement.spacedBy(spacingS)
@@ -584,6 +626,15 @@ private fun PlayerControlRow(
             horizontalArrangement = arrangement,
             verticalAlignment = Alignment.CenterVertically,
         ) {
+            if (showEpisodeNavigation) {
+                PlayerIconButton(
+                    icon = Icons.Filled.SkipPrevious,
+                    label = strings.previousEpisode,
+                    contentColor = contentColor,
+                    enabled = onPlayPrevious != null,
+                    onClick = { onPlayPrevious?.invoke() },
+                )
+            }
             PlayerIconButton(
                 icon = if (state == PlayerState.Playing) Icons.Filled.Pause else Icons.Filled.PlayArrow,
                 label = if (state == PlayerState.Playing) strings.pause else strings.play,
@@ -591,6 +642,15 @@ private fun PlayerControlRow(
                 enabled = state != PlayerState.Released,
                 onClick = onPlayPause,
             )
+            if (showEpisodeNavigation) {
+                PlayerIconButton(
+                    icon = Icons.Filled.SkipNext,
+                    label = strings.nextEpisode,
+                    contentColor = contentColor,
+                    enabled = onPlayNext != null,
+                    onClick = { onPlayNext?.invoke() },
+                )
+            }
         }
         Spacer(modifier = Modifier.weight(1f))
         Row(
@@ -1028,6 +1088,8 @@ internal data class PlayerOverlayStrings(
     val fullscreen: String,
     val exitFullscreen: String,
     val buffering: String,
+    val previousEpisode: String,
+    val nextEpisode: String,
 )
 
 private fun playerOverlayStrings(): PlayerOverlayStrings = PlayerOverlayStrings(
@@ -1045,6 +1107,8 @@ private fun playerOverlayStrings(): PlayerOverlayStrings = PlayerOverlayStrings(
     fullscreen = localizedAppText(simplifiedChinese = "全屏", english = "Fullscreen"),
     exitFullscreen = localizedAppText(simplifiedChinese = "退出全屏", english = "Exit fullscreen"),
     buffering = localizedAppText(simplifiedChinese = "正在缓冲", english = "Buffering"),
+    previousEpisode = localizedAppText(simplifiedChinese = "上一集", english = "Previous episode"),
+    nextEpisode = localizedAppText(simplifiedChinese = "下一集", english = "Next episode"),
 )
 
 private fun Duration.formatClock(): String {

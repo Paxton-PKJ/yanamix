@@ -496,13 +496,14 @@ internal class WindowsMpvEngine(
         )
         if (pauseResult is MpvEngineResult.Failure) return pauseResult
 
-        // Resume from history: when a seek is already queued for this load (PlayerRoute issues
-        // load()+seek() before the surface binds), start mpv decoding at that position via the
-        // `start` option instead of seeking after the first frame. A post-load seek makes mpv
-        // present frame 0 (first playback-restart) and then jump — a visible flash from the start.
-        // `start` is set to a definite value every load (the resume seconds, else "none") so a stale
-        // resume position can never leak into a later source/quality reload.
-        val resumeStartSeconds = pendingSeek?.position?.position?.inWholeMilliseconds?.div(1000.0)
+        // Resume from history starts mpv decoding at the resume position via the `start` option instead
+        // of a post-load seek (which presents frame 0 then jumps — a visible flash). The position comes
+        // from the load request (set for both the first load and an in-place episode switch); the older
+        // pendingSeek path stays a fallback for a seek queued before a deferred load executed. `start`
+        // is set to a definite value every load so a stale resume position can never leak into a later
+        // source/quality reload.
+        val resumeStartSeconds = (request.startPosition ?: pendingSeek?.position)
+            ?.position?.inWholeMilliseconds?.div(1000.0)
         val startResult = setOptionStringLocked(
             operation = MpvEngineOperation.Load,
             name = "start",

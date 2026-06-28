@@ -59,6 +59,10 @@ internal actual fun PlatformPlayerSurfaceContent(
     isFullscreen: Boolean,
     onToggleFullscreen: (() -> Unit)?,
     logoUrl: String?,
+    episodeLabel: String?,
+    showEpisodeNavigation: Boolean,
+    onPlayPrevious: (() -> Unit)?,
+    onPlayNext: (() -> Unit)?,
 ) {
     var ownerWindow by remember { mutableStateOf(findDesktopOwnerWindow()) }
     var contentBounds by remember { mutableStateOf(PlayerContentBounds(0, 0, 0, 0)) }
@@ -174,6 +178,10 @@ internal actual fun PlatformPlayerSurfaceContent(
                     onToggleFullscreen?.invoke()
                 },
                 logoUrl = logoUrl,
+                episodeLabel = episodeLabel,
+                showEpisodeNavigation = showEpisodeNavigation,
+                onPlayPrevious = onPlayPrevious,
+                onPlayNext = onPlayNext,
                 overlayHandlesRef = overlayHandlesRef,
             )
         }

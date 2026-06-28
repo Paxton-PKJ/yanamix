@@ -8,7 +8,9 @@ interface MediaPlayer {
     val events: Flow<PlayerEvent>
     val capabilities: PlayerCapabilities
 
-    suspend fun load(media: PlayerMedia): PlayerResult<Unit>
+    // startPosition resumes decoding at that offset with no post-load seek flash (folded into the
+    // backend's start option). Null starts from the beginning.
+    suspend fun load(media: PlayerMedia, startPosition: PlayerPosition? = null): PlayerResult<Unit>
     suspend fun play(): PlayerResult<Unit>
     suspend fun pause(): PlayerResult<Unit>
     suspend fun stop(): PlayerResult<Unit>

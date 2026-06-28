@@ -53,6 +53,10 @@ internal actual fun PlatformPlayerSurfaceContent(
     isFullscreen: Boolean,
     onToggleFullscreen: (() -> Unit)?,
     logoUrl: String?,
+    episodeLabel: String?,
+    showEpisodeNavigation: Boolean,
+    onPlayPrevious: (() -> Unit)?,
+    onPlayNext: (() -> Unit)?,
 ) {
     Box(
         modifier = Modifier
@@ -87,6 +91,10 @@ internal actual fun PlatformPlayerSurfaceContent(
             isFullscreen = isFullscreen,
             onToggleFullscreen = onToggleFullscreen,
             logoUrl = logoUrl,
+            episodeLabel = episodeLabel,
+            showEpisodeNavigation = showEpisodeNavigation,
+            onPlayPrevious = onPlayPrevious,
+            onPlayNext = onPlayNext,
             modifier = Modifier.fillMaxSize(),
         )
     }

@@ -97,6 +97,7 @@ class EmbyDatasourceDetailsTest {
         val result = datasource.details(session(), MediaRef(serverId, MediaId("episode-1")))
 
         val detail = assertIs<DatasourceResult.Success<me.paxton.yanamix.domain.media.MediaDetail>>(result).value
+        assertEquals("series-1", detail.seriesId?.value, "Episode detail should carry its parent SeriesId")
         val logo = detail.images.firstOrNull { it.kind == MediaImageKind.Logo }
         assertNotNull(logo, "Episode should surface the series logo via ParentLogo fields")
         // The series (parent) item id is used in the URL, not the episode id.

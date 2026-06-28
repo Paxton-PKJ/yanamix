@@ -22,6 +22,7 @@ import me.paxton.yanamix.domain.id.ServerId
 import me.paxton.yanamix.domain.id.UserId
 import me.paxton.yanamix.domain.media.MediaDetail
 import me.paxton.yanamix.domain.media.MediaImageKind
+import me.paxton.yanamix.domain.media.MediaType
 import me.paxton.yanamix.domain.playback.PlaybackSessionRef
 import me.paxton.yanamix.domain.repository.TrackSelectionRepository
 import me.paxton.yanamix.playback.resolver.PlaybackPreference
@@ -33,6 +34,8 @@ import me.paxton.yanamix.platform.api.storage.SettingsStore
 import me.paxton.yanamix.platform.api.storage.TokenStore
 import me.paxton.yanamix.platform.api.system.SystemLanguageProvider
 import me.paxton.yanamix.videoplayer.api.MediaPlayerFactory
+import me.paxton.yanamix.videoplayer.api.PlayerEpisode
+import me.paxton.yanamix.videoplayer.api.PlayerEpisodeContext
 import me.paxton.yanamix.videoplayer.api.PlayerMedia
 
 class RealPlaybackUseCase(
@@ -70,8 +73,9 @@ class RealPlaybackUseCase(
             is DomainResult.Success -> result.value
             is DomainResult.Failure -> return@withStorageErrorMapping DomainResult.Failure(result.error.toResolverPlaybackError())
         }
-        // One detail fetch serves both the resume position and the overlay logo. A failure aborts only
-        // when resuming (the position is load-critical); for the logo it degrades to no logo.
+        // One detail fetch serves the resume position, the overlay logo, the episode label and (for an
+        // episode) the series id used to load the sibling list. A failure aborts only when resuming (the
+        // position is load-critical); otherwise it degrades to no logo / no episode context.
         val detail = when (val result = datasource.details(session, request.ref)) {
             is DatasourceResult.Success -> result.value
             is DatasourceResult.Failure -> if (request.resume) {
@@ -81,15 +85,20 @@ class RealPlaybackUseCase(
             }
         }
         val resumePosition = if (request.resume) detail?.watchedState?.position else null
-        val mediaWithLogo = media.copy(logoUrl = detail?.logoUrl())
+        val episodeContext = detail?.let { resolveEpisodeContext(session, request.ref, it) }
+        val mediaWithMetadata = media.copy(
+            title = detail?.title,
+            logoUrl = detail?.logoUrl(),
+            episodeContext = episodeContext,
+        )
         val prepared = sessionManager.prepare(
             PlaybackSessionPrepareRequest(
                 ref = request.ref,
                 userId = session.user.id,
-                media = mediaWithLogo,
+                media = mediaWithMetadata,
                 reporter = datasource.playbackReporter(session),
                 playSessionId = playback.playSessionId,
-                mediaSourceId = playback.selectedMediaSourceId(mediaWithLogo),
+                mediaSourceId = playback.selectedMediaSourceId(mediaWithMetadata),
                 resumePosition = resumePosition,
             )
         )
@@ -132,9 +141,40 @@ class RealPlaybackUseCase(
         }
     }
 
+    // Builds the sibling-episode context for an episode by fetching its series detail (one extra call,
+    // only for episodes). Returns null for movies, when the series id is unknown, or when the series
+    // fetch fails — episode navigation degrades to absent rather than blocking playback.
+    private suspend fun resolveEpisodeContext(
+        session: DatasourceAuthSession,
+        ref: MediaRef,
+        detail: MediaDetail,
+    ): PlayerEpisodeContext? {
+        if (detail.type != MediaType.Episode) return null
+        val seriesId = detail.seriesId ?: return null
+        val seriesRef = MediaRef(ref.serverId, seriesId)
+        val seriesDetail = when (val result = datasource.details(session, seriesRef)) {
+            is DatasourceResult.Success -> result.value
+            is DatasourceResult.Failure -> return null
+        }
+        val episodes = seriesDetail.episodes
+        if (episodes.isEmpty()) return null
+        val currentIndex = episodes.indexOfFirst { it.id == ref.mediaId }
+        if (currentIndex < 0) return null
+        return PlayerEpisodeContext(
+            episodes = episodes.map { episode ->
+                PlayerEpisode(
+                    id = episode.id.value,
+                    title = episode.title,
+                    seasonNumber = episode.seasonNumber,
+                    episodeNumber = episode.episodeNumber,
+                )
+            },
+            currentIndex = currentIndex,
+        )
+    }
+
     override suspend fun reportStarted(session: PlaybackSessionRef, position: Duration): DomainResult<Unit> =
         sessionManager.reportStarted(session, position)
-
     override suspend fun reportProgress(
         session: PlaybackSessionRef,
         position: Duration,
@@ -185,8 +225,21 @@ class RealPlaybackUseCase(
 
     private suspend inline fun <T> withStorageErrorMapping(block: suspend () -> DomainResult<T>): DomainResult<T> = try {
         block()
+    } catch (cancellation: kotlinx.coroutines.CancellationException) {
+        // Cancellation is structured-concurrency control flow, not a storage failure. PlayerRoute
+        // cancels an in-flight prepare() when its media LaunchedEffect re-keys (player init, episode
+        // switch); swallowing it here surfaced a false "Playback storage failure." to the user.
+        throw cancellation
     } catch (error: Throwable) {
-        DomainResult.Failure(PlaybackError.StorageFailure("Playback storage failure.", error.message))
+        // Surface the real cause in the message: the UI only shows DomainError.message, so an opaque
+        // "Playback storage failure." with the cause hidden in a dropped field gives the user (and us)
+        // nothing to act on. Keep the typed StorageFailure for callers that branch on it.
+        DomainResult.Failure(
+            PlaybackError.StorageFailure(
+                message = "Playback storage failure." + (error.message?.let { ": $it" } ?: ""),
+                cause = error.message,
+            ),
+        )
     }
 
     private fun <T> unauthorized(serverId: ServerId): DomainResult<T> = DomainResult.Failure(

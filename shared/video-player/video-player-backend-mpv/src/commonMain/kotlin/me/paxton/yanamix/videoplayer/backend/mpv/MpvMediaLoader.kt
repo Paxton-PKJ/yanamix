@@ -2,11 +2,15 @@ package me.paxton.yanamix.videoplayer.backend.mpv
 
 import me.paxton.yanamix.videoplayer.api.PlayerMedia
 import me.paxton.yanamix.videoplayer.api.PlayerMediaSource
+import me.paxton.yanamix.videoplayer.api.PlayerPosition
 
 internal class MpvMediaLoader(
     private val commands: MpvCommandAdapter,
 ) {
-    suspend fun load(media: PlayerMedia): MpvEngineResult<MpvLoadRequest> = when (val request = buildLoadRequest(media)) {
+    suspend fun load(
+        media: PlayerMedia,
+        startPosition: PlayerPosition? = null,
+    ): MpvEngineResult<MpvLoadRequest> = when (val request = buildLoadRequest(media, startPosition = startPosition)) {
         is MpvEngineResult.Success -> when (val result = commands.load(request.value)) {
             is MpvEngineResult.Success -> MpvEngineResult.Success(request.value)
             is MpvEngineResult.Failure -> result
@@ -14,7 +18,10 @@ internal class MpvMediaLoader(
         is MpvEngineResult.Failure -> request
     }
 
-    fun buildLoadRequest(media: PlayerMedia): MpvEngineResult<MpvLoadRequest> {
+    fun buildLoadRequest(
+        media: PlayerMedia,
+        startPosition: PlayerPosition? = null,
+    ): MpvEngineResult<MpvLoadRequest> {
         val source = media.sources.firstOrNull()
             ?: return MpvEngineResult.Failure(
                 MpvEngineFailure(
@@ -22,7 +29,7 @@ internal class MpvMediaLoader(
                     message = "Media ${media.id} has no playable sources.",
                 ),
             )
-        return MpvEngineResult.Success(buildLoadRequest(media, source))
+        return MpvEngineResult.Success(buildLoadRequest(media, source, startPosition))
     }
 
     fun buildLoadRequest(
@@ -36,12 +43,13 @@ internal class MpvMediaLoader(
                     message = "Media ${media.id} does not contain source $sourceId.",
                 ),
             )
-        return MpvEngineResult.Success(buildLoadRequest(media, source))
+        return MpvEngineResult.Success(buildLoadRequest(media, source, startPosition = null))
     }
 
     private fun buildLoadRequest(
         media: PlayerMedia,
         source: PlayerMediaSource,
+        startPosition: PlayerPosition?,
     ): MpvLoadRequest {
         // datasource id -> mpv 1-based ordinal, derived per track type. mpv assigns ordinals in the
         // order tracks appear in the container; Emby stream ids are numeric stream indexes, so sorting
@@ -83,6 +91,7 @@ internal class MpvMediaLoader(
             videoDatasourceToMpvId = videoIds,
             audioDatasourceToMpvId = audioIds,
             subtitleDatasourceToMpvId = embeddedSubtitleIds,
+            startPosition = startPosition,
         )
     }
 }

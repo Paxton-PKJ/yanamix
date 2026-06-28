@@ -33,6 +33,16 @@ class AppNavigationState {
         syncCanGoBack()
     }
 
+    /**
+     * Swaps the current route in place without touching the back stack, so a subsequent goBack()
+     * returns to whatever preceded the route being replaced. Used to switch the player to a sibling
+     * episode: the back target stays the details page, not the previously-watched episode.
+     */
+    fun replaceCurrent(route: AppRoute) {
+        _currentRoute.value = route
+        syncCanGoBack()
+    }
+
     fun goBack(): Boolean {
         if (backStack.isEmpty()) return false
         // Android runtime may not provide Java's list tail-removal API; keep removal on the

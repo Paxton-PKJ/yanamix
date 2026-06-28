@@ -24,6 +24,10 @@ internal data class MpvLoadRequest(
     val videoDatasourceToMpvId: Map<String, String> = emptyMap(),
     val audioDatasourceToMpvId: Map<String, String> = emptyMap(),
     val subtitleDatasourceToMpvId: Map<String, String> = emptyMap(),
+    // Resume position folded into mpv's `start` option so decoding begins here, with no post-load seek
+    // (which would present frame 0 then jump — a visible flash). Set for both the first load and an
+    // in-place episode switch, so neither path relies on a queued pendingSeek. Null means start from 0.
+    val startPosition: PlayerPosition? = null,
 )
 
 internal data class MpvExternalSubtitle(

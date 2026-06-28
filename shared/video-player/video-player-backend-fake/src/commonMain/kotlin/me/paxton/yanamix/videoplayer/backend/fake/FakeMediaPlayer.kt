@@ -94,7 +94,7 @@ class FakeMediaPlayer(
         positionJob = null
     }
 
-    override suspend fun load(media: PlayerMedia): PlayerResult<Unit> {
+    override suspend fun load(media: PlayerMedia, startPosition: PlayerPosition?): PlayerResult<Unit> {
         if (_state.value == PlayerState.Released) {
             return PlayerResult.Failure(
                 PlayerError.InvalidState("Cannot load: player is released")
@@ -111,7 +111,7 @@ class FakeMediaPlayer(
         }
 
         currentMedia = media
-        currentPosition = Duration.ZERO
+        currentPosition = startPosition?.position ?: Duration.ZERO
 
         val from = _state.value
         _state.value = PlayerState.Ready

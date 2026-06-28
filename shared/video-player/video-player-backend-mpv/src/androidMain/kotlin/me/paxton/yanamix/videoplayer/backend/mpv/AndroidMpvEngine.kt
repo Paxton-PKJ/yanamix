@@ -440,6 +440,25 @@ internal class AndroidMpvEngine(
         )
         if (pauseResult is MpvEngineResult.Failure) return pauseResult
 
+        // Resume from history starts mpv decoding at the resume position via the `start` option instead
+        // of a post-load seek (which presents frame 0 then jumps — a visible flash). The position comes
+        // from the load request (set for both the first load and an in-place episode switch); the older
+        // pendingSeek path stays a fallback for a seek queued before a deferred load executed. `start`
+        // is set to a definite value every load so a stale resume position can never leak into a later
+        // source/quality reload.
+        val resumeStartSeconds = (request.startPosition ?: pendingSeek?.position)
+            ?.position?.inWholeMilliseconds?.div(1000.0)
+        val startResult = setOptionStringLocked(
+            operation = MpvEngineOperation.Load,
+            name = "start",
+            value = resumeStartSeconds?.toString() ?: "none",
+        )
+        if (startResult is MpvEngineResult.Failure) return startResult
+        if (pendingSeek != null) {
+            // Consumed into this load; the file-loaded handler must not also post-seek.
+            pendingSeek = null
+        }
+
         currentLoad = request
         pendingLoad = null
         fileLoaded = false

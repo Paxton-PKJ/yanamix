@@ -10,6 +10,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import kotlinx.coroutines.launch
@@ -57,6 +58,10 @@ internal expect fun PlatformPlayerSurfaceContent(
     isFullscreen: Boolean,
     onToggleFullscreen: (() -> Unit)?,
     logoUrl: String?,
+    episodeLabel: String?,
+    showEpisodeNavigation: Boolean,
+    onPlayPrevious: (() -> Unit)?,
+    onPlayNext: (() -> Unit)?,
 )
 
 @Composable
@@ -67,20 +72,32 @@ fun VideoPlayerUi(
     modifier: Modifier = Modifier,
     isFullscreen: Boolean = false,
     onToggleFullscreen: (() -> Unit)? = null,
+    // Forces the buffering spinner on regardless of the player's own state. The host raises it during
+    // an episode switch, where the old file is stopped and the new one not yet loaded — the player
+    // would otherwise read Stopped and show nothing during the prepare() network window.
+    loadingOverride: Boolean = false,
+    onPlayEpisode: ((String) -> Unit)? = null,
 ) {
     val playerState by player.state.collectAsState()
     val coroutineScope = rememberCoroutineScope()
-    val initialDuration = media?.duration
-    val initialSources = media?.sources.orEmpty()
-    val initialTracks = remember(media) { media?.tracks ?: PlayerTracks() }
 
-    var position by remember(media) { mutableStateOf(PlayerPosition(Duration.ZERO, initialDuration)) }
+    // Per-episode UI state is owned solely by the event collector below, NOT re-keyed on `media`.
+    // The collector is a long-lived LaunchedEffect(player) that survives an in-place episode switch
+    // (the player instance is reused). If these states were remember(media), the switch would hand the
+    // composition fresh MutableState objects while the still-running collector kept writing the old
+    // ones — freezing the progress bar, track selector, elapsed time and the fullscreen first-frame
+    // gate at their reset values. Instead the collector resets them on StateChanged→Loading (mpv emits
+    // it on every loadfile, in-place included) and refines them from the subsequent load events, all in
+    // one ordered coroutine. `currentMedia` exposes the latest episode's baseline to that reset.
+    val currentMedia by rememberUpdatedState(media)
+
+    var position by remember { mutableStateOf(PlayerPosition(Duration.ZERO, media?.duration)) }
     var buffering by remember { mutableStateOf(PlayerBufferingState(isBuffering = false)) }
-    var tracks by remember(media) { mutableStateOf(initialTracks) }
-    var selected by remember(media) {
+    var tracks by remember { mutableStateOf(media?.tracks ?: PlayerTracks()) }
+    var selected by remember {
         mutableStateOf(
-            initialSources.firstOrNull()?.selectedTracks
-                ?: SelectedTrackState(sourceId = initialSources.firstOrNull()?.id),
+            media?.sources?.firstOrNull()?.selectedTracks
+                ?: SelectedTrackState(sourceId = media?.sources?.firstOrNull()?.id),
         )
     }
     var playerError by remember { mutableStateOf<PlayerError?>(null) }
@@ -88,7 +105,7 @@ fun VideoPlayerUi(
     // True once the backend reports its first rendered frame for the current media. Distinct from the
     // Playing state (mpv reports Playing at file-loaded, before its video output is configured). The
     // desktop fullscreen overlay masks mpv's stale embedded-size swapchain until this flips true.
-    var hasRenderedFirstFrame by remember(media) { mutableStateOf(false) }
+    var hasRenderedFirstFrame by remember { mutableStateOf(false) }
 
     LaunchedEffect(player) {
         var surfaceAutoplayStarted = false
@@ -107,9 +124,22 @@ fun VideoPlayerUi(
                 PlayerEvent.PlaybackCompleted -> commandError = null
                 PlayerEvent.FirstFrameRendered -> hasRenderedFirstFrame = true
                 is PlayerEvent.StateChanged -> {
-                    // A new load restarts the render lifecycle; re-arm the first-frame gate so the
-                    // fullscreen mask covers the next load's stale swapchain until its first frame.
-                    if (event.to == PlayerState.Loading) hasRenderedFirstFrame = false
+                    // A new load restarts the render lifecycle. Reset every per-episode state to the
+                    // incoming episode's baseline so an in-place switch starts clean; the load's
+                    // TracksChanged/Position/FirstFrameRendered events then refine these in order. Keyed
+                    // on Loading because mpv emits it on every loadfile (in-place included), and the
+                    // reset runs in this same collector coroutine, so it can never race the events it
+                    // precedes.
+                    if (event.to == PlayerState.Loading) {
+                        val nextMedia = currentMedia
+                        position = PlayerPosition(Duration.ZERO, nextMedia?.duration)
+                        buffering = PlayerBufferingState(isBuffering = false)
+                        tracks = nextMedia?.tracks ?: PlayerTracks()
+                        selected = nextMedia?.sources?.firstOrNull()?.selectedTracks
+                            ?: SelectedTrackState(sourceId = nextMedia?.sources?.firstOrNull()?.id)
+                        hasRenderedFirstFrame = false
+                        playerError = null
+                    }
                 }
                 is PlayerEvent.SurfaceChanged -> {
                     if (event.handle != null && !surfaceAutoplayStarted && player.state.value != PlayerState.Playing) {
@@ -147,7 +177,7 @@ fun VideoPlayerUi(
                 media = media,
                 state = playerState,
                 position = position,
-                buffering = buffering,
+                buffering = if (loadingOverride) buffering.copy(isBuffering = true) else buffering,
                 tracks = tracks,
                 selected = selected,
                 commandError = commandError,
@@ -180,6 +210,14 @@ fun VideoPlayerUi(
                 isFullscreen = isFullscreen,
                 onToggleFullscreen = onToggleFullscreen,
                 logoUrl = media.logoUrl,
+                episodeLabel = media.episodeLabel(),
+                showEpisodeNavigation = media.episodeContext != null,
+                onPlayPrevious = media.episodeContext?.previous?.let { previous ->
+                    onPlayEpisode?.let { play -> { play(previous.id) } }
+                },
+                onPlayNext = media.episodeContext?.next?.let { next ->
+                    onPlayEpisode?.let { play -> { play(next.id) } }
+                },
             )
         }
     }
@@ -191,3 +229,24 @@ fun VideoPlayerUi(
 // already-resolved overlay state, so the previous non-null duration is retained.
 private fun PlayerPosition.withRetainedDuration(next: PlayerPosition): PlayerPosition =
     if (next.duration == null && duration != null) next.copy(duration = duration) else next
+
+// The overlay caption shown above the timeline. For a series episode it is "S01E02 · Title" (the
+// SxxExx prefix is dropped when the numbers are unknown); for a movie it is the title alone. Null when
+// neither an episode label nor a title is available.
+internal fun PlayerMedia.episodeLabel(): String? {
+    val current = episodeContext?.current
+    if (current != null) {
+        val code = episodeCode(current.seasonNumber, current.episodeNumber)
+        return if (code != null) "$code · ${current.title}" else current.title
+    }
+    return title?.takeIf { it.isNotBlank() }
+}
+
+internal fun episodeCode(seasonNumber: Int?, episodeNumber: Int?): String? = when {
+    seasonNumber != null && episodeNumber != null -> "S${seasonNumber.twoDigits()}E${episodeNumber.twoDigits()}"
+    seasonNumber != null -> "S${seasonNumber.twoDigits()}"
+    episodeNumber != null -> "E${episodeNumber.twoDigits()}"
+    else -> null
+}
+
+private fun Int.twoDigits(): String = if (this in 0..9) "0$this" else toString()

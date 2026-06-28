@@ -527,6 +527,9 @@ private fun AppShell(
                             } else {
                                 { playerFullscreen = !playerFullscreen }
                             },
+                            onPlayEpisode = { episodeRef ->
+                                nav.replaceCurrent(AppRoute.Player(episodeRef, resume = true))
+                            },
                         )
                     }
                     is AppRoute.Settings -> SettingsRoute(
