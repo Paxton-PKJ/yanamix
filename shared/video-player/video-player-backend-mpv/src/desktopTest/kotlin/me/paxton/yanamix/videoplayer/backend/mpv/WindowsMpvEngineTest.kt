@@ -183,6 +183,43 @@ class WindowsMpvEngineTest {
     }
 
     @Test
+    fun resumeSeekBeforeFileLoadedStartsDecodingAtResumePositionViaStartOption() = runTest {
+        val api = RecordingWindowsMpvNativeApi()
+        val engine = testEngine(api)
+
+        assertIs<MpvEngineResult.Success<Unit>>(engine.initialize())
+        // PlayerRoute issues load()+seek() before the surface binds; the seek is queued.
+        assertIs<MpvEngineResult.Success<Unit>>(engine.load(loadRequest()))
+        assertIs<MpvEngineResult.Success<Unit>>(
+            engine.seek(MpvSeekRequest(PlayerPosition(90.seconds, null), "source-1", PlayerMediaDelivery.Direct)),
+        )
+        assertIs<MpvEngineResult.Success<*>>(
+            engine.bindSurface(PlayerSurfaceRequest(DesktopChildWindowPlayerSurface(Canvas()))),
+        )
+
+        // The resume position is folded into the load via mpv's `start` option (no post-load seek flash).
+        assertEquals("90.0", api.options.last { it.first == "start" }.second)
+
+        assertIs<MpvEngineResult.Success<Unit>>(engine.release())
+    }
+
+    @Test
+    fun loadWithoutQueuedSeekSetsStartToNoneSoStaleResumeCannotLeak() = runTest {
+        val api = RecordingWindowsMpvNativeApi()
+        val engine = testEngine(api)
+
+        assertIs<MpvEngineResult.Success<Unit>>(engine.initialize())
+        assertIs<MpvEngineResult.Success<Unit>>(engine.load(loadRequest()))
+        assertIs<MpvEngineResult.Success<*>>(
+            engine.bindSurface(PlayerSurfaceRequest(DesktopChildWindowPlayerSurface(Canvas()))),
+        )
+
+        assertEquals("none", api.options.last { it.first == "start" }.second)
+
+        assertIs<MpvEngineResult.Success<Unit>>(engine.release())
+    }
+
+    @Test
     fun toggleStatsOverlaySetsAndClearsOsdMessagePropertyWithoutLuaScriptBinding() = runTest {
         val api = RecordingWindowsMpvNativeApi()
         val engine = testEngine(api)

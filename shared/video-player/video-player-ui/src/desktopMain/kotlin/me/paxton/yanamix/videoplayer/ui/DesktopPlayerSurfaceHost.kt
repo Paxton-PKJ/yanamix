@@ -189,8 +189,38 @@ private class ComposeDesktopChildWindow : Canvas() {
      * hit-test target on the video region; this Canvas is.
      */
     fun refreshResizeBorderRegion() {
-        if (!isDisplayable || !isShowing || width <= 0 || height <= 0) return
-        applyMpvSurfaceResizeBorderRegion(this)
+        refreshMpvSurfaceResizeBorderRegion(this)
+    }
+}
+
+/**
+ * Re-carve the owner-window resize-border strip out of the mpv `--wid` Canvas.
+ *
+ * Normally driven by the Canvas [ComponentAdapter] (resize/move). Fullscreen exit also needs it:
+ * `enter()` clears the Canvas region via `SetWindowRgn(canvasHwnd, null)`, and on exit the Canvas
+ * returns to its previous size, so AWT fires no `componentResized` and the region would otherwise
+ * stay a full rect that blocks the main-window edge until an unrelated resize. The exit path calls
+ * this directly to restore edge-drag immediately.
+ */
+internal fun refreshMpvSurfaceResizeBorderRegion(canvas: Canvas) {
+    if (!canvas.isDisplayable || !canvas.isShowing || canvas.width <= 0 || canvas.height <= 0) return
+    applyMpvSurfaceResizeBorderRegion(canvas)
+}
+
+/**
+ * Re-carve the Canvas resize-border region after a fullscreen exit.
+ *
+ * `enter()` cleared the region via `SetWindowRgn(canvasHwnd, null)`; on exit the Canvas returns to its
+ * previous size, so AWT fires no `componentResized` and the cleared (full-rect) region keeps blocking
+ * the owner-window edge until an unrelated resize. The exit path can't carve synchronously: the panel
+ * `revalidate()` and Compose's switch back to windowed bounds are queued on the EDT, so the final
+ * geometry only settles after the exit call returns. Posting via [EventQueue.invokeLater] runs the
+ * carve after those, and it gates on native geometry (validated inside the carve) instead of AWT
+ * `isShowing`, which can read stale during the transition.
+ */
+internal fun recarveMpvSurfaceResizeBorderAfterFullscreenExit(canvas: Canvas) {
+    EventQueue.invokeLater {
+        if (canvas.isDisplayable) applyMpvSurfaceResizeBorderRegion(canvas)
     }
 }
 

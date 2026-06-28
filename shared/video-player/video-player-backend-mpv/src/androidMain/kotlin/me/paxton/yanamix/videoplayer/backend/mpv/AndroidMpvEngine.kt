@@ -480,11 +480,11 @@ internal class AndroidMpvEngine(
 
     private fun applyInitialTrackSelectionLocked(load: MpvLoadRequest): List<MpvEngineEvent.Error> = buildList {
         load.selectedTracks.videoTrackId?.let { trackId ->
-            val result = setPropertyStringLocked(MpvEngineOperation.SelectVideoTrack, "vid", trackId)
+            val result = setPropertyStringLocked(MpvEngineOperation.SelectVideoTrack, "vid", load.mpvVideoId(trackId))
             if (result is MpvEngineResult.Failure) add(MpvEngineEvent.Error(result.failure))
         }
         load.selectedTracks.audioTrackId?.let { trackId ->
-            val result = setPropertyStringLocked(MpvEngineOperation.SelectAudioTrack, "aid", trackId)
+            val result = setPropertyStringLocked(MpvEngineOperation.SelectAudioTrack, "aid", load.mpvAudioId(trackId))
             if (result is MpvEngineResult.Failure) add(MpvEngineEvent.Error(result.failure))
         }
         load.selectedTracks.subtitleTrackId?.let { trackId ->
@@ -492,7 +492,7 @@ internal class AndroidMpvEngine(
             val result = if (externalSubtitle != null) {
                 addExternalSubtitleLocked(externalSubtitle, select = true)
             } else {
-                setPropertyStringLocked(MpvEngineOperation.SelectSubtitleTrack, "sid", trackId)
+                setPropertyStringLocked(MpvEngineOperation.SelectSubtitleTrack, "sid", load.mpvSubtitleId(trackId) ?: trackId)
             }
             if (result is MpvEngineResult.Failure) add(MpvEngineEvent.Error(result.failure))
         }

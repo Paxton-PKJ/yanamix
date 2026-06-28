@@ -37,7 +37,6 @@ internal class MpvMediaPlayer(
         engine = engine,
         initialState = { _state.value },
         errorMapper = errorMapper,
-        currentLoadRequest = { currentLoadRequest },
     )
     private val localEvents = MutableSharedFlow<PlayerEvent>(replay = 32)
     private var initialized = false
@@ -113,7 +112,7 @@ internal class MpvMediaPlayer(
         if (loadRequest.tracks.audio.none { it.id == trackId }) {
             return fail(PlayerError.InvalidState("Audio track $trackId is not available in the current source."))
         }
-        return when (val result = commands.selectAudioTrack(MpvTrackSelection(trackId))) {
+        return when (val result = commands.selectAudioTrack(MpvTrackSelection(loadRequest.mpvAudioId(trackId)))) {
             is MpvEngineResult.Success -> {
                 updateSelectedTracks(loadRequest.tracks, selectedTracks.copy(audioTrackId = trackId))
                 PlayerResult.Success(Unit)
@@ -142,7 +141,14 @@ internal class MpvMediaPlayer(
             }
             loadRequest.externalSubtitles.firstOrNull { it.trackId == trackId }
         }
-        return when (val result = commands.selectSubtitleTrack(MpvSubtitleSelection(trackId, externalSubtitle))) {
+        // Embedded subtitles select by mpv ordinal; external ones go through sub-add (externalSubtitle
+        // non-null, mpvId null). `mpvSubtitleId` returns null exactly for external ids, matching that.
+        val mpvSubtitleId = trackId?.let { loadRequest.mpvSubtitleId(it) }
+        return when (
+            val result = commands.selectSubtitleTrack(
+                MpvSubtitleSelection(mpvSubtitleId, externalSubtitle),
+            )
+        ) {
             is MpvEngineResult.Success -> {
                 updateSelectedTracks(loadRequest.tracks, selectedTracks.copy(subtitleTrackId = trackId))
                 PlayerResult.Success(Unit)
@@ -162,7 +168,7 @@ internal class MpvMediaPlayer(
         if (loadRequest.tracks.video.none { it.id == trackId }) {
             return fail(PlayerError.InvalidState("Video track $trackId is not available in the current source."))
         }
-        return when (val result = commands.selectVideoTrack(MpvTrackSelection(trackId))) {
+        return when (val result = commands.selectVideoTrack(MpvTrackSelection(loadRequest.mpvVideoId(trackId)))) {
             is MpvEngineResult.Success -> {
                 updateSelectedTracks(loadRequest.tracks, selectedTracks.copy(videoTrackId = trackId))
                 PlayerResult.Success(Unit)
@@ -277,20 +283,18 @@ internal class MpvMediaPlayer(
         emitTracksChanged(tracks, selected, TrackChangeOrigin.User)
     }
 
-    // Reverse-maps mpv-ordinal selection ids back to datasource ids before the event leaves the
-    // backend boundary, so TracksChanged.selected is always datasource ids (see ADR-0023).
+    // tracks and selected both carry datasource ids (mpv ordinals never leave the engine call site,
+    // see ADR-0023), so the event is emitted directly with no id translation.
     private suspend fun emitTracksChanged(
         tracks: PlayerTracks,
         selected: SelectedTrackState,
         origin: TrackChangeOrigin,
     ) {
-        val reverseMapped = currentLoadRequest?.let { selected.toDatasourceSelection(it) }
         emit(
             PlayerEvent.TracksChanged(
                 tracks = tracks,
-                selected = reverseMapped?.selected ?: selected,
+                selected = selected,
                 origin = origin,
-                containsUnmappedTracks = reverseMapped?.containsUnmappedTracks ?: false,
             ),
         )
     }

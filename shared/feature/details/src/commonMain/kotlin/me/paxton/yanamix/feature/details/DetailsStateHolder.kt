@@ -1,10 +1,13 @@
 package me.paxton.yanamix.feature.details
 
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
 import me.paxton.yanamix.data.playback.PlaybackUseCase
 import me.paxton.yanamix.data.playback.ResolvePlaybackTargetUseCase
@@ -31,8 +34,38 @@ class DetailsStateHolder(
     // Cancels an in-flight track preview when the season changes again before it completes.
     private var resolveTracksJob: Job? = null
 
+    // The playback target whose track selection this page reads/writes (resume episode for a series,
+    // the item itself otherwise). The reverse-sync subscription follows it as the season changes.
+    private val activeTargetRef = MutableStateFlow<MediaRef?>(null)
+
     init {
         scope.launch { load() }
+        scope.launch { observeExternalSelectionChanges() }
+    }
+
+    // Reflects a selection made elsewhere (the player overlay writes the same repository) back into
+    // the details page without a reload. Subscribes to the active playback target ref — the same key
+    // the player reads/writes — and re-subscribes when it changes. Only applies once tracks are
+    // resolved so the ids map to a track; skips no-op echoes of this page's own writes.
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private suspend fun observeExternalSelectionChanges() {
+        activeTargetRef
+            .flatMapLatest { target ->
+                if (target == null) flowOf(null) else trackSelectionRepository.observe(target)
+            }
+            .collect { stored ->
+                if (stored == null) return@collect
+                val current = _state.value as? DetailsUiState.Content ?: return@collect
+                if (current.tracks == null) return@collect
+                val merged = current.selectedTracks.copy(
+                    videoTrackId = stored.videoTrackId,
+                    audioTrackId = stored.audioTrackId,
+                    subtitleTrackId = stored.subtitleTrackId,
+                )
+                if (merged != current.selectedTracks) {
+                    _state.value = current.copy(selectedTracks = merged)
+                }
+            }
     }
 
     fun retry() {
@@ -87,7 +120,11 @@ class DetailsStateHolder(
         val current = _state.value as? DetailsUiState.Content ?: return
         val updated = transform(current.selectedTracks)
         _state.value = current.copy(selectedTracks = updated)
-        scope.launch { trackSelectionRepository.set(ref, updated) }
+        // Persist against the actual playback target (resume episode for a series, the item itself for
+        // a movie/episode). prepare() reads the selection by the same target ref; writing it to the
+        // details `ref` would store a series-level key the player never reads back.
+        val persistRef = current.playbackTargetRef ?: ref
+        scope.launch { trackSelectionRepository.set(persistRef, updated) }
     }
 
     private suspend fun load() {
@@ -127,6 +164,7 @@ class DetailsStateHolder(
     }
 
     private fun resolveTracks(targetRef: MediaRef) {
+        activeTargetRef.value = targetRef
         resolveTracksJob?.cancel()
         resolveTracksJob = scope.launch {
             when (val result = playbackUseCase.resolvePlayback(targetRef)) {

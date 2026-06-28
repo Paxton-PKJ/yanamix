@@ -496,6 +496,24 @@ internal class WindowsMpvEngine(
         )
         if (pauseResult is MpvEngineResult.Failure) return pauseResult
 
+        // Resume from history: when a seek is already queued for this load (PlayerRoute issues
+        // load()+seek() before the surface binds), start mpv decoding at that position via the
+        // `start` option instead of seeking after the first frame. A post-load seek makes mpv
+        // present frame 0 (first playback-restart) and then jump — a visible flash from the start.
+        // `start` is set to a definite value every load (the resume seconds, else "none") so a stale
+        // resume position can never leak into a later source/quality reload.
+        val resumeStartSeconds = pendingSeek?.position?.position?.inWholeMilliseconds?.div(1000.0)
+        val startResult = setOptionStringLocked(
+            operation = MpvEngineOperation.Load,
+            name = "start",
+            value = resumeStartSeconds?.toString() ?: "none",
+        )
+        if (startResult is MpvEngineResult.Failure) return startResult
+        if (pendingSeek != null) {
+            // Consumed into this load; the file-loaded handler must not also post-seek.
+            pendingSeek = null
+        }
+
         currentLoad = request
         pendingLoad = null
         fileLoaded = false
@@ -536,11 +554,11 @@ internal class WindowsMpvEngine(
 
     private fun applyInitialTrackSelectionLocked(load: MpvLoadRequest): List<MpvEngineEvent.Error> = buildList {
         load.selectedTracks.videoTrackId?.let { trackId ->
-            val result = setPropertyStringLocked(MpvEngineOperation.SelectVideoTrack, "vid", trackId)
+            val result = setPropertyStringLocked(MpvEngineOperation.SelectVideoTrack, "vid", load.mpvVideoId(trackId))
             if (result is MpvEngineResult.Failure) add(MpvEngineEvent.Error(result.failure))
         }
         load.selectedTracks.audioTrackId?.let { trackId ->
-            val result = setPropertyStringLocked(MpvEngineOperation.SelectAudioTrack, "aid", trackId)
+            val result = setPropertyStringLocked(MpvEngineOperation.SelectAudioTrack, "aid", load.mpvAudioId(trackId))
             if (result is MpvEngineResult.Failure) add(MpvEngineEvent.Error(result.failure))
         }
         load.selectedTracks.subtitleTrackId?.let { trackId ->
@@ -548,7 +566,7 @@ internal class WindowsMpvEngine(
             val result = if (externalSubtitle != null) {
                 addExternalSubtitleLocked(externalSubtitle, select = true)
             } else {
-                setPropertyStringLocked(MpvEngineOperation.SelectSubtitleTrack, "sid", trackId)
+                setPropertyStringLocked(MpvEngineOperation.SelectSubtitleTrack, "sid", load.mpvSubtitleId(trackId) ?: trackId)
             }
             if (result is MpvEngineResult.Failure) add(MpvEngineEvent.Error(result.failure))
         }

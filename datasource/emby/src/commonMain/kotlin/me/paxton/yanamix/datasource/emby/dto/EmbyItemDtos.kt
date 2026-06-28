@@ -28,6 +28,10 @@ internal data class EmbyBaseItemDto(
     // 而不是 ImageTags 字典里，因为一个 item 可以有多张 Backdrop。
     // 见 docs/external/emby-sdk Documentation: BaseItemDto.BackdropImageTags: string[]。
     @SerialName("BackdropImageTags") val backdropImageTags: List<String> = emptyList(),
+    // Emby populates these on child items (episodes) so a UI can show the series logo without a
+    // second fetch. Used to surface the series logo on the player overlay during episode playback.
+    @SerialName("ParentLogoItemId") val parentLogoItemId: String? = null,
+    @SerialName("ParentLogoImageTag") val parentLogoImageTag: String? = null,
     @SerialName("People") val people: List<EmbyPersonDto> = emptyList(),
     @SerialName("UserData") val userData: EmbyUserItemDataDto? = null,
 )

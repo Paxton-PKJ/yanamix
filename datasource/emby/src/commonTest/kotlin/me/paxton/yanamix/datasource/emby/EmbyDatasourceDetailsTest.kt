@@ -91,6 +91,20 @@ class EmbyDatasourceDetailsTest {
     }
 
     @Test
+    fun detailsMapsEpisodeParentLogoAsLogoWhenEpisodeHasNoOwnLogo() = runTest {
+        val datasource = datasourceWith { detailEpisodeWithParentLogoResponse }
+
+        val result = datasource.details(session(), MediaRef(serverId, MediaId("episode-1")))
+
+        val detail = assertIs<DatasourceResult.Success<me.paxton.yanamix.domain.media.MediaDetail>>(result).value
+        val logo = detail.images.firstOrNull { it.kind == MediaImageKind.Logo }
+        assertNotNull(logo, "Episode should surface the series logo via ParentLogo fields")
+        // The series (parent) item id is used in the URL, not the episode id.
+        assertTrue(logo.url.contains("/Items/series-1/Images/Logo"), "Logo URL should target the parent series item: ${logo.url}")
+        assertTrue(logo.url.contains("Tag=series-1-logo"), "Logo URL should use the ParentLogoImageTag: ${logo.url}")
+    }
+
+    @Test
     fun detailsMapsEpisodeWatchedStateAndImages() = runTest {
         val datasource = datasourceWith { url ->
             when {
@@ -189,6 +203,26 @@ class EmbyDatasourceDetailsTest {
     )
 
     private companion object {
+        const val detailEpisodeWithParentLogoResponse = """
+            {
+              "Items": [
+                {
+                  "Id": "episode-1",
+                  "Name": "Pilot",
+                  "Type": "Episode",
+                  "SeriesId": "series-1",
+                  "ParentIndexNumber": 1,
+                  "IndexNumber": 1,
+                  "RunTimeTicks": 34800000000,
+                  "ImageTags": { "Primary": "episode-1-primary" },
+                  "ParentLogoItemId": "series-1",
+                  "ParentLogoImageTag": "series-1-logo"
+                }
+              ],
+              "TotalRecordCount": 1
+            }
+        """
+
         const val detailMovieResponse = """
             {
               "Items": [

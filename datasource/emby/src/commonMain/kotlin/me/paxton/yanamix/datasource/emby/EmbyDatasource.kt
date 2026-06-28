@@ -566,7 +566,9 @@ internal class EmbyDatasource(
         EmbyQueryParameter("EnableUserData", "true"),
         EmbyQueryParameter("EnableImages", "true"),
         EmbyQueryParameter("EnableImageTypes", embyImageTypes),
-        EmbyQueryParameter("Fields", "Overview,PrimaryImageAspectRatio,ProviderIds,ImageTags,People"),
+        // ParentLogoImageTag pulls the series logo onto episode details so the player overlay can show
+        // the series logo during episode playback (episodes have no own Logo).
+        EmbyQueryParameter("Fields", "Overview,PrimaryImageAspectRatio,ProviderIds,ImageTags,People,ParentLogoImageTag"),
     )
 
     private fun personQueryParameters(userId: String): List<EmbyQueryParameter> = listOf(

@@ -101,7 +101,7 @@ class MpvMediaLoadingAndControlTest {
         assertEquals(
             listOf(
                 MpvSubtitleSelection(
-                    trackId = "s-ext-forced",
+                    trackId = null,
                     externalSubtitle = MpvExternalSubtitle(
                         trackId = "s-ext-forced",
                         url = "https://media.example.invalid/subtitles/forced.srt",
@@ -126,30 +126,37 @@ class MpvMediaLoadingAndControlTest {
     }
 
     @Test
-    fun loadNormalizesEmbyNumericStreamIndexesToMpvSelectableTrackIds() = runTest {
+    fun loadKeepsDatasourceTrackIdsAndDerivesMpvOrdinalMapsForNumericStreamIndexes() = runTest {
         val engine = RecordingPlaybackEngine()
         val player = mpvPlayer(engine)
 
         assertIs<PlayerResult.Success<Unit>>(player.load(fakeNumericStreamIndexMedia()))
         val request = engine.loadRequests.single()
 
-        assertEquals(listOf("1"), request.tracks.video.map { it.id })
-        assertEquals(listOf("2", "1"), request.tracks.audio.map { it.id })
-        assertEquals(listOf("2", "1", "external:7"), request.tracks.subtitles.map { it.id })
-        assertEquals("external:7", request.externalSubtitles.single().trackId)
-        assertEquals("2", request.selectedTracks.audioTrackId)
-        assertEquals("1", request.selectedTracks.subtitleTrackId)
+        // Tracks and selection keep their datasource (Emby stream index) ids; ordinal translation is a
+        // separate per-type map applied only when the engine sets aid/vid/sid.
+        assertEquals(listOf("0"), request.tracks.video.map { it.id })
+        assertEquals(listOf("3", "1"), request.tracks.audio.map { it.id })
+        assertEquals(listOf("6", "4", "7"), request.tracks.subtitles.map { it.id })
+        assertEquals("7", request.externalSubtitles.single().trackId)
+        assertEquals("3", request.selectedTracks.audioTrackId)
+        assertEquals("4", request.selectedTracks.subtitleTrackId)
+        // datasource id -> mpv 1-based ordinal, sorted by numeric stream index.
+        assertEquals(mapOf("3" to "2", "1" to "1"), request.audioDatasourceToMpvId)
+        assertEquals(mapOf("6" to "2", "4" to "1"), request.subtitleDatasourceToMpvId)
 
-        assertIs<PlayerResult.Success<Unit>>(player.selectSubtitleTrack("2"))
-        assertIs<PlayerResult.Success<Unit>>(player.selectSubtitleTrack("external:7"))
+        // The player accepts datasource ids; the engine receives the translated mpv ordinal (embedded)
+        // or the external datasource id unchanged (sub-add path).
+        assertIs<PlayerResult.Success<Unit>>(player.selectSubtitleTrack("6"))
+        assertIs<PlayerResult.Success<Unit>>(player.selectSubtitleTrack("7"))
 
         assertEquals(
             listOf(
                 MpvSubtitleSelection(trackId = "2", externalSubtitle = null),
                 MpvSubtitleSelection(
-                    trackId = "external:7",
+                    trackId = null,
                     externalSubtitle = MpvExternalSubtitle(
-                        trackId = "external:7",
+                        trackId = "7",
                         url = "https://media.example.invalid/subtitles/external.srt",
                         language = "eng",
                         displayName = "External English",
@@ -353,25 +360,23 @@ class MpvMediaLoadingAndControlTest {
         val player = mpvPlayer(engine)
 
         assertIs<PlayerResult.Success<Unit>>(player.load(fakeNumericStreamIndexMedia()))
-        // Datasource audio ids ["3","1"] map to mpv ordinals {"1"->"1","3"->"2"}; the player operates
-        // on mpv ordinals, so selecting ordinal "2" must reverse-map back to datasource id "3".
-        assertIs<PlayerResult.Success<Unit>>(player.selectAudioTrack("2"))
+        // The UI selects by datasource id "3"; the engine receives the derived mpv ordinal "2".
+        assertIs<PlayerResult.Success<Unit>>(player.selectAudioTrack("3"))
+        assertEquals(listOf(MpvTrackSelection("2")), engine.audioSelections)
 
         // load() emits System TracksChanged; selectAudioTrack emits the User one after it. Filter to
         // TracksChanged so intervening StateChanged/SourceChanged events don't shift the indices.
         val trackEvents = player.events.filterIsInstance<PlayerEvent.TracksChanged>().take(2).toList()
-        // Initial load event = System origin, reverse-mapped selection (ordinal "2" -> datasource "3").
+        // Initial load event = System origin, selection carries the datasource id "3".
         assertEquals(TrackChangeOrigin.System, trackEvents[0].origin)
         assertEquals("3", trackEvents[0].selected.audioTrackId)
-        assertEquals(false, trackEvents[0].containsUnmappedTracks)
-        // User selection of mpv ordinal "2" reverse-maps to datasource id "3" (raw value would be "2").
+        // User selection event = User origin, selection still the datasource id "3".
         assertEquals(TrackChangeOrigin.User, trackEvents[1].origin)
         assertEquals("3", trackEvents[1].selected.audioTrackId)
-        assertEquals(false, trackEvents[1].containsUnmappedTracks)
     }
 
     @Test
-    fun engineTrackEventWithUnknownOrdinalIsFlaggedUnmapped() = runTest {
+    fun engineSourcedTrackEventKeepsDatasourceSelectionUnchanged() = runTest {
         val upstream = MutableSharedFlow<MpvEngineEvent>(replay = 1)
         val player = MpvMediaPlayer(
             engine = ReplayEventEngine(upstream),
@@ -379,18 +384,36 @@ class MpvMediaLoadingAndControlTest {
         )
         assertIs<PlayerResult.Success<Unit>>(player.load(fakeNumericStreamIndexMedia()))
 
-        // mpv reports an audio ordinal "9" that was never in Yanamix's load map.
+        // The engine builds Tracks events from the load request, so the selection is already a
+        // datasource id; the adapter forwards it verbatim as a System-origin TracksChanged.
         upstream.emit(
             MpvEngineEvent.Tracks(
                 tracks = PlayerTracks(),
-                selected = SelectedTrackState(audioTrackId = "9", sourceId = "direct"),
+                selected = SelectedTrackState(audioTrackId = "3", sourceId = "direct"),
             ),
         )
         val engineTrackEvent = player.events
             .filterIsInstance<PlayerEvent.TracksChanged>()
-            .first { it.origin == TrackChangeOrigin.System && it.selected.audioTrackId == "9" }
+            .first { it.origin == TrackChangeOrigin.System && it.selected.audioTrackId == "3" }
 
-        assertEquals(true, engineTrackEvent.containsUnmappedTracks)
+        assertEquals("3", engineTrackEvent.selected.audioTrackId)
+    }
+
+    @Test
+    fun loadEventTracksAndSelectionShareDatasourceIdSpaceSoOverlayHighlightMatches() = runTest {
+        val engine = RecordingPlaybackEngine()
+        val player = mpvPlayer(engine)
+
+        assertIs<PlayerResult.Success<Unit>>(player.load(fakeNumericStreamIndexMedia()))
+
+        val tracksChanged = player.events.filterIsInstance<PlayerEvent.TracksChanged>().first()
+        // The overlay highlights a track when `selected.<type>TrackId == track.id`. That only holds if
+        // both sides are the same id space. Selected audio "3" and subtitle "4" must each be present in
+        // the emitted track list by the same id (the bug was tracks=ordinal, selected=datasource).
+        assertEquals("3", tracksChanged.selected.audioTrackId)
+        assertEquals("4", tracksChanged.selected.subtitleTrackId)
+        assertTrue(tracksChanged.tracks.audio.any { it.id == tracksChanged.selected.audioTrackId })
+        assertTrue(tracksChanged.tracks.subtitles.any { it.id == tracksChanged.selected.subtitleTrackId })
     }
 
     private fun mpvPlayer(engine: RecordingPlaybackEngine): MpvMediaPlayer = MpvMediaPlayer(

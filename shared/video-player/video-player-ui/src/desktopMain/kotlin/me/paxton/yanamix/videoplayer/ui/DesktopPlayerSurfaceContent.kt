@@ -58,6 +58,7 @@ internal actual fun PlatformPlayerSurfaceContent(
     onToggleStats: (() -> Unit)?,
     isFullscreen: Boolean,
     onToggleFullscreen: (() -> Unit)?,
+    logoUrl: String?,
 ) {
     var ownerWindow by remember { mutableStateOf(findDesktopOwnerWindow()) }
     var contentBounds by remember { mutableStateOf(PlayerContentBounds(0, 0, 0, 0)) }
@@ -172,6 +173,7 @@ internal actual fun PlatformPlayerSurfaceContent(
                     fullscreenController.toggle()
                     onToggleFullscreen?.invoke()
                 },
+                logoUrl = logoUrl,
                 overlayHandlesRef = overlayHandlesRef,
             )
         }

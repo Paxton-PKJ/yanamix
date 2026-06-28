@@ -20,6 +20,8 @@
 
 ## mpv ordinal → datasource id 反向映射在 backend 内部
 
+> **已废弃 / Superseded（2026-06-28，见 ADR-0028）**：下述"tracks 用 ordinal、selected 反查回 datasource id"的双向映射会让 `TracksChanged.tracks`（ordinal）与 `selected`（datasource id）落在两个 id 空间，overlay 选轨器高亮 `selected == track.id` 必然错位；且当 datasource id 非纯数字时 `toMpvOrdinalIdMap` 返回空表、ordinal 被旁路导致选轨失效。现行模型见 ADR-0028：datasource id 在所有 `PlayerEvent`/UI/`select*` 边界保持规范，mpv ordinal 仅在引擎设置 `aid/vid/sid` 的调用点由 `MpvLoadRequest` 的正向映射（datasource id → ordinal）翻译。`containsUnmappedTracks` 已随之删除。
+
 `MpvMediaLoader` 在把 `PlayerTracks` 的 track id 替换成 mpv ordinal 时，保留 `ordinalToOriginalId: Map<String, String>`（mpv ordinal → datasource id），传给 `MpvMediaPlayer`。`MpvEventAdapter` 发 `TracksChanged` 前用此 map 把 `selected.audioTrackId` / `subtitleTrackId` / `videoTrackId` 反查成 datasource id。查不到的保留 mpv ordinal 并设 `TracksChanged.containsUnmappedTracks = true`，bridge 跳过回写。
 
 **Why:** `TracksChanged.selected` 出 backend 边界时必须是 datasource id，否则 bridge 回写的是 mpv ordinal，下次 prepare 时 resolver 拿 ordinal 去 `PlayerTracks`（datasource id 集）找不到，回退 isDefault，等于白写。把反查收在 backend 内部符合 ADR-0015"公共 API 只表达 Yanamix 自有语义"——`TrackChangeOrigin` 和 `containsUnmappedTracks` 是 Yanamix 语义，mpv ordinal 不外泄。

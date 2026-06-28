@@ -32,7 +32,6 @@ import androidx.compose.material.icons.filled.FullscreenExit
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.QueryStats
-import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.Subtitles
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -82,6 +81,7 @@ import me.paxton.yanamix.ui.adaptive.LocalInputProfile
 import me.paxton.yanamix.ui.foundation.component.YanamixDropdownMenuItem
 import me.paxton.yanamix.ui.foundation.component.YanamixIconButton
 import me.paxton.yanamix.ui.foundation.i18n.localizedAppText
+import me.paxton.yanamix.ui.foundation.image.AsyncLogoImage
 import me.paxton.yanamix.ui.foundation.theme.spacingL
 import me.paxton.yanamix.ui.foundation.theme.spacingM
 import me.paxton.yanamix.ui.foundation.theme.spacingS
@@ -103,6 +103,11 @@ private val OverlayFadeDuration = 300.milliseconds
 private val PlayerIconButtonSize = 48.dp
 private val PlayerMenuMinWidth = 220.dp
 private val PlayerMenuVerticalPadding = 8.dp
+
+// Overlay top-left logo bounds. Height capped near the exit button (48dp) for visual alignment; width
+// capped so a wide series logo cannot push across the bar. ContentScale.Fit keeps the aspect ratio.
+private val PlayerLogoMaxHeight = 40.dp
+private val PlayerLogoMaxWidth = 200.dp
 
 private enum class PlayerOptionMenu {
     Source,
@@ -152,7 +157,9 @@ fun PlayerOverlayContent(
     commandError: PlayerError?,
     onPlayPause: () -> Unit,
     onSeek: (Duration) -> Unit,
-    onStop: () -> Unit,
+    // Stop button removed from the overlay; the command chain is kept so callers (and a future
+    // keyboard/remote Stop binding) still reach MediaPlayer.stop without re-threading every layer.
+    @Suppress("UNUSED_PARAMETER") onStop: () -> Unit,
     onExit: () -> Unit,
     onVideoSelected: (PlayerVideoTrack) -> Unit,
     onAudioSelected: (PlayerAudioTrack) -> Unit,
@@ -161,6 +168,7 @@ fun PlayerOverlayContent(
     onToggleStats: (() -> Unit)? = null,
     isFullscreen: Boolean = false,
     onToggleFullscreen: (() -> Unit)? = null,
+    logoUrl: String? = null,
     modifier: Modifier = Modifier,
 ) {
     val strings = playerOverlayStrings()
@@ -243,7 +251,7 @@ fun PlayerOverlayContent(
                 },
             ),
     ) {
-        // 顶部居中：播放状态 Banner（始终显示，不受自动隐藏影响）
+        // 顶部居中：缓冲/加载转圈（仅缓冲或加载时显示，自身门控，不受控件自动隐藏影响）
         PlaybackStateBanner(
             state = state,
             buffering = buffering,
@@ -251,6 +259,33 @@ fun PlayerOverlayContent(
             contentColor = Color.White,
             modifier = Modifier.align(Alignment.Center),
         )
+
+        // 顶部状态栏（可自动隐藏，跟随控件淡出）：全屏时左上角显示退出按钮，logo 任意状态/平台都显示。
+        if (visibilityState != OverlayVisibilityState.Hidden) {
+            PlayerOverlayTopBar(
+                showExit = isFullscreen,
+                logoUrl = logoUrl,
+                contentColor = Color.White,
+                strings = strings,
+                alpha = overlayAlpha,
+                onExit = {
+                    onUserInteraction()
+                    onExit()
+                },
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .fillMaxWidth()
+                    .background(
+                        brush = Brush.verticalGradient(
+                            colors = listOf(
+                                Color.Black.copy(alpha = 0.55f * overlayAlpha),
+                                Color.Transparent,
+                            ),
+                        ),
+                    )
+                    .padding(horizontal = spacingL, vertical = spacingM),
+            )
+        }
 
         // 底部对齐：控件条（可自动隐藏）
         if (visibilityState != OverlayVisibilityState.Hidden) {
@@ -268,14 +303,6 @@ fun PlayerOverlayContent(
                 onSeek = { seekPos ->
                     onUserInteraction()
                     onSeek(seekPos)
-                },
-                onStop = {
-                    onUserInteraction()
-                    onStop()
-                },
-                onExit = {
-                    onUserInteraction()
-                    onExit()
                 },
                 onVideoSelected = {
                     onUserInteraction()
@@ -342,8 +369,6 @@ internal fun PlayerOverlayControls(
     commandError: PlayerError?,
     onPlayPause: () -> Unit,
     onSeek: (Duration) -> Unit,
-    onStop: () -> Unit,
-    onExit: () -> Unit,
     onVideoSelected: (PlayerVideoTrack) -> Unit,
     onAudioSelected: (PlayerAudioTrack) -> Unit,
     onSubtitleSelected: (PlayerSubtitleTrack?) -> Unit,
@@ -387,8 +412,6 @@ internal fun PlayerOverlayControls(
             strings = strings,
             contentColor = contentColor,
             onPlayPause = onPlayPause,
-            onStop = onStop,
-            onExit = onExit,
             onVideoSelected = onVideoSelected,
             onAudioSelected = onAudioSelected,
             onSubtitleSelected = onSubtitleSelected,
@@ -402,6 +425,48 @@ internal fun PlayerOverlayControls(
     }
 }
 
+/**
+ * 顶部状态栏（跟随控件自动隐藏淡出）。
+ *
+ * - 退出按钮：仅全屏时显示（窗口化时主窗口导航骨架已提供返回入口）。
+ * - logo：任意平台、任意 overlay 状态都显示（窗口/全屏均显示），但跟控件一起淡出；尺寸限高 + 限宽保比例。
+ */
+@Composable
+internal fun PlayerOverlayTopBar(
+    showExit: Boolean,
+    logoUrl: String?,
+    contentColor: Color,
+    strings: PlayerOverlayStrings,
+    alpha: Float,
+    onExit: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Row(
+        modifier = modifier.alpha(alpha),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(spacingM),
+    ) {
+        if (showExit) {
+            PlayerIconButton(
+                icon = Icons.AutoMirrored.Filled.ArrowBack,
+                label = strings.exit,
+                contentColor = contentColor,
+                onClick = onExit,
+            )
+        }
+        if (logoUrl != null) {
+            AsyncLogoImage(
+                url = logoUrl,
+                contentDescription = strings.logo,
+                alignment = Alignment.CenterStart,
+                modifier = Modifier
+                    .heightIn(max = PlayerLogoMaxHeight)
+                    .widthIn(max = PlayerLogoMaxWidth),
+            )
+        }
+    }
+}
+
 @Composable
 internal fun PlaybackStateBanner(
     state: PlayerState,
@@ -410,47 +475,22 @@ internal fun PlaybackStateBanner(
     strings: PlayerOverlayStrings = playerOverlayStrings(),
     contentColor: Color = MaterialTheme.colorScheme.onSurface,
 ) {
+    // Only the buffering spinner remains centered; play/pause/stop/ready/completed text states were
+    // removed so the center stays clear during normal playback (their meaning is conveyed by the
+    // overlay controls and timeline instead). Loading is treated as buffering so the spinner covers
+    // the surface-mounted-but-not-yet-playing window (VideoPlayerUi no longer shows a full-screen
+    // loading page).
+    val isLoadingOrBuffering = buffering.isBuffering ||
+        state == PlayerState.Buffering ||
+        state == PlayerState.Loading
+    if (!isLoadingOrBuffering) return
     Column(
         modifier = modifier.padding(spacingL),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        when {
-            buffering.isBuffering || state == PlayerState.Buffering -> {
-                CircularProgressIndicator(color = contentColor)
-                Spacer(modifier = Modifier.height(spacingM))
-                Text(strings.buffering, color = contentColor)
-            }
-            state == PlayerState.Playing -> Text(
-                text = strings.playing,
-                style = MaterialTheme.typography.headlineMedium,
-                color = contentColor,
-            )
-            state == PlayerState.Paused -> Text(
-                text = strings.paused,
-                style = MaterialTheme.typography.headlineMedium,
-                color = contentColor,
-            )
-            state == PlayerState.Completed -> Text(
-                text = strings.completed,
-                style = MaterialTheme.typography.headlineMedium,
-                color = contentColor,
-            )
-            state == PlayerState.Ready -> Text(
-                text = strings.ready,
-                style = MaterialTheme.typography.headlineMedium,
-                color = contentColor,
-            )
-            state == PlayerState.Stopped -> Text(
-                text = strings.stopped,
-                style = MaterialTheme.typography.headlineMedium,
-                color = contentColor,
-            )
-            else -> Text(
-                text = state.name,
-                style = MaterialTheme.typography.headlineMedium,
-                color = contentColor,
-            )
-        }
+        CircularProgressIndicator(color = contentColor)
+        Spacer(modifier = Modifier.height(spacingM))
+        Text(strings.buffering, color = contentColor)
     }
 }
 
@@ -463,13 +503,27 @@ private fun TimelineControl(
     val duration = position.duration
     val positionMillis = position.position.inWholeMilliseconds
     val durationMillis = duration?.inWholeMilliseconds ?: 0L
-    var sliderValue by remember(positionMillis) { mutableFloatStateOf(positionMillis.toFloat()) }
+    // While the user drags, incoming position events must not snap the thumb back. `dragging` gates the
+    // sync so the thumb follows the finger; on release the latest dragged value is sent as one absolute
+    // exact seek (mpv natively cancels any in-flight seek and jumps to it). The slider stays enabled
+    // whenever a duration is known — buffering never disables it.
+    var dragging by remember { mutableStateOf(false) }
+    var sliderValue by remember { mutableFloatStateOf(positionMillis.toFloat()) }
+    if (!dragging) {
+        LaunchedEffect(positionMillis) { sliderValue = positionMillis.toFloat() }
+    }
 
     Column {
         Slider(
             value = sliderValue,
-            onValueChange = { sliderValue = it },
-            onValueChangeFinished = { onSeek(sliderValue.toLong().milliseconds) },
+            onValueChange = {
+                dragging = true
+                sliderValue = it
+            },
+            onValueChangeFinished = {
+                dragging = false
+                onSeek(sliderValue.toLong().milliseconds)
+            },
             valueRange = 0f..durationMillis.coerceAtLeast(0L).toFloat(),
             enabled = durationMillis > 0,
         )
@@ -501,8 +555,6 @@ private fun PlayerControlRow(
     strings: PlayerOverlayStrings,
     contentColor: Color,
     onPlayPause: () -> Unit,
-    onStop: () -> Unit,
-    onExit: () -> Unit,
     onVideoSelected: (PlayerVideoTrack) -> Unit,
     onAudioSelected: (PlayerAudioTrack) -> Unit,
     onSubtitleSelected: (PlayerSubtitleTrack?) -> Unit,
@@ -532,19 +584,6 @@ private fun PlayerControlRow(
             horizontalArrangement = arrangement,
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            PlayerIconButton(
-                icon = Icons.AutoMirrored.Filled.ArrowBack,
-                label = strings.exit,
-                contentColor = contentColor,
-                onClick = onExit,
-            )
-            PlayerIconButton(
-                icon = Icons.Filled.Stop,
-                label = strings.stop,
-                contentColor = contentColor,
-                enabled = state != PlayerState.Idle && state != PlayerState.Released,
-                onClick = onStop,
-            )
             PlayerIconButton(
                 icon = if (state == PlayerState.Playing) Icons.Filled.Pause else Icons.Filled.PlayArrow,
                 label = if (state == PlayerState.Playing) strings.pause else strings.play,
@@ -979,6 +1018,7 @@ internal data class PlayerOverlayStrings(
     val pause: String,
     val stop: String,
     val exit: String,
+    val logo: String,
     val videoTrack: String,
     val audioTrack: String,
     val subtitleTrack: String,
@@ -988,11 +1028,6 @@ internal data class PlayerOverlayStrings(
     val fullscreen: String,
     val exitFullscreen: String,
     val buffering: String,
-    val playing: String,
-    val paused: String,
-    val completed: String,
-    val ready: String,
-    val stopped: String,
 )
 
 private fun playerOverlayStrings(): PlayerOverlayStrings = PlayerOverlayStrings(
@@ -1000,6 +1035,7 @@ private fun playerOverlayStrings(): PlayerOverlayStrings = PlayerOverlayStrings(
     pause = localizedAppText(simplifiedChinese = "暂停", english = "Pause"),
     stop = localizedAppText(simplifiedChinese = "停止", english = "Stop"),
     exit = localizedAppText(simplifiedChinese = "退出播放", english = "Exit player"),
+    logo = localizedAppText(simplifiedChinese = "节目标志", english = "Title logo"),
     videoTrack = localizedAppText(simplifiedChinese = "视频轨", english = "Video track"),
     audioTrack = localizedAppText(simplifiedChinese = "音轨", english = "Audio track"),
     subtitleTrack = localizedAppText(simplifiedChinese = "字幕", english = "Subtitles"),
@@ -1009,11 +1045,6 @@ private fun playerOverlayStrings(): PlayerOverlayStrings = PlayerOverlayStrings(
     fullscreen = localizedAppText(simplifiedChinese = "全屏", english = "Fullscreen"),
     exitFullscreen = localizedAppText(simplifiedChinese = "退出全屏", english = "Exit fullscreen"),
     buffering = localizedAppText(simplifiedChinese = "正在缓冲", english = "Buffering"),
-    playing = localizedAppText(simplifiedChinese = "播放中", english = "Playing"),
-    paused = localizedAppText(simplifiedChinese = "已暂停", english = "Paused"),
-    completed = localizedAppText(simplifiedChinese = "播放完成", english = "Playback complete"),
-    ready = localizedAppText(simplifiedChinese = "准备就绪", english = "Ready"),
-    stopped = localizedAppText(simplifiedChinese = "已停止", english = "Stopped"),
 )
 
 private fun Duration.formatClock(): String {

@@ -36,6 +36,30 @@ fun AsyncMediaImage(
     )
 }
 
+/**
+ * Logo image that renders nothing while loading, on error, or when [url] is null. Unlike
+ * [AsyncMediaImage] there is no placeholder box, so a missing or still-loading logo leaves the layout
+ * empty rather than showing a labelled rectangle — suited to the player overlay's optional title logo.
+ */
+@Composable
+fun AsyncLogoImage(
+    url: String?,
+    contentDescription: String,
+    modifier: Modifier = Modifier,
+    alignment: Alignment = Alignment.CenterStart,
+) {
+    if (url == null) return
+    SubcomposeAsyncImage(
+        model = url,
+        contentDescription = contentDescription,
+        modifier = modifier,
+        contentScale = ContentScale.Fit,
+        alignment = alignment,
+        loading = {},
+        error = {},
+    )
+}
+
 @Composable
 private fun ImagePlaceholder(label: String) {
     Box(

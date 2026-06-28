@@ -16,7 +16,6 @@ import kotlinx.coroutines.launch
 import kotlin.time.Duration
 import me.paxton.yanamix.ui.foundation.state.EmptyState
 import me.paxton.yanamix.ui.foundation.state.ErrorState
-import me.paxton.yanamix.ui.foundation.state.LoadingState
 import me.paxton.yanamix.videoplayer.api.MediaPlayer
 import me.paxton.yanamix.videoplayer.api.PlayerBufferingState
 import me.paxton.yanamix.videoplayer.api.PlayerError
@@ -57,6 +56,7 @@ internal expect fun PlatformPlayerSurfaceContent(
     onToggleStats: (() -> Unit)?,
     isFullscreen: Boolean,
     onToggleFullscreen: (() -> Unit)?,
+    logoUrl: String?,
 )
 
 @Composable
@@ -94,15 +94,15 @@ fun VideoPlayerUi(
         var surfaceAutoplayStarted = false
         player.events.collect { event ->
             when (event) {
-                is PlayerEvent.PositionChanged -> position = event.position
+                is PlayerEvent.PositionChanged -> position = position.withRetainedDuration(event.position)
                 is PlayerEvent.BufferingChanged -> buffering = event.buffering
                 is PlayerEvent.TracksChanged -> {
                     tracks = event.tracks
                     selected = event.selected
                 }
                 is PlayerEvent.SourceChanged -> selected = selected.copy(sourceId = event.sourceId)
-                is PlayerEvent.SeekCompleted -> position = event.position
-                is PlayerEvent.PauseCheckpoint -> position = event.position
+                is PlayerEvent.SeekCompleted -> position = position.withRetainedDuration(event.position)
+                is PlayerEvent.PauseCheckpoint -> position = position.withRetainedDuration(event.position)
                 is PlayerEvent.ErrorOccurred -> playerError = event.error
                 PlayerEvent.PlaybackCompleted -> commandError = null
                 PlayerEvent.FirstFrameRendered -> hasRenderedFirstFrame = true
@@ -139,7 +139,6 @@ fun VideoPlayerUi(
     ) {
         when {
             media == null -> EmptyState(message = "未准备播放媒体")
-            playerState == PlayerState.Loading -> LoadingState(message = "正在准备播放")
             playerState == PlayerState.Error -> ErrorState(
                 message = playerError?.message ?: commandError?.message ?: "播放器发生错误",
             )
@@ -180,7 +179,15 @@ fun VideoPlayerUi(
                 },
                 isFullscreen = isFullscreen,
                 onToggleFullscreen = onToggleFullscreen,
+                logoUrl = media.logoUrl,
             )
         }
     }
 }
+
+// Keeps a once-known total duration when a later position event reports a null one. mpv emits
+// `time-pos` updates before (and during buffering/seek, around) the `duration` property settling, so a
+// raw assignment would blank the timeline's end time and disable the slider. Buffering must not strip
+// already-resolved overlay state, so the previous non-null duration is retained.
+private fun PlayerPosition.withRetainedDuration(next: PlayerPosition): PlayerPosition =
+    if (next.duration == null && duration != null) next.copy(duration = duration) else next

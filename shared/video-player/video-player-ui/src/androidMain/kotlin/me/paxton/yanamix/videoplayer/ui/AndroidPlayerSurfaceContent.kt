@@ -52,6 +52,7 @@ internal actual fun PlatformPlayerSurfaceContent(
     onToggleStats: (() -> Unit)?,
     isFullscreen: Boolean,
     onToggleFullscreen: (() -> Unit)?,
+    logoUrl: String?,
 ) {
     Box(
         modifier = Modifier
@@ -85,6 +86,7 @@ internal actual fun PlatformPlayerSurfaceContent(
             onToggleStats = onToggleStats,
             isFullscreen = isFullscreen,
             onToggleFullscreen = onToggleFullscreen,
+            logoUrl = logoUrl,
             modifier = Modifier.fillMaxSize(),
         )
     }

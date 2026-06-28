@@ -20,7 +20,8 @@ import me.paxton.yanamix.domain.error.PlaybackError
 import me.paxton.yanamix.domain.id.MediaRef
 import me.paxton.yanamix.domain.id.ServerId
 import me.paxton.yanamix.domain.id.UserId
-import me.paxton.yanamix.domain.playback.PlaybackPosition
+import me.paxton.yanamix.domain.media.MediaDetail
+import me.paxton.yanamix.domain.media.MediaImageKind
 import me.paxton.yanamix.domain.playback.PlaybackSessionRef
 import me.paxton.yanamix.domain.repository.TrackSelectionRepository
 import me.paxton.yanamix.playback.resolver.PlaybackPreference
@@ -69,22 +70,26 @@ class RealPlaybackUseCase(
             is DomainResult.Success -> result.value
             is DomainResult.Failure -> return@withStorageErrorMapping DomainResult.Failure(result.error.toResolverPlaybackError())
         }
-        val resumePosition = if (request.resume) {
-            when (val result = loadResumePosition(session, request.ref)) {
-                is DomainResult.Success -> result.value
-                is DomainResult.Failure -> return@withStorageErrorMapping result
+        // One detail fetch serves both the resume position and the overlay logo. A failure aborts only
+        // when resuming (the position is load-critical); for the logo it degrades to no logo.
+        val detail = when (val result = datasource.details(session, request.ref)) {
+            is DatasourceResult.Success -> result.value
+            is DatasourceResult.Failure -> if (request.resume) {
+                return@withStorageErrorMapping DomainResult.Failure(result.error.toPlaybackError())
+            } else {
+                null
             }
-        } else {
-            null
         }
+        val resumePosition = if (request.resume) detail?.watchedState?.position else null
+        val mediaWithLogo = media.copy(logoUrl = detail?.logoUrl())
         val prepared = sessionManager.prepare(
             PlaybackSessionPrepareRequest(
                 ref = request.ref,
                 userId = session.user.id,
-                media = media,
+                media = mediaWithLogo,
                 reporter = datasource.playbackReporter(session),
                 playSessionId = playback.playSessionId,
-                mediaSourceId = playback.selectedMediaSourceId(media),
+                mediaSourceId = playback.selectedMediaSourceId(mediaWithLogo),
                 resumePosition = resumePosition,
             )
         )
@@ -145,14 +150,6 @@ class RealPlaybackUseCase(
 
     override suspend fun close(session: PlaybackSessionRef): DomainResult<Unit> =
         sessionManager.close(session)
-
-    private suspend fun loadResumePosition(
-        session: DatasourceAuthSession,
-        ref: MediaRef,
-    ): DomainResult<PlaybackPosition?> = when (val result = datasource.details(session, ref)) {
-        is DatasourceResult.Success -> DomainResult.Success(result.value.watchedState?.position)
-        is DatasourceResult.Failure -> DomainResult.Failure(result.error.toPlaybackError())
-    }
 
     private suspend fun readSession(serverId: ServerId): DatasourceAuthSession? {
         val raw = settingsStore.readString(serversKey) ?: return null
@@ -231,6 +228,12 @@ class RealPlaybackUseCase(
         }
     }
 }
+
+// Overlay logo for the player top-left. Prefers the standard (dark) logo, falling back to the light
+// variant so a media with only one variant still shows one. Null when neither exists.
+private fun MediaDetail.logoUrl(): String? =
+    images.firstOrNull { it.kind == MediaImageKind.Logo }?.url
+        ?: images.firstOrNull { it.kind == MediaImageKind.LogoLight }?.url
 
 @Serializable
 private data class ServerRecordsDto(

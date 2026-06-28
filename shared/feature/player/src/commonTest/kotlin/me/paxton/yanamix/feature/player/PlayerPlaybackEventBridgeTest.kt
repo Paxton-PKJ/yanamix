@@ -6,6 +6,8 @@ import kotlin.test.assertIs
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.take
 import kotlinx.coroutines.test.runTest
 import me.paxton.yanamix.data.playback.PlaybackPrepareRequest
@@ -198,7 +200,6 @@ class PlayerPlaybackEventBridgeTest {
                     tracks = PlayerTracks(),
                     selected = SelectedTrackState(audioTrackId = "2", subtitleTrackId = "5"),
                     origin = TrackChangeOrigin.User,
-                    containsUnmappedTracks = false,
                 ),
             ),
         )
@@ -221,27 +222,6 @@ class PlayerPlaybackEventBridgeTest {
                     tracks = PlayerTracks(),
                     selected = SelectedTrackState(audioTrackId = "2"),
                     origin = TrackChangeOrigin.System,
-                    containsUnmappedTracks = false,
-                ),
-            ),
-        )
-
-        assertEquals(0, trackRepo.writes.size)
-    }
-
-    @Test
-    fun unmappedUserTrackChangeIsSkipped() = runTest {
-        val useCase = RecordingPlaybackUseCase()
-        val trackRepo = RecordingTrackSelectionRepository()
-        val bridge = bridge(useCase, trackSelectionRepository = trackRepo)
-
-        assertIs<DomainResult.Success<Unit>>(
-            bridge.onEvent(
-                PlayerEvent.TracksChanged(
-                    tracks = PlayerTracks(),
-                    selected = SelectedTrackState(audioTrackId = "99"),
-                    origin = TrackChangeOrigin.User,
-                    containsUnmappedTracks = true,
                 ),
             ),
         )
@@ -268,6 +248,8 @@ class PlayerPlaybackEventBridgeTest {
             storage[ref] = selection
             return DomainResult.Success(Unit)
         }
+
+        override fun observe(ref: MediaRef): Flow<UserTrackSelection?> = flow { emit(storage[ref]) }
     }
 
     private class RecordingPlaybackUseCase : PlaybackUseCase {

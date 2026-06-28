@@ -106,6 +106,7 @@ internal fun DesktopPlayerOverlayWindow(
     onToggleStats: (() -> Unit)?,
     isFullscreen: Boolean,
     onToggleFullscreen: (() -> Unit)?,
+    logoUrl: String?,
     overlayHandlesRef: OverlayWindowHandlesRef? = null,
 ) {
     val overlayWindowState = remember {
@@ -206,6 +207,7 @@ internal fun DesktopPlayerOverlayWindow(
                     onToggleStats = onToggleStats,
                     isFullscreen = isFullscreen,
                     onToggleFullscreen = onToggleFullscreen,
+                    logoUrl = logoUrl,
                 )
             }
         }

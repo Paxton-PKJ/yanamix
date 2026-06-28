@@ -282,6 +282,13 @@ internal class FullscreenTransition(
         // Step 13: revalidate panel
         handles.panel.revalidate()
 
+        // Step 14: re-carve the Canvas resize-border region once the windowed geometry settles.
+        // enter() cleared it via SetWindowRgn(canvasHwnd, null); panel.revalidate() above and Compose's
+        // switch back to windowed bounds are queued on the EDT, so carving synchronously here would read
+        // the still-fullscreen (or in-flight) geometry and get overwritten by the pending relayout. The
+        // helper posts the carve via invokeLater so it runs after both, restoring edge-drag immediately.
+        me.paxton.yanamix.videoplayer.ui.recarveMpvSurfaceResizeBorderAfterFullscreenExit(handles.canvas)
+
         // Step 15: restore sync
         if (restoreSync) {
             handles.onSyncEnable()

@@ -20,7 +20,6 @@ internal class MpvEventAdapter(
     private val engine: MpvEngine,
     private val initialState: () -> PlayerState = { PlayerState.Idle },
     private val errorMapper: MpvErrorMapper = MpvErrorMapper(),
-    private val currentLoadRequest: () -> MpvLoadRequest? = { null },
     eventDispatcher: CoroutineDispatcher = Dispatchers.Default,
 ) {
     val events: Flow<PlayerEvent> = flow {
@@ -44,15 +43,13 @@ internal class MpvEventAdapter(
                 is MpvEngineEvent.Buffering -> emit(PlayerEvent.BufferingChanged(event.buffering))
                 is MpvEngineEvent.Tracks -> {
                     // Engine-sourced track events are mpv's own observation/auto-selection (System
-                    // origin). Reverse-map mpv ordinals to datasource ids before leaving the backend.
-                    val reverseMapped = currentLoadRequest()
-                        ?.let { event.selected.toDatasourceSelection(it) }
+                    // origin). The engine builds them from the load request, so tracks and selection
+                    // already carry datasource ids (see ADR-0023) — emit straight through.
                     emit(
                         PlayerEvent.TracksChanged(
                             tracks = event.tracks,
-                            selected = reverseMapped?.selected ?: event.selected,
+                            selected = event.selected,
                             origin = TrackChangeOrigin.System,
-                            containsUnmappedTracks = reverseMapped?.containsUnmappedTracks ?: false,
                         ),
                     )
                 }

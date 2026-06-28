@@ -231,10 +231,24 @@ private fun EmbyBaseItemDto.toMediaImages(
             kind = MediaImageKind.Backdrop,
         )
     },
-    imageTags.imageFor("Logo", MediaImageKind.Logo, itemId, imageUrlFactory),
+    // Prefer the item's own Logo; fall back to the parent (series) Logo so an episode shows the series
+    // logo on the player overlay. Episodes have no own Logo, only ParentLogo* fields.
+    imageTags.imageFor("Logo", MediaImageKind.Logo, itemId, imageUrlFactory)
+        ?: parentLogo(imageUrlFactory),
     imageTags.imageFor("LogoLightColor", MediaImageKind.LogoLight, itemId, imageUrlFactory),
     imageTags.imageFor("Thumb", MediaImageKind.Thumbnail, itemId, imageUrlFactory),
 )
+
+private fun EmbyBaseItemDto.parentLogo(
+    imageUrlFactory: (String, MediaImageKind, String?) -> String,
+): MediaImage? {
+    val parentItemId = parentLogoItemId?.takeIf { it.isNotBlank() } ?: return null
+    val tag = parentLogoImageTag?.takeIf { it.isNotBlank() } ?: return null
+    return MediaImage(
+        url = imageUrlFactory(parentItemId, MediaImageKind.Logo, tag),
+        kind = MediaImageKind.Logo,
+    )
+}
 
 // Season/episode 卡片只需要 Primary 海报/缩略图，缺失时返回空列表，不引入专用 image mapper。
 private fun EmbyBaseItemDto.primaryImageOnly(
