@@ -377,7 +377,7 @@ internal interface Advapi32 : StdCallLibrary {
 
 class DesktopAppPaths {
 	val configDirectory: File = appDataRoot().resolve("Yanamix")
-	val cacheDirectory: File = cacheRoot().resolve("Yanamix")
+	val cacheDirectory: File = desktopCacheDirectory()
 	val downloadsDirectory: File = File(System.getProperty("user.home"), "Downloads").resolve("Yanamix")
 }
 
@@ -441,6 +441,11 @@ private fun cacheRoot(): File {
 		osName.contains("win") -> File(System.getenv("LOCALAPPDATA") ?: File(userHome, "AppData/Local").path)
 		else -> File(System.getenv("XDG_CACHE_HOME") ?: File(userHome, ".cache").path)
 	}
+}
+
+private fun desktopCacheDirectory(): File {
+	val overridePath = System.getProperty("yanamix.desktop.cacheDir")?.takeIf { it.isNotBlank() }
+	return overridePath?.let(::File) ?: cacheRoot().resolve("Yanamix")
 }
 
 private fun FileRef.toFile(): File = File(value)

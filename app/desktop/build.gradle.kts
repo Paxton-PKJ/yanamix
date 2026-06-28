@@ -1,5 +1,7 @@
 import org.jetbrains.compose.desktop.application.dsl.TargetFormat
 import org.gradle.api.tasks.JavaExec
+import java.io.File
+import java.util.Properties
 
 plugins {
     id("yanamix.jvm.desktop")
@@ -26,10 +28,24 @@ val unpackWindowsLibmpv = ":shared:video-player:video-player-backend-mpv:unpackW
 val windowsLibmpvBinDir = rootProject.layout.projectDirectory.dir(
     "shared/video-player/video-player-backend-mpv/build/generated/libmpv/windows-x86_64/bin",
 )
+val localProperties = Properties().apply {
+    val file = rootProject.file("local.properties")
+    if (file.exists()) {
+        file.inputStream().use(::load)
+    }
+}
+val desktopCacheDir = localProperties.getProperty("yanamix.desktop.cacheDir")
+    ?.takeIf { it.isNotBlank() }
+    ?.let { configuredPath ->
+        File(configuredPath).let { file ->
+            if (file.isAbsolute) file else rootProject.file(configuredPath)
+        }.absolutePath
+    }
 
 tasks.withType<JavaExec>().configureEach {
     dependsOn(unpackWindowsLibmpv)
     jvmArgs("-Dyanamix.mpv.windows.dll=${windowsLibmpvBinDir.file("libmpv-2.dll").asFile.absolutePath}")
+    desktopCacheDir?.let { jvmArgs("-Dyanamix.desktop.cacheDir=$it") }
     environment(
         "PATH",
         windowsLibmpvBinDir.asFile.absolutePath + System.getProperty("path.separator") + System.getenv("PATH").orEmpty(),
