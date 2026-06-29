@@ -132,7 +132,7 @@ shared:danmaku:danmaku-source-dandanplay
 
 任务：
 
-- [ ] `danmaku-api` 模块：
+- [x] `danmaku-api` 模块：
   - `Danmaku`（id, providerId, playTimeMs, color, text, location, richContent）
   - `DanmakuLocation`（ROLLING, TOP, BOTTOM）
   - `DanmakuConfig`（enabled, opacity, speed, fontScale, displayAreaRatio, allowTop/Bottom/Rolling, enableColor, mergeDuplicates, densityLimit, globalOffsetMs）
@@ -143,11 +143,11 @@ shared:danmaku:danmaku-source-dandanplay
   - `DanmakuRichText = List<DanmakuSpan>`（Text / Emoji / StyledRun）
   - `DanmakuSearchQuery`（title, season, episode, duration, externalIds）
   - `DanmakuMatch`（episodeId, title, score）
-- [ ] `danmaku-testing` 模块：
+- [x] `danmaku-testing` 模块：
   - `FakeDanmakuProvider`
   - 弹幕 fixtures（不同时间分布、不同 location、不同颜色）
   - `FakeDanmakuSession`
-- [ ] commonTest：
+- [x] commonTest：
   - 匹配打分算法测试（Levenshtein 相似度 + 集号 + 时长权重）
   - 富文本标签解析测试（`[emoji]` → DanmakuSpan.Emoji）
   - 会话事件时序测试（repopulate after seek, pause freezes）
