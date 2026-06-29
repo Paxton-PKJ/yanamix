@@ -113,10 +113,10 @@ shared:danmaku:danmaku-source-dandanplay
 
 任务：
 
-- [ ] ADR：许可证边界 —— 参考 animeko 架构但禁止复制 AGPL 源码、渲染独立实现、弹弹play 仅调公开 API
-- [ ] ADR：弹幕编排归属 —— `DanmakuUseCase` 放 `shared:data`；`feature/player` 新增对 `danmaku-ui` 的依赖
-- [ ] 更新 `docs/01-initial-project-structure.md`（补 `shared/danmaku/` 聚合模块组）—— 按 initial-changes 流程
-- [ ] 更新 `settings.gradle.kts` include 列表（新模块占位）
+- [x] ADR：许可证边界 —— 参考 animeko 架构但禁止复制 AGPL 源码、渲染独立实现、弹弹play 仅调公开 API（ADR-0030）
+- [x] ADR：弹幕编排归属 —— `DanmakuUseCase` 放 `shared:data`；`feature/player` 新增对 `danmaku-ui` 的依赖（ADR-0031）
+- [x] 更新 `docs/01-initial-project-structure.md`（补 `shared/danmaku/` 聚合模块组）—— 按 initial-changes 流程
+- [x] 更新 `settings.gradle.kts` include 列表（新模块占位）
 
 完成标准：
 
