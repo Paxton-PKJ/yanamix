@@ -11,6 +11,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -36,6 +37,8 @@ fun MediaPoster(
     width: Dp = posterWidth,
     height: Dp = posterHeight,
     loadImage: Boolean = true,
+    onImageSuccess: () -> Unit = {},
+    onImageError: () -> Unit = {},
 ) {
     val posterUrl = images
         .firstOrNull { it.kind == MediaImageKind.Primary }
@@ -53,13 +56,21 @@ fun MediaPoster(
                 .background(MaterialTheme.colorScheme.surfaceVariant),
             contentAlignment = Alignment.Center,
         ) {
-            if (posterUrl != null && loadImage) {
+            if (posterUrl != null) {
                 AsyncMediaImage(
                     url = posterUrl,
                     contentDescription = title,
                     modifier = Modifier.matchParentSize(),
                     contentScale = ContentScale.Crop,
+                    loadImage = loadImage,
+                    onSuccess = onImageSuccess,
+                    onError = onImageError,
                 )
+            } else if (loadImage) {
+                // 无图项：视为已尝试结束，通知调用方推进预加载链。
+                LaunchedEffect(posterUrl) {
+                    onImageSuccess()
+                }
             }
         }
         Text(

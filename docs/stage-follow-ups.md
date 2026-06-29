@@ -31,6 +31,7 @@
 ## Stage 8
 
 - [x] 在 Stage 8 补充：实现收藏状态的通用建模、展示与写入能力，并核对 `POST` / `DELETE /Users/{UserId}/FavoriteItems/{Id}`。原因：ADR-0012 已评估 `IsFavorite` 不属于 Stage 5 播放业务层交付范围，收藏会影响 domain、Details 动作和 datasource user-data 写入契约，应作为独立功能处理。完成：见 Stage 8 plan v1.40。
+- [ ] 在 Stage 8 补充：实现媒体库纵向 LazyColumn 的 rail 级窗口外预加载。原因：ADR-0030 图片加载策略 grilling 决定了纵向也预取紧邻视口外的下一个 rail（5c/13a），但纵向预加载需要在 LibraryContent 层追踪各 rail 的「可见卡片已尝试结束」状态并跨 rail 类型（CategoryRail / WatchHistoryRow / MediaRow）提取预加载图片 URL，状态上提与异构 rail 抽象成本较高；本轮 v1.95 先落地横向 per-rail 窗口外预加载（`railPreloadIndexes` + `RailImagePreloadLayers`）与方案 C 动画/退避，纵向预加载留待后续。
 - [ ] 在 Stage 8 补充：评估弱设备播放性能 gating，例如按设备/平台档位决定高负载 HEVC 10bit / 4K 内容是否请求转码。原因：Stage 6 P0 的 DeviceProfile 按”能 decode”声明，硬解失败由 mpv 运行时回退处理；性能策略需要设备档位、体验阈值和可观测指标，不适合作为 Stage 6 P0 前置条件。
 - [ ] 在 Stage 8 补充：轨道选择持久化的 TV 焦点体验。原因：详情页轨道选择器在 Stage 8 只建立 wrapper 与 layout 扩展点，DPAD 焦点记忆、focusGroup 边界等完整遥控器体验留给后续 TV 深化阶段。见 ADR-0023。
 - [ ] 在 Stage 8 补充：轨道选择持久化 key 从 `serverId + mediaId` 迁移到 `serverId + externalIds`。原因：`mediaId` 来自 Emby `Item.Id`，服务器重扫可能失效；episode 级 `externalIds` 当前不映射且 Emby 常缺失，迁移需先补 episode ProviderIds 映射与回退策略。见 ADR-0023 Assumptions。

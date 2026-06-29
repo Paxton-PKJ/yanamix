@@ -41,6 +41,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
@@ -246,7 +247,7 @@ private fun RecommendationPager(
     var pageWidthPx by remember { mutableStateOf(0f) }
     var settleJob by remember { mutableStateOf<Job?>(null) }
     val imageLoadIndexes = remember(items) { mutableStateListOf<Int>() }
-    val primaryImageLoadedIndexes = remember(items) { mutableStateListOf<Int>() }
+    val primaryImageAttemptedIndexes = remember(items) { mutableStateListOf<Int>() }
     val density = LocalDensity.current
     val dragThresholdPx = with(density) { 60.dp.toPx() }
     val interactionSource = remember { MutableInteractionSource() }
@@ -268,10 +269,11 @@ private fun RecommendationPager(
         allowImageLoad(currentIndex)
     }
 
-    fun onPagePrimaryImageLoaded(index: Int) {
-        if (index !in primaryImageLoadedIndexes) {
-            primaryImageLoadedIndexes += index
+    fun onPagePrimaryImageAttempted(index: Int) {
+        if (index !in primaryImageAttemptedIndexes) {
+            primaryImageAttemptedIndexes += index
         }
+        // 主视觉图加载尝试结束（成功或失败）后逐页推进预加载链，失败不阻塞后续页预加载。
         recommendationNextImageLoadIndex(
             loadedIndex = index,
             currentIndex = currentIndex,
@@ -375,7 +377,7 @@ private fun RecommendationPager(
                     media = media,
                     offsetPx = offsetPx,
                     loadImages = index in imageLoadIndexes,
-                    onPrimaryImageLoaded = { onPagePrimaryImageLoaded(index) },
+                    onPrimaryImageAttempted = { onPagePrimaryImageAttempted(index) },
                     onClick = { onMediaClick(media.ref) },
                 )
             }
@@ -386,7 +388,7 @@ private fun RecommendationPager(
                     media = media,
                     offsetPx = offsetPx,
                     loadImages = index in imageLoadIndexes,
-                    onPrimaryImageLoaded = { onPagePrimaryImageLoaded(index) },
+                    onPrimaryImageAttempted = { onPagePrimaryImageAttempted(index) },
                     onClick = { onMediaClick(media.ref) },
                 )
             }
@@ -396,7 +398,7 @@ private fun RecommendationPager(
                 media = media,
                 offsetPx = pageOffsets.currentOffsetPx,
                 loadImages = index in imageLoadIndexes,
-                onPrimaryImageLoaded = { onPagePrimaryImageLoaded(index) },
+                onPrimaryImageAttempted = { onPagePrimaryImageAttempted(index) },
                 onClick = { onMediaClick(media.ref) },
             )
         }
@@ -404,9 +406,9 @@ private fun RecommendationPager(
         RecommendationImagePreloadLayers(
             items = items,
             loadIndexes = imageLoadIndexes,
-            loadedIndexes = primaryImageLoadedIndexes,
+            attemptedIndexes = primaryImageAttemptedIndexes,
             currentIndex = currentIndex,
-            onPrimaryImageLoaded = ::onPagePrimaryImageLoaded,
+            onPrimaryImageAttempted = ::onPagePrimaryImageAttempted,
         )
 
         // 翻页按钮仅在悬停推荐区域时显示；循环翻页下两个方向始终可用。
@@ -451,12 +453,12 @@ private fun RecommendationPager(
 private fun RecommendationImagePreloadLayers(
     items: List<MediaItem>,
     loadIndexes: List<Int>,
-    loadedIndexes: List<Int>,
+    attemptedIndexes: List<Int>,
     currentIndex: Int,
-    onPrimaryImageLoaded: (Int) -> Unit,
+    onPrimaryImageAttempted: (Int) -> Unit,
 ) {
     val preloadIndex = loadIndexes.firstOrNull { index ->
-        index != currentIndex && index !in loadedIndexes
+        index != currentIndex && index !in attemptedIndexes
     } ?: return
 
     Box(
@@ -466,7 +468,7 @@ private fun RecommendationImagePreloadLayers(
     ) {
         RecommendationPageImagePreloader(
             media = items[preloadIndex],
-            onPrimaryImageLoaded = { onPrimaryImageLoaded(preloadIndex) },
+            onPrimaryImageAttempted = { onPrimaryImageAttempted(preloadIndex) },
         )
     }
 }
@@ -474,7 +476,7 @@ private fun RecommendationImagePreloadLayers(
 @Composable
 private fun RecommendationPageImagePreloader(
     media: MediaItem,
-    onPrimaryImageLoaded: () -> Unit,
+    onPrimaryImageAttempted: () -> Unit,
 ) {
     val primaryVisualUrl = media.images.firstOrNull { it.kind == MediaImageKind.Backdrop }?.url
         ?: media.images.firstOrNull { it.kind == MediaImageKind.Thumbnail }?.url
@@ -489,11 +491,12 @@ private fun RecommendationPageImagePreloader(
             modifier = Modifier.fillMaxSize(),
             contentScale = ContentScale.Crop,
             placeholderLabel = null,
-            onSuccess = onPrimaryImageLoaded,
+            onSuccess = onPrimaryImageAttempted,
+            onError = onPrimaryImageAttempted,
         )
     } else {
         LaunchedEffect(media.ref) {
-            onPrimaryImageLoaded()
+            onPrimaryImageAttempted()
         }
     }
 
@@ -514,7 +517,7 @@ private fun RecommendationPageLayer(
     media: MediaItem,
     offsetPx: Float,
     loadImages: Boolean,
-    onPrimaryImageLoaded: () -> Unit,
+    onPrimaryImageAttempted: () -> Unit,
     onClick: () -> Unit,
 ) {
     Box(
@@ -525,7 +528,7 @@ private fun RecommendationPageLayer(
         RecommendationPage(
             media = media,
             loadImages = loadImages,
-            onPrimaryImageLoaded = onPrimaryImageLoaded,
+            onPrimaryImageAttempted = onPrimaryImageAttempted,
             onClick = onClick,
         )
     }
@@ -621,7 +624,7 @@ private fun Int.floorMod(modulus: Int): Int = ((this % modulus) + modulus) % mod
 private fun RecommendationPage(
     media: MediaItem,
     loadImages: Boolean,
-    onPrimaryImageLoaded: () -> Unit,
+    onPrimaryImageAttempted: () -> Unit,
     onClick: () -> Unit,
 ) {
     val backdropUrl = media.images.firstOrNull { it.kind == MediaImageKind.Backdrop }?.url
@@ -645,7 +648,7 @@ private fun RecommendationPage(
             val heroWidth = maxWidth
             if (loadImages && backdropUrl == null && thumbUrl == null && primaryUrl == null) {
                 LaunchedEffect(media.ref) {
-                    onPrimaryImageLoaded()
+                    onPrimaryImageAttempted()
                 }
             }
             when {
@@ -657,7 +660,8 @@ private fun RecommendationPage(
                         modifier = Modifier.fillMaxSize(),
                         contentScale = ContentScale.Crop,
                         placeholderLabel = null,
-                        onSuccess = onPrimaryImageLoaded,
+                        onSuccess = onPrimaryImageAttempted,
+                        onError = onPrimaryImageAttempted,
                     )
                 }
                 thumbUrl != null -> {
@@ -667,7 +671,8 @@ private fun RecommendationPage(
                         modifier = Modifier.fillMaxSize(),
                         contentScale = ContentScale.Crop,
                         placeholderLabel = null,
-                        onSuccess = onPrimaryImageLoaded,
+                        onSuccess = onPrimaryImageAttempted,
+                        onError = onPrimaryImageAttempted,
                     )
                 }
                 primaryUrl != null -> {
@@ -679,7 +684,8 @@ private fun RecommendationPage(
                             .blur(32.dp),
                         contentScale = ContentScale.Crop,
                         placeholderLabel = null,
-                        onSuccess = onPrimaryImageLoaded,
+                        onSuccess = onPrimaryImageAttempted,
+                        onError = onPrimaryImageAttempted,
                     )
                     AsyncMediaImage(
                         url = primaryUrl,
@@ -843,35 +849,46 @@ private fun WatchHistoryRow(
     contentPadding: PaddingValues,
 ) {
     val railState = rememberLazyListState()
-    val imageLoadKeys = rememberVisibleRailImageLoadKeys(
+    val loadState = rememberRailImageLoadState(
         items = items,
         state = railState,
         keyOf = { it.ref.mediaId.value },
     )
 
-    YanamixMediaRail(
-        state = railState,
-        contentPadding = contentPadding,
-        horizontalArrangement = Arrangement.spacedBy(spacingM),
-    ) {
-        items(items.size, key = { items[it].ref.mediaId.value }) { index ->
-            val media = items[index]
-            val imageLoadKey = media.ref.mediaId.value
-            val display = media.toWatchHistoryCardDisplay()
-            val navigation = media.toWatchHistoryNavigation()
-            YanamixActionSurface(
-                onClick = { onWatchHistoryClick(navigation.detailsRef, navigation.playbackTargetRef) },
-                contentDescription = display.title,
-                color = MaterialTheme.colorScheme.surface,
-                contentPadding = PaddingValues(0.dp),
-            ) {
-                WatchHistoryLandscapeCard(
-                    media = media,
-                    display = display,
-                    loadImage = imageLoadKey in imageLoadKeys,
-                )
+    Box(modifier = Modifier.fillMaxWidth()) {
+        YanamixMediaRail(
+            state = railState,
+            contentPadding = contentPadding,
+            horizontalArrangement = Arrangement.spacedBy(spacingM),
+        ) {
+            items(items.size, key = { items[it].ref.mediaId.value }) { index ->
+                val media = items[index]
+                val imageLoadKey = media.ref.mediaId.value
+                val display = media.toWatchHistoryCardDisplay()
+                val navigation = media.toWatchHistoryNavigation()
+                YanamixActionSurface(
+                    onClick = { onWatchHistoryClick(navigation.detailsRef, navigation.playbackTargetRef) },
+                    contentDescription = display.title,
+                    color = MaterialTheme.colorScheme.surface,
+                    contentPadding = PaddingValues(0.dp),
+                ) {
+                    WatchHistoryLandscapeCard(
+                        media = media,
+                        display = display,
+                        loadImage = imageLoadKey in loadState.imageLoadKeys,
+                        onImageSuccess = { loadState.markAttempted(index) },
+                        onImageError = { loadState.markAttempted(index) },
+                    )
+                }
             }
         }
+        RailImagePreloadLayers(
+            itemCount = items.size,
+            visibleIndexes = loadState.visibleIndexes,
+            attemptedIndexes = loadState.attemptedIndexes,
+            preloadImageUrl = { idx -> watchHistoryImageUrl(items[idx]) },
+            onPreloadAttempted = loadState.markAttempted,
+        )
     }
 }
 
@@ -880,10 +897,10 @@ private fun WatchHistoryLandscapeCard(
     media: MediaItem,
     display: WatchHistoryCardDisplay,
     loadImage: Boolean = true,
+    onImageSuccess: () -> Unit = {},
+    onImageError: () -> Unit = {},
 ) {
-    val imageUrl = media.images.firstOrNull { it.kind == MediaImageKind.Primary }?.url
-        ?: media.images.firstOrNull { it.kind == MediaImageKind.Thumbnail }?.url
-        ?: media.images.firstOrNull()?.url
+    val imageUrl = watchHistoryImageUrl(media)
 
     Column(
         modifier = Modifier.width(200.dp),
@@ -895,13 +912,20 @@ private fun WatchHistoryLandscapeCard(
                 .clip(MaterialTheme.shapes.medium)
                 .background(MaterialTheme.colorScheme.surfaceVariant),
         ) {
-            if (imageUrl != null && loadImage) {
+            if (imageUrl != null) {
                 AsyncMediaImage(
                     url = imageUrl,
                     contentDescription = display.title,
                     modifier = Modifier.matchParentSize(),
                     contentScale = ContentScale.Crop,
+                    loadImage = loadImage,
+                    onSuccess = onImageSuccess,
+                    onError = onImageError,
                 )
+            } else if (loadImage) {
+                LaunchedEffect(imageUrl) {
+                    onImageSuccess()
+                }
             }
             display.remainingLabel?.let { label ->
                 Text(
@@ -969,34 +993,45 @@ private fun MediaRow(
     }
 
     val railState = rememberLazyListState()
-    val imageLoadKeys = rememberVisibleRailImageLoadKeys(
+    val loadState = rememberRailImageLoadState(
         items = items,
         state = railState,
         keyOf = { it.ref.mediaId.value },
     )
 
-    YanamixMediaRail(
-        state = railState,
-        contentPadding = contentPadding,
-        horizontalArrangement = Arrangement.spacedBy(spacingS),
-    ) {
-        items(items.size, key = { items[it].ref.mediaId.value }) { index ->
-            val media = items[index]
-            val imageLoadKey = media.ref.mediaId.value
-            YanamixActionSurface(
-                onClick = { onMediaClick(media.ref) },
-                contentDescription = media.title,
-                color = MaterialTheme.colorScheme.surface,
-                contentPadding = PaddingValues(0.dp),
-            ) {
-                MediaPoster(
-                    images = media.images,
-                    title = media.title,
-                    subtitle = media.libraryMediaCardSubtitle(),
-                    loadImage = imageLoadKey in imageLoadKeys,
-                )
+    Box(modifier = Modifier.fillMaxWidth()) {
+        YanamixMediaRail(
+            state = railState,
+            contentPadding = contentPadding,
+            horizontalArrangement = Arrangement.spacedBy(spacingS),
+        ) {
+            items(items.size, key = { items[it].ref.mediaId.value }) { index ->
+                val media = items[index]
+                val imageLoadKey = media.ref.mediaId.value
+                YanamixActionSurface(
+                    onClick = { onMediaClick(media.ref) },
+                    contentDescription = media.title,
+                    color = MaterialTheme.colorScheme.surface,
+                    contentPadding = PaddingValues(0.dp),
+                ) {
+                    MediaPoster(
+                        images = media.images,
+                        title = media.title,
+                        subtitle = media.libraryMediaCardSubtitle(),
+                        loadImage = imageLoadKey in loadState.imageLoadKeys,
+                        onImageSuccess = { loadState.markAttempted(index) },
+                        onImageError = { loadState.markAttempted(index) },
+                    )
+                }
             }
         }
+        RailImagePreloadLayers(
+            itemCount = items.size,
+            visibleIndexes = loadState.visibleIndexes,
+            attemptedIndexes = loadState.attemptedIndexes,
+            preloadImageUrl = { idx -> mediaPrimaryImageUrl(items[idx]) },
+            onPreloadAttempted = loadState.markAttempted,
+        )
     }
 }
 
@@ -1007,93 +1042,186 @@ private fun CategoryRail(
     contentPadding: PaddingValues,
 ) {
     val railState = rememberLazyListState()
-    val imageLoadKeys = rememberVisibleRailImageLoadKeys(
+    val loadState = rememberRailImageLoadState(
         items = sections,
         state = railState,
         keyOf = { it.library.id.value },
     )
 
-    YanamixMediaRail(
-        state = railState,
-        contentPadding = contentPadding,
-        horizontalArrangement = Arrangement.spacedBy(spacingS),
-    ) {
-        items(sections.size, key = { sections[it].library.id.value }) { index ->
-            val library = sections[index].library
-            val imageLoadKey = library.id.value
-            val imageUrl = library.images.firstOrNull { it.kind == MediaImageKind.Primary }?.url
-                ?: library.images.firstOrNull()?.url
-            YanamixActionSurface(
-                onClick = { onLibraryClick(library) },
-                contentDescription = library.name,
-                color = MaterialTheme.colorScheme.surface,
-                contentPadding = PaddingValues(0.dp),
-            ) {
-                Column(
-                    modifier = Modifier.width(180.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
+    Box(modifier = Modifier.fillMaxWidth()) {
+        YanamixMediaRail(
+            state = railState,
+            contentPadding = contentPadding,
+            horizontalArrangement = Arrangement.spacedBy(spacingS),
+        ) {
+            items(sections.size, key = { sections[it].library.id.value }) { index ->
+                val library = sections[index].library
+                val imageLoadKey = library.id.value
+                val imageUrl = libraryPrimaryImageUrl(library)
+                YanamixActionSurface(
+                    onClick = { onLibraryClick(library) },
+                    contentDescription = library.name,
+                    color = MaterialTheme.colorScheme.surface,
+                    contentPadding = PaddingValues(0.dp),
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(100.dp)
-                            .clip(MaterialTheme.shapes.medium)
-                            .background(MaterialTheme.colorScheme.surfaceVariant),
-                        contentAlignment = Alignment.Center,
+                    Column(
+                        modifier = Modifier.width(180.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
                     ) {
-                        if (imageUrl != null && imageLoadKey in imageLoadKeys) {
-                            AsyncMediaImage(
-                                url = imageUrl,
-                                contentDescription = library.name,
-                                modifier = Modifier.matchParentSize(),
-                                contentScale = ContentScale.Crop,
-                            )
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(100.dp)
+                                .clip(MaterialTheme.shapes.medium)
+                                .background(MaterialTheme.colorScheme.surfaceVariant),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            if (imageUrl != null) {
+                                AsyncMediaImage(
+                                    url = imageUrl,
+                                    contentDescription = library.name,
+                                    modifier = Modifier.matchParentSize(),
+                                    contentScale = ContentScale.Crop,
+                                    loadImage = imageLoadKey in loadState.imageLoadKeys,
+                                    onSuccess = { loadState.markAttempted(index) },
+                                    onError = { loadState.markAttempted(index) },
+                                )
+                            } else if (imageLoadKey in loadState.imageLoadKeys) {
+                                LaunchedEffect(imageUrl) {
+                                    loadState.markAttempted(index)
+                                }
+                            }
                         }
+                        Text(
+                            text = library.name,
+                            style = MaterialTheme.typography.titleSmall,
+                            textAlign = TextAlign.Center,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = spacingS),
+                        )
                     }
-                    Text(
-                        text = library.name,
-                        style = MaterialTheme.typography.titleSmall,
-                        textAlign = TextAlign.Center,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(top = spacingS),
-                    )
                 }
             }
         }
+        RailImagePreloadLayers(
+            itemCount = sections.size,
+            visibleIndexes = loadState.visibleIndexes,
+            attemptedIndexes = loadState.attemptedIndexes,
+            preloadImageUrl = { idx -> libraryPrimaryImageUrl(sections[idx].library) },
+            onPreloadAttempted = loadState.markAttempted,
+        )
     }
 }
 
 @Composable
-private fun <T> rememberVisibleRailImageLoadKeys(
+private fun <T> rememberRailImageLoadState(
     items: List<T>,
     state: LazyListState,
     keyOf: (T) -> String,
-): List<String> {
-    val loadedKeys = remember(items) { mutableStateListOf<String>() }
+): RailImageLoadState {
+    val imageLoadKeys = remember(items) { mutableStateListOf<String>() }
+    val visibleIndexes = remember(items) { mutableStateListOf<Int>() }
+    val attemptedIndexes = remember(items) { mutableStateListOf<Int>() }
 
     LaunchedEffect(items, state) {
         snapshotFlow {
-            state.layoutInfo.visibleItemsInfo.mapNotNull { visibleItem ->
-                items.getOrNull(visibleItem.index)?.let(keyOf)
-            }
+            state.layoutInfo.visibleItemsInfo.map { it.index }
         }
             .distinctUntilChanged()
-            .collect { visibleKeys ->
+            .collect { indexes ->
+                val visibleKeys = indexes.mapNotNull { index ->
+                    items.getOrNull(index)?.let(keyOf)
+                }
                 val nextKeys = appendVisibleImageLoadKeys(
-                    loadedKeys = loadedKeys,
+                    loadedKeys = imageLoadKeys,
                     visibleKeys = visibleKeys,
                 )
-                if (nextKeys.size != loadedKeys.size) {
-                    loadedKeys.clear()
-                    loadedKeys.addAll(nextKeys)
+                if (nextKeys.size != imageLoadKeys.size) {
+                    imageLoadKeys.clear()
+                    imageLoadKeys.addAll(nextKeys)
+                }
+                if (indexes != visibleIndexes.toList()) {
+                    visibleIndexes.clear()
+                    visibleIndexes.addAll(indexes)
                 }
             }
     }
 
-    return loadedKeys
+    return RailImageLoadState(
+        imageLoadKeys = imageLoadKeys,
+        visibleIndexes = visibleIndexes,
+        attemptedIndexes = attemptedIndexes,
+        markAttempted = { index ->
+            if (index in 0 until items.size && index !in attemptedIndexes) {
+                attemptedIndexes += index
+            }
+        },
+    )
+}
+
+private class RailImageLoadState(
+    val imageLoadKeys: List<String>,
+    val visibleIndexes: List<Int>,
+    val attemptedIndexes: List<Int>,
+    val markAttempted: (Int) -> Unit,
+)
+
+/**
+ * 计算当前应预加载的视口外索引：在可见区间两侧各向外扩展最多 [maxPerSide] 个
+ * 「未尝试结束且不在可见区间内」的索引。
+ *
+ * 依据（写入 ADR-0030）：覆盖 2 次滚动步进，让用户滚动一步即命中内存缓存。
+ */
+internal fun railPreloadIndexes(
+    itemCount: Int,
+    visibleIndexes: List<Int>,
+    attemptedIndexes: List<Int>,
+    maxPerSide: Int = 3,
+    preloadable: (Int) -> Boolean = { true },
+): List<Int> {
+    if (itemCount == 0 || visibleIndexes.isEmpty()) return emptyList()
+    val visible = visibleIndexes.toSet()
+    val attempted = attemptedIndexes.toSet()
+    val minVisible = visibleIndexes.min()
+    val maxVisible = visibleIndexes.max()
+    val result = mutableListOf<Int>()
+
+    var left = minVisible - 1
+    var added = 0
+    while (left >= 0 && added < maxPerSide) {
+        if (left !in visible && left !in attempted && preloadable(left)) {
+            result += left
+            added++
+        }
+        left--
+    }
+
+    var right = maxVisible + 1
+    added = 0
+    while (right < itemCount && added < maxPerSide) {
+        if (right !in visible && right !in attempted && preloadable(right)) {
+            result += right
+            added++
+        }
+        right++
+    }
+    return result
+}
+
+/**
+ * 当前可见项是否全部「已尝试结束」（成功或失败）。只有可见项全部完成后才预加载窗口外，
+ * 以此天然实现「视口内优先」——滚动带来新可见项时本判定变为 false，预加载层自动停止。
+ */
+internal fun isRailContentLoaded(
+    visibleIndexes: List<Int>,
+    attemptedIndexes: List<Int>,
+): Boolean {
+    if (visibleIndexes.isEmpty()) return false
+    val attempted = attemptedIndexes.toSet()
+    return visibleIndexes.all { it in attempted }
 }
 
 internal fun <T> appendVisibleImageLoadKeys(
@@ -1108,6 +1236,64 @@ internal fun <T> appendVisibleImageLoadKeys(
     }
     return nextKeys
 }
+
+/**
+ * 隐形预加载层：仅在当前可见项全部加载尝试结束后挂载，按 [railPreloadIndexes] 渲染视口外项的
+ * 隐形 [AsyncMediaImage]（alpha=0），把位图喂入内存缓存，使后续滚动一步即命中、直接显示无动画。
+ *
+ * 「可见项未完成时不挂载」天然实现视口内优先：滚动带来新可见项时 [isRailContentLoaded] 变 false，
+ * 本层自动卸载，让出带宽给视口内项（对应 grilling 5b/13c 的抢占语义）。
+ */
+@Composable
+private fun RailImagePreloadLayers(
+    itemCount: Int,
+    visibleIndexes: List<Int>,
+    attemptedIndexes: List<Int>,
+    preloadImageUrl: (Int) -> String?,
+    onPreloadAttempted: (Int) -> Unit,
+) {
+    if (!isRailContentLoaded(visibleIndexes, attemptedIndexes)) return
+    val preloadable: (Int) -> Boolean = { idx -> preloadImageUrl(idx) != null }
+    val preloadIndexes = railPreloadIndexes(itemCount, visibleIndexes, attemptedIndexes, 3, preloadable)
+    for (index in preloadIndexes) {
+        val url = preloadImageUrl(index) ?: continue
+        key(url) {
+            // 0 尺寸隐形层：预加载只需把位图喂入内存缓存，不参与布局测量，
+            // 避免 fillMaxSize 与 rail 内容争夺空间导致滚动时整页 reflow 白屏/黑屏闪。
+            // preload=true 时命中分支不绘制（0 尺寸下 Crop 会算出负 inset 崩溃），只触发 onSuccess。
+            Box(
+                modifier = Modifier
+                    .size(0.dp)
+                    .alpha(0f),
+            ) {
+                AsyncMediaImage(
+                    url = url,
+                    contentDescription = "",
+                    modifier = Modifier.fillMaxSize(),
+                    contentScale = ContentScale.Crop,
+                    placeholderLabel = null,
+                    loadImage = true,
+                    preload = true,
+                    onSuccess = { onPreloadAttempted(index) },
+                    onError = { onPreloadAttempted(index) },
+                )
+            }
+        }
+    }
+}
+
+private fun mediaPrimaryImageUrl(media: MediaItem): String? =
+    media.images.firstOrNull { it.kind == MediaImageKind.Primary }?.url
+        ?: media.images.firstOrNull()?.url
+
+private fun watchHistoryImageUrl(media: MediaItem): String? =
+    media.images.firstOrNull { it.kind == MediaImageKind.Primary }?.url
+        ?: media.images.firstOrNull { it.kind == MediaImageKind.Thumbnail }?.url
+        ?: media.images.firstOrNull()?.url
+
+private fun libraryPrimaryImageUrl(library: LibrarySummary): String? =
+    library.images.firstOrNull { it.kind == MediaImageKind.Primary }?.url
+        ?: library.images.firstOrNull()?.url
 
 internal fun MediaItem.libraryMediaCardSubtitle(): String {
     val lang = AppLanguageSettings.lockedDisplayLanguage

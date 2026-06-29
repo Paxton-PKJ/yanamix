@@ -1,5 +1,6 @@
 package me.paxton.yanamix.ui.foundation.image
 
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
@@ -7,14 +8,45 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.DefaultAlpha
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.style.TextAlign
+import coil3.ImageLoader
+import coil3.compose.LocalPlatformContext
 import coil3.compose.SubcomposeAsyncImage
+import coil3.compose.asPainter
+import coil3.memory.MemoryCache
+import coil3.request.ImageRequest
+import coil3.request.crossfade
+import kotlinx.coroutines.delay
 import me.paxton.yanamix.ui.foundation.theme.cornerRadiusS
 
+/**
+ * 异步媒体图片。统一承载方案 C 的加载与动画策略：
+ *
+ * - 内存缓存命中（本进程内已加载过且未被 LRU 淘汰）：用 [Image] + [asPainter] 同步直接渲染，
+ *   绕过 [SubcomposeAsyncImage] 的 loading 子组合，无闪烁、无动画——满足「已加载过不反复进加载态」。
+ * - 内存未命中（首次加载或被 LRU 淘汰后需磁盘解码）：[SubcomposeAsyncImage] + Coil 原生 crossfade
+ *   + 失败退避重试；Coil 在内存命中时自动跳过 crossfade，故磁盘解码与首次加载都播 crossfade。
+ * - 失败不伪造成功：[onError] 回调推进调用方链路；按 [ImageRetrySpec] 退避重试，达到上限后显示错误占位，
+ *   组件重新挂载（= 用户重新可见）时清放弃标记，触发自然重新加载。
+ *
+ * 调用方只需传 [url] + [loadImage]（是否允许发起加载）+ [onSuccess]/[onError]，不感知策略细节。
+ * 显式设置 memoryCacheKey/diskCacheKey = url，使内存命中预判的 key 与请求执行用的 key 一致确定。
+ *
+ * @param loadImage 为 false 时仅显示占位、不发请求；沿用「追加不回退」语义——一旦 true 不应翻回 false，
+ *   否则来回滑动会出现已渲染/未渲染硬切闪烁。
+ */
 @Composable
 fun AsyncMediaImage(
     url: String,
@@ -25,20 +57,106 @@ fun AsyncMediaImage(
     loadingContent: (@Composable () -> Unit)? = null,
     errorContent: (@Composable () -> Unit)? = null,
     onSuccess: () -> Unit = {},
+    onError: () -> Unit = {},
+    loadImage: Boolean = true,
+    preload: Boolean = false,
 ) {
-    SubcomposeAsyncImage(
-        model = url,
-        contentDescription = contentDescription,
-        modifier = modifier,
-        contentScale = contentScale,
-        onSuccess = { onSuccess() },
-        loading = {
-            loadingContent?.invoke() ?: ImagePlaceholder(placeholderLabel)
-        },
-        error = {
-            errorContent?.invoke() ?: ImagePlaceholder(placeholderLabel)
-        },
-    )
+    val platformContext = LocalPlatformContext.current
+    val imageLoader = LocalImageLoader.current ?: remember(platformContext) { ImageLoader(platformContext) }
+    val failedRegistry = LocalFailedImageRegistry.current
+
+    // 组件重新挂载（= 用户重新可见）时清除放弃标记，触发自然重新加载。
+    LaunchedEffect(url) {
+        failedRegistry.clear(url)
+    }
+
+    // 挂载时查一次内存缓存决定走哪个分支，结果用 remember 锁定本次挂载的分支——加载过程中
+    // 即使 Coil 把位图写入内存缓存也不切换分支，避免「SubcomposeAsyncImage 的 crossfade 播到一半
+    // 被命中分支替换」造成整页闪烁。只在重新挂载（LazyList 回收后重新进入组合）时重查。
+    // 命中时无视 loadImage——位图已在内存，渲染不发请求、无开销；loadImage 仅在「内存未命中」时
+    // 阻止发起新加载。这同时避免纵向快速滚动时回收 rail 后重组首帧 loadImage 暂为 false 的 1 帧闪烁。
+    val cached = remember(url) { imageLoader.memoryCache?.get(MemoryCache.Key(url)) }
+    if (cached != null) {
+        // 预加载模式下命中即达目的（位图已在内存），不绘制——预加载层尺寸为 0，绘制会因
+        // ContentScale.Crop 在 0 尺寸上算出负 inset 而崩溃，且预加载无需可见输出。
+        if (!preload) {
+            val painter = remember(cached.image, platformContext) {
+                cached.image.asPainter(platformContext)
+            }
+            Image(
+                painter = painter,
+                contentDescription = contentDescription,
+                modifier = modifier,
+                alignment = Alignment.Center,
+                contentScale = contentScale,
+                alpha = DefaultAlpha,
+                colorFilter = null,
+            )
+        }
+        // 命中即视为「已尝试结束且成功」，推进调用方链路；LaunchedEffect 保证每次挂载只触发一次。
+        LaunchedEffect(url) { onSuccess() }
+        return
+    }
+
+    // 内存未命中：以下分支才受 loadImage 约束（阻止发起新的网络/磁盘加载）。
+    if (!loadImage) {
+        loadingContent?.invoke() ?: ImagePlaceholder(placeholderLabel)
+        return
+    }
+
+    if (failedRegistry.isGivenUp(url)) {
+        errorContent?.invoke() ?: ImagePlaceholder(placeholderLabel)
+        // 失败也推进调用方链路（失败不阻塞预加载链），与未命中分支 onError 对齐。
+        LaunchedEffect(url) { onError() }
+        return
+    }
+
+    // 未命中：SubcomposeAsyncImage + crossfade + 退避重试。
+    var retryNonce by remember(url) { mutableIntStateOf(0) }
+    var errorTick by remember(url) { mutableIntStateOf(0) }
+
+    val request = remember(url) {
+        ImageRequest.Builder(platformContext)
+            .data(url)
+            .memoryCacheKey(url)
+            .diskCacheKey(url)
+            .crossfade(ImageTransitionSpec.crossfadeMillis)
+            .build()
+    }
+
+    // 退避：onError 触发 errorTick++，本效应按退避延时后 bump retryNonce 重发请求；达到上限则停止。
+    LaunchedEffect(url, errorTick) {
+        if (errorTick == 0) return@LaunchedEffect
+        val count = failedRegistry.count(url)
+        if (count >= ImageRetrySpec.maxRetries) return@LaunchedEffect
+        delay(ImageRetrySpec.delayFor(count))
+        retryNonce++
+    }
+
+    key(retryNonce) {
+        SubcomposeAsyncImage(
+            model = request,
+            contentDescription = contentDescription,
+            imageLoader = imageLoader,
+            modifier = modifier,
+            contentScale = contentScale,
+            onSuccess = {
+                failedRegistry.clear(url)
+                onSuccess()
+            },
+            onError = {
+                failedRegistry.increment(url)
+                onError()
+                errorTick++
+            },
+            loading = {
+                loadingContent?.invoke() ?: ImagePlaceholder(placeholderLabel)
+            },
+            error = {
+                errorContent?.invoke() ?: ImagePlaceholder(placeholderLabel)
+            },
+        )
+    }
 }
 
 @Composable

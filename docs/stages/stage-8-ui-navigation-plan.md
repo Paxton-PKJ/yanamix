@@ -74,6 +74,17 @@ Stage 8 当前有效计划是：在 `docs/architecture/01-navigation-map.md` 已
 <!-- v1.94: 媒体库顶部推荐页图片加载顺序。 -->
 媒体库顶部推荐区域的图片加载以当前显示页为第一优先级：初始只放开当前推荐页图片请求；当前页主视觉图加载成功后，再按推荐列表顺序逐页放开后续推荐页预加载。拖拽过程中相邻页只有在已被顺序放开后才加载图片，否则先显示既有文字与渐变内容，避免相邻拖拽层抢占当前页图片请求。该变更只调整 `feature:library` 推荐区域图片请求触发时机，不新增用户可见文本，不改变推荐数据来源、媒体点击导航契约或图片缓存契约。
 
+<!-- v1.95: 图片加载与动画策略（统一动画 / 窗口外预加载 / 推荐页专属 / 失败退避）。 -->
+Stage 8 统一图片加载体验，作为 v1.76 媒体库图片可见顺序加载与 v1.94 推荐页当前页优先预加载的延续升级，中变更记录见 ADR-0030，grilling 决策树见 `docs/research/image-loading-strategy-grilling.md`。当前有效方案：
+
+- **通用页面策略**：某页面应用生命周期内首次可见性窗口内的图片加载完成时播 crossfade（Coil 原生 crossfade，300ms，集中常量 `ImageTransitionSpec`）；可见窗口内图片加载尝试结束（成功或失败）后预取视口外两侧各最多 3 项（`railPreloadIndexes`，依据「覆盖 2 次滚动步进」），纵向 LazyColumn 同策略预取紧邻视口外的下一个 rail；视口内新可见项需加载时卸载预加载层做优先级抢占，视口内完成后再恢复挂载；`loadImage` 沿用现有「追加不回退」语义（一旦 true 不翻回 false，避免来回滑动时色块↔位图硬切闪烁），视口外合成开销靠 LazyList 回收处理；窗口外预加载用隐形 `AsyncMediaImage` 层（alpha=0，仿 `RecommendationImagePreloadLayers`），复用 `AsyncMediaImage` 全套策略、自身不播动画。
+- **推荐页专属策略**：「推荐页」仅指 `RecommendationPager` 轮播组件，`LibraryContent` 中其余 rail 走通用策略；加载顺序为当前页优先 → 当前页主视觉图加载尝试结束后逐页链式预取后续页（`recommendationNextImageLoadIndex`），预加载资源集合 = primary backdrop + logo 不扩展；动画判定复用通用规则（查 Coil 内存缓存）不另起一套；翻页到尚未预加载完成的页 = 立即最高优先级抢占 + 播 crossfade。
+- **动画判定（方案 C）**：Coil 内存缓存为唯一位图权威（保留现有 25% 上限，不另建自管位图缓存，撤回 B+ 自管 Map 与动态分档上限）。`AsyncMediaImage` 渲染前每次重组实查 `imageLoader.memoryCache.get(url)`：命中 → `AsyncImagePainter` + `Image(painter)` 直接渲染，绕过 `SubcomposeAsyncImage` 的 loading 子组合、无闪烁、无动画（消除子组合切换这层反复进加载态来源），**命中无视 `loadImage`**（位图已在内存，渲染不发请求无开销，避免纵向快速滚动时 LazyColumn 回收 rail 后重组首帧 `loadImage` 暂为 false 先显占位色块造成的 1 帧闪烁）；未命中（首次或磁盘解码）→ `SubcomposeAsyncImage` + crossfade + 退避重试，此分支才受 `loadImage` 约束（阻止发起新加载）。分支切换不套 `AnimatedContent`，靠未命中分支自身 crossfade 完成淡入后切到命中分支渲染同一张位图、视觉无变化。registry key = 完整 URL（token 经 `X-Emby-Token` header 注入，URL 天然稳定）。
+- **失败处理**：失败不伪造成功、不写入「已加载」记录；`AsyncMediaImage` 新增 `onError: () -> Unit = {}`，`onSuccess`/`onError` 都推进预加载链（失败不阻塞）；进程级 `FailedImageRegistry`（`{url: failureCount}`，经 `LocalFailedImageRegistry` CompositionLocal 在 `YanamixApp` 顶层 provide，不设上限）记录失败计数，退避参数集中常量 `ImageRetrySpec`：初始 2s × 2 指数、上限 30s、最多 3 次（依据「覆盖瞬时网络抖动，3 次后判持续性故障停止以免无效占用带宽」），仅在该 URL 可见或处于预加载队列时运行、组件卸载即取消，3 次后标记放弃停止自动重试、组件重新挂载（= 重新可见）时清放弃标记重新尝试，加载成功后移除失败计数条目；错误占位沿用现有 `placeholderLabel`、不新增错误图标、不加手动重试按钮。
+- **数据结构改造**：保留 `appendVisibleImageLoadKeys` 现有纯函数与测试，新增 `railPreloadIndexes` / `isRailContentLoaded` 等纯函数各配单元测试；`imageLoadKeys`（允许加载）与 `attemptedKeys`（已尝试结束）分离；推荐轮播 `primaryImageLoadedIndexes` 对齐为「已尝试结束」并接入 `onError`；`AsyncMediaImage` 内聚动画/退避/失败追踪，调用方只传 `url` + `loadImage` + `onSuccess`/`onError`。
+
+该变更不新增 route、不改变顶层目的地、不改变 ADR-0006 导航状态边界、不改变媒体数据来源或导航契约；新增限制类参数（退避 2/4/8/30s、3 次重试、预取 `maxPerSide=3`、动画 300ms）均做成集中常量并注释依据、不暴露为用户设置、不改变正常成功路径。已废弃 / Superseded：方案 B+（自管位图 Map 强引用 + 绕过子组合，与 Coil 内存缓存功能重叠、内存冗余）；`LoadedImageRegistry`（方案 C 后动画判定查 Coil 内存缓存、无实际职能）；动态分档位图上限（随 B+ 撤回，沿用 Coil 25%）。
+
 <!-- v1.60: 补充服务器卡片图标展示方式。 -->
 服务器管理页右上角选项提供服务器卡片自定义图标展示方式切换：左侧图标模式直接在服务器卡片左侧显示已配置图标；已废弃 / Superseded：背景图标模式将已配置图标放在卡片左下角。当前有效方案：背景图标模式将已配置图标按低透明度、提亮处理后放在卡片右下角，图标区域贴住卡片右边缘和下边缘并裁切为水印式图形。右上角菜单只显示一个与当前模式相反的切换选项：当前为左侧图标时显示切换为背景图标，当前为背景图标时显示切换为左侧图标；切换后的显示模式通过既有 `SettingsStore` 保存，下一次应用启动继续使用用户上次选择。该切换只影响服务器管理页卡片视觉，不改变服务器自定义图标保存格式、图标包缓存语义或导航契约。
 
@@ -1788,6 +1799,41 @@ $env:PATH = "$env:JAVA_HOME\bin;$env:PATH"
 - `.\gradlew.bat :datasource:emby:allTests :shared:feature:search:allTests --rerun-tasks`
 - 结果：`BUILD SUCCESSFUL`。
 
+<!-- v1.95: 图片加载与动画策略实现落地。 -->
+##### v1.95（2026-06-29）
+
+状态：图片加载与动画策略（方案 C）已完成。该变更按 ADR-0030 作为 Stage 8 中变更落地，延续 v1.76 媒体库图片可见顺序加载与 v1.94 推荐页当前页优先预加载；不新增 route、不改变顶层目的地、不改变 ADR-0006 app-shell 自有导航状态边界、不改变媒体数据来源或导航契约。grilling 决策树见 `docs/research/image-loading-strategy-grilling.md`。
+
+已完成范围：
+
+- **方案 C 动画判定**：`AsyncMediaImage` 渲染前每次重组实查 `imageLoader.memoryCache.get(MemoryCache.Key(url))`——命中用 `AsyncImagePainter` + `Image(painter)` 同步直接渲染，绕过 `SubcomposeAsyncImage` 的 loading 子组合，无闪烁、无动画（满足「已加载过不反复进加载态」）；未命中走 `SubcomposeAsyncImage` + Coil 原生 crossfade(300ms) + 退避重试。显式设置 `memoryCacheKey(url)`/`diskCacheKey(url)` 使命中预判的 key 与请求执行用的 key 一致确定。`ImageTransitionSpec`（crossfade 300ms 集中常量）。
+- **失败退避重试**：`AsyncMediaImage` 新增 `onError` 回调；进程级 `FailedImageRegistry`（`{url: failureCount}`，经 `LocalFailedImageRegistry` 在 `YanamixApp` 顶层 provide）记录失败计数，`ImageRetrySpec` 集中常量（初始 2s × 2 指数、上限 30s、最多 3 次），退避用 `key(retryNonce)` 重发请求，3 次后标记放弃、组件重新挂载时清放弃标记触发自然重新加载，加载成功后清失败计数；`App.kt` 提升 `ImageLoader` 构造并经 `LocalImageLoader` provide 同一实例。
+- **推荐页专属策略**：`primaryImageLoadedIndexes` → `primaryImageAttemptedIndexes`（「已尝试结束」语义），`onPagePrimaryImageAttempted` 在 `onSuccess`/`onError` 都推进逐页链式预加载链（失败不阻塞后续页预加载）。
+- **横向 per-rail 窗口外预加载**：新增纯函数 `railPreloadIndexes(itemCount, visibleIndexes, attemptedIndexes, maxPerSide=3, preloadable)` 与 `isRailContentLoaded`，`rememberRailImageLoadState` 拆出 `imageLoadKeys`（允许加载，追加不回退）与 `attemptedIndexes`（已尝试结束）；`RailImagePreloadLayers` 仅在可见项全部尝试结束后挂载隐形 `AsyncMediaImage`（alpha=0）预加载视口外两侧各 3 项，「可见项未完成时不挂载」天然实现视口内优先抢占；`MediaPoster` / `WatchHistoryLandscapeCard` / `CategoryRail` 接入 `onImageSuccess`/`onImageError` 标记 attempted，无图项经 `LaunchedEffect` 标记。
+- **限制类参数**：crossfade 300ms、退避 2/4/8/30s、3 次重试、预取 `maxPerSide=3` 均做成集中常量（`ImageTransitionSpec`/`ImageRetrySpec`）并注释依据，不暴露为用户设置，不改变正常成功路径。
+- **延期项**：纵向 LazyColumn rail 级窗口外预加载登记为 Stage 8 follow-up（需跨异构 rail 类型提取预加载 URL 与状态上提），见 `docs/stage-follow-ups.md`。
+
+验证：
+
+- Windows Gradle 命令：
+  ```powershell
+  .\gradlew.bat :shared:ui:foundation:allTests :shared:app-shell:allTests :shared:feature:library:allTests
+  .\gradlew.bat :shared:feature:library-browser:compileKotlinDesktop :shared:feature:search:compileKotlinDesktop :shared:feature:details:compileKotlinDesktop :shared:feature:person-details:compileKotlinDesktop
+  .\gradlew.bat :app:android-mobile:compileDebugKotlin :app:android-tv:compileDebugKotlin :app:desktop:compileKotlin
+  ```
+- 结果：均 `BUILD SUCCESSFUL`；新增 `LibraryRailPreloadTest` 覆盖 `railPreloadIndexes`（两侧扩展、跳过 attempted/visible、边界裁剪、空可见、`preloadable` 谓词）与 `isRailContentLoaded`。
+- 运行期需在 Windows / Android 实跑确认：首次加载 crossfade、内存命中直接显示无闪烁、来回滑动无色块↔位图硬切、rail 横向滚动一步即命中、推荐页翻页当前页优先且失败不阻塞后续预加载、失败退避重试与重新可见自然重新触发。
+- 实跑修复：用户反馈媒体库多个 rail 横向行处上下快速滑动时屏幕闪烁。定位为内存缓存命中分支在 `loadImage` 检查之后——纵向 LazyColumn 回收 rail 后重组，`rememberRailImageLoadState` 首帧 `imageLoadKeys` 为空导致 `loadImage=false`，命中位图被先显占位色块、下一帧才渲染，造成 1 帧闪烁。修正：命中分支移到 `loadImage` 检查之前，命中时无视 `loadImage` 直接渲染（位图已在内存，渲染不发请求无开销）。见 ADR-0030 v1.2。
+
+证据：
+
+- ADR：`docs/adr/0030-stage-8-image-loading-animation-strategy.md`
+- grilling 决策树：`docs/research/image-loading-strategy-grilling.md`
+- foundation 图片组件：`shared/ui/foundation/src/commonMain/kotlin/me/paxton/yanamix/ui/foundation/image/`
+- app-shell 注入：`shared/app-shell/src/commonMain/kotlin/me/paxton/yanamix/appshell/App.kt`
+- library rail 与推荐页：`shared/feature/library/src/commonMain/kotlin/me/paxton/yanamix/feature/library/LibraryScreen.kt`
+- 预加载纯函数测试：`shared/feature/library/src/commonTest/kotlin/me/paxton/yanamix/feature/library/LibraryRailPreloadTest.kt`
+
 ### 5.6 P5：管理、设置、诊断和播放器控制 UI 重构
 
 任务：
@@ -2792,3 +2838,4 @@ $env:PATH = "${env:JAVA_HOME}\bin;$env:PATH"
 | 2026-06-15 | v1.2 | 记录 P0 文档与契约校准结果，并引用迁移清单文档 | P0 已完成 adaptive UI 文档校准、wrapper 命名决策、裸 UI 使用点扫描与导航契约范围确认 |
 | 2026-06-14 | v1.1 | 同步 Stage 8 基线，引用已补齐的 adaptive UI 文档 | `docs/architecture/03-adaptive-ui.md` 已补充竖屏/横屏与输入尺寸策略，避免计划仍描述文档缺失 |
 | 2026-06-14 | v1.0 | 新增阶段 8 Material3 UI 与导航体验重构计划 | 用户要求阶段 8 大幅优化 UI 和导航，并在计划中融入组件封装、输入模式开关、TV 后续适配扩展点；同时暂时忽略阶段 6 已忽略任务与阶段 7 功能 |
+| 2026-06-29 | v1.95 | 新增图片加载与动画策略：统一 crossfade 动画、窗口外预加载、推荐页专属策略、失败退避重试、Coil 内存缓存命中绕过子组合直接渲染 | 用户要求统一图片加载体验且已加载内容不反复进加载态；延续 v1.76/v1.94，方案 C 查 Coil 内存缓存命中用 `AsyncImagePainter`+`Image(painter)` 绕过 `SubcomposeAsyncImage` 子组合闪烁；见 ADR-0030 与 `docs/research/image-loading-strategy-grilling.md` |

@@ -13,6 +13,7 @@ import androidx.compose.material.icons.filled.VideoLibrary
 import androidx.compose.material.icons.filled.Storage
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -84,6 +85,9 @@ import me.paxton.yanamix.ui.foundation.component.YanamixNavigationItem
 import me.paxton.yanamix.ui.foundation.component.YanamixNavigationLayout
 import me.paxton.yanamix.ui.foundation.component.YanamixNavigationPlacement
 import me.paxton.yanamix.ui.foundation.component.YanamixNavigationScaffold
+import me.paxton.yanamix.ui.foundation.image.FailedImageRegistry
+import me.paxton.yanamix.ui.foundation.image.LocalFailedImageRegistry
+import me.paxton.yanamix.ui.foundation.image.LocalImageLoader
 import me.paxton.yanamix.ui.foundation.state.EmptyState
 import me.paxton.yanamix.ui.foundation.theme.YanamixTheme
 import me.paxton.yanamix.videoplayer.api.MediaPlayerFactory
@@ -224,6 +228,7 @@ data class PlatformDiagnosticsConfig(
     }
 }
 
+@OptIn(coil3.annotation.ExperimentalCoilApi::class)
 @Composable
 private fun AppShell(
     platformDiagnosticsConfig: PlatformDiagnosticsConfig,
@@ -257,20 +262,24 @@ private fun AppShell(
             .maxSizeBytes(512L * 1024 * 1024)
             .build()
     }
-    setSingletonImageLoaderFactory { context ->
+    val imagePlatformContext = coil3.compose.LocalPlatformContext.current
+    val failedImageRegistry = remember { FailedImageRegistry() }
+    val imageLoader = remember(cacheDir, tokenResolver) {
         val imageHttpClient = createImageHttpClient(tokenResolver)
-        ImageLoader.Builder(context)
+        ImageLoader.Builder(imagePlatformContext)
             .components {
                 add(KtorNetworkFetcherFactory(httpClient = imageHttpClient))
             }
             .memoryCache {
                 MemoryCache.Builder()
-                    .maxSizePercent(context, 0.25)
+                    .maxSizePercent(imagePlatformContext, 0.25)
                     .build()
             }
             .diskCache { imageDiskCache }
             .build()
     }
+    // 同一 ImageLoader 实例同时作为 Coil 单例（供未传 imageLoader 的 Coil 调用）与 LocalImageLoader。
+    setSingletonImageLoaderFactory { imageLoader }
     val sqlCache = koinInject<YanamixCache>()
     val cacheCleaner = remember(sqlCache, imageDiskCache) {
         CacheCleaner(
@@ -359,6 +368,10 @@ private fun AppShell(
         nav.goBack()
     }
 
+    CompositionLocalProvider(
+        LocalImageLoader provides imageLoader,
+        LocalFailedImageRegistry provides failedImageRegistry,
+    ) {
     Box(modifier = Modifier.fillMaxSize()) {
         YanamixNavigationScaffold(
             layout = navigationLayout,
@@ -558,6 +571,7 @@ private fun AppShell(
             }
         }
         windowOverlay?.invoke()
+    }
     }
 }
 
