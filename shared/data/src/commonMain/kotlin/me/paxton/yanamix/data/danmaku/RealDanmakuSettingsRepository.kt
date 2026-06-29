@@ -1,0 +1,197 @@
+package me.paxton.yanamix.data.danmaku
+
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.merge
+import kotlinx.coroutines.flow.map
+import kotlinx.serialization.SerialName
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
+import me.paxton.yanamix.danmaku.api.DanmakuConfig
+import me.paxton.yanamix.platform.api.storage.SettingsStore
+
+class RealDanmakuSettingsRepository(
+    private val settingsStore: SettingsStore,
+) : DanmakuSettingsRepository {
+
+    private val json = Json {
+        ignoreUnknownKeys = true
+        encodeDefaults = false
+    }
+
+    private val configWrites = MutableSharedFlow<Unit>(extraBufferCapacity = 64)
+    private val sourcesWrites = MutableSharedFlow<Unit>(extraBufferCapacity = 64)
+    private val blocklistWrites = MutableSharedFlow<Unit>(extraBufferCapacity = 64)
+
+    override suspend fun getConfig(): DanmakuConfig {
+        val raw = settingsStore.readString(KEY_CONFIG) ?: return DanmakuConfig()
+        return try {
+            json.decodeFromString<DanmakuConfigDto>(raw).toDomain()
+        } catch (_: Exception) {
+            DanmakuConfig()
+        }
+    }
+
+    override suspend fun setConfig(config: DanmakuConfig) {
+        val dto = config.toDto()
+        settingsStore.writeString(KEY_CONFIG, json.encodeToString(DanmakuConfigDto.serializer(), dto))
+        configWrites.tryEmit(Unit)
+    }
+
+    override fun observeConfig(): Flow<DanmakuConfig> {
+        val current = flow { emit(getConfig()) }
+        val onWrite = configWrites.map { getConfig() }
+        return merge(current, onWrite)
+    }
+
+    override suspend fun getSources(): List<DanmakuSourceEntry> {
+        val raw = settingsStore.readString(KEY_SOURCES) ?: return emptyList()
+        return try {
+            json.decodeFromString<List<DanmakuSourceDto>>(raw).map { it.toDomain() }
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    override suspend fun setSources(sources: List<DanmakuSourceEntry>) {
+        val dtos = sources.map { it.toDto() }
+        settingsStore.writeString(KEY_SOURCES, json.encodeToString(dtos))
+        sourcesWrites.tryEmit(Unit)
+    }
+
+    override fun observeSources(): Flow<List<DanmakuSourceEntry>> {
+        val current = flow { emit(getSources()) }
+        val onWrite = sourcesWrites.map { getSources() }
+        return merge(current, onWrite)
+    }
+
+    override suspend fun isProviderEnabled(providerId: String): Boolean {
+        val sources = getSources()
+        if (sources.isEmpty()) return true
+        return sources.find { it.providerId == providerId }?.enabled ?: true
+    }
+
+    override suspend fun getBlocklist(): List<BlocklistEntry> {
+        val raw = settingsStore.readString(KEY_BLOCKLIST) ?: return emptyList()
+        return try {
+            json.decodeFromString<List<BlocklistEntryDto>>(raw).map { it.toDomain() }
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    override suspend fun setBlocklist(blocklist: List<BlocklistEntry>) {
+        val dtos = blocklist.map { it.toDto() }
+        settingsStore.writeString(KEY_BLOCKLIST, json.encodeToString(dtos))
+        blocklistWrites.tryEmit(Unit)
+    }
+
+    override fun observeBlocklist(): Flow<List<BlocklistEntry>> {
+        val current = flow { emit(getBlocklist()) }
+        val onWrite = blocklistWrites.map { getBlocklist() }
+        return merge(current, onWrite)
+    }
+
+    override suspend fun getBinding(serverId: String, mediaId: String): String? {
+        return settingsStore.readString(bindingKey(serverId, mediaId))
+    }
+
+    override suspend fun setBinding(serverId: String, mediaId: String, episodeId: String) {
+        settingsStore.writeString(bindingKey(serverId, mediaId), episodeId)
+    }
+
+    private fun bindingKey(serverId: String, mediaId: String) =
+        "$KEY_BINDING_PREFIX$serverId.$mediaId"
+
+    companion object {
+        private const val KEY_CONFIG = "danmaku.config"
+        private const val KEY_SOURCES = "danmaku.sources"
+        private const val KEY_BLOCKLIST = "danmaku.blocklist"
+        private const val KEY_BINDING_PREFIX = "danmaku.binding."
+    }
+}
+
+@Serializable
+private data class DanmakuConfigDto(
+    @SerialName("enabled") val enabled: Boolean = true,
+    @SerialName("opacity") val opacity: Float = 1.0f,
+    @SerialName("speed") val speed: Float = 1.0f,
+    @SerialName("fontScale") val fontScale: Float = 1.0f,
+    @SerialName("displayAreaRatio") val displayAreaRatio: Float = 1.0f,
+    @SerialName("allowTop") val allowTop: Boolean = true,
+    @SerialName("allowBottom") val allowBottom: Boolean = true,
+    @SerialName("allowRolling") val allowRolling: Boolean = true,
+    @SerialName("enableColor") val enableColor: Boolean = true,
+    @SerialName("mergeDuplicates") val mergeDuplicates: Boolean = false,
+    @SerialName("densityLimit") val densityLimit: Int = 0,
+    @SerialName("globalOffsetMs") val globalOffsetMs: Long = 0L,
+)
+
+@Serializable
+private data class DanmakuSourceDto(
+    @SerialName("providerId") val providerId: String,
+    @SerialName("name") val name: String,
+    @SerialName("enabled") val enabled: Boolean = true,
+)
+
+@Serializable
+private data class BlocklistEntryDto(
+    @SerialName("pattern") val pattern: String,
+    @SerialName("isRegex") val isRegex: Boolean = false,
+    @SerialName("enabled") val enabled: Boolean = true,
+)
+
+private fun DanmakuConfigDto.toDomain() = DanmakuConfig(
+    enabled = enabled,
+    opacity = opacity,
+    speed = speed,
+    fontScale = fontScale,
+    displayAreaRatio = displayAreaRatio,
+    allowTop = allowTop,
+    allowBottom = allowBottom,
+    allowRolling = allowRolling,
+    enableColor = enableColor,
+    mergeDuplicates = mergeDuplicates,
+    densityLimit = densityLimit,
+    globalOffsetMs = globalOffsetMs,
+)
+
+private fun DanmakuConfig.toDto() = DanmakuConfigDto(
+    enabled = enabled,
+    opacity = opacity,
+    speed = speed,
+    fontScale = fontScale,
+    displayAreaRatio = displayAreaRatio,
+    allowTop = allowTop,
+    allowBottom = allowBottom,
+    allowRolling = allowRolling,
+    enableColor = enableColor,
+    mergeDuplicates = mergeDuplicates,
+    densityLimit = densityLimit,
+    globalOffsetMs = globalOffsetMs,
+)
+
+private fun DanmakuSourceDto.toDomain() = DanmakuSourceEntry(
+    providerId = providerId,
+    name = name,
+    enabled = enabled,
+)
+
+private fun DanmakuSourceEntry.toDto() = DanmakuSourceDto(
+    providerId = providerId,
+    name = name,
+    enabled = enabled,
+)
+
+private fun BlocklistEntryDto.toDomain() = BlocklistEntry(
+    pattern = pattern,
+    isRegex = isRegex,
+    enabled = enabled,
+)
+
+private fun BlocklistEntry.toDto() = BlocklistEntryDto(
+    pattern = pattern,
+    isRegex = isRegex,
+    enabled = enabled,
+)

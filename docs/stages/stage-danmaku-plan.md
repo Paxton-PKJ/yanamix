@@ -166,7 +166,7 @@ shared:danmaku:danmaku-source-dandanplay
 
 任务：
 
-- [ ] `danmaku-source-dandanplay` 模块：
+- [x] `danmaku-source-dandanplay` 模块：
   - Ktor client（仿 `EmbyHttpClient` 骨架：ContentNegotiation + Logging + 错误分类）
   - 签名机制：`X-AppId` / `X-Timestamp` / `X-Signature`（Base64-SHA256）
   - 端点：`search/anime`、`search/episodes`、`POST match`、`comment/{episodeId}`
@@ -174,7 +174,7 @@ shared:danmaku:danmaku-source-dandanplay
   - 标签文本 → `DanmakuRichText` 归一
   - `shift` 偏移传递
   - 实现 `DanmakuProvider` 接口
-- [ ] `shared/data` 新增：
+- [x] `shared/data` 新增：
   - `DanmakuUseCase`：
     - `resolve(mediaRef)` → 取 MediaDetail/EpisodeSummary → 构造 DanmakuSearchQuery → fan-out search → 自动选最佳 → fetch → 多源合并 → 关键词过滤
     - 失败源显式标记，不拖累其他
@@ -186,8 +186,8 @@ shared:danmaku:danmaku-source-dandanplay
     - `danmaku.binding.<serverId>.<mediaId>`（每集绑定）
     - `observe` 跨屏同步
   - `danmakuModule` Koin DI 装配
-- [ ] 凭证存储：弹弹play AppId/Secret 走 `TokenStore`/安全存储（ADR-0011）
-- [ ] commonTest：
+- [x] 凭证存储：弹弹play AppId/Secret 走 `TokenStore`/安全存储（ADR-0011）
+- [x] commonTest：
   - `DanmakuUseCase` 用 fake provider 测试 fan-out/合并/过滤/失败隔离
   - `DanmakuSettingsRepository` 测试 JSON 序列化/反序列化/observe
 
@@ -375,3 +375,4 @@ shared:danmaku:danmaku-source-dandanplay
 | Date | Version | Change | Reason |
 |---|---|---|---|
 | 2026-06-29 | v1.0 | 初版 | 基于 danmaku-engine-integration.md v2.0 调研结论生成开发计划 |
+| 2026-06-29 | v1.1 | D2 标记完成 | 数据层实现完毕：dandanplay provider + UseCase + SettingsRepository + 测试全通过 |

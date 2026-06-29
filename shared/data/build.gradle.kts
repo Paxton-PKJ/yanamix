@@ -19,6 +19,7 @@ kotlin {
             implementation(projects.shared.playback.playbackResolver)
             implementation(projects.shared.playback.playbackSession)
             implementation(projects.shared.videoPlayer.videoPlayerApi)
+            implementation(projects.shared.danmaku.danmakuApi)
             implementation(libs.kotlinx.serialization.json)
             implementation(libs.koin.core)
             implementation(libs.sqldelight.coroutines)
@@ -35,6 +36,7 @@ kotlin {
             implementation(libs.kotlin.test)
             implementation(libs.kotlinx.coroutines.test)
             implementation(projects.shared.playback.playbackTesting)
+            implementation(projects.shared.danmaku.danmakuTesting)
         }
     }
 }

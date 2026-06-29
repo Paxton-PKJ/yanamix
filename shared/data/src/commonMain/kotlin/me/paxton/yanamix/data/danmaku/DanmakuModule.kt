@@ -1,0 +1,20 @@
+package me.paxton.yanamix.data.danmaku
+
+import me.paxton.yanamix.danmaku.api.DanmakuProvider
+import me.paxton.yanamix.platform.api.storage.SettingsStore
+import me.paxton.yanamix.platform.api.storage.TokenStore
+import org.koin.dsl.bind
+import org.koin.dsl.module
+
+val danmakuModule = module {
+    single {
+        RealDanmakuSettingsRepository(settingsStore = get<SettingsStore>())
+    } bind DanmakuSettingsRepository::class
+
+    single {
+        RealDanmakuUseCase(
+            providers = getAll<DanmakuProvider>(),
+            settingsRepository = get(),
+        )
+    } bind DanmakuUseCase::class
+}
