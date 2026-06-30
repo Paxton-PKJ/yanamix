@@ -16,7 +16,7 @@ class FakeDanmakuProvider(
     private var fetchError: String? = null,
 ) : DanmakuProvider {
 
-    val searchCalls = mutableListOf<DanmakuSearchQuery>()
+    val searchCalls = mutableListOf<Pair<DanmakuSearchQuery, String?>>()
     val fetchCalls = mutableListOf<String>()
 
     fun givenSearchResults(title: String, matches: List<DanmakuMatch>) {
@@ -35,8 +35,8 @@ class FakeDanmakuProvider(
         fetchError = message
     }
 
-    override suspend fun search(query: DanmakuSearchQuery): DanmakuProviderResult<List<DanmakuMatch>> {
-        searchCalls += query
+    override suspend fun search(query: DanmakuSearchQuery, address: String?): DanmakuProviderResult<List<DanmakuMatch>> {
+        searchCalls += query to address
         searchError?.let { return DanmakuProviderResult.Error(it) }
         return DanmakuProviderResult.Success(searchResults[query.title] ?: emptyList())
     }

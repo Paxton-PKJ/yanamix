@@ -9,11 +9,13 @@ import me.paxton.yanamix.danmaku.api.DanmakuConfig
 
 class FakeDanmakuSettingsRepository(
     initialConfig: DanmakuConfig = DanmakuConfig(),
+    initialSources: List<DanmakuSourceEntry> = emptyList(),
     initialBlocklist: List<BlocklistEntry> = emptyList(),
 ) : DanmakuSettingsRepository {
 
     private var config = initialConfig
-    private var sources = mutableListOf<DanmakuSourceEntry>()
+    // 与 RealDanmakuSettingsRepository 行为一致：保证内置 dandanplay 条目存在。
+    private var sources = ensureBuiltinDandanplay(initialSources).toMutableList()
     private var blocklist = initialBlocklist.toMutableList()
     private val bindings = mutableMapOf<String, String>()
 
@@ -71,5 +73,20 @@ class FakeDanmakuSettingsRepository(
 
     override suspend fun setBinding(serverId: String, mediaId: String, episodeId: String) {
         bindings["$serverId.$mediaId"] = episodeId
+    }
+}
+
+private fun ensureBuiltinDandanplay(sources: List<DanmakuSourceEntry>): List<DanmakuSourceEntry> {
+    return if (sources.none { it.providerId == RealDanmakuSettingsRepository.BUILTIN_DANDANPLAY_PROVIDER_ID }) {
+        listOf(
+            DanmakuSourceEntry(
+                providerId = RealDanmakuSettingsRepository.BUILTIN_DANDANPLAY_PROVIDER_ID,
+                name = "弹弹play",
+                enabled = true,
+                address = null,
+            )
+        ) + sources
+    } else {
+        sources
     }
 }

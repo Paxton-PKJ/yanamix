@@ -33,8 +33,10 @@ import me.paxton.yanamix.data.dataRealServerModule
 import me.paxton.yanamix.data.image.ServerTokenResolver
 import me.paxton.yanamix.data.danmaku.DanmakuSettingsRepository
 import me.paxton.yanamix.data.danmaku.DanmakuUseCase
+import me.paxton.yanamix.platform.api.storage.TokenStore
 import me.paxton.yanamix.data.danmaku.danmakuModule
 import me.paxton.yanamix.danmaku.source.dandanplay.dandanplayModule as dandanplayProviderModule
+import me.paxton.yanamix.danmaku.source.dandanplaycompatible.dandanplayCompatibleModule
 import me.paxton.yanamix.data.playback.PlaybackUseCase
 import me.paxton.yanamix.data.playback.ResolvePlaybackTargetUseCase
 import me.paxton.yanamix.domain.error.DomainResult
@@ -132,6 +134,7 @@ fun YanamixApp(
         datasourceModule,
         danmakuModule,
         dandanplayProviderModule,
+        dandanplayCompatibleModule,
     )
     KoinApplication(application = { modules(modules) }) {
         YanamixTheme {
@@ -260,6 +263,7 @@ private fun AppShell(
     val trackSelectionRepository = koinInject<TrackSelectionRepository>()
     val danmakuUseCase = koinInject<DanmakuUseCase>()
     val danmakuSettingsRepository = koinInject<DanmakuSettingsRepository>()
+    val tokenStore = koinInject<TokenStore>()
     val appLogger = getKoin().getOrNull<AppLogger>()
     val resolvePlaybackTargetUseCase = koinInject<ResolvePlaybackTargetUseCase>()
     val settingsStore = koinInject<SettingsStore>()
@@ -554,6 +558,8 @@ private fun AppShell(
                     is AppRoute.Settings -> SettingsRoute(
                         settingsStore = settingsStore,
                         cacheCleaner = cacheCleaner,
+                        danmakuSettingsRepository = danmakuSettingsRepository,
+                        tokenStore = tokenStore,
                         onNavigateToDiagnostics = { nav.navigateTo(AppRoute.Diagnostics) },
                     )
                     is AppRoute.Diagnostics -> DiagnosticsRoute(

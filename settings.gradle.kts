@@ -51,6 +51,7 @@ include(
     ":shared:danmaku:danmaku-api",
     ":shared:danmaku:danmaku-ui",
     ":shared:danmaku:danmaku-source-dandanplay",
+    ":shared:danmaku:danmaku-source-dandanplay-compatible",
     ":shared:danmaku:danmaku-testing",
     ":shared:video-player:video-player-api",
     ":shared:video-player:video-player-backend-fake",

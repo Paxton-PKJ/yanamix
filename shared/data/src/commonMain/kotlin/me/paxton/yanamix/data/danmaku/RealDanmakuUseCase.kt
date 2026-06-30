@@ -20,38 +20,113 @@ class RealDanmakuUseCase(
     private val logger: AppLogger? = null,
 ) : DanmakuUseCase {
 
+    /**
+     * 自动匹配（算法 B，ADR-0032）：按 sources 列表顺序遍历每个启用源条目，调对应 provider 的
+     * search(query, address)。第一个返回非空 match 的源胜出，取该源内最高分 match，只从该源 fetch。
+     * 后续源不再考虑。每次仅一个源生效，不合并多源弹幕。
+     */
     override suspend fun resolve(query: DanmakuSearchQuery): DomainResult<List<Danmaku>> {
-        val enabledProviders = getEnabledProviders()
-        if (enabledProviders.isEmpty()) {
+        val enabledEntries = getEnabledSourceEntries()
+        if (enabledEntries.isEmpty()) {
             logger?.log(
                 LogLevel.Warning,
                 TAG,
-                "无可用弹幕 provider。已注册 providers=${providers.map { it.id }}，" +
+                "无可用弹幕源。已注册 providers=${providers.map { it.id }}，" +
                     "可能原因：弹幕源未装配到 DI 或未在设置中启用。",
             )
-            return DomainResult.Failure(DomainError.ExternalFailure("No enabled danmaku providers"))
+            return DomainResult.Failure(DomainError.ExternalFailure("No enabled danmaku sources"))
         }
 
-        val (bestMatch, allFailed) = findBestMatch(enabledProviders, query)
-        if (bestMatch == null) {
-            if (allFailed) {
-                logger?.log(LogLevel.Warning, TAG, "所有 provider 搜索均失败，query=$query")
-                return DomainResult.Failure(DomainError.ExternalFailure("All providers failed to search"))
+        var attemptedCount = 0
+        var searchFailCount = 0
+        for (entry in enabledEntries) {
+            val provider = providers.find { it.id == entry.providerId } ?: continue
+            attemptedCount++
+            when (val result = provider.search(query, entry.address)) {
+                is DanmakuProviderResult.Success -> {
+                    if (result.data.isEmpty()) continue // 该源无匹配，继续下一个源
+                    val best = result.data.maxByOrNull { it.score } ?: continue
+                    return fetchFromProvider(provider, best.episodeId, entry.name)
+                }
+                is DanmakuProviderResult.Error -> {
+                    searchFailCount++
+                    logger?.log(
+                        LogLevel.Warning,
+                        TAG,
+                        "源=${entry.name}(${entry.providerId}) 搜索失败: ${result.message}",
+                        result.cause,
+                    )
+                }
             }
-            logger?.log(LogLevel.Info, TAG, "未匹配到弹幕集，query=$query")
-            return DomainResult.Success(emptyList())
         }
 
-        val merged = collectDanmaku(enabledProviders, bestMatch.episodeId)
-        val filtered = applyFilters(merged)
-        logger?.log(
-            LogLevel.Info,
-            TAG,
-            "弹幕加载成功: matched='${bestMatch.title}', 合并=${merged.size}, 过滤后=${filtered.size}",
-        )
-        return DomainResult.Success(filtered)
+        if (attemptedCount == 0) {
+            logger?.log(
+                LogLevel.Warning,
+                TAG,
+                "启用的源均无对应已注册 provider。entries=${enabledEntries.map { it.providerId }}",
+            )
+            return DomainResult.Failure(DomainError.ExternalFailure("No enabled danmaku sources"))
+        }
+        if (searchFailCount == attemptedCount) {
+            logger?.log(LogLevel.Warning, TAG, "所有源搜索均失败，query=$query")
+            return DomainResult.Failure(DomainError.ExternalFailure("All sources failed to search"))
+        }
+        logger?.log(LogLevel.Info, TAG, "所有源均未匹配到弹幕集，query=$query")
+        return DomainResult.Success(emptyList())
     }
 
+    /**
+     * 手动选集搜索：对所有启用源 fan-out search，保留每源各自结果和状态，返回按源分组的结果
+     * （驱动播放器内按源分 Tab 展示）。
+     */
+    override suspend fun search(query: DanmakuSearchQuery): DomainResult<List<DanmakuSourceSearchResult>> {
+        val enabledEntries = getEnabledSourceEntries()
+        if (enabledEntries.isEmpty()) {
+            return DomainResult.Failure(DomainError.ExternalFailure("No enabled danmaku sources"))
+        }
+
+        val results = mutableListOf<DanmakuSourceSearchResult>()
+        for (entry in enabledEntries) {
+            val provider = providers.find { it.id == entry.providerId } ?: continue
+            when (val result = provider.search(query, entry.address)) {
+                is DanmakuProviderResult.Success -> {
+                    val scored = result.data.map { it.copy(score = DanmakuMatcher.score(query, it)) }
+                        .sortedByDescending { it.score }
+                    results.add(
+                        DanmakuSourceSearchResult(
+                            providerId = entry.providerId,
+                            sourceName = entry.name,
+                            matches = scored,
+                            error = null,
+                        )
+                    )
+                }
+                is DanmakuProviderResult.Error -> {
+                    results.add(
+                        DanmakuSourceSearchResult(
+                            providerId = entry.providerId,
+                            sourceName = entry.name,
+                            matches = emptyList(),
+                            error = result.message,
+                        )
+                    )
+                    logger?.log(
+                        LogLevel.Warning,
+                        TAG,
+                        "源=${entry.name}(${entry.providerId}) 搜索失败: ${result.message}",
+                        result.cause,
+                    )
+                }
+            }
+        }
+        return DomainResult.Success(results)
+    }
+
+    /**
+     * 手动选集拉取：按 providerId 找对应 provider，调 fetch(episodeId)。
+     * episodeId 对 dandanplay-compatible 含 `address|realId` 编码，provider 内部解析定向。
+     */
     override suspend fun manualFetch(providerId: String, episodeId: String): DomainResult<List<Danmaku>> {
         val provider = providers.find { it.id == providerId }
             ?: return DomainResult.Failure(DomainError.NotFound("Provider '$providerId' not found"))
@@ -67,71 +142,35 @@ class RealDanmakuUseCase(
         }
     }
 
-    override suspend fun search(query: DanmakuSearchQuery): DomainResult<List<DanmakuMatch>> {
-        val enabledProviders = getEnabledProviders()
-        if (enabledProviders.isEmpty()) {
-            return DomainResult.Failure(DomainError.ExternalFailure("No enabled danmaku providers"))
-        }
-
-        val allMatches = mutableListOf<DanmakuMatch>()
-        for (provider in enabledProviders) {
-            when (val result = provider.search(query)) {
-                is DanmakuProviderResult.Success -> allMatches.addAll(result.data)
-                is DanmakuProviderResult.Error -> { /* skip failed provider */ }
-            }
-        }
-
-        val scored = allMatches
-            .map { match -> match.copy(score = DanmakuMatcher.score(query, match)) }
-            .sortedByDescending { it.score }
-
-        return DomainResult.Success(scored)
-    }
-
-    private suspend fun getEnabledProviders(): List<DanmakuProvider> {
-        return providers.filter { settingsRepository.isProviderEnabled(it.id) }
-    }
-
-    private data class MatchResult(val match: DanmakuMatch?, val allFailed: Boolean)
-
-    private suspend fun findBestMatch(
-        providers: List<DanmakuProvider>,
-        query: DanmakuSearchQuery,
-    ): MatchResult {
-        val allMatches = mutableListOf<DanmakuMatch>()
-        var failCount = 0
-        for (provider in providers) {
-            when (val result = provider.search(query)) {
-                is DanmakuProviderResult.Success -> allMatches.addAll(result.data)
-                is DanmakuProviderResult.Error -> {
-                    failCount++
-                    logger?.log(LogLevel.Warning, TAG, "provider=${provider.id} 搜索失败: ${result.message}", result.cause)
-                }
-            }
-        }
-        val best = allMatches
-            .map { match -> match.copy(score = DanmakuMatcher.score(query, match)) }
-            .maxByOrNull { it.score }
-        return MatchResult(match = best, allFailed = failCount == providers.size)
-    }
-
-    private suspend fun collectDanmaku(
-        providers: List<DanmakuProvider>,
+    private suspend fun fetchFromProvider(
+        provider: DanmakuProvider,
         episodeId: String,
-    ): List<Danmaku> {
-        val all = mutableListOf<Danmaku>()
-        for (provider in providers) {
-            when (val result = provider.fetch(episodeId)) {
-                is DanmakuProviderResult.Success -> all.addAll(result.data)
-                is DanmakuProviderResult.Error -> logger?.log(
+        sourceName: String,
+    ): DomainResult<List<Danmaku>> {
+        return when (val result = provider.fetch(episodeId)) {
+            is DanmakuProviderResult.Success -> {
+                val filtered = applyFilters(result.data)
+                logger?.log(
+                    LogLevel.Info,
+                    TAG,
+                    "弹幕加载成功: source='$sourceName', 合并=${result.data.size}, 过滤后=${filtered.size}",
+                )
+                DomainResult.Success(filtered)
+            }
+            is DanmakuProviderResult.Error -> {
+                logger?.log(
                     LogLevel.Warning,
                     TAG,
-                    "provider=${provider.id} 拉取弹幕失败(episodeId=$episodeId): ${result.message}",
+                    "源=$sourceName 拉取弹幕失败(episodeId=$episodeId): ${result.message}",
                     result.cause,
                 )
+                DomainResult.Failure(DomainError.ExternalFailure(result.message))
             }
         }
-        return all.sortedBy { it.playTimeMs }
+    }
+
+    private suspend fun getEnabledSourceEntries(): List<DanmakuSourceEntry> {
+        return settingsRepository.getSources().filter { it.enabled }
     }
 
     private suspend fun applyFilters(danmakuList: List<Danmaku>): List<Danmaku> {

@@ -37,6 +37,12 @@ fun SettingsScreen(
     onPreferredSubtitleLanguageSelected: (String?) -> Unit,
     onNavigateToDiagnostics: () -> Unit,
     onClearCache: () -> Unit,
+    onToggleDanmakuSource: (String, Boolean) -> Unit = { _, _ -> },
+    onDeleteDanmakuSource: (String) -> Unit = {},
+    onAddDanmakuSource: (name: String, address: String) -> Unit = { _, _ -> },
+    onAddBlocklistEntry: (String, Boolean) -> Unit = { _, _ -> },
+    onRemoveBlocklistEntry: (String) -> Unit = {},
+    onToggleBlocklistEntry: (String, Boolean) -> Unit = { _, _ -> },
 ) {
     val content = state as? SettingsUiState.Content ?: return
     var languageDialog by remember { mutableStateOf<LanguageDialogTarget?>(null) }
@@ -143,6 +149,20 @@ fun SettingsScreen(
                 )
             }
         }
+
+        HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp))
+
+        // 弹幕分区（v1.5 修订：仅源管理 + 关键词黑名单；凭证后续按需补充）
+        DanmakuSettingsSection(
+            sources = content.danmakuSources,
+            blocklist = content.danmakuBlocklist,
+            onToggleSource = onToggleDanmakuSource,
+            onDeleteSource = onDeleteDanmakuSource,
+            onAddSource = onAddDanmakuSource,
+            onAddBlocklistEntry = onAddBlocklistEntry,
+            onRemoveBlocklistEntry = onRemoveBlocklistEntry,
+            onToggleBlocklistEntry = onToggleBlocklistEntry,
+        )
     }
 
     if (showClearCacheDialog) {

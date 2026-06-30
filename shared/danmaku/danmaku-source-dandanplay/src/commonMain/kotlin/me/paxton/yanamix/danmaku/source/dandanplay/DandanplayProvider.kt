@@ -21,7 +21,8 @@ internal class DandanplayProvider(
         tagSyntaxSet = emptySet(),
     )
 
-    override suspend fun search(query: DanmakuSearchQuery): DanmakuProviderResult<List<DanmakuMatch>> {
+    override suspend fun search(query: DanmakuSearchQuery, address: String?): DanmakuProviderResult<List<DanmakuMatch>> {
+        // dandanplay 官方 provider 固定 baseUrl，忽略 address 参数。
         return when (val result = client.searchAnime(query.title)) {
             is DanmakuProviderResult.Error -> result
             is DanmakuProviderResult.Success -> {
@@ -37,6 +38,7 @@ internal class DandanplayProvider(
                             episodeId = episode.episodeId.toString(),
                             title = "${anime.animeTitle} - ${episode.episodeTitle}",
                             score = score,
+                            providerId = PROVIDER_ID,
                         )
                     }
                 }.sortedByDescending { it.score }

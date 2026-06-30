@@ -114,3 +114,4 @@ flowchart TD
 | 2026-06-17 | 移除服务器管理页独立测试连接职责描述，改为登录弹窗内校验连接、线路和账号结果 | 用户要求不再提供测试连接按钮，登录时直接判断并在添加服务器窗口内提示 |
 | 2026-06-21 | 登记 `PersonDetailsRoute(personRef)` 与 Details↔PersonDetails 跳转 | 新增演职人员详情页，见 ADR-0024 |
 | 2026-06-22 | 登记 `LibraryBrowseRoute(libraryId, libraryName)` 与 `MediaListRoute(serverId, libraryId, title, filter)` 及 Library→LibraryBrowse、LibraryBrowse→MediaList/Details、MediaList→Details 跳转 | 新增媒体库分类浏览页（全部/类型/文件夹三 tab）与媒体列表页；路由参数用 domain 引用（不传整个 model），见 ADR-0025 |
+| 2026-06-30 | 登记弹幕「手动选集」为播放器 overlay 内面板交互，不引入新 Screen/Route、不入导航栈 | 手动选集是 `PlayerScreen` 控制层弹幕面板内的搜索 + 结果列表 + 绑定操作，属播放器内交互（与音轨/字幕选择面板同级），非独立目的地；选择结果持久化到 `danmaku.binding.<serverId>.<mediaId>`，下次播放同一集直接使用。见弹幕 Stage Plan D6 |

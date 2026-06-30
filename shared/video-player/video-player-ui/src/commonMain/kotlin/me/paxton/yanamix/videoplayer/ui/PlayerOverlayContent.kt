@@ -27,6 +27,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.HighQuality
 import androidx.compose.material.icons.filled.Movie
+import androidx.compose.material.icons.automirrored.filled.Chat
 import androidx.compose.material.icons.filled.Fullscreen
 import androidx.compose.material.icons.filled.FullscreenExit
 import androidx.compose.material.icons.filled.Pause
@@ -116,6 +117,7 @@ private enum class PlayerOptionMenu {
     Video,
     Audio,
     Subtitle,
+    Danmaku,
 }
 
 /**
@@ -179,6 +181,7 @@ fun PlayerOverlayContent(
     showEpisodeNavigation: Boolean = false,
     onPlayPrevious: (() -> Unit)? = null,
     onPlayNext: (() -> Unit)? = null,
+    danmakuPanelContent: (@Composable () -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val strings = playerOverlayStrings()
@@ -361,6 +364,7 @@ fun PlayerOverlayContent(
                         play()
                     }
                 },
+                danmakuPanelContent = danmakuPanelContent,
                 strings = strings,
                 contentColor = Color.White,
                 errorColor = MaterialTheme.colorScheme.error,
@@ -411,6 +415,7 @@ internal fun PlayerOverlayControls(
     showEpisodeNavigation: Boolean = false,
     onPlayPrevious: (() -> Unit)? = null,
     onPlayNext: (() -> Unit)? = null,
+    danmakuPanelContent: (@Composable () -> Unit)? = null,
 ) {
     val inputProfile = LocalInputProfile.current
 
@@ -460,6 +465,7 @@ internal fun PlayerOverlayControls(
             showEpisodeNavigation = showEpisodeNavigation,
             onPlayPrevious = onPlayPrevious,
             onPlayNext = onPlayNext,
+            danmakuPanelContent = danmakuPanelContent,
         )
     }
 }
@@ -606,6 +612,7 @@ private fun PlayerControlRow(
     showEpisodeNavigation: Boolean = false,
     onPlayPrevious: (() -> Unit)? = null,
     onPlayNext: (() -> Unit)? = null,
+    danmakuPanelContent: (@Composable () -> Unit)? = null,
 ) {
     val arrangement = when (inputProfile) {
         InputProfile.Touch -> Arrangement.spacedBy(spacingS)
@@ -704,6 +711,15 @@ private fun PlayerControlRow(
                     onSubtitleSelected = onSubtitleSelected,
                     onExpandedChange = { expanded -> setExpandedMenu(PlayerOptionMenu.Subtitle, expanded) },
                     overlayViewportSize = overlayViewportSize,
+                )
+            }
+            if (danmakuPanelContent != null) {
+                DanmakuPanelButton(
+                    contentColor = contentColor,
+                    expanded = expandedMenu == PlayerOptionMenu.Danmaku,
+                    onExpandedChange = { expanded -> setExpandedMenu(PlayerOptionMenu.Danmaku, expanded) },
+                    overlayViewportSize = overlayViewportSize,
+                    panelContent = danmakuPanelContent,
                 )
             }
             if (onToggleStats != null) {
@@ -866,6 +882,33 @@ private fun SubtitleTrackMenu(
 }
 
 @Composable
+private fun DanmakuPanelButton(
+    contentColor: Color,
+    expanded: Boolean,
+    onExpandedChange: (Boolean) -> Unit,
+    overlayViewportSize: IntSize,
+    panelContent: @Composable () -> Unit,
+) {
+    Box {
+        PlayerIconButton(
+            icon = Icons.AutoMirrored.Filled.Chat,
+            label = localizedAppText(simplifiedChinese = "弹幕", english = "Danmaku"),
+            contentColor = contentColor,
+            onClick = { onExpandedChange(!expanded) },
+        )
+        PlayerOverlayDropdownMenu(
+            expanded = expanded,
+            onDismissRequest = { onExpandedChange(false) },
+            overlayViewportSize = overlayViewportSize,
+            modifier = Modifier.widthIn(min = PlayerMenuMinWidth, max = 360.dp),
+            useIntrinsicWidth = false,
+        ) {
+            panelContent()
+        }
+    }
+}
+
+@Composable
 private fun PlayerOptionIconMenu(
     icon: ImageVector,
     label: String,
@@ -902,6 +945,10 @@ private fun PlayerOverlayDropdownMenu(
     onDismissRequest: () -> Unit,
     overlayViewportSize: IntSize,
     modifier: Modifier = Modifier,
+    // 短菜单用 IntrinsicSize.Max 让列宽贴合最宽项；弹幕面板含 TabRow 等 SubcomposeLayout
+    // （不支持 intrinsic 测量），必须传 false 改用固定宽度，否则 IntrinsicSize.Max 查询子内容
+    // intrinsic 时崩溃。
+    useIntrinsicWidth: Boolean = true,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     if (!expanded) return
@@ -929,9 +976,13 @@ private fun PlayerOverlayDropdownMenu(
             tonalElevation = MenuDefaults.TonalElevation,
             shadowElevation = MenuDefaults.ShadowElevation,
         ) {
+            val widthModifier = if (useIntrinsicWidth) {
+                Modifier.width(IntrinsicSize.Max)
+            } else {
+                Modifier.fillMaxWidth()
+            }
             Column(
-                modifier = Modifier
-                    .width(IntrinsicSize.Max)
+                modifier = widthModifier
                     .then(
                         if (viewportHeightLimit != null) {
                             Modifier.heightIn(max = viewportHeightLimit)

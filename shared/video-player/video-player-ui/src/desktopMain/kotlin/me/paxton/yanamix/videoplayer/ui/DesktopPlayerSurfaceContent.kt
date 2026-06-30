@@ -64,6 +64,7 @@ internal actual fun PlatformPlayerSurfaceContent(
     onPlayPrevious: (() -> Unit)?,
     onPlayNext: (() -> Unit)?,
     danmakuContent: (@Composable () -> Unit)?,
+    danmakuPanelContent: (@Composable () -> Unit)?,
 ) {
     var ownerWindow by remember { mutableStateOf(findDesktopOwnerWindow()) }
     var contentBounds by remember { mutableStateOf(PlayerContentBounds(0, 0, 0, 0)) }
@@ -184,6 +185,7 @@ internal actual fun PlatformPlayerSurfaceContent(
                 onPlayPrevious = onPlayPrevious,
                 onPlayNext = onPlayNext,
                 danmakuContent = danmakuContent,
+                danmakuPanelContent = danmakuPanelContent,
                 overlayHandlesRef = overlayHandlesRef,
             )
         }

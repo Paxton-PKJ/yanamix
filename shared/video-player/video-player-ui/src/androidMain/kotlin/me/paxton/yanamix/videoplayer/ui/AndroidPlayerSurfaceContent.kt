@@ -58,6 +58,7 @@ internal actual fun PlatformPlayerSurfaceContent(
     onPlayPrevious: (() -> Unit)?,
     onPlayNext: (() -> Unit)?,
     danmakuContent: (@Composable () -> Unit)?,
+    danmakuPanelContent: (@Composable () -> Unit)?,
 ) {
     Box(
         modifier = Modifier
@@ -99,6 +100,7 @@ internal actual fun PlatformPlayerSurfaceContent(
             showEpisodeNavigation = showEpisodeNavigation,
             onPlayPrevious = onPlayPrevious,
             onPlayNext = onPlayNext,
+            danmakuPanelContent = danmakuPanelContent,
             modifier = Modifier.fillMaxSize(),
         )
     }

@@ -46,11 +46,24 @@ class RealDanmakuSettingsRepository(
     }
 
     override suspend fun getSources(): List<DanmakuSourceEntry> {
-        val raw = settingsStore.readString(KEY_SOURCES) ?: return emptyList()
-        return try {
-            json.decodeFromString<List<DanmakuSourceDto>>(raw).map { it.toDomain() }
-        } catch (_: Exception) {
+        val raw = settingsStore.readString(KEY_SOURCES)
+        val stored = if (raw != null) {
+            try {
+                json.decodeFromString<List<DanmakuSourceDto>>(raw).map { it.toDomain() }
+            } catch (_: Exception) {
+                emptyList()
+            }
+        } else {
             emptyList()
+        }
+        // 保证内置 dandanplay 条目存在（ADR-0032）：持久化列表无该条目时补一条并写回，
+        // 使 UI 和 UseCase 都拿到含内置源的完整有序列表，无需各自补。
+        return if (stored.none { it.providerId == BUILTIN_DANDANPLAY_PROVIDER_ID }) {
+            val withBuiltin = listOf(BUILTIN_DANDANPLAY_ENTRY) + stored
+            setSources(withBuiltin)
+            withBuiltin
+        } else {
+            stored
         }
     }
 
@@ -109,6 +122,15 @@ class RealDanmakuSettingsRepository(
         private const val KEY_SOURCES = "danmaku.sources"
         private const val KEY_BLOCKLIST = "danmaku.blocklist"
         private const val KEY_BINDING_PREFIX = "danmaku.binding."
+
+        // 内置弹弹play官方源条目（ADR-0032）：固定 providerId，无 address（用官方 baseUrl）。
+        const val BUILTIN_DANDANPLAY_PROVIDER_ID = "dandanplay"
+        private val BUILTIN_DANDANPLAY_ENTRY = DanmakuSourceEntry(
+            providerId = BUILTIN_DANDANPLAY_PROVIDER_ID,
+            name = "弹弹play",
+            enabled = true,
+            address = null,
+        )
     }
 }
 
@@ -133,6 +155,7 @@ private data class DanmakuSourceDto(
     @SerialName("providerId") val providerId: String,
     @SerialName("name") val name: String,
     @SerialName("enabled") val enabled: Boolean = true,
+    @SerialName("address") val address: String? = null,
 )
 
 @Serializable
@@ -176,12 +199,14 @@ private fun DanmakuSourceDto.toDomain() = DanmakuSourceEntry(
     providerId = providerId,
     name = name,
     enabled = enabled,
+    address = address,
 )
 
 private fun DanmakuSourceEntry.toDto() = DanmakuSourceDto(
     providerId = providerId,
     name = name,
     enabled = enabled,
+    address = address,
 )
 
 private fun BlocklistEntryDto.toDomain() = BlocklistEntry(

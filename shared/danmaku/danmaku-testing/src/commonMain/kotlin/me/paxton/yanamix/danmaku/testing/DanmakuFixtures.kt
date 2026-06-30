@@ -63,10 +63,12 @@ fun danmakuMatchFixture(
     episodeId: String = "episode-1",
     title: String = "Test Episode 01",
     score: Double = 0.85,
+    providerId: String = "fake-provider",
 ): DanmakuMatch = DanmakuMatch(
     episodeId = episodeId,
     title = title,
     score = score,
+    providerId = providerId,
 )
 
 fun danmakuSearchQueryFixture(

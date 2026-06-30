@@ -1,4 +1,4 @@
-# Yanamix 弹幕系统开发计划
+# Yanamix 弹幕系统,发计划,//
 
 本文基于 `docs/research/danmaku-engine-integration.md`（v2.0 独立调研）、`docs/01-initial-project-structure.md`、`docs/02-development-order.md`、ADR-0011、ADR-0013、ADR-0018、ADR-0022 与 ADR-0027，指导 Yanamix 弹幕系统的开发。
 
@@ -176,7 +176,9 @@ shared:danmaku:danmaku-source-dandanplay
   - 实现 `DanmakuProvider` 接口
 - [x] `shared/data` 新增：
   - `DanmakuUseCase`：
-    - `resolve(mediaRef)` → 取 MediaDetail/EpisodeSummary → 构造 DanmakuSearchQuery → fan-out search → 自动选最佳 → fetch → 多源合并 → 关键词过滤
+    - `resolve(query)` → 按源管理列表顺序 fan-out search → 算法 B（第一个有匹配的源胜出，同源内取最高分）→ 只从该源 fetch → 关键词过滤（ADR-0032 v1.8 修订：不再「多源合并」，每次仅一个源生效）
+    - `search(query)` → 对所有启用源 fan-out search → 返回按源分组的 `List<DanmakuSourceSearchResult>`（每源带 matches + error，驱动手动选集分 Tab）
+    - `manualFetch(providerId, episodeId)` → 按 providerId 路由 fetch
     - 失败源显式标记，不拖累其他
     - 手动选集兜底接口
   - `DanmakuSettingsRepository`（仿 `RealTrackSelectionRepository`）：
@@ -279,56 +281,64 @@ shared:danmaku:danmaku-source-dandanplay
 
 ### D5：设置 UI
 
-**目标**：设置页弹幕分区，供用户管理弹幕源和渲染参数。
+> v1.5 修订：设置页弹幕分区职责收窄为「源管理 + 凭证 + 关键词黑名单」三项低频全局配置；弹幕总开关、样式参数（透明度/字号/速度/显示区域占比）、类型开关（滚动/顶部/底部/彩色）、时间轴偏移等高频渲染参数全部移至 D6 播放器内控制面板。原因：渲染参数属于播放时即时调节项，放在播放器内更符合使用场景；设置页只保留低频、与具体播放会话无关的全局配置，职责更清晰，也消除 D5/D6 原本对「弹幕总开关」「临时启停源」的职责重叠。
+>
+> v1.8 修订（ADR-0032）：源管理改为「内置 `dandanplay` 源（只做开关，不可删/不可编辑地址）+ 用户添加 `dandanplay-compatible` 自部署源（名称 + 地址，可删/可开关）」。添加弹幕源对话框只对 `dandanplay-compatible` 生效，收名称 + 地址。弹弹play 凭证配置（AppId/AppSecret）暂不暴露 UI，后续按需补充。
+
+**目标**：设置页弹幕分区，供用户管理弹幕源、源凭证与关键词黑名单（低频全局配置）。
 
 任务：
 
-- [ ] 设置页「弹幕」分区：
-  - 弹幕总开关
-  - 弹幕源列表（启停 Switch + 删除 + 添加按钮）
-  - 添加弹幕源对话框（仿 `ServerManagement` 登录弹窗：名称 + 地址 + 凭证）
-  - 样式设置：透明度、字号、速度、显示区域占比
-  - 类型开关：滚动/顶部/底部弹幕开关、彩色弹幕开关
-  - 时间轴偏移（全局）：滑块或输入框
+- [x] 设置页「弹幕」分区：
+  - 弹幕源列表（启停 Switch + 删除 + 添加按钮）；内置 `dandanplay` 源不可删除，用户添加的 `dandanplay-compatible` 源可删除
+  - 添加弹幕源对话框（名称 + 地址，固定添加 `dandanplay-compatible` 类型，兼容弹弹play协议的自部署源如 danmu_api）
   - 关键词黑名单管理：列表 + 添加/删除/启停 + 正则开关
-- [ ] 所有新增文案通过 `localizedAppText(simplifiedChinese=..., english=...)` 国际化
-- [ ] 设置变更即时持久化到 `DanmakuSettingsRepository`
+- [x] 所有新增文案通过 `localizedAppText(simplifiedChinese=..., english=...)` 国际化
+- [x] 设置变更即时持久化到 `DanmakuSettingsRepository`
 
 完成标准：
 
-- 设置页弹幕分区可增删源、调整所有参数
-- 修改即时生效（播放中改透明度/字号等实时反映）
+- 设置页弹幕分区可增删自部署源、开关内置/用户源、管理关键词黑名单
+- 修改即时持久化
 - 中英文文案均可用
 
 ---
 
 ### D6：播放内控制 + 手动选集
 
-**目标**：播放控制层内弹幕面板，以及匹配失败时的手动选集兜底。
+> v1.5 修订：本阶段承接原 D5 移出的全部高频渲染参数——弹幕总开关、样式设置（透明度/字号/速度/显示区域占比）、类型开关（滚动/顶部/底部/彩色）、时间轴偏移。原因见 D5 v1.5 修订说明。
+>
+> v1.6 修订：澄清「源启停」职责——D5 设置页与 D6 播放器面板的源启停**共用同一份持久化 `danmaku.sources`**，不引入会话级临时覆盖状态。D5 定位为「源生命周期管理（增删 + 凭证 + 全局启停）」，D6 定位为「播放时快捷操作（启停同一份数据 + 重新匹配 + 手动选集 + 渲染参数）」。原 v1.5「消除临时启停源职责重叠」指消除重复的临时覆盖语义，而非禁止两入口共用持久化数据。
+
+**目标**：播放控制层内弹幕面板，承载全部高频渲染参数即时调节，以及匹配失败时的手动选集兜底。
 
 任务：
 
-- [ ] 播放控制层弹幕面板（非侧边栏，遵 ADR-0022）：
+- [x] 播放控制层弹幕面板（非侧边栏，遵 ADR-0022）：
   - 弹幕总开关（即时切换）
-  - 显示区域 / 透明度 / 速度 / 字号快捷调节
-  - 临时启停某个源
+  - 样式设置：透明度、字号、速度、显示区域占比（即时调节）
+  - 类型开关：滚动/顶部/底部弹幕开关、彩色弹幕开关
+  - 时间轴偏移（全局）：滑块或输入框
+  - 源启停（与 D5 设置页共用同一份持久化 `danmaku.sources`，即时生效并持久化）
   - 当前集「重新匹配」按钮
   - 「手动选集」入口
-- [ ] 手动选集 UI：
+- [x] 手动选集 UI（ADR-0032 v1.8 修订：按源分 Tab）：
   - 搜索框（输入番名关键词）
-  - 搜索结果列表（番名 + 集数）
-  - 选中后 fetch 弹幕并 repopulate
-  - 选择结果持久化到 `danmaku.binding`
-- [ ] 导航契约：手动选集登记到 `docs/architecture/01-navigation-map.md`
-- [ ] 表情/富文本渲染：
-  - `DanmakuSpan.Emoji` → Coil3 异步加载图片 + `inlineContent` 渲染
-  - unicode emoji 直绘
+  - 搜索结果按弹幕源分 Tab 展示（每源一个 Tab，含成功结果/失败错误/无结果三种状态）
+  - 选中后按该条结果的 `providerId` 路由 `manualFetch` 并 repopulate
+  - 选择结果持久化到 `danmaku.binding`（编码 `providerId|episodeId`，下次播放同一集直接使用）
+- [x] 导航契约：手动选集登记到 `docs/architecture/01-navigation-map.md`
+- [x] 表情/富文本渲染：
+  - DanmakuHost 消费 `richContent`：`DanmakuSpan.Text` / `DanmakuSpan.StyledRun` 走文本直绘（含 Unicode emoji 字符自然渲染）
+  - `DanmakuSpan.Emoji` 图片渲染（Coil3 异步加载）暂不实现——当前唯一 provider 弹弹play 不产生有意义的 emoji 图片 id，无图片 URL 映射源，记为弹幕 D7 follow-up
+- [x] 播放器内调节的渲染参数即时持久化到 `DanmakuSettingsRepository`（与设置页共用同一份配置，跨会话生效）
 
 完成标准：
 
-- 播放中可快捷开关/调节弹幕
+- 播放中可快捷开关弹幕、调节全部渲染参数（透明度/字号/速度/显示区域/类型开关/时间轴偏移）
+- 渲染参数修改即时生效并持久化，下次播放沿用
 - 自动匹配失败时可手动搜索并绑定弹幕集
-- 表情弹幕正确渲染
+- 富文本/Unicode emoji 文本弹幕正确渲染（`DanmakuSpan.Emoji` 图片渲染见 D7 follow-up）
 - 手动选集结果持久化，下次播放同一集直接使用
 
 ---
@@ -379,3 +389,7 @@ shared:danmaku:danmaku-source-dandanplay
 | 2026-06-29 | v1.2 | D3 标记完成 | Compose 渲染引擎实现完毕：DanmakuHostState 帧插值 + TrackAllocator 轨道分配 + DanmakuHost Canvas 渲染 + 18 项单测全通过 |
 | 2026-06-30 | v1.3 | D4 接线代码完成 | PlayerDanmakuEffect 编排弹幕生命周期；PlayerRoute/App.kt 注入 DanmakuUseCase + SettingsRepository；SpeedChanged 事件已存在无需新增；danmakuContent 插槽全链路就绪；联调验证待真机确认 |
 | 2026-06-30 | v1.4 | 修复 D2 弹幕 provider DI 装配遗漏 + 全链路日志 | `DandanplayProvider` 未注册到 Koin（`danmaku-source-dandanplay` 无 Koin module、`app-shell` 未依赖该模块），导致 `getAll<DanmakuProvider>()` 返回空、弹幕无法加载且错误被静默吞掉（用户无法区分源请求 / overlay 加载问题）。新增 `dandanplayModule` 并在 `app-shell` 装配；`DandanplayClient`/`RealDanmakuUseCase`/`PlayerDanmakuEffect` 接入 `AppLogger` 暴露真实错误原因 |
+| 2026-06-30 | v1.5 | 调整 D5/D6 弹幕设置职责划分 | 用户要求设置页只保留弹幕源列表、弹幕源登录、关键词黑名单三项低频全局配置；弹幕总开关、样式参数（透明度/字号/速度/显示区域占比）、类型开关（滚动/顶部/底部/彩色）、时间轴偏移等高频渲染参数全部移至 D6 播放器内控制面板。消除 D5/D6 原本对「弹幕总开关」「临时启停源」的职责重叠 |
+| 2026-06-30 | v1.6 | 澄清 D6「源启停」与表情渲染范围 | ①澄清 D5/D6 源启停共用同一份持久化 `danmaku.sources`，不引入会话临时覆盖状态；②表情渲染当前仅做 Unicode 文本直绘，`DanmakuSpan.Emoji` 图片渲染因弹弹play 无 emoji 图片源记为 D7 follow-up |
+| 2026-06-30 | v1.7 | D5、D6 标记完成 | D5：设置页弹幕分区（源列表 + 弹弹play 凭证对话框 + 关键词黑名单），StateHolder 注入 `DanmakuSettingsRepository` + `TokenStore`，凭证写入 `dandanplay.appId`/`dandanplay.appSecret`。D6：播放器控制层弹幕面板（总开关 + 样式滑块 + 类型开关 + 时间轴偏移 + 源启停 + 重新匹配 + 手动选集），通过 `danmakuPanelContent` slot 注入 `PlayerOverlayContent`（遵 ADR-0031 弹幕 UI 不入 video-player-ui 内部、经 slot 传入）；`PlayerDanmakuEffect` 重构为 `rememberPlayerDanmakuController`，接入配置即时下发 + 持久化、手动选集 search/fetch/绑定、手动绑定优先加载；DanmakuHost 消费 `richContent`（Text/StyledRun 直绘，Emoji 图片记 D7）；导航地图登记手动选集为播放器内面板交互。全量编译通过（desktop + Android） |
+| 2026-06-30 | v1.8 | 新增 dandanplay-compatible provider + 多源单选策略 + 接口演进（中变更） | 见 ADR-0032。①新增 `danmaku-source-dandanplay-compatible` 模块（兼容弹弹play协议、无需签名、baseUrl 可配，支持 danmu_api 等自部署源）；②`DanmakuSourceEntry` 加 `address`；③`DanmakuMatch` 加 `providerId`；④`DanmakuProvider.search` 加可选 `address` 参数；⑤`DanmakuUseCase.search` 返回按源分组的 `List<DanmakuSourceSearchResult>`；⑥`resolve` 改算法 B（按源顺序单源 fetch，不再多源合并）；⑦`getSources` 保证内置 dandanplay 条目存在；⑧D5 添加源对话框改为收名称+地址（固定 dandanplay-compatible）；⑨D6 手动选集改按源分 Tab；⑩手动绑定编码 `providerId\|episodeId`。实测验证跨源 episodeId 不兼容。全量编译通过（desktop + Android），弹幕测试全通过 |

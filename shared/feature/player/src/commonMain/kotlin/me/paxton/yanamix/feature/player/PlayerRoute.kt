@@ -145,10 +145,11 @@ fun PlayerRoute(
         }
     }
 
-    val danmakuContent = if (player != null) {
-        PlayerDanmakuEffect(
+    val danmakuController = if (player != null) {
+        rememberPlayerDanmakuController(
             player = player!!,
             media = media,
+            mediaRef = mediaRef,
             danmakuUseCase = danmakuUseCase,
             settingsRepository = danmakuSettingsRepository,
             logger = appLogger,
@@ -173,7 +174,8 @@ fun PlayerRoute(
                 onPlayEpisode = onPlayEpisode?.let { play ->
                     { episodeId -> play(MediaRef(mediaRef.serverId, MediaId(episodeId))) }
                 },
-                danmakuContent = danmakuContent,
+                danmakuContent = danmakuController?.danmakuContent,
+                danmakuPanelContent = danmakuController?.panelContent,
             )
         }
         else -> LoadingState(message = "正在准备播放…")

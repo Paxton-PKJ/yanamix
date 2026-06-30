@@ -107,7 +107,7 @@ class DanmakuMatcherTest {
     @Test
     fun score_usesOnlyTitleSimilarity() {
         val query = DanmakuSearchQuery(title = "Test Title")
-        val match = DanmakuMatch(episodeId = "ep-1", title = "Test Title", score = 0.0)
+        val match = DanmakuMatch(episodeId = "ep-1", title = "Test Title", score = 0.0, providerId = "test")
         val result = DanmakuMatcher.score(query, match)
         assertEquals(1.0, result)
     }

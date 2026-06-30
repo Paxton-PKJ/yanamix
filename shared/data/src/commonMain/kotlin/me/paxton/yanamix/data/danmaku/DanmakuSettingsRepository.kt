@@ -26,6 +26,7 @@ data class DanmakuSourceEntry(
     val providerId: String,
     val name: String,
     val enabled: Boolean = true,
+    val address: String? = null,
 )
 
 data class BlocklistEntry(

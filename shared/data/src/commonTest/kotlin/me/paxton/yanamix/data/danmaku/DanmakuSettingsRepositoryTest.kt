@@ -97,9 +97,11 @@ class DanmakuSettingsRepositoryTest {
     }
 
     @Test
-    fun sources_defaultAllEnabled() = runTest {
+    fun sources_ensuresBuiltinDandanplay() = runTest {
         val repo = createRepository()
-        assertTrue(repo.isProviderEnabled("any-provider"))
+        val sources = repo.getSources()
+        // 内置 dandanplay 条目始终存在（ADR-0032）。
+        assertTrue(sources.any { it.providerId == "dandanplay" })
     }
 
     @Test
@@ -107,13 +109,13 @@ class DanmakuSettingsRepositoryTest {
         val repo = createRepository()
         repo.setSources(
             listOf(
-                DanmakuSourceEntry(providerId = "dandanplay", name = "弹弹play", enabled = true),
-                DanmakuSourceEntry(providerId = "bilibili", name = "Bilibili", enabled = false),
+                DanmakuSourceEntry(providerId = "dandanplay", name = "弹弹play", enabled = false),
+                DanmakuSourceEntry(providerId = "dandanplay-compatible", name = "我的源", enabled = true, address = "https://x.com"),
             )
         )
 
-        assertEquals(true, repo.isProviderEnabled("dandanplay"))
-        assertEquals(false, repo.isProviderEnabled("bilibili"))
+        assertEquals(false, repo.isProviderEnabled("dandanplay"))
+        assertEquals(true, repo.isProviderEnabled("dandanplay-compatible"))
     }
 
     @Test

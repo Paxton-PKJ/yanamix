@@ -49,7 +49,8 @@
 
 ## 弹幕
 
-- [ ] 在弹幕 D5 补充：实现弹幕源凭证配置 UI，让用户能在设置中填入弹弹play AppId/AppSecret 并持久化到 `TokenStore`。原因：D2 已让 `DandanplayProvider` 进入 DI 并接入 `AppLogger`，但 D5 设置 UI 尚未完成，用户目前没有 UI 入口配置弹弹play 凭证；凭证为空时弹弹play API 会拒绝搜索/拉取弹幕（日志会暴露「AppId 未配置」警告，但用户无填写入口）。
+- [x] 在弹幕 D5 补充：实现弹幕源凭证配置 UI，让用户能在设置中填入弹弹play AppId/AppSecret 并持久化到 `TokenStore`。原因：D2 已让 `DandanplayProvider` 进入 DI 并接入 `AppLogger`，但 D5 设置 UI 尚未完成，用户目前没有 UI 入口配置弹弹play 凭证；凭证为空时弹弹play API 会拒绝搜索/拉取弹幕（日志会暴露「AppId 未配置」警告，但用户无填写入口）。完成：D5 设置页「弹幕」分区已实现弹幕源登录对话框，AppId/AppSecret 写入 `TokenStore`（key `dandanplay.appId` / `dandanplay.appSecret`）。
+- [ ] 在弹幕 D7 补充：实现 `DanmakuSpan.Emoji` 图片渲染（Coil3 异步加载 + `inlineContent` / `drawImage`）。原因：D6 已让 DanmakuHost 消费 `richContent` 并支持 Unicode emoji 文本直绘，但 `DanmakuSpan.Emoji` 的图片 id 当前无 URL 映射源——唯一 provider 弹弹play 不产生有意义的 emoji 图片 id；待接入含表情图片集的源（如 B 站）时再补 emoji id→图片 URL 映射与异步图片渲染。
 
 ## 待分配阶段
 

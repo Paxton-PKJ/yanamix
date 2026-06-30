@@ -17,6 +17,7 @@ import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.sp
 import me.paxton.yanamix.danmaku.api.DanmakuLocation
+import me.paxton.yanamix.danmaku.api.DanmakuSpan
 
 @Composable
 fun DanmakuHost(
@@ -79,6 +80,18 @@ private fun DrawScope.drawDanmaku(state: DanmakuHostState, textMeasurer: TextMea
         if (x > hostWidth || x + active.textWidth < 0) continue
         if (y < 0 || y > displayHeight) continue
 
+        // 消费 richContent：Text / StyledRun 拼接直绘（Unicode emoji 字符自然渲染）；
+        // DanmakuSpan.Emoji 图片渲染暂未实现（无 emoji 图片源，见弹幕 D7 follow-up），其 id 不计入文本。
+        val displayText = danmaku.richContent.takeIf { it.isNotEmpty() }
+            ?.joinToString(separator = "") { span ->
+                when (span) {
+                    is DanmakuSpan.Text -> span.content
+                    is DanmakuSpan.StyledRun -> span.content
+                    is DanmakuSpan.Emoji -> ""
+                }
+            }
+            ?: danmaku.text
+
         val textColor = if (config.enableColor) {
             Color(danmaku.color or 0xFF000000.toInt())
         } else {
@@ -97,7 +110,7 @@ private fun DrawScope.drawDanmaku(state: DanmakuHostState, textMeasurer: TextMea
 
         drawText(
             textMeasurer = textMeasurer,
-            text = danmaku.text,
+            text = displayText,
             style = style,
             topLeft = Offset(x, y),
         )

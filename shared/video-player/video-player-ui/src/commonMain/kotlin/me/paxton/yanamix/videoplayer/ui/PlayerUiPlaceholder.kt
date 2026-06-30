@@ -63,6 +63,7 @@ internal expect fun PlatformPlayerSurfaceContent(
     onPlayPrevious: (() -> Unit)?,
     onPlayNext: (() -> Unit)?,
     danmakuContent: (@Composable () -> Unit)?,
+    danmakuPanelContent: (@Composable () -> Unit)?,
 )
 
 @Composable
@@ -79,6 +80,7 @@ fun VideoPlayerUi(
     loadingOverride: Boolean = false,
     onPlayEpisode: ((String) -> Unit)? = null,
     danmakuContent: (@Composable () -> Unit)? = null,
+    danmakuPanelContent: (@Composable () -> Unit)? = null,
 ) {
     val playerState by player.state.collectAsState()
     val coroutineScope = rememberCoroutineScope()
@@ -222,6 +224,7 @@ fun VideoPlayerUi(
                     onPlayEpisode?.let { play -> { play(next.id) } }
                 },
                 danmakuContent = danmakuContent,
+                danmakuPanelContent = danmakuPanelContent,
             )
         }
     }
