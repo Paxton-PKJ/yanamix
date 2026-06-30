@@ -9,6 +9,9 @@ import me.paxton.yanamix.domain.icon.ServerCustomIcon
 import me.paxton.yanamix.domain.id.ServerId
 import me.paxton.yanamix.domain.server.ServerProfile
 import me.paxton.yanamix.domain.server.ServerType
+import me.paxton.yanamix.ui.foundation.component.ServerCardIconSource
+import me.paxton.yanamix.ui.foundation.component.ServerDefaultIconKind
+import me.paxton.yanamix.ui.foundation.component.serverCardIconSource
 
 class ServerManagementDefaultIconTest {
     @Test

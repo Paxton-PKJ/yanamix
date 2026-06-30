@@ -2745,6 +2745,7 @@ $env:PATH = "${env:JAVA_HOME}\bin;$env:PATH"
 
 | Date | Version | Change | Reason |
 |---|---|---|---|
+| 2026-06-30 | v1.95 | 媒体库页左上角新增固定悬浮服务器标识（实色 surface 胶囊，显示当前服务器名称与 logo），不随滚动；提取公共 ServerLogo 组件到 ui-foundation 供 server-management 与 library 共用，并暴露 PortraitNavigationActionSize 常量供内容页避让竖屏悬浮按钮 | 用户要求媒体库页面左上角显示当前内容所属的服务器名称与 logo；该变更只在 Library 页面新增固定 UI 标识与公共组件提取，不新增 route、不改变导航流程、不改变数据流契约 |
 | 2026-06-28 | v1.94 | 媒体库顶部推荐页图片加载改为当前显示页优先，当前页主视觉图成功后按推荐顺序逐页预加载后续页面；相邻拖拽层未放开前不抢先请求图片 | 用户要求推荐页面优先加载当前显示内容，当前页面加载完成时自动顺序加载后续推荐页面内容 |
 | 2026-06-27 | v1.93 | 修订媒体库分类内容行与搜索结果年份字段策略：Browse/Search 请求 `PremiereDate,EndDate`，开始年份按 `ProductionYear ?: PremiereDate.year` 映射，Latest/Resume 不为该副标题规则请求日期字段；搜索媒体副标题显示年份跨度 | 用户反馈部分媒体卡片缺年份、部分跨度不正确，并要求推荐轮播/继续观看不请求年份日期信息、搜索结果也显示年份跨度；见 ADR-0028、ADR-0029 |
 | 2026-06-27 | v1.92 | 修订媒体库分类内容行 Series 卡片年份规则：缺少 `EndDate` 时显示 `开始年份-至今`，并同步 ADR-0029 与 Emby 协议文档 | 用户确认 Series 结束年份仍使用 `EndDate`，但 `EndDate` 不存在时应填充“至今” |

@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.calculateEndPadding
 import androidx.compose.foundation.layout.calculateStartPadding
 import androidx.compose.foundation.layout.fillMaxSize
@@ -67,7 +68,9 @@ import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.zIndex
 import kotlin.math.roundToInt
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -77,11 +80,14 @@ import me.paxton.yanamix.domain.media.LibrarySummary
 import me.paxton.yanamix.domain.media.MediaImageKind
 import me.paxton.yanamix.domain.media.MediaItem
 import me.paxton.yanamix.domain.media.MediaType
+import me.paxton.yanamix.domain.server.ServerProfile
 import me.paxton.yanamix.domain.settings.AppDisplayLanguage
 import me.paxton.yanamix.domain.settings.AppLanguageSettings
 import me.paxton.yanamix.ui.foundation.component.MediaPoster
 import me.paxton.yanamix.ui.foundation.component.SectionHeader
+import me.paxton.yanamix.ui.foundation.component.ServerLogo
 import me.paxton.yanamix.ui.foundation.component.YanamixActionSurface
+import me.paxton.yanamix.ui.foundation.component.serverCardIconSource
 import me.paxton.yanamix.ui.foundation.component.YanamixIconButton
 import me.paxton.yanamix.ui.foundation.component.YanamixMediaRail
 import me.paxton.yanamix.ui.foundation.image.AsyncMediaImage
@@ -98,6 +104,9 @@ import me.paxton.yanamix.ui.foundation.theme.spacingXS
 @Composable
 fun LibraryScreen(
     state: LibraryUiState,
+    server: ServerProfile,
+    topStartInset: Dp = 0.dp,
+    topAnchor: Dp = 0.dp,
     onRetry: () -> Unit,
     onMediaClick: (MediaRef) -> Unit,
     onWatchHistoryClick: (MediaRef, MediaRef?) -> Unit,
@@ -112,6 +121,9 @@ fun LibraryScreen(
             latestItems = state.latestItems,
             watchHistoryItems = state.watchHistoryItems,
             sections = state.sections,
+            server = server,
+            topStartInset = topStartInset,
+            topAnchor = topAnchor,
             onMediaClick = onMediaClick,
             onWatchHistoryClick = onWatchHistoryClick,
             onLibraryClick = onLibraryClick,
@@ -125,6 +137,9 @@ private fun LibraryContent(
     latestItems: List<MediaItem>,
     watchHistoryItems: List<MediaItem>,
     sections: List<LibrarySection>,
+    server: ServerProfile,
+    topStartInset: Dp,
+    topAnchor: Dp,
     onMediaClick: (MediaRef) -> Unit,
     onWatchHistoryClick: (MediaRef, MediaRef?) -> Unit,
     onLibraryClick: (LibrarySummary) -> Unit,
@@ -136,12 +151,31 @@ private fun LibraryContent(
     val startInset = contentPadding.calculateStartPadding(layoutDirection)
     val endInset = contentPadding.calculateEndPadding(layoutDirection)
     val bottomInset = contentPadding.calculateBottomPadding()
+    val topInset = contentPadding.calculateTopPadding()
 
     // BoxWithConstraints outside LazyColumn to get the real viewport height
     // (inside a lazy item, maxHeight is unbounded).
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         // Pager occupies 45% of the available content-area height.
         val pagerHeight = maxHeight * 0.45f
+
+        // 服务器标识：固定悬浮在内容区左上角，不随 LazyColumn 滑动。
+        // 横向先避让左上角导航/返回按钮（topStartInset），再保留与侧边栏/内容边的间距。
+        // 纵向：竖屏（topAnchor > 0）时把 badge 顶部对齐到悬浮按钮顶部，使两者同处一行；
+        // 横屏顶层无悬浮按钮，取 topInset + spacingS 避开标题栏。
+        val isPortraitWithNavButton = topAnchor > 0.dp
+        val badgeTopPadding = if (isPortraitWithNavButton) {
+            topAnchor
+        } else {
+            topInset + spacingS
+        }
+        ServerBadge(
+            server = server,
+            modifier = Modifier
+                .align(Alignment.TopStart)
+                .padding(start = topStartInset + spacingS, top = badgeTopPadding)
+                .zIndex(1f),
+        )
 
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
@@ -233,6 +267,37 @@ private fun LibraryContent(
             }
         }
     }
+    }
+}
+
+@Composable
+private fun ServerBadge(
+    server: ServerProfile,
+    modifier: Modifier = Modifier,
+) {
+    val iconSource = serverCardIconSource(server)
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = modifier
+            .widthIn(max = 280.dp)
+            .clip(CircleShape)
+            .background(MaterialTheme.colorScheme.surface)
+            .padding(horizontal = spacingM, vertical = spacingS),
+    ) {
+        if (iconSource != null) {
+            ServerLogo(
+                icon = iconSource,
+                modifier = Modifier.size(32.dp),
+            )
+            Spacer(modifier = Modifier.width(spacingS))
+        }
+        Text(
+            text = server.name,
+            style = MaterialTheme.typography.titleSmall,
+            color = MaterialTheme.colorScheme.onSurface,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
     }
 }
 

@@ -97,7 +97,9 @@ private val SideNavigationCollapsedWidth = 80.dp
 private val SideNavigationItemHeight = 56.dp
 private val SideNavigationIconSlotSize = SideNavigationItemHeight
 private val SideNavigationIconBoxSize = 24.dp
-private val PortraitNavigationActionSize = 48.dp
+// 竖屏左上角悬浮导航 / 返回按钮的边长。作为公共常量暴露，供页面内容计算
+// 左上角避让偏移（如媒体库页服务器标识紧贴按钮右侧）。
+val PortraitNavigationActionSize = 48.dp
 private val NavigationContentCornerRadius = 24.dp
 
 // 竖屏侧边栏展开时，非侧边栏区域的浅灰色遮罩。用半透明黑表达浅灰，

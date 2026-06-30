@@ -2,8 +2,11 @@ package me.paxton.yanamix.appshell
 
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material.icons.Icons
@@ -85,11 +88,13 @@ import me.paxton.yanamix.ui.foundation.component.YanamixNavigationItem
 import me.paxton.yanamix.ui.foundation.component.YanamixNavigationLayout
 import me.paxton.yanamix.ui.foundation.component.YanamixNavigationPlacement
 import me.paxton.yanamix.ui.foundation.component.YanamixNavigationScaffold
+import me.paxton.yanamix.ui.foundation.component.PortraitNavigationActionSize
 import me.paxton.yanamix.ui.foundation.image.FailedImageRegistry
 import me.paxton.yanamix.ui.foundation.image.LocalFailedImageRegistry
 import me.paxton.yanamix.ui.foundation.image.LocalImageLoader
 import me.paxton.yanamix.ui.foundation.state.EmptyState
 import me.paxton.yanamix.ui.foundation.theme.YanamixTheme
+import me.paxton.yanamix.ui.foundation.theme.spacingS
 import me.paxton.yanamix.videoplayer.api.MediaPlayerFactory
 import me.paxton.yanamix.videoplayer.backend.fake.FakeMediaPlayerFactory
 import org.koin.compose.KoinApplication
@@ -361,6 +366,20 @@ private fun AppShell(
         orientationUi = orientationUi,
         adaptiveLayoutSize = adaptiveLayoutSize,
     )
+    // 竖屏左上角有悬浮导航按钮时，媒体库页服务器标识需紧贴按钮右侧；横屏顶层 Library
+    // 无悬浮按钮，贴左上角即可。该值作为内容左上避让偏移传入 LibraryRoute。
+    val libraryTopStartInset = if (navigationLayout == YanamixNavigationLayout.Bottom) {
+        spacingS + PortraitNavigationActionSize + spacingS
+    } else {
+        0.dp
+    }
+    // 竖屏悬浮导航按钮顶部相对内容区原点的偏移：statusBar + spacingS（无状态栏时为 spacingS）。
+    // 用于把媒体库页服务器标识的顶部对齐到按钮顶部，使两者视觉同行。
+    val libraryNavButtonTopAnchor = if (navigationLayout == YanamixNavigationLayout.Bottom) {
+        WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + spacingS
+    } else {
+        0.dp
+    }
     val strings = appShellStrings()
     val backLabel = currentRoute.backLabel(strings)
 
@@ -417,6 +436,9 @@ private fun AppShell(
                         if (server != null && libraryHolder != null) {
                             LibraryRoute(
                                 holder = libraryHolder,
+                                server = server,
+                                topStartInset = libraryTopStartInset,
+                                topAnchor = libraryNavButtonTopAnchor,
                                 onMediaClick = { ref -> nav.navigateTo(AppRoute.Details(ref)) },
                                 onWatchHistoryClick = { detailsRef, playbackTargetRef ->
                                     nav.navigateTo(AppRoute.Details(detailsRef, playbackTargetRef))
