@@ -47,6 +47,10 @@
 
 ## Stage 10
 
+## 弹幕
+
+- [ ] 在弹幕 D5 补充：实现弹幕源凭证配置 UI，让用户能在设置中填入弹弹play AppId/AppSecret 并持久化到 `TokenStore`。原因：D2 已让 `DandanplayProvider` 进入 DI 并接入 `AppLogger`，但 D5 设置 UI 尚未完成，用户目前没有 UI 入口配置弹弹play 凭证；凭证为空时弹弹play API 会拒绝搜索/拉取弹幕（日志会暴露「AppId 未配置」警告，但用户无填写入口）。
+
 ## 待分配阶段
 
 - [ ] 在待分配阶段补充：恢复 Linux libmpv native runtime sourcing、surface binding 决策、packaging 与真实播放验证。原因：Stage 6 当前按 ADR-0018 暂不提供 Linux runtime，也不做 Linux 测试，但 Linux 仍是长期目标平台。

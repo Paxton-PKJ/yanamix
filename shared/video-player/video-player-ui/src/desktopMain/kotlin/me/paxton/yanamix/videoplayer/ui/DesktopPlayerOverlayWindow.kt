@@ -111,6 +111,7 @@ internal fun DesktopPlayerOverlayWindow(
     showEpisodeNavigation: Boolean,
     onPlayPrevious: (() -> Unit)?,
     onPlayNext: (() -> Unit)?,
+    danmakuContent: (@Composable () -> Unit)? = null,
     overlayHandlesRef: OverlayWindowHandlesRef? = null,
 ) {
     val overlayWindowState = remember {
@@ -192,6 +193,7 @@ internal fun DesktopPlayerOverlayWindow(
 
         val overlayContent: @Composable () -> Unit = {
             DesktopPlayerOverlayViewport(contentBounds, isFullscreen, hasRenderedFirstFrame) {
+                danmakuContent?.invoke()
                 PlayerOverlayContent(
                     state = state,
                     position = position,

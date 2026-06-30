@@ -49,5 +49,9 @@ sealed interface PlayerEvent {
         val error: PlayerError,
     ) : PlayerEvent
 
+    data class SpeedChanged(
+        val speed: PlaybackSpeed,
+    ) : PlayerEvent
+
     data object PlaybackCompleted : PlayerEvent
 }

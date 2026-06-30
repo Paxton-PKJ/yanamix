@@ -3,7 +3,7 @@ package me.paxton.yanamix.danmaku.source.dandanplay
 import io.ktor.client.HttpClient
 import io.ktor.client.call.body
 import io.ktor.client.plugins.contentnegotiation.ContentNegotiation
-import io.ktor.client.plugins.logging.LogLevel
+import io.ktor.client.plugins.logging.Logger
 import io.ktor.client.plugins.logging.Logging
 import io.ktor.client.request.get
 import io.ktor.client.request.headers
@@ -11,11 +11,14 @@ import io.ktor.http.isSuccess
 import io.ktor.serialization.kotlinx.json.json
 import kotlinx.serialization.json.Json
 import me.paxton.yanamix.danmaku.api.DanmakuProviderResult
+import me.paxton.yanamix.platform.api.logging.AppLogger
+import me.paxton.yanamix.platform.api.logging.LogLevel as AppLogLevel
 import me.paxton.yanamix.platform.api.storage.TokenStore
 import kotlin.coroutines.cancellation.CancellationException
 
 internal class DandanplayClient(
     private val tokenStore: TokenStore,
+    @PublishedApi internal val logger: AppLogger? = null,
     httpClient: HttpClient? = null,
 ) {
     private val baseUrl = "https://api.dandanplay.net"
@@ -28,7 +31,14 @@ internal class DandanplayClient(
 
     private val ktorClient = httpClient ?: HttpClient {
         install(ContentNegotiation) { json(json) }
-        install(Logging) { level = LogLevel.INFO }
+        install(Logging) {
+            level = io.ktor.client.plugins.logging.LogLevel.INFO
+            logger = object : Logger {
+                override fun log(message: String) {
+                    this@DandanplayClient.logger?.log(AppLogLevel.Debug, TAG, message)
+                }
+            }
+        }
         expectSuccess = false
     }
 
@@ -46,6 +56,14 @@ internal class DandanplayClient(
             val appSecret = tokenStore.read(TOKEN_KEY_APP_SECRET) ?: ""
             val timestamp = currentTimeSeconds()
 
+            if (appId.isEmpty()) {
+                logger?.log(
+                    AppLogLevel.Warning,
+                    TAG,
+                    "弹弹play AppId 未配置，请求将不带签名；弹弹play API 通常需要签名才能搜索/拉取弹幕。",
+                )
+            }
+
             val response = ktorClient.get("$baseUrl$path") {
                 headers {
                     if (appId.isNotEmpty()) {
@@ -57,6 +75,7 @@ internal class DandanplayClient(
             }
 
             if (!response.status.isSuccess()) {
+                logger?.log(AppLogLevel.Warning, TAG, "请求失败: $path -> HTTP ${response.status.value}")
                 DanmakuProviderResult.Error("HTTP ${response.status.value}")
             } else {
                 DanmakuProviderResult.Success(response.body<T>())
@@ -64,11 +83,14 @@ internal class DandanplayClient(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
+            logger?.log(AppLogLevel.Error, TAG, "请求异常: $path", e)
             DanmakuProviderResult.Error(e.message ?: "Unknown error", e)
         }
     }
 
     companion object {
+        @PublishedApi
+        internal const val TAG = "DandanplayClient"
         const val TOKEN_KEY_APP_ID = "dandanplay.appId"
         const val TOKEN_KEY_APP_SECRET = "dandanplay.appSecret"
     }

@@ -28,6 +28,7 @@ kotlin {
             implementation(projects.shared.feature.player)
             implementation(projects.shared.feature.settings)
             implementation(projects.shared.feature.diagnostics)
+            implementation(projects.shared.danmaku.danmakuSourceDandanplay)
             api(libs.koin.core)
             implementation(libs.koin.compose)
             implementation(libs.compose.runtime)

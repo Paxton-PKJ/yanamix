@@ -31,6 +31,10 @@ import me.paxton.yanamix.appshell.route.AppRoute
 import me.paxton.yanamix.data.dataFakeModule
 import me.paxton.yanamix.data.dataRealServerModule
 import me.paxton.yanamix.data.image.ServerTokenResolver
+import me.paxton.yanamix.data.danmaku.DanmakuSettingsRepository
+import me.paxton.yanamix.data.danmaku.DanmakuUseCase
+import me.paxton.yanamix.data.danmaku.danmakuModule
+import me.paxton.yanamix.danmaku.source.dandanplay.dandanplayModule as dandanplayProviderModule
 import me.paxton.yanamix.data.playback.PlaybackUseCase
 import me.paxton.yanamix.data.playback.ResolvePlaybackTargetUseCase
 import me.paxton.yanamix.domain.error.DomainResult
@@ -55,6 +59,7 @@ import me.paxton.yanamix.feature.servermanagement.ServerManagementRoute
 import me.paxton.yanamix.feature.servermanagement.ServerManagementStateHolder
 import me.paxton.yanamix.feature.settings.SettingsRoute
 import me.paxton.yanamix.platform.api.PlatformServices
+import me.paxton.yanamix.platform.api.logging.AppLogger
 import me.paxton.yanamix.platform.api.network.NetworkState
 import me.paxton.yanamix.platform.api.storage.SettingsStore
 import me.paxton.yanamix.data.cache.CacheCleaner
@@ -87,6 +92,7 @@ import me.paxton.yanamix.ui.foundation.theme.YanamixTheme
 import me.paxton.yanamix.videoplayer.api.MediaPlayerFactory
 import me.paxton.yanamix.videoplayer.backend.fake.FakeMediaPlayerFactory
 import org.koin.compose.KoinApplication
+import org.koin.compose.getKoin
 import org.koin.compose.koinInject
 import org.koin.core.module.Module
 import org.koin.dsl.bind
@@ -119,7 +125,14 @@ fun YanamixApp(
         DataDiagnosticsConfig.fake(playerBackendDiagnosticsConfig)
     }
     val dataModule = if (datasourceModule != null) dataRealServerModule else dataFakeModule
-    val modules = listOfNotNull(dataModule, platformModule, playerBackendModule, datasourceModule)
+    val modules = listOfNotNull(
+        dataModule,
+        platformModule,
+        playerBackendModule,
+        datasourceModule,
+        danmakuModule,
+        dandanplayProviderModule,
+    )
     KoinApplication(application = { modules(modules) }) {
         YanamixTheme {
             AdaptiveScaffold(
@@ -245,6 +258,9 @@ private fun AppShell(
     val playbackUseCase = koinInject<PlaybackUseCase>()
     val playerFactory = koinInject<MediaPlayerFactory>()
     val trackSelectionRepository = koinInject<TrackSelectionRepository>()
+    val danmakuUseCase = koinInject<DanmakuUseCase>()
+    val danmakuSettingsRepository = koinInject<DanmakuSettingsRepository>()
+    val appLogger = getKoin().getOrNull<AppLogger>()
     val resolvePlaybackTargetUseCase = koinInject<ResolvePlaybackTargetUseCase>()
     val settingsStore = koinInject<SettingsStore>()
     val platformServices = koinInject<PlatformServices>()
@@ -519,6 +535,9 @@ private fun AppShell(
                             playbackUseCase = playbackUseCase,
                             playerFactory = playerFactory,
                             trackSelectionRepository = trackSelectionRepository,
+                            danmakuUseCase = danmakuUseCase,
+                            danmakuSettingsRepository = danmakuSettingsRepository,
+                            appLogger = appLogger,
                             onExit = { nav.goBack() },
                             isFullscreen = fullscreenActive,
                             // TV 不显示全屏按钮（进入即自动全屏，返回直接退出播放器）。

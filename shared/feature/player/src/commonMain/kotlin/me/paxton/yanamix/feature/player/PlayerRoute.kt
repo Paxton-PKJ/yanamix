@@ -10,12 +10,15 @@ import androidx.compose.runtime.setValue
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import me.paxton.yanamix.data.danmaku.DanmakuSettingsRepository
+import me.paxton.yanamix.data.danmaku.DanmakuUseCase
 import me.paxton.yanamix.data.playback.PlaybackPrepareRequest
 import me.paxton.yanamix.data.playback.PlaybackUseCase
 import me.paxton.yanamix.domain.error.DomainResult
 import me.paxton.yanamix.domain.id.MediaId
 import me.paxton.yanamix.domain.id.MediaRef
 import me.paxton.yanamix.domain.repository.TrackSelectionRepository
+import me.paxton.yanamix.platform.api.logging.AppLogger
 import me.paxton.yanamix.ui.foundation.state.ErrorState
 import me.paxton.yanamix.ui.foundation.state.LoadingState
 import me.paxton.yanamix.videoplayer.api.MediaPlayer
@@ -33,6 +36,9 @@ fun PlayerRoute(
     playbackUseCase: PlaybackUseCase,
     playerFactory: MediaPlayerFactory,
     trackSelectionRepository: TrackSelectionRepository,
+    danmakuUseCase: DanmakuUseCase,
+    danmakuSettingsRepository: DanmakuSettingsRepository,
+    appLogger: AppLogger? = null,
     onExit: () -> Unit,
     isFullscreen: Boolean = false,
     onToggleFullscreen: (() -> Unit)? = null,
@@ -139,6 +145,18 @@ fun PlayerRoute(
         }
     }
 
+    val danmakuContent = if (player != null) {
+        PlayerDanmakuEffect(
+            player = player!!,
+            media = media,
+            danmakuUseCase = danmakuUseCase,
+            settingsRepository = danmakuSettingsRepository,
+            logger = appLogger,
+        )
+    } else {
+        null
+    }
+
     when {
         error != null -> ErrorState(
             message = error!!,
@@ -155,6 +173,7 @@ fun PlayerRoute(
                 onPlayEpisode = onPlayEpisode?.let { play ->
                     { episodeId -> play(MediaRef(mediaRef.serverId, MediaId(episodeId))) }
                 },
+                danmakuContent = danmakuContent,
             )
         }
         else -> LoadingState(message = "正在准备播放…")

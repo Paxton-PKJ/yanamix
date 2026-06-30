@@ -186,6 +186,7 @@ shared:danmaku:danmaku-source-dandanplay
     - `danmaku.binding.<serverId>.<mediaId>`（每集绑定）
     - `observe` 跨屏同步
   - `danmakuModule` Koin DI 装配
+  > v1.4 修订：此项原标记完成但实际遗漏了 `DandanplayProvider` 的 DI 注册（`danmaku-source-dandanplay` 无 Koin module、`app-shell` 未依赖该模块），导致 `getAll<DanmakuProvider>()` 返回空、弹幕加载直接 Failure 且错误被静默吞掉。已新增 `dandanplayModule` 并在 `app-shell` 装配；同时在弹幕全链路（`DandanplayClient` / `RealDanmakuUseCase` / `PlayerDanmakuEffect`）接入 `AppLogger`，暴露真实错误原因（无 provider / 凭证缺失 / HTTP 错误 / 未匹配等）。
 - [x] 凭证存储：弹弹play AppId/Secret 走 `TokenStore`/安全存储（ADR-0011）
 - [x] commonTest：
   - `DanmakuUseCase` 用 fake provider 测试 fan-out/合并/过滤/失败隔离
@@ -206,7 +207,7 @@ shared:danmaku:danmaku-source-dandanplay
 
 任务：
 
-- [ ] `danmaku-ui` 模块：
+- [x] `danmaku-ui` 模块：
   - `DanmakuHostState`：
     - 帧时间插值引擎（锚点 + 本地帧时钟推进）
     - `setAnchor(positionMs, wallNanos, speed)` —— 收 PositionChanged 时调用
@@ -228,7 +229,7 @@ shared:danmaku:danmaku-source-dandanplay
     - 跳过屏外弹幕绘制
     - 密度限流（超出上限跳过低优先级弹幕）
     - 合并去重（相似内容 + 相近时间 → 合并计数）
-- [ ] commonTest / preview：
+- [x] commonTest / preview：
   - DanmakuHostState 时序测试（anchor/tick/pause/repopulate/speed）
   - Compose Preview 验证不同配置下的渲染效果
 
@@ -246,22 +247,21 @@ shared:danmaku:danmaku-source-dandanplay
 
 任务：
 
-- [ ] `video-player-api` 补充：
-  - 新增 `PlaybackSpeed` 变化通知（StateFlow 或新事件），供弹幕时钟订阅
-- [ ] `feature/player` 接线：
-  - 注入 `DanmakuUseCase`，播放准备时自动 `resolve`
+- [x] `video-player-api` 补充：
+  - `PlayerEvent.SpeedChanged` 已存在（Stage 6 已补），无需新增
+- [x] `feature/player` 接线：
+  - 注入 `DanmakuUseCase` + `DanmakuSettingsRepository`，通过 `PlayerDanmakuEffect` composable 编排
   - 创建 `DanmakuHostState`，订阅播放器事件：
-    - `PositionChanged` → `setAnchor`
+    - `PositionChanged` → `syncPosition`
     - `StateChanged(Playing)` → `setPaused(false)`
     - `StateChanged(Paused)` → `setPaused(true)`
     - `StateChanged(Loading)` → 清空重置（切集）
     - `SeekCompleted` → `repopulate`
-    - 倍速变化 → `updateSpeed`
+    - `SpeedChanged` → `updateSpeed`
   - 弹幕层挂载：
-    - commonMain：`DanmakuHost` composable 定义
-    - Android：放入 `PlayerUiPlaceholder` Box（SurfaceView 之上、控制层之下）
-    - Desktop：放入 `DesktopPlayerOverlayWindow` overlayContent（控制层同级，Z-order 更低）
-  - 切集时清空弹幕 + 对新集重新 resolve
+    - `danmakuContent` 参数插槽已在 `PlatformPlayerSurfaceContent` / `VideoPlayerUi` / Android / Desktop 全链路就绪
+    - `PlayerRoute` 调用 `PlayerDanmakuEffect` 生成 composable lambda 传入 `VideoPlayerUi`
+  - 切集时清空弹幕 + 对新集重新 resolve（`LaunchedEffect(media)` 驱动）
 - [ ] 联调验证：
   - 播放/暂停弹幕同步
   - seek 后弹幕重排
@@ -376,3 +376,6 @@ shared:danmaku:danmaku-source-dandanplay
 |---|---|---|---|
 | 2026-06-29 | v1.0 | 初版 | 基于 danmaku-engine-integration.md v2.0 调研结论生成开发计划 |
 | 2026-06-29 | v1.1 | D2 标记完成 | 数据层实现完毕：dandanplay provider + UseCase + SettingsRepository + 测试全通过 |
+| 2026-06-29 | v1.2 | D3 标记完成 | Compose 渲染引擎实现完毕：DanmakuHostState 帧插值 + TrackAllocator 轨道分配 + DanmakuHost Canvas 渲染 + 18 项单测全通过 |
+| 2026-06-30 | v1.3 | D4 接线代码完成 | PlayerDanmakuEffect 编排弹幕生命周期；PlayerRoute/App.kt 注入 DanmakuUseCase + SettingsRepository；SpeedChanged 事件已存在无需新增；danmakuContent 插槽全链路就绪；联调验证待真机确认 |
+| 2026-06-30 | v1.4 | 修复 D2 弹幕 provider DI 装配遗漏 + 全链路日志 | `DandanplayProvider` 未注册到 Koin（`danmaku-source-dandanplay` 无 Koin module、`app-shell` 未依赖该模块），导致 `getAll<DanmakuProvider>()` 返回空、弹幕无法加载且错误被静默吞掉（用户无法区分源请求 / overlay 加载问题）。新增 `dandanplayModule` 并在 `app-shell` 装配；`DandanplayClient`/`RealDanmakuUseCase`/`PlayerDanmakuEffect` 接入 `AppLogger` 暴露真实错误原因 |

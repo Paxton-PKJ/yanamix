@@ -15,6 +15,7 @@ val danmakuModule = module {
         RealDanmakuUseCase(
             providers = getAll<DanmakuProvider>(),
             settingsRepository = get(),
+            logger = getOrNull(),
         )
     } bind DanmakuUseCase::class
 }

@@ -62,6 +62,7 @@ internal expect fun PlatformPlayerSurfaceContent(
     showEpisodeNavigation: Boolean,
     onPlayPrevious: (() -> Unit)?,
     onPlayNext: (() -> Unit)?,
+    danmakuContent: (@Composable () -> Unit)?,
 )
 
 @Composable
@@ -77,6 +78,7 @@ fun VideoPlayerUi(
     // would otherwise read Stopped and show nothing during the prepare() network window.
     loadingOverride: Boolean = false,
     onPlayEpisode: ((String) -> Unit)? = null,
+    danmakuContent: (@Composable () -> Unit)? = null,
 ) {
     val playerState by player.state.collectAsState()
     val coroutineScope = rememberCoroutineScope()
@@ -150,6 +152,7 @@ fun VideoPlayerUi(
                         }
                     }
                 }
+                is PlayerEvent.SpeedChanged -> Unit
             }
         }
     }
@@ -218,6 +221,7 @@ fun VideoPlayerUi(
                 onPlayNext = media.episodeContext?.next?.let { next ->
                     onPlayEpisode?.let { play -> { play(next.id) } }
                 },
+                danmakuContent = danmakuContent,
             )
         }
     }

@@ -14,14 +14,18 @@ kotlin {
         commonMain.dependencies {
             implementation(projects.shared.domain)
             implementation(projects.shared.data)
+            implementation(projects.shared.platform.api)
             implementation(projects.shared.ui.foundation)
             implementation(projects.shared.ui.adaptive)
             implementation(projects.shared.videoPlayer.videoPlayerApi)
             implementation(projects.shared.videoPlayer.videoPlayerUi)
+            implementation(projects.shared.danmaku.danmakuApi)
+            implementation(projects.shared.danmaku.danmakuUi)
             implementation(libs.compose.runtime)
             implementation(libs.compose.foundation)
             implementation(libs.compose.material3)
             implementation(libs.compose.ui)
+            implementation(libs.kotlinx.coroutines.core)
         }
         commonTest.dependencies {
             implementation(projects.shared.videoPlayer.videoPlayerBackendFake)

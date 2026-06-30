@@ -57,6 +57,7 @@ internal actual fun PlatformPlayerSurfaceContent(
     showEpisodeNavigation: Boolean,
     onPlayPrevious: (() -> Unit)?,
     onPlayNext: (() -> Unit)?,
+    danmakuContent: (@Composable () -> Unit)?,
 ) {
     Box(
         modifier = Modifier
@@ -69,6 +70,9 @@ internal actual fun PlatformPlayerSurfaceContent(
             onError = onSurfaceError,
             modifier = Modifier.fillMaxSize(),
         )
+
+        // 弹幕层：视频之上、控件之下
+        danmakuContent?.invoke()
 
         // 控件叠加在视频之上
         PlayerOverlayContent(

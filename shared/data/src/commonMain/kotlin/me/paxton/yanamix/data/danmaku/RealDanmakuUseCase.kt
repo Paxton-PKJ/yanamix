@@ -9,29 +9,46 @@ import me.paxton.yanamix.danmaku.api.DanmakuProviderResult
 import me.paxton.yanamix.danmaku.api.DanmakuSearchQuery
 import me.paxton.yanamix.domain.error.DomainError
 import me.paxton.yanamix.domain.error.DomainResult
+import me.paxton.yanamix.platform.api.logging.AppLogger
+import me.paxton.yanamix.platform.api.logging.LogLevel
+
+private const val TAG = "DanmakuUseCase"
 
 class RealDanmakuUseCase(
     private val providers: List<DanmakuProvider>,
     private val settingsRepository: DanmakuSettingsRepository,
+    private val logger: AppLogger? = null,
 ) : DanmakuUseCase {
 
     override suspend fun resolve(query: DanmakuSearchQuery): DomainResult<List<Danmaku>> {
         val enabledProviders = getEnabledProviders()
         if (enabledProviders.isEmpty()) {
+            logger?.log(
+                LogLevel.Warning,
+                TAG,
+                "无可用弹幕 provider。已注册 providers=${providers.map { it.id }}，" +
+                    "可能原因：弹幕源未装配到 DI 或未在设置中启用。",
+            )
             return DomainResult.Failure(DomainError.ExternalFailure("No enabled danmaku providers"))
         }
 
         val (bestMatch, allFailed) = findBestMatch(enabledProviders, query)
         if (bestMatch == null) {
-            return if (allFailed) {
-                DomainResult.Failure(DomainError.ExternalFailure("All providers failed to search"))
-            } else {
-                DomainResult.Success(emptyList())
+            if (allFailed) {
+                logger?.log(LogLevel.Warning, TAG, "所有 provider 搜索均失败，query=$query")
+                return DomainResult.Failure(DomainError.ExternalFailure("All providers failed to search"))
             }
+            logger?.log(LogLevel.Info, TAG, "未匹配到弹幕集，query=$query")
+            return DomainResult.Success(emptyList())
         }
 
         val merged = collectDanmaku(enabledProviders, bestMatch.episodeId)
         val filtered = applyFilters(merged)
+        logger?.log(
+            LogLevel.Info,
+            TAG,
+            "弹幕加载成功: matched='${bestMatch.title}', 合并=${merged.size}, 过滤后=${filtered.size}",
+        )
         return DomainResult.Success(filtered)
     }
 
@@ -86,7 +103,10 @@ class RealDanmakuUseCase(
         for (provider in providers) {
             when (val result = provider.search(query)) {
                 is DanmakuProviderResult.Success -> allMatches.addAll(result.data)
-                is DanmakuProviderResult.Error -> failCount++
+                is DanmakuProviderResult.Error -> {
+                    failCount++
+                    logger?.log(LogLevel.Warning, TAG, "provider=${provider.id} 搜索失败: ${result.message}", result.cause)
+                }
             }
         }
         val best = allMatches
@@ -103,7 +123,12 @@ class RealDanmakuUseCase(
         for (provider in providers) {
             when (val result = provider.fetch(episodeId)) {
                 is DanmakuProviderResult.Success -> all.addAll(result.data)
-                is DanmakuProviderResult.Error -> { /* skip failed provider */ }
+                is DanmakuProviderResult.Error -> logger?.log(
+                    LogLevel.Warning,
+                    TAG,
+                    "provider=${provider.id} 拉取弹幕失败(episodeId=$episodeId): ${result.message}",
+                    result.cause,
+                )
             }
         }
         return all.sortedBy { it.playTimeMs }

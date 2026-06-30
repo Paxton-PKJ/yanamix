@@ -50,6 +50,7 @@ class PlayerPlaybackEventBridge(
         is PlayerEvent.BufferingChanged,
         is PlayerEvent.SourceChanged,
         is PlayerEvent.SurfaceChanged,
+        is PlayerEvent.SpeedChanged,
         PlayerEvent.FirstFrameRendered,
         is PlayerEvent.ErrorOccurred,
         -> DomainResult.Success(Unit)
