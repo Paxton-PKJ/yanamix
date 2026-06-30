@@ -57,3 +57,20 @@ Android engine 已加入 libass 字体配置（`sub-fonts-dir` / `sub-font` / `o
 
 - 桌面端依赖系统字体；正常环境可用。
 - Android OSD 文本渲染待 native libass 字体捆绑；当前该端按钮可点击但统计层暂不显示，已记录为 follow-up，不阻塞桌面端能力。
+
+## 追加修订（2026-06-30，用户实测反馈）
+
+用户要求「播放统计数据＝mpv 自带最详细的那一档」，并反馈修改前那一档「仍缺部分播放时动态数据且分组格式不明显」。
+
+背景澄清：本 LGPL 构建无 Lua，mpv 真正的 `stats.lua`（及其 page 1–4 分档）无法加载，所以本统计层是用 `osd-msg1` 模板手写、原仅对齐 stats.lua page 1 的静态快照。「最详细一档」在本构建语境下＝把该模板补齐到 stats.lua 最详尽信息密度。
+
+改动（`MpvStatsOverlay`）：
+
+- 分组化：用 raw-ASS 加粗琥珀色标题 `■ File / Playback / Video / Performance / Audio / Cache`，分组格式明显（标题在 `${osd-ass-cc/0}` 段内着色，`${property}` 前切回 `${osd-ass-cc/1}` 转义防注入）。
+- 补播放时动态数据（stats.lua 同款、libmpv 每次 OSD 重绘重算）：`A-V sync` 漂移与 `total-avsync-change`、`playtime-remaining`、丢帧 `frame-drop-count`/`decoder-frame-drop-count`/`vo-delayed-frame-count`、vsync `jitter`/`ratio`/`mistimed-frame-count`、`demuxer-cache-time`、`cache-speed`、`chapter` 等。
+- 字号由 `{\fs18}` 调小为 `{\fs16}`：行数增多，避免最详细一档溢出视频窗口被裁。
+- display-sync 专属指标（vsync ratio/jitter、mistimed）非 display-sync 模式下读不可用值，保留是因为用户要「最详细一档」，stats.lua 同样展示这些项。
+
+### osd-level 误用回退（同次反馈）
+
+另一处反馈「左上角多了计时器」「点击播放统计无响应」根因同一处：本次曾误加 `osd-level=3`。mpv 语义中 `osd-msgN` 仅在 `osd-level==N` 显示；强制 level 3 使 `osd-msg1` 统计层不再显示（按钮无响应），且 level≥2 自动渲染 mpv 内置 status（左上角计时器）。已回退到 mpv 默认 `osd-level=1`：无计时器，统计层恢复。结论：本统计层依赖默认 osd-level 1，engine 不得抬高 osd-level。见 ADR-0033 §6/§7。

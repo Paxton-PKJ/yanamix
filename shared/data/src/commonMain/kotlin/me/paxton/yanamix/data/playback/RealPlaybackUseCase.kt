@@ -170,6 +170,8 @@ class RealPlaybackUseCase(
                 )
             },
             currentIndex = currentIndex,
+            // Series name (e.g. "剑来 第二季") for danmaku auto-match; distinct from the episode title.
+            seriesTitle = seriesDetail.title,
         )
     }
 

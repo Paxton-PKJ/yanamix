@@ -2,7 +2,6 @@ package me.paxton.yanamix.danmaku.source.dandanplaycompatible
 
 import me.paxton.yanamix.danmaku.api.Danmaku
 import me.paxton.yanamix.danmaku.api.DanmakuMatch
-import me.paxton.yanamix.danmaku.api.DanmakuMatcher
 import me.paxton.yanamix.danmaku.api.DanmakuProvider
 import me.paxton.yanamix.danmaku.api.DanmakuProviderCapabilities
 import me.paxton.yanamix.danmaku.api.DanmakuProviderResult
@@ -48,18 +47,19 @@ internal class DandanplayCompatibleProvider(
                         is DanmakuProviderResult.Success -> {
                             val episodes = bg.data.bangumi?.episodes.orEmpty()
                             for (episode in episodes) {
-                                val score = DanmakuMatcher.scoreWithEpisode(
-                                    query = query,
-                                    candidateTitle = anime.animeTitle,
-                                    candidateEpisode = extractEpisodeNumber(episode.episodeTitle),
-                                    candidateDuration = null,
-                                )
                                 matches += DanmakuMatch(
                                     // 编码 address|realId 供 fetch 无状态溯源（ADR-0032）。
                                     episodeId = encodeEpisodeId(address, episode.episodeId.toString()),
                                     title = "${anime.animeTitle} - ${episode.episodeTitle}",
-                                    score = score,
+                                    // 打分集中到 DanmakuUseCase/DanmakuMatcher；provider 只产结构化候选。
+                                    score = 0.0,
                                     providerId = PROVIDER_ID,
+                                    animeTitle = anime.animeTitle,
+                                    // 优先用 API 的 episodeNumber 字段，回退到从标题抽集号（排除季号位）。
+                                    episodeNumber = episode.episodeNumber?.trim()?.toIntOrNull()
+                                        ?: extractEpisodeNumber(episode.episodeTitle),
+                                    animeType = anime.type.takeIf { it.isNotBlank() },
+                                    animeEpisodeCount = episodes.size.takeIf { it > 0 },
                                 )
                             }
                         }
@@ -85,8 +85,8 @@ internal class DandanplayCompatibleProvider(
     }
 
     private fun extractEpisodeNumber(episodeTitle: String): Int? {
-        val match = EPISODE_NUMBER_REGEX.find(episodeTitle)
-        return match?.groupValues?.get(1)?.toIntOrNull()
+        // 回退路径：API 无 episodeNumber 时取标题最后一组数字（季号在前、集号在后更稳）。
+        return EPISODE_NUMBER_REGEX.findAll(episodeTitle).lastOrNull()?.value?.toIntOrNull()
     }
 
     private fun encodeEpisodeId(address: String, realId: String): String = "$address|$realId"
@@ -99,6 +99,6 @@ internal class DandanplayCompatibleProvider(
 
     companion object {
         const val PROVIDER_ID = "dandanplay-compatible"
-        private val EPISODE_NUMBER_REGEX = Regex("""(\d+)""")
+        private val EPISODE_NUMBER_REGEX = Regex("""\d+""")
     }
 }

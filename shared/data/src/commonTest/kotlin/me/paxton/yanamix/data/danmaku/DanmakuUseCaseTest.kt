@@ -1,7 +1,6 @@
 package me.paxton.yanamix.data.danmaku
 
 import kotlinx.coroutines.test.runTest
-import me.paxton.yanamix.danmaku.api.Danmaku
 import me.paxton.yanamix.danmaku.api.DanmakuMatch
 import me.paxton.yanamix.danmaku.api.DanmakuSearchQuery
 import me.paxton.yanamix.danmaku.testing.FakeDanmakuProvider
@@ -35,86 +34,117 @@ class DanmakuUseCaseTest {
         enabled = true,
     )
 
+    // 命中候选构造：标题/季/集与 query 一致，确保综合分超过接受阈值。
+    private fun strongMatch(
+        episodeId: String,
+        animeTitle: String = "Test Anime",
+        episode: Int? = 1,
+        providerId: String,
+    ) = DanmakuMatch(
+        episodeId = episodeId,
+        title = "$animeTitle 0$episode",
+        score = 0.0,
+        providerId = providerId,
+        animeTitle = animeTitle,
+        episodeNumber = episode,
+    )
+
     @Test
     fun resolve_singleSource_returnsMatchedDanmaku() = runTest {
         val provider = FakeDanmakuProvider(id = "dandanplay")
-        provider.givenSearchResults("Test Anime", listOf(
-            DanmakuMatch(episodeId = "ep-100", title = "Test Anime 01", score = 0.95, providerId = "dandanplay")
-        ))
+        provider.givenSearchResults("Test Anime", listOf(strongMatch("ep-100", providerId = "dandanplay")))
         provider.givenFetchResults("ep-100", rollingDanmakuList(count = 5))
 
         val useCase = createUseCase(provider)
         val query = DanmakuSearchQuery(title = "Test Anime", episode = 1, duration = 24.minutes)
         val result = useCase.resolve(query)
 
-        assertIs<DomainResult.Success<List<Danmaku>>>(result)
-        assertEquals(5, result.value.size)
+        assertIs<DomainResult.Success<DanmakuResolveOutcome>>(result)
+        assertEquals(5, result.value.danmaku.size)
+        assertEquals("dandanplay", result.value.providerId)
+        assertEquals("Test Anime", result.value.animeTitle)
     }
 
     @Test
-    fun resolve_algorithmB_picksFirstSourceWithMatch() = runTest {
-        // 算法 B（ADR-0032）：按源顺序，第一个有匹配的源胜出，只从该源 fetch，不合并多源。
+    fun resolve_picksFirstSourceWithAcceptableMatch() = runTest {
+        // 第一个有「达到阈值」候选的源胜出，只从该源 fetch，不合并多源。
         val providerA = FakeDanmakuProvider(id = "source-a")
-        providerA.givenSearchResults("Test Anime", listOf(
-            DanmakuMatch(episodeId = "a-100", title = "Test Anime 01", score = 0.9, providerId = "source-a")
-        ))
+        providerA.givenSearchResults("Test Anime", listOf(strongMatch("a-100", providerId = "source-a")))
         providerA.givenFetchResults("a-100", listOf(danmakuFixture(id = "a-1", providerId = "source-a")))
 
         val providerB = FakeDanmakuProvider(id = "source-b")
-        providerB.givenSearchResults("Test Anime", listOf(
-            DanmakuMatch(episodeId = "b-100", title = "Test Anime 01", score = 0.99, providerId = "source-b")
-        ))
+        providerB.givenSearchResults("Test Anime", listOf(strongMatch("b-100", providerId = "source-b")))
         providerB.givenFetchResults("b-100", listOf(danmakuFixture(id = "b-1", providerId = "source-b")))
 
-        // source-a 排在 source-b 之前，即使 b 的 score 更高，也只用 a。
         val useCase = createUseCase(providerA, providerB, sources = listOf(defaultSource("source-a"), defaultSource("source-b")))
         val query = DanmakuSearchQuery(title = "Test Anime", episode = 1)
         val result = useCase.resolve(query)
 
-        assertIs<DomainResult.Success<List<Danmaku>>>(result)
-        assertEquals(1, result.value.size)
-        assertEquals("source-a", result.value[0].providerId)
-        // source-b 不应被 fetch。
+        assertIs<DomainResult.Success<DanmakuResolveOutcome>>(result)
+        assertEquals(1, result.value.danmaku.size)
+        assertEquals("source-a", result.value.danmaku[0].providerId)
         assertTrue(providerB.fetchCalls.isEmpty())
     }
 
     @Test
     fun resolve_skipsEmptySourceFallsToNext() = runTest {
         val emptyProvider = FakeDanmakuProvider(id = "empty-source")
-        // 无 search 结果（返回空）
         val goodProvider = FakeDanmakuProvider(id = "good-source")
-        goodProvider.givenSearchResults("Test Anime", listOf(
-            DanmakuMatch(episodeId = "g-100", title = "Test Anime 01", score = 0.9, providerId = "good-source")
-        ))
+        goodProvider.givenSearchResults("Test Anime", listOf(strongMatch("g-100", providerId = "good-source")))
         goodProvider.givenFetchResults("g-100", listOf(danmakuFixture(id = "g-1", providerId = "good-source")))
 
         val useCase = createUseCase(emptyProvider, goodProvider,
             sources = listOf(defaultSource("empty-source"), defaultSource("good-source")))
         val result = useCase.resolve(DanmakuSearchQuery(title = "Test Anime", episode = 1))
 
-        assertIs<DomainResult.Success<List<Danmaku>>>(result)
-        assertEquals("good-source", result.value[0].providerId)
+        assertIs<DomainResult.Success<DanmakuResolveOutcome>>(result)
+        assertEquals("good-source", result.value.danmaku[0].providerId)
+    }
+
+    @Test
+    fun resolve_skipsSourceWhoseBestMatchBelowThreshold() = runTest {
+        // 该源有候选但都不像（番剧完全不同）→ 综合分低于阈值，跳过该源，用下一个源命中。
+        val weakProvider = FakeDanmakuProvider(id = "weak")
+        weakProvider.givenSearchResults("Test Anime", listOf(
+            DanmakuMatch(
+                episodeId = "w-1",
+                title = "Totally Different Show 01",
+                score = 0.0,
+                providerId = "weak",
+                animeTitle = "Totally Different Show",
+                episodeNumber = 1,
+            )
+        ))
+        weakProvider.givenFetchResults("w-1", listOf(danmakuFixture(id = "w-1", providerId = "weak")))
+        val goodProvider = FakeDanmakuProvider(id = "good")
+        goodProvider.givenSearchResults("Test Anime", listOf(strongMatch("g-1", providerId = "good")))
+        goodProvider.givenFetchResults("g-1", listOf(danmakuFixture(id = "g-1", providerId = "good")))
+
+        val useCase = createUseCase(weakProvider, goodProvider,
+            sources = listOf(defaultSource("weak"), defaultSource("good")))
+        val result = useCase.resolve(DanmakuSearchQuery(title = "Test Anime", episode = 1))
+
+        assertIs<DomainResult.Success<DanmakuResolveOutcome>>(result)
+        assertEquals("good", result.value.danmaku[0].providerId)
+        assertTrue(weakProvider.fetchCalls.isEmpty())
     }
 
     @Test
     fun resolve_providerSearchFails_isolatesFailure() = runTest {
         val goodProvider = FakeDanmakuProvider(id = "good")
-        goodProvider.givenSearchResults("Test Anime", listOf(
-            DanmakuMatch(episodeId = "ep-100", title = "Test Anime 01", score = 0.95, providerId = "good")
-        ))
+        goodProvider.givenSearchResults("Test Anime", listOf(strongMatch("ep-100", providerId = "good")))
         goodProvider.givenFetchResults("ep-100", listOf(danmakuFixture(id = "g-1", providerId = "good")))
 
         val badProvider = FakeDanmakuProvider(id = "bad")
         badProvider.givenSearchError("Network timeout")
 
-        // bad 排在 good 之前：bad 失败后继续 good。
         val useCase = createUseCase(badProvider, goodProvider,
             sources = listOf(defaultSource("bad"), defaultSource("good")))
         val result = useCase.resolve(DanmakuSearchQuery(title = "Test Anime", episode = 1))
 
-        assertIs<DomainResult.Success<List<Danmaku>>>(result)
-        assertEquals(1, result.value.size)
-        assertEquals("good", result.value[0].providerId)
+        assertIs<DomainResult.Success<DanmakuResolveOutcome>>(result)
+        assertEquals(1, result.value.danmaku.size)
+        assertEquals("good", result.value.danmaku[0].providerId)
     }
 
     @Test
@@ -132,9 +162,7 @@ class DanmakuUseCaseTest {
     @Test
     fun resolve_filtersBlockedKeywords() = runTest {
         val provider = FakeDanmakuProvider(id = "dandanplay")
-        provider.givenSearchResults("Test Anime", listOf(
-            DanmakuMatch(episodeId = "ep-100", title = "Test Anime 01", score = 0.95, providerId = "dandanplay")
-        ))
+        provider.givenSearchResults("Test Anime", listOf(strongMatch("ep-100", providerId = "dandanplay")))
         provider.givenFetchResults("ep-100", listOf(
             danmakuFixture(id = "ok", text = "Hello world"),
             danmakuFixture(id = "blocked", text = "This has badword in it"),
@@ -144,9 +172,9 @@ class DanmakuUseCaseTest {
         val useCase = createUseCase(provider, blocklist = listOf(BlocklistEntry(pattern = "badword")))
         val result = useCase.resolve(DanmakuSearchQuery(title = "Test Anime", episode = 1))
 
-        assertIs<DomainResult.Success<List<Danmaku>>>(result)
-        assertEquals(2, result.value.size)
-        assertTrue(result.value.none { it.text.contains("badword") })
+        assertIs<DomainResult.Success<DanmakuResolveOutcome>>(result)
+        assertEquals(2, result.value.danmaku.size)
+        assertTrue(result.value.danmaku.none { it.text.contains("badword") })
     }
 
     @Test
@@ -157,8 +185,8 @@ class DanmakuUseCaseTest {
         val useCase = createUseCase(provider)
         val result = useCase.resolve(DanmakuSearchQuery(title = "Unknown Anime", episode = 1))
 
-        assertIs<DomainResult.Success<List<Danmaku>>>(result)
-        assertTrue(result.value.isEmpty())
+        assertIs<DomainResult.Success<DanmakuResolveOutcome>>(result)
+        assertTrue(result.value.danmaku.isEmpty())
     }
 
     @Test
@@ -213,8 +241,9 @@ class DanmakuUseCaseTest {
         val useCase = createUseCase(provider)
         val result = useCase.manualFetch(providerId = "dandanplay", episodeId = "ep-200")
 
-        assertIs<DomainResult.Success<List<Danmaku>>>(result)
-        assertEquals(8, result.value.size)
+        assertIs<DomainResult.Success<DanmakuResolveOutcome>>(result)
+        assertEquals(8, result.value.danmaku.size)
+        assertEquals("dandanplay", result.value.providerId)
     }
 
     @Test

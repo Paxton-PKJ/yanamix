@@ -21,11 +21,13 @@ class RealDanmakuUseCase(
 ) : DanmakuUseCase {
 
     /**
-     * 自动匹配（算法 B，ADR-0032）：按 sources 列表顺序遍历每个启用源条目，调对应 provider 的
-     * search(query, address)。第一个返回非空 match 的源胜出，取该源内最高分 match，只从该源 fetch。
-     * 后续源不再考虑。每次仅一个源生效，不合并多源弹幕。
+     * 自动匹配（重构，见 docs/stages/changes/danmaku-overlay-and-match-rework.md）：
+     * 按 sources 顺序对每个启用源 search，用 [DanmakuMatcher.scoreMatch]（标题相似度 + 季号 + 集号）
+     * 对每个候选打分。原算法「第一个有 match 的源胜出 + 源内最高分」无法跨「第一季/第二季/电视剧/
+     * 重复源」候选选对番剧；现改为：第一个**有候选超过匹配阈值**的源胜出，取该源内最高分候选 fetch。
+     * 仍是单源生效，不合并多源。
      */
-    override suspend fun resolve(query: DanmakuSearchQuery): DomainResult<List<Danmaku>> {
+    override suspend fun resolve(query: DanmakuSearchQuery): DomainResult<DanmakuResolveOutcome> {
         val enabledEntries = getEnabledSourceEntries()
         if (enabledEntries.isEmpty()) {
             logger?.log(
@@ -44,9 +46,28 @@ class RealDanmakuUseCase(
             attemptedCount++
             when (val result = provider.search(query, entry.address)) {
                 is DanmakuProviderResult.Success -> {
-                    if (result.data.isEmpty()) continue // 该源无匹配，继续下一个源
-                    val best = result.data.maxByOrNull { it.score } ?: continue
-                    return fetchFromProvider(provider, best.episodeId, entry.name)
+                    if (result.data.isEmpty()) continue
+                    val scored = result.data
+                        .map { it to DanmakuMatcher.scoreMatch(query, it) }
+                        .sortedByDescending { it.second }
+                    val (best, bestScore) = scored.first()
+                    if (bestScore < MATCH_ACCEPT_THRESHOLD) {
+                        // 该源有候选但都不够像（如只搜到无关番剧），不在此源硬选，让位下一个源。
+                        logger?.log(
+                            LogLevel.Info,
+                            TAG,
+                            "源=${entry.name} 最佳候选分数 ${"%.2f".format(bestScore)} 低于阈值 " +
+                                "$MATCH_ACCEPT_THRESHOLD，跳过该源。best='${best.title}'",
+                        )
+                        continue
+                    }
+                    logger?.log(
+                        LogLevel.Info,
+                        TAG,
+                        "源=${entry.name} 命中: '${best.title}' 分数=${"%.2f".format(bestScore)} " +
+                            "(query.title='${query.title}', season=${query.season}, episode=${query.episode})",
+                    )
+                    return fetchFromProvider(provider, best, entry.name)
                 }
                 is DanmakuProviderResult.Error -> {
                     searchFailCount++
@@ -72,8 +93,8 @@ class RealDanmakuUseCase(
             logger?.log(LogLevel.Warning, TAG, "所有源搜索均失败，query=$query")
             return DomainResult.Failure(DomainError.ExternalFailure("All sources failed to search"))
         }
-        logger?.log(LogLevel.Info, TAG, "所有源均未匹配到弹幕集，query=$query")
-        return DomainResult.Success(emptyList())
+        logger?.log(LogLevel.Info, TAG, "所有源均未匹配到合适的弹幕集，query=$query")
+        return DomainResult.Success(DanmakuResolveOutcome.Empty)
     }
 
     /**
@@ -127,14 +148,21 @@ class RealDanmakuUseCase(
      * 手动选集拉取：按 providerId 找对应 provider，调 fetch(episodeId)。
      * episodeId 对 dandanplay-compatible 含 `address|realId` 编码，provider 内部解析定向。
      */
-    override suspend fun manualFetch(providerId: String, episodeId: String): DomainResult<List<Danmaku>> {
+    override suspend fun manualFetch(providerId: String, episodeId: String): DomainResult<DanmakuResolveOutcome> {
         val provider = providers.find { it.id == providerId }
             ?: return DomainResult.Failure(DomainError.NotFound("Provider '$providerId' not found"))
+        val sourceName = settingsRepository.getSources().find { it.providerId == providerId }?.name ?: providerId
 
         return when (val result = provider.fetch(episodeId)) {
             is DanmakuProviderResult.Success -> {
                 val filtered = applyFilters(result.data)
-                DomainResult.Success(filtered)
+                DomainResult.Success(
+                    DanmakuResolveOutcome(
+                        danmaku = filtered,
+                        sourceName = sourceName,
+                        providerId = providerId,
+                    )
+                )
             }
             is DanmakuProviderResult.Error -> {
                 DomainResult.Failure(DomainError.ExternalFailure(result.message))
@@ -144,24 +172,33 @@ class RealDanmakuUseCase(
 
     private suspend fun fetchFromProvider(
         provider: DanmakuProvider,
-        episodeId: String,
+        match: DanmakuMatch,
         sourceName: String,
-    ): DomainResult<List<Danmaku>> {
-        return when (val result = provider.fetch(episodeId)) {
+    ): DomainResult<DanmakuResolveOutcome> {
+        return when (val result = provider.fetch(match.episodeId)) {
             is DanmakuProviderResult.Success -> {
                 val filtered = applyFilters(result.data)
                 logger?.log(
                     LogLevel.Info,
                     TAG,
-                    "弹幕加载成功: source='$sourceName', 合并=${result.data.size}, 过滤后=${filtered.size}",
+                    "弹幕加载成功: source='$sourceName', anime='${match.animeTitle ?: match.title}', " +
+                        "合并=${result.data.size}, 过滤后=${filtered.size}",
                 )
-                DomainResult.Success(filtered)
+                DomainResult.Success(
+                    DanmakuResolveOutcome(
+                        danmaku = filtered,
+                        sourceName = sourceName,
+                        animeTitle = match.animeTitle ?: match.title,
+                        episodeTitle = match.title,
+                        providerId = provider.id,
+                    )
+                )
             }
             is DanmakuProviderResult.Error -> {
                 logger?.log(
                     LogLevel.Warning,
                     TAG,
-                    "源=$sourceName 拉取弹幕失败(episodeId=$episodeId): ${result.message}",
+                    "源=$sourceName 拉取弹幕失败(episodeId=${match.episodeId}): ${result.message}",
                     result.cause,
                 )
                 DomainResult.Failure(DomainError.ExternalFailure(result.message))
@@ -226,5 +263,13 @@ class RealDanmakuUseCase(
             }
         }
         return result
+    }
+
+    private companion object {
+        // 自动匹配接受阈值：综合分（标题0.5 + 季0.25 + 集0.25）需达到此值才认为该源命中。
+        // 依据：标题完全相同但季/集未知时综合分 = 0.5 + 0.25*0.5 + 0.25*0.5 = 0.75；标题高度相似
+        // 且季或集确证则更高。取 0.5 可纳入「标题强相似、季集信息缺失」的合理命中，又排除「仅搜到
+        // 无关番剧」（标题相似度低 → 综合分低）的情况。阈值集中此处便于后续按真机表现调整。
+        const val MATCH_ACCEPT_THRESHOLD = 0.5
     }
 }

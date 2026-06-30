@@ -1,0 +1,83 @@
+# ADR-0033: 弹幕匹配算法重构、渲染引擎重写与播放器面板契约调整
+
+- 状态：已接受
+- 日期：2026-06-30
+- 关联：ADR-0030（许可证边界）、ADR-0031（编排归属）、ADR-0032（兼容源 + 多源单选）、
+  弹幕 stage plan、`docs/stages/changes/danmaku-overlay-and-match-rework.md`
+
+## 背景
+
+用户对播放器/overlay 弹幕提出 11 项优化/修复/新增，涉及三类契约级改动：自动匹配算法、Compose
+渲染引擎、播放器内面板与数据回传。实测两个 danmu_api 自部署源「剑来」返回「第一季/第二季/电视剧/
+360 重复源」多候选，原匹配算法用「单集标题 vs 番剧标题」做 Levenshtein、且集号从 `episodeTitle`
+首数字正则（"剑来2_01" 抽到季号 2），无法稳定选中正确番剧与集。
+
+## 决策
+
+### 1. 匹配算法（item 11）
+
+- `DanmakuMatch` 增结构化字段：`animeTitle`、`episodeNumber`、`animeType`、`animeEpisodeCount`。
+  Provider 只产结构化候选，**打分集中到 `DanmakuMatcher`**，两 provider 共用，避免发散。
+- `DanmakuMatcher.scoreMatch(query, match)`：综合分 = 标题相似度 0.5 + 季号一致 0.25 + 集号一致
+  0.25。标题相似度先 `normalizeTitle`（剥离 `(年份)`/`【类型】`/`from 源`/季后缀/标点空白），季号由
+  `parseSeasonFromTitle`（支持「第N季/第N期/season N」，N 支持中文数字）单独解析。
+- 集号：兼容源优先用 API `episodeNumber` 字段；回退正则取**最后一组**数字（季号在前、集号在后）。
+- 搜索关键词：剧集用 **series 标题**（经 `PlayerEpisodeContext.seriesTitle` 透出），非单集标题。
+- `DanmakuUseCase.resolve`：第一个「最佳候选综合分 ≥ 0.5 阈值」的源胜出，取该源最高分候选 fetch；
+  仍单源生效不合并。阈值集中在 `RealDanmakuUseCase.MATCH_ACCEPT_THRESHOLD`，可按真机表现调整。
+
+### 2. 数据回传（item 1）
+
+- `DanmakuUseCase.resolve`/`manualFetch` 返回类型由 `List<Danmaku>` 改为 `DanmakuResolveOutcome`
+  （danmaku + sourceName + animeTitle + episodeTitle + providerId），驱动面板显示「当前弹幕：源 · 番名」。
+
+### 3. 渲染引擎（items 5/6/8 + item 7）
+
+- 几何完全由弹幕自身 `playTimeMs(+offset)` 推导（`ActiveDanmaku.entryTimeMs`），消除「成批同刻涌出/
+  堆叠」。
+- 文本用 `TextMeasurer` 实测宽度（`softWrap=false, maxLines=1`），修复「进场折多行后变一行」与「未离屏
+  就消失」（仅 `x+measuredWidth<0` 才回收）。
+- 滚动弹幕恒定像素速度（`rollingPxPerSec`），轨道入场净空（`blockingDurationMs`）保证不重叠。
+- 配置即时生效且作用于已显示弹幕：影响布局的变更（字号/区域/类型开关）触发对可见集合**重排**
+  （`relayoutVisible`，无网络成本）；纯绘制项每帧实时读 config。
+
+### 4. 描边（item 9）
+
+- `DanmakuConfig.strokeWidth`（默认 2f，范围 0–6）。渲染改「黑色 Stroke 描边 + 彩色 Fill 填充」。
+
+### 5. 面板与交互（items 2/3/4）
+
+- 移除面板内「源启停」开关（源管理归设置页 D5，共用 `danmaku.sources`）。
+- 时间轴偏移加 ±0.5s 按钮（滑块保留），`−10s..+10s` 夹取。
+- 手动选集改为「手动选择弹幕」按钮 → `Popup`（focusable）弹窗，不用平台 Dialog（桌面 overlay 独立
+  HWND airspace，与 ADR-0027 同源）。
+
+### 6. mpv status 等级（item 10）
+
+- ~~Windows + Android 初始化加 `osd-level=3`~~（v1 方案，已废弃 / Superseded）。
+- **修订（用户实测反馈）**：`osd-level=3` 导致 mpv 在左上角常驻渲染内置 status（一个计时器），且在
+  level 3 下内置 status 占用 OSD 槽，使统计层 `osd-msg1`（为 level 1 设计）点击无渲染。用户澄清意图为
+  「不要左上角计时器 + 统计按钮可用」。故**回退到 mpv 默认 `osd-level=1`**（不显式设置）：无内置计时
+  器，`osd-msg1` 统计层在 level 1 正常显示。原「status 等级 3」字面诉求被该澄清意图取代。
+
+### 7. 视频未加载完成弹幕已播放（用户实测反馈，追加）
+
+- 根因：mpv 在 file-loaded 即报 `Playing`（视频输出尚未配置、画面仍在加载转圈），弹幕控制器此刻放行
+  时钟。修复：弹幕时钟改为「`wantsPlay && FirstFrameRendered`」双门控，与桌面视频遮罩同口径，等首帧
+  渲染再放行；切集（Loading）重置首帧标志。
+
+## 影响
+
+- 契约破坏：`DanmakuUseCase.resolve`/`manualFetch` 返回类型变更（同仓调用方一并改）；`DanmakuMatch`
+  与 `DanmakuConfig` 加字段（默认值兼容，DTO round-trip 已同步）。
+- 模块：danmaku-api/ui/source-dandanplay/source-dandanplay-compatible、data、feature/player、
+  video-player-api/ui、video-player-backend-mpv。
+- 测试：DanmakuMatcherTest、DanmakuUseCaseTest、DanmakuHostStateTest 重写；全量 desktop + Android
+  编译通过，弹幕测试全绿（唯一失败 `DataModuleTest` 为 Stage 8 既有遗留，见 stage-follow-ups）。
+
+## 新增限制与依据（AGENTS 强制说明）
+
+- `MATCH_ACCEPT_THRESHOLD = 0.5`：依据「标题完全相同但季/集未知」综合分 = 0.75 的下界推导，取 0.5
+  纳入「标题强相似、季集缺失」的合理命中、排除「仅搜到无关番剧」。已注释、集中、可调、可观测（命中/
+  跳过均打日志）。不改变成功路径，不静默截断合法内容。
+- 渲染密度：`densityLimit` 沿用既有配置；无空轨时丢弃低优先级弹幕并保留（非静默吞）。无新增固定超时。

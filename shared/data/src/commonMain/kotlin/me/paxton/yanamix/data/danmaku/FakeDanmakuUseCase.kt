@@ -1,18 +1,17 @@
 package me.paxton.yanamix.data.danmaku
 
-import me.paxton.yanamix.danmaku.api.Danmaku
 import me.paxton.yanamix.danmaku.api.DanmakuSearchQuery
 import me.paxton.yanamix.domain.error.DomainResult
 
 class FakeDanmakuUseCase : DanmakuUseCase {
 
-    var resolveResult: DomainResult<List<Danmaku>> = DomainResult.Success(emptyList())
-    var manualFetchResult: DomainResult<List<Danmaku>> = DomainResult.Success(emptyList())
+    var resolveResult: DomainResult<DanmakuResolveOutcome> = DomainResult.Success(DanmakuResolveOutcome.Empty)
+    var manualFetchResult: DomainResult<DanmakuResolveOutcome> = DomainResult.Success(DanmakuResolveOutcome.Empty)
     var searchResult: DomainResult<List<DanmakuSourceSearchResult>> = DomainResult.Success(emptyList())
 
-    override suspend fun resolve(query: DanmakuSearchQuery): DomainResult<List<Danmaku>> = resolveResult
+    override suspend fun resolve(query: DanmakuSearchQuery): DomainResult<DanmakuResolveOutcome> = resolveResult
 
-    override suspend fun manualFetch(providerId: String, episodeId: String): DomainResult<List<Danmaku>> = manualFetchResult
+    override suspend fun manualFetch(providerId: String, episodeId: String): DomainResult<DanmakuResolveOutcome> = manualFetchResult
 
     override suspend fun search(query: DanmakuSearchQuery): DomainResult<List<DanmakuSourceSearchResult>> = searchResult
 }

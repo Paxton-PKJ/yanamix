@@ -6,9 +6,30 @@ import me.paxton.yanamix.danmaku.api.DanmakuSearchQuery
 import me.paxton.yanamix.domain.error.DomainResult
 
 interface DanmakuUseCase {
-    suspend fun resolve(query: DanmakuSearchQuery): DomainResult<List<Danmaku>>
-    suspend fun manualFetch(providerId: String, episodeId: String): DomainResult<List<Danmaku>>
+    suspend fun resolve(query: DanmakuSearchQuery): DomainResult<DanmakuResolveOutcome>
+    suspend fun manualFetch(providerId: String, episodeId: String): DomainResult<DanmakuResolveOutcome>
     suspend fun search(query: DanmakuSearchQuery): DomainResult<List<DanmakuSourceSearchResult>>
+}
+
+/**
+ * 一次成功匹配/拉取的结果：弹幕列表 + 命中来源信息，供 overlay 面板显示「当前弹幕：源 · 番名」。
+ *
+ * - [sourceName] 命中的弹幕源显示名（如「弹弹play」「我的自部署源」）。
+ * - [animeTitle] 命中番剧标题（自动匹配时来自打分胜出候选；手动选集时来自所选条目）。
+ * - [episodeTitle] 命中集标题，可空。
+ * - [providerId] 命中 provider id，用于后续重拉/路由。
+ * - 自动匹配未命中任何集时返回 [danmaku] 为空、其余信息为 null（非失败）。
+ */
+data class DanmakuResolveOutcome(
+    val danmaku: List<Danmaku>,
+    val sourceName: String? = null,
+    val animeTitle: String? = null,
+    val episodeTitle: String? = null,
+    val providerId: String? = null,
+) {
+    companion object {
+        val Empty = DanmakuResolveOutcome(danmaku = emptyList())
+    }
 }
 
 /**

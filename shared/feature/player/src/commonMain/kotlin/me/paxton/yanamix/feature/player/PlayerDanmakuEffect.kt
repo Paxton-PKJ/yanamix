@@ -50,11 +50,9 @@ internal fun rememberPlayerDanmakuController(
     logger: AppLogger? = null,
 ): PlayerDanmakuController {
     val config by settingsRepository.observeConfig().collectAsState(initial = DanmakuConfig())
-    val sources by settingsRepository.observeSources().collectAsState(initial = emptyList())
 
     val panelState = remember { DanmakuPanelState() }
     panelState.updateConfig(config)
-    panelState.updateSources(sources)
 
     val danmakuState = rememberDanmakuHostState(config)
     var resolvedDanmaku by remember { mutableStateOf<List<Danmaku>>(emptyList()) }
@@ -65,12 +63,15 @@ internal fun rememberPlayerDanmakuController(
         coroutineScope.launch {
             when (val result = danmakuUseCase.resolve(query)) {
                 is DomainResult.Success -> {
-                    resolvedDanmaku = result.value
-                    danmakuState.repopulate(result.value, 0L)
-                    logger?.log(LogLevel.Info, TAG, "弹幕已注入渲染层: count=${result.value.size}")
+                    val outcome = result.value
+                    resolvedDanmaku = outcome.danmaku
+                    danmakuState.repopulate(outcome.danmaku, 0L)
+                    panelState.updateMatchInfo(outcome.sourceName, outcome.animeTitle)
+                    logger?.log(LogLevel.Info, TAG, "弹幕已注入渲染层: count=${outcome.danmaku.size}, source=${outcome.sourceName}, anime=${outcome.animeTitle}")
                 }
                 is DomainResult.Failure -> {
                     resolvedDanmaku = emptyList()
+                    panelState.updateMatchInfo(null, null)
                     logger?.log(LogLevel.Warning, TAG, "弹幕加载失败: ${result.error.message}")
                 }
             }
@@ -99,9 +100,11 @@ internal fun rememberPlayerDanmakuController(
                 coroutineScope.launch {
                     when (val result = danmakuUseCase.manualFetch(providerIdForFetch, boundEpisodeId)) {
                         is DomainResult.Success -> {
-                            resolvedDanmaku = result.value
-                            danmakuState.repopulate(result.value, 0L)
-                            logger?.log(LogLevel.Info, TAG, "弹幕已按手动绑定加载: providerId=$providerIdForFetch, count=${result.value.size}")
+                            val outcome = result.value
+                            resolvedDanmaku = outcome.danmaku
+                            danmakuState.repopulate(outcome.danmaku, 0L)
+                            panelState.updateMatchInfo(outcome.sourceName, outcome.animeTitle)
+                            logger?.log(LogLevel.Info, TAG, "弹幕已按手动绑定加载: providerId=$providerIdForFetch, count=${outcome.danmaku.size}")
                         }
                         is DomainResult.Failure -> {
                             logger?.log(LogLevel.Warning, TAG, "手动绑定弹幕加载失败，回退自动匹配: ${result.error.message}")
@@ -125,8 +128,15 @@ internal fun rememberPlayerDanmakuController(
         loadDanmaku(query)
     }
 
-    // 播放器事件同步
+    // 播放器事件同步。弹幕时钟只在「播放器想播 && 首帧已渲染」时推进：mpv 在 file-loaded 即报
+    // Playing（此时视频输出尚未配置、画面还在加载转圈），若此刻就放行弹幕会出现「视频未加载完成
+    // 弹幕已在播放」。故与桌面视频遮罩同口径，等 FirstFrameRendered 再放行。
     LaunchedEffect(player, danmakuState) {
+        var wantsPlay = false
+        var firstFrameRendered = false
+        fun applyClock() {
+            danmakuState.setPaused(!(wantsPlay && firstFrameRendered))
+        }
         player.events.collect { event ->
             when (event) {
                 is PlayerEvent.PositionChanged -> {
@@ -135,11 +145,24 @@ internal fun rememberPlayerDanmakuController(
                         speed = 1.0f,
                     )
                 }
+                PlayerEvent.FirstFrameRendered -> {
+                    firstFrameRendered = true
+                    applyClock()
+                }
                 is PlayerEvent.StateChanged -> {
                     when (event.to) {
-                        PlayerState.Playing -> danmakuState.setPaused(false)
-                        PlayerState.Paused -> danmakuState.setPaused(true)
+                        PlayerState.Playing -> {
+                            wantsPlay = true
+                            applyClock()
+                        }
+                        PlayerState.Paused -> {
+                            wantsPlay = false
+                            applyClock()
+                        }
                         PlayerState.Loading -> {
+                            // 切集/重载：首帧重新计，弹幕清空冻结，等新一集首帧。
+                            wantsPlay = false
+                            firstFrameRendered = false
                             danmakuState.setPaused(true)
                             danmakuState.repopulate(emptyList(), 0L)
                         }
@@ -163,14 +186,6 @@ internal fun rememberPlayerDanmakuController(
         panelState.updateConfig(newConfig)
         danmakuState.updateConfig(newConfig)
         coroutineScope.launch { settingsRepository.setConfig(newConfig) }
-    }
-
-    val onToggleSource: (String, Boolean) -> Unit = { providerId, enabled ->
-        val updated = sources.map { source ->
-            if (source.providerId == providerId) source.copy(enabled = enabled) else source
-        }
-        panelState.updateSources(updated)
-        coroutineScope.launch { settingsRepository.setSources(updated) }
     }
 
     val onRematch: () -> Unit = {
@@ -209,8 +224,10 @@ internal fun rememberPlayerDanmakuController(
             // 按 match 来源的 providerId 路由 fetch（ADR-0032），不再硬编码 dandanplay。
             when (val fetchResult = danmakuUseCase.manualFetch(item.providerId, item.episodeId)) {
                 is DomainResult.Success -> {
-                    resolvedDanmaku = fetchResult.value
-                    danmakuState.repopulate(fetchResult.value, 0L)
+                    val outcome = fetchResult.value
+                    resolvedDanmaku = outcome.danmaku
+                    danmakuState.repopulate(outcome.danmaku, 0L)
+                    panelState.updateMatchInfo(outcome.sourceName ?: item.providerId, item.title)
                     // 持久化绑定（编码 "providerId|episodeId"），下次播放同一集直接使用
                     if (mediaRef != null) {
                         settingsRepository.setBinding(
@@ -240,7 +257,6 @@ internal fun rememberPlayerDanmakuController(
         DanmakuControlPanel(
             state = panelState,
             onConfigChange = onConfigChange,
-            onToggleSource = onToggleSource,
             onRematch = { onRematch() },
             onManualSearch = onManualSearch,
             onManualSelect = onManualSelect,
@@ -255,13 +271,17 @@ internal fun rememberPlayerDanmakuController(
 }
 
 private fun buildSearchQuery(media: PlayerMedia): DanmakuSearchQuery? {
-    val title = media.episodeContext?.current?.title
+    // 自动匹配按「剧名」检索（弹弹play/兼容源按番剧名检索，单集标题如「第1集」检不到或检偏）。
+    // 剧集优先用 series 标题，回退到单集标题；电影用媒体标题。季号优先取当前集的季号。
+    val episode = media.episodeContext?.current
+    val title = media.episodeContext?.seriesTitle
+        ?: episode?.title
         ?: media.title
         ?: return null
     return DanmakuSearchQuery(
         title = title,
-        season = media.episodeContext?.current?.seasonNumber,
-        episode = media.episodeContext?.current?.episodeNumber,
+        season = episode?.seasonNumber,
+        episode = episode?.episodeNumber,
         duration = media.duration,
     )
 }

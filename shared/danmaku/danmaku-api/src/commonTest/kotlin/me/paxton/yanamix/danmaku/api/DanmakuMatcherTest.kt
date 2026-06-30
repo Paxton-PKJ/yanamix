@@ -3,8 +3,6 @@ package me.paxton.yanamix.danmaku.api
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
-import kotlin.time.Duration.Companion.minutes
-import kotlin.time.Duration.Companion.seconds
 
 class DanmakuMatcherTest {
 
@@ -21,9 +19,10 @@ class DanmakuMatcherTest {
     }
 
     @Test
-    fun similarTitle_returnsHighScore() {
-        val similarity = DanmakuMatcher.titleSimilarity("進撃の巨人", "進撃の巨人 Season 2")
-        assertTrue(similarity > 0.3, "Expected >0.3, got $similarity")
+    fun normalizationStripsYearTypeAndSource() {
+        // "剑来 第二季(2025)【动漫】from tencent" 归一后应与 "剑来" 高度相似（修饰被剥离，季号单列）。
+        val similarity = DanmakuMatcher.titleSimilarity("剑来", "剑来 第二季(2025)【动漫】from tencent")
+        assertTrue(similarity > 0.9, "Expected >0.9 after normalization, got $similarity")
     }
 
     @Test
@@ -40,6 +39,75 @@ class DanmakuMatcherTest {
     }
 
     @Test
+    fun parseSeason_chineseNumerals() {
+        assertEquals(2, DanmakuMatcher.parseSeasonFromTitle("剑来 第二季(2025)"))
+        assertEquals(1, DanmakuMatcher.parseSeasonFromTitle("剑来 第一季(2024)"))
+        assertEquals(12, DanmakuMatcher.parseSeasonFromTitle("某番 第十二季"))
+        assertEquals(null, DanmakuMatcher.parseSeasonFromTitle("剑来(2026)【电视剧】"))
+    }
+
+    @Test
+    fun parseSeason_seasonWord() {
+        assertEquals(2, DanmakuMatcher.parseSeasonFromTitle("Attack on Titan Season 2"))
+    }
+
+    @Test
+    fun scoreMatch_prefersCorrectSeason() {
+        // 剑来 第二季 第一集：第二季候选应胜过第一季候选。
+        val query = DanmakuSearchQuery(title = "剑来 第二季", season = 2, episode = 1)
+        val s2 = DanmakuMatcher.scoreMatch(
+            query,
+            DanmakuMatch(
+                episodeId = "s2e1", title = "剑来 第二季 - 01", score = 0.0, providerId = "p",
+                animeTitle = "剑来 第二季(2025)【动漫】from tencent", episodeNumber = 1,
+            ),
+        )
+        val s1 = DanmakuMatcher.scoreMatch(
+            query,
+            DanmakuMatch(
+                episodeId = "s1e1", title = "剑来 第一季 - 01", score = 0.0, providerId = "p",
+                animeTitle = "剑来 第一季(2024)【动漫】from tencent", episodeNumber = 1,
+            ),
+        )
+        assertTrue(s2 > s1, "S2 candidate ($s2) should outscore S1 ($s1)")
+        assertTrue(s2 >= 0.5, "Correct-season match should clear accept threshold, got $s2")
+    }
+
+    @Test
+    fun scoreMatch_prefersCorrectEpisode() {
+        val query = DanmakuSearchQuery(title = "剑来 第二季", season = 2, episode = 5)
+        val ep5 = DanmakuMatcher.scoreMatch(
+            query,
+            DanmakuMatch(
+                episodeId = "e5", title = "剑来 第二季 - 05", score = 0.0, providerId = "p",
+                animeTitle = "剑来 第二季(2025)", episodeNumber = 5,
+            ),
+        )
+        val ep1 = DanmakuMatcher.scoreMatch(
+            query,
+            DanmakuMatch(
+                episodeId = "e1", title = "剑来 第二季 - 01", score = 0.0, providerId = "p",
+                animeTitle = "剑来 第二季(2025)", episodeNumber = 1,
+            ),
+        )
+        assertTrue(ep5 > ep1, "Correct-episode candidate ($ep5) should outscore wrong episode ($ep1)")
+    }
+
+    @Test
+    fun scoreMatch_rejectsUnrelatedAnime() {
+        val query = DanmakuSearchQuery(title = "剑来 第二季", season = 2, episode = 1)
+        val score = DanmakuMatcher.scoreMatch(
+            query,
+            DanmakuMatch(
+                episodeId = "x", title = "一声剑来 - 01", score = 0.0, providerId = "p",
+                animeTitle = "一声剑来，徒孙把我脑补成绝世高手 动态漫画(2025)", episodeNumber = 1,
+            ),
+        )
+        // 番名差异大 → 标题相似度低 → 综合分应低（不会误判命中）。
+        assertTrue(score < 0.75, "Unrelated anime should score low, got $score")
+    }
+
+    @Test
     fun levenshteinDistance_basic() {
         assertEquals(0, DanmakuMatcher.levenshteinDistance("abc", "abc"))
         assertEquals(1, DanmakuMatcher.levenshteinDistance("abc", "ab"))
@@ -48,66 +116,9 @@ class DanmakuMatcherTest {
     }
 
     @Test
-    fun levenshteinDistance_emptyStrings() {
-        assertEquals(0, DanmakuMatcher.levenshteinDistance("", ""))
-        assertEquals(3, DanmakuMatcher.levenshteinDistance("", "abc"))
-        assertEquals(3, DanmakuMatcher.levenshteinDistance("abc", ""))
-    }
-
-    @Test
-    fun scoreWithEpisode_allFactors() {
-        val query = DanmakuSearchQuery(
-            title = "進撃の巨人",
-            episode = 5,
-            duration = 24.minutes,
-        )
-        val score = DanmakuMatcher.scoreWithEpisode(
-            query = query,
-            candidateTitle = "進撃の巨人",
-            candidateEpisode = 5,
-            candidateDuration = 24.minutes,
-        )
-        assertEquals(1.0, score)
-    }
-
-    @Test
-    fun scoreWithEpisode_episodeMismatch() {
-        val query = DanmakuSearchQuery(
-            title = "進撃の巨人",
-            episode = 5,
-            duration = 24.minutes,
-        )
-        val score = DanmakuMatcher.scoreWithEpisode(
-            query = query,
-            candidateTitle = "進撃の巨人",
-            candidateEpisode = 3,
-            candidateDuration = 24.minutes,
-        )
-        // title=0.5*1.0=0.5, episode=0, duration=0.2*1.0=0.2 => 0.7
-        assertEquals(0.7, score)
-    }
-
-    @Test
-    fun scoreWithEpisode_durationFarOff() {
-        val query = DanmakuSearchQuery(
-            title = "進撃の巨人",
-            episode = 5,
-            duration = 24.minutes,
-        )
-        val score = DanmakuMatcher.scoreWithEpisode(
-            query = query,
-            candidateTitle = "進撃の巨人",
-            candidateEpisode = 5,
-            candidateDuration = 24.minutes + 600.seconds,
-        )
-        // title=0.5, episode=0.3, duration=0.2*(1-600/300)=0.0 => 0.8
-        assertEquals(0.8, score)
-    }
-
-    @Test
     fun score_usesOnlyTitleSimilarity() {
         val query = DanmakuSearchQuery(title = "Test Title")
-        val match = DanmakuMatch(episodeId = "ep-1", title = "Test Title", score = 0.0, providerId = "test")
+        val match = DanmakuMatch(episodeId = "ep-1", title = "Test Title", score = 0.0, providerId = "test", animeTitle = "Test Title")
         val result = DanmakuMatcher.score(query, match)
         assertEquals(1.0, result)
     }

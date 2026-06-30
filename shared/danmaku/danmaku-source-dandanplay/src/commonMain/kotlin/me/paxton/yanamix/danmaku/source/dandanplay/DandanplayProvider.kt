@@ -2,7 +2,6 @@ package me.paxton.yanamix.danmaku.source.dandanplay
 
 import me.paxton.yanamix.danmaku.api.Danmaku
 import me.paxton.yanamix.danmaku.api.DanmakuMatch
-import me.paxton.yanamix.danmaku.api.DanmakuMatcher
 import me.paxton.yanamix.danmaku.api.DanmakuProvider
 import me.paxton.yanamix.danmaku.api.DanmakuProviderCapabilities
 import me.paxton.yanamix.danmaku.api.DanmakuProviderResult
@@ -28,21 +27,19 @@ internal class DandanplayProvider(
             is DanmakuProviderResult.Success -> {
                 val matches = result.data.animes.flatMap { anime ->
                     anime.episodes.map { episode ->
-                        val score = DanmakuMatcher.scoreWithEpisode(
-                            query = query,
-                            candidateTitle = anime.animeTitle,
-                            candidateEpisode = extractEpisodeNumber(episode.episodeTitle),
-                            candidateDuration = null,
-                        )
                         DanmakuMatch(
                             episodeId = episode.episodeId.toString(),
                             title = "${anime.animeTitle} - ${episode.episodeTitle}",
-                            score = score,
+                            // 打分集中到 DanmakuUseCase/DanmakuMatcher，provider 只产结构化候选。
+                            score = 0.0,
                             providerId = PROVIDER_ID,
+                            animeTitle = anime.animeTitle,
+                            episodeNumber = extractEpisodeNumber(episode.episodeTitle),
+                            animeType = anime.type.takeIf { it.isNotBlank() },
+                            animeEpisodeCount = anime.episodes.size.takeIf { it > 0 },
                         )
                     }
-                }.sortedByDescending { it.score }
-
+                }
                 DanmakuProviderResult.Success(matches)
             }
         }
@@ -61,12 +58,13 @@ internal class DandanplayProvider(
     }
 
     private fun extractEpisodeNumber(episodeTitle: String): Int? {
-        val match = EPISODE_NUMBER_REGEX.find(episodeTitle)
-        return match?.groupValues?.get(1)?.toIntOrNull()
+        // 取标题中最后一个数字组作为集号。番剧集标题常形如「剑来2_01」「第01话」「EP12」，
+        // 季号/前缀在前、集号在后，取最后一组数字比取第一组更稳（第一组易抽到季号）。
+        return EPISODE_NUMBER_REGEX.findAll(episodeTitle).lastOrNull()?.value?.toIntOrNull()
     }
 
     companion object {
         const val PROVIDER_ID = "dandanplay"
-        private val EPISODE_NUMBER_REGEX = Regex("""(\d+)""")
+        private val EPISODE_NUMBER_REGEX = Regex("""\d+""")
     }
 }

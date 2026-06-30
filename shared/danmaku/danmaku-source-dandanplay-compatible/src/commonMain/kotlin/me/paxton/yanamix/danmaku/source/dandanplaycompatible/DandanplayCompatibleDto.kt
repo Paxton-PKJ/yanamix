@@ -45,6 +45,9 @@ internal data class DandanplayCompatibleBangumi(
 internal data class DandanplayCompatibleEpisode(
     @SerialName("episodeId") val episodeId: Int,
     @SerialName("episodeTitle") val episodeTitle: String = "",
+    // danmu_api 的 bangumi 端点对每集返回独立 episodeNumber（字符串，如 "1"）。优先用它定位集号，
+    // 避免从 episodeTitle（如「剑来2_01」，首数字是季号 2）正则误抽。可空以兼容不返回该字段的源。
+    @SerialName("episodeNumber") val episodeNumber: String? = null,
 )
 
 @Serializable

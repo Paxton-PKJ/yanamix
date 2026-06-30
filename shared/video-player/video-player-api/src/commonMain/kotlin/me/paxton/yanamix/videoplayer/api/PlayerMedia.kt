@@ -20,10 +20,14 @@ data class PlayerMedia(
  * The full sibling-episode list plus the index of the one currently playing. The player stays free of
  * domain ids: [PlayerEpisode.id] is an opaque media id string the host (PlayerRoute) maps back to a
  * MediaRef when the user navigates.
+ *
+ * [seriesTitle] is the parent series name (e.g. "剑来 第二季"), distinct from the per-episode
+ * [PlayerEpisode.title]. Danmaku auto-match keys on the series name, not the single-episode title.
  */
 data class PlayerEpisodeContext(
     val episodes: List<PlayerEpisode>,
     val currentIndex: Int,
+    val seriesTitle: String? = null,
 ) {
     val current: PlayerEpisode? get() = episodes.getOrNull(currentIndex)
     val previous: PlayerEpisode? get() = episodes.getOrNull(currentIndex - 1)

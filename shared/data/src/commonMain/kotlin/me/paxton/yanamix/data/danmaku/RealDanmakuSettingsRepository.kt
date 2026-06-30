@@ -148,6 +148,7 @@ private data class DanmakuConfigDto(
     @SerialName("mergeDuplicates") val mergeDuplicates: Boolean = false,
     @SerialName("densityLimit") val densityLimit: Int = 0,
     @SerialName("globalOffsetMs") val globalOffsetMs: Long = 0L,
+    @SerialName("strokeWidth") val strokeWidth: Float = 2.0f,
 )
 
 @Serializable
@@ -178,6 +179,7 @@ private fun DanmakuConfigDto.toDomain() = DanmakuConfig(
     mergeDuplicates = mergeDuplicates,
     densityLimit = densityLimit,
     globalOffsetMs = globalOffsetMs,
+    strokeWidth = strokeWidth,
 )
 
 private fun DanmakuConfig.toDto() = DanmakuConfigDto(
@@ -193,6 +195,7 @@ private fun DanmakuConfig.toDto() = DanmakuConfigDto(
     mergeDuplicates = mergeDuplicates,
     densityLimit = densityLimit,
     globalOffsetMs = globalOffsetMs,
+    strokeWidth = strokeWidth,
 )
 
 private fun DanmakuSourceDto.toDomain() = DanmakuSourceEntry(

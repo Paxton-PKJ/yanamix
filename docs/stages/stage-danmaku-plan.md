@@ -393,3 +393,16 @@ shared:danmaku:danmaku-source-dandanplay
 | 2026-06-30 | v1.6 | 澄清 D6「源启停」与表情渲染范围 | ①澄清 D5/D6 源启停共用同一份持久化 `danmaku.sources`，不引入会话临时覆盖状态；②表情渲染当前仅做 Unicode 文本直绘，`DanmakuSpan.Emoji` 图片渲染因弹弹play 无 emoji 图片源记为 D7 follow-up |
 | 2026-06-30 | v1.7 | D5、D6 标记完成 | D5：设置页弹幕分区（源列表 + 弹弹play 凭证对话框 + 关键词黑名单），StateHolder 注入 `DanmakuSettingsRepository` + `TokenStore`，凭证写入 `dandanplay.appId`/`dandanplay.appSecret`。D6：播放器控制层弹幕面板（总开关 + 样式滑块 + 类型开关 + 时间轴偏移 + 源启停 + 重新匹配 + 手动选集），通过 `danmakuPanelContent` slot 注入 `PlayerOverlayContent`（遵 ADR-0031 弹幕 UI 不入 video-player-ui 内部、经 slot 传入）；`PlayerDanmakuEffect` 重构为 `rememberPlayerDanmakuController`，接入配置即时下发 + 持久化、手动选集 search/fetch/绑定、手动绑定优先加载；DanmakuHost 消费 `richContent`（Text/StyledRun 直绘，Emoji 图片记 D7）；导航地图登记手动选集为播放器内面板交互。全量编译通过（desktop + Android） |
 | 2026-06-30 | v1.8 | 新增 dandanplay-compatible provider + 多源单选策略 + 接口演进（中变更） | 见 ADR-0032。①新增 `danmaku-source-dandanplay-compatible` 模块（兼容弹弹play协议、无需签名、baseUrl 可配，支持 danmu_api 等自部署源）；②`DanmakuSourceEntry` 加 `address`；③`DanmakuMatch` 加 `providerId`；④`DanmakuProvider.search` 加可选 `address` 参数；⑤`DanmakuUseCase.search` 返回按源分组的 `List<DanmakuSourceSearchResult>`；⑥`resolve` 改算法 B（按源顺序单源 fetch，不再多源合并）；⑦`getSources` 保证内置 dandanplay 条目存在；⑧D5 添加源对话框改为收名称+地址（固定 dandanplay-compatible）；⑨D6 手动选集改按源分 Tab；⑩手动绑定编码 `providerId\|episodeId`。实测验证跨源 episodeId 不兼容。全量编译通过（desktop + Android），弹幕测试全通过 |
+| 2026-06-30 | v1.9 | 弹幕 overlay 体验修复 + 自动匹配算法重构（大变更） | 见 ADR-0033 与 `docs/stages/changes/danmaku-overlay-and-match-rework.md`。11 项：①面板显示当前命中源+animeTitle（`DanmakuUseCase.resolve`/`manualFetch` 返回 `DanmakuResolveOutcome`）；②移除面板源启停开关（归设置页）；③偏移加 ±0.5s 按钮；④手动选集改按钮+Popup 弹窗；⑤⑥⑧渲染引擎重写（按 playTime 进场消除批量堆叠、实测宽度禁折行、恒速不重叠、仅真正离屏才回收）；⑦全部配置即时生效且作用于已显示弹幕（布局项触发重排）；⑨新增描边粗细 `DanmakuConfig.strokeWidth`；⑩mpv `osd-level=3`；⑪匹配算法重构（`DanmakuMatcher.scoreMatch` 标题归一+季号+集号，搜索关键词改用 series 标题，集号用 API 字段/末位数字）。D4/D6 联调验证项待真机确认 |
+| 2026-06-30 | v1.10 | 实测反馈修复（追加） | ①视频未加载完成弹幕已播放——弹幕时钟改「wantsPlay && FirstFrameRendered」双门控，与视频遮罩同口径；②回退 item 10 `osd-level=3`——该选项导致左上角常驻计时器且使统计层 `osd-msg1` 点击无响应（level 3 内置 status 占 OSD 槽），回退到 mpv 默认 osd-level 1，无计时器且统计按钮恢复。见 ADR-0033 §6/§7 |
+
+## D4/D6 联调验证项（v1.9 起，待真机确认）
+
+- [ ] 自动匹配「剑来 第二季 第一集」命中第二季而非第一季/电视剧（单测 `scoreMatch_prefersCorrectSeason` 已覆盖逻辑，真机确认端到端）
+- [ ] 弹幕按时间均匀进场、不再成批同刻堆叠、同轨不重叠
+- [ ] 弹幕进场即单行（不折多行）、滚出左边缘才消失
+- [ ] 透明度/字号/速度/区域/类型开关/偏移/描边/总开关修改即时生效并作用于已显示弹幕
+- [ ] 调整显示区域后已显示弹幕按新区域重排
+- [ ] 面板顶部显示「当前弹幕：源 · 番名」
+- [ ] 偏移 ±0.5s 按钮、手动选择弹幕按钮弹窗、描边滑块工作正常
+- [ ] mpv status（osd-level 3）常驻显示

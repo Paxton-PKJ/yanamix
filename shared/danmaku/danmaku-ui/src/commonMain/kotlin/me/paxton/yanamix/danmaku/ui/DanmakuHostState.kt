@@ -10,6 +10,17 @@ import me.paxton.yanamix.danmaku.api.Danmaku
 import me.paxton.yanamix.danmaku.api.DanmakuConfig
 import me.paxton.yanamix.danmaku.api.DanmakuLocation
 
+/**
+ * 弹幕渲染状态机。位置插值用「锚点 + 帧时钟」；几何完全由每条弹幕自身的 [Danmaku.playTimeMs] 推导
+ * （而非「发射当下」），从根本消除「成批同刻从右侧涌出 / 多行堆叠」。
+ *
+ * 关键设计（见 docs/stages/changes/danmaku-overlay-and-match-rework.md）：
+ * - 滚动弹幕恒定像素速度（长短同速，长弹幕只是整体过屏更久），靠轨道入场净空避免重叠。
+ * - 文本宽度用注入的 [widthMeasurer] 实测（按 BASE_FONT_SIZE 测、随 fontScale 线性缩放），
+ *   只有整条真正滚出左边缘才回收，修复「未完全离屏就消失」。
+ * - 样式/区域/类型开关/偏移等配置即时生效，且作用于「已显示」弹幕：影响布局的变更触发对当前可见
+ *   集合重排（不重新拉取弹幕）。
+ */
 @Stable
 class DanmakuHostState {
 
@@ -33,7 +44,11 @@ class DanmakuHostState {
     private var trackAllocator = TrackAllocator(DEFAULT_TRACK_COUNT)
     internal var hostWidth = 0f
         private set
-    private var trackHeight = 0f
+    private var hostHeight = 0f
+
+    // 实测文本宽度（BASE_FONT_SIZE 下，不含 fontScale）。由 DanmakuHost 注入；按文本缓存。
+    private var widthMeasurer: ((String) -> Float)? = null
+    private val baseWidthCache = HashMap<String, Float>()
 
     fun setAnchor(positionMs: Long, wallNanos: Long, speed: Float) {
         this.anchorPositionMs = positionMs
@@ -59,7 +74,7 @@ class DanmakuHostState {
         estimatedPositionMs = currentPositionMs
         anchorPositionMs = currentPositionMs
         needsAnchorReset = true
-        nextIndex = allDanmaku.indexOfFirst { it.playTimeMs >= currentPositionMs }.coerceAtLeast(0)
+        resetNextIndex(currentPositionMs)
     }
 
     fun syncPosition(positionMs: Long, speed: Float) {
@@ -75,8 +90,26 @@ class DanmakuHostState {
         speed = rate
     }
 
+    /**
+     * 即时更新配置。影响几何布局的变更（字号、显示区域、弹幕速度、类型开关）对「已显示」弹幕触发
+     * 重排；纯绘制项（透明度、颜色、描边、总开关）与偏移项无需重排，几何每帧实时读取当前 config。
+     */
     fun updateConfig(config: DanmakuConfig) {
+        val old = this.config
         this.config = config
+        val layoutAffecting = old.fontScale != config.fontScale ||
+            old.displayAreaRatio != config.displayAreaRatio ||
+            old.allowTop != config.allowTop ||
+            old.allowBottom != config.allowBottom ||
+            old.allowRolling != config.allowRolling
+        if (layoutAffecting) {
+            recomputeTrackMetrics()
+            relayoutVisible()
+        }
+    }
+
+    internal fun setWidthMeasurer(measurer: (String) -> Float) {
+        widthMeasurer = measurer
     }
 
     fun tick(frameTimeNanos: Long) {
@@ -96,53 +129,101 @@ class DanmakuHostState {
     }
 
     internal fun setHostSize(width: Float, height: Float) {
+        if (hostWidth == width && hostHeight == height) return
         hostWidth = width
-        val displayHeight = height * config.displayAreaRatio
-        val scaledFontSize = BASE_FONT_SIZE * config.fontScale
-        val newTrackCount = (displayHeight / (scaledFontSize + TRACK_GAP)).toInt().coerceAtLeast(1)
-        trackHeight = scaledFontSize + TRACK_GAP
+        hostHeight = height
+        recomputeTrackMetrics()
+    }
+
+    // 当前有效像素速度（px/s）：与屏宽成比例（分辨率无关的观感）× 用户弹幕速度。播放倍速通过
+    // estimatedPositionMs 推进体现，不并入此处，避免重复加速。
+    internal fun rollingPxPerSec(): Float =
+        (hostWidth / (BASE_ROLLING_TRAVERSE_MS / 1000f)) * config.speed.coerceAtLeast(0.1f)
+
+    internal fun trackHeightPx(): Float = BASE_FONT_SIZE * config.fontScale + TRACK_GAP
+
+    internal fun displayHeightPx(): Float = hostHeight * config.displayAreaRatio
+
+    // 一条弹幕当前实测宽度（随 fontScale 线性缩放）。
+    internal fun measuredWidth(danmaku: Danmaku): Float = baseWidth(danmaku.displayText()) * config.fontScale
+
+    private fun baseWidth(text: String): Float {
+        baseWidthCache[text]?.let { return it }
+        val measurer = widthMeasurer
+        val width = if (measurer != null) {
+            measurer(text)
+        } else {
+            // 测量器尚未注入（首帧前）时的保守回退：按字数估算，仅用于极早期帧，注入后即被实测覆盖。
+            text.length * BASE_FONT_SIZE * FALLBACK_CHAR_WIDTH_FACTOR
+        }
+        baseWidthCache[text] = width
+        return width
+    }
+
+    private fun recomputeTrackMetrics() {
+        val newTrackCount = (displayHeightPx() / trackHeightPx()).toInt().coerceAtLeast(1)
         if (newTrackCount != trackAllocator.trackCount) {
             trackAllocator = TrackAllocator(newTrackCount)
         }
     }
 
+    // 对当前可见集合按设定区域/字号/类型重新排布（item: 调整显示区域时已显示弹幕重排）。先按类型开关
+    // 过滤，再按入场时间重排到新轨道，放不下的丢弃。无网络成本、连续不闪。
+    private fun relayoutVisible() {
+        if (visibleDanmaku.isEmpty()) return
+        val survivors = visibleDanmaku
+            .filter { isLocationAllowed(it.danmaku.location) }
+            .sortedBy { it.entryTimeMs }
+        trackAllocator.reset()
+        val relaid = ArrayList<ActiveDanmaku>(survivors.size)
+        for (active in survivors) {
+            val blockingMs = blockingDurationMs(active.danmaku)
+            val track = trackAllocator.allocate(active.danmaku.location, active.entryTimeMs, blockingMs)
+            if (track >= 0) relaid += active.copy(track = track)
+        }
+        visibleDanmaku.clear()
+        visibleDanmaku.addAll(relaid)
+    }
+
+    private fun resetNextIndex(positionMs: Long) {
+        val rawThreshold = positionMs - config.globalOffsetMs - maxLifetimeMs()
+        nextIndex = allDanmaku.indexOfFirst { it.playTimeMs >= rawThreshold }
+            .let { if (it < 0) allDanmaku.size else it }
+    }
+
     private fun emitNewDanmaku() {
-        val windowStartMs = estimatedPositionMs - EMIT_LOOK_BEHIND_MS
-        val windowEndMs = estimatedPositionMs + EMIT_LOOK_AHEAD_MS
+        val offset = config.globalOffsetMs
+        // 入场判据用「有效时间 = playTime + 偏移」。nextIndex 按原始 playTime 升序游走（单调）。
+        val rawWindowEnd = estimatedPositionMs - offset + EMIT_LOOK_AHEAD_MS
+        val rawDropBefore = estimatedPositionMs - offset - maxLifetimeMs()
 
         while (nextIndex < allDanmaku.size) {
             val d = allDanmaku[nextIndex]
-            if (d.playTimeMs > windowEndMs) break
-            if (d.playTimeMs < windowStartMs) {
+            if (d.playTimeMs > rawWindowEnd) break
+            if (d.playTimeMs < rawDropBefore) { // 早已过期，跳过不渲染
                 nextIndex++
                 continue
             }
-
             if (!isLocationAllowed(d.location)) {
                 nextIndex++
                 continue
             }
-
             if (config.densityLimit > 0 && visibleDanmaku.size >= config.densityLimit) {
                 nextIndex++
                 continue
             }
 
-            val durationMs = computeDuration(d)
-            val track = trackAllocator.allocate(d.location, estimatedPositionMs, durationMs)
-            if (track < 0) {
+            val entryTimeMs = d.playTimeMs + offset
+            val track = trackAllocator.allocate(d.location, entryTimeMs, blockingDurationMs(d))
+            if (track < 0) { // 无空轨（密度过高），按依据丢弃该条，继续后续
                 nextIndex++
                 continue
             }
-
-            val textWidth = estimateTextWidth(d.text)
             visibleDanmaku.add(
                 ActiveDanmaku(
                     danmaku = d,
                     track = track,
-                    entryTimeMs = estimatedPositionMs,
-                    durationMs = durationMs,
-                    textWidth = textWidth,
+                    entryTimeMs = entryTimeMs,
                 )
             )
             nextIndex++
@@ -150,7 +231,41 @@ class DanmakuHostState {
     }
 
     private fun expireOldDanmaku() {
-        visibleDanmaku.removeAll { it.exitTimeMs <= estimatedPositionMs }
+        if (visibleDanmaku.isEmpty()) return
+        val pos = estimatedPositionMs
+        visibleDanmaku.removeAll { active ->
+            when (active.danmaku.location) {
+                DanmakuLocation.ROLLING -> {
+                    // 仅当整条真正滚出左边缘才回收（x + 实测宽 < 0），不再用偏小估算提前裁掉尾巴。
+                    val elapsed = pos - active.entryTimeMs
+                    val travelled = rollingPxPerSec() * elapsed / 1000f
+                    val x = hostWidth - travelled
+                    x + measuredWidth(active.danmaku) < 0f
+                }
+                DanmakuLocation.TOP, DanmakuLocation.BOTTOM -> {
+                    pos - active.entryTimeMs > fixedDwellMs()
+                }
+            }
+        }
+    }
+
+    // 轨道在「下一条入场」前的占用时长：滚动弹幕＝前一条尾部清空右边界所需时间（入场净空）+ 间隙；
+    // 固定弹幕＝停留时长。同速下入场净空满足即全程不重叠。
+    private fun blockingDurationMs(danmaku: Danmaku): Long = when (danmaku.location) {
+        DanmakuLocation.ROLLING -> {
+            val pxPerSec = rollingPxPerSec().coerceAtLeast(1f)
+            val clearMs = (measuredWidth(danmaku) + TRACK_HORIZONTAL_GAP) / pxPerSec * 1000f
+            clearMs.toLong()
+        }
+        DanmakuLocation.TOP, DanmakuLocation.BOTTOM -> fixedDwellMs()
+    }
+
+    private fun fixedDwellMs(): Long = (FIXED_DURATION_MS / config.speed.coerceAtLeast(0.1f)).toLong()
+
+    // 滚动弹幕全程过屏的上限时长（含最长可能文本），用于发射窗口回看边界。取屏宽两倍宽度的保守上界。
+    private fun maxLifetimeMs(): Long {
+        val pxPerSec = rollingPxPerSec().coerceAtLeast(1f)
+        return ((hostWidth * 3f) / pxPerSec * 1000f).toLong().coerceAtLeast(FIXED_DURATION_MS)
     }
 
     private fun isLocationAllowed(location: DanmakuLocation): Boolean = when (location) {
@@ -159,26 +274,14 @@ class DanmakuHostState {
         DanmakuLocation.BOTTOM -> config.allowBottom
     }
 
-    private fun computeDuration(danmaku: Danmaku): Long {
-        val baseDuration = when (danmaku.location) {
-            DanmakuLocation.ROLLING -> ROLLING_DURATION_MS
-            DanmakuLocation.TOP, DanmakuLocation.BOTTOM -> FIXED_DURATION_MS
-        }
-        return (baseDuration / config.speed).toLong()
-    }
-
-    private fun estimateTextWidth(text: String): Float {
-        return text.length * BASE_FONT_SIZE * config.fontScale * CHAR_WIDTH_FACTOR
-    }
-
     internal companion object {
         const val DEFAULT_TRACK_COUNT = 12
         const val BASE_FONT_SIZE = 24f
         const val TRACK_GAP = 4f
-        const val ROLLING_DURATION_MS = 8000L
+        const val TRACK_HORIZONTAL_GAP = 48f // 同轨相邻弹幕的最小水平间隙（px）
+        const val BASE_ROLLING_TRAVERSE_MS = 8000f
         const val FIXED_DURATION_MS = 5000L
-        const val CHAR_WIDTH_FACTOR = 0.6f
-        const val EMIT_LOOK_BEHIND_MS = 100L
+        const val FALLBACK_CHAR_WIDTH_FACTOR = 0.6f
         const val EMIT_LOOK_AHEAD_MS = 50L
     }
 }

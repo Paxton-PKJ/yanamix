@@ -9,13 +9,17 @@ import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.Fill
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextMeasurer
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.sp
+import me.paxton.yanamix.danmaku.api.Danmaku
 import me.paxton.yanamix.danmaku.api.DanmakuLocation
 import me.paxton.yanamix.danmaku.api.DanmakuSpan
 
@@ -27,6 +31,13 @@ fun DanmakuHost(
     if (!state.config.enabled) return
 
     val textMeasurer = rememberTextMeasurer()
+
+    // 注入「按 BASE_FONT_SIZE 实测、不换行」的宽度测量器，供状态机推导几何与过期边界。
+    LaunchedEffect(textMeasurer) {
+        state.setWidthMeasurer { text ->
+            measureSingleLine(textMeasurer, text, DanmakuHostState.BASE_FONT_SIZE).size.width.toFloat()
+        }
+    }
 
     LaunchedEffect(state) {
         while (true) {
@@ -49,48 +60,40 @@ private fun DrawScope.drawDanmaku(state: DanmakuHostState, textMeasurer: TextMea
     val config = state.config
     val currentMs = state.estimatedPositionMs
     val hostWidth = size.width
-    val hostHeight = size.height
-    val displayHeight = hostHeight * config.displayAreaRatio
+    val displayHeight = state.displayHeightPx()
     val scaledFontSize = DanmakuHostState.BASE_FONT_SIZE * config.fontScale
-    val trackHeight = scaledFontSize + DanmakuHostState.TRACK_GAP
+    val trackHeight = state.trackHeightPx()
+    val pxPerSec = state.rollingPxPerSec()
 
-    for (active in state.visibleDanmaku) {
+    // 快照避免迭代中并发修改（tick 在另一回调里增删 visibleDanmaku）。
+    val snapshot = state.visibleDanmaku.toList()
+    for (active in snapshot) {
         val danmaku = active.danmaku
-        val elapsed = currentMs - active.entryTimeMs
-        val progress = (elapsed.toFloat() / active.durationMs).coerceIn(0f, 1f)
+        val measuredWidth = state.measuredWidth(danmaku)
 
         val x: Float
         val y: Float
-
         when (danmaku.location) {
             DanmakuLocation.ROLLING -> {
-                x = hostWidth - progress * (hostWidth + active.textWidth)
+                val elapsedMs = currentMs - active.entryTimeMs
+                if (elapsedMs < 0) continue // 偏移把入场推到未来：本帧尚未该出现
+                val travelled = pxPerSec * elapsedMs / 1000f
+                x = hostWidth - travelled
                 y = active.track * trackHeight
             }
             DanmakuLocation.TOP -> {
-                x = (hostWidth - active.textWidth) / 2f
+                x = (hostWidth - measuredWidth) / 2f
                 y = active.track * trackHeight
             }
             DanmakuLocation.BOTTOM -> {
-                x = (hostWidth - active.textWidth) / 2f
+                x = (hostWidth - measuredWidth) / 2f
                 y = displayHeight - (active.track + 1) * trackHeight
             }
         }
 
-        if (x > hostWidth || x + active.textWidth < 0) continue
-        if (y < 0 || y > displayHeight) continue
-
-        // 消费 richContent：Text / StyledRun 拼接直绘（Unicode emoji 字符自然渲染）；
-        // DanmakuSpan.Emoji 图片渲染暂未实现（无 emoji 图片源，见弹幕 D7 follow-up），其 id 不计入文本。
-        val displayText = danmaku.richContent.takeIf { it.isNotEmpty() }
-            ?.joinToString(separator = "") { span ->
-                when (span) {
-                    is DanmakuSpan.Text -> span.content
-                    is DanmakuSpan.StyledRun -> span.content
-                    is DanmakuSpan.Emoji -> ""
-                }
-            }
-            ?: danmaku.text
+        // 横向裁剪只跳过完全离屏的；不再因偏小估算提前裁掉尾巴。
+        if (x > hostWidth || x + measuredWidth < 0f) continue
+        if (y < 0f || y + scaledFontSize > displayHeight) continue
 
         val textColor = if (config.enableColor) {
             Color(danmaku.color or 0xFF000000.toInt())
@@ -98,21 +101,44 @@ private fun DrawScope.drawDanmaku(state: DanmakuHostState, textMeasurer: TextMea
             Color.White
         }
 
-        val style = TextStyle(
-            fontSize = scaledFontSize.sp,
-            color = textColor.copy(alpha = config.opacity),
-            shadow = Shadow(
-                color = Color.Black.copy(alpha = config.opacity * 0.8f),
-                offset = Offset(1f, 1f),
-                blurRadius = 2f,
-            ),
-        )
+        val layout = measureSingleLine(textMeasurer, danmaku.displayText(), scaledFontSize)
+        val topLeft = Offset(x, y)
 
+        // 先描边后填充：strokeWidth>0 时用黑色 stroke 包边（描边粗细可调），再绘彩色填充文本。
+        if (config.strokeWidth > 0f) {
+            drawText(
+                textLayoutResult = layout,
+                color = Color.Black.copy(alpha = config.opacity),
+                topLeft = topLeft,
+                drawStyle = Stroke(width = config.strokeWidth),
+            )
+        }
         drawText(
-            textMeasurer = textMeasurer,
-            text = displayText,
-            style = style,
-            topLeft = Offset(x, y),
+            textLayoutResult = layout,
+            color = textColor.copy(alpha = config.opacity),
+            topLeft = topLeft,
+            drawStyle = Fill,
         )
     }
 }
+
+// 单行不换行测量：用极大宽度约束 + 不软换行，让弹幕进场时也保持一行（修复「先多行后变一行」）。
+private fun measureSingleLine(measurer: TextMeasurer, text: String, fontSizePx: Float): TextLayoutResult =
+    measurer.measure(
+        text = text,
+        style = TextStyle(fontSize = fontSizePx.sp),
+        softWrap = false,
+        maxLines = 1,
+        constraints = Constraints(maxWidth = Int.MAX_VALUE, maxHeight = Int.MAX_VALUE),
+    )
+
+internal fun Danmaku.displayText(): String =
+    richContent.takeIf { it.isNotEmpty() }
+        ?.joinToString(separator = "") { span ->
+            when (span) {
+                is DanmakuSpan.Text -> span.content
+                is DanmakuSpan.StyledRun -> span.content
+                is DanmakuSpan.Emoji -> ""
+            }
+        }
+        ?: text
