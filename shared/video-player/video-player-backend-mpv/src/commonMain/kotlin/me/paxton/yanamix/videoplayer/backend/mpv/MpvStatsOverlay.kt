@@ -14,30 +14,39 @@ internal const val MPV_STATS_OVERLAY_OSD_PROPERTY = "osd-msg1"
 // Cleared value for osd-msg1; an empty message removes the persistent OSD layer.
 internal const val MPV_STATS_OVERLAY_OSD_CLEARED = ""
 
-// ${osd-ass-cc/0} disables OSD text escaping (raw ASS is interpreted), ${osd-ass-cc/1} restores it so
-// the property values that follow cannot inject ASS tags. Section headers are emitted while escaping
-// is off (so the bold/colour ASS tags apply) and switch escaping back on before any ${property}.
-private const val ASS_RAW = "\${osd-ass-cc/0}"
-private const val ASS_ESC = "\${osd-ass-cc/1}"
+// Section headers and all body text are ASCII only. The bundled LGPL libmpv font has no glyph for
+// decorative box-drawing characters (e.g. U+25A0 "■"), so libass substitutes a fallback that renders
+// as garbage (the "io"-looking characters reported by the user). Plain "=== X ===" is safe and still
+// groups clearly.
+private fun section(title: String): String = "=== $title ==="
 
-// A small font keeps the now-longer, most-detailed layer inside the video window (mpv's default OSD
-// font size 55 would clip the lower rows). The size override persists across the whole message.
-private const val MPV_STATS_OVERLAY_OSD_HEADER = ASS_RAW + "{\\fs16}" + ASS_ESC
+// The most-detailed stats tier is long. mpv renders the OSD on a fixed virtual canvas 720 units tall
+// (MP_ASS_FONT_PLAYRESY) that is scaled to the window with osd-scale-by-window (default on), so the
+// block occupies a constant FRACTION of screen height regardless of resolution. To honour the user's
+// "limit to 3/4 screen height, shrink the font if it overflows" requirement, the font size is derived
+// from the line count so the block always fits within 3/4 of that canvas; adding rows shrinks the
+// font instead of overflowing the video window. A min keeps it legible, a max keeps it from ballooning
+// when there are few lines. This is a justified, documented sizing constraint (not a silent cap).
+private const val OSD_CANVAS_HEIGHT = 720f
+private const val MAX_HEIGHT_FRACTION = 0.75f
+private const val LINE_HEIGHT_FACTOR = 1.4f // conservative libass line height (ascent+descent+gap) / font size
+private const val MIN_FONT_SIZE = 8
+private const val MAX_FONT_SIZE = 18
 
-// A bold amber section header, emitted in raw-ASS mode then returned to escaped mode. Makes the
-// File / Playback / Video / Performance / Audio / Cache grouping visually obvious.
-private fun section(title: String): String =
-    ASS_RAW + "{\\b1\\1c&H00CCFF&}■ " + title + "{\\b0\\1c&HFFFFFF&}" + ASS_ESC
+internal fun statsOverlayFontSize(lineCount: Int): Int {
+    if (lineCount <= 0) return MAX_FONT_SIZE
+    val heightBudget = OSD_CANVAS_HEIGHT * MAX_HEIGHT_FRACTION
+    val fitted = (heightBudget / (lineCount * LINE_HEIGHT_FACTOR)).toInt()
+    return fitted.coerceIn(MIN_FONT_SIZE, MAX_FONT_SIZE)
+}
 
-// Mirrors (and exceeds) mpv's builtin stats.lua page 1 using only properties libmpv re-evaluates on
-// each OSD redraw, so no Lua runtime is required. Beyond the original File/Video/Audio/Cache snapshot
-// this adds the live playback-time metrics stats.lua shows — A-V sync drift, frame drops/delays,
-// vsync jitter, cache speed/time, remaining time — grouped under bold section headers.
-//
-// Display-sync-only metrics (vsync ratio/jitter, mistimed frames) populate when mpv runs in
-// display-sync mode and otherwise read as unavailable; they are kept because the user asked for mpv's
-// most-detailed tier, which surfaces them.
-internal val MPV_STATS_OVERLAY_OSD_TEMPLATE: String = MPV_STATS_OVERLAY_OSD_HEADER + "\n" + listOf(
+// Each visible line of the stats layer (section headers, data rows, blank separators). Mirrors (and
+// exceeds) mpv's builtin stats.lua page 1 using only properties libmpv re-evaluates on each OSD
+// redraw, so no Lua runtime is required — plus the live playback-time metrics stats.lua shows: A-V
+// sync drift, frame drops/delays, vsync jitter, cache speed/time, remaining time. Display-sync-only
+// metrics (vsync ratio/jitter, mistimed) read as unavailable outside display-sync mode; they are kept
+// because the user asked for mpv's most-detailed tier, which surfaces them.
+private val MPV_STATS_OVERLAY_OSD_LINES: List<String> = listOf(
     section("File"),
     "File: \${filename}",
     "Format: \${file-format}   Size: \${file-size}   Title: \${media-title}",
@@ -72,4 +81,14 @@ internal val MPV_STATS_OVERLAY_OSD_TEMPLATE: String = MPV_STATS_OVERLAY_OSD_HEAD
     "Buffered: \${demuxer-cache-duration} s   ahead \${demuxer-cache-time} s" +
         "   Buffering: \${cache-buffering-state} %",
     "Read speed: \${cache-speed}",
-).joinToString("\n")
+)
+
+// ${osd-ass-cc/0} switches to raw ASS so the {\fsN} font override applies, then ${osd-ass-cc/1}
+// restores escaping so the property values that follow cannot inject ASS tags. The toggle is used
+// EXACTLY ONCE: mpv's per-expansion ASS-escape flag does not reliably survive being flipped back and
+// forth multiple times within a single osd-msg expansion (a second region leaves later tags escaped
+// and they render as literal text — the earlier "broken escape sequences" bug). The font size is
+// computed to keep the whole block within 3/4 of the OSD canvas height.
+internal val MPV_STATS_OVERLAY_OSD_TEMPLATE: String =
+    "\${osd-ass-cc/0}{\\fs${statsOverlayFontSize(MPV_STATS_OVERLAY_OSD_LINES.size)}}\${osd-ass-cc/1}" +
+        MPV_STATS_OVERLAY_OSD_LINES.joinToString("\n", prefix = "\n")

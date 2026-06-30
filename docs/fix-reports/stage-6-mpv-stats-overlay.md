@@ -66,7 +66,7 @@ Android engine 已加入 libass 字体配置（`sub-fonts-dir` / `sub-font` / `o
 
 改动（`MpvStatsOverlay`）：
 
-- 分组化：用 raw-ASS 加粗琥珀色标题 `■ File / Playback / Video / Performance / Audio / Cache`，分组格式明显（标题在 `${osd-ass-cc/0}` 段内着色，`${property}` 前切回 `${osd-ass-cc/1}` 转义防注入）。
+- 分组化：分组标题 `■ File / Playback / Video / Performance / Audio / Cache`（纯文本前缀，见下「转义乱码修订」——不用 per-section ASS 着色）。
 - 补播放时动态数据（stats.lua 同款、libmpv 每次 OSD 重绘重算）：`A-V sync` 漂移与 `total-avsync-change`、`playtime-remaining`、丢帧 `frame-drop-count`/`decoder-frame-drop-count`/`vo-delayed-frame-count`、vsync `jitter`/`ratio`/`mistimed-frame-count`、`demuxer-cache-time`、`cache-speed`、`chapter` 等。
 - 字号由 `{\fs18}` 调小为 `{\fs16}`：行数增多，避免最详细一档溢出视频窗口被裁。
 - display-sync 专属指标（vsync ratio/jitter、mistimed）非 display-sync 模式下读不可用值，保留是因为用户要「最详细一档」，stats.lua 同样展示这些项。
@@ -74,3 +74,34 @@ Android engine 已加入 libass 字体配置（`sub-fonts-dir` / `sub-font` / `o
 ### osd-level 误用回退（同次反馈）
 
 另一处反馈「左上角多了计时器」「点击播放统计无响应」根因同一处：本次曾误加 `osd-level=3`。mpv 语义中 `osd-msgN` 仅在 `osd-level==N` 显示；强制 level 3 使 `osd-msg1` 统计层不再显示（按钮无响应），且 level≥2 自动渲染 mpv 内置 status（左上角计时器）。已回退到 mpv 默认 `osd-level=1`：无计时器，统计层恢复。结论：本统计层依赖默认 osd-level 1，engine 不得抬高 osd-level。见 ADR-0033 §6/§7。
+
+## 追加修订（2026-07-01，第二轮实测反馈：broken escape sequences）
+
+用户实测点击播放统计后左上角显示「broken escape sequences」（乱码）。
+
+根因：mpv 的 `${osd-ass-cc/0}`（关转义、解释 raw ASS）/`${osd-ass-cc/1}`（开转义）开关在**单条 osd-msg 内只能可靠使用一次**。上一版「最详细一档」给每个分组标题各开一对 `${osd-ass-cc/0}…{\b1\1c…}…${osd-ass-cc/1}` 着色；第一对之后的 `{\b1\1c…}` ASS 标签退回转义模式，被当字面文本原样渲染——即用户看到的乱码。原 page-1 版本只在开头切一次（仅 `{\fs}`）故无此问题。
+
+修复：
+
+- 转义开关只在模板开头使用一次（仅设 `{\fs16}` 字号）。
+- 分组标题改纯文本前缀 `■ `（无 per-section ASS 着色标签），分组仍清晰且不依赖二次转义区。
+- 所有动态数据行保留不变。
+
+结论补强：本 `osd-msg1` 统计层只能依赖**单次**转义区，后续若要加样式必须并入开头那次切换，不得在消息中部再次开合 `${osd-ass-cc/*}`。见 ADR-0033 §8。
+
+## 追加修订（2026-07-01，第三轮实测反馈：乱码字符 + 布局过大 + 限高）
+
+用户反馈统计层出现形如「io」的怪异字符，且布局过大，要求限制在 3/4 屏高、超出则缩字号。
+
+- **乱码根因**：§第二轮用 `■`(U+25A0) 作分组标题前缀，但本 LGPL libmpv 字体无该字形，libass 回退渲染成怪异字符。修复：分组标题改纯 ASCII `=== X ===`；加 commonTest 断言整张模板 ASCII-only（`${property}` 运行时值可非 ASCII，仅模板受限）。
+- **限高根因/方案**：mpv OSD 在固定 720 单位虚拟画布上按窗口缩放（`osd-scale-by-window` 默认开），即统计块占屏高的恒定比例。新增 `statsOverlayFontSize(lineCount)`：按行数推导字号使整块 ≤ 720×0.75（3/4 画布高），行多则自动缩小，夹在 8–18px（min 保可读、max 防少行时过大）。当前约 31 行 → 12px。
+- 这是有依据、有注释、有单测（`MpvStatsOverlayTest`）的显式排版约束：不改变正常成功路径，不静默截断数据行（是缩字号让全部行可见，而非砍行）。
+
+同轮另一需求「繁简转换覆盖港台地区差异」属弹幕 `TraditionalToSimplified`，不在本 fix report；见 ADR-0033 §9 与 stage-danmaku-plan v1.12。
+
+## Protection Logic（第二轮补充）
+
+本轮（缓冲门控 / 繁转简 / 转义修复）未新增固定超时、固定重试、长度截断、条数上限、静默回退或伪成功状态。
+
+- 弹幕缓冲门控：`buffering` 来自真实 `BufferingChanged` 事件，非时间阈值；缓冲结束即恢复。
+- 繁转简 `TraditionalToSimplified`：未收录字符原样保留是明确的功能边界（繁→简逐字映射的优雅降级），非吞错兜底；表为常用字子集，扩展点单一可追加。

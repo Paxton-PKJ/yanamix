@@ -146,6 +146,11 @@ internal fun DanmakuControlPanel(
             checked = state.config.enableColor,
             onCheckedChange = { onConfigChange(state.config.copy(enableColor = it)) },
         )
+        YanamixSwitchRow(
+            title = localizedAppText(simplifiedChinese = "繁体转简体", english = "Traditional → Simplified"),
+            checked = state.config.convertToSimplified,
+            onCheckedChange = { onConfigChange(state.config.copy(convertToSimplified = it)) },
+        )
 
         HorizontalDivider()
 

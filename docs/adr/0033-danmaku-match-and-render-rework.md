@@ -66,6 +66,35 @@
   时钟。修复：弹幕时钟改为「`wantsPlay && FirstFrameRendered`」双门控，与桌面视频遮罩同口径，等首帧
   渲染再放行；切集（Loading）重置首帧标志。
 
+### 8. 统计层「broken escape sequences」+ 缓冲时弹幕仍播 + 繁转简（第二轮实测反馈，追加）
+
+- **统计层转义乱码**：根因＝mpv 的 `${osd-ass-cc/0}`/`${osd-ass-cc/1}` 转义开关在单条 osd-msg 内只能
+  可靠使用一次。§5 增强版给每个分组标题各开一对，第一对之后的 `{\b1\1c…}` ASS 标签退回转义模式被当
+  字面文本渲染。修复：开头只切一次（仅设 `{\fs16}`），分组标题改纯文本前缀「■ 」，不再 per-section
+  着色；动态数据行全部保留。结论补强 §6：本统计层只能依赖单次转义区，不得多次开合。
+- **缓冲时弹幕仍播**：§7 门控只看 `wantsPlay && FirstFrameRendered`，播放中途 buffering（画面卡住）
+  未冻结弹幕。修复：门控扩展为 `&& !buffering`，订阅 `PlayerEvent.BufferingChanged`，切集 Loading 一并
+  重置 buffering 标志。
+- **繁体转简体开关（新增）**：新增 `TraditionalToSimplified` 逐字繁→简映射（常用字表），未收录字符原样
+  保留、按原文 memoize；`DanmakuConfig.convertToSimplified` 配置项 + DTO round-trip；渲染层
+  `displayText(convertToSimplified)` 与 `DanmakuHostState.measuredWidth` 同口径转换（几何与绘制一致），
+  即时生效且作用于已显示弹幕；面板新增开关。
+
+### 9. 统计层乱码字符 + 布局过大 + 繁简覆盖扩充（第三轮实测反馈，追加）
+
+- **统计层「io」状乱码**：根因＝§8 用了装饰字符 `■`(U+25A0) 作分组标题前缀，但本 LGPL libmpv 字体无该
+  字形，libass 回退渲染成乱码。修复：标题改纯 ASCII `=== X ===`，并加 commonTest 断言整张模板 ASCII-only
+  （`${property}` 运行时值可非 ASCII，仅模板受限）。
+- **布局过大／限高**：用户要求限制在 3/4 屏高、超出则缩字号。mpv OSD 在固定 720 单位虚拟画布上按窗口
+  缩放（`osd-scale-by-window` 默认开），故按行数推导字号：`statsOverlayFontSize(lineCount)` 让整块始终
+  ≤ 720×0.75，行多则自动缩小（夹在 8–18px）。这是有依据、有注释、有单测的显式排版约束，非静默截断。
+- **繁简覆盖扩充 + 生僻字排除**：`TraditionalToSimplified` 字表补齐港台地区变体字（OpenCC hk2s/tw2s 字符级
+  子集：綫→线、牀→床、羣→群、峯→峰、爲→为、衞→卫、裏→里 等）。**只做字符级、不做词组级**（词组级有
+  上下文误转风险，如 著名 不可变 着名，且弹幕逐字渲染）。性能：字符级 `HashMap` O(1) 查找与表大小无关，
+  叠加按串 memoize，与 OpenCC 字符级同级——OpenCC 优势是字表更全而非更快，且 commonMain 无干净 OpenCC
+  KMP 库（opencc4j 仅 JVM），数据无论如何须内嵌。按用户要求**生僻字不纳入**（弹幕罕见且逐条核对易错）。
+  `TABLE` 构建用 `buildMap` 跳过长度≠2 或繁简同字的无效项，防手误连锁错位。
+
 ## 影响
 
 - 契约破坏：`DanmakuUseCase.resolve`/`manualFetch` 返回类型变更（同仓调用方一并改）；`DanmakuMatch`

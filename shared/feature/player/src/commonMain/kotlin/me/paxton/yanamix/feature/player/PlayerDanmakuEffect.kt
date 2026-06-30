@@ -128,14 +128,15 @@ internal fun rememberPlayerDanmakuController(
         loadDanmaku(query)
     }
 
-    // 播放器事件同步。弹幕时钟只在「播放器想播 && 首帧已渲染」时推进：mpv 在 file-loaded 即报
-    // Playing（此时视频输出尚未配置、画面还在加载转圈），若此刻就放行弹幕会出现「视频未加载完成
-    // 弹幕已在播放」。故与桌面视频遮罩同口径，等 FirstFrameRendered 再放行。
+    // 播放器事件同步。弹幕时钟只在「播放器想播 && 首帧已渲染 && 未在缓冲」时推进：mpv 在
+    // file-loaded 即报 Playing（此时视频输出尚未配置、画面还在加载转圈），且播放中途 buffering 时
+    // 画面卡住，若此刻仍放行弹幕会出现「视频未加载/缓冲中弹幕仍在播」。与桌面视频遮罩同口径。
     LaunchedEffect(player, danmakuState) {
         var wantsPlay = false
         var firstFrameRendered = false
+        var buffering = false
         fun applyClock() {
-            danmakuState.setPaused(!(wantsPlay && firstFrameRendered))
+            danmakuState.setPaused(!(wantsPlay && firstFrameRendered && !buffering))
         }
         player.events.collect { event ->
             when (event) {
@@ -147,6 +148,10 @@ internal fun rememberPlayerDanmakuController(
                 }
                 PlayerEvent.FirstFrameRendered -> {
                     firstFrameRendered = true
+                    applyClock()
+                }
+                is PlayerEvent.BufferingChanged -> {
+                    buffering = event.buffering.isBuffering
                     applyClock()
                 }
                 is PlayerEvent.StateChanged -> {
@@ -163,6 +168,7 @@ internal fun rememberPlayerDanmakuController(
                             // 切集/重载：首帧重新计，弹幕清空冻结，等新一集首帧。
                             wantsPlay = false
                             firstFrameRendered = false
+                            buffering = false
                             danmakuState.setPaused(true)
                             danmakuState.repopulate(emptyList(), 0L)
                         }

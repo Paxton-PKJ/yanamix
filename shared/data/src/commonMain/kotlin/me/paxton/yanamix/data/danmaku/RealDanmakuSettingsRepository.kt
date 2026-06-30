@@ -149,6 +149,7 @@ private data class DanmakuConfigDto(
     @SerialName("densityLimit") val densityLimit: Int = 0,
     @SerialName("globalOffsetMs") val globalOffsetMs: Long = 0L,
     @SerialName("strokeWidth") val strokeWidth: Float = 2.0f,
+    @SerialName("convertToSimplified") val convertToSimplified: Boolean = false,
 )
 
 @Serializable
@@ -180,6 +181,7 @@ private fun DanmakuConfigDto.toDomain() = DanmakuConfig(
     densityLimit = densityLimit,
     globalOffsetMs = globalOffsetMs,
     strokeWidth = strokeWidth,
+    convertToSimplified = convertToSimplified,
 )
 
 private fun DanmakuConfig.toDto() = DanmakuConfigDto(
@@ -196,6 +198,7 @@ private fun DanmakuConfig.toDto() = DanmakuConfigDto(
     densityLimit = densityLimit,
     globalOffsetMs = globalOffsetMs,
     strokeWidth = strokeWidth,
+    convertToSimplified = convertToSimplified,
 )
 
 private fun DanmakuSourceDto.toDomain() = DanmakuSourceEntry(

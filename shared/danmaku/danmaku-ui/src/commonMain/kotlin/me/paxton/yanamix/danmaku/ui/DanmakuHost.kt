@@ -22,6 +22,7 @@ import androidx.compose.ui.unit.sp
 import me.paxton.yanamix.danmaku.api.Danmaku
 import me.paxton.yanamix.danmaku.api.DanmakuLocation
 import me.paxton.yanamix.danmaku.api.DanmakuSpan
+import me.paxton.yanamix.danmaku.api.TraditionalToSimplified
 
 @Composable
 fun DanmakuHost(
@@ -101,7 +102,7 @@ private fun DrawScope.drawDanmaku(state: DanmakuHostState, textMeasurer: TextMea
             Color.White
         }
 
-        val layout = measureSingleLine(textMeasurer, danmaku.displayText(), scaledFontSize)
+        val layout = measureSingleLine(textMeasurer, danmaku.displayText(config.convertToSimplified), scaledFontSize)
         val topLeft = Offset(x, y)
 
         // 先描边后填充：strokeWidth>0 时用黑色 stroke 包边（描边粗细可调），再绘彩色填充文本。
@@ -132,8 +133,8 @@ private fun measureSingleLine(measurer: TextMeasurer, text: String, fontSizePx: 
         constraints = Constraints(maxWidth = Int.MAX_VALUE, maxHeight = Int.MAX_VALUE),
     )
 
-internal fun Danmaku.displayText(): String =
-    richContent.takeIf { it.isNotEmpty() }
+internal fun Danmaku.displayText(convertToSimplified: Boolean = false): String {
+    val raw = richContent.takeIf { it.isNotEmpty() }
         ?.joinToString(separator = "") { span ->
             when (span) {
                 is DanmakuSpan.Text -> span.content
@@ -142,3 +143,5 @@ internal fun Danmaku.displayText(): String =
             }
         }
         ?: text
+    return if (convertToSimplified) TraditionalToSimplified.convert(raw) else raw
+}

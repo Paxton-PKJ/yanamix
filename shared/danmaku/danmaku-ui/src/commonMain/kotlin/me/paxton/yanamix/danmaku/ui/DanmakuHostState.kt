@@ -144,8 +144,9 @@ class DanmakuHostState {
 
     internal fun displayHeightPx(): Float = hostHeight * config.displayAreaRatio
 
-    // 一条弹幕当前实测宽度（随 fontScale 线性缩放）。
-    internal fun measuredWidth(danmaku: Danmaku): Float = baseWidth(danmaku.displayText()) * config.fontScale
+    // 一条弹幕当前实测宽度（随 fontScale 线性缩放）。文本与渲染同口径（含繁转简），保证几何与绘制一致。
+    internal fun measuredWidth(danmaku: Danmaku): Float =
+        baseWidth(danmaku.displayText(config.convertToSimplified)) * config.fontScale
 
     private fun baseWidth(text: String): Float {
         baseWidthCache[text]?.let { return it }
