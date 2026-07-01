@@ -8,9 +8,9 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
-import me.paxton.yanamix.videoplayer.ui.platform.User32Ext
-import me.paxton.yanamix.videoplayer.ui.platform.shouldKeepOverlayHiddenForShortcutBypass
-import me.paxton.yanamix.videoplayer.ui.platform.shouldBypassOverlayHitTestForShortcutModifier
+import me.paxton.yanamix.videoplayer.ui.platform.computeOverlayExternalDelta
+import me.paxton.yanamix.videoplayer.ui.platform.classifyOverlayResizeEdges
+import me.paxton.yanamix.videoplayer.ui.platform.computeOwnerResizeRect
 
 class DesktopPlayerOverlayGeometryTest {
     @Test
@@ -317,67 +317,160 @@ class DesktopPlayerOverlayGeometryTest {
     }
 
     @Test
-    fun shortcutModifierPassthroughIsActiveForCommonStartKeys() {
-        val modifierKeys = listOf(
-            User32Ext.VK_SHIFT,
-            User32Ext.VK_CONTROL,
-            User32Ext.VK_MENU,
-            User32Ext.VK_LSHIFT,
-            User32Ext.VK_RSHIFT,
-            User32Ext.VK_LCONTROL,
-            User32Ext.VK_RCONTROL,
-            User32Ext.VK_LMENU,
-            User32Ext.VK_RMENU,
-            User32Ext.VK_LWIN,
-            User32Ext.VK_RWIN,
-        )
+    fun hitTestClassifiesChromeVsPassthrough() {
+        // WM_NCHITTEST 几何：控件区(顶/底栏)→Client(HTCLIENT)、中部空白→Transparent(HTTRANSPARENT)。
+        val viewportW = 1600
+        val viewportH = 900
+        val topBanner = 80
+        val bottomBar = 200
 
-        for (pressedKey in modifierKeys) {
-            assertTrue(
-                shouldBypassOverlayHitTestForShortcutModifier { virtualKey -> virtualKey == pressedKey },
-                "Expected shortcut passthrough for virtual key $pressedKey",
-            )
-        }
+        assertEquals(
+            PlayerOverlayHitResult.Transparent,
+            hitPlayerOverlayViewportChrome(
+                x = viewportW / 2, y = viewportH / 2,
+                viewportWidthPx = viewportW, viewportHeightPx = viewportH,
+                topBannerHeightPx = topBanner, bottomControlBarHeightPx = bottomBar,
+            ),
+        )
+        assertEquals(
+            PlayerOverlayHitResult.Client,
+            hitPlayerOverlayViewportChrome(
+                x = viewportW / 2, y = topBanner / 2,
+                viewportWidthPx = viewportW, viewportHeightPx = viewportH,
+                topBannerHeightPx = topBanner, bottomControlBarHeightPx = bottomBar,
+            ),
+        )
+        assertEquals(
+            PlayerOverlayHitResult.Client,
+            hitPlayerOverlayViewportChrome(
+                x = viewportW / 2, y = viewportH - bottomBar / 2,
+                viewportWidthPx = viewportW, viewportHeightPx = viewportH,
+                topBannerHeightPx = topBanner, bottomControlBarHeightPx = bottomBar,
+            ),
+        )
     }
 
     @Test
-    fun shortcutModifierPassthroughIsInactiveWhenNoCommonStartKeyIsPressed() {
-        assertFalse(
-            shouldBypassOverlayHitTestForShortcutModifier { virtualKey ->
-                virtualKey == User32Ext.VK_RETURN
-            },
+    fun externalMoveDeltaIsFrameRelative() {
+        // ADR-0034 v3: 帧间 delta = overlay 新 rect − 上一帧 rect（区间内每帧更新上一帧）。移动帧只有位置分量。
+        val d = computeOverlayExternalDelta(
+            hasMove = true, hasSize = false,
+            newX = 150, newY = 220, newW = 800, newH = 600,
+            prevX = 100, prevY = 200, prevW = 800, prevH = 600,
+            fullscreen = false,
         )
+        assertFalse(d.pin)
+        assertEquals(50, d.dx)
+        assertEquals(20, d.dy)
+        assertEquals(0, d.dw)
+        assertEquals(0, d.dh)
+        assertTrue(d.hasDelta)
     }
 
     @Test
-    fun shortcutBypassKeepsOverlayHiddenUntilMouseButtonIsReleased() {
-        assertTrue(
-            shouldKeepOverlayHiddenForShortcutBypass(
-                modifierDown = true,
-                pointerButtonDown = false,
-                hiddenForShortcutBypass = false,
-            ),
+    fun externalResizeDeltaHasSizeComponent() {
+        val d = computeOverlayExternalDelta(
+            hasMove = true, hasSize = true,
+            newX = 90, newY = 200, newW = 900, newH = 640,
+            prevX = 100, prevY = 200, prevW = 800, prevH = 600,
+            fullscreen = false,
         )
-        assertTrue(
-            shouldKeepOverlayHiddenForShortcutBypass(
-                modifierDown = false,
-                pointerButtonDown = true,
-                hiddenForShortcutBypass = true,
-            ),
+        assertFalse(d.pin)
+        assertEquals(-10, d.dx)
+        assertEquals(0, d.dy)
+        assertEquals(100, d.dw)
+        assertEquals(40, d.dh)
+        assertTrue(d.hasDelta)
+    }
+
+    @Test
+    fun noChangeYieldsZeroDelta() {
+        val d = computeOverlayExternalDelta(
+            hasMove = true, hasSize = true,
+            newX = 100, newY = 200, newW = 800, newH = 600,
+            prevX = 100, prevY = 200, prevW = 800, prevH = 600,
+            fullscreen = false,
         )
-        assertFalse(
-            shouldKeepOverlayHiddenForShortcutBypass(
-                modifierDown = false,
-                pointerButtonDown = false,
-                hiddenForShortcutBypass = true,
-            ),
+        assertFalse(d.hasDelta)
+    }
+
+    @Test
+    fun fullscreenPinsAndYieldsNoDelta() {
+        val d = computeOverlayExternalDelta(
+            hasMove = true, hasSize = true,
+            newX = 300, newY = 300, newW = 500, newH = 400,
+            prevX = 0, prevY = 0, prevW = 1920, prevH = 1080,
+            fullscreen = true,
         )
-        assertFalse(
-            shouldKeepOverlayHiddenForShortcutBypass(
-                modifierDown = false,
-                pointerButtonDown = true,
-                hiddenForShortcutBypass = false,
-            ),
+        assertTrue(d.pin)
+        assertFalse(d.hasDelta)
+    }
+
+    @Test
+    fun resizeEdgesUseVisibleViewportNotCanvas() {
+        // ADR-0034 v6: 缩放边按光标相对**可见视频区**的 3×3 分区判定（不按 overlay 大画布）。
+        // 可见区 screen rect = (100,100,1200,900)。光标在右侧中间高度 → 只拉右边，不是斜向。
+        val edges = classifyOverlayResizeEdges(
+            cursorX = 100 + 1150, cursorY = 100 + 450,
+            viewLeft = 100, viewTop = 100, viewW = 1200, viewH = 900,
         )
+        assertTrue(edges.right)
+        assertFalse(edges.left)
+        assertFalse(edges.top)
+        assertFalse(edges.bottom)
+        assertTrue(edges.any)
+    }
+
+    @Test
+    fun resizeEdgesCornerGivesTwoAxes() {
+        val edges = classifyOverlayResizeEdges(
+            cursorX = 100 + 1150, cursorY = 100 + 850,
+            viewLeft = 100, viewTop = 100, viewW = 1200, viewH = 900,
+        )
+        assertTrue(edges.right)
+        assertTrue(edges.bottom)
+        assertFalse(edges.left)
+        assertFalse(edges.top)
+    }
+
+    @Test
+    fun resizeEdgesCenterYieldsNoEdge() {
+        val edges = classifyOverlayResizeEdges(
+            cursorX = 100 + 600, cursorY = 100 + 450,
+            viewLeft = 100, viewTop = 100, viewW = 1200, viewH = 900,
+        )
+        assertFalse(edges.any)
+    }
+
+    @Test
+    fun ownerResizeRightEdgeUsesCursorDeltaOneToOne() {
+        // 右边：只改宽，1:1 光标位移；主窗口起点 (0,0,1000,800)，光标右移 50 → 宽 1050。
+        val r = computeOwnerResizeRect(
+            edges = me.paxton.yanamix.videoplayer.ui.platform.OverlayResizeEdges(
+                left = false, right = true, top = false, bottom = false,
+            ),
+            cursorDx = 50, cursorDy = 999,
+            ownerX = 0, ownerY = 0, ownerW = 1000, ownerH = 800,
+        )
+        assertEquals(0, r.x)
+        assertEquals(0, r.y)
+        assertEquals(1050, r.w)
+        assertEquals(800, r.h)
+    }
+
+    @Test
+    fun ownerResizeLeftTopEdgeMovesOriginAndShrinks() {
+        // 左上角：挪 x/y 并反向改宽高；光标右下移 (30,20) → x+30 w-30, y+20 h-20。
+        val r = computeOwnerResizeRect(
+            edges = me.paxton.yanamix.videoplayer.ui.platform.OverlayResizeEdges(
+                left = true, right = false, top = true, bottom = false,
+            ),
+            cursorDx = 30, cursorDy = 20,
+            ownerX = 100, ownerY = 200, ownerW = 1000, ownerH = 800,
+        )
+        assertEquals(130, r.x)
+        assertEquals(220, r.y)
+        assertEquals(970, r.w)
+        assertEquals(780, r.h)
     }
 }

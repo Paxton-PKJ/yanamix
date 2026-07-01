@@ -30,7 +30,6 @@ internal const val TRIGGER_NATIVE_ENTER_SIZEMOVE = "native-enter-sizemove"
 internal const val TRIGGER_NATIVE_WINDOWPOS = "native-windowpos"
 internal const val TRIGGER_NATIVE_EXIT_SIZEMOVE = "native-exit-sizemove"
 internal const val TRIGGER_NATIVE_SIZE_RESTORE = "native-size-restore"
-internal const val TRIGGER_SHORTCUT_BYPASS_RESTORE = "shortcut-bypass-restore"
 
 @Composable
 internal fun PlayerOverlayProbeRoot(
