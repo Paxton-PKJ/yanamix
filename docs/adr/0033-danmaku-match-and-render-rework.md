@@ -130,6 +130,22 @@
   仍落在 `[playTime-1000, playTime+1000)`；受错峰窗口影响的 ROLLING 计时测试统一 tick 到超过 `playTime+1s`
   以确保入场，涉及顺序的断言改为集合断言（错峰会改变同刻批次发射顺序）。
 
+### 12. 弹幕多时轻微掉帧——渲染缓存（第六轮实测反馈，追加）
+
+- **根因**：`drawDanmaku` 每帧、每条可见弹幕都重算两样最贵的东西——`displayText`（展开 richContent + 逐字繁
+  转简）与 `TextLayoutResult`（`measureSingleLine` 文本 layout，含字形坐标）。宽度已有 `baseWidthCache`，但
+  绘制用的 layout 与 displayText 完全没缓存 → N 条 × 60fps 全量重算 → 弹幕多时掉帧。
+- **修复（两级 HashMap 缓存）**：新增 `DanmakuRenderCache`（随播放会话 `remember`，跨帧复用）：
+  - displayText 缓存 key＝`convert 标志 + 原始文本`；layout 缓存 key＝`fontSize + displayText`。**key 已编码
+    fontSize/convert**，故调字号/繁简只是产生新 key、旧值仍复用（切回不重算）——满足「调字号不重渲染」，无需
+    config 变化时清缓存。同文本弹幕跨条共享 layout。
+  - **容量上限 20000 + 超限整体 clear**（非 LRU）：仅为长时间播放/高弹幕量下防内存无界增长（AGENTS：新增上限
+    需有依据+可观测）。依据＝单个 `TextLayoutResult` 约 5KB，20000 条 ≈ 100MB 上界，覆盖绝大多数单集已显示的
+    文本×字号组合。选整体 clear 而非 LRU：LRU 每次访问维护顺序会增热路径开销；整体 clear 是 O(1) 罕见事件，
+    热路径零成本，代价仅那一帧重建可见弹幕 layout（等价一次「全部弹幕首帧」，正常单集几乎不触发）。clear 时
+    打日志可观测，频繁出现即提示上调上限。
+- 未改渲染语义（几何/裁剪/描边/透明度均不变），纯性能优化。
+
 ## 影响
 
 - 契约破坏：`DanmakuUseCase.resolve`/`manualFetch` 返回类型变更（同仓调用方一并改）；`DanmakuMatch`
