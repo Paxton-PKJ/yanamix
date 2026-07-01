@@ -250,27 +250,32 @@ private fun DesktopPlayerOverlayViewport(
             Modifier
                 .width(with(density) { bounds.widthPx.toDp() })
                 .height(with(density) { bounds.heightPx.toDp() })
-        }).maskFullscreenUntilFirstFrame(isFullscreen, hasRenderedFirstFrame),
+        }).maskUntilFirstFrame(hasRenderedFirstFrame),
     ) {
         content()
     }
 }
 
 /**
- * Between entering fullscreen and mpv presenting its first frame, mpv's `--wid` d3d11 swapchain is
- * still sized to the embedded bind size (e.g. 720x512) and renders that stale box into the top-left of
- * the fullscreen canvas. That surface is invisible to every Win32 window API (the canvas HWND, its
- * child, and mpv's osd are all already monitor-sized) and composites above the canvas GDI, so no
- * window resize or GDI repaint can cover it. The overlay is the one layer composited above the canvas;
- * fill it opaque black until the backend reports the first rendered frame, then go fully transparent so
- * the video shows. Keyed on the first-frame signal, NOT the player state: mpv reports Playing at
- * file-loaded — before its video output is reconfigured to the fullscreen size — so a state-based gate
- * lifts the mask while the stale swapchain box is still on screen.
+ * Opaque-black the overlay viewport until the backend reports the first rendered frame, then go fully
+ * transparent so the video shows. Covers two same-root symptoms:
+ *
+ * - **Fullscreen enter**: mpv's `--wid` d3d11 swapchain is still sized to the embedded bind size and
+ *   renders that stale box into the top-left of the fullscreen canvas — invisible to every Win32 API
+ *   and composited above the canvas GDI, so no window resize or GDI repaint can cover it.
+ * - **Windowed start**: mpv (desktop `force-window=no`) paints nothing to the `--wid` canvas for the
+ *   ~1-2s load window, so Windows shows the window-class default white brush. A `WM_ERASEBKGND` black
+ *   fill fires only once (early, before the canvas reaches final geometry) and cannot cover the whole
+ *   load window — proven by diagnostics. The overlay is the one layer continuously composited above the
+ *   canvas, so masking here is the reliable cover for both cases.
+ *
+ * Keyed on the first-frame signal, NOT the player state: mpv reports Playing at file-loaded — before
+ * its video output is reconfigured — so a state-based gate would lift the mask while the stale/white
+ * surface is still on screen.
  */
-private fun Modifier.maskFullscreenUntilFirstFrame(
-    isFullscreen: Boolean,
+private fun Modifier.maskUntilFirstFrame(
     hasRenderedFirstFrame: Boolean,
-): Modifier = if (isFullscreen && !hasRenderedFirstFrame) {
+): Modifier = if (!hasRenderedFirstFrame) {
     background(Color.Black)
 } else {
     this

@@ -162,7 +162,7 @@ internal class FullscreenCanvasSubclass(
      * verified that mpv's osd-dimensions stay at the embedded bind size (e.g. 720x512) after the
      * canvas, its children, and WM_SIZE are all driven to the monitor size, and any real resize
      * delta only produces visible flicker. The loading-case residual swapchain box is instead masked
-     * by the overlay (see DesktopPlayerOverlayWindow.maskFullscreenUntilFirstFrame) until mpv's first
+     * by the overlay (see DesktopPlayerOverlayWindow.maskUntilFirstFrame) until mpv's first
      * frame. Kept as a stable hook so existing call sites compile unchanged.
      */
     fun resizeMpvSurfaceToFullscreen(@Suppress("UNUSED_PARAMETER") canvasHwnd: WinDef.HWND): Boolean {

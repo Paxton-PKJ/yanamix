@@ -85,6 +85,11 @@ fun VideoPlayerUi(
     val playerState by player.state.collectAsState()
     val coroutineScope = rememberCoroutineScope()
 
+    // 正在播放（含缓冲）时阻止系统休眠 / 锁屏 / 熄屏；暂停、停止、错误或离开播放器时释放。
+    KeepScreenAwake(
+        active = playerState == PlayerState.Playing || playerState == PlayerState.Buffering,
+    )
+
     // Per-episode UI state is owned solely by the event collector below, NOT re-keyed on `media`.
     // The collector is a long-lived LaunchedEffect(player) that survives an in-place episode switch
     // (the player instance is reused). If these states were remember(media), the switch would hand the

@@ -161,3 +161,73 @@ v4 用 `state == Loading` 做遮黑门控。真机复测**仍有白框**：截�
 - 非 Windows 桌面无 swapchain 残留问题；Android SurfaceView 同理，actual 忽略该入参。
 
 
+
+## Update: 窗口化启动同因白屏（视频区首帧前 1-2s）
+
+### 现象
+
+用户实测：**窗口化**（非全屏）开始播放前，视频区一片白屏，约 1-2 秒，mpv 首帧出现后消失。
+
+### Root Cause
+
+与上文全屏加载白屏**同因**：desktop mpv `force-window=no`，加载阶段（尚无 VO child、无首帧）不往 `--wid`
+Canvas HWND 画任何东西，Windows 用窗口类默认白 brush 擦背景。AWT `Canvas.background=BLACK` 只在 AWT 自身
+paint 时生效，mpv 接管 `--wid` 后 AWT 不再 paint，覆盖不到这段空窗期。
+
+### 失败尝试（已回退）：WM_ERASEBKGND 黑刷 subclass
+
+先给 Canvas 装持久 WndProc subclass 拦 `WM_ERASEBKGND` 黑刷（复用全屏路径逻辑）。诊断日志（临时 `System.err`
+埋点）证明：subclass 装上了、黑刷执行了，但 **`WM_ERASEBKGND` 全程只触发 1 次**（`#1`）——它是**一次性事件**，
+只在窗口早期首次显示时发一次，且那次 canvas 还没到最终尺寸/位置。之后 canvas resize 到最终尺寸、mpv 接管渲染
+前的空窗期，Windows **不再发 `WM_ERASEBKGND`**，新暴露区域仍是白的。故单次擦背景盖不住「加载全过程」。全屏路径
+能用它，是因为全屏 enter 时窗口刚显示会触发一次、且时序紧接遮黑；窗口化启动的空窗期跨越了 resize，单次不够。
+已删除该 subclass。
+
+### Change（有效方案）：复用 overlay 遮黑，去掉「仅全屏」门控
+
+真正可靠的层是 **overlay**——它是持续合成在 canvas 之上的独立透明 Compose 窗口（全屏遮黑正是靠它），不依赖
+一次性的 Windows 擦背景事件。原 `maskFullscreenUntilFirstFrame` 的门控是 `isFullscreen && !hasRenderedFirstFrame`，
+把窗口化排除了。改为 `maskUntilFirstFrame`：门控只看 `!hasRenderedFirstFrame`——**全屏与窗口化启动都在首帧前
+遮黑**，收到 `FirstFrameRendered` 后转全透明。窗口化下 overlay 内容 Box 尺寸 = 视频 viewport（`bounds`），遮黑
+正好盖住白屏区。`background(Color.Black)` 在 Box modifier 上、位于内容之下，控件/弹幕仍绘于黑底之上，不被遮。
+
+### Limits / Guards
+
+未新增超时/重试/长度/条数上限/截断/降级/静默回退。遮黑是纯事件驱动布尔（`hasRenderedFirstFrame`），随 mpv 真实
+首帧自动揭开，不基于时间等待。已移除失败的 WM_ERASEBKGND subclass 与临时诊断日志。
+
+### Test Plan
+
+- `:shared:video-player:video-player-ui:compileKotlinDesktop`
+- Windows 真机（待复测）：窗口化开始播放前视频区为黑底、无白屏；全屏路径遮黑不回归；首帧到达后揭开正常显示；
+  拖边缩放/进退全屏后 Canvas 仍正常。
+
+
+## Update: 进出播放器视频区一帧白闪（已知限制，暂不修）
+
+### 现象
+
+进入切入 / 退出切走播放器的瞬间，**视频区（中间 Canvas 块）一帧白闪**；播放页周围边缘为黑，白只在 Canvas 矩形内。与 mpv 首帧前白屏（已由 overlay maskUntilFirstFrame 解决）不同：这是**页面切换瞬间**、无进出动画。
+
+### Root Cause
+
+SwingPanel（mpv --wid heavyweight Canvas）的 interop hole 在 peer 挂载（切入）/ 卸载（切走）的单帧，洞已在 Compose 场景里挖出但 Canvas native 内容未就绪，露出 **Skiko GPU 合成对 interop 洞矩形的清屏白**。
+
+### 视觉诊断逐层证伪（销钉根因）
+
+- Canvas peer 背景改红 → 白闪不变红（非 Canvas peer 层）。
+- SwingPanel interop `background` 参数改绿 → 中间仍白、只外围变绿（该参数只填 Canvas 外围边，填不进洞中心）。
+- SkiaLayer（`contentComponent$receiver`，现有全屏反射链已证实是 `org.jetbrains.skiko.SkiaLayer`）AWT `background` 设黑 → 无效。
+- 顶层 Window 背景 → 页面边缘为黑、白只在洞矩形内，排除铺满区背景。
+- 外层 Box / SwingPanel modifier 等 Compose 层背景 → 都填不进 heavyweight 洞。
+
+结论：白锁定在 **Skiko GPU 层 interop 洞清屏**，所有应用层（AWT / Compose）背景入口都够不着。
+
+### 为何暂不修
+
+overlay 遮黑对“切换瞬间”无效：切入时 overlay 晚于 Canvas 创建、切走时 overlay 先拆，盖不住过渡帧。真正入口在 Skiko GPU 合成，极深、可能硬编码无可反射入口、跨版本极脆；而收益仅消除**一帧**、不影响功能。按“不做无依据埋雷”原则，记为已知限制，待 Compose Multiplatform 升级（当前 1.11.1）后复查：是否提供 interop 洞背景/清屏色公开 API，或改为 SwingPanel 常驻复用（不随页面进出创建/销毁）规避切换帧挖洞。见 `docs/stage-follow-ups.md`。
+
+### 已证伪的修法（不采用，留档防重踩）
+
+- Canvas peer / SkiaLayer / 顶层 Window / SwingPanel background / 外层 Compose Box 背景——均已视觉证伪，都填不进 heavyweight interop 洞。
+- overlay maskUntilFirstFrame ——只盖稳态首帧前，盖不住页面切换瞬间（overlay 尚未建/已拆）。
