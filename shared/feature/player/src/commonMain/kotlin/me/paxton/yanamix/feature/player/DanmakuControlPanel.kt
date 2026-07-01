@@ -1,16 +1,28 @@
 package me.paxton.yanamix.feature.player
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.MutableTransitionState
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
@@ -18,6 +30,7 @@ import androidx.compose.material3.Tab
 import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -29,13 +42,21 @@ import androidx.compose.ui.window.Popup
 import androidx.compose.ui.window.PopupProperties
 import me.paxton.yanamix.danmaku.api.DanmakuConfig
 import me.paxton.yanamix.ui.foundation.component.YanamixButton
+import me.paxton.yanamix.ui.foundation.component.YanamixIconButton
 import me.paxton.yanamix.ui.foundation.component.YanamixListItem
 import me.paxton.yanamix.ui.foundation.component.YanamixSwitchRow
+import me.paxton.yanamix.ui.foundation.component.YanamixTextButton
 import me.paxton.yanamix.ui.foundation.component.YanamixTextField
 import me.paxton.yanamix.ui.foundation.i18n.localizedAppText
+import me.paxton.yanamix.videoplayer.ui.LocalPanelExpandTarget
+import kotlinx.coroutines.delay
 
 /**
  * 播放器内弹幕控制面板（遵 ADR-0022：非侧边栏，作为 overlay 内面板）。
+ *
+ * UI 形态：分组悬浮半透面板——不做成一整块不透明容器，而是按「命中 / 显示 / 类型 / 时间轴 / 匹配」
+ * 拆成若干独立的半透明圆角卡片，卡片间留间隙让视频从缝隙透出（宿主容器由
+ * `PlayerOverlayDropdownMenu(transparentContainer = true)` 置透明）。
  *
  * 承载全部高频渲染参数即时调节 + 当前命中信息显示 + 重新匹配 + 手动选集（按钮弹窗）。
  * 弹幕源的增删/启停已移到设置页（D5），本面板不再做源管理。
@@ -56,125 +77,129 @@ internal fun DanmakuControlPanel(
     // 不在此处加 verticalScroll：本面板渲染在 PlayerOverlayDropdownMenu 的 Popup 内，该 Popup 的
     // Column 已带 verticalScroll。双层 verticalScroll 嵌套会让内层在无限高度约束下测量而崩溃。
     // 宽度用 widthIn 而非 fillMaxWidth，避免与 Popup 的 IntrinsicSize.Max 宽度交互坍缩。
+    // 卡片之间用 spacedBy 留出间隙，透出下方视频，形成"悬浮分组"观感。
     Column(
         modifier = modifier
             .widthIn(min = 280.dp, max = 360.dp)
-            .padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
+            .padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        // 当前命中：弹幕源 + animeTitle（item 1）
-        CurrentMatchRow(
-            sourceName = state.currentSourceName,
-            animeTitle = state.currentAnimeTitle,
-        )
+        // 命中信息 + 弹幕总开关（第一张卡）
+        GroupCard(index = 0) {
+            CurrentMatchRow(
+                sourceName = state.currentSourceName,
+                animeTitle = state.currentAnimeTitle,
+            )
+            YanamixSwitchRow(
+                title = localizedAppText(simplifiedChinese = "弹幕", english = "Danmaku"),
+                summary = localizedAppText(
+                    simplifiedChinese = if (state.config.enabled) "已开启" else "已关闭",
+                    english = if (state.config.enabled) "On" else "Off",
+                ),
+                checked = state.config.enabled,
+                onCheckedChange = { onConfigChange(state.config.copy(enabled = it)) },
+            )
+        }
 
-        HorizontalDivider()
-
-        // 弹幕总开关
-        YanamixSwitchRow(
-            title = localizedAppText(simplifiedChinese = "弹幕", english = "Danmaku"),
-            summary = localizedAppText(
-                simplifiedChinese = if (state.config.enabled) "已开启" else "已关闭",
-                english = if (state.config.enabled) "On" else "Off",
-            ),
-            checked = state.config.enabled,
-            onCheckedChange = { onConfigChange(state.config.copy(enabled = it)) },
-        )
-
-        HorizontalDivider()
-
-        // 透明度
-        SliderRow(
-            label = localizedAppText(simplifiedChinese = "透明度", english = "Opacity"),
-            value = state.config.opacity,
-            valueRange = 0.1f..1.0f,
-            onValueChange = { onConfigChange(state.config.copy(opacity = it)) },
-        )
-
-        // 字号
-        SliderRow(
-            label = localizedAppText(simplifiedChinese = "字号", english = "Font scale"),
-            value = state.config.fontScale,
-            valueRange = 0.5f..2.0f,
-            onValueChange = { onConfigChange(state.config.copy(fontScale = it)) },
-        )
-
-        // 速度
-        SliderRow(
-            label = localizedAppText(simplifiedChinese = "速度", english = "Speed"),
-            value = state.config.speed,
-            valueRange = 0.5f..2.0f,
-            onValueChange = { onConfigChange(state.config.copy(speed = it)) },
-        )
-
-        // 显示区域占比
-        SliderRow(
-            label = localizedAppText(simplifiedChinese = "显示区域占比", english = "Display area"),
-            value = state.config.displayAreaRatio,
-            valueRange = 0.05f..1.0f,
-            onValueChange = { onConfigChange(state.config.copy(displayAreaRatio = it)) },
-        )
-
-        // 描边粗细（item 9）
-        SliderRow(
-            label = localizedAppText(simplifiedChinese = "描边粗细", english = "Stroke width"),
-            value = state.config.strokeWidth,
-            valueRange = 0f..6f,
-            onValueChange = { onConfigChange(state.config.copy(strokeWidth = it)) },
-        )
-
-        HorizontalDivider()
+        // 显示（渲染参数条形设置）
+        GroupCard(index = 1, title = localizedAppText(simplifiedChinese = "显示", english = "Display")) {
+            SliderRow(
+                label = localizedAppText(simplifiedChinese = "透明度", english = "Opacity"),
+                value = state.config.opacity,
+                valueRange = 0.1f..1.0f,
+                defaultValue = DEFAULT_CONFIG.opacity,
+                valueFormat = { "%.0f%%".format(it * 100) },
+                onValueChange = { onConfigChange(state.config.copy(opacity = it)) },
+            )
+            SliderRow(
+                label = localizedAppText(simplifiedChinese = "字号", english = "Font scale"),
+                value = state.config.fontScale,
+                valueRange = 0.5f..2.0f,
+                defaultValue = DEFAULT_CONFIG.fontScale,
+                valueFormat = { "%.2fx".format(it) },
+                onValueChange = { onConfigChange(state.config.copy(fontScale = it)) },
+            )
+            SliderRow(
+                label = localizedAppText(simplifiedChinese = "速度", english = "Speed"),
+                value = state.config.speed,
+                valueRange = 0.5f..2.0f,
+                defaultValue = DEFAULT_CONFIG.speed,
+                valueFormat = { "%.2fx".format(it) },
+                onValueChange = { onConfigChange(state.config.copy(speed = it)) },
+            )
+            SliderRow(
+                label = localizedAppText(simplifiedChinese = "显示区域占比", english = "Display area"),
+                value = state.config.displayAreaRatio,
+                valueRange = 0.05f..1.0f,
+                defaultValue = DEFAULT_CONFIG.displayAreaRatio,
+                valueFormat = { "%.0f%%".format(it * 100) },
+                onValueChange = { onConfigChange(state.config.copy(displayAreaRatio = it)) },
+            )
+            SliderRow(
+                label = localizedAppText(simplifiedChinese = "描边粗细", english = "Stroke width"),
+                value = state.config.strokeWidth,
+                valueRange = 0f..6f,
+                defaultValue = DEFAULT_CONFIG.strokeWidth,
+                valueFormat = { "%.1f".format(it) },
+                onValueChange = { onConfigChange(state.config.copy(strokeWidth = it)) },
+            )
+        }
 
         // 类型开关
-        YanamixSwitchRow(
-            title = localizedAppText(simplifiedChinese = "滚动弹幕", english = "Rolling"),
-            checked = state.config.allowRolling,
-            onCheckedChange = { onConfigChange(state.config.copy(allowRolling = it)) },
-        )
-        YanamixSwitchRow(
-            title = localizedAppText(simplifiedChinese = "顶部弹幕", english = "Top"),
-            checked = state.config.allowTop,
-            onCheckedChange = { onConfigChange(state.config.copy(allowTop = it)) },
-        )
-        YanamixSwitchRow(
-            title = localizedAppText(simplifiedChinese = "底部弹幕", english = "Bottom"),
-            checked = state.config.allowBottom,
-            onCheckedChange = { onConfigChange(state.config.copy(allowBottom = it)) },
-        )
-        YanamixSwitchRow(
-            title = localizedAppText(simplifiedChinese = "彩色弹幕", english = "Colored"),
-            checked = state.config.enableColor,
-            onCheckedChange = { onConfigChange(state.config.copy(enableColor = it)) },
-        )
-        YanamixSwitchRow(
-            title = localizedAppText(simplifiedChinese = "繁体转简体", english = "Traditional → Simplified"),
-            checked = state.config.convertToSimplified,
-            onCheckedChange = { onConfigChange(state.config.copy(convertToSimplified = it)) },
-        )
-
-        HorizontalDivider()
+        GroupCard(index = 2, title = localizedAppText(simplifiedChinese = "类型", english = "Types")) {
+            YanamixSwitchRow(
+                title = localizedAppText(simplifiedChinese = "滚动弹幕", english = "Rolling"),
+                checked = state.config.allowRolling,
+                onCheckedChange = { onConfigChange(state.config.copy(allowRolling = it)) },
+            )
+            YanamixSwitchRow(
+                title = localizedAppText(simplifiedChinese = "顶部弹幕", english = "Top"),
+                checked = state.config.allowTop,
+                onCheckedChange = { onConfigChange(state.config.copy(allowTop = it)) },
+            )
+            YanamixSwitchRow(
+                title = localizedAppText(simplifiedChinese = "底部弹幕", english = "Bottom"),
+                checked = state.config.allowBottom,
+                onCheckedChange = { onConfigChange(state.config.copy(allowBottom = it)) },
+            )
+            YanamixSwitchRow(
+                title = localizedAppText(simplifiedChinese = "彩色弹幕", english = "Colored"),
+                checked = state.config.enableColor,
+                onCheckedChange = { onConfigChange(state.config.copy(enableColor = it)) },
+            )
+            YanamixSwitchRow(
+                title = localizedAppText(simplifiedChinese = "繁体转简体", english = "Traditional → Simplified"),
+                checked = state.config.convertToSimplified,
+                onCheckedChange = { onConfigChange(state.config.copy(convertToSimplified = it)) },
+            )
+        }
 
         // 时间轴偏移（秒）：滑块粗调 + 按钮微调（item 3）
-        OffsetRow(
-            offsetMs = state.config.globalOffsetMs,
-            onOffsetChange = { onConfigChange(state.config.copy(globalOffsetMs = it)) },
-        )
+        GroupCard(index = 3, title = localizedAppText(simplifiedChinese = "时间轴", english = "Timing")) {
+            OffsetRow(
+                offsetMs = state.config.globalOffsetMs,
+                onOffsetChange = { onConfigChange(state.config.copy(globalOffsetMs = it)) },
+            )
+        }
 
-        HorizontalDivider()
-
-        // 重新匹配
-        YanamixButton(
-            text = localizedAppText(simplifiedChinese = "重新匹配", english = "Re-match"),
-            onClick = onRematch,
-            modifier = Modifier.fillMaxWidth(),
-        )
-
-        // 手动选集：按钮触发弹窗（item 4）
-        YanamixButton(
-            text = localizedAppText(simplifiedChinese = "手动选择弹幕", english = "Pick danmaku manually"),
-            onClick = { showManualDialog = true },
-            modifier = Modifier.fillMaxWidth(),
-        )
+        // 重新匹配 / 手动选集：并排动作按钮（item 4 手动选集触发弹窗）
+        GroupCard(index = 4, title = localizedAppText(simplifiedChinese = "匹配", english = "Match")) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                YanamixButton(
+                    text = localizedAppText(simplifiedChinese = "重新匹配", english = "Re-match"),
+                    onClick = onRematch,
+                    modifier = Modifier.weight(1f),
+                )
+                YanamixButton(
+                    text = localizedAppText(simplifiedChinese = "手动选择", english = "Pick manually"),
+                    onClick = { showManualDialog = true },
+                    modifier = Modifier.weight(1f),
+                )
+            }
+        }
     }
 
     if (showManualDialog) {
@@ -184,6 +209,75 @@ internal fun DanmakuControlPanel(
             onManualSelect = onManualSelect,
             onDismiss = { showManualDialog = false },
         )
+    }
+}
+
+/**
+ * 分组悬浮半透卡片：一个圆角、半透明底色的容器，承载一组相关设置。
+ * 卡片底色带 alpha，让下方视频隐约透出；[title] 非空时在卡片顶部显示分组小标题。
+ *
+ * 进出动画：横向弹性弹入/弹出（从右侧滑入、向右侧滑出，spring 阻尼带一点回弹波浪感）。
+ * 面板展开目标经 [LocalPanelExpandTarget] 下发；各卡按 [index] 错峰，且**进出顺序相反**——
+ * 弹入自上而下（index 小的先出现），弹出自下而上（index 大的先收回）。错峰由延迟翻转卡片
+ * 可见状态实现（非 spec delay），弹性由 spring 提供。
+ */
+@Composable
+private fun GroupCard(
+    index: Int,
+    title: String? = null,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    val expandTarget = LocalPanelExpandTarget.current
+    val cardVisible = remember { MutableTransitionState(false) }
+
+    // 面板目标变化时，按方向相反的错峰延迟后翻转本卡可见状态：
+    // 展开 → 延迟 index × step（自上而下）；收起 → 延迟 (末位 - index) × step（自下而上）。
+    LaunchedEffect(expandTarget) {
+        val staggerDelay = if (expandTarget) {
+            index.toLong() * GROUP_ANIM_STAGGER_MS
+        } else {
+            (GROUP_CARD_COUNT - 1 - index).toLong() * GROUP_ANIM_STAGGER_MS
+        }
+        delay(staggerDelay)
+        cardVisible.targetState = expandTarget
+    }
+
+    AnimatedVisibility(
+        visibleState = cardVisible,
+        // 横向：从右侧弹入、向右侧弹出，spring 中低刚度 + 轻回弹阻尼 → 波浪弹性。
+        enter = slideInHorizontally(
+            animationSpec = spring(
+                dampingRatio = Spring.DampingRatioMediumBouncy,
+                stiffness = Spring.StiffnessLow,
+            ),
+        ) { fullWidth -> fullWidth } + fadeIn(tween(GROUP_ANIM_MS)),
+        exit = slideOutHorizontally(
+            animationSpec = spring(
+                dampingRatio = Spring.DampingRatioLowBouncy,
+                stiffness = Spring.StiffnessMedium,
+            ),
+        ) { fullWidth -> fullWidth } + fadeOut(tween(GROUP_ANIM_MS)),
+    ) {
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = MaterialTheme.shapes.large,
+            color = MaterialTheme.colorScheme.surface.copy(alpha = GROUP_CARD_ALPHA),
+            contentColor = MaterialTheme.colorScheme.onSurface,
+        ) {
+            Column(
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                if (title != null) {
+                    Text(
+                        text = title,
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                }
+                content()
+            }
+        }
     }
 }
 
@@ -215,10 +309,30 @@ private fun SliderRow(
     label: String,
     value: Float,
     valueRange: ClosedFloatingPointRange<Float>,
+    defaultValue: Float,
+    valueFormat: (Float) -> String,
     onValueChange: (Float) -> Unit,
 ) {
     Column(modifier = Modifier.fillMaxWidth()) {
-        Text(text = label, style = MaterialTheme.typography.bodyMedium)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.bodyMedium,
+                modifier = Modifier.weight(1f),
+            )
+            Text(
+                text = valueFormat(value),
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            ResetIconButton(
+                enabled = value != defaultValue,
+                onClick = { onValueChange(defaultValue) },
+            )
+        }
         Slider(
             value = value,
             onValueChange = onValueChange,
@@ -228,27 +342,55 @@ private fun SliderRow(
 }
 
 @Composable
+private fun ResetIconButton(
+    enabled: Boolean,
+    onClick: () -> Unit,
+) {
+    YanamixTextButton(
+        text = localizedAppText(simplifiedChinese = "复位", english = "Reset"),
+        onClick = onClick,
+        enabled = enabled,
+    )
+}
+
+@Composable
 private fun OffsetRow(
     offsetMs: Long,
     onOffsetChange: (Long) -> Unit,
 ) {
     val offsetSeconds = offsetMs / 1000.0
     Column(modifier = Modifier.fillMaxWidth()) {
-        Text(
-            text = localizedAppText(
-                simplifiedChinese = "时间轴偏移: ${"%.1f".format(offsetSeconds)}s",
-                english = "Offset: ${"%.1f".format(offsetSeconds)}s",
-            ),
-            style = MaterialTheme.typography.bodyMedium,
-        )
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            YanamixButton(
-                text = "-0.5s",
+            Text(
+                text = localizedAppText(simplifiedChinese = "时间轴偏移", english = "Offset"),
+                style = MaterialTheme.typography.bodyMedium,
+                modifier = Modifier.weight(1f),
+            )
+            Text(
+                text = "${"%.1f".format(offsetSeconds)}s",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            ResetIconButton(
+                enabled = offsetMs != DEFAULT_CONFIG.globalOffsetMs,
+                onClick = { onOffsetChange(DEFAULT_CONFIG.globalOffsetMs) },
+            )
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            YanamixIconButton(
                 onClick = { onOffsetChange((offsetMs - OFFSET_STEP_MS).coerceAtLeast(OFFSET_MIN_MS)) },
+                contentDescription = localizedAppText(simplifiedChinese = "偏移减 0.5 秒", english = "Offset -0.5s"),
+                enabled = offsetMs > OFFSET_MIN_MS,
+                icon = {
+                    Icon(imageVector = Icons.Filled.Remove, contentDescription = null)
+                },
             )
             Slider(
                 value = offsetMs.toFloat(),
@@ -256,9 +398,13 @@ private fun OffsetRow(
                 valueRange = OFFSET_MIN_MS.toFloat()..OFFSET_MAX_MS.toFloat(),
                 modifier = Modifier.weight(1f),
             )
-            YanamixButton(
-                text = "+0.5s",
+            YanamixIconButton(
                 onClick = { onOffsetChange((offsetMs + OFFSET_STEP_MS).coerceAtMost(OFFSET_MAX_MS)) },
+                contentDescription = localizedAppText(simplifiedChinese = "偏移加 0.5 秒", english = "Offset +0.5s"),
+                enabled = offsetMs < OFFSET_MAX_MS,
+                icon = {
+                    Icon(imageVector = Icons.Filled.Add, contentDescription = null)
+                },
             )
         }
     }
@@ -424,3 +570,19 @@ private fun ManualSelectionSection(
 private const val OFFSET_STEP_MS = 500L
 private const val OFFSET_MIN_MS = -10_000L
 private const val OFFSET_MAX_MS = 10_000L
+
+// 分组卡片底色透明度。低于全不透明，让下方视频从卡片区域隐约透出，形成悬浮观感；
+// 又不过低以保证滑块/文字可读。取 0.72 为可读性与透视感的折中。
+private const val GROUP_CARD_ALPHA = 0.72f
+
+// 分组卡片进出动画：淡入淡出时长与错峰步进（毫秒）。横向位移由 spring 弹性驱动（无固定时长），
+// 淡入淡出用 tween 平滑透明度；错峰步进决定各卡逐个弹入/弹出的间隔。
+private const val GROUP_ANIM_MS = 160
+private const val GROUP_ANIM_STAGGER_MS = 55L
+
+// 分组卡片总数（当前面板固定 5 组：命中+总开关 / 显示 / 类型 / 时间轴 / 匹配）。
+// 用于收起时"自下而上"错峰的延迟计算（末位 - index）。新增/删减分组时同步调整。
+private const val GROUP_CARD_COUNT = 5
+
+// 各条形设置复位的目标基准值，取 DanmakuConfig 的字段默认值，与设置页/持久化默认保持单一来源。
+private val DEFAULT_CONFIG = DanmakuConfig()

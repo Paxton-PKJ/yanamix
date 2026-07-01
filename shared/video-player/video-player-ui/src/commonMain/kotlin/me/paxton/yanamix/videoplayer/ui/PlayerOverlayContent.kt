@@ -1,7 +1,11 @@
 package me.paxton.yanamix.videoplayer.ui
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.MutableTransitionState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
@@ -50,6 +54,7 @@ import androidx.compose.material3.TooltipBox
 import androidx.compose.material3.TooltipDefaults
 import androidx.compose.material3.rememberTooltipState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -57,6 +62,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -106,6 +112,16 @@ private val OverlayFadeDuration = 300.milliseconds
 private val PlayerIconButtonSize = 48.dp
 private val PlayerMenuMinWidth = 220.dp
 private val PlayerMenuVerticalPadding = 8.dp
+
+// 弹幕面板 Popup 退场保活时长（毫秒）。整体面板本身几乎不做视觉动画（进出交给内部分组卡片的
+// 横向弹性错峰），此值只保证 Popup 存活到最后一张卡退场结束再卸载，取值需 ≥ 最慢一张卡的
+// 退场总时长（错峰延迟 + spring 稳定时间）。
+private const val PANEL_HOLD_MS = 700
+
+// 弹幕面板展开目标，供内部各分组卡片读取以决定横向弹入/弹出方向与错峰顺序。
+// true=面板展开中（卡片弹入），false=面板收起中（卡片弹出）。默认 true 便于独立预览。
+// public：面板内容由 feature:player 的 DanmakuControlPanel 提供，需跨模块读取该目标。
+val LocalPanelExpandTarget = staticCompositionLocalOf { true }
 
 // Overlay top-left logo bounds. The logo keeps its aspect ratio via ContentScale.Fit inside a
 // maxHeight × maxWidth allowance box: Fit maximizes the image within that box, so a WIDE logo hits the
@@ -906,6 +922,8 @@ private fun DanmakuPanelButton(
             overlayViewportSize = overlayViewportSize,
             modifier = Modifier.widthIn(min = PlayerMenuMinWidth, max = 360.dp),
             useIntrinsicWidth = false,
+            // 弹幕面板自带分组半透卡片，宿主容器透明让视频从卡片间隙透出（悬浮分组观感）。
+            transparentContainer = true,
         ) {
             panelContent()
         }
@@ -953,26 +971,55 @@ private fun PlayerOverlayDropdownMenu(
     // （不支持 intrinsic 测量），必须传 false 改用固定宽度，否则 IntrinsicSize.Max 查询子内容
     // intrinsic 时崩溃。
     useIntrinsicWidth: Boolean = true,
+    // 内容自带分组半透卡片时置 true：宿主容器不再画不透明背景/阴影/内边距，让内容分组直接悬浮，
+    // 视频从卡片间隙透出。默认 false 保持普通下拉菜单的单块不透明容器。
+    transparentContainer: Boolean = false,
     content: @Composable ColumnScope.() -> Unit,
 ) {
-    if (!expanded) return
+    // 透明容器（弹幕面板）需要退场动画：用 MutableTransitionState 让 Popup 存活到退场结束，
+    // expanded 变 false 后先播退场再卸载；普通菜单仍走硬切换 `!expanded return`，不引入动画开销。
+    // 面板整体动画只负责"保活 Popup + 极轻淡入淡出"，真正的横向弹性错峰交给内部各分组卡片
+    // （见 DanmakuControlPanel.GroupCard）：卡片经 LocalPanelExpandTarget 读到展开目标，各自做
+    // 横向 spring 滑入/滑出，进出用相反的错峰顺序。整体 exit 时长（PANEL_HOLD_MS）取够大以覆盖
+    // 最后一张卡的退场，避免 Popup 在卡片动画播完前被卸载。
+    if (transparentContainer) {
+        val transitionState = remember { MutableTransitionState(false) }
+        transitionState.targetState = expanded
+        // 目标与当前都为 false 时（退场动画已结束）才真正卸载 Popup。
+        if (!transitionState.targetState && !transitionState.currentState) return
 
-    val density = LocalDensity.current
-    // The Windows overlay HWND can be larger than the real viewport; once measured, cap only the
-    // popup container to the viewport so menu items scroll inside the visible player area instead
-    // of being placed into the clipped preallocated canvas.
-    val viewportHeightLimit = overlayViewportSize.height
-        .takeIf { it > 0 }
-        ?.let { heightPx -> with(density) { heightPx.toDp() } }
-    val positionProvider = remember(overlayViewportSize) {
-        PlayerOverlayMenuPositionProvider(overlayViewportSize)
+        PlayerOverlayMenuPopup(
+            onDismissRequest = onDismissRequest,
+            overlayViewportSize = overlayViewportSize,
+        ) {
+            val widthModifier = if (useIntrinsicWidth) Modifier.width(IntrinsicSize.Max) else Modifier.fillMaxWidth()
+            AnimatedVisibility(
+                visibleState = transitionState,
+                enter = fadeIn(tween(1)),
+                exit = fadeOut(tween(PANEL_HOLD_MS)),
+            ) {
+                CompositionLocalProvider(LocalPanelExpandTarget provides transitionState.targetState) {
+                    Box(modifier = modifier) {
+                        DropdownScrollColumn(
+                            widthModifier = widthModifier,
+                            viewportHeightLimit = viewportHeightLimit(overlayViewportSize),
+                            applyVerticalPadding = false,
+                            content = content,
+                        )
+                    }
+                }
+            }
+        }
+        return
     }
 
-    Popup(
-        popupPositionProvider = positionProvider,
+    if (!expanded) return
+
+    PlayerOverlayMenuPopup(
         onDismissRequest = onDismissRequest,
-        properties = PopupProperties(focusable = true),
+        overlayViewportSize = overlayViewportSize,
     ) {
+        val widthModifier = if (useIntrinsicWidth) Modifier.width(IntrinsicSize.Max) else Modifier.fillMaxWidth()
         Surface(
             modifier = modifier,
             shape = MenuDefaults.shape,
@@ -980,26 +1027,62 @@ private fun PlayerOverlayDropdownMenu(
             tonalElevation = MenuDefaults.TonalElevation,
             shadowElevation = MenuDefaults.ShadowElevation,
         ) {
-            val widthModifier = if (useIntrinsicWidth) {
-                Modifier.width(IntrinsicSize.Max)
-            } else {
-                Modifier.fillMaxWidth()
-            }
-            Column(
-                modifier = widthModifier
-                    .then(
-                        if (viewportHeightLimit != null) {
-                            Modifier.heightIn(max = viewportHeightLimit)
-                        } else {
-                            Modifier
-                        },
-                    )
-                    .verticalScroll(rememberScrollState())
-                    .padding(vertical = PlayerMenuVerticalPadding),
+            DropdownScrollColumn(
+                widthModifier = widthModifier,
+                viewportHeightLimit = viewportHeightLimit(overlayViewportSize),
+                applyVerticalPadding = true,
                 content = content,
             )
         }
     }
+}
+
+@Composable
+private fun viewportHeightLimit(overlayViewportSize: IntSize): androidx.compose.ui.unit.Dp? {
+    val density = LocalDensity.current
+    // The Windows overlay HWND can be larger than the real viewport; once measured, cap only the
+    // popup container to the viewport so menu items scroll inside the visible player area instead
+    // of being placed into the clipped preallocated canvas.
+    return overlayViewportSize.height
+        .takeIf { it > 0 }
+        ?.let { heightPx -> with(density) { heightPx.toDp() } }
+}
+
+@Composable
+private fun PlayerOverlayMenuPopup(
+    onDismissRequest: () -> Unit,
+    overlayViewportSize: IntSize,
+    content: @Composable () -> Unit,
+) {
+    val positionProvider = remember(overlayViewportSize) {
+        PlayerOverlayMenuPositionProvider(overlayViewportSize)
+    }
+    Popup(
+        popupPositionProvider = positionProvider,
+        onDismissRequest = onDismissRequest,
+        properties = PopupProperties(focusable = true),
+        content = content,
+    )
+}
+
+@Composable
+private fun DropdownScrollColumn(
+    widthModifier: Modifier,
+    viewportHeightLimit: androidx.compose.ui.unit.Dp?,
+    applyVerticalPadding: Boolean,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    Column(
+        modifier = widthModifier
+            .then(
+                if (viewportHeightLimit != null) Modifier.heightIn(max = viewportHeightLimit) else Modifier,
+            )
+            .verticalScroll(rememberScrollState())
+            .then(
+                if (applyVerticalPadding) Modifier.padding(vertical = PlayerMenuVerticalPadding) else Modifier,
+            ),
+        content = content,
+    )
 }
 
 private class PlayerOverlayMenuPositionProvider(
