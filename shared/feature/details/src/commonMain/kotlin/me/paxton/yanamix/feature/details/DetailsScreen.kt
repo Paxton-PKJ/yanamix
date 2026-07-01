@@ -1,5 +1,7 @@
 package me.paxton.yanamix.feature.details
 
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -45,6 +47,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
@@ -69,6 +72,8 @@ import me.paxton.yanamix.domain.playback.WatchStatus
 import me.paxton.yanamix.domain.settings.AppDisplayLanguage
 import me.paxton.yanamix.domain.settings.AppLanguageSettings
 import me.paxton.yanamix.ui.foundation.component.YanamixActionSurface
+import me.paxton.yanamix.ui.foundation.component.YanamixHighlightableCard
+import me.paxton.yanamix.ui.foundation.component.LocalCardHighlighted
 import me.paxton.yanamix.ui.foundation.component.YanamixDropdownMenu
 import me.paxton.yanamix.ui.foundation.component.YanamixDropdownMenuItem
 import me.paxton.yanamix.ui.foundation.component.YanamixIconButton
@@ -81,6 +86,7 @@ import me.paxton.yanamix.ui.foundation.theme.spacingL
 import me.paxton.yanamix.ui.foundation.theme.spacingM
 import me.paxton.yanamix.ui.foundation.theme.spacingS
 import me.paxton.yanamix.ui.foundation.theme.spacingXS
+import me.paxton.yanamix.ui.foundation.theme.cardHighlightPadding
 import me.paxton.yanamix.videoplayer.api.PlayerMediaSource
 import me.paxton.yanamix.ui.mediaselect.subtitleLanguageCodeSummary
 
@@ -871,67 +877,78 @@ private fun EpisodeCard(
     onClick: () -> Unit,
 ) {
     val thumbUrl = episode.images.firstOrNull { it.kind == MediaImageKind.Primary }?.url
-    Column(
-        modifier = Modifier
-            .width(200.dp)
-            .clip(RoundedCornerShape(cornerRadiusM))
-            .clickable(onClick = onClick),
+    YanamixHighlightableCard(
+        onClick = onClick,
+        modifier = Modifier.width(200.dp),
+        contentDescription = episode.title,
+        color = MaterialTheme.colorScheme.surface,
+        contentColor = MaterialTheme.colorScheme.onSurface,
+        contentPadding = PaddingValues(cardHighlightPadding),
     ) {
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(112.dp)
-                .clip(RoundedCornerShape(cornerRadiusM))
-                .background(MaterialTheme.colorScheme.surfaceVariant),
-        ) {
-            if (thumbUrl != null) {
-                AsyncMediaImage(
-                    url = thumbUrl,
-                    contentDescription = episode.title,
-                    modifier = Modifier.matchParentSize(),
-                    contentScale = ContentScale.Crop,
-                )
-            }
-            // InProgress：进度条 + 剩余时间。
-            val state = episode.watchedState
-            if (state?.status == WatchStatus.InProgress) {
-                state.progressFraction()?.let { fraction ->
-                    Box(
-                        modifier = Modifier
-                            .align(Alignment.BottomStart)
-                            .fillMaxWidth(fraction)
-                            .height(3.dp)
-                            .background(MaterialTheme.colorScheme.primary),
+        val isHighlighted = LocalCardHighlighted.current
+        val imageScale by animateFloatAsState(
+            targetValue = if (isHighlighted) 1.06f else 1f,
+            animationSpec = spring(),
+            label = "episodeImageScale",
+        )
+        Column {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(112.dp)
+                    .graphicsLayer(scaleX = imageScale, scaleY = imageScale)
+                    .clip(RoundedCornerShape(cornerRadiusM))
+                    .background(MaterialTheme.colorScheme.surfaceVariant),
+            ) {
+                if (thumbUrl != null) {
+                    AsyncMediaImage(
+                        url = thumbUrl,
+                        contentDescription = episode.title,
+                        modifier = Modifier.matchParentSize(),
+                        contentScale = ContentScale.Crop,
                     )
                 }
-            } else if (state?.status == WatchStatus.Watched) {
+                // InProgress：进度条 + 剩余时间。
+                val state = episode.watchedState
+                if (state?.status == WatchStatus.InProgress) {
+                    state.progressFraction()?.let { fraction ->
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.BottomStart)
+                                .fillMaxWidth(fraction)
+                                .height(3.dp)
+                                .background(MaterialTheme.colorScheme.primary),
+                        )
+                    }
+                } else if (state?.status == WatchStatus.Watched) {
+                    Text(
+                        text = "已播放",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Color.White,
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(spacingXS)
+                            .background(Color.Black.copy(alpha = 0.5f), RoundedCornerShape(cornerRadiusM))
+                            .padding(horizontal = spacingXS),
+                    )
+                }
+            }
+            Text(
+                text = episode.episodeTitle(),
+                style = MaterialTheme.typography.bodyMedium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(top = spacingXS),
+            )
+            episode.overview?.let { overview ->
                 Text(
-                    text = "已播放",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = Color.White,
-                    modifier = Modifier
-                        .align(Alignment.TopEnd)
-                        .padding(spacingXS)
-                        .background(Color.Black.copy(alpha = 0.5f), RoundedCornerShape(cornerRadiusM))
-                        .padding(horizontal = spacingXS),
+                    text = overview,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
-        }
-        Text(
-            text = episode.episodeTitle(),
-            style = MaterialTheme.typography.bodyMedium,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.padding(top = spacingXS),
-        )
-        episode.overview?.let { overview ->
-            Text(
-                text = overview,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-            )
         }
     }
 }
@@ -962,13 +979,20 @@ private fun CreditCard(
 ) {
     // 有完整 personRef 才可点击跳转人物页；否则保留展示但不可点击、不伪造跳转。
     val personRef = credit.personRef
-    YanamixActionSurface(
+    YanamixHighlightableCard(
         onClick = { personRef?.let { onPersonClick(it) } },
         enabled = personRef != null,
         contentDescription = credit.name,
         color = MaterialTheme.colorScheme.surface,
-        contentPadding = PaddingValues(0.dp),
+        contentColor = MaterialTheme.colorScheme.onSurface,
+        contentPadding = PaddingValues(cardHighlightPadding),
     ) {
+        val isHighlighted = LocalCardHighlighted.current
+        val imageScale by animateFloatAsState(
+            targetValue = if (isHighlighted) 1.06f else 1f,
+            animationSpec = spring(),
+            label = "creditImageScale",
+        )
         Column(
             modifier = Modifier.width(120.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
@@ -977,6 +1001,7 @@ private fun CreditCard(
                 modifier = Modifier
                     .width(120.dp)
                     .height(180.dp)
+                    .graphicsLayer(scaleX = imageScale, scaleY = imageScale)
                     .clip(RoundedCornerShape(cornerRadiusM))
                     .background(MaterialTheme.colorScheme.surfaceVariant),
                 contentAlignment = Alignment.Center,
@@ -1060,43 +1085,50 @@ private fun SeasonCard(
     onClick: () -> Unit,
 ) {
     val posterUrl = season.images.firstOrNull { it.kind == MediaImageKind.Primary }?.url
-    val borderColor = if (selected) MaterialTheme.colorScheme.primary else Color.Transparent
-    Column(modifier = Modifier.width(120.dp).clickable(onClick = onClick)) {
-        Box(
-            modifier = Modifier
-                .width(120.dp)
-                .height(180.dp)
-                .clip(RoundedCornerShape(cornerRadiusM))
-                .background(MaterialTheme.colorScheme.surfaceVariant)
-                .drawWithCache {
-                    onDrawWithContent {
-                        drawContent()
-                        if (selected) {
-                            drawRect(
-                                color = borderColor,
-                                style = androidx.compose.ui.graphics.drawscope.Stroke(width = 6f),
-                            )
-                        }
-                    }
-                },
-        ) {
-            if (posterUrl != null) {
-                AsyncMediaImage(
-                    url = posterUrl,
-                    contentDescription = season.title,
-                    modifier = Modifier.matchParentSize(),
-                    contentScale = ContentScale.Crop,
-                )
-            }
-        }
-        Text(
-            text = season.title,
-            style = MaterialTheme.typography.bodyMedium,
-            color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.padding(top = spacingXS),
+    YanamixHighlightableCard(
+        onClick = onClick,
+        contentDescription = season.title,
+        color = MaterialTheme.colorScheme.surface,
+        contentColor = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+        contentPadding = PaddingValues(cardHighlightPadding),
+    ) {
+        val isHighlighted = LocalCardHighlighted.current
+        val imageScale by animateFloatAsState(
+            targetValue = if (isHighlighted) 1.06f else 1f,
+            animationSpec = spring(),
+            label = "seasonImageScale",
         )
+        Column(
+            modifier = Modifier.width(120.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(180.dp)
+                    .graphicsLayer(scaleX = imageScale, scaleY = imageScale)
+                    .clip(RoundedCornerShape(cornerRadiusM))
+                    .background(MaterialTheme.colorScheme.surfaceVariant),
+            ) {
+                if (posterUrl != null) {
+                    AsyncMediaImage(
+                        url = posterUrl,
+                        contentDescription = season.title,
+                        modifier = Modifier.matchParentSize(),
+                        contentScale = ContentScale.Crop,
+                    )
+                }
+            }
+            Text(
+                text = season.title,
+                style = MaterialTheme.typography.bodyMedium,
+                color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                textAlign = TextAlign.Center,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(top = spacingXS).fillMaxWidth(),
+            )
+        }
     }
 }
 

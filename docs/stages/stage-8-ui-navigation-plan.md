@@ -1834,6 +1834,80 @@ $env:PATH = "$env:JAVA_HOME\bin;$env:PATH"
 - library rail 与推荐页：`shared/feature/library/src/commonMain/kotlin/me/paxton/yanamix/feature/library/LibraryScreen.kt`
 - 预加载纯函数测试：`shared/feature/library/src/commonTest/kotlin/me/paxton/yanamix/feature/library/LibraryRailPreloadTest.kt`
 
+<!-- v1.96: 含图片卡片悬停/焦点高亮底板与图片放大动画。 -->
+##### v1.96（2026-07-01）
+
+状态：含图片卡片新增悬停/焦点/按压高亮底板与图片略微放大动画已完成。该变更属于 Stage 8 P1（foundation wrapper）与 P4（核心浏览页面 UI）范围内小变更；不新增 route、不改变顶层目的地、不改变 ADR-0006 app-shell 自有导航状态边界、不改变数据流契约。grilling 决策树覆盖 24 项设计决策（触发态、间隙、底板形态/颜色/动画、图片放大参数/动画规格、封装层级、CompositionLocal 透传、焦点/按压接入、迁移范围与顺序等）。
+
+已完成范围：
+
+- **新增 `ColorScheme.focusHighlight` 扩展属性**（`YanamixTheme.kt`）：默认映射到 `primaryContainer`，作为卡片高亮底板主题语义色接入点；后续新增专用 token 时只改这一个 getter，所有 `YanamixHighlightableCard` 全局跟随。
+- **新增 `YanamixHighlightableCard` 组件 + `LocalCardHighlighted` CompositionLocal**（`YanamixHighlightableCard.kt`）：基于 `Box + clickable(indication=null)` 绕开 Material3 Surface 默认反馈（hover 颜色变化 / ripple），保留与 `YanamixActionSurface` 一致的全参数签名（onClick/modifier/shape/color/contentColor/border/contentPadding/interactionSource/role/contentDescription/enabled）。内部聚合 `collectIsHoveredAsState` + `collectIsFocusedAsState` + `collectIsPressedAsState` 得 `isHighlighted`，驱动背后高亮底板淡入（`animateFloatAsState(alpha, spring())`）并通过 `CompositionLocalProvider(LocalCardHighlighted provides isHighlighted)` 透传给内容 lambda。
+- **底板几何**：外层 `Box` 撑出底板空间，底板 `matchParentSize + clip(shape) + background(focusHighlight.copy(alpha))`，卡片本体 `padding(spacingXS)` 内缩露出底板边缘作间隙；底板圆角继承卡片 `shape`，外扩后圆角自然稍大。
+- **`MediaPoster` 加 `imageScale: Float = 1f` 参数**：应用到内部图片 Box 的 `graphicsLayer(scaleX, scaleY)`；`MediaPoster` 不感知高亮语义，只接收数值，推荐轮播等不传即无缩放。
+- **5 类卡片迁移**（排除推荐区轮播）：
+  - `SearchPosterCard` / `SearchLandscapeCard` / `WatchHistoryLandscapeCard`：内联图片 Box 读取 `LocalCardHighlighted`，`animateFloatAsState(1f→1.08f, spring())` 后 `graphicsLayer` 应用缩放。
+  - `SearchResultRow` / `PosterActionCard`（LibraryBrowser）：卡片层做 `animateFloatAsState`，把 animated scale 传给 `MediaPoster(imageScale=)`。
+- **图片放大参数**：1.08f（"略微"的常用值），`spring()` 动画规格与项目既有动画一致；文字标题/副标题保持静止不参与缩放。
+- 本次未新增超时、长度上限、条数上限、重试上限、截断、降级或静默回退逻辑。
+
+验证：
+
+- Windows Gradle 命令：
+  ```powershell
+  .\gradlew.bat :shared:ui:foundation:allTests :shared:feature:library:allTests :shared:feature:search:allTests :shared:feature:library-browser:allTests
+  .\gradlew.bat :shared:app-shell:compileKotlinDesktop :app:android-mobile:compileDebugKotlin :app:desktop:compileKotlin
+  ```
+- 结果：均 `BUILD SUCCESSFUL`；foundation / library / search / library-browser 测试全绿。
+- 运行期需在 Windows / Android 实跑确认：搜索海报卡 / 搜索横版卡 / 搜索列表行 / 观看历史横版卡 / 媒体库浏览海报卡在鼠标悬停（桌面）、D-pad 焦点（TV）、点按（触屏）时背后出现 `focusHighlight` 色底板（与卡片本体留 `spacingXS` 间隙），同时图片略微放大 1.08f；松开/移出后底板淡出、图片缩回；推荐区轮播卡片无此效果。
+
+证据：
+
+- 主题接入点：`shared/ui/foundation/src/commonMain/kotlin/me/paxton/yanamix/ui/foundation/theme/YanamixTheme.kt`
+- 高亮卡片组件：`shared/ui/foundation/src/commonMain/kotlin/me/paxton/yanamix/ui/foundation/component/YanamixHighlightableCard.kt`
+- MediaPoster imageScale：`shared/ui/foundation/src/commonMain/kotlin/me/paxton/yanamix/ui/foundation/component/MediaPoster.kt`
+- 搜索卡片迁移：`shared/feature/search/src/commonMain/kotlin/me/paxton/yanamix/feature/search/SearchRoute.kt`
+- 观看历史卡片迁移：`shared/feature/library/src/commonMain/kotlin/me/paxton/yanamix/feature/library/LibraryScreen.kt`
+- 媒体库浏览海报卡迁移：`shared/feature/library-browser/src/commonMain/kotlin/me/paxton/yanamix/feature/librarybrowser/LibraryBrowserScreen.kt`
+
+<!-- v1.97: 修正卡片高亮与图片放大实现。 -->
+##### v1.97（2026-07-01）
+
+状态：v1.96 卡片高亮与图片放大实现的全面修正。用户实跑后反馈三个核心问题并追加多个遗漏场景，经第二轮 grilling 重新校准设计后落地；不新增 route、不改变顶层目的地、不改变 ADR-0006 app-shell 自有导航状态边界、不改变数据流契约。
+
+已完成范围：
+
+- **底色层重写**：`YanamixHighlightableCard` 从 v1.96 的外扩底板（`matchParentSize` + `padding` 内缩）改为容器自身 `animateColorAsState(surface → focusHighlight)` 填满整个卡片，`clip(shape)` 圆角。底色层平时为 `surface`，悬停/焦点/按压时过渡到 `focusHighlight`（灰色）。
+- **`focusHighlight` 改为灰色**：`ColorScheme.focusHighlight` 默认值从 `primaryContainer` 改为 `surfaceVariant`（深色主题下比 `surface` 亮的灰色调）。
+- **间隙加大**：新增 `cardHighlightPadding` = 10dp token（`spacingS` + 1/4，用户明确要求），替代 v1.96 的 `spacingXS`(4dp)。所有卡片 `contentPadding` 统一使用此 token。
+- **图片放大幅度降低**：从 1.08f 改为 1.06f（减少 1/5）。
+- **修复 `LocalCardHighlighted` 读取位置**：v1.96 在 `YanamixHighlightableCard` 的 content lambda **外面**读取 `LocalCardHighlighted.current`，永远拿到默认值 `false`，导致 `imageScale` 恒为 1f、图片永远不放大。修正：把 `isHighlighted` / `imageScale` 的读取移到 content lambda **里面**（所有 8 处卡片）。
+- **修复 `graphicsLayer` modifier 顺序**：v1.96 的 `.clip().background().graphicsLayer()` 中 `clip` 在外层，缩放后被 `clip` 裁回原尺寸，放大不可见。修正：改为 `.graphicsLayer().clip().background()`，`clip` 先在原始尺寸裁剪圆角，然后 `graphicsLayer` 把整个结果含圆角和背景一起放大，溢出到 `contentPadding` 区域由卡片底色层的 `clip(shape)` 裁剪。
+- **搜索页三种样式标题移入卡片内部**：`SearchPosterCard` / `SearchLandscapeCard` 的 `SearchResultCaption` 从 `YanamixHighlightableCard` 外面的 `Column` 移到卡片 content lambda 内部（底色层内、图片下方）。
+- **新增迁移 MediaRow / CategoryRail**：`LibraryScreen.kt` 中媒体库分类内容行和媒体库分类展示行从 `YanamixActionSurface` 迁移到 `YanamixHighlightableCard` + 图片放大。
+- **新增迁移 EpisodeCard / CreditCard / SeasonCard**：`DetailsScreen.kt` 详情页三种卡片迁移到 `YanamixHighlightableCard` + 图片放大。`SeasonCard` 移除选中态图片边框（`drawWithCache` 的 `drawRect` stroke），尺寸对齐 `CreditCard`（`Column(width=120dp)` + `fillMaxWidth` 图片），标题居中。
+- 本次未新增超时、长度上限、条数上限、重试上限、截断、降级或静默回退逻辑。`cardHighlightPadding`=10dp 是用户明确要求的视觉间距值。
+
+验证：
+
+- Windows Gradle 命令：
+  ```powershell
+  .\gradlew.bat :shared:ui:foundation:compileKotlinDesktop :shared:feature:search:compileKotlinDesktop :shared:feature:library:compileKotlinDesktop :shared:feature:library-browser:compileKotlinDesktop :shared:feature:details:compileKotlinDesktop :app:desktop:compileKotlin
+  ```
+- 结果：均 `BUILD SUCCESSFUL`。
+- 运行期经用户实跑确认：图片放大可见、底色层灰色高亮填满卡片、间隙加大、媒体库分类行/详情页卡片高亮+放大生效。
+
+证据：
+
+- 主题接入点：`shared/ui/foundation/src/commonMain/kotlin/me/paxton/yanamix/ui/foundation/theme/YanamixTheme.kt`
+- 间隙 token：`shared/ui/foundation/src/commonMain/kotlin/me/paxton/yanamix/ui/foundation/theme/Dimens.kt`
+- 高亮卡片组件：`shared/ui/foundation/src/commonMain/kotlin/me/paxton/yanamix/ui/foundation/component/YanamixHighlightableCard.kt`
+- MediaPoster：`shared/ui/foundation/src/commonMain/kotlin/me/paxton/yanamix/ui/foundation/component/MediaPoster.kt`
+- 搜索卡片：`shared/feature/search/src/commonMain/kotlin/me/paxton/yanamix/feature/search/SearchRoute.kt`
+- 媒体库卡片：`shared/feature/library/src/commonMain/kotlin/me/paxton/yanamix/feature/library/LibraryScreen.kt`
+- 媒体库浏览卡片：`shared/feature/library-browser/src/commonMain/kotlin/me/paxton/yanamix/feature/librarybrowser/LibraryBrowserScreen.kt`
+- 详情页卡片：`shared/feature/details/src/commonMain/kotlin/me/paxton/yanamix/feature/details/DetailsScreen.kt`
+
 ### 5.6 P5：管理、设置、诊断和播放器控制 UI 重构
 
 任务：
@@ -2745,7 +2819,8 @@ $env:PATH = "${env:JAVA_HOME}\bin;$env:PATH"
 
 | Date | Version | Change | Reason |
 |---|---|---|---|
-| 2026-06-30 | v1.95 | 媒体库页左上角新增固定悬浮服务器标识（实色 surface 胶囊，显示当前服务器名称与 logo），不随滚动；提取公共 ServerLogo 组件到 ui-foundation 供 server-management 与 library 共用，并暴露 PortraitNavigationActionSize 常量供内容页避让竖屏悬浮按钮 | 用户要求媒体库页面左上角显示当前内容所属的服务器名称与 logo；该变更只在 Library 页面新增固定 UI 标识与公共组件提取，不新增 route、不改变导航流程、不改变数据流契约 |
+| 2026-07-01 | v1.97 | 修正 v1.96 卡片高亮与图片放大实现：底色层改为容器自身 `animateColorAsState(surface→focusHighlight)` 填满整个卡片（非外扩底板）；`focusHighlight` 从 `primaryContainer` 改为 `surfaceVariant`（灰色）；间隙从 `spacingXS` 加大到新增 token `cardHighlightPadding`=10dp；图片放大幅度从 1.08f 降为 1.06f；修复 `LocalCardHighlighted` 在 content lambda 外读取导致永远 false 的根因；修复 `graphicsLayer` 在 `clip` 之后导致放大被裁回的 modifier 顺序问题；搜索页海报/横版/横幅三种卡片标题副标题移入卡片内部；新增迁移 MediaRow / CategoryRail / EpisodeCard / CreditCard / SeasonCard；季卡片移除选中态图片边框、尺寸对齐演职人员卡片 | 用户实跑反馈：图片放大被裁切不可见、高亮应为整卡背景灰色非边框、间隙不够大、搜索三种样式标题应为卡片内部标题、媒体库分类行/详情页卡片遗漏；见 v1.97 执行留痕 |
+| 2026-07-01 | v1.96 | 含图片卡片新增悬停/焦点/按压高亮底板（与卡片本体留 `spacingXS` 间隙，`focusHighlight` 主题语义色淡入）与图片略微放大（`graphicsLayer` 1.08f `spring()` 动画）；新增 `YanamixHighlightableCard` 组件 + `LocalCardHighlighted` CompositionLocal + `ColorScheme.focusHighlight` 扩展属性接入点 + `MediaPoster.imageScale` 参数；迁移 SearchPosterCard / SearchLandscapeCard / SearchResultRow / WatchHistoryLandscapeCard / PosterActionCard 五类卡片，排除推荐区轮播 | 用户要求所有含图片卡片在悬停/焦点时高亮与卡片本体存在间隙且图片略微放大；该变更新增 foundation 组件与主题接入点，不新增 route、不改变导航流程、不改变数据流契约 |
 | 2026-06-28 | v1.94 | 媒体库顶部推荐页图片加载改为当前显示页优先，当前页主视觉图成功后按推荐顺序逐页预加载后续页面；相邻拖拽层未放开前不抢先请求图片 | 用户要求推荐页面优先加载当前显示内容，当前页面加载完成时自动顺序加载后续推荐页面内容 |
 | 2026-06-27 | v1.93 | 修订媒体库分类内容行与搜索结果年份字段策略：Browse/Search 请求 `PremiereDate,EndDate`，开始年份按 `ProductionYear ?: PremiereDate.year` 映射，Latest/Resume 不为该副标题规则请求日期字段；搜索媒体副标题显示年份跨度 | 用户反馈部分媒体卡片缺年份、部分跨度不正确，并要求推荐轮播/继续观看不请求年份日期信息、搜索结果也显示年份跨度；见 ADR-0028、ADR-0029 |
 | 2026-06-27 | v1.92 | 修订媒体库分类内容行 Series 卡片年份规则：缺少 `EndDate` 时显示 `开始年份-至今`，并同步 ADR-0029 与 Emby 协议文档 | 用户确认 Series 结束年份仍使用 `EndDate`，但 `EndDate` 不存在时应填充“至今” |

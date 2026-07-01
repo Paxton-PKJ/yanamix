@@ -15,6 +15,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -37,6 +38,7 @@ fun MediaPoster(
     width: Dp = posterWidth,
     height: Dp = posterHeight,
     loadImage: Boolean = true,
+    imageScale: Float = 1f,
     onImageSuccess: () -> Unit = {},
     onImageError: () -> Unit = {},
 ) {
@@ -52,6 +54,7 @@ fun MediaPoster(
                 .then(
                     if (height != Dp.Unspecified) Modifier.height(height) else Modifier
                 )
+                .graphicsLayer(scaleX = imageScale, scaleY = imageScale)
                 .clip(RoundedCornerShape(cornerRadiusM))
                 .background(MaterialTheme.colorScheme.surfaceVariant),
             contentAlignment = Alignment.Center,

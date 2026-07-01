@@ -1,5 +1,7 @@
 package me.paxton.yanamix.feature.librarybrowser
 
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -16,6 +18,7 @@ import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalLayoutDirection
@@ -31,6 +34,8 @@ import me.paxton.yanamix.domain.settings.AppDisplayLanguage
 import me.paxton.yanamix.domain.settings.AppLanguageSettings
 import me.paxton.yanamix.ui.foundation.component.MediaPoster
 import me.paxton.yanamix.ui.foundation.component.YanamixActionSurface
+import me.paxton.yanamix.ui.foundation.component.YanamixHighlightableCard
+import me.paxton.yanamix.ui.foundation.component.LocalCardHighlighted
 import me.paxton.yanamix.ui.foundation.component.YanamixMediaGrid
 import me.paxton.yanamix.ui.foundation.component.YanamixSegmentedControl
 import me.paxton.yanamix.ui.foundation.state.EmptyState
@@ -41,6 +46,8 @@ import me.paxton.yanamix.ui.foundation.theme.spacingL
 import me.paxton.yanamix.ui.foundation.theme.spacingXXL
 import me.paxton.yanamix.ui.foundation.theme.spacingM
 import me.paxton.yanamix.ui.foundation.theme.spacingS
+import me.paxton.yanamix.ui.foundation.theme.cardHighlightPadding
+import me.paxton.yanamix.ui.foundation.theme.spacingXS
 
 @Composable
 fun LibraryBrowserScreen(
@@ -304,17 +311,24 @@ private fun PosterActionCard(
         modifier = Modifier.fillMaxWidth(),
         contentAlignment = Alignment.TopStart,
     ) {
-        YanamixActionSurface(
+        YanamixHighlightableCard(
             onClick = onClick,
             modifier = Modifier.width(posterWidth),
             contentDescription = title,
             color = MaterialTheme.colorScheme.surface,
-            contentPadding = PaddingValues(0.dp),
+            contentPadding = PaddingValues(cardHighlightPadding),
         ) {
+            val isHighlighted = LocalCardHighlighted.current
+            val imageScale by animateFloatAsState(
+                targetValue = if (isHighlighted) 1.06f else 1f,
+                animationSpec = spring(),
+                label = "posterActionImageScale",
+            )
             MediaPoster(
                 images = images,
                 title = title,
                 subtitle = subtitle,
+                imageScale = imageScale,
             )
         }
     }

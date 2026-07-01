@@ -2,6 +2,8 @@ package me.paxton.yanamix.feature.library
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animate
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -56,6 +58,7 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
@@ -87,6 +90,8 @@ import me.paxton.yanamix.ui.foundation.component.MediaPoster
 import me.paxton.yanamix.ui.foundation.component.SectionHeader
 import me.paxton.yanamix.ui.foundation.component.ServerLogo
 import me.paxton.yanamix.ui.foundation.component.YanamixActionSurface
+import me.paxton.yanamix.ui.foundation.component.YanamixHighlightableCard
+import me.paxton.yanamix.ui.foundation.component.LocalCardHighlighted
 import me.paxton.yanamix.ui.foundation.component.serverCardIconSource
 import me.paxton.yanamix.ui.foundation.component.YanamixIconButton
 import me.paxton.yanamix.ui.foundation.component.YanamixMediaRail
@@ -100,6 +105,7 @@ import me.paxton.yanamix.ui.foundation.theme.spacingXXL
 import me.paxton.yanamix.ui.foundation.theme.spacingM
 import me.paxton.yanamix.ui.foundation.theme.spacingS
 import me.paxton.yanamix.ui.foundation.theme.spacingXS
+import me.paxton.yanamix.ui.foundation.theme.cardHighlightPadding
 
 @Composable
 fun LibraryScreen(
@@ -931,11 +937,11 @@ private fun WatchHistoryRow(
                 val imageLoadKey = media.ref.mediaId.value
                 val display = media.toWatchHistoryCardDisplay()
                 val navigation = media.toWatchHistoryNavigation()
-                YanamixActionSurface(
+                YanamixHighlightableCard(
                     onClick = { onWatchHistoryClick(navigation.detailsRef, navigation.playbackTargetRef) },
                     contentDescription = display.title,
                     color = MaterialTheme.colorScheme.surface,
-                    contentPadding = PaddingValues(0.dp),
+                    contentPadding = PaddingValues(cardHighlightPadding),
                 ) {
                     WatchHistoryLandscapeCard(
                         media = media,
@@ -965,6 +971,12 @@ private fun WatchHistoryLandscapeCard(
     onImageSuccess: () -> Unit = {},
     onImageError: () -> Unit = {},
 ) {
+    val isHighlighted = LocalCardHighlighted.current
+    val imageScale by animateFloatAsState(
+        targetValue = if (isHighlighted) 1.06f else 1f,
+        animationSpec = spring(),
+        label = "watchHistoryImageScale",
+    )
     val imageUrl = watchHistoryImageUrl(media)
 
     Column(
@@ -974,6 +986,7 @@ private fun WatchHistoryLandscapeCard(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(112.dp)
+                .graphicsLayer(scaleX = imageScale, scaleY = imageScale)
                 .clip(MaterialTheme.shapes.medium)
                 .background(MaterialTheme.colorScheme.surfaceVariant),
         ) {
@@ -1073,17 +1086,24 @@ private fun MediaRow(
             items(items.size, key = { items[it].ref.mediaId.value }) { index ->
                 val media = items[index]
                 val imageLoadKey = media.ref.mediaId.value
-                YanamixActionSurface(
+                YanamixHighlightableCard(
                     onClick = { onMediaClick(media.ref) },
                     contentDescription = media.title,
                     color = MaterialTheme.colorScheme.surface,
-                    contentPadding = PaddingValues(0.dp),
+                    contentPadding = PaddingValues(cardHighlightPadding),
                 ) {
+                    val isHighlighted = LocalCardHighlighted.current
+                    val imageScale by animateFloatAsState(
+                        targetValue = if (isHighlighted) 1.06f else 1f,
+                        animationSpec = spring(),
+                        label = "mediaRowImageScale",
+                    )
                     MediaPoster(
                         images = media.images,
                         title = media.title,
                         subtitle = media.libraryMediaCardSubtitle(),
                         loadImage = imageLoadKey in loadState.imageLoadKeys,
+                        imageScale = imageScale,
                         onImageSuccess = { loadState.markAttempted(index) },
                         onImageError = { loadState.markAttempted(index) },
                     )
@@ -1123,12 +1143,18 @@ private fun CategoryRail(
                 val library = sections[index].library
                 val imageLoadKey = library.id.value
                 val imageUrl = libraryPrimaryImageUrl(library)
-                YanamixActionSurface(
+                YanamixHighlightableCard(
                     onClick = { onLibraryClick(library) },
                     contentDescription = library.name,
                     color = MaterialTheme.colorScheme.surface,
-                    contentPadding = PaddingValues(0.dp),
+                    contentPadding = PaddingValues(cardHighlightPadding),
                 ) {
+                    val isHighlighted = LocalCardHighlighted.current
+                    val imageScale by animateFloatAsState(
+                        targetValue = if (isHighlighted) 1.06f else 1f,
+                        animationSpec = spring(),
+                        label = "categoryRailImageScale",
+                    )
                     Column(
                         modifier = Modifier.width(180.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
@@ -1137,6 +1163,7 @@ private fun CategoryRail(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .height(100.dp)
+                                .graphicsLayer(scaleX = imageScale, scaleY = imageScale)
                                 .clip(MaterialTheme.shapes.medium)
                                 .background(MaterialTheme.colorScheme.surfaceVariant),
                             contentAlignment = Alignment.Center,

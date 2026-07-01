@@ -51,6 +51,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.text.input.ImeAction
@@ -85,6 +86,8 @@ import me.paxton.yanamix.domain.settings.AppLanguageSettings
 import me.paxton.yanamix.domain.playback.WatchStatus
 import me.paxton.yanamix.ui.foundation.component.MediaPoster
 import me.paxton.yanamix.ui.foundation.component.YanamixActionSurface
+import me.paxton.yanamix.ui.foundation.component.YanamixHighlightableCard
+import me.paxton.yanamix.ui.foundation.component.LocalCardHighlighted
 import me.paxton.yanamix.ui.foundation.component.YanamixButton
 import me.paxton.yanamix.ui.foundation.component.YanamixCheckboxRow
 import me.paxton.yanamix.ui.foundation.component.YanamixDialog
@@ -104,6 +107,7 @@ import me.paxton.yanamix.ui.foundation.theme.cornerRadiusM
 import me.paxton.yanamix.ui.foundation.theme.spacingL
 import me.paxton.yanamix.ui.foundation.theme.spacingM
 import me.paxton.yanamix.ui.foundation.theme.spacingS
+import me.paxton.yanamix.ui.foundation.theme.cardHighlightPadding
 import me.paxton.yanamix.ui.foundation.theme.spacingXS
 
 @Composable
@@ -945,14 +949,20 @@ private fun SearchResultRow(
     onMediaClick: (MediaRef) -> Unit,
     onPersonClick: (PersonRef) -> Unit,
 ) {
-    YanamixActionSurface(
+    YanamixHighlightableCard(
         onClick = { result.open(onMediaClick, onPersonClick) },
         modifier = Modifier.fillMaxWidth(),
         contentDescription = result.title(),
         color = MaterialTheme.colorScheme.surface,
         contentColor = MaterialTheme.colorScheme.onSurface,
-        contentPadding = PaddingValues(spacingS),
+        contentPadding = PaddingValues(cardHighlightPadding),
     ) {
+        val isHighlighted = LocalCardHighlighted.current
+        val imageScale by animateFloatAsState(
+            targetValue = if (isHighlighted) 1.06f else 1f,
+            animationSpec = spring(),
+            label = "rowImageScale",
+        )
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -961,6 +971,7 @@ private fun SearchResultRow(
             MediaPoster(
                 images = result.images(),
                 title = result.title(),
+                imageScale = imageScale,
             )
             Column(modifier = Modifier.weight(1f)) {
                 Text(
@@ -984,21 +995,29 @@ private fun SearchPosterCard(
     onMediaClick: (MediaRef) -> Unit,
     onPersonClick: (PersonRef) -> Unit,
 ) {
-    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-        YanamixActionSurface(
-            onClick = { result.open(onMediaClick, onPersonClick) },
-            modifier = Modifier.fillMaxWidth(),
-            contentDescription = result.title(),
-            color = MaterialTheme.colorScheme.surface,
-            contentColor = MaterialTheme.colorScheme.onSurface,
-            contentPadding = PaddingValues(spacingXS),
-        ) {
+    YanamixHighlightableCard(
+        onClick = { result.open(onMediaClick, onPersonClick) },
+        modifier = Modifier.fillMaxWidth(),
+        contentDescription = result.title(),
+        color = MaterialTheme.colorScheme.surface,
+        contentColor = MaterialTheme.colorScheme.onSurface,
+        contentPadding = PaddingValues(cardHighlightPadding),
+    ) {
+        val isHighlighted = LocalCardHighlighted.current
+        val imageScale by animateFloatAsState(
+            targetValue = if (isHighlighted) 1.06f else 1f,
+            animationSpec = spring(),
+            label = "posterImageScale",
+        )
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
                     .aspectRatio(2f / 3f)
+                    .graphicsLayer(scaleX = imageScale, scaleY = imageScale)
                     .clip(RoundedCornerShape(cornerRadiusM))
                     .background(MaterialTheme.colorScheme.surfaceVariant),
+                contentAlignment = Alignment.Center,
             ) {
                 result.imageUrl(MediaImageKind.Primary)?.let { imageUrl ->
                     AsyncMediaImage(
@@ -1013,8 +1032,8 @@ private fun SearchPosterCard(
                     modifier = Modifier.align(Alignment.TopEnd).padding(spacingXS),
                 )
             }
+            SearchResultCaption(result = result, strings = strings)
         }
-        SearchResultCaption(result = result, strings = strings)
     }
 }
 
@@ -1033,21 +1052,29 @@ private fun SearchLandscapeCard(
             ?: result.imageUrl(MediaImageKind.Thumbnail)
             ?: result.imageUrl(MediaImageKind.Primary)
     }
-    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-        YanamixActionSurface(
-            onClick = { result.open(onMediaClick, onPersonClick) },
-            modifier = Modifier.fillMaxWidth(),
-            contentDescription = result.title(),
-            color = MaterialTheme.colorScheme.surface,
-            contentColor = MaterialTheme.colorScheme.onSurface,
-            contentPadding = PaddingValues(0.dp),
-        ) {
+    YanamixHighlightableCard(
+        onClick = { result.open(onMediaClick, onPersonClick) },
+        modifier = Modifier.fillMaxWidth(),
+        contentDescription = result.title(),
+        color = MaterialTheme.colorScheme.surface,
+        contentColor = MaterialTheme.colorScheme.onSurface,
+        contentPadding = PaddingValues(cardHighlightPadding),
+    ) {
+        val isHighlighted = LocalCardHighlighted.current
+        val imageScale by animateFloatAsState(
+            targetValue = if (isHighlighted) 1.06f else 1f,
+            animationSpec = spring(),
+            label = "landscapeImageScale",
+        )
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
                     .aspectRatio(aspectRatio)
+                    .graphicsLayer(scaleX = imageScale, scaleY = imageScale)
                     .clip(RoundedCornerShape(cornerRadiusM))
                     .background(MaterialTheme.colorScheme.surfaceVariant),
+                contentAlignment = Alignment.Center,
             ) {
                 if (imageUrl != null) {
                     AsyncMediaImage(
@@ -1062,8 +1089,8 @@ private fun SearchLandscapeCard(
                     modifier = Modifier.align(Alignment.TopEnd).padding(spacingS),
                 )
             }
+            SearchResultCaption(result = result, strings = strings)
         }
-        SearchResultCaption(result = result, strings = strings)
     }
 }
 
