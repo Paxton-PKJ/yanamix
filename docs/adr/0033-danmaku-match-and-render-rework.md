@@ -113,6 +113,23 @@
   = `0.2×960/32 ≈ 6` 轨。改下限 0.2→0.05（最小约 1-2 行；`recomputeTrackMetrics` 的 `coerceAtLeast(1)` 保底
   至少 1 轨，不归零）。属显式档位调整，非静默限制。
 
+### 11. 滚动弹幕入场横向错峰（第五轮实测反馈，追加）
+
+- **一批齐头并排涌入**：用户实测弹幕加载/播放时常「一批并排齐头出现」。根因＝弹幕源常把一批弹幕打**同一
+  `playTimeMs`**；渲染 x 由 `elapsed = currentMs − entryTimeMs` 推算，同 playTime 的一批 `entryTimeMs` 相同 →
+  `elapsed` 相同 → **x 相同** → 它们被分到不同轨道（`TrackAllocator` 防同轨重叠）但水平位置一致 → 垂直「齐头
+  并排」列入。`TrackAllocator` 只防同轨重叠，不管跨轨的水平入场位置。
+- **修复（确定性伪随机错峰，有效时间驱动）**：给每条 **ROLLING** 的入场叠加一个确定性伪随机偏移
+  `[-1000, 1000)ms`（`rollingEntryJitterMs`，前后各 1s）：种子＝`text.hashCode()*31 + playTimeMs` → 同一条每帧
+  算出相同偏移（不抖动）、不同内容分散。**关键：偏移并入「有效入场时间」`effectiveEntryBaseMs = playTime +
+  jitter`，驱动整个发射管线（排序 / 发射门限 / entryTime），而非只挪渲染 x。** 因此负偏移的弹幕在
+  `currentMs` 到达 `playTime−1s` 时就被发射，发射瞬间 `elapsed=0` → **照常从右边缘滑入，无 pop-in**（修复
+  「负偏移弹幕从屏幕中部凭空出现」）。`allDanmaku` 按 `effectiveEntryBaseMs` 排序以维持 `nextIndex` 单调游标；
+  轨道 blocking / 渲染 x / 过期回收都用 `entryTime`，自动一致。TOP/BOTTOM 居中固定、无齐头问题，不错峰。
+- 测试：`rolling_sameTimestampBatch_isStaggered_notHeadAligned` 断言同刻批次 `entryTime` 被打散为多个值且
+  仍落在 `[playTime-1000, playTime+1000)`；受错峰窗口影响的 ROLLING 计时测试统一 tick 到超过 `playTime+1s`
+  以确保入场，涉及顺序的断言改为集合断言（错峰会改变同刻批次发射顺序）。
+
 ## 影响
 
 - 契约破坏：`DanmakuUseCase.resolve`/`manualFetch` 返回类型变更（同仓调用方一并改）；`DanmakuMatch`

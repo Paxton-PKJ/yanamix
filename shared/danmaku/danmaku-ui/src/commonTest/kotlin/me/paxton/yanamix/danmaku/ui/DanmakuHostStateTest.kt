@@ -137,64 +137,89 @@ class DanmakuHostStateTest {
         val list = listOf(
             danmaku(id = "a", playTimeMs = 1000L),
             danmaku(id = "b", playTimeMs = 1020L),
-            danmaku(id = "c", playTimeMs = 5000L),
+            danmaku(id = "c", playTimeMs = 8000L),
         )
         state.repopulate(list, currentPositionMs = 990L)
 
         val t0 = 1_000_000_000L
         state.tick(t0) // pos = 990
-        state.tick(t0 + 40_000_000L) // pos = 1030 → a(1000) and b(1020) emitted, c(5000) not yet
+        // pos = 3000：覆盖 a/b 的错峰窗口上限（playTime+1000），但仍远低于 c 的下限（8000-1000）。
+        // 错峰后 a/b 发射顺序可能互换（按有效入场时间排序），故只断言集合而非顺序。
+        state.tick(t0 + 2_010_000_000L)
 
         assertEquals(2, state.visibleDanmaku.size)
-        assertEquals("a", state.visibleDanmaku[0].danmaku.id)
-        assertEquals("b", state.visibleDanmaku[1].danmaku.id)
+        val ids = state.visibleDanmaku.map { it.danmaku.id }.toSet()
+        assertEquals(setOf("a", "b"), ids)
     }
 
     @Test
     fun rolling_danmaku_entersOnDifferentTracks() {
-        // 两条相近时间的滚动弹幕应分到不同轨道（不重叠堆叠）。
+        // 两条相近时间的滚动弹幕应分到不同轨道（不重叠堆叠）。用相同 playTime + 内容仅差异使错峰不同，
+        // 并 tick 到远超错峰窗口（playTime+1s）确保两条都已发射。
         val state = createState()
         state.setPaused(false)
         val list = listOf(
-            danmaku(id = "a", playTimeMs = 1000L, text = "aaaaaaaa"),
-            danmaku(id = "b", playTimeMs = 1010L, text = "bbbbbbbb"),
+            danmaku(id = "a", playTimeMs = 5000L, text = "aaaaaaaa"),
+            danmaku(id = "b", playTimeMs = 5000L, text = "bbbbbbbb"),
         )
-        state.repopulate(list, currentPositionMs = 990L)
+        state.repopulate(list, currentPositionMs = 3990L)
         val t0 = 1_000_000_000L
         state.tick(t0)
-        state.tick(t0 + 30_000_000L) // pos = 1020
+        state.tick(t0 + 3_000_000_000L) // pos 远超 playTime+错峰上限，两条都入场
         assertEquals(2, state.visibleDanmaku.size)
         val tracks = state.visibleDanmaku.map { it.track }.toSet()
-        assertEquals(2, tracks.size, "two near-simultaneous rolling danmaku must use different tracks")
+        assertEquals(2, tracks.size, "two rolling danmaku must use different tracks")
     }
 
     @Test
     fun rolling_entryTime_followsPlayTime_notEmitMoment() {
-        // 入场时间应等于 playTime（+offset=0），而非「发射当下的位置」，确保按时间均匀进场。
+        // 入场时间应以 playTime（+offset=0）为基准（而非「发射当下的位置」），确保按时间均匀进场。
+        // ROLLING 叠加确定性错峰偏移 [-1000,1000)（打散齐头并排），故入场时间落在 [playTime-1000, playTime+1000)。
         val state = createState()
         state.setPaused(false)
-        val list = listOf(danmaku(id = "a", playTimeMs = 1000L))
-        state.repopulate(list, currentPositionMs = 990L)
+        val list = listOf(danmaku(id = "a", playTimeMs = 5000L))
+        state.repopulate(list, currentPositionMs = 3990L)
         val t0 = 1_000_000_000L
         state.tick(t0)
-        state.tick(t0 + 30_000_000L) // pos = 1020, but entry should be pinned at 1000
+        state.tick(t0 + 3_000_000_000L) // pos 远超 playTime+错峰上限，确保已入场
         assertEquals(1, state.visibleDanmaku.size)
-        assertEquals(1000L, state.visibleDanmaku[0].entryTimeMs)
+        val entry = state.visibleDanmaku[0].entryTimeMs
+        assertTrue(entry in 4000L until 6000L, "entryTime $entry 应在 [4000,6000) 内（playTime ± 错峰偏移）")
     }
 
     @Test
     fun offset_shiftsEntryTime() {
-        // 正偏移把弹幕推后出现：playTime=1000 + offset=2000 → 有效入场 3000。
+        // 正偏移把弹幕推后出现：playTime=5000 + offset=2000 → 有效入场基准 7000，叠加错峰 [-1000,1000)。
         val state = createState()
         state.updateConfig(DanmakuConfig(globalOffsetMs = 2000L))
         state.setPaused(false)
-        val list = listOf(danmaku(id = "a", playTimeMs = 1000L))
-        state.repopulate(list, currentPositionMs = 2990L)
+        val list = listOf(danmaku(id = "a", playTimeMs = 5000L))
+        state.repopulate(list, currentPositionMs = 5990L)
         val t0 = 1_000_000_000L
-        state.tick(t0) // pos = 2990
-        state.tick(t0 + 30_000_000L) // pos = 3020 → effective entry 3000 reached
+        state.tick(t0)
+        state.tick(t0 + 3_000_000_000L) // pos 覆盖 7000 + 错峰上限
         assertEquals(1, state.visibleDanmaku.size)
-        assertEquals(3000L, state.visibleDanmaku[0].entryTimeMs)
+        val entry = state.visibleDanmaku[0].entryTimeMs
+        assertTrue(entry in 6000L until 8000L, "entryTime $entry 应在 [6000,8000) 内（playTime+offset ± 错峰偏移）")
+    }
+
+    @Test
+    fun rolling_sameTimestampBatch_isStaggered_notHeadAligned() {
+        // 一批同 playTimeMs 的滚动弹幕入场时间不应全相同（否则 elapsed 相同→x 相同→齐头并排）。
+        // 确定性错峰给不同内容分散偏移，故它们的 entryTime 应出现多于一个不同值。
+        val state = createState()
+        state.setPaused(false)
+        val list = (0 until 8).map { i ->
+            danmaku(id = "d$i", playTimeMs = 5000L, text = "danmaku-content-$i")
+        }
+        state.repopulate(list, currentPositionMs = 3990L)
+        val t0 = 1_000_000_000L
+        state.tick(t0)
+        state.tick(t0 + 3_000_000_000L) // 全部入场
+        val entries = state.visibleDanmaku.map { it.entryTimeMs }.toSet()
+        assertTrue(entries.size > 1, "同刻批次入场时间应被错峰打散，实际只有 ${entries.size} 个不同值")
+        // 每条仍在 [playTime-1000, playTime+1000) 内。
+        assertTrue(state.visibleDanmaku.all { it.entryTimeMs in 4000L until 6000L })
     }
 
     @Test
@@ -229,7 +254,7 @@ class DanmakuHostStateTest {
 
         val t0 = 1_000_000_000L
         state.tick(t0)
-        state.tick(t0 + 60_000_000L) // pos = 1050, all 10 in window
+        state.tick(t0 + 2_010_000_000L) // pos≈3000，覆盖错峰窗口，全部落入发射窗口后由密度上限截到 2
 
         assertTrue(state.visibleDanmaku.size <= 2)
     }
@@ -248,7 +273,7 @@ class DanmakuHostStateTest {
 
         val t0 = 1_000_000_000L
         state.tick(t0)
-        state.tick(t0 + 30_000_000L) // pos=1020
+        state.tick(t0 + 2_010_000_000L) // pos≈3000，覆盖 ROLLING 错峰窗口，确保 roll1 已入场
 
         assertEquals(1, state.visibleDanmaku.size)
         assertEquals("roll1", state.visibleDanmaku[0].danmaku.id)
@@ -266,7 +291,7 @@ class DanmakuHostStateTest {
         state.repopulate(list, currentPositionMs = 990L)
         val t0 = 1_000_000_000L
         state.tick(t0)
-        state.tick(t0 + 30_000_000L)
+        state.tick(t0 + 2_010_000_000L) // pos≈3000，覆盖 ROLLING 错峰窗口，两条都入场
         assertEquals(2, state.visibleDanmaku.size)
 
         state.updateConfig(DanmakuConfig(allowTop = false))

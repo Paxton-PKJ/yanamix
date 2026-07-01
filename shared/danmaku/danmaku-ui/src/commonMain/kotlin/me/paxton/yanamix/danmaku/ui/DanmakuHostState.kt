@@ -68,7 +68,9 @@ class DanmakuHostState {
     }
 
     fun repopulate(danmakuList: List<Danmaku>, currentPositionMs: Long) {
-        allDanmaku = danmakuList.sortedBy { it.playTimeMs }
+        // 按「有效入场时间」排序（playTime + 确定性错峰），使 nextIndex 单调游标在错峰后仍成立：错峰把 elapsed
+        // 从右边缘起算的入场时刻整体前后挪，发射时机随之改变，故排序键必须是 effectiveEntryBaseMs 而非原始 playTime。
+        allDanmaku = danmakuList.sortedBy { effectiveEntryBaseMs(it) }
         visibleDanmaku.clear()
         trackAllocator.reset()
         estimatedPositionMs = currentPositionMs
@@ -187,21 +189,24 @@ class DanmakuHostState {
     }
 
     private fun resetNextIndex(positionMs: Long) {
+        // 门限用有效入场时间（含错峰），与 allDanmaku 的排序键、emit 门限同口径。
         val rawThreshold = positionMs - config.globalOffsetMs - maxLifetimeMs()
-        nextIndex = allDanmaku.indexOfFirst { it.playTimeMs >= rawThreshold }
+        nextIndex = allDanmaku.indexOfFirst { effectiveEntryBaseMs(it) >= rawThreshold }
             .let { if (it < 0) allDanmaku.size else it }
     }
 
     private fun emitNewDanmaku() {
         val offset = config.globalOffsetMs
-        // 入场判据用「有效时间 = playTime + 偏移」。nextIndex 按原始 playTime 升序游走（单调）。
+        // 发射管线统一用「有效入场时间 = playTime + 错峰」，nextIndex 按其升序单调游走。错峰把负偏移弹幕的
+        // 发射时机一并提前，故其发射瞬间 elapsed=0、从右边缘滑入（无 pop-in）。
         val rawWindowEnd = estimatedPositionMs - offset + EMIT_LOOK_AHEAD_MS
         val rawDropBefore = estimatedPositionMs - offset - maxLifetimeMs()
 
         while (nextIndex < allDanmaku.size) {
             val d = allDanmaku[nextIndex]
-            if (d.playTimeMs > rawWindowEnd) break
-            if (d.playTimeMs < rawDropBefore) { // 早已过期，跳过不渲染
+            val effectiveBase = effectiveEntryBaseMs(d)
+            if (effectiveBase > rawWindowEnd) break
+            if (effectiveBase < rawDropBefore) { // 早已过期，跳过不渲染
                 nextIndex++
                 continue
             }
@@ -214,7 +219,7 @@ class DanmakuHostState {
                 continue
             }
 
-            val entryTimeMs = d.playTimeMs + offset
+            val entryTimeMs = effectiveBase + offset
             val track = trackAllocator.allocate(d.location, entryTimeMs, blockingDurationMs(d))
             if (track < 0) { // 无空轨（密度过高），按依据丢弃该条，继续后续
                 nextIndex++
@@ -275,6 +280,29 @@ class DanmakuHostState {
         DanmakuLocation.BOTTOM -> config.allowBottom
     }
 
+    // 滚动弹幕入场横向错峰（见 ADR-0033 §11）：弹幕源常把一批弹幕打同一 playTimeMs，它们 elapsed 相同 → x
+    // 相同 → 垂直「齐头并排」涌入，观感差。给每条 ROLLING 叠加一个**确定性伪随机偏移** [-上限, +上限)，使同刻
+    // 批次错开入场、头部不再对齐。种子取「内容 hash + playTimeMs」→ 同一条每帧算出相同偏移（不抖动）、不同条
+    // 分散。
+    // 关键：偏移并入「有效入场时间」effectiveTime = playTime + jitter，**驱动整个发射管线**（排序 / 发射门限 /
+    // entryTime），而非只挪渲染 x。因此负偏移的弹幕在 currentMs 到达 playTime-上限 时就被发射，发射瞬间
+    // elapsed=0 → 照常从右边缘滑入，**无 pop-in**（修复「负偏移弹幕从屏幕中部凭空出现」）。轨道 blocking /
+    // 渲染 x / 过期回收三处都用 entryTime，自动一致。TOP/BOTTOM 居中固定、无齐头问题，不错峰。
+    private fun rollingEntryJitterMs(danmaku: Danmaku): Long {
+        if (danmaku.location != DanmakuLocation.ROLLING) return 0L
+        val seed = danmaku.text.hashCode() * 31 + danmaku.playTimeMs
+        // 取非负余数映射到 [0, 2*上限) 再平移到 [-上限, +上限)。
+        val positive = seed xor (seed ushr 32)
+        val span = ROLLING_ENTRY_JITTER_MS * 2
+        val mod = (positive % span).let { if (it < 0) it + span else it }
+        return mod - ROLLING_ENTRY_JITTER_MS
+    }
+
+    // 有效入场时间：playTime 叠加确定性错峰偏移。发射管线（排序/门限/entryTime）统一以此为准，保证负偏移
+    // 弹幕也从右边缘滑入。offset（globalOffsetMs）为全局均匀平移，不影响相对顺序，故在发射处另加、不并入此值。
+    private fun effectiveEntryBaseMs(danmaku: Danmaku): Long =
+        danmaku.playTimeMs + rollingEntryJitterMs(danmaku)
+
     internal companion object {
         const val DEFAULT_TRACK_COUNT = 12
         const val BASE_FONT_SIZE = 24f
@@ -284,5 +312,9 @@ class DanmakuHostState {
         const val FIXED_DURATION_MS = 5000L
         const val FALLBACK_CHAR_WIDTH_FACTOR = 0.6f
         const val EMIT_LOOK_AHEAD_MS = 50L
+        // 滚动弹幕入场错峰幅度（ms）：同 playTimeMs 批次在 [-此值, +此值) 内确定性伪随机偏移，打散「齐头并排」。
+        // 1000ms（前后各 1s）跨度大、分散充分。偏移并入有效入场时间驱动发射时机，负偏移弹幕也从右边缘滑入、
+        // 无 pop-in。见 ADR-0033 §11。
+        const val ROLLING_ENTRY_JITTER_MS = 1000L
     }
 }
