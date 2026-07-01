@@ -95,6 +95,24 @@
   KMP 库（opencc4j 仅 JVM），数据无论如何须内嵌。按用户要求**生僻字不纳入**（弹幕罕见且逐条核对易错）。
   `TABLE` 构建用 `buildMap` 跳过长度≠2 或繁简同字的无效项，防手误连锁错位。
 
+### 10. 弹幕设置双写竞态 + 显示区域下限放宽（第四轮实测反馈，追加）
+
+- **显示区域设置疑似失效**：用户实测调「显示区域占比」滑块无可见变化。诊断日志（临时埋点，定位后移除）
+  显示渲染层 `DanmakuHostState.config.displayAreaRatio` 卡在中间值（如 0.56）而非拖到的最小值，且弹幕已被
+  正确限制在 `displayHeightPx` 内（`maxTrackYtop < displayH`）——即渲染裁剪本身正确，问题在 config 值本身没到位。
+- **根因（双写竞态）**：`danmakuState.config` 有两条写路径互相覆盖：①面板滑块 `onConfigChange` 立即
+  `danmakuState.updateConfig(newConfig)` 并异步 `setConfig` 持久化；②`rememberDanmakuHostState(config)` 每次
+  重组都**无条件** `state.updateConfig(config)`，而 `config` 来自持久化 Flow（`observeConfig` 走磁盘写入→
+  `getConfig` 读盘反序列化，异步滞后）。拖动时滑块刚把 config 设为新值，Flow 仍停在旧值，任意一次重组即用
+  旧值覆盖新值 → config 卡在 Flow 滞后的中间值。此竞态**影响所有弹幕设置**；显示区域因「稀疏弹幕顶部聚集、
+  本就变化不明显」叠加覆盖，才显得完全失效。
+- **修复（UI 事件单向驱动）**：`rememberDanmakuHostState` 把无条件 `updateConfig` 改为 `LaunchedEffect(config)`，
+  只在 `config` 引用真正变化时应用一次，不在每帧重组里用滞后 Flow 值覆盖。滑块的即时 `updateConfig` 成为拖动
+  期间权威，Flow 最终 emit 同值收敛，竞态消除。
+- **显示区域下限放宽**：区域调到最小仍有约 6 行。根因＝滑块 `valueRange` 下限 0.2 在当前窗高（~960px）下
+  = `0.2×960/32 ≈ 6` 轨。改下限 0.2→0.05（最小约 1-2 行；`recomputeTrackMetrics` 的 `coerceAtLeast(1)` 保底
+  至少 1 轨，不归零）。属显式档位调整，非静默限制。
+
 ## 影响
 
 - 契约破坏：`DanmakuUseCase.resolve`/`manualFetch` 返回类型变更（同仓调用方一并改）；`DanmakuMatch`

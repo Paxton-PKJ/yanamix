@@ -111,7 +111,7 @@ internal fun DanmakuControlPanel(
         SliderRow(
             label = localizedAppText(simplifiedChinese = "显示区域占比", english = "Display area"),
             value = state.config.displayAreaRatio,
-            valueRange = 0.2f..1.0f,
+            valueRange = 0.05f..1.0f,
             onValueChange = { onConfigChange(state.config.copy(displayAreaRatio = it)) },
         )
 
