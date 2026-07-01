@@ -249,10 +249,19 @@ class WindowsMpvEngineTest {
         assertIs<MpvEngineResult.Success<Unit>>(engine.toggleStatsOverlay())
 
         assertEquals(MPV_STATS_OVERLAY_OSD_TEMPLATE, api.properties.last { it.first == "osd-msg1" }.second)
+        // Font size is injected via native osd-font-size (not the unreliable ${osd-ass-cc}{\fs} route).
+        assertEquals(
+            statsOverlayOsdFontSize().toString(),
+            api.properties.last { it.first == "osd-font-size" }.second,
+        )
         assertTrue(api.commands.none { it.firstOrNull() == "script-binding" })
 
         assertIs<MpvEngineResult.Success<Unit>>(engine.toggleStatsOverlay())
         assertEquals("", api.properties.last { it.first == "osd-msg1" }.second)
+        assertEquals(
+            MPV_OSD_FONT_SIZE_DEFAULT.toString(),
+            api.properties.last { it.first == "osd-font-size" }.second,
+        )
 
         assertIs<MpvEngineResult.Success<Unit>>(engine.release())
     }

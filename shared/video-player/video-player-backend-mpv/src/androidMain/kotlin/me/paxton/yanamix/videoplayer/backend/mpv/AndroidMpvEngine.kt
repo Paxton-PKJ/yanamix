@@ -177,7 +177,15 @@ internal class AndroidMpvEngine(
     override suspend fun toggleStatsOverlay(): MpvEngineResult<Unit> = mutex.withLock {
         // Lua-free stats layer: flip libmpv's persistent osd-msg1 between the live property template
         // and an empty value. See MpvStatsOverlay for why the builtin stats.lua binding is unavailable.
+        // Font size is injected via the native osd-font-size property (the ${osd-ass-cc}{\fs} ASS route
+        // never applied in this LGPL build); set the fitted size on show, restore mpv's default on hide.
         val nextVisible = !statsOverlayVisible
+        val fontResult = setPropertyStringLocked(
+            operation = MpvEngineOperation.ToggleStatsOverlay,
+            name = MPV_OSD_FONT_SIZE_PROPERTY,
+            value = (if (nextVisible) statsOverlayOsdFontSize() else MPV_OSD_FONT_SIZE_DEFAULT).toString(),
+        )
+        if (fontResult is MpvEngineResult.Failure) return@withLock fontResult
         val result = setPropertyStringLocked(
             operation = MpvEngineOperation.ToggleStatsOverlay,
             name = MPV_STATS_OVERLAY_OSD_PROPERTY,

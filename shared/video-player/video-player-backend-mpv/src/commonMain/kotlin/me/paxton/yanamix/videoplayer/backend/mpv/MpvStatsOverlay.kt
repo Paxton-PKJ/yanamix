@@ -29,7 +29,11 @@ private fun section(title: String): String = "=== $title ==="
 // when there are few lines. This is a justified, documented sizing constraint (not a silent cap).
 private const val OSD_CANVAS_HEIGHT = 720f
 private const val MAX_HEIGHT_FRACTION = 0.75f
-private const val LINE_HEIGHT_FACTOR = 1.4f // conservative libass line height (ascent+descent+gap) / font size
+// libass 真实 OSD 行高因子（含 ascent+descent+linegap 与段间空行/margin 摊分）。字号现由原生 osd-font-size
+// 注入并同样落在 720 画布，故本因子决定「按行数算出的字号能否让整块压进 3/4」。实测逐步标定：2.0→1.33（字号
+// 偏小）→1.1（1.33 下块仍只占约半屏多、预算未吃满，说明真实行高更小）。1.1 时约 29 行 statsOverlayFontSize≈16，
+// 观感更饱满且仍在 3/4 预算与 MAX_FONT_SIZE 内。
+private const val LINE_HEIGHT_FACTOR = 1.1f
 private const val MIN_FONT_SIZE = 8
 private const val MAX_FONT_SIZE = 18
 
@@ -83,12 +87,17 @@ private val MPV_STATS_OVERLAY_OSD_LINES: List<String> = listOf(
     "Read speed: \${cache-speed}",
 )
 
-// ${osd-ass-cc/0} switches to raw ASS so the {\fsN} font override applies, then ${osd-ass-cc/1}
-// restores escaping so the property values that follow cannot inject ASS tags. The toggle is used
-// EXACTLY ONCE: mpv's per-expansion ASS-escape flag does not reliably survive being flipped back and
-// forth multiple times within a single osd-msg expansion (a second region leaves later tags escaped
-// and they render as literal text — the earlier "broken escape sequences" bug). The font size is
-// computed to keep the whole block within 3/4 of the OSD canvas height.
+// ${osd-ass-cc/0}{\fsN}${osd-ass-cc/1} 的 ASS 转义在本 LGPL 构建**不可靠**：实测（用户截图）字号杠杆完全
+// 没接上——正文始终渲染在默认 osd-font-size，{\fsN} 从未生效，且 osd-ass-cc 顶部易残留字面乱码。改用 mpv
+// **原生 osd-font-size 属性**注入字号：真属性、同样落在 720 OSD 画布、同样受 osd-scale-by-window 缩放，但
+// 完全不依赖 ASS 转义。engine 在开启统计层时把 osd-font-size 设为 statsOverlayFontSize(lineCount)，关闭时
+// 复位到 mpv 默认值。模板本体只留纯文本行（无任何 ASS 控制码）。
+internal const val MPV_OSD_FONT_SIZE_PROPERTY = "osd-font-size"
+
+// mpv osd-font-size 的默认值（关闭统计层时复位到此，恢复其他 OSD 消息的正常字号）。
+internal const val MPV_OSD_FONT_SIZE_DEFAULT = 55
+
+internal fun statsOverlayOsdFontSize(): Int = statsOverlayFontSize(MPV_STATS_OVERLAY_OSD_LINES.size)
+
 internal val MPV_STATS_OVERLAY_OSD_TEMPLATE: String =
-    "\${osd-ass-cc/0}{\\fs${statsOverlayFontSize(MPV_STATS_OVERLAY_OSD_LINES.size)}}\${osd-ass-cc/1}" +
-        MPV_STATS_OVERLAY_OSD_LINES.joinToString("\n", prefix = "\n")
+    MPV_STATS_OVERLAY_OSD_LINES.joinToString("\n")

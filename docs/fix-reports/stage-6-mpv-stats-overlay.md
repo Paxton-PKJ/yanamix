@@ -105,3 +105,55 @@ Android engine 已加入 libass 字体配置（`sub-fonts-dir` / `sub-font` / `o
 
 - 弹幕缓冲门控：`buffering` 来自真实 `BufferingChanged` 事件，非时间阈值；缓冲结束即恢复。
 - 繁转简 `TraditionalToSimplified`：未收录字符原样保留是明确的功能边界（繁→简逐字映射的优雅降级），非吞错兜底；表为常用字子集，扩展点单一可追加。
+
+## 追加修订（2026-07-01，第四轮实测反馈：限高仍不生效、溢出）
+
+用户反馈：3/4 屏高限制不生效，统计层仍占满整个高度并溢出。补充观测：**字号会随窗口缩放、且各行无折行**。
+
+> 注：本轮先试「行高因子 1.4→2.0」，用户改后重建仍无效（截图佐证正文字号毫无变化）。据此定位到**真正根因**
+> 是字号注入通道失效，而非行高因子。以下为最终结论。
+
+### 根因（ASS 转义注入失效，非行高因子）
+
+字号注入原走 `${osd-ass-cc/0}{\fsN}${osd-ass-cc/1}`：先切 raw ASS 使 `{\fsN}` 生效、再恢复转义。实测该 ASS
+转义在本 LGPL libmpv 构建**根本不生效**——正文始终渲染在 mpv 默认 `osd-font-size`（≈55），`{\fsN}` 从未应用，
+故无论 `statsOverlayFontSize` 算出 13 还是 9，字号都不变、块高恒定溢出。这与本层历史反复出现的「osd-ass-cc
+转义不可靠 / broken escape sequences」是同一类顽疾。行高因子 1.4→2.0 因此完全无效（在调一个从未接上的杠杆）。
+
+### 修复（弃用 ASS `\fs`，改用原生 osd-font-size 属性）
+
+- 字号改由 mpv **原生 `osd-font-size` 属性**注入：engine 在 `toggleStatsOverlay` 开启时 `setProperty osd-font-size
+  = statsOverlayFontSize(lineCount)`，关闭时复位到 mpv 默认 55。该属性是真属性、同样落在 720 OSD 画布、同样受
+  `osd-scale-by-window` 缩放，但**完全不依赖 ASS 转义**，顺带消除顶部残留的字面转义文本。
+- `MpvStatsOverlay` 模板去掉 `${osd-ass-cc/0}{\fsN}${osd-ass-cc/1}` 前缀，只留纯文本行；新增
+  `statsOverlayOsdFontSize()` / `MPV_OSD_FONT_SIZE_PROPERTY` / `MPV_OSD_FONT_SIZE_DEFAULT`。
+- Windows 与 Android engine 的 `toggleStatsOverlay` 同步：先设/复位 osd-font-size，再设/清 osd-msg1；font 设置
+  失败显式返回 Failure（不静默）。
+- `LINE_HEIGHT_FACTOR` 保留 2.0（现在字号真生效，行高因子才真正决定块高；2.0 使约 29 行→fs9、块高≈0.725×720）。
+
+### 追加微调（同轮，用户反馈字号过小）
+
+osd-font-size 生效后，2.0 因子使字号（约 fs9）观感过小。用户要求「放大一半」→ 行高因子 `2.0 / 1.5 ≈ 1.33`
+（字号与因子成反比）：约 29 行时 statsOverlayFontSize≈14（≈9 的 1.5 倍），块高 29×14×1.33≈540≈0.75×720，仍压在
+3/4 内。测试 `fontSize_fitsWithinThreeQuartersHeight` 断言的行高因子同步 2.0→1.33。
+
+### 追加微调 2（同轮，用户反馈仍偏小，再放大）
+
+1.33 下块仍只占约半屏多、3/4 预算未吃满，说明真实行高比 1.33 更小。行高因子 1.33→1.1：约 29 行 statsOverlayFontSize≈16，
+观感更饱满且仍在 3/4 预算与 MAX_FONT_SIZE(18) 内。测试断言同步 1.33→1.1。
+
+### 测试
+
+- `MpvStatsOverlayTest`：新增「模板无 osd-ass-cc / `\fs` 控制码」「statsOverlayOsdFontSize ∈ 8..18」断言；
+  原 3/4 高度断言行高因子同步 2.0。
+- `WindowsMpvEngineTest.toggleStatsOverlay…`：新增开启时 osd-font-size = 拟合值、关闭时复位 55 的断言。
+
+### Protection Logic
+
+未新增超时/重试/条数上限/截断/静默回退。osd-font-size 复位值 55 是 mpv 文档默认值（非拍脑袋）；font 设置失败
+显式暴露为 Failure，不伪装成功。仍是「缩字号让全部行可见」而非砍行。
+
+## 追加修订（2026-07-01，第四轮·旧稿：误判为行高因子）
+
+> 已废弃 / Superseded：本小节曾把根因判为 `LINE_HEIGHT_FACTOR=1.4` 低估行高并改 2.0；用户重建后证伪（字号
+> 无变化）。真正根因见上「第四轮实测反馈」——ASS 转义注入失效。保留此条仅作排查留痕。
