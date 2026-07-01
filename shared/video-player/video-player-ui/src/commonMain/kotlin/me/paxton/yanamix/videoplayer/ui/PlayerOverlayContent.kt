@@ -107,9 +107,13 @@ private val PlayerIconButtonSize = 48.dp
 private val PlayerMenuMinWidth = 220.dp
 private val PlayerMenuVerticalPadding = 8.dp
 
-// Overlay top-left logo bounds. Height capped near the exit button (48dp) for visual alignment; width
-// capped so a wide series logo cannot push across the bar. ContentScale.Fit keeps the aspect ratio.
-private val PlayerLogoMaxHeight = 40.dp
+// Overlay top-left logo bounds. The logo keeps its aspect ratio via ContentScale.Fit inside a
+// maxHeight × maxWidth allowance box: Fit maximizes the image within that box, so a WIDE logo hits the
+// width cap (and stays short), a TALL logo hits the height cap (and stays narrow), a square one fits
+// both. Height was previously capped at 40dp for exit-button alignment, but that squeezed a vertical
+// logo into a thin sliver (40dp tall → proportionally tiny width). The height cap is raised to 96dp so
+// a tall logo has real vertical room; wide logos are unaffected (still limited by the 200dp width).
+private val PlayerLogoMaxHeight = 96.dp
 private val PlayerLogoMaxWidth = 200.dp
 
 private enum class PlayerOptionMenu {
