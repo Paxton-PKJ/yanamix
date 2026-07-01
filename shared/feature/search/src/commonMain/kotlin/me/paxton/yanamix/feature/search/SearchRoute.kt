@@ -1,5 +1,9 @@
 package me.paxton.yanamix.feature.search
 
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.text.KeyboardActions
@@ -8,6 +12,7 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -37,6 +42,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -46,10 +52,15 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import kotlin.math.roundToInt
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -570,36 +581,105 @@ private fun SearchIdle(
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun SearchSuggestionGrid(
     suggestions: List<String>,
     onSuggestionClick: (String) -> Unit,
 ) {
     val windowSizeClass = LocalWindowSizeClass.current
-    val chipTextStyle = when (windowSizeClass) {
+
+    // settledSizeClass: 窗口拖动期间保持旧值，拖动停止后才更新，
+    // 使尺寸（padding/fontSize/spacing）在拖动期间保持旧值，停止后一次性动画过渡。
+    var settledSizeClass by remember { mutableStateOf(windowSizeClass) }
+
+    val chipTextStyle = when (settledSizeClass) {
         WindowSizeClass.Compact -> MaterialTheme.typography.bodyLarge
         WindowSizeClass.Medium -> MaterialTheme.typography.titleSmall
         WindowSizeClass.Expanded -> MaterialTheme.typography.titleMedium
     }
-    val chipContentPadding = when (windowSizeClass) {
-        WindowSizeClass.Compact -> PaddingValues(horizontal = spacingM, vertical = spacingS)
-        WindowSizeClass.Medium -> PaddingValues(horizontal = spacingL, vertical = spacingM)
-        WindowSizeClass.Expanded -> PaddingValues(horizontal = 24.dp, vertical = spacingM)
+    val targetFontSp = chipTextStyle.fontSize.value
+    val animatedFontSp by animateFloatAsState(targetValue = targetFontSp, label = "chipFontSize")
+    val animatedTextStyle = chipTextStyle.copy(fontSize = animatedFontSp.sp)
+
+    val targetPadHorizontal = when (settledSizeClass) {
+        WindowSizeClass.Compact -> spacingM
+        WindowSizeClass.Medium -> spacingL
+        WindowSizeClass.Expanded -> 24.dp
     }
-    val chipSpacing = when (windowSizeClass) {
+    val targetPadVertical = when (settledSizeClass) {
+        WindowSizeClass.Compact -> spacingS
+        WindowSizeClass.Medium -> spacingM
+        WindowSizeClass.Expanded -> spacingM
+    }
+    val animatedPadHorizontal by animateDpAsState(targetValue = targetPadHorizontal, label = "chipPadH")
+    val animatedPadVertical by animateDpAsState(targetValue = targetPadVertical, label = "chipPadV")
+    val animatedContentPadding = PaddingValues(
+        horizontal = animatedPadHorizontal,
+        vertical = animatedPadVertical,
+    )
+
+    val targetSpacing = when (settledSizeClass) {
         WindowSizeClass.Compact -> spacingS
         WindowSizeClass.Medium -> spacingS
         WindowSizeClass.Expanded -> spacingM
     }
-    FlowRow(
+    val animatedSpacing by animateDpAsState(targetValue = targetSpacing, label = "chipSpacing")
+
+    // 位置动画进度：0f = 旧位置，1f = 新位置。
+    // 窗口拖动期间冻结为 0f（渲染旧位置），拖动停止后 animateTo(1f) 滑到新位置。
+    val placementProgress = remember { Animatable(1f) }
+
+    // 缓存上一次布局的气泡位置（key=suggestion 文本），用于动画起点。
+    val oldPositions = remember { mutableMapOf<String, IntOffset>() }
+
+    BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
             .padding(horizontal = spacingL, vertical = spacingM),
-        horizontalArrangement = Arrangement.spacedBy(chipSpacing, Alignment.CenterHorizontally),
-        verticalArrangement = Arrangement.spacedBy(chipSpacing),
     ) {
+        val currentWidth = maxWidth
+
+        // settledWidth: Layout 实际使用的布局宽度。拖动期间保持旧值，
+        // 拖动停止 150ms 后才更新为新宽度。
+        // 这样拖动期间 Layout 始终用旧宽度计算位置，气泡自然冻结在旧位置，
+        // 无需 widthChanged 标志或 snapTo 抢帧——因为布局宽度根本没变，newPositions 不会变。
+        // 150ms 是 UI debounce 阈值：短到用户感知不到延迟，长到能跳过拖动过程中的连续帧。
+        var settledWidth by remember { mutableStateOf(currentWidth) }
+
+        LaunchedEffect(currentWidth) {
+            placementProgress.snapTo(0f)
+            kotlinx.coroutines.delay(150)
+            settledWidth = currentWidth
+            settledSizeClass = windowSizeClass
+            placementProgress.animateTo(1f, spring())
+        }
+
+        AnimatedFlowSuggestionLayout(
+            suggestions = suggestions,
+            availableWidth = settledWidth,
+            spacing = animatedSpacing,
+            animatedTextStyle = animatedTextStyle,
+            animatedContentPadding = animatedContentPadding,
+            placementProgress = placementProgress.value,
+            oldPositions = oldPositions,
+            onSuggestionClick = onSuggestionClick,
+        )
+    }
+}
+
+@Composable
+private fun AnimatedFlowSuggestionLayout(
+    suggestions: List<String>,
+    availableWidth: androidx.compose.ui.unit.Dp,
+    spacing: androidx.compose.ui.unit.Dp,
+    animatedTextStyle: androidx.compose.ui.text.TextStyle,
+    animatedContentPadding: PaddingValues,
+    placementProgress: Float,
+    oldPositions: MutableMap<String, IntOffset>,
+    onSuggestionClick: (String) -> Unit,
+) {
+    val content = @Composable {
         suggestions.forEach { suggestion ->
             YanamixActionSurface(
                 onClick = { onSuggestionClick(suggestion) },
@@ -607,15 +687,90 @@ private fun SearchSuggestionGrid(
                 shape = RoundedCornerShape(100.dp),
                 color = MaterialTheme.colorScheme.secondaryContainer,
                 contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
-                contentPadding = chipContentPadding,
+                contentPadding = animatedContentPadding,
             ) {
                 Text(
                     text = suggestion,
-                    style = chipTextStyle,
+                    style = animatedTextStyle,
                     textAlign = TextAlign.Center,
                     maxLines = 1,
                     softWrap = false,
                 )
+            }
+        }
+    }
+
+    androidx.compose.ui.layout.Layout(
+        content = content,
+        modifier = Modifier.fillMaxWidth(),
+    ) { measurables, constraints ->
+        // widthPx: flow 布局计算用的宽度（settledWidth，拖动期间为旧值）。
+        // containerWidthPx: layout() 上报给父布局的宽度（fillMaxWidth 约束值）。
+        // 两者在拖动期间可能不同——containerWidthPx 跟随实时容器宽度，widthPx 保持旧值，
+        // 使气泡位置在拖动期间冻结，停止后随 settledWidth 更新一次性动画过渡。
+        val widthPx = availableWidth.roundToPx()
+        val containerWidthPx = if (constraints.maxWidth == Constraints.Infinity) widthPx else constraints.maxWidth
+        val spacingPx = spacing.roundToPx()
+        val placeables = measurables.map {
+            it.measure(constraints.copy(minWidth = 0, maxWidth = Constraints.Infinity))
+        }
+
+        // 计算 flow 布局目标位置（居中对齐每行）
+        data class ItemPlacement(val x: Int, val y: Int)
+        val newPositions = mutableListOf<ItemPlacement>()
+        var currentX = 0
+        var currentY = 0
+        var rowStartIndex = 0
+        var rowWidth = 0
+
+        for (i in placeables.indices) {
+            val w = placeables[i].width
+            if (currentX > 0 && currentX + w > widthPx) {
+                // 居中当前行
+                val offset = ((widthPx - rowWidth) / 2).coerceAtLeast(0)
+                for (j in rowStartIndex until i) {
+                    val old = newPositions[j]
+                    newPositions[j] = old.copy(x = old.x + offset)
+                }
+                currentX = 0
+                currentY += placeables[i].height + spacingPx
+                rowStartIndex = i
+                rowWidth = 0
+            }
+            newPositions.add(ItemPlacement(currentX, currentY))
+            currentX += w + spacingPx
+            rowWidth += w + if (i > rowStartIndex) spacingPx else 0
+        }
+        // 居中最后一行
+        if (rowStartIndex < placeables.size) {
+            val offset = ((widthPx - rowWidth) / 2).coerceAtLeast(0)
+            for (j in rowStartIndex until placeables.size) {
+                val old = newPositions[j]
+                newPositions[j] = old.copy(x = old.x + offset)
+            }
+        }
+
+        val totalHeight = if (placeables.isEmpty()) {
+            0
+        } else {
+            currentY + placeables.last().height
+        }
+
+        // 记录新位置到缓存（供下次动画起点用）
+        if (placementProgress >= 1f) {
+            suggestions.forEachIndexed { i, suggestion ->
+                oldPositions[suggestion] = IntOffset(newPositions[i].x, newPositions[i].y)
+            }
+        }
+
+        layout(containerWidthPx, totalHeight) {
+            val progress = placementProgress
+            suggestions.forEachIndexed { i, suggestion ->
+                val new = newPositions[i]
+                val old = oldPositions[suggestion] ?: IntOffset(new.x, new.y)
+                val interpolatedX = (old.x + (new.x - old.x) * progress).roundToInt()
+                val interpolatedY = (old.y + (new.y - old.y) * progress).roundToInt()
+                placeables[i].place(interpolatedX, interpolatedY)
             }
         }
     }

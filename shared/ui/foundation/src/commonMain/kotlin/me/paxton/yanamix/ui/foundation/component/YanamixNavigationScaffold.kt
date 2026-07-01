@@ -1,8 +1,11 @@
 package me.paxton.yanamix.ui.foundation.component
 
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.animateContentSize
-import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.animateDp
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.updateTransition
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
@@ -49,6 +52,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
@@ -95,6 +99,8 @@ data class YanamixNavigationItem(
 private val SideNavigationExpandedWidth = 220.dp
 private val SideNavigationCollapsedWidth = 80.dp
 private val SideNavigationItemHeight = 56.dp
+private val SideNavigationCollapsedItemHeight = 48.dp
+private val SideNavigationCollapsedDividerVerticalPadding = 4.dp
 private val SideNavigationIconSlotSize = SideNavigationItemHeight
 private val SideNavigationIconBoxSize = 24.dp
 // 竖屏左上角悬浮导航 / 返回按钮的边长。作为公共常量暴露，供页面内容计算
@@ -425,9 +431,26 @@ private fun SideNavigation(
     contentOverlap: Dp = 0.dp,
 ) {
     val targetWidth = if (expanded) SideNavigationExpandedWidth else SideNavigationCollapsedWidth
-    val animatedWidth by animateDpAsState(targetValue = targetWidth)
-    val currentWidth = if (animateWidth) animatedWidth else targetWidth
-    val showExpandedContent = expanded || (animateWidth && currentWidth != targetWidth)
+    val transition = updateTransition(targetState = expanded, label = "sideNav")
+    val animatedWidth = transition.animateDp(label = "width") {
+        if (it) SideNavigationExpandedWidth else SideNavigationCollapsedWidth
+    }
+    val animatedItemHeight = transition.animateDp(label = "itemHeight") {
+        if (it) SideNavigationItemHeight else SideNavigationCollapsedItemHeight
+    }
+    val animatedColumnVerticalPadding = transition.animateDp(label = "colVPad") {
+        if (it) spacingM else spacingS
+    }
+    val animatedDividerHorizontalPadding = transition.animateDp(label = "divHPad") {
+        if (it) spacingL else spacingS
+    }
+    val animatedDividerVerticalPadding = transition.animateDp(label = "divVPad") {
+        if (it) spacingS else SideNavigationCollapsedDividerVerticalPadding
+    }
+    val animatedLabelAlpha = transition.animateFloat(label = "labelAlpha") {
+        if (it) 1f else 0f
+    }
+    val currentWidth = if (animateWidth) animatedWidth.value else targetWidth
     Surface(
         modifier = modifier
             .width(currentWidth)
@@ -439,32 +462,47 @@ private fun SideNavigation(
             modifier = Modifier
                 .fillMaxHeight()
                 .then(if (applyStatusBarPadding) Modifier.statusBarsPadding() else Modifier)
-                .padding(vertical = spacingM)
-                .animateContentSize(),
+                .padding(vertical = animatedColumnVerticalPadding.value),
         ) {
             if (backLabel != null && onBack != null) {
                 SideNavigationBackItem(
-                    expanded = showExpandedContent,
+                    itemHeight = animatedItemHeight.value,
+                    labelAlpha = animatedLabelAlpha.value,
                     currentWidth = currentWidth,
                     contentOverlap = contentOverlap,
                     backLabel = backLabel,
                     onBack = onBack,
                 )
-                HorizontalDivider(modifier = Modifier.padding(horizontal = spacingL, vertical = spacingS))
+                HorizontalDivider(
+                    modifier = Modifier.padding(
+                        horizontal = animatedDividerHorizontalPadding.value,
+                        vertical = animatedDividerVerticalPadding.value,
+                    ),
+                )
             }
             SideNavigationToggle(
-                expanded = showExpandedContent,
+                expanded = expanded,
+                itemHeight = animatedItemHeight.value,
+                labelAlpha = animatedLabelAlpha.value,
                 currentWidth = currentWidth,
                 contentOverlap = contentOverlap,
                 onExpandedChange = onExpandedChange,
             )
-            HorizontalDivider(modifier = Modifier.padding(horizontal = spacingL, vertical = spacingS))
+            HorizontalDivider(
+                modifier = Modifier.padding(
+                    horizontal = animatedDividerHorizontalPadding.value,
+                    vertical = animatedDividerVerticalPadding.value,
+                ),
+            )
             PlacedNavigationItems(
                 items = items,
+                dividerHorizontalPadding = animatedDividerHorizontalPadding.value,
+                dividerVerticalPadding = animatedDividerVerticalPadding.value,
                 mainItem = { item ->
                     SideNavigationItem(
                         item = item,
-                        expanded = showExpandedContent,
+                        itemHeight = animatedItemHeight.value,
+                        labelAlpha = animatedLabelAlpha.value,
                         currentWidth = currentWidth,
                         contentOverlap = contentOverlap,
                         onClick = { onItemSelected(item.id) },
@@ -477,7 +515,8 @@ private fun SideNavigation(
 
 @Composable
 private fun SideNavigationBackItem(
-    expanded: Boolean,
+    itemHeight: Dp,
+    labelAlpha: Float,
     currentWidth: Dp,
     contentOverlap: Dp,
     backLabel: String,
@@ -489,12 +528,10 @@ private fun SideNavigationBackItem(
         contentDescription = backLabel,
         onClick = onBack,
         currentWidth = currentWidth,
+        itemHeight = itemHeight,
+        labelAlpha = labelAlpha,
         contentOverlap = contentOverlap,
-        label = if (expanded) {
-            { NavigationSingleLineText(text = backLabel) }
-        } else {
-            null
-        },
+        label = { NavigationSingleLineText(text = backLabel) },
         icon = {
             Icon(
                 imageVector = Icons.AutoMirrored.Filled.ArrowBack,
@@ -507,49 +544,46 @@ private fun SideNavigationBackItem(
 @Composable
 private fun SideNavigationToggle(
     expanded: Boolean,
+    itemHeight: Dp,
+    labelAlpha: Float,
     currentWidth: Dp,
     contentOverlap: Dp,
     onExpandedChange: (Boolean) -> Unit,
 ) {
-    if (expanded) {
-        SideNavigationActionSurface(
-            selected = false,
-            enabled = true,
-            contentDescription = "收起侧边栏",
-            onClick = { onExpandedChange(false) },
-            currentWidth = currentWidth,
-            contentOverlap = contentOverlap,
-            label = { NavigationSingleLineText(text = "收起") },
-            icon = {
+    SideNavigationActionSurface(
+        selected = false,
+        enabled = true,
+        contentDescription = if (expanded) "收起侧边栏" else "展开侧边栏",
+        onClick = { onExpandedChange(!expanded) },
+        currentWidth = currentWidth,
+        itemHeight = itemHeight,
+        labelAlpha = labelAlpha,
+        contentOverlap = contentOverlap,
+        label = { NavigationSingleLineText(text = "收起") },
+        icon = {
+            Crossfade(
+                targetState = expanded,
+                animationSpec = spring(),
+                label = "toggleIcon",
+            ) { isExpanded ->
                 Icon(
-                    imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                    contentDescription = "收起侧边栏",
+                    imageVector = if (isExpanded) {
+                        Icons.AutoMirrored.Filled.ArrowBack
+                    } else {
+                        Icons.AutoMirrored.Filled.ArrowForward
+                    },
+                    contentDescription = null,
                 )
-            },
-        )
-    } else {
-        SideNavigationActionSurface(
-            selected = false,
-            enabled = true,
-            contentDescription = "展开侧边栏",
-            onClick = { onExpandedChange(true) },
-            currentWidth = currentWidth,
-            contentOverlap = contentOverlap,
-            label = null,
-            icon = {
-                Icon(
-                    imageVector = Icons.AutoMirrored.Filled.ArrowForward,
-                    contentDescription = "展开侧边栏",
-                )
-            },
-        )
-    }
+            }
+        },
+    )
 }
 
 @Composable
 private fun SideNavigationItem(
     item: YanamixNavigationItem,
-    expanded: Boolean,
+    itemHeight: Dp,
+    labelAlpha: Float,
     currentWidth: Dp,
     contentOverlap: Dp,
     onClick: () -> Unit,
@@ -560,13 +594,11 @@ private fun SideNavigationItem(
         contentDescription = item.navigationContentDescription(),
         onClick = { if (item.enabled) onClick() },
         currentWidth = currentWidth,
+        itemHeight = itemHeight,
+        labelAlpha = labelAlpha,
         contentOverlap = contentOverlap,
         modifier = Modifier.navigationDisabledSemantics(item),
-        label = if (expanded) {
-            { NavigationItemLabel(item, singleLine = true) }
-        } else {
-            null
-        },
+        label = { NavigationItemLabel(item, singleLine = true) },
         icon = {
             Icon(imageVector = item.icon, contentDescription = item.label)
         },
@@ -580,6 +612,8 @@ private fun SideNavigationActionSurface(
     contentDescription: String,
     onClick: () -> Unit,
     currentWidth: Dp,
+    itemHeight: Dp,
+    labelAlpha: Float,
     contentOverlap: Dp,
     modifier: Modifier = Modifier,
     label: (@Composable () -> Unit)? = null,
@@ -597,7 +631,7 @@ private fun SideNavigationActionSurface(
         modifier = modifier
             .padding(horizontal = spacingS)
             .fillMaxWidth()
-            .height(SideNavigationItemHeight)
+            .height(itemHeight)
             .semantics {
                 this.contentDescription = contentDescription
             },
@@ -631,7 +665,8 @@ private fun SideNavigationActionSurface(
                         .offset(x = labelStart)
                         .width(labelWidth)
                         .fillMaxHeight()
-                        .clipToBounds(),
+                        .clipToBounds()
+                        .alpha(labelAlpha),
                     contentAlignment = Alignment.CenterStart,
                 ) {
                     label()
@@ -644,6 +679,8 @@ private fun SideNavigationActionSurface(
 @Composable
 private fun ColumnScope.PlacedNavigationItems(
     items: List<YanamixNavigationItem>,
+    dividerHorizontalPadding: Dp,
+    dividerVerticalPadding: Dp,
     mainItem: @Composable (YanamixNavigationItem) -> Unit,
 ) {
     val topItems = items.filter { it.placement == YanamixNavigationPlacement.Top }
@@ -652,12 +689,22 @@ private fun ColumnScope.PlacedNavigationItems(
 
     topItems.forEach { item -> mainItem(item) }
     if (topItems.isNotEmpty()) {
-        HorizontalDivider(modifier = Modifier.padding(horizontal = spacingL, vertical = spacingS))
+        HorizontalDivider(
+            modifier = Modifier.padding(
+                horizontal = dividerHorizontalPadding,
+                vertical = dividerVerticalPadding,
+            ),
+        )
     }
     mainItems.forEach { item -> mainItem(item) }
     Spacer(modifier = Modifier.weight(1f))
     if (bottomItems.isNotEmpty()) {
-        HorizontalDivider(modifier = Modifier.padding(horizontal = spacingL, vertical = spacingS))
+        HorizontalDivider(
+            modifier = Modifier.padding(
+                horizontal = dividerHorizontalPadding,
+                vertical = dividerVerticalPadding,
+            ),
+        )
         bottomItems.forEach { item -> mainItem(item) }
     }
 }
