@@ -1,0 +1,113 @@
+package me.paxton.yanamix.data.settings
+
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.test.runTest
+import me.paxton.yanamix.domain.settings.ThemeMode
+import me.paxton.yanamix.domain.settings.ThemePalette
+import me.paxton.yanamix.platform.api.storage.SettingsStore
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertNull
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class SettingsRepositoryTest {
+    // 用 UnconfinedTestDispatcher 让 SettingsRepository init 的 loadFromStore 在构造时立即跑完
+    // （MemorySettingsStore 不真正挂起），断言无需依赖调度时机。
+
+    @Test
+    fun legacyDarkThemeTrueMigratesToDarkMode() = runTest {
+        val store = MemorySettingsStore()
+        store.writeBoolean(SettingsRepository.LegacyKeyDarkTheme, true)
+
+        val repository = SettingsRepository(store, CoroutineScope(UnconfinedTestDispatcher(testScheduler)))
+
+        assertEquals(ThemeMode.Dark, repository.themeMode.value)
+        assertEquals("dark", store.readString(SettingsRepository.KeyThemeMode))
+        // 迁移后保留旧键以便回滚，见 ADR-0031 §6。
+        assertEquals(true, store.readBoolean(SettingsRepository.LegacyKeyDarkTheme))
+    }
+
+    @Test
+    fun legacyDarkThemeFalseMigratesToLightMode() = runTest {
+        val store = MemorySettingsStore()
+        store.writeBoolean(SettingsRepository.LegacyKeyDarkTheme, false)
+
+        val repository = SettingsRepository(store, CoroutineScope(UnconfinedTestDispatcher(testScheduler)))
+
+        assertEquals(ThemeMode.Light, repository.themeMode.value)
+    }
+
+    @Test
+    fun firstLaunchWithoutAnyKeyDefaultsToAuto() = runTest {
+        val store = MemorySettingsStore()
+
+        val repository = SettingsRepository(store, CoroutineScope(UnconfinedTestDispatcher(testScheduler)))
+
+        assertEquals(ThemeMode.Auto, repository.themeMode.value)
+        assertNull(store.readString(SettingsRepository.KeyThemeMode))
+    }
+
+    @Test
+    fun existingThemeModeKeyIsNotOverwrittenByLegacyMigration() = runTest {
+        val store = MemorySettingsStore()
+        store.writeString(SettingsRepository.KeyThemeMode, "light")
+        store.writeBoolean(SettingsRepository.LegacyKeyDarkTheme, true)
+
+        val repository = SettingsRepository(store, CoroutineScope(UnconfinedTestDispatcher(testScheduler)))
+
+        assertEquals(ThemeMode.Light, repository.themeMode.value)
+    }
+
+    @Test
+    fun setThemeModePersistsAndUpdatesFlow() = runTest {
+        val store = MemorySettingsStore()
+        val repository = SettingsRepository(store, CoroutineScope(UnconfinedTestDispatcher(testScheduler)))
+
+        repository.setThemeMode(ThemeMode.Dark)
+
+        assertEquals(ThemeMode.Dark, repository.themeMode.value)
+        assertEquals("dark", store.readString(SettingsRepository.KeyThemeMode))
+    }
+
+    @Test
+    fun selectPaletteDisablesDynamicColorAndPersistsBoth() = runTest {
+        val store = MemorySettingsStore()
+        store.writeBoolean(SettingsRepository.KeyDynamicColorEnabled, true)
+        val repository = SettingsRepository(store, CoroutineScope(UnconfinedTestDispatcher(testScheduler)))
+
+        repository.selectPalette(ThemePalette.Green)
+
+        assertEquals(ThemePalette.Green, repository.selectedPalette.value)
+        assertEquals(false, repository.dynamicColorEnabled.value)
+        assertEquals(false, store.readBoolean(SettingsRepository.KeyDynamicColorEnabled))
+        assertEquals("Green", store.readString(SettingsRepository.KeySelectedPalette))
+    }
+
+    @Test
+    fun setAmoledBlackPersistsAndUpdatesFlow() = runTest {
+        val store = MemorySettingsStore()
+        val repository = SettingsRepository(store, CoroutineScope(UnconfinedTestDispatcher(testScheduler)))
+
+        repository.setAmoledBlack(true)
+
+        assertEquals(true, repository.amoledBlack.value)
+        assertEquals(true, store.readBoolean(SettingsRepository.KeyAmoledBlack))
+    }
+
+    private class MemorySettingsStore : SettingsStore {
+        private val strings = mutableMapOf<String, String>()
+        private val booleans = mutableMapOf<String, Boolean>()
+
+        override suspend fun readString(key: String): String? = strings[key]
+        override suspend fun writeString(key: String, value: String?) {
+            if (value == null) strings.remove(key) else strings[key] = value
+        }
+
+        override suspend fun readBoolean(key: String): Boolean? = booleans[key]
+        override suspend fun writeBoolean(key: String, value: Boolean?) {
+            if (value == null) booleans.remove(key) else booleans[key] = value
+        }
+    }
+}

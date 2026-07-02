@@ -35,6 +35,7 @@ app 启动先显示 **Splash（启动动画 + logo）**，期间读取 fake `Ser
 | 媒体库浏览页 | `LibraryBrowseScreen` | `LibraryBrowseRoute` | `libraryId: LibraryId`, `libraryName: String` | 某媒体库内全部/类型/文件夹三 tab 浏览（点库卡片进入） |
 | 媒体列表页 | `MediaListScreen` | `MediaListRoute` | `serverId: ServerId`, `libraryId: LibraryId`, `title: String`, `filter: MediaListFilter` | 按类型（`MediaListFilter.Genre(genreRef)`）或文件夹（`MediaListFilter.Folder(folderRef)`）过滤的媒体列表（单层下钻，不递归子文件夹） |
 | 图标管理页 | `IconManagementScreen` | `IconManagementRoute` | `mode: IconManagementMode`（管理模式或 `serverId` 选择模式） | 从服务器管理页管理图标包；从服务器卡片为指定服务器选择自定义图标 |
+| 外观设置页 | `AppearanceScreen` | `AppearanceSettingsRoute` | — | 从设置页顶部入口进入的外观设置子页面：主题模式 / 主题色（系统强调色 vs 调色板 双字段互斥）/ 动态主题（媒体库 + 详情页）/ AMOLED；见 ADR-0031 |
 | 缓存（预留） | `CacheScreen`（暂定） | **route 未接入（待定）** | 待定 | **预留顶层 slot**，当前阶段尚未接入正式 route。在导航栏与侧边栏中只能以**显式不可用占位**出现，点击不触发导航；接入为正式顶层目的地前，须先在本表登记 route 与参数并补必要 ADR（见 §4） |
 
 内容身份用 `MediaRef(serverId, mediaId)`，而非裸 `mediaId`：这样一条结果（包括聚合搜索里来自其他 server 的结果）能被唯一定位到「哪台 server 的哪个条目」，并据此取详情 / 播放。其余参数一律用 domain 类型，不传 DTO，也不传整个 model。
@@ -91,6 +92,8 @@ flowchart TD
 | Settings | 诊断 | Diagnostics | — | — |
 | Diagnostics | 返回 | Settings | — | 返回 |
 | IconManagement | 返回 / 选择完成 | ServerManagement | — | 返回来源；选择模式保存服务器图标后返回服务器管理页 |
+| Settings | 顶部「外观」入口 | AppearanceSettings | — | push；见 ADR-0031 |
+| AppearanceSettings | 返回 | Settings | — | 返回；系统返回键 / 顶栏返回按钮均出栈 |
 | Details | 其他服务器上的同一部 | Details | 目标 `mediaRef` | **后续阶段**；跨 server 判同后跳到另一 server 的同一部 |
 
 > **缓存为预留顶层 slot，当前无已接入跳转**，故不出现在上图与边表；其 route 接入后再补登记进入 / 返回跳转。
@@ -122,3 +125,4 @@ flowchart TD
 | 2026-06-22 | 登记 `LibraryBrowseRoute(libraryId, libraryName)` 与 `MediaListRoute(serverId, libraryId, title, filter)` 及 Library→LibraryBrowse、LibraryBrowse→MediaList/Details、MediaList→Details 跳转 | 新增媒体库分类浏览页（全部/类型/文件夹三 tab）与媒体列表页；路由参数用 domain 引用（不传整个 model），见 ADR-0025 |
 | 2026-06-25 | 登记 `IconManagementRoute(mode)` 及服务器管理页到图标管理页的管理/选择跳转 | 新增服务器自定义图标与图标包管理页面，见 ADR-0026 |
 | 2026-06-26 | `DetailsRoute` 增加可选 `playbackTargetRef`，登记 Library 继续观看 episode 进入同一剧集详情页但指定目标集 | 用户要求通过继续观看进入媒体详情页与点击媒体卡片进入媒体详情页为同一页面，播放按钮与选轨直接对应继续观看集；见 ADR-0027 修订 |
+| 2026-07-02 | 登记 `AppearanceSettingsRoute` 及 Settings→AppearanceSettings 跳转 | 新增外观设置子页面，`SettingsScreen` 顶部入口 row push 进入；主题模式 / 主题色 / 动态主题 / AMOLED 从 Settings 内联段落改为独立子页面；不新增顶层目的地；见 ADR-0031 v1.1 |

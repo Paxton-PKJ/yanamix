@@ -2781,6 +2781,102 @@ $env:PATH = "$env:JAVA_HOME\bin;$env:PATH"
 - 收藏失败能向 UI 暴露真实错误。
 - 性能 gating 若未进入实现，应保留为设计结论或后续 follow-up，不伪装成已完成。
 
+### 5.8 P-T：主题系统改造
+
+<!-- v1.98: 新增主题系统改造任务段，见 ADR-0031。 -->
+本段为 Stage 8 追加的主题系统改造任务，完整分层决策、平台抽象边界、设置持久化方案与新依赖选型见 ADR-0031。当前有效方案：
+
+#### 5.8.1 范围与目标
+
+引入四类主题能力：
+
+1. **基础主题模式切换**：浅色 / 深色 / 自动（跟随系统）。
+2. **智能化与个性化色彩**：动态色彩（系统强调色 / Android 壁纸主题色）+ 12 组预设调色板（动态色彩备用方案）。
+3. **场景视觉增强**：播放页始终深色（沉浸式）；详情页基于封面取色的动态主题。
+4. **硬件与节能优化**：高对比度深色（AMOLED 纯黑）。
+
+#### 5.8.2 现状基线
+
+- `shared/ui/foundation/theme/YanamixTheme.kt:15` 仅硬编码 `DarkColorScheme`，无浅色 / 动态色 / 调色板 / Shape。
+- `shared/app-shell/.../App.kt:133` 零参数调用 `YanamixTheme`，主题状态不流入。
+- `feature/settings` 的 `SettingsStateHolder.kt:33` 读 `"dark_theme"`，`toggleTheme()`（L48）只改内存、不持久化、无视觉；`SettingsScreen.kt:61-80` 开关副标题为「当前仅支持深色主题」。
+- `PlatformServices.kt:12-21` 无系统外观 / 颜色抽象。
+- `DetailsScreen.kt:312` `DetailsHeroBackdrop` 用固定 `MaterialTheme.colorScheme.background`，无取色。
+- `PlayerRoute.kt` 无主题覆盖。
+- `libs.versions.toml` 无 `material-color-utilities` / `androidx-palette`。
+- `SettingsStore` 接口只有 suspend read/write，无监听。
+
+#### 5.8.3 架构落点
+
+```
+shared/platform/api          + SystemAppearanceProvider（系统深浅 / 强调色抽象）
+shared/platform/android      + AndroidSystemAppearanceProvider（UiModeManager + dynamicColorScheme）
+shared/platform/desktop      + DesktopSystemAppearanceProvider（Windows 注册表 AccentColor；Linux 不实现）
+shared/ui/foundation         + YanamixTheme 薄壳重构（单 ColorScheme 参数）+ resolveColorScheme 纯函数 + ThemeMode / ThemePalette 模型 + Shapes
+shared/data                  + SettingsRepository（方案 A：内部 MutableStateFlow 缓存，不改 SettingsStore 契约）
+shared/app-shell             + 主题状态组合 + 注入 YanamixTheme
+shared/feature/settings      + 外观设置 UI（模式 / 动态色 / 调色板 / AMOLED / 详情页取色开关）
+shared/feature/details       + 封面取色动态主题（CoverColorExtractor 接口 + 平台 actual）
+shared/feature/player        + 播放页强制深色覆盖（局部 YananixTheme 包裹）
+```
+
+#### 5.8.4 关键决策
+
+- **`YanamixTheme` 为薄壳**：只接收一个已解析好的 `ColorScheme`，不内聚优先级链 / light/dark 判定 / AMOLED 派生。所有解析由调用方经 `resolveColorScheme` 纯函数（`ui/foundation`，`(mode, systemInDark, seed, amoled) -> ColorScheme`）完成。理由：原三参数优先级链在场景覆盖调用点冗余，且把 light/dark 判定分散到 app-shell 与 `YanamixTheme` 两处；薄壳让解析逻辑集中为纯函数可单测。
+- **`SystemAppearanceProvider` 用 `StateFlow`**：`isSystemInDarkTheme: StateFlow<Boolean>`（系统深浅总有确切值，无「无值」中间态）、`systemAccentColor: StateFlow<Color?>`（`null` 表示读不到）。与 `SettingsRepository` 方案 A 的 `StateFlow` 模型对齐，避免 app-shell 处理「首次值未到」中间态的无依据防御性编程。
+- **`SettingsStore` 响应式升级采用方案 A**：`SettingsRepository` 内部 `MutableStateFlow` 缓存值，启动时一次性读取填入，写入时先 `writeString` 持久化再同步更新 flow。不改 `platform/api` 的 `SettingsStore` 接口。依据：当前所有设置写入都走 `feature/settings` 单一入口，不存在绕过 Repository 的场景；若未来引入多进程 / 外部同步再升级为 `observe` Flow 契约（届时补 ADR 修订）。
+- **桌面端系统强调色只做 Windows**：读注册表 `HKCU\Software\Microsoft\Windows\DWM\AccentColor`，读不到返回 `null` 回退调色板。Linux 不实现（返回 `null` / 默认浅色）。
+- **详情页取色**：commonMain 定义 `CoverColorExtractor` 接口，Android actual 用 `androidx-palette`（androidMain only），Desktop actual 用 material-color-utilities 的 `Quantizer` 自实现。开关 `detailDynamicThemeEnabled` 持久化，开启时提取封面主色作为 `seed` 经 `resolveColorScheme` 生成 `ColorScheme`，通过薄壳 `YanamixTheme(colorScheme=...)` 应用到详情页子树，退出自动恢复全局主题。
+- **播放页深色**：`PlayerRoute.kt` 一处局部 `YanamixTheme(colorScheme = darkColorScheme())` 包裹，零新增抽象。
+- **旧键迁移**：`dark_theme`（Boolean）废弃，`SettingsRepository` 初始化时迁移为 `theme_mode`；`dark_theme=true`→`dark`，`false`→`light`，首次升级默认 `auto`；迁移后不删除旧键以保留回滚能力。
+
+#### 5.8.5 新增设置键
+
+| key | 取值 | 说明 |
+|---|---|---|
+| `theme_mode` | `light` / `dark` / `auto` | 主题模式 |
+| `dynamic_color_enabled` | `true` / `false` | 动态色彩开关 |
+| `selected_palette` | `ThemePalette.name` | 预设调色板 |
+| `amoled_black` | `true` / `false` | AMOLED 纯黑开关（仅 Dark 生效） |
+| `detail_dynamic_theme_enabled` | `true` / `false` | 详情页封面取色开关 |
+
+key 常量集中在 `SettingsRepository` 管理。所有新增用户可见文本（模式名、调色板名、开关标题 / 副标题、AMOLED 说明、详情页取色开关）经 `AppDisplayLanguage` 分支提供，不硬编码单一语言。
+
+#### 5.8.6 新增依赖
+
+- `material-kolor`（MaterialKolor，commonMain，KMP 友好，material-color-utilities 官方封装，见 ADR-0031 v1.2）：种子色 → tonal 色板 → ColorScheme 生成（P-T2 已经 `dynamicColorScheme` 接入 `resolveColorScheme`）；Desktop 封面取色 `Quantizer` 待 P-T6 评估复用 MaterialKolor 内置量化器或另选。
+- `androidx-palette`（`androidMain` only）：Android 封面取色。commonMain / desktopMain 不依赖。
+
+`libs.versions.toml` 与相关模块 `build.gradle.kts` 同步。
+
+#### 5.8.7 实施分期
+
+| 期 | 内容 | 依赖 | 新增依赖 |
+|---|---|---|---|
+| P-T1 | `ThemeMode` 三模式 + 浅色 ColorScheme + `SystemAppearanceProvider` 深浅检测 + `SettingsRepository` + Settings UI 三选一 + 旧键迁移 | 无 | 无 |
+| P-T2 | 预设调色板 12 组 + MaterialKolor 依赖 | P-T1 | `material-kolor`（MaterialKolor，material-color-utilities 的 KMP 封装） |
+| P-T3 | 动态色彩（Android `dynamicColorScheme` + Windows 强调色） | P-T2 | 无（复用 material3） |
+| P-T4 | AMOLED 纯黑开关 | P-T1 | 无 |
+| P-T5 | 播放页强制深色（一处 Composable 包裹） | P-T1 | 无 |
+| P-T6 | 详情页封面取色动态主题 + `androidx-palette` 依赖 | P-T3 | `androidx-palette` |
+| P-T7 | Shape 系统 + 主题相关文档同步 | 全程 | 无 |
+
+P-T4、P-T5 可与 P-T1 并行。
+
+#### 5.8.8 完成标准
+
+- `PlatformServices` 新增 `systemAppearanceProvider` 字段，Android / Desktop / fake-preview 三套实现就位；`feature` 不直接依赖 `SystemAppearanceProvider`，通过 `app-shell` 组合注入。
+- `SettingsRepository` 在 `shared/data` 落地，`feature/settings` 的 `SettingsStateHolder` 改依赖 `SettingsRepository`；旧 `dark_theme` 键迁移逻辑覆盖测试。
+- `YanamixTheme` 多参数签名就位，`App.kt`、`PlayerRoute`、`DetailsScreen` 调用点更新。
+- 浅色 / 深色 / 自动三模式在 Android 与 Windows desktop 实测可切换且持久化。
+- 动态色彩在 Android 12+ 与 Windows desktop 实测可读取系统强调色；不支持时回退调色板。
+- 12 组预设调色板在 Settings UI 可选且生效。
+- AMOLED 纯黑开关在 Dark 模式下把 `background`/`surface` 改为 `Color.Black`，Light 模式下无效。
+- 播放页无论全局模式均强制深色；退出播放页恢复全局主题。
+- 详情页封面取色开关开启时按封面主色生成 ColorScheme 并应用到详情页子树；关闭时沿用全局主题；退出详情页恢复全局主题。
+- 不新增 route、不改变顶层目的地、不改变 ADR-0006 导航状态边界。
+- 本段不引入固定超时、长度截断、条数上限、重试上限、降级或静默回退逻辑；`amoledBlack` 与 `detailDynamicThemeEnabled` 为用户显式开关。
+
 ## 6. 验证计划
 
 文档与静态检查：
@@ -2819,6 +2915,9 @@ $env:PATH = "${env:JAVA_HOME}\bin;$env:PATH"
 
 | Date | Version | Change | Reason |
 |---|---|---|---|
+| 2026-07-02 | v1.100 | §5.8 主题系统 P-T2 落地：预设调色板 12 组依赖由占位 `material-color-utilities` 改为用户确认的 MaterialKolor `com.materialkolor:material-kolor` 2.1.1（material-color-utilities 的 KMP 官方封装）；`resolveColorScheme` 经 `dynamicColorScheme(seedColor, isDark, isAmoled=false)` 真正消费 `seed` 生成 tonal 色板（AMOLED 仍由末步统一置黑）；`AppearanceScreen` 新增「主题色 / 调色板」段 12 色块选中高亮网格接 `SettingsRepository.selectPalette`（§2.6 互斥 setter，选调色板即关系统强调色）；Settings 主页入口摘要按 §2.5「模式与色源始终显示」追加「色源」= 调色板名 | P-T2 实现；见 ADR-0031 v1.2；属小变更（实现细节与依赖坐标澄清，能力 / 契约 / 模块边界不变） |
+| 2026-07-02 | v1.99 | 主题系统改造修订到 v1.1：追加媒体库动态主题（`libraryDynamicThemeEnabled`）跟随 `RecommendationPager` 当前页 primary backdrop 取色、作用于 `LibraryRoute` 子树、翻页 300ms `animateColorAsState` 过渡、取色失败保留上次种子；Level 2 色源明确为**双字段互斥**（`dynamicColorEnabled` + `selectedPalette`）语义与 UI 互斥禁用规则；`systemAccentColor == null` 时系统强调色开关直接置灰不可点；AMOLED 优先于场景动态主题（Dark + AMOLED 强制 `background`/`surface = Black`，种子色只影响着色层）；外观设置从内联段落改为独立子页面 `AppearanceSettingsRoute`（push 路由），Settings 主页顶部只放一个入口 row + 动态摘要副标题，子页面按三段式排布（主题模式 / 主题色 / 动态主题 / 深色模式）；`SettingsRepository` 字段表补 `library_dynamic_theme_enabled` 与全部默认值列；i18n 文案清单补齐 | 用户强调"浅色 / 深色是一切主题的大前提"三层认知模型，并要求媒体库动态主题作为独立场景覆盖能力；外观子页面入口便于未来扩展字体 / 密度 / Shape 等外观相关项；见 ADR-0031 v1.1 与导航地图 2026-07-02 修订 |
+| 2026-07-01 | v1.98 | 新增 §5.8 P-T 主题系统改造任务段：基础模式切换（浅色 / 深色 / 自动）+ 动态色彩 / 12 组预设调色板 + 播放页强制深色 + 详情页封面取色动态主题 + AMOLED 纯黑；分层落点含 `SystemAppearanceProvider` 平台抽象、`SettingsRepository`（方案 A 内部 StateFlow 缓存不改 SettingsStore 契约）、`YanamixTheme` 多参数重构；新依赖 `material-color-utilities` + `androidx-palette`；桌面强调色只做 Windows，Linux 不实现 | 用户要求引入完整主题系统（四类能力）；属中变更，见 ADR-0031；`SettingsStore` 响应式升级用方案 A（用户确认），桌面强调色范围用户确认只做 Windows |
 | 2026-07-01 | v1.97 | 修正 v1.96 卡片高亮与图片放大实现：底色层改为容器自身 `animateColorAsState(surface→focusHighlight)` 填满整个卡片（非外扩底板）；`focusHighlight` 从 `primaryContainer` 改为 `surfaceVariant`（灰色）；间隙从 `spacingXS` 加大到新增 token `cardHighlightPadding`=10dp；图片放大幅度从 1.08f 降为 1.06f；修复 `LocalCardHighlighted` 在 content lambda 外读取导致永远 false 的根因；修复 `graphicsLayer` 在 `clip` 之后导致放大被裁回的 modifier 顺序问题；搜索页海报/横版/横幅三种卡片标题副标题移入卡片内部；新增迁移 MediaRow / CategoryRail / EpisodeCard / CreditCard / SeasonCard；季卡片移除选中态图片边框、尺寸对齐演职人员卡片 | 用户实跑反馈：图片放大被裁切不可见、高亮应为整卡背景灰色非边框、间隙不够大、搜索三种样式标题应为卡片内部标题、媒体库分类行/详情页卡片遗漏；见 v1.97 执行留痕 |
 | 2026-07-01 | v1.96 | 含图片卡片新增悬停/焦点/按压高亮底板（与卡片本体留 `spacingXS` 间隙，`focusHighlight` 主题语义色淡入）与图片略微放大（`graphicsLayer` 1.08f `spring()` 动画）；新增 `YanamixHighlightableCard` 组件 + `LocalCardHighlighted` CompositionLocal + `ColorScheme.focusHighlight` 扩展属性接入点 + `MediaPoster.imageScale` 参数；迁移 SearchPosterCard / SearchLandscapeCard / SearchResultRow / WatchHistoryLandscapeCard / PosterActionCard 五类卡片，排除推荐区轮播 | 用户要求所有含图片卡片在悬停/焦点时高亮与卡片本体存在间隙且图片略微放大；该变更新增 foundation 组件与主题接入点，不新增 route、不改变导航流程、不改变数据流契约 |
 | 2026-06-28 | v1.94 | 媒体库顶部推荐页图片加载改为当前显示页优先，当前页主视觉图成功后按推荐顺序逐页预加载后续页面；相邻拖拽层未放开前不抢先请求图片 | 用户要求推荐页面优先加载当前显示内容，当前页面加载完成时自动顺序加载后续推荐页面内容 |

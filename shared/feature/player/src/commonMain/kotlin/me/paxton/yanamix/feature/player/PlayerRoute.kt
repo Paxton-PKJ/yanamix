@@ -18,6 +18,8 @@ import me.paxton.yanamix.domain.id.MediaRef
 import me.paxton.yanamix.domain.repository.TrackSelectionRepository
 import me.paxton.yanamix.ui.foundation.state.ErrorState
 import me.paxton.yanamix.ui.foundation.state.LoadingState
+import me.paxton.yanamix.ui.foundation.theme.DarkColorScheme
+import me.paxton.yanamix.ui.foundation.theme.YanamixTheme
 import me.paxton.yanamix.videoplayer.api.MediaPlayer
 import me.paxton.yanamix.videoplayer.api.MediaPlayerFactory
 import me.paxton.yanamix.videoplayer.api.PlayerError
@@ -113,19 +115,23 @@ fun PlayerRoute(
         }
     }
 
-    when {
-        error != null -> ErrorState(
-            message = error!!,
-            onRetry = { exitPlayer() },
-        )
-        player != null && prepared != null -> {
-            VideoPlayerUi(
-                player = player!!,
-                media = prepared!!.media,
-                onExit = { exitPlayer() },
+    // 播放页强制深色（沉浸式），不受全局主题模式 / 场景动态主题影响，退出播放页自然恢复外层主题。
+    // 见 ADR-0031 §4.1。
+    YanamixTheme(colorScheme = DarkColorScheme) {
+        when {
+            error != null -> ErrorState(
+                message = error!!,
+                onRetry = { exitPlayer() },
             )
+            player != null && prepared != null -> {
+                VideoPlayerUi(
+                    player = player!!,
+                    media = prepared!!.media,
+                    onExit = { exitPlayer() },
+                )
+            }
+            else -> LoadingState(message = "正在准备播放…")
         }
-        else -> LoadingState(message = "正在准备播放…")
     }
 }
 

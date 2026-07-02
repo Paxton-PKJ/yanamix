@@ -16,6 +16,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.withContext
 import me.paxton.yanamix.platform.api.PlatformServices
+import me.paxton.yanamix.platform.api.appearance.SystemAppearanceProvider
 import me.paxton.yanamix.platform.api.file.AppDirectories
 import me.paxton.yanamix.platform.api.file.AppFileSystem
 import me.paxton.yanamix.platform.api.file.FileRef
@@ -42,6 +43,7 @@ fun androidPlatformModule(context: Context): Module {
         single { AndroidTokenStore(appContext) } bind TokenStore::class
         single { AndroidSettingsStore(appContext) } bind SettingsStore::class
         single { AndroidSystemLanguageProvider } bind SystemLanguageProvider::class
+        single { AndroidSystemAppearanceProvider(appContext) } bind SystemAppearanceProvider::class
         single { AndroidSecureStorage(appContext) } bind SecureStorage::class
         single { AndroidNetworkMonitor(appContext) } bind NetworkMonitor::class
         single { AndroidAppFileSystem(appContext) } bind AppFileSystem::class
@@ -53,6 +55,7 @@ fun androidPlatformModule(context: Context): Module {
                 secureStorage = get(),
                 settingsStore = get(),
                 systemLanguageProvider = get(),
+                systemAppearanceProvider = get(),
                 networkMonitor = get(),
                 fileSystem = get(),
                 logger = get(),
@@ -230,6 +233,7 @@ class AndroidPlatformServices(
     override val secureStorage: SecureStorage,
     override val settingsStore: SettingsStore,
     override val systemLanguageProvider: SystemLanguageProvider,
+    override val systemAppearanceProvider: SystemAppearanceProvider,
     override val networkMonitor: NetworkMonitor,
     override val fileSystem: AppFileSystem,
     override val logger: AppLogger,

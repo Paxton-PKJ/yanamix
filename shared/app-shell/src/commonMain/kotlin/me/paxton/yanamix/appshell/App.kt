@@ -24,6 +24,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import me.paxton.yanamix.appshell.di.platformFakeModule
@@ -35,6 +36,7 @@ import me.paxton.yanamix.data.dataRealServerModule
 import me.paxton.yanamix.data.image.ServerTokenResolver
 import me.paxton.yanamix.data.playback.PlaybackUseCase
 import me.paxton.yanamix.data.playback.ResolvePlaybackTargetUseCase
+import me.paxton.yanamix.data.settings.SettingsRepository
 import me.paxton.yanamix.domain.repository.IconPackRepository
 import me.paxton.yanamix.domain.error.DomainResult
 import me.paxton.yanamix.domain.media.MediaListFilter
@@ -60,6 +62,7 @@ import me.paxton.yanamix.feature.servermanagement.ServerIconPresentation
 import me.paxton.yanamix.feature.servermanagement.ServerManagementRoute
 import me.paxton.yanamix.feature.servermanagement.ServerManagementStateHolder
 import me.paxton.yanamix.feature.settings.SettingsRoute
+import me.paxton.yanamix.feature.settings.appearance.AppearanceRoute
 import me.paxton.yanamix.platform.api.PlatformServices
 import me.paxton.yanamix.platform.api.network.NetworkState
 import me.paxton.yanamix.platform.api.storage.SettingsStore
@@ -94,6 +97,8 @@ import me.paxton.yanamix.ui.foundation.image.LocalFailedImageRegistry
 import me.paxton.yanamix.ui.foundation.image.LocalImageLoader
 import me.paxton.yanamix.ui.foundation.state.EmptyState
 import me.paxton.yanamix.ui.foundation.theme.YanamixTheme
+import me.paxton.yanamix.ui.foundation.theme.resolveColorScheme
+import me.paxton.yanamix.ui.foundation.theme.seedColor
 import me.paxton.yanamix.ui.foundation.theme.spacingS
 import me.paxton.yanamix.videoplayer.api.MediaPlayerFactory
 import me.paxton.yanamix.videoplayer.backend.fake.FakeMediaPlayerFactory
@@ -130,7 +135,7 @@ fun YanamixApp(
     val dataModule = if (datasourceModule != null) dataRealServerModule else dataFakeModule
     val modules = listOfNotNull(dataModule, platformModule, playerBackendModule, datasourceModule)
     KoinApplication(application = { modules(modules) }) {
-        YanamixTheme {
+        ResolvedYanamixTheme {
             AdaptiveScaffold(
                 inputMode = inputMode,
                 uiFormFactor = uiFormFactor,
@@ -145,6 +150,38 @@ fun YanamixApp(
             }
         }
     }
+}
+
+// 全局主题解析：收集 SettingsRepository 主题偏好流与 SystemAppearanceProvider 系统深浅 / 强调色，
+// 经 resolveColorScheme 纯函数派生全局 ColorScheme 传入薄壳 YanamixTheme。见 ADR-0031 §2.4。
+@Composable
+private fun ResolvedYanamixTheme(content: @Composable () -> Unit) {
+    val settingsRepository = koinInject<SettingsRepository>()
+    val platformServices = koinInject<PlatformServices>()
+    val appearance = platformServices.systemAppearanceProvider
+
+    val themeMode by settingsRepository.themeMode.collectAsState()
+    val dynamicColorEnabled by settingsRepository.dynamicColorEnabled.collectAsState()
+    val selectedPalette by settingsRepository.selectedPalette.collectAsState()
+    val amoledBlack by settingsRepository.amoledBlack.collectAsState()
+    val systemInDark by appearance.isSystemInDarkTheme.collectAsState()
+    val systemAccentArgb by appearance.systemAccentColorArgb.collectAsState()
+
+    // Level 2 色源二选一：动态色开启且系统能读到强调色时用强调色，否则回退调色板种子色（ADR-0031 §2.6）。
+    val seed: Color = if (dynamicColorEnabled && systemAccentArgb != null) {
+        Color(systemAccentArgb!!)
+    } else {
+        selectedPalette.seedColor
+    }
+
+    val colorScheme = resolveColorScheme(
+        mode = themeMode,
+        systemInDark = systemInDark,
+        seed = seed,
+        amoled = amoledBlack,
+    )
+
+    YanamixTheme(colorScheme = colorScheme, content = content)
 }
 
 data class PlayerBackendDiagnosticsConfig(
@@ -254,6 +291,7 @@ private fun AppShell(
     val trackSelectionRepository = koinInject<TrackSelectionRepository>()
     val resolvePlaybackTargetUseCase = koinInject<ResolvePlaybackTargetUseCase>()
     val settingsStore = koinInject<SettingsStore>()
+    val settingsRepository = koinInject<SettingsRepository>()
     val platformServices = koinInject<PlatformServices>()
     val networkState by platformServices.networkMonitor.state.collectAsState()
     val appScope = rememberCoroutineScope()
@@ -556,8 +594,13 @@ private fun AppShell(
                     }
                     is AppRoute.Settings -> SettingsRoute(
                         settingsStore = settingsStore,
+                        settingsRepository = settingsRepository,
                         cacheCleaner = cacheCleaner,
+                        onNavigateToAppearance = { nav.navigateTo(AppRoute.AppearanceSettings) },
                         onNavigateToDiagnostics = { nav.navigateTo(AppRoute.Diagnostics) },
+                    )
+                    is AppRoute.AppearanceSettings -> AppearanceRoute(
+                        settingsRepository = settingsRepository,
                     )
                     is AppRoute.Diagnostics -> DiagnosticsRoute(
                         windowSizeClass = windowSizeClass,
@@ -750,6 +793,7 @@ private fun AppRoute.backLabel(strings: AppShellStrings): String? = when (this) 
     is AppRoute.IconManagement -> strings.back
     is AppRoute.Player -> "退出播放"
     is AppRoute.Diagnostics -> "返回设置"
+    is AppRoute.AppearanceSettings -> "返回设置"
     AppRoute.Splash,
     AppRoute.ServerManagement,
     AppRoute.Library,

@@ -2,7 +2,7 @@ package me.paxton.yanamix.ui.foundation.theme
 
 import androidx.compose.ui.graphics.Color
 
-// -- Semantic color tokens (dark-theme-first) --
+// -- Dark theme semantic color tokens --
 
 // Primary brand
 val ColorPrimary = Color(0xFF7C9FF5)
@@ -45,3 +45,37 @@ val ColorSuccess = Color(0xFF6FCF97)
 // Outline
 val ColorOutline = Color(0xFF8E9099)
 val ColorOutlineVariant = Color(0xFF44474F)
+
+// -- Light theme semantic color tokens (v1.1: 补齐 Level 1 浅色基础方案) --
+
+val ColorPrimaryLight = Color(0xFF2E58BF)
+val ColorOnPrimaryLight = Color(0xFFFFFFFF)
+val ColorPrimaryContainerLight = Color(0xFFDDE6FF)
+val ColorOnPrimaryContainerLight = Color(0xFF001A47)
+
+val ColorSecondaryLight = Color(0xFF3B4E7A)
+val ColorOnSecondaryLight = Color(0xFFFFFFFF)
+val ColorSecondaryContainerLight = Color(0xFFDDE4FF)
+val ColorOnSecondaryContainerLight = Color(0xFF10193B)
+
+val ColorTertiaryLight = Color(0xFF06617E)
+val ColorOnTertiaryLight = Color(0xFFFFFFFF)
+val ColorTertiaryContainerLight = Color(0xFFB8E9FF)
+val ColorOnTertiaryContainerLight = Color(0xFF001E2A)
+
+val ColorSurfaceLight = Color(0xFFFDFBFF)
+val ColorSurfaceVariantLight = Color(0xFFE1E2EC)
+val ColorSurfaceDimLight = Color(0xFFDCDAE0)
+val ColorOnSurfaceLight = Color(0xFF1B1B1F)
+val ColorOnSurfaceVariantLight = Color(0xFF44474F)
+
+val ColorBackgroundLight = Color(0xFFFDFBFF)
+val ColorOnBackgroundLight = Color(0xFF1B1B1F)
+
+val ColorErrorLight = Color(0xFFBA1A1A)
+val ColorOnErrorLight = Color(0xFFFFFFFF)
+val ColorErrorContainerLight = Color(0xFFFFDAD6)
+val ColorOnErrorContainerLight = Color(0xFF410002)
+
+val ColorOutlineLight = Color(0xFF74777F)
+val ColorOutlineVariantLight = Color(0xFFC4C6D0)

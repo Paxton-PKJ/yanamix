@@ -23,6 +23,7 @@ import me.paxton.yanamix.data.playback.RealResolvePlaybackTargetUseCase
 import me.paxton.yanamix.data.playback.RealTrackSelectionRepository
 import me.paxton.yanamix.data.playback.ResolvePlaybackTargetUseCase
 import me.paxton.yanamix.data.server.RealServerRepository
+import me.paxton.yanamix.data.settings.SettingsRepository
 import me.paxton.yanamix.domain.repository.MediaRepository
 import me.paxton.yanamix.domain.repository.IconPackRepository
 import me.paxton.yanamix.domain.repository.PlaybackHistoryRepository
@@ -46,6 +47,12 @@ val dataFakeModule = module {
     single { FakeMediaUserDataUseCase() } bind MediaUserDataUseCase::class
     single { FakeTrackSelectionRepository() } bind TrackSelectionRepository::class
     single {
+        SettingsRepository(
+            store = get<SettingsStore>(),
+            scope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
+        )
+    }
+    single {
         RealResolvePlaybackTargetUseCase(mediaRepository = get())
     } bind ResolvePlaybackTargetUseCase::class
     single {
@@ -58,6 +65,12 @@ val dataFakeModule = module {
 val dataRealServerModule = module {
     single { DefaultPlaybackResolver() } bind PlaybackResolver::class
     single { DefaultPlaybackSessionManager() } bind PlaybackSessionManager::class
+    single {
+        SettingsRepository(
+            store = get<SettingsStore>(),
+            scope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
+        )
+    }
     single {
         val platformServices = get<me.paxton.yanamix.platform.api.PlatformServices>()
         val cacheDir = platformServices.fileSystem.directories.cache.value

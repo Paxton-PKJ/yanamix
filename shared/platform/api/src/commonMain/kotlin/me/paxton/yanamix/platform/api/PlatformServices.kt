@@ -1,5 +1,6 @@
 package me.paxton.yanamix.platform.api
 
+import me.paxton.yanamix.platform.api.appearance.SystemAppearanceProvider
 import me.paxton.yanamix.platform.api.file.AppFileSystem
 import me.paxton.yanamix.platform.api.logging.AppLogger
 import me.paxton.yanamix.platform.api.logging.CrashReporter
@@ -14,6 +15,7 @@ interface PlatformServices {
     val secureStorage: SecureStorage
     val settingsStore: SettingsStore
     val systemLanguageProvider: SystemLanguageProvider
+    val systemAppearanceProvider: SystemAppearanceProvider
     val networkMonitor: NetworkMonitor
     val fileSystem: AppFileSystem
     val logger: AppLogger

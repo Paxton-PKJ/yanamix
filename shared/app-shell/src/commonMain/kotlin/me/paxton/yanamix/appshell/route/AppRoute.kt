@@ -13,6 +13,7 @@ sealed interface AppRoute {
     data object Library : AppRoute
     data object Search : AppRoute
     data object Settings : AppRoute
+    data object AppearanceSettings : AppRoute
     data class Details(val mediaRef: MediaRef, val playbackTargetRef: MediaRef? = null) : AppRoute
     data class PersonDetails(val personRef: PersonRef) : AppRoute
     data class LibraryBrowse(val libraryId: LibraryId, val libraryName: String) : AppRoute

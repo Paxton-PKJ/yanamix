@@ -36,6 +36,8 @@ import me.paxton.yanamix.domain.media.MediaQuery
 import me.paxton.yanamix.domain.media.SearchQuery
 import me.paxton.yanamix.domain.repository.MediaRepository
 import me.paxton.yanamix.platform.api.PlatformServices
+import me.paxton.yanamix.platform.api.appearance.FixedSystemAppearanceProvider
+import me.paxton.yanamix.platform.api.appearance.SystemAppearanceProvider
 import me.paxton.yanamix.platform.api.file.AppDirectories
 import me.paxton.yanamix.platform.api.file.AppFileSystem
 import me.paxton.yanamix.platform.api.file.FileRef
@@ -76,6 +78,7 @@ class DataModuleTest {
             single { FakeDatasource() } bind MediaDatasource::class
             single { MemorySettingsStore() } bind SettingsStore::class
             single { TestSystemLanguageProvider() } bind SystemLanguageProvider::class
+            single { FixedSystemAppearanceProvider() } bind SystemAppearanceProvider::class
             single { MemoryTokenStore() } bind TokenStore::class
             single { MemorySecureStorage() } bind SecureStorage::class
             single { TestNetworkMonitor() } bind NetworkMonitor::class
@@ -88,6 +91,7 @@ class DataModuleTest {
                     secureStorage = get(),
                     settingsStore = get(),
                     systemLanguageProvider = get(),
+                    systemAppearanceProvider = get(),
                     networkMonitor = get(),
                     fileSystem = get(),
                     logger = get(),
@@ -198,6 +202,7 @@ class DataModuleTest {
         override val secureStorage: SecureStorage,
         override val settingsStore: SettingsStore,
         override val systemLanguageProvider: SystemLanguageProvider,
+        override val systemAppearanceProvider: SystemAppearanceProvider,
         override val networkMonitor: NetworkMonitor,
         override val fileSystem: AppFileSystem,
         override val logger: AppLogger,

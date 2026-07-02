@@ -1,10 +1,14 @@
 package me.paxton.yanamix.feature.settings
 
 import me.paxton.yanamix.domain.settings.AppDisplayLanguage
+import me.paxton.yanamix.domain.settings.ThemeMode
+import me.paxton.yanamix.domain.settings.ThemePalette
 
 sealed interface SettingsUiState {
     data class Content(
-        val isDarkTheme: Boolean,
+        val themeMode: ThemeMode,
+        val selectedPalette: ThemePalette,
+        val amoledBlack: Boolean,
         val diagnosticsAvailable: Boolean,
         val appDisplayLanguage: AppDisplayLanguage,
         val preferredAudioLanguage: String?,

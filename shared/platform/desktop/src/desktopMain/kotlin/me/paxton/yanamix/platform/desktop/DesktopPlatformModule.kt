@@ -25,6 +25,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import me.paxton.yanamix.platform.api.PlatformServices
+import me.paxton.yanamix.platform.api.appearance.SystemAppearanceProvider
 import me.paxton.yanamix.platform.api.file.AppDirectories
 import me.paxton.yanamix.platform.api.file.AppFileSystem
 import me.paxton.yanamix.platform.api.file.FileRef
@@ -50,6 +51,7 @@ fun desktopPlatformModule(): Module = module {
 	single { DesktopTokenStore(get()) } bind TokenStore::class
 	single { DesktopSettingsStore(get()) } bind SettingsStore::class
 	single { DesktopSystemLanguageProvider } bind SystemLanguageProvider::class
+	single { DesktopSystemAppearanceProvider } bind SystemAppearanceProvider::class
 	single { DesktopNetworkMonitor } bind NetworkMonitor::class
 	single { DesktopAppFileSystem(get()) } bind AppFileSystem::class
 	single { DesktopAppLogger } bind AppLogger::class
@@ -60,6 +62,7 @@ fun desktopPlatformModule(): Module = module {
 			secureStorage = get(),
 			settingsStore = get(),
 			systemLanguageProvider = get(),
+			systemAppearanceProvider = get(),
 			networkMonitor = get(),
 			fileSystem = get(),
 			logger = get(),
@@ -201,6 +204,7 @@ class DesktopPlatformServices(
 	override val secureStorage: SecureStorage,
 	override val settingsStore: SettingsStore,
 	override val systemLanguageProvider: SystemLanguageProvider,
+	override val systemAppearanceProvider: SystemAppearanceProvider,
 	override val networkMonitor: NetworkMonitor,
 	override val fileSystem: AppFileSystem,
 	override val logger: AppLogger,

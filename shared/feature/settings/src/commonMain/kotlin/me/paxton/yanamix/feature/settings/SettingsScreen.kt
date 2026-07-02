@@ -14,7 +14,6 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.RadioButton
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -28,11 +27,13 @@ import androidx.compose.ui.unit.dp
 import me.paxton.yanamix.data.playback.PlaybackLanguageSettings
 import me.paxton.yanamix.domain.settings.AppDisplayLanguage
 import me.paxton.yanamix.domain.settings.AppLanguageSettings
+import me.paxton.yanamix.feature.settings.appearance.appearanceStrings
+import me.paxton.yanamix.feature.settings.appearance.entrySummary
 
 @Composable
 fun SettingsScreen(
     state: SettingsUiState,
-    onToggleTheme: () -> Unit,
+    onNavigateToAppearance: () -> Unit,
     onPreferredAudioLanguageSelected: (String?) -> Unit,
     onPreferredSubtitleLanguageSelected: (String?) -> Unit,
     onNavigateToDiagnostics: () -> Unit,
@@ -41,6 +42,9 @@ fun SettingsScreen(
     val content = state as? SettingsUiState.Content ?: return
     var languageDialog by remember { mutableStateOf<LanguageDialogTarget?>(null) }
     var showClearCacheDialog by remember { mutableStateOf(false) }
+    val appearanceStrings = remember(content.appDisplayLanguage) {
+        appearanceStrings(content.appDisplayLanguage)
+    }
 
     Column(modifier = Modifier.fillMaxSize()) {
         Text(
@@ -58,26 +62,16 @@ fun SettingsScreen(
 
         Spacer(Modifier.height(16.dp))
 
-        // Theme toggle
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text(text = "深色主题", style = MaterialTheme.typography.bodyLarge)
-                Text(
-                    text = "当前仅支持深色主题",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-            Switch(
-                checked = content.isDarkTheme,
-                onCheckedChange = { onToggleTheme() },
-            )
-        }
+        // 外观入口：进入外观设置子页面（主题模式 / AMOLED / 未来色源与场景动态主题）。见 ADR-0031 §2.5。
+        LanguagePreferenceRow(
+            title = appearanceStrings.entryTitle,
+            summary = appearanceStrings.entrySummary(
+                content.themeMode,
+                content.selectedPalette,
+                content.amoledBlack,
+            ),
+            onClick = onNavigateToAppearance,
+        )
 
         HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp))
 

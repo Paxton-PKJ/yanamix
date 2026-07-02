@@ -9,17 +9,21 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import me.paxton.yanamix.data.cache.CacheCleaner
 import me.paxton.yanamix.data.playback.PlaybackLanguageSettings
+import me.paxton.yanamix.data.settings.SettingsRepository
 import me.paxton.yanamix.domain.settings.AppLanguageSettings
 import me.paxton.yanamix.platform.api.storage.SettingsStore
 
 class SettingsStateHolder(
     private val settingsStore: SettingsStore,
+    private val settingsRepository: SettingsRepository,
     private val cacheCleaner: CacheCleaner?,
     private val scope: CoroutineScope,
 ) {
     private val _state = MutableStateFlow<SettingsUiState>(
         SettingsUiState.Content(
-            isDarkTheme = true,
+            themeMode = settingsRepository.themeMode.value,
+            selectedPalette = settingsRepository.selectedPalette.value,
+            amoledBlack = settingsRepository.amoledBlack.value,
             diagnosticsAvailable = true,
             appDisplayLanguage = AppLanguageSettings.lockedDisplayLanguage,
             preferredAudioLanguage = null,
@@ -30,24 +34,35 @@ class SettingsStateHolder(
 
     init {
         scope.launch {
-            val dark = settingsStore.readBoolean("dark_theme") ?: true
             val cacheSize = withContext(Dispatchers.IO) {
                 cacheCleaner?.totalSizeBytes() ?: 0L
             }
-            _state.value = SettingsUiState.Content(
-                isDarkTheme = dark,
-                diagnosticsAvailable = true,
-                appDisplayLanguage = AppLanguageSettings.lockedDisplayLanguage,
+            val current = _state.value as? SettingsUiState.Content ?: return@launch
+            _state.value = current.copy(
                 preferredAudioLanguage = settingsStore.readString(PlaybackLanguageSettings.preferredAudioLanguageKey),
                 preferredSubtitleLanguage = settingsStore.readString(PlaybackLanguageSettings.preferredSubtitleLanguageKey),
                 cacheSizeBytes = cacheSize,
             )
         }
-    }
-
-    fun toggleTheme() {
-        val current = _state.value as? SettingsUiState.Content ?: return
-        _state.value = current.copy(isDarkTheme = !current.isDarkTheme)
+        // 外观入口副标题跟随 SettingsRepository 主题模式 / 色源（调色板）/ AMOLED 变化实时更新。
+        scope.launch {
+            settingsRepository.themeMode.collect { mode ->
+                val current = _state.value as? SettingsUiState.Content ?: return@collect
+                _state.value = current.copy(themeMode = mode)
+            }
+        }
+        scope.launch {
+            settingsRepository.selectedPalette.collect { palette ->
+                val current = _state.value as? SettingsUiState.Content ?: return@collect
+                _state.value = current.copy(selectedPalette = palette)
+            }
+        }
+        scope.launch {
+            settingsRepository.amoledBlack.collect { amoled ->
+                val current = _state.value as? SettingsUiState.Content ?: return@collect
+                _state.value = current.copy(amoledBlack = amoled)
+            }
+        }
     }
 
     fun selectPreferredAudioLanguage(languageCode: String?) {
