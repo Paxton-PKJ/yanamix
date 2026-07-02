@@ -2,6 +2,7 @@ package me.paxton.yanamix.danmaku.source.dandanplay
 
 import me.paxton.yanamix.danmaku.api.Danmaku
 import me.paxton.yanamix.danmaku.api.DanmakuMatch
+import me.paxton.yanamix.danmaku.api.DanmakuMatcher
 import me.paxton.yanamix.danmaku.api.DanmakuProvider
 import me.paxton.yanamix.danmaku.api.DanmakuProviderCapabilities
 import me.paxton.yanamix.danmaku.api.DanmakuProviderResult
@@ -37,6 +38,8 @@ internal class DandanplayProvider(
                             episodeNumber = extractEpisodeNumber(episode.episodeTitle),
                             animeType = anime.type.takeIf { it.isNotBlank() },
                             animeEpisodeCount = anime.episodes.size.takeIf { it > 0 },
+                            // 官方源 anime 无独立 year 字段，从 animeTitle 的 (YYYY) 统一解析（ADR-0033 §13）。
+                            animeYear = DanmakuMatcher.parseYearFromTitle(anime.animeTitle),
                         )
                     }
                 }

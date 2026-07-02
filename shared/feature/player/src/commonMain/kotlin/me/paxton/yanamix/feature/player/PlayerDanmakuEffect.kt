@@ -66,7 +66,7 @@ internal fun rememberPlayerDanmakuController(
                     val outcome = result.value
                     resolvedDanmaku = outcome.danmaku
                     danmakuState.repopulate(outcome.danmaku, 0L)
-                    panelState.updateMatchInfo(outcome.sourceName, outcome.animeTitle)
+                    panelState.updateMatchInfo(outcome.sourceName, outcome.animeTitle, outcome.danmaku.size)
                     logger?.log(LogLevel.Info, TAG, "弹幕已注入渲染层: count=${outcome.danmaku.size}, source=${outcome.sourceName}, anime=${outcome.animeTitle}")
                 }
                 is DomainResult.Failure -> {
@@ -80,6 +80,9 @@ internal fun rememberPlayerDanmakuController(
 
     // 自动匹配：media 变化时触发。优先使用已绑定的 episodeId（手动选集结果），否则自动 resolve。
     LaunchedEffect(media) {
+        // 预填手动选集搜索框：用与自动匹配同源的剧名/标题。在任何早退之前更新，保证即使弹幕关闭
+        // 或已有绑定时，用户打开手动选集也能拿到默认番名。
+        panelState.updateSuggestedSearchTitle(media?.let { suggestedSearchTitle(it) })
         if (media == null) {
             resolvedDanmaku = emptyList()
             danmakuState.repopulate(emptyList(), 0L)
@@ -103,7 +106,7 @@ internal fun rememberPlayerDanmakuController(
                             val outcome = result.value
                             resolvedDanmaku = outcome.danmaku
                             danmakuState.repopulate(outcome.danmaku, 0L)
-                            panelState.updateMatchInfo(outcome.sourceName, outcome.animeTitle)
+                            panelState.updateMatchInfo(outcome.sourceName, outcome.animeTitle, outcome.danmaku.size)
                             logger?.log(LogLevel.Info, TAG, "弹幕已按手动绑定加载: providerId=$providerIdForFetch, count=${outcome.danmaku.size}")
                         }
                         is DomainResult.Failure -> {
@@ -210,7 +213,17 @@ internal fun rememberPlayerDanmakuController(
         if (keyword.isNotBlank()) {
             panelState.beginManualSearch()
             coroutineScope.launch {
-                val query = DanmakuSearchQuery(title = keyword)
+                // 带上当前播放媒体的季/集，让手动搜索结果打分能区分「哪一集更贴近当前播放集」，
+                // 而非仅按番名相似度（同一番剧每集恒为满分）。仅关键词由用户输入替换。
+                val episode = media?.episodeContext?.current
+                val query = DanmakuSearchQuery(
+                    title = keyword,
+                    season = episode?.seasonNumber,
+                    episode = episode?.episodeNumber,
+                    // 父剧首播年份（ADR-0033 §13），让手动搜索结果也能用年份维度区分同名不同年。
+                    year = media?.episodeContext?.seriesYear,
+                    duration = media?.duration,
+                )
                 when (val result = danmakuUseCase.search(query)) {
                     is DomainResult.Success -> {
                         // search 已返回按源分组的 DanmakuSourceSearchResult（ADR-0032），直接填充面板。
@@ -218,6 +231,34 @@ internal fun rememberPlayerDanmakuController(
                     }
                     is DomainResult.Failure -> {
                         panelState.manualSearchFailure(result.error.message)
+                    }
+                }
+            }
+        }
+    }
+
+    // 加载某源 Tab 内所有条目的弹幕数量（search/bangumi 不返回逐集数，须对单集额外 fetch）。
+    // 只在用户切到该源 Tab 时触发，跳过已有状态的条目，并发拉取；单条失败不影响其他条。
+    val onLoadCounts: (String) -> Unit = { providerId ->
+        val source = panelState.manualSearchResults.find { it.providerId == providerId }
+        if (source != null) {
+            val pending = source.matches.filter { match ->
+                DanmakuPanelState.countKey(match.providerId, match.episodeId) !in panelState.manualCounts
+            }
+            if (pending.isNotEmpty()) {
+                panelState.beginCounts(
+                    pending.map { DanmakuPanelState.countKey(it.providerId, it.episodeId) },
+                )
+                pending.forEach { match ->
+                    val key = DanmakuPanelState.countKey(match.providerId, match.episodeId)
+                    coroutineScope.launch {
+                        when (val result = danmakuUseCase.countDanmaku(match.providerId, match.episodeId)) {
+                            is DomainResult.Success -> panelState.countSuccess(key, result.value)
+                            is DomainResult.Failure -> {
+                                panelState.countFailure(key)
+                                logger?.log(LogLevel.Warning, TAG, "弹幕数量拉取失败: providerId=${match.providerId}, episodeId=${match.episodeId}, ${result.error.message}")
+                            }
+                        }
                     }
                 }
             }
@@ -233,7 +274,7 @@ internal fun rememberPlayerDanmakuController(
                     val outcome = fetchResult.value
                     resolvedDanmaku = outcome.danmaku
                     danmakuState.repopulate(outcome.danmaku, 0L)
-                    panelState.updateMatchInfo(outcome.sourceName ?: item.providerId, item.title)
+                    panelState.updateMatchInfo(outcome.sourceName ?: item.providerId, item.title, outcome.danmaku.size)
                     // 持久化绑定（编码 "providerId|episodeId"），下次播放同一集直接使用
                     if (mediaRef != null) {
                         settingsRepository.setBinding(
@@ -266,6 +307,7 @@ internal fun rememberPlayerDanmakuController(
             onRematch = { onRematch() },
             onManualSearch = onManualSearch,
             onManualSelect = onManualSelect,
+            onLoadCounts = onLoadCounts,
         )
     }
 
@@ -280,14 +322,22 @@ private fun buildSearchQuery(media: PlayerMedia): DanmakuSearchQuery? {
     // 自动匹配按「剧名」检索（弹弹play/兼容源按番剧名检索，单集标题如「第1集」检不到或检偏）。
     // 剧集优先用 series 标题，回退到单集标题；电影用媒体标题。季号优先取当前集的季号。
     val episode = media.episodeContext?.current
-    val title = media.episodeContext?.seriesTitle
-        ?: episode?.title
-        ?: media.title
-        ?: return null
+    val title = suggestedSearchTitle(media) ?: return null
     return DanmakuSearchQuery(
         title = title,
         season = episode?.seasonNumber,
         episode = episode?.episodeNumber,
+        // 父剧首播年份（ADR-0033 §13），自动匹配年份维度。
+        year = media.episodeContext?.seriesYear,
         duration = media.duration,
     )
 }
+
+/**
+ * 手动/自动匹配共用的检索番名：剧集优先 series 标题，回退单集标题，再回退媒体标题。
+ * 供 [buildSearchQuery] 与手动选集搜索框预填（[DanmakuPanelState.suggestedSearchTitle]）复用同一口径。
+ */
+private fun suggestedSearchTitle(media: PlayerMedia): String? =
+    media.episodeContext?.seriesTitle
+        ?: media.episodeContext?.current?.title
+        ?: media.title

@@ -7,22 +7,30 @@ import kotlin.math.min
  * 弹幕番剧/集匹配打分。集中所有打分逻辑，让多个 provider（dandanplay 官方 + 兼容自部署源）共用
  * 同一套规则，避免各自实现导致选番发散。
  *
- * 打分维度（见 docs/stages/changes/danmaku-overlay-and-match-rework.md Q-A3）：
+ * 打分维度（见 docs/stages/changes/danmaku-overlay-and-match-rework.md Q-A3 与 ADR-0033 §13）：
  * - 标题相似度：归一化后比较（剥离 `(年份)`/`【类型】`/`from 源`/季号后缀/标点空白）。
  * - 季号一致：从标题解析「第N季 / season N」得有效季号，回退到 query/candidate 的季字段。
  * - 集号精确一致：候选 [DanmakuMatch.episodeNumber] 与 query 集号相等。
+ * - 年份一致：候选 [DanmakuMatch.animeYear]（provider 从 `(YYYY)` 解析）与 query 年份相等。
+ *   年份是即时可得的结构化信号（无额外 fetch），可安全入分；相等=1.0、一方未知=0.5、不等=0.0。
  *
  * 不引入「时长接近度」维度：兼容源候选侧无逐集时长字段，加它只会是恒为中性的空权重（违反
  * 「禁止无依据的埋雷逻辑」）。query.duration 字段保留，待将来有候选时长来源时再启用。
+ * 不把「弹幕数量」放进快速分：search 不返回逐集弹幕数，入分需搜索时逐候选 fetch，会重新引入
+ * 手动选集切换卡顿（任务4）。数量改在 UI 层惰性二次排序，见 ADR-0033 §13。
  */
 object DanmakuMatcher {
 
-    private const val TITLE_WEIGHT = 0.5
-    private const val SEASON_WEIGHT = 0.25
-    private const val EPISODE_WEIGHT = 0.25
+    // 权重（ADR-0033 §13）：标题主导定位「哪部番」，季/集定位「哪一季哪一集」，年份辅助区分同名
+    // 不同年（如翻拍/不同制作）。标题完全相同但季/集/年均未知时综合分 = 0.45+0.2*0.5+0.2*0.5+0.15*0.5
+    // = 0.725，仍高于 MATCH_ACCEPT_THRESHOLD(0.5)，不误伤「信息缺失的合理命中」。
+    private const val TITLE_WEIGHT = 0.45
+    private const val SEASON_WEIGHT = 0.2
+    private const val EPISODE_WEIGHT = 0.2
+    private const val YEAR_WEIGHT = 0.15
 
     /**
-     * 对一个候选（番剧 + 集）综合打分 [0,1]。番剧层用标题 + 季号定位「哪部」，集号定位「哪一集」。
+     * 对一个候选（番剧 + 集）综合打分 [0,1]。番剧层用标题 + 季号 + 年份定位「哪部」，集号定位「哪一集」。
      */
     fun scoreMatch(query: DanmakuSearchQuery, match: DanmakuMatch): Double {
         val candidateTitle = match.animeTitle ?: match.title
@@ -42,7 +50,17 @@ object DanmakuMatcher {
             else -> 0.0
         }
 
-        return TITLE_WEIGHT * titleScore + SEASON_WEIGHT * seasonScore + EPISODE_WEIGHT * episodeScore
+        // 年份：query.year 来自播放媒体 series productionYear；match.animeYear 由 provider 从标题 (YYYY) 解析。
+        val yearScore = when {
+            query.year == null || match.animeYear == null -> 0.5
+            query.year == match.animeYear -> 1.0
+            else -> 0.0
+        }
+
+        return TITLE_WEIGHT * titleScore +
+            SEASON_WEIGHT * seasonScore +
+            EPISODE_WEIGHT * episodeScore +
+            YEAR_WEIGHT * yearScore
     }
 
     /**
@@ -91,6 +109,20 @@ object DanmakuMatcher {
         }
         SEASON_WORD_REGEX.find(lower)?.let { m ->
             m.groupValues[1].toIntOrNull()?.let { return it }
+        }
+        return null
+    }
+
+    /**
+     * 从标题的 `(YYYY)` 括号中解析首播年份。animeTitle 常带 `(2025)` 修饰（[normalizeTitle] 会剥离
+     * 括号，此处先于剥离取用）。兼容 ASCII `()` 与全角 `（）`。仅接受 plausible 年份范围，过滤
+     * 非年份的 4 位括号数字（如版本号 `(1024)` / 集 `(0123)`），避免污染 yearScore。无 `(YYYY)` 返回
+     * null（打分取中性分）。public 供其它模块的 provider 调用以统一解析口径。
+     */
+    fun parseYearFromTitle(title: String): Int? {
+        YEAR_REGEX.find(title)?.let { m ->
+            val year = m.groupValues[1].toIntOrNull()
+            if (year != null && year in MIN_PLAUSIBLE_YEAR..MAX_PLAUSIBLE_YEAR) return year
         }
         return null
     }
@@ -151,4 +183,11 @@ object DanmakuMatcher {
         '零' to 0, '一' to 1, '两' to 2, '二' to 2, '三' to 3, '四' to 4,
         '五' to 5, '六' to 6, '七' to 7, '八' to 8, '九' to 9,
     )
+
+    // 年份解析的合理上下界（首播年份 plausible 范围），用于过滤 `(YYYY)` 中非年份的 4 位数字
+    // （如版本号/编号 `(1024)`），避免把非年份当年份污染 yearScore。仅对解析结果做有效性过滤，
+    // 不是内容截断，不影响任何正常成功路径。
+    private const val MIN_PLAUSIBLE_YEAR = 1900
+    private const val MAX_PLAUSIBLE_YEAR = 2100
+    private val YEAR_REGEX = Regex("""[（(](\d{4})[)）]""")
 }

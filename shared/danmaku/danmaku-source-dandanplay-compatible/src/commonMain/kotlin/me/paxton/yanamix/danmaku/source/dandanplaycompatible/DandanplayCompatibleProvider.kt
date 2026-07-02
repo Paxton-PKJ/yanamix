@@ -2,6 +2,7 @@ package me.paxton.yanamix.danmaku.source.dandanplaycompatible
 
 import me.paxton.yanamix.danmaku.api.Danmaku
 import me.paxton.yanamix.danmaku.api.DanmakuMatch
+import me.paxton.yanamix.danmaku.api.DanmakuMatcher
 import me.paxton.yanamix.danmaku.api.DanmakuProvider
 import me.paxton.yanamix.danmaku.api.DanmakuProviderCapabilities
 import me.paxton.yanamix.danmaku.api.DanmakuProviderResult
@@ -60,6 +61,8 @@ internal class DandanplayCompatibleProvider(
                                         ?: extractEpisodeNumber(episode.episodeTitle),
                                     animeType = anime.type.takeIf { it.isNotBlank() },
                                     animeEpisodeCount = episodes.size.takeIf { it > 0 },
+                                    // 兼容源 bangumi DTO 无稳定 year 字段，从 animeTitle 的 (YYYY) 统一解析（ADR-0033 §13）。
+                                    animeYear = DanmakuMatcher.parseYearFromTitle(anime.animeTitle),
                                 )
                             }
                         }

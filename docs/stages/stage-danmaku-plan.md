@@ -397,10 +397,14 @@ shared:danmaku:danmaku-source-dandanplay
 | 2026-06-30 | v1.10 | 实测反馈修复（追加） | ①视频未加载完成弹幕已播放——弹幕时钟改「wantsPlay && FirstFrameRendered」双门控，与视频遮罩同口径；②回退 item 10 `osd-level=3`——该选项导致左上角常驻计时器且使统计层 `osd-msg1` 点击无响应（level 3 内置 status 占 OSD 槽），回退到 mpv 默认 osd-level 1，无计时器且统计按钮恢复。见 ADR-0033 §6/§7 |
 | 2026-07-01 | v1.11 | 第二轮实测反馈修复（追加） | ①统计层 broken escape sequences——mpv `${osd-ass-cc/0/1}` 转义开关单条消息内只能用一次，分组标题各开一对致后续 ASS 标签被当字面渲染；改为开头单次切换+纯文本「■ 」标题；②缓冲时弹幕仍播——弹幕时钟门控加 `&& !buffering`，订阅 BufferingChanged；③新增繁体转简体开关——`TraditionalToSimplified` 逐字映射 + `DanmakuConfig.convertToSimplified` + 面板开关，渲染/几何同口径即时生效。见 ADR-0033 §8 |
 | 2026-07-01 | v1.12 | 第三轮实测反馈修复（追加） | ①统计层「io」状乱码——分组标题用了 `■`(U+25A0) 但 LGPL libmpv 字体无该字形回退乱码，改纯 ASCII `=== X ===` 并加 ASCII-only 单测；②布局过大——按行数推导字号 `statsOverlayFontSize`，整块限 ≤3/4 OSD 画布高（720×0.75），超出自动缩小（8–18px）；③繁简覆盖扩充——补港台变体字（綫→线/牀→床/羣→群/峯→峰/爲→为/衞→卫/裏→里 等，字符级），按用户要求生僻字不纳入；`TABLE` 用 buildMap 跳过无效项。见 ADR-0033 §9 |
+| 2026-07-02 | v1.13 | 年份入分 + 弹幕数量惰性二次排序（中变更）+ 手动搜索面板收缩修复 | 见 ADR-0033 §13。①`DanmakuMatcher` 权重重分配 标题0.45/季0.2/集0.2/年份0.15，新增 yearScore 维度（相等1.0/一方未知0.5/不等0.0）与 `parseYearFromTitle`（从 `(YYYY)` 解析，1900..2100 plausible 过滤非年份 4 位括号数字）；②query 年份经 `PlayerEpisodeContext.seriesYear`（`RealPlaybackUseCase` 透传已 fetch 的 `seriesDetail.productionYear`，无额外请求）注入 `DanmakuSearchQuery.year`（自动+手动搜索两路径）；③候选 `DanmakuMatch.animeYear` 由 dandanplay/compatible 两 provider 经 `parseYearFromTitle` 填入；④弹幕数量不入快速分（search 不返回逐集数，入分需逐候选 fetch 会重引入任务4 切 Tab 卡顿），改 `DanmakuControlPanel` 按源 Tab 内 `compareByDescending(score).thenByDescending(loadedCount)` 惰性二次排序，`remember(active.matches, manualCounts)` 数量回填自动重排，未加载取 `Int.MIN_VALUE` 不干扰 score 主序；⑤修复手动搜索点击后面板收缩——首次搜索 loading 中 results 为空时旧 `when` 两分支均不命中致占位消失、居中弹窗高度从 120dp 塌到 ~0，统一为 `ManualSelectionEmptyState` 等高容器（idle 引导/ loading 转圈）。DanmakuMatcherTest 加 `parseYear_fromBrackets`/`scoreMatch_prefersCorrectYear`/`scoreMatch_yearUnknown_isNeutral`，全量 desktop 编译 + danmaku-api 测试通过 |
 
 ## D4/D6 联调验证项（v1.9 起，待真机确认）
 
 - [ ] 自动匹配「剑来 第二季 第一集」命中第二季而非第一季/电视剧（单测 `scoreMatch_prefersCorrectSeason` 已覆盖逻辑，真机确认端到端）
+- [ ] 同名不同年番剧（如翻拍/不同制作年份）按 series 首播年份命中正确年份候选（单测 `scoreMatch_prefersCorrectYear` 已覆盖逻辑，真机确认 Emby `ProductionYear` → `seriesYear` 透传链路）
+- [ ] 手动选集按源 Tab 内同分候选弹幕多者靠前（数量惰性回填后重排，不卡顿）
+- [ ] 手动搜索点击搜索后面板不收缩（首次搜索 loading 中保持等高占位）
 - [ ] 弹幕按时间均匀进场、不再成批同刻堆叠、同轨不重叠
 - [ ] 弹幕进场即单行（不折多行）、滚出左边缘才消失
 - [ ] 透明度/字号/速度/区域/类型开关/偏移/描边/总开关修改即时生效并作用于已显示弹幕

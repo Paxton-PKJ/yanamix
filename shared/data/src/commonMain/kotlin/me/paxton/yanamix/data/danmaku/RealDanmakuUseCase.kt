@@ -112,7 +112,10 @@ class RealDanmakuUseCase(
             val provider = providers.find { it.id == entry.providerId } ?: continue
             when (val result = provider.search(query, entry.address)) {
                 is DanmakuProviderResult.Success -> {
-                    val scored = result.data.map { it.copy(score = DanmakuMatcher.score(query, it)) }
+                    // 用综合打分（标题相似度 + 季号 + 集号），而非仅标题相似度：仅标题会让同一番剧的
+                    // 每一集都因 animeTitle 相同而得分恒为 100%，无法区分「哪一集更贴近当前播放集」。
+                    // query 的季/集来自当前播放媒体（手动搜索时经 controller 注入），据此让贴合集浮到前面。
+                    val scored = result.data.map { it.copy(score = DanmakuMatcher.scoreMatch(query, it)) }
                         .sortedByDescending { it.score }
                     results.add(
                         DanmakuSourceSearchResult(
@@ -167,6 +170,18 @@ class RealDanmakuUseCase(
             is DanmakuProviderResult.Error -> {
                 DomainResult.Failure(DomainError.ExternalFailure(result.message))
             }
+        }
+    }
+
+    /**
+     * 手动选集列表用：拉取单集弹幕并返回过滤后条数。复用 fetch + applyFilters，与真正播放的弹幕口径一致。
+     */
+    override suspend fun countDanmaku(providerId: String, episodeId: String): DomainResult<Int> {
+        val provider = providers.find { it.id == providerId }
+            ?: return DomainResult.Failure(DomainError.NotFound("Provider '$providerId' not found"))
+        return when (val result = provider.fetch(episodeId)) {
+            is DanmakuProviderResult.Success -> DomainResult.Success(applyFilters(result.data).size)
+            is DanmakuProviderResult.Error -> DomainResult.Failure(DomainError.ExternalFailure(result.message))
         }
     }
 
@@ -266,10 +281,11 @@ class RealDanmakuUseCase(
     }
 
     private companion object {
-        // 自动匹配接受阈值：综合分（标题0.5 + 季0.25 + 集0.25）需达到此值才认为该源命中。
-        // 依据：标题完全相同但季/集未知时综合分 = 0.5 + 0.25*0.5 + 0.25*0.5 = 0.75；标题高度相似
-        // 且季或集确证则更高。取 0.5 可纳入「标题强相似、季集信息缺失」的合理命中，又排除「仅搜到
-        // 无关番剧」（标题相似度低 → 综合分低）的情况。阈值集中此处便于后续按真机表现调整。
+        // 自动匹配接受阈值：综合分（标题0.45 + 季0.2 + 集0.2 + 年份0.15，见 ADR-0033 §13）需达到此值
+        // 才认为该源命中。依据：标题完全相同但季/集/年份均未知时综合分 = 0.45+0.2*0.5+0.2*0.5+0.15*0.5
+        // = 0.725；标题高度相似且季或集确证则更高。取 0.5 可纳入「标题强相似、季集年份信息缺失」的
+        // 合理命中，又排除「仅搜到无关番剧」（标题相似度低 → 综合分低）的情况。阈值集中此处便于后续
+        // 按真机表现调整。
         const val MATCH_ACCEPT_THRESHOLD = 0.5
     }
 }

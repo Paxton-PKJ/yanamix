@@ -3,25 +3,37 @@ package me.paxton.yanamix.feature.player
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.MutableTransitionState
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.updateTransition
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInHorizontally
-import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Remove
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.SearchOff
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
@@ -30,6 +42,7 @@ import androidx.compose.material3.Tab
 import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -38,17 +51,26 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntRect
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Popup
+import androidx.compose.ui.window.PopupPositionProvider
 import androidx.compose.ui.window.PopupProperties
 import me.paxton.yanamix.danmaku.api.DanmakuConfig
+import me.paxton.yanamix.danmaku.api.DanmakuMatch
 import me.paxton.yanamix.ui.foundation.component.YanamixButton
 import me.paxton.yanamix.ui.foundation.component.YanamixIconButton
 import me.paxton.yanamix.ui.foundation.component.YanamixListItem
 import me.paxton.yanamix.ui.foundation.component.YanamixSwitchRow
 import me.paxton.yanamix.ui.foundation.component.YanamixTextButton
 import me.paxton.yanamix.ui.foundation.component.YanamixTextField
+import me.paxton.yanamix.ui.foundation.component.YanamixTonalButton
 import me.paxton.yanamix.ui.foundation.i18n.localizedAppText
+import me.paxton.yanamix.videoplayer.ui.LocalOverlayViewportSize
 import me.paxton.yanamix.videoplayer.ui.LocalPanelExpandTarget
 import kotlinx.coroutines.delay
 
@@ -71,24 +93,32 @@ internal fun DanmakuControlPanel(
     onRematch: () -> Unit,
     onManualSearch: (String) -> Unit,
     onManualSelect: (ManualSelectItem) -> Unit,
+    onLoadCounts: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     var showManualDialog by remember { mutableStateOf(false) }
+
+    // 打开手动选集弹窗时收起弹幕设置面板：把面板展开目标强制翻转为 false，让各分组卡片播放
+    // 「向右滑出」的收起动画（复用 StaggeredPanelItem 的错峰弹性）。弹窗关闭后恢复真实展开目标，
+    // 卡片再滑回来。注意：宿主 Popup 仍保持挂载（弹幕菜单按钮仍是展开态），故弹窗作为兄弟节点不被卸载。
+    val panelExpandTarget = LocalPanelExpandTarget.current
+    val cardsExpandTarget = panelExpandTarget && !showManualDialog
 
     // 不在此处加 verticalScroll：本面板渲染在 PlayerOverlayDropdownMenu 的 Popup 内，该 Popup 的
     // Column 已带 verticalScroll。双层 verticalScroll 嵌套会让内层在无限高度约束下测量而崩溃。
     // 宽度用 widthIn 而非 fillMaxWidth，避免与 Popup 的 IntrinsicSize.Max 宽度交互坍缩。
     // 卡片之间用 spacedBy 留出间隙，透出下方视频，形成"悬浮分组"观感。
-    Column(
-        modifier = modifier
-            .widthIn(min = 280.dp, max = 360.dp)
-            .padding(12.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
+    CompositionLocalProvider(LocalPanelExpandTarget provides cardsExpandTarget) {
+        Column(
+            modifier = modifier
+                .widthIn(min = 280.dp, max = 360.dp)
+                .padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
         // 面板标题：作为独立的动画面板项（index 0），与分组卡片共用同一套横向弹性错峰动画，
         // 但不套卡片/背景——纯文本浮在分组卡片上方（overlay 视频之上）。白色保证视频背景上可读。
         // 字号用 headlineLarge（24sp），明显大于分组卡片标题与内部正文，作为面板总标题。
-        // fillMaxWidth 关键：slideInHorizontally 的位移量 = 被动画元素自身宽度，卡片是满宽所以
+        // fillMaxWidth 关键：StaggeredPanelItem 的横向位移量 = 被动画元素自身宽度，卡片是满宽所以
         // 滑入行程长（有弹出感）；标题若只按文本窄宽度滑入，行程极短会退化成"闪现/淡入"。
         // 让标题占满面板宽度，滑入行程与卡片一致，才有相同的横向弹出感。
         StaggeredPanelItem(index = 0) {
@@ -100,12 +130,8 @@ internal fun DanmakuControlPanel(
             )
         }
 
-        // 命中信息 + 弹幕总开关（第一张卡）
+        // 弹幕总开关（第一张卡）
         GroupCard(index = 1) {
-            CurrentMatchRow(
-                sourceName = state.currentSourceName,
-                animeTitle = state.currentAnimeTitle,
-            )
             YanamixSwitchRow(
                 title = localizedAppText(simplifiedChinese = "弹幕", english = "Danmaku"),
                 summary = localizedAppText(
@@ -117,8 +143,33 @@ internal fun DanmakuControlPanel(
             )
         }
 
+        // 匹配：当前弹幕命中状态条 + 重新匹配/手动选集（紧随开关下方，item 2 手动选集触发弹窗）
+        GroupCard(index = 2, title = localizedAppText(simplifiedChinese = "匹配", english = "Match")) {
+            CurrentMatchStatus(
+                sourceName = state.currentSourceName,
+                animeTitle = state.currentAnimeTitle,
+                danmakuCount = state.currentDanmakuCount,
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                // 主操作用实心主色（重新匹配），次操作用淡色调（手动选择），拉开视觉层级，不再两个同色按钮平铺。
+                YanamixButton(
+                    text = localizedAppText(simplifiedChinese = "重新匹配", english = "Re-match"),
+                    onClick = onRematch,
+                    modifier = Modifier.weight(1f),
+                )
+                YanamixTonalButton(
+                    text = localizedAppText(simplifiedChinese = "手动选择", english = "Pick manually"),
+                    onClick = { showManualDialog = true },
+                    modifier = Modifier.weight(1f),
+                )
+            }
+        }
+
         // 显示（渲染参数条形设置）
-        GroupCard(index = 2, title = localizedAppText(simplifiedChinese = "显示", english = "Display")) {
+        GroupCard(index = 3, title = localizedAppText(simplifiedChinese = "显示", english = "Display")) {
             SliderRow(
                 label = localizedAppText(simplifiedChinese = "透明度", english = "Opacity"),
                 value = state.config.opacity,
@@ -162,7 +213,7 @@ internal fun DanmakuControlPanel(
         }
 
         // 类型开关
-        GroupCard(index = 3, title = localizedAppText(simplifiedChinese = "类型", english = "Types")) {
+        GroupCard(index = 4, title = localizedAppText(simplifiedChinese = "类型", english = "Types")) {
             YanamixSwitchRow(
                 title = localizedAppText(simplifiedChinese = "滚动弹幕", english = "Rolling"),
                 checked = state.config.allowRolling,
@@ -190,42 +241,26 @@ internal fun DanmakuControlPanel(
             )
         }
 
-        // 时间轴偏移（秒）：滑块粗调 + 按钮微调（item 4）
-        GroupCard(index = 4, title = localizedAppText(simplifiedChinese = "时间轴", english = "Timing")) {
+        // 时间轴偏移（秒）：滑块粗调 + 按钮微调（item 5，末位卡）
+        GroupCard(index = 5, title = localizedAppText(simplifiedChinese = "时间轴", english = "Timing")) {
             OffsetRow(
                 offsetMs = state.config.globalOffsetMs,
                 onOffsetChange = { onConfigChange(state.config.copy(globalOffsetMs = it)) },
             )
         }
-
-        // 重新匹配 / 手动选集：并排动作按钮（item 5 手动选集触发弹窗）
-        GroupCard(index = 5, title = localizedAppText(simplifiedChinese = "匹配", english = "Match")) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                YanamixButton(
-                    text = localizedAppText(simplifiedChinese = "重新匹配", english = "Re-match"),
-                    onClick = onRematch,
-                    modifier = Modifier.weight(1f),
-                )
-                YanamixButton(
-                    text = localizedAppText(simplifiedChinese = "手动选择", english = "Pick manually"),
-                    onClick = { showManualDialog = true },
-                    modifier = Modifier.weight(1f),
-                )
-            }
         }
     }
 
-    if (showManualDialog) {
-        ManualSelectionDialog(
-            state = state,
-            onManualSearch = onManualSearch,
-            onManualSelect = onManualSelect,
-            onDismiss = { showManualDialog = false },
-        )
-    }
+    // 手动选集弹窗：作为面板兄弟节点（不在收起动画的 Column 内），从播放器中央弹出、半透明、带进出动画。
+    // 传 visible 而非用 if 包裹，让弹窗内部用 MutableTransitionState 保活到退场动画结束再卸载。
+    ManualSelectionDialog(
+        visible = showManualDialog,
+        state = state,
+        onManualSearch = onManualSearch,
+        onManualSelect = onManualSelect,
+        onLoadCounts = onLoadCounts,
+        onDismiss = { showManualDialog = false },
+    )
 }
 
 /**
@@ -272,7 +307,13 @@ private fun GroupCard(
  * 进出动画：横向弹性弹入/弹出（从右侧滑入、向右侧滑出，spring 阻尼带一点回弹波浪感）。
  * 面板展开目标经 [LocalPanelExpandTarget] 下发；各项按 [index] 错峰，且**进出顺序相反**——
  * 弹入自上而下（index 小的先出现），弹出自下而上（index 大的先收回）。错峰由延迟翻转项的
- * 可见状态实现（非 spec delay），弹性由 spring 提供。
+ * 目标状态实现（非 spec delay），弹性由 spring 提供。
+ *
+ * 关键：动画只作用于 **绘制层**（graphicsLayer 的 translationX + alpha），不改变布局尺寸。
+ * 各项从第一帧起就占据完整布局高度，故整块面板高度自打开就是最终高度、不逐项增高。
+ * 这样承载面板的底部锚定 Popup 不会因为面板"逐条长高"而不断上移，消除了标题先在中间闪现、
+ * 再被后续卡片顶上去的抖动。（旧实现用 AnimatedVisibility 会让未入场项占 0 高度，导致面板增高、
+ * Popup 重定位。）
  */
 @Composable
 private fun StaggeredPanelItem(
@@ -280,9 +321,9 @@ private fun StaggeredPanelItem(
     content: @Composable () -> Unit,
 ) {
     val expandTarget = LocalPanelExpandTarget.current
-    val itemVisible = remember { MutableTransitionState(false) }
+    var itemTarget by remember { mutableStateOf(false) }
 
-    // 面板目标变化时，按方向相反的错峰延迟后翻转本项可见状态：
+    // 面板目标变化时，按方向相反的错峰延迟后翻转本项目标状态：
     // 展开 → 延迟 index × step（自上而下）；收起 → 延迟 (末位 - index) × step（自下而上）。
     LaunchedEffect(expandTarget) {
         val staggerDelay = if (expandTarget) {
@@ -291,49 +332,101 @@ private fun StaggeredPanelItem(
             (GROUP_CARD_COUNT - 1 - index).toLong() * GROUP_ANIM_STAGGER_MS
         }
         delay(staggerDelay)
-        itemVisible.targetState = expandTarget
+        itemTarget = expandTarget
     }
 
-    AnimatedVisibility(
-        visibleState = itemVisible,
-        // 横向：从右侧弹入、向右侧弹出，spring 中低刚度 + 轻回弹阻尼 → 波浪弹性。
-        enter = slideInHorizontally(
-            animationSpec = spring(
-                dampingRatio = Spring.DampingRatioMediumBouncy,
-                stiffness = Spring.StiffnessLow,
-            ),
-        ) { fullWidth -> fullWidth } + fadeIn(tween(GROUP_ANIM_MS)),
-        exit = slideOutHorizontally(
-            animationSpec = spring(
-                dampingRatio = Spring.DampingRatioLowBouncy,
-                stiffness = Spring.StiffnessMedium,
-            ),
-        ) { fullWidth -> fullWidth } + fadeOut(tween(GROUP_ANIM_MS)),
+    val transition = updateTransition(itemTarget, label = "staggerItem")
+    // 横向位移比例：0=归位，1=完全偏移到右侧外。入场用 spring 弹性回弹，出场用较快的 tween。
+    val offsetFraction by transition.animateFloat(
+        label = "offsetFraction",
+        transitionSpec = {
+            if (targetState) {
+                spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessLow)
+            } else {
+                tween(GROUP_ANIM_MS)
+            }
+        },
+    ) { visible -> if (visible) 0f else 1f }
+    val itemAlpha by transition.animateFloat(
+        label = "itemAlpha",
+        transitionSpec = { tween(GROUP_ANIM_MS) },
+    ) { visible -> if (visible) 1f else 0f }
+
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .graphicsLayer {
+                // translationX 用自身宽度换算：offsetFraction=1 时整体移出到右侧一个身位，与旧的
+                // slideInHorizontally{ fullWidth } 观感一致，但不参与布局测量（仅绘制平移）。
+                translationX = size.width * offsetFraction
+                alpha = itemAlpha
+            },
     ) {
         content()
     }
 }
 
+/**
+ * 当前弹幕命中状态条：一枚淡色调圆角小面板，左侧状态图标 + 右侧命中信息。
+ * 已匹配 → 主色勾选图标 + 「源 · 番名」两行（源为强调色标签，番名为正文）；
+ * 未匹配 → 中性搜索图标 + 单行「未匹配」提示。相比原来的裸标题+纯文本，加了容器与状态色，
+ * 让命中信息在匹配卡内自成一块、层级清晰。
+ */
 @Composable
-private fun CurrentMatchRow(sourceName: String?, animeTitle: String?) {
-    Column(modifier = Modifier.fillMaxWidth()) {
-        Text(
-            text = localizedAppText(simplifiedChinese = "当前弹幕", english = "Current danmaku"),
-            style = MaterialTheme.typography.labelMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-        val text = if (sourceName != null) {
-            buildString {
-                append(sourceName)
-                if (!animeTitle.isNullOrBlank()) {
-                    append(" · ")
-                    append(animeTitle)
+private fun CurrentMatchStatus(sourceName: String?, animeTitle: String?, danmakuCount: Int?) {
+    val matched = sourceName != null
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = MaterialTheme.shapes.medium,
+        color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = MATCH_STATUS_ALPHA),
+        contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Icon(
+                imageVector = if (matched) Icons.Filled.CheckCircle else Icons.Filled.SearchOff,
+                contentDescription = null,
+                tint = if (matched) {
+                    MaterialTheme.colorScheme.primary
+                } else {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                },
+                modifier = Modifier.size(20.dp),
+            )
+            if (matched) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = sourceName!!,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                    if (!animeTitle.isNullOrBlank()) {
+                        Text(text = animeTitle, style = MaterialTheme.typography.bodyMedium)
+                    }
+                    // 当前已注入渲染层的弹幕条数，让用户确认「这一集加载了多少弹幕」。
+                    if (danmakuCount != null) {
+                        Text(
+                            text = localizedAppText(
+                                simplifiedChinese = "$danmakuCount 条弹幕",
+                                english = "$danmakuCount danmaku",
+                            ),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
                 }
+            } else {
+                Text(
+                    text = localizedAppText(simplifiedChinese = "未匹配弹幕", english = "No danmaku matched"),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.weight(1f),
+                )
             }
-        } else {
-            localizedAppText(simplifiedChinese = "未匹配", english = "Not matched")
         }
-        Text(text = text, style = MaterialTheme.typography.bodyMedium)
     }
 }
 
@@ -445,53 +538,116 @@ private fun OffsetRow(
 
 @Composable
 private fun ManualSelectionDialog(
+    visible: Boolean,
     state: DanmakuPanelState,
     onManualSearch: (String) -> Unit,
     onManualSelect: (ManualSelectItem) -> Unit,
+    onLoadCounts: (String) -> Unit,
     onDismiss: () -> Unit,
 ) {
+    // 保活：visible 变 false 后先播退场动画再卸载 Popup（targetState 与 currentState 都为 false 才返回）。
+    val transitionState = remember { MutableTransitionState(false) }
+    transitionState.targetState = visible
+    if (!transitionState.targetState && !transitionState.currentState) return
+
+    // 居中定位：优先按 overlay 实测视口居中（桌面 overlay HWND 可能大于真实视口，直接窗口居中会偏）。
+    val viewportSize = LocalOverlayViewportSize.current
+    val positionProvider = remember(viewportSize) { CenterInViewportPositionProvider(viewportSize) }
+
     // 用 Popup（focusable）实现 overlay 内模态弹窗，不用平台 Dialog：桌面端 overlay 是独立透明 HWND，
     // 平台 Dialog 会另开窗口逃逸 overlay airspace；Popup 留在 overlay 窗口内（与现有菜单一致）。
     Popup(
+        popupPositionProvider = positionProvider,
         onDismissRequest = onDismiss,
         properties = PopupProperties(focusable = true),
     ) {
-        Surface(
-            modifier = Modifier
-                .widthIn(min = 320.dp, max = 480.dp)
-                .padding(24.dp),
-            shape = MaterialTheme.shapes.large,
-            color = MaterialTheme.colorScheme.surface,
-            tonalElevation = 6.dp,
-            shadowElevation = 8.dp,
+        // 弹窗从中心缩放 + 淡入弹出，退场反向；spring 轻回弹，与面板卡片弹性观感一致。
+        AnimatedVisibility(
+            visibleState = transitionState,
+            enter = fadeIn(tween(DIALOG_ANIM_MS)) + scaleIn(
+                initialScale = 0.88f,
+                animationSpec = spring(
+                    dampingRatio = Spring.DampingRatioLowBouncy,
+                    stiffness = Spring.StiffnessMedium,
+                ),
+            ),
+            exit = fadeOut(tween(DIALOG_ANIM_MS)) + scaleOut(
+                targetScale = 0.9f,
+                animationSpec = tween(DIALOG_ANIM_MS),
+            ),
         ) {
-            Column(
+            Surface(
                 modifier = Modifier
-                    .verticalScroll(rememberScrollState())
-                    .padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
+                    .widthIn(min = 340.dp, max = 500.dp)
+                    .padding(24.dp),
+                shape = MaterialTheme.shapes.extraLarge,
+                // 半透明：让下方视频/播放画面隐约透出，与面板分组卡片的悬浮半透观感统一。
+                color = MaterialTheme.colorScheme.surface.copy(alpha = DIALOG_SURFACE_ALPHA),
+                tonalElevation = 6.dp,
+                shadowElevation = 12.dp,
             ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
+                Column(
+                    modifier = Modifier
+                        .verticalScroll(rememberScrollState())
+                        .padding(20.dp),
+                    verticalArrangement = Arrangement.spacedBy(14.dp),
                 ) {
-                    Text(
-                        text = localizedAppText(simplifiedChinese = "手动选择弹幕", english = "Pick danmaku manually"),
-                        style = MaterialTheme.typography.titleMedium,
-                    )
-                    YanamixButton(
-                        text = localizedAppText(simplifiedChinese = "关闭", english = "Close"),
-                        onClick = onDismiss,
+                    // 头部：标题+副标题在左，关闭走轻量图标按钮（不再用实心按钮抢主操作「搜索」的视觉层级）。
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = localizedAppText(simplifiedChinese = "手动选择弹幕", english = "Pick danmaku manually"),
+                                style = MaterialTheme.typography.titleLarge,
+                            )
+                            Text(
+                                text = localizedAppText(
+                                    simplifiedChinese = "搜索番名，从各弹幕源结果中选择正确的一集",
+                                    english = "Search by title, then pick the right episode from each source",
+                                ),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        YanamixIconButton(
+                            onClick = onDismiss,
+                            contentDescription = localizedAppText(simplifiedChinese = "关闭", english = "Close"),
+                            icon = { Icon(imageVector = Icons.Filled.Close, contentDescription = null) },
+                        )
+                    }
+                    ManualSelectionSection(
+                        state = state,
+                        onManualSearch = onManualSearch,
+                        onManualSelect = onManualSelect,
+                        onLoadCounts = onLoadCounts,
                     )
                 }
-                ManualSelectionSection(
-                    state = state,
-                    onManualSearch = onManualSearch,
-                    onManualSelect = onManualSelect,
-                )
             }
         }
+    }
+}
+
+/**
+ * 让弹窗在 overlay 实测视口内居中的定位器。桌面端 overlay HWND 可能大于真实可见视口，
+ * 直接用 windowSize 居中会把弹窗推到被裁剪的预分配画布里；故优先用下发的 [viewportSize] 居中，
+ * 取不到（Zero）时回退窗口居中。
+ */
+private class CenterInViewportPositionProvider(
+    private val viewportSize: IntSize,
+) : PopupPositionProvider {
+    override fun calculatePosition(
+        anchorBounds: IntRect,
+        windowSize: IntSize,
+        layoutDirection: LayoutDirection,
+        popupContentSize: IntSize,
+    ): IntOffset {
+        val boundsSize = viewportSize.takeIf { it.width > 0 && it.height > 0 } ?: windowSize
+        val x = (boundsSize.width - popupContentSize.width) / 2
+        val y = (boundsSize.height - popupContentSize.height) / 2
+        return IntOffset(x, y)
     }
 }
 
@@ -500,8 +656,13 @@ private fun ManualSelectionSection(
     state: DanmakuPanelState,
     onManualSearch: (String) -> Unit,
     onManualSelect: (ManualSelectItem) -> Unit,
+    onLoadCounts: (String) -> Unit,
 ) {
-    var searchInput by remember { mutableStateOf(state.manualSearchQuery) }
+    // 初始填充：用户已提交过检索词则沿用；否则用当前媒体的建议番名（suggestedSearchTitle）预填，
+    // 省去手动输入。ManualSelectionSection 仅在弹窗可见时进入组合，故此 remember 每次打开都会重跑。
+    var searchInput by remember {
+        mutableStateOf(state.manualSearchQuery.ifBlank { state.suggestedSearchTitle })
+    }
 
     Row(
         modifier = Modifier.fillMaxWidth(),
@@ -514,89 +675,267 @@ private fun ManualSelectionSection(
             label = localizedAppText(simplifiedChinese = "搜索番名", english = "Search anime"),
             modifier = Modifier.weight(1f),
         )
-        YanamixButton(
-            text = localizedAppText(simplifiedChinese = "搜索", english = "Search"),
+        // 搜索按钮用实心图标按钮（放大镜）：比文字按钮省横向空间，给输入框让宽。加载时按钮内转圈+禁用，
+        // 无需在下方再放独立 spinner。
+        val searchEnabled = searchInput.isNotBlank() && !state.manualSearchLoading
+        FilledIconButton(
             onClick = { onManualSearch(searchInput.trim()) },
-            enabled = searchInput.isNotBlank() && !state.manualSearchLoading,
-            loading = state.manualSearchLoading,
-        )
-    }
-
-    if (state.manualSearchLoading) {
-        CircularProgressIndicator(
-            modifier = Modifier.padding(8.dp),
-            strokeWidth = 2.dp,
-        )
+            enabled = searchEnabled,
+        ) {
+            if (state.manualSearchLoading) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(20.dp),
+                    strokeWidth = 2.dp,
+                    color = MaterialTheme.colorScheme.onPrimary,
+                )
+            } else {
+                Icon(
+                    imageVector = Icons.Filled.Search,
+                    contentDescription = localizedAppText(simplifiedChinese = "搜索", english = "Search"),
+                )
+            }
+        }
     }
 
     // 按源分 Tab 展示搜索结果（ADR-0032）。每个 DanmakuSourceSearchResult 一个 Tab。
     val results = state.manualSearchResults
-    if (results.isNotEmpty()) {
-        var selectedTab by remember(results) { mutableStateOf(0) }
-        val tabCount = results.size
-        val safeIndex = selectedTab.coerceIn(0, tabCount - 1)
-        TabRow(selectedTabIndex = safeIndex) {
-            results.forEachIndexed { index, sourceResult ->
-                Tab(
-                    selected = safeIndex == index,
-                    onClick = { selectedTab = index },
-                    text = { Text(sourceResult.sourceName, maxLines = 1) },
-                )
-            }
+    when {
+        // 空态（含首次搜索加载中）：统一为一个与占位等高的稳定容器。旧条件 `isEmpty && !loading`
+        // 在「首次点击搜索、results 仍空但 loading=true」时两分支均不命中 → 占位消失 → 居中弹窗
+        // 高度从 120dp 塌到 ~0、等结果来了再撑开，视觉「收缩」。此处始终渲染等高容器，按 loading
+        // 切换「引导提示」/「搜索中转圈」，保持高度不塌，消除点击搜索后的面板收缩。
+        results.isEmpty() -> {
+            ManualSelectionEmptyState(loading = state.manualSearchLoading)
         }
-        val active = results[safeIndex]
-        Column(modifier = Modifier.fillMaxWidth()) {
-            val activeError = active.error
-            if (activeError != null) {
-                Text(
-                    text = activeError,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.error,
-                    modifier = Modifier.padding(8.dp),
-                )
-            } else if (active.matches.isEmpty()) {
-                Text(
-                    text = localizedAppText(simplifiedChinese = "无结果", english = "No results"),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(8.dp),
-                )
-            } else {
-                active.matches.forEach { match ->
-                    YanamixListItem(
-                        title = match.title,
-                        subtitle = localizedAppText(
-                            simplifiedChinese = "匹配度: ${"%.0f".format(match.score * 100)}%",
-                            english = "Score: ${"%.0f".format(match.score * 100)}%",
-                        ),
-                        onClick = {
-                            if (!state.manualFetchLoading) {
-                                onManualSelect(
-                                    ManualSelectItem(
-                                        providerId = match.providerId,
-                                        episodeId = match.episodeId,
-                                        title = match.title,
-                                    )
-                                )
-                            }
-                        },
-                        trailingContent = {
-                            if (state.manualFetchLoading) {
-                                CircularProgressIndicator(strokeWidth = 2.dp, modifier = Modifier.padding(4.dp))
-                            }
+        results.isNotEmpty() -> {
+            var selectedTab by remember(results) { mutableStateOf(0) }
+            val tabCount = results.size
+            val safeIndex = selectedTab.coerceIn(0, tabCount - 1)
+            TabRow(selectedTabIndex = safeIndex) {
+                results.forEachIndexed { index, sourceResult ->
+                    Tab(
+                        selected = safeIndex == index,
+                        onClick = { selectedTab = index },
+                        text = {
+                            // Tab 标签带命中条数，先让用户看出哪个源有结果再点进去。
+                            val count = sourceResult.matches.size
+                            Text(
+                                text = if (count > 0) "${sourceResult.sourceName} ($count)" else sourceResult.sourceName,
+                                maxLines = 1,
+                            )
                         },
                     )
+                }
+            }
+            val active = results[safeIndex]
+            // 切到某源 Tab 时才拉取该源各条目的弹幕数量（search/bangumi 不返回逐集数，须逐集 fetch）。
+            // keyed on providerId：切回已加载过的 Tab 不重复请求（onLoadCounts 内部跳过已有状态条目）。
+            LaunchedEffect(active.providerId) {
+                if (active.matches.isNotEmpty()) {
+                    onLoadCounts(active.providerId)
+                }
+            }
+            // 结果区限高并独立滚动，避免某个源结果过多把整个弹窗撑得很长。用 LazyColumn 仅组合可见行，
+            // 切 Tab 时不再一次性组合全部结果行（消除条目多时的切换卡顿）。
+            val activeError = active.error
+            when {
+                activeError != null -> ManualSelectionHint(text = activeError, isError = true)
+                active.matches.isEmpty() -> ManualSelectionHint(
+                    text = localizedAppText(simplifiedChinese = "该源无匹配结果", english = "No results from this source"),
+                    isError = false,
+                )
+                else -> {
+                    // 惰性二次排序（ADR-0033 §13）：候选已按 score 降序到达，再以「弹幕数量」做次级排序——
+                    // 同分档内弹幕多的靠前；数量未加载（Loading/Failed/未触达）取最小值，不干扰 score 主序。
+                    // 数量本就只在用户切到该 Tab 后才逐集 fetch，故不在搜索瞬间引入额外请求或卡顿。
+                    // key 含 manualCounts：数量回填后自动重排（manualCounts 每次更新都换新 Map 引用）。
+                    val ranked = remember(active.matches, state.manualCounts) {
+                        active.matches.sortedWith(
+                            compareByDescending<DanmakuMatch> { it.score }
+                                .thenByDescending {
+                                    (state.manualCounts[
+                                        DanmakuPanelState.countKey(it.providerId, it.episodeId)
+                                    ] as? DanmakuCountState.Loaded)?.count ?: Int.MIN_VALUE
+                                },
+                        )
+                    }
+                    LazyColumn(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 320.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        items(ranked, key = { it.providerId + "::" + it.episodeId }) { match ->
+                            MatchResultRow(
+                                title = match.title,
+                                score = match.score,
+                                countState = state.manualCounts[
+                                    DanmakuPanelState.countKey(match.providerId, match.episodeId)
+                                ],
+                                enabled = !state.manualFetchLoading,
+                                onClick = {
+                                    if (!state.manualFetchLoading) {
+                                        onManualSelect(
+                                            ManualSelectItem(
+                                                providerId = match.providerId,
+                                                episodeId = match.episodeId,
+                                                title = match.title,
+                                            )
+                                        )
+                                    }
+                                },
+                            )
+                        }
+                    }
                 }
             }
         }
     }
 
+    // 选集后拉取弹幕的进行态：state 只有全局 manualFetchLoading（不含具体是哪一条），故用一个
+    // 全局加载条统一反馈，而非在每一行都画 spinner（会误导成"每条都在加载"）。拉取中结果行禁用。
+    if (state.manualFetchLoading) {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            CircularProgressIndicator(strokeWidth = 2.dp, modifier = Modifier.size(16.dp))
+            Text(
+                text = localizedAppText(simplifiedChinese = "正在加载弹幕…", english = "Loading danmaku…"),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+    }
+
     state.manualFetchError?.let { error ->
-        Text(
-            text = error,
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.error,
+        ManualSelectionHint(text = error, isError = true)
+    }
+}
+
+/**
+ * 单条搜索结果行：左侧标题 + 弹幕数量小徽标 + 匹配度百分比小徽标，整行可点选。
+ * 弹幕数量按 [countState] 显示加载中/数量/失败；匹配度做成圆角小徽标便于扫读。
+ */
+@Composable
+private fun MatchResultRow(
+    title: String,
+    score: Double,
+    countState: DanmakuCountState?,
+    enabled: Boolean,
+    onClick: () -> Unit,
+) {
+    YanamixListItem(
+        title = title,
+        enabled = enabled,
+        onClick = onClick,
+        trailingContent = {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                DanmakuCountBadge(countState)
+                Surface(
+                    shape = MaterialTheme.shapes.small,
+                    color = MaterialTheme.colorScheme.primaryContainer,
+                    contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                ) {
+                    Text(
+                        text = "${"%.0f".format(score * 100)}%",
+                        style = MaterialTheme.typography.labelMedium,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                    )
+                }
+            }
+        },
+    )
+}
+
+/** 弹幕数量徽标：加载中转圈、成功显示「N 条」、失败显示「—」。数量为空（未触发加载）时不显示。 */
+@Composable
+private fun DanmakuCountBadge(countState: DanmakuCountState?) {
+    when (countState) {
+        null -> {}
+        DanmakuCountState.Loading -> CircularProgressIndicator(
+            strokeWidth = 2.dp,
+            modifier = Modifier.size(14.dp),
         )
+        is DanmakuCountState.Loaded -> Surface(
+            shape = MaterialTheme.shapes.small,
+            color = MaterialTheme.colorScheme.secondaryContainer,
+            contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+        ) {
+            Text(
+                text = localizedAppText(
+                    simplifiedChinese = "${countState.count} 条",
+                    english = "${countState.count}",
+                ),
+                style = MaterialTheme.typography.labelMedium,
+                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+            )
+        }
+        DanmakuCountState.Failed -> Text(
+            text = "—",
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+}
+
+/** 结果区提示行（错误/空结果）：统一样式，错误用 error 色、空态用中性色。 */
+@Composable
+private fun ManualSelectionHint(text: String, isError: Boolean) {
+    Text(
+        text = text,
+        style = MaterialTheme.typography.bodySmall,
+        color = if (isError) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = Modifier.padding(vertical = 8.dp),
+    )
+}
+
+/** 空态（未搜索 / 首次搜索加载中）：居中图标或转圈 + 提示。保持与结果区可比的稳定 min 高度，
+ *  让弹窗在「空态 → 结果」之间只 grow 不 shrink，避免点击搜索后面板收缩。 */
+@Composable
+private fun ManualSelectionEmptyState(loading: Boolean) {
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 120.dp)
+            .padding(vertical = 16.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            if (loading) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(32.dp),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Text(
+                    text = localizedAppText(simplifiedChinese = "正在搜索…", english = "Searching…"),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            } else {
+                Icon(
+                    imageVector = Icons.Filled.SearchOff,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(32.dp),
+                )
+                Text(
+                    text = localizedAppText(
+                        simplifiedChinese = "输入番名开始搜索",
+                        english = "Enter a title to start searching",
+                    ),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
     }
 }
 
@@ -607,6 +946,17 @@ private const val OFFSET_MAX_MS = 10_000L
 // 分组卡片底色透明度。低于全不透明，让下方视频从卡片区域隐约透出，形成悬浮观感；
 // 又不过低以保证滑块/文字可读。取 0.72 为可读性与透视感的折中。
 private const val GROUP_CARD_ALPHA = 0.72f
+
+// 匹配卡内「当前命中状态条」的淡色调容器透明度。卡片本身已半透，状态条再叠一层淡 secondaryContainer
+// 需低透明度以免整体过实；取 0.6 让状态块与卡面有轻微区分又不喧宾夺主。
+private const val MATCH_STATUS_ALPHA = 0.6f
+
+// 手动选集弹窗底色透明度：让下方播放画面隐约透出，与面板分组卡片的悬浮半透观感统一。
+// 取 0.9 高于分组卡片（弹窗承载搜索/结果列表，需更高可读性），仍略透以保持"浮在视频上"的一致质感。
+private const val DIALOG_SURFACE_ALPHA = 0.9f
+
+// 手动选集弹窗进出动画时长（毫秒）：淡入淡出与缩放退场的 tween 时长。缩放弹入由 spring 提供弹性。
+private const val DIALOG_ANIM_MS = 180
 
 // 分组卡片进出动画：淡入淡出时长与错峰步进（毫秒）。横向位移由 spring 弹性驱动（无固定时长），
 // 淡入淡出用 tween 平滑透明度；错峰步进决定各卡逐个弹入/弹出的间隔。

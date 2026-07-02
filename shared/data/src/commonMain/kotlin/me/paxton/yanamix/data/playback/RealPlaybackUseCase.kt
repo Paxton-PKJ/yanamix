@@ -172,6 +172,9 @@ class RealPlaybackUseCase(
             currentIndex = currentIndex,
             // Series name (e.g. "剑来 第二季") for danmaku auto-match; distinct from the episode title.
             seriesTitle = seriesDetail.title,
+            // Series 首播年份（Emby ProductionYear，seriesDetail 已在上方 fetch，无额外请求）供弹幕
+            // 匹配「年份」打分维度使用（ADR-0033 §13）。null=未知，打分取中性分。
+            seriesYear = seriesDetail.productionYear,
         )
     }
 

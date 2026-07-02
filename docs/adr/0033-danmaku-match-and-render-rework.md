@@ -146,18 +146,52 @@
     打日志可观测，频繁出现即提示上调上限。
 - 未改渲染语义（几何/裁剪/描边/透明度均不变），纯性能优化。
 
+### 13. 年份入分 + 弹幕数量惰性二次排序（第七轮：用户要求将「年份」「弹幕数量」纳入评分，追加）
+
+- **诉求**：自动/手动匹配仅靠 标题+季+集 定位「哪部番哪一集」，对「同名不同年」（翻拍/不同制作年份）
+  与「同分但弹幕多寡」无区分能力，用户希望把年份与弹幕数量也作为评分因子。
+- **年份——入快速分（即时可得，安全）**：
+  - query 侧年份来自播放媒体 series 的 `productionYear`：`RealPlaybackUseCase.resolveEpisodeContext`
+    在已 fetch 的 `seriesDetail` 上透传 `seriesYear` → `PlayerEpisodeContext.seriesYear` →
+    `PlayerDanmakuEffect` 构造 `DanmakuSearchQuery(year=...)`（自动 + 手动搜索两条路径均注入）。
+    **无额外网络请求**（seriesDetail 本就是 episode 导航所需、已被 fetch）。
+  - 候选侧年份由各 provider 从 `animeTitle` 的 `(YYYY)` 括号经 `DanmakuMatcher.parseYearFromTitle`
+    统一解析填入 `DanmakuMatch.animeYear`（官方/兼容源 DTO 均无稳定 year 字段，从标题取用是唯一即时口径）。
+  - `scoreMatch` 新增 yearScore 维度：相等=1.0、一方未知=0.5（中性，不奖不罚）、不等=0.0。权重重分配为
+    **标题 0.45 / 季 0.2 / 集 0.2 / 年份 0.15**（标题仍主导定位「哪部番」，季/集定位「哪一季哪一集」，
+    年份辅助区分同名不同年）。标题完全相同但季/集/年均未知时综合分 = 0.45+0.2·0.5+0.2·0.5+0.15·0.5
+    = 0.725，仍高于 `MATCH_ACCEPT_THRESHOLD(0.5)`，不误伤「信息缺失的合理命中」。
+- **弹幕数量——不入快速分，改 UI 层惰性二次排序**：
+  - **为何不入分**：search/bangumi 不返回逐集弹幕数，数量只能在「对单集额外 fetch」后得到。若把数量放进
+    `scoreMatch`，则搜索瞬间需对每个候选逐条 fetch 才能打分 → 重新引入任务4 已消除的「手动选集切换卡顿」
+    （违反「不得为打分而退回同步阻塞」）。故数量不进快速分。
+  - **改为惰性二次排序**：`DanmakuControlPanel` 在某源 Tab 的结果列表 `else` 分支，对已按 score 降序到达的
+    `active.matches` 再以「弹幕数量」做次级排序——`compareByDescending(score).thenByDescending(loadedCount)`，
+    未加载（Loading/Failed/未触达）取 `Int.MIN_VALUE` 不干扰 score 主序。`remember` key 含
+    `state.manualCounts`，数量回填后自动重排。数量本就只在用户切到该 Tab 后才逐集 fetch（`onLoadCounts`），
+    故二次排序不引入任何额外请求或卡顿，任务4（切 Tab 不卡）不回归。
+- **新增字段（默认值兼容）**：`DanmakuSearchQuery.year`、`DanmakuMatch.animeYear`、
+  `PlayerEpisodeContext.seriesYear`，均为 `Int? = null`，旧调用方与 DTO round-trip 不破坏。
+- **测试**：DanmakuMatcherTest 新增 `parseYear_fromBrackets`、`scoreMatch_prefersCorrectYear`、
+  `scoreMatch_yearUnknown_isNeutral`；既有 season/episode/reject 断言在新权重下仍成立（已验证）。
+
 ## 影响
 
 - 契约破坏：`DanmakuUseCase.resolve`/`manualFetch` 返回类型变更（同仓调用方一并改）；`DanmakuMatch`
-  与 `DanmakuConfig` 加字段（默认值兼容，DTO round-trip 已同步）。
+  与 `DanmakuConfig` 加字段（默认值兼容，DTO round-trip 已同步）。§13 追加 `DanmakuSearchQuery.year`、
+  `DanmakuMatch.animeYear`、`PlayerEpisodeContext.seriesYear`（均 `Int? = null`，默认值兼容）。
 - 模块：danmaku-api/ui/source-dandanplay/source-dandanplay-compatible、data、feature/player、
   video-player-api/ui、video-player-backend-mpv。
 - 测试：DanmakuMatcherTest、DanmakuUseCaseTest、DanmakuHostStateTest 重写；全量 desktop + Android
   编译通过，弹幕测试全绿（唯一失败 `DataModuleTest` 为 Stage 8 既有遗留，见 stage-follow-ups）。
+  §13 追加 `parseYear_fromBrackets`/`scoreMatch_prefersCorrectYear`/`scoreMatch_yearUnknown_isNeutral`。
 
 ## 新增限制与依据（AGENTS 强制说明）
 
-- `MATCH_ACCEPT_THRESHOLD = 0.5`：依据「标题完全相同但季/集未知」综合分 = 0.75 的下界推导，取 0.5
-  纳入「标题强相似、季集缺失」的合理命中、排除「仅搜到无关番剧」。已注释、集中、可调、可观测（命中/
-  跳过均打日志）。不改变成功路径，不静默截断合法内容。
+- `MATCH_ACCEPT_THRESHOLD = 0.5`：依据「标题完全相同但季/集/年份均未知」综合分 = 0.725 的下界推导
+  （§13 新权重 0.45/0.2/0.2/0.15），取 0.5 纳入「标题强相似、季集年份缺失」的合理命中、排除「仅搜到
+  无关番剧」。已注释、集中、可调、可观测（命中/跳过均打日志）。不改变成功路径，不静默截断合法内容。
+- `parseYearFromTitle` 年份 plausible 范围 1900..2100（§13）：仅对 `(YYYY)` 解析结果做有效性过滤，
+  滤掉非年份的 4 位括号数字（如版本号 `(1024)` / `(2999)`），避免污染 yearScore。非内容截断——真实
+  首播年份必落此区间，合法年份不受影响；超出范围的括号数字本就不是年份，返回 null 取中性分。
 - 渲染密度：`densityLimit` 沿用既有配置；无空轨时丢弃低优先级弹幕并保留（非静默吞）。无新增固定超时。

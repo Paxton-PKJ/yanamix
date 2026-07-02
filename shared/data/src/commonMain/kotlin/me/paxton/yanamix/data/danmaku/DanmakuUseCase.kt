@@ -9,6 +9,12 @@ interface DanmakuUseCase {
     suspend fun resolve(query: DanmakuSearchQuery): DomainResult<DanmakuResolveOutcome>
     suspend fun manualFetch(providerId: String, episodeId: String): DomainResult<DanmakuResolveOutcome>
     suspend fun search(query: DanmakuSearchQuery): DomainResult<List<DanmakuSourceSearchResult>>
+
+    /**
+     * 拉取某一集的弹幕并返回过滤后条数，仅用于手动选集列表展示「每条目弹幕数量」。
+     * search/bangumi 接口不返回逐集弹幕数，故须对单集额外 fetch；调用方按需（切到该源 Tab）并发触发。
+     */
+    suspend fun countDanmaku(providerId: String, episodeId: String): DomainResult<Int>
 }
 
 /**

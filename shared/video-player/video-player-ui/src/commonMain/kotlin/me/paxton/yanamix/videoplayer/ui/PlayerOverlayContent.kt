@@ -124,6 +124,11 @@ private const val PANEL_HOLD_MS = 760
 // public：面板内容由 feature:player 的 DanmakuControlPanel 提供，需跨模块读取该目标。
 val LocalPanelExpandTarget = staticCompositionLocalOf { true }
 
+// overlay 可见视口尺寸，供弹幕面板内的居中弹窗（手动选集）在可见播放区正中定位。
+// 桌面端 overlay HWND 可能大于真实视口，直接居中会偏移到被裁剪的预分配画布里，故下发实测视口。
+// public：面板内容由 feature:player 提供，需跨模块读取。默认 Zero，取不到时由弹窗回退到窗口居中。
+val LocalOverlayViewportSize = staticCompositionLocalOf { IntSize.Zero }
+
 // Overlay top-left logo bounds. The logo keeps its aspect ratio via ContentScale.Fit inside a
 // maxHeight × maxWidth allowance box: Fit maximizes the image within that box, so a WIDE logo hits the
 // width cap (and stays short), a TALL logo hits the height cap (and stays narrow), a square one fits
@@ -999,7 +1004,10 @@ private fun PlayerOverlayDropdownMenu(
                 enter = fadeIn(tween(1)),
                 exit = fadeOut(tween(PANEL_HOLD_MS)),
             ) {
-                CompositionLocalProvider(LocalPanelExpandTarget provides transitionState.targetState) {
+                CompositionLocalProvider(
+                    LocalPanelExpandTarget provides transitionState.targetState,
+                    LocalOverlayViewportSize provides overlayViewportSize,
+                ) {
                     Box(modifier = modifier) {
                         DropdownScrollColumn(
                             widthModifier = widthModifier,

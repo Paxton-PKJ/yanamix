@@ -26,7 +26,16 @@ internal class DanmakuPanelState {
     var currentAnimeTitle: String? by mutableStateOf(null)
         private set
 
+    // 当前已注入渲染层的弹幕条数，供匹配状态条显示「当前弹幕：源 · 番名（N 条）」。未匹配时为 null。
+    var currentDanmakuCount: Int? by mutableStateOf(null)
+        private set
+
     var manualSearchQuery: String by mutableStateOf("")
+        private set
+
+    // 打开手动选集弹窗时用于预填搜索框的建议番名（来自当前播放媒体的剧名/标题）。
+    // 与 manualSearchQuery 区分：后者是用户实际提交过的检索词；此项只是初次打开时的默认填充值。
+    var suggestedSearchTitle: String by mutableStateOf("")
         private set
 
     var manualSearchLoading: Boolean by mutableStateOf(false)
@@ -34,6 +43,11 @@ internal class DanmakuPanelState {
 
     // 按源分组的搜索结果（ADR-0032），驱动手动选集分 Tab 展示。
     var manualSearchResults: List<DanmakuSourceSearchResult> by mutableStateOf(emptyList())
+        private set
+
+    // 手动选集列表每条目的弹幕数量状态，key = "providerId::episodeId"（跨源唯一）。
+    // 只在用户切到某源 Tab 时按需并发拉取（search/bangumi 不返回逐集弹幕数），故与 matches 分开存。
+    var manualCounts: Map<String, DanmakuCountState> by mutableStateOf(emptyMap())
         private set
 
     var manualFetchLoading: Boolean by mutableStateOf(false)
@@ -46,23 +60,45 @@ internal class DanmakuPanelState {
         this.config = config
     }
 
-    fun updateMatchInfo(sourceName: String?, animeTitle: String?) {
+    fun updateMatchInfo(sourceName: String?, animeTitle: String?, danmakuCount: Int? = null) {
         this.currentSourceName = sourceName
         this.currentAnimeTitle = animeTitle
+        this.currentDanmakuCount = danmakuCount
+    }
+
+    fun updateSuggestedSearchTitle(title: String?) {
+        this.suggestedSearchTitle = title.orEmpty()
     }
 
     fun beginManualSearch() {
+        // 不清空既有结果/数量：清空会让弹窗瞬间塌回占位态再随新结果撑开（视觉「收缩」）。
+        // 加载态只由 manualSearchLoading 表达（搜索按钮转圈），旧结果保留到新结果就位再整体替换。
         manualSearchLoading = true
-        manualSearchResults = emptyList()
     }
 
     fun manualSearchSuccess(results: List<DanmakuSourceSearchResult>) {
         manualSearchLoading = false
         manualSearchResults = results
+        // 新一批结果对应新的条目集合，重置数量缓存，切到某源 Tab 时按需重新拉取。
+        manualCounts = emptyMap()
     }
 
     fun manualSearchFailure(message: String) {
         manualSearchLoading = false
+    }
+
+    // 把一组条目标记为「弹幕数量加载中」（切到某源 Tab 时批量触发，跳过已有状态的条目）。
+    fun beginCounts(keys: Collection<String>) {
+        if (keys.isEmpty()) return
+        manualCounts = manualCounts + keys.associateWith { DanmakuCountState.Loading }
+    }
+
+    fun countSuccess(key: String, count: Int) {
+        manualCounts = manualCounts + (key to DanmakuCountState.Loaded(count))
+    }
+
+    fun countFailure(key: String) {
+        manualCounts = manualCounts + (key to DanmakuCountState.Failed)
     }
 
     fun beginManualFetch() {
@@ -82,8 +118,22 @@ internal class DanmakuPanelState {
     fun resetManualSearch() {
         manualSearchQuery = ""
         manualSearchResults = emptyList()
+        manualCounts = emptyMap()
         manualSearchLoading = false
     }
+
+    companion object {
+        // 手动选集条目弹幕数量的稳定 key：providerId + episodeId 跨源唯一。episodeId 对兼容源含
+        // "address|realId" 编码，已天然含源信息，但仍拼 providerId 以防不同 provider 用相同 episodeId。
+        fun countKey(providerId: String, episodeId: String): String = "$providerId::$episodeId"
+    }
+}
+
+/** 手动选集条目的弹幕数量加载状态。数量非搜索结果自带，须对单集额外 fetch，故独立建模其加载态。 */
+internal sealed interface DanmakuCountState {
+    data object Loading : DanmakuCountState
+    data class Loaded(val count: Int) : DanmakuCountState
+    data object Failed : DanmakuCountState
 }
 
 internal data class ManualSelectItem(

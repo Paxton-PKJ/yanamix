@@ -122,4 +122,56 @@ class DanmakuMatcherTest {
         val result = DanmakuMatcher.score(query, match)
         assertEquals(1.0, result)
     }
+
+    @Test
+    fun parseYear_fromBrackets() {
+        // ASCII 半角括号。
+        assertEquals(2025, DanmakuMatcher.parseYearFromTitle("剑来(2025)"))
+        // 全角括号。
+        assertEquals(2024, DanmakuMatcher.parseYearFromTitle("某番（2024）"))
+        // 带 season/类型修饰仍能取到括号年份。
+        assertEquals(2025, DanmakuMatcher.parseYearFromTitle("剑来 第二季(2025)【动漫】"))
+        // 非年份 4 位数字（版本号/编号）超出 plausible 范围 → 过滤为 null，不污染 yearScore。
+        assertEquals(null, DanmakuMatcher.parseYearFromTitle("某番(1024)"))
+        assertEquals(null, DanmakuMatcher.parseYearFromTitle("某番(2999)"))
+        // 无括号年份 → null（打分取中性分）。
+        assertEquals(null, DanmakuMatcher.parseYearFromTitle("剑来 第二季"))
+    }
+
+    @Test
+    fun scoreMatch_prefersCorrectYear() {
+        // 同名同季同集，仅首播年份不同：query 2025 应让 2025 候选胜过 2023 候选（区分翻拍/不同制作）。
+        val query = DanmakuSearchQuery(title = "剑来", season = 1, episode = 1, year = 2025)
+        val y2025 = DanmakuMatcher.scoreMatch(
+            query,
+            DanmakuMatch(
+                episodeId = "y25", title = "剑来 - 01", score = 0.0, providerId = "p",
+                animeTitle = "剑来(2025)", episodeNumber = 1, animeYear = 2025,
+            ),
+        )
+        val y2023 = DanmakuMatcher.scoreMatch(
+            query,
+            DanmakuMatch(
+                episodeId = "y23", title = "剑来 - 01", score = 0.0, providerId = "p",
+                animeTitle = "剑来(2023)", episodeNumber = 1, animeYear = 2023,
+            ),
+        )
+        assertTrue(y2025 > y2023, "Same-title candidate with matching year ($y2025) should outscore mismatched year ($y2023)")
+        assertTrue(y2025 >= 0.5, "Year-matching candidate should clear accept threshold, got $y2025")
+    }
+
+    @Test
+    fun scoreMatch_yearUnknown_isNeutral() {
+        // query 无年份、候选无年份 → yearScore 取中性 0.5，不奖不罚；标题完全相同的合理命中仍过阈值。
+        val query = DanmakuSearchQuery(title = "剑来", season = 1, episode = 1)
+        val score = DanmakuMatcher.scoreMatch(
+            query,
+            DanmakuMatch(
+                episodeId = "e1", title = "剑来 - 01", score = 0.0, providerId = "p",
+                animeTitle = "剑来", episodeNumber = 1,
+            ),
+        )
+        // 标题1.0 + 季(未知)0.5 + 集1.0 + 年(未知)0.5 = 0.45+0.1+0.2+0.075 = 0.825，应过 0.5 阈值。
+        assertTrue(score >= 0.5, "Neutral-year match should still clear threshold, got $score")
+    }
 }

@@ -28,6 +28,10 @@ data class PlayerEpisodeContext(
     val episodes: List<PlayerEpisode>,
     val currentIndex: Int,
     val seriesTitle: String? = null,
+    // 父剧首播年份（Emby ProductionYear，经 RealPlaybackUseCase 从 series MediaDetail 透传），供弹幕
+    // 匹配的「年份」打分维度使用。null=未知，打分取中性分。与 seriesTitle 同为 series 级属性，故
+    // 放在 context 而非每集 PlayerEpisode。
+    val seriesYear: Int? = null,
 ) {
     val current: PlayerEpisode? get() = episodes.getOrNull(currentIndex)
     val previous: PlayerEpisode? get() = episodes.getOrNull(currentIndex - 1)
