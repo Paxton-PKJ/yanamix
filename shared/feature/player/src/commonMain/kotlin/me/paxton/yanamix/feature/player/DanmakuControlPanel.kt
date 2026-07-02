@@ -37,6 +37,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Popup
 import androidx.compose.ui.window.PopupProperties
@@ -84,8 +85,23 @@ internal fun DanmakuControlPanel(
             .padding(12.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
+        // 面板标题：作为独立的动画面板项（index 0），与分组卡片共用同一套横向弹性错峰动画，
+        // 但不套卡片/背景——纯文本浮在分组卡片上方（overlay 视频之上）。白色保证视频背景上可读。
+        // 字号用 headlineLarge（24sp），明显大于分组卡片标题与内部正文，作为面板总标题。
+        // fillMaxWidth 关键：slideInHorizontally 的位移量 = 被动画元素自身宽度，卡片是满宽所以
+        // 滑入行程长（有弹出感）；标题若只按文本窄宽度滑入，行程极短会退化成"闪现/淡入"。
+        // 让标题占满面板宽度，滑入行程与卡片一致，才有相同的横向弹出感。
+        StaggeredPanelItem(index = 0) {
+            Text(
+                text = localizedAppText(simplifiedChinese = "弹幕设置", english = "Danmaku settings"),
+                style = MaterialTheme.typography.headlineLarge,
+                color = Color.White,
+                modifier = Modifier.fillMaxWidth().padding(start = 4.dp, bottom = 2.dp),
+            )
+        }
+
         // 命中信息 + 弹幕总开关（第一张卡）
-        GroupCard(index = 0) {
+        GroupCard(index = 1) {
             CurrentMatchRow(
                 sourceName = state.currentSourceName,
                 animeTitle = state.currentAnimeTitle,
@@ -102,7 +118,7 @@ internal fun DanmakuControlPanel(
         }
 
         // 显示（渲染参数条形设置）
-        GroupCard(index = 1, title = localizedAppText(simplifiedChinese = "显示", english = "Display")) {
+        GroupCard(index = 2, title = localizedAppText(simplifiedChinese = "显示", english = "Display")) {
             SliderRow(
                 label = localizedAppText(simplifiedChinese = "透明度", english = "Opacity"),
                 value = state.config.opacity,
@@ -146,7 +162,7 @@ internal fun DanmakuControlPanel(
         }
 
         // 类型开关
-        GroupCard(index = 2, title = localizedAppText(simplifiedChinese = "类型", english = "Types")) {
+        GroupCard(index = 3, title = localizedAppText(simplifiedChinese = "类型", english = "Types")) {
             YanamixSwitchRow(
                 title = localizedAppText(simplifiedChinese = "滚动弹幕", english = "Rolling"),
                 checked = state.config.allowRolling,
@@ -174,16 +190,16 @@ internal fun DanmakuControlPanel(
             )
         }
 
-        // 时间轴偏移（秒）：滑块粗调 + 按钮微调（item 3）
-        GroupCard(index = 3, title = localizedAppText(simplifiedChinese = "时间轴", english = "Timing")) {
+        // 时间轴偏移（秒）：滑块粗调 + 按钮微调（item 4）
+        GroupCard(index = 4, title = localizedAppText(simplifiedChinese = "时间轴", english = "Timing")) {
             OffsetRow(
                 offsetMs = state.config.globalOffsetMs,
                 onOffsetChange = { onConfigChange(state.config.copy(globalOffsetMs = it)) },
             )
         }
 
-        // 重新匹配 / 手动选集：并排动作按钮（item 4 手动选集触发弹窗）
-        GroupCard(index = 4, title = localizedAppText(simplifiedChinese = "匹配", english = "Match")) {
+        // 重新匹配 / 手动选集：并排动作按钮（item 5 手动选集触发弹窗）
+        GroupCard(index = 5, title = localizedAppText(simplifiedChinese = "匹配", english = "Match")) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -215,11 +231,7 @@ internal fun DanmakuControlPanel(
 /**
  * 分组悬浮半透卡片：一个圆角、半透明底色的容器，承载一组相关设置。
  * 卡片底色带 alpha，让下方视频隐约透出；[title] 非空时在卡片顶部显示分组小标题。
- *
- * 进出动画：横向弹性弹入/弹出（从右侧滑入、向右侧滑出，spring 阻尼带一点回弹波浪感）。
- * 面板展开目标经 [LocalPanelExpandTarget] 下发；各卡按 [index] 错峰，且**进出顺序相反**——
- * 弹入自上而下（index 小的先出现），弹出自下而上（index 大的先收回）。错峰由延迟翻转卡片
- * 可见状态实现（非 spec delay），弹性由 spring 提供。
+ * 进出动画由 [StaggeredPanelItem] 提供（横向弹性错峰）。
  */
 @Composable
 private fun GroupCard(
@@ -227,10 +239,50 @@ private fun GroupCard(
     title: String? = null,
     content: @Composable ColumnScope.() -> Unit,
 ) {
-    val expandTarget = LocalPanelExpandTarget.current
-    val cardVisible = remember { MutableTransitionState(false) }
+    StaggeredPanelItem(index = index) {
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = MaterialTheme.shapes.large,
+            color = MaterialTheme.colorScheme.surface.copy(alpha = GROUP_CARD_ALPHA),
+            contentColor = MaterialTheme.colorScheme.onSurface,
+        ) {
+            Column(
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                if (title != null) {
+                    // 分组卡片标题：比卡内正文（bodyMedium 14sp）稍大即可，用 titleMedium（16sp），
+                    // 不与面板总标题（headlineLarge 24sp）抢层级。
+                    Text(
+                        text = title,
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                }
+                content()
+            }
+        }
+    }
+}
 
-    // 面板目标变化时，按方向相反的错峰延迟后翻转本卡可见状态：
+/**
+ * 面板项的横向弹性错峰进出动画包装：不带任何背景/容器，仅负责动画时序，
+ * 供分组卡片 [GroupCard] 与无背景的面板标题共用，保证标题与卡片衔接同一套动画。
+ *
+ * 进出动画：横向弹性弹入/弹出（从右侧滑入、向右侧滑出，spring 阻尼带一点回弹波浪感）。
+ * 面板展开目标经 [LocalPanelExpandTarget] 下发；各项按 [index] 错峰，且**进出顺序相反**——
+ * 弹入自上而下（index 小的先出现），弹出自下而上（index 大的先收回）。错峰由延迟翻转项的
+ * 可见状态实现（非 spec delay），弹性由 spring 提供。
+ */
+@Composable
+private fun StaggeredPanelItem(
+    index: Int,
+    content: @Composable () -> Unit,
+) {
+    val expandTarget = LocalPanelExpandTarget.current
+    val itemVisible = remember { MutableTransitionState(false) }
+
+    // 面板目标变化时，按方向相反的错峰延迟后翻转本项可见状态：
     // 展开 → 延迟 index × step（自上而下）；收起 → 延迟 (末位 - index) × step（自下而上）。
     LaunchedEffect(expandTarget) {
         val staggerDelay = if (expandTarget) {
@@ -239,11 +291,11 @@ private fun GroupCard(
             (GROUP_CARD_COUNT - 1 - index).toLong() * GROUP_ANIM_STAGGER_MS
         }
         delay(staggerDelay)
-        cardVisible.targetState = expandTarget
+        itemVisible.targetState = expandTarget
     }
 
     AnimatedVisibility(
-        visibleState = cardVisible,
+        visibleState = itemVisible,
         // 横向：从右侧弹入、向右侧弹出，spring 中低刚度 + 轻回弹阻尼 → 波浪弹性。
         enter = slideInHorizontally(
             animationSpec = spring(
@@ -258,26 +310,7 @@ private fun GroupCard(
             ),
         ) { fullWidth -> fullWidth } + fadeOut(tween(GROUP_ANIM_MS)),
     ) {
-        Surface(
-            modifier = Modifier.fillMaxWidth(),
-            shape = MaterialTheme.shapes.large,
-            color = MaterialTheme.colorScheme.surface.copy(alpha = GROUP_CARD_ALPHA),
-            contentColor = MaterialTheme.colorScheme.onSurface,
-        ) {
-            Column(
-                modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                if (title != null) {
-                    Text(
-                        text = title,
-                        style = MaterialTheme.typography.labelLarge,
-                        color = MaterialTheme.colorScheme.primary,
-                    )
-                }
-                content()
-            }
-        }
+        content()
     }
 }
 
@@ -580,9 +613,9 @@ private const val GROUP_CARD_ALPHA = 0.72f
 private const val GROUP_ANIM_MS = 160
 private const val GROUP_ANIM_STAGGER_MS = 55L
 
-// 分组卡片总数（当前面板固定 5 组：命中+总开关 / 显示 / 类型 / 时间轴 / 匹配）。
-// 用于收起时"自下而上"错峰的延迟计算（末位 - index）。新增/删减分组时同步调整。
-private const val GROUP_CARD_COUNT = 5
+// 面板动画项总数（当前固定 6 项：标题 / 命中+总开关 / 显示 / 类型 / 时间轴 / 匹配）。
+// 用于收起时"自下而上"错峰的延迟计算（末位 - index）。新增/删减项时同步调整。
+private const val GROUP_CARD_COUNT = 6
 
 // 各条形设置复位的目标基准值，取 DanmakuConfig 的字段默认值，与设置页/持久化默认保持单一来源。
 private val DEFAULT_CONFIG = DanmakuConfig()

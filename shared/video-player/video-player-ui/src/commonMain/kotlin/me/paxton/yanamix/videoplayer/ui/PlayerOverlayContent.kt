@@ -113,10 +113,11 @@ private val PlayerIconButtonSize = 48.dp
 private val PlayerMenuMinWidth = 220.dp
 private val PlayerMenuVerticalPadding = 8.dp
 
-// 弹幕面板 Popup 退场保活时长（毫秒）。整体面板本身几乎不做视觉动画（进出交给内部分组卡片的
-// 横向弹性错峰），此值只保证 Popup 存活到最后一张卡退场结束再卸载，取值需 ≥ 最慢一张卡的
-// 退场总时长（错峰延迟 + spring 稳定时间）。
-private const val PANEL_HOLD_MS = 700
+// 弹幕面板 Popup 退场保活时长（毫秒）。整体面板本身几乎不做视觉动画（进出交给内部各项的
+// 横向弹性错峰），此值只保证 Popup 存活到最后一项退场结束再卸载，取值需 ≥ 最慢一项的
+// 退场总时长（错峰延迟 + spring 稳定时间）。面板项现为 6 项（标题 + 5 张卡），收起时 index 0
+// 的标题最后退场，错峰延迟 (6-1-0)×55=275ms，故此值随项数增加从 700 上调到 760 以覆盖。
+private const val PANEL_HOLD_MS = 760
 
 // 弹幕面板展开目标，供内部各分组卡片读取以决定横向弹入/弹出方向与错峰顺序。
 // true=面板展开中（卡片弹入），false=面板收起中（卡片弹出）。默认 true 便于独立预览。
