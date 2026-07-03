@@ -14,11 +14,14 @@ data class AppearanceUiState(
     val themeMode: ThemeMode,
     val selectedPalette: ThemePalette,
     val amoledBlack: Boolean,
+    val libraryDynamicThemeEnabled: Boolean,
+    val detailDynamicThemeEnabled: Boolean,
 )
 
 // 外观设置状态：直接订阅 SettingsRepository 的响应式流，写入走 repository setter（先持久化再更新 flow）。
-// P-T1/P-T4 落地主题模式与 AMOLED；P-T2 追加预设调色板色源（selectedPalette）。
-// 系统强调色开关与场景动态主题待其依赖阶段（P-T3/T6/T8）补齐后在此扩展。
+// P-T1/P-T4 落地主题模式与 AMOLED；P-T2 追加预设调色板色源（selectedPalette）；
+// P-T6/P-T8 追加场景动态主题两路独立并列开关（libraryDynamicThemeEnabled / detailDynamicThemeEnabled）。
+// 系统强调色开关待 P-T3 补齐后在此扩展。
 class AppearanceStateHolder(
     private val repository: SettingsRepository,
     private val scope: CoroutineScope,
@@ -28,8 +31,16 @@ class AppearanceStateHolder(
             repository.themeMode,
             repository.selectedPalette,
             repository.amoledBlack,
-        ) { mode, palette, amoled ->
-            AppearanceUiState(themeMode = mode, selectedPalette = palette, amoledBlack = amoled)
+            repository.libraryDynamicThemeEnabled,
+            repository.detailDynamicThemeEnabled,
+        ) { mode, palette, amoled, libraryDynamic, detailDynamic ->
+            AppearanceUiState(
+                themeMode = mode,
+                selectedPalette = palette,
+                amoledBlack = amoled,
+                libraryDynamicThemeEnabled = libraryDynamic,
+                detailDynamicThemeEnabled = detailDynamic,
+            )
         }.stateIn(
             scope = scope,
             started = SharingStarted.Eagerly,
@@ -37,6 +48,8 @@ class AppearanceStateHolder(
                 themeMode = repository.themeMode.value,
                 selectedPalette = repository.selectedPalette.value,
                 amoledBlack = repository.amoledBlack.value,
+                libraryDynamicThemeEnabled = repository.libraryDynamicThemeEnabled.value,
+                detailDynamicThemeEnabled = repository.detailDynamicThemeEnabled.value,
             ),
         )
 
@@ -52,5 +65,15 @@ class AppearanceStateHolder(
 
     fun setAmoledBlack(enabled: Boolean) {
         scope.launch { repository.setAmoledBlack(enabled) }
+    }
+
+    // 场景动态主题两路开关独立并列（ADR-0031 §4）：媒体库 / 详情页各管自己子树种子色，
+    // 互不影响、与 Level 2 色源独立并存，无互斥语义，故各自单独 setter。
+    fun setLibraryDynamicThemeEnabled(enabled: Boolean) {
+        scope.launch { repository.setLibraryDynamicThemeEnabled(enabled) }
+    }
+
+    fun setDetailDynamicThemeEnabled(enabled: Boolean) {
+        scope.launch { repository.setDetailDynamicThemeEnabled(enabled) }
     }
 }

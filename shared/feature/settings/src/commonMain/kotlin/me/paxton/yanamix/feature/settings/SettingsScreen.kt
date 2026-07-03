@@ -62,13 +62,15 @@ fun SettingsScreen(
 
         Spacer(Modifier.height(16.dp))
 
-        // 外观入口：进入外观设置子页面（主题模式 / AMOLED / 未来色源与场景动态主题）。见 ADR-0031 §2.5。
+        // 外观入口：进入外观设置子页面（主题模式 / AMOLED / 色源 / 场景动态主题）。见 ADR-0031 §2.5。
         LanguagePreferenceRow(
             title = appearanceStrings.entryTitle,
             summary = appearanceStrings.entrySummary(
                 content.themeMode,
                 content.selectedPalette,
                 content.amoledBlack,
+                content.libraryDynamicThemeEnabled,
+                content.detailDynamicThemeEnabled,
             ),
             onClick = onNavigateToAppearance,
         )

@@ -40,6 +40,8 @@ fun AppearanceScreen(
     onThemeModeSelected: (ThemeMode) -> Unit,
     onPaletteSelected: (ThemePalette) -> Unit,
     onAmoledChanged: (Boolean) -> Unit,
+    onLibraryDynamicChanged: (Boolean) -> Unit,
+    onDetailDynamicChanged: (Boolean) -> Unit,
 ) {
     Column(
         modifier = Modifier
@@ -82,6 +84,22 @@ fun AppearanceScreen(
             summary = strings.amoledSummary,
             checked = state.amoledBlack,
             onCheckedChange = onAmoledChanged,
+        )
+
+        // 场景动态主题（ADR-0031 §4）：两路独立并列开关，各管对应子树种子色，与 Level 2 色源独立并存、互不影响。
+        // 开关默认关（opt-in）；开启后由 LibraryRoute/DetailsRoute 按封面/推荐图取色派生子树 ColorScheme。
+        SectionHeader(title = strings.dynamicThemeSection)
+        YanamixSwitchRow(
+            title = strings.libraryDynamicTitle,
+            summary = strings.libraryDynamicSummary,
+            checked = state.libraryDynamicThemeEnabled,
+            onCheckedChange = onLibraryDynamicChanged,
+        )
+        YanamixSwitchRow(
+            title = strings.detailDynamicTitle,
+            summary = strings.detailDynamicSummary,
+            checked = state.detailDynamicThemeEnabled,
+            onCheckedChange = onDetailDynamicChanged,
         )
     }
 }

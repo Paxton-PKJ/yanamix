@@ -24,6 +24,8 @@ class SettingsStateHolder(
             themeMode = settingsRepository.themeMode.value,
             selectedPalette = settingsRepository.selectedPalette.value,
             amoledBlack = settingsRepository.amoledBlack.value,
+            libraryDynamicThemeEnabled = settingsRepository.libraryDynamicThemeEnabled.value,
+            detailDynamicThemeEnabled = settingsRepository.detailDynamicThemeEnabled.value,
             diagnosticsAvailable = true,
             appDisplayLanguage = AppLanguageSettings.lockedDisplayLanguage,
             preferredAudioLanguage = null,
@@ -44,7 +46,7 @@ class SettingsStateHolder(
                 cacheSizeBytes = cacheSize,
             )
         }
-        // 外观入口副标题跟随 SettingsRepository 主题模式 / 色源（调色板）/ AMOLED 变化实时更新。
+        // 外观入口副标题跟随 SettingsRepository 主题模式 / 色源（调色板）/ AMOLED / 场景动态主题变化实时更新。
         scope.launch {
             settingsRepository.themeMode.collect { mode ->
                 val current = _state.value as? SettingsUiState.Content ?: return@collect
@@ -61,6 +63,18 @@ class SettingsStateHolder(
             settingsRepository.amoledBlack.collect { amoled ->
                 val current = _state.value as? SettingsUiState.Content ?: return@collect
                 _state.value = current.copy(amoledBlack = amoled)
+            }
+        }
+        scope.launch {
+            settingsRepository.libraryDynamicThemeEnabled.collect { enabled ->
+                val current = _state.value as? SettingsUiState.Content ?: return@collect
+                _state.value = current.copy(libraryDynamicThemeEnabled = enabled)
+            }
+        }
+        scope.launch {
+            settingsRepository.detailDynamicThemeEnabled.collect { enabled ->
+                val current = _state.value as? SettingsUiState.Content ?: return@collect
+                _state.value = current.copy(detailDynamicThemeEnabled = enabled)
             }
         }
     }

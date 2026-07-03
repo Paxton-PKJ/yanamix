@@ -21,6 +21,7 @@ import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.DefaultAlpha
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.style.TextAlign
+import coil3.Image
 import coil3.ImageLoader
 import coil3.compose.LocalPlatformContext
 import coil3.compose.SubcomposeAsyncImage
@@ -44,6 +45,10 @@ import me.paxton.yanamix.ui.foundation.theme.cornerRadiusS
  * 调用方只需传 [url] + [loadImage]（是否允许发起加载）+ [onSuccess]/[onError]，不感知策略细节。
  * 显式设置 memoryCacheKey/diskCacheKey = url，使内存命中预判的 key 与请求执行用的 key 一致确定。
  *
+ * [onImageLoaded] 在图片成功加载（内存命中或新加载完成）后回调一次，携带已解码的 [coil3.Image]，
+ * 供场景动态主题（ADR-0031 §4.2 / §4.3）经 `CoverColorExtractor` 取色——取色与渲染同源、不重复发起请求。
+ * 默认空，对现有调用方非破坏。失败、占位、未加载完成均不回调（取色失败由调用方按「保留上次种子」处理）。
+ *
  * @param loadImage 为 false 时仅显示占位、不发请求；沿用「追加不回退」语义——一旦 true 不应翻回 false，
  *   否则来回滑动会出现已渲染/未渲染硬切闪烁。
  */
@@ -60,6 +65,7 @@ fun AsyncMediaImage(
     onError: () -> Unit = {},
     loadImage: Boolean = true,
     preload: Boolean = false,
+    onImageLoaded: (Image) -> Unit = {},
 ) {
     val platformContext = LocalPlatformContext.current
     val imageLoader = LocalImageLoader.current ?: remember(platformContext) { ImageLoader(platformContext) }
@@ -94,7 +100,12 @@ fun AsyncMediaImage(
             )
         }
         // 命中即视为「已尝试结束且成功」，推进调用方链路；LaunchedEffect 保证每次挂载只触发一次。
-        LaunchedEffect(url) { onSuccess() }
+        // 内存命中分支的取色回调用同源 cached.image，与渲染像素一致；preload 模式下也回调（位图已在内存，
+        // 取色不依赖可见输出）。
+        LaunchedEffect(url) {
+            onSuccess()
+            onImageLoaded(cached.image)
+        }
         return
     }
 
@@ -143,6 +154,11 @@ fun AsyncMediaImage(
             onSuccess = {
                 failedRegistry.clear(url)
                 onSuccess()
+                // SubcomposeAsyncImage 的 onSuccess 是零参回调，不直接暴露已加载 Image。
+                // Coil 在 onSuccess 触发前已把解码结果写入内存缓存（key=url），故此处查内存缓存取 Image
+                // 交给 onImageLoaded，与内存命中分支同源。onSuccess 与缓存写入是 Coil 内部顺序保证的。
+                val loaded = imageLoader.memoryCache?.get(MemoryCache.Key(url))?.image
+                if (loaded != null) onImageLoaded(loaded)
             },
             onError = {
                 failedRegistry.increment(url)

@@ -21,6 +21,11 @@ kotlin {
             implementation(libs.compose.material.icons.extended)
             implementation(libs.coil.compose)
             implementation(libs.material.kolor)
+            implementation(libs.kotlinx.coroutines.core)
+        }
+        androidMain.dependencies {
+            // 封面取色 Android actual：androidx.palette 从 Bitmap 提取主导色（ADR-0031 §4.2）。
+            implementation(libs.androidx.palette)
         }
         commonTest.dependencies {
             implementation(libs.kotlin.test)

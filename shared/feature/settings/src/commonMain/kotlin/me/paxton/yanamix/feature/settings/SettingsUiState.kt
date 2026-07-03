@@ -9,6 +9,8 @@ sealed interface SettingsUiState {
         val themeMode: ThemeMode,
         val selectedPalette: ThemePalette,
         val amoledBlack: Boolean,
+        val libraryDynamicThemeEnabled: Boolean,
+        val detailDynamicThemeEnabled: Boolean,
         val diagnosticsAvailable: Boolean,
         val appDisplayLanguage: AppDisplayLanguage,
         val preferredAudioLanguage: String?,

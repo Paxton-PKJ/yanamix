@@ -47,6 +47,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -75,6 +76,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
 import kotlin.math.roundToInt
+import coil3.Image
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
@@ -118,6 +120,8 @@ fun LibraryScreen(
     onWatchHistoryClick: (MediaRef, MediaRef?) -> Unit,
     onLibraryClick: (LibrarySummary) -> Unit,
     contentPadding: PaddingValues = PaddingValues(0.dp),
+    onCurrentIndexChanged: (Int) -> Unit = {},
+    onCurrentPagePrimaryLoaded: ((Image) -> Unit)? = null,
 ) {
     when (state) {
         is LibraryUiState.Loading -> LoadingState(message = "正在加载媒体库…")
@@ -134,6 +138,8 @@ fun LibraryScreen(
             onWatchHistoryClick = onWatchHistoryClick,
             onLibraryClick = onLibraryClick,
             contentPadding = contentPadding,
+            onCurrentIndexChanged = onCurrentIndexChanged,
+            onCurrentPagePrimaryLoaded = onCurrentPagePrimaryLoaded,
         )
     }
 }
@@ -150,6 +156,8 @@ private fun LibraryContent(
     onWatchHistoryClick: (MediaRef, MediaRef?) -> Unit,
     onLibraryClick: (LibrarySummary) -> Unit,
     contentPadding: PaddingValues,
+    onCurrentIndexChanged: (Int) -> Unit,
+    onCurrentPagePrimaryLoaded: ((Image) -> Unit)?,
 ) {
     val layoutDirection = LocalLayoutDirection.current
     // 推荐轮播为全幅 hero：横向铺满非侧边栏区域、纵向顶到应用边框。其余内容（标题、
@@ -197,6 +205,8 @@ private fun LibraryContent(
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(pagerHeight),
+                        onCurrentIndexChanged = onCurrentIndexChanged,
+                        onCurrentPagePrimaryLoaded = onCurrentPagePrimaryLoaded,
                     )
                 }
             }
@@ -312,6 +322,8 @@ private fun RecommendationPager(
     items: List<MediaItem>,
     onMediaClick: (MediaRef) -> Unit,
     modifier: Modifier = Modifier,
+    onCurrentIndexChanged: (Int) -> Unit = {},
+    onCurrentPagePrimaryLoaded: ((Image) -> Unit)? = null,
 ) {
     var currentIndex by remember { mutableIntStateOf(0) }
     var dragOffsetPx by remember { mutableStateOf(0f) }
@@ -325,6 +337,10 @@ private fun RecommendationPager(
     val isHovered by interactionSource.collectIsHoveredAsState()
     val coroutineScope = rememberCoroutineScope()
 
+    // P-T8 动态主题取色：按页索引缓存已加载成功的 primary backdrop Image。取色只对「当前页」触发；
+    // 非当前页仅缓存 Image，待其成为当前页时复用（不重复发起网络/解码）。
+    val loadedPrimaryByIndex = remember(items) { mutableStateMapOf<Int, Image>() }
+
     // 循环翻页：到首页再往前回到末页、到末页再往后回到首页。
     fun previousIndex(index: Int): Int = (index - 1 + items.size) % items.size
     fun nextIndex(index: Int): Int = (index + 1) % items.size
@@ -336,8 +352,26 @@ private fun RecommendationPager(
         }
     }
 
+    fun onPrimaryImageLoaded(index: Int, image: Image) {
+        loadedPrimaryByIndex[index] = image
+        // 仅当前页（松手吸附后稳定的 currentIndex）触发取色；不在拖拽跟手中实时插值（ADR-0031 §4.3）。
+        if (index == currentIndex) {
+            onCurrentPagePrimaryLoaded?.invoke(image)
+        }
+    }
+
     LaunchedEffect(items, currentIndex) {
         allowImageLoad(currentIndex)
+        // 当前页若此前已加载成功（曾作为 prev/next 预加载过），切到当前页时立即用缓存 Image 取色，
+        // 覆盖「先加载成功、后才成为当前页」的时序——无需等待新一轮 onSuccess。
+        loadedPrimaryByIndex[currentIndex]?.let { image ->
+            onCurrentPagePrimaryLoaded?.invoke(image)
+        }
+    }
+
+    // 上报当前页索引给路由（路由侧当前仅记录，取色由子树回调驱动）。
+    LaunchedEffect(currentIndex) {
+        onCurrentIndexChanged(currentIndex)
     }
 
     fun onPagePrimaryImageAttempted(index: Int) {
@@ -449,6 +483,9 @@ private fun RecommendationPager(
                     offsetPx = offsetPx,
                     loadImages = index in imageLoadIndexes,
                     onPrimaryImageAttempted = { onPagePrimaryImageAttempted(index) },
+                    onPrimaryImageLoaded = if (onCurrentPagePrimaryLoaded != null) {
+                        { image -> onPrimaryImageLoaded(index, image) }
+                    } else null,
                     onClick = { onMediaClick(media.ref) },
                 )
             }
@@ -460,6 +497,9 @@ private fun RecommendationPager(
                     offsetPx = offsetPx,
                     loadImages = index in imageLoadIndexes,
                     onPrimaryImageAttempted = { onPagePrimaryImageAttempted(index) },
+                    onPrimaryImageLoaded = if (onCurrentPagePrimaryLoaded != null) {
+                        { image -> onPrimaryImageLoaded(index, image) }
+                    } else null,
                     onClick = { onMediaClick(media.ref) },
                 )
             }
@@ -470,6 +510,9 @@ private fun RecommendationPager(
                 offsetPx = pageOffsets.currentOffsetPx,
                 loadImages = index in imageLoadIndexes,
                 onPrimaryImageAttempted = { onPagePrimaryImageAttempted(index) },
+                onPrimaryImageLoaded = if (onCurrentPagePrimaryLoaded != null) {
+                    { image -> onPrimaryImageLoaded(index, image) }
+                } else null,
                 onClick = { onMediaClick(media.ref) },
             )
         }
@@ -589,6 +632,7 @@ private fun RecommendationPageLayer(
     offsetPx: Float,
     loadImages: Boolean,
     onPrimaryImageAttempted: () -> Unit,
+    onPrimaryImageLoaded: ((Image) -> Unit)? = null,
     onClick: () -> Unit,
 ) {
     Box(
@@ -600,6 +644,7 @@ private fun RecommendationPageLayer(
             media = media,
             loadImages = loadImages,
             onPrimaryImageAttempted = onPrimaryImageAttempted,
+            onPrimaryImageLoaded = onPrimaryImageLoaded,
             onClick = onClick,
         )
     }
@@ -696,6 +741,7 @@ private fun RecommendationPage(
     media: MediaItem,
     loadImages: Boolean,
     onPrimaryImageAttempted: () -> Unit,
+    onPrimaryImageLoaded: ((Image) -> Unit)? = null,
     onClick: () -> Unit,
 ) {
     val backdropUrl = media.images.firstOrNull { it.kind == MediaImageKind.Backdrop }?.url
@@ -733,6 +779,7 @@ private fun RecommendationPage(
                         placeholderLabel = null,
                         onSuccess = onPrimaryImageAttempted,
                         onError = onPrimaryImageAttempted,
+                        onImageLoaded = onPrimaryImageLoaded ?: {},
                     )
                 }
                 thumbUrl != null -> {
@@ -744,6 +791,7 @@ private fun RecommendationPage(
                         placeholderLabel = null,
                         onSuccess = onPrimaryImageAttempted,
                         onError = onPrimaryImageAttempted,
+                        onImageLoaded = onPrimaryImageLoaded ?: {},
                     )
                 }
                 primaryUrl != null -> {
@@ -757,6 +805,7 @@ private fun RecommendationPage(
                         placeholderLabel = null,
                         onSuccess = onPrimaryImageAttempted,
                         onError = onPrimaryImageAttempted,
+                        onImageLoaded = onPrimaryImageLoaded ?: {},
                     )
                     AsyncMediaImage(
                         url = primaryUrl,

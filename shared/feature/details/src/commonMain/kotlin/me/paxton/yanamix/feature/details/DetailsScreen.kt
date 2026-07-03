@@ -60,6 +60,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import coil3.Image
 import me.paxton.yanamix.domain.id.MediaRef
 import me.paxton.yanamix.domain.id.PersonRef
 import me.paxton.yanamix.domain.media.EpisodeSummary
@@ -106,6 +107,7 @@ fun DetailsScreen(
     onClearFavoriteError: () -> Unit,
     onBack: () -> Unit,
     contentPadding: PaddingValues = PaddingValues(0.dp),
+    onCoverImageLoaded: ((Image) -> Unit)? = null,
 ) {
     when (state) {
         is DetailsUiState.Loading -> LoadingState(message = "正在加载详情…")
@@ -120,6 +122,7 @@ fun DetailsScreen(
             onSelectSource = onSelectSource,
             onToggleFavorite = onToggleFavorite,
             contentPadding = contentPadding,
+            onCoverImageLoaded = onCoverImageLoaded,
         )
     }
 }
@@ -136,6 +139,7 @@ private fun DetailsContent(
     onSelectSource: (String?) -> Unit,
     onToggleFavorite: () -> Unit,
     contentPadding: PaddingValues,
+    onCoverImageLoaded: ((Image) -> Unit)? = null,
 ) {
     val detail = state.detail
     val layoutDirection = LocalLayoutDirection.current
@@ -159,6 +163,7 @@ private fun DetailsContent(
                 detail = detail,
                 heroHeight = heroHeight,
                 modifier = Modifier.fillMaxWidth().height(heroHeight),
+                onCoverImageLoaded = onCoverImageLoaded,
             ) {
                 FavoriteButton(state = state, onToggleFavorite = onToggleFavorite)
             }
@@ -290,6 +295,7 @@ private fun DetailsHeroBackdrop(
     detail: MediaDetail,
     heroHeight: Dp,
     modifier: Modifier = Modifier,
+    onCoverImageLoaded: ((Image) -> Unit)? = null,
     logoActions: @Composable RowScope.() -> Unit = {},
 ) {
     val backdropUrl = detail.images.firstOrNull { it.kind == MediaImageKind.Backdrop }?.url
@@ -306,6 +312,7 @@ private fun DetailsHeroBackdrop(
                 modifier = Modifier.fillMaxSize(),
                 contentScale = ContentScale.Crop,
                 placeholderLabel = null,
+                onImageLoaded = onCoverImageLoaded ?: {},
             )
         }
 

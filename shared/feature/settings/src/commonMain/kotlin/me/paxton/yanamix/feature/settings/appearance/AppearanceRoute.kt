@@ -27,5 +27,7 @@ fun AppearanceRoute(
         onThemeModeSelected = holder::selectThemeMode,
         onPaletteSelected = holder::selectPalette,
         onAmoledChanged = holder::setAmoledBlack,
+        onLibraryDynamicChanged = holder::setLibraryDynamicThemeEnabled,
+        onDetailDynamicChanged = holder::setDetailDynamicThemeEnabled,
     )
 }

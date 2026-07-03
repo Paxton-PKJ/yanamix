@@ -19,6 +19,11 @@ data class AppearanceStrings(
     val darkModeSection: String,
     val amoledTitle: String,
     val amoledSummary: String,
+    val dynamicThemeSection: String,
+    val libraryDynamicTitle: String,
+    val libraryDynamicSummary: String,
+    val detailDynamicTitle: String,
+    val detailDynamicSummary: String,
     val summarySeparator: String,
 )
 
@@ -36,6 +41,11 @@ fun appearanceStrings(language: AppDisplayLanguage): AppearanceStrings = when (l
         darkModeSection = "深色模式",
         amoledTitle = "AMOLED 纯黑背景",
         amoledSummary = "纯黑像素不发光，仅深色模式生效",
+        dynamicThemeSection = "动态主题",
+        libraryDynamicTitle = "媒体库封面取色",
+        libraryDynamicSummary = "按媒体库顶部推荐图动态切换该页主题色",
+        detailDynamicTitle = "详情页封面取色",
+        detailDynamicSummary = "按详情页封面动态切换该页主题色",
         summarySeparator = " · ",
     )
     else -> AppearanceStrings(
@@ -51,6 +61,11 @@ fun appearanceStrings(language: AppDisplayLanguage): AppearanceStrings = when (l
         darkModeSection = "Dark mode",
         amoledTitle = "AMOLED pure black",
         amoledSummary = "Pure-black pixels stay unlit; dark mode only",
+        dynamicThemeSection = "Dynamic theme",
+        libraryDynamicTitle = "Library cover color",
+        libraryDynamicSummary = "Theme the library page from its recommendation image",
+        detailDynamicTitle = "Details cover color",
+        detailDynamicSummary = "Theme the details page from its cover image",
         summarySeparator = " · ",
     )
 }
@@ -101,15 +116,20 @@ fun AppearanceStrings.modeLabel(mode: ThemeMode): String = when (mode) {
 // paletteLabels 由 entries.associateWith 构建，覆盖全部枚举项，getValue 恒有值（非静默兜底）。
 fun AppearanceStrings.paletteLabel(palette: ThemePalette): String = paletteLabels.getValue(palette)
 
-// Settings 主页入口 row 的动态摘要副标题：{模式} · {色源}[ · AMOLED]。见 ADR-0031 §2.5「模式与色源始终显示」。
-// P-T2 色源恒为调色板名；P-T3 加系统强调色开关后，色源在此按 dynamicColorEnabled 分支为「系统强调色」。
-// P-T8 场景动态主题落地后再在此追加对应片段。
+// Settings 主页入口 row 的动态摘要副标题：{模式} · {色源}[ · AMOLED][ · 媒体库取色][ · 详情页取色]。
+// 见 ADR-0031 §2.5「模式与色源始终显示」。P-T2 色源恒为调色板名；
+// P-T3 加系统强调色开关后，色源在此按 dynamicColorEnabled 分支为「系统强调色」；
+// P-T6/P-T8 场景动态主题开启时追加对应片段，使用各自开关标题以保持与页面内一致。
 fun AppearanceStrings.entrySummary(
     mode: ThemeMode,
     palette: ThemePalette,
     amoled: Boolean,
+    libraryDynamic: Boolean,
+    detailDynamic: Boolean,
 ): String = buildList {
     add(modeLabel(mode))
     add(paletteLabel(palette))
     if (amoled) add(amoledTitle)
+    if (libraryDynamic) add(libraryDynamicTitle)
+    if (detailDynamic) add(detailDynamicTitle)
 }.joinToString(summarySeparator)

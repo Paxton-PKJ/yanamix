@@ -268,6 +268,8 @@ YanamixTheme(
 
 **取色方案**：
 
+> **v1.3（2026-07-03）实现细节偏离**：P-T6/P-T8 落地时，`CoverColorExtractor.extract` 入参由 `ImageBitmap` 改为 `coil3.Image`——统一从 `(image as coil3.BitmapImage).bitmap` 取平台位图（Android 得 `android.graphics.Bitmap`、desktop 得 Skia `Bitmap`），消除两端取位图的分歧；Android actual 仍用 `androidx.palette`，desktop actual 改用 MaterialKolor `QuantizerCelebi`+`Score`（v1.2 已切 MaterialKolor，desktop 直接复用其量化能力，不另引入平台库）。能力 / 契约（返回 `Color?`、失败由调用方保留上次种子）不变。见 Revision History v1.3。
+
 - 新增 commonMain 接口 `CoverColorExtractor`：
 
   ```kotlin
@@ -412,6 +414,8 @@ P-T4、P-T5 可与 P-T1 并行，成本极低。P-T8 依赖 `CoverColorExtractor
 
 | Date | Version | Change | Reason |
 |---|---|---|---|
+| 2026-07-03 | v1.4 | 补齐 §1 分层落点「外观设置 UI（场景开关）」：`AppearanceScreen` AMOLED 段后追加「动态主题」段，含「媒体库封面取色」「详情页封面取色」两路独立 `YanamixSwitchRow` 并列开关（默认关，opt-in），经 `AppearanceStateHolder`（combine 两流 + 两 setter）/`SettingsStateHolder`（两 collector）/`SettingsUiState.Content`（两字段）/`AppearanceStrings`（i18n 简中 + 英文两分支，`entrySummary` 按开启态追加片段）全链路接 `SettingsRepository.setLibraryDynamicThemeEnabled`/`setDetailDynamicThemeEnabled` | 补 v1.3 遗漏：v1.3 只下钻 Route 侧消费两开关，外观设置开关 UI 此前被 TODO 延后，默认 `false` 下两路动态主题功能不可达；本次补齐使功能真正可由用户开启；属小变更（仅补齐 §1 已规划设置 UI 落点，契约 / 模块边界不变） |
+| 2026-07-03 | v1.3 | §4.2 / §4.3 落地 P-T6 / P-T8：`CoverColorExtractor` 签名由 `expect suspend fun extract(image: ImageBitmap): Color?` 调整为 `expect suspend fun extract(image: coil3.Image): Color?`——Android actual 经 `(image as coil3.BitmapImage).bitmap` 直送 `androidx.palette`，desktop actual 经 `(image as coil3.BitmapImage).bitmap.asComposeImageBitmap().toAwtImage()` 送 MaterialKolor `QuantizerCelebi`+`Score`；`AsyncMediaImage` 新增 `onImageLoaded: (Image) -> Unit` 回调（内存命中与 SubcomposeAsyncImage onSuccess 两路径同源触发）；P-T8 翻页取色用 `RecommendationPager` 内 `loadedPrimaryByIndex` 注册表 + 松手吸附后稳定 `currentIndex` 触发（不在拖拽跟手中实时插值），全色板 300ms 缓动由新增 `animateColorSchemeAsState`（逐字段 `animateColorAsState` + `ColorScheme.copy` 全 46 字段插值，`durationMillis` 沿用 `ImageTransitionSpec.crossfadeMillis`）实现；app-shell `AppShell` 下钻主题上下文到 `LibraryRoute`/`DetailsRoute` | P-T6/P-T8 实现：取色入参改为 `coil3.Image` 消除平台分歧（Android `BitmapImage` 包 `android.graphics.Bitmap`、desktop 包 Skia `Bitmap`，统一从 `coil3.BitmapImage.bitmap` 取平台位图），能力 / 契约（返回 `Color?`、失败由调用方保留上次种子）不变；300ms 为对齐 `crossfadeMillis` 常量、非新增硬限制；属小变更（实现细节，§4.2/§4.3 契约 / 模块边界不变） |
 | 2026-07-02 | v1.2 | §3.5 依赖占位坐标 `com.material-color:material-color-utilities` 替换为 MaterialKolor `com.materialkolor:material-kolor` 2.1.1（material-color-utilities 的 KMP 官方封装，能力等价）；`resolveColorScheme` 经 `dynamicColorScheme(seedColor, isDark, isAmoled = false)` 真正消费 `seed` 生成 tonal 色板，AMOLED 仍由末步 `.copy(background/surface = Black)` 统一派生 | P-T2 落地：原始 material-color-utilities 无 commonMain KMP 发布物，用户确认改用官方 KMP 封装 MaterialKolor；属小变更（实现细节，能力 / 契约 / 模块边界不变） |
 | 2026-07-02 | v1.1 | 追加媒体库动态主题、外观 Settings 子页面、Level 2 双字段互斥语义、AMOLED 优先级说明、`libraryDynamicThemeEnabled` 字段与默认值列 | 用户要求强调"浅色/深色是一切主题大前提，在此基础上可选调色板/系统强调色，启用媒体库/详情页动态主题时按顶部大图动态切换该页调色板"；grilling 决策：媒体库动态主题种子源为 `RecommendationPager` 当前页 primary backdrop、作用整个 `LibraryRoute` 子树、翻页松手吸附后触发 300ms 缓动过渡、图未加载完成/取色失败保留上次种子色、不缓存冷启动种子；Level 2 保留双字段但互斥、`systemAccentColor == null` 时开关直接置灰不可点；AMOLED 优先级高于场景动态主题；外观改为 Settings 子页面 `AppearanceSettingsRoute` + 主页入口 row 动态摘要 |
 | 2026-07-01 | v1.0 | 新增主题系统改造 ADR | 用户要求引入基础模式切换、动态色彩 / 调色板、播放页与详情页场景增强、AMOLED 纯黑；中变更记录分层决策、平台抽象边界、方案 A 设置持久化、新依赖选型与实施分期 |

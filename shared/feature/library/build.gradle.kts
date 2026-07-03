@@ -21,6 +21,7 @@ kotlin {
             implementation(libs.compose.material3)
             implementation(libs.compose.material.icons.extended)
             implementation(libs.compose.ui)
+            implementation(libs.coil.core)
         }
         commonTest.dependencies {
             implementation(libs.kotlin.test)

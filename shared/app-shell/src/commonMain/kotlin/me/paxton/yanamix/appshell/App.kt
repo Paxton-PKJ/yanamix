@@ -296,6 +296,25 @@ private fun AppShell(
     val networkState by platformServices.networkMonitor.state.collectAsState()
     val appScope = rememberCoroutineScope()
 
+    // 场景动态主题上下文（ADR-0031 §4.2 P-T6 / §4.3 P-T8）：在此收集与 ResolvedYanamixTheme 同源的主题流，
+    // 下钻到 LibraryRoute/DetailsRoute，供其按封面/推荐图取色派生子树 ColorScheme。两处读取同一
+    // SettingsRepository/SystemAppearanceProvider 的 StateFlow，状态一致；全局 ColorScheme 仍由
+    // ResolvedYanamixTheme 唯一解析，此处只复用原始参数（themeMode/systemInDark/amoled/seed + 两路开关）。
+    val themeMode by settingsRepository.themeMode.collectAsState()
+    val dynamicColorEnabled by settingsRepository.dynamicColorEnabled.collectAsState()
+    val selectedPalette by settingsRepository.selectedPalette.collectAsState()
+    val amoledBlack by settingsRepository.amoledBlack.collectAsState()
+    val systemInDark by platformServices.systemAppearanceProvider.isSystemInDarkTheme.collectAsState()
+    val systemAccentArgb by platformServices.systemAppearanceProvider.systemAccentColorArgb.collectAsState()
+    val libraryDynamicThemeEnabled by settingsRepository.libraryDynamicThemeEnabled.collectAsState()
+    val detailDynamicThemeEnabled by settingsRepository.detailDynamicThemeEnabled.collectAsState()
+    // 全局种子色（ADR-0031 §2.6 色源二选一）：与 ResolvedYanamixTheme 同算法，保持单一事实源逻辑一致。
+    val globalSeed: Color = if (dynamicColorEnabled && systemAccentArgb != null) {
+        Color(systemAccentArgb!!)
+    } else {
+        selectedPalette.seedColor
+    }
+
     val tokenResolver = koinInject<ServerTokenResolver>()
     val cacheDir = platformServices.fileSystem.directories.cache.value
     val imageDiskCache = remember(cacheDir) {
@@ -482,6 +501,11 @@ private fun AppShell(
                                     nav.navigateTo(AppRoute.Details(detailsRef, playbackTargetRef))
                                 },
                                 onLibraryClick = { lib -> nav.navigateTo(AppRoute.LibraryBrowse(lib.id, lib.name)) },
+                                themeMode = themeMode,
+                                systemInDark = systemInDark,
+                                amoled = amoledBlack,
+                                globalSeed = globalSeed,
+                                dynamicThemeEnabled = libraryDynamicThemeEnabled,
                                 contentPadding = padding,
                             )
                         } else {
@@ -517,6 +541,11 @@ private fun AppShell(
                             onPlay = { ref, resume -> nav.navigateTo(AppRoute.Player(ref, resume)) },
                             onPersonClick = { personRef -> nav.navigateTo(AppRoute.PersonDetails(personRef)) },
                             onBack = { nav.goBack() },
+                            themeMode = themeMode,
+                            systemInDark = systemInDark,
+                            amoled = amoledBlack,
+                            globalSeed = globalSeed,
+                            dynamicThemeEnabled = detailDynamicThemeEnabled,
                             contentPadding = padding,
                         )
                     }
