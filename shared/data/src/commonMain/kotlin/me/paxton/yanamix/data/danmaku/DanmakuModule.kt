@@ -1,6 +1,7 @@
 package me.paxton.yanamix.data.danmaku
 
 import me.paxton.yanamix.danmaku.api.DanmakuProvider
+import me.paxton.yanamix.platform.api.file.AppFileSystem
 import me.paxton.yanamix.platform.api.storage.SettingsStore
 import me.paxton.yanamix.platform.api.storage.TokenStore
 import org.koin.dsl.bind
@@ -10,6 +11,10 @@ val danmakuModule = module {
     single {
         RealDanmakuSettingsRepository(settingsStore = get<SettingsStore>())
     } bind DanmakuSettingsRepository::class
+
+    single {
+        RealDanmakuFontStore(fileSystem = get<AppFileSystem>())
+    } bind DanmakuFontStore::class
 
     single {
         RealDanmakuUseCase(

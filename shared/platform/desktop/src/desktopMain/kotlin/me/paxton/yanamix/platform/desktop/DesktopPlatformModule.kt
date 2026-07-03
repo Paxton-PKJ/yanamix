@@ -148,12 +148,14 @@ class DesktopAppFileSystem(paths: DesktopAppPaths) : AppFileSystem {
 		cache = FileRef(paths.cacheDirectory.absolutePath),
 		settings = FileRef(paths.configDirectory.absolutePath),
 		downloads = FileRef(paths.downloadsDirectory.absolutePath),
+		fonts = FileRef(paths.fontsDirectory.absolutePath),
 	)
 
 	init {
 		paths.configDirectory.ensureDirectory()
 		paths.cacheDirectory.ensureDirectory()
 		paths.downloadsDirectory.ensureDirectory()
+		paths.fontsDirectory.ensureDirectory()
 	}
 
 	override suspend fun exists(file: FileRef): Boolean = withContext(Dispatchers.IO) {
@@ -379,6 +381,8 @@ class DesktopAppPaths {
 	val configDirectory: File = appDataRoot().resolve("Yanamix")
 	val cacheDirectory: File = desktopCacheDirectory()
 	val downloadsDirectory: File = File(System.getProperty("user.home"), "Downloads").resolve("Yanamix")
+	// 弹幕导入字体文件目录（app 私有 config 区，ADR-0035）。
+	val fontsDirectory: File = configDirectory.resolve("fonts")
 }
 
 private fun isWindows(): Boolean = System.getProperty("os.name").lowercase().contains("win")

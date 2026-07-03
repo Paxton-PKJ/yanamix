@@ -171,6 +171,7 @@ class PlatformApiContractTest {
             cache = FileRef("cache"),
             settings = FileRef("settings"),
             downloads = FileRef("downloads"),
+            fonts = FileRef("fonts"),
         )
 
         override suspend fun exists(file: FileRef): Boolean = values.containsKey(file)

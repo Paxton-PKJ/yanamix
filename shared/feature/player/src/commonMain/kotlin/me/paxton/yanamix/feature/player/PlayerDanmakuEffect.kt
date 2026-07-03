@@ -14,12 +14,15 @@ import me.paxton.yanamix.danmaku.api.DanmakuConfig
 import me.paxton.yanamix.danmaku.api.DanmakuSearchQuery
 import me.paxton.yanamix.danmaku.ui.DanmakuHost
 import me.paxton.yanamix.danmaku.ui.rememberDanmakuHostState
+import me.paxton.yanamix.data.danmaku.DanmakuFontEntry
+import me.paxton.yanamix.data.danmaku.DanmakuFontStore
 import me.paxton.yanamix.data.danmaku.DanmakuSettingsRepository
 import me.paxton.yanamix.data.danmaku.DanmakuUseCase
 import me.paxton.yanamix.domain.error.DomainResult
 import me.paxton.yanamix.domain.id.MediaRef
 import me.paxton.yanamix.platform.api.logging.AppLogger
 import me.paxton.yanamix.platform.api.logging.LogLevel
+import me.paxton.yanamix.ui.foundation.text.rememberFontFamilyFromFile
 import me.paxton.yanamix.videoplayer.api.MediaPlayer
 import me.paxton.yanamix.videoplayer.api.PlayerEvent
 import me.paxton.yanamix.videoplayer.api.PlayerMedia
@@ -47,14 +50,23 @@ internal fun rememberPlayerDanmakuController(
     mediaRef: MediaRef?,
     danmakuUseCase: DanmakuUseCase,
     settingsRepository: DanmakuSettingsRepository,
+    danmakuFontStore: DanmakuFontStore,
     logger: AppLogger? = null,
 ): PlayerDanmakuController {
     val config by settingsRepository.observeConfig().collectAsState(initial = DanmakuConfig())
+    // 已导入字体列表：供面板字体选择器列出，并把 config.fontId 解析到磁盘文件路径加载为 FontFamily。
+    val fonts by settingsRepository.observeFonts().collectAsState(initial = emptyList())
 
     val panelState = remember { DanmakuPanelState() }
     panelState.updateConfig(config)
 
     val danmakuState = rememberDanmakuHostState(config)
+    // 选中字体 → 文件路径 → FontFamily。fontId 为 null 或字体已被删除时 familyPath 为 null，
+    // rememberFontFamilyFromFile 回退 null（平台默认字体），不阻断渲染。
+    val selectedFont = fonts.find { it.id == config.fontId }
+    val fontFamily = rememberFontFamilyFromFile(
+        selectedFont?.let { danmakuFontStore.fontFile(it.fileName).value },
+    )
     var resolvedDanmaku by remember { mutableStateOf<List<Danmaku>>(emptyList()) }
     val coroutineScope = rememberCoroutineScope()
 
@@ -295,7 +307,7 @@ internal fun rememberPlayerDanmakuController(
     }
 
     val danmakuContent: (@Composable () -> Unit)? = if (config.enabled) {
-        { DanmakuHost(state = danmakuState) }
+        { DanmakuHost(state = danmakuState, fontFamily = fontFamily, bold = config.bold) }
     } else {
         null
     }
@@ -303,6 +315,7 @@ internal fun rememberPlayerDanmakuController(
     val panelContent: @Composable () -> Unit = {
         DanmakuControlPanel(
             state = panelState,
+            fonts = fonts,
             onConfigChange = onConfigChange,
             onRematch = { onRematch() },
             onManualSearch = onManualSearch,

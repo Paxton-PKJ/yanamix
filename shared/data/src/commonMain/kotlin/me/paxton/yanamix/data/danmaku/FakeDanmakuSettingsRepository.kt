@@ -11,17 +11,20 @@ class FakeDanmakuSettingsRepository(
     initialConfig: DanmakuConfig = DanmakuConfig(),
     initialSources: List<DanmakuSourceEntry> = emptyList(),
     initialBlocklist: List<BlocklistEntry> = emptyList(),
+    initialFonts: List<DanmakuFontEntry> = emptyList(),
 ) : DanmakuSettingsRepository {
 
     private var config = initialConfig
     // 与 RealDanmakuSettingsRepository 行为一致：保证内置 dandanplay 条目存在。
     private var sources = ensureBuiltinDandanplay(initialSources).toMutableList()
     private var blocklist = initialBlocklist.toMutableList()
+    private var fonts = initialFonts.toMutableList()
     private val bindings = mutableMapOf<String, String>()
 
     private val configWrites = MutableSharedFlow<Unit>(extraBufferCapacity = 64)
     private val sourcesWrites = MutableSharedFlow<Unit>(extraBufferCapacity = 64)
     private val blocklistWrites = MutableSharedFlow<Unit>(extraBufferCapacity = 64)
+    private val fontsWrites = MutableSharedFlow<Unit>(extraBufferCapacity = 64)
 
     override suspend fun getConfig(): DanmakuConfig = config
 
@@ -64,6 +67,19 @@ class FakeDanmakuSettingsRepository(
     override fun observeBlocklist(): Flow<List<BlocklistEntry>> {
         val current = flow { emit(getBlocklist()) }
         val onWrite = blocklistWrites.map { getBlocklist() }
+        return merge(current, onWrite)
+    }
+
+    override suspend fun getFonts(): List<DanmakuFontEntry> = fonts.toList()
+
+    override suspend fun setFonts(fonts: List<DanmakuFontEntry>) {
+        this.fonts = fonts.toMutableList()
+        fontsWrites.tryEmit(Unit)
+    }
+
+    override fun observeFonts(): Flow<List<DanmakuFontEntry>> {
+        val current = flow { emit(getFonts()) }
+        val onWrite = fontsWrites.map { getFonts() }
         return merge(current, onWrite)
     }
 

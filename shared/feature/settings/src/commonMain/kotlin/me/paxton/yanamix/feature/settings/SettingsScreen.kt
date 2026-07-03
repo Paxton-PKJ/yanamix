@@ -43,6 +43,11 @@ fun SettingsScreen(
     onAddBlocklistEntry: (String, Boolean) -> Unit = { _, _ -> },
     onRemoveBlocklistEntry: (String) -> Unit = {},
     onToggleBlocklistEntry: (String, Boolean) -> Unit = { _, _ -> },
+    onImportDanmakuFont: (fileName: String, bytes: ByteArray) -> Unit = { _, _ -> },
+    onDeleteDanmakuFont: (String) -> Unit = {},
+    onSelectDanmakuFont: (String?) -> Unit = {},
+    onToggleDanmakuBold: (Boolean) -> Unit = {},
+    onDismissDanmakuFontError: () -> Unit = {},
 ) {
     val content = state as? SettingsUiState.Content ?: return
     var languageDialog by remember { mutableStateOf<LanguageDialogTarget?>(null) }
@@ -156,12 +161,21 @@ fun SettingsScreen(
         DanmakuSettingsSection(
             sources = content.danmakuSources,
             blocklist = content.danmakuBlocklist,
+            fonts = content.danmakuFonts,
+            selectedFontId = content.danmakuFontId,
+            boldEnabled = content.danmakuBold,
+            fontError = content.danmakuFontError,
             onToggleSource = onToggleDanmakuSource,
             onDeleteSource = onDeleteDanmakuSource,
             onAddSource = onAddDanmakuSource,
             onAddBlocklistEntry = onAddBlocklistEntry,
             onRemoveBlocklistEntry = onRemoveBlocklistEntry,
             onToggleBlocklistEntry = onToggleBlocklistEntry,
+            onImportFont = onImportDanmakuFont,
+            onDeleteFont = onDeleteDanmakuFont,
+            onSelectFont = onSelectDanmakuFont,
+            onToggleBold = onToggleDanmakuBold,
+            onDismissFontError = onDismissDanmakuFontError,
         )
     }
 

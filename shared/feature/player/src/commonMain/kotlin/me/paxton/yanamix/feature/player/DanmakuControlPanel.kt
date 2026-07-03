@@ -21,18 +21,22 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.SearchOff
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -62,6 +66,7 @@ import androidx.compose.ui.window.PopupPositionProvider
 import androidx.compose.ui.window.PopupProperties
 import me.paxton.yanamix.danmaku.api.DanmakuConfig
 import me.paxton.yanamix.danmaku.api.DanmakuMatch
+import me.paxton.yanamix.data.danmaku.DanmakuFontEntry
 import me.paxton.yanamix.ui.foundation.component.YanamixButton
 import me.paxton.yanamix.ui.foundation.component.YanamixIconButton
 import me.paxton.yanamix.ui.foundation.component.YanamixListItem
@@ -89,6 +94,7 @@ import kotlinx.coroutines.delay
 @Composable
 internal fun DanmakuControlPanel(
     state: DanmakuPanelState,
+    fonts: List<DanmakuFontEntry>,
     onConfigChange: (DanmakuConfig) -> Unit,
     onRematch: () -> Unit,
     onManualSearch: (String) -> Unit,
@@ -212,8 +218,22 @@ internal fun DanmakuControlPanel(
             )
         }
 
+        // 字体（导入字体在设置页 D5；面板内仅切换已导入字体与粗体，即时作用于渲染）
+        GroupCard(index = 4, title = localizedAppText(simplifiedChinese = "字体", english = "Font")) {
+            FontSelectorRow(
+                fonts = fonts,
+                selectedFontId = state.config.fontId,
+                onSelect = { id -> onConfigChange(state.config.copy(fontId = id)) },
+            )
+            YanamixSwitchRow(
+                title = localizedAppText(simplifiedChinese = "粗体", english = "Bold"),
+                checked = state.config.bold,
+                onCheckedChange = { onConfigChange(state.config.copy(bold = it)) },
+            )
+        }
+
         // 类型开关
-        GroupCard(index = 4, title = localizedAppText(simplifiedChinese = "类型", english = "Types")) {
+        GroupCard(index = 5, title = localizedAppText(simplifiedChinese = "类型", english = "Types")) {
             YanamixSwitchRow(
                 title = localizedAppText(simplifiedChinese = "滚动弹幕", english = "Rolling"),
                 checked = state.config.allowRolling,
@@ -241,8 +261,8 @@ internal fun DanmakuControlPanel(
             )
         }
 
-        // 时间轴偏移（秒）：滑块粗调 + 按钮微调（item 5，末位卡）
-        GroupCard(index = 5, title = localizedAppText(simplifiedChinese = "时间轴", english = "Timing")) {
+        // 时间轴偏移（秒）：滑块粗调 + 按钮微调（item 6，末位卡）
+        GroupCard(index = 6, title = localizedAppText(simplifiedChinese = "时间轴", english = "Timing")) {
             OffsetRow(
                 offsetMs = state.config.globalOffsetMs,
                 onOffsetChange = { onConfigChange(state.config.copy(globalOffsetMs = it)) },
@@ -477,6 +497,61 @@ private fun ResetIconButton(
         onClick = onClick,
         enabled = enabled,
     )
+}
+
+@Composable
+private fun FontSelectorRow(
+    fonts: List<DanmakuFontEntry>,
+    selectedFontId: String?,
+    onSelect: (String?) -> Unit,
+) {
+    var expanded by remember { mutableStateOf(false) }
+    // 选中项显示名：命中已导入字体取其 family 名，否则（null 或已被删除）显示「默认」。
+    val selectedName = fonts.find { it.id == selectedFontId }?.displayName
+        ?: localizedAppText(simplifiedChinese = "默认", english = "Default")
+    Box {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable { expanded = true }
+                .padding(vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = localizedAppText(simplifiedChinese = "字体", english = "Font"),
+                style = MaterialTheme.typography.bodyMedium,
+                modifier = Modifier.weight(1f),
+            )
+            Text(
+                text = selectedName,
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Icon(
+                imageVector = Icons.Filled.ArrowDropDown,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+            DropdownMenuItem(
+                text = { Text(localizedAppText(simplifiedChinese = "默认", english = "Default")) },
+                onClick = {
+                    onSelect(null)
+                    expanded = false
+                },
+            )
+            fonts.forEach { font ->
+                DropdownMenuItem(
+                    text = { Text(font.displayName) },
+                    onClick = {
+                        onSelect(font.id)
+                        expanded = false
+                    },
+                )
+            }
+        }
+    }
 }
 
 @Composable
@@ -963,9 +1038,9 @@ private const val DIALOG_ANIM_MS = 180
 private const val GROUP_ANIM_MS = 160
 private const val GROUP_ANIM_STAGGER_MS = 55L
 
-// 面板动画项总数（当前固定 6 项：标题 / 命中+总开关 / 显示 / 类型 / 时间轴 / 匹配）。
+// 面板动画项总数（当前固定 7 项：标题 / 命中+总开关 / 显示 / 字体 / 类型 / 时间轴 / 匹配）。
 // 用于收起时"自下而上"错峰的延迟计算（末位 - index）。新增/删减项时同步调整。
-private const val GROUP_CARD_COUNT = 6
+private const val GROUP_CARD_COUNT = 7
 
 // 各条形设置复位的目标基准值，取 DanmakuConfig 的字段默认值，与设置页/持久化默认保持单一来源。
 private val DEFAULT_CONFIG = DanmakuConfig()

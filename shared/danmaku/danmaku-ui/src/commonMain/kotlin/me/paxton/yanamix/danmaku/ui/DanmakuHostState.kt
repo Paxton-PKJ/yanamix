@@ -93,17 +93,26 @@ class DanmakuHostState {
     }
 
     /**
-     * 即时更新配置。影响几何布局的变更（字号、显示区域、弹幕速度、类型开关）对「已显示」弹幕触发
+     * 即时更新配置。影响几何布局的变更（字号、显示区域、弹幕速度、类型开关、字体、粗体）对「已显示」弹幕触发
      * 重排；纯绘制项（透明度、颜色、描边、总开关）与偏移项无需重排，几何每帧实时读取当前 config。
+     *
+     * 字体/粗体变更额外清空 baseWidthCache：字形宽度随字体/粗体变化，旧测量值不再适用。重排可能与
+     * DanmakuHost 注入新测量器（LaunchedEffect）存在一帧时序差，setWidthMeasurer 会再清一次并用新口径重排，
+     * 保证最终一致。
      */
     fun updateConfig(config: DanmakuConfig) {
         val old = this.config
         this.config = config
+        val fontChanged = old.fontId != config.fontId || old.bold != config.bold
         val layoutAffecting = old.fontScale != config.fontScale ||
             old.displayAreaRatio != config.displayAreaRatio ||
             old.allowTop != config.allowTop ||
             old.allowBottom != config.allowBottom ||
-            old.allowRolling != config.allowRolling
+            old.allowRolling != config.allowRolling ||
+            fontChanged
+        if (fontChanged) {
+            baseWidthCache.clear()
+        }
         if (layoutAffecting) {
             recomputeTrackMetrics()
             relayoutVisible()
@@ -112,6 +121,10 @@ class DanmakuHostState {
 
     internal fun setWidthMeasurer(measurer: (String) -> Float) {
         widthMeasurer = measurer
+        // 新测量器口径（字体/粗体变更后重建闭包，或首次注入）可能与旧缓存不一致：清空强制按新口径重测，
+        // 并重排当前可见集合，使轨道/入场净空立即与新字形宽度对齐。
+        baseWidthCache.clear()
+        relayoutVisible()
     }
 
     fun tick(frameTimeNanos: Long) {

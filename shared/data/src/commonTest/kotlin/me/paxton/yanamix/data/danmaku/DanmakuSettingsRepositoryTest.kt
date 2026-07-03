@@ -134,4 +134,31 @@ class DanmakuSettingsRepositoryTest {
 
         assertEquals("ep-42", result)
     }
+
+    @Test
+    fun config_roundTrips_fontIdAndBold() = runTest {
+        val repo = createRepository()
+        repo.setConfig(DanmakuConfig(fontId = "f1", bold = true))
+        val cfg = repo.getConfig()
+        assertEquals("f1", cfg.fontId)
+        assertEquals(true, cfg.bold)
+    }
+
+    @Test
+    fun fonts_getSetObserve() = runTest {
+        val repo = createRepository()
+        assertTrue(repo.getFonts().isEmpty())
+
+        repo.setFonts(
+            listOf(
+                DanmakuFontEntry(id = "a", displayName = "A", fileName = "a.ttf"),
+                DanmakuFontEntry(id = "b", displayName = "B", fileName = "b.otf"),
+            )
+        )
+        assertEquals(2, repo.getFonts().size)
+        val observed = repo.observeFonts().first()
+        assertEquals(2, observed.size)
+        assertEquals("a", observed[0].id)
+        assertEquals("b.otf", observed[1].fileName)
+    }
 }

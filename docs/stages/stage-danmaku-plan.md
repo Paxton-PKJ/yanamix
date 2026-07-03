@@ -135,7 +135,8 @@ shared:danmaku:danmaku-source-dandanplay
 - [x] `danmaku-api` 模块：
   - `Danmaku`（id, providerId, playTimeMs, color, text, location, richContent）
   - `DanmakuLocation`（ROLLING, TOP, BOTTOM）
-  - `DanmakuConfig`（enabled, opacity, speed, fontScale, displayAreaRatio, allowTop/Bottom/Rolling, enableColor, mergeDuplicates, densityLimit, globalOffsetMs）
+  - `DanmakuConfig`（enabled, opacity, speed, fontScale, displayAreaRatio, allowTop/Bottom/Rolling, enableColor, mergeDuplicates, densityLimit, globalOffsetMs, strokeWidth, convertToSimplified, fontId, bold）
+    > v1.14 修订（ADR-0035）：补 `strokeWidth`（v1.9）/ `convertToSimplified`（v1.11）/ `fontId`+`bold`（v1.14）四个已上线字段，使字段清单与代码一致。`fontId`/`bold` 为本版新增，驱动字体切换与粗体。
   - `DanmakuProvider` 接口（search, fetch, capabilities）
   - `DanmakuProviderCapabilities`（supportsHashMatch, requiresCredentials, supportsSend, tagSyntaxSet）
   - `DanmakuMatcher`（自动匹配打分：标题相似度 + 集号 + 时长接近度）
@@ -284,8 +285,10 @@ shared:danmaku:danmaku-source-dandanplay
 > v1.5 修订：设置页弹幕分区职责收窄为「源管理 + 凭证 + 关键词黑名单」三项低频全局配置；弹幕总开关、样式参数（透明度/字号/速度/显示区域占比）、类型开关（滚动/顶部/底部/彩色）、时间轴偏移等高频渲染参数全部移至 D6 播放器内控制面板。原因：渲染参数属于播放时即时调节项，放在播放器内更符合使用场景；设置页只保留低频、与具体播放会话无关的全局配置，职责更清晰，也消除 D5/D6 原本对「弹幕总开关」「临时启停源」的职责重叠。
 >
 > v1.8 修订（ADR-0032）：源管理改为「内置 `dandanplay` 源（只做开关，不可删/不可编辑地址）+ 用户添加 `dandanplay-compatible` 自部署源（名称 + 地址，可删/可开关）」。添加弹幕源对话框只对 `dandanplay-compatible` 生效，收名称 + 地址。弹弹play 凭证配置（AppId/AppSecret）暂不暴露 UI，后续按需补充。
+>
+> v1.14 修订（ADR-0035）：设置页弹幕分区增「字体管理」子项——导入用户字体文件（.ttf/.otf，从内部 name table 读 family name 作显示名，写入 app 私有 fonts 目录）、切换已导入字体、粗体开关。字体切换/粗体与 D6 播放器面板共用同一份 `DanmakuConfig.fontId`/`bold`，双向经 `DanmakuSettingsRepository.setConfig` 持久化（read-merge-write，不覆盖播放器面板 owns 的 opacity/speed 等）。导入仅 D5 有；切换/粗体 D5、D6 都有。
 
-**目标**：设置页弹幕分区，供用户管理弹幕源、源凭证与关键词黑名单（低频全局配置）。
+**目标**：设置页弹幕分区，供用户管理弹幕源、源凭证、关键词黑名单与弹幕字体（低频全局配置）。
 
 任务：
 
@@ -293,12 +296,14 @@ shared:danmaku:danmaku-source-dandanplay
   - 弹幕源列表（启停 Switch + 删除 + 添加按钮）；内置 `dandanplay` 源不可删除，用户添加的 `dandanplay-compatible` 源可删除
   - 添加弹幕源对话框（名称 + 地址，固定添加 `dandanplay-compatible` 类型，兼容弹弹play协议的自部署源如 danmu_api）
   - 关键词黑名单管理：列表 + 添加/删除/启停 + 正则开关
+  - 字体管理（v1.14 / ADR-0035）：导入用户字体文件（.ttf/.otf，按内部 name table family 名作显示名，写 app 私有 fonts 目录）、切换已导入字体（含「默认」）、粗体开关、删除已导入字体；导入编排 `SettingsStateHolder.importDanmakuFont`（乐观更新 + 异步写盘 + 失败回滚 + 显式报错，扩展名校验仅放行 .ttf/.otf）
 - [x] 所有新增文案通过 `localizedAppText(simplifiedChinese=..., english=...)` 国际化
 - [x] 设置变更即时持久化到 `DanmakuSettingsRepository`
 
 完成标准：
 
 - 设置页弹幕分区可增删自部署源、开关内置/用户源、管理关键词黑名单
+- 设置页弹幕分区可导入/删除/切换字体、开关粗体
 - 修改即时持久化
 - 中英文文案均可用
 
@@ -309,6 +314,8 @@ shared:danmaku:danmaku-source-dandanplay
 > v1.5 修订：本阶段承接原 D5 移出的全部高频渲染参数——弹幕总开关、样式设置（透明度/字号/速度/显示区域占比）、类型开关（滚动/顶部/底部/彩色）、时间轴偏移。原因见 D5 v1.5 修订说明。
 >
 > v1.6 修订：澄清「源启停」职责——D5 设置页与 D6 播放器面板的源启停**共用同一份持久化 `danmaku.sources`**，不引入会话级临时覆盖状态。D5 定位为「源生命周期管理（增删 + 凭证 + 全局启停）」，D6 定位为「播放时快捷操作（启停同一份数据 + 重新匹配 + 手动选集 + 渲染参数）」。原 v1.5「消除临时启停源职责重叠」指消除重复的临时覆盖语义，而非禁止两入口共用持久化数据。
+>
+> v1.14 修订（ADR-0035）：面板增「字体切换 + 粗体」两项高频渲染参数（导入入口仍在 D5）。字体切换在已导入字体列表 + 「默认」间切换，与 D5 共用同一份 `DanmakuConfig.fontId`/`bold`，即时生效并持久化。`DanmakuHost` 接收 `fontFamily`/`bold` 参数；`PlayerDanmakuEffect` 把 `config.fontId` 经 `DanmakuFontStore.fontFile` 解析为磁盘路径、`rememberFontFamilyFromFile` 加载为 `FontFamily` 注入（fontId 为 null 或字体已被删除时回退平台默认，不阻断渲染）。测量器缓存 key 已编码 fontFamily/bold，字体/粗体变更触发重测 + 已显示弹幕重排。
 
 **目标**：播放控制层内弹幕面板，承载全部高频渲染参数即时调节，以及匹配失败时的手动选集兜底。
 
@@ -318,6 +325,7 @@ shared:danmaku:danmaku-source-dandanplay
   - 弹幕总开关（即时切换）
   - 样式设置：透明度、字号、速度、显示区域占比（即时调节）
   - 类型开关：滚动/顶部/底部弹幕开关、彩色弹幕开关
+  - 字体切换 + 粗体（v1.14 / ADR-0035）：在已导入字体 + 「默认」间切换、粗体开关；与 D5 共用 `DanmakuConfig.fontId`/`bold`，即时生效并持久化；fontId 解析失败回退默认字体不阻断渲染
   - 时间轴偏移（全局）：滑块或输入框
   - 源启停（与 D5 设置页共用同一份持久化 `danmaku.sources`，即时生效并持久化）
   - 当前集「重新匹配」按钮
@@ -335,7 +343,7 @@ shared:danmaku:danmaku-source-dandanplay
 
 完成标准：
 
-- 播放中可快捷开关弹幕、调节全部渲染参数（透明度/字号/速度/显示区域/类型开关/时间轴偏移）
+- 播放中可快捷开关弹幕、调节全部渲染参数（透明度/字号/速度/显示区域/类型开关/时间轴偏移/字体切换/粗体）
 - 渲染参数修改即时生效并持久化，下次播放沿用
 - 自动匹配失败时可手动搜索并绑定弹幕集
 - 富文本/Unicode emoji 文本弹幕正确渲染（`DanmakuSpan.Emoji` 图片渲染见 D7 follow-up）
@@ -398,6 +406,7 @@ shared:danmaku:danmaku-source-dandanplay
 | 2026-07-01 | v1.11 | 第二轮实测反馈修复（追加） | ①统计层 broken escape sequences——mpv `${osd-ass-cc/0/1}` 转义开关单条消息内只能用一次，分组标题各开一对致后续 ASS 标签被当字面渲染；改为开头单次切换+纯文本「■ 」标题；②缓冲时弹幕仍播——弹幕时钟门控加 `&& !buffering`，订阅 BufferingChanged；③新增繁体转简体开关——`TraditionalToSimplified` 逐字映射 + `DanmakuConfig.convertToSimplified` + 面板开关，渲染/几何同口径即时生效。见 ADR-0033 §8 |
 | 2026-07-01 | v1.12 | 第三轮实测反馈修复（追加） | ①统计层「io」状乱码——分组标题用了 `■`(U+25A0) 但 LGPL libmpv 字体无该字形回退乱码，改纯 ASCII `=== X ===` 并加 ASCII-only 单测；②布局过大——按行数推导字号 `statsOverlayFontSize`，整块限 ≤3/4 OSD 画布高（720×0.75），超出自动缩小（8–18px）；③繁简覆盖扩充——补港台变体字（綫→线/牀→床/羣→群/峯→峰/爲→为/衞→卫/裏→里 等，字符级），按用户要求生僻字不纳入；`TABLE` 用 buildMap 跳过无效项。见 ADR-0033 §9 |
 | 2026-07-02 | v1.13 | 年份入分 + 弹幕数量惰性二次排序（中变更）+ 手动搜索面板收缩修复 | 见 ADR-0033 §13。①`DanmakuMatcher` 权重重分配 标题0.45/季0.2/集0.2/年份0.15，新增 yearScore 维度（相等1.0/一方未知0.5/不等0.0）与 `parseYearFromTitle`（从 `(YYYY)` 解析，1900..2100 plausible 过滤非年份 4 位括号数字）；②query 年份经 `PlayerEpisodeContext.seriesYear`（`RealPlaybackUseCase` 透传已 fetch 的 `seriesDetail.productionYear`，无额外请求）注入 `DanmakuSearchQuery.year`（自动+手动搜索两路径）；③候选 `DanmakuMatch.animeYear` 由 dandanplay/compatible 两 provider 经 `parseYearFromTitle` 填入；④弹幕数量不入快速分（search 不返回逐集数，入分需逐候选 fetch 会重引入任务4 切 Tab 卡顿），改 `DanmakuControlPanel` 按源 Tab 内 `compareByDescending(score).thenByDescending(loadedCount)` 惰性二次排序，`remember(active.matches, manualCounts)` 数量回填自动重排，未加载取 `Int.MIN_VALUE` 不干扰 score 主序；⑤修复手动搜索点击后面板收缩——首次搜索 loading 中 results 为空时旧 `when` 两分支均不命中致占位消失、居中弹窗高度从 120dp 塌到 ~0，统一为 `ManualSelectionEmptyState` 等高容器（idle 引导/ loading 转圈）。DanmakuMatcherTest 加 `parseYear_fromBrackets`/`scoreMatch_prefersCorrectYear`/`scoreMatch_yearUnknown_isNeutral`，全量 desktop 编译 + danmaku-api 测试通过 |
+| 2026-07-03 | v1.14 | 弹幕字体切换 + 粗体开关 + 字体文件导入（中变更） | 见 ADR-0035。①`DanmakuConfig` 增 `fontId`/`bold`（D5/D6 共用，双向持久化，read-merge-write 不覆盖播放器面板 owns 的 opacity/speed 等）；②`DanmakuFontEntry`/`DanmakuFontStore`/`AppDirectories.fonts`——字体元数据持久化 + 文件字节写 app 私有 fonts 目录，`DanmakuModule` 注册 `RealDanmakuFontStore`；③`FontNameTableParser`（danmaku-api commonMain）纯字节解析 TTF/OTF name table 取 family name（语言优先 preferred>en-US>其它，异常回退 null→文件名），Android `Typeface` 不暴露族名故不依赖平台 API；④`rememberFontFamilyFromFile`（ui:foundation expect/actual）——android `Typeface.createFromFile`、desktop `FontFamily(Font(File))`（勘误：skiko 0.144.6 `Typeface.makeFromFile` 不存在，改走 `androidx.compose.ui.text.platform.Font`），加载失败回退默认不伪造成功；⑤`rememberFontFilePicker`（android `OpenDocument` + */* MIME、desktop `FileDialog` 按扩展名过滤），扩展名校验集中在 `SettingsStateHolder.importDanmakuFont`（仅 .ttf/.otf，依据=用户要求+平台格式约束，拒绝显式提示）；⑥D5 设置页字体子项（导入/切换/粗体/删除）、D6 面板字体切换+粗体（导入仅 D5）；⑦`PlayerDanmakuEffect` 把 `config.fontId`→`fontFile`→`rememberFontFamilyFromFile` 解析为 FontFamily 注入 `DanmakuHost`（danmaku-ui 不依赖 data，故解析在上层）；⑧全部新增文案经 `localizedAppText` i18n。测试：`FontNameTableParserTest`(6)+`RealDanmakuSettingsRepositoryTest`(6，含 read-merge-write 保留其它字段)+`DanmakuSettingsRepositoryTest` 字体 round-trip 全通过；全量 desktop + Android 编译通过 |
 
 ## D4/D6 联调验证项（v1.9 起，待真机确认）
 
@@ -407,7 +416,8 @@ shared:danmaku:danmaku-source-dandanplay
 - [ ] 手动搜索点击搜索后面板不收缩（首次搜索 loading 中保持等高占位）
 - [ ] 弹幕按时间均匀进场、不再成批同刻堆叠、同轨不重叠
 - [ ] 弹幕进场即单行（不折多行）、滚出左边缘才消失
-- [ ] 透明度/字号/速度/区域/类型开关/偏移/描边/总开关修改即时生效并作用于已显示弹幕
+- [ ] 透明度/字号/速度/区域/类型开关/偏移/描边/繁简/字体切换/粗体/总开关修改即时生效并作用于已显示弹幕
+- [ ] D5 导入的字体在 D6 面板可选；D5/D6 任一入口切字体/粗体，另一入口即时反映；fontId 指向已删字体时回退平台默认字体不阻断渲染（ADR-0035）
 - [ ] 调整显示区域后已显示弹幕按新区域重排
 - [ ] 面板顶部显示「当前弹幕：源 · 番名」
 - [ ] 偏移 ±0.5s 按钮、手动选择弹幕按钮弹窗、描边滑块工作正常

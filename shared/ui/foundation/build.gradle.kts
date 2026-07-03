@@ -21,5 +21,10 @@ kotlin {
             implementation(libs.compose.material.icons.extended)
             implementation(libs.coil.compose)
         }
+        // 字体文件导入选择器（rememberFontFilePicker）在 Android 侧用 SAF OpenDocument result launcher，
+        // 需 activity-compose；桌面侧用 JDK AWT FileDialog，无需额外依赖（ADR-0034）。
+        androidMain.dependencies {
+            implementation(libs.androidx.activity.compose)
+        }
     }
 }

@@ -23,6 +23,7 @@ class RealDanmakuSettingsRepository(
     private val configWrites = MutableSharedFlow<Unit>(extraBufferCapacity = 64)
     private val sourcesWrites = MutableSharedFlow<Unit>(extraBufferCapacity = 64)
     private val blocklistWrites = MutableSharedFlow<Unit>(extraBufferCapacity = 64)
+    private val fontsWrites = MutableSharedFlow<Unit>(extraBufferCapacity = 64)
 
     override suspend fun getConfig(): DanmakuConfig {
         val raw = settingsStore.readString(KEY_CONFIG) ?: return DanmakuConfig()
@@ -106,6 +107,27 @@ class RealDanmakuSettingsRepository(
         return merge(current, onWrite)
     }
 
+    override suspend fun getFonts(): List<DanmakuFontEntry> {
+        val raw = settingsStore.readString(KEY_FONTS) ?: return emptyList()
+        return try {
+            json.decodeFromString<List<DanmakuFontEntryDto>>(raw).map { it.toDomain() }
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    override suspend fun setFonts(fonts: List<DanmakuFontEntry>) {
+        val dtos = fonts.map { it.toDto() }
+        settingsStore.writeString(KEY_FONTS, json.encodeToString(dtos))
+        fontsWrites.tryEmit(Unit)
+    }
+
+    override fun observeFonts(): Flow<List<DanmakuFontEntry>> {
+        val current = flow { emit(getFonts()) }
+        val onWrite = fontsWrites.map { getFonts() }
+        return merge(current, onWrite)
+    }
+
     override suspend fun getBinding(serverId: String, mediaId: String): String? {
         return settingsStore.readString(bindingKey(serverId, mediaId))
     }
@@ -121,6 +143,7 @@ class RealDanmakuSettingsRepository(
         private const val KEY_CONFIG = "danmaku.config"
         private const val KEY_SOURCES = "danmaku.sources"
         private const val KEY_BLOCKLIST = "danmaku.blocklist"
+        private const val KEY_FONTS = "danmaku.fonts"
         private const val KEY_BINDING_PREFIX = "danmaku.binding."
 
         // 内置弹弹play官方源条目（ADR-0032）：固定 providerId，无 address（用官方 baseUrl）。
@@ -150,6 +173,8 @@ private data class DanmakuConfigDto(
     @SerialName("globalOffsetMs") val globalOffsetMs: Long = 0L,
     @SerialName("strokeWidth") val strokeWidth: Float = 2.0f,
     @SerialName("convertToSimplified") val convertToSimplified: Boolean = false,
+    @SerialName("fontId") val fontId: String? = null,
+    @SerialName("bold") val bold: Boolean = false,
 )
 
 @Serializable
@@ -167,6 +192,13 @@ private data class BlocklistEntryDto(
     @SerialName("enabled") val enabled: Boolean = true,
 )
 
+@Serializable
+private data class DanmakuFontEntryDto(
+    @SerialName("id") val id: String,
+    @SerialName("displayName") val displayName: String,
+    @SerialName("fileName") val fileName: String,
+)
+
 private fun DanmakuConfigDto.toDomain() = DanmakuConfig(
     enabled = enabled,
     opacity = opacity,
@@ -182,6 +214,8 @@ private fun DanmakuConfigDto.toDomain() = DanmakuConfig(
     globalOffsetMs = globalOffsetMs,
     strokeWidth = strokeWidth,
     convertToSimplified = convertToSimplified,
+    fontId = fontId,
+    bold = bold,
 )
 
 private fun DanmakuConfig.toDto() = DanmakuConfigDto(
@@ -199,6 +233,8 @@ private fun DanmakuConfig.toDto() = DanmakuConfigDto(
     globalOffsetMs = globalOffsetMs,
     strokeWidth = strokeWidth,
     convertToSimplified = convertToSimplified,
+    fontId = fontId,
+    bold = bold,
 )
 
 private fun DanmakuSourceDto.toDomain() = DanmakuSourceEntry(
@@ -225,4 +261,16 @@ private fun BlocklistEntry.toDto() = BlocklistEntryDto(
     pattern = pattern,
     isRegex = isRegex,
     enabled = enabled,
+)
+
+private fun DanmakuFontEntryDto.toDomain() = DanmakuFontEntry(
+    id = id,
+    displayName = displayName,
+    fileName = fileName,
+)
+
+private fun DanmakuFontEntry.toDto() = DanmakuFontEntryDto(
+    id = id,
+    displayName = displayName,
+    fileName = fileName,
 )

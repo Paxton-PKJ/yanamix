@@ -31,6 +31,7 @@ import me.paxton.yanamix.appshell.route.AppRoute
 import me.paxton.yanamix.data.dataFakeModule
 import me.paxton.yanamix.data.dataRealServerModule
 import me.paxton.yanamix.data.image.ServerTokenResolver
+import me.paxton.yanamix.data.danmaku.DanmakuFontStore
 import me.paxton.yanamix.data.danmaku.DanmakuSettingsRepository
 import me.paxton.yanamix.data.danmaku.DanmakuUseCase
 import me.paxton.yanamix.platform.api.storage.TokenStore
@@ -263,6 +264,7 @@ private fun AppShell(
     val trackSelectionRepository = koinInject<TrackSelectionRepository>()
     val danmakuUseCase = koinInject<DanmakuUseCase>()
     val danmakuSettingsRepository = koinInject<DanmakuSettingsRepository>()
+    val danmakuFontStore = koinInject<DanmakuFontStore>()
     val tokenStore = koinInject<TokenStore>()
     val appLogger = getKoin().getOrNull<AppLogger>()
     val resolvePlaybackTargetUseCase = koinInject<ResolvePlaybackTargetUseCase>()
@@ -541,6 +543,7 @@ private fun AppShell(
                             trackSelectionRepository = trackSelectionRepository,
                             danmakuUseCase = danmakuUseCase,
                             danmakuSettingsRepository = danmakuSettingsRepository,
+                            danmakuFontStore = danmakuFontStore,
                             appLogger = appLogger,
                             onExit = { nav.goBack() },
                             isFullscreen = fullscreenActive,
@@ -559,6 +562,7 @@ private fun AppShell(
                         settingsStore = settingsStore,
                         cacheCleaner = cacheCleaner,
                         danmakuSettingsRepository = danmakuSettingsRepository,
+                        danmakuFontStore = danmakuFontStore,
                         tokenStore = tokenStore,
                         onNavigateToDiagnostics = { nav.navigateTo(AppRoute.Diagnostics) },
                     )

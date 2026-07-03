@@ -10,6 +10,7 @@ import androidx.compose.runtime.setValue
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import me.paxton.yanamix.data.danmaku.DanmakuFontStore
 import me.paxton.yanamix.data.danmaku.DanmakuSettingsRepository
 import me.paxton.yanamix.data.danmaku.DanmakuUseCase
 import me.paxton.yanamix.data.playback.PlaybackPrepareRequest
@@ -38,6 +39,7 @@ fun PlayerRoute(
     trackSelectionRepository: TrackSelectionRepository,
     danmakuUseCase: DanmakuUseCase,
     danmakuSettingsRepository: DanmakuSettingsRepository,
+    danmakuFontStore: DanmakuFontStore,
     appLogger: AppLogger? = null,
     onExit: () -> Unit,
     isFullscreen: Boolean = false,
@@ -152,6 +154,7 @@ fun PlayerRoute(
             mediaRef = mediaRef,
             danmakuUseCase = danmakuUseCase,
             settingsRepository = danmakuSettingsRepository,
+            danmakuFontStore = danmakuFontStore,
             logger = appLogger,
         )
     } else {

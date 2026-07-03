@@ -6,6 +6,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import me.paxton.yanamix.data.cache.CacheCleaner
+import me.paxton.yanamix.data.danmaku.DanmakuFontStore
 import me.paxton.yanamix.data.danmaku.DanmakuSettingsRepository
 import me.paxton.yanamix.platform.api.storage.SettingsStore
 import me.paxton.yanamix.platform.api.storage.TokenStore
@@ -15,15 +16,17 @@ fun SettingsRoute(
     settingsStore: SettingsStore,
     cacheCleaner: CacheCleaner?,
     danmakuSettingsRepository: DanmakuSettingsRepository,
+    danmakuFontStore: DanmakuFontStore,
     tokenStore: TokenStore,
     onNavigateToDiagnostics: () -> Unit,
 ) {
     val scope = rememberCoroutineScope()
-    val holder = remember(settingsStore, cacheCleaner, danmakuSettingsRepository, tokenStore) {
+    val holder = remember(settingsStore, cacheCleaner, danmakuSettingsRepository, danmakuFontStore, tokenStore) {
         SettingsStateHolder(
             settingsStore = settingsStore,
             cacheCleaner = cacheCleaner,
             danmakuSettingsRepository = danmakuSettingsRepository,
+            danmakuFontStore = danmakuFontStore,
             tokenStore = tokenStore,
             scope = scope,
         )
@@ -43,5 +46,10 @@ fun SettingsRoute(
         onAddBlocklistEntry = holder::addBlocklistEntry,
         onRemoveBlocklistEntry = holder::removeBlocklistEntry,
         onToggleBlocklistEntry = holder::toggleBlocklistEntry,
+        onImportDanmakuFont = holder::importDanmakuFont,
+        onDeleteDanmakuFont = holder::deleteDanmakuFont,
+        onSelectDanmakuFont = holder::selectDanmakuFont,
+        onToggleDanmakuBold = holder::toggleDanmakuBold,
+        onDismissDanmakuFontError = holder::clearDanmakuFontError,
     )
 }
