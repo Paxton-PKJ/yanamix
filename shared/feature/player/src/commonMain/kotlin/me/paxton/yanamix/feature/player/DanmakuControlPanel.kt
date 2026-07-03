@@ -40,6 +40,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilledIconButton
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
@@ -687,7 +688,8 @@ private fun ManualSelectionDialog(
                 shape = MaterialTheme.shapes.extraLarge,
                 // 半透明：让下方视频/播放画面隐约透出，与面板分组卡片的悬浮半透观感统一。
                 color = MaterialTheme.colorScheme.surface.copy(alpha = DIALOG_SURFACE_ALPHA),
-                tonalElevation = 6.dp,
+                // 不设 tonalElevation：color 非纯 surface，本 Surface 不会被上色；tonalElevation 只会把绝对海拔
+                // 下发给子级，令用默认 surface 色的子组件被叠成更浅的不透明块。与屏蔽词弹窗同口径，仅留 shadowElevation。
                 shadowElevation = 12.dp,
             ) {
                 Column(
@@ -1178,7 +1180,10 @@ private fun BlocklistManageDialog(
                     .padding(24.dp),
                 shape = MaterialTheme.shapes.extraLarge,
                 color = MaterialTheme.colorScheme.surface.copy(alpha = DIALOG_SURFACE_ALPHA),
-                tonalElevation = 6.dp,
+                // 不设 tonalElevation：color 是 surface.copy(alpha) 而非纯 surface，Material3 不会给本 Surface
+                // 上色；tonalElevation 唯一作用是把绝对海拔下发给子组件，令任何用默认 surface 色的子级被叠成
+                // 更浅的不透明块（暗色主题下 surfaceColorAtElevation 更亮）——这正是用户报的「中央浅色挖空矩形」。
+                // 悬浮观感由 shadowElevation 提供即可。
                 shadowElevation = 12.dp,
             ) {
                 Column(
@@ -1231,18 +1236,48 @@ private fun BlocklistManageDialog(
                         }
                     }
 
-                    // 底部内联添加表单：输入框 + 正则开关 + 校验提示 + 添加按钮。不弹第二层 Popup。
-                    YanamixTextField(
-                        value = pattern,
-                        onValueChange = { pattern = it },
-                        label = localizedAppText(simplifiedChinese = "关键词或正则", english = "Keyword or regex"),
+                    // 列表区与添加区之间的分割线：视觉上区分「已有屏蔽词」与「新增表单」两个区域。
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+                    // 底部内联添加表单：输入框 + 添加按钮同一行（按钮在输入框右侧）+ 正则开关 + 校验提示。不弹第二层 Popup。
+                    Row(
                         modifier = Modifier.fillMaxWidth(),
-                    )
-                    YanamixSwitchRow(
-                        title = localizedAppText(simplifiedChinese = "作为正则表达式", english = "Treat as regex"),
-                        checked = isRegex,
-                        onCheckedChange = { isRegex = it },
-                    )
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        YanamixTextField(
+                            value = pattern,
+                            onValueChange = { pattern = it },
+                            label = localizedAppText(simplifiedChinese = "关键词或正则", english = "Keyword or regex"),
+                            modifier = Modifier.weight(1f),
+                        )
+                        YanamixButton(
+                            text = localizedAppText(simplifiedChinese = "添加", english = "Add"),
+                            onClick = {
+                                onAddBlocklistEntry(trimmed, isRegex)
+                                // 添加成功后清空输入（方便连续添加多条），不关闭面板（仍停留在列表可看新条目）。
+                                pattern = ""
+                                isRegex = false
+                            },
+                            enabled = confirmEnabled,
+                        )
+                    }
+                    // 正则开关：用普通透明 Row（非 YanamixSwitchRow）。与列表项 BlocklistRow 同为透明 Row，
+                    // 整窗背景连续统一，不引入任何以默认 surface 色填充的子级（避免叠色）。
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Text(
+                            text = localizedAppText(simplifiedChinese = "作为正则表达式", english = "Treat as regex"),
+                            style = MaterialTheme.typography.bodyMedium,
+                        )
+                        androidx.compose.material3.Switch(
+                            checked = isRegex,
+                            onCheckedChange = { isRegex = it },
+                        )
+                    }
                     // 校验提示：正则非法 / 重复。二者互斥优先提示正则非法（重复只在合法模式下才有意义）。
                     if (regexInvalid) {
                         Text(
@@ -1257,17 +1292,6 @@ private fun BlocklistManageDialog(
                             color = MaterialTheme.colorScheme.error,
                         )
                     }
-                    YanamixButton(
-                        text = localizedAppText(simplifiedChinese = "添加", english = "Add"),
-                        onClick = {
-                            onAddBlocklistEntry(trimmed, isRegex)
-                            // 添加成功后清空输入（方便连续添加多条），不关闭面板（仍停留在列表可看新条目）。
-                            pattern = ""
-                            isRegex = false
-                        },
-                        enabled = confirmEnabled,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
                 }
             }
         }
