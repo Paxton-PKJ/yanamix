@@ -13,7 +13,7 @@ class DanmakuHostStateTest {
         val state = DanmakuHostState()
         // 注入确定性宽度测量器（每字符 12px @ BASE_FONT_SIZE），让几何/过期可断言。
         state.setWidthMeasurer { text -> text.length * 12f }
-        state.setHostSize(1920f, 1080f)
+        state.setHostSize(1920f, 1080f, density = 1f)
         return state
     }
 
@@ -150,6 +150,39 @@ class DanmakuHostStateTest {
         assertEquals(2, state.visibleDanmaku.size)
         val ids = state.visibleDanmaku.map { it.danmaku.id }.toSet()
         assertEquals(setOf("a", "b"), ids)
+    }
+
+    @Test
+    fun repopulate_default_backfillsInFlightDanmaku_atCurrentPosition() {
+        // 默认（seek 语义）：续播位置 P 之前 ~maxLifetime 内本应在途的历史弹幕会被回补并发射（呈现在屏幕中段）。
+        val state = createState()
+        state.setPaused(false)
+        val list = listOf(
+            danmaku(id = "past", playTimeMs = 8000L),   // P 之前、maxLifetime 窗口内 → 默认回补
+            danmaku(id = "future", playTimeMs = 30000L), // P 之后很远 → 尚未入场
+        )
+        state.repopulate(list, currentPositionMs = 10000L) // enterFromRightEdge = false（默认）
+
+        val t0 = 1_000_000_000L
+        state.tick(t0) // 锚定 pos=10000 并发射
+        assertTrue(state.visibleDanmaku.any { it.danmaku.id == "past" })
+    }
+
+    @Test
+    fun repopulate_enterFromRightEdge_skipsInFlightBacklog() {
+        // enterFromRightEdge：续播/首次加载时不回补 P 之前的历史弹幕，全部从右边缘滑入
+        //（用户要求：续播不在时间轴当前位置一次性铺满屏幕）。
+        val state = createState()
+        state.setPaused(false)
+        val list = listOf(
+            danmaku(id = "past", playTimeMs = 8000L),   // P 之前、maxLifetime 窗口内 → 应被跳过
+            danmaku(id = "future", playTimeMs = 30000L), // P 之后 → 后续从右边缘滑入
+        )
+        state.repopulate(list, currentPositionMs = 10000L, enterFromRightEdge = true)
+
+        val t0 = 1_000_000_000L
+        state.tick(t0) // 锚定 pos=10000 并发射：past 已越过游标，不发射
+        assertTrue(state.visibleDanmaku.none { it.danmaku.id == "past" })
     }
 
     @Test
@@ -297,5 +330,81 @@ class DanmakuHostStateTest {
         state.updateConfig(DanmakuConfig(allowTop = false))
         assertEquals(1, state.visibleDanmaku.size)
         assertEquals("roll1", state.visibleDanmaku[0].danmaku.id)
+    }
+
+    @Test
+    fun showNotice_leadsEarliestUpcomingDanmaku() {
+        // 提示入场时间明显领先于最早一条弹幕：= 最早弹幕入场时间 − NOTICE_LEAD_MS（TOP 无错峰，入场时间即 playTime）。
+        val state = createState()
+        val list = listOf(danmaku(id = "top1", playTimeMs = 5000L, location = DanmakuLocation.TOP))
+        state.repopulate(list, currentPositionMs = 0L)
+        state.showNotice("已装载 1 条弹幕")
+        assertEquals("已装载 1 条弹幕", state.notice)
+        assertEquals(5000L - DanmakuHostState.NOTICE_LEAD_MS, state.noticeEntryTimeMs)
+    }
+
+    @Test
+    fun showNotice_noUpcoming_entersAtCurrentPosition() {
+        // 无后续弹幕（或都已过去）时，提示立即从当前位置入场（从右边缘滑入），不早于当前位置。
+        val state = createState()
+        state.repopulate(emptyList(), currentPositionMs = 1000L)
+        state.showNotice("已装载 0 条弹幕")
+        assertEquals(1000L, state.noticeEntryTimeMs)
+    }
+
+    @Test
+    fun showNotice_keepsFullLead_whenEarliestWithinLeadOfPosition() {
+        // 续播/密集起始：最早弹幕就在当前位置之后不足 NOTICE_LEAD_MS。入场时间应恒为 earliest − LEAD
+        //（可早于当前位置），不再被 clamp 到当前位置吃掉领先量（用户报的「提早量不够、紧贴其他弹幕」）。
+        val state = createState()
+        val list = listOf(danmaku(id = "top1", playTimeMs = 10500L, location = DanmakuLocation.TOP))
+        state.repopulate(list, currentPositionMs = 10000L) // earliest(10500) − pos(10000)=500 < LEAD(1000)
+        state.showNotice("已装载 1 条弹幕")
+        assertEquals(10500L - DanmakuHostState.NOTICE_LEAD_MS, state.noticeEntryTimeMs)
+    }
+
+    @Test
+    fun notice_expiresAfterScrollingOutLeftEdge() {
+        // 提示受弹幕时钟驱动：随 tick 推进，整条滚出左边缘后由 expireNotice 回收（与滚动弹幕一致）。
+        val state = createState()
+        state.setPaused(false)
+        state.repopulate(emptyList(), currentPositionMs = 0L)
+        state.showNotice("hello") // 无后续弹幕 → 入场时间 = 当前位置 0
+
+        val t0 = 1_000_000_000L
+        state.tick(t0) // 锚定；estimatedPositionMs=0，x=hostWidth，未离屏
+        assertEquals("hello", state.notice)
+
+        // pxPerSec=1920/8=240；width=baseWidth("hello"=5×12=60)×1.15≈69；离屏需 travelled>1920+69。
+        // 前进 8s：travelled=1920，x=0，尾部(+69)仍在屏内，未回收。
+        state.tick(t0 + 8_000_000_000L)
+        assertEquals("hello", state.notice)
+
+        // 前进 9s：travelled=2160，x=-240，x+69<0，整条滚出左边缘 → 回收。
+        state.tick(t0 + 9_000_000_000L)
+        assertEquals(null, state.notice)
+    }
+
+    @Test
+    fun notice_frozenWhilePaused() {
+        // 暂停/加载期间弹幕时钟冻结，提示不推进、不回收（与普通弹幕同步）。
+        val state = createState()
+        // 保持 paused（初始即 true）：模拟「加载第一条弹幕前」视频仍在加载。
+        state.repopulate(emptyList(), currentPositionMs = 0L)
+        state.showNotice("hello")
+        state.tick(1_000_000_000L)
+        state.tick(100_000_000_000L) // paused 早退，estimatedPositionMs 不变、不回收
+        assertEquals("hello", state.notice)
+    }
+
+    @Test
+    fun repopulate_clearsNotice() {
+        // 切集/seek 经 repopulate 清除上一次匹配残留的提示横幅（匹配成功路径由上层在 repopulate 之后另调 showNotice）。
+        val state = createState()
+        state.showNotice("已装载 10 条弹幕")
+        assertEquals("已装载 10 条弹幕", state.notice)
+
+        state.repopulate(emptyList(), currentPositionMs = 0L)
+        assertEquals(null, state.notice)
     }
 }

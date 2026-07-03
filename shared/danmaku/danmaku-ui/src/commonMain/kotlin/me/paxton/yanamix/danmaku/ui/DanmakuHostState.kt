@@ -32,6 +32,18 @@ class DanmakuHostState {
 
     internal val visibleDanmaku = mutableStateListOf<ActiveDanmaku>()
 
+    // 匹配成功提示横幅（特殊样式提示弹幕，需求：匹配到弹幕后提示「已装载 N 条弹幕」）。null = 不显示。
+    // 文案由上层（feature/player）按 AppDisplayLanguage 本地化后注入（danmaku-ui 不依赖 i18n / data，同 fontFamily 注入范式）。
+    // 载入/滚动时机与普通弹幕一致（受弹幕时钟驱动、暂停时冻结），但入场时间明显领先于最早一条弹幕、并同样从右边缘滑入；
+    // 不入轨道、不参与屏蔽词/密度/类型开关，由 DanmakuHost 以特殊样式（半透明圆角底 + 高亮描边、字号略大）渲染。
+    internal var notice: String? by mutableStateOf(null)
+        private set
+
+    // 提示横幅入场时间（弹幕时钟 ms，含 globalOffset）。= 最早一条尚未过去的弹幕入场时间 − NOTICE_LEAD_MS，
+    // 恒定领先最早弹幕 NOTICE_LEAD_MS（不再 clamp 到当前位置，见 showNotice）。渲染与过期都以 estimatedPositionMs 相对此值推导。
+    internal var noticeEntryTimeMs: Long by mutableLongStateOf(0L)
+        private set
+
     private var allDanmaku: List<Danmaku> = emptyList()
     private var nextIndex = 0
 
@@ -72,6 +84,57 @@ class DanmakuHostState {
         estimatedPositionMs = positionMs
     }
 
+    /**
+     * 显示一条「匹配成功」提示横幅（特殊样式提示弹幕）。由上层在弹幕匹配成功、repopulate 之后调用，
+     * 文本已按 AppDisplayLanguage 本地化（如「已装载 N 条弹幕」）。
+     *
+     * 载入/滚动时机与普通弹幕一致：入场时间以弹幕时钟（[estimatedPositionMs]）为准，暂停/加载时冻结、
+     * 播放时推进；到达入场时间后从右边缘滑入、恒定像素速度左移，整条滚出左边缘后由 [expireNotice] 回收。
+     * 入场时间 = 最早一条尚未入场弹幕的入场时间 − [NOTICE_LEAD_MS]，恒定领先该弹幕 [NOTICE_LEAD_MS]（不再
+     * clamp 到当前位置，否则续播/密集起始时领先量被吃成 ~0）。earliest 恒 ≥ pos，故至多从右边缘内侧
+     * pxPerSec×LEAD 像素处起滑，非屏幕中段 pop-in。无后续弹幕时立即从当前位置（右边缘）滑入。
+     */
+    fun showNotice(text: String) {
+        notice = text
+        val earliest = earliestUpcomingEntryTimeMs()
+        // 入场时间 = 最早一条尚未入场弹幕的入场时间 − NOTICE_LEAD_MS，恒定领先该弹幕 NOTICE_LEAD_MS（弹幕时钟 ms）。
+        // 不再 clamp 到当前位置：续播/密集起始时 earliest≈pos，clamp 会把领先量吃成 ~0（提示紧贴首条弹幕，用户报的
+        // 「提早量不够」）。earliest 恒 ≥ pos（见 earliestUpcomingEntryTimeMs），故 earliest−LEAD 至多早于 pos 一个
+        // LEAD，即提示至多从右边缘内侧 pxPerSec×LEAD 像素处起滑（= 「提前 LEAD 出现」的字面含义，非屏幕中段 pop-in）。
+        // 无后续弹幕时立即从当前位置（右边缘）滑入。
+        noticeEntryTimeMs = earliest?.minus(NOTICE_LEAD_MS) ?: estimatedPositionMs
+    }
+
+    // 最早一条「尚未入场」（入场时间 ≥ 当前弹幕时钟位置）弹幕的入场时间（含 globalOffset），无则 null。
+    // allDanmaku 已按 effectiveEntryBaseMs 升序，取首条入场时间不早于当前位置者即为最早的将来弹幕。
+    private fun earliestUpcomingEntryTimeMs(): Long? {
+        val offset = config.globalOffsetMs
+        val pos = estimatedPositionMs
+        for (d in allDanmaku) {
+            val entry = effectiveEntryBaseMs(d) + offset
+            if (entry >= pos) return entry
+        }
+        return null
+    }
+
+    // 提示横幅当前实测宽度（设计 dp）：与普通弹幕同口径实测（注入的 widthMeasurer），再乘提示专属放大系数。
+    // 用于过期判定「整条滚出左边缘」，与渲染层 drawNotice 的宽度算法保持一致。
+    private fun noticeMeasuredWidth(text: String): Float =
+        baseWidth(text) * NOTICE_FONT_SCALE * config.fontScale
+
+    // 提示横幅过期回收：与滚动弹幕一致，仅当整条真正滚出左边缘（x + 实测宽 < 0）才清除。由 [tick] 在
+    // 非暂停时调用 → 暂停/加载期间冻结不回收（与普通弹幕同步）。尚未入场（elapsed<0）时不回收。
+    private fun expireNotice() {
+        val text = notice ?: return
+        val elapsed = estimatedPositionMs - noticeEntryTimeMs
+        if (elapsed < 0) return
+        val travelled = rollingPxPerSec() * elapsed / 1000f
+        val x = hostWidth - travelled
+        if (x + noticeMeasuredWidth(text) < 0f) {
+            notice = null
+        }
+    }
+
     fun setPaused(paused: Boolean) {
         if (this.paused == paused) return
         if (!paused) {
@@ -81,7 +144,15 @@ class DanmakuHostState {
         this.paused = paused
     }
 
-    fun repopulate(danmakuList: List<Danmaku>, currentPositionMs: Long) {
+    /**
+     * 重排弹幕数据。
+     *
+     * @param enterFromRightEdge 为 true 时，发射游标从「尚未入场」的首条弹幕（有效入场时间 ≥ 当前位置）起算，
+     *   不回补当前位置之前 ~maxLifetime 内本应处于屏幕中段的历史弹幕，使所有弹幕都从右边缘滑入。用于
+     *   进入播放器/续播/匹配成功的首次加载（用户要求：续播时弹幕从右侧加载，而非在时间轴当前位置一次性铺满屏幕）。
+     *   为 false（默认）时保留历史回补：seek 后需展示当前位置本应在途的弹幕于屏幕中段，与常规拖拽语义一致。
+     */
+    fun repopulate(danmakuList: List<Danmaku>, currentPositionMs: Long, enterFromRightEdge: Boolean = false) {
         // 按「有效入场时间」排序（playTime + 确定性错峰），使 nextIndex 单调游标在错峰后仍成立：错峰把 elapsed
         // 从右边缘起算的入场时刻整体前后挪，发射时机随之改变，故排序键必须是 effectiveEntryBaseMs 而非原始 playTime。
         allDanmaku = danmakuList.sortedBy { effectiveEntryBaseMs(it) }
@@ -90,7 +161,11 @@ class DanmakuHostState {
         estimatedPositionMs = currentPositionMs
         anchorPositionMs = currentPositionMs
         needsAnchorReset = true
-        resetNextIndex(currentPositionMs)
+        resetNextIndex(currentPositionMs, enterFromRightEdge)
+        // 清除上一集/上一次匹配残留的提示横幅：切集（Loading→repopulate 空）与 seek 都经此清空，
+        // 匹配成功路径由上层在 repopulate 之后另调 showNotice 覆盖（顺序保证提示不被本次清空吞掉）。
+        notice = null
+        noticeEntryTimeMs = 0L
     }
 
     fun syncPosition(positionMs: Long, speed: Float) {
@@ -205,6 +280,8 @@ class DanmakuHostState {
 
         emitNewDanmaku()
         expireOldDanmaku()
+        // 提示横幅与滚动弹幕同一弹幕时钟：仅在非暂停时推进/回收，加载/暂停期间冻结（与普通弹幕一致）。
+        expireNotice()
     }
 
     internal fun setHostSize(width: Float, height: Float, density: Float) {
@@ -258,9 +335,16 @@ class DanmakuHostState {
         }
     }
 
-    private fun resetNextIndex(positionMs: Long) {
+    private fun resetNextIndex(positionMs: Long, enterFromRightEdge: Boolean = false) {
         // 门限用有效入场时间（含错峰），与 allDanmaku 的排序键、emit 门限同口径。
-        val rawThreshold = positionMs - config.globalOffsetMs - maxLifetimeMs()
+        // enterFromRightEdge：游标落在「有效入场时间 ≥ 当前位置」的首条，不回补历史（当前位置之前 ~maxLifetime
+        //   本应在途的弹幕），使全部弹幕从右边缘滑入（续播/首次加载）。否则回补 maxLifetime 窗口内历史弹幕，
+        //   令其在屏幕中段呈现在途状态（seek 语义）。
+        val rawThreshold = if (enterFromRightEdge) {
+            positionMs - config.globalOffsetMs
+        } else {
+            positionMs - config.globalOffsetMs - maxLifetimeMs()
+        }
         nextIndex = allDanmaku.indexOfFirst { effectiveEntryBaseMs(it) >= rawThreshold }
             .let { if (it < 0) allDanmaku.size else it }
     }
@@ -393,5 +477,11 @@ class DanmakuHostState {
         // 1000ms（前后各 1s）跨度大、分散充分。偏移并入有效入场时间驱动发射时机，负偏移弹幕也从右边缘滑入、
         // 无 pop-in。见 ADR-0033 §11。
         const val ROLLING_ENTRY_JITTER_MS = 1000L
+        // 匹配成功提示横幅相对「最早一条弹幕」的领先量（弹幕时钟 ms）。提示入场时间 = 最早弹幕入场时间 − 此值
+        // （不早于当前位置），使提示明显先于第一条弹幕出现、与后续弹幕同速时恒定领先约 pxPerSec×此值 像素。
+        // 这是「明显领先于最早弹幕」需求的量化参数（非播放/加载链路阈值、非兜底），仅供后续可调。
+        const val NOTICE_LEAD_MS = 1000L
+        // 提示横幅字号相对基准弹幕的放大系数：使其在一众滚动弹幕中更醒目。状态机（过期宽度）与渲染层同用此值。
+        const val NOTICE_FONT_SCALE = 1.15f
     }
 }

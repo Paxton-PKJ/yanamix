@@ -4,6 +4,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -22,6 +23,7 @@ import me.paxton.yanamix.domain.error.DomainResult
 import me.paxton.yanamix.domain.id.MediaRef
 import me.paxton.yanamix.platform.api.logging.AppLogger
 import me.paxton.yanamix.platform.api.logging.LogLevel
+import me.paxton.yanamix.ui.foundation.i18n.localizedAppText
 import me.paxton.yanamix.ui.foundation.text.rememberFontFamilyFromFile
 import me.paxton.yanamix.videoplayer.api.MediaPlayer
 import me.paxton.yanamix.videoplayer.api.PlayerEvent
@@ -65,7 +67,22 @@ internal fun rememberPlayerDanmakuController(
     val danmakuState = rememberDanmakuHostState(config)
     // 字体/粗体解析放在 danmakuContent lambda 内（见 lambda 处注释），不在此外层作用域解析。
     var resolvedDanmaku by remember { mutableStateOf<List<Danmaku>>(emptyList()) }
+    // 最近一次已知的播放位置（ms）。弹幕匹配是异步网络请求，完成时刻播放器可能已在续播位置 P（进入播放器即
+    // 续播、边加载边播放）。若此时仍按 0 重排，随后 syncPosition 会把弹幕时钟跳到 P，提示横幅（锚定在 ~0）
+    // 立即被判定滚出屏幕而清除、首条弹幕也不再从右侧滑入。故 repopulate 用此真实位置：提示与首条弹幕都相对
+    // 当前位置从右边缘入场。由 PositionChanged/SeekCompleted 更新，切集（Loading）重置为 0。
+    var lastKnownPositionMs by remember { mutableLongStateOf(0L) }
     val coroutineScope = rememberCoroutineScope()
+
+    // 匹配成功后、在加载第一条弹幕前，在 overlay 顶部渲染一条「已装载 N 条弹幕」特殊样式提示横幅（需求）。
+    // 文案在此按 AppDisplayLanguage 本地化后注入 danmaku-ui（danmaku-ui 不依赖 i18n，同 fontFamily 注入范式）。
+    // 仅在 count>0 时提示：count=0（源命中但无弹幕内容）不构成「已装载」，不误导用户。
+    // 各匹配成功路径（自动/绑定/手动选集）均先 repopulate（其内部清旧提示）后调用本函数，故本次提示不被吞。
+    fun showLoadedNotice(count: Int) {
+        if (count > 0) {
+            danmakuState.showNotice(danmakuLoadedNoticeText(count))
+        }
+    }
 
     // 弹幕数据加载：切集 / 重新匹配 / 手动选集后均经此函数重排。
     fun loadDanmaku(query: DanmakuSearchQuery) {
@@ -74,7 +91,12 @@ internal fun rememberPlayerDanmakuController(
                 is DomainResult.Success -> {
                     val outcome = result.value
                     resolvedDanmaku = outcome.danmaku
-                    danmakuState.repopulate(outcome.danmaku, 0L)
+                    // 按最近已知播放位置重排（而非硬编码 0）：续播场景下匹配完成时播放器已在 P，
+                    // 按 P 重排使提示与首条弹幕都相对当前位置从右边缘入场（不被随后的 syncPosition 判过期）。
+                    // enterFromRightEdge：首次加载/续播时不回补 P 之前的历史弹幕，全部从右边缘滑入（用户要求：
+                    // 续播不在时间轴当前位置一次性铺满屏幕）。
+                    danmakuState.repopulate(outcome.danmaku, lastKnownPositionMs, enterFromRightEdge = true)
+                    showLoadedNotice(outcome.danmaku.size)
                     panelState.updateMatchInfo(outcome.sourceName, outcome.animeTitle, outcome.danmaku.size)
                     logger?.log(LogLevel.Info, TAG, "弹幕已注入渲染层: count=${outcome.danmaku.size}, source=${outcome.sourceName}, anime=${outcome.animeTitle}")
                 }
@@ -114,7 +136,9 @@ internal fun rememberPlayerDanmakuController(
                         is DomainResult.Success -> {
                             val outcome = result.value
                             resolvedDanmaku = outcome.danmaku
-                            danmakuState.repopulate(outcome.danmaku, 0L)
+                            // 同上：按最近已知播放位置重排，续播场景下提示与首条弹幕从右边缘入场（不回补历史）。
+                            danmakuState.repopulate(outcome.danmaku, lastKnownPositionMs, enterFromRightEdge = true)
+                            showLoadedNotice(outcome.danmaku.size)
                             panelState.updateMatchInfo(outcome.sourceName, outcome.animeTitle, outcome.danmaku.size)
                             logger?.log(LogLevel.Info, TAG, "弹幕已按手动绑定加载: providerId=$providerIdForFetch, count=${outcome.danmaku.size}")
                         }
@@ -153,8 +177,10 @@ internal fun rememberPlayerDanmakuController(
         player.events.collect { event ->
             when (event) {
                 is PlayerEvent.PositionChanged -> {
+                    val posMs = event.position.position.inWholeMilliseconds
+                    lastKnownPositionMs = posMs // 记录真实位置，供异步弹幕匹配完成时按当前位置重排（续播场景）。
                     danmakuState.syncPosition(
-                        positionMs = event.position.position.inWholeMilliseconds,
+                        positionMs = posMs,
                         speed = 1.0f,
                     )
                 }
@@ -177,10 +203,11 @@ internal fun rememberPlayerDanmakuController(
                             applyClock()
                         }
                         PlayerState.Loading -> {
-                            // 切集/重载：首帧重新计，弹幕清空冻结，等新一集首帧。
+                            // 切集/重载：首帧重新计，弹幕清空冻结，等新一集首帧；位置游标复位（新一集从头计）。
                             wantsPlay = false
                             firstFrameRendered = false
                             buffering = false
+                            lastKnownPositionMs = 0L
                             danmakuState.setPaused(true)
                             danmakuState.repopulate(emptyList(), 0L)
                         }
@@ -189,6 +216,7 @@ internal fun rememberPlayerDanmakuController(
                 }
                 is PlayerEvent.SeekCompleted -> {
                     val posMs = event.position.position.inWholeMilliseconds
+                    lastKnownPositionMs = posMs // 与 PositionChanged 同口径记录，供 seek 后异步匹配按当前位置重排。
                     danmakuState.repopulate(resolvedDanmaku, posMs)
                 }
                 is PlayerEvent.SpeedChanged -> {
@@ -323,7 +351,8 @@ internal fun rememberPlayerDanmakuController(
                 is DomainResult.Success -> {
                     val outcome = fetchResult.value
                     resolvedDanmaku = outcome.danmaku
-                    danmakuState.repopulate(outcome.danmaku, 0L)
+                    danmakuState.repopulate(outcome.danmaku, lastKnownPositionMs, enterFromRightEdge = true)
+                    showLoadedNotice(outcome.danmaku.size)
                     panelState.updateMatchInfo(outcome.sourceName ?: item.providerId, item.title, outcome.danmaku.size)
                     // 持久化绑定（编码 "providerId|episodeId"），下次播放同一集直接使用
                     if (mediaRef != null) {
@@ -418,3 +447,13 @@ private fun suggestedSearchTitle(media: PlayerMedia): String? =
     media.episodeContext?.seriesTitle
         ?: media.episodeContext?.current?.title
         ?: media.title
+
+/**
+ * 「已装载 N 条弹幕」提示横幅文案，按 AppDisplayLanguage 本地化（AGENTS i18n：新增用户可见文本必须走
+ * localizedAppText，为多语言解锁预留唯一入口）。当前锁定简体中文，英文分支预置。
+ */
+private fun danmakuLoadedNoticeText(count: Int): String =
+    localizedAppText(
+        simplifiedChinese = "已装载 $count 条弹幕",
+        english = "Loaded $count danmaku",
+    )

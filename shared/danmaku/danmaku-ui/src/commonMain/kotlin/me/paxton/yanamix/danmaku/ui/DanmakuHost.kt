@@ -7,7 +7,9 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Fill
@@ -64,6 +66,8 @@ fun DanmakuHost(
     LaunchedEffect(state) {
         while (true) {
             withFrameNanos { frameTimeNanos ->
+                // 提示横幅与普通弹幕同受弹幕时钟驱动、同在 tick 内推进与过期（暂停/加载时一并冻结），
+                // 故无需独立时钟：入场时机领先最早弹幕、滚出左边缘后回收，见 DanmakuHostState.expireNotice。
                 state.tick(frameTimeNanos)
             }
         }
@@ -90,6 +94,10 @@ fun DanmakuHost(
             state.setHostSize(size.width / s, size.height / s, densityValue)
             scale(s, s, Offset.Zero) {
                 drawDanmaku(state, textMeasurer, renderCache, fontFamily, bold, densityValue)
+                // 「已装载 N 条弹幕」提示横幅：与弹幕同一 scale(s) 设计坐标系绘制，随窗口等比缩放。
+                // 特殊样式（半透明圆角底 + 高亮描边文本，非普通弹幕样式），随弹幕时钟从右边缘滑入、领先最早弹幕、
+                // 不占轨道、不受屏蔽/密度影响。
+                drawNotice(state, textMeasurer, fontFamily, bold, densityValue)
             }
         },
     )
@@ -235,6 +243,80 @@ private fun DrawScope.drawDanmaku(
         )
     }
 }
+
+// 「已装载 N 条弹幕」提示横幅：匹配成功后显示的特殊样式提示弹幕（需求）。
+// 载入/滚动时机与普通弹幕一致（受弹幕时钟 estimatedPositionMs 驱动、暂停/加载时冻结），但入场时间明显领先
+// 于最早一条弹幕（见 DanmakuHostState.showNotice），并同样从右边缘滑入、恒定像素速度左移。
+// 与普通弹幕的区别：不入轨道、不受屏蔽词/密度/类型开关影响，样式为「半透明圆角底 + 高亮描边文本、字号略大」。
+// 绘制在与弹幕同一 scale(s) 设计坐标系内，随窗口等比缩放；水平位移用 rollingPxPerSec 与弹幕同速。
+private fun DrawScope.drawNotice(
+    state: DanmakuHostState,
+    textMeasurer: TextMeasurer,
+    fontFamily: FontFamily?,
+    bold: Boolean,
+    density: Float,
+) {
+    val text = state.notice ?: return
+    if (state.hostWidth <= 0f) return
+
+    // 尚未到入场时间（弹幕时钟未追上领先后的入场点）：本帧不出现，避免 pop-in。
+    val elapsedMs = state.estimatedPositionMs - state.noticeEntryTimeMs
+    if (elapsedMs < 0) return
+
+    // 提示字号略大于基准弹幕（见 NOTICE_FONT_SCALE），使其在一众滚动弹幕中更醒目；仍用设计 .sp（自带 ×density），
+    // 在 scale(s) 内随窗口缩放，与弹幕同口径。字号系数与状态机过期判定 noticeMeasuredWidth 共用同一常量。
+    val designFontSize = DanmakuHostState.BASE_FONT_SIZE * DanmakuHostState.NOTICE_FONT_SCALE
+    val layout = measureSingleLine(textMeasurer, text, designFontSize, fontFamily, bold)
+    val textWidth = layout.size.width.toFloat()
+    val textHeight = layout.size.height.toFloat()
+
+    // 内边距（设计 dp，×density 与文本物理口径一致）。圆角底板尺寸 = 文本 + 左右/上下内边距。
+    val padH = NOTICE_PADDING_H * density
+    val padV = NOTICE_PADDING_V * density
+    val bgWidth = textWidth + padH * 2f
+    val bgHeight = textHeight + padV * 2f
+
+    // 与滚动弹幕一致：入场瞬间左边缘在右边缘（hostWidth），随弹幕时钟以 rollingPxPerSec 匀速左移。
+    val travelled = state.rollingPxPerSec() * elapsedMs / 1000f
+    val bgLeft = state.hostWidth - travelled
+    // 顶部一段边距（设计 dp，×density），使其位于最上方、领先且醒目；不占轨道，允许与首行弹幕短暂交叠。
+    val bgTop = NOTICE_TOP_MARGIN * density
+    val corner = CornerRadius(NOTICE_CORNER * density)
+
+    // 半透明深色圆角底板（区别于普通弹幕的无底板样式）。
+    drawRoundRect(
+        color = Color.Black.copy(alpha = NOTICE_BG_ALPHA),
+        topLeft = Offset(bgLeft, bgTop),
+        size = Size(bgWidth, bgHeight),
+        cornerRadius = corner,
+    )
+
+    val textTopLeft = Offset(bgLeft + padH, bgTop + padV)
+    // 描边 + 高亮填充：与普通弹幕相同的描边范式，颜色用主题高亮青色使提示区别于白色弹幕正文。
+    drawText(
+        textLayoutResult = layout,
+        color = Color.Black,
+        topLeft = textTopLeft,
+        drawStyle = Stroke(width = NOTICE_STROKE * density),
+    )
+    drawText(
+        textLayoutResult = layout,
+        color = NOTICE_TEXT_COLOR,
+        topLeft = textTopLeft,
+        drawStyle = Fill,
+    )
+}
+
+// 提示横幅样式常量（设计坐标系，×density 后与文本物理口径一致；随 scale(s) 整体缩放）。
+// 均为一次性 UI 提示的呈现参数（非播放/加载链路阈值），不属「无依据兜底」。字号系数 NOTICE_FONT_SCALE 定义在
+// DanmakuHostState（过期判定需同口径实测宽度），此处渲染共用之。
+private const val NOTICE_PADDING_H = 16f
+private const val NOTICE_PADDING_V = 8f
+private const val NOTICE_TOP_MARGIN = 24f
+private const val NOTICE_CORNER = 8f
+private const val NOTICE_STROKE = 3f
+private const val NOTICE_BG_ALPHA = 0.55f
+private val NOTICE_TEXT_COLOR = Color(0xFF64E9FF)
 
 // 单行不换行测量：用极大宽度约束 + 不软换行，让弹幕进场时也保持一行（修复「先多行后变一行」）。
 // fontFamily 为 null 时走平台默认（FontFamily.Default，与历史行为一致）；bold 开启时 fontWeight=Bold

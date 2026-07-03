@@ -30,6 +30,8 @@
 - [ ] 在 Stage 6 补充：验证方案二全屏时 AWT 不干扰 canvas 位置（ADR-0027 v2）。全屏期间触发主窗口 resize（如 WM_DPICHANGED、系统缩放变更），确认 null layout + WM_WINDOWPOSCHANGING 拦截器有效阻止 AWT 把 canvas 移到错误位置。原因：AWT layoutContainer / Compose SwingPanel 同步 / JDK DPI reposition 多条路径可能尝试 SetWindowPos canvas。
 - [ ] 在 Stage 6 补充：Android 真机验证全屏沉浸式与方向锁（ADR-0027 v2）。移动端验证进入全屏后系统栏隐藏 + 锁横屏、退出后系统栏恢复 + 方向恢复 `UNSPECIFIED`；TV 验证进入播放器即自动全屏、沉浸式隐藏系统栏、不锁横屏，返回键直接退播放器。原因：`applyFullscreen` 已编译通过，沉浸式 / 方向 / 返回键时序需真机复测。
 
+- [ ] 在 Stage 6 补充：修复 `DanmakuHostStateTest.rolling_danmaku_entersOnDifferentTracks` 的确定性。原因：该测试假设两条同 `playTimeMs` 的滚动弹幕必分到不同轨道，但错峰偏移（±1000ms）可能使二者有效入场时间相差超过前一条的轨道占用时长（blockingDurationMs≈600ms），第二条便复用同一轨道，断言 `tracks.size==2` 概率性失败。该测试自 commit 43080b8（`setHostSize` 增加 `density` 参数）起未随之更新、一直无法编译，本次「已装载 N 条弹幕」提示横幅任务补齐了 `density=1f` 调用参数后暴露；提示横幅功能本身不涉及轨道分配。需重写该用例：改用错峰后必然分轨的输入（如显式拉开 playTime 或断言"不重叠"而非"轨道数=2"）。
+
 ## Stage 7
 
 - [ ] 在 Stage 7 补充：为 `AppFileSystem` 增加大文件流式读写契约，避免下载视频或压缩包等大文件通过 `readBytes()` / `writeBytes()` 一次性进入 JVM 堆内存。原因：Stage 7 下载、离线与后台执行会引入大文件读写场景，当前 Stage 3 只实现既有基础文件契约。
