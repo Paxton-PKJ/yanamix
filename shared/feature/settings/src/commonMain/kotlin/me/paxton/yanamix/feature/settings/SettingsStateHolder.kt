@@ -24,6 +24,7 @@ class SettingsStateHolder(
             themeMode = settingsRepository.themeMode.value,
             selectedPalette = settingsRepository.selectedPalette.value,
             amoledBlack = settingsRepository.amoledBlack.value,
+            dynamicColorEnabled = settingsRepository.dynamicColorEnabled.value,
             libraryDynamicThemeEnabled = settingsRepository.libraryDynamicThemeEnabled.value,
             detailDynamicThemeEnabled = settingsRepository.detailDynamicThemeEnabled.value,
             diagnosticsAvailable = true,
@@ -63,6 +64,13 @@ class SettingsStateHolder(
             settingsRepository.amoledBlack.collect { amoled ->
                 val current = _state.value as? SettingsUiState.Content ?: return@collect
                 _state.value = current.copy(amoledBlack = amoled)
+            }
+        }
+        // 外观入口副标题色源片段随系统强调色开关（dynamicColorEnabled）切换为「系统强调色」/ 调色板名。
+        scope.launch {
+            settingsRepository.dynamicColorEnabled.collect { enabled ->
+                val current = _state.value as? SettingsUiState.Content ?: return@collect
+                _state.value = current.copy(dynamicColorEnabled = enabled)
             }
         }
         scope.launch {

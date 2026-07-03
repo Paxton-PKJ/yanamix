@@ -37,8 +37,10 @@ import me.paxton.yanamix.ui.foundation.theme.spacingS
 fun AppearanceScreen(
     state: AppearanceUiState,
     strings: AppearanceStrings,
+    systemAccentAvailable: Boolean,
     onThemeModeSelected: (ThemeMode) -> Unit,
     onPaletteSelected: (ThemePalette) -> Unit,
+    onDynamicColorChanged: (Boolean) -> Unit,
     onAmoledChanged: (Boolean) -> Unit,
     onLibraryDynamicChanged: (Boolean) -> Unit,
     onDetailDynamicChanged: (Boolean) -> Unit,
@@ -63,9 +65,18 @@ fun AppearanceScreen(
             modifier = Modifier.padding(horizontal = spacingM, vertical = spacingS),
         )
 
-        // 主题色 = Level 2 色源。P-T2 只落地预设调色板；系统强调色开关待 P-T3（动态色彩）补齐后
-        // 加在「调色板」上方，届时按 ADR-0031 §2.6 互斥语义把网格置灰。见 ADR-0031 §2.5 / §3.4。
+        // 主题色 = Level 2 色源。ADR-0031 §2.6 双字段互斥：系统强调色与调色板二选一。
+        // P-T3：系统强调色开关在「调色板」上方，systemAccentAvailable==false（系统不支持 / 读不到）时置灰不可点；
+        // 开启系统强调色后调色板网格置灰不可点（仍显示选中项作回退指示），selectPalette 互斥 setter 会同时关系统强调色。
+        // 系统不支持强调色时开关置灰，语义上不存在「开着但实际用调色板」的隐藏兜底。见 ADR-0031 §2.5 / §2.6。
         SectionHeader(title = strings.colorSourceSection)
+        YanamixSwitchRow(
+            title = strings.systemAccentTitle,
+            summary = strings.systemAccentSummary,
+            checked = state.dynamicColorEnabled,
+            onCheckedChange = onDynamicColorChanged,
+            enabled = systemAccentAvailable,
+        )
         Text(
             text = strings.paletteSectionLabel,
             style = MaterialTheme.typography.bodyLarge,
@@ -75,6 +86,7 @@ fun AppearanceScreen(
             selected = state.selectedPalette,
             label = { strings.paletteLabel(it) },
             onSelected = onPaletteSelected,
+            enabled = !state.dynamicColorEnabled,
             modifier = Modifier.padding(horizontal = spacingM),
         )
 
@@ -105,6 +117,7 @@ fun AppearanceScreen(
 }
 
 // 12 组预设调色板色块网格。父级为 verticalScroll，故用 FlowRow 自然换行而非 LazyVerticalGrid（嵌套滚动冲突）。
+// enabled=false（系统强调色开启，互斥置灰）时整网格不可选，色块降透明度作禁用视觉，仍显示选中项作回退指示。
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun PaletteGrid(
@@ -112,6 +125,7 @@ private fun PaletteGrid(
     label: (ThemePalette) -> String,
     onSelected: (ThemePalette) -> Unit,
     modifier: Modifier = Modifier,
+    enabled: Boolean = true,
 ) {
     FlowRow(
         modifier = modifier,
@@ -123,6 +137,7 @@ private fun PaletteGrid(
                 seedColor = palette.seedColor,
                 label = label(palette),
                 selected = palette == selected,
+                enabled = enabled,
                 onClick = { onSelected(palette) },
             )
         }
@@ -132,17 +147,19 @@ private fun PaletteGrid(
 // 单个色块：外圈恒定 56dp 预留选中环空间（选中/未选中尺寸一致，翻选不抖动）。
 // 选中环用 onSurface（中性高对比，不受任一种子色色相干扰）；未选中环为透明占位。
 // selectable + Role.RadioButton 让读屏正确播报「已选中」，contentDescription 提供调色板名。
+// 禁用时色块 alpha 0.38（Material 禁用惯例），selectable enabled=false 阻断点击与读屏交互。
 @Composable
 private fun PaletteSwatch(
     seedColor: Color,
     label: String,
     selected: Boolean,
     onClick: () -> Unit,
+    enabled: Boolean = true,
 ) {
     Box(
         modifier = Modifier
             .size(56.dp)
-            .selectable(selected = selected, role = Role.RadioButton, onClick = onClick)
+            .selectable(selected = selected, enabled = enabled, role = Role.RadioButton, onClick = onClick)
             .semantics { contentDescription = label }
             .border(
                 width = 2.dp,
@@ -151,6 +168,6 @@ private fun PaletteSwatch(
             )
             .padding(6.dp)
             .clip(CircleShape)
-            .background(seedColor),
+            .background(seedColor.copy(alpha = if (enabled) 1f else 0.38f)),
     )
 }

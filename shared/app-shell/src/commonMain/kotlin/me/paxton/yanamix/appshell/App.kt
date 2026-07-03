@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBars
+import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material.icons.Icons
@@ -20,8 +21,10 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -97,6 +100,7 @@ import me.paxton.yanamix.ui.foundation.image.LocalFailedImageRegistry
 import me.paxton.yanamix.ui.foundation.image.LocalImageLoader
 import me.paxton.yanamix.ui.foundation.state.EmptyState
 import me.paxton.yanamix.ui.foundation.theme.YanamixTheme
+import me.paxton.yanamix.ui.foundation.theme.animateColorSchemeAsState
 import me.paxton.yanamix.ui.foundation.theme.resolveColorScheme
 import me.paxton.yanamix.ui.foundation.theme.seedColor
 import me.paxton.yanamix.ui.foundation.theme.spacingS
@@ -296,10 +300,11 @@ private fun AppShell(
     val networkState by platformServices.networkMonitor.state.collectAsState()
     val appScope = rememberCoroutineScope()
 
-    // 场景动态主题上下文（ADR-0031 §4.2 P-T6 / §4.3 P-T8）：在此收集与 ResolvedYanamixTheme 同源的主题流，
-    // 下钻到 LibraryRoute/DetailsRoute，供其按封面/推荐图取色派生子树 ColorScheme。两处读取同一
-    // SettingsRepository/SystemAppearanceProvider 的 StateFlow，状态一致；全局 ColorScheme 仍由
-    // ResolvedYanamixTheme 唯一解析，此处只复用原始参数（themeMode/systemInDark/amoled/seed + 两路开关）。
+    // 场景动态主题上下文（ADR-0031 §4.2 P-T6 / §4.3 P-T8，v1.6 导航壳覆盖）：在此收集与
+    // ResolvedYanamixTheme 同源的主题流，并接收 LibraryRoute/DetailsRoute 经 onSceneSeedChange 回传的
+    // 场景种子色（封面/推荐图取色），在导航壳层级统一 resolveColorScheme + animateColorSchemeAsState 派生
+    // 缓动 ColorScheme，用 YanamixTheme 包裹整棵 YanamixNavigationScaffold——侧边栏 / 底部栏 / 抽屉 + 内容区
+    // 全部跟随场景动态主题色，调色板在该页完全不生效。场景 seed=null（未启用 / 未取色）时回退全局方案。
     val themeMode by settingsRepository.themeMode.collectAsState()
     val dynamicColorEnabled by settingsRepository.dynamicColorEnabled.collectAsState()
     val selectedPalette by settingsRepository.selectedPalette.collectAsState()
@@ -314,6 +319,50 @@ private fun AppShell(
     } else {
         selectedPalette.seedColor
     }
+
+    // 场景种子色（ADR-0031 §4.2 P-T6 / §4.3 P-T8，v1.6 导航壳覆盖；v1.7 场景色生命周期）：
+    // 由当前页 LibraryRoute/DetailsRoute 经 onSceneSeedChange 回传封面/推荐图取色种子。
+    //
+    // 生命周期（v1.7，解决「进出场景页 / 场景页间加载态闪回全局色 + 闪切」）：
+    // - sceneSeed 持有「最近一次成功取色」的种子。场景页翻页、场景页间切换、新场景页图片加载中均保留，
+    //   不因路由变化清空——新场景页加载期间以上一场景色作底色，待其图片出现、取色成功后再过渡到新封面色。
+    //   这是用户明确要求（加载态不恢复应用主题色、两个动态主题页之间在图片出现后过渡切换），非隐藏兜底。
+    // - 仅当「离开场景动态上下文」时才清空 sceneSeed：当前路由非场景页，或当前场景页动态主题已关闭。
+    //   清空后 sceneTarget=globalScheme，导航壳经 animateColorSchemeAsState 平滑过渡回全局调色板。
+    // - 场景页加载中 / 取色失败回传 null 时不清空（保留上一成功种子作加载态底色）；清空时机由下方
+    //   LaunchedEffect(currentRoute, currentSceneDynamicEnabled) 统一控制，不由回传 null 触发。
+    var sceneSeed by remember { mutableStateOf<Color?>(null) }
+
+    // 当前路由是否为「动态主题开启的场景页」（Library / Details 且对应开关开启）。
+    // 用于判定是否仍处于场景动态上下文——仅在离开该上下文时清空 sceneSeed。
+    val currentSceneDynamicEnabled: Boolean = when (currentRoute) {
+        is AppRoute.Library -> libraryDynamicThemeEnabled
+        is AppRoute.Details -> detailDynamicThemeEnabled
+        else -> false
+    }
+    // 离开场景动态上下文（非场景路由，或场景路由但动态主题关）时清空 sceneSeed，导航壳缓动回全局调色板。
+    // 仍在场景上下文内（含场景页间切换、场景页加载态）时不清空，保留上一成功种子作加载态底色。
+    LaunchedEffect(currentRoute, currentSceneDynamicEnabled) {
+        if (!currentSceneDynamicEnabled) sceneSeed = null
+    }
+    // 场景种子回传：仅非空 seed 更新 sceneSeed；null（场景页加载中 / 取色失败）不清空，保留上一成功种子。
+    // 清空时机由上方 LaunchedEffect 统一控制。SideEffect + Color 值类型结构相等，不会因 resolveColorScheme
+    // 每次返回新实例触发重组循环。
+    val onSceneSeedChange: (Color?) -> Unit = { seed ->
+        if (seed != null) sceneSeed = seed
+    }
+
+    // 全局 ColorScheme（与 ResolvedYanamixTheme 同算法）：场景 seed 为 null 时导航壳沿用此方案。
+    val globalScheme: ColorScheme = resolveColorScheme(themeMode, systemInDark, globalSeed, amoledBlack)
+    // 场景目标方案：场景 seed 非空时按同参数派生；为空则与 globalScheme 一致。
+    val sceneTarget: ColorScheme = sceneSeed?.let { resolveColorScheme(themeMode, systemInDark, it, amoledBlack) }
+        ?: globalScheme
+    // 全色板 300ms 缓动过渡（与 ImageTransitionSpec.crossfadeMillis 对齐常量，非新增硬编码超时）：
+    // 场景页翻页 / 场景页间切换 / 进出场景页 / 取色成功时整棵导航壳颜色平滑过渡，避免侧边栏与内容区
+    // 不同步跳变。无条件调用（Composable hooks 规则）；目标与当前各字段结构相等时无实际动画。
+    // v1.7：始终用缓动方案——离开场景页时也由 animateColorSchemeAsState 从场景色平滑过渡到 globalScheme，
+    // 不再用 sceneSeed!=null 条件切换（条件切换会在 null 边界闪切，违反「过渡而非闪切」）。
+    val effectiveScheme: ColorScheme = animateColorSchemeAsState(sceneTarget)
 
     val tokenResolver = koinInject<ServerTokenResolver>()
     val cacheDir = platformServices.fileSystem.directories.cache.value
@@ -449,17 +498,18 @@ private fun AppShell(
         LocalFailedImageRegistry provides failedImageRegistry,
     ) {
     Box(modifier = Modifier.fillMaxSize()) {
-        YanamixNavigationScaffold(
-            layout = navigationLayout,
-            items = navigationItems,
-            compactItems = compactNavigationItems,
-            onItemSelected = { id -> navRouteFor(id)?.let { route -> nav.navigateTo(route) } },
-            modifier = Modifier.fillMaxSize(),
-            showNavigation = showNavigation,
-            backLabel = backLabel,
-            onBack = { nav.goBack() },
-            contentTopInset = windowContentTopPadding,
-        ) { padding ->
+        YanamixTheme(colorScheme = effectiveScheme) {
+            YanamixNavigationScaffold(
+                layout = navigationLayout,
+                items = navigationItems,
+                compactItems = compactNavigationItems,
+                onItemSelected = { id -> navRouteFor(id)?.let { route -> nav.navigateTo(route) } },
+                modifier = Modifier.fillMaxSize(),
+                showNavigation = showNavigation,
+                backLabel = backLabel,
+                onBack = { nav.goBack() },
+                contentTopInset = windowContentTopPadding,
+            ) { padding ->
             Box(modifier = Modifier.fillMaxSize()) {
                 // 媒体库和详情页直接拿到 scaffold 内边距自行决定如何应用：hero / 背景铺满
                 // 非侧边栏区域、顶到应用边框，正文再补回安全内边距。其余页面沿用统一的 padding 包裹。
@@ -501,11 +551,8 @@ private fun AppShell(
                                     nav.navigateTo(AppRoute.Details(detailsRef, playbackTargetRef))
                                 },
                                 onLibraryClick = { lib -> nav.navigateTo(AppRoute.LibraryBrowse(lib.id, lib.name)) },
-                                themeMode = themeMode,
-                                systemInDark = systemInDark,
-                                amoled = amoledBlack,
-                                globalSeed = globalSeed,
                                 dynamicThemeEnabled = libraryDynamicThemeEnabled,
+                                onSceneSeedChange = onSceneSeedChange,
                                 contentPadding = padding,
                             )
                         } else {
@@ -541,11 +588,8 @@ private fun AppShell(
                             onPlay = { ref, resume -> nav.navigateTo(AppRoute.Player(ref, resume)) },
                             onPersonClick = { personRef -> nav.navigateTo(AppRoute.PersonDetails(personRef)) },
                             onBack = { nav.goBack() },
-                            themeMode = themeMode,
-                            systemInDark = systemInDark,
-                            amoled = amoledBlack,
-                            globalSeed = globalSeed,
                             dynamicThemeEnabled = detailDynamicThemeEnabled,
+                            onSceneSeedChange = onSceneSeedChange,
                             contentPadding = padding,
                         )
                     }
@@ -630,6 +674,7 @@ private fun AppShell(
                     )
                     is AppRoute.AppearanceSettings -> AppearanceRoute(
                         settingsRepository = settingsRepository,
+                        systemAccentAvailable = systemAccentArgb != null,
                     )
                     is AppRoute.Diagnostics -> DiagnosticsRoute(
                         windowSizeClass = windowSizeClass,
@@ -663,6 +708,7 @@ private fun AppShell(
                 }
                 }
             }
+        }
         }
         windowOverlay?.invoke()
     }

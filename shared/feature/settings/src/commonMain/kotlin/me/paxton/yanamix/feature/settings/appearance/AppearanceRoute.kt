@@ -12,6 +12,7 @@ import me.paxton.yanamix.domain.settings.AppLanguageSettings
 @Composable
 fun AppearanceRoute(
     settingsRepository: SettingsRepository,
+    systemAccentAvailable: Boolean,
     displayLanguage: AppDisplayLanguage = AppLanguageSettings.lockedDisplayLanguage,
 ) {
     val scope = rememberCoroutineScope()
@@ -24,8 +25,10 @@ fun AppearanceRoute(
     AppearanceScreen(
         state = state,
         strings = strings,
+        systemAccentAvailable = systemAccentAvailable,
         onThemeModeSelected = holder::selectThemeMode,
         onPaletteSelected = holder::selectPalette,
+        onDynamicColorChanged = holder::setDynamicColorEnabled,
         onAmoledChanged = holder::setAmoledBlack,
         onLibraryDynamicChanged = holder::setLibraryDynamicThemeEnabled,
         onDetailDynamicChanged = holder::setDetailDynamicThemeEnabled,

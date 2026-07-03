@@ -84,6 +84,7 @@ fun YanamixTheme(
     MaterialTheme(
         colorScheme = colorScheme,
         typography = YanamixTypography,
+        shapes = YanamixShapes,
         content = content,
     )
 }

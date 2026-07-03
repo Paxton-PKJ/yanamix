@@ -16,6 +16,8 @@ data class AppearanceStrings(
     val colorSourceSection: String,
     val paletteSectionLabel: String,
     val paletteLabels: Map<ThemePalette, String>,
+    val systemAccentTitle: String,
+    val systemAccentSummary: String,
     val darkModeSection: String,
     val amoledTitle: String,
     val amoledSummary: String,
@@ -38,6 +40,8 @@ fun appearanceStrings(language: AppDisplayLanguage): AppearanceStrings = when (l
         colorSourceSection = "主题色",
         paletteSectionLabel = "调色板",
         paletteLabels = paletteLabels(language),
+        systemAccentTitle = "系统强调色",
+        systemAccentSummary = "跟随系统 / 壁纸主题色，不支持时回退调色板",
         darkModeSection = "深色模式",
         amoledTitle = "AMOLED 纯黑背景",
         amoledSummary = "纯黑像素不发光，仅深色模式生效",
@@ -58,6 +62,8 @@ fun appearanceStrings(language: AppDisplayLanguage): AppearanceStrings = when (l
         colorSourceSection = "Theme color",
         paletteSectionLabel = "Palette",
         paletteLabels = paletteLabels(language),
+        systemAccentTitle = "System accent color",
+        systemAccentSummary = "Follow system / wallpaper theme color; falls back to palette when unsupported",
         darkModeSection = "Dark mode",
         amoledTitle = "AMOLED pure black",
         amoledSummary = "Pure-black pixels stay unlit; dark mode only",
@@ -117,18 +123,18 @@ fun AppearanceStrings.modeLabel(mode: ThemeMode): String = when (mode) {
 fun AppearanceStrings.paletteLabel(palette: ThemePalette): String = paletteLabels.getValue(palette)
 
 // Settings 主页入口 row 的动态摘要副标题：{模式} · {色源}[ · AMOLED][ · 媒体库取色][ · 详情页取色]。
-// 见 ADR-0031 §2.5「模式与色源始终显示」。P-T2 色源恒为调色板名；
-// P-T3 加系统强调色开关后，色源在此按 dynamicColorEnabled 分支为「系统强调色」；
-// P-T6/P-T8 场景动态主题开启时追加对应片段，使用各自开关标题以保持与页面内一致。
+// 见 ADR-0031 §2.5「模式与色源始终显示」。色源按 Level 2 双字段互斥（§2.6）：
+// dynamicColorEnabled 时为「系统强调色」，否则为调色板名；P-T6/P-T8 场景动态主题开启时追加对应片段。
 fun AppearanceStrings.entrySummary(
     mode: ThemeMode,
     palette: ThemePalette,
     amoled: Boolean,
+    dynamicColor: Boolean,
     libraryDynamic: Boolean,
     detailDynamic: Boolean,
 ): String = buildList {
     add(modeLabel(mode))
-    add(paletteLabel(palette))
+    add(if (dynamicColor) systemAccentTitle else paletteLabel(palette))
     if (amoled) add(amoledTitle)
     if (libraryDynamic) add(libraryDynamicTitle)
     if (detailDynamic) add(detailDynamicTitle)

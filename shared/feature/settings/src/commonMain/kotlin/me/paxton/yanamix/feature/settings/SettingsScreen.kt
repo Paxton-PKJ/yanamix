@@ -69,6 +69,7 @@ fun SettingsScreen(
                 content.themeMode,
                 content.selectedPalette,
                 content.amoledBlack,
+                content.dynamicColorEnabled,
                 content.libraryDynamicThemeEnabled,
                 content.detailDynamicThemeEnabled,
             ),

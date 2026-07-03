@@ -475,26 +475,50 @@ private fun RecommendationPager(
                 .fillMaxSize()
                 .clip(RectangleShape),
         ) {
+            // P-T8 动态主题取色修复：三层页槽按 media.ref 显式 key，翻页时强制 remount。
+            // 不加 key 时 Compose 把翻页当「同节点 media 参数更新」——旳确 remember(url)/LaunchedEffect(url)
+            // 的 key 会随 url 变化，但页槽在预加载链下新页图已在内存缓存、走 AsyncMediaImage 内存命中分支，
+            // 该分支的 LaunchedEffect(url){ onImageLoaded(cached.image) } 在 positional 复用语义下未按预期
+            // 以新 url 重启，导致新页不回调取色、不换色（仅首次未命中加载的 onSuccess 直接触发，故首张生效）。
+            // key(media.ref) 让「换页=换节点」，内存命中分支同步直接渲染（Image+asPainter），remount 无加载闪烁。
             pageOffsets.previousOffsetPx?.let { offsetPx ->
                 val index = previousIndex(currentIndex)
                 val media = items[index]
-                RecommendationPageLayer(
-                    media = media,
-                    offsetPx = offsetPx,
-                    loadImages = index in imageLoadIndexes,
-                    onPrimaryImageAttempted = { onPagePrimaryImageAttempted(index) },
-                    onPrimaryImageLoaded = if (onCurrentPagePrimaryLoaded != null) {
-                        { image -> onPrimaryImageLoaded(index, image) }
-                    } else null,
-                    onClick = { onMediaClick(media.ref) },
-                )
+                key(media.ref) {
+                    RecommendationPageLayer(
+                        media = media,
+                        offsetPx = offsetPx,
+                        loadImages = index in imageLoadIndexes,
+                        onPrimaryImageAttempted = { onPagePrimaryImageAttempted(index) },
+                        onPrimaryImageLoaded = if (onCurrentPagePrimaryLoaded != null) {
+                            { image -> onPrimaryImageLoaded(index, image) }
+                        } else null,
+                        onClick = { onMediaClick(media.ref) },
+                    )
+                }
             }
             pageOffsets.nextOffsetPx?.let { offsetPx ->
                 val index = nextIndex(currentIndex)
                 val media = items[index]
+                key(media.ref) {
+                    RecommendationPageLayer(
+                        media = media,
+                        offsetPx = offsetPx,
+                        loadImages = index in imageLoadIndexes,
+                        onPrimaryImageAttempted = { onPagePrimaryImageAttempted(index) },
+                        onPrimaryImageLoaded = if (onCurrentPagePrimaryLoaded != null) {
+                            { image -> onPrimaryImageLoaded(index, image) }
+                        } else null,
+                        onClick = { onMediaClick(media.ref) },
+                    )
+                }
+            }
+            val index = currentIndex
+            val media = items[currentIndex]
+            key(media.ref) {
                 RecommendationPageLayer(
                     media = media,
-                    offsetPx = offsetPx,
+                    offsetPx = pageOffsets.currentOffsetPx,
                     loadImages = index in imageLoadIndexes,
                     onPrimaryImageAttempted = { onPagePrimaryImageAttempted(index) },
                     onPrimaryImageLoaded = if (onCurrentPagePrimaryLoaded != null) {
@@ -503,18 +527,6 @@ private fun RecommendationPager(
                     onClick = { onMediaClick(media.ref) },
                 )
             }
-            val index = currentIndex
-            val media = items[currentIndex]
-            RecommendationPageLayer(
-                media = media,
-                offsetPx = pageOffsets.currentOffsetPx,
-                loadImages = index in imageLoadIndexes,
-                onPrimaryImageAttempted = { onPagePrimaryImageAttempted(index) },
-                onPrimaryImageLoaded = if (onCurrentPagePrimaryLoaded != null) {
-                    { image -> onPrimaryImageLoaded(index, image) }
-                } else null,
-                onClick = { onMediaClick(media.ref) },
-            )
         }
 
         RecommendationImagePreloadLayers(

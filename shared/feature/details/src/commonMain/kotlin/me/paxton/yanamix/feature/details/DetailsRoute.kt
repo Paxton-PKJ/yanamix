@@ -2,6 +2,7 @@ package me.paxton.yanamix.feature.details
 
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -19,24 +20,36 @@ import me.paxton.yanamix.domain.id.PersonRef
 import me.paxton.yanamix.domain.repository.MediaRepository
 import me.paxton.yanamix.domain.repository.TrackSelectionRepository
 import me.paxton.yanamix.ui.foundation.theme.CoverColorExtractor
-import me.paxton.yanamix.ui.foundation.theme.YanamixTheme
-import me.paxton.yanamix.ui.foundation.theme.resolveColorScheme
 
 /**
  * 详情页路由。ADR-0031 §4.2 P-T6：当 [dynamicThemeEnabled]（由 `detailDynamicThemeEnabled` 驱动）开启时，
- * 从 `DetailsHeroBackdrop` 封面图（Backdrop>Thumbnail>Primary）提取主导色作为子树种子，经
- * [resolveColorScheme] 派生子树 [androidx.compose.material3.ColorScheme] 并用 [YanamixTheme] 包裹
- * `DetailsScreen` 子树，实现局部主题覆盖；退出子树自然恢复外层全局主题。
+ * 从 `DetailsHeroBackdrop` 封面图（Backdrop>Thumbnail>Primary）提取主导色作为场景种子，经
+ * [onSceneSeedChange] 回传 app-shell；app-shell 在导航壳层级（侧边栏 / 底部栏 / 抽屉 + 内容区整棵子树）用
+ * [me.paxton.yanamix.ui.foundation.theme.YanamixTheme] 包裹 `YanamixNavigationScaffold` 统一解析派生
+ * ColorScheme 并做 300ms 缓动——本页所有组件与此时侧边栏都跟随动态主题色，调色板完全不在此时生效。
  *
- * - 种子色 `coverSeed` 以 [mediaRef] 为键：换媒体时重置，首次进入为 null → 用 [globalSeed]（=全局主题种子），
- *   子树主题与全局一致、无缝；首图取色成功后切到封面色。
+ * 自 ADR-0031 v1.6 起主题解析+包裹从 Route 子树上提到 app-shell 导航壳（中变更）：Route 不再自包
+ * `YanamixTheme`，改为经 [onSceneSeedChange] 上报 [Color?] seed，由 app-shell 与媒体库共用同一套场景 seed
+ * → ColorScheme 解析 + 缓动逻辑，导航壳随之同步换色。Route 不再需要
+ * themeMode/systemInDark/amoled/globalSeed——全局回退由 app-shell 统一处理。
+ *
+ * 场景色生命周期（ADR-0031 v1.7）：换媒体时 `coverSeed` 以 [mediaRef] 为键重置为 null。加载期间上报 null
+ * 时，app-shell **不清空**已持有的上一场景种子——导航壳保留上一场景色（如媒体库推荐图色）作加载态底色，
+ * 待本页封面图加载、取色成功后上报新 seed，再经 300ms 缓动过渡到新封面色。这是用户显式要求
+ * （「加载态不恢复应用主题色，两个动态主题页之间在图片出现后过渡切换」），非隐藏兜底。仅当离开场景动态
+ * 上下文（非场景路由 / 当前场景页动态主题关）时 app-shell 才清空 seed、缓动回全局调色板。
+ *
  * - 取色失败保留上次成功种子、不回退全局（ADR-0031 §4.3）：失败时不更新 `coverSeed`，保持上次成功值或 null。
- *   这是用户显式开启动态主题后的自然行为，非隐藏兜底。
- * - AMOLED 优先由 [resolveColorScheme] 末步派生（深色 + amoled → background/surface 置黑），种子只影响着色层。
- * - [dynamicThemeEnabled] 关闭时不包主题、不发起取色（`onCoverImageLoaded` 传空实现），子树沿用全局主题。
+ * - [dynamicThemeEnabled] 关闭时不发起取色（`onCoverImageLoaded` 传 null），上报 null；app-shell 此时已离开
+ *   场景上下文（[dynamicThemeEnabled]=false），清空 seed、导航壳缓动回全局主题。
  *
- * @param globalSeed 全局主题种子色（= app-shell `ResolvedYanamixTheme` 解析出的种子），用于首图加载前与取色失败时。
+ * 上报用 [LaunchedEffect] 订阅 (coverSeed, dynamicThemeEnabled) + seed（[Color] 值类型，结构相等）：
+ * 避免 SideEffect 依赖外层 recompose 的悬置（见下方内联注释 v1.9 根因），且避免上报已解析的 ColorScheme
+ * 实例——`resolveColorScheme` 每次重组返回新实例会导致 app-shell 无限重组。
+ *
  * @param dynamicThemeEnabled 是否启用详情页封面动态主题（= `detailDynamicThemeEnabled`）。
+ * @param onSceneSeedChange 场景种子色回传：seed 非空=取色成功用封面色；null=加载中 / 取色失败（app-shell
+ *   保留上一成功种子，不清空；清空时机由 app-shell 离开场景上下文时统一控制）。
  */
 @Composable
 fun DetailsRoute(
@@ -49,11 +62,8 @@ fun DetailsRoute(
     onPlay: (MediaRef, Boolean) -> Unit,
     onPersonClick: (PersonRef) -> Unit,
     onBack: () -> Unit,
-    themeMode: me.paxton.yanamix.ui.foundation.theme.ThemeMode,
-    systemInDark: Boolean,
-    amoled: Boolean,
-    globalSeed: Color,
     dynamicThemeEnabled: Boolean,
+    onSceneSeedChange: (Color?) -> Unit,
     contentPadding: PaddingValues = PaddingValues(0.dp),
 ) {
     val scope = rememberCoroutineScope()
@@ -79,33 +89,39 @@ fun DetailsRoute(
         scope.launch {
             val color = CoverColorExtractor.extract(image)
             if (color != null) coverSeed = color
-            // 取色失败：不更新 coverSeed，保留上次成功种子或 null（null 时回退 globalSeed）。
+            // 取色失败：不更新 coverSeed，保留上次成功种子或 null（null 时 app-shell 回退全局主题）。
         }
     }
 
-    val screen = @Composable {
-        DetailsScreen(
-            state = state,
-            onRetry = { holder.retry() },
-            onPlay = onPlay,
-            onPersonClick = onPersonClick,
-            onSelectSeason = { holder.selectSeason(it) },
-            onSelectAudioTrack = { holder.selectAudioTrack(it) },
-            onSelectSubtitleTrack = { holder.selectSubtitleTrack(it) },
-            onSelectSource = { holder.selectSource(it) },
-            onToggleFavorite = { holder.toggleFavorite() },
-            onClearFavoriteError = { holder.clearFavoriteError() },
-            onBack = onBack,
-            contentPadding = contentPadding,
-            onCoverImageLoaded = if (dynamicThemeEnabled) onCoverImageLoaded else null,
-        )
+    // 场景种子回传 app-shell（ADR-0031 v1.7 生命周期）：开启时上报当前 coverSeed（加载中 / 取色失败为 null），
+    // 关闭时上报 null。app-shell 仅在收到非空 seed 时更新；为 null 时保留上一成功种子作加载态底色
+    // （不清空），仅当 app-shell 判定离开场景动态上下文时才清空 seed、缓动回全局调色板。
+    //
+    // 用 LaunchedEffect(coverSeed, dynamicThemeEnabled) 精确按种子/开关变化驱动上报，而非 SideEffect。
+    // 根因（v1.9 修复，与 LibraryRoute 同构）：coverSeed 在 onCoverImageLoaded 的 scope.launch{} 协程里被
+    // 裸写——这是对 MutableState 在 Compose recompose phase 之外的写，仅标记失效、需等下次 DetailsRoute
+    // 重组才同步。SideEffect 依赖外层 DetailsRoute recompose 才执行：若详情页换媒体时 state 已稳定、外层
+    // 不重组，新封面取色成功后 coverSeed 的新值悬置、上报不到 app-shell，sceneSeed 停在旧封面色 → 详情页
+    // 换媒体可能不换色（与媒体库翻页同症状）。LaunchedEffect(key) 在 key 变化时确定性重启并执行，直接订阅
+    // coverSeed，不依赖外层是否重组——新封面取色成功后 coverSeed 变化 → 本 effect 重启 → 确定性上报新色。
+    // 上报用 Color 值类型结构相等，不会因 resolveColorScheme 每次返回新实例触发重组循环。
+    LaunchedEffect(coverSeed, dynamicThemeEnabled) {
+        onSceneSeedChange(if (dynamicThemeEnabled) coverSeed else null)
     }
 
-    if (dynamicThemeEnabled) {
-        val effectiveSeed = coverSeed ?: globalSeed
-        val derivedScheme = resolveColorScheme(themeMode, systemInDark, effectiveSeed, amoled)
-        YanamixTheme(colorScheme = derivedScheme) { screen() }
-    } else {
-        screen()
-    }
+    DetailsScreen(
+        state = state,
+        onRetry = { holder.retry() },
+        onPlay = onPlay,
+        onPersonClick = onPersonClick,
+        onSelectSeason = { holder.selectSeason(it) },
+        onSelectAudioTrack = { holder.selectAudioTrack(it) },
+        onSelectSubtitleTrack = { holder.selectSubtitleTrack(it) },
+        onSelectSource = { holder.selectSource(it) },
+        onToggleFavorite = { holder.toggleFavorite() },
+        onClearFavoriteError = { holder.clearFavoriteError() },
+        onBack = onBack,
+        contentPadding = contentPadding,
+        onCoverImageLoaded = if (dynamicThemeEnabled) onCoverImageLoaded else null,
+    )
 }
