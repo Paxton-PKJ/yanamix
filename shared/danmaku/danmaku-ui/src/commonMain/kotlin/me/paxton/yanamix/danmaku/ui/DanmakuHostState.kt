@@ -93,38 +93,72 @@ class DanmakuHostState {
     }
 
     /**
-     * 即时更新配置。影响几何布局的变更（字号、显示区域、弹幕速度、类型开关、字体、粗体）对「已显示」弹幕触发
-     * 重排；纯绘制项（透明度、颜色、描边、总开关）与偏移项无需重排，几何每帧实时读取当前 config。
+     * 即时更新配置。**任何**设置变更都立即作用于已显示弹幕，且不重排、不改变它们的轨道（不发生位置突跳）：
+     * - 纯绘制项（透明度、颜色、描边、繁简、总开关）与偏移项：drawPhase / 发射门限每帧实时读取 config，
+     *   天然即时、无布局影响。
+     * - 字体/粗体：清 baseWidthCache，下次实测按新字形；字形经上层 lambda 即时注入 DanmakuHost
+     *   （见 PlayerDanmakuEffect）。
+     * - 类型开关：立即移除已被禁用类型的已显示弹幕（即时生效），幸存弹幕保持原轨道。
+     * - 字号/显示区域：轨道数随之变化；重建分配器后**原地重订**已显示弹幕的当前轨道（不换轨），使后续新
+     *   发射弹幕既用新轨道数、又尊重已显示弹幕占用、不重叠；高轨越界（轨道数变少）的弹幕移除（绘制本会裁剪）。
      *
-     * 字体/粗体变更额外清空 baseWidthCache：字形宽度随字体/粗体变化，旧测量值不再适用。重排可能与
-     * DanmakuHost 注入新测量器（LaunchedEffect）存在一帧时序差，setWidthMeasurer 会再清一次并用新口径重排，
-     * 保证最终一致。
+     * 不再调用 relayoutVisible（从头重分配轨道 → 已显示弹幕垂直跳轨，即用户报的「切换时位置突然调整」）。
      */
     fun updateConfig(config: DanmakuConfig) {
         val old = this.config
         this.config = config
         val fontChanged = old.fontId != config.fontId || old.bold != config.bold
-        val layoutAffecting = old.fontScale != config.fontScale ||
-            old.displayAreaRatio != config.displayAreaRatio ||
-            old.allowTop != config.allowTop ||
-            old.allowBottom != config.allowBottom ||
-            old.allowRolling != config.allowRolling ||
-            fontChanged
         if (fontChanged) {
+            // 字形宽度随字体/粗体变化，旧 baseWidth 失效；trackHeight 取决于 fontScale（未变）→ 轨道数不变、不重排。
             baseWidthCache.clear()
         }
-        if (layoutAffecting) {
-            recomputeTrackMetrics()
-            relayoutVisible()
+        // 类型开关变更：立即移除已被禁用类型的已显示弹幕（即时生效），幸存弹幕保持原轨道（不重排、不跳位）。
+        val typeChanged = old.allowTop != config.allowTop ||
+            old.allowBottom != config.allowBottom ||
+            old.allowRolling != config.allowRolling
+        if (typeChanged) {
+            visibleDanmaku.removeAll { !isLocationAllowed(it.danmaku.location) }
         }
+        // 字号/显示区域变更会改变轨道数。重建分配器后原地重订已显示弹幕的当前轨道（不换轨），使后续新发射
+        // 弹幕的分配既用新轨道数、又尊重已显示弹幕占用、不重叠；已显示弹幕位置不变。
+        val trackCountChanged = old.fontScale != config.fontScale ||
+            old.displayAreaRatio != config.displayAreaRatio
+        if (trackCountChanged) {
+            recomputeTrackMetrics() // 计数变化时替换 trackAllocator（tail 清零）
+            rebookVisibleIntoAllocator()
+        }
+    }
+
+    /**
+     * 轨道数变化（字号/显示区域调整）后，把已显示弹幕**按其当前轨道**重新登记进新分配器，使后续新发射
+     * 弹幕的轨道分配尊重已显示弹幕的占用、不重叠；已显示弹幕的轨道与位置保持不变（区别于旧的
+     * relayoutVisible 从头重分配）。轨道数变少时，超出新轨道数的高轨弹幕在此移除（它们本就会因 y 越界
+     * 被绘制裁剪）。
+     */
+    private fun rebookVisibleIntoAllocator() {
+        if (visibleDanmaku.isEmpty()) return
+        val toRemove = ArrayList<ActiveDanmaku>()
+        for (active in visibleDanmaku) {
+            if (active.track >= trackAllocator.trackCount) {
+                toRemove += active
+                continue
+            }
+            trackAllocator.book(
+                active.danmaku.location,
+                active.track,
+                active.entryTimeMs,
+                blockingDurationMs(active.danmaku),
+            )
+        }
+        if (toRemove.isNotEmpty()) visibleDanmaku.removeAll(toRemove)
     }
 
     internal fun setWidthMeasurer(measurer: (String) -> Float) {
         widthMeasurer = measurer
-        // 新测量器口径（字体/粗体变更后重建闭包，或首次注入）可能与旧缓存不一致：清空强制按新口径重测，
-        // 并重排当前可见集合，使轨道/入场净空立即与新字形宽度对齐。
+        // 新测量器口径（字体/粗体变更后重建闭包，或首次注入）与旧缓存不一致：清空强制按新口径重测。
+        // 不 relayoutVisible：字形宽度变化不改变 trackHeight（取决于 fontScale）→ 轨道数不变 →
+        // 已显示弹幕轨道仍有效，重排反而令其垂直跳轨。宽度在下次 baseWidth 实测时自行更新即可。
         baseWidthCache.clear()
-        relayoutVisible()
     }
 
     fun tick(frameTimeNanos: Long) {
@@ -181,24 +215,6 @@ class DanmakuHostState {
         if (newTrackCount != trackAllocator.trackCount) {
             trackAllocator = TrackAllocator(newTrackCount)
         }
-    }
-
-    // 对当前可见集合按设定区域/字号/类型重新排布（item: 调整显示区域时已显示弹幕重排）。先按类型开关
-    // 过滤，再按入场时间重排到新轨道，放不下的丢弃。无网络成本、连续不闪。
-    private fun relayoutVisible() {
-        if (visibleDanmaku.isEmpty()) return
-        val survivors = visibleDanmaku
-            .filter { isLocationAllowed(it.danmaku.location) }
-            .sortedBy { it.entryTimeMs }
-        trackAllocator.reset()
-        val relaid = ArrayList<ActiveDanmaku>(survivors.size)
-        for (active in survivors) {
-            val blockingMs = blockingDurationMs(active.danmaku)
-            val track = trackAllocator.allocate(active.danmaku.location, active.entryTimeMs, blockingMs)
-            if (track >= 0) relaid += active.copy(track = track)
-        }
-        visibleDanmaku.clear()
-        visibleDanmaku.addAll(relaid)
     }
 
     private fun resetNextIndex(positionMs: Long) {

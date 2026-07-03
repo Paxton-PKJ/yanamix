@@ -14,7 +14,6 @@ import me.paxton.yanamix.danmaku.api.DanmakuConfig
 import me.paxton.yanamix.danmaku.api.DanmakuSearchQuery
 import me.paxton.yanamix.danmaku.ui.DanmakuHost
 import me.paxton.yanamix.danmaku.ui.rememberDanmakuHostState
-import me.paxton.yanamix.data.danmaku.DanmakuFontEntry
 import me.paxton.yanamix.data.danmaku.DanmakuFontStore
 import me.paxton.yanamix.data.danmaku.DanmakuSettingsRepository
 import me.paxton.yanamix.data.danmaku.DanmakuUseCase
@@ -61,12 +60,7 @@ internal fun rememberPlayerDanmakuController(
     panelState.updateConfig(config)
 
     val danmakuState = rememberDanmakuHostState(config)
-    // 选中字体 → 文件路径 → FontFamily。fontId 为 null 或字体已被删除时 familyPath 为 null，
-    // rememberFontFamilyFromFile 回退 null（平台默认字体），不阻断渲染。
-    val selectedFont = fonts.find { it.id == config.fontId }
-    val fontFamily = rememberFontFamilyFromFile(
-        selectedFont?.let { danmakuFontStore.fontFile(it.fileName).value },
-    )
+    // 字体/粗体解析放在 danmakuContent lambda 内（见 lambda 处注释），不在此外层作用域解析。
     var resolvedDanmaku by remember { mutableStateOf<List<Danmaku>>(emptyList()) }
     val coroutineScope = rememberCoroutineScope()
 
@@ -307,7 +301,25 @@ internal fun rememberPlayerDanmakuController(
     }
 
     val danmakuContent: (@Composable () -> Unit)? = if (config.enabled) {
-        { DanmakuHost(state = danmakuState, fontFamily = fontFamily, bold = config.bold) }
+        // 字体/粗体必须在 lambda 调用现场（即 VideoPlayerUi 组合该 lambda 的作用域）按即时
+        // danmakuState.config 解析，不能在外层 rememberPlayerDanmakuController 作用域解析后捕获：
+        // 外层作用域虽读 danmakuState.config 并会重组，但其返回值（PlayerDanmakuController）非快照状态，
+        // PlayerRoute 不直接读该 state，故外层重组不会传播到 PlayerRoute → danmakuContent lambda 引用不换 →
+        // DanmakuHost 永远收不到新 fontFamily/bold，字体/粗体不生效。其它配置（字号/透明度等）之所以即时，
+        // 是因为 DanmakuHost 内部直接读 state.config（drawPhase + composition），不走参数；唯字体/粗体因
+        // danmaku-ui 不依赖 data、无法在内部解析 fontId→文件，必须经参数注入，故受此传播断裂影响。
+        // 解析移入 lambda 后，读取发生在 lambda 的组合作用域：config 变更 → 该作用域重组 → 重新解析
+        // fontFamily/bold 并以新值调用 DanmakuHost，字体/粗体即时生效。DanmakuHost 渲染缓存的 fontKey
+        // 亦取自同一份 state.config，key 与测量值同源、同帧更新，无缓存污染。
+        {
+            val liveConfig = danmakuState.config
+            // fontId 为 null 或字体已被删除时路径为 null，rememberFontFamilyFromFile 回退 null（平台默认），不阻断渲染。
+            val selectedFont = fonts.find { it.id == liveConfig.fontId }
+            val fontFamily = rememberFontFamilyFromFile(
+                selectedFont?.let { danmakuFontStore.fontFile(it.fileName).value },
+            )
+            DanmakuHost(state = danmakuState, fontFamily = fontFamily, bold = liveConfig.bold)
+        }
     } else {
         null
     }

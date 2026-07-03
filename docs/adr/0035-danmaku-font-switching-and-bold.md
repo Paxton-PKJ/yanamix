@@ -77,7 +77,10 @@
 
 - **字体导入**：仅 D5 设置页（低频全局配置，与具体播放会话无关）。
 - **字体切换 + 粗体**：D5 与 D6 都有。D6 供播放时即时调节，D5 供非播放时配置；二者共用 `DanmakuConfig.fontId`/`bold`，任一入口修改即时持久化并反映到另一入口。
-- `DanmakuHost` 接收 `fontFamily: FontFamily?` + `bold: Boolean` 参数，透传到 `TextMeasurer` 与 `drawDanmaku`；测量器缓存 key 已编码 `fontFamily`/`bold`（见 ADR-0033 §12 缓存策略），字体/粗体变更触发 `LaunchedEffect` 重建测量器闭包使后续 `baseWidth` 重测用新字形；属布局变更，触发已显示弹幕重排（与字号/区域/类型开关同口径，即时生效）。
+- `DanmakuHost` 接收 `fontFamily: FontFamily?` + `bold: Boolean` 参数，透传到 `TextMeasurer` 与 `drawDanmaku`；测量器缓存 key 已编码 `fontFamily`/`bold`（见 ADR-0033 §12 缓存策略），字体/粗体变更触发 `LaunchedEffect` 重建测量器闭包使后续 `baseWidth` 重测用新字形。**不触发已显示弹幕重排**（见下方勘误：原「属布局变更触发重排」的口径已废）。
+- **勘误（2026-07-03，二次修正）**：本节「即时生效」经两轮修复，根因与口径校正如下：
+  1. **字体/粗体不对已显示弹幕生效**：根因是**重组不传播**——`rememberPlayerDanmakuController` 是可重启作用域，其返回值（`PlayerDanmakuController`，含 `danmakuContent` lambda）非快照状态，`PlayerRoute` 不直接读 `danmakuState.config`，故外层重组不会传播到 `PlayerRoute` → `VideoPlayerUi` 一直调用旧 lambda → `DanmakuHost` 收不到新 `fontFamily`/`bold`。其它配置之所以即时，是因 `DanmakuHost` 内部直接读 `state.config`；唯字体/粗体因 `danmaku-ui` 不依赖 `data` 须经参数注入才受此断裂影响。修复：把 `fontId→FontFamily`/`bold` 派生**移入 `danmakuContent` lambda 内**，使读取发生在 lambda 的组合作用域，config 变更时该作用域重组并以新值调用 `DanmakuHost`。（首版误判为「Flow 滞后导致 `layoutCache` 污染」、把派生源改成 `liveConfig` 仍在外层作用域，无效。）
+  2. **切换时位置突跳 + 通用要求**：用户要求**任何**设置变更对已显示弹幕即时生效且**不影响已有布局**。原 `updateConfig`/`setWidthMeasurer` 的 `relayoutVisible` 从头重分配轨道 → 已显示弹幕垂直跳轨。修复：`updateConfig` 按「即时生效 + 不动轨道」重写——字体/粗体只清 `baseWidthCache`；类型开关 `removeAll` 禁用类型但幸存弹幕保持原轨道；字号/显示区域重建分配器后 `rebookVisibleIntoAllocator` 把已显示弹幕**按原轨道**重登记（`TrackAllocator.book`）使新发射弹幕不重叠、位置不变。`relayoutVisible` 删除。详见 `docs/fix-reports/danmaku-font-bold-immediate-effect.md`。
 
 ## 备选方案（`/grilling` 已排除）
 
