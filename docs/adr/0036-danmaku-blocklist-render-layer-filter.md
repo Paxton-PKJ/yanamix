@@ -68,6 +68,12 @@
   正则非法，通过才启用「添加」）。
 - 增删改均写回 `DanmakuSettingsRepository.setBlocklist`——与 D5 设置页**共享同一持久化源**，
   `observeBlocklist` 驱动两处 UI 与渲染层谓词同步。
+- **§4 修订（v1，2026-07-03，UI 改版，见 `danmaku-blocklist-overlay-panel-ui.md`）**：D6 屏蔽词卡从「卡内列表 +
+  独立添加弹窗」改为「卡内入口行 + 管理弹窗」。卡片只承载一行 `BlocklistSummaryRow`——显示 `N 条规则 · M 条生效`
+  （空态「未设置屏蔽词」）+ 编辑图标按钮；点按钮弹 `BlocklistManageDialog`（复刻 `ManualSelectionDialog` 外壳的
+  overlay `Popup`），内含限高滚动列表（启停/删除）+ 底部内联添加表单（输入框 + 正则开关 + 即时校验 + 添加按钮，
+  添加后清空不关面板）。删除低危不二次确认。打开弹窗时同口径收起设置卡片组。决策（渲染层过滤职责 / 注入路径 / D5-D6
+  共享持久化）不变，仅 D6 入口 UI 形态变更。`GROUP_CARD_COUNT` 维持 8。
 
 ## 影响
 

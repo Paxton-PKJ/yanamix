@@ -32,6 +32,7 @@ import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.SearchOff
@@ -109,12 +110,14 @@ internal fun DanmakuControlPanel(
     modifier: Modifier = Modifier,
 ) {
     var showManualDialog by remember { mutableStateOf(false) }
+    var showBlocklistDialog by remember { mutableStateOf(false) }
 
-    // 打开手动选集弹窗时收起弹幕设置面板：把面板展开目标强制翻转为 false，让各分组卡片播放
-    // 「向右滑出」的收起动画（复用 StaggeredPanelItem 的错峰弹性）。弹窗关闭后恢复真实展开目标，
-    // 卡片再滑回来。注意：宿主 Popup 仍保持挂载（弹幕菜单按钮仍是展开态），故弹窗作为兄弟节点不被卸载。
+    // 打开中央弹窗（手动选集 / 屏蔽词管理）时收起弹幕设置面板：把面板展开目标强制翻转为 false，
+    // 让各分组卡片播放「向右滑出」的收起动画（复用 StaggeredPanelItem 的错峰弹性）。弹窗关闭后恢复
+    // 真实展开目标，卡片再滑回来。注意：宿主 Popup 仍保持挂载（弹幕菜单按钮仍是展开态），故弹窗作为
+    // 兄弟节点不被卸载。两弹窗互斥（任一打开即收起卡片 → 另一入口随卡片滑出不可见，不会并发）。
     val panelExpandTarget = LocalPanelExpandTarget.current
-    val cardsExpandTarget = panelExpandTarget && !showManualDialog
+    val cardsExpandTarget = panelExpandTarget && !showManualDialog && !showBlocklistDialog
 
     // 不在此处加 verticalScroll：本面板渲染在 PlayerOverlayDropdownMenu 的 Popup 内，该 Popup 的
     // Column 已带 verticalScroll。双层 verticalScroll 嵌套会让内层在无限高度约束下测量而崩溃。
@@ -267,13 +270,12 @@ internal fun DanmakuControlPanel(
             )
         }
 
-        // 屏蔽词（item 6）：新增/启停/删除关键词或正则，命中弹幕在渲染层即时过滤。与设置页 D5 共享持久化源。
+        // 屏蔽词（item 6）：卡片内只放一行入口——显示规则数/生效数 + 编辑按钮打开管理弹窗，
+        // 列表查看/删除与添加均收纳进弹窗。与设置页 D5 共享持久化源，命中弹幕在渲染层即时过滤。
         GroupCard(index = 6, title = localizedAppText(simplifiedChinese = "屏蔽词", english = "Blocklist")) {
-            BlocklistSection(
+            BlocklistSummaryRow(
                 blocklist = blocklist,
-                onAddBlocklistEntry = onAddBlocklistEntry,
-                onRemoveBlocklistEntry = onRemoveBlocklistEntry,
-                onToggleBlocklistEntry = onToggleBlocklistEntry,
+                onOpenManage = { showBlocklistDialog = true },
             )
         }
 
@@ -296,6 +298,17 @@ internal fun DanmakuControlPanel(
         onManualSelect = onManualSelect,
         onLoadCounts = onLoadCounts,
         onDismiss = { showManualDialog = false },
+    )
+
+    // 屏蔽词管理弹窗：与手动选集弹窗同为面板兄弟节点（不在收起动画 Column 内），从播放器中央弹出、
+    // 半透明、带进出动画。列表查看/启停/删除 + 底部内联添加（输入框+正则开关+校验+添加按钮）。
+    BlocklistManageDialog(
+        visible = showBlocklistDialog,
+        blocklist = blocklist,
+        onAddBlocklistEntry = onAddBlocklistEntry,
+        onRemoveBlocklistEntry = onRemoveBlocklistEntry,
+        onToggleBlocklistEntry = onToggleBlocklistEntry,
+        onDismiss = { showBlocklistDialog = false },
     )
 }
 
@@ -1031,52 +1044,41 @@ private fun ManualSelectionEmptyState(loading: Boolean) {
 }
 
 /**
- * 屏蔽词分组内容：已有屏蔽词列表（可启停/删除）+ 「添加」按钮触发 overlay 内添加弹窗。
- * 与 D5 设置页的屏蔽词管理共享同一持久化源；增删改经回调写回 → observeBlocklist 驱动即时生效。
+ * 屏蔽词入口行：左文案显示规则总数与生效数（空态显示「未设置屏蔽词」），右编辑图标按钮打开管理弹窗。
+ * 卡片本身只承载这一行（列表/添加收纳进弹窗），保持屏蔽词卡轻量、不占纵向高度。
  */
 @Composable
-private fun BlocklistSection(
+private fun BlocklistSummaryRow(
     blocklist: List<BlocklistEntry>,
-    onAddBlocklistEntry: (String, Boolean) -> Unit,
-    onRemoveBlocklistEntry: (BlocklistEntry) -> Unit,
-    onToggleBlocklistEntry: (BlocklistEntry, Boolean) -> Unit,
+    onOpenManage: () -> Unit,
 ) {
-    var showAddDialog by remember { mutableStateOf(false) }
-
-    if (blocklist.isEmpty()) {
-        Text(
-            text = localizedAppText(
-                simplifiedChinese = "暂无屏蔽词，命中的弹幕会被隐藏",
-                english = "No blocklist entries yet; matching danmaku will be hidden",
-            ),
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-    } else {
-        blocklist.forEach { entry ->
-            BlocklistRow(
-                entry = entry,
-                onToggle = { enabled -> onToggleBlocklistEntry(entry, enabled) },
-                onRemove = { onRemoveBlocklistEntry(entry) },
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        val summary = if (blocklist.isEmpty()) {
+            localizedAppText(simplifiedChinese = "未设置屏蔽词", english = "No blocklist rules")
+        } else {
+            val total = blocklist.size
+            val active = blocklist.count { it.enabled }
+            localizedAppText(
+                simplifiedChinese = "$total 条规则 · $active 条生效",
+                english = "$total rules · $active active",
             )
         }
+        Text(
+            text = summary,
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.weight(1f),
+        )
+        YanamixIconButton(
+            onClick = onOpenManage,
+            contentDescription = localizedAppText(simplifiedChinese = "管理屏蔽词", english = "Manage blocklist"),
+            icon = { Icon(imageVector = Icons.Filled.Edit, contentDescription = null) },
+        )
     }
-
-    YanamixTonalButton(
-        text = localizedAppText(simplifiedChinese = "添加屏蔽词", english = "Add blocklist entry"),
-        onClick = { showAddDialog = true },
-        modifier = Modifier.fillMaxWidth(),
-    )
-
-    AddBlocklistDialog(
-        visible = showAddDialog,
-        existingPatterns = blocklist.map { it.pattern },
-        onConfirm = { pattern, isRegex ->
-            onAddBlocklistEntry(pattern, isRegex)
-            showAddDialog = false
-        },
-        onDismiss = { showAddDialog = false },
-    )
 }
 
 /** 单条屏蔽词行：模式文本 + 关键词/正则副标题 + 启停开关 + 删除按钮。 */
@@ -1120,16 +1122,20 @@ private fun BlocklistRow(
 }
 
 /**
- * 添加屏蔽词弹窗：overlay 内 Popup（与手动选集弹窗同口径，不用平台 Dialog 逃逸 overlay airspace）。
- * 关键词/正则输入 + 正则开关 + 校验（空、重复、正则非法）。校验通过才启用「添加」。
+ * 屏蔽词管理弹窗：overlay 内 Popup（与手动选集弹窗同口径，不用平台 Dialog 逃逸 overlay airspace）。
+ * 上半部列表（限高滚动，每项可启停/删除），下半部内联添加表单（输入框 + 正则开关 + 即时校验 + 添加按钮）。
+ * 增删改经回调写回 → observeBlocklist 驱动列表即时刷新。删除低危可逆，不二次确认。添加成功后清空输入、不关面板。
  */
 @Composable
-private fun AddBlocklistDialog(
+private fun BlocklistManageDialog(
     visible: Boolean,
-    existingPatterns: List<String>,
-    onConfirm: (String, Boolean) -> Unit,
+    blocklist: List<BlocklistEntry>,
+    onAddBlocklistEntry: (String, Boolean) -> Unit,
+    onRemoveBlocklistEntry: (BlocklistEntry) -> Unit,
+    onToggleBlocklistEntry: (BlocklistEntry, Boolean) -> Unit,
     onDismiss: () -> Unit,
 ) {
+    // 保活：visible 变 false 后先播退场动画再卸载 Popup。
     val transitionState = remember { MutableTransitionState(false) }
     transitionState.targetState = visible
     if (!transitionState.targetState && !transitionState.currentState) return
@@ -1137,13 +1143,14 @@ private fun AddBlocklistDialog(
     val viewportSize = LocalOverlayViewportSize.current
     val positionProvider = remember(viewportSize) { CenterInViewportPositionProvider(viewportSize) }
 
+    // 添加表单输入态：key on visible——每次打开重置为空，避免上次残留。
     var pattern by remember(visible) { mutableStateOf("") }
     var isRegex by remember(visible) { mutableStateOf(false) }
 
     val trimmed = pattern.trim()
     // 正则非法：runCatching 捕获编译异常。只在标记为正则且非空时校验，避免关键词模式误报。
     val regexInvalid = isRegex && trimmed.isNotEmpty() && runCatching { Regex(trimmed) }.isFailure
-    val duplicate = trimmed.isNotEmpty() && existingPatterns.any { it == trimmed }
+    val duplicate = trimmed.isNotEmpty() && blocklist.any { it.pattern == trimmed }
     val confirmEnabled = trimmed.isNotEmpty() && !regexInvalid && !duplicate
 
     Popup(
@@ -1167,7 +1174,7 @@ private fun AddBlocklistDialog(
         ) {
             Surface(
                 modifier = Modifier
-                    .widthIn(min = 320.dp, max = 460.dp)
+                    .widthIn(min = 320.dp, max = 420.dp)
                     .padding(24.dp),
                 shape = MaterialTheme.shapes.extraLarge,
                 color = MaterialTheme.colorScheme.surface.copy(alpha = DIALOG_SURFACE_ALPHA),
@@ -1178,13 +1185,14 @@ private fun AddBlocklistDialog(
                     modifier = Modifier.padding(20.dp),
                     verticalArrangement = Arrangement.spacedBy(14.dp),
                 ) {
+                    // 头部：标题 + 关闭图标按钮。
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         Text(
-                            text = localizedAppText(simplifiedChinese = "添加屏蔽词", english = "Add blocklist entry"),
+                            text = localizedAppText(simplifiedChinese = "屏蔽词管理", english = "Blocklist management"),
                             style = MaterialTheme.typography.titleLarge,
                             modifier = Modifier.weight(1f),
                         )
@@ -1194,6 +1202,36 @@ private fun AddBlocklistDialog(
                             icon = { Icon(imageVector = Icons.Filled.Close, contentDescription = null) },
                         )
                     }
+
+                    // 列表区：限高滚动，条目多时不撑爆面板。空态给一句引导。
+                    if (blocklist.isEmpty()) {
+                        Text(
+                            text = localizedAppText(
+                                simplifiedChinese = "暂无屏蔽词，在下方添加",
+                                english = "No blocklist rules yet; add one below",
+                            ),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
+                        )
+                    } else {
+                        LazyColumn(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(max = 300.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            items(blocklist, key = { it.pattern }) { entry ->
+                                BlocklistRow(
+                                    entry = entry,
+                                    onToggle = { enabled -> onToggleBlocklistEntry(entry, enabled) },
+                                    onRemove = { onRemoveBlocklistEntry(entry) },
+                                )
+                            }
+                        }
+                    }
+
+                    // 底部内联添加表单：输入框 + 正则开关 + 校验提示 + 添加按钮。不弹第二层 Popup。
                     YanamixTextField(
                         value = pattern,
                         onValueChange = { pattern = it },
@@ -1219,22 +1257,17 @@ private fun AddBlocklistDialog(
                             color = MaterialTheme.colorScheme.error,
                         )
                     }
-                    Row(
+                    YanamixButton(
+                        text = localizedAppText(simplifiedChinese = "添加", english = "Add"),
+                        onClick = {
+                            onAddBlocklistEntry(trimmed, isRegex)
+                            // 添加成功后清空输入（方便连续添加多条），不关闭面板（仍停留在列表可看新条目）。
+                            pattern = ""
+                            isRegex = false
+                        },
+                        enabled = confirmEnabled,
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        YanamixTonalButton(
-                            text = localizedAppText(simplifiedChinese = "取消", english = "Cancel"),
-                            onClick = onDismiss,
-                            modifier = Modifier.weight(1f),
-                        )
-                        YanamixButton(
-                            text = localizedAppText(simplifiedChinese = "添加", english = "Add"),
-                            onClick = { onConfirm(trimmed, isRegex) },
-                            enabled = confirmEnabled,
-                            modifier = Modifier.weight(1f),
-                        )
-                    }
+                    )
                 }
             }
         }
