@@ -42,9 +42,17 @@ class DanmakuHostState {
     private var needsAnchorReset = true
 
     private var trackAllocator = TrackAllocator(DEFAULT_TRACK_COUNT)
+    // 设计坐标系下的 host 尺寸（已除以 density，单位 = 设计 dp）。状态机全部几何公式跑在设计坐标系，
+    // onDraw 用 scale(s) 把设计坐标映射回物理 px（s = hostHeightDp / 1080；见 DanmakuHost）。
+    // 这样：给定显示器 density 恒定 → 设计高 = hostHeightDp 恒定 → 纯尺寸 resize（同比例）轨道数不变、
+    // 不重排、不 rebook、缓存不失效，只有 s 平滑变化。
     internal var hostWidth = 0f
         private set
     private var hostHeight = 0f
+    // 当前显示器 density。几何里的设计常量（字号已是 .sp 自带 density；track/gap/stroke 非 sp）需 ×density
+    // 才与 .sp 字号在同一物理口径，避免 HiDPI 上 trackHeight < 字高导致轨道重叠。
+    internal var density = 1f
+        private set
 
     // 实测文本宽度（BASE_FONT_SIZE 下，不含 fontScale）。由 DanmakuHost 注入；按文本缓存。
     private var widthMeasurer: ((String) -> Float)? = null
@@ -177,19 +185,30 @@ class DanmakuHostState {
         expireOldDanmaku()
     }
 
-    internal fun setHostSize(width: Float, height: Float) {
-        if (hostWidth == width && hostHeight == height) return
+    internal fun setHostSize(width: Float, height: Float, density: Float) {
+        // width/height 来自 onDraw 的设计 dp（= 物理 px / density，由 DanmakuHost 算好后传入）。
+        // density 同步更新：HiDPI 切换（很少见，但窗口跨屏拖动时可能）会改 density → trackHeight 口径变 →
+        // 需重算轨道数。纯尺寸 resize（density 不变）→ hostWidth/height 变但设计高（= 实际传入已是设计 dp，
+        // 同比例缩放下设计高不变）轨道数不变，recomputeTrackMetrics 内部 eq 判断会跳过替换分配器，不重排。
+        val sizeChanged = hostWidth != width || hostHeight != height
+        val densityChanged = this.density != density
         hostWidth = width
         hostHeight = height
-        recomputeTrackMetrics()
+        this.density = density
+        if (sizeChanged || densityChanged) {
+            recomputeTrackMetrics()
+        }
     }
 
-    // 当前有效像素速度（px/s）：与屏宽成比例（分辨率无关的观感）× 用户弹幕速度。播放倍速通过
-    // estimatedPositionMs 推进体现，不并入此处，避免重复加速。
+    // 当前有效像素速度（设计 dp/s）：与设计屏宽成比例（分辨率无关的观感）× 用户弹幕速度。播放倍速通过
+    // estimatedPositionMs 推进体现，不并入此处，避免重复加速。注意此处是「设计 dp/s」——onDraw 用 scale(s)
+    // 随窗口整体缩放，故滚动速度与字号同比例缩放、过屏时间仍 ~BASE_ROLLING_TRAVERSE_MS 基准（分辨率/DPI 无关）。
     internal fun rollingPxPerSec(): Float =
         (hostWidth / (BASE_ROLLING_TRAVERSE_MS / 1000f)) * config.speed.coerceAtLeast(0.1f)
 
-    internal fun trackHeightPx(): Float = BASE_FONT_SIZE * config.fontScale + TRACK_GAP
+    // 轨道高度（设计 dp）：字号已是 .sp（自带 ×density），gap 是裸常量故需 ×density 才与字高同口径。
+    // 全式 ×density 修复 HiDPI 上 trackHeight < 字高的潜在轨道重叠；density=1 时与历史完全一致。
+    internal fun trackHeightPx(): Float = (BASE_FONT_SIZE * config.fontScale + TRACK_GAP) * density
 
     internal fun displayHeightPx(): Float = hostHeight * config.displayAreaRatio
 
@@ -285,11 +304,11 @@ class DanmakuHostState {
     }
 
     // 轨道在「下一条入场」前的占用时长：滚动弹幕＝前一条尾部清空右边界所需时间（入场净空）+ 间隙；
-    // 固定弹幕＝停留时长。同速下入场净空满足即全程不重叠。
+    // 固定弹幕＝停留时长。同速下入场净空满足即全程不重叠。TRACK_HORIZONTAL_GAP ×density 与字宽同口径。
     private fun blockingDurationMs(danmaku: Danmaku): Long = when (danmaku.location) {
         DanmakuLocation.ROLLING -> {
             val pxPerSec = rollingPxPerSec().coerceAtLeast(1f)
-            val clearMs = (measuredWidth(danmaku) + TRACK_HORIZONTAL_GAP) / pxPerSec * 1000f
+            val clearMs = (measuredWidth(danmaku) + TRACK_HORIZONTAL_GAP * density) / pxPerSec * 1000f
             clearMs.toLong()
         }
         DanmakuLocation.TOP, DanmakuLocation.BOTTOM -> fixedDwellMs()

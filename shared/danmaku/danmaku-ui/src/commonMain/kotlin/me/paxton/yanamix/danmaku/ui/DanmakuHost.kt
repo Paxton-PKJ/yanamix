@@ -12,6 +12,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Fill
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextMeasurer
 import androidx.compose.ui.text.TextStyle
@@ -21,6 +22,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.platform.LocalDensity
 import me.paxton.yanamix.danmaku.api.Danmaku
 import me.paxton.yanamix.danmaku.api.DanmakuLocation
 import me.paxton.yanamix.danmaku.api.DanmakuSpan
@@ -38,6 +40,7 @@ fun DanmakuHost(
     if (!state.config.enabled) return
 
     val textMeasurer = rememberTextMeasurer()
+    val density = LocalDensity.current
     // 渲染缓存随播放会话存活（remember），跨帧复用 displayText 与 TextLayoutResult，避免每帧每条弹幕重算
     // （弹幕多时的掉帧主因，见 ADR-0033 §12）。key 已编码 fontSize/convert/font，故调字号/繁简/字体不需清缓存
     // （旧值仍复用），仅靠容量上限兜底内存。
@@ -45,6 +48,9 @@ fun DanmakuHost(
 
     // 注入「按 BASE_FONT_SIZE 实测、不换行、带选中字体与粗体」的宽度测量器，供状态机推导几何与过期边界。
     // key 含 fontFamily/bold：字体或粗体变更时重建测量器闭包，使后续 baseWidth 重测用新字形。
+    // measureSingleLine 用 BASE_FONT_SIZE.sp 测，.sp 自带 ×density → 返回物理 px 宽度；状态机的预缩放坐标系 P
+    // 的一个单位 = 缩放前 1 物理 px（scale(s) 才映射到最终物理），故 measuredWidth 直接用物理 px 宽即与 P 空间
+    // 的 hostWidth(=size.width/s) 同口径，不再 ÷density。
     LaunchedEffect(textMeasurer, fontFamily, bold) {
         state.setWidthMeasurer { text ->
             measureSingleLine(textMeasurer, text, DanmakuHostState.BASE_FONT_SIZE, fontFamily, bold).size.width.toFloat()
@@ -62,8 +68,25 @@ fun DanmakuHost(
     Canvas(
         modifier = modifier.fillMaxSize(),
         onDraw = {
-            state.setHostSize(size.width, size.height)
-            drawDanmaku(state, textMeasurer, renderCache, fontFamily, bold)
+            // 弹幕随窗口尺寸等比缩放（不调字号）。坐标系推演：
+            // - scale(s) 把「预缩放空间 P」的坐标 c 映射到物理像素 c×s。要让 P 空间填满画布，P 的范围必须是
+            //   [0, size.width/s] × [0, size.height/s]，故 hostWidth/Height(P) = size.{w,h}/s（**不是** /density）。
+            // - s = hostHeightDp / 1080，hostHeightDp = size.height/density。代入得 hostHeight(P)=size.height/s
+            //   =1080×density —— 与窗口大小无关的常量！纯尺寸 resize 下 P 空间高恒定 → 轨道数不变 → 不重排、
+            //   不 rebook、缓存不失效，只有 s 平滑变。hostWidth(P)=1080×density×宽高比，只随窗口比例变。
+            // - 字号：drawText 用 designFontSize.sp（=BASE×fontScale，自带 ×density），在 scale(s) 内再 ×s →
+            //   最终物理字号 = BASE×fontScale×density×s。1080dp 窗口 s=1、density=1 时与历史完全一致（零回归）。
+            //   fontScale（字号滑块）原封不动叠乘（正合「不调整字号」）。
+            // - measuredWidth 用测量器返回的物理 px 宽（.sp 自带 density），恰为 P 空间宽（P×s=物理，文本物理宽
+            //   =w_phys×s，故 P 宽=w_phys），与 hostWidth(P) 同口径 → 滚动弹幕入场 x=hostWidth 恰在右边缘。
+            val densityValue = density.density
+            val hostHeightDp = size.height / densityValue
+            val s = if (hostHeightDp > 0f) hostHeightDp / DESIGN_HEIGHT_DP else 0f
+            if (s <= 0f) return@Canvas
+            state.setHostSize(size.width / s, size.height / s, densityValue)
+            scale(s, s, Offset.Zero) {
+                drawDanmaku(state, textMeasurer, renderCache, fontFamily, bold, densityValue)
+            }
         },
     )
 }
@@ -127,12 +150,19 @@ private fun DrawScope.drawDanmaku(
     cache: DanmakuRenderCache,
     fontFamily: FontFamily?,
     bold: Boolean,
+    density: Float,
 ) {
     val config = state.config
     val currentMs = state.estimatedPositionMs
-    val hostWidth = size.width
+    // hostWidth/designHeight 来自状态机的设计坐标系（设计 dp），displayHeightPx 亦为设计 dp。
+    val hostWidth = state.hostWidth
     val displayHeight = state.displayHeightPx()
-    val scaledFontSize = DanmakuHostState.BASE_FONT_SIZE * config.fontScale
+    // 文本在 P 空间的高度（用于 y 裁剪）= BASE×fontScale×density：drawText 用 .sp 测得物理高
+    // BASE×fontScale×density，在 scale(s) 内该物理高即其 P 空间占位，故与 trackHeight/displayHeight
+    // 同为 P 空间「×density」口径。漏 ×density 会低估文本高、y 裁剪偏松（HiDPI 下略微放行越界行）。
+    val textHeightP = DanmakuHostState.BASE_FONT_SIZE * config.fontScale * density
+    // 传给 layout 缓存的字号仍是设计 .sp 值（BASE×fontScale），drawText 自带 ×density、不在此处预乘。
+    val designFontSize = DanmakuHostState.BASE_FONT_SIZE * config.fontScale
     val trackHeight = state.trackHeightPx()
     val pxPerSec = state.rollingPxPerSec()
 
@@ -164,7 +194,7 @@ private fun DrawScope.drawDanmaku(
 
         // 横向裁剪只跳过完全离屏的；不再因偏小估算提前裁掉尾巴。
         if (x > hostWidth || x + measuredWidth < 0f) continue
-        if (y < 0f || y + scaledFontSize > displayHeight) continue
+        if (y < 0f || y + textHeightP > displayHeight) continue
 
         val textColor = if (config.enableColor) {
             Color(danmaku.color or 0xFF000000.toInt())
@@ -175,22 +205,22 @@ private fun DrawScope.drawDanmaku(
         val layout = cache.layout(
             textMeasurer,
             cache.displayText(danmaku, config.convertToSimplified),
-            scaledFontSize,
+            designFontSize,
             fontFamily,
             bold,
             // fontKey 编码 fontId + bold：粗体（含合成伪粗）改变字形宽度，必须与非常粗体区分缓存条目，
-            // 否则切换粗体时会复用旧 layout、宽度不一致。
+            // 否则切换粗体时会复用旧 layout、宽度不一致。key 不含 scale → 纯 resize 不重测（jank 零）。
             fontKey = (config.fontId ?: DEFAULT_FONT_KEY) + if (config.bold) "|b" else "",
         )
         val topLeft = Offset(x, y)
 
-        // 先描边后填充：strokeWidth>0 时用黑色 stroke 包边（描边粗细可调），再绘彩色填充文本。
+        // 描边 ×density 走设计→物理与字高同口径，后被 scale(s) 随窗口缩放：跨 DPI 与跨窗口描边/字号比例恒定。
         if (config.strokeWidth > 0f) {
             drawText(
                 textLayoutResult = layout,
                 color = Color.Black.copy(alpha = config.opacity),
                 topLeft = topLeft,
-                drawStyle = Stroke(width = config.strokeWidth),
+                drawStyle = Stroke(width = config.strokeWidth * density),
             )
         }
         drawText(
@@ -227,6 +257,10 @@ private fun measureSingleLine(
 
 // 渲染缓存 fontKey 在 fontId 为 null（平台默认）时的占位，使默认字体的缓存条目与导入字体区分。
 private const val DEFAULT_FONT_KEY = "default"
+
+// 设计参考高度（dp）：scale = hostHeightDp / 此值。1080dp 窗口 → s=1 → density=1 时与历史完全一致；
+// 窗口更小弹幕按比例更小、更大更大。状态机几何跑在此设计高度坐标系，onDraw 用 scale 映射回物理 px。
+private const val DESIGN_HEIGHT_DP = 1080f
 
 internal fun Danmaku.displayText(convertToSimplified: Boolean = false): String {
     val raw = richContent.takeIf { it.isNotEmpty() }
