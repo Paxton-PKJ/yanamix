@@ -41,6 +41,10 @@ fun DanmakuHost(
 
     val textMeasurer = rememberTextMeasurer()
     val density = LocalDensity.current
+
+    // 屏蔽词谓词由上层（feature/player）经 LaunchedEffect(blocklist) → state.setBlockPredicate(...) 直接注入到
+    // state（不走本 composable 参数）：setBlockPredicate 是普通函数、非 composable，可在 LaunchedEffect 内调用；
+    // 且 blocklist 是 collectAsState，在父组合作用域直接读取订阅更可靠（见 ADR-0036 §2 修订）。
     // 渲染缓存随播放会话存活（remember），跨帧复用 displayText 与 TextLayoutResult，避免每帧每条弹幕重算
     // （弹幕多时的掉帧主因，见 ADR-0033 §12）。key 已编码 fontSize/convert/font，故调字号/繁简/字体不需清缓存
     // （旧值仍复用），仅靠容量上限兜底内存。

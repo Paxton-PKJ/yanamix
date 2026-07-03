@@ -58,6 +58,12 @@ class DanmakuHostState {
     private var widthMeasurer: ((String) -> Float)? = null
     private val baseWidthCache = HashMap<String, Float>()
 
+    // 屏蔽词过滤谓词：命中（返回 true）的弹幕不发射、不渲染。由上层（feature/player）把 blocklist 编译成谓词
+    // 注入（danmaku-ui 不依赖 data/BlocklistEntry，同 fontFamily 的注入范式）。默认恒 false（不屏蔽任何弹幕）。
+    // 过滤下移到渲染层（原在 UseCase.applyFilters）→ allDanmaku 是「未经屏蔽词过滤」的全量，故删词时后续该词
+    // 弹幕能重新发射（恢复）；新增词时对已显示集合即时 removeAll。见 setBlockPredicate。
+    private var blockPredicate: (Danmaku) -> Boolean = { false }
+
     fun setAnchor(positionMs: Long, wallNanos: Long, speed: Float) {
         this.anchorPositionMs = positionMs
         this.anchorWallNanos = wallNanos
@@ -169,6 +175,22 @@ class DanmakuHostState {
         baseWidthCache.clear()
     }
 
+    /**
+     * 注入屏蔽词过滤谓词（true = 该弹幕被屏蔽，不渲染）。由上层（feature/player）把 blocklist 编译成谓词
+     * 后注入（danmaku-ui 不依赖 data 层的 BlocklistEntry，同 fontFamily 注入范式）。
+     *
+     * 即时生效（AGENTS「设置对已显示弹幕即时生效、不重排」）：注入新谓词后立即对**已显示**集合 removeAll
+     * 命中项——新增屏蔽词时屏上命中弹幕立即消失。删除屏蔽词只影响**后续发射**（emit 门限用单调游标 nextIndex，
+     * 已越过的不回补，与滚动弹幕「错过即错过」的时间轴语义一致）；已显示的幸存弹幕保持原轨道，不重排、不跳位。
+     * 无屏蔽词时上层注入恒 false 谓词（不过滤）。谓词恒定引用时应由调用方 remember，避免每帧重设。
+     */
+    fun setBlockPredicate(predicate: (Danmaku) -> Boolean) {
+        blockPredicate = predicate
+        if (visibleDanmaku.isNotEmpty()) {
+            visibleDanmaku.removeAll { predicate(it.danmaku) }
+        }
+    }
+
     fun tick(frameTimeNanos: Long) {
         if (paused) return
 
@@ -259,6 +281,13 @@ class DanmakuHostState {
                 continue
             }
             if (!isLocationAllowed(d.location)) {
+                nextIndex++
+                continue
+            }
+            // 屏蔽词：命中当前 blockPredicate 的弹幕不发射（放 allocate 之前，避免占用轨道净空影响后续排布）。
+            // 谓词由上层按当前 blocklist 编译注入（ADR-0036），删词恢复靠后续该词弹幕进入发射窗口时不再命中；
+            // 已越过 nextIndex 的不回补（与滚动弹幕「错过即错过」的时间轴语义一致，无追溯重排）。
+            if (blockPredicate(d)) {
                 nextIndex++
                 continue
             }

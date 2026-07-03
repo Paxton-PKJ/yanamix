@@ -160,7 +160,10 @@ class DanmakuUseCaseTest {
     }
 
     @Test
-    fun resolve_filtersBlockedKeywords() = runTest {
+    fun resolve_doesNotFilterBlockedKeywords_blocklistIsRenderLayerConcern() = runTest {
+        // 屏蔽词过滤已下移到渲染层（DanmakuHostState 按注入谓词即时跳过），使 overlay 面板增删屏蔽词
+        // 能即时作用于已显示弹幕、删词可恢复（原始弹幕仍在渲染层）。故 resolve 不再在拉取时扣除 blocklist，
+        // 全量返回；applyFilters 只保留类型开关与合并。此测试锁定该新契约（防回归到「拉取时过滤」）。
         val provider = FakeDanmakuProvider(id = "dandanplay")
         provider.givenSearchResults("Test Anime", listOf(strongMatch("ep-100", providerId = "dandanplay")))
         provider.givenFetchResults("ep-100", listOf(
@@ -173,8 +176,9 @@ class DanmakuUseCaseTest {
         val result = useCase.resolve(DanmakuSearchQuery(title = "Test Anime", episode = 1))
 
         assertIs<DomainResult.Success<DanmakuResolveOutcome>>(result)
-        assertEquals(2, result.value.danmaku.size)
-        assertTrue(result.value.danmaku.none { it.text.contains("badword") })
+        // 全量返回：屏蔽词命中项不在此层被扣除。
+        assertEquals(3, result.value.danmaku.size)
+        assertTrue(result.value.danmaku.any { it.text.contains("badword") })
     }
 
     @Test

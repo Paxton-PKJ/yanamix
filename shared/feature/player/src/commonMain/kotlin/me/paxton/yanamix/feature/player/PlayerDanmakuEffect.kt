@@ -14,6 +14,7 @@ import me.paxton.yanamix.danmaku.api.DanmakuConfig
 import me.paxton.yanamix.danmaku.api.DanmakuSearchQuery
 import me.paxton.yanamix.danmaku.ui.DanmakuHost
 import me.paxton.yanamix.danmaku.ui.rememberDanmakuHostState
+import me.paxton.yanamix.data.danmaku.BlocklistEntry
 import me.paxton.yanamix.data.danmaku.DanmakuFontStore
 import me.paxton.yanamix.data.danmaku.DanmakuSettingsRepository
 import me.paxton.yanamix.data.danmaku.DanmakuUseCase
@@ -55,6 +56,8 @@ internal fun rememberPlayerDanmakuController(
     val config by settingsRepository.observeConfig().collectAsState(initial = DanmakuConfig())
     // 已导入字体列表：供面板字体选择器列出，并把 config.fontId 解析到磁盘文件路径加载为 FontFamily。
     val fonts by settingsRepository.observeFonts().collectAsState(initial = emptyList())
+    // 屏蔽词列表：在渲染层以谓词形式即时过滤（不重拉网络、不重排轨道），D5 设置页与 D6 overlay 面板共享同一持久化源。
+    val blocklist by settingsRepository.observeBlocklist().collectAsState(initial = emptyList())
 
     val panelState = remember { DanmakuPanelState() }
     panelState.updateConfig(config)
@@ -196,11 +199,52 @@ internal fun rememberPlayerDanmakuController(
         }
     }
 
+    // 屏蔽词谓词注入：在父组合作用域用 LaunchedEffect(blocklist) 编译谓词并直接 setBlockPredicate 到 state。
+    // blocklist 是 collectAsState，在此组合体直接读取（作 LaunchedEffect 的 key）→ 订阅本作用域（同 composition）；
+    // blocklist 变更 → 本 LaunchedEffect 重启 → 重编谓词 → setBlockPredicate（内对已显示集合 removeAll 命中项即时
+    // 消失，emitNewDanmaku 后续用新谓词跳过）。不放 danmakuContent lambda 内：lambda 实际在 overlay 独立 composition
+    // invoke，跨 composition 订阅 collectAsState 不可靠（字体靠同 composition 的 danmakuState.config 生效，不能证明
+    // blocklist 跨 composition 订阅成立）。setBlockPredicate 是普通函数，可在 LaunchedEffect 调用，无需走 composable 参数。
+    LaunchedEffect(blocklist) {
+        val active = blocklist.filter { it.enabled }
+        val keywords = active.filterNot { it.isRegex }.map { it.pattern }
+        val regexes = active.filter { it.isRegex }
+            .mapNotNull { runCatching { Regex(it.pattern) }.getOrNull() }
+        danmakuState.setBlockPredicate { danmaku ->
+            val text = danmaku.text
+            keywords.any { text.contains(it, ignoreCase = true) } ||
+                regexes.any { it.containsMatchIn(text) }
+        }
+    }
+
     // 配置即时下发 + 持久化
     val onConfigChange: (DanmakuConfig) -> Unit = { newConfig ->
         panelState.updateConfig(newConfig)
         danmakuState.updateConfig(newConfig)
         coroutineScope.launch { settingsRepository.setConfig(newConfig) }
+    }
+
+    // 屏蔽词增删改：均写回同一持久化源（observeBlocklist 会驱动 blocklist 重组 → 谓词重编译 → 即时生效），
+    // D5 设置页与 D6 overlay 面板共享同一 setBlocklist 通道，互相同步。
+    val onAddBlocklistEntry: (String, Boolean) -> Unit = { pattern, isRegex ->
+        val trimmed = pattern.trim()
+        if (trimmed.isNotEmpty() && blocklist.none { it.pattern == trimmed }) {
+            coroutineScope.launch {
+                settingsRepository.setBlocklist(blocklist + BlocklistEntry(pattern = trimmed, isRegex = isRegex))
+            }
+        }
+    }
+    val onRemoveBlocklistEntry: (BlocklistEntry) -> Unit = { entry ->
+        coroutineScope.launch {
+            settingsRepository.setBlocklist(blocklist.filterNot { it.pattern == entry.pattern })
+        }
+    }
+    val onToggleBlocklistEntry: (BlocklistEntry, Boolean) -> Unit = { entry, enabled ->
+        coroutineScope.launch {
+            settingsRepository.setBlocklist(
+                blocklist.map { if (it.pattern == entry.pattern) it.copy(enabled = enabled) else it },
+            )
+        }
     }
 
     val onRematch: () -> Unit = {
@@ -311,6 +355,10 @@ internal fun rememberPlayerDanmakuController(
         // 解析移入 lambda 后，读取发生在 lambda 的组合作用域：config 变更 → 该作用域重组 → 重新解析
         // fontFamily/bold 并以新值调用 DanmakuHost，字体/粗体即时生效。DanmakuHost 渲染缓存的 fontKey
         // 亦取自同一份 state.config，key 与测量值同源、同帧更新，无缓存污染。
+        // 屏蔽词谓词不在此 lambda 内注入：blocklist 是 collectAsState，lambda 实际在 overlay 独立 composition
+        // 内 invoke，跨 composition 订阅 collectAsState 不可靠（字体靠同 composition 的 danmakuState.config 生效，
+        // 不能证明 blocklist 跨 composition 订阅）。改在父作用域 LaunchedEffect(blocklist) 直接 setBlockPredicate，
+        // 见下方。setBlockPredicate 是普通函数（非 composable），可在 LaunchedEffect 调用，无需走 lambda 参数。
         {
             val liveConfig = danmakuState.config
             // fontId 为 null 或字体已被删除时路径为 null，rememberFontFamilyFromFile 回退 null（平台默认），不阻断渲染。
@@ -328,11 +376,15 @@ internal fun rememberPlayerDanmakuController(
         DanmakuControlPanel(
             state = panelState,
             fonts = fonts,
+            blocklist = blocklist,
             onConfigChange = onConfigChange,
             onRematch = { onRematch() },
             onManualSearch = onManualSearch,
             onManualSelect = onManualSelect,
             onLoadCounts = onLoadCounts,
+            onAddBlocklistEntry = onAddBlocklistEntry,
+            onRemoveBlocklistEntry = onRemoveBlocklistEntry,
+            onToggleBlocklistEntry = onToggleBlocklistEntry,
         )
     }
 

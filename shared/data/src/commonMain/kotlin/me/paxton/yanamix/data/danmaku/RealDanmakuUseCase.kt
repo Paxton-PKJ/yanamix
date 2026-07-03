@@ -227,7 +227,6 @@ class RealDanmakuUseCase(
 
     private suspend fun applyFilters(danmakuList: List<Danmaku>): List<Danmaku> {
         val config = settingsRepository.getConfig()
-        val blocklist = settingsRepository.getBlocklist().filter { it.enabled }
 
         var filtered = danmakuList
 
@@ -241,21 +240,9 @@ class RealDanmakuUseCase(
             filtered = filtered.filter { it.location != DanmakuLocation.ROLLING }
         }
 
-        if (blocklist.isNotEmpty()) {
-            val patterns = blocklist.map { entry ->
-                if (entry.isRegex) Regex(entry.pattern) else null
-            }
-            filtered = filtered.filter { danmaku ->
-                blocklist.indices.none { i ->
-                    val entry = blocklist[i]
-                    if (entry.isRegex) {
-                        patterns[i]?.containsMatchIn(danmaku.text) == true
-                    } else {
-                        danmaku.text.contains(entry.pattern, ignoreCase = true)
-                    }
-                }
-            }
-        }
+        // 屏蔽词过滤已下移到渲染层（DanmakuHostState 的注入谓词），不在拉取时执行：这样在 overlay 面板
+        // 增删屏蔽词能即时作用于已显示/后续弹幕、且删词能恢复（原始弹幕仍在渲染层，不因拉取时过滤而丢失）。
+        // 见 fix report danmaku-blocklist-overlay-panel。类型开关与 mergeDuplicates 仍在此处（拉取口径）。
 
         if (config.mergeDuplicates) {
             filtered = mergeDuplicates(filtered)

@@ -31,6 +31,7 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.SearchOff
@@ -66,6 +67,7 @@ import androidx.compose.ui.window.PopupPositionProvider
 import androidx.compose.ui.window.PopupProperties
 import me.paxton.yanamix.danmaku.api.DanmakuConfig
 import me.paxton.yanamix.danmaku.api.DanmakuMatch
+import me.paxton.yanamix.data.danmaku.BlocklistEntry
 import me.paxton.yanamix.data.danmaku.DanmakuFontEntry
 import me.paxton.yanamix.ui.foundation.component.YanamixButton
 import me.paxton.yanamix.ui.foundation.component.YanamixIconButton
@@ -95,11 +97,15 @@ import kotlinx.coroutines.delay
 internal fun DanmakuControlPanel(
     state: DanmakuPanelState,
     fonts: List<DanmakuFontEntry>,
+    blocklist: List<BlocklistEntry>,
     onConfigChange: (DanmakuConfig) -> Unit,
     onRematch: () -> Unit,
     onManualSearch: (String) -> Unit,
     onManualSelect: (ManualSelectItem) -> Unit,
     onLoadCounts: (String) -> Unit,
+    onAddBlocklistEntry: (String, Boolean) -> Unit,
+    onRemoveBlocklistEntry: (BlocklistEntry) -> Unit,
+    onToggleBlocklistEntry: (BlocklistEntry, Boolean) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     var showManualDialog by remember { mutableStateOf(false) }
@@ -261,8 +267,18 @@ internal fun DanmakuControlPanel(
             )
         }
 
-        // 时间轴偏移（秒）：滑块粗调 + 按钮微调（item 6，末位卡）
-        GroupCard(index = 6, title = localizedAppText(simplifiedChinese = "时间轴", english = "Timing")) {
+        // 屏蔽词（item 6）：新增/启停/删除关键词或正则，命中弹幕在渲染层即时过滤。与设置页 D5 共享持久化源。
+        GroupCard(index = 6, title = localizedAppText(simplifiedChinese = "屏蔽词", english = "Blocklist")) {
+            BlocklistSection(
+                blocklist = blocklist,
+                onAddBlocklistEntry = onAddBlocklistEntry,
+                onRemoveBlocklistEntry = onRemoveBlocklistEntry,
+                onToggleBlocklistEntry = onToggleBlocklistEntry,
+            )
+        }
+
+        // 时间轴偏移（秒）：滑块粗调 + 按钮微调（item 7，末位卡）
+        GroupCard(index = 7, title = localizedAppText(simplifiedChinese = "时间轴", english = "Timing")) {
             OffsetRow(
                 offsetMs = state.config.globalOffsetMs,
                 onOffsetChange = { onConfigChange(state.config.copy(globalOffsetMs = it)) },
@@ -1014,6 +1030,217 @@ private fun ManualSelectionEmptyState(loading: Boolean) {
     }
 }
 
+/**
+ * 屏蔽词分组内容：已有屏蔽词列表（可启停/删除）+ 「添加」按钮触发 overlay 内添加弹窗。
+ * 与 D5 设置页的屏蔽词管理共享同一持久化源；增删改经回调写回 → observeBlocklist 驱动即时生效。
+ */
+@Composable
+private fun BlocklistSection(
+    blocklist: List<BlocklistEntry>,
+    onAddBlocklistEntry: (String, Boolean) -> Unit,
+    onRemoveBlocklistEntry: (BlocklistEntry) -> Unit,
+    onToggleBlocklistEntry: (BlocklistEntry, Boolean) -> Unit,
+) {
+    var showAddDialog by remember { mutableStateOf(false) }
+
+    if (blocklist.isEmpty()) {
+        Text(
+            text = localizedAppText(
+                simplifiedChinese = "暂无屏蔽词，命中的弹幕会被隐藏",
+                english = "No blocklist entries yet; matching danmaku will be hidden",
+            ),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    } else {
+        blocklist.forEach { entry ->
+            BlocklistRow(
+                entry = entry,
+                onToggle = { enabled -> onToggleBlocklistEntry(entry, enabled) },
+                onRemove = { onRemoveBlocklistEntry(entry) },
+            )
+        }
+    }
+
+    YanamixTonalButton(
+        text = localizedAppText(simplifiedChinese = "添加屏蔽词", english = "Add blocklist entry"),
+        onClick = { showAddDialog = true },
+        modifier = Modifier.fillMaxWidth(),
+    )
+
+    AddBlocklistDialog(
+        visible = showAddDialog,
+        existingPatterns = blocklist.map { it.pattern },
+        onConfirm = { pattern, isRegex ->
+            onAddBlocklistEntry(pattern, isRegex)
+            showAddDialog = false
+        },
+        onDismiss = { showAddDialog = false },
+    )
+}
+
+/** 单条屏蔽词行：模式文本 + 关键词/正则副标题 + 启停开关 + 删除按钮。 */
+@Composable
+private fun BlocklistRow(
+    entry: BlocklistEntry,
+    onToggle: (Boolean) -> Unit,
+    onRemove: () -> Unit,
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = entry.pattern,
+                style = MaterialTheme.typography.bodyMedium,
+                maxLines = 1,
+            )
+            Text(
+                text = if (entry.isRegex) {
+                    localizedAppText(simplifiedChinese = "正则表达式", english = "Regex")
+                } else {
+                    localizedAppText(simplifiedChinese = "关键词", english = "Keyword")
+                },
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        androidx.compose.material3.Switch(
+            checked = entry.enabled,
+            onCheckedChange = onToggle,
+        )
+        YanamixIconButton(
+            onClick = onRemove,
+            contentDescription = localizedAppText(simplifiedChinese = "删除", english = "Delete"),
+            icon = { Icon(imageVector = Icons.Filled.Delete, contentDescription = null) },
+        )
+    }
+}
+
+/**
+ * 添加屏蔽词弹窗：overlay 内 Popup（与手动选集弹窗同口径，不用平台 Dialog 逃逸 overlay airspace）。
+ * 关键词/正则输入 + 正则开关 + 校验（空、重复、正则非法）。校验通过才启用「添加」。
+ */
+@Composable
+private fun AddBlocklistDialog(
+    visible: Boolean,
+    existingPatterns: List<String>,
+    onConfirm: (String, Boolean) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val transitionState = remember { MutableTransitionState(false) }
+    transitionState.targetState = visible
+    if (!transitionState.targetState && !transitionState.currentState) return
+
+    val viewportSize = LocalOverlayViewportSize.current
+    val positionProvider = remember(viewportSize) { CenterInViewportPositionProvider(viewportSize) }
+
+    var pattern by remember(visible) { mutableStateOf("") }
+    var isRegex by remember(visible) { mutableStateOf(false) }
+
+    val trimmed = pattern.trim()
+    // 正则非法：runCatching 捕获编译异常。只在标记为正则且非空时校验，避免关键词模式误报。
+    val regexInvalid = isRegex && trimmed.isNotEmpty() && runCatching { Regex(trimmed) }.isFailure
+    val duplicate = trimmed.isNotEmpty() && existingPatterns.any { it == trimmed }
+    val confirmEnabled = trimmed.isNotEmpty() && !regexInvalid && !duplicate
+
+    Popup(
+        popupPositionProvider = positionProvider,
+        onDismissRequest = onDismiss,
+        properties = PopupProperties(focusable = true),
+    ) {
+        AnimatedVisibility(
+            visibleState = transitionState,
+            enter = fadeIn(tween(DIALOG_ANIM_MS)) + scaleIn(
+                initialScale = 0.88f,
+                animationSpec = spring(
+                    dampingRatio = Spring.DampingRatioLowBouncy,
+                    stiffness = Spring.StiffnessMedium,
+                ),
+            ),
+            exit = fadeOut(tween(DIALOG_ANIM_MS)) + scaleOut(
+                targetScale = 0.9f,
+                animationSpec = tween(DIALOG_ANIM_MS),
+            ),
+        ) {
+            Surface(
+                modifier = Modifier
+                    .widthIn(min = 320.dp, max = 460.dp)
+                    .padding(24.dp),
+                shape = MaterialTheme.shapes.extraLarge,
+                color = MaterialTheme.colorScheme.surface.copy(alpha = DIALOG_SURFACE_ALPHA),
+                tonalElevation = 6.dp,
+                shadowElevation = 12.dp,
+            ) {
+                Column(
+                    modifier = Modifier.padding(20.dp),
+                    verticalArrangement = Arrangement.spacedBy(14.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            text = localizedAppText(simplifiedChinese = "添加屏蔽词", english = "Add blocklist entry"),
+                            style = MaterialTheme.typography.titleLarge,
+                            modifier = Modifier.weight(1f),
+                        )
+                        YanamixIconButton(
+                            onClick = onDismiss,
+                            contentDescription = localizedAppText(simplifiedChinese = "关闭", english = "Close"),
+                            icon = { Icon(imageVector = Icons.Filled.Close, contentDescription = null) },
+                        )
+                    }
+                    YanamixTextField(
+                        value = pattern,
+                        onValueChange = { pattern = it },
+                        label = localizedAppText(simplifiedChinese = "关键词或正则", english = "Keyword or regex"),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    YanamixSwitchRow(
+                        title = localizedAppText(simplifiedChinese = "作为正则表达式", english = "Treat as regex"),
+                        checked = isRegex,
+                        onCheckedChange = { isRegex = it },
+                    )
+                    // 校验提示：正则非法 / 重复。二者互斥优先提示正则非法（重复只在合法模式下才有意义）。
+                    if (regexInvalid) {
+                        Text(
+                            text = localizedAppText(simplifiedChinese = "正则表达式无效", english = "Invalid regular expression"),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                    } else if (duplicate) {
+                        Text(
+                            text = localizedAppText(simplifiedChinese = "该屏蔽词已存在", english = "This entry already exists"),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        YanamixTonalButton(
+                            text = localizedAppText(simplifiedChinese = "取消", english = "Cancel"),
+                            onClick = onDismiss,
+                            modifier = Modifier.weight(1f),
+                        )
+                        YanamixButton(
+                            text = localizedAppText(simplifiedChinese = "添加", english = "Add"),
+                            onClick = { onConfirm(trimmed, isRegex) },
+                            enabled = confirmEnabled,
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
 private const val OFFSET_STEP_MS = 500L
 private const val OFFSET_MIN_MS = -10_000L
 private const val OFFSET_MAX_MS = 10_000L
@@ -1038,9 +1265,9 @@ private const val DIALOG_ANIM_MS = 180
 private const val GROUP_ANIM_MS = 160
 private const val GROUP_ANIM_STAGGER_MS = 55L
 
-// 面板动画项总数（当前固定 7 项：标题 / 命中+总开关 / 显示 / 字体 / 类型 / 时间轴 / 匹配）。
+// 面板动画项总数（当前固定 8 项：标题 / 总开关 / 匹配 / 显示 / 字体 / 类型 / 屏蔽词 / 时间轴）。
 // 用于收起时"自下而上"错峰的延迟计算（末位 - index）。新增/删减项时同步调整。
-private const val GROUP_CARD_COUNT = 7
+private const val GROUP_CARD_COUNT = 8
 
 // 各条形设置复位的目标基准值，取 DanmakuConfig 的字段默认值，与设置页/持久化默认保持单一来源。
 private val DEFAULT_CONFIG = DanmakuConfig()
