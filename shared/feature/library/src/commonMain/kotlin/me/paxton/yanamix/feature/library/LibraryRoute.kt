@@ -26,15 +26,17 @@ import me.paxton.yanamix.ui.foundation.theme.CoverColorExtractor
  * 从 `RecommendationPager` 当前页 primary backdrop（Backdrop>Thumbnail>Primary，非 logo）提取主导色作为
  * 场景种子色，经 [onSceneSeedChange] 回传 app-shell；app-shell 在导航壳层级（侧边栏 / 底部栏 / 抽屉 + 内容区
  * 整棵子树）用 [me.paxton.yanamix.ui.foundation.theme.YanamixTheme] 包裹 `YanamixNavigationScaffold` 统一
- * 解析派生 ColorScheme 并做 300ms 缓动——本页所有组件与此时侧边栏都跟随动态主题色，调色板完全不在此时生效。
+ * 解析派生 ColorScheme 并做整张色板缓动过渡（`SceneThemeTransitionMillis`）——本页所有组件与此时侧边栏都
+ * 跟随动态主题色，调色板完全不在此时生效。
  *
  * 自 ADR-0031 v1.6 起主题解析+包裹从 Route 子树上提到 app-shell 导航壳（中变更）：Route 不再自包
  * `YanamixTheme`，改为经 [onSceneSeedChange] 上报 [Color?] seed（null=未启用 / 取色未成功），由 app-shell 与
  * 详情页共用同一套场景 seed → ColorScheme 解析 + 缓动逻辑，导航壳随之同步换色。Route 不再需要
  * themeMode/systemInDark/amoled/globalSeed——全局回退由 app-shell 统一处理。
  *
- * 翻页时序（ADR §4.3）：用确定后的 `currentIndex`（松手吸附后稳定值）触发取色，不在拖拽跟手过程中实时插值；
- * 取色成功更新 `coverSeed`，逐页换色经 app-shell 300ms 缓动过渡。
+ * 翻页时序（ADR §4.3 v1.10）：取色跟随「视觉主导页」——图片滑过推荐区一半即换色（含手动拖动），由
+ * `RecommendationPager` 依 `dragOffsetPx` / `pageWidthPx` 实时判定主导页并回调；取色成功更新 `coverSeed`，
+ * 逐页换色经 app-shell `SceneThemeTransitionMillis` 缓动过渡。
  *
  * 场景色生命周期（ADR-0031 v1.7）：翻页切到新页时 `coverSeed` 更新为新页取色；新页图片尚未加载完成时
  * `coverSeed` 暂为上一页值，上报后 app-shell 保留该值作底色，待新页图片出现、取色成功后再过渡到新色。
@@ -73,8 +75,8 @@ fun LibraryRoute(
     // 封面取色种子：保留上次成功值，单页取色失败不回退全局（ADR-0031 §4.3）。
     var coverSeed by remember { mutableStateOf<Color?>(null) }
 
-    // 当前推荐页索引：由 RecommendationPager 上报，用于路由侧无关；取色由子树回调 onCurrentPagePrimaryLoaded
-    // 触发，currentIndex 在子树内门控（松手吸附后稳定值，不在拖拽跟手中插值）。
+    // 当前推荐页索引：由 RecommendationPager 上报，路由侧仅记录；取色由子树回调 onCurrentPagePrimaryLoaded
+    // 触发，子树内按「视觉主导页」（图片滑过推荐区一半即换色，含手动拖动）门控，见 ADR-0031 §4.3 v1.10。
     var currentIndex by remember { mutableIntStateOf(0) }
 
     val onCurrentPagePrimaryLoaded: (Image) -> Unit = { image ->

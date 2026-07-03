@@ -357,9 +357,10 @@ private fun AppShell(
     // 场景目标方案：场景 seed 非空时按同参数派生；为空则与 globalScheme 一致。
     val sceneTarget: ColorScheme = sceneSeed?.let { resolveColorScheme(themeMode, systemInDark, it, amoledBlack) }
         ?: globalScheme
-    // 全色板 300ms 缓动过渡（与 ImageTransitionSpec.crossfadeMillis 对齐常量，非新增硬编码超时）：
-    // 场景页翻页 / 场景页间切换 / 进出场景页 / 取色成功时整棵导航壳颜色平滑过渡，避免侧边栏与内容区
-    // 不同步跳变。无条件调用（Composable hooks 规则）；目标与当前各字段结构相等时无实际动画。
+    // 全色板缓动过渡（时长 = SceneThemeTransitionMillis = 480ms，已与图片 crossfade 解耦，非新增硬编码超时）：
+    // 用户要求「减缓全局主题色切换时的过渡速度」，故从旧 300ms 上调；场景页翻页 / 场景页间切换 / 进出场景页 /
+    // 取色成功时整棵导航壳颜色平滑过渡，避免侧边栏与内容区不同步跳变。无条件调用（Composable hooks 规则）；
+    // 目标与当前各字段结构相等时无实际动画。
     // v1.7：始终用缓动方案——离开场景页时也由 animateColorSchemeAsState 从场景色平滑过渡到 globalScheme，
     // 不再用 sceneSeed!=null 条件切换（条件切换会在 null 边界闪切，违反「过渡而非闪切」）。
     val effectiveScheme: ColorScheme = animateColorSchemeAsState(sceneTarget)

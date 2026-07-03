@@ -7,14 +7,21 @@ import androidx.compose.material3.ColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.graphics.Color
-import me.paxton.yanamix.ui.foundation.image.ImageTransitionSpec
+
+/**
+ * 场景动态主题（ADR-0031 §4.3 P-T8/P-T6）整张色板过渡的默认时长（毫秒）。
+ *
+ * 与图片 crossfade（`ImageTransitionSpec.crossfadeMillis` = 300ms）解耦：用户要求「减缓全局主题色切换时的
+ * 过渡速度」，故上调至 480ms。图片淡入与整张色板过渡属两种不同的视觉节奏，不再强制对齐同一常量；
+ * 纯 UI 呈现参数、非新增硬编码超时或功能限制。
+ */
+const val SceneThemeTransitionMillis: Int = 480
 
 /**
  * 对一整张 [ColorScheme] 的全部颜色字段做缓动过渡（ADR-0031 §4.3 P-T8 媒体库动态主题）。
  *
- * 翻页切到新种子色后，新生成的 ColorScheme 与当前各颜色字段之间逐字段用 300ms 缓动插值——
- * `durationMillis` 沿用 `ImageTransitionSpec.crossfadeMillis`（封面 crossfade 对齐常量），使色板切换
- * 与图片淡入同节奏，非新增硬编码超时。
+ * 翻页 / 换封面切到新种子色后，新生成的 ColorScheme 与当前各颜色字段之间逐字段用 [SceneThemeTransitionMillis]
+ * 缓动插值，使整张色板平滑平移到新色。默认时长已与图片 crossfade 解耦（见 [SceneThemeTransitionMillis]）。
  *
  * 对全部颜色字段插值而非仅 primary/secondary：MaterialKolor 的 tonal 色板各色同源派生，全字段插值
  * 才能整体平移、避免「新 primary 配旧 background / 新 primary 配旧 surfaceContainer」的撕裂
@@ -24,12 +31,13 @@ import me.paxton.yanamix.ui.foundation.image.ImageTransitionSpec
  * 一致、稳定；新增字段时在此追加对应一行即可保持全字段插值。
  *
  * @param targetScheme 目标色板（已由 resolveColorScheme 从新种子派生）。
+ * @param durationMillis 过渡时长，默认 [SceneThemeTransitionMillis]。
  * @return 过渡中的当前 ColorScheme。
  */
 @Composable
 fun animateColorSchemeAsState(
     targetScheme: ColorScheme,
-    durationMillis: Int = ImageTransitionSpec.crossfadeMillis,
+    durationMillis: Int = SceneThemeTransitionMillis,
 ): ColorScheme {
     val spec = tween<Color>(durationMillis)
     return targetScheme.copy(

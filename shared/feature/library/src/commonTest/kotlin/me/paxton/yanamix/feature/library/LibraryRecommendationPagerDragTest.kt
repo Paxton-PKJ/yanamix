@@ -106,4 +106,22 @@ class LibraryRecommendationPagerDragTest {
             ),
         )
     }
+
+    @Test
+    fun dominantIndexStaysCurrentBelowHalfPage() {
+        // 未测量（pageWidthPx<=0）/ 静止 / 拖动不足半屏：当前页仍为视觉主导页，取色不切换（delta=0）。
+        assertEquals(0, recommendationPagerDominantIndexDelta(dragOffsetPx = 0f, pageWidthPx = 0f))
+        assertEquals(0, recommendationPagerDominantIndexDelta(dragOffsetPx = 0f, pageWidthPx = 320f))
+        assertEquals(0, recommendationPagerDominantIndexDelta(dragOffsetPx = -159f, pageWidthPx = 320f))
+        assertEquals(0, recommendationPagerDominantIndexDelta(dragOffsetPx = 159f, pageWidthPx = 320f))
+    }
+
+    @Test
+    fun dominantIndexSwitchesAtOrPastHalfPage() {
+        // 滑过推荐区一半即换色（含手动拖动）：左滑达/过半→下一页主导(+1)，右滑达/过半→上一页主导(-1)。
+        assertEquals(1, recommendationPagerDominantIndexDelta(dragOffsetPx = -160f, pageWidthPx = 320f))
+        assertEquals(1, recommendationPagerDominantIndexDelta(dragOffsetPx = -220f, pageWidthPx = 320f))
+        assertEquals(-1, recommendationPagerDominantIndexDelta(dragOffsetPx = 160f, pageWidthPx = 320f))
+        assertEquals(-1, recommendationPagerDominantIndexDelta(dragOffsetPx = 220f, pageWidthPx = 320f))
+    }
 }

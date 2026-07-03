@@ -317,6 +317,10 @@ private fun ServerBadge(
     }
 }
 
+// 推荐区吸附 / 翻页滑动动画时长（毫秒）。原 180ms 偏快，用户要求「减缓一点滑动动画速度」，
+// 上调至 260ms；纯 UI 呈现参数、非功能限制（与 ImageTransitionSpec 同属「UI 呈现参数」定性）。
+private const val RecommendationSettleDurationMillis: Int = 260
+
 @Composable
 private fun RecommendationPager(
     items: List<MediaItem>,
@@ -337,14 +341,21 @@ private fun RecommendationPager(
     val isHovered by interactionSource.collectIsHoveredAsState()
     val coroutineScope = rememberCoroutineScope()
 
-    // P-T8 动态主题取色：按页索引缓存已加载成功的 primary backdrop Image。取色只对「当前页」触发；
-    // 非当前页仅缓存 Image，待其成为当前页时复用（不重复发起网络/解码）。
+    // P-T8 动态主题取色：按页索引缓存已加载成功的 primary backdrop Image。取色对「视觉主导页」触发
+    // （图片滑过推荐区一半即为主导页，含手动拖动）；非主导页仅缓存 Image，待其成为主导页时复用（不重复发起网络/解码）。
     val loadedPrimaryByIndex = remember(items) { mutableStateMapOf<Int, Image>() }
 
     // 循环翻页：到首页再往前回到末页、到末页再往后回到首页。
     fun previousIndex(index: Int): Int = (index - 1 + items.size) % items.size
     fun nextIndex(index: Int): Int = (index + 1) % items.size
     fun shiftIndex(index: Int, delta: Int): Int = (index + delta).floorMod(items.size)
+
+    // 视觉主导页索引（ADR-0031 §4.3 v1.10）：拖拽 / 吸附时某相邻页在推荐区可见宽度过半即成为主导页；
+    // 取色时机跟随它——图片滑过推荐区一半即换色（含手动拖动），而非等松手吸附稳定。
+    val colorIndex = shiftIndex(
+        currentIndex,
+        recommendationPagerDominantIndexDelta(dragOffsetPx = dragOffsetPx, pageWidthPx = pageWidthPx),
+    )
 
     fun allowImageLoad(index: Int) {
         if (index !in imageLoadIndexes) {
@@ -354,17 +365,27 @@ private fun RecommendationPager(
 
     fun onPrimaryImageLoaded(index: Int, image: Image) {
         loadedPrimaryByIndex[index] = image
-        // 仅当前页（松手吸附后稳定的 currentIndex）触发取色；不在拖拽跟手中实时插值（ADR-0031 §4.3）。
-        if (index == currentIndex) {
+        // 取色跟随「视觉主导页」（图片滑过推荐区一半即换色，含手动拖动）——ADR-0031 §4.3 v1.10。
+        // 用实时快照（dragOffsetPx/pageWidthPx/currentIndex）判定，覆盖「图片在成为主导页之后才加载完成」的时序。
+        val dominantIndex = shiftIndex(
+            currentIndex,
+            recommendationPagerDominantIndexDelta(dragOffsetPx = dragOffsetPx, pageWidthPx = pageWidthPx),
+        )
+        if (index == dominantIndex) {
             onCurrentPagePrimaryLoaded?.invoke(image)
         }
     }
 
+    // 当前页始终允许加载，作为逐页预加载链的起点。
     LaunchedEffect(items, currentIndex) {
         allowImageLoad(currentIndex)
-        // 当前页若此前已加载成功（曾作为 prev/next 预加载过），切到当前页时立即用缓存 Image 取色，
-        // 覆盖「先加载成功、后才成为当前页」的时序——无需等待新一轮 onSuccess。
-        loadedPrimaryByIndex[currentIndex]?.let { image ->
+    }
+
+    // 取色时机（ADR-0031 §4.3 v1.10）：主导页变化（拖拽/吸附越过半屏、或翻页 currentIndex 变化）时，
+    // 允许主导页加载并立即用已缓存 Image 取色，覆盖「先加载成功、后才成为主导页」的时序——无需等待新一轮 onSuccess。
+    LaunchedEffect(items, colorIndex) {
+        allowImageLoad(colorIndex)
+        loadedPrimaryByIndex[colorIndex]?.let { image ->
             onCurrentPagePrimaryLoaded?.invoke(image)
         }
     }
@@ -405,7 +426,7 @@ private fun RecommendationPager(
             animate(
                 initialValue = dragOffsetPx,
                 targetValue = targetOffsetPx,
-                animationSpec = tween(180),
+                animationSpec = tween(RecommendationSettleDurationMillis),
             ) { value, _ ->
                 dragOffsetPx = value
             }
@@ -732,6 +753,31 @@ internal fun recommendationPagerSettleTargetOffset(
         dragOffsetPx < -dragThresholdPx -> -pageWidthPx
         dragOffsetPx > dragThresholdPx -> pageWidthPx
         else -> 0f
+    }
+}
+
+/**
+ * 推荐区「视觉主导页」相对当前页的索引偏移（ADR-0031 §4.3 v1.10）。
+ *
+ * 拖拽 / 吸附过程中，当相邻页在推荐区的可见宽度超过一半（`|dragOffsetPx| >= pageWidthPx / 2`）时，
+ * 该相邻页即视觉主导页。返回：`+1`=下一页主导（向左滑过半），`-1`=上一页主导（向右滑过半），`0`=当前页仍主导。
+ *
+ * 用于动态主题取色时机：图片滑过推荐区一半即换色（含手动拖动跟手），取代旧「松手吸附稳定后才换色」。
+ * 越过半屏才离散切一次（而非跟手连续插值），色板本身再由 `animateColorSchemeAsState` 缓动——
+ * 既满足「滑过一半即换色」诉求，又避免整页色调随手指连续抖动。`pageWidthPx <= 0`（未测量）返回 `0`。
+ */
+internal fun recommendationPagerDominantIndexDelta(
+    dragOffsetPx: Float,
+    pageWidthPx: Float,
+): Int {
+    if (pageWidthPx <= 0f) {
+        return 0
+    }
+    val halfPageWidthPx = pageWidthPx / 2f
+    return when {
+        dragOffsetPx <= -halfPageWidthPx -> 1
+        dragOffsetPx >= halfPageWidthPx -> -1
+        else -> 0
     }
 }
 
