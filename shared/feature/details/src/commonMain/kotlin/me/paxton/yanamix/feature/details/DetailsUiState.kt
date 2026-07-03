@@ -18,10 +18,12 @@ sealed interface DetailsUiState {
         val seasonEpisodes: List<EpisodeSummary> = emptyList(),
         val overview: String? = null,
         val playbackTargetRef: MediaRef? = null,
+        val selectedEpisodeRef: MediaRef? = null,
         val playbackButton: PlaybackButtonState = PlaybackButtonState(),
         val tracks: PlayerTracks? = null,
         val sources: List<PlayerMediaSource> = emptyList(),
         val selectedTracks: UserTrackSelection = UserTrackSelection(),
+        val trackPreviewState: TrackPreviewState = TrackPreviewState.Idle,
         val tracksError: String? = null,
         val favoriteError: String? = null,
         val watchedError: String? = null,
@@ -57,3 +59,10 @@ data class PlaybackButtonState(
     val progressFraction: Float? = null,
     val enabled: Boolean = false,
 )
+
+enum class TrackPreviewState {
+    Idle,
+    Loading,
+    Ready,
+    Unavailable,
+}

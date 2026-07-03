@@ -65,6 +65,32 @@ class DetailsStateHolderTest {
         assertEquals(2, content.selectedSeasonNumber)
         assertEquals(listOf("s2e1"), content.seasonEpisodes.map { it.id.value })
         assertEquals(MediaRef(serverId, MediaId("s2e1")), content.playbackTargetRef)
+        assertEquals(MediaRef(serverId, MediaId("s2e1")), content.selectedEpisodeRef)
+    }
+
+    @Test
+    fun seriesWithoutResumeDefaultsToFirstSeasonPreviewWithoutSelectedEpisode() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val scope = TestScope(dispatcher)
+        val detail = seriesDetail(
+            seasons = listOf(
+                season(1, overview = "Season one overview"),
+                season(2, overview = "Season two overview"),
+            ),
+            episodes = listOf(
+                episode("s2e1", 2, 1, WatchStatus.Unwatched),
+                episode("e1", 1, 1, WatchStatus.Unwatched),
+            ),
+        )
+        val holder = holder(scope, detail, targetEpisodeId = null)
+
+        scope.advanceUntilIdle()
+
+        val content = assertIs<DetailsUiState.Content>(holder.state.value)
+        assertEquals(1, content.selectedSeasonNumber)
+        assertEquals("Season one overview", content.overview)
+        assertEquals(MediaRef(serverId, MediaId("e1")), content.playbackTargetRef)
+        assertNull(content.selectedEpisodeRef)
     }
 
     @Test
@@ -92,6 +118,60 @@ class DetailsStateHolderTest {
         assertEquals(listOf("s2e1"), content.seasonEpisodes.map { it.id.value })
         assertEquals("Season two overview", content.overview)
         assertEquals(MediaRef(serverId, MediaId("s2e1")), content.playbackTargetRef)
+        assertNull(content.selectedEpisodeRef)
+    }
+
+    @Test
+    fun selectEpisodeSwitchesToEpisodeOverviewAndSelectedEpisode() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val scope = TestScope(dispatcher)
+        val detail = seriesDetail(
+            seasons = listOf(season(1, overview = "Season one overview")),
+            episodes = listOf(
+                episode("e1", 1, 1, WatchStatus.Unwatched, overview = "Episode one overview"),
+                episode("e2", 1, 2, WatchStatus.Unwatched),
+            ),
+        )
+        val holder = holder(scope, detail, targetEpisodeId = null)
+        scope.advanceUntilIdle()
+
+        val episodeRef = MediaRef(serverId, MediaId("e1"))
+        holder.selectEpisode(episodeRef)
+        scope.advanceUntilIdle()
+
+        val content = assertIs<DetailsUiState.Content>(holder.state.value)
+        assertEquals(episodeRef, content.playbackTargetRef)
+        assertEquals(episodeRef, content.selectedEpisodeRef)
+        assertEquals("Episode one overview", content.overview)
+    }
+
+    @Test
+    fun selectSeasonClearsSelectedEpisodeAndUsesSeasonOverview() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val scope = TestScope(dispatcher)
+        val detail = seriesDetail(
+            seasons = listOf(
+                season(1, overview = "Season one overview"),
+                season(2, overview = "Season two overview"),
+            ),
+            episodes = listOf(
+                episode("e1", 1, 1, WatchStatus.Unwatched, overview = "Episode one overview"),
+                episode("s2e1", 2, 1, WatchStatus.Unwatched),
+            ),
+        )
+        val holder = holder(scope, detail, targetEpisodeId = null)
+        scope.advanceUntilIdle()
+
+        holder.selectEpisode(MediaRef(serverId, MediaId("e1")))
+        scope.advanceUntilIdle()
+        holder.selectSeason(1)
+        scope.advanceUntilIdle()
+
+        val content = assertIs<DetailsUiState.Content>(holder.state.value)
+        assertEquals(1, content.selectedSeasonNumber)
+        assertEquals("Season one overview", content.overview)
+        assertEquals(MediaRef(serverId, MediaId("e1")), content.playbackTargetRef)
+        assertNull(content.selectedEpisodeRef)
     }
 
     @Test
@@ -140,17 +220,20 @@ class DetailsStateHolderTest {
     }
 
     @Test
-    fun resolvePlaybackFailureSurfacesTracksErrorWithoutFabricatingTracks() = runTest {
+    fun resolvePlaybackFailureRetriesAndKeepsErrorStateWithoutFabricatingTracks() = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
         val scope = TestScope(dispatcher)
         val detail = movieDetail()
-        val holder = holder(scope, detail, targetEpisodeId = null, resolvePlaybackFails = true)
+        val playbackUseCase = FakePlaybackUseCase(failuresBeforeSuccess = Int.MAX_VALUE)
+        val holder = holder(scope, detail, targetEpisodeId = null, playbackUseCase = playbackUseCase)
 
         scope.advanceUntilIdle()
 
         val content = assertIs<DetailsUiState.Content>(holder.state.value)
         assertNull(content.tracks)
+        assertEquals(TrackPreviewState.Unavailable, content.trackPreviewState)
         assertEquals("resolve failed", content.tracksError)
+        assertEquals(3, playbackUseCase.resolveCount)
     }
 
     @Test
@@ -301,9 +384,11 @@ class DetailsStateHolderTest {
         number: Int,
         status: WatchStatus,
         lastPlayed: String? = null,
+        overview: String? = null,
     ): EpisodeSummary = EpisodeSummary(
         id = MediaId(id),
         title = "Episode $id",
+        overview = overview,
         seasonNumber = season,
         episodeNumber = number,
         watchedState = WatchedState(
@@ -336,13 +421,18 @@ class DetailsStateHolderTest {
         )
     }
 
-    private class FakePlaybackUseCase(private val fails: Boolean = false) : PlaybackUseCase {
+    private class FakePlaybackUseCase(
+        private val fails: Boolean = false,
+        private val failuresBeforeSuccess: Int = if (fails) Int.MAX_VALUE else 0,
+    ) : PlaybackUseCase {
         var lastResolvedRef: MediaRef? = null
+        var resolveCount: Int = 0
 
         override suspend fun prepare(request: PlaybackPrepareRequest): DomainResult<PreparedPlayback> = error("not needed")
         override suspend fun resolvePlayback(ref: MediaRef): DomainResult<PlayerMedia> {
             lastResolvedRef = ref
-            if (fails) return DomainResult.Failure(DomainError.ExternalFailure("resolve failed"))
+            resolveCount++
+            if (resolveCount <= failuresBeforeSuccess) return DomainResult.Failure(DomainError.ExternalFailure("resolve failed"))
             val tracks = PlayerTracks(
                 audio = listOf(PlayerAudioTrack("a1", "aac", "eng"), PlayerAudioTrack("a2", "aac", "jpn")),
             )

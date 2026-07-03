@@ -1,9 +1,14 @@
 package me.paxton.yanamix.feature.details
 
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -32,6 +37,7 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.AssistChip
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
@@ -100,6 +106,7 @@ fun DetailsScreen(
     onPlay: (MediaRef, Boolean) -> Unit,
     onPersonClick: (PersonRef) -> Unit,
     onSelectSeason: (Int?) -> Unit,
+    onSelectEpisode: (MediaRef) -> Unit,
     onSelectAudioTrack: (String?) -> Unit,
     onSelectSubtitleTrack: (String?) -> Unit,
     onSelectSource: (String?) -> Unit,
@@ -119,6 +126,7 @@ fun DetailsScreen(
             onPlay = onPlay,
             onPersonClick = onPersonClick,
             onSelectSeason = onSelectSeason,
+            onSelectEpisode = onSelectEpisode,
             onSelectAudioTrack = onSelectAudioTrack,
             onSelectSubtitleTrack = onSelectSubtitleTrack,
             onSelectSource = onSelectSource,
@@ -137,6 +145,7 @@ private fun DetailsContent(
     onPlay: (MediaRef, Boolean) -> Unit,
     onPersonClick: (PersonRef) -> Unit,
     onSelectSeason: (Int?) -> Unit,
+    onSelectEpisode: (MediaRef) -> Unit,
     onSelectAudioTrack: (String?) -> Unit,
     onSelectSubtitleTrack: (String?) -> Unit,
     onSelectSource: (String?) -> Unit,
@@ -200,23 +209,33 @@ private fun DetailsContent(
             }
 
             Spacer(Modifier.height(spacingM))
-            ActionRow(
-                state = state,
-                onPlay = onPlay,
-                onSelectAudioTrack = onSelectAudioTrack,
-                onSelectSubtitleTrack = onSelectSubtitleTrack,
-                onSelectSource = onSelectSource,
-                modifier = horizontal,
-            )
+            AnimatedContent(
+                targetState = state.previewContentKey(),
+                transitionSpec = { fadeIn() togetherWith fadeOut() },
+                label = "detailsPreviewContent",
+            ) {
+                Column(modifier = horizontal) {
+                    ActionRow(
+                        state = state,
+                        appDisplayLanguage = appDisplayLanguage,
+                        onPlay = onPlay,
+                        onSelectAudioTrack = onSelectAudioTrack,
+                        onSelectSubtitleTrack = onSelectSubtitleTrack,
+                        onSelectSource = onSelectSource,
+                    )
 
-            state.tracksError?.let { message ->
-                Spacer(Modifier.height(spacingS))
-                Text(
-                    text = "轨道信息加载失败：$message",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.error,
-                    modifier = horizontal,
-                )
+                    state.overview?.let { overview ->
+                        Spacer(Modifier.height(spacingM))
+                        Text(
+                            text = overview,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 4,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.widthIn(max = 600.dp).clickable { showOverviewSheet = true },
+                        )
+                    }
+                }
             }
 
             state.favoriteError?.let { message ->
@@ -239,28 +258,21 @@ private fun DetailsContent(
                 )
             }
 
-            // 简介：操作行下方、剧集上方，限 4 行，点击弹出全文
-            state.overview?.let { overview ->
-                Spacer(Modifier.height(spacingM))
-                Text(
-                    text = overview,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 4,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = horizontal.then(
-                        Modifier.widthIn(max = 600.dp).clickable { showOverviewSheet = true }
-                    ),
-                )
-            }
-
             if (detail.type == MediaType.Series && state.seasonEpisodes.isNotEmpty()) {
                 Spacer(Modifier.height(spacingL))
                 SectionTitle("剧集", modifier = horizontal)
                 Spacer(Modifier.height(spacingS))
                 EpisodeRail(
                     episodes = state.seasonEpisodes,
-                    onPlay = { episodeId -> onPlay(MediaRef(detail.ref.serverId, episodeId), true) },
+                    selectedEpisodeRef = state.selectedEpisodeRef,
+                    onEpisodeClick = { episodeId ->
+                        val episodeRef = MediaRef(detail.ref.serverId, episodeId)
+                        if (state.selectedEpisodeRef == episodeRef) {
+                            onPlay(episodeRef, true)
+                        } else {
+                            onSelectEpisode(episodeRef)
+                        }
+                    },
                     contentPadding = PaddingValues(start = startInset + spacingL, end = endInset + spacingL),
                 )
             }
@@ -412,6 +424,7 @@ private fun GenreRow(genres: List<String>, modifier: Modifier = Modifier) {
 @Composable
 private fun ActionRow(
     state: DetailsUiState.Content,
+    appDisplayLanguage: AppDisplayLanguage,
     onPlay: (MediaRef, Boolean) -> Unit,
     onSelectAudioTrack: (String?) -> Unit,
     onSelectSubtitleTrack: (String?) -> Unit,
@@ -442,6 +455,8 @@ private fun ActionRow(
                 sources = state.sources,
                 selectedSourceId = state.selectedTracks.preferredSourceId,
                 tracks = tracks,
+                previewState = state.trackPreviewState,
+                appDisplayLanguage = appDisplayLanguage,
                 selectedAudioTrackId = state.selectedTracks.audioTrackId,
                 selectedSubtitleTrackId = state.selectedTracks.subtitleTrackId,
                 onSelectSource = onSelectSource,
@@ -468,6 +483,7 @@ private fun ActionRow(
                     state = state,
                     tracks = tracks,
                     selectedSource = selectedSource,
+                    appDisplayLanguage = appDisplayLanguage,
                     stacked = stacked,
                     includeSourceTags = includeSourceTags,
                     onSelectAudioTrack = onSelectAudioTrack,
@@ -556,6 +572,7 @@ private fun LandscapeActionControls(
     state: DetailsUiState.Content,
     tracks: me.paxton.yanamix.videoplayer.api.PlayerTracks?,
     selectedSource: PlayerMediaSource?,
+    appDisplayLanguage: AppDisplayLanguage,
     stacked: Boolean,
     includeSourceTags: Boolean,
     onSelectAudioTrack: (String?) -> Unit,
@@ -568,6 +585,8 @@ private fun LandscapeActionControls(
             sources = state.sources,
             selectedSourceId = state.selectedTracks.preferredSourceId,
             tracks = tracks,
+            previewState = state.trackPreviewState,
+            appDisplayLanguage = appDisplayLanguage,
             selectedAudioTrackId = state.selectedTracks.audioTrackId,
             selectedSubtitleTrackId = state.selectedTracks.subtitleTrackId,
             onSelectSource = onSelectSource,
@@ -664,6 +683,8 @@ private fun TrackSegmentedPicker(
     sources: List<PlayerMediaSource>,
     selectedSourceId: String?,
     tracks: me.paxton.yanamix.videoplayer.api.PlayerTracks?,
+    previewState: TrackPreviewState,
+    appDisplayLanguage: AppDisplayLanguage,
     selectedAudioTrackId: String?,
     selectedSubtitleTrackId: String?,
     onSelectSource: (String?) -> Unit,
@@ -672,6 +693,16 @@ private fun TrackSegmentedPicker(
     fillWidth: Boolean,
     modifier: Modifier = Modifier,
 ) {
+    if (previewState == TrackPreviewState.Loading || previewState == TrackPreviewState.Unavailable) {
+        TrackPreviewStatusPicker(
+            previewState = previewState,
+            appDisplayLanguage = appDisplayLanguage,
+            fillWidth = fillWidth,
+            modifier = modifier,
+        )
+        return
+    }
+
     val selectedSource = sources.firstOrNull { it.id == selectedSourceId } ?: sources.firstOrNull()
     val audioOptions = tracks?.audio?.map { TrackOption(it.id, it.displayName ?: it.language ?: it.id) } ?: emptyList()
     val subtitleOptions = tracks?.subtitles?.map {
@@ -775,28 +806,77 @@ private fun TrackSegmentButton(
     label: String,
     selectedLabel: String,
     modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    loading: Boolean = false,
     dropdown: @Composable (onDismiss: () -> Unit) -> Unit,
 ) {
     var expanded by remember { mutableStateOf(false) }
     Box(
         modifier = modifier
             .height(buttonMinHeight)
-            .clickable { expanded = true }
+            .clickable(enabled = enabled) { expanded = true }
             .padding(horizontal = spacingM),
         contentAlignment = Alignment.Center,
     ) {
-        Text(
-            text = "$label：$selectedLabel",
-            style = MaterialTheme.typography.labelLarge,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
-        YanamixDropdownMenu(
-            expanded = expanded,
-            onDismissRequest = { expanded = false },
-        ) {
-            // 函数类型调用不能用命名参数，按位置传 onDismiss（= 关闭本段下拉）。
-            dropdown { expanded = false }
+        if (loading) {
+            CircularProgressIndicator(
+                modifier = Modifier.width(18.dp).height(18.dp),
+                strokeWidth = 2.dp,
+            )
+        } else {
+            Text(
+                text = "$label：$selectedLabel",
+                style = MaterialTheme.typography.labelLarge,
+                color = if (enabled) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            YanamixDropdownMenu(
+                expanded = expanded,
+                onDismissRequest = { expanded = false },
+            ) {
+                // 函数类型调用不能用命名参数，按位置传 onDismiss（= 关闭本段下拉）。
+                dropdown { expanded = false }
+            }
+        }
+    }
+}
+
+@Composable
+private fun TrackPreviewStatusPicker(
+    previewState: TrackPreviewState,
+    appDisplayLanguage: AppDisplayLanguage,
+    fillWidth: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    val loading = previewState == TrackPreviewState.Loading
+    val unavailableLabel = trackUnavailableLabel(appDisplayLanguage)
+    Row(
+        modifier = modifier
+            .then(if (fillWidth) Modifier.fillMaxWidth() else Modifier)
+            .height(buttonMinHeight)
+            .clip(RoundedCornerShape(percent = 50))
+            .border(
+                width = 1.dp,
+                color = MaterialTheme.colorScheme.outlineVariant,
+                shape = RoundedCornerShape(percent = 50),
+            ),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        listOf("版本", "音轨", "字幕").forEachIndexed { index, label ->
+            if (index > 0) {
+                VerticalDivider(
+                    modifier = Modifier.height(24.dp),
+                    color = MaterialTheme.colorScheme.outlineVariant,
+                )
+            }
+            TrackSegmentButton(
+                label = label,
+                selectedLabel = unavailableLabel,
+                modifier = if (fillWidth) Modifier.weight(1f) else Modifier,
+                enabled = false,
+                loading = loading,
+            ) {}
         }
     }
 }
@@ -903,10 +983,31 @@ private fun watchedErrorLabel(appDisplayLanguage: AppDisplayLanguage, message: S
         else -> "Failed to update watched: $message"
     }
 
+private fun trackUnavailableLabel(appDisplayLanguage: AppDisplayLanguage): String =
+    when (appDisplayLanguage) {
+        AppDisplayLanguage.SimplifiedChinese -> "不可用"
+        else -> "Unavailable"
+    }
+
+private data class PreviewContentKey(
+    val playbackTargetRef: MediaRef?,
+    val selectedEpisodeRef: MediaRef?,
+    val overview: String?,
+    val trackPreviewState: TrackPreviewState,
+)
+
+private fun DetailsUiState.Content.previewContentKey(): PreviewContentKey = PreviewContentKey(
+    playbackTargetRef = playbackTargetRef,
+    selectedEpisodeRef = selectedEpisodeRef,
+    overview = overview,
+    trackPreviewState = trackPreviewState,
+)
+
 @Composable
 private fun EpisodeRail(
     episodes: List<EpisodeSummary>,
-    onPlay: (me.paxton.yanamix.domain.id.MediaId) -> Unit,
+    selectedEpisodeRef: MediaRef?,
+    onEpisodeClick: (me.paxton.yanamix.domain.id.MediaId) -> Unit,
     contentPadding: PaddingValues,
 ) {
     LazyRow(
@@ -915,7 +1016,11 @@ private fun EpisodeRail(
         horizontalArrangement = Arrangement.spacedBy(spacingM),
     ) {
         items(episodes, key = { it.id.value }) { episode ->
-            EpisodeCard(episode = episode, onClick = { onPlay(episode.id) })
+            EpisodeCard(
+                episode = episode,
+                selected = selectedEpisodeRef?.mediaId == episode.id,
+                onClick = { onEpisodeClick(episode.id) },
+            )
         }
     }
 }
@@ -923,6 +1028,7 @@ private fun EpisodeRail(
 @Composable
 private fun EpisodeCard(
     episode: EpisodeSummary,
+    selected: Boolean,
     onClick: () -> Unit,
 ) {
     val thumbUrl = episode.images.firstOrNull { it.kind == MediaImageKind.Primary }?.url
@@ -932,6 +1038,7 @@ private fun EpisodeCard(
         contentDescription = episode.title,
         color = MaterialTheme.colorScheme.surface,
         contentColor = MaterialTheme.colorScheme.onSurface,
+        border = if (selected) BorderStroke(2.dp, MaterialTheme.colorScheme.primary) else null,
         contentPadding = PaddingValues(cardHighlightPadding),
     ) {
         val isHighlighted = LocalCardHighlighted.current

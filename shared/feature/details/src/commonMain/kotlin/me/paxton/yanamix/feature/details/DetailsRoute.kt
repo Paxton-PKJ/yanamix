@@ -118,6 +118,7 @@ fun DetailsRoute(
         onPlay = onPlay,
         onPersonClick = onPersonClick,
         onSelectSeason = { holder.selectSeason(it) },
+        onSelectEpisode = { holder.selectEpisode(it) },
         onSelectAudioTrack = { holder.selectAudioTrack(it) },
         onSelectSubtitleTrack = { holder.selectSubtitleTrack(it) },
         onSelectSource = { holder.selectSource(it) },
