@@ -12,6 +12,7 @@ import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runTest
+import me.paxton.yanamix.data.media.MediaUserDataUseCase
 import me.paxton.yanamix.data.playback.PlaybackPrepareRequest
 import me.paxton.yanamix.data.playback.PlaybackProgressReason
 import me.paxton.yanamix.data.playback.PlaybackUseCase
@@ -194,6 +195,68 @@ class DetailsStateHolderTest {
         assertEquals("a2", trackRepo.lastWritten?.audioTrackId)
     }
 
+    @Test
+    fun toggleWatchedMarksPlaybackTargetEpisodeWatchedAndRoundTrips() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val scope = TestScope(dispatcher)
+        val targetRef = MediaRef(serverId, MediaId("s2e1"))
+        val userData = RecordingMediaUserDataUseCase()
+        val detail = seriesDetail(
+            seasons = listOf(season(2)),
+            episodes = listOf(episode("s2e1", 2, 1, WatchStatus.Unwatched)),
+        )
+        val holder = holder(
+            scope = scope,
+            detail = detail,
+            targetEpisodeId = "s2e1",
+            requestedPlaybackTargetRef = targetRef,
+            mediaUserDataUseCase = userData,
+        )
+        scope.advanceUntilIdle()
+
+        val before = assertIs<DetailsUiState.Content>(holder.state.value)
+        assertEquals(false, before.currentTargetWatched)
+
+        holder.toggleWatched()
+        scope.advanceUntilIdle()
+
+        val after = assertIs<DetailsUiState.Content>(holder.state.value)
+        assertEquals(true, after.currentTargetWatched)
+        assertEquals(targetRef, userData.lastMarkedWatched)
+        assertNull(userData.lastMarkedUnwatched)
+    }
+
+    @Test
+    fun toggleWatchedUnmarksWhenAlreadyWatched() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val scope = TestScope(dispatcher)
+        val targetRef = MediaRef(serverId, MediaId("s2e1"))
+        val userData = RecordingMediaUserDataUseCase()
+        val detail = seriesDetail(
+            seasons = listOf(season(2)),
+            episodes = listOf(episode("s2e1", 2, 1, WatchStatus.Watched)),
+        )
+        val holder = holder(
+            scope = scope,
+            detail = detail,
+            targetEpisodeId = "s2e1",
+            requestedPlaybackTargetRef = targetRef,
+            mediaUserDataUseCase = userData,
+        )
+        scope.advanceUntilIdle()
+
+        val before = assertIs<DetailsUiState.Content>(holder.state.value)
+        assertEquals(true, before.currentTargetWatched)
+
+        holder.toggleWatched()
+        scope.advanceUntilIdle()
+
+        val after = assertIs<DetailsUiState.Content>(holder.state.value)
+        assertEquals(false, after.currentTargetWatched)
+        assertEquals(targetRef, userData.lastMarkedUnwatched)
+        assertNull(userData.lastMarkedWatched)
+    }
+
     private fun holder(
         scope: TestScope,
         detail: MediaDetail,
@@ -202,11 +265,13 @@ class DetailsStateHolderTest {
         playbackUseCase: FakePlaybackUseCase = FakePlaybackUseCase(resolvePlaybackFails),
         requestedPlaybackTargetRef: MediaRef? = null,
         trackRepo: TrackSelectionRepository = RecordingTrackSelectionRepository(),
+        mediaUserDataUseCase: MediaUserDataUseCase = RecordingMediaUserDataUseCase(),
     ): DetailsStateHolder = DetailsStateHolder(
         mediaRepo = FakeMediaRepository(detail),
         playbackUseCase = playbackUseCase,
         resolvePlaybackTargetUseCase = FakeResolvePlaybackTargetUseCase(targetEpisodeId, detail.ref),
         trackSelectionRepository = trackRepo,
+        mediaUserDataUseCase = mediaUserDataUseCase,
         ref = detail.ref,
         requestedPlaybackTargetRef = requestedPlaybackTargetRef,
         scope = scope,
@@ -312,6 +377,19 @@ class DetailsStateHolderTest {
             lastWrittenRef = ref
             lastWritten = selection
             storage[ref] = selection
+            return DomainResult.Success(Unit)
+        }
+    }
+
+    private class RecordingMediaUserDataUseCase : MediaUserDataUseCase {
+        var lastMarkedWatched: MediaRef? = null
+        var lastMarkedUnwatched: MediaRef? = null
+        override suspend fun markWatched(ref: MediaRef): DomainResult<Unit> {
+            lastMarkedWatched = ref
+            return DomainResult.Success(Unit)
+        }
+        override suspend fun markUnwatched(ref: MediaRef): DomainResult<Unit> {
+            lastMarkedUnwatched = ref
             return DomainResult.Success(Unit)
         }
     }

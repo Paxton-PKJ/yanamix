@@ -6,6 +6,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import me.paxton.yanamix.data.media.MediaUserDataUseCase
 import me.paxton.yanamix.data.playback.PlaybackUseCase
 import me.paxton.yanamix.data.playback.ResolvePlaybackTargetUseCase
 import me.paxton.yanamix.domain.error.DomainResult
@@ -22,6 +23,7 @@ class DetailsStateHolder(
     private val playbackUseCase: PlaybackUseCase,
     private val resolvePlaybackTargetUseCase: ResolvePlaybackTargetUseCase,
     private val trackSelectionRepository: TrackSelectionRepository,
+    private val mediaUserDataUseCase: MediaUserDataUseCase,
     private val ref: MediaRef,
     private val requestedPlaybackTargetRef: MediaRef? = null,
     private val scope: CoroutineScope,
@@ -52,6 +54,7 @@ class DetailsStateHolder(
             overview = current.detail.overviewForSeason(seasonNumber),
             playbackTargetRef = targetRef,
             playbackButton = current.detail.playbackButtonState(targetRef),
+            localTargetWatchedOverride = null,
         )
         targetRef?.let { resolveTracks(it) }
     }
@@ -73,6 +76,34 @@ class DetailsStateHolder(
         val current = _state.value
         if (current is DetailsUiState.Content && current.favoriteError != null) {
             _state.value = current.copy(favoriteError = null)
+        }
+    }
+
+    /**
+     * 标记/取消标记当前播放目标为已看。作用对象为 [playbackTargetRef]（详情页播放按钮对应的对象：
+     * 影片自身或当前选中集），与播放按钮语义一致——见用户要求「标记播放按钮对应显示的集」。
+     */
+    fun toggleWatched() {
+        val current = _state.value as? DetailsUiState.Content ?: return
+        val targetRef = current.playbackTargetRef ?: ref
+        val currentlyWatched = current.currentTargetWatched
+        scope.launch {
+            val result = if (currentlyWatched) {
+                mediaUserDataUseCase.markUnwatched(targetRef)
+            } else {
+                mediaUserDataUseCase.markWatched(targetRef)
+            }
+            when (result) {
+                is DomainResult.Success -> _state.value = current.withTargetWatched(!currentlyWatched)
+                is DomainResult.Failure -> _state.value = current.copy(watchedError = result.error.message)
+            }
+        }
+    }
+
+    fun clearWatchedError() {
+        val current = _state.value
+        if (current is DetailsUiState.Content && current.watchedError != null) {
+            _state.value = current.copy(watchedError = null)
         }
     }
 
@@ -169,4 +200,12 @@ class DetailsStateHolder(
 
     private fun MediaDetail.defaultSeasonNumber(): Int? =
         seasons.minByOrNull { it.seasonNumber ?: Int.MAX_VALUE }?.seasonNumber
+
+    /**
+     * 写回后本地乐观更新：用 [localTargetWatchedOverride] 标记当前播放目标的已看态。
+     * 不伪造 domain watchedState——页面显示态与下次重新加载由服务器真实数据驱动。
+     */
+    private fun DetailsUiState.Content.withTargetWatched(watched: Boolean): DetailsUiState.Content {
+        return copy(localTargetWatchedOverride = watched)
+    }
 }

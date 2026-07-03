@@ -105,6 +105,8 @@ fun DetailsScreen(
     onSelectSource: (String?) -> Unit,
     onToggleFavorite: () -> Unit,
     onClearFavoriteError: () -> Unit,
+    onToggleWatched: () -> Unit,
+    onClearWatchedError: () -> Unit,
     onBack: () -> Unit,
     contentPadding: PaddingValues = PaddingValues(0.dp),
     onCoverImageLoaded: ((Image) -> Unit)? = null,
@@ -121,6 +123,7 @@ fun DetailsScreen(
             onSelectSubtitleTrack = onSelectSubtitleTrack,
             onSelectSource = onSelectSource,
             onToggleFavorite = onToggleFavorite,
+            onToggleWatched = onToggleWatched,
             contentPadding = contentPadding,
             onCoverImageLoaded = onCoverImageLoaded,
         )
@@ -138,6 +141,7 @@ private fun DetailsContent(
     onSelectSubtitleTrack: (String?) -> Unit,
     onSelectSource: (String?) -> Unit,
     onToggleFavorite: () -> Unit,
+    onToggleWatched: () -> Unit,
     contentPadding: PaddingValues,
     onCoverImageLoaded: ((Image) -> Unit)? = null,
 ) {
@@ -166,6 +170,11 @@ private fun DetailsContent(
                 onCoverImageLoaded = onCoverImageLoaded,
             ) {
                 FavoriteButton(state = state, onToggleFavorite = onToggleFavorite)
+                MarkWatchedButton(
+                    isWatched = state.currentTargetWatched,
+                    onToggle = onToggleWatched,
+                    appDisplayLanguage = appDisplayLanguage,
+                )
             }
 
             Spacer(Modifier.height(spacingM))
@@ -214,6 +223,16 @@ private fun DetailsContent(
                 Spacer(Modifier.height(spacingS))
                 Text(
                     text = message,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error,
+                    modifier = horizontal,
+                )
+            }
+
+            state.watchedError?.let { message ->
+                Spacer(Modifier.height(spacingS))
+                Text(
+                    text = watchedErrorLabel(appDisplayLanguage, message),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.error,
                     modifier = horizontal,
@@ -406,7 +425,7 @@ private fun ActionRow(
     val isPortrait = orientationUi == me.paxton.yanamix.ui.adaptive.OrientationUi.PortraitUi
 
     if (isPortrait) {
-        // 竖屏 UI：三行居中 —— 第一行播放按钮；第二行三轨道选择器均分宽度；第三行版本标签。
+        // 竖屏 UI：三行居中 —— 第一行播放按钮；第二行三分胶囊（版本/音轨/字幕，无数据段隐藏）；第三行版本标签。
         Column(
             modifier = modifier.fillMaxWidth(),
             horizontalAlignment = Alignment.CenterHorizontally,
@@ -418,48 +437,18 @@ private fun ActionRow(
                 modifier = Modifier.width(DetailsPlayButtonWidth),
                 onClick = { state.playbackTargetRef?.let { onPlay(it, true) } },
             )
-            // 第二行：版本 + 音轨 + 字幕，均匀分配宽度
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(spacingS),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                if (selectedSource != null) {
-                    Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.Center) {
-                        SourceSelector(
-                            sources = state.sources,
-                            selectedSource = selectedSource,
-                            onSelect = onSelectSource,
-                        )
-                    }
-                }
-                if (tracks != null) {
-                    Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.Center) {
-                        TrackSelector(
-                            label = "音轨",
-                            options = tracks.audio.map { TrackOption(it.id, it.displayName ?: it.language ?: it.id) },
-                            selectedId = state.selectedTracks.audioTrackId,
-                            includeOff = false,
-                            onSelect = onSelectAudioTrack,
-                        )
-                    }
-                    Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.Center) {
-                        TrackSelector(
-                            label = "字幕",
-                            options = tracks.subtitles.map {
-                                TrackOption(
-                                    id = it.id,
-                                    label = it.displayName ?: it.title ?: it.language ?: it.id,
-                                    subtitle = subtitleLanguageCodeSummary(it.language, it.title ?: it.displayName),
-                                )
-                            },
-                            selectedId = state.selectedTracks.subtitleTrackId,
-                            includeOff = true,
-                            onSelect = onSelectSubtitleTrack,
-                        )
-                    }
-                }
-            }
+            // 第二行：版本 + 音轨 + 字幕合并为单个三分胶囊；任一段无数据则隐藏该段，全无则整胶囊不显示。
+            TrackSegmentedPicker(
+                sources = state.sources,
+                selectedSourceId = state.selectedTracks.preferredSourceId,
+                tracks = tracks,
+                selectedAudioTrackId = state.selectedTracks.audioTrackId,
+                selectedSubtitleTrackId = state.selectedTracks.subtitleTrackId,
+                onSelectSource = onSelectSource,
+                onSelectAudioTrack = onSelectAudioTrack,
+                onSelectSubtitleTrack = onSelectSubtitleTrack,
+                fillWidth = true,
+            )
             // 第三行：版本标签
             selectedSource?.let { SourceTagRow(it) }
         }
@@ -574,79 +563,21 @@ private fun LandscapeActionControls(
     onSelectSource: (String?) -> Unit,
 ) {
     Column {
-        if (stacked) {
-            Column(
-                verticalArrangement = Arrangement.spacedBy(spacingXS),
-                horizontalAlignment = Alignment.Start,
-            ) {
-                LandscapeTrackSelectors(
-                    state = state,
-                    tracks = tracks,
-                    selectedSource = selectedSource,
-                    onSelectAudioTrack = onSelectAudioTrack,
-                    onSelectSubtitleTrack = onSelectSubtitleTrack,
-                    onSelectSource = onSelectSource,
-                )
-            }
-        } else {
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(spacingS),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                LandscapeTrackSelectors(
-                    state = state,
-                    tracks = tracks,
-                    selectedSource = selectedSource,
-                    onSelectAudioTrack = onSelectAudioTrack,
-                    onSelectSubtitleTrack = onSelectSubtitleTrack,
-                    onSelectSource = onSelectSource,
-                )
-            }
-        }
+        // 版本/音轨/字幕合并为单个三分胶囊；横屏堆叠时填满宽度，内联时按内容宽度。
+        TrackSegmentedPicker(
+            sources = state.sources,
+            selectedSourceId = state.selectedTracks.preferredSourceId,
+            tracks = tracks,
+            selectedAudioTrackId = state.selectedTracks.audioTrackId,
+            selectedSubtitleTrackId = state.selectedTracks.subtitleTrackId,
+            onSelectSource = onSelectSource,
+            onSelectAudioTrack = onSelectAudioTrack,
+            onSelectSubtitleTrack = onSelectSubtitleTrack,
+            fillWidth = stacked,
+        )
         if (includeSourceTags) {
             selectedSource?.let { SourceTagRow(it) }
         }
-    }
-}
-
-@Composable
-private fun LandscapeTrackSelectors(
-    state: DetailsUiState.Content,
-    tracks: me.paxton.yanamix.videoplayer.api.PlayerTracks?,
-    selectedSource: PlayerMediaSource?,
-    onSelectAudioTrack: (String?) -> Unit,
-    onSelectSubtitleTrack: (String?) -> Unit,
-    onSelectSource: (String?) -> Unit,
-) {
-    if (selectedSource != null) {
-        SourceSelector(
-            sources = state.sources,
-            selectedSource = selectedSource,
-            onSelect = onSelectSource,
-        )
-    }
-
-    if (tracks != null) {
-        TrackSelector(
-            label = "音轨",
-            options = tracks.audio.map { TrackOption(it.id, it.displayName ?: it.language ?: it.id) },
-            selectedId = state.selectedTracks.audioTrackId,
-            includeOff = false,
-            onSelect = onSelectAudioTrack,
-        )
-        TrackSelector(
-            label = "字幕",
-            options = tracks.subtitles.map {
-                TrackOption(
-                    id = it.id,
-                    label = it.displayName ?: it.title ?: it.language ?: it.id,
-                    subtitle = subtitleLanguageCodeSummary(it.language, it.title ?: it.displayName),
-                )
-            },
-            selectedId = state.selectedTracks.subtitleTrackId,
-            includeOff = true,
-            onSelect = onSelectSubtitleTrack,
-        )
     }
 }
 
@@ -660,6 +591,27 @@ private fun FavoriteButton(
         contentDescription = if (state.detail.isFavorite) "已收藏" else "收藏",
     ) {
         Text(text = if (state.detail.isFavorite) "♥" else "♡", style = MaterialTheme.typography.titleLarge)
+    }
+}
+
+/**
+ * 标记已看 / 取消标记已看按钮，位于 logo 下方按钮行（与收藏按钮并列）。
+ * 作用于当前播放目标（影片自身或当前选中集），与播放按钮语义一致。
+ */
+@Composable
+private fun MarkWatchedButton(
+    isWatched: Boolean,
+    onToggle: () -> Unit,
+    appDisplayLanguage: AppDisplayLanguage,
+) {
+    YanamixIconButton(
+        onClick = onToggle,
+        contentDescription = watchedToggleContentDescription(appDisplayLanguage, isWatched),
+    ) {
+        Text(
+            text = if (isWatched) "✓" else "○",
+            style = MaterialTheme.typography.titleLarge,
+        )
     }
 }
 
@@ -701,32 +653,150 @@ private fun PlayButton(
 
 private data class TrackOption(val id: String, val label: String, val subtitle: String? = null)
 
+/**
+ * 三分胶囊选择器：把「版本 / 音轨 / 字幕」三个原分离的选轨器合并为单个圆角胶囊，
+ * 三段紧邻、中间以细分隔线分隔，点击某段弹出该段下拉。任一段无数据则隐藏该段；
+ * 全部无数据时整胶囊不渲染。[fillWidth]=true 时各段均分宽度（竖屏 / 横屏堆叠），
+ * 否则按内容宽度（横屏内联，与播放按钮同行）。
+ */
 @Composable
-private fun SourceSelector(
+private fun TrackSegmentedPicker(
     sources: List<PlayerMediaSource>,
-    selectedSource: PlayerMediaSource,
-    onSelect: (String?) -> Unit,
+    selectedSourceId: String?,
+    tracks: me.paxton.yanamix.videoplayer.api.PlayerTracks?,
+    selectedAudioTrackId: String?,
+    selectedSubtitleTrackId: String?,
+    onSelectSource: (String?) -> Unit,
+    onSelectAudioTrack: (String?) -> Unit,
+    onSelectSubtitleTrack: (String?) -> Unit,
+    fillWidth: Boolean,
+    modifier: Modifier = Modifier,
 ) {
-    val selectedLabel = selectedSource.sourceTitle()
+    val selectedSource = sources.firstOrNull { it.id == selectedSourceId } ?: sources.firstOrNull()
+    val audioOptions = tracks?.audio?.map { TrackOption(it.id, it.displayName ?: it.language ?: it.id) } ?: emptyList()
+    val subtitleOptions = tracks?.subtitles?.map {
+        TrackOption(
+            id = it.id,
+            label = it.displayName ?: it.title ?: it.language ?: it.id,
+            subtitle = subtitleLanguageCodeSummary(it.language, it.title ?: it.displayName),
+        )
+    } ?: emptyList()
+
+    // 仅保留有数据的段：版本需 sources 非空；音轨需有音轨；字幕需有字幕（无字幕时整段隐藏，不再显示「关闭」占位）。
+    // 段 lambda 在 RowScope 上下文中执行，weight(1f) 在此处构建后传入段按钮（段按钮自身无 RowScope 接收者）。
+    val segments: List<@Composable RowScope.() -> Unit> = buildList {
+        if (sources.isNotEmpty() && selectedSource != null) {
+            add {
+                TrackSegmentButton(
+                    label = "版本",
+                    selectedLabel = selectedSource.sourceTitle(),
+                    modifier = if (fillWidth) Modifier.weight(1f) else Modifier,
+                ) { onDismiss ->
+                    sources.forEach { source ->
+                        SourceDropdownItem(
+                            source = source,
+                            onClick = { onDismiss(); onSelectSource(source.id) },
+                        )
+                    }
+                }
+            }
+        }
+        if (audioOptions.isNotEmpty()) {
+            add {
+                TrackSegmentButton(
+                    label = "音轨",
+                    selectedLabel = audioOptions.firstOrNull { it.id == selectedAudioTrackId }?.label ?: "默认",
+                    modifier = if (fillWidth) Modifier.weight(1f) else Modifier,
+                ) { onDismiss ->
+                    audioOptions.forEach { option ->
+                        YanamixDropdownMenuItem(
+                            text = option.label,
+                            onClick = { onDismiss(); onSelectAudioTrack(option.id) },
+                        )
+                    }
+                }
+            }
+        }
+        if (subtitleOptions.isNotEmpty()) {
+            add {
+                TrackSegmentButton(
+                    label = "字幕",
+                    selectedLabel = subtitleOptions.firstOrNull { it.id == selectedSubtitleTrackId }?.label
+                        ?: if (selectedSubtitleTrackId == null) "关闭" else "默认",
+                    modifier = if (fillWidth) Modifier.weight(1f) else Modifier,
+                ) { onDismiss ->
+                    YanamixDropdownMenuItem(
+                        text = "关闭",
+                        onClick = { onDismiss(); onSelectSubtitleTrack(null) },
+                    )
+                    subtitleOptions.forEach { option ->
+                        YanamixDropdownMenuItem(
+                            text = option.label,
+                            subtitle = option.subtitle,
+                            onClick = { onDismiss(); onSelectSubtitleTrack(option.id) },
+                        )
+                    }
+                }
+            }
+        }
+    }
+    if (segments.isEmpty()) return
+
+    Row(
+        modifier = modifier
+            .then(if (fillWidth) Modifier.fillMaxWidth() else Modifier)
+            .height(buttonMinHeight)
+            .clip(RoundedCornerShape(percent = 50))
+            .border(
+                width = 1.dp,
+                color = MaterialTheme.colorScheme.outlineVariant,
+                shape = RoundedCornerShape(percent = 50),
+            ),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        segments.forEachIndexed { index, segment ->
+            if (index > 0) {
+                VerticalDivider(
+                    modifier = Modifier.height(24.dp),
+                    color = MaterialTheme.colorScheme.outlineVariant,
+                )
+            }
+            segment()
+        }
+    }
+}
+
+/**
+ * 胶囊中的单段按钮：显示「label：selectedLabel」，点击弹出 [dropdown] 内容。
+ * [modifier] 由调用方在 RowScope 中构建（fillWidth 时传 weight(1f) 均分宽度，否则按内容宽度）。
+ */
+@Composable
+private fun TrackSegmentButton(
+    label: String,
+    selectedLabel: String,
+    modifier: Modifier = Modifier,
+    dropdown: @Composable (onDismiss: () -> Unit) -> Unit,
+) {
     var expanded by remember { mutableStateOf(false) }
-    Box {
-        AssistChip(
-            onClick = { expanded = true },
-            label = { Text("版本：$selectedLabel", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+    Box(
+        modifier = modifier
+            .height(buttonMinHeight)
+            .clickable { expanded = true }
+            .padding(horizontal = spacingM),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = "$label：$selectedLabel",
+            style = MaterialTheme.typography.labelLarge,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
         )
         YanamixDropdownMenu(
             expanded = expanded,
             onDismissRequest = { expanded = false },
         ) {
-            sources.forEach { source ->
-                SourceDropdownItem(
-                    source = source,
-                    onClick = {
-                        expanded = false
-                        onSelect(source.id)
-                    },
-                )
-            }
+            // 函数类型调用不能用命名参数，按位置传 onDismiss（= 关闭本段下拉）。
+            dropdown { expanded = false }
         }
     }
 }
@@ -817,49 +887,21 @@ private fun String.toCreditCategoryLabel(appDisplayLanguage: AppDisplayLanguage)
     else -> this
 }
 
-@Composable
-private fun TrackSelector(
-    label: String,
-    options: List<TrackOption>,
-    selectedId: String?,
-    includeOff: Boolean,
-    onSelect: (String?) -> Unit,
-) {
-    if (options.isEmpty() && !includeOff) return
-    val selectedLabel = options.firstOrNull { it.id == selectedId }?.label
-        ?: if (includeOff && selectedId == null) "关闭" else "默认"
-    var expanded by remember { mutableStateOf(false) }
-    Box {
-        AssistChip(
-            onClick = { expanded = true },
-            label = { Text("$label：$selectedLabel", maxLines = 1, overflow = TextOverflow.Ellipsis) },
-        )
-        YanamixDropdownMenu(
-            expanded = expanded,
-            onDismissRequest = { expanded = false },
-        ) {
-            if (includeOff) {
-                YanamixDropdownMenuItem(
-                    text = "关闭",
-                    onClick = {
-                        expanded = false
-                        onSelect(null)
-                    },
-                )
-            }
-            options.forEach { option ->
-                YanamixDropdownMenuItem(
-                    text = option.label,
-                    subtitle = option.subtitle,
-                    onClick = {
-                        expanded = false
-                        onSelect(option.id)
-                    },
-                )
-            }
-        }
+// 「标记已看」按钮无障碍描述：经 AppDisplayLanguage 分支提供（当前锁定简中，else 为英文回退），
+// 为后续多语言解锁预留唯一入口，与 toCreditCategoryLabel 同构。
+private fun watchedToggleContentDescription(appDisplayLanguage: AppDisplayLanguage, isWatched: Boolean): String =
+    when (appDisplayLanguage) {
+        AppDisplayLanguage.SimplifiedChinese ->
+            if (isWatched) "已看，点击取消标记" else "标记已看"
+        else -> if (isWatched) "Watched — tap to clear" else "Mark as watched"
     }
-}
+
+// 「标记已看」写回失败提示文案：同上经 AppDisplayLanguage 分支提供。
+private fun watchedErrorLabel(appDisplayLanguage: AppDisplayLanguage, message: String): String =
+    when (appDisplayLanguage) {
+        AppDisplayLanguage.SimplifiedChinese -> "标记已看失败：$message"
+        else -> "Failed to update watched: $message"
+    }
 
 @Composable
 private fun EpisodeRail(

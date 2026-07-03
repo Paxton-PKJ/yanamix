@@ -13,6 +13,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import coil3.Image
 import kotlinx.coroutines.launch
+import me.paxton.yanamix.data.media.MediaUserDataUseCase
 import me.paxton.yanamix.data.playback.PlaybackUseCase
 import me.paxton.yanamix.data.playback.ResolvePlaybackTargetUseCase
 import me.paxton.yanamix.domain.id.MediaRef
@@ -59,6 +60,7 @@ fun DetailsRoute(
     playbackUseCase: PlaybackUseCase,
     resolvePlaybackTargetUseCase: ResolvePlaybackTargetUseCase,
     trackSelectionRepository: TrackSelectionRepository,
+    mediaUserDataUseCase: MediaUserDataUseCase,
     onPlay: (MediaRef, Boolean) -> Unit,
     onPersonClick: (PersonRef) -> Unit,
     onBack: () -> Unit,
@@ -73,6 +75,7 @@ fun DetailsRoute(
             playbackUseCase = playbackUseCase,
             resolvePlaybackTargetUseCase = resolvePlaybackTargetUseCase,
             trackSelectionRepository = trackSelectionRepository,
+            mediaUserDataUseCase = mediaUserDataUseCase,
             ref = mediaRef,
             requestedPlaybackTargetRef = playbackTargetRef,
             scope = scope,
@@ -120,6 +123,8 @@ fun DetailsRoute(
         onSelectSource = { holder.selectSource(it) },
         onToggleFavorite = { holder.toggleFavorite() },
         onClearFavoriteError = { holder.clearFavoriteError() },
+        onToggleWatched = { holder.toggleWatched() },
+        onClearWatchedError = { holder.clearWatchedError() },
         onBack = onBack,
         contentPadding = contentPadding,
         onCoverImageLoaded = if (dynamicThemeEnabled) onCoverImageLoaded else null,

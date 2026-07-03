@@ -37,6 +37,7 @@ import me.paxton.yanamix.appshell.route.AppRoute
 import me.paxton.yanamix.data.dataFakeModule
 import me.paxton.yanamix.data.dataRealServerModule
 import me.paxton.yanamix.data.image.ServerTokenResolver
+import me.paxton.yanamix.data.media.MediaUserDataUseCase
 import me.paxton.yanamix.data.playback.PlaybackUseCase
 import me.paxton.yanamix.data.playback.ResolvePlaybackTargetUseCase
 import me.paxton.yanamix.data.settings.SettingsRepository
@@ -294,6 +295,7 @@ private fun AppShell(
     val playerFactory = koinInject<MediaPlayerFactory>()
     val trackSelectionRepository = koinInject<TrackSelectionRepository>()
     val resolvePlaybackTargetUseCase = koinInject<ResolvePlaybackTargetUseCase>()
+    val mediaUserDataUseCase = koinInject<MediaUserDataUseCase>()
     val settingsStore = koinInject<SettingsStore>()
     val settingsRepository = koinInject<SettingsRepository>()
     val platformServices = koinInject<PlatformServices>()
@@ -586,6 +588,7 @@ private fun AppShell(
                             playbackUseCase = playbackUseCase,
                             resolvePlaybackTargetUseCase = resolvePlaybackTargetUseCase,
                             trackSelectionRepository = trackSelectionRepository,
+                            mediaUserDataUseCase = mediaUserDataUseCase,
                             onPlay = { ref, resume -> nav.navigateTo(AppRoute.Player(ref, resume)) },
                             onPersonClick = { personRef -> nav.navigateTo(AppRoute.PersonDetails(personRef)) },
                             onBack = { nav.goBack() },

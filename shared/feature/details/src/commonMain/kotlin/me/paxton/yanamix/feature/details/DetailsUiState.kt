@@ -5,6 +5,7 @@ import me.paxton.yanamix.domain.media.EpisodeSummary
 import me.paxton.yanamix.domain.media.MediaDetail
 import me.paxton.yanamix.domain.media.SeasonSummary
 import me.paxton.yanamix.domain.playback.UserTrackSelection
+import me.paxton.yanamix.domain.playback.WatchStatus
 import me.paxton.yanamix.videoplayer.api.PlayerMediaSource
 import me.paxton.yanamix.videoplayer.api.PlayerTracks
 
@@ -23,8 +24,29 @@ sealed interface DetailsUiState {
         val selectedTracks: UserTrackSelection = UserTrackSelection(),
         val tracksError: String? = null,
         val favoriteError: String? = null,
+        val watchedError: String? = null,
+        /**
+         * 本地乐观覆盖：标记已看/取消已看写回成功后，覆盖当前播放目标的已看状态。
+         * 用于在没有 watchedState（未看过）的媒体上仍能即时反映「已看」按钮态，避免伪造 WatchedState。
+         * null=沿用 [me.paxton.yanamix.domain.media.MediaDetail.watchedState] / 集级 watchedState。
+         */
+        val localTargetWatchedOverride: Boolean? = null,
     ) : DetailsUiState {
         val seasons: List<SeasonSummary> get() = detail.seasons
+
+        /**
+         * 当前播放目标（[playbackTargetRef]，回退到详情主对象）是否已看：
+         * 优先取 [localTargetWatchedOverride]（写回成功后的乐观覆盖），否则以集级 / 详情主对象 watchedState 为准。
+         * 供「标记已看」按钮态与 [me.paxton.yanamix.feature.details.DetailsStateHolder.toggleWatched] 共用同一判断。
+         */
+        val currentTargetWatched: Boolean
+            get() {
+                localTargetWatchedOverride?.let { return it }
+                val targetMediaId = playbackTargetRef?.mediaId ?: detail.ref.mediaId
+                val episode = detail.episodes.firstOrNull { it.id == targetMediaId }
+                val status = episode?.watchedState?.status ?: detail.watchedState?.status
+                return status == WatchStatus.Watched
+            }
     }
 
     data class Error(val message: String) : DetailsUiState
