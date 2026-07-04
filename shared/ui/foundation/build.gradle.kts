@@ -22,6 +22,9 @@ kotlin {
             implementation(libs.coil.compose)
             implementation(libs.material.kolor)
             implementation(libs.kotlinx.coroutines.core)
+            // 列表拖拽调序：sh.calvin.reorderable（Compose Multiplatform，支持 Android/Desktop）。
+            // 替代此前手写的 detectDragGesturesAfterLongPress 方案，修复拖拽自动脱离问题。
+            implementation(libs.reorderable)
         }
         androidMain.dependencies {
             // 封面取色 Android actual：androidx.palette 从 Bitmap 提取主导色（ADR-0031 §4.2）。

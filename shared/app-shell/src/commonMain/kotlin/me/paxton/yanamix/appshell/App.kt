@@ -51,6 +51,7 @@ import me.paxton.yanamix.data.playback.PlaybackUseCase
 import me.paxton.yanamix.data.playback.ResolvePlaybackTargetUseCase
 import me.paxton.yanamix.data.settings.SettingsRepository
 import me.paxton.yanamix.domain.repository.IconPackRepository
+import me.paxton.yanamix.domain.repository.LibraryCategoryPreferenceRepository
 import me.paxton.yanamix.domain.error.DomainResult
 import me.paxton.yanamix.domain.media.MediaListFilter
 import me.paxton.yanamix.domain.repository.MediaRepository
@@ -307,6 +308,7 @@ private fun AppShell(
     val activeServer by nav.activeServer.collectAsState()
     val serverRepo = koinInject<ServerRepository>()
     val mediaRepo = koinInject<MediaRepository>()
+    val libraryCategoryPreferenceRepo = koinInject<LibraryCategoryPreferenceRepository>()
     val iconPackRepo = koinInject<IconPackRepository>()
     val playbackUseCase = koinInject<PlaybackUseCase>()
     val playerFactory = koinInject<MediaPlayerFactory>()
@@ -426,9 +428,11 @@ private fun AppShell(
     val isTv = LocalIsTv.current
     val orientationUi = LocalOrientationUi.current
 
-    val serverManagementHolder = remember(serverRepo, settingsStore) {
+    val serverManagementHolder = remember(serverRepo, mediaRepo, libraryCategoryPreferenceRepo, settingsStore) {
         ServerManagementStateHolder(
             serverRepo = serverRepo,
+            mediaRepo = mediaRepo,
+            categoryPreferenceRepo = libraryCategoryPreferenceRepo,
             scope = appScope,
             readIconPresentation = {
                 settingsStore.readBoolean(ServerIconPresentationBackgroundKey).toServerIconPresentation()
@@ -441,13 +445,16 @@ private fun AppShell(
             },
         )
     }
-    val libraryHolder = remember(mediaRepo, activeServer?.id) {
-        activeServer?.let { server -> LibraryStateHolder(mediaRepo, server.id, appScope) }
+    val libraryHolder = remember(mediaRepo, libraryCategoryPreferenceRepo, activeServer?.id) {
+        activeServer?.let { server ->
+            LibraryStateHolder(mediaRepo, libraryCategoryPreferenceRepo, server.id, appScope)
+        }
     }
-    val searchHolder = remember(mediaRepo, settingsStore, activeServer?.id) {
+    val searchHolder = remember(mediaRepo, libraryCategoryPreferenceRepo, settingsStore, activeServer?.id) {
         activeServer?.let { server ->
             SearchStateHolder(
                 mediaRepo = mediaRepo,
+                categoryPreferenceRepo = libraryCategoryPreferenceRepo,
                 serverId = server.id,
                 scope = appScope,
                 readSetting = settingsStore::readString,

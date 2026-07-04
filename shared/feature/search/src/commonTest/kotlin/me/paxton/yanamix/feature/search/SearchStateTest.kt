@@ -31,8 +31,10 @@ import me.paxton.yanamix.domain.media.SearchSuggestionQuery
 import me.paxton.yanamix.domain.playback.PlaybackPosition
 import me.paxton.yanamix.domain.playback.WatchStatus
 import me.paxton.yanamix.domain.playback.WatchedState
+import me.paxton.yanamix.domain.repository.LibraryCategoryPreferenceRepository
 import me.paxton.yanamix.domain.repository.MediaRepository
 import me.paxton.yanamix.domain.settings.AppDisplayLanguage
+import me.paxton.yanamix.domain.settings.LibraryCategoryPreference
 
 class SearchStateTest {
     private val serverId = ServerId("server-1")
@@ -186,6 +188,7 @@ class SearchStateTest {
     fun holderLoadsSearchSuggestionsOnInit() {
         val holder = SearchStateHolder(
             mediaRepo = RecordingSearchRepository(suggestions = listOf("Inception", "Breaking Bad")),
+            categoryPreferenceRepo = EmptyCategoryPreferenceRepository(),
             serverId = serverId,
             scope = CoroutineScope(Dispatchers.Unconfined),
         )
@@ -200,6 +203,7 @@ class SearchStateTest {
         val repository = RecordingSearchRepository(suggestions = listOf("Inception"))
         val holder = SearchStateHolder(
             mediaRepo = repository,
+            categoryPreferenceRepo = EmptyCategoryPreferenceRepository(),
             serverId = serverId,
             scope = CoroutineScope(Dispatchers.Unconfined),
         )
@@ -306,5 +310,16 @@ class SearchStateTest {
 
         override suspend fun setFavorite(ref: MediaRef, favorite: Boolean): DomainResult<Unit> =
             DomainResult.Success(Unit)
+    }
+
+    /** 空偏好仓库：本套件测试的搜索均不涉及分类过滤，读取始终返回空偏好（全部可见）。 */
+    private class EmptyCategoryPreferenceRepository : LibraryCategoryPreferenceRepository {
+        override suspend fun get(serverId: ServerId): DomainResult<LibraryCategoryPreference> =
+            DomainResult.Success(LibraryCategoryPreference.Empty)
+
+        override suspend fun set(
+            serverId: ServerId,
+            preference: LibraryCategoryPreference,
+        ): DomainResult<Unit> = DomainResult.Success(Unit)
     }
 }

@@ -70,6 +70,7 @@ fun LibraryRoute(
     contentPadding: PaddingValues = PaddingValues(0.dp),
 ) {
     val state by holder.state.collectAsState()
+    val categories by holder.categories.collectAsState()
     val scope = rememberCoroutineScope()
 
     // 封面取色种子：保留上次成功值，单页取色失败不回退全局（ADR-0031 §4.3）。
@@ -107,12 +108,15 @@ fun LibraryRoute(
     LibraryScreen(
         state = state,
         server = server,
+        categories = categories,
         topStartInset = topStartInset,
         topAnchor = topAnchor,
         onRetry = { holder.retry() },
         onMediaClick = onMediaClick,
         onWatchHistoryClick = onWatchHistoryClick,
         onLibraryClick = onLibraryClick,
+        onCategoryVisibleChange = { libraryId, visible -> holder.setCategoryVisible(libraryId, visible) },
+        onCategoryReorder = { holder.reorderCategories(it) },
         contentPadding = contentPadding,
         onCurrentIndexChanged = { currentIndex = it },
         onCurrentPagePrimaryLoaded = if (dynamicThemeEnabled) onCurrentPagePrimaryLoaded else null,

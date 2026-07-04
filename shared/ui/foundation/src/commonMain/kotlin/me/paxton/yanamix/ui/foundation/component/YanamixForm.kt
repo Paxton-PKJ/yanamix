@@ -2,22 +2,39 @@ package me.paxton.yanamix.ui.foundation.component
 
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SheetState
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import me.paxton.yanamix.ui.foundation.theme.spacingL
+import me.paxton.yanamix.ui.foundation.theme.spacingS
 
 @Composable
 fun YanamixTextField(
@@ -92,6 +109,96 @@ fun YanamixModalSheet(
         sheetState = sheetState,
         content = content,
     )
+}
+
+/**
+ * 屏幕中部的固定尺寸弹窗面板。
+ *
+ * 与 [YanamixModalSheet]（底部滑出）的区别：面板固定居中、不随内容高度伸缩，也不带
+ * 底部 sheet 的下拉手势层。用于「面板内含长按拖拽 / 上下移动等自身手势」的场景——底部
+ * sheet 的拖拽关闭手势会与面板内手势争抢，故此类场景改用居中固定面板承载。
+ *
+ * @param widthFraction 面板宽度占屏幕宽度比例（0f~1f）。
+ * @param maxWidth 面板宽度上限。小屏按 [widthFraction] 取比例宽度，大屏（如桌面）被此上限收住，
+ *   避免面板在宽屏上被拉得过宽。为 `null` 时不设上限，仅按比例。
+ * @param heightFraction 面板高度占屏幕高度比例（0f~1f）；固定高度即由此确定，内容超出时自行滚动。
+ */
+@Composable
+fun YanamixCenteredPanel(
+    onDismissRequest: () -> Unit,
+    modifier: Modifier = Modifier,
+    widthFraction: Float = 0.9f,
+    maxWidth: Dp? = null,
+    heightFraction: Float = 0.7f,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    Dialog(
+        onDismissRequest = onDismissRequest,
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+    ) {
+        Surface(
+            modifier = modifier
+                // 宽度约束顺序至关重要：widthIn 必须在外层先把「可用宽度上限」压到 maxWidth，
+                // 内层 fillMaxWidth() 再填满这段被压过的可用宽度。若反过来先 fillMaxWidth(fraction)，
+                // 会把宽度锁成 fraction×窗口宽（min=max 固定），外层 widthIn 便无法再收窄——上限形同虚设。
+                // maxWidth 为 null 时退回按 widthFraction 取比例宽。
+                .then(
+                    if (maxWidth != null) {
+                        Modifier.widthIn(max = maxWidth).fillMaxWidth()
+                    } else {
+                        Modifier.fillMaxWidth(widthFraction)
+                    },
+                )
+                .fillMaxHeight(heightFraction),
+            shape = MaterialTheme.shapes.large,
+            color = MaterialTheme.colorScheme.surface,
+            tonalElevation = 6.dp,
+        ) {
+            Column(content = content)
+        }
+    }
+}
+
+/**
+ * 弹窗面板的统一标题栏：左侧标题 + 右侧关闭按钮 + 底部细分隔线。
+ *
+ * 用于 [YanamixCenteredPanel] 内容顶部，替代「标题裸贴列表」的排版，给出清晰的头部/内容分区。
+ * 关闭按钮的无障碍描述由调用方传入（遵循应用语言设置），组件本身不硬编码文案。
+ *
+ * @param title 标题文本。
+ * @param onClose 点击关闭按钮的回调。
+ * @param closeContentDescription 关闭按钮的无障碍描述（须由调用方按当前展示语言提供）。
+ */
+@Composable
+fun YanamixPanelHeader(
+    title: String,
+    onClose: () -> Unit,
+    closeContentDescription: String,
+    modifier: Modifier = Modifier,
+) {
+    Column(modifier = modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = spacingL, end = spacingS, top = spacingS, bottom = spacingS),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleLarge,
+                color = MaterialTheme.colorScheme.onSurface,
+                modifier = Modifier.weight(1f),
+            )
+            YanamixIconButton(
+                onClick = onClose,
+                contentDescription = closeContentDescription,
+            ) {
+                Icon(imageVector = Icons.Filled.Close, contentDescription = null)
+            }
+        }
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+    }
 }
 
 @Composable

@@ -8,6 +8,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -80,6 +81,7 @@ import coil3.Image
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
+import me.paxton.yanamix.domain.id.LibraryId
 import me.paxton.yanamix.domain.id.MediaRef
 import me.paxton.yanamix.domain.media.LibrarySummary
 import me.paxton.yanamix.domain.media.MediaImageKind
@@ -88,6 +90,8 @@ import me.paxton.yanamix.domain.media.MediaType
 import me.paxton.yanamix.domain.server.ServerProfile
 import me.paxton.yanamix.domain.settings.AppDisplayLanguage
 import me.paxton.yanamix.domain.settings.AppLanguageSettings
+import me.paxton.yanamix.ui.foundation.component.LibraryCategoryManager
+import me.paxton.yanamix.ui.foundation.component.LibraryCategoryManagerItem
 import me.paxton.yanamix.ui.foundation.component.MediaPoster
 import me.paxton.yanamix.ui.foundation.component.SectionHeader
 import me.paxton.yanamix.ui.foundation.component.ServerLogo
@@ -97,6 +101,8 @@ import me.paxton.yanamix.ui.foundation.component.LocalCardHighlighted
 import me.paxton.yanamix.ui.foundation.component.serverCardIconSource
 import me.paxton.yanamix.ui.foundation.component.YanamixIconButton
 import me.paxton.yanamix.ui.foundation.component.YanamixMediaRail
+import me.paxton.yanamix.ui.foundation.component.YanamixCenteredPanel
+import me.paxton.yanamix.ui.foundation.component.YanamixPanelHeader
 import me.paxton.yanamix.ui.foundation.image.AsyncMediaImage
 import me.paxton.yanamix.ui.foundation.state.EmptyState
 import me.paxton.yanamix.ui.foundation.state.ErrorState
@@ -113,33 +119,65 @@ import me.paxton.yanamix.ui.foundation.theme.cardHighlightPadding
 fun LibraryScreen(
     state: LibraryUiState,
     server: ServerProfile,
+    categories: List<LibraryCategoryUi>,
     topStartInset: Dp = 0.dp,
     topAnchor: Dp = 0.dp,
     onRetry: () -> Unit,
     onMediaClick: (MediaRef) -> Unit,
     onWatchHistoryClick: (MediaRef, MediaRef?) -> Unit,
     onLibraryClick: (LibrarySummary) -> Unit,
+    onCategoryVisibleChange: (LibraryId, Boolean) -> Unit,
+    onCategoryReorder: (List<LibraryId>) -> Unit,
     contentPadding: PaddingValues = PaddingValues(0.dp),
     onCurrentIndexChanged: (Int) -> Unit = {},
     onCurrentPagePrimaryLoaded: ((Image) -> Unit)? = null,
 ) {
-    when (state) {
-        is LibraryUiState.Loading -> LoadingState(message = "正在加载媒体库…")
-        is LibraryUiState.Error -> ErrorState(message = state.message, onRetry = onRetry)
-        is LibraryUiState.Empty -> EmptyState(message = "媒体库为空")
-        is LibraryUiState.Content -> LibraryContent(
-            latestItems = state.latestItems,
-            watchHistoryItems = state.watchHistoryItems,
-            sections = state.sections,
-            server = server,
-            topStartInset = topStartInset,
-            topAnchor = topAnchor,
-            onMediaClick = onMediaClick,
-            onWatchHistoryClick = onWatchHistoryClick,
-            onLibraryClick = onLibraryClick,
-            contentPadding = contentPadding,
-            onCurrentIndexChanged = onCurrentIndexChanged,
-            onCurrentPagePrimaryLoaded = onCurrentPagePrimaryLoaded,
+    var showCategorySheet by remember { mutableStateOf(false) }
+
+    // 服务器标识悬浮定位：横向先避让左上角导航/返回按钮（topStartInset）再留边距；
+    // 纵向竖屏（topAnchor > 0）对齐悬浮按钮顶部，横屏取 topInset + spacingS 避开标题栏。
+    val topInset = contentPadding.calculateTopPadding()
+    val badgeTopPadding = if (topAnchor > 0.dp) topAnchor else topInset + spacingS
+
+    Box(modifier = Modifier.fillMaxSize()) {
+        when (state) {
+            is LibraryUiState.Loading -> LoadingState(message = "正在加载媒体库…")
+            is LibraryUiState.Error -> ErrorState(message = state.message, onRetry = onRetry)
+            is LibraryUiState.Empty -> EmptyState(message = "媒体库为空")
+            is LibraryUiState.Content -> LibraryContent(
+                latestItems = state.latestItems,
+                watchHistoryItems = state.watchHistoryItems,
+                sections = state.sections,
+                onMediaClick = onMediaClick,
+                onWatchHistoryClick = onWatchHistoryClick,
+                onLibraryClick = onLibraryClick,
+                contentPadding = contentPadding,
+                onCurrentIndexChanged = onCurrentIndexChanged,
+                onCurrentPagePrimaryLoaded = onCurrentPagePrimaryLoaded,
+            )
+        }
+
+        // 胶囊悬浮在内容区左上角，点击打开分类管理弹窗。
+        // Content 与 Empty 两态都展示：即使用户隐藏了全部分类使页面落到 Empty，
+        // 仍能通过胶囊重新打开管理器勾选恢复分类（避免无出口的死角）。
+        if (state is LibraryUiState.Content || state is LibraryUiState.Empty) {
+            ServerBadge(
+                server = server,
+                onClick = { showCategorySheet = true },
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .padding(start = topStartInset + spacingS, top = badgeTopPadding)
+                    .zIndex(1f),
+            )
+        }
+    }
+
+    if (showCategorySheet) {
+        LibraryCategorySheet(
+            categories = categories,
+            onVisibleChange = onCategoryVisibleChange,
+            onReorder = onCategoryReorder,
+            onDismiss = { showCategorySheet = false },
         )
     }
 }
@@ -149,9 +187,6 @@ private fun LibraryContent(
     latestItems: List<MediaItem>,
     watchHistoryItems: List<MediaItem>,
     sections: List<LibrarySection>,
-    server: ServerProfile,
-    topStartInset: Dp,
-    topAnchor: Dp,
     onMediaClick: (MediaRef) -> Unit,
     onWatchHistoryClick: (MediaRef, MediaRef?) -> Unit,
     onLibraryClick: (LibrarySummary) -> Unit,
@@ -165,31 +200,12 @@ private fun LibraryContent(
     val startInset = contentPadding.calculateStartPadding(layoutDirection)
     val endInset = contentPadding.calculateEndPadding(layoutDirection)
     val bottomInset = contentPadding.calculateBottomPadding()
-    val topInset = contentPadding.calculateTopPadding()
 
     // BoxWithConstraints outside LazyColumn to get the real viewport height
     // (inside a lazy item, maxHeight is unbounded).
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         // Pager occupies 45% of the available content-area height.
         val pagerHeight = maxHeight * 0.45f
-
-        // 服务器标识：固定悬浮在内容区左上角，不随 LazyColumn 滑动。
-        // 横向先避让左上角导航/返回按钮（topStartInset），再保留与侧边栏/内容边的间距。
-        // 纵向：竖屏（topAnchor > 0）时把 badge 顶部对齐到悬浮按钮顶部，使两者同处一行；
-        // 横屏顶层无悬浮按钮，取 topInset + spacingS 避开标题栏。
-        val isPortraitWithNavButton = topAnchor > 0.dp
-        val badgeTopPadding = if (isPortraitWithNavButton) {
-            topAnchor
-        } else {
-            topInset + spacingS
-        }
-        ServerBadge(
-            server = server,
-            modifier = Modifier
-                .align(Alignment.TopStart)
-                .padding(start = topStartInset + spacingS, top = badgeTopPadding)
-                .zIndex(1f),
-        )
 
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
@@ -289,15 +305,23 @@ private fun LibraryContent(
 @Composable
 private fun ServerBadge(
     server: ServerProfile,
+    onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val iconSource = serverCardIconSource(server)
+    val strings = libraryCategoryEntryStrings()
     Row(
         verticalAlignment = Alignment.CenterVertically,
+        // 胶囊背景采用 surfaceContainerHigh（较页面背景 surface 更高一档色调抬升），
+        // 与页面背景形成区分（用户显式要求「胶囊背景色应当与页面背景色不同」）。
         modifier = modifier
             .widthIn(max = 280.dp)
             .clip(CircleShape)
-            .background(MaterialTheme.colorScheme.surface)
+            .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+            .clickable(
+                onClick = onClick,
+                onClickLabel = strings.openManager,
+            )
             .padding(horizontal = spacingM, vertical = spacingS),
     ) {
         if (iconSource != null) {
@@ -316,6 +340,83 @@ private fun ServerBadge(
         )
     }
 }
+
+/**
+ * 媒体库分类管理弹窗（ADR-0034）：屏幕中部固定尺寸面板，列出本服务器全部分类，
+ * 复选框控制显隐、长按拖动 / 上下移动按钮调整顺序，改动经回调即时上报由状态持有方持久化。
+ *
+ * 采用居中固定面板而非底部 sheet：底部 sheet 的下拉关闭手势会与列表内的长按拖拽排序
+ * 争抢手势，导致拖拽抖动 / 中断，故此类含自身手势的面板改用 [YanamixCenteredPanel] 承载。
+ */
+@Composable
+private fun LibraryCategorySheet(
+    categories: List<LibraryCategoryUi>,
+    onVisibleChange: (LibraryId, Boolean) -> Unit,
+    onReorder: (List<LibraryId>) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val strings = libraryCategoryEntryStrings()
+    YanamixCenteredPanel(onDismissRequest = onDismiss, maxWidth = 360.dp) {
+        YanamixPanelHeader(
+            title = strings.managerTitle,
+            onClose = onDismiss,
+            closeContentDescription = strings.close,
+        )
+        if (categories.isEmpty()) {
+            Text(
+                text = strings.emptyCategories,
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(
+                    start = spacingL,
+                    end = spacingL,
+                    top = spacingL,
+                    bottom = spacingL,
+                ),
+            )
+        } else {
+            LibraryCategoryManager(
+                items = categories.map {
+                    LibraryCategoryManagerItem(library = it.library, visible = it.visible)
+                },
+                onVisibilityChanged = onVisibleChange,
+                onOrderChanged = onReorder,
+                modifier = Modifier.fillMaxWidth().weight(1f),
+                contentPadding = PaddingValues(
+                    start = spacingL,
+                    end = spacingL,
+                    top = spacingS,
+                    bottom = spacingL,
+                ),
+            )
+        }
+    }
+}
+
+private data class LibraryCategoryEntryStrings(
+    val openManager: String,
+    val managerTitle: String,
+    val emptyCategories: String,
+    val close: String,
+)
+
+@Composable
+private fun libraryCategoryEntryStrings(): LibraryCategoryEntryStrings =
+    when (AppLanguageSettings.lockedDisplayLanguage) {
+        AppDisplayLanguage.SimplifiedChinese -> LibraryCategoryEntryStrings(
+            openManager = "管理媒体库分类",
+            managerTitle = "媒体库管理",
+            emptyCategories = "暂无可管理的分类",
+            close = "关闭",
+        )
+        else -> LibraryCategoryEntryStrings(
+            openManager = "Manage library categories",
+            managerTitle = "Manage libraries",
+            emptyCategories = "No categories to manage",
+            close = "Close",
+        )
+    }
+
 
 // 推荐区吸附 / 翻页滑动动画时长（毫秒）。原 180ms 偏快，用户要求「减缓一点滑动动画速度」，
 // 上调至 260ms；纯 UI 呈现参数、非功能限制（与 ImageTransitionSpec 同属「UI 呈现参数」定性）。

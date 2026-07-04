@@ -30,5 +30,9 @@ fun ServerManagementRoute(
         onServerOrderChanged = { serverIds -> holder.reorderServers(serverIds) },
         onManageIcons = onManageIcons,
         onPickServerIcon = onPickServerIcon,
+        onOpenCategoryManager = { server -> holder.openCategoryManager(server) },
+        onCloseCategoryManager = { holder.closeCategoryManager() },
+        onCategoryVisibleChange = { libraryId, visible -> holder.setCategoryVisible(libraryId, visible) },
+        onCategoryReorder = { orderedIds -> holder.reorderCategories(orderedIds) },
     )
 }

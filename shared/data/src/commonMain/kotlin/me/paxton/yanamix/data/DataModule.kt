@@ -8,6 +8,7 @@ import me.paxton.yanamix.data.cache.createCacheDriver
 import me.paxton.yanamix.data.fake.FakeMediaRepository
 import me.paxton.yanamix.data.fake.FakePlaybackHistoryRepository
 import me.paxton.yanamix.data.fake.FakeIconPackRepository
+import me.paxton.yanamix.data.fake.FakeLibraryCategoryPreferenceRepository
 import me.paxton.yanamix.data.fake.FakeServerRepository
 import me.paxton.yanamix.data.fake.FakeTrackSelectionRepository
 import me.paxton.yanamix.data.icon.RealIconPackRepository
@@ -23,9 +24,11 @@ import me.paxton.yanamix.data.playback.RealResolvePlaybackTargetUseCase
 import me.paxton.yanamix.data.playback.RealTrackSelectionRepository
 import me.paxton.yanamix.data.playback.ResolvePlaybackTargetUseCase
 import me.paxton.yanamix.data.server.RealServerRepository
+import me.paxton.yanamix.data.settings.RealLibraryCategoryPreferenceRepository
 import me.paxton.yanamix.data.settings.SettingsRepository
 import me.paxton.yanamix.domain.repository.MediaRepository
 import me.paxton.yanamix.domain.repository.IconPackRepository
+import me.paxton.yanamix.domain.repository.LibraryCategoryPreferenceRepository
 import me.paxton.yanamix.domain.repository.PlaybackHistoryRepository
 import me.paxton.yanamix.domain.repository.ServerRepository
 import me.paxton.yanamix.domain.repository.TrackSelectionRepository
@@ -46,6 +49,9 @@ val dataFakeModule = module {
     single { FakeMediaRepository() } bind MediaRepository::class
     single { FakeMediaUserDataUseCase() } bind MediaUserDataUseCase::class
     single { FakeTrackSelectionRepository() } bind TrackSelectionRepository::class
+    single {
+        FakeLibraryCategoryPreferenceRepository()
+    } bind LibraryCategoryPreferenceRepository::class
     single {
         SettingsRepository(
             store = get<SettingsStore>(),
@@ -116,6 +122,9 @@ val dataRealServerModule = module {
     single {
         RealTrackSelectionRepository(settingsStore = get<SettingsStore>())
     } bind TrackSelectionRepository::class
+    single {
+        RealLibraryCategoryPreferenceRepository(settingsStore = get<SettingsStore>())
+    } bind LibraryCategoryPreferenceRepository::class
     single {
         RealResolvePlaybackTargetUseCase(mediaRepository = get())
     } bind ResolvePlaybackTargetUseCase::class

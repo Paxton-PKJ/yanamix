@@ -43,6 +43,7 @@ import me.paxton.yanamix.domain.playback.PlaybackPosition
 import me.paxton.yanamix.domain.playback.UserTrackSelection
 import me.paxton.yanamix.domain.playback.WatchStatus
 import me.paxton.yanamix.domain.playback.WatchedState
+import me.paxton.yanamix.domain.repository.LibraryCategoryPreferenceRepository
 import me.paxton.yanamix.domain.repository.MediaRepository
 import me.paxton.yanamix.domain.repository.PlaybackHistoryRepository
 import me.paxton.yanamix.domain.repository.ServerLoginRequest
@@ -54,6 +55,7 @@ import me.paxton.yanamix.domain.server.ServerConnectionLine
 import me.paxton.yanamix.domain.server.ServerProfile
 import me.paxton.yanamix.domain.server.ServerType
 import me.paxton.yanamix.domain.server.UserProfile
+import me.paxton.yanamix.domain.settings.LibraryCategoryPreference
 
 // -- seed data ----------------------------------------------------------------
 
@@ -710,6 +712,21 @@ class FakeTrackSelectionRepository : TrackSelectionRepository {
 
     override suspend fun set(ref: MediaRef, selection: UserTrackSelection): DomainResult<Unit> {
         storage[ref] = selection
+        return DomainResult.Success(Unit)
+    }
+}
+
+class FakeLibraryCategoryPreferenceRepository : LibraryCategoryPreferenceRepository {
+    private val storage = mutableMapOf<ServerId, LibraryCategoryPreference>()
+
+    override suspend fun get(serverId: ServerId): DomainResult<LibraryCategoryPreference> =
+        DomainResult.Success(storage[serverId] ?: LibraryCategoryPreference.Empty)
+
+    override suspend fun set(
+        serverId: ServerId,
+        preference: LibraryCategoryPreference,
+    ): DomainResult<Unit> {
+        storage[serverId] = preference
         return DomainResult.Success(Unit)
     }
 }

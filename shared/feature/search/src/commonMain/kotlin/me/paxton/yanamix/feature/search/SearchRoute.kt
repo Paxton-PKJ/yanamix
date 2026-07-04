@@ -80,6 +80,7 @@ import me.paxton.yanamix.domain.media.SearchQuery
 import me.paxton.yanamix.domain.media.SearchFilterOptionsQuery
 import me.paxton.yanamix.domain.media.SearchResult
 import me.paxton.yanamix.domain.media.SearchSuggestionQuery
+import me.paxton.yanamix.domain.repository.LibraryCategoryPreferenceRepository
 import me.paxton.yanamix.domain.repository.MediaRepository
 import me.paxton.yanamix.domain.settings.AppDisplayLanguage
 import me.paxton.yanamix.domain.settings.AppLanguageSettings
@@ -136,6 +137,7 @@ fun SearchRoute(
 
 class SearchStateHolder(
     private val mediaRepo: MediaRepository,
+    private val categoryPreferenceRepo: LibraryCategoryPreferenceRepository,
     private val serverId: ServerId,
     private val scope: CoroutineScope,
     private val readSetting: suspend (String) -> String? = { null },
@@ -264,7 +266,8 @@ class SearchStateHolder(
             )
         ) {
             is DomainResult.Success -> {
-                _state.value = if (result.value.isEmpty()) {
+                val visibleResults = filterByVisibleCategories(result.value)
+                _state.value = if (visibleResults.isEmpty()) {
                     SearchUiState.Empty(
                         query = query,
                         options = options,
@@ -275,7 +278,7 @@ class SearchStateHolder(
                     SearchUiState.Content(
                         query = query,
                         options = options,
-                        rawResults = result.value,
+                        rawResults = visibleResults,
                         filterOptions = loadFilterOptions(options),
                         displayStyle = _state.value.displayStyle,
                         suggestions = _state.value.suggestions,
@@ -297,6 +300,31 @@ class SearchStateHolder(
             is DomainResult.Success -> SearchFilterOptionsUiState.Content(result.value.toAvailableSearchFilters(options))
             is DomainResult.Failure -> SearchFilterOptionsUiState.Error(result.error.message)
         }
+
+    /**
+     * 按本服务器「可见分类」偏好过滤搜索结果（ADR-0034）。
+     *
+     * 规则（已确认的产品决策）：
+     * - 人物结果（[SearchResult.Person]）永不因分类隐藏而被过滤——分类是媒体库视图概念，与人物无关。
+     * - 媒体结果仅当其 [MediaItem.libraryId] 命中某个「已隐藏」分类时才被剔除；
+     *   libraryId 为空或未命中任何已知分类的媒体一律保留，避免因归属未知而误伤合法结果。
+     * - 偏好读取失败或无任何隐藏分类时，不做任何过滤，原样返回。
+     */
+    private suspend fun filterByVisibleCategories(results: List<SearchResult>): List<SearchResult> {
+        val preference = when (val result = categoryPreferenceRepo.get(serverId)) {
+            is DomainResult.Success -> result.value
+            is DomainResult.Failure -> return results
+        }
+        val hiddenIds = preference.entries
+            .filterNot { it.visible }
+            .mapTo(mutableSetOf()) { it.libraryId }
+        if (hiddenIds.isEmpty()) return results
+        return results.filter { result ->
+            val media = (result as? SearchResult.Media)?.item ?: return@filter true
+            val libraryId = media.libraryId ?: return@filter true
+            libraryId !in hiddenIds
+        }
+    }
 
     private suspend fun loadSuggestions() {
         _state.value = _state.value.withSuggestions(SearchSuggestionUiState.Loading)

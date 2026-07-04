@@ -70,11 +70,14 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
 import me.paxton.yanamix.domain.icon.ServerCustomIcon
+import me.paxton.yanamix.domain.id.LibraryId
 import me.paxton.yanamix.domain.id.ServerId
 import me.paxton.yanamix.domain.settings.AppDisplayLanguage
 import me.paxton.yanamix.domain.settings.AppLanguageSettings
 import me.paxton.yanamix.domain.server.ServerConnectionLine
 import me.paxton.yanamix.domain.server.ServerProfile
+import me.paxton.yanamix.ui.foundation.component.LibraryCategoryManager
+import me.paxton.yanamix.ui.foundation.component.LibraryCategoryManagerItem
 import me.paxton.yanamix.ui.foundation.component.ServerCardIconSource
 import me.paxton.yanamix.ui.foundation.component.ServerDefaultIcon
 import me.paxton.yanamix.ui.foundation.component.ServerLogo
@@ -85,6 +88,8 @@ import me.paxton.yanamix.ui.foundation.component.YanamixDialogActions
 import me.paxton.yanamix.ui.foundation.component.YanamixDropdownMenu
 import me.paxton.yanamix.ui.foundation.component.YanamixDropdownMenuItem
 import me.paxton.yanamix.ui.foundation.component.YanamixIconButton
+import me.paxton.yanamix.ui.foundation.component.YanamixCenteredPanel
+import me.paxton.yanamix.ui.foundation.component.YanamixPanelHeader
 import me.paxton.yanamix.ui.foundation.component.YanamixTextButton
 import me.paxton.yanamix.ui.foundation.component.YanamixTextField
 import me.paxton.yanamix.ui.foundation.component.serverCardIconSource
@@ -94,6 +99,8 @@ import me.paxton.yanamix.ui.foundation.state.EmptyState
 import me.paxton.yanamix.ui.foundation.state.ErrorState
 import me.paxton.yanamix.ui.foundation.state.LoadingState
 import me.paxton.yanamix.ui.foundation.theme.ColorSuccess
+import me.paxton.yanamix.ui.foundation.theme.spacingL
+import me.paxton.yanamix.ui.foundation.theme.spacingS
 import kotlin.time.Duration.Companion.milliseconds
 
 // Product requirement: short server-management loads should not flash a loading indicator
@@ -125,6 +132,10 @@ fun ServerManagementScreen(
     onServerOrderChanged: (List<ServerId>) -> Unit,
     onManageIcons: () -> Unit,
     onPickServerIcon: (ServerProfile) -> Unit,
+    onOpenCategoryManager: (ServerProfile) -> Unit,
+    onCloseCategoryManager: () -> Unit,
+    onCategoryVisibleChange: (LibraryId, Boolean) -> Unit,
+    onCategoryReorder: (List<LibraryId>) -> Unit,
 ) {
     when (state) {
         is ServerManagementUiState.Loading -> LoadingState(
@@ -154,7 +165,17 @@ fun ServerManagementScreen(
                 onServerOrderChanged = onServerOrderChanged,
                 onManageIcons = onManageIcons,
                 onPickServerIcon = onPickServerIcon,
+                onOpenCategoryManager = onOpenCategoryManager,
             )
+            // 服务器选项「管理分类」弹窗（ADR-0034），随子状态出现/消失。
+            state.categoryManager?.let { manager ->
+                ServerCategoryManagerSheet(
+                    manager = manager,
+                    onVisibleChange = onCategoryVisibleChange,
+                    onReorder = onCategoryReorder,
+                    onDismiss = onCloseCategoryManager,
+                )
+            }
         }
     }
 }
@@ -178,6 +199,7 @@ private fun ServerListContent(
     onServerOrderChanged: (List<ServerId>) -> Unit,
     onManageIcons: () -> Unit,
     onPickServerIcon: (ServerProfile) -> Unit,
+    onOpenCategoryManager: (ServerProfile) -> Unit,
 ) {
     var editTarget by remember { mutableStateOf<ServerProfile?>(null) }
     var showAddDialog by remember { mutableStateOf(false) }
@@ -319,6 +341,7 @@ private fun ServerListContent(
                                 onClick = { onServerActivated(server) },
                                 onDeleteRequested = { deleteConfirmTarget = server },
                                 onPickServerIcon = { onPickServerIcon(server) },
+                                onManageCategories = { onOpenCategoryManager(server) },
                                 iconPresentation = iconPresentation,
                                 iconStrings = iconStrings,
                                 modifier = Modifier
@@ -391,6 +414,7 @@ private fun ServerListContent(
                                 onClick = { onServerActivated(server) },
                                 onDeleteRequested = { deleteConfirmTarget = server },
                                 onPickServerIcon = { onPickServerIcon(server) },
+                                onManageCategories = { onOpenCategoryManager(server) },
                                 iconPresentation = iconPresentation,
                                 iconStrings = iconStrings,
                                 modifier = Modifier
@@ -579,6 +603,7 @@ private fun ServerCardItem(
     onClick: () -> Unit,
     onDeleteRequested: () -> Unit,
     onPickServerIcon: () -> Unit,
+    onManageCategories: () -> Unit,
     iconPresentation: ServerIconPresentation,
     iconStrings: ServerManagementIconStrings,
     modifier: Modifier = Modifier,
@@ -634,6 +659,7 @@ private fun ServerCardItem(
                     onEdit = onEdit,
                     onDeleteRequested = onDeleteRequested,
                     onPickServerIcon = onPickServerIcon,
+                    onManageCategories = onManageCategories,
                     strings = iconStrings,
                 )
             }
@@ -680,6 +706,7 @@ private fun ServerCardOptionsButton(
     onEdit: () -> Unit,
     onDeleteRequested: () -> Unit,
     onPickServerIcon: () -> Unit,
+    onManageCategories: () -> Unit,
     strings: ServerManagementIconStrings,
 ) {
     var expanded by remember { mutableStateOf(false) }
@@ -706,6 +733,13 @@ private fun ServerCardOptionsButton(
                 },
             )
             YanamixDropdownMenuItem(
+                text = strings.manageCategories,
+                onClick = {
+                    expanded = false
+                    onManageCategories()
+                },
+            )
+            YanamixDropdownMenuItem(
                 text = "编辑",
                 onClick = {
                     expanded = false
@@ -723,6 +757,88 @@ private fun ServerCardOptionsButton(
         }
     }
 }
+
+/**
+ * 服务器管理页「管理分类」弹窗（ADR-0034）：屏幕中部固定尺寸面板，列出该服务器全部媒体库分类，
+ * 复选框控制显隐、长按拖动 / 上下移动按钮调整顺序。分类拉取三态（加载/错误/就绪）由子状态 [manager] 表达；
+ * 拉取失败（如未登录、网络异常）直接展示真实错误，不伪造成功。
+ *
+ * 采用居中固定面板而非底部 sheet：底部 sheet 的下拉关闭手势会与列表内的长按拖拽排序
+ * 争抢手势，导致拖拽抖动 / 中断，故此类含自身手势的面板改用 [YanamixCenteredPanel] 承载。
+ */
+@Composable
+private fun ServerCategoryManagerSheet(
+    manager: ServerCategoryManagerUiState,
+    onVisibleChange: (LibraryId, Boolean) -> Unit,
+    onReorder: (List<LibraryId>) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val strings = serverCategoryManagerStrings()
+    YanamixCenteredPanel(onDismissRequest = onDismiss, maxWidth = 360.dp) {
+        YanamixPanelHeader(
+            title = manager.serverName.ifBlank { strings.title },
+            onClose = onDismiss,
+            closeContentDescription = strings.close,
+        )
+        when (val phase = manager.phase) {
+            is ServerCategoryManagerPhase.Loading -> Text(
+                text = strings.loading,
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(start = spacingL, end = spacingL, bottom = spacingL),
+            )
+            is ServerCategoryManagerPhase.Error -> Text(
+                text = phase.message,
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.error,
+                modifier = Modifier.padding(start = spacingL, end = spacingL, bottom = spacingL),
+            )
+            is ServerCategoryManagerPhase.Ready -> {
+                if (phase.categories.isEmpty()) {
+                    Text(
+                        text = strings.empty,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(start = spacingL, end = spacingL, bottom = spacingL),
+                    )
+                } else {
+                    LibraryCategoryManager(
+                        items = phase.categories.map {
+                            LibraryCategoryManagerItem(library = it.library, visible = it.visible)
+                        },
+                        onVisibilityChanged = onVisibleChange,
+                        onOrderChanged = onReorder,
+                        modifier = Modifier.fillMaxWidth().weight(1f),
+                        contentPadding = PaddingValues(start = spacingL, end = spacingL, bottom = spacingL),
+                    )
+                }
+            }
+        }
+    }
+}
+
+private data class ServerCategoryManagerStrings(
+    val title: String,
+    val loading: String,
+    val empty: String,
+    val close: String,
+)
+
+private fun serverCategoryManagerStrings(): ServerCategoryManagerStrings =
+    when (AppLanguageSettings.lockedDisplayLanguage) {
+        AppDisplayLanguage.SimplifiedChinese -> ServerCategoryManagerStrings(
+            title = "媒体库管理",
+            loading = "正在加载分类…",
+            empty = "暂无可管理的分类",
+            close = "关闭",
+        )
+        else -> ServerCategoryManagerStrings(
+            title = "Manage libraries",
+            loading = "Loading categories…",
+            empty = "No categories to manage",
+            close = "Close",
+        )
+    }
 
 private fun Modifier.serverCardReorderModifier(
     serverId: ServerId,
@@ -811,12 +927,14 @@ private fun serverManagementIconStrings(): ServerManagementIconStrings =
             customIcon = "自定义图标",
             switchToLeadingIconPresentation = "切换为左侧图标",
             switchToBackgroundIconPresentation = "切换为背景图标",
+            manageCategories = "管理分类",
         )
         else -> ServerManagementIconStrings(
             iconManagement = "Icon management",
             customIcon = "Custom icon",
             switchToLeadingIconPresentation = "Switch to leading icon",
             switchToBackgroundIconPresentation = "Switch to background icon",
+            manageCategories = "Manage categories",
         )
     }
 
@@ -825,6 +943,7 @@ private data class ServerManagementIconStrings(
     val customIcon: String,
     val switchToLeadingIconPresentation: String,
     val switchToBackgroundIconPresentation: String,
+    val manageCategories: String,
 )
 
 @Composable
