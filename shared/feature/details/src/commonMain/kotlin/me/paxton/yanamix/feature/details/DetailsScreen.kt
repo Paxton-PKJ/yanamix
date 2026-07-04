@@ -1,6 +1,7 @@
 package me.paxton.yanamix.feature.details
 
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.fadeIn
@@ -211,22 +212,30 @@ private fun DetailsContent(
             }
 
             Spacer(Modifier.height(spacingM))
-            AnimatedContent(
-                targetState = state.previewContentKey(),
-                transitionSpec = { fadeIn() togetherWith fadeOut() },
-                label = "detailsPreviewContent",
-            ) {
-                Column(modifier = horizontal) {
-                    ActionRow(
-                        state = state,
-                        appDisplayLanguage = appDisplayLanguage,
-                        onPlay = onPlay,
-                        onSelectAudioTrack = onSelectAudioTrack,
-                        onSelectSubtitleTrack = onSelectSubtitleTrack,
-                        onSelectSource = onSelectSource,
-                    )
+            // 选轨器/播放按钮块：切集时不整块重建、不做整块 crossfade。
+            // 整块 crossfade 会带来 SizeTransform 尺寸弹簧，既让下方简介被顶上去（问题①），
+            // 又使胶囊无法就地做 Ready→Loading 相位过渡（问题②）。改为块内各元素各自就地过渡：
+            // 播放按钮文案 crossfade + 进度伸缩，胶囊段内 spinner↔文字 crossfade，标签行等高占位固定。
+            Column(modifier = horizontal) {
+                ActionRow(
+                    state = state,
+                    appDisplayLanguage = appDisplayLanguage,
+                    onPlay = onPlay,
+                    onSelectAudioTrack = onSelectAudioTrack,
+                    onSelectSubtitleTrack = onSelectSubtitleTrack,
+                    onSelectSource = onSelectSource,
+                )
+            }
 
-                    state.overview?.let { overview ->
+            // 简介块：与选轨器过渡完全解耦，只在简介文本变化时自身 crossfade。
+            // 竖屏时简介在选轨器下方，切集时随内容淡入淡出即可，不受选轨器加载态影响。
+            AnimatedContent(
+                targetState = state.overview,
+                transitionSpec = { fadeIn() togetherWith fadeOut() },
+                label = "detailsOverview",
+            ) { overview ->
+                if (overview != null) {
+                    Column(modifier = horizontal) {
                         Spacer(Modifier.height(spacingM))
                         Text(
                             text = overview,
@@ -466,8 +475,8 @@ private fun ActionRow(
                 onSelectSubtitleTrack = onSelectSubtitleTrack,
                 fillWidth = true,
             )
-            // 第三行：版本标签
-            selectedSource?.let { SourceTagRow(it) }
+            // 第三行：版本标签。切集加载态标签未就绪也保留等高占位，防止下方简介上移侵占其位置（问题②）。
+            ReservedSourceTagRow(selectedSource)
         }
     } else {
         // 横屏 UI：宽度不足时，轨道选择器与版本标签整体换到播放按钮下方。
@@ -597,7 +606,8 @@ private fun LandscapeActionControls(
             fillWidth = stacked,
         )
         if (includeSourceTags) {
-            selectedSource?.let { SourceTagRow(it) }
+            // 切集加载态标签未就绪也保留等高占位，防止下方简介上移侵占其位置（问题②）。
+            ReservedSourceTagRow(selectedSource)
         }
     }
 }
@@ -653,26 +663,40 @@ private fun PlayButton(
         contentAlignment = Alignment.Center,
     ) {
         // 进度填充：按 position/duration 百分比，duration 缺失则不填；与外层共享胶囊裁剪。
-        button.progressFraction?.let { fraction ->
+        // 切集时进度比例变化（如 30%→新集 0%）用 animateFloatAsState 平滑伸缩，而非瞬跳。
+        val targetFraction = button.progressFraction ?: 0f
+        val animatedFraction by animateFloatAsState(targetFraction, label = "playButtonProgress")
+        if (animatedFraction > 0f) {
             Box(
                 modifier = Modifier
                     .align(Alignment.CenterStart)
                     .fillMaxHeight()
-                    .fillMaxWidth(fraction)
+                    .fillMaxWidth(animatedFraction)
                     .background(MaterialTheme.colorScheme.primaryContainer),
             )
         }
-        Text(
-            text = button.text,
-            style = MaterialTheme.typography.labelLarge,
-            color = MaterialTheme.colorScheme.onPrimary,
-            maxLines = 1,
-            modifier = Modifier.padding(horizontal = spacingL),
-        )
+        // 文案变化（切集导致「播放/继续观看」等文案切换）段内 crossfade，不硬切。
+        AnimatedContent(
+            targetState = button.text,
+            transitionSpec = { fadeIn() togetherWith fadeOut() },
+            label = "playButtonText",
+        ) { text ->
+            Text(
+                text = text,
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.onPrimary,
+                maxLines = 1,
+                modifier = Modifier.padding(horizontal = spacingL),
+            )
+        }
     }
 }
 
 private data class TrackOption(val id: String, val label: String, val subtitle: String? = null)
+
+// 胶囊的三种相位：加载中 / 不可用 / 就绪。三相位共用同一 Row 结构（三段占位），
+// 让 Loading→Ready 在胶囊内部就地过渡，而不是切换到另一套组件再整块淡入（问题③）。
+private enum class CapsulePhase { Loading, Unavailable, Ready }
 
 /**
  * 三分胶囊选择器：把「版本 / 音轨 / 字幕」三个原分离的选轨器合并为单个圆角胶囊，
@@ -695,14 +719,10 @@ private fun TrackSegmentedPicker(
     fillWidth: Boolean,
     modifier: Modifier = Modifier,
 ) {
-    if (previewState == TrackPreviewState.Loading || previewState == TrackPreviewState.Unavailable) {
-        TrackPreviewStatusPicker(
-            previewState = previewState,
-            appDisplayLanguage = appDisplayLanguage,
-            fillWidth = fillWidth,
-            modifier = modifier,
-        )
-        return
+    val phase = when (previewState) {
+        TrackPreviewState.Loading -> CapsulePhase.Loading
+        TrackPreviewState.Unavailable -> CapsulePhase.Unavailable
+        else -> CapsulePhase.Ready
     }
 
     val selectedSource = sources.firstOrNull { it.id == selectedSourceId } ?: sources.firstOrNull()
@@ -715,9 +735,9 @@ private fun TrackSegmentedPicker(
         )
     } ?: emptyList()
 
-    // 仅保留有数据的段：版本需 sources 非空；音轨需有音轨；字幕需有字幕（无字幕时整段隐藏，不再显示「关闭」占位）。
+    // Ready 相位的真实分段：仅保留有数据的段（版本需 sources 非空；音轨需有音轨；字幕需有字幕，无字幕时整段隐藏）。
     // 段 lambda 在 RowScope 上下文中执行，weight(1f) 在此处构建后传入段按钮（段按钮自身无 RowScope 接收者）。
-    val segments: List<@Composable RowScope.() -> Unit> = buildList {
+    val readySegments: List<@Composable RowScope.() -> Unit> = buildList {
         if (sources.isNotEmpty() && selectedSource != null) {
             add {
                 TrackSegmentButton(
@@ -773,7 +793,26 @@ private fun TrackSegmentedPicker(
             }
         }
     }
-    if (segments.isEmpty()) return
+    // Ready 且无任何真实分段：整胶囊不渲染（无版本/音轨/字幕数据）。
+    if (phase == CapsulePhase.Ready && readySegments.isEmpty()) return
+
+    // 实际渲染的分段：Ready 用真实分段；Loading/Unavailable 用三段固定占位（版本/音轨/字幕），
+    // 保持三段结构不变，让 Loading→Ready 在同一 Row 内就地过渡，而不是切换到另一套组件再整块淡入（问题③）。
+    val unavailableLabel = trackUnavailableLabel(appDisplayLanguage)
+    val segments: List<@Composable RowScope.() -> Unit> = when (phase) {
+        CapsulePhase.Ready -> readySegments
+        else -> listOf("版本", "音轨", "字幕").map { label ->
+            {
+                TrackSegmentButton(
+                    label = label,
+                    selectedLabel = unavailableLabel,
+                    modifier = if (fillWidth) Modifier.weight(1f) else Modifier,
+                    enabled = false,
+                    loading = phase == CapsulePhase.Loading,
+                ) {}
+            }
+        }
+    }
 
     Row(
         modifier = modifier
@@ -784,7 +823,10 @@ private fun TrackSegmentedPicker(
                 width = 1.dp,
                 color = MaterialTheme.colorScheme.outlineVariant,
                 shape = RoundedCornerShape(percent = 50),
-            ),
+            )
+            // 内容宽度变化（分段数量变化、内联态文字长度变化）时平滑伸缩（问题①）。
+            // 竖屏 fillWidth 时宽度恒为满宽，此处仅对横屏内联的宽度变化生效。
+            .animateContentSize(),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         segments.forEachIndexed { index, segment ->
@@ -820,65 +862,35 @@ private fun TrackSegmentButton(
             .padding(horizontal = spacingM),
         contentAlignment = Alignment.Center,
     ) {
-        if (loading) {
-            CircularProgressIndicator(
-                modifier = Modifier.width(18.dp).height(18.dp),
-                strokeWidth = 2.dp,
-            )
-        } else {
-            Text(
-                text = "$label：$selectedLabel",
-                style = MaterialTheme.typography.labelLarge,
-                color = if (enabled) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            YanamixDropdownMenu(
-                expanded = expanded,
-                onDismissRequest = { expanded = false },
-            ) {
-                // 函数类型调用不能用命名参数，按位置传 onDismiss（= 关闭本段下拉）。
-                dropdown { expanded = false }
-            }
-        }
-    }
-}
-
-@Composable
-private fun TrackPreviewStatusPicker(
-    previewState: TrackPreviewState,
-    appDisplayLanguage: AppDisplayLanguage,
-    fillWidth: Boolean,
-    modifier: Modifier = Modifier,
-) {
-    val loading = previewState == TrackPreviewState.Loading
-    val unavailableLabel = trackUnavailableLabel(appDisplayLanguage)
-    Row(
-        modifier = modifier
-            .then(if (fillWidth) Modifier.fillMaxWidth() else Modifier)
-            .height(buttonMinHeight)
-            .clip(RoundedCornerShape(percent = 50))
-            .border(
-                width = 1.dp,
-                color = MaterialTheme.colorScheme.outlineVariant,
-                shape = RoundedCornerShape(percent = 50),
-            ),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        listOf("版本", "音轨", "字幕").forEachIndexed { index, label ->
-            if (index > 0) {
-                VerticalDivider(
-                    modifier = Modifier.height(24.dp),
-                    color = MaterialTheme.colorScheme.outlineVariant,
+        // Loading↔文字、以及文字内容变化都在段内 crossfade：spinner→文字不闪切，选中标签变化平滑淡换（问题①③）。
+        // key 用 loading + 完整文案，任一变化即触发一次淡入淡出；宽度伸缩交给外层 Row 的 animateContentSize。
+        val content = if (loading) null else "$label：$selectedLabel"
+        AnimatedContent(
+            targetState = content,
+            transitionSpec = { fadeIn() togetherWith fadeOut() },
+            label = "trackSegmentContent",
+        ) { text ->
+            if (text == null) {
+                CircularProgressIndicator(
+                    modifier = Modifier.width(18.dp).height(18.dp),
+                    strokeWidth = 2.dp,
+                )
+            } else {
+                Text(
+                    text = text,
+                    style = MaterialTheme.typography.labelLarge,
+                    color = if (enabled) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
-            TrackSegmentButton(
-                label = label,
-                selectedLabel = unavailableLabel,
-                modifier = if (fillWidth) Modifier.weight(1f) else Modifier,
-                enabled = false,
-                loading = loading,
-            ) {}
+        }
+        YanamixDropdownMenu(
+            expanded = expanded,
+            onDismissRequest = { expanded = false },
+        ) {
+            // 函数类型调用不能用命名参数，按位置传 onDismiss（= 关闭本段下拉）。
+            dropdown { expanded = false }
         }
     }
 }
@@ -910,17 +922,25 @@ private fun SourceDropdownItem(
     }
 }
 
+/**
+ * 保留行高的版本标签行：即使 source 为空或无标签（切集加载态 sources 尚未就绪），也用一枚不可见占位标签
+ * 保留同等行高，防止未加载时下方简介上移侵占标签行位置（问题②）。占位用真实 [SourceTag] 渲染后 alpha 置零，
+ * 行高随字体/密度自动适配，不硬编码 dp。竖屏与横屏（简介统一在动作块下方）均调用此版本。
+ */
 @Composable
-private fun SourceTagRow(source: PlayerMediaSource) {
-    val tags = source.buildTags()
-    if (tags.isEmpty()) return
+private fun ReservedSourceTagRow(source: PlayerMediaSource?) {
+    val tags = source?.buildTags().orEmpty()
     Row(
         modifier = Modifier
             .horizontalScroll(rememberScrollState())
             .padding(top = spacingXS),
         horizontalArrangement = Arrangement.spacedBy(spacingXS),
     ) {
-        tags.forEach { tag -> SourceTag(tag) }
+        if (tags.isEmpty()) {
+            Box(Modifier.alpha(0f)) { SourceTag(" ") }
+        } else {
+            tags.forEach { tag -> SourceTag(tag) }
+        }
     }
 }
 
@@ -990,20 +1010,6 @@ private fun trackUnavailableLabel(appDisplayLanguage: AppDisplayLanguage): Strin
         AppDisplayLanguage.SimplifiedChinese -> "不可用"
         else -> "Unavailable"
     }
-
-private data class PreviewContentKey(
-    val playbackTargetRef: MediaRef?,
-    val selectedEpisodeRef: MediaRef?,
-    val overview: String?,
-    val trackPreviewState: TrackPreviewState,
-)
-
-private fun DetailsUiState.Content.previewContentKey(): PreviewContentKey = PreviewContentKey(
-    playbackTargetRef = playbackTargetRef,
-    selectedEpisodeRef = selectedEpisodeRef,
-    overview = overview,
-    trackPreviewState = trackPreviewState,
-)
 
 @Composable
 private fun EpisodeRail(
