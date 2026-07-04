@@ -17,6 +17,7 @@ internal data class EmbyBaseItemDto(
     @SerialName("Overview") val overview: String? = null,
     @SerialName("ProductionYear") val productionYear: Int? = null,
     @SerialName("PremiereDate") val premiereDate: String? = null,
+    @SerialName("DateCreated") val dateCreated: String? = null,
     @SerialName("EndDate") val endDate: String? = null,
     @SerialName("OfficialRating") val officialRating: String? = null,
     @SerialName("CommunityRating") val communityRating: Double? = null,

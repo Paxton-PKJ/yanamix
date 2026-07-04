@@ -1,5 +1,7 @@
 package me.paxton.yanamix.feature.details
 
+import kotlin.time.Duration
+import kotlin.time.Instant
 import me.paxton.yanamix.domain.id.MediaRef
 import me.paxton.yanamix.domain.media.EpisodeSummary
 import me.paxton.yanamix.domain.media.MediaDetail
@@ -48,6 +50,29 @@ sealed interface DetailsUiState {
                 val episode = detail.episodes.firstOrNull { it.id == targetMediaId }
                 val status = episode?.watchedState?.status ?: detail.watchedState?.status
                 return status == WatchStatus.Watched
+            }
+
+        /**
+         * 当前播放目标（[playbackTargetRef]，回退到详情主对象）的入库时间：
+         * 剧集取对应集的 [me.paxton.yanamix.domain.media.EpisodeSummary.dateCreated]，否则取详情主对象。
+         * 供「媒体信息」栏展示当前选中集的添加日期，与 [currentTargetWatched] 同构。
+         */
+        val currentTargetDateCreated: Instant?
+            get() {
+                val targetMediaId = playbackTargetRef?.mediaId ?: detail.ref.mediaId
+                val episode = detail.episodes.firstOrNull { it.id == targetMediaId }
+                return episode?.dateCreated ?: detail.dateCreated
+            }
+
+        /**
+         * 当前播放目标的时长：剧集取对应集 runtime，否则取详情主对象 runtime。
+         * 供「媒体信息」栏展示当前选中集时长。
+         */
+        val currentTargetRuntime: Duration?
+            get() {
+                val targetMediaId = playbackTargetRef?.mediaId ?: detail.ref.mediaId
+                val episode = detail.episodes.firstOrNull { it.id == targetMediaId }
+                return episode?.runtime ?: detail.runtime
             }
     }
 

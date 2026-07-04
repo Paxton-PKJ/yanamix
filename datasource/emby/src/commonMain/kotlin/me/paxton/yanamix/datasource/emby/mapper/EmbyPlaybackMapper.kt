@@ -79,6 +79,8 @@ private fun EmbyMediaSourceInfoDto.toDatasourceSource(
     uri = uri,
     delivery = delivery,
     container = container,
+    path = path?.takeIf { it.isNotBlank() },
+    sizeBytes = size,
     videoTracks = mediaStreams.mapNotNull { it.toVideoTrack() },
     audioTracks = mediaStreams.mapNotNull { it.toAudioTrack() },
     subtitleTracks = mediaStreams.mapNotNull { it.toSubtitleTrack(resolveUrl) },
@@ -98,6 +100,20 @@ private fun EmbyMediaStreamDto.toVideoTrack(): DatasourceVideoTrack? {
         title = title,
         bitRate = bitRate,
         videoRange = videoRange,
+        profile = profile,
+        level = level,
+        bitDepth = bitDepth,
+        aspectRatio = aspectRatio,
+        pixelFormat = pixelFormat,
+        colorSpace = colorSpace,
+        colorTransfer = colorTransfer,
+        colorPrimaries = colorPrimaries,
+        videoRangeType = videoRangeType,
+        // 真实帧率优先，缺失才回退平均帧率；两者皆空则保持 null（不伪造数值）。
+        frameRate = realFrameRate ?: averageFrameRate,
+        isAvc = isAvc == true,
+        isInterlaced = isInterlaced == true,
+        refFrames = refFrames,
     )
 }
 
@@ -109,6 +125,13 @@ private fun EmbyMediaStreamDto.toAudioTrack(): DatasourceAudioTrack? {
         codec = codec,
         language = language,
         displayName = displayTitle,
+        channels = channels,
+        channelLayout = channelLayout,
+        sampleRate = sampleRate,
+        bitRate = bitRate,
+        profile = profile,
+        level = level,
+        bitDepth = bitDepth,
         isDefault = isDefault == true,
     )
 }

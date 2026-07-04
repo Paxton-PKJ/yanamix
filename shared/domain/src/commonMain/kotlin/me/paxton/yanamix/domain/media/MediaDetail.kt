@@ -1,6 +1,7 @@
 package me.paxton.yanamix.domain.media
 
 import kotlin.time.Duration
+import kotlin.time.Instant
 import me.paxton.yanamix.domain.id.LibraryId
 import me.paxton.yanamix.domain.id.MediaRef
 import me.paxton.yanamix.domain.playback.WatchedState
@@ -12,6 +13,8 @@ data class MediaDetail(
     val libraryId: LibraryId? = null,
     val overview: String? = null,
     val runtime: Duration? = null,
+    /** 入库时间（Emby DateCreated，UTC ISO-8601）。缺失时为 null，不伪造时间。 */
+    val dateCreated: Instant? = null,
     val productionYear: Int? = null,
     val contentRating: String? = null,
     val communityRating: Double? = null,

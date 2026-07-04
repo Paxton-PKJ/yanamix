@@ -112,6 +112,7 @@ internal fun EmbyBaseItemDto.toMediaDetail(
         libraryId = parentId?.takeIf { it.isNotBlank() }?.let(::LibraryId),
         overview = overview,
         runtime = runTimeTicks.toDuration(),
+        dateCreated = dateCreated.toInstantOrNull(),
         productionYear = productionYear,
         contentRating = officialRating?.takeIf { it.isNotBlank() },
         communityRating = communityRating,
@@ -156,6 +157,7 @@ internal fun EmbyBaseItemDto.toEpisodeSummary(
         overview = overview,
         images = primaryImageOnly(itemId, imageUrlFactory),
         watchedState = userData?.toWatchedState(serverId, userId, mediaId, runTimeTicks.toDuration()),
+        dateCreated = dateCreated.toInstantOrNull(),
     )
 }
 
@@ -337,3 +339,7 @@ internal fun String?.toIsoYearOrNull(): Int? {
     val value = this?.trim()?.takeIf { it.isNotBlank() } ?: return null
     return isoYearPrefixRegex.find(value)?.groupValues?.getOrNull(1)?.toIntOrNull()
 }
+
+// Emby DateCreated 等时间字段为 ISO-8601 时间戳；解析失败时按缺失处理，不伪造时间（与 toWatchedState 一致）。
+internal fun String?.toInstantOrNull(): Instant? =
+    this?.takeIf { it.isNotBlank() }?.let { raw -> runCatching { Instant.parse(raw) }.getOrNull() }

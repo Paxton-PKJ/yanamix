@@ -104,6 +104,8 @@ class EmbyFixtureMappingTest {
         val lightLogo = detail.images.firstOrNull { it.kind == MediaImageKind.LogoLight }
         assertNotNull(lightLogo, "LogoLight image should be mapped from ImageTags.LogoLightColor")
         assertTrue(lightLogo.url.contains("logo-light-tag-placeholder"), "LogoLight URL should use LogoLightColor tag: ${lightLogo.url}")
+        // 入库时间从 DateCreated 透传（UTC ISO-8601，Instant.parse 解析）。
+        assertEquals("2024-01-20T15:45:00Z", detail.dateCreated?.toString())
     }
 
     @Test
@@ -120,6 +122,9 @@ class EmbyFixtureMappingTest {
         assertEquals(2, detail.seasons.size)
         assertEquals(3, detail.episodes.size)
         assertEquals(58, detail.episodes.first().runtime?.inWholeMinutes)
+        // 入库时间为集级字段：episode-1 有 DateCreated，episode-2 缺失时保持 null（不伪造时间）。
+        assertEquals("2023-05-14T08:30:00Z", detail.episodes.first { it.id.value == "episode-1" }.dateCreated?.toString())
+        assertEquals(null, detail.episodes.first { it.id.value == "episode-2" }.dateCreated)
     }
 
     @Test
@@ -134,6 +139,29 @@ class EmbyFixtureMappingTest {
         assertEquals("h264", direct.sources.single().videoTracks.single().codec)
         assertEquals("aac", direct.sources.single().audioTracks.single().codec)
         assertTrue(direct.sources.single().subtitleTracks.single().external)
+        // 媒体信息栏新增字段：源文件路径/大小、音频声道数/比特率、视频比特率均从 DTO 透传。
+        assertEquals("https://media.example.invalid/movie-1.mkv", direct.sources.single().path)
+        assertEquals(1610612736L, direct.sources.single().sizeBytes)
+        assertEquals(6, direct.sources.single().audioTracks.single().channels)
+        assertEquals(384000, direct.sources.single().audioTracks.single().bitRate)
+        assertEquals(8000000, direct.sources.single().videoTracks.single().bitRate)
+        // 扩展元信息：视频 profile/级别/位深/宽高比/像素格式/色彩/帧率/AVC/参考帧，
+        // 音频 profile/声道布局/采样率，均逐层透传到 datasource 层。
+        val video = direct.sources.single().videoTracks.single()
+        assertEquals("High", video.profile)
+        assertEquals(4.1, video.level)
+        assertEquals(8, video.bitDepth)
+        assertEquals("16:9", video.aspectRatio)
+        assertEquals("yuv420p", video.pixelFormat)
+        assertEquals("bt709", video.colorSpace)
+        assertEquals("SDR", video.videoRange)
+        assertEquals(23.976, video.frameRate) // 真实帧率优先
+        assertTrue(video.isAvc)
+        assertEquals(1, video.refFrames)
+        val audio = direct.sources.single().audioTracks.single()
+        assertEquals("LC", audio.profile)
+        assertEquals("5.1", audio.channelLayout)
+        assertEquals(48000, audio.sampleRate)
 
         assertEquals("play-session-2", transcode.playSessionId)
         assertEquals(PlaybackDelivery.Transcoded, transcode.sources.single().delivery)

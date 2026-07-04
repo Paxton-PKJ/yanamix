@@ -6,7 +6,8 @@
       "Type": "Episode",
       "ParentIndexNumber": 1,
       "IndexNumber": 1,
-      "RunTimeTicks": 34800000000
+      "RunTimeTicks": 34800000000,
+      "DateCreated": "2023-05-14T08:30:00.0000000Z"
     },
     {
       "Id": "episode-2",

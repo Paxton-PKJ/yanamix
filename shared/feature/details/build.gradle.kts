@@ -18,6 +18,8 @@ kotlin {
             implementation(projects.shared.ui.adaptive)
             implementation(projects.shared.ui.mediaselect)
             implementation(projects.shared.videoPlayer.videoPlayerApi)
+            implementation(projects.shared.platform.api)
+            implementation(libs.compose.material.icons.extended)
             implementation(libs.compose.runtime)
             implementation(libs.compose.foundation)
             implementation(libs.compose.material3)
