@@ -30,6 +30,7 @@ import me.paxton.yanamix.domain.id.MediaRef
 import me.paxton.yanamix.domain.id.ServerId
 import me.paxton.yanamix.domain.id.UserId
 import me.paxton.yanamix.domain.media.ExternalIdSource
+import me.paxton.yanamix.domain.media.ExternalLink
 import me.paxton.yanamix.domain.media.MediaImageKind
 import me.paxton.yanamix.domain.media.MediaType
 import me.paxton.yanamix.domain.playback.WatchStatus
@@ -85,9 +86,23 @@ class EmbyDatasourceDetailsTest {
         assertEquals(90, watchedState.position?.duration?.inWholeMinutes)
         assertEquals(Instant.parse("2026-05-01T12:30:00.0000000Z"), watchedState.lastPlayedDate)
         assertFalse(detail.isFavorite)
+        // 外部链接经真实 HTTP 反序列化路径（client.send + embyJson）从 ExternalUrls 映射，
+        // 验证运行时链路而非仅 DTO 直构（EmbyFixtureMappingTest 覆盖后者）。
+        assertEquals(
+            listOf(
+                ExternalLink("IMDb", "https://www.imdb.com/title/tt1234567/"),
+                ExternalLink("TheMovieDb", "https://www.themoviedb.org/movie/12345"),
+            ),
+            detail.externalLinks,
+        )
         assertTrue(requestedUrl.contains("/Users/user-1/Items?"))
         assertTrue(requestedUrl.contains("Ids=movie-1"))
         assertTrue(requestedUrl.contains("Fields=Overview%2CPrimaryImageAspectRatio%2CProviderIds%2CImageTags%2CPeople"))
+        // Fields 必须包含 ExternalUrls，否则 Emby 不会在响应中构造该数组（服务端按 ProviderIds 即时生成）。
+        assertTrue(
+            requestedUrl.contains("ExternalUrls"),
+            "detailQueryParameters 的 Fields 必须请求 ExternalUrls：$requestedUrl",
+        )
     }
 
     @Test
@@ -204,6 +219,10 @@ class EmbyDatasourceDetailsTest {
                   "CommunityRating": 8.4,
                   "Genres": ["Action", "Sci-Fi"],
                   "ProviderIds": { "Tmdb": "12345", "Imdb": "tt1234567", "UnknownProvider": "ignored" },
+                  "ExternalUrls": [
+                    { "Name": "IMDb", "Url": "https://www.imdb.com/title/tt1234567/" },
+                    { "Name": "TheMovieDb", "Url": "https://www.themoviedb.org/movie/12345" }
+                  ],
                   "ImageTags": { "Primary": "primary-tag" },
                   "BackdropImageTags": ["backdrop-tag"],
                   "People": [

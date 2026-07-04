@@ -27,6 +27,7 @@ import me.paxton.yanamix.domain.id.MediaRef
 import me.paxton.yanamix.domain.id.ServerId
 import me.paxton.yanamix.domain.id.UserId
 import me.paxton.yanamix.domain.media.ExternalIdSource
+import me.paxton.yanamix.domain.media.ExternalLink
 import me.paxton.yanamix.domain.media.LibrarySummary
 import me.paxton.yanamix.domain.media.MediaImageKind
 import me.paxton.yanamix.domain.media.MediaItem
@@ -106,6 +107,14 @@ class EmbyFixtureMappingTest {
         assertTrue(lightLogo.url.contains("logo-light-tag-placeholder"), "LogoLight URL should use LogoLightColor tag: ${lightLogo.url}")
         // 入库时间从 DateCreated 透传（UTC ISO-8601，Instant.parse 解析）。
         assertEquals("2024-01-20T15:45:00Z", detail.dateCreated?.toString())
+        // 外部链接从 ExternalUrls 原样透传；name/url 任一为空的项被丢弃（fixture 含一个空 Name 项）。
+        assertEquals(
+            listOf(
+                ExternalLink("IMDb", "https://www.imdb.com/title/tt1234567/"),
+                ExternalLink("TheMovieDb", "https://www.themoviedb.org/movie/12345"),
+            ),
+            detail.externalLinks,
+        )
     }
 
     @Test
@@ -125,6 +134,24 @@ class EmbyFixtureMappingTest {
         // 入库时间为集级字段：episode-1 有 DateCreated，episode-2 缺失时保持 null（不伪造时间）。
         assertEquals("2023-05-14T08:30:00Z", detail.episodes.first { it.id.value == "episode-1" }.dateCreated?.toString())
         assertEquals(null, detail.episodes.first { it.id.value == "episode-2" }.dateCreated)
+        // 外部链接为各层独立字段：剧集主体、季、集分别只透传自身 ExternalUrls，缺失不向上回退。
+        assertEquals(
+            listOf(ExternalLink("TheTVDB", "https://thetvdb.com/series/777")),
+            detail.externalLinks,
+        )
+        assertEquals(
+            listOf(ExternalLink("TheTVDB", "https://thetvdb.com/series/example/seasons/official/1")),
+            detail.seasons.first { it.seasonNumber == 1 }.externalLinks,
+        )
+        assertEquals(emptyList(), detail.seasons.first { it.seasonNumber == 2 }.externalLinks)
+        assertEquals(
+            listOf(
+                ExternalLink("IMDb", "https://www.imdb.com/title/tt2000001/"),
+                ExternalLink("TheTVDB", "https://thetvdb.com/?tab=episode&id=3000001"),
+            ),
+            detail.episodes.first { it.id.value == "episode-1" }.externalLinks,
+        )
+        assertEquals(emptyList(), detail.episodes.first { it.id.value == "episode-2" }.externalLinks)
     }
 
     @Test

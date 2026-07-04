@@ -7,7 +7,11 @@
       "ParentIndexNumber": 1,
       "IndexNumber": 1,
       "RunTimeTicks": 34800000000,
-      "DateCreated": "2023-05-14T08:30:00.0000000Z"
+      "DateCreated": "2023-05-14T08:30:00.0000000Z",
+      "ExternalUrls": [
+        { "Name": "IMDb", "Url": "https://www.imdb.com/title/tt2000001/" },
+        { "Name": "TheTVDB", "Url": "https://thetvdb.com/?tab=episode&id=3000001" }
+      ]
     },
     {
       "Id": "episode-2",

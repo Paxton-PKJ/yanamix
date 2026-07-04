@@ -9,4 +9,5 @@ data class SeasonSummary(
     val episodeCount: Int? = null,
     val overview: String? = null,
     val images: List<MediaImage> = emptyList(),
+    val externalLinks: List<ExternalLink> = emptyList(),
 )

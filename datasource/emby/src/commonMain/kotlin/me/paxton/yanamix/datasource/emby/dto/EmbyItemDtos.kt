@@ -28,6 +28,9 @@ internal data class EmbyBaseItemDto(
     @SerialName("ParentIndexNumber") val parentIndexNumber: Int? = null,
     @SerialName("ChildCount") val childCount: Int? = null,
     @SerialName("ProviderIds") val providerIds: Map<String, String> = emptyMap(),
+    // Emby BaseItemDto.ExternalUrls：服务端预生成的外部链接列表（[{Name, Url}]，如 IMDb / TheMovieDb / Trakt）。
+    // 原样透传，不自造 URL 模板。见 docs/external/emby-sdk Documentation: BaseItemDto.ExternalUrls: ExternalUrl[]。
+    @SerialName("ExternalUrls") val externalUrls: List<EmbyExternalUrlDto> = emptyList(),
     @SerialName("ImageTags") val imageTags: Map<String, String> = emptyMap(),
     // Emby BaseItemDto 把 Backdrop 图片标签放在独立的 BackdropImageTags 数组字段，
     // 而不是 ImageTags 字典里，因为一个 item 可以有多张 Backdrop。
@@ -35,6 +38,12 @@ internal data class EmbyBaseItemDto(
     @SerialName("BackdropImageTags") val backdropImageTags: List<String> = emptyList(),
     @SerialName("People") val people: List<EmbyPersonDto> = emptyList(),
     @SerialName("UserData") val userData: EmbyUserItemDataDto? = null,
+)
+
+@Serializable
+internal data class EmbyExternalUrlDto(
+    @SerialName("Name") val name: String? = null,
+    @SerialName("Url") val url: String? = null,
 )
 
 @Serializable

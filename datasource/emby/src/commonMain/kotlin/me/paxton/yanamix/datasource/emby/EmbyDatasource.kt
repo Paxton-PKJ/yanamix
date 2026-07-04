@@ -792,7 +792,7 @@ internal class EmbyDatasource(
         EmbyQueryParameter("EnableUserData", "true"),
         EmbyQueryParameter("EnableImages", "true"),
         EmbyQueryParameter("EnableImageTypes", embyImageTypes),
-        EmbyQueryParameter("Fields", "Overview,PrimaryImageAspectRatio,ProviderIds,ImageTags,People,DateCreated"),
+        EmbyQueryParameter("Fields", "Overview,PrimaryImageAspectRatio,ProviderIds,ImageTags,People,DateCreated,ExternalUrls"),
     )
 
     private fun personQueryParameters(userId: String): List<EmbyQueryParameter> = listOf(
@@ -1014,7 +1014,7 @@ internal class EmbyDatasource(
         EmbyQueryParameter("EnableUserData", "true"),
         EmbyQueryParameter("EnableImages", "true"),
         EmbyQueryParameter("EnableImageTypes", embyImageTypes),
-        EmbyQueryParameter("Fields", "Overview,PrimaryImageAspectRatio,ProviderIds,ImageTags,DateCreated"),
+        EmbyQueryParameter("Fields", "Overview,PrimaryImageAspectRatio,ProviderIds,ImageTags,DateCreated,ExternalUrls"),
     )
 
     private fun Set<me.paxton.yanamix.domain.media.MediaType>.toIncludeItemTypes(): String? =

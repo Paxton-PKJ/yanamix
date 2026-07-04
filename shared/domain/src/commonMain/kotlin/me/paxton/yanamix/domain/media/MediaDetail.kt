@@ -20,6 +20,8 @@ data class MediaDetail(
     val communityRating: Double? = null,
     val genres: List<String> = emptyList(),
     val externalIds: Map<ExternalIdSource, String> = emptyMap(),
+    /** Emby ExternalUrls 原样透传（名称 + URL）。缺失时为空列表，不自造 URL 模板。 */
+    val externalLinks: List<ExternalLink> = emptyList(),
     val images: List<MediaImage> = emptyList(),
     val credits: List<MediaCredit> = emptyList(),
     val watchedState: WatchedState? = null,

@@ -4,6 +4,7 @@ import kotlin.time.Duration
 import kotlin.time.Instant
 import me.paxton.yanamix.domain.id.MediaRef
 import me.paxton.yanamix.domain.media.EpisodeSummary
+import me.paxton.yanamix.domain.media.ExternalLink
 import me.paxton.yanamix.domain.media.MediaDetail
 import me.paxton.yanamix.domain.media.SeasonSummary
 import me.paxton.yanamix.domain.playback.UserTrackSelection
@@ -73,6 +74,22 @@ sealed interface DetailsUiState {
                 val targetMediaId = playbackTargetRef?.mediaId ?: detail.ref.mediaId
                 val episode = detail.episodes.firstOrNull { it.id == targetMediaId }
                 return episode?.runtime ?: detail.runtime
+            }
+
+        /**
+         * 当前目标的外部链接，选择层级跟随「简介」：显式选中集时取该集，否则取选中季，
+         * 均缺失（如电影）时取详情主对象。各层只返回自身链接，缺失不向上回退——
+         * 集没有链接就展示空态，不借用季/剧集主体的链接。
+         */
+        val currentTargetExternalLinks: List<ExternalLink>
+            get() {
+                selectedEpisodeRef?.let { ref ->
+                    return detail.episodes.firstOrNull { it.id == ref.mediaId }?.externalLinks.orEmpty()
+                }
+                selectedSeasonNumber?.let { seasonNumber ->
+                    detail.seasons.firstOrNull { it.seasonNumber == seasonNumber }?.let { return it.externalLinks }
+                }
+                return detail.externalLinks
             }
     }
 

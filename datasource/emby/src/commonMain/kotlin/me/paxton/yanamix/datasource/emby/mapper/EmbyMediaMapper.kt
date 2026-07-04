@@ -18,8 +18,10 @@ import me.paxton.yanamix.domain.id.PersonId
 import me.paxton.yanamix.domain.id.PersonRef
 import me.paxton.yanamix.domain.id.ServerId
 import me.paxton.yanamix.domain.id.UserId
+import me.paxton.yanamix.datasource.emby.dto.EmbyExternalUrlDto
 import me.paxton.yanamix.domain.media.EpisodeSummary
 import me.paxton.yanamix.domain.media.ExternalIdSource
+import me.paxton.yanamix.domain.media.ExternalLink
 import me.paxton.yanamix.domain.media.Genre
 import me.paxton.yanamix.domain.media.GenreId
 import me.paxton.yanamix.domain.media.LibrarySummary
@@ -118,6 +120,7 @@ internal fun EmbyBaseItemDto.toMediaDetail(
         communityRating = communityRating,
         genres = genres.filter { it.isNotBlank() },
         externalIds = providerIds.toExternalIds(),
+        externalLinks = externalUrls.toExternalLinks(),
         images = toMediaImages(itemId, imageUrlFactory),
         credits = people.mapNotNull { it.toMediaCredit(serverId, imageUrlFactory) },
         watchedState = userData?.toWatchedState(serverId, userId, mediaId, runTimeTicks.toDuration()),
@@ -137,6 +140,7 @@ internal fun EmbyBaseItemDto.toSeasonSummary(
         seasonNumber = indexNumber,
         episodeCount = childCount,
         overview = overview,
+        externalLinks = externalUrls.toExternalLinks(),
         images = primaryImageOnly(itemId, imageUrlFactory),
     )
 }
@@ -155,6 +159,7 @@ internal fun EmbyBaseItemDto.toEpisodeSummary(
         episodeNumber = indexNumber,
         runtime = runTimeTicks.toDuration(),
         overview = overview,
+        externalLinks = externalUrls.toExternalLinks(),
         images = primaryImageOnly(itemId, imageUrlFactory),
         watchedState = userData?.toWatchedState(serverId, userId, mediaId, runTimeTicks.toDuration()),
         dateCreated = dateCreated.toInstantOrNull(),
@@ -272,6 +277,13 @@ private fun EmbyBaseItemDto.primaryImageOnly(
 ): List<MediaImage> = listOfNotNull(
     imageTags.imageFor("Primary", MediaImageKind.Primary, itemId, imageUrlFactory),
 )
+
+// Emby BaseItemDto.ExternalUrls 原样透传为领域 ExternalLink；name/url 任一为空的项丢弃，不自造 URL。
+private fun List<EmbyExternalUrlDto>.toExternalLinks(): List<ExternalLink> = mapNotNull { dto ->
+    val name = dto.name?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+    val url = dto.url?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+    ExternalLink(name = name, url = url)
+}
 
 private fun Map<String, String>.toExternalIds(): Map<ExternalIdSource, String> = mapNotNull { (source, value) ->
     val cleanValue = value.takeIf { it.isNotBlank() } ?: return@mapNotNull null
