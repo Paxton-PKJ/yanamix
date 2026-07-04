@@ -38,7 +38,9 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.LinearWavyProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
@@ -1068,12 +1070,10 @@ private fun EpisodeCard(
                 val state = episode.watchedState
                 if (state?.status == WatchStatus.InProgress) {
                     state.progressFraction()?.let { fraction ->
-                        Box(
-                            modifier = Modifier
-                                .align(Alignment.BottomStart)
-                                .fillMaxWidth(fraction)
-                                .height(3.dp)
-                                .background(MaterialTheme.colorScheme.primary),
+                        EpisodeProgressIndicator(
+                            progress = fraction,
+                            selected = selected,
+                            modifier = Modifier.align(Alignment.BottomStart),
                         )
                     }
                 } else if (state?.status == WatchStatus.Watched) {
@@ -1108,6 +1108,34 @@ private fun EpisodeCard(
         }
     }
 }
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+private fun EpisodeProgressIndicator(
+    progress: Float,
+    selected: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    val color = MaterialTheme.colorScheme.primary
+    // 静态/波浪统一交给 LinearWavyProgressIndicator：振幅只依赖 selected 的阶跃回调，
+    // 由组件内部的 Increasing/Decreasing 规格平滑起波（0→0.75）与落回静态（0.75→0）。
+    // 不要在外层再套 animateFloatAsState——那会让 amplitude lambda 引用保持不变，
+    // 组件只在挂载那一帧采样一次振幅，切换后的卡片就会卡在 0 变成平线。
+    LinearWavyProgressIndicator(
+        progress = { progress },
+        modifier = modifier.fillMaxWidth().height(WavyProgressContainerHeight),
+        color = color,
+        trackColor = Color.Transparent,
+        gapSize = 0.dp,
+        stopSize = 0.dp,
+        amplitude = { if (selected) SelectedEpisodeProgressAmplitude else 0f },
+    )
+}
+
+private const val SelectedEpisodeProgressAmplitude = 0.75f
+// 与 M3 WavyProgressIndicatorDefaults.LinearContainerHeight(WaveHeight=10dp) 对齐，
+// 波形绕容器垂直中心摆动，0.75 振幅峰值约 2.25dp，加圆头半宽仍落在 10dp 内不裁切。
+private val WavyProgressContainerHeight = 10.dp
 
 @Composable
 private fun CreditRail(
