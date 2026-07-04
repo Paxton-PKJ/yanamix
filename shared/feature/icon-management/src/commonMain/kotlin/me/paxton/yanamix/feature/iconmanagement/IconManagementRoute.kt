@@ -3,24 +3,14 @@ package me.paxton.yanamix.feature.iconmanagement
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
-import me.paxton.yanamix.domain.id.ServerId
-import me.paxton.yanamix.domain.repository.IconPackRepository
-import me.paxton.yanamix.domain.repository.ServerRepository
 
 @Composable
 fun IconManagementRoute(
     mode: IconManagementMode,
-    iconPackRepository: IconPackRepository,
-    serverRepository: ServerRepository,
+    holder: IconManagementStateHolder,
     onBack: () -> Unit,
     onDone: () -> Unit,
 ) {
-    val scope = rememberCoroutineScope()
-    val holder = remember(iconPackRepository, serverRepository, mode, scope) {
-        IconManagementStateHolder(iconPackRepository, mode, scope)
-    }
     val state by holder.state.collectAsState()
 
     IconManagementScreen(
@@ -38,6 +28,3 @@ fun IconManagementRoute(
         onVisibleIconsChanged = holder::cacheVisibleIcons,
     )
 }
-
-
-

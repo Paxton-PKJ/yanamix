@@ -1,5 +1,12 @@
 package me.paxton.yanamix.appshell
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.WindowInsets
@@ -25,11 +32,14 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.navigation3.runtime.entryProvider
+import androidx.navigation3.ui.NavDisplay
 import me.paxton.yanamix.appshell.di.platformFakeModule
 import me.paxton.yanamix.appshell.image.createImageHttpClient
 import me.paxton.yanamix.appshell.navigation.AppNavigationState
@@ -49,15 +59,20 @@ import me.paxton.yanamix.domain.repository.TrackSelectionRepository
 import me.paxton.yanamix.domain.settings.AppDisplayLanguage
 import me.paxton.yanamix.domain.settings.AppLanguageSettings
 import me.paxton.yanamix.feature.details.DetailsRoute
+import me.paxton.yanamix.feature.details.DetailsStateHolder
 import me.paxton.yanamix.feature.diagnostics.DiagnosticsRoute
 import me.paxton.yanamix.feature.iconmanagement.IconManagementMode
 import me.paxton.yanamix.feature.iconmanagement.IconManagementRoute
+import me.paxton.yanamix.feature.iconmanagement.IconManagementStateHolder
 import me.paxton.yanamix.feature.diagnostics.PlatformDiagnosticsUiState
 import me.paxton.yanamix.feature.library.LibraryRoute
 import me.paxton.yanamix.feature.library.LibraryStateHolder
 import me.paxton.yanamix.feature.librarybrowser.LibraryBrowserRoute
+import me.paxton.yanamix.feature.librarybrowser.LibraryBrowserStateHolder
 import me.paxton.yanamix.feature.librarybrowser.MediaListRoute
+import me.paxton.yanamix.feature.librarybrowser.MediaListStateHolder
 import me.paxton.yanamix.feature.persondetails.PersonDetailsRoute
+import me.paxton.yanamix.feature.persondetails.PersonDetailsStateHolder
 import me.paxton.yanamix.feature.player.PlayerRoute
 import me.paxton.yanamix.feature.search.SearchRoute
 import me.paxton.yanamix.feature.search.SearchStateHolder
@@ -65,7 +80,9 @@ import me.paxton.yanamix.feature.servermanagement.ServerIconPresentation
 import me.paxton.yanamix.feature.servermanagement.ServerManagementRoute
 import me.paxton.yanamix.feature.servermanagement.ServerManagementStateHolder
 import me.paxton.yanamix.feature.settings.SettingsRoute
+import me.paxton.yanamix.feature.settings.SettingsStateHolder
 import me.paxton.yanamix.feature.settings.appearance.AppearanceRoute
+import me.paxton.yanamix.feature.settings.appearance.AppearanceStateHolder
 import me.paxton.yanamix.platform.api.PlatformServices
 import me.paxton.yanamix.platform.api.network.NetworkState
 import me.paxton.yanamix.platform.api.storage.SettingsStore
@@ -283,9 +300,10 @@ private fun AppShell(
     windowContentTopPadding: Dp,
     systemBackHandler: @Composable (enabled: Boolean, onBack: () -> Unit) -> Unit,
 ) {
-    val nav = remember { AppNavigationState() }
+    val appScope = rememberCoroutineScope()
+    val nav = remember(appScope) { AppNavigationState(holderScope = appScope) }
     val currentRoute by nav.currentRoute.collectAsState()
-    val canGoBack by nav.canGoBack.collectAsState()
+    val activeTab by nav.activeTab.collectAsState()
     val activeServer by nav.activeServer.collectAsState()
     val serverRepo = koinInject<ServerRepository>()
     val mediaRepo = koinInject<MediaRepository>()
@@ -298,7 +316,6 @@ private fun AppShell(
     val settingsRepository = koinInject<SettingsRepository>()
     val platformServices = koinInject<PlatformServices>()
     val networkState by platformServices.networkMonitor.state.collectAsState()
-    val appScope = rememberCoroutineScope()
 
     // 场景动态主题上下文（ADR-0031 §4.2 P-T6 / §4.3 P-T8，v1.6 导航壳覆盖）：在此收集与
     // ResolvedYanamixTheme 同源的主题流，并接收 LibraryRoute/DetailsRoute 经 onSceneSeedChange 回传的
@@ -438,6 +455,11 @@ private fun AppShell(
             )
         }
     }
+    // Settings 是根标签：Holder 用壳层 appScope 记忆（活在 AnimatedContent 之上，切标签不销毁），
+    // 与 Library/Search/ServerManagement 根 Holder 同策略（ADR-0033 D2：根页 Holder 上提壳层）。
+    val settingsHolder = remember(settingsStore, settingsRepository, cacheCleaner) {
+        SettingsStateHolder(settingsStore, settingsRepository, cacheCleaner, appScope)
+    }
 
     LaunchedEffect(Unit) {
         val activeServerResult = serverRepo.activeServer()
@@ -462,7 +484,7 @@ private fun AppShell(
         }
     }
 
-    val showNavigation = currentRoute !is AppRoute.Splash
+    val showNavigation = activeTab != null
     val navigationItems = appNavigationItems(currentRoute)
     val compactNavigationItems = navigationItems.filter { item ->
         item.id == NavId.ServerManagement ||
@@ -489,10 +511,10 @@ private fun AppShell(
     }
     val strings = appShellStrings()
     val backLabel = currentRoute.backLabel(strings)
-
-    systemBackHandler(canGoBack) {
-        nav.goBack()
-    }
+    // 每标签一份 SaveableStateHolder 槽位：保存离屏标签子树的 rememberSaveable（含各 NavDisplay 内建
+    // SaveableStateHolder 的条目滚动/翻页位置），切回时恢复界面位置（ADR-0033 D2）。系统返回不再在此统一
+    // 注册——标签内返回交给各标签 NavDisplay 自身（栈空即交还系统），播放覆盖层返回在其覆盖层内单独注册。
+    val tabSaveableStateHolder = rememberSaveableStateHolder()
 
     CompositionLocalProvider(
         LocalImageLoader provides imageLoader,
@@ -511,35 +533,30 @@ private fun AppShell(
                 onBack = { nav.goBack() },
                 contentTopInset = windowContentTopPadding,
             ) { padding ->
-            Box(modifier = Modifier.fillMaxSize()) {
-                // 媒体库和详情页直接拿到 scaffold 内边距自行决定如何应用：hero / 背景铺满
-                // 非侧边栏区域、顶到应用边框，正文再补回安全内边距。其余页面沿用统一的 padding 包裹。
-                val contentModifier = when (currentRoute) {
-                    is AppRoute.Library,
-                    is AppRoute.Details,
-                    is AppRoute.PersonDetails,
-                    is AppRoute.LibraryBrowse,
-                    is AppRoute.MediaList,
-                    -> Modifier.fillMaxSize()
-                    else -> Modifier.fillMaxSize().padding(padding)
-                }
-                Box(modifier = contentModifier) {
-                    when (currentRoute) {
-                    is AppRoute.Splash -> SplashContent()
-                    is AppRoute.ServerManagement -> ServerManagementRoute(
-                        holder = serverManagementHolder,
-                        onServerActivated = { server ->
-                            nav.setActiveServer(server)
-                            nav.navigateTo(AppRoute.Library)
-                        },
-                        onManageIcons = {
-                            nav.navigateTo(AppRoute.IconManagement(IconManagementMode.ManageOnly))
-                        },
-                        onPickServerIcon = { server ->
-                            nav.navigateTo(AppRoute.IconManagement(IconManagementMode.PickForServer(server.id)))
-                        },
-                    )
-                    is AppRoute.Library -> {
+                // Nav3 条目工厂（ADR-0033）：所有可入标签栈的路由在此登记；四个标签共用同一 entryProvider，
+                // 每个标签的 NavDisplay 仅渲染各自栈内条目。Player / Splash 不入栈，不在此登记。
+                // 子页 Holder 经 nav.entryHolder(条目键) 懒建、随出栈释放（ADR-0033 D2-A）；根页 Holder 用壳层
+                // appScope 记忆（活在 AnimatedContent 之上，切标签不销毁）。媒体库 / 详情等自绘避让页透传
+                // contentPadding，其余页在条目外层套 padding。
+                val appEntryProvider = entryProvider {
+                    entry<AppRoute.ServerManagement> {
+                        Box(Modifier.fillMaxSize().padding(padding)) {
+                            ServerManagementRoute(
+                                holder = serverManagementHolder,
+                                onServerActivated = { server ->
+                                    nav.setActiveServer(server)
+                                    nav.navigateTo(AppRoute.Library)
+                                },
+                                onManageIcons = {
+                                    nav.navigateTo(AppRoute.IconManagement(IconManagementMode.ManageOnly))
+                                },
+                                onPickServerIcon = { server ->
+                                    nav.navigateTo(AppRoute.IconManagement(IconManagementMode.PickForServer(server.id)))
+                                },
+                            )
+                        }
+                    }
+                    entry<AppRoute.Library> {
                         val server = activeServer
                         if (server != null && libraryHolder != null) {
                             LibraryRoute(
@@ -557,35 +574,46 @@ private fun AppShell(
                                 contentPadding = padding,
                             )
                         } else {
-                            MissingServerContent(
-                                message = "请先添加并选择服务器后再浏览媒体库。",
-                                onOpenServerManagement = { nav.navigateTo(AppRoute.ServerManagement) },
-                            )
+                            Box(Modifier.fillMaxSize().padding(padding)) {
+                                MissingServerContent(
+                                    message = "请先添加并选择服务器后再浏览媒体库。",
+                                    onOpenServerManagement = { nav.navigateTo(AppRoute.ServerManagement) },
+                                )
+                            }
                         }
                     }
-                    is AppRoute.Search -> {
+                    entry<AppRoute.Search> {
                         if (activeServer != null && searchHolder != null) {
-                            SearchRoute(
-                                holder = searchHolder,
-                                onMediaClick = { ref -> nav.navigateTo(AppRoute.Details(ref)) },
-                                onPersonClick = { personRef -> nav.navigateTo(AppRoute.PersonDetails(personRef)) },
-                            )
+                            Box(Modifier.fillMaxSize().padding(padding)) {
+                                SearchRoute(
+                                    holder = searchHolder,
+                                    onMediaClick = { ref -> nav.navigateTo(AppRoute.Details(ref)) },
+                                    onPersonClick = { personRef -> nav.navigateTo(AppRoute.PersonDetails(personRef)) },
+                                )
+                            }
                         } else {
-                            MissingServerContent(
-                                message = "请先添加并选择服务器后再搜索媒体。",
-                                onOpenServerManagement = { nav.navigateTo(AppRoute.ServerManagement) },
-                            )
+                            Box(Modifier.fillMaxSize().padding(padding)) {
+                                MissingServerContent(
+                                    message = "请先添加并选择服务器后再搜索媒体。",
+                                    onOpenServerManagement = { nav.navigateTo(AppRoute.ServerManagement) },
+                                )
+                            }
                         }
                     }
-                    is AppRoute.Details -> {
-                        val route = currentRoute as AppRoute.Details
+                    entry<AppRoute.Details> { route ->
+                        val holder = nav.entryHolder(route) { scope ->
+                            DetailsStateHolder(
+                                mediaRepo = mediaRepo,
+                                playbackUseCase = playbackUseCase,
+                                resolvePlaybackTargetUseCase = resolvePlaybackTargetUseCase,
+                                trackSelectionRepository = trackSelectionRepository,
+                                ref = route.mediaRef,
+                                requestedPlaybackTargetRef = route.playbackTargetRef,
+                                scope = scope,
+                            )
+                        }
                         DetailsRoute(
-                            mediaRef = route.mediaRef,
-                            playbackTargetRef = route.playbackTargetRef,
-                            mediaRepo = mediaRepo,
-                            playbackUseCase = playbackUseCase,
-                            resolvePlaybackTargetUseCase = resolvePlaybackTargetUseCase,
-                            trackSelectionRepository = trackSelectionRepository,
+                            holder = holder,
                             onPlay = { ref, resume -> nav.navigateTo(AppRoute.Player(ref, resume)) },
                             onPersonClick = { personRef -> nav.navigateTo(AppRoute.PersonDetails(personRef)) },
                             onBack = { nav.goBack() },
@@ -594,25 +622,29 @@ private fun AppShell(
                             contentPadding = padding,
                         )
                     }
-                    is AppRoute.PersonDetails -> {
-                        val route = currentRoute as AppRoute.PersonDetails
+                    entry<AppRoute.PersonDetails> { route ->
+                        val holder = nav.entryHolder(route) { scope ->
+                            PersonDetailsStateHolder(
+                                mediaRepo = mediaRepo,
+                                ref = route.personRef,
+                                scope = scope,
+                            )
+                        }
                         PersonDetailsRoute(
-                            personRef = route.personRef,
-                            mediaRepo = mediaRepo,
+                            holder = holder,
                             onMediaClick = { ref -> nav.navigateTo(AppRoute.Details(ref)) },
                             onBack = { nav.goBack() },
                             contentPadding = padding,
                         )
                     }
-                    is AppRoute.LibraryBrowse -> {
-                        val route = currentRoute as AppRoute.LibraryBrowse
+                    entry<AppRoute.LibraryBrowse> { route ->
                         val server = activeServer
                         if (server != null) {
+                            val holder = nav.entryHolder(route) { scope ->
+                                LibraryBrowserStateHolder(mediaRepo, server.id, route.libraryId, route.libraryName, scope)
+                            }
                             LibraryBrowserRoute(
-                                serverId = server.id,
-                                libraryId = route.libraryId,
-                                libraryName = route.libraryName,
-                                mediaRepo = mediaRepo,
+                                holder = holder,
                                 onMediaClick = { ref -> nav.navigateTo(AppRoute.Details(ref)) },
                                 onGenreClick = { genreRef ->
                                     nav.navigateTo(
@@ -637,79 +669,137 @@ private fun AppShell(
                                 contentPadding = padding,
                             )
                         } else {
-                            MissingServerContent(
-                                message = strings.missingServerForLibrary,
-                                onOpenServerManagement = { nav.navigateTo(AppRoute.ServerManagement) },
-                            )
+                            Box(Modifier.fillMaxSize().padding(padding)) {
+                                MissingServerContent(
+                                    message = strings.missingServerForLibrary,
+                                    onOpenServerManagement = { nav.navigateTo(AppRoute.ServerManagement) },
+                                )
+                            }
                         }
                     }
-                    is AppRoute.MediaList -> {
-                        val route = currentRoute as AppRoute.MediaList
+                    entry<AppRoute.MediaList> { route ->
+                        val holder = nav.entryHolder(route) { scope ->
+                            MediaListStateHolder(mediaRepo, route.serverId, route.libraryId, route.title, route.filter, scope)
+                        }
                         MediaListRoute(
-                            serverId = route.serverId,
-                            libraryId = route.libraryId,
-                            title = route.title,
-                            filter = route.filter,
-                            mediaRepo = mediaRepo,
+                            holder = holder,
                             onMediaClick = { ref -> nav.navigateTo(AppRoute.Details(ref)) },
                             contentPadding = padding,
                         )
                     }
-                    is AppRoute.Player -> {
-                        val route = currentRoute as AppRoute.Player
-                        PlayerRoute(
-                            mediaRef = route.mediaRef,
-                            resume = route.resume,
-                            playbackUseCase = playbackUseCase,
-                            playerFactory = playerFactory,
-                            trackSelectionRepository = trackSelectionRepository,
-                            onExit = { nav.goBack() },
-                        )
+                    entry<AppRoute.Settings> {
+                        Box(Modifier.fillMaxSize().padding(padding)) {
+                            SettingsRoute(
+                                holder = settingsHolder,
+                                onNavigateToAppearance = { nav.navigateTo(AppRoute.AppearanceSettings) },
+                                onNavigateToDiagnostics = { nav.navigateTo(AppRoute.Diagnostics) },
+                            )
+                        }
                     }
-                    is AppRoute.Settings -> SettingsRoute(
-                        settingsStore = settingsStore,
-                        settingsRepository = settingsRepository,
-                        cacheCleaner = cacheCleaner,
-                        onNavigateToAppearance = { nav.navigateTo(AppRoute.AppearanceSettings) },
-                        onNavigateToDiagnostics = { nav.navigateTo(AppRoute.Diagnostics) },
-                    )
-                    is AppRoute.AppearanceSettings -> AppearanceRoute(
-                        settingsRepository = settingsRepository,
-                        systemAccentAvailable = systemAccentArgb != null,
-                    )
-                    is AppRoute.Diagnostics -> DiagnosticsRoute(
-                        windowSizeClass = windowSizeClass,
-                        layoutProfile = layoutProfile,
-                        inputProfile = inputProfile,
-                        adaptiveLayoutSize = adaptiveLayoutSize,
-                        uiFormFactor = uiFormFactor,
-                        isTv = isTv,
-                        orientationUi = orientationUi,
-                        platformDiagnostics = platformServices.toDiagnosticsUiState(
-                            platformDiagnosticsConfig = platformDiagnosticsConfig,
-                            dataDiagnosticsConfig = dataDiagnosticsConfig,
-                            networkState = networkState,
-                        ),
-                    )
-                    is AppRoute.IconManagement -> {
-                        val route = currentRoute as AppRoute.IconManagement
-                        IconManagementRoute(
-                            mode = route.mode,
-                            iconPackRepository = iconPackRepo,
-                            serverRepository = serverRepo,
-                            onBack = { nav.goBack() },
-                            onDone = {
-                                handleServerIconSelectionDone(
-                                    refreshServerManagement = serverManagementHolder::refreshAfterExternalChange,
-                                    goBack = nav::goBack,
-                                )
-                            },
-                        )
+                    entry<AppRoute.AppearanceSettings> {
+                        val holder = nav.entryHolder(AppRoute.AppearanceSettings) { scope ->
+                            AppearanceStateHolder(settingsRepository, scope)
+                        }
+                        Box(Modifier.fillMaxSize().padding(padding)) {
+                            AppearanceRoute(
+                                holder = holder,
+                                systemAccentAvailable = systemAccentArgb != null,
+                            )
+                        }
+                    }
+                    entry<AppRoute.Diagnostics> {
+                        Box(Modifier.fillMaxSize().padding(padding)) {
+                            DiagnosticsRoute(
+                                windowSizeClass = windowSizeClass,
+                                layoutProfile = layoutProfile,
+                                inputProfile = inputProfile,
+                                adaptiveLayoutSize = adaptiveLayoutSize,
+                                uiFormFactor = uiFormFactor,
+                                isTv = isTv,
+                                orientationUi = orientationUi,
+                                platformDiagnostics = platformServices.toDiagnosticsUiState(
+                                    platformDiagnosticsConfig = platformDiagnosticsConfig,
+                                    dataDiagnosticsConfig = dataDiagnosticsConfig,
+                                    networkState = networkState,
+                                ),
+                            )
+                        }
+                    }
+                    entry<AppRoute.IconManagement> { route ->
+                        val holder = nav.entryHolder(route) { scope ->
+                            IconManagementStateHolder(iconPackRepo, route.mode, scope)
+                        }
+                        Box(Modifier.fillMaxSize().padding(padding)) {
+                            IconManagementRoute(
+                                mode = route.mode,
+                                holder = holder,
+                                onBack = { nav.goBack() },
+                                onDone = {
+                                    handleServerIconSelectionDone(
+                                        refreshServerManagement = serverManagementHolder::refreshAfterExternalChange,
+                                        goBack = nav::goBack,
+                                    )
+                                },
+                            )
+                        }
                     }
                 }
+
+                // 标签互切 = 淡入淡出（ADR-0032 §3 TabSwitch）；每个标签独立 NavDisplay，其栈内 push/pop 由
+                // NavDisplay 自身横向滑动动画驱动。活动标签为 null = Splash 前置态。tabSaveableStateHolder 按标签
+                // 保存离屏子树 rememberSaveable（含 NavDisplay 内建 SaveableStateHolder 持有的条目滚动/翻页位置），
+                // 叠加 appScope/entryHolder 存活的数据 Holder = 切走再切回「数据 + 界面位置」全保留（ADR-0033 D2）。
+                AnimatedContent(
+                    targetState = activeTab,
+                    transitionSpec = { fadeIn(tween()) togetherWith fadeOut(tween()) },
+                    modifier = Modifier.fillMaxSize(),
+                    label = "tab-switch",
+                ) { tab ->
+                    if (tab == null) {
+                        SplashContent()
+                    } else {
+                        tabSaveableStateHolder.SaveableStateProvider(tab) {
+                            NavDisplay(
+                                backStack = nav.backStackFor(tab),
+                                onBack = { nav.goBack() },
+                                entryProvider = appEntryProvider,
+                                transitionSpec = {
+                                    slideInHorizontally(initialOffsetX = { it }) togetherWith
+                                        slideOutHorizontally(targetOffsetX = { -it })
+                                },
+                                popTransitionSpec = {
+                                    slideInHorizontally(initialOffsetX = { -it }) togetherWith
+                                        slideOutHorizontally(targetOffsetX = { it })
+                                },
+                                predictivePopTransitionSpec = {
+                                    slideInHorizontally(initialOffsetX = { -it }) togetherWith
+                                        slideOutHorizontally(targetOffsetX = { it })
+                                },
+                                modifier = Modifier.fillMaxSize(),
+                            )
+                        }
+                    }
                 }
             }
         }
+        // 全屏播放覆盖层（ADR-0032 §5 / ADR-0033 §6）：盖在标签 scaffold 之上，不入任何标签栈。系统返回在此以
+        // player 作用域注册——在 NavDisplay 之后组合，凭 Compose 返回回调 LIFO 顺序优先于标签 NavDisplay 的返回
+        // 处理，先消费系统返回用于退出播放；退出后交回 NavDisplay。桌面端无系统返回时经播放器自身退出按钮退出。
+        val playerRoute = currentRoute as? AppRoute.Player
+        if (playerRoute != null) {
+            YanamixTheme(colorScheme = effectiveScheme) {
+                Box(modifier = Modifier.fillMaxSize()) {
+                    PlayerRoute(
+                        mediaRef = playerRoute.mediaRef,
+                        resume = playerRoute.resume,
+                        playbackUseCase = playbackUseCase,
+                        playerFactory = playerFactory,
+                        trackSelectionRepository = trackSelectionRepository,
+                        onExit = { nav.goBack() },
+                    )
+                    systemBackHandler(true) { nav.goBack() }
+                }
+            }
         }
         windowOverlay?.invoke()
     }

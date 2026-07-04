@@ -13,12 +13,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import coil3.Image
 import kotlinx.coroutines.launch
-import me.paxton.yanamix.data.playback.PlaybackUseCase
-import me.paxton.yanamix.data.playback.ResolvePlaybackTargetUseCase
 import me.paxton.yanamix.domain.id.MediaRef
 import me.paxton.yanamix.domain.id.PersonRef
-import me.paxton.yanamix.domain.repository.MediaRepository
-import me.paxton.yanamix.domain.repository.TrackSelectionRepository
 import me.paxton.yanamix.ui.foundation.theme.CoverColorExtractor
 
 /**
@@ -33,7 +29,7 @@ import me.paxton.yanamix.ui.foundation.theme.CoverColorExtractor
  * → ColorScheme 解析 + 缓动逻辑，导航壳随之同步换色。Route 不再需要
  * themeMode/systemInDark/amoled/globalSeed——全局回退由 app-shell 统一处理。
  *
- * 场景色生命周期（ADR-0031 v1.7）：换媒体时 `coverSeed` 以 [mediaRef] 为键重置为 null。加载期间上报 null
+ * 场景色生命周期（ADR-0031 v1.7）：换媒体时（不同 Details 栈条目各自独立组合）`coverSeed` 随条目组合初始化为 null。加载期间上报 null
  * 时，app-shell **不清空**已持有的上一场景种子——导航壳保留上一场景色（如媒体库推荐图色）作加载态底色，
  * 待本页封面图加载、取色成功后上报新 seed，再经 300ms 缓动过渡到新封面色。这是用户显式要求
  * （「加载态不恢复应用主题色，两个动态主题页之间在图片出现后过渡切换」），非隐藏兜底。仅当离开场景动态
@@ -53,12 +49,7 @@ import me.paxton.yanamix.ui.foundation.theme.CoverColorExtractor
  */
 @Composable
 fun DetailsRoute(
-    mediaRef: MediaRef,
-    playbackTargetRef: MediaRef? = null,
-    mediaRepo: MediaRepository,
-    playbackUseCase: PlaybackUseCase,
-    resolvePlaybackTargetUseCase: ResolvePlaybackTargetUseCase,
-    trackSelectionRepository: TrackSelectionRepository,
+    holder: DetailsStateHolder,
     onPlay: (MediaRef, Boolean) -> Unit,
     onPersonClick: (PersonRef) -> Unit,
     onBack: () -> Unit,
@@ -66,22 +57,12 @@ fun DetailsRoute(
     onSceneSeedChange: (Color?) -> Unit,
     contentPadding: PaddingValues = PaddingValues(0.dp),
 ) {
+    // 封面取色协程作用域：属本条目组合，随条目出栈销毁；与 holder 数据加载作用域隔离，仅服务 UI 取色。
     val scope = rememberCoroutineScope()
-    val holder = remember(mediaRef, playbackTargetRef) {
-        DetailsStateHolder(
-            mediaRepo = mediaRepo,
-            playbackUseCase = playbackUseCase,
-            resolvePlaybackTargetUseCase = resolvePlaybackTargetUseCase,
-            trackSelectionRepository = trackSelectionRepository,
-            ref = mediaRef,
-            requestedPlaybackTargetRef = playbackTargetRef,
-            scope = scope,
-        )
-    }
     val state by holder.state.collectAsState()
 
-    // 封面取色种子：以 mediaRef 为键，换媒体重置；保留上次成功值，取色失败不回退全局（ADR-0031 §4.3）。
-    var coverSeed by remember(mediaRef) { mutableStateOf<Color?>(null) }
+    // 封面取色种子：随本 Details 栈条目组合初始化；保留上次成功值，取色失败不回退全局（ADR-0031 §4.3）。
+    var coverSeed by remember { mutableStateOf<Color?>(null) }
 
     // 封面图加载完成回调：仅开关开启时传入（见下方 onCoverImageLoaded 传参），故此处无条件发起取色。
     // 失败保留上次种子（不更新 coverSeed）。

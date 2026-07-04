@@ -36,6 +36,9 @@ kotlin {
             implementation(libs.compose.material3)
             implementation(libs.compose.ui)
             implementation(libs.compose.material.icons.extended)
+            // JetBrains 多平台端仅发布 navigation3-ui；navigation3-runtime（NavKey/entry/entryProvider）
+            // 由 ui 以 api 依赖 Google 组 androidx.navigation3:navigation3-runtime 传递暴露，无需另行声明。
+            implementation(libs.androidx.navigation3.ui)
             implementation(libs.coil.core)
             implementation(libs.coil.compose)
             implementation(libs.coil.network.ktor)
