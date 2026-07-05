@@ -167,9 +167,20 @@ class EmbyDatasourceAuthTest {
     }
 
     @Test
-    fun latestDoesNotRequestDateFields() = runTest {
-        var requestedUrl = ""
-        val datasource = datasourceWith(HttpStatusCode.OK, latestSuggestionItemsResponse) { requestedUrl = it }
+    fun latestLightweightIdsStepDoesNotRequestDateFields() = runTest {
+        // latest() 是两步流程（见 EmbyDatasource.latest()）：
+        //   Step 1 /Items/Latest —— 轻量拿 ID 列表，不请求日期等完整字段；
+        //   Step 2 /Items?Ids=... —— 按 ID 拉完整元数据，本就包含 PremiereDate/EndDate。
+        // 本测试校验 Step 1 保持轻量：不带日期字段。
+        val requestedUrls = mutableListOf<String>()
+        val datasource = datasourceWith { url ->
+            requestedUrls += url
+            when {
+                url.contains("/Users/user-1/Items/Latest") -> latestSuggestionItemsResponse
+                url.contains("/Users/user-1/Items") -> latestDetailItemsResponse
+                else -> error("Unexpected URL: $url")
+            }
+        }
 
         val result = datasource.latest(
             session(),
@@ -180,9 +191,9 @@ class EmbyDatasourceAuthTest {
         )
 
         assertIs<DatasourceResult.Success<PagedResult<MediaItem>>>(result)
-        assertTrue(requestedUrl.contains("/Users/user-1/Items/Latest"))
-        assertFalse(requestedUrl.contains("PremiereDate"))
-        assertFalse(requestedUrl.contains("EndDate"))
+        val idsStepUrl = requestedUrls.first { it.contains("/Users/user-1/Items/Latest") }
+        assertFalse(idsStepUrl.contains("PremiereDate"))
+        assertFalse(idsStepUrl.contains("EndDate"))
     }
 
     @Test
@@ -354,12 +365,14 @@ class EmbyDatasourceAuthTest {
 
     @Test
     fun searchSuggestionsUsesLatestTitlesWhenHintsAreEmpty() = runTest {
+        // /Search/Hints 空结果时，searchSuggestions 回退到标准 /Users/{id}/Items 端点
+        // （SortBy=DateCreated 取最新条目标题），见 EmbyDatasource.loadLatestSuggestionTexts()。
         val requestedUrls = mutableListOf<String>()
         val datasource = datasourceWith { url ->
             requestedUrls += url
             when {
                 url.contains("/Search/Hints") -> "[]"
-                url.contains("/Users/user-1/Items/Latest") -> latestSuggestionItemsResponse
+                url.contains("/Users/user-1/Items") -> latestDetailItemsResponse
                 else -> error("Unexpected URL: $url")
             }
         }
@@ -371,8 +384,9 @@ class EmbyDatasourceAuthTest {
         assertTrue(requestedUrls.any { it.contains("/Search/Hints") && it.contains("SearchTerm=") })
         assertTrue(
             requestedUrls.any {
-                it.contains("/Users/user-1/Items/Latest") &&
+                it.contains("/Users/user-1/Items") &&
                     it.contains("IncludeItemTypes=Movie%2CSeries") &&
+                    it.contains("SortBy=DateCreated") &&
                     it.contains("Limit=100")
             },
         )
@@ -633,6 +647,8 @@ class EmbyDatasourceAuthTest {
                 }
         """
 
+        // /Items/Latest 的轻量响应：Emby 该端点直接返回裸数组（不含完整字段），
+        // latest() 第一步仅用它拿 ID 列表。见 EmbyDatasource.latest() Step 1。
         const val latestSuggestionItemsResponse = """
                 [
                     {
@@ -646,6 +662,27 @@ class EmbyDatasourceAuthTest {
                         "Type": "Series"
                     }
                 ]
+        """
+
+        // 标准 /Items 端点的对象型响应（EmbyQueryResultDto 形状）：
+        // latest() 第二步按 Ids 拉取完整元数据，searchSuggestions 空 hints 回退也用它取标题。
+        // 与 latestSuggestionItemsResponse 保持相同的 Id/Name，以便两步链路按 Id 关联。
+        const val latestDetailItemsResponse = """
+                {
+                    "Items": [
+                        {
+                            "Id": "latest-movie",
+                            "Name": "Latest Movie",
+                            "Type": "Movie"
+                        },
+                        {
+                            "Id": "latest-series",
+                            "Name": "Latest Series",
+                            "Type": "Series"
+                        }
+                    ],
+                    "TotalRecordCount": 2
+                }
         """
 
         data class FilterOption(val name: String, val id: String? = null)
