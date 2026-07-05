@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.calculateStartPadding
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -162,15 +163,16 @@ fun YanamixNavigationScaffold(
                     }
                 },
             ) { padding ->
-                val hasPortraitNavigationAction =
-                    (backLabel != null && onBack != null) || canOpenPortraitNavigation
+                // 壳层只负责「竖屏根页汉堡」的顶部避让；子页返回按钮已下沉到条目内，其避让由页面内的
+                // PageBackAction 自行叠加（随页面一起滑动），故此处不再为返回预留空间。
+                val showHamburger = canOpenPortraitNavigation && backLabel == null
                 val statusBarTopPadding = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
                 val portraitActionContentTopPadding = if (statusBarTopPadding > 0.dp) {
                     statusBarTopPadding + spacingS + PortraitNavigationActionSize / 2
                 } else {
                     spacingS + PortraitNavigationActionSize
                 }
-                val portraitContentPadding = if (hasPortraitNavigationAction) {
+                val portraitContentPadding = if (showHamburger) {
                     TopAddedPaddingValues(
                         base = padding,
                         extraTop = portraitActionContentTopPadding,
@@ -182,10 +184,11 @@ fun YanamixNavigationScaffold(
                 }
                 Box(modifier = Modifier.fillMaxSize()) {
                     content(portraitContentPadding)
+                    // 竖屏左上角汉堡（打开导航）浮层。返回按钮已下沉到各 NavDisplay 条目内部（PageBackAction），
+                    // 随页面横向滑动，不再由壳层渲染。此处仅在「根页（backLabel == null，无返回）」显示汉堡；
+                    // push 到子页时 backLabel 立刻非空，汉堡 fadeOut，返回浮层随新页从右滑入完成交接。
                     PortraitNavigationAction(
-                        canOpenNavigation = canOpenPortraitNavigation,
-                        backLabel = backLabel,
-                        onBack = onBack,
+                        visible = canOpenPortraitNavigation && backLabel == null,
                         onOpenNavigation = { portraitNavigationExpanded = true },
                         modifier = Modifier
                             .align(Alignment.TopStart)
@@ -306,16 +309,10 @@ fun YanamixNavigationScaffold(
                     // 页面面板左上 / 左下角为圆角，并向左偏移 overlap 伸入侧边栏，
                     // 圆角缺口处露出底下的侧边栏色，形成页面圆角嵌入侧边栏的边界效果。
                     val overlap = NavigationContentCornerRadius
-                    val backText = backLabel
-                    val backAction = onBack
-                    val hasBack = backText != null && backAction != null
-                    // 横屏返回入口为内容区左上角浮层（见 ADR-0022）。有返回时为页面内容预留顶部
-                    // 安全空间，避免页面标题与返回浮层重合，与竖屏浮层避让保持一致。
-                    val contentTop = if (hasBack) {
-                        contentTopInset + spacingS + PortraitNavigationActionSize
-                    } else {
-                        contentTopInset
-                    }
+                    // 横屏返回入口已下沉到各 NavDisplay 条目内部（PageBackAction），随页面一起横向滑动
+                    // （见 ADR-0022 修订注记）。壳层内容区只下发基础 contentTopInset（桌面=标题栏高度，
+                    // 避开 ADR-0020 标题拖拽带）；返回浮层与其顶部避让由页面内 PageBackAction 自行叠加。
+                    val contentTop = contentTopInset
                     Surface(
                         modifier = Modifier
                             .fillMaxHeight()
@@ -338,62 +335,94 @@ fun YanamixNavigationScaffold(
                     ) {
                         content(PaddingValues(start = overlap, top = contentTop))
                     }
-                    if (backText != null && backAction != null) {
-                        // 返回浮层锚定内容区左上角；top 取 contentTopInset（桌面=标题栏高度）之下，
-                        // 避开 desktop 标题拖拽带（见 ADR-0020），否则浮层会被窗口过程判为标题区而不可点击。
-                        YanamixIconButton(
-                            onClick = backAction,
-                            contentDescription = backText,
-                            modifier = Modifier
-                                .align(Alignment.TopStart)
-                                .padding(start = spacingS, top = contentTopInset + spacingS)
-                                .zIndex(1f),
-                        ) {
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                                contentDescription = backText,
-                            )
-                        }
-                    }
                 }
             }
         }
     }
 }
 
+// 竖屏左上角「打开导航」汉堡浮层。返回按钮已下沉到各 NavDisplay 条目内部（PageBackAction），
+// 不再由本浮层承担；此处仅在根页（无返回、visible=true）显示汉堡，push 到子页时 fadeOut 交接。
 @Composable
 private fun PortraitNavigationAction(
-    canOpenNavigation: Boolean,
-    backLabel: String?,
-    onBack: (() -> Unit)?,
+    visible: Boolean,
     onOpenNavigation: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     AnimatedVisibility(
-        visible = (backLabel != null && onBack != null) || canOpenNavigation,
+        visible = visible,
         enter = fadeIn(),
         exit = fadeOut(),
         modifier = modifier,
     ) {
-        when {
-            backLabel != null && onBack != null -> YanamixIconButton(
-                onClick = onBack,
-                contentDescription = backLabel,
-            ) {
-                Icon(
-                    imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                    contentDescription = backLabel,
-                )
-            }
-            canOpenNavigation -> YanamixIconButton(
-                onClick = onOpenNavigation,
+        YanamixIconButton(
+            onClick = onOpenNavigation,
+            contentDescription = "打开导航",
+        ) {
+            Icon(
+                imageVector = Icons.Filled.Menu,
                 contentDescription = "打开导航",
-            ) {
-                Icon(
-                    imageVector = Icons.Filled.Menu,
-                    contentDescription = "打开导航",
-                )
-            }
+            )
+        }
+    }
+}
+
+// 页面级返回浮层：下沉到各 NavDisplay 条目内部渲染（见 ADR-0022 修订注记），故随页面横向 push/pop
+// 一起滑动，Android 预测式返回手势也自动跟手，不再像旧壳层浮层那样在页面滑入时就地淡入造成错位。
+//
+// 呈现位置与 ADR-0022 约束完全一致（内容区左上角，横屏避开侧边栏、避开 ADR-0020 桌面标题拖拽带）：
+// - start：contentPadding.start + spacingS。横屏内容 Surface 左移 overlap、contentPadding.start=overlap
+//   正好补偿，按钮落在内容区左边 spacingS；竖屏 start≈0，落在 spacingS。横竖屏用同一式子。
+// - top：竖屏用 statusBarsPadding + spacingS；横屏用 contentTopInset(桌面=标题栏高)+ spacingS。
+// content 收到「已叠加返回避让」的 padding，避让数值沿用壳层旧值，保证页面标题不与浮层重合、位置零偏移。
+@Composable
+fun PageBackAction(
+    backLabel: String,
+    onBack: () -> Unit,
+    layout: YanamixNavigationLayout,
+    contentPadding: PaddingValues,
+    contentTopInset: Dp = 0.dp,
+    modifier: Modifier = Modifier,
+    content: @Composable (PaddingValues) -> Unit,
+) {
+    val isPortrait = layout == YanamixNavigationLayout.Bottom
+    val statusBarTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+    // 返回避让顶部量（叠加到内容 padding）：与壳层旧值一致。
+    // 竖屏：有状态栏时 statusBar + spacingS + 按钮半高（沿用旧「允许内容进入按钮下半区」的留白）；
+    // 无状态栏时 spacingS + 按钮全高。横屏：contentTopInset + spacingS + 按钮全高。
+    val backAvoidanceTop = if (isPortrait) {
+        if (statusBarTop > 0.dp) {
+            statusBarTop + spacingS + PortraitNavigationActionSize / 2
+        } else {
+            spacingS + PortraitNavigationActionSize
+        }
+    } else {
+        contentTopInset + spacingS + PortraitNavigationActionSize
+    }
+    val startInset = contentPadding.calculateStartPadding(LayoutDirection.Ltr)
+    Box(modifier = modifier.fillMaxSize()) {
+        content(TopAddedPaddingValues(base = contentPadding, extraTop = backAvoidanceTop))
+        val buttonModifier = if (isPortrait) {
+            Modifier
+                .align(Alignment.TopStart)
+                .statusBarsPadding()
+                .padding(start = startInset + spacingS, top = spacingS)
+                .zIndex(1f)
+        } else {
+            Modifier
+                .align(Alignment.TopStart)
+                .padding(start = startInset + spacingS, top = contentTopInset + spacingS)
+                .zIndex(1f)
+        }
+        YanamixIconButton(
+            onClick = onBack,
+            contentDescription = backLabel,
+            modifier = buttonModifier,
+        ) {
+            Icon(
+                imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                contentDescription = backLabel,
+            )
         }
     }
 }

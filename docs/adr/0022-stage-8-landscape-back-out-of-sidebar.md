@@ -1,8 +1,8 @@
 # ADR 0022: 横屏返回入口移出左侧栏，改为内容区左上角浮层
 
-- 状态: 已接受
+- 状态: 已接受；**呈现宿主**自 2026-07-05 起调整（返回浮层从「NavDisplay 之上的壳层浮层」下沉为「各 NavDisplay 条目内部浮层」，见下方修订注记）。本 ADR 的 **UX 约束全部沿用有效**：横屏侧边栏不放返回 / 任何动作按钮、返回入口为内容区左上角浮层、避开 ADR-0020 桌面标题拖拽带。仅浮层的组合层级从壳层下沉到条目内。
 - 日期: 2026-06-17
-- 相关: `docs/stages/stage-8-ui-navigation-plan.md`（v1.38）、`docs/architecture/03-adaptive-ui.md`（v1.19）、`docs/adr/0020-stage-8-windows-custom-titlebar-windowproc.md`
+- 相关: `docs/stages/stage-8-ui-navigation-plan.md`（v1.38）、`docs/architecture/03-adaptive-ui.md`（v1.19）、`docs/adr/0020-stage-8-windows-custom-titlebar-windowproc.md`、`docs/adr/0032-stage-8-per-tab-backstack-and-page-transitions.md`（返回浮层随页面过渡动画的依据）
 
 ## 背景
 
@@ -49,3 +49,11 @@
   - 横屏 Details / Player / Diagnostics 内容区左上角出现返回浮层，点击可返回来源。
   - 桌面横屏下返回浮层位于标题栏之下、可点击，不被标题拖拽带吞没；窗口拖拽 / 控制按钮不受影响。
   - 页面标题不与返回浮层重合。
+
+## 修订注记（2026-07-05）：返回浮层呈现宿主下沉进 NavDisplay 条目
+
+- 背景：进入可返回页时，返回浮层由 `YanamixNavigationScaffold` 在 `NavDisplay` **之上**渲染（与内容区兄弟节点），其显隐由 `backLabel` 立即翻转 + `AnimatedVisibility(fadeIn)` 就地淡入；而页面本体由 `NavDisplay` 的 `transitionSpec` 从右侧横向滑入。两者不在同一动画子树，导致按钮先就地出现、页面再侧移进入的错位观感。Android 预测式返回手势下按钮更无法跟手。
+- 决策：把返回浮层**下沉进各 `NavDisplay` 条目内部**，由 `ui/foundation` 新增的 `PageBackAction` 在条目内容左上角渲染。它天然处于滑动子树内，随页面 push / pop 横向滑动，预测式返回自动跟手。
+- **本 ADR 约束全部保持有效，不构成反转**：呈现位置仍是「内容区左上角浮层」，横屏仍不进侧边栏、仍避开 ADR-0020 桌面标题拖拽带（`top` 锚定在 `contentTopInset` 之下），返回避让数值沿用旧值，位置零偏移。仅「浮层的组合宿主」从壳层上移到条目内。
+- 配套：竖屏汉堡（打开导航）浮层仍留在壳层，判定收敛为「仅根页（`backLabel == null`）显示」，push 到子页时 `fadeOut`，与随新页滑入的返回浮层完成交接。
+- 涉及：`YanamixNavigationScaffold` 移除壳层返回浮层与其返回避让、新增 `PageBackAction`；`App.kt` 用 `PageBackAction` 包裹全部 7 个可返回条目（Details / PersonDetails / LibraryBrowse / MediaList / AppearanceSettings / Diagnostics / IconManagement）。`:shared:ui:foundation` 与 `:shared:app-shell` 编译 / 测试通过。

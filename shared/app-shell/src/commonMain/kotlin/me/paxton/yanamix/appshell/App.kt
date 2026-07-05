@@ -113,6 +113,7 @@ import me.paxton.yanamix.ui.foundation.component.YanamixNavigationItem
 import me.paxton.yanamix.ui.foundation.component.YanamixNavigationLayout
 import me.paxton.yanamix.ui.foundation.component.YanamixNavigationPlacement
 import me.paxton.yanamix.ui.foundation.component.YanamixNavigationScaffold
+import me.paxton.yanamix.ui.foundation.component.PageBackAction
 import me.paxton.yanamix.ui.foundation.component.PortraitNavigationActionSize
 import me.paxton.yanamix.ui.foundation.image.FailedImageRegistry
 import me.paxton.yanamix.ui.foundation.image.LocalFailedImageRegistry
@@ -622,15 +623,23 @@ private fun AppShell(
                                 scope = scope,
                             )
                         }
-                        DetailsRoute(
-                            holder = holder,
-                            onPlay = { ref, resume, startPosition -> nav.navigateTo(AppRoute.Player(ref, resume, startPosition)) },
-                            onPersonClick = { personRef -> nav.navigateTo(AppRoute.PersonDetails(personRef)) },
+                        PageBackAction(
+                            backLabel = route.backLabel(strings) ?: strings.back,
                             onBack = { nav.goBack() },
-                            dynamicThemeEnabled = detailDynamicThemeEnabled,
-                            onSceneSeedChange = onSceneSeedChange,
+                            layout = navigationLayout,
                             contentPadding = padding,
-                        )
+                            contentTopInset = windowContentTopPadding,
+                        ) { backAwarePadding ->
+                            DetailsRoute(
+                                holder = holder,
+                                onPlay = { ref, resume, startPosition -> nav.navigateTo(AppRoute.Player(ref, resume, startPosition)) },
+                                onPersonClick = { personRef -> nav.navigateTo(AppRoute.PersonDetails(personRef)) },
+                                onBack = { nav.goBack() },
+                                dynamicThemeEnabled = detailDynamicThemeEnabled,
+                                onSceneSeedChange = onSceneSeedChange,
+                                contentPadding = backAwarePadding,
+                            )
+                        }
                     }
                     entry<AppRoute.PersonDetails> { route ->
                         val holder = nav.entryHolder(route) { scope ->
@@ -640,12 +649,20 @@ private fun AppShell(
                                 scope = scope,
                             )
                         }
-                        PersonDetailsRoute(
-                            holder = holder,
-                            onMediaClick = { ref -> nav.navigateTo(AppRoute.Details(ref)) },
+                        PageBackAction(
+                            backLabel = route.backLabel(strings) ?: strings.back,
                             onBack = { nav.goBack() },
+                            layout = navigationLayout,
                             contentPadding = padding,
-                        )
+                            contentTopInset = windowContentTopPadding,
+                        ) { backAwarePadding ->
+                            PersonDetailsRoute(
+                                holder = holder,
+                                onMediaClick = { ref -> nav.navigateTo(AppRoute.Details(ref)) },
+                                onBack = { nav.goBack() },
+                                contentPadding = backAwarePadding,
+                            )
+                        }
                     }
                     entry<AppRoute.LibraryBrowse> { route ->
                         val server = activeServer
@@ -653,31 +670,39 @@ private fun AppShell(
                             val holder = nav.entryHolder(route) { scope ->
                                 LibraryBrowserStateHolder(mediaRepo, server.id, route.libraryId, route.libraryName, scope)
                             }
-                            LibraryBrowserRoute(
-                                holder = holder,
-                                onMediaClick = { ref -> nav.navigateTo(AppRoute.Details(ref)) },
-                                onGenreClick = { genreRef ->
-                                    nav.navigateTo(
-                                        AppRoute.MediaList(
-                                            serverId = server.id,
-                                            libraryId = route.libraryId,
-                                            title = genreRef.name,
-                                            filter = MediaListFilter.Genre(genreRef),
-                                        ),
-                                    )
-                                },
-                                onFolderClick = { folderRef, folderTitle ->
-                                    nav.navigateTo(
-                                        AppRoute.MediaList(
-                                            serverId = server.id,
-                                            libraryId = route.libraryId,
-                                            title = folderTitle,
-                                            filter = MediaListFilter.Folder(folderRef),
-                                        ),
-                                    )
-                                },
+                            PageBackAction(
+                                backLabel = route.backLabel(strings) ?: strings.back,
+                                onBack = { nav.goBack() },
+                                layout = navigationLayout,
                                 contentPadding = padding,
-                            )
+                                contentTopInset = windowContentTopPadding,
+                            ) { backAwarePadding ->
+                                LibraryBrowserRoute(
+                                    holder = holder,
+                                    onMediaClick = { ref -> nav.navigateTo(AppRoute.Details(ref)) },
+                                    onGenreClick = { genreRef ->
+                                        nav.navigateTo(
+                                            AppRoute.MediaList(
+                                                serverId = server.id,
+                                                libraryId = route.libraryId,
+                                                title = genreRef.name,
+                                                filter = MediaListFilter.Genre(genreRef),
+                                            ),
+                                        )
+                                    },
+                                    onFolderClick = { folderRef, folderTitle ->
+                                        nav.navigateTo(
+                                            AppRoute.MediaList(
+                                                serverId = server.id,
+                                                libraryId = route.libraryId,
+                                                title = folderTitle,
+                                                filter = MediaListFilter.Folder(folderRef),
+                                            ),
+                                        )
+                                    },
+                                    contentPadding = backAwarePadding,
+                                )
+                            }
                         } else {
                             Box(Modifier.fillMaxSize().padding(padding)) {
                                 MissingServerContent(
@@ -691,11 +716,19 @@ private fun AppShell(
                         val holder = nav.entryHolder(route) { scope ->
                             MediaListStateHolder(mediaRepo, route.serverId, route.libraryId, route.title, route.filter, scope)
                         }
-                        MediaListRoute(
-                            holder = holder,
-                            onMediaClick = { ref -> nav.navigateTo(AppRoute.Details(ref)) },
+                        PageBackAction(
+                            backLabel = route.backLabel(strings) ?: strings.back,
+                            onBack = { nav.goBack() },
+                            layout = navigationLayout,
                             contentPadding = padding,
-                        )
+                            contentTopInset = windowContentTopPadding,
+                        ) { backAwarePadding ->
+                            MediaListRoute(
+                                holder = holder,
+                                onMediaClick = { ref -> nav.navigateTo(AppRoute.Details(ref)) },
+                                contentPadding = backAwarePadding,
+                            )
+                        }
                     }
                     entry<AppRoute.Settings> {
                         Box(Modifier.fillMaxSize().padding(padding)) {
@@ -710,47 +743,71 @@ private fun AppShell(
                         val holder = nav.entryHolder(AppRoute.AppearanceSettings) { scope ->
                             AppearanceStateHolder(settingsRepository, scope)
                         }
-                        Box(Modifier.fillMaxSize().padding(padding)) {
-                            AppearanceRoute(
-                                holder = holder,
-                                systemAccentAvailable = systemAccentArgb != null,
-                            )
+                        PageBackAction(
+                            backLabel = AppRoute.AppearanceSettings.backLabel(strings) ?: strings.back,
+                            onBack = { nav.goBack() },
+                            layout = navigationLayout,
+                            contentPadding = padding,
+                            contentTopInset = windowContentTopPadding,
+                        ) { backAwarePadding ->
+                            Box(Modifier.fillMaxSize().padding(backAwarePadding)) {
+                                AppearanceRoute(
+                                    holder = holder,
+                                    systemAccentAvailable = systemAccentArgb != null,
+                                )
+                            }
                         }
                     }
                     entry<AppRoute.Diagnostics> {
-                        Box(Modifier.fillMaxSize().padding(padding)) {
-                            DiagnosticsRoute(
-                                windowSizeClass = windowSizeClass,
-                                layoutProfile = layoutProfile,
-                                inputProfile = inputProfile,
-                                adaptiveLayoutSize = adaptiveLayoutSize,
-                                uiFormFactor = uiFormFactor,
-                                isTv = isTv,
-                                orientationUi = orientationUi,
-                                platformDiagnostics = platformServices.toDiagnosticsUiState(
-                                    platformDiagnosticsConfig = platformDiagnosticsConfig,
-                                    dataDiagnosticsConfig = dataDiagnosticsConfig,
-                                    networkState = networkState,
-                                ),
-                            )
+                        PageBackAction(
+                            backLabel = AppRoute.Diagnostics.backLabel(strings) ?: strings.back,
+                            onBack = { nav.goBack() },
+                            layout = navigationLayout,
+                            contentPadding = padding,
+                            contentTopInset = windowContentTopPadding,
+                        ) { backAwarePadding ->
+                            Box(Modifier.fillMaxSize().padding(backAwarePadding)) {
+                                DiagnosticsRoute(
+                                    windowSizeClass = windowSizeClass,
+                                    layoutProfile = layoutProfile,
+                                    inputProfile = inputProfile,
+                                    adaptiveLayoutSize = adaptiveLayoutSize,
+                                    uiFormFactor = uiFormFactor,
+                                    isTv = isTv,
+                                    orientationUi = orientationUi,
+                                    platformDiagnostics = platformServices.toDiagnosticsUiState(
+                                        platformDiagnosticsConfig = platformDiagnosticsConfig,
+                                        dataDiagnosticsConfig = dataDiagnosticsConfig,
+                                        networkState = networkState,
+                                    ),
+                                )
+                            }
                         }
                     }
                     entry<AppRoute.IconManagement> { route ->
                         val holder = nav.entryHolder(route) { scope ->
                             IconManagementStateHolder(iconPackRepo, route.mode, scope)
                         }
-                        Box(Modifier.fillMaxSize().padding(padding)) {
-                            IconManagementRoute(
-                                mode = route.mode,
-                                holder = holder,
-                                onBack = { nav.goBack() },
-                                onDone = {
-                                    handleServerIconSelectionDone(
-                                        refreshServerManagement = serverManagementHolder::refreshAfterExternalChange,
-                                        goBack = nav::goBack,
-                                    )
-                                },
-                            )
+                        PageBackAction(
+                            backLabel = route.backLabel(strings) ?: strings.back,
+                            onBack = { nav.goBack() },
+                            layout = navigationLayout,
+                            contentPadding = padding,
+                            contentTopInset = windowContentTopPadding,
+                        ) { backAwarePadding ->
+                            Box(Modifier.fillMaxSize().padding(backAwarePadding)) {
+                                IconManagementRoute(
+                                    mode = route.mode,
+                                    holder = holder,
+                                    onBack = { nav.goBack() },
+                                    onDone = {
+                                        handleServerIconSelectionDone(
+                                            refreshServerManagement = serverManagementHolder::refreshAfterExternalChange,
+                                            goBack = nav::goBack,
+                                        )
+                                    },
+                                )
+                            }
                         }
                     }
                 }
