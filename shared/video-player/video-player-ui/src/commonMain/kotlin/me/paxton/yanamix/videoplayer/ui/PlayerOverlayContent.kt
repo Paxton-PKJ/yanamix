@@ -74,6 +74,7 @@ import androidx.compose.material3.rememberTooltipState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -171,6 +172,13 @@ private const val PANEL_HOLD_MS = 760
 // true=面板展开中（卡片弹入），false=面板收起中（卡片弹出）。默认 true 便于独立预览。
 // public：面板内容由 feature:player 的 DanmakuControlPanel 提供，需跨模块读取该目标。
 val LocalPanelExpandTarget = staticCompositionLocalOf { true }
+
+// 选集抽屉「是否正在进出动画」信号：true 表示面板正处于打开/收起的过渡动画期（targetState 与
+// currentState 不一致），false 表示已稳定。供 EpisodeStaggeredItem 区分「面板开合时入场/退场的项」
+// 与「滚动被 LazyColumn 回收后重新带入视野的项」——后者不应再触发错峰动画，否则上下滚动会不断重播
+// 过渡动画。默认 false（稳定），仅选集抽屉在 Popup 内提供真实值。弹幕面板用普通 Column 非懒加载、
+// 项不会被回收，故不需要该信号。
+val LocalPanelAnimating = staticCompositionLocalOf { false }
 
 // overlay 可见视口尺寸，供弹幕面板内的居中弹窗（手动选集）在可见播放区正中定位。
 // 桌面端 overlay HWND 可能大于真实视口，直接居中会偏移到被裁剪的预分配画布里，故下发实测视口。
@@ -1076,7 +1084,15 @@ private fun EpisodeSelectionDrawer(
         // 整体抽屉仍以单块从右滑入「交付」透明悬浮分组；卡片/行再各自横向 spring 错峰弹入/弹出。
         // cardsExpandTarget 跟随整体展开目标——打开时随整块滑入同步逐卡弹入，收起时先弹收回再整块滑出。
         val cardsExpandTarget = transitionState.targetState
-        CompositionLocalProvider(LocalPanelExpandTarget provides cardsExpandTarget) {
+        // 面板是否正处于开合过渡动画期：targetState 与 currentState 不一致即为动画中。供内部
+        // EpisodeStaggeredItem 判定「滚动带入视野的项不应再重播错峰」（详见 LocalPanelAnimating 注释）。
+        val panelAnimating by remember(transitionState) {
+            derivedStateOf { transitionState.targetState != transitionState.currentState }
+        }
+        CompositionLocalProvider(
+            LocalPanelExpandTarget provides cardsExpandTarget,
+            LocalPanelAnimating provides panelAnimating,
+        ) {
             Box(
                 modifier = Modifier
                     .then(
@@ -1379,6 +1395,11 @@ private fun seasonHeaderTitle(episode: PlayerEpisode): String {
 // 错峰弹入/弹出动画包装：与弹幕面板 StaggeredPanelItem 同款——按 index 错峰、进出顺序相反、横向 spring 弹入、
 // tween 弹出，仅作用于绘制层（graphicsLayer translationX + alpha），不改布局尺寸。totalCount 用于反向收起时
 // 计算 (totalCount-1-index) 的错峰顺序；动态季数场景由调用方传入实际总数。
+//
+// 关键：错峰动画只在面板出现/消失时播放，滚动时不重播。LazyColumn 回收复用会让重新带入视野的项重新组合，
+// 若 itemTarget 总是从 false 起步，滚动就会不断重播弹入动画。故读取 LocalPanelAnimating：初次组合时若面板
+// 已稳定（panelAnimating=false，即滚动带入的项），itemTarget 直接初始化为当前 expandTarget（可见）并跳过延迟；
+// 仅当面板正处于开合过渡（panelAnimating=true）时才从隐藏起步、按 index 错峰弹入/弹出。
 @Composable
 private fun EpisodeStaggeredItem(
     index: Int,
@@ -1386,16 +1407,24 @@ private fun EpisodeStaggeredItem(
     content: @Composable () -> Unit,
 ) {
     val expandTarget = LocalPanelExpandTarget.current
-    var itemTarget by remember { mutableStateOf(false) }
+    val panelAnimating = LocalPanelAnimating.current
+    // 初次组合：面板动画中→从「未展开」起步参与错峰；面板已稳定→直接落到当前目标（滚动带入视野即立即可见）。
+    var itemTarget by remember { mutableStateOf(if (panelAnimating) !expandTarget else expandTarget) }
 
     LaunchedEffect(expandTarget) {
-        val staggerDelay = if (expandTarget) {
-            index.toLong() * EPISODE_ANIM_STAGGER_MS
+        if (panelAnimating) {
+            // 面板开合过渡：按 index 错峰。展开自上而下（index 小先入），收起自下而上（(count-1-index) 先出）。
+            val staggerDelay = if (expandTarget) {
+                index.toLong() * EPISODE_ANIM_STAGGER_MS
+            } else {
+                (totalCount - 1 - index).coerceAtLeast(0).toLong() * EPISODE_ANIM_STAGGER_MS
+            }
+            delay(staggerDelay)
+            itemTarget = expandTarget
         } else {
-            (totalCount - 1 - index).coerceAtLeast(0).toLong() * EPISODE_ANIM_STAGGER_MS
+            // 面板已稳定（滚动带入视野的项）：无延迟直接跟随，不触发过渡动画。
+            itemTarget = expandTarget
         }
-        delay(staggerDelay)
-        itemTarget = expandTarget
     }
 
     val transition = updateTransition(itemTarget, label = "episodeStaggerItem")

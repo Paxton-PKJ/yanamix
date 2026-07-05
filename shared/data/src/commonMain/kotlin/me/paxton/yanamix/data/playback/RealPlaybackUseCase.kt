@@ -178,7 +178,12 @@ class RealPlaybackUseCase(
                     thumbnailUrl = episode.images.firstOrNull { it.kind == MediaImageKind.Thumbnail }?.url
                         ?: episode.images.firstOrNull { it.kind == MediaImageKind.Primary }?.url,
                     watched = episode.watchedState?.status == WatchStatus.Watched,
-                    progress = episode.watchedState?.position?.watchedFraction(),
+                    // 进度条仅在 InProgress 时提供，与媒体详情页集卡片同口径：Watched 由 watched 角标表达、
+                    // 不画进度条；无观看记录则 progress 为 null，行内不画。避免已看整片同时显示 ~100% 进度条 + 角标。
+                    progress = episode.watchedState
+                        ?.takeIf { it.status == WatchStatus.InProgress }
+                        ?.position
+                        ?.watchedFraction(),
                 )
             },
             currentIndex = currentIndex,
