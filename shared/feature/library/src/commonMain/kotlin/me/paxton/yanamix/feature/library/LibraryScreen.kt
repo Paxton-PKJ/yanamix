@@ -1040,6 +1040,9 @@ private fun RecommendationPage(
 
             val useLightLogo = gradientColor.luminance() < 0.5f
             val resolvedLogoUrl = if (useLightLogo) (lightLogoUrl ?: logoUrl) else (logoUrl ?: lightLogoUrl)
+            // 推荐区文本浮于「渐隐至页面背景」的渐变之上，其可读前景色随背景明暗切换：
+            // 背景偏暗（深色模式）用白字、背景偏亮（浅色模式）用黑字，与上方 useLightLogo 同一判据。
+            val onHeroColor = if (useLightLogo) Color.White else Color.Black
             val logoMaxHeight = heroHeight * 0.22f
             val logoMaxWidth = heroWidth * 0.62f
 
@@ -1057,11 +1060,11 @@ private fun RecommendationPage(
                             .heightIn(min = 40.dp, max = logoMaxHeight)
                             .widthIn(max = logoMaxWidth),
                         contentScale = ContentScale.Fit,
-                        loadingContent = { RecommendationLogoText(media.title) },
-                        errorContent = { RecommendationLogoText(media.title) },
+                        loadingContent = { RecommendationLogoText(media.title, onHeroColor) },
+                        errorContent = { RecommendationLogoText(media.title, onHeroColor) },
                     )
                 } else {
-                    RecommendationLogoText(media.title)
+                    RecommendationLogoText(media.title, onHeroColor)
                 }
 
                 val metaParts = buildList {
@@ -1075,7 +1078,7 @@ private fun RecommendationPage(
                 Text(
                     text = metaParts.joinToString("  ·  "),
                     style = MaterialTheme.typography.bodySmall,
-                    color = Color.White.copy(alpha = 0.8f),
+                    color = onHeroColor.copy(alpha = 0.8f),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.padding(top = spacingXS),
@@ -1085,7 +1088,7 @@ private fun RecommendationPage(
                     Text(
                         text = overview,
                         style = MaterialTheme.typography.bodySmall,
-                        color = Color.White.copy(alpha = 0.7f),
+                        color = onHeroColor.copy(alpha = 0.7f),
                         maxLines = 3,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.padding(top = spacingXS),
@@ -1097,11 +1100,11 @@ private fun RecommendationPage(
 }
 
 @Composable
-private fun RecommendationLogoText(title: String) {
+private fun RecommendationLogoText(title: String, color: Color) {
     Text(
         text = title,
         style = MaterialTheme.typography.titleLarge,
-        color = Color.White,
+        color = color,
         maxLines = 1,
         overflow = TextOverflow.Ellipsis,
     )
