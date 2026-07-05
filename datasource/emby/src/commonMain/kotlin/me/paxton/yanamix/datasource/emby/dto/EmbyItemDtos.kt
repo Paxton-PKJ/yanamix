@@ -37,7 +37,17 @@ internal data class EmbyBaseItemDto(
     // 见 docs/external/emby-sdk Documentation: BaseItemDto.BackdropImageTags: string[]。
     @SerialName("BackdropImageTags") val backdropImageTags: List<String> = emptyList(),
     @SerialName("People") val people: List<EmbyPersonDto> = emptyList(),
+    // Emby BaseItemDto.Chapters：逐章节信息（章节标题 + 起始位置 ticks + 章节图 tag），
+    // 仅在查询 Fields 包含 Chapters 时返回。见 docs/external/emby-sdk Documentation: BaseItemDto.Chapters: ChapterInfo[]。
+    @SerialName("Chapters") val chapters: List<EmbyChapterInfoDto> = emptyList(),
     @SerialName("UserData") val userData: EmbyUserItemDataDto? = null,
+)
+
+@Serializable
+internal data class EmbyChapterInfoDto(
+    @SerialName("Name") val name: String? = null,
+    @SerialName("StartPositionTicks") val startPositionTicks: Long? = null,
+    @SerialName("ImageTag") val imageTag: String? = null,
 )
 
 @Serializable

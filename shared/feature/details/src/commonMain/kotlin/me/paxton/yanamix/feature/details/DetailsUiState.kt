@@ -5,6 +5,7 @@ import kotlin.time.Instant
 import me.paxton.yanamix.domain.id.MediaRef
 import me.paxton.yanamix.domain.media.EpisodeSummary
 import me.paxton.yanamix.domain.media.ExternalLink
+import me.paxton.yanamix.domain.media.MediaChapter
 import me.paxton.yanamix.domain.media.MediaDetail
 import me.paxton.yanamix.domain.media.SeasonSummary
 import me.paxton.yanamix.domain.playback.UserTrackSelection
@@ -74,6 +75,17 @@ sealed interface DetailsUiState {
                 val targetMediaId = playbackTargetRef?.mediaId ?: detail.ref.mediaId
                 val episode = detail.episodes.firstOrNull { it.id == targetMediaId }
                 return episode?.runtime ?: detail.runtime
+            }
+
+        /**
+         * 当前播放目标的章节列表：剧集取对应集 chapters，否则取详情主对象 chapters。
+         * 与 [currentTargetRuntime] 同构，供「章节」栏展示当前选中集的逐章节卡片；缺失时为空列表。
+         */
+        val currentTargetChapters: List<MediaChapter>
+            get() {
+                val targetMediaId = playbackTargetRef?.mediaId ?: detail.ref.mediaId
+                val episode = detail.episodes.firstOrNull { it.id == targetMediaId }
+                return episode?.chapters ?: detail.chapters
             }
 
         /**

@@ -40,6 +40,9 @@ class EmbyFixtureMappingTest {
     private val imageUrlFactory: (String, MediaImageKind, String?) -> String = { itemId, kind, tag ->
         "https://emby.example.test/Items/$itemId/Images/${kind.name}?Tag=$tag"
     }
+    private val chapterImageUrlFactory: (String, Int, String?) -> String = { itemId, index, tag ->
+        "https://emby.example.test/Items/$itemId/Images/Chapter/$index?Tag=$tag"
+    }
 
     @Test
     fun decodesSystemAndAuthFixtures() {
@@ -85,7 +88,7 @@ class EmbyFixtureMappingTest {
     @Test
     fun mapsMovieDetailFixture() {
         val detailItem = fixtureJson.decodeFromString(EmbyBaseItemDto.serializer(), fixture("item_detail_movie.json"))
-        val detail = assertNotNull(detailItem.toMediaDetail(serverId, userId, imageUrlFactory))
+        val detail = assertNotNull(detailItem.toMediaDetail(serverId, userId, imageUrlFactory, chapterImageUrlFactory))
 
         assertEquals("movie-1", detail.ref.mediaId.value)
         assertEquals(MediaType.Movie, detail.type)
@@ -122,9 +125,11 @@ class EmbyFixtureMappingTest {
         val detailItem = fixtureJson.decodeFromString(EmbyBaseItemDto.serializer(), fixture("item_detail_series.json"))
         val seasons = decodeItemResult("seasons_series.json").items.mapNotNull { it.toSeasonSummary(imageUrlFactory) }
         val episodes = decodeItemResult("episodes_series.json").items.mapNotNull {
-            it.toEpisodeSummary(serverId, userId, imageUrlFactory)
+            it.toEpisodeSummary(serverId, userId, imageUrlFactory, chapterImageUrlFactory)
         }
-        val detail = assertNotNull(detailItem.toMediaDetail(serverId, userId, imageUrlFactory, seasons, episodes))
+        val detail = assertNotNull(
+            detailItem.toMediaDetail(serverId, userId, imageUrlFactory, chapterImageUrlFactory, seasons, episodes),
+        )
 
         assertEquals(MediaType.Series, detail.type)
         assertEquals("777", detail.externalIds[ExternalIdSource.TVDB])

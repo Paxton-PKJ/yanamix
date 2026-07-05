@@ -28,4 +28,6 @@ data class MediaDetail(
     val isFavorite: Boolean = false,
     val seasons: List<SeasonSummary> = emptyList(),
     val episodes: List<EpisodeSummary> = emptyList(),
+    /** Emby BaseItemDto.Chapters 映射；缺失时为空列表。 */
+    val chapters: List<MediaChapter> = emptyList(),
 )

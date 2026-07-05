@@ -1,5 +1,6 @@
 package me.paxton.yanamix.appshell.route
 
+import kotlin.time.Duration
 import me.paxton.yanamix.domain.id.LibraryId
 import me.paxton.yanamix.domain.id.MediaRef
 import me.paxton.yanamix.domain.id.PersonRef
@@ -24,6 +25,11 @@ sealed interface AppRoute {
         val filter: MediaListFilter,
     ) : AppRoute
     data class IconManagement(val mode: IconManagementMode) : AppRoute
-    data class Player(val mediaRef: MediaRef, val resume: Boolean = false) : AppRoute
+    // startPosition：非空时从该位置起播（章节点播），优先于 resume 的服务端续播位置；null 时沿用原续播逻辑。
+    data class Player(
+        val mediaRef: MediaRef,
+        val resume: Boolean = false,
+        val startPosition: Duration? = null,
+    ) : AppRoute
     data object Diagnostics : AppRoute
 }

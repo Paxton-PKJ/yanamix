@@ -17,4 +17,6 @@ data class EpisodeSummary(
     val dateCreated: Instant? = null,
     /** Emby ExternalUrls 原样透传（名称 + URL）。缺失时为空列表，不自造 URL 模板。 */
     val externalLinks: List<ExternalLink> = emptyList(),
+    /** Emby BaseItemDto.Chapters 映射；缺失时为空列表。 */
+    val chapters: List<MediaChapter> = emptyList(),
 )

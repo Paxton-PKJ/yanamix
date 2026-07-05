@@ -25,6 +25,7 @@ import me.paxton.yanamix.domain.media.ExternalLink
 import me.paxton.yanamix.domain.media.Genre
 import me.paxton.yanamix.domain.media.GenreId
 import me.paxton.yanamix.domain.media.LibrarySummary
+import me.paxton.yanamix.domain.media.MediaChapter
 import me.paxton.yanamix.domain.media.MediaCredit
 import me.paxton.yanamix.domain.media.MediaDetail
 import me.paxton.yanamix.domain.media.MediaImage
@@ -102,6 +103,7 @@ internal fun EmbyBaseItemDto.toMediaDetail(
     serverId: ServerId,
     userId: UserId,
     imageUrlFactory: (String, MediaImageKind, String?) -> String,
+    chapterImageUrlFactory: (String, Int, String?) -> String,
     seasons: List<SeasonSummary> = emptyList(),
     episodes: List<EpisodeSummary> = emptyList(),
 ): MediaDetail? {
@@ -127,6 +129,7 @@ internal fun EmbyBaseItemDto.toMediaDetail(
         isFavorite = userData?.isFavorite ?: false,
         seasons = seasons,
         episodes = episodes,
+        chapters = toMediaChapters(itemId, chapterImageUrlFactory),
     )
 }
 
@@ -149,6 +152,7 @@ internal fun EmbyBaseItemDto.toEpisodeSummary(
     serverId: ServerId,
     userId: UserId,
     imageUrlFactory: (String, MediaImageKind, String?) -> String,
+    chapterImageUrlFactory: (String, Int, String?) -> String,
 ): EpisodeSummary? {
     val itemId = id?.takeIf { it.isNotBlank() } ?: return null
     val mediaId = MediaId(itemId)
@@ -163,6 +167,7 @@ internal fun EmbyBaseItemDto.toEpisodeSummary(
         images = primaryImageOnly(itemId, imageUrlFactory),
         watchedState = userData?.toWatchedState(serverId, userId, mediaId, runTimeTicks.toDuration()),
         dateCreated = dateCreated.toInstantOrNull(),
+        chapters = toMediaChapters(itemId, chapterImageUrlFactory),
     )
 }
 
@@ -231,6 +236,19 @@ internal fun EmbyHttpClient.imageUrl(
     ),
 ).toString()
 
+// 章节缩略图走独立端点 Items/{id}/Images/Chapter/{index}，与标准 itemImage(type) 不同：
+// Emby 用章节序号而非图片类型寻址章节图。见 docs/external/emby-sdk Documentation: GET /Items/{Id}/Images/Chapter/{Index}。
+internal fun EmbyHttpClient.chapterImageUrl(
+    itemId: String,
+    index: Int,
+    tag: String?,
+): String = buildUrl(
+    EmbyRequest.get(
+        endpoint = EmbyEndpoint.itemChapterImage(itemId, index),
+        queryParameters = listOfNotNull(tag?.let { EmbyQueryParameter("Tag", it) }),
+    ),
+).toString()
+
 internal fun Long?.toDuration(): Duration? = this?.let { (it / ticksPerMillisecond).milliseconds }
 
 internal fun Duration.toEmbyTicks(): Long = inWholeMilliseconds * ticksPerMillisecond
@@ -277,6 +295,23 @@ private fun EmbyBaseItemDto.primaryImageOnly(
 ): List<MediaImage> = listOfNotNull(
     imageTags.imageFor("Primary", MediaImageKind.Primary, itemId, imageUrlFactory),
 )
+
+// Emby BaseItemDto.Chapters 逐章节映射为领域 MediaChapter：
+// - index 取自章节在数组中的顺序（Emby 章节图端点按序号寻址）。
+// - startPosition 由 StartPositionTicks 换算；缺失时按 0 处理（章节起点默认从头）。
+// - imageUrl 仅在该章节有 ImageTag 时生成，无 tag 则为 null，不自造 URL。
+private fun EmbyBaseItemDto.toMediaChapters(
+    itemId: String,
+    chapterImageUrlFactory: (String, Int, String?) -> String,
+): List<MediaChapter> = chapters.mapIndexed { index, dto ->
+    MediaChapter(
+        title = dto.name?.takeIf { it.isNotBlank() },
+        startPosition = dto.startPositionTicks.toDuration() ?: Duration.ZERO,
+        imageUrl = dto.imageTag?.takeIf { it.isNotBlank() }?.let {
+            chapterImageUrlFactory(itemId, index, it)
+        },
+    )
+}
 
 // Emby BaseItemDto.ExternalUrls 原样透传为领域 ExternalLink；name/url 任一为空的项丢弃，不自造 URL。
 private fun List<EmbyExternalUrlDto>.toExternalLinks(): List<ExternalLink> = mapNotNull { dto ->

@@ -589,7 +589,7 @@ private fun AppShell(
                             resolvePlaybackTargetUseCase = resolvePlaybackTargetUseCase,
                             trackSelectionRepository = trackSelectionRepository,
                             mediaUserDataUseCase = mediaUserDataUseCase,
-                            onPlay = { ref, resume -> nav.navigateTo(AppRoute.Player(ref, resume)) },
+                            onPlay = { ref, resume, startPosition -> nav.navigateTo(AppRoute.Player(ref, resume, startPosition)) },
                             onPersonClick = { personRef -> nav.navigateTo(AppRoute.PersonDetails(personRef)) },
                             onBack = { nav.goBack() },
                             dynamicThemeEnabled = detailDynamicThemeEnabled,
@@ -663,6 +663,7 @@ private fun AppShell(
                         PlayerRoute(
                             mediaRef = route.mediaRef,
                             resume = route.resume,
+                            startPosition = route.startPosition,
                             playbackUseCase = playbackUseCase,
                             playerFactory = playerFactory,
                             trackSelectionRepository = trackSelectionRepository,

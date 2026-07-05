@@ -36,6 +36,7 @@ import me.paxton.yanamix.datasource.emby.http.get
 import me.paxton.yanamix.datasource.emby.http.delete
 import me.paxton.yanamix.datasource.emby.http.embyJson
 import me.paxton.yanamix.datasource.emby.http.post
+import me.paxton.yanamix.datasource.emby.mapper.chapterImageUrl
 import me.paxton.yanamix.datasource.emby.mapper.imageUrl
 import me.paxton.yanamix.datasource.emby.mapper.toLibrarySummary
 import me.paxton.yanamix.datasource.emby.mapper.toEpisodeSummary
@@ -694,7 +695,7 @@ internal class EmbyDatasource(
                         authContext = context,
                     )) {
                         is DatasourceResult.Success -> episodesResult.value.items.mapNotNull {
-                            it.toEpisodeSummary(ref.serverId, session.user.id, client::imageUrl)
+                            it.toEpisodeSummary(ref.serverId, session.user.id, client::imageUrl, client::chapterImageUrl)
                         }
                         is DatasourceResult.Failure -> return episodesResult
                     }
@@ -705,6 +706,7 @@ internal class EmbyDatasource(
                     serverId = ref.serverId,
                     userId = session.user.id,
                     imageUrlFactory = client::imageUrl,
+                    chapterImageUrlFactory = client::chapterImageUrl,
                     seasons = seasons.withEpisodeCounts(episodes),
                     episodes = episodes,
                 )?.let { DatasourceResult.Success(it) }
@@ -792,7 +794,7 @@ internal class EmbyDatasource(
         EmbyQueryParameter("EnableUserData", "true"),
         EmbyQueryParameter("EnableImages", "true"),
         EmbyQueryParameter("EnableImageTypes", embyImageTypes),
-        EmbyQueryParameter("Fields", "Overview,PrimaryImageAspectRatio,ProviderIds,ImageTags,People,DateCreated,ExternalUrls"),
+        EmbyQueryParameter("Fields", "Overview,PrimaryImageAspectRatio,ProviderIds,ImageTags,People,DateCreated,ExternalUrls,Chapters"),
     )
 
     private fun personQueryParameters(userId: String): List<EmbyQueryParameter> = listOf(
@@ -1014,7 +1016,7 @@ internal class EmbyDatasource(
         EmbyQueryParameter("EnableUserData", "true"),
         EmbyQueryParameter("EnableImages", "true"),
         EmbyQueryParameter("EnableImageTypes", embyImageTypes),
-        EmbyQueryParameter("Fields", "Overview,PrimaryImageAspectRatio,ProviderIds,ImageTags,DateCreated,ExternalUrls"),
+        EmbyQueryParameter("Fields", "Overview,PrimaryImageAspectRatio,ProviderIds,ImageTags,DateCreated,ExternalUrls,Chapters"),
     )
 
     private fun Set<me.paxton.yanamix.domain.media.MediaType>.toIncludeItemTypes(): String? =

@@ -61,7 +61,7 @@ fun DetailsRoute(
     resolvePlaybackTargetUseCase: ResolvePlaybackTargetUseCase,
     trackSelectionRepository: TrackSelectionRepository,
     mediaUserDataUseCase: MediaUserDataUseCase,
-    onPlay: (MediaRef, Boolean) -> Unit,
+    onPlay: (MediaRef, Boolean, kotlin.time.Duration?) -> Unit,
     onPersonClick: (PersonRef) -> Unit,
     onBack: () -> Unit,
     dynamicThemeEnabled: Boolean,

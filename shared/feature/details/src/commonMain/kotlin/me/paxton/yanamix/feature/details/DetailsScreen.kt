@@ -45,6 +45,7 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
@@ -106,6 +107,7 @@ import me.paxton.yanamix.domain.media.EpisodeSummary
 import me.paxton.yanamix.domain.media.ExternalLink
 import me.paxton.yanamix.domain.media.MediaCredit
 import me.paxton.yanamix.domain.media.MediaDetail
+import me.paxton.yanamix.domain.media.MediaChapter
 import me.paxton.yanamix.domain.media.MediaImageKind
 import me.paxton.yanamix.domain.media.MediaType
 import me.paxton.yanamix.domain.media.SeasonSummary
@@ -140,7 +142,7 @@ private val DetailsPlayButtonWidth = 144.dp
 fun DetailsScreen(
     state: DetailsUiState,
     onRetry: () -> Unit,
-    onPlay: (MediaRef, Boolean) -> Unit,
+    onPlay: (MediaRef, Boolean, Duration?) -> Unit,
     onPersonClick: (PersonRef) -> Unit,
     onSelectSeason: (Int?) -> Unit,
     onSelectEpisode: (MediaRef) -> Unit,
@@ -179,7 +181,7 @@ fun DetailsScreen(
 @Composable
 private fun DetailsContent(
     state: DetailsUiState.Content,
-    onPlay: (MediaRef, Boolean) -> Unit,
+    onPlay: (MediaRef, Boolean, Duration?) -> Unit,
     onPersonClick: (PersonRef) -> Unit,
     onSelectSeason: (Int?) -> Unit,
     onSelectEpisode: (MediaRef) -> Unit,
@@ -313,10 +315,29 @@ private fun DetailsContent(
                     onEpisodeClick = { episodeId ->
                         val episodeRef = MediaRef(detail.ref.serverId, episodeId)
                         if (state.selectedEpisodeRef == episodeRef) {
-                            onPlay(episodeRef, true)
+                            onPlay(episodeRef, true, null)
                         } else {
                             onSelectEpisode(episodeRef)
                         }
+                    },
+                    contentPadding = PaddingValues(start = startInset + spacingL, end = endInset + spacingL),
+                )
+            }
+
+            // 章节：当前播放目标（电影/选中集，跟随「已看」等目标层级）的章节列表，仅在有章节数据时整栏渲染。
+            // 卡片复用集卡片版式（200dp 宽、112dp 图），主标题为章节标题、副标题为章节起始时间戳。
+            // 点击某章节即以当前目标从该章节起始位置起播（startPosition 直传播放页 seek）。
+            val chapters = state.currentTargetChapters
+            if (chapters.isNotEmpty()) {
+                Spacer(Modifier.height(spacingL))
+                SectionTitle(chapterLabel(appDisplayLanguage, ChaptersKey.SectionTitle), modifier = horizontal)
+                Spacer(Modifier.height(spacingS))
+                ChapterRail(
+                    chapters = chapters,
+                    appDisplayLanguage = appDisplayLanguage,
+                    onChapterClick = { chapter ->
+                        val targetRef = state.playbackTargetRef ?: detail.ref
+                        onPlay(targetRef, true, chapter.startPosition)
                     },
                     contentPadding = PaddingValues(start = startInset + spacingL, end = endInset + spacingL),
                 )
@@ -497,7 +518,7 @@ private fun GenreRow(genres: List<String>, modifier: Modifier = Modifier) {
 private fun ActionRow(
     state: DetailsUiState.Content,
     appDisplayLanguage: AppDisplayLanguage,
-    onPlay: (MediaRef, Boolean) -> Unit,
+    onPlay: (MediaRef, Boolean, Duration?) -> Unit,
     onSelectAudioTrack: (String?) -> Unit,
     onSelectSubtitleTrack: (String?) -> Unit,
     onSelectSource: (String?) -> Unit,
@@ -520,7 +541,7 @@ private fun ActionRow(
             PlayButton(
                 button = state.playbackButton,
                 modifier = Modifier.width(DetailsPlayButtonWidth),
-                onClick = { state.playbackTargetRef?.let { onPlay(it, true) } },
+                onClick = { state.playbackTargetRef?.let { onPlay(it, true, null) } },
             )
             // 第二行：版本 + 音轨 + 字幕合并为单个三分胶囊；任一段无数据则隐藏该段，全无则整胶囊不显示。
             TrackSegmentedPicker(
@@ -547,7 +568,7 @@ private fun ActionRow(
                 PlayButton(
                     button = state.playbackButton,
                     modifier = Modifier.width(DetailsPlayButtonWidth),
-                    onClick = { state.playbackTargetRef?.let { onPlay(it, true) } },
+                    onClick = { state.playbackTargetRef?.let { onPlay(it, true, null) } },
                 )
             },
             controls = { stacked, includeSourceTags ->
@@ -1176,6 +1197,91 @@ private fun EpisodeCard(
     }
 }
 
+// 章节 rail：复用集卡片版式（200dp 宽、112dp 图）。点击某章节即从其起始位置起播。
+@Composable
+private fun ChapterRail(
+    chapters: List<MediaChapter>,
+    appDisplayLanguage: AppDisplayLanguage,
+    onChapterClick: (MediaChapter) -> Unit,
+    contentPadding: PaddingValues,
+) {
+    LazyRow(
+        modifier = Modifier.fillMaxWidth(),
+        contentPadding = contentPadding,
+        horizontalArrangement = Arrangement.spacedBy(spacingM),
+    ) {
+        itemsIndexed(chapters) { index, chapter ->
+            ChapterCard(
+                chapter = chapter,
+                index = index,
+                appDisplayLanguage = appDisplayLanguage,
+                onClick = { onChapterClick(chapter) },
+            )
+        }
+    }
+}
+
+@Composable
+private fun ChapterCard(
+    chapter: MediaChapter,
+    index: Int,
+    appDisplayLanguage: AppDisplayLanguage,
+    onClick: () -> Unit,
+) {
+    // 主标题：章节标题，缺失时回退「第 N 章」（走语言分支，不硬编码单语言）。
+    val title = chapter.title?.takeIf { it.isNotBlank() }
+        ?: chapterLabel(appDisplayLanguage, ChaptersKey.FallbackTitle, index + 1)
+    YanamixHighlightableCard(
+        onClick = onClick,
+        modifier = Modifier.width(200.dp),
+        contentDescription = title,
+        color = MaterialTheme.colorScheme.surface,
+        contentColor = MaterialTheme.colorScheme.onSurface,
+        contentPadding = PaddingValues(cardHighlightPadding),
+    ) {
+        val isHighlighted = LocalCardHighlighted.current
+        val imageScale by animateFloatAsState(
+            targetValue = if (isHighlighted) 1.06f else 1f,
+            animationSpec = spring(),
+            label = "chapterImageScale",
+        )
+        Column {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(112.dp)
+                    .graphicsLayer(scaleX = imageScale, scaleY = imageScale)
+                    .clip(RoundedCornerShape(cornerRadiusM))
+                    .background(MaterialTheme.colorScheme.surfaceVariant),
+            ) {
+                chapter.imageUrl?.let { url ->
+                    AsyncMediaImage(
+                        url = url,
+                        contentDescription = title,
+                        modifier = Modifier.matchParentSize(),
+                        contentScale = ContentScale.Crop,
+                    )
+                }
+            }
+            Text(
+                text = title,
+                style = MaterialTheme.typography.bodyMedium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(top = spacingXS),
+            )
+            // 副标题：章节起始时间戳（H:MM:SS / M:SS），与集卡片副标题同层级。
+            Text(
+                text = formatChapterTimestamp(chapter.startPosition),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 private fun EpisodeProgressIndicator(
@@ -1555,6 +1661,39 @@ private fun externalLinkLogo(name: String): DrawableResource? {
         "trakt" in normalized -> Res.drawable.logo_trakt
         "musicbrainz" in normalized -> Res.drawable.logo_musicbrainz
         else -> null
+    }
+}
+
+private enum class ChaptersKey { SectionTitle, FallbackTitle }
+
+// 章节栏新增文案：走 AppDisplayLanguage 分支（当前锁定简中，其余回退英文），
+// 为后续多语言解锁预留唯一入口——与外部链接栏 externalLinksLabel 同构。
+// FallbackTitle 需要章节序号，故带 number 参数（缺失标题时用「第 N 章」/「Chapter N」）。
+private fun chapterLabel(
+    appDisplayLanguage: AppDisplayLanguage,
+    key: ChaptersKey,
+    number: Int = 0,
+): String = when (appDisplayLanguage) {
+    AppDisplayLanguage.SimplifiedChinese -> when (key) {
+        ChaptersKey.SectionTitle -> "章节"
+        ChaptersKey.FallbackTitle -> "第 $number 章"
+    }
+    else -> when (key) {
+        ChaptersKey.SectionTitle -> "Chapters"
+        ChaptersKey.FallbackTitle -> "Chapter $number"
+    }
+}
+
+// 章节起始时间戳：Duration → H:MM:SS（有小时）/ M:SS（无小时）。语言无关的时间码，两侧一致。
+private fun formatChapterTimestamp(position: Duration): String {
+    val totalSeconds = position.inWholeSeconds
+    val hours = totalSeconds / 3600
+    val minutes = (totalSeconds % 3600) / 60
+    val seconds = totalSeconds % 60
+    return if (hours > 0) {
+        "$hours:${minutes.toString().padStart(2, '0')}:${seconds.toString().padStart(2, '0')}"
+    } else {
+        "$minutes:${seconds.toString().padStart(2, '0')}"
     }
 }
 
