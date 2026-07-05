@@ -111,6 +111,8 @@ internal fun DesktopPlayerOverlayWindow(
     showEpisodeNavigation: Boolean,
     onPlayPrevious: (() -> Unit)?,
     onPlayNext: (() -> Unit)?,
+    episodeContext: me.paxton.yanamix.videoplayer.api.PlayerEpisodeContext? = null,
+    onPlayEpisode: ((String) -> Unit)? = null,
     danmakuContent: (@Composable () -> Unit)? = null,
     danmakuPanelContent: (@Composable () -> Unit)? = null,
     overlayHandlesRef: OverlayWindowHandlesRef? = null,
@@ -219,6 +221,8 @@ internal fun DesktopPlayerOverlayWindow(
                     showEpisodeNavigation = showEpisodeNavigation,
                     onPlayPrevious = onPlayPrevious,
                     onPlayNext = onPlayNext,
+                    episodeContext = episodeContext,
+                    onPlayEpisode = onPlayEpisode,
                     danmakuPanelContent = danmakuPanelContent,
                 )
             }

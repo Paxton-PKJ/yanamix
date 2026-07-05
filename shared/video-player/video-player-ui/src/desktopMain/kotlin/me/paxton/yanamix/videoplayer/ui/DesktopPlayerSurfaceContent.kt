@@ -63,6 +63,8 @@ internal actual fun PlatformPlayerSurfaceContent(
     showEpisodeNavigation: Boolean,
     onPlayPrevious: (() -> Unit)?,
     onPlayNext: (() -> Unit)?,
+    episodeContext: me.paxton.yanamix.videoplayer.api.PlayerEpisodeContext?,
+    onPlayEpisode: ((String) -> Unit)?,
     danmakuContent: (@Composable () -> Unit)?,
     danmakuPanelContent: (@Composable () -> Unit)?,
 ) {
@@ -184,6 +186,8 @@ internal actual fun PlatformPlayerSurfaceContent(
                 showEpisodeNavigation = showEpisodeNavigation,
                 onPlayPrevious = onPlayPrevious,
                 onPlayNext = onPlayNext,
+                episodeContext = episodeContext,
+                onPlayEpisode = onPlayEpisode,
                 danmakuContent = danmakuContent,
                 danmakuPanelContent = danmakuPanelContent,
                 overlayHandlesRef = overlayHandlesRef,

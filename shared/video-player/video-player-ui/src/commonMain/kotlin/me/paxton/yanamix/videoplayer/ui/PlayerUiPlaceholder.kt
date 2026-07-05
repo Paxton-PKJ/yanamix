@@ -62,6 +62,8 @@ internal expect fun PlatformPlayerSurfaceContent(
     showEpisodeNavigation: Boolean,
     onPlayPrevious: (() -> Unit)?,
     onPlayNext: (() -> Unit)?,
+    episodeContext: me.paxton.yanamix.videoplayer.api.PlayerEpisodeContext?,
+    onPlayEpisode: ((String) -> Unit)?,
     danmakuContent: (@Composable () -> Unit)?,
     danmakuPanelContent: (@Composable () -> Unit)?,
 )
@@ -228,6 +230,8 @@ fun VideoPlayerUi(
                 onPlayNext = media.episodeContext?.next?.let { next ->
                     onPlayEpisode?.let { play -> { play(next.id) } }
                 },
+                episodeContext = media.episodeContext,
+                onPlayEpisode = onPlayEpisode,
                 danmakuContent = danmakuContent,
                 danmakuPanelContent = danmakuPanelContent,
             )

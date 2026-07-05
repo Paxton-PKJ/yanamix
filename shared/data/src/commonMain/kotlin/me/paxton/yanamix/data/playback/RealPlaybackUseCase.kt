@@ -23,7 +23,9 @@ import me.paxton.yanamix.domain.id.UserId
 import me.paxton.yanamix.domain.media.MediaDetail
 import me.paxton.yanamix.domain.media.MediaImageKind
 import me.paxton.yanamix.domain.media.MediaType
+import me.paxton.yanamix.domain.playback.PlaybackPosition
 import me.paxton.yanamix.domain.playback.PlaybackSessionRef
+import me.paxton.yanamix.domain.playback.WatchStatus
 import me.paxton.yanamix.domain.repository.TrackSelectionRepository
 import me.paxton.yanamix.playback.resolver.PlaybackPreference
 import me.paxton.yanamix.playback.resolver.PlaybackResolver
@@ -160,6 +162,11 @@ class RealPlaybackUseCase(
         if (episodes.isEmpty()) return null
         val currentIndex = episodes.indexOfFirst { it.id == ref.mediaId }
         if (currentIndex < 0) return null
+        // 季号→季名映射，供选集抽屉的季分隔标题使用。season list 已在上方 series detail fetch 中带回，
+        // 无额外请求。缺季号的季（Emby indexNumber 为空）不入表，对应集退化为无季名。
+        val seasonNames = seriesDetail.seasons
+            .mapNotNull { season -> season.seasonNumber?.let { it to season.title } }
+            .toMap()
         return PlayerEpisodeContext(
             episodes = episodes.map { episode ->
                 PlayerEpisode(
@@ -167,6 +174,11 @@ class RealPlaybackUseCase(
                     title = episode.title,
                     seasonNumber = episode.seasonNumber,
                     episodeNumber = episode.episodeNumber,
+                    seasonName = episode.seasonNumber?.let { seasonNames[it] },
+                    thumbnailUrl = episode.images.firstOrNull { it.kind == MediaImageKind.Thumbnail }?.url
+                        ?: episode.images.firstOrNull { it.kind == MediaImageKind.Primary }?.url,
+                    watched = episode.watchedState?.status == WatchStatus.Watched,
+                    progress = episode.watchedState?.position?.watchedFraction(),
                 )
             },
             currentIndex = currentIndex,
@@ -292,6 +304,14 @@ class RealPlaybackUseCase(
 private fun MediaDetail.logoUrl(): String? =
     images.firstOrNull { it.kind == MediaImageKind.Logo }?.url
         ?: images.firstOrNull { it.kind == MediaImageKind.LogoLight }?.url
+
+// 选集行进度条比例 [0,1]。duration 未知（Emby 未回 runtime）时返回 null——无从计算比例，行内不画
+// 进度条，而非伪造一个 0；已看整片由 watched 角标单独表达。
+private fun PlaybackPosition.watchedFraction(): Float? {
+    val total = duration ?: return null
+    if (total <= Duration.ZERO) return null
+    return (position / total).toFloat().coerceIn(0f, 1f)
+}
 
 @Serializable
 private data class ServerRecordsDto(

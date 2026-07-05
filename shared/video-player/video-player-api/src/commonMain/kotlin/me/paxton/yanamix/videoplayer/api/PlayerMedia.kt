@@ -43,4 +43,15 @@ data class PlayerEpisode(
     val title: String,
     val seasonNumber: Int? = null,
     val episodeNumber: Int? = null,
+    // 季名（如「第二季」/「Season 2」），供选集抽屉的季分隔标题使用。由 RealPlaybackUseCase 从
+    // series MediaDetail 的 seasons 透传，覆盖全部集（单季也带）。null=无季名，标题退化为季号。
+    val seasonName: String? = null,
+    // 每集缩略图的最终可加载 url（已在 RealPlaybackUseCase 从 domain MediaImage 挑图拼好），
+    // player 层零 domain 依赖，图片组件直接吃。null=无缩略图，行内占位。
+    val thumbnailUrl: String? = null,
+    // 是否已看（WatchStatus == Watched 拍平而来），选集行显示「已看」角标。
+    val watched: Boolean = false,
+    // 观看进度比例 [0,1]（position/duration 在 RealPlaybackUseCase 算好）。null=无进度信息或
+    // duration 缺失，行内不画进度条。
+    val progress: Float? = null,
 )
