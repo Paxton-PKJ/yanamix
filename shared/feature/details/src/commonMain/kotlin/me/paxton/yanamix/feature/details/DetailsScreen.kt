@@ -57,6 +57,7 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
 import androidx.compose.material3.VerticalDivider
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ImageNotSupported
 import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.Public
@@ -126,6 +127,7 @@ import me.paxton.yanamix.ui.foundation.state.LoadingState
 import me.paxton.yanamix.ui.foundation.theme.buttonMinHeight
 import me.paxton.yanamix.ui.foundation.theme.cornerRadiusM
 import me.paxton.yanamix.ui.foundation.theme.focusHighlight
+import me.paxton.yanamix.ui.foundation.theme.iconSizeLarge
 import me.paxton.yanamix.ui.foundation.theme.iconSizeSmall
 import me.paxton.yanamix.ui.foundation.theme.spacingL
 import me.paxton.yanamix.ui.foundation.theme.spacingM
@@ -1253,13 +1255,23 @@ private fun ChapterCard(
                     .graphicsLayer(scaleX = imageScale, scaleY = imageScale)
                     .clip(RoundedCornerShape(cornerRadiusM))
                     .background(MaterialTheme.colorScheme.surfaceVariant),
+                contentAlignment = Alignment.Center,
             ) {
-                chapter.imageUrl?.let { url ->
+                val url = chapter.imageUrl
+                if (url != null) {
                     AsyncMediaImage(
                         url = url,
                         contentDescription = title,
                         modifier = Modifier.matchParentSize(),
                         contentScale = ContentScale.Crop,
+                    )
+                } else {
+                    // 无章节图：居中渲染「无图」图标占位，明确表示该章节无缩略图（不留空白格）。
+                    Icon(
+                        imageVector = Icons.Filled.ImageNotSupported,
+                        contentDescription = chapterLabel(appDisplayLanguage, ChaptersKey.NoImage),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(iconSizeLarge),
                     )
                 }
             }
@@ -1664,7 +1676,7 @@ private fun externalLinkLogo(name: String): DrawableResource? {
     }
 }
 
-private enum class ChaptersKey { SectionTitle, FallbackTitle }
+private enum class ChaptersKey { SectionTitle, FallbackTitle, NoImage }
 
 // 章节栏新增文案：走 AppDisplayLanguage 分支（当前锁定简中，其余回退英文），
 // 为后续多语言解锁预留唯一入口——与外部链接栏 externalLinksLabel 同构。
@@ -1677,10 +1689,12 @@ private fun chapterLabel(
     AppDisplayLanguage.SimplifiedChinese -> when (key) {
         ChaptersKey.SectionTitle -> "章节"
         ChaptersKey.FallbackTitle -> "第 $number 章"
+        ChaptersKey.NoImage -> "无章节图"
     }
     else -> when (key) {
         ChaptersKey.SectionTitle -> "Chapters"
         ChaptersKey.FallbackTitle -> "Chapter $number"
+        ChaptersKey.NoImage -> "No chapter image"
     }
 }
 
