@@ -1029,6 +1029,11 @@ private fun DanmakuPanelButton(
 // 集行各自横向 spring 错峰弹入/弹出，错峰目标经 LocalPanelExpandTarget 下发。集号采用 S01E02 格式。
 // 高亮当前集、打开时自动滚到当前集；点击某集经 onPlayEpisode(opaque id) 原地切集并关抽屉；点当前集
 // 只关抽屉不重载。
+//
+// 必须用 Box 包住按钮 + 抽屉（与 DanmakuPanelButton / PlayerOptionIconMenu 同款）：控件条 Row 是
+// horizontalScroll 可滚动，会按子项实际宽度累加定位。若不包 Box，抽屉展开渲染 Popup 时 EpisodeSelectionButton
+// 在 RowScope 里会作为独立子项贡献非零宽度，把其右侧按钮（Stats/Fullscreen）整体向右挤位移；Box 让
+// Popup 浮层不进入 Row 的水平排布，按钮宽度恒等于 PlayerIconButton 宽度。
 @Composable
 private fun EpisodeSelectionButton(
     episodeContext: PlayerEpisodeContext,
@@ -1039,23 +1044,25 @@ private fun EpisodeSelectionButton(
     overlayViewportSize: IntSize,
     onPlayEpisode: (String) -> Unit,
 ) {
-    PlayerIconButton(
-        icon = Icons.AutoMirrored.Filled.PlaylistPlay,
-        label = strings.episodeList,
-        contentColor = contentColor,
-        onClick = { onExpandedChange(!expanded) },
-    )
-    EpisodeSelectionDrawer(
-        episodeContext = episodeContext,
-        strings = strings,
-        expanded = expanded,
-        onDismissRequest = { onExpandedChange(false) },
-        overlayViewportSize = overlayViewportSize,
-        onPlayEpisode = { episodeId ->
-            onExpandedChange(false)
-            onPlayEpisode(episodeId)
-        },
-    )
+    Box {
+        PlayerIconButton(
+            icon = Icons.AutoMirrored.Filled.PlaylistPlay,
+            label = strings.episodeList,
+            contentColor = contentColor,
+            onClick = { onExpandedChange(!expanded) },
+        )
+        EpisodeSelectionDrawer(
+            episodeContext = episodeContext,
+            strings = strings,
+            expanded = expanded,
+            onDismissRequest = { onExpandedChange(false) },
+            overlayViewportSize = overlayViewportSize,
+            onPlayEpisode = { episodeId ->
+                onExpandedChange(false)
+                onPlayEpisode(episodeId)
+            },
+        )
+    }
 }
 
 @Composable
