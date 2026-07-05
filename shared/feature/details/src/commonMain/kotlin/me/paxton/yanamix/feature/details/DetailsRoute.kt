@@ -50,7 +50,7 @@ import me.paxton.yanamix.ui.foundation.theme.CoverColorExtractor
 @Composable
 fun DetailsRoute(
     holder: DetailsStateHolder,
-    onPlay: (MediaRef, Boolean) -> Unit,
+    onPlay: (MediaRef, Boolean, kotlin.time.Duration?) -> Unit,
     onPersonClick: (PersonRef) -> Unit,
     onBack: () -> Unit,
     dynamicThemeEnabled: Boolean,
@@ -96,11 +96,14 @@ fun DetailsRoute(
         onPlay = onPlay,
         onPersonClick = onPersonClick,
         onSelectSeason = { holder.selectSeason(it) },
+        onSelectEpisode = { holder.selectEpisode(it) },
         onSelectAudioTrack = { holder.selectAudioTrack(it) },
         onSelectSubtitleTrack = { holder.selectSubtitleTrack(it) },
         onSelectSource = { holder.selectSource(it) },
         onToggleFavorite = { holder.toggleFavorite() },
         onClearFavoriteError = { holder.clearFavoriteError() },
+        onToggleWatched = { holder.toggleWatched() },
+        onClearWatchedError = { holder.clearWatchedError() },
         onBack = onBack,
         contentPadding = contentPadding,
         onCoverImageLoaded = if (dynamicThemeEnabled) onCoverImageLoaded else null,

@@ -6,6 +6,8 @@ data class PlayerMediaSource(
     val delivery: PlayerMediaDelivery? = null,
     val container: String? = null,
     val mimeType: String? = null,
+    val path: String? = null,
+    val sizeBytes: Long? = null,
     val tracks: PlayerTracks = PlayerTracks(),
     val requiredHttpHeaders: Map<String, String> = emptyMap(),
     val selectedTracks: SelectedTrackState = SelectedTrackState(sourceId = id),

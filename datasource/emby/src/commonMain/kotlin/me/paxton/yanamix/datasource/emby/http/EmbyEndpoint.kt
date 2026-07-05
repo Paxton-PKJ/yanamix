@@ -51,6 +51,10 @@ internal data class EmbyEndpoint(
 
         fun itemImage(itemId: String, type: String): EmbyEndpoint = path("Items", itemId, "Images", type)
 
+        // 章节缩略图按索引寻址：GET /Items/{Id}/Images/Chapter/{index}（不同于常规 /Images/{type}）。
+        fun itemChapterImage(itemId: String, index: Int): EmbyEndpoint =
+            path("Items", itemId, "Images", "Chapter", index.toString())
+
         fun itemPlaybackInfo(itemId: String): EmbyEndpoint = path("Items", itemId, "PlaybackInfo")
 
         fun itemAncestors(itemId: String): EmbyEndpoint = path("Items", itemId, "Ancestors")

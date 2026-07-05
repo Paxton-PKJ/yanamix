@@ -35,6 +35,8 @@ fun PlayerRoute(
     playerFactory: MediaPlayerFactory,
     trackSelectionRepository: TrackSelectionRepository,
     onExit: () -> Unit,
+    // startPosition：非空时从该位置起播（章节点播），优先于服务端续播位置；null 时沿用原续播逻辑。
+    startPosition: kotlin.time.Duration? = null,
 ) {
     var prepared by remember { mutableStateOf<PreparedPlayback?>(null) }
     var player by remember { mutableStateOf<MediaPlayer?>(null) }
@@ -42,7 +44,7 @@ fun PlayerRoute(
     var error by remember { mutableStateOf<String?>(null) }
     val coroutineScope = rememberCoroutineScope()
 
-    LaunchedEffect(mediaRef, resume) {
+    LaunchedEffect(mediaRef, resume, startPosition) {
         prepared = null
         player = null
         eventBridge = null
@@ -53,8 +55,11 @@ fun PlayerRoute(
                 val p = playerFactory.createPlayer()
                 when (val loadResult = p.load(pb.media)) {
                     is PlayerResult.Success -> {
-                        val seekFailure = pb.resumePosition?.let { resumePosition ->
-                            when (val seekResult = p.seek(PlayerPosition(resumePosition.position, pb.media.duration))) {
+                        // 章节点播：startPosition 非空时优先从该位置起播，覆盖服务端续播位置；
+                        // null 时沿用 prepare 返回的 resumePosition（原续播逻辑，不改动）。
+                        val targetSeekPosition = startPosition ?: pb.resumePosition?.position
+                        val seekFailure = targetSeekPosition?.let { seekPosition ->
+                            when (val seekResult = p.seek(PlayerPosition(seekPosition, pb.media.duration))) {
                                 is PlayerResult.Success -> null
                                 is PlayerResult.Failure -> seekResult.error.displayMessage()
                             }

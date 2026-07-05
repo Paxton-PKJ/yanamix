@@ -26,6 +26,12 @@ internal fun MediaDetail.overviewForSeason(seasonNumber: Int?): String? {
     return seasonOverview?.takeIf { it.isNotBlank() } ?: overview
 }
 
+internal fun MediaDetail.overviewForEpisode(episodeRef: MediaRef): String? {
+    val episode = episodes.firstOrNull { it.id == episodeRef.mediaId } ?: return overview
+    return episode.overview?.takeIf { it.isNotBlank() }
+        ?: overviewForSeason(episode.seasonNumber)
+}
+
 // Within a season: continue the most-recently-played unfinished episode, else the first episode.
 internal fun List<EpisodeSummary>.resumeTargetEpisode(): EpisodeSummary? {
     val continueTarget = filter { it.watchedState?.status != WatchStatus.Watched }
@@ -33,6 +39,13 @@ internal fun List<EpisodeSummary>.resumeTargetEpisode(): EpisodeSummary? {
         .maxByOrNull { it.watchedState!!.lastPlayedDate!! }
     return continueTarget ?: minWithOrNull(compareBy { it.episodeNumber ?: Int.MAX_VALUE })
 }
+
+internal fun List<EpisodeSummary>.firstPlayableEpisode(): EpisodeSummary? = minWithOrNull(
+    compareBy({ it.seasonNumber ?: Int.MAX_VALUE }, { it.episodeNumber ?: Int.MAX_VALUE }),
+)
+
+internal fun List<EpisodeSummary>.previewTargetEpisode(): EpisodeSummary? =
+    resumeTargetEpisode() ?: firstPlayableEpisode()
 
 internal fun MediaDetail.seasonNumberOf(episodeRef: MediaRef): Int? =
     episodes.firstOrNull { it.id == episodeRef.mediaId }?.seasonNumber

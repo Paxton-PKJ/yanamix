@@ -33,6 +33,7 @@ internal data class EmbyMediaSourceInfoDto(
     @SerialName("Path") val path: String? = null,
     @SerialName("Protocol") val protocol: String? = null,
     @SerialName("Container") val container: String? = null,
+    @SerialName("Size") val size: Long? = null,
     @SerialName("RunTimeTicks") val runTimeTicks: Long? = null,
     @SerialName("SupportsDirectPlay") val supportsDirectPlay: Boolean? = null,
     @SerialName("SupportsDirectStream") val supportsDirectStream: Boolean? = null,
@@ -66,6 +67,25 @@ internal data class EmbyMediaStreamDto(
     @SerialName("Width") val width: Int? = null,
     @SerialName("Height") val height: Int? = null,
     @SerialName("VideoRange") val videoRange: String? = null,
+    // 以下为 Emby MediaStream 其余可展示元信息：编解码配置 / 级别 / 位深 / 宽高比 / 像素格式 /
+    // 色彩空间·传输·原色 / 动态范围类型 / 平均与真实帧率 / 采样率 / 声道布局 / AVC / 隔行扫描 / 参考帧。
+    // 缺失时保持 null，不伪造（与既有字段一致），供「媒体信息」栏逐轨展示全部可用元信息。
+    @SerialName("Profile") val profile: String? = null,
+    @SerialName("Level") val level: Double? = null,
+    @SerialName("BitDepth") val bitDepth: Int? = null,
+    @SerialName("AspectRatio") val aspectRatio: String? = null,
+    @SerialName("PixelFormat") val pixelFormat: String? = null,
+    @SerialName("ColorSpace") val colorSpace: String? = null,
+    @SerialName("ColorTransfer") val colorTransfer: String? = null,
+    @SerialName("ColorPrimaries") val colorPrimaries: String? = null,
+    @SerialName("VideoRangeType") val videoRangeType: String? = null,
+    @SerialName("AverageFrameRate") val averageFrameRate: Double? = null,
+    @SerialName("RealFrameRate") val realFrameRate: Double? = null,
+    @SerialName("SampleRate") val sampleRate: Int? = null,
+    @SerialName("ChannelLayout") val channelLayout: String? = null,
+    @SerialName("IsAVC") val isAvc: Boolean? = null,
+    @SerialName("IsInterlaced") val isInterlaced: Boolean? = null,
+    @SerialName("RefFrames") val refFrames: Int? = null,
 )
 
 @Serializable

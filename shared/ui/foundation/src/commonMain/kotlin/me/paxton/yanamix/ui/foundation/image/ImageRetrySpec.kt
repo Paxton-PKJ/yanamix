@@ -1,7 +1,7 @@
 package me.paxton.yanamix.ui.foundation.image
 
 import kotlin.time.Duration
-import kotlin.time.Duration.Companion.seconds
+import me.paxton.yanamix.ui.foundation.retry.RetrySpec
 
 /**
  * 图片加载失败退避重试参数集中常量。
@@ -13,16 +13,9 @@ import kotlin.time.Duration.Companion.seconds
  * failureCount=1 -> initialDelay；之后每多一次失败乘以 multiplier，封顶 maxDelay。
  */
 internal object ImageRetrySpec {
-    const val maxRetries: Int = 3
-    val initialDelay: Duration = 2.seconds
-    val maxDelay: Duration = 30.seconds
-    private const val multiplier: Int = 2
+    const val maxRetries: Int = RetrySpec.maxRetries
+    val initialDelay: Duration = RetrySpec.initialDelay
+    val maxDelay: Duration = RetrySpec.maxDelay
 
-    fun delayFor(failureCount: Int): Duration {
-        var delay = initialDelay
-        repeat((failureCount - 1).coerceAtLeast(0)) {
-            delay = (delay * multiplier).coerceAtMost(maxDelay)
-        }
-        return delay.coerceAtMost(maxDelay)
-    }
+    fun delayFor(failureCount: Int): Duration = RetrySpec.delayFor(failureCount)
 }

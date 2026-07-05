@@ -6,14 +6,15 @@
       "Path": "https://media.example.invalid/movie-1.mkv",
       "Protocol": "File",
       "Container": "mp4",
+      "Size": 1610612736,
       "RunTimeTicks": 54000000000,
       "SupportsDirectPlay": true,
       "SupportsDirectStream": true,
       "SupportsTranscoding": false,
       "DirectStreamUrl": "/emby/Videos/movie-1/stream.mp4?Static=true&MediaSourceId=source-direct",
       "MediaStreams": [
-        { "Index": 0, "Type": "Video", "Codec": "h264", "Width": 1920, "Height": 1080 },
-        { "Index": 1, "Type": "Audio", "Codec": "aac", "Language": "eng", "DisplayTitle": "English AAC" },
+        { "Index": 0, "Type": "Video", "Codec": "h264", "Profile": "High", "Level": 4.1, "Width": 1920, "Height": 1080, "BitRate": 8000000, "VideoRange": "SDR", "AspectRatio": "16:9", "PixelFormat": "yuv420p", "BitDepth": 8, "ColorSpace": "bt709", "ColorTransfer": "bt709", "ColorPrimaries": "bt709", "AverageFrameRate": 23.976, "RealFrameRate": 23.976, "IsAVC": true, "IsInterlaced": false, "RefFrames": 1 },
+        { "Index": 1, "Type": "Audio", "Codec": "aac", "Profile": "LC", "Language": "eng", "DisplayTitle": "English AAC", "Channels": 6, "ChannelLayout": "5.1", "SampleRate": 48000, "BitRate": 384000, "BitDepth": null },
         { "Index": 2, "Type": "Subtitle", "Codec": "srt", "Language": "eng", "DisplayTitle": "English SRT", "IsExternal": true }
       ]
     }

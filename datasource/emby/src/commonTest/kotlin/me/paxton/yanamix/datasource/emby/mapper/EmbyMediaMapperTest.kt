@@ -3,6 +3,12 @@ package me.paxton.yanamix.datasource.emby.mapper
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNull
+import kotlin.test.assertTrue
+import me.paxton.yanamix.datasource.emby.dto.EmbyBaseItemDto
+import me.paxton.yanamix.datasource.emby.dto.EmbyChapterInfoDto
+import me.paxton.yanamix.domain.id.ServerId
+import me.paxton.yanamix.domain.id.UserId
+import me.paxton.yanamix.domain.media.MediaImageKind
 
 class EmbyMediaMapperTest {
     @Test
@@ -15,5 +21,65 @@ class EmbyMediaMapperTest {
         assertNull("2013".toIsoYearOrNull())
         assertNull("not-a-date".toIsoYearOrNull())
         assertNull(null.toIsoYearOrNull())
+    }
+
+    @Test
+    fun mapsChaptersWithTimestampAndImageUrl() {
+        // 章节图端点按序号寻址（Items/{id}/Images/Chapter/{index}），故工厂拼入 index 与 tag。
+        val chapterImageUrlFactory: (String, Int, String?) -> String = { itemId, index, tag ->
+            "https://emby.example.test/Items/$itemId/Images/Chapter/$index?Tag=$tag"
+        }
+        val dto = EmbyBaseItemDto(
+            id = "movie-1",
+            name = "Example",
+            type = "Movie",
+            chapters = listOf(
+                // 章节 0：有标题、有图 tag，起始 0 ticks。
+                EmbyChapterInfoDto(name = "Opening", startPositionTicks = 0L, imageTag = "tag0"),
+                // 章节 1：无标题（映射为 null）、无图 tag（imageUrl 为 null），起始 600s = 6_000_000_000 ticks。
+                EmbyChapterInfoDto(name = null, startPositionTicks = 6_000_000_000L, imageTag = null),
+            ),
+        )
+
+        val detail = requireNotNull(
+            dto.toMediaDetail(ServerId("server-1"), UserId("user-1"), imageUrlFactory, chapterImageUrlFactory),
+        )
+
+        assertEquals(2, detail.chapters.size)
+        val first = detail.chapters[0]
+        assertEquals("Opening", first.title)
+        assertEquals(0, first.startPosition.inWholeSeconds)
+        assertTrue(first.imageUrl?.contains("Chapter/0?Tag=tag0") == true, "章节 0 图 URL 应按序号 0 + tag0 生成：${first.imageUrl}")
+        val second = detail.chapters[1]
+        assertNull(second.title, "缺失 Name 的章节标题应为 null，不伪造标题")
+        assertEquals(600, second.startPosition.inWholeSeconds)
+        assertNull(second.imageUrl, "无 ImageTag 的章节不应生成图 URL")
+    }
+
+    @Test
+    fun mapsEpisodeChapters() {
+        val chapterImageUrlFactory: (String, Int, String?) -> String = { itemId, index, tag ->
+            "https://emby.example.test/Items/$itemId/Images/Chapter/$index?Tag=$tag"
+        }
+        val dto = EmbyBaseItemDto(
+            id = "episode-1",
+            name = "Ep 1",
+            type = "Episode",
+            chapters = listOf(EmbyChapterInfoDto(name = "Cold Open", startPositionTicks = 300_000_000L)),
+        )
+
+        val episode = requireNotNull(
+            dto.toEpisodeSummary(ServerId("server-1"), UserId("user-1"), imageUrlFactory, chapterImageUrlFactory),
+        )
+
+        assertEquals(1, episode.chapters.size)
+        assertEquals("Cold Open", episode.chapters.single().title)
+        assertEquals(30, episode.chapters.single().startPosition.inWholeSeconds)
+    }
+
+    private companion object {
+        val imageUrlFactory: (String, MediaImageKind, String?) -> String = { itemId, kind, tag ->
+            "https://emby.example.test/Items/$itemId/Images/${kind.name}?Tag=$tag"
+        }
     }
 }
