@@ -13,6 +13,7 @@ class CacheCleaner(
             sqlCache.cachedMediaImageQueries.deleteAll()
             sqlCache.cachedQueryResultQueries.deleteAll()
             sqlCache.cacheMetadataQueries.deleteAll()
+            sqlCache.itemLibraryAttributionQueries.deleteAll()
         }
         clearImageCache()
     }

@@ -562,6 +562,39 @@ internal class EmbyDatasource(
         )
     }
 
+    override suspend fun resolveLibraryId(
+        session: DatasourceAuthSession,
+        ref: MediaRef,
+    ): DatasourceResult<me.paxton.yanamix.domain.id.LibraryId?> {
+        val context = authContext(session) ?: return missingTokenFailure()
+        val client = clientFactory(session.serverUrl, clientProfile, logger)
+        // GET /Items/{Id}/Ancestors 返回从直接父级到根的完整祖先链（BaseItemDto[]）。
+        // 顶层库节点带非空 CollectionType（movies/tvshows/...），据此选出其 id 作为剧集所属顶层库。
+        // 必须带 UserId：与本数据源其余所有取数调用（/Views、/Resume、/Items 等）一致按用户上下文解析。
+        // 无 UserId 时 Emby 不在用户视图上下文中解析祖先链，顶层库节点的 CollectionType 不会被序列化，
+        // 导致下方 firstOrNull { collectionType 非空 } 命中不到而返回 null，进而继续观看的剧集归属解析失败、
+        // 隐藏媒体库后相关剧集无法被过滤（本次修复的根因）。
+        val result = client.send<List<EmbyBaseItemDto>>(
+            request = EmbyRequest.get(
+                endpoint = EmbyEndpoint.itemAncestors(ref.mediaId.value),
+                queryParameters = listOf(
+                    EmbyQueryParameter("UserId", session.user.id.value),
+                ),
+            ),
+            authContext = context,
+        )
+        return when (result) {
+            is DatasourceResult.Success -> {
+                val libraryId = result.value
+                    .firstOrNull { !it.collectionType.isNullOrBlank() && !it.id.isNullOrBlank() }
+                    ?.id
+                    ?.let { me.paxton.yanamix.domain.id.LibraryId(it) }
+                DatasourceResult.Success(libraryId)
+            }
+            is DatasourceResult.Failure -> result
+        }
+    }
+
     override suspend fun details(session: DatasourceAuthSession, ref: MediaRef): DatasourceResult<MediaDetail> =
         loadDetails(session, ref)
 

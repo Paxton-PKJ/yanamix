@@ -117,6 +117,8 @@ fun LibraryRoute(
         onLibraryClick = onLibraryClick,
         onCategoryVisibleChange = { libraryId, visible -> holder.setCategoryVisible(libraryId, visible) },
         onCategoryReorder = { holder.reorderCategories(it) },
+        onCategorySheetOpen = { holder.onCategorySheetOpen() },
+        onCategorySheetDismiss = { holder.onCategorySheetDismiss() },
         contentPadding = contentPadding,
         onCurrentIndexChanged = { currentIndex = it },
         onCurrentPagePrimaryLoaded = if (dynamicThemeEnabled) onCurrentPagePrimaryLoaded else null,

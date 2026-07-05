@@ -52,5 +52,7 @@ internal data class EmbyEndpoint(
         fun itemImage(itemId: String, type: String): EmbyEndpoint = path("Items", itemId, "Images", type)
 
         fun itemPlaybackInfo(itemId: String): EmbyEndpoint = path("Items", itemId, "PlaybackInfo")
+
+        fun itemAncestors(itemId: String): EmbyEndpoint = path("Items", itemId, "Ancestors")
     }
 }

@@ -15,6 +15,8 @@ import me.paxton.yanamix.datasource.api.DatasourceUser
 import me.paxton.yanamix.datasource.api.MediaDatasource
 import me.paxton.yanamix.domain.error.DomainError
 import me.paxton.yanamix.domain.error.DomainResult
+import me.paxton.yanamix.domain.id.LibraryId
+import me.paxton.yanamix.domain.id.MediaId
 import me.paxton.yanamix.domain.id.MediaRef
 import me.paxton.yanamix.domain.id.PersonRef
 import me.paxton.yanamix.domain.id.ServerId
@@ -168,6 +170,55 @@ class CachingMediaRepository(
         val session = readSession(ref.serverId) ?: return@withStorageErrorMapping unauthorized(ref.serverId)
         when (val result = datasource.setFavorite(session, ref, favorite)) {
             is DatasourceResult.Success -> DomainResult.Success(Unit)
+            is DatasourceResult.Failure -> DomainResult.Failure(result.error.toDomainError())
+        }
+    }
+
+    // 条目归属缓存（ADR-0035）：itemId -> 顶层库 libraryId。
+    // 主要来源——进库详情页 browse 整库 Series 的副产品批量写入（key 为 seriesId）。做去重写入：内容未变则不重复落库。
+    override suspend fun cacheItemLibraryAttribution(
+        serverId: ServerId,
+        entries: Map<MediaId, LibraryId>,
+    ) {
+        if (entries.isEmpty()) return
+        val now = clock()
+        cache.transaction {
+            entries.forEach { (itemId, libraryId) ->
+                val existing = cache.itemLibraryAttributionQueries
+                    .selectByServerAndItem(serverId.value, itemId.value)
+                    .executeAsOneOrNull()
+                // 去重：已存在且归属未变，则跳过写入，避免无意义落库与缓存清理压力。
+                if (existing == libraryId.value) return@forEach
+                cache.itemLibraryAttributionQueries.insertOrReplace(
+                    server_id = serverId.value,
+                    item_id = itemId.value,
+                    library_id = libraryId.value,
+                    cached_at_epoch_ms = now,
+                )
+            }
+        }
+    }
+
+    // 解析条目所属顶层库（ADR-0035）：先查本地归属缓存，未命中再走数据源祖先链兜底，兜底结果写回缓存。
+    // 无法解析时返回 Success(null)，由上层保留该条目（不误伤）。
+    override suspend fun resolveItemLibraryId(ref: MediaRef): DomainResult<LibraryId?> = withStorageErrorMapping {
+        val cached = cache.itemLibraryAttributionQueries
+            .selectByServerAndItem(ref.serverId.value, ref.mediaId.value)
+            .executeAsOneOrNull()
+        if (cached != null) {
+            return@withStorageErrorMapping DomainResult.Success(LibraryId(cached))
+        }
+        val session = readSession(ref.serverId)
+            ?: return@withStorageErrorMapping unauthorized(ref.serverId)
+        when (val result = datasource.resolveLibraryId(session, ref)) {
+            is DatasourceResult.Success -> {
+                val libraryId = result.value
+                if (libraryId != null) {
+                    // 兜底解析成功即写回缓存，后续该条目稳态零请求。
+                    cacheItemLibraryAttribution(ref.serverId, mapOf(ref.mediaId to libraryId))
+                }
+                DomainResult.Success(libraryId)
+            }
             is DatasourceResult.Failure -> DomainResult.Failure(result.error.toDomainError())
         }
     }

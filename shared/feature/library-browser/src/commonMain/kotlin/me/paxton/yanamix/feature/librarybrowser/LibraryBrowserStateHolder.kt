@@ -53,9 +53,15 @@ class LibraryBrowserStateHolder(
                 }
                 val result = loadAllItems(cachePolicy)
                 _state.value = when (result) {
-                    is DomainResult.Success -> LibraryBrowserUiState.Content(
-                        next.copy(allItems = result.value, loadingTab = null),
-                    )
+                    is DomainResult.Success -> {
+                        // 归属缓存主要来源（ADR-0035）：进库「全部」列表包含整库 Series，
+                        // 借此把 seriesId -> 当前顶层库 libraryId 批量写入，作为剧集「继续观看」按可见性过滤的主依据。
+                        // 该列表完整、不受「最新 15 条」限制，属 browse 的副产品，不产生额外请求。
+                        cacheSeriesAttribution(result.value)
+                        LibraryBrowserUiState.Content(
+                            next.copy(allItems = result.value, loadingTab = null),
+                        )
+                    }
                     is DomainResult.Failure -> LibraryBrowserUiState.Error(result.error.message)
                 }
             }
@@ -86,6 +92,15 @@ class LibraryBrowserStateHolder(
                 }
             }
         }
+    }
+
+    private suspend fun cacheSeriesAttribution(items: List<MediaItem>) {
+        // 只取 Series，其 ref.mediaId 即 seriesId，归属库为当前 browse 的 libraryId。
+        val entries = items
+            .filter { it.type == MediaType.Series }
+            .associate { it.ref.mediaId to libraryId }
+        if (entries.isEmpty()) return
+        mediaRepo.cacheItemLibraryAttribution(serverId, entries)
     }
 
     private suspend fun loadAllItems(cachePolicy: CachePolicy): DomainResult<List<MediaItem>> =

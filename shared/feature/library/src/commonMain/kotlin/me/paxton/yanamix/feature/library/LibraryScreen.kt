@@ -128,6 +128,8 @@ fun LibraryScreen(
     onLibraryClick: (LibrarySummary) -> Unit,
     onCategoryVisibleChange: (LibraryId, Boolean) -> Unit,
     onCategoryReorder: (List<LibraryId>) -> Unit,
+    onCategorySheetOpen: () -> Unit = {},
+    onCategorySheetDismiss: () -> Unit = {},
     contentPadding: PaddingValues = PaddingValues(0.dp),
     onCurrentIndexChanged: (Int) -> Unit = {},
     onCurrentPagePrimaryLoaded: ((Image) -> Unit)? = null,
@@ -163,7 +165,10 @@ fun LibraryScreen(
         if (state is LibraryUiState.Content || state is LibraryUiState.Empty) {
             ServerBadge(
                 server = server,
-                onClick = { showCategorySheet = true },
+                onClick = {
+                    onCategorySheetOpen()
+                    showCategorySheet = true
+                },
                 modifier = Modifier
                     .align(Alignment.TopStart)
                     .padding(start = topStartInset + spacingS, top = badgeTopPadding)
@@ -177,7 +182,11 @@ fun LibraryScreen(
             categories = categories,
             onVisibleChange = onCategoryVisibleChange,
             onReorder = onCategoryReorder,
-            onDismiss = { showCategorySheet = false },
+            onDismiss = {
+                showCategorySheet = false
+                // ADR-0035：退出弹窗触发一次性应用（有净变化才持久化 + 本地重组页面）。
+                onCategorySheetDismiss()
+            },
         )
     }
 }
@@ -253,31 +262,45 @@ private fun LibraryContent(
             }
         }
 
+        // 继续观看：整块（标题 + 横向 rail）包一个 keyed item 并施加 Modifier.animateItem()（ADR-0035）。
+        // 退出分类管理弹窗、偏好净变化时，状态持有方一次性本地重组 watchHistoryItems；当隐藏某库使继续观看
+        // 由「有内容」变为「空」（或反之），LazyColumn 据稳定 key 识别本项的增删，animateItem 驱动整块淡入淡出，
+        // 而非硬切。header+row 合并进同一 keyed item，确保二者作为整体一起过渡、不被拆散。
         if (watchHistoryItems.isNotEmpty()) {
-            item {
-                SectionHeader(
-                    title = watchHistorySectionTitle(),
-                    modifier = Modifier.padding(
-                        start = startInset + spacingL,
-                        top = 8.dp,
-                        end = endInset + spacingL,
-                    ),
-                )
-            }
-            item {
-                WatchHistoryRow(
-                    items = watchHistoryItems,
-                    onWatchHistoryClick = onWatchHistoryClick,
-                    contentPadding = PaddingValues(
-                        start = startInset + spacingL,
-                        end = endInset + spacingL,
-                    ),
-                )
+            item(key = "watch-history") {
+                Column(modifier = Modifier.animateItem()) {
+                    SectionHeader(
+                        title = watchHistorySectionTitle(),
+                        modifier = Modifier.padding(
+                            start = startInset + spacingL,
+                            top = 8.dp,
+                            end = endInset + spacingL,
+                        ),
+                    )
+                    Spacer(modifier = Modifier.height(spacingS))
+                    WatchHistoryRow(
+                        items = watchHistoryItems,
+                        onWatchHistoryClick = onWatchHistoryClick,
+                        contentPadding = PaddingValues(
+                            start = startInset + spacingL,
+                            end = endInset + spacingL,
+                        ),
+                    )
+                }
             }
         }
 
-        sections.forEach { section ->
-            item {
+        // 各媒体库分区：以 library.id 为 key、整块（标题 + 横向 rail）包一个 keyed item，
+        // 施加 Modifier.animateItem() —— 退出分类管理弹窗、偏好发生净变化时（ADR-0035），状态持有方
+        // 一次性本地重组 sections（过滤 + 排序），LazyColumn 据 key 识别项的增删与位移，animateItem
+        // 驱动一次连续的重排 / 淡入淡出过渡（而非硬切）。header+row 合并进同一 keyed item，确保二者作为
+        // 整体一起位移，不会在重排中被拆散。
+        items(
+            count = sections.size,
+            key = { sections[it].library.id.value },
+        ) { index ->
+            val section = sections[index]
+            Column(modifier = Modifier.animateItem()) {
                 SectionHeader(
                     title = section.library.name,
                     modifier = Modifier.padding(
@@ -286,8 +309,7 @@ private fun LibraryContent(
                         end = endInset + spacingL,
                     ),
                 )
-            }
-            item {
+                Spacer(modifier = Modifier.height(spacingS))
                 MediaRow(
                     items = section.items,
                     onMediaClick = onMediaClick,
@@ -431,6 +453,9 @@ private fun RecommendationPager(
     onCurrentPagePrimaryLoaded: ((Image) -> Unit)? = null,
 ) {
     var currentIndex by remember { mutableIntStateOf(0) }
+    // 记录当前页 mediaId（随 currentIndex 稳定变化更新），供 items 按可见性过滤重组后重定位（ADR-0035）：
+    // items 变化后不能再用旧 currentIndex 反查新列表（索引可能错位/越界），必须提前记住当前项标识。
+    var currentMediaId by remember { mutableStateOf<String?>(null) }
     var dragOffsetPx by remember { mutableStateOf(0f) }
     var pageWidthPx by remember { mutableStateOf(0f) }
     var settleJob by remember { mutableStateOf<Job?>(null) }
@@ -491,9 +516,31 @@ private fun RecommendationPager(
         }
     }
 
-    // 上报当前页索引给路由（路由侧当前仅记录，取色由子树回调驱动）。
+    // 上报当前页索引给路由（路由侧当前仅记录，取色由子树回调驱动），同步记录当前项 mediaId 供过滤重组重定位。
+    // 仅按 currentIndex 为 key（不含 items）：items 因可见性过滤重组时本 effect 不重启，currentMediaId 保留
+    // 过滤前的当前项标识，供下方重定位 effect 读取；待重定位改动 currentIndex 后本 effect 才重启，用新 items
+    // + 新 currentIndex 刷新为新当前项标识。若含 items 为 key，会在重定位前用旧 currentIndex 反查新列表覆盖
+    // currentMediaId（索引错位），破坏重定位依据。
     LaunchedEffect(currentIndex) {
+        currentMediaId = items.getOrNull(currentIndex)?.ref?.mediaId?.value
         onCurrentIndexChanged(currentIndex)
+    }
+
+    // items 按可见性过滤重组后（ADR-0035：退出分类管理弹窗、当前推荐项所属库被隐藏）重定位当前页：
+    // 若当前项仍在新列表中，跟随其新索引（不换色、不打断）；若被过滤掉，回到第 0 页——
+    // 这会经上面的取色链路重新对新首页取色（重新触发封面取色），符合锁定设计。
+    LaunchedEffect(items) {
+        val previousId = currentMediaId
+        val newIndex = if (previousId != null) {
+            items.indexOfFirst { it.ref.mediaId.value == previousId }
+        } else {
+            -1
+        }
+        val resolved = if (newIndex >= 0) newIndex else 0
+        if (resolved != currentIndex) {
+            currentIndex = resolved
+            dragOffsetPx = 0f
+        }
     }
 
     fun onPagePrimaryImageAttempted(index: Int) {
@@ -1150,6 +1197,9 @@ private fun WatchHistoryRow(
                     contentDescription = display.title,
                     color = MaterialTheme.colorScheme.surface,
                     contentPadding = PaddingValues(cardHighlightPadding),
+                    // 行内单卡过渡（ADR-0035）：按可见性重组使继续观看增删单条时，LazyRow 据 key 识别，
+                    // animateItem 驱动该卡淡入淡出 + 相邻卡位移，而非整行硬跳。
+                    modifier = Modifier.animateItem(),
                 ) {
                     WatchHistoryLandscapeCard(
                         media = media,

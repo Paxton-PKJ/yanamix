@@ -6,6 +6,27 @@ import app.cash.sqldelight.db.QueryResult
 internal fun SqlDriver.ensureCacheSchemaMaintenance() {
     ensureGenreCacheTable()
     ensureCachedMediaItemProductionEndYearColumn()
+    ensureItemLibraryAttributionTable()
+}
+
+internal fun SqlDriver.ensureItemLibraryAttributionTable() {
+    // Existing cache databases may predate ItemLibraryAttribution (ADR-0035). The table is additive
+    // and only stores disposable itemId -> libraryId attribution, so creating it idempotently keeps
+    // old cache files readable.
+    execute(
+        identifier = null,
+        sql = """
+            CREATE TABLE IF NOT EXISTS ItemLibraryAttribution (
+                server_id TEXT NOT NULL,
+                item_id TEXT NOT NULL,
+                library_id TEXT NOT NULL,
+                cached_at_epoch_ms INTEGER NOT NULL,
+                PRIMARY KEY (server_id, item_id)
+            )
+        """.trimIndent(),
+        parameters = 0,
+        binders = null,
+    )
 }
 
 internal fun SqlDriver.ensureGenreCacheTable() {

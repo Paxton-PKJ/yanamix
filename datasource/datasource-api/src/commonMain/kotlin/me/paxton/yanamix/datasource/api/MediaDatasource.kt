@@ -1,5 +1,6 @@
 package me.paxton.yanamix.datasource.api
 
+import me.paxton.yanamix.domain.id.LibraryId
 import me.paxton.yanamix.domain.id.MediaRef
 import me.paxton.yanamix.domain.id.PersonRef
 import me.paxton.yanamix.domain.id.ServerId
@@ -77,6 +78,19 @@ interface MediaDatasource {
         query: SearchFilterOptionsQuery,
     ): DatasourceResult<SearchFilterOptions> =
         DatasourceResult.Failure(DatasourceError.Unsupported("Search filter options are not supported by this datasource."))
+
+    /**
+     * 解析某个条目的顶层媒体库 id（ADR-0035）。
+     * 用途：剧集（Episode）自身的 parentId 是「季」而非顶层库，「继续观看」按可见性过滤时需借助祖先链
+     * 找到其所属顶层库。实现应查询数据源的祖先链端点（Emby 为 `/Items/{Id}/Ancestors`），
+     * 返回其中带库标识的祖先节点 id；无法解析时返回 `Success(null)`，由上层保留该条目（不误伤）。
+     * 默认实现返回 `Success(null)`，便于不支持该能力的数据源与测试桩沿用。
+     */
+    suspend fun resolveLibraryId(
+        session: DatasourceAuthSession,
+        ref: MediaRef,
+    ): DatasourceResult<LibraryId?> =
+        DatasourceResult.Success(null)
 
     suspend fun details(session: DatasourceAuthSession, ref: MediaRef): DatasourceResult<MediaDetail>
 

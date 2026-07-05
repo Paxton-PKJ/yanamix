@@ -2,8 +2,11 @@ package me.paxton.yanamix.domain.repository
 
 import me.paxton.yanamix.domain.error.DomainResult
 import me.paxton.yanamix.domain.error.DomainError
+import me.paxton.yanamix.domain.id.LibraryId
+import me.paxton.yanamix.domain.id.MediaId
 import me.paxton.yanamix.domain.id.MediaRef
 import me.paxton.yanamix.domain.id.PersonRef
+import me.paxton.yanamix.domain.id.ServerId
 import me.paxton.yanamix.domain.media.Genre
 import me.paxton.yanamix.domain.media.GenreQuery
 import me.paxton.yanamix.domain.media.LibraryQuery
@@ -49,4 +52,26 @@ interface MediaRepository {
     suspend fun personDetails(ref: PersonRef): DomainResult<PersonDetail>
 
     suspend fun setFavorite(ref: MediaRef, favorite: Boolean): DomainResult<Unit>
+
+    /**
+     * 批量写入条目 itemId → 顶层库 libraryId 的归属缓存（ADR-0035）。
+     * 由进库详情页 browse 整库 Series 的副产品调用（key 为 seriesId）：整库列表完整、不受「最新 15 条」限制，
+     * 是归属缓存的主要来源。实现应做去重写入（内容未变则不重复落库）。
+     * 默认空实现，便于不支持归属缓存的仓库沿用。
+     */
+    suspend fun cacheItemLibraryAttribution(
+        serverId: ServerId,
+        entries: Map<MediaId, LibraryId>,
+    ) {
+    }
+
+    /**
+     * 解析某个条目所属的顶层库 libraryId（ADR-0035）。
+     * 适用于自身 parentId 不指向顶层库的条目：剧集（按 seriesId 解析）、parentId 缺失/指向子文件夹的电影（按自身 id 解析）。
+     * 实现应「先查本地归属缓存，未命中再走数据源祖先链兜底」，并把兜底结果写回缓存。
+     * 无法解析时返回 `Success(null)`，由上层保留该条目（不误伤）。
+     * 默认实现返回 `Success(null)`，便于不支持该能力的仓库与测试桩沿用。
+     */
+    suspend fun resolveItemLibraryId(ref: MediaRef): DomainResult<LibraryId?> =
+        DomainResult.Success(null)
 }
