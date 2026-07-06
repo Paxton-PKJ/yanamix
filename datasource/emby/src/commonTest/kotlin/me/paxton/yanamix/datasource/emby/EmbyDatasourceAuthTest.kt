@@ -191,8 +191,39 @@ class EmbyDatasourceAuthTest {
 
         val success = assertIs<DatasourceResult.Success<PagedResult<MediaItem>>>(result)
         assertEquals(listOf("suggested-movie", "suggested-series"), success.value.items.map { it.ref.mediaId.value })
-        assertTrue(requestedUrls.any { it.contains("/Users/user-1/Suggestions") })
+        val suggestionsUrl = requestedUrls.first { it.contains("/Users/user-1/Suggestions") }
+        // Recursive=true 与 IncludeItemTypes 同发（ADR-0036 修订）：与 resume/browse 查询构造器一致。
+        // 注：部分服务器即便带此参数 IncludeItemTypes 仍不可靠（ADR-0025），故映射后另有客户端类型
+        // 收敛兜底，见 latestKeepsOnlyRequestedMediaTypesWhenSuggestionsReturnMixedTypes。
+        assertTrue(suggestionsUrl.contains("Recursive=true"))
+        assertTrue(suggestionsUrl.contains("IncludeItemTypes=Movie%2CSeries"))
         assertFalse(requestedUrls.any { it.contains("/Users/user-1/Items/Latest") })
+    }
+
+    @Test
+    fun latestKeepsOnlyRequestedMediaTypesWhenSuggestionsReturnMixedTypes() = runTest {
+        // 客户端类型收敛（ADR-0025 / ADR-0036 v1.3）：部分 Emby 服务器即便请求带
+        // IncludeItemTypes=Movie,Series&Recursive=true，Suggestions 仍返回 CollectionFolder/BoxSet
+        // 等非请求类型（IncludeItemTypes 运行时不可靠）。latest() 必须在客户端按 query.mediaTypes
+        // 收敛，剔除这些「打不开详情页」的奇怪条目，只保留 Movie/Series。
+        val datasource = datasourceWith { url ->
+            when {
+                url.contains("/Users/user-1/Suggestions") -> mixedTypeSuggestionsResponse
+                else -> error("Unexpected URL: $url")
+            }
+        }
+
+        val result = datasource.latest(
+            session(),
+            MediaQuery(
+                serverId = ServerId("server-1"),
+                mediaTypes = setOf(MediaType.Movie, MediaType.Series),
+            ),
+        )
+
+        val success = assertIs<DatasourceResult.Success<PagedResult<MediaItem>>>(result)
+        // 只保留 Movie/Series，CollectionFolder/BoxSet 被剔除。
+        assertEquals(listOf("suggested-movie", "suggested-series"), success.value.items.map { it.ref.mediaId.value })
     }
 
     @Test
@@ -715,6 +746,38 @@ class EmbyDatasourceAuthTest {
                         }
                     ],
                     "TotalRecordCount": 2
+                }
+        """
+
+        // Suggestions 返回混杂类型的响应：即便请求带 IncludeItemTypes=Movie,Series&Recursive=true，
+        // 部分 Emby 服务器（实测 emby.bangumi.ca）仍返回库视图文件夹/合集等非请求类型（ADR-0025：
+        // IncludeItemTypes 运行时不可靠）。用于验证 latest() 在客户端按 mediaTypes 收敛，剔除
+        // CollectionFolder/BoxSet，只保留 Movie/Series。
+        const val mixedTypeSuggestionsResponse = """
+                {
+                    "Items": [
+                        {
+                            "Id": "suggested-movie",
+                            "Name": "Suggested Movie",
+                            "Type": "Movie"
+                        },
+                        {
+                            "Id": "library-folder",
+                            "Name": "电影库",
+                            "Type": "CollectionFolder"
+                        },
+                        {
+                            "Id": "some-boxset",
+                            "Name": "合集",
+                            "Type": "BoxSet"
+                        },
+                        {
+                            "Id": "suggested-series",
+                            "Name": "Suggested Series",
+                            "Type": "Series"
+                        }
+                    ],
+                    "TotalRecordCount": 4
                 }
         """
 

@@ -65,7 +65,13 @@ class CachingMediaRepository(
     }
 
     override suspend fun latest(query: MediaQuery): DomainResult<List<MediaItem>> = withStorageErrorMapping {
-        val cacheKey = "latest:${query.serverId.value}"
+        // 缓存键带数据来源语义版本段（v3）：latest() 的数据源语义每次变更时递增该段，使旧缓存自然失效，
+        // 不被新代码原样命中返回而导致变更在既有服务器上「不生效」。变更历史：
+        //   v2：ADR-0036 将数据源从 /Items/Latest 切换为 /Users/{UserId}/Suggestions；
+        //   v3：datasource 层对 Suggestions/回退结果新增按 query.mediaTypes 的客户端类型收敛
+        //       （ADR-0025：Emby IncludeItemTypes 运行时不可靠，部分服务器仍返回文件夹/合集等非请求类型），
+        //       v2 缓存里可能存有未收敛的杂类型条目，故递增使其失效。
+        val cacheKey = "latest:v3:${query.serverId.value}"
         if (query.cachePolicy == CachePolicy.ForceRefresh) {
             return@withStorageErrorMapping refreshLatest(query, cacheKey)
         }

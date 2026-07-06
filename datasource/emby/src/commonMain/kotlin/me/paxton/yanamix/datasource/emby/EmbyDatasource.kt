@@ -268,18 +268,36 @@ internal class EmbyDatasource(
             }
         }
         val rawSuggestionCount = rawSuggestions.size
-        val suggestions = rawSuggestions.mapNotNull { dto ->
+        val mappedSuggestions = rawSuggestions.mapNotNull { dto ->
             dto.toMediaItem(
                 serverId = query.serverId,
                 userId = session.user.id,
                 imageUrlFactory = client::imageUrl,
             )
         }
+        // 客户端按调用方请求的 mediaTypes 收敛推荐结果。
+        // 依据（AGENTS.md 允许新增限制的第 2、3 条）：
+        //   1) 调用方（推荐页 LibraryStateHolder）已在 query.mediaTypes 明确要求 Movie/Series，
+        //      Suggestions 请求也带了 IncludeItemTypes=Movie,Series&Recursive=true。此过滤只是兑现
+        //      调用方早已传入的类型契约，不是无依据的新限制。
+        //   2) ADR-0025 实跑结论：Emby 条目端点的 IncludeItemTypes 运行时不可靠——部分服务器
+        //      （实测 emby.bangumi.ca）即便带 IncludeItemTypes&Recursive=true，Suggestions 仍返回
+        //      库视图文件夹/合集等非请求类型，经 toMediaItem 映射为 Folder/Collection/Unknown 后
+        //      成为推荐轮播里「打不开详情页」的奇怪条目。团队对该平台限制的既定处理方式就是客户端处理。
+        //   3) 与 browse 查询构造器（本文件 latest 上方 library 分支）已有的
+        //      `query.mediaTypes.isEmpty() || ...` 客户端过滤约定一致，是沿用现有约定。
+        // 该过滤不截断合法内容：剔除的恰是 Movie/Series 之外、本就不该出现在推荐区的条目；
+        // mediaTypes 为空时不过滤，保持原有成功路径不变。
+        val suggestions = mappedSuggestions.filter {
+            query.mediaTypes.isEmpty() || it.type in query.mediaTypes
+        }
         if (suggestions.isNotEmpty()) {
+            // 可观测：raw=端点原始条数，mapped=映射成功条数，kept=类型收敛后保留条数。
+            // 当 kept<mapped 时即说明端点返回了非请求类型（印证 ADR-0025），便于在真实服务器上排查。
             logger?.log(
                 LogLevel.Info,
                 tag = embyLogTag,
-                message = "latest(): 命中个性化推荐 Suggestions。raw=$rawSuggestionCount mapped=${suggestions.size}",
+                message = "latest(): 命中个性化推荐 Suggestions。raw=$rawSuggestionCount mapped=${mappedSuggestions.size} kept=${suggestions.size}",
             )
             return DatasourceResult.Success(PagedResult(items = suggestions))
         }
@@ -325,13 +343,15 @@ internal class EmbyDatasource(
                 val itemsById = detailResult.value.items.associateBy { it.id }
                 DatasourceResult.Success(
                     PagedResult(
+                        // 与主路径 Suggestions 一致，按 query.mediaTypes 客户端收敛（依据同上：ADR-0025
+                        // Emby IncludeItemTypes 运行时不可靠）。mediaTypes 为空时不过滤。
                         items = ids.mapNotNull { id ->
                             itemsById[id]?.toMediaItem(
                                 serverId = query.serverId,
                                 userId = session.user.id,
                                 imageUrlFactory = client::imageUrl,
                             )
-                        },
+                        }.filter { query.mediaTypes.isEmpty() || it.type in query.mediaTypes },
                     ),
                 )
             }
@@ -1045,6 +1065,12 @@ internal class EmbyDatasource(
     // 以复用推荐页的媒体类型与分页约束。EnableUserData/EnableImages 打开以驱动首页 Hero 展示。
     private fun MediaQuery.toEmbySuggestionsQueryParameters(): List<EmbyQueryParameter> = buildList {
         mediaTypes.toIncludeItemTypes()?.let { add(EmbyQueryParameter("IncludeItemTypes", it)) }
+        // Recursive=true：与 browse/resume 查询构造器保持一致，使该条目端点跨库层级按 IncludeItemTypes 过滤。
+        // ADR-0025 实跑结论：Emby 条目端点从根节点非递归查询时会返回库视图文件夹（CollectionFolder/UserView）
+        // 等非媒体节点；递归查询则按 IncludeItemTypes 收敛为 Movie/Series。实机验证（od.emby.fan）带 Recursive=true
+        // 时 Suggestions 返回 15 条全为 Series，无文件夹/未知类型。显式 recursive 优先，缺省默认 true。
+        recursive?.let { add(EmbyQueryParameter("Recursive", it.toString())) }
+            ?: add(EmbyQueryParameter("Recursive", "true"))
         add(EmbyQueryParameter("EnableUserData", "true"))
         add(EmbyQueryParameter("EnableImages", "true"))
         add(EmbyQueryParameter("EnableImageTypes", embyImageTypes))
