@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
@@ -74,6 +75,7 @@ import me.paxton.yanamix.ui.foundation.component.YanamixCheckboxRow
 import me.paxton.yanamix.ui.foundation.component.YanamixDialog
 import me.paxton.yanamix.ui.foundation.component.YanamixHighlightableCard
 import me.paxton.yanamix.ui.foundation.component.YanamixIconButton
+import me.paxton.yanamix.ui.foundation.component.YanamixList
 import me.paxton.yanamix.ui.foundation.component.YanamixMediaGrid
 import me.paxton.yanamix.ui.foundation.component.YanamixModalSheet
 import me.paxton.yanamix.ui.foundation.component.YanamixSelectionRow
@@ -83,7 +85,6 @@ import me.paxton.yanamix.ui.foundation.state.ErrorState
 import me.paxton.yanamix.ui.foundation.state.LoadingState
 import me.paxton.yanamix.ui.foundation.theme.cardHighlightPadding
 import me.paxton.yanamix.ui.foundation.theme.cornerRadiusM
-import me.paxton.yanamix.ui.foundation.theme.posterWidth
 import me.paxton.yanamix.ui.foundation.theme.spacingL
 import me.paxton.yanamix.ui.foundation.theme.spacingM
 import me.paxton.yanamix.ui.foundation.theme.spacingS
@@ -135,7 +136,7 @@ class FavoritesStateHolder(
                 FavoritesTab.entries.filter { it.supportsDisplayStyle }.forEach { tab ->
                     val stored = readSetting(tab.displayStyleKey)
                         ?.let(FavoritesDisplayStyle::fromStorageValue)
-                        ?: FavoritesDisplayStyle.Poster
+                        ?: FavoritesDisplayStyle.PosterGrid
                     put(tab, stored)
                 }
             }
@@ -207,9 +208,13 @@ enum class FavoritesTab(
     val displayStyleKey: String get() = "favorites.$storageKey.displayStyle"
 }
 
+// 展示样式与搜索页 SearchDisplayStyle 对齐（除「集」标签固定 16:9 集卡片，不参与切换，ADR-0037 Amendment 2026-07-06）。
+// storageValue 与搜索页保持一致，便于共享同一套认知；持久化仍按标签独立键存储。
 enum class FavoritesDisplayStyle(val storageValue: String) {
-    Poster("poster"),
-    Backdrop("backdrop");
+    List("list"),
+    PosterGrid("poster_grid"),
+    BackdropCards("backdrop_cards"),
+    BannerCards("banner_cards");
 
     companion object {
         fun fromStorageValue(value: String): FavoritesDisplayStyle? =
@@ -226,7 +231,7 @@ data class FavoritesUiState(
         get() = tabStates[selectedTab] ?: FavoritesTabState.Loading
 
     fun displayStyleFor(tab: FavoritesTab): FavoritesDisplayStyle =
-        displayStyles[tab] ?: FavoritesDisplayStyle.Poster
+        displayStyles[tab] ?: FavoritesDisplayStyle.PosterGrid
 
     fun withTabState(tab: FavoritesTab, tabState: FavoritesTabState): FavoritesUiState =
         copy(tabStates = tabStates + (tab to tabState))
@@ -334,24 +339,16 @@ private fun FavoritesContent(
     onEpisodeClick: (MediaRef, MediaRef) -> Unit,
 ) {
     var filterSheetOpen by remember { mutableStateOf(false) }
+    var displaySheetOpen by remember { mutableStateOf(false) }
     val displayResults = applyFavoritesResultView(content.rawResults, content.filter)
     Column(modifier = Modifier.fillMaxSize()) {
         FavoritesToolbar(
             resultCount = displayResults.size,
-            // 「集」标签固定 16:9 集卡片版式，不显示展示样式切换按钮；其余标签均可切换（ADR-0037）。
-            showDisplayToggle = tab.supportsDisplayStyle,
-            displayStyle = displayStyle,
+            // 「集」标签固定 16:9 集卡片版式，不显示展示样式入口；其余标签可打开底部弹窗切换（ADR-0037 Amendment 2026-07-06）。
+            showDisplayStyle = tab.supportsDisplayStyle,
             strings = strings,
             onFilterClick = { filterSheetOpen = true },
-            onToggleDisplay = {
-                onDisplayStyleChange(
-                    if (displayStyle == FavoritesDisplayStyle.Poster) {
-                        FavoritesDisplayStyle.Backdrop
-                    } else {
-                        FavoritesDisplayStyle.Poster
-                    },
-                )
-            },
+            onDisplayClick = { displaySheetOpen = true },
         )
         if (displayResults.isEmpty()) {
             Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -362,19 +359,15 @@ private fun FavoritesContent(
                 )
             }
         } else {
-            YanamixMediaGrid(minCellWidth = posterWidth, modifier = Modifier.fillMaxSize()) {
-                items(displayResults, key = { it.stableKey() }) { result ->
-                    FavoritesCard(
-                        tab = tab,
-                        result = result,
-                        displayStyle = displayStyle,
-                        strings = strings,
-                        onMediaClick = onMediaClick,
-                        onPersonClick = onPersonClick,
-                        onEpisodeClick = onEpisodeClick,
-                    )
-                }
-            }
+            FavoritesResultList(
+                tab = tab,
+                results = displayResults,
+                displayStyle = displayStyle,
+                strings = strings,
+                onMediaClick = onMediaClick,
+                onPersonClick = onPersonClick,
+                onEpisodeClick = onEpisodeClick,
+            )
         }
     }
 
@@ -389,16 +382,25 @@ private fun FavoritesContent(
             )
         }
     }
+
+    if (displaySheetOpen) {
+        YanamixModalSheet(onDismissRequest = { displaySheetOpen = false }) {
+            FavoritesDisplaySheet(
+                displayStyle = displayStyle,
+                strings = strings,
+                onDisplayStyleChange = onDisplayStyleChange,
+            )
+        }
+    }
 }
 
 @Composable
 private fun FavoritesToolbar(
     resultCount: Int,
-    showDisplayToggle: Boolean,
-    displayStyle: FavoritesDisplayStyle,
+    showDisplayStyle: Boolean,
     strings: FavoritesStrings,
     onFilterClick: () -> Unit,
-    onToggleDisplay: () -> Unit,
+    onDisplayClick: () -> Unit,
 ) {
     Row(
         modifier = Modifier.fillMaxWidth().padding(horizontal = spacingL, vertical = spacingS),
@@ -414,51 +416,139 @@ private fun FavoritesToolbar(
         YanamixIconButton(onClick = onFilterClick, contentDescription = strings.filter) {
             Icon(Icons.Filled.FilterList, contentDescription = null)
         }
-        if (showDisplayToggle) {
-            YanamixIconButton(
-                onClick = onToggleDisplay,
-                contentDescription = strings.displayStyleLabel(displayStyle),
-            ) {
+        if (showDisplayStyle) {
+            YanamixIconButton(onClick = onDisplayClick, contentDescription = strings.display) {
                 Icon(Icons.Filled.ViewAgenda, contentDescription = null)
             }
         }
     }
 }
 
+// 「集」卡片网格最小单元宽度：在基准 posterWidth(140dp) 之上放大约 70%（用户明确要求集卡过小需放大 70%，
+// 见 ADR-0037 Amendment 2026-07-06）。140 × 1.7 = 238dp。仅影响「集」标签的网格单元宽度，不改其它标签。
+private val episodeCardMinWidth = 238.dp
+
+/**
+ * 收藏结果列表：除「集」外，样式选择、尺寸与渲染逻辑对齐搜索页（ADR-0037 Amendment 2026-07-06）。
+ *
+ * - 「集」标签固定 16:9 集卡片，不参与样式切换；卡片相对其它标签放大约 70%（[episodeCardMinWidth]）。
+ * - 其余标签：列表 / 媒体卡片(2:3) / 背景横版卡片(16:9) / 横幅卡片(4:1)，与搜索页同尺寸与同图种回退。
+ * - 演员(Person) 标签复用同一套渲染器；横版 / 横幅样式下人物头像回退 Primary（人物无 Backdrop/Banner）。
+ */
 @Composable
-private fun FavoritesCard(
+private fun FavoritesResultList(
     tab: FavoritesTab,
-    result: SearchResult,
+    results: List<SearchResult>,
     displayStyle: FavoritesDisplayStyle,
     strings: FavoritesStrings,
     onMediaClick: (MediaRef) -> Unit,
     onPersonClick: (PersonRef) -> Unit,
     onEpisodeClick: (MediaRef, MediaRef) -> Unit,
 ) {
-    when {
-        // 「集」标签：固定 16:9 集卡片，主标题=剧名，副标题=SxEx + 集标题（ADR-0037）。
-        tab == FavoritesTab.Episodes -> FavoritesEpisodeCard(
-            result = result,
-            strings = strings,
-            onEpisodeClick = onEpisodeClick,
-            onMediaClick = onMediaClick,
+    if (tab == FavoritesTab.Episodes) {
+        YanamixMediaGrid(minCellWidth = episodeCardMinWidth, modifier = Modifier.fillMaxSize()) {
+            items(results, key = { it.stableKey() }) { result ->
+                FavoritesEpisodeCard(
+                    result = result,
+                    strings = strings,
+                    onEpisodeClick = onEpisodeClick,
+                    onMediaClick = onMediaClick,
+                )
+            }
+        }
+        return
+    }
+    when (displayStyle) {
+        FavoritesDisplayStyle.List -> YanamixList(verticalArrangement = Arrangement.spacedBy(spacingS)) {
+            items(results.size, key = { results[it].stableKey() }) { index ->
+                FavoritesResultRow(
+                    result = results[index],
+                    strings = strings,
+                    onMediaClick = onMediaClick,
+                    onPersonClick = onPersonClick,
+                )
+            }
+        }
+        FavoritesDisplayStyle.PosterGrid -> YanamixMediaGrid(minCellWidth = 132.dp, modifier = Modifier.fillMaxSize()) {
+            items(results, key = { it.stableKey() }) { result ->
+                FavoritesPosterCard(
+                    result = result,
+                    strings = strings,
+                    onMediaClick = onMediaClick,
+                    onPersonClick = onPersonClick,
+                )
+            }
+        }
+        FavoritesDisplayStyle.BackdropCards -> YanamixMediaGrid(minCellWidth = 280.dp, modifier = Modifier.fillMaxSize()) {
+            items(results, key = { it.stableKey() }) { result ->
+                FavoritesLandscapeCard(
+                    result = result,
+                    displayStyle = displayStyle,
+                    strings = strings,
+                    onMediaClick = onMediaClick,
+                    onPersonClick = onPersonClick,
+                )
+            }
+        }
+        FavoritesDisplayStyle.BannerCards -> YanamixMediaGrid(minCellWidth = 360.dp, modifier = Modifier.fillMaxSize()) {
+            items(results, key = { it.stableKey() }) { result ->
+                FavoritesLandscapeCard(
+                    result = result,
+                    displayStyle = displayStyle,
+                    strings = strings,
+                    onMediaClick = onMediaClick,
+                    onPersonClick = onPersonClick,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun FavoritesResultRow(
+    result: SearchResult,
+    strings: FavoritesStrings,
+    onMediaClick: (MediaRef) -> Unit,
+    onPersonClick: (PersonRef) -> Unit,
+) {
+    YanamixHighlightableCard(
+        onClick = { result.open(onMediaClick, onPersonClick) },
+        modifier = Modifier.fillMaxWidth(),
+        contentDescription = result.title(),
+        color = MaterialTheme.colorScheme.surface,
+        contentColor = MaterialTheme.colorScheme.onSurface,
+        contentPadding = PaddingValues(cardHighlightPadding),
+    ) {
+        val isHighlighted = LocalCardHighlighted.current
+        val imageScale by animateFloatAsState(
+            targetValue = if (isHighlighted) 1.06f else 1f,
+            animationSpec = spring(),
+            label = "favoriteRowImageScale",
         )
-        displayStyle == FavoritesDisplayStyle.Backdrop -> FavoritesBackdropCard(
-            tab = tab,
-            result = result,
-            strings = strings,
-            onMediaClick = onMediaClick,
-            onPersonClick = onPersonClick,
-        )
-        tab == FavoritesTab.Actors -> FavoritesActorCard(
-            result = result,
-            onPersonClick = onPersonClick,
-        )
-        else -> FavoritesPosterCard(
-            result = result,
-            strings = strings,
-            onMediaClick = onMediaClick,
-        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(spacingM),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            MediaPoster(
+                images = result.images(),
+                title = result.title(),
+                imageScale = imageScale,
+            )
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = result.title(),
+                    style = MaterialTheme.typography.titleMedium,
+                )
+                result.subtitle(strings)?.let { subtitle ->
+                    Text(
+                        text = subtitle,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+        }
     }
 }
 
@@ -467,11 +557,10 @@ private fun FavoritesPosterCard(
     result: SearchResult,
     strings: FavoritesStrings,
     onMediaClick: (MediaRef) -> Unit,
+    onPersonClick: (PersonRef) -> Unit,
 ) {
-    val ref = result.mediaItem()?.ref
     YanamixHighlightableCard(
-        onClick = { ref?.let(onMediaClick) },
-        enabled = ref != null,
+        onClick = { result.open(onMediaClick, onPersonClick) },
         modifier = Modifier.fillMaxWidth(),
         contentDescription = result.title(),
         color = MaterialTheme.colorScheme.surface,
@@ -502,6 +591,10 @@ private fun FavoritesPosterCard(
                         contentScale = ContentScale.Crop,
                     )
                 }
+                FavoritesSeriesEpisodeCountBadge(
+                    text = result.seriesEpisodeCountText(strings),
+                    modifier = Modifier.align(Alignment.TopEnd).padding(spacingXS),
+                )
             }
             FavoritesCaption(title = result.title(), subtitle = result.subtitle(strings))
         }
@@ -509,14 +602,23 @@ private fun FavoritesPosterCard(
 }
 
 @Composable
-private fun FavoritesActorCard(
+private fun FavoritesLandscapeCard(
     result: SearchResult,
+    displayStyle: FavoritesDisplayStyle,
+    strings: FavoritesStrings,
+    onMediaClick: (MediaRef) -> Unit,
     onPersonClick: (PersonRef) -> Unit,
 ) {
-    val personRef = (result as? SearchResult.Person)?.person?.ref
+    val aspectRatio = if (displayStyle == FavoritesDisplayStyle.BannerCards) 4f else 16f / 9f
+    val imageUrl = when (displayStyle) {
+        FavoritesDisplayStyle.BannerCards -> result.imageUrl(MediaImageKind.Banner)
+            ?: result.imageUrl(MediaImageKind.Primary)
+        else -> result.imageUrl(MediaImageKind.Backdrop)
+            ?: result.imageUrl(MediaImageKind.Thumbnail)
+            ?: result.imageUrl(MediaImageKind.Primary)
+    }
     YanamixHighlightableCard(
-        onClick = { personRef?.let(onPersonClick) },
-        enabled = personRef != null,
+        onClick = { result.open(onMediaClick, onPersonClick) },
         modifier = Modifier.fillMaxWidth(),
         contentDescription = result.title(),
         color = MaterialTheme.colorScheme.surface,
@@ -527,29 +629,80 @@ private fun FavoritesActorCard(
         val imageScale by animateFloatAsState(
             targetValue = if (isHighlighted) 1.06f else 1f,
             animationSpec = spring(),
-            label = "favoriteActorImageScale",
+            label = "favoriteLandscapeImageScale",
         )
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .aspectRatio(2f / 3f)
+                    .aspectRatio(aspectRatio)
                     .graphicsLayer(scaleX = imageScale, scaleY = imageScale)
                     .clip(RoundedCornerShape(cornerRadiusM))
                     .background(MaterialTheme.colorScheme.surfaceVariant),
                 contentAlignment = Alignment.Center,
             ) {
-                result.imageUrl(MediaImageKind.Primary)?.let { url ->
+                if (imageUrl != null) {
                     AsyncMediaImage(
-                        url = url,
+                        url = imageUrl,
                         contentDescription = result.title(),
                         modifier = Modifier.matchParentSize(),
                         contentScale = ContentScale.Crop,
                     )
                 }
+                FavoritesSeriesEpisodeCountBadge(
+                    text = result.seriesEpisodeCountText(strings),
+                    modifier = Modifier.align(Alignment.TopEnd).padding(spacingS),
+                )
             }
-            FavoritesCaption(title = result.title(), subtitle = null)
+            FavoritesCaption(title = result.title(), subtitle = result.subtitle(strings))
         }
+    }
+}
+
+@Composable
+private fun FavoritesSeriesEpisodeCountBadge(
+    text: String?,
+    modifier: Modifier = Modifier,
+) {
+    if (text == null) return
+    Box(
+        modifier = modifier
+            .background(
+                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.88f),
+                shape = RoundedCornerShape(cornerRadiusM),
+            )
+            .padding(horizontal = spacingS, vertical = spacingXS),
+    ) {
+        Text(
+            text = text,
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurface,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+@Composable
+private fun FavoritesDisplaySheet(
+    displayStyle: FavoritesDisplayStyle,
+    strings: FavoritesStrings,
+    onDisplayStyleChange: (FavoritesDisplayStyle) -> Unit,
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(spacingXS)) {
+        Text(
+            text = strings.display,
+            style = MaterialTheme.typography.titleLarge,
+            modifier = Modifier.padding(horizontal = spacingL, vertical = spacingS),
+        )
+        FavoritesDisplayStyle.entries.forEach { style ->
+            YanamixSelectionRow(
+                title = strings.displayStyleLabel(style),
+                selected = style == displayStyle,
+                onClick = { onDisplayStyleChange(style) },
+            )
+        }
+        Spacer(modifier = Modifier.height(spacingL))
     }
 }
 
@@ -632,56 +785,6 @@ private fun FavoritesEpisodeCard(
                     overflow = TextOverflow.Ellipsis,
                 )
             }
-        }
-    }
-}
-
-@Composable
-private fun FavoritesBackdropCard(
-    tab: FavoritesTab,
-    result: SearchResult,
-    strings: FavoritesStrings,
-    onMediaClick: (MediaRef) -> Unit,
-    onPersonClick: (PersonRef) -> Unit,
-) {
-    val imageUrl = result.imageUrl(MediaImageKind.Backdrop)
-        ?: result.imageUrl(MediaImageKind.Thumbnail)
-        ?: result.imageUrl(MediaImageKind.Primary)
-    YanamixHighlightableCard(
-        onClick = { result.open(tab, onMediaClick, onPersonClick) },
-        enabled = result.isClickable(),
-        modifier = Modifier.fillMaxWidth(),
-        contentDescription = result.title(),
-        color = MaterialTheme.colorScheme.surface,
-        contentColor = MaterialTheme.colorScheme.onSurface,
-        contentPadding = PaddingValues(cardHighlightPadding),
-    ) {
-        val isHighlighted = LocalCardHighlighted.current
-        val imageScale by animateFloatAsState(
-            targetValue = if (isHighlighted) 1.06f else 1f,
-            animationSpec = spring(),
-            label = "favoriteBackdropImageScale",
-        )
-        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .aspectRatio(16f / 9f)
-                    .graphicsLayer(scaleX = imageScale, scaleY = imageScale)
-                    .clip(RoundedCornerShape(cornerRadiusM))
-                    .background(MaterialTheme.colorScheme.surfaceVariant),
-                contentAlignment = Alignment.Center,
-            ) {
-                if (imageUrl != null) {
-                    AsyncMediaImage(
-                        url = imageUrl,
-                        contentDescription = result.title(),
-                        modifier = Modifier.matchParentSize(),
-                        contentScale = ContentScale.Crop,
-                    )
-                }
-            }
-            FavoritesCaption(title = result.title(), subtitle = result.subtitle(strings))
         }
     }
 }
@@ -1074,13 +1177,7 @@ private fun SearchResult.stableKey(): String = when (this) {
     is SearchResult.Person -> "person:${person.ref.serverId.value}:${person.ref.personId.value}:${person.name}"
 }
 
-private fun SearchResult.isClickable(): Boolean = when (this) {
-    is SearchResult.Media -> true
-    is SearchResult.Person -> true
-}
-
 private fun SearchResult.open(
-    tab: FavoritesTab,
     onMediaClick: (MediaRef) -> Unit,
     onPersonClick: (PersonRef) -> Unit,
 ) {
@@ -1093,6 +1190,13 @@ private fun SearchResult.open(
 private fun SearchResult.subtitle(strings: FavoritesStrings): String? = when (this) {
     is SearchResult.Media -> item.yearRangeLabel(strings.language)
     is SearchResult.Person -> null
+}
+
+// 剧集角标：仅剧集类型且带集数时显示，与搜索页 seriesEpisodeCountText 逻辑一致。
+private fun SearchResult.seriesEpisodeCountText(strings: FavoritesStrings): String? {
+    val item = (this as? SearchResult.Media)?.item ?: return null
+    if (item.type != MediaType.Series) return null
+    return item.episodeCount?.let { count -> strings.episodeCount(count) }
 }
 
 private fun MediaItem.yearRangeLabel(language: AppDisplayLanguage): String? {
@@ -1142,6 +1246,7 @@ private fun favoritesStrings(): FavoritesStrings = when (AppLanguageSettings.loc
         loading = "正在加载收藏...",
         empty = "当前筛选条件下没有收藏内容",
         filter = "筛选",
+        display = "展示样式",
         confirm = "确认",
         resetDefaults = "恢复默认",
         type = "类型",
@@ -1159,6 +1264,7 @@ private fun favoritesStrings(): FavoritesStrings = when (AppLanguageSettings.loc
         loading = "Loading favorites...",
         empty = "No favorites match the current filters",
         filter = "Filter",
+        display = "Display style",
         confirm = "Confirm",
         resetDefaults = "Reset defaults",
         type = "Type",
@@ -1178,6 +1284,7 @@ private data class FavoritesStrings(
     val loading: String,
     val empty: String,
     val filter: String,
+    val display: String,
     val confirm: String,
     val resetDefaults: String,
     val type: String,
@@ -1200,9 +1307,13 @@ private data class FavoritesStrings(
     }
 
     fun displayStyleLabel(style: FavoritesDisplayStyle): String = when (style) {
-        FavoritesDisplayStyle.Poster -> if (isChinese) "海报卡片" else "Poster cards"
-        FavoritesDisplayStyle.Backdrop -> if (isChinese) "背景横版卡片" else "Backdrop cards"
+        FavoritesDisplayStyle.List -> if (isChinese) "列表" else "List"
+        FavoritesDisplayStyle.PosterGrid -> if (isChinese) "媒体卡片" else "Poster cards"
+        FavoritesDisplayStyle.BackdropCards -> if (isChinese) "背景横版卡片" else "Backdrop cards"
+        FavoritesDisplayStyle.BannerCards -> if (isChinese) "横幅卡片" else "Banner cards"
     }
+
+    fun episodeCount(count: Int): String = if (isChinese) "$count 集" else "$count episodes"
 
     fun playbackLabel(playback: FavoritesPlaybackFilter): String = when (playback) {
         FavoritesPlaybackFilter.All -> if (isChinese) "全部" else "All"

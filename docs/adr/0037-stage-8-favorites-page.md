@@ -31,6 +31,8 @@ Confirmed via `/grilling` design questions:
 - **Tabs & toolbars**: top `YanamixSegmentedControl` switches five tabs. Per tab toolbar buttons:
   Movies/Series/Actors/Seasons = filter button + card-style button; Episodes = filter button only.
   **No sort button anywhere.**
+  > **Superseded 2026-07-06** — the card-style button now opens a bottom-sheet single-select picker
+  > (not a two-state toggle). See _Amendment 2026-07-06_ below.
 - **Cards** (all rendered in a single `YanamixMediaGrid(minCellWidth = posterWidth)` so every tab has
   uniform card width, `posterWidth = 140.dp`):
   - Movies / Series → library poster card (2:3), mirroring `LibraryBrowserScreen.PosterActionCard`.
@@ -41,8 +43,13 @@ Confirmed via `/grilling` design questions:
     S×E× + episode title + other info**; click → `Details(mediaRef=seriesRef,
     playbackTargetRef=episodeRef)`.
   - Season click → `Details(mediaRef=seasonRef)`.
+  > **Superseded 2026-07-06** — every tab except Episodes now offers the search page's full four-style
+  > set with the search page's per-style cell widths, instead of a single fixed style at uniform 140.dp.
+  > See _Amendment 2026-07-06_ below.
 - **Card-style persistence**: persisted per tab under separate setting keys
   (`favorites.movies.displayStyle`, etc.); default = the fixed style listed above.
+  > **Retained 2026-07-06** — per-tab keys are kept (each of 电影/剧集/演员/季 stores its own style
+  > independently); this diverges from the search page's single global key by explicit user decision.
 - **Filter options**: aggregated locally from the currently-loaded favorites results (reuse the search
   page's `availableFilters()` approach), NOT the full-library filter endpoint. The search page's
   "仅收藏"(favoriteOnly) toggle is removed here (everything is already a favorite). The Actors tab keeps
@@ -114,3 +121,35 @@ sizing for Actors) rather than importing details-internal composables.
   `mediaTypes` + paging; a boolean flag is the minimal addition and avoids a parallel query type.
 - **Full-library filter endpoint for filter options**: rejected per the user's decision to aggregate
   from loaded results (consistent with the search page).
+
+## Amendment 2026-07-06 — Align card styles with the search page (except Episodes)
+
+The original decision gave the Favorites page a bespoke two-style card system (海报 2:3 ⇄ 背景 16:9)
+toggled by a single toolbar button, with a uniform `posterWidth = 140.dp` grid. The user asked for the
+card **style selection, sizing, and logic** to match the search page for every tab **except 集
+(Episodes)**. This amendment supersedes the "Tabs & toolbars" card-style button, the "Cards" uniform
+sizing, and the two-style model; it retains the per-tab persistence key scheme.
+
+Confirmed via `/grilling` design questions (2026-07-06):
+
+- **Style set**: every tab except Episodes offers the search page's full four styles —
+  列表 List / 媒体卡片 PosterGrid / 背景横版卡片 BackdropCards / 横幅卡片 BannerCards. The two-style
+  `FavoritesDisplayStyle(Poster, Backdrop)` enum is replaced by `FavoritesDisplayStyle(List, PosterGrid,
+  BackdropCards, BannerCards)` mirroring `SearchDisplayStyle` (same `storageValue`s).
+- **Selection mechanism**: the two-state toggle button is replaced by a bottom-sheet single-select
+  picker (`YanamixModalSheet` + `YanamixSelectionRow`), mirroring the search page's `DisplaySheet`.
+- **Sizing**: adopt the search page's per-style cell widths — PosterGrid `132.dp`, BackdropCards
+  `280.dp`, BannerCards `360.dp`; List uses `YanamixList`. Replaces the uniform `140.dp` grid.
+- **Rendering logic**: mirror the search page — List → horizontal row (poster + title/subtitle);
+  PosterGrid → 2:3 Primary card; BackdropCards → 16:9 (Backdrop→Thumbnail→Primary); BannerCards → 4:1
+  (Banner image). The 演员 (Person) tab uses the same renderers; in landscape/banner styles a person's
+  avatar falls back to Primary (persons have no Backdrop/Banner), consistent with search.
+- **Episodes tab (excluded)**: keeps its fixed 16:9 episode card and shows **no** display-style entry
+  in the toolbar and no style switching. Its card is enlarged **+70%** relative to the other tabs' grid
+  cell width (`238.dp` vs the base `140.dp`) per the user's request that the episode card is too small.
+- **Persistence (retained)**: per-tab keys `favorites.<tab>.displayStyle` are kept (电影/剧集/演员/季
+  each store their own style independently). This intentionally diverges from the search page's single
+  global key `search.results.displayStyle`, by explicit user decision.
+
+Default style per tab after this amendment: `PosterGrid` (the search-equivalent of the previous default
+poster card) for all style-bearing tabs.
