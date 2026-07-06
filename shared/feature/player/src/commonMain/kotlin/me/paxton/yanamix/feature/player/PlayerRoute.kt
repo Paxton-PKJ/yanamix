@@ -2,6 +2,7 @@ package me.paxton.yanamix.feature.player
 
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -15,6 +16,8 @@ import me.paxton.yanamix.data.danmaku.DanmakuSettingsRepository
 import me.paxton.yanamix.data.danmaku.DanmakuUseCase
 import me.paxton.yanamix.data.playback.PlaybackPrepareRequest
 import me.paxton.yanamix.data.playback.PlaybackUseCase
+import me.paxton.yanamix.data.player.PlayerInteractionConfig
+import me.paxton.yanamix.data.player.PlayerInteractionSettingsRepository
 import me.paxton.yanamix.domain.error.DomainResult
 import me.paxton.yanamix.domain.id.MediaId
 import me.paxton.yanamix.domain.id.MediaRef
@@ -28,6 +31,7 @@ import me.paxton.yanamix.videoplayer.api.PlayerError
 import me.paxton.yanamix.videoplayer.api.PlayerMedia
 import me.paxton.yanamix.videoplayer.api.PlayerPosition
 import me.paxton.yanamix.videoplayer.api.PlayerResult
+import me.paxton.yanamix.videoplayer.ui.PlayerOverlayInteractionOptions
 import me.paxton.yanamix.videoplayer.ui.VideoPlayerUi
 
 @Composable
@@ -40,6 +44,7 @@ fun PlayerRoute(
     danmakuUseCase: DanmakuUseCase,
     danmakuSettingsRepository: DanmakuSettingsRepository,
     danmakuFontStore: DanmakuFontStore,
+    playerInteractionSettingsRepository: PlayerInteractionSettingsRepository,
     appLogger: AppLogger? = null,
     onExit: () -> Unit,
     isFullscreen: Boolean = false,
@@ -63,6 +68,12 @@ fun PlayerRoute(
     // player's own state would otherwise read Stopped and show nothing.
     var switching by remember { mutableStateOf(false) }
     val coroutineScope = rememberCoroutineScope()
+
+    // Player interaction/overlay preferences (gesture toggles, overlay info clusters, long-press speed).
+    // Observed live so a change made in the settings subpage takes effect on the open player at once;
+    // observeConfig() first-emits the current config, so the overlay never renders with stale defaults.
+    val interactionConfig by playerInteractionSettingsRepository.observeConfig()
+        .collectAsState(initial = PlayerInteractionConfig())
 
     // Player lifecycle: created once, released on dispose. A single long-lived collector forwards every
     // event to the currently-active session bridge (swapped on each episode switch).
@@ -179,11 +190,31 @@ fun PlayerRoute(
                 },
                 danmakuContent = danmakuController?.danmakuContent,
                 danmakuPanelContent = danmakuController?.panelContent,
+                interactionOptions = interactionConfig.toOverlayOptions(),
             )
         }
         else -> LoadingState(message = "正在准备播放…")
     }
 }
+
+// Maps the persisted interaction/overlay config to the video-player-ui layer's own options type. The two
+// mirror each other field-for-field but are deliberately separate types: PlayerInteractionConfig lives in
+// shared:data, while PlayerOverlayInteractionOptions lives in video-player-ui — reusing the former would
+// force video-player-ui to depend on shared:data. feature:player depends on both, so the 1:1 copy lives
+// here (see ADR-0038).
+private fun PlayerInteractionConfig.toOverlayOptions(): PlayerOverlayInteractionOptions =
+    PlayerOverlayInteractionOptions(
+        brightnessGestureEnabled = brightnessGestureEnabled,
+        volumeGestureEnabled = volumeGestureEnabled,
+        seekGestureEnabled = seekGestureEnabled,
+        showBufferSpeed = showBufferSpeed,
+        showSystemTime = showSystemTime,
+        showBattery = showBattery,
+        showLogo = showLogo,
+        longPressSpeedEnabled = longPressSpeedEnabled,
+        longPressSpeedMultiplier = longPressSpeedMultiplier,
+        longPressSlideAdjustEnabled = longPressSlideAdjustEnabled,
+    )
 
 private fun PlayerError.displayMessage(): String {
     val cause = when (this) {

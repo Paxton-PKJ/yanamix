@@ -31,6 +31,7 @@ app 启动先显示 **Splash（启动动画 + logo）**，期间读取 fake `Ser
 | 播放页 | `PlayerScreen` | `PlayerRoute` | `mediaRef: MediaRef`、`resume: Boolean = false` | 播放入口、播放控制、fake player 联调 |
 | 设置页 | `SettingsScreen` | `SettingsRoute` | — | 应用设置、播放偏好、外观设置 |
 | 诊断页 | `DiagnosticsScreen` | `DiagnosticsRoute` | — | 网络、平台能力、日志、错误诊断 |
+| 交互与界面选项子页 | `PlayerInteractionSettingsScreen` | `PlayerInteractionSettings`（`AppRoute`） | — | 从设置页 push；播放器滑动手势开关（亮度/音量/进度）、overlay 显示项开关（缓冲速度/系统时间/剩余电量/Logo）、长按倍速（开关 + 倍率条 + 长按滑动调速开关）；安卓独占项（`InputProfile.Touch`）在桌面/TV 不显示。返回回到设置页 |
 | 演职人员详情页 | `PersonDetailsScreen` | `PersonDetailsRoute` | `personRef: PersonRef` | 人物简介、参与作品、外部链接 |
 | 媒体库浏览页 | `LibraryBrowseScreen` | `LibraryBrowseRoute` | `libraryId: LibraryId`, `libraryName: String` | 某媒体库内全部/类型/文件夹三 tab 浏览（点库卡片进入） |
 | 媒体列表页 | `MediaListScreen` | `MediaListRoute` | `serverId: ServerId`, `libraryId: LibraryId`, `title: String`, `filter: MediaListFilter` | 按类型（`MediaListFilter.Genre(genreRef)`）或文件夹（`MediaListFilter.Folder(folderRef)`）过滤的媒体列表（单层下钻，不递归子文件夹） |
@@ -62,6 +63,9 @@ flowchart TD
 
     Set -->|诊断| Diag[DiagnosticsScreen]
     Diag -->|返回| Set
+
+    Set -->|交互与界面选项| PInter[PlayerInteractionSettingsScreen]
+    PInter -->|返回| Set
 ```
 
 边表（精确版）：
@@ -85,6 +89,8 @@ flowchart TD
 | Player | 退出 | Details | — | 返回 |
 | Settings | 诊断 | Diagnostics | — | — |
 | Diagnostics | 返回 | Settings | — | 返回 |
+| Settings | 交互与界面选项 | PlayerInteractionSettings | — | push |
+| PlayerInteractionSettings | 返回 | Settings | — | 返回 |
 | Details | 其他服务器上的同一部 | Details | 目标 `mediaRef` | **后续阶段**；跨 server 判同后跳到另一 server 的同一部 |
 
 > **缓存为预留顶层 slot，当前无已接入跳转**，故不出现在上图与边表；其 route 接入后再补登记进入 / 返回跳转。
@@ -115,3 +121,4 @@ flowchart TD
 | 2026-06-21 | 登记 `PersonDetailsRoute(personRef)` 与 Details↔PersonDetails 跳转 | 新增演职人员详情页，见 ADR-0024 |
 | 2026-06-22 | 登记 `LibraryBrowseRoute(libraryId, libraryName)` 与 `MediaListRoute(serverId, libraryId, title, filter)` 及 Library→LibraryBrowse、LibraryBrowse→MediaList/Details、MediaList→Details 跳转 | 新增媒体库分类浏览页（全部/类型/文件夹三 tab）与媒体列表页；路由参数用 domain 引用（不传整个 model），见 ADR-0025 |
 | 2026-06-30 | 登记弹幕「手动选集」为播放器 overlay 内面板交互，不引入新 Screen/Route、不入导航栈 | 手动选集是 `PlayerScreen` 控制层弹幕面板内的搜索 + 结果列表 + 绑定操作，属播放器内交互（与音轨/字幕选择面板同级），非独立目的地；选择结果持久化到 `danmaku.binding.<serverId>.<mediaId>`，下次播放同一集直接使用。见弹幕 Stage Plan D6 |
+| 2026-07-06 | 登记 `PlayerInteractionSettingsRoute`（「交互与界面选项」子页）与 Settings↔PlayerInteractionSettings 跳转 | 新增播放器交互与界面选项设置子页（滑动手势开关 / overlay 显示项开关 / 长按倍速），从设置页 push 进入、返回回到设置页，与 Diagnostics 同款子页模式；见 ADR-0038 |

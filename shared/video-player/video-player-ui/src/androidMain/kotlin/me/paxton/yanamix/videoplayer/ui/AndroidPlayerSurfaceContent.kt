@@ -61,6 +61,9 @@ internal actual fun PlatformPlayerSurfaceContent(
     onPlayEpisode: ((String) -> Unit)?,
     danmakuContent: (@Composable () -> Unit)?,
     danmakuPanelContent: (@Composable () -> Unit)?,
+    interactionOptions: PlayerOverlayInteractionOptions,
+    speedBoost: PlayerSpeedBoostController?,
+    batteryPercent: Int?,
 ) {
     Box(
         modifier = Modifier
@@ -110,6 +113,9 @@ internal actual fun PlatformPlayerSurfaceContent(
             episodeContext = episodeContext,
             onPlayEpisode = onPlayEpisode,
             danmakuPanelContent = danmakuPanelContent,
+            interactionOptions = interactionOptions,
+            speedBoost = speedBoost,
+            batteryPercent = batteryPercent,
             brightnessFraction = brightnessFraction,
             onBrightnessChange = onBrightnessChange,
             volumeFraction = volumeFraction,

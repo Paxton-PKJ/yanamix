@@ -28,6 +28,7 @@ import androidx.compose.ui.unit.dp
 import me.paxton.yanamix.data.playback.PlaybackLanguageSettings
 import me.paxton.yanamix.domain.settings.AppDisplayLanguage
 import me.paxton.yanamix.domain.settings.AppLanguageSettings
+import me.paxton.yanamix.ui.foundation.i18n.localizedAppText
 
 @Composable
 fun SettingsScreen(
@@ -36,6 +37,7 @@ fun SettingsScreen(
     onPreferredAudioLanguageSelected: (String?) -> Unit,
     onPreferredSubtitleLanguageSelected: (String?) -> Unit,
     onNavigateToDiagnostics: () -> Unit,
+    onNavigateToInteraction: () -> Unit = {},
     onClearCache: () -> Unit,
     onToggleDanmakuSource: (String, Boolean) -> Unit = { _, _ -> },
     onDeleteDanmakuSource: (String) -> Unit = {},
@@ -129,6 +131,32 @@ fun SettingsScreen(
                 Text(
                     text = if (content.isClearingCache) "正在清理…"
                     else "当前缓存：${formatSizeBytes(content.cacheSizeBytes)}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+
+        HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp))
+
+        // 交互与界面选项入口（子页：滑动手势 / overlay 显示项 / 长按倍速）。
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable { onNavigateToInteraction() }
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = localizedAppText(simplifiedChinese = "交互与界面选项", english = "Interaction & interface"),
+                    style = MaterialTheme.typography.bodyLarge,
+                )
+                Text(
+                    text = localizedAppText(
+                        simplifiedChinese = "滑动手势、overlay 显示项与长按倍速",
+                        english = "Swipe gestures, overlay display, long-press speed",
+                    ),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )

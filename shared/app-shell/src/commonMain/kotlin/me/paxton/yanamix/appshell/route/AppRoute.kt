@@ -23,4 +23,5 @@ sealed interface AppRoute {
     ) : AppRoute
     data class Player(val mediaRef: MediaRef, val resume: Boolean = false) : AppRoute
     data object Diagnostics : AppRoute
+    data object PlayerInteractionSettings : AppRoute
 }

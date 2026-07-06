@@ -118,4 +118,85 @@ class PlayerTouchGestureMathTest {
     fun signedClockNegativeHours() {
         assertEquals("-2:00:00", formatSignedClock(-7_200_000L))
     }
+
+    // —— longPressAdjustedMultiplier：满屏宽 = [MIN, MAX] 全量程相对增量，向右加速，夹到 [MIN, MAX] ——
+
+    @Test
+    fun longPressNoDragKeepsBase() {
+        // 无位移 → 保持基准倍率。
+        assertEquals(2000, milli(longPressAdjustedMultiplier(base = 2.0f, dxPx = 0f, widthPx = 1000)))
+    }
+
+    @Test
+    fun longPressRightwardAddsProportionalSpan() {
+        // 基准 2.0，右移 10% 屏宽 → +10% 量程 (MAX-MIN=4.0) = +0.4 → 2.4。
+        assertEquals(2400, (longPressAdjustedMultiplier(base = 2.0f, dxPx = 100f, widthPx = 1000) * 1000).roundToInt())
+    }
+
+    @Test
+    fun longPressLeftwardSubtractsProportionalSpan() {
+        // 基准 3.0，左移 10% 屏宽 → -0.4 → 2.6。
+        assertEquals(2600, (longPressAdjustedMultiplier(base = 3.0f, dxPx = -100f, widthPx = 1000) * 1000).roundToInt())
+    }
+
+    @Test
+    fun longPressClampsToUpperBound() {
+        // 大幅右移 → 夹到 MAX=5.0。
+        assertEquals(5000, (longPressAdjustedMultiplier(base = 2.0f, dxPx = 10_000f, widthPx = 1000) * 1000).roundToInt())
+    }
+
+    @Test
+    fun longPressClampsToLowerBound() {
+        // 大幅左移 → 夹到 MIN=1.0。
+        assertEquals(1000, (longPressAdjustedMultiplier(base = 2.0f, dxPx = -10_000f, widthPx = 1000) * 1000).roundToInt())
+    }
+
+    @Test
+    fun longPressReturnsClampedBaseWhenWidthNonPositive() {
+        // 宽度非法（避免除零）→ 回退到基准（夹到 [MIN, MAX]）。
+        assertEquals(2000, (longPressAdjustedMultiplier(base = 2.0f, dxPx = 500f, widthPx = 0) * 1000).roundToInt())
+    }
+
+    // —— formatSpeedMultiplier：一位小数 + "×" ——
+
+    @Test
+    fun speedMultiplierFormatsOneDecimal() {
+        assertEquals("2.0×", formatSpeedMultiplier(2.0f))
+    }
+
+    @Test
+    fun speedMultiplierRoundsToNearestTenth() {
+        // 2.34 → 2.3。
+        assertEquals("2.3×", formatSpeedMultiplier(2.34f))
+    }
+
+    @Test
+    fun speedMultiplierRoundsHalfUp() {
+        // 1.75 → 1.8（×10 后四舍五入）。
+        assertEquals("1.8×", formatSpeedMultiplier(1.75f))
+    }
+
+    // —— formatDownloadRate：自动单位（1024 进制），B/s 取整，KB/s·MB/s 一位小数 ——
+
+    @Test
+    fun downloadRateShowsBytesBelowKilo() {
+        assertEquals("512 B/s", formatDownloadRate(512L))
+    }
+
+    @Test
+    fun downloadRateShowsKilobytes() {
+        // 1536 B = 1.5 KB/s。
+        assertEquals("1.5 KB/s", formatDownloadRate(1536L))
+    }
+
+    @Test
+    fun downloadRateShowsMegabytes() {
+        // 1.5 MB = 1.5 MB/s。
+        assertEquals("1.5 MB/s", formatDownloadRate(1024L * 1024L * 3L / 2L))
+    }
+
+    @Test
+    fun downloadRateTreatsNegativeAsZero() {
+        assertEquals("0 B/s", formatDownloadRate(-100L))
+    }
 }

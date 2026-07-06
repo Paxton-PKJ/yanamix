@@ -97,6 +97,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.PointerInputScope
 import androidx.compose.ui.input.pointer.changedToUpIgnoreConsumed
@@ -104,6 +105,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntRect
 import androidx.compose.ui.unit.IntSize
@@ -218,6 +220,21 @@ private enum class PlayerOptionMenu {
 // 移动端触摸手势种类：水平=进度 seek，左半屏竖向=亮度，右半屏竖向=音量。见 ADR-0037。
 private enum class PlayerGestureKind { Seek, Brightness, Volume }
 
+// 长按滑动调速的实时可调区间。下限 1.0x：本手势语义为「加速」，实时微调不应把速度降到正常以下（设置页
+// 倍率滑条下限本就 ≥1.5x，方向一致）；上限 5.0x：与设置页倍率滑条上限一致，避免滑过头落入音画严重失真的
+// 极端倍速。二者是「沿用设置页既有上/下限约定」的同类约束（AGENTS.md 允许沿用现有约定），非无据新增。
+private const val LONG_PRESS_SPEED_MIN = 1.0f
+private const val LONG_PRESS_SPEED_MAX = 5.0f
+
+// 长按加速的三段控制回调，由宿主 VideoPlayerUi 拥有：onStart 捕获加速前的速度与播放态并切到加速播放
+// （暂停态也生效）、onAdjust 在长按滑动中实时改倍率、onEnd 松手复位到加速前状态。整体为 null 表示引擎
+// 不支持变速（或未接线）→ 长按加速手势关闭（与 ADR-0037 亮度/音量能力缺席即禁用手势同口径）。
+class PlayerSpeedBoostController(
+    val onStart: (Float) -> Unit,
+    val onAdjust: (Float) -> Unit,
+    val onEnd: () -> Unit,
+)
+
 // 水平 seek 拖动的预览数据：目标绝对时间、总时长、相对起点的带符号增量（均毫秒）。供居中 HUD 显示。
 private data class PlayerSeekPreview(
     val targetMillis: Long,
@@ -298,6 +315,14 @@ fun PlayerOverlayContent(
     onBrightnessChange: ((Float) -> Unit)? = null,
     volumeFraction: Float? = null,
     onVolumeChange: ((Float) -> Unit)? = null,
+    // overlay 交互 / 显示配置（宿主 feature:player 下发）：门控滑动手势、顶栏显示项与长按加速。
+    // 默认值镜像 PlayerInteractionConfig 默认，未接线时行为与历史保持一致。
+    interactionOptions: PlayerOverlayInteractionOptions = PlayerOverlayInteractionOptions(),
+    // 长按加速回调holder（仅 Touch 档位、引擎支持变速时非空）。null → 长按加速手势整体关闭。
+    speedBoost: PlayerSpeedBoostController? = null,
+    // 顶栏信息簇「剩余电量」百分比（0..100）。仅 Android 提供（BatteryManager），桌面及无能力平台为 null →
+    // 顶栏不显示电量项（镜像 ADR-0037：能力缺席即隐藏）。是否真正展示还叠加 interactionOptions.showBattery 开关。
+    batteryPercent: Int? = null,
     modifier: Modifier = Modifier,
 ) {
     val strings = playerOverlayStrings()
@@ -323,6 +348,12 @@ fun PlayerOverlayContent(
     val onSeekState = rememberUpdatedState(onSeek)
     val onBrightnessState = rememberUpdatedState(onBrightnessChange)
     val onVolumeState = rememberUpdatedState(onVolumeChange)
+    val optionsState = rememberUpdatedState(interactionOptions)
+    val speedBoostState = rememberUpdatedState(speedBoost)
+
+    // 长按加速指示器当前显示倍率：非空即在 HUD 居中显示「x.x× »」；长按触发时出现、滑动调速刷新、松手清空。
+    var longPressSpeedLabel by remember { mutableStateOf<Float?>(null) }
+    val haptic = LocalHapticFeedback.current
 
     // 自动隐藏只影响控件可见性，不作为业务超时或失败判定；固定时长来自视频播放器控制层的交互预期。
     LaunchedEffect(interactionVersion, state, menuExpanded) {
@@ -406,14 +437,41 @@ fun PlayerOverlayContent(
                         detectPlayerTouchGestures(
                             currentPositionMillis = { positionState.value.position.inWholeMilliseconds },
                             currentDurationMillis = { positionState.value.duration?.inWholeMilliseconds ?: 0L },
-                            currentBrightness = { brightnessState.value },
-                            currentVolume = { volumeState.value },
+                            // 亮度/音量手势门控：开关关闭时把 fraction 视作 null，直接落入既有「惰性手势」路径
+                            // （不预览、不提交、不显 HUD），无需改动手势识别与换算数学。
+                            currentBrightness = {
+                                if (optionsState.value.brightnessGestureEnabled) brightnessState.value else null
+                            },
+                            currentVolume = {
+                                if (optionsState.value.volumeGestureEnabled) volumeState.value else null
+                            },
+                            // 横向进度手势门控：关闭时该手势惰性化（仅消费事件，不 seek）。
+                            seekEnabled = { optionsState.value.seekGestureEnabled },
                             onSeekPreview = { seekPreview = it },
                             onSeekCommit = { millis -> onSeekState.value(millis.milliseconds) },
                             onBrightness = { fraction -> onBrightnessState.value?.invoke(fraction) },
                             onVolume = { fraction -> onVolumeState.value?.invoke(fraction) },
                             onGestureChange = { activeGesture = it },
                             onTap = { onUserInteraction() },
+                            // 长按加速门控：总开关开 + 回调holder 就绪（引擎支持变速且已接线）才启用。
+                            longPressSpeedEnabled = {
+                                optionsState.value.longPressSpeedEnabled && speedBoostState.value != null
+                            },
+                            longPressMultiplier = { optionsState.value.longPressSpeedMultiplier },
+                            longPressSlideAdjustEnabled = { optionsState.value.longPressSlideAdjustEnabled },
+                            onLongPressStart = { multiplier ->
+                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                longPressSpeedLabel = multiplier
+                                speedBoostState.value?.onStart?.invoke(multiplier)
+                            },
+                            onLongPressAdjust = { multiplier ->
+                                longPressSpeedLabel = multiplier
+                                speedBoostState.value?.onAdjust?.invoke(multiplier)
+                            },
+                            onLongPressEnd = {
+                                longPressSpeedLabel = null
+                                speedBoostState.value?.onEnd?.invoke()
+                            },
                         )
                     }
                 } else {
@@ -434,7 +492,7 @@ fun PlayerOverlayContent(
         if (visibilityState != OverlayVisibilityState.Hidden) {
             PlayerOverlayTopBar(
                 showExit = isFullscreen,
-                logoUrl = logoUrl,
+                logoUrl = logoUrl.takeIf { interactionOptions.showLogo },
                 contentColor = Color.White,
                 strings = strings,
                 alpha = overlayAlpha,
@@ -456,6 +514,20 @@ fun PlayerOverlayContent(
                     .padding(horizontal = spacingL, vertical = spacingM),
             )
         }
+
+        // 顶部右上角常驻信息簇：系统时间 / 缓冲速度 / 电量。各项按对应开关 + 数据非空分别显隐；
+        // 常驻显示（不随控件自动隐藏），与左上角可隐藏顶栏相互独立。见 ADR-0038。
+        PlayerOverlayInfoCluster(
+            showSystemTime = interactionOptions.showSystemTime,
+            showBufferSpeed = interactionOptions.showBufferSpeed,
+            showBattery = interactionOptions.showBattery,
+            downloadRateBytesPerSec = buffering.downloadRateBytesPerSec,
+            batteryPercent = batteryPercent,
+            contentColor = Color.White,
+            modifier = Modifier
+                .align(Alignment.TopEnd)
+                .padding(horizontal = spacingL, vertical = spacingM),
+        )
 
         // 底部对齐：控件条（可自动隐藏）
         if (visibilityState != OverlayVisibilityState.Hidden) {
@@ -556,6 +628,7 @@ fun PlayerOverlayContent(
             seekPreview = seekPreview,
             brightnessFraction = brightnessFraction,
             volumeFraction = volumeFraction,
+            longPressSpeedLabel = longPressSpeedLabel,
             strings = strings,
         )
     }
@@ -569,6 +642,7 @@ fun PlayerOverlayContent(
 private suspend fun PointerInputScope.detectPlayerTouchGestures(
     currentPositionMillis: () -> Long,
     currentDurationMillis: () -> Long,
+    seekEnabled: () -> Boolean,
     currentBrightness: () -> Float?,
     currentVolume: () -> Float?,
     onSeekPreview: (PlayerSeekPreview?) -> Unit,
@@ -577,6 +651,15 @@ private suspend fun PointerInputScope.detectPlayerTouchGestures(
     onVolume: (Float) -> Unit,
     onGestureChange: (PlayerGestureKind?) -> Unit,
     onTap: () -> Unit,
+    // 长按加速：全程惰性读取，避免手势中途配置翻转。longPressSpeedEnabled 为总门控（含引擎支持判定）；
+    // longPressMultiplier 提供基准倍率；longPressSlideAdjustEnabled 决定长按后水平滑动能否调速。
+    // 三段回调对应 长按触发 / 滑动调速 / 松手还原。
+    longPressSpeedEnabled: () -> Boolean,
+    longPressMultiplier: () -> Float,
+    longPressSlideAdjustEnabled: () -> Boolean,
+    onLongPressStart: (Float) -> Unit,
+    onLongPressAdjust: (Float) -> Unit,
+    onLongPressEnd: () -> Unit,
 ) {
     awaitEachGesture {
         val down = awaitFirstDown(requireUnconsumed = true)
@@ -589,41 +672,84 @@ private suspend fun PointerInputScope.detectPlayerTouchGestures(
         val startDurationMillis = currentDurationMillis()
         val startBrightness = currentBrightness()
         val startVolume = currentVolume()
+        // 起点锁定横向手势开关，避免拖动中途配置翻转（与 start* 基准值同口径）。
+        val startSeekEnabled = seekEnabled()
 
         var accumulated = Offset.Zero
-        var kind: PlayerGestureKind? = null
 
-        // 阶段一：手动累计位移直到越过 touchSlop，据首段主轴锁方向（Compose 的 2D awaitTouchSlopOrCancel 是
-        // internal 不可外用，故用公开的 awaitPointerEvent 循环等价实现）。越过 slop 前抬指 = 点按 → 唤醒控件。
+        // 阶段一：在「越过 touchSlop 锁方向」与「长按超时触发加速」之间竞速，用 AwaitPointerEventScope 自带的
+        // withTimeoutOrNull（对齐 Compose detectTapGestures 的长按实现；它与指针事件派发同一时基，返回 null 即超时）。
+        // - 越过 slop：返回方向手势类型（seek/亮度/音量），走原有分支（快速滑动先于超时命中，故仍能秒 seek）。
+        // - 超时前抬指：置 releasedBeforeSlop，判为点按 → onTap() 唤醒控件。
+        // - 超时且未抬指、未越 slop：进入长按加速分支。
+        // 长按关闭时用 Long.MAX_VALUE/2 作「永不超时」哨兵（对齐 Compose，避免超时调度内部 now+timeout 溢出），
+        // 单一代码路径退化为纯 slop 循环。
         val touchSlop = viewConfiguration.touchSlop
-        while (kind == null) {
-            val event = awaitPointerEvent()
-            val change = event.changes.firstOrNull { it.id == down.id }
-            if (change == null || change.changedToUpIgnoreConsumed()) {
-                onTap()
-                return@awaitEachGesture
+        val longPressTimeoutMs = if (longPressSpeedEnabled()) {
+            viewConfiguration.longPressTimeoutMillis
+        } else {
+            Long.MAX_VALUE / 2
+        }
+        var releasedBeforeSlop = false
+        val phaseOneKind = withTimeoutOrNull(longPressTimeoutMs) {
+            var directional: PlayerGestureKind? = null
+            while (directional == null) {
+                val event = awaitPointerEvent()
+                val change = event.changes.firstOrNull { it.id == down.id }
+                if (change == null || change.changedToUpIgnoreConsumed()) {
+                    releasedBeforeSlop = true
+                    return@withTimeoutOrNull null
+                }
+                accumulated += change.positionChange()
+                if (accumulated.getDistance() >= touchSlop) {
+                    // 首段位移主轴决定手势类型；纵向再按落点半屏分亮度（左）/音量（右），50/50 无死区。
+                    directional = if (abs(accumulated.x) >= abs(accumulated.y)) {
+                        PlayerGestureKind.Seek
+                    } else if (startXFraction < 0.5f) {
+                        PlayerGestureKind.Brightness
+                    } else {
+                        PlayerGestureKind.Volume
+                    }
+                    change.consume()
+                }
             }
-            accumulated += change.positionChange()
-            if (accumulated.getDistance() >= touchSlop) {
-                // 首段位移主轴决定手势类型；纵向再按落点半屏分亮度（左）/音量（右），50/50 无死区。
-                kind = if (abs(accumulated.x) >= abs(accumulated.y)) {
-                    PlayerGestureKind.Seek
-                } else if (startXFraction < 0.5f) {
-                    PlayerGestureKind.Brightness
-                } else {
-                    PlayerGestureKind.Volume
+            directional
+        }
+
+        // 超时前抬指：点按 → 唤醒控件。
+        if (releasedBeforeSlop) {
+            onTap()
+            return@awaitEachGesture
+        }
+
+        // 长按超时（未越 slop、未抬指）：进入长按加速，直到松手。滑动调速开则把长按后的水平位移映射为倍率。
+        if (phaseOneKind == null) {
+            val baseMultiplier = longPressMultiplier()
+            onLongPressStart(baseMultiplier)
+            var longPressDx = 0f
+            var currentMultiplier = baseMultiplier
+            drag(down.id) { change ->
+                if (longPressSlideAdjustEnabled()) {
+                    longPressDx += change.positionChange().x
+                    val adjusted = longPressAdjustedMultiplier(baseMultiplier, longPressDx, widthPx)
+                    if (adjusted != currentMultiplier) {
+                        currentMultiplier = adjusted
+                        onLongPressAdjust(adjusted)
+                    }
                 }
                 change.consume()
             }
+            onLongPressEnd()
+            return@awaitEachGesture
         }
 
-        // 循环仅在 kind 非空时退出，编译器据此将其智能转换为非空。
-        val gestureKind: PlayerGestureKind = kind
+        // 竞速由 slop 胜出：得到方向手势类型，走原有 seek/亮度/音量逻辑。
+        val gestureKind: PlayerGestureKind = phaseOneKind
 
         // 置惰判定：横向 seek 需已知总时长（未知＝直播/未就绪，与进度条 enabled=durationMillis>0 一致）；
         // 亮度/音量需对应控制器存在（fraction 非空）。惰性手势仅消费事件，不预览、不提交、不显 HUD。
         val inert = when (gestureKind) {
-            PlayerGestureKind.Seek -> startDurationMillis <= 0L
+            PlayerGestureKind.Seek -> startDurationMillis <= 0L || !startSeekEnabled
             PlayerGestureKind.Brightness -> startBrightness == null
             PlayerGestureKind.Volume -> startVolume == null
         }
@@ -741,6 +867,38 @@ internal fun formatSignedClock(deltaMillis: Long): String {
     return "$sign$body"
 }
 
+// 长按后水平滑动 → 倍率：满屏宽 = [MIN, MAX] 全量程的相对增量（向右加速），以长按基准倍率为原点，
+// 结果夹到 [LONG_PRESS_SPEED_MIN, LONG_PRESS_SPEED_MAX]。纯函数，供单测覆盖。widthPx 非法（≤0）时回退到基准。
+internal fun longPressAdjustedMultiplier(base: Float, dxPx: Float, widthPx: Int): Float {
+    if (widthPx <= 0) return base.coerceIn(LONG_PRESS_SPEED_MIN, LONG_PRESS_SPEED_MAX)
+    val span = LONG_PRESS_SPEED_MAX - LONG_PRESS_SPEED_MIN
+    return (base + (dxPx / widthPx) * span).coerceIn(LONG_PRESS_SPEED_MIN, LONG_PRESS_SPEED_MAX)
+}
+
+// 长按加速 HUD 的倍率文案：保留一位小数 + "×"，如 "2.0×"。纯数字/符号指示，语言中立，无需本地化。纯函数，供单测覆盖。
+internal fun formatSpeedMultiplier(multiplier: Float): String {
+    val tenths = (multiplier * 10).roundToInt()
+    return "${tenths / 10}.${tenths % 10}×"
+}
+
+// 缓冲下载速率 → 自动单位文案：<1024 B/s 显示「B/s」，<1024 KB/s 显示「KB/s」，否则「MB/s」（按 1024 进制）。
+// KB/s、MB/s 保留一位小数，B/s 取整。纯数字/符号指示，语言中立，无需本地化。纯函数，供单测覆盖。
+// 负值（不应出现）按 0 处理。
+internal fun formatDownloadRate(bytesPerSec: Long): String {
+    val rate = bytesPerSec.coerceAtLeast(0L)
+    return when {
+        rate < 1024L -> "$rate B/s"
+        rate < 1024L * 1024L -> {
+            val tenths = (rate * 10 / 1024L)
+            "${tenths / 10}.${tenths % 10} KB/s"
+        }
+        else -> {
+            val tenths = (rate * 10 / (1024L * 1024L))
+            "${tenths / 10}.${tenths % 10} MB/s"
+        }
+    }
+}
+
 // 移动端手势 HUD 层：铺满 overlay，仅在拖动中按 activeGesture 渲染对应反馈。空布局节点无 pointer 修饰，
 // 不参与命中测试，不会截走底层手势事件。
 @Composable
@@ -749,6 +907,7 @@ private fun BoxScope.PlayerGestureHudLayer(
     seekPreview: PlayerSeekPreview?,
     brightnessFraction: Float?,
     volumeFraction: Float?,
+    longPressSpeedLabel: Float?,
     strings: PlayerOverlayStrings,
 ) {
     // 竖向亮度/音量条：各自居中于「对侧」半屏。左半屏调亮度→亮度条落右半屏；右半屏调音量→音量条落左半屏。
@@ -785,6 +944,17 @@ private fun BoxScope.PlayerGestureHudLayer(
     if (activeGesture == PlayerGestureKind.Seek && seekPreview != null) {
         SeekPreviewHud(
             preview = seekPreview,
+            modifier = Modifier.align(Alignment.Center),
+        )
+    }
+
+    // 长按加速指示器：视口正中显示当前倍率 + 快进符号「»」，如「2.0× »」。非空即长按加速进行中；
+    // 数字/符号语言中立，无需本地化。纯样式无胶囊底（对齐 ADR-0037 Q12），白色前景叠在视频上。
+    if (longPressSpeedLabel != null) {
+        Text(
+            text = "${formatSpeedMultiplier(longPressSpeedLabel)} »",
+            style = MaterialTheme.typography.headlineSmall,
+            color = Color.White,
             modifier = Modifier.align(Alignment.Center),
         )
     }
@@ -979,6 +1149,58 @@ internal fun PlayerOverlayTopBar(
                 modifier = Modifier
                     .heightIn(max = PlayerLogoMaxHeight)
                     .widthIn(max = PlayerLogoMaxWidth),
+            )
+        }
+    }
+}
+
+// 顶部右上角常驻信息簇：系统时间 / 缓冲速度 / 电量，横向排列。各项独立门控：
+// - 系统时间：showSystemTime 开时每秒刷新「HH:mm」；关时 ticker 不运行（rememberSystemTimeLabel 返回 null）。
+// - 缓冲速度：showBufferSpeed 开且 downloadRateBytesPerSec 非空时显示自动单位速率；数据为 null（该端未上报）即隐藏。
+// - 电量：showBattery 开且 batteryPercent 非空时显示「NN%」；桌面无电量能力时 batteryPercent 为 null 即隐藏（ADR-0037 口径）。
+// 三项全隐时 Row 为空布局节点，无背景、不占位。纯样式无胶囊底，白色前景叠在视频上（对齐 ADR-0037 Q12）。见 ADR-0038。
+@Composable
+private fun PlayerOverlayInfoCluster(
+    showSystemTime: Boolean,
+    showBufferSpeed: Boolean,
+    showBattery: Boolean,
+    downloadRateBytesPerSec: Long?,
+    batteryPercent: Int?,
+    contentColor: Color,
+    modifier: Modifier = Modifier,
+) {
+    val timeLabel = rememberSystemTimeLabel(enabled = showSystemTime)
+    val speedLabel = if (showBufferSpeed && downloadRateBytesPerSec != null) {
+        formatDownloadRate(downloadRateBytesPerSec)
+    } else {
+        null
+    }
+    val batteryLabel = if (showBattery && batteryPercent != null) "$batteryPercent%" else null
+
+    Row(
+        modifier = modifier,
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(spacingM),
+    ) {
+        if (speedLabel != null) {
+            Text(
+                text = speedLabel,
+                style = MaterialTheme.typography.labelLarge,
+                color = contentColor,
+            )
+        }
+        if (batteryLabel != null) {
+            Text(
+                text = batteryLabel,
+                style = MaterialTheme.typography.labelLarge,
+                color = contentColor,
+            )
+        }
+        if (timeLabel != null) {
+            Text(
+                text = timeLabel,
+                style = MaterialTheme.typography.labelLarge,
+                color = contentColor,
             )
         }
     }

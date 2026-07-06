@@ -67,6 +67,11 @@ internal actual fun PlatformPlayerSurfaceContent(
     onPlayEpisode: ((String) -> Unit)?,
     danmakuContent: (@Composable () -> Unit)?,
     danmakuPanelContent: (@Composable () -> Unit)?,
+    interactionOptions: PlayerOverlayInteractionOptions,
+    // 长按加速控制器：桌面无触摸手势（长按加速仅 Touch 档位），故接收即忽略，不向 overlay 转发。
+    @Suppress("UNUSED_PARAMETER") speedBoost: PlayerSpeedBoostController?,
+    // 电量百分比：桌面端未接入电量能力（其 actual 恒为 null），故接收即忽略，不向 overlay 转发。
+    @Suppress("UNUSED_PARAMETER") batteryPercent: Int?,
 ) {
     var ownerWindow by remember { mutableStateOf(findDesktopOwnerWindow()) }
     var contentBounds by remember { mutableStateOf(PlayerContentBounds(0, 0, 0, 0)) }
@@ -190,6 +195,7 @@ internal actual fun PlatformPlayerSurfaceContent(
                 onPlayEpisode = onPlayEpisode,
                 danmakuContent = danmakuContent,
                 danmakuPanelContent = danmakuPanelContent,
+                interactionOptions = interactionOptions,
                 overlayHandlesRef = overlayHandlesRef,
             )
         }

@@ -21,6 +21,7 @@ import me.paxton.yanamix.videoplayer.api.MediaPlayer
 import me.paxton.yanamix.videoplayer.api.PlayerBufferingState
 import me.paxton.yanamix.videoplayer.api.PlayerError
 import me.paxton.yanamix.videoplayer.api.PlayerEvent
+import me.paxton.yanamix.videoplayer.api.PlaybackSpeed
 import me.paxton.yanamix.videoplayer.api.PlayerMedia
 import me.paxton.yanamix.videoplayer.api.PlayerPosition
 import me.paxton.yanamix.videoplayer.api.PlayerResult
@@ -66,6 +67,9 @@ internal expect fun PlatformPlayerSurfaceContent(
     onPlayEpisode: ((String) -> Unit)?,
     danmakuContent: (@Composable () -> Unit)?,
     danmakuPanelContent: (@Composable () -> Unit)?,
+    interactionOptions: PlayerOverlayInteractionOptions,
+    speedBoost: PlayerSpeedBoostController?,
+    batteryPercent: Int?,
 )
 
 @Composable
@@ -83,6 +87,7 @@ fun VideoPlayerUi(
     onPlayEpisode: ((String) -> Unit)? = null,
     danmakuContent: (@Composable () -> Unit)? = null,
     danmakuPanelContent: (@Composable () -> Unit)? = null,
+    interactionOptions: PlayerOverlayInteractionOptions = PlayerOverlayInteractionOptions(),
 ) {
     val playerState by player.state.collectAsState()
     val coroutineScope = rememberCoroutineScope()
@@ -117,6 +122,11 @@ fun VideoPlayerUi(
     // Playing state (mpv reports Playing at file-loaded, before its video output is configured). The
     // desktop fullscreen overlay masks mpv's stale embedded-size swapchain until this flips true.
     var hasRenderedFirstFrame by remember { mutableStateOf(false) }
+    // 引擎回报的当前倍率。长按加速在按下时记下这里的值作为「基准倍率」，松手后原样还原——因此用户若在
+    // 别处设过 1.25×，长按结束会回到 1.25× 而不是硬编码 1.0×。由下方 SpeedChanged 事件持续同步。
+    var currentSpeed by remember { mutableStateOf(PlaybackSpeed.Normal) }
+    // 长按加速进行中标志。仅用于隔离上面 SpeedChanged 回报（加速期忽略），不做其它控制。
+    var speedBoostActive by remember { mutableStateOf(false) }
 
     LaunchedEffect(player) {
         var surfaceAutoplayStarted = false
@@ -161,7 +171,9 @@ fun VideoPlayerUi(
                         }
                     }
                 }
-                is PlayerEvent.SpeedChanged -> Unit
+                // 长按加速期间引擎也会发 SpeedChanged（boost 值），此时不能把它当基准，否则松手会还原到 boost。
+                // 用 speedBoostActive 标志隔离：加速中忽略回报，仅在非加速时同步用户的正常倍率。
+                is PlayerEvent.SpeedChanged -> if (!speedBoostActive) currentSpeed = event.speed
             }
         }
     }
@@ -174,6 +186,43 @@ fun VideoPlayerUi(
             }
         }
     }
+
+    // 长按加速的按下前基准：松手时原样还原倍率与播放态。onStart 记录、onEnd 消费，同一手势内跨回调保持。
+    val speedBoostBaseSpeed = remember { mutableStateOf(PlaybackSpeed.Normal) }
+    val speedBoostWasPaused = remember { mutableStateOf(false) }
+    // 长按加速控制器：引擎支持变速时非空，否则 null → 手势层整体关闭长按加速（镜像 ADR-0037 的能力门控，
+    // 与 brightness/volume 控制器缺席即禁用同一口径）。三段回调都在播放器协程域执行，不阻塞手势线程。
+    val speedBoost = remember(player) {
+        if (!player.capabilities.supportsPlaybackSpeedChange) {
+            null
+        } else {
+            PlayerSpeedBoostController(
+                onStart = { multiplier ->
+                    // 记基准倍率与播放态；若按下时处于暂停，先恢复播放再升速（“暂停也生效”）。
+                    speedBoostBaseSpeed.value = currentSpeed
+                    speedBoostWasPaused.value = player.state.value != PlayerState.Playing
+                    speedBoostActive = true
+                    coroutineScope.launch {
+                        if (speedBoostWasPaused.value) player.play()
+                        player.setPlaybackSpeed(PlaybackSpeed(multiplier))
+                    }
+                },
+                onAdjust = { multiplier ->
+                    coroutineScope.launch { player.setPlaybackSpeed(PlaybackSpeed(multiplier)) }
+                },
+                onEnd = {
+                    coroutineScope.launch {
+                        player.setPlaybackSpeed(speedBoostBaseSpeed.value)
+                        if (speedBoostWasPaused.value) player.pause()
+                        speedBoostActive = false
+                    }
+                },
+            )
+        }
+    }
+
+    // 电量百分比：仅在 showBattery 开启时由平台 actual 注册监听（Android 读电量广播，桌面恒为 null → overlay 隐藏该项）。
+    val batteryPercent = rememberBatteryPercent(interactionOptions.showBattery)
 
     Surface(
         modifier = modifier.fillMaxSize(),
@@ -234,6 +283,9 @@ fun VideoPlayerUi(
                 onPlayEpisode = onPlayEpisode,
                 danmakuContent = danmakuContent,
                 danmakuPanelContent = danmakuPanelContent,
+                interactionOptions = interactionOptions,
+                speedBoost = speedBoost,
+                batteryPercent = batteryPercent,
             )
         }
     }

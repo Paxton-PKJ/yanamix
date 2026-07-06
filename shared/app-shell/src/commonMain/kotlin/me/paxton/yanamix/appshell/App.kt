@@ -36,6 +36,8 @@ import me.paxton.yanamix.data.danmaku.DanmakuSettingsRepository
 import me.paxton.yanamix.data.danmaku.DanmakuUseCase
 import me.paxton.yanamix.platform.api.storage.TokenStore
 import me.paxton.yanamix.data.danmaku.danmakuModule
+import me.paxton.yanamix.data.player.PlayerInteractionSettingsRepository
+import me.paxton.yanamix.data.player.playerInteractionModule
 import me.paxton.yanamix.danmaku.source.dandanplay.dandanplayModule as dandanplayProviderModule
 import me.paxton.yanamix.danmaku.source.dandanplaycompatible.dandanplayCompatibleModule
 import me.paxton.yanamix.data.playback.PlaybackUseCase
@@ -61,6 +63,7 @@ import me.paxton.yanamix.feature.search.SearchStateHolder
 import me.paxton.yanamix.feature.servermanagement.ServerManagementRoute
 import me.paxton.yanamix.feature.servermanagement.ServerManagementStateHolder
 import me.paxton.yanamix.feature.settings.SettingsRoute
+import me.paxton.yanamix.feature.settings.PlayerInteractionSettingsRoute
 import me.paxton.yanamix.platform.api.PlatformServices
 import me.paxton.yanamix.platform.api.logging.AppLogger
 import me.paxton.yanamix.platform.api.network.NetworkState
@@ -134,6 +137,7 @@ fun YanamixApp(
         playerBackendModule,
         datasourceModule,
         danmakuModule,
+        playerInteractionModule,
         dandanplayProviderModule,
         dandanplayCompatibleModule,
     )
@@ -264,6 +268,7 @@ private fun AppShell(
     val trackSelectionRepository = koinInject<TrackSelectionRepository>()
     val danmakuUseCase = koinInject<DanmakuUseCase>()
     val danmakuSettingsRepository = koinInject<DanmakuSettingsRepository>()
+    val playerInteractionSettingsRepository = koinInject<PlayerInteractionSettingsRepository>()
     val danmakuFontStore = koinInject<DanmakuFontStore>()
     val tokenStore = koinInject<TokenStore>()
     val appLogger = getKoin().getOrNull<AppLogger>()
@@ -544,6 +549,7 @@ private fun AppShell(
                             danmakuUseCase = danmakuUseCase,
                             danmakuSettingsRepository = danmakuSettingsRepository,
                             danmakuFontStore = danmakuFontStore,
+                            playerInteractionSettingsRepository = playerInteractionSettingsRepository,
                             appLogger = appLogger,
                             onExit = { nav.goBack() },
                             isFullscreen = fullscreenActive,
@@ -565,6 +571,10 @@ private fun AppShell(
                         danmakuFontStore = danmakuFontStore,
                         tokenStore = tokenStore,
                         onNavigateToDiagnostics = { nav.navigateTo(AppRoute.Diagnostics) },
+                        onNavigateToInteraction = { nav.navigateTo(AppRoute.PlayerInteractionSettings) },
+                    )
+                    is AppRoute.PlayerInteractionSettings -> PlayerInteractionSettingsRoute(
+                        repository = playerInteractionSettingsRepository,
                     )
                     is AppRoute.Diagnostics -> DiagnosticsRoute(
                         windowSizeClass = windowSizeClass,
@@ -730,6 +740,7 @@ private fun AppRoute.backLabel(strings: AppShellStrings): String? = when (this) 
     is AppRoute.MediaList -> strings.back
     is AppRoute.Player -> "退出播放"
     is AppRoute.Diagnostics -> "返回设置"
+    is AppRoute.PlayerInteractionSettings -> strings.backToSettings
     AppRoute.Splash,
     AppRoute.ServerManagement,
     AppRoute.Library,
@@ -743,11 +754,13 @@ private fun appShellStrings(): AppShellStrings = when (AppLanguageSettings.locke
         back = "返回",
         backToLibrary = "返回媒体库",
         missingServerForLibrary = "请先添加并选择服务器后再浏览媒体库。",
+        backToSettings = "返回设置",
     )
     else -> AppShellStrings(
         back = "Back",
         backToLibrary = "Back to library",
         missingServerForLibrary = "Add and select a server before browsing libraries.",
+        backToSettings = "Back to settings",
     )
 }
 
@@ -755,4 +768,5 @@ private data class AppShellStrings(
     val back: String,
     val backToLibrary: String,
     val missingServerForLibrary: String,
+    val backToSettings: String,
 )

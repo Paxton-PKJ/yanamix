@@ -115,6 +115,7 @@ internal fun DesktopPlayerOverlayWindow(
     onPlayEpisode: ((String) -> Unit)? = null,
     danmakuContent: (@Composable () -> Unit)? = null,
     danmakuPanelContent: (@Composable () -> Unit)? = null,
+    interactionOptions: PlayerOverlayInteractionOptions = PlayerOverlayInteractionOptions(),
     overlayHandlesRef: OverlayWindowHandlesRef? = null,
 ) {
     val overlayWindowState = remember {
@@ -224,6 +225,7 @@ internal fun DesktopPlayerOverlayWindow(
                     episodeContext = episodeContext,
                     onPlayEpisode = onPlayEpisode,
                     danmakuPanelContent = danmakuPanelContent,
+                    interactionOptions = interactionOptions,
                 )
             }
         }

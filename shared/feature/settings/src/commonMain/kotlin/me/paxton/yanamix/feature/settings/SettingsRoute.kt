@@ -19,6 +19,7 @@ fun SettingsRoute(
     danmakuFontStore: DanmakuFontStore,
     tokenStore: TokenStore,
     onNavigateToDiagnostics: () -> Unit,
+    onNavigateToInteraction: () -> Unit,
 ) {
     val scope = rememberCoroutineScope()
     val holder = remember(settingsStore, cacheCleaner, danmakuSettingsRepository, danmakuFontStore, tokenStore) {
@@ -39,6 +40,7 @@ fun SettingsRoute(
         onPreferredAudioLanguageSelected = holder::selectPreferredAudioLanguage,
         onPreferredSubtitleLanguageSelected = holder::selectPreferredSubtitleLanguage,
         onNavigateToDiagnostics = onNavigateToDiagnostics,
+        onNavigateToInteraction = onNavigateToInteraction,
         onClearCache = holder::clearCache,
         onToggleDanmakuSource = holder::toggleDanmakuSource,
         onDeleteDanmakuSource = holder::deleteDanmakuSource,

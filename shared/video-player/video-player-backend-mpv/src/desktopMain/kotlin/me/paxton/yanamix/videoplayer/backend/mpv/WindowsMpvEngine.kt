@@ -93,6 +93,10 @@ internal class WindowsMpvEngine(
     private var statsOverlayVisible: Boolean = false
     private var lastPositionSeconds: Double = 0.0
     private var lastDurationSeconds: Double? = null
+    // cache-speed 与 paused-for-cache 是两个独立的 mpv 属性事件，各自异步到达；
+    // 保留彼此最新值，才能在任一变更时合成携带下载速率的完整缓冲状态。
+    private var lastBufferingActive: Boolean = false
+    private var lastCacheSpeedBytesPerSec: Long? = null
 
     override val events: Flow<MpvEngineEvent> = eventFlow.asSharedFlow()
 
@@ -456,8 +460,23 @@ internal class WindowsMpvEngine(
             }
             "paused-for-cache" -> {
                 val buffering = property.value as? Boolean ?: return null
+                lastBufferingActive = buffering
                 MpvEngineEvent.Buffering(
-                    PlayerBufferingState(isBuffering = buffering),
+                    PlayerBufferingState(
+                        isBuffering = buffering,
+                        downloadRateBytesPerSec = lastCacheSpeedBytesPerSec,
+                    ),
+                )
+            }
+            "cache-speed" -> {
+                // mpv reports cache-speed as int64 bytes/sec; keep the latest so the next
+                // buffering state carries the current download rate for the overlay indicator.
+                lastCacheSpeedBytesPerSec = property.value as? Long
+                MpvEngineEvent.Buffering(
+                    PlayerBufferingState(
+                        isBuffering = lastBufferingActive,
+                        downloadRateBytesPerSec = lastCacheSpeedBytesPerSec,
+                    ),
                 )
             }
             else -> null
@@ -811,6 +830,7 @@ internal class WindowsMpvEngine(
             ObservedProperty(2L, "duration", WindowsMpvConstants.FormatDouble),
             ObservedProperty(3L, "pause", WindowsMpvConstants.FormatFlag),
             ObservedProperty(4L, "paused-for-cache", WindowsMpvConstants.FormatFlag),
+            ObservedProperty(5L, "cache-speed", WindowsMpvConstants.FormatInt64),
         )
 
         val windowsMpvSnapshotProperties = listOf(
