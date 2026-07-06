@@ -234,13 +234,73 @@ internal class EmbyDatasource(
         }
     }
 
+    // 推荐页数据源（ADR-0036）：主路径走 Emby 个性化推荐端点 /Users/{UserId}/Suggestions，
+    // 该端点依据用户观看历史返回「因为你看了…/相似/最新」等个性化条目，且一步即返回完整字段。
+    // 仅当 Suggestions「成功但为空」（典型：新用户、无观看历史）时，回退到旧的 /Items/Latest
+    // 两步流程（最新入库）。回退触发条件严格限定为「成功且空」——依据用户明确需求：个性化推荐
+    // 为空时以最新入库兜底，保证首页推荐区不空白。Suggestions 请求失败（网络/鉴权/状态码异常）
+    // 直接返回失败，不吞异常、不静默降级，以显式暴露问题（AGENTS.md 错误处理原则）。
     override suspend fun latest(
         session: DatasourceAuthSession,
         query: MediaQuery,
     ): DatasourceResult<PagedResult<MediaItem>> {
         val context = authContext(session) ?: return missingTokenFailure()
         val client = clientFactory(session.serverUrl, clientProfile, logger)
-        // Step 1: /Items/Latest returns IDs quickly but with incomplete fields.
+        // 主路径：/Users/{UserId}/Suggestions 一步返回完整元数据（该端点支持 Fields，
+        // 不同于只返回裸 ID 数组的 /Items/Latest）。
+        val suggestionsResult = client.send<EmbyQueryResultDto<EmbyBaseItemDto>>(
+            request = EmbyRequest.get(
+                endpoint = EmbyEndpoint.userSuggestions(session.user.id.value),
+                queryParameters = query.toEmbySuggestionsQueryParameters(),
+            ),
+            authContext = context,
+        )
+        val rawSuggestions = when (suggestionsResult) {
+            is DatasourceResult.Success -> suggestionsResult.value.items
+            is DatasourceResult.Failure -> {
+                // 诊断：Suggestions 请求失败时记录错误，便于在真实服务器上区分「失败」与「成功但空」。
+                logger?.log(
+                    LogLevel.Warning,
+                    tag = embyLogTag,
+                    message = "latest(): Suggestions 请求失败，直接返回失败，不回退。error=${suggestionsResult.error}",
+                )
+                return suggestionsResult
+            }
+        }
+        val rawSuggestionCount = rawSuggestions.size
+        val suggestions = rawSuggestions.mapNotNull { dto ->
+            dto.toMediaItem(
+                serverId = query.serverId,
+                userId = session.user.id,
+                imageUrlFactory = client::imageUrl,
+            )
+        }
+        if (suggestions.isNotEmpty()) {
+            logger?.log(
+                LogLevel.Info,
+                tag = embyLogTag,
+                message = "latest(): 命中个性化推荐 Suggestions。raw=$rawSuggestionCount mapped=${suggestions.size}",
+            )
+            return DatasourceResult.Success(PagedResult(items = suggestions))
+        }
+        // 回退：个性化推荐为空（新用户/无观看历史）时，用最新入库兜底。
+        logger?.log(
+            LogLevel.Info,
+            tag = embyLogTag,
+            message = "latest(): Suggestions 成功但可用条目为空（raw=$rawSuggestionCount），回退到 /Items/Latest 最新入库。",
+        )
+        return latestByRecentlyAdded(session = session, query = query, client = client, context = context)
+    }
+
+    // 最新入库两步流程（推荐端点为空时的回退路径，ADR-0036）：
+    //   Step 1: /Items/Latest 快速拿 ID 列表（字段不全）；
+    //   Step 2: /Items?Ids=... 按 ID 拉完整元数据。
+    private suspend fun latestByRecentlyAdded(
+        session: DatasourceAuthSession,
+        query: MediaQuery,
+        client: EmbyHttpClient,
+        context: EmbyAuthContext,
+    ): DatasourceResult<PagedResult<MediaItem>> {
         val idsResult = client.send<List<EmbyBaseItemDto>>(
             request = EmbyRequest.get(
                 endpoint = EmbyEndpoint.userLatestItems(session.user.id.value),
@@ -253,7 +313,6 @@ internal class EmbyDatasource(
             is DatasourceResult.Failure -> return idsResult
         }
         if (ids.isEmpty()) return DatasourceResult.Success(PagedResult(items = emptyList()))
-        // Step 2: /Items?Ids=... returns complete metadata for all requested fields.
         val detailResult = client.send<EmbyQueryResultDto<EmbyBaseItemDto>>(
             request = EmbyRequest.get(
                 endpoint = EmbyEndpoint.userItems(session.user.id.value),
@@ -431,6 +490,45 @@ internal class EmbyDatasource(
             }
         }
         return DatasourceResult.Success(PagedResult(results))
+    }
+
+    override suspend fun favorites(
+        session: DatasourceAuthSession,
+        query: MediaQuery,
+    ): DatasourceResult<PagedResult<SearchResult>> {
+        val context = authContext(session) ?: return missingTokenFailure()
+        val client = clientFactory(session.serverUrl, clientProfile, logger)
+        val result = client.send<EmbyQueryResultDto<EmbyBaseItemDto>>(
+            request = EmbyRequest.get(
+                endpoint = EmbyEndpoint.userItems(session.user.id.value),
+                queryParameters = query.toEmbyFavoritesQueryParameters(),
+            ),
+            authContext = context,
+        )
+        return when (result) {
+            is DatasourceResult.Success -> {
+                // 演员 tab（favoritePeople=true）返回 Type=Person 的条目，映射为 SearchResult.Person；
+                // 其余 tab 为媒体条目，映射为 SearchResult.Media。
+                val items = if (query.favoritePeople) {
+                    result.value.items.mapNotNull { item ->
+                        item.toPersonSearchItem(
+                            serverId = query.serverId,
+                            imageUrlFactory = client::imageUrl,
+                        )
+                    }.map { SearchResult.Person(it) }
+                } else {
+                    result.value.items.mapNotNull { item ->
+                        item.toMediaItem(
+                            serverId = query.serverId,
+                            userId = session.user.id,
+                            imageUrlFactory = client::imageUrl,
+                        )
+                    }.map { SearchResult.Media(it) }
+                }
+                DatasourceResult.Success(PagedResult(items))
+            }
+            is DatasourceResult.Failure -> result
+        }
     }
 
     override suspend fun searchSuggestions(
@@ -920,6 +1018,38 @@ internal class EmbyDatasource(
             add(EmbyQueryParameter("SortBy", mediaSort.field.toEmbySortField()))
             add(EmbyQueryParameter("SortOrder", mediaSort.direction.toEmbySortOrder()))
         }
+    }
+
+    // /Users/{UserId}/Items?Filters=IsFavorite 收藏列表查询参数（ADR-0037）：
+    // - Filters=IsFavorite 让服务端只返回当前用户收藏的条目；Recursive=true 递归全部媒体库。
+    // - 演员 tab（favoritePeople=true）用 IncludeItemTypes=Person 取收藏的人物；其余 tab 用 mediaTypes 映射。
+    // 字段集对齐 toEmbyItemQueryParameters，保证卡片副标题（年份/类型/剧名/季集号）与媒体库一致。
+    private fun MediaQuery.toEmbyFavoritesQueryParameters(): List<EmbyQueryParameter> = buildList {
+        add(EmbyQueryParameter("Filters", "IsFavorite"))
+        add(EmbyQueryParameter("Recursive", "true"))
+        if (favoritePeople) {
+            add(EmbyQueryParameter("IncludeItemTypes", "Person"))
+        } else {
+            mediaTypes.toIncludeItemTypes()?.let { add(EmbyQueryParameter("IncludeItemTypes", it)) }
+        }
+        add(EmbyQueryParameter("EnableUserData", "true"))
+        add(EmbyQueryParameter("EnableImages", "true"))
+        add(EmbyQueryParameter("EnableImageTypes", embyImageTypes))
+        add(EmbyQueryParameter("Fields", "Overview,PrimaryImageAspectRatio,ProviderIds,ImageTags,Genres,Tags,PremiereDate,EndDate"))
+        page.offset.takeIf { it > 0 }?.let { add(EmbyQueryParameter("StartIndex", it.toString())) }
+        page.limit?.let { add(EmbyQueryParameter("Limit", it.toString())) }
+    }
+
+    // /Users/{UserId}/Suggestions 查询参数（ADR-0036）：该端点一步返回完整条目，
+    // 因此字段集对齐 latestDetailQueryParameters（完整元数据），并额外携带 IncludeItemTypes/Limit
+    // 以复用推荐页的媒体类型与分页约束。EnableUserData/EnableImages 打开以驱动首页 Hero 展示。
+    private fun MediaQuery.toEmbySuggestionsQueryParameters(): List<EmbyQueryParameter> = buildList {
+        mediaTypes.toIncludeItemTypes()?.let { add(EmbyQueryParameter("IncludeItemTypes", it)) }
+        add(EmbyQueryParameter("EnableUserData", "true"))
+        add(EmbyQueryParameter("EnableImages", "true"))
+        add(EmbyQueryParameter("EnableImageTypes", embyImageTypes))
+        add(EmbyQueryParameter("Fields", "Overview,PrimaryImageAspectRatio,ProviderIds,ImageTags,PremiereDate,EndDate,CommunityRating,OfficialRating,Genres"))
+        page.limit?.let { add(EmbyQueryParameter("Limit", it.toString())) }
     }
 
     private fun MediaQuery.toEmbyLatestIdsQueryParameters(): List<EmbyQueryParameter> = buildList {

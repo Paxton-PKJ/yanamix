@@ -11,7 +11,7 @@ app 启动先显示 **Splash（启动动画 + logo）**，期间读取 fake `Ser
 - **无 `Server`** → 进入 `ServerManagementScreen`（起始目的地，Splash 不入后退栈）。
 - **有 `Server`** → 将「上次关闭前的 `Server`」置为**当前激活 Server**，进入其 `LibraryScreen`（起始目的地，Splash 不入后退栈）。
 
-进入主区域后，导航栏提供**四个已接入顶层目的地**：`ServerManagementScreen` / `LibraryScreen` / `SearchScreen` / `SettingsScreen`；另有一个**预留顶层 slot「缓存」，当前尚未接入 route**（见 §2 / §4）。`DetailsScreen` / `PlayerScreen` / `DiagnosticsScreen` 由顶层 push 进入，返回回到来源。
+进入主区域后，导航栏提供**五个已接入顶层目的地**：`ServerManagementScreen` / `LibraryScreen` / `SearchScreen` / `FavoritesScreen` / `SettingsScreen`；另有一个**预留顶层 slot「缓存」，当前尚未接入 route**（见 §2 / §4）。`DetailsScreen` / `PlayerScreen` / `DiagnosticsScreen` 由顶层 push 进入，返回回到来源。
 
 > **顶层标签各自保留独立回退栈（ADR-0032，2026-07-03 起）**：四个顶层目的地不再「相互切换不深入后退栈 / 切走清栈」，改为**每个标签各持一条独立回退栈**——切到其它标签再切回时，原标签栈（如 `Library → LibraryBrowse → MediaList → Details`）完整保留，返回父页数据 + 界面位置全保留、无需重新加载。系统返回键只在当前标签栈内出栈，到根不跨标签（栈空交还系统）。页面切换新增过渡动画：标签互切用淡入淡出（无方向），栈内 push/pop 用横向滑动（有方向）。`Player` 为独立全屏覆盖层（不纳入标签栈、退出即释放），`Splash` 为 app 级前置态（切出不回）。切换当前激活 Server 时清空依赖服务器的标签栈（Library / Search 回根）。详见 `docs/adr/0032-stage-8-per-tab-backstack-and-page-transitions.md`。
 
@@ -29,6 +29,7 @@ app 启动先显示 **Splash（启动动画 + logo）**，期间读取 fake `Ser
 | 服务器管理页 | `ServerManagementScreen` | `ServerManagementRoute` | — | **导航栏顶层目的地**；添加 / 选择服务器、展示服务器；**登录在此页弹窗输入并校验连接与账号，不单独建 Screen** |
 | 媒体库页 | `LibraryScreen` | `LibraryRoute` | —（读当前激活 Server） | 媒体库主页，主区域起点（兼任「首页」） |
 | 搜索页 | `SearchScreen` | `SearchRoute` | —（读当前激活 Server） | 搜索媒体；带「当前 server / 聚合（跨 server）」scope 开关，聚合结果各带自己的 serverId；**阶段二预留**，可先做空壳 |
+| 收藏页 | `FavoritesScreen` | `FavoritesRoute` | —（读当前激活 Server） | **导航栏顶层目的地（侧边栏 Main 段，Library 之下）**；顶部 `YanamixSegmentedControl` 切换电影/剧集/演员/集/季五个标签，展示当前激活 Server 上标记为收藏的条目；筛选选项从已加载结果本地聚合；见 ADR-0037 |
 | 详情页 | `DetailsScreen` | `DetailsRoute` | `mediaRef: MediaRef`, `playbackTargetRef: MediaRef? = null` | 展示电影 / 剧集 / 季 / 集详情；继续观看 episode 可用 `mediaRef=seriesRef` 打开剧集详情，同时用 `playbackTargetRef=episodeRef` 指定播放按钮、进度与选轨目标 |
 | 播放页 | `PlayerScreen` | `PlayerRoute` | `mediaRef: MediaRef`、`resume: Boolean = false` | 播放入口、播放控制、fake player 联调 |
 | 设置页 | `SettingsScreen` | `SettingsRoute` | — | 应用设置、播放偏好、外观设置 |
@@ -86,7 +87,11 @@ flowchart TD
 | Library | 选择继续观看 episode | Details | `mediaRef=seriesRef`, `playbackTargetRef=episodeRef` | push；仍进入同一个 Details 页面，播放按钮、进度和选轨目标为该 episode |
 | Library | 选择继续观看 movie | Details | `mediaRef` | push；movie 不需要额外播放目标参数 |
 | Search | 选择媒体 | Details | `mediaRef` | 阶段二预留；聚合结果带各自 serverId |
-| ServerManagement / Library / Search / Settings | 导航栏切换 | 彼此 | — | tab 切换；~~不深入后退栈~~ 自 ADR-0032 起各标签保留独立回退栈，切换即换活动栈、不清栈；过渡用淡入淡出 |
+| Favorites | 选择电影/剧集 | Details | `mediaRef` | push；见 ADR-0037 |
+| Favorites | 选择季 | Details | `mediaRef=seasonRef` | push；见 ADR-0037 |
+| Favorites | 选择集 | Details | `mediaRef=seriesRef`, `playbackTargetRef=episodeRef` | push；进入剧集详情，播放目标为该集；见 ADR-0037 |
+| Favorites | 选择演员 | PersonDetails | `personRef` | push；见 ADR-0037 |
+| ServerManagement / Library / Search / Favorites / Settings | 导航栏切换 | 彼此 | — | tab 切换；~~不深入后退栈~~ 自 ADR-0032 起各标签保留独立回退栈，切换即换活动栈、不清栈；过渡用淡入淡出 |
 | Details | 确认播放 | Player | `mediaRef`、`resume` | — |
 | Details | 选择演职人员 | PersonDetails | `personRef` | personRef 非空时卡片可点击 |
 | PersonDetails | 选择作品 | Details | `mediaRef` | 点击参与电影/剧集条目 |
@@ -108,7 +113,7 @@ flowchart TD
 
 - **登录是 `ServerManagementScreen` 内的对话框**，不是独立 Screen、不是 Route、不入导航栈；在此输入服务器地址与账号信息。
 - **Splash 不入后退栈**：判定后用 replace 进入起始目的地，无法返回 Splash。
-- **导航栏四顶层（ServerManagement / Library / Search / Settings）**为 tab 切换语义；~~互相切换不堆后退栈~~ **（自 ADR-0032 起）** 各标签**各自保留独立回退栈**：切标签只切换活动栈、不清空任何栈，返回时数据 + 界面位置全保留；系统返回键只弹当前活动标签栈，到根不跨标签（栈空交还系统）。切换活动服务器时清空依赖服务器的标签栈（Library / Search 回根），Settings / ServerManagement 栈不受影响。`Details` / `Player` / `Diagnostics` 为 push，返回回到来源；其中 `Player` 为独立全屏覆盖层（不纳入标签栈、退出即释放）。`ServerManagementScreen` 经导航栏进入，不从设置页进入。页面切换动画：标签互切淡入淡出（无方向）、栈内 push/pop 横向滑动（有方向）。详见 ADR-0032。
+- **导航栏五顶层（ServerManagement / Library / Search / Favorites / Settings）**为 tab 切换语义；~~互相切换不堆后退栈~~ **（自 ADR-0032 起）** 各标签**各自保留独立回退栈**：切标签只切换活动栈、不清空任何栈，返回时数据 + 界面位置全保留；系统返回键只弹当前活动标签栈，到根不跨标签（栈空交还系统）。切换活动服务器时清空依赖服务器的标签栈（Library / Search / Favorites 回根），Settings / ServerManagement 栈不受影响。`Details` / `Player` / `Diagnostics` 为 push，返回回到来源；其中 `Player` 为独立全屏覆盖层（不纳入标签栈、退出即释放）。`ServerManagementScreen` 经导航栏进入，不从设置页进入。页面切换动画：标签互切淡入淡出（无方向）、栈内 push/pop 横向滑动（有方向）。详见 ADR-0032。
 - **导航栏呈现以 `03-adaptive-ui.md` 为准**：顶层目的地集合在本表定义，但竖屏底部导航 / 横屏侧边栏的具体排布、以及竖屏底部栏只展示高频子集（顶层目的地不等于始终出现在底部导航），由自适应 UI 文档决定。
 - **缓存为预留顶层 slot，当前未接入**：在 route 接入前，缓存入口在底部导航与侧边栏中只能以**显式不可用占位**呈现（禁用态加标签），不得伪装为可用功能；将其升级为正式顶层目的地，必须先在本表登记 route 与参数、补必要 ADR，再放开占位。
 - **当前激活 Server** 为 app 级状态，启动时取持久化 lastServerId，在 `ServerManagementScreen` 切换；聚合搜索不改变它。
@@ -130,3 +135,4 @@ flowchart TD
 | 2026-07-02 | 登记 `AppearanceSettingsRoute` 及 Settings→AppearanceSettings 跳转 | 新增外观设置子页面，`SettingsScreen` 顶部入口 row push 进入；主题模式 / 主题色 / 动态主题 / AMOLED 从 Settings 内联段落改为独立子页面；不新增顶层目的地；见 ADR-0031 v1.1 |
 | 2026-07-03 | 顶层 tab 切换语义从「不堆后退栈」改为「各标签各自保留独立回退栈」：切标签不清栈、返回数据 + 界面位置全保留；系统返回停当前栈根不跨标签；换活动服务器清依赖服务器标签栈（Library / Search）；新增页面切换动画（标签互切淡入淡出、栈内 push/pop 横向滑动）；`Player` 明确为独立全屏覆盖层 | 反转 ADR-0006 决策第 4 条，见 ADR-0032 与 `docs/stages/changes/stage-8-per-tab-backstack-and-transitions.md` |
 | 2026-07-04 | 导航**契约不变**（目的地 / 路由 / 参数 / 跳转与 ADR-0032 一致），仅**实现机制**从自研导航壳改为多平台 Navigation 3：`AppRoute : NavKey`，每标签一个 `NavDisplay`（外套按标签 `SaveableStateHolder`）承载 per-tab 多栈 + 状态保留 + 切换动画，`AppNavigationState` 保留为 Nav3 门面（feature 仍只调 `navigateTo` / `goBack`）。ADR-0032 的 UX 需求全部沿用 | 见 ADR-0033 与 `docs/stages/changes/stage-8-nav3-adoption.md` |
+| 2026-07-06 | 登记 `FavoritesRoute`（收藏页）为第五个顶层目的地（侧边栏 Main 段，Library 之下，读当前激活 Server，不入竖屏底部导航）；登记 Favorites→Details（电影/剧集/季）、Favorites→Details(seriesRef+playbackTargetRef)（集）、Favorites→PersonDetails（演员）跳转；切换活动服务器时 Favorites 栈随 Library / Search 一并回根 | 新增收藏页（电影/剧集/演员/集/季五标签），见 ADR-0037 |

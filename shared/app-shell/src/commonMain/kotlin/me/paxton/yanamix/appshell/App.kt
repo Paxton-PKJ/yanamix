@@ -20,6 +20,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Dns
+import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.VideoLibrary
 import androidx.compose.material.icons.filled.Storage
 import androidx.compose.material.icons.filled.Settings
@@ -67,6 +68,8 @@ import me.paxton.yanamix.feature.iconmanagement.IconManagementMode
 import me.paxton.yanamix.feature.iconmanagement.IconManagementRoute
 import me.paxton.yanamix.feature.iconmanagement.IconManagementStateHolder
 import me.paxton.yanamix.feature.diagnostics.PlatformDiagnosticsUiState
+import me.paxton.yanamix.feature.favorites.FavoritesRoute
+import me.paxton.yanamix.feature.favorites.FavoritesStateHolder
 import me.paxton.yanamix.feature.library.LibraryRoute
 import me.paxton.yanamix.feature.library.LibraryStateHolder
 import me.paxton.yanamix.feature.librarybrowser.LibraryBrowserRoute
@@ -465,6 +468,20 @@ private fun AppShell(
             )
         }
     }
+    // 收藏页 Holder：与 searchHolder 同策略（根标签 Holder 上提壳层 appScope，切标签不销毁），
+    // 依赖活动服务器；服务器切换时 activeServer?.id 变化触发重建（ADR-0037）。收藏页无分类偏好依赖，
+    // 故不注入 categoryPreferenceRepo。展示样式经 settingsStore 读写持久化。
+    val favoritesHolder = remember(mediaRepo, settingsStore, activeServer?.id) {
+        activeServer?.let { server ->
+            FavoritesStateHolder(
+                mediaRepo = mediaRepo,
+                serverId = server.id,
+                scope = appScope,
+                readSetting = settingsStore::readString,
+                writeSetting = settingsStore::writeString,
+            )
+        }
+    }
     // Settings 是根标签：Holder 用壳层 appScope 记忆（活在 AnimatedContent 之上，切标签不销毁），
     // 与 Library/Search/ServerManagement 根 Holder 同策略（ADR-0033 D2：根页 Holder 上提壳层）。
     val settingsHolder = remember(settingsStore, settingsRepository, cacheCleaner) {
@@ -605,6 +622,27 @@ private fun AppShell(
                             Box(Modifier.fillMaxSize().padding(padding)) {
                                 MissingServerContent(
                                     message = "请先添加并选择服务器后再搜索媒体。",
+                                    onOpenServerManagement = { nav.navigateTo(AppRoute.ServerManagement) },
+                                )
+                            }
+                        }
+                    }
+                    entry<AppRoute.Favorites> {
+                        if (activeServer != null && favoritesHolder != null) {
+                            Box(Modifier.fillMaxSize().padding(padding)) {
+                                FavoritesRoute(
+                                    holder = favoritesHolder,
+                                    onMediaClick = { ref -> nav.navigateTo(AppRoute.Details(ref)) },
+                                    onPersonClick = { personRef -> nav.navigateTo(AppRoute.PersonDetails(personRef)) },
+                                    onEpisodeClick = { seriesRef, episodeRef ->
+                                        nav.navigateTo(AppRoute.Details(seriesRef, episodeRef))
+                                    },
+                                )
+                            }
+                        } else {
+                            Box(Modifier.fillMaxSize().padding(padding)) {
+                                MissingServerContent(
+                                    message = strings.missingServerForFavorites,
                                     onOpenServerManagement = { nav.navigateTo(AppRoute.ServerManagement) },
                                 )
                             }
@@ -953,6 +991,7 @@ private fun SplashContent() {
 private object NavId {
     const val ServerManagement = "server-management"
     const val Library = "library"
+    const val Favorites = "favorites"
     const val Search = "search"
     const val Settings = "settings"
     const val Cache = "cache"
@@ -980,6 +1019,13 @@ private fun appNavigationItems(currentRoute: AppRoute): List<YanamixNavigationIt
             currentRoute is AppRoute.LibraryBrowse ||
             currentRoute is AppRoute.MediaList,
     ),
+    // 收藏为主区第 6 个顶层入口，位于媒体库之下（ADR-0037）。新增文案经 appShellStrings 走 i18n 分支。
+    YanamixNavigationItem(
+        id = NavId.Favorites,
+        label = appShellStrings().favorites,
+        icon = Icons.Filled.Favorite,
+        selected = currentRoute is AppRoute.Favorites,
+    ),
     YanamixNavigationItem(
         id = NavId.Cache,
         label = "缓存",
@@ -1000,6 +1046,7 @@ private fun appNavigationItems(currentRoute: AppRoute): List<YanamixNavigationIt
 private fun navRouteFor(id: String): AppRoute? = when (id) {
     NavId.ServerManagement -> AppRoute.ServerManagement
     NavId.Library -> AppRoute.Library
+    NavId.Favorites -> AppRoute.Favorites
     NavId.Search -> AppRoute.Search
     NavId.Settings -> AppRoute.Settings
     NavId.Cache -> null
@@ -1031,6 +1078,7 @@ private fun AppRoute.backLabel(strings: AppShellStrings): String? = when (this) 
     AppRoute.Splash,
     AppRoute.ServerManagement,
     AppRoute.Library,
+    AppRoute.Favorites,
     AppRoute.Search,
     AppRoute.Settings,
     -> null
@@ -1041,11 +1089,15 @@ private fun appShellStrings(): AppShellStrings = when (AppLanguageSettings.locke
         back = "返回",
         backToLibrary = "返回媒体库",
         missingServerForLibrary = "请先添加并选择服务器后再浏览媒体库。",
+        favorites = "收藏",
+        missingServerForFavorites = "请先添加并选择服务器后再查看收藏。",
     )
     else -> AppShellStrings(
         back = "Back",
         backToLibrary = "Back to library",
         missingServerForLibrary = "Add and select a server before browsing libraries.",
+        favorites = "Favorites",
+        missingServerForFavorites = "Add and select a server before viewing favorites.",
     )
 }
 
@@ -1053,4 +1105,6 @@ private data class AppShellStrings(
     val back: String,
     val backToLibrary: String,
     val missingServerForLibrary: String,
+    val favorites: String,
+    val missingServerForFavorites: String,
 )

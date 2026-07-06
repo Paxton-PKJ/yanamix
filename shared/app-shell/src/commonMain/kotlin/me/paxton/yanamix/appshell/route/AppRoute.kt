@@ -19,6 +19,7 @@ sealed interface AppRoute : NavKey {
     data object ServerManagement : AppRoute
     data object Library : AppRoute
     data object Search : AppRoute
+    data object Favorites : AppRoute
     data object Settings : AppRoute
     data object AppearanceSettings : AppRoute
     data class Details(val mediaRef: MediaRef, val playbackTargetRef: MediaRef? = null) : AppRoute

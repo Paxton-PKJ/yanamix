@@ -167,16 +167,15 @@ class EmbyDatasourceAuthTest {
     }
 
     @Test
-    fun latestLightweightIdsStepDoesNotRequestDateFields() = runTest {
-        // latest() 是两步流程（见 EmbyDatasource.latest()）：
-        //   Step 1 /Items/Latest —— 轻量拿 ID 列表，不请求日期等完整字段；
-        //   Step 2 /Items?Ids=... —— 按 ID 拉完整元数据，本就包含 PremiereDate/EndDate。
-        // 本测试校验 Step 1 保持轻量：不带日期字段。
+    fun latestUsesSuggestionsEndpointWhenPersonalizedResultsExist() = runTest {
+        // 推荐页主路径（ADR-0036）：/Users/{UserId}/Suggestions 返回个性化条目时，
+        // 直接使用其结果，不再请求 /Items/Latest 回退链路。
         val requestedUrls = mutableListOf<String>()
         val datasource = datasourceWith { url ->
             requestedUrls += url
             when {
-                url.contains("/Users/user-1/Items/Latest") -> latestSuggestionItemsResponse
+                url.contains("/Users/user-1/Suggestions") -> suggestionsItemsResponse
+                url.contains("/Users/user-1/Items/Latest") -> latestLatestIdsResponse
                 url.contains("/Users/user-1/Items") -> latestDetailItemsResponse
                 else -> error("Unexpected URL: $url")
             }
@@ -190,10 +189,62 @@ class EmbyDatasourceAuthTest {
             ),
         )
 
-        assertIs<DatasourceResult.Success<PagedResult<MediaItem>>>(result)
+        val success = assertIs<DatasourceResult.Success<PagedResult<MediaItem>>>(result)
+        assertEquals(listOf("suggested-movie", "suggested-series"), success.value.items.map { it.ref.mediaId.value })
+        assertTrue(requestedUrls.any { it.contains("/Users/user-1/Suggestions") })
+        assertFalse(requestedUrls.any { it.contains("/Users/user-1/Items/Latest") })
+    }
+
+    @Test
+    fun latestFallsBackToRecentlyAddedWhenSuggestionsAreEmpty() = runTest {
+        // 回退路径（ADR-0036）：Suggestions「成功但为空」（新用户/无观看历史）时，
+        // 回退到 /Items/Latest 两步流程（Step 1 轻量拿 ID，Step 2 按 ID 拉完整字段）。
+        // 同时校验 Step 1 保持轻量：不带日期字段。
+        val requestedUrls = mutableListOf<String>()
+        val datasource = datasourceWith { url ->
+            requestedUrls += url
+            when {
+                url.contains("/Users/user-1/Suggestions") -> emptySuggestionsResponse
+                url.contains("/Users/user-1/Items/Latest") -> latestLatestIdsResponse
+                url.contains("/Users/user-1/Items") -> latestDetailItemsResponse
+                else -> error("Unexpected URL: $url")
+            }
+        }
+
+        val result = datasource.latest(
+            session(),
+            MediaQuery(
+                serverId = ServerId("server-1"),
+                mediaTypes = setOf(MediaType.Movie, MediaType.Series),
+            ),
+        )
+
+        val success = assertIs<DatasourceResult.Success<PagedResult<MediaItem>>>(result)
+        assertEquals(listOf("latest-movie", "latest-series"), success.value.items.map { it.ref.mediaId.value })
+        assertTrue(requestedUrls.any { it.contains("/Users/user-1/Suggestions") })
         val idsStepUrl = requestedUrls.first { it.contains("/Users/user-1/Items/Latest") }
         assertFalse(idsStepUrl.contains("PremiereDate"))
         assertFalse(idsStepUrl.contains("EndDate"))
+    }
+
+    @Test
+    fun latestReturnsFailureWithoutFallbackWhenSuggestionsRequestFails() = runTest {
+        // 错误处理（ADR-0036 / AGENTS.md）：Suggestions 请求失败（此处状态码 500）时，
+        // 直接返回失败，不吞异常、不静默回退到 /Items/Latest。
+        val requestedUrls = mutableListOf<String>()
+        val datasource = datasourceWith(HttpStatusCode.InternalServerError, "{}") { requestedUrls += it }
+
+        val result = datasource.latest(
+            session(),
+            MediaQuery(
+                serverId = ServerId("server-1"),
+                mediaTypes = setOf(MediaType.Movie, MediaType.Series),
+            ),
+        )
+
+        assertIs<DatasourceResult.Failure>(result)
+        assertTrue(requestedUrls.any { it.contains("/Users/user-1/Suggestions") })
+        assertFalse(requestedUrls.any { it.contains("/Users/user-1/Items/Latest") })
     }
 
     @Test
@@ -647,9 +698,37 @@ class EmbyDatasourceAuthTest {
                 }
         """
 
+        // /Users/{UserId}/Suggestions 的对象型响应（EmbyQueryResultDto 形状，含完整字段）：
+        // 推荐页主路径（ADR-0036），一步返回个性化条目。
+        const val suggestionsItemsResponse = """
+                {
+                    "Items": [
+                        {
+                            "Id": "suggested-movie",
+                            "Name": "Suggested Movie",
+                            "Type": "Movie"
+                        },
+                        {
+                            "Id": "suggested-series",
+                            "Name": "Suggested Series",
+                            "Type": "Series"
+                        }
+                    ],
+                    "TotalRecordCount": 2
+                }
+        """
+
+        // Suggestions「成功但为空」的响应：触发回退到 /Items/Latest（ADR-0036）。
+        const val emptySuggestionsResponse = """
+                {
+                    "Items": [],
+                    "TotalRecordCount": 0
+                }
+        """
+
         // /Items/Latest 的轻量响应：Emby 该端点直接返回裸数组（不含完整字段），
-        // latest() 第一步仅用它拿 ID 列表。见 EmbyDatasource.latest() Step 1。
-        const val latestSuggestionItemsResponse = """
+        // 回退链路第一步仅用它拿 ID 列表。见 EmbyDatasource.latestByRecentlyAdded() Step 1。
+        const val latestLatestIdsResponse = """
                 [
                     {
                         "Id": "latest-movie",
@@ -665,8 +744,8 @@ class EmbyDatasourceAuthTest {
         """
 
         // 标准 /Items 端点的对象型响应（EmbyQueryResultDto 形状）：
-        // latest() 第二步按 Ids 拉取完整元数据，searchSuggestions 空 hints 回退也用它取标题。
-        // 与 latestSuggestionItemsResponse 保持相同的 Id/Name，以便两步链路按 Id 关联。
+        // 回退链路第二步按 Ids 拉取完整元数据，searchSuggestions 空 hints 回退也用它取标题。
+        // 与 latestLatestIdsResponse 保持相同的 Id/Name，以便两步链路按 Id 关联。
         const val latestDetailItemsResponse = """
                 {
                     "Items": [

@@ -67,6 +67,19 @@ interface MediaDatasource {
             is DatasourceResult.Failure -> result
         }
 
+    /**
+     * 列出当前用户在该服务器上标记为收藏的条目（ADR-0037）。
+     * 返回 [SearchResult] 以统一媒体与人物：`query.favoritePeople == true` 时走人物收藏路径
+     * （Emby `IncludeItemTypes=Person`，映射为 [SearchResult.Person]），否则按 `query.mediaTypes`
+     * 过滤媒体收藏（映射为 [SearchResult.Media]）。
+     * 默认实现返回 Unsupported，便于不支持该能力的数据源与测试桩沿用。
+     */
+    suspend fun favorites(
+        session: DatasourceAuthSession,
+        query: MediaQuery,
+    ): DatasourceResult<PagedResult<SearchResult>> =
+        DatasourceResult.Failure(DatasourceError.Unsupported("Favorites listing is not supported by this datasource."))
+
     suspend fun searchSuggestions(
         session: DatasourceAuthSession,
         query: SearchSuggestionQuery,

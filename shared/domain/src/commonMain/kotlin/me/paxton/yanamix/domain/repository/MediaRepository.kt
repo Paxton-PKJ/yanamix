@@ -41,6 +41,15 @@ interface MediaRepository {
             is DomainResult.Failure -> result
         }
 
+    /**
+     * 列出当前激活服务器上标记为收藏的条目（ADR-0037，收藏页）。
+     * 返回 [SearchResult] 以便演员标签携带 [SearchResult.Person]（与 [searchResults] 同构）。
+     * 媒体标签用 [MediaQuery.mediaTypes] 指定条目类型；演员标签用 [MediaQuery.favoritePeople] = true 走 Person 路径。
+     * 默认 Unsupported，便于不支持该能力的仓库沿用。
+     */
+    suspend fun favorites(query: MediaQuery): DomainResult<List<SearchResult>> =
+        DomainResult.Failure(DomainError.Unsupported("Favorites listing is not supported by this repository."))
+
     suspend fun searchSuggestions(query: SearchSuggestionQuery): DomainResult<List<String>> =
         DomainResult.Failure(DomainError.Unsupported("Search suggestions are not supported by this repository."))
 

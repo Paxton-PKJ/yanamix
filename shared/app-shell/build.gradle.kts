@@ -24,6 +24,7 @@ kotlin {
             implementation(projects.shared.feature.library)
             implementation(projects.shared.feature.libraryBrowser)
             implementation(projects.shared.feature.search)
+            implementation(projects.shared.feature.favorites)
             implementation(projects.shared.feature.details)
             implementation(projects.shared.feature.personDetails)
             implementation(projects.shared.feature.player)

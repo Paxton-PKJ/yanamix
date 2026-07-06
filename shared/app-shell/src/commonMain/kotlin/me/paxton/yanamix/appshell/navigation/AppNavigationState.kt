@@ -19,6 +19,7 @@ import me.paxton.yanamix.domain.server.ServerProfile
 enum class NavTab(val rootRoute: AppRoute) {
     ServerManagement(AppRoute.ServerManagement),
     Library(AppRoute.Library),
+    Favorites(AppRoute.Favorites),
     Search(AppRoute.Search),
     Settings(AppRoute.Settings),
     ;
@@ -28,6 +29,7 @@ enum class NavTab(val rootRoute: AppRoute) {
         fun forTopLevelRoute(route: AppRoute): NavTab? = when (route) {
             AppRoute.ServerManagement -> ServerManagement
             AppRoute.Library -> Library
+            AppRoute.Favorites -> Favorites
             AppRoute.Search -> Search
             AppRoute.Settings -> Settings
             else -> null
@@ -202,6 +204,7 @@ class AppNavigationState(
         // 数据正确性要求，非无依据兜底。Settings / ServerManagement 栈不依赖具体服务器，不清。
         // ADR-0033 D3：**原地**弹空（保 `NavDisplay` 已捕获的 SnapshotStateList 引用有效），逐条释放子页 Holder。
         clearToRoot(NavTab.Library)
+        clearToRoot(NavTab.Favorites)
         clearToRoot(NavTab.Search)
         // Player 的 mediaRef 绑定具体服务器；换服务器时其内容已失效，清覆盖层。
         playerOverlay = null
