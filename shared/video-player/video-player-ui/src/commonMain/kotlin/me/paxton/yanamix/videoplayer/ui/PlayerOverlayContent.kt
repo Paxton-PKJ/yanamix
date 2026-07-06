@@ -14,11 +14,15 @@ import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.drag
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.IntrinsicSize
@@ -45,6 +49,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.PlaylistPlay
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
+import androidx.compose.material.icons.filled.BrightnessHigh
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.HighQuality
 import androidx.compose.material.icons.filled.Movie
@@ -80,18 +85,23 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.input.pointer.PointerInputScope
+import androidx.compose.ui.input.pointer.changedToUpIgnoreConsumed
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.IntOffset
@@ -103,6 +113,8 @@ import androidx.compose.ui.window.Popup
 import androidx.compose.ui.window.PopupPositionProvider
 import androidx.compose.ui.window.PopupProperties
 import kotlinx.coroutines.delay
+import kotlin.math.abs
+import kotlin.math.roundToInt
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
@@ -203,6 +215,16 @@ private enum class PlayerOptionMenu {
     EpisodeSelection,
 }
 
+// 移动端触摸手势种类：水平=进度 seek，左半屏竖向=亮度，右半屏竖向=音量。见 ADR-0037。
+private enum class PlayerGestureKind { Seek, Brightness, Volume }
+
+// 水平 seek 拖动的预览数据：目标绝对时间、总时长、相对起点的带符号增量（均毫秒）。供居中 HUD 显示。
+private data class PlayerSeekPreview(
+    val targetMillis: Long,
+    val durationMillis: Long,
+    val deltaMillis: Long,
+)
+
 /**
  * 控件叠加层可见性状态
  */
@@ -269,6 +291,13 @@ fun PlayerOverlayContent(
     episodeContext: PlayerEpisodeContext? = null,
     onPlayEpisode: ((String) -> Unit)? = null,
     danmakuPanelContent: (@Composable () -> Unit)? = null,
+    // 移动端手势注入的平台副作用（仅 Touch 档位、平台提供能力时非空）：brightnessFraction/volumeFraction
+    // 为当前归一化值（0..1），onBrightnessChange/onVolumeChange 为拖动中的提交回调。desktop 及无能力平台
+    // 保持 null → 不启用对应竖向亮度/音量手势。水平 seek 复用既有 onSeek。见 ADR-0037。
+    brightnessFraction: Float? = null,
+    onBrightnessChange: ((Float) -> Unit)? = null,
+    volumeFraction: Float? = null,
+    onVolumeChange: ((Float) -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val strings = playerOverlayStrings()
@@ -279,6 +308,21 @@ fun PlayerOverlayContent(
     var interactionVersion by remember { mutableIntStateOf(0) }
     var menuExpanded by remember { mutableStateOf(false) }
     var overlayViewportSize by remember { mutableStateOf(IntSize.Zero) }
+
+    // 移动端（Touch）手势的瞬时 HUD 状态：activeGesture 标记当前拖动种类（决定显示哪个 HUD 及其对侧半屏
+    // 位置）；seekPreview 承载水平拖动的目标/总时长/带符号增量预览。二者随拖动开始出现、抬指清空，不引入
+    // 任何计时器或残留时长阈值（见 ADR-0037）。
+    var activeGesture by remember { mutableStateOf<PlayerGestureKind?>(null) }
+    var seekPreview by remember { mutableStateOf<PlayerSeekPreview?>(null) }
+
+    // pointerInput(Unit) 仅在首次组合捕获一次 lambda；手势内读取的最新值/回调经 rememberUpdatedState 透传
+    // （State 身份稳定，读 .value 恒为最新），避免换集/参数变化后手势仍用旧值。
+    val positionState = rememberUpdatedState(position)
+    val brightnessState = rememberUpdatedState(brightnessFraction)
+    val volumeState = rememberUpdatedState(volumeFraction)
+    val onSeekState = rememberUpdatedState(onSeek)
+    val onBrightnessState = rememberUpdatedState(onBrightnessChange)
+    val onVolumeState = rememberUpdatedState(onVolumeChange)
 
     // 自动隐藏只影响控件可见性，不作为业务超时或失败判定；固定时长来自视频播放器控制层的交互预期。
     LaunchedEffect(interactionVersion, state, menuExpanded) {
@@ -323,14 +367,18 @@ fun PlayerOverlayContent(
         modifier = modifier
             .fillMaxSize()
             .onSizeChanged { overlayViewportSize = it }
-            .pointerInput(Unit) {
-                awaitPointerEventScope {
-                    while (true) {
-                        val event = awaitPointerEvent()
-                        when (event.type) {
-                            PointerEventType.Move,
-                            PointerEventType.Press,
-                            -> onUserInteraction()
+            // 指针/遥控档位：移动或按下即唤醒控件（桌面移动鼠标显控件）。触摸档位不在此唤醒——触摸的
+            // 「点按唤醒」与「拖动只显 HUD、不弹控件」由下方 Touch 专用手势层统一处理（见 ADR-0037 Q10）。
+            .pointerInput(inputProfile) {
+                if (inputProfile != InputProfile.Touch) {
+                    awaitPointerEventScope {
+                        while (true) {
+                            val event = awaitPointerEvent()
+                            when (event.type) {
+                                PointerEventType.Move,
+                                PointerEventType.Press,
+                                -> onUserInteraction()
+                            }
                         }
                     }
                 }
@@ -344,6 +392,28 @@ fun PlayerOverlayContent(
                                 onUserInteraction()
                                 onToggleFullscreen()
                             },
+                        )
+                    }
+                } else {
+                    Modifier
+                },
+            )
+            // 移动端（Touch）手势层：水平拖动比例 seek、左半屏竖向调亮度、右半屏竖向调音量、点按唤醒控件。
+            // 菜单/面板展开（menuExpanded）时挂空 Modifier 暂停手势，避免与弹层交互冲突（见 ADR-0037 Q15）。
+            .then(
+                if (inputProfile == InputProfile.Touch && !menuExpanded) {
+                    Modifier.pointerInput(Unit) {
+                        detectPlayerTouchGestures(
+                            currentPositionMillis = { positionState.value.position.inWholeMilliseconds },
+                            currentDurationMillis = { positionState.value.duration?.inWholeMilliseconds ?: 0L },
+                            currentBrightness = { brightnessState.value },
+                            currentVolume = { volumeState.value },
+                            onSeekPreview = { seekPreview = it },
+                            onSeekCommit = { millis -> onSeekState.value(millis.milliseconds) },
+                            onBrightness = { fraction -> onBrightnessState.value?.invoke(fraction) },
+                            onVolume = { fraction -> onVolumeState.value?.invoke(fraction) },
+                            onGestureChange = { activeGesture = it },
+                            onTap = { onUserInteraction() },
                         )
                     }
                 } else {
@@ -478,6 +548,310 @@ fun PlayerOverlayContent(
                     .padding(horizontal = spacingL, vertical = spacingM),
             )
         }
+
+        // 移动端手势 HUD：拖动中显示、抬指即隐藏，独立于控件自动隐藏。亮度/音量条显示在「对侧」半屏
+        // （左调亮度→右显条、右调音量→左显条）；水平 seek 预览居中显示目标/总时长与带符号增量。
+        PlayerGestureHudLayer(
+            activeGesture = activeGesture,
+            seekPreview = seekPreview,
+            brightnessFraction = brightnessFraction,
+            volumeFraction = volumeFraction,
+            strings = strings,
+        )
+    }
+}
+
+// 移动端（Touch）触摸手势识别：一次手势 = awaitFirstDown →（越过 touchSlop）→ drag → up。
+// - 越过 slop 前抬指/取消：判为点按 → onTap()（唤醒控件）；拖动不走这里，故拖动不弹控件。
+// - 越过 slop：按首段位移主轴锁方向——|dx|≥|dy| 记横向 seek，否则纵向；纵向再按落点左右半屏分亮度/音量。
+// 亮度/音量在拖动中实时提交（所见即所得）；seek 仅在抬指时提交一次绝对目标（镜像进度条 onValueChangeFinished，
+// mpv 原生取消在途 seek 直接跳转），拖动中只更新居中预览。全程消费事件，避免误触其它层。见 ADR-0037。
+private suspend fun PointerInputScope.detectPlayerTouchGestures(
+    currentPositionMillis: () -> Long,
+    currentDurationMillis: () -> Long,
+    currentBrightness: () -> Float?,
+    currentVolume: () -> Float?,
+    onSeekPreview: (PlayerSeekPreview?) -> Unit,
+    onSeekCommit: (Long) -> Unit,
+    onBrightness: (Float) -> Unit,
+    onVolume: (Float) -> Unit,
+    onGestureChange: (PlayerGestureKind?) -> Unit,
+    onTap: () -> Unit,
+) {
+    awaitEachGesture {
+        val down = awaitFirstDown(requireUnconsumed = true)
+        val widthPx = size.width
+        val heightPx = size.height
+
+        // 拖动起点锁定的基准值：避免手势中途跟随实时事件漂移。
+        val startXFraction = if (widthPx > 0) down.position.x / widthPx else 0.5f
+        val startPositionMillis = currentPositionMillis()
+        val startDurationMillis = currentDurationMillis()
+        val startBrightness = currentBrightness()
+        val startVolume = currentVolume()
+
+        var accumulated = Offset.Zero
+        var kind: PlayerGestureKind? = null
+
+        // 阶段一：手动累计位移直到越过 touchSlop，据首段主轴锁方向（Compose 的 2D awaitTouchSlopOrCancel 是
+        // internal 不可外用，故用公开的 awaitPointerEvent 循环等价实现）。越过 slop 前抬指 = 点按 → 唤醒控件。
+        val touchSlop = viewConfiguration.touchSlop
+        while (kind == null) {
+            val event = awaitPointerEvent()
+            val change = event.changes.firstOrNull { it.id == down.id }
+            if (change == null || change.changedToUpIgnoreConsumed()) {
+                onTap()
+                return@awaitEachGesture
+            }
+            accumulated += change.positionChange()
+            if (accumulated.getDistance() >= touchSlop) {
+                // 首段位移主轴决定手势类型；纵向再按落点半屏分亮度（左）/音量（右），50/50 无死区。
+                kind = if (abs(accumulated.x) >= abs(accumulated.y)) {
+                    PlayerGestureKind.Seek
+                } else if (startXFraction < 0.5f) {
+                    PlayerGestureKind.Brightness
+                } else {
+                    PlayerGestureKind.Volume
+                }
+                change.consume()
+            }
+        }
+
+        // 循环仅在 kind 非空时退出，编译器据此将其智能转换为非空。
+        val gestureKind: PlayerGestureKind = kind
+
+        // 置惰判定：横向 seek 需已知总时长（未知＝直播/未就绪，与进度条 enabled=durationMillis>0 一致）；
+        // 亮度/音量需对应控制器存在（fraction 非空）。惰性手势仅消费事件，不预览、不提交、不显 HUD。
+        val inert = when (gestureKind) {
+            PlayerGestureKind.Seek -> startDurationMillis <= 0L
+            PlayerGestureKind.Brightness -> startBrightness == null
+            PlayerGestureKind.Volume -> startVolume == null
+        }
+
+        onGestureChange(if (inert) null else gestureKind)
+        if (!inert) {
+            applyPlayerGesture(
+                kind = gestureKind,
+                accumulated = accumulated,
+                widthPx = widthPx,
+                heightPx = heightPx,
+                startPositionMillis = startPositionMillis,
+                startDurationMillis = startDurationMillis,
+                startBrightness = startBrightness,
+                startVolume = startVolume,
+                onSeekPreview = onSeekPreview,
+                onBrightness = onBrightness,
+                onVolume = onVolume,
+            )
+        }
+
+        val completed = drag(down.id) { change ->
+            accumulated += change.positionChange()
+            if (!inert) {
+                applyPlayerGesture(
+                    kind = gestureKind,
+                    accumulated = accumulated,
+                    widthPx = widthPx,
+                    heightPx = heightPx,
+                    startPositionMillis = startPositionMillis,
+                    startDurationMillis = startDurationMillis,
+                    startBrightness = startBrightness,
+                    startVolume = startVolume,
+                    onSeekPreview = onSeekPreview,
+                    onBrightness = onBrightness,
+                    onVolume = onVolume,
+                )
+            }
+            change.consume()
+        }
+
+        // 抬指提交：seek 送出绝对目标（仅正常抬指、非取消）；亮度/音量已在拖动中实时提交。
+        if (!inert && completed && gestureKind == PlayerGestureKind.Seek) {
+            onSeekCommit(seekTargetMillis(startPositionMillis, accumulated.x, widthPx, startDurationMillis))
+        }
+        onGestureChange(null)
+        onSeekPreview(null)
+    }
+}
+
+// 依手势类型把累计位移换算成对应效果：seek 更新预览、亮度/音量实时提交。startBrightness/startVolume 为 null
+// 时（控制器缺席）在此层再兜一次空判，纯保护，不改变已在 inert 判定过的正常路径。
+private fun applyPlayerGesture(
+    kind: PlayerGestureKind,
+    accumulated: Offset,
+    widthPx: Int,
+    heightPx: Int,
+    startPositionMillis: Long,
+    startDurationMillis: Long,
+    startBrightness: Float?,
+    startVolume: Float?,
+    onSeekPreview: (PlayerSeekPreview?) -> Unit,
+    onBrightness: (Float) -> Unit,
+    onVolume: (Float) -> Unit,
+) {
+    when (kind) {
+        PlayerGestureKind.Seek -> {
+            val target = seekTargetMillis(startPositionMillis, accumulated.x, widthPx, startDurationMillis)
+            onSeekPreview(PlayerSeekPreview(target, startDurationMillis, target - startPositionMillis))
+        }
+        PlayerGestureKind.Brightness -> {
+            val start = startBrightness ?: return
+            onBrightness(verticalAdjustFraction(start, accumulated.y, heightPx))
+        }
+        PlayerGestureKind.Volume -> {
+            val start = startVolume ?: return
+            onVolume(verticalAdjustFraction(start, accumulated.y, heightPx))
+        }
+    }
+}
+
+// 水平拖动 → 绝对 seek 目标：满屏宽 = 整片时长的比例映射（向右为正）。结果夹到 [0, duration]。
+// 纯函数，供单测覆盖。widthPx/duration 非法（≤0）时回退到起点，避免除零。
+internal fun seekTargetMillis(startMillis: Long, dxPx: Float, widthPx: Int, durationMillis: Long): Long {
+    if (widthPx <= 0 || durationMillis <= 0L) {
+        return startMillis.coerceIn(0L, durationMillis.coerceAtLeast(0L))
+    }
+    val deltaMillis = (dxPx / widthPx) * durationMillis
+    return (startMillis + deltaMillis).toLong().coerceIn(0L, durationMillis)
+}
+
+// 竖向拖动 → 归一化增量：满屏高 = 整段量程的相对增量。屏幕 y 向下，向上滑（dy<0）增大，故取负号。
+// 结果夹到 [0,1]。纯函数，供单测覆盖。heightPx 非法（≤0）时回退到起点。
+internal fun verticalAdjustFraction(startFraction: Float, dyPx: Float, heightPx: Int): Float {
+    if (heightPx <= 0) return startFraction.coerceIn(0f, 1f)
+    return (startFraction - dyPx / heightPx).coerceIn(0f, 1f)
+}
+
+// seek HUD 的带符号增量文案："+00:30" / "-01:05" / "00:00"。纯函数，供单测覆盖。
+internal fun formatSignedClock(deltaMillis: Long): String {
+    val absSeconds = abs(deltaMillis) / 1000
+    val hours = absSeconds / 3600
+    val minutes = (absSeconds % 3600) / 60
+    val seconds = absSeconds % 60
+    val body = if (hours > 0) {
+        "$hours:${minutes.twoDigits()}:${seconds.twoDigits()}"
+    } else {
+        "${minutes.twoDigits()}:${seconds.twoDigits()}"
+    }
+    val sign = when {
+        deltaMillis > 0 -> "+"
+        deltaMillis < 0 -> "-"
+        else -> ""
+    }
+    return "$sign$body"
+}
+
+// 移动端手势 HUD 层：铺满 overlay，仅在拖动中按 activeGesture 渲染对应反馈。空布局节点无 pointer 修饰，
+// 不参与命中测试，不会截走底层手势事件。
+@Composable
+private fun BoxScope.PlayerGestureHudLayer(
+    activeGesture: PlayerGestureKind?,
+    seekPreview: PlayerSeekPreview?,
+    brightnessFraction: Float?,
+    volumeFraction: Float?,
+    strings: PlayerOverlayStrings,
+) {
+    // 竖向亮度/音量条：各自居中于「对侧」半屏。左半屏调亮度→亮度条落右半屏；右半屏调音量→音量条落左半屏。
+    if (activeGesture == PlayerGestureKind.Brightness || activeGesture == PlayerGestureKind.Volume) {
+        Row(modifier = Modifier.fillMaxSize()) {
+            Box(
+                modifier = Modifier.weight(1f).fillMaxHeight(),
+                contentAlignment = Alignment.Center,
+            ) {
+                if (activeGesture == PlayerGestureKind.Volume && volumeFraction != null) {
+                    GestureValueBar(
+                        icon = Icons.AutoMirrored.Filled.VolumeUp,
+                        label = strings.volume,
+                        fraction = volumeFraction,
+                    )
+                }
+            }
+            Box(
+                modifier = Modifier.weight(1f).fillMaxHeight(),
+                contentAlignment = Alignment.Center,
+            ) {
+                if (activeGesture == PlayerGestureKind.Brightness && brightnessFraction != null) {
+                    GestureValueBar(
+                        icon = Icons.Filled.BrightnessHigh,
+                        label = strings.brightness,
+                        fraction = brightnessFraction,
+                    )
+                }
+            }
+        }
+    }
+
+    // 水平 seek 预览：视口正中显示「目标 / 总时长」与带符号增量。
+    if (activeGesture == PlayerGestureKind.Seek && seekPreview != null) {
+        SeekPreviewHud(
+            preview = seekPreview,
+            modifier = Modifier.align(Alignment.Center),
+        )
+    }
+}
+
+// 图标 + 竖向轨（底部填充表示当前量）+ 百分比。纯样式无胶囊底（见 ADR-0037 Q12）。白色前景叠在视频上。
+@Composable
+private fun GestureValueBar(
+    icon: ImageVector,
+    label: String,
+    fraction: Float,
+) {
+    val clamped = fraction.coerceIn(0f, 1f)
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(spacingS),
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = label,
+            tint = Color.White,
+            modifier = Modifier.size(28.dp),
+        )
+        Box(
+            modifier = Modifier
+                .width(6.dp)
+                .height(160.dp)
+                .clip(RoundedCornerShape(cornerRadiusS))
+                .background(Color.White.copy(alpha = 0.24f)),
+        ) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .fillMaxHeight(clamped)
+                    .clip(RoundedCornerShape(cornerRadiusS))
+                    .background(Color.White),
+            )
+        }
+        Text(
+            text = "${(clamped * 100).roundToInt()}%",
+            style = MaterialTheme.typography.labelLarge,
+            color = Color.White,
+        )
+    }
+}
+
+@Composable
+private fun SeekPreviewHud(
+    preview: PlayerSeekPreview,
+    modifier: Modifier = Modifier,
+) {
+    Column(
+        modifier = modifier,
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(spacingXS),
+    ) {
+        Text(
+            text = "${preview.targetMillis.milliseconds.formatClock()} / ${preview.durationMillis.milliseconds.formatClock()}",
+            style = MaterialTheme.typography.titleLarge,
+            color = Color.White,
+        )
+        Text(
+            text = formatSignedClock(preview.deltaMillis),
+            style = MaterialTheme.typography.titleMedium,
+            color = Color.White,
+        )
     }
 }
 
@@ -1775,6 +2149,9 @@ internal data class PlayerOverlayStrings(
     val nextEpisode: String,
     val episodeList: String,
     val watchedBadge: String,
+    // 移动端手势 HUD：亮度/音量条的图标语义标签（无障碍 contentDescription）。
+    val brightness: String,
+    val volume: String,
     // 季分隔标题在无季名时的退化格式化：传入季号得到「第 N 季」/「Season N」。
     val seasonFallback: (Int) -> String,
 )
@@ -1798,6 +2175,8 @@ private fun playerOverlayStrings(): PlayerOverlayStrings = PlayerOverlayStrings(
     nextEpisode = localizedAppText(simplifiedChinese = "下一集", english = "Next episode"),
     episodeList = localizedAppText(simplifiedChinese = "选集", english = "Episodes"),
     watchedBadge = localizedAppText(simplifiedChinese = "已看", english = "Watched"),
+    brightness = localizedAppText(simplifiedChinese = "亮度", english = "Brightness"),
+    volume = localizedAppText(simplifiedChinese = "音量", english = "Volume"),
     seasonFallback = { number ->
         localizedAppText(simplifiedChinese = "第 $number 季", english = "Season $number")
     },

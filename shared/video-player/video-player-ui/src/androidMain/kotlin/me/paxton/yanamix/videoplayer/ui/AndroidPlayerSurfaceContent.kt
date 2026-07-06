@@ -67,6 +67,11 @@ internal actual fun PlatformPlayerSurfaceContent(
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.surface),
     ) {
+        // 移动端手势的平台副作用：窗口亮度 / 系统音量（各返回「归一化值 + 提交回调」，见 ADR-0037）。
+        // 能力缺席时值为 null，commonMain 据此不启用对应竖向手势。
+        val (brightnessFraction, onBrightnessChange) = rememberWindowBrightnessController()
+        val (volumeFraction, onVolumeChange) = rememberSystemVolumeController()
+
         // SurfaceView 作为视频渲染目标
         PlayerSurfaceHost(
             player = player,
@@ -105,6 +110,10 @@ internal actual fun PlatformPlayerSurfaceContent(
             episodeContext = episodeContext,
             onPlayEpisode = onPlayEpisode,
             danmakuPanelContent = danmakuPanelContent,
+            brightnessFraction = brightnessFraction,
+            onBrightnessChange = onBrightnessChange,
+            volumeFraction = volumeFraction,
+            onVolumeChange = onVolumeChange,
             modifier = Modifier.fillMaxSize(),
         )
     }

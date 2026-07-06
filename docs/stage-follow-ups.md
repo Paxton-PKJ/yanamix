@@ -32,6 +32,7 @@
 - [ ] 在 Stage 6 补充：Android 真机验证全屏沉浸式与方向锁（ADR-0027 v2）。移动端验证进入全屏后系统栏隐藏 + 锁横屏、退出后系统栏恢复 + 方向恢复 `UNSPECIFIED`；TV 验证进入播放器即自动全屏、沉浸式隐藏系统栏、不锁横屏，返回键直接退播放器。原因：`applyFullscreen` 已编译通过，沉浸式 / 方向 / 返回键时序需真机复测。
 
 - [ ] 在 Stage 6 补充：修复 `DanmakuHostStateTest.rolling_danmaku_entersOnDifferentTracks` 的确定性。原因：该测试假设两条同 `playTimeMs` 的滚动弹幕必分到不同轨道，但错峰偏移（±1000ms）可能使二者有效入场时间相差超过前一条的轨道占用时长（blockingDurationMs≈600ms），第二条便复用同一轨道，断言 `tracks.size==2` 概率性失败。该测试自 commit 43080b8（`setHostSize` 增加 `density` 参数）起未随之更新、一直无法编译，本次「已装载 N 条弹幕」提示横幅任务补齐了 `density=1f` 调用参数后暴露；提示横幅功能本身不涉及轨道分配。需重写该用例：改用错峰后必然分轨的输入（如显式拉开 playTime 或断言"不重叠"而非"轨道数=2"）。
+- [ ] 在 Stage 6 补充：Android 真机验证移动端播放器 overlay 触摸手势（ADR-0037 / fix-report `stage-6-mobile-player-touch-gestures.md`）。验证：水平拖动满屏宽 ≈ 整片时长、向右快进/向左快退、抬指跳到目标且中央 seek 预览 HUD 显示「目标/总时长 + 带符号增量」，总时长未知时不响应；左半屏竖滑向上增亮/向下变暗且**右**半屏显亮度条、退出播放器后亮度恢复跟随系统（会话内不持久化）；右半屏竖滑向上/向下调音量且**左**半屏显音量条、系统音量 HUD 不弹出（`setStreamVolume flag=0`）；主轴锁向手感（斜向起手 `|dx|≈|dy|` 归类、越 touchSlop 前轻触仍作点按唤醒、先水平后竖直抖动不误切轴）；展开选集/弹幕面板时手势整层让位、面板滚动正常；硬件音量键与音量手势并存无冲突。原因：三个纯映射函数（`seekTargetMillis` / `verticalAdjustFraction` / `formatSignedClock`）已单测覆盖、androidMain 与 commonMain 均编译通过，但手势手感、主轴锁向阈值、窗口亮度/系统音量真实副作用与会话恢复需真机确认；必要时据手感微调 slop 主轴判定阈值。
 
 ## Stage 7
 
