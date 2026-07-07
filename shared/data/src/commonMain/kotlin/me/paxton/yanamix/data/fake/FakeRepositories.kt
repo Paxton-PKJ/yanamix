@@ -1,6 +1,12 @@
 package me.paxton.yanamix.data.fake
 
 import kotlin.time.Duration.Companion.minutes
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.merge
 import me.paxton.yanamix.domain.error.DomainError
 import me.paxton.yanamix.domain.error.DomainResult
 import me.paxton.yanamix.domain.icon.IconPack
@@ -706,14 +712,22 @@ class FakePlaybackHistoryRepository(
 
 class FakeTrackSelectionRepository : TrackSelectionRepository {
     private val storage = mutableMapOf<MediaRef, UserTrackSelection>()
+    private val writes = MutableSharedFlow<MediaRef>(extraBufferCapacity = 64)
 
     override suspend fun get(ref: MediaRef): DomainResult<UserTrackSelection?> =
         DomainResult.Success(storage[ref])
 
     override suspend fun set(ref: MediaRef, selection: UserTrackSelection): DomainResult<Unit> {
         storage[ref] = selection
+        writes.tryEmit(ref)
         return DomainResult.Success(Unit)
     }
+
+    override fun observe(ref: MediaRef): Flow<UserTrackSelection?> =
+        merge(
+            flow { emit(storage[ref]) },
+            writes.filter { it == ref }.map { storage[ref] },
+        )
 }
 
 class FakeLibraryCategoryPreferenceRepository : LibraryCategoryPreferenceRepository {

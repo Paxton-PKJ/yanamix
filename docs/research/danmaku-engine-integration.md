@@ -1,283 +1,328 @@
-# 弹幕引擎接入调研（参考 open-ani/animeko danmaku 包）
+# 弹幕系统接入调研（独立调研版，参考 mediamp / animeko 弹幕引擎）
 
-> 类型：调研结果文档（非 Stage Plan、非 ADR）。本文用于在动工前对齐方案，后续若落地需按 AGENTS.md 规则补 ADR / Stage Plan。
+> 类型：调研结果文档（非 Stage Plan、非 ADR）。本文用于在动工前对齐方案，落地时按 AGENTS.md 补 ADR / Stage Plan。
 >
 > 目标平台：Android（手机 / 平板 / TV）、Windows、Linux（预支持）、Apple（预支持）。
 >
-> 项目性质：**商业闭源**。这一点直接决定了「能不能照搬 animeko 代码」，见 §4.6 许可证约束。
+> 项目性质：**LGPL 商业化目标**。这一点直接决定「能参考什么、能链接什么、什么必须独立重写」，见 §1.3 与 §4。
+>
+> 本版为**重新独立调研**，不沿用旧版结论。已用 GitHub API / raw 源码**实测核验** mediamp 与 animeko 两个参考工程的模块结构、许可证、弹幕引擎真实类型签名、弹弹play v2 接口形态；带 `路径:行号` 的本仓结论均逐文件读取核验。
 
 ---
 
 ## 1. 结论速览（TL;DR）
 
-1. **可行**。Yanamix 已有的 `MediaPlayer` 事件流、`feature/player` 元数据、`SettingsStore` 持久化、Koin DI、聚合 datasource 模式，都能干净地承载一个「多源在线弹幕」子系统，无需推翻现有播放架构。
-2. **架构对齐度高**。「多弹幕服务器 / 自动匹配 / 设置增删与开关 / 播放内开关」这组需求，可直接复刻 Yanamix 现有的两套成熟模式：`datasource-api + 多 datasource 实现 + DatasourceCapabilities`（多源 + 能力声明）与 `RealTrackSelectionRepository`（按 JSON 存进 `SettingsStore` 的列表型偏好）。
-3. **两个硬约束必须先定调，否则后面会返工**：
-   - **（许可证）animeko 是 GPLv3，不能把其 danmaku 代码复制进闭源工程**。只能参考架构思路 + 直接调用弹幕服务器公开 API（如弹弹play），渲染层必须**独立重写（clean-room）**。见 §4.6。
-   - **（渲染飞地）Windows 桌面用 libmpv `--wid` 把视频渲染进一个重量级 AWT 子窗口**（见 ADR-0018、`DesktopPlayerSurfaceHost`）。Compose 弹幕叠加层若直接盖在它上面会被原生窗口**遮挡（airspace 问题）**，这和 animeko 的纯 Compose 表面前提不同。Android 没有此问题。Windows 需走「弹幕转 ASS 交给 mpv 原生渲染」或「独立透明叠加窗」方案。见 §5.2 与 §6.4。
-4. **时间同步要点**：弹幕时钟不能直接用 `PlayerEvent.PositionChanged` 逐帧驱动（该事件频率低，约秒级，面向进度上报）。应以该事件做**锚点**，在两次事件之间用本地帧时钟插值推进，并在 `SeekCompleted` / 暂停 / `StateChanged` 时重新对齐 / 重排。见 §6.3。
-5. **匹配难点**：Yanamix 播放的是 Emby 流，**没有本地文件**，无法用弹弹play 最稳的「文件 hash 匹配」。需以「标题 + 季 + 集号 + 时长」做检索匹配，并提供**手动搜索选集**兜底 UI。见 §6.5。
+1. **可行，且与现有架构对齐度高**。Yanamix 已有的 `MediaPlayer` 事件流（`PlayerEvent`）、`feature/player` 元数据链路、`SettingsStore` + `RealTrackSelectionRepository` 列表型持久化、`MediaDatasource` 多源 + `DatasourceCapabilities` 能力声明、Koin 分层 module，全都能干净承载一个「多源在线弹幕」子系统，无需推翻播放架构。
+
+2. **参考标的纠正（关键）**：用户指定的可参考实现是 **mediamp 的弹幕引擎**。**实测核验结论：mediamp 仓库本身不含弹幕模块**（其模块只有 `mediamp-api / -ui / -compose / -mpv / -exoplayer / -vlc / -ffmpeg ...`，无 `danmaku`），许可证为 **Apache-2.0**。真正的弹幕引擎在**同组织的 animeko 工程**里（`danmaku/api`、`danmaku/ui`、`danmaku/ui-config`、`danmaku/dandanplay`），而 **animeko 是 AGPL-3.0**。两者必须分开对待，见 §1.3 / §4。
+
+3. **三个硬约束必须先定调，否则返工**：
+   - **（许可证，最关键）** 弹幕引擎源码在 **AGPL-3.0** 的 animeko 里。**AGPL 比 GPL 更严（含网络分发传染条款）**，把它的 danmaku 源码（渲染算法、provider、会话）复制/改编进 **LGPL 商业工程会造成许可证冲突**。可以**参考架构思想 + 直接调用弹幕服务器公开 HTTP API**，但渲染层 / 会话时序 / provider 客户端必须**独立重写（clean-room）**。mediamp（Apache-2.0）可安全参考/链接，但它不提供弹幕能力。见 §4。
+   - **（渲染飞地 — 已解决）** Windows 桌面用 libmpv `--wid` 把视频渲染进重量级 AWT 子窗口（ADR-0018、`DesktopPlayerSurfaceHost`），但项目已建成 `DesktopPlayerOverlayWindow`（独立透明 Win32 owned HWND + Skia/D3D11 硬件加速），播放控制层已在其上正常运行。弹幕 Compose 层放入同一 overlay 即可，**airspace 问题已解决**。Android 同样无此问题。全平台统一 Compose 渲染可行。见 §6.4。
+   - **（时间同步）** 弹幕时钟不能逐帧用 `PlayerEvent.PositionChanged` 驱动（该事件面向进度上报、约秒级）。须以它做**锚点**，两锚点间用本地帧时钟插值推进，并在 `SeekCompleted` / 暂停 / `StateChanged(Loading)` / 倍速变化时重排纠偏。见 §6.3。
+
+4. **本仓现状**：全仓搜索 `danmaku|弹幕|barrage|bullet` —— **零命中**，绿地新建。
+
+---
+
+## 1.1 用户需求拆解 → 能力点
+
+| # | 需求原文 | 能力点 |
+|---|---|---|
+| R1 | 在播放器中加入弹幕系统 | 播放页叠加弹幕渲染层，受播放时间/暂停/seek/倍速驱动 |
+| R2 | 在线搜索弹幕 | 对当前媒体向多个弹幕源检索匹配（自动 + 手动选集兜底） |
+| R3 | 添加弹幕 API（源） | 设置内增删/启停弹幕源，持久化；可填自建/第三方源 |
+| R4 | 弹幕关键词屏蔽 | 关键词 / 正则黑名单过滤，渲染前剔除 |
+| R5 | 识别各弹幕源的标签文本代码，渲染表情 | 各 provider 的标签语法（如 `[emoji]`/转义/BBCode 类）→ 统一富文本/表情模型 → 渲染 |
+| R6 | 弹幕渲染区域设置 | 显示区域占比、行数/轨道、顶/底/滚动开关、透明度、字号、速度 |
+| R7 | 弹幕时间轴调整 | 全局时间偏移（提前/延后秒数），叠加源自带 `shift` 偏移 |
+| R8 | 其他常见弹幕功能 | 总开关、不透明度、防挡字幕、合并去重、限流密度、彩色弹幕开关、（可选）发送弹幕 |
+
+---
+
+## 1.3 两个参考工程定性（实测核验）
+
+| 工程 | 是否含弹幕引擎 | 许可证 | 对本项目（LGPL 商业）可用度 |
+|---|---|---|---|
+| **mediamp**（open-ani/mediamp） | **否**（仅播放器：`mediamp-api/-ui/-compose/-mpv/-exoplayer/-vlc/-ffmpeg/...`） | **Apache-2.0** | 可安全参考甚至链接，但**它没有弹幕能力**，对本需求帮助有限 |
+| **animeko**（open-ani/animeko） | **是**（`danmaku/api`、`danmaku/ui`、`danmaku/ui-config`、`danmaku/dandanplay`） | **AGPL-3.0** | **只能参考架构思想，不能复制源码**；按 clean-room 独立重写 |
+
+> 实测命令见 §9。结论：用户要参考的「mediamp 弹幕引擎」实际是 **animeko 的弹幕模块**（mediamp 是 animeko 抽出的播放器内核，不含弹幕）。下文 §4 的类型签名取自 **animeko 真实源码**，仅作**架构对照**，落地必须独立实现。
 
 ---
 
 ## 2. 调研范围与方法
 
-**范围**：弹幕**引擎接入**的架构调研——模块边界、数据流、渲染叠加、时间同步、多源搜索/匹配/聚合、设置与持久化、DI 接线。不含具体 UI 视觉稿、不含逐行实现。
+**范围**：弹幕系统**接入架构** —— 模块边界、数据流、渲染叠加（分平台）、时间同步、多源在线搜索/匹配/聚合、标签文本与表情渲染、关键词屏蔽、渲染区域/时间轴设置、持久化、DI 接线、落地顺序、风险。不含 UI 视觉稿、不含逐行实现。
 
-**方法与工具可用性说明（重要，符合 AGENTS.md「显式暴露问题」原则）**：
-
-- Yanamix 现状部分：**逐文件读取源码核验**，下文带 `路径:行号` 的结论均可复查。
-- animeko 内部细节部分：调研当时 **WebSearch / WebFetch / `gh` / 子 agent 均因模型分类器临时不可用而被拦截**，无法实时拉取 animeko 仓库与弹弹play 官方文档。因此 §4 中 animeko 模块名、类名、API 路径标注为 **「待核验（unverified）」**，来自既有背景知识，落地前必须按 §9 的命令对照实际仓库与官方文档核对，不得直接当成事实写进代码或 ADR。
-
----
-
-## 3. 需求拆解
-
-用户原始需求 → 拆成可落地的能力点：
-
-| # | 需求原文 | 拆解能力点 |
-|---|---|---|
-| R1 | 在播放器中接入弹幕系统 | 播放页叠加一层弹幕渲染，受播放时间/暂停/seek 驱动 |
-| R2 | 通过多弹幕服务器在线搜索正在播放媒体的弹幕 | 多 `DanmakuProvider`，对当前媒体并发检索 |
-| R3 | 在所选的弹幕服务器中自动匹配 | 按 标题/季集/时长 自动匹配 episodeId 并拉取弹幕；失败可手动选 |
-| R4a | 在设置中填写添加弹幕源、开启/关闭 | 设置页弹幕源列表（增/删/启停），持久化 |
-| R4b | 播放时也能添加/开启/关闭 | 播放内弹幕控制面板（启停、临时加源、显示开关） |
+**方法**：
+- Yanamix 现状：**逐文件读取源码核验**（带 `路径:行号`）。
+- 参考工程（mediamp / animeko）：本轮**已用 GitHub API + raw 源码实测**（许可证、模块树、弹幕真实类型签名、弹弹play 接口）。下文标 `(animeko 实测)` 的为真实核验、仅作架构参考。
+- 弹弹play 协议细节：已从 animeko 的 `DandanplayClient` 实测出**接口路径与签名机制**；具体配额/字段以**弹弹play 官方文档为准**（§9 列出待二次核验项）。
 
 ---
 
-## 4. animeko danmaku 包架构参考（⚠ 待核验）
+## 3. animeko 弹幕引擎架构参考（✅ 实测，仅供架构对照，禁止复制源码）
 
-> 本节为架构参考，类名/路径以实际仓库为准（§9 提供核验命令）。这里关注**值得借鉴的结构思想**，而非可复制的代码。
+> 以下类型签名来自 animeko `main` 分支真实源码，用于说明**值得借鉴的结构与时序思想**。**因 AGPL，不得复制/改编其实现进本工程。**
 
-### 4.1 模块划分（思想）
+### 3.1 模块三分（与 Yanamix `video-player-api/-ui/-backend` 同构）
 
-animeko 把弹幕拆成「抽象 / 渲染 / 数据源」三类，和 Yanamix 拆 `video-player-api / video-player-ui / video-player-backend-*` 的思路同构：
+- `danmaku/api`：领域模型 + 会话 + provider 抽象。无渲染、无具体 HTTP。
+- `danmaku/ui-config`：`DanmakuConfig` / `DanmakuStyle`（渲染配置，独立成模块便于 api 与 ui 共享）。
+- `danmaku/ui`：纯 Compose 渲染引擎（`DanmakuHost` + `DanmakuHostState` + 轨道）。只吃状态对象。
+- `danmaku/dandanplay`：弹弹play 的 provider 实现（Ktor + 签名）。协议 DTO 收敛在此。
 
-- **danmaku-api（抽象层）**：弹幕领域模型（`Danmaku`、位置枚举、`DanmakuConfig`）、会话/时序抽象（`DanmakuSession`）、数据源抽象（`DanmakuProvider` / `DanmakuFetcher` / `DanmakuMatcher`）。无渲染、无具体 HTTP。
-- **danmaku-ui（渲染层）**：纯 Compose 的 `DanmakuHost` + `DanmakuHostState`，负责轨道（lane）分配、碰撞规避、滚动动画、样式（字号/透明度/速度/显示区域）。只吃「状态对象」，不关心数据从哪来。
-- **danmaku 数据源实现**：弹弹play（dandanplay）为主，另有自建聚合服务器/其他来源。每个实现 `DanmakuProvider`，类似 Yanamix 的 `datasource/emby` 实现 `MediaDatasource`。
+### 3.2 领域模型（animeko 实测）
 
-### 4.2 数据模型（思想）
+```kotlin
+// danmaku/api/.../DanmakuInfo.kt
+data class DanmakuInfo(
+    val id: String, val serviceId: DanmakuServiceId, val senderId: String,
+    val content: DanmakuContent,
+) { val playTimeMillis; val color; val text; val location } // 委托到 content
+data class DanmakuContent(
+    val playTimeMillis: Long, val color: Int /*RGB*/, val text: String, val location: DanmakuLocation,
+)
+enum class DanmakuLocation { TOP, BOTTOM, NORMAL }   // 顶部固定 / 底部固定 / 从右向左滚动
+value class DanmakuServiceId(val value: String) {     // 多源：Dandanplay / Bilibili / AcFun / Baha / ...
+    companion object { val Dandanplay = DanmakuServiceId("Dandanplay"); /* ... */ }
+}
+```
 
-- `Danmaku`：`id`、来源、`playTimeMillis`（出现时间）、发送者、`location`、`text`、`color`。
-- 位置 `DanmakuLocation`：`NORMAL`（从右向左滚动）/ `TOP`（顶部固定）/ `BOTTOM`（底部固定）。
-- 展示包装：在 `Danmaku` 之上加「是否本人、是否屏蔽」等表现态。
+### 3.3 会话 / 时序（animeko 实测，对 Yanamix 关键）
 
-### 4.3 时间轴 / 会话（思想，对 Yanamix 关键）
+```kotlin
+// danmaku/api/.../DanmakuSession.kt
+interface DanmakuSession {
+    val events: Flow<DanmakuEvent>   // 吐「此刻该出现哪些弹幕」/「seek 后重排 Repopulate」
+    fun requestRepopulate()
+}
+```
+- 渲染态 `DanmakuHostState`（`danmaku/ui`）核心是**帧时间插值**：`interpolateFrameLoop()` / `tick()` / `repopulate(list, currentPlayMillis)` / `setPaused(pause)`。即「外部低频喂当前播放毫秒，内部用帧时钟（`frameTimeNanos`）平滑推进」。**这正是 Yanamix 必须复刻的策略**（§6.3）。
 
-- `DanmakuSession` 吃一个「当前播放进度」的 `Flow`，吐出「此刻该出现哪些弹幕」的事件（新增 / seek 后重排 repopulate）。
-- 核心是**时间驱动**：用一份按时间排序的弹幕列表 + 当前时间游标，配合本地时钟在事件之间插值，保证滚动平滑，同时在 seek/暂停时纠偏。Yanamix 必须复刻这套「低频锚点 + 本地插值」策略（§6.3）。
+### 3.4 渲染引擎（animeko 实测）
 
-### 4.4 渲染引擎（思想）
+- 轨道分两类：`FloatingDanmakuTrack`（滚动，含 `canPlace/tryPlace/willClash/isNonOverlapping` 碰撞规避 + `speedMultiplier` + 随机速度扰动）、`FixedDanmakuTrack`（顶/底固定，栈叠）。
+- `DanmakuConfig`（`danmaku/ui-config` 实测）字段，**几乎 1:1 对应用户 R6/R7/R8**：
+  `style(DanmakuStyle: fontSize/fontWeight/alpha/strokeColor/strokeWidth/shadow)`、`speed`、`safeSeparation`、`displayArea`(显示区域占屏比)、`enableColor`、`enableTop`、`enableFloating`、`enableBottom`、`isDebug`。
+- **关键前提**：animeko 的视频表面是 Compose 可叠加的；**Yanamix Windows 端不满足**（§5.2）。
 
-- 纯 Compose / Canvas 绘制。把可视区域分成若干轨道，新弹幕进来时挑一条空闲轨道，从右边缘动画到左边缘；顶部/底部弹幕则按栈叠放。文本先测量宽度再决定速度与占用时长，避免重叠。
-- **关键前提：视频表面是 Compose 可叠加的**。animeko 桌面端播放器表面可被 Compose 叠层覆盖，所以纯 Compose overlay 成立。**Yanamix Windows 端不满足此前提**（§5.2）。
+### 3.5 多源 provider + 匹配（animeko 实测）
 
-### 4.5 弹弹play 匹配流程（思想，⚠ API 细节待核验）
+```kotlin
+// danmaku/api/.../provider/DanmakuProvider.kt
+sealed interface DanmakuProvider {
+    val providerId: DanmakuProviderId; val mainServiceId: DanmakuServiceId
+    suspend fun fetchAutomatic(request: DanmakuFetchRequest): ...
+}
+class DanmakuFetchRequest(
+    val subjectId, val subjectPrimaryName, val subjectNames: List<String>, val subjectPublishDate,
+    val episodeId, val episodeSort, val episodeEp, val episodeName,
+    val filename: String?, val fileHash: String?, val fileSize: Long?, val videoDuration: Duration,
+)
+// danmaku/api/.../provider/DanmakuMatcher.kt
+fun interface DanmakuMatcher { fun match(list: List<DanmakuEpisodeWithSubject>): DanmakuEpisodeWithSubject? }
+object DanmakuMatchers {
+    fun first(); fun mostRelevant(targetSubjectName, targetEpisodeName) // 内部用 Levenshtein 编辑距离打分
+}
+```
+- 匹配走「番名/季集/时长/（可选）文件 hash」。**Yanamix 播 Emby 流、无本地文件**，`fileHash/fileSize` 基本拿不到 → 以「标题 + 季集 + 时长」为主，hash 作为 provider 可选能力。
 
-典型两条路径：
+### 3.6 弹弹play v2 接口（animeko `DandanplayClient` 实测）
 
-1. **文件特征匹配**：文件名 + 文件大小 + 前 16MB 的 hash + 时长 → `match` 接口 → 直接拿到 `episodeId`。**Yanamix 拿不到本地文件，这条基本不可用。**
-2. **名称检索匹配**：按番名搜索 → 选中作品 → 取分集 → 得到 `episodeId`。
-3. 拿到 `episodeId` 后 → `comment/{episodeId}` 拉评论。返回里每条形如 `p="时间,模式,颜色,uid"` + `m=文本`，模式区分 滚动/顶部/底部。
-
-> 弹弹play v2 API 一般需要注册 **AppId + AppSecret**，并对请求做 **签名（X-AppId / X-Signature / X-Timestamp 之类）**。这是真实接入约束，需在 provider 实现内处理，凭证不可硬编码进客户端明文（见 §7 风险）。具体 header/签名算法以官方文档为准。
-
-### 4.6 ⚠ 许可证约束（必须最先决策）
-
-- **animeko 采用 GPLv3**。把其 danmaku 任意源码（含渲染算法实现、provider 实现）复制/改编进 **Yanamix 这一商业闭源工程，会违反 GPL 传染条款**。
-- **可以做的**：阅读其架构、借鉴模块边界与时序思想；直接对接**弹幕服务器的公开 HTTP API**（API 本身不是 GPL 代码）。
-- **必须做的**：弹幕**渲染层、会话/时序、provider 客户端一律独立重写（clean-room）**，不抄 GPL 源码。
-- 建议：动工前出一条 ADR 固化「参考但不复制，渲染独立实现」的边界，避免后续 PR 夹带 GPL 片段。
+- 鉴权：HTTP header `X-AppId` / `X-Timestamp` / `X-Signature`，签名 = `Base64(SHA256(appId + timestamp + path + appSecret))`。**AppId/AppSecret 是接入约束，不可明文硬编码进客户端**（§7）。
+- 端点：`GET /api/v2/search/anime`、`GET /api/v2/search/episodes`、`POST /api/v2/match`（文件特征匹配，可带 fileHash）、`GET /api/v2/comment/{episodeId}?chConvert=0&withRelated=true`（拉弹幕）、`GET /api/v2/bangumi/...`（取分集）。
+- 评论格式（`MatchVideo.kt` 实测）：每条 `{ cid, p, m }`，`m`=文本；`p="time,mode,color,userId"`：`time`=秒(double)、`mode`(**1=滚动 / 4=底部 / 5=顶部**)、`color`=RGB int。分集还带 `shift: Double`（**弹幕时间偏移秒数**，直接服务 R7 时间轴）。
 
 ---
 
-## 5. Yanamix 现状映射（✅ 已核验源码）
+## 4. 许可证边界（LGPL 商业目标，必须最先决策）
 
-### 5.1 播放器 API：时间与事件如何暴露
+- **animeko = AGPL-3.0**：最强 copyleft，含**网络服务分发传染**。把其 danmaku 任意源码（渲染算法、provider、会话）复制/改编进 **LGPL 商业 Yanamix 会冲突**。
+- **mediamp = Apache-2.0**：宽松，可安全参考/链接 —— 但**不含弹幕**，对本需求无直接复用价值。
+- **可以做**：阅读 animeko 架构、借鉴模块边界与「低频锚点 + 帧插值」时序思想；直接对接**弹幕服务器公开 HTTP API**（API 本身非 GPL 代码）。
+- **必须做**：弹幕**渲染层 / 会话时序 / provider 客户端一律独立 clean-room 重写**，不抄 AGPL 源码（含算法逐行翻译）。
+- **建议**：动工前出一条 ADR 固化「参考 animeko 架构但不复制 AGPL 源码、渲染独立实现、弹弹play 仅调公开 API」的边界，PR review 增加「禁止夹带 animeko 片段」检查项。
 
-- `MediaPlayer`（`shared/video-player/video-player-api/.../MediaPlayer.kt:6`）：`state: StateFlow<PlayerState>`、`events: Flow<PlayerEvent>`、`capabilities`。
-- **当前播放位置不在 `state` 里**（`PlayerState` 只是 `Idle/Playing/Paused/...` 枚举，`PlayerState.kt:5`）。**位置走事件流** `PlayerEvent.PositionChanged(position)`（`PlayerEvent.kt:9`），另有 `SeekCompleted`、`PauseCheckpoint`、`StateChanged`（`PlayerEvent.kt`）。
-- 结论：**弹幕时钟的输入 = 订阅 `player.events` 的 `PositionChanged`**，并结合 `StateChanged`(Playing/Paused) 与 `SeekCompleted` 做启停/重排。`video-player-ui` 已经在这么订阅（`PlayerUiPlaceholder.kt:82-110`）。
+---
 
-### 5.2 渲染表面：⚠ 平台差异是最大技术风险
+## 5. Yanamix 现状映射（✅ 逐文件核验）
 
-- 叠加层的物理位置：`PlayerUiPlaceholder.kt:192-209` 的 `Box` 内，`PlayerSurfaceHost` 之上、控制条之下——这是弹幕 overlay 的天然插入点。
-- **但表面是平台原生的**：
-  - **Android**：`SurfaceView`（`AndroidPlayerSurfaceHost.kt:47`）。同一窗口内、在 `AndroidView` 之后绘制的 Compose 内容会盖在其上 → **Compose 弹幕 overlay 可行**（注意别把 SurfaceView 设成 ZOrderOnTop）。
-  - **Windows 桌面**：libmpv `--wid` 渲染进一个重量级 `java.awt.Canvas`，包在 `SwingPanel` 里（`DesktopPlayerSurfaceHost.kt:36-58、124-128`；渲染路径见 ADR-0018、Stage 6.1 spike report）。**重量级 AWT 组件永远盖在 Compose（Skia 轻量层）之上 → Compose 弹幕 overlay 会被视频窗口遮挡，看不见（经典 AWT/Swing airspace 问题）。**
-- 结论：**不存在一套 Compose overlay 通吃所有平台**。Android 用 Compose overlay；Windows 必须另寻路（§6.4）。这是 Yanamix 与 animeko 的根本差异（animeko 桌面表面可被 Compose 叠加）。
+### 5.1 播放器时间与事件（弹幕时钟输入）
 
-### 5.3 feature/player：匹配所需元数据
+- `MediaPlayer`（`shared/video-player/video-player-api/.../MediaPlayer.kt:6`）：`state: StateFlow<PlayerState>`、`events: Flow<PlayerEvent>`、`capabilities`。位置**不在 state**，走事件流。
+- `PlayerEvent`（`PlayerEvent.kt`）可用信号：`PositionChanged(PlayerPosition)`、`SeekCompleted(PlayerPosition)`、`PauseCheckpoint`、`StateChanged(from,to)`、`BufferingChanged`、`FirstFrameRendered`、`PlaybackCompleted`。`PlayerPosition` 带 `position: Duration` + 可空 `duration`。
+- 倍速：`PlaybackSpeed(rate: Float)`（`PlayerState.kt:23`）+ `MediaPlayer.setPlaybackSpeed(...)`。**但目前没有「倍速变化」事件**——弹幕时钟要拿当前 rate，需在调用 `setPlaybackSpeed` 处同步通知弹幕引擎（或新增一个 speed StateFlow，属小改）。
+- `video-player-ui` 已有「单一收集器 + `rememberUpdatedState`」订阅范式（`PlayerUiPlaceholder.kt`，本会话刚重构），弹幕层应复用同一套、并在 `StateChanged(Loading)` 时随之复位（与切集逻辑一致）。
 
-- `PlayerRoute`（`shared/feature/player/.../PlayerRoute.kt:29`）入参只有 `mediaRef: MediaRef`、`resume`，外加 `playbackUseCase`、`playerFactory`、`trackSelectionRepository`。
-- 准备结果 `PreparedPlayback.media: PlayerMedia` 带 `title`、`duration`、`metadata: Map<String,String>`（`PlayerMedia.kt:5`）。
-- 更丰富的匹配元数据在 domain：`MediaDetail`（`MediaDetail.kt`）有 `title/type/runtime/productionYear/externalIds(TMDB/TVDB/IMDB)/seasons/episodes`；`EpisodeSummary`（`EpisodeSummary.kt`）有 `seasonNumber/episodeNumber/title/runtime`。
-- `RealPlaybackUseCase.prepare` 内部已会调用 `datasource.details(...)`（`RealPlaybackUseCase.kt:152`），说明详情数据在播放准备链路里本就可得。
-- 结论：自动匹配需要的 标题/季/集/时长/外部 id **都拿得到**，但当前没透传到弹幕逻辑。最干净的做法是新增一个 `DanmakuUseCase.resolve(mediaRef)`，内部取详情 + 扇出 provider（§6.5）。
+### 5.2 渲染表面（已解决，分平台统一 Compose）
 
-### 5.4 设置与持久化：现成可复刻的模式
+- 叠加层物理插入点：`PlayerUiPlaceholder.kt` 的 `Box` 内、`PlatformPlayerSurfaceContent` 之上、控制层之下/同层。
+- **Android**：`SurfaceView`，同窗口内其后绘制的 Compose 会盖在其上 → **Compose 弹幕层可行**（确认 SurfaceView 不 `setZOrderOnTop(true)`）。
+- **Windows 桌面**：libmpv `--wid` → 重量级 `java.awt.Canvas`（`DesktopPlayerSurfaceHost.kt`）。虽然 AWT Canvas 会遮挡同窗口 Compose 内容，但项目**已有独立透明置顶 overlay 窗口**（`DesktopPlayerOverlayWindow.kt`）完整解决了 airspace 问题：
+  - 独立 Win32 HWND，`transparent=true` + `undecorated=true`
+  - 通过 `SetWindowLongPtrA(GWL_HWNDPARENT, ...)` 建立 owned 关系，Z-order 永远在 mpv canvas 之上
+  - 渲染走 Skia/D3D11 硬件加速 + DWM per-pixel alpha 混合，无 GDI 性能损耗
+  - 位置同步通过 `onGloballyPositioned` + `SetWindowPos` 实时跟踪视频区域
+  - 全屏时 overlay 自动跟随 reparent 到全屏 canvas
+  - 播放控制层已在此 overlay 内正常运作
+- **结论：弹幕 Compose 层直接放入现有 overlay 窗口内容即可，桌面与 Android 统一使用 Compose 渲染**，无需 ASS 降级方案。
 
-- 设置页：`SettingsScreen.kt` / `SettingsStateHolder.kt` / `SettingsUiState.kt` / `SettingsRoute.kt`。新增一个「弹幕」分区就是在 `SettingsScreen` 加 Row + 一个 `SettingsUiState.Content` 字段 + StateHolder 读写。
-- 持久化抽象：`SettingsStore`（`shared/platform/api/.../storage/SettingsStore.kt:3`）只有 `readString/writeString/readBoolean/writeBoolean`。
-- **列表型偏好的标准写法已有范例**：`RealTrackSelectionRepository`（`shared/data/.../playback/RealTrackSelectionRepository.kt`）把「每媒体的轨道选择」用 `kotlinx.serialization` 序列化成 JSON 字符串塞进 `SettingsStore`。**弹幕源列表、弹幕全局配置照此办理**：一个 `DanmakuSettingsRepository`，key 如 `danmaku.sources` / `danmaku.config`，value 是 JSON。
-- 语言偏好的「key 常量 + 选项列表」模式见 `PlaybackLanguageSettings`（被 `SettingsStateHolder.kt:8` 引用），弹幕配置可仿建 `DanmakuSettings` 常量持有者。
+### 5.3 匹配所需元数据（都拿得到）
 
-### 5.5 DI 接线
+- `PreparedPlayback.media: PlayerMedia` 带 `title`、`duration`、`metadata`，本会话已新增 `episodeContext`（季集列表 + 当前集 SxxExx）。
+- 更全的匹配键在 domain：`MediaDetail`（`title/type/runtime/productionYear/externalIds(TMDB/TVDB/IMDB)/seasons/episodes/seriesId`）、`EpisodeSummary`（`seasonNumber/episodeNumber/title/runtime`）。
+- `RealPlaybackUseCase.prepare` 已会调 `datasource.details(...)`（本会话已为 logo/episodeContext 复用该详情抓取）。**自动匹配需要的标题/季/集/时长/外部 id 都可得**，只是未透传到弹幕逻辑 → 新增 `DanmakuUseCase.resolve(mediaRef)` 内部取详情 + 扇出 provider（§6.5）。
 
-- 分层 module：`dataFakeModule` / `dataRealServerModule`（`shared/data/.../DataModule.kt`）、`embyDatasourceModule`、`MpvPlayerBackendModule`、平台 module 等，由 app 入口在 `App.kt` 组合。
-- `PlayerRoute` 在 `App.kt:383` 被装配，依赖从 DI 取。
-- 结论：新增 `danmakuModule`（绑定 providers + `DanmakuUseCase` + `DanmakuSettingsRepository`），在 app 入口 `App.kt` 注入，`PlayerRoute` 多收一个 `danmakuUseCase` 参数即可。
+### 5.4 持久化（现成范式）
 
-### 5.6 是否已有弹幕痕迹
+- `SettingsStore`（`shared/platform/api/.../storage/SettingsStore.kt`）：`readString/writeString/readBoolean/writeBoolean`。
+- **列表型偏好标准写法已有范例**：`RealTrackSelectionRepository`（`shared/data/.../playback/RealTrackSelectionRepository.kt`）—— `kotlinx.serialization` 序列化成 JSON 塞 `SettingsStore`，并暴露 `observe(ref): Flow` 做跨屏同步 + `MutableSharedFlow` 写信号。**弹幕源列表、全局配置、关键词黑名单、每集源绑定照此办理**。
+- 凭证（弹弹play AppSecret 等）走 `TokenStore`/安全存储（ADR-0011），不与普通配置同存明文。
 
-- 全仓搜索 `danmaku|弹幕|bullet comment|barrage`：**无任何命中**。绿地新建。
+### 5.5 多源能力声明 + DI（现成范式）
+
+- `DatasourceCapabilities`（`datasource/api/.../DatasourceCapabilities.kt`）—— 多源差异用「能力字段」表达，UI 禁 `if(emby)`。弹幕 provider 仿此建 `DanmakuProviderCapabilities`（是否支持 hash 匹配 / 是否需凭证 / 是否支持发送 / 支持的标签语法集）。
+- DI 分层 module（`DataModule.kt` 的 `dataFakeModule`/`dataRealServerModule`、`embyDatasourceModule`、`MpvPlayerBackendModule`），由 `App.kt` 组合；`PlayerRoute` 依赖从 DI / 构造参数注入。新增 `danmakuModule` 同此装配。
+- ktor client 范式见 `EmbyHttpClient`（`ContentNegotiation(json)` + `Logging` + `expectSuccess=false` + `try/catch` 分类错误且 `CancellationException` 重新抛出）。弹幕 provider 的 HTTP 层照搬此骨架。
+- i18n：新增文案统一 `localizedAppText(simplifiedChinese=..., english=...)`（本会话播放器文案即此模式），不硬编码单一语言。
 
 ---
 
 ## 6. 集成设计建议
 
-### 6.1 模块划分提案（对齐现有聚合模块约定）
+### 6.1 模块划分（对齐聚合模块约定）
 
 新增 `shared/danmaku/` 聚合模块组（与 `shared/video-player`、`shared/playback` 同风格，见 `01-initial-project-structure.md` §聚合模块约定）：
 
 ```text
 shared/danmaku/
-├── danmaku-api/                # 抽象+模型：Danmaku/DanmakuLocation/DanmakuConfig/
-│                               # DanmakuProvider/DanmakuMatcher/DanmakuSession。禁止 HTTP/Compose/具体源依赖
-├── danmaku-ui/                 # 纯 Compose 渲染：DanmakuHost + DanmakuHostState。仅依赖 ui/foundation、ui/adaptive
-├── danmaku-source-dandanplay/  # 弹弹play 的 DanmakuProvider 实现（Ktor）。唯一允许写弹弹play 协议/DTO/签名
-└── danmaku-testing/            # fake provider、fixtures（可选，配合 TDD）
+├── danmaku-api/                # 模型+抽象：Danmaku/DanmakuLocation/DanmakuConfig/
+│                               # DanmakuProvider/DanmakuMatcher/DanmakuSession/能力声明。禁 HTTP/Compose/具体源
+├── danmaku-ui/                 # 纯 Compose 渲染：DanmakuHost + DanmakuHostState + 轨道。仅依赖 ui/foundation、ui/adaptive
+├── danmaku-source-dandanplay/  # 弹弹play provider（Ktor+签名）。唯一允许写弹弹play 协议/DTO
+└── danmaku-testing/            # fake provider、fixtures（配合 TDD）
 ```
 
-聚合编排（`DanmakuUseCase`：取详情 + 扇出多 provider + 合并）建议**放进 `shared/data`**，与 `PlaybackUseCase` 同位，理由是 `feature/player` 当前只允许依赖 `shared:data` + `video-player-api/ui`（见依赖图）。这样不动既有「feature 只走 data」的防火墙。代价是 `shared/data` 体积增长——可接受。
+- **编排** `DanmakuUseCase`（取详情 + 扇出多 provider + 合并 + 过滤）放进 **`shared/data`**（与 `PlaybackUseCase` 同位），不动「feature 只走 data」防火墙。代价：data 体积增长，可接受。
+- **渲染** `danmaku-ui` 作为 UI 模块**被 `feature/player` 依赖**（新增允许项，属**中变更需 ADR**）。
+- 多源标签语法差异：在 **provider 内**把各源标签代码归一成统一富文本/表情模型（§6.7），UI 不写 `if(dandanplay)`。
 
-> 备选：让 `feature/player` 直接依赖 `danmaku-api`/`danmaku-ui`。这会扩展依赖规则，属**中变更，需 ADR**。渲染层 `danmaku-ui` 作为 UI 模块被 feature 依赖问题不大；但数据/编排入口仍建议收敛到 `shared:data` 暴露的 facade。
-
-### 6.2 依赖方向（建议）
+### 6.2 依赖方向（建议，需 ADR 记录新增项）
 
 ```text
 shared:data
-  -> shared:danmaku:danmaku-api        # 用抽象做编排
+  -> shared:danmaku:danmaku-api            # 用抽象编排
   -> (DI 注入) shared:danmaku:danmaku-source-dandanplay
-
 shared:feature:player
-  -> shared:data                       # 取 DanmakuUseCase（已允许）
-  -> shared:danmaku:danmaku-ui         # 渲染 DanmakuHost（新增允许项，建议 ADR 记录）
+  -> shared:data                           # 取 DanmakuUseCase（已允许）
+  -> shared:danmaku:danmaku-ui             # 渲染 DanmakuHost（新增允许项，ADR 记录）
   -> shared:video-player:video-player-ui
-
-shared:danmaku:danmaku-ui
-  -> shared:danmaku:danmaku-api
-  -> shared:ui:foundation, shared:ui:adaptive   # 禁止依赖 data/datasource/具体 provider
-
-shared:danmaku:danmaku-source-dandanplay
-  -> shared:danmaku:danmaku-api
-  -> shared:platform:api               # 走平台 HTTP/存储抽象
+shared:danmaku:danmaku-ui      -> danmaku-api, shared:ui:foundation, shared:ui:adaptive   # 禁依赖 data/具体源
+shared:danmaku:danmaku-source-dandanplay -> danmaku-api, shared:platform:api               # 走平台 HTTP/存储抽象
 ```
 
-禁止项（仿 datasource 规则）：`danmaku-api`/`danmaku-ui` 不得依赖任何具体 provider；具体 provider 的协议 DTO/签名不得外泄到 feature/ui。多源差异通过「Provider 能力声明」表达，UI 不写 `if (dandanplay)`。
+### 6.3 弹幕时钟同步（必须，clean-room 自研）
 
-### 6.3 弹幕时钟同步策略（必须）
+- 输入：`player.events` 的 `PositionChanged`（锚点，秒级低频）+ `StateChanged(Playing/Paused/Loading)` + `SeekCompleted` + 当前 `PlaybackSpeed`。
+- 机制：收 `PositionChanged` 记 `(anchorPosMs, anchorWallNanos)`；渲染帧用本地帧时钟 `now` 推 `estPosMs = anchorPosMs + (now-anchorWallNanos)/1e6 * speed` 驱动滚动 → 平滑。
+- 纠偏：每个 `PositionChanged` 重设锚点；`Paused` 冻结推进；`SeekCompleted` 清屏 + 按新位置 `repopulate`；`StateChanged(Loading)`（切集）整体清空重置（与本会话切集复位一致）；倍速变化更新 `speed`。
+- 时间轴偏移（R7）：`estPosMs` 再叠加 `globalOffsetMs`（用户设置）+ 源自带 `shift`。负值=提前。
+- 依据：`PositionChanged` 面向进度上报、约秒级（ADR-0013 中央限频），**不可**当 60fps 时钟。**不新增无依据硬超时**（AGENTS.md）：拉取失败显式标记该源失败，不静默吞。
 
-- 输入：`player.events` 的 `PositionChanged`（锚点，低频）+ `StateChanged`(Playing/Paused) + `SeekCompleted`。
-- 机制：收到 `PositionChanged` 时记录 `(anchorPos, anchorWallClock)`；渲染用本地帧时钟 `now` 推出 `estimatedPos = anchorPos + (now - anchorWallClock) * speed`，驱动弹幕滚动 → 平滑。
-- 纠偏：每次 `PositionChanged` 重设锚点；`Paused` 时冻结本地推进；`SeekCompleted` 时清空在屏弹幕并按新位置 **repopulate**；倍速变化时更新 `speed`。
-- 理由：`PositionChanged` 面向进度上报、频率约秒级（见 `PlayerPlaybackEventBridge` 的节流语义与 ADR-0013 限频策略），**不可**直接当 60fps 动画时钟。
-- **不新增无依据的硬超时/截断**（遵 AGENTS.md）：弹幕拉取失败就显式报错/置空该源，不静默吞。
+### 6.4 渲染叠加层（统一 Compose，已验证可行）
 
-### 6.4 渲染叠加层方案（分平台，关键决策点）
-
-| 平台 | 推荐方案 | 说明 |
+| 平台 | 方案 | 说明 |
 |---|---|---|
-| Android / 触屏 / TV | **Compose overlay**（`DanmakuHost` 放进 `PlayerUiPlaceholder` 的 Box，盖在 SurfaceView 之上） | 满足同窗口 z-order；确认 SurfaceView 不置顶 |
-| Windows 桌面 | **优先「弹幕转 ASS 交 mpv 原生渲染」**；备选「独立透明叠加窗」 | Compose overlay 会被 `--wid` 原生窗口遮挡，不可用 |
+| Android / 触屏 / TV | **Compose overlay**（`DanmakuHost` 进 `PlayerUiPlaceholder` 的 Box，盖在 SurfaceView 之上） | 确认 SurfaceView 不置顶 |
+| Windows / Linux 桌面 | **Compose overlay**（`DanmakuHost` 放入现有 `DesktopPlayerOverlayWindow` 内容） | 复用已有独立透明 overlay 窗口，airspace 已解决 |
 
-Windows 两方案权衡：
+- **桌面方案说明**：项目已建成的 `DesktopPlayerOverlayWindow`（独立透明 Win32 owned HWND + Skia/D3D11 硬件加速 + DWM alpha 混合）完整解决了 AWT Canvas airspace 遮挡问题。播放控制层已在该 overlay 内正常运行，弹幕层作为同级 Compose 内容直接放入即可，无需 ASS 降级或额外窗口管理。
+- **优势**：全平台统一 Compose 渲染引擎 → 弹幕交互能力完整（实时屏蔽、点击弹幕、即时样式调节、表情/富文本渲染无 ASS 限制）、代码复用率高、`danmaku-ui` 模块跨平台共享。
+- **插入点**：`DesktopPlayerOverlayWindow.kt` 的 `overlayContent` lambda 内，`PlayerOverlayContent` 的同级或子层（Box 内 Z-order 低于控制层、高于视频）。Android 端对应位置在 `PlayerUiPlaceholder` 的 Box 内。通过 commonMain 的 `DanmakuHost` composable 统一调用，平台差异仅在挂载位置。
+- **结论**：不需要 ASS-via-mpv 方案，不需要平台渲染矩阵 ADR（统一方案无分歧）。`danmaku-ui` 模块确定需要。
 
-- **A. 弹幕 → ASS 字幕轨，交给 libmpv 渲染**（推荐先验证）：把匹配到的弹幕生成 ASS（带滚动/定位/颜色），通过 mpv 加载为附加字幕轨/overlay。优点：彻底绕开 airspace，复用 mpv 已验证的字幕渲染管线（Stage 6.1 已证 mpv 原生渲染字幕 OK）；跨平台一致（Android 端 mpv 也能用，未来 Linux 同理）。缺点：动态交互（点弹幕、实时增删/屏蔽）弱；需要把弹幕「编译」成 ASS 并随 seek 重灌。
-- **B. 独立透明、点击穿透的叠加窗**跟随视频子窗区域：保留 Compose 渲染与交互。缺点：Windows 上要处理分层窗口（透明 + 点击穿透 + 跟随移动/缩放/遮挡/全屏），复杂且易出多窗口同步 bug。
-- **C. 改桌面渲染为 libmpv render API（OpenGL/软件→Compose 纹理）**：能让 Compose overlay 复活，但 **ADR-0018 已明确否决 Windows 生产用 render API、改用 `--wid`**。重开此决策属**大变更**，需 Change Proposal + 用户确认，**不建议**为弹幕单独推翻。
+### 6.5 多源搜索 / 自动匹配 / 聚合（R2/R3）
 
-> 倾向：先做 **A（ASS via mpv）** 做 Windows/桌面与移动端的统一渲染底座，Android 若要更强交互可叠加 Compose 方案。这条最省事且与既有 mpv 管线一致。最终需一条 ADR 定平台渲染矩阵。
+- `DanmakuProvider`（抽象）：`suspend fun search(query): List<DanmakuMatch>`、`suspend fun fetch(matchId): List<Danmaku>`、`val capabilities`。
+- `DanmakuUseCase.resolve(mediaRef)`（`shared:data`）：① 取 `MediaDetail`/`EpisodeSummary`（标题/季/集/时长/externalIds）；② 对**已启用** providers **并发 search**（fan-out），失败源**显式标记**不拖累其他；③ 自动选最佳（标题相似度 + 集号 + 时长接近度打分，参考 animeko `mostRelevant` 的 Levenshtein 思路但自研）；④ 无把握回退**手动搜索选集 UI**；⑤ `fetch` 后**多源合并**（按时间排序，可选内容去重），交渲染。
+- Emby 流无本地文件 → 名称/季集/时长匹配为主，hash 作 provider 可选能力。手动兜底是**必需项**。
 
-### 6.5 多源搜索 / 自动匹配 / 聚合（R2、R3）
+### 6.6 设置内增删/开关 + 关键词屏蔽（R3/R4/R6/R7）
 
-- `DanmakuProvider`（抽象）：`suspend fun match(query): List<DanmakuMatch>`、`suspend fun fetch(matchId): List<Danmaku>`、`val capabilities`（是否支持 hash 匹配、是否需要凭证等）。
-- `DanmakuUseCase.resolve(mediaRef)`（在 `shared:data`）：
-  1. 取 `MediaDetail`/`EpisodeSummary`（标题、季、集号、时长、externalIds）。
-  2. 对**已启用**的 providers **并发** `match`（fan-out），失败的源**显式标记失败**，不拖累其他源。
-  3. 自动选最佳匹配（标题相似度 + 集号 + 时长接近度打分）；无把握时回退「手动搜索选集」UI（仿 animeko 的弹幕源选择对话框）。
-  4. `fetch` 命中弹幕，**合并多源**（按时间排序，可选按内容去重），交给会话/渲染。
-- Emby 流没有本地文件 → **以名称/季集/时长匹配为主**，hash 匹配作为「provider 能力」可选项（多数情况下不可用）。这是匹配质量的主要风险点，手动兜底是必需项。
+- `DanmakuSettingsRepository`（`shared:data`，仿 `RealTrackSelectionRepository`，JSON 进 `SettingsStore`，`observe` 跨屏同步）：
+  - `danmaku.sources` → `[{id,name,baseUrl,kind,enabled,credentialsRef?}]`
+  - `danmaku.config` → `{enabled, opacity, speed, fontScale, displayAreaRatio, allowTop, allowBottom, allowRolling, enableColor, mergeDuplicates, densityLimit, globalOffsetMs}`
+  - `danmaku.blocklist` → `[{pattern, isRegex, enabled}]`（**关键词/正则黑名单**，渲染前过滤；参考 animeko `DanmakuRegexFilter{regex,enabled}` 结构，自研实现）
+  - `danmaku.binding.<serverId>.<mediaId>` → 每集手动选定的 `{providerId, episodeId}`（仿轨道选择 per-media 持久化）
+- 设置页加「弹幕」分区：源列表（启停 Switch + 删除）、添加源对话框（仿 `ServerManagement` 登录弹窗）、全局开关与样式项、关键词黑名单编辑。
+- 凭证走 `TokenStore`/安全存储，仅存引用。
 
-### 6.6 设置内 增删/开关（R4a）
+### 6.7 标签文本与表情渲染（R5）
 
-- `DanmakuSettingsRepository`（`shared:data`，仿 `RealTrackSelectionRepository`）：
-  - `danmaku.sources` → JSON：`[{id, name, baseUrl, kind, enabled, credentialsRef?}]`
-  - `danmaku.config` → JSON：`{enabled, opacity, speed, fontScale, displayAreaRatio, allowTop, allowBottom, allowRolling, blockKeywords[]}`
-- 设置页加「弹幕」分区：源列表（每行启停 Switch + 删除）、添加源对话框（仿 `ServerManagement` 登录弹窗交互）、全局弹幕开关与样式项。
-- 凭证（弹弹play AppSecret 等）**不与普通配置同存明文**，走 `TokenStore`/安全存储（见 ADR-0011 desktop 安全存储），仅存引用。
+- 各源把表情/样式编码进文本标签（如 `[妙啊]`、HTML 转义、BBCode 类、自定义 `{emoji:xxx}`）。**归一策略**：在**各 provider 内**把源标签解析成统一 `DanmakuRichText = List<DanmakuSpan>`（`Text(str)` / `Emoji(key, url?)` / `StyledRun(...)`），UI 只认这个中性模型。
+- 表情资源：源内联图（URL/base64）→ 经 ui/foundation 图片管线（Coil3）异步加载并缓存；纯文本 emoji（unicode）直绘。
+- Compose 渲染用 `inlineContent`/`AnnotatedString` 渲染富文本，全平台统一。
+- 安全：标签解析**白名单**化，禁止源文本注入控制序列或 Compose 渲染异常。
 
-### 6.7 播放内 添加/开关（R4b）
+### 6.8 播放内控制（R8）
 
-- 播放页弹幕控制（叠加在控制层）：总开关、显示区域/透明度/速度快捷调节、临时启停某源、对当前集「重新匹配 / 手动选集」。
-- 这些操作改 `DanmakuHostState`（即时生效）+ 落 `DanmakuSettingsRepository`（持久）。
-- 横屏侧边栏放置原则遵循既有记忆：未经指定不在侧边栏放返回/多余按钮（见 ADR-0022），弹幕控制应做成播放控制层内的面板而非塞侧边栏。
+- 播放控制层内弹幕面板（非侧边栏，遵 ADR-0022）：总开关、显示区域/透明度/速度/字号快捷调节、临时启停某源、当前集「重新匹配 / 手动选集」、发送弹幕（可选，需源支持 + 凭证）。
+- 操作即时改 `DanmakuHostState` + 落 `DanmakuSettingsRepository` 持久化。
 
 ---
 
 ## 7. 关键风险与决策点（建议各出一条 ADR）
 
-1. **许可证边界**（§4.6）：参考 animeko 但不复制 GPL 代码，渲染/会话/provider 独立实现。——动工前必须定。
-2. **平台渲染矩阵**（§6.4）：Windows = ASS-via-mpv（推荐）/ 透明叠加窗；Android = Compose overlay。是否统一走 ASS？——影响 `danmaku-ui` 是否需要、影响模块划分。
-3. **弹幕编排归属**（§6.1）：`DanmakuUseCase` 放 `shared:data`（不动依赖防火墙，推荐）vs 让 `feature/player` 直依 `shared:danmaku`（需扩依赖规则）。
-4. **凭证与签名**（§4.5、§6.6）：弹弹play AppId/Secret 的存放与请求签名；闭源客户端如何避免密钥明文泄露（可能需服务端代理签名）。——合规与安全风险。
-5. **匹配兜底 UI**（§6.5）：自动匹配不可靠时的手动选集流程，属导航/交互契约，需登记到 `01-navigation-map.md`。
+1. **许可证边界**（§4）：animeko=AGPL 不可复制；mediamp=Apache 但无弹幕；渲染/会话/provider 独立 clean-room。——动工前必须定。
+2. ~~**平台渲染矩阵**~~（§6.4）：**已解决**。全平台统一 Compose 渲染（桌面复用已有 `DesktopPlayerOverlayWindow`，Android 直接 Compose overlay）。`danmaku-ui` 模块确定需要，无平台分歧。
+3. **弹幕编排归属**（§6.1）：`DanmakuUseCase` 放 `shared:data`（推荐）vs `feature/player` 直依 `danmaku-*`（扩依赖规则，需 ADR）。
+4. **凭证与签名**（§3.6/§6.6）：弹弹play AppId/Secret 存放与请求签名；LGPL 商业客户端如何避免密钥明文泄露（可能需**服务端代理签名**）。——合规与安全。
+5. **匹配兜底 UI + 手动选集**（§6.5）：属导航/交互契约，需登记 `docs/architecture/01-navigation-map.md`。
+6. **倍速事件缺口**（§5.1）：当前无「速率变化」事件，弹幕时钟取 rate 需补一个 speed 通知（小改，但跨 `video-player-api` 契约，记一笔）。
 
 ---
 
 ## 8. 建议落地顺序（增量、可验证）
 
-> 当前主线在 Stage 8（详情页/轨道选择）。弹幕是新特性域，建议作为独立特性推进，每步可单测/可联调。
-
-1. **S0 决策**：出 ADR——许可证边界 + 平台渲染矩阵 + 编排归属。
-2. **S1 抽象**：建 `danmaku-api`（模型 + `DanmakuProvider`/`DanmakuSession` 抽象）+ `danmaku-testing` fake，commonTest 覆盖时序/匹配打分（TDD）。
-3. **S2 数据**：`danmaku-source-dandanplay`（Ktor + 签名）+ `DanmakuUseCase`（fan-out/合并）+ `DanmakuSettingsRepository`（JSON 持久化）+ `danmakuModule` DI。先不接 UI，用测试驱动匹配/拉取。
-4. **S3 渲染（按 S0 决策）**：
-   - ASS 路线：弹幕→ASS 生成器 + 经 `MediaPlayer` 加载附加字幕/overlay；Windows + Android 同步验证。
-   - 或 Compose 路线：`danmaku-ui` 的 `DanmakuHost`（Android 先行），Windows 另议。
-5. **S4 播放接线**：`PlayerRoute` 注入 `danmakuUseCase`，订阅 `PositionChanged` 驱动时钟，叠加渲染；联调 播放/暂停/seek/倍速。
-6. **S5 设置 UI**：设置页弹幕分区（增删/启停/样式）。
-7. **S6 播放内控制**：播放控制层弹幕面板 + 手动选集兜底。
-8. **S7 多端**：TV 焦点、桌面、横竖屏适配；多源聚合与去重打磨。
+1. **S0 决策**：出 ADR —— 许可证边界 + 编排归属。（渲染方案已确定：全平台统一 Compose，无需决策。）
+2. **S1 抽象**：`danmaku-api`（模型 + `DanmakuProvider`/`DanmakuSession`/能力声明 + 富文本模型）+ `danmaku-testing` fake，commonTest 覆盖时序/匹配打分/标签解析（TDD）。
+3. **S2 数据**：`danmaku-source-dandanplay`（Ktor+签名）+ `DanmakuUseCase`（fan-out/合并/关键词过滤）+ `DanmakuSettingsRepository`（JSON 持久化）+ `danmakuModule` DI。先不接 UI，测试驱动匹配/拉取/过滤。
+4. **S3 渲染**：`danmaku-ui` 的 `DanmakuHost`（纯 Compose，全平台共享）。桌面挂载进 `DesktopPlayerOverlayWindow`，Android 挂载进 `PlayerUiPlaceholder` Box。
+5. **S4 播放接线**：`PlayerRoute` 注入 `danmakuUseCase`，订阅 `PositionChanged` + 速率驱动时钟，叠加渲染；联调 播放/暂停/seek/倍速/切集复位。
+6. **S5 设置 UI**：设置页弹幕分区（源增删/启停/样式/区域/时间轴/关键词黑名单）。
+7. **S6 播放内控制**：控制层弹幕面板 + 手动选集兜底 + 表情渲染。
+8. **S7 多端打磨**：TV 焦点、桌面、横竖屏；多源聚合去重、密度限流、防挡字幕。
 
 ---
 
-## 9. 待验证事项（外部工具恢复后立即执行）
+## 9. 已核验事项与待二次核验项
 
-> 调研时外部检索被拦截，§4 全部需对照实际仓库/文档核验。命令示例（Git Bash / `gh` 可用时）：
+**本轮已实测核验（GitHub API / raw 源码）**：
 
-- [ ] animeko 弹幕模块真实结构：
-  ```bash
-  gh api repos/open-ani/animeko/git/trees/HEAD?recursive=1 \
-    --jq '.tree[].path | select(test("danmaku"; "i"))'
-  ```
-- [ ] 确认 animeko 许可证：
-  ```bash
-  gh api repos/open-ani/animeko --jq '.license'
-  ```
-- [ ] 核对 `Danmaku` / `DanmakuLocation` / `DanmakuSession` / `DanmakuProvider` 真实类名与签名（读上一步命中的文件）。
-- [ ] 弹弹play 官方 API：`match` / 搜索 / `comment/{episodeId}` 的真实路径、鉴权（AppId/Secret + 签名 header）、`p` 字段格式、限流与 chConvert 参数。
-- [ ] 核验 Yanamix Android `SurfaceView` 是否被置顶（ZOrderOnTop / zOrderMediaOverlay），确认 Compose overlay z-order 成立。
-- [ ] 验证「弹幕→ASS 交 mpv 渲染」在 `MpvMediaPlayer` 上的可行接口（附加字幕轨/`sub-add`/overlay），确认 seek 重灌成本。
+- [x] mediamp 许可证 = **Apache-2.0**；模块树**无 danmaku**（仅 player 模块）。
+- [x] animeko 许可证 = **AGPL-3.0**；弹幕在 `danmaku/api`、`danmaku/ui`、`danmaku/ui-config`、`danmaku/dandanplay`。
+- [x] animeko 弹幕真实类型：`DanmakuInfo/DanmakuContent/DanmakuLocation(TOP/BOTTOM/NORMAL)/DanmakuServiceId`、`DanmakuSession{events,requestRepopulate}`、`DanmakuProvider/DanmakuFetchRequest/DanmakuMatcher(mostRelevant=Levenshtein)`、`DanmakuConfig(speed/displayArea/enableTop/Bottom/Floating/style)`、渲染 `DanmakuHostState(interpolateFrameLoop/tick/repopulate/setPaused)` + `Floating/FixedDanmakuTrack`（碰撞规避）。
+- [x] 弹弹play v2：`X-AppId/X-Timestamp/X-Signature`(Base64-SHA256(appId+ts+path+secret))；`search/anime`、`search/episodes`、`POST match`、`comment/{episodeId}?chConvert&withRelated`；评论 `p="time,mode(1滚/4底/5顶),color,uid" m=文本`；分集带 `shift` 偏移秒。
+- [x] Yanamix 现状：事件/元数据/持久化/DI/HTTP 范式（带行号，§5）。
+
+**待二次核验（落地前）**：
+
+- [ ] 弹弹play 官方文档最新版：AppId/Secret 申请与配额、`chConvert`(简繁) 参数、限流、`comment` 是否需鉴权、`withRelated` 语义。
+- [ ] Yanamix Android `SurfaceView` 是否被置顶（`setZOrderOnTop`/`setZOrderMediaOverlay`），确认 Compose overlay z-order 成立。
+- [x] ~~「弹幕→ASS 交 mpv」~~ 不再需要——已确认全平台统一 Compose overlay 可行（桌面复用 `DesktopPlayerOverlayWindow`）。
+- [ ] 其他弹幕源（Bilibili/AcFun 等）的标签语法清单，确定富文本/表情归一模型覆盖面。
+- [ ] LGPL 商业分发下弹弹play 凭证方案是否需服务端代理签名（合规）。
 
 ---
 
 ## 10. 参考链接
 
-- open-ani/animeko：https://github.com/open-ani/animeko
-- 弹弹play 开放平台（API 文档，待核验最新地址）：https://api.dandanplay.net/
-- 项目内相关：`docs/adr/0018-stage-6-lgpl-native-artifacts-and-renderapi.md`（Windows `--wid` 决策）、`docs/spikes/stage-6.1-libmpv-native-render-validation.md`（mpv 原生字幕渲染已验证）、`docs/01-initial-project-structure.md`（模块/依赖边界）、`shared/data/.../playback/RealTrackSelectionRepository.kt`（列表型偏好持久化范例）。
+- open-ani/mediamp（Apache-2.0，播放器内核，无弹幕）：https://github.com/open-ani/mediamp
+- open-ani/animeko（**AGPL-3.0**，含弹幕引擎，仅供架构参考）：https://github.com/open-ani/animeko
+- 弹弹play 开放平台 API（待二次核验最新地址）：https://api.dandanplay.net/
+- 项目内：`docs/adr/0018-stage-6-lgpl-native-artifacts-and-renderapi.md`（Windows `--wid` 决策）、`docs/01-initial-project-structure.md`（模块/依赖边界）、`shared/data/.../playback/RealTrackSelectionRepository.kt`（列表型偏好持久化范例）、`datasource/emby/.../http/EmbyHttpClient.kt`（ktor 范式）、`shared/video-player/.../PlayerEvent.kt`（事件契约）。
 
 ---
 
@@ -285,4 +330,5 @@ Windows 两方案权衡：
 
 | 日期 | 版本 | 变更 | 原因 |
 |---|---|---|---|
-| 2026-06-20 | v1.0 | 初版弹幕引擎接入调研 | 用户要求参考 animeko danmaku 包调研接入方案并生成调研文档 |
+| 2026-06-20 | v1.0 | 初版（参考 animeko，假定 GPLv3，部分待核验） | 旧版调研 |
+| 2026-06-28 | v2.0 | **独立重调研并整体覆盖**：实测核验 mediamp(Apache-2.0,无弹幕)/animeko(AGPL-3.0,含弹幕引擎) 定性与真实类型签名、弹弹play v2 接口；按 LGPL 商业目标重写许可证边界；补齐在线搜索/弹幕 API/关键词屏蔽/标签表情归一(R5)/渲染区域(R6)/时间轴(R7)/常见功能(R8) 与本仓现状映射、分平台渲染、落地顺序与风险 | 用户要求忽略旧文档独立调研，明确「可参考的 KMP 弹幕实现为 mediamp 弹幕引擎、LGPL 商业、不得照抄」，覆盖该报告 |

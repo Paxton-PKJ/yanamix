@@ -145,6 +145,7 @@ private fun noOpMpvEngine(): MpvEngine = object : MpvEngine {
     override suspend fun selectSource(selection: MpvSourceSelection): MpvEngineResult<Unit> = success()
     override suspend fun setPlaybackSpeed(speed: me.paxton.yanamix.videoplayer.api.PlaybackSpeed): MpvEngineResult<Unit> =
         success()
+    override suspend fun toggleStatsOverlay(): MpvEngineResult<Unit> = success()
     override suspend fun bindSurface(request: me.paxton.yanamix.videoplayer.api.PlayerSurfaceRequest): MpvEngineResult<me.paxton.yanamix.videoplayer.api.PlayerSurfaceHandle> =
         MpvEngineResult.Success(me.paxton.yanamix.videoplayer.api.PlayerSurfaceHandle("noop"))
     override suspend fun unbindSurface(handle: me.paxton.yanamix.videoplayer.api.PlayerSurfaceHandle): MpvEngineResult<Unit> =

@@ -124,6 +124,8 @@ fun YanamixNavigationScaffold(
     backLabel: String? = null,
     onBack: (() -> Unit)? = null,
     contentTopInset: Dp = 0.dp,
+    sideNavigationResetSignal: Any? = null,
+    sideNavigationResetExpanded: Boolean? = null,
     content: @Composable (PaddingValues) -> Unit,
 ) {
     val canOpenPortraitNavigation = showNavigation && layout == YanamixNavigationLayout.Bottom
@@ -138,6 +140,12 @@ fun YanamixNavigationScaffold(
     }
     var sideNavigationExpanded by remember(layout) {
         mutableStateOf(layout == YanamixNavigationLayout.Side)
+    }
+    LaunchedEffect(sideNavigationResetSignal) {
+        val resetExpanded = sideNavigationResetExpanded
+        if (sideNavigationResetSignal != null && resetExpanded != null) {
+            sideNavigationExpanded = resetExpanded
+        }
     }
     LaunchedEffect(canOpenPortraitNavigation) {
         if (!canOpenPortraitNavigation) {
@@ -385,12 +393,33 @@ fun PageBackAction(
     modifier: Modifier = Modifier,
     content: @Composable (PaddingValues) -> Unit,
 ) {
+    val backAvoidanceTop = pageBackAvoidanceTop(layout, contentTopInset)
+    Box(modifier = modifier.fillMaxSize()) {
+        content(TopAddedPaddingValues(base = contentPadding, extraTop = backAvoidanceTop))
+        PageBackButton(
+            backLabel = backLabel,
+            onBack = onBack,
+            layout = layout,
+            contentPadding = contentPadding,
+            contentTopInset = contentTopInset,
+            modifier = Modifier.align(Alignment.TopStart),
+        )
+    }
+}
+
+// 返回避让顶部量（叠加到内容 padding，使页面正文下移到返回浮层下缘之外）。提取为公开函数，供
+// 需要「单一稳定内容 + 兄弟叠加返回按钮」的场景（如播放器覆盖层）与 PageBackAction 共用同一口径，
+// 避免两处避让数值漂移。
+// - 竖屏：有状态栏时 statusBar + spacingS + 按钮半高（沿用旧「允许内容进入按钮下半区」的留白）；
+//   无状态栏时 spacingS + 按钮全高。横屏：contentTopInset + spacingS + 按钮全高。
+@Composable
+fun pageBackAvoidanceTop(
+    layout: YanamixNavigationLayout,
+    contentTopInset: Dp = 0.dp,
+): Dp {
     val isPortrait = layout == YanamixNavigationLayout.Bottom
     val statusBarTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
-    // 返回避让顶部量（叠加到内容 padding）：与壳层旧值一致。
-    // 竖屏：有状态栏时 statusBar + spacingS + 按钮半高（沿用旧「允许内容进入按钮下半区」的留白）；
-    // 无状态栏时 spacingS + 按钮全高。横屏：contentTopInset + spacingS + 按钮全高。
-    val backAvoidanceTop = if (isPortrait) {
+    return if (isPortrait) {
         if (statusBarTop > 0.dp) {
             statusBarTop + spacingS + PortraitNavigationActionSize / 2
         } else {
@@ -399,31 +428,42 @@ fun PageBackAction(
     } else {
         contentTopInset + spacingS + PortraitNavigationActionSize
     }
+}
+
+// 页面级返回浮层按钮（返回箭头）。定位与 ADR-0022 约束一致（内容区左上角，横屏避开侧边栏与
+// ADR-0020 桌面标题拖拽带，竖屏避开状态栏）。提取为独立 API：PageBackAction 用它做包裹式返回浮层；
+// 播放器覆盖层用它做「兄弟叠加」返回浮层（内容单一稳定、按钮增删不改内容 identity）。
+// 调用方负责把本按钮 align 到 TopStart（本函数只贴内部 start/top 避让 padding）。
+@Composable
+fun PageBackButton(
+    backLabel: String,
+    onBack: () -> Unit,
+    layout: YanamixNavigationLayout,
+    contentPadding: PaddingValues,
+    contentTopInset: Dp = 0.dp,
+    modifier: Modifier = Modifier,
+) {
+    val isPortrait = layout == YanamixNavigationLayout.Bottom
     val startInset = contentPadding.calculateStartPadding(LayoutDirection.Ltr)
-    Box(modifier = modifier.fillMaxSize()) {
-        content(TopAddedPaddingValues(base = contentPadding, extraTop = backAvoidanceTop))
-        val buttonModifier = if (isPortrait) {
-            Modifier
-                .align(Alignment.TopStart)
-                .statusBarsPadding()
-                .padding(start = startInset + spacingS, top = spacingS)
-                .zIndex(1f)
-        } else {
-            Modifier
-                .align(Alignment.TopStart)
-                .padding(start = startInset + spacingS, top = contentTopInset + spacingS)
-                .zIndex(1f)
-        }
-        YanamixIconButton(
-            onClick = onBack,
+    val buttonModifier = if (isPortrait) {
+        modifier
+            .statusBarsPadding()
+            .padding(start = startInset + spacingS, top = spacingS)
+            .zIndex(1f)
+    } else {
+        modifier
+            .padding(start = startInset + spacingS, top = contentTopInset + spacingS)
+            .zIndex(1f)
+    }
+    YanamixIconButton(
+        onClick = onBack,
+        contentDescription = backLabel,
+        modifier = buttonModifier,
+    ) {
+        Icon(
+            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
             contentDescription = backLabel,
-            modifier = buttonModifier,
-        ) {
-            Icon(
-                imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                contentDescription = backLabel,
-            )
-        }
+        )
     }
 }
 

@@ -39,4 +39,5 @@ sealed interface AppRoute : NavKey {
         val startPosition: Duration? = null,
     ) : AppRoute
     data object Diagnostics : AppRoute
+    data object PlayerInteractionSettings : AppRoute
 }

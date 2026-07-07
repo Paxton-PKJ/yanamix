@@ -20,6 +20,7 @@ kotlin {
             implementation(projects.shared.playback.playbackSession)
             implementation(projects.shared.videoPlayer.videoPlayerApi)
             implementation(libs.ktor.client.core)
+            implementation(projects.shared.danmaku.danmakuApi)
             implementation(libs.kotlinx.serialization.json)
             implementation(libs.koin.core)
             implementation(libs.sqldelight.coroutines)
@@ -45,6 +46,7 @@ kotlin {
             implementation(libs.kotlinx.coroutines.test)
             implementation(libs.ktor.client.mock)
             implementation(projects.shared.playback.playbackTesting)
+            implementation(projects.shared.danmaku.danmakuTesting)
         }
     }
 }

@@ -55,8 +55,13 @@ internal class AndroidMpvEngine(
     private var currentLoad: MpvLoadRequest? = null
     private var desiredPaused: Boolean = true
     private var fileLoaded: Boolean = false
+    private var statsOverlayVisible: Boolean = false
     private var lastPositionSeconds: Double = 0.0
     private var lastDurationSeconds: Double? = null
+    // cache-speed 与 paused-for-cache 是两个独立的 mpv 属性事件，各自异步到达；
+    // 分别缓存最新值，才能在任一事件触发时合成携带下载速率的完整缓冲状态。
+    private var lastBufferingActive: Boolean = false
+    private var lastCacheSpeedBytesPerSec: Long? = null
 
     override val events: Flow<MpvEngineEvent> = eventFlow.asSharedFlow()
 
@@ -173,6 +178,27 @@ internal class AndroidMpvEngine(
         setPropertyStringLocked(MpvEngineOperation.SetPlaybackSpeed, "speed", speed.rate.toString())
     }
 
+    override suspend fun toggleStatsOverlay(): MpvEngineResult<Unit> = mutex.withLock {
+        // Lua-free stats layer: flip libmpv's persistent osd-msg1 between the live property template
+        // and an empty value. See MpvStatsOverlay for why the builtin stats.lua binding is unavailable.
+        // Font size is injected via the native osd-font-size property (the ${osd-ass-cc}{\fs} ASS route
+        // never applied in this LGPL build); set the fitted size on show, restore mpv's default on hide.
+        val nextVisible = !statsOverlayVisible
+        val fontResult = setPropertyStringLocked(
+            operation = MpvEngineOperation.ToggleStatsOverlay,
+            name = MPV_OSD_FONT_SIZE_PROPERTY,
+            value = (if (nextVisible) statsOverlayOsdFontSize() else MPV_OSD_FONT_SIZE_DEFAULT).toString(),
+        )
+        if (fontResult is MpvEngineResult.Failure) return@withLock fontResult
+        val result = setPropertyStringLocked(
+            operation = MpvEngineOperation.ToggleStatsOverlay,
+            name = MPV_STATS_OVERLAY_OSD_PROPERTY,
+            value = if (nextVisible) MPV_STATS_OVERLAY_OSD_TEMPLATE else MPV_STATS_OVERLAY_OSD_CLEARED,
+        )
+        if (result is MpvEngineResult.Success) statsOverlayVisible = nextVisible
+        result
+    }
+
     override suspend fun bindSurface(request: PlayerSurfaceRequest): MpvEngineResult<PlayerSurfaceHandle> =
         mutex.withLock {
             val initialized = requireInitializedLocked(MpvEngineOperation.BindSurface)
@@ -251,6 +277,7 @@ internal class AndroidMpvEngine(
             pendingExternalSubtitles = emptyList()
             currentLoad = null
             fileLoaded = false
+            statsOverlayVisible = false
             eventLoopActive.set(false)
             if (api != null && currentHandle != 0L) {
                 api.wakeup(currentHandle)
@@ -379,9 +406,26 @@ internal class AndroidMpvEngine(
                     null
                 }
             }
-            "paused-for-cache" -> MpvEngineEvent.Buffering(
-                PlayerBufferingState(isBuffering = event.booleanValue),
-            )
+            "paused-for-cache" -> {
+                lastBufferingActive = event.booleanValue
+                MpvEngineEvent.Buffering(
+                    PlayerBufferingState(
+                        isBuffering = event.booleanValue,
+                        downloadRateBytesPerSec = lastCacheSpeedBytesPerSec,
+                    ),
+                )
+            }
+            "cache-speed" -> {
+                // mpv reports cache-speed as int64 bytes/sec; keep the latest so the next
+                // buffering state carries the current download rate for the overlay indicator.
+                lastCacheSpeedBytesPerSec = event.longValue
+                MpvEngineEvent.Buffering(
+                    PlayerBufferingState(
+                        isBuffering = lastBufferingActive,
+                        downloadRateBytesPerSec = lastCacheSpeedBytesPerSec,
+                    ),
+                )
+            }
             else -> null
         }
     }
@@ -425,6 +469,25 @@ internal class AndroidMpvEngine(
         )
         if (pauseResult is MpvEngineResult.Failure) return pauseResult
 
+        // Resume from history starts mpv decoding at the resume position via the `start` option instead
+        // of a post-load seek (which presents frame 0 then jumps — a visible flash). The position comes
+        // from the load request (set for both the first load and an in-place episode switch); the older
+        // pendingSeek path stays a fallback for a seek queued before a deferred load executed. `start`
+        // is set to a definite value every load so a stale resume position can never leak into a later
+        // source/quality reload.
+        val resumeStartSeconds = (request.startPosition ?: pendingSeek?.position)
+            ?.position?.inWholeMilliseconds?.div(1000.0)
+        val startResult = setOptionStringLocked(
+            operation = MpvEngineOperation.Load,
+            name = "start",
+            value = resumeStartSeconds?.toString() ?: "none",
+        )
+        if (startResult is MpvEngineResult.Failure) return startResult
+        if (pendingSeek != null) {
+            // Consumed into this load; the file-loaded handler must not also post-seek.
+            pendingSeek = null
+        }
+
         currentLoad = request
         pendingLoad = null
         fileLoaded = false
@@ -465,11 +528,11 @@ internal class AndroidMpvEngine(
 
     private fun applyInitialTrackSelectionLocked(load: MpvLoadRequest): List<MpvEngineEvent.Error> = buildList {
         load.selectedTracks.videoTrackId?.let { trackId ->
-            val result = setPropertyStringLocked(MpvEngineOperation.SelectVideoTrack, "vid", trackId)
+            val result = setPropertyStringLocked(MpvEngineOperation.SelectVideoTrack, "vid", load.mpvVideoId(trackId))
             if (result is MpvEngineResult.Failure) add(MpvEngineEvent.Error(result.failure))
         }
         load.selectedTracks.audioTrackId?.let { trackId ->
-            val result = setPropertyStringLocked(MpvEngineOperation.SelectAudioTrack, "aid", trackId)
+            val result = setPropertyStringLocked(MpvEngineOperation.SelectAudioTrack, "aid", load.mpvAudioId(trackId))
             if (result is MpvEngineResult.Failure) add(MpvEngineEvent.Error(result.failure))
         }
         load.selectedTracks.subtitleTrackId?.let { trackId ->
@@ -477,7 +540,7 @@ internal class AndroidMpvEngine(
             val result = if (externalSubtitle != null) {
                 addExternalSubtitleLocked(externalSubtitle, select = true)
             } else {
-                setPropertyStringLocked(MpvEngineOperation.SelectSubtitleTrack, "sid", trackId)
+                setPropertyStringLocked(MpvEngineOperation.SelectSubtitleTrack, "sid", load.mpvSubtitleId(trackId) ?: trackId)
             }
             if (result is MpvEngineResult.Failure) add(MpvEngineEvent.Error(result.failure))
         }
@@ -649,24 +712,53 @@ internal class AndroidMpvEngine(
             ObservedProperty(2L, "duration", AndroidMpvConstants.FormatDouble),
             ObservedProperty(3L, "pause", AndroidMpvConstants.FormatFlag),
             ObservedProperty(4L, "paused-for-cache", AndroidMpvConstants.FormatFlag),
+            ObservedProperty(5L, "cache-speed", AndroidMpvConstants.FormatInt64),
         )
     }
 }
 
-internal fun androidMpvInitialOptions(): List<Pair<String, String>> = listOf(
-    "config" to "no",
-    "terminal" to "no",
-    "force-window" to "yes",
-    "opengl-es" to "yes",
-    "vo" to "gpu-next",
-    "gpu-api" to "opengl",
-    "gpu-context" to "android",
-    "hwdec" to "mediacodec-copy",
-    "blend-subtitles" to "no",
-    "sub-hdr-peak" to "sdr",
-    "image-subs-hdr-peak" to "sdr",
-    "pause" to "yes",
-)
+internal fun androidMpvInitialOptions(): List<Pair<String, String>> = buildList {
+    add("config" to "no")
+    add("terminal" to "no")
+    add("force-window" to "yes")
+    add("opengl-es" to "yes")
+    add("vo" to "gpu-next")
+    add("gpu-api" to "opengl")
+    add("gpu-context" to "android")
+    add("hwdec" to "mediacodec-copy")
+    add("blend-subtitles" to "no")
+    add("sub-hdr-peak" to "sdr")
+    add("image-subs-hdr-peak" to "sdr")
+    // Android libmpv has no runtime font provider (device logs: "can't find selected font provider"),
+    // so libass cannot select fonts by name. It does load every font in sub-fonts-dir as an embedded
+    // memory font, so we point it at the Android system font directory and name a face that exists
+    // there. Without this, OSD text (the stats data layer) and text subtitles render nothing even
+    // though their properties are set. If no known system font dir exists the block is skipped.
+    androidLibassFont()?.let { font ->
+        add("sub-fonts-dir" to font.dir)
+        add("sub-font" to font.family)
+        add("osd-font" to font.family)
+    }
+    add("pause" to "yes")
+}
+
+private data class AndroidLibassFont(val dir: String, val family: String)
+
+// First readable Android system font, paired with the family name embedded in that file so libass can
+// select it once the directory is loaded as embedded memory fonts. Returns null when none are present,
+// leaving mpv's font behaviour unchanged.
+private fun androidLibassFont(): AndroidLibassFont? {
+    val systemFonts = "/system/fonts"
+    if (!java.io.File(systemFonts).isDirectory) return null
+    val family = listOf(
+        "Roboto-Regular.ttf" to "Roboto",
+        "RobotoStatic-Regular.ttf" to "Roboto",
+        "DroidSans.ttf" to "Droid Sans",
+        "NotoSans-Regular.ttf" to "Noto Sans",
+    ).firstOrNull { (file, _) -> java.io.File(systemFonts, file).canRead() }?.second ?: return null
+    return AndroidLibassFont(dir = systemFonts, family = family)
+}
+
 
 internal fun interface AndroidMpvLogSink {
     fun log(message: AndroidMpvNativeEvent)

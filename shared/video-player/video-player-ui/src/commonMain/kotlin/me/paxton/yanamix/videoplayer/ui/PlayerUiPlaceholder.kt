@@ -1,52 +1,27 @@
 package me.paxton.yanamix.videoplayer.ui
 
-import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import kotlinx.coroutines.launch
 import kotlin.time.Duration
-import kotlin.time.Duration.Companion.milliseconds
-import me.paxton.yanamix.ui.adaptive.InputProfile
-import me.paxton.yanamix.ui.adaptive.LocalInputProfile
-import me.paxton.yanamix.ui.foundation.component.YanamixButton
 import me.paxton.yanamix.ui.foundation.state.EmptyState
 import me.paxton.yanamix.ui.foundation.state.ErrorState
-import me.paxton.yanamix.ui.foundation.state.LoadingState
-import me.paxton.yanamix.ui.foundation.theme.spacingL
-import me.paxton.yanamix.ui.foundation.theme.spacingM
-import me.paxton.yanamix.ui.foundation.theme.spacingS
-import me.paxton.yanamix.ui.mediaselect.MediaSelectSheet
 import me.paxton.yanamix.videoplayer.api.MediaPlayer
 import me.paxton.yanamix.videoplayer.api.PlayerBufferingState
 import me.paxton.yanamix.videoplayer.api.PlayerError
 import me.paxton.yanamix.videoplayer.api.PlayerEvent
+import me.paxton.yanamix.videoplayer.api.PlaybackSpeed
 import me.paxton.yanamix.videoplayer.api.PlayerMedia
 import me.paxton.yanamix.videoplayer.api.PlayerPosition
 import me.paxton.yanamix.videoplayer.api.PlayerResult
@@ -54,48 +29,139 @@ import me.paxton.yanamix.videoplayer.api.PlayerState
 import me.paxton.yanamix.videoplayer.api.PlayerTracks
 import me.paxton.yanamix.videoplayer.api.SelectedTrackState
 
+/**
+ * 平台特定的播放器 Surface 内容实现
+ *
+ * - Android 端：使用 Box { SurfaceView + PlayerOverlayContent } 叠加布局
+ * - 桌面端：mpv child window 留在应用页面区域，控制层用透明 overlay 叠加并跟随页面 bounds
+ */
+@Composable
+internal expect fun PlatformPlayerSurfaceContent(
+    player: MediaPlayer,
+    media: PlayerMedia,
+    state: PlayerState,
+    position: PlayerPosition,
+    buffering: PlayerBufferingState,
+    tracks: PlayerTracks,
+    selected: SelectedTrackState,
+    commandError: PlayerError?,
+    hasRenderedFirstFrame: Boolean,
+    onSurfaceError: (PlayerError) -> Unit,
+    onExit: () -> Unit,
+    onPlayPause: () -> Unit,
+    onSeek: (Duration) -> Unit,
+    onStop: () -> Unit,
+    onVideoSelected: (me.paxton.yanamix.videoplayer.api.PlayerVideoTrack) -> Unit,
+    onAudioSelected: (me.paxton.yanamix.videoplayer.api.PlayerAudioTrack) -> Unit,
+    onSubtitleSelected: (me.paxton.yanamix.videoplayer.api.PlayerSubtitleTrack?) -> Unit,
+    onSourceSelected: (me.paxton.yanamix.videoplayer.api.PlayerMediaSource) -> Unit,
+    onToggleStats: (() -> Unit)?,
+    isFullscreen: Boolean,
+    onToggleFullscreen: (() -> Unit)?,
+    logoUrl: String?,
+    episodeLabel: String?,
+    showEpisodeNavigation: Boolean,
+    onPlayPrevious: (() -> Unit)?,
+    onPlayNext: (() -> Unit)?,
+    episodeContext: me.paxton.yanamix.videoplayer.api.PlayerEpisodeContext?,
+    onPlayEpisode: ((String) -> Unit)?,
+    danmakuContent: (@Composable () -> Unit)?,
+    danmakuPanelContent: (@Composable () -> Unit)?,
+    interactionOptions: PlayerOverlayInteractionOptions,
+    speedBoost: PlayerSpeedBoostController?,
+    batteryPercent: Int?,
+)
+
 @Composable
 fun VideoPlayerUi(
     player: MediaPlayer,
     media: PlayerMedia?,
     onExit: () -> Unit,
     modifier: Modifier = Modifier,
+    isFullscreen: Boolean = false,
+    onToggleFullscreen: (() -> Unit)? = null,
+    // Forces the buffering spinner on regardless of the player's own state. The host raises it during
+    // an episode switch, where the old file is stopped and the new one not yet loaded — the player
+    // would otherwise read Stopped and show nothing during the prepare() network window.
+    loadingOverride: Boolean = false,
+    onPlayEpisode: ((String) -> Unit)? = null,
+    danmakuContent: (@Composable () -> Unit)? = null,
+    danmakuPanelContent: (@Composable () -> Unit)? = null,
+    interactionOptions: PlayerOverlayInteractionOptions = PlayerOverlayInteractionOptions(),
 ) {
     val playerState by player.state.collectAsState()
     val coroutineScope = rememberCoroutineScope()
-    val initialDuration = media?.duration
-    val initialSources = media?.sources.orEmpty()
-    val initialTracks = remember(media) { media?.tracks ?: PlayerTracks() }
 
-    var position by remember(media) { mutableStateOf(PlayerPosition(Duration.ZERO, initialDuration)) }
+    // 正在播放（含缓冲）时阻止系统休眠 / 锁屏 / 熄屏；暂停、停止、错误或离开播放器时释放。
+    KeepScreenAwake(
+        active = playerState == PlayerState.Playing || playerState == PlayerState.Buffering,
+    )
+
+    // Per-episode UI state is owned solely by the event collector below, NOT re-keyed on `media`.
+    // The collector is a long-lived LaunchedEffect(player) that survives an in-place episode switch
+    // (the player instance is reused). If these states were remember(media), the switch would hand the
+    // composition fresh MutableState objects while the still-running collector kept writing the old
+    // ones — freezing the progress bar, track selector, elapsed time and the fullscreen first-frame
+    // gate at their reset values. Instead the collector resets them on StateChanged→Loading (mpv emits
+    // it on every loadfile, in-place included) and refines them from the subsequent load events, all in
+    // one ordered coroutine. `currentMedia` exposes the latest episode's baseline to that reset.
+    val currentMedia by rememberUpdatedState(media)
+
+    var position by remember { mutableStateOf(PlayerPosition(Duration.ZERO, media?.duration)) }
     var buffering by remember { mutableStateOf(PlayerBufferingState(isBuffering = false)) }
-    var tracks by remember(media) { mutableStateOf(initialTracks) }
-    var selected by remember(media) {
+    var tracks by remember { mutableStateOf(media?.tracks ?: PlayerTracks()) }
+    var selected by remember {
         mutableStateOf(
-            initialSources.firstOrNull()?.selectedTracks
-                ?: SelectedTrackState(sourceId = initialSources.firstOrNull()?.id),
+            media?.sources?.firstOrNull()?.selectedTracks
+                ?: SelectedTrackState(sourceId = media?.sources?.firstOrNull()?.id),
         )
     }
     var playerError by remember { mutableStateOf<PlayerError?>(null) }
     var commandError by remember { mutableStateOf<PlayerError?>(null) }
+    // True once the backend reports its first rendered frame for the current media. Distinct from the
+    // Playing state (mpv reports Playing at file-loaded, before its video output is configured). The
+    // desktop fullscreen overlay masks mpv's stale embedded-size swapchain until this flips true.
+    var hasRenderedFirstFrame by remember { mutableStateOf(false) }
+    // 引擎回报的当前倍率。长按加速在按下时记下这里的值作为「基准倍率」，松手后原样还原——因此用户若在
+    // 别处设过 1.25×，长按结束会回到 1.25× 而不是硬编码 1.0×。由下方 SpeedChanged 事件持续同步。
+    var currentSpeed by remember { mutableStateOf(PlaybackSpeed.Normal) }
+    // 长按加速进行中标志。仅用于隔离上面 SpeedChanged 回报（加速期忽略），不做其它控制。
+    var speedBoostActive by remember { mutableStateOf(false) }
 
     LaunchedEffect(player) {
         var surfaceAutoplayStarted = false
         player.events.collect { event ->
             when (event) {
-                is PlayerEvent.PositionChanged -> position = event.position
+                is PlayerEvent.PositionChanged -> position = position.withRetainedDuration(event.position)
                 is PlayerEvent.BufferingChanged -> buffering = event.buffering
                 is PlayerEvent.TracksChanged -> {
                     tracks = event.tracks
                     selected = event.selected
                 }
                 is PlayerEvent.SourceChanged -> selected = selected.copy(sourceId = event.sourceId)
-                is PlayerEvent.SeekCompleted -> position = event.position
-                is PlayerEvent.PauseCheckpoint -> position = event.position
+                is PlayerEvent.SeekCompleted -> position = position.withRetainedDuration(event.position)
+                is PlayerEvent.PauseCheckpoint -> position = position.withRetainedDuration(event.position)
                 is PlayerEvent.ErrorOccurred -> playerError = event.error
                 PlayerEvent.PlaybackCompleted -> commandError = null
-                is PlayerEvent.StateChanged,
-                -> Unit
+                PlayerEvent.FirstFrameRendered -> hasRenderedFirstFrame = true
+                is PlayerEvent.StateChanged -> {
+                    // A new load restarts the render lifecycle. Reset every per-episode state to the
+                    // incoming episode's baseline so an in-place switch starts clean; the load's
+                    // TracksChanged/Position/FirstFrameRendered events then refine these in order. Keyed
+                    // on Loading because mpv emits it on every loadfile (in-place included), and the
+                    // reset runs in this same collector coroutine, so it can never race the events it
+                    // precedes.
+                    if (event.to == PlayerState.Loading) {
+                        val nextMedia = currentMedia
+                        position = PlayerPosition(Duration.ZERO, nextMedia?.duration)
+                        buffering = PlayerBufferingState(isBuffering = false)
+                        tracks = nextMedia?.tracks ?: PlayerTracks()
+                        selected = nextMedia?.sources?.firstOrNull()?.selectedTracks
+                            ?: SelectedTrackState(sourceId = nextMedia?.sources?.firstOrNull()?.id)
+                        hasRenderedFirstFrame = false
+                        playerError = null
+                    }
+                }
                 is PlayerEvent.SurfaceChanged -> {
                     if (event.handle != null && !surfaceAutoplayStarted && player.state.value != PlayerState.Playing) {
                         surfaceAutoplayStarted = true
@@ -105,6 +171,9 @@ fun VideoPlayerUi(
                         }
                     }
                 }
+                // 长按加速期间引擎也会发 SpeedChanged（boost 值），此时不能把它当基准，否则松手会还原到 boost。
+                // 用 speedBoostActive 标志隔离：加速中忽略回报，仅在非加速时同步用户的正常倍率。
+                is PlayerEvent.SpeedChanged -> if (!speedBoostActive) currentSpeed = event.speed
             }
         }
     }
@@ -118,25 +187,62 @@ fun VideoPlayerUi(
         }
     }
 
+    // 长按加速的按下前基准：松手时原样还原倍率与播放态。onStart 记录、onEnd 消费，同一手势内跨回调保持。
+    val speedBoostBaseSpeed = remember { mutableStateOf(PlaybackSpeed.Normal) }
+    val speedBoostWasPaused = remember { mutableStateOf(false) }
+    // 长按加速控制器：引擎支持变速时非空，否则 null → 手势层整体关闭长按加速（镜像 ADR-0037 的能力门控，
+    // 与 brightness/volume 控制器缺席即禁用同一口径）。三段回调都在播放器协程域执行，不阻塞手势线程。
+    val speedBoost = remember(player) {
+        if (!player.capabilities.supportsPlaybackSpeedChange) {
+            null
+        } else {
+            PlayerSpeedBoostController(
+                onStart = { multiplier ->
+                    // 记基准倍率与播放态；若按下时处于暂停，先恢复播放再升速（“暂停也生效”）。
+                    speedBoostBaseSpeed.value = currentSpeed
+                    speedBoostWasPaused.value = player.state.value != PlayerState.Playing
+                    speedBoostActive = true
+                    coroutineScope.launch {
+                        if (speedBoostWasPaused.value) player.play()
+                        player.setPlaybackSpeed(PlaybackSpeed(multiplier))
+                    }
+                },
+                onAdjust = { multiplier ->
+                    coroutineScope.launch { player.setPlaybackSpeed(PlaybackSpeed(multiplier)) }
+                },
+                onEnd = {
+                    coroutineScope.launch {
+                        player.setPlaybackSpeed(speedBoostBaseSpeed.value)
+                        if (speedBoostWasPaused.value) player.pause()
+                        speedBoostActive = false
+                    }
+                },
+            )
+        }
+    }
+
+    // 电量百分比：仅在 showBattery 开启时由平台 actual 注册监听（Android 读电量广播，桌面恒为 null → overlay 隐藏该项）。
+    val batteryPercent = rememberBatteryPercent(interactionOptions.showBattery)
+
     Surface(
         modifier = modifier.fillMaxSize(),
         color = MaterialTheme.colorScheme.background,
     ) {
         when {
             media == null -> EmptyState(message = "未准备播放媒体")
-            playerState == PlayerState.Loading -> LoadingState(message = "正在准备播放")
             playerState == PlayerState.Error -> ErrorState(
                 message = playerError?.message ?: commandError?.message ?: "播放器发生错误",
             )
-            else -> PlayerSurfaceContent(
+            else -> PlatformPlayerSurfaceContent(
                 player = player,
                 media = media,
                 state = playerState,
                 position = position,
-                buffering = buffering,
+                buffering = if (loadingOverride) buffering.copy(isBuffering = true) else buffering,
                 tracks = tracks,
                 selected = selected,
                 commandError = commandError,
+                hasRenderedFirstFrame = hasRenderedFirstFrame,
                 onSurfaceError = { error ->
                     playerError = error
                     commandError = error
@@ -157,242 +263,58 @@ fun VideoPlayerUi(
                 onAudioSelected = { track -> runCommand { selectAudioTrack(track.id) } },
                 onSubtitleSelected = { track -> runCommand { selectSubtitleTrack(track?.id) } },
                 onSourceSelected = { source -> runCommand { selectSource(source.id) } },
+                onToggleStats = if (player.capabilities.supportsStatsOverlay) {
+                    { runCommand { toggleStatsOverlay() } }
+                } else {
+                    null
+                },
+                isFullscreen = isFullscreen,
+                onToggleFullscreen = onToggleFullscreen,
+                logoUrl = media.logoUrl,
+                episodeLabel = media.episodeLabel(),
+                showEpisodeNavigation = media.episodeContext != null,
+                onPlayPrevious = media.episodeContext?.previous?.let { previous ->
+                    onPlayEpisode?.let { play -> { play(previous.id) } }
+                },
+                onPlayNext = media.episodeContext?.next?.let { next ->
+                    onPlayEpisode?.let { play -> { play(next.id) } }
+                },
+                episodeContext = media.episodeContext,
+                onPlayEpisode = onPlayEpisode,
+                danmakuContent = danmakuContent,
+                danmakuPanelContent = danmakuPanelContent,
+                interactionOptions = interactionOptions,
+                speedBoost = speedBoost,
+                batteryPercent = batteryPercent,
             )
         }
     }
 }
 
-@Composable
-private fun PlayerSurfaceContent(
-    player: MediaPlayer,
-    media: PlayerMedia,
-    state: PlayerState,
-    position: PlayerPosition,
-    buffering: PlayerBufferingState,
-    tracks: PlayerTracks,
-    selected: SelectedTrackState,
-    commandError: PlayerError?,
-    onSurfaceError: (PlayerError) -> Unit,
-    onExit: () -> Unit,
-    onPlayPause: () -> Unit,
-    onSeek: (Duration) -> Unit,
-    onStop: () -> Unit,
-    onVideoSelected: (me.paxton.yanamix.videoplayer.api.PlayerVideoTrack) -> Unit,
-    onAudioSelected: (me.paxton.yanamix.videoplayer.api.PlayerAudioTrack) -> Unit,
-    onSubtitleSelected: (me.paxton.yanamix.videoplayer.api.PlayerSubtitleTrack?) -> Unit,
-    onSourceSelected: (me.paxton.yanamix.videoplayer.api.PlayerMediaSource) -> Unit,
-) {
-    val inputProfile = LocalInputProfile.current
+// Keeps a once-known total duration when a later position event reports a null one. mpv emits
+// `time-pos` updates before (and during buffering/seek, around) the `duration` property settling, so a
+// raw assignment would blank the timeline's end time and disable the slider. Buffering must not strip
+// already-resolved overlay state, so the previous non-null duration is retained.
+private fun PlayerPosition.withRetainedDuration(next: PlayerPosition): PlayerPosition =
+    if (next.duration == null && duration != null) next.copy(duration = duration) else next
 
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(MaterialTheme.colorScheme.surface),
-    ) {
-        Box(
-            modifier = Modifier
-                .weight(1f)
-                .fillMaxWidth()
-                .background(MaterialTheme.colorScheme.surface),
-        ) {
-            PlayerSurfaceHost(
-                player = player,
-                onError = onSurfaceError,
-                modifier = Modifier.fillMaxSize(),
-            )
-
-            PlaybackStateBanner(
-                state = state,
-                buffering = buffering,
-                modifier = Modifier.align(Alignment.Center),
-            )
-        }
-        Column(
-            modifier = Modifier
-                .weight(0.45f)
-                .fillMaxWidth()
-                .background(MaterialTheme.colorScheme.surfaceVariant)
-                .verticalScroll(rememberScrollState())
-                .padding(spacingL),
-        ) {
-            Text(
-                text = media.title ?: media.id,
-                style = MaterialTheme.typography.titleMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            Spacer(modifier = Modifier.height(spacingM))
-            TimelineControl(
-                position = position,
-                onSeek = onSeek,
-            )
-            Spacer(modifier = Modifier.height(spacingM))
-            ControlRow(
-                state = state,
-                inputProfile = inputProfile,
-                onPlayPause = onPlayPause,
-                onStop = onStop,
-                onExit = onExit,
-            )
-            if (commandError != null) {
-                Spacer(modifier = Modifier.height(spacingS))
-                Text(
-                    text = commandError.message,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.error,
-                )
-            }
-            Spacer(modifier = Modifier.height(spacingM))
-            HorizontalDivider()
-            Spacer(modifier = Modifier.height(spacingS))
-            MediaSelectSheet(
-                tracks = tracks,
-                selected = selected,
-                sources = media.sources,
-                onVideoSelected = onVideoSelected,
-                onAudioSelected = onAudioSelected,
-                onSubtitleSelected = onSubtitleSelected,
-                onSourceSelected = onSourceSelected,
-                modifier = Modifier.fillMaxWidth(),
-            )
-        }
+// The overlay caption shown above the timeline. For a series episode it is "S01E02 · Title" (the
+// SxxExx prefix is dropped when the numbers are unknown); for a movie it is the title alone. Null when
+// neither an episode label nor a title is available.
+internal fun PlayerMedia.episodeLabel(): String? {
+    val current = episodeContext?.current
+    if (current != null) {
+        val code = episodeCode(current.seasonNumber, current.episodeNumber)
+        return if (code != null) "$code · ${current.title}" else current.title
     }
+    return title?.takeIf { it.isNotBlank() }
 }
 
-@Composable
-private fun PlaybackStateBanner(
-    state: PlayerState,
-    buffering: PlayerBufferingState,
-    modifier: Modifier = Modifier,
-) {
-    Column(
-        modifier = modifier.padding(spacingL),
-        horizontalAlignment = Alignment.CenterHorizontally,
-    ) {
-        when {
-            buffering.isBuffering || state == PlayerState.Buffering -> {
-                CircularProgressIndicator()
-                Spacer(modifier = Modifier.height(spacingM))
-                Text("正在缓冲", color = MaterialTheme.colorScheme.onSurface)
-            }
-            state == PlayerState.Playing -> Text(
-                text = "播放中",
-                style = MaterialTheme.typography.headlineMedium,
-                color = MaterialTheme.colorScheme.onSurface,
-            )
-            state == PlayerState.Paused -> Text(
-                text = "已暂停",
-                style = MaterialTheme.typography.headlineMedium,
-                color = MaterialTheme.colorScheme.onSurface,
-            )
-            state == PlayerState.Completed -> Text(
-                text = "播放完成",
-                style = MaterialTheme.typography.headlineMedium,
-                color = MaterialTheme.colorScheme.onSurface,
-            )
-            state == PlayerState.Ready -> Text(
-                text = "准备就绪",
-                style = MaterialTheme.typography.headlineMedium,
-                color = MaterialTheme.colorScheme.onSurface,
-            )
-            state == PlayerState.Stopped -> Text(
-                text = "已停止",
-                style = MaterialTheme.typography.headlineMedium,
-                color = MaterialTheme.colorScheme.onSurface,
-            )
-            else -> Text(
-                text = state.name,
-                style = MaterialTheme.typography.headlineMedium,
-                color = MaterialTheme.colorScheme.onSurface,
-            )
-        }
-    }
+internal fun episodeCode(seasonNumber: Int?, episodeNumber: Int?): String? = when {
+    seasonNumber != null && episodeNumber != null -> "S${seasonNumber.twoDigits()}E${episodeNumber.twoDigits()}"
+    seasonNumber != null -> "S${seasonNumber.twoDigits()}"
+    episodeNumber != null -> "E${episodeNumber.twoDigits()}"
+    else -> null
 }
 
-@Composable
-private fun TimelineControl(
-    position: PlayerPosition,
-    onSeek: (Duration) -> Unit,
-) {
-    val duration = position.duration
-    val positionMillis = position.position.inWholeMilliseconds
-    val durationMillis = duration?.inWholeMilliseconds ?: 0L
-    var sliderValue by remember(positionMillis) { mutableFloatStateOf(positionMillis.toFloat()) }
-
-    Column {
-        Slider(
-            value = sliderValue,
-            onValueChange = { sliderValue = it },
-            onValueChangeFinished = { onSeek(sliderValue.toLong().milliseconds) },
-            valueRange = 0f..durationMillis.coerceAtLeast(0L).toFloat(),
-            enabled = durationMillis > 0,
-        )
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-            Text(
-                text = position.position.formatClock(),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            Text(
-                text = duration?.formatClock() ?: "--:--",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
-    }
-}
-
-@Composable
-private fun ControlRow(
-    state: PlayerState,
-    inputProfile: InputProfile,
-    onPlayPause: () -> Unit,
-    onStop: () -> Unit,
-    onExit: () -> Unit,
-) {
-    val arrangement = when (inputProfile) {
-        InputProfile.Touch -> Arrangement.spacedBy(spacingS)
-        InputProfile.Pointer -> Arrangement.spacedBy(spacingM)
-        InputProfile.Remote -> Arrangement.spacedBy(spacingL)
-    }
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = arrangement,
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        YanamixButton(
-            text = if (state == PlayerState.Playing) "暂停" else "播放",
-            onClick = onPlayPause,
-            enabled = state != PlayerState.Released,
-            modifier = Modifier.weight(1f),
-        )
-        YanamixButton(
-            text = "停止",
-            onClick = onStop,
-            enabled = state != PlayerState.Idle && state != PlayerState.Released,
-            modifier = Modifier.weight(1f),
-        )
-        Spacer(modifier = Modifier.width(spacingS))
-        YanamixButton(
-            text = "退出",
-            onClick = onExit,
-            modifier = Modifier.weight(1f),
-        )
-    }
-}
-
-private fun Duration.formatClock(): String {
-    val totalSeconds = inWholeSeconds
-    val hours = totalSeconds / 3600
-    val minutes = (totalSeconds % 3600) / 60
-    val seconds = totalSeconds % 60
-    return if (hours > 0) {
-        "$hours:${minutes.twoDigits()}:${seconds.twoDigits()}"
-    } else {
-        "${minutes.twoDigits()}:${seconds.twoDigits()}"
-    }
-}
-
-private fun Long.twoDigits(): String = if (this < 10) "0$this" else toString()
+private fun Int.twoDigits(): String = if (this in 0..9) "0$this" else toString()

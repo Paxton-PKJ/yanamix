@@ -190,6 +190,8 @@ class MpvMediaPlayerFactoryTest {
             record(MpvEngineOperation.SelectSource)
         override suspend fun setPlaybackSpeed(speed: me.paxton.yanamix.videoplayer.api.PlaybackSpeed): MpvEngineResult<Unit> =
             record(MpvEngineOperation.SetPlaybackSpeed)
+        override suspend fun toggleStatsOverlay(): MpvEngineResult<Unit> =
+            record(MpvEngineOperation.ToggleStatsOverlay)
         override suspend fun bindSurface(
             request: me.paxton.yanamix.videoplayer.api.PlayerSurfaceRequest,
         ): MpvEngineResult<me.paxton.yanamix.videoplayer.api.PlayerSurfaceHandle> {

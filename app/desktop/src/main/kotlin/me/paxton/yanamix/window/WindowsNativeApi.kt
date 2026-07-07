@@ -7,6 +7,8 @@ import com.sun.jna.platform.win32.User32
 import com.sun.jna.platform.win32.WinDef.HWND
 import com.sun.jna.platform.win32.WinDef.POINT
 import com.sun.jna.platform.win32.WinDef.UINT
+import com.sun.jna.platform.win32.WinUser.HMONITOR
+import com.sun.jna.platform.win32.WinUser.MONITORINFO
 import com.sun.jna.win32.StdCallLibrary
 import com.sun.jna.win32.W32APIOptions
 
@@ -34,6 +36,14 @@ internal interface ExtendedUser32 : User32 {
      * 把屏幕坐标转换为指定窗口的客户区坐标。`WM_NCHITTEST` 的 lParam 是屏幕坐标，需转换后再做命中判定。
      */
     fun ScreenToClient(hWnd: HWND, lpPoint: POINT): Boolean
+
+    /**
+     * 取得显示器信息（`MONITORINFO.rcMonitor` 为该显示器的完整屏幕矩形）。
+     *
+     * 这里显式声明返回 Kotlin `Boolean`（底层 `GetMonitorInfoA`），而非复用 JNA platform [User32] 的
+     * `GetMonitorInfo`（其返回 JNA `BOOL`，无法直接用 `!` 取反）。
+     */
+    fun GetMonitorInfoA(hMonitor: HMONITOR, lpmi: MONITORINFO): Boolean
 
     companion object {
         val INSTANCE: ExtendedUser32 =
@@ -87,6 +97,9 @@ internal object Win32 {
 
     // GetWindow 关系
     const val GW_CHILD: Int = 5
+
+    // MonitorFromWindow 标志：无相交显示器时返回最近的显示器
+    const val MONITOR_DEFAULTTONEAREST: Int = 0x00000002
 
     // ShowWindow / WINDOWPLACEMENT.showCmd
     const val SW_SHOWMAXIMIZED: Int = 3

@@ -4,6 +4,10 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertIs
 import kotlin.test.assertNull
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.take
+import kotlinx.coroutines.flow.toList
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import me.paxton.yanamix.domain.error.DomainResult
 import me.paxton.yanamix.domain.id.MediaId
@@ -12,6 +16,7 @@ import me.paxton.yanamix.domain.id.ServerId
 import me.paxton.yanamix.domain.playback.UserTrackSelection
 import me.paxton.yanamix.platform.api.storage.SettingsStore
 
+@OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
 class RealTrackSelectionRepositoryTest {
     private val serverId = ServerId("server-1")
     private val ref = MediaRef(serverId, MediaId("media-1"))
@@ -72,6 +77,47 @@ class RealTrackSelectionRepositoryTest {
         val repo = RealTrackSelectionRepository(store)
 
         assertIs<DomainResult.Failure>(repo.set(ref, UserTrackSelection(audioTrackId = "1")))
+    }
+
+    @Test
+    fun observeEmitsInitialStoredValueThenReEmitsAfterMatchingWrite() = runTest {
+        val store = MemorySettingsStore()
+        store.writeString("emby.servers", sessionJson)
+        val repo = RealTrackSelectionRepository(store)
+        repo.set(ref, UserTrackSelection(audioTrackId = "1"))
+
+        val emissions = mutableListOf<UserTrackSelection?>()
+        val collector = launch { repo.observe(ref).take(2).toList(emissions) }
+        runCurrent()
+        // A write for the same ref pushes a fresh read to the observer.
+        repo.set(ref, UserTrackSelection(audioTrackId = "2", subtitleTrackId = "5"))
+        collector.join()
+
+        assertEquals(
+            listOf<UserTrackSelection?>(
+                UserTrackSelection(audioTrackId = "1"),
+                UserTrackSelection(audioTrackId = "2", subtitleTrackId = "5"),
+            ),
+            emissions,
+        )
+    }
+
+    @Test
+    fun observeIgnoresWritesForOtherMedia() = runTest {
+        val store = MemorySettingsStore()
+        store.writeString("emby.servers", sessionJson)
+        val repo = RealTrackSelectionRepository(store)
+        val other = MediaRef(serverId, MediaId("media-2"))
+
+        val emissions = mutableListOf<UserTrackSelection?>()
+        val collector = launch { repo.observe(ref).toList(emissions) }
+        runCurrent()
+        repo.set(other, UserTrackSelection(audioTrackId = "9"))
+        runCurrent()
+
+        // Only the initial (null) emission; the unrelated write does not push to this observer.
+        assertEquals(listOf<UserTrackSelection?>(null), emissions)
+        collector.cancel()
     }
 
     private class MemorySettingsStore : SettingsStore {

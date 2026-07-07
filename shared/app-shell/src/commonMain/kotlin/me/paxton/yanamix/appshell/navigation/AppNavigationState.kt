@@ -174,6 +174,30 @@ class AppNavigationState(
         recompute()
     }
 
+    /**
+     * 原地替换当前路由，不压栈也不弹栈，故随后的 [goBack] 仍回到被替换路由之前的目标。用于把播放器切到兄弟
+     * 集：返回目标保持为详情页，而非上一集。
+     *
+     * new-ui 的 Nav3 模型里播放器是 [playerOverlay]（不入任何标签栈），`_currentRoute` 由 [recompute] 从
+     * overlay / 活动标签栈派生。因此换集时原地替换 overlay 实例即可：`playerRoute != null` 保持为真，壳层
+     * [me.paxton.yanamix.appshell.App] 的 `PlayerRoute` composable 身份不变（`remember` 的 player/surface/
+     * 全屏状态全部存活），仅 `mediaRef` prop 变化触发媒体生命周期 effect 原地换源（ADR-0029）。非 Player 路由
+     * 则原地替换活动标签栈栈顶，并释放被丢弃栈顶条目的 Holder。用 [NavTransition.None]：换集为原地换源，
+     * 无横向滑动 / 淡入淡出切换动画。
+     */
+    fun replaceCurrent(route: AppRoute) {
+        if (route is AppRoute.Player) {
+            playerOverlay = route
+        } else {
+            val tab = activeTabRef ?: return
+            val stack = tabStacks.getValue(tab)
+            disposeEntry(stack.removeAt(stack.lastIndex))
+            stack.add(route)
+        }
+        _lastTransition.value = NavTransition.None
+        recompute()
+    }
+
     fun goBack(): Boolean {
         // 全屏播放覆盖层优先出栈（退出播放）。
         if (playerOverlay != null) {

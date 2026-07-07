@@ -34,6 +34,7 @@ app 启动先显示 **Splash（启动动画 + logo）**，期间读取 fake `Ser
 | 播放页 | `PlayerScreen` | `PlayerRoute` | `mediaRef: MediaRef`、`resume: Boolean = false` | 播放入口、播放控制、fake player 联调 |
 | 设置页 | `SettingsScreen` | `SettingsRoute` | — | 应用设置、播放偏好、外观设置 |
 | 诊断页 | `DiagnosticsScreen` | `DiagnosticsRoute` | — | 网络、平台能力、日志、错误诊断 |
+| 交互与界面选项子页 | `PlayerInteractionSettingsScreen` | `PlayerInteractionSettings`（`AppRoute`） | — | 从设置页 push；播放器滑动手势开关（亮度/音量/进度）、overlay 显示项开关（缓冲速度/系统时间/剩余电量/Logo）、长按倍速（开关 + 倍率条 + 长按滑动调速开关）；安卓独占项（`InputProfile.Touch`）在桌面/TV 不显示。返回回到设置页 |
 | 演职人员详情页 | `PersonDetailsScreen` | `PersonDetailsRoute` | `personRef: PersonRef` | 人物简介、参与作品、外部链接 |
 | 媒体库浏览页 | `LibraryBrowseScreen` | `LibraryBrowseRoute` | `libraryId: LibraryId`, `libraryName: String` | 某媒体库内全部/类型/文件夹三 tab 浏览（点库卡片进入） |
 | 媒体列表页 | `MediaListScreen` | `MediaListRoute` | `serverId: ServerId`, `libraryId: LibraryId`, `title: String`, `filter: MediaListFilter` | 按类型（`MediaListFilter.Genre(genreRef)`）或文件夹（`MediaListFilter.Folder(folderRef)`）过滤的媒体列表（单层下钻，不递归子文件夹） |
@@ -67,6 +68,9 @@ flowchart TD
 
     Set -->|诊断| Diag[DiagnosticsScreen]
     Diag -->|返回| Set
+
+    Set -->|交互与界面选项| PInter[PlayerInteractionSettingsScreen]
+    PInter -->|返回| Set
 ```
 
 边表（精确版）：
@@ -101,6 +105,8 @@ flowchart TD
 | IconManagement | 返回 / 选择完成 | ServerManagement | — | 返回来源；选择模式保存服务器图标后返回服务器管理页 |
 | Settings | 顶部「外观」入口 | AppearanceSettings | — | push；见 ADR-0031 |
 | AppearanceSettings | 返回 | Settings | — | 返回；系统返回键 / 顶栏返回按钮均出栈 |
+| Settings | 交互与界面选项 | PlayerInteractionSettings | — | push |
+| PlayerInteractionSettings | 返回 | Settings | — | 返回 |
 | Details | 其他服务器上的同一部 | Details | 目标 `mediaRef` | **后续阶段**；跨 server 判同后跳到另一 server 的同一部 |
 
 > **缓存为预留顶层 slot，当前无已接入跳转**，故不出现在上图与边表；其 route 接入后再补登记进入 / 返回跳转。
@@ -132,7 +138,9 @@ flowchart TD
 | 2026-06-22 | 登记 `LibraryBrowseRoute(libraryId, libraryName)` 与 `MediaListRoute(serverId, libraryId, title, filter)` 及 Library→LibraryBrowse、LibraryBrowse→MediaList/Details、MediaList→Details 跳转 | 新增媒体库分类浏览页（全部/类型/文件夹三 tab）与媒体列表页；路由参数用 domain 引用（不传整个 model），见 ADR-0025 |
 | 2026-06-25 | 登记 `IconManagementRoute(mode)` 及服务器管理页到图标管理页的管理/选择跳转 | 新增服务器自定义图标与图标包管理页面，见 ADR-0026 |
 | 2026-06-26 | `DetailsRoute` 增加可选 `playbackTargetRef`，登记 Library 继续观看 episode 进入同一剧集详情页但指定目标集 | 用户要求通过继续观看进入媒体详情页与点击媒体卡片进入媒体详情页为同一页面，播放按钮与选轨直接对应继续观看集；见 ADR-0027 修订 |
+| 2026-06-30 | 登记弹幕「手动选集」为播放器 overlay 内面板交互，不引入新 Screen/Route、不入导航栈 | 手动选集是 `PlayerScreen` 控制层弹幕面板内的搜索 + 结果列表 + 绑定操作，属播放器内交互（与音轨/字幕选择面板同级），非独立目的地；选择结果持久化到 `danmaku.binding.<serverId>.<mediaId>`，下次播放同一集直接使用。见弹幕 Stage Plan D6 |
 | 2026-07-02 | 登记 `AppearanceSettingsRoute` 及 Settings→AppearanceSettings 跳转 | 新增外观设置子页面，`SettingsScreen` 顶部入口 row push 进入；主题模式 / 主题色 / 动态主题 / AMOLED 从 Settings 内联段落改为独立子页面；不新增顶层目的地；见 ADR-0031 v1.1 |
 | 2026-07-03 | 顶层 tab 切换语义从「不堆后退栈」改为「各标签各自保留独立回退栈」：切标签不清栈、返回数据 + 界面位置全保留；系统返回停当前栈根不跨标签；换活动服务器清依赖服务器标签栈（Library / Search）；新增页面切换动画（标签互切淡入淡出、栈内 push/pop 横向滑动）；`Player` 明确为独立全屏覆盖层 | 反转 ADR-0006 决策第 4 条，见 ADR-0032 与 `docs/stages/changes/stage-8-per-tab-backstack-and-transitions.md` |
 | 2026-07-04 | 导航**契约不变**（目的地 / 路由 / 参数 / 跳转与 ADR-0032 一致），仅**实现机制**从自研导航壳改为多平台 Navigation 3：`AppRoute : NavKey`，每标签一个 `NavDisplay`（外套按标签 `SaveableStateHolder`）承载 per-tab 多栈 + 状态保留 + 切换动画，`AppNavigationState` 保留为 Nav3 门面（feature 仍只调 `navigateTo` / `goBack`）。ADR-0032 的 UX 需求全部沿用 | 见 ADR-0033 与 `docs/stages/changes/stage-8-nav3-adoption.md` |
 | 2026-07-06 | 登记 `FavoritesRoute`（收藏页）为第五个顶层目的地（侧边栏 Main 段，Library 之下，读当前激活 Server，不入竖屏底部导航）；登记 Favorites→Details（电影/剧集/季）、Favorites→Details(seriesRef+playbackTargetRef)（集）、Favorites→PersonDetails（演员）跳转；切换活动服务器时 Favorites 栈随 Library / Search 一并回根 | 新增收藏页（电影/剧集/演员/集/季五标签），见 ADR-0037 |
+| 2026-07-06 | 登记 `PlayerInteractionSettingsRoute`（「交互与界面选项」子页）与 Settings↔PlayerInteractionSettings 跳转 | 新增播放器交互与界面选项设置子页（滑动手势开关 / overlay 显示项开关 / 长按倍速），从设置页 push 进入、返回回到设置页，与 Diagnostics 同款子页模式；见 ADR-0038 |

@@ -48,6 +48,11 @@ include(
     ":shared:playback:playback-resolver",
     ":shared:playback:playback-session",
     ":shared:playback:playback-testing",
+    ":shared:danmaku:danmaku-api",
+    ":shared:danmaku:danmaku-ui",
+    ":shared:danmaku:danmaku-source-dandanplay",
+    ":shared:danmaku:danmaku-source-dandanplay-compatible",
+    ":shared:danmaku:danmaku-testing",
     ":shared:video-player:video-player-api",
     ":shared:video-player:video-player-backend-fake",
     ":shared:video-player:video-player-backend-mpv",
@@ -71,4 +76,6 @@ include(
 
     ":datasource:datasource-api",
     ":datasource:emby",
+
+    ":experiments:transparent-overlay-probe",
 )

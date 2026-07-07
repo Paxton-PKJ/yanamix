@@ -16,11 +16,18 @@ internal data class MpvLoadRequest(
     val externalSubtitles: List<MpvExternalSubtitle>,
     val tracks: PlayerTracks,
     val selectedTracks: SelectedTrackState,
-    // mpv ordinal -> datasource id, per track type. mpv assigns vid/aid/sid in independent
-    // ordinal namespaces, so a single combined map would lose entries on ordinal collisions.
-    val videoOrdinalToOriginalId: Map<String, String> = emptyMap(),
-    val audioOrdinalToOriginalId: Map<String, String> = emptyMap(),
-    val subtitleOrdinalToOriginalId: Map<String, String> = emptyMap(),
+    // datasource id -> mpv ordinal, per track type. mpv numbers vid/aid/sid in independent 1-based
+    // namespaces; these maps are applied ONLY at the libmpv aid/vid/sid call site so datasource ids
+    // stay canonical at every event/UI boundary (see ADR-0023). Empty when the source ids are not all
+    // numeric — then the datasource id is passed through unchanged. The subtitle map covers embedded
+    // tracks only; external subtitles are added with `sub-add` and never carry an ordinal.
+    val videoDatasourceToMpvId: Map<String, String> = emptyMap(),
+    val audioDatasourceToMpvId: Map<String, String> = emptyMap(),
+    val subtitleDatasourceToMpvId: Map<String, String> = emptyMap(),
+    // Resume position folded into mpv's `start` option so decoding begins here, with no post-load seek
+    // (which would present frame 0 then jump — a visible flash). Set for both the first load and an
+    // in-place episode switch, so neither path relies on a queued pendingSeek. Null means start from 0.
+    val startPosition: PlayerPosition? = null,
 )
 
 internal data class MpvExternalSubtitle(

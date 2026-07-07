@@ -183,11 +183,13 @@ class AndroidAppFileSystem(context: Context) : AppFileSystem {
         cache = FileRef(context.cacheDir.absolutePath),
         settings = FileRef(File(context.filesDir, "settings").absolutePath),
         downloads = FileRef(File(context.filesDir, "downloads").absolutePath),
+        fonts = FileRef(File(context.filesDir, "fonts").absolutePath),
     )
 
     init {
         directories.settings.toFile().ensureDirectory()
         directories.downloads.toFile().ensureDirectory()
+        directories.fonts.toFile().ensureDirectory()
     }
 
     override suspend fun exists(file: FileRef): Boolean = withContext(Dispatchers.IO) {

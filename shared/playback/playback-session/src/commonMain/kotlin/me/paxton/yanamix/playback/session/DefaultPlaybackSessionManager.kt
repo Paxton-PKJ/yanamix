@@ -22,6 +22,7 @@ class DefaultPlaybackSessionManager(
     private val reportClock: PlaybackReportClock = PlaybackReportClock.monotonic(),
 ) : PlaybackSessionManager {
     private var activeSession: PlaybackSessionState? = null
+    private var lastClosedSessionRef: PlaybackSessionRef? = null
     private var nextSessionNumber: Long = 0
 
     override suspend fun prepare(request: PlaybackSessionPrepareRequest): DomainResult<PreparedPlaybackSession> {
@@ -43,6 +44,7 @@ class DefaultPlaybackSessionManager(
             resumePosition = request.resumePosition,
             lastKnownPosition = request.resumePosition?.position,
             lastProgressReportedAt = null,
+            lastProgressReport = null,
             started = false,
         )
         return DomainResult.Success(
@@ -56,6 +58,9 @@ class DefaultPlaybackSessionManager(
 
     override suspend fun reportStarted(session: PlaybackSessionRef, position: Duration): DomainResult<Unit> {
         val state = activeSessionFor(session) ?: return missingSession(session)
+        if (state.started) {
+            return DomainResult.Success(Unit)
+        }
         val reporter = state.reporter ?: return reporterUnsupported()
         return reporter.reportStart(
             PlaybackStartReport(
@@ -87,6 +92,11 @@ class DefaultPlaybackSessionManager(
             activeSession = state.copy(lastKnownPosition = position)
             return DomainResult.Success(Unit)
         }
+        val progressReport = PlaybackProgressReportState(position, reason, isPaused)
+        if (reason == PlaybackProgressReportReason.Checkpoint && progressReport == state.lastProgressReport) {
+            activeSession = state.copy(lastKnownPosition = position)
+            return DomainResult.Success(Unit)
+        }
         val reporter = state.reporter ?: return reporterUnsupported()
         return reporter.reportProgress(
             PlaybackProgressReport(
@@ -100,7 +110,11 @@ class DefaultPlaybackSessionManager(
                 mediaSourceId = state.mediaSourceId,
             )
         ).mapReporterResult {
-            activeSession = state.copy(lastKnownPosition = position, lastProgressReportedAt = now)
+            activeSession = state.copy(
+                lastKnownPosition = position,
+                lastProgressReportedAt = now,
+                lastProgressReport = progressReport,
+            )
         }
     }
 
@@ -111,9 +125,10 @@ class DefaultPlaybackSessionManager(
         stopStartedSession(session, position, removeWhenStopped = true)
 
     override suspend fun close(session: PlaybackSessionRef): DomainResult<Unit> {
-        val state = activeSessionFor(session) ?: return missingSession(session)
+        val state = activeSessionFor(session) ?: return closedOrMissingSession(session)
         if (!state.started) {
             activeSession = null
+            lastClosedSessionRef = state.ref
             return DomainResult.Success(Unit)
         }
         val position = state.lastKnownPosition ?: state.resumePosition?.position ?: Duration.ZERO
@@ -140,9 +155,10 @@ class DefaultPlaybackSessionManager(
         position: Duration,
         removeWhenStopped: Boolean,
     ): DomainResult<Unit> {
-        val state = activeSessionFor(session) ?: return missingSession(session)
+        val state = activeSessionFor(session) ?: return closedOrMissingSession(session)
         if (!state.started) {
             activeSession = null
+            lastClosedSessionRef = state.ref
             return DomainResult.Success(Unit)
         }
         return stopStartedState(state, position, removeWhenStopped)
@@ -165,7 +181,12 @@ class DefaultPlaybackSessionManager(
                 mediaSourceId = state.mediaSourceId,
             )
         ).mapReporterResult {
-            activeSession = if (removeWhenStopped) null else state.copy(lastKnownPosition = position)
+            if (removeWhenStopped) {
+                activeSession = null
+                lastClosedSessionRef = state.ref
+            } else {
+                activeSession = state.copy(lastKnownPosition = position)
+            }
         }
     }
 
@@ -179,6 +200,9 @@ class DefaultPlaybackSessionManager(
 
     private fun missingSession(session: PlaybackSessionRef): DomainResult.Failure =
         DomainResult.Failure(PlaybackError.MissingSession("Playback session ${session.id.value} was not found."))
+
+    private fun closedOrMissingSession(session: PlaybackSessionRef): DomainResult<Unit> =
+        if (lastClosedSessionRef == session) DomainResult.Success(Unit) else missingSession(session)
 
     private fun reporterUnsupported(): DomainResult.Failure =
         DomainResult.Failure(PlaybackError.ReporterUnsupported("Playback reporter is not available for this session."))
@@ -212,6 +236,13 @@ class DefaultPlaybackSessionManager(
         val resumePosition: PlaybackPosition?,
         val lastKnownPosition: Duration?,
         val lastProgressReportedAt: Duration?,
+        val lastProgressReport: PlaybackProgressReportState?,
         val started: Boolean,
+    )
+
+    private data class PlaybackProgressReportState(
+        val position: Duration,
+        val reason: PlaybackProgressReportReason,
+        val isPaused: Boolean,
     )
 }

@@ -29,6 +29,7 @@ import me.paxton.yanamix.domain.settings.AppDisplayLanguage
 import me.paxton.yanamix.domain.settings.AppLanguageSettings
 import me.paxton.yanamix.feature.settings.appearance.appearanceStrings
 import me.paxton.yanamix.feature.settings.appearance.entrySummary
+import me.paxton.yanamix.ui.foundation.i18n.localizedAppText
 
 @Composable
 fun SettingsScreen(
@@ -37,7 +38,19 @@ fun SettingsScreen(
     onPreferredAudioLanguageSelected: (String?) -> Unit,
     onPreferredSubtitleLanguageSelected: (String?) -> Unit,
     onNavigateToDiagnostics: () -> Unit,
+    onNavigateToInteraction: () -> Unit = {},
     onClearCache: () -> Unit,
+    onToggleDanmakuSource: (String, Boolean) -> Unit = { _, _ -> },
+    onDeleteDanmakuSource: (String) -> Unit = {},
+    onAddDanmakuSource: (name: String, address: String) -> Unit = { _, _ -> },
+    onAddBlocklistEntry: (String, Boolean) -> Unit = { _, _ -> },
+    onRemoveBlocklistEntry: (String) -> Unit = {},
+    onToggleBlocklistEntry: (String, Boolean) -> Unit = { _, _ -> },
+    onImportDanmakuFont: (fileName: String, bytes: ByteArray) -> Unit = { _, _ -> },
+    onDeleteDanmakuFont: (String) -> Unit = {},
+    onSelectDanmakuFont: (String?) -> Unit = {},
+    onToggleDanmakuBold: (Boolean) -> Unit = {},
+    onDismissDanmakuFontError: () -> Unit = {},
 ) {
     val content = state as? SettingsUiState.Content ?: return
     var languageDialog by remember { mutableStateOf<LanguageDialogTarget?>(null) }
@@ -123,6 +136,32 @@ fun SettingsScreen(
 
         HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp))
 
+        // 交互与界面选项入口（子页：滑动手势 / overlay 显示项 / 长按倍速）。
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable { onNavigateToInteraction() }
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = localizedAppText(simplifiedChinese = "交互与界面选项", english = "Interaction & interface"),
+                    style = MaterialTheme.typography.bodyLarge,
+                )
+                Text(
+                    text = localizedAppText(
+                        simplifiedChinese = "滑动手势、overlay 显示项与长按倍速",
+                        english = "Swipe gestures, overlay display, long-press speed",
+                    ),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+
+        HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp))
+
         // Diagnostics entry
         Row(
             modifier = Modifier
@@ -140,6 +179,29 @@ fun SettingsScreen(
                 )
             }
         }
+
+        HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp))
+
+        // 弹幕分区（v1.5 修订：仅源管理 + 关键词黑名单；凭证后续按需补充）
+        DanmakuSettingsSection(
+            sources = content.danmakuSources,
+            blocklist = content.danmakuBlocklist,
+            fonts = content.danmakuFonts,
+            selectedFontId = content.danmakuFontId,
+            boldEnabled = content.danmakuBold,
+            fontError = content.danmakuFontError,
+            onToggleSource = onToggleDanmakuSource,
+            onDeleteSource = onDeleteDanmakuSource,
+            onAddSource = onAddDanmakuSource,
+            onAddBlocklistEntry = onAddBlocklistEntry,
+            onRemoveBlocklistEntry = onRemoveBlocklistEntry,
+            onToggleBlocklistEntry = onToggleBlocklistEntry,
+            onImportFont = onImportDanmakuFont,
+            onDeleteFont = onDeleteDanmakuFont,
+            onSelectFont = onSelectDanmakuFont,
+            onToggleBold = onToggleDanmakuBold,
+            onDismissFontError = onDismissDanmakuFontError,
+        )
     }
 
     if (showClearCacheDialog) {

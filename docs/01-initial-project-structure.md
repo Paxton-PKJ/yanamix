@@ -124,6 +124,14 @@ Yanamix/
 │   │   ├── playback-resolver/
 │   │   ├── playback-session/
 │   │   └── playback-testing/
+│   ├── danmaku/
+│   │   ├── danmaku-api/                # 模型+抽象：Danmaku/DanmakuProvider/DanmakuSession/
+│   │   │                               # DanmakuMatcher/DanmakuConfig/DanmakuRichText。禁 HTTP/Compose/具体源
+│   │   ├── danmaku-ui/                 # 纯 Compose 渲染：DanmakuHost + DanmakuHostState + 轨道
+│   │   ├── danmaku-source-dandanplay/  # 弹弹play 官方 provider（Ktor+签名，固定 baseUrl）
+│   │   ├── danmaku-source-dandanplay-compatible/  # 兼容弹弹play协议的自部署源 provider
+│   │   │                               # （无需签名、baseUrl 可配，如 danmu_api）
+│   │   └── danmaku-testing/            # fake provider、fixtures
 │   └── video-player/
 │       ├── video-player-api/
 │       ├── video-player-ui/
@@ -165,7 +173,7 @@ Yanamix/
 `shared/` 下所有有多个子模块的父目录都做了分组，分两种风格，差异是**有意**的：
 
 - **聚合 module**：`shared/playback` 与 `shared/video-player` 本身是 Gradle module（在 `settings.gradle.kts` 中以 `:shared:playback` / `:shared:video-player` include），允许初期把子模块内容合并进父模块，等边界稳定后再拆出子模块。子模块边界仍在演进的层适用此风格。
-- **分组目录**：`shared/platform`、`shared/ui`、`shared/feature` 与 `datasource/` 只是分组目录，**不**是 Gradle module，`settings.gradle.kts` 中只 include 各子模块。子模块边界从一开始就稳定的层适用此风格。
+- **分组目录**：`shared/platform`、`shared/ui`、`shared/feature`、`shared/danmaku` 与 `datasource/` 只是分组目录，**不**是 Gradle module，`settings.gradle.kts` 中只 include 各子模块。子模块边界从一开始就稳定的层适用此风格。
 
 子模块命名规则：**子模块名要能脱离父目录独立讲清自己是什么**。
 
@@ -321,6 +329,8 @@ shared:feature:player
   -> shared:data
   -> shared:video-player:video-player-api
   -> shared:video-player:video-player-ui
+  -> shared:danmaku:danmaku-ui             # 渲染 DanmakuHost（D4 新增）
+  -> shared:danmaku:danmaku-api            # 读取 DanmakuConfig 类型（D4 新增）
 
 shared:data
   -> shared:domain
@@ -328,6 +338,9 @@ shared:data
   -> datasource:datasource-api
   -> shared:playback:playback-resolver
   -> shared:playback:playback-session
+  -> shared:danmaku:danmaku-api            # 用抽象编排（D2 新增）
+  -> (DI) shared:danmaku:danmaku-source-dandanplay
+  -> (DI) shared:danmaku:danmaku-source-dandanplay-compatible  # ADR-0032 新增
 
 shared:playback:playback-resolver,
 shared:playback:playback-session
@@ -343,6 +356,22 @@ shared:video-player:video-player-ui
 shared:video-player:video-player-backend-mpv
   -> shared:video-player:video-player-api
   -> mpv / libmpv
+
+shared:danmaku:danmaku-ui
+  -> shared:danmaku:danmaku-api
+  -> shared:ui:foundation
+  -> shared:ui:adaptive
+
+shared:danmaku:danmaku-source-dandanplay
+  -> shared:danmaku:danmaku-api
+  -> shared:platform:api                   # HTTP/安全存储抽象
+
+shared:danmaku:danmaku-source-dandanplay-compatible
+  -> shared:danmaku:danmaku-api
+  -> shared:platform:api                   # HTTP 抽象（无需安全存储，不签名）
+
+shared:danmaku:danmaku-testing
+  -> shared:danmaku:danmaku-api
 
 datasource:*
   -> datasource:datasource-api
@@ -365,6 +394,11 @@ datasource:*
 - `shared:feature:*` 直接依赖 Emby/Jellyfin DTO；UI 只使用 domain model 或 feature ui state。
 - `shared:video-player:video-player-api`、`shared:video-player:video-player-ui` 依赖 mpv、MediaMP 或任何具体 backend artifact。
 - `shared:feature:player` 直接依赖 `shared:playback:playback-resolver`、`shared:playback:playback-session`、`datasource:*` 或任何具体播放器 backend；统一走 `shared:data`。
+- `shared:danmaku:danmaku-api` 依赖 Ktor、Compose、具体弹幕源、shared:data。
+- `shared:danmaku:danmaku-ui` 依赖 shared:data、具体弹幕源、HTTP。
+- `shared:danmaku:danmaku-source-dandanplay` 依赖 Compose、其他弹幕源模块。
+- `shared:danmaku:danmaku-source-dandanplay-compatible` 依赖 Compose、其他弹幕源模块；不签名、不依赖安全存储（TokenStore）。
+- 除 `shared:danmaku:danmaku-source-dandanplay` 和 `shared:danmaku:danmaku-source-dandanplay-compatible` 外，任何模块包含弹弹play 协议 DTO 或签名逻辑。
 - `shared:platform:*` 依赖 feature、ui、video-player、datasource 实现。
 - `shared:ui:foundation` 依赖 `shared:feature:*` 或 `shared:data`。
 - `app/*` 之外的普通业务模块直接读取 Android `Context` 或 desktop window API（除非该模块就是 `shared:platform:*`）。
@@ -453,6 +487,12 @@ include(
     ":shared:playback:playback-session",
     ":shared:playback:playback-testing",
 
+    ":shared:danmaku:danmaku-api",
+    ":shared:danmaku:danmaku-ui",
+    ":shared:danmaku:danmaku-source-dandanplay",
+    ":shared:danmaku:danmaku-source-dandanplay-compatible",
+    ":shared:danmaku:danmaku-testing",
+
     ":shared:video-player",
     ":shared:video-player:video-player-api",
     ":shared:video-player:video-player-ui",
@@ -497,3 +537,5 @@ include(
 |---|---|---|---|
 | 2026-06-09 | v1.1 | 默认真实播放器后端从 MediaMP 改为 mpv，并同步模块目录、依赖图、禁止依赖规则、settings include 草案与参考链接 | 阶段六已决定不使用 MediaMP，改由 `video-player-backend-mpv` 统一 Android、Windows、Linux 三端 mpv 调用；见 `docs/initial-changes/2026-06-09-default-player-backend-mpv.md`、ADR-0014、ADR-0015 |
 | 2026-06-09 | v1.2 | 补充 Stage 6 libmpv 原生接入 spike 作为播放器公共契约定型前置门禁 | 原生渲染、线程模型、native packaging 和 license 会影响 `video-player-api` 的 surface / capability / event 契约，见 ADR-0016 |
+| 2026-06-29 | v1.3 | 新增 `shared/danmaku/` 聚合模块组（danmaku-api、danmaku-ui、danmaku-source-dandanplay、danmaku-testing）；更新目录树、依赖方向图、禁止条款、settings include 草案 | 弹幕系统作为新增子系统，见 `docs/initial-changes/2026-06-29-danmaku-module-group.md`、ADR-0030、ADR-0031 |
+| 2026-06-30 | v1.4 | 新增 `danmaku-source-dandanplay-compatible` 子模块；更新目录树、依赖方向图、禁止条款、settings include 草案 | 支持兼容弹弹play协议、无需签名、baseUrl 可配的自部署弹幕源（如 danmu_api），见 `docs/initial-changes/2026-06-30-danmaku-compatible-provider.md`、ADR-0032 |

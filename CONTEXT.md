@@ -15,11 +15,11 @@ resolver 加工后给播放器的就绪指令，已选默认 source、已按用�
 _Avoid_: PlaybackInfo
 
 **PlayerMediaSource**:
-`PlayerMedia` 内的单个播放源。track id 在 resolver 产出时是 datasource id；进入 mpv backend 内部后被规范化为 mpv 类型内 ordinal。公共 API（`PlayerTracks`、`SelectedTrackState`）中的 track id 始终是 datasource id。
+`PlayerMedia` 内的单个播放源。track id 始终是 datasource id——从 resolver 产出到公共 API（`PlayerTracks`、`SelectedTrackState`）再到 overlay 全程一致。mpv ordinal 仅在 mpv backend 设置 `aid/vid/sid` 的调用点由 `MpvLoadRequest` 的正向映射临时翻译，不进入任何事件或 UI（见 ADR-0028）。
 _Avoid_: MediaSource（Emby DTO 名）
 
 **SelectedTrackState**:
-播放器层"当前选中轨道"的状态快照。`videoTrackId` / `audioTrackId` / `subtitleTrackId` 在 backend 边界外是 datasource id；在 mpv backend 内部是 ordinal。回写 `TrackSelectionRepository` 时必须是 datasource id。
+播放器层"当前选中轨道"的状态快照。`videoTrackId` / `audioTrackId` / `subtitleTrackId` 在所有边界（事件、UI、`select*` 入参、回写 `TrackSelectionRepository`）都是 datasource id；mpv ordinal 不出现在此类型（见 ADR-0028）。
 _Avoid_: TrackSelection（易与 `UserTrackSelection` 混淆）
 
 ### 轨道选择

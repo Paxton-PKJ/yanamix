@@ -50,6 +50,8 @@ class PlayerPlaybackEventBridge(
         is PlayerEvent.BufferingChanged,
         is PlayerEvent.SourceChanged,
         is PlayerEvent.SurfaceChanged,
+        is PlayerEvent.SpeedChanged,
+        PlayerEvent.FirstFrameRendered,
         is PlayerEvent.ErrorOccurred,
         -> DomainResult.Success(Unit)
     }
@@ -61,10 +63,10 @@ class PlayerPlaybackEventBridge(
     }
 
     // Player-internal track changes are a valid selection origin (see ADR-0023). Only persist when
-    // the user actively switched tracks (origin == User) and every selected id mapped back to a
-    // datasource id; an unmapped id (mpv runtime-discovered track) would corrupt the stored value.
+    // the user actively switched tracks (origin == User); selection ids are datasource ids at the
+    // event boundary, so they can be written straight to the repository.
     private suspend fun persistUserTrackSelection(event: PlayerEvent.TracksChanged): DomainResult<Unit> {
-        if (event.origin != TrackChangeOrigin.User || event.containsUnmappedTracks) {
+        if (event.origin != TrackChangeOrigin.User) {
             return DomainResult.Success(Unit)
         }
         return trackSelectionRepository.set(

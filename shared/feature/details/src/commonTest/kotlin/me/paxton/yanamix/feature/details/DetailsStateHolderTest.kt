@@ -8,6 +8,12 @@ import kotlin.test.assertTrue
 import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Instant
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceUntilIdle
@@ -279,6 +285,43 @@ class DetailsStateHolderTest {
     }
 
     @Test
+    fun externalTrackSelectionWriteSyncsIntoDetailsAfterTracksResolved() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val scope = TestScope(dispatcher)
+        val trackRepo = RecordingTrackSelectionRepository()
+        val holder = holder(scope, movieDetail(), targetEpisodeId = null, trackRepo = trackRepo)
+        scope.advanceUntilIdle()
+
+        // Simulate the player overlay persisting a different audio track to the same repository.
+        trackRepo.set(MediaRef(serverId, MediaId("movie-1")), UserTrackSelection(audioTrackId = "a2"))
+        scope.advanceUntilIdle()
+
+        val content = assertIs<DetailsUiState.Content>(holder.state.value)
+        assertEquals("a2", content.selectedTracks.audioTrackId)
+    }
+
+    @Test
+    fun selectAudioTrackPersistsToPlaybackTargetEpisodeRefForSeries() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val scope = TestScope(dispatcher)
+        val trackRepo = RecordingTrackSelectionRepository()
+        val detail = seriesDetail(
+            seasons = listOf(season(1)),
+            episodes = listOf(episode("s1e1", 1, 1, WatchStatus.InProgress, lastPlayed = "2026-03-01T00:00:00Z")),
+        )
+        val holder = holder(scope, detail, targetEpisodeId = "s1e1", trackRepo = trackRepo)
+        scope.advanceUntilIdle()
+
+        holder.selectAudioTrack("a2")
+        scope.advanceUntilIdle()
+
+        // The player prepares with the episode ref, so the selection must be keyed by that episode —
+        // not the series ref (the bug: written to series, read back by episode, never applied).
+        assertEquals(MediaRef(serverId, MediaId("s1e1")), trackRepo.lastWrittenRef)
+        assertEquals("a2", trackRepo.lastWritten?.audioTrackId)
+    }
+
+    @Test
     fun toggleWatchedMarksPlaybackTargetEpisodeWatchedAndRoundTrips() = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
         val scope = TestScope(dispatcher)
@@ -462,13 +505,17 @@ class DetailsStateHolderTest {
         var lastWrittenRef: MediaRef? = null
         var lastWritten: UserTrackSelection? = null
         private val storage = mutableMapOf<MediaRef, UserTrackSelection>()
+        private val writes = MutableSharedFlow<MediaRef>(extraBufferCapacity = 64)
         override suspend fun get(ref: MediaRef): DomainResult<UserTrackSelection?> = DomainResult.Success(storage[ref])
         override suspend fun set(ref: MediaRef, selection: UserTrackSelection): DomainResult<Unit> {
             lastWrittenRef = ref
             lastWritten = selection
             storage[ref] = selection
+            writes.tryEmit(ref)
             return DomainResult.Success(Unit)
         }
+        override fun observe(ref: MediaRef): Flow<UserTrackSelection?> =
+            merge(flow { emit(storage[ref]) }, writes.filter { it == ref }.map { storage[ref] })
     }
 
     private class RecordingMediaUserDataUseCase : MediaUserDataUseCase {

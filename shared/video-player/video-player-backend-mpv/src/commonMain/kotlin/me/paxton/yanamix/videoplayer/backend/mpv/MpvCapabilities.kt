@@ -29,6 +29,7 @@ internal fun mpvPlayerCapabilities(profile: MpvRuntimeProfile): PlayerCapabiliti
         supportsVideoTrackSelection = provided,
         supportsSourceSelection = provided,
         supportsPlaybackSpeedChange = provided,
+        supportsStatsOverlay = provided,
         supportsSurfaceBinding = provided,
         playbackProfile = if (provided) mpvPlaybackProfile(profile) else PlayerPlaybackProfile(),
         surfaceCapabilities = if (provided) mpvSurfaceCapabilities(profile) else PlayerSurfaceCapabilities(),

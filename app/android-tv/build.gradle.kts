@@ -9,4 +9,5 @@ dependencies {
     implementation(project(":datasource:emby"))
 
     implementation(libs.androidx.activity.compose)
+    implementation(libs.androidx.core.ktx)
 }

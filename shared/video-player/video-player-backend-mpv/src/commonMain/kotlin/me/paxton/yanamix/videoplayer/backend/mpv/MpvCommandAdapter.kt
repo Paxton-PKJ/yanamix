@@ -21,6 +21,7 @@ internal class MpvCommandAdapter(
         engine.selectVideoTrack(selection)
     suspend fun selectSource(selection: MpvSourceSelection): MpvEngineResult<Unit> = engine.selectSource(selection)
     suspend fun setPlaybackSpeed(speed: PlaybackSpeed): MpvEngineResult<Unit> = engine.setPlaybackSpeed(speed)
+    suspend fun toggleStatsOverlay(): MpvEngineResult<Unit> = engine.toggleStatsOverlay()
     suspend fun bindSurface(request: PlayerSurfaceRequest): MpvEngineResult<PlayerSurfaceHandle> =
         engine.bindSurface(request)
     suspend fun unbindSurface(handle: PlayerSurfaceHandle): MpvEngineResult<Unit> = engine.unbindSurface(handle)

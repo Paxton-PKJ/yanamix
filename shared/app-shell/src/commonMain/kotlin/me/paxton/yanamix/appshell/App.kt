@@ -1,12 +1,14 @@
 package me.paxton.yanamix.appshell
 
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.WindowInsets
@@ -49,6 +51,15 @@ import me.paxton.yanamix.data.dataFakeModule
 import me.paxton.yanamix.data.dataRealServerModule
 import me.paxton.yanamix.data.image.ServerTokenResolver
 import me.paxton.yanamix.data.media.MediaUserDataUseCase
+import me.paxton.yanamix.data.danmaku.DanmakuFontStore
+import me.paxton.yanamix.data.danmaku.DanmakuSettingsRepository
+import me.paxton.yanamix.data.danmaku.DanmakuUseCase
+import me.paxton.yanamix.platform.api.storage.TokenStore
+import me.paxton.yanamix.data.danmaku.danmakuModule
+import me.paxton.yanamix.data.player.PlayerInteractionSettingsRepository
+import me.paxton.yanamix.data.player.playerInteractionModule
+import me.paxton.yanamix.danmaku.source.dandanplay.dandanplayModule as dandanplayProviderModule
+import me.paxton.yanamix.danmaku.source.dandanplaycompatible.dandanplayCompatibleModule
 import me.paxton.yanamix.data.playback.PlaybackUseCase
 import me.paxton.yanamix.data.playback.ResolvePlaybackTargetUseCase
 import me.paxton.yanamix.data.settings.SettingsRepository
@@ -88,7 +99,9 @@ import me.paxton.yanamix.feature.settings.SettingsRoute
 import me.paxton.yanamix.feature.settings.SettingsStateHolder
 import me.paxton.yanamix.feature.settings.appearance.AppearanceRoute
 import me.paxton.yanamix.feature.settings.appearance.AppearanceStateHolder
+import me.paxton.yanamix.feature.settings.PlayerInteractionSettingsRoute
 import me.paxton.yanamix.platform.api.PlatformServices
+import me.paxton.yanamix.platform.api.logging.AppLogger
 import me.paxton.yanamix.platform.api.network.NetworkState
 import me.paxton.yanamix.platform.api.storage.SettingsStore
 import me.paxton.yanamix.data.cache.CacheCleaner
@@ -117,6 +130,8 @@ import me.paxton.yanamix.ui.foundation.component.YanamixNavigationLayout
 import me.paxton.yanamix.ui.foundation.component.YanamixNavigationPlacement
 import me.paxton.yanamix.ui.foundation.component.YanamixNavigationScaffold
 import me.paxton.yanamix.ui.foundation.component.PageBackAction
+import me.paxton.yanamix.ui.foundation.component.PageBackButton
+import me.paxton.yanamix.ui.foundation.component.pageBackAvoidanceTop
 import me.paxton.yanamix.ui.foundation.component.PortraitNavigationActionSize
 import me.paxton.yanamix.ui.foundation.image.FailedImageRegistry
 import me.paxton.yanamix.ui.foundation.image.LocalFailedImageRegistry
@@ -130,6 +145,7 @@ import me.paxton.yanamix.ui.foundation.theme.spacingS
 import me.paxton.yanamix.videoplayer.api.MediaPlayerFactory
 import me.paxton.yanamix.videoplayer.backend.fake.FakeMediaPlayerFactory
 import org.koin.compose.KoinApplication
+import org.koin.compose.getKoin
 import org.koin.compose.koinInject
 import org.koin.core.module.Module
 import org.koin.dsl.bind
@@ -152,7 +168,9 @@ fun YanamixApp(
     uiFormFactor: UiFormFactor = UiFormFactor.Handheld,
     windowOverlay: (@Composable () -> Unit)? = null,
     windowContentTopPadding: Dp = 0.dp,
+    onPortraitPlayerNavigationRequested: () -> Unit = {},
     systemBackHandler: @Composable (enabled: Boolean, onBack: () -> Unit) -> Unit = { _, _ -> },
+    onPlayerFullscreenChanged: (Boolean) -> Unit = {},
 ) {
     val dataDiagnosticsConfig = if (datasourceModule != null) {
         DataDiagnosticsConfig.emby(playerBackendDiagnosticsConfig)
@@ -160,7 +178,16 @@ fun YanamixApp(
         DataDiagnosticsConfig.fake(playerBackendDiagnosticsConfig)
     }
     val dataModule = if (datasourceModule != null) dataRealServerModule else dataFakeModule
-    val modules = listOfNotNull(dataModule, platformModule, playerBackendModule, datasourceModule)
+    val modules = listOfNotNull(
+        dataModule,
+        platformModule,
+        playerBackendModule,
+        datasourceModule,
+        danmakuModule,
+        playerInteractionModule,
+        dandanplayProviderModule,
+        dandanplayCompatibleModule,
+    )
     KoinApplication(application = { modules(modules) }) {
         ResolvedYanamixTheme {
             AdaptiveScaffold(
@@ -172,7 +199,9 @@ fun YanamixApp(
                     dataDiagnosticsConfig = dataDiagnosticsConfig,
                     windowOverlay = windowOverlay,
                     windowContentTopPadding = windowContentTopPadding,
+                    onPortraitPlayerNavigationRequested = onPortraitPlayerNavigationRequested,
                     systemBackHandler = systemBackHandler,
+                    onPlayerFullscreenChanged = onPlayerFullscreenChanged,
                 )
             }
         }
@@ -304,7 +333,9 @@ private fun AppShell(
     dataDiagnosticsConfig: DataDiagnosticsConfig,
     windowOverlay: (@Composable () -> Unit)?,
     windowContentTopPadding: Dp,
+    onPortraitPlayerNavigationRequested: () -> Unit,
     systemBackHandler: @Composable (enabled: Boolean, onBack: () -> Unit) -> Unit,
+    onPlayerFullscreenChanged: (Boolean) -> Unit,
 ) {
     val appScope = rememberCoroutineScope()
     val nav = remember(appScope) { AppNavigationState(holderScope = appScope) }
@@ -318,6 +349,12 @@ private fun AppShell(
     val playbackUseCase = koinInject<PlaybackUseCase>()
     val playerFactory = koinInject<MediaPlayerFactory>()
     val trackSelectionRepository = koinInject<TrackSelectionRepository>()
+    val danmakuUseCase = koinInject<DanmakuUseCase>()
+    val danmakuSettingsRepository = koinInject<DanmakuSettingsRepository>()
+    val playerInteractionSettingsRepository = koinInject<PlayerInteractionSettingsRepository>()
+    val danmakuFontStore = koinInject<DanmakuFontStore>()
+    val tokenStore = koinInject<TokenStore>()
+    val appLogger = getKoin().getOrNull<AppLogger>()
     val resolvePlaybackTargetUseCase = koinInject<ResolvePlaybackTargetUseCase>()
     val mediaUserDataUseCase = koinInject<MediaUserDataUseCase>()
     val settingsStore = koinInject<SettingsStore>()
@@ -484,8 +521,23 @@ private fun AppShell(
     }
     // Settings 是根标签：Holder 用壳层 appScope 记忆（活在 AnimatedContent 之上，切标签不销毁），
     // 与 Library/Search/ServerManagement 根 Holder 同策略（ADR-0033 D2：根页 Holder 上提壳层）。
-    val settingsHolder = remember(settingsStore, settingsRepository, cacheCleaner) {
-        SettingsStateHolder(settingsStore, settingsRepository, cacheCleaner, appScope)
+    val settingsHolder = remember(
+        settingsStore,
+        settingsRepository,
+        cacheCleaner,
+        danmakuSettingsRepository,
+        danmakuFontStore,
+        tokenStore,
+    ) {
+        SettingsStateHolder(
+            settingsStore = settingsStore,
+            settingsRepository = settingsRepository,
+            cacheCleaner = cacheCleaner,
+            danmakuSettingsRepository = danmakuSettingsRepository,
+            danmakuFontStore = danmakuFontStore,
+            tokenStore = tokenStore,
+            scope = appScope,
+        )
     }
 
     LaunchedEffect(Unit) {
@@ -511,7 +563,26 @@ private fun AppShell(
         }
     }
 
-    val showNavigation = activeTab != null
+    // 播放器为覆盖在标签 scaffold 之上的全屏层（ADR-0032 §5 / ADR-0033 §6）。全屏状态由 app-shell 持有、
+    // 不持久化：退出播放器路由时复位；TV 进入播放器即自动全屏。（try-mpv-overlay 播放器全屏能力并入 Nav3 壳。）
+    val playerRoute = currentRoute as? AppRoute.Player
+    val playerActive = playerRoute != null
+    var playerFullscreen by remember { mutableStateOf(false) }
+    LaunchedEffect(playerActive, isTv) {
+        playerFullscreen = when {
+            !playerActive -> false
+            isTv -> true
+            else -> playerFullscreen
+        }
+    }
+    val fullscreenActive = playerActive && playerFullscreen
+    // 全屏状态上提给平台入口：桌面移动窗口铺满显示器、Android 沉浸式隐藏系统栏并锁横屏。
+    LaunchedEffect(fullscreenActive) {
+        onPlayerFullscreenChanged(fullscreenActive)
+    }
+
+    // 标签栏显隐：Splash 前置态（activeTab==null）隐藏；播放器全屏时也隐藏导航骨架与窗口标题栏。
+    val showNavigation = activeTab != null && !fullscreenActive
     val navigationItems = appNavigationItems(currentRoute)
     val compactNavigationItems = navigationItems.filter { item ->
         item.id == NavId.ServerManagement ||
@@ -559,6 +630,11 @@ private fun AppShell(
                 backLabel = backLabel,
                 onBack = { nav.goBack() },
                 contentTopInset = windowContentTopPadding,
+                // 进入播放器时收起侧边栏（对齐 try-mpv-overlay 合并前行为）：播放覆盖层已渲染在内容区内、
+                // 侧边栏保持可见，收起是为让播放画面获得更大横向空间。playerRoute 作为一次性信号，
+                // 每次进/换播放器触发收起；退出播放器（playerRoute 变 null）不强制展开，沿用用户当前状态。
+                sideNavigationResetSignal = playerRoute,
+                sideNavigationResetExpanded = playerRoute?.let { false },
             ) { padding ->
                 // Nav3 条目工厂（ADR-0033）：所有可入标签栈的路由在此登记；四个标签共用同一 entryProvider，
                 // 每个标签的 NavDisplay 仅渲染各自栈内条目。Player / Splash 不入栈，不在此登记。
@@ -670,7 +746,14 @@ private fun AppShell(
                         ) { backAwarePadding ->
                             DetailsRoute(
                                 holder = holder,
-                                onPlay = { ref, resume, startPosition -> nav.navigateTo(AppRoute.Player(ref, resume, startPosition)) },
+                                onPlay = { ref, resume, startPosition ->
+                                    // 竖屏进播放器先通知平台入口（对齐 try-mpv-overlay 合并前）：Android 竖屏需锁横屏 /
+                                    // 沉浸，桌面竖屏窗口同理由平台侧处理。横屏该回调为空实现，不影响。
+                                    if (orientationUi == OrientationUi.PortraitUi) {
+                                        onPortraitPlayerNavigationRequested()
+                                    }
+                                    nav.navigateTo(AppRoute.Player(ref, resume, startPosition))
+                                },
                                 onPersonClick = { personRef -> nav.navigateTo(AppRoute.PersonDetails(personRef)) },
                                 onBack = { nav.goBack() },
                                 dynamicThemeEnabled = detailDynamicThemeEnabled,
@@ -774,6 +857,7 @@ private fun AppShell(
                                 holder = settingsHolder,
                                 onNavigateToAppearance = { nav.navigateTo(AppRoute.AppearanceSettings) },
                                 onNavigateToDiagnostics = { nav.navigateTo(AppRoute.Diagnostics) },
+                                onNavigateToInteraction = { nav.navigateTo(AppRoute.PlayerInteractionSettings) },
                             )
                         }
                     }
@@ -848,6 +932,22 @@ private fun AppShell(
                             }
                         }
                     }
+                    // 播放器交互设置（try-mpv-overlay 引入）：作为可入栈子页登记，从设置页进入。
+                    entry<AppRoute.PlayerInteractionSettings> {
+                        PageBackAction(
+                            backLabel = AppRoute.PlayerInteractionSettings.backLabel(strings) ?: strings.back,
+                            onBack = { nav.goBack() },
+                            layout = navigationLayout,
+                            contentPadding = padding,
+                            contentTopInset = windowContentTopPadding,
+                        ) { backAwarePadding ->
+                            Box(Modifier.fillMaxSize().padding(backAwarePadding)) {
+                                PlayerInteractionSettingsRoute(
+                                    repository = playerInteractionSettingsRepository,
+                                )
+                            }
+                        }
+                    }
                 }
 
                 // 标签互切 = 淡入淡出（ADR-0032 §3 TabSwitch）；每个标签独立 NavDisplay，其栈内 push/pop 由
@@ -885,29 +985,119 @@ private fun AppShell(
                         }
                     }
                 }
-            }
-        }
-        // 全屏播放覆盖层（ADR-0032 §5 / ADR-0033 §6）：盖在标签 scaffold 之上，不入任何标签栈。系统返回在此以
-        // player 作用域注册——在 NavDisplay 之后组合，凭 Compose 返回回调 LIFO 顺序优先于标签 NavDisplay 的返回
-        // 处理，先消费系统返回用于退出播放；退出后交回 NavDisplay。桌面端无系统返回时经播放器自身退出按钮退出。
-        val playerRoute = currentRoute as? AppRoute.Player
-        if (playerRoute != null) {
-            YanamixTheme(colorScheme = effectiveScheme) {
-                Box(modifier = Modifier.fillMaxSize()) {
-                    PlayerRoute(
-                        mediaRef = playerRoute.mediaRef,
-                        resume = playerRoute.resume,
-                        startPosition = playerRoute.startPosition,
-                        playbackUseCase = playbackUseCase,
-                        playerFactory = playerFactory,
-                        trackSelectionRepository = trackSelectionRepository,
-                        onExit = { nav.goBack() },
-                    )
-                    systemBackHandler(true) { nav.goBack() }
+                // 播放覆盖层（对齐 try-mpv-overlay 合并前）：渲染在 scaffold 内容区**内部**，盖在当前标签
+                // NavDisplay 之上、侧边栏之内——窗口态下侧边栏/返回入口仍可见，播放画面只占内容区。全屏态由
+                // showNavigation=false 收起导航骨架、windowOverlay 隐藏标题栏，画面铺满客户区（桌面端另经
+                // onPlayerFullscreenChanged 移窗 + canvas reparent）。playerOverlay 状态不变，换集仍原地换源
+                //（ADR-0029）。系统返回在 NavDisplay 之后组合，LIFO 优先消费用于退出播放；退出后交回 NavDisplay。
+                // 播放覆盖层的进出过渡动画（ADR-0033 §6 v1.5）：进入横向滑入、退出「黑块横向滑出」。
+                // 用 AnimatedVisibility 承载——visible=playerRoute!=null，退出时 visible→false，容器**保持存活**
+                // 播放滑出动画。关键：容器内部读**实时** playerRoute，一旦转 null 即卸载 PlayerRoute → 触发桌面端
+                // mpv `--wid` 与透明 overlay 两个原生 Win32 窗口的 onDispose 拆除；原生窗口由 SetWindowPos 钉在屏幕
+                // 坐标、不随 Compose graphicsLayer 平移，若不先拆则滑动会「背景滑、视频钉住」撕裂。拆掉后仅留一块
+                // 不透明容器（退出时 fullscreenActive 随 playerActive 转 false → 铺 background 页面背景色）继续滑出，
+                // 全程无原生窗口参与，滑动干净。进入方向天然有「纯 Compose 期」（背景 Box 先出、owner/bounds 就绪后
+                // 原生窗口才挂），故滑入不撕裂，且与观察到的「先主题背景后视频黑窗」节奏吻合。
+                //
+                // contentKey 语义：AnimatedVisibility 只看布尔 visible，换集（replaceCurrent 换新 Player 实例，route
+                // 仍非空 → visible 恒 true）与全屏切换（仅改 playerFullscreen，route 引用不变 → visible 恒 true）
+                // 均**不触发过渡**，PlayerRoute 留原 slot 不重建——ADR-0029 原地换源与 ADR-0033 v1.4 单一稳定调用点
+                // 约束均不破。动画为纯 UI 呈现，时长为呈现参数、非功能限制/超时（与 ADR-0031/§4 定性一致）。
+                AnimatedVisibility(
+                    visible = playerRoute != null,
+                    // 进入：从右滑入（与栈内 push 同向）；退出：向右滑出（与 pop 同向），此时内容已是不透明黑块。
+                    enter = slideInHorizontally(tween()) { it },
+                    exit = slideOutHorizontally(tween()) { it },
+                    modifier = Modifier.fillMaxSize(),
+                ) {
+                    // 播放器主体：**单一稳定调用点**。窗口态/全屏态切换时，PlayerRoute 始终处于同一组合树位置
+                    // （外层 Box → 内层包裹 Box 的首子节点），只变**修饰符取值**（background 铺色开关、嵌入区
+                    // padding），并只在窗口态**追加/移除尾部兄弟节点** PageBackButton。切勿再按 fullscreen 分成
+                    // 两个结构不同的调用点——那会让全屏切换时 Compose 从一分支销毁 PlayerRoute、在另一分支重建，
+                    // 导致 mpv 播放器 / surface 绑定 / Win32PlayerFullscreenController 整体拆毁重建（画面重载 +
+                    // 全屏错乱，即本次修复目标；对齐 try-mpv-overlay 合并前的单 when 调用点结构）。
+                    // 返回避让顶距无条件计算（含 WindowInsets 读取），与 PageBackAction 同口径（pageBackAvoidanceTop）。
+                    val avoidanceTop = pageBackAvoidanceTop(navigationLayout, windowContentTopPadding)
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            // 窗口态铺不透明「页面背景色」盖住底下标签栈顶页面（详情页），消除嵌入区外透出下层内容；
+                            // 全屏态不铺色，画面铺满客户区（showNavigation=false 收起导航骨架、windowOverlay 隐藏标题栏）。
+                            // 退出滑动期 playerActive→false → fullscreenActive→false → 恒铺背景，滑出块不透明。
+                            .then(
+                                if (fullscreenActive) {
+                                    Modifier
+                                } else {
+                                    Modifier.background(MaterialTheme.colorScheme.background)
+                                },
+                            ),
+                    ) {
+                        // 内层包裹 Box：**始终存在**、位置固定为首子节点，保证 PlayerRoute identity 稳定。
+                        // 嵌入区 padding = 内容区 padding + 窗口态返回避让顶距（两段 padding 叠加，等价于
+                        // PageBackAction 内部的 TopAddedPaddingValues）。窗口态把嵌入区真正下推到返回按钮之下：
+                        // 桌面端 mpv `--wid` 原生子窗口会盖住其边界内一切 Compose 内容（含更高 zIndex 的返回按钮），
+                        // 故必须让嵌入区避开按钮安全区，而非仅靠 zIndex 叠放（对齐 try 合并前 v1.118）。
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(padding)
+                                .then(
+                                    if (fullscreenActive) Modifier else Modifier.padding(top = avoidanceTop),
+                                ),
+                        ) {
+                            // 读**实时** playerRoute：非空才挂 PlayerRoute；退出滑动期 route 已 null → PlayerRoute
+                            // 卸载、原生窗口按既有 onDispose 拆除，仅留上面的不透明容器继续滑出（见块首说明）。
+                            playerRoute?.let { route ->
+                                PlayerRoute(
+                                    mediaRef = route.mediaRef,
+                                    resume = route.resume,
+                                    startPosition = route.startPosition,
+                                    playbackUseCase = playbackUseCase,
+                                    playerFactory = playerFactory,
+                                    trackSelectionRepository = trackSelectionRepository,
+                                    danmakuUseCase = danmakuUseCase,
+                                    danmakuSettingsRepository = danmakuSettingsRepository,
+                                    danmakuFontStore = danmakuFontStore,
+                                    playerInteractionSettingsRepository = playerInteractionSettingsRepository,
+                                    appLogger = appLogger,
+                                    onExit = { nav.goBack() },
+                                    isFullscreen = fullscreenActive,
+                                    // TV 不显示全屏按钮（进入即自动全屏，返回直接退出播放器）。
+                                    onToggleFullscreen = if (isTv) {
+                                        null
+                                    } else {
+                                        { playerFullscreen = !playerFullscreen }
+                                    },
+                                    onPlayEpisode = { episodeRef ->
+                                        nav.replaceCurrent(AppRoute.Player(episodeRef, resume = true))
+                                    },
+                                )
+                            }
+                        }
+                        // 系统返回：仅在播放态注册（NavDisplay 之后组合，LIFO 优先消费用于退出播放）；退出滑动期
+                        // route 已 null → 不再拦截，交回 NavDisplay。位置固定，不随 PageBackButton 增删漂移。
+                        systemBackHandler(playerRoute != null) { nav.goBack() }
+                        // 窗口态返回浮层：与其他次级页面同位同式（内容区左上角，横屏避开侧边栏与桌面标题拖拽带）。
+                        // 作为**尾部条件兄弟节点**追加/移除，不改前面 PlayerRoute 的组合位置。退出滑动期一并卸载。
+                        val backRoute = playerRoute
+                        if (backRoute != null && !fullscreenActive) {
+                            PageBackButton(
+                                backLabel = backRoute.backLabel(strings) ?: strings.back,
+                                onBack = { nav.goBack() },
+                                layout = navigationLayout,
+                                contentPadding = padding,
+                                contentTopInset = windowContentTopPadding,
+                                modifier = Modifier.align(Alignment.TopStart),
+                            )
+                        }
+                    }
                 }
             }
         }
-        windowOverlay?.invoke()
+        // 全屏时隐藏窗口标题栏 chrome（桌面自定义标题栏），让播放铺满整个客户区。
+        if (!fullscreenActive) {
+            windowOverlay?.invoke()
+        }
     }
     }
 }
@@ -1075,6 +1265,7 @@ private fun AppRoute.backLabel(strings: AppShellStrings): String? = when (this) 
     is AppRoute.Player -> "退出播放"
     is AppRoute.Diagnostics -> "返回设置"
     is AppRoute.AppearanceSettings -> "返回设置"
+    is AppRoute.PlayerInteractionSettings -> strings.backToSettings
     AppRoute.Splash,
     AppRoute.ServerManagement,
     AppRoute.Library,
@@ -1091,6 +1282,7 @@ private fun appShellStrings(): AppShellStrings = when (AppLanguageSettings.locke
         missingServerForLibrary = "请先添加并选择服务器后再浏览媒体库。",
         favorites = "收藏",
         missingServerForFavorites = "请先添加并选择服务器后再查看收藏。",
+        backToSettings = "返回设置",
     )
     else -> AppShellStrings(
         back = "Back",
@@ -1098,6 +1290,7 @@ private fun appShellStrings(): AppShellStrings = when (AppLanguageSettings.locke
         missingServerForLibrary = "Add and select a server before browsing libraries.",
         favorites = "Favorites",
         missingServerForFavorites = "Add and select a server before viewing favorites.",
+        backToSettings = "Back to settings",
     )
 }
 
@@ -1107,4 +1300,5 @@ private data class AppShellStrings(
     val missingServerForLibrary: String,
     val favorites: String,
     val missingServerForFavorites: String,
+    val backToSettings: String,
 )

@@ -100,7 +100,9 @@ private class WindowsCustomTitleBar(
         val size = clientSize(target)
 
         // 缩放边框命中用物理坐标判定（系统度量也是物理像素），与 Compose 几何无关。
-        if (!isMaximized() && size != null) {
+        // 全屏铺满时 WindowsFullscreenController 去除了 WS_THICKFRAME 以锁定尺寸；此时跳过缩放
+        // 边框命中，让边缘回落客户区 / 标题区，避免出现缩放光标与系统拒绝缩放的不一致体验。
+        if (!isMaximized() && hasResizableFrame() && size != null) {
             val border = hitResizeBorder(point.x, point.y, size)
             if (border != null) return border
         }
@@ -155,6 +157,17 @@ private class WindowsCustomTitleBar(
         val placement = WinUser.WINDOWPLACEMENT()
         if (!user32.GetWindowPlacement(parentHandle, placement).booleanValue()) return false
         return placement.showCmd == Win32.SW_SHOWMAXIMIZED
+    }
+
+    /**
+     * 当前窗口是否仍保留可缩放边框（`WS_THICKFRAME`）。
+     *
+     * 全屏铺满时 [WindowsFullscreenController] 去除该样式以在系统层面锁定尺寸；缩放边框命中判定
+     * 据此跳过，使全屏边缘不再呈现缩放光标，与系统拒绝缩放保持一致。
+     */
+    private fun hasResizableFrame(): Boolean {
+        val style = user32.GetWindowLongPtr(parentHandle, Win32.GWL_STYLE).toLong()
+        return (style and Win32.WS_THICKFRAME.toLong()) != 0L
     }
 
     private fun findRenderChild(parent: HWND): HWND? {
