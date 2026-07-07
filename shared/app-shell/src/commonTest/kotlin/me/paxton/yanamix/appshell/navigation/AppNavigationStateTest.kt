@@ -11,9 +11,13 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.isActive
 import me.paxton.yanamix.appshell.route.AppRoute
+import me.paxton.yanamix.domain.id.LibraryId
 import me.paxton.yanamix.domain.id.MediaId
 import me.paxton.yanamix.domain.id.MediaRef
 import me.paxton.yanamix.domain.id.ServerId
+import me.paxton.yanamix.domain.media.GenreId
+import me.paxton.yanamix.domain.media.GenreRef
+import me.paxton.yanamix.domain.media.MediaListFilter
 import me.paxton.yanamix.domain.server.ServerProfile
 
 class AppNavigationStateTest {
@@ -110,6 +114,54 @@ class AppNavigationStateTest {
         assertFalse(nav.canGoBack.value)
         assertFalse(nav.goBack())
         assertEquals(AppRoute.Settings, nav.currentRoute.value)
+    }
+
+    @Test
+    fun navigateToInTabSwitchesActiveTabAndPushesOntoTargetStack() {
+        val nav = newNav()
+
+        // 从搜索标签出发（活动标签 = Search）。
+        nav.navigateTo(AppRoute.Search)
+        assertEquals(NavTab.Search, nav.activeTab.value)
+
+        // 搜索结果进入详情：切到媒体库标签，详情压入 Library 栈。
+        nav.navigateToInTab(NavTab.Library, details())
+        assertEquals(NavTab.Library, nav.activeTab.value)
+        assertEquals(details(), nav.currentRoute.value)
+        assertEquals(NavTransition.TabSwitch, nav.lastTransition.value)
+
+        // 详情落在 Library 栈，不在 Search 栈；Search 栈原样保留在其 root。
+        assertEquals(listOf(AppRoute.Library, details()), nav.backStackFor(NavTab.Library).toList())
+        assertEquals(listOf<AppRoute>(AppRoute.Search), nav.backStackFor(NavTab.Search).toList())
+    }
+
+    @Test
+    fun navigateToInTabAppendsOntoExistingTargetStack() {
+        val nav = newNav()
+
+        // 预先在媒体库栈里建立浏览栈：Library -> LibraryBrowse -> MediaList。
+        nav.navigateTo(AppRoute.Library)
+        val browse = AppRoute.LibraryBrowse(LibraryId("lib-1"), "库一")
+        val list = AppRoute.MediaList(
+            serverId = ServerId("server-1"),
+            libraryId = LibraryId("lib-1"),
+            title = "动作",
+            filter = MediaListFilter.Genre(GenreRef(ServerId("server-1"), GenreId("g-1"), "动作")),
+        )
+        nav.navigateTo(browse)
+        nav.navigateTo(list)
+
+        // 切到搜索标签后，搜索结果进入详情：追加到既有媒体库栈顶，不清其浏览栈。
+        nav.navigateTo(AppRoute.Search)
+        nav.navigateToInTab(NavTab.Library, details())
+        assertEquals(
+            listOf(AppRoute.Library, browse, list, details()),
+            nav.backStackFor(NavTab.Library).toList(),
+        )
+
+        // 返回回到用户之前的浏览页（MediaList），而非媒体库 root。
+        assertTrue(nav.goBack())
+        assertEquals(list, nav.currentRoute.value)
     }
 
     @Test

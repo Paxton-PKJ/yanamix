@@ -175,6 +175,26 @@ class AppNavigationState(
     }
 
     /**
+     * 切到指定顶层标签并把子页压入**该标签**栈（保留其现有栈内容），而非当前活动标签栈。用于「搜索结果进入
+     * 详情 / 演职人员」——结果详情语义上属于媒体库分支，应挂到 Library 标签栈下、侧边栏高亮媒体库，而非留在
+     * Search 栈里。若目标标签栈此前已有浏览栈（如 `[Library, LibraryBrowse, MediaList]`），子页追加到其栈顶，
+     * 返回时回到用户之前的浏览页；Search 栈原样保留（查询状态不丢）。
+     *
+     * 过渡用 [NavTransition.TabSwitch]（淡入淡出）：本次导航主语义是「切到另一标签」，虽同时压入一层子页，
+     * 但用户感知为标签切换，故不采用栈内 push 的横向滑动，避免切标签淡入与压栈横滑两种动画冲突。
+     *
+     * @param tab 目标顶层标签（子页压入其栈）。
+     * @param route 要压入的子页路由（非顶层 root 路由）。
+     */
+    fun navigateToInTab(tab: NavTab, route: AppRoute) {
+        playerOverlay = null
+        activeTabRef = tab
+        tabStacks.getValue(tab).add(route)
+        _lastTransition.value = NavTransition.TabSwitch
+        recompute()
+    }
+
+    /**
      * 原地替换当前路由，不压栈也不弹栈，故随后的 [goBack] 仍回到被替换路由之前的目标。用于把播放器切到兄弟
      * 集：返回目标保持为详情页，而非上一集。
      *
