@@ -46,6 +46,7 @@ import androidx.navigation3.ui.NavDisplay
 import me.paxton.yanamix.appshell.di.platformFakeModule
 import me.paxton.yanamix.appshell.image.createImageHttpClient
 import me.paxton.yanamix.appshell.navigation.AppNavigationState
+import me.paxton.yanamix.appshell.navigation.NavTab
 import me.paxton.yanamix.appshell.route.AppRoute
 import me.paxton.yanamix.data.dataFakeModule
 import me.paxton.yanamix.data.dataRealServerModule
@@ -583,7 +584,7 @@ private fun AppShell(
 
     // 标签栏显隐：Splash 前置态（activeTab==null）隐藏；播放器全屏时也隐藏导航骨架与窗口标题栏。
     val showNavigation = activeTab != null && !fullscreenActive
-    val navigationItems = appNavigationItems(currentRoute)
+    val navigationItems = appNavigationItems(activeTab)
     val compactNavigationItems = navigationItems.filter { item ->
         item.id == NavId.ServerManagement ||
             item.id == NavId.Library ||
@@ -690,8 +691,14 @@ private fun AppShell(
                             Box(Modifier.fillMaxSize().padding(padding)) {
                                 SearchRoute(
                                     holder = searchHolder,
-                                    onMediaClick = { ref -> nav.navigateTo(AppRoute.Details(ref)) },
-                                    onPersonClick = { personRef -> nav.navigateTo(AppRoute.PersonDetails(personRef)) },
+                                    // 搜索结果进入详情 / 演职人员：切到媒体库标签并挂到 Library 栈（保留其现有浏览栈），
+                                    // 侧边栏高亮媒体库；Search 栈原样保留。过渡为标签切换淡入淡出（见 navigateToInTab）。
+                                    onMediaClick = { ref ->
+                                        nav.navigateToInTab(NavTab.Library, AppRoute.Details(ref))
+                                    },
+                                    onPersonClick = { personRef ->
+                                        nav.navigateToInTab(NavTab.Library, AppRoute.PersonDetails(personRef))
+                                    },
                                 )
                             }
                         } else {
@@ -1187,34 +1194,36 @@ private object NavId {
     const val Cache = "cache"
 }
 
-private fun appNavigationItems(currentRoute: AppRoute): List<YanamixNavigationItem> = listOf(
+// 侧边栏 / 底部栏高亮由**活动标签**驱动（ADR-0032：activeTab 是高亮的单一事实源），而非 currentRoute。
+// 这样标签栈内的子页（如媒体库栈里的 LibraryBrowse / MediaList / Details）统一高亮所属标签；搜索结果跨标签
+// 进入媒体库栈（navigateToInTab）后 activeTab==Library，媒体库随之高亮。activeTab==null 为 Splash 前置态，
+// 各项均不高亮。
+private fun appNavigationItems(activeTab: NavTab?): List<YanamixNavigationItem> = listOf(
     YanamixNavigationItem(
         id = NavId.Search,
         label = "搜索",
         icon = Icons.Filled.Search,
-        selected = currentRoute is AppRoute.Search,
+        selected = activeTab == NavTab.Search,
         placement = YanamixNavigationPlacement.Top,
     ),
     YanamixNavigationItem(
         id = NavId.ServerManagement,
         label = "服务器",
         icon = Icons.Filled.Dns,
-        selected = currentRoute is AppRoute.ServerManagement,
+        selected = activeTab == NavTab.ServerManagement,
     ),
     YanamixNavigationItem(
         id = NavId.Library,
         label = "媒体库",
         icon = Icons.Filled.VideoLibrary,
-        selected = currentRoute is AppRoute.Library ||
-            currentRoute is AppRoute.LibraryBrowse ||
-            currentRoute is AppRoute.MediaList,
+        selected = activeTab == NavTab.Library,
     ),
     // 收藏为主区第 6 个顶层入口，位于媒体库之下（ADR-0037）。新增文案经 appShellStrings 走 i18n 分支。
     YanamixNavigationItem(
         id = NavId.Favorites,
         label = appShellStrings().favorites,
         icon = Icons.Filled.Favorite,
-        selected = currentRoute is AppRoute.Favorites,
+        selected = activeTab == NavTab.Favorites,
     ),
     YanamixNavigationItem(
         id = NavId.Cache,
@@ -1228,7 +1237,7 @@ private fun appNavigationItems(currentRoute: AppRoute): List<YanamixNavigationIt
         id = NavId.Settings,
         label = "设置",
         icon = Icons.Filled.Settings,
-        selected = currentRoute is AppRoute.Settings,
+        selected = activeTab == NavTab.Settings,
         placement = YanamixNavigationPlacement.Bottom,
     ),
 )

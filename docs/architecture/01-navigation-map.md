@@ -62,7 +62,7 @@ flowchart TD
     end
 
     Lib -->|选择媒体 mediaRef| Det[DetailsScreen]
-    Search -->|选择媒体 mediaRef| Det
+    Search -->|选择媒体/演员：切到媒体库标签并挂到 Library 栈| Det
     Det -->|确认播放 mediaRef + resume| Play[PlayerScreen]
     Play -->|退出| Det
 
@@ -90,7 +90,8 @@ flowchart TD
 | Library | 选择媒体 | Details | `mediaRef` | — |
 | Library | 选择继续观看 episode | Details | `mediaRef=seriesRef`, `playbackTargetRef=episodeRef` | push；仍进入同一个 Details 页面，播放按钮、进度和选轨目标为该 episode |
 | Library | 选择继续观看 movie | Details | `mediaRef` | push；movie 不需要额外播放目标参数 |
-| Search | 选择媒体 | Details | `mediaRef` | 阶段二预留；聚合结果带各自 serverId |
+| Search | 选择媒体 | Details | `mediaRef` | **切到媒体库标签并把 Details 压入 Library 栈**（保留其现有浏览栈），侧边栏高亮媒体库、过渡为标签切换淡入淡出；Search 栈原样保留。聚合结果带各自 serverId |
+| Search | 选择演员 | PersonDetails | `personRef` | 同上，切到媒体库标签并把 PersonDetails 压入 Library 栈 |
 | Favorites | 选择电影/剧集 | Details | `mediaRef` | push；见 ADR-0037 |
 | Favorites | 选择季 | Details | `mediaRef=seasonRef` | push；见 ADR-0037 |
 | Favorites | 选择集 | Details | `mediaRef=seriesRef`, `playbackTargetRef=episodeRef` | push；进入剧集详情，播放目标为该集；见 ADR-0037 |
@@ -124,6 +125,8 @@ flowchart TD
 - **缓存为预留顶层 slot，当前未接入**：在 route 接入前，缓存入口在底部导航与侧边栏中只能以**显式不可用占位**呈现（禁用态加标签），不得伪装为可用功能；将其升级为正式顶层目的地，必须先在本表登记 route 与参数、补必要 ADR，再放开占位。
 - **当前激活 Server** 为 app 级状态，启动时取持久化 lastServerId，在 `ServerManagementScreen` 切换；聚合搜索不改变它。
 - **内容身份用 `MediaRef(serverId, mediaId)`**：Details / Player 以它为入参，跨 server 结果（聚合搜索、详情判同）才可寻址；server 上下文是状态、不进路由。
+- **搜索结果详情挂到媒体库标签栈**：从 `SearchScreen` 点击媒体 / 演员进入 `Details` / `PersonDetails` 时，不压入 Search 栈，而是**切到 Library 标签并把详情追加到 Library 栈顶**（保留其现有浏览栈），侧边栏高亮媒体库；过渡为标签切换淡入淡出。搜索结果语义上属媒体库分支，返回回到用户之前的媒体库浏览页；Search 栈原样保留（查询状态不丢）。由 `AppNavigationState.navigateToInTab(tab, route)` 承载。
+- **侧边栏 / 底部栏高亮由 `activeTab` 驱动**（非 `currentRoute`）：标签栈内所有子页（含 `Details` / `LibraryBrowse` / `MediaList`）统一高亮所属标签；`activeTab==null`（Splash 前置态）各项均不高亮。
 - 路由 key 与参数是**稳定契约**：屏内实现可随意改，但改路由 key / 参数算导航契约变更，需同步本表。
 - **新增屏幕先在本表登记路由与跳转，再写屏代码。**
 
@@ -144,3 +147,4 @@ flowchart TD
 | 2026-07-04 | 导航**契约不变**（目的地 / 路由 / 参数 / 跳转与 ADR-0032 一致），仅**实现机制**从自研导航壳改为多平台 Navigation 3：`AppRoute : NavKey`，每标签一个 `NavDisplay`（外套按标签 `SaveableStateHolder`）承载 per-tab 多栈 + 状态保留 + 切换动画，`AppNavigationState` 保留为 Nav3 门面（feature 仍只调 `navigateTo` / `goBack`）。ADR-0032 的 UX 需求全部沿用 | 见 ADR-0033 与 `docs/stages/changes/stage-8-nav3-adoption.md` |
 | 2026-07-06 | 登记 `FavoritesRoute`（收藏页）为第五个顶层目的地（侧边栏 Main 段，Library 之下，读当前激活 Server，不入竖屏底部导航）；登记 Favorites→Details（电影/剧集/季）、Favorites→Details(seriesRef+playbackTargetRef)（集）、Favorites→PersonDetails（演员）跳转；切换活动服务器时 Favorites 栈随 Library / Search 一并回根 | 新增收藏页（电影/剧集/演员/集/季五标签），见 ADR-0037 |
 | 2026-07-06 | 登记 `PlayerInteractionSettingsRoute`（「交互与界面选项」子页）与 Settings↔PlayerInteractionSettings 跳转 | 新增播放器交互与界面选项设置子页（滑动手势开关 / overlay 显示项开关 / 长按倍速），从设置页 push 进入、返回回到设置页，与 Diagnostics 同款子页模式；见 ADR-0038 |
+| 2026-07-07 | Search→Details / Search→PersonDetails 改为**切到 Library 标签并压入 Library 栈**（保留其现有浏览栈、过渡为标签切换淡入淡出、Search 栈原样保留），不再压入 Search 栈；新增 `AppNavigationState.navigateToInTab(tab, route)`。同时明确侧边栏 / 底部栏高亮由 `activeTab` 驱动（非 `currentRoute`），修正此前所有 Details 页不高亮任何标签的实现不一致 | 用户要求：搜索结果进入后导航栈挂到媒体库下、侧边栏高亮媒体库 |
