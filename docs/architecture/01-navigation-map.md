@@ -35,6 +35,7 @@ app 启动先显示 **Splash（启动动画 + logo）**，期间读取 fake `Ser
 | 设置页 | `SettingsScreen` | `SettingsRoute` | — | 应用设置、播放偏好、外观设置 |
 | 诊断页 | `DiagnosticsScreen` | `DiagnosticsRoute` | — | 网络、平台能力、日志、错误诊断 |
 | 交互与界面选项子页 | `PlayerInteractionSettingsScreen` | `PlayerInteractionSettings`（`AppRoute`） | — | 从设置页 push；播放器滑动手势开关（亮度/音量/进度）、overlay 显示项开关（缓冲速度/系统时间/剩余电量/Logo）、长按倍速（开关 + 倍率条 + 长按滑动调速开关）；安卓独占项（`InputProfile.Touch`）在桌面/TV 不显示。返回回到设置页 |
+| 弹幕设置子页 | `DanmakuSettingsScreen` | `DanmakuSettings`（`AppRoute`） | — | 从设置页 push；弹幕源管理（含 dandanplay 凭证）、屏蔽关键词、字体导入/选择/加粗三段，按 `SectionHeader` 分区。返回回到设置页；见 ADR-0039 |
 | 演职人员详情页 | `PersonDetailsScreen` | `PersonDetailsRoute` | `personRef: PersonRef` | 人物简介、参与作品、外部链接 |
 | 媒体库浏览页 | `LibraryBrowseScreen` | `LibraryBrowseRoute` | `libraryId: LibraryId`, `libraryName: String` | 某媒体库内全部/类型/文件夹三 tab 浏览（点库卡片进入） |
 | 媒体列表页 | `MediaListScreen` | `MediaListRoute` | `serverId: ServerId`, `libraryId: LibraryId`, `title: String`, `filter: MediaListFilter` | 按类型（`MediaListFilter.Genre(genreRef)`）或文件夹（`MediaListFilter.Folder(folderRef)`）过滤的媒体列表（单层下钻，不递归子文件夹） |
@@ -71,6 +72,9 @@ flowchart TD
 
     Set -->|交互与界面选项| PInter[PlayerInteractionSettingsScreen]
     PInter -->|返回| Set
+
+    Set -->|弹幕| Danmaku[DanmakuSettingsScreen]
+    Danmaku -->|返回| Set
 ```
 
 边表（精确版）：
@@ -108,6 +112,8 @@ flowchart TD
 | AppearanceSettings | 返回 | Settings | — | 返回；系统返回键 / 顶栏返回按钮均出栈 |
 | Settings | 交互与界面选项 | PlayerInteractionSettings | — | push |
 | PlayerInteractionSettings | 返回 | Settings | — | 返回 |
+| Settings | 弹幕 | DanmakuSettings | — | push；见 ADR-0039 |
+| DanmakuSettings | 返回 | Settings | — | 返回 |
 | Details | 其他服务器上的同一部 | Details | 目标 `mediaRef` | **后续阶段**；跨 server 判同后跳到另一 server 的同一部 |
 
 > **缓存为预留顶层 slot，当前无已接入跳转**，故不出现在上图与边表；其 route 接入后再补登记进入 / 返回跳转。
@@ -148,3 +154,4 @@ flowchart TD
 | 2026-07-06 | 登记 `FavoritesRoute`（收藏页）为第五个顶层目的地（侧边栏 Main 段，Library 之下，读当前激活 Server，不入竖屏底部导航）；登记 Favorites→Details（电影/剧集/季）、Favorites→Details(seriesRef+playbackTargetRef)（集）、Favorites→PersonDetails（演员）跳转；切换活动服务器时 Favorites 栈随 Library / Search 一并回根 | 新增收藏页（电影/剧集/演员/集/季五标签），见 ADR-0037 |
 | 2026-07-06 | 登记 `PlayerInteractionSettingsRoute`（「交互与界面选项」子页）与 Settings↔PlayerInteractionSettings 跳转 | 新增播放器交互与界面选项设置子页（滑动手势开关 / overlay 显示项开关 / 长按倍速），从设置页 push 进入、返回回到设置页，与 Diagnostics 同款子页模式；见 ADR-0038 |
 | 2026-07-07 | Search→Details / Search→PersonDetails 改为**切到 Library 标签并压入 Library 栈**（保留其现有浏览栈、过渡为标签切换淡入淡出、Search 栈原样保留），不再压入 Search 栈；新增 `AppNavigationState.navigateToInTab(tab, route)`。同时明确侧边栏 / 底部栏高亮由 `activeTab` 驱动（非 `currentRoute`），修正此前所有 Details 页不高亮任何标签的实现不一致 | 用户要求：搜索结果进入后导航栈挂到媒体库下、侧边栏高亮媒体库 |
+| 2026-07-07 | 登记 `DanmakuSettings`（「弹幕」子页）与 Settings↔DanmakuSettings 跳转（在「交互与界面选项」之后）；将弹幕源 / 屏蔽关键词 / 字体设置从设置页内联段落改为独立子页面，设置页仅保留摘要入口 row（副标题「弹幕源、屏蔽关键词与字体」）；不新增顶层目的地 | 弹幕设置项统合进独立子页并优化布局，与 Diagnostics / Interaction 同款子页模式；见 ADR-0039 |

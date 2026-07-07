@@ -101,6 +101,8 @@ import me.paxton.yanamix.feature.settings.SettingsStateHolder
 import me.paxton.yanamix.feature.settings.appearance.AppearanceRoute
 import me.paxton.yanamix.feature.settings.appearance.AppearanceStateHolder
 import me.paxton.yanamix.feature.settings.PlayerInteractionSettingsRoute
+import me.paxton.yanamix.feature.settings.DanmakuSettingsRoute
+import me.paxton.yanamix.feature.settings.DanmakuSettingsStateHolder
 import me.paxton.yanamix.platform.api.PlatformServices
 import me.paxton.yanamix.platform.api.logging.AppLogger
 import me.paxton.yanamix.platform.api.network.NetworkState
@@ -526,17 +528,11 @@ private fun AppShell(
         settingsStore,
         settingsRepository,
         cacheCleaner,
-        danmakuSettingsRepository,
-        danmakuFontStore,
-        tokenStore,
     ) {
         SettingsStateHolder(
             settingsStore = settingsStore,
             settingsRepository = settingsRepository,
             cacheCleaner = cacheCleaner,
-            danmakuSettingsRepository = danmakuSettingsRepository,
-            danmakuFontStore = danmakuFontStore,
-            tokenStore = tokenStore,
             scope = appScope,
         )
     }
@@ -865,6 +861,7 @@ private fun AppShell(
                                 onNavigateToAppearance = { nav.navigateTo(AppRoute.AppearanceSettings) },
                                 onNavigateToDiagnostics = { nav.navigateTo(AppRoute.Diagnostics) },
                                 onNavigateToInteraction = { nav.navigateTo(AppRoute.PlayerInteractionSettings) },
+                                onNavigateToDanmaku = { nav.navigateTo(AppRoute.DanmakuSettings) },
                             )
                         }
                     }
@@ -952,6 +949,28 @@ private fun AppShell(
                                 PlayerInteractionSettingsRoute(
                                     repository = playerInteractionSettingsRepository,
                                 )
+                            }
+                        }
+                    }
+                    // 弹幕设置（ADR-0039）：从主设置页剥离为独立可入栈子页，从设置页进入。
+                    entry<AppRoute.DanmakuSettings> {
+                        val holder = nav.entryHolder(AppRoute.DanmakuSettings) { scope ->
+                            DanmakuSettingsStateHolder(
+                                danmakuSettingsRepository = danmakuSettingsRepository,
+                                danmakuFontStore = danmakuFontStore,
+                                tokenStore = tokenStore,
+                                scope = scope,
+                            )
+                        }
+                        PageBackAction(
+                            backLabel = AppRoute.DanmakuSettings.backLabel(strings) ?: strings.back,
+                            onBack = { nav.goBack() },
+                            layout = navigationLayout,
+                            contentPadding = padding,
+                            contentTopInset = windowContentTopPadding,
+                        ) { backAwarePadding ->
+                            Box(Modifier.fillMaxSize().padding(backAwarePadding)) {
+                                DanmakuSettingsRoute(holder = holder)
                             }
                         }
                     }
@@ -1275,6 +1294,7 @@ private fun AppRoute.backLabel(strings: AppShellStrings): String? = when (this) 
     is AppRoute.Diagnostics -> "返回设置"
     is AppRoute.AppearanceSettings -> "返回设置"
     is AppRoute.PlayerInteractionSettings -> strings.backToSettings
+    is AppRoute.DanmakuSettings -> strings.backToSettings
     AppRoute.Splash,
     AppRoute.ServerManagement,
     AppRoute.Library,

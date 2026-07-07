@@ -6,11 +6,13 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material3.DropdownMenu
@@ -42,16 +44,15 @@ import me.paxton.yanamix.ui.foundation.component.YanamixSwitchRow
 import me.paxton.yanamix.ui.foundation.component.YanamixTextField
 import me.paxton.yanamix.ui.foundation.i18n.localizedAppText
 import me.paxton.yanamix.ui.foundation.text.rememberFontFilePicker
-import me.paxton.yanamix.ui.foundation.theme.spacingS
 
+/**
+ * 「弹幕」设置子页（ADR-0039）。从主设置页内联段落抽出为独立路由子页，与外观 / 交互子页同构。
+ * 三个小节（弹幕源 / 屏蔽关键词 / 字体）以共享的 [SectionHeader] 分隔，整页可滚动。
+ * 行为与拆分前完全等价，仅重排布局。
+ */
 @Composable
-internal fun DanmakuSettingsSection(
-    sources: List<DanmakuSourceEntry>,
-    blocklist: List<BlocklistEntry>,
-    fonts: List<DanmakuFontEntry>,
-    selectedFontId: String?,
-    boldEnabled: Boolean,
-    fontError: String?,
+fun DanmakuSettingsScreen(
+    state: DanmakuSettingsUiState,
     onToggleSource: (String, Boolean) -> Unit,
     onDeleteSource: (String) -> Unit,
     onAddSource: (name: String, address: String) -> Unit,
@@ -71,13 +72,22 @@ internal fun DanmakuSettingsSection(
         if (pick != null) onImportFont(pick.fileName, pick.bytes)
     }
 
-    SectionHeader(
-        title = localizedAppText(simplifiedChinese = "弹幕", english = "Danmaku"),
-    )
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState()),
+    ) {
+        Text(
+            text = localizedAppText(simplifiedChinese = "弹幕", english = "Danmaku"),
+            style = MaterialTheme.typography.headlineMedium,
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+        )
 
-    // 弹幕源列表
-    Column(modifier = Modifier.fillMaxWidth()) {
-        sources.forEach { source ->
+        // —— 弹幕源 ——
+        SectionHeader(
+            title = localizedAppText(simplifiedChinese = "弹幕源", english = "Sources"),
+        )
+        state.sources.forEach { source ->
             DanmakuSourceRow(
                 source = source,
                 isBuiltIn = source.providerId == RealDanmakuSettingsRepository.BUILTIN_DANDANPLAY_PROVIDER_ID,
@@ -90,20 +100,21 @@ internal fun DanmakuSettingsSection(
             onClick = { showAddSourceDialog = true },
             modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
         )
-    }
 
-    HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp))
+        HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp))
 
-    // 关键词黑名单
-    Column(modifier = Modifier.fillMaxWidth()) {
-        blocklist.forEach { entry ->
+        // —— 屏蔽关键词 ——
+        SectionHeader(
+            title = localizedAppText(simplifiedChinese = "屏蔽关键词", english = "Blocked keywords"),
+        )
+        state.blocklist.forEach { entry ->
             BlocklistRow(
                 entry = entry,
                 onToggle = { onToggleBlocklistEntry(entry.pattern, it) },
                 onRemove = { onRemoveBlocklistEntry(entry.pattern) },
             )
         }
-        if (blocklist.isEmpty()) {
+        if (state.blocklist.isEmpty()) {
             Text(
                 text = localizedAppText(
                     simplifiedChinese = "暂无屏蔽关键词",
@@ -119,23 +130,19 @@ internal fun DanmakuSettingsSection(
             onClick = { showAddBlocklistDialog = true },
             modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
         )
-    }
 
-    HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp))
+        HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp))
 
-    // 字体（导入 / 切换 / 粗体）—— ADR-0035
-    Column(modifier = Modifier.fillMaxWidth()) {
+        // —— 字体（导入 / 切换 / 粗体）—— ADR-0035
+        SectionHeader(
+            title = localizedAppText(simplifiedChinese = "字体", english = "Font"),
+        )
         FontSelectorRow(
-            fonts = fonts,
-            selectedFontId = selectedFontId,
+            fonts = state.fonts,
+            selectedFontId = state.fontId,
             onSelect = onSelectFont,
         )
-        YanamixSwitchRow(
-            title = localizedAppText(simplifiedChinese = "粗体", english = "Bold"),
-            checked = boldEnabled,
-            onCheckedChange = onToggleBold,
-        )
-        if (fonts.isEmpty()) {
+        if (state.fonts.isEmpty()) {
             Text(
                 text = localizedAppText(
                     simplifiedChinese = "暂无导入字体，使用默认字体",
@@ -146,17 +153,17 @@ internal fun DanmakuSettingsSection(
                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
             )
         } else {
-            fonts.forEach { font ->
+            state.fonts.forEach { font ->
                 ImportedFontRow(
                     font = font,
-                    isSelected = font.id == selectedFontId,
+                    isSelected = font.id == state.fontId,
                     onDelete = { onDeleteFont(font.id) },
                 )
             }
         }
-        if (fontError != null) {
+        if (state.fontError != null) {
             Text(
-                text = fontError,
+                text = state.fontError,
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.error,
                 modifier = Modifier
@@ -168,6 +175,11 @@ internal fun DanmakuSettingsSection(
             text = localizedAppText(simplifiedChinese = "导入字体", english = "Import font"),
             onClick = pickFont,
             modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+        )
+        YanamixSwitchRow(
+            title = localizedAppText(simplifiedChinese = "粗体", english = "Bold"),
+            checked = state.bold,
+            onCheckedChange = onToggleBold,
         )
     }
 

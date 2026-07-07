@@ -39,18 +39,8 @@ fun SettingsScreen(
     onPreferredSubtitleLanguageSelected: (String?) -> Unit,
     onNavigateToDiagnostics: () -> Unit,
     onNavigateToInteraction: () -> Unit = {},
+    onNavigateToDanmaku: () -> Unit = {},
     onClearCache: () -> Unit,
-    onToggleDanmakuSource: (String, Boolean) -> Unit = { _, _ -> },
-    onDeleteDanmakuSource: (String) -> Unit = {},
-    onAddDanmakuSource: (name: String, address: String) -> Unit = { _, _ -> },
-    onAddBlocklistEntry: (String, Boolean) -> Unit = { _, _ -> },
-    onRemoveBlocklistEntry: (String) -> Unit = {},
-    onToggleBlocklistEntry: (String, Boolean) -> Unit = { _, _ -> },
-    onImportDanmakuFont: (fileName: String, bytes: ByteArray) -> Unit = { _, _ -> },
-    onDeleteDanmakuFont: (String) -> Unit = {},
-    onSelectDanmakuFont: (String?) -> Unit = {},
-    onToggleDanmakuBold: (Boolean) -> Unit = {},
-    onDismissDanmakuFontError: () -> Unit = {},
 ) {
     val content = state as? SettingsUiState.Content ?: return
     var languageDialog by remember { mutableStateOf<LanguageDialogTarget?>(null) }
@@ -162,6 +152,32 @@ fun SettingsScreen(
 
         HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp))
 
+        // 弹幕入口：进入弹幕设置子页面（弹幕源 / 屏蔽关键词 / 字体）。见 ADR-0039。
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable { onNavigateToDanmaku() }
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = localizedAppText(simplifiedChinese = "弹幕", english = "Danmaku"),
+                    style = MaterialTheme.typography.bodyLarge,
+                )
+                Text(
+                    text = localizedAppText(
+                        simplifiedChinese = "弹幕源、屏蔽关键词与字体",
+                        english = "Sources, blocked keywords, and fonts",
+                    ),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+
+        HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp))
+
         // Diagnostics entry
         Row(
             modifier = Modifier
@@ -180,28 +196,6 @@ fun SettingsScreen(
             }
         }
 
-        HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp))
-
-        // 弹幕分区（v1.5 修订：仅源管理 + 关键词黑名单；凭证后续按需补充）
-        DanmakuSettingsSection(
-            sources = content.danmakuSources,
-            blocklist = content.danmakuBlocklist,
-            fonts = content.danmakuFonts,
-            selectedFontId = content.danmakuFontId,
-            boldEnabled = content.danmakuBold,
-            fontError = content.danmakuFontError,
-            onToggleSource = onToggleDanmakuSource,
-            onDeleteSource = onDeleteDanmakuSource,
-            onAddSource = onAddDanmakuSource,
-            onAddBlocklistEntry = onAddBlocklistEntry,
-            onRemoveBlocklistEntry = onRemoveBlocklistEntry,
-            onToggleBlocklistEntry = onToggleBlocklistEntry,
-            onImportFont = onImportDanmakuFont,
-            onDeleteFont = onDeleteDanmakuFont,
-            onSelectFont = onSelectDanmakuFont,
-            onToggleBold = onToggleDanmakuBold,
-            onDismissFontError = onDismissDanmakuFontError,
-        )
     }
 
     if (showClearCacheDialog) {

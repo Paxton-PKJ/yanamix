@@ -40,4 +40,5 @@ sealed interface AppRoute : NavKey {
     ) : AppRoute
     data object Diagnostics : AppRoute
     data object PlayerInteractionSettings : AppRoute
+    data object DanmakuSettings : AppRoute
 }

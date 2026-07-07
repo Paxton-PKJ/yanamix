@@ -10,6 +10,7 @@ fun SettingsRoute(
     onNavigateToAppearance: () -> Unit,
     onNavigateToDiagnostics: () -> Unit,
     onNavigateToInteraction: () -> Unit,
+    onNavigateToDanmaku: () -> Unit,
 ) {
     val state by holder.state.collectAsState()
 
@@ -20,17 +21,7 @@ fun SettingsRoute(
         onPreferredSubtitleLanguageSelected = holder::selectPreferredSubtitleLanguage,
         onNavigateToDiagnostics = onNavigateToDiagnostics,
         onNavigateToInteraction = onNavigateToInteraction,
+        onNavigateToDanmaku = onNavigateToDanmaku,
         onClearCache = holder::clearCache,
-        onToggleDanmakuSource = holder::toggleDanmakuSource,
-        onDeleteDanmakuSource = holder::deleteDanmakuSource,
-        onAddDanmakuSource = holder::addDanmakuSource,
-        onAddBlocklistEntry = holder::addBlocklistEntry,
-        onRemoveBlocklistEntry = holder::removeBlocklistEntry,
-        onToggleBlocklistEntry = holder::toggleBlocklistEntry,
-        onImportDanmakuFont = holder::importDanmakuFont,
-        onDeleteDanmakuFont = holder::deleteDanmakuFont,
-        onSelectDanmakuFont = holder::selectDanmakuFont,
-        onToggleDanmakuBold = holder::toggleDanmakuBold,
-        onDismissDanmakuFontError = holder::clearDanmakuFontError,
     )
 }
