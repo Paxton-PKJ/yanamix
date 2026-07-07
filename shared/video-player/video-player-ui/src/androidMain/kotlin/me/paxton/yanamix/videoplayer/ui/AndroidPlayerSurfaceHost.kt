@@ -20,6 +20,12 @@ import me.paxton.yanamix.videoplayer.api.PlayerError
 import me.paxton.yanamix.videoplayer.api.PlayerSurfaceRequest
 import me.paxton.yanamix.videoplayer.api.PlayerSurfaceSize
 
+/**
+ * Android 端播放器 Surface 承载组件
+ *
+ * 使用 SurfaceView 作为 mpv 渲染目标。
+ * SurfaceView 在 Compose 中自然支持上层叠加，因此 Compose 内容可以直接渲染在 SurfaceView 之上。
+ */
 @Composable
 internal actual fun PlayerSurfaceHost(
     player: MediaPlayer,

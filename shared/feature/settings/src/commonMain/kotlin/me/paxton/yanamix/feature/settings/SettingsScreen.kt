@@ -14,7 +14,6 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.RadioButton
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -26,17 +25,29 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import me.paxton.yanamix.data.playback.PlaybackLanguageSettings
+import me.paxton.yanamix.domain.settings.AppDisplayLanguage
+import me.paxton.yanamix.domain.settings.AppLanguageSettings
+import me.paxton.yanamix.feature.settings.appearance.appearanceStrings
+import me.paxton.yanamix.feature.settings.appearance.entrySummary
+import me.paxton.yanamix.ui.foundation.i18n.localizedAppText
 
 @Composable
 fun SettingsScreen(
     state: SettingsUiState,
-    onToggleTheme: () -> Unit,
+    onNavigateToAppearance: () -> Unit,
     onPreferredAudioLanguageSelected: (String?) -> Unit,
     onPreferredSubtitleLanguageSelected: (String?) -> Unit,
     onNavigateToDiagnostics: () -> Unit,
+    onNavigateToInteraction: () -> Unit = {},
+    onNavigateToDanmaku: () -> Unit = {},
+    onClearCache: () -> Unit,
 ) {
     val content = state as? SettingsUiState.Content ?: return
     var languageDialog by remember { mutableStateOf<LanguageDialogTarget?>(null) }
+    var showClearCacheDialog by remember { mutableStateOf(false) }
+    val appearanceStrings = remember(content.appDisplayLanguage) {
+        appearanceStrings(content.appDisplayLanguage)
+    }
 
     Column(modifier = Modifier.fillMaxSize()) {
         Text(
@@ -54,32 +65,33 @@ fun SettingsScreen(
 
         Spacer(Modifier.height(16.dp))
 
-        // Theme toggle
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text(text = "深色主题", style = MaterialTheme.typography.bodyLarge)
-                Text(
-                    text = "当前仅支持深色主题",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-            Switch(
-                checked = content.isDarkTheme,
-                onCheckedChange = { onToggleTheme() },
-            )
-        }
+        // 外观入口：进入外观设置子页面（主题模式 / AMOLED / 色源 / 场景动态主题）。见 ADR-0031 §2.5。
+        LanguagePreferenceRow(
+            title = appearanceStrings.entryTitle,
+            summary = appearanceStrings.entrySummary(
+                content.themeMode,
+                content.selectedPalette,
+                content.amoledBlack,
+                content.dynamicColorEnabled,
+                content.libraryDynamicThemeEnabled,
+                content.detailDynamicThemeEnabled,
+            ),
+            onClick = onNavigateToAppearance,
+        )
+
+        HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp))
+
+        LanguagePreferenceRow(
+            title = "应用语言",
+            summary = appDisplayLanguageSummary(content.appDisplayLanguage),
+            onClick = { languageDialog = LanguageDialogTarget.AppDisplay },
+        )
 
         HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp))
 
         LanguagePreferenceRow(
             title = "默认音轨语言",
-            value = content.preferredAudioLanguage,
+            summary = playbackLanguageSummary(content.preferredAudioLanguage),
             onClick = { languageDialog = LanguageDialogTarget.Audio },
         )
 
@@ -87,9 +99,82 @@ fun SettingsScreen(
 
         LanguagePreferenceRow(
             title = "默认字幕语言",
-            value = content.preferredSubtitleLanguage,
+            summary = playbackLanguageSummary(content.preferredSubtitleLanguage),
             onClick = { languageDialog = LanguageDialogTarget.Subtitle },
         )
+
+        HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp))
+
+        // Clear cache
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable(enabled = !content.isClearingCache) { showClearCacheDialog = true }
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(text = "清理缓存", style = MaterialTheme.typography.bodyLarge)
+                Text(
+                    text = if (content.isClearingCache) "正在清理…"
+                    else "当前缓存：${formatSizeBytes(content.cacheSizeBytes)}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+
+        HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp))
+
+        // 交互与界面选项入口（子页：滑动手势 / overlay 显示项 / 长按倍速）。
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable { onNavigateToInteraction() }
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = localizedAppText(simplifiedChinese = "交互与界面选项", english = "Interaction & interface"),
+                    style = MaterialTheme.typography.bodyLarge,
+                )
+                Text(
+                    text = localizedAppText(
+                        simplifiedChinese = "滑动手势、overlay 显示项与长按倍速",
+                        english = "Swipe gestures, overlay display, long-press speed",
+                    ),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+
+        HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp))
+
+        // 弹幕入口：进入弹幕设置子页面（弹幕源 / 屏蔽关键词 / 字体）。见 ADR-0039。
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable { onNavigateToDanmaku() }
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = localizedAppText(simplifiedChinese = "弹幕", english = "Danmaku"),
+                    style = MaterialTheme.typography.bodyLarge,
+                )
+                Text(
+                    text = localizedAppText(
+                        simplifiedChinese = "弹幕源、屏蔽关键词与字体",
+                        english = "Sources, blocked keywords, and fonts",
+                    ),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
 
         HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp))
 
@@ -110,21 +195,50 @@ fun SettingsScreen(
                 )
             }
         }
+
+    }
+
+    if (showClearCacheDialog) {
+        AlertDialog(
+            onDismissRequest = { showClearCacheDialog = false },
+            title = { Text("清理缓存") },
+            text = {
+                Text("确定要清理所有服务器缓存吗？这将清除本地缓存的媒体库数据和图片缓存（${formatSizeBytes(content.cacheSizeBytes)}），不会影响服务器上的数据。")
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    showClearCacheDialog = false
+                    onClearCache()
+                }) {
+                    Text("确认清理")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showClearCacheDialog = false }) {
+                    Text("取消")
+                }
+            },
+        )
     }
 
     languageDialog?.let { target ->
         LanguagePreferenceDialog(
             title = when (target) {
+                LanguageDialogTarget.AppDisplay -> "应用语言"
                 LanguageDialogTarget.Audio -> "默认音轨语言"
                 LanguageDialogTarget.Subtitle -> "默认字幕语言"
             },
-            selectedCode = when (target) {
+            target = target,
+            appDisplayLanguage = content.appDisplayLanguage,
+            selectedPlaybackCode = when (target) {
+                LanguageDialogTarget.AppDisplay -> null
                 LanguageDialogTarget.Audio -> content.preferredAudioLanguage
                 LanguageDialogTarget.Subtitle -> content.preferredSubtitleLanguage
             },
             onDismiss = { languageDialog = null },
-            onSelected = { code ->
+            onPlaybackSelected = { code ->
                 when (target) {
+                    LanguageDialogTarget.AppDisplay -> Unit
                     LanguageDialogTarget.Audio -> onPreferredAudioLanguageSelected(code)
                     LanguageDialogTarget.Subtitle -> onPreferredSubtitleLanguageSelected(code)
                 }
@@ -137,7 +251,7 @@ fun SettingsScreen(
 @Composable
 private fun LanguagePreferenceRow(
     title: String,
-    value: String?,
+    summary: String,
     onClick: () -> Unit,
 ) {
     Row(
@@ -150,7 +264,7 @@ private fun LanguagePreferenceRow(
         Column(modifier = Modifier.weight(1f)) {
             Text(text = title, style = MaterialTheme.typography.bodyLarge)
             Text(
-                text = languageSummary(value),
+                text = summary,
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -161,26 +275,44 @@ private fun LanguagePreferenceRow(
 @Composable
 private fun LanguagePreferenceDialog(
     title: String,
-    selectedCode: String?,
+    target: LanguageDialogTarget,
+    appDisplayLanguage: AppDisplayLanguage,
+    selectedPlaybackCode: String?,
     onDismiss: () -> Unit,
-    onSelected: (String?) -> Unit,
+    onPlaybackSelected: (String?) -> Unit,
 ) {
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(title) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                LanguageOptionRow(
-                    label = "跟随系统语言",
-                    selected = selectedCode == null,
-                    onClick = { onSelected(null) },
-                )
-                PlaybackLanguageSettings.commonLanguageOptions.forEach { option ->
-                    LanguageOptionRow(
-                        label = option.label,
-                        selected = selectedCode == option.code,
-                        onClick = { onSelected(option.code) },
+                if (target == LanguageDialogTarget.AppDisplay) {
+                    Text(
+                        text = "当前锁定为简体中文",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
+                    AppLanguageSettings.commonDisplayLanguageOptions.forEach { option ->
+                        LanguageOptionRow(
+                            label = option.label,
+                            selected = appDisplayLanguage == option.language,
+                            enabled = false,
+                            onClick = {},
+                        )
+                    }
+                } else {
+                    LanguageOptionRow(
+                        label = "跟随系统语言",
+                        selected = selectedPlaybackCode == null,
+                        onClick = { onPlaybackSelected(null) },
+                    )
+                    PlaybackLanguageSettings.commonLanguageOptions.forEach { option ->
+                        LanguageOptionRow(
+                            label = option.label,
+                            selected = selectedPlaybackCode == option.code,
+                            onClick = { onPlaybackSelected(option.code) },
+                        )
+                    }
                 }
             }
         },
@@ -196,34 +328,51 @@ private fun LanguagePreferenceDialog(
 private fun LanguageOptionRow(
     label: String,
     selected: Boolean,
+    enabled: Boolean = true,
     onClick: () -> Unit,
 ) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(onClick = onClick)
+            .clickable(enabled = enabled, onClick = onClick)
             .padding(vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         RadioButton(
             selected = selected,
             onClick = null,
+            enabled = enabled,
         )
         Spacer(modifier = Modifier.width(8.dp))
         Text(
             text = label,
             style = MaterialTheme.typography.bodyMedium,
-            color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+            color = when {
+                selected -> MaterialTheme.colorScheme.primary
+                enabled -> MaterialTheme.colorScheme.onSurface
+                else -> MaterialTheme.colorScheme.onSurfaceVariant
+            },
         )
     }
 }
 
-private fun languageSummary(value: String?): String =
+private fun formatSizeBytes(bytes: Long): String = when {
+    bytes < 1024L -> "$bytes B"
+    bytes < 1024L * 1024L -> "${"%.1f".format(bytes / 1024.0)} KB"
+    bytes < 1024L * 1024L * 1024L -> "${"%.1f".format(bytes / (1024.0 * 1024.0))} MB"
+    else -> "${"%.2f".format(bytes / (1024.0 * 1024.0 * 1024.0))} GB"
+}
+
+private fun playbackLanguageSummary(value: String?): String =
     value?.let { code ->
         PlaybackLanguageSettings.commonLanguageOptions.firstOrNull { it.code == code }?.label ?: code
     } ?: "跟随系统语言"
 
+private fun appDisplayLanguageSummary(value: AppDisplayLanguage): String =
+    AppLanguageSettings.commonDisplayLanguageOptions.firstOrNull { it.language == value }?.label ?: value.tag
+
 private enum class LanguageDialogTarget {
+    AppDisplay,
     Audio,
     Subtitle,
 }

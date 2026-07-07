@@ -25,6 +25,7 @@ internal interface MpvEngine {
     suspend fun selectVideoTrack(selection: MpvTrackSelection): MpvEngineResult<Unit>
     suspend fun selectSource(selection: MpvSourceSelection): MpvEngineResult<Unit>
     suspend fun setPlaybackSpeed(speed: PlaybackSpeed): MpvEngineResult<Unit>
+    suspend fun toggleStatsOverlay(): MpvEngineResult<Unit>
     suspend fun bindSurface(request: PlayerSurfaceRequest): MpvEngineResult<PlayerSurfaceHandle>
     suspend fun unbindSurface(handle: PlayerSurfaceHandle): MpvEngineResult<Unit>
     suspend fun release(): MpvEngineResult<Unit>
@@ -53,6 +54,7 @@ internal enum class MpvEngineOperation {
     SelectVideoTrack,
     SelectSource,
     SetPlaybackSpeed,
+    ToggleStatsOverlay,
     BindSurface,
     UnbindSurface,
     Release,
@@ -125,6 +127,8 @@ internal class UnavailableMpvEngine(
         unavailable(MpvEngineOperation.SelectSource)
     override suspend fun setPlaybackSpeed(speed: PlaybackSpeed): MpvEngineResult<Unit> =
         unavailable(MpvEngineOperation.SetPlaybackSpeed)
+    override suspend fun toggleStatsOverlay(): MpvEngineResult<Unit> =
+        unavailable(MpvEngineOperation.ToggleStatsOverlay)
     override suspend fun bindSurface(request: PlayerSurfaceRequest): MpvEngineResult<PlayerSurfaceHandle> =
         unavailable(MpvEngineOperation.BindSurface)
     override suspend fun unbindSurface(handle: PlayerSurfaceHandle): MpvEngineResult<Unit> =

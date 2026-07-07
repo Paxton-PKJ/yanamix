@@ -1,6 +1,6 @@
 package me.paxton.yanamix.ui.mediaselect
 
-internal fun trackLanguageCodeSummary(
+fun trackLanguageCodeSummary(
     language: String?,
     displayText: String?,
 ): String? {
@@ -23,7 +23,7 @@ internal fun trackLanguageCodeSummary(
         ?.joinToString(" / ")
 }
 
-internal fun subtitleLanguageCodeSummary(
+fun subtitleLanguageCodeSummary(
     language: String?,
     displayName: String?,
 ): String? = trackLanguageCodeSummary(language, displayName)

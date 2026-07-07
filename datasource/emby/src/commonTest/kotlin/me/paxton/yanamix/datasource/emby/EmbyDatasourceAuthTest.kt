@@ -11,6 +11,7 @@ import io.ktor.http.headersOf
 import io.ktor.serialization.kotlinx.json.json
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
@@ -31,7 +32,10 @@ import me.paxton.yanamix.domain.media.LibrarySummary
 import me.paxton.yanamix.domain.media.MediaItem
 import me.paxton.yanamix.domain.media.MediaQuery
 import me.paxton.yanamix.domain.media.MediaType
+import me.paxton.yanamix.domain.media.SearchFilterOptionsQuery
 import me.paxton.yanamix.domain.media.SearchQuery
+import me.paxton.yanamix.domain.media.SearchResult
+import me.paxton.yanamix.domain.media.SearchSuggestionQuery
 import me.paxton.yanamix.domain.playback.WatchStatus
 import me.paxton.yanamix.domain.id.ServerId
 import me.paxton.yanamix.domain.id.UserId
@@ -110,6 +114,8 @@ class EmbyDatasourceAuthTest {
         assertEquals("movie-1", item.ref.mediaId.value)
         assertEquals("Example Movie", item.title)
         assertEquals(MediaType.Movie, item.type)
+        assertEquals(2024, item.productionYear)
+        assertEquals(2024, item.productionEndYear)
         assertEquals(90, item.runtime?.inWholeMinutes)
         assertTrue(item.images.first().url.startsWith("https://example.test/Items/movie-1/Images/Primary"))
         assertTrue(item.images.first().url.contains("Tag=primary-tag"))
@@ -117,6 +123,19 @@ class EmbyDatasourceAuthTest {
         assertEquals(WatchStatus.InProgress, watchedState.status)
         assertEquals(5, watchedState.position?.position?.inWholeMinutes)
         assertEquals(90, watchedState.position?.duration?.inWholeMinutes)
+    }
+
+    @Test
+    fun browseMapsPremiereDateToProductionYearWhenProductionYearIsMissing() = runTest {
+        val datasource = datasourceWith(HttpStatusCode.OK, premiereDateOnlyItemsResponse)
+
+        val result = datasource.browse(session(), MediaQuery(ServerId("server-1")))
+
+        val success = assertIs<DatasourceResult.Success<PagedResult<MediaItem>>>(result)
+        val item = success.value.items.single()
+        assertEquals("movie-premiere-only", item.ref.mediaId.value)
+        assertEquals(1999, item.productionYear)
+        assertEquals(1999, item.productionEndYear)
     }
 
     @Test
@@ -143,6 +162,153 @@ class EmbyDatasourceAuthTest {
         assertTrue(requestedUrl.contains("Limit=15"))
         assertTrue(requestedUrl.contains("SortBy=DateCreated"))
         assertTrue(requestedUrl.contains("SortOrder=Descending"))
+        assertTrue(requestedUrl.contains("PremiereDate"))
+        assertTrue(requestedUrl.contains("EndDate"))
+    }
+
+    @Test
+    fun latestUsesSuggestionsEndpointWhenPersonalizedResultsExist() = runTest {
+        // 推荐页主路径（ADR-0036）：/Users/{UserId}/Suggestions 返回个性化条目时，
+        // 直接使用其结果，不再请求 /Items/Latest 回退链路。
+        val requestedUrls = mutableListOf<String>()
+        val datasource = datasourceWith { url ->
+            requestedUrls += url
+            when {
+                url.contains("/Users/user-1/Suggestions") -> suggestionsItemsResponse
+                url.contains("/Users/user-1/Items/Latest") -> latestLatestIdsResponse
+                url.contains("/Users/user-1/Items") -> latestDetailItemsResponse
+                else -> error("Unexpected URL: $url")
+            }
+        }
+
+        val result = datasource.latest(
+            session(),
+            MediaQuery(
+                serverId = ServerId("server-1"),
+                mediaTypes = setOf(MediaType.Movie, MediaType.Series),
+            ),
+        )
+
+        val success = assertIs<DatasourceResult.Success<PagedResult<MediaItem>>>(result)
+        assertEquals(listOf("suggested-movie", "suggested-series"), success.value.items.map { it.ref.mediaId.value })
+        val suggestionsUrl = requestedUrls.first { it.contains("/Users/user-1/Suggestions") }
+        // Recursive=true 与 IncludeItemTypes 同发（ADR-0036 修订）：与 resume/browse 查询构造器一致。
+        // 注：部分服务器即便带此参数 IncludeItemTypes 仍不可靠（ADR-0025），故映射后另有客户端类型
+        // 收敛兜底，见 latestKeepsOnlyRequestedMediaTypesWhenSuggestionsReturnMixedTypes。
+        assertTrue(suggestionsUrl.contains("Recursive=true"))
+        assertTrue(suggestionsUrl.contains("IncludeItemTypes=Movie%2CSeries"))
+        assertFalse(requestedUrls.any { it.contains("/Users/user-1/Items/Latest") })
+    }
+
+    @Test
+    fun latestKeepsOnlyRequestedMediaTypesWhenSuggestionsReturnMixedTypes() = runTest {
+        // 客户端类型收敛（ADR-0025 / ADR-0036 v1.3）：部分 Emby 服务器即便请求带
+        // IncludeItemTypes=Movie,Series&Recursive=true，Suggestions 仍返回 CollectionFolder/BoxSet
+        // 等非请求类型（IncludeItemTypes 运行时不可靠）。latest() 必须在客户端按 query.mediaTypes
+        // 收敛，剔除这些「打不开详情页」的奇怪条目，只保留 Movie/Series。
+        val datasource = datasourceWith { url ->
+            when {
+                url.contains("/Users/user-1/Suggestions") -> mixedTypeSuggestionsResponse
+                else -> error("Unexpected URL: $url")
+            }
+        }
+
+        val result = datasource.latest(
+            session(),
+            MediaQuery(
+                serverId = ServerId("server-1"),
+                mediaTypes = setOf(MediaType.Movie, MediaType.Series),
+            ),
+        )
+
+        val success = assertIs<DatasourceResult.Success<PagedResult<MediaItem>>>(result)
+        // 只保留 Movie/Series，CollectionFolder/BoxSet 被剔除。
+        assertEquals(listOf("suggested-movie", "suggested-series"), success.value.items.map { it.ref.mediaId.value })
+    }
+
+    @Test
+    fun latestFallsBackToRecentlyAddedWhenSuggestionsAreEmpty() = runTest {
+        // 回退路径（ADR-0036）：Suggestions「成功但为空」（新用户/无观看历史）时，
+        // 回退到 /Items/Latest 两步流程（Step 1 轻量拿 ID，Step 2 按 ID 拉完整字段）。
+        // 同时校验 Step 1 保持轻量：不带日期字段。
+        val requestedUrls = mutableListOf<String>()
+        val datasource = datasourceWith { url ->
+            requestedUrls += url
+            when {
+                url.contains("/Users/user-1/Suggestions") -> emptySuggestionsResponse
+                url.contains("/Users/user-1/Items/Latest") -> latestLatestIdsResponse
+                url.contains("/Users/user-1/Items") -> latestDetailItemsResponse
+                else -> error("Unexpected URL: $url")
+            }
+        }
+
+        val result = datasource.latest(
+            session(),
+            MediaQuery(
+                serverId = ServerId("server-1"),
+                mediaTypes = setOf(MediaType.Movie, MediaType.Series),
+            ),
+        )
+
+        val success = assertIs<DatasourceResult.Success<PagedResult<MediaItem>>>(result)
+        assertEquals(listOf("latest-movie", "latest-series"), success.value.items.map { it.ref.mediaId.value })
+        assertTrue(requestedUrls.any { it.contains("/Users/user-1/Suggestions") })
+        val idsStepUrl = requestedUrls.first { it.contains("/Users/user-1/Items/Latest") }
+        assertFalse(idsStepUrl.contains("PremiereDate"))
+        assertFalse(idsStepUrl.contains("EndDate"))
+    }
+
+    @Test
+    fun latestReturnsFailureWithoutFallbackWhenSuggestionsRequestFails() = runTest {
+        // 错误处理（ADR-0036 / AGENTS.md）：Suggestions 请求失败（此处状态码 500）时，
+        // 直接返回失败，不吞异常、不静默回退到 /Items/Latest。
+        val requestedUrls = mutableListOf<String>()
+        val datasource = datasourceWith(HttpStatusCode.InternalServerError, "{}") { requestedUrls += it }
+
+        val result = datasource.latest(
+            session(),
+            MediaQuery(
+                serverId = ServerId("server-1"),
+                mediaTypes = setOf(MediaType.Movie, MediaType.Series),
+            ),
+        )
+
+        assertIs<DatasourceResult.Failure>(result)
+        assertTrue(requestedUrls.any { it.contains("/Users/user-1/Suggestions") })
+        assertFalse(requestedUrls.any { it.contains("/Users/user-1/Items/Latest") })
+    }
+
+    @Test
+    fun watchHistoryUsesResumeEndpointAndMapsEpisodeDisplayMetadata() = runTest {
+        var requestedUrl = ""
+        val datasource = datasourceWith(HttpStatusCode.OK, resumeItemsResponse) { requestedUrl = it }
+
+        val result = datasource.watchHistory(
+            session(),
+            MediaQuery(
+                serverId = ServerId("server-1"),
+                mediaTypes = setOf(MediaType.Movie, MediaType.Episode),
+            ),
+        )
+
+        val success = assertIs<DatasourceResult.Success<PagedResult<MediaItem>>>(result)
+        assertEquals(2, success.value.items.size)
+        val episode = success.value.items.first()
+        assertEquals("episode-1", episode.ref.mediaId.value)
+        assertEquals(MediaType.Episode, episode.type)
+        assertEquals("Pilot", episode.title)
+        assertEquals("Example Series", episode.seriesTitle)
+        assertEquals("series-1", episode.seriesRef?.mediaId?.value)
+        assertEquals(1, episode.seasonNumber)
+        assertEquals(2, episode.episodeNumber)
+        assertEquals(10, episode.watchedState?.position?.position?.inWholeMinutes)
+        assertEquals(45, episode.watchedState?.position?.duration?.inWholeMinutes)
+        assertTrue(requestedUrl.contains("/Users/user-1/Items/Resume"))
+        assertTrue(requestedUrl.contains("IncludeItemTypes=Movie%2CEpisode"))
+        assertTrue(requestedUrl.contains("Recursive=true"))
+        assertTrue(requestedUrl.contains("EnableUserData=true"))
+        assertFalse(requestedUrl.contains("PremiereDate"))
+        assertFalse(requestedUrl.contains("EndDate"))
     }
 
     @Test
@@ -158,6 +324,8 @@ class EmbyDatasourceAuthTest {
         assertTrue(requestedUrl.contains("SearchTerm=Example+Movie"))
         assertTrue(requestedUrl.contains("Recursive=true"))
         assertTrue(requestedUrl.contains("EnableUserData=true"))
+        assertTrue(requestedUrl.contains("PremiereDate"))
+        assertTrue(requestedUrl.contains("EndDate"))
     }
 
     @Test
@@ -178,6 +346,186 @@ class EmbyDatasourceAuthTest {
         assertTrue(requestedUrl.contains("IncludeItemTypes=Movie%2CSeries"))
     }
 
+    @Test
+    fun searchMapsSeriesEpisodeCountFromChildCount() = runTest {
+        val datasource = datasourceWith(HttpStatusCode.OK, seriesItemsResponse)
+
+        val result = datasource.search(
+            session(),
+            SearchQuery(
+                serverId = ServerId("server-1"),
+                keyword = "Example Series",
+                mediaTypes = setOf(MediaType.Series),
+            ),
+        )
+
+        val success = assertIs<DatasourceResult.Success<PagedResult<MediaItem>>>(result)
+        val series = success.value.items.single()
+        assertEquals(MediaType.Series, series.type)
+        assertEquals(2008, series.productionYear)
+        assertEquals(2013, series.productionEndYear)
+        assertEquals(62, series.episodeCount)
+    }
+
+    @Test
+    fun searchResultsCombinesMediaAndPersonResults() = runTest {
+        val requestedUrls = mutableListOf<String>()
+        val datasource = datasourceWith { url ->
+            requestedUrls += url
+            when {
+                url.contains("/Users/user-1/Items") -> itemsResponse
+                url.contains("/Persons?") -> personsResponse
+                else -> error("Unexpected URL: $url")
+            }
+        }
+
+        val result = datasource.searchResults(
+            session(),
+            SearchQuery(
+                serverId = ServerId("server-1"),
+                keyword = "Example",
+                mediaTypes = setOf(MediaType.Movie),
+                includePeople = true,
+            ),
+        )
+
+        val success = assertIs<DatasourceResult.Success<PagedResult<SearchResult>>>(result)
+        assertEquals(2, success.value.items.size)
+        val media = assertIs<SearchResult.Media>(success.value.items[0]).item
+        assertEquals("PG-13", media.contentRating)
+        assertEquals(listOf("Action", "Sci-Fi"), media.genres)
+        assertEquals(listOf("Sci-Fi", "Dream"), media.tags)
+        assertTrue(media.images.any { it.kind.name == "Banner" })
+        val person = assertIs<SearchResult.Person>(success.value.items[1]).person
+        assertEquals("person-1", person.ref.personId.value)
+        assertEquals("Actor One", person.name)
+        assertTrue(requestedUrls.any { it.contains("/Users/user-1/Items") && it.contains("IncludeItemTypes=Movie") })
+        assertTrue(requestedUrls.any { it.contains("/Users/user-1/Items") && it.contains("Genres") })
+        assertTrue(requestedUrls.any { it.contains("/Persons?") && it.contains("SearchTerm=Example") && it.contains("UserId=user-1") })
+    }
+
+    @Test
+    fun searchSuggestionsUseSearchHintsEndpointAndMapText() = runTest {
+        var requestedUrl = ""
+        val datasource = datasourceWith(HttpStatusCode.OK, searchHintsResponse) { requestedUrl = it }
+
+        val result = datasource.searchSuggestions(session(), SearchSuggestionQuery(ServerId("server-1")))
+
+        val success = assertIs<DatasourceResult.Success<List<String>>>(result)
+        assertEquals(listOf("Inception", "Breaking Bad"), success.value)
+        assertTrue(requestedUrl.contains("/Search/Hints"))
+        assertTrue(requestedUrl.contains("SearchTerm="))
+        assertTrue(requestedUrl.contains("UserId=user-1"))
+    }
+
+    @Test
+    fun searchSuggestionsAcceptsRawArrayResponse() = runTest {
+        var requestedUrl = ""
+        val datasource = datasourceWith(
+            HttpStatusCode.OK,
+            """
+                [
+                    {
+                        "Name": "Inception",
+                        "MatchedTerm": "Inception"
+                    },
+                    {
+                        "Name": "Breaking Bad"
+                    }
+                ]
+            """,
+        ) { requestedUrl = it }
+
+        val result = datasource.searchSuggestions(session(), SearchSuggestionQuery(ServerId("server-1")))
+
+        val success = assertIs<DatasourceResult.Success<List<String>>>(result)
+        assertEquals(listOf("Inception", "Breaking Bad"), success.value)
+        assertTrue(requestedUrl.contains("/Search/Hints"))
+        assertTrue(requestedUrl.contains("SearchTerm="))
+        assertTrue(requestedUrl.contains("UserId=user-1"))
+    }
+
+    @Test
+    fun searchSuggestionsUsesLatestTitlesWhenHintsAreEmpty() = runTest {
+        // /Search/Hints 空结果时，searchSuggestions 回退到标准 /Users/{id}/Items 端点
+        // （SortBy=DateCreated 取最新条目标题），见 EmbyDatasource.loadLatestSuggestionTexts()。
+        val requestedUrls = mutableListOf<String>()
+        val datasource = datasourceWith { url ->
+            requestedUrls += url
+            when {
+                url.contains("/Search/Hints") -> "[]"
+                url.contains("/Users/user-1/Items") -> latestDetailItemsResponse
+                else -> error("Unexpected URL: $url")
+            }
+        }
+
+        val result = datasource.searchSuggestions(session(), SearchSuggestionQuery(ServerId("server-1")))
+
+        val success = assertIs<DatasourceResult.Success<List<String>>>(result)
+        assertEquals(listOf("Latest Movie", "Latest Series"), success.value)
+        assertTrue(requestedUrls.any { it.contains("/Search/Hints") && it.contains("SearchTerm=") })
+        assertTrue(
+            requestedUrls.any {
+                it.contains("/Users/user-1/Items") &&
+                    it.contains("IncludeItemTypes=Movie%2CSeries") &&
+                    it.contains("SortBy=DateCreated") &&
+                    it.contains("Limit=100")
+            },
+        )
+    }
+
+    @Test
+    fun searchFilterOptionsUseServerOptionEndpoints() = runTest {
+        val requestedUrls = mutableListOf<String>()
+        val datasource = datasourceWith { url ->
+            requestedUrls += url
+            when {
+                url.contains("/Genres") && !url.contains("StartIndex") -> filterOptionResponse(
+                    FilterOption("Drama"),
+                    FilterOption("Sci-Fi"),
+                    totalRecordCount = 3,
+                )
+                url.contains("/Genres") && url.contains("StartIndex=2") -> filterOptionResponse(
+                    FilterOption("Library-wide genre"),
+                    totalRecordCount = 3,
+                )
+                url.contains("/Tags") && !url.contains("StartIndex") -> filterOptionResponse(
+                    FilterOption("Drama"),
+                    FilterOption("Sci-Fi"),
+                    totalRecordCount = 3,
+                )
+                url.contains("/Tags") && url.contains("StartIndex=2") -> filterOptionResponse(
+                    FilterOption("Library-wide tag"),
+                    totalRecordCount = 3,
+                )
+                url.contains("/Years") -> filterOptionResponse("1", "1967", "2024")
+                url.contains("/OfficialRatings") -> filterOptionResponse("PG-13", "TV-MA")
+                else -> error("Unexpected URL: $url")
+            }
+        }
+
+        val result = datasource.searchFilterOptions(session(), SearchFilterOptionsQuery(ServerId("server-1")))
+
+        val success = assertIs<DatasourceResult.Success<me.paxton.yanamix.domain.media.SearchFilterOptions>>(result)
+        assertEquals(listOf("Drama", "Library-wide genre", "Sci-Fi"), success.value.genres)
+        assertEquals(listOf("Drama", "Library-wide tag", "Sci-Fi"), success.value.tags)
+        assertEquals(listOf(2024, 1967), success.value.years)
+        assertEquals(listOf("PG-13", "TV-MA"), success.value.officialRatings)
+        assertTrue(requestedUrls.any { it.contains("/Genres") })
+        assertTrue(requestedUrls.any { it.contains("/Tags") })
+        assertTrue(requestedUrls.any { it.contains("/Years") })
+        assertTrue(requestedUrls.any { it.contains("/OfficialRatings") })
+        assertTrue(requestedUrls.any { it.contains("/Genres") && it.contains("StartIndex=2") })
+        assertTrue(requestedUrls.any { it.contains("/Tags") && it.contains("StartIndex=2") })
+        requestedUrls.forEach { url ->
+            assertTrue(url.contains("UserId=user-1"))
+            assertTrue(url.contains("Recursive=true"))
+        }
+        requestedUrls.forEach { url ->
+            assertTrue(url.contains("IncludeItemTypes=Movie%2CSeries"))
+        }
+    }
+
     private fun datasourceWith(
         status: HttpStatusCode,
         content: String,
@@ -196,6 +544,28 @@ class EmbyDatasourceAuthTest {
                             respond(
                                 content = content,
                                 status = status,
+                                headers = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString()),
+                            )
+                        }
+                    }
+                },
+            )
+        },
+    )
+
+    private fun datasourceWith(responseForUrl: (String) -> String): EmbyDatasource = EmbyDatasource(
+        clientProfile = profile,
+        clientFactory = { baseUrl, clientProfile, _ ->
+            EmbyHttpClient(
+                rawBaseUrl = baseUrl,
+                clientProfile = clientProfile,
+                ktorClient = HttpClient(MockEngine) {
+                    install(ContentNegotiation) { json(embyJson) }
+                    engine {
+                        addHandler { request ->
+                            respond(
+                                content = responseForUrl(request.url.toString()),
+                                status = HttpStatusCode.OK,
                                 headers = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString()),
                             )
                         }
@@ -244,7 +614,11 @@ class EmbyDatasourceAuthTest {
                                     "Overview": "Example overview",
                                     "RunTimeTicks": 54000000000,
                                     "ProductionYear": 2024,
-                                    "ImageTags": { "Primary": "primary-tag" },
+                                    "EndDate": "2024-12-31T00:00:00.0000000Z",
+                                    "OfficialRating": "PG-13",
+                                    "Genres": ["Action", "Sci-Fi"],
+                                    "Tags": ["Sci-Fi", "Dream"],
+                                    "ImageTags": { "Primary": "primary-tag", "Banner": "banner-tag" },
                                     "UserData": {
                                         "PlaybackPositionTicks": 3000000000,
                                         "Played": false,
@@ -255,5 +629,223 @@ class EmbyDatasourceAuthTest {
                             "TotalRecordCount": 1
                         }
                 """
+
+        const val seriesItemsResponse = """
+                {
+                    "Items": [
+                        {
+                            "Id": "series-1",
+                            "Name": "Example Series",
+                            "Type": "Series",
+                            "ProductionYear": 2008,
+                            "EndDate": "2013-09-29T00:00:00.0000000Z",
+                            "ChildCount": 62,
+                            "ImageTags": { "Primary": "series-primary-tag", "Banner": "series-banner-tag" },
+                            "BackdropImageTags": ["series-backdrop-tag"]
+                        }
+                    ],
+                    "TotalRecordCount": 1
+                }
+        """
+
+        const val premiereDateOnlyItemsResponse = """
+                {
+                    "Items": [
+                        {
+                            "Id": "movie-premiere-only",
+                            "Name": "Premiere Only Movie",
+                            "Type": "Movie",
+                            "PremiereDate": "1999-03-31T00:00:00.0000000Z",
+                            "EndDate": "1999-12-31T00:00:00.0000000Z"
+                        }
+                    ],
+                    "TotalRecordCount": 1
+                }
+        """
+
+        const val resumeItemsResponse = """
+                {
+                    "Items": [
+                                {
+                                    "Id": "episode-1",
+                                    "Name": "Pilot",
+                                    "Type": "Episode",
+                                    "SeriesId": "series-1",
+                                    "SeriesName": "Example Series",
+                                    "ParentIndexNumber": 1,
+                                    "IndexNumber": 2,
+                                    "RunTimeTicks": 27000000000,
+                                    "ImageTags": { "Primary": "episode-primary-tag" },
+                                    "UserData": {
+                                        "PlaybackPositionTicks": 6000000000,
+                                        "Played": false,
+                                        "PlayCount": 0
+                                    }
+                                },
+                                {
+                                    "Id": "movie-1",
+                                    "Name": "Example Movie",
+                                    "Type": "Movie",
+                                    "RunTimeTicks": 54000000000,
+                                    "ImageTags": { "Primary": "movie-primary-tag" },
+                                    "UserData": {
+                                        "PlaybackPositionTicks": 3000000000,
+                                        "Played": false,
+                                        "PlayCount": 0
+                                    }
+                                }
+                            ],
+                            "TotalRecordCount": 2
+                        }
+                """
+
+                const val personsResponse = """
+                        {
+                            "Items": [
+                                {
+                                    "Id": "person-1",
+                                    "Name": "Actor One",
+                                    "Type": "Person",
+                                    "Overview": "Bio text",
+                                    "ImageTags": { "Primary": "person-primary" }
+                                }
+                            ],
+                            "TotalRecordCount": 1
+                        }
+                """
+
+        const val searchHintsResponse = """
+                {
+                    "SearchHints": [
+                        {
+                            "Name": "Inception",
+                            "MatchedTerm": "Inception"
+                        },
+                        {
+                            "Name": "Breaking Bad"
+                        }
+                    ],
+                    "TotalRecordCount": 2
+                }
+        """
+
+        // /Users/{UserId}/Suggestions 的对象型响应（EmbyQueryResultDto 形状，含完整字段）：
+        // 推荐页主路径（ADR-0036），一步返回个性化条目。
+        const val suggestionsItemsResponse = """
+                {
+                    "Items": [
+                        {
+                            "Id": "suggested-movie",
+                            "Name": "Suggested Movie",
+                            "Type": "Movie"
+                        },
+                        {
+                            "Id": "suggested-series",
+                            "Name": "Suggested Series",
+                            "Type": "Series"
+                        }
+                    ],
+                    "TotalRecordCount": 2
+                }
+        """
+
+        // Suggestions 返回混杂类型的响应：即便请求带 IncludeItemTypes=Movie,Series&Recursive=true，
+        // 部分 Emby 服务器（实测 emby.bangumi.ca）仍返回库视图文件夹/合集等非请求类型（ADR-0025：
+        // IncludeItemTypes 运行时不可靠）。用于验证 latest() 在客户端按 mediaTypes 收敛，剔除
+        // CollectionFolder/BoxSet，只保留 Movie/Series。
+        const val mixedTypeSuggestionsResponse = """
+                {
+                    "Items": [
+                        {
+                            "Id": "suggested-movie",
+                            "Name": "Suggested Movie",
+                            "Type": "Movie"
+                        },
+                        {
+                            "Id": "library-folder",
+                            "Name": "电影库",
+                            "Type": "CollectionFolder"
+                        },
+                        {
+                            "Id": "some-boxset",
+                            "Name": "合集",
+                            "Type": "BoxSet"
+                        },
+                        {
+                            "Id": "suggested-series",
+                            "Name": "Suggested Series",
+                            "Type": "Series"
+                        }
+                    ],
+                    "TotalRecordCount": 4
+                }
+        """
+
+        // Suggestions「成功但为空」的响应：触发回退到 /Items/Latest（ADR-0036）。
+        const val emptySuggestionsResponse = """
+                {
+                    "Items": [],
+                    "TotalRecordCount": 0
+                }
+        """
+
+        // /Items/Latest 的轻量响应：Emby 该端点直接返回裸数组（不含完整字段），
+        // 回退链路第一步仅用它拿 ID 列表。见 EmbyDatasource.latestByRecentlyAdded() Step 1。
+        const val latestLatestIdsResponse = """
+                [
+                    {
+                        "Id": "latest-movie",
+                        "Name": "Latest Movie",
+                        "Type": "Movie"
+                    },
+                    {
+                        "Id": "latest-series",
+                        "Name": "Latest Series",
+                        "Type": "Series"
+                    }
+                ]
+        """
+
+        // 标准 /Items 端点的对象型响应（EmbyQueryResultDto 形状）：
+        // 回退链路第二步按 Ids 拉取完整元数据，searchSuggestions 空 hints 回退也用它取标题。
+        // 与 latestLatestIdsResponse 保持相同的 Id/Name，以便两步链路按 Id 关联。
+        const val latestDetailItemsResponse = """
+                {
+                    "Items": [
+                        {
+                            "Id": "latest-movie",
+                            "Name": "Latest Movie",
+                            "Type": "Movie"
+                        },
+                        {
+                            "Id": "latest-series",
+                            "Name": "Latest Series",
+                            "Type": "Series"
+                        }
+                    ],
+                    "TotalRecordCount": 2
+                }
+        """
+
+        data class FilterOption(val name: String, val id: String? = null)
+
+        fun filterOptionResponse(vararg names: String): String =
+            filterOptionResponse(*names.map { FilterOption(it) }.toTypedArray())
+
+        fun filterOptionResponse(
+            vararg options: FilterOption,
+            totalRecordCount: Int = options.size,
+        ): String =
+            options.joinToString(
+                prefix = """{"Items":[""",
+                separator = ",",
+                postfix = """],"TotalRecordCount":$totalRecordCount}""",
+            ) { option ->
+                buildString {
+                    append("""{"Name":"${option.name}"""")
+                    option.id?.let { id -> append(""","Id":"$id"""") }
+                    append("}")
+                }
+            }
     }
 }

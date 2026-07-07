@@ -1,39 +1,325 @@
 package me.paxton.yanamix.feature.details
 
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
+import me.paxton.yanamix.data.media.MediaUserDataUseCase
+import me.paxton.yanamix.data.playback.PlaybackUseCase
+import me.paxton.yanamix.data.playback.ResolvePlaybackTargetUseCase
 import me.paxton.yanamix.domain.error.DomainResult
 import me.paxton.yanamix.domain.id.MediaRef
+import me.paxton.yanamix.domain.media.MediaDetail
+import me.paxton.yanamix.domain.media.MediaType
+import me.paxton.yanamix.domain.playback.UserTrackSelection
 import me.paxton.yanamix.domain.repository.MediaRepository
+import me.paxton.yanamix.domain.repository.TrackSelectionRepository
+import me.paxton.yanamix.ui.foundation.retry.RetrySpec
+import me.paxton.yanamix.videoplayer.api.PlayerMedia
 
 class DetailsStateHolder(
     private val mediaRepo: MediaRepository,
+    private val playbackUseCase: PlaybackUseCase,
+    private val resolvePlaybackTargetUseCase: ResolvePlaybackTargetUseCase,
+    private val trackSelectionRepository: TrackSelectionRepository,
+    private val mediaUserDataUseCase: MediaUserDataUseCase,
     private val ref: MediaRef,
+    private val requestedPlaybackTargetRef: MediaRef? = null,
     private val scope: CoroutineScope,
 ) {
     private val _state = MutableStateFlow<DetailsUiState>(DetailsUiState.Loading)
     val state: StateFlow<DetailsUiState> = _state.asStateFlow()
 
+    // Cancels an in-flight track preview when the season changes again before it completes.
+    private var resolveTracksJob: Job? = null
+
+    // The playback target whose track selection this page reads/writes (resume episode for a series,
+    // the item itself otherwise). The reverse-sync subscription follows it as the season changes.
+    private val activeTargetRef = MutableStateFlow<MediaRef?>(null)
+
     init {
         scope.launch { load() }
+        scope.launch { observeExternalSelectionChanges() }
+    }
+
+    // Reflects a selection made elsewhere (the player overlay writes the same repository) back into
+    // the details page without a reload. Subscribes to the active playback target ref — the same key
+    // the player reads/writes — and re-subscribes when it changes. Only applies once tracks are
+    // resolved so the ids map to a track; skips no-op echoes of this page's own writes.
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private suspend fun observeExternalSelectionChanges() {
+        activeTargetRef
+            .flatMapLatest { target ->
+                if (target == null) flowOf(null) else trackSelectionRepository.observe(target)
+            }
+            .collect { stored ->
+                if (stored == null) return@collect
+                val current = _state.value as? DetailsUiState.Content ?: return@collect
+                if (current.tracks == null) return@collect
+                val merged = current.selectedTracks.copy(
+                    videoTrackId = stored.videoTrackId,
+                    audioTrackId = stored.audioTrackId,
+                    subtitleTrackId = stored.subtitleTrackId,
+                )
+                if (merged != current.selectedTracks) {
+                    _state.value = current.copy(selectedTracks = merged)
+                }
+            }
     }
 
     fun retry() {
         scope.launch { load() }
     }
 
-    private suspend fun load() {
-        _state.value = DetailsUiState.Loading
-        when (val result = mediaRepo.details(ref)) {
-            is DomainResult.Success -> {
-                _state.value = DetailsUiState.Content(detail = result.value)
-            }
-            is DomainResult.Failure -> {
-                _state.value = DetailsUiState.Error(result.error.message)
+    fun selectSeason(seasonNumber: Int?) {
+        val current = _state.value as? DetailsUiState.Content ?: return
+        if (current.selectedSeasonNumber == seasonNumber && current.selectedEpisodeRef == null) return
+        val episodes = current.detail.episodesForSeason(seasonNumber)
+        val targetEpisode = episodes.previewTargetEpisode()
+        val targetRef = targetEpisode?.let { MediaRef(ref.serverId, it.id) }
+        _state.value = current.copy(
+            selectedSeasonNumber = seasonNumber,
+            seasonEpisodes = episodes,
+            overview = current.detail.overviewForSeason(seasonNumber),
+            playbackTargetRef = targetRef,
+            selectedEpisodeRef = null,
+            playbackButton = current.detail.playbackButtonState(targetRef),
+            tracks = null,
+            sources = emptyList(),
+            selectedTracks = UserTrackSelection(),
+            trackPreviewState = if (targetRef == null) TrackPreviewState.Idle else TrackPreviewState.Loading,
+            tracksError = null,
+            localTargetWatchedOverride = null,
+        )
+        resolveTracksFor(targetRef)
+    }
+
+    fun selectEpisode(episodeRef: MediaRef) {
+        val current = _state.value as? DetailsUiState.Content ?: return
+        val episode = current.detail.episodes.firstOrNull { it.id == episodeRef.mediaId } ?: return
+        val episodes = current.detail.episodesForSeason(episode.seasonNumber)
+        _state.value = current.copy(
+            selectedSeasonNumber = episode.seasonNumber,
+            seasonEpisodes = episodes,
+            overview = current.detail.overviewForEpisode(episodeRef),
+            playbackTargetRef = episodeRef,
+            selectedEpisodeRef = episodeRef,
+            playbackButton = current.detail.playbackButtonState(episodeRef),
+            tracks = null,
+            sources = emptyList(),
+            selectedTracks = UserTrackSelection(),
+            trackPreviewState = TrackPreviewState.Loading,
+            tracksError = null,
+            localTargetWatchedOverride = null,
+        )
+        resolveTracksFor(episodeRef)
+    }
+
+    fun toggleFavorite() {
+        val current = _state.value as? DetailsUiState.Content ?: return
+        val newFavorite = !current.detail.isFavorite
+        scope.launch {
+            when (val result = mediaRepo.setFavorite(ref, newFavorite)) {
+                is DomainResult.Success ->
+                    _state.value = current.copy(detail = current.detail.copy(isFavorite = newFavorite))
+                is DomainResult.Failure ->
+                    _state.value = current.copy(favoriteError = result.error.message)
             }
         }
     }
+
+    fun clearFavoriteError() {
+        val current = _state.value
+        if (current is DetailsUiState.Content && current.favoriteError != null) {
+            _state.value = current.copy(favoriteError = null)
+        }
+    }
+
+    /**
+     * 标记/取消标记当前播放目标为已看。作用对象为 [playbackTargetRef]（详情页播放按钮对应的对象：
+     * 影片自身或当前选中集），与播放按钮语义一致——见用户要求「标记播放按钮对应显示的集」。
+     */
+    fun toggleWatched() {
+        val current = _state.value as? DetailsUiState.Content ?: return
+        val targetRef = current.playbackTargetRef ?: ref
+        val currentlyWatched = current.currentTargetWatched
+        scope.launch {
+            val result = if (currentlyWatched) {
+                mediaUserDataUseCase.markUnwatched(targetRef)
+            } else {
+                mediaUserDataUseCase.markWatched(targetRef)
+            }
+            when (result) {
+                is DomainResult.Success -> _state.value = current.withTargetWatched(!currentlyWatched)
+                is DomainResult.Failure -> _state.value = current.copy(watchedError = result.error.message)
+            }
+        }
+    }
+
+    fun clearWatchedError() {
+        val current = _state.value
+        if (current is DetailsUiState.Content && current.watchedError != null) {
+            _state.value = current.copy(watchedError = null)
+        }
+    }
+
+    fun selectAudioTrack(trackId: String?) = updateSelection { it.copy(audioTrackId = trackId) }
+
+    fun selectSubtitleTrack(trackId: String?) = updateSelection { it.copy(subtitleTrackId = trackId) }
+
+    fun selectVideoTrack(trackId: String?) = updateSelection { it.copy(videoTrackId = trackId) }
+
+    fun selectSource(sourceId: String?) = updateSelection { it.copy(preferredSourceId = sourceId) }
+
+    private fun updateSelection(transform: (UserTrackSelection) -> UserTrackSelection) {
+        val current = _state.value as? DetailsUiState.Content ?: return
+        val updated = transform(current.selectedTracks)
+        _state.value = current.copy(selectedTracks = updated)
+        // Persist against the actual playback target (resume episode for a series, the item itself for
+        // a movie/episode). prepare() reads the selection by the same target ref; writing it to the
+        // details `ref` would store a series-level key the player never reads back.
+        val persistRef = current.playbackTargetRef ?: ref
+        scope.launch { trackSelectionRepository.set(persistRef, updated) }
+    }
+
+    private suspend fun load() {
+        _state.value = DetailsUiState.Loading
+        val detail = when (val result = mediaRepo.details(ref)) {
+            is DomainResult.Success -> result.value
+            is DomainResult.Failure -> {
+                _state.value = DetailsUiState.Error(result.error.message)
+                return
+            }
+        }
+
+        val initialTarget = resolveInitialTarget(detail)
+        val selectedSeason = initialTarget.playbackTargetRef?.let { detail.seasonNumberOf(it) }
+            ?: detail.defaultSeasonNumber()
+        val episodes = detail.episodesForSeason(selectedSeason)
+        val targetRef = initialTarget.playbackTargetRef ?: episodes.firstPlayableEpisode()?.let { MediaRef(ref.serverId, it.id) }
+        val overview = initialTarget.selectedEpisodeRef?.let { detail.overviewForEpisode(it) }
+            ?: detail.overviewForSeason(selectedSeason)
+
+        _state.value = DetailsUiState.Content(
+            detail = detail,
+            selectedSeasonNumber = selectedSeason,
+            seasonEpisodes = episodes,
+            overview = overview,
+            playbackTargetRef = targetRef,
+            selectedEpisodeRef = initialTarget.selectedEpisodeRef,
+            playbackButton = detail.playbackButtonState(targetRef),
+            trackPreviewState = if (targetRef == null) TrackPreviewState.Idle else TrackPreviewState.Loading,
+        )
+
+        resolveTracksFor(targetRef)
+    }
+
+    private suspend fun resolveInitialTarget(detail: MediaDetail): InitialPlaybackTarget {
+        if (detail.type == MediaType.Series) {
+            requestedPlaybackTargetRef
+                ?.takeIf { requested ->
+                    requested.serverId == ref.serverId && detail.episodes.any { it.id == requested.mediaId }
+                }
+                ?.let { return InitialPlaybackTarget(playbackTargetRef = it, selectedEpisodeRef = it) }
+        }
+
+        val targetRef = when (detail.type) {
+            MediaType.Movie, MediaType.Episode -> ref
+            MediaType.Series -> when (val result = resolvePlaybackTargetUseCase.resolve(ref)) {
+                is DomainResult.Success -> result.value
+                is DomainResult.Failure -> null
+            }
+            else -> null
+        }
+
+        val validTargetRef = targetRef?.takeIf { target ->
+            detail.type != MediaType.Series || detail.episodes.any { it.id == target.mediaId }
+        }
+        val selectedEpisodeRef = validTargetRef
+            ?.takeIf { detail.type == MediaType.Series && detail.isContinueTarget(it) }
+        return InitialPlaybackTarget(playbackTargetRef = validTargetRef, selectedEpisodeRef = selectedEpisodeRef)
+    }
+
+    private fun resolveTracksFor(targetRef: MediaRef?) {
+        // Follow the active playback target so the external-selection observer re-subscribes to the
+        // ref the player reads/writes (null when there is no playable target).
+        activeTargetRef.value = targetRef
+        resolveTracksJob?.cancel()
+        if (targetRef == null) return
+        resolveTracksJob = scope.launch {
+            var failureCount = 0
+            while (true) {
+                when (val result = playbackUseCase.resolvePlayback(targetRef)) {
+                    is DomainResult.Success -> {
+                        applyResolvedTracks(targetRef, result.value)
+                        return@launch
+                    }
+                    is DomainResult.Failure -> {
+                        failureCount++
+                        if (failureCount >= RetrySpec.maxRetries) {
+                            val current = _state.value as? DetailsUiState.Content ?: return@launch
+                            if (current.playbackTargetRef == targetRef) {
+                                _state.value = current.copy(
+                                    tracks = null,
+                                    sources = emptyList(),
+                                    trackPreviewState = TrackPreviewState.Unavailable,
+                                    tracksError = result.error.message,
+                                )
+                            }
+                            return@launch
+                        }
+                        delay(RetrySpec.delayFor(failureCount))
+                    }
+                }
+            }
+        }
+    }
+
+    private fun applyResolvedTracks(targetRef: MediaRef, media: PlayerMedia) {
+        val current = _state.value as? DetailsUiState.Content ?: return
+        if (current.playbackTargetRef != targetRef) return
+        val selected = media.sources.firstOrNull()?.selectedTracks
+        _state.value = current.copy(
+            tracks = media.tracks,
+            sources = media.sources,
+            tracksError = null,
+            trackPreviewState = TrackPreviewState.Ready,
+            selectedTracks = UserTrackSelection(
+                videoTrackId = selected?.videoTrackId,
+                audioTrackId = selected?.audioTrackId,
+                subtitleTrackId = selected?.subtitleTrackId,
+                preferredSourceId = current.selectedTracks.preferredSourceId,
+            ),
+        )
+    }
+
+    private fun MediaDetail.defaultSeasonNumber(): Int? =
+        seasons.minByOrNull { it.seasonNumber ?: Int.MAX_VALUE }?.seasonNumber
+
+    private fun MediaDetail.isContinueTarget(targetRef: MediaRef): Boolean =
+        episodes.any { episode ->
+            val watchedState = episode.watchedState
+            episode.id == targetRef.mediaId &&
+                watchedState?.lastPlayedDate != null &&
+                watchedState.status != me.paxton.yanamix.domain.playback.WatchStatus.Watched
+        }
+
+    /**
+     * 写回后本地乐观更新：用 [localTargetWatchedOverride] 标记当前播放目标的已看态。
+     * 不伪造 domain watchedState——页面显示态与下次重新加载由服务器真实数据驱动。
+     */
+    private fun DetailsUiState.Content.withTargetWatched(watched: Boolean): DetailsUiState.Content {
+        return copy(localTargetWatchedOverride = watched)
+    }
+
+    private data class InitialPlaybackTarget(
+        val playbackTargetRef: MediaRef?,
+        val selectedEpisodeRef: MediaRef?,
+    )
 }

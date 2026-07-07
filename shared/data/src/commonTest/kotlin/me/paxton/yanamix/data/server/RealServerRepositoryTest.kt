@@ -27,6 +27,8 @@ import me.paxton.yanamix.domain.error.DomainResult
 import me.paxton.yanamix.domain.id.MediaRef
 import me.paxton.yanamix.domain.id.ServerId
 import me.paxton.yanamix.domain.id.UserId
+import me.paxton.yanamix.domain.media.Genre
+import me.paxton.yanamix.domain.media.GenreQuery
 import me.paxton.yanamix.domain.media.LibraryQuery
 import me.paxton.yanamix.domain.media.LibrarySummary
 import me.paxton.yanamix.domain.media.MediaDetail
@@ -34,6 +36,7 @@ import me.paxton.yanamix.domain.media.MediaItem
 import me.paxton.yanamix.domain.media.MediaQuery
 import me.paxton.yanamix.domain.media.SearchQuery
 import me.paxton.yanamix.domain.repository.ServerLoginRequest
+import me.paxton.yanamix.domain.server.ServerConnectionLine
 import me.paxton.yanamix.platform.api.storage.SettingsStore
 import me.paxton.yanamix.platform.api.storage.TokenStore
 
@@ -50,6 +53,13 @@ class RealServerRepositoryTest {
                 serverUrl = "https://emby.example.test/",
                 username = "demo",
                 password = "secret",
+                serverName = "家庭服务器",
+                alternateLines = listOf(
+                    ServerConnectionLine(
+                        name = "公网线路",
+                        baseUrl = "https://public.example.test/emby/",
+                    ),
+                ),
             ),
         )
 
@@ -58,7 +68,12 @@ class RealServerRepositoryTest {
 
         val servers = assertIs<DomainResult.Success<List<me.paxton.yanamix.domain.server.ServerProfile>>>(repository.servers())
         assertEquals(1, servers.value.size)
+        assertEquals("家庭服务器", servers.value.first().name)
         assertEquals("https://emby.example.test", servers.value.first().baseUrl)
+        assertEquals(
+            listOf(ServerConnectionLine("公网线路", "https://public.example.test/emby")),
+            servers.value.first().alternateLines,
+        )
         assertEquals("token-1", tokenStore.read(RealServerRepository.tokenKey(servers.value.first().id)))
 
         val active = assertIs<DomainResult.Success<me.paxton.yanamix.domain.server.ServerProfile?>>(repository.activeServer())
@@ -85,6 +100,31 @@ class RealServerRepositoryTest {
         val active = assertIs<DomainResult.Success<me.paxton.yanamix.domain.server.ServerProfile?>>(repository.activeServer())
         assertEquals(first.id, active.value?.id)
         assertEquals(second.id, assertIs<DomainResult.Success<me.paxton.yanamix.domain.server.ServerProfile>>(repository.server(second.id)).value.id)
+    }
+
+    @Test
+    fun reorderServersPersistsListOrder() = runTest {
+        val tokenStore = MemoryTokenStore()
+        val settingsStore = MemorySettingsStore()
+        val datasource = FakeAuthDatasource()
+        val repository = RealServerRepository(datasource, settingsStore, tokenStore)
+        val first = assertIs<DomainResult.Success<me.paxton.yanamix.domain.server.AuthenticatedUser>>(
+            repository.login(ServerLoginRequest("https://first.example.test", "demo", "secret", serverName = "First")),
+        ).value.server
+        val second = assertIs<DomainResult.Success<me.paxton.yanamix.domain.server.AuthenticatedUser>>(
+            repository.login(ServerLoginRequest("https://second.example.test", "demo", "secret", serverName = "Second")),
+        ).value.server
+        val third = assertIs<DomainResult.Success<me.paxton.yanamix.domain.server.AuthenticatedUser>>(
+            repository.login(ServerLoginRequest("https://third.example.test", "demo", "secret", serverName = "Third")),
+        ).value.server
+
+        assertIs<DomainResult.Success<Unit>>(repository.reorderServers(listOf(third.id, first.id, second.id)))
+
+        val servers = assertIs<DomainResult.Success<List<me.paxton.yanamix.domain.server.ServerProfile>>>(repository.servers())
+        assertEquals(listOf(third.id, first.id, second.id), servers.value.map { it.id })
+        val restored = RealServerRepository(datasource, settingsStore, tokenStore)
+        val restoredServers = assertIs<DomainResult.Success<List<me.paxton.yanamix.domain.server.ServerProfile>>>(restored.servers())
+        assertEquals(listOf("Third", "First", "Second"), restoredServers.value.map { it.name })
     }
 
     @Test
@@ -153,11 +193,60 @@ class RealServerRepositoryTest {
         assertEquals(emptyList(), assertIs<DomainResult.Success<List<me.paxton.yanamix.domain.server.ServerProfile>>>(repository.servers()).value)
     }
 
-    private class FakeAuthDatasource : MediaDatasource {
+    @Test
+    fun loginWithoutServerNameUsesDatasourceResolvedName() = runTest {
+        val tokenStore = MemoryTokenStore()
+        val settingsStore = MemorySettingsStore()
+        val datasource = FakeAuthDatasource(resolvedServerName = "我的影院")
+        val repository = RealServerRepository(datasource, settingsStore, tokenStore)
+
+        val login = repository.login(
+            ServerLoginRequest(
+                serverUrl = "https://emby.example.test",
+                username = "demo",
+                password = "secret",
+                serverName = null,
+            ),
+        )
+
+        assertIs<DomainResult.Success<me.paxton.yanamix.domain.server.AuthenticatedUser>>(login)
+        val servers = assertIs<DomainResult.Success<List<me.paxton.yanamix.domain.server.ServerProfile>>>(repository.servers())
+        assertEquals("我的影院", servers.value.first().name)
+    }
+
+    @Test
+    fun loginWithoutServerNameFallsBackToUsernameWhenDatasourceHasNoName() = runTest {
+        val tokenStore = MemoryTokenStore()
+        val settingsStore = MemorySettingsStore()
+        val datasource = FakeAuthDatasource(resolvedServerName = null)
+        val repository = RealServerRepository(datasource, settingsStore, tokenStore)
+
+        val login = repository.login(
+            ServerLoginRequest(
+                serverUrl = "https://emby.example.test",
+                username = "demo",
+                password = "secret",
+                serverName = null,
+            ),
+        )
+
+        assertIs<DomainResult.Success<me.paxton.yanamix.domain.server.AuthenticatedUser>>(login)
+        val servers = assertIs<DomainResult.Success<List<me.paxton.yanamix.domain.server.ServerProfile>>>(repository.servers())
+        assertEquals("demo", servers.value.first().name)
+    }
+
+    private class FakeAuthDatasource(
+        private val restoreFailures: Map<String, DatasourceError> = emptyMap(),
+        private val resolvedServerName: String? = null,
+    ) : MediaDatasource {
         override val identity = DatasourceIdentity(DatasourceId("emby"), DatasourceKind.MediaServer, "Emby")
         override val capabilities = DatasourceCapabilities()
 
         override suspend fun testConnection(request: DatasourceConnectionRequest): DatasourceResult<Unit> = DatasourceResult.Success(Unit)
+
+        override suspend fun resolveServerName(
+            request: me.paxton.yanamix.datasource.api.DatasourceServerNameRequest,
+        ): DatasourceResult<String?> = DatasourceResult.Success(resolvedServerName)
 
         override suspend fun authenticate(request: DatasourceAuthRequest): DatasourceResult<DatasourceAuthSession> = DatasourceResult.Success(
             DatasourceAuthSession(
@@ -170,15 +259,28 @@ class RealServerRepositoryTest {
             ),
         )
 
-        override suspend fun restoreSession(session: DatasourceAuthSession): DatasourceResult<DatasourceAuthSession> = DatasourceResult.Success(session)
+        override suspend fun restoreSession(session: DatasourceAuthSession): DatasourceResult<DatasourceAuthSession> {
+            val failure = restoreFailures[session.serverUrl]
+            return if (failure == null) {
+                DatasourceResult.Success(session)
+            } else {
+                DatasourceResult.Failure(failure)
+            }
+        }
 
         override suspend fun logout(session: DatasourceAuthSession): DatasourceResult<Unit> = DatasourceResult.Success(Unit)
 
         override suspend fun libraries(session: DatasourceAuthSession, query: LibraryQuery): DatasourceResult<List<LibrarySummary>> = unsupported()
         override suspend fun latest(session: DatasourceAuthSession, query: MediaQuery): DatasourceResult<PagedResult<MediaItem>> = unsupported()
         override suspend fun browse(session: DatasourceAuthSession, query: MediaQuery): DatasourceResult<PagedResult<MediaItem>> = unsupported()
+        override suspend fun genres(session: DatasourceAuthSession, query: GenreQuery): DatasourceResult<List<Genre>> = unsupported()
         override suspend fun search(session: DatasourceAuthSession, query: SearchQuery): DatasourceResult<PagedResult<MediaItem>> = unsupported()
         override suspend fun details(session: DatasourceAuthSession, ref: MediaRef): DatasourceResult<MediaDetail> = unsupported()
+        override suspend fun personDetails(
+            session: DatasourceAuthSession,
+            ref: me.paxton.yanamix.domain.id.PersonRef,
+        ): DatasourceResult<me.paxton.yanamix.domain.media.PersonDetail> = unsupported()
+        override suspend fun setFavorite(session: DatasourceAuthSession, ref: MediaRef, favorite: Boolean): DatasourceResult<Unit> = unsupported()
         override suspend fun playback(
             session: DatasourceAuthSession,
             request: DatasourcePlaybackRequest,

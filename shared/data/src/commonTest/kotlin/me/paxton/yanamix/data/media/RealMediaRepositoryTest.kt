@@ -25,6 +25,8 @@ import me.paxton.yanamix.domain.id.LibraryId
 import me.paxton.yanamix.domain.id.MediaId
 import me.paxton.yanamix.domain.id.MediaRef
 import me.paxton.yanamix.domain.id.ServerId
+import me.paxton.yanamix.domain.media.Genre
+import me.paxton.yanamix.domain.media.GenreQuery
 import me.paxton.yanamix.domain.media.LibraryQuery
 import me.paxton.yanamix.domain.media.LibrarySummary
 import me.paxton.yanamix.domain.media.MediaDetail
@@ -32,6 +34,7 @@ import me.paxton.yanamix.domain.media.MediaItem
 import me.paxton.yanamix.domain.media.MediaQuery
 import me.paxton.yanamix.domain.media.MediaType
 import me.paxton.yanamix.domain.media.SearchQuery
+import me.paxton.yanamix.domain.media.SearchSuggestionQuery
 import me.paxton.yanamix.platform.api.storage.SettingsStore
 import me.paxton.yanamix.platform.api.storage.TokenStore
 
@@ -52,12 +55,16 @@ class RealMediaRepositoryTest {
 
         val libraries = assertIs<DomainResult.Success<List<LibrarySummary>>>(repository.libraries(LibraryQuery(serverId)))
         val browse = assertIs<DomainResult.Success<List<MediaItem>>>(repository.browse(MediaQuery(serverId, LibraryId("library-1"))))
+        val watchHistory = assertIs<DomainResult.Success<List<MediaItem>>>(repository.watchHistory(MediaQuery(serverId)))
         val search = assertIs<DomainResult.Success<List<MediaItem>>>(repository.search(SearchQuery(serverId, keyword = "Movie")))
+        val suggestions = assertIs<DomainResult.Success<List<String>>>(repository.searchSuggestions(SearchSuggestionQuery(serverId)))
         val details = assertIs<DomainResult.Success<MediaDetail>>(repository.details(MediaRef(serverId, MediaId("media-1"))))
 
         assertEquals("library-1", libraries.value.first().id.value)
         assertEquals("media-1", browse.value.first().ref.mediaId.value)
+        assertEquals("media-1", watchHistory.value.first().ref.mediaId.value)
         assertEquals("media-1", search.value.first().ref.mediaId.value)
+        assertEquals(listOf("Movie"), suggestions.value)
         assertEquals("media-1", details.value.ref.mediaId.value)
     }
 
@@ -142,13 +149,25 @@ class RealMediaRepositoryTest {
 
         override suspend fun latest(session: DatasourceAuthSession, query: MediaQuery): DatasourceResult<PagedResult<MediaItem>> = browse(session, query)
 
+        override suspend fun watchHistory(
+            session: DatasourceAuthSession,
+            query: MediaQuery,
+        ): DatasourceResult<PagedResult<MediaItem>> = browse(session, query)
+
         override suspend fun browse(session: DatasourceAuthSession, query: MediaQuery): DatasourceResult<PagedResult<MediaItem>> = DatasourceResult.Success(
             PagedResult(listOf(MediaItem(MediaRef(query.serverId, MediaId("media-1")), "Movie", MediaType.Movie, query.libraryId))),
         )
 
+        override suspend fun genres(session: DatasourceAuthSession, query: GenreQuery): DatasourceResult<List<Genre>> =
+            DatasourceResult.Success(emptyList())
+
         override suspend fun search(session: DatasourceAuthSession, query: SearchQuery): DatasourceResult<PagedResult<MediaItem>> = DatasourceResult.Success(
             PagedResult(listOf(MediaItem(MediaRef(query.serverId, MediaId("media-1")), "Movie", MediaType.Movie))),
         )
+        override suspend fun searchSuggestions(
+            session: DatasourceAuthSession,
+            query: SearchSuggestionQuery,
+        ): DatasourceResult<List<String>> = DatasourceResult.Success(listOf("Movie"))
         override suspend fun details(session: DatasourceAuthSession, ref: MediaRef): DatasourceResult<MediaDetail> = DatasourceResult.Success(
             MediaDetail(
                 ref = ref,
@@ -156,6 +175,13 @@ class RealMediaRepositoryTest {
                 type = MediaType.Movie,
             ),
         )
+        override suspend fun personDetails(
+            session: DatasourceAuthSession,
+            ref: me.paxton.yanamix.domain.id.PersonRef,
+        ): DatasourceResult<me.paxton.yanamix.domain.media.PersonDetail> =
+            DatasourceResult.Success(me.paxton.yanamix.domain.media.PersonDetail(ref = ref, name = ref.name))
+        override suspend fun setFavorite(session: DatasourceAuthSession, ref: MediaRef, favorite: Boolean): DatasourceResult<Unit> =
+            DatasourceResult.Success(Unit)
         override suspend fun playback(
             session: DatasourceAuthSession,
             request: DatasourcePlaybackRequest,

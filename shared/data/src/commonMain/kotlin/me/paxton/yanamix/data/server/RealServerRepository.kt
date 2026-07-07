@@ -10,16 +10,20 @@ import me.paxton.yanamix.datasource.api.DatasourceAuthState
 import me.paxton.yanamix.datasource.api.DatasourceConnectionRequest
 import me.paxton.yanamix.datasource.api.DatasourceError
 import me.paxton.yanamix.datasource.api.DatasourceResult
+import me.paxton.yanamix.datasource.api.DatasourceServerNameRequest
 import me.paxton.yanamix.datasource.api.DatasourceUser
 import me.paxton.yanamix.datasource.api.MediaDatasource
 import me.paxton.yanamix.domain.error.DomainError
 import me.paxton.yanamix.domain.error.DomainResult
+import me.paxton.yanamix.domain.icon.IconPackId
+import me.paxton.yanamix.domain.icon.ServerCustomIcon
 import me.paxton.yanamix.domain.id.ServerId
 import me.paxton.yanamix.domain.id.UserId
 import me.paxton.yanamix.domain.repository.ServerLoginRequest
 import me.paxton.yanamix.domain.repository.ServerRepository
 import me.paxton.yanamix.domain.server.AuthSessionRef
 import me.paxton.yanamix.domain.server.AuthenticatedUser
+import me.paxton.yanamix.domain.server.ServerConnectionLine
 import me.paxton.yanamix.domain.server.ServerProfile
 import me.paxton.yanamix.domain.server.ServerType
 import me.paxton.yanamix.domain.server.UserProfile
@@ -101,6 +105,11 @@ class RealServerRepository(
     override suspend fun login(request: ServerLoginRequest): DomainResult<AuthenticatedUser> = withStorageErrorMapping {
         val normalizedUrl = normalizeServerUrl(request.serverUrl)
             ?: return@withStorageErrorMapping DomainResult.Failure(DomainError.Validation("Server URL cannot be blank."))
+        val alternateLines = when (val result = normalizeAlternateLines(request.alternateLines)) {
+            is DomainResult.Success -> result.value
+            is DomainResult.Failure -> return@withStorageErrorMapping result
+        }
+        val requestedName = request.serverName?.trim()?.takeIf { it.isNotBlank() }
         val serverId = serverIdFromUrl(normalizedUrl)
         val auth = datasource.authenticate(
             me.paxton.yanamix.datasource.api.DatasourceAuthRequest(
@@ -115,17 +124,30 @@ class RealServerRepository(
                 val session = auth.value
                 val token = session.accessToken
                     ?: return@withStorageErrorMapping DomainResult.Failure(DomainError.Unauthorized("Emby login succeeded without an access token."))
+                // 用户未填写服务器名称时，向数据源询问服务器自报名称：
+                // 先尝试无鉴权公共信息端点，再用登录获得的 token 尝试鉴权端点；都没有名称则回退到用户名。
+                val resolvedName = requestedName ?: resolveServerName(
+                    serverUrl = normalizedUrl,
+                    token = token,
+                    userId = session.user.id,
+                )
+                val fallbackName = request.username.trim().ifBlank { normalizedUrl }
+                val serverName = resolvedName ?: fallbackName
+                val previousCustomIcon = readRecords().find { it.id == serverId.value }?.customIcon
                 val profile = ServerProfile(
                     id = serverId,
-                    name = normalizedUrl,
+                    name = serverName,
                     baseUrl = normalizedUrl,
                     type = ServerType.Emby,
+                    alternateLines = alternateLines,
                 )
                 val record = ServerRecordDto(
                     id = profile.id.value,
-                    name = session.user.displayName.ifBlank { profile.name },
+                    name = serverName,
                     baseUrl = profile.baseUrl,
                     type = profile.type.name,
+                    alternateLines = alternateLines.map { it.toRecord() },
+                    customIcon = previousCustomIcon,
                     session = SessionRecordDto(
                         sessionId = session.sessionId,
                         userId = session.user.id.value,
@@ -136,6 +158,45 @@ class RealServerRepository(
             }
             is DatasourceResult.Failure -> DomainResult.Failure(auth.error.toDomainError())
         }
+    }
+
+    /**
+     * 解析服务器自报名称。失败时返回 null，由调用方决定后备名称，不在此处吞错伪造成功名称。
+     */
+    private suspend fun resolveServerName(
+        serverUrl: String,
+        token: String,
+        userId: UserId,
+    ): String? {
+        val result = datasource.resolveServerName(
+            DatasourceServerNameRequest(
+                serverUrl = serverUrl,
+                accessToken = token,
+                userId = userId,
+            ),
+        )
+        return when (result) {
+            is DatasourceResult.Success -> result.value?.trim()?.takeIf { it.isNotBlank() }
+            is DatasourceResult.Failure -> null
+        }
+    }
+
+    private suspend fun verifyAlternateLineSessions(
+        primarySession: DatasourceAuthSession,
+        alternateLines: List<ServerConnectionLine>,
+    ): DomainResult<Unit> {
+        alternateLines.forEach { line ->
+            val restore = datasource.restoreSession(
+                primarySession.copy(
+                    serverId = serverIdFromUrl(line.baseUrl),
+                    serverUrl = line.baseUrl,
+                ),
+            )
+            if (restore is DatasourceResult.Failure) {
+                return DomainResult.Failure(restore.error.toAlternateLineDomainError(line.name))
+            }
+        }
+        return DomainResult.Success(Unit)
     }
 
     override suspend fun logout(serverId: ServerId): DomainResult<Unit> = withStorageErrorMapping {
@@ -153,6 +214,62 @@ class RealServerRepository(
         writeRecord(record.copy(session = null))
         DomainResult.Success(Unit)
     }
+
+    override suspend fun deleteServer(serverId: ServerId): DomainResult<Unit> = withStorageErrorMapping {
+        val records = readRecords()
+        val record = records.find { it.id == serverId.value }
+            ?: return@withStorageErrorMapping DomainResult.Success(Unit)
+
+        // 先执行 logout 清理 token 和会话数据
+        val session = record.session
+        val token = tokenStore.read(tokenKey(serverId))
+        if (session != null && token != null) {
+            val result = datasource.logout(session.toDatasourceSession(serverId, record.baseUrl, token))
+            // logout 失败（非 InvalidSession）不阻塞删除
+            if (result is DatasourceResult.Failure && result.error !is DatasourceError.InvalidSession) {
+                // 仍然继续删除本地记录
+            }
+        }
+        tokenStore.write(tokenKey(serverId), null)
+
+        val remaining = records.filterNot { it.id == serverId.value }
+        writeRecords(remaining)
+
+        // 如果删除的是当前活跃服务器，清除活跃服务器标记
+        val lastActive = settingsStore.readString(lastActiveServerKey)
+        if (lastActive == serverId.value && remaining.isNotEmpty()) {
+            settingsStore.writeString(lastActiveServerKey, remaining.first().id)
+        } else if (lastActive == serverId.value) {
+            settingsStore.writeString(lastActiveServerKey, null)
+        }
+
+        DomainResult.Success(Unit)
+    }
+
+    override suspend fun reorderServers(serverIds: List<ServerId>): DomainResult<Unit> = withStorageErrorMapping {
+        val records = readRecords()
+        val orderedIds = serverIds.map { it.value }
+        val existingIds = records.map { it.id }
+        if (orderedIds.size != existingIds.size || orderedIds.toSet() != existingIds.toSet()) {
+            return@withStorageErrorMapping DomainResult.Failure(
+                DomainError.Validation("Server order does not match saved servers."),
+            )
+        }
+        val recordsById = records.associateBy { it.id }
+        writeRecords(orderedIds.map { id -> recordsById.getValue(id) })
+        DomainResult.Success(Unit)
+    }
+
+    override suspend fun updateServerCustomIcon(serverId: ServerId, icon: ServerCustomIcon?): DomainResult<Unit> =
+        withStorageErrorMapping {
+            val records = readRecords()
+            val record = records.find { it.id == serverId.value }
+                ?: return@withStorageErrorMapping DomainResult.Failure(DomainError.NotFound("Server not found: ${serverId.value}"))
+            writeRecords(records.map { item ->
+                if (item.id == record.id) item.copy(customIcon = icon?.toRecord()) else item
+            })
+            DomainResult.Success(Unit)
+        }
 
     private suspend fun readRecords(): List<ServerRecordDto> {
         val raw = settingsStore.readString(serversKey) ?: return emptyList()
@@ -261,6 +378,20 @@ class RealServerRepository(
         ),
     )
 
+    private fun normalizeAlternateLines(lines: List<ServerConnectionLine>): DomainResult<List<ServerConnectionLine>> {
+        val normalized = mutableListOf<ServerConnectionLine>()
+        lines.forEach { line ->
+            val name = line.name.trim()
+            if (name.isBlank()) {
+                return DomainResult.Failure(DomainError.Validation("Alternative server line name cannot be blank."))
+            }
+            val baseUrl = normalizeServerUrl(line.baseUrl)
+                ?: return DomainResult.Failure(DomainError.Validation("Alternative server line URL cannot be blank."))
+            normalized += ServerConnectionLine(name = name, baseUrl = baseUrl)
+        }
+        return DomainResult.Success(normalized)
+    }
+
     companion object {
         private const val serversKey = "emby.servers"
         private const val lastActiveServerKey = "emby.lastActiveServer"
@@ -291,6 +422,8 @@ private data class ServerRecordDto(
     @SerialName("name") val name: String,
     @SerialName("baseUrl") val baseUrl: String,
     @SerialName("type") val type: String,
+    @SerialName("alternateLines") val alternateLines: List<ServerConnectionLineRecordDto> = emptyList(),
+    @SerialName("customIcon") val customIcon: ServerCustomIconRecordDto? = null,
     @SerialName("session") val session: SessionRecordDto? = null,
 ) {
     fun toProfile(): ServerProfile = ServerProfile(
@@ -298,6 +431,8 @@ private data class ServerRecordDto(
         name = name,
         baseUrl = baseUrl,
         type = ServerType.entries.find { it.name == type } ?: ServerType.Unknown,
+        alternateLines = alternateLines.map { it.toDomain() },
+        customIcon = customIcon?.toDomain(),
     )
 
     fun toAuthenticatedUser(): AuthenticatedUser? {
@@ -312,6 +447,41 @@ private data class ServerRecordDto(
         )
     }
 }
+
+@Serializable
+private data class ServerCustomIconRecordDto(
+    @SerialName("packId") val packId: String,
+    @SerialName("iconName") val iconName: String,
+    @SerialName("localFilePath") val localFilePath: String,
+) {
+    fun toDomain(): ServerCustomIcon = ServerCustomIcon(
+        packId = IconPackId(packId),
+        iconName = iconName,
+        localFilePath = localFilePath,
+    )
+}
+
+private fun ServerCustomIcon.toRecord(): ServerCustomIconRecordDto = ServerCustomIconRecordDto(
+    packId = packId.value,
+    iconName = iconName,
+    localFilePath = localFilePath,
+)
+
+@Serializable
+private data class ServerConnectionLineRecordDto(
+    @SerialName("name") val name: String,
+    @SerialName("baseUrl") val baseUrl: String,
+) {
+    fun toDomain(): ServerConnectionLine = ServerConnectionLine(
+        name = name,
+        baseUrl = baseUrl,
+    )
+}
+
+private fun ServerConnectionLine.toRecord(): ServerConnectionLineRecordDto = ServerConnectionLineRecordDto(
+    name = name,
+    baseUrl = baseUrl,
+)
 
 @Serializable
 private data class SessionRecordDto(
@@ -339,6 +509,21 @@ private data class SessionRecordDto(
 private fun DatasourceResult<Unit>.toDomainUnit(): DomainResult<Unit> = when (this) {
     is DatasourceResult.Success -> DomainResult.Success(Unit)
     is DatasourceResult.Failure -> DomainResult.Failure(error.toDomainError())
+}
+
+private fun DatasourceError.toAlternateLineDomainError(lineName: String): DomainError {
+    val prefix = "备选线路“$lineName”登录校验失败："
+    return when (val mapped = toDomainError()) {
+        is DomainError.ExternalFailure -> DomainError.ExternalFailure(
+            message = prefix + mapped.message,
+            cause = mapped.cause,
+        )
+        is DomainError.Unauthorized -> DomainError.Unauthorized(prefix + mapped.message)
+        is DomainError.Unsupported -> DomainError.Unsupported(prefix + mapped.message)
+        is DomainError.Validation -> DomainError.Validation(prefix + mapped.message)
+        is DomainError.NotFound -> DomainError.NotFound(prefix + mapped.message)
+        else -> DomainError.ExternalFailure(prefix + mapped.message)
+    }
 }
 
 private fun Throwable.toStorageCause(): String {

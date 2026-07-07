@@ -8,6 +8,7 @@ import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.transform
 import me.paxton.yanamix.videoplayer.api.PlayerEvent
 import me.paxton.yanamix.videoplayer.api.PlayerState
+import me.paxton.yanamix.videoplayer.api.TrackChangeOrigin
 
 /**
  * Maps native mpv callbacks/properties after they have been emitted as [MpvEngineEvent].
@@ -40,7 +41,18 @@ internal class MpvEventAdapter(
                     emit(PlayerEvent.PositionChanged(event.position))
                 }
                 is MpvEngineEvent.Buffering -> emit(PlayerEvent.BufferingChanged(event.buffering))
-                is MpvEngineEvent.Tracks -> emit(PlayerEvent.TracksChanged(event.tracks, event.selected))
+                is MpvEngineEvent.Tracks -> {
+                    // Engine-sourced track events are mpv's own observation/auto-selection (System
+                    // origin). The engine builds them from the load request, so tracks and selection
+                    // already carry datasource ids (see ADR-0023) — emit straight through.
+                    emit(
+                        PlayerEvent.TracksChanged(
+                            tracks = event.tracks,
+                            selected = event.selected,
+                            origin = TrackChangeOrigin.System,
+                        ),
+                    )
+                }
                 is MpvEngineEvent.Source -> emit(PlayerEvent.SourceChanged(event.sourceId))
                 is MpvEngineEvent.SeekCompleted -> {
                     emit(PlayerEvent.PositionChanged(event.position))

@@ -1,55 +1,154 @@
 package me.paxton.yanamix.appshell
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBars
+import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.NavigationBar
-import androidx.compose.material3.NavigationBarItem
-import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Dns
+import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.filled.VideoLibrary
+import androidx.compose.material.icons.filled.Storage
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import androidx.navigation3.runtime.entryProvider
+import androidx.navigation3.ui.NavDisplay
 import me.paxton.yanamix.appshell.di.platformFakeModule
+import me.paxton.yanamix.appshell.image.createImageHttpClient
 import me.paxton.yanamix.appshell.navigation.AppNavigationState
+import me.paxton.yanamix.appshell.navigation.NavTab
 import me.paxton.yanamix.appshell.route.AppRoute
 import me.paxton.yanamix.data.dataFakeModule
 import me.paxton.yanamix.data.dataRealServerModule
+import me.paxton.yanamix.data.image.ServerTokenResolver
+import me.paxton.yanamix.data.media.MediaUserDataUseCase
+import me.paxton.yanamix.data.danmaku.DanmakuFontStore
+import me.paxton.yanamix.data.danmaku.DanmakuSettingsRepository
+import me.paxton.yanamix.data.danmaku.DanmakuUseCase
+import me.paxton.yanamix.platform.api.storage.TokenStore
+import me.paxton.yanamix.data.danmaku.danmakuModule
+import me.paxton.yanamix.data.player.PlayerInteractionSettingsRepository
+import me.paxton.yanamix.data.player.playerInteractionModule
+import me.paxton.yanamix.danmaku.source.dandanplay.dandanplayModule as dandanplayProviderModule
+import me.paxton.yanamix.danmaku.source.dandanplaycompatible.dandanplayCompatibleModule
 import me.paxton.yanamix.data.playback.PlaybackUseCase
+import me.paxton.yanamix.data.playback.ResolvePlaybackTargetUseCase
+import me.paxton.yanamix.data.settings.SettingsRepository
+import me.paxton.yanamix.domain.repository.IconPackRepository
+import me.paxton.yanamix.domain.repository.LibraryCategoryPreferenceRepository
 import me.paxton.yanamix.domain.error.DomainResult
-import me.paxton.yanamix.domain.id.MediaRef
+import me.paxton.yanamix.domain.media.MediaListFilter
 import me.paxton.yanamix.domain.repository.MediaRepository
 import me.paxton.yanamix.domain.repository.ServerRepository
-import me.paxton.yanamix.domain.server.ServerProfile
+import me.paxton.yanamix.domain.repository.TrackSelectionRepository
+import me.paxton.yanamix.domain.settings.AppDisplayLanguage
+import me.paxton.yanamix.domain.settings.AppLanguageSettings
 import me.paxton.yanamix.feature.details.DetailsRoute
+import me.paxton.yanamix.feature.details.DetailsStateHolder
 import me.paxton.yanamix.feature.diagnostics.DiagnosticsRoute
+import me.paxton.yanamix.feature.iconmanagement.IconManagementMode
+import me.paxton.yanamix.feature.iconmanagement.IconManagementRoute
+import me.paxton.yanamix.feature.iconmanagement.IconManagementStateHolder
 import me.paxton.yanamix.feature.diagnostics.PlatformDiagnosticsUiState
+import me.paxton.yanamix.feature.favorites.FavoritesRoute
+import me.paxton.yanamix.feature.favorites.FavoritesStateHolder
 import me.paxton.yanamix.feature.library.LibraryRoute
 import me.paxton.yanamix.feature.library.LibraryStateHolder
+import me.paxton.yanamix.feature.librarybrowser.LibraryBrowserRoute
+import me.paxton.yanamix.feature.librarybrowser.LibraryBrowserStateHolder
+import me.paxton.yanamix.feature.librarybrowser.MediaListRoute
+import me.paxton.yanamix.feature.librarybrowser.MediaListStateHolder
+import me.paxton.yanamix.feature.persondetails.PersonDetailsRoute
+import me.paxton.yanamix.feature.persondetails.PersonDetailsStateHolder
 import me.paxton.yanamix.feature.player.PlayerRoute
 import me.paxton.yanamix.feature.search.SearchRoute
 import me.paxton.yanamix.feature.search.SearchStateHolder
+import me.paxton.yanamix.feature.servermanagement.ServerIconPresentation
 import me.paxton.yanamix.feature.servermanagement.ServerManagementRoute
+import me.paxton.yanamix.feature.servermanagement.ServerManagementStateHolder
 import me.paxton.yanamix.feature.settings.SettingsRoute
+import me.paxton.yanamix.feature.settings.SettingsStateHolder
+import me.paxton.yanamix.feature.settings.appearance.AppearanceRoute
+import me.paxton.yanamix.feature.settings.appearance.AppearanceStateHolder
+import me.paxton.yanamix.feature.settings.PlayerInteractionSettingsRoute
+import me.paxton.yanamix.feature.settings.DanmakuSettingsRoute
+import me.paxton.yanamix.feature.settings.DanmakuSettingsStateHolder
 import me.paxton.yanamix.platform.api.PlatformServices
+import me.paxton.yanamix.platform.api.logging.AppLogger
 import me.paxton.yanamix.platform.api.network.NetworkState
 import me.paxton.yanamix.platform.api.storage.SettingsStore
+import me.paxton.yanamix.data.cache.CacheCleaner
+import me.paxton.yanamix.data.cache.YanamixCache
+import coil3.ImageLoader
+import coil3.compose.setSingletonImageLoaderFactory
+import coil3.disk.DiskCache
+import coil3.memory.MemoryCache
+import coil3.network.ktor3.KtorNetworkFetcherFactory
+import okio.FileSystem
+import okio.Path.Companion.toPath
 import me.paxton.yanamix.ui.adaptive.AdaptiveScaffold
-import me.paxton.yanamix.ui.adaptive.InputProfile
+import me.paxton.yanamix.ui.adaptive.AdaptiveLayoutSize
+import me.paxton.yanamix.ui.adaptive.InputMode
+import me.paxton.yanamix.ui.adaptive.LocalAdaptiveLayoutSize
 import me.paxton.yanamix.ui.adaptive.LocalInputProfile
+import me.paxton.yanamix.ui.adaptive.LocalIsTv
 import me.paxton.yanamix.ui.adaptive.LocalLayoutProfile
+import me.paxton.yanamix.ui.adaptive.LocalOrientationUi
+import me.paxton.yanamix.ui.adaptive.LocalUiFormFactor
 import me.paxton.yanamix.ui.adaptive.LocalWindowSizeClass
+import me.paxton.yanamix.ui.adaptive.OrientationUi
+import me.paxton.yanamix.ui.adaptive.UiFormFactor
+import me.paxton.yanamix.ui.foundation.component.YanamixNavigationItem
+import me.paxton.yanamix.ui.foundation.component.YanamixNavigationLayout
+import me.paxton.yanamix.ui.foundation.component.YanamixNavigationPlacement
+import me.paxton.yanamix.ui.foundation.component.YanamixNavigationScaffold
+import me.paxton.yanamix.ui.foundation.component.PageBackAction
+import me.paxton.yanamix.ui.foundation.component.PageBackButton
+import me.paxton.yanamix.ui.foundation.component.pageBackAvoidanceTop
+import me.paxton.yanamix.ui.foundation.component.PortraitNavigationActionSize
+import me.paxton.yanamix.ui.foundation.image.FailedImageRegistry
+import me.paxton.yanamix.ui.foundation.image.LocalFailedImageRegistry
+import me.paxton.yanamix.ui.foundation.image.LocalImageLoader
+import me.paxton.yanamix.ui.foundation.state.EmptyState
 import me.paxton.yanamix.ui.foundation.theme.YanamixTheme
+import me.paxton.yanamix.ui.foundation.theme.animateColorSchemeAsState
+import me.paxton.yanamix.ui.foundation.theme.resolveColorScheme
+import me.paxton.yanamix.ui.foundation.theme.seedColor
+import me.paxton.yanamix.ui.foundation.theme.spacingS
 import me.paxton.yanamix.videoplayer.api.MediaPlayerFactory
 import me.paxton.yanamix.videoplayer.backend.fake.FakeMediaPlayerFactory
 import org.koin.compose.KoinApplication
+import org.koin.compose.getKoin
 import org.koin.compose.koinInject
 import org.koin.core.module.Module
 import org.koin.dsl.bind
@@ -68,6 +167,13 @@ fun YanamixApp(
     playerBackendModule: Module = fakePlayerBackendModule,
     playerBackendDiagnosticsConfig: PlayerBackendDiagnosticsConfig = PlayerBackendDiagnosticsConfig.fake(),
     platformDiagnosticsConfig: PlatformDiagnosticsConfig = PlatformDiagnosticsConfig.fake(),
+    inputMode: InputMode = InputMode.Touch,
+    uiFormFactor: UiFormFactor = UiFormFactor.Handheld,
+    windowOverlay: (@Composable () -> Unit)? = null,
+    windowContentTopPadding: Dp = 0.dp,
+    onPortraitPlayerNavigationRequested: () -> Unit = {},
+    systemBackHandler: @Composable (enabled: Boolean, onBack: () -> Unit) -> Unit = { _, _ -> },
+    onPlayerFullscreenChanged: (Boolean) -> Unit = {},
 ) {
     val dataDiagnosticsConfig = if (datasourceModule != null) {
         DataDiagnosticsConfig.emby(playerBackendDiagnosticsConfig)
@@ -75,17 +181,66 @@ fun YanamixApp(
         DataDiagnosticsConfig.fake(playerBackendDiagnosticsConfig)
     }
     val dataModule = if (datasourceModule != null) dataRealServerModule else dataFakeModule
-    val modules = listOfNotNull(dataModule, platformModule, playerBackendModule, datasourceModule)
+    val modules = listOfNotNull(
+        dataModule,
+        platformModule,
+        playerBackendModule,
+        datasourceModule,
+        danmakuModule,
+        playerInteractionModule,
+        dandanplayProviderModule,
+        dandanplayCompatibleModule,
+    )
     KoinApplication(application = { modules(modules) }) {
-        YanamixTheme {
-            AdaptiveScaffold(inputProfile = InputProfile.Touch) {
+        ResolvedYanamixTheme {
+            AdaptiveScaffold(
+                inputMode = inputMode,
+                uiFormFactor = uiFormFactor,
+            ) {
                 AppShell(
                     platformDiagnosticsConfig = platformDiagnosticsConfig,
                     dataDiagnosticsConfig = dataDiagnosticsConfig,
+                    windowOverlay = windowOverlay,
+                    windowContentTopPadding = windowContentTopPadding,
+                    onPortraitPlayerNavigationRequested = onPortraitPlayerNavigationRequested,
+                    systemBackHandler = systemBackHandler,
+                    onPlayerFullscreenChanged = onPlayerFullscreenChanged,
                 )
             }
         }
     }
+}
+
+// 全局主题解析：收集 SettingsRepository 主题偏好流与 SystemAppearanceProvider 系统深浅 / 强调色，
+// 经 resolveColorScheme 纯函数派生全局 ColorScheme 传入薄壳 YanamixTheme。见 ADR-0031 §2.4。
+@Composable
+private fun ResolvedYanamixTheme(content: @Composable () -> Unit) {
+    val settingsRepository = koinInject<SettingsRepository>()
+    val platformServices = koinInject<PlatformServices>()
+    val appearance = platformServices.systemAppearanceProvider
+
+    val themeMode by settingsRepository.themeMode.collectAsState()
+    val dynamicColorEnabled by settingsRepository.dynamicColorEnabled.collectAsState()
+    val selectedPalette by settingsRepository.selectedPalette.collectAsState()
+    val amoledBlack by settingsRepository.amoledBlack.collectAsState()
+    val systemInDark by appearance.isSystemInDarkTheme.collectAsState()
+    val systemAccentArgb by appearance.systemAccentColorArgb.collectAsState()
+
+    // Level 2 色源二选一：动态色开启且系统能读到强调色时用强调色，否则回退调色板种子色（ADR-0031 §2.6）。
+    val seed: Color = if (dynamicColorEnabled && systemAccentArgb != null) {
+        Color(systemAccentArgb!!)
+    } else {
+        selectedPalette.seedColor
+    }
+
+    val colorScheme = resolveColorScheme(
+        mode = themeMode,
+        systemInDark = systemInDark,
+        seed = seed,
+        amoled = amoledBlack,
+    )
+
+    YanamixTheme(colorScheme = colorScheme, content = content)
 }
 
 data class PlayerBackendDiagnosticsConfig(
@@ -174,32 +329,212 @@ data class PlatformDiagnosticsConfig(
     }
 }
 
+@OptIn(coil3.annotation.ExperimentalCoilApi::class)
 @Composable
 private fun AppShell(
     platformDiagnosticsConfig: PlatformDiagnosticsConfig,
     dataDiagnosticsConfig: DataDiagnosticsConfig,
+    windowOverlay: (@Composable () -> Unit)?,
+    windowContentTopPadding: Dp,
+    onPortraitPlayerNavigationRequested: () -> Unit,
+    systemBackHandler: @Composable (enabled: Boolean, onBack: () -> Unit) -> Unit,
+    onPlayerFullscreenChanged: (Boolean) -> Unit,
 ) {
-    val nav = remember { AppNavigationState() }
+    val appScope = rememberCoroutineScope()
+    val nav = remember(appScope) { AppNavigationState(holderScope = appScope) }
     val currentRoute by nav.currentRoute.collectAsState()
+    val activeTab by nav.activeTab.collectAsState()
     val activeServer by nav.activeServer.collectAsState()
     val serverRepo = koinInject<ServerRepository>()
     val mediaRepo = koinInject<MediaRepository>()
+    val libraryCategoryPreferenceRepo = koinInject<LibraryCategoryPreferenceRepository>()
+    val iconPackRepo = koinInject<IconPackRepository>()
     val playbackUseCase = koinInject<PlaybackUseCase>()
     val playerFactory = koinInject<MediaPlayerFactory>()
+    val trackSelectionRepository = koinInject<TrackSelectionRepository>()
+    val danmakuUseCase = koinInject<DanmakuUseCase>()
+    val danmakuSettingsRepository = koinInject<DanmakuSettingsRepository>()
+    val playerInteractionSettingsRepository = koinInject<PlayerInteractionSettingsRepository>()
+    val danmakuFontStore = koinInject<DanmakuFontStore>()
+    val tokenStore = koinInject<TokenStore>()
+    val appLogger = getKoin().getOrNull<AppLogger>()
+    val resolvePlaybackTargetUseCase = koinInject<ResolvePlaybackTargetUseCase>()
+    val mediaUserDataUseCase = koinInject<MediaUserDataUseCase>()
     val settingsStore = koinInject<SettingsStore>()
+    val settingsRepository = koinInject<SettingsRepository>()
     val platformServices = koinInject<PlatformServices>()
     val networkState by platformServices.networkMonitor.state.collectAsState()
-    val appScope = rememberCoroutineScope()
+
+    // 场景动态主题上下文（ADR-0031 §4.2 P-T6 / §4.3 P-T8，v1.6 导航壳覆盖）：在此收集与
+    // ResolvedYanamixTheme 同源的主题流，并接收 LibraryRoute/DetailsRoute 经 onSceneSeedChange 回传的
+    // 场景种子色（封面/推荐图取色），在导航壳层级统一 resolveColorScheme + animateColorSchemeAsState 派生
+    // 缓动 ColorScheme，用 YanamixTheme 包裹整棵 YanamixNavigationScaffold——侧边栏 / 底部栏 / 抽屉 + 内容区
+    // 全部跟随场景动态主题色，调色板在该页完全不生效。场景 seed=null（未启用 / 未取色）时回退全局方案。
+    val themeMode by settingsRepository.themeMode.collectAsState()
+    val dynamicColorEnabled by settingsRepository.dynamicColorEnabled.collectAsState()
+    val selectedPalette by settingsRepository.selectedPalette.collectAsState()
+    val amoledBlack by settingsRepository.amoledBlack.collectAsState()
+    val systemInDark by platformServices.systemAppearanceProvider.isSystemInDarkTheme.collectAsState()
+    val systemAccentArgb by platformServices.systemAppearanceProvider.systemAccentColorArgb.collectAsState()
+    val libraryDynamicThemeEnabled by settingsRepository.libraryDynamicThemeEnabled.collectAsState()
+    val detailDynamicThemeEnabled by settingsRepository.detailDynamicThemeEnabled.collectAsState()
+    // 全局种子色（ADR-0031 §2.6 色源二选一）：与 ResolvedYanamixTheme 同算法，保持单一事实源逻辑一致。
+    val globalSeed: Color = if (dynamicColorEnabled && systemAccentArgb != null) {
+        Color(systemAccentArgb!!)
+    } else {
+        selectedPalette.seedColor
+    }
+
+    // 场景种子色（ADR-0031 §4.2 P-T6 / §4.3 P-T8，v1.6 导航壳覆盖；v1.7 场景色生命周期）：
+    // 由当前页 LibraryRoute/DetailsRoute 经 onSceneSeedChange 回传封面/推荐图取色种子。
+    //
+    // 生命周期（v1.7，解决「进出场景页 / 场景页间加载态闪回全局色 + 闪切」）：
+    // - sceneSeed 持有「最近一次成功取色」的种子。场景页翻页、场景页间切换、新场景页图片加载中均保留，
+    //   不因路由变化清空——新场景页加载期间以上一场景色作底色，待其图片出现、取色成功后再过渡到新封面色。
+    //   这是用户明确要求（加载态不恢复应用主题色、两个动态主题页之间在图片出现后过渡切换），非隐藏兜底。
+    // - 仅当「离开场景动态上下文」时才清空 sceneSeed：当前路由非场景页，或当前场景页动态主题已关闭。
+    //   清空后 sceneTarget=globalScheme，导航壳经 animateColorSchemeAsState 平滑过渡回全局调色板。
+    // - 场景页加载中 / 取色失败回传 null 时不清空（保留上一成功种子作加载态底色）；清空时机由下方
+    //   LaunchedEffect(currentRoute, currentSceneDynamicEnabled) 统一控制，不由回传 null 触发。
+    var sceneSeed by remember { mutableStateOf<Color?>(null) }
+
+    // 当前路由是否为「动态主题开启的场景页」（Library / Details 且对应开关开启）。
+    // 用于判定是否仍处于场景动态上下文——仅在离开该上下文时清空 sceneSeed。
+    val currentSceneDynamicEnabled: Boolean = when (currentRoute) {
+        is AppRoute.Library -> libraryDynamicThemeEnabled
+        is AppRoute.Details -> detailDynamicThemeEnabled
+        else -> false
+    }
+    // 离开场景动态上下文（非场景路由，或场景路由但动态主题关）时清空 sceneSeed，导航壳缓动回全局调色板。
+    // 仍在场景上下文内（含场景页间切换、场景页加载态）时不清空，保留上一成功种子作加载态底色。
+    LaunchedEffect(currentRoute, currentSceneDynamicEnabled) {
+        if (!currentSceneDynamicEnabled) sceneSeed = null
+    }
+    // 场景种子回传：仅非空 seed 更新 sceneSeed；null（场景页加载中 / 取色失败）不清空，保留上一成功种子。
+    // 清空时机由上方 LaunchedEffect 统一控制。SideEffect + Color 值类型结构相等，不会因 resolveColorScheme
+    // 每次返回新实例触发重组循环。
+    val onSceneSeedChange: (Color?) -> Unit = { seed ->
+        if (seed != null) sceneSeed = seed
+    }
+
+    // 全局 ColorScheme（与 ResolvedYanamixTheme 同算法）：场景 seed 为 null 时导航壳沿用此方案。
+    val globalScheme: ColorScheme = resolveColorScheme(themeMode, systemInDark, globalSeed, amoledBlack)
+    // 场景目标方案：场景 seed 非空时按同参数派生；为空则与 globalScheme 一致。
+    val sceneTarget: ColorScheme = sceneSeed?.let { resolveColorScheme(themeMode, systemInDark, it, amoledBlack) }
+        ?: globalScheme
+    // 全色板缓动过渡（时长 = SceneThemeTransitionMillis = 480ms，已与图片 crossfade 解耦，非新增硬编码超时）：
+    // 用户要求「减缓全局主题色切换时的过渡速度」，故从旧 300ms 上调；场景页翻页 / 场景页间切换 / 进出场景页 /
+    // 取色成功时整棵导航壳颜色平滑过渡，避免侧边栏与内容区不同步跳变。无条件调用（Composable hooks 规则）；
+    // 目标与当前各字段结构相等时无实际动画。
+    // v1.7：始终用缓动方案——离开场景页时也由 animateColorSchemeAsState 从场景色平滑过渡到 globalScheme，
+    // 不再用 sceneSeed!=null 条件切换（条件切换会在 null 边界闪切，违反「过渡而非闪切」）。
+    val effectiveScheme: ColorScheme = animateColorSchemeAsState(sceneTarget)
+
+    val tokenResolver = koinInject<ServerTokenResolver>()
+    val cacheDir = platformServices.fileSystem.directories.cache.value
+    val imageDiskCache = remember(cacheDir) {
+        DiskCache.Builder()
+            .directory("$cacheDir/images".toPath())
+            .fileSystem(FileSystem.SYSTEM)
+            .maxSizeBytes(512L * 1024 * 1024)
+            .build()
+    }
+    val imagePlatformContext = coil3.compose.LocalPlatformContext.current
+    val failedImageRegistry = remember { FailedImageRegistry() }
+    val imageLoader = remember(cacheDir, tokenResolver) {
+        val imageHttpClient = createImageHttpClient(tokenResolver)
+        ImageLoader.Builder(imagePlatformContext)
+            .components {
+                add(KtorNetworkFetcherFactory(httpClient = imageHttpClient))
+            }
+            .memoryCache {
+                MemoryCache.Builder()
+                    .maxSizePercent(imagePlatformContext, 0.25)
+                    .build()
+            }
+            .diskCache { imageDiskCache }
+            .build()
+    }
+    // 同一 ImageLoader 实例同时作为 Coil 单例（供未传 imageLoader 的 Coil 调用）与 LocalImageLoader。
+    setSingletonImageLoaderFactory { imageLoader }
+    val sqlCache = koinInject<YanamixCache>()
+    val cacheCleaner = remember(sqlCache, imageDiskCache) {
+        CacheCleaner(
+            sqlCache = sqlCache,
+            imageCacheSizeBytes = { imageDiskCache.size },
+            clearImageCache = { imageDiskCache.clear() },
+        )
+    }
 
     val windowSizeClass = LocalWindowSizeClass.current
     val layoutProfile = LocalLayoutProfile.current
     val inputProfile = LocalInputProfile.current
+    val adaptiveLayoutSize = LocalAdaptiveLayoutSize.current
+    val uiFormFactor = LocalUiFormFactor.current
+    val isTv = LocalIsTv.current
+    val orientationUi = LocalOrientationUi.current
 
-    val libraryHolder = remember(mediaRepo, activeServer?.id) {
-        activeServer?.let { server -> LibraryStateHolder(mediaRepo, server.id, appScope) }
+    val serverManagementHolder = remember(serverRepo, mediaRepo, libraryCategoryPreferenceRepo, settingsStore) {
+        ServerManagementStateHolder(
+            serverRepo = serverRepo,
+            mediaRepo = mediaRepo,
+            categoryPreferenceRepo = libraryCategoryPreferenceRepo,
+            scope = appScope,
+            readIconPresentation = {
+                settingsStore.readBoolean(ServerIconPresentationBackgroundKey).toServerIconPresentation()
+            },
+            writeIconPresentation = { presentation ->
+                settingsStore.writeBoolean(
+                    ServerIconPresentationBackgroundKey,
+                    presentation == ServerIconPresentation.Background,
+                )
+            },
+        )
     }
-    val searchHolder = remember(mediaRepo, activeServer?.id) {
-        activeServer?.let { server -> SearchStateHolder(mediaRepo, server.id, appScope) }
+    val libraryHolder = remember(mediaRepo, libraryCategoryPreferenceRepo, activeServer?.id) {
+        activeServer?.let { server ->
+            LibraryStateHolder(mediaRepo, libraryCategoryPreferenceRepo, server.id, appScope)
+        }
+    }
+    val searchHolder = remember(mediaRepo, libraryCategoryPreferenceRepo, settingsStore, activeServer?.id) {
+        activeServer?.let { server ->
+            SearchStateHolder(
+                mediaRepo = mediaRepo,
+                categoryPreferenceRepo = libraryCategoryPreferenceRepo,
+                serverId = server.id,
+                scope = appScope,
+                readSetting = settingsStore::readString,
+                writeSetting = settingsStore::writeString,
+            )
+        }
+    }
+    // 收藏页 Holder：与 searchHolder 同策略（根标签 Holder 上提壳层 appScope，切标签不销毁），
+    // 依赖活动服务器；服务器切换时 activeServer?.id 变化触发重建（ADR-0037）。收藏页无分类偏好依赖，
+    // 故不注入 categoryPreferenceRepo。展示样式经 settingsStore 读写持久化。
+    val favoritesHolder = remember(mediaRepo, settingsStore, activeServer?.id) {
+        activeServer?.let { server ->
+            FavoritesStateHolder(
+                mediaRepo = mediaRepo,
+                serverId = server.id,
+                scope = appScope,
+                readSetting = settingsStore::readString,
+                writeSetting = settingsStore::writeString,
+            )
+        }
+    }
+    // Settings 是根标签：Holder 用壳层 appScope 记忆（活在 AnimatedContent 之上，切标签不销毁），
+    // 与 Library/Search/ServerManagement 根 Holder 同策略（ADR-0033 D2：根页 Holder 上提壳层）。
+    val settingsHolder = remember(
+        settingsStore,
+        settingsRepository,
+        cacheCleaner,
+    ) {
+        SettingsStateHolder(
+            settingsStore = settingsStore,
+            settingsRepository = settingsRepository,
+            cacheCleaner = cacheCleaner,
+            scope = appScope,
+        )
     }
 
     LaunchedEffect(Unit) {
@@ -225,82 +560,586 @@ private fun AppShell(
         }
     }
 
-    val showNavBar = currentRoute !is AppRoute.Splash
-
-    Scaffold(
-        bottomBar = {
-            if (showNavBar) {
-                AppNavigationBar(
-                    currentRoute = currentRoute,
-                    onNavigate = { nav.navigateTo(it) },
-                )
-            }
-        },
-    ) { padding ->
-        Box(modifier = Modifier.fillMaxSize().padding(padding)) {
-            when (currentRoute) {
-                is AppRoute.Splash -> SplashContent()
-                is AppRoute.ServerManagement -> ServerManagementRoute(
-                    serverRepo = serverRepo,
-                    onServerActivated = { server ->
-                        nav.setActiveServer(server)
-                        nav.navigateTo(AppRoute.Library)
-                    },
-                )
-                is AppRoute.Library -> {
-                    val server = activeServer
-                    if (server != null && libraryHolder != null) {
-                        LibraryRoute(
-                            holder = libraryHolder,
-                            onMediaClick = { ref -> nav.navigateTo(AppRoute.Details(ref)) },
-                        )
-                    }
-                }
-                is AppRoute.Search -> {
-                    if (activeServer != null && searchHolder != null) {
-                        SearchRoute(
-                            holder = searchHolder,
-                            onMediaClick = { ref -> nav.navigateTo(AppRoute.Details(ref)) },
-                        )
-                    }
-                }
-                is AppRoute.Details -> {
-                    val route = currentRoute as AppRoute.Details
-                    DetailsRoute(
-                        mediaRef = route.mediaRef,
-                        mediaRepo = mediaRepo,
-                        onPlay = { ref, resume -> nav.navigateTo(AppRoute.Player(ref, resume)) },
-                        onBack = { nav.goBack() },
-                    )
-                }
-                is AppRoute.Player -> {
-                    val route = currentRoute as AppRoute.Player
-                    PlayerRoute(
-                        mediaRef = route.mediaRef,
-                        resume = route.resume,
-                        playbackUseCase = playbackUseCase,
-                        playerFactory = playerFactory,
-                        onExit = { nav.goBack() },
-                    )
-                }
-                is AppRoute.Settings -> SettingsRoute(
-                    settingsStore = settingsStore,
-                    onNavigateToDiagnostics = { nav.navigateTo(AppRoute.Diagnostics) },
-                )
-                is AppRoute.Diagnostics -> DiagnosticsRoute(
-                    windowSizeClass = windowSizeClass,
-                    layoutProfile = layoutProfile,
-                    inputProfile = inputProfile,
-                    platformDiagnostics = platformServices.toDiagnosticsUiState(
-                        platformDiagnosticsConfig = platformDiagnosticsConfig,
-                        dataDiagnosticsConfig = dataDiagnosticsConfig,
-                        networkState = networkState,
-                    ),
-                )
-            }
+    // 播放器为覆盖在标签 scaffold 之上的全屏层（ADR-0032 §5 / ADR-0033 §6）。全屏状态由 app-shell 持有、
+    // 不持久化：退出播放器路由时复位；TV 进入播放器即自动全屏。（try-mpv-overlay 播放器全屏能力并入 Nav3 壳。）
+    val playerRoute = currentRoute as? AppRoute.Player
+    val playerActive = playerRoute != null
+    var playerFullscreen by remember { mutableStateOf(false) }
+    LaunchedEffect(playerActive, isTv) {
+        playerFullscreen = when {
+            !playerActive -> false
+            isTv -> true
+            else -> playerFullscreen
         }
     }
+    val fullscreenActive = playerActive && playerFullscreen
+    // 全屏状态上提给平台入口：桌面移动窗口铺满显示器、Android 沉浸式隐藏系统栏并锁横屏。
+    LaunchedEffect(fullscreenActive) {
+        onPlayerFullscreenChanged(fullscreenActive)
+    }
+
+    // 标签栏显隐：Splash 前置态（activeTab==null）隐藏；播放器全屏时也隐藏导航骨架与窗口标题栏。
+    val showNavigation = activeTab != null && !fullscreenActive
+    val navigationItems = appNavigationItems(activeTab)
+    val compactNavigationItems = navigationItems.filter { item ->
+        item.id == NavId.ServerManagement ||
+            item.id == NavId.Library ||
+            item.id == NavId.Cache
+    }
+    val navigationLayout = navigationLayoutFor(
+        orientationUi = orientationUi,
+        adaptiveLayoutSize = adaptiveLayoutSize,
+    )
+    // 竖屏左上角有悬浮导航按钮时，媒体库页服务器标识需紧贴按钮右侧；横屏顶层 Library
+    // 无悬浮按钮，贴左上角即可。该值作为内容左上避让偏移传入 LibraryRoute。
+    val libraryTopStartInset = if (navigationLayout == YanamixNavigationLayout.Bottom) {
+        spacingS + PortraitNavigationActionSize + spacingS
+    } else {
+        0.dp
+    }
+    // 竖屏悬浮导航按钮顶部相对内容区原点的偏移：statusBar + spacingS（无状态栏时为 spacingS）。
+    // 用于把媒体库页服务器标识的顶部对齐到按钮顶部，使两者视觉同行。
+    val libraryNavButtonTopAnchor = if (navigationLayout == YanamixNavigationLayout.Bottom) {
+        WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + spacingS
+    } else {
+        0.dp
+    }
+    val strings = appShellStrings()
+    val backLabel = currentRoute.backLabel(strings)
+    // 每标签一份 SaveableStateHolder 槽位：保存离屏标签子树的 rememberSaveable（含各 NavDisplay 内建
+    // SaveableStateHolder 的条目滚动/翻页位置），切回时恢复界面位置（ADR-0033 D2）。系统返回不再在此统一
+    // 注册——标签内返回交给各标签 NavDisplay 自身（栈空即交还系统），播放覆盖层返回在其覆盖层内单独注册。
+    val tabSaveableStateHolder = rememberSaveableStateHolder()
+
+    CompositionLocalProvider(
+        LocalImageLoader provides imageLoader,
+        LocalFailedImageRegistry provides failedImageRegistry,
+    ) {
+    Box(modifier = Modifier.fillMaxSize()) {
+        YanamixTheme(colorScheme = effectiveScheme) {
+            YanamixNavigationScaffold(
+                layout = navigationLayout,
+                items = navigationItems,
+                compactItems = compactNavigationItems,
+                onItemSelected = { id -> navRouteFor(id)?.let { route -> nav.navigateTo(route) } },
+                modifier = Modifier.fillMaxSize(),
+                showNavigation = showNavigation,
+                backLabel = backLabel,
+                onBack = { nav.goBack() },
+                contentTopInset = windowContentTopPadding,
+                // 进入播放器时收起侧边栏（对齐 try-mpv-overlay 合并前行为）：播放覆盖层已渲染在内容区内、
+                // 侧边栏保持可见，收起是为让播放画面获得更大横向空间。playerRoute 作为一次性信号，
+                // 每次进/换播放器触发收起；退出播放器（playerRoute 变 null）不强制展开，沿用用户当前状态。
+                sideNavigationResetSignal = playerRoute,
+                sideNavigationResetExpanded = playerRoute?.let { false },
+            ) { padding ->
+                // Nav3 条目工厂（ADR-0033）：所有可入标签栈的路由在此登记；四个标签共用同一 entryProvider，
+                // 每个标签的 NavDisplay 仅渲染各自栈内条目。Player / Splash 不入栈，不在此登记。
+                // 子页 Holder 经 nav.entryHolder(条目键) 懒建、随出栈释放（ADR-0033 D2-A）；根页 Holder 用壳层
+                // appScope 记忆（活在 AnimatedContent 之上，切标签不销毁）。媒体库 / 详情等自绘避让页透传
+                // contentPadding，其余页在条目外层套 padding。
+                val appEntryProvider = entryProvider {
+                    entry<AppRoute.ServerManagement> {
+                        Box(Modifier.fillMaxSize().padding(padding)) {
+                            ServerManagementRoute(
+                                holder = serverManagementHolder,
+                                onServerActivated = { server ->
+                                    nav.setActiveServer(server)
+                                    nav.navigateTo(AppRoute.Library)
+                                },
+                                onManageIcons = {
+                                    nav.navigateTo(AppRoute.IconManagement(IconManagementMode.ManageOnly))
+                                },
+                                onPickServerIcon = { server ->
+                                    nav.navigateTo(AppRoute.IconManagement(IconManagementMode.PickForServer(server.id)))
+                                },
+                            )
+                        }
+                    }
+                    entry<AppRoute.Library> {
+                        val server = activeServer
+                        if (server != null && libraryHolder != null) {
+                            LibraryRoute(
+                                holder = libraryHolder,
+                                server = server,
+                                topStartInset = libraryTopStartInset,
+                                topAnchor = libraryNavButtonTopAnchor,
+                                onMediaClick = { ref -> nav.navigateTo(AppRoute.Details(ref)) },
+                                onWatchHistoryClick = { detailsRef, playbackTargetRef ->
+                                    nav.navigateTo(AppRoute.Details(detailsRef, playbackTargetRef))
+                                },
+                                onLibraryClick = { lib -> nav.navigateTo(AppRoute.LibraryBrowse(lib.id, lib.name)) },
+                                dynamicThemeEnabled = libraryDynamicThemeEnabled,
+                                onSceneSeedChange = onSceneSeedChange,
+                                contentPadding = padding,
+                            )
+                        } else {
+                            Box(Modifier.fillMaxSize().padding(padding)) {
+                                MissingServerContent(
+                                    message = "请先添加并选择服务器后再浏览媒体库。",
+                                    onOpenServerManagement = { nav.navigateTo(AppRoute.ServerManagement) },
+                                )
+                            }
+                        }
+                    }
+                    entry<AppRoute.Search> {
+                        if (activeServer != null && searchHolder != null) {
+                            Box(Modifier.fillMaxSize().padding(padding)) {
+                                SearchRoute(
+                                    holder = searchHolder,
+                                    // 搜索结果进入详情 / 演职人员：切到媒体库标签并挂到 Library 栈（保留其现有浏览栈），
+                                    // 侧边栏高亮媒体库；Search 栈原样保留。过渡为标签切换淡入淡出（见 navigateToInTab）。
+                                    onMediaClick = { ref ->
+                                        nav.navigateToInTab(NavTab.Library, AppRoute.Details(ref))
+                                    },
+                                    onPersonClick = { personRef ->
+                                        nav.navigateToInTab(NavTab.Library, AppRoute.PersonDetails(personRef))
+                                    },
+                                )
+                            }
+                        } else {
+                            Box(Modifier.fillMaxSize().padding(padding)) {
+                                MissingServerContent(
+                                    message = "请先添加并选择服务器后再搜索媒体。",
+                                    onOpenServerManagement = { nav.navigateTo(AppRoute.ServerManagement) },
+                                )
+                            }
+                        }
+                    }
+                    entry<AppRoute.Favorites> {
+                        if (activeServer != null && favoritesHolder != null) {
+                            Box(Modifier.fillMaxSize().padding(padding)) {
+                                FavoritesRoute(
+                                    holder = favoritesHolder,
+                                    onMediaClick = { ref -> nav.navigateTo(AppRoute.Details(ref)) },
+                                    onPersonClick = { personRef -> nav.navigateTo(AppRoute.PersonDetails(personRef)) },
+                                    onEpisodeClick = { seriesRef, episodeRef ->
+                                        nav.navigateTo(AppRoute.Details(seriesRef, episodeRef))
+                                    },
+                                )
+                            }
+                        } else {
+                            Box(Modifier.fillMaxSize().padding(padding)) {
+                                MissingServerContent(
+                                    message = strings.missingServerForFavorites,
+                                    onOpenServerManagement = { nav.navigateTo(AppRoute.ServerManagement) },
+                                )
+                            }
+                        }
+                    }
+                    entry<AppRoute.Details> { route ->
+                        val holder = nav.entryHolder(route) { scope ->
+                            DetailsStateHolder(
+                                mediaRepo = mediaRepo,
+                                playbackUseCase = playbackUseCase,
+                                resolvePlaybackTargetUseCase = resolvePlaybackTargetUseCase,
+                                trackSelectionRepository = trackSelectionRepository,
+                                mediaUserDataUseCase = mediaUserDataUseCase,
+                                ref = route.mediaRef,
+                                requestedPlaybackTargetRef = route.playbackTargetRef,
+                                scope = scope,
+                            )
+                        }
+                        PageBackAction(
+                            backLabel = route.backLabel(strings) ?: strings.back,
+                            onBack = { nav.goBack() },
+                            layout = navigationLayout,
+                            contentPadding = padding,
+                            contentTopInset = windowContentTopPadding,
+                        ) { backAwarePadding ->
+                            DetailsRoute(
+                                holder = holder,
+                                onPlay = { ref, resume, startPosition ->
+                                    // 竖屏进播放器先通知平台入口（对齐 try-mpv-overlay 合并前）：Android 竖屏需锁横屏 /
+                                    // 沉浸，桌面竖屏窗口同理由平台侧处理。横屏该回调为空实现，不影响。
+                                    if (orientationUi == OrientationUi.PortraitUi) {
+                                        onPortraitPlayerNavigationRequested()
+                                    }
+                                    nav.navigateTo(AppRoute.Player(ref, resume, startPosition))
+                                },
+                                onPersonClick = { personRef -> nav.navigateTo(AppRoute.PersonDetails(personRef)) },
+                                onBack = { nav.goBack() },
+                                dynamicThemeEnabled = detailDynamicThemeEnabled,
+                                onSceneSeedChange = onSceneSeedChange,
+                                contentPadding = backAwarePadding,
+                            )
+                        }
+                    }
+                    entry<AppRoute.PersonDetails> { route ->
+                        val holder = nav.entryHolder(route) { scope ->
+                            PersonDetailsStateHolder(
+                                mediaRepo = mediaRepo,
+                                ref = route.personRef,
+                                scope = scope,
+                            )
+                        }
+                        PageBackAction(
+                            backLabel = route.backLabel(strings) ?: strings.back,
+                            onBack = { nav.goBack() },
+                            layout = navigationLayout,
+                            contentPadding = padding,
+                            contentTopInset = windowContentTopPadding,
+                        ) { backAwarePadding ->
+                            PersonDetailsRoute(
+                                holder = holder,
+                                onMediaClick = { ref -> nav.navigateTo(AppRoute.Details(ref)) },
+                                onBack = { nav.goBack() },
+                                contentPadding = backAwarePadding,
+                            )
+                        }
+                    }
+                    entry<AppRoute.LibraryBrowse> { route ->
+                        val server = activeServer
+                        if (server != null) {
+                            val holder = nav.entryHolder(route) { scope ->
+                                LibraryBrowserStateHolder(mediaRepo, server.id, route.libraryId, route.libraryName, scope)
+                            }
+                            PageBackAction(
+                                backLabel = route.backLabel(strings) ?: strings.back,
+                                onBack = { nav.goBack() },
+                                layout = navigationLayout,
+                                contentPadding = padding,
+                                contentTopInset = windowContentTopPadding,
+                            ) { backAwarePadding ->
+                                LibraryBrowserRoute(
+                                    holder = holder,
+                                    onMediaClick = { ref -> nav.navigateTo(AppRoute.Details(ref)) },
+                                    onGenreClick = { genreRef ->
+                                        nav.navigateTo(
+                                            AppRoute.MediaList(
+                                                serverId = server.id,
+                                                libraryId = route.libraryId,
+                                                title = genreRef.name,
+                                                filter = MediaListFilter.Genre(genreRef),
+                                            ),
+                                        )
+                                    },
+                                    onFolderClick = { folderRef, folderTitle ->
+                                        nav.navigateTo(
+                                            AppRoute.MediaList(
+                                                serverId = server.id,
+                                                libraryId = route.libraryId,
+                                                title = folderTitle,
+                                                filter = MediaListFilter.Folder(folderRef),
+                                            ),
+                                        )
+                                    },
+                                    contentPadding = backAwarePadding,
+                                )
+                            }
+                        } else {
+                            Box(Modifier.fillMaxSize().padding(padding)) {
+                                MissingServerContent(
+                                    message = strings.missingServerForLibrary,
+                                    onOpenServerManagement = { nav.navigateTo(AppRoute.ServerManagement) },
+                                )
+                            }
+                        }
+                    }
+                    entry<AppRoute.MediaList> { route ->
+                        val holder = nav.entryHolder(route) { scope ->
+                            MediaListStateHolder(mediaRepo, route.serverId, route.libraryId, route.title, route.filter, scope)
+                        }
+                        PageBackAction(
+                            backLabel = route.backLabel(strings) ?: strings.back,
+                            onBack = { nav.goBack() },
+                            layout = navigationLayout,
+                            contentPadding = padding,
+                            contentTopInset = windowContentTopPadding,
+                        ) { backAwarePadding ->
+                            MediaListRoute(
+                                holder = holder,
+                                onMediaClick = { ref -> nav.navigateTo(AppRoute.Details(ref)) },
+                                contentPadding = backAwarePadding,
+                            )
+                        }
+                    }
+                    entry<AppRoute.Settings> {
+                        Box(Modifier.fillMaxSize().padding(padding)) {
+                            SettingsRoute(
+                                holder = settingsHolder,
+                                onNavigateToAppearance = { nav.navigateTo(AppRoute.AppearanceSettings) },
+                                onNavigateToDiagnostics = { nav.navigateTo(AppRoute.Diagnostics) },
+                                onNavigateToInteraction = { nav.navigateTo(AppRoute.PlayerInteractionSettings) },
+                                onNavigateToDanmaku = { nav.navigateTo(AppRoute.DanmakuSettings) },
+                            )
+                        }
+                    }
+                    entry<AppRoute.AppearanceSettings> {
+                        val holder = nav.entryHolder(AppRoute.AppearanceSettings) { scope ->
+                            AppearanceStateHolder(settingsRepository, scope)
+                        }
+                        PageBackAction(
+                            backLabel = AppRoute.AppearanceSettings.backLabel(strings) ?: strings.back,
+                            onBack = { nav.goBack() },
+                            layout = navigationLayout,
+                            contentPadding = padding,
+                            contentTopInset = windowContentTopPadding,
+                        ) { backAwarePadding ->
+                            Box(Modifier.fillMaxSize().padding(backAwarePadding)) {
+                                AppearanceRoute(
+                                    holder = holder,
+                                    systemAccentAvailable = systemAccentArgb != null,
+                                )
+                            }
+                        }
+                    }
+                    entry<AppRoute.Diagnostics> {
+                        PageBackAction(
+                            backLabel = AppRoute.Diagnostics.backLabel(strings) ?: strings.back,
+                            onBack = { nav.goBack() },
+                            layout = navigationLayout,
+                            contentPadding = padding,
+                            contentTopInset = windowContentTopPadding,
+                        ) { backAwarePadding ->
+                            Box(Modifier.fillMaxSize().padding(backAwarePadding)) {
+                                DiagnosticsRoute(
+                                    windowSizeClass = windowSizeClass,
+                                    layoutProfile = layoutProfile,
+                                    inputProfile = inputProfile,
+                                    adaptiveLayoutSize = adaptiveLayoutSize,
+                                    uiFormFactor = uiFormFactor,
+                                    isTv = isTv,
+                                    orientationUi = orientationUi,
+                                    platformDiagnostics = platformServices.toDiagnosticsUiState(
+                                        platformDiagnosticsConfig = platformDiagnosticsConfig,
+                                        dataDiagnosticsConfig = dataDiagnosticsConfig,
+                                        networkState = networkState,
+                                    ),
+                                )
+                            }
+                        }
+                    }
+                    entry<AppRoute.IconManagement> { route ->
+                        val holder = nav.entryHolder(route) { scope ->
+                            IconManagementStateHolder(iconPackRepo, route.mode, scope)
+                        }
+                        PageBackAction(
+                            backLabel = route.backLabel(strings) ?: strings.back,
+                            onBack = { nav.goBack() },
+                            layout = navigationLayout,
+                            contentPadding = padding,
+                            contentTopInset = windowContentTopPadding,
+                        ) { backAwarePadding ->
+                            Box(Modifier.fillMaxSize().padding(backAwarePadding)) {
+                                IconManagementRoute(
+                                    mode = route.mode,
+                                    holder = holder,
+                                    onBack = { nav.goBack() },
+                                    onDone = {
+                                        handleServerIconSelectionDone(
+                                            refreshServerManagement = serverManagementHolder::refreshAfterExternalChange,
+                                            goBack = nav::goBack,
+                                        )
+                                    },
+                                )
+                            }
+                        }
+                    }
+                    // 播放器交互设置（try-mpv-overlay 引入）：作为可入栈子页登记，从设置页进入。
+                    entry<AppRoute.PlayerInteractionSettings> {
+                        PageBackAction(
+                            backLabel = AppRoute.PlayerInteractionSettings.backLabel(strings) ?: strings.back,
+                            onBack = { nav.goBack() },
+                            layout = navigationLayout,
+                            contentPadding = padding,
+                            contentTopInset = windowContentTopPadding,
+                        ) { backAwarePadding ->
+                            Box(Modifier.fillMaxSize().padding(backAwarePadding)) {
+                                PlayerInteractionSettingsRoute(
+                                    repository = playerInteractionSettingsRepository,
+                                )
+                            }
+                        }
+                    }
+                    // 弹幕设置（ADR-0039）：从主设置页剥离为独立可入栈子页，从设置页进入。
+                    entry<AppRoute.DanmakuSettings> {
+                        val holder = nav.entryHolder(AppRoute.DanmakuSettings) { scope ->
+                            DanmakuSettingsStateHolder(
+                                danmakuSettingsRepository = danmakuSettingsRepository,
+                                danmakuFontStore = danmakuFontStore,
+                                tokenStore = tokenStore,
+                                scope = scope,
+                            )
+                        }
+                        PageBackAction(
+                            backLabel = AppRoute.DanmakuSettings.backLabel(strings) ?: strings.back,
+                            onBack = { nav.goBack() },
+                            layout = navigationLayout,
+                            contentPadding = padding,
+                            contentTopInset = windowContentTopPadding,
+                        ) { backAwarePadding ->
+                            Box(Modifier.fillMaxSize().padding(backAwarePadding)) {
+                                DanmakuSettingsRoute(holder = holder)
+                            }
+                        }
+                    }
+                }
+
+                // 标签互切 = 淡入淡出（ADR-0032 §3 TabSwitch）；每个标签独立 NavDisplay，其栈内 push/pop 由
+                // NavDisplay 自身横向滑动动画驱动。活动标签为 null = Splash 前置态。tabSaveableStateHolder 按标签
+                // 保存离屏子树 rememberSaveable（含 NavDisplay 内建 SaveableStateHolder 持有的条目滚动/翻页位置），
+                // 叠加 appScope/entryHolder 存活的数据 Holder = 切走再切回「数据 + 界面位置」全保留（ADR-0033 D2）。
+                AnimatedContent(
+                    targetState = activeTab,
+                    transitionSpec = { fadeIn(tween()) togetherWith fadeOut(tween()) },
+                    modifier = Modifier.fillMaxSize(),
+                    label = "tab-switch",
+                ) { tab ->
+                    if (tab == null) {
+                        SplashContent()
+                    } else {
+                        tabSaveableStateHolder.SaveableStateProvider(tab) {
+                            NavDisplay(
+                                backStack = nav.backStackFor(tab),
+                                onBack = { nav.goBack() },
+                                entryProvider = appEntryProvider,
+                                transitionSpec = {
+                                    slideInHorizontally(initialOffsetX = { it }) togetherWith
+                                        slideOutHorizontally(targetOffsetX = { -it })
+                                },
+                                popTransitionSpec = {
+                                    slideInHorizontally(initialOffsetX = { -it }) togetherWith
+                                        slideOutHorizontally(targetOffsetX = { it })
+                                },
+                                predictivePopTransitionSpec = {
+                                    slideInHorizontally(initialOffsetX = { -it }) togetherWith
+                                        slideOutHorizontally(targetOffsetX = { it })
+                                },
+                                modifier = Modifier.fillMaxSize(),
+                            )
+                        }
+                    }
+                }
+                // 播放覆盖层（对齐 try-mpv-overlay 合并前）：渲染在 scaffold 内容区**内部**，盖在当前标签
+                // NavDisplay 之上、侧边栏之内——窗口态下侧边栏/返回入口仍可见，播放画面只占内容区。全屏态由
+                // showNavigation=false 收起导航骨架、windowOverlay 隐藏标题栏，画面铺满客户区（桌面端另经
+                // onPlayerFullscreenChanged 移窗 + canvas reparent）。playerOverlay 状态不变，换集仍原地换源
+                //（ADR-0029）。系统返回在 NavDisplay 之后组合，LIFO 优先消费用于退出播放；退出后交回 NavDisplay。
+                // 播放覆盖层的进出过渡动画（ADR-0033 §6 v1.5）：进入横向滑入、退出「黑块横向滑出」。
+                // 用 AnimatedVisibility 承载——visible=playerRoute!=null，退出时 visible→false，容器**保持存活**
+                // 播放滑出动画。关键：容器内部读**实时** playerRoute，一旦转 null 即卸载 PlayerRoute → 触发桌面端
+                // mpv `--wid` 与透明 overlay 两个原生 Win32 窗口的 onDispose 拆除；原生窗口由 SetWindowPos 钉在屏幕
+                // 坐标、不随 Compose graphicsLayer 平移，若不先拆则滑动会「背景滑、视频钉住」撕裂。拆掉后仅留一块
+                // 不透明容器（退出时 fullscreenActive 随 playerActive 转 false → 铺 background 页面背景色）继续滑出，
+                // 全程无原生窗口参与，滑动干净。进入方向天然有「纯 Compose 期」（背景 Box 先出、owner/bounds 就绪后
+                // 原生窗口才挂），故滑入不撕裂，且与观察到的「先主题背景后视频黑窗」节奏吻合。
+                //
+                // contentKey 语义：AnimatedVisibility 只看布尔 visible，换集（replaceCurrent 换新 Player 实例，route
+                // 仍非空 → visible 恒 true）与全屏切换（仅改 playerFullscreen，route 引用不变 → visible 恒 true）
+                // 均**不触发过渡**，PlayerRoute 留原 slot 不重建——ADR-0029 原地换源与 ADR-0033 v1.4 单一稳定调用点
+                // 约束均不破。动画为纯 UI 呈现，时长为呈现参数、非功能限制/超时（与 ADR-0031/§4 定性一致）。
+                AnimatedVisibility(
+                    visible = playerRoute != null,
+                    // 进入：从右滑入（与栈内 push 同向）；退出：向右滑出（与 pop 同向），此时内容已是不透明黑块。
+                    enter = slideInHorizontally(tween()) { it },
+                    exit = slideOutHorizontally(tween()) { it },
+                    modifier = Modifier.fillMaxSize(),
+                ) {
+                    // 播放器主体：**单一稳定调用点**。窗口态/全屏态切换时，PlayerRoute 始终处于同一组合树位置
+                    // （外层 Box → 内层包裹 Box 的首子节点），只变**修饰符取值**（background 铺色开关、嵌入区
+                    // padding），并只在窗口态**追加/移除尾部兄弟节点** PageBackButton。切勿再按 fullscreen 分成
+                    // 两个结构不同的调用点——那会让全屏切换时 Compose 从一分支销毁 PlayerRoute、在另一分支重建，
+                    // 导致 mpv 播放器 / surface 绑定 / Win32PlayerFullscreenController 整体拆毁重建（画面重载 +
+                    // 全屏错乱，即本次修复目标；对齐 try-mpv-overlay 合并前的单 when 调用点结构）。
+                    // 返回避让顶距无条件计算（含 WindowInsets 读取），与 PageBackAction 同口径（pageBackAvoidanceTop）。
+                    val avoidanceTop = pageBackAvoidanceTop(navigationLayout, windowContentTopPadding)
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            // 窗口态铺不透明「页面背景色」盖住底下标签栈顶页面（详情页），消除嵌入区外透出下层内容；
+                            // 全屏态不铺色，画面铺满客户区（showNavigation=false 收起导航骨架、windowOverlay 隐藏标题栏）。
+                            // 退出滑动期 playerActive→false → fullscreenActive→false → 恒铺背景，滑出块不透明。
+                            .then(
+                                if (fullscreenActive) {
+                                    Modifier
+                                } else {
+                                    Modifier.background(MaterialTheme.colorScheme.background)
+                                },
+                            ),
+                    ) {
+                        // 内层包裹 Box：**始终存在**、位置固定为首子节点，保证 PlayerRoute identity 稳定。
+                        // 嵌入区 padding = 内容区 padding + 窗口态返回避让顶距（两段 padding 叠加，等价于
+                        // PageBackAction 内部的 TopAddedPaddingValues）。窗口态把嵌入区真正下推到返回按钮之下：
+                        // 桌面端 mpv `--wid` 原生子窗口会盖住其边界内一切 Compose 内容（含更高 zIndex 的返回按钮），
+                        // 故必须让嵌入区避开按钮安全区，而非仅靠 zIndex 叠放（对齐 try 合并前 v1.118）。
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(padding)
+                                .then(
+                                    if (fullscreenActive) Modifier else Modifier.padding(top = avoidanceTop),
+                                ),
+                        ) {
+                            // 读**实时** playerRoute：非空才挂 PlayerRoute；退出滑动期 route 已 null → PlayerRoute
+                            // 卸载、原生窗口按既有 onDispose 拆除，仅留上面的不透明容器继续滑出（见块首说明）。
+                            playerRoute?.let { route ->
+                                PlayerRoute(
+                                    mediaRef = route.mediaRef,
+                                    resume = route.resume,
+                                    startPosition = route.startPosition,
+                                    playbackUseCase = playbackUseCase,
+                                    playerFactory = playerFactory,
+                                    trackSelectionRepository = trackSelectionRepository,
+                                    danmakuUseCase = danmakuUseCase,
+                                    danmakuSettingsRepository = danmakuSettingsRepository,
+                                    danmakuFontStore = danmakuFontStore,
+                                    playerInteractionSettingsRepository = playerInteractionSettingsRepository,
+                                    appLogger = appLogger,
+                                    onExit = { nav.goBack() },
+                                    isFullscreen = fullscreenActive,
+                                    // TV 不显示全屏按钮（进入即自动全屏，返回直接退出播放器）。
+                                    onToggleFullscreen = if (isTv) {
+                                        null
+                                    } else {
+                                        { playerFullscreen = !playerFullscreen }
+                                    },
+                                    onPlayEpisode = { episodeRef ->
+                                        nav.replaceCurrent(AppRoute.Player(episodeRef, resume = true))
+                                    },
+                                )
+                            }
+                        }
+                        // 系统返回：仅在播放态注册（NavDisplay 之后组合，LIFO 优先消费用于退出播放）；退出滑动期
+                        // route 已 null → 不再拦截，交回 NavDisplay。位置固定，不随 PageBackButton 增删漂移。
+                        systemBackHandler(playerRoute != null) { nav.goBack() }
+                        // 窗口态返回浮层：与其他次级页面同位同式（内容区左上角，横屏避开侧边栏与桌面标题拖拽带）。
+                        // 作为**尾部条件兄弟节点**追加/移除，不改前面 PlayerRoute 的组合位置。退出滑动期一并卸载。
+                        val backRoute = playerRoute
+                        if (backRoute != null && !fullscreenActive) {
+                            PageBackButton(
+                                backLabel = backRoute.backLabel(strings) ?: strings.back,
+                                onBack = { nav.goBack() },
+                                layout = navigationLayout,
+                                contentPadding = padding,
+                                contentTopInset = windowContentTopPadding,
+                                modifier = Modifier.align(Alignment.TopStart),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        // 全屏时隐藏窗口标题栏 chrome（桌面自定义标题栏），让播放铺满整个客户区。
+        if (!fullscreenActive) {
+            windowOverlay?.invoke()
+        }
+    }
+    }
 }
+
+internal fun handleServerIconSelectionDone(
+    refreshServerManagement: () -> Unit,
+    goBack: () -> Boolean,
+) {
+    refreshServerManagement()
+    goBack()
+}
+
+private const val ServerIconPresentationBackgroundKey = "serverManagement.iconPresentation.background"
+
+private fun Boolean?.toServerIconPresentation(): ServerIconPresentation =
+    if (this == true) ServerIconPresentation.Background else ServerIconPresentation.Leading
 
 private fun PlatformServices.toDiagnosticsUiState(
     platformDiagnosticsConfig: PlatformDiagnosticsConfig,
@@ -333,6 +1172,18 @@ private fun NetworkState.toDiagnosticsText(): String {
 }
 
 @Composable
+private fun MissingServerContent(
+    message: String,
+    onOpenServerManagement: () -> Unit,
+) {
+    EmptyState(
+        message = message,
+        actionLabel = "打开服务器管理",
+        onAction = onOpenServerManagement,
+    )
+}
+
+@Composable
 private fun SplashContent() {
     Box(
         modifier = Modifier.fillMaxSize(),
@@ -353,32 +1204,130 @@ private fun SplashContent() {
     }
 }
 
-private data class NavItem(
-    val route: AppRoute,
-    val label: String,
+private object NavId {
+    const val ServerManagement = "server-management"
+    const val Library = "library"
+    const val Favorites = "favorites"
+    const val Search = "search"
+    const val Settings = "settings"
+    const val Cache = "cache"
+}
+
+// 侧边栏 / 底部栏高亮由**活动标签**驱动（ADR-0032：activeTab 是高亮的单一事实源），而非 currentRoute。
+// 这样标签栈内的子页（如媒体库栈里的 LibraryBrowse / MediaList / Details）统一高亮所属标签；搜索结果跨标签
+// 进入媒体库栈（navigateToInTab）后 activeTab==Library，媒体库随之高亮。activeTab==null 为 Splash 前置态，
+// 各项均不高亮。
+private fun appNavigationItems(activeTab: NavTab?): List<YanamixNavigationItem> = listOf(
+    YanamixNavigationItem(
+        id = NavId.Search,
+        label = "搜索",
+        icon = Icons.Filled.Search,
+        selected = activeTab == NavTab.Search,
+        placement = YanamixNavigationPlacement.Top,
+    ),
+    YanamixNavigationItem(
+        id = NavId.ServerManagement,
+        label = "服务器",
+        icon = Icons.Filled.Dns,
+        selected = activeTab == NavTab.ServerManagement,
+    ),
+    YanamixNavigationItem(
+        id = NavId.Library,
+        label = "媒体库",
+        icon = Icons.Filled.VideoLibrary,
+        selected = activeTab == NavTab.Library,
+    ),
+    // 收藏为主区第 6 个顶层入口，位于媒体库之下（ADR-0037）。新增文案经 appShellStrings 走 i18n 分支。
+    YanamixNavigationItem(
+        id = NavId.Favorites,
+        label = appShellStrings().favorites,
+        icon = Icons.Filled.Favorite,
+        selected = activeTab == NavTab.Favorites,
+    ),
+    YanamixNavigationItem(
+        id = NavId.Cache,
+        label = "缓存",
+        icon = Icons.Filled.Storage,
+        selected = false,
+        enabled = false,
+        disabledLabel = "未接入",
+    ),
+    YanamixNavigationItem(
+        id = NavId.Settings,
+        label = "设置",
+        icon = Icons.Filled.Settings,
+        selected = activeTab == NavTab.Settings,
+        placement = YanamixNavigationPlacement.Bottom,
+    ),
 )
 
-@Composable
-private fun AppNavigationBar(
-    currentRoute: AppRoute,
-    onNavigate: (AppRoute) -> Unit,
-) {
-    val items = listOf(
-        NavItem(AppRoute.ServerManagement, "服务器"),
-        NavItem(AppRoute.Library, "媒体库"),
-        NavItem(AppRoute.Search, "搜索"),
-        NavItem(AppRoute.Settings, "设置"),
-    )
+private fun navRouteFor(id: String): AppRoute? = when (id) {
+    NavId.ServerManagement -> AppRoute.ServerManagement
+    NavId.Library -> AppRoute.Library
+    NavId.Favorites -> AppRoute.Favorites
+    NavId.Search -> AppRoute.Search
+    NavId.Settings -> AppRoute.Settings
+    NavId.Cache -> null
+    else -> null
+}
 
-    NavigationBar {
-        items.forEach { item ->
-            val selected = currentRoute::class == item.route::class
-            NavigationBarItem(
-                selected = selected,
-                onClick = { onNavigate(item.route) },
-                icon = { Text(item.label.first().toString()) },
-                label = { Text(item.label) },
-            )
-        }
+private fun navigationLayoutFor(
+    orientationUi: OrientationUi,
+    adaptiveLayoutSize: AdaptiveLayoutSize,
+): YanamixNavigationLayout = when (orientationUi) {
+    OrientationUi.PortraitUi -> YanamixNavigationLayout.Bottom
+    OrientationUi.LandscapeUi -> when (adaptiveLayoutSize) {
+        AdaptiveLayoutSize.Touch -> YanamixNavigationLayout.Rail
+        AdaptiveLayoutSize.Pointer,
+        AdaptiveLayoutSize.Remote,
+        -> YanamixNavigationLayout.Side
     }
 }
+
+private fun AppRoute.backLabel(strings: AppShellStrings): String? = when (this) {
+    is AppRoute.Details -> "返回详情来源"
+    is AppRoute.PersonDetails -> "返回"
+    is AppRoute.LibraryBrowse -> strings.backToLibrary
+    is AppRoute.MediaList -> strings.back
+    is AppRoute.IconManagement -> strings.back
+    is AppRoute.Player -> "退出播放"
+    is AppRoute.Diagnostics -> "返回设置"
+    is AppRoute.AppearanceSettings -> "返回设置"
+    is AppRoute.PlayerInteractionSettings -> strings.backToSettings
+    is AppRoute.DanmakuSettings -> strings.backToSettings
+    AppRoute.Splash,
+    AppRoute.ServerManagement,
+    AppRoute.Library,
+    AppRoute.Favorites,
+    AppRoute.Search,
+    AppRoute.Settings,
+    -> null
+}
+
+private fun appShellStrings(): AppShellStrings = when (AppLanguageSettings.lockedDisplayLanguage) {
+    AppDisplayLanguage.SimplifiedChinese -> AppShellStrings(
+        back = "返回",
+        backToLibrary = "返回媒体库",
+        missingServerForLibrary = "请先添加并选择服务器后再浏览媒体库。",
+        favorites = "收藏",
+        missingServerForFavorites = "请先添加并选择服务器后再查看收藏。",
+        backToSettings = "返回设置",
+    )
+    else -> AppShellStrings(
+        back = "Back",
+        backToLibrary = "Back to library",
+        missingServerForLibrary = "Add and select a server before browsing libraries.",
+        favorites = "Favorites",
+        missingServerForFavorites = "Add and select a server before viewing favorites.",
+        backToSettings = "Back to settings",
+    )
+}
+
+private data class AppShellStrings(
+    val back: String,
+    val backToLibrary: String,
+    val missingServerForLibrary: String,
+    val favorites: String,
+    val missingServerForFavorites: String,
+    val backToSettings: String,
+)

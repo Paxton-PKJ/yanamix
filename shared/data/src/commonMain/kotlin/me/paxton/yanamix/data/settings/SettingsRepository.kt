@@ -1,0 +1,129 @@
+package me.paxton.yanamix.data.settings
+
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import me.paxton.yanamix.domain.settings.ThemeMode
+import me.paxton.yanamix.domain.settings.ThemePalette
+import me.paxton.yanamix.platform.api.storage.SettingsStore
+
+// 主题设置仓库（ADR-0031 v1.1 方案 A）：在 SettingsStore 之上维护 StateFlow 缓存供 UI/组合层订阅，
+// 写入时先持久化再更新 flow。SettingsStore 接口本身不动，所有响应式能力集中在此。
+class SettingsRepository(
+    private val store: SettingsStore,
+    private val scope: CoroutineScope,
+) {
+    private val _themeMode = MutableStateFlow(ThemeMode.Auto)
+    val themeMode: StateFlow<ThemeMode> = _themeMode.asStateFlow()
+
+    private val _dynamicColorEnabled = MutableStateFlow(false)
+    val dynamicColorEnabled: StateFlow<Boolean> = _dynamicColorEnabled.asStateFlow()
+
+    private val _selectedPalette = MutableStateFlow(ThemePalette.Blue)
+    val selectedPalette: StateFlow<ThemePalette> = _selectedPalette.asStateFlow()
+
+    private val _amoledBlack = MutableStateFlow(false)
+    val amoledBlack: StateFlow<Boolean> = _amoledBlack.asStateFlow()
+
+    private val _libraryDynamicThemeEnabled = MutableStateFlow(false)
+    val libraryDynamicThemeEnabled: StateFlow<Boolean> = _libraryDynamicThemeEnabled.asStateFlow()
+
+    private val _detailDynamicThemeEnabled = MutableStateFlow(false)
+    val detailDynamicThemeEnabled: StateFlow<Boolean> = _detailDynamicThemeEnabled.asStateFlow()
+
+    private val writeMutex = Mutex()
+
+    init {
+        scope.launch {
+            loadFromStore()
+        }
+    }
+
+    private suspend fun loadFromStore() {
+        migrateLegacyDarkThemeKey()
+        _themeMode.value = readThemeMode()
+        _dynamicColorEnabled.value = store.readBoolean(KeyDynamicColorEnabled) ?: false
+        _selectedPalette.value = readSelectedPalette()
+        _amoledBlack.value = store.readBoolean(KeyAmoledBlack) ?: false
+        _libraryDynamicThemeEnabled.value = store.readBoolean(KeyLibraryDynamicThemeEnabled) ?: false
+        _detailDynamicThemeEnabled.value = store.readBoolean(KeyDetailDynamicThemeEnabled) ?: false
+    }
+
+    private suspend fun readThemeMode(): ThemeMode {
+        val raw = store.readString(KeyThemeMode) ?: return ThemeMode.Auto
+        return when (raw.lowercase()) {
+            "light" -> ThemeMode.Light
+            "dark" -> ThemeMode.Dark
+            "auto" -> ThemeMode.Auto
+            else -> ThemeMode.Auto
+        }
+    }
+
+    private suspend fun readSelectedPalette(): ThemePalette {
+        val name = store.readString(KeySelectedPalette) ?: return ThemePalette.Blue
+        return ThemePalette.entries.firstOrNull { it.name == name } ?: ThemePalette.Blue
+    }
+
+    // 一次性迁移：旧 dark_theme(Boolean) → theme_mode(String)。
+    // 首次升级（theme_mode 不存在且 dark_theme 存在）：true→dark / false→light。
+    // 不删除 dark_theme 键以便回滚，见 ADR-0031 §6。
+    private suspend fun migrateLegacyDarkThemeKey() {
+        if (store.readString(KeyThemeMode) != null) return
+        val legacy = store.readBoolean(LegacyKeyDarkTheme) ?: return
+        val migrated = if (legacy) "dark" else "light"
+        store.writeString(KeyThemeMode, migrated)
+    }
+
+    suspend fun setThemeMode(mode: ThemeMode) = writeMutex.withLock {
+        store.writeString(KeyThemeMode, mode.name.lowercase())
+        _themeMode.value = mode
+    }
+
+    suspend fun setDynamicColorEnabled(enabled: Boolean) = writeMutex.withLock {
+        store.writeBoolean(KeyDynamicColorEnabled, enabled)
+        _dynamicColorEnabled.value = enabled
+    }
+
+    suspend fun setSelectedPalette(palette: ThemePalette) = writeMutex.withLock {
+        store.writeString(KeySelectedPalette, palette.name)
+        _selectedPalette.value = palette
+    }
+
+    // Q6-b 互斥语义：点某个调色板 → 自动关掉动态色彩开关并写入选中项。
+    // 一次点击表达完整意图，用户不用先关开关再点调色板。
+    suspend fun selectPalette(palette: ThemePalette) = writeMutex.withLock {
+        store.writeString(KeySelectedPalette, palette.name)
+        store.writeBoolean(KeyDynamicColorEnabled, false)
+        _selectedPalette.value = palette
+        _dynamicColorEnabled.value = false
+    }
+
+    suspend fun setAmoledBlack(enabled: Boolean) = writeMutex.withLock {
+        store.writeBoolean(KeyAmoledBlack, enabled)
+        _amoledBlack.value = enabled
+    }
+
+    suspend fun setLibraryDynamicThemeEnabled(enabled: Boolean) = writeMutex.withLock {
+        store.writeBoolean(KeyLibraryDynamicThemeEnabled, enabled)
+        _libraryDynamicThemeEnabled.value = enabled
+    }
+
+    suspend fun setDetailDynamicThemeEnabled(enabled: Boolean) = writeMutex.withLock {
+        store.writeBoolean(KeyDetailDynamicThemeEnabled, enabled)
+        _detailDynamicThemeEnabled.value = enabled
+    }
+
+    companion object {
+        const val KeyThemeMode = "theme_mode"
+        const val KeyDynamicColorEnabled = "dynamic_color_enabled"
+        const val KeySelectedPalette = "selected_palette"
+        const val KeyAmoledBlack = "amoled_black"
+        const val KeyLibraryDynamicThemeEnabled = "library_dynamic_theme_enabled"
+        const val KeyDetailDynamicThemeEnabled = "detail_dynamic_theme_enabled"
+        const val LegacyKeyDarkTheme = "dark_theme"
+    }
+}

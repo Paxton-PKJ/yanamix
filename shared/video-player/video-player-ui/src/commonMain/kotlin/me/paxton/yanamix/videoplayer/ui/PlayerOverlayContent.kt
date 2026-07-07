@@ -1,0 +1,2419 @@
+package me.paxton.yanamix.videoplayer.ui
+
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.MutableTransitionState
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.updateTransition
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.drag
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.PlaylistPlay
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
+import androidx.compose.material.icons.filled.BrightnessHigh
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.HighQuality
+import androidx.compose.material.icons.filled.Movie
+import androidx.compose.material.icons.automirrored.filled.Chat
+import androidx.compose.material.icons.filled.Fullscreen
+import androidx.compose.material.icons.filled.FullscreenExit
+import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.QueryStats
+import androidx.compose.material.icons.filled.SkipNext
+import androidx.compose.material.icons.filled.SkipPrevious
+import androidx.compose.material.icons.filled.Subtitles
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MenuDefaults
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.PlainTooltip
+import androidx.compose.material3.Slider
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TooltipAnchorPosition
+import androidx.compose.material3.TooltipBox
+import androidx.compose.material3.TooltipDefaults
+import androidx.compose.material3.rememberTooltipState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.input.pointer.PointerInputScope
+import androidx.compose.ui.input.pointer.changedToUpIgnoreConsumed
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChange
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntRect
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Popup
+import androidx.compose.ui.window.PopupPositionProvider
+import androidx.compose.ui.window.PopupProperties
+import kotlinx.coroutines.delay
+import kotlin.math.abs
+import kotlin.math.roundToInt
+import kotlin.time.Duration
+import kotlin.time.Duration.Companion.milliseconds
+import kotlin.time.Duration.Companion.seconds
+import me.paxton.yanamix.ui.adaptive.InputProfile
+import me.paxton.yanamix.ui.adaptive.LocalInputProfile
+import me.paxton.yanamix.ui.foundation.component.YanamixDropdownMenuItem
+import me.paxton.yanamix.ui.foundation.component.YanamixIconButton
+import me.paxton.yanamix.ui.foundation.i18n.localizedAppText
+import me.paxton.yanamix.ui.foundation.image.AsyncLogoImage
+import me.paxton.yanamix.ui.foundation.image.AsyncMediaImage
+import me.paxton.yanamix.ui.foundation.theme.cornerRadiusM
+import me.paxton.yanamix.ui.foundation.theme.cornerRadiusS
+import me.paxton.yanamix.ui.foundation.theme.spacingL
+import me.paxton.yanamix.ui.foundation.theme.spacingM
+import me.paxton.yanamix.ui.foundation.theme.spacingS
+import me.paxton.yanamix.ui.foundation.theme.spacingXS
+import me.paxton.yanamix.ui.mediaselect.subtitleLanguageCodeSummary
+import me.paxton.yanamix.ui.mediaselect.trackLanguageCodeSummary
+import me.paxton.yanamix.videoplayer.api.PlayerAudioTrack
+import me.paxton.yanamix.videoplayer.api.PlayerBufferingState
+import me.paxton.yanamix.videoplayer.api.PlayerEpisode
+import me.paxton.yanamix.videoplayer.api.PlayerEpisodeContext
+import me.paxton.yanamix.videoplayer.api.PlayerError
+import me.paxton.yanamix.videoplayer.api.PlayerMediaSource
+import me.paxton.yanamix.videoplayer.api.PlayerPosition
+import me.paxton.yanamix.videoplayer.api.PlayerState
+import me.paxton.yanamix.videoplayer.api.PlayerSubtitleTrack
+import me.paxton.yanamix.videoplayer.api.PlayerTracks
+import me.paxton.yanamix.videoplayer.api.PlayerVideoTrack
+import me.paxton.yanamix.videoplayer.api.SelectedTrackState
+
+private val OverlayAutoHideDelay = 3.seconds
+private val OverlayFadeDuration = 300.milliseconds
+private val PlayerIconButtonSize = 48.dp
+private val PlayerMenuMinWidth = 220.dp
+private val PlayerMenuVerticalPadding = 8.dp
+
+// 选集抽屉固定宽度（设计共识：右侧固定宽度抽屉，不随内容/视口伸缩）。360dp 容纳一行缩略图 + 集号/集名
+// 两行文字 + 已看角标，且在手机横屏下不至于压掉过多视频画面。
+private val EpisodeDrawerWidth = 360.dp
+// 选集行缩略图宽度；16:9 由 aspectRatio 决定高度。行高随缩略图高度自适应。
+private val EpisodeThumbnailWidth = 96.dp
+// 抽屉横向滑入/滑出动画时长（毫秒）。整体抽屉仍以单块从右滑入交付透明悬浮分组，与弹幕面板同口径轻量过渡，
+// 仅保证 Popup 存活到退场结束；卡片/行的弹性错峰由内部各自承担。
+private const val EPISODE_DRAWER_SLIDE_MS = 260
+// 选集季卡片背景不透明度：与弹幕面板 GroupCard 同口径（GROUP_CARD_ALPHA=0.72f），让半透卡片透出背后视频，
+// 卡片间隙不压暗画面。原抽屉的 EPISODE_DRAWER_SURFACE_ALPHA（0.9f 整块不透明 Surface）已废弃。
+private const val EPISODE_CARD_ALPHA = 0.72f
+
+// 选集抽屉内部错峰动画：与弹幕面板 StaggeredPanelItem 完全同款——横向 spring 弹入、tween 弹出，
+// 仅作用于绘制层（graphicsLayer translationX + alpha），不改变布局尺寸，避免 LazyColumn 逐项增高抖动。
+// 因弹幕面板的 StaggeredPanelItem/GroupCard 为 feature/player 模块内 private，且该模块依赖本模块，
+// 无法反向引用，故在此本地等价重实现，保证两处动画语义一致。
+private const val EPISODE_ANIM_MS = 160
+private const val EPISODE_ANIM_STAGGER_MS = 55L
+// 卡内集行逐行错峰的上限：行级错峰基于「当前可视窗口内的相对位置」而非绝对列表下标，
+// 故最大延迟恒被此值封顶，自动滚到第 200 集也不会出现 index×55ms 的超长延迟。
+private const val EPISODE_ROW_STAGGER_CAP = 8
+
+// 弹幕面板 Popup 退场保活时长（毫秒）。整体面板本身几乎不做视觉动画（进出交给内部各项的
+// 横向弹性错峰），此值只保证 Popup 存活到最后一项退场结束再卸载，取值需 ≥ 最慢一项的
+// 退场总时长（错峰延迟 + spring 稳定时间）。面板项现为 6 项（标题 + 5 张卡），收起时 index 0
+// 的标题最后退场，错峰延迟 (6-1-0)×55=275ms，故此值随项数增加从 700 上调到 760 以覆盖。
+private const val PANEL_HOLD_MS = 760
+
+// 弹幕面板展开目标，供内部各分组卡片读取以决定横向弹入/弹出方向与错峰顺序。
+// true=面板展开中（卡片弹入），false=面板收起中（卡片弹出）。默认 true 便于独立预览。
+// public：面板内容由 feature:player 的 DanmakuControlPanel 提供，需跨模块读取该目标。
+val LocalPanelExpandTarget = staticCompositionLocalOf { true }
+
+// 选集抽屉「是否正在进出动画」信号：true 表示面板正处于打开/收起的过渡动画期（targetState 与
+// currentState 不一致），false 表示已稳定。供 EpisodeStaggeredItem 区分「面板开合时入场/退场的项」
+// 与「滚动被 LazyColumn 回收后重新带入视野的项」——后者不应再触发错峰动画，否则上下滚动会不断重播
+// 过渡动画。默认 false（稳定），仅选集抽屉在 Popup 内提供真实值。弹幕面板用普通 Column 非懒加载、
+// 项不会被回收，故不需要该信号。
+val LocalPanelAnimating = staticCompositionLocalOf { false }
+
+// overlay 可见视口尺寸，供弹幕面板内的居中弹窗（手动选集）在可见播放区正中定位。
+// 桌面端 overlay HWND 可能大于真实视口，直接居中会偏移到被裁剪的预分配画布里，故下发实测视口。
+// public：面板内容由 feature:player 提供，需跨模块读取。默认 Zero，取不到时由弹窗回退到窗口居中。
+val LocalOverlayViewportSize = staticCompositionLocalOf { IntSize.Zero }
+
+// Overlay top-left logo bounds. The logo keeps its aspect ratio via ContentScale.Fit inside a
+// maxHeight × maxWidth allowance box: Fit maximizes the image within that box, so a WIDE logo hits the
+// width cap (and stays short), a TALL logo hits the height cap (and stays narrow), a square one fits
+// both. Height was previously capped at 40dp for exit-button alignment, but that squeezed a vertical
+// logo into a thin sliver (40dp tall → proportionally tiny width). The height cap is raised to 96dp so
+// a tall logo has real vertical room; wide logos are unaffected (still limited by the 200dp width).
+private val PlayerLogoMaxHeight = 96.dp
+private val PlayerLogoMaxWidth = 200.dp
+
+private enum class PlayerOptionMenu {
+    Source,
+    Video,
+    Audio,
+    Subtitle,
+    Danmaku,
+    EpisodeSelection,
+}
+
+// 移动端触摸手势种类：水平=进度 seek，左半屏竖向=亮度，右半屏竖向=音量。见 ADR-0037。
+private enum class PlayerGestureKind { Seek, Brightness, Volume }
+
+// 长按滑动调速的实时可调区间。下限 1.0x：本手势语义为「加速」，实时微调不应把速度降到正常以下（设置页
+// 倍率滑条下限本就 ≥1.5x，方向一致）；上限 5.0x：与设置页倍率滑条上限一致，避免滑过头落入音画严重失真的
+// 极端倍速。二者是「沿用设置页既有上/下限约定」的同类约束（AGENTS.md 允许沿用现有约定），非无据新增。
+private const val LONG_PRESS_SPEED_MIN = 1.0f
+private const val LONG_PRESS_SPEED_MAX = 5.0f
+
+// 长按加速的三段控制回调，由宿主 VideoPlayerUi 拥有：onStart 捕获加速前的速度与播放态并切到加速播放
+// （暂停态也生效）、onAdjust 在长按滑动中实时改倍率、onEnd 松手复位到加速前状态。整体为 null 表示引擎
+// 不支持变速（或未接线）→ 长按加速手势关闭（与 ADR-0037 亮度/音量能力缺席即禁用手势同口径）。
+class PlayerSpeedBoostController(
+    val onStart: (Float) -> Unit,
+    val onAdjust: (Float) -> Unit,
+    val onEnd: () -> Unit,
+)
+
+// 水平 seek 拖动的预览数据：目标绝对时间、总时长、相对起点的带符号增量（均毫秒）。供居中 HUD 显示。
+private data class PlayerSeekPreview(
+    val targetMillis: Long,
+    val durationMillis: Long,
+    val deltaMillis: Long,
+)
+
+/**
+ * 控件叠加层可见性状态
+ */
+enum class OverlayVisibilityState {
+    Visible,    // 完全可见
+    FadingOut,  // 淡出动画中
+    Hidden,     // 完全隐藏
+}
+
+/**
+ * 播放器叠加控件内容（commonMain 共享）
+ *
+ * 设计为全屏 Box 布局：
+ * - 顶部居中：PlaybackStateBanner
+ * - 底部对齐：半透明渐变背景条 + TimelineControl + 图标控制条
+ *
+ * 自动隐藏逻辑：
+ * - 初始状态：Visible
+ * - 3秒无操作 → FadingOut → 动画完成 → Hidden
+ * - 鼠标移动/点击 → Visible + 重置计时器
+ *
+ * 职责：
+ * - 只依赖 commonMain 可用的 Local（LocalInputProfile 等）
+ * - 不直接持有 MediaPlayer 实例（由调用者传递 state/position）
+ * - 提供纯 UI 展示和回调接口
+ *
+ * 使用场景：
+ * - 桌面端：透明 overlay 窗口渲染此内容
+ * - Android 端：Box 中 SurfaceView 之上渲染此内容
+ */
+@Composable
+fun PlayerOverlayContent(
+    state: PlayerState,
+    position: PlayerPosition,
+    buffering: PlayerBufferingState,
+    tracks: PlayerTracks,
+    selected: SelectedTrackState,
+    sources: List<PlayerMediaSource>,
+    commandError: PlayerError?,
+    onPlayPause: () -> Unit,
+    onSeek: (Duration) -> Unit,
+    // Stop button removed from the overlay; the command chain is kept so callers (and a future
+    // keyboard/remote Stop binding) still reach MediaPlayer.stop without re-threading every layer.
+    @Suppress("UNUSED_PARAMETER") onStop: () -> Unit,
+    onExit: () -> Unit,
+    onVideoSelected: (PlayerVideoTrack) -> Unit,
+    onAudioSelected: (PlayerAudioTrack) -> Unit,
+    onSubtitleSelected: (PlayerSubtitleTrack?) -> Unit,
+    onSourceSelected: (PlayerMediaSource) -> Unit,
+    onToggleStats: (() -> Unit)? = null,
+    isFullscreen: Boolean = false,
+    onToggleFullscreen: (() -> Unit)? = null,
+    logoUrl: String? = null,
+    // Episode caption shown above the timeline (e.g. "S01E02 · Title"); null hides it.
+    episodeLabel: String? = null,
+    // Whether the prev/next episode button pair is shown at all. True only for a series episode with a
+    // sibling list; a movie hides the pair. When shown, a null command greys the button out (the user
+    // is at the first/last episode) rather than removing it.
+    showEpisodeNavigation: Boolean = false,
+    onPlayPrevious: (() -> Unit)? = null,
+    onPlayNext: (() -> Unit)? = null,
+    // 选集抽屉的数据源与切集回调。episodeContext 非空（剧集且有同季/同剧集列表）时右侧控件组显示
+    // 选集入口按钮，点开右侧抽屉列出全部集；点击某集经 onPlayEpisode(opaque id) 原地切集。movie 无此二者。
+    episodeContext: PlayerEpisodeContext? = null,
+    onPlayEpisode: ((String) -> Unit)? = null,
+    danmakuPanelContent: (@Composable () -> Unit)? = null,
+    // 移动端手势注入的平台副作用（仅 Touch 档位、平台提供能力时非空）：brightnessFraction/volumeFraction
+    // 为当前归一化值（0..1），onBrightnessChange/onVolumeChange 为拖动中的提交回调。desktop 及无能力平台
+    // 保持 null → 不启用对应竖向亮度/音量手势。水平 seek 复用既有 onSeek。见 ADR-0037。
+    brightnessFraction: Float? = null,
+    onBrightnessChange: ((Float) -> Unit)? = null,
+    volumeFraction: Float? = null,
+    onVolumeChange: ((Float) -> Unit)? = null,
+    // overlay 交互 / 显示配置（宿主 feature:player 下发）：门控滑动手势、顶栏显示项与长按加速。
+    // 默认值镜像 PlayerInteractionConfig 默认，未接线时行为与历史保持一致。
+    interactionOptions: PlayerOverlayInteractionOptions = PlayerOverlayInteractionOptions(),
+    // 长按加速回调holder（仅 Touch 档位、引擎支持变速时非空）。null → 长按加速手势整体关闭。
+    speedBoost: PlayerSpeedBoostController? = null,
+    // 顶栏信息簇「剩余电量」百分比（0..100）。仅 Android 提供（BatteryManager），桌面及无能力平台为 null →
+    // 顶栏不显示电量项（镜像 ADR-0037：能力缺席即隐藏）。是否真正展示还叠加 interactionOptions.showBattery 开关。
+    batteryPercent: Int? = null,
+    modifier: Modifier = Modifier,
+) {
+    val strings = playerOverlayStrings()
+    val inputProfile = LocalInputProfile.current
+
+    // 控件可见性状态管理
+    var visibilityState by remember { mutableStateOf(OverlayVisibilityState.Visible) }
+    var interactionVersion by remember { mutableIntStateOf(0) }
+    var menuExpanded by remember { mutableStateOf(false) }
+    var overlayViewportSize by remember { mutableStateOf(IntSize.Zero) }
+
+    // 移动端（Touch）手势的瞬时 HUD 状态：activeGesture 标记当前拖动种类（决定显示哪个 HUD 及其对侧半屏
+    // 位置）；seekPreview 承载水平拖动的目标/总时长/带符号增量预览。二者随拖动开始出现、抬指清空，不引入
+    // 任何计时器或残留时长阈值（见 ADR-0037）。
+    var activeGesture by remember { mutableStateOf<PlayerGestureKind?>(null) }
+    var seekPreview by remember { mutableStateOf<PlayerSeekPreview?>(null) }
+
+    // pointerInput(Unit) 仅在首次组合捕获一次 lambda；手势内读取的最新值/回调经 rememberUpdatedState 透传
+    // （State 身份稳定，读 .value 恒为最新），避免换集/参数变化后手势仍用旧值。
+    val positionState = rememberUpdatedState(position)
+    val brightnessState = rememberUpdatedState(brightnessFraction)
+    val volumeState = rememberUpdatedState(volumeFraction)
+    val onSeekState = rememberUpdatedState(onSeek)
+    val onBrightnessState = rememberUpdatedState(onBrightnessChange)
+    val onVolumeState = rememberUpdatedState(onVolumeChange)
+    val optionsState = rememberUpdatedState(interactionOptions)
+    val speedBoostState = rememberUpdatedState(speedBoost)
+
+    // 长按加速指示器当前显示倍率：非空即在 HUD 居中显示「x.x× »」；长按触发时出现、滑动调速刷新、松手清空。
+    var longPressSpeedLabel by remember { mutableStateOf<Float?>(null) }
+    val haptic = LocalHapticFeedback.current
+
+    // 自动隐藏只影响控件可见性，不作为业务超时或失败判定；固定时长来自视频播放器控制层的交互预期。
+    LaunchedEffect(interactionVersion, state, menuExpanded) {
+        // 只有在播放中且没有弹出菜单时才自动隐藏控件
+        if (state == PlayerState.Playing && !menuExpanded) {
+            visibilityState = OverlayVisibilityState.Visible
+            delay(OverlayAutoHideDelay)
+            visibilityState = OverlayVisibilityState.FadingOut
+            delay(OverlayFadeDuration)
+            if (visibilityState == OverlayVisibilityState.FadingOut) {
+                visibilityState = OverlayVisibilityState.Hidden
+            }
+        } else {
+            // 非播放状态或菜单展开时始终显示控件
+            visibilityState = OverlayVisibilityState.Visible
+        }
+    }
+
+    // 计算控件透明度
+    val targetAlpha = when (visibilityState) {
+        OverlayVisibilityState.Visible -> 1f
+        OverlayVisibilityState.FadingOut -> 0f
+        OverlayVisibilityState.Hidden -> 0f
+    }
+    val overlayAlpha by animateFloatAsState(
+        targetValue = targetAlpha,
+        animationSpec = tween(durationMillis = OverlayFadeDuration.inWholeMilliseconds.toInt()),
+        label = "overlayAlpha",
+    )
+
+    // 用户交互处理
+    fun onUserInteraction() {
+        interactionVersion += 1
+        if (visibilityState == OverlayVisibilityState.Hidden ||
+            visibilityState == OverlayVisibilityState.FadingOut
+        ) {
+            visibilityState = OverlayVisibilityState.Visible
+        }
+    }
+
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .onSizeChanged { overlayViewportSize = it }
+            // 指针/遥控档位：移动或按下即唤醒控件（桌面移动鼠标显控件）。触摸档位不在此唤醒——触摸的
+            // 「点按唤醒」与「拖动只显 HUD、不弹控件」由下方 Touch 专用手势层统一处理（见 ADR-0037 Q10）。
+            .pointerInput(inputProfile) {
+                if (inputProfile != InputProfile.Touch) {
+                    awaitPointerEventScope {
+                        while (true) {
+                            val event = awaitPointerEvent()
+                            when (event.type) {
+                                PointerEventType.Move,
+                                PointerEventType.Press,
+                                -> onUserInteraction()
+                            }
+                        }
+                    }
+                }
+            }
+            // 双击切换全屏：仅指针环境（桌面）生效；触摸/遥控不绑定双击手势。
+            .then(
+                if (inputProfile == InputProfile.Pointer && onToggleFullscreen != null) {
+                    Modifier.pointerInput(onToggleFullscreen) {
+                        detectTapGestures(
+                            onDoubleTap = {
+                                onUserInteraction()
+                                onToggleFullscreen()
+                            },
+                        )
+                    }
+                } else {
+                    Modifier
+                },
+            )
+            // 移动端（Touch）手势层：水平拖动比例 seek、左半屏竖向调亮度、右半屏竖向调音量、点按唤醒控件。
+            // 菜单/面板展开（menuExpanded）时挂空 Modifier 暂停手势，避免与弹层交互冲突（见 ADR-0037 Q15）。
+            .then(
+                if (inputProfile == InputProfile.Touch && !menuExpanded) {
+                    Modifier.pointerInput(Unit) {
+                        detectPlayerTouchGestures(
+                            currentPositionMillis = { positionState.value.position.inWholeMilliseconds },
+                            currentDurationMillis = { positionState.value.duration?.inWholeMilliseconds ?: 0L },
+                            // 亮度/音量手势门控：开关关闭时把 fraction 视作 null，直接落入既有「惰性手势」路径
+                            // （不预览、不提交、不显 HUD），无需改动手势识别与换算数学。
+                            currentBrightness = {
+                                if (optionsState.value.brightnessGestureEnabled) brightnessState.value else null
+                            },
+                            currentVolume = {
+                                if (optionsState.value.volumeGestureEnabled) volumeState.value else null
+                            },
+                            // 横向进度手势门控：关闭时该手势惰性化（仅消费事件，不 seek）。
+                            seekEnabled = { optionsState.value.seekGestureEnabled },
+                            onSeekPreview = { seekPreview = it },
+                            onSeekCommit = { millis -> onSeekState.value(millis.milliseconds) },
+                            onBrightness = { fraction -> onBrightnessState.value?.invoke(fraction) },
+                            onVolume = { fraction -> onVolumeState.value?.invoke(fraction) },
+                            onGestureChange = { activeGesture = it },
+                            onTap = { onUserInteraction() },
+                            // 长按加速门控：总开关开 + 回调holder 就绪（引擎支持变速且已接线）才启用。
+                            longPressSpeedEnabled = {
+                                optionsState.value.longPressSpeedEnabled && speedBoostState.value != null
+                            },
+                            longPressMultiplier = { optionsState.value.longPressSpeedMultiplier },
+                            longPressSlideAdjustEnabled = { optionsState.value.longPressSlideAdjustEnabled },
+                            onLongPressStart = { multiplier ->
+                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                longPressSpeedLabel = multiplier
+                                speedBoostState.value?.onStart?.invoke(multiplier)
+                            },
+                            onLongPressAdjust = { multiplier ->
+                                longPressSpeedLabel = multiplier
+                                speedBoostState.value?.onAdjust?.invoke(multiplier)
+                            },
+                            onLongPressEnd = {
+                                longPressSpeedLabel = null
+                                speedBoostState.value?.onEnd?.invoke()
+                            },
+                        )
+                    }
+                } else {
+                    Modifier
+                },
+            ),
+    ) {
+        // 顶部居中：缓冲/加载转圈（仅缓冲或加载时显示，自身门控，不受控件自动隐藏影响）
+        PlaybackStateBanner(
+            state = state,
+            buffering = buffering,
+            strings = strings,
+            contentColor = Color.White,
+            modifier = Modifier.align(Alignment.Center),
+        )
+
+        // 顶部状态栏（可自动隐藏，跟随控件淡出）：全屏时左上角显示退出按钮，logo 任意状态/平台都显示。
+        if (visibilityState != OverlayVisibilityState.Hidden) {
+            PlayerOverlayTopBar(
+                showExit = isFullscreen,
+                logoUrl = logoUrl.takeIf { interactionOptions.showLogo },
+                contentColor = Color.White,
+                strings = strings,
+                alpha = overlayAlpha,
+                onExit = {
+                    onUserInteraction()
+                    onExit()
+                },
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .fillMaxWidth()
+                    .background(
+                        brush = Brush.verticalGradient(
+                            colors = listOf(
+                                Color.Black.copy(alpha = 0.55f * overlayAlpha),
+                                Color.Transparent,
+                            ),
+                        ),
+                    )
+                    .padding(horizontal = spacingL, vertical = spacingM),
+            )
+        }
+
+        // 顶部右上角常驻信息簇：系统时间 / 缓冲速度 / 电量。各项按对应开关 + 数据非空分别显隐；
+        // 常驻显示（不随控件自动隐藏），与左上角可隐藏顶栏相互独立。见 ADR-0038。
+        PlayerOverlayInfoCluster(
+            showSystemTime = interactionOptions.showSystemTime,
+            showBufferSpeed = interactionOptions.showBufferSpeed,
+            showBattery = interactionOptions.showBattery,
+            downloadRateBytesPerSec = buffering.downloadRateBytesPerSec,
+            batteryPercent = batteryPercent,
+            contentColor = Color.White,
+            modifier = Modifier
+                .align(Alignment.TopEnd)
+                .padding(horizontal = spacingL, vertical = spacingM),
+        )
+
+        // 底部对齐：控件条（可自动隐藏）
+        if (visibilityState != OverlayVisibilityState.Hidden) {
+            PlayerOverlayControls(
+                state = state,
+                position = position,
+                tracks = tracks,
+                selected = selected,
+                sources = sources,
+                commandError = commandError,
+                onPlayPause = {
+                    onUserInteraction()
+                    onPlayPause()
+                },
+                onSeek = { seekPos ->
+                    onUserInteraction()
+                    onSeek(seekPos)
+                },
+                onVideoSelected = {
+                    onUserInteraction()
+                    onVideoSelected(it)
+                },
+                onAudioSelected = {
+                    onUserInteraction()
+                    onAudioSelected(it)
+                },
+                onSubtitleSelected = {
+                    onUserInteraction()
+                    onSubtitleSelected(it)
+                },
+                onSourceSelected = {
+                    onUserInteraction()
+                    onSourceSelected(it)
+                },
+                onToggleStats = onToggleStats?.let { toggle ->
+                    {
+                        onUserInteraction()
+                        toggle()
+                    }
+                },
+                isFullscreen = isFullscreen,
+                onToggleFullscreen = onToggleFullscreen?.let { toggle ->
+                    {
+                        onUserInteraction()
+                        toggle()
+                    }
+                },
+                onMenuExpandedChange = { expanded ->
+                    menuExpanded = expanded
+                    onUserInteraction()
+                },
+                episodeLabel = episodeLabel,
+                showEpisodeNavigation = showEpisodeNavigation,
+                onPlayPrevious = onPlayPrevious?.let { play ->
+                    {
+                        onUserInteraction()
+                        play()
+                    }
+                },
+                onPlayNext = onPlayNext?.let { play ->
+                    {
+                        onUserInteraction()
+                        play()
+                    }
+                },
+                episodeContext = episodeContext,
+                onPlayEpisode = onPlayEpisode?.let { play ->
+                    { episodeId ->
+                        onUserInteraction()
+                        play(episodeId)
+                    }
+                },
+                danmakuPanelContent = danmakuPanelContent,
+                strings = strings,
+                contentColor = Color.White,
+                errorColor = MaterialTheme.colorScheme.error,
+                alpha = overlayAlpha,
+                overlayViewportSize = overlayViewportSize,
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .background(
+                        brush = Brush.verticalGradient(
+                            colors = listOf(
+                                Color.Transparent,
+                                Color.Black.copy(alpha = 0.72f * overlayAlpha),
+                            ),
+                        ),
+                    )
+                    .padding(horizontal = spacingL, vertical = spacingM),
+            )
+        }
+
+        // 移动端手势 HUD：拖动中显示、抬指即隐藏，独立于控件自动隐藏。亮度/音量条显示在「对侧」半屏
+        // （左调亮度→右显条、右调音量→左显条）；水平 seek 预览居中显示目标/总时长与带符号增量。
+        PlayerGestureHudLayer(
+            activeGesture = activeGesture,
+            seekPreview = seekPreview,
+            brightnessFraction = brightnessFraction,
+            volumeFraction = volumeFraction,
+            longPressSpeedLabel = longPressSpeedLabel,
+            strings = strings,
+        )
+    }
+}
+
+// 移动端（Touch）触摸手势识别：一次手势 = awaitFirstDown →（越过 touchSlop）→ drag → up。
+// - 越过 slop 前抬指/取消：判为点按 → onTap()（唤醒控件）；拖动不走这里，故拖动不弹控件。
+// - 越过 slop：按首段位移主轴锁方向——|dx|≥|dy| 记横向 seek，否则纵向；纵向再按落点左右半屏分亮度/音量。
+// 亮度/音量在拖动中实时提交（所见即所得）；seek 仅在抬指时提交一次绝对目标（镜像进度条 onValueChangeFinished，
+// mpv 原生取消在途 seek 直接跳转），拖动中只更新居中预览。全程消费事件，避免误触其它层。见 ADR-0037。
+private suspend fun PointerInputScope.detectPlayerTouchGestures(
+    currentPositionMillis: () -> Long,
+    currentDurationMillis: () -> Long,
+    seekEnabled: () -> Boolean,
+    currentBrightness: () -> Float?,
+    currentVolume: () -> Float?,
+    onSeekPreview: (PlayerSeekPreview?) -> Unit,
+    onSeekCommit: (Long) -> Unit,
+    onBrightness: (Float) -> Unit,
+    onVolume: (Float) -> Unit,
+    onGestureChange: (PlayerGestureKind?) -> Unit,
+    onTap: () -> Unit,
+    // 长按加速：全程惰性读取，避免手势中途配置翻转。longPressSpeedEnabled 为总门控（含引擎支持判定）；
+    // longPressMultiplier 提供基准倍率；longPressSlideAdjustEnabled 决定长按后水平滑动能否调速。
+    // 三段回调对应 长按触发 / 滑动调速 / 松手还原。
+    longPressSpeedEnabled: () -> Boolean,
+    longPressMultiplier: () -> Float,
+    longPressSlideAdjustEnabled: () -> Boolean,
+    onLongPressStart: (Float) -> Unit,
+    onLongPressAdjust: (Float) -> Unit,
+    onLongPressEnd: () -> Unit,
+) {
+    awaitEachGesture {
+        val down = awaitFirstDown(requireUnconsumed = true)
+        val widthPx = size.width
+        val heightPx = size.height
+
+        // 拖动起点锁定的基准值：避免手势中途跟随实时事件漂移。
+        val startXFraction = if (widthPx > 0) down.position.x / widthPx else 0.5f
+        val startPositionMillis = currentPositionMillis()
+        val startDurationMillis = currentDurationMillis()
+        val startBrightness = currentBrightness()
+        val startVolume = currentVolume()
+        // 起点锁定横向手势开关，避免拖动中途配置翻转（与 start* 基准值同口径）。
+        val startSeekEnabled = seekEnabled()
+
+        var accumulated = Offset.Zero
+
+        // 阶段一：在「越过 touchSlop 锁方向」与「长按超时触发加速」之间竞速，用 AwaitPointerEventScope 自带的
+        // withTimeoutOrNull（对齐 Compose detectTapGestures 的长按实现；它与指针事件派发同一时基，返回 null 即超时）。
+        // - 越过 slop：返回方向手势类型（seek/亮度/音量），走原有分支（快速滑动先于超时命中，故仍能秒 seek）。
+        // - 超时前抬指：置 releasedBeforeSlop，判为点按 → onTap() 唤醒控件。
+        // - 超时且未抬指、未越 slop：进入长按加速分支。
+        // 长按关闭时用 Long.MAX_VALUE/2 作「永不超时」哨兵（对齐 Compose，避免超时调度内部 now+timeout 溢出），
+        // 单一代码路径退化为纯 slop 循环。
+        val touchSlop = viewConfiguration.touchSlop
+        val longPressTimeoutMs = if (longPressSpeedEnabled()) {
+            viewConfiguration.longPressTimeoutMillis
+        } else {
+            Long.MAX_VALUE / 2
+        }
+        var releasedBeforeSlop = false
+        val phaseOneKind = withTimeoutOrNull(longPressTimeoutMs) {
+            var directional: PlayerGestureKind? = null
+            while (directional == null) {
+                val event = awaitPointerEvent()
+                val change = event.changes.firstOrNull { it.id == down.id }
+                if (change == null || change.changedToUpIgnoreConsumed()) {
+                    releasedBeforeSlop = true
+                    return@withTimeoutOrNull null
+                }
+                accumulated += change.positionChange()
+                if (accumulated.getDistance() >= touchSlop) {
+                    // 首段位移主轴决定手势类型；纵向再按落点半屏分亮度（左）/音量（右），50/50 无死区。
+                    directional = if (abs(accumulated.x) >= abs(accumulated.y)) {
+                        PlayerGestureKind.Seek
+                    } else if (startXFraction < 0.5f) {
+                        PlayerGestureKind.Brightness
+                    } else {
+                        PlayerGestureKind.Volume
+                    }
+                    change.consume()
+                }
+            }
+            directional
+        }
+
+        // 超时前抬指：点按 → 唤醒控件。
+        if (releasedBeforeSlop) {
+            onTap()
+            return@awaitEachGesture
+        }
+
+        // 长按超时（未越 slop、未抬指）：进入长按加速，直到松手。滑动调速开则把长按后的水平位移映射为倍率。
+        if (phaseOneKind == null) {
+            val baseMultiplier = longPressMultiplier()
+            onLongPressStart(baseMultiplier)
+            var longPressDx = 0f
+            var currentMultiplier = baseMultiplier
+            drag(down.id) { change ->
+                if (longPressSlideAdjustEnabled()) {
+                    longPressDx += change.positionChange().x
+                    val adjusted = longPressAdjustedMultiplier(baseMultiplier, longPressDx, widthPx)
+                    if (adjusted != currentMultiplier) {
+                        currentMultiplier = adjusted
+                        onLongPressAdjust(adjusted)
+                    }
+                }
+                change.consume()
+            }
+            onLongPressEnd()
+            return@awaitEachGesture
+        }
+
+        // 竞速由 slop 胜出：得到方向手势类型，走原有 seek/亮度/音量逻辑。
+        val gestureKind: PlayerGestureKind = phaseOneKind
+
+        // 置惰判定：横向 seek 需已知总时长（未知＝直播/未就绪，与进度条 enabled=durationMillis>0 一致）；
+        // 亮度/音量需对应控制器存在（fraction 非空）。惰性手势仅消费事件，不预览、不提交、不显 HUD。
+        val inert = when (gestureKind) {
+            PlayerGestureKind.Seek -> startDurationMillis <= 0L || !startSeekEnabled
+            PlayerGestureKind.Brightness -> startBrightness == null
+            PlayerGestureKind.Volume -> startVolume == null
+        }
+
+        onGestureChange(if (inert) null else gestureKind)
+        if (!inert) {
+            applyPlayerGesture(
+                kind = gestureKind,
+                accumulated = accumulated,
+                widthPx = widthPx,
+                heightPx = heightPx,
+                startPositionMillis = startPositionMillis,
+                startDurationMillis = startDurationMillis,
+                startBrightness = startBrightness,
+                startVolume = startVolume,
+                onSeekPreview = onSeekPreview,
+                onBrightness = onBrightness,
+                onVolume = onVolume,
+            )
+        }
+
+        val completed = drag(down.id) { change ->
+            accumulated += change.positionChange()
+            if (!inert) {
+                applyPlayerGesture(
+                    kind = gestureKind,
+                    accumulated = accumulated,
+                    widthPx = widthPx,
+                    heightPx = heightPx,
+                    startPositionMillis = startPositionMillis,
+                    startDurationMillis = startDurationMillis,
+                    startBrightness = startBrightness,
+                    startVolume = startVolume,
+                    onSeekPreview = onSeekPreview,
+                    onBrightness = onBrightness,
+                    onVolume = onVolume,
+                )
+            }
+            change.consume()
+        }
+
+        // 抬指提交：seek 送出绝对目标（仅正常抬指、非取消）；亮度/音量已在拖动中实时提交。
+        if (!inert && completed && gestureKind == PlayerGestureKind.Seek) {
+            onSeekCommit(seekTargetMillis(startPositionMillis, accumulated.x, widthPx, startDurationMillis))
+        }
+        onGestureChange(null)
+        onSeekPreview(null)
+    }
+}
+
+// 依手势类型把累计位移换算成对应效果：seek 更新预览、亮度/音量实时提交。startBrightness/startVolume 为 null
+// 时（控制器缺席）在此层再兜一次空判，纯保护，不改变已在 inert 判定过的正常路径。
+private fun applyPlayerGesture(
+    kind: PlayerGestureKind,
+    accumulated: Offset,
+    widthPx: Int,
+    heightPx: Int,
+    startPositionMillis: Long,
+    startDurationMillis: Long,
+    startBrightness: Float?,
+    startVolume: Float?,
+    onSeekPreview: (PlayerSeekPreview?) -> Unit,
+    onBrightness: (Float) -> Unit,
+    onVolume: (Float) -> Unit,
+) {
+    when (kind) {
+        PlayerGestureKind.Seek -> {
+            val target = seekTargetMillis(startPositionMillis, accumulated.x, widthPx, startDurationMillis)
+            onSeekPreview(PlayerSeekPreview(target, startDurationMillis, target - startPositionMillis))
+        }
+        PlayerGestureKind.Brightness -> {
+            val start = startBrightness ?: return
+            onBrightness(verticalAdjustFraction(start, accumulated.y, heightPx))
+        }
+        PlayerGestureKind.Volume -> {
+            val start = startVolume ?: return
+            onVolume(verticalAdjustFraction(start, accumulated.y, heightPx))
+        }
+    }
+}
+
+// 水平拖动 → 绝对 seek 目标：满屏宽 = 整片时长的比例映射（向右为正）。结果夹到 [0, duration]。
+// 纯函数，供单测覆盖。widthPx/duration 非法（≤0）时回退到起点，避免除零。
+internal fun seekTargetMillis(startMillis: Long, dxPx: Float, widthPx: Int, durationMillis: Long): Long {
+    if (widthPx <= 0 || durationMillis <= 0L) {
+        return startMillis.coerceIn(0L, durationMillis.coerceAtLeast(0L))
+    }
+    val deltaMillis = (dxPx / widthPx) * durationMillis
+    return (startMillis + deltaMillis).toLong().coerceIn(0L, durationMillis)
+}
+
+// 竖向拖动 → 归一化增量：满屏高 = 整段量程的相对增量。屏幕 y 向下，向上滑（dy<0）增大，故取负号。
+// 结果夹到 [0,1]。纯函数，供单测覆盖。heightPx 非法（≤0）时回退到起点。
+internal fun verticalAdjustFraction(startFraction: Float, dyPx: Float, heightPx: Int): Float {
+    if (heightPx <= 0) return startFraction.coerceIn(0f, 1f)
+    return (startFraction - dyPx / heightPx).coerceIn(0f, 1f)
+}
+
+// seek HUD 的带符号增量文案："+00:30" / "-01:05" / "00:00"。纯函数，供单测覆盖。
+internal fun formatSignedClock(deltaMillis: Long): String {
+    val absSeconds = abs(deltaMillis) / 1000
+    val hours = absSeconds / 3600
+    val minutes = (absSeconds % 3600) / 60
+    val seconds = absSeconds % 60
+    val body = if (hours > 0) {
+        "$hours:${minutes.twoDigits()}:${seconds.twoDigits()}"
+    } else {
+        "${minutes.twoDigits()}:${seconds.twoDigits()}"
+    }
+    val sign = when {
+        deltaMillis > 0 -> "+"
+        deltaMillis < 0 -> "-"
+        else -> ""
+    }
+    return "$sign$body"
+}
+
+// 长按后水平滑动 → 倍率：满屏宽 = [MIN, MAX] 全量程的相对增量（向右加速），以长按基准倍率为原点，
+// 结果夹到 [LONG_PRESS_SPEED_MIN, LONG_PRESS_SPEED_MAX]。纯函数，供单测覆盖。widthPx 非法（≤0）时回退到基准。
+internal fun longPressAdjustedMultiplier(base: Float, dxPx: Float, widthPx: Int): Float {
+    if (widthPx <= 0) return base.coerceIn(LONG_PRESS_SPEED_MIN, LONG_PRESS_SPEED_MAX)
+    val span = LONG_PRESS_SPEED_MAX - LONG_PRESS_SPEED_MIN
+    return (base + (dxPx / widthPx) * span).coerceIn(LONG_PRESS_SPEED_MIN, LONG_PRESS_SPEED_MAX)
+}
+
+// 长按加速 HUD 的倍率文案：保留一位小数 + "×"，如 "2.0×"。纯数字/符号指示，语言中立，无需本地化。纯函数，供单测覆盖。
+internal fun formatSpeedMultiplier(multiplier: Float): String {
+    val tenths = (multiplier * 10).roundToInt()
+    return "${tenths / 10}.${tenths % 10}×"
+}
+
+// 缓冲下载速率 → 自动单位文案：<1024 B/s 显示「B/s」，<1024 KB/s 显示「KB/s」，否则「MB/s」（按 1024 进制）。
+// KB/s、MB/s 保留一位小数，B/s 取整。纯数字/符号指示，语言中立，无需本地化。纯函数，供单测覆盖。
+// 负值（不应出现）按 0 处理。
+internal fun formatDownloadRate(bytesPerSec: Long): String {
+    val rate = bytesPerSec.coerceAtLeast(0L)
+    return when {
+        rate < 1024L -> "$rate B/s"
+        rate < 1024L * 1024L -> {
+            val tenths = (rate * 10 / 1024L)
+            "${tenths / 10}.${tenths % 10} KB/s"
+        }
+        else -> {
+            val tenths = (rate * 10 / (1024L * 1024L))
+            "${tenths / 10}.${tenths % 10} MB/s"
+        }
+    }
+}
+
+// 移动端手势 HUD 层：铺满 overlay，仅在拖动中按 activeGesture 渲染对应反馈。空布局节点无 pointer 修饰，
+// 不参与命中测试，不会截走底层手势事件。
+@Composable
+private fun BoxScope.PlayerGestureHudLayer(
+    activeGesture: PlayerGestureKind?,
+    seekPreview: PlayerSeekPreview?,
+    brightnessFraction: Float?,
+    volumeFraction: Float?,
+    longPressSpeedLabel: Float?,
+    strings: PlayerOverlayStrings,
+) {
+    // 竖向亮度/音量条：各自居中于「对侧」半屏。左半屏调亮度→亮度条落右半屏；右半屏调音量→音量条落左半屏。
+    if (activeGesture == PlayerGestureKind.Brightness || activeGesture == PlayerGestureKind.Volume) {
+        Row(modifier = Modifier.fillMaxSize()) {
+            Box(
+                modifier = Modifier.weight(1f).fillMaxHeight(),
+                contentAlignment = Alignment.Center,
+            ) {
+                if (activeGesture == PlayerGestureKind.Volume && volumeFraction != null) {
+                    GestureValueBar(
+                        icon = Icons.AutoMirrored.Filled.VolumeUp,
+                        label = strings.volume,
+                        fraction = volumeFraction,
+                    )
+                }
+            }
+            Box(
+                modifier = Modifier.weight(1f).fillMaxHeight(),
+                contentAlignment = Alignment.Center,
+            ) {
+                if (activeGesture == PlayerGestureKind.Brightness && brightnessFraction != null) {
+                    GestureValueBar(
+                        icon = Icons.Filled.BrightnessHigh,
+                        label = strings.brightness,
+                        fraction = brightnessFraction,
+                    )
+                }
+            }
+        }
+    }
+
+    // 水平 seek 预览：视口正中显示「目标 / 总时长」与带符号增量。
+    if (activeGesture == PlayerGestureKind.Seek && seekPreview != null) {
+        SeekPreviewHud(
+            preview = seekPreview,
+            modifier = Modifier.align(Alignment.Center),
+        )
+    }
+
+    // 长按加速指示器：视口正中显示当前倍率 + 快进符号「»」，如「2.0× »」。非空即长按加速进行中；
+    // 数字/符号语言中立，无需本地化。纯样式无胶囊底（对齐 ADR-0037 Q12），白色前景叠在视频上。
+    if (longPressSpeedLabel != null) {
+        Text(
+            text = "${formatSpeedMultiplier(longPressSpeedLabel)} »",
+            style = MaterialTheme.typography.headlineSmall,
+            color = Color.White,
+            modifier = Modifier.align(Alignment.Center),
+        )
+    }
+}
+
+// 图标 + 竖向轨（底部填充表示当前量）+ 百分比。纯样式无胶囊底（见 ADR-0037 Q12）。白色前景叠在视频上。
+@Composable
+private fun GestureValueBar(
+    icon: ImageVector,
+    label: String,
+    fraction: Float,
+) {
+    val clamped = fraction.coerceIn(0f, 1f)
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(spacingS),
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = label,
+            tint = Color.White,
+            modifier = Modifier.size(28.dp),
+        )
+        Box(
+            modifier = Modifier
+                .width(6.dp)
+                .height(160.dp)
+                .clip(RoundedCornerShape(cornerRadiusS))
+                .background(Color.White.copy(alpha = 0.24f)),
+        ) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .fillMaxHeight(clamped)
+                    .clip(RoundedCornerShape(cornerRadiusS))
+                    .background(Color.White),
+            )
+        }
+        Text(
+            text = "${(clamped * 100).roundToInt()}%",
+            style = MaterialTheme.typography.labelLarge,
+            color = Color.White,
+        )
+    }
+}
+
+@Composable
+private fun SeekPreviewHud(
+    preview: PlayerSeekPreview,
+    modifier: Modifier = Modifier,
+) {
+    Column(
+        modifier = modifier,
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(spacingXS),
+    ) {
+        Text(
+            text = "${preview.targetMillis.milliseconds.formatClock()} / ${preview.durationMillis.milliseconds.formatClock()}",
+            style = MaterialTheme.typography.titleLarge,
+            color = Color.White,
+        )
+        Text(
+            text = formatSignedClock(preview.deltaMillis),
+            style = MaterialTheme.typography.titleMedium,
+            color = Color.White,
+        )
+    }
+}
+
+@Composable
+internal fun PlayerOverlayControls(
+    state: PlayerState,
+    position: PlayerPosition,
+    tracks: PlayerTracks,
+    selected: SelectedTrackState,
+    sources: List<PlayerMediaSource>,
+    commandError: PlayerError?,
+    onPlayPause: () -> Unit,
+    onSeek: (Duration) -> Unit,
+    onVideoSelected: (PlayerVideoTrack) -> Unit,
+    onAudioSelected: (PlayerAudioTrack) -> Unit,
+    onSubtitleSelected: (PlayerSubtitleTrack?) -> Unit,
+    onSourceSelected: (PlayerMediaSource) -> Unit,
+    modifier: Modifier = Modifier,
+    strings: PlayerOverlayStrings = playerOverlayStrings(),
+    contentColor: Color = MaterialTheme.colorScheme.onSurface,
+    errorColor: Color = MaterialTheme.colorScheme.error,
+    alpha: Float = 1f,
+    overlayViewportSize: IntSize = IntSize.Zero,
+    onToggleStats: (() -> Unit)? = null,
+    isFullscreen: Boolean = false,
+    onToggleFullscreen: (() -> Unit)? = null,
+    onMenuExpandedChange: (Boolean) -> Unit = {},
+    episodeLabel: String? = null,
+    showEpisodeNavigation: Boolean = false,
+    onPlayPrevious: (() -> Unit)? = null,
+    onPlayNext: (() -> Unit)? = null,
+    episodeContext: PlayerEpisodeContext? = null,
+    onPlayEpisode: ((String) -> Unit)? = null,
+    danmakuPanelContent: (@Composable () -> Unit)? = null,
+) {
+    val inputProfile = LocalInputProfile.current
+
+    Column(
+        modifier = modifier.alpha(alpha),
+    ) {
+        if (episodeLabel != null) {
+            Text(
+                text = episodeLabel,
+                style = MaterialTheme.typography.titleSmall,
+                color = contentColor,
+                modifier = Modifier.padding(start = spacingS, bottom = spacingS),
+            )
+        }
+        TimelineControl(
+            position = position,
+            onSeek = onSeek,
+            contentColor = contentColor,
+        )
+        if (commandError != null) {
+            Spacer(modifier = Modifier.height(spacingS))
+            Text(
+                text = commandError.message,
+                style = MaterialTheme.typography.bodySmall,
+                color = errorColor,
+            )
+        }
+        Spacer(modifier = Modifier.height(spacingM))
+        PlayerControlRow(
+            state = state,
+            inputProfile = inputProfile,
+            tracks = tracks,
+            selected = selected,
+            sources = sources,
+            strings = strings,
+            contentColor = contentColor,
+            onPlayPause = onPlayPause,
+            onVideoSelected = onVideoSelected,
+            onAudioSelected = onAudioSelected,
+            onSubtitleSelected = onSubtitleSelected,
+            onSourceSelected = onSourceSelected,
+            onToggleStats = onToggleStats,
+            isFullscreen = isFullscreen,
+            onToggleFullscreen = onToggleFullscreen,
+            onMenuExpandedChange = onMenuExpandedChange,
+            overlayViewportSize = overlayViewportSize,
+            showEpisodeNavigation = showEpisodeNavigation,
+            onPlayPrevious = onPlayPrevious,
+            onPlayNext = onPlayNext,
+            episodeContext = episodeContext,
+            onPlayEpisode = onPlayEpisode,
+            danmakuPanelContent = danmakuPanelContent,
+        )
+    }
+}
+
+/**
+ * 顶部状态栏（跟随控件自动隐藏淡出）。
+ *
+ * - 退出按钮：仅全屏时显示（窗口化时主窗口导航骨架已提供返回入口）。
+ * - logo：任意平台、任意 overlay 状态都显示（窗口/全屏均显示），但跟控件一起淡出；尺寸限高 + 限宽保比例。
+ */
+@Composable
+internal fun PlayerOverlayTopBar(
+    showExit: Boolean,
+    logoUrl: String?,
+    contentColor: Color,
+    strings: PlayerOverlayStrings,
+    alpha: Float,
+    onExit: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Row(
+        modifier = modifier.alpha(alpha),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(spacingM),
+    ) {
+        if (showExit) {
+            PlayerIconButton(
+                icon = Icons.AutoMirrored.Filled.ArrowBack,
+                label = strings.exit,
+                contentColor = contentColor,
+                onClick = onExit,
+            )
+        }
+        if (logoUrl != null) {
+            AsyncLogoImage(
+                url = logoUrl,
+                contentDescription = strings.logo,
+                alignment = Alignment.CenterStart,
+                modifier = Modifier
+                    .heightIn(max = PlayerLogoMaxHeight)
+                    .widthIn(max = PlayerLogoMaxWidth),
+            )
+        }
+    }
+}
+
+// 顶部右上角常驻信息簇：系统时间 / 缓冲速度 / 电量，横向排列。各项独立门控：
+// - 系统时间：showSystemTime 开时每秒刷新「HH:mm」；关时 ticker 不运行（rememberSystemTimeLabel 返回 null）。
+// - 缓冲速度：showBufferSpeed 开且 downloadRateBytesPerSec 非空时显示自动单位速率；数据为 null（该端未上报）即隐藏。
+// - 电量：showBattery 开且 batteryPercent 非空时显示「NN%」；桌面无电量能力时 batteryPercent 为 null 即隐藏（ADR-0037 口径）。
+// 三项全隐时 Row 为空布局节点，无背景、不占位。纯样式无胶囊底，白色前景叠在视频上（对齐 ADR-0037 Q12）。见 ADR-0038。
+@Composable
+private fun PlayerOverlayInfoCluster(
+    showSystemTime: Boolean,
+    showBufferSpeed: Boolean,
+    showBattery: Boolean,
+    downloadRateBytesPerSec: Long?,
+    batteryPercent: Int?,
+    contentColor: Color,
+    modifier: Modifier = Modifier,
+) {
+    val timeLabel = rememberSystemTimeLabel(enabled = showSystemTime)
+    val speedLabel = if (showBufferSpeed && downloadRateBytesPerSec != null) {
+        formatDownloadRate(downloadRateBytesPerSec)
+    } else {
+        null
+    }
+    val batteryLabel = if (showBattery && batteryPercent != null) "$batteryPercent%" else null
+
+    Row(
+        modifier = modifier,
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(spacingM),
+    ) {
+        if (speedLabel != null) {
+            Text(
+                text = speedLabel,
+                style = MaterialTheme.typography.labelLarge,
+                color = contentColor,
+            )
+        }
+        if (batteryLabel != null) {
+            Text(
+                text = batteryLabel,
+                style = MaterialTheme.typography.labelLarge,
+                color = contentColor,
+            )
+        }
+        if (timeLabel != null) {
+            Text(
+                text = timeLabel,
+                style = MaterialTheme.typography.labelLarge,
+                color = contentColor,
+            )
+        }
+    }
+}
+
+@Composable
+internal fun PlaybackStateBanner(
+    state: PlayerState,
+    buffering: PlayerBufferingState,
+    modifier: Modifier = Modifier,
+    strings: PlayerOverlayStrings = playerOverlayStrings(),
+    contentColor: Color = MaterialTheme.colorScheme.onSurface,
+) {
+    // Only the buffering spinner remains centered; play/pause/stop/ready/completed text states were
+    // removed so the center stays clear during normal playback (their meaning is conveyed by the
+    // overlay controls and timeline instead). Loading is treated as buffering so the spinner covers
+    // the surface-mounted-but-not-yet-playing window (VideoPlayerUi no longer shows a full-screen
+    // loading page).
+    val isLoadingOrBuffering = buffering.isBuffering ||
+        state == PlayerState.Buffering ||
+        state == PlayerState.Loading
+    if (!isLoadingOrBuffering) return
+    Column(
+        modifier = modifier.padding(spacingL),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        CircularProgressIndicator(color = contentColor)
+        Spacer(modifier = Modifier.height(spacingM))
+        Text(strings.buffering, color = contentColor)
+    }
+}
+
+@Composable
+private fun TimelineControl(
+    position: PlayerPosition,
+    onSeek: (Duration) -> Unit,
+    contentColor: Color,
+) {
+    val duration = position.duration
+    val positionMillis = position.position.inWholeMilliseconds
+    val durationMillis = duration?.inWholeMilliseconds ?: 0L
+    // While the user drags, incoming position events must not snap the thumb back. `dragging` gates the
+    // sync so the thumb follows the finger; on release the latest dragged value is sent as one absolute
+    // exact seek (mpv natively cancels any in-flight seek and jumps to it). The slider stays enabled
+    // whenever a duration is known — buffering never disables it.
+    var dragging by remember { mutableStateOf(false) }
+    var sliderValue by remember { mutableFloatStateOf(positionMillis.toFloat()) }
+    if (!dragging) {
+        LaunchedEffect(positionMillis) { sliderValue = positionMillis.toFloat() }
+    }
+
+    Column {
+        Slider(
+            value = sliderValue,
+            onValueChange = {
+                dragging = true
+                sliderValue = it
+            },
+            onValueChangeFinished = {
+                dragging = false
+                onSeek(sliderValue.toLong().milliseconds)
+            },
+            valueRange = 0f..durationMillis.coerceAtLeast(0L).toFloat(),
+            enabled = durationMillis > 0,
+        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Text(
+                text = position.position.formatClock(),
+                style = MaterialTheme.typography.bodySmall,
+                color = contentColor,
+            )
+            Text(
+                text = duration?.formatClock() ?: "--:--",
+                style = MaterialTheme.typography.bodySmall,
+                color = contentColor,
+            )
+        }
+    }
+}
+
+@Composable
+private fun PlayerControlRow(
+    state: PlayerState,
+    inputProfile: InputProfile,
+    tracks: PlayerTracks,
+    selected: SelectedTrackState,
+    sources: List<PlayerMediaSource>,
+    strings: PlayerOverlayStrings,
+    contentColor: Color,
+    onPlayPause: () -> Unit,
+    onVideoSelected: (PlayerVideoTrack) -> Unit,
+    onAudioSelected: (PlayerAudioTrack) -> Unit,
+    onSubtitleSelected: (PlayerSubtitleTrack?) -> Unit,
+    onSourceSelected: (PlayerMediaSource) -> Unit,
+    onMenuExpandedChange: (Boolean) -> Unit,
+    overlayViewportSize: IntSize,
+    onToggleStats: (() -> Unit)? = null,
+    isFullscreen: Boolean = false,
+    onToggleFullscreen: (() -> Unit)? = null,
+    showEpisodeNavigation: Boolean = false,
+    onPlayPrevious: (() -> Unit)? = null,
+    onPlayNext: (() -> Unit)? = null,
+    episodeContext: PlayerEpisodeContext? = null,
+    onPlayEpisode: ((String) -> Unit)? = null,
+    danmakuPanelContent: (@Composable () -> Unit)? = null,
+) {
+    val arrangement = when (inputProfile) {
+        InputProfile.Touch -> Arrangement.spacedBy(spacingS)
+        InputProfile.Pointer -> Arrangement.spacedBy(spacingM)
+        InputProfile.Remote -> Arrangement.spacedBy(spacingL)
+    }
+    var expandedMenu by remember { mutableStateOf<PlayerOptionMenu?>(null) }
+    fun setExpandedMenu(menu: PlayerOptionMenu, expanded: Boolean) {
+        expandedMenu = if (expanded) menu else null
+        onMenuExpandedChange(expandedMenu != null)
+    }
+
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Row(
+            horizontalArrangement = arrangement,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (showEpisodeNavigation) {
+                PlayerIconButton(
+                    icon = Icons.Filled.SkipPrevious,
+                    label = strings.previousEpisode,
+                    contentColor = contentColor,
+                    enabled = onPlayPrevious != null,
+                    onClick = { onPlayPrevious?.invoke() },
+                )
+            }
+            PlayerIconButton(
+                icon = if (state == PlayerState.Playing) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+                label = if (state == PlayerState.Playing) strings.pause else strings.play,
+                contentColor = contentColor,
+                enabled = state != PlayerState.Released,
+                onClick = onPlayPause,
+            )
+            if (showEpisodeNavigation) {
+                PlayerIconButton(
+                    icon = Icons.Filled.SkipNext,
+                    label = strings.nextEpisode,
+                    contentColor = contentColor,
+                    enabled = onPlayNext != null,
+                    onClick = { onPlayNext?.invoke() },
+                )
+            }
+        }
+        Spacer(modifier = Modifier.weight(1f))
+        Row(
+            modifier = Modifier.horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(spacingS),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (sources.size > 1) {
+                SourceMenu(
+                    sources = sources,
+                    selected = selected,
+                    strings = strings,
+                    contentColor = contentColor,
+                    expanded = expandedMenu == PlayerOptionMenu.Source,
+                    onSourceSelected = onSourceSelected,
+                    onExpandedChange = { expanded -> setExpandedMenu(PlayerOptionMenu.Source, expanded) },
+                    overlayViewportSize = overlayViewportSize,
+                )
+            }
+            if (tracks.video.isNotEmpty()) {
+                VideoTrackMenu(
+                    tracks = tracks.video,
+                    selected = selected,
+                    strings = strings,
+                    contentColor = contentColor,
+                    expanded = expandedMenu == PlayerOptionMenu.Video,
+                    onVideoSelected = onVideoSelected,
+                    onExpandedChange = { expanded -> setExpandedMenu(PlayerOptionMenu.Video, expanded) },
+                    overlayViewportSize = overlayViewportSize,
+                )
+            }
+            if (tracks.audio.isNotEmpty()) {
+                AudioTrackMenu(
+                    tracks = tracks.audio,
+                    selected = selected,
+                    strings = strings,
+                    contentColor = contentColor,
+                    expanded = expandedMenu == PlayerOptionMenu.Audio,
+                    onAudioSelected = onAudioSelected,
+                    onExpandedChange = { expanded -> setExpandedMenu(PlayerOptionMenu.Audio, expanded) },
+                    overlayViewportSize = overlayViewportSize,
+                )
+            }
+            if (tracks.subtitles.isNotEmpty()) {
+                SubtitleTrackMenu(
+                    tracks = tracks.subtitles,
+                    selected = selected,
+                    strings = strings,
+                    contentColor = contentColor,
+                    expanded = expandedMenu == PlayerOptionMenu.Subtitle,
+                    onSubtitleSelected = onSubtitleSelected,
+                    onExpandedChange = { expanded -> setExpandedMenu(PlayerOptionMenu.Subtitle, expanded) },
+                    overlayViewportSize = overlayViewportSize,
+                )
+            }
+            if (danmakuPanelContent != null) {
+                DanmakuPanelButton(
+                    contentColor = contentColor,
+                    expanded = expandedMenu == PlayerOptionMenu.Danmaku,
+                    onExpandedChange = { expanded -> setExpandedMenu(PlayerOptionMenu.Danmaku, expanded) },
+                    overlayViewportSize = overlayViewportSize,
+                    panelContent = danmakuPanelContent,
+                )
+            }
+            // 选集入口：仅剧集（episodeContext 非空）显示；点开右侧抽屉。与其余菜单/面板共用 expandedMenu
+            // 互斥，一次只开一个。切集回调缺失（onPlayEpisode==null）时无法切集，不显示入口。
+            if (episodeContext != null && onPlayEpisode != null) {
+                EpisodeSelectionButton(
+                    episodeContext = episodeContext,
+                    strings = strings,
+                    contentColor = contentColor,
+                    expanded = expandedMenu == PlayerOptionMenu.EpisodeSelection,
+                    onExpandedChange = { expanded -> setExpandedMenu(PlayerOptionMenu.EpisodeSelection, expanded) },
+                    overlayViewportSize = overlayViewportSize,
+                    onPlayEpisode = onPlayEpisode,
+                )
+            }
+            if (onToggleStats != null) {
+                PlayerIconButton(
+                    icon = Icons.Filled.QueryStats,
+                    label = strings.statsOverlay,
+                    contentColor = contentColor,
+                    onClick = onToggleStats,
+                )
+            }
+            if (onToggleFullscreen != null) {
+                PlayerIconButton(
+                    icon = if (isFullscreen) Icons.Filled.FullscreenExit else Icons.Filled.Fullscreen,
+                    label = if (isFullscreen) strings.exitFullscreen else strings.fullscreen,
+                    contentColor = contentColor,
+                    onClick = onToggleFullscreen,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun SourceMenu(
+    sources: List<PlayerMediaSource>,
+    selected: SelectedTrackState,
+    strings: PlayerOverlayStrings,
+    contentColor: Color,
+    expanded: Boolean,
+    onSourceSelected: (PlayerMediaSource) -> Unit,
+    onExpandedChange: (Boolean) -> Unit,
+    overlayViewportSize: IntSize,
+) {
+    PlayerOptionIconMenu(
+        icon = Icons.Filled.HighQuality,
+        label = strings.source,
+        contentColor = contentColor,
+        expanded = expanded,
+        overlayViewportSize = overlayViewportSize,
+        onExpandedChange = onExpandedChange,
+    ) { closeMenu ->
+        sources.forEach { source ->
+            PlayerMenuItem(
+                text = sourceDisplayLabel(source),
+                selected = selected.sourceId == source.id,
+                onClick = {
+                    closeMenu()
+                    onSourceSelected(source)
+                },
+            )
+        }
+    }
+}
+
+@Composable
+private fun VideoTrackMenu(
+    tracks: List<PlayerVideoTrack>,
+    selected: SelectedTrackState,
+    strings: PlayerOverlayStrings,
+    contentColor: Color,
+    expanded: Boolean,
+    onVideoSelected: (PlayerVideoTrack) -> Unit,
+    onExpandedChange: (Boolean) -> Unit,
+    overlayViewportSize: IntSize,
+) {
+    PlayerOptionIconMenu(
+        icon = Icons.Filled.Movie,
+        label = strings.videoTrack,
+        contentColor = contentColor,
+        expanded = expanded,
+        overlayViewportSize = overlayViewportSize,
+        onExpandedChange = onExpandedChange,
+    ) { closeMenu ->
+        tracks.forEach { track ->
+            PlayerMenuItem(
+                text = videoTrackDisplayLabel(track),
+                selected = selected.videoTrackId == track.id ||
+                    (selected.videoTrackId == null && tracks.size == 1),
+                onClick = {
+                    closeMenu()
+                    onVideoSelected(track)
+                },
+            )
+        }
+    }
+}
+
+@Composable
+private fun AudioTrackMenu(
+    tracks: List<PlayerAudioTrack>,
+    selected: SelectedTrackState,
+    strings: PlayerOverlayStrings,
+    contentColor: Color,
+    expanded: Boolean,
+    onAudioSelected: (PlayerAudioTrack) -> Unit,
+    onExpandedChange: (Boolean) -> Unit,
+    overlayViewportSize: IntSize,
+) {
+    PlayerOptionIconMenu(
+        icon = Icons.AutoMirrored.Filled.VolumeUp,
+        label = strings.audioTrack,
+        contentColor = contentColor,
+        expanded = expanded,
+        overlayViewportSize = overlayViewportSize,
+        onExpandedChange = onExpandedChange,
+    ) { closeMenu ->
+        tracks.forEach { track ->
+            PlayerMenuItem(
+                text = audioTrackDisplayLabel(track),
+                subtitle = trackLanguageCodeSummary(track.language, track.displayName),
+                selected = selected.audioTrackId == track.id,
+                onClick = {
+                    closeMenu()
+                    onAudioSelected(track)
+                },
+            )
+        }
+    }
+}
+
+@Composable
+private fun SubtitleTrackMenu(
+    tracks: List<PlayerSubtitleTrack>,
+    selected: SelectedTrackState,
+    strings: PlayerOverlayStrings,
+    contentColor: Color,
+    expanded: Boolean,
+    onSubtitleSelected: (PlayerSubtitleTrack?) -> Unit,
+    onExpandedChange: (Boolean) -> Unit,
+    overlayViewportSize: IntSize,
+) {
+    PlayerOptionIconMenu(
+        icon = Icons.Filled.Subtitles,
+        label = strings.subtitleTrack,
+        contentColor = contentColor,
+        expanded = expanded,
+        overlayViewportSize = overlayViewportSize,
+        onExpandedChange = onExpandedChange,
+    ) { closeMenu ->
+        PlayerMenuItem(
+            text = strings.subtitlesOff,
+            selected = selected.subtitleTrackId == null,
+            onClick = {
+                closeMenu()
+                onSubtitleSelected(null)
+            },
+        )
+        tracks.forEach { track ->
+            PlayerMenuItem(
+                text = subtitleTrackDisplayLabel(track),
+                subtitle = subtitleLanguageCodeSummary(track.language, track.title ?: track.displayName),
+                selected = selected.subtitleTrackId == track.id,
+                onClick = {
+                    closeMenu()
+                    onSubtitleSelected(track)
+                },
+            )
+        }
+    }
+}
+
+@Composable
+private fun DanmakuPanelButton(
+    contentColor: Color,
+    expanded: Boolean,
+    onExpandedChange: (Boolean) -> Unit,
+    overlayViewportSize: IntSize,
+    panelContent: @Composable () -> Unit,
+) {
+    Box {
+        PlayerIconButton(
+            icon = Icons.AutoMirrored.Filled.Chat,
+            label = localizedAppText(simplifiedChinese = "弹幕", english = "Danmaku"),
+            contentColor = contentColor,
+            onClick = { onExpandedChange(!expanded) },
+        )
+        PlayerOverlayDropdownMenu(
+            expanded = expanded,
+            onDismissRequest = { onExpandedChange(false) },
+            overlayViewportSize = overlayViewportSize,
+            modifier = Modifier.widthIn(min = PlayerMenuMinWidth, max = 360.dp),
+            useIntrinsicWidth = false,
+            // 弹幕面板自带分组半透卡片，宿主容器透明让视频从卡片间隙透出（悬浮分组观感）。
+            transparentContainer = true,
+        ) {
+            panelContent()
+        }
+    }
+}
+
+// 选集入口按钮 + 右侧抽屉。抽屉不走 PlayerOverlayDropdownMenu（那是锚定在按钮上方的下拉），而是
+// 独占一个覆盖整个视口的 Popup：左侧透明遮罩点击关闭 + 右侧定宽容器横向滑入交付。抽屉内部按弹幕设置
+// 面板同款：透明悬浮分组，每个季一张半透 GroupCard，卡片间隙透出视频；标题作 index0、季卡各自、卡内
+// 集行各自横向 spring 错峰弹入/弹出，错峰目标经 LocalPanelExpandTarget 下发。集号采用 S01E02 格式。
+// 高亮当前集、打开时自动滚到当前集；点击某集经 onPlayEpisode(opaque id) 原地切集并关抽屉；点当前集
+// 只关抽屉不重载。
+//
+// 必须用 Box 包住按钮 + 抽屉（与 DanmakuPanelButton / PlayerOptionIconMenu 同款）：控件条 Row 是
+// horizontalScroll 可滚动，会按子项实际宽度累加定位。若不包 Box，抽屉展开渲染 Popup 时 EpisodeSelectionButton
+// 在 RowScope 里会作为独立子项贡献非零宽度，把其右侧按钮（Stats/Fullscreen）整体向右挤位移；Box 让
+// Popup 浮层不进入 Row 的水平排布，按钮宽度恒等于 PlayerIconButton 宽度。
+@Composable
+private fun EpisodeSelectionButton(
+    episodeContext: PlayerEpisodeContext,
+    strings: PlayerOverlayStrings,
+    contentColor: Color,
+    expanded: Boolean,
+    onExpandedChange: (Boolean) -> Unit,
+    overlayViewportSize: IntSize,
+    onPlayEpisode: (String) -> Unit,
+) {
+    Box {
+        PlayerIconButton(
+            icon = Icons.AutoMirrored.Filled.PlaylistPlay,
+            label = strings.episodeList,
+            contentColor = contentColor,
+            onClick = { onExpandedChange(!expanded) },
+        )
+        EpisodeSelectionDrawer(
+            episodeContext = episodeContext,
+            strings = strings,
+            expanded = expanded,
+            onDismissRequest = { onExpandedChange(false) },
+            overlayViewportSize = overlayViewportSize,
+            onPlayEpisode = { episodeId ->
+                onExpandedChange(false)
+                onPlayEpisode(episodeId)
+            },
+        )
+    }
+}
+
+@Composable
+private fun EpisodeSelectionDrawer(
+    episodeContext: PlayerEpisodeContext,
+    strings: PlayerOverlayStrings,
+    expanded: Boolean,
+    onDismissRequest: () -> Unit,
+    overlayViewportSize: IntSize,
+    onPlayEpisode: (String) -> Unit,
+) {
+    // 用 MutableTransitionState 保活 Popup 至退场滑出结束再卸载，与弹幕面板同口径。
+    val transitionState = remember { MutableTransitionState(false) }
+    transitionState.targetState = expanded
+    if (!transitionState.targetState && !transitionState.currentState) return
+
+    // 抽屉铺满整个视口：左侧透明遮罩吞掉抽屉外点击→关闭，右侧定宽容器横向滑入。Popup 覆盖全窗，焦点化以吃返回键。
+    val positionProvider = remember { FillViewportPositionProvider() }
+    Popup(
+        popupPositionProvider = positionProvider,
+        onDismissRequest = onDismissRequest,
+        properties = PopupProperties(focusable = true),
+    ) {
+        val viewportSize = overlayViewportSize.takeIf { it.width > 0 && it.height > 0 }
+        val density = LocalDensity.current
+        // 整体抽屉仍以单块从右滑入「交付」透明悬浮分组；卡片/行再各自横向 spring 错峰弹入/弹出。
+        // cardsExpandTarget 跟随整体展开目标——打开时随整块滑入同步逐卡弹入，收起时先弹收回再整块滑出。
+        val cardsExpandTarget = transitionState.targetState
+        // 面板是否正处于开合过渡动画期：targetState 与 currentState 不一致即为动画中。供内部
+        // EpisodeStaggeredItem 判定「滚动带入视野的项不应再重播错峰」（详见 LocalPanelAnimating 注释）。
+        val panelAnimating by remember(transitionState) {
+            derivedStateOf { transitionState.targetState != transitionState.currentState }
+        }
+        CompositionLocalProvider(
+            LocalPanelExpandTarget provides cardsExpandTarget,
+            LocalPanelAnimating provides panelAnimating,
+        ) {
+            Box(
+                modifier = Modifier
+                    .then(
+                        if (viewportSize != null) {
+                            with(density) {
+                                Modifier.size(viewportSize.width.toDp(), viewportSize.height.toDp())
+                            }
+                        } else {
+                            Modifier.fillMaxSize()
+                        },
+                    ),
+            ) {
+                // 抽屉外遮罩：不压暗视频（透明），仅承接点击关闭。无涟漪。
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            onClick = onDismissRequest,
+                        ),
+                )
+                AnimatedVisibility(
+                    visibleState = transitionState,
+                    modifier = Modifier.align(Alignment.CenterEnd),
+                    enter = slideInHorizontally(
+                        animationSpec = tween(EPISODE_DRAWER_SLIDE_MS),
+                        initialOffsetX = { it },
+                    ),
+                    exit = slideOutHorizontally(
+                        animationSpec = tween(EPISODE_DRAWER_SLIDE_MS),
+                        targetOffsetX = { it },
+                    ),
+                ) {
+                    EpisodeDrawerPanel(
+                        episodeContext = episodeContext,
+                        strings = strings,
+                        onPlayEpisode = onPlayEpisode,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun EpisodeDrawerPanel(
+    episodeContext: PlayerEpisodeContext,
+    strings: PlayerOverlayStrings,
+    onPlayEpisode: (String) -> Unit,
+) {
+    val episodes = episodeContext.episodes
+    val currentIndex = episodeContext.currentIndex
+    // 按季分组成卡片：每个季一个 EpisodeSeason，季内含其各集。打开时定位到当前集所在卡片内的那一条。
+    val seasons = remember(episodes) { buildEpisodeSeasons(episodes) }
+    val currentSeasonIndex = remember(seasons, currentIndex) {
+        seasons.indexOfFirst { season -> season.episodes.any { it.index == currentIndex } }
+    }
+    val listState = rememberLazyListState()
+    // 每次打开（seasons/currentIndex 稳定）定位到当前季卡片，让高亮项进入视野顶部附近。
+    LaunchedEffect(seasons, currentSeasonIndex) {
+        if (currentSeasonIndex >= 0) listState.scrollToItem(currentSeasonIndex)
+    }
+
+    // 透明悬浮分组：不再画整块不透明 Surface。容器仅定宽 + 右贴边，背景完全透明，让半透季卡直接悬浮、
+    // 视频从卡片间隙透出。与弹幕面板 transparentContainer 同口径。
+    Box(
+        modifier = Modifier
+            .fillMaxHeight()
+            .width(EpisodeDrawerWidth),
+    ) {
+        LazyColumn(
+            state = listState,
+            modifier = Modifier.fillMaxWidth().fillMaxHeight(),
+            contentPadding = PaddingValues(horizontal = spacingM, vertical = spacingM),
+            verticalArrangement = Arrangement.spacedBy(spacingM),
+        ) {
+            // 标题项（index 0）：白色 headlineLarge，作第一个错峰项，与弹幕面板总标题同款。
+            item {
+                EpisodeStaggeredItem(index = 0, totalCount = seasons.size + 1) {
+                    Text(
+                        text = episodeContext.seriesTitle ?: strings.episodeList,
+                        style = MaterialTheme.typography.headlineLarge,
+                        color = Color.White,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 4.dp, bottom = 2.dp),
+                    )
+                }
+            }
+            items(seasons.size) { seasonIndex ->
+                val season = seasons[seasonIndex]
+                // 每个季一张错峰卡：index 自 title 之后从 1 起计，反向收起时按 (count-1-index) 收回。
+                EpisodeSeasonCard(
+                    index = seasonIndex + 1,
+                    seasonCount = seasons.size + 1,
+                    title = season.title,
+                    episodes = season.episodes,
+                    currentIndex = currentIndex,
+                    strings = strings,
+                    onPlayEpisode = onPlayEpisode,
+                )
+            }
+        }
+    }
+}
+
+// 单个季卡片：与弹幕面板 GroupCard 同款——Surface(shapes.large, surface alpha 0.72)，
+// 外包一个 EpisodeStaggeredItem，按季序错峰弹入。卡内集行再各自按「可视位置」错峰弹入。
+@Composable
+private fun EpisodeSeasonCard(
+    index: Int,
+    seasonCount: Int,
+    title: String,
+    episodes: List<IndexedEpisode>,
+    currentIndex: Int,
+    strings: PlayerOverlayStrings,
+    onPlayEpisode: (String) -> Unit,
+) {
+    EpisodeStaggeredItem(
+        index = index,
+        totalCount = seasonCount,
+    ) {
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = MaterialTheme.shapes.large,
+            color = MaterialTheme.colorScheme.surface.copy(alpha = EPISODE_CARD_ALPHA),
+            contentColor = MaterialTheme.colorScheme.onSurface,
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = spacingL, vertical = spacingM),
+                verticalArrangement = Arrangement.spacedBy(spacingS),
+            ) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+                episodes.forEachIndexed { rowInSeason, indexed ->
+                    // 行级错峰基于「本卡内行号从 0 重计」而非绝对集号：延迟恒 ≤ 本季集数×55ms，
+                    // 自动滚到第 200 集也不会出现 index×55ms 的超长延迟。封顶 EPISODE_ROW_STAGGER_CAP
+                    // 让长季（>8 集）也能在一屏内顺序入完，不无限拉长。
+                    val rowStaggerIndex = rowInSeason.coerceAtMost(EPISODE_ROW_STAGGER_CAP - 1)
+                    EpisodeStaggeredItem(
+                        index = rowStaggerIndex,
+                        totalCount = episodes.size.coerceAtMost(EPISODE_ROW_STAGGER_CAP),
+                    ) {
+                        EpisodeListItem(
+                            episode = indexed.episode,
+                            strings = strings,
+                            isCurrent = indexed.index == currentIndex,
+                            onClick = { onPlayEpisode(indexed.episode.id) },
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun EpisodeListItem(
+    episode: PlayerEpisode,
+    strings: PlayerOverlayStrings,
+    isCurrent: Boolean,
+    onClick: () -> Unit,
+) {
+    val rowBackground = if (isCurrent) {
+        MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
+    } else {
+        Color.Transparent
+    }
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .background(rowBackground)
+            .padding(horizontal = spacingS, vertical = spacingS),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(spacingM),
+    ) {
+        Box(
+            modifier = Modifier
+                .width(EpisodeThumbnailWidth)
+                .aspectRatio(16f / 9f)
+                .clip(RoundedCornerShape(cornerRadiusS)),
+        ) {
+            val thumbnailUrl = episode.thumbnailUrl
+            if (thumbnailUrl != null) {
+                AsyncMediaImage(
+                    url = thumbnailUrl,
+                    contentDescription = episode.title,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            } else {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(MaterialTheme.colorScheme.surfaceVariant),
+                )
+            }
+            // 观看进度条贴缩略图底边；null（无进度或缺 duration）时不画。已看整片由角标单独表达。
+            val progress = episode.progress
+            if (progress != null) {
+                LinearProgressIndicator(
+                    progress = { progress },
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .height(3.dp),
+                )
+            }
+        }
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(spacingXS),
+        ) {
+            Text(
+                text = episodeRowTitle(episode),
+                style = MaterialTheme.typography.bodyMedium,
+                color = if (isCurrent) {
+                    MaterialTheme.colorScheme.primary
+                } else {
+                    MaterialTheme.colorScheme.onSurface
+                },
+            )
+            if (episode.watched) {
+                Text(
+                    text = strings.watchedBadge,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+        if (isCurrent) {
+            Icon(
+                imageVector = Icons.Filled.PlayArrow,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(20.dp),
+            )
+        }
+    }
+}
+
+// 选集行标题：S01E02 · 标题。季/集号各补零两位；缺季号退化为 E02 · 标题；缺集号退化为纯标题。
+// 季信息虽已在卡片标题承载，但需求明确要求集号内仍带 SxEx。补零两位置参考常见番剧 SxxExx 列对齐习惯。
+private fun episodeRowTitle(episode: PlayerEpisode): String {
+    val number = episode.episodeNumber
+    if (number == null) return episode.title
+    val episodePart = number.twoDigit()
+    val seasonNumber = episode.seasonNumber
+    return if (seasonNumber != null) {
+        "S${seasonNumber.twoDigit()}E$episodePart · ${episode.title}"
+    } else {
+        "E$episodePart · ${episode.title}"
+    }
+}
+
+private fun Int.twoDigit(): String = if (this in 0..9) "0$this" else this.toString()
+
+// 按季分组：遍历 episodes，季号变化处（含首项）开一个新季段。始终显示季标题（单季也显示），与设计一致。
+// 季标题文案优先用 seasonName，缺失时用季号退化格式；季号也缺失时用通用「选集」占位（复用 strings.seasonFallback）。
+private data class EpisodeSeason(val title: String, val episodes: List<IndexedEpisode>)
+private data class IndexedEpisode(val episode: PlayerEpisode, val index: Int)
+
+private fun buildEpisodeSeasons(episodes: List<PlayerEpisode>): List<EpisodeSeason> {
+    if (episodes.isEmpty()) return emptyList()
+    val seasons = mutableListOf<EpisodeSeason>()
+    var current = mutableListOf<IndexedEpisode>()
+    var lastSeason: Int? = null
+    var title = seasonHeaderTitle(episodes.first())
+    episodes.forEachIndexed { index, episode ->
+        if (index == 0 || episode.seasonNumber != lastSeason) {
+            if (current.isNotEmpty()) {
+                seasons += EpisodeSeason(title, current)
+            }
+            current = mutableListOf()
+            title = seasonHeaderTitle(episode)
+            lastSeason = episode.seasonNumber
+        }
+        current += IndexedEpisode(episode, index)
+    }
+    if (current.isNotEmpty()) seasons += EpisodeSeason(title, current)
+    return seasons
+}
+
+private fun seasonHeaderTitle(episode: PlayerEpisode): String {
+    episode.seasonName?.let { return it }
+    val number = episode.seasonNumber
+    return if (number != null) {
+        localizedAppText(simplifiedChinese = "第 $number 季", english = "Season $number")
+    } else {
+        localizedAppText(simplifiedChinese = "选集", english = "Episodes")
+    }
+}
+
+// 错峰弹入/弹出动画包装：与弹幕面板 StaggeredPanelItem 同款——按 index 错峰、进出顺序相反、横向 spring 弹入、
+// tween 弹出，仅作用于绘制层（graphicsLayer translationX + alpha），不改布局尺寸。totalCount 用于反向收起时
+// 计算 (totalCount-1-index) 的错峰顺序；动态季数场景由调用方传入实际总数。
+//
+// 关键：错峰动画只在面板出现/消失时播放，滚动时不重播。LazyColumn 回收复用会让重新带入视野的项重新组合，
+// 若 itemTarget 总是从 false 起步，滚动就会不断重播弹入动画。故读取 LocalPanelAnimating：初次组合时若面板
+// 已稳定（panelAnimating=false，即滚动带入的项），itemTarget 直接初始化为当前 expandTarget（可见）并跳过延迟；
+// 仅当面板正处于开合过渡（panelAnimating=true）时才从隐藏起步、按 index 错峰弹入/弹出。
+@Composable
+private fun EpisodeStaggeredItem(
+    index: Int,
+    totalCount: Int,
+    content: @Composable () -> Unit,
+) {
+    val expandTarget = LocalPanelExpandTarget.current
+    val panelAnimating = LocalPanelAnimating.current
+    // 初次组合：面板动画中→从「未展开」起步参与错峰；面板已稳定→直接落到当前目标（滚动带入视野即立即可见）。
+    var itemTarget by remember { mutableStateOf(if (panelAnimating) !expandTarget else expandTarget) }
+
+    LaunchedEffect(expandTarget) {
+        if (panelAnimating) {
+            // 面板开合过渡：按 index 错峰。展开自上而下（index 小先入），收起自下而上（(count-1-index) 先出）。
+            val staggerDelay = if (expandTarget) {
+                index.toLong() * EPISODE_ANIM_STAGGER_MS
+            } else {
+                (totalCount - 1 - index).coerceAtLeast(0).toLong() * EPISODE_ANIM_STAGGER_MS
+            }
+            delay(staggerDelay)
+            itemTarget = expandTarget
+        } else {
+            // 面板已稳定（滚动带入视野的项）：无延迟直接跟随，不触发过渡动画。
+            itemTarget = expandTarget
+        }
+    }
+
+    val transition = updateTransition(itemTarget, label = "episodeStaggerItem")
+    val offsetFraction by transition.animateFloat(
+        label = "offsetFraction",
+        transitionSpec = {
+            if (targetState) {
+                spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessLow)
+            } else {
+                tween(EPISODE_ANIM_MS)
+            }
+        },
+    ) { visible -> if (visible) 0f else 1f }
+    val itemAlpha by transition.animateFloat(
+        label = "itemAlpha",
+        transitionSpec = { tween(EPISODE_ANIM_MS) },
+    ) { visible -> if (visible) 1f else 0f }
+
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .graphicsLayer {
+                translationX = size.width * offsetFraction
+                alpha = itemAlpha
+            },
+    ) {
+        content()
+    }
+}
+
+// 抽屉铺满整个 overlay 视口，从 (0,0) 起绘。抽屉本体靠内部 Box 的 CenterEnd 对齐贴右。
+private class FillViewportPositionProvider : PopupPositionProvider {
+    override fun calculatePosition(
+        anchorBounds: IntRect,
+        windowSize: IntSize,
+        layoutDirection: LayoutDirection,
+        popupContentSize: IntSize,
+    ): IntOffset = IntOffset(0, 0)
+}
+
+@Composable
+private fun PlayerOptionIconMenu(
+    icon: ImageVector,
+    label: String,
+    contentColor: Color,
+    expanded: Boolean,
+    overlayViewportSize: IntSize,
+    onExpandedChange: (Boolean) -> Unit,
+    menuContent: @Composable ColumnScope.(closeMenu: () -> Unit) -> Unit,
+) {
+    fun setExpanded(value: Boolean) {
+        onExpandedChange(value)
+    }
+    Box {
+        PlayerIconButton(
+            icon = icon,
+            label = label,
+            contentColor = contentColor,
+            onClick = { setExpanded(!expanded) },
+        )
+        PlayerOverlayDropdownMenu(
+            expanded = expanded,
+            onDismissRequest = { setExpanded(false) },
+            overlayViewportSize = overlayViewportSize,
+            modifier = Modifier.widthIn(min = PlayerMenuMinWidth),
+        ) {
+            menuContent { setExpanded(false) }
+        }
+    }
+}
+
+@Composable
+private fun PlayerOverlayDropdownMenu(
+    expanded: Boolean,
+    onDismissRequest: () -> Unit,
+    overlayViewportSize: IntSize,
+    modifier: Modifier = Modifier,
+    // 短菜单用 IntrinsicSize.Max 让列宽贴合最宽项；弹幕面板含 TabRow 等 SubcomposeLayout
+    // （不支持 intrinsic 测量），必须传 false 改用固定宽度，否则 IntrinsicSize.Max 查询子内容
+    // intrinsic 时崩溃。
+    useIntrinsicWidth: Boolean = true,
+    // 内容自带分组半透卡片时置 true：宿主容器不再画不透明背景/阴影/内边距，让内容分组直接悬浮，
+    // 视频从卡片间隙透出。默认 false 保持普通下拉菜单的单块不透明容器。
+    transparentContainer: Boolean = false,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    // 透明容器（弹幕面板）需要退场动画：用 MutableTransitionState 让 Popup 存活到退场结束，
+    // expanded 变 false 后先播退场再卸载；普通菜单仍走硬切换 `!expanded return`，不引入动画开销。
+    // 面板整体动画只负责"保活 Popup + 极轻淡入淡出"，真正的横向弹性错峰交给内部各分组卡片
+    // （见 DanmakuControlPanel.GroupCard）：卡片经 LocalPanelExpandTarget 读到展开目标，各自做
+    // 横向 spring 滑入/滑出，进出用相反的错峰顺序。整体 exit 时长（PANEL_HOLD_MS）取够大以覆盖
+    // 最后一张卡的退场，避免 Popup 在卡片动画播完前被卸载。
+    if (transparentContainer) {
+        val transitionState = remember { MutableTransitionState(false) }
+        transitionState.targetState = expanded
+        // 目标与当前都为 false 时（退场动画已结束）才真正卸载 Popup。
+        if (!transitionState.targetState && !transitionState.currentState) return
+
+        PlayerOverlayMenuPopup(
+            onDismissRequest = onDismissRequest,
+            overlayViewportSize = overlayViewportSize,
+        ) {
+            val widthModifier = if (useIntrinsicWidth) Modifier.width(IntrinsicSize.Max) else Modifier.fillMaxWidth()
+            AnimatedVisibility(
+                visibleState = transitionState,
+                enter = fadeIn(tween(1)),
+                exit = fadeOut(tween(PANEL_HOLD_MS)),
+            ) {
+                CompositionLocalProvider(
+                    LocalPanelExpandTarget provides transitionState.targetState,
+                    LocalOverlayViewportSize provides overlayViewportSize,
+                ) {
+                    Box(modifier = modifier) {
+                        DropdownScrollColumn(
+                            widthModifier = widthModifier,
+                            viewportHeightLimit = viewportHeightLimit(overlayViewportSize),
+                            applyVerticalPadding = false,
+                            content = content,
+                        )
+                    }
+                }
+            }
+        }
+        return
+    }
+
+    if (!expanded) return
+
+    PlayerOverlayMenuPopup(
+        onDismissRequest = onDismissRequest,
+        overlayViewportSize = overlayViewportSize,
+    ) {
+        val widthModifier = if (useIntrinsicWidth) Modifier.width(IntrinsicSize.Max) else Modifier.fillMaxWidth()
+        Surface(
+            modifier = modifier,
+            shape = MenuDefaults.shape,
+            color = MenuDefaults.containerColor,
+            tonalElevation = MenuDefaults.TonalElevation,
+            shadowElevation = MenuDefaults.ShadowElevation,
+        ) {
+            DropdownScrollColumn(
+                widthModifier = widthModifier,
+                viewportHeightLimit = viewportHeightLimit(overlayViewportSize),
+                applyVerticalPadding = true,
+                content = content,
+            )
+        }
+    }
+}
+
+@Composable
+private fun viewportHeightLimit(overlayViewportSize: IntSize): androidx.compose.ui.unit.Dp? {
+    val density = LocalDensity.current
+    // The Windows overlay HWND can be larger than the real viewport; once measured, cap only the
+    // popup container to the viewport so menu items scroll inside the visible player area instead
+    // of being placed into the clipped preallocated canvas.
+    return overlayViewportSize.height
+        .takeIf { it > 0 }
+        ?.let { heightPx -> with(density) { heightPx.toDp() } }
+}
+
+@Composable
+private fun PlayerOverlayMenuPopup(
+    onDismissRequest: () -> Unit,
+    overlayViewportSize: IntSize,
+    content: @Composable () -> Unit,
+) {
+    val positionProvider = remember(overlayViewportSize) {
+        PlayerOverlayMenuPositionProvider(overlayViewportSize)
+    }
+    Popup(
+        popupPositionProvider = positionProvider,
+        onDismissRequest = onDismissRequest,
+        properties = PopupProperties(focusable = true),
+        content = content,
+    )
+}
+
+@Composable
+private fun DropdownScrollColumn(
+    widthModifier: Modifier,
+    viewportHeightLimit: androidx.compose.ui.unit.Dp?,
+    applyVerticalPadding: Boolean,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    Column(
+        modifier = widthModifier
+            .then(
+                if (viewportHeightLimit != null) Modifier.heightIn(max = viewportHeightLimit) else Modifier,
+            )
+            .verticalScroll(rememberScrollState())
+            .then(
+                if (applyVerticalPadding) Modifier.padding(vertical = PlayerMenuVerticalPadding) else Modifier,
+            ),
+        content = content,
+    )
+}
+
+private class PlayerOverlayMenuPositionProvider(
+    private val overlayViewportSize: IntSize,
+) : PopupPositionProvider {
+    override fun calculatePosition(
+        anchorBounds: IntRect,
+        windowSize: IntSize,
+        layoutDirection: LayoutDirection,
+        popupContentSize: IntSize,
+    ): IntOffset {
+        val visibleWindowSize = overlayViewportSize.takeIf { it.width > 0 && it.height > 0 } ?: windowSize
+        val x = playerOverlayMenuHorizontalPosition(
+            anchorBounds = anchorBounds,
+            visibleWindowWidth = visibleWindowSize.width,
+            menuWidth = popupContentSize.width,
+            layoutDirection = layoutDirection,
+        )
+        val y = playerOverlayMenuVerticalPosition(
+            anchorBounds = anchorBounds,
+            visibleWindowHeight = visibleWindowSize.height,
+            menuHeight = popupContentSize.height,
+        )
+        return IntOffset(x, y)
+    }
+}
+
+internal fun playerOverlayMenuHorizontalPosition(
+    anchorBounds: IntRect,
+    visibleWindowWidth: Int,
+    menuWidth: Int,
+    layoutDirection: LayoutDirection,
+): Int {
+    if (visibleWindowWidth <= 0) return anchorBounds.left
+    val preferred = if (layoutDirection == LayoutDirection.Ltr) {
+        anchorBounds.left
+    } else {
+        anchorBounds.right - menuWidth
+    }
+    return preferred.coerceIn(0, (visibleWindowWidth - menuWidth).coerceAtLeast(0))
+}
+
+internal fun playerOverlayMenuVerticalPosition(
+    anchorBounds: IntRect,
+    visibleWindowHeight: Int,
+    menuHeight: Int,
+): Int {
+    if (visibleWindowHeight <= 0) return anchorBounds.top - menuHeight
+    val above = anchorBounds.top - menuHeight
+    val below = anchorBounds.bottom
+    val maxTop = (visibleWindowHeight - menuHeight).coerceAtLeast(0)
+    return if (above >= 0) {
+        above
+    } else {
+        below.coerceIn(0, maxTop)
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun PlayerIconButton(
+    icon: ImageVector,
+    label: String,
+    contentColor: Color,
+    onClick: () -> Unit,
+    enabled: Boolean = true,
+) {
+    TooltipBox(
+        positionProvider = TooltipDefaults.rememberTooltipPositionProvider(TooltipAnchorPosition.Above),
+        tooltip = {
+            PlainTooltip {
+                Text(label)
+            }
+        },
+        state = rememberTooltipState(),
+    ) {
+        YanamixIconButton(
+            onClick = onClick,
+            contentDescription = label,
+            enabled = enabled,
+            modifier = Modifier.size(PlayerIconButtonSize),
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = if (enabled) contentColor else contentColor.copy(alpha = 0.38f),
+            )
+        }
+    }
+}
+
+@Composable
+private fun PlayerMenuItem(
+    text: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    subtitle: String? = null,
+) {
+    YanamixDropdownMenuItem(
+        text = text,
+        subtitle = subtitle,
+        onClick = onClick,
+        textColor = if (selected) {
+            MaterialTheme.colorScheme.primary
+        } else {
+            MaterialTheme.colorScheme.onSurface
+        },
+    )
+}
+
+private fun sourceDisplayLabel(source: PlayerMediaSource): String =
+    source.container?.uppercase() ?: source.mimeType ?: source.id
+
+private fun videoTrackDisplayLabel(track: PlayerVideoTrack): String =
+    track.displayName ?: track.title ?: track.resolutionLabel() ?: track.language ?: track.id
+
+private fun audioTrackDisplayLabel(track: PlayerAudioTrack): String =
+    track.displayName ?: track.id
+
+private fun subtitleTrackDisplayLabel(track: PlayerSubtitleTrack): String =
+    track.displayName ?: track.title ?: track.language ?: track.id
+
+private fun PlayerVideoTrack.resolutionLabel(): String? = when {
+    width != null && height != null -> "${width}x${height}"
+    height != null -> "${height}p"
+    else -> null
+}
+
+internal data class PlayerOverlayStrings(
+    val play: String,
+    val pause: String,
+    val stop: String,
+    val exit: String,
+    val logo: String,
+    val videoTrack: String,
+    val audioTrack: String,
+    val subtitleTrack: String,
+    val source: String,
+    val subtitlesOff: String,
+    val statsOverlay: String,
+    val fullscreen: String,
+    val exitFullscreen: String,
+    val buffering: String,
+    val previousEpisode: String,
+    val nextEpisode: String,
+    val episodeList: String,
+    val watchedBadge: String,
+    // 移动端手势 HUD：亮度/音量条的图标语义标签（无障碍 contentDescription）。
+    val brightness: String,
+    val volume: String,
+    // 季分隔标题在无季名时的退化格式化：传入季号得到「第 N 季」/「Season N」。
+    val seasonFallback: (Int) -> String,
+)
+
+private fun playerOverlayStrings(): PlayerOverlayStrings = PlayerOverlayStrings(
+    play = localizedAppText(simplifiedChinese = "播放", english = "Play"),
+    pause = localizedAppText(simplifiedChinese = "暂停", english = "Pause"),
+    stop = localizedAppText(simplifiedChinese = "停止", english = "Stop"),
+    exit = localizedAppText(simplifiedChinese = "退出播放", english = "Exit player"),
+    logo = localizedAppText(simplifiedChinese = "节目标志", english = "Title logo"),
+    videoTrack = localizedAppText(simplifiedChinese = "视频轨", english = "Video track"),
+    audioTrack = localizedAppText(simplifiedChinese = "音轨", english = "Audio track"),
+    subtitleTrack = localizedAppText(simplifiedChinese = "字幕", english = "Subtitles"),
+    source = localizedAppText(simplifiedChinese = "清晰度", english = "Quality"),
+    subtitlesOff = localizedAppText(simplifiedChinese = "关闭字幕", english = "Subtitles off"),
+    statsOverlay = localizedAppText(simplifiedChinese = "播放统计数据", english = "Playback stats"),
+    fullscreen = localizedAppText(simplifiedChinese = "全屏", english = "Fullscreen"),
+    exitFullscreen = localizedAppText(simplifiedChinese = "退出全屏", english = "Exit fullscreen"),
+    buffering = localizedAppText(simplifiedChinese = "正在缓冲", english = "Buffering"),
+    previousEpisode = localizedAppText(simplifiedChinese = "上一集", english = "Previous episode"),
+    nextEpisode = localizedAppText(simplifiedChinese = "下一集", english = "Next episode"),
+    episodeList = localizedAppText(simplifiedChinese = "选集", english = "Episodes"),
+    watchedBadge = localizedAppText(simplifiedChinese = "已看", english = "Watched"),
+    brightness = localizedAppText(simplifiedChinese = "亮度", english = "Brightness"),
+    volume = localizedAppText(simplifiedChinese = "音量", english = "Volume"),
+    seasonFallback = { number ->
+        localizedAppText(simplifiedChinese = "第 $number 季", english = "Season $number")
+    },
+)
+
+private fun Duration.formatClock(): String {
+    val totalSeconds = inWholeSeconds
+    val hours = totalSeconds / 3600
+    val minutes = (totalSeconds % 3600) / 60
+    val seconds = totalSeconds % 60
+    return if (hours > 0) {
+        "$hours:${minutes.twoDigits()}:${seconds.twoDigits()}"
+    } else {
+        "${minutes.twoDigits()}:${seconds.twoDigits()}"
+    }
+}
+
+private fun Long.twoDigits(): String = if (this < 10) "0$this" else toString()

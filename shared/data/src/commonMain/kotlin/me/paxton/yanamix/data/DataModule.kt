@@ -1,19 +1,37 @@
 package me.paxton.yanamix.data
 
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import me.paxton.yanamix.data.cache.YanamixCache
+import me.paxton.yanamix.data.cache.createCacheDriver
 import me.paxton.yanamix.data.fake.FakeMediaRepository
 import me.paxton.yanamix.data.fake.FakePlaybackHistoryRepository
+import me.paxton.yanamix.data.fake.FakeIconPackRepository
+import me.paxton.yanamix.data.fake.FakeLibraryCategoryPreferenceRepository
 import me.paxton.yanamix.data.fake.FakeServerRepository
+import me.paxton.yanamix.data.fake.FakeTrackSelectionRepository
+import me.paxton.yanamix.data.icon.RealIconPackRepository
+import me.paxton.yanamix.data.image.ServerTokenResolver
+import me.paxton.yanamix.data.media.CachingMediaRepository
 import me.paxton.yanamix.data.media.FakeMediaUserDataUseCase
 import me.paxton.yanamix.data.media.MediaUserDataUseCase
-import me.paxton.yanamix.data.media.RealMediaRepository
 import me.paxton.yanamix.data.media.RealMediaUserDataUseCase
 import me.paxton.yanamix.data.playback.FakePlaybackUseCase
 import me.paxton.yanamix.data.playback.PlaybackUseCase
 import me.paxton.yanamix.data.playback.RealPlaybackUseCase
+import me.paxton.yanamix.data.playback.RealResolvePlaybackTargetUseCase
+import me.paxton.yanamix.data.playback.RealTrackSelectionRepository
+import me.paxton.yanamix.data.playback.ResolvePlaybackTargetUseCase
 import me.paxton.yanamix.data.server.RealServerRepository
+import me.paxton.yanamix.data.settings.RealLibraryCategoryPreferenceRepository
+import me.paxton.yanamix.data.settings.SettingsRepository
 import me.paxton.yanamix.domain.repository.MediaRepository
+import me.paxton.yanamix.domain.repository.IconPackRepository
+import me.paxton.yanamix.domain.repository.LibraryCategoryPreferenceRepository
 import me.paxton.yanamix.domain.repository.PlaybackHistoryRepository
 import me.paxton.yanamix.domain.repository.ServerRepository
+import me.paxton.yanamix.domain.repository.TrackSelectionRepository
 import me.paxton.yanamix.playback.resolver.DefaultPlaybackResolver
 import me.paxton.yanamix.playback.resolver.PlaybackResolver
 import me.paxton.yanamix.playback.session.DefaultPlaybackSessionManager
@@ -27,8 +45,22 @@ import org.koin.dsl.module
 
 val dataFakeModule = module {
     single { FakeServerRepository() } bind ServerRepository::class
+    single { FakeIconPackRepository() } bind IconPackRepository::class
     single { FakeMediaRepository() } bind MediaRepository::class
     single { FakeMediaUserDataUseCase() } bind MediaUserDataUseCase::class
+    single { FakeTrackSelectionRepository() } bind TrackSelectionRepository::class
+    single {
+        FakeLibraryCategoryPreferenceRepository()
+    } bind LibraryCategoryPreferenceRepository::class
+    single {
+        SettingsRepository(
+            store = get<SettingsStore>(),
+            scope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
+        )
+    }
+    single {
+        RealResolvePlaybackTargetUseCase(mediaRepository = get())
+    } bind ResolvePlaybackTargetUseCase::class
     single {
         val historyRepo: FakePlaybackHistoryRepository = get()
         FakePlaybackUseCase(onHistoryUpsert = { historyRepo.upsert(it) })
@@ -40,6 +72,31 @@ val dataRealServerModule = module {
     single { DefaultPlaybackResolver() } bind PlaybackResolver::class
     single { DefaultPlaybackSessionManager() } bind PlaybackSessionManager::class
     single {
+        SettingsRepository(
+            store = get<SettingsStore>(),
+            scope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
+        )
+    }
+    single {
+        val platformServices = get<me.paxton.yanamix.platform.api.PlatformServices>()
+        val cacheDir = platformServices.fileSystem.directories.cache.value
+        val driver = createCacheDriver(cacheDir)
+        YanamixCache(driver)
+    }
+    single {
+        ServerTokenResolver(
+            settingsStore = get<SettingsStore>(),
+            tokenStore = get<TokenStore>(),
+        )
+    }
+    single {
+        RealIconPackRepository(
+            settingsStore = get<SettingsStore>(),
+            fileSystem = get<me.paxton.yanamix.platform.api.PlatformServices>().fileSystem,
+            serverRepository = get(),
+        )
+    } bind IconPackRepository::class
+    single {
         RealServerRepository(
             datasource = get(),
             settingsStore = get<SettingsStore>(),
@@ -47,10 +104,12 @@ val dataRealServerModule = module {
         )
     } bind ServerRepository::class
     single {
-        RealMediaRepository(
+        CachingMediaRepository(
             datasource = get(),
+            cache = get<YanamixCache>(),
             settingsStore = get<SettingsStore>(),
             tokenStore = get<TokenStore>(),
+            refreshScope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
         )
     } bind MediaRepository::class
     single {
@@ -61,6 +120,15 @@ val dataRealServerModule = module {
         )
     } bind MediaUserDataUseCase::class
     single {
+        RealTrackSelectionRepository(settingsStore = get<SettingsStore>())
+    } bind TrackSelectionRepository::class
+    single {
+        RealLibraryCategoryPreferenceRepository(settingsStore = get<SettingsStore>())
+    } bind LibraryCategoryPreferenceRepository::class
+    single {
+        RealResolvePlaybackTargetUseCase(mediaRepository = get())
+    } bind ResolvePlaybackTargetUseCase::class
+    single {
         RealPlaybackUseCase(
             datasource = get(),
             settingsStore = get<SettingsStore>(),
@@ -69,6 +137,7 @@ val dataRealServerModule = module {
             resolver = get<PlaybackResolver>(),
             sessionManager = get<PlaybackSessionManager>(),
             playerFactory = get<MediaPlayerFactory>(),
+            trackSelectionRepository = get<TrackSelectionRepository>(),
         )
     } bind PlaybackUseCase::class
     single { FakePlaybackHistoryRepository() } bind PlaybackHistoryRepository::class

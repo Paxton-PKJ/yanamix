@@ -11,6 +11,9 @@ val spacingL = 16.dp
 val spacingXL = 24.dp
 val spacingXXL = 32.dp
 
+// 高亮卡片底色层与图片的间隙：spacingS + 1/4，用户明确要求的视觉间距。
+val cardHighlightPadding = 10.dp
+
 // -- Corner radius --
 val cornerRadiusS = 4.dp
 val cornerRadiusM = 8.dp

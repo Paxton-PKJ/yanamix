@@ -1,13 +1,22 @@
 package me.paxton.yanamix.datasource.api
 
+import me.paxton.yanamix.domain.id.LibraryId
 import me.paxton.yanamix.domain.id.MediaRef
+import me.paxton.yanamix.domain.id.PersonRef
 import me.paxton.yanamix.domain.id.ServerId
+import me.paxton.yanamix.domain.media.Genre
+import me.paxton.yanamix.domain.media.GenreQuery
 import me.paxton.yanamix.domain.media.LibraryQuery
 import me.paxton.yanamix.domain.media.LibrarySummary
 import me.paxton.yanamix.domain.media.MediaDetail
 import me.paxton.yanamix.domain.media.MediaItem
 import me.paxton.yanamix.domain.media.MediaQuery
+import me.paxton.yanamix.domain.media.PersonDetail
 import me.paxton.yanamix.domain.media.SearchQuery
+import me.paxton.yanamix.domain.media.SearchFilterOptions
+import me.paxton.yanamix.domain.media.SearchFilterOptionsQuery
+import me.paxton.yanamix.domain.media.SearchResult
+import me.paxton.yanamix.domain.media.SearchSuggestionQuery
 
 interface MediaDatasource {
     val identity: DatasourceIdentity
@@ -15,6 +24,15 @@ interface MediaDatasource {
     val capabilities: DatasourceCapabilities
 
     suspend fun testConnection(request: DatasourceConnectionRequest): DatasourceResult<Unit>
+
+    /**
+     * 解析服务器自报名称。当用户未填写服务器名称时由 data 层调用：
+     * 实现应先尝试无鉴权的公共系统信息端点，再在 [DatasourceServerNameRequest.accessToken] 存在时尝试鉴权端点。
+     * 当数据源无法提供名称（字段缺失）时返回 `Success(null)`，由上层决定后备名称。
+     * 默认实现返回 `Success(null)`，便于不支持该能力的数据源与测试桩沿用。
+     */
+    suspend fun resolveServerName(request: DatasourceServerNameRequest): DatasourceResult<String?> =
+        DatasourceResult.Success(null)
 
     suspend fun authenticate(request: DatasourceAuthRequest): DatasourceResult<DatasourceAuthSession>
 
@@ -26,11 +44,76 @@ interface MediaDatasource {
 
     suspend fun latest(session: DatasourceAuthSession, query: MediaQuery): DatasourceResult<PagedResult<MediaItem>>
 
+    suspend fun watchHistory(
+        session: DatasourceAuthSession,
+        query: MediaQuery,
+    ): DatasourceResult<PagedResult<MediaItem>> =
+        DatasourceResult.Failure(DatasourceError.Unsupported("Media watch history is not supported by this datasource."))
+
     suspend fun browse(session: DatasourceAuthSession, query: MediaQuery): DatasourceResult<PagedResult<MediaItem>>
+
+    suspend fun genres(session: DatasourceAuthSession, query: GenreQuery): DatasourceResult<List<Genre>>
 
     suspend fun search(session: DatasourceAuthSession, query: SearchQuery): DatasourceResult<PagedResult<MediaItem>>
 
+    suspend fun searchResults(
+        session: DatasourceAuthSession,
+        query: SearchQuery,
+    ): DatasourceResult<PagedResult<SearchResult>> =
+        when (val result = search(session, query)) {
+            is DatasourceResult.Success -> DatasourceResult.Success(
+                PagedResult(result.value.items.map { SearchResult.Media(it) }, result.value.nextPage),
+            )
+            is DatasourceResult.Failure -> result
+        }
+
+    /**
+     * 列出当前用户在该服务器上标记为收藏的条目（ADR-0037）。
+     * 返回 [SearchResult] 以统一媒体与人物：`query.favoritePeople == true` 时走人物收藏路径
+     * （Emby `IncludeItemTypes=Person`，映射为 [SearchResult.Person]），否则按 `query.mediaTypes`
+     * 过滤媒体收藏（映射为 [SearchResult.Media]）。
+     * 默认实现返回 Unsupported，便于不支持该能力的数据源与测试桩沿用。
+     */
+    suspend fun favorites(
+        session: DatasourceAuthSession,
+        query: MediaQuery,
+    ): DatasourceResult<PagedResult<SearchResult>> =
+        DatasourceResult.Failure(DatasourceError.Unsupported("Favorites listing is not supported by this datasource."))
+
+    suspend fun searchSuggestions(
+        session: DatasourceAuthSession,
+        query: SearchSuggestionQuery,
+    ): DatasourceResult<List<String>> =
+        DatasourceResult.Failure(DatasourceError.Unsupported("Search suggestions are not supported by this datasource."))
+
+    suspend fun searchFilterOptions(
+        session: DatasourceAuthSession,
+        query: SearchFilterOptionsQuery,
+    ): DatasourceResult<SearchFilterOptions> =
+        DatasourceResult.Failure(DatasourceError.Unsupported("Search filter options are not supported by this datasource."))
+
+    /**
+     * 解析某个条目的顶层媒体库 id（ADR-0035）。
+     * 用途：剧集（Episode）自身的 parentId 是「季」而非顶层库，「继续观看」按可见性过滤时需借助祖先链
+     * 找到其所属顶层库。实现应查询数据源的祖先链端点（Emby 为 `/Items/{Id}/Ancestors`），
+     * 返回其中带库标识的祖先节点 id；无法解析时返回 `Success(null)`，由上层保留该条目（不误伤）。
+     * 默认实现返回 `Success(null)`，便于不支持该能力的数据源与测试桩沿用。
+     */
+    suspend fun resolveLibraryId(
+        session: DatasourceAuthSession,
+        ref: MediaRef,
+    ): DatasourceResult<LibraryId?> =
+        DatasourceResult.Success(null)
+
     suspend fun details(session: DatasourceAuthSession, ref: MediaRef): DatasourceResult<MediaDetail>
+
+    suspend fun personDetails(session: DatasourceAuthSession, ref: PersonRef): DatasourceResult<PersonDetail>
+
+    suspend fun setFavorite(
+        session: DatasourceAuthSession,
+        ref: MediaRef,
+        favorite: Boolean,
+    ): DatasourceResult<Unit>
 
     suspend fun playback(
         session: DatasourceAuthSession,

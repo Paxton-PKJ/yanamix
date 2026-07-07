@@ -1,25 +1,67 @@
 package me.paxton.yanamix.feature.search
 
-import androidx.compose.foundation.clickable
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Sort
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.ArrowDropDown
+import androidx.compose.material.icons.filled.FilterList
+import androidx.compose.material.icons.filled.ViewAgenda
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import kotlin.math.roundToInt
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -27,20 +69,53 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import me.paxton.yanamix.domain.error.DomainResult
 import me.paxton.yanamix.domain.id.MediaRef
+import me.paxton.yanamix.domain.id.PersonRef
 import me.paxton.yanamix.domain.id.ServerId
+import me.paxton.yanamix.domain.media.MediaImage
+import me.paxton.yanamix.domain.media.MediaImageKind
 import me.paxton.yanamix.domain.media.MediaItem
 import me.paxton.yanamix.domain.media.MediaType
+import me.paxton.yanamix.domain.media.SearchFilterOptions
 import me.paxton.yanamix.domain.media.SearchQuery
+import me.paxton.yanamix.domain.media.SearchFilterOptionsQuery
+import me.paxton.yanamix.domain.media.SearchResult
+import me.paxton.yanamix.domain.media.SearchSuggestionQuery
+import me.paxton.yanamix.domain.repository.LibraryCategoryPreferenceRepository
 import me.paxton.yanamix.domain.repository.MediaRepository
+import me.paxton.yanamix.domain.settings.AppDisplayLanguage
+import me.paxton.yanamix.domain.settings.AppLanguageSettings
+import me.paxton.yanamix.domain.playback.WatchStatus
 import me.paxton.yanamix.ui.foundation.component.MediaPoster
+import me.paxton.yanamix.ui.foundation.component.YanamixActionSurface
+import me.paxton.yanamix.ui.foundation.component.YanamixHighlightableCard
+import me.paxton.yanamix.ui.foundation.component.LocalCardHighlighted
 import me.paxton.yanamix.ui.foundation.component.YanamixButton
+import me.paxton.yanamix.ui.foundation.component.YanamixCheckboxRow
+import me.paxton.yanamix.ui.foundation.component.YanamixDialog
+import me.paxton.yanamix.ui.foundation.component.YanamixIconButton
+import me.paxton.yanamix.ui.foundation.component.YanamixList
+import me.paxton.yanamix.ui.foundation.component.YanamixMediaGrid
+import me.paxton.yanamix.ui.foundation.component.YanamixModalSheet
+import me.paxton.yanamix.ui.foundation.component.YanamixSelectionRow
+import me.paxton.yanamix.ui.foundation.component.YanamixTextButton
+import me.paxton.yanamix.ui.foundation.component.YanamixTextField
+import me.paxton.yanamix.ui.foundation.image.AsyncMediaImage
 import me.paxton.yanamix.ui.foundation.state.ErrorState
 import me.paxton.yanamix.ui.foundation.state.LoadingState
+import me.paxton.yanamix.ui.adaptive.LocalWindowSizeClass
+import me.paxton.yanamix.ui.adaptive.WindowSizeClass
+import me.paxton.yanamix.ui.foundation.theme.cornerRadiusM
+import me.paxton.yanamix.ui.foundation.theme.spacingL
+import me.paxton.yanamix.ui.foundation.theme.spacingM
+import me.paxton.yanamix.ui.foundation.theme.spacingS
+import me.paxton.yanamix.ui.foundation.theme.cardHighlightPadding
+import me.paxton.yanamix.ui.foundation.theme.spacingXS
 
 @Composable
 fun SearchRoute(
     holder: SearchStateHolder,
     onMediaClick: (MediaRef) -> Unit,
+    onPersonClick: (PersonRef) -> Unit,
 ) {
     val state by holder.state.collectAsState()
 
@@ -49,77 +124,330 @@ fun SearchRoute(
         onQueryChange = holder::updateQuery,
         onSearch = holder::search,
         onRetry = holder::retry,
+        onSuggestionClick = holder::selectSuggestion,
+        onOptionChange = holder::updateOption,
+        onFilterChange = holder::updateFilter,
+        onSortChange = holder::updateSort,
+        onDisplayStyleChange = holder::updateDisplayStyle,
+        onResetResultPreferences = holder::resetResultPreferences,
         onMediaClick = onMediaClick,
+        onPersonClick = onPersonClick,
     )
 }
 
 class SearchStateHolder(
     private val mediaRepo: MediaRepository,
+    private val categoryPreferenceRepo: LibraryCategoryPreferenceRepository,
     private val serverId: ServerId,
     private val scope: CoroutineScope,
+    private val readSetting: suspend (String) -> String? = { null },
+    private val writeSetting: suspend (String, String?) -> Unit = { _, _ -> },
 ) {
     private val _state = MutableStateFlow<SearchUiState>(SearchUiState.Idle())
     val state: StateFlow<SearchUiState> = _state.asStateFlow()
 
+    init {
+        scope.launch {
+            val displayStyle = readSetting(searchDisplayStyleKey)
+                ?.let(SearchDisplayStyle::fromStorageValue)
+                ?: SearchDisplayStyle.List
+            _state.value = _state.value.withDisplayStyle(displayStyle)
+        }
+        scope.launch { loadSuggestions() }
+    }
+
     fun updateQuery(query: String) {
-        _state.value = when (val current = _state.value) {
-            is SearchUiState.Content -> current.copy(query = query)
-            is SearchUiState.Empty -> SearchUiState.Empty(query)
-            is SearchUiState.Error -> current.copy(query = query)
-            is SearchUiState.Loading -> current.copy(query = query)
-            is SearchUiState.Idle -> SearchUiState.Idle(query)
+        val current = _state.value
+        _state.value = if (query.isBlank()) {
+            SearchUiState.Idle(
+                query = query,
+                options = current.options,
+                displayStyle = current.displayStyle,
+                suggestions = current.suggestions,
+            )
+        } else {
+            current.withQuery(query)
+        }
+        if (query.isBlank() && current.query.isNotBlank()) {
+            scope.launch { loadSuggestions() }
+        }
+    }
+
+    fun updateOption(option: SearchScopeOption, checked: Boolean) {
+        val current = _state.value
+        val nextOptions = current.options.withOption(option, checked) ?: return
+        _state.value = current.withOptions(nextOptions)
+        if (current.query.isNotBlank()) {
+            scope.launch { load(current.query, nextOptions) }
         }
     }
 
     fun search() {
-        val query = _state.value.query
-        if (query.isBlank()) {
-            _state.value = SearchUiState.Idle(query)
+        val current = _state.value
+        if (current.query.isBlank()) {
+            _state.value = SearchUiState.Idle(
+                query = current.query,
+                options = current.options,
+                displayStyle = current.displayStyle,
+                suggestions = current.suggestions,
+            )
+            scope.launch { loadSuggestions() }
             return
         }
-        scope.launch { load(query) }
+        scope.launch { load(current.query, current.options) }
     }
 
     fun retry() {
-        val query = _state.value.query
-        if (query.isBlank()) {
-            _state.value = SearchUiState.Idle(query)
-            return
+        if (_state.value.query.isBlank()) {
+            scope.launch { loadSuggestions() }
+        } else {
+            search()
         }
-        scope.launch { load(query) }
     }
 
-    private suspend fun load(query: String) {
-        _state.value = SearchUiState.Loading(query)
+    fun selectSuggestion(suggestion: String) {
+        val options = _state.value.options
+        _state.value = _state.value.withQuery(suggestion)
+        scope.launch { load(suggestion, options) }
+    }
+
+    fun updateFilter(filter: SearchFilterState) {
+        _state.value = when (val current = _state.value) {
+            is SearchUiState.Content -> current.copy(filter = filter)
+            else -> current
+        }
+    }
+
+    fun updateSort(option: SearchSortOption, direction: SearchSortDirection) {
+        _state.value = when (val current = _state.value) {
+            is SearchUiState.Content -> current.copy(sortOption = option, sortDirection = direction)
+            else -> current
+        }
+    }
+
+    fun updateDisplayStyle(displayStyle: SearchDisplayStyle) {
+        _state.value = _state.value.withDisplayStyle(displayStyle)
+        scope.launch { writeSetting(searchDisplayStyleKey, displayStyle.storageValue) }
+    }
+
+    fun resetResultPreferences() {
+        val displayStyle = SearchDisplayStyle.List
+        _state.value = when (val current = _state.value) {
+            is SearchUiState.Content -> current.copy(
+                filter = SearchFilterState(),
+                sortOption = SearchSortOption.Relevance,
+                sortDirection = SearchSortDirection.Ascending,
+                displayStyle = displayStyle,
+            )
+            else -> current.withDisplayStyle(displayStyle)
+        }
+        scope.launch { writeSetting(searchDisplayStyleKey, displayStyle.storageValue) }
+    }
+
+    private suspend fun load(query: String, options: SearchOptions) {
+        _state.value = SearchUiState.Loading(
+            query = query,
+            options = options,
+            displayStyle = _state.value.displayStyle,
+            suggestions = _state.value.suggestions,
+        )
+        val mediaTypes = buildSet {
+            if (options.includeMovies) add(MediaType.Movie)
+            if (options.includeSeries) add(MediaType.Series)
+        }
         when (
-            val result = mediaRepo.search(
+            val result = mediaRepo.searchResults(
                 SearchQuery(
                     serverId = serverId,
                     keyword = query,
-                    mediaTypes = setOf(MediaType.Movie, MediaType.Series),
+                    mediaTypes = mediaTypes,
+                    includePeople = options.includeActors,
                 ),
             )
         ) {
             is DomainResult.Success -> {
-                _state.value = if (result.value.isEmpty()) {
-                    SearchUiState.Empty(query)
+                val visibleResults = filterByVisibleCategories(result.value)
+                _state.value = if (visibleResults.isEmpty()) {
+                    SearchUiState.Empty(
+                        query = query,
+                        options = options,
+                        displayStyle = _state.value.displayStyle,
+                        suggestions = _state.value.suggestions,
+                    )
                 } else {
-                    SearchUiState.Content(query = query, results = result.value)
+                    SearchUiState.Content(
+                        query = query,
+                        options = options,
+                        rawResults = visibleResults,
+                        filterOptions = loadFilterOptions(options),
+                        displayStyle = _state.value.displayStyle,
+                        suggestions = _state.value.suggestions,
+                    )
                 }
             }
-            is DomainResult.Failure -> _state.value = SearchUiState.Error(query = query, message = result.error.message)
+            is DomainResult.Failure -> _state.value = SearchUiState.Error(
+                query = query,
+                options = options,
+                displayStyle = _state.value.displayStyle,
+                suggestions = _state.value.suggestions,
+                message = result.error.message,
+            )
         }
+    }
+
+    private suspend fun loadFilterOptions(options: SearchOptions): SearchFilterOptionsUiState =
+        when (val result = mediaRepo.searchFilterOptions(SearchFilterOptionsQuery(serverId))) {
+            is DomainResult.Success -> SearchFilterOptionsUiState.Content(result.value.toAvailableSearchFilters(options))
+            is DomainResult.Failure -> SearchFilterOptionsUiState.Error(result.error.message)
+        }
+
+    /**
+     * 按本服务器「可见分类」偏好过滤搜索结果（ADR-0034）。
+     *
+     * 规则（已确认的产品决策）：
+     * - 人物结果（[SearchResult.Person]）永不因分类隐藏而被过滤——分类是媒体库视图概念，与人物无关。
+     * - 媒体结果仅当其 [MediaItem.libraryId] 命中某个「已隐藏」分类时才被剔除；
+     *   libraryId 为空或未命中任何已知分类的媒体一律保留，避免因归属未知而误伤合法结果。
+     * - 偏好读取失败或无任何隐藏分类时，不做任何过滤，原样返回。
+     */
+    private suspend fun filterByVisibleCategories(results: List<SearchResult>): List<SearchResult> {
+        val preference = when (val result = categoryPreferenceRepo.get(serverId)) {
+            is DomainResult.Success -> result.value
+            is DomainResult.Failure -> return results
+        }
+        val hiddenIds = preference.entries
+            .filterNot { it.visible }
+            .mapTo(mutableSetOf()) { it.libraryId }
+        if (hiddenIds.isEmpty()) return results
+        return results.filter { result ->
+            val media = (result as? SearchResult.Media)?.item ?: return@filter true
+            val libraryId = media.libraryId ?: return@filter true
+            libraryId !in hiddenIds
+        }
+    }
+
+    private suspend fun loadSuggestions() {
+        _state.value = _state.value.withSuggestions(SearchSuggestionUiState.Loading)
+        when (val result = mediaRepo.searchSuggestions(SearchSuggestionQuery(serverId))) {
+            is DomainResult.Success -> _state.value = _state.value.withSuggestions(
+                SearchSuggestionUiState.Content(result.value),
+            )
+            is DomainResult.Failure -> _state.value = _state.value.withSuggestions(
+                SearchSuggestionUiState.Error(result.error.message),
+            )
+        }
+    }
+
+    private companion object {
+        const val searchDisplayStyleKey = "search.results.displayStyle"
     }
 }
 
 sealed interface SearchUiState {
     val query: String
+    val options: SearchOptions
+    val displayStyle: SearchDisplayStyle
+    val suggestions: SearchSuggestionUiState
 
-    data class Idle(override val query: String = "") : SearchUiState
-    data class Loading(override val query: String) : SearchUiState
-    data class Content(override val query: String, val results: List<MediaItem>) : SearchUiState
-    data class Empty(override val query: String) : SearchUiState
-    data class Error(override val query: String, val message: String) : SearchUiState
+    data class Idle(
+        override val query: String = "",
+        override val options: SearchOptions = SearchOptions(),
+        override val displayStyle: SearchDisplayStyle = SearchDisplayStyle.List,
+        override val suggestions: SearchSuggestionUiState = SearchSuggestionUiState.Loading,
+    ) : SearchUiState
+
+    data class Loading(
+        override val query: String,
+        override val options: SearchOptions,
+        override val displayStyle: SearchDisplayStyle,
+        override val suggestions: SearchSuggestionUiState,
+    ) : SearchUiState
+
+    data class Content(
+        override val query: String,
+        override val options: SearchOptions,
+        val rawResults: List<SearchResult>,
+        val filterOptions: SearchFilterOptionsUiState = SearchFilterOptionsUiState.Loading,
+        val filter: SearchFilterState = SearchFilterState(),
+        val sortOption: SearchSortOption = SearchSortOption.Relevance,
+        val sortDirection: SearchSortDirection = SearchSortDirection.Ascending,
+        override val displayStyle: SearchDisplayStyle = SearchDisplayStyle.List,
+        override val suggestions: SearchSuggestionUiState = SearchSuggestionUiState.Loading,
+    ) : SearchUiState
+
+    data class Empty(
+        override val query: String,
+        override val options: SearchOptions,
+        override val displayStyle: SearchDisplayStyle,
+        override val suggestions: SearchSuggestionUiState,
+    ) : SearchUiState
+
+    data class Error(
+        override val query: String,
+        override val options: SearchOptions,
+        override val displayStyle: SearchDisplayStyle,
+        override val suggestions: SearchSuggestionUiState,
+        val message: String,
+    ) : SearchUiState
+}
+
+sealed interface SearchSuggestionUiState {
+    data object Loading : SearchSuggestionUiState
+    data class Content(val suggestions: List<String>) : SearchSuggestionUiState
+    data class Error(val message: String) : SearchSuggestionUiState
+}
+
+sealed interface SearchFilterOptionsUiState {
+    data object Loading : SearchFilterOptionsUiState
+    data class Content(val options: AvailableSearchFilters) : SearchFilterOptionsUiState
+    data class Error(val message: String) : SearchFilterOptionsUiState
+}
+
+data class SearchOptions(
+    val includeMovies: Boolean = true,
+    val includeSeries: Boolean = true,
+    val includeActors: Boolean = false,
+) {
+    fun withOption(option: SearchScopeOption, checked: Boolean): SearchOptions? {
+        val next = when (option) {
+            SearchScopeOption.Movies -> copy(includeMovies = checked)
+            SearchScopeOption.Series -> copy(includeSeries = checked)
+            SearchScopeOption.Actors -> copy(includeActors = checked)
+        }
+        return next.takeIf { it.includeMovies || it.includeSeries || it.includeActors }
+    }
+}
+
+enum class SearchScopeOption { Movies, Series, Actors }
+
+data class SearchFilterState(
+    val selectedTypes: Set<SearchResultType> = SearchResultType.values().toSet(),
+    val selectedGenres: Set<String> = emptySet(),
+    val selectedTags: Set<String> = emptySet(),
+    val selectedYears: Set<Int> = emptySet(),
+    val selectedYearDecades: Set<Int> = emptySet(),
+    val selectedRatings: Set<String> = emptySet(),
+    val playback: SearchPlaybackFilter = SearchPlaybackFilter.All,
+    val favoriteOnly: Boolean = false,
+)
+
+enum class SearchResultType { Movie, Series, Actor }
+
+enum class SearchPlaybackFilter { All, Unwatched, InProgress, Watched }
+
+enum class SearchSortOption { Relevance, Title, Year, Playback }
+
+enum class SearchSortDirection { Ascending, Descending }
+
+enum class SearchDisplayStyle(val storageValue: String) {
+    List("list"),
+    PosterGrid("poster_grid"),
+    BackdropCards("backdrop_cards"),
+    BannerCards("banner_cards");
+
+    companion object {
+        fun fromStorageValue(value: String): SearchDisplayStyle? = values().firstOrNull { it.storageValue == value }
+    }
 }
 
 @Composable
@@ -128,23 +456,45 @@ private fun SearchScreen(
     onQueryChange: (String) -> Unit,
     onSearch: () -> Unit,
     onRetry: () -> Unit,
+    onSuggestionClick: (String) -> Unit,
+    onOptionChange: (SearchScopeOption, Boolean) -> Unit,
+    onFilterChange: (SearchFilterState) -> Unit,
+    onSortChange: (SearchSortOption, SearchSortDirection) -> Unit,
+    onDisplayStyleChange: (SearchDisplayStyle) -> Unit,
+    onResetResultPreferences: () -> Unit,
     onMediaClick: (MediaRef) -> Unit,
+    onPersonClick: (PersonRef) -> Unit,
 ) {
+    val strings = searchStrings()
     Column(modifier = Modifier.fillMaxSize()) {
         SearchHeader(
             query = state.query,
+            options = state.options,
+            strings = strings,
             onQueryChange = onQueryChange,
             onSearch = onSearch,
+            onOptionChange = onOptionChange,
         )
 
         when (state) {
-            is SearchUiState.Idle -> SearchIdle()
-            is SearchUiState.Loading -> LoadingState(message = "正在搜索…")
-            is SearchUiState.Content -> SearchResults(
-                results = state.results,
-                onMediaClick = onMediaClick,
+            is SearchUiState.Idle -> SearchIdle(
+                suggestions = state.suggestions,
+                strings = strings,
+                onSuggestionClick = onSuggestionClick,
+                onRetry = onRetry,
             )
-            is SearchUiState.Empty -> SearchEmpty(query = state.query)
+            is SearchUiState.Loading -> LoadingState(message = strings.loading)
+            is SearchUiState.Content -> SearchResults(
+                state = state,
+                strings = strings,
+                onFilterChange = onFilterChange,
+                onSortChange = onSortChange,
+                onDisplayStyleChange = onDisplayStyleChange,
+                onResetResultPreferences = onResetResultPreferences,
+                onMediaClick = onMediaClick,
+                onPersonClick = onPersonClick,
+            )
+            is SearchUiState.Empty -> SearchEmpty(query = state.query, strings = strings)
             is SearchUiState.Error -> ErrorState(message = state.message, onRetry = onRetry)
         }
     }
@@ -153,99 +503,1449 @@ private fun SearchScreen(
 @Composable
 private fun SearchHeader(
     query: String,
+    options: SearchOptions,
+    strings: SearchStrings,
     onQueryChange: (String) -> Unit,
     onSearch: () -> Unit,
+    onOptionChange: (SearchScopeOption, Boolean) -> Unit,
 ) {
-    Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
+    Column(
+        modifier = Modifier.padding(horizontal = spacingL, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(spacingS),
+    ) {
         Text(
-            text = "搜索",
+            text = strings.title,
             style = MaterialTheme.typography.headlineMedium,
         )
+        YanamixTextField(
+            value = query,
+            onValueChange = onQueryChange,
+            label = strings.keyword,
+            modifier = Modifier.fillMaxWidth(),
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+            keyboardActions = KeyboardActions(
+                onSearch = { onSearch() },
+                onDone = { onSearch() },
+            ),
+        )
         Row(
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalArrangement = Arrangement.spacedBy(spacingS),
             verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier.fillMaxWidth().padding(top = 12.dp),
+            modifier = Modifier.fillMaxWidth(),
         ) {
-            OutlinedTextField(
-                value = query,
-                onValueChange = onQueryChange,
-                label = { Text("关键词") },
-                singleLine = true,
-                modifier = Modifier.weight(1f),
+            SearchScopeButton(
+                title = strings.movies,
+                selected = options.includeMovies,
+                onClick = { onOptionChange(SearchScopeOption.Movies, !options.includeMovies) },
             )
-            YanamixButton(
-                text = "搜索",
-                onClick = onSearch,
+            SearchScopeButton(
+                title = strings.series,
+                selected = options.includeSeries,
+                onClick = { onOptionChange(SearchScopeOption.Series, !options.includeSeries) },
+            )
+            SearchScopeButton(
+                title = strings.actors,
+                selected = options.includeActors,
+                onClick = { onOptionChange(SearchScopeOption.Actors, !options.includeActors) },
             )
         }
     }
 }
 
 @Composable
-private fun SearchIdle() {
-    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+private fun SearchScopeButton(
+    title: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+) {
+    YanamixActionSurface(
+        onClick = onClick,
+        contentDescription = title,
+        shape = RoundedCornerShape(100.dp),
+        color = if (selected) {
+            MaterialTheme.colorScheme.primaryContainer
+        } else {
+            MaterialTheme.colorScheme.surface
+        },
+        contentColor = if (selected) {
+            MaterialTheme.colorScheme.onPrimaryContainer
+        } else {
+            MaterialTheme.colorScheme.onSurfaceVariant
+        },
+        border = if (selected) null else BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        contentPadding = PaddingValues(horizontal = spacingL, vertical = spacingS),
+    ) {
         Text(
-            text = "输入关键词后搜索当前服务器",
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            text = title,
+            style = MaterialTheme.typography.labelLarge,
+            maxLines = 1,
+            softWrap = false,
         )
     }
 }
 
 @Composable
-private fun SearchEmpty(query: String) {
+private fun SearchIdle(
+    suggestions: SearchSuggestionUiState,
+    strings: SearchStrings,
+    onSuggestionClick: (String) -> Unit,
+    onRetry: () -> Unit,
+) {
+    when (suggestions) {
+        SearchSuggestionUiState.Loading -> LoadingState(message = strings.loadingSuggestions)
+        is SearchSuggestionUiState.Error -> ErrorState(message = suggestions.message, onRetry = onRetry)
+        is SearchSuggestionUiState.Content -> {
+            if (suggestions.suggestions.isEmpty()) {
+                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Text(
+                        text = strings.idle,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            } else {
+                SearchSuggestionGrid(
+                    suggestions = suggestions.suggestions,
+                    onSuggestionClick = onSuggestionClick,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun SearchSuggestionGrid(
+    suggestions: List<String>,
+    onSuggestionClick: (String) -> Unit,
+) {
+    val windowSizeClass = LocalWindowSizeClass.current
+
+    // settledSizeClass: 窗口拖动期间保持旧值，拖动停止后才更新，
+    // 使尺寸（padding/fontSize/spacing）在拖动期间保持旧值，停止后一次性动画过渡。
+    var settledSizeClass by remember { mutableStateOf(windowSizeClass) }
+
+    val chipTextStyle = when (settledSizeClass) {
+        WindowSizeClass.Compact -> MaterialTheme.typography.bodyLarge
+        WindowSizeClass.Medium -> MaterialTheme.typography.titleSmall
+        WindowSizeClass.Expanded -> MaterialTheme.typography.titleMedium
+    }
+    val targetFontSp = chipTextStyle.fontSize.value
+    val animatedFontSp by animateFloatAsState(targetValue = targetFontSp, label = "chipFontSize")
+    val animatedTextStyle = chipTextStyle.copy(fontSize = animatedFontSp.sp)
+
+    val targetPadHorizontal = when (settledSizeClass) {
+        WindowSizeClass.Compact -> spacingM
+        WindowSizeClass.Medium -> spacingL
+        WindowSizeClass.Expanded -> 24.dp
+    }
+    val targetPadVertical = when (settledSizeClass) {
+        WindowSizeClass.Compact -> spacingS
+        WindowSizeClass.Medium -> spacingM
+        WindowSizeClass.Expanded -> spacingM
+    }
+    val animatedPadHorizontal by animateDpAsState(targetValue = targetPadHorizontal, label = "chipPadH")
+    val animatedPadVertical by animateDpAsState(targetValue = targetPadVertical, label = "chipPadV")
+    val animatedContentPadding = PaddingValues(
+        horizontal = animatedPadHorizontal,
+        vertical = animatedPadVertical,
+    )
+
+    val targetSpacing = when (settledSizeClass) {
+        WindowSizeClass.Compact -> spacingS
+        WindowSizeClass.Medium -> spacingS
+        WindowSizeClass.Expanded -> spacingM
+    }
+    val animatedSpacing by animateDpAsState(targetValue = targetSpacing, label = "chipSpacing")
+
+    // 位置动画进度：0f = 旧位置，1f = 新位置。
+    // 窗口拖动期间冻结为 0f（渲染旧位置），拖动停止后 animateTo(1f) 滑到新位置。
+    val placementProgress = remember { Animatable(1f) }
+
+    // 缓存上一次布局的气泡位置（key=suggestion 文本），用于动画起点。
+    val oldPositions = remember { mutableMapOf<String, IntOffset>() }
+
+    BoxWithConstraints(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = spacingL, vertical = spacingM),
+    ) {
+        val currentWidth = maxWidth
+
+        // settledWidth: Layout 实际使用的布局宽度。拖动期间保持旧值，
+        // 拖动停止 150ms 后才更新为新宽度。
+        // 这样拖动期间 Layout 始终用旧宽度计算位置，气泡自然冻结在旧位置，
+        // 无需 widthChanged 标志或 snapTo 抢帧——因为布局宽度根本没变，newPositions 不会变。
+        // 150ms 是 UI debounce 阈值：短到用户感知不到延迟，长到能跳过拖动过程中的连续帧。
+        var settledWidth by remember { mutableStateOf(currentWidth) }
+
+        LaunchedEffect(currentWidth) {
+            placementProgress.snapTo(0f)
+            kotlinx.coroutines.delay(150)
+            settledWidth = currentWidth
+            settledSizeClass = windowSizeClass
+            placementProgress.animateTo(1f, spring())
+        }
+
+        AnimatedFlowSuggestionLayout(
+            suggestions = suggestions,
+            availableWidth = settledWidth,
+            spacing = animatedSpacing,
+            animatedTextStyle = animatedTextStyle,
+            animatedContentPadding = animatedContentPadding,
+            placementProgress = placementProgress.value,
+            oldPositions = oldPositions,
+            onSuggestionClick = onSuggestionClick,
+        )
+    }
+}
+
+@Composable
+private fun AnimatedFlowSuggestionLayout(
+    suggestions: List<String>,
+    availableWidth: androidx.compose.ui.unit.Dp,
+    spacing: androidx.compose.ui.unit.Dp,
+    animatedTextStyle: androidx.compose.ui.text.TextStyle,
+    animatedContentPadding: PaddingValues,
+    placementProgress: Float,
+    oldPositions: MutableMap<String, IntOffset>,
+    onSuggestionClick: (String) -> Unit,
+) {
+    val content = @Composable {
+        suggestions.forEach { suggestion ->
+            YanamixActionSurface(
+                onClick = { onSuggestionClick(suggestion) },
+                contentDescription = suggestion,
+                shape = RoundedCornerShape(100.dp),
+                color = MaterialTheme.colorScheme.secondaryContainer,
+                contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                contentPadding = animatedContentPadding,
+            ) {
+                Text(
+                    text = suggestion,
+                    style = animatedTextStyle,
+                    textAlign = TextAlign.Center,
+                    maxLines = 1,
+                    softWrap = false,
+                )
+            }
+        }
+    }
+
+    androidx.compose.ui.layout.Layout(
+        content = content,
+        modifier = Modifier.fillMaxWidth(),
+    ) { measurables, constraints ->
+        // widthPx: flow 布局计算用的宽度（settledWidth，拖动期间为旧值）。
+        // containerWidthPx: layout() 上报给父布局的宽度（fillMaxWidth 约束值）。
+        // 两者在拖动期间可能不同——containerWidthPx 跟随实时容器宽度，widthPx 保持旧值，
+        // 使气泡位置在拖动期间冻结，停止后随 settledWidth 更新一次性动画过渡。
+        val widthPx = availableWidth.roundToPx()
+        val containerWidthPx = if (constraints.maxWidth == Constraints.Infinity) widthPx else constraints.maxWidth
+        val spacingPx = spacing.roundToPx()
+        val placeables = measurables.map {
+            it.measure(constraints.copy(minWidth = 0, maxWidth = Constraints.Infinity))
+        }
+
+        // 计算 flow 布局目标位置（居中对齐每行）
+        data class ItemPlacement(val x: Int, val y: Int)
+        val newPositions = mutableListOf<ItemPlacement>()
+        var currentX = 0
+        var currentY = 0
+        var rowStartIndex = 0
+        var rowWidth = 0
+
+        for (i in placeables.indices) {
+            val w = placeables[i].width
+            if (currentX > 0 && currentX + w > widthPx) {
+                // 居中当前行
+                val offset = ((widthPx - rowWidth) / 2).coerceAtLeast(0)
+                for (j in rowStartIndex until i) {
+                    val old = newPositions[j]
+                    newPositions[j] = old.copy(x = old.x + offset)
+                }
+                currentX = 0
+                currentY += placeables[i].height + spacingPx
+                rowStartIndex = i
+                rowWidth = 0
+            }
+            newPositions.add(ItemPlacement(currentX, currentY))
+            currentX += w + spacingPx
+            rowWidth += w + if (i > rowStartIndex) spacingPx else 0
+        }
+        // 居中最后一行
+        if (rowStartIndex < placeables.size) {
+            val offset = ((widthPx - rowWidth) / 2).coerceAtLeast(0)
+            for (j in rowStartIndex until placeables.size) {
+                val old = newPositions[j]
+                newPositions[j] = old.copy(x = old.x + offset)
+            }
+        }
+
+        val totalHeight = if (placeables.isEmpty()) {
+            0
+        } else {
+            currentY + placeables.last().height
+        }
+
+        // 记录新位置到缓存（供下次动画起点用）
+        if (placementProgress >= 1f) {
+            suggestions.forEachIndexed { i, suggestion ->
+                oldPositions[suggestion] = IntOffset(newPositions[i].x, newPositions[i].y)
+            }
+        }
+
+        layout(containerWidthPx, totalHeight) {
+            val progress = placementProgress
+            suggestions.forEachIndexed { i, suggestion ->
+                val new = newPositions[i]
+                val old = oldPositions[suggestion] ?: IntOffset(new.x, new.y)
+                val interpolatedX = (old.x + (new.x - old.x) * progress).roundToInt()
+                val interpolatedY = (old.y + (new.y - old.y) * progress).roundToInt()
+                placeables[i].place(interpolatedX, interpolatedY)
+            }
+        }
+    }
+}
+
+@Composable
+private fun SearchEmpty(query: String, strings: SearchStrings) {
     Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
         Text(
-            text = "没有找到与“$query”相关的内容",
+            text = strings.empty(query),
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun SearchResults(
-    results: List<MediaItem>,
+    state: SearchUiState.Content,
+    strings: SearchStrings,
+    onFilterChange: (SearchFilterState) -> Unit,
+    onSortChange: (SearchSortOption, SearchSortDirection) -> Unit,
+    onDisplayStyleChange: (SearchDisplayStyle) -> Unit,
+    onResetResultPreferences: () -> Unit,
     onMediaClick: (MediaRef) -> Unit,
+    onPersonClick: (PersonRef) -> Unit,
 ) {
-    LazyColumn(
-        modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
+    var openSheet by remember { mutableStateOf<SearchSheet?>(null) }
+    val displayResults = applySearchResultView(
+        results = state.rawResults,
+        filter = state.filter,
+        sortOption = state.sortOption,
+        sortDirection = state.sortDirection,
+    )
+    Column(modifier = Modifier.fillMaxSize()) {
+        SearchResultToolbar(
+            strings = strings,
+            resultCount = displayResults.size,
+            onFilterClick = { openSheet = SearchSheet.Filter },
+            onSortClick = { openSheet = SearchSheet.Sort },
+            onDisplayClick = { openSheet = SearchSheet.Display },
+        )
+        if (displayResults.isEmpty()) {
+            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                Text(
+                    text = strings.filteredEmpty,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        } else {
+            SearchResultList(
+                results = displayResults,
+                displayStyle = state.displayStyle,
+                strings = strings,
+                onMediaClick = onMediaClick,
+                onPersonClick = onPersonClick,
+            )
+        }
+    }
+
+    when (openSheet) {
+        SearchSheet.Filter -> YanamixModalSheet(onDismissRequest = { openSheet = null }) {
+            FilterSheet(
+                filter = state.filter,
+                options = state.filterOptions,
+                strings = strings,
+                onApply = onFilterChange,
+                onConfirm = { openSheet = null },
+            )
+        }
+        SearchSheet.Sort -> YanamixModalSheet(onDismissRequest = { openSheet = null }) {
+            SortSheet(
+                sortOption = state.sortOption,
+                sortDirection = state.sortDirection,
+                strings = strings,
+                onSortChange = onSortChange,
+            )
+        }
+        SearchSheet.Display -> YanamixModalSheet(onDismissRequest = { openSheet = null }) {
+            DisplaySheet(
+                displayStyle = state.displayStyle,
+                strings = strings,
+                onDisplayStyleChange = onDisplayStyleChange,
+            )
+        }
+        null -> Unit
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun SearchResultToolbar(
+    strings: SearchStrings,
+    resultCount: Int,
+    onFilterClick: () -> Unit,
+    onSortClick: () -> Unit,
+    onDisplayClick: () -> Unit,
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(horizontal = spacingL, vertical = spacingS),
+        horizontalArrangement = Arrangement.spacedBy(spacingS),
+        verticalAlignment = Alignment.CenterVertically,
     ) {
-        items(results, key = { it.ref.mediaId.value }) { media ->
-            SearchResultRow(media = media, onMediaClick = onMediaClick)
+        Text(
+            text = strings.resultCount(resultCount),
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.weight(1f),
+        )
+        YanamixIconButton(onClick = onFilterClick, contentDescription = strings.filter) {
+            Icon(Icons.Filled.FilterList, contentDescription = null)
+        }
+        YanamixIconButton(onClick = onSortClick, contentDescription = strings.sort) {
+            Icon(Icons.AutoMirrored.Filled.Sort, contentDescription = null)
+        }
+        YanamixIconButton(onClick = onDisplayClick, contentDescription = strings.display) {
+            Icon(Icons.Filled.ViewAgenda, contentDescription = null)
+        }
+    }
+}
+
+@Composable
+private fun SearchResultList(
+    results: List<SearchResult>,
+    displayStyle: SearchDisplayStyle,
+    strings: SearchStrings,
+    onMediaClick: (MediaRef) -> Unit,
+    onPersonClick: (PersonRef) -> Unit,
+) {
+    when (displayStyle) {
+        SearchDisplayStyle.List -> YanamixList(verticalArrangement = Arrangement.spacedBy(spacingS)) {
+            items(results.size, key = { results[it].stableKey() }) { index ->
+                SearchResultRow(result = results[index], strings = strings, onMediaClick = onMediaClick, onPersonClick = onPersonClick)
+            }
+        }
+        SearchDisplayStyle.PosterGrid -> YanamixMediaGrid(minCellWidth = 132.dp, modifier = Modifier.fillMaxSize()) {
+            items(results, key = { it.stableKey() }) { result ->
+                SearchPosterCard(result = result, strings = strings, onMediaClick = onMediaClick, onPersonClick = onPersonClick)
+            }
+        }
+        SearchDisplayStyle.BackdropCards -> YanamixMediaGrid(minCellWidth = 280.dp, modifier = Modifier.fillMaxSize()) {
+            items(results, key = { it.stableKey() }) { result ->
+                SearchLandscapeCard(
+                    result = result,
+                    displayStyle = displayStyle,
+                    strings = strings,
+                    onMediaClick = onMediaClick,
+                    onPersonClick = onPersonClick,
+                )
+            }
+        }
+        SearchDisplayStyle.BannerCards -> YanamixMediaGrid(minCellWidth = 360.dp, modifier = Modifier.fillMaxSize()) {
+            items(results, key = { it.stableKey() }) { result ->
+                SearchLandscapeCard(
+                    result = result,
+                    displayStyle = displayStyle,
+                    strings = strings,
+                    onMediaClick = onMediaClick,
+                    onPersonClick = onPersonClick,
+                )
+            }
         }
     }
 }
 
 @Composable
 private fun SearchResultRow(
-    media: MediaItem,
+    result: SearchResult,
+    strings: SearchStrings,
     onMediaClick: (MediaRef) -> Unit,
+    onPersonClick: (PersonRef) -> Unit,
 ) {
-    Row(
-        modifier = Modifier.fillMaxWidth().clickable { onMediaClick(media.ref) }.padding(vertical = 4.dp),
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-        verticalAlignment = Alignment.CenterVertically,
+    YanamixHighlightableCard(
+        onClick = { result.open(onMediaClick, onPersonClick) },
+        modifier = Modifier.fillMaxWidth(),
+        contentDescription = result.title(),
+        color = MaterialTheme.colorScheme.surface,
+        contentColor = MaterialTheme.colorScheme.onSurface,
+        contentPadding = PaddingValues(cardHighlightPadding),
     ) {
-        MediaPoster(
-            images = media.images,
-            title = media.title,
+        val isHighlighted = LocalCardHighlighted.current
+        val imageScale by animateFloatAsState(
+            targetValue = if (isHighlighted) 1.06f else 1f,
+            animationSpec = spring(),
+            label = "rowImageScale",
         )
-        Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = media.title,
-                style = MaterialTheme.typography.titleMedium,
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            MediaPoster(
+                images = result.images(),
+                title = result.title(),
+                imageScale = imageScale,
             )
-            Text(
-                text = buildList {
-                    add(media.type.name)
-                    media.productionYear?.let { add(it.toString()) }
-                }.joinToString(" / "),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = result.title(),
+                    style = MaterialTheme.typography.titleMedium,
+                )
+                Text(
+                    text = result.subtitle(strings),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
         }
     }
+}
+
+@Composable
+private fun SearchPosterCard(
+    result: SearchResult,
+    strings: SearchStrings,
+    onMediaClick: (MediaRef) -> Unit,
+    onPersonClick: (PersonRef) -> Unit,
+) {
+    YanamixHighlightableCard(
+        onClick = { result.open(onMediaClick, onPersonClick) },
+        modifier = Modifier.fillMaxWidth(),
+        contentDescription = result.title(),
+        color = MaterialTheme.colorScheme.surface,
+        contentColor = MaterialTheme.colorScheme.onSurface,
+        contentPadding = PaddingValues(cardHighlightPadding),
+    ) {
+        val isHighlighted = LocalCardHighlighted.current
+        val imageScale by animateFloatAsState(
+            targetValue = if (isHighlighted) 1.06f else 1f,
+            animationSpec = spring(),
+            label = "posterImageScale",
+        )
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .aspectRatio(2f / 3f)
+                    .graphicsLayer(scaleX = imageScale, scaleY = imageScale)
+                    .clip(RoundedCornerShape(cornerRadiusM))
+                    .background(MaterialTheme.colorScheme.surfaceVariant),
+                contentAlignment = Alignment.Center,
+            ) {
+                result.imageUrl(MediaImageKind.Primary)?.let { imageUrl ->
+                    AsyncMediaImage(
+                        url = imageUrl,
+                        contentDescription = result.title(),
+                        modifier = Modifier.matchParentSize(),
+                        contentScale = ContentScale.Crop,
+                    )
+                }
+                SeriesEpisodeCountBadge(
+                    text = result.seriesEpisodeCountText(strings),
+                    modifier = Modifier.align(Alignment.TopEnd).padding(spacingXS),
+                )
+            }
+            SearchResultCaption(result = result, strings = strings)
+        }
+    }
+}
+
+@Composable
+private fun SearchLandscapeCard(
+    result: SearchResult,
+    displayStyle: SearchDisplayStyle,
+    strings: SearchStrings,
+    onMediaClick: (MediaRef) -> Unit,
+    onPersonClick: (PersonRef) -> Unit,
+) {
+    val aspectRatio = if (displayStyle == SearchDisplayStyle.BannerCards) 4f else 16f / 9f
+    val imageUrl = when (displayStyle) {
+        SearchDisplayStyle.BannerCards -> result.imageUrl(MediaImageKind.Banner)
+        else -> result.imageUrl(MediaImageKind.Backdrop)
+            ?: result.imageUrl(MediaImageKind.Thumbnail)
+            ?: result.imageUrl(MediaImageKind.Primary)
+    }
+    YanamixHighlightableCard(
+        onClick = { result.open(onMediaClick, onPersonClick) },
+        modifier = Modifier.fillMaxWidth(),
+        contentDescription = result.title(),
+        color = MaterialTheme.colorScheme.surface,
+        contentColor = MaterialTheme.colorScheme.onSurface,
+        contentPadding = PaddingValues(cardHighlightPadding),
+    ) {
+        val isHighlighted = LocalCardHighlighted.current
+        val imageScale by animateFloatAsState(
+            targetValue = if (isHighlighted) 1.06f else 1f,
+            animationSpec = spring(),
+            label = "landscapeImageScale",
+        )
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .aspectRatio(aspectRatio)
+                    .graphicsLayer(scaleX = imageScale, scaleY = imageScale)
+                    .clip(RoundedCornerShape(cornerRadiusM))
+                    .background(MaterialTheme.colorScheme.surfaceVariant),
+                contentAlignment = Alignment.Center,
+            ) {
+                if (imageUrl != null) {
+                    AsyncMediaImage(
+                        url = imageUrl,
+                        contentDescription = result.title(),
+                        modifier = Modifier.matchParentSize(),
+                        contentScale = ContentScale.Crop,
+                    )
+                }
+                SeriesEpisodeCountBadge(
+                    text = result.seriesEpisodeCountText(strings),
+                    modifier = Modifier.align(Alignment.TopEnd).padding(spacingS),
+                )
+            }
+            SearchResultCaption(result = result, strings = strings)
+        }
+    }
+}
+
+@Composable
+private fun SearchResultCaption(
+    result: SearchResult,
+    strings: SearchStrings,
+) {
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        modifier = Modifier.fillMaxWidth().padding(top = spacingXS),
+    ) {
+        Text(
+            text = result.title(),
+            style = MaterialTheme.typography.titleSmall,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            textAlign = TextAlign.Center,
+            modifier = Modifier.fillMaxWidth(),
+        )
+        Text(
+            text = result.subtitle(strings),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            textAlign = TextAlign.Center,
+            modifier = Modifier.fillMaxWidth(),
+        )
+    }
+}
+
+@Composable
+private fun SeriesEpisodeCountBadge(
+    text: String?,
+    modifier: Modifier = Modifier,
+) {
+    if (text == null) return
+    Box(
+        modifier = modifier
+            .background(
+                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.88f),
+                shape = RoundedCornerShape(cornerRadiusM),
+            )
+            .padding(horizontal = spacingS, vertical = spacingXS),
+    ) {
+        Text(
+            text = text,
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurface,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+@Composable
+private fun FilterSheet(
+    filter: SearchFilterState,
+    options: SearchFilterOptionsUiState,
+    strings: SearchStrings,
+    onApply: (SearchFilterState) -> Unit,
+    onConfirm: () -> Unit,
+) {
+    var draftFilter by remember(filter) { mutableStateOf(filter) }
+    var activePicker by remember { mutableStateOf<SearchFilterPicker?>(null) }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .verticalScroll(rememberScrollState())
+            .padding(bottom = spacingL),
+        verticalArrangement = Arrangement.spacedBy(spacingS),
+    ) {
+        FilterSheetHeader(
+            strings = strings,
+            onReset = { draftFilter = SearchFilterState() },
+            onConfirm = {
+                onApply(draftFilter)
+                onConfirm()
+            },
+        )
+        PlaybackStatusField(
+            playback = draftFilter.playback,
+            strings = strings,
+            onPlaybackChange = { playback -> draftFilter = draftFilter.copy(playback = playback) },
+        )
+        FavoriteOnlyRow(
+            checked = draftFilter.favoriteOnly,
+            strings = strings,
+            onCheckedChange = { checked -> draftFilter = draftFilter.copy(favoriteOnly = checked) },
+        )
+        when (options) {
+            SearchFilterOptionsUiState.Loading -> Text(
+                text = strings.loadingFilterOptions,
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(horizontal = spacingL, vertical = spacingM),
+            )
+            is SearchFilterOptionsUiState.Error -> Text(
+                text = options.message,
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.error,
+                modifier = Modifier.padding(horizontal = spacingL, vertical = spacingM),
+            )
+            is SearchFilterOptionsUiState.Content -> {
+                val available = options.options
+                FilterPickerRow(
+                    title = strings.type,
+                    selectedLabels = available.genres.filter { it in draftFilter.selectedGenres },
+                    onClick = { activePicker = SearchFilterPicker.Type },
+                )
+                FilterPickerRow(
+                    title = strings.tags,
+                    selectedLabels = available.tags.filter { it in draftFilter.selectedTags },
+                    onClick = { activePicker = SearchFilterPicker.Tags },
+                )
+                FilterPickerRow(
+                    title = strings.years,
+                    selectedLabels = available.yearDecades
+                        .filter { it in draftFilter.selectedYearDecades }
+                        .map { strings.decadeLabel(it) } +
+                        available.years
+                            .filter { it in draftFilter.selectedYears }
+                            .map { it.toString() },
+                    onClick = { activePicker = SearchFilterPicker.Years },
+                )
+                FilterPickerRow(
+                    title = strings.officialRating,
+                    selectedLabels = available.ratings.filter { it in draftFilter.selectedRatings },
+                    onClick = { activePicker = SearchFilterPicker.Ratings },
+                )
+                when (activePicker) {
+                    SearchFilterPicker.Type -> FilterMultiSelectDialog(
+                        title = strings.type,
+                        items = available.genres,
+                        selectedItems = draftFilter.selectedGenres,
+                        itemLabel = { it },
+                        strings = strings,
+                        onSelectionChange = { selected -> draftFilter = draftFilter.copy(selectedGenres = selected) },
+                        onDismiss = { activePicker = null },
+                    )
+                    SearchFilterPicker.Tags -> FilterMultiSelectDialog(
+                        title = strings.tags,
+                        items = available.tags,
+                        selectedItems = draftFilter.selectedTags,
+                        itemLabel = { it },
+                        strings = strings,
+                        onSelectionChange = { selected -> draftFilter = draftFilter.copy(selectedTags = selected) },
+                        onDismiss = { activePicker = null },
+                    )
+                    SearchFilterPicker.Years -> YearFilterMultiSelectDialog(
+                        title = strings.years,
+                        decades = available.yearDecades,
+                        years = available.years,
+                        selectedDecades = draftFilter.selectedYearDecades,
+                        selectedYears = draftFilter.selectedYears,
+                        strings = strings,
+                        onDecadeSelectionChange = { selected ->
+                            draftFilter = draftFilter.copy(selectedYearDecades = selected)
+                        },
+                        onYearSelectionChange = { selected ->
+                            draftFilter = draftFilter.copy(selectedYears = selected)
+                        },
+                        onDismiss = { activePicker = null },
+                    )
+                    SearchFilterPicker.Ratings -> FilterMultiSelectDialog(
+                        title = strings.officialRating,
+                        items = available.ratings,
+                        selectedItems = draftFilter.selectedRatings,
+                        itemLabel = { it },
+                        strings = strings,
+                        onSelectionChange = { selected -> draftFilter = draftFilter.copy(selectedRatings = selected) },
+                        onDismiss = { activePicker = null },
+                    )
+                    null -> Unit
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun FilterSheetHeader(
+    strings: SearchStrings,
+    onReset: () -> Unit,
+    onConfirm: () -> Unit,
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(horizontal = spacingL, vertical = spacingS),
+        horizontalArrangement = Arrangement.spacedBy(spacingS),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = strings.filter,
+            style = MaterialTheme.typography.titleLarge,
+            modifier = Modifier.weight(1f),
+        )
+        YanamixTextButton(text = strings.resetDefaults, onClick = onReset)
+        YanamixButton(text = strings.confirm, onClick = onConfirm)
+    }
+}
+
+@Composable
+private fun PlaybackStatusField(
+    playback: SearchPlaybackFilter,
+    strings: SearchStrings,
+    onPlaybackChange: (SearchPlaybackFilter) -> Unit,
+) {
+    var expanded by remember { mutableStateOf(false) }
+    Box(modifier = Modifier.fillMaxWidth().padding(horizontal = spacingL)) {
+        Column(verticalArrangement = Arrangement.spacedBy(spacingXS)) {
+            Text(
+                text = strings.playbackStatus,
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            YanamixActionSurface(
+                onClick = { expanded = true },
+                modifier = Modifier.fillMaxWidth(),
+                contentDescription = strings.playbackStatus,
+                shape = RoundedCornerShape(cornerRadiusM),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                color = MaterialTheme.colorScheme.surface,
+                contentColor = MaterialTheme.colorScheme.onSurface,
+                contentPadding = PaddingValues(horizontal = spacingM, vertical = spacingM),
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        text = strings.playbackFieldValue(playback),
+                        style = MaterialTheme.typography.bodyLarge,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Icon(imageVector = Icons.Filled.ArrowDropDown, contentDescription = null)
+                }
+            }
+        }
+        DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+            SearchPlaybackFilter.values().forEach { item ->
+                DropdownMenuItem(
+                    text = { Text(strings.playbackFieldValue(item)) },
+                    onClick = {
+                        onPlaybackChange(item)
+                        expanded = false
+                    },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun FavoriteOnlyRow(
+    checked: Boolean,
+    strings: SearchStrings,
+    onCheckedChange: (Boolean) -> Unit,
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(horizontal = spacingL, vertical = spacingS),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = strings.favoriteOnly,
+            style = MaterialTheme.typography.bodyLarge,
+            modifier = Modifier.weight(1f),
+        )
+        Switch(checked = checked, onCheckedChange = onCheckedChange)
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun FilterPickerRow(
+    title: String,
+    selectedLabels: List<String>,
+    onClick: () -> Unit,
+) {
+    YanamixActionSurface(
+        onClick = onClick,
+        modifier = Modifier.fillMaxWidth(),
+        contentDescription = title,
+        color = MaterialTheme.colorScheme.surface,
+        contentColor = MaterialTheme.colorScheme.onSurface,
+        contentPadding = PaddingValues(horizontal = spacingL, vertical = spacingM),
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(spacingS)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleSmall,
+                    modifier = Modifier.weight(1f),
+                )
+                Icon(
+                    imageVector = Icons.Filled.Add,
+                    contentDescription = null,
+                )
+            }
+            if (selectedLabels.isNotEmpty()) {
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(spacingS),
+                    verticalArrangement = Arrangement.spacedBy(spacingS),
+                ) {
+                    selectedLabels.forEach { label ->
+                        SelectedFilterChip(label)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SelectedFilterChip(label: String) {
+    Box(
+        modifier = Modifier
+            .background(
+                color = MaterialTheme.colorScheme.secondaryContainer,
+                shape = RoundedCornerShape(100.dp),
+            )
+            .padding(horizontal = spacingM, vertical = spacingXS),
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSecondaryContainer,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+@Composable
+private fun YearFilterMultiSelectDialog(
+    title: String,
+    decades: List<Int>,
+    years: List<Int>,
+    selectedDecades: Set<Int>,
+    selectedYears: Set<Int>,
+    strings: SearchStrings,
+    onDecadeSelectionChange: (Set<Int>) -> Unit,
+    onYearSelectionChange: (Set<Int>) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    YanamixDialog(
+        title = title,
+        onDismissRequest = onDismiss,
+        confirmButton = {
+            YanamixButton(text = strings.confirm, onClick = onDismiss)
+        },
+    ) {
+        Column(
+            modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(spacingXS),
+        ) {
+            SheetSectionTitle(strings.decades)
+            decades.forEach { decade ->
+                YanamixCheckboxRow(
+                    title = strings.decadeLabel(decade),
+                    checked = decade in selectedDecades,
+                    onCheckedChange = { checked -> onDecadeSelectionChange(selectedDecades.toggle(decade, checked)) },
+                )
+            }
+            SheetSectionTitle(strings.years)
+            years.forEach { year ->
+                YanamixCheckboxRow(
+                    title = year.toString(),
+                    checked = year in selectedYears,
+                    onCheckedChange = { checked -> onYearSelectionChange(selectedYears.toggle(year, checked)) },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun <T> FilterMultiSelectDialog(
+    title: String,
+    items: List<T>,
+    selectedItems: Set<T>,
+    itemLabel: (T) -> String,
+    strings: SearchStrings,
+    onSelectionChange: (Set<T>) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    YanamixDialog(
+        title = title,
+        onDismissRequest = onDismiss,
+        confirmButton = {
+            YanamixButton(text = strings.confirm, onClick = onDismiss)
+        },
+    ) {
+        Column(
+            modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(spacingXS),
+        ) {
+            items.forEach { item ->
+                YanamixCheckboxRow(
+                    title = itemLabel(item),
+                    checked = item in selectedItems,
+                    onCheckedChange = { checked -> onSelectionChange(selectedItems.toggle(item, checked)) },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun SortSheet(
+    sortOption: SearchSortOption,
+    sortDirection: SearchSortDirection,
+    strings: SearchStrings,
+    onSortChange: (SearchSortOption, SearchSortDirection) -> Unit,
+) {
+    SheetContent(title = strings.sort) {
+        SearchSortOption.values().forEach { option ->
+            YanamixSelectionRow(
+                title = strings.sortLabel(option),
+                selected = option == sortOption,
+                onClick = { onSortChange(option, sortDirection) },
+            )
+        }
+        SheetSectionTitle(strings.sortDirection)
+        SearchSortDirection.values().forEach { direction ->
+            YanamixSelectionRow(
+                title = strings.directionLabel(direction),
+                selected = direction == sortDirection,
+                enabled = sortOption != SearchSortOption.Relevance && sortOption != SearchSortOption.Playback,
+                onClick = { onSortChange(sortOption, direction) },
+            )
+        }
+        Spacer(modifier = Modifier.height(spacingL))
+    }
+}
+
+@Composable
+private fun DisplaySheet(
+    displayStyle: SearchDisplayStyle,
+    strings: SearchStrings,
+    onDisplayStyleChange: (SearchDisplayStyle) -> Unit,
+) {
+    SheetContent(title = strings.display) {
+        SearchDisplayStyle.values().forEach { style ->
+            YanamixSelectionRow(
+                title = strings.displayStyleLabel(style),
+                selected = style == displayStyle,
+                onClick = { onDisplayStyleChange(style) },
+            )
+        }
+        Spacer(modifier = Modifier.height(spacingL))
+    }
+}
+
+@Composable
+private fun SheetContent(
+    title: String,
+    content: @Composable () -> Unit,
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(spacingXS)) {
+        Text(
+            text = title,
+            style = MaterialTheme.typography.titleLarge,
+            modifier = Modifier.padding(horizontal = spacingL, vertical = spacingS),
+        )
+        content()
+    }
+}
+
+@Composable
+private fun SheetSectionTitle(title: String) {
+    Text(
+        text = title,
+        style = MaterialTheme.typography.titleSmall,
+        modifier = Modifier.padding(horizontal = spacingL, vertical = spacingS),
+    )
+}
+
+private enum class SearchSheet { Filter, Sort, Display }
+
+private enum class SearchFilterPicker { Type, Tags, Years, Ratings }
+
+data class AvailableSearchFilters(
+    val types: List<SearchResultType>,
+    val genres: List<String>,
+    val tags: List<String>,
+    val years: List<Int>,
+    val yearDecades: List<Int>,
+    val ratings: List<String>,
+)
+
+internal fun List<SearchResult>.availableFilters(): AvailableSearchFilters {
+    val years = mapNotNull { (it as? SearchResult.Media)?.item?.productionYear }
+        .distinct()
+        .sortedDescending()
+    return AvailableSearchFilters(
+        types = map { it.resultType() }.distinct(),
+        genres = mapNotNull { (it as? SearchResult.Media)?.item }
+            .flatMap { it.genres }
+            .filter { it.isNotBlank() }
+            .distinct()
+            .sorted(),
+        tags = mapNotNull { (it as? SearchResult.Media)?.item }
+            .flatMap { it.tags }
+            .filter { it.isNotBlank() }
+            .distinct()
+            .sorted(),
+        years = years,
+        yearDecades = years.toYearDecades(),
+        ratings = mapNotNull { (it as? SearchResult.Media)?.item?.contentRating?.takeIf { rating -> rating.isNotBlank() } }
+            .distinct()
+            .sorted(),
+    )
+}
+
+internal fun SearchFilterOptions.toAvailableSearchFilters(options: SearchOptions): AvailableSearchFilters {
+    val years = years.distinct().sortedDescending()
+    return AvailableSearchFilters(
+        types = mediaTypes.mapNotNull { type ->
+            when (type) {
+                MediaType.Movie -> SearchResultType.Movie
+                MediaType.Series -> SearchResultType.Series
+                else -> null
+            }
+        }.let { types -> if (options.includeActors) types + SearchResultType.Actor else types }.distinct(),
+        genres = genres.filter { it.isNotBlank() }.distinct().sorted(),
+        tags = tags.filter { it.isNotBlank() }.distinct().sorted(),
+        years = years,
+        yearDecades = years.toYearDecades(),
+        ratings = officialRatings.filter { it.isNotBlank() }.distinct().sorted(),
+    )
+}
+
+internal fun applySearchResultView(
+    results: List<SearchResult>,
+    filter: SearchFilterState,
+    sortOption: SearchSortOption,
+    sortDirection: SearchSortDirection,
+): List<SearchResult> {
+    val filtered = results.filter { result ->
+        val media = (result as? SearchResult.Media)?.item
+        result.resultType() in filter.selectedTypes &&
+            (filter.selectedGenres.isEmpty() || media?.genres.orEmpty().any { it in filter.selectedGenres }) &&
+            (filter.selectedTags.isEmpty() || media?.tags.orEmpty().any { it in filter.selectedTags }) &&
+            media.matchesYearFilter(filter) &&
+            (filter.selectedRatings.isEmpty() || media?.contentRating in filter.selectedRatings) &&
+            (!filter.favoriteOnly || media?.isFavorite == true) &&
+            result.matchesPlayback(filter.playback)
+    }
+    return when (sortOption) {
+        SearchSortOption.Relevance -> filtered
+        SearchSortOption.Title -> filtered.sortedWith(directionComparator(sortDirection) { it.title().lowercase() })
+        SearchSortOption.Year -> filtered.sortedWith(directionComparator(sortDirection) { (it as? SearchResult.Media)?.item?.productionYear ?: 0 })
+        SearchSortOption.Playback -> filtered.sortedBy { result ->
+            when ((result as? SearchResult.Media)?.item?.watchedState?.status) {
+                WatchStatus.InProgress -> 0
+                WatchStatus.Unwatched, null -> 1
+                WatchStatus.Watched -> 2
+            }
+        }
+    }
+}
+
+private fun <T : Comparable<T>> directionComparator(
+    direction: SearchSortDirection,
+    selector: (SearchResult) -> T,
+): Comparator<SearchResult> = Comparator { left, right ->
+    val result = selector(left).compareTo(selector(right))
+    if (direction == SearchSortDirection.Ascending) result else -result
+}
+
+private fun SearchResult.matchesPlayback(filter: SearchPlaybackFilter): Boolean {
+    if (filter == SearchPlaybackFilter.All) return true
+    val status = (this as? SearchResult.Media)?.item?.watchedState?.status ?: WatchStatus.Unwatched
+    return when (filter) {
+        SearchPlaybackFilter.All -> true
+        SearchPlaybackFilter.Unwatched -> status == WatchStatus.Unwatched
+        SearchPlaybackFilter.InProgress -> status == WatchStatus.InProgress
+        SearchPlaybackFilter.Watched -> status == WatchStatus.Watched
+    }
+}
+
+private fun MediaItem?.matchesYearFilter(filter: SearchFilterState): Boolean {
+    if (filter.selectedYears.isEmpty() && filter.selectedYearDecades.isEmpty()) return true
+    val year = this?.productionYear ?: return false
+    return year in filter.selectedYears || year.toYearDecade() in filter.selectedYearDecades
+}
+
+private fun Iterable<Int>.toYearDecades(): List<Int> = map { it.toYearDecade() }
+    .distinct()
+    .sortedDescending()
+
+private fun Int.toYearDecade(): Int = (this / 10) * 10
+
+private fun <T> Set<T>.toggle(value: T, checked: Boolean): Set<T> =
+    if (checked) this + value else this - value
+
+private fun SearchResult.resultType(): SearchResultType = when (this) {
+    is SearchResult.Media -> when (item.type) {
+        MediaType.Movie -> SearchResultType.Movie
+        MediaType.Series -> SearchResultType.Series
+        else -> SearchResultType.Movie
+    }
+    is SearchResult.Person -> SearchResultType.Actor
+}
+
+private fun SearchResult.stableKey(): String = when (this) {
+    is SearchResult.Media -> "media:${item.ref.serverId.value}:${item.ref.mediaId.value}"
+    is SearchResult.Person -> "person:${person.ref.serverId.value}:${person.ref.personId.value}:${person.name}"
+}
+
+private fun SearchResult.title(): String = when (this) {
+    is SearchResult.Media -> item.title
+    is SearchResult.Person -> person.name
+}
+
+private fun SearchResult.subtitle(strings: SearchStrings): String = when (this) {
+    is SearchResult.Media -> {
+        val typeName = strings.mediaTypeLabel(item.type)
+        val yearLabel = item.searchYearRangeLabel(strings.language)
+        yearLabel?.let { "$typeName · $it" } ?: typeName
+    }
+    is SearchResult.Person -> strings.actorResult
+}
+
+internal fun MediaItem.searchYearRangeLabel(language: AppDisplayLanguage): String? {
+    val startYear = productionYear
+    val endYear = productionEndYear
+    return when {
+        startYear != null && endYear != null && endYear != startYear -> "$startYear-$endYear"
+        startYear != null && type == MediaType.Series && endYear == null -> "$startYear-${language.ongoingYearLabel()}"
+        startYear != null -> startYear.toString()
+        endYear != null -> endYear.toString()
+        else -> null
+    }
+}
+
+private fun AppDisplayLanguage.ongoingYearLabel(): String =
+    if (this == AppDisplayLanguage.SimplifiedChinese) "至今" else "Present"
+
+private fun SearchResult.images(): List<MediaImage> = when (this) {
+    is SearchResult.Media -> item.images
+    is SearchResult.Person -> person.images
+}
+
+private fun SearchResult.imageUrl(kind: MediaImageKind): String? = images().firstOrNull { it.kind == kind }?.url
+
+private fun SearchResult.seriesEpisodeCountText(strings: SearchStrings): String? {
+    val item = (this as? SearchResult.Media)?.item ?: return null
+    if (item.type != MediaType.Series) return null
+    return item.episodeCount?.let { count -> strings.episodeCount(count) }
+}
+
+private fun SearchResult.open(onMediaClick: (MediaRef) -> Unit, onPersonClick: (PersonRef) -> Unit) {
+    when (this) {
+        is SearchResult.Media -> onMediaClick(item.ref)
+        is SearchResult.Person -> onPersonClick(person.ref)
+    }
+}
+
+private fun SearchUiState.withQuery(query: String): SearchUiState = when (this) {
+    is SearchUiState.Content -> copy(query = query)
+    is SearchUiState.Empty -> copy(query = query)
+    is SearchUiState.Error -> copy(query = query)
+    is SearchUiState.Loading -> copy(query = query)
+    is SearchUiState.Idle -> copy(query = query)
+}
+
+private fun SearchUiState.withOptions(options: SearchOptions): SearchUiState = when (this) {
+    is SearchUiState.Content -> copy(options = options)
+    is SearchUiState.Empty -> copy(options = options)
+    is SearchUiState.Error -> copy(options = options)
+    is SearchUiState.Loading -> copy(options = options)
+    is SearchUiState.Idle -> copy(options = options)
+}
+
+private fun SearchUiState.withDisplayStyle(displayStyle: SearchDisplayStyle): SearchUiState = when (this) {
+    is SearchUiState.Content -> copy(displayStyle = displayStyle)
+    is SearchUiState.Empty -> copy(displayStyle = displayStyle)
+    is SearchUiState.Error -> copy(displayStyle = displayStyle)
+    is SearchUiState.Loading -> copy(displayStyle = displayStyle)
+    is SearchUiState.Idle -> copy(displayStyle = displayStyle)
+}
+
+private fun SearchUiState.withSuggestions(suggestions: SearchSuggestionUiState): SearchUiState = when (this) {
+    is SearchUiState.Content -> copy(suggestions = suggestions)
+    is SearchUiState.Empty -> copy(suggestions = suggestions)
+    is SearchUiState.Error -> copy(suggestions = suggestions)
+    is SearchUiState.Loading -> copy(suggestions = suggestions)
+    is SearchUiState.Idle -> copy(suggestions = suggestions)
+}
+
+private fun searchStrings(): SearchStrings = when (AppLanguageSettings.lockedDisplayLanguage) {
+    AppDisplayLanguage.SimplifiedChinese -> SearchStrings(
+        language = AppDisplayLanguage.SimplifiedChinese,
+        title = "搜索",
+        keyword = "关键词",
+        loading = "正在搜索...",
+        loadingSuggestions = "正在加载搜索建议...",
+        idle = "输入关键词后搜索当前服务器",
+        filter = "筛选",
+        sort = "排序",
+        display = "展示样式",
+        confirm = "确认",
+        movies = "电影",
+        series = "剧集",
+        actors = "演员",
+        type = "类型",
+        tags = "标签",
+        years = "年份",
+        decades = "年代",
+        officialRating = "官方分级",
+        playbackStatus = "播放状态",
+        favoriteOnly = "收藏的",
+        resetDefaults = "恢复默认",
+        sortDirection = "排序方向",
+        filteredEmpty = "当前筛选条件下没有结果",
+        loadingFilterOptions = "正在加载筛选选项...",
+        actorResult = "演员",
+        empty = { query -> "没有找到与“$query”相关的内容" },
+        resultCount = { count -> "$count 个结果" },
+        episodeCount = { count -> "$count 集" },
+    )
+    else -> SearchStrings(
+        language = AppLanguageSettings.lockedDisplayLanguage,
+        title = "Search",
+        keyword = "Keyword",
+        loading = "Searching...",
+        loadingSuggestions = "Loading search suggestions...",
+        idle = "Enter a keyword to search the current server",
+        filter = "Filter",
+        sort = "Sort",
+        display = "Display style",
+        confirm = "Confirm",
+        movies = "Movies",
+        series = "Series",
+        actors = "Actors",
+        type = "Type",
+        tags = "Tags",
+        years = "Years",
+        decades = "Decades",
+        officialRating = "Official rating",
+        playbackStatus = "Playback status",
+        favoriteOnly = "Favorites only",
+        resetDefaults = "Reset defaults",
+        sortDirection = "Direction",
+        filteredEmpty = "No results match the current filters",
+        loadingFilterOptions = "Loading filter options...",
+        actorResult = "Actor",
+        empty = { query -> "No results for \"$query\"" },
+        resultCount = { count -> "$count results" },
+        episodeCount = { count -> "$count episodes" },
+    )
+}
+
+private data class SearchStrings(
+    val language: AppDisplayLanguage,
+    val title: String,
+    val keyword: String,
+    val loading: String,
+    val loadingSuggestions: String,
+    val idle: String,
+    val filter: String,
+    val sort: String,
+    val display: String,
+    val confirm: String,
+    val movies: String,
+    val series: String,
+    val actors: String,
+    val type: String,
+    val tags: String,
+    val years: String,
+    val decades: String,
+    val officialRating: String,
+    val playbackStatus: String,
+    val favoriteOnly: String,
+    val resetDefaults: String,
+    val sortDirection: String,
+    val filteredEmpty: String,
+    val loadingFilterOptions: String,
+    val actorResult: String,
+    val empty: (String) -> String,
+    val resultCount: (Int) -> String,
+    val episodeCount: (Int) -> String,
+) {
+    fun resultTypeLabel(type: SearchResultType): String = when (type) {
+        SearchResultType.Movie -> movies
+        SearchResultType.Series -> series
+        SearchResultType.Actor -> actors
+    }
+
+    fun mediaTypeLabel(type: MediaType): String = when (type) {
+        MediaType.Movie -> movies
+        MediaType.Series -> series
+        else -> type.name
+    }
+
+    fun playbackLabel(playback: SearchPlaybackFilter): String = when (playback) {
+        SearchPlaybackFilter.All -> if (language == AppDisplayLanguage.SimplifiedChinese) "全部" else "All"
+        SearchPlaybackFilter.Unwatched -> if (language == AppDisplayLanguage.SimplifiedChinese) "未观看" else "Unwatched"
+        SearchPlaybackFilter.InProgress -> if (language == AppDisplayLanguage.SimplifiedChinese) "继续观看" else "In progress"
+        SearchPlaybackFilter.Watched -> if (language == AppDisplayLanguage.SimplifiedChinese) "已观看" else "Watched"
+    }
+
+    fun playbackFieldValue(playback: SearchPlaybackFilter): String = when (playback) {
+        SearchPlaybackFilter.All -> if (language == AppDisplayLanguage.SimplifiedChinese) "任意" else "Any"
+        else -> playbackLabel(playback)
+    }
+
+    fun sortLabel(option: SearchSortOption): String = when (option) {
+        SearchSortOption.Relevance -> if (language == AppDisplayLanguage.SimplifiedChinese) "相关性" else "Relevance"
+        SearchSortOption.Title -> if (language == AppDisplayLanguage.SimplifiedChinese) "标题" else "Title"
+        SearchSortOption.Year -> if (language == AppDisplayLanguage.SimplifiedChinese) "年份" else "Year"
+        SearchSortOption.Playback -> if (language == AppDisplayLanguage.SimplifiedChinese) "播放状态" else "Playback status"
+    }
+
+    fun directionLabel(direction: SearchSortDirection): String = when (direction) {
+        SearchSortDirection.Ascending -> if (language == AppDisplayLanguage.SimplifiedChinese) "升序" else "Ascending"
+        SearchSortDirection.Descending -> if (language == AppDisplayLanguage.SimplifiedChinese) "降序" else "Descending"
+    }
+
+    fun displayStyleLabel(style: SearchDisplayStyle): String = when (style) {
+        SearchDisplayStyle.List -> if (language == AppDisplayLanguage.SimplifiedChinese) "列表" else "List"
+        SearchDisplayStyle.PosterGrid -> if (language == AppDisplayLanguage.SimplifiedChinese) "媒体卡片" else "Poster cards"
+        SearchDisplayStyle.BackdropCards -> if (language == AppDisplayLanguage.SimplifiedChinese) "背景横版卡片" else "Backdrop cards"
+        SearchDisplayStyle.BannerCards -> if (language == AppDisplayLanguage.SimplifiedChinese) "横幅卡片" else "Banner cards"
+    }
+
+    fun decadeLabel(decade: Int): String = "${decade}s"
+
 }

@@ -8,6 +8,7 @@ import me.paxton.yanamix.datasource.api.DatasourceVideoTrack
 import me.paxton.yanamix.datasource.api.PlaybackDelivery
 import me.paxton.yanamix.domain.error.DomainResult
 import me.paxton.yanamix.domain.error.PlaybackError
+import me.paxton.yanamix.domain.playback.UserTrackSelection
 import me.paxton.yanamix.videoplayer.api.PlayerAudioTrack
 import me.paxton.yanamix.videoplayer.api.PlayerCapabilities
 import me.paxton.yanamix.videoplayer.api.PlayerMediaDelivery
@@ -23,6 +24,7 @@ class DefaultPlaybackResolver : PlaybackResolver {
         playback: DatasourcePlayback,
         preference: PlaybackPreference,
         capabilities: PlayerCapabilities,
+        userSelection: UserTrackSelection?,
     ): DomainResult<PlayerMedia> {
         if (playback.sources.isEmpty()) {
             return DomainResult.Failure(
@@ -31,7 +33,7 @@ class DefaultPlaybackResolver : PlaybackResolver {
         }
 
         val sources = playback.sources
-            .map { source -> source.toPlayerSource(preference, capabilities) }
+            .map { source -> source.toPlayerSource(preference, capabilities, userSelection) }
             .orderByPreference(preference, capabilities)
         val mediaTracks = sources.first().tracks
 
@@ -50,6 +52,7 @@ class DefaultPlaybackResolver : PlaybackResolver {
 private fun DatasourcePlaybackSource.toPlayerSource(
     preference: PlaybackPreference,
     capabilities: PlayerCapabilities,
+    userSelection: UserTrackSelection?,
 ): PlayerMediaSource {
     val tracks = PlayerTracks(
         video = videoTracks.map { it.toPlayerTrack() },
@@ -65,8 +68,10 @@ private fun DatasourcePlaybackSource.toPlayerSource(
         uri = uri,
         delivery = delivery.toPlayerDelivery(),
         container = container,
+        path = path,
+        sizeBytes = sizeBytes,
         tracks = tracks,
-        selectedTracks = tracks.selectedTrackState(id, preference, capabilities),
+        selectedTracks = tracks.selectedTrackState(id, preference, capabilities, userSelection),
         requiredHttpHeaders = requiredHttpHeaders,
     )
 }
@@ -87,6 +92,22 @@ private fun DatasourceVideoTrack.toPlayerTrack(): PlayerVideoTrack = PlayerVideo
     language = language,
     width = width,
     height = height,
+    bitrate = bitRate?.toLong(),
+    videoRange = videoRange,
+    profile = profile,
+    level = level,
+    bitDepth = bitDepth,
+    aspectRatio = aspectRatio,
+    pixelFormat = pixelFormat,
+    colorSpace = colorSpace,
+    colorTransfer = colorTransfer,
+    colorPrimaries = colorPrimaries,
+    videoRangeType = videoRangeType,
+    frameRate = frameRate,
+    isAvc = isAvc,
+    isInterlaced = isInterlaced,
+    refFrames = refFrames,
+    title = title,
     displayName = displayName ?: resolutionLabel(),
 )
 
@@ -101,6 +122,13 @@ private fun DatasourceAudioTrack.toPlayerTrack(): PlayerAudioTrack = PlayerAudio
     codec = codec,
     language = language,
     displayName = displayName,
+    channels = channels,
+    channelLayout = channelLayout,
+    sampleRate = sampleRate,
+    bitrate = bitRate?.toLong(),
+    profile = profile,
+    level = level,
+    bitDepth = bitDepth,
     isDefault = isDefault,
 )
 
@@ -155,7 +183,19 @@ private fun PlayerTracks.selectedTrackState(
     sourceId: String,
     preference: PlaybackPreference,
     capabilities: PlayerCapabilities,
+    userSelection: UserTrackSelection?,
 ): SelectedTrackState {
+    // A persisted user selection wins outright: use its ids directly, bypassing language
+    // preference / isDefault auto-selection (see ADR-0023). Null subtitleTrackId is a deliberate
+    // "subtitles off" choice and must be preserved.
+    if (userSelection != null) {
+        return SelectedTrackState(
+            videoTrackId = userSelection.videoTrackId,
+            audioTrackId = userSelection.audioTrackId,
+            subtitleTrackId = userSelection.subtitleTrackId,
+            sourceId = sourceId,
+        )
+    }
     // Language preferences can miss a media source; the datasource default flag is the explicit fallback signal.
     val audioTrackId = if (capabilities.supportsMultipleAudioTracks) {
         audio.firstOrNull { it.language.matchesPreference(preference.preferredAudioLanguage) }?.id

@@ -8,4 +8,5 @@ data class LibrarySummary(
     val serverId: ServerId,
     val name: String,
     val supportedTypes: Set<MediaType> = emptySet(),
+    val images: List<MediaImage> = emptyList(),
 )

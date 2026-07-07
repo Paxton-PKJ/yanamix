@@ -25,6 +25,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import me.paxton.yanamix.platform.api.PlatformServices
+import me.paxton.yanamix.platform.api.appearance.SystemAppearanceProvider
 import me.paxton.yanamix.platform.api.file.AppDirectories
 import me.paxton.yanamix.platform.api.file.AppFileSystem
 import me.paxton.yanamix.platform.api.file.FileRef
@@ -50,6 +51,7 @@ fun desktopPlatformModule(): Module = module {
 	single { DesktopTokenStore(get()) } bind TokenStore::class
 	single { DesktopSettingsStore(get()) } bind SettingsStore::class
 	single { DesktopSystemLanguageProvider } bind SystemLanguageProvider::class
+	single { DesktopSystemAppearanceProvider } bind SystemAppearanceProvider::class
 	single { DesktopNetworkMonitor } bind NetworkMonitor::class
 	single { DesktopAppFileSystem(get()) } bind AppFileSystem::class
 	single { DesktopAppLogger } bind AppLogger::class
@@ -60,6 +62,7 @@ fun desktopPlatformModule(): Module = module {
 			secureStorage = get(),
 			settingsStore = get(),
 			systemLanguageProvider = get(),
+			systemAppearanceProvider = get(),
 			networkMonitor = get(),
 			fileSystem = get(),
 			logger = get(),
@@ -148,12 +151,14 @@ class DesktopAppFileSystem(paths: DesktopAppPaths) : AppFileSystem {
 		cache = FileRef(paths.cacheDirectory.absolutePath),
 		settings = FileRef(paths.configDirectory.absolutePath),
 		downloads = FileRef(paths.downloadsDirectory.absolutePath),
+		fonts = FileRef(paths.fontsDirectory.absolutePath),
 	)
 
 	init {
 		paths.configDirectory.ensureDirectory()
 		paths.cacheDirectory.ensureDirectory()
 		paths.downloadsDirectory.ensureDirectory()
+		paths.fontsDirectory.ensureDirectory()
 	}
 
 	override suspend fun exists(file: FileRef): Boolean = withContext(Dispatchers.IO) {
@@ -201,6 +206,7 @@ class DesktopPlatformServices(
 	override val secureStorage: SecureStorage,
 	override val settingsStore: SettingsStore,
 	override val systemLanguageProvider: SystemLanguageProvider,
+	override val systemAppearanceProvider: SystemAppearanceProvider,
 	override val networkMonitor: NetworkMonitor,
 	override val fileSystem: AppFileSystem,
 	override val logger: AppLogger,
@@ -377,8 +383,10 @@ internal interface Advapi32 : StdCallLibrary {
 
 class DesktopAppPaths {
 	val configDirectory: File = appDataRoot().resolve("Yanamix")
-	val cacheDirectory: File = cacheRoot().resolve("Yanamix")
+	val cacheDirectory: File = desktopCacheDirectory()
 	val downloadsDirectory: File = File(System.getProperty("user.home"), "Downloads").resolve("Yanamix")
+	// 弹幕导入字体文件目录（app 私有 config 区，ADR-0035）。
+	val fontsDirectory: File = configDirectory.resolve("fonts")
 }
 
 private fun isWindows(): Boolean = System.getProperty("os.name").lowercase().contains("win")
@@ -441,6 +449,11 @@ private fun cacheRoot(): File {
 		osName.contains("win") -> File(System.getenv("LOCALAPPDATA") ?: File(userHome, "AppData/Local").path)
 		else -> File(System.getenv("XDG_CACHE_HOME") ?: File(userHome, ".cache").path)
 	}
+}
+
+private fun desktopCacheDirectory(): File {
+	val overridePath = System.getProperty("yanamix.desktop.cacheDir")?.takeIf { it.isNotBlank() }
+	return overridePath?.let(::File) ?: cacheRoot().resolve("Yanamix")
 }
 
 private fun FileRef.toFile(): File = File(value)

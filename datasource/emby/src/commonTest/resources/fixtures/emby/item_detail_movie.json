@@ -6,14 +6,38 @@
   "Overview": "Example overview",
   "RunTimeTicks": 54000000000,
   "ProductionYear": 2024,
+  "DateCreated": "2024-01-20T15:45:00.0000000Z",
   "ProviderIds": {
     "Tmdb": "12345",
     "Imdb": "tt1234567",
     "UnknownProvider": "ignored-placeholder"
   },
   "ImageTags": {
-    "Primary": "primary-tag-placeholder"
+    "Primary": "primary-tag-placeholder",
+    "Logo": "logo-tag-placeholder",
+    "LogoLightColor": "logo-light-tag-placeholder"
   },
+  "BackdropImageTags": ["backdrop-tag-placeholder"],
+  "ExternalUrls": [
+    { "Name": "IMDb", "Url": "https://www.imdb.com/title/tt1234567/" },
+    { "Name": "TheMovieDb", "Url": "https://www.themoviedb.org/movie/12345" },
+    { "Name": "", "Url": "https://example.invalid/blank-name" },
+    { "Name": "MissingUrl", "Url": "" }
+  ],
+  "People": [
+    {
+      "Id": "person-1",
+      "Name": "Actor Placeholder",
+      "Role": "Lead Placeholder",
+      "Type": "Actor",
+      "PrimaryImageTag": "person-1-primary-placeholder"
+    },
+    {
+      "Id": "person-2",
+      "Name": "Director Placeholder",
+      "Type": "Director"
+    }
+  ],
   "UserData": {
     "PlaybackPositionTicks": 3000000000,
     "Played": false,

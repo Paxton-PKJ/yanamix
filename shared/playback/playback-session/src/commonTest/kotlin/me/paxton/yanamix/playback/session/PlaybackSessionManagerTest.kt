@@ -60,6 +60,18 @@ class PlaybackSessionManagerTest {
     }
 
     @Test
+    fun repeatedStartedEventsReportStartOnce() {
+        val reporter = FakePlaybackReporter()
+        val manager = manager()
+        val session = assertSuccess(runSuspend { manager.prepare(request(reporter = reporter)) }).ref
+
+        assertIs<DomainResult.Success<Unit>>(runSuspend { manager.reportStarted(session, 42.seconds) })
+        assertIs<DomainResult.Success<Unit>>(runSuspend { manager.reportStarted(session, 43.seconds) })
+
+        assertEquals(listOf(42.seconds), reporter.starts.map { it.position })
+    }
+
+    @Test
     fun startedReportUsesResumePositionWhenCallerProvidesIt() {
         val reporter = FakePlaybackReporter()
         val manager = manager()
@@ -157,6 +169,38 @@ class PlaybackSessionManagerTest {
     }
 
     @Test
+    fun repeatedCheckpointProgressAtSamePositionReportsOnce() {
+        val reporter = FakePlaybackReporter()
+        val clock = FakePlaybackReportClock()
+        val manager = manager(clock = clock)
+        val session = assertSuccess(runSuspend { manager.prepare(request(reporter = reporter)) }).ref
+        assertIs<DomainResult.Success<Unit>>(runSuspend { manager.reportStarted(session, 0.seconds) })
+
+        assertIs<DomainResult.Success<Unit>>(
+            runSuspend {
+                manager.reportProgress(
+                    session,
+                    1.seconds,
+                    PlaybackProgressReportReason.Checkpoint,
+                    isPaused = true,
+                )
+            }
+        )
+        assertIs<DomainResult.Success<Unit>>(
+            runSuspend {
+                manager.reportProgress(
+                    session,
+                    1.seconds,
+                    PlaybackProgressReportReason.Checkpoint,
+                    isPaused = true,
+                )
+            }
+        )
+
+        assertEquals(listOf(1.seconds), reporter.progresses.map { it.position })
+    }
+
+    @Test
     fun completedStopsStartedSessionWithoutWatchStateWrite() {
         val reporter = FakePlaybackReporter()
         val manager = manager()
@@ -180,6 +224,7 @@ class PlaybackSessionManagerTest {
         val session = assertSuccess(runSuspend { manager.prepare(request(reporter = reporter)) }).ref
         assertIs<DomainResult.Success<Unit>>(runSuspend { manager.reportStarted(session, 5.seconds) })
 
+        assertIs<DomainResult.Success<Unit>>(runSuspend { manager.reportStopped(session, 45.seconds) })
         assertIs<DomainResult.Success<Unit>>(runSuspend { manager.reportStopped(session, 45.seconds) })
 
         assertEquals(45.seconds, reporter.stops.single().position)

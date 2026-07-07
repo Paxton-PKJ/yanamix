@@ -4,7 +4,10 @@
       "Id": "season-1",
       "Name": "Season 1",
       "Type": "Season",
-      "IndexNumber": 1
+      "IndexNumber": 1,
+      "ExternalUrls": [
+        { "Name": "TheTVDB", "Url": "https://thetvdb.com/series/example/seasons/official/1" }
+      ]
     },
     {
       "Id": "season-2",

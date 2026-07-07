@@ -19,8 +19,13 @@ kotlin {
             implementation(libs.compose.runtime)
             implementation(libs.compose.foundation)
             implementation(libs.compose.material3)
+            implementation(libs.compose.material.icons.extended)
             implementation(libs.compose.ui)
             implementation(libs.kotlinx.coroutines.core)
+        }
+        desktopMain.dependencies {
+            implementation(libs.jna)
+            implementation(libs.jna.platform)
         }
     }
 }

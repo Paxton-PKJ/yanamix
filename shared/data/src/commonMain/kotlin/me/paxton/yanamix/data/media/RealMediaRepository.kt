@@ -1,7 +1,5 @@
 package me.paxton.yanamix.data.media
 
-import kotlinx.serialization.SerialName
-import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import me.paxton.yanamix.data.server.RealServerRepository
 import me.paxton.yanamix.data.toDomainError
@@ -13,14 +11,22 @@ import me.paxton.yanamix.datasource.api.MediaDatasource
 import me.paxton.yanamix.domain.error.DomainError
 import me.paxton.yanamix.domain.error.DomainResult
 import me.paxton.yanamix.domain.id.MediaRef
+import me.paxton.yanamix.domain.id.PersonRef
 import me.paxton.yanamix.domain.id.ServerId
 import me.paxton.yanamix.domain.id.UserId
+import me.paxton.yanamix.domain.media.Genre
+import me.paxton.yanamix.domain.media.GenreQuery
 import me.paxton.yanamix.domain.media.LibraryQuery
 import me.paxton.yanamix.domain.media.LibrarySummary
 import me.paxton.yanamix.domain.media.MediaDetail
 import me.paxton.yanamix.domain.media.MediaItem
 import me.paxton.yanamix.domain.media.MediaQuery
+import me.paxton.yanamix.domain.media.PersonDetail
 import me.paxton.yanamix.domain.media.SearchQuery
+import me.paxton.yanamix.domain.media.SearchFilterOptions
+import me.paxton.yanamix.domain.media.SearchFilterOptionsQuery
+import me.paxton.yanamix.domain.media.SearchResult
+import me.paxton.yanamix.domain.media.SearchSuggestionQuery
 import me.paxton.yanamix.domain.repository.MediaRepository
 import me.paxton.yanamix.platform.api.storage.SettingsStore
 import me.paxton.yanamix.platform.api.storage.TokenStore
@@ -38,10 +44,34 @@ class RealMediaRepository(
         }
     }
 
+    override suspend fun latest(query: MediaQuery): DomainResult<List<MediaItem>> = withStorageErrorMapping {
+        val session = readSession(query.serverId) ?: return@withStorageErrorMapping unauthorized(query.serverId)
+        when (val result = datasource.latest(session, query)) {
+            is DatasourceResult.Success -> DomainResult.Success(result.value.items)
+            is DatasourceResult.Failure -> DomainResult.Failure(result.error.toDomainError())
+        }
+    }
+
+    override suspend fun watchHistory(query: MediaQuery): DomainResult<List<MediaItem>> = withStorageErrorMapping {
+        val session = readSession(query.serverId) ?: return@withStorageErrorMapping unauthorized(query.serverId)
+        when (val result = datasource.watchHistory(session, query)) {
+            is DatasourceResult.Success -> DomainResult.Success(result.value.items)
+            is DatasourceResult.Failure -> DomainResult.Failure(result.error.toDomainError())
+        }
+    }
+
     override suspend fun browse(query: MediaQuery): DomainResult<List<MediaItem>> = withStorageErrorMapping {
         val session = readSession(query.serverId) ?: return@withStorageErrorMapping unauthorized(query.serverId)
         when (val result = datasource.browse(session, query)) {
             is DatasourceResult.Success -> DomainResult.Success(result.value.items)
+            is DatasourceResult.Failure -> DomainResult.Failure(result.error.toDomainError())
+        }
+    }
+
+    override suspend fun genres(query: GenreQuery): DomainResult<List<Genre>> = withStorageErrorMapping {
+        val session = readSession(query.serverId) ?: return@withStorageErrorMapping unauthorized(query.serverId)
+        when (val result = datasource.genres(session, query)) {
+            is DatasourceResult.Success -> DomainResult.Success(result.value)
             is DatasourceResult.Failure -> DomainResult.Failure(result.error.toDomainError())
         }
     }
@@ -54,10 +84,58 @@ class RealMediaRepository(
         }
     }
 
+    override suspend fun searchResults(query: SearchQuery): DomainResult<List<SearchResult>> = withStorageErrorMapping {
+        val session = readSession(query.serverId) ?: return@withStorageErrorMapping unauthorized(query.serverId)
+        when (val result = datasource.searchResults(session, query)) {
+            is DatasourceResult.Success -> DomainResult.Success(result.value.items)
+            is DatasourceResult.Failure -> DomainResult.Failure(result.error.toDomainError())
+        }
+    }
+
+    override suspend fun favorites(query: MediaQuery): DomainResult<List<SearchResult>> = withStorageErrorMapping {
+        val session = readSession(query.serverId) ?: return@withStorageErrorMapping unauthorized(query.serverId)
+        when (val result = datasource.favorites(session, query)) {
+            is DatasourceResult.Success -> DomainResult.Success(result.value.items)
+            is DatasourceResult.Failure -> DomainResult.Failure(result.error.toDomainError())
+        }
+    }
+
+    override suspend fun searchSuggestions(query: SearchSuggestionQuery): DomainResult<List<String>> = withStorageErrorMapping {
+        val session = readSession(query.serverId) ?: return@withStorageErrorMapping unauthorized(query.serverId)
+        when (val result = datasource.searchSuggestions(session, query)) {
+            is DatasourceResult.Success -> DomainResult.Success(result.value)
+            is DatasourceResult.Failure -> DomainResult.Failure(result.error.toDomainError())
+        }
+    }
+
+    override suspend fun searchFilterOptions(query: SearchFilterOptionsQuery): DomainResult<SearchFilterOptions> = withStorageErrorMapping {
+        val session = readSession(query.serverId) ?: return@withStorageErrorMapping unauthorized(query.serverId)
+        when (val result = datasource.searchFilterOptions(session, query)) {
+            is DatasourceResult.Success -> DomainResult.Success(result.value)
+            is DatasourceResult.Failure -> DomainResult.Failure(result.error.toDomainError())
+        }
+    }
+
     override suspend fun details(ref: MediaRef): DomainResult<MediaDetail> = withStorageErrorMapping {
         val session = readSession(ref.serverId) ?: return@withStorageErrorMapping unauthorized(ref.serverId)
         when (val result = datasource.details(session, ref)) {
             is DatasourceResult.Success -> DomainResult.Success(result.value)
+            is DatasourceResult.Failure -> DomainResult.Failure(result.error.toDomainError())
+        }
+    }
+
+    override suspend fun personDetails(ref: PersonRef): DomainResult<PersonDetail> = withStorageErrorMapping {
+        val session = readSession(ref.serverId) ?: return@withStorageErrorMapping unauthorized(ref.serverId)
+        when (val result = datasource.personDetails(session, ref)) {
+            is DatasourceResult.Success -> DomainResult.Success(result.value)
+            is DatasourceResult.Failure -> DomainResult.Failure(result.error.toDomainError())
+        }
+    }
+
+    override suspend fun setFavorite(ref: MediaRef, favorite: Boolean): DomainResult<Unit> = withStorageErrorMapping {
+        val session = readSession(ref.serverId) ?: return@withStorageErrorMapping unauthorized(ref.serverId)
+        when (val result = datasource.setFavorite(session, ref, favorite)) {
+            is DatasourceResult.Success -> DomainResult.Success(Unit)
             is DatasourceResult.Failure -> DomainResult.Failure(result.error.toDomainError())
         }
     }
@@ -98,22 +176,3 @@ class RealMediaRepository(
         }
     }
 }
-
-@Serializable
-private data class ServerRecordsDto(
-    @SerialName("servers") val servers: List<ServerRecordDto> = emptyList(),
-)
-
-@Serializable
-private data class ServerRecordDto(
-    @SerialName("id") val id: String,
-    @SerialName("baseUrl") val baseUrl: String,
-    @SerialName("session") val session: SessionRecordDto? = null,
-)
-
-@Serializable
-private data class SessionRecordDto(
-    @SerialName("sessionId") val sessionId: String,
-    @SerialName("userId") val userId: String,
-    @SerialName("userName") val userName: String,
-)

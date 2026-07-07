@@ -1,0 +1,24 @@
+CREATE TABLE CachedLibrary (
+    server_id TEXT NOT NULL,
+    library_id TEXT NOT NULL,
+    name TEXT NOT NULL,
+    supported_types TEXT NOT NULL,
+    cached_at_epoch_ms INTEGER NOT NULL,
+    PRIMARY KEY (server_id, library_id)
+);
+
+selectByServer:
+SELECT * FROM CachedLibrary WHERE server_id = ?;
+
+insertOrReplace:
+INSERT OR REPLACE INTO CachedLibrary (server_id, library_id, name, supported_types, cached_at_epoch_ms)
+VALUES (?, ?, ?, ?, ?);
+
+deleteByServer:
+DELETE FROM CachedLibrary WHERE server_id = ?;
+
+deleteAll:
+DELETE FROM CachedLibrary;
+
+countAll:
+SELECT COUNT(*) FROM CachedLibrary;

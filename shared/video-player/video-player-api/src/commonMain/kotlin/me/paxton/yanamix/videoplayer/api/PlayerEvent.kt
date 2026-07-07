@@ -17,6 +17,7 @@ sealed interface PlayerEvent {
     data class TracksChanged(
         val tracks: PlayerTracks,
         val selected: SelectedTrackState,
+        val origin: TrackChangeOrigin = TrackChangeOrigin.System,
     ) : PlayerEvent
 
     data class SourceChanged(
@@ -35,8 +36,21 @@ sealed interface PlayerEvent {
         val handle: PlayerSurfaceHandle?,
     ) : PlayerEvent
 
+    /**
+     * The player presented its first decoded video frame to the bound surface for the current load.
+     * Distinct from the `Playing` state, which a backend may enter as soon as playback is *commanded*
+     * (e.g. mpv emits file-loaded before its video output is configured). Consumers that must wait for
+     * actual pixels on the surface — such as the desktop fullscreen overlay that masks mpv's stale
+     * embedded-size swapchain until real frames arrive — should key off this event, not the state.
+     */
+    data object FirstFrameRendered : PlayerEvent
+
     data class ErrorOccurred(
         val error: PlayerError,
+    ) : PlayerEvent
+
+    data class SpeedChanged(
+        val speed: PlaybackSpeed,
     ) : PlayerEvent
 
     data object PlaybackCompleted : PlayerEvent

@@ -12,6 +12,7 @@
         "Primary": "primary-tag-placeholder",
         "Backdrop": "backdrop-tag-placeholder"
       },
+      "BackdropImageTags": ["backdrop-tag-placeholder"],
       "UserData": {
         "PlaybackPositionTicks": 3000000000,
         "Played": false,

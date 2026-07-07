@@ -1,190 +1,2225 @@
 package me.paxton.yanamix.feature.details
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusable
+import androidx.compose.foundation.hoverable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
+import androidx.compose.foundation.interaction.collectIsHoveredAsState
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.calculateEndPadding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.calculateStartPadding
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.HorizontalDivider
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.material3.AssistChip
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.LinearWavyProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Icon
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
+import androidx.compose.material3.VerticalDivider
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ImageNotSupported
+import androidx.compose.material.icons.filled.Movie
+import androidx.compose.material.icons.filled.MusicNote
+import androidx.compose.material.icons.filled.Public
+import androidx.compose.material.icons.filled.Subtitles
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.SubcomposeLayout
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.platform.UriHandler
+import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import me.paxton.yanamix.domain.media.MediaDetail
+import coil3.Image
+import org.jetbrains.compose.resources.DrawableResource
+import org.jetbrains.compose.resources.painterResource
+import yanamix.shared.feature.details.generated.resources.Res
+import yanamix.shared.feature.details.generated.resources.logo_imdb
+import yanamix.shared.feature.details.generated.resources.logo_musicbrainz
+import yanamix.shared.feature.details.generated.resources.logo_tmdb
+import yanamix.shared.feature.details.generated.resources.logo_trakt
+import yanamix.shared.feature.details.generated.resources.logo_tvdb
+import kotlin.time.Duration
+import kotlin.time.Instant
 import me.paxton.yanamix.domain.id.MediaRef
+import me.paxton.yanamix.domain.id.PersonRef
+import me.paxton.yanamix.domain.media.EpisodeSummary
+import me.paxton.yanamix.domain.media.ExternalLink
+import me.paxton.yanamix.domain.media.MediaCredit
+import me.paxton.yanamix.domain.media.MediaDetail
+import me.paxton.yanamix.domain.media.MediaChapter
+import me.paxton.yanamix.domain.media.MediaImageKind
 import me.paxton.yanamix.domain.media.MediaType
-import me.paxton.yanamix.ui.foundation.component.MediaPoster
-import me.paxton.yanamix.ui.foundation.component.YanamixButton
+import me.paxton.yanamix.domain.media.SeasonSummary
+import me.paxton.yanamix.domain.playback.WatchStatus
+import me.paxton.yanamix.domain.settings.AppDisplayLanguage
+import me.paxton.yanamix.domain.settings.AppLanguageSettings
+import me.paxton.yanamix.ui.foundation.component.YanamixActionSurface
+import me.paxton.yanamix.ui.foundation.component.YanamixHighlightableCard
+import me.paxton.yanamix.ui.foundation.component.LocalCardHighlighted
+import me.paxton.yanamix.ui.foundation.component.YanamixDropdownMenu
+import me.paxton.yanamix.ui.foundation.component.YanamixDropdownMenuItem
+import me.paxton.yanamix.ui.foundation.component.YanamixIconButton
+import me.paxton.yanamix.ui.foundation.image.AsyncMediaImage
 import me.paxton.yanamix.ui.foundation.state.ErrorState
 import me.paxton.yanamix.ui.foundation.state.LoadingState
-import kotlin.time.Duration
+import me.paxton.yanamix.ui.foundation.theme.buttonMinHeight
+import me.paxton.yanamix.ui.foundation.theme.cornerRadiusM
+import me.paxton.yanamix.ui.foundation.theme.focusHighlight
+import me.paxton.yanamix.ui.foundation.theme.iconSizeLarge
+import me.paxton.yanamix.ui.foundation.theme.iconSizeSmall
+import me.paxton.yanamix.ui.foundation.theme.spacingL
+import me.paxton.yanamix.ui.foundation.theme.spacingM
+import me.paxton.yanamix.ui.foundation.theme.spacingS
+import me.paxton.yanamix.ui.foundation.theme.spacingXS
+import me.paxton.yanamix.ui.foundation.theme.cardHighlightPadding
+import me.paxton.yanamix.platform.api.system.formatLocalDateTime
+import me.paxton.yanamix.videoplayer.api.PlayerMediaSource
+import me.paxton.yanamix.ui.mediaselect.subtitleLanguageCodeSummary
+
+private val DetailsPlayButtonWidth = 144.dp
 
 @Composable
 fun DetailsScreen(
     state: DetailsUiState,
     onRetry: () -> Unit,
-    onPlay: (MediaRef, Boolean) -> Unit,
+    onPlay: (MediaRef, Boolean, Duration?) -> Unit,
+    onPersonClick: (PersonRef) -> Unit,
+    onSelectSeason: (Int?) -> Unit,
+    onSelectEpisode: (MediaRef) -> Unit,
+    onSelectAudioTrack: (String?) -> Unit,
+    onSelectSubtitleTrack: (String?) -> Unit,
+    onSelectSource: (String?) -> Unit,
+    onToggleFavorite: () -> Unit,
+    onClearFavoriteError: () -> Unit,
+    onToggleWatched: () -> Unit,
+    onClearWatchedError: () -> Unit,
     onBack: () -> Unit,
+    contentPadding: PaddingValues = PaddingValues(0.dp),
+    onCoverImageLoaded: ((Image) -> Unit)? = null,
 ) {
     when (state) {
         is DetailsUiState.Loading -> LoadingState(message = "正在加载详情…")
         is DetailsUiState.Error -> ErrorState(message = state.message, onRetry = onRetry)
         is DetailsUiState.Content -> DetailsContent(
-            detail = state.detail,
+            state = state,
             onPlay = onPlay,
-            onBack = onBack,
+            onPersonClick = onPersonClick,
+            onSelectSeason = onSelectSeason,
+            onSelectEpisode = onSelectEpisode,
+            onSelectAudioTrack = onSelectAudioTrack,
+            onSelectSubtitleTrack = onSelectSubtitleTrack,
+            onSelectSource = onSelectSource,
+            onToggleFavorite = onToggleFavorite,
+            onToggleWatched = onToggleWatched,
+            contentPadding = contentPadding,
+            onCoverImageLoaded = onCoverImageLoaded,
+        )
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun DetailsContent(
+    state: DetailsUiState.Content,
+    onPlay: (MediaRef, Boolean, Duration?) -> Unit,
+    onPersonClick: (PersonRef) -> Unit,
+    onSelectSeason: (Int?) -> Unit,
+    onSelectEpisode: (MediaRef) -> Unit,
+    onSelectAudioTrack: (String?) -> Unit,
+    onSelectSubtitleTrack: (String?) -> Unit,
+    onSelectSource: (String?) -> Unit,
+    onToggleFavorite: () -> Unit,
+    onToggleWatched: () -> Unit,
+    contentPadding: PaddingValues,
+    onCoverImageLoaded: ((Image) -> Unit)? = null,
+) {
+    val detail = state.detail
+    val layoutDirection = LocalLayoutDirection.current
+    val startInset = contentPadding.calculateStartPadding(layoutDirection)
+    val endInset = contentPadding.calculateEndPadding(layoutDirection)
+    val bottomInset = contentPadding.calculateBottomPadding()
+    val horizontal = Modifier.padding(start = startInset + spacingL, end = endInset + spacingL)
+    val appDisplayLanguage = AppLanguageSettings.lockedDisplayLanguage
+
+    var showOverviewSheet by remember { mutableStateOf(false) }
+
+    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+        val heroHeight = maxHeight * 0.55f
+
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState()),
+        ) {
+            DetailsHeroBackdrop(
+                detail = detail,
+                heroHeight = heroHeight,
+                modifier = Modifier.fillMaxWidth().height(heroHeight),
+                onCoverImageLoaded = onCoverImageLoaded,
+            ) {
+                FavoriteButton(state = state, onToggleFavorite = onToggleFavorite)
+                MarkWatchedButton(
+                    isWatched = state.currentTargetWatched,
+                    onToggle = onToggleWatched,
+                    appDisplayLanguage = appDisplayLanguage,
+                )
+            }
+
+            Spacer(Modifier.height(spacingM))
+
+            // 分级 · 年份 · 评分，左对齐
+            val metaParts = buildList {
+                detail.contentRating?.let { add(it) }
+                detail.productionYear?.let { add(it.toString()) }
+                detail.communityRating?.let { add("★ ${formatRating(it)}") }
+            }
+            if (metaParts.isNotEmpty()) {
+                Text(
+                    text = metaParts.joinToString("  ·  "),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = horizontal,
+                )
+            }
+
+            if (detail.genres.isNotEmpty()) {
+                Spacer(Modifier.height(spacingS))
+                GenreRow(genres = detail.genres, modifier = horizontal)
+            }
+
+            Spacer(Modifier.height(spacingM))
+            // 选轨器/播放按钮块：切集时不整块重建、不做整块 crossfade。
+            // 整块 crossfade 会带来 SizeTransform 尺寸弹簧，既让下方简介被顶上去（问题①），
+            // 又使胶囊无法就地做 Ready→Loading 相位过渡（问题②）。改为块内各元素各自就地过渡：
+            // 播放按钮文案 crossfade + 进度伸缩，胶囊段内 spinner↔文字 crossfade，标签行等高占位固定。
+            Column(modifier = horizontal) {
+                ActionRow(
+                    state = state,
+                    appDisplayLanguage = appDisplayLanguage,
+                    onPlay = onPlay,
+                    onSelectAudioTrack = onSelectAudioTrack,
+                    onSelectSubtitleTrack = onSelectSubtitleTrack,
+                    onSelectSource = onSelectSource,
+                )
+            }
+
+            // 简介块：与选轨器过渡完全解耦，只在简介文本变化时自身 crossfade。
+            // 竖屏时简介在选轨器下方，切集时随内容淡入淡出即可，不受选轨器加载态影响。
+            AnimatedContent(
+                targetState = state.overview,
+                transitionSpec = { fadeIn() togetherWith fadeOut() },
+                label = "detailsOverview",
+            ) { overview ->
+                if (overview != null) {
+                    Column(modifier = horizontal) {
+                        Spacer(Modifier.height(spacingM))
+                        Text(
+                            text = overview,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 4,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.widthIn(max = 600.dp).clickable { showOverviewSheet = true },
+                        )
+                    }
+                }
+            }
+
+            state.favoriteError?.let { message ->
+                Spacer(Modifier.height(spacingS))
+                Text(
+                    text = message,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error,
+                    modifier = horizontal,
+                )
+            }
+
+            state.watchedError?.let { message ->
+                Spacer(Modifier.height(spacingS))
+                Text(
+                    text = watchedErrorLabel(appDisplayLanguage, message),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error,
+                    modifier = horizontal,
+                )
+            }
+
+            if (detail.type == MediaType.Series && state.seasonEpisodes.isNotEmpty()) {
+                Spacer(Modifier.height(spacingL))
+                SectionTitle("剧集", modifier = horizontal)
+                Spacer(Modifier.height(spacingS))
+                EpisodeRail(
+                    episodes = state.seasonEpisodes,
+                    selectedEpisodeRef = state.selectedEpisodeRef,
+                    onEpisodeClick = { episodeId ->
+                        val episodeRef = MediaRef(detail.ref.serverId, episodeId)
+                        if (state.selectedEpisodeRef == episodeRef) {
+                            onPlay(episodeRef, true, null)
+                        } else {
+                            onSelectEpisode(episodeRef)
+                        }
+                    },
+                    contentPadding = PaddingValues(start = startInset + spacingL, end = endInset + spacingL),
+                )
+            }
+
+            // 章节：当前播放目标（电影/选中集，跟随「已看」等目标层级）的章节列表，仅在有章节数据时整栏渲染。
+            // 卡片复用集卡片版式（200dp 宽、112dp 图），主标题为章节标题、副标题为章节起始时间戳。
+            // 点击某章节即以当前目标从该章节起始位置起播（startPosition 直传播放页 seek）。
+            val chapters = state.currentTargetChapters
+            if (chapters.isNotEmpty()) {
+                Spacer(Modifier.height(spacingL))
+                SectionTitle(chapterLabel(appDisplayLanguage, ChaptersKey.SectionTitle), modifier = horizontal)
+                Spacer(Modifier.height(spacingS))
+                ChapterRail(
+                    chapters = chapters,
+                    appDisplayLanguage = appDisplayLanguage,
+                    onChapterClick = { chapter ->
+                        val targetRef = state.playbackTargetRef ?: detail.ref
+                        onPlay(targetRef, true, chapter.startPosition)
+                    },
+                    contentPadding = PaddingValues(start = startInset + spacingL, end = endInset + spacingL),
+                )
+            }
+
+            if (detail.type == MediaType.Series && detail.seasons.isNotEmpty()) {
+                Spacer(Modifier.height(spacingL))
+                SectionTitle("季", modifier = horizontal)
+                Spacer(Modifier.height(spacingS))
+                SeasonRail(
+                    seasons = detail.seasons,
+                    selectedSeasonNumber = state.selectedSeasonNumber,
+                    onSelectSeason = onSelectSeason,
+                    contentPadding = PaddingValues(start = startInset + spacingL, end = endInset + spacingL),
+                )
+            }
+
+            if (detail.credits.isNotEmpty()) {
+                Spacer(Modifier.height(spacingL))
+                SectionTitle("演职人员", modifier = horizontal)
+                Spacer(Modifier.height(spacingS))
+                CreditRail(
+                    credits = detail.credits,
+                    appDisplayLanguage = appDisplayLanguage,
+                    onPersonClick = onPersonClick,
+                    contentPadding = PaddingValues(start = startInset + spacingL, end = endInset + spacingL),
+                )
+            }
+
+            // 外部链接：当前目标（电影/选中集/选中季，跟随简介的层级选择）的 Emby ExternalUrls。
+            // 位于演职人员 rail 下方；无链接时展示标题 + 空态文字（不整栏隐藏）。
+            Spacer(Modifier.height(spacingL))
+            ExternalLinksSection(
+                links = state.currentTargetExternalLinks,
+                appDisplayLanguage = appDisplayLanguage,
+                modifier = horizontal,
+            )
+
+            // 媒体信息：当前选中集/源的文件信息与逐轨元数据。仅在选轨器就绪（sources 已解析）时整栏渲染，
+            // 未就绪不占位——本栏在页面最底部，缺失时下方无内容被顶动，无需保留行高。
+            if (state.trackPreviewState == TrackPreviewState.Ready) {
+                val mediaInfoSource = state.sources.firstOrNull { it.id == state.selectedTracks.preferredSourceId }
+                    ?: state.sources.firstOrNull()
+                if (mediaInfoSource != null) {
+                    Spacer(Modifier.height(spacingL))
+                    MediaInfoSection(
+                        source = mediaInfoSource,
+                        dateCreated = state.currentTargetDateCreated,
+                        runtime = state.currentTargetRuntime,
+                        appDisplayLanguage = appDisplayLanguage,
+                        titleModifier = horizontal,
+                        railContentPadding = PaddingValues(start = startInset + spacingL, end = endInset + spacingL),
+                    )
+                }
+            }
+
+            Spacer(Modifier.height(bottomInset + 24.dp))
+        }
+    }
+
+    // ModalBottomSheet 显示全文简介
+    if (showOverviewSheet) {
+        state.overview?.let { overview ->
+            ModalBottomSheet(onDismissRequest = { showOverviewSheet = false }) {
+                Text(
+                    text = overview,
+                    style = MaterialTheme.typography.bodyMedium,
+                    modifier = Modifier
+                        .padding(horizontal = 24.dp, vertical = 16.dp)
+                        .verticalScroll(rememberScrollState()),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun DetailsHeroBackdrop(
+    detail: MediaDetail,
+    heroHeight: Dp,
+    modifier: Modifier = Modifier,
+    onCoverImageLoaded: ((Image) -> Unit)? = null,
+    logoActions: @Composable RowScope.() -> Unit = {},
+) {
+    val backdropUrl = detail.images.firstOrNull { it.kind == MediaImageKind.Backdrop }?.url
+        ?: detail.images.firstOrNull { it.kind == MediaImageKind.Thumbnail }?.url
+        ?: detail.images.firstOrNull { it.kind == MediaImageKind.Primary }?.url
+    val logoUrl = detail.images.firstOrNull { it.kind == MediaImageKind.Logo }?.url
+    val lightLogoUrl = detail.images.firstOrNull { it.kind == MediaImageKind.LogoLight }?.url
+
+    Box(modifier = modifier) {
+        if (backdropUrl != null) {
+            AsyncMediaImage(
+                url = backdropUrl,
+                contentDescription = detail.title,
+                modifier = Modifier.fillMaxSize(),
+                contentScale = ContentScale.Crop,
+                placeholderLabel = null,
+                onImageLoaded = onCoverImageLoaded ?: {},
+            )
+        }
+
+        val gradientColor = MaterialTheme.colorScheme.background
+        Box(
+            modifier = Modifier.fillMaxSize().drawWithCache {
+                val brush = Brush.verticalGradient(
+                    colors = listOf(Color.Transparent, gradientColor.copy(alpha = 0.6f), gradientColor),
+                    startY = size.height * 0.35f,
+                    endY = size.height,
+                )
+                onDrawBehind { drawRect(brush) }
+            },
+        )
+
+        BoxWithConstraints(
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth()
+                .padding(horizontal = spacingL, vertical = spacingL),
+            contentAlignment = Alignment.Center,
+        ) {
+            val useLightLogo = gradientColor.luminance() < 0.5f
+            val resolvedLogoUrl = if (useLightLogo) (lightLogoUrl ?: logoUrl) else (logoUrl ?: lightLogoUrl)
+            val logoMaxHeight = heroHeight * 0.22f
+            val logoMaxWidth = maxWidth * 0.62f
+
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                if (resolvedLogoUrl != null) {
+                    AsyncMediaImage(
+                        url = resolvedLogoUrl,
+                        contentDescription = detail.title,
+                        modifier = Modifier
+                            .heightIn(min = 56.dp, max = logoMaxHeight)
+                            .widthIn(max = logoMaxWidth),
+                        contentScale = ContentScale.Fit,
+                        loadingContent = { DetailsLogoText(detail.title) },
+                        errorContent = { DetailsLogoText(detail.title) },
+                    )
+                } else {
+                    DetailsLogoText(detail.title)
+                }
+                Spacer(Modifier.height(spacingS))
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(spacingS),
+                    verticalAlignment = Alignment.CenterVertically,
+                    content = logoActions,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun DetailsLogoText(title: String) {
+    Text(
+        text = title,
+        style = MaterialTheme.typography.headlineMedium,
+        color = Color.White,
+        fontWeight = FontWeight.Bold,
+    )
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun GenreRow(genres: List<String>, modifier: Modifier = Modifier) {
+    FlowRow(
+        modifier = modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(spacingS),
+        verticalArrangement = Arrangement.spacedBy(spacingXS),
+    ) {
+        genres.forEach { genre ->
+            AssistChip(onClick = {}, label = { Text(genre) })
+        }
+    }
+}
+
+@Composable
+private fun ActionRow(
+    state: DetailsUiState.Content,
+    appDisplayLanguage: AppDisplayLanguage,
+    onPlay: (MediaRef, Boolean, Duration?) -> Unit,
+    onSelectAudioTrack: (String?) -> Unit,
+    onSelectSubtitleTrack: (String?) -> Unit,
+    onSelectSource: (String?) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val tracks = state.tracks
+    val selectedSource = state.sources.firstOrNull { it.id == state.selectedTracks.preferredSourceId }
+        ?: state.sources.firstOrNull()
+    val orientationUi = me.paxton.yanamix.ui.adaptive.LocalOrientationUi.current
+    val isPortrait = orientationUi == me.paxton.yanamix.ui.adaptive.OrientationUi.PortraitUi
+
+    if (isPortrait) {
+        // 竖屏 UI：三行居中 —— 第一行播放按钮；第二行三分胶囊（版本/音轨/字幕，无数据段隐藏）；第三行版本标签。
+        Column(
+            modifier = modifier.fillMaxWidth(),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(spacingS),
+        ) {
+            // 第一行：播放按钮
+            PlayButton(
+                button = state.playbackButton,
+                modifier = Modifier.width(DetailsPlayButtonWidth),
+                onClick = { state.playbackTargetRef?.let { onPlay(it, true, null) } },
+            )
+            // 第二行：版本 + 音轨 + 字幕合并为单个三分胶囊；任一段无数据则隐藏该段，全无则整胶囊不显示。
+            TrackSegmentedPicker(
+                sources = state.sources,
+                selectedSourceId = state.selectedTracks.preferredSourceId,
+                tracks = tracks,
+                previewState = state.trackPreviewState,
+                appDisplayLanguage = appDisplayLanguage,
+                selectedAudioTrackId = state.selectedTracks.audioTrackId,
+                selectedSubtitleTrackId = state.selectedTracks.subtitleTrackId,
+                onSelectSource = onSelectSource,
+                onSelectAudioTrack = onSelectAudioTrack,
+                onSelectSubtitleTrack = onSelectSubtitleTrack,
+                fillWidth = true,
+            )
+            // 第三行：版本标签。切集加载态标签未就绪也保留等高占位，防止下方简介上移侵占其位置（问题②）。
+            ReservedSourceTagRow(selectedSource)
+        }
+    } else {
+        // 横屏 UI：宽度不足时，轨道选择器与版本标签整体换到播放按钮下方。
+        LandscapeActionLayout(
+            modifier = modifier.fillMaxWidth(),
+            playButton = {
+                PlayButton(
+                    button = state.playbackButton,
+                    modifier = Modifier.width(DetailsPlayButtonWidth),
+                    onClick = { state.playbackTargetRef?.let { onPlay(it, true, null) } },
+                )
+            },
+            controls = { stacked, includeSourceTags ->
+                LandscapeActionControls(
+                    state = state,
+                    tracks = tracks,
+                    selectedSource = selectedSource,
+                    appDisplayLanguage = appDisplayLanguage,
+                    stacked = stacked,
+                    includeSourceTags = includeSourceTags,
+                    onSelectAudioTrack = onSelectAudioTrack,
+                    onSelectSubtitleTrack = onSelectSubtitleTrack,
+                    onSelectSource = onSelectSource,
+                )
+            },
         )
     }
 }
 
 @Composable
-private fun DetailsContent(
-    detail: MediaDetail,
-    onPlay: (MediaRef, Boolean) -> Unit,
-    onBack: () -> Unit,
+private fun LandscapeActionLayout(
+    playButton: @Composable () -> Unit,
+    controls: @Composable (stacked: Boolean, includeSourceTags: Boolean) -> Unit,
+    modifier: Modifier = Modifier,
 ) {
-    Column(
-        modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
-    ) {
-        Row(modifier = Modifier.padding(16.dp)) {
-            MediaPoster(
-                images = detail.images,
-                title = "",
-                modifier = Modifier,
+    SubcomposeLayout(modifier = modifier) { constraints ->
+        val looseConstraints = Constraints(
+            minWidth = 0,
+            maxWidth = Constraints.Infinity,
+            minHeight = 0,
+            maxHeight = constraints.maxHeight,
+        )
+        val gap = spacingS.roundToPx()
+        val playPlaceable = subcompose(LandscapeActionSlot.Play) {
+            Box { playButton() }
+        }.first().measure(looseConstraints)
+        val dividerPlaceable = subcompose(LandscapeActionSlot.Divider) {
+            Box(
+                modifier = Modifier.height(buttonMinHeight),
+                contentAlignment = Alignment.Center,
+            ) {
+                VerticalDivider(modifier = Modifier.height(32.dp))
+            }
+        }.first().measure(looseConstraints)
+        val inlineControlsHeaderPlaceable = subcompose(LandscapeActionSlot.InlineControlsHeader) {
+            Box { controls(false, false) }
+        }.first().measure(looseConstraints)
+        val oneLineWidth = playPlaceable.width + gap + dividerPlaceable.width + gap + inlineControlsHeaderPlaceable.width
+        val useOneLine = oneLineWidth <= constraints.maxWidth
+
+        if (useOneLine) {
+            val controlsX = playPlaceable.width + gap + dividerPlaceable.width + gap
+            val inlineControlsPlaceable = subcompose(LandscapeActionSlot.InlineControls) {
+                Box { controls(false, true) }
+            }.first().measure(
+                Constraints(
+                    minWidth = 0,
+                    maxWidth = (constraints.maxWidth - controlsX).coerceAtLeast(0),
+                    minHeight = 0,
+                    maxHeight = constraints.maxHeight,
+                )
             )
-
-            Spacer(Modifier.width(16.dp))
-
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = detail.title,
-                    style = MaterialTheme.typography.headlineSmall,
+            val height = maxOf(playPlaceable.height, dividerPlaceable.height, inlineControlsPlaceable.height)
+            layout(width = constraints.maxWidth, height = height) {
+                playPlaceable.placeRelative(0, 0)
+                val dividerX = playPlaceable.width + gap
+                dividerPlaceable.placeRelative(dividerX, 0)
+                inlineControlsPlaceable.placeRelative(controlsX, 0)
+            }
+        } else {
+            val stackedControlsPlaceable = subcompose(LandscapeActionSlot.StackedControls) {
+                Box { controls(true, true) }
+            }.first().measure(
+                Constraints(
+                    minWidth = 0,
+                    maxWidth = constraints.maxWidth,
+                    minHeight = 0,
+                    maxHeight = constraints.maxHeight,
                 )
-
-                detail.productionYear?.let { year ->
-                    Text(
-                        text = year.toString(),
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-
-                detail.runtime?.let { runtime ->
-                    Text(
-                        text = runtime.formatClock(),
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-
-                Text(
-                    text = detail.type.name,
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.primary,
-                )
+            )
+            val height = playPlaceable.height + gap + stackedControlsPlaceable.height
+            layout(width = constraints.maxWidth, height = height) {
+                playPlaceable.placeRelative(0, 0)
+                stackedControlsPlaceable.placeRelative(0, playPlaceable.height + gap)
             }
         }
-
-        Spacer(Modifier.height(8.dp))
-
-        Row(modifier = Modifier.padding(horizontal = 16.dp)) {
-            val playbackRef = detail.primaryPlaybackRef()
-            YanamixButton(
-                text = detail.primaryPlaybackButtonText(),
-                onClick = { playbackRef?.let { onPlay(it, false) } },
-                modifier = Modifier.weight(1f),
-                enabled = playbackRef != null,
-            )
-        }
-
-        detail.overview?.let { overview ->
-            Spacer(Modifier.height(16.dp))
-            Text(
-                text = "简介",
-                style = MaterialTheme.typography.titleMedium,
-                modifier = Modifier.padding(horizontal = 16.dp),
-            )
-            Text(
-                text = overview,
-                style = MaterialTheme.typography.bodyMedium,
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
-            )
-        }
-
-        if (detail.externalIds.isNotEmpty()) {
-            Spacer(Modifier.height(16.dp))
-            HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp))
-            Spacer(Modifier.height(8.dp))
-            Text(
-                text = "外部 ID",
-                style = MaterialTheme.typography.titleMedium,
-                modifier = Modifier.padding(horizontal = 16.dp),
-            )
-            detail.externalIds.forEach { (source, id) ->
-                Text(
-                    text = "${source.name}: $id",
-                    style = MaterialTheme.typography.bodySmall,
-                    modifier = Modifier.padding(horizontal = 16.dp),
-                )
-            }
-        }
-
-        if (detail.type == MediaType.Series && detail.seasons.isNotEmpty()) {
-            Spacer(Modifier.height(16.dp))
-            HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp))
-            Spacer(Modifier.height(8.dp))
-            Text(
-                text = "季",
-                style = MaterialTheme.typography.titleMedium,
-                modifier = Modifier.padding(horizontal = 16.dp),
-            )
-            detail.seasons.forEach { season ->
-                Text(
-                    text = "${season.title}（${season.episodeCount ?: "?"} 集）",
-                    style = MaterialTheme.typography.bodyMedium,
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp),
-                )
-            }
-        }
-
-        if (detail.type == MediaType.Series && detail.episodes.isNotEmpty()) {
-            Spacer(Modifier.height(16.dp))
-            HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp))
-            Spacer(Modifier.height(8.dp))
-            Text(
-                text = "集",
-                style = MaterialTheme.typography.titleMedium,
-                modifier = Modifier.padding(horizontal = 16.dp),
-            )
-            detail.episodes.forEach { episode ->
-                val season = episode.seasonNumber?.let { "S$it" }.orEmpty()
-                val number = episode.episodeNumber?.let { "E$it" }.orEmpty()
-                val runtime = episode.runtime?.let { " · ${it.formatClock()}" }.orEmpty()
-                YanamixButton(
-                    text = listOf(season, number).filter { it.isNotBlank() }.joinToString(" ") + " ${episode.title}$runtime",
-                    onClick = { onPlay(MediaRef(detail.ref.serverId, episode.id), false) },
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp),
-                )
-            }
-        }
-
-        Spacer(Modifier.height(24.dp))
     }
 }
 
-private fun Duration.formatClock(): String {
-    val totalSeconds = inWholeSeconds
-    val h = totalSeconds / 3600
-    val m = (totalSeconds % 3600) / 60
-    val s = totalSeconds % 60
-    return if (h > 0) {
-        "${h}:${m.toString().padStart(2, '0')}:${s.toString().padStart(2, '0')}"
-    } else {
-        "${m}:${s.toString().padStart(2, '0')}"
+private enum class LandscapeActionSlot { Play, Divider, InlineControlsHeader, InlineControls, StackedControls }
+
+@Composable
+private fun LandscapeActionControls(
+    state: DetailsUiState.Content,
+    tracks: me.paxton.yanamix.videoplayer.api.PlayerTracks?,
+    selectedSource: PlayerMediaSource?,
+    appDisplayLanguage: AppDisplayLanguage,
+    stacked: Boolean,
+    includeSourceTags: Boolean,
+    onSelectAudioTrack: (String?) -> Unit,
+    onSelectSubtitleTrack: (String?) -> Unit,
+    onSelectSource: (String?) -> Unit,
+) {
+    Column {
+        // 版本/音轨/字幕合并为单个三分胶囊；横屏堆叠时填满宽度，内联时按内容宽度。
+        TrackSegmentedPicker(
+            sources = state.sources,
+            selectedSourceId = state.selectedTracks.preferredSourceId,
+            tracks = tracks,
+            previewState = state.trackPreviewState,
+            appDisplayLanguage = appDisplayLanguage,
+            selectedAudioTrackId = state.selectedTracks.audioTrackId,
+            selectedSubtitleTrackId = state.selectedTracks.subtitleTrackId,
+            onSelectSource = onSelectSource,
+            onSelectAudioTrack = onSelectAudioTrack,
+            onSelectSubtitleTrack = onSelectSubtitleTrack,
+            fillWidth = stacked,
+        )
+        if (includeSourceTags) {
+            // 切集加载态标签未就绪也保留等高占位，防止下方简介上移侵占其位置（问题②）。
+            ReservedSourceTagRow(selectedSource)
+        }
     }
+}
+
+@Composable
+private fun FavoriteButton(
+    state: DetailsUiState.Content,
+    onToggleFavorite: () -> Unit,
+) {
+    YanamixIconButton(
+        onClick = onToggleFavorite,
+        contentDescription = if (state.detail.isFavorite) "已收藏" else "收藏",
+    ) {
+        Text(text = if (state.detail.isFavorite) "♥" else "♡", style = MaterialTheme.typography.titleLarge)
+    }
+}
+
+/**
+ * 标记已看 / 取消标记已看按钮，位于 logo 下方按钮行（与收藏按钮并列）。
+ * 作用于当前播放目标（影片自身或当前选中集），与播放按钮语义一致。
+ */
+@Composable
+private fun MarkWatchedButton(
+    isWatched: Boolean,
+    onToggle: () -> Unit,
+    appDisplayLanguage: AppDisplayLanguage,
+) {
+    YanamixIconButton(
+        onClick = onToggle,
+        contentDescription = watchedToggleContentDescription(appDisplayLanguage, isWatched),
+    ) {
+        Text(
+            text = if (isWatched) "✓" else "○",
+            style = MaterialTheme.typography.titleLarge,
+        )
+    }
+}
+
+@Composable
+private fun PlayButton(
+    button: PlaybackButtonState,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val shape = RoundedCornerShape(percent = 50)
+    Box(
+        modifier = modifier
+            .height(buttonMinHeight)
+            .clip(shape)
+            .background(MaterialTheme.colorScheme.primary)
+            .alpha(if (button.enabled) 1f else 0.38f)
+            .clickable(enabled = button.enabled, onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        // 进度填充：按 position/duration 百分比，duration 缺失则不填；与外层共享胶囊裁剪。
+        // 切集时进度比例变化（如 30%→新集 0%）用 animateFloatAsState 平滑伸缩，而非瞬跳。
+        val targetFraction = button.progressFraction ?: 0f
+        val animatedFraction by animateFloatAsState(targetFraction, label = "playButtonProgress")
+        if (animatedFraction > 0f) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.CenterStart)
+                    .fillMaxHeight()
+                    .fillMaxWidth(animatedFraction)
+                    .background(MaterialTheme.colorScheme.primaryContainer),
+            )
+        }
+        // 文案变化（切集导致「播放/继续观看」等文案切换）段内 crossfade，不硬切。
+        AnimatedContent(
+            targetState = button.text,
+            transitionSpec = { fadeIn() togetherWith fadeOut() },
+            label = "playButtonText",
+        ) { text ->
+            Text(
+                text = text,
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.onPrimary,
+                maxLines = 1,
+                modifier = Modifier.padding(horizontal = spacingL),
+            )
+        }
+    }
+}
+
+private data class TrackOption(val id: String, val label: String, val subtitle: String? = null)
+
+// 胶囊的三种相位：加载中 / 不可用 / 就绪。三相位共用同一 Row 结构（三段占位），
+// 让 Loading→Ready 在胶囊内部就地过渡，而不是切换到另一套组件再整块淡入（问题③）。
+private enum class CapsulePhase { Loading, Unavailable, Ready }
+
+/**
+ * 三分胶囊选择器：把「版本 / 音轨 / 字幕」三个原分离的选轨器合并为单个圆角胶囊，
+ * 三段紧邻、中间以细分隔线分隔，点击某段弹出该段下拉。任一段无数据则隐藏该段；
+ * 全部无数据时整胶囊不渲染。[fillWidth]=true 时各段均分宽度（竖屏 / 横屏堆叠），
+ * 否则按内容宽度（横屏内联，与播放按钮同行）。
+ */
+@Composable
+private fun TrackSegmentedPicker(
+    sources: List<PlayerMediaSource>,
+    selectedSourceId: String?,
+    tracks: me.paxton.yanamix.videoplayer.api.PlayerTracks?,
+    previewState: TrackPreviewState,
+    appDisplayLanguage: AppDisplayLanguage,
+    selectedAudioTrackId: String?,
+    selectedSubtitleTrackId: String?,
+    onSelectSource: (String?) -> Unit,
+    onSelectAudioTrack: (String?) -> Unit,
+    onSelectSubtitleTrack: (String?) -> Unit,
+    fillWidth: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    val phase = when (previewState) {
+        TrackPreviewState.Loading -> CapsulePhase.Loading
+        TrackPreviewState.Unavailable -> CapsulePhase.Unavailable
+        else -> CapsulePhase.Ready
+    }
+
+    val selectedSource = sources.firstOrNull { it.id == selectedSourceId } ?: sources.firstOrNull()
+    val audioOptions = tracks?.audio?.map { TrackOption(it.id, it.displayName ?: it.language ?: it.id) } ?: emptyList()
+    val subtitleOptions = tracks?.subtitles?.map {
+        TrackOption(
+            id = it.id,
+            label = it.displayName ?: it.title ?: it.language ?: it.id,
+            subtitle = subtitleLanguageCodeSummary(it.language, it.title ?: it.displayName),
+        )
+    } ?: emptyList()
+
+    // Ready 相位的真实分段：仅保留有数据的段（版本需 sources 非空；音轨需有音轨；字幕需有字幕，无字幕时整段隐藏）。
+    // 段 lambda 在 RowScope 上下文中执行，weight(1f) 在此处构建后传入段按钮（段按钮自身无 RowScope 接收者）。
+    val readySegments: List<@Composable RowScope.() -> Unit> = buildList {
+        if (sources.isNotEmpty() && selectedSource != null) {
+            add {
+                TrackSegmentButton(
+                    label = "版本",
+                    selectedLabel = selectedSource.sourceTitle(),
+                    modifier = if (fillWidth) Modifier.weight(1f) else Modifier,
+                ) { onDismiss ->
+                    sources.forEach { source ->
+                        SourceDropdownItem(
+                            source = source,
+                            onClick = { onDismiss(); onSelectSource(source.id) },
+                        )
+                    }
+                }
+            }
+        }
+        if (audioOptions.isNotEmpty()) {
+            add {
+                TrackSegmentButton(
+                    label = "音轨",
+                    selectedLabel = audioOptions.firstOrNull { it.id == selectedAudioTrackId }?.label ?: "默认",
+                    modifier = if (fillWidth) Modifier.weight(1f) else Modifier,
+                ) { onDismiss ->
+                    audioOptions.forEach { option ->
+                        YanamixDropdownMenuItem(
+                            text = option.label,
+                            onClick = { onDismiss(); onSelectAudioTrack(option.id) },
+                        )
+                    }
+                }
+            }
+        }
+        if (subtitleOptions.isNotEmpty()) {
+            add {
+                TrackSegmentButton(
+                    label = "字幕",
+                    selectedLabel = subtitleOptions.firstOrNull { it.id == selectedSubtitleTrackId }?.label
+                        ?: if (selectedSubtitleTrackId == null) "关闭" else "默认",
+                    modifier = if (fillWidth) Modifier.weight(1f) else Modifier,
+                ) { onDismiss ->
+                    YanamixDropdownMenuItem(
+                        text = "关闭",
+                        onClick = { onDismiss(); onSelectSubtitleTrack(null) },
+                    )
+                    subtitleOptions.forEach { option ->
+                        YanamixDropdownMenuItem(
+                            text = option.label,
+                            subtitle = option.subtitle,
+                            onClick = { onDismiss(); onSelectSubtitleTrack(option.id) },
+                        )
+                    }
+                }
+            }
+        }
+    }
+    // Ready 且无任何真实分段：整胶囊不渲染（无版本/音轨/字幕数据）。
+    if (phase == CapsulePhase.Ready && readySegments.isEmpty()) return
+
+    // 实际渲染的分段：Ready 用真实分段；Loading/Unavailable 用三段固定占位（版本/音轨/字幕），
+    // 保持三段结构不变，让 Loading→Ready 在同一 Row 内就地过渡，而不是切换到另一套组件再整块淡入（问题③）。
+    val unavailableLabel = trackUnavailableLabel(appDisplayLanguage)
+    val segments: List<@Composable RowScope.() -> Unit> = when (phase) {
+        CapsulePhase.Ready -> readySegments
+        else -> listOf("版本", "音轨", "字幕").map { label ->
+            {
+                TrackSegmentButton(
+                    label = label,
+                    selectedLabel = unavailableLabel,
+                    modifier = if (fillWidth) Modifier.weight(1f) else Modifier,
+                    enabled = false,
+                    loading = phase == CapsulePhase.Loading,
+                ) {}
+            }
+        }
+    }
+
+    Row(
+        modifier = modifier
+            .then(if (fillWidth) Modifier.fillMaxWidth() else Modifier)
+            .height(buttonMinHeight)
+            .clip(RoundedCornerShape(percent = 50))
+            .border(
+                width = 1.dp,
+                color = MaterialTheme.colorScheme.outlineVariant,
+                shape = RoundedCornerShape(percent = 50),
+            )
+            // 内容宽度变化（分段数量变化、内联态文字长度变化）时平滑伸缩（问题①）。
+            // 竖屏 fillWidth 时宽度恒为满宽，此处仅对横屏内联的宽度变化生效。
+            .animateContentSize(),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        segments.forEachIndexed { index, segment ->
+            if (index > 0) {
+                VerticalDivider(
+                    modifier = Modifier.height(24.dp),
+                    color = MaterialTheme.colorScheme.outlineVariant,
+                )
+            }
+            segment()
+        }
+    }
+}
+
+/**
+ * 胶囊中的单段按钮：显示「label：selectedLabel」，点击弹出 [dropdown] 内容。
+ * [modifier] 由调用方在 RowScope 中构建（fillWidth 时传 weight(1f) 均分宽度，否则按内容宽度）。
+ */
+@Composable
+private fun TrackSegmentButton(
+    label: String,
+    selectedLabel: String,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    loading: Boolean = false,
+    dropdown: @Composable (onDismiss: () -> Unit) -> Unit,
+) {
+    var expanded by remember { mutableStateOf(false) }
+    Box(
+        modifier = modifier
+            .height(buttonMinHeight)
+            .clickable(enabled = enabled) { expanded = true }
+            .padding(horizontal = spacingM),
+        contentAlignment = Alignment.Center,
+    ) {
+        // Loading↔文字、以及文字内容变化都在段内 crossfade：spinner→文字不闪切，选中标签变化平滑淡换（问题①③）。
+        // key 用 loading + 完整文案，任一变化即触发一次淡入淡出；宽度伸缩交给外层 Row 的 animateContentSize。
+        val content = if (loading) null else "$label：$selectedLabel"
+        AnimatedContent(
+            targetState = content,
+            transitionSpec = { fadeIn() togetherWith fadeOut() },
+            label = "trackSegmentContent",
+        ) { text ->
+            if (text == null) {
+                CircularProgressIndicator(
+                    modifier = Modifier.width(18.dp).height(18.dp),
+                    strokeWidth = 2.dp,
+                )
+            } else {
+                Text(
+                    text = text,
+                    style = MaterialTheme.typography.labelLarge,
+                    color = if (enabled) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+        YanamixDropdownMenu(
+            expanded = expanded,
+            onDismissRequest = { expanded = false },
+        ) {
+            // 函数类型调用不能用命名参数，按位置传 onDismiss（= 关闭本段下拉）。
+            dropdown { expanded = false }
+        }
+    }
+}
+
+@Composable
+private fun SourceDropdownItem(
+    source: PlayerMediaSource,
+    onClick: () -> Unit,
+) {
+    val tags = source.buildTags()
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .padding(horizontal = spacingL, vertical = spacingS),
+    ) {
+        Text(
+            text = source.sourceTitle(),
+            style = MaterialTheme.typography.bodyMedium,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        if (tags.isNotEmpty()) {
+            Spacer(Modifier.height(spacingXS))
+            Row(horizontalArrangement = Arrangement.spacedBy(spacingXS)) {
+                tags.forEach { tag -> SourceTag(tag) }
+            }
+        }
+    }
+}
+
+/**
+ * 保留行高的版本标签行：即使 source 为空或无标签（切集加载态 sources 尚未就绪），也用一枚不可见占位标签
+ * 保留同等行高，防止未加载时下方简介上移侵占标签行位置（问题②）。占位用真实 [SourceTag] 渲染后 alpha 置零，
+ * 行高随字体/密度自动适配，不硬编码 dp。竖屏与横屏（简介统一在动作块下方）均调用此版本。
+ */
+@Composable
+private fun ReservedSourceTagRow(source: PlayerMediaSource?) {
+    val tags = source?.buildTags().orEmpty()
+    Row(
+        modifier = Modifier
+            .horizontalScroll(rememberScrollState())
+            .padding(top = spacingXS),
+        horizontalArrangement = Arrangement.spacedBy(spacingXS),
+    ) {
+        if (tags.isEmpty()) {
+            Box(Modifier.alpha(0f)) { SourceTag(" ") }
+        } else {
+            tags.forEach { tag -> SourceTag(tag) }
+        }
+    }
+}
+
+@Composable
+private fun SourceTag(text: String) {
+    Text(
+        text = text,
+        style = MaterialTheme.typography.labelSmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        maxLines = 1,
+        modifier = Modifier
+            .border(
+                width = 1.dp,
+                color = MaterialTheme.colorScheme.outlineVariant,
+                shape = RoundedCornerShape(spacingXS),
+            )
+            .padding(horizontal = spacingS, vertical = 2.dp),
+    )
+}
+
+private fun PlayerMediaSource.sourceTitle(): String {
+    val video = tracks.video.firstOrNull()
+    return video?.title ?: video?.displayName ?: id
+}
+
+private fun PlayerMediaSource.buildTags(): List<String> = buildList {
+    val video = tracks.video.firstOrNull()
+    video?.let { v ->
+        if (v.width != null && v.height != null) add("${v.width}x${v.height}")
+    }
+    container?.let { add(it) }
+    video?.bitrate?.let { add("${it / 1000} kbps") }
+    video?.codec?.let { add(it) }
+    video?.videoRange?.let { add(it) }
+}
+
+private fun String.toCreditCategoryLabel(appDisplayLanguage: AppDisplayLanguage): String = when (appDisplayLanguage) {
+    AppDisplayLanguage.SimplifiedChinese -> when (this) {
+        "Actor" -> "演员"
+        "Director" -> "导演"
+        "Writer" -> "编剧"
+        "Producer" -> "制片"
+        "GuestStar" -> "客串"
+        else -> this
+    }
+    else -> this
+}
+
+// 「标记已看」按钮无障碍描述：经 AppDisplayLanguage 分支提供（当前锁定简中，else 为英文回退），
+// 为后续多语言解锁预留唯一入口，与 toCreditCategoryLabel 同构。
+private fun watchedToggleContentDescription(appDisplayLanguage: AppDisplayLanguage, isWatched: Boolean): String =
+    when (appDisplayLanguage) {
+        AppDisplayLanguage.SimplifiedChinese ->
+            if (isWatched) "已看，点击取消标记" else "标记已看"
+        else -> if (isWatched) "Watched — tap to clear" else "Mark as watched"
+    }
+
+// 「标记已看」写回失败提示文案：同上经 AppDisplayLanguage 分支提供。
+private fun watchedErrorLabel(appDisplayLanguage: AppDisplayLanguage, message: String): String =
+    when (appDisplayLanguage) {
+        AppDisplayLanguage.SimplifiedChinese -> "标记已看失败：$message"
+        else -> "Failed to update watched: $message"
+    }
+
+private fun trackUnavailableLabel(appDisplayLanguage: AppDisplayLanguage): String =
+    when (appDisplayLanguage) {
+        AppDisplayLanguage.SimplifiedChinese -> "不可用"
+        else -> "Unavailable"
+    }
+
+@Composable
+private fun EpisodeRail(
+    episodes: List<EpisodeSummary>,
+    selectedEpisodeRef: MediaRef?,
+    onEpisodeClick: (me.paxton.yanamix.domain.id.MediaId) -> Unit,
+    contentPadding: PaddingValues,
+) {
+    LazyRow(
+        modifier = Modifier.fillMaxWidth(),
+        contentPadding = contentPadding,
+        horizontalArrangement = Arrangement.spacedBy(spacingM),
+    ) {
+        items(episodes, key = { it.id.value }) { episode ->
+            EpisodeCard(
+                episode = episode,
+                selected = selectedEpisodeRef?.mediaId == episode.id,
+                onClick = { onEpisodeClick(episode.id) },
+            )
+        }
+    }
+}
+
+@Composable
+private fun EpisodeCard(
+    episode: EpisodeSummary,
+    selected: Boolean,
+    onClick: () -> Unit,
+) {
+    val thumbUrl = episode.images.firstOrNull { it.kind == MediaImageKind.Primary }?.url
+    YanamixHighlightableCard(
+        onClick = onClick,
+        modifier = Modifier.width(200.dp),
+        contentDescription = episode.title,
+        color = MaterialTheme.colorScheme.surface,
+        contentColor = MaterialTheme.colorScheme.onSurface,
+        border = if (selected) BorderStroke(2.dp, MaterialTheme.colorScheme.primary) else null,
+        contentPadding = PaddingValues(cardHighlightPadding),
+    ) {
+        val isHighlighted = LocalCardHighlighted.current
+        val imageScale by animateFloatAsState(
+            targetValue = if (isHighlighted) 1.06f else 1f,
+            animationSpec = spring(),
+            label = "episodeImageScale",
+        )
+        Column {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(112.dp)
+                    .graphicsLayer(scaleX = imageScale, scaleY = imageScale)
+                    .clip(RoundedCornerShape(cornerRadiusM))
+                    .background(MaterialTheme.colorScheme.surfaceVariant),
+            ) {
+                if (thumbUrl != null) {
+                    AsyncMediaImage(
+                        url = thumbUrl,
+                        contentDescription = episode.title,
+                        modifier = Modifier.matchParentSize(),
+                        contentScale = ContentScale.Crop,
+                    )
+                }
+                // InProgress：进度条 + 剩余时间。
+                val state = episode.watchedState
+                if (state?.status == WatchStatus.InProgress) {
+                    state.progressFraction()?.let { fraction ->
+                        EpisodeProgressIndicator(
+                            progress = fraction,
+                            selected = selected,
+                            modifier = Modifier.align(Alignment.BottomStart),
+                        )
+                    }
+                } else if (state?.status == WatchStatus.Watched) {
+                    Text(
+                        text = "已播放",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Color.White,
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(spacingXS)
+                            .background(Color.Black.copy(alpha = 0.5f), RoundedCornerShape(cornerRadiusM))
+                            .padding(horizontal = spacingXS),
+                    )
+                }
+            }
+            Text(
+                text = episode.episodeTitle(),
+                style = MaterialTheme.typography.bodyMedium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(top = spacingXS),
+            )
+            episode.overview?.let { overview ->
+                Text(
+                    text = overview,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+    }
+}
+
+// 章节 rail：复用集卡片版式（200dp 宽、112dp 图）。点击某章节即从其起始位置起播。
+@Composable
+private fun ChapterRail(
+    chapters: List<MediaChapter>,
+    appDisplayLanguage: AppDisplayLanguage,
+    onChapterClick: (MediaChapter) -> Unit,
+    contentPadding: PaddingValues,
+) {
+    LazyRow(
+        modifier = Modifier.fillMaxWidth(),
+        contentPadding = contentPadding,
+        horizontalArrangement = Arrangement.spacedBy(spacingM),
+    ) {
+        itemsIndexed(chapters) { index, chapter ->
+            ChapterCard(
+                chapter = chapter,
+                index = index,
+                appDisplayLanguage = appDisplayLanguage,
+                onClick = { onChapterClick(chapter) },
+            )
+        }
+    }
+}
+
+@Composable
+private fun ChapterCard(
+    chapter: MediaChapter,
+    index: Int,
+    appDisplayLanguage: AppDisplayLanguage,
+    onClick: () -> Unit,
+) {
+    // 主标题：章节标题，缺失时回退「第 N 章」（走语言分支，不硬编码单语言）。
+    val title = chapter.title?.takeIf { it.isNotBlank() }
+        ?: chapterLabel(appDisplayLanguage, ChaptersKey.FallbackTitle, index + 1)
+    YanamixHighlightableCard(
+        onClick = onClick,
+        modifier = Modifier.width(200.dp),
+        contentDescription = title,
+        color = MaterialTheme.colorScheme.surface,
+        contentColor = MaterialTheme.colorScheme.onSurface,
+        contentPadding = PaddingValues(cardHighlightPadding),
+    ) {
+        val isHighlighted = LocalCardHighlighted.current
+        val imageScale by animateFloatAsState(
+            targetValue = if (isHighlighted) 1.06f else 1f,
+            animationSpec = spring(),
+            label = "chapterImageScale",
+        )
+        Column {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(112.dp)
+                    .graphicsLayer(scaleX = imageScale, scaleY = imageScale)
+                    .clip(RoundedCornerShape(cornerRadiusM))
+                    .background(MaterialTheme.colorScheme.surfaceVariant),
+                contentAlignment = Alignment.Center,
+            ) {
+                val url = chapter.imageUrl
+                if (url != null) {
+                    AsyncMediaImage(
+                        url = url,
+                        contentDescription = title,
+                        modifier = Modifier.matchParentSize(),
+                        contentScale = ContentScale.Crop,
+                    )
+                } else {
+                    // 无章节图：居中渲染「无图」图标占位，明确表示该章节无缩略图（不留空白格）。
+                    Icon(
+                        imageVector = Icons.Filled.ImageNotSupported,
+                        contentDescription = chapterLabel(appDisplayLanguage, ChaptersKey.NoImage),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(iconSizeLarge),
+                    )
+                }
+            }
+            Text(
+                text = title,
+                style = MaterialTheme.typography.bodyMedium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(top = spacingXS),
+            )
+            // 副标题：章节起始时间戳（H:MM:SS / M:SS），与集卡片副标题同层级。
+            Text(
+                text = formatChapterTimestamp(chapter.startPosition),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+private fun EpisodeProgressIndicator(
+    progress: Float,
+    selected: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    val color = MaterialTheme.colorScheme.primary
+    // 静态/波浪统一交给 LinearWavyProgressIndicator：振幅只依赖 selected 的阶跃回调，
+    // 由组件内部的 Increasing/Decreasing 规格平滑起波（0→0.75）与落回静态（0.75→0）。
+    // 不要在外层再套 animateFloatAsState——那会让 amplitude lambda 引用保持不变，
+    // 组件只在挂载那一帧采样一次振幅，切换后的卡片就会卡在 0 变成平线。
+    LinearWavyProgressIndicator(
+        progress = { progress },
+        modifier = modifier.fillMaxWidth().height(WavyProgressContainerHeight),
+        color = color,
+        trackColor = Color.Transparent,
+        gapSize = 0.dp,
+        stopSize = 0.dp,
+        amplitude = { if (selected) SelectedEpisodeProgressAmplitude else 0f },
+    )
+}
+
+private const val SelectedEpisodeProgressAmplitude = 0.75f
+// 与 M3 WavyProgressIndicatorDefaults.LinearContainerHeight(WaveHeight=10dp) 对齐，
+// 波形绕容器垂直中心摆动，0.75 振幅峰值约 2.25dp，加圆头半宽仍落在 10dp 内不裁切。
+private val WavyProgressContainerHeight = 10.dp
+
+@Composable
+private fun CreditRail(
+    credits: List<MediaCredit>,
+    appDisplayLanguage: AppDisplayLanguage,
+    onPersonClick: (PersonRef) -> Unit,
+    contentPadding: PaddingValues,
+) {
+    LazyRow(
+        modifier = Modifier.fillMaxWidth(),
+        contentPadding = contentPadding,
+        horizontalArrangement = Arrangement.spacedBy(spacingM),
+    ) {
+        items(credits) { credit ->
+            CreditCard(credit = credit, appDisplayLanguage = appDisplayLanguage, onPersonClick = onPersonClick)
+        }
+    }
+}
+
+@Composable
+private fun CreditCard(
+    credit: MediaCredit,
+    appDisplayLanguage: AppDisplayLanguage,
+    onPersonClick: (PersonRef) -> Unit,
+) {
+    // 有完整 personRef 才可点击跳转人物页；否则保留展示但不可点击、不伪造跳转。
+    val personRef = credit.personRef
+    YanamixHighlightableCard(
+        onClick = { personRef?.let { onPersonClick(it) } },
+        enabled = personRef != null,
+        contentDescription = credit.name,
+        color = MaterialTheme.colorScheme.surface,
+        contentColor = MaterialTheme.colorScheme.onSurface,
+        contentPadding = PaddingValues(cardHighlightPadding),
+    ) {
+        val isHighlighted = LocalCardHighlighted.current
+        val imageScale by animateFloatAsState(
+            targetValue = if (isHighlighted) 1.06f else 1f,
+            animationSpec = spring(),
+            label = "creditImageScale",
+        )
+        Column(
+            modifier = Modifier.width(120.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Box(
+                modifier = Modifier
+                    .width(120.dp)
+                    .height(180.dp)
+                    .graphicsLayer(scaleX = imageScale, scaleY = imageScale)
+                    .clip(RoundedCornerShape(cornerRadiusM))
+                    .background(MaterialTheme.colorScheme.surfaceVariant),
+                contentAlignment = Alignment.Center,
+            ) {
+                val imageUrl = credit.image?.url
+                if (imageUrl != null) {
+                    AsyncMediaImage(
+                        url = imageUrl,
+                        contentDescription = credit.name,
+                        modifier = Modifier.matchParentSize(),
+                        contentScale = ContentScale.Crop,
+                    )
+                } else {
+                    Text(
+                        text = "无图",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+            Text(
+                text = credit.name,
+                style = MaterialTheme.typography.titleSmall,
+                textAlign = TextAlign.Center,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(top = spacingXS).fillMaxWidth(),
+            )
+            credit.role?.let { role ->
+                Text(
+                    text = role,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+            credit.category?.toCreditCategoryLabel(appDisplayLanguage)?.let { label ->
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun SeasonRail(
+    seasons: List<SeasonSummary>,
+    selectedSeasonNumber: Int?,
+    onSelectSeason: (Int?) -> Unit,
+    contentPadding: PaddingValues,
+) {
+    LazyRow(
+        modifier = Modifier.fillMaxWidth(),
+        contentPadding = contentPadding,
+        horizontalArrangement = Arrangement.spacedBy(spacingM),
+    ) {
+        items(seasons, key = { it.id.value }) { season ->
+            SeasonCard(
+                season = season,
+                selected = season.seasonNumber == selectedSeasonNumber,
+                onClick = { onSelectSeason(season.seasonNumber) },
+            )
+        }
+    }
+}
+
+@Composable
+private fun SeasonCard(
+    season: SeasonSummary,
+    selected: Boolean,
+    onClick: () -> Unit,
+) {
+    val posterUrl = season.images.firstOrNull { it.kind == MediaImageKind.Primary }?.url
+    YanamixHighlightableCard(
+        onClick = onClick,
+        contentDescription = season.title,
+        color = MaterialTheme.colorScheme.surface,
+        contentColor = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+        contentPadding = PaddingValues(cardHighlightPadding),
+    ) {
+        val isHighlighted = LocalCardHighlighted.current
+        val imageScale by animateFloatAsState(
+            targetValue = if (isHighlighted) 1.06f else 1f,
+            animationSpec = spring(),
+            label = "seasonImageScale",
+        )
+        Column(
+            modifier = Modifier.width(120.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(180.dp)
+                    .graphicsLayer(scaleX = imageScale, scaleY = imageScale)
+                    .clip(RoundedCornerShape(cornerRadiusM))
+                    .background(MaterialTheme.colorScheme.surfaceVariant),
+            ) {
+                if (posterUrl != null) {
+                    AsyncMediaImage(
+                        url = posterUrl,
+                        contentDescription = season.title,
+                        modifier = Modifier.matchParentSize(),
+                        contentScale = ContentScale.Crop,
+                    )
+                }
+            }
+            Text(
+                text = season.title,
+                style = MaterialTheme.typography.bodyMedium,
+                color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                textAlign = TextAlign.Center,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(top = spacingXS).fillMaxWidth(),
+            )
+        }
+    }
+}
+
+@Composable
+private fun SectionTitle(text: String, modifier: Modifier = Modifier) {
+    Text(text = text, style = MaterialTheme.typography.titleMedium, modifier = modifier)
+}
+
+/**
+ * 外部链接栏：当前目标（电影/选中集/选中季，层级跟随简介）的 Emby ExternalUrls，
+ * 每条链接一个按钮，按钮文字为服务端返回的 Name（IMDb / TheMovieDb / Trakt…）。
+ * 单行放得下时横向排布；放不下时整体改为垂直排布（不换行折叠、不裁剪）。
+ * 无任何链接时展示标题 + 空态文字（不整栏隐藏）。打开失败显式报错，不伪装成功。
+ */
+@Composable
+private fun ExternalLinksSection(
+    links: List<ExternalLink>,
+    appDisplayLanguage: AppDisplayLanguage,
+    modifier: Modifier = Modifier,
+) {
+    SectionTitle(externalLinksLabel(appDisplayLanguage, ExternalLinksKey.SectionTitle), modifier = modifier)
+    Spacer(Modifier.height(spacingS))
+
+    if (links.isEmpty()) {
+        Text(
+            text = externalLinksLabel(appDisplayLanguage, ExternalLinksKey.Empty),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = modifier,
+        )
+        return
+    }
+
+    val uriHandler = LocalUriHandler.current
+    var linkError by remember { mutableStateOf<String?>(null) }
+
+    Column(modifier = modifier) {
+        ExternalLinkButtons(
+            links = links,
+            onClick = { url -> linkError = openExternalUri(uriHandler, url, appDisplayLanguage) },
+        )
+        // 打开失败显式展示错误信息，不伪装成功（与 person-details 外部链接一致）。
+        linkError?.let { message ->
+            Spacer(Modifier.height(spacingS))
+            Text(
+                text = message,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.error,
+            )
+        }
+    }
+}
+
+/**
+ * 外部链接按钮组：先按单行横向排布测量总宽度，能容纳则保持单行；
+ * 一行放不下时整体切换为垂直排布（每个按钮占一行、左对齐、按钮宽度自适应文字）。
+ * 用 SubcomposeLayout 先量单行所需宽度，再据可用宽度决定横/竖排，避免按钮被裁剪或挤压。
+ */
+@Composable
+private fun ExternalLinkButtons(
+    links: List<ExternalLink>,
+    onClick: (String) -> Unit,
+) {
+    val spacingPx = with(LocalDensity.current) { spacingS.roundToPx() }
+    SubcomposeLayout(modifier = Modifier.fillMaxWidth()) { constraints ->
+        val maxWidth = constraints.maxWidth
+        val itemConstraints = Constraints(maxWidth = maxWidth)
+
+        // 先量每个按钮的自然尺寸（单行时的理想宽度）。
+        val rowMeasurables = subcompose("row") {
+            links.forEach { link -> ExternalLinkButton(link = link, onClick = onClick) }
+        }
+        val rowPlaceables = rowMeasurables.map { it.measure(itemConstraints) }
+        val rowWidth = rowPlaceables.sumOf { it.width } +
+            spacingPx * (rowPlaceables.size - 1).coerceAtLeast(0)
+
+        if (rowWidth <= maxWidth) {
+            // 单行放得下：横向排布。
+            val rowHeight = rowPlaceables.maxOfOrNull { it.height } ?: 0
+            layout(width = maxWidth, height = rowHeight) {
+                var x = 0
+                rowPlaceables.forEach { placeable ->
+                    placeable.placeRelative(x, 0)
+                    x += placeable.width + spacingPx
+                }
+            }
+        } else {
+            // 单行放不下：整体改垂直排布，逐个换行、左对齐。
+            val columnPlaceables = subcompose("column") {
+                links.forEach { link -> ExternalLinkButton(link = link, onClick = onClick) }
+            }.map { it.measure(itemConstraints) }
+            val totalHeight = columnPlaceables.sumOf { it.height } +
+                spacingPx * (columnPlaceables.size - 1).coerceAtLeast(0)
+            layout(width = maxWidth, height = totalHeight) {
+                var y = 0
+                columnPlaceables.forEach { placeable ->
+                    placeable.placeRelative(0, y)
+                    y += placeable.height + spacingPx
+                }
+            }
+        }
+    }
+}
+
+// 外部链接胶囊尺寸：小胶囊高度与内嵌 logo 图标直径（本栏局部样式，不属通用按钮规格）。
+private val externalLinkPillHeight = 32.dp
+private val externalLinkLogoSize = 18.dp
+
+/**
+ * 单个外部链接胶囊：描边 + 全圆角（非实心），左侧站点 logo + 站点名文字。
+ * logo 走打包内置的站点矢量图（IMDb / TMDb / TheTVDB / Trakt / MusicBrainz，见 [externalLinkLogo]），
+ * 加载方式与服务器图标同理（compose 资源 + painterResource）；未知站点回退通用链接图标。
+ * 品牌名文字保留以保证可读性与无障碍语义。
+ */
+@Composable
+private fun ExternalLinkButton(link: ExternalLink, onClick: (String) -> Unit) {
+    val logo = externalLinkLogo(link.name)
+    val outline = MaterialTheme.colorScheme.outline
+    Row(
+        modifier = Modifier
+            .height(externalLinkPillHeight)
+            .clip(CircleShape)
+            .border(width = 1.dp, color = outline, shape = CircleShape)
+            .clickable { onClick(link.url) }
+            .padding(horizontal = spacingM),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(spacingS),
+    ) {
+        ExternalLinkLogo(logo = logo)
+        Text(
+            text = link.name,
+            style = MaterialTheme.typography.labelLarge,
+            color = MaterialTheme.colorScheme.onSurface,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+/**
+ * 站点 logo：已知站点用打包内置的品牌矢量图（保留品牌原色，不做 tint），
+ * 未知站点用通用链接图标（跟随主题着色）。
+ */
+@Composable
+private fun ExternalLinkLogo(logo: DrawableResource?) {
+    if (logo == null) {
+        Icon(
+            imageVector = Icons.Filled.Public,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.size(iconSizeSmall),
+        )
+        return
+    }
+    Image(
+        painter = painterResource(logo),
+        contentDescription = null,
+        contentScale = ContentScale.Fit,
+        modifier = Modifier.size(externalLinkLogoSize),
+    )
+}
+
+/**
+ * 由 Emby 返回的站点 Name 映射到打包内置的品牌矢量图。识别失败返回 null（用通用图标）。
+ * 仅按站点名做大小写不敏感的包含匹配，不自造 URL，不依赖服务端未返回的字段。
+ */
+private fun externalLinkLogo(name: String): DrawableResource? {
+    val normalized = name.lowercase()
+    return when {
+        "imdb" in normalized -> Res.drawable.logo_imdb
+        "themoviedb" in normalized || "tmdb" in normalized || "moviedb" in normalized -> Res.drawable.logo_tmdb
+        "thetvdb" in normalized || "tvdb" in normalized -> Res.drawable.logo_tvdb
+        "trakt" in normalized -> Res.drawable.logo_trakt
+        "musicbrainz" in normalized -> Res.drawable.logo_musicbrainz
+        else -> null
+    }
+}
+
+private enum class ChaptersKey { SectionTitle, FallbackTitle, NoImage }
+
+// 章节栏新增文案：走 AppDisplayLanguage 分支（当前锁定简中，其余回退英文），
+// 为后续多语言解锁预留唯一入口——与外部链接栏 externalLinksLabel 同构。
+// FallbackTitle 需要章节序号，故带 number 参数（缺失标题时用「第 N 章」/「Chapter N」）。
+private fun chapterLabel(
+    appDisplayLanguage: AppDisplayLanguage,
+    key: ChaptersKey,
+    number: Int = 0,
+): String = when (appDisplayLanguage) {
+    AppDisplayLanguage.SimplifiedChinese -> when (key) {
+        ChaptersKey.SectionTitle -> "章节"
+        ChaptersKey.FallbackTitle -> "第 $number 章"
+        ChaptersKey.NoImage -> "无章节图"
+    }
+    else -> when (key) {
+        ChaptersKey.SectionTitle -> "Chapters"
+        ChaptersKey.FallbackTitle -> "Chapter $number"
+        ChaptersKey.NoImage -> "No chapter image"
+    }
+}
+
+// 章节起始时间戳：Duration → H:MM:SS（有小时）/ M:SS（无小时）。语言无关的时间码，两侧一致。
+private fun formatChapterTimestamp(position: Duration): String {
+    val totalSeconds = position.inWholeSeconds
+    val hours = totalSeconds / 3600
+    val minutes = (totalSeconds % 3600) / 60
+    val seconds = totalSeconds % 60
+    return if (hours > 0) {
+        "$hours:${minutes.toString().padStart(2, '0')}:${seconds.toString().padStart(2, '0')}"
+    } else {
+        "$minutes:${seconds.toString().padStart(2, '0')}"
+    }
+}
+
+private enum class ExternalLinksKey { SectionTitle, Empty }
+
+// 外部链接栏新增文案：走 AppDisplayLanguage 分支（当前锁定简中，其余回退英文），
+// 为后续多语言解锁预留唯一入口——与媒体信息栏 mediaInfoLabel 同构。
+private fun externalLinksLabel(appDisplayLanguage: AppDisplayLanguage, key: ExternalLinksKey): String =
+    when (appDisplayLanguage) {
+        AppDisplayLanguage.SimplifiedChinese -> when (key) {
+            ExternalLinksKey.SectionTitle -> "外部链接"
+            ExternalLinksKey.Empty -> "暂无外部链接"
+        }
+        else -> when (key) {
+            ExternalLinksKey.SectionTitle -> "External Links"
+            ExternalLinksKey.Empty -> "No external links"
+        }
+    }
+
+// 打开外链失败时返回可读错误文案（不吞异常、不伪装成功），成功返回 null。
+private fun openExternalUri(
+    uriHandler: UriHandler,
+    url: String,
+    appDisplayLanguage: AppDisplayLanguage,
+): String? = try {
+    uriHandler.openUri(url)
+    null
+} catch (error: Throwable) {
+    val reason = error.message ?: url
+    when (appDisplayLanguage) {
+        AppDisplayLanguage.SimplifiedChinese -> "无法打开链接：$reason"
+        else -> "Failed to open link: $reason"
+    }
+}
+
+/**
+ * 媒体信息栏：当前选中集/源的文件级信息（文本表）与逐轨元数据（横向 rail）。
+ * 文本表在标题下方，逐行「标签：值」；rail 中每个卡片对应一条轨道，按视频→音频→字幕排序，
+ * 卡片高度按各自字段数自适应（不等高），纯展示、无点击，仅悬停/焦点时整卡缩放。
+ */
+@Composable
+private fun MediaInfoSection(
+    source: PlayerMediaSource,
+    dateCreated: Instant?,
+    runtime: Duration?,
+    appDisplayLanguage: AppDisplayLanguage,
+    titleModifier: Modifier,
+    railContentPadding: PaddingValues,
+) {
+    SectionTitle(mediaInfoLabel(appDisplayLanguage, MediaInfoKey.SectionTitle), modifier = titleModifier)
+    Spacer(Modifier.height(spacingS))
+
+    // 文件级文本表：仅列出有值的行，缺失字段不展示占位（避免伪造「未知」）。
+    val fileName = source.path?.substringAfterLast('/')?.substringAfterLast('\\')?.takeIf { it.isNotBlank() }
+    val textRows = buildList {
+        fileName?.let { add(mediaInfoLabel(appDisplayLanguage, MediaInfoKey.FileName) to it) }
+        dateCreated?.let { instant ->
+            formatDateAdded(instant)?.let { formatted ->
+                add(mediaInfoLabel(appDisplayLanguage, MediaInfoKey.DateAdded) to formatted)
+            }
+        }
+        source.container?.takeIf { it.isNotBlank() }
+            ?.let { add(mediaInfoLabel(appDisplayLanguage, MediaInfoKey.Container) to it) }
+        source.sizeBytes?.let { add(mediaInfoLabel(appDisplayLanguage, MediaInfoKey.Size) to formatSize(it)) }
+        runtime?.let { add(mediaInfoLabel(appDisplayLanguage, MediaInfoKey.Duration) to formatRuntime(it, appDisplayLanguage)) }
+    }
+    if (textRows.isNotEmpty()) {
+        Column(
+            modifier = titleModifier.padding(top = spacingXS),
+            verticalArrangement = Arrangement.spacedBy(spacingXS),
+        ) {
+            textRows.forEach { (label, value) ->
+                Row(horizontalArrangement = Arrangement.spacedBy(spacingS)) {
+                    Text(
+                        text = "$label：",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Text(
+                        text = value,
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                }
+            }
+        }
+    }
+
+    // 逐轨卡片：视频→音频→字幕，各轨型内按顺序编号（#1 起）。全部无轨则不渲染 rail。
+    val cards = buildTrackCards(source, appDisplayLanguage)
+    if (cards.isNotEmpty()) {
+        Spacer(Modifier.height(spacingM))
+        // 行高固定为最长卡片高度：长卡滚入/滚出不再撑动 rail 渲染区域，短卡下方留空、顶对齐。
+        // 卡片宽度固定（200.dp），高度随字段数自适应；每张卡片在 LazyRow 中仅组合一次，
+        // SubcomposeLayout 的预量只在卡片集合变化时进行（轨道数少，代价可忽略），滚动时不重复。
+        FixedMaxHeightTrackRail(
+            cards = cards,
+            contentPadding = railContentPadding,
+            cardWidth = 200.dp,
+            horizontalSpacing = spacingM,
+            railModifier = Modifier.fillMaxWidth(),
+        )
+    }
+}
+
+private enum class TrackInfoCardType { Video, Audio, Subtitle }
+
+// 轨道类型图标：视频用胶片、音频用音符、字幕用字幕条，与卡片头部文字呼应。
+private fun trackIcon(type: TrackInfoCardType): ImageVector = when (type) {
+    TrackInfoCardType.Video -> Icons.Filled.Movie
+    TrackInfoCardType.Audio -> Icons.Filled.MusicNote
+    TrackInfoCardType.Subtitle -> Icons.Filled.Subtitles
+}
+
+private data class TrackInfoCard(
+    val key: String,
+    val type: TrackInfoCardType,
+    val header: String,
+    val fields: List<Pair<String, String>>,
+)
+
+private fun buildTrackCards(
+    source: PlayerMediaSource,
+    appDisplayLanguage: AppDisplayLanguage,
+): List<TrackInfoCard> = buildList {
+    source.tracks.video.forEachIndexed { index, track ->
+        add(
+            TrackInfoCard(
+                key = "video-${track.id}",
+                type = TrackInfoCardType.Video,
+                header = "${mediaInfoLabel(appDisplayLanguage, MediaInfoKey.TrackVideo)} #${index + 1}",
+                fields = buildTrackFields(appDisplayLanguage) {
+                    // 标题类（标题 / 名称）优先，便于一眼识别轨道。
+                    text(MediaInfoKey.FieldTitle, track.title)
+                    text(MediaInfoKey.FieldDisplayName, track.displayName)
+                    text(MediaInfoKey.FieldCodec, track.codec)
+                    text(MediaInfoKey.FieldProfile, track.profile)
+                    number(MediaInfoKey.FieldLevel, track.level)
+                    text(MediaInfoKey.FieldLanguage, track.language)
+                    if (track.width != null && track.height != null) {
+                        put(MediaInfoKey.FieldResolution, "${track.width}x${track.height}")
+                    }
+                    text(MediaInfoKey.FieldAspectRatio, track.aspectRatio)
+                    text(MediaInfoKey.FieldPixelFormat, track.pixelFormat)
+                    int(MediaInfoKey.FieldBitDepth, track.bitDepth)
+                    text(MediaInfoKey.FieldVideoRange, track.videoRange)
+                    text(MediaInfoKey.FieldVideoRangeType, track.videoRangeType)
+                    text(MediaInfoKey.FieldColorSpace, track.colorSpace)
+                    text(MediaInfoKey.FieldColorTransfer, track.colorTransfer)
+                    text(MediaInfoKey.FieldColorPrimaries, track.colorPrimaries)
+                    number(MediaInfoKey.FieldFrameRate, track.frameRate)
+                    int(MediaInfoKey.FieldRefFrames, track.refFrames)
+                    if (track.isAvc) flag(MediaInfoKey.FieldIsAvc)
+                    if (track.isInterlaced) flag(MediaInfoKey.FieldIsInterlaced)
+                    track.bitrate?.let { put(MediaInfoKey.FieldBitrate, formatBitrate(it)) }
+                },
+            ),
+        )
+    }
+    source.tracks.audio.forEachIndexed { index, track ->
+        add(
+            TrackInfoCard(
+                key = "audio-${track.id}",
+                type = TrackInfoCardType.Audio,
+                header = "${mediaInfoLabel(appDisplayLanguage, MediaInfoKey.TrackAudio)} #${index + 1}",
+                fields = buildTrackFields(appDisplayLanguage) {
+                    text(MediaInfoKey.FieldDisplayName, track.displayName)
+                    text(MediaInfoKey.FieldCodec, track.codec)
+                    text(MediaInfoKey.FieldProfile, track.profile)
+                    number(MediaInfoKey.FieldLevel, track.level)
+                    int(MediaInfoKey.FieldBitDepth, track.bitDepth)
+                    text(MediaInfoKey.FieldLanguage, track.language)
+                    int(MediaInfoKey.FieldChannels, track.channels)
+                    text(MediaInfoKey.FieldChannelLayout, track.channelLayout)
+                    int(MediaInfoKey.FieldSampleRate, track.sampleRate)
+                    track.bitrate?.let { put(MediaInfoKey.FieldBitrate, formatBitrate(it)) }
+                    if (track.isDefault) flag(MediaInfoKey.FieldDefault)
+                },
+            ),
+        )
+    }
+    source.tracks.subtitles.forEachIndexed { index, track ->
+        add(
+            TrackInfoCard(
+                key = "subtitle-${track.id}",
+                type = TrackInfoCardType.Subtitle,
+                header = "${mediaInfoLabel(appDisplayLanguage, MediaInfoKey.TrackSubtitle)} #${index + 1}",
+                fields = buildTrackFields(appDisplayLanguage) {
+                    text(MediaInfoKey.FieldTitle, track.title)
+                    text(MediaInfoKey.FieldDisplayName, track.displayName)
+                    text(MediaInfoKey.FieldCodec, track.codec)
+                    text(MediaInfoKey.FieldLanguage, track.language)
+                    if (track.isForced) flag(MediaInfoKey.FieldForced)
+                    if (track.isExternal) flag(MediaInfoKey.FieldExternal)
+                    if (track.isDefault) flag(MediaInfoKey.FieldDefault)
+                },
+            ),
+        )
+    }
+}
+
+// 轨道字段收集器：只收非空字段，键为已本地化的标签，值保留原样。
+private class TrackFieldBuilder(private val appDisplayLanguage: AppDisplayLanguage) {
+    val fields = mutableListOf<Pair<String, String>>()
+    fun put(key: MediaInfoKey, value: String) {
+        fields.add(mediaInfoLabel(appDisplayLanguage, key) to value)
+    }
+    fun text(key: MediaInfoKey, value: String?) {
+        value?.takeIf { it.isNotBlank() }?.let { put(key, it) }
+    }
+    fun number(key: MediaInfoKey, value: Double?) {
+        value?.let { put(key, formatNumber(it)) }
+    }
+    fun int(key: MediaInfoKey, value: Int?) {
+        value?.let { put(key, it.toString()) }
+    }
+    fun flag(key: MediaInfoKey) {
+        fields.add(mediaInfoLabel(appDisplayLanguage, key) to mediaInfoLabel(appDisplayLanguage, MediaInfoKey.ValueYes))
+    }
+}
+
+private fun buildTrackFields(
+    appDisplayLanguage: AppDisplayLanguage,
+    block: TrackFieldBuilder.() -> Unit,
+): List<Pair<String, String>> = TrackFieldBuilder(appDisplayLanguage).apply(block).fields
+
+/**
+ * 逐轨信息卡片：纯展示，无点击。悬停/焦点时整卡缩放（graphicsLayer scale），带背景与描边。
+ * 卡片宽度固定、高度随字段数自适应，rail 中形成不等高布局。
+ */
+@Composable
+private fun TrackInfoCard(card: TrackInfoCard, cardWidth: Dp) {
+    val interactionSource = remember { MutableInteractionSource() }
+    val isHovered by interactionSource.collectIsHoveredAsState()
+    val isFocused by interactionSource.collectIsFocusedAsState()
+    val isHighlighted = isHovered || isFocused
+    val scale by animateFloatAsState(
+        targetValue = if (isHighlighted) 1.04f else 1f,
+        animationSpec = spring(),
+        label = "trackCardScale",
+    )
+    val shape = RoundedCornerShape(cornerRadiusM)
+    Column(
+        modifier = Modifier
+            .width(cardWidth)
+            .graphicsLayer { scaleX = scale; scaleY = scale }
+            .clip(shape)
+            .background(
+                if (isHighlighted) MaterialTheme.colorScheme.focusHighlight else MaterialTheme.colorScheme.surfaceVariant,
+            )
+            .border(BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant), shape)
+            .hoverable(interactionSource)
+            .focusable(interactionSource = interactionSource)
+            .padding(spacingM),
+        verticalArrangement = Arrangement.spacedBy(spacingXS),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(spacingXS)) {
+            Icon(
+                imageVector = trackIcon(card.type),
+                contentDescription = null,
+                modifier = Modifier.size(16.dp),
+                tint = MaterialTheme.colorScheme.onSurface,
+            )
+            Text(
+                text = card.header,
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.Bold,
+            )
+        }
+        card.fields.forEach { (label, value) ->
+            Row(horizontalArrangement = Arrangement.spacedBy(spacingXS)) {
+                Text(
+                    text = "$label：",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Text(
+                    text = value,
+                    style = MaterialTheme.typography.labelSmall,
+                    modifier = Modifier.weight(1f, fill = false),
+                )
+            }
+        }
+    }
+}
+
+/**
+ * 固定行高到最长卡片的逐轨 rail。
+ *
+ * 用 SubcomposeLayout 把每张卡片在固定宽度、无高度上限的约束下「预量」一次，取所有卡片高度的最大值，
+ * 再用该最大值固定 LazyRow 行高。这样长卡片滚入/滚出时不会撑动 rail 渲染区域（高度恒定），
+ * 短卡片在固定行高内顶对齐、下方留空，保留「不等高」外观。
+ *
+ * 预量阶段把每张卡片 subcompose 一次仅为读高度，LazyRow 中真正组合渲染的卡片是另一组实例，
+ * 因此每张卡片最终组合两次（一次量高度、一次渲染）。逐轨卡片数量很少（一个源一到十几条），
+ * 双倍组合代价可忽略，换来 rail 高度恒定、滚动不抖动，符合需求。
+ */
+@Composable
+private fun FixedMaxHeightTrackRail(
+    cards: List<TrackInfoCard>,
+    contentPadding: PaddingValues,
+    cardWidth: Dp,
+    horizontalSpacing: Dp,
+    railModifier: Modifier,
+) {
+    val cardWidthPx = with(LocalDensity.current) { cardWidth.roundToPx() }
+    val horizontalSpacingPx = with(LocalDensity.current) { horizontalSpacing.roundToPx() }
+    val startPaddingPx = with(LocalDensity.current) { contentPadding.calculateStartPadding(LayoutDirection.Ltr).roundToPx() }
+    val endPaddingPx = with(LocalDensity.current) { contentPadding.calculateEndPadding(LayoutDirection.Ltr).roundToPx() }
+
+    SubcomposeLayout(modifier = railModifier) { constraints ->
+        // 可用宽度：去掉左右内容内边距，得到 LazyRow 的实际可用宽度。
+        val availableWidth = (constraints.maxWidth - startPaddingPx - endPaddingPx).coerceAtLeast(0)
+        // 预量约束：卡片宽度固定，高度不限（maxHeight = Constraints.Infinity），测得每张卡片自然高度。
+        val cardMeasureConstraints = Constraints(
+            maxWidth = cardWidthPx,
+            maxHeight = Constraints.Infinity,
+        )
+        // subcompose 每张卡片一次仅为读高度；slot indices 与 cards 下标一一对应。
+        var maxHeightPx = 0
+        cards.forEachIndexed { index, card ->
+            val measurable = subcompose(index) { TrackInfoCard(card = card, cardWidth = cardWidth) }.single()
+            val placeable = measurable.measure(cardMeasureConstraints)
+            if (placeable.height > maxHeightPx) maxHeightPx = placeable.height
+        }
+        maxHeightPx = maxHeightPx.coerceAtLeast(0)
+
+        // 用最大高度固定 LazyRow 行高。LazyRow 子项的纵向可用高度与 row 一致（不再随当前可见项纠缠）。
+        val rowConstraints = Constraints(
+            maxWidth = constraints.maxWidth,
+            maxHeight = maxHeightPx.coerceAtLeast(1),
+        )
+        val rowPlaceable = subcompose(cards.size) {
+            LazyRow(
+                horizontalArrangement = Arrangement.spacedBy(horizontalSpacing),
+                verticalAlignment = Alignment.Top,
+                contentPadding = contentPadding,
+            ) {
+                items(cards, key = { it.key }) { card ->
+                    TrackInfoCard(card = card, cardWidth = cardWidth)
+                }
+            }
+        }.single().measure(rowConstraints)
+
+        layout(constraints.maxWidth, maxHeightPx) {
+            rowPlaceable.place(0, 0)
+        }
+    }
+}
+
+private enum class MediaInfoKey {
+    SectionTitle, FileName, DateAdded, Container, Size, Duration,
+    TrackVideo, TrackAudio, TrackSubtitle,
+    FieldTitle, FieldDisplayName, FieldCodec, FieldLanguage, FieldResolution,
+    FieldVideoRange, FieldVideoRangeType, FieldBitrate, FieldChannels, FieldChannelLayout,
+    FieldSampleRate, FieldProfile, FieldLevel, FieldBitDepth, FieldAspectRatio, FieldPixelFormat,
+    FieldColorSpace, FieldColorTransfer, FieldColorPrimaries, FieldFrameRate,
+    FieldIsAvc, FieldIsInterlaced, FieldRefFrames,
+    FieldDefault, FieldForced, FieldExternal,
+    ValueYes,
+}
+
+// 媒体信息栏所有用户可见标签，经 AppDisplayLanguage 分支提供（当前锁定简中，else 英文回退），
+// 为后续多语言解锁预留唯一入口，与 toCreditCategoryLabel / watchedToggleContentDescription 同构。
+private fun mediaInfoLabel(appDisplayLanguage: AppDisplayLanguage, key: MediaInfoKey): String =
+    when (appDisplayLanguage) {
+        AppDisplayLanguage.SimplifiedChinese -> when (key) {
+            MediaInfoKey.SectionTitle -> "媒体信息"
+            MediaInfoKey.FileName -> "视频文件名"
+            MediaInfoKey.DateAdded -> "添加日期"
+            MediaInfoKey.Container -> "容器格式"
+            MediaInfoKey.Size -> "大小"
+            MediaInfoKey.Duration -> "时长"
+            MediaInfoKey.TrackVideo -> "视频"
+            MediaInfoKey.TrackAudio -> "音频"
+            MediaInfoKey.TrackSubtitle -> "字幕"
+            MediaInfoKey.FieldTitle -> "标题"
+            MediaInfoKey.FieldDisplayName -> "名称"
+            MediaInfoKey.FieldCodec -> "编解码"
+            MediaInfoKey.FieldLanguage -> "语言"
+            MediaInfoKey.FieldResolution -> "分辨率"
+            MediaInfoKey.FieldVideoRange -> "动态范围"
+            MediaInfoKey.FieldVideoRangeType -> "动态范围类型"
+            MediaInfoKey.FieldBitrate -> "比特率"
+            MediaInfoKey.FieldChannels -> "声道数"
+            MediaInfoKey.FieldChannelLayout -> "声道布局"
+            MediaInfoKey.FieldSampleRate -> "采样率"
+            MediaInfoKey.FieldProfile -> "编码配置"
+            MediaInfoKey.FieldLevel -> "级别"
+            MediaInfoKey.FieldBitDepth -> "位深"
+            MediaInfoKey.FieldAspectRatio -> "宽高比"
+            MediaInfoKey.FieldPixelFormat -> "像素格式"
+            MediaInfoKey.FieldColorSpace -> "色彩空间"
+            MediaInfoKey.FieldColorTransfer -> "色彩传输"
+            MediaInfoKey.FieldColorPrimaries -> "色彩原色"
+            MediaInfoKey.FieldFrameRate -> "帧率"
+            MediaInfoKey.FieldIsAvc -> "AVC"
+            MediaInfoKey.FieldIsInterlaced -> "隔行扫描"
+            MediaInfoKey.FieldRefFrames -> "参考帧"
+            MediaInfoKey.FieldDefault -> "默认"
+            MediaInfoKey.FieldForced -> "强制"
+            MediaInfoKey.FieldExternal -> "外挂"
+            MediaInfoKey.ValueYes -> "是"
+        }
+        else -> when (key) {
+            MediaInfoKey.SectionTitle -> "Media info"
+            MediaInfoKey.FileName -> "File name"
+            MediaInfoKey.DateAdded -> "Date added"
+            MediaInfoKey.Container -> "Container"
+            MediaInfoKey.Size -> "Size"
+            MediaInfoKey.Duration -> "Duration"
+            MediaInfoKey.TrackVideo -> "Video"
+            MediaInfoKey.TrackAudio -> "Audio"
+            MediaInfoKey.TrackSubtitle -> "Subtitle"
+            MediaInfoKey.FieldTitle -> "Title"
+            MediaInfoKey.FieldDisplayName -> "Name"
+            MediaInfoKey.FieldCodec -> "Codec"
+            MediaInfoKey.FieldLanguage -> "Language"
+            MediaInfoKey.FieldResolution -> "Resolution"
+            MediaInfoKey.FieldVideoRange -> "Dynamic range"
+            MediaInfoKey.FieldVideoRangeType -> "HDR type"
+            MediaInfoKey.FieldBitrate -> "Bitrate"
+            MediaInfoKey.FieldChannels -> "Channels"
+            MediaInfoKey.FieldChannelLayout -> "Channel layout"
+            MediaInfoKey.FieldSampleRate -> "Sample rate"
+            MediaInfoKey.FieldProfile -> "Profile"
+            MediaInfoKey.FieldLevel -> "Level"
+            MediaInfoKey.FieldBitDepth -> "Bit depth"
+            MediaInfoKey.FieldAspectRatio -> "Aspect ratio"
+            MediaInfoKey.FieldPixelFormat -> "Pixel format"
+            MediaInfoKey.FieldColorSpace -> "Color space"
+            MediaInfoKey.FieldColorTransfer -> "Color transfer"
+            MediaInfoKey.FieldColorPrimaries -> "Color primaries"
+            MediaInfoKey.FieldFrameRate -> "Frame rate"
+            MediaInfoKey.FieldIsAvc -> "AVC"
+            MediaInfoKey.FieldIsInterlaced -> "Interlaced"
+            MediaInfoKey.FieldRefFrames -> "Ref frames"
+            MediaInfoKey.FieldDefault -> "Default"
+            MediaInfoKey.FieldForced -> "Forced"
+            MediaInfoKey.FieldExternal -> "External"
+            MediaInfoKey.ValueYes -> "Yes"
+        }
+    }
+
+// 大小：字节 → 人类可读 GB/MB/KB，保留两位小数（GB）/一位（MB）。1024 进制。
+private fun formatSize(bytes: Long): String {
+    val kb = bytes / 1024.0
+    val mb = kb / 1024.0
+    val gb = mb / 1024.0
+    return when {
+        gb >= 1.0 -> "${roundTo(gb, 2)} GB"
+        mb >= 1.0 -> "${roundTo(mb, 1)} MB"
+        kb >= 1.0 -> "${roundTo(kb, 0)} KB"
+        else -> "$bytes B"
+    }
+}
+
+// 比特率：bps → kbps（整数）。与 buildTags 中 "${it / 1000} kbps" 保持一致口径。
+private fun formatBitrate(bitrate: Long): String = "${bitrate / 1000} kbps"
+
+// 数值型字段（级别 / 帧率等）：整数去掉 ".0" 尾巴，非整数保留原值。不做四舍五入、不截断。
+private fun formatNumber(value: Double): String =
+    if (value == value.toLong().toDouble()) value.toLong().toString() else value.toString()
+
+// 时长：Duration → 完整「X小时Y分Z秒」/「Xh Ym Zs」，秒不丢。
+private fun formatRuntime(duration: Duration, appDisplayLanguage: AppDisplayLanguage): String {
+    val totalSeconds = duration.inWholeSeconds
+    val hours = totalSeconds / 3600
+    val minutes = (totalSeconds % 3600) / 60
+    val seconds = totalSeconds % 60
+    return when (appDisplayLanguage) {
+        AppDisplayLanguage.SimplifiedChinese -> buildString {
+            if (hours > 0) append("${hours}小时")
+            if (minutes > 0 || hours > 0) append("${minutes}分")
+            append("${seconds}秒")
+        }
+        else -> buildString {
+            if (hours > 0) append("${hours}h ")
+            if (hours > 0 || minutes > 0) append("${minutes}m ")
+            append("${seconds}s")
+        }
+    }
+}
+
+// 添加日期：Emby DateCreated 是 UTC 时间，必须按用户当前系统时区展示，否则小时会与本地时间错位。
+// 走平台 expect/actual（formatLocalDateTime）做 UTC→本地时区换算并格式化为「年-月-日 时:分:秒」，
+// 失败（无法解析）返回 null，由调用方按缺失处理——不伪造时间、不静默吞错。
+private fun formatDateAdded(instant: Instant): String? = instant.formatLocalDateTime()
+
+private fun roundTo(value: Double, decimals: Int): String {
+    var factor = 1.0
+    repeat(decimals) { factor *= 10 }
+    val rounded = kotlin.math.round(value * factor) / factor
+    return if (decimals == 0) rounded.toLong().toString() else rounded.toString()
+}
+
+private fun EpisodeSummary.episodeTitle(): String {
+    val s = seasonNumber?.let { "S$it" }.orEmpty()
+    val e = episodeNumber?.let { "E$it" }.orEmpty()
+    val prefix = "$s$e".takeIf { it.isNotBlank() }?.let { "$it. " }.orEmpty()
+    return "$prefix$title"
+}
+
+private fun me.paxton.yanamix.domain.playback.WatchedState.progressFraction(): Float? {
+    val pos = position ?: return null
+    val duration = pos.duration ?: return null
+    if (duration.inWholeMilliseconds <= 0) return null
+    return (pos.position.inWholeMilliseconds.toFloat() / duration.inWholeMilliseconds.toFloat())
+        .coerceIn(0f, 1f)
+}
+
+private fun formatRating(value: Double): String {
+    val rounded = (value * 10).toLong() / 10.0
+    return rounded.toString()
 }

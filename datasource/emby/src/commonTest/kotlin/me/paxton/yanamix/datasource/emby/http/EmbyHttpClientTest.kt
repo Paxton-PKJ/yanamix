@@ -94,6 +94,48 @@ class EmbyHttpClientTest {
         assertEquals(HttpStatusCode.OK.value, error.statusCode)
     }
 
+    @Test
+    fun sendFollowsTemporaryRedirectForPostRequests() = runTest {
+        // Emby 入口常以 307/308 重定向到真实地址；登录是 POST，必须保持方法跟随重定向。
+        val redirectedClient = HttpClient(MockEngine) {
+            install(ContentNegotiation) {
+                json(embyJson)
+            }
+            install(io.ktor.client.plugins.HttpRedirect) {
+                checkHttpMethod = false
+            }
+            engine {
+                addHandler { request ->
+                    when (request.url.encodedPath) {
+                        "/Users/AuthenticateByName" -> respond(
+                            content = "",
+                            status = HttpStatusCode.TemporaryRedirect,
+                            headers = headersOf(HttpHeaders.Location, "https://example.test/emby/Users/AuthenticateByName"),
+                        )
+                        "/emby/Users/AuthenticateByName" -> respond(
+                            content = "{\"Name\":\"Redirected\"}",
+                            status = HttpStatusCode.OK,
+                            headers = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString()),
+                        )
+                        else -> respond(content = "{}", status = HttpStatusCode.NotFound)
+                    }
+                }
+            }
+        }
+        val client = EmbyHttpClient(
+            rawBaseUrl = "https://example.test",
+            clientProfile = clientProfile,
+            ktorClient = redirectedClient,
+        )
+
+        val result = client.send<TestDto>(
+            EmbyRequest.post(endpoint = EmbyEndpoint.authenticateByName),
+        )
+
+        val success = assertIs<DatasourceResult.Success<TestDto>>(result)
+        assertEquals("Redirected", success.value.name)
+    }
+
     private fun mockClient(statusCode: HttpStatusCode, content: String): HttpClient = HttpClient(MockEngine) {
         install(ContentNegotiation) {
             json(embyJson)

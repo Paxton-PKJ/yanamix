@@ -10,6 +10,8 @@ import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import me.paxton.yanamix.platform.api.appearance.FixedSystemAppearanceProvider
+import me.paxton.yanamix.platform.api.appearance.SystemAppearanceProvider
 import me.paxton.yanamix.platform.api.file.AppDirectories
 import me.paxton.yanamix.platform.api.file.AppFileSystem
 import me.paxton.yanamix.platform.api.file.FileRef
@@ -88,6 +90,7 @@ class PlatformApiContractTest {
         override val secureStorage: SecureStorage = MemorySecureStorage()
         override val settingsStore: SettingsStore = MemorySettingsStore()
         override val systemLanguageProvider: SystemLanguageProvider = FixedSystemLanguageProvider()
+        override val systemAppearanceProvider: SystemAppearanceProvider = FixedSystemAppearanceProvider()
         override val networkMonitor: NetworkMonitor = FixedNetworkMonitor()
         override val fileSystem: AppFileSystem = MemoryFileSystem()
         override val logger: AppLogger = RecordingLogger()
@@ -171,6 +174,7 @@ class PlatformApiContractTest {
             cache = FileRef("cache"),
             settings = FileRef("settings"),
             downloads = FileRef("downloads"),
+            fonts = FileRef("fonts"),
         )
 
         override suspend fun exists(file: FileRef): Boolean = values.containsKey(file)

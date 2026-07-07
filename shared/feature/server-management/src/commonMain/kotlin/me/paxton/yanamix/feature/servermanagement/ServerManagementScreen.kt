@@ -1,48 +1,147 @@
 package me.paxton.yanamix.feature.servermanagement
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.animateOffsetAsState
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.FloatingActionButton
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.boundsInParent
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.zIndex
+import me.paxton.yanamix.domain.icon.ServerCustomIcon
+import me.paxton.yanamix.domain.id.LibraryId
+import me.paxton.yanamix.domain.id.ServerId
+import me.paxton.yanamix.domain.settings.AppDisplayLanguage
+import me.paxton.yanamix.domain.settings.AppLanguageSettings
+import me.paxton.yanamix.domain.server.ServerConnectionLine
 import me.paxton.yanamix.domain.server.ServerProfile
+import me.paxton.yanamix.ui.foundation.component.LibraryCategoryManager
+import me.paxton.yanamix.ui.foundation.component.LibraryCategoryManagerItem
+import me.paxton.yanamix.ui.foundation.component.ServerCardIconSource
+import me.paxton.yanamix.ui.foundation.component.ServerDefaultIcon
+import me.paxton.yanamix.ui.foundation.component.ServerLogo
 import me.paxton.yanamix.ui.foundation.component.YanamixButton
 import me.paxton.yanamix.ui.foundation.component.YanamixCard
+import me.paxton.yanamix.ui.foundation.component.YanamixDialog
+import me.paxton.yanamix.ui.foundation.component.YanamixDialogActions
+import me.paxton.yanamix.ui.foundation.component.YanamixDropdownMenu
+import me.paxton.yanamix.ui.foundation.component.YanamixDropdownMenuItem
+import me.paxton.yanamix.ui.foundation.component.YanamixIconButton
+import me.paxton.yanamix.ui.foundation.component.YanamixCenteredPanel
+import me.paxton.yanamix.ui.foundation.component.YanamixPanelHeader
+import me.paxton.yanamix.ui.foundation.component.YanamixTextButton
+import me.paxton.yanamix.ui.foundation.component.YanamixTextField
+import me.paxton.yanamix.ui.foundation.component.serverCardIconSource
+import me.paxton.yanamix.ui.foundation.component.toLocalImageModel
+import me.paxton.yanamix.ui.foundation.image.AsyncMediaImage
 import me.paxton.yanamix.ui.foundation.state.EmptyState
 import me.paxton.yanamix.ui.foundation.state.ErrorState
 import me.paxton.yanamix.ui.foundation.state.LoadingState
+import me.paxton.yanamix.ui.foundation.theme.ColorSuccess
+import me.paxton.yanamix.ui.foundation.theme.spacingL
+import me.paxton.yanamix.ui.foundation.theme.spacingS
+import kotlin.time.Duration.Companion.milliseconds
+
+// Product requirement: short server-management loads should not flash a loading indicator
+// during tab switches. This only delays the visual spinner; data loading and errors remain unchanged.
+private val ServerManagementLoadingIndicatorDelay = 150.milliseconds
+private const val ServerCardDraggingScale = 1.08f
+private val ServerCardDraggingScaleAnimation = spring<Float>(
+    dampingRatio = Spring.DampingRatioMediumBouncy,
+    stiffness = Spring.StiffnessMediumLow,
+)
+private val ServerCardDraggingReturnAnimation = spring<Offset>(
+    dampingRatio = Spring.DampingRatioNoBouncy,
+    stiffness = Spring.StiffnessMediumLow,
+)
+
 
 @Composable
 fun ServerManagementScreen(
     state: ServerManagementUiState,
     onRetry: () -> Unit,
+    onDialogMessageCleared: () -> Unit,
     onTestConnection: (String) -> Unit,
-    onLogin: (String, String, String) -> Unit,
+    onLogin: (String, String, List<ServerConnectionLine>, String, String) -> Unit,
     onLogout: (ServerProfile) -> Unit,
     onServerActivated: (ServerProfile) -> Unit,
+    onDeleteServer: (ServerProfile) -> Unit,
+    onDisplayModeChanged: (ServerDisplayMode) -> Unit,
+    onIconPresentationChanged: (ServerIconPresentation) -> Unit,
+    onServerOrderChanged: (List<ServerId>) -> Unit,
+    onManageIcons: () -> Unit,
+    onPickServerIcon: (ServerProfile) -> Unit,
+    onOpenCategoryManager: (ServerProfile) -> Unit,
+    onCloseCategoryManager: () -> Unit,
+    onCategoryVisibleChange: (LibraryId, Boolean) -> Unit,
+    onCategoryReorder: (List<LibraryId>) -> Unit,
 ) {
     when (state) {
-        is ServerManagementUiState.Loading -> LoadingState(message = "正在加载服务器…")
+        is ServerManagementUiState.Loading -> LoadingState(
+            message = "正在加载服务器…",
+            visibilityDelay = ServerManagementLoadingIndicatorDelay,
+        )
         is ServerManagementUiState.Error -> ErrorState(
             message = state.message,
             onRetry = onRetry,
@@ -50,13 +149,33 @@ fun ServerManagementScreen(
         is ServerManagementUiState.Content -> {
             ServerListContent(
                 servers = state.servers,
+                displayMode = state.displayMode,
+                iconPresentation = state.iconPresentation,
                 operation = state.operation,
                 message = state.message,
+                dialogMessage = state.dialogMessage,
+                onDialogMessageCleared = onDialogMessageCleared,
                 onTestConnection = onTestConnection,
                 onLogin = onLogin,
                 onLogout = onLogout,
                 onServerActivated = onServerActivated,
+                onDeleteServer = onDeleteServer,
+                onDisplayModeChanged = onDisplayModeChanged,
+                onIconPresentationChanged = onIconPresentationChanged,
+                onServerOrderChanged = onServerOrderChanged,
+                onManageIcons = onManageIcons,
+                onPickServerIcon = onPickServerIcon,
+                onOpenCategoryManager = onOpenCategoryManager,
             )
+            // 服务器选项「管理分类」弹窗（ADR-0034），随子状态出现/消失。
+            state.categoryManager?.let { manager ->
+                ServerCategoryManagerSheet(
+                    manager = manager,
+                    onVisibleChange = onCategoryVisibleChange,
+                    onReorder = onCategoryReorder,
+                    onDismiss = onCloseCategoryManager,
+                )
+            }
         }
     }
 }
@@ -64,181 +183,1326 @@ fun ServerManagementScreen(
 @Composable
 private fun ServerListContent(
     servers: List<ServerProfile>,
+    displayMode: ServerDisplayMode,
+    iconPresentation: ServerIconPresentation,
     operation: ServerManagementOperation,
     message: String?,
+    dialogMessage: ServerManagementDialogMessage?,
+    onDialogMessageCleared: () -> Unit,
     onTestConnection: (String) -> Unit,
-    onLogin: (String, String, String) -> Unit,
+    onLogin: (String, String, List<ServerConnectionLine>, String, String) -> Unit,
     onLogout: (ServerProfile) -> Unit,
     onServerActivated: (ServerProfile) -> Unit,
+    onDeleteServer: (ServerProfile) -> Unit,
+    onDisplayModeChanged: (ServerDisplayMode) -> Unit,
+    onIconPresentationChanged: (ServerIconPresentation) -> Unit,
+    onServerOrderChanged: (List<ServerId>) -> Unit,
+    onManageIcons: () -> Unit,
+    onPickServerIcon: (ServerProfile) -> Unit,
+    onOpenCategoryManager: (ServerProfile) -> Unit,
 ) {
-    var loginTarget by remember { mutableStateOf<ServerProfile?>(null) }
+    var editTarget by remember { mutableStateOf<ServerProfile?>(null) }
     var showAddDialog by remember { mutableStateOf(false) }
+    var deleteConfirmTarget by remember { mutableStateOf<ServerProfile?>(null) }
+    val iconStrings = serverManagementIconStrings()
+    var orderedServers by remember { mutableStateOf(servers) }
+    var draggingServerId by remember { mutableStateOf<ServerId?>(null) }
+    var dragInitialServers by remember { mutableStateOf<List<ServerProfile>?>(null) }
+    var dragInitialCardBounds by remember { mutableStateOf<Map<ServerId, Rect>>(emptyMap()) }
+    var dragVisualCenter by remember { mutableStateOf<Offset?>(null) }
+    val cardBounds = remember { mutableStateMapOf<ServerId, Rect>() }
 
-    Column(modifier = Modifier.fillMaxSize()) {
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(
-                text = "服务器管理",
-                style = MaterialTheme.typography.headlineMedium,
-            )
-            YanamixButton(
-                text = "添加",
-                onClick = { showAddDialog = true },
-            )
+    LaunchedEffect(servers) {
+        if (draggingServerId == null) {
+            orderedServers = servers
         }
+    }
 
-        message?.let {
-            Text(
-                text = it,
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(horizontal = 16.dp),
-            )
+    fun resetDrag() {
+        draggingServerId = null
+        dragInitialServers = null
+        dragInitialCardBounds = emptyMap()
+        dragVisualCenter = null
+    }
+
+    fun updateDrag(delta: Offset) {
+        val draggedId = draggingServerId ?: return
+        val initialServers = dragInitialServers ?: orderedServers
+        val currentCenter = dragVisualCenter ?: cardBounds[draggedId]?.center ?: return
+        val nextCenter = currentCenter + delta
+        dragVisualCenter = nextCenter
+        val fromIndex = initialServers.indexOfFirst { it.id == draggedId }
+        val targetIndex = reorderTargetIndexForDrag(
+            displayMode = displayMode,
+            servers = initialServers,
+            draggedId = draggedId,
+            itemBounds = dragInitialCardBounds.ifEmpty { cardBounds },
+            draggedCenter = nextCenter,
+        )
+        if (fromIndex >= 0 && targetIndex != null) {
+            val nextServers = initialServers.moved(fromIndex, targetIndex)
+            if (orderedServers.map { it.id } != nextServers.map { it.id }) {
+                orderedServers = nextServers
+            }
         }
+    }
 
-        Spacer(Modifier.height(8.dp))
-
-        if (servers.isEmpty()) {
-            EmptyState(message = "没有已配置的服务器")
-            return@Column
+    fun finishDrag(commit: Boolean) {
+        val initialServers = dragInitialServers
+        val nextServers = orderedServers
+        if (!commit && initialServers != null) {
+            orderedServers = initialServers
+        } else if (commit && initialServers != null && nextServers.map { it.id } != initialServers.map { it.id }) {
+            onServerOrderChanged(nextServers.map { it.id })
         }
+        resetDrag()
+    }
 
-        LazyColumn(
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-            modifier = Modifier.padding(horizontal = 16.dp),
-        ) {
-            items(servers, key = { it.id.value }) { server ->
-                YanamixCard {
-                    Column(modifier = Modifier.padding(4.dp)) {
-                        Text(
-                            text = server.name,
-                            style = MaterialTheme.typography.titleMedium,
-                        )
-                        Text(
-                            text = server.baseUrl,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        Text(
-                            text = "类型: ${server.type.name}",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        Spacer(Modifier.height(8.dp))
-                        Row(horizontalArrangement = Arrangement.End, modifier = Modifier.fillMaxWidth()) {
-                            TextButton(onClick = { onLogout(server) }) {
-                                Text("退出")
+    Box(modifier = Modifier.fillMaxSize()) {
+        // Main content area
+        Column(modifier = Modifier.fillMaxSize()) {
+            // Header: title + menu button
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = "服务器管理",
+                    style = MaterialTheme.typography.headlineMedium,
+                    modifier = Modifier.weight(1f),
+                )
+                ServerMenuButton(
+                    displayMode = displayMode,
+                    iconPresentation = iconPresentation,
+                    strings = iconStrings,
+                    onDisplayModeChanged = onDisplayModeChanged,
+                    onIconPresentationChanged = onIconPresentationChanged,
+                    onManageIcons = onManageIcons,
+                )
+            }
+
+            if (!showAddDialog && editTarget == null && deleteConfirmTarget == null) {
+                message?.let {
+                    Text(
+                        text = it,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 16.dp),
+                    )
+                }
+            }
+
+            if (servers.isEmpty()) {
+                EmptyState(message = "没有已配置的服务器")
+                return@Column
+            }
+
+            when (displayMode) {
+                ServerDisplayMode.List -> {
+                    LazyColumn(
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(horizontal = 16.dp),
+                    ) {
+                        items(orderedServers, key = { it.id.value }) { server ->
+                            val isServerDragging = draggingServerId == server.id
+                            val currentBounds = cardBounds[server.id]
+                            val currentDragVisualCenter = dragVisualCenter
+                            val rawDragTranslation = if (
+                                isServerDragging &&
+                                currentDragVisualCenter != null &&
+                                currentBounds != null
+                            ) {
+                                currentDragVisualCenter - currentBounds.center
+                            } else {
+                                Offset.Zero
                             }
-                            TextButton(onClick = { onServerActivated(server) }) {
-                                Text("使用")
+                            val dragTranslation by animateOffsetAsState(
+                                targetValue = rawDragTranslation,
+                                animationSpec = if (isServerDragging) {
+                                    snap()
+                                } else {
+                                    ServerCardDraggingReturnAnimation
+                                },
+                                label = "server-card-dragging-translation",
+                            )
+                            val draggingScale by animateFloatAsState(
+                                targetValue = if (isServerDragging) ServerCardDraggingScale else 1f,
+                                animationSpec = ServerCardDraggingScaleAnimation,
+                                label = "server-card-dragging-scale",
+                            )
+                            ServerCardItem(
+                                server = server,
+                                onEdit = {
+                                    onDialogMessageCleared()
+                                    editTarget = server
+                                },
+                                onClick = { onServerActivated(server) },
+                                onDeleteRequested = { deleteConfirmTarget = server },
+                                onPickServerIcon = { onPickServerIcon(server) },
+                                onManageCategories = { onOpenCategoryManager(server) },
+                                iconPresentation = iconPresentation,
+                                iconStrings = iconStrings,
+                                modifier = Modifier
+                                    .animateItem()
+                                    .serverCardReorderModifier(
+                                        serverId = server.id,
+                                        isDragging = isServerDragging,
+                                        draggingScale = draggingScale,
+                                        dragTranslation = dragTranslation,
+                                        onBoundsChanged = { bounds -> cardBounds[server.id] = bounds },
+                                        onDragStart = {
+                                            cardBounds[server.id]?.let { bounds ->
+                                                draggingServerId = server.id
+                                                dragInitialServers = orderedServers
+                                                dragInitialCardBounds = orderedServers.mapNotNull { currentServer ->
+                                                    cardBounds[currentServer.id]?.let { currentServer.id to it }
+                                                }.toMap()
+                                                dragVisualCenter = bounds.center
+                                            }
+                                        },
+                                        onDrag = { delta -> updateDrag(delta) },
+                                        onDragEnd = { finishDrag(commit = true) },
+                                        onDragCancel = { finishDrag(commit = false) },
+                                    ),
+                            )
+                        }
+                    }
+                }
+                ServerDisplayMode.Grid -> {
+                    LazyVerticalGrid(
+                        columns = GridCells.Adaptive(minSize = 180.dp),
+                        contentPadding = PaddingValues(horizontal = 16.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.fillMaxSize(),
+                    ) {
+                        items(orderedServers, key = { it.id.value }) { server ->
+                            val isServerDragging = draggingServerId == server.id
+                            val currentBounds = cardBounds[server.id]
+                            val currentDragVisualCenter = dragVisualCenter
+                            val rawDragTranslation = if (
+                                isServerDragging &&
+                                currentDragVisualCenter != null &&
+                                currentBounds != null
+                            ) {
+                                currentDragVisualCenter - currentBounds.center
+                            } else {
+                                Offset.Zero
                             }
-                            YanamixButton(
-                                text = "登录",
-                                onClick = { loginTarget = server },
+                            val dragTranslation by animateOffsetAsState(
+                                targetValue = rawDragTranslation,
+                                animationSpec = if (isServerDragging) {
+                                    snap()
+                                } else {
+                                    ServerCardDraggingReturnAnimation
+                                },
+                                label = "server-card-dragging-translation",
+                            )
+                            val draggingScale by animateFloatAsState(
+                                targetValue = if (isServerDragging) ServerCardDraggingScale else 1f,
+                                animationSpec = ServerCardDraggingScaleAnimation,
+                                label = "server-card-dragging-scale",
+                            )
+                            ServerCardItem(
+                                server = server,
+                                onEdit = {
+                                    onDialogMessageCleared()
+                                    editTarget = server
+                                },
+                                onClick = { onServerActivated(server) },
+                                onDeleteRequested = { deleteConfirmTarget = server },
+                                onPickServerIcon = { onPickServerIcon(server) },
+                                onManageCategories = { onOpenCategoryManager(server) },
+                                iconPresentation = iconPresentation,
+                                iconStrings = iconStrings,
+                                modifier = Modifier
+                                    .animateItem()
+                                    .serverCardReorderModifier(
+                                        serverId = server.id,
+                                        isDragging = isServerDragging,
+                                        draggingScale = draggingScale,
+                                        dragTranslation = dragTranslation,
+                                        onBoundsChanged = { bounds -> cardBounds[server.id] = bounds },
+                                        onDragStart = {
+                                            cardBounds[server.id]?.let { bounds ->
+                                                draggingServerId = server.id
+                                                dragInitialServers = orderedServers
+                                                dragInitialCardBounds = orderedServers.mapNotNull { currentServer ->
+                                                    cardBounds[currentServer.id]?.let { currentServer.id to it }
+                                                }.toMap()
+                                                dragVisualCenter = bounds.center
+                                            }
+                                        },
+                                        onDrag = { delta -> updateDrag(delta) },
+                                        onDragEnd = { finishDrag(commit = true) },
+                                        onDragCancel = { finishDrag(commit = false) },
+                                    ),
                             )
                         }
                     }
                 }
             }
         }
+
+        // FAB in bottom-end corner
+        FloatingActionButton(
+            onClick = {
+                onDialogMessageCleared()
+                showAddDialog = true
+            },
+            modifier = Modifier
+                .align(Alignment.BottomEnd)
+                .padding(16.dp),
+            containerColor = MaterialTheme.colorScheme.primaryContainer,
+        ) {
+            Icon(
+                imageVector = Icons.Filled.Add,
+                contentDescription = "添加服务器",
+                tint = MaterialTheme.colorScheme.onPrimaryContainer,
+            )
+        }
+    }
+
+    // Delete confirmation dialog
+    deleteConfirmTarget?.let { server ->
+        YanamixDialog(
+            title = "删除服务器",
+            onDismissRequest = { deleteConfirmTarget = null },
+            confirmButton = {
+                YanamixDialogActions(
+                    primaryText = "删除",
+                    onPrimaryClick = {
+                        onDeleteServer(server)
+                        deleteConfirmTarget = null
+                    },
+                    dismissText = "取消",
+                    onDismissClick = { deleteConfirmTarget = null },
+                )
+            },
+        ) {
+            Text(
+                text = "确定要删除服务器「${server.name}」吗？\n该操作不可撤销。",
+                style = MaterialTheme.typography.bodyMedium,
+            )
+        }
     }
 
     if (showAddDialog) {
         ServerLoginDialog(
-            title = "添加 Emby 服务器",
+            title = "添加服务器",
             initialServerUrl = "",
+            initialServerName = "",
             operation = operation,
-            onDismiss = { showAddDialog = false },
-            onTestConnection = onTestConnection,
-            onLogin = { url, username, password ->
+            message = dialogMessage,
+            confirmText = "添加",
+            onDismiss = {
                 showAddDialog = false
-                onLogin(url, username, password)
+                onDialogMessageCleared()
+            },
+            onDialogMessageCleared = onDialogMessageCleared,
+            onTestConnection = onTestConnection,
+            onLogin = { serverName, url, alternateLines, username, password ->
+                onLogin(serverName, url, alternateLines, username, password)
             },
         )
     }
 
-    loginTarget?.let { server ->
+    editTarget?.let { server ->
         ServerLoginDialog(
-            title = "登录 ${server.name}",
+            title = "编辑服务器",
             initialServerUrl = server.baseUrl,
+            initialServerName = server.name,
+            initialAlternateLines = server.alternateLines,
             operation = operation,
-            onDismiss = { loginTarget = null },
+            message = dialogMessage,
+            confirmText = "保存",
+            onDismiss = {
+                editTarget = null
+                onDialogMessageCleared()
+            },
+            onDialogMessageCleared = onDialogMessageCleared,
             onTestConnection = onTestConnection,
-            onLogin = { url, username, password ->
-                loginTarget = null
-                onLogin(url, username, password)
+            onLogin = { serverName, url, alternateLines, username, password ->
+                onLogin(serverName, url, alternateLines, username, password)
             },
         )
     }
 }
 
 @Composable
+private fun ServerMenuButton(
+    displayMode: ServerDisplayMode,
+    iconPresentation: ServerIconPresentation,
+    strings: ServerManagementIconStrings,
+    onDisplayModeChanged: (ServerDisplayMode) -> Unit,
+    onIconPresentationChanged: (ServerIconPresentation) -> Unit,
+    onManageIcons: () -> Unit,
+) {
+    var expanded by remember { mutableStateOf(false) }
+    val targetIconPresentation = when (iconPresentation) {
+        ServerIconPresentation.Leading -> ServerIconPresentation.Background
+        ServerIconPresentation.Background -> ServerIconPresentation.Leading
+    }
+
+    Box {
+        YanamixIconButton(
+            onClick = { expanded = true },
+            contentDescription = "服务器选项菜单",
+        ) {
+            Icon(
+                imageVector = Icons.Filled.MoreVert,
+                contentDescription = "服务器选项菜单",
+            )
+        }
+        YanamixDropdownMenu(
+            expanded = expanded,
+            onDismissRequest = { expanded = false },
+        ) {
+            YanamixDropdownMenuItem(
+                text = strings.iconManagement,
+                onClick = {
+                    expanded = false
+                    onManageIcons()
+                },
+            )
+            YanamixDropdownMenuItem(
+                text = when (targetIconPresentation) {
+                    ServerIconPresentation.Leading -> strings.switchToLeadingIconPresentation
+                    ServerIconPresentation.Background -> strings.switchToBackgroundIconPresentation
+                },
+                onClick = {
+                    expanded = false
+                    onIconPresentationChanged(targetIconPresentation)
+                },
+            )
+            YanamixDropdownMenuItem(
+                text = when (displayMode) {
+                    ServerDisplayMode.List -> "切换为网格视图"
+                    ServerDisplayMode.Grid -> "切换为列表视图"
+                },
+                onClick = {
+                    expanded = false
+                    onDisplayModeChanged(
+                        when (displayMode) {
+                            ServerDisplayMode.List -> ServerDisplayMode.Grid
+                            ServerDisplayMode.Grid -> ServerDisplayMode.List
+                        },
+                    )
+                },
+            )
+        }
+    }
+}
+
+@Composable
+private fun ServerCardItem(
+    server: ServerProfile,
+    onEdit: () -> Unit,
+    onClick: () -> Unit,
+    onDeleteRequested: () -> Unit,
+    onPickServerIcon: () -> Unit,
+    onManageCategories: () -> Unit,
+    iconPresentation: ServerIconPresentation,
+    iconStrings: ServerManagementIconStrings,
+    modifier: Modifier = Modifier,
+) {
+    val iconSource = serverCardIconSource(server)
+    YanamixCard(onClick = onClick, modifier = modifier) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 72.dp),
+        ) {
+            if (iconPresentation == ServerIconPresentation.Background) {
+                iconSource?.let { icon ->
+                    ServerCardBackgroundIcon(icon = icon)
+                }
+            }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 72.dp)
+                    .padding(4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (iconPresentation == ServerIconPresentation.Leading) {
+                    iconSource?.let { icon ->
+                        ServerCardLeadingIcon(icon = icon)
+                        Spacer(modifier = Modifier.width(8.dp))
+                    }
+                }
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = server.name,
+                        style = MaterialTheme.typography.titleMedium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        text = server.baseUrl,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        text = "类型: ${server.type.name}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                ServerCardOptionsButton(
+                    onEdit = onEdit,
+                    onDeleteRequested = onDeleteRequested,
+                    onPickServerIcon = onPickServerIcon,
+                    onManageCategories = onManageCategories,
+                    strings = iconStrings,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ServerCardLeadingIcon(icon: ServerCardIconSource) {
+    ServerLogo(icon = icon, modifier = Modifier.size(48.dp))
+}
+
+@Composable
+private fun BoxScope.ServerCardBackgroundIcon(icon: ServerCardIconSource) {
+    val modifier = Modifier
+        .align(Alignment.BottomEnd)
+        .offset(x = 18.dp, y = 18.dp)
+        .size(96.dp)
+        .graphicsLayer(alpha = 0.20f)
+        .drawWithContent {
+            drawContent()
+            drawRect(
+                color = Color.White.copy(alpha = 0.28f),
+                blendMode = BlendMode.SrcAtop,
+            )
+        }
+    when (icon) {
+        is ServerCardIconSource.Custom -> AsyncMediaImage(
+            url = icon.icon.localFilePath.toLocalImageModel(),
+            contentDescription = icon.icon.iconName,
+            contentScale = ContentScale.Crop,
+            modifier = modifier,
+        )
+        is ServerCardIconSource.Default -> ServerDefaultIcon(
+            kind = icon.kind,
+            modifier = modifier,
+            showContainer = false,
+        )
+    }
+}
+
+@Composable
+private fun ServerCardOptionsButton(
+    onEdit: () -> Unit,
+    onDeleteRequested: () -> Unit,
+    onPickServerIcon: () -> Unit,
+    onManageCategories: () -> Unit,
+    strings: ServerManagementIconStrings,
+) {
+    var expanded by remember { mutableStateOf(false) }
+
+    Box {
+        YanamixIconButton(
+            onClick = { expanded = true },
+            contentDescription = "服务器选项",
+        ) {
+            Icon(
+                imageVector = Icons.Filled.MoreVert,
+                contentDescription = "服务器选项",
+            )
+        }
+        YanamixDropdownMenu(
+            expanded = expanded,
+            onDismissRequest = { expanded = false },
+        ) {
+            YanamixDropdownMenuItem(
+                text = strings.customIcon,
+                onClick = {
+                    expanded = false
+                    onPickServerIcon()
+                },
+            )
+            YanamixDropdownMenuItem(
+                text = strings.manageCategories,
+                onClick = {
+                    expanded = false
+                    onManageCategories()
+                },
+            )
+            YanamixDropdownMenuItem(
+                text = "编辑",
+                onClick = {
+                    expanded = false
+                    onEdit()
+                },
+            )
+            YanamixDropdownMenuItem(
+                text = "删除",
+                onClick = {
+                    expanded = false
+                    onDeleteRequested()
+                },
+                textColor = MaterialTheme.colorScheme.error,
+            )
+        }
+    }
+}
+
+/**
+ * 服务器管理页「管理分类」弹窗（ADR-0034）：屏幕中部固定尺寸面板，列出该服务器全部媒体库分类，
+ * 复选框控制显隐、长按拖动 / 上下移动按钮调整顺序。分类拉取三态（加载/错误/就绪）由子状态 [manager] 表达；
+ * 拉取失败（如未登录、网络异常）直接展示真实错误，不伪造成功。
+ *
+ * 采用居中固定面板而非底部 sheet：底部 sheet 的下拉关闭手势会与列表内的长按拖拽排序
+ * 争抢手势，导致拖拽抖动 / 中断，故此类含自身手势的面板改用 [YanamixCenteredPanel] 承载。
+ */
+@Composable
+private fun ServerCategoryManagerSheet(
+    manager: ServerCategoryManagerUiState,
+    onVisibleChange: (LibraryId, Boolean) -> Unit,
+    onReorder: (List<LibraryId>) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val strings = serverCategoryManagerStrings()
+    YanamixCenteredPanel(onDismissRequest = onDismiss, maxWidth = 360.dp) {
+        YanamixPanelHeader(
+            title = manager.serverName.ifBlank { strings.title },
+            onClose = onDismiss,
+            closeContentDescription = strings.close,
+        )
+        when (val phase = manager.phase) {
+            is ServerCategoryManagerPhase.Loading -> Text(
+                text = strings.loading,
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(start = spacingL, end = spacingL, bottom = spacingL),
+            )
+            is ServerCategoryManagerPhase.Error -> Text(
+                text = phase.message,
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.error,
+                modifier = Modifier.padding(start = spacingL, end = spacingL, bottom = spacingL),
+            )
+            is ServerCategoryManagerPhase.Ready -> {
+                if (phase.categories.isEmpty()) {
+                    Text(
+                        text = strings.empty,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(start = spacingL, end = spacingL, bottom = spacingL),
+                    )
+                } else {
+                    LibraryCategoryManager(
+                        items = phase.categories.map {
+                            LibraryCategoryManagerItem(library = it.library, visible = it.visible)
+                        },
+                        onVisibilityChanged = onVisibleChange,
+                        onOrderChanged = onReorder,
+                        modifier = Modifier.fillMaxWidth().weight(1f),
+                        contentPadding = PaddingValues(start = spacingL, end = spacingL, bottom = spacingL),
+                    )
+                }
+            }
+        }
+    }
+}
+
+private data class ServerCategoryManagerStrings(
+    val title: String,
+    val loading: String,
+    val empty: String,
+    val close: String,
+)
+
+private fun serverCategoryManagerStrings(): ServerCategoryManagerStrings =
+    when (AppLanguageSettings.lockedDisplayLanguage) {
+        AppDisplayLanguage.SimplifiedChinese -> ServerCategoryManagerStrings(
+            title = "媒体库管理",
+            loading = "正在加载分类…",
+            empty = "暂无可管理的分类",
+            close = "关闭",
+        )
+        else -> ServerCategoryManagerStrings(
+            title = "Manage libraries",
+            loading = "Loading categories…",
+            empty = "No categories to manage",
+            close = "Close",
+        )
+    }
+
+private fun Modifier.serverCardReorderModifier(
+    serverId: ServerId,
+    isDragging: Boolean,
+    draggingScale: Float,
+    dragTranslation: Offset,
+    onBoundsChanged: (Rect) -> Unit,
+    onDragStart: () -> Unit,
+    onDrag: (Offset) -> Unit,
+    onDragEnd: () -> Unit,
+    onDragCancel: () -> Unit,
+): Modifier = this
+    .onGloballyPositioned { coordinates -> onBoundsChanged(coordinates.boundsInParent()) }
+    .then(
+        if (isDragging || draggingScale != 1f || dragTranslation != Offset.Zero) {
+            Modifier
+                .zIndex(1f)
+                .graphicsLayer {
+                    translationX = dragTranslation.x
+                    translationY = dragTranslation.y
+                    scaleX = draggingScale
+                    scaleY = draggingScale
+                }
+        } else {
+            Modifier
+        },
+    )
+    .pointerInput(serverId) {
+        detectDragGesturesAfterLongPress(
+            onDragStart = { onDragStart() },
+            onDragEnd = onDragEnd,
+            onDragCancel = onDragCancel,
+            onDrag = { change, dragAmount ->
+                change.consume()
+                onDrag(dragAmount)
+            },
+        )
+    }
+
+internal fun reorderTargetIndexForDrag(
+    displayMode: ServerDisplayMode,
+    servers: List<ServerProfile>,
+    draggedId: ServerId,
+    itemBounds: Map<ServerId, Rect>,
+    draggedCenter: Offset,
+): Int? {
+    val fromIndex = servers.indexOfFirst { it.id == draggedId }
+    if (fromIndex < 0) {
+        return null
+    }
+    return servers.mapIndexedNotNull { index, server ->
+        val bounds = itemBounds[server.id] ?: return@mapIndexedNotNull null
+        index to reorderDistanceSquared(displayMode, draggedCenter, bounds.center)
+    }.minByOrNull { it.second }?.first
+}
+
+private fun reorderDistanceSquared(
+    displayMode: ServerDisplayMode,
+    draggedCenter: Offset,
+    targetCenter: Offset,
+): Float =
+    when (displayMode) {
+        ServerDisplayMode.List -> {
+            val dy = draggedCenter.y - targetCenter.y
+            dy * dy
+        }
+        ServerDisplayMode.Grid -> distanceSquared(draggedCenter, targetCenter)
+    }
+
+private fun distanceSquared(first: Offset, second: Offset): Float {
+    val dx = first.x - second.x
+    val dy = first.y - second.y
+    return dx * dx + dy * dy
+}
+
+private fun List<ServerProfile>.moved(fromIndex: Int, toIndex: Int): List<ServerProfile> =
+    toMutableList().apply {
+        val item = removeAt(fromIndex)
+        add(toIndex, item)
+    }
+
+private fun serverManagementIconStrings(): ServerManagementIconStrings =
+    when (AppLanguageSettings.lockedDisplayLanguage) {
+        AppDisplayLanguage.SimplifiedChinese -> ServerManagementIconStrings(
+            iconManagement = "图标管理",
+            customIcon = "自定义图标",
+            switchToLeadingIconPresentation = "切换为左侧图标",
+            switchToBackgroundIconPresentation = "切换为背景图标",
+            manageCategories = "管理分类",
+        )
+        else -> ServerManagementIconStrings(
+            iconManagement = "Icon management",
+            customIcon = "Custom icon",
+            switchToLeadingIconPresentation = "Switch to leading icon",
+            switchToBackgroundIconPresentation = "Switch to background icon",
+            manageCategories = "Manage categories",
+        )
+    }
+
+private data class ServerManagementIconStrings(
+    val iconManagement: String,
+    val customIcon: String,
+    val switchToLeadingIconPresentation: String,
+    val switchToBackgroundIconPresentation: String,
+    val manageCategories: String,
+)
+
+@Composable
 private fun ServerLoginDialog(
     title: String,
     initialServerUrl: String,
+    initialServerName: String,
+    initialAlternateLines: List<ServerConnectionLine> = emptyList(),
     operation: ServerManagementOperation,
+    message: ServerManagementDialogMessage?,
+    confirmText: String,
     onDismiss: () -> Unit,
+    onDialogMessageCleared: () -> Unit,
     onTestConnection: (String) -> Unit,
-    onLogin: (String, String, String) -> Unit,
+    onLogin: (String, String, List<ServerConnectionLine>, String, String) -> Unit,
 ) {
-    var serverUrl by remember(initialServerUrl) { mutableStateOf(initialServerUrl) }
+    val initialEndpoint = remember(initialServerUrl) {
+        ServerEndpointDraft.fromUrl(initialServerUrl)
+    }
+    var serverName by remember(initialServerName) { mutableStateOf(initialServerName) }
+    var serverAddress by remember(initialEndpoint.address) { mutableStateOf(initialEndpoint.address) }
+    var serverPort by remember(initialEndpoint.address, initialEndpoint.port) {
+        mutableStateOf(initialEndpoint.port.ifBlank { defaultPortForAddress(initialEndpoint.address).orEmpty() })
+    }
+    var serverPath by remember(initialEndpoint.path) { mutableStateOf(initialEndpoint.path) }
     var username by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
+    var serverAddressTouched by remember { mutableStateOf(false) }
+    var serverPortTouched by remember { mutableStateOf(false) }
+    var usernameTouched by remember { mutableStateOf(false) }
+    var passwordTouched by remember { mutableStateOf(false) }
+    var submitAttempted by remember { mutableStateOf(false) }
+    val initialAlternateLineDrafts = remember(initialAlternateLines) {
+        initialAlternateLines.mapIndexed { index, line ->
+            ServerEndpointDraft.fromConnectionLine(index, line)
+        }
+    }
+    var nextAlternateLineId by remember(initialAlternateLineDrafts) { mutableStateOf(initialAlternateLineDrafts.size) }
+    val alternateLines = remember(initialAlternateLineDrafts) {
+        mutableStateListOf<ServerEndpointDraft>().apply {
+            addAll(initialAlternateLineDrafts)
+        }
+    }
     val busy = operation != ServerManagementOperation.Idle
+    val primaryServerUrl = buildServerUrl(
+        address = serverAddress,
+        port = serverPort,
+        path = serverPath,
+    )
+    val hasMissingRequiredFields =
+        serverAddress.isBlank() ||
+            serverPort.isBlank() ||
+            username.isBlank() ||
+            password.isBlank() ||
+            alternateLines.any { it.hasMissingRequiredFields() }
 
-    AlertDialog(
+    YanamixDialog(
+        title = title,
         onDismissRequest = onDismiss,
-        title = { Text(title) },
-        text = {
-            Column {
-                OutlinedTextField(
-                    value = serverUrl,
-                    onValueChange = { serverUrl = it },
-                    label = { Text("服务器地址") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
+        dismissButton = {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                YanamixTextButton(
+                    text = "添加备选线路",
+                    onClick = {
+                        alternateLines += ServerEndpointDraft(id = nextAlternateLineId)
+                        nextAlternateLineId += 1
+                    },
+                    enabled = !busy,
                 )
-                Spacer(Modifier.height(8.dp))
-                OutlinedTextField(
-                    value = username,
-                    onValueChange = { username = it },
-                    label = { Text("用户名") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                Spacer(Modifier.height(8.dp))
-                OutlinedTextField(
-                    value = password,
-                    onValueChange = { password = it },
-                    label = { Text("密码") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
+                YanamixTextButton(
+                    text = "取消",
+                    onClick = onDismiss,
+                    enabled = !busy,
                 )
             }
         },
         confirmButton = {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                TextButton(
-                    onClick = { onTestConnection(serverUrl) },
-                    enabled = !busy,
-                ) {
-                    Text("测试连接")
-                }
-                Button(
-                    onClick = { onLogin(serverUrl, username, password) },
-                    enabled = !busy,
-                ) {
-                    Text("登录")
+            YanamixButton(
+                text = confirmText,
+                onClick = {
+                    submitAttempted = true
+                    if (hasMissingRequiredFields) {
+                        onDialogMessageCleared()
+                        return@YanamixButton
+                    }
+                    onLogin(
+                        serverName,
+                        primaryServerUrl,
+                        alternateLines.map { line ->
+                            ServerConnectionLine(
+                                name = line.name,
+                                baseUrl = buildServerUrl(
+                                    address = line.address,
+                                    port = line.port,
+                                    path = line.path,
+                                ),
+                            )
+                        },
+                        username,
+                        password,
+                    )
+                },
+                enabled = !busy,
+            )
+        },
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            val statusMessage = when {
+                operation == ServerManagementOperation.TestingConnection -> "正在测试连接…"
+                operation == ServerManagementOperation.LoggingIn -> "正在登录…"
+                message != null -> message.text
+                else -> null
+            }
+            statusMessage?.let {
+                Text(
+                    text = it,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = when {
+                        operation == ServerManagementOperation.LoggingIn ||
+                            operation == ServerManagementOperation.TestingConnection -> MaterialTheme.colorScheme.onSurfaceVariant
+                        message?.type == ServerManagementDialogMessageType.Success -> ColorSuccess
+                        else -> MaterialTheme.colorScheme.error
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+            ServerEndpointFields(
+                nameLabel = "服务器名称",
+                name = serverName,
+                onNameChange = { serverName = it },
+                namePlaceholder = "选填，自动获取",
+                address = serverAddress,
+                onAddressChange = { value ->
+                    serverAddress = value
+                    serverPort = defaultPortForAddressChange(serverPort, value)
+                },
+                addressTouched = serverAddressTouched,
+                onAddressBlur = { serverAddressTouched = true },
+                port = serverPort,
+                onPortChange = { serverPort = it },
+                portTouched = serverPortTouched,
+                onPortBlur = { serverPortTouched = true },
+                path = serverPath,
+                onPathChange = { serverPath = it },
+                submitAttempted = submitAttempted,
+                showTestButton = true,
+                testButtonEnabled = !busy &&
+                    serverAddress.isNotBlank() &&
+                    serverPort.isNotBlank(),
+                onTestConnection = {
+                    onDialogMessageCleared()
+                    onTestConnection(primaryServerUrl)
+                },
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                RequiredServerTextField(
+                    value = username,
+                    onValueChange = { username = it },
+                    label = "用户名",
+                    touched = usernameTouched,
+                    onBlur = { usernameTouched = true },
+                    submitAttempted = submitAttempted,
+                    modifier = Modifier.weight(1f),
+                )
+                RequiredServerTextField(
+                    value = password,
+                    onValueChange = { password = it },
+                    label = "密码",
+                    touched = passwordTouched,
+                    onBlur = { passwordTouched = true },
+                    submitAttempted = submitAttempted,
+                    modifier = Modifier.weight(1f),
+                    visualTransformation = PasswordVisualTransformation(),
+                )
+            }
+
+            alternateLines.forEachIndexed { index, line ->
+                key(line.id) {
+                    AlternateLineDivider(
+                        onDelete = { alternateLines.removeAt(index) },
+                    )
+                    val alternateUrl = buildServerUrl(
+                        address = line.address,
+                        port = line.port,
+                        path = line.path,
+                    )
+                    ServerEndpointFields(
+                        nameLabel = "线路名称",
+                        name = line.name,
+                        onNameChange = { value ->
+                            alternateLines[index] = alternateLines[index].copy(name = value)
+                        },
+                        nameRequired = true,
+                        nameTouched = line.nameTouched,
+                        onNameBlur = {
+                            alternateLines[index] = alternateLines[index].copy(nameTouched = true)
+                        },
+                        address = line.address,
+                        onAddressChange = { value ->
+                            alternateLines[index] = alternateLines[index].copy(
+                                address = value,
+                                port = defaultPortForAddressChange(line.port, value),
+                            )
+                        },
+                        addressTouched = line.addressTouched,
+                        onAddressBlur = {
+                            alternateLines[index] = alternateLines[index].copy(addressTouched = true)
+                        },
+                        port = line.port,
+                        onPortChange = { value ->
+                            alternateLines[index] = alternateLines[index].copy(port = value)
+                        },
+                        portTouched = line.portTouched,
+                        onPortBlur = {
+                            alternateLines[index] = alternateLines[index].copy(portTouched = true)
+                        },
+                        path = line.path,
+                        onPathChange = { value ->
+                            alternateLines[index] = alternateLines[index].copy(path = value)
+                        },
+                        submitAttempted = submitAttempted,
+                        showTestButton = true,
+                        testButtonEnabled = !busy &&
+                            line.address.isNotBlank() &&
+                            line.port.isNotBlank(),
+                        onTestConnection = {
+                            onDialogMessageCleared()
+                            onTestConnection(alternateUrl)
+                        },
+                    )
                 }
             }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text("取消")
+        }
+    }
+}
+
+@Composable
+private fun ServerEndpointFields(
+    nameLabel: String,
+    name: String,
+    onNameChange: (String) -> Unit,
+    address: String,
+    onAddressChange: (String) -> Unit,
+    addressTouched: Boolean,
+    onAddressBlur: () -> Unit,
+    port: String,
+    onPortChange: (String) -> Unit,
+    portTouched: Boolean,
+    onPortBlur: () -> Unit,
+    path: String,
+    onPathChange: (String) -> Unit,
+    submitAttempted: Boolean,
+    modifier: Modifier = Modifier,
+    namePlaceholder: String? = null,
+    nameRequired: Boolean = false,
+    nameTouched: Boolean = false,
+    onNameBlur: () -> Unit = {},
+    showTestButton: Boolean = false,
+    testButtonEnabled: Boolean = false,
+    onTestConnection: () -> Unit = {},
+) {
+    Column(
+        modifier = modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        if (nameRequired) {
+            RequiredServerTextField(
+                value = name,
+                onValueChange = onNameChange,
+                label = nameLabel,
+                touched = nameTouched,
+                onBlur = onNameBlur,
+                submitAttempted = submitAttempted,
+                modifier = Modifier.fillMaxWidth(),
+            )
+        } else {
+            YanamixTextField(
+                value = name,
+                onValueChange = onNameChange,
+                label = nameLabel,
+                placeholder = namePlaceholder,
+                modifier = Modifier.fillMaxWidth().lockGrownHeight(),
+            )
+        }
+        val defaultPort = defaultPortForAddress(address)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            RequiredServerTextField(
+                value = address,
+                onValueChange = onAddressChange,
+                label = "服务器地址",
+                touched = addressTouched,
+                onBlur = onAddressBlur,
+                submitAttempted = submitAttempted,
+                modifier = Modifier.weight(1f),
+            )
+            RequiredServerTextField(
+                value = port,
+                onValueChange = onPortChange,
+                label = "端口",
+                touched = portTouched,
+                onBlur = onPortBlur,
+                placeholder = defaultPort,
+                submitAttempted = submitAttempted,
+                modifier = Modifier.width(104.dp),
+            )
+        }
+        defaultPort?.let { port ->
+            Text(
+                text = "默认 $port，可覆盖",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
+        YanamixTextField(
+            value = path,
+            onValueChange = onPathChange,
+            label = "路径",
+            placeholder = "选填，无则留空",
+            modifier = Modifier.fillMaxWidth().lockGrownHeight(),
+        )
+        if (showTestButton) {
+            YanamixButton(
+                text = "测试连通性",
+                onClick = onTestConnection,
+                enabled = testButtonEnabled,
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
+    }
+}
+
+@Composable
+private fun RequiredServerTextField(
+    value: String,
+    onValueChange: (String) -> Unit,
+    label: String,
+    touched: Boolean,
+    onBlur: () -> Unit,
+    submitAttempted: Boolean,
+    modifier: Modifier = Modifier,
+    placeholder: String? = null,
+    visualTransformation: VisualTransformation = VisualTransformation.None,
+) {
+    var hasFocused by remember { mutableStateOf(false) }
+    val showError = value.isBlank() && (touched || submitAttempted)
+
+    YanamixTextField(
+        value = value,
+        onValueChange = onValueChange,
+        label = label,
+        modifier = modifier
+            .onFocusChanged { focusState ->
+                if (hasFocused && !focusState.isFocused) {
+                    onBlur()
+                }
+                if (focusState.isFocused) {
+                    hasFocused = true
+                }
             }
-        },
+            .lockGrownHeight(),
+        placeholder = placeholder,
+        // 必填错误文本出现 / 消失会改变 OutlinedTextField 高度，导致聚焦切换时弹窗抖动、报错时弹窗被撑高。
+        // 这里无论是否报错都恒定保留一行 supporting text 高度（报错显示“必填”，否则占位空行），
+        // 使弹窗高度不随报错切换或字段失焦变化；尺寸变化只来自显式增删备选线路。
+        supportingText = if (showError) "必填" else " ",
+        isError = showError,
+        visualTransformation = visualTransformation,
     )
+}
+
+// 锁定输入框高度只增不减。根因：OutlinedTextField 在“空输入框聚焦 / 失焦时标签的上浮 / 下沉动画”
+// 期间，以及必填提示文本出现 / 消失时，测量高度会有细微变化；在弹窗里两个输入框切换聚焦时，这会让
+// 聚焦框以下的元素在标签动画时长内出现一次高度方向的微小弹跳（用户反馈的现象）。
+// 这里记录字段出现过的最大高度，并用 heightIn(min) 把高度钉在该最大值上：字段只会增大、不会在聚焦 /
+// 失焦 / 报错切换时回缩，因此动画期间布局不再变化。字体放大等导致内容更高的合法情况仍可继续增大、
+// 不会裁剪内容。仅用于添加 / 编辑服务器弹窗内的输入框，不改变其它页面的默认行为。
+@Composable
+private fun Modifier.lockGrownHeight(): Modifier {
+    var maxHeightPx by remember { mutableStateOf(0) }
+    val density = LocalDensity.current
+    return this
+        .onSizeChanged { size ->
+            if (size.height > maxHeightPx) {
+                maxHeightPx = size.height
+            }
+        }
+        .then(
+            if (maxHeightPx > 0) {
+                Modifier.heightIn(min = with(density) { maxHeightPx.toDp() })
+            } else {
+                Modifier
+            },
+        )
+}
+
+@Composable
+private fun AlternateLineDivider(
+    onDelete: () -> Unit,
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        HorizontalDivider(modifier = Modifier.weight(1f))
+        YanamixTextButton(
+            text = "删除备选线路",
+            onClick = onDelete,
+        )
+    }
+}
+
+private data class ServerEndpointDraft(
+    val id: Int,
+    val name: String = "",
+    val address: String = "",
+    val port: String = "",
+    val path: String = "",
+    val nameTouched: Boolean = false,
+    val addressTouched: Boolean = false,
+    val portTouched: Boolean = false,
+) {
+    fun hasMissingRequiredFields(): Boolean =
+        name.isBlank() || address.isBlank() || port.isBlank()
+
+    companion object {
+        fun fromUrl(url: String): ServerEndpointDraft {
+            val trimmed = url.trim()
+            if (trimmed.isBlank()) {
+                return ServerEndpointDraft(id = 0)
+            }
+            val baseAndPath = splitBaseAndPath(trimmed)
+            val portSeparator = findPortSeparator(baseAndPath.base)
+            return if (portSeparator >= 0) {
+                val address = baseAndPath.base.take(portSeparator)
+                val port = baseAndPath.base.drop(portSeparator + 1)
+                ServerEndpointDraft(
+                    id = 0,
+                    address = address,
+                    port = port,
+                    path = baseAndPath.path,
+                )
+            } else {
+                val defaultPort = defaultPortForAddress(baseAndPath.base).orEmpty()
+                ServerEndpointDraft(
+                    id = 0,
+                    address = baseAndPath.base,
+                    port = defaultPort,
+                    path = baseAndPath.path,
+                )
+            }
+        }
+
+        fun fromConnectionLine(id: Int, line: ServerConnectionLine): ServerEndpointDraft =
+            fromUrl(line.baseUrl).copy(id = id, name = line.name)
+    }
+}
+
+private data class BaseAndPath(
+    val base: String,
+    val path: String,
+)
+
+private fun defaultPortForAddress(address: String): String? {
+    val normalized = address.trim().lowercase()
+    return when {
+        normalized == "http" || normalized == "http:" || normalized.startsWith("http://") -> "80"
+        normalized == "https" || normalized == "https:" || normalized.startsWith("https://") -> "443"
+        else -> null
+    }
+}
+
+private fun defaultPortForAddressChange(
+    currentPort: String,
+    address: String,
+): String {
+    val defaultPort = defaultPortForAddress(address)
+    return if (defaultPort != null && (currentPort.isBlank() || currentPort == "80" || currentPort == "443")) {
+        defaultPort
+    } else {
+        currentPort
+    }
+}
+
+private fun buildServerUrl(
+    address: String,
+    port: String,
+    path: String,
+): String {
+    val trimmedAddress = address.trim().trimEnd('/')
+    if (trimmedAddress.isBlank()) {
+        return ""
+    }
+    val baseAndPath = splitBaseAndPath(trimmedAddress)
+    val baseWithPort = applyPort(baseAndPath.base, port.trim())
+    val explicitPath = path.trim().trim('/')
+    val embeddedPath = baseAndPath.path.trim().trim('/')
+    val resolvedPath = explicitPath.ifBlank { embeddedPath }
+    return if (resolvedPath.isBlank()) {
+        baseWithPort
+    } else {
+        "$baseWithPort/$resolvedPath"
+    }
+}
+
+private fun splitBaseAndPath(url: String): BaseAndPath {
+    val schemeEnd = url.indexOf("://")
+    val pathSearchStart = if (schemeEnd >= 0) schemeEnd + 3 else 0
+    val pathStart = url.indexOf('/', startIndex = pathSearchStart)
+    return if (pathStart >= 0) {
+        BaseAndPath(
+            base = url.take(pathStart),
+            path = url.drop(pathStart + 1),
+        )
+    } else {
+        BaseAndPath(base = url, path = "")
+    }
+}
+
+private fun applyPort(base: String, port: String): String {
+    if (port.isBlank()) {
+        return base
+    }
+    val portSeparator = findPortSeparator(base)
+    return if (portSeparator >= 0) {
+        "${base.take(portSeparator)}:$port"
+    } else {
+        "$base:$port"
+    }
+}
+
+private fun findPortSeparator(base: String): Int {
+    val schemeEnd = base.indexOf("://")
+    val authorityStart = if (schemeEnd >= 0) schemeEnd + 3 else 0
+    if (authorityStart >= base.length) {
+        return -1
+    }
+    if (base[authorityStart] == '[') {
+        val bracketEnd = base.indexOf(']', startIndex = authorityStart)
+        val separator = bracketEnd + 1
+        return if (bracketEnd >= 0 && separator < base.length && base[separator] == ':') {
+            separator
+        } else {
+            -1
+        }
+    }
+    val firstColon = base.indexOf(':', startIndex = authorityStart)
+    val lastColon = base.lastIndexOf(':')
+    return if (firstColon >= 0 && firstColon == lastColon) firstColon else -1
 }

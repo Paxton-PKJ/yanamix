@@ -1,0 +1,126 @@
+package me.paxton.yanamix.videoplayer.ui
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Modifier
+import kotlin.time.Duration
+import me.paxton.yanamix.videoplayer.api.MediaPlayer
+import me.paxton.yanamix.videoplayer.api.PlayerBufferingState
+import me.paxton.yanamix.videoplayer.api.PlayerError
+import me.paxton.yanamix.videoplayer.api.PlayerMedia
+import me.paxton.yanamix.videoplayer.api.PlayerPosition
+import me.paxton.yanamix.videoplayer.api.PlayerState
+import me.paxton.yanamix.videoplayer.api.PlayerTracks
+import me.paxton.yanamix.videoplayer.api.SelectedTrackState
+
+/**
+ * Android 端播放器 Surface 内容 — 叠加布局
+ *
+ * 布局结构：
+ * ```
+ * Box {
+ *     PlayerSurfaceHost (SurfaceView) ← mpv 渲染目标
+ *     PlayerOverlayContent            ← 控件叠加在视频之上
+ * }
+ * ```
+ *
+ * Android 的 SurfaceView 自然支持 Compose 上层叠加，无需额外窗口。
+ */
+@Composable
+internal actual fun PlatformPlayerSurfaceContent(
+    player: MediaPlayer,
+    media: PlayerMedia,
+    state: PlayerState,
+    position: PlayerPosition,
+    buffering: PlayerBufferingState,
+    tracks: PlayerTracks,
+    selected: SelectedTrackState,
+    commandError: PlayerError?,
+    @Suppress("UNUSED_PARAMETER") hasRenderedFirstFrame: Boolean,
+    onSurfaceError: (PlayerError) -> Unit,
+    onExit: () -> Unit,
+    onPlayPause: () -> Unit,
+    onSeek: (Duration) -> Unit,
+    onStop: () -> Unit,
+    onVideoSelected: (me.paxton.yanamix.videoplayer.api.PlayerVideoTrack) -> Unit,
+    onAudioSelected: (me.paxton.yanamix.videoplayer.api.PlayerAudioTrack) -> Unit,
+    onSubtitleSelected: (me.paxton.yanamix.videoplayer.api.PlayerSubtitleTrack?) -> Unit,
+    onSourceSelected: (me.paxton.yanamix.videoplayer.api.PlayerMediaSource) -> Unit,
+    onToggleStats: (() -> Unit)?,
+    isFullscreen: Boolean,
+    onToggleFullscreen: (() -> Unit)?,
+    logoUrl: String?,
+    episodeLabel: String?,
+    showEpisodeNavigation: Boolean,
+    onPlayPrevious: (() -> Unit)?,
+    onPlayNext: (() -> Unit)?,
+    episodeContext: me.paxton.yanamix.videoplayer.api.PlayerEpisodeContext?,
+    onPlayEpisode: ((String) -> Unit)?,
+    danmakuContent: (@Composable () -> Unit)?,
+    danmakuPanelContent: (@Composable () -> Unit)?,
+    interactionOptions: PlayerOverlayInteractionOptions,
+    speedBoost: PlayerSpeedBoostController?,
+    batteryPercent: Int?,
+) {
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.surface),
+    ) {
+        // 移动端手势的平台副作用：窗口亮度 / 系统音量（各返回「归一化值 + 提交回调」，见 ADR-0037）。
+        // 能力缺席时值为 null，commonMain 据此不启用对应竖向手势。
+        val (brightnessFraction, onBrightnessChange) = rememberWindowBrightnessController()
+        val (volumeFraction, onVolumeChange) = rememberSystemVolumeController()
+
+        // SurfaceView 作为视频渲染目标
+        PlayerSurfaceHost(
+            player = player,
+            onError = onSurfaceError,
+            modifier = Modifier.fillMaxSize(),
+        )
+
+        // 弹幕层：视频之上、控件之下
+        danmakuContent?.invoke()
+
+        // 控件叠加在视频之上
+        PlayerOverlayContent(
+            state = state,
+            position = position,
+            buffering = buffering,
+            tracks = tracks,
+            selected = selected,
+            sources = media.sources,
+            commandError = commandError,
+            onPlayPause = onPlayPause,
+            onSeek = onSeek,
+            onStop = onStop,
+            onExit = onExit,
+            onVideoSelected = onVideoSelected,
+            onAudioSelected = onAudioSelected,
+            onSubtitleSelected = onSubtitleSelected,
+            onSourceSelected = onSourceSelected,
+            onToggleStats = onToggleStats,
+            isFullscreen = isFullscreen,
+            onToggleFullscreen = onToggleFullscreen,
+            logoUrl = logoUrl,
+            episodeLabel = episodeLabel,
+            showEpisodeNavigation = showEpisodeNavigation,
+            onPlayPrevious = onPlayPrevious,
+            onPlayNext = onPlayNext,
+            episodeContext = episodeContext,
+            onPlayEpisode = onPlayEpisode,
+            danmakuPanelContent = danmakuPanelContent,
+            interactionOptions = interactionOptions,
+            speedBoost = speedBoost,
+            batteryPercent = batteryPercent,
+            brightnessFraction = brightnessFraction,
+            onBrightnessChange = onBrightnessChange,
+            volumeFraction = volumeFraction,
+            onVolumeChange = onVolumeChange,
+            modifier = Modifier.fillMaxSize(),
+        )
+    }
+}

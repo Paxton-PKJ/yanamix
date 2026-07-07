@@ -2,6 +2,7 @@ package me.paxton.yanamix.playback.resolver
 
 import me.paxton.yanamix.datasource.api.DatasourcePlayback
 import me.paxton.yanamix.domain.error.DomainResult
+import me.paxton.yanamix.domain.playback.UserTrackSelection
 import me.paxton.yanamix.videoplayer.api.PlayerCapabilities
 import me.paxton.yanamix.videoplayer.api.PlayerMedia
 
@@ -16,5 +17,6 @@ interface PlaybackResolver {
         playback: DatasourcePlayback,
         preference: PlaybackPreference = PlaybackPreference(),
         capabilities: PlayerCapabilities,
+        userSelection: UserTrackSelection? = null,
     ): DomainResult<PlayerMedia>
 }

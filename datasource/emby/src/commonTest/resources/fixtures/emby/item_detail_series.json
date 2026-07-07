@@ -8,9 +8,14 @@
   "ProviderIds": {
     "Tvdb": "777"
   },
+  "ExternalUrls": [
+    { "Name": "TheTVDB", "Url": "https://thetvdb.com/series/777" },
+    { "Name": "", "Url": "https://ignored.example/blank-name" }
+  ],
   "ImageTags": {
     "Primary": "series-primary-tag-placeholder"
   },
+  "BackdropImageTags": ["series-backdrop-tag-placeholder"],
   "UserData": {
     "PlaybackPositionTicks": 0,
     "Played": false,

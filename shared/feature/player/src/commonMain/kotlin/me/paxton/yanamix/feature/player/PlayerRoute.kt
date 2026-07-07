@@ -2,6 +2,7 @@ package me.paxton.yanamix.feature.player
 
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -10,18 +11,29 @@ import androidx.compose.runtime.setValue
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import me.paxton.yanamix.data.danmaku.DanmakuFontStore
+import me.paxton.yanamix.data.danmaku.DanmakuSettingsRepository
+import me.paxton.yanamix.data.danmaku.DanmakuUseCase
 import me.paxton.yanamix.data.playback.PlaybackPrepareRequest
 import me.paxton.yanamix.data.playback.PlaybackUseCase
-import me.paxton.yanamix.data.playback.PreparedPlayback
+import me.paxton.yanamix.data.player.PlayerInteractionConfig
+import me.paxton.yanamix.data.player.PlayerInteractionSettingsRepository
 import me.paxton.yanamix.domain.error.DomainResult
+import me.paxton.yanamix.domain.id.MediaId
 import me.paxton.yanamix.domain.id.MediaRef
+import me.paxton.yanamix.domain.repository.TrackSelectionRepository
+import me.paxton.yanamix.platform.api.logging.AppLogger
 import me.paxton.yanamix.ui.foundation.state.ErrorState
 import me.paxton.yanamix.ui.foundation.state.LoadingState
+import me.paxton.yanamix.ui.foundation.theme.DarkColorScheme
+import me.paxton.yanamix.ui.foundation.theme.YanamixTheme
 import me.paxton.yanamix.videoplayer.api.MediaPlayer
 import me.paxton.yanamix.videoplayer.api.MediaPlayerFactory
 import me.paxton.yanamix.videoplayer.api.PlayerError
+import me.paxton.yanamix.videoplayer.api.PlayerMedia
 import me.paxton.yanamix.videoplayer.api.PlayerPosition
 import me.paxton.yanamix.videoplayer.api.PlayerResult
+import me.paxton.yanamix.videoplayer.ui.PlayerOverlayInteractionOptions
 import me.paxton.yanamix.videoplayer.ui.VideoPlayerUi
 
 @Composable
@@ -30,64 +42,51 @@ fun PlayerRoute(
     resume: Boolean,
     playbackUseCase: PlaybackUseCase,
     playerFactory: MediaPlayerFactory,
+    trackSelectionRepository: TrackSelectionRepository,
+    danmakuUseCase: DanmakuUseCase,
+    danmakuSettingsRepository: DanmakuSettingsRepository,
+    danmakuFontStore: DanmakuFontStore,
+    playerInteractionSettingsRepository: PlayerInteractionSettingsRepository,
+    appLogger: AppLogger? = null,
     onExit: () -> Unit,
+    // startPosition：非空时从该位置起播（章节点播），优先于服务端续播位置；null 时沿用原续播逻辑。
+    startPosition: kotlin.time.Duration? = null,
+    isFullscreen: Boolean = false,
+    onToggleFullscreen: (() -> Unit)? = null,
+    // Switches the player to a sibling episode in place: the same MediaPlayer (and its bound surface +
+    // fullscreen state) is kept alive and only re-load()ed with the new episode. The episode media id
+    // comes from the overlay's PlayerEpisodeContext (opaque to the player layer); the host resolves it
+    // against the active server and re-enters playback (resume from history).
+    onPlayEpisode: ((MediaRef) -> Unit)? = null,
 ) {
-    var prepared by remember { mutableStateOf<PreparedPlayback?>(null) }
+    // The active media shown by the player UI. Created once and re-load()ed on episode switch, so the
+    // surface binding and desktop native fullscreen controller survive the switch (a route teardown
+    // would drop native fullscreen while app-shell still believed it was fullscreen, and reloading the
+    // whole player produced a visible flash).
+    var media by remember { mutableStateOf<PlayerMedia?>(null) }
     var player by remember { mutableStateOf<MediaPlayer?>(null) }
     var eventBridge by remember { mutableStateOf<PlayerPlaybackEventBridge?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
+    // True from the moment an episode switch begins (old file stopped) until the new episode's load()
+    // returns. Drives the overlay buffering spinner across the prepare() network window, where the
+    // player's own state would otherwise read Stopped and show nothing.
+    var switching by remember { mutableStateOf(false) }
     val coroutineScope = rememberCoroutineScope()
 
-    LaunchedEffect(mediaRef, resume) {
-        prepared = null
-        player = null
-        eventBridge = null
-        error = null
-        when (val result = playbackUseCase.prepare(PlaybackPrepareRequest(mediaRef, resume))) {
-            is DomainResult.Success -> {
-                val pb = result.value
-                val p = playerFactory.createPlayer()
-                when (val loadResult = p.load(pb.media)) {
-                    is PlayerResult.Success -> {
-                        val seekFailure = pb.resumePosition?.let { resumePosition ->
-                            when (val seekResult = p.seek(PlayerPosition(resumePosition.position, pb.media.duration))) {
-                                is PlayerResult.Success -> null
-                                is PlayerResult.Failure -> seekResult.error.displayMessage()
-                            }
-                        }
-                        if (seekFailure != null) {
-                            playbackUseCase.close(pb.session)
-                            p.release()
-                            error = seekFailure
-                        } else {
-                            prepared = pb
-                            player = p
-                        }
-                    }
-                    is PlayerResult.Failure -> {
-                        playbackUseCase.close(pb.session)
-                        p.release()
-                        error = loadResult.error.displayMessage()
-                    }
-                }
-            }
-            is DomainResult.Failure -> {
-                error = result.error.message
-            }
-        }
-    }
+    // Player interaction/overlay preferences (gesture toggles, overlay info clusters, long-press speed).
+    // Observed live so a change made in the settings subpage takes effect on the open player at once;
+    // observeConfig() first-emits the current config, so the overlay never renders with stale defaults.
+    val interactionConfig by playerInteractionSettingsRepository.observeConfig()
+        .collectAsState(initial = PlayerInteractionConfig())
 
-    LaunchedEffect(player, prepared) {
-        val activePlayer = player ?: return@LaunchedEffect
-        val activePrepared = prepared ?: return@LaunchedEffect
-        val bridge = PlayerPlaybackEventBridge(
-            playbackUseCase = playbackUseCase,
-            session = activePrepared.session,
-            initialPosition = activePrepared.resumePosition?.position ?: kotlin.time.Duration.ZERO,
-        )
-        eventBridge = bridge
+    // Player lifecycle: created once, released on dispose. A single long-lived collector forwards every
+    // event to the currently-active session bridge (swapped on each episode switch).
+    LaunchedEffect(Unit) {
+        val activePlayer = playerFactory.createPlayer()
+        player = activePlayer
         try {
             activePlayer.events.collect { event ->
+                val bridge = eventBridge ?: return@collect
                 when (val result = bridge.onEvent(event)) {
                     is DomainResult.Success -> Unit
                     is DomainResult.Failure -> error = result.error.message
@@ -95,10 +94,66 @@ fun PlayerRoute(
             }
         } finally {
             withContext(NonCancellable) {
-                bridge.close()
+                eventBridge?.close()
                 activePlayer.release()
             }
-            if (eventBridge == bridge) eventBridge = null
+        }
+    }
+
+    // Media lifecycle: on first entry and on every episode switch, close the previous session bridge,
+    // prepare the next episode, and re-load() it on the existing player. The previous mpv file is
+    // replaced in place (loadfile ... replace); no surface rebind, no fullscreen reset.
+    LaunchedEffect(mediaRef, resume, startPosition, player) {
+        val activePlayer = player ?: return@LaunchedEffect
+        error = null
+        // On an episode switch the previous episode is already loaded: stop it immediately so it does
+        // not keep playing through the prepare() network window, and raise the switching flag so the
+        // overlay shows the buffering spinner the whole time. The first entry (no media yet) skips this.
+        val isSwitch = media != null
+        if (isSwitch) {
+            switching = true
+            activePlayer.stop()
+        }
+        // Closing the bridge reports the outgoing episode's stop and clears the active session, so the
+        // upcoming prepare() starts a fresh session without double-reporting.
+        eventBridge?.close()
+        eventBridge = null
+        when (val result = playbackUseCase.prepare(PlaybackPrepareRequest(mediaRef, resume))) {
+            is DomainResult.Success -> {
+                val pb = result.value
+                // Publish the new episode's media and session bridge BEFORE load(). The UI keeps a
+                // rememberUpdatedState(media); publishing first ensures that snapshot already holds the
+                // new episode when the collector resets per-episode state on StateChanged→Loading (which
+                // load() emits). The bridge is set first too, so load's start events report to the new
+                // session.
+                eventBridge = PlayerPlaybackEventBridge(
+                    playbackUseCase = playbackUseCase,
+                    session = pb.session,
+                    ref = mediaRef,
+                    trackSelectionRepository = trackSelectionRepository,
+                    initialPosition = pb.resumePosition?.position ?: kotlin.time.Duration.ZERO,
+                )
+                media = pb.media
+                // Fold the start position into load() (mpv start= option) instead of a post-load seek,
+                // so playback begins at the target position with no frame-0 flash — on both first
+                // entry and an in-place switch. 章节点播：startPosition 参数非空时优先，覆盖服务端续播位置；
+                // null 时沿用 prepare 返回的 resumePosition（原续播逻辑）。
+                val loadStartPosition = (startPosition ?: pb.resumePosition?.position)
+                    ?.let { PlayerPosition(it, pb.media.duration) }
+                when (val loadResult = activePlayer.load(pb.media, loadStartPosition)) {
+                    is PlayerResult.Success -> Unit
+                    is PlayerResult.Failure -> {
+                        eventBridge?.close()
+                        eventBridge = null
+                        error = loadResult.error.displayMessage()
+                    }
+                }
+                switching = false
+            }
+            is DomainResult.Failure -> {
+                switching = false
+                error = result.error.message
+            }
         }
     }
 
@@ -109,21 +164,67 @@ fun PlayerRoute(
         }
     }
 
-    when {
-        error != null -> ErrorState(
-            message = error!!,
-            onRetry = { exitPlayer() },
+    val danmakuController = if (player != null) {
+        rememberPlayerDanmakuController(
+            player = player!!,
+            media = media,
+            mediaRef = mediaRef,
+            danmakuUseCase = danmakuUseCase,
+            settingsRepository = danmakuSettingsRepository,
+            danmakuFontStore = danmakuFontStore,
+            logger = appLogger,
         )
-        player != null && prepared != null -> {
-            VideoPlayerUi(
-                player = player!!,
-                media = prepared!!.media,
-                onExit = { exitPlayer() },
+    } else {
+        null
+    }
+
+    // 播放页强制深色（沉浸式），不受全局主题模式 / 场景动态主题影响，退出播放页自然恢复外层主题。
+    // 见 ADR-0031 §4.1。
+    YanamixTheme(colorScheme = DarkColorScheme) {
+        when {
+            error != null -> ErrorState(
+                message = error!!,
+                onRetry = { exitPlayer() },
             )
+            player != null && media != null -> {
+                VideoPlayerUi(
+                    player = player!!,
+                    media = media!!,
+                    onExit = { exitPlayer() },
+                    isFullscreen = isFullscreen,
+                    onToggleFullscreen = onToggleFullscreen,
+                    loadingOverride = switching,
+                    onPlayEpisode = onPlayEpisode?.let { play ->
+                        { episodeId -> play(MediaRef(mediaRef.serverId, MediaId(episodeId))) }
+                    },
+                    danmakuContent = danmakuController?.danmakuContent,
+                    danmakuPanelContent = danmakuController?.panelContent,
+                    interactionOptions = interactionConfig.toOverlayOptions(),
+                )
+            }
+            else -> LoadingState(message = "正在准备播放…")
         }
-        else -> LoadingState(message = "正在准备播放…")
     }
 }
+
+// Maps the persisted interaction/overlay config to the video-player-ui layer's own options type. The two
+// mirror each other field-for-field but are deliberately separate types: PlayerInteractionConfig lives in
+// shared:data, while PlayerOverlayInteractionOptions lives in video-player-ui — reusing the former would
+// force video-player-ui to depend on shared:data. feature:player depends on both, so the 1:1 copy lives
+// here (see ADR-0038).
+private fun PlayerInteractionConfig.toOverlayOptions(): PlayerOverlayInteractionOptions =
+    PlayerOverlayInteractionOptions(
+        brightnessGestureEnabled = brightnessGestureEnabled,
+        volumeGestureEnabled = volumeGestureEnabled,
+        seekGestureEnabled = seekGestureEnabled,
+        showBufferSpeed = showBufferSpeed,
+        showSystemTime = showSystemTime,
+        showBattery = showBattery,
+        showLogo = showLogo,
+        longPressSpeedEnabled = longPressSpeedEnabled,
+        longPressSpeedMultiplier = longPressSpeedMultiplier,
+        longPressSlideAdjustEnabled = longPressSlideAdjustEnabled,
+    )
 
 private fun PlayerError.displayMessage(): String {
     val cause = when (this) {

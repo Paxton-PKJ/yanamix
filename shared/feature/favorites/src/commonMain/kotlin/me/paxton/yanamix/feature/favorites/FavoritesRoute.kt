@@ -1,0 +1,1333 @@
+package me.paxton.yanamix.feature.favorites
+
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.ArrowDropDown
+import androidx.compose.material.icons.filled.FilterList
+import androidx.compose.material.icons.filled.ViewAgenda
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+import me.paxton.yanamix.domain.error.DomainResult
+import me.paxton.yanamix.domain.id.MediaRef
+import me.paxton.yanamix.domain.id.PersonRef
+import me.paxton.yanamix.domain.id.ServerId
+import me.paxton.yanamix.domain.media.MediaImage
+import me.paxton.yanamix.domain.media.MediaImageKind
+import me.paxton.yanamix.domain.media.MediaItem
+import me.paxton.yanamix.domain.media.MediaQuery
+import me.paxton.yanamix.domain.media.MediaType
+import me.paxton.yanamix.domain.media.SearchResult
+import me.paxton.yanamix.domain.playback.WatchStatus
+import me.paxton.yanamix.domain.repository.MediaRepository
+import me.paxton.yanamix.domain.settings.AppDisplayLanguage
+import me.paxton.yanamix.domain.settings.AppLanguageSettings
+import me.paxton.yanamix.ui.foundation.component.LocalCardHighlighted
+import me.paxton.yanamix.ui.foundation.component.MediaPoster
+import me.paxton.yanamix.ui.foundation.component.YanamixActionSurface
+import me.paxton.yanamix.ui.foundation.component.YanamixButton
+import me.paxton.yanamix.ui.foundation.component.YanamixCheckboxRow
+import me.paxton.yanamix.ui.foundation.component.YanamixDialog
+import me.paxton.yanamix.ui.foundation.component.YanamixHighlightableCard
+import me.paxton.yanamix.ui.foundation.component.YanamixIconButton
+import me.paxton.yanamix.ui.foundation.component.YanamixList
+import me.paxton.yanamix.ui.foundation.component.YanamixMediaGrid
+import me.paxton.yanamix.ui.foundation.component.YanamixModalSheet
+import me.paxton.yanamix.ui.foundation.component.YanamixSelectionRow
+import me.paxton.yanamix.ui.foundation.component.YanamixTextButton
+import me.paxton.yanamix.ui.foundation.image.AsyncMediaImage
+import me.paxton.yanamix.ui.foundation.state.ErrorState
+import me.paxton.yanamix.ui.foundation.state.LoadingState
+import me.paxton.yanamix.ui.foundation.theme.cardHighlightPadding
+import me.paxton.yanamix.ui.foundation.theme.cornerRadiusM
+import me.paxton.yanamix.ui.foundation.theme.spacingL
+import me.paxton.yanamix.ui.foundation.theme.spacingM
+import me.paxton.yanamix.ui.foundation.theme.spacingS
+import me.paxton.yanamix.ui.foundation.theme.spacingXS
+
+@Composable
+fun FavoritesRoute(
+    holder: FavoritesStateHolder,
+    onMediaClick: (MediaRef) -> Unit,
+    onPersonClick: (PersonRef) -> Unit,
+    onEpisodeClick: (seriesRef: MediaRef, episodeRef: MediaRef) -> Unit,
+) {
+    val state by holder.state.collectAsState()
+    FavoritesScreen(
+        state = state,
+        onTabSelected = holder::selectTab,
+        onFilterChange = holder::updateFilter,
+        onDisplayStyleChange = holder::updateDisplayStyle,
+        onRetry = holder::retry,
+        onMediaClick = onMediaClick,
+        onPersonClick = onPersonClick,
+        onEpisodeClick = onEpisodeClick,
+    )
+}
+
+/**
+ * 收藏页状态持有者（ADR-0037）。
+ *
+ * - 五个分区标签（电影 / 剧集 / 演员 / 集 / 季）各自独立查询、独立缓存于本次访问内。
+ * - 每个标签的展示样式（海报 2:3 ⇄ 背景 16:9）单独持久化，键为 `favorites.<tab>.displayStyle`；
+ *   「集」标签固定为 16:9 集卡片版式，无展示样式切换（ADR-0037）。
+ * - 筛选选项从「当前标签已加载的收藏结果」本地聚合（复用 [availableFilters]），不请求整库筛选端点。
+ * - 不做排序，不提供「仅收藏」开关（收藏页本身即收藏集合）。
+ */
+class FavoritesStateHolder(
+    private val mediaRepo: MediaRepository,
+    private val serverId: ServerId,
+    private val scope: CoroutineScope,
+    private val readSetting: suspend (String) -> String? = { null },
+    private val writeSetting: suspend (String, String?) -> Unit = { _, _ -> },
+) {
+    private val _state = MutableStateFlow(FavoritesUiState())
+    val state: StateFlow<FavoritesUiState> = _state.asStateFlow()
+
+    init {
+        scope.launch {
+            // 仅可切换展示样式的标签需要读取持久化值；「集」标签固定版式，跳过。
+            val styles = buildMap {
+                FavoritesTab.entries.filter { it.supportsDisplayStyle }.forEach { tab ->
+                    val stored = readSetting(tab.displayStyleKey)
+                        ?.let(FavoritesDisplayStyle::fromStorageValue)
+                        ?: FavoritesDisplayStyle.PosterGrid
+                    put(tab, stored)
+                }
+            }
+            _state.value = _state.value.copy(displayStyles = styles)
+        }
+        scope.launch { load(_state.value.selectedTab) }
+    }
+
+    fun selectTab(tab: FavoritesTab) {
+        if (tab == _state.value.selectedTab) return
+        _state.value = _state.value.copy(selectedTab = tab)
+        // 本次访问内已加载过则复用缓存，不重复请求。
+        if (_state.value.tabStates[tab] == null) {
+            scope.launch { load(tab) }
+        }
+    }
+
+    fun updateFilter(filter: FavoritesFilterState) {
+        val tab = _state.value.selectedTab
+        val current = _state.value.tabStates[tab]
+        if (current is FavoritesTabState.Content) {
+            _state.value = _state.value.withTabState(tab, current.copy(filter = filter))
+        }
+    }
+
+    fun updateDisplayStyle(style: FavoritesDisplayStyle) {
+        val tab = _state.value.selectedTab
+        if (!tab.supportsDisplayStyle) return
+        _state.value = _state.value.copy(
+            displayStyles = _state.value.displayStyles + (tab to style),
+        )
+        scope.launch { writeSetting(tab.displayStyleKey, style.storageValue) }
+    }
+
+    fun retry() {
+        scope.launch { load(_state.value.selectedTab) }
+    }
+
+    private suspend fun load(tab: FavoritesTab) {
+        _state.value = _state.value.withTabState(tab, FavoritesTabState.Loading)
+        val query = MediaQuery(
+            serverId = serverId,
+            mediaTypes = tab.mediaTypes,
+            favoritePeople = tab.favoritePeople,
+        )
+        val nextState = when (val result = mediaRepo.favorites(query)) {
+            is DomainResult.Success -> FavoritesTabState.Content(
+                rawResults = result.value,
+                filterOptions = result.value.availableFilters(),
+            )
+            is DomainResult.Failure -> FavoritesTabState.Error(result.error.message)
+        }
+        _state.value = _state.value.withTabState(tab, nextState)
+    }
+}
+
+enum class FavoritesTab(
+    val mediaTypes: Set<MediaType>,
+    val favoritePeople: Boolean,
+    val storageKey: String,
+    val supportsDisplayStyle: Boolean,
+) {
+    Movies(setOf(MediaType.Movie), false, "movies", true),
+    Series(setOf(MediaType.Series), false, "series", true),
+    Actors(emptySet(), true, "actors", true),
+    Episodes(setOf(MediaType.Episode), false, "episodes", false),
+    Seasons(setOf(MediaType.Season), false, "seasons", true);
+
+    val displayStyleKey: String get() = "favorites.$storageKey.displayStyle"
+}
+
+// 展示样式与搜索页 SearchDisplayStyle 对齐（除「集」标签固定 16:9 集卡片，不参与切换，ADR-0037 Amendment 2026-07-06）。
+// storageValue 与搜索页保持一致，便于共享同一套认知；持久化仍按标签独立键存储。
+enum class FavoritesDisplayStyle(val storageValue: String) {
+    List("list"),
+    PosterGrid("poster_grid"),
+    BackdropCards("backdrop_cards"),
+    BannerCards("banner_cards");
+
+    companion object {
+        fun fromStorageValue(value: String): FavoritesDisplayStyle? =
+            entries.firstOrNull { it.storageValue == value }
+    }
+}
+
+data class FavoritesUiState(
+    val selectedTab: FavoritesTab = FavoritesTab.Movies,
+    val tabStates: Map<FavoritesTab, FavoritesTabState> = emptyMap(),
+    val displayStyles: Map<FavoritesTab, FavoritesDisplayStyle> = emptyMap(),
+) {
+    val currentTabState: FavoritesTabState
+        get() = tabStates[selectedTab] ?: FavoritesTabState.Loading
+
+    fun displayStyleFor(tab: FavoritesTab): FavoritesDisplayStyle =
+        displayStyles[tab] ?: FavoritesDisplayStyle.PosterGrid
+
+    fun withTabState(tab: FavoritesTab, tabState: FavoritesTabState): FavoritesUiState =
+        copy(tabStates = tabStates + (tab to tabState))
+}
+
+sealed interface FavoritesTabState {
+    data object Loading : FavoritesTabState
+    data class Content(
+        val rawResults: List<SearchResult>,
+        val filterOptions: AvailableFavoritesFilters,
+        val filter: FavoritesFilterState = FavoritesFilterState(),
+    ) : FavoritesTabState
+    data class Error(val message: String) : FavoritesTabState
+}
+
+data class FavoritesFilterState(
+    val selectedGenres: Set<String> = emptySet(),
+    val selectedTags: Set<String> = emptySet(),
+    val selectedYears: Set<Int> = emptySet(),
+    val selectedYearDecades: Set<Int> = emptySet(),
+    val selectedRatings: Set<String> = emptySet(),
+    val playback: FavoritesPlaybackFilter = FavoritesPlaybackFilter.All,
+)
+
+enum class FavoritesPlaybackFilter { All, Unwatched, InProgress, Watched }
+
+data class AvailableFavoritesFilters(
+    val genres: List<String>,
+    val tags: List<String>,
+    val years: List<Int>,
+    val yearDecades: List<Int>,
+    val ratings: List<String>,
+)
+
+@Composable
+private fun FavoritesScreen(
+    state: FavoritesUiState,
+    onTabSelected: (FavoritesTab) -> Unit,
+    onFilterChange: (FavoritesFilterState) -> Unit,
+    onDisplayStyleChange: (FavoritesDisplayStyle) -> Unit,
+    onRetry: () -> Unit,
+    onMediaClick: (MediaRef) -> Unit,
+    onPersonClick: (PersonRef) -> Unit,
+    onEpisodeClick: (MediaRef, MediaRef) -> Unit,
+) {
+    val strings = favoritesStrings()
+    Column(modifier = Modifier.fillMaxSize()) {
+        FavoritesHeader(
+            selectedTab = state.selectedTab,
+            strings = strings,
+            onTabSelected = onTabSelected,
+        )
+        when (val tabState = state.currentTabState) {
+            FavoritesTabState.Loading -> LoadingState(message = strings.loading)
+            is FavoritesTabState.Error -> ErrorState(message = tabState.message, onRetry = onRetry)
+            is FavoritesTabState.Content -> FavoritesContent(
+                tab = state.selectedTab,
+                content = tabState,
+                displayStyle = state.displayStyleFor(state.selectedTab),
+                strings = strings,
+                onFilterChange = onFilterChange,
+                onDisplayStyleChange = onDisplayStyleChange,
+                onMediaClick = onMediaClick,
+                onPersonClick = onPersonClick,
+                onEpisodeClick = onEpisodeClick,
+            )
+        }
+    }
+}
+
+@Composable
+private fun FavoritesHeader(
+    selectedTab: FavoritesTab,
+    strings: FavoritesStrings,
+    onTabSelected: (FavoritesTab) -> Unit,
+) {
+    Column(
+        modifier = Modifier.padding(horizontal = spacingL, vertical = spacingM),
+        verticalArrangement = Arrangement.spacedBy(spacingS),
+    ) {
+        Text(
+            text = strings.title,
+            style = MaterialTheme.typography.headlineMedium,
+        )
+        me.paxton.yanamix.ui.foundation.component.YanamixSegmentedControl(
+            options = FavoritesTab.entries,
+            selected = selectedTab,
+            label = { strings.tabLabel(it) },
+            onSelected = onTabSelected,
+        )
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun FavoritesContent(
+    tab: FavoritesTab,
+    content: FavoritesTabState.Content,
+    displayStyle: FavoritesDisplayStyle,
+    strings: FavoritesStrings,
+    onFilterChange: (FavoritesFilterState) -> Unit,
+    onDisplayStyleChange: (FavoritesDisplayStyle) -> Unit,
+    onMediaClick: (MediaRef) -> Unit,
+    onPersonClick: (PersonRef) -> Unit,
+    onEpisodeClick: (MediaRef, MediaRef) -> Unit,
+) {
+    var filterSheetOpen by remember { mutableStateOf(false) }
+    var displaySheetOpen by remember { mutableStateOf(false) }
+    val displayResults = applyFavoritesResultView(content.rawResults, content.filter)
+    Column(modifier = Modifier.fillMaxSize()) {
+        FavoritesToolbar(
+            resultCount = displayResults.size,
+            // 「集」标签固定 16:9 集卡片版式，不显示展示样式入口；其余标签可打开底部弹窗切换（ADR-0037 Amendment 2026-07-06）。
+            showDisplayStyle = tab.supportsDisplayStyle,
+            strings = strings,
+            onFilterClick = { filterSheetOpen = true },
+            onDisplayClick = { displaySheetOpen = true },
+        )
+        if (displayResults.isEmpty()) {
+            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                Text(
+                    text = strings.empty,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        } else {
+            FavoritesResultList(
+                tab = tab,
+                results = displayResults,
+                displayStyle = displayStyle,
+                strings = strings,
+                onMediaClick = onMediaClick,
+                onPersonClick = onPersonClick,
+                onEpisodeClick = onEpisodeClick,
+            )
+        }
+    }
+
+    if (filterSheetOpen) {
+        YanamixModalSheet(onDismissRequest = { filterSheetOpen = false }) {
+            FavoritesFilterSheet(
+                filter = content.filter,
+                options = content.filterOptions,
+                strings = strings,
+                onApply = onFilterChange,
+                onConfirm = { filterSheetOpen = false },
+            )
+        }
+    }
+
+    if (displaySheetOpen) {
+        YanamixModalSheet(onDismissRequest = { displaySheetOpen = false }) {
+            FavoritesDisplaySheet(
+                displayStyle = displayStyle,
+                strings = strings,
+                onDisplayStyleChange = onDisplayStyleChange,
+            )
+        }
+    }
+}
+
+@Composable
+private fun FavoritesToolbar(
+    resultCount: Int,
+    showDisplayStyle: Boolean,
+    strings: FavoritesStrings,
+    onFilterClick: () -> Unit,
+    onDisplayClick: () -> Unit,
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(horizontal = spacingL, vertical = spacingS),
+        horizontalArrangement = Arrangement.spacedBy(spacingS),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = strings.resultCount(resultCount),
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.weight(1f),
+        )
+        YanamixIconButton(onClick = onFilterClick, contentDescription = strings.filter) {
+            Icon(Icons.Filled.FilterList, contentDescription = null)
+        }
+        if (showDisplayStyle) {
+            YanamixIconButton(onClick = onDisplayClick, contentDescription = strings.display) {
+                Icon(Icons.Filled.ViewAgenda, contentDescription = null)
+            }
+        }
+    }
+}
+
+// 「集」卡片网格最小单元宽度：在基准 posterWidth(140dp) 之上放大约 70%（用户明确要求集卡过小需放大 70%，
+// 见 ADR-0037 Amendment 2026-07-06）。140 × 1.7 = 238dp。仅影响「集」标签的网格单元宽度，不改其它标签。
+private val episodeCardMinWidth = 238.dp
+
+/**
+ * 收藏结果列表：除「集」外，样式选择、尺寸与渲染逻辑对齐搜索页（ADR-0037 Amendment 2026-07-06）。
+ *
+ * - 「集」标签固定 16:9 集卡片，不参与样式切换；卡片相对其它标签放大约 70%（[episodeCardMinWidth]）。
+ * - 其余标签：列表 / 媒体卡片(2:3) / 背景横版卡片(16:9) / 横幅卡片(4:1)，与搜索页同尺寸与同图种回退。
+ * - 演员(Person) 标签复用同一套渲染器；横版 / 横幅样式下人物头像回退 Primary（人物无 Backdrop/Banner）。
+ */
+@Composable
+private fun FavoritesResultList(
+    tab: FavoritesTab,
+    results: List<SearchResult>,
+    displayStyle: FavoritesDisplayStyle,
+    strings: FavoritesStrings,
+    onMediaClick: (MediaRef) -> Unit,
+    onPersonClick: (PersonRef) -> Unit,
+    onEpisodeClick: (MediaRef, MediaRef) -> Unit,
+) {
+    if (tab == FavoritesTab.Episodes) {
+        YanamixMediaGrid(minCellWidth = episodeCardMinWidth, modifier = Modifier.fillMaxSize()) {
+            items(results, key = { it.stableKey() }) { result ->
+                FavoritesEpisodeCard(
+                    result = result,
+                    strings = strings,
+                    onEpisodeClick = onEpisodeClick,
+                    onMediaClick = onMediaClick,
+                )
+            }
+        }
+        return
+    }
+    when (displayStyle) {
+        FavoritesDisplayStyle.List -> YanamixList(verticalArrangement = Arrangement.spacedBy(spacingS)) {
+            items(results.size, key = { results[it].stableKey() }) { index ->
+                FavoritesResultRow(
+                    result = results[index],
+                    strings = strings,
+                    onMediaClick = onMediaClick,
+                    onPersonClick = onPersonClick,
+                )
+            }
+        }
+        FavoritesDisplayStyle.PosterGrid -> YanamixMediaGrid(minCellWidth = 132.dp, modifier = Modifier.fillMaxSize()) {
+            items(results, key = { it.stableKey() }) { result ->
+                FavoritesPosterCard(
+                    result = result,
+                    strings = strings,
+                    onMediaClick = onMediaClick,
+                    onPersonClick = onPersonClick,
+                )
+            }
+        }
+        FavoritesDisplayStyle.BackdropCards -> YanamixMediaGrid(minCellWidth = 280.dp, modifier = Modifier.fillMaxSize()) {
+            items(results, key = { it.stableKey() }) { result ->
+                FavoritesLandscapeCard(
+                    result = result,
+                    displayStyle = displayStyle,
+                    strings = strings,
+                    onMediaClick = onMediaClick,
+                    onPersonClick = onPersonClick,
+                )
+            }
+        }
+        FavoritesDisplayStyle.BannerCards -> YanamixMediaGrid(minCellWidth = 360.dp, modifier = Modifier.fillMaxSize()) {
+            items(results, key = { it.stableKey() }) { result ->
+                FavoritesLandscapeCard(
+                    result = result,
+                    displayStyle = displayStyle,
+                    strings = strings,
+                    onMediaClick = onMediaClick,
+                    onPersonClick = onPersonClick,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun FavoritesResultRow(
+    result: SearchResult,
+    strings: FavoritesStrings,
+    onMediaClick: (MediaRef) -> Unit,
+    onPersonClick: (PersonRef) -> Unit,
+) {
+    YanamixHighlightableCard(
+        onClick = { result.open(onMediaClick, onPersonClick) },
+        modifier = Modifier.fillMaxWidth(),
+        contentDescription = result.title(),
+        color = MaterialTheme.colorScheme.surface,
+        contentColor = MaterialTheme.colorScheme.onSurface,
+        contentPadding = PaddingValues(cardHighlightPadding),
+    ) {
+        val isHighlighted = LocalCardHighlighted.current
+        val imageScale by animateFloatAsState(
+            targetValue = if (isHighlighted) 1.06f else 1f,
+            animationSpec = spring(),
+            label = "favoriteRowImageScale",
+        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(spacingM),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            MediaPoster(
+                images = result.images(),
+                title = result.title(),
+                imageScale = imageScale,
+            )
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = result.title(),
+                    style = MaterialTheme.typography.titleMedium,
+                )
+                result.subtitle(strings)?.let { subtitle ->
+                    Text(
+                        text = subtitle,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun FavoritesPosterCard(
+    result: SearchResult,
+    strings: FavoritesStrings,
+    onMediaClick: (MediaRef) -> Unit,
+    onPersonClick: (PersonRef) -> Unit,
+) {
+    YanamixHighlightableCard(
+        onClick = { result.open(onMediaClick, onPersonClick) },
+        modifier = Modifier.fillMaxWidth(),
+        contentDescription = result.title(),
+        color = MaterialTheme.colorScheme.surface,
+        contentColor = MaterialTheme.colorScheme.onSurface,
+        contentPadding = PaddingValues(cardHighlightPadding),
+    ) {
+        val isHighlighted = LocalCardHighlighted.current
+        val imageScale by animateFloatAsState(
+            targetValue = if (isHighlighted) 1.06f else 1f,
+            animationSpec = spring(),
+            label = "favoritePosterImageScale",
+        )
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .aspectRatio(2f / 3f)
+                    .graphicsLayer(scaleX = imageScale, scaleY = imageScale)
+                    .clip(RoundedCornerShape(cornerRadiusM))
+                    .background(MaterialTheme.colorScheme.surfaceVariant),
+                contentAlignment = Alignment.Center,
+            ) {
+                result.imageUrl(MediaImageKind.Primary)?.let { url ->
+                    AsyncMediaImage(
+                        url = url,
+                        contentDescription = result.title(),
+                        modifier = Modifier.matchParentSize(),
+                        contentScale = ContentScale.Crop,
+                    )
+                }
+                FavoritesSeriesEpisodeCountBadge(
+                    text = result.seriesEpisodeCountText(strings),
+                    modifier = Modifier.align(Alignment.TopEnd).padding(spacingXS),
+                )
+            }
+            FavoritesCaption(title = result.title(), subtitle = result.subtitle(strings))
+        }
+    }
+}
+
+@Composable
+private fun FavoritesLandscapeCard(
+    result: SearchResult,
+    displayStyle: FavoritesDisplayStyle,
+    strings: FavoritesStrings,
+    onMediaClick: (MediaRef) -> Unit,
+    onPersonClick: (PersonRef) -> Unit,
+) {
+    val aspectRatio = if (displayStyle == FavoritesDisplayStyle.BannerCards) 4f else 16f / 9f
+    val imageUrl = when (displayStyle) {
+        FavoritesDisplayStyle.BannerCards -> result.imageUrl(MediaImageKind.Banner)
+            ?: result.imageUrl(MediaImageKind.Primary)
+        else -> result.imageUrl(MediaImageKind.Backdrop)
+            ?: result.imageUrl(MediaImageKind.Thumbnail)
+            ?: result.imageUrl(MediaImageKind.Primary)
+    }
+    YanamixHighlightableCard(
+        onClick = { result.open(onMediaClick, onPersonClick) },
+        modifier = Modifier.fillMaxWidth(),
+        contentDescription = result.title(),
+        color = MaterialTheme.colorScheme.surface,
+        contentColor = MaterialTheme.colorScheme.onSurface,
+        contentPadding = PaddingValues(cardHighlightPadding),
+    ) {
+        val isHighlighted = LocalCardHighlighted.current
+        val imageScale by animateFloatAsState(
+            targetValue = if (isHighlighted) 1.06f else 1f,
+            animationSpec = spring(),
+            label = "favoriteLandscapeImageScale",
+        )
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .aspectRatio(aspectRatio)
+                    .graphicsLayer(scaleX = imageScale, scaleY = imageScale)
+                    .clip(RoundedCornerShape(cornerRadiusM))
+                    .background(MaterialTheme.colorScheme.surfaceVariant),
+                contentAlignment = Alignment.Center,
+            ) {
+                if (imageUrl != null) {
+                    AsyncMediaImage(
+                        url = imageUrl,
+                        contentDescription = result.title(),
+                        modifier = Modifier.matchParentSize(),
+                        contentScale = ContentScale.Crop,
+                    )
+                }
+                FavoritesSeriesEpisodeCountBadge(
+                    text = result.seriesEpisodeCountText(strings),
+                    modifier = Modifier.align(Alignment.TopEnd).padding(spacingS),
+                )
+            }
+            FavoritesCaption(title = result.title(), subtitle = result.subtitle(strings))
+        }
+    }
+}
+
+@Composable
+private fun FavoritesSeriesEpisodeCountBadge(
+    text: String?,
+    modifier: Modifier = Modifier,
+) {
+    if (text == null) return
+    Box(
+        modifier = modifier
+            .background(
+                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.88f),
+                shape = RoundedCornerShape(cornerRadiusM),
+            )
+            .padding(horizontal = spacingS, vertical = spacingXS),
+    ) {
+        Text(
+            text = text,
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurface,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+@Composable
+private fun FavoritesDisplaySheet(
+    displayStyle: FavoritesDisplayStyle,
+    strings: FavoritesStrings,
+    onDisplayStyleChange: (FavoritesDisplayStyle) -> Unit,
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(spacingXS)) {
+        Text(
+            text = strings.display,
+            style = MaterialTheme.typography.titleLarge,
+            modifier = Modifier.padding(horizontal = spacingL, vertical = spacingS),
+        )
+        FavoritesDisplayStyle.entries.forEach { style ->
+            YanamixSelectionRow(
+                title = strings.displayStyleLabel(style),
+                selected = style == displayStyle,
+                onClick = { onDisplayStyleChange(style) },
+            )
+        }
+        Spacer(modifier = Modifier.height(spacingL))
+    }
+}
+
+@Composable
+private fun FavoritesEpisodeCard(
+    result: SearchResult,
+    strings: FavoritesStrings,
+    onEpisodeClick: (MediaRef, MediaRef) -> Unit,
+    onMediaClick: (MediaRef) -> Unit,
+) {
+    val item = result.mediaItem()
+    val episodeRef = item?.ref
+    val seriesRef = item?.seriesRef
+    YanamixHighlightableCard(
+        onClick = {
+            when {
+                episodeRef != null && seriesRef != null -> onEpisodeClick(seriesRef, episodeRef)
+                episodeRef != null -> onMediaClick(episodeRef)
+            }
+        },
+        enabled = episodeRef != null,
+        modifier = Modifier.fillMaxWidth(),
+        contentDescription = result.title(),
+        color = MaterialTheme.colorScheme.surface,
+        contentColor = MaterialTheme.colorScheme.onSurface,
+        contentPadding = PaddingValues(cardHighlightPadding),
+    ) {
+        val isHighlighted = LocalCardHighlighted.current
+        val imageScale by animateFloatAsState(
+            targetValue = if (isHighlighted) 1.06f else 1f,
+            animationSpec = spring(),
+            label = "favoriteEpisodeImageScale",
+        )
+        Column {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .aspectRatio(16f / 9f)
+                    .graphicsLayer(scaleX = imageScale, scaleY = imageScale)
+                    .clip(RoundedCornerShape(cornerRadiusM))
+                    .background(MaterialTheme.colorScheme.surfaceVariant),
+            ) {
+                val url = result.imageUrl(MediaImageKind.Primary)
+                    ?: result.imageUrl(MediaImageKind.Thumbnail)
+                    ?: result.imageUrl(MediaImageKind.Backdrop)
+                if (url != null) {
+                    AsyncMediaImage(
+                        url = url,
+                        contentDescription = result.title(),
+                        modifier = Modifier.matchParentSize(),
+                        contentScale = ContentScale.Crop,
+                    )
+                }
+                if (item?.watchedState?.status == WatchStatus.Watched) {
+                    Text(
+                        text = strings.watched,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Color.White,
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(spacingXS)
+                            .background(Color.Black.copy(alpha = 0.5f), RoundedCornerShape(cornerRadiusM))
+                            .padding(horizontal = spacingXS),
+                    )
+                }
+            }
+            Text(
+                text = item?.episodeMainTitle() ?: result.title(),
+                style = MaterialTheme.typography.bodyMedium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(top = spacingXS),
+            )
+            item?.episodeSubtitle()?.let { subtitle ->
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun FavoritesCaption(title: String, subtitle: String?) {
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        modifier = Modifier.fillMaxWidth().padding(top = spacingXS),
+    ) {
+        Text(
+            text = title,
+            style = MaterialTheme.typography.titleSmall,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            textAlign = TextAlign.Center,
+            modifier = Modifier.fillMaxWidth(),
+        )
+        if (subtitle != null) {
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
+    }
+}
+
+// region 筛选面板
+
+@Composable
+private fun FavoritesFilterSheet(
+    filter: FavoritesFilterState,
+    options: AvailableFavoritesFilters,
+    strings: FavoritesStrings,
+    onApply: (FavoritesFilterState) -> Unit,
+    onConfirm: () -> Unit,
+) {
+    var draftFilter by remember(filter) { mutableStateOf(filter) }
+    var activePicker by remember { mutableStateOf<FavoritesFilterPicker?>(null) }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .verticalScroll(rememberScrollState())
+            .padding(bottom = spacingL),
+        verticalArrangement = Arrangement.spacedBy(spacingS),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = spacingL, vertical = spacingS),
+            horizontalArrangement = Arrangement.spacedBy(spacingS),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = strings.filter,
+                style = MaterialTheme.typography.titleLarge,
+                modifier = Modifier.weight(1f),
+            )
+            YanamixTextButton(text = strings.resetDefaults, onClick = { draftFilter = FavoritesFilterState() })
+            YanamixButton(
+                text = strings.confirm,
+                onClick = {
+                    onApply(draftFilter)
+                    onConfirm()
+                },
+            )
+        }
+        FavoritesPlaybackField(
+            playback = draftFilter.playback,
+            strings = strings,
+            onPlaybackChange = { draftFilter = draftFilter.copy(playback = it) },
+        )
+        FavoritesPickerRow(
+            title = strings.type,
+            selectedLabels = options.genres.filter { it in draftFilter.selectedGenres },
+            onClick = { activePicker = FavoritesFilterPicker.Genres },
+        )
+        FavoritesPickerRow(
+            title = strings.tags,
+            selectedLabels = options.tags.filter { it in draftFilter.selectedTags },
+            onClick = { activePicker = FavoritesFilterPicker.Tags },
+        )
+        FavoritesPickerRow(
+            title = strings.years,
+            selectedLabels = options.yearDecades
+                .filter { it in draftFilter.selectedYearDecades }
+                .map { strings.decadeLabel(it) } +
+                options.years.filter { it in draftFilter.selectedYears }.map { it.toString() },
+            onClick = { activePicker = FavoritesFilterPicker.Years },
+        )
+        FavoritesPickerRow(
+            title = strings.officialRating,
+            selectedLabels = options.ratings.filter { it in draftFilter.selectedRatings },
+            onClick = { activePicker = FavoritesFilterPicker.Ratings },
+        )
+    }
+
+    when (activePicker) {
+        FavoritesFilterPicker.Genres -> FavoritesMultiSelectDialog(
+            title = strings.type,
+            items = options.genres,
+            selectedItems = draftFilter.selectedGenres,
+            strings = strings,
+            onSelectionChange = { draftFilter = draftFilter.copy(selectedGenres = it) },
+            onDismiss = { activePicker = null },
+        )
+        FavoritesFilterPicker.Tags -> FavoritesMultiSelectDialog(
+            title = strings.tags,
+            items = options.tags,
+            selectedItems = draftFilter.selectedTags,
+            strings = strings,
+            onSelectionChange = { draftFilter = draftFilter.copy(selectedTags = it) },
+            onDismiss = { activePicker = null },
+        )
+        FavoritesFilterPicker.Years -> FavoritesYearDialog(
+            decades = options.yearDecades,
+            years = options.years,
+            selectedDecades = draftFilter.selectedYearDecades,
+            selectedYears = draftFilter.selectedYears,
+            strings = strings,
+            onDecadeSelectionChange = { draftFilter = draftFilter.copy(selectedYearDecades = it) },
+            onYearSelectionChange = { draftFilter = draftFilter.copy(selectedYears = it) },
+            onDismiss = { activePicker = null },
+        )
+        FavoritesFilterPicker.Ratings -> FavoritesMultiSelectDialog(
+            title = strings.officialRating,
+            items = options.ratings,
+            selectedItems = draftFilter.selectedRatings,
+            strings = strings,
+            onSelectionChange = { draftFilter = draftFilter.copy(selectedRatings = it) },
+            onDismiss = { activePicker = null },
+        )
+        null -> Unit
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun FavoritesPlaybackField(
+    playback: FavoritesPlaybackFilter,
+    strings: FavoritesStrings,
+    onPlaybackChange: (FavoritesPlaybackFilter) -> Unit,
+) {
+    var expanded by remember { mutableStateOf(false) }
+    Box(modifier = Modifier.fillMaxWidth().padding(horizontal = spacingL)) {
+        Column(verticalArrangement = Arrangement.spacedBy(spacingXS)) {
+            Text(
+                text = strings.playbackStatus,
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            YanamixActionSurface(
+                onClick = { expanded = true },
+                modifier = Modifier.fillMaxWidth(),
+                contentDescription = strings.playbackStatus,
+                shape = RoundedCornerShape(cornerRadiusM),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                color = MaterialTheme.colorScheme.surface,
+                contentColor = MaterialTheme.colorScheme.onSurface,
+                contentPadding = PaddingValues(horizontal = spacingM, vertical = spacingM),
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        text = strings.playbackFieldValue(playback),
+                        style = MaterialTheme.typography.bodyLarge,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Icon(imageVector = Icons.Filled.ArrowDropDown, contentDescription = null)
+                }
+            }
+        }
+        DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+            FavoritesPlaybackFilter.entries.forEach { item ->
+                DropdownMenuItem(
+                    text = { Text(strings.playbackFieldValue(item)) },
+                    onClick = {
+                        onPlaybackChange(item)
+                        expanded = false
+                    },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun FavoritesPickerRow(
+    title: String,
+    selectedLabels: List<String>,
+    onClick: () -> Unit,
+) {
+    YanamixActionSurface(
+        onClick = onClick,
+        modifier = Modifier.fillMaxWidth(),
+        contentDescription = title,
+        color = MaterialTheme.colorScheme.surface,
+        contentColor = MaterialTheme.colorScheme.onSurface,
+        contentPadding = PaddingValues(horizontal = spacingL, vertical = spacingM),
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(spacingS)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleSmall,
+                    modifier = Modifier.weight(1f),
+                )
+                Icon(imageVector = Icons.Filled.Add, contentDescription = null)
+            }
+            if (selectedLabels.isNotEmpty()) {
+                Text(
+                    text = selectedLabels.joinToString("、"),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun FavoritesMultiSelectDialog(
+    title: String,
+    items: List<String>,
+    selectedItems: Set<String>,
+    strings: FavoritesStrings,
+    onSelectionChange: (Set<String>) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    YanamixDialog(
+        title = title,
+        onDismissRequest = onDismiss,
+        confirmButton = { YanamixButton(text = strings.confirm, onClick = onDismiss) },
+    ) {
+        Column(
+            modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(spacingXS),
+        ) {
+            items.forEach { item ->
+                YanamixCheckboxRow(
+                    title = item,
+                    checked = item in selectedItems,
+                    onCheckedChange = { checked -> onSelectionChange(selectedItems.toggle(item, checked)) },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun FavoritesYearDialog(
+    decades: List<Int>,
+    years: List<Int>,
+    selectedDecades: Set<Int>,
+    selectedYears: Set<Int>,
+    strings: FavoritesStrings,
+    onDecadeSelectionChange: (Set<Int>) -> Unit,
+    onYearSelectionChange: (Set<Int>) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    YanamixDialog(
+        title = strings.years,
+        onDismissRequest = onDismiss,
+        confirmButton = { YanamixButton(text = strings.confirm, onClick = onDismiss) },
+    ) {
+        Column(
+            modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(spacingXS),
+        ) {
+            Text(
+                text = strings.decades,
+                style = MaterialTheme.typography.titleSmall,
+                modifier = Modifier.padding(horizontal = spacingL, vertical = spacingS),
+            )
+            decades.forEach { decade ->
+                YanamixCheckboxRow(
+                    title = strings.decadeLabel(decade),
+                    checked = decade in selectedDecades,
+                    onCheckedChange = { checked -> onDecadeSelectionChange(selectedDecades.toggle(decade, checked)) },
+                )
+            }
+            Text(
+                text = strings.years,
+                style = MaterialTheme.typography.titleSmall,
+                modifier = Modifier.padding(horizontal = spacingL, vertical = spacingS),
+            )
+            years.forEach { year ->
+                YanamixCheckboxRow(
+                    title = year.toString(),
+                    checked = year in selectedYears,
+                    onCheckedChange = { checked -> onYearSelectionChange(selectedYears.toggle(year, checked)) },
+                )
+            }
+            Spacer(modifier = Modifier.height(spacingL))
+        }
+    }
+}
+
+private enum class FavoritesFilterPicker { Genres, Tags, Years, Ratings }
+
+// endregion
+
+// region 数据处理
+
+internal fun List<SearchResult>.availableFilters(): AvailableFavoritesFilters {
+    val years = mapNotNull { (it as? SearchResult.Media)?.item?.productionYear }
+        .distinct()
+        .sortedDescending()
+    return AvailableFavoritesFilters(
+        genres = mapNotNull { (it as? SearchResult.Media)?.item }
+            .flatMap { it.genres }
+            .filter { it.isNotBlank() }
+            .distinct()
+            .sorted(),
+        tags = mapNotNull { (it as? SearchResult.Media)?.item }
+            .flatMap { it.tags }
+            .filter { it.isNotBlank() }
+            .distinct()
+            .sorted(),
+        years = years,
+        yearDecades = years.toYearDecades(),
+        ratings = mapNotNull { (it as? SearchResult.Media)?.item?.contentRating?.takeIf { rating -> rating.isNotBlank() } }
+            .distinct()
+            .sorted(),
+    )
+}
+
+internal fun applyFavoritesResultView(
+    results: List<SearchResult>,
+    filter: FavoritesFilterState,
+): List<SearchResult> = results.filter { result ->
+    val media = (result as? SearchResult.Media)?.item
+    (filter.selectedGenres.isEmpty() || media?.genres.orEmpty().any { it in filter.selectedGenres }) &&
+        (filter.selectedTags.isEmpty() || media?.tags.orEmpty().any { it in filter.selectedTags }) &&
+        media.matchesYearFilter(filter) &&
+        (filter.selectedRatings.isEmpty() || media?.contentRating in filter.selectedRatings) &&
+        result.matchesPlayback(filter.playback)
+}
+
+private fun SearchResult.matchesPlayback(filter: FavoritesPlaybackFilter): Boolean {
+    if (filter == FavoritesPlaybackFilter.All) return true
+    val status = (this as? SearchResult.Media)?.item?.watchedState?.status ?: WatchStatus.Unwatched
+    return when (filter) {
+        FavoritesPlaybackFilter.All -> true
+        FavoritesPlaybackFilter.Unwatched -> status == WatchStatus.Unwatched
+        FavoritesPlaybackFilter.InProgress -> status == WatchStatus.InProgress
+        FavoritesPlaybackFilter.Watched -> status == WatchStatus.Watched
+    }
+}
+
+private fun MediaItem?.matchesYearFilter(filter: FavoritesFilterState): Boolean {
+    if (filter.selectedYears.isEmpty() && filter.selectedYearDecades.isEmpty()) return true
+    val year = this?.productionYear ?: return false
+    return year in filter.selectedYears || year.toYearDecade() in filter.selectedYearDecades
+}
+
+private fun Iterable<Int>.toYearDecades(): List<Int> = map { it.toYearDecade() }
+    .distinct()
+    .sortedDescending()
+
+private fun Int.toYearDecade(): Int = (this / 10) * 10
+
+private fun <T> Set<T>.toggle(value: T, checked: Boolean): Set<T> =
+    if (checked) this + value else this - value
+
+// endregion
+
+// region SearchResult 展示辅助
+
+private fun SearchResult.mediaItem(): MediaItem? = (this as? SearchResult.Media)?.item
+
+private fun SearchResult.title(): String = when (this) {
+    is SearchResult.Media -> item.title
+    is SearchResult.Person -> person.name
+}
+
+private fun SearchResult.images(): List<MediaImage> = when (this) {
+    is SearchResult.Media -> item.images
+    is SearchResult.Person -> person.images
+}
+
+private fun SearchResult.imageUrl(kind: MediaImageKind): String? =
+    images().firstOrNull { it.kind == kind }?.url
+
+private fun SearchResult.stableKey(): String = when (this) {
+    is SearchResult.Media -> "media:${item.ref.serverId.value}:${item.ref.mediaId.value}"
+    is SearchResult.Person -> "person:${person.ref.serverId.value}:${person.ref.personId.value}:${person.name}"
+}
+
+private fun SearchResult.open(
+    onMediaClick: (MediaRef) -> Unit,
+    onPersonClick: (PersonRef) -> Unit,
+) {
+    when (this) {
+        is SearchResult.Media -> onMediaClick(item.ref)
+        is SearchResult.Person -> onPersonClick(person.ref)
+    }
+}
+
+private fun SearchResult.subtitle(strings: FavoritesStrings): String? = when (this) {
+    is SearchResult.Media -> item.yearRangeLabel(strings.language)
+    is SearchResult.Person -> null
+}
+
+// 剧集角标：仅剧集类型且带集数时显示，与搜索页 seriesEpisodeCountText 逻辑一致。
+private fun SearchResult.seriesEpisodeCountText(strings: FavoritesStrings): String? {
+    val item = (this as? SearchResult.Media)?.item ?: return null
+    if (item.type != MediaType.Series) return null
+    return item.episodeCount?.let { count -> strings.episodeCount(count) }
+}
+
+private fun MediaItem.yearRangeLabel(language: AppDisplayLanguage): String? {
+    val startYear = productionYear
+    val endYear = productionEndYear
+    return when {
+        startYear != null && endYear != null && endYear != startYear -> "$startYear-$endYear"
+        startYear != null && type == MediaType.Series && endYear == null -> "$startYear-${language.ongoingYearLabel()}"
+        startYear != null -> startYear.toString()
+        endYear != null -> endYear.toString()
+        else -> null
+    }
+}
+
+private fun AppDisplayLanguage.ongoingYearLabel(): String =
+    if (this == AppDisplayLanguage.SimplifiedChinese) "至今" else "Present"
+
+// 「集」主标题=剧名（无剧名时回退到集自身标题，避免空标题）。
+private fun MediaItem.episodeMainTitle(): String = seriesTitle ?: title
+
+// 「集」副标题=SxEx + 集标题；缺季/集编号时仅显示已有部分，缺则回退到集标题。
+private fun MediaItem.episodeSubtitle(): String? {
+    val marker = seasonEpisodeMarker()
+    return when {
+        marker != null -> "$marker · $title"
+        else -> title
+    }
+}
+
+private fun MediaItem.seasonEpisodeMarker(): String? {
+    val season = seasonNumber
+    val episode = episodeNumber
+    if (season == null && episode == null) return null
+    val seasonPart = season?.let { "S" + it.toString().padStart(2, '0') } ?: ""
+    val episodePart = episode?.let { "E" + it.toString().padStart(2, '0') } ?: ""
+    return (seasonPart + episodePart).ifEmpty { null }
+}
+
+// endregion
+
+// region 文案（i18n：遵循 AppLanguageSettings.lockedDisplayLanguage，ADR-0037 / AGENTS.md）
+
+private fun favoritesStrings(): FavoritesStrings = when (AppLanguageSettings.lockedDisplayLanguage) {
+    AppDisplayLanguage.SimplifiedChinese -> FavoritesStrings(
+        language = AppDisplayLanguage.SimplifiedChinese,
+        title = "收藏",
+        loading = "正在加载收藏...",
+        empty = "当前筛选条件下没有收藏内容",
+        filter = "筛选",
+        display = "展示样式",
+        confirm = "确认",
+        resetDefaults = "恢复默认",
+        type = "类型",
+        tags = "标签",
+        years = "年份",
+        decades = "年代",
+        officialRating = "官方分级",
+        playbackStatus = "播放状态",
+        watched = "已播放",
+        resultCount = { count -> "$count 项" },
+    )
+    else -> FavoritesStrings(
+        language = AppLanguageSettings.lockedDisplayLanguage,
+        title = "Favorites",
+        loading = "Loading favorites...",
+        empty = "No favorites match the current filters",
+        filter = "Filter",
+        display = "Display style",
+        confirm = "Confirm",
+        resetDefaults = "Reset defaults",
+        type = "Type",
+        tags = "Tags",
+        years = "Years",
+        decades = "Decades",
+        officialRating = "Official rating",
+        playbackStatus = "Playback status",
+        watched = "Watched",
+        resultCount = { count -> "$count items" },
+    )
+}
+
+private data class FavoritesStrings(
+    val language: AppDisplayLanguage,
+    val title: String,
+    val loading: String,
+    val empty: String,
+    val filter: String,
+    val display: String,
+    val confirm: String,
+    val resetDefaults: String,
+    val type: String,
+    val tags: String,
+    val years: String,
+    val decades: String,
+    val officialRating: String,
+    val playbackStatus: String,
+    val watched: String,
+    val resultCount: (Int) -> String,
+) {
+    private val isChinese: Boolean get() = language == AppDisplayLanguage.SimplifiedChinese
+
+    fun tabLabel(tab: FavoritesTab): String = when (tab) {
+        FavoritesTab.Movies -> if (isChinese) "电影" else "Movies"
+        FavoritesTab.Series -> if (isChinese) "剧集" else "Series"
+        FavoritesTab.Actors -> if (isChinese) "演员" else "Actors"
+        FavoritesTab.Episodes -> if (isChinese) "集" else "Episodes"
+        FavoritesTab.Seasons -> if (isChinese) "季" else "Seasons"
+    }
+
+    fun displayStyleLabel(style: FavoritesDisplayStyle): String = when (style) {
+        FavoritesDisplayStyle.List -> if (isChinese) "列表" else "List"
+        FavoritesDisplayStyle.PosterGrid -> if (isChinese) "媒体卡片" else "Poster cards"
+        FavoritesDisplayStyle.BackdropCards -> if (isChinese) "背景横版卡片" else "Backdrop cards"
+        FavoritesDisplayStyle.BannerCards -> if (isChinese) "横幅卡片" else "Banner cards"
+    }
+
+    fun episodeCount(count: Int): String = if (isChinese) "$count 集" else "$count episodes"
+
+    fun playbackLabel(playback: FavoritesPlaybackFilter): String = when (playback) {
+        FavoritesPlaybackFilter.All -> if (isChinese) "全部" else "All"
+        FavoritesPlaybackFilter.Unwatched -> if (isChinese) "未观看" else "Unwatched"
+        FavoritesPlaybackFilter.InProgress -> if (isChinese) "继续观看" else "In progress"
+        FavoritesPlaybackFilter.Watched -> if (isChinese) "已观看" else "Watched"
+    }
+
+    fun playbackFieldValue(playback: FavoritesPlaybackFilter): String = when (playback) {
+        FavoritesPlaybackFilter.All -> if (isChinese) "任意" else "Any"
+        else -> playbackLabel(playback)
+    }
+
+    fun decadeLabel(decade: Int): String = "${decade}s"
+}
+
+// endregion

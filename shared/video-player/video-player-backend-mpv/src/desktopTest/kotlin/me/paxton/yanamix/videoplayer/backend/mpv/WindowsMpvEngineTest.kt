@@ -183,6 +183,90 @@ class WindowsMpvEngineTest {
     }
 
     @Test
+    fun resumeSeekBeforeFileLoadedStartsDecodingAtResumePositionViaStartOption() = runTest {
+        val api = RecordingWindowsMpvNativeApi()
+        val engine = testEngine(api)
+
+        assertIs<MpvEngineResult.Success<Unit>>(engine.initialize())
+        // PlayerRoute issues load()+seek() before the surface binds; the seek is queued.
+        assertIs<MpvEngineResult.Success<Unit>>(engine.load(loadRequest()))
+        assertIs<MpvEngineResult.Success<Unit>>(
+            engine.seek(MpvSeekRequest(PlayerPosition(90.seconds, null), "source-1", PlayerMediaDelivery.Direct)),
+        )
+        assertIs<MpvEngineResult.Success<*>>(
+            engine.bindSurface(PlayerSurfaceRequest(DesktopChildWindowPlayerSurface(Canvas()))),
+        )
+
+        // The resume position is folded into the load via mpv's `start` option (no post-load seek flash).
+        assertEquals("90.0", api.options.last { it.first == "start" }.second)
+
+        assertIs<MpvEngineResult.Success<Unit>>(engine.release())
+    }
+
+    @Test
+    fun loadWithoutQueuedSeekSetsStartToNoneSoStaleResumeCannotLeak() = runTest {
+        val api = RecordingWindowsMpvNativeApi()
+        val engine = testEngine(api)
+
+        assertIs<MpvEngineResult.Success<Unit>>(engine.initialize())
+        assertIs<MpvEngineResult.Success<Unit>>(engine.load(loadRequest()))
+        assertIs<MpvEngineResult.Success<*>>(
+            engine.bindSurface(PlayerSurfaceRequest(DesktopChildWindowPlayerSurface(Canvas()))),
+        )
+
+        assertEquals("none", api.options.last { it.first == "start" }.second)
+
+        assertIs<MpvEngineResult.Success<Unit>>(engine.release())
+    }
+
+    @Test
+    fun loadRequestStartPositionFoldsIntoStartOptionWithoutPostLoadSeek() = runTest {
+        val api = RecordingWindowsMpvNativeApi()
+        val engine = testEngine(api)
+
+        assertIs<MpvEngineResult.Success<Unit>>(engine.initialize())
+        assertIs<MpvEngineResult.Success<*>>(
+            engine.bindSurface(PlayerSurfaceRequest(DesktopChildWindowPlayerSurface(Canvas()))),
+        )
+        // An in-place switch loads with the resume position already on the request (surface bound, so
+        // the load executes immediately) — it must reach mpv via `start`, not a post-load `seek`.
+        assertIs<MpvEngineResult.Success<Unit>>(
+            engine.load(loadRequest(startPosition = PlayerPosition(120.seconds, null))),
+        )
+
+        assertEquals("120.0", api.options.last { it.first == "start" }.second)
+        assertTrue(api.commands.none { it.firstOrNull() == "seek" })
+
+        assertIs<MpvEngineResult.Success<Unit>>(engine.release())
+    }
+
+    @Test
+    fun toggleStatsOverlaySetsAndClearsOsdMessagePropertyWithoutLuaScriptBinding() = runTest {
+        val api = RecordingWindowsMpvNativeApi()
+        val engine = testEngine(api)
+
+        assertIs<MpvEngineResult.Success<Unit>>(engine.initialize())
+        assertIs<MpvEngineResult.Success<Unit>>(engine.toggleStatsOverlay())
+
+        assertEquals(MPV_STATS_OVERLAY_OSD_TEMPLATE, api.properties.last { it.first == "osd-msg1" }.second)
+        // Font size is injected via native osd-font-size (not the unreliable ${osd-ass-cc}{\fs} route).
+        assertEquals(
+            statsOverlayOsdFontSize().toString(),
+            api.properties.last { it.first == "osd-font-size" }.second,
+        )
+        assertTrue(api.commands.none { it.firstOrNull() == "script-binding" })
+
+        assertIs<MpvEngineResult.Success<Unit>>(engine.toggleStatsOverlay())
+        assertEquals("", api.properties.last { it.first == "osd-msg1" }.second)
+        assertEquals(
+            MPV_OSD_FONT_SIZE_DEFAULT.toString(),
+            api.properties.last { it.first == "osd-font-size" }.second,
+        )
+
+        assertIs<MpvEngineResult.Success<Unit>>(engine.release())
+    }
+
+    @Test
     fun httpHeadersAreEscapedForMpvStringListOption() {
         val fields = mapOf(
             "Authorization" to "MediaBrowser Token=a,b",
@@ -306,6 +390,7 @@ class WindowsMpvEngineTest {
     private fun loadRequest(
         tracks: PlayerTracks = PlayerTracks(),
         selectedTracks: SelectedTrackState = SelectedTrackState(sourceId = "source-1"),
+        startPosition: PlayerPosition? = null,
     ): MpvLoadRequest = MpvLoadRequest(
         mediaId = "media-1",
         sourceId = "source-1",
@@ -317,6 +402,7 @@ class WindowsMpvEngineTest {
         externalSubtitles = emptyList(),
         tracks = tracks,
         selectedTracks = selectedTracks,
+        startPosition = startPosition,
     )
 
     private fun stringMemory(value: String): Memory =

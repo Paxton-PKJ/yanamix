@@ -7,6 +7,7 @@ import me.paxton.yanamix.domain.error.DomainError
 import me.paxton.yanamix.domain.error.DomainResult
 import me.paxton.yanamix.domain.error.PlaybackError
 import me.paxton.yanamix.domain.id.PlaybackSessionId
+import me.paxton.yanamix.domain.id.MediaRef
 import me.paxton.yanamix.domain.id.UserId
 import me.paxton.yanamix.domain.playback.PlaybackHistory
 import me.paxton.yanamix.domain.playback.PlaybackPosition
@@ -29,7 +30,27 @@ class FakePlaybackUseCase(
         val detail = fakeMediaDetail(request.ref)
             ?: return DomainResult.Failure(DomainError.NotFound("Media not found"))
 
-        val sourceId = "src-${request.ref.mediaId.value}"
+        val media = fakePlayerMedia(request.ref, detail.title, detail.runtime)
+
+        val sessionId = PlaybackSessionId("session-${request.ref.mediaId.value}")
+        val session = PlaybackSessionRef(sessionId)
+        sessions[sessionId] = request
+
+        return DomainResult.Success(PreparedPlayback(media, session))
+    }
+
+    override suspend fun resolvePlayback(ref: MediaRef): DomainResult<PlayerMedia> {
+        val detail = fakeMediaDetail(ref)
+            ?: return DomainResult.Failure(DomainError.NotFound("Media not found"))
+        return DomainResult.Success(fakePlayerMedia(ref, detail.title, detail.runtime))
+    }
+
+    private fun fakePlayerMedia(
+        ref: MediaRef,
+        title: String,
+        runtime: Duration?,
+    ): PlayerMedia {
+        val sourceId = "src-${ref.mediaId.value}"
         val fakeTracks = PlayerTracks(
             video = listOf(
                 PlayerVideoTrack("v1", "h264", displayName = "1080p", width = 1920, height = 1080, bitrate = 5_000_000),
@@ -45,27 +66,21 @@ class FakePlaybackUseCase(
             ),
         )
 
-        val media = PlayerMedia(
-            id = request.ref.mediaId.value,
-            title = detail.title,
-            duration = detail.runtime ?: 10.minutes,
+        return PlayerMedia(
+            id = ref.mediaId.value,
+            title = title,
+            duration = runtime ?: 10.minutes,
             tracks = fakeTracks,
             sources = listOf(
                 PlayerMediaSource(
                     id = sourceId,
-                    uri = "fake://stream/${request.ref.serverId.value}/${request.ref.mediaId.value}",
+                    uri = "fake://stream/${ref.serverId.value}/${ref.mediaId.value}",
                     container = "mp4",
                     mimeType = "video/mp4",
                     tracks = fakeTracks,
                 ),
             ),
         )
-
-        val sessionId = PlaybackSessionId("session-${request.ref.mediaId.value}")
-        val session = PlaybackSessionRef(sessionId)
-        sessions[sessionId] = request
-
-        return DomainResult.Success(PreparedPlayback(media, session))
     }
 
     override suspend fun reportProgress(

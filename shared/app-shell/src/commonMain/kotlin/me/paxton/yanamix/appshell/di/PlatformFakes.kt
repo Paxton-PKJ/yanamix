@@ -4,6 +4,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import me.paxton.yanamix.platform.api.PlatformServices
+import me.paxton.yanamix.platform.api.appearance.FixedSystemAppearanceProvider
+import me.paxton.yanamix.platform.api.appearance.SystemAppearanceProvider
 import me.paxton.yanamix.platform.api.file.AppDirectories
 import me.paxton.yanamix.platform.api.file.AppFileSystem
 import me.paxton.yanamix.platform.api.file.FileRef
@@ -70,7 +72,7 @@ class FakeSystemLanguageProvider(
 
 class FakeAppFileSystem : AppFileSystem {
     override val directories: AppDirectories =
-        AppDirectories(FileRef("cache"), FileRef("settings"), FileRef("downloads"))
+        AppDirectories(FileRef("cache"), FileRef("settings"), FileRef("downloads"), FileRef("fonts"))
 
     override suspend fun exists(file: FileRef): Boolean = false
     override suspend fun readBytes(file: FileRef): ByteArray = ByteArray(0)
@@ -88,6 +90,7 @@ class FakePlatformServices(
     override val secureStorage: SecureStorage,
     override val settingsStore: SettingsStore,
     override val systemLanguageProvider: SystemLanguageProvider,
+    override val systemAppearanceProvider: SystemAppearanceProvider,
     override val networkMonitor: NetworkMonitor,
     override val fileSystem: AppFileSystem,
     override val logger: AppLogger,
@@ -98,6 +101,7 @@ val platformFakeModule = module {
     singleOf(::FakeTokenStore) bind TokenStore::class
     singleOf(::FakeSettingsStore) bind SettingsStore::class
     singleOf(::FakeSystemLanguageProvider) bind SystemLanguageProvider::class
+    single { FixedSystemAppearanceProvider() } bind SystemAppearanceProvider::class
     singleOf(::FakeSecureStorage) bind SecureStorage::class
     singleOf(::FakeNetworkMonitor) bind NetworkMonitor::class
     singleOf(::FakeAppFileSystem) bind AppFileSystem::class
@@ -109,6 +113,7 @@ val platformFakeModule = module {
             secureStorage = get(),
             settingsStore = get(),
             systemLanguageProvider = get(),
+            systemAppearanceProvider = get(),
             networkMonitor = get(),
             fileSystem = get(),
             logger = get(),

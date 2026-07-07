@@ -3,6 +3,7 @@ package me.paxton.yanamix.ui.foundation.component
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
@@ -10,10 +11,13 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import me.paxton.yanamix.domain.media.MediaImage
@@ -33,6 +37,10 @@ fun MediaPoster(
     modifier: Modifier = Modifier,
     width: Dp = posterWidth,
     height: Dp = posterHeight,
+    loadImage: Boolean = true,
+    imageScale: Float = 1f,
+    onImageSuccess: () -> Unit = {},
+    onImageError: () -> Unit = {},
 ) {
     val posterUrl = images
         .firstOrNull { it.kind == MediaImageKind.Primary }
@@ -46,6 +54,7 @@ fun MediaPoster(
                 .then(
                     if (height != Dp.Unspecified) Modifier.height(height) else Modifier
                 )
+                .graphicsLayer(scaleX = imageScale, scaleY = imageScale)
                 .clip(RoundedCornerShape(cornerRadiusM))
                 .background(MaterialTheme.colorScheme.surfaceVariant),
             contentAlignment = Alignment.Center,
@@ -56,7 +65,15 @@ fun MediaPoster(
                     contentDescription = title,
                     modifier = Modifier.matchParentSize(),
                     contentScale = ContentScale.Crop,
+                    loadImage = loadImage,
+                    onSuccess = onImageSuccess,
+                    onError = onImageError,
                 )
+            } else if (loadImage) {
+                // 无图项：视为已尝试结束，通知调用方推进预加载链。
+                LaunchedEffect(posterUrl) {
+                    onImageSuccess()
+                }
             }
         }
         Text(
@@ -64,7 +81,8 @@ fun MediaPoster(
             style = MaterialTheme.typography.titleSmall,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.padding(top = spacingXS),
+            textAlign = TextAlign.Center,
+            modifier = Modifier.padding(top = spacingXS).fillMaxWidth(),
         )
         if (subtitle != null) {
             Text(
@@ -73,6 +91,8 @@ fun MediaPoster(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.fillMaxWidth(),
             )
         }
     }

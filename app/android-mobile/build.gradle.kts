@@ -9,7 +9,5 @@ dependencies {
     implementation(project(":datasource:emby"))
 
     implementation(libs.androidx.activity.compose)
-
-    implementation(libs.compose.uiToolingPreview)
-    debugImplementation(libs.compose.uiTooling)
+    implementation(libs.androidx.core.ktx)
 }

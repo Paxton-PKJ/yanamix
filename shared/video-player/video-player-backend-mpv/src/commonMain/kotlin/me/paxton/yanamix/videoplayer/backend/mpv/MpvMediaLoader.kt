@@ -1,17 +1,16 @@
 package me.paxton.yanamix.videoplayer.backend.mpv
 
-import me.paxton.yanamix.videoplayer.api.PlayerAudioTrack
 import me.paxton.yanamix.videoplayer.api.PlayerMedia
 import me.paxton.yanamix.videoplayer.api.PlayerMediaSource
-import me.paxton.yanamix.videoplayer.api.PlayerSubtitleTrack
-import me.paxton.yanamix.videoplayer.api.PlayerTracks
-import me.paxton.yanamix.videoplayer.api.PlayerVideoTrack
-import me.paxton.yanamix.videoplayer.api.SelectedTrackState
+import me.paxton.yanamix.videoplayer.api.PlayerPosition
 
 internal class MpvMediaLoader(
     private val commands: MpvCommandAdapter,
 ) {
-    suspend fun load(media: PlayerMedia): MpvEngineResult<MpvLoadRequest> = when (val request = buildLoadRequest(media)) {
+    suspend fun load(
+        media: PlayerMedia,
+        startPosition: PlayerPosition? = null,
+    ): MpvEngineResult<MpvLoadRequest> = when (val request = buildLoadRequest(media, startPosition = startPosition)) {
         is MpvEngineResult.Success -> when (val result = commands.load(request.value)) {
             is MpvEngineResult.Success -> MpvEngineResult.Success(request.value)
             is MpvEngineResult.Failure -> result
@@ -19,7 +18,10 @@ internal class MpvMediaLoader(
         is MpvEngineResult.Failure -> request
     }
 
-    fun buildLoadRequest(media: PlayerMedia): MpvEngineResult<MpvLoadRequest> {
+    fun buildLoadRequest(
+        media: PlayerMedia,
+        startPosition: PlayerPosition? = null,
+    ): MpvEngineResult<MpvLoadRequest> {
         val source = media.sources.firstOrNull()
             ?: return MpvEngineResult.Failure(
                 MpvEngineFailure(
@@ -27,7 +29,7 @@ internal class MpvMediaLoader(
                     message = "Media ${media.id} has no playable sources.",
                 ),
             )
-        return MpvEngineResult.Success(buildLoadRequest(media, source))
+        return MpvEngineResult.Success(buildLoadRequest(media, source, startPosition))
     }
 
     fun buildLoadRequest(
@@ -41,14 +43,26 @@ internal class MpvMediaLoader(
                     message = "Media ${media.id} does not contain source $sourceId.",
                 ),
             )
-        return MpvEngineResult.Success(buildLoadRequest(media, source))
+        return MpvEngineResult.Success(buildLoadRequest(media, source, startPosition = null))
     }
 
     private fun buildLoadRequest(
         media: PlayerMedia,
         source: PlayerMediaSource,
+        startPosition: PlayerPosition?,
     ): MpvLoadRequest {
-        val selectableTracks = source.tracks.toMpvSelectableTracks()
+        // datasource id -> mpv 1-based ordinal, derived per track type. mpv assigns ordinals in the
+        // order tracks appear in the container; Emby stream ids are numeric stream indexes, so sorting
+        // by that index reproduces mpv's numbering. Embedded subtitles share the namespace; external
+        // ones are added with sub-add and never get an ordinal. Empty when ids are not all numeric —
+        // the datasource id is then passed straight to mpv.
+        val videoIds = source.tracks.video.map { it.id }.datasourceToMpvOrdinalMap()
+        val audioIds = source.tracks.audio.map { it.id }.datasourceToMpvOrdinalMap()
+        val embeddedSubtitleIds = source.tracks.subtitles
+            .filterNot { it.isExternal }
+            .map { it.id }
+            .datasourceToMpvOrdinalMap()
+
         return MpvLoadRequest(
             mediaId = media.id,
             sourceId = source.id,
@@ -57,7 +71,7 @@ internal class MpvMediaLoader(
             container = source.container,
             mimeType = source.mimeType,
             httpHeaders = source.requiredHttpHeaders,
-            externalSubtitles = selectableTracks.tracks.subtitles.mapNotNull { subtitle ->
+            externalSubtitles = source.tracks.subtitles.mapNotNull { subtitle ->
                 val url = subtitle.url ?: return@mapNotNull null
                 if (!subtitle.isExternal) return@mapNotNull null
                 MpvExternalSubtitle(
@@ -70,58 +84,35 @@ internal class MpvMediaLoader(
                     httpHeaders = source.requiredHttpHeaders,
                 )
             },
-            tracks = selectableTracks.tracks,
-            selectedTracks = selectableTracks.selectedTracks(source.selectedTracks, source.id),
+            // Tracks and selection keep datasource ids; the UI and every PlayerEvent compare against
+            // these. Ordinal translation happens only when the engine sets aid/vid/sid.
+            tracks = source.tracks,
+            selectedTracks = source.selectedTracks.copy(sourceId = source.id),
+            videoDatasourceToMpvId = videoIds,
+            audioDatasourceToMpvId = audioIds,
+            subtitleDatasourceToMpvId = embeddedSubtitleIds,
+            startPosition = startPosition,
         )
     }
 }
 
-private data class MpvSelectableTracks(
-    val tracks: PlayerTracks,
-    val videoIds: Map<String, String>,
-    val audioIds: Map<String, String>,
-    val subtitleIds: Map<String, String>,
-)
-
-private fun PlayerTracks.toMpvSelectableTracks(): MpvSelectableTracks {
-    val videoIds = video.map { it.id }.toMpvOrdinalIdMap()
-    val audioIds = audio.map { it.id }.toMpvOrdinalIdMap()
-    val embeddedSubtitles = subtitles.filterNot { it.isExternal }
-    val subtitleIds = embeddedSubtitles.map { it.id }.toMpvOrdinalIdMap()
-
-    return MpvSelectableTracks(
-        tracks = PlayerTracks(
-            video = video.map { it.withMpvId(videoIds) },
-            audio = audio.map { it.withMpvId(audioIds) },
-            subtitles = subtitles.map { subtitle ->
-                if (subtitle.isExternal) {
-                    subtitle.withMpvExternalId()
-                } else {
-                    subtitle.withMpvId(subtitleIds)
-                }
-            },
-        ),
-        videoIds = videoIds,
-        audioIds = audioIds,
-        subtitleIds = subtitleIds,
-    )
+/**
+ * The mpv property value to pass for a datasource subtitle id: its embedded ordinal, or for an
+ * external subtitle there is no ordinal (it is delivered via `sub-add`). Returns null only when the
+ * id belongs to an external subtitle, signalling the caller to take the sub-add path.
+ */
+internal fun MpvLoadRequest.mpvSubtitleId(datasourceId: String): String? {
+    if (externalSubtitles.any { it.trackId == datasourceId }) return null
+    return subtitleDatasourceToMpvId[datasourceId] ?: datasourceId
 }
 
-private fun MpvSelectableTracks.selectedTracks(
-    selected: SelectedTrackState,
-    sourceId: String,
-): SelectedTrackState = SelectedTrackState(
-    videoTrackId = selected.videoTrackId?.let { videoIds[it] ?: it },
-    audioTrackId = selected.audioTrackId?.let { audioIds[it] ?: it },
-    subtitleTrackId = selected.subtitleTrackId?.let { originalId ->
-        subtitleIds[originalId]
-            ?: tracks.subtitles.firstOrNull { it.id == "external:$originalId" }?.id
-            ?: originalId
-    },
-    sourceId = sourceId,
-)
+internal fun MpvLoadRequest.mpvAudioId(datasourceId: String): String =
+    audioDatasourceToMpvId[datasourceId] ?: datasourceId
 
-private fun List<String>.toMpvOrdinalIdMap(): Map<String, String> {
+internal fun MpvLoadRequest.mpvVideoId(datasourceId: String): String =
+    videoDatasourceToMpvId[datasourceId] ?: datasourceId
+
+private fun List<String>.datasourceToMpvOrdinalMap(): Map<String, String> {
     val numericIds = mapNotNull { id -> id.toIntOrNull()?.let { id to it } }
     if (numericIds.size != size) return emptyMap()
     return numericIds
@@ -129,15 +120,3 @@ private fun List<String>.toMpvOrdinalIdMap(): Map<String, String> {
         .mapIndexed { index, (id, _) -> id to (index + 1).toString() }
         .toMap()
 }
-
-private fun PlayerVideoTrack.withMpvId(idMap: Map<String, String>): PlayerVideoTrack =
-    idMap[id]?.let { copy(id = it) } ?: this
-
-private fun PlayerAudioTrack.withMpvId(idMap: Map<String, String>): PlayerAudioTrack =
-    idMap[id]?.let { copy(id = it) } ?: this
-
-private fun PlayerSubtitleTrack.withMpvId(idMap: Map<String, String>): PlayerSubtitleTrack =
-    idMap[id]?.let { copy(id = it) } ?: this
-
-private fun PlayerSubtitleTrack.withMpvExternalId(): PlayerSubtitleTrack =
-    if (id.toIntOrNull() == null) this else copy(id = "external:$id")

@@ -1,9 +1,122 @@
 package me.paxton.yanamix.feature.details
 
+import kotlin.time.Duration
+import kotlin.time.Instant
+import me.paxton.yanamix.domain.id.MediaRef
+import me.paxton.yanamix.domain.media.EpisodeSummary
+import me.paxton.yanamix.domain.media.ExternalLink
+import me.paxton.yanamix.domain.media.MediaChapter
 import me.paxton.yanamix.domain.media.MediaDetail
+import me.paxton.yanamix.domain.media.SeasonSummary
+import me.paxton.yanamix.domain.playback.UserTrackSelection
+import me.paxton.yanamix.domain.playback.WatchStatus
+import me.paxton.yanamix.videoplayer.api.PlayerMediaSource
+import me.paxton.yanamix.videoplayer.api.PlayerTracks
 
 sealed interface DetailsUiState {
     data object Loading : DetailsUiState
-    data class Content(val detail: MediaDetail) : DetailsUiState
+
+    data class Content(
+        val detail: MediaDetail,
+        val selectedSeasonNumber: Int? = null,
+        val seasonEpisodes: List<EpisodeSummary> = emptyList(),
+        val overview: String? = null,
+        val playbackTargetRef: MediaRef? = null,
+        val selectedEpisodeRef: MediaRef? = null,
+        val playbackButton: PlaybackButtonState = PlaybackButtonState(),
+        val tracks: PlayerTracks? = null,
+        val sources: List<PlayerMediaSource> = emptyList(),
+        val selectedTracks: UserTrackSelection = UserTrackSelection(),
+        val trackPreviewState: TrackPreviewState = TrackPreviewState.Idle,
+        val tracksError: String? = null,
+        val favoriteError: String? = null,
+        val watchedError: String? = null,
+        /**
+         * 本地乐观覆盖：标记已看/取消已看写回成功后，覆盖当前播放目标的已看状态。
+         * 用于在没有 watchedState（未看过）的媒体上仍能即时反映「已看」按钮态，避免伪造 WatchedState。
+         * null=沿用 [me.paxton.yanamix.domain.media.MediaDetail.watchedState] / 集级 watchedState。
+         */
+        val localTargetWatchedOverride: Boolean? = null,
+    ) : DetailsUiState {
+        val seasons: List<SeasonSummary> get() = detail.seasons
+
+        /**
+         * 当前播放目标（[playbackTargetRef]，回退到详情主对象）是否已看：
+         * 优先取 [localTargetWatchedOverride]（写回成功后的乐观覆盖），否则以集级 / 详情主对象 watchedState 为准。
+         * 供「标记已看」按钮态与 [me.paxton.yanamix.feature.details.DetailsStateHolder.toggleWatched] 共用同一判断。
+         */
+        val currentTargetWatched: Boolean
+            get() {
+                localTargetWatchedOverride?.let { return it }
+                val targetMediaId = playbackTargetRef?.mediaId ?: detail.ref.mediaId
+                val episode = detail.episodes.firstOrNull { it.id == targetMediaId }
+                val status = episode?.watchedState?.status ?: detail.watchedState?.status
+                return status == WatchStatus.Watched
+            }
+
+        /**
+         * 当前播放目标（[playbackTargetRef]，回退到详情主对象）的入库时间：
+         * 剧集取对应集的 [me.paxton.yanamix.domain.media.EpisodeSummary.dateCreated]，否则取详情主对象。
+         * 供「媒体信息」栏展示当前选中集的添加日期，与 [currentTargetWatched] 同构。
+         */
+        val currentTargetDateCreated: Instant?
+            get() {
+                val targetMediaId = playbackTargetRef?.mediaId ?: detail.ref.mediaId
+                val episode = detail.episodes.firstOrNull { it.id == targetMediaId }
+                return episode?.dateCreated ?: detail.dateCreated
+            }
+
+        /**
+         * 当前播放目标的时长：剧集取对应集 runtime，否则取详情主对象 runtime。
+         * 供「媒体信息」栏展示当前选中集时长。
+         */
+        val currentTargetRuntime: Duration?
+            get() {
+                val targetMediaId = playbackTargetRef?.mediaId ?: detail.ref.mediaId
+                val episode = detail.episodes.firstOrNull { it.id == targetMediaId }
+                return episode?.runtime ?: detail.runtime
+            }
+
+        /**
+         * 当前播放目标的章节列表：剧集取对应集 chapters，否则取详情主对象 chapters。
+         * 与 [currentTargetRuntime] 同构，供「章节」栏展示当前选中集的逐章节卡片；缺失时为空列表。
+         */
+        val currentTargetChapters: List<MediaChapter>
+            get() {
+                val targetMediaId = playbackTargetRef?.mediaId ?: detail.ref.mediaId
+                val episode = detail.episodes.firstOrNull { it.id == targetMediaId }
+                return episode?.chapters ?: detail.chapters
+            }
+
+        /**
+         * 当前目标的外部链接，选择层级跟随「简介」：显式选中集时取该集，否则取选中季，
+         * 均缺失（如电影）时取详情主对象。各层只返回自身链接，缺失不向上回退——
+         * 集没有链接就展示空态，不借用季/剧集主体的链接。
+         */
+        val currentTargetExternalLinks: List<ExternalLink>
+            get() {
+                selectedEpisodeRef?.let { ref ->
+                    return detail.episodes.firstOrNull { it.id == ref.mediaId }?.externalLinks.orEmpty()
+                }
+                selectedSeasonNumber?.let { seasonNumber ->
+                    detail.seasons.firstOrNull { it.seasonNumber == seasonNumber }?.let { return it.externalLinks }
+                }
+                return detail.externalLinks
+            }
+    }
+
     data class Error(val message: String) : DetailsUiState
+}
+
+data class PlaybackButtonState(
+    val text: String = "播放",
+    val progressFraction: Float? = null,
+    val enabled: Boolean = false,
+)
+
+enum class TrackPreviewState {
+    Idle,
+    Loading,
+    Ready,
+    Unavailable,
 }

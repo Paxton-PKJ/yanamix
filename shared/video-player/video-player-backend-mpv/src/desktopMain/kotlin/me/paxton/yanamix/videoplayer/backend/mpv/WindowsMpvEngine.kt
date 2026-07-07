@@ -20,6 +20,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import me.paxton.yanamix.videoplayer.api.DesktopChildWindowPlayerSurface
 import me.paxton.yanamix.videoplayer.api.PlayerBufferingState
+import me.paxton.yanamix.videoplayer.api.PlayerEvent
 import me.paxton.yanamix.videoplayer.api.PlayerPosition
 import me.paxton.yanamix.videoplayer.api.PlayerState
 import me.paxton.yanamix.videoplayer.api.PlayerSurfaceHandle
@@ -86,8 +87,16 @@ internal class WindowsMpvEngine(
     private var currentLoad: MpvLoadRequest? = null
     private var desiredPaused: Boolean = true
     private var fileLoaded: Boolean = false
+    // Tracks whether mpv has presented its first frame (first playback-restart) for the current load,
+    // so FirstFrameRendered is emitted exactly once per load. Reset wherever fileLoaded is reset.
+    private var firstFrameRendered: Boolean = false
+    private var statsOverlayVisible: Boolean = false
     private var lastPositionSeconds: Double = 0.0
     private var lastDurationSeconds: Double? = null
+    // cache-speed 与 paused-for-cache 是两个独立的 mpv 属性事件，各自异步到达；
+    // 保留彼此最新值，才能在任一变更时合成携带下载速率的完整缓冲状态。
+    private var lastBufferingActive: Boolean = false
+    private var lastCacheSpeedBytesPerSec: Long? = null
 
     override val events: Flow<MpvEngineEvent> = eventFlow.asSharedFlow()
 
@@ -201,6 +210,27 @@ internal class WindowsMpvEngine(
         setPropertyStringLocked(MpvEngineOperation.SetPlaybackSpeed, "speed", speed.rate.toString())
     }
 
+    override suspend fun toggleStatsOverlay(): MpvEngineResult<Unit> = mutex.withLock {
+        // Lua-free stats layer: flip libmpv's persistent osd-msg1 between the live property template
+        // and an empty value. See MpvStatsOverlay for why the builtin stats.lua binding is unavailable.
+        // Font size is injected via the native osd-font-size property (the ${osd-ass-cc}{\fs} ASS route
+        // never applied in this LGPL build); set the fitted size on show, restore mpv's default on hide.
+        val nextVisible = !statsOverlayVisible
+        val fontResult = setPropertyStringLocked(
+            operation = MpvEngineOperation.ToggleStatsOverlay,
+            name = MPV_OSD_FONT_SIZE_PROPERTY,
+            value = (if (nextVisible) statsOverlayOsdFontSize() else MPV_OSD_FONT_SIZE_DEFAULT).toString(),
+        )
+        if (fontResult is MpvEngineResult.Failure) return@withLock fontResult
+        val result = setPropertyStringLocked(
+            operation = MpvEngineOperation.ToggleStatsOverlay,
+            name = MPV_STATS_OVERLAY_OSD_PROPERTY,
+            value = if (nextVisible) MPV_STATS_OVERLAY_OSD_TEMPLATE else MPV_STATS_OVERLAY_OSD_CLEARED,
+        )
+        if (result is MpvEngineResult.Success) statsOverlayVisible = nextVisible
+        result
+    }
+
     override suspend fun bindSurface(request: PlayerSurfaceRequest): MpvEngineResult<PlayerSurfaceHandle> =
         mutex.withLock {
             val initialized = requireInitializedLocked(MpvEngineOperation.BindSurface)
@@ -279,6 +309,7 @@ internal class WindowsMpvEngine(
             pendingExternalSubtitles = emptyList()
             currentLoad = null
             fileLoaded = false
+            statsOverlayVisible = false
             wakeups.close()
             if (api != null && currentHandle != null) {
                 try {
@@ -339,7 +370,10 @@ internal class WindowsMpvEngine(
             if (event.eventId == WindowsMpvConstants.EventNone) break
             when (event.eventId) {
                 WindowsMpvConstants.EventShutdown -> events += MpvEngineEvent.State(PlayerState.Stopped)
-                WindowsMpvConstants.EventStartFile -> events += MpvEngineEvent.State(PlayerState.Loading)
+                WindowsMpvConstants.EventStartFile -> {
+                    firstFrameRendered = false
+                    events += MpvEngineEvent.State(PlayerState.Loading)
+                }
                 WindowsMpvConstants.EventFileLoaded -> {
                     fileLoaded = true
                     pendingLoad = null
@@ -376,6 +410,13 @@ internal class WindowsMpvEngine(
                         events += MpvEngineEvent.SeekCompleted(
                             positionFromSeconds(seek.position.position.inWholeMilliseconds / 1000.0),
                         )
+                    }
+                    // mpv presents its first decoded frame at the first playback-restart after a load
+                    // (fired whether starting paused or playing). Emit FirstFrameRendered once per load
+                    // so surface consumers can tell "actually rendering" from the earlier Playing state.
+                    if (!firstFrameRendered) {
+                        firstFrameRendered = true
+                        events += MpvEngineEvent.Player(PlayerEvent.FirstFrameRendered)
                     }
                     events += MpvEngineEvent.State(if (desiredPaused) PlayerState.Paused else PlayerState.Playing)
                 }
@@ -419,8 +460,23 @@ internal class WindowsMpvEngine(
             }
             "paused-for-cache" -> {
                 val buffering = property.value as? Boolean ?: return null
+                lastBufferingActive = buffering
                 MpvEngineEvent.Buffering(
-                    PlayerBufferingState(isBuffering = buffering),
+                    PlayerBufferingState(
+                        isBuffering = buffering,
+                        downloadRateBytesPerSec = lastCacheSpeedBytesPerSec,
+                    ),
+                )
+            }
+            "cache-speed" -> {
+                // mpv reports cache-speed as int64 bytes/sec; keep the latest so the next
+                // buffering state carries the current download rate for the overlay indicator.
+                lastCacheSpeedBytesPerSec = property.value as? Long
+                MpvEngineEvent.Buffering(
+                    PlayerBufferingState(
+                        isBuffering = lastBufferingActive,
+                        downloadRateBytesPerSec = lastCacheSpeedBytesPerSec,
+                    ),
                 )
             }
             else -> null
@@ -467,6 +523,25 @@ internal class WindowsMpvEngine(
         )
         if (pauseResult is MpvEngineResult.Failure) return pauseResult
 
+        // Resume from history starts mpv decoding at the resume position via the `start` option instead
+        // of a post-load seek (which presents frame 0 then jumps — a visible flash). The position comes
+        // from the load request (set for both the first load and an in-place episode switch); the older
+        // pendingSeek path stays a fallback for a seek queued before a deferred load executed. `start`
+        // is set to a definite value every load so a stale resume position can never leak into a later
+        // source/quality reload.
+        val resumeStartSeconds = (request.startPosition ?: pendingSeek?.position)
+            ?.position?.inWholeMilliseconds?.div(1000.0)
+        val startResult = setOptionStringLocked(
+            operation = MpvEngineOperation.Load,
+            name = "start",
+            value = resumeStartSeconds?.toString() ?: "none",
+        )
+        if (startResult is MpvEngineResult.Failure) return startResult
+        if (pendingSeek != null) {
+            // Consumed into this load; the file-loaded handler must not also post-seek.
+            pendingSeek = null
+        }
+
         currentLoad = request
         pendingLoad = null
         fileLoaded = false
@@ -507,11 +582,11 @@ internal class WindowsMpvEngine(
 
     private fun applyInitialTrackSelectionLocked(load: MpvLoadRequest): List<MpvEngineEvent.Error> = buildList {
         load.selectedTracks.videoTrackId?.let { trackId ->
-            val result = setPropertyStringLocked(MpvEngineOperation.SelectVideoTrack, "vid", trackId)
+            val result = setPropertyStringLocked(MpvEngineOperation.SelectVideoTrack, "vid", load.mpvVideoId(trackId))
             if (result is MpvEngineResult.Failure) add(MpvEngineEvent.Error(result.failure))
         }
         load.selectedTracks.audioTrackId?.let { trackId ->
-            val result = setPropertyStringLocked(MpvEngineOperation.SelectAudioTrack, "aid", trackId)
+            val result = setPropertyStringLocked(MpvEngineOperation.SelectAudioTrack, "aid", load.mpvAudioId(trackId))
             if (result is MpvEngineResult.Failure) add(MpvEngineEvent.Error(result.failure))
         }
         load.selectedTracks.subtitleTrackId?.let { trackId ->
@@ -519,7 +594,7 @@ internal class WindowsMpvEngine(
             val result = if (externalSubtitle != null) {
                 addExternalSubtitleLocked(externalSubtitle, select = true)
             } else {
-                setPropertyStringLocked(MpvEngineOperation.SelectSubtitleTrack, "sid", trackId)
+                setPropertyStringLocked(MpvEngineOperation.SelectSubtitleTrack, "sid", load.mpvSubtitleId(trackId) ?: trackId)
             }
             if (result is MpvEngineResult.Failure) add(MpvEngineEvent.Error(result.failure))
         }
@@ -755,6 +830,7 @@ internal class WindowsMpvEngine(
             ObservedProperty(2L, "duration", WindowsMpvConstants.FormatDouble),
             ObservedProperty(3L, "pause", WindowsMpvConstants.FormatFlag),
             ObservedProperty(4L, "paused-for-cache", WindowsMpvConstants.FormatFlag),
+            ObservedProperty(5L, "cache-speed", WindowsMpvConstants.FormatInt64),
         )
 
         val windowsMpvSnapshotProperties = listOf(

@@ -289,10 +289,10 @@ class VideoPlayerApiContractTest {
         private var loadedMedia: PlayerMedia? = null
         private var currentTracks = PlayerTracks()
 
-        override suspend fun load(media: PlayerMedia): PlayerResult<Unit> {
+        override suspend fun load(media: PlayerMedia, startPosition: PlayerPosition?): PlayerResult<Unit> {
             loadedMedia = media
             currentTracks = media.tracks
-            currentPosition = PlayerPosition(position = 0.seconds, duration = media.duration)
+            currentPosition = PlayerPosition(position = startPosition?.position ?: 0.seconds, duration = media.duration)
             transitionTo(PlayerState.Loading)
             transitionTo(PlayerState.Ready)
             publish(PlayerEvent.TracksChanged(currentTracks, selected))
@@ -362,6 +362,12 @@ class VideoPlayerApiContractTest {
         }
 
         override suspend fun setPlaybackSpeed(speed: PlaybackSpeed): PlayerResult<Unit> {
+            val invalid = requireLoaded()
+            if (invalid != null) return invalid
+            return success()
+        }
+
+        override suspend fun toggleStatsOverlay(): PlayerResult<Unit> {
             val invalid = requireLoaded()
             if (invalid != null) return invalid
             return success()

@@ -35,6 +35,9 @@ import me.paxton.yanamix.domain.id.MediaId
 import me.paxton.yanamix.domain.id.MediaRef
 import me.paxton.yanamix.domain.id.ServerId
 import me.paxton.yanamix.domain.id.UserId
+import me.paxton.yanamix.domain.media.Genre
+import me.paxton.yanamix.domain.media.GenreQuery
+import me.paxton.yanamix.domain.media.EpisodeSummary
 import me.paxton.yanamix.domain.media.LibraryQuery
 import me.paxton.yanamix.domain.media.LibrarySummary
 import me.paxton.yanamix.domain.media.MediaDetail
@@ -223,6 +226,54 @@ class RealPlaybackUseCaseTest {
     }
 
     @Test
+    fun prepareForEpisodeBuildsSiblingEpisodeContextFromSeriesDetail() = runTest {
+        val seriesId = MediaId("series-1")
+        val episodeRef = MediaRef(serverId, MediaId("ep-2"))
+        val seriesRef = MediaRef(serverId, seriesId)
+        val episodes = listOf(
+            episodeSummary("ep-1", season = 1, number = 1),
+            episodeSummary("ep-2", season = 1, number = 2),
+            episodeSummary("ep-3", season = 1, number = 3),
+        )
+        val datasource = FakePlaybackDatasource(
+            playback = datasourcePlaybackFixture(
+                mediaId = episodeRef.mediaId,
+                sources = listOf(directPlaybackSourceFixture(id = "source-1", uri = "https://media.example.invalid/ep-2.mp4")),
+                duration = 10.minutes,
+            ),
+            detailsByRef = mapOf(
+                episodeRef to MediaDetail(ref = episodeRef, title = "Episode Two", type = MediaType.Episode, seriesId = seriesId),
+                seriesRef to MediaDetail(ref = seriesRef, title = "Series", type = MediaType.Series, episodes = episodes),
+            ),
+        )
+        val useCase = useCase(datasource)
+
+        val result = useCase.prepare(PlaybackPrepareRequest(episodeRef, resume = false))
+
+        val context = assertIs<DomainResult.Success<PreparedPlayback>>(result).value.media.episodeContext
+        assertEquals(3, context?.episodes?.size)
+        assertEquals(1, context?.currentIndex)
+        assertEquals("ep-1", context?.previous?.id)
+        assertEquals("ep-3", context?.next?.id)
+        assertEquals(2, context?.current?.episodeNumber)
+    }
+
+    @Test
+    fun prepareForMovieHasNoEpisodeContext() = runTest {
+        val datasource = FakePlaybackDatasource(
+            detail = MediaDetail(ref = mediaRef, title = "Movie", type = MediaType.Movie),
+        )
+        val useCase = useCase(datasource)
+
+        val prepared = assertIs<DomainResult.Success<PreparedPlayback>>(
+            useCase.prepare(PlaybackPrepareRequest(mediaRef, resume = false)),
+        ).value
+
+        assertEquals(null, prepared.media.episodeContext)
+        assertEquals("Movie", prepared.media.title)
+    }
+
+    @Test
     fun prepareWithoutStoredSessionReturnsAuthenticationExpired() = runTest {
         val useCase = useCase(
             datasource = FakePlaybackDatasource(),
@@ -301,6 +352,13 @@ class RealPlaybackUseCaseTest {
         assertIs<PlaybackError.ResponseFailure>(failure.error)
     }
 
+    private fun episodeSummary(id: String, season: Int, number: Int): EpisodeSummary = EpisodeSummary(
+        id = MediaId(id),
+        title = "Episode $number",
+        seasonNumber = season,
+        episodeNumber = number,
+    )
+
     private suspend fun useCase(
         datasource: MediaDatasource,
         writeSession: Boolean = true,
@@ -322,6 +380,7 @@ class RealPlaybackUseCaseTest {
                 sessionIdFactory = { me.paxton.yanamix.domain.id.PlaybackSessionId("session-1") },
             ),
             playerFactory = playerFactory,
+            trackSelectionRepository = RealTrackSelectionRepository(settingsStore),
         )
     }
 
@@ -352,6 +411,7 @@ class RealPlaybackUseCaseTest {
         ),
         private val playbackResult: DatasourceResult<DatasourcePlayback> = DatasourceResult.Success(playback),
         private val detail: MediaDetail = MediaDetail(ref = mediaRef, title = "Movie", type = MediaType.Movie),
+        private val detailsByRef: Map<MediaRef, MediaDetail> = emptyMap(),
         private val reporter: DatasourcePlaybackReporter? = FakePlaybackReporter(),
     ) : MediaDatasource {
         override val identity = DatasourceIdentity(DatasourceId("emby"), DatasourceKind.MediaServer, "Emby")
@@ -368,11 +428,18 @@ class RealPlaybackUseCaseTest {
         override suspend fun libraries(session: DatasourceAuthSession, query: LibraryQuery): DatasourceResult<List<LibrarySummary>> = unsupported()
         override suspend fun latest(session: DatasourceAuthSession, query: MediaQuery): DatasourceResult<PagedResult<MediaItem>> = unsupported()
         override suspend fun browse(session: DatasourceAuthSession, query: MediaQuery): DatasourceResult<PagedResult<MediaItem>> = unsupported()
+        override suspend fun genres(session: DatasourceAuthSession, query: GenreQuery): DatasourceResult<List<Genre>> = unsupported()
         override suspend fun search(session: DatasourceAuthSession, query: SearchQuery): DatasourceResult<PagedResult<MediaItem>> = unsupported()
         override suspend fun details(session: DatasourceAuthSession, ref: MediaRef): DatasourceResult<MediaDetail> {
             detailsCalls += 1
-            return DatasourceResult.Success(detail)
+            return DatasourceResult.Success(detailsByRef[ref] ?: detail)
         }
+        override suspend fun personDetails(
+            session: DatasourceAuthSession,
+            ref: me.paxton.yanamix.domain.id.PersonRef,
+        ): DatasourceResult<me.paxton.yanamix.domain.media.PersonDetail> = unsupported()
+        override suspend fun setFavorite(session: DatasourceAuthSession, ref: MediaRef, favorite: Boolean): DatasourceResult<Unit> =
+            unsupported()
         override suspend fun playback(
             session: DatasourceAuthSession,
             request: DatasourcePlaybackRequest,

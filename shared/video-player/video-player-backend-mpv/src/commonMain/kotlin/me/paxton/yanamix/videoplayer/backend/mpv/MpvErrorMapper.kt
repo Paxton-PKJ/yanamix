@@ -23,6 +23,7 @@ internal class MpvErrorMapper {
         MpvEngineOperation.SelectVideoTrack,
         MpvEngineOperation.SelectSource,
         MpvEngineOperation.SetPlaybackSpeed,
+        MpvEngineOperation.ToggleStatsOverlay,
         -> PlayerError.PlaybackFailed(
             message = failure.message,
             cause = failure.cause,

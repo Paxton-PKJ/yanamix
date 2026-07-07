@@ -11,6 +11,8 @@ import me.paxton.yanamix.domain.id.MediaId
 import me.paxton.yanamix.domain.id.MediaRef
 import me.paxton.yanamix.domain.id.ServerId
 import me.paxton.yanamix.domain.media.ExternalIdSource
+import me.paxton.yanamix.domain.media.Genre
+import me.paxton.yanamix.domain.media.GenreQuery
 import me.paxton.yanamix.domain.media.LibraryQuery
 import me.paxton.yanamix.domain.media.LibrarySummary
 import me.paxton.yanamix.domain.media.MediaDetail
@@ -35,12 +37,14 @@ class DatasourceContractTest {
         )
 
         val browse = runSuspend { datasource.browse(session, MediaQuery(serverId = serverId)) }
+        val watchHistory = runSuspend { datasource.watchHistory(session, MediaQuery(serverId = serverId)) }
         val detail = runSuspend { datasource.details(session, ref) }
         val search = runSuspend {
             datasource.search(session, SearchQuery(serverId = serverId, keyword = "movie"))
         }
 
         assertIs<DatasourceResult.Success<PagedResult<MediaItem>>>(browse)
+        assertIs<DatasourceResult.Success<PagedResult<MediaItem>>>(watchHistory)
         assertIs<DatasourceResult.Success<MediaDetail>>(detail)
         assertIs<DatasourceResult.Success<PagedResult<MediaItem>>>(search)
         assertEquals("Fake Movie", detail.value.title)
@@ -157,8 +161,17 @@ class DatasourceContractTest {
         override suspend fun latest(session: DatasourceAuthSession, query: MediaQuery): DatasourceResult<PagedResult<MediaItem>> =
             browse(session, query)
 
+        override suspend fun watchHistory(
+            session: DatasourceAuthSession,
+            query: MediaQuery,
+        ): DatasourceResult<PagedResult<MediaItem>> =
+            DatasourceResult.Success(PagedResult(listOf(fakeItem(query.serverId))))
+
         override suspend fun browse(session: DatasourceAuthSession, query: MediaQuery): DatasourceResult<PagedResult<MediaItem>> =
             DatasourceResult.Success(PagedResult(listOf(fakeItem(query.serverId))))
+
+        override suspend fun genres(session: DatasourceAuthSession, query: GenreQuery): DatasourceResult<List<Genre>> =
+            DatasourceResult.Success(emptyList())
 
         override suspend fun search(session: DatasourceAuthSession, query: SearchQuery): DatasourceResult<PagedResult<MediaItem>> =
             DatasourceResult.Success(PagedResult(listOf(fakeItem(query.serverId))))
@@ -173,6 +186,12 @@ class DatasourceContractTest {
                     externalIds = mapOf(ExternalIdSource.TMDB to "12345"),
                 ),
             )
+
+        override suspend fun personDetails(
+            session: DatasourceAuthSession,
+            ref: me.paxton.yanamix.domain.id.PersonRef,
+        ): DatasourceResult<me.paxton.yanamix.domain.media.PersonDetail> =
+            DatasourceResult.Success(me.paxton.yanamix.domain.media.PersonDetail(ref = ref, name = ref.name))
 
         val playbackRequests = mutableListOf<DatasourcePlaybackRequest>()
 
@@ -200,6 +219,12 @@ class DatasourceContractTest {
         }
 
         override fun playbackReporter(session: DatasourceAuthSession): DatasourcePlaybackReporter? = null
+
+        override suspend fun setFavorite(
+            session: DatasourceAuthSession,
+            ref: MediaRef,
+            favorite: Boolean,
+        ): DatasourceResult<Unit> = DatasourceResult.Success(Unit)
 
         private fun fakeItem(serverId: ServerId): MediaItem = MediaItem(
             ref = MediaRef(serverId = serverId, mediaId = MediaId("media-1")),

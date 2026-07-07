@@ -6,7 +6,10 @@ import kotlin.test.assertIs
 import kotlin.test.assertTrue
 import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.flow.filterIsInstance
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.take
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.test.runTest
@@ -26,6 +29,7 @@ import me.paxton.yanamix.videoplayer.api.PlayerTracks
 import me.paxton.yanamix.videoplayer.api.PlayerVideoTrack
 import me.paxton.yanamix.videoplayer.api.PlaybackSpeed
 import me.paxton.yanamix.videoplayer.api.SelectedTrackState
+import me.paxton.yanamix.videoplayer.api.TrackChangeOrigin
 
 class MpvMediaLoadingAndControlTest {
     @Test
@@ -97,7 +101,7 @@ class MpvMediaLoadingAndControlTest {
         assertEquals(
             listOf(
                 MpvSubtitleSelection(
-                    trackId = "s-ext-forced",
+                    trackId = null,
                     externalSubtitle = MpvExternalSubtitle(
                         trackId = "s-ext-forced",
                         url = "https://media.example.invalid/subtitles/forced.srt",
@@ -122,30 +126,37 @@ class MpvMediaLoadingAndControlTest {
     }
 
     @Test
-    fun loadNormalizesEmbyNumericStreamIndexesToMpvSelectableTrackIds() = runTest {
+    fun loadKeepsDatasourceTrackIdsAndDerivesMpvOrdinalMapsForNumericStreamIndexes() = runTest {
         val engine = RecordingPlaybackEngine()
         val player = mpvPlayer(engine)
 
         assertIs<PlayerResult.Success<Unit>>(player.load(fakeNumericStreamIndexMedia()))
         val request = engine.loadRequests.single()
 
-        assertEquals(listOf("1"), request.tracks.video.map { it.id })
-        assertEquals(listOf("2", "1"), request.tracks.audio.map { it.id })
-        assertEquals(listOf("2", "1", "external:7"), request.tracks.subtitles.map { it.id })
-        assertEquals("external:7", request.externalSubtitles.single().trackId)
-        assertEquals("2", request.selectedTracks.audioTrackId)
-        assertEquals("1", request.selectedTracks.subtitleTrackId)
+        // Tracks and selection keep their datasource (Emby stream index) ids; ordinal translation is a
+        // separate per-type map applied only when the engine sets aid/vid/sid.
+        assertEquals(listOf("0"), request.tracks.video.map { it.id })
+        assertEquals(listOf("3", "1"), request.tracks.audio.map { it.id })
+        assertEquals(listOf("6", "4", "7"), request.tracks.subtitles.map { it.id })
+        assertEquals("7", request.externalSubtitles.single().trackId)
+        assertEquals("3", request.selectedTracks.audioTrackId)
+        assertEquals("4", request.selectedTracks.subtitleTrackId)
+        // datasource id -> mpv 1-based ordinal, sorted by numeric stream index.
+        assertEquals(mapOf("3" to "2", "1" to "1"), request.audioDatasourceToMpvId)
+        assertEquals(mapOf("6" to "2", "4" to "1"), request.subtitleDatasourceToMpvId)
 
-        assertIs<PlayerResult.Success<Unit>>(player.selectSubtitleTrack("2"))
-        assertIs<PlayerResult.Success<Unit>>(player.selectSubtitleTrack("external:7"))
+        // The player accepts datasource ids; the engine receives the translated mpv ordinal (embedded)
+        // or the external datasource id unchanged (sub-add path).
+        assertIs<PlayerResult.Success<Unit>>(player.selectSubtitleTrack("6"))
+        assertIs<PlayerResult.Success<Unit>>(player.selectSubtitleTrack("7"))
 
         assertEquals(
             listOf(
                 MpvSubtitleSelection(trackId = "2", externalSubtitle = null),
                 MpvSubtitleSelection(
-                    trackId = "external:7",
+                    trackId = null,
                     externalSubtitle = MpvExternalSubtitle(
-                        trackId = "external:7",
+                        trackId = "7",
                         url = "https://media.example.invalid/subtitles/external.srt",
                         language = "eng",
                         displayName = "External English",
@@ -243,6 +254,44 @@ class MpvMediaLoadingAndControlTest {
     }
 
     @Test
+    fun toggleStatsOverlaySendsMpvScriptBindingAfterMediaIsLoaded() = runTest {
+        val engine = RecordingPlaybackEngine()
+        val player = mpvPlayer(engine)
+
+        assertIs<PlayerResult.Success<Unit>>(player.load(fakeMedia()))
+        val result = player.toggleStatsOverlay()
+
+        assertIs<PlayerResult.Success<Unit>>(result)
+        assertEquals(1, engine.statsToggleCount)
+    }
+
+    @Test
+    fun toggleStatsOverlayBeforeLoadFailsWithoutCallingEngine() = runTest {
+        val engine = RecordingPlaybackEngine()
+        val player = mpvPlayer(engine)
+
+        val result = player.toggleStatsOverlay()
+
+        assertIs<PlayerError.InvalidState>(assertIs<PlayerResult.Failure>(result).error)
+        assertEquals(0, engine.statsToggleCount)
+    }
+
+    @Test
+    fun toggleStatsOverlayUnsupportedReturnsUnsupportedOperationBeforeCallingEngine() = runTest {
+        val engine = RecordingPlaybackEngine()
+        val player = MpvMediaPlayer(
+            engine = engine,
+            capabilities = PlayerCapabilities(supportsStatsOverlay = false),
+        )
+
+        assertIs<PlayerResult.Success<Unit>>(player.load(fakeMedia()))
+        val result = player.toggleStatsOverlay()
+
+        assertIs<PlayerError.UnsupportedOperation>(assertIs<PlayerResult.Failure>(result).error)
+        assertEquals(0, engine.statsToggleCount)
+    }
+
+    @Test
     fun loadWithoutSourcesFailsAsMediaLoadFailedBeforeEngineLoad() = runTest {
         val engine = RecordingPlaybackEngine()
         val player = mpvPlayer(engine)
@@ -305,6 +354,68 @@ class MpvMediaLoadingAndControlTest {
         assertEquals("s1", mapped.selected.subtitleTrackId)
     }
 
+    @Test
+    fun trackSelectionEventsCarryUserOriginAndDatasourceIds() = runTest {
+        val engine = RecordingPlaybackEngine()
+        val player = mpvPlayer(engine)
+
+        assertIs<PlayerResult.Success<Unit>>(player.load(fakeNumericStreamIndexMedia()))
+        // The UI selects by datasource id "3"; the engine receives the derived mpv ordinal "2".
+        assertIs<PlayerResult.Success<Unit>>(player.selectAudioTrack("3"))
+        assertEquals(listOf(MpvTrackSelection("2")), engine.audioSelections)
+
+        // load() emits System TracksChanged; selectAudioTrack emits the User one after it. Filter to
+        // TracksChanged so intervening StateChanged/SourceChanged events don't shift the indices.
+        val trackEvents = player.events.filterIsInstance<PlayerEvent.TracksChanged>().take(2).toList()
+        // Initial load event = System origin, selection carries the datasource id "3".
+        assertEquals(TrackChangeOrigin.System, trackEvents[0].origin)
+        assertEquals("3", trackEvents[0].selected.audioTrackId)
+        // User selection event = User origin, selection still the datasource id "3".
+        assertEquals(TrackChangeOrigin.User, trackEvents[1].origin)
+        assertEquals("3", trackEvents[1].selected.audioTrackId)
+    }
+
+    @Test
+    fun engineSourcedTrackEventKeepsDatasourceSelectionUnchanged() = runTest {
+        val upstream = MutableSharedFlow<MpvEngineEvent>(replay = 1)
+        val player = MpvMediaPlayer(
+            engine = ReplayEventEngine(upstream),
+            capabilities = mpvPlayerCapabilities(windowsMpvRuntimeProfile()),
+        )
+        assertIs<PlayerResult.Success<Unit>>(player.load(fakeNumericStreamIndexMedia()))
+
+        // The engine builds Tracks events from the load request, so the selection is already a
+        // datasource id; the adapter forwards it verbatim as a System-origin TracksChanged.
+        upstream.emit(
+            MpvEngineEvent.Tracks(
+                tracks = PlayerTracks(),
+                selected = SelectedTrackState(audioTrackId = "3", sourceId = "direct"),
+            ),
+        )
+        val engineTrackEvent = player.events
+            .filterIsInstance<PlayerEvent.TracksChanged>()
+            .first { it.origin == TrackChangeOrigin.System && it.selected.audioTrackId == "3" }
+
+        assertEquals("3", engineTrackEvent.selected.audioTrackId)
+    }
+
+    @Test
+    fun loadEventTracksAndSelectionShareDatasourceIdSpaceSoOverlayHighlightMatches() = runTest {
+        val engine = RecordingPlaybackEngine()
+        val player = mpvPlayer(engine)
+
+        assertIs<PlayerResult.Success<Unit>>(player.load(fakeNumericStreamIndexMedia()))
+
+        val tracksChanged = player.events.filterIsInstance<PlayerEvent.TracksChanged>().first()
+        // The overlay highlights a track when `selected.<type>TrackId == track.id`. That only holds if
+        // both sides are the same id space. Selected audio "3" and subtitle "4" must each be present in
+        // the emitted track list by the same id (the bug was tracks=ordinal, selected=datasource).
+        assertEquals("3", tracksChanged.selected.audioTrackId)
+        assertEquals("4", tracksChanged.selected.subtitleTrackId)
+        assertTrue(tracksChanged.tracks.audio.any { it.id == tracksChanged.selected.audioTrackId })
+        assertTrue(tracksChanged.tracks.subtitles.any { it.id == tracksChanged.selected.subtitleTrackId })
+    }
+
     private fun mpvPlayer(engine: RecordingPlaybackEngine): MpvMediaPlayer = MpvMediaPlayer(
         engine = engine,
         capabilities = mpvPlayerCapabilities(windowsMpvRuntimeProfile()),
@@ -319,6 +430,8 @@ class MpvMediaLoadingAndControlTest {
         val videoSelections = mutableListOf<MpvTrackSelection>()
         val sourceSelections = mutableListOf<MpvSourceSelection>()
         val playbackSpeeds = mutableListOf<PlaybackSpeed>()
+        var statsToggleCount = 0
+            private set
 
         override suspend fun initialize(): MpvEngineResult<Unit> = success()
 
@@ -361,6 +474,11 @@ class MpvMediaLoadingAndControlTest {
             return success()
         }
 
+        override suspend fun toggleStatsOverlay(): MpvEngineResult<Unit> {
+            statsToggleCount += 1
+            return success()
+        }
+
         override suspend fun bindSurface(request: PlayerSurfaceRequest): MpvEngineResult<PlayerSurfaceHandle> =
             MpvEngineResult.Success(PlayerSurfaceHandle("playback-test-surface"))
 
@@ -368,6 +486,29 @@ class MpvMediaLoadingAndControlTest {
         override suspend fun release(): MpvEngineResult<Unit> = success()
 
         private fun success(): MpvEngineResult.Success<Unit> = MpvEngineResult.Success(Unit)
+    }
+
+    // Engine whose events flow forwards an injected upstream, so engine-sourced MpvEngineEvent.Tracks
+    // exercise the reverse-mapping path in MpvEventAdapter.
+    private class ReplayEventEngine(
+        override val events: Flow<MpvEngineEvent>,
+    ) : MpvEngine {
+        override suspend fun initialize(): MpvEngineResult<Unit> = MpvEngineResult.Success(Unit)
+        override suspend fun load(request: MpvLoadRequest): MpvEngineResult<Unit> = MpvEngineResult.Success(Unit)
+        override suspend fun play(): MpvEngineResult<Unit> = MpvEngineResult.Success(Unit)
+        override suspend fun pause(): MpvEngineResult<Unit> = MpvEngineResult.Success(Unit)
+        override suspend fun stop(): MpvEngineResult<Unit> = MpvEngineResult.Success(Unit)
+        override suspend fun seek(request: MpvSeekRequest): MpvEngineResult<Unit> = MpvEngineResult.Success(Unit)
+        override suspend fun selectAudioTrack(selection: MpvTrackSelection): MpvEngineResult<Unit> = MpvEngineResult.Success(Unit)
+        override suspend fun selectSubtitleTrack(selection: MpvSubtitleSelection): MpvEngineResult<Unit> = MpvEngineResult.Success(Unit)
+        override suspend fun selectVideoTrack(selection: MpvTrackSelection): MpvEngineResult<Unit> = MpvEngineResult.Success(Unit)
+        override suspend fun selectSource(selection: MpvSourceSelection): MpvEngineResult<Unit> = MpvEngineResult.Success(Unit)
+        override suspend fun setPlaybackSpeed(speed: PlaybackSpeed): MpvEngineResult<Unit> = MpvEngineResult.Success(Unit)
+        override suspend fun toggleStatsOverlay(): MpvEngineResult<Unit> = MpvEngineResult.Success(Unit)
+        override suspend fun bindSurface(request: PlayerSurfaceRequest): MpvEngineResult<PlayerSurfaceHandle> =
+            MpvEngineResult.Success(PlayerSurfaceHandle("replay-surface"))
+        override suspend fun unbindSurface(handle: PlayerSurfaceHandle): MpvEngineResult<Unit> = MpvEngineResult.Success(Unit)
+        override suspend fun release(): MpvEngineResult<Unit> = MpvEngineResult.Success(Unit)
     }
 
     private companion object {

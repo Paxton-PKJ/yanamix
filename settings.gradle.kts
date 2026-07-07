@@ -48,6 +48,11 @@ include(
     ":shared:playback:playback-resolver",
     ":shared:playback:playback-session",
     ":shared:playback:playback-testing",
+    ":shared:danmaku:danmaku-api",
+    ":shared:danmaku:danmaku-ui",
+    ":shared:danmaku:danmaku-source-dandanplay",
+    ":shared:danmaku:danmaku-source-dandanplay-compatible",
+    ":shared:danmaku:danmaku-testing",
     ":shared:video-player:video-player-api",
     ":shared:video-player:video-player-backend-fake",
     ":shared:video-player:video-player-backend-mpv",
@@ -59,12 +64,18 @@ include(
 
     ":shared:feature:server-management",
     ":shared:feature:library",
+    ":shared:feature:library-browser",
     ":shared:feature:search",
+    ":shared:feature:favorites",
     ":shared:feature:details",
+    ":shared:feature:person-details",
     ":shared:feature:player",
+    ":shared:feature:icon-management",
     ":shared:feature:settings",
     ":shared:feature:diagnostics",
 
     ":datasource:datasource-api",
     ":datasource:emby",
+
+    ":experiments:transparent-overlay-probe",
 )

@@ -1,11 +1,20 @@
 package me.paxton.yanamix.ui.foundation.theme
 
-import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
+import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.graphics.Color
 
-private val DarkColorScheme = darkColorScheme(
+// 焦点/悬停高亮容器色：当前映射到 surfaceVariant（灰色调），比卡片 surface 背景稍亮。
+// 后续若新增专用主题 token，只需改这一个 getter，所有 YanamixHighlightableCard 高亮底板全局跟随。
+val ColorScheme.focusHighlight: Color
+    get() = surfaceVariant
+
+// v1.1: DarkColorScheme / LightColorScheme 作为基础方案，供 resolveColorScheme 消费。
+// 场景覆盖（播放页强制深色、详情页/媒体库动态主题）与全局主题都由 resolveColorScheme 派生。
+val DarkColorScheme: ColorScheme = darkColorScheme(
     primary = ColorPrimary,
     onPrimary = ColorOnPrimary,
     primaryContainer = ColorPrimaryContainer,
@@ -32,13 +41,50 @@ private val DarkColorScheme = darkColorScheme(
     outlineVariant = ColorOutlineVariant,
 )
 
+val LightColorScheme: ColorScheme = lightColorScheme(
+    primary = ColorPrimaryLight,
+    onPrimary = ColorOnPrimaryLight,
+    primaryContainer = ColorPrimaryContainerLight,
+    onPrimaryContainer = ColorOnPrimaryContainerLight,
+    secondary = ColorSecondaryLight,
+    onSecondary = ColorOnSecondaryLight,
+    secondaryContainer = ColorSecondaryContainerLight,
+    onSecondaryContainer = ColorOnSecondaryContainerLight,
+    tertiary = ColorTertiaryLight,
+    onTertiary = ColorOnTertiaryLight,
+    tertiaryContainer = ColorTertiaryContainerLight,
+    onTertiaryContainer = ColorOnTertiaryContainerLight,
+    surface = ColorSurfaceLight,
+    surfaceVariant = ColorSurfaceVariantLight,
+    onSurface = ColorOnSurfaceLight,
+    onSurfaceVariant = ColorOnSurfaceVariantLight,
+    background = ColorBackgroundLight,
+    onBackground = ColorOnBackgroundLight,
+    error = ColorErrorLight,
+    onError = ColorOnErrorLight,
+    errorContainer = ColorErrorContainerLight,
+    onErrorContainer = ColorOnErrorContainerLight,
+    outline = ColorOutlineLight,
+    outlineVariant = ColorOutlineVariantLight,
+)
+
+/**
+ * Compose 主题薄壳。v1.1 起签名从零参数变为接收一个已解析好的 [ColorScheme]。
+ * 场景覆盖（播放页强制深色、详情页封面取色、媒体库推荐图取色）通过在子树再包一层
+ * [YanamixTheme] 传不同 [colorScheme] 实现，退出子树自然恢复外层主题。
+ *
+ * 所有主题解析（Light/Dark 选择、种子色 tonal 映射、AMOLED 派生）由调用方经
+ * [resolveColorScheme] 纯函数完成后传入。见 ADR-0031 v1.1 §2.3。
+ */
 @Composable
 fun YanamixTheme(
+    colorScheme: ColorScheme = DarkColorScheme,
     content: @Composable () -> Unit,
 ) {
     MaterialTheme(
-        colorScheme = DarkColorScheme,
+        colorScheme = colorScheme,
         typography = YanamixTypography,
+        shapes = YanamixShapes,
         content = content,
     )
 }

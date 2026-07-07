@@ -1,39 +1,67 @@
 package me.paxton.yanamix.data.fake
 
 import kotlin.time.Duration.Companion.minutes
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.merge
 import me.paxton.yanamix.domain.error.DomainError
 import me.paxton.yanamix.domain.error.DomainResult
+import me.paxton.yanamix.domain.icon.IconPack
+import me.paxton.yanamix.domain.icon.IconPackDeletePreview
+import me.paxton.yanamix.domain.icon.IconPackIcon
+import me.paxton.yanamix.domain.icon.IconPackId
+import me.paxton.yanamix.domain.icon.ServerCustomIcon
 import me.paxton.yanamix.domain.id.LibraryId
 import me.paxton.yanamix.domain.id.MediaId
 import me.paxton.yanamix.domain.id.MediaRef
+import me.paxton.yanamix.domain.id.PersonId
+import me.paxton.yanamix.domain.id.PersonRef
 import me.paxton.yanamix.domain.id.PlaybackSessionId
 import me.paxton.yanamix.domain.id.ServerId
 import me.paxton.yanamix.domain.id.UserId
 import me.paxton.yanamix.domain.media.EpisodeSummary
 import me.paxton.yanamix.domain.media.ExternalIdSource
+import me.paxton.yanamix.domain.media.Genre
+import me.paxton.yanamix.domain.media.GenreId
+import me.paxton.yanamix.domain.media.GenreQuery
 import me.paxton.yanamix.domain.media.LibraryQuery
 import me.paxton.yanamix.domain.media.LibrarySummary
+import me.paxton.yanamix.domain.media.MediaCredit
 import me.paxton.yanamix.domain.media.MediaDetail
 import me.paxton.yanamix.domain.media.MediaImage
 import me.paxton.yanamix.domain.media.MediaImageKind
 import me.paxton.yanamix.domain.media.MediaItem
 import me.paxton.yanamix.domain.media.MediaQuery
 import me.paxton.yanamix.domain.media.MediaType
+import me.paxton.yanamix.domain.media.PersonDetail
+import me.paxton.yanamix.domain.media.PersonSearchItem
 import me.paxton.yanamix.domain.media.SearchQuery
+import me.paxton.yanamix.domain.media.SearchFilterOptions
+import me.paxton.yanamix.domain.media.SearchFilterOptionsQuery
+import me.paxton.yanamix.domain.media.SearchResult
+import me.paxton.yanamix.domain.media.SearchSuggestionQuery
 import me.paxton.yanamix.domain.media.SeasonSummary
 import me.paxton.yanamix.domain.playback.PlaybackHistory
 import me.paxton.yanamix.domain.playback.PlaybackPosition
+import me.paxton.yanamix.domain.playback.UserTrackSelection
 import me.paxton.yanamix.domain.playback.WatchStatus
 import me.paxton.yanamix.domain.playback.WatchedState
+import me.paxton.yanamix.domain.repository.LibraryCategoryPreferenceRepository
 import me.paxton.yanamix.domain.repository.MediaRepository
 import me.paxton.yanamix.domain.repository.PlaybackHistoryRepository
 import me.paxton.yanamix.domain.repository.ServerLoginRequest
 import me.paxton.yanamix.domain.repository.ServerRepository
+import me.paxton.yanamix.domain.repository.TrackSelectionRepository
 import me.paxton.yanamix.domain.server.AuthSessionRef
 import me.paxton.yanamix.domain.server.AuthenticatedUser
+import me.paxton.yanamix.domain.server.ServerConnectionLine
 import me.paxton.yanamix.domain.server.ServerProfile
 import me.paxton.yanamix.domain.server.ServerType
 import me.paxton.yanamix.domain.server.UserProfile
+import me.paxton.yanamix.domain.settings.LibraryCategoryPreference
 
 // -- seed data ----------------------------------------------------------------
 
@@ -50,6 +78,12 @@ private val mShawshank = MediaId("m-shawshank")
 private val mBreakingBad = MediaId("m-breaking-bad")
 private val mSpiritedAway = MediaId("m-spirited-away")
 private val mAttackOnTitan = MediaId("m-aot")
+private val fMoviesDirectors = MediaId("f-movies-directors")
+private val fSeriesCrime = MediaId("f-series-crime")
+
+private val gSciFi = GenreId("g-sci-fi")
+private val gDrama = GenreId("g-drama")
+private val gAnime = GenreId("g-anime")
 
 private val sBrBaS1 = MediaId("s-brb-s1")
 private val sBrBaS2 = MediaId("s-brb-s2")
@@ -57,9 +91,15 @@ private val sAotS1 = MediaId("s-aot-s1")
 private val epBrBaS1E1 = MediaId("ep-brb-s1e1")
 private val epBrBaS1E2 = MediaId("ep-brb-s1e2")
 private val epBrBaS2E1 = MediaId("ep-brb-s2e1")
+private val epAotS1E1 = MediaId("ep-aot-s1e1")
 
 private val posterUrl = "https://fake-cdn.yanamix.test/poster.jpg"
 private val backdropUrl = "https://fake-cdn.yanamix.test/backdrop.jpg"
+private val personPhotoUrl = "https://fake-cdn.yanamix.test/person.jpg"
+
+private val personCranston = PersonId("p-cranston")
+private val personGilligan = PersonId("p-gilligan")
+private val personMiyazaki = PersonId("p-miyazaki")
 
 fun fakeServers(): List<ServerProfile> = listOf(
     ServerProfile(serverS1, "我家 NAS", "https://nas.local:8096", ServerType.Emby),
@@ -83,7 +123,35 @@ fun fakeMediaItems(serverId: ServerId, libraryId: LibraryId?): List<MediaItem> =
             (libraryId == null || item.libraryId == libraryId)
     }
 
+fun fakeGenres(serverId: ServerId, libraryId: LibraryId): List<Genre> = when (libraryId) {
+    libMoviesS1 -> listOf(
+        Genre(gSciFi, serverId, libraryId, "科幻", poster()),
+        Genre(gDrama, serverId, libraryId, "剧情", poster()),
+    )
+    libSeriesS1 -> listOf(
+        Genre(gDrama, serverId, libraryId, "剧情", poster()),
+    )
+    libAnimS2 -> listOf(
+        Genre(gAnime, serverId, libraryId, "动画", poster()),
+    )
+    else -> emptyList()
+}
+
 fun fakeMediaDetail(ref: MediaRef): MediaDetail? = allFakeDetails()[ref]
+
+fun fakePersonDetail(ref: PersonRef): PersonDetail? {
+    // 仅当 serverId 与 personId 命中种子数据时返回；name 不参与匹配（与真实链路一致，仅作接口参数）。
+    val seed = fakePersonSeeds[ref.personId] ?: return null
+    return PersonDetail(
+        ref = ref,
+        name = seed.name,
+        overview = seed.overview,
+        images = listOf(MediaImage(personPhotoUrl, MediaImageKind.Primary)),
+        externalIds = seed.externalIds,
+        movies = allFakeItems().filter { it.ref.serverId == ref.serverId && it.type == MediaType.Movie },
+        series = allFakeItems().filter { it.ref.serverId == ref.serverId && it.type == MediaType.Series },
+    )
+}
 
 fun fakeSearchItems(serverId: ServerId, keyword: String): List<MediaItem> =
     allFakeItems().filter { item ->
@@ -91,17 +159,140 @@ fun fakeSearchItems(serverId: ServerId, keyword: String): List<MediaItem> =
             item.title.contains(keyword, ignoreCase = true)
     }
 
+fun fakeSearchPeople(serverId: ServerId, keyword: String): List<PersonSearchItem> =
+    fakePersonSeeds.mapNotNull { (personId, seed) ->
+        if (!seed.name.contains(keyword, ignoreCase = true)) return@mapNotNull null
+        PersonSearchItem(
+            ref = PersonRef(serverId, personId, seed.name),
+            name = seed.name,
+            overview = seed.overview,
+            images = listOf(MediaImage(personPhotoUrl, MediaImageKind.Primary)),
+        )
+    }
+
+fun fakeSearchSuggestions(serverId: ServerId): List<String> =
+    (
+        allFakeItems()
+            .filter { it.ref.serverId == serverId }
+            .map { it.title } +
+            fakePersonSeeds.values.map { it.name }
+        ).distinct()
+
+fun fakeWatchHistoryItems(serverId: ServerId): List<MediaItem> = when (serverId) {
+    serverS1 -> listOf(
+        MediaItem(
+            ref = MediaRef(serverS1, epBrBaS1E1),
+            title = "试播集",
+            type = MediaType.Episode,
+            libraryId = libSeriesS1,
+            runtime = 58.minutes,
+            images = poster(),
+            watchedState = WatchedState(
+                serverId = serverS1,
+                userId = userU1,
+                mediaId = epBrBaS1E1,
+                status = WatchStatus.InProgress,
+                position = PlaybackPosition(18.minutes, 58.minutes),
+            ),
+            seriesTitle = "绝命毒师",
+            seriesRef = MediaRef(serverS1, mBreakingBad),
+            seasonNumber = 1,
+            episodeNumber = 1,
+        ),
+        MediaItem(
+            ref = MediaRef(serverS1, mInception),
+            title = "盗梦空间",
+            type = MediaType.Movie,
+            libraryId = libMoviesS1,
+            runtime = 148.minutes,
+            productionYear = 2010,
+            images = poster(),
+            watchedState = WatchedState(
+                serverId = serverS1,
+                userId = userU1,
+                mediaId = mInception,
+                status = WatchStatus.InProgress,
+                position = PlaybackPosition(62.minutes, 148.minutes),
+            ),
+        ),
+    )
+    serverS2 -> listOf(
+        MediaItem(
+            ref = MediaRef(serverS2, epAotS1E1),
+            title = "致二千年后的你",
+            type = MediaType.Episode,
+            libraryId = libAnimS2,
+            runtime = 24.minutes,
+            images = poster(),
+            watchedState = WatchedState(
+                serverId = serverS2,
+                userId = userU1,
+                mediaId = epAotS1E1,
+                status = WatchStatus.InProgress,
+                position = PlaybackPosition(8.minutes, 24.minutes),
+            ),
+            seriesTitle = "进击的巨人",
+            seriesRef = MediaRef(serverS2, mAttackOnTitan),
+            seasonNumber = 1,
+            episodeNumber = 1,
+        ),
+    )
+    else -> emptyList()
+}
+
+private class FakePersonSeed(
+    val name: String,
+    val overview: String?,
+    val externalIds: Map<ExternalIdSource, String>,
+)
+
+private val fakePersonSeeds: Map<PersonId, FakePersonSeed> = mapOf(
+    personCranston to FakePersonSeed(
+        name = "Bryan Cranston",
+        overview = "美国男演员、导演、编剧，因在《绝命毒师》中饰演沃尔特·怀特而广为人知。",
+        externalIds = mapOf(ExternalIdSource.TMDB to "17419", ExternalIdSource.IMDB to "nm0186505"),
+    ),
+    personGilligan to FakePersonSeed(
+        name = "Vince Gilligan",
+        overview = "美国编剧、制片人、导演，《绝命毒师》主创。",
+        externalIds = mapOf(ExternalIdSource.TMDB to "66633"),
+    ),
+    personMiyazaki to FakePersonSeed(
+        name = "Hayao Miyazaki",
+        overview = null,
+        externalIds = emptyMap(),
+    ),
+)
+
 private fun poster() = listOf(
     MediaImage(posterUrl, MediaImageKind.Primary),
     MediaImage(backdropUrl, MediaImageKind.Backdrop),
 )
 
+private fun fakeCredits(serverId: ServerId): List<MediaCredit> = listOf(
+    MediaCredit(
+        name = "Bryan Cranston",
+        role = "Walter White",
+        category = "Actor",
+        personRef = PersonRef(serverId, personCranston, "Bryan Cranston"),
+    ),
+    MediaCredit(
+        name = "Vince Gilligan",
+        category = "Director",
+        personRef = PersonRef(serverId, personGilligan, "Vince Gilligan"),
+    ),
+    // 无 personRef 的演职人员：详情页只展示、不可跳转。
+    MediaCredit(name = "Hayao Miyazaki", category = "Writer"),
+)
+
 private fun allFakeItems(): List<MediaItem> = listOf(
-    MediaItem(MediaRef(serverS1, mInception), "盗梦空间", MediaType.Movie, libMoviesS1, "一部关于梦境的科幻电影", 148.minutes, 2010, poster()),
-    MediaItem(MediaRef(serverS1, mShawshank), "肖申克的救赎", MediaType.Movie, libMoviesS1, "希望是美好的", 142.minutes, 1994, poster()),
-    MediaItem(MediaRef(serverS1, mBreakingBad), "绝命毒师", MediaType.Series, libSeriesS1, "一名化学教师的转变", null, 2008, poster()),
-    MediaItem(MediaRef(serverS2, mSpiritedAway), "千与千寻", MediaType.Movie, libAnimS2, "宫崎骏经典动画", 125.minutes, 2001, poster()),
-    MediaItem(MediaRef(serverS2, mAttackOnTitan), "进击的巨人", MediaType.Series, libAnimS2, "人类与巨人的战争", null, 2013, poster()),
+    MediaItem(MediaRef(serverS1, mInception), "盗梦空间", MediaType.Movie, libMoviesS1, "一部关于梦境的科幻电影", 148.minutes, 2010, poster(), contentRating = "PG-13", tags = listOf("科幻", "梦境")),
+    MediaItem(MediaRef(serverS1, mShawshank), "肖申克的救赎", MediaType.Movie, libMoviesS1, "希望是美好的", 142.minutes, 1994, poster(), contentRating = "R", tags = listOf("剧情")),
+    MediaItem(MediaRef(serverS1, fMoviesDirectors), "导演收藏", MediaType.Folder, libMoviesS1, "电影库直接子文件夹", null, null, poster()),
+    MediaItem(MediaRef(serverS1, mBreakingBad), "绝命毒师", MediaType.Series, libSeriesS1, "一名化学教师的转变", null, 2008, poster(), contentRating = "TV-MA", tags = listOf("犯罪", "剧情"), episodeCount = 62, productionEndYear = 2013),
+    MediaItem(MediaRef(serverS1, fSeriesCrime), "犯罪剧", MediaType.Folder, libSeriesS1, "电视剧库直接子文件夹", null, null, poster()),
+    MediaItem(MediaRef(serverS2, mSpiritedAway), "千与千寻", MediaType.Movie, libAnimS2, "宫崎骏经典动画", 125.minutes, 2001, poster(), contentRating = "PG", tags = listOf("动画")),
+    MediaItem(MediaRef(serverS2, mAttackOnTitan), "进击的巨人", MediaType.Series, libAnimS2, "人类与巨人的战争", null, 2013, poster(), contentRating = "TV-MA", tags = listOf("动画", "动作"), episodeCount = 94, productionEndYear = 2023),
 )
 
 private fun allFakeDetails(): Map<MediaRef, MediaDetail> = mapOf(
@@ -115,6 +306,7 @@ private fun allFakeDetails(): Map<MediaRef, MediaDetail> = mapOf(
         productionYear = 2010,
         externalIds = mapOf(ExternalIdSource.TMDB to "27205", ExternalIdSource.IMDB to "tt1375666"),
         images = poster(),
+        credits = fakeCredits(serverS1),
     ),
     MediaRef(serverS1, mShawshank) to MediaDetail(
         ref = MediaRef(serverS1, mShawshank),
@@ -126,6 +318,7 @@ private fun allFakeDetails(): Map<MediaRef, MediaDetail> = mapOf(
         productionYear = 1994,
         externalIds = mapOf(ExternalIdSource.TMDB to "278", ExternalIdSource.IMDB to "tt0111161"),
         images = poster(),
+        credits = fakeCredits(serverS1),
     ),
     MediaRef(serverS1, mBreakingBad) to MediaDetail(
         ref = MediaRef(serverS1, mBreakingBad),
@@ -136,6 +329,7 @@ private fun allFakeDetails(): Map<MediaRef, MediaDetail> = mapOf(
         productionYear = 2008,
         externalIds = mapOf(ExternalIdSource.TMDB to "1396", ExternalIdSource.IMDB to "tt0903747"),
         images = poster(),
+        credits = fakeCredits(serverS1),
         seasons = listOf(
             SeasonSummary(sBrBaS1, "第一季", 1, 7),
             SeasonSummary(sBrBaS2, "第二季", 2, 13),
@@ -156,6 +350,7 @@ private fun allFakeDetails(): Map<MediaRef, MediaDetail> = mapOf(
         productionYear = 2001,
         externalIds = mapOf(ExternalIdSource.TMDB to "129", ExternalIdSource.IMDB to "tt0245429"),
         images = poster(),
+        credits = fakeCredits(serverS2),
     ),
     MediaRef(serverS2, mAttackOnTitan) to MediaDetail(
         ref = MediaRef(serverS2, mAttackOnTitan),
@@ -166,6 +361,7 @@ private fun allFakeDetails(): Map<MediaRef, MediaDetail> = mapOf(
         productionYear = 2013,
         externalIds = mapOf(ExternalIdSource.TMDB to "1429"),
         images = poster(),
+        credits = fakeCredits(serverS2),
         seasons = listOf(SeasonSummary(sAotS1, "第一季", 1, 25)),
         episodes = emptyList(),
     ),
@@ -179,9 +375,11 @@ class FakeServerRepository(
     var scenario: FakeDataScenario = FakeDataScenario.Normal,
 ) : ServerRepository {
     private var activeServerId: ServerId? = null
+    private val customIcons = mutableMapOf<ServerId, ServerCustomIcon>()
+    private val serverOrder = fakeServers().map { it.id }.toMutableList()
 
     override suspend fun servers(): DomainResult<List<ServerProfile>> = when (scenario) {
-        FakeDataScenario.Normal -> DomainResult.Success(fakeServers())
+        FakeDataScenario.Normal -> DomainResult.Success(orderedFakeServers().map { it.withCustomIcon() })
         FakeDataScenario.Empty -> DomainResult.Success(emptyList())
         FakeDataScenario.Error -> DomainResult.Failure(
             DomainError.ExternalFailure("Fake server load error")
@@ -189,7 +387,7 @@ class FakeServerRepository(
     }
 
     override suspend fun server(id: ServerId): DomainResult<ServerProfile> {
-        val found = fakeServers().find { it.id == id }
+        val found = fakeServers().find { it.id == id }?.withCustomIcon()
         return if (found != null) DomainResult.Success(found)
         else DomainResult.Failure(DomainError.NotFound("Server not found: ${id.value}"))
     }
@@ -210,7 +408,7 @@ class FakeServerRepository(
     }
 
     override suspend fun currentUser(serverId: ServerId): DomainResult<AuthenticatedUser?> {
-        val srv = fakeServers().find { it.id == serverId }
+        val srv = fakeServers().find { it.id == serverId }?.withCustomIcon()
             ?: return DomainResult.Failure(DomainError.NotFound("Server not found"))
         val user = AuthenticatedUser(
             server = srv,
@@ -225,9 +423,15 @@ class FakeServerRepository(
     override suspend fun login(request: ServerLoginRequest): DomainResult<AuthenticatedUser> {
         val server = ServerProfile(
             id = ServerId("fake-${request.serverUrl.hashCode().toUInt().toString(16)}"),
-            name = request.serverUrl,
+            name = request.serverName?.trim()?.takeIf { it.isNotBlank() } ?: request.serverUrl,
             baseUrl = request.serverUrl,
             type = ServerType.Emby,
+            alternateLines = request.alternateLines.map { line ->
+                ServerConnectionLine(
+                    name = line.name.trim(),
+                    baseUrl = line.baseUrl.trim(),
+                )
+            },
         )
         return DomainResult.Success(
             AuthenticatedUser(
@@ -239,6 +443,81 @@ class FakeServerRepository(
     }
 
     override suspend fun logout(serverId: ServerId): DomainResult<Unit> = DomainResult.Success(Unit)
+
+    override suspend fun deleteServer(serverId: ServerId): DomainResult<Unit> = DomainResult.Success(Unit)
+
+    override suspend fun reorderServers(serverIds: List<ServerId>): DomainResult<Unit> {
+        val availableIds = fakeServers().map { it.id }
+        if (serverIds.size != availableIds.size || serverIds.toSet() != availableIds.toSet()) {
+            return DomainResult.Failure(DomainError.Validation("Server order does not match saved servers."))
+        }
+        serverOrder.clear()
+        serverOrder.addAll(serverIds)
+        return DomainResult.Success(Unit)
+    }
+
+    override suspend fun updateServerCustomIcon(serverId: ServerId, icon: ServerCustomIcon?): DomainResult<Unit> {
+        if (fakeServers().none { it.id == serverId }) {
+            return DomainResult.Failure(DomainError.NotFound("Server not found: ${serverId.value}"))
+        }
+        if (icon == null) customIcons.remove(serverId) else customIcons[serverId] = icon
+        return DomainResult.Success(Unit)
+    }
+
+    private fun orderedFakeServers(): List<ServerProfile> {
+        val serversById = fakeServers().associateBy { it.id }
+        return serverOrder.mapNotNull { id -> serversById[id] }
+    }
+
+    private fun ServerProfile.withCustomIcon(): ServerProfile = copy(customIcon = customIcons[id])
+}
+
+class FakeIconPackRepository : me.paxton.yanamix.domain.repository.IconPackRepository {
+    private val packs = mutableListOf(
+        IconPack(
+            id = IconPackId("fake-pack-1"),
+            sourceUrl = "https://example.test/icon-pack.json",
+            name = "示例图标包",
+            description = "Fake icon pack for preview.",
+            icons = listOf(
+                IconPackIcon(
+                    packId = IconPackId("fake-pack-1"),
+                    name = "emby",
+                    remoteUrl = "https://example.test/emby.png",
+                    localFilePath = "https://example.test/emby.png",
+                ),
+                IconPackIcon(
+                    packId = IconPackId("fake-pack-1"),
+                    name = "jellyfin",
+                    remoteUrl = "https://example.test/jellyfin.png",
+                    localFilePath = "https://example.test/jellyfin.png",
+                ),
+            ),
+        ),
+    )
+
+    override suspend fun iconPacks(): DomainResult<List<IconPack>> = DomainResult.Success(packs.toList())
+
+    override suspend fun importOrUpdate(sourceUrl: String): DomainResult<IconPack> = DomainResult.Success(packs.first())
+
+    override suspend fun update(packId: IconPackId): DomainResult<IconPack> =
+        packs.find { it.id == packId }?.let { DomainResult.Success(it) }
+            ?: DomainResult.Failure(DomainError.NotFound("Icon pack not found: ${packId.value}"))
+
+    override suspend fun updateAll(): DomainResult<List<IconPack>> = DomainResult.Success(packs.toList())
+
+    override suspend fun cacheIcons(packId: IconPackId, iconNames: List<String>): DomainResult<IconPack> =
+        packs.find { it.id == packId }?.let { DomainResult.Success(it) }
+            ?: DomainResult.Failure(DomainError.NotFound("Icon pack not found: ${packId.value}"))
+
+    override suspend fun deletePreview(packId: IconPackId): DomainResult<IconPackDeletePreview> =
+        packs.find { it.id == packId }?.let { pack ->
+            DomainResult.Success(IconPackDeletePreview(pack, affectedServers = 0))
+        } ?: DomainResult.Failure(DomainError.NotFound("Icon pack not found: ${packId.value}"))
+
+    override suspend fun delete(packId: IconPackId, clearServerIcons: Boolean): DomainResult<Unit> = DomainResult.Success(Unit)
+
+    override suspend fun setServerIcon(serverId: ServerId, icon: IconPackIcon): DomainResult<Unit> = DomainResult.Success(Unit)
 }
 
 class FakeMediaRepository(
@@ -254,10 +533,36 @@ class FakeMediaRepository(
             )
         }
 
-    override suspend fun browse(query: MediaQuery): DomainResult<List<MediaItem>> =
+    override suspend fun latest(query: MediaQuery): DomainResult<List<MediaItem>> =
         when (scenario) {
             FakeDataScenario.Normal -> DomainResult.Success(
                 fakeMediaItems(query.serverId, query.libraryId)
+            )
+            FakeDataScenario.Empty -> DomainResult.Success(emptyList())
+            FakeDataScenario.Error -> DomainResult.Failure(
+                DomainError.ExternalFailure("Fake latest error")
+            )
+        }
+
+    override suspend fun watchHistory(query: MediaQuery): DomainResult<List<MediaItem>> =
+        when (scenario) {
+            FakeDataScenario.Normal -> DomainResult.Success(
+                fakeWatchHistoryItems(query.serverId).filter { item ->
+                    query.mediaTypes.isEmpty() || item.type in query.mediaTypes
+                },
+            )
+            FakeDataScenario.Empty -> DomainResult.Success(emptyList())
+            FakeDataScenario.Error -> DomainResult.Failure(
+                DomainError.ExternalFailure("Fake watch history error")
+            )
+        }
+
+    override suspend fun browse(query: MediaQuery): DomainResult<List<MediaItem>> =
+        when (scenario) {
+            FakeDataScenario.Normal -> DomainResult.Success(
+                fakeMediaItems(query.serverId, query.libraryId).filter { item ->
+                    query.mediaTypes.isEmpty() || item.type in query.mediaTypes
+                },
             )
             FakeDataScenario.Empty -> DomainResult.Success(emptyList())
             FakeDataScenario.Error -> DomainResult.Failure(
@@ -265,14 +570,78 @@ class FakeMediaRepository(
             )
         }
 
+    override suspend fun genres(query: GenreQuery): DomainResult<List<Genre>> =
+        when (scenario) {
+            FakeDataScenario.Normal -> DomainResult.Success(fakeGenres(query.serverId, query.libraryId))
+            FakeDataScenario.Empty -> DomainResult.Success(emptyList())
+            FakeDataScenario.Error -> DomainResult.Failure(
+                DomainError.ExternalFailure("Fake genres error")
+            )
+        }
+
     override suspend fun search(query: SearchQuery): DomainResult<List<MediaItem>> =
         when (scenario) {
             FakeDataScenario.Normal -> DomainResult.Success(
-                fakeSearchItems(query.serverId, query.keyword)
+                fakeSearchItems(query.serverId, query.keyword).filter { item ->
+                    query.mediaTypes.isEmpty() || item.type in query.mediaTypes
+                }
             )
             FakeDataScenario.Empty -> DomainResult.Success(emptyList())
             FakeDataScenario.Error -> DomainResult.Failure(
                 DomainError.ExternalFailure("Fake search error")
+            )
+        }
+
+    override suspend fun searchResults(query: SearchQuery): DomainResult<List<SearchResult>> =
+        when (scenario) {
+            FakeDataScenario.Normal -> {
+                val mediaResults = if (query.mediaTypes.isEmpty()) {
+                    emptyList()
+                } else {
+                    fakeSearchItems(query.serverId, query.keyword)
+                        .filter { item -> item.type in query.mediaTypes }
+                        .map { SearchResult.Media(it) }
+                }
+                val personResults = if (query.includePeople) {
+                    fakeSearchPeople(query.serverId, query.keyword).map { SearchResult.Person(it) }
+                } else {
+                    emptyList()
+                }
+                DomainResult.Success(mediaResults + personResults)
+            }
+            FakeDataScenario.Empty -> DomainResult.Success(emptyList())
+            FakeDataScenario.Error -> DomainResult.Failure(
+                DomainError.ExternalFailure("Fake search error")
+            )
+        }
+
+    override suspend fun searchSuggestions(query: SearchSuggestionQuery): DomainResult<List<String>> =
+        when (scenario) {
+            FakeDataScenario.Normal -> DomainResult.Success(fakeSearchSuggestions(query.serverId))
+            FakeDataScenario.Empty -> DomainResult.Success(emptyList())
+            FakeDataScenario.Error -> DomainResult.Failure(
+                DomainError.ExternalFailure("Fake search suggestions error")
+            )
+        }
+
+    override suspend fun searchFilterOptions(query: SearchFilterOptionsQuery): DomainResult<SearchFilterOptions> =
+        when (scenario) {
+            FakeDataScenario.Normal -> {
+                val items = fakeMediaItems(query.serverId, libraryId = null)
+                DomainResult.Success(
+                    SearchFilterOptions(
+                        mediaTypes = items.map { it.type }.distinct(),
+                        tags = items.flatMap { it.tags }.filter { it.isNotBlank() }.distinct().sorted(),
+                        years = items.mapNotNull { it.productionYear }.distinct().sortedDescending(),
+                        officialRatings = items.mapNotNull { it.contentRating?.takeIf { rating -> rating.isNotBlank() } }
+                            .distinct()
+                            .sorted(),
+                    ),
+                )
+            }
+            FakeDataScenario.Empty -> DomainResult.Success(SearchFilterOptions())
+            FakeDataScenario.Error -> DomainResult.Failure(
+                DomainError.ExternalFailure("Fake search filter options error")
             )
         }
 
@@ -284,12 +653,23 @@ class FakeMediaRepository(
         return if (detail != null) DomainResult.Success(detail)
         else DomainResult.Failure(DomainError.NotFound("Media not found: ${ref.mediaId.value}"))
     }
+
+    override suspend fun personDetails(ref: PersonRef): DomainResult<PersonDetail> {
+        if (scenario == FakeDataScenario.Error) {
+            return DomainResult.Failure(DomainError.ExternalFailure("Fake person detail error"))
+        }
+        val detail = fakePersonDetail(ref)
+        return if (detail != null) DomainResult.Success(detail)
+        else DomainResult.Failure(DomainError.NotFound("Person not found: ${ref.personId.value}"))
+    }
+
+    override suspend fun setFavorite(ref: MediaRef, favorite: Boolean): DomainResult<Unit> =
+        DomainResult.Success(Unit)
 }
 
 class FakePlaybackHistoryRepository(
     var scenario: FakeDataScenario = FakeDataScenario.Normal,
 ) : PlaybackHistoryRepository {
-
     private val storage = mutableMapOf<MediaId, PlaybackHistory>()
 
     fun upsert(entry: PlaybackHistory) {
@@ -327,5 +707,40 @@ class FakePlaybackHistoryRepository(
         FakeDataScenario.Error -> DomainResult.Failure(
             DomainError.ExternalFailure("Fake watched-state error")
         )
+    }
+}
+
+class FakeTrackSelectionRepository : TrackSelectionRepository {
+    private val storage = mutableMapOf<MediaRef, UserTrackSelection>()
+    private val writes = MutableSharedFlow<MediaRef>(extraBufferCapacity = 64)
+
+    override suspend fun get(ref: MediaRef): DomainResult<UserTrackSelection?> =
+        DomainResult.Success(storage[ref])
+
+    override suspend fun set(ref: MediaRef, selection: UserTrackSelection): DomainResult<Unit> {
+        storage[ref] = selection
+        writes.tryEmit(ref)
+        return DomainResult.Success(Unit)
+    }
+
+    override fun observe(ref: MediaRef): Flow<UserTrackSelection?> =
+        merge(
+            flow { emit(storage[ref]) },
+            writes.filter { it == ref }.map { storage[ref] },
+        )
+}
+
+class FakeLibraryCategoryPreferenceRepository : LibraryCategoryPreferenceRepository {
+    private val storage = mutableMapOf<ServerId, LibraryCategoryPreference>()
+
+    override suspend fun get(serverId: ServerId): DomainResult<LibraryCategoryPreference> =
+        DomainResult.Success(storage[serverId] ?: LibraryCategoryPreference.Empty)
+
+    override suspend fun set(
+        serverId: ServerId,
+        preference: LibraryCategoryPreference,
+    ): DomainResult<Unit> {
+        storage[serverId] = preference
+        return DomainResult.Success(Unit)
     }
 }
