@@ -8,6 +8,8 @@ import kotlin.test.assertTrue
 import kotlin.time.Duration.Companion.minutes
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.SharedFlow
 import me.paxton.yanamix.domain.error.DomainError
 import me.paxton.yanamix.domain.error.DomainResult
 import me.paxton.yanamix.domain.id.MediaId
@@ -31,6 +33,8 @@ import me.paxton.yanamix.domain.media.SearchResult
 import me.paxton.yanamix.domain.playback.PlaybackPosition
 import me.paxton.yanamix.domain.playback.WatchStatus
 import me.paxton.yanamix.domain.playback.WatchedState
+import me.paxton.yanamix.domain.repository.DataChangeBus
+import me.paxton.yanamix.domain.repository.DataChangeEvent
 import me.paxton.yanamix.domain.repository.MediaRepository
 
 class FavoritesStateTest {
@@ -96,6 +100,7 @@ class FavoritesStateTest {
             mediaRepo = RecordingFavoritesRepository(sampleMediaResults()),
             serverId = serverId,
             scope = CoroutineScope(Dispatchers.Unconfined),
+            dataChangeBus = TestDataChangeBus(),
         )
 
         val state = holder.state.value
@@ -111,6 +116,7 @@ class FavoritesStateTest {
             mediaRepo = repository,
             serverId = serverId,
             scope = CoroutineScope(Dispatchers.Unconfined),
+            dataChangeBus = TestDataChangeBus(),
         )
 
         // 初始化加载电影标签一次。
@@ -134,6 +140,7 @@ class FavoritesStateTest {
             mediaRepo = FailingFavoritesRepository(),
             serverId = serverId,
             scope = CoroutineScope(Dispatchers.Unconfined),
+            dataChangeBus = TestDataChangeBus(),
         )
 
         val error = assertIs<FavoritesTabState.Error>(holder.state.value.currentTabState)
@@ -236,5 +243,13 @@ class FavoritesStateTest {
     private class FailingFavoritesRepository : StubMediaRepository() {
         override suspend fun favorites(query: MediaQuery): DomainResult<List<SearchResult>> =
             DomainResult.Failure(DomainError.ExternalFailure("boom"))
+    }
+
+    private class TestDataChangeBus : DataChangeBus {
+        private val _events = MutableSharedFlow<DataChangeEvent>()
+        override val events: SharedFlow<DataChangeEvent> = _events
+        override fun emit(event: DataChangeEvent) {
+            _events.tryEmit(event)
+        }
     }
 }

@@ -36,6 +36,8 @@ import me.paxton.yanamix.domain.media.SearchFilterOptions
 import me.paxton.yanamix.domain.media.SearchFilterOptionsQuery
 import me.paxton.yanamix.domain.media.SearchResult
 import me.paxton.yanamix.domain.media.SearchSuggestionQuery
+import me.paxton.yanamix.domain.repository.DataChangeBus
+import me.paxton.yanamix.domain.repository.DataChangeEvent
 import me.paxton.yanamix.domain.repository.MediaRepository
 import me.paxton.yanamix.platform.api.storage.SettingsStore
 import me.paxton.yanamix.platform.api.storage.TokenStore
@@ -46,6 +48,7 @@ class CachingMediaRepository(
     private val settingsStore: SettingsStore,
     private val tokenStore: TokenStore,
     private val refreshScope: CoroutineScope,
+    private val dataChangeBus: DataChangeBus,
     private val clock: () -> Long = { currentEpochMs() },
     private val cacheMaxAgeMs: Long = 12 * 60 * 60 * 1000L,
 ) : MediaRepository {
@@ -194,7 +197,11 @@ class CachingMediaRepository(
     override suspend fun setFavorite(ref: MediaRef, favorite: Boolean): DomainResult<Unit> = withStorageErrorMapping {
         val session = readSession(ref.serverId) ?: return@withStorageErrorMapping unauthorized(ref.serverId)
         when (val result = datasource.setFavorite(session, ref, favorite)) {
-            is DatasourceResult.Success -> DomainResult.Success(Unit)
+            is DatasourceResult.Success -> {
+                // 收藏写成功后广播，供当前未在栈顶的收藏页 / 详情页在下次可见时重读（见 ADR-0041）。
+                dataChangeBus.emit(DataChangeEvent.FavoriteChanged(ref, favorite))
+                DomainResult.Success(Unit)
+            }
             is DatasourceResult.Failure -> DomainResult.Failure(result.error.toDomainError())
         }
     }

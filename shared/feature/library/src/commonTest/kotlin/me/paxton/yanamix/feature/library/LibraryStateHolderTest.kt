@@ -6,6 +6,8 @@ import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertTrue
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runTest
 import me.paxton.yanamix.domain.error.DomainResult
@@ -24,6 +26,11 @@ import me.paxton.yanamix.domain.media.MediaQuery
 import me.paxton.yanamix.domain.media.MediaType
 import me.paxton.yanamix.domain.media.PersonDetail
 import me.paxton.yanamix.domain.media.SearchQuery
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.asSharedFlow
+import me.paxton.yanamix.domain.repository.DataChangeBus
+import me.paxton.yanamix.domain.repository.DataChangeEvent
 import me.paxton.yanamix.domain.repository.LibraryCategoryPreferenceRepository
 import me.paxton.yanamix.domain.repository.MediaRepository
 import me.paxton.yanamix.domain.settings.LibraryCategoryPreference
@@ -44,6 +51,7 @@ class LibraryStateHolderTest {
     @Test
     @OptIn(ExperimentalCoroutinesApi::class)
     fun dismissWithNetChangePersistsOnceAndReflowsLocally() = runTest {
+        val scope = TestScope(StandardTestDispatcher(testScheduler))
         val repo = FakeMediaRepository(
             libraries = listOf(lib("lib-a", "电影"), lib("lib-b", "剧集")),
             sectionsByLibrary = mapOf(
@@ -52,7 +60,7 @@ class LibraryStateHolderTest {
             ),
         )
         val prefRepo = MemoryCategoryPreferenceRepository()
-        val holder = LibraryStateHolder(repo, prefRepo, serverId, this)
+        val holder = LibraryStateHolder(repo, prefRepo, serverId, scope, TestDataChangeBus())
         advanceUntilIdle()
 
         // 初始两库都可见。
@@ -86,12 +94,13 @@ class LibraryStateHolderTest {
     @Test
     @OptIn(ExperimentalCoroutinesApi::class)
     fun dismissWithoutNetChangeSkipsEverything() = runTest {
+        val scope = TestScope(StandardTestDispatcher(testScheduler))
         val repo = FakeMediaRepository(
             libraries = listOf(lib("lib-a", "电影")),
             sectionsByLibrary = mapOf(LibraryId("lib-a") to listOf(movie("m-a", "lib-a"))),
         )
         val prefRepo = RecordingCategoryPreferenceRepository()
-        val holder = LibraryStateHolder(repo, prefRepo, serverId, this)
+        val holder = LibraryStateHolder(repo, prefRepo, serverId, scope, TestDataChangeBus())
         advanceUntilIdle()
         val setCountAfterInitial = prefRepo.setCount
         val loadsAfterInitial = repo.browseCallCount
@@ -109,6 +118,7 @@ class LibraryStateHolderTest {
     @Test
     @OptIn(ExperimentalCoroutinesApi::class)
     fun toggleThenToggleBackIsNoNetChange() = runTest {
+        val scope = TestScope(StandardTestDispatcher(testScheduler))
         val repo = FakeMediaRepository(
             libraries = listOf(lib("lib-a", "电影"), lib("lib-b", "剧集")),
             sectionsByLibrary = mapOf(
@@ -117,7 +127,7 @@ class LibraryStateHolderTest {
             ),
         )
         val prefRepo = RecordingCategoryPreferenceRepository()
-        val holder = LibraryStateHolder(repo, prefRepo, serverId, this)
+        val holder = LibraryStateHolder(repo, prefRepo, serverId, scope, TestDataChangeBus())
         advanceUntilIdle()
         val setCountAfterInitial = prefRepo.setCount
 
@@ -138,6 +148,7 @@ class LibraryStateHolderTest {
     @Test
     @OptIn(ExperimentalCoroutinesApi::class)
     fun reorderOnDismissReflowsSectionsInNewOrder() = runTest {
+        val scope = TestScope(StandardTestDispatcher(testScheduler))
         val repo = FakeMediaRepository(
             libraries = listOf(lib("lib-a", "电影"), lib("lib-b", "剧集"), lib("lib-c", "音乐")),
             sectionsByLibrary = mapOf(
@@ -147,7 +158,7 @@ class LibraryStateHolderTest {
             ),
         )
         val prefRepo = MemoryCategoryPreferenceRepository()
-        val holder = LibraryStateHolder(repo, prefRepo, serverId, this)
+        val holder = LibraryStateHolder(repo, prefRepo, serverId, scope, TestDataChangeBus())
         advanceUntilIdle()
 
         holder.onCategorySheetOpen()
@@ -164,6 +175,7 @@ class LibraryStateHolderTest {
     @Test
     @OptIn(ExperimentalCoroutinesApi::class)
     fun recommendationFiltersByVisibilityAndPreservesUnattributed() = runTest {
+        val scope = TestScope(StandardTestDispatcher(testScheduler))
         val repo = FakeMediaRepository(
             libraries = listOf(lib("lib-a", "电影"), lib("lib-b", "剧集")),
             latest = listOf(
@@ -176,7 +188,7 @@ class LibraryStateHolderTest {
                 LibraryId("lib-b") to listOf(series("se-b", "lib-b")),
             ),
         )
-        val holder = LibraryStateHolder(repo, MemoryCategoryPreferenceRepository(), serverId, this)
+        val holder = LibraryStateHolder(repo, MemoryCategoryPreferenceRepository(), serverId, scope, TestDataChangeBus())
         advanceUntilIdle()
 
         holder.onCategorySheetOpen()
@@ -194,6 +206,7 @@ class LibraryStateHolderTest {
     @Test
     @OptIn(ExperimentalCoroutinesApi::class)
     fun continueWatchingFiltersMoviesAndEpisodesAndPreservesUnresolved() = runTest {
+        val scope = TestScope(StandardTestDispatcher(testScheduler))
         val episodeInB = episode("ep-b", seriesId = "se-b")
         val episodeUnresolved = episode("ep-u", seriesId = "se-u")
         val repo = FakeMediaRepository(
@@ -211,7 +224,7 @@ class LibraryStateHolderTest {
             // se-b 归属 lib-b；se-u 无归属（返回 null）-> 保留。
             itemLibrary = mapOf(MediaId("se-b") to LibraryId("lib-b")),
         )
-        val holder = LibraryStateHolder(repo, MemoryCategoryPreferenceRepository(), serverId, this)
+        val holder = LibraryStateHolder(repo, MemoryCategoryPreferenceRepository(), serverId, scope, TestDataChangeBus())
         advanceUntilIdle()
 
         holder.onCategorySheetOpen()
@@ -230,6 +243,7 @@ class LibraryStateHolderTest {
     @Test
     @OptIn(ExperimentalCoroutinesApi::class)
     fun continueWatchingResolvesMovieWithUnreliableParentViaAttribution() = runTest {
+        val scope = TestScope(StandardTestDispatcher(testScheduler))
         // 真实 Emby 电影的 parentId(→libraryId) 不可靠：可能指向子文件夹（非顶层库）或缺失。
         // 此时不能直接采信自身 libraryId，须经归属解析（Ancestors 兜底，此处由 fake 提供）归到顶层库。
         val repo = FakeMediaRepository(
@@ -246,7 +260,7 @@ class LibraryStateHolderTest {
             // m-sub 经归属解析归到 lib-b（将被隐藏）；m-null 无归属（返回 null）-> 保留。
             itemLibrary = mapOf(MediaId("m-sub") to LibraryId("lib-b")),
         )
-        val holder = LibraryStateHolder(repo, MemoryCategoryPreferenceRepository(), serverId, this)
+        val holder = LibraryStateHolder(repo, MemoryCategoryPreferenceRepository(), serverId, scope, TestDataChangeBus())
         advanceUntilIdle()
 
         holder.onCategorySheetOpen()
@@ -355,6 +369,15 @@ class LibraryStateHolderTest {
         ): DomainResult<Unit> {
             setCount++
             return super.set(serverId, preference)
+        }
+    }
+
+    /** 测试用数据变更总线：本套用例不发事件，仅满足 Holder 构造依赖。 */
+    private class TestDataChangeBus : DataChangeBus {
+        private val _events = MutableSharedFlow<DataChangeEvent>()
+        override val events: SharedFlow<DataChangeEvent> = _events
+        override fun emit(event: DataChangeEvent) {
+            _events.tryEmit(event)
         }
     }
 

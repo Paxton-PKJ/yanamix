@@ -10,6 +10,7 @@ import kotlin.time.Instant
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
@@ -39,6 +40,8 @@ import me.paxton.yanamix.domain.playback.PlaybackSessionRef
 import me.paxton.yanamix.domain.playback.UserTrackSelection
 import me.paxton.yanamix.domain.playback.WatchStatus
 import me.paxton.yanamix.domain.playback.WatchedState
+import me.paxton.yanamix.domain.repository.DataChangeBus
+import me.paxton.yanamix.domain.repository.DataChangeEvent
 import me.paxton.yanamix.domain.repository.MediaRepository
 import me.paxton.yanamix.domain.repository.TrackSelectionRepository
 import me.paxton.yanamix.videoplayer.api.PlayerAudioTrack
@@ -398,6 +401,7 @@ class DetailsStateHolderTest {
         resolvePlaybackTargetUseCase = FakeResolvePlaybackTargetUseCase(targetEpisodeId, detail.ref),
         trackSelectionRepository = trackRepo,
         mediaUserDataUseCase = mediaUserDataUseCase,
+        dataChangeBus = TestDataChangeBus(),
         ref = detail.ref,
         requestedPlaybackTargetRef = requestedPlaybackTargetRef,
         scope = scope,
@@ -528,6 +532,14 @@ class DetailsStateHolderTest {
         override suspend fun markUnwatched(ref: MediaRef): DomainResult<Unit> {
             lastMarkedUnwatched = ref
             return DomainResult.Success(Unit)
+        }
+    }
+
+    private class TestDataChangeBus : DataChangeBus {
+        private val _events = MutableSharedFlow<DataChangeEvent>()
+        override val events: SharedFlow<DataChangeEvent> = _events
+        override fun emit(event: DataChangeEvent) {
+            _events.tryEmit(event)
         }
     }
 }

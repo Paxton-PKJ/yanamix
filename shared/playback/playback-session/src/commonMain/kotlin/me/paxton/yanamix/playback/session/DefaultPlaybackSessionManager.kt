@@ -14,12 +14,18 @@ import me.paxton.yanamix.domain.id.PlaybackSessionId
 import me.paxton.yanamix.domain.id.UserId
 import me.paxton.yanamix.domain.playback.PlaybackPosition
 import me.paxton.yanamix.domain.playback.PlaybackSessionRef
+import me.paxton.yanamix.domain.repository.DataChangeBus
+import me.paxton.yanamix.domain.repository.DataChangeEvent
 import me.paxton.yanamix.videoplayer.api.PlayerMedia
 
 class DefaultPlaybackSessionManager(
     private val sessionIdFactory: (() -> PlaybackSessionId)? = null,
     private val reportingPolicy: PlaybackReportingPolicy = PlaybackReportingPolicy(),
     private val reportClock: PlaybackReportClock = PlaybackReportClock.monotonic(),
+    // Notifies off-screen pages (library continue-watching, details) after a playback-end report
+    // succeeds so they re-read on next visible. Optional so existing tests can construct without it;
+    // null means no notification (pure session bookkeeping, unchanged behavior). See ADR-0041.
+    private val dataChangeBus: DataChangeBus? = null,
 ) : PlaybackSessionManager {
     private var activeSession: PlaybackSessionState? = null
     private var lastClosedSessionRef: PlaybackSessionRef? = null
@@ -187,6 +193,9 @@ class DefaultPlaybackSessionManager(
             } else {
                 activeSession = state.copy(lastKnownPosition = position)
             }
+            // 播放结束（看完 / 中途停 / 关闭）后广播：本层无法判定 watched 真值（服务端按阈值判定），
+            // 故只通知“该 ref 的播放进度/继续观看条目可能已变”，由订阅方重读，不伪造 watched 布尔（见 ADR-0041）。
+            dataChangeBus?.emit(DataChangeEvent.PlaybackProgressChanged(state.mediaRef))
         }
     }
 

@@ -65,6 +65,8 @@ import me.paxton.yanamix.domain.media.MediaQuery
 import me.paxton.yanamix.domain.media.MediaType
 import me.paxton.yanamix.domain.media.SearchResult
 import me.paxton.yanamix.domain.playback.WatchStatus
+import me.paxton.yanamix.domain.repository.DataChangeBus
+import me.paxton.yanamix.domain.repository.DataChangeEvent
 import me.paxton.yanamix.domain.repository.MediaRepository
 import me.paxton.yanamix.domain.settings.AppDisplayLanguage
 import me.paxton.yanamix.domain.settings.AppLanguageSettings
@@ -125,11 +127,18 @@ class FavoritesStateHolder(
     private val mediaRepo: MediaRepository,
     private val serverId: ServerId,
     private val scope: CoroutineScope,
+    private val dataChangeBus: DataChangeBus,
     private val readSetting: suspend (String) -> String? = { null },
     private val writeSetting: suspend (String, String?) -> Unit = { _, _ -> },
 ) {
     private val _state = MutableStateFlow(FavoritesUiState())
     val state: StateFlow<FavoritesUiState> = _state.asStateFlow()
+
+    // 本次访问内已被数据变更标记为“需重读”的标签集合（ADR-0041）。
+    // 收藏/已看状态变更均可能改变收藏列表内容（增删项）或已看角标/播放筛选，故命中即整体标脏；
+    // 事件仅携带 ref 不含媒体类型，无法判定归属哪个标签，因此标记所有已加载标签，
+    // 当前可见标签在 onVisible 时重读，其余标签在下次 selectTab 切换时重读。
+    private val dirtyTabs = mutableSetOf<FavoritesTab>()
 
     init {
         scope.launch {
@@ -145,14 +154,72 @@ class FavoritesStateHolder(
             _state.value = _state.value.copy(displayStyles = styles)
         }
         scope.launch { load(_state.value.selectedTab) }
+        observeDataChanges()
     }
 
     fun selectTab(tab: FavoritesTab) {
         if (tab == _state.value.selectedTab) return
         _state.value = _state.value.copy(selectedTab = tab)
-        // 本次访问内已加载过则复用缓存，不重复请求。
-        if (_state.value.tabStates[tab] == null) {
+        // 目标标签被标脏则重读；否则本次访问内已加载过就复用缓存，不重复请求。
+        if (tab in dirtyTabs) {
+            dirtyTabs.remove(tab)
+            scope.launch { reloadTab(tab) }
+        } else if (_state.value.tabStates[tab] == null) {
             scope.launch { load(tab) }
+        }
+    }
+
+    /**
+     * 可见性边界回调（ADR-0041）：从其它页面返回收藏页时由 Route 层调用。
+     * 当前可见标签若被标脏则静默重读；未标脏则不产生任何请求。
+     */
+    fun onVisible() {
+        val tab = _state.value.selectedTab
+        if (tab !in dirtyTabs) return
+        dirtyTabs.remove(tab)
+        scope.launch { reloadTab(tab) }
+    }
+
+    private fun observeDataChanges() {
+        scope.launch {
+            dataChangeBus.events.collect { event ->
+                val relevant = when (event) {
+                    is DataChangeEvent.FavoriteChanged,
+                    is DataChangeEvent.WatchedChanged,
+                    -> event.ref.serverId == serverId
+                    // 播放进度变更不改变收藏集合成员，也不改变已看布尔，收藏页无需重读。
+                    is DataChangeEvent.PlaybackProgressChanged -> false
+                }
+                if (relevant) {
+                    dirtyTabs += _state.value.tabStates.keys
+                }
+            }
+        }
+    }
+
+    /**
+     * 重读指定标签的收藏列表，保留用户当前的筛选选择；失败则保留旧数据并重新标脏（不伪造成功）。
+     */
+    private suspend fun reloadTab(tab: FavoritesTab) {
+        val previousFilter = (_state.value.tabStates[tab] as? FavoritesTabState.Content)?.filter
+            ?: FavoritesFilterState()
+        val query = MediaQuery(
+            serverId = serverId,
+            mediaTypes = tab.mediaTypes,
+            favoritePeople = tab.favoritePeople,
+        )
+        when (val result = mediaRepo.favorites(query)) {
+            is DomainResult.Success -> {
+                _state.value = _state.value.withTabState(
+                    tab,
+                    FavoritesTabState.Content(
+                        rawResults = result.value,
+                        filterOptions = result.value.availableFilters(),
+                        filter = previousFilter,
+                    ),
+                )
+            }
+            is DomainResult.Failure -> dirtyTabs += tab
         }
     }
 
