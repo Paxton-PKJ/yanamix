@@ -6,6 +6,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -64,11 +65,14 @@ import me.paxton.yanamix.domain.media.MediaQuery
 import me.paxton.yanamix.domain.media.MediaType
 import me.paxton.yanamix.domain.media.SearchResult
 import me.paxton.yanamix.domain.playback.WatchStatus
+import me.paxton.yanamix.domain.repository.DataChangeBus
+import me.paxton.yanamix.domain.repository.DataChangeEvent
 import me.paxton.yanamix.domain.repository.MediaRepository
 import me.paxton.yanamix.domain.settings.AppDisplayLanguage
 import me.paxton.yanamix.domain.settings.AppLanguageSettings
 import me.paxton.yanamix.ui.foundation.component.LocalCardHighlighted
 import me.paxton.yanamix.ui.foundation.component.MediaPoster
+import me.paxton.yanamix.ui.foundation.component.MediaPosterBadges
 import me.paxton.yanamix.ui.foundation.component.YanamixActionSurface
 import me.paxton.yanamix.ui.foundation.component.YanamixButton
 import me.paxton.yanamix.ui.foundation.component.YanamixCheckboxRow
@@ -123,11 +127,18 @@ class FavoritesStateHolder(
     private val mediaRepo: MediaRepository,
     private val serverId: ServerId,
     private val scope: CoroutineScope,
+    private val dataChangeBus: DataChangeBus,
     private val readSetting: suspend (String) -> String? = { null },
     private val writeSetting: suspend (String, String?) -> Unit = { _, _ -> },
 ) {
     private val _state = MutableStateFlow(FavoritesUiState())
     val state: StateFlow<FavoritesUiState> = _state.asStateFlow()
+
+    // 本次访问内已被数据变更标记为“需重读”的标签集合（ADR-0041）。
+    // 收藏/已看状态变更均可能改变收藏列表内容（增删项）或已看角标/播放筛选，故命中即整体标脏；
+    // 事件仅携带 ref 不含媒体类型，无法判定归属哪个标签，因此标记所有已加载标签，
+    // 当前可见标签在 onVisible 时重读，其余标签在下次 selectTab 切换时重读。
+    private val dirtyTabs = mutableSetOf<FavoritesTab>()
 
     init {
         scope.launch {
@@ -143,14 +154,72 @@ class FavoritesStateHolder(
             _state.value = _state.value.copy(displayStyles = styles)
         }
         scope.launch { load(_state.value.selectedTab) }
+        observeDataChanges()
     }
 
     fun selectTab(tab: FavoritesTab) {
         if (tab == _state.value.selectedTab) return
         _state.value = _state.value.copy(selectedTab = tab)
-        // 本次访问内已加载过则复用缓存，不重复请求。
-        if (_state.value.tabStates[tab] == null) {
+        // 目标标签被标脏则重读；否则本次访问内已加载过就复用缓存，不重复请求。
+        if (tab in dirtyTabs) {
+            dirtyTabs.remove(tab)
+            scope.launch { reloadTab(tab) }
+        } else if (_state.value.tabStates[tab] == null) {
             scope.launch { load(tab) }
+        }
+    }
+
+    /**
+     * 可见性边界回调（ADR-0041）：从其它页面返回收藏页时由 Route 层调用。
+     * 当前可见标签若被标脏则静默重读；未标脏则不产生任何请求。
+     */
+    fun onVisible() {
+        val tab = _state.value.selectedTab
+        if (tab !in dirtyTabs) return
+        dirtyTabs.remove(tab)
+        scope.launch { reloadTab(tab) }
+    }
+
+    private fun observeDataChanges() {
+        scope.launch {
+            dataChangeBus.events.collect { event ->
+                val relevant = when (event) {
+                    is DataChangeEvent.FavoriteChanged,
+                    is DataChangeEvent.WatchedChanged,
+                    -> event.ref.serverId == serverId
+                    // 播放进度变更不改变收藏集合成员，也不改变已看布尔，收藏页无需重读。
+                    is DataChangeEvent.PlaybackProgressChanged -> false
+                }
+                if (relevant) {
+                    dirtyTabs += _state.value.tabStates.keys
+                }
+            }
+        }
+    }
+
+    /**
+     * 重读指定标签的收藏列表，保留用户当前的筛选选择；失败则保留旧数据并重新标脏（不伪造成功）。
+     */
+    private suspend fun reloadTab(tab: FavoritesTab) {
+        val previousFilter = (_state.value.tabStates[tab] as? FavoritesTabState.Content)?.filter
+            ?: FavoritesFilterState()
+        val query = MediaQuery(
+            serverId = serverId,
+            mediaTypes = tab.mediaTypes,
+            favoritePeople = tab.favoritePeople,
+        )
+        when (val result = mediaRepo.favorites(query)) {
+            is DomainResult.Success -> {
+                _state.value = _state.value.withTabState(
+                    tab,
+                    FavoritesTabState.Content(
+                        rawResults = result.value,
+                        filterOptions = result.value.availableFilters(),
+                        filter = previousFilter,
+                    ),
+                )
+            }
+            is DomainResult.Failure -> dirtyTabs += tab
         }
     }
 
@@ -530,10 +599,14 @@ private fun FavoritesResultRow(
             horizontalArrangement = Arrangement.spacedBy(spacingM),
             verticalAlignment = Alignment.CenterVertically,
         ) {
+            // List 样式同样渲染角标：集数仅剧集/季（电影不传），评分有即显示；Person 无 item 故两值均 null。
+            val mediaItem = (result as? SearchResult.Media)?.item
             MediaPoster(
                 images = result.images(),
                 title = result.title(),
                 imageScale = imageScale,
+                episodeCount = mediaItem?.episodeCountIfSeriesOrSeason(),
+                communityRating = mediaItem?.communityRating,
             )
             Column(modifier = Modifier.weight(1f)) {
                 Text(
@@ -591,10 +664,7 @@ private fun FavoritesPosterCard(
                         contentScale = ContentScale.Crop,
                     )
                 }
-                FavoritesSeriesEpisodeCountBadge(
-                    text = result.seriesEpisodeCountText(strings),
-                    modifier = Modifier.align(Alignment.TopEnd).padding(spacingXS),
-                )
+                posterBadges(result)
             }
             FavoritesCaption(title = result.title(), subtitle = result.subtitle(strings))
         }
@@ -649,37 +719,11 @@ private fun FavoritesLandscapeCard(
                         contentScale = ContentScale.Crop,
                     )
                 }
-                FavoritesSeriesEpisodeCountBadge(
-                    text = result.seriesEpisodeCountText(strings),
-                    modifier = Modifier.align(Alignment.TopEnd).padding(spacingS),
-                )
+                // 四种样式（含横幅 BannerCards）统一加角标：集数仅剧集/季，评分有即显示。
+                posterBadges(result)
             }
             FavoritesCaption(title = result.title(), subtitle = result.subtitle(strings))
         }
-    }
-}
-
-@Composable
-private fun FavoritesSeriesEpisodeCountBadge(
-    text: String?,
-    modifier: Modifier = Modifier,
-) {
-    if (text == null) return
-    Box(
-        modifier = modifier
-            .background(
-                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.88f),
-                shape = RoundedCornerShape(cornerRadiusM),
-            )
-            .padding(horizontal = spacingS, vertical = spacingXS),
-    ) {
-        Text(
-            text = text,
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurface,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
     }
 }
 
@@ -1192,12 +1236,18 @@ private fun SearchResult.subtitle(strings: FavoritesStrings): String? = when (th
     is SearchResult.Person -> null
 }
 
-// 剧集角标：仅剧集类型且带集数时显示，与搜索页 seriesEpisodeCountText 逻辑一致。
-private fun SearchResult.seriesEpisodeCountText(strings: FavoritesStrings): String? {
-    val item = (this as? SearchResult.Media)?.item ?: return null
-    if (item.type != MediaType.Series) return null
-    return item.episodeCount?.let { count -> strings.episodeCount(count) }
+// 海报角标：集数仅剧集/季（电影不传），评分有即显示。Person 无角标。
+@Composable
+private fun BoxScope.posterBadges(result: SearchResult) {
+    val item = (result as? SearchResult.Media)?.item ?: return
+    MediaPosterBadges(
+        episodeCount = item.episodeCountIfSeriesOrSeason(),
+        communityRating = item.communityRating,
+    )
 }
+
+private fun MediaItem.episodeCountIfSeriesOrSeason(): Int? =
+    if (type == MediaType.Series || type == MediaType.Season) episodeCount else null
 
 private fun MediaItem.yearRangeLabel(language: AppDisplayLanguage): String? {
     val startYear = productionYear

@@ -70,6 +70,8 @@ internal expect fun PlatformPlayerSurfaceContent(
     interactionOptions: PlayerOverlayInteractionOptions,
     speedBoost: PlayerSpeedBoostController?,
     batteryPercent: Int?,
+    currentSpeed: PlaybackSpeed,
+    onSpeedSelected: ((Float) -> Unit)?,
 )
 
 @Composable
@@ -286,6 +288,12 @@ fun VideoPlayerUi(
                 interactionOptions = interactionOptions,
                 speedBoost = speedBoost,
                 batteryPercent = batteryPercent,
+                currentSpeed = currentSpeed,
+                onSpeedSelected = if (player.capabilities.supportsPlaybackSpeedChange) {
+                    { rate -> runCommand { setPlaybackSpeed(PlaybackSpeed(rate)) } }
+                } else {
+                    null
+                },
             )
         }
     }

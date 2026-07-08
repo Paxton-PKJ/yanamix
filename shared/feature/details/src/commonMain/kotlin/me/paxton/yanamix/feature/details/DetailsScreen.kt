@@ -57,11 +57,15 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
 import androidx.compose.material3.VerticalDivider
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.ImageNotSupported
 import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.Subtitles
+import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -116,6 +120,7 @@ import me.paxton.yanamix.domain.playback.WatchStatus
 import me.paxton.yanamix.domain.settings.AppDisplayLanguage
 import me.paxton.yanamix.domain.settings.AppLanguageSettings
 import me.paxton.yanamix.ui.foundation.component.YanamixActionSurface
+import me.paxton.yanamix.ui.foundation.component.MediaPosterBadges
 import me.paxton.yanamix.ui.foundation.component.YanamixHighlightableCard
 import me.paxton.yanamix.ui.foundation.component.LocalCardHighlighted
 import me.paxton.yanamix.ui.foundation.component.YanamixDropdownMenu
@@ -229,20 +234,7 @@ private fun DetailsContent(
 
             Spacer(Modifier.height(spacingM))
 
-            // 分级 · 年份 · 评分，左对齐
-            val metaParts = buildList {
-                detail.contentRating?.let { add(it) }
-                detail.productionYear?.let { add(it.toString()) }
-                detail.communityRating?.let { add("★ ${formatRating(it)}") }
-            }
-            if (metaParts.isNotEmpty()) {
-                Text(
-                    text = metaParts.joinToString("  ·  "),
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = horizontal,
-                )
-            }
+            // 元信息行已移入 hero（logo 正下方居中，见 DetailsMetaLine），此处不再重复展示。
 
             if (detail.genres.isNotEmpty()) {
                 Spacer(Modifier.height(spacingS))
@@ -481,6 +473,8 @@ private fun DetailsHeroBackdrop(
                 } else {
                     DetailsLogoText(detail.title)
                 }
+                // logo 下方一行：评分 · 年份 · 时长 · 分级，居中；缺失项自动跳过，全无则不占位。
+                DetailsMetaLine(detail = detail, appDisplayLanguage = AppLanguageSettings.lockedDisplayLanguage)
                 Spacer(Modifier.height(spacingS))
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(spacingS),
@@ -500,6 +494,67 @@ private fun DetailsLogoText(title: String) {
         color = Color.White,
         fontWeight = FontWeight.Bold,
     )
+}
+
+/**
+ * logo 下方元信息行：评分 · 年份 · 时长 · 分级，居中一行。
+ * 各项缺失自动跳过，全部缺失则整行不渲染（不占位）。评分保留 ★ 前缀；
+ * 时长走精简格式（[formatRuntimeCompact]，有小时省秒），与媒体信息栏的完整时长口径区分。
+ */
+@Composable
+private fun DetailsMetaLine(detail: MediaDetail, appDisplayLanguage: AppDisplayLanguage) {
+    val metaParts = buildList {
+        detail.communityRating?.let { add("★ ${formatRating(it)}") }
+        detail.productionYearRangeLabel(appDisplayLanguage)?.let { add(it) }
+        detail.runtime?.let { add(formatRuntimeCompact(it, appDisplayLanguage)) }
+        detail.contentRating?.let { add(it) }
+    }
+    if (metaParts.isEmpty()) return
+    Spacer(Modifier.height(spacingS))
+    Text(
+        text = metaParts.joinToString("  ·  "),
+        style = MaterialTheme.typography.bodyMedium,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+}
+
+// 详情页年份：与媒体卡片（LibraryScreen.productionYearRangeLabel）保持同一口径。
+// - 剧集：显示整部剧的年份区间（起始年-结束年），无结束年时用「至今/Present」；不随所选季变化。
+// - 电影/无区间条目：显示单一年份（productionYear 缺失时 mapper 已用 PremiereDate 回退）。
+private fun MediaDetail.productionYearRangeLabel(language: AppDisplayLanguage): String? {
+    val startYear = productionYear ?: return productionEndYear?.toString()
+    val endYear = productionEndYear
+    return when {
+        endYear != null && endYear != startYear -> "$startYear-$endYear"
+        endYear == null && type == MediaType.Series -> "$startYear-${language.ongoingYearLabel()}"
+        else -> startYear.toString()
+    }
+}
+
+private fun AppDisplayLanguage.ongoingYearLabel(): String = when (this) {
+    AppDisplayLanguage.SimplifiedChinese -> "至今"
+    else -> "Present"
+}
+
+// 精简时长：有小时显示「X小时Y分」（省秒），不足一小时显示「Y分」，不足一分显示「Z秒」。
+// 与媒体信息栏的 formatRuntime（完整含秒）区分——meta 行为一眼概览，不需要秒级精度。
+private fun formatRuntimeCompact(duration: Duration, appDisplayLanguage: AppDisplayLanguage): String {
+    val totalSeconds = duration.inWholeSeconds
+    val hours = totalSeconds / 3600
+    val minutes = (totalSeconds % 3600) / 60
+    val seconds = totalSeconds % 60
+    return when (appDisplayLanguage) {
+        AppDisplayLanguage.SimplifiedChinese -> when {
+            hours > 0 -> "${hours}小时${minutes}分"
+            minutes > 0 -> "${minutes}分"
+            else -> "${seconds}秒"
+        }
+        else -> when {
+            hours > 0 -> "${hours}h ${minutes}m"
+            minutes > 0 -> "${minutes}m"
+            else -> "${seconds}s"
+        }
+    }
 }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -701,11 +756,16 @@ private fun FavoriteButton(
     state: DetailsUiState.Content,
     onToggleFavorite: () -> Unit,
 ) {
+    val isFavorite = state.detail.isFavorite
     YanamixIconButton(
         onClick = onToggleFavorite,
-        contentDescription = if (state.detail.isFavorite) "已收藏" else "收藏",
+        contentDescription = if (isFavorite) "已收藏" else "收藏",
     ) {
-        Text(text = if (state.detail.isFavorite) "♥" else "♡", style = MaterialTheme.typography.titleLarge)
+        Icon(
+            imageVector = if (isFavorite) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder,
+            contentDescription = null,
+            tint = if (isFavorite) Color(0xFFE53935) else MaterialTheme.colorScheme.onSurface,
+        )
     }
 }
 
@@ -723,9 +783,10 @@ private fun MarkWatchedButton(
         onClick = onToggle,
         contentDescription = watchedToggleContentDescription(appDisplayLanguage, isWatched),
     ) {
-        Text(
-            text = if (isWatched) "✓" else "○",
-            style = MaterialTheme.typography.titleLarge,
+        Icon(
+            imageVector = if (isWatched) Icons.Filled.CheckCircle else Icons.Outlined.CheckCircle,
+            contentDescription = null,
+            tint = if (isWatched) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
         )
     }
 }
@@ -1487,6 +1548,11 @@ private fun SeasonCard(
                         contentScale = ContentScale.Crop,
                     )
                 }
+                // 季卡片角标：集数（该季集数）+ 评分（季评分）。
+                MediaPosterBadges(
+                    episodeCount = season.episodeCount,
+                    communityRating = season.communityRating,
+                )
             }
             Text(
                 text = season.title,
@@ -2220,6 +2286,8 @@ private fun me.paxton.yanamix.domain.playback.WatchedState.progressFraction(): F
 }
 
 private fun formatRating(value: Double): String {
-    val rounded = (value * 10).toLong() / 10.0
+    // 用 round 四舍五入而非 toLong 截断：浮点下 8.7 实存为 8.6999…，截断会得 8.6；
+    // CriticRating/10 归一化后同样受影响。与 MediaPosterBadges.formatRatingOneDecimal 同步修正，见 ADR-0040 v1.3。
+    val rounded = kotlin.math.round(value * 10) / 10.0
     return rounded.toString()
 }

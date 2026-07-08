@@ -479,6 +479,15 @@ internal class WindowsMpvEngine(
                     ),
                 )
             }
+            "speed" -> {
+                val rate = property.value as? Double ?: return null
+                if (rate <= 0.0) {
+                    logBackend("mpv reported non-positive playback speed $rate; ignored")
+                    null
+                } else {
+                    MpvEngineEvent.Speed(PlaybackSpeed(rate.toFloat()))
+                }
+            }
             else -> null
         }
     }
@@ -831,6 +840,7 @@ internal class WindowsMpvEngine(
             ObservedProperty(3L, "pause", WindowsMpvConstants.FormatFlag),
             ObservedProperty(4L, "paused-for-cache", WindowsMpvConstants.FormatFlag),
             ObservedProperty(5L, "cache-speed", WindowsMpvConstants.FormatInt64),
+            ObservedProperty(6L, "speed", WindowsMpvConstants.FormatDouble),
         )
 
         val windowsMpvSnapshotProperties = listOf(

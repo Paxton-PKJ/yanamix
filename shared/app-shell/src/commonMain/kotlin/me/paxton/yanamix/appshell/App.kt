@@ -64,6 +64,7 @@ import me.paxton.yanamix.danmaku.source.dandanplaycompatible.dandanplayCompatibl
 import me.paxton.yanamix.data.playback.PlaybackUseCase
 import me.paxton.yanamix.data.playback.ResolvePlaybackTargetUseCase
 import me.paxton.yanamix.data.settings.SettingsRepository
+import me.paxton.yanamix.domain.repository.DataChangeBus
 import me.paxton.yanamix.domain.repository.IconPackRepository
 import me.paxton.yanamix.domain.repository.LibraryCategoryPreferenceRepository
 import me.paxton.yanamix.domain.error.DomainResult
@@ -360,6 +361,7 @@ private fun AppShell(
     val appLogger = getKoin().getOrNull<AppLogger>()
     val resolvePlaybackTargetUseCase = koinInject<ResolvePlaybackTargetUseCase>()
     val mediaUserDataUseCase = koinInject<MediaUserDataUseCase>()
+    val dataChangeBus = koinInject<DataChangeBus>()
     val settingsStore = koinInject<SettingsStore>()
     val settingsRepository = koinInject<SettingsRepository>()
     val platformServices = koinInject<PlatformServices>()
@@ -491,9 +493,9 @@ private fun AppShell(
             },
         )
     }
-    val libraryHolder = remember(mediaRepo, libraryCategoryPreferenceRepo, activeServer?.id) {
+    val libraryHolder = remember(mediaRepo, libraryCategoryPreferenceRepo, dataChangeBus, activeServer?.id) {
         activeServer?.let { server ->
-            LibraryStateHolder(mediaRepo, libraryCategoryPreferenceRepo, server.id, appScope)
+            LibraryStateHolder(mediaRepo, libraryCategoryPreferenceRepo, server.id, appScope, dataChangeBus)
         }
     }
     val searchHolder = remember(mediaRepo, libraryCategoryPreferenceRepo, settingsStore, activeServer?.id) {
@@ -511,12 +513,13 @@ private fun AppShell(
     // 收藏页 Holder：与 searchHolder 同策略（根标签 Holder 上提壳层 appScope，切标签不销毁），
     // 依赖活动服务器；服务器切换时 activeServer?.id 变化触发重建（ADR-0037）。收藏页无分类偏好依赖，
     // 故不注入 categoryPreferenceRepo。展示样式经 settingsStore 读写持久化。
-    val favoritesHolder = remember(mediaRepo, settingsStore, activeServer?.id) {
+    val favoritesHolder = remember(mediaRepo, settingsStore, dataChangeBus, activeServer?.id) {
         activeServer?.let { server ->
             FavoritesStateHolder(
                 mediaRepo = mediaRepo,
                 serverId = server.id,
                 scope = appScope,
+                dataChangeBus = dataChangeBus,
                 readSetting = settingsStore::readString,
                 writeSetting = settingsStore::writeString,
             )
@@ -535,6 +538,17 @@ private fun AppShell(
             cacheCleaner = cacheCleaner,
             scope = appScope,
         )
+    }
+
+    // 可见性边界重读派发（ADR-0041 §4）：根标签 Holder（媒体库 / 收藏）常驻壳层 appScope，切标签 / 从子页
+    // 返回其根 route 时不重建，故由 currentRoute 变为该根 route 作为「重新可见」信号触发 onVisible()。
+    // onVisible 内部仅当该页被外部数据变更标脏才重读，否则不产生任何请求（未标脏即无副作用）。
+    LaunchedEffect(currentRoute) {
+        when (currentRoute) {
+            is AppRoute.Library -> libraryHolder?.onVisible()
+            is AppRoute.Favorites -> favoritesHolder?.onVisible()
+            else -> Unit
+        }
     }
 
     LaunchedEffect(Unit) {
@@ -735,10 +749,18 @@ private fun AppShell(
                                 resolvePlaybackTargetUseCase = resolvePlaybackTargetUseCase,
                                 trackSelectionRepository = trackSelectionRepository,
                                 mediaUserDataUseCase = mediaUserDataUseCase,
+                                dataChangeBus = dataChangeBus,
                                 ref = route.mediaRef,
                                 requestedPlaybackTargetRef = route.playbackTargetRef,
                                 scope = scope,
                             )
+                        }
+                        // 可见性边界重读派发（ADR-0041 §4）：详情 Holder 随条目存活，被其它页面（播放器 /
+                        // 演职人员 / 另一详情）覆盖后返回栈顶时，由 currentRoute 变回本 route 触发 onVisible()。
+                        // onVisible 内部仅当被外部数据变更标脏才重读，否则无副作用；当次自身写操作只置脏不重读，
+                        // 保住乐观状态（详情页在栈顶发起写时 currentRoute 不变，不触发本效果）。
+                        LaunchedEffect(currentRoute) {
+                            if (currentRoute == route) holder.onVisible()
                         }
                         PageBackAction(
                             backLabel = route.backLabel(strings) ?: strings.back,

@@ -426,6 +426,15 @@ internal class AndroidMpvEngine(
                     ),
                 )
             }
+            "speed" -> {
+                val rate = event.doubleValue
+                if (rate <= 0.0) {
+                    Log.w("Yanamix mpv", "mpv reported non-positive playback speed $rate; ignored")
+                    null
+                } else {
+                    MpvEngineEvent.Speed(PlaybackSpeed(rate.toFloat()))
+                }
+            }
             else -> null
         }
     }
@@ -713,6 +722,7 @@ internal class AndroidMpvEngine(
             ObservedProperty(3L, "pause", AndroidMpvConstants.FormatFlag),
             ObservedProperty(4L, "paused-for-cache", AndroidMpvConstants.FormatFlag),
             ObservedProperty(5L, "cache-speed", AndroidMpvConstants.FormatInt64),
+            ObservedProperty(6L, "speed", AndroidMpvConstants.FormatDouble),
         )
     }
 }

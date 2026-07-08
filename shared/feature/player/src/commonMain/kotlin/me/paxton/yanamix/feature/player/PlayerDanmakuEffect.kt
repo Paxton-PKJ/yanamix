@@ -171,6 +171,9 @@ internal fun rememberPlayerDanmakuController(
         var wantsPlay = false
         var firstFrameRendered = false
         var buffering = false
+        // 弹幕时钟当前倍率：随 SpeedChanged 更新，供每次 PositionChanged 重锚时沿用。此前 syncPosition 硬编码
+        // 传 1.0f，会把 updateSpeed 设的倍率在下一个位置刷新时覆盖回 1.0×，导致变速下弹幕仍按原速滚动。
+        var clockSpeed = 1.0f
         fun applyClock() {
             danmakuState.setPaused(!(wantsPlay && firstFrameRendered && !buffering))
         }
@@ -181,7 +184,7 @@ internal fun rememberPlayerDanmakuController(
                     lastKnownPositionMs = posMs // 记录真实位置，供异步弹幕匹配完成时按当前位置重排（续播场景）。
                     danmakuState.syncPosition(
                         positionMs = posMs,
-                        speed = 1.0f,
+                        speed = clockSpeed,
                     )
                 }
                 PlayerEvent.FirstFrameRendered -> {
@@ -220,6 +223,7 @@ internal fun rememberPlayerDanmakuController(
                     danmakuState.repopulate(resolvedDanmaku, posMs)
                 }
                 is PlayerEvent.SpeedChanged -> {
+                    clockSpeed = event.speed.rate
                     danmakuState.updateSpeed(event.speed.rate)
                 }
                 else -> {}

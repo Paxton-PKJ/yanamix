@@ -18,6 +18,8 @@ import me.paxton.yanamix.domain.id.MediaRef
 import me.paxton.yanamix.domain.id.ServerId
 import me.paxton.yanamix.domain.id.UserId
 import me.paxton.yanamix.domain.playback.WatchStatus
+import me.paxton.yanamix.domain.repository.DataChangeBus
+import me.paxton.yanamix.domain.repository.DataChangeEvent
 import me.paxton.yanamix.platform.api.storage.SettingsStore
 import me.paxton.yanamix.platform.api.storage.TokenStore
 
@@ -25,6 +27,7 @@ class RealMediaUserDataUseCase(
     private val datasource: MediaDatasource,
     private val settingsStore: SettingsStore,
     private val tokenStore: TokenStore,
+    private val dataChangeBus: DataChangeBus,
 ) : MediaUserDataUseCase {
     override suspend fun markWatched(ref: MediaRef): DomainResult<Unit> = writeWatchState(ref, WatchStatus.Watched)
 
@@ -49,7 +52,14 @@ class RealMediaUserDataUseCase(
                 )
             )
         ) {
-            is DatasourceResult.Success -> DomainResult.Success(Unit)
+            is DatasourceResult.Success -> {
+                // Notify off-screen pages (library continue-watching, favorites) after the write
+                // succeeds so they re-read on next visible. Only the ref identity is published.
+                dataChangeBus.emit(
+                    DataChangeEvent.WatchedChanged(ref = ref, watched = status == WatchStatus.Watched),
+                )
+                DomainResult.Success(Unit)
+            }
             is DatasourceResult.Failure -> DomainResult.Failure(result.error.toDomainError())
         }
     }

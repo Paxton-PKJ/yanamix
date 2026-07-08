@@ -16,6 +16,7 @@ import me.paxton.yanamix.data.image.ServerTokenResolver
 import me.paxton.yanamix.data.media.CachingMediaRepository
 import me.paxton.yanamix.data.media.FakeMediaUserDataUseCase
 import me.paxton.yanamix.data.media.MediaUserDataUseCase
+import me.paxton.yanamix.data.media.RealDataChangeBus
 import me.paxton.yanamix.data.media.RealMediaUserDataUseCase
 import me.paxton.yanamix.data.playback.FakePlaybackUseCase
 import me.paxton.yanamix.data.playback.PlaybackUseCase
@@ -26,6 +27,7 @@ import me.paxton.yanamix.data.playback.ResolvePlaybackTargetUseCase
 import me.paxton.yanamix.data.server.RealServerRepository
 import me.paxton.yanamix.data.settings.RealLibraryCategoryPreferenceRepository
 import me.paxton.yanamix.data.settings.SettingsRepository
+import me.paxton.yanamix.domain.repository.DataChangeBus
 import me.paxton.yanamix.domain.repository.MediaRepository
 import me.paxton.yanamix.domain.repository.IconPackRepository
 import me.paxton.yanamix.domain.repository.LibraryCategoryPreferenceRepository
@@ -44,6 +46,9 @@ import org.koin.dsl.bind
 import org.koin.dsl.module
 
 val dataFakeModule = module {
+    // App-scoped mutation bus. Fakes don't emit, but holders still subscribe, so the binding
+    // must exist here too (see ADR-0041).
+    single { RealDataChangeBus() } bind DataChangeBus::class
     single { FakeServerRepository() } bind ServerRepository::class
     single { FakeIconPackRepository() } bind IconPackRepository::class
     single { FakeMediaRepository() } bind MediaRepository::class
@@ -69,8 +74,15 @@ val dataFakeModule = module {
 }
 
 val dataRealServerModule = module {
+    // App-scoped mutation bus shared by every writer (media/user-data/session) and reader (holders).
+    // See ADR-0041.
+    single { RealDataChangeBus() } bind DataChangeBus::class
     single { DefaultPlaybackResolver() } bind PlaybackResolver::class
-    single { DefaultPlaybackSessionManager() } bind PlaybackSessionManager::class
+    single {
+        DefaultPlaybackSessionManager(
+            dataChangeBus = get<DataChangeBus>(),
+        )
+    } bind PlaybackSessionManager::class
     single {
         SettingsRepository(
             store = get<SettingsStore>(),
@@ -110,6 +122,7 @@ val dataRealServerModule = module {
             settingsStore = get<SettingsStore>(),
             tokenStore = get<TokenStore>(),
             refreshScope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
+            dataChangeBus = get<DataChangeBus>(),
         )
     } bind MediaRepository::class
     single {
@@ -117,6 +130,7 @@ val dataRealServerModule = module {
             datasource = get(),
             settingsStore = get<SettingsStore>(),
             tokenStore = get<TokenStore>(),
+            dataChangeBus = get<DataChangeBus>(),
         )
     } bind MediaUserDataUseCase::class
     single {

@@ -35,6 +35,7 @@ import java.lang.reflect.Method
 import javax.swing.JFrame
 import javax.swing.Timer
 import kotlin.coroutines.CoroutineContext
+import me.paxton.yanamix.videoplayer.api.PlaybackSpeed
 import me.paxton.yanamix.videoplayer.api.PlayerAudioTrack
 import me.paxton.yanamix.videoplayer.api.PlayerBufferingState
 import me.paxton.yanamix.videoplayer.api.PlayerError
@@ -116,6 +117,8 @@ internal fun DesktopPlayerOverlayWindow(
     danmakuContent: (@Composable () -> Unit)? = null,
     danmakuPanelContent: (@Composable () -> Unit)? = null,
     interactionOptions: PlayerOverlayInteractionOptions = PlayerOverlayInteractionOptions(),
+    currentSpeed: PlaybackSpeed = PlaybackSpeed.Normal,
+    onSpeedSelected: ((Float) -> Unit)? = null,
     overlayHandlesRef: OverlayWindowHandlesRef? = null,
 ) {
     val overlayWindowState = remember {
@@ -226,6 +229,8 @@ internal fun DesktopPlayerOverlayWindow(
                     onPlayEpisode = onPlayEpisode,
                     danmakuPanelContent = danmakuPanelContent,
                     interactionOptions = interactionOptions,
+                    currentSpeed = currentSpeed,
+                    onSpeedSelected = onSpeedSelected,
                 )
             }
         }

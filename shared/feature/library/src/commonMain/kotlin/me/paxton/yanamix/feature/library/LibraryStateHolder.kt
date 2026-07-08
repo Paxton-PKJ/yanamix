@@ -18,6 +18,8 @@ import me.paxton.yanamix.domain.media.MediaType
 import me.paxton.yanamix.domain.media.PageRequest
 import me.paxton.yanamix.domain.media.SortDirection
 import me.paxton.yanamix.domain.id.LibraryId
+import me.paxton.yanamix.domain.repository.DataChangeBus
+import me.paxton.yanamix.domain.repository.DataChangeEvent
 import me.paxton.yanamix.domain.repository.LibraryCategoryPreferenceRepository
 import me.paxton.yanamix.domain.repository.MediaRepository
 import me.paxton.yanamix.domain.settings.LibraryCategoryPreference
@@ -28,6 +30,7 @@ class LibraryStateHolder(
     private val categoryPreferenceRepo: LibraryCategoryPreferenceRepository,
     private val serverId: ServerId,
     private val scope: CoroutineScope,
+    private val dataChangeBus: DataChangeBus,
 ) {
     private val _state = MutableStateFlow<LibraryUiState>(LibraryUiState.Loading)
     val state: StateFlow<LibraryUiState> = _state.asStateFlow()
@@ -60,8 +63,65 @@ class LibraryStateHolder(
     // 非空表示弹窗处于打开态；退出时与 cachedPreference 比较，有变化才持久化 + 本地重组，无变化则完全跳过。
     private var preEditPreference: LibraryCategoryPreference? = null
 
+    // ADR-0041：继续观看行的脏标记。收到「观看状态变更 / 播放结束」事件时置位（本页不在栈顶，不立即重读），
+    // 待页面下次可见（Route 层调 onVisible）时才重读继续观看，成功后清位；重读失败保留旧数据并保留脏位。
+    private var dirtyWatchHistory: Boolean = false
+
     init {
         scope.launch { load(CachePolicy.Default) }
+        observeDataChanges()
+    }
+
+    // ADR-0041：媒体库只关心影响「继续观看」行的变更——显式 mark watched/unwatched 与播放结束。
+    // 只置脏、不在此重读（本页多处于离屏），把重读推迟到可见边界，避免离屏页被频繁唤醒发网络请求。
+    private fun observeDataChanges() {
+        scope.launch {
+            dataChangeBus.events.collect { event ->
+                when (event) {
+                    is DataChangeEvent.WatchedChanged,
+                    is DataChangeEvent.PlaybackProgressChanged,
+                    -> {
+                        if (event.ref.serverId == serverId) dirtyWatchHistory = true
+                    }
+                    is DataChangeEvent.FavoriteChanged -> Unit // 收藏不影响媒体库任何行
+                }
+            }
+        }
+    }
+
+    /**
+     * ADR-0041：页面进入可见（标签变为活动 / 顶层 route 回到本页）时由 Route 层调用。
+     * 仅当继续观看被标脏时重读观看历史（实时端点）；未标脏不发请求。重读失败保留旧数据 + 保留脏位。
+     */
+    fun onVisible() {
+        if (!dirtyWatchHistory) return
+        scope.launch { reloadWatchHistory() }
+    }
+
+    private suspend fun reloadWatchHistory() {
+        // 只有已进入 Content 态才做局部重读；Loading/Error/Empty 态由既有 load/retry 负责，不在此干预。
+        val current = _state.value as? LibraryUiState.Content ?: return
+        val result = mediaRepo.watchHistory(
+            MediaQuery(
+                serverId = serverId,
+                mediaTypes = setOf(MediaType.Movie, MediaType.Episode),
+                cachePolicy = CachePolicy.Default,
+            ),
+        )
+        when (result) {
+            is DomainResult.Success -> {
+                // 归属解析后按可见性过滤，与 load 路径一致；成功才清脏。
+                resolveAttribution(result.value)
+                allWatchHistory = result.value
+                _state.value = buildContentState().let { rebuilt ->
+                    // buildContentState 在无可见分区时返回 Empty；此处仅刷新继续观看行，保持既有 Content 结构。
+                    if (rebuilt is LibraryUiState.Content) current.copy(watchHistoryItems = rebuilt.watchHistoryItems) else current
+                }
+                dirtyWatchHistory = false
+            }
+            // 重读失败：保留旧继续观看数据 + 保留脏位，下次可见再试；不伪造成功、不置 Error 覆盖整页（ADR-0041）。
+            is DomainResult.Failure -> Unit
+        }
     }
 
     fun retry() {

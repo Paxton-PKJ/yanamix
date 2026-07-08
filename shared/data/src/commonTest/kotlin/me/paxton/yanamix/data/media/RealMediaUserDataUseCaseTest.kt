@@ -3,6 +3,8 @@ package me.paxton.yanamix.data.media
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertIs
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.test.runTest
 import me.paxton.yanamix.data.server.RealServerRepository
 import me.paxton.yanamix.datasource.api.DatasourceAuthRequest
@@ -33,6 +35,8 @@ import me.paxton.yanamix.domain.media.MediaItem
 import me.paxton.yanamix.domain.media.MediaQuery
 import me.paxton.yanamix.domain.media.SearchQuery
 import me.paxton.yanamix.domain.playback.WatchStatus
+import me.paxton.yanamix.domain.repository.DataChangeBus
+import me.paxton.yanamix.domain.repository.DataChangeEvent
 import me.paxton.yanamix.playback.testing.FakePlaybackReporter
 import me.paxton.yanamix.platform.api.storage.SettingsStore
 import me.paxton.yanamix.platform.api.storage.TokenStore
@@ -119,6 +123,7 @@ class RealMediaUserDataUseCaseTest {
             datasource = datasource,
             settingsStore = settingsStore,
             tokenStore = tokenStore,
+            dataChangeBus = TestDataChangeBus(),
         )
     }
 
@@ -183,6 +188,14 @@ class RealMediaUserDataUseCaseTest {
         override suspend fun readBoolean(key: String): Boolean? = booleans[key]
         override suspend fun writeBoolean(key: String, value: Boolean?) {
             if (value == null) booleans.remove(key) else booleans[key] = value
+        }
+    }
+
+    private class TestDataChangeBus : DataChangeBus {
+        private val _events = MutableSharedFlow<DataChangeEvent>()
+        override val events: SharedFlow<DataChangeEvent> = _events
+        override fun emit(event: DataChangeEvent) {
+            _events.tryEmit(event)
         }
     }
 }

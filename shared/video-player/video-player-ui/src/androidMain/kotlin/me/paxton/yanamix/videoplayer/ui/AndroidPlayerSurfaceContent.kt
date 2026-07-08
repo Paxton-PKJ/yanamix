@@ -8,6 +8,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import kotlin.time.Duration
 import me.paxton.yanamix.videoplayer.api.MediaPlayer
+import me.paxton.yanamix.videoplayer.api.PlaybackSpeed
 import me.paxton.yanamix.videoplayer.api.PlayerBufferingState
 import me.paxton.yanamix.videoplayer.api.PlayerError
 import me.paxton.yanamix.videoplayer.api.PlayerMedia
@@ -64,6 +65,8 @@ internal actual fun PlatformPlayerSurfaceContent(
     interactionOptions: PlayerOverlayInteractionOptions,
     speedBoost: PlayerSpeedBoostController?,
     batteryPercent: Int?,
+    currentSpeed: PlaybackSpeed,
+    onSpeedSelected: ((Float) -> Unit)?,
 ) {
     Box(
         modifier = Modifier
@@ -116,6 +119,8 @@ internal actual fun PlatformPlayerSurfaceContent(
             interactionOptions = interactionOptions,
             speedBoost = speedBoost,
             batteryPercent = batteryPercent,
+            currentSpeed = currentSpeed,
+            onSpeedSelected = onSpeedSelected,
             brightnessFraction = brightnessFraction,
             onBrightnessChange = onBrightnessChange,
             volumeFraction = volumeFraction,

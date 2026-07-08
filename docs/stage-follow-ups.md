@@ -36,6 +36,8 @@
 
 - [ ] 在 Stage 6 补充：Android 真机 + 桌面验证「交互与界面选项」子页与 overlay 联动（ADR-0038 / fix-report `stage-6-player-interaction-and-overlay-options.md`）。验证：设置子页三组开关（滑动手势：亮度/音量/进度；overlay 显示项：缓冲速度/系统时间/剩余电量/logo；长按倍速：主开关 + 倍率滑条 + 长按滑动调速开关）改动即时持久化并即时反映到播放器 overlay；缓冲速度指示接入真实 mpv `cache-speed`（真机弱网/边下边播时随缓冲变化显示 B/s·KB/s·MB/s，缓冲结束归零，本地文件不显示或恒低）；系统时间随时钟每分钟刷新；剩余电量随充放电变化（Android `ACTION_BATTERY_CHANGED`，桌面无能力应隐藏）；长按加速真机手感（长按阈值触发倍速、松手复原、长按中水平滑动按 `longPressAdjustedMultiplier` 全量程调速并夹到 [1.0, 5.0]、HUD 显示 `formatSpeedMultiplier`）；桌面/TV（非 `InputProfile.Touch`）不显示滑动手势与长按倍速这类「安卓独占」设置项。原因：纯函数 `longPressAdjustedMultiplier` / `formatSpeedMultiplier` / `formatDownloadRate` 已单测覆盖，两端引擎 `cache-speed` 接入与全链路 UI 均编译通过，但真实缓冲速率、电量广播、系统时间刷新、长按手感与平台档位隐藏需真机/桌面确认。
 
+- [ ] 在 Stage 6 补充：常驻倍速控件（overlay 左中部竖列）的返回键折叠与 TV / 遥控器方向键导航（grilling Q7 第三法 + Q10；fix-report `stage-6-player-speed-control.md`）。当前已落地：收起态三段圆角矩形列（加速 0.1× / 数值 / 减速 0.1×）、点数值展开 0.25× 档垂直吸附轮盘、点中心档折叠（Q7 之一）、点轮盘外全屏 scrim 折叠（Q7 之二）、展开态暂停自动隐藏与 Touch 手势。**未落地两项**：(a) Q7 第三法「返回键折叠展开轮盘」——需把 app-shell 的 `systemBackHandler`（LIFO 槽位，见 `App.kt:1105`）下钻到 `video-player-ui`，或在 overlay 层引入等价 BackHandler expect/actual，使展开时返回键先折叠轮盘而非退出播放器；属跨模块导航流变更（中变更，需 ADR）。(b) Q10「Remote 方向键滚动 / OK / 返回折叠」——收起态三元素 DPAD 可达、展开态方向键上下滚动一档、OK/返回折叠；`video-player` 整层当前无任何按键/焦点处理代码。原因：与本 follow-up 第 30 行「选集抽屉 TV 焦点导航」同模式——本轮先交付指针/触摸交互，返回键跨模块下钻与遥控焦点/按键基础设施需真机验证焦点行为，且引入 expect/actual 按键捕获属中变更，不阻塞倍速功能的触摸/指针交付。倍速纯函数（`formatPlaybackSpeedPercent` / `playbackSpeedToNearestTickPercent` / `longPressBoostedSpeed`）已单测覆盖，四模块 desktop+Android 编译通过。
+
 ## Stage 7
 
 - [ ] 在 Stage 7 补充：为 `AppFileSystem` 增加大文件流式读写契约，避免下载视频或压缩包等大文件通过 `readBytes()` / `writeBytes()` 一次性进入 JVM 堆内存。原因：Stage 7 下载、离线与后台执行会引入大文件读写场景，当前 Stage 3 只实现既有基础文件契约。

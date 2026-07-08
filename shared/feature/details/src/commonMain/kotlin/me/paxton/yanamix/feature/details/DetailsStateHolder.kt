@@ -18,6 +18,8 @@ import me.paxton.yanamix.domain.id.MediaRef
 import me.paxton.yanamix.domain.media.MediaDetail
 import me.paxton.yanamix.domain.media.MediaType
 import me.paxton.yanamix.domain.playback.UserTrackSelection
+import me.paxton.yanamix.domain.repository.DataChangeBus
+import me.paxton.yanamix.domain.repository.DataChangeEvent
 import me.paxton.yanamix.domain.repository.MediaRepository
 import me.paxton.yanamix.domain.repository.TrackSelectionRepository
 import me.paxton.yanamix.ui.foundation.retry.RetrySpec
@@ -29,12 +31,18 @@ class DetailsStateHolder(
     private val resolvePlaybackTargetUseCase: ResolvePlaybackTargetUseCase,
     private val trackSelectionRepository: TrackSelectionRepository,
     private val mediaUserDataUseCase: MediaUserDataUseCase,
+    private val dataChangeBus: DataChangeBus,
     private val ref: MediaRef,
     private val requestedPlaybackTargetRef: MediaRef? = null,
     private val scope: CoroutineScope,
 ) {
     private val _state = MutableStateFlow<DetailsUiState>(DetailsUiState.Loading)
     val state: StateFlow<DetailsUiState> = _state.asStateFlow()
+
+    // 本次访问内是否被外部数据变更标记为“需重读”（ADR-0041）。
+    // 详情页对收藏 / 已看做乐观本地更新且自身在栈顶时不重读，故当次自身写操作产生的事件只置脏、不重读，
+    // 保住乐观状态；被其它页面覆盖后返回，才在 onVisible() 携脏重读，从服务器取真实数据。
+    private var dirty: Boolean = false
 
     // Cancels an in-flight track preview when the season changes again before it completes.
     private var resolveTracksJob: Job? = null
@@ -46,6 +54,42 @@ class DetailsStateHolder(
     init {
         scope.launch { load() }
         scope.launch { observeExternalSelectionChanges() }
+        observeDataChanges()
+    }
+
+    /**
+     * 订阅数据变更总线（ADR-0041）。只关心与本详情自身 [ref] 或当前播放目标匹配的事件：
+     * - [DataChangeEvent.FavoriteChanged]：收藏挂在条目自身，匹配 [ref]。
+     * - [DataChangeEvent.WatchedChanged] / [DataChangeEvent.PlaybackProgressChanged]：已看 / 进度挂在播放目标
+     *   （影片自身或当前选中集），匹配 [ref] 或当前播放目标 ref。
+     *
+     * 命中只置脏、不立即重读：详情页对收藏 / 已看做乐观本地更新，自身在栈顶时当次写操作不应触发重读覆盖
+     * 乐观状态（否则闪烁）；被其它页面覆盖后返回，才由 Route 层调用 [onVisible] 携脏重读。
+     */
+    private fun observeDataChanges() {
+        scope.launch {
+            dataChangeBus.events.collect { event ->
+                if (event.ref.serverId != ref.serverId) return@collect
+                val targetRef = (_state.value as? DetailsUiState.Content)?.playbackTargetRef
+                val relevant = when (event) {
+                    is DataChangeEvent.FavoriteChanged -> event.ref == ref
+                    is DataChangeEvent.WatchedChanged,
+                    is DataChangeEvent.PlaybackProgressChanged,
+                    -> event.ref == ref || event.ref == targetRef
+                }
+                if (relevant) dirty = true
+            }
+        }
+    }
+
+    /**
+     * 可见性边界回调（ADR-0041）：详情 route 被其它页面覆盖后重新回到栈顶时由 Route 层调用。
+     * 若被外部变更标脏则重新加载详情（服务器真实数据覆盖本地乐观态）；未标脏则不产生任何请求。
+     */
+    fun onVisible() {
+        if (!dirty) return
+        dirty = false
+        scope.launch { load() }
     }
 
     // Reflects a selection made elsewhere (the player overlay writes the same repository) back into

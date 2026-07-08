@@ -93,9 +93,15 @@ internal fun EmbyBaseItemDto.toMediaItem(
         contentRating = officialRating?.takeIf { it.isNotBlank() },
         genres = genres.filter { it.isNotBlank() },
         tags = tags.filter { it.isNotBlank() },
-        episodeCount = if (mediaType == MediaType.Series) childCount else null,
+        // 集数角标语义：Series 显示全季总集数（RecursiveItemCount），Season 显示该季集数（ChildCount，
+        // 即 Season 的直接子项）。两字段皆 Emby Fields 门控，须在查询 Fields 显式请求。电影等类型不显示集数。
+        episodeCount = when (mediaType) {
+            MediaType.Series -> recursiveItemCount
+            MediaType.Season -> childCount
+            else -> null
+        },
         isFavorite = userData?.isFavorite ?: false,
-        communityRating = communityRating,
+        communityRating = resolveDisplayRating(communityRating, criticRating),
     )
 }
 
@@ -118,9 +124,10 @@ internal fun EmbyBaseItemDto.toMediaDetail(
         overview = overview,
         runtime = runTimeTicks.toDuration(),
         dateCreated = dateCreated.toInstantOrNull(),
-        productionYear = productionYear,
+        productionYear = productionYear ?: premiereDate.toIsoYearOrNull(),
+        productionEndYear = endDate.toIsoYearOrNull(),
         contentRating = officialRating?.takeIf { it.isNotBlank() },
-        communityRating = communityRating,
+        communityRating = resolveDisplayRating(communityRating, criticRating),
         genres = genres.filter { it.isNotBlank() },
         externalIds = providerIds.toExternalIds(),
         externalLinks = externalUrls.toExternalLinks(),
@@ -143,6 +150,7 @@ internal fun EmbyBaseItemDto.toSeasonSummary(
         title = name?.takeIf { it.isNotBlank() } ?: itemId,
         seasonNumber = indexNumber,
         episodeCount = childCount,
+        communityRating = resolveDisplayRating(communityRating, criticRating),
         overview = overview,
         externalLinks = externalUrls.toExternalLinks(),
         images = primaryImageOnly(itemId, imageUrlFactory),
@@ -405,3 +413,12 @@ internal fun String?.toIsoYearOrNull(): Int? {
 // Emby DateCreated 等时间字段为 ISO-8601 时间戳；解析失败时按缺失处理，不伪造时间（与 toWatchedState 一致）。
 internal fun String?.toInstantOrNull(): Instant? =
     this?.takeIf { it.isNotBlank() }?.let { raw -> runCatching { Instant.parse(raw) }.getOrNull() }
+
+/**
+ * 解析展示用评分：CommunityRating 优先（0-10，IMDb/TMDB 式），缺失时回退 CriticRating 并 /10 归一化
+ * （CriticRating 为 0-100 的 RT 番茄计式尺度，查证于 Emby/Jellyfin BaseItem.CriticRating）。
+ * 两者均缺失返回 null（角标/评分行不显示）。归一化依据：CriticRating 在当前 Emby 为 0-100 尺度，
+ * 非 AGENTS.md 禁止的「无依据逻辑」——查证见 ADR-0040 v1.3。
+ */
+internal fun resolveDisplayRating(communityRating: Double?, criticRating: Double?): Double? =
+    communityRating ?: criticRating?.let { it / 10.0 }

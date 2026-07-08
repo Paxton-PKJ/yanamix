@@ -39,6 +39,10 @@ fun MediaPoster(
     height: Dp = posterHeight,
     loadImage: Boolean = true,
     imageScale: Float = 1f,
+    // 海报角标数据：episodeCount 仅剧集/季传入（电影不传），communityRating 有评分即传。
+    // 两者均空时不渲染角标层。详见 [MediaPosterBadges]。
+    episodeCount: Int? = null,
+    communityRating: Double? = null,
     onImageSuccess: () -> Unit = {},
     onImageError: () -> Unit = {},
 ) {
@@ -74,6 +78,12 @@ fun MediaPoster(
                 LaunchedEffect(posterUrl) {
                     onImageSuccess()
                 }
+            }
+            if (episodeCount != null || communityRating != null) {
+                MediaPosterBadges(
+                    episodeCount = episodeCount,
+                    communityRating = communityRating,
+                )
             }
         }
         Text(
