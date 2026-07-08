@@ -21,12 +21,18 @@ internal data class EmbyBaseItemDto(
     @SerialName("EndDate") val endDate: String? = null,
     @SerialName("OfficialRating") val officialRating: String? = null,
     @SerialName("CommunityRating") val communityRating: Double? = null,
+    // CriticRating：评论家聚合评分（Rotten Tomatoes 番茄计等），0-100 尺度（与 CommunityRating 的 0-10 不同）。
+    // 同为 Emby Fields 门控字段，不请求即返回 null。作 CommunityRating 缺失时的 fallback，展示前需 /10 归一化。
+    @SerialName("CriticRating") val criticRating: Double? = null,
     @SerialName("Genres") val genres: List<String> = emptyList(),
     @SerialName("Tags") val tags: List<String> = emptyList(),
     @SerialName("RunTimeTicks") val runTimeTicks: Long? = null,
     @SerialName("IndexNumber") val indexNumber: Int? = null,
     @SerialName("ParentIndexNumber") val parentIndexNumber: Int? = null,
+    // ChildCount = 直接子项数（Series 时为季数，Season 时为该季集数）；RecursiveItemCount = 递归后代总数
+    // （Series 时为全季总集数）。两者均为 Emby Fields 门控字段，不在 Fields 请求即返回 null。
     @SerialName("ChildCount") val childCount: Int? = null,
+    @SerialName("RecursiveItemCount") val recursiveItemCount: Int? = null,
     @SerialName("ProviderIds") val providerIds: Map<String, String> = emptyMap(),
     // Emby BaseItemDto.ExternalUrls：服务端预生成的外部链接列表（[{Name, Url}]，如 IMDb / TheMovieDb / Trakt）。
     // 原样透传，不自造 URL 模板。见 docs/external/emby-sdk Documentation: BaseItemDto.ExternalUrls: ExternalUrl[]。

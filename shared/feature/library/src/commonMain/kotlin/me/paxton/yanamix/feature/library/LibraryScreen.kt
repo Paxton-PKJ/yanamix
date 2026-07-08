@@ -1365,6 +1365,9 @@ private fun MediaRow(
                         subtitle = media.libraryMediaCardSubtitle(),
                         loadImage = imageLoadKey in loadState.imageLoadKeys,
                         imageScale = imageScale,
+                        // 集数角标仅剧集（电影不传 episodeCount）；评分角标有评分即显示。
+                        episodeCount = media.episodeCountIfSeries(),
+                        communityRating = media.communityRating,
                         onImageSuccess = { loadState.markAttempted(index) },
                         onImageError = { loadState.markAttempted(index) },
                     )
@@ -1654,6 +1657,10 @@ internal fun MediaItem.libraryMediaCardSubtitle(): String {
     val yearLabel = productionYearRangeLabel(lang)
     return yearLabel?.let { "$typeName · $it" } ?: typeName
 }
+
+// 集数角标仅剧集显示（电影不需要集数）；季在详情页/收藏页单独处理。
+internal fun MediaItem.episodeCountIfSeries(): Int? =
+    if (type == MediaType.Series) episodeCount else null
 
 private fun MediaItem.productionYearRangeLabel(language: AppDisplayLanguage): String? {
     val startYear = productionYear ?: return productionEndYear?.toString()

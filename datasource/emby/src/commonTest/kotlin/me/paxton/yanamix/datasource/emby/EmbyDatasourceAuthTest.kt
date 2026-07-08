@@ -168,15 +168,15 @@ class EmbyDatasourceAuthTest {
 
     @Test
     fun latestUsesSuggestionsEndpointWhenPersonalizedResultsExist() = runTest {
-        // 推荐页主路径（ADR-0036）：/Users/{UserId}/Suggestions 返回个性化条目时，
-        // 直接使用其结果，不再请求 /Items/Latest 回退链路。
+        // 推荐页主路径（ADR-0036 v1.4）：/Users/{UserId}/Suggestions 只回裸条目（忽略 Fields），
+        // 故取其 Id 后走 /Items?Ids= 两步补全完整元数据，不请求 /Items/Latest 回退链路。
         val requestedUrls = mutableListOf<String>()
         val datasource = datasourceWith { url ->
             requestedUrls += url
             when {
                 url.contains("/Users/user-1/Suggestions") -> suggestionsItemsResponse
                 url.contains("/Users/user-1/Items/Latest") -> latestLatestIdsResponse
-                url.contains("/Users/user-1/Items") -> latestDetailItemsResponse
+                url.contains("/Users/user-1/Items") -> suggestionsDetailItemsResponse
                 else -> error("Unexpected URL: $url")
             }
         }
@@ -191,24 +191,32 @@ class EmbyDatasourceAuthTest {
 
         val success = assertIs<DatasourceResult.Success<PagedResult<MediaItem>>>(result)
         assertEquals(listOf("suggested-movie", "suggested-series"), success.value.items.map { it.ref.mediaId.value })
+        // 补全步骤（/Items?Ids=）带回门控字段：评分/分级/题材现在映射进 MediaItem（修复轮播只显示年份+类型）。
+        val movie = success.value.items.first { it.ref.mediaId.value == "suggested-movie" }
+        assertEquals(8.5, movie.communityRating)
+        assertEquals("PG-13", movie.contentRating)
+        assertEquals(listOf("Action", "Sci-Fi"), movie.genres)
         val suggestionsUrl = requestedUrls.first { it.contains("/Users/user-1/Suggestions") }
         // Recursive=true 与 IncludeItemTypes 同发（ADR-0036 修订）：与 resume/browse 查询构造器一致。
-        // 注：部分服务器即便带此参数 IncludeItemTypes 仍不可靠（ADR-0025），故映射后另有客户端类型
+        // 注：部分服务器即便带此参数 IncludeItemTypes 仍不可靠（ADR-0025），故补全后另有客户端类型
         // 收敛兜底，见 latestKeepsOnlyRequestedMediaTypesWhenSuggestionsReturnMixedTypes。
         assertTrue(suggestionsUrl.contains("Recursive=true"))
         assertTrue(suggestionsUrl.contains("IncludeItemTypes=Movie%2CSeries"))
+        // 补全请求命中 /Items（非 /Items/Latest 回退链路）。
+        assertTrue(requestedUrls.any { it.contains("/Users/user-1/Items") && it.contains("Ids=") })
         assertFalse(requestedUrls.any { it.contains("/Users/user-1/Items/Latest") })
     }
 
     @Test
     fun latestKeepsOnlyRequestedMediaTypesWhenSuggestionsReturnMixedTypes() = runTest {
-        // 客户端类型收敛（ADR-0025 / ADR-0036 v1.3）：部分 Emby 服务器即便请求带
-        // IncludeItemTypes=Movie,Series&Recursive=true，Suggestions 仍返回 CollectionFolder/BoxSet
-        // 等非请求类型（IncludeItemTypes 运行时不可靠）。latest() 必须在客户端按 query.mediaTypes
-        // 收敛，剔除这些「打不开详情页」的奇怪条目，只保留 Movie/Series。
+        // 客户端类型收敛（ADR-0025 / ADR-0036 v1.3、v1.4）：部分 Emby 服务器即便请求带
+        // IncludeItemTypes=Movie,Series&Recursive=true，仍返回 CollectionFolder/BoxSet 等非请求
+        // 类型（IncludeItemTypes 运行时不可靠）。v1.4 起类型收敛发生在补全响应（/Items?Ids=）上：
+        // latest() 必须按 query.mediaTypes 收敛，剔除这些「打不开详情页」的奇怪条目，只保留 Movie/Series。
         val datasource = datasourceWith { url ->
             when {
                 url.contains("/Users/user-1/Suggestions") -> mixedTypeSuggestionsResponse
+                url.contains("/Users/user-1/Items") -> mixedTypeDetailItemsResponse
                 else -> error("Unexpected URL: $url")
             }
         }
@@ -347,7 +355,8 @@ class EmbyDatasourceAuthTest {
     }
 
     @Test
-    fun searchMapsSeriesEpisodeCountFromChildCount() = runTest {
+    fun searchMapsSeriesEpisodeCountFromRecursiveItemCount() = runTest {
+        // Series 集数角标语义为「全季总集数」= RecursiveItemCount（62），而非 ChildCount（5=季数）。
         val datasource = datasourceWith(HttpStatusCode.OK, seriesItemsResponse)
 
         val result = datasource.search(
@@ -365,6 +374,31 @@ class EmbyDatasourceAuthTest {
         assertEquals(2008, series.productionYear)
         assertEquals(2013, series.productionEndYear)
         assertEquals(62, series.episodeCount)
+    }
+
+    @Test
+    fun searchResolvesDisplayRatingWithCriticRatingFallback() = runTest {
+        // 评分解析（ADR-0040 v1.3）：CommunityRating 优先（0-10）；缺失时回退 CriticRating 并 /10 归一化
+        // （0-100 RT 番茄计 → 0-10）；两者均缺失为 null（角标不显示）。
+        val datasource = datasourceWith(HttpStatusCode.OK, ratingFallbackItemsResponse)
+
+        val result = datasource.search(
+            session(),
+            SearchQuery(
+                serverId = ServerId("server-1"),
+                keyword = "Example",
+                mediaTypes = setOf(MediaType.Movie),
+            ),
+        )
+
+        val success = assertIs<DatasourceResult.Success<PagedResult<MediaItem>>>(result)
+        val byId = success.value.items.associateBy { it.ref.mediaId.value }
+        // CommunityRating=7.5 优先，不被 CriticRating=85 覆盖。
+        assertEquals(7.5, byId["movie-community"]?.communityRating)
+        // CommunityRating 缺失，回退 CriticRating=85 → /10 归一化为 8.5。
+        assertEquals(8.5, byId["movie-critic-only"]?.communityRating)
+        // 两者均缺失，为 null。
+        assertEquals(null, byId["movie-none"]?.communityRating)
     }
 
     @Test
@@ -639,12 +673,39 @@ class EmbyDatasourceAuthTest {
                             "Type": "Series",
                             "ProductionYear": 2008,
                             "EndDate": "2013-09-29T00:00:00.0000000Z",
-                            "ChildCount": 62,
+                            "ChildCount": 5,
+                            "RecursiveItemCount": 62,
                             "ImageTags": { "Primary": "series-primary-tag", "Banner": "series-banner-tag" },
                             "BackdropImageTags": ["series-backdrop-tag"]
                         }
                     ],
                     "TotalRecordCount": 1
+                }
+        """
+
+        const val ratingFallbackItemsResponse = """
+                {
+                    "Items": [
+                        {
+                            "Id": "movie-community",
+                            "Name": "Community Movie",
+                            "Type": "Movie",
+                            "CommunityRating": 7.5,
+                            "CriticRating": 85
+                        },
+                        {
+                            "Id": "movie-critic-only",
+                            "Name": "Critic Only Movie",
+                            "Type": "Movie",
+                            "CriticRating": 85
+                        },
+                        {
+                            "Id": "movie-none",
+                            "Name": "No Rating Movie",
+                            "Type": "Movie"
+                        }
+                    ],
+                    "TotalRecordCount": 3
                 }
         """
 
@@ -824,6 +885,63 @@ class EmbyDatasourceAuthTest {
                         }
                     ],
                     "TotalRecordCount": 2
+                }
+        """
+
+        // Suggestions 两步补全（ADR-0036 v1.4）第二步 /Items?Ids= 的完整元数据响应：
+        // Suggestions 端点只回裸条目，主路径取其 Id 后走此端点补全 CommunityRating/OfficialRating/Genres。
+        // Id 与 suggestionsItemsResponse 对应，附带门控字段以验证补全后评分/分级/题材可用。
+        const val suggestionsDetailItemsResponse = """
+                {
+                    "Items": [
+                        {
+                            "Id": "suggested-movie",
+                            "Name": "Suggested Movie",
+                            "Type": "Movie",
+                            "CommunityRating": 8.5,
+                            "OfficialRating": "PG-13",
+                            "Genres": ["Action", "Sci-Fi"]
+                        },
+                        {
+                            "Id": "suggested-series",
+                            "Name": "Suggested Series",
+                            "Type": "Series",
+                            "CommunityRating": 9.1,
+                            "OfficialRating": "TV-14",
+                            "Genres": ["Drama"]
+                        }
+                    ],
+                    "TotalRecordCount": 2
+                }
+        """
+
+        // 混杂类型两步补全的第二步响应：补全后仍含 CollectionFolder/BoxSet 等非请求类型
+        // （ADR-0025：IncludeItemTypes 运行时不可靠），供 latest() 客户端按 mediaTypes 收敛验证。
+        const val mixedTypeDetailItemsResponse = """
+                {
+                    "Items": [
+                        {
+                            "Id": "suggested-movie",
+                            "Name": "Suggested Movie",
+                            "Type": "Movie"
+                        },
+                        {
+                            "Id": "library-folder",
+                            "Name": "电影库",
+                            "Type": "CollectionFolder"
+                        },
+                        {
+                            "Id": "some-boxset",
+                            "Name": "合集",
+                            "Type": "BoxSet"
+                        },
+                        {
+                            "Id": "suggested-series",
+                            "Name": "Suggested Series",
+                            "Type": "Series"
+                        }
+                    ],
+                    "TotalRecordCount": 4
                 }
         """
 

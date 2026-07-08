@@ -246,8 +246,11 @@ internal class EmbyDatasource(
     ): DatasourceResult<PagedResult<MediaItem>> {
         val context = authContext(session) ?: return missingTokenFailure()
         val client = clientFactory(session.serverUrl, clientProfile, logger)
-        // 主路径：/Users/{UserId}/Suggestions 一步返回完整元数据（该端点支持 Fields，
-        // 不同于只返回裸 ID 数组的 /Items/Latest）。
+        // 主路径 Step 1：/Users/{UserId}/Suggestions 拿个性化推荐条目。
+        // 实测（多台服务器，见 ADR-0036 v1.4）该端点忽略请求里的 Fields，只回「裸条目」——
+        // 仅含 Id/Name/Type/ProductionYear/RunTimeTicks 等基础字段，CommunityRating/OfficialRating/
+        // Genres 等门控字段一律缺失，导致轮播只显示年份+类型、缺评分/分级/题材。故不直接用
+        // Suggestions 结果喂轮播，只取其 Id 列表，再走 Step 2 补全完整元数据。
         val suggestionsResult = client.send<EmbyQueryResultDto<EmbyBaseItemDto>>(
             request = EmbyRequest.get(
                 endpoint = EmbyEndpoint.userSuggestions(session.user.id.value),
@@ -267,52 +270,46 @@ internal class EmbyDatasource(
                 return suggestionsResult
             }
         }
-        val rawSuggestionCount = rawSuggestions.size
-        val mappedSuggestions = rawSuggestions.mapNotNull { dto ->
-            dto.toMediaItem(
-                serverId = query.serverId,
-                userId = session.user.id,
-                imageUrlFactory = client::imageUrl,
-            )
-        }
-        // 客户端按调用方请求的 mediaTypes 收敛推荐结果。
-        // 依据（AGENTS.md 允许新增限制的第 2、3 条）：
-        //   1) 调用方（推荐页 LibraryStateHolder）已在 query.mediaTypes 明确要求 Movie/Series，
-        //      Suggestions 请求也带了 IncludeItemTypes=Movie,Series&Recursive=true。此过滤只是兑现
-        //      调用方早已传入的类型契约，不是无依据的新限制。
-        //   2) ADR-0025 实跑结论：Emby 条目端点的 IncludeItemTypes 运行时不可靠——部分服务器
-        //      （实测 emby.bangumi.ca）即便带 IncludeItemTypes&Recursive=true，Suggestions 仍返回
-        //      库视图文件夹/合集等非请求类型，经 toMediaItem 映射为 Folder/Collection/Unknown 后
-        //      成为推荐轮播里「打不开详情页」的奇怪条目。团队对该平台限制的既定处理方式就是客户端处理。
-        //   3) 与 browse 查询构造器（本文件 latest 上方 library 分支）已有的
-        //      `query.mediaTypes.isEmpty() || ...` 客户端过滤约定一致，是沿用现有约定。
-        // 该过滤不截断合法内容：剔除的恰是 Movie/Series 之外、本就不该出现在推荐区的条目；
-        // mediaTypes 为空时不过滤，保持原有成功路径不变。
-        val suggestions = mappedSuggestions.filter {
-            query.mediaTypes.isEmpty() || it.type in query.mediaTypes
-        }
-        if (suggestions.isNotEmpty()) {
-            // 可观测：raw=端点原始条数，mapped=映射成功条数，kept=类型收敛后保留条数。
-            // 当 kept<mapped 时即说明端点返回了非请求类型（印证 ADR-0025），便于在真实服务器上排查。
+        val suggestionIds = rawSuggestions.mapNotNull { it.id?.takeIf(String::isNotBlank) }
+        if (suggestionIds.isEmpty()) {
+            // 回退：个性化推荐为空（新用户/无观看历史）时，用最新入库兜底。
             logger?.log(
                 LogLevel.Info,
                 tag = embyLogTag,
-                message = "latest(): 命中个性化推荐 Suggestions。raw=$rawSuggestionCount mapped=${mappedSuggestions.size} kept=${suggestions.size}",
+                message = "latest(): Suggestions 成功但为空（raw=${rawSuggestions.size}），回退到 /Items/Latest 最新入库。",
             )
-            return DatasourceResult.Success(PagedResult(items = suggestions))
+            return latestByRecentlyAdded(session = session, query = query, client = client, context = context)
         }
-        // 回退：个性化推荐为空（新用户/无观看历史）时，用最新入库兜底。
+        // 主路径 Step 2：用 Suggestions 的 Id 列表走 /Items?Ids= 补全完整元数据（该端点认 Fields，
+        // latestDetailQueryParameters 已带 CommunityRating/OfficialRating/Genres），映射后按
+        // query.mediaTypes 客户端收敛（依据同 hydrateLatestDetails 内注释：ADR-0025 类型契约兑现）。
+        val hydrated = hydrateLatestDetails(session, query, client, context, suggestionIds)
+        val hydratedItems = when (hydrated) {
+            is DatasourceResult.Success -> hydrated.value.items
+            is DatasourceResult.Failure -> return hydrated
+        }
+        if (hydratedItems.isNotEmpty()) {
+            // 可观测：raw=Suggestions 原始条数，ids=取到的 Id 数，kept=补全并按类型收敛后保留条数。
+            // kept<ids 即说明 Suggestions 返回了非请求类型（印证 ADR-0025），便于真实服务器排查。
+            logger?.log(
+                LogLevel.Info,
+                tag = embyLogTag,
+                message = "latest(): 命中个性化推荐 Suggestions（两步补全）。raw=${rawSuggestions.size} ids=${suggestionIds.size} kept=${hydratedItems.size}",
+            )
+            return DatasourceResult.Success(PagedResult(items = hydratedItems))
+        }
+        // 回退：补全后按类型收敛为空（Suggestions 全为非请求类型，ADR-0025）时，用最新入库兜底。
         logger?.log(
             LogLevel.Info,
             tag = embyLogTag,
-            message = "latest(): Suggestions 成功但可用条目为空（raw=$rawSuggestionCount），回退到 /Items/Latest 最新入库。",
+            message = "latest(): Suggestions 补全后可用条目为空（raw=${rawSuggestions.size}），回退到 /Items/Latest 最新入库。",
         )
         return latestByRecentlyAdded(session = session, query = query, client = client, context = context)
     }
 
     // 最新入库两步流程（推荐端点为空时的回退路径，ADR-0036）：
     //   Step 1: /Items/Latest 快速拿 ID 列表（字段不全）；
-    //   Step 2: /Items?Ids=... 按 ID 拉完整元数据。
+    //   Step 2: /Items?Ids=... 按 ID 拉完整元数据（复用 hydrateLatestDetails）。
     private suspend fun latestByRecentlyAdded(
         session: DatasourceAuthSession,
         query: MediaQuery,
@@ -331,6 +328,24 @@ internal class EmbyDatasource(
             is DatasourceResult.Failure -> return idsResult
         }
         if (ids.isEmpty()) return DatasourceResult.Success(PagedResult(items = emptyList()))
+        return hydrateLatestDetails(session, query, client, context, ids)
+    }
+
+    // 按 Id 列表补全完整元数据（ADR-0036 v1.4）：走 /Items?Ids=（该端点认 Fields，
+    // latestDetailQueryParameters 已带 CommunityRating/OfficialRating/Genres），映射后按
+    // query.mediaTypes 客户端收敛。供主路径（Suggestions 只回裸条目，须二次补全）与回退路径
+    // （/Items/Latest 只回 Id）共用。返回顺序与传入 ids 一致。
+    // 客户端类型收敛依据（AGENTS.md 允许新增限制第 2、3 条）：调用方 query.mediaTypes 已明确要求
+    // Movie/Series；ADR-0025 实跑结论 Emby IncludeItemTypes 运行时不可靠，部分服务器仍回文件夹/合集，
+    // 经 toMediaItem 映射后成为「打不开详情页」的奇怪条目，故按已传入的类型契约收敛（mediaTypes 为空不过滤）。
+    private suspend fun hydrateLatestDetails(
+        session: DatasourceAuthSession,
+        query: MediaQuery,
+        client: EmbyHttpClient,
+        context: EmbyAuthContext,
+        ids: List<String>,
+    ): DatasourceResult<PagedResult<MediaItem>> {
+        if (ids.isEmpty()) return DatasourceResult.Success(PagedResult(items = emptyList()))
         val detailResult = client.send<EmbyQueryResultDto<EmbyBaseItemDto>>(
             request = EmbyRequest.get(
                 endpoint = EmbyEndpoint.userItems(session.user.id.value),
@@ -343,8 +358,6 @@ internal class EmbyDatasource(
                 val itemsById = detailResult.value.items.associateBy { it.id }
                 DatasourceResult.Success(
                     PagedResult(
-                        // 与主路径 Suggestions 一致，按 query.mediaTypes 客户端收敛（依据同上：ADR-0025
-                        // Emby IncludeItemTypes 运行时不可靠）。mediaTypes 为空时不过滤。
                         items = ids.mapNotNull { id ->
                             itemsById[id]?.toMediaItem(
                                 serverId = query.serverId,
@@ -947,7 +960,9 @@ internal class EmbyDatasource(
         EmbyQueryParameter("EnableImageTypes", embyImageTypes),
         // ParentLogoImageTag pulls the series logo onto episode details so the player overlay can show
         // the series logo during episode playback (episodes have no own Logo).
-        EmbyQueryParameter("Fields", "Overview,PrimaryImageAspectRatio,ProviderIds,ImageTags,People,DateCreated,ExternalUrls,Chapters,ParentLogoImageTag"),
+        // CommunityRating/OfficialRating 为 Emby Fields 门控字段（不请求即不返回），详情页元信息行的评分/分级依赖它们。
+        // PremiereDate/EndDate 同为 Fields 门控字段：PremiereDate 用于 ProductionYear 缺失时回退取年份，EndDate 用于剧集完结年份区间。
+        EmbyQueryParameter("Fields", "Overview,PrimaryImageAspectRatio,ProviderIds,ImageTags,People,DateCreated,ExternalUrls,Chapters,ParentLogoImageTag,CommunityRating,CriticRating,OfficialRating,PremiereDate,EndDate"),
     )
 
     private fun personQueryParameters(userId: String): List<EmbyQueryParameter> = listOf(
@@ -1033,7 +1048,9 @@ internal class EmbyDatasource(
         add(EmbyQueryParameter("EnableUserData", "true"))
         add(EmbyQueryParameter("EnableImages", "true"))
         add(EmbyQueryParameter("EnableImageTypes", embyImageTypes))
-        add(EmbyQueryParameter("Fields", "Overview,PrimaryImageAspectRatio,ProviderIds,ImageTags,Genres,Tags,PremiereDate,EndDate"))
+        // ChildCount/RecursiveItemCount 为 Emby Fields 门控字段（不请求即返回 null）：媒体卡集数角标依赖它们。
+        // Series 用 RecursiveItemCount（全季总集数），Season 用 ChildCount（该季集数）——见 EmbyMediaMapper.toMediaItem。
+        add(EmbyQueryParameter("Fields", "Overview,PrimaryImageAspectRatio,ProviderIds,ImageTags,Genres,Tags,PremiereDate,EndDate,CommunityRating,CriticRating,ChildCount,RecursiveItemCount"))
         page.offset.takeIf { it > 0 }?.let { add(EmbyQueryParameter("StartIndex", it.toString())) }
         page.limit?.let { add(EmbyQueryParameter("Limit", it.toString())) }
         sort?.let { mediaSort ->
@@ -1057,7 +1074,9 @@ internal class EmbyDatasource(
         add(EmbyQueryParameter("EnableUserData", "true"))
         add(EmbyQueryParameter("EnableImages", "true"))
         add(EmbyQueryParameter("EnableImageTypes", embyImageTypes))
-        add(EmbyQueryParameter("Fields", "Overview,PrimaryImageAspectRatio,ProviderIds,ImageTags,Genres,Tags,PremiereDate,EndDate"))
+        // ChildCount/RecursiveItemCount 为 Emby Fields 门控字段（不请求即不返回）：卡片集数角标依赖它们。
+        // Series 用 RecursiveItemCount（全季总集数），Season 用 ChildCount（该季集数）——见 EmbyMediaMapper.toMediaItem。
+        add(EmbyQueryParameter("Fields", "Overview,PrimaryImageAspectRatio,ProviderIds,ImageTags,Genres,Tags,PremiereDate,EndDate,CommunityRating,CriticRating,ChildCount,RecursiveItemCount"))
         page.offset.takeIf { it > 0 }?.let { add(EmbyQueryParameter("StartIndex", it.toString())) }
         page.limit?.let { add(EmbyQueryParameter("Limit", it.toString())) }
     }
@@ -1076,7 +1095,7 @@ internal class EmbyDatasource(
         add(EmbyQueryParameter("EnableUserData", "true"))
         add(EmbyQueryParameter("EnableImages", "true"))
         add(EmbyQueryParameter("EnableImageTypes", embyImageTypes))
-        add(EmbyQueryParameter("Fields", "Overview,PrimaryImageAspectRatio,ProviderIds,ImageTags,PremiereDate,EndDate,CommunityRating,OfficialRating,Genres"))
+        add(EmbyQueryParameter("Fields", "Overview,PrimaryImageAspectRatio,ProviderIds,ImageTags,PremiereDate,EndDate,CommunityRating,CriticRating,OfficialRating,Genres"))
         page.limit?.let { add(EmbyQueryParameter("Limit", it.toString())) }
     }
 
@@ -1092,7 +1111,7 @@ internal class EmbyDatasource(
         EmbyQueryParameter("EnableUserData", "true"),
         EmbyQueryParameter("EnableImages", "true"),
         EmbyQueryParameter("EnableImageTypes", embyImageTypes),
-        EmbyQueryParameter("Fields", "Overview,PrimaryImageAspectRatio,ProviderIds,ImageTags,PremiereDate,EndDate,CommunityRating,OfficialRating,Genres"),
+        EmbyQueryParameter("Fields", "Overview,PrimaryImageAspectRatio,ProviderIds,ImageTags,PremiereDate,EndDate,CommunityRating,CriticRating,OfficialRating,Genres"),
     )
 
     private fun MediaQuery.toEmbyResumeQueryParameters(): List<EmbyQueryParameter> = buildList {
@@ -1196,7 +1215,9 @@ internal class EmbyDatasource(
         add(EmbyQueryParameter("EnableUserData", "true"))
         add(EmbyQueryParameter("EnableImages", "true"))
         add(EmbyQueryParameter("EnableImageTypes", embyImageTypes))
-        add(EmbyQueryParameter("Fields", "Overview,PrimaryImageAspectRatio,ProviderIds,ImageTags,Genres,Tags,PremiereDate,EndDate"))
+        // ChildCount/RecursiveItemCount 为 Emby Fields 门控字段（不请求即返回 null）：卡片集数角标依赖它们。
+        // Series 取 RecursiveItemCount（全季总集数），Season 取 ChildCount（本季集数），见 EmbyMediaMapper.toMediaItem。
+        add(EmbyQueryParameter("Fields", "Overview,PrimaryImageAspectRatio,ProviderIds,ImageTags,Genres,Tags,PremiereDate,EndDate,CommunityRating,CriticRating,ChildCount,RecursiveItemCount"))
         page.offset.takeIf { it > 0 }?.let { add(EmbyQueryParameter("StartIndex", it.toString())) }
         page.limit?.let { add(EmbyQueryParameter("Limit", it.toString())) }
     }
@@ -1207,7 +1228,8 @@ internal class EmbyDatasource(
         EmbyQueryParameter("EnableUserData", "true"),
         EmbyQueryParameter("EnableImages", "true"),
         EmbyQueryParameter("EnableImageTypes", embyImageTypes),
-        EmbyQueryParameter("Fields", "Overview,PrimaryImageAspectRatio,ProviderIds,ImageTags,DateCreated,ExternalUrls,Chapters"),
+        // CommunityRating/OfficialRating 为 Emby Fields 门控字段：季/集详情的评分、分级依赖它们才返回。
+        EmbyQueryParameter("Fields", "Overview,PrimaryImageAspectRatio,ProviderIds,ImageTags,DateCreated,ExternalUrls,Chapters,CommunityRating,CriticRating,OfficialRating"),
     )
 
     private fun Set<me.paxton.yanamix.domain.media.MediaType>.toIncludeItemTypes(): String? =

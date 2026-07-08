@@ -33,6 +33,8 @@ internal fun CachedMediaItem.toDomain(images: List<CachedMediaImage>): MediaItem
     productionEndYear = production_end_year?.toInt(),
     images = images.map { it.toDomain() },
     watchedState = null,
+    episodeCount = episode_count?.toInt(),
+    communityRating = community_rating,
 )
 
 internal fun CachedMediaImage.toDomain(): MediaImage = MediaImage(

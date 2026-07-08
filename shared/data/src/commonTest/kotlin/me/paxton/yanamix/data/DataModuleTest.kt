@@ -184,6 +184,7 @@ class DataModuleTest {
             cache = FileRef("build/test-cache"),
             settings = FileRef("build/test-settings"),
             downloads = FileRef("build/test-downloads"),
+            fonts = FileRef("build/test-fonts"),
         )
 
         override suspend fun exists(file: FileRef): Boolean = false

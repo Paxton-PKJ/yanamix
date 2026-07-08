@@ -20,6 +20,8 @@ data class MediaDetail(
     /** 入库时间（Emby DateCreated，UTC ISO-8601）。缺失时为 null，不伪造时间。 */
     val dateCreated: Instant? = null,
     val productionYear: Int? = null,
+    /** 剧集完结年份（Emby EndDate 的年份）。用于详情页展示整部剧集的年份区间；电影/未完结剧集为 null。 */
+    val productionEndYear: Int? = null,
     val contentRating: String? = null,
     val communityRating: Double? = null,
     val genres: List<String> = emptyList(),

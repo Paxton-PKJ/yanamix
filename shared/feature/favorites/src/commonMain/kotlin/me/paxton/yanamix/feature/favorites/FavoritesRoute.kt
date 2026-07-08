@@ -6,6 +6,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -69,6 +70,7 @@ import me.paxton.yanamix.domain.settings.AppDisplayLanguage
 import me.paxton.yanamix.domain.settings.AppLanguageSettings
 import me.paxton.yanamix.ui.foundation.component.LocalCardHighlighted
 import me.paxton.yanamix.ui.foundation.component.MediaPoster
+import me.paxton.yanamix.ui.foundation.component.MediaPosterBadges
 import me.paxton.yanamix.ui.foundation.component.YanamixActionSurface
 import me.paxton.yanamix.ui.foundation.component.YanamixButton
 import me.paxton.yanamix.ui.foundation.component.YanamixCheckboxRow
@@ -530,10 +532,14 @@ private fun FavoritesResultRow(
             horizontalArrangement = Arrangement.spacedBy(spacingM),
             verticalAlignment = Alignment.CenterVertically,
         ) {
+            // List 样式同样渲染角标：集数仅剧集/季（电影不传），评分有即显示；Person 无 item 故两值均 null。
+            val mediaItem = (result as? SearchResult.Media)?.item
             MediaPoster(
                 images = result.images(),
                 title = result.title(),
                 imageScale = imageScale,
+                episodeCount = mediaItem?.episodeCountIfSeriesOrSeason(),
+                communityRating = mediaItem?.communityRating,
             )
             Column(modifier = Modifier.weight(1f)) {
                 Text(
@@ -591,10 +597,7 @@ private fun FavoritesPosterCard(
                         contentScale = ContentScale.Crop,
                     )
                 }
-                FavoritesSeriesEpisodeCountBadge(
-                    text = result.seriesEpisodeCountText(strings),
-                    modifier = Modifier.align(Alignment.TopEnd).padding(spacingXS),
-                )
+                posterBadges(result)
             }
             FavoritesCaption(title = result.title(), subtitle = result.subtitle(strings))
         }
@@ -649,37 +652,11 @@ private fun FavoritesLandscapeCard(
                         contentScale = ContentScale.Crop,
                     )
                 }
-                FavoritesSeriesEpisodeCountBadge(
-                    text = result.seriesEpisodeCountText(strings),
-                    modifier = Modifier.align(Alignment.TopEnd).padding(spacingS),
-                )
+                // 四种样式（含横幅 BannerCards）统一加角标：集数仅剧集/季，评分有即显示。
+                posterBadges(result)
             }
             FavoritesCaption(title = result.title(), subtitle = result.subtitle(strings))
         }
-    }
-}
-
-@Composable
-private fun FavoritesSeriesEpisodeCountBadge(
-    text: String?,
-    modifier: Modifier = Modifier,
-) {
-    if (text == null) return
-    Box(
-        modifier = modifier
-            .background(
-                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.88f),
-                shape = RoundedCornerShape(cornerRadiusM),
-            )
-            .padding(horizontal = spacingS, vertical = spacingXS),
-    ) {
-        Text(
-            text = text,
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurface,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
     }
 }
 
@@ -1192,12 +1169,18 @@ private fun SearchResult.subtitle(strings: FavoritesStrings): String? = when (th
     is SearchResult.Person -> null
 }
 
-// 剧集角标：仅剧集类型且带集数时显示，与搜索页 seriesEpisodeCountText 逻辑一致。
-private fun SearchResult.seriesEpisodeCountText(strings: FavoritesStrings): String? {
-    val item = (this as? SearchResult.Media)?.item ?: return null
-    if (item.type != MediaType.Series) return null
-    return item.episodeCount?.let { count -> strings.episodeCount(count) }
+// 海报角标：集数仅剧集/季（电影不传），评分有即显示。Person 无角标。
+@Composable
+private fun BoxScope.posterBadges(result: SearchResult) {
+    val item = (result as? SearchResult.Media)?.item ?: return
+    MediaPosterBadges(
+        episodeCount = item.episodeCountIfSeriesOrSeason(),
+        communityRating = item.communityRating,
+    )
 }
+
+private fun MediaItem.episodeCountIfSeriesOrSeason(): Int? =
+    if (type == MediaType.Series || type == MediaType.Season) episodeCount else null
 
 private fun MediaItem.yearRangeLabel(language: AppDisplayLanguage): String? {
     val startYear = productionYear

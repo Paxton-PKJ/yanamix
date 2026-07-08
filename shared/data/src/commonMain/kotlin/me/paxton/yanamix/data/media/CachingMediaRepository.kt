@@ -65,13 +65,23 @@ class CachingMediaRepository(
     }
 
     override suspend fun latest(query: MediaQuery): DomainResult<List<MediaItem>> = withStorageErrorMapping {
-        // 缓存键带数据来源语义版本段（v3）：latest() 的数据源语义每次变更时递增该段，使旧缓存自然失效，
+        // 缓存键带数据来源语义版本段（v4）：latest() 的数据源语义每次变更时递增该段，使旧缓存自然失效，
         // 不被新代码原样命中返回而导致变更在既有服务器上「不生效」。变更历史：
         //   v2：ADR-0036 将数据源从 /Items/Latest 切换为 /Users/{UserId}/Suggestions；
         //   v3：datasource 层对 Suggestions/回退结果新增按 query.mediaTypes 的客户端类型收敛
         //       （ADR-0025：Emby IncludeItemTypes 运行时不可靠，部分服务器仍返回文件夹/合集等非请求类型），
         //       v2 缓存里可能存有未收敛的杂类型条目，故递增使其失效。
-        val cacheKey = "latest:v3:${query.serverId.value}"
+        //   v4：ADR-0036 v1.4 实测 Suggestions 端点忽略 Fields、只回裸条目（缺 CommunityRating/
+        //       OfficialRating/Genres），datasource 改为「Suggestions 取 Id → /Items?Ids= 两步补全」；
+        //       v3 缓存里存的是缺评分/分级/题材的裸条目，故递增使其失效。
+        //   v5：ADR-0040 v1.1 缓存表新增 episode_count / community_rating 列；v4 缓存行表无新列，
+        //       读回的 episodeCount/communityRating 恒为 null，推荐轮播角标不显示，故递增使其失效。
+        //   v6：ADR-0040 v1.2 集数角标语义修正——Series 改用 RecursiveItemCount（全季总集数），
+        //       且查询 Fields 此前从未请求 ChildCount/RecursiveItemCount，v5 缓存行 episode_count 恒为 null，
+        //       故递增使其失效。
+        //   v7：ADR-0040 v1.3 评分新增 CriticRating fallback——latestDetail Fields 追加 CriticRating，且
+        //       community_rating 存储值改为「CommunityRating ?: CriticRating/10」；v6 缓存行未应用 fallback，故递增使其失效。
+        val cacheKey = "latest:v7:${query.serverId.value}"
         if (query.cachePolicy == CachePolicy.ForceRefresh) {
             return@withStorageErrorMapping refreshLatest(query, cacheKey)
         }
@@ -379,6 +389,8 @@ class CachingMediaRepository(
                     runtime_ms = item.runtime?.inWholeMilliseconds,
                     production_year = item.productionYear?.toLong(),
                     production_end_year = item.productionEndYear?.toLong(),
+                    episode_count = item.episodeCount?.toLong(),
+                    community_rating = item.communityRating,
                     cached_at_epoch_ms = now,
                 )
                 item.images.forEach { image ->
@@ -439,7 +451,16 @@ class CachingMediaRepository(
     }
 
     private fun MediaQuery.browseCacheKey(): String = buildString {
-        append("browse:").append(serverId.value)
+        // v2：ADR-0040 v1.1 缓存表新增 episode_count / community_rating 列，且 browse Fields 在
+        //   ADR-0040 v1.0 已补 CommunityRating；v1 缓存行既无该列数据、表中也无新列，递增使其失效，
+        //   升级后首次进媒体库即拉新数据带角标（而非等 12h TTL）。
+        // v3：ADR-0040 v1.2 集数角标语义修正——Series 由 ChildCount（季数）改为 RecursiveItemCount（全季总集数），
+        //   且 browse Fields 在 v1.2 才补上 ChildCount/RecursiveItemCount（此前从未请求，episode_count 恒为 null）；
+        //   v2 缓存行的 episode_count 要么为 null、要么是错误的季数，故递增使其失效。
+        // v4：ADR-0040 v1.3 评分新增 CriticRating fallback——browse Fields 追加 CriticRating，且 community_rating
+        //   存储值由「纯 CommunityRating」改为「CommunityRating ?: CriticRating/10」；v3 缓存行无 critic 数据、
+        //   亦未应用 fallback 解析，故递增使其失效。
+        append("browse:v4:").append(serverId.value)
         append(":").append(libraryId?.value.orEmpty())
         append(":").append(genreId?.value.orEmpty())
         append(":").append(mediaTypes.map { it.name }.sorted().joinToString(","))
