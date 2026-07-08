@@ -54,6 +54,7 @@ internal class MpvEventAdapter(
                     )
                 }
                 is MpvEngineEvent.Source -> emit(PlayerEvent.SourceChanged(event.sourceId))
+                is MpvEngineEvent.Speed -> emit(PlayerEvent.SpeedChanged(event.speed))
                 is MpvEngineEvent.SeekCompleted -> {
                     emit(PlayerEvent.PositionChanged(event.position))
                     emit(PlayerEvent.SeekCompleted(event.position))

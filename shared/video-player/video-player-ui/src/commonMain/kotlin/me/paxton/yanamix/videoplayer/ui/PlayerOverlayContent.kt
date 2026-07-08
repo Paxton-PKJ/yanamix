@@ -1,23 +1,33 @@
 package me.paxton.yanamix.videoplayer.ui
 
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.MutableTransitionState
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.core.updateTransition
+import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.drag
+import androidx.compose.foundation.gestures.snapping.rememberSnapFlingBehavior
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -36,6 +46,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.requiredHeight
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
@@ -46,6 +57,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.PlaylistPlay
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
@@ -64,6 +77,7 @@ import androidx.compose.material.icons.filled.SkipPrevious
 import androidx.compose.material.icons.filled.Subtitles
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MenuDefaults
@@ -85,13 +99,16 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -115,6 +132,10 @@ import androidx.compose.ui.window.Popup
 import androidx.compose.ui.window.PopupPositionProvider
 import androidx.compose.ui.window.PopupProperties
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.launch
 import kotlin.math.abs
 import kotlin.math.roundToInt
 import kotlin.time.Duration
@@ -127,6 +148,7 @@ import me.paxton.yanamix.ui.foundation.component.YanamixIconButton
 import me.paxton.yanamix.ui.foundation.i18n.localizedAppText
 import me.paxton.yanamix.ui.foundation.image.AsyncLogoImage
 import me.paxton.yanamix.ui.foundation.image.AsyncMediaImage
+import me.paxton.yanamix.ui.foundation.theme.cornerRadiusL
 import me.paxton.yanamix.ui.foundation.theme.cornerRadiusM
 import me.paxton.yanamix.ui.foundation.theme.cornerRadiusS
 import me.paxton.yanamix.ui.foundation.theme.spacingL
@@ -140,6 +162,7 @@ import me.paxton.yanamix.videoplayer.api.PlayerBufferingState
 import me.paxton.yanamix.videoplayer.api.PlayerEpisode
 import me.paxton.yanamix.videoplayer.api.PlayerEpisodeContext
 import me.paxton.yanamix.videoplayer.api.PlayerError
+import me.paxton.yanamix.videoplayer.api.PlaybackSpeed
 import me.paxton.yanamix.videoplayer.api.PlayerMediaSource
 import me.paxton.yanamix.videoplayer.api.PlayerPosition
 import me.paxton.yanamix.videoplayer.api.PlayerState
@@ -153,6 +176,32 @@ private val OverlayFadeDuration = 300.milliseconds
 private val PlayerIconButtonSize = 48.dp
 private val PlayerMenuMinWidth = 220.dp
 private val PlayerMenuVerticalPadding = 8.dp
+
+// 倍速调节范围与步进（grilling Q2/Q3/Q4 共识）：范围 0.25×–4.0×；收起态 +/- 按钮 0.1× 步进；
+// 展开轮盘 0.25× 档位。全部以「百分之一倍」的整数存储，避免 Float 反复累加导致的档位漂移。
+private const val PlaybackSpeedMinPercent = 25
+private const val PlaybackSpeedMaxPercent = 400
+private const val PlaybackSpeedButtonStepPercent = 10
+private const val PlaybackSpeedTickStepPercent = 25
+// 三个圆角矩形按钮的半透明深色底透明度（Q11 共识：具名常量，便于统一调节可见度）。
+private const val PlaybackSpeedButtonBackgroundAlpha = 0.35f
+// 展开轮盘可见档位数（奇数，中心档与收起态数值按钮对齐）。上下各留 (n/2) 档空白供首/末档滚到中心。
+private const val PlaybackSpeedWheelVisibleTicks = 5
+// 展开轮盘中心高亮窗透明度（微弱高亮，标示当前选中档所在的中心行）。
+private const val PlaybackSpeedWheelHighlightAlpha = 0.18f
+// 单档行高 / 控件列宽度。行高统一用于收起态按钮与展开轮盘每档，保证中心档与按钮视觉对齐。
+private val PlaybackSpeedTickHeight = 40.dp
+// 控件列宽度：保方正感（收起态每分区 52×40dp 接近方正略扁），最宽档位文本「4.0×/400%」两侧各留约 6dp 不贴边。
+private val PlaybackSpeedControlWidth = 52.dp
+// 胶囊收起态总高（三分区等高：加速 / 数值 / 减速，各 PlaybackSpeedTickHeight）。
+private val PlaybackSpeedCollapsedHeight = PlaybackSpeedTickHeight * 3
+// 胶囊展开态总高（= 轮盘可见档数 × 单档行高）。比收起态更高，靠伸展制造动态感（grilling B-Q3）。
+private val PlaybackSpeedExpandedHeight = PlaybackSpeedTickHeight * PlaybackSpeedWheelVisibleTicks
+// 收起 ↔ 展开的高度伸展与内容 crossfade 共用时长（grilling B-Q5）。对齐同模块选集抽屉滑动节奏
+// （EPISODE_DRAWER_SLIDE_MS=260，同属播放器 overlay 展开/收起类过渡），另立具名常量以免语义误导。
+private const val PlaybackSpeedTransitionMillis = 260
+// 收起态三分区之间的水平细分隔线透明度（grilling B-Q2：低透明度，仅示可点区边界，不破坏整体感）。
+private const val PlaybackSpeedDividerAlpha = 0.12f
 
 // 选集抽屉固定宽度（设计共识：右侧固定宽度抽屉，不随内容/视口伸缩）。360dp 容纳一行缩略图 + 集号/集名
 // 两行文字 + 已看角标，且在手机横屏下不至于压掉过多视频画面。
@@ -320,6 +369,10 @@ fun PlayerOverlayContent(
     interactionOptions: PlayerOverlayInteractionOptions = PlayerOverlayInteractionOptions(),
     // 长按加速回调holder（仅 Touch 档位、引擎支持变速时非空）。null → 长按加速手势整体关闭。
     speedBoost: PlayerSpeedBoostController? = null,
+    // 常驻倍速控件（overlay 左中部三段列）当前倍率与选择回调。onSpeedSelected 为 null 表示引擎不支持
+    // 变速（VideoPlayerUi 据 capabilities.supportsPlaybackSpeedChange 门控）→ 整列隐藏（Q12 镜像能力门控）。
+    currentSpeed: PlaybackSpeed = PlaybackSpeed.Normal,
+    onSpeedSelected: ((Float) -> Unit)? = null,
     // 顶栏信息簇「剩余电量」百分比（0..100）。仅 Android 提供（BatteryManager），桌面及无能力平台为 null →
     // 顶栏不显示电量项（镜像 ADR-0037：能力缺席即隐藏）。是否真正展示还叠加 interactionOptions.showBattery 开关。
     batteryPercent: Int? = null,
@@ -333,6 +386,12 @@ fun PlayerOverlayContent(
     var interactionVersion by remember { mutableIntStateOf(0) }
     var menuExpanded by remember { mutableStateOf(false) }
     var overlayViewportSize by remember { mutableStateOf(IntSize.Zero) }
+    // 常驻倍速控件展开态：点数值按钮拉伸为 0.25 档轮盘。展开时暂停自动隐藏并挂空 Touch 手势层
+    // （与 menuExpanded 同口径），避免轮盘滑动与手势/淡出竞争。收起后恢复常规行为。
+    var speedWheelExpanded by remember { mutableStateOf(false) }
+    // 倍速胶囊收起↔展开过渡进行中标记（B-Q10）：由 PlayerSpeedColumn 经 onTransitioningChange 回传。
+    // 过渡期间与 speedWheelExpanded 同口径暂停自动隐藏，避免伸展动画中途被淡出打断。
+    var speedTransitioning by remember { mutableStateOf(false) }
 
     // 移动端（Touch）手势的瞬时 HUD 状态：activeGesture 标记当前拖动种类（决定显示哪个 HUD 及其对侧半屏
     // 位置）；seekPreview 承载水平拖动的目标/总时长/带符号增量预览。二者随拖动开始出现、抬指清空，不引入
@@ -350,15 +409,19 @@ fun PlayerOverlayContent(
     val onVolumeState = rememberUpdatedState(onVolumeChange)
     val optionsState = rememberUpdatedState(interactionOptions)
     val speedBoostState = rememberUpdatedState(speedBoost)
+    // 长按加速的「基准倍率」来源：pointerInput(Unit) 只捕获一次 lambda，故当前倍率经 rememberUpdatedState 取最新值，
+    // 避免用到首帧的陈旧值。长按期间宿主忽略 SpeedChanged 回报，故这里读到的恒为加速前基准（Q9 相对加速的原点）。
+    val currentSpeedState = rememberUpdatedState(currentSpeed)
 
     // 长按加速指示器当前显示倍率：非空即在 HUD 居中显示「x.x× »」；长按触发时出现、滑动调速刷新、松手清空。
     var longPressSpeedLabel by remember { mutableStateOf<Float?>(null) }
     val haptic = LocalHapticFeedback.current
 
     // 自动隐藏只影响控件可见性，不作为业务超时或失败判定；固定时长来自视频播放器控制层的交互预期。
-    LaunchedEffect(interactionVersion, state, menuExpanded) {
-        // 只有在播放中且没有弹出菜单时才自动隐藏控件
-        if (state == PlayerState.Playing && !menuExpanded) {
+    // 倍速轮盘展开（speedWheelExpanded）与菜单展开同口径：展开期间不自动隐藏，收起后恢复计时（Q6）。
+    LaunchedEffect(interactionVersion, state, menuExpanded, speedWheelExpanded, speedTransitioning) {
+        // 只有在播放中且没有弹出菜单 / 倍速轮盘 / 倍速过渡进行中时才自动隐藏控件（B-Q10）
+        if (state == PlayerState.Playing && !menuExpanded && !speedWheelExpanded && !speedTransitioning) {
             visibilityState = OverlayVisibilityState.Visible
             delay(OverlayAutoHideDelay)
             visibilityState = OverlayVisibilityState.FadingOut
@@ -432,7 +495,7 @@ fun PlayerOverlayContent(
             // 移动端（Touch）手势层：水平拖动比例 seek、左半屏竖向调亮度、右半屏竖向调音量、点按唤醒控件。
             // 菜单/面板展开（menuExpanded）时挂空 Modifier 暂停手势，避免与弹层交互冲突（见 ADR-0037 Q15）。
             .then(
-                if (inputProfile == InputProfile.Touch && !menuExpanded) {
+                if (inputProfile == InputProfile.Touch && !menuExpanded && !speedWheelExpanded) {
                     Modifier.pointerInput(Unit) {
                         detectPlayerTouchGestures(
                             currentPositionMillis = { positionState.value.position.inWholeMilliseconds },
@@ -459,14 +522,19 @@ fun PlayerOverlayContent(
                             },
                             longPressMultiplier = { optionsState.value.longPressSpeedMultiplier },
                             longPressSlideAdjustEnabled = { optionsState.value.longPressSlideAdjustEnabled },
+                            // Q9 相对加速：长按倍率不再作为绝对目标速度下发，而是乘到「加速前基准倍率」上，
+                            // 再夹到播放器上限 4.0×（PlaybackSpeedMaxPercent）。基准为 1.0× 时行为与旧逻辑一致（零回归）；
+                            // 基准为 1.5× 时 2× 长按得到 3.0×。HUD 显示的是最终绝对速度而非配置倍率。
                             onLongPressStart = { multiplier ->
                                 haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                longPressSpeedLabel = multiplier
-                                speedBoostState.value?.onStart?.invoke(multiplier)
+                                val absolute = longPressBoostedSpeed(currentSpeedState.value.rate, multiplier)
+                                longPressSpeedLabel = absolute
+                                speedBoostState.value?.onStart?.invoke(absolute)
                             },
                             onLongPressAdjust = { multiplier ->
-                                longPressSpeedLabel = multiplier
-                                speedBoostState.value?.onAdjust?.invoke(multiplier)
+                                val absolute = longPressBoostedSpeed(currentSpeedState.value.rate, multiplier)
+                                longPressSpeedLabel = absolute
+                                speedBoostState.value?.onAdjust?.invoke(absolute)
                             },
                             onLongPressEnd = {
                                 longPressSpeedLabel = null
@@ -621,6 +689,45 @@ fun PlayerOverlayContent(
             )
         }
 
+        // 常驻倍速控件（overlay 左中部）：引擎支持变速（onSpeedSelected != null）时显示。收起态为三段圆角矩形
+        // 列（加速 / 数值 / 减速），点数值展开为 0.25 档垂直轮盘。整列跟随控件自动隐藏；展开轮盘则由上方
+        // speedWheelExpanded 暂停自动隐藏与 Touch 手势，直到收起。能力缺席（onSpeedSelected == null）时整列不渲染。
+        if (onSpeedSelected != null && visibilityState != OverlayVisibilityState.Hidden) {
+            // 展开态全屏透明 scrim：捕获轮盘之外的点击并折叠（Q7 折叠方式之二「点击外部」）。放在轮盘列之前，
+            // 故 z 序在其之下——列上的点击照常命中，列外任意点击落到 scrim 被消费折叠。仅展开时存在。
+            if (speedWheelExpanded) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .pointerInput(Unit) {
+                            detectTapGestures {
+                                speedWheelExpanded = false
+                                onUserInteraction()
+                            }
+                        },
+                )
+            }
+            PlayerSpeedColumn(
+                currentSpeed = currentSpeed,
+                expanded = speedWheelExpanded,
+                onExpandedChange = { expanded ->
+                    speedWheelExpanded = expanded
+                    onUserInteraction()
+                },
+                onSpeedSelected = { rate ->
+                    onUserInteraction()
+                    onSpeedSelected(rate)
+                },
+                onTransitioningChange = { speedTransitioning = it },
+                strings = strings,
+                contentColor = Color.White,
+                alpha = overlayAlpha,
+                modifier = Modifier
+                    .align(Alignment.CenterStart)
+                    .padding(start = spacingL),
+            )
+        }
+
         // 移动端手势 HUD：拖动中显示、抬指即隐藏，独立于控件自动隐藏。亮度/音量条显示在「对侧」半屏
         // （左调亮度→右显条、右调音量→左显条）；水平 seek 预览居中显示目标/总时长与带符号增量。
         PlayerGestureHudLayer(
@@ -631,6 +738,332 @@ fun PlayerOverlayContent(
             longPressSpeedLabel = longPressSpeedLabel,
             strings = strings,
         )
+    }
+}
+
+// 常驻倍速控件（overlay 左中部）。整体是一颗大圆角矩形胶囊（grilling B-Q1/B-Q7：cornerRadiusL 连续底衬），
+// 收起态内分三等分区（加速 / 数值 / 减速，两条低透明度细分隔线示界，B-Q2），点数值展开为 0.25 档垂直轮盘。
+// 收起 ↔ 展开：胶囊高度 animateDpAsState 伸展（120↔200dp）+ 内容 Crossfade（三分区 ↔ 轮盘），共用
+// PlaybackSpeedTransitionMillis（B-Q4/B-Q5）；CenterStart 锚定使中点数值/中心档原地对齐（B-Q6）。
+// 过渡进行中经 onTransitioningChange 回传给宿主暂停自动隐藏（B-Q10），并锁内容点击避免叠加期歧义（B-Q9）。
+// 收起 +/- 按 0.1× 步进（Q3），展开轮盘按 0.25× 档（Q2/Q4）。整体透明度跟随 overlay 淡入淡出。
+@Composable
+private fun PlayerSpeedColumn(
+    currentSpeed: PlaybackSpeed,
+    expanded: Boolean,
+    onExpandedChange: (Boolean) -> Unit,
+    onSpeedSelected: (Float) -> Unit,
+    onTransitioningChange: (Boolean) -> Unit,
+    strings: PlayerOverlayStrings,
+    contentColor: Color,
+    alpha: Float,
+    modifier: Modifier = Modifier,
+) {
+    // 收起态数值与 +/- 以「原始百分之一倍」为准（round(rate*100)，夹到 [25,400]）——不吸附 0.25 档，
+    // 这样 0.1× 步进的中间档（如 1.1×、1.35×）能如实显示；轮盘中心定位另用 0.25 档对齐（见下）。
+    val rawPercent = remember(currentSpeed) {
+        (currentSpeed.rate * 100).roundToInt().coerceIn(PlaybackSpeedMinPercent, PlaybackSpeedMaxPercent)
+    }
+    val ticks = remember {
+        (PlaybackSpeedMinPercent..PlaybackSpeedMaxPercent step PlaybackSpeedTickStepPercent).toList()
+    }
+    // 轮盘渲染方向反转（B2-Q2）：顶部 4.0× → 底部 0.25×（越往下越慢）。ticks 本身保持升序供 +/- 按值
+    // 比较（firstOrNull{it>rawPercent} 需升序），轮盘另用降序列表——其内部一切基于传入列表的 index↔percent
+    // 映射自洽，故轮盘零改动即随之反向。
+    val wheelTicks = remember(ticks) { ticks.reversed() }
+
+    // 胶囊高度伸展：收起 120dp ↔ 展开 200dp，tween + FastOutSlowIn（B-Q4/B-Q5）。
+    val targetHeight = if (expanded) PlaybackSpeedExpandedHeight else PlaybackSpeedCollapsedHeight
+    val capsuleHeight by animateDpAsState(
+        targetValue = targetHeight,
+        animationSpec = tween(durationMillis = PlaybackSpeedTransitionMillis, easing = FastOutSlowInEasing),
+        label = "speedCapsuleHeight",
+    )
+    // 过渡进行中判定：高度尚未到达目标即为过渡态。animateDpAsState 结束时精确 snap 到 target，故相等即落定。
+    // 过渡态用于（B-Q9）锁内容点击、（B-Q10）经回调暂停宿主自动隐藏。首帧 height==target → 非过渡，正确。
+    val transitioning = capsuleHeight != targetHeight
+    LaunchedEffect(transitioning) { onTransitioningChange(transitioning) }
+
+    Box(
+        modifier = modifier
+            .alpha(alpha)
+            .width(PlaybackSpeedControlWidth)
+            .height(capsuleHeight)
+            .clip(RoundedCornerShape(cornerRadiusL))
+            .background(Color.Black.copy(alpha = PlaybackSpeedButtonBackgroundAlpha)),
+    ) {
+        // 内容交叉淡入淡出：收起三分区 ↔ 展开轮盘。与高度伸展共用时长同步启停（B-Q4）。
+        Crossfade(
+            targetState = expanded,
+            animationSpec = tween(durationMillis = PlaybackSpeedTransitionMillis, easing = FastOutSlowInEasing),
+            label = "speedCapsuleContent",
+            modifier = Modifier.fillMaxSize(),
+        ) { isExpanded ->
+            if (isExpanded) {
+                PlaybackSpeedWheel(
+                    ticks = wheelTicks,
+                    // 展开定位到当前倍率最近的 0.25 档（Q4 量化对齐）。
+                    centerPercent = playbackSpeedToNearestTickPercent(currentSpeed.rate),
+                    onTickCentered = { percent -> onSpeedSelected(percent / 100f) },
+                    onCenterTickTapped = { onExpandedChange(false) },
+                    // 过渡进行中锁点击（B-Q9）：淡入淡出叠加期两套内容重叠，点击语义歧义，落定后才响应。
+                    interactive = !transitioning,
+                    contentColor = contentColor,
+                )
+            } else {
+                PlaybackSpeedCollapsedContent(
+                    rawPercent = rawPercent,
+                    onIncrease = {
+                        // 对齐轮盘 0.25 档递增：跳到严格大于当前值的最近档（当前在档上则进一档；若因长按
+                        // 加速落在档间则吸附到上方最近档）。已达最高档（4.0×）无更高档时按钮已 disabled。
+                        val next = ticks.firstOrNull { it > rawPercent }
+                        if (next != null) onSpeedSelected(next / 100f)
+                    },
+                    onDecrease = {
+                        // 对齐轮盘 0.25 档递减：跳到严格小于当前值的最近档。已达最低档（0.25×）时按钮已 disabled。
+                        val next = ticks.lastOrNull { it < rawPercent }
+                        if (next != null) onSpeedSelected(next / 100f)
+                    },
+                    onValueTapped = { onExpandedChange(true) },
+                    interactive = !transitioning,
+                    strings = strings,
+                    contentColor = contentColor,
+                )
+            }
+        }
+    }
+}
+
+// 收起态三等分内容（无自身底衬，底衬由外层胶囊统一提供）：加速（+0.1，触顶禁用）/ 数值（点击展开轮盘）/
+// 减速（-0.1，触底禁用）。三区 weight(1f) 均分胶囊高度，之间夹两条低透明度细分隔线（B-Q2）；分隔线属本
+// 内容层，展开时随 Crossfade 一起淡出（B-Q11）。interactive=false（过渡中）时整体不响应点击（B-Q9）。
+@Composable
+private fun PlaybackSpeedCollapsedContent(
+    rawPercent: Int,
+    onIncrease: () -> Unit,
+    onDecrease: () -> Unit,
+    onValueTapped: () -> Unit,
+    interactive: Boolean,
+    strings: PlayerOverlayStrings,
+    contentColor: Color,
+) {
+    // 收起态三分区用 requiredHeight 恒定为收起态高度 + 顶部对齐锚定（B2-Q5）：与轮盘同理，Crossfade 期间
+    // 胶囊高度在 120↔200dp 伸展，若三分区 fillMaxSize 会跟着每帧重新三等分、字体上下窜动。固定 120dp 令其
+    // 尺寸恒定；展开动画期间超出/不足部分随 Crossfade 淡出，顶部锚定使其不窜动。
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .requiredHeight(PlaybackSpeedCollapsedHeight),
+    ) {
+        SpeedCapsuleSegment(
+            onClick = onIncrease,
+            enabled = interactive && rawPercent < PlaybackSpeedMaxPercent,
+            contentDescription = strings.increaseSpeed,
+            modifier = Modifier.weight(1f),
+        ) { enabled ->
+            Icon(
+                imageVector = Icons.Filled.Add,
+                contentDescription = null,
+                tint = if (enabled) contentColor else contentColor.copy(alpha = 0.38f),
+            )
+        }
+        HorizontalDivider(
+            thickness = 1.dp,
+            color = contentColor.copy(alpha = PlaybackSpeedDividerAlpha),
+        )
+        SpeedCapsuleSegment(
+            onClick = onValueTapped,
+            enabled = interactive,
+            contentDescription = strings.playbackSpeed,
+            modifier = Modifier.weight(1f),
+        ) { _ ->
+            // 数值方向性滚动过渡（B3-Q1/Q2）：点 +（值增大）旧值上移出、新值从下进（向上滚）；点 −（值减小）
+            // 反向。方向由 AnimatedContent 内比较 target 与上一次 initial 值判定（Q3：无需调用方传差值）。
+            // 时长/曲线复用 PlaybackSpeedTransitionMillis + FastOutSlowIn，与胶囊/轮盘同节奏（Q5，零新增常量）。
+            AnimatedContent(
+                targetState = rawPercent,
+                transitionSpec = {
+                    val increasing = targetState > initialState
+                    val spec = tween<IntOffset>(
+                        durationMillis = PlaybackSpeedTransitionMillis,
+                        easing = FastOutSlowInEasing,
+                    )
+                    val fadeSpec = tween<Float>(
+                        durationMillis = PlaybackSpeedTransitionMillis,
+                        easing = FastOutSlowInEasing,
+                    )
+                    if (increasing) {
+                        // 值增大：新值从下方滑入、旧值向上滑出（视觉“往上滚”）。
+                        (slideInVertically(spec) { it } + fadeIn(fadeSpec))
+                            .togetherWith(slideOutVertically(spec) { -it } + fadeOut(fadeSpec))
+                    } else {
+                        // 值减小：新值从上方滑入、旧值向下滑出。
+                        (slideInVertically(spec) { -it } + fadeIn(fadeSpec))
+                            .togetherWith(slideOutVertically(spec) { it } + fadeOut(fadeSpec))
+                    }
+                },
+                // 滑出的旧值裁到分区内，不溢出盖住分隔线（Q7）。
+                modifier = Modifier.clipToBounds(),
+                label = "speedValueRoll",
+            ) { percent ->
+                Text(
+                    text = formatPlaybackSpeedPercent(percent),
+                    color = contentColor,
+                    style = MaterialTheme.typography.titleSmall,
+                )
+            }
+        }
+        HorizontalDivider(
+            thickness = 1.dp,
+            color = contentColor.copy(alpha = PlaybackSpeedDividerAlpha),
+        )
+        SpeedCapsuleSegment(
+            onClick = onDecrease,
+            enabled = interactive && rawPercent > PlaybackSpeedMinPercent,
+            contentDescription = strings.decreaseSpeed,
+            modifier = Modifier.weight(1f),
+        ) { enabled ->
+            Icon(
+                imageVector = Icons.Filled.Remove,
+                contentDescription = null,
+                tint = if (enabled) contentColor else contentColor.copy(alpha = 0.38f),
+            )
+        }
+    }
+}
+
+// 胶囊内单个分区：无底衬（底衬在外层胶囊），仅承载点击与居中内容。contentDescription 供无障碍。
+@Composable
+private fun SpeedCapsuleSegment(
+    onClick: () -> Unit,
+    enabled: Boolean,
+    contentDescription: String,
+    modifier: Modifier = Modifier,
+    content: @Composable (enabled: Boolean) -> Unit,
+) {
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .clickable(
+                enabled = enabled,
+                onClickLabel = contentDescription,
+                onClick = onClick,
+            ),
+        contentAlignment = Alignment.Center,
+    ) {
+        content(enabled)
+    }
+}
+
+// 展开态 0.25 档垂直轮盘：LazyColumn + 吸附 fling，中心行为选中档。上下各留 (visible/2) 档 contentPadding
+// 使首/末档也能滚到中心。中心档变化即时下发（Q3）；点中心档收起（Q7），点非中心档滚到中心。
+// 无自身底衬/固定高度（B-Q13）：fillMaxSize 填满外层胶囊，底衬由胶囊统一提供，故 Crossfade 期间背景连续不闪。
+@Composable
+private fun PlaybackSpeedWheel(
+    ticks: List<Int>,
+    centerPercent: Int,
+    onTickCentered: (Int) -> Unit,
+    onCenterTickTapped: () -> Unit,
+    interactive: Boolean,
+    contentColor: Color,
+) {
+    val initialIndex = remember(ticks, centerPercent) {
+        ticks.indexOf(centerPercent).coerceAtLeast(0)
+    }
+    // 从创建即定位到当前档（B-Q13-C）：initialFirstVisibleItemIndex 让首帧就落在中心行，避免 scrollToItem
+    // 先渲染 0.25× 顶部再跳到中心的跳帧。配合 contentPadding=edgePadding，该 index 对齐到 viewport 中心。
+    val listState = rememberLazyListState(initialFirstVisibleItemIndex = initialIndex)
+    val flingBehavior = rememberSnapFlingBehavior(listState)
+    val scope = rememberCoroutineScope()
+
+    // 中心档索引（B-Q2 修 off-by-one）：直接由 snap 锚定的 firstVisibleItemIndex + 其滚动偏移派生，而非
+    // 用连续像素中点 (viewportStart+viewportEnd)/2 去扫最近 item。后者曾稳态偏一档——Compose 的
+    // viewportStartOffset 含 beforeContentPadding 负偏移，中点被算偏，扫出的档比高亮框物理框住的那档小 1
+    // （列表里“上面”一档 = 更慢的值），故开一下就关也会误选高亮上方一档。改法：吸附完成后 centered 档恒等于
+    // firstVisibleItemIndex；滚动偏移越过半档则进位到下一档。高亮框与提交值同源于 firstVisibleItemIndex，
+    // 构造上不可能再错位。
+    val centeredIndex by remember {
+        derivedStateOf {
+            val first = listState.firstVisibleItemIndex
+            val itemPx = listState.layoutInfo.visibleItemsInfo.firstOrNull()?.size ?: 0
+            val advance = if (itemPx > 0 && listState.firstVisibleItemScrollOffset > itemPx / 2) 1 else 0
+            (first + advance).coerceIn(0, ticks.lastIndex)
+        }
+    }
+
+    // 中心档变化即时下发（Q3），但过渡进行中冻结提交（B-Q1）：收起/展开动画期间视口几何会抖动，若此时仍
+    // 提交 centeredIndex，会把动画中途的瞬态档误当作用户选择下发（正是“关闭时选中高亮上方一档”的触发面）。
+    // 仅在 interactive（非过渡态）时提交，保证关闭时下发的恒是用户最后手动停住的高亮档。
+    // interactive 是普通形参，snapshotFlow 只追踪快照 State 读取，故经 rememberUpdatedState 转成 State
+    // 后在 flow 内读 .value，才能让 interactive 翻转触发重算。drop(1) 跳过初始定位产生的首个（与当前相同的）
+    // 值，避免冗余回写。
+    val interactiveState = rememberUpdatedState(interactive)
+    LaunchedEffect(Unit) {
+        snapshotFlow { if (interactiveState.value) centeredIndex else null }
+            .filterNotNull()
+            .distinctUntilChanged()
+            .drop(1)
+            .collect { index ->
+                if (index in ticks.indices) onTickCentered(ticks[index])
+            }
+    }
+
+    val edgePadding = PlaybackSpeedTickHeight * (PlaybackSpeedWheelVisibleTicks / 2)
+
+    // 轮盘内容用 requiredHeight 恒定为展开态高度（B-Q1-A）：普通 height 会被外层收缩中的胶囊父约束 coerce
+    // 回收起态高度（200→120dp），导致 LazyColumn 视口仍随动画收缩、firstVisibleItemScrollOffset 抖动。
+    // requiredHeight 无视父 max 约束，视口几何恒定；超出胶囊的部分由胶囊 clip 裁剪，收起淡出交给 Crossfade。
+    // 顶部对齐消抖（B3-Q4/Q5-C）：内容盒锚定胶囊顶部而非居中。居中对齐会让 200dp 内容相对收缩中的胶囊
+    // （200→120dp）每帧重算居中偏移 → 内容整体上下窜动（“胶囊带字体抖动”根因）。TopStart 令内容顶边恒锚
+    // 胶囊顶部、不随高度重算，底部溢出由 clip 裁剪 + 同步淡出，伸展动态感保留而抖动消除。展开稳态 200=200
+    // 完全重合，高亮框仍在正中。
+    Box(
+        modifier = Modifier
+            .width(PlaybackSpeedControlWidth)
+            .requiredHeight(PlaybackSpeedExpandedHeight),
+        contentAlignment = Alignment.TopStart,
+    ) {
+        // 中心高亮窗：标示选中档所在中心行。
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(PlaybackSpeedTickHeight)
+                .clip(RoundedCornerShape(cornerRadiusS))
+                .background(contentColor.copy(alpha = PlaybackSpeedWheelHighlightAlpha)),
+        )
+        LazyColumn(
+            state = listState,
+            flingBehavior = flingBehavior,
+            contentPadding = PaddingValues(vertical = edgePadding),
+            modifier = Modifier.fillMaxSize(),
+        ) {
+            items(ticks) { percent ->
+                val isCentered = ticks.getOrNull(centeredIndex) == percent
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(PlaybackSpeedTickHeight)
+                        .clickable(enabled = interactive) {
+                            if (isCentered) {
+                                onCenterTickTapped()
+                            } else {
+                                scope.launch { listState.animateScrollToItem(ticks.indexOf(percent)) }
+                            }
+                        },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = formatPlaybackSpeedPercent(percent),
+                        color = if (isCentered) contentColor else contentColor.copy(alpha = 0.55f),
+                        style = if (isCentered) {
+                            MaterialTheme.typography.titleSmall
+                        } else {
+                            MaterialTheme.typography.bodyMedium
+                        },
+                    )
+                }
+            }
+        }
     }
 }
 
@@ -875,10 +1308,41 @@ internal fun longPressAdjustedMultiplier(base: Float, dxPx: Float, widthPx: Int)
     return (base + (dxPx / widthPx) * span).coerceIn(LONG_PRESS_SPEED_MIN, LONG_PRESS_SPEED_MAX)
 }
 
-// 长按加速 HUD 的倍率文案：保留一位小数 + "×"，如 "2.0×"。纯数字/符号指示，语言中立，无需本地化。纯函数，供单测覆盖。
+// Q9 相对长按加速：把配置的长按倍率乘到「加速前基准速度」上，得到最终绝对速度，再夹到播放器上限 4.0×
+// （PlaybackSpeedMaxPercent / 100）。下限只做正数保护（base>0 由 PlaybackSpeed 保证，multiplier≥1）。
+// 基准 1.0× 时结果 == multiplier（与旧绝对逻辑零回归）；基准 1.5×、倍率 2× → 3.0×；基准 3× 倍率 2× → 夹到 4.0×。
+// 纯函数，供单测覆盖。
+internal fun longPressBoostedSpeed(baseRate: Float, multiplier: Float): Float =
+    (baseRate * multiplier).coerceAtMost(PlaybackSpeedMaxPercent / 100f)
+
+// 长按加速 HUD 的倍率文案：统一补足两位小数 + "×"，如 "2.00×"、"2.25×"。长按加速值 = 基准档 × 配置倍率，
+// 可能带百分位（如 1.5×1.5=2.25），故四舍五入到百分位并补两位，与档位文案 formatPlaybackSpeedPercent 对齐。
+// 纯数字/符号指示，语言中立，无需本地化。纯函数，供单测覆盖。
 internal fun formatSpeedMultiplier(multiplier: Float): String {
-    val tenths = (multiplier * 10).roundToInt()
-    return "${tenths / 10}.${tenths % 10}×"
+    val percent = (multiplier * 100).roundToInt()
+    val whole = percent / 100
+    val hundredths = percent % 100
+    val fraction = if (hundredths < 10) "0$hundredths" else "$hundredths"
+    return "$whole.$fraction×"
+}
+
+// 常驻倍速控件的档位文案：统一补足两位小数 + "×"。入参为「百分之一倍」整数：
+// 100→"1.00×"、125→"1.25×"、150→"1.50×"、400→"4.00×"。0.25 步进最多两位小数，故百分位补零即可对齐两位。
+// 纯数字/符号指示，语言中立，无需本地化。纯函数，供单测覆盖。
+internal fun formatPlaybackSpeedPercent(percent: Int): String {
+    val whole = percent / 100
+    val hundredths = percent % 100
+    val fraction = if (hundredths < 10) "0$hundredths" else "$hundredths"
+    return "$whole.$fraction×"
+}
+
+// Float 倍率 → 最接近的「百分之一倍」整数，并吸附到 0.25 档（Q4 量化对齐）后夹到 [25, 400]。
+// 引擎回报的 currentSpeed 可能是任意实数（如长按加速余量或外部设置），据此对齐到最近展开档。
+internal fun playbackSpeedToNearestTickPercent(rate: Float): Int {
+    val rawPercent = (rate * 100).roundToInt()
+    val snapped = ((rawPercent + PlaybackSpeedTickStepPercent / 2) / PlaybackSpeedTickStepPercent) *
+        PlaybackSpeedTickStepPercent
+    return snapped.coerceIn(PlaybackSpeedMinPercent, PlaybackSpeedMaxPercent)
 }
 
 // 缓冲下载速率 → 自动单位文案：<1024 B/s 显示「B/s」，<1024 KB/s 显示「KB/s」，否则「MB/s」（按 1024 进制）。
@@ -2374,6 +2838,10 @@ internal data class PlayerOverlayStrings(
     // 移动端手势 HUD：亮度/音量条的图标语义标签（无障碍 contentDescription）。
     val brightness: String,
     val volume: String,
+    // 常驻倍速控件的无障碍标签：整列语义名 / 加速按钮 / 减速按钮。倍率数字本身语言中立（formatPlaybackSpeedPercent）。
+    val playbackSpeed: String,
+    val increaseSpeed: String,
+    val decreaseSpeed: String,
     // 季分隔标题在无季名时的退化格式化：传入季号得到「第 N 季」/「Season N」。
     val seasonFallback: (Int) -> String,
 )
@@ -2399,6 +2867,9 @@ private fun playerOverlayStrings(): PlayerOverlayStrings = PlayerOverlayStrings(
     watchedBadge = localizedAppText(simplifiedChinese = "已看", english = "Watched"),
     brightness = localizedAppText(simplifiedChinese = "亮度", english = "Brightness"),
     volume = localizedAppText(simplifiedChinese = "音量", english = "Volume"),
+    playbackSpeed = localizedAppText(simplifiedChinese = "播放倍速", english = "Playback speed"),
+    increaseSpeed = localizedAppText(simplifiedChinese = "加快倍速", english = "Increase speed"),
+    decreaseSpeed = localizedAppText(simplifiedChinese = "减慢倍速", english = "Decrease speed"),
     seasonFallback = { number ->
         localizedAppText(simplifiedChinese = "第 $number 季", english = "Season $number")
     },

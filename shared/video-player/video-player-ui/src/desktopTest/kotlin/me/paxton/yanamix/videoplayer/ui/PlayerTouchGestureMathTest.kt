@@ -157,23 +157,23 @@ class PlayerTouchGestureMathTest {
         assertEquals(2000, (longPressAdjustedMultiplier(base = 2.0f, dxPx = 500f, widthPx = 0) * 1000).roundToInt())
     }
 
-    // —— formatSpeedMultiplier：一位小数 + "×" ——
+    // —— formatSpeedMultiplier：统一补足两位小数 + "×" ——
 
     @Test
-    fun speedMultiplierFormatsOneDecimal() {
-        assertEquals("2.0×", formatSpeedMultiplier(2.0f))
+    fun speedMultiplierPadsToTwoDecimals() {
+        assertEquals("2.00×", formatSpeedMultiplier(2.0f))
     }
 
     @Test
-    fun speedMultiplierRoundsToNearestTenth() {
-        // 2.34 → 2.3。
-        assertEquals("2.3×", formatSpeedMultiplier(2.34f))
+    fun speedMultiplierRoundsToNearestHundredth() {
+        // 2.344 → 2.34（×100 后四舍五入到百分位）。
+        assertEquals("2.34×", formatSpeedMultiplier(2.344f))
     }
 
     @Test
-    fun speedMultiplierRoundsHalfUp() {
-        // 1.75 → 1.8（×10 后四舍五入）。
-        assertEquals("1.8×", formatSpeedMultiplier(1.75f))
+    fun speedMultiplierKeepsHundredthPrecision() {
+        // 1.75 原样保留两位小数（不再退化到一位）。
+        assertEquals("1.75×", formatSpeedMultiplier(1.75f))
     }
 
     // —— formatDownloadRate：自动单位（1024 进制），B/s 取整，KB/s·MB/s 一位小数 ——

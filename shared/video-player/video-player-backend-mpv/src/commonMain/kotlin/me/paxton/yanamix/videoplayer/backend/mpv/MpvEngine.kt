@@ -82,6 +82,10 @@ internal sealed interface MpvEngineEvent {
         val sourceId: String,
     ) : MpvEngineEvent
 
+    data class Speed(
+        val speed: PlaybackSpeed,
+    ) : MpvEngineEvent
+
     data class SeekCompleted(
         val position: PlayerPosition,
     ) : MpvEngineEvent

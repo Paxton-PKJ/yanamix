@@ -26,6 +26,7 @@ import me.paxton.yanamix.videoplayer.api.PlayerMedia
 import me.paxton.yanamix.videoplayer.api.PlayerPosition
 import me.paxton.yanamix.videoplayer.api.PlayerState
 import me.paxton.yanamix.videoplayer.api.PlayerTracks
+import me.paxton.yanamix.videoplayer.api.PlaybackSpeed
 import me.paxton.yanamix.videoplayer.api.SelectedTrackState
 import me.paxton.yanamix.videoplayer.ui.fullscreen.Win32PlayerFullscreenController
 
@@ -72,6 +73,8 @@ internal actual fun PlatformPlayerSurfaceContent(
     @Suppress("UNUSED_PARAMETER") speedBoost: PlayerSpeedBoostController?,
     // 电量百分比：桌面端未接入电量能力（其 actual 恒为 null），故接收即忽略，不向 overlay 转发。
     @Suppress("UNUSED_PARAMETER") batteryPercent: Int?,
+    currentSpeed: PlaybackSpeed,
+    onSpeedSelected: ((Float) -> Unit)?,
 ) {
     var ownerWindow by remember { mutableStateOf(findDesktopOwnerWindow()) }
     var contentBounds by remember { mutableStateOf(PlayerContentBounds(0, 0, 0, 0)) }
@@ -196,6 +199,8 @@ internal actual fun PlatformPlayerSurfaceContent(
                 danmakuContent = danmakuContent,
                 danmakuPanelContent = danmakuPanelContent,
                 interactionOptions = interactionOptions,
+                currentSpeed = currentSpeed,
+                onSpeedSelected = onSpeedSelected,
                 overlayHandlesRef = overlayHandlesRef,
             )
         }
