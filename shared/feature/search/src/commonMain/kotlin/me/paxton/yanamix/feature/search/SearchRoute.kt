@@ -502,8 +502,10 @@ private fun SearchScreen(
     }
 }
 
+// internal：聚合搜索页（AggregateSearchRoute）复用同一搜索头（关键词输入 + 电影/剧集/演员范围切换），
+// 避免与单服务器搜索分叉出两套输入区（ADR-0042 §4）。
 @Composable
-private fun SearchHeader(
+internal fun SearchHeader(
     query: String,
     options: SearchOptions,
     strings: SearchStrings,
@@ -1794,7 +1796,7 @@ private fun SearchUiState.withSuggestions(suggestions: SearchSuggestionUiState):
     is SearchUiState.Idle -> copy(suggestions = suggestions)
 }
 
-private fun searchStrings(): SearchStrings = when (AppLanguageSettings.lockedDisplayLanguage) {
+internal fun searchStrings(): SearchStrings = when (AppLanguageSettings.lockedDisplayLanguage) {
     AppDisplayLanguage.SimplifiedChinese -> SearchStrings(
         language = AppDisplayLanguage.SimplifiedChinese,
         title = "搜索",
@@ -1857,7 +1859,7 @@ private fun searchStrings(): SearchStrings = when (AppLanguageSettings.lockedDis
     )
 }
 
-private data class SearchStrings(
+internal data class SearchStrings(
     val language: AppDisplayLanguage,
     val title: String,
     val keyword: String,

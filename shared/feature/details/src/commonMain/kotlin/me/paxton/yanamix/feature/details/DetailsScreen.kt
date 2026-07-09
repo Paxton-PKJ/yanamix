@@ -106,6 +106,8 @@ import yanamix.shared.feature.details.generated.resources.logo_trakt
 import yanamix.shared.feature.details.generated.resources.logo_tvdb
 import kotlin.time.Duration
 import kotlin.time.Instant
+import me.paxton.yanamix.domain.aggregation.MatchConfidence
+import me.paxton.yanamix.domain.aggregation.MediaMatch
 import me.paxton.yanamix.domain.id.MediaRef
 import me.paxton.yanamix.domain.id.PersonRef
 import me.paxton.yanamix.domain.media.EpisodeSummary
@@ -161,6 +163,7 @@ fun DetailsScreen(
     onToggleWatched: () -> Unit,
     onClearWatchedError: () -> Unit,
     onBack: () -> Unit,
+    onCrossServerMatchClick: (MediaRef) -> Unit = {},
     contentPadding: PaddingValues = PaddingValues(0.dp),
     onCoverImageLoaded: ((Image) -> Unit)? = null,
 ) {
@@ -178,6 +181,7 @@ fun DetailsScreen(
             onSelectSource = onSelectSource,
             onToggleFavorite = onToggleFavorite,
             onToggleWatched = onToggleWatched,
+            onCrossServerMatchClick = onCrossServerMatchClick,
             contentPadding = contentPadding,
             onCoverImageLoaded = onCoverImageLoaded,
         )
@@ -197,6 +201,7 @@ private fun DetailsContent(
     onSelectSource: (String?) -> Unit,
     onToggleFavorite: () -> Unit,
     onToggleWatched: () -> Unit,
+    onCrossServerMatchClick: (MediaRef) -> Unit,
     contentPadding: PaddingValues,
     onCoverImageLoaded: ((Image) -> Unit)? = null,
 ) {
@@ -360,6 +365,17 @@ private fun DetailsContent(
                     contentPadding = PaddingValues(start = startInset + spacingL, end = endInset + spacingL),
                 )
             }
+
+            // 其他服务器上的同一部（ADR-0042 聚合模式 surface 4）：仅在聚合模式开启时渲染。
+            // Hidden 整栏不出现；Loading 显示占位；Ready 至少含当前服务器自身（标记且不可点），
+            // 弱键命中标「可能是」；Error 显式暴露原因不伪造成功。参与聚合服务器不足两台时展示回退提示。
+            CrossServerSection(
+                state = state.crossServer,
+                appDisplayLanguage = appDisplayLanguage,
+                onMatchClick = onCrossServerMatchClick,
+                titleModifier = horizontal,
+                railContentPadding = PaddingValues(start = startInset + spacingL, end = endInset + spacingL),
+            )
 
             // 外部链接：当前目标（电影/选中集/选中季，跟随简介的层级选择）的 Emby ExternalUrls。
             // 位于演职人员 rail 下方；无链接时展示标题 + 空态文字（不整栏隐藏）。
@@ -1571,6 +1587,151 @@ private fun SeasonCard(
 private fun SectionTitle(text: String, modifier: Modifier = Modifier) {
     Text(text = text, style = MaterialTheme.typography.titleMedium, modifier = modifier)
 }
+
+/**
+ * 「其他服务器上的同一部」卡片区（ADR-0042 聚合模式 surface 4）。
+ *
+ * - [CrossServerMatchState.Hidden]：聚合模式关闭，整栏不渲染（唯一隐藏入口）。
+ * - [CrossServerMatchState.Loading]：判同进行中，显示占位。
+ * - [CrossServerMatchState.Ready]：至少含当前服务器自身（[MediaMatch.isCurrentServer]，标记且不可点，
+ *   永不为空）；弱键命中（[MatchConfidence.Weak]）标「可能是」；参与聚合服务器不足两台时展示回退提示。
+ * - [CrossServerMatchState.Error]：显式暴露领域层原因，不伪造成功、不静默吞没。
+ */
+@Composable
+private fun CrossServerSection(
+    state: CrossServerMatchState,
+    appDisplayLanguage: AppDisplayLanguage,
+    onMatchClick: (MediaRef) -> Unit,
+    titleModifier: Modifier = Modifier,
+    railContentPadding: PaddingValues,
+) {
+    if (state is CrossServerMatchState.Hidden) return
+    val strings = crossServerStrings(appDisplayLanguage)
+    Spacer(Modifier.height(spacingL))
+    SectionTitle(strings.sectionTitle, modifier = titleModifier)
+    Spacer(Modifier.height(spacingS))
+    when (state) {
+        CrossServerMatchState.Hidden -> Unit
+        CrossServerMatchState.Loading -> LoadingState(message = strings.loading)
+        is CrossServerMatchState.Error -> Text(
+            text = strings.error(state.message),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.error,
+            modifier = titleModifier,
+        )
+        is CrossServerMatchState.Ready -> {
+            if (state.singleServerFallback) {
+                Text(
+                    text = strings.singleServerFallback,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = titleModifier,
+                )
+                Spacer(Modifier.height(spacingS))
+            }
+            LazyRow(
+                horizontalArrangement = Arrangement.spacedBy(spacingM),
+                contentPadding = railContentPadding,
+            ) {
+                items(state.matches, key = { "${it.server.id.value}-${it.ref.mediaId.value}" }) { match ->
+                    CrossServerMatchCard(
+                        match = match,
+                        strings = strings,
+                        // 当前服务器自身不可点（已在此详情页），其余命中点击导航到对应服务器的详情。
+                        onClick = if (match.isCurrentServer) null else { { onMatchClick(match.ref) } },
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CrossServerMatchCard(
+    match: MediaMatch,
+    strings: CrossServerStrings,
+    onClick: (() -> Unit)?,
+) {
+    val posterUrl = match.item.images.firstOrNull { it.kind == MediaImageKind.Primary }?.url
+    Column(
+        modifier = Modifier
+            .width(120.dp)
+            .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(180.dp)
+                .clip(RoundedCornerShape(cornerRadiusM))
+                .background(MaterialTheme.colorScheme.surfaceVariant),
+            contentAlignment = Alignment.Center,
+        ) {
+            if (posterUrl != null) {
+                AsyncMediaImage(
+                    url = posterUrl,
+                    contentDescription = match.item.title,
+                    modifier = Modifier.matchParentSize(),
+                    contentScale = ContentScale.Crop,
+                )
+            }
+        }
+        // 服务器名（该命中所在服务器）。当前服务器额外标「当前」，弱键命中标「可能是」。
+        Text(
+            text = if (match.isCurrentServer) strings.currentServer(match.server.name) else match.server.name,
+            style = MaterialTheme.typography.bodyMedium,
+            color = if (match.isCurrentServer) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+            textAlign = TextAlign.Center,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.padding(top = spacingXS).fillMaxWidth(),
+        )
+        if (match.confidence == MatchConfidence.Weak) {
+            Text(
+                text = strings.maybeMatch,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                textAlign = TextAlign.Center,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
+    }
+}
+
+private data class CrossServerStrings(
+    val sectionTitle: String,
+    val loading: String,
+    val maybeMatch: String,
+    val singleServerFallback: String,
+    val currentServer: (String) -> String,
+    val error: (String) -> String,
+)
+
+/**
+ * 「其他服务器上的同一部」卡片区文案（ADR-0042 surface 4）。遵守应用展示语言分支
+ * （[AppLanguageSettings.lockedDisplayLanguage]），当前仅简体中文锁定，为后续多语言解锁预留唯一入口。
+ */
+private fun crossServerStrings(appDisplayLanguage: AppDisplayLanguage): CrossServerStrings =
+    when (appDisplayLanguage) {
+        AppDisplayLanguage.SimplifiedChinese -> CrossServerStrings(
+            sectionTitle = "其他服务器上的同一部",
+            loading = "正在跨服务器查找同一部…",
+            maybeMatch = "可能是",
+            singleServerFallback = "当前仅一台服务器参与聚合，暂以单服务器展示。标记至少两台服务器后即可跨服务器对照。",
+            currentServer = { name -> "$name（当前）" },
+            error = { message -> "跨服务器查找失败：$message" },
+        )
+        else -> CrossServerStrings(
+            sectionTitle = "Same title on other servers",
+            loading = "Searching the same title across servers…",
+            maybeMatch = "Possible match",
+            singleServerFallback = "Only one server participates in aggregation, showing a single server for now. Mark at least two servers to compare across servers.",
+            currentServer = { name -> "$name (current)" },
+            error = { message -> "Cross-server lookup failed: $message" },
+        )
+    }
 
 /**
  * 外部链接栏：当前目标（电影/选中集/选中季，层级跟随简介）的 Emby ExternalUrls，

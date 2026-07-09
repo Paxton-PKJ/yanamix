@@ -489,6 +489,41 @@ internal class EmbyDatasource(
         }
     }
 
+    // 详情页判同强键路径（ADR-0042）：用源条目携带的外部 provider id 在本服务器精确查找「同一部」。
+    // Emby 支持 AnyProviderIdEquals=prov.id[,prov.id...]，逗号分隔多个即 OR（命中任意一个即返回）。
+    // externalIds 为空时无强键可查，返回空结果（由上层降级到弱键），不发无意义请求。
+    override suspend fun findByExternalIds(
+        session: DatasourceAuthSession,
+        externalIds: Map<me.paxton.yanamix.domain.media.ExternalIdSource, String>,
+        mediaTypes: Set<MediaType>,
+    ): DatasourceResult<PagedResult<MediaItem>> {
+        val context = authContext(session) ?: return missingTokenFailure()
+        val providerPairs = externalIds.toEmbyAnyProviderIdEquals()
+        if (providerPairs.isEmpty()) return DatasourceResult.Success(PagedResult(emptyList()))
+        val client = clientFactory(session.serverUrl, clientProfile, logger)
+        val result = client.send<EmbyQueryResultDto<EmbyBaseItemDto>>(
+            request = EmbyRequest.get(
+                endpoint = EmbyEndpoint.userItems(session.user.id.value),
+                queryParameters = findByExternalIdsQueryParameters(providerPairs, mediaTypes),
+            ),
+            authContext = context,
+        )
+        return when (result) {
+            is DatasourceResult.Success -> DatasourceResult.Success(
+                PagedResult(
+                    items = result.value.items.mapNotNull { item ->
+                        item.toMediaItem(
+                            serverId = session.serverId,
+                            userId = session.user.id,
+                            imageUrlFactory = client::imageUrl,
+                        )
+                    },
+                ),
+            )
+            is DatasourceResult.Failure -> result
+        }
+    }
+
     override suspend fun searchResults(
         session: DatasourceAuthSession,
         query: SearchQuery,
@@ -1220,6 +1255,36 @@ internal class EmbyDatasource(
         add(EmbyQueryParameter("Fields", "Overview,PrimaryImageAspectRatio,ProviderIds,ImageTags,Genres,Tags,PremiereDate,EndDate,CommunityRating,CriticRating,ChildCount,RecursiveItemCount"))
         page.offset.takeIf { it > 0 }?.let { add(EmbyQueryParameter("StartIndex", it.toString())) }
         page.limit?.let { add(EmbyQueryParameter("Limit", it.toString())) }
+    }
+
+    // 把 domain 外部 id（TMDB/TVDB/IMDb）转成 Emby AnyProviderIdEquals 的 "provider.id" 片段（ADR-0042）。
+    // Emby provider 键名大小写不敏感，此处用小写与 EmbyMediaMapper.toExternalIds 的解析方向对称。
+    // OTHER 无法映射到具体 Emby provider 名，跳过（该来源走弱键判同）。
+    private fun Map<me.paxton.yanamix.domain.media.ExternalIdSource, String>.toEmbyAnyProviderIdEquals(): List<String> =
+        mapNotNull { (source, value) ->
+            val cleanValue = value.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+            val providerKey = when (source) {
+                me.paxton.yanamix.domain.media.ExternalIdSource.TMDB -> "tmdb"
+                me.paxton.yanamix.domain.media.ExternalIdSource.TVDB -> "tvdb"
+                me.paxton.yanamix.domain.media.ExternalIdSource.IMDB -> "imdb"
+                me.paxton.yanamix.domain.media.ExternalIdSource.OTHER -> return@mapNotNull null
+            }
+            "$providerKey.$cleanValue"
+        }
+
+    // 强键判同查询参数（ADR-0042）：AnyProviderIdEquals 逗号分隔多个即 OR。Recursive=true 跨库查找。
+    // 字段集对齐搜索/浏览，保证判同卡片副标题（年份/类型/剧名/集数角标）与其他页一致。
+    private fun findByExternalIdsQueryParameters(
+        providerPairs: List<String>,
+        mediaTypes: Set<MediaType>,
+    ): List<EmbyQueryParameter> = buildList {
+        add(EmbyQueryParameter("AnyProviderIdEquals", providerPairs.joinToString(",")))
+        add(EmbyQueryParameter("Recursive", "true"))
+        mediaTypes.toIncludeItemTypes()?.let { add(EmbyQueryParameter("IncludeItemTypes", it)) }
+        add(EmbyQueryParameter("EnableUserData", "true"))
+        add(EmbyQueryParameter("EnableImages", "true"))
+        add(EmbyQueryParameter("EnableImageTypes", embyImageTypes))
+        add(EmbyQueryParameter("Fields", "Overview,PrimaryImageAspectRatio,ProviderIds,ImageTags,Genres,Tags,PremiereDate,EndDate,CommunityRating,CriticRating,ChildCount,RecursiveItemCount"))
     }
 
     private fun seriesChildQueryParameters(userId: String, includeItemTypes: String): List<EmbyQueryParameter> = listOf(

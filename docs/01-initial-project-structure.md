@@ -215,7 +215,7 @@ Emby/Jellyfin DTO 不放入 domain，属于 `datasource` 或 `shared/data` 的 m
 - 首页、媒体库、搜索、详情、收藏、播放历史聚合。
 - 从 `datasource-api` 获取已是 domain model 的浏览/详情数据并做跨 source 聚合（DTO→domain 映射在各 `datasource/*` 实现内部完成，不在 data 重复映射）。
 - 本地缓存、离线元数据、设置读取。
-- 跨服务器能力（后续阶段落地，非初期主链路）：**聚合搜索 = 向多 server 扇出同一查询并按 server 分区展示（不判同、不去重）**；**详情页「其他服务器上的同一部」= 用源 `MediaDetail.externalIds` 去其他 server 判同**（强键 provider id，弱键标题+年份+类型，带置信度）。扇出与判同的 use-case 都属于本层，不下沉 `datasource`、不上浮 `feature`。
+- 跨服务器聚合能力（ADR-0042，已落地）：由**两个正交开关**共同决定——全局总开关 `SettingsRepository.aggregationEnabled` + 每服务器 `ServerProfile.participatesInAggregation` 标记；「参与聚合的服务器集合」= `servers().filter { it.participatesInAggregation }`。开启后仅影响四个界面（**不聚合媒体库首页**）：**聚合搜索 = 向多 server 扇出同一查询并按 server 分区展示（不判同、不去重）**；**聚合收藏 = 外层类型 tab、内层 server 分区**；**聚合历史 = 第 6 顶层目的地、仅继续观看、按 server 分区**；**详情页「其他服务器上的同一部」= 用源 `MediaDetail.externalIds` 去其他 server 判同**（强键 provider id，弱键为「归一化标题 + 类型 + 年份」确定性判等、带置信度，见 ADR-0042 §7）。扇出与判同的 use-case 都属于本层，不下沉 `datasource`、不上浮 `feature`；三内容界面共用 `ServerPartitioned<T>` 骨架。
 - 通过 `playback-resolver` 生成 `PlayerMedia`，通过 `playback-session` 管理进度回传、resume/watched 同步。
 - 为 feature 层提供稳定 facade，例如 `PlaybackUseCase`：`feature/player` 通过它拿到已就绪的 `PlayerMedia`，内部组合 resolver、datasource、用户偏好和当前后端能力。
 
@@ -539,3 +539,4 @@ include(
 | 2026-06-09 | v1.2 | 补充 Stage 6 libmpv 原生接入 spike 作为播放器公共契约定型前置门禁 | 原生渲染、线程模型、native packaging 和 license 会影响 `video-player-api` 的 surface / capability / event 契约，见 ADR-0016 |
 | 2026-06-29 | v1.3 | 新增 `shared/danmaku/` 聚合模块组（danmaku-api、danmaku-ui、danmaku-source-dandanplay、danmaku-testing）；更新目录树、依赖方向图、禁止条款、settings include 草案 | 弹幕系统作为新增子系统，见 `docs/initial-changes/2026-06-29-danmaku-module-group.md`、ADR-0030、ADR-0031 |
 | 2026-06-30 | v1.4 | 新增 `danmaku-source-dandanplay-compatible` 子模块；更新目录树、依赖方向图、禁止条款、settings include 草案 | 支持兼容弹弹play协议、无需签名、baseUrl 可配的自部署弹幕源（如 danmu_api），见 `docs/initial-changes/2026-06-30-danmaku-compatible-provider.md`、ADR-0032 |
+| 2026-07-09 | v1.5 | 校准 `shared/data` 跨服务器能力描述为 ADR-0042 定稿的四界面（聚合搜索 / 聚合收藏 / 聚合历史 / 详情判同）+ 两个正交开关（全局 `aggregationEnabled` + 每服务器 `participatesInAggregation`），并明确不聚合媒体库首页 | 聚合模式已由 ADR-0042 定稿并进入实现期，原描述仅覆盖搜索与详情判同、未含收藏/历史与开关模型，见 ADR-0042、`docs/stages/changes/aggregation-mode.md` |

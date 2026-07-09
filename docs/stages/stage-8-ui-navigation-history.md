@@ -10,6 +10,26 @@
 
 ## 执行留痕
 
+##### v1.137（2026-07-09）
+
+状态：登记**服务器聚合模式**（ADR-0042）为本阶段在做的特性，确认其 stage 归属为 Stage 8（stage-1 补充 §4 推迟项的落地）。
+
+背景：`docs/stages/changes/aggregation-mode.md` 变更提案的 Follow-up Tasks 要求「更新 Stage Plan（本特性归属阶段）」。聚合模式改顶层目的地集合（+1 第 6 顶层 `AggregateHistory`），按 Stage 8 plan §3.1「若任何实现任务需要改 route key / route 参数 / 顶层目的地集合…先暂停该实现并按 Stage Plan 变更流程补文档」须走变更流程；变更提案已先行，本次为后续 Stage Plan 登记。
+
+方案（中变更，文档登记，不改实现）：
+
+- Stage 8 plan §3.1「本阶段要做」新增带 `v1.137` 版本标注的条目，说明聚合模式四界面（搜索 / 收藏 / 聚合历史 / 详情判同）、两个正交开关、第 6 顶层目的地窄屏降级、use-case 归 `shared/data`、弱键确定性判同等要点，引用 ADR-0042 与变更提案。
+- 不新增 ADR（ADR-0042 已定稿并回填弱键标定结果 v1.1）；导航地图 / `03-adaptive-ui.md` v1.21 / `01-initial-project-structure.md` v1.5 / `stage-1-supplement` §4 落地入口已在本次同步。
+
+约束守恒：
+
+- 不聚合媒体库首页（保留 active server 模型）；不新增无依据超时 / 上限 / 重试 / 截断 / 静默回退；扇出失败显式 `Degraded(reason)`；UI 无 `if (emby)`。
+- datasource-api 契约不破（强键复用 Emby 原生 `AnyProviderIdEquals`，弱键客户端判等）。
+
+验证：文档登记不涉及代码；代码侧编译 / 测试见各 feature 模块（search / favorites / aggregate-history / details）与 `shared/data` 聚合用例的实现留痕。
+
+证据：`docs/adr/0042-server-aggregation-mode.md`（含 Revision History v1.1）、`docs/stages/changes/aggregation-mode.md`、`docs/stages/stage-8-ui-navigation-plan.md` §3.1 v1.137。
+
 #### 5.7 播放器进出过渡动画
 
 ##### v1.130（2026-07-07）

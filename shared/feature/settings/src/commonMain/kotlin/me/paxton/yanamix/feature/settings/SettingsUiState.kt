@@ -16,6 +16,8 @@ sealed interface SettingsUiState {
         val libraryDynamicThemeEnabled: Boolean,
         val detailDynamicThemeEnabled: Boolean,
         val diagnosticsAvailable: Boolean,
+        // 聚合模式总开关（ADR-0042）：app 级布尔，OFF 时四个聚合界面一律不启用。
+        val aggregationEnabled: Boolean,
         val appDisplayLanguage: AppDisplayLanguage,
         val preferredAudioLanguage: String?,
         val preferredSubtitleLanguage: String?,

@@ -20,6 +20,8 @@ sealed interface AppRoute : NavKey {
     data object Library : AppRoute
     data object Search : AppRoute
     data object Favorites : AppRoute
+    // 聚合历史：第 6 个顶层目的地，仅聚合模式开启时出现（ADR-0042）。内容仅「继续观看」，按服务器分区。
+    data object AggregateHistory : AppRoute
     data object Settings : AppRoute
     data object AppearanceSettings : AppRoute
     data class Details(val mediaRef: MediaRef, val playbackTargetRef: MediaRef? = null) : AppRoute

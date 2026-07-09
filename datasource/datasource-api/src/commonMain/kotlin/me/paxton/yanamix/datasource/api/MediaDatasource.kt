@@ -56,6 +56,22 @@ interface MediaDatasource {
 
     suspend fun search(session: DatasourceAuthSession, query: SearchQuery): DatasourceResult<PagedResult<MediaItem>>
 
+    /**
+     * 按外部 provider id（TMDB / TVDB / IMDb 等）在该服务器上精确查找条目（ADR-0042 详情页判同强键路径）。
+     * [externalIds] 为「同一部」在源服务器上携带的全部外部 id，语义为「命中其中任意一个即算同一部」（OR）。
+     * [mediaTypes] 限定返回类型（详情页判同粒度在剧/电影层，故通常为 Series/Movie）。
+     *
+     * Emby 映射为 `GET /Users/{UserId}/Items?AnyProviderIdEquals=tmdb.123,imdb.tt456`（逗号分隔、OR 语义）。
+     * 数据源无该能力时返回 Unsupported，由上层自动降级到弱键（标题 + 年份 + 类型）判同，
+     * 不静默吞错、不伪造空结果（AGENTS.md 错误处理原则）。默认实现返回 Unsupported，便于测试桩沿用。
+     */
+    suspend fun findByExternalIds(
+        session: DatasourceAuthSession,
+        externalIds: Map<me.paxton.yanamix.domain.media.ExternalIdSource, String>,
+        mediaTypes: Set<me.paxton.yanamix.domain.media.MediaType>,
+    ): DatasourceResult<PagedResult<MediaItem>> =
+        DatasourceResult.Failure(DatasourceError.Unsupported("Find by external ids is not supported by this datasource."))
+
     suspend fun searchResults(
         session: DatasourceAuthSession,
         query: SearchQuery,

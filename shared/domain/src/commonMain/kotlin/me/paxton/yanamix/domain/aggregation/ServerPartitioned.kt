@@ -1,0 +1,39 @@
+package me.paxton.yanamix.domain.aggregation
+
+import me.paxton.yanamix.domain.error.DomainError
+import me.paxton.yanamix.domain.server.ServerProfile
+
+/**
+ * 聚合模式下「按服务器分区」的结果骨架，供聚合搜索、聚合收藏、聚合历史三处共用（ADR-0042）。
+ *
+ * 聚合 = 向多个「参与聚合」的服务器扇出同一请求，结果按来源服务器分区呈现，不去重、不跨服务器判同
+ * （判同只发生在详情页，见 [MediaMatch]）。每个分区独立携带自己的加载/成功/降级状态，使某台服务器
+ * 失败时能在对应分区显式暴露，而不牵连其他分区（AGENTS.md：显式暴露问题、不静默吞错）。
+ */
+data class ServerPartitioned<T>(
+    val partitions: List<ServerPartition<T>>,
+)
+
+/**
+ * 单台服务器的分区结果。[server] 标明来源，[items] 为该服务器返回的内容，[status] 表达该分区自身的
+ * 加载状态与失败原因。[items] 与 [status] 相互独立：[PartitionStatus.Degraded] 时 [items] 通常为空，
+ * 但不强制——保留「部分成功 + 降级提示」的表达空间，不做无依据截断。
+ */
+data class ServerPartition<T>(
+    val server: ServerProfile,
+    val items: List<T>,
+    val status: PartitionStatus,
+)
+
+/**
+ * 分区加载状态。[Degraded] 直接承载既有 [DomainError]，从而复用其错误分类
+ * （NotFound / Unauthorized / Unsupported / Validation / ExternalFailure），
+ * 满足 AGENTS.md「区分网络失败 / 状态码错误 / 服务端异常」，不新造平行错误类型。
+ */
+sealed interface PartitionStatus {
+    data object Loading : PartitionStatus
+
+    data object Success : PartitionStatus
+
+    data class Degraded(val error: DomainError) : PartitionStatus
+}

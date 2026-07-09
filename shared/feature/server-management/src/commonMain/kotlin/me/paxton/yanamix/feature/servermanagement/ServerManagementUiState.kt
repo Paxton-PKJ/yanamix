@@ -15,6 +15,9 @@ sealed interface ServerManagementUiState {
         val iconPresentation: ServerIconPresentation = ServerIconPresentation.Leading,
         // 服务器选项中的「管理分类」弹窗子状态；为 null 表示未打开（ADR-0034）。
         val categoryManager: ServerCategoryManagerUiState? = null,
+        // 「聚合服务器管理」弹窗是否打开（ADR-0042）。弹窗内每台服务器的勾选态直接读 servers 里
+        // 的 ServerProfile.participatesInAggregation，无需额外子状态。
+        val aggregationManagerOpen: Boolean = false,
     ) : ServerManagementUiState
     data class Error(val message: String) : ServerManagementUiState
 }

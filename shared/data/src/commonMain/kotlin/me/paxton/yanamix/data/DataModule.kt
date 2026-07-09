@@ -3,6 +3,10 @@ package me.paxton.yanamix.data
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import me.paxton.yanamix.data.aggregation.AggregateContentUseCase
+import me.paxton.yanamix.data.aggregation.FindSameMediaAcrossServersUseCase
+import me.paxton.yanamix.data.aggregation.RealAggregateContentUseCase
+import me.paxton.yanamix.data.aggregation.RealFindSameMediaAcrossServersUseCase
 import me.paxton.yanamix.data.cache.YanamixCache
 import me.paxton.yanamix.data.cache.createCacheDriver
 import me.paxton.yanamix.data.fake.FakeMediaRepository
@@ -71,6 +75,20 @@ val dataFakeModule = module {
         FakePlaybackUseCase(onHistoryUpsert = { historyRepo.upsert(it) })
     } bind PlaybackUseCase::class
     single { FakePlaybackHistoryRepository() } bind PlaybackHistoryRepository::class
+    // 聚合用例（ADR-0042）：Real 实现纯组合 MediaRepository + ServerRepository，对 fake 仓库同样适用，
+    // 无需单独的 fake 用例。fake 服务器默认不参与聚合，故聚合结果默认为空分区，符合空态预期。
+    single {
+        RealAggregateContentUseCase(
+            mediaRepository = get(),
+            serverRepository = get(),
+        )
+    } bind AggregateContentUseCase::class
+    single {
+        RealFindSameMediaAcrossServersUseCase(
+            mediaRepository = get(),
+            serverRepository = get(),
+        )
+    } bind FindSameMediaAcrossServersUseCase::class
 }
 
 val dataRealServerModule = module {
@@ -133,6 +151,18 @@ val dataRealServerModule = module {
             dataChangeBus = get<DataChangeBus>(),
         )
     } bind MediaUserDataUseCase::class
+    single {
+        RealAggregateContentUseCase(
+            mediaRepository = get(),
+            serverRepository = get(),
+        )
+    } bind AggregateContentUseCase::class
+    single {
+        RealFindSameMediaAcrossServersUseCase(
+            mediaRepository = get(),
+            serverRepository = get(),
+        )
+    } bind FindSameMediaAcrossServersUseCase::class
     single {
         RealTrackSelectionRepository(settingsStore = get<SettingsStore>())
     } bind TrackSelectionRepository::class

@@ -146,6 +146,11 @@ class ServerManagementStateHolderTest {
             icon: ServerCustomIcon?,
         ): DomainResult<Unit> = unsupported()
 
+        override suspend fun updateServerParticipatesInAggregation(
+            serverId: ServerId,
+            participates: Boolean,
+        ): DomainResult<Unit> = unsupported()
+
         private fun unsupported(): Nothing = error("not needed for this test")
     }
 

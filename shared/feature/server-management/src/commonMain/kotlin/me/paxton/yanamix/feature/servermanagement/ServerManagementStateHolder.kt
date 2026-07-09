@@ -313,6 +313,55 @@ class ServerManagementStateHolder(
         }
     }
 
+    /** 打开「聚合服务器管理」弹窗（ADR-0042）。弹窗内容直接读当前 servers 的参与聚合标记。 */
+    fun openAggregationManager() {
+        val content = currentContent() ?: return
+        if (!content.aggregationManagerOpen) {
+            _state.value = content.copy(aggregationManagerOpen = true)
+        }
+    }
+
+    /** 关闭「聚合服务器管理」弹窗。 */
+    fun closeAggregationManager() {
+        val content = currentContent() ?: return
+        if (content.aggregationManagerOpen) {
+            _state.value = content.copy(aggregationManagerOpen = false)
+        }
+    }
+
+    /**
+     * 勾选 / 取消某服务器的「参与聚合」标记（ADR-0042）。即时更新 servers 中该条目后异步持久化。
+     * 持久化失败不伪造成功：回滚该条目并显式暴露错误信息。
+     */
+    fun setServerParticipatesInAggregation(serverId: ServerId, participates: Boolean) {
+        val content = currentContent() ?: return
+        val previousServers = content.servers
+        val updatedServers = previousServers.map { server ->
+            if (server.id == serverId) server.copy(participatesInAggregation = participates) else server
+        }
+        _state.value = content.copy(servers = updatedServers)
+        scope.launch {
+            when (val result = serverRepo.updateServerParticipatesInAggregation(serverId, participates)) {
+                is DomainResult.Success -> Unit
+                is DomainResult.Failure -> {
+                    val latest = currentContent() ?: return@launch
+                    // 回滚该条目为旧值，并显式暴露真实错误（不吞错、不假装成功）。
+                    val rolledBack = latest.servers.map { server ->
+                        if (server.id == serverId) {
+                            previousServers.firstOrNull { it.id == serverId } ?: server
+                        } else {
+                            server
+                        }
+                    }
+                    _state.value = latest.copy(
+                        servers = rolledBack,
+                        message = result.error.toDisplayMessage(),
+                    )
+                }
+            }
+        }
+    }
+
     /** 修改单个分类的勾选状态，即时更新弹窗后异步持久化。 */
     fun setCategoryVisible(libraryId: LibraryId, visible: Boolean) {
         val serverId = categoryManagerServerId ?: return

@@ -11,7 +11,9 @@ app 启动先显示 **Splash（启动动画 + logo）**，期间读取 fake `Ser
 - **无 `Server`** → 进入 `ServerManagementScreen`（起始目的地，Splash 不入后退栈）。
 - **有 `Server`** → 将「上次关闭前的 `Server`」置为**当前激活 Server**，进入其 `LibraryScreen`（起始目的地，Splash 不入后退栈）。
 
-进入主区域后，导航栏提供**五个已接入顶层目的地**：`ServerManagementScreen` / `LibraryScreen` / `SearchScreen` / `FavoritesScreen` / `SettingsScreen`；另有一个**预留顶层 slot「缓存」，当前尚未接入 route**（见 §2 / §4）。`DetailsScreen` / `PlayerScreen` / `DiagnosticsScreen` 由顶层 push 进入，返回回到来源。
+进入主区域后，导航栏提供**六个已接入顶层目的地**：`ServerManagementScreen` / `LibraryScreen` / `SearchScreen` / `FavoritesScreen` / `AggregateHistoryScreen` / `SettingsScreen`；另有一个**预留顶层 slot「缓存」，当前尚未接入 route**（见 §2 / §4）。`DetailsScreen` / `PlayerScreen` / `DiagnosticsScreen` 由顶层 push 进入，返回回到来源。
+
+> **聚合历史为条件顶层目的地（ADR-0042）**：`AggregateHistoryScreen` 仅在**聚合模式开启**时出现于导航栏；关闭聚合模式即隐藏该顶层项并清空其独立回退栈（因每 tab 独立回退栈，切设置关开关时人已不在该 tab，无「停在栈内被关闭」问题）。其**顶层语义**恒定，但窄屏（竖屏底部栏 ≤5 项约束）下**降级为二级入口**，呈现位置让步、顶层语义保留——具体降级承载位置以 `03-adaptive-ui.md` 为准。内容仅「继续观看」，按服务器分区。
 
 > **顶层标签各自保留独立回退栈（ADR-0032，2026-07-03 起）**：四个顶层目的地不再「相互切换不深入后退栈 / 切走清栈」，改为**每个标签各持一条独立回退栈**——切到其它标签再切回时，原标签栈（如 `Library → LibraryBrowse → MediaList → Details`）完整保留，返回父页数据 + 界面位置全保留、无需重新加载。系统返回键只在当前标签栈内出栈，到根不跨标签（栈空交还系统）。页面切换新增过渡动画：标签互切用淡入淡出（无方向），栈内 push/pop 用横向滑动（有方向）。`Player` 为独立全屏覆盖层（不纳入标签栈、退出即释放），`Splash` 为 app 级前置态（切出不回）。切换当前激活 Server 时清空依赖服务器的标签栈（Library / Search 回根）。详见 `docs/adr/0032-stage-8-per-tab-backstack-and-page-transitions.md`。
 
@@ -28,9 +30,10 @@ app 启动先显示 **Splash（启动动画 + logo）**，期间读取 fake `Ser
 | 启动页 | `SplashScreen` | `SplashRoute` | — | 启动动画 + logo，判定起始目的地（属 app-shell 启动逻辑，非 feature 模块） |
 | 服务器管理页 | `ServerManagementScreen` | `ServerManagementRoute` | — | **导航栏顶层目的地**；添加 / 选择服务器、展示服务器；**登录在此页弹窗输入并校验连接与账号，不单独建 Screen** |
 | 媒体库页 | `LibraryScreen` | `LibraryRoute` | —（读当前激活 Server） | 媒体库主页，主区域起点（兼任「首页」） |
-| 搜索页 | `SearchScreen` | `SearchRoute` | —（读当前激活 Server） | 搜索媒体；带「当前 server / 聚合（跨 server）」scope 开关，聚合结果各带自己的 serverId；**阶段二预留**，可先做空壳 |
-| 收藏页 | `FavoritesScreen` | `FavoritesRoute` | —（读当前激活 Server） | **导航栏顶层目的地（侧边栏 Main 段，Library 之下）**；顶部 `YanamixSegmentedControl` 切换电影/剧集/演员/集/季五个标签，展示当前激活 Server 上标记为收藏的条目；筛选选项从已加载结果本地聚合；见 ADR-0037 |
-| 详情页 | `DetailsScreen` | `DetailsRoute` | `mediaRef: MediaRef`, `playbackTargetRef: MediaRef? = null` | 展示电影 / 剧集 / 季 / 集详情；继续观看 episode 可用 `mediaRef=seriesRef` 打开剧集详情，同时用 `playbackTargetRef=episodeRef` 指定播放按钮、进度与选轨目标 |
+| 搜索页 | `SearchScreen` | `SearchRoute` | —（读当前激活 Server） | 搜索媒体；**聚合模式开启且参与服务器 ≥2** 时向各参与服务器扇出同一查询、结果按服务器分区展示（不去重、不判同，各结果带自己的 serverId）；聚合模式关闭或参与 <2 时回退当前激活 Server 单服务器搜索并显式提示；见 ADR-0042 |
+| 收藏页 | `FavoritesScreen` | `FavoritesRoute` | —（读当前激活 Server） | **导航栏顶层目的地（侧边栏 Main 段，Library 之下）**；顶部 `YanamixSegmentedControl` 切换电影/剧集/演员/集/季五个标签，展示当前激活 Server 上标记为收藏的条目；**聚合模式开启且参与 ≥2** 时每个类型标签内层再按服务器分区（演员不去重）；筛选选项从已加载结果本地聚合；见 ADR-0037、ADR-0042 |
+| 聚合历史页 | `AggregateHistoryScreen` | `AggregateHistoryRoute` | —（读所有参与聚合的 Server） | **导航栏顶层目的地（仅聚合模式开启时出现）**；仅展示「继续观看」内容，按服务器分区；参与 <2 时仍显示但带提示；聚合模式关闭时该顶层项与其独立回退栈一并销毁；窄屏（竖屏底部栏）降级为二级入口、顶层语义保留；见 ADR-0042 |
+| 详情页 | `DetailsScreen` | `DetailsRoute` | `mediaRef: MediaRef`, `playbackTargetRef: MediaRef? = null` | 展示电影 / 剧集 / 季 / 集详情；继续观看 episode 可用 `mediaRef=seriesRef` 打开剧集详情，同时用 `playbackTargetRef=episodeRef` 指定播放按钮、进度与选轨目标；**聚合模式开启**时底部展示「其他服务器上的同一部」卡片区（含当前服务器、永不为空、当前服务器打标记；进页自动判同；强键 provider id → 弱键标题+年份+类型兜底并标「可能」），聚合模式关闭时整区隐藏；见 ADR-0042 |
 | 播放页 | `PlayerScreen` | `PlayerRoute` | `mediaRef: MediaRef`、`resume: Boolean = false` | 播放入口、播放控制、fake player 联调 |
 | 设置页 | `SettingsScreen` | `SettingsRoute` | — | 应用设置、播放偏好、外观设置 |
 | 诊断页 | `DiagnosticsScreen` | `DiagnosticsRoute` | — | 网络、平台能力、日志、错误诊断 |
@@ -108,7 +111,9 @@ flowchart TD
 | AppearanceSettings | 返回 | Settings | — | 返回；系统返回键 / 顶栏返回按钮均出栈 |
 | Settings | 交互与界面选项 | PlayerInteractionSettings | — | push |
 | PlayerInteractionSettings | 返回 | Settings | — | 返回 |
-| Details | 其他服务器上的同一部 | Details | 目标 `mediaRef` | **后续阶段**；跨 server 判同后跳到另一 server 的同一部 |
+| Details | 其他服务器上的同一部 | Details | 目标 `mediaRef` | 聚合模式下详情页底部「同一部」卡片区，跨 server 判同后跳到另一 server 的同一部；当前服务器卡片打标记、点击不导航；见 ADR-0042 |
+| AggregateHistory | 选择继续观看 movie | Details | `mediaRef` | push；结果自带来源 serverId，进入该 server 的 Details；见 ADR-0042 |
+| AggregateHistory | 选择继续观看 episode | Details | `mediaRef=seriesRef`, `playbackTargetRef=episodeRef` | push；进入该 server 的剧集详情，播放目标为该集；见 ADR-0042 |
 
 > **缓存为预留顶层 slot，当前无已接入跳转**，故不出现在上图与边表；其 route 接入后再补登记进入 / 返回跳转。
 

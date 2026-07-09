@@ -372,7 +372,7 @@ private fun FavoritesScreen(
 }
 
 @Composable
-private fun FavoritesHeader(
+internal fun FavoritesHeader(
     selectedTab: FavoritesTab,
     strings: FavoritesStrings,
     onTabSelected: (FavoritesTab) -> Unit,
@@ -1289,7 +1289,7 @@ private fun MediaItem.seasonEpisodeMarker(): String? {
 
 // region 文案（i18n：遵循 AppLanguageSettings.lockedDisplayLanguage，ADR-0037 / AGENTS.md）
 
-private fun favoritesStrings(): FavoritesStrings = when (AppLanguageSettings.lockedDisplayLanguage) {
+internal fun favoritesStrings(): FavoritesStrings = when (AppLanguageSettings.lockedDisplayLanguage) {
     AppDisplayLanguage.SimplifiedChinese -> FavoritesStrings(
         language = AppDisplayLanguage.SimplifiedChinese,
         title = "收藏",
@@ -1328,7 +1328,7 @@ private fun favoritesStrings(): FavoritesStrings = when (AppLanguageSettings.loc
     )
 }
 
-private data class FavoritesStrings(
+internal data class FavoritesStrings(
     val language: AppDisplayLanguage,
     val title: String,
     val loading: String,

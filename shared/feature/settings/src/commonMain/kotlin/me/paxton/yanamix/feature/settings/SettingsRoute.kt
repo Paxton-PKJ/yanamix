@@ -32,5 +32,6 @@ fun SettingsRoute(
         onSelectDanmakuFont = holder::selectDanmakuFont,
         onToggleDanmakuBold = holder::toggleDanmakuBold,
         onDismissDanmakuFontError = holder::clearDanmakuFontError,
+        onToggleAggregationEnabled = holder::setAggregationEnabled,
     )
 }

@@ -41,6 +41,7 @@ class SettingsStateHolder(
             libraryDynamicThemeEnabled = settingsRepository.libraryDynamicThemeEnabled.value,
             detailDynamicThemeEnabled = settingsRepository.detailDynamicThemeEnabled.value,
             diagnosticsAvailable = true,
+            aggregationEnabled = settingsRepository.aggregationEnabled.value,
             appDisplayLanguage = AppLanguageSettings.lockedDisplayLanguage,
             preferredAudioLanguage = null,
             preferredSubtitleLanguage = null,
@@ -111,6 +112,20 @@ class SettingsStateHolder(
                 _state.value = current.copy(detailDynamicThemeEnabled = enabled)
             }
         }
+        // 聚合模式总开关（ADR-0042）：随 SettingsRepository 变化实时反映到设置页开关。
+        scope.launch {
+            settingsRepository.aggregationEnabled.collect { enabled ->
+                val current = _state.value as? SettingsUiState.Content ?: return@collect
+                _state.value = current.copy(aggregationEnabled = enabled)
+            }
+        }
+    }
+
+    /** 切换聚合模式总开关（ADR-0042）。先乐观更新再持久化，与其它偏好写入同构。 */
+    fun setAggregationEnabled(enabled: Boolean) {
+        val current = _state.value as? SettingsUiState.Content ?: return
+        _state.value = current.copy(aggregationEnabled = enabled)
+        scope.launch { settingsRepository.setAggregationEnabled(enabled) }
     }
 
     fun selectPreferredAudioLanguage(languageCode: String?) {

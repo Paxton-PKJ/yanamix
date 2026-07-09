@@ -35,6 +35,12 @@ class SettingsRepository(
     private val _detailDynamicThemeEnabled = MutableStateFlow(false)
     val detailDynamicThemeEnabled: StateFlow<Boolean> = _detailDynamicThemeEnabled.asStateFlow()
 
+    // 聚合模式总开关（ADR-0042）：app 级布尔偏好，与每服务器「参与聚合」标记
+    // （ServerProfile.participatesInAggregation）是两个独立概念。总开关 OFF 时聚合搜索 / 聚合收藏 /
+    // 聚合历史顶层项 / 详情页「同一部」区块一律不启用。默认 false（聚合是显式选择）。
+    private val _aggregationEnabled = MutableStateFlow(false)
+    val aggregationEnabled: StateFlow<Boolean> = _aggregationEnabled.asStateFlow()
+
     private val writeMutex = Mutex()
 
     init {
@@ -51,6 +57,7 @@ class SettingsRepository(
         _amoledBlack.value = store.readBoolean(KeyAmoledBlack) ?: false
         _libraryDynamicThemeEnabled.value = store.readBoolean(KeyLibraryDynamicThemeEnabled) ?: false
         _detailDynamicThemeEnabled.value = store.readBoolean(KeyDetailDynamicThemeEnabled) ?: false
+        _aggregationEnabled.value = store.readBoolean(KeyAggregationEnabled) ?: false
     }
 
     private suspend fun readThemeMode(): ThemeMode {
@@ -117,6 +124,12 @@ class SettingsRepository(
         _detailDynamicThemeEnabled.value = enabled
     }
 
+    // 聚合模式总开关写入（ADR-0042）：先持久化再更新 flow，与其它偏好写入同构。
+    suspend fun setAggregationEnabled(enabled: Boolean) = writeMutex.withLock {
+        store.writeBoolean(KeyAggregationEnabled, enabled)
+        _aggregationEnabled.value = enabled
+    }
+
     companion object {
         const val KeyThemeMode = "theme_mode"
         const val KeyDynamicColorEnabled = "dynamic_color_enabled"
@@ -124,6 +137,7 @@ class SettingsRepository(
         const val KeyAmoledBlack = "amoled_black"
         const val KeyLibraryDynamicThemeEnabled = "library_dynamic_theme_enabled"
         const val KeyDetailDynamicThemeEnabled = "detail_dynamic_theme_enabled"
+        const val KeyAggregationEnabled = "aggregation_enabled"
         const val LegacyKeyDarkTheme = "dark_theme"
     }
 }

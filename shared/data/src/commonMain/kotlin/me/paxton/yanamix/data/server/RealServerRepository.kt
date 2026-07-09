@@ -133,7 +133,10 @@ class RealServerRepository(
                 )
                 val fallbackName = request.username.trim().ifBlank { normalizedUrl }
                 val serverName = resolvedName ?: fallbackName
-                val previousCustomIcon = readRecords().find { it.id == serverId.value }?.customIcon
+                val previousRecord = readRecords().find { it.id == serverId.value }
+                val previousCustomIcon = previousRecord?.customIcon
+                // 重新登录同一服务器时保留其「参与聚合」标记，避免重认证悄悄重置用户显式选择。
+                val previousParticipatesInAggregation = previousRecord?.participatesInAggregation ?: false
                 val profile = ServerProfile(
                     id = serverId,
                     name = serverName,
@@ -148,6 +151,7 @@ class RealServerRepository(
                     type = profile.type.name,
                     alternateLines = alternateLines.map { it.toRecord() },
                     customIcon = previousCustomIcon,
+                    participatesInAggregation = previousParticipatesInAggregation,
                     session = SessionRecordDto(
                         sessionId = session.sessionId,
                         userId = session.user.id.value,
@@ -270,6 +274,20 @@ class RealServerRepository(
             })
             DomainResult.Success(Unit)
         }
+
+    // 更新每服务器「参与聚合」标记（ADR-0042）：沿用 updateServerCustomIcon 的读-map-copy-写回范式。
+    override suspend fun updateServerParticipatesInAggregation(
+        serverId: ServerId,
+        participates: Boolean,
+    ): DomainResult<Unit> = withStorageErrorMapping {
+        val records = readRecords()
+        val record = records.find { it.id == serverId.value }
+            ?: return@withStorageErrorMapping DomainResult.Failure(DomainError.NotFound("Server not found: ${serverId.value}"))
+        writeRecords(records.map { item ->
+            if (item.id == record.id) item.copy(participatesInAggregation = participates) else item
+        })
+        DomainResult.Success(Unit)
+    }
 
     private suspend fun readRecords(): List<ServerRecordDto> {
         val raw = settingsStore.readString(serversKey) ?: return emptyList()
@@ -425,6 +443,9 @@ private data class ServerRecordDto(
     @SerialName("alternateLines") val alternateLines: List<ServerConnectionLineRecordDto> = emptyList(),
     @SerialName("customIcon") val customIcon: ServerCustomIconRecordDto? = null,
     @SerialName("session") val session: SessionRecordDto? = null,
+    // 每服务器「参与聚合」标记（ADR-0042）。Json{encodeDefaults=false} + 默认值 false ⇒ 旧记录无此字段时
+    // 反序列化自动为 false，零迁移向后兼容。
+    @SerialName("participatesInAggregation") val participatesInAggregation: Boolean = false,
 ) {
     fun toProfile(): ServerProfile = ServerProfile(
         id = ServerId(id),
@@ -433,6 +454,7 @@ private data class ServerRecordDto(
         type = ServerType.entries.find { it.name == type } ?: ServerType.Unknown,
         alternateLines = alternateLines.map { it.toDomain() },
         customIcon = customIcon?.toDomain(),
+        participatesInAggregation = participatesInAggregation,
     )
 
     fun toAuthenticatedUser(): AuthenticatedUser? {
