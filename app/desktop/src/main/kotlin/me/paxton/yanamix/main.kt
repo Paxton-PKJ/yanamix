@@ -22,11 +22,25 @@ import me.paxton.yanamix.window.CaptionRect
 import me.paxton.yanamix.window.WindowsCaptionHitState
 import me.paxton.yanamix.window.installWindowsCustomTitleBar
 import java.awt.Dimension
+import java.io.FileDescriptor
+import java.io.FileOutputStream
+import java.io.PrintStream
 
 private val DesktopMinimumWindowSize = Dimension(360, 480)
 private val DesktopLandscapeUiMinimumWidth = 600.dp
 
-fun main() = application {
+fun main() {
+    // Java 18+ 起 stdout.encoding 与 file.encoding 解耦：Windows 上标准输出/错误流默认仍按控制台代码页
+    // （简体中文环境为 GBK/936）编码，即使 gradle.properties 设了 -Dfile.encoding=UTF-8 也不改变它。
+    // DesktopAppLogger（println/System.err）与 WindowsMpvLogSink（System.err）输出中文时因此以 GBK 字节
+    // 写出，被按 UTF-8 读取的日志消费端解成 U+FFFD（即「锟斤拷」乱码）。这里在进程入口显式把标准输出/
+    // 错误重定向为 UTF-8，令日志中文可读、mpv 错误可被正常排查。仅改日志输出编码，不触碰任何数据/播放链路。
+    System.setOut(PrintStream(FileOutputStream(FileDescriptor.out), true, "UTF-8"))
+    System.setErr(PrintStream(FileOutputStream(FileDescriptor.err), true, "UTF-8"))
+    launchDesktopApp()
+}
+
+private fun launchDesktopApp() = application {
     val windowState = rememberWindowState()
     // 保留标准（非 undecorated）窗口框架：让 DWM 继续提供最小化/最大化/还原动画、Aero Snap、
     // 阴影与原生边缘缩放；标题栏的隐藏与拖拽/缩放命中改由自定义窗口过程接管（见 ADR-0020）。
