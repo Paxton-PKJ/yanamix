@@ -5,19 +5,11 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.grid.GridCells
-import androidx.compose.foundation.lazy.grid.LazyHorizontalGrid
-import androidx.compose.foundation.lazy.grid.items
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.background
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -25,10 +17,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -41,17 +30,22 @@ import me.paxton.yanamix.domain.aggregation.ServerPartitioned
 import me.paxton.yanamix.domain.error.DomainError
 import me.paxton.yanamix.domain.error.DomainResult
 import me.paxton.yanamix.domain.id.MediaRef
-import me.paxton.yanamix.domain.media.MediaImageKind
 import me.paxton.yanamix.domain.media.MediaItem
-import me.paxton.yanamix.domain.media.MediaType
 import me.paxton.yanamix.domain.repository.DataChangeBus
 import me.paxton.yanamix.domain.repository.DataChangeEvent
 import me.paxton.yanamix.domain.settings.AppDisplayLanguage
 import me.paxton.yanamix.domain.settings.AppLanguageSettings
-import me.paxton.yanamix.ui.foundation.image.AsyncMediaImage
+import me.paxton.yanamix.ui.foundation.component.ContinueWatchingCard
+import me.paxton.yanamix.ui.foundation.component.RailImagePreloadLayers
+import me.paxton.yanamix.ui.foundation.component.YanamixHighlightableCard
+import me.paxton.yanamix.ui.foundation.component.YanamixMediaRail
+import me.paxton.yanamix.ui.foundation.component.rememberRailImageLoadState
+import me.paxton.yanamix.ui.foundation.media.toWatchHistoryCardDisplay
+import me.paxton.yanamix.ui.foundation.media.toWatchHistoryNavigation
+import me.paxton.yanamix.ui.foundation.media.watchHistoryImageUrl
 import me.paxton.yanamix.ui.foundation.state.ErrorState
 import me.paxton.yanamix.ui.foundation.state.LoadingState
-import me.paxton.yanamix.ui.foundation.theme.cornerRadiusM
+import me.paxton.yanamix.ui.foundation.theme.cardHighlightPadding
 import me.paxton.yanamix.ui.foundation.theme.spacingL
 import me.paxton.yanamix.ui.foundation.theme.spacingM
 import me.paxton.yanamix.ui.foundation.theme.spacingS
@@ -242,10 +236,6 @@ private fun FallbackNotice(message: String) {
     )
 }
 
-// 继续观看卡片固定 16:9 横版；一台服务器一横排水平网格（单行），与媒体库首页继续观看观感一致。
-private val historyCardWidth = 260.dp
-private val historyRowHeight = 190.dp
-
 @Composable
 private fun ServerPartitionSection(
     partition: ServerPartition<MediaItem>,
@@ -266,7 +256,8 @@ private fun ServerPartitionSection(
         ) {
             Text(
                 text = partition.server.name.ifBlank { partition.server.baseUrl },
-                style = MaterialTheme.typography.titleMedium,
+                // 分区（媒体库）标题加大：与收藏聚合面统一为 titleLarge（ADR-0042 卡片/标题统一）。
+                style = MaterialTheme.typography.titleLarge,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f),
@@ -289,114 +280,73 @@ private fun ServerPartitionSection(
                     modifier = Modifier.padding(horizontal = spacingL),
                 )
             } else {
-                LazyHorizontalGrid(
-                    rows = GridCells.Fixed(1),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(historyRowHeight),
-                    contentPadding = PaddingValues(horizontal = spacingL),
-                    horizontalArrangement = Arrangement.spacedBy(spacingM),
-                ) {
-                    items(partition.items, key = { it.ref.mediaId.value }) { item ->
-                        ContinueWatchingCard(
-                            item = item,
-                            onMediaClick = onMediaClick,
-                            onEpisodeClick = onEpisodeClick,
-                        )
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun ContinueWatchingCard(
-    item: MediaItem,
-    onMediaClick: (MediaRef) -> Unit,
-    onEpisodeClick: (MediaRef, MediaRef) -> Unit,
-) {
-    val nav = item.toNavigation()
-    Column(
-        modifier = Modifier
-            .width(historyCardWidth)
-            .clickable {
-                val target = nav.playbackTargetRef
-                if (target != null) onEpisodeClick(nav.detailsRef, target) else onMediaClick(nav.detailsRef)
-            },
-        verticalArrangement = Arrangement.spacedBy(spacingXS),
-    ) {
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .aspectRatio(16f / 9f)
-                .clip(RoundedCornerShape(cornerRadiusM))
-                .background(MaterialTheme.colorScheme.surfaceVariant),
-            contentAlignment = Alignment.Center,
-        ) {
-            val url = item.imageUrl(MediaImageKind.Primary)
-                ?: item.imageUrl(MediaImageKind.Thumbnail)
-                ?: item.imageUrl(MediaImageKind.Backdrop)
-            if (url != null) {
-                AsyncMediaImage(
-                    url = url,
-                    contentDescription = item.cardTitle(),
-                    modifier = Modifier.matchParentSize(),
-                    contentScale = ContentScale.Crop,
+                ContinueWatchingRail(
+                    items = partition.items,
+                    onMediaClick = onMediaClick,
+                    onEpisodeClick = onEpisodeClick,
                 )
             }
         }
-        Text(
-            text = item.cardTitle(),
-            style = MaterialTheme.typography.bodyMedium,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
-        item.cardSubtitle()?.let { subtitle ->
-            Text(
-                text = subtitle,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
+    }
+}
+
+/**
+ * 继续观看横向 rail：套用媒体库继续观看观感——公共 [ContinueWatchingCard] + 高亮卡 + 视口内优先预加载
+ * （ADR-0030 / ADR-0042）。点击语义与媒体库一致：单集进剧集详情并带回放目标，其它直接进详情。
+ */
+@Composable
+private fun ContinueWatchingRail(
+    items: List<MediaItem>,
+    onMediaClick: (MediaRef) -> Unit,
+    onEpisodeClick: (MediaRef, MediaRef) -> Unit,
+) {
+    val railState = rememberLazyListState()
+    val loadState = rememberRailImageLoadState(
+        items = items,
+        state = railState,
+        keyOf = { it.ref.mediaId.value },
+    )
+
+    Box(modifier = Modifier.fillMaxWidth()) {
+        YanamixMediaRail(
+            state = railState,
+            contentPadding = PaddingValues(horizontal = spacingL),
+            horizontalArrangement = Arrangement.spacedBy(spacingM),
+        ) {
+            items(items.size, key = { items[it].ref.mediaId.value }) { index ->
+                val media = items[index]
+                val imageLoadKey = media.ref.mediaId.value
+                val display = media.toWatchHistoryCardDisplay()
+                val navigation = media.toWatchHistoryNavigation()
+                YanamixHighlightableCard(
+                    onClick = {
+                        val target = navigation.playbackTargetRef
+                        if (target != null) onEpisodeClick(navigation.detailsRef, target)
+                        else onMediaClick(navigation.detailsRef)
+                    },
+                    contentDescription = display.title,
+                    color = MaterialTheme.colorScheme.surface,
+                    contentPadding = PaddingValues(cardHighlightPadding),
+                ) {
+                    ContinueWatchingCard(
+                        media = media,
+                        display = display,
+                        loadImage = imageLoadKey in loadState.imageLoadKeys,
+                        onImageSuccess = { loadState.markAttempted(index) },
+                        onImageError = { loadState.markAttempted(index) },
+                    )
+                }
+            }
         }
+        RailImagePreloadLayers(
+            itemCount = items.size,
+            visibleIndexes = loadState.visibleIndexes,
+            attemptedIndexes = loadState.attemptedIndexes,
+            preloadImageUrl = { idx -> items[idx].watchHistoryImageUrl() },
+            onPreloadAttempted = loadState.markAttempted,
+        )
     }
 }
-
-// region 展示辅助
-
-private data class HistoryNavigation(val detailsRef: MediaRef, val playbackTargetRef: MediaRef?)
-
-private fun MediaItem.toNavigation(): HistoryNavigation {
-    val series = seriesRef
-    return if (type == MediaType.Episode && series != null) {
-        HistoryNavigation(detailsRef = series, playbackTargetRef = ref)
-    } else {
-        HistoryNavigation(detailsRef = ref, playbackTargetRef = null)
-    }
-}
-
-private fun MediaItem.imageUrl(kind: MediaImageKind): String? =
-    images.firstOrNull { it.kind == kind }?.url
-
-private fun MediaItem.cardTitle(): String =
-    if (type == MediaType.Episode) seriesTitle?.takeIf { it.isNotBlank() } ?: title else title
-
-private fun MediaItem.cardSubtitle(): String? {
-    if (type != MediaType.Episode) return null
-    val season = seasonNumber?.let { "S${it.toString().padStart(2, '0')}" }
-    val episode = episodeNumber?.let { "E${it.toString().padStart(2, '0')}" }
-    val numberLabel = listOfNotNull(season, episode).joinToString(" · ").takeIf { it.isNotBlank() }
-    val episodeTitle = title.takeIf { it.isNotBlank() }
-    return when {
-        numberLabel != null && episodeTitle != null -> "$numberLabel $episodeTitle"
-        numberLabel != null -> numberLabel
-        else -> episodeTitle
-    }
-}
-
-// endregion
 
 // region 文案（i18n：遵循 AppLanguageSettings.lockedDisplayLanguage，ADR-0042 / AGENTS.md）
 

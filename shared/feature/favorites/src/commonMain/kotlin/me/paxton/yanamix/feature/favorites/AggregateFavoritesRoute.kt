@@ -1,22 +1,16 @@
 package me.paxton.yanamix.feature.favorites
 
-import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.grid.GridCells
-import androidx.compose.foundation.lazy.grid.LazyHorizontalGrid
-import androidx.compose.foundation.lazy.grid.items
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -24,11 +18,8 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -42,6 +33,7 @@ import me.paxton.yanamix.domain.error.DomainError
 import me.paxton.yanamix.domain.error.DomainResult
 import me.paxton.yanamix.domain.id.MediaRef
 import me.paxton.yanamix.domain.id.PersonRef
+import me.paxton.yanamix.domain.media.MediaImage
 import me.paxton.yanamix.domain.media.MediaImageKind
 import me.paxton.yanamix.domain.media.MediaItem
 import me.paxton.yanamix.domain.media.MediaType
@@ -50,10 +42,19 @@ import me.paxton.yanamix.domain.repository.DataChangeBus
 import me.paxton.yanamix.domain.repository.DataChangeEvent
 import me.paxton.yanamix.domain.settings.AppDisplayLanguage
 import me.paxton.yanamix.domain.settings.AppLanguageSettings
-import me.paxton.yanamix.ui.foundation.image.AsyncMediaImage
+import me.paxton.yanamix.ui.foundation.component.LocalCardHighlighted
+import me.paxton.yanamix.ui.foundation.component.MediaPoster
+import me.paxton.yanamix.ui.foundation.component.RailImagePreloadLayers
+import me.paxton.yanamix.ui.foundation.component.YanamixHighlightableCard
+import me.paxton.yanamix.ui.foundation.component.YanamixMediaRail
+import me.paxton.yanamix.ui.foundation.component.ContinueWatchingCard
+import me.paxton.yanamix.ui.foundation.component.rememberRailImageLoadState
+import me.paxton.yanamix.ui.foundation.media.toWatchHistoryCardDisplay
+import me.paxton.yanamix.ui.foundation.media.watchHistoryImageUrl
 import me.paxton.yanamix.ui.foundation.state.ErrorState
 import me.paxton.yanamix.ui.foundation.state.LoadingState
-import me.paxton.yanamix.ui.foundation.theme.cornerRadiusM
+import me.paxton.yanamix.ui.foundation.theme.cardHighlightPadding
+import me.paxton.yanamix.ui.foundation.theme.posterWidth
 import me.paxton.yanamix.ui.foundation.theme.spacingL
 import me.paxton.yanamix.ui.foundation.theme.spacingM
 import me.paxton.yanamix.ui.foundation.theme.spacingS
@@ -306,12 +307,6 @@ private fun FallbackNotice(message: String) {
     )
 }
 
-// 收藏卡固定 2:3 海报（集标签用 16:9 集卡）；一台服务器一横排水平网格（单行），与聚合搜索 / 历史观感一致。
-private val posterCardWidth = 132.dp
-private val posterRowHeight = 250.dp
-private val episodeCardWidth = 240.dp
-private val episodeRowHeight = 200.dp
-
 @Composable
 private fun ServerPartitionSection(
     tab: FavoritesTab,
@@ -329,7 +324,8 @@ private fun ServerPartitionSection(
     ) {
         Text(
             text = partition.server.name.ifBlank { partition.server.baseUrl },
-            style = MaterialTheme.typography.titleMedium,
+            // 分区（媒体库）标题加大：与聚合搜索 / 历史面统一为 titleLarge（ADR-0042 卡片/标题统一）。
+            style = MaterialTheme.typography.titleLarge,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier
@@ -352,145 +348,162 @@ private fun ServerPartitionSection(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(horizontal = spacingL),
                 )
+            } else if (isEpisodeTab) {
+                EpisodeRail(
+                    items = partition.items,
+                    onEpisodeClick = onEpisodeClick,
+                    onMediaClick = onMediaClick,
+                )
             } else {
-                LazyHorizontalGrid(
-                    rows = GridCells.Fixed(1),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(if (isEpisodeTab) episodeRowHeight else posterRowHeight),
-                    contentPadding = PaddingValues(horizontal = spacingL),
-                    horizontalArrangement = Arrangement.spacedBy(spacingM),
-                ) {
-                    items(partition.items, key = { it.stableKey() }) { result ->
-                        if (isEpisodeTab) {
-                            AggregateFavoriteEpisodeCard(
-                                result = result,
-                                onEpisodeClick = onEpisodeClick,
-                                onMediaClick = onMediaClick,
-                            )
-                        } else {
-                            AggregateFavoritePosterCard(
-                                result = result,
-                                favoritesStrings = favoritesStrings,
-                                onMediaClick = onMediaClick,
-                                onPersonClick = onPersonClick,
-                            )
-                        }
-                    }
-                }
+                PosterRail(
+                    items = partition.items,
+                    favoritesStrings = favoritesStrings,
+                    onMediaClick = onMediaClick,
+                    onPersonClick = onPersonClick,
+                )
             }
         }
     }
 }
 
+/**
+ * 收藏海报横向 rail：套用媒体库媒体卡观感——公共 [MediaPoster] + 高亮卡 + 视口内优先预加载
+ * （ADR-0030 / ADR-0042）。媒体项带集数 / 评分角标；演员项降级为无角标海报。
+ */
 @Composable
-private fun AggregateFavoritePosterCard(
-    result: SearchResult,
+private fun PosterRail(
+    items: List<SearchResult>,
     favoritesStrings: FavoritesStrings,
     onMediaClick: (MediaRef) -> Unit,
     onPersonClick: (PersonRef) -> Unit,
 ) {
-    Column(
-        modifier = Modifier
-            .width(posterCardWidth)
-            .clickable { result.open(onMediaClick, onPersonClick) },
-        verticalArrangement = Arrangement.spacedBy(spacingXS),
-        horizontalAlignment = Alignment.CenterHorizontally,
-    ) {
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .aspectRatio(2f / 3f)
-                .clip(RoundedCornerShape(cornerRadiusM))
-                .background(MaterialTheme.colorScheme.surfaceVariant),
-            contentAlignment = Alignment.Center,
+    val railState = rememberLazyListState()
+    val loadState = rememberRailImageLoadState(
+        items = items,
+        state = railState,
+        keyOf = { it.stableKey() },
+    )
+
+    Box(modifier = Modifier.fillMaxWidth()) {
+        YanamixMediaRail(
+            state = railState,
+            contentPadding = PaddingValues(horizontal = spacingL),
+            horizontalArrangement = Arrangement.spacedBy(spacingM),
         ) {
-            result.imageUrl(MediaImageKind.Primary)?.let { url ->
-                AsyncMediaImage(
-                    url = url,
+            items(items.size, key = { items[it].stableKey() }) { index ->
+                val result = items[index]
+                val imageLoadKey = result.stableKey()
+                YanamixHighlightableCard(
+                    onClick = { result.open(onMediaClick, onPersonClick) },
                     contentDescription = result.title(),
-                    modifier = Modifier.matchParentSize(),
-                    contentScale = ContentScale.Crop,
-                )
+                    color = MaterialTheme.colorScheme.surface,
+                    contentPadding = PaddingValues(cardHighlightPadding),
+                ) {
+                    val isHighlighted = LocalCardHighlighted.current
+                    val imageScale by animateFloatAsState(
+                        targetValue = if (isHighlighted) 1.06f else 1f,
+                        animationSpec = spring(),
+                        label = "favoritePosterRailImageScale",
+                    )
+                    val media = (result as? SearchResult.Media)?.item
+                    MediaPoster(
+                        images = result.images(),
+                        title = result.title(),
+                        subtitle = result.subtitle(favoritesStrings),
+                        width = posterWidth,
+                        loadImage = imageLoadKey in loadState.imageLoadKeys,
+                        imageScale = imageScale,
+                        // 集数角标仅剧集 / 季；评分角标有评分即显示；演员项两者皆空 → 无角标。
+                        episodeCount = media?.episodeCountIfSeriesOrSeason(),
+                        communityRating = media?.communityRating,
+                        onImageSuccess = { loadState.markAttempted(index) },
+                        onImageError = { loadState.markAttempted(index) },
+                    )
+                }
             }
         }
-        Text(
-            text = result.title(),
-            style = MaterialTheme.typography.bodyMedium,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            textAlign = TextAlign.Center,
-            modifier = Modifier.fillMaxWidth(),
+        RailImagePreloadLayers(
+            itemCount = items.size,
+            visibleIndexes = loadState.visibleIndexes,
+            attemptedIndexes = loadState.attemptedIndexes,
+            preloadImageUrl = { idx -> items[idx].imageUrl(MediaImageKind.Primary) },
+            onPreloadAttempted = loadState.markAttempted,
         )
-        result.subtitle(favoritesStrings)?.let { subtitle ->
-            Text(
-                text = subtitle,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                textAlign = TextAlign.Center,
-                modifier = Modifier.fillMaxWidth(),
-            )
-        }
     }
 }
 
+/**
+ * 收藏「集」横向 rail：集卡改用媒体库继续观看卡样式（16:9 图 + 进度条 + 剩余时长角标 + 高亮缩放，
+ * 复用 [ContinueWatchingCard]），但**主副标题内容不变**——仍取集卡自身的
+ * [MediaItem.episodeMainTitle]（剧名回退集名）/ [MediaItem.episodeSubtitle]（SxEx · 集标题），
+ * 通过对继续观看展示模型 `copy` 覆写 title/subtitle 实现（ADR-0030 / ADR-0042；见 stage-8 v1.139，
+ * 取代 v1.138「集卡本体不变」的旧决策）。
+ */
 @Composable
-private fun AggregateFavoriteEpisodeCard(
-    result: SearchResult,
+private fun EpisodeRail(
+    items: List<SearchResult>,
     onEpisodeClick: (MediaRef, MediaRef) -> Unit,
     onMediaClick: (MediaRef) -> Unit,
 ) {
-    val item = (result as? SearchResult.Media)?.item
-    val episodeRef = item?.ref
-    val seriesRef = item?.seriesRef
-    Column(
-        modifier = Modifier
-            .width(episodeCardWidth)
-            .clickable(enabled = episodeRef != null) {
-                when {
-                    episodeRef != null && seriesRef != null -> onEpisodeClick(seriesRef, episodeRef)
-                    episodeRef != null -> onMediaClick(episodeRef)
-                }
-            },
-        verticalArrangement = Arrangement.spacedBy(spacingXS),
-    ) {
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .aspectRatio(16f / 9f)
-                .clip(RoundedCornerShape(cornerRadiusM))
-                .background(MaterialTheme.colorScheme.surfaceVariant),
-            contentAlignment = Alignment.Center,
+    val railState = rememberLazyListState()
+    val loadState = rememberRailImageLoadState(
+        items = items,
+        state = railState,
+        keyOf = { it.stableKey() },
+    )
+
+    Box(modifier = Modifier.fillMaxWidth()) {
+        YanamixMediaRail(
+            state = railState,
+            contentPadding = PaddingValues(horizontal = spacingL),
+            horizontalArrangement = Arrangement.spacedBy(spacingM),
         ) {
-            val url = result.imageUrl(MediaImageKind.Primary)
-                ?: result.imageUrl(MediaImageKind.Thumbnail)
-                ?: result.imageUrl(MediaImageKind.Backdrop)
-            if (url != null) {
-                AsyncMediaImage(
-                    url = url,
-                    contentDescription = result.title(),
-                    modifier = Modifier.matchParentSize(),
-                    contentScale = ContentScale.Crop,
+            items(items.size, key = { items[it].stableKey() }) { index ->
+                val result = items[index]
+                val imageLoadKey = result.stableKey()
+                val item = (result as? SearchResult.Media)?.item
+                val episodeRef = item?.ref
+                val seriesRef = item?.seriesRef
+                // 复用继续观看展示模型的进度 / 图片逻辑，但覆写标题保持收藏「集」原文案；
+                // 收藏不显示剩余时间（remainingLabel 置空即隐藏角标，进度条仍保留）。
+                val display = item?.toWatchHistoryCardDisplay()?.copy(
+                    title = item.episodeMainTitle(),
+                    subtitle = item.episodeSubtitle(),
+                    remainingLabel = null,
                 )
+                YanamixHighlightableCard(
+                    onClick = {
+                        when {
+                            episodeRef != null && seriesRef != null -> onEpisodeClick(seriesRef, episodeRef)
+                            episodeRef != null -> onMediaClick(episodeRef)
+                        }
+                    },
+                    enabled = episodeRef != null,
+                    contentDescription = result.title(),
+                    color = MaterialTheme.colorScheme.surface,
+                    contentPadding = PaddingValues(cardHighlightPadding),
+                ) {
+                    if (item != null && display != null) {
+                        ContinueWatchingCard(
+                            media = item,
+                            display = display,
+                            loadImage = imageLoadKey in loadState.imageLoadKeys,
+                            onImageSuccess = { loadState.markAttempted(index) },
+                            onImageError = { loadState.markAttempted(index) },
+                        )
+                    }
+                }
             }
         }
-        Text(
-            text = item?.episodeMainTitle() ?: result.title(),
-            style = MaterialTheme.typography.bodyMedium,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
+        RailImagePreloadLayers(
+            itemCount = items.size,
+            visibleIndexes = loadState.visibleIndexes,
+            attemptedIndexes = loadState.attemptedIndexes,
+            preloadImageUrl = { idx ->
+                (items[idx] as? SearchResult.Media)?.item?.watchHistoryImageUrl()
+            },
+            onPreloadAttempted = loadState.markAttempted,
         )
-        item?.episodeSubtitle()?.let { subtitle ->
-            Text(
-                text = subtitle,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
     }
 }
 
@@ -513,6 +526,15 @@ private fun SearchResult.imageUrl(kind: MediaImageKind): String? {
     }
     return images.firstOrNull { it.kind == kind }?.url
 }
+
+private fun SearchResult.images(): List<MediaImage> = when (this) {
+    is SearchResult.Media -> item.images
+    is SearchResult.Person -> person.images
+}
+
+// 集数角标仅剧集 / 季（电影不需要集数），与单服务器收藏 / 搜索一致。
+private fun MediaItem.episodeCountIfSeriesOrSeason(): Int? =
+    if (type == MediaType.Series || type == MediaType.Season) episodeCount else null
 
 private fun SearchResult.subtitle(strings: FavoritesStrings): String? = when (this) {
     is SearchResult.Media -> item.yearRangeLabel(strings.language)

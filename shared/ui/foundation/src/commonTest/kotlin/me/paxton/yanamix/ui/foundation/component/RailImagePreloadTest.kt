@@ -1,11 +1,11 @@
-package me.paxton.yanamix.feature.library
+package me.paxton.yanamix.ui.foundation.component
 
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
-class LibraryRailPreloadTest {
+class RailImagePreloadTest {
 
     @Test
     fun preloadIndexesExpandsBothSidesUpToMaxPerSide() {

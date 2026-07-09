@@ -1,4 +1,4 @@
-package me.paxton.yanamix.feature.library
+package me.paxton.yanamix.ui.foundation.media
 
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -14,7 +14,7 @@ import me.paxton.yanamix.domain.playback.WatchStatus
 import me.paxton.yanamix.domain.playback.WatchedState
 import me.paxton.yanamix.domain.settings.AppDisplayLanguage
 
-class LibraryWatchHistoryDisplayTest {
+class WatchHistoryCardDisplayTest {
     private val serverId = ServerId("server-1")
     private val userId = UserId("user-1")
 

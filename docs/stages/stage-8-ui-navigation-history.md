@@ -10,6 +10,52 @@
 
 ## 执行留痕
 
+##### v1.139（2026-07-09）
+
+状态：**聚合收藏「集」卡改用媒体库「继续观看」卡样式**（ADR-0042 卡片观感统一续）已完成——取代 v1.138「集卡本体不变」的旧决策。
+
+背景：用户追加要求「收藏的集卡片样式改用媒体库页面继续观看卡片的样式，主副标题内容不变」。v1.138 时聚合收藏「集」卡仅切换到 rail 呈现但保留原 16:9 本体（无进度条 / 剩余时长），与媒体库「继续观看」卡观感仍不一致。
+
+方案（小变更，单文件 `AggregateFavoritesRoute.kt`，ADR-0042 无需改、Stage 8 范围内，不影响其它面）：
+
+- 聚合收藏「集」rail 的卡本体由本地内联实现（16:9 Box + 标题 / 副标题）改为直接复用公共 [ContinueWatchingCard]（16:9 图 + 进度条 + 剩余时长角标 + 高亮缩放 + 视口内优先预加载）。
+- **主副标题内容不变**：仍取集卡自身的 `MediaItem.episodeMainTitle()`（剧名回退集名）/ `MediaItem.episodeSubtitle()`（`SxEx · 集标题`），通过对 `toWatchHistoryCardDisplay()` 生成的展示模型 `copy(title=…, subtitle=…)` 覆写实现——即只借用继续观看卡的进度 / 图片逻辑与观感，标题文案保持收藏「集」原义。
+- **收藏不显示剩余时间**：`copy(remainingLabel = null)` 置空剩余时长字段，`ContinueWatchingCard` 内部 `remainingLabel?.let { … }` 遂不渲染右下角剩余时长角标；进度条（`progressFraction`）仍保留。
+- 图片预加载改用 `MediaItem.watchHistoryImageUrl()`（Primary → Thumbnail → 首个可用），与 [ContinueWatchingCard] 内部取图口径一致。
+- 清理随之失效的本地实现残留：删除未再使用的 `episodeCardWidth` token 及 `AsyncMediaImage` / `cornerRadiusM` / `aspectRatio` / `background` / `clip` / `graphicsLayer` / `ContentScale` / `RoundedCornerShape` / `LaunchedEffect` / `width` / `dp` 等仅服务旧集卡本体的导入。
+
+约束守恒：未新增无依据超时 / 上限 / 重试 / 截断 / 静默回退；`ContinueWatchingCard` 沿用 v1.138 已下沉的公共件，无新增尺寸限制；标题覆写不改变任何文案的既有 i18n 分支入口。
+
+验证：`:shared:feature:favorites:compileKotlinDesktop` BUILD SUCCESSFUL。
+
+证据：`shared/feature/favorites/.../AggregateFavoritesRoute.kt`（`EpisodeRail`）、`shared/ui/foundation/.../component/ContinueWatchingCard.kt`、`.../media/WatchHistoryCardDisplay.kt`。
+
+##### v1.138（2026-07-09）
+
+状态：**聚合模式卡片 / 标题统一**（ADR-0042 卡片观感统一）已完成——聚合搜索、聚合收藏的媒体卡与人物卡统一套用媒体库公共媒体卡（`MediaPoster`），聚合历史卡统一套用媒体库「继续观看」卡（`ContinueWatchingCard`），三聚合面（搜索 / 收藏 / 聚合历史）的分区（媒体库）标题统一加大为 `titleLarge`。
+
+背景：用户要求（`/grilling`）「1. 聚合模式搜索结果、收藏页面的媒体卡片样式套用媒体库页面媒体卡片；2. 聚合历史页面卡片，套用媒体库页面的继续观看卡片样式；3. 收藏和聚合历史的媒体库标题加大」。原聚合三面各自维护本地卡片实现（`AggregateSearchResultCard` / `AggregateFavoritePosterCard` / 聚合历史本地 `ContinueWatchingCard`），观感与媒体库不一致，且未接入 ADR-0030 视口内优先预加载与高亮缩放。
+
+方案（中变更，跨 3 个 feature 模块 + 下沉复用件到 `ui/foundation`，ADR-0042 无需改、Stage 8 范围内）：
+
+- **下沉复用件到 `shared/ui/foundation`（零行为变更，测试佐证）**：
+  - 图片预加载链（`RailImagePreloadLayers` / `rememberRailImageLoadState` / `RailImageLoadState` / `railPreloadIndexes` / `isRailContentLoaded` / `appendVisibleImageLoadKeys`）从 library 私有搬到 `component/RailImagePreload.kt`，逻辑逐字保留。
+  - 「继续观看」卡（`ContinueWatchingCard`）+ 观看历史展示模型（`WatchHistoryCardDisplay` / `WatchHistoryNavigation` / `MediaItem.toWatchHistoryCardDisplay()` / `toWatchHistoryNavigation()` / `watchHistoryImageUrl()` / `watchHistorySectionTitle()`）从 library 私有搬到 `component/ContinueWatchingCard.kt` 与 `media/WatchHistoryCardDisplay.kt`，含完整 11 语 i18n。
+  - library 改为消费公共版本、删除私有副本；对应测试从 library 迁到 foundation（`RailImagePreloadTest` / `VisibleImageLoadOrderTest` / `WatchHistoryCardDisplayTest`），全绿。
+- **聚合搜索 / 收藏**：分区卡轨由 `LazyHorizontalGrid(rows=Fixed(1))` 改为 `YanamixMediaRail`（LazyRow）+ 逐项 `YanamixHighlightableCard`（高亮缩放 1.06f）包裹 `MediaPoster`（宽度统一 `posterWidth`=140dp）；媒体项带集数（仅剧集 / 季）+ 评分角标，人物项降级为无角标海报；接入视口内优先预加载。
+- **聚合收藏「集」标签**：集卡本体（16:9、无进度条 / 剩余时长）**不变**，仅切换到 rail 呈现并接入高亮缩放 + 预加载。
+- **聚合历史**：卡片由竖版海报改为横版「继续观看」卡（进度条 + 剩余时长 + 高亮 + 预加载）。
+- **三聚合面标题**：`partition.server.name` 由 `titleMedium` 改为 `titleLarge`（22sp）；仅聚合模式，单服务器收藏页不动。
+
+约束守恒：
+
+- 未新增无依据超时 / 上限 / 重试 / 截断 / 静默回退；下沉件逻辑逐字保留（测试佐证零行为变更）；新增文案沿用已有 i18n 分支入口（`AppLanguageSettings.lockedDisplayLanguage`）。
+- 新增尺寸 token（`continueWatchingCardWidth`=200dp / `continueWatchingCardImageHeight`=112dp，`ui/foundation` Dimens）仅沿用媒体库继续观看卡既有观感，非拍脑袋限制。
+
+验证：`:shared:feature:search:compileKotlinDesktop`、`:shared:feature:favorites:compileKotlinDesktop`、`:shared:feature:aggregate-history:compileKotlinDesktop`、`:shared:feature:library:compileKotlinDesktop` 均 BUILD SUCCESSFUL；`:shared:ui:foundation:desktopTest` 全绿（含迁入的 3 组测试）。
+
+证据：`shared/ui/foundation/.../component/RailImagePreload.kt`、`.../component/ContinueWatchingCard.kt`、`.../media/WatchHistoryCardDisplay.kt`、`shared/feature/{search,favorites,aggregate-history,library}/...`、`docs/adr/0042-server-aggregation-mode.md`。
+
 ##### v1.137（2026-07-09）
 
 状态：登记**服务器聚合模式**（ADR-0042）为本阶段在做的特性，确认其 stage 归属为 Stage 8（stage-1 补充 §4 推迟项的落地）。
@@ -2672,6 +2718,8 @@ $env:PATH = "${env:JAVA_HOME}\bin;$env:PATH"
 
 | Date | Version | Change | Reason |
 |---|---|---|---|
+| 2026-07-09 | v1.139 | 聚合收藏「集」卡改用继续观看卡样式、主副标题内容不变（小变更，取代 v1.138「集卡本体不变」旧决策）：用户要求「收藏的集卡片样式改用媒体库页面继续观看卡片的样式，主副标题内容不变」。`AggregateFavoritesRoute.EpisodeRail` 由原本地 16:9 图 + 标题（无进度条 / 剩余时长）改为复用公共 `ContinueWatchingCard`（16:9 图 + 进度条 + 高亮缩放 + 视口内优先预加载），但**主副标题内容不变**——以 `item.toWatchHistoryCardDisplay().copy(title = item.episodeMainTitle(), subtitle = item.episodeSubtitle(), remainingLabel = null)` 覆写展示模型的标题字段并置空剩余时长（收藏不显示剩余时间，进度条保留），仍取集卡自身的剧名（回退集名）主标题与 `SxEx · 集标题` 副标题，仅借用继续观看卡的进度 / 图片回落逻辑与观感。删除随之不再使用的 `episodeCardWidth`(240dp) token 与 `AsyncMediaImage`/`cornerRadiusM`/`aspectRatio`/`background`/`clip`/`graphicsLayer`/`ContentScale`/`RoundedCornerShape`/`LaunchedEffect`/`width`/`dp` 等导入。无新增用户可见文本（复用既有集卡文案与 11 语继续观看文案），无新增超时 / 截断 / 上限 / 重试 / 静默回退 | 用户在 v1.138 完成后追加要求收藏「集」卡也套继续观看卡样式；属小变更（单文件卡片呈现调整 + 未用导入清理，不新增 route / 不改顶层目的地 / 不改导航契约 / 不改数据契约），取代 v1.138 §「集卡本体不变」决策，ADR-0042 无需改动。经 `:shared:feature:favorites:compileKotlinDesktop` BUILD SUCCESSFUL 验证 |
+| 2026-07-09 | v1.138 | 聚合模式卡片 / 标题统一（中变更，见 ADR-0042）：把媒体库页的媒体卡观感套到聚合模式各分区面。①**聚合搜索 / 聚合收藏媒体卡** 由各自私有卡（搜索 2:3 `AggregateSearchResultCard` / 收藏 2:3 `AggregateFavoritePosterCard`）改为公共 `MediaPoster`（`ui/foundation`），媒体项带集数（仅剧集 / 季 `episodeCountIfSeriesOrSeason`）+ 评分（`communityRating`）角标、演员项两值皆空降级为无角标海报；卡宽由 132dp 统一到 `posterWidth`(140dp)；外层裹 `YanamixHighlightableCard`（高亮缩放 1.06f）；分区容器由 `LazyHorizontalGrid(rows=Fixed(1))` 换为 `YanamixMediaRail`(LazyRow) 并接入视口内优先预加载 `RailImagePreloadLayers`（ADR-0030）。②**聚合收藏「集」标签** 集卡本体（16:9、无进度条 / 剩余时长）不变，仅由网格换 rail 并接入高亮缩放 + 预加载。③**聚合历史卡** 由私有竖版卡换为公共 `ContinueWatchingCard`（自媒体库继续观看卡 `WatchHistoryLandscapeCard` 抽取到 `ui/foundation`，含进度条 + 剩余时长 + 高亮 + 预加载）。④**媒体库标题加大**——聚合搜索 / 收藏 / 历史三面的分区（媒体库）标题由 `titleMedium` 统一为 `titleLarge`（22sp）；仅聚合模式，单服务器收藏不变。为跨面复用，从 `feature/library` 私有搬迁到 `ui/foundation` 公共：预加载链（`rememberRailImageLoadState`/`RailImagePreloadLayers`/`RailImageLoadState`/`railPreloadIndexes`/`isRailContentLoaded`/`appendVisibleImageLoadKeys`，`component/RailImagePreload.kt`）、`ContinueWatchingCard`（`component/ContinueWatchingCard.kt`）、`WatchHistoryCardDisplay`/`WatchHistoryNavigation`/`MediaItem.toWatchHistoryCardDisplay`/`toWatchHistoryNavigation`/`watchHistoryImageUrl`/`watchHistorySectionTitle`（`media/WatchHistoryCardDisplay.kt`），逻辑逐字保持不变，库测随迁至 foundation 并全绿；库侧删私有副本改消费公共版，零行为变化。新增尺寸 token `continueWatchingCardWidth`(200dp)/`continueWatchingCardImageHeight`(112dp)。无新增用户可见文本，无新增超时 / 截断 / 上限 / 重试 / 静默回退 | 用户经 `/grilling` 逐条确认：①聚合搜索 / 收藏媒体卡套用媒体库媒体卡；②聚合历史卡套用媒体库继续观看卡；③聚合收藏 / 历史媒体库标题加大；集卡本体保持不变仅接 rail / 高亮 / 预加载；属中变更（跨模块搬迁公共组件 + 聚合三面卡片 / 标题呈现统一，不新增 route / 不改顶层目的地 / 不改导航契约 / 不改数据契约），ADR-0042 无需改动 |
 | 2026-07-08 | v1.136 | 新增页面内容跨页刷新触发机制（中变更，见 ADR-0041）：解决持久化根 tab holder 只在 init 读取一次、跨页写操作（收藏/已观看/播放结束）不回传导致列表陈旧的缺口。采用「事件通知 + 可见时重读」推送模型（对齐既有 `TrackSelectionRepository.observe` 范式，非全量值推送）。①domain 层新增 `DataChangeBus` 接口 + `DataChangeEvent` sealed（`FavoriteChanged(ref, favorite)` / `WatchedChanged(ref, watched)`），`events: SharedFlow`（replay=0、extraBufferCapacity>0、非挂起 `tryEmit`）；②data 层实现 `RealDataChangeBus` + DI `single`；③写通路成功后 emit——`setFavorite` 成功后 emit `FavoriteChanged`、`markWatched`/`markUnwatched` 成功后 emit `WatchedChanged`、`PlaybackRepository.stop` 产出 watched 后 emit `WatchedChanged`；④订阅 + 脏桶 + 可见重读——Library 只订 `WatchedChanged`（dirtyWatched→重读 watchHistory live 端点）、Favorites 订两者（→重读 favorites live）、Details 只订自身 ref/当前播放目标匹配的两者（→重读 details）；缓存端点重读走 `Default`（命中+SWR），live 端点仅 dirty 时重读；重读失败保留旧数据 + 保留 dirty 标记（不伪造成功）；⑤Route 层 `LaunchedEffect(activeTab/currentRoute)` → `holder.onVisible()`，可见边界才触发（栈顶页写自身不触发即时重读，保留乐观态，被覆盖后返回才带 dirty 重读）；⑥手动刷新（下拉/指针键/TV 菜单键）走 `ForceRefresh`，既有 `retry()` 保留用于错误态重试。无新增用户可见文本，无新增超时/截断/上限/静默降级（重读失败显式保留旧数据 + dirty） | 经 `/grilling` 设计问答确认：根 holder 持久化只读一次、无回传通道是陈旧根因；推送模型复用既有 `TrackSelectionRepository` 事件通知+重读范式，feature 层经 domain/data 不碰具体 datasource；属中变更（新增 domain 接口契约 + data 实现 + 多 feature holder 订阅 + Route 可见信号接线，不新增 route/不改顶层目的地/不改导航状态模型），已建 ADR-0041 |
 | 2026-07-08 | v1.131 | 修复 v1.130 角标实机不显示（中变更，见 ADR-0040 v1.1）：①缓存还原——`CachedMediaItem` 表新增 `episode_count INTEGER`/`community_rating REAL` 两列，`insertOrReplace` 同步写入，`CachedMediaItem.toDomain` 还原 `episodeCount`/`communityRating`，`CacheSchemaMaintenance` 对旧库幂等 `ALTER TABLE ... ADD COLUMN`（沿用 `production_end_year` 范式）；`writeCachedItems` 写入两字段。browse 与 latest（推荐轮播）均走缓存，此前命中时两字段恒为 null → 媒体库角标不渲染。②缓存键递增——`browseCacheKey` 加 `browse:v2:` 版本段、`latest:v4`→`latest:v5`，按 ADR-0036「Fields 变更递增缓存键使其失效」既有约定，确保升级后首次进媒体库即拉新数据带角标（而非等 12h TTL）。③搜索/收藏 List 样式接线——`SearchResultRow`/`FavoritesResultRow` 取 `(result as? SearchResult.Media)?.item`，把 `episodeCount`/`communityRating` 传给 `MediaPoster`（MediaPoster 内部两值非空时渲染角标层）；Person 无 item 两值 null 无角标。④横幅纳入——移除 `SearchLandscapeCard`/`FavoritesLandscapeCard` 中 `if (displayStyle != BannerCards)` 的角标排除，四种样式统一加角标。无新增用户可见文本（纯数字），无新增超时/截断/上限/降级 | 用户反馈「1.媒体库页面无变化 2.搜索页面结果没有总集数 3.搜索页面给四种卡片样式都加上评分和集数 4.收藏页面也没有集数」；经 `/grilling` 勘察定位根因：媒体库为缓存未还原两字段、搜索/收藏默认 List 样式未给 MediaPoster 传角标数据、横幅被显式排除；属中变更（缓存 schema + mapper + 多页面 UI 接线，仍在 ADR-0040 已定义的 Stage 8 角标范围内补漏），已同步 ADR-0040 v1.1 |
 | 2026-07-08 | v1.132 | 修复集数角标根因：查询 Fields 从未请求集数字段（中变更，见 ADR-0040 v1.2，续 v1.131）：v1.130/v1.131 反复修缓存与 UI 接线仍不显示集数——经 `/grilling` 追链定位真正根因：`ChildCount`/`RecursiveItemCount` 同为 Emby Fields 门控字段，不在查询 `Fields` 显式请求即返回 `null`；而 browse/search/favorites 三条查询 `Fields` 从未包含它们，故 `childCount` 恒为 `null`、集数角标在所有列表页从不渲染（搜索/收藏不走缓存却同样失败，正说明问题在数据源查询而非缓存）。本次：①`EmbyBaseItemDto` 新增 `@SerialName("RecursiveItemCount") recursiveItemCount: Int?`；②browse/search/favorites 三条 `Fields` 追加 `ChildCount,RecursiveItemCount`；③`toMediaItem.episodeCount` 按类型取字段——`Series`→`recursiveItemCount`（全季总集数，对齐用户「全季总集数」语义）、`Season`→`childCount`（本季集数）、其余→null，修正 v1.0/v1.1 对 Series 错用 `childCount`（实为季数）；④缓存键递增——`browse:v2`→`v3`、`latest:v5`→`v6`（集数语义变更，旧缓存行 episode_count 为旧值/null，须失效）；⑤测试 `searchMapsSeriesEpisodeCountFromChildCount`→`searchMapsSeriesEpisodeCountFromRecursiveItemCount`，mock 加 `ChildCount:5`+`RecursiveItemCount:62`，断言 Series 取 62（总集数）。无新增用户可见文本（纯数字），无新增超时/截断/上限/降级 | 用户第三次反馈「媒体库剧集集数角标仍不存在、收藏页仍无评分和集数、搜索页也没集数」；`/grilling` 追全链发现前两轮均未触及根因——集数字段从未在任何查询 Fields 请求，属数据源层缺口；属中变更（DTO/mapper/查询 Fields/缓存键，仍在 ADR-0040 Stage 8 角标范围内），已同步 ADR-0040 v1.2。经 `:datasource:emby:allTests` + `:shared:data:desktopTest` 全绿验证 |
