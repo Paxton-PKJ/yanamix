@@ -20,4 +20,8 @@ captures
 **/xcshareddata/WorkspaceSettings.xcsettings
 node_modules/
 .claude
+.codex
+.github
+.agents
+.trellis
 docs/external
