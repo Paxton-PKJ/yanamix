@@ -1,5 +1,7 @@
 package me.paxton.yanamix.data.server
 
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
@@ -35,52 +37,140 @@ class RealServerRepository(
     private val settingsStore: SettingsStore,
     private val tokenStore: TokenStore,
 ) : ServerRepository {
+    private val sidebarStorageMutex = Mutex()
+
     override suspend fun servers(): DomainResult<List<ServerProfile>> = withStorageErrorMapping {
-        DomainResult.Success(readRecords().map { it.toProfile() })
+        sidebarStorageMutex.withLock {
+            val records = readRecords()
+            val pinnedIds = readSidebarPinnedIds(records).toSet()
+            DomainResult.Success(records.map { it.toProfile(pinnedToSidebar = it.id in pinnedIds) })
+        }
     }
 
     override suspend fun server(id: ServerId): DomainResult<ServerProfile> = withStorageErrorMapping {
-        val record = readRecords().find { it.id == id.value }
-            ?: return@withStorageErrorMapping DomainResult.Failure(DomainError.NotFound("Server not found: ${id.value}"))
-        DomainResult.Success(record.toProfile())
+        sidebarStorageMutex.withLock {
+            val records = readRecords()
+            val record = records.find { it.id == id.value }
+                ?: return@withLock DomainResult.Failure(DomainError.NotFound("Server not found: ${id.value}"))
+            val pinnedIds = readSidebarPinnedIds(records)
+            DomainResult.Success(record.toProfile(pinnedToSidebar = id.value in pinnedIds))
+        }
     }
 
     override suspend fun activeServer(): DomainResult<ServerProfile?> = withStorageErrorMapping {
-        val records = readRecords()
-        val lastActiveServerId = settingsStore.readString(lastActiveServerKey)
-        val record = records.find { it.id == lastActiveServerId } ?: records.firstOrNull()
-        DomainResult.Success(record?.toProfile())
+        sidebarStorageMutex.withLock {
+            val records = readRecords()
+            val pinnedIds = readSidebarPinnedIds(records).toSet()
+            val lastActiveServerId = settingsStore.readString(lastActiveServerKey)
+            val record = if (lastActiveServerId == null) {
+                // 兼容旧安装尚无 active key 的行为：首次读取沿用服务器管理顺序第一项。
+                records.firstOrNull()
+            } else {
+                // 空字符串是“用户删除了当前服务器”的显式无当前值，不得回退选择其他服务器。
+                records.find { it.id == lastActiveServerId }
+            }
+            DomainResult.Success(record?.toProfile(pinnedToSidebar = record.id in pinnedIds))
+        }
+    }
+
+    override suspend fun sidebarServers(): DomainResult<List<ServerProfile>> = withStorageErrorMapping {
+        sidebarStorageMutex.withLock {
+            val records = readRecords()
+            val recordsById = records.associateBy { it.id }
+            val pinnedIds = readSidebarPinnedIds(records)
+            DomainResult.Success(
+                pinnedIds.mapNotNull { id -> recordsById[id]?.toProfile(pinnedToSidebar = true) },
+            )
+        }
+    }
+
+    override suspend fun updateServerPinnedToSidebar(
+        serverId: ServerId,
+        pinned: Boolean,
+    ): DomainResult<Unit> = withStorageErrorMapping {
+        sidebarStorageMutex.withLock {
+            val records = readRecords()
+            if (records.none { it.id == serverId.value }) {
+                return@withLock DomainResult.Failure(
+                    DomainError.NotFound("Server not found: ${serverId.value}"),
+                )
+            }
+            val previous = readSidebarPinnedIds(records)
+            val updated = if (pinned) {
+                if (serverId.value in previous) previous else previous + serverId.value
+            } else {
+                previous.filterNot { it == serverId.value }
+            }
+            if (updated != previous) writeSidebarPinnedIds(updated)
+            DomainResult.Success(Unit)
+        }
+    }
+
+    override suspend fun reorderSidebarServers(serverIds: List<ServerId>): DomainResult<Unit> = withStorageErrorMapping {
+        sidebarStorageMutex.withLock {
+            val records = readRecords()
+            val previous = readSidebarPinnedIds(records)
+            val orderedIds = serverIds.map { it.value }
+            if (orderedIds.size != previous.size || orderedIds.toSet() != previous.toSet()) {
+                return@withLock DomainResult.Failure(
+                    DomainError.Validation("Sidebar order does not match pinned servers."),
+                )
+            }
+            writeSidebarPinnedIds(orderedIds)
+            DomainResult.Success(Unit)
+        }
     }
 
     override suspend fun activateServer(serverId: ServerId): DomainResult<Unit> = withStorageErrorMapping {
-        val exists = readRecords().any { it.id == serverId.value }
-        if (!exists) {
-            return@withStorageErrorMapping DomainResult.Failure(DomainError.NotFound("Server not found: ${serverId.value}"))
+        sidebarStorageMutex.withLock {
+            val exists = readRecords().any { it.id == serverId.value }
+            if (!exists) {
+                return@withLock DomainResult.Failure(DomainError.NotFound("Server not found: ${serverId.value}"))
+            }
+            // 激活只更新当前服务器；钉选成员与手动顺序保持不变。
+            settingsStore.writeString(lastActiveServerKey, serverId.value)
+            DomainResult.Success(Unit)
         }
-        settingsStore.writeString(lastActiveServerKey, serverId.value)
-        DomainResult.Success(Unit)
     }
 
     override suspend fun currentUser(serverId: ServerId): DomainResult<AuthenticatedUser?> = withStorageErrorMapping {
-        val record = readRecords().find { it.id == serverId.value }
-            ?: return@withStorageErrorMapping DomainResult.Failure(DomainError.NotFound("Server not found: ${serverId.value}"))
-        val session = record.session
-            ?: return@withStorageErrorMapping DomainResult.Success(null)
-        val token = tokenStore.read(tokenKey(serverId))
-            ?: return@withStorageErrorMapping DomainResult.Success(null)
+        val stored = sidebarStorageMutex.withLock {
+            val record = readRecords().find { it.id == serverId.value }
+                ?: return@withLock null
+            record to tokenStore.read(tokenKey(serverId))
+        } ?: return@withStorageErrorMapping DomainResult.Failure(
+            DomainError.NotFound("Server not found: ${serverId.value}"),
+        )
+        val (record, token) = stored
+        val session = record.session ?: return@withStorageErrorMapping DomainResult.Success(null)
+        token ?: return@withStorageErrorMapping DomainResult.Success(null)
         val restored = datasource.restoreSession(session.toDatasourceSession(serverId, record.baseUrl, token))
         when (restored) {
             is DatasourceResult.Success -> {
                 val user = restored.value.user
-                val nextRecord = record.copy(
-                    session = session.copy(
-                        sessionId = restored.value.sessionId,
-                        userId = user.id.value,
-                        userName = user.displayName,
-                    ),
-                )
-                writeRecord(nextRecord)
-                DomainResult.Success(nextRecord.toAuthenticatedUser())
+                sidebarStorageMutex.withLock {
+                    val currentRecords = readRecords()
+                    val currentRecord = currentRecords.find { it.id == serverId.value }
+                        ?: return@withLock DomainResult.Failure(
+                            DomainError.NotFound("Server not found: ${serverId.value}"),
+                        )
+                    val currentSession = currentRecord.session
+                        ?: return@withLock DomainResult.Success(null)
+                    val pinnedIds = readSidebarPinnedIds(currentRecords)
+                    val nextRecord = currentRecord.copy(
+                        session = currentSession.copy(
+                            sessionId = restored.value.sessionId,
+                            userId = user.id.value,
+                            userName = user.displayName,
+                        ),
+                    )
+                    writeRecords(currentRecords.map { item ->
+                        if (item.id == serverId.value) nextRecord else item
+                    })
+                    DomainResult.Success(
+                        nextRecord.toAuthenticatedUser(pinnedToSidebar = serverId.value in pinnedIds),
+                    )
+                }
             }
             is DatasourceResult.Failure -> when (restored.error) {
                 is DatasourceError.InvalidSession,
@@ -133,32 +223,42 @@ class RealServerRepository(
                 )
                 val fallbackName = request.username.trim().ifBlank { normalizedUrl }
                 val serverName = resolvedName ?: fallbackName
-                val previousRecord = readRecords().find { it.id == serverId.value }
-                val previousCustomIcon = previousRecord?.customIcon
-                // 重新登录同一服务器时保留其「参与聚合」标记，避免重认证悄悄重置用户显式选择。
-                val previousParticipatesInAggregation = previousRecord?.participatesInAggregation ?: false
-                val profile = ServerProfile(
-                    id = serverId,
-                    name = serverName,
-                    baseUrl = normalizedUrl,
-                    type = ServerType.Emby,
-                    alternateLines = alternateLines,
-                )
-                val record = ServerRecordDto(
-                    id = profile.id.value,
-                    name = serverName,
-                    baseUrl = profile.baseUrl,
-                    type = profile.type.name,
-                    alternateLines = alternateLines.map { it.toRecord() },
-                    customIcon = previousCustomIcon,
-                    participatesInAggregation = previousParticipatesInAggregation,
-                    session = SessionRecordDto(
-                        sessionId = session.sessionId,
-                        userId = session.user.id.value,
-                        userName = session.user.displayName,
-                    ),
-                )
-                persistLogin(serverId, record, token)
+                sidebarStorageMutex.withLock {
+                    val existingRecords = readRecords()
+                    // 在写入本次登录记录之前完成旧数据迁移；这样新安装首次登录的服务器保持“默认不钉选”。
+                    val pinnedIds = readSidebarPinnedIds(existingRecords)
+                    val previousRecord = existingRecords.find { it.id == serverId.value }
+                    val previousCustomIcon = previousRecord?.customIcon
+                    // 重新登录同一服务器时保留其「参与聚合」标记，避免重认证悄悄重置用户显式选择。
+                    val previousParticipatesInAggregation = previousRecord?.participatesInAggregation ?: false
+                    val profile = ServerProfile(
+                        id = serverId,
+                        name = serverName,
+                        baseUrl = normalizedUrl,
+                        type = ServerType.Emby,
+                        alternateLines = alternateLines,
+                    )
+                    val record = ServerRecordDto(
+                        id = profile.id.value,
+                        name = serverName,
+                        baseUrl = profile.baseUrl,
+                        type = profile.type.name,
+                        alternateLines = alternateLines.map { it.toRecord() },
+                        customIcon = previousCustomIcon,
+                        participatesInAggregation = previousParticipatesInAggregation,
+                        session = SessionRecordDto(
+                            sessionId = session.sessionId,
+                            userId = session.user.id.value,
+                            userName = session.user.displayName,
+                        ),
+                    )
+                    persistLogin(
+                        serverId = serverId,
+                        record = record,
+                        token = token,
+                        pinnedToSidebar = serverId.value in pinnedIds,
+                    )
+                }
             }
             is DatasourceResult.Failure -> DomainResult.Failure(auth.error.toDomainError())
         }
@@ -204,75 +304,150 @@ class RealServerRepository(
     }
 
     override suspend fun logout(serverId: ServerId): DomainResult<Unit> = withStorageErrorMapping {
-        val record = readRecords().find { it.id == serverId.value }
-            ?: return@withStorageErrorMapping DomainResult.Success(Unit)
+        val stored = sidebarStorageMutex.withLock {
+            val record = readRecords().find { it.id == serverId.value }
+                ?: return@withLock null
+            record to tokenStore.read(tokenKey(serverId))
+        } ?: return@withStorageErrorMapping DomainResult.Success(Unit)
+        val (record, token) = stored
         val session = record.session
-        val token = tokenStore.read(tokenKey(serverId))
         if (session != null && token != null) {
             val result = datasource.logout(session.toDatasourceSession(serverId, record.baseUrl, token))
             if (result is DatasourceResult.Failure && result.error !is DatasourceError.InvalidSession) {
                 return@withStorageErrorMapping DomainResult.Failure(result.error.toDomainError())
             }
         }
-        tokenStore.write(tokenKey(serverId), null)
-        writeRecord(record.copy(session = null))
-        DomainResult.Success(Unit)
+
+        sidebarStorageMutex.withLock {
+            val currentRecords = readRecords()
+            val currentRecord = currentRecords.find { it.id == serverId.value }
+                ?: return@withLock DomainResult.Success(Unit)
+            val storageTokenKey = tokenKey(serverId)
+            val currentToken = tokenStore.read(storageTokenKey)
+            // 网络等待期间服务器可能已被删除或重新登录；只清除最初请求对应的同一会话，
+            // 不得用旧快照复活已删除记录或覆盖更新后的认证信息。
+            if (currentRecord.session != session || currentToken != token) {
+                return@withLock DomainResult.Success(Unit)
+            }
+            var tokenWriteAttempted = false
+            var recordsWriteAttempted = false
+            try {
+                tokenWriteAttempted = true
+                tokenStore.write(storageTokenKey, null)
+                recordsWriteAttempted = true
+                writeRecords(currentRecords.map { item ->
+                    if (item.id == serverId.value) currentRecord.copy(session = null) else item
+                })
+            } catch (error: Throwable) {
+                // token 与服务器记录中的 session 共同表示同一份本地登录状态；任一步写入失败都必须恢复二者，
+                // 否则会留下“记录仍显示已登录但凭据已丢失”的半提交状态。该回滚只进入失败路径。
+                val rollbackFailure = rollbackLogoutStorage(
+                    storageTokenKey = storageTokenKey,
+                    previousToken = currentToken,
+                    previousRecords = currentRecords,
+                    tokenWriteAttempted = tokenWriteAttempted,
+                    recordsWriteAttempted = recordsWriteAttempted,
+                )
+                return@withLock storageFailure("Failed to clear local Emby session.", error, rollbackFailure)
+            }
+            DomainResult.Success(Unit)
+        }
     }
 
     override suspend fun deleteServer(serverId: ServerId): DomainResult<Unit> = withStorageErrorMapping {
-        val records = readRecords()
-        val record = records.find { it.id == serverId.value }
-            ?: return@withStorageErrorMapping DomainResult.Success(Unit)
-
-        // 先执行 logout 清理 token 和会话数据
-        val session = record.session
-        val token = tokenStore.read(tokenKey(serverId))
-        if (session != null && token != null) {
-            val result = datasource.logout(session.toDatasourceSession(serverId, record.baseUrl, token))
-            // logout 失败（非 InvalidSession）不阻塞删除
-            if (result is DatasourceResult.Failure && result.error !is DatasourceError.InvalidSession) {
-                // 仍然继续删除本地记录
+        var remoteLogoutSession: DatasourceAuthSession? = null
+        val localResult = sidebarStorageMutex.withLock {
+            val initialRecords = readRecords()
+            if (initialRecords.none { it.id == serverId.value }) {
+                return@withLock DomainResult.Success(Unit)
             }
+            val previousPinnedIds = readSidebarPinnedIds(initialRecords)
+            // 迁移读取可能刚清理旧统计字段；重新读取，避免后续删除用旧快照把字段写回。
+            val records = readRecords()
+            val record = records.first { it.id == serverId.value }
+            val previousActiveServer = settingsStore.readString(lastActiveServerKey)
+            // active key 缺失的旧安装以服务器列表首项作为兼容当前值；删除判断必须使用同一解析语义，
+            // 否则删除首项后 activeServer() 会错误地自动落到下一台服务器。
+            val effectiveActiveServerId = previousActiveServer ?: records.firstOrNull()?.id
+            val storageTokenKey = tokenKey(serverId)
+            val previousToken = tokenStore.read(storageTokenKey)
+
+            val session = record.session
+
+            val remaining = records.filterNot { it.id == serverId.value }
+            val remainingPinnedIds = previousPinnedIds.filterNot { it == serverId.value }
+            var activeWriteAttempted = false
+            var pinsWriteAttempted = false
+            var recordsWriteAttempted = false
+            var tokenWriteAttempted = false
+            try {
+                // 先清 active，确保记录一旦删除便不会短暂指向不存在的当前服务器；失败时恢复整组本地状态。
+                if (effectiveActiveServerId == serverId.value) {
+                    activeWriteAttempted = true
+                    settingsStore.writeString(lastActiveServerKey, NoActiveServerValue)
+                }
+                pinsWriteAttempted = true
+                writeSidebarPinnedIds(remainingPinnedIds)
+                recordsWriteAttempted = true
+                writeRecords(remaining)
+                tokenWriteAttempted = true
+                tokenStore.write(storageTokenKey, null)
+            } catch (error: Throwable) {
+                val rollbackFailure = rollbackDeletedServerStorage(
+                    storageTokenKey = storageTokenKey,
+                    previousToken = previousToken,
+                    previousRecords = records,
+                    previousPinnedIds = previousPinnedIds,
+                    previousActiveServer = previousActiveServer,
+                    tokenWriteAttempted = tokenWriteAttempted,
+                    recordsWriteAttempted = recordsWriteAttempted,
+                    pinsWriteAttempted = pinsWriteAttempted,
+                    activeWriteAttempted = activeWriteAttempted,
+                )
+                return@withLock storageFailure("Failed to delete Emby server.", error, rollbackFailure)
+            }
+            remoteLogoutSession = if (session != null && previousToken != null) {
+                session.toDatasourceSession(serverId, record.baseUrl, previousToken)
+            } else {
+                null
+            }
+            DomainResult.Success(Unit)
         }
-        tokenStore.write(tokenKey(serverId), null)
+        if (localResult is DomainResult.Failure) return@withStorageErrorMapping localResult
 
-        val remaining = records.filterNot { it.id == serverId.value }
-        writeRecords(remaining)
-
-        // 如果删除的是当前活跃服务器，清除活跃服务器标记
-        val lastActive = settingsStore.readString(lastActiveServerKey)
-        if (lastActive == serverId.value && remaining.isNotEmpty()) {
-            settingsStore.writeString(lastActiveServerKey, remaining.first().id)
-        } else if (lastActive == serverId.value) {
-            settingsStore.writeString(lastActiveServerKey, null)
-        }
-
+        // 本地事务成功并释放存储锁后再通知服务端退出，避免网络等待阻塞钉选、排序和本地读取；
+        // 远端返回失败不撤销已经完成的本地删除。
+        remoteLogoutSession?.let { datasource.logout(it) }
         DomainResult.Success(Unit)
     }
 
     override suspend fun reorderServers(serverIds: List<ServerId>): DomainResult<Unit> = withStorageErrorMapping {
-        val records = readRecords()
-        val orderedIds = serverIds.map { it.value }
-        val existingIds = records.map { it.id }
-        if (orderedIds.size != existingIds.size || orderedIds.toSet() != existingIds.toSet()) {
-            return@withStorageErrorMapping DomainResult.Failure(
-                DomainError.Validation("Server order does not match saved servers."),
-            )
+        sidebarStorageMutex.withLock {
+            val records = readRecords()
+            val orderedIds = serverIds.map { it.value }
+            val existingIds = records.map { it.id }
+            if (orderedIds.size != existingIds.size || orderedIds.toSet() != existingIds.toSet()) {
+                return@withLock DomainResult.Failure(
+                    DomainError.Validation("Server order does not match saved servers."),
+                )
+            }
+            val recordsById = records.associateBy { it.id }
+            writeRecords(orderedIds.map { id -> recordsById.getValue(id) })
+            DomainResult.Success(Unit)
         }
-        val recordsById = records.associateBy { it.id }
-        writeRecords(orderedIds.map { id -> recordsById.getValue(id) })
-        DomainResult.Success(Unit)
     }
 
     override suspend fun updateServerCustomIcon(serverId: ServerId, icon: ServerCustomIcon?): DomainResult<Unit> =
         withStorageErrorMapping {
-            val records = readRecords()
-            val record = records.find { it.id == serverId.value }
-                ?: return@withStorageErrorMapping DomainResult.Failure(DomainError.NotFound("Server not found: ${serverId.value}"))
-            writeRecords(records.map { item ->
-                if (item.id == record.id) item.copy(customIcon = icon?.toRecord()) else item
-            })
-            DomainResult.Success(Unit)
+            sidebarStorageMutex.withLock {
+                val records = readRecords()
+                val record = records.find { it.id == serverId.value }
+                    ?: return@withLock DomainResult.Failure(DomainError.NotFound("Server not found: ${serverId.value}"))
+                writeRecords(records.map { item ->
+                    if (item.id == record.id) item.copy(customIcon = icon?.toRecord()) else item
+                })
+                DomainResult.Success(Unit)
+            }
         }
 
     // 更新每服务器「参与聚合」标记（ADR-0042）：沿用 updateServerCustomIcon 的读-map-copy-写回范式。
@@ -280,13 +455,15 @@ class RealServerRepository(
         serverId: ServerId,
         participates: Boolean,
     ): DomainResult<Unit> = withStorageErrorMapping {
-        val records = readRecords()
-        val record = records.find { it.id == serverId.value }
-            ?: return@withStorageErrorMapping DomainResult.Failure(DomainError.NotFound("Server not found: ${serverId.value}"))
-        writeRecords(records.map { item ->
-            if (item.id == record.id) item.copy(participatesInAggregation = participates) else item
-        })
-        DomainResult.Success(Unit)
+        sidebarStorageMutex.withLock {
+            val records = readRecords()
+            val record = records.find { it.id == serverId.value }
+                ?: return@withLock DomainResult.Failure(DomainError.NotFound("Server not found: ${serverId.value}"))
+            writeRecords(records.map { item ->
+                if (item.id == record.id) item.copy(participatesInAggregation = participates) else item
+            })
+            DomainResult.Success(Unit)
+        }
     }
 
     private suspend fun readRecords(): List<ServerRecordDto> {
@@ -307,6 +484,7 @@ class RealServerRepository(
         serverId: ServerId,
         record: ServerRecordDto,
         token: String,
+        pinnedToSidebar: Boolean,
     ): DomainResult<AuthenticatedUser> {
         val storageTokenKey = tokenKey(serverId)
         val previousRecords = try {
@@ -345,7 +523,75 @@ class RealServerRepository(
             return storageFailure("Failed to store active Emby server.", error, rollback)
         }
 
-        return DomainResult.Success(record.toAuthenticatedUser()!!)
+        return DomainResult.Success(record.toAuthenticatedUser(pinnedToSidebar)!!)
+    }
+
+    private suspend fun rollbackLogoutStorage(
+        storageTokenKey: String,
+        previousToken: String?,
+        previousRecords: List<ServerRecordDto>,
+        tokenWriteAttempted: Boolean,
+        recordsWriteAttempted: Boolean,
+    ): String? {
+        val failures = mutableListOf<String>()
+        if (tokenWriteAttempted) {
+            try {
+                tokenStore.write(storageTokenKey, previousToken)
+            } catch (error: Throwable) {
+                failures += "token rollback failed: ${error.toStorageCause()}"
+            }
+        }
+        if (recordsWriteAttempted) {
+            try {
+                writeRecords(previousRecords)
+            } catch (error: Throwable) {
+                failures += "server rollback failed: ${error.toStorageCause()}"
+            }
+        }
+        return failures.takeIf { it.isNotEmpty() }?.joinToString("; ")
+    }
+
+    private suspend fun rollbackDeletedServerStorage(
+        storageTokenKey: String,
+        previousToken: String?,
+        previousRecords: List<ServerRecordDto>,
+        previousPinnedIds: List<String>,
+        previousActiveServer: String?,
+        tokenWriteAttempted: Boolean,
+        recordsWriteAttempted: Boolean,
+        pinsWriteAttempted: Boolean,
+        activeWriteAttempted: Boolean,
+    ): String? {
+        val failures = mutableListOf<String>()
+        if (tokenWriteAttempted) {
+            try {
+                tokenStore.write(storageTokenKey, previousToken)
+            } catch (error: Throwable) {
+                failures += "token rollback failed: ${error.toStorageCause()}"
+            }
+        }
+        if (recordsWriteAttempted) {
+            try {
+                writeRecords(previousRecords)
+            } catch (error: Throwable) {
+                failures += "server rollback failed: ${error.toStorageCause()}"
+            }
+        }
+        if (pinsWriteAttempted) {
+            try {
+                writeSidebarPinnedIds(previousPinnedIds)
+            } catch (error: Throwable) {
+                failures += "sidebar pin rollback failed: ${error.toStorageCause()}"
+            }
+        }
+        if (activeWriteAttempted) {
+            try {
+                settingsStore.writeString(lastActiveServerKey, previousActiveServer)
+            } catch (error: Throwable) {
+                failures += "active server rollback failed: ${error.toStorageCause()}"
+            }
+        }
+        return failures.takeIf { it.isNotEmpty() }?.joinToString("; ")
     }
 
     private suspend fun rollbackLoginStorage(
@@ -371,6 +617,43 @@ class RealServerRepository(
             failures += "active server rollback failed: ${error.toStorageCause()}"
         }
         return failures.takeIf { it.isNotEmpty() }?.joinToString("; ")
+    }
+
+    /**
+     * 读取显式钉选顺序。key 不存在表示尚未迁移；空 JSON 列表表示用户明确清空，二者不可混淆。
+     * 首次迁移只复刻旧版实际可见的“最多 6 台已登录服务器”：该 6 是旧产品行为的兼容范围，
+     * 不是新版运行时上限。迁移后立即清理旧统计字段，后续登录／激活不再维护算法数据。
+     */
+    private suspend fun readSidebarPinnedIds(records: List<ServerRecordDto>): List<String> {
+        val stored = settingsStore.readString(sidebarPinnedServersKey)
+        val pinnedIds = if (stored == null) {
+            val migrated = records
+                .filter { it.session != null }
+                .sortedWith(
+                    compareByDescending<ServerRecordDto> { it.usageCount }
+                        .thenByDescending { it.lastUsedAt ?: Long.MIN_VALUE },
+                )
+                .take(LegacySidebarVisibleServerCount)
+                .map { it.id }
+            writeSidebarPinnedIds(migrated)
+            migrated
+        } else {
+            json.decodeFromString<SidebarPinnedServersDto>(stored).serverIds
+        }
+
+        // 若首次迁移的列表已写入、旧字段清理却失败，下次读取仍会再次尝试清理并继续显式报错，
+        // 不会假装迁移完整或回退到旧算法。
+        if (records.any { it.usageCount != 0 || it.lastUsedAt != null }) {
+            writeRecords(records.map { it.copy(usageCount = 0, lastUsedAt = null) })
+        }
+        return pinnedIds
+    }
+
+    private suspend fun writeSidebarPinnedIds(serverIds: List<String>) {
+        settingsStore.writeString(
+            sidebarPinnedServersKey,
+            json.encodeToString(SidebarPinnedServersDto(serverIds)),
+        )
     }
 
     private suspend inline fun <T> withStorageErrorMapping(block: suspend () -> DomainResult<T>): DomainResult<T> = try {
@@ -413,6 +696,10 @@ class RealServerRepository(
     companion object {
         private const val serversKey = "emby.servers"
         private const val lastActiveServerKey = "emby.lastActiveServer"
+        private const val sidebarPinnedServersKey = "emby.sidebarPinnedServers"
+        private const val NoActiveServerValue = ""
+        // 仅用于把旧版“最多显示 6 台”的既有可见结果迁入新列表；新版展示与排序没有条数上限。
+        private const val LegacySidebarVisibleServerCount = 6
 
         private val json = Json {
             ignoreUnknownKeys = true
@@ -428,6 +715,11 @@ class RealServerRepository(
         fun normalizeServerUrl(serverUrl: String): String? = serverUrl.trim().trimEnd('/').ifBlank { null }
     }
 }
+
+@Serializable
+private data class SidebarPinnedServersDto(
+    @SerialName("serverIds") val serverIds: List<String> = emptyList(),
+)
 
 @Serializable
 private data class ServerRecordsDto(
@@ -446,21 +738,27 @@ private data class ServerRecordDto(
     // 每服务器「参与聚合」标记（ADR-0042）。Json{encodeDefaults=false} + 默认值 false ⇒ 旧记录无此字段时
     // 反序列化自动为 false，零迁移向后兼容。
     @SerialName("participatesInAggregation") val participatesInAggregation: Boolean = false,
+    // v1.1 旧算法字段，仅供 v2.0 首次迁移还原旧版可见列表。迁移后写回默认值（encodeDefaults=false
+    // 会从 JSON 清除），登录／激活不再维护；保留反序列化字段是为了兼容已发布旧数据。
+    @SerialName("lastUsedAt") val lastUsedAt: Long? = null,
+    @SerialName("usageCount") val usageCount: Int = 0,
 ) {
-    fun toProfile(): ServerProfile = ServerProfile(
+    fun toProfile(pinnedToSidebar: Boolean = false): ServerProfile = ServerProfile(
         id = ServerId(id),
         name = name,
         baseUrl = baseUrl,
         type = ServerType.entries.find { it.name == type } ?: ServerType.Unknown,
         alternateLines = alternateLines.map { it.toDomain() },
         customIcon = customIcon?.toDomain(),
+        loggedIn = session != null,
+        pinnedToSidebar = pinnedToSidebar,
         participatesInAggregation = participatesInAggregation,
     )
 
-    fun toAuthenticatedUser(): AuthenticatedUser? {
+    fun toAuthenticatedUser(pinnedToSidebar: Boolean = false): AuthenticatedUser? {
         val activeSession = session ?: return null
         return AuthenticatedUser(
-            server = toProfile(),
+            server = toProfile(pinnedToSidebar = pinnedToSidebar),
             profile = UserProfile(
                 id = UserId(activeSession.userId),
                 displayName = activeSession.userName,
@@ -553,4 +851,3 @@ private fun Throwable.toStorageCause(): String {
     val detail = message?.takeIf { it.isNotBlank() }
     return if (detail == null) type else "$type: $detail"
 }
-

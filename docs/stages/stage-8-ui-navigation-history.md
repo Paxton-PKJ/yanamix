@@ -10,6 +10,73 @@
 
 ## 执行留痕
 
+##### v1.145（2026-07-10）
+
+状态：**侧边栏服务器排序态交互与出现/消失动画增量修订**（小变更，当前有效）。
+
+背景：v1.144 首轮实现后，用户补充确认排序态的退出边界和视觉反馈：页面内与侧边栏内空白区域的任意单击都应退出排序态；点击任意服务器也应退出排序态并继续切换；拖动后所有未拖动服务器的抖动进度必须保持一致；无钉服务器区出现首个服务器时直接使用淡入淡出；拖拽项不显示阴影，只保留轻微放大。
+
+当前有效方案：
+
+- 根页面内容区和侧边栏面板只监听未被子控件消费的单击；页面/侧边栏空白区域单击退出排序态，服务器条目点击由导航壳先退出排序态再继续服务器切换。服务器、导航按钮、重试和取消钉选按钮保留自身已消费的操作语义。
+- 抖动动画从每个服务器条目提升到服务器区共享的 `rememberInfiniteTransition`；所有未拖拽条目读取同一个旋转值，拖拽条目旋转归零并以 `1.03x` 轻微放大，移除拖拽阴影。拖拽结束后回到同一共享动画当前相位，不为单个条目重新启动动画。
+- 服务器区及其分割线在无钉服务器到出现首个钉服务器、以及最后一个钉服务器移除时使用直接 `fadeIn` / `fadeOut`；加载中的空列表切换为首批服务器时，列表本身同样使用淡入。
+- 排序态取消钉选按钮仍位于服务器条目右侧，尾部安全间距纳入内容面板 `contentOverlap`，避免展开态或收起态被侧边栏边缘裁切。
+
+历史决策标注：v1.144 修复报告中“普通页面区域的单击不退出排序态”的表述由本版本 **Superseded**；当前有效规则是页面/侧边栏空白单击退出，服务器单击退出并继续切换。
+
+验证记录：Windows Android Studio JBR 下运行 `:shared:ui:foundation:allTests`、`:shared:feature:server-management:allTests`、`:shared:app-shell:allTests`、`:app:android-mobile:compileDebugKotlin` 与 `:app:desktop:compileKotlin --rerun-tasks`，结果 `BUILD SUCCESSFUL in 1m 1s`，288 个 actionable tasks 完成。Compose UI 真实窗口形态下的 Bottom／Rail／Side、长按拖拽、边缘裁切和动画连续性仍属于人工验证范围。
+
+##### v1.144（2026-07-10）
+
+状态：**侧边栏服务器由频率算法改为显式钉选与手动排序**（ADR-0044 v2.0）实施中。
+
+背景：用户明确废弃 v1.142/v1.143 的运行时自动排序方案，要求每台服务器在编辑设置中独立控制是否钉在侧边栏，并对已钉列表提供长按拖拽、排序态快速移除、未登录保留和显式错误处理。用户特别纠正：取消当前服务器钉选只影响侧边栏成员，不能改变当前服务器状态。
+
+当前有效方案（中变更，见 ADR-0044 v2.0；不改变 route / 顶层目的地 / 导航参数 / 模块边界）：
+
+- `ServerRepository` 以有序钉选 ID 列表作为成员与顺序的单一事实源；登录、退出、激活、启动恢复均不改列表，删除服务器才同步剔除。运行期移除频率排序、已登录过滤和 6 台上限。
+- 每服务器编辑／登录弹窗增加立即持久化的“钉在侧边栏”开关；开启追加末尾，关闭移除，失败回滚并显式报错。服务器卡片不加钉图标。
+- 未登录条目保留并展示辅助状态；点击后进入服务器管理并自动打开该服务器登录弹窗，登录成功再激活。取消当前服务器钉选不清 active server、不清栈、不停播放。
+- foundation 侧边栏用长按拖拽进入／继续排序；排序态显示叉快速取消钉选，拖拽松手单次持久化，失败恢复原顺序；其他导航操作退出，返回键仅退出排序态。
+- 旧数据只在首次新版读取时按 v1.1 算法迁移当时可见的最多 6 台，随后清理并停止维护 `usageCount` / `lastUsedAt`。6 是旧可见状态的一次性兼容范围，不是新版运行时限制。
+- 加载失败原位显示错误与重试；已有成功快照时保留列表并同时报错，禁止伪装空列表或回退旧算法。
+
+约束守恒：所有新增用户可见文案经 `AppDisplayLanguage` 分支；不新增无依据超时、上限、重试次数、截断或静默回退。
+
+##### v1.143（2026-07-10）
+
+状态：**侧边栏「常用服务器」快速切换栏三项增量修订**（ADR-0044 v1.1）已完成。
+
+背景：v1.142 落地后用户提出三项增量诉求——①「快切栏需要按照使用频率排序」（v1.0 为纯最近使用倒序，不满足）；②展开态与收起态均不显示「常用服务器」小标题，改用分割线；③切换服务器时内容区应有过渡动画（现象为「瞬间闪回加载态」）。
+
+方案（中变更，见 ADR-0044 v1.1 §5；不新增 route / 目的地 / 参数 / 跳转，导航契约不变）：
+
+- **排序改频率主键**：`ServerRecordDto` 新增 `usageCount: Int = 0`（`encodeDefaults=false` + 默认 0 ⇒ 旧记录零迁移）。`activateServer` `copy(usageCount+1, lastUsedAt=now)`；`login` 构造记录时 `usageCount = (previousRecord?.usageCount ?: 0) + 1`（`login` 不经 `activateServer`，两处各自 +1 不重复计数，重认证保留累计）。`recentLoggedInServers` 排序键改为 `usageCount` 倒序主键 → `lastUsedAt` 倒序 tie-break（null 最旧）。`ServerProfile` 不暴露 `usageCount`。测试重写两用例：`recentLoggedInServersSortsByFrequencyThenRecencyFiltersLoggedOutAndCaps`（频率与时间戳故意反向排列证明频率为主键 + tie-break 对 + 登出过滤 + 截断）、`activateServerIncrementsUsageCountSoServerLeadsRecentList`（用频率而非时钟断言，规避 runTest 同毫秒）。
+- **去小标题改分割线**：移除 `YanamixNavigationScaffold` / `SideNavigation` / `PlacedNavigationItems` / `FrequentServersSection` 的 `frequentServersHeader` 参数与标题渲染节点；删除 `AppShellStrings.frequentServers` i18n 字段（不再有用户可见文本）。`PlacedNavigationItems` 在常用服务器区块前插入 `HorizontalDivider`（仅 `frequentServers` 非空时渲染，避免孤立分割线），展开 / 收起态一致。
+- **切服过渡（Option A）**：`entry<AppRoute.Library>` 内容层包一层 `AnimatedContent`，以 `activeServer?.id` 为 `targetState`、`fadeIn(tween()) togetherWith fadeOut(tween())`。根因是 `libraryHolder` 以 `activeServer?.id` 为 `remember` key 被重建回 Loading 态，Option A 柔化闪烁；「保留旧内容直至新数据就绪」（Option B）属 Holder 生命周期改造，记入 `docs/stage-follow-ups.md` Stage 8 单独评估。
+
+约束守恒：`usageCount` 零迁移，无新增无依据超时 / 截断 / 上限 / 重试 / 静默回退；去标题为「移除」用户可见文本、无新增；切服过渡沿用既有 tab 切换的 `AnimatedContent` + `fadeIn/fadeOut(tween())` 范式。
+
+验证：`:shared:data:desktopTest`（`RealServerRepositoryTest` 频率排序 / 自增两用例全绿）；`:shared:ui:foundation`、`:shared:app-shell` `compileKotlinDesktop` BUILD SUCCESSFUL。
+
+##### v1.142（2026-07-10）
+
+状态：**侧边栏「常用服务器」快速切换栏**（ADR-0044）已完成。
+
+背景：用户要求「在侧边栏中部现有按钮下加入新栏，用于按使用频率显示已有服务器，用于快速切换，此区域允许滚动」。既有 `SideNavigation` 中部为 `Spacer(weight=1f)`，服务器记录无「最近使用」维度，`YanamixNavigationItem` 只承载 `ImageVector` 无法表达服务器自定义图标。
+
+方案（中变更，见 ADR-0044；不新增 route / 目的地 / 参数 / 跳转，导航契约不变）：
+
+- **数据字段**：`ServerRecordDto` 新增 `lastUsedAt: Long? = null`（epoch 毫秒）。`encodeDefaults=false` + 默认 null ⇒ 旧记录零迁移向后兼容；排序时 null 视为最旧。写入时机 = 登录 / 显式切换（`activateServer`）/ 启动恢复，时间源复用既有 `currentEpochMs()`。
+- **仓库查询**：`ServerRepository.recentLoggedInServers(limit)` 在仓库内完成「仅已登录（`session != null`）过滤 → `lastUsedAt` 倒序 → 取前 limit」，UI 只渲染。`RealServerRepository` / `FakeRepositories` / 测试用 `MemoryServerRepository` 三处实现。
+- **UI 三形态单点渲染**：新增 `YanamixNavigationServerItem`（承载 `ServerCardIconSource?`）；`YanamixNavigationScaffold` / `SideNavigation` 新增 `frequentServers` / `frequentServersHeader` / `onFrequentServerSelected` 三参数，Bottom / Rail / Side 在 `SideNavigation` 单点授权（Bottom 分支回调额外关抽屉）。`PlacedNavigationItems` 中部 `Spacer(weight=1f)` 替换为有内容时 `Box(weight=1f)` 承载 `FrequentServersSection`（`verticalScroll`，标题仅展开态渲染），Settings 仍钉底部。`SideNavigationServerItem` 复用 `SideNavigationActionSurface`（`selected` 高亮当前活跃），图标 `ServerLogo`，null 回退 `Icons.Filled.Dns`。
+- **接线**：`App.kt` `LaunchedEffect(activeServer)` 拉取列表并映射，`selected = server.id == activeServer?.id`；点击回调 `server → activateServer → setActiveServer → navigateTo(Library)`；启动恢复增加 `activateServer`；新增 `AppShellStrings.frequentServers`（常用服务器 / Frequent servers）两 i18n 分支。
+
+约束守恒：`FrequentServersLimit = 6` 为用户明确要求「取最近使用的前 6 个」的唯一合法硬编码上限（代码注释 + ADR-0044 + 总结均记录）；未新增无依据超时 / 重试 / 静默回退；新增文本走 `AppDisplayLanguage` 分支。
+
+验证：`:shared:app-shell`、`:shared:data`、`:shared:ui:foundation` `compileKotlinDesktop` BUILD SUCCESSFUL；`:shared:data:desktopTest`（新增 `recentLoggedInServers` 过滤 / 排序 / 截断 / 切换刷新 2 用例全绿）、`:shared:feature:server-management:desktopTest` 通过。
+
 ##### v1.141（2026-07-09）
 
 状态：**手动刷新按钮按页放置改造**（ADR-0043 v1.1）已完成——取代 v1.140 落地时的「指针 / 遥控态一律右上角浮层按钮」统一放置契约。
@@ -2758,6 +2825,7 @@ $env:PATH = "${env:JAVA_HOME}\bin;$env:PATH"
 
 | Date | Version | Change | Reason |
 |---|---|---|---|
+| 2026-07-10 | v1.144 | 侧边栏服务器废弃频率算法，改为显式钉选、手动排序、未登录保留和一次性旧数据迁移 | 用户重新定义侧边栏显示与排序策略，并明确取消当前服务器钉选不改变当前状态；见 ADR-0044 v2.0 |
 | 2026-07-09 | v1.139 | 聚合收藏「集」卡改用继续观看卡样式、主副标题内容不变（小变更，取代 v1.138「集卡本体不变」旧决策）：用户要求「收藏的集卡片样式改用媒体库页面继续观看卡片的样式，主副标题内容不变」。`AggregateFavoritesRoute.EpisodeRail` 由原本地 16:9 图 + 标题（无进度条 / 剩余时长）改为复用公共 `ContinueWatchingCard`（16:9 图 + 进度条 + 高亮缩放 + 视口内优先预加载），但**主副标题内容不变**——以 `item.toWatchHistoryCardDisplay().copy(title = item.episodeMainTitle(), subtitle = item.episodeSubtitle(), remainingLabel = null)` 覆写展示模型的标题字段并置空剩余时长（收藏不显示剩余时间，进度条保留），仍取集卡自身的剧名（回退集名）主标题与 `SxEx · 集标题` 副标题，仅借用继续观看卡的进度 / 图片回落逻辑与观感。删除随之不再使用的 `episodeCardWidth`(240dp) token 与 `AsyncMediaImage`/`cornerRadiusM`/`aspectRatio`/`background`/`clip`/`graphicsLayer`/`ContentScale`/`RoundedCornerShape`/`LaunchedEffect`/`width`/`dp` 等导入。无新增用户可见文本（复用既有集卡文案与 11 语继续观看文案），无新增超时 / 截断 / 上限 / 重试 / 静默回退 | 用户在 v1.138 完成后追加要求收藏「集」卡也套继续观看卡样式；属小变更（单文件卡片呈现调整 + 未用导入清理，不新增 route / 不改顶层目的地 / 不改导航契约 / 不改数据契约），取代 v1.138 §「集卡本体不变」决策，ADR-0042 无需改动。经 `:shared:feature:favorites:compileKotlinDesktop` BUILD SUCCESSFUL 验证 |
 | 2026-07-09 | v1.138 | 聚合模式卡片 / 标题统一（中变更，见 ADR-0042）：把媒体库页的媒体卡观感套到聚合模式各分区面。①**聚合搜索 / 聚合收藏媒体卡** 由各自私有卡（搜索 2:3 `AggregateSearchResultCard` / 收藏 2:3 `AggregateFavoritePosterCard`）改为公共 `MediaPoster`（`ui/foundation`），媒体项带集数（仅剧集 / 季 `episodeCountIfSeriesOrSeason`）+ 评分（`communityRating`）角标、演员项两值皆空降级为无角标海报；卡宽由 132dp 统一到 `posterWidth`(140dp)；外层裹 `YanamixHighlightableCard`（高亮缩放 1.06f）；分区容器由 `LazyHorizontalGrid(rows=Fixed(1))` 换为 `YanamixMediaRail`(LazyRow) 并接入视口内优先预加载 `RailImagePreloadLayers`（ADR-0030）。②**聚合收藏「集」标签** 集卡本体（16:9、无进度条 / 剩余时长）不变，仅由网格换 rail 并接入高亮缩放 + 预加载。③**聚合历史卡** 由私有竖版卡换为公共 `ContinueWatchingCard`（自媒体库继续观看卡 `WatchHistoryLandscapeCard` 抽取到 `ui/foundation`，含进度条 + 剩余时长 + 高亮 + 预加载）。④**媒体库标题加大**——聚合搜索 / 收藏 / 历史三面的分区（媒体库）标题由 `titleMedium` 统一为 `titleLarge`（22sp）；仅聚合模式，单服务器收藏不变。为跨面复用，从 `feature/library` 私有搬迁到 `ui/foundation` 公共：预加载链（`rememberRailImageLoadState`/`RailImagePreloadLayers`/`RailImageLoadState`/`railPreloadIndexes`/`isRailContentLoaded`/`appendVisibleImageLoadKeys`，`component/RailImagePreload.kt`）、`ContinueWatchingCard`（`component/ContinueWatchingCard.kt`）、`WatchHistoryCardDisplay`/`WatchHistoryNavigation`/`MediaItem.toWatchHistoryCardDisplay`/`toWatchHistoryNavigation`/`watchHistoryImageUrl`/`watchHistorySectionTitle`（`media/WatchHistoryCardDisplay.kt`），逻辑逐字保持不变，库测随迁至 foundation 并全绿；库侧删私有副本改消费公共版，零行为变化。新增尺寸 token `continueWatchingCardWidth`(200dp)/`continueWatchingCardImageHeight`(112dp)。无新增用户可见文本，无新增超时 / 截断 / 上限 / 重试 / 静默回退 | 用户经 `/grilling` 逐条确认：①聚合搜索 / 收藏媒体卡套用媒体库媒体卡；②聚合历史卡套用媒体库继续观看卡；③聚合收藏 / 历史媒体库标题加大；集卡本体保持不变仅接 rail / 高亮 / 预加载；属中变更（跨模块搬迁公共组件 + 聚合三面卡片 / 标题呈现统一，不新增 route / 不改顶层目的地 / 不改导航契约 / 不改数据契约），ADR-0042 无需改动 |
 | 2026-07-08 | v1.136 | 新增页面内容跨页刷新触发机制（中变更，见 ADR-0041）：解决持久化根 tab holder 只在 init 读取一次、跨页写操作（收藏/已观看/播放结束）不回传导致列表陈旧的缺口。采用「事件通知 + 可见时重读」推送模型（对齐既有 `TrackSelectionRepository.observe` 范式，非全量值推送）。①domain 层新增 `DataChangeBus` 接口 + `DataChangeEvent` sealed（`FavoriteChanged(ref, favorite)` / `WatchedChanged(ref, watched)`），`events: SharedFlow`（replay=0、extraBufferCapacity>0、非挂起 `tryEmit`）；②data 层实现 `RealDataChangeBus` + DI `single`；③写通路成功后 emit——`setFavorite` 成功后 emit `FavoriteChanged`、`markWatched`/`markUnwatched` 成功后 emit `WatchedChanged`、`PlaybackRepository.stop` 产出 watched 后 emit `WatchedChanged`；④订阅 + 脏桶 + 可见重读——Library 只订 `WatchedChanged`（dirtyWatched→重读 watchHistory live 端点）、Favorites 订两者（→重读 favorites live）、Details 只订自身 ref/当前播放目标匹配的两者（→重读 details）；缓存端点重读走 `Default`（命中+SWR），live 端点仅 dirty 时重读；重读失败保留旧数据 + 保留 dirty 标记（不伪造成功）；⑤Route 层 `LaunchedEffect(activeTab/currentRoute)` → `holder.onVisible()`，可见边界才触发（栈顶页写自身不触发即时重读，保留乐观态，被覆盖后返回才带 dirty 重读）；⑥手动刷新（下拉/指针键/TV 菜单键）走 `ForceRefresh`，既有 `retry()` 保留用于错误态重试。无新增用户可见文本，无新增超时/截断/上限/静默降级（重读失败显式保留旧数据 + dirty） | 经 `/grilling` 设计问答确认：根 holder 持久化只读一次、无回传通道是陈旧根因；推送模型复用既有 `TrackSelectionRepository` 事件通知+重读范式，feature 层经 domain/data 不碰具体 datasource；属中变更（新增 domain 接口契约 + data 实现 + 多 feature holder 订阅 + Route 可见信号接线，不新增 route/不改顶层目的地/不改导航状态模型），已建 ADR-0041 |

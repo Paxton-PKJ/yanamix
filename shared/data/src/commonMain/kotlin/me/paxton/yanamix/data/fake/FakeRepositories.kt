@@ -378,6 +378,7 @@ class FakeServerRepository(
     private val customIcons = mutableMapOf<ServerId, ServerCustomIcon>()
     private val aggregationFlags = mutableMapOf<ServerId, Boolean>()
     private val serverOrder = fakeServers().map { it.id }.toMutableList()
+    private val sidebarPinnedServerIds = mutableListOf<ServerId>()
 
     override suspend fun servers(): DomainResult<List<ServerProfile>> = when (scenario) {
         FakeDataScenario.Normal -> DomainResult.Success(orderedFakeServers().map { it.withCustomIcon() })
@@ -398,6 +399,43 @@ class FakeServerRepository(
             result.value.find { it.id == activeServerId } ?: result.value.firstOrNull(),
         )
         is DomainResult.Failure -> result
+    }
+
+    override suspend fun sidebarServers(): DomainResult<List<ServerProfile>> = when (scenario) {
+        FakeDataScenario.Normal -> {
+            val serversById = orderedFakeServers().associateBy { it.id }
+            DomainResult.Success(
+                sidebarPinnedServerIds.mapNotNull { id ->
+                    serversById[id]?.withCustomIcon()?.copy(pinnedToSidebar = true)
+                },
+            )
+        }
+        FakeDataScenario.Empty -> DomainResult.Success(emptyList())
+        FakeDataScenario.Error -> DomainResult.Failure(DomainError.ExternalFailure("Fake server load error"))
+    }
+
+    override suspend fun updateServerPinnedToSidebar(
+        serverId: ServerId,
+        pinned: Boolean,
+    ): DomainResult<Unit> {
+        if (fakeServers().none { it.id == serverId }) {
+            return DomainResult.Failure(DomainError.NotFound("Server not found: ${serverId.value}"))
+        }
+        if (pinned) {
+            if (serverId !in sidebarPinnedServerIds) sidebarPinnedServerIds += serverId
+        } else {
+            sidebarPinnedServerIds.remove(serverId)
+        }
+        return DomainResult.Success(Unit)
+    }
+
+    override suspend fun reorderSidebarServers(serverIds: List<ServerId>): DomainResult<Unit> {
+        if (serverIds.size != sidebarPinnedServerIds.size || serverIds.toSet() != sidebarPinnedServerIds.toSet()) {
+            return DomainResult.Failure(DomainError.Validation("Sidebar order does not match pinned servers."))
+        }
+        sidebarPinnedServerIds.clear()
+        sidebarPinnedServerIds.addAll(serverIds)
+        return DomainResult.Success(Unit)
     }
 
     override suspend fun activateServer(serverId: ServerId): DomainResult<Unit> = when (val result = server(serverId)) {
@@ -445,7 +483,10 @@ class FakeServerRepository(
 
     override suspend fun logout(serverId: ServerId): DomainResult<Unit> = DomainResult.Success(Unit)
 
-    override suspend fun deleteServer(serverId: ServerId): DomainResult<Unit> = DomainResult.Success(Unit)
+    override suspend fun deleteServer(serverId: ServerId): DomainResult<Unit> {
+        sidebarPinnedServerIds.remove(serverId)
+        return DomainResult.Success(Unit)
+    }
 
     override suspend fun reorderServers(serverIds: List<ServerId>): DomainResult<Unit> {
         val availableIds = fakeServers().map { it.id }
@@ -483,6 +524,8 @@ class FakeServerRepository(
 
     private fun ServerProfile.withCustomIcon(): ServerProfile = copy(
         customIcon = customIcons[id],
+        loggedIn = true,
+        pinnedToSidebar = id in sidebarPinnedServerIds,
         participatesInAggregation = aggregationFlags[id] ?: participatesInAggregation,
     )
 }

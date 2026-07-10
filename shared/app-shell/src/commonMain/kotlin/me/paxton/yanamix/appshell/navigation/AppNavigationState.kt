@@ -260,6 +260,19 @@ class AppNavigationState(
     }
 
     /**
+     * 删除当前服务器记录后显式清空活动服务器。服务器相关标签回到各自 root，绑定旧服务器的播放器关闭；
+     * 不自动选择其他服务器。取消侧边栏钉选不调用本方法，因为钉选状态与活动服务器身份彼此独立。
+     */
+    fun clearActiveServer() {
+        _activeServer.value = null
+        clearToRoot(NavTab.Library)
+        clearToRoot(NavTab.Favorites)
+        clearToRoot(NavTab.Search)
+        playerOverlay = null
+        recompute()
+    }
+
+    /**
      * 关闭聚合模式时清空「聚合历史」标签的独立回退栈（ADR-0042 §6）。因每 tab 独立回退栈（ADR-0032），
      * 切设置关开关时用户已不在该 tab，不存在「停在栈内被关闭」问题；此处只需把该栈弹回 root 并释放子页 Holder，
      * 使下次开启聚合模式重新进入时为干净初始态。若当前活动标签恰为 AggregateHistory（边角场景），一并切回

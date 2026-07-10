@@ -18,6 +18,8 @@ sealed interface ServerManagementUiState {
         // 「聚合服务器管理」弹窗是否打开（ADR-0042）。弹窗内每台服务器的勾选态直接读 servers 里
         // 的 ServerProfile.participatesInAggregation，无需额外子状态。
         val aggregationManagerOpen: Boolean = false,
+        // 每服务器侧边栏钉选独立立即保存；只禁用正在保存的那一个开关，不阻塞登录／测试连接等操作。
+        val sidebarPinUpdatesInProgress: Set<ServerId> = emptySet(),
     ) : ServerManagementUiState
     data class Error(val message: String) : ServerManagementUiState
 }

@@ -53,6 +53,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.draw.scale
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
@@ -121,6 +122,8 @@ private val ServerCardDraggingReturnAnimation = spring<Offset>(
 @Composable
 fun ServerManagementScreen(
     state: ServerManagementUiState,
+    requestedEditServerId: ServerId? = null,
+    onRequestedEditServerHandled: () -> Unit = {},
     onRetry: () -> Unit,
     onDialogMessageCleared: () -> Unit,
     onTestConnection: (String) -> Unit,
@@ -128,6 +131,7 @@ fun ServerManagementScreen(
     onLogout: (ServerProfile) -> Unit,
     onServerActivated: (ServerProfile) -> Unit,
     onDeleteServer: (ServerProfile) -> Unit,
+    onServerPinnedToSidebarChanged: (ServerProfile, Boolean) -> Unit,
     onDisplayModeChanged: (ServerDisplayMode) -> Unit,
     onIconPresentationChanged: (ServerIconPresentation) -> Unit,
     onServerOrderChanged: (List<ServerId>) -> Unit,
@@ -153,6 +157,9 @@ fun ServerManagementScreen(
         is ServerManagementUiState.Content -> {
             ServerListContent(
                 servers = state.servers,
+                requestedEditServerId = requestedEditServerId,
+                onRequestedEditServerHandled = onRequestedEditServerHandled,
+                sidebarPinUpdatesInProgress = state.sidebarPinUpdatesInProgress,
                 displayMode = state.displayMode,
                 iconPresentation = state.iconPresentation,
                 operation = state.operation,
@@ -164,6 +171,7 @@ fun ServerManagementScreen(
                 onLogout = onLogout,
                 onServerActivated = onServerActivated,
                 onDeleteServer = onDeleteServer,
+                onServerPinnedToSidebarChanged = onServerPinnedToSidebarChanged,
                 onDisplayModeChanged = onDisplayModeChanged,
                 onIconPresentationChanged = onIconPresentationChanged,
                 onServerOrderChanged = onServerOrderChanged,
@@ -196,6 +204,9 @@ fun ServerManagementScreen(
 @Composable
 private fun ServerListContent(
     servers: List<ServerProfile>,
+    requestedEditServerId: ServerId?,
+    onRequestedEditServerHandled: () -> Unit,
+    sidebarPinUpdatesInProgress: Set<ServerId>,
     displayMode: ServerDisplayMode,
     iconPresentation: ServerIconPresentation,
     operation: ServerManagementOperation,
@@ -207,6 +218,7 @@ private fun ServerListContent(
     onLogout: (ServerProfile) -> Unit,
     onServerActivated: (ServerProfile) -> Unit,
     onDeleteServer: (ServerProfile) -> Unit,
+    onServerPinnedToSidebarChanged: (ServerProfile, Boolean) -> Unit,
     onDisplayModeChanged: (ServerDisplayMode) -> Unit,
     onIconPresentationChanged: (ServerIconPresentation) -> Unit,
     onServerOrderChanged: (List<ServerId>) -> Unit,
@@ -219,6 +231,7 @@ private fun ServerListContent(
     var showAddDialog by remember { mutableStateOf(false) }
     var deleteConfirmTarget by remember { mutableStateOf<ServerProfile?>(null) }
     val iconStrings = serverManagementIconStrings()
+    val sidebarPinStrings = serverSidebarPinStrings()
     var orderedServers by remember { mutableStateOf(servers) }
     var draggingServerId by remember { mutableStateOf<ServerId?>(null) }
     var dragInitialServers by remember { mutableStateOf<List<ServerProfile>?>(null) }
@@ -230,6 +243,20 @@ private fun ServerListContent(
         if (draggingServerId == null) {
             orderedServers = servers
         }
+    }
+
+    LaunchedEffect(servers, editTarget?.id) {
+        val editingId = editTarget?.id ?: return@LaunchedEffect
+        editTarget = servers.firstOrNull { it.id == editingId }
+    }
+    LaunchedEffect(requestedEditServerId, servers) {
+        val requestedId = requestedEditServerId ?: return@LaunchedEffect
+        val requestedServer = servers.firstOrNull { it.id == requestedId } ?: return@LaunchedEffect
+        showAddDialog = false
+        deleteConfirmTarget = null
+        onDialogMessageCleared()
+        editTarget = requestedServer
+        onRequestedEditServerHandled()
     }
 
     fun resetDrag() {
@@ -357,8 +384,14 @@ private fun ServerListContent(
                                 onDeleteRequested = { deleteConfirmTarget = server },
                                 onPickServerIcon = { onPickServerIcon(server) },
                                 onManageCategories = { onOpenCategoryManager(server) },
+                                pinnedToSidebar = server.pinnedToSidebar,
+                                pinUpdateInProgress = server.id in sidebarPinUpdatesInProgress,
+                                onPinnedToSidebarChanged = { pinned ->
+                                    onServerPinnedToSidebarChanged(server, pinned)
+                                },
                                 iconPresentation = iconPresentation,
                                 iconStrings = iconStrings,
+                                sidebarPinStrings = sidebarPinStrings,
                                 modifier = Modifier
                                     .animateItem()
                                     .serverCardReorderModifier(
@@ -430,8 +463,14 @@ private fun ServerListContent(
                                 onDeleteRequested = { deleteConfirmTarget = server },
                                 onPickServerIcon = { onPickServerIcon(server) },
                                 onManageCategories = { onOpenCategoryManager(server) },
+                                pinnedToSidebar = server.pinnedToSidebar,
+                                pinUpdateInProgress = server.id in sidebarPinUpdatesInProgress,
+                                onPinnedToSidebarChanged = { pinned ->
+                                    onServerPinnedToSidebarChanged(server, pinned)
+                                },
                                 iconPresentation = iconPresentation,
                                 iconStrings = iconStrings,
+                                sidebarPinStrings = sidebarPinStrings,
                                 modifier = Modifier
                                     .animateItem()
                                     .serverCardReorderModifier(
@@ -530,6 +569,11 @@ private fun ServerListContent(
             initialServerUrl = server.baseUrl,
             initialServerName = server.name,
             initialAlternateLines = server.alternateLines,
+            pinnedToSidebar = server.pinnedToSidebar,
+            pinUpdateInProgress = server.id in sidebarPinUpdatesInProgress,
+            onPinnedToSidebarChanged = { pinned ->
+                onServerPinnedToSidebarChanged(server, pinned)
+            },
             operation = operation,
             message = dialogMessage,
             confirmText = "保存",
@@ -627,8 +671,12 @@ private fun ServerCardItem(
     onDeleteRequested: () -> Unit,
     onPickServerIcon: () -> Unit,
     onManageCategories: () -> Unit,
+    pinnedToSidebar: Boolean,
+    pinUpdateInProgress: Boolean,
+    onPinnedToSidebarChanged: (Boolean) -> Unit,
     iconPresentation: ServerIconPresentation,
     iconStrings: ServerManagementIconStrings,
+    sidebarPinStrings: ServerSidebarPinStrings,
     modifier: Modifier = Modifier,
 ) {
     val iconSource = serverCardIconSource(server)
@@ -683,6 +731,10 @@ private fun ServerCardItem(
                     onDeleteRequested = onDeleteRequested,
                     onPickServerIcon = onPickServerIcon,
                     onManageCategories = onManageCategories,
+                    pinnedToSidebar = pinnedToSidebar,
+                    pinUpdateInProgress = pinUpdateInProgress,
+                    onPinnedToSidebarChanged = onPinnedToSidebarChanged,
+                    sidebarPinStrings = sidebarPinStrings,
                     strings = iconStrings,
                 )
             }
@@ -730,6 +782,10 @@ private fun ServerCardOptionsButton(
     onDeleteRequested: () -> Unit,
     onPickServerIcon: () -> Unit,
     onManageCategories: () -> Unit,
+    pinnedToSidebar: Boolean,
+    pinUpdateInProgress: Boolean,
+    onPinnedToSidebarChanged: (Boolean) -> Unit,
+    sidebarPinStrings: ServerSidebarPinStrings,
     strings: ServerManagementIconStrings,
 ) {
     var expanded by remember { mutableStateOf(false) }
@@ -760,6 +816,22 @@ private fun ServerCardOptionsButton(
                 onClick = {
                     expanded = false
                     onManageCategories()
+                },
+            )
+            YanamixDropdownMenuItem(
+                text = sidebarPinStrings.pinToSidebar,
+                onClick = {
+                    expanded = false
+                    onPinnedToSidebarChanged(!pinnedToSidebar)
+                },
+                enabled = !pinUpdateInProgress,
+                trailingContent = {
+                    Switch(
+                        checked = pinnedToSidebar,
+                        onCheckedChange = null,
+                        enabled = !pinUpdateInProgress,
+                        modifier = Modifier.scale(0.85f),
+                    )
                 },
             )
             YanamixDropdownMenuItem(
@@ -1049,12 +1121,25 @@ private data class ServerManagementIconStrings(
     val aggregationManagement: String,
 )
 
+private data class ServerSidebarPinStrings(
+    val pinToSidebar: String,
+)
+
+private fun serverSidebarPinStrings(): ServerSidebarPinStrings =
+    when (AppLanguageSettings.lockedDisplayLanguage) {
+        AppDisplayLanguage.SimplifiedChinese -> ServerSidebarPinStrings(pinToSidebar = "钉在侧边栏")
+        else -> ServerSidebarPinStrings(pinToSidebar = "Pin to sidebar")
+    }
+
 @Composable
 private fun ServerLoginDialog(
     title: String,
     initialServerUrl: String,
     initialServerName: String,
     initialAlternateLines: List<ServerConnectionLine> = emptyList(),
+    pinnedToSidebar: Boolean? = null,
+    pinUpdateInProgress: Boolean = false,
+    onPinnedToSidebarChanged: (Boolean) -> Unit = {},
     operation: ServerManagementOperation,
     message: ServerManagementDialogMessage?,
     confirmText: String,
@@ -1178,6 +1263,27 @@ private fun ServerLoginDialog(
                     modifier = Modifier.fillMaxWidth(),
                 )
             }
+            if (pinnedToSidebar != null) {
+                val sidebarPinStrings = serverSidebarPinStrings()
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = sidebarPinStrings.pinToSidebar,
+                        style = MaterialTheme.typography.bodyLarge,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Switch(
+                        checked = pinnedToSidebar,
+                        onCheckedChange = onPinnedToSidebarChanged,
+                        enabled = !pinUpdateInProgress,
+                        modifier = Modifier.scale(0.85f),
+                    )
+                }
+            }
+
             ServerEndpointFields(
                 nameLabel = "服务器名称",
                 name = serverName,

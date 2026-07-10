@@ -231,6 +231,38 @@ class AppNavigationStateTest {
     }
 
     @Test
+    fun clearingActiveServerClearsDependentStacksAndPlayerWithoutSelectingAnother() {
+        val nav = newNav()
+        nav.setActiveServer(server("server-1"))
+        nav.navigateTo(AppRoute.Library)
+        nav.navigateTo(details(server = "server-1"))
+        nav.navigateTo(AppRoute.Player(MediaRef(ServerId("server-1"), MediaId("media-1")), resume = false))
+
+        nav.clearActiveServer()
+
+        assertEquals(null, nav.activeServer.value)
+        assertEquals(AppRoute.Library, nav.currentRoute.value)
+        assertEquals(listOf(AppRoute.Library), nav.backStackFor(NavTab.Library).toList())
+        assertEquals(listOf(AppRoute.Favorites), nav.backStackFor(NavTab.Favorites).toList())
+        assertEquals(listOf(AppRoute.Search), nav.backStackFor(NavTab.Search).toList())
+        assertFalse(nav.canGoBack.value)
+    }
+
+    @Test
+    fun updatingSameActiveServerLoginStateKeepsNavigationStack() {
+        val nav = newNav()
+        nav.setActiveServer(server("server-1").copy(loggedIn = true))
+        nav.navigateTo(AppRoute.Library)
+        nav.navigateTo(details(server = "server-1"))
+
+        nav.setActiveServer(server("server-1").copy(loggedIn = false))
+
+        assertFalse(requireNotNull(nav.activeServer.value).loggedIn)
+        assertEquals(details(server = "server-1"), nav.currentRoute.value)
+        assertTrue(nav.canGoBack.value)
+    }
+
+    @Test
     fun sameServerReselectionKeepsStacks() {
         val nav = newNav()
         nav.setActiveServer(server("server-1"))

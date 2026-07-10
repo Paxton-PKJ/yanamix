@@ -4,8 +4,13 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.animateDp
 import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.updateTransition
+import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
@@ -29,37 +34,57 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.Icon
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Dns
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.disabled
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -69,10 +94,15 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.zIndex
+import me.paxton.yanamix.ui.foundation.i18n.localizedAppText
 import me.paxton.yanamix.ui.foundation.theme.spacingL
 import me.paxton.yanamix.ui.foundation.theme.spacingM
 import me.paxton.yanamix.ui.foundation.theme.spacingS
+import sh.calvin.reorderable.ReorderableItem
+import sh.calvin.reorderable.rememberReorderableLazyListState
 import kotlin.math.roundToInt
 
 enum class YanamixNavigationLayout {
@@ -95,6 +125,19 @@ data class YanamixNavigationItem(
     val enabled: Boolean = true,
     val disabledLabel: String? = null,
     val placement: YanamixNavigationPlacement = YanamixNavigationPlacement.Main,
+)
+
+/**
+ * 侧边栏中部「常用服务器」快速切换栏的单项。与 [YanamixNavigationItem] 分开建模，因为服务器项用
+ * [ServerCardIconSource] 渲染服务器徽标（而非 [ImageVector]）。列表成员与顺序由仓库中的显式钉选数据决定；
+ * [selected] 标记当前活跃服务器，[loggedIn] 只控制未登录提示，不改变成员或位置。
+ */
+data class YanamixNavigationServerItem(
+    val id: String,
+    val name: String,
+    val icon: ServerCardIconSource?,
+    val selected: Boolean,
+    val loggedIn: Boolean = true,
 )
 
 private val SideNavigationExpandedWidth = 220.dp
@@ -126,8 +169,84 @@ fun YanamixNavigationScaffold(
     contentTopInset: Dp = 0.dp,
     sideNavigationResetSignal: Any? = null,
     sideNavigationResetExpanded: Boolean? = null,
+    sidebarServers: List<YanamixNavigationServerItem> = emptyList(),
+    sidebarServersLoading: Boolean = false,
+    sidebarServersError: String? = null,
+    onSidebarServersRetry: () -> Unit = {},
+    onSidebarServerSelected: (String) -> Unit = {},
+    onSidebarServerRemoved: (String) -> Unit = {},
+    onSidebarServersReordered: (List<String>) -> Unit = {},
+    sidebarSortingExitSignal: Any? = null,
+    onSidebarSortingChanged: (Boolean) -> Unit = {},
     content: @Composable (PaddingValues) -> Unit,
 ) {
+    var displayedSidebarServers by remember { mutableStateOf(sidebarServers) }
+    var sidebarSorting by remember { mutableStateOf(false) }
+    var sidebarDragInProgress by remember { mutableStateOf(false) }
+    var sidebarDragStartOrder by remember { mutableStateOf<List<String>>(emptyList()) }
+    var submittedSidebarOrder by remember { mutableStateOf(sidebarServers.map { it.id }) }
+    var handledSortingExitSignal by remember { mutableStateOf(sidebarSortingExitSignal) }
+    var previousNavigationLayout by remember { mutableStateOf(layout) }
+
+    fun setSidebarSorting(value: Boolean) {
+        if (sidebarSorting == value) return
+        sidebarSorting = value
+        onSidebarSortingChanged(value)
+    }
+
+    fun submitDisplayedSidebarOrder() {
+        val ids = displayedSidebarServers.map { it.id }
+        if (ids == submittedSidebarOrder) return
+        submittedSidebarOrder = ids
+        onSidebarServersReordered(ids)
+    }
+
+    fun exitSidebarSorting() {
+        submitDisplayedSidebarOrder()
+        sidebarDragInProgress = false
+        setSidebarSorting(false)
+    }
+
+    val latestExitSidebarSorting = rememberUpdatedState(newValue = { exitSidebarSorting() })
+    // In sorting mode, only taps not consumed by a child control exit sorting.
+    val exitSortingOnUnconsumedTapModifier = if (sidebarSorting) {
+        Modifier.pointerInput(sidebarSorting) {
+            detectTapGestures {
+                latestExitSidebarSorting.value()
+            }
+        }
+    } else {
+        Modifier
+    }
+
+    LaunchedEffect(sidebarServers) {
+        if (!sidebarDragInProgress) {
+            displayedSidebarServers = sidebarServers
+            submittedSidebarOrder = sidebarServers.map { it.id }
+        }
+    }
+    LaunchedEffect(sidebarSortingExitSignal) {
+        if (handledSortingExitSignal != sidebarSortingExitSignal) {
+            handledSortingExitSignal = sidebarSortingExitSignal
+            exitSidebarSorting()
+        }
+    }
+    LaunchedEffect(layout) {
+        if (previousNavigationLayout != layout) {
+            // 窗口尺寸／方向导致 Side、Rail、Bottom 形态变化时，先提交拖拽中的最终本地顺序再退出排序态。
+            exitSidebarSorting()
+            previousNavigationLayout = layout
+        }
+    }
+
+    val scaffoldModifier = modifier.onPreviewKeyEvent { event ->
+        if (sidebarSorting && event.type == KeyEventType.KeyDown && event.key == Key.Escape) {
+            exitSidebarSorting()
+            true
+        } else {
+            false
+        }
+    }
     val canOpenPortraitNavigation = showNavigation && layout == YanamixNavigationLayout.Bottom
     var portraitNavigationExpanded by remember(layout) {
         mutableStateOf(false)
@@ -144,11 +263,13 @@ fun YanamixNavigationScaffold(
     LaunchedEffect(sideNavigationResetSignal) {
         val resetExpanded = sideNavigationResetExpanded
         if (sideNavigationResetSignal != null && resetExpanded != null) {
+            exitSidebarSorting()
             sideNavigationExpanded = resetExpanded
         }
     }
     LaunchedEffect(canOpenPortraitNavigation) {
         if (!canOpenPortraitNavigation) {
+            exitSidebarSorting()
             portraitNavigationExpanded = false
         }
     }
@@ -159,14 +280,21 @@ fun YanamixNavigationScaffold(
     }
 
     when (layout) {
-        YanamixNavigationLayout.Bottom -> Box(modifier = modifier.fillMaxSize()) {
+        YanamixNavigationLayout.Bottom -> Box(
+            modifier = scaffoldModifier
+                .fillMaxSize()
+                .then(exitSortingOnUnconsumedTapModifier),
+        ) {
             Scaffold(
                 modifier = Modifier.fillMaxSize(),
                 bottomBar = {
                     if (showNavigation) {
                         BottomNavigation(
                             items = compactItems,
-                            onItemSelected = onItemSelected,
+                            onItemSelected = { id ->
+                                exitSidebarSorting()
+                                onItemSelected(id)
+                            },
                         )
                     }
                 },
@@ -191,13 +319,20 @@ fun YanamixNavigationScaffold(
                     padding
                 }
                 Box(modifier = Modifier.fillMaxSize()) {
-                    content(portraitContentPadding)
+                    Box(
+                        modifier = Modifier.fillMaxSize(),
+                    ) {
+                        content(portraitContentPadding)
+                    }
                     // 竖屏左上角汉堡（打开导航）浮层。返回按钮已下沉到各 NavDisplay 条目内部（PageBackAction），
                     // 随页面横向滑动，不再由壳层渲染。此处仅在「根页（backLabel == null，无返回）」显示汉堡；
                     // push 到子页时 backLabel 立刻非空，汉堡 fadeOut，返回浮层随新页从右滑入完成交接。
                     PortraitNavigationAction(
                         visible = canOpenPortraitNavigation && backLabel == null,
-                        onOpenNavigation = { portraitNavigationExpanded = true },
+                        onOpenNavigation = {
+                            exitSidebarSorting()
+                            portraitNavigationExpanded = true
+                        },
                         modifier = Modifier
                             .align(Alignment.TopStart)
                             .statusBarsPadding()
@@ -220,6 +355,7 @@ fun YanamixNavigationScaffold(
                         .background(PortraitNavigationScrimColor)
                         .pointerInput(Unit) {
                             detectTapGestures {
+                                exitSidebarSorting()
                                 portraitNavigationDragOffsetPx = 0f
                                 portraitNavigationExpanded = false
                             }
@@ -239,11 +375,51 @@ fun YanamixNavigationScaffold(
                     items = items,
                     expanded = true,
                     backLabel = backLabel,
-                    onBack = onBack,
-                    onExpandedChange = { portraitNavigationExpanded = it },
+                    onBack = onBack?.let { action ->
+                        {
+                            exitSidebarSorting()
+                            action()
+                        }
+                    },
+                    onExpandedChange = {
+                        exitSidebarSorting()
+                        portraitNavigationExpanded = it
+                    },
                     onItemSelected = { id ->
+                        exitSidebarSorting()
                         onItemSelected(id)
                         portraitNavigationExpanded = false
+                    },
+                    sidebarServers = displayedSidebarServers,
+                    sidebarServersLoading = sidebarServersLoading,
+                    sidebarServersError = sidebarServersError,
+                    sidebarSorting = sidebarSorting,
+                    onSidebarServersRetry = {
+                        exitSidebarSorting()
+                        onSidebarServersRetry()
+                    },
+                    onSidebarServerSelected = { id ->
+                        exitSidebarSorting()
+                        onSidebarServerSelected(id)
+                        portraitNavigationExpanded = false
+                    },
+                    onBackgroundTap = { latestExitSidebarSorting.value() },
+                    onSidebarServerRemoved = onSidebarServerRemoved,
+                    onSidebarServerMoved = { from, to ->
+                        displayedSidebarServers = displayedSidebarServers.moved(from, to)
+                        setSidebarSorting(true)
+                    },
+                    onSidebarServerMoveCommitted = { submitDisplayedSidebarOrder() },
+                    onSidebarDragStarted = {
+                        sidebarDragInProgress = true
+                        sidebarDragStartOrder = displayedSidebarServers.map { it.id }
+                    },
+                    onSidebarDragStopped = {
+                        sidebarDragInProgress = false
+                        setSidebarSorting(true)
+                        if (displayedSidebarServers.map { it.id } != sidebarDragStartOrder) {
+                            submitDisplayedSidebarOrder()
+                        }
                     },
                     modifier = Modifier
                         .offset {
@@ -256,6 +432,7 @@ fun YanamixNavigationScaffold(
                             var lastHorizontalDragAmount = 0f
                             detectHorizontalDragGestures(
                                 onDragStart = {
+                                    exitSidebarSorting()
                                     lastHorizontalDragAmount = 0f
                                 },
                                 onDragEnd = {
@@ -287,7 +464,7 @@ fun YanamixNavigationScaffold(
         YanamixNavigationLayout.Rail,
         YanamixNavigationLayout.Side,
         -> Scaffold(
-            modifier = modifier,
+            modifier = scaffoldModifier,
         ) { innerPadding ->
             Row(
                 modifier = Modifier
@@ -303,8 +480,44 @@ fun YanamixNavigationScaffold(
                         expanded = sideNavigationExpanded,
                         backLabel = null,
                         onBack = null,
-                        onExpandedChange = { sideNavigationExpanded = it },
-                        onItemSelected = onItemSelected,
+                        onExpandedChange = {
+                            exitSidebarSorting()
+                            sideNavigationExpanded = it
+                        },
+                        onItemSelected = { id ->
+                            exitSidebarSorting()
+                            onItemSelected(id)
+                        },
+                        sidebarServers = displayedSidebarServers,
+                        sidebarServersLoading = sidebarServersLoading,
+                        sidebarServersError = sidebarServersError,
+                        sidebarSorting = sidebarSorting,
+                        onSidebarServersRetry = {
+                            exitSidebarSorting()
+                            onSidebarServersRetry()
+                        },
+                        onSidebarServerSelected = { id ->
+                            exitSidebarSorting()
+                            onSidebarServerSelected(id)
+                        },
+                        onBackgroundTap = { latestExitSidebarSorting.value() },
+                        onSidebarServerRemoved = onSidebarServerRemoved,
+                        onSidebarServerMoved = { from, to ->
+                            displayedSidebarServers = displayedSidebarServers.moved(from, to)
+                            setSidebarSorting(true)
+                        },
+                        onSidebarServerMoveCommitted = { submitDisplayedSidebarOrder() },
+                        onSidebarDragStarted = {
+                            sidebarDragInProgress = true
+                            sidebarDragStartOrder = displayedSidebarServers.map { it.id }
+                        },
+                        onSidebarDragStopped = {
+                            sidebarDragInProgress = false
+                            setSidebarSorting(true)
+                            if (displayedSidebarServers.map { it.id } != sidebarDragStartOrder) {
+                                submitDisplayedSidebarOrder()
+                            }
+                        },
                         animateWidth = true,
                         contentOverlap = NavigationContentCornerRadius,
                     )
@@ -337,7 +550,8 @@ fun YanamixNavigationScaffold(
                                 layout(constraints.maxWidth, placeable.height) {
                                     placeable.place(-overlapPx, 0)
                                 }
-                            },
+                            }
+                            .then(exitSortingOnUnconsumedTapModifier),
                         shape = RoundedCornerShape(topStart = overlap, bottomStart = overlap),
                         color = MaterialTheme.colorScheme.background,
                     ) {
@@ -493,11 +707,23 @@ private fun SideNavigation(
     backLabel: String?,
     onBack: (() -> Unit)?,
     onExpandedChange: (Boolean) -> Unit,
+    onBackgroundTap: () -> Unit = {},
     onItemSelected: (String) -> Unit,
     modifier: Modifier = Modifier,
     applyStatusBarPadding: Boolean = false,
     animateWidth: Boolean = false,
     contentOverlap: Dp = 0.dp,
+    sidebarServers: List<YanamixNavigationServerItem> = emptyList(),
+    sidebarServersLoading: Boolean = false,
+    sidebarServersError: String? = null,
+    sidebarSorting: Boolean = false,
+    onSidebarServersRetry: () -> Unit = {},
+    onSidebarServerSelected: (String) -> Unit = {},
+    onSidebarServerRemoved: (String) -> Unit = {},
+    onSidebarServerMoved: (Int, Int) -> Unit = { _, _ -> },
+    onSidebarServerMoveCommitted: () -> Unit = {},
+    onSidebarDragStarted: () -> Unit = {},
+    onSidebarDragStopped: () -> Unit = {},
 ) {
     val targetWidth = if (expanded) SideNavigationExpandedWidth else SideNavigationCollapsedWidth
     val transition = updateTransition(targetState = expanded, label = "sideNav")
@@ -519,11 +745,22 @@ private fun SideNavigation(
     val animatedLabelAlpha = transition.animateFloat(label = "labelAlpha") {
         if (it) 1f else 0f
     }
+    val latestOnBackgroundTap = rememberUpdatedState(onBackgroundTap)
+    val backgroundTapModifier = if (sidebarSorting) {
+        Modifier.pointerInput(sidebarSorting) {
+            detectTapGestures {
+                latestOnBackgroundTap.value()
+            }
+        }
+    } else {
+        Modifier
+    }
     val currentWidth = if (animateWidth) animatedWidth.value else targetWidth
     Surface(
         modifier = modifier
             .width(currentWidth)
-            .fillMaxHeight(),
+            .fillMaxHeight()
+            .then(backgroundTapModifier),
         color = MaterialTheme.colorScheme.surface,
         tonalElevation = 1.dp,
     ) {
@@ -575,6 +812,27 @@ private fun SideNavigation(
                         currentWidth = currentWidth,
                         contentOverlap = contentOverlap,
                         onClick = { onItemSelected(item.id) },
+                    )
+                },
+                showSidebarServersSection = sidebarServersLoading || sidebarServersError != null || sidebarServers.isNotEmpty(),
+                sidebarServersSection = {
+                    SidebarServersSection(
+                        servers = sidebarServers,
+                        loading = sidebarServersLoading,
+                        error = sidebarServersError,
+                        expanded = expanded,
+                        sorting = sidebarSorting,
+                        itemHeight = animatedItemHeight.value,
+                        labelAlpha = animatedLabelAlpha.value,
+                        currentWidth = currentWidth,
+                        contentOverlap = contentOverlap,
+                        onRetry = onSidebarServersRetry,
+                        onServerSelected = onSidebarServerSelected,
+                        onServerRemoved = onSidebarServerRemoved,
+                        onServerMoved = onSidebarServerMoved,
+                        onServerMoveCommitted = onSidebarServerMoveCommitted,
+                        onDragStarted = onSidebarDragStarted,
+                        onDragStopped = onSidebarDragStopped,
                     )
                 },
             )
@@ -685,6 +943,7 @@ private fun SideNavigationActionSurface(
     labelAlpha: Float,
     contentOverlap: Dp,
     modifier: Modifier = Modifier,
+    endContentWidth: Dp = 0.dp,
     label: (@Composable () -> Unit)? = null,
     icon: @Composable () -> Unit,
 ) {
@@ -693,7 +952,7 @@ private fun SideNavigationActionSurface(
     // 页面面板从右侧遮挡 contentOverlap，收起态按钮宽度减去遮挡部分取中点。
     val iconCenter = (SideNavigationCollapsedWidth - spacingS - spacingS - contentOverlap) / 2f
     val labelStart = SideNavigationIconSlotSize
-    val labelWidth = (buttonWidth - labelStart - spacingS).coerceAtLeast(0.dp)
+    val labelWidth = (buttonWidth - labelStart - spacingS - endContentWidth).coerceAtLeast(0.dp)
     Surface(
         onClick = onClick,
         enabled = enabled,
@@ -751,6 +1010,8 @@ private fun ColumnScope.PlacedNavigationItems(
     dividerHorizontalPadding: Dp,
     dividerVerticalPadding: Dp,
     mainItem: @Composable (YanamixNavigationItem) -> Unit,
+    showSidebarServersSection: Boolean = false,
+    sidebarServersSection: (@Composable () -> Unit)? = null,
 ) {
     val topItems = items.filter { it.placement == YanamixNavigationPlacement.Top }
     val mainItems = items.filter { it.placement == YanamixNavigationPlacement.Main }
@@ -766,7 +1027,32 @@ private fun ColumnScope.PlacedNavigationItems(
         )
     }
     mainItems.forEach { item -> mainItem(item) }
-    Spacer(modifier = Modifier.weight(1f))
+    // The server region keeps the flexible middle slot even when empty, while its divider
+    // and content fade together when the first pinned server appears or the last one leaves.
+    if (sidebarServersSection != null) {
+        Box(modifier = Modifier.weight(1f)) {
+            this@PlacedNavigationItems.AnimatedVisibility(
+                visible = showSidebarServersSection,
+                enter = fadeIn(),
+                exit = fadeOut(),
+                modifier = Modifier.fillMaxSize(),
+            ) {
+                Column(modifier = Modifier.fillMaxSize()) {
+                    HorizontalDivider(
+                        modifier = Modifier.padding(
+                            horizontal = dividerHorizontalPadding,
+                            vertical = dividerVerticalPadding,
+                        ),
+                    )
+                    Box(modifier = Modifier.weight(1f)) {
+                        sidebarServersSection()
+                    }
+                }
+            }
+        }
+    } else {
+        Spacer(modifier = Modifier.weight(1f))
+    }
     if (bottomItems.isNotEmpty()) {
         HorizontalDivider(
             modifier = Modifier.padding(
@@ -777,6 +1063,314 @@ private fun ColumnScope.PlacedNavigationItems(
         bottomItems.forEach { item -> mainItem(item) }
     }
 }
+
+/**
+ * 侧边栏显式钉选服务器区：列表成员与顺序由调用方控制，拖拽只在本地即时换位，结束时提交一次。
+ * 长按未移动也会收到 onDragStopped，从而进入排序态；叉是服务器主 Surface 的兄弟节点，不属于拖拽区域。
+ */
+@Composable
+private fun SidebarServersSection(
+    servers: List<YanamixNavigationServerItem>,
+    loading: Boolean,
+    error: String?,
+    expanded: Boolean,
+    sorting: Boolean,
+    itemHeight: Dp,
+    labelAlpha: Float,
+    currentWidth: Dp,
+    contentOverlap: Dp,
+    onRetry: () -> Unit,
+    onServerSelected: (String) -> Unit,
+    onServerRemoved: (String) -> Unit,
+    onServerMoved: (Int, Int) -> Unit,
+    onServerMoveCommitted: () -> Unit,
+    onDragStarted: () -> Unit,
+    onDragStopped: () -> Unit,
+) {
+    val strings = sidebarServerStrings()
+    val haptic = LocalHapticFeedback.current
+    val lazyListState = rememberLazyListState()
+    val reorderableState = rememberReorderableLazyListState(lazyListState) { from, to ->
+        onServerMoved(from.index, to.index)
+    }
+    val sortingRotation = if (sorting) {
+        val transition = rememberInfiniteTransition(label = "sidebar-server-sorting-jitter")
+        transition.animateFloat(
+            initialValue = -1.5f,
+            targetValue = 1.5f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 180),
+                repeatMode = RepeatMode.Reverse,
+            ),
+            label = "sidebar-server-sorting-rotation",
+        ).value
+    } else {
+        0f
+    }
+
+    Column(modifier = Modifier.fillMaxSize()) {
+        if (error != null) {
+            SidebarServersError(
+                message = error,
+                expanded = expanded,
+                retryLabel = strings.retry,
+                onRetry = onRetry,
+            )
+        }
+        if (loading && servers.isEmpty()) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f),
+                contentAlignment = Alignment.Center,
+            ) {
+                CircularProgressIndicator(modifier = Modifier.size(24.dp))
+            }
+        } else {
+            AnimatedVisibility(
+                visible = servers.isNotEmpty(),
+                enter = fadeIn(),
+                exit = fadeOut(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f),
+            ) {
+                LazyColumn(
+                    modifier = Modifier.fillMaxSize(),
+                    state = lazyListState,
+                ) {
+                    itemsIndexed(servers, key = { _, server -> server.id }) { index, server ->
+                        ReorderableItem(reorderableState, key = server.id) { isDragging ->
+                            val accessibilityActions = buildList {
+                                if (index > 0) {
+                                    add(
+                                        CustomAccessibilityAction(strings.moveUp) {
+                                            onServerMoved(index, index - 1)
+                                            onServerMoveCommitted()
+                                            true
+                                        },
+                                    )
+                                }
+                                if (index < servers.lastIndex) {
+                                    add(
+                                        CustomAccessibilityAction(strings.moveDown) {
+                                            onServerMoved(index, index + 1)
+                                            onServerMoveCommitted()
+                                            true
+                                        },
+                                    )
+                                }
+                                add(
+                                    CustomAccessibilityAction(strings.removeFromSidebar) {
+                                        onServerRemoved(server.id)
+                                        true
+                                    },
+                                )
+                            }
+                            SideNavigationServerItem(
+                                server = server,
+                                expanded = expanded,
+                                sorting = sorting,
+                                sortingRotation = sortingRotation,
+                                isDragging = isDragging,
+                                itemHeight = itemHeight,
+                                labelAlpha = labelAlpha,
+                                currentWidth = currentWidth,
+                                contentOverlap = contentOverlap,
+                                strings = strings,
+                                onClick = { onServerSelected(server.id) },
+                                onRemove = { onServerRemoved(server.id) },
+                                dragModifier = Modifier.longPressDraggableHandle(
+                                    onDragStarted = {
+                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        onDragStarted()
+                                    },
+                                    onDragStopped = onDragStopped,
+                                ),
+                                accessibilityActions = accessibilityActions,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SidebarServersError(
+    message: String,
+    expanded: Boolean,
+    retryLabel: String,
+    onRetry: () -> Unit,
+) {
+    if (expanded) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = spacingM, vertical = spacingS),
+        ) {
+            Text(
+                text = message,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.error,
+            )
+            TextButton(onClick = onRetry) {
+                Text(retryLabel)
+            }
+        }
+    } else {
+        Box(
+            modifier = Modifier.fillMaxWidth(),
+            contentAlignment = Alignment.Center,
+        ) {
+            YanamixIconButton(
+                onClick = onRetry,
+                contentDescription = "$retryLabel: $message",
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.Refresh,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.error,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun SideNavigationServerItem(
+    server: YanamixNavigationServerItem,
+    expanded: Boolean,
+    sorting: Boolean,
+    sortingRotation: Float,
+    isDragging: Boolean,
+    itemHeight: Dp,
+    labelAlpha: Float,
+    currentWidth: Dp,
+    contentOverlap: Dp,
+    strings: SidebarServerStrings,
+    onClick: () -> Unit,
+    onRemove: () -> Unit,
+    dragModifier: Modifier,
+    accessibilityActions: List<CustomAccessibilityAction>,
+) {
+    val scale by animateFloatAsState(
+        targetValue = if (isDragging) 1.03f else 1f,
+        label = "sidebar-server-drag-scale",
+    )
+    val rotation = if (sorting && !isDragging) sortingRotation else 0f
+    val statusDescription = if (server.loggedIn) server.name else "${server.name}, ${strings.loggedOut}"
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+                rotationZ = rotation
+            }
+            .zIndex(if (isDragging) 1f else 0f),
+    ) {
+        SideNavigationActionSurface(
+            selected = server.selected,
+            enabled = true,
+            contentDescription = statusDescription,
+            onClick = onClick,
+            currentWidth = currentWidth,
+            itemHeight = itemHeight,
+            labelAlpha = labelAlpha,
+            contentOverlap = contentOverlap,
+            endContentWidth = if (sorting && expanded) 48.dp else 0.dp,
+            modifier = dragModifier.semantics {
+                customActions = accessibilityActions
+            },
+            label = {
+                Column {
+                    NavigationSingleLineText(text = server.name)
+                    if (!server.loggedIn) {
+                        NavigationSingleLineText(
+                            text = strings.loggedOut,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                    }
+                }
+            },
+            icon = {
+                Box(modifier = Modifier.size(SideNavigationIconBoxSize)) {
+                    val iconSource = server.icon
+                    if (iconSource != null) {
+                        ServerLogo(
+                            icon = iconSource,
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                    } else {
+                        Icon(
+                            imageVector = Icons.Filled.Dns,
+                            contentDescription = null,
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                    }
+                    if (!server.loggedIn && !expanded) {
+                        Surface(
+                            modifier = Modifier
+                                .align(Alignment.BottomEnd)
+                                .size(10.dp),
+                            shape = CircleShape,
+                            color = MaterialTheme.colorScheme.errorContainer,
+                            contentColor = MaterialTheme.colorScheme.onErrorContainer,
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Lock,
+                                contentDescription = null,
+                                modifier = Modifier.padding(1.dp),
+                            )
+                        }
+                    }
+                }
+            },
+        )
+        if (sorting) {
+            YanamixIconButton(
+                onClick = onRemove,
+                contentDescription = "${strings.removeFromSidebar}: ${server.name}",
+                modifier = Modifier
+                    .align(if (expanded) Alignment.CenterEnd else Alignment.TopEnd)
+                    .padding(end = spacingS + contentOverlap)
+                    .size(if (expanded) 40.dp else 32.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.Close,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp),
+                )
+            }
+        }
+    }
+}
+
+private data class SidebarServerStrings(
+    val loggedOut: String,
+    val retry: String,
+    val moveUp: String,
+    val moveDown: String,
+    val removeFromSidebar: String,
+)
+
+private fun sidebarServerStrings(): SidebarServerStrings = SidebarServerStrings(
+    loggedOut = localizedAppText("未登录", "Signed out"),
+    retry = localizedAppText("重试", "Retry"),
+    moveUp = localizedAppText("上移", "Move up"),
+    moveDown = localizedAppText("下移", "Move down"),
+    removeFromSidebar = localizedAppText("从侧边栏移除", "Remove from sidebar"),
+)
+
+private fun <T> List<T>.moved(fromIndex: Int, toIndex: Int): List<T> =
+    toMutableList().apply {
+        val item = removeAt(fromIndex)
+        add(toIndex, item)
+    }
+
 
 @Composable
 private fun NavigationItemLabel(

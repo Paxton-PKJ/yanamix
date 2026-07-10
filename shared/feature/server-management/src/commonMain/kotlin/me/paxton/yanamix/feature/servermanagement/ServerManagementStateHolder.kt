@@ -63,7 +63,10 @@ class ServerManagementStateHolder(
         scope.launch {
             val previous = currentContent()
             val previousServers = previous?.servers.orEmpty()
-            _state.value = ServerManagementUiState.Content(
+            _state.value = previous?.copy(
+                operation = ServerManagementOperation.TestingConnection,
+                dialogMessage = null,
+            ) ?: ServerManagementUiState.Content(
                 servers = previousServers,
                 operation = ServerManagementOperation.TestingConnection,
                 displayMode = previous.displayModeOrDefault(),
@@ -71,10 +74,15 @@ class ServerManagementStateHolder(
             )
             when (val result = serverRepo.testConnection(serverUrl)) {
                 is DomainResult.Success -> {
-                    _state.value = ServerManagementUiState.Content(
+                    val latest = currentContent() ?: previous
+                    _state.value = latest?.copy(
+                        operation = ServerManagementOperation.Idle,
+                        dialogMessage = ServerManagementDialogMessage(
+                            text = "连接测试成功",
+                            type = ServerManagementDialogMessageType.Success,
+                        ),
+                    ) ?: ServerManagementUiState.Content(
                         servers = previousServers,
-                        displayMode = previous.displayModeOrDefault(),
-                        iconPresentation = previous.iconPresentationOrDefault(),
                         dialogMessage = ServerManagementDialogMessage(
                             text = "连接测试成功",
                             type = ServerManagementDialogMessageType.Success,
@@ -82,10 +90,15 @@ class ServerManagementStateHolder(
                     )
                 }
                 is DomainResult.Failure -> {
-                    _state.value = ServerManagementUiState.Content(
+                    val latest = currentContent() ?: previous
+                    _state.value = latest?.copy(
+                        operation = ServerManagementOperation.Idle,
+                        dialogMessage = ServerManagementDialogMessage(
+                            text = result.error.toDisplayMessage(),
+                            type = ServerManagementDialogMessageType.Error,
+                        ),
+                    ) ?: ServerManagementUiState.Content(
                         servers = previousServers,
-                        displayMode = previous.displayModeOrDefault(),
-                        iconPresentation = previous.iconPresentationOrDefault(),
                         dialogMessage = ServerManagementDialogMessage(
                             text = result.error.toDisplayMessage(),
                             type = ServerManagementDialogMessageType.Error,
@@ -107,7 +120,10 @@ class ServerManagementStateHolder(
         scope.launch {
             val previous = currentContent()
             val previousServers = previous?.servers.orEmpty()
-            _state.value = ServerManagementUiState.Content(
+            _state.value = previous?.copy(
+                operation = ServerManagementOperation.LoggingIn,
+                dialogMessage = null,
+            ) ?: ServerManagementUiState.Content(
                 servers = previousServers,
                 operation = ServerManagementOperation.LoggingIn,
                 displayMode = previous.displayModeOrDefault(),
@@ -129,10 +145,15 @@ class ServerManagementStateHolder(
                     onAuthenticated(result.value.server)
                 }
                 is DomainResult.Failure -> {
-                    _state.value = ServerManagementUiState.Content(
+                    val latest = currentContent() ?: previous
+                    _state.value = latest?.copy(
+                        operation = ServerManagementOperation.Idle,
+                        dialogMessage = ServerManagementDialogMessage(
+                            text = result.error.toDisplayMessage(),
+                            type = ServerManagementDialogMessageType.Error,
+                        ),
+                    ) ?: ServerManagementUiState.Content(
                         servers = previousServers,
-                        displayMode = previous.displayModeOrDefault(),
-                        iconPresentation = previous.iconPresentationOrDefault(),
                         dialogMessage = ServerManagementDialogMessage(
                             text = result.error.toDisplayMessage(),
                             type = ServerManagementDialogMessageType.Error,
@@ -143,24 +164,77 @@ class ServerManagementStateHolder(
         }
     }
 
-    fun logout(server: ServerProfile) {
+    fun logout(server: ServerProfile, onLoggedOut: () -> Unit) {
         scope.launch {
             val previous = currentContent()
             val previousServers = previous?.servers.orEmpty()
-            _state.value = ServerManagementUiState.Content(
+            _state.value = previous?.copy(
+                operation = ServerManagementOperation.LoggingOut,
+                dialogMessage = null,
+            ) ?: ServerManagementUiState.Content(
                 servers = previousServers,
                 operation = ServerManagementOperation.LoggingOut,
                 displayMode = previous.displayModeOrDefault(),
                 iconPresentation = previous.iconPresentationOrDefault(),
             )
             when (val result = serverRepo.logout(server.id)) {
-                is DomainResult.Success -> load(message = "已退出登录")
-                is DomainResult.Failure -> _state.value = ServerManagementUiState.Content(
-                    servers = previousServers,
-                    displayMode = previous.displayModeOrDefault(),
-                    iconPresentation = previous.iconPresentationOrDefault(),
-                    message = result.error.toDisplayMessage(),
-                )
+                is DomainResult.Success -> {
+                    load(message = "已退出登录")
+                    onLoggedOut()
+                }
+                is DomainResult.Failure -> {
+                    val latest = currentContent() ?: previous
+                    _state.value = latest?.copy(
+                        operation = ServerManagementOperation.Idle,
+                        message = logoutFailedMessage(result.error),
+                    ) ?: ServerManagementUiState.Content(
+                        servers = previousServers,
+                        message = logoutFailedMessage(result.error),
+                    )
+                }
+            }
+        }
+    }
+
+    fun updateServerPinnedToSidebar(
+        server: ServerProfile,
+        pinned: Boolean,
+        onUpdated: () -> Unit,
+    ) {
+        val previous = currentContent() ?: return
+        if (server.id in previous.sidebarPinUpdatesInProgress) return
+        val previousPinned = previous.servers.firstOrNull { it.id == server.id }?.pinnedToSidebar ?: return
+        if (previousPinned == pinned) return
+
+        _state.value = previous.copy(
+            servers = previous.servers.map { profile ->
+                if (profile.id == server.id) profile.copy(pinnedToSidebar = pinned) else profile
+            },
+            dialogMessage = null,
+            sidebarPinUpdatesInProgress = previous.sidebarPinUpdatesInProgress + server.id,
+        )
+        scope.launch {
+            when (val result = serverRepo.updateServerPinnedToSidebar(server.id, pinned)) {
+                is DomainResult.Success -> {
+                    val latest = currentContent() ?: return@launch
+                    _state.value = latest.copy(
+                        sidebarPinUpdatesInProgress = latest.sidebarPinUpdatesInProgress - server.id,
+                    )
+                    onUpdated()
+                }
+                is DomainResult.Failure -> {
+                    val latest = currentContent() ?: return@launch
+                    _state.value = latest.copy(
+                        servers = latest.servers.map { profile ->
+                            if (profile.id == server.id) profile.copy(pinnedToSidebar = previousPinned) else profile
+                        },
+                        dialogMessage = ServerManagementDialogMessage(
+                            text = sidebarPinSaveFailedMessage(result.error),
+                            type = ServerManagementDialogMessageType.Error,
+                        ),
+                        sidebarPinUpdatesInProgress = latest.sidebarPinUpdatesInProgress - server.id,
+                    )
+                }
             }
         }
     }
@@ -171,21 +245,26 @@ class ServerManagementStateHolder(
             val previousServers = previous?.servers.orEmpty()
             when (val result = serverRepo.activateServer(server.id)) {
                 is DomainResult.Success -> onActivated(server)
-                is DomainResult.Failure -> _state.value = ServerManagementUiState.Content(
-                    servers = previousServers,
-                    displayMode = previous.displayModeOrDefault(),
-                    iconPresentation = previous.iconPresentationOrDefault(),
-                    message = result.error.toDisplayMessage(),
-                )
+                is DomainResult.Failure -> {
+                    val latest = currentContent() ?: previous
+                    _state.value = latest?.copy(message = result.error.toDisplayMessage())
+                        ?: ServerManagementUiState.Content(
+                            servers = previousServers,
+                            message = result.error.toDisplayMessage(),
+                        )
+                }
             }
         }
     }
 
-    fun deleteServer(server: ServerProfile) {
+    fun deleteServer(server: ServerProfile, onDeleted: (ServerProfile) -> Unit) {
         scope.launch {
             val previous = currentContent()
             val previousServers = previous?.servers.orEmpty()
-            _state.value = ServerManagementUiState.Content(
+            _state.value = previous?.copy(
+                operation = ServerManagementOperation.Deleting,
+                dialogMessage = null,
+            ) ?: ServerManagementUiState.Content(
                 servers = previousServers,
                 operation = ServerManagementOperation.Deleting,
                 displayMode = previous.displayModeOrDefault(),
@@ -196,18 +275,26 @@ class ServerManagementStateHolder(
                     // 直接更新状态而不是走 load()→Loading→Content，
                     // 避免 Loading 闪烁中断 item 消失动画和网格重排动画。
                     val remainingServers = previousServers.filter { it.id != server.id }
-                    _state.value = ServerManagementUiState.Content(
+                    val latest = currentContent() ?: previous
+                    _state.value = latest?.copy(
+                        servers = latest.servers.filter { it.id != server.id },
+                        operation = ServerManagementOperation.Idle,
+                        sidebarPinUpdatesInProgress = latest.sidebarPinUpdatesInProgress - server.id,
+                    ) ?: ServerManagementUiState.Content(
                         servers = remainingServers,
-                        displayMode = previous.displayModeOrDefault(),
-                        iconPresentation = previous.iconPresentationOrDefault(),
+                    )
+                    onDeleted(server)
+                }
+                is DomainResult.Failure -> {
+                    val latest = currentContent() ?: previous
+                    _state.value = latest?.copy(
+                        operation = ServerManagementOperation.Idle,
+                        message = result.error.toDisplayMessage(),
+                    ) ?: ServerManagementUiState.Content(
+                        servers = previousServers,
+                        message = result.error.toDisplayMessage(),
                     )
                 }
-                is DomainResult.Failure -> _state.value = ServerManagementUiState.Content(
-                    servers = previousServers,
-                    displayMode = previous.displayModeOrDefault(),
-                    iconPresentation = previous.iconPresentationOrDefault(),
-                    message = result.error.toDisplayMessage(),
-                )
             }
         }
     }
@@ -424,18 +511,32 @@ class ServerManagementStateHolder(
     private suspend fun load(message: String? = null) {
         val previous = currentContent()
         val iconPresentation = previous?.iconPresentation ?: readIconPresentation()
-        _state.value = ServerManagementUiState.Loading
+        if (previous == null) _state.value = ServerManagementUiState.Loading
         when (val result = serverRepo.servers()) {
             is DomainResult.Success -> {
-                _state.value = ServerManagementUiState.Content(
-                    servers = result.value,
+                val latest = currentContent() ?: previous
+                val inProgress = latest?.sidebarPinUpdatesInProgress.orEmpty()
+                val latestById = latest?.servers.orEmpty().associateBy { it.id }
+                val loadedServers = result.value.map { server ->
+                    if (server.id in inProgress) latestById.getValue(server.id) else server
+                }
+                _state.value = latest?.copy(
+                    servers = loadedServers,
+                    operation = ServerManagementOperation.Idle,
                     message = message,
-                    displayMode = previous.displayModeOrDefault(),
+                    iconPresentation = iconPresentation,
+                ) ?: ServerManagementUiState.Content(
+                    servers = loadedServers,
+                    message = message,
                     iconPresentation = iconPresentation,
                 )
             }
             is DomainResult.Failure -> {
-                _state.value = ServerManagementUiState.Error(result.error.toDisplayMessage())
+                val latest = currentContent() ?: previous
+                _state.value = latest?.copy(
+                    operation = ServerManagementOperation.Idle,
+                    message = result.error.toDisplayMessage(),
+                ) ?: ServerManagementUiState.Error(result.error.toDisplayMessage())
             }
         }
     }
@@ -468,10 +569,41 @@ private fun DomainError.toDisplayMessage(): String = when (this) {
     else -> message
 }
 
+private const val LocalLogoutSessionClearFailure = "Failed to clear local Emby session."
+
+private fun logoutFailedMessage(error: DomainError): String {
+    if (error !is DomainError.ExternalFailure || error.message != LocalLogoutSessionClearFailure) {
+        return error.toDisplayMessage()
+    }
+    return when (AppLanguageSettings.lockedDisplayLanguage) {
+        AppDisplayLanguage.SimplifiedChinese -> buildString {
+            append("退出登录失败：无法清除本地 Emby 会话。")
+            error.cause?.takeIf { it.isNotBlank() }?.let { cause ->
+                append(' ')
+                append(cause.toSimplifiedChineseLogoutStorageDiagnostic())
+            }
+        }
+        else -> error.toDisplayMessage()
+    }
+}
+
+private fun String.toSimplifiedChineseLogoutStorageDiagnostic(): String =
+    replace("; rollback: ", "；回滚失败：")
+        .replace("token rollback failed: ", "令牌回滚失败：")
+        .replace("server rollback failed: ", "服务器记录回滚失败：")
+
 private fun serverOrderSaveFailedMessage(error: DomainError): String {
     val detail = error.toDisplayMessage()
     return when (AppLanguageSettings.lockedDisplayLanguage) {
         AppDisplayLanguage.SimplifiedChinese -> "服务器顺序保存失败：$detail"
         else -> "Failed to save server order: $detail"
+    }
+}
+
+private fun sidebarPinSaveFailedMessage(error: DomainError): String {
+    val detail = error.toDisplayMessage()
+    return when (AppLanguageSettings.lockedDisplayLanguage) {
+        AppDisplayLanguage.SimplifiedChinese -> "侧边栏钉选设置保存失败：$detail"
+        else -> "Failed to save sidebar pin setting: $detail"
     }
 }

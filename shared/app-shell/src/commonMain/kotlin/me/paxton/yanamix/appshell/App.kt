@@ -11,6 +11,7 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
@@ -68,7 +69,10 @@ import me.paxton.yanamix.data.settings.SettingsRepository
 import me.paxton.yanamix.domain.repository.DataChangeBus
 import me.paxton.yanamix.domain.repository.IconPackRepository
 import me.paxton.yanamix.domain.repository.LibraryCategoryPreferenceRepository
+import me.paxton.yanamix.domain.error.DomainError
 import me.paxton.yanamix.domain.error.DomainResult
+import me.paxton.yanamix.domain.id.ServerId
+import me.paxton.yanamix.domain.server.ServerProfile
 import me.paxton.yanamix.domain.media.MediaListFilter
 import me.paxton.yanamix.domain.repository.MediaRepository
 import me.paxton.yanamix.domain.repository.ServerRepository
@@ -124,6 +128,7 @@ import coil3.compose.setSingletonImageLoaderFactory
 import coil3.disk.DiskCache
 import coil3.memory.MemoryCache
 import coil3.network.ktor3.KtorNetworkFetcherFactory
+import kotlinx.coroutines.launch
 import okio.FileSystem
 import okio.Path.Companion.toPath
 import me.paxton.yanamix.ui.adaptive.AdaptiveScaffold
@@ -142,6 +147,8 @@ import me.paxton.yanamix.ui.foundation.component.YanamixNavigationItem
 import me.paxton.yanamix.ui.foundation.component.YanamixNavigationLayout
 import me.paxton.yanamix.ui.foundation.component.YanamixNavigationPlacement
 import me.paxton.yanamix.ui.foundation.component.YanamixNavigationScaffold
+import me.paxton.yanamix.ui.foundation.component.YanamixNavigationServerItem
+import me.paxton.yanamix.ui.foundation.component.serverCardIconSource
 import me.paxton.yanamix.ui.foundation.component.PageBackAction
 import me.paxton.yanamix.ui.foundation.component.PageBackButton
 import me.paxton.yanamix.ui.foundation.component.pageBackAvoidanceTop
@@ -506,13 +513,25 @@ private fun AppShell(
             },
         )
     }
-    val libraryHolder = remember(mediaRepo, libraryCategoryPreferenceRepo, dataChangeBus, activeServer?.id) {
-        activeServer?.let { server ->
+    val libraryHolder = remember(
+        mediaRepo,
+        libraryCategoryPreferenceRepo,
+        dataChangeBus,
+        activeServer?.id,
+        activeServer?.loggedIn,
+    ) {
+        activeServer?.takeIf { it.loggedIn }?.let { server ->
             LibraryStateHolder(mediaRepo, libraryCategoryPreferenceRepo, server.id, appScope, dataChangeBus)
         }
     }
-    val searchHolder = remember(mediaRepo, libraryCategoryPreferenceRepo, settingsStore, activeServer?.id) {
-        activeServer?.let { server ->
+    val searchHolder = remember(
+        mediaRepo,
+        libraryCategoryPreferenceRepo,
+        settingsStore,
+        activeServer?.id,
+        activeServer?.loggedIn,
+    ) {
+        activeServer?.takeIf { it.loggedIn }?.let { server ->
             SearchStateHolder(
                 mediaRepo = mediaRepo,
                 categoryPreferenceRepo = libraryCategoryPreferenceRepo,
@@ -526,8 +545,14 @@ private fun AppShell(
     // 收藏页 Holder：与 searchHolder 同策略（根标签 Holder 上提壳层 appScope，切标签不销毁），
     // 依赖活动服务器；服务器切换时 activeServer?.id 变化触发重建（ADR-0037）。收藏页无分类偏好依赖，
     // 故不注入 categoryPreferenceRepo。展示样式经 settingsStore 读写持久化。
-    val favoritesHolder = remember(mediaRepo, settingsStore, dataChangeBus, activeServer?.id) {
-        activeServer?.let { server ->
+    val favoritesHolder = remember(
+        mediaRepo,
+        settingsStore,
+        dataChangeBus,
+        activeServer?.id,
+        activeServer?.loggedIn,
+    ) {
+        activeServer?.takeIf { it.loggedIn }?.let { server ->
             FavoritesStateHolder(
                 mediaRepo = mediaRepo,
                 serverId = server.id,
@@ -619,25 +644,19 @@ private fun AppShell(
     }
 
     LaunchedEffect(Unit) {
-        val activeServerResult = serverRepo.activeServer()
-        val server = when (activeServerResult) {
-            is DomainResult.Success -> activeServerResult.value
-            is DomainResult.Failure -> null
-        }
-        if (server == null) {
-            nav.navigateTo(AppRoute.ServerManagement)
-        } else {
-            when (val currentUser = serverRepo.currentUser(server.id)) {
-                is DomainResult.Success -> {
-                    if (currentUser.value != null) {
-                        nav.setActiveServer(server)
-                        nav.navigateTo(AppRoute.Library)
-                    } else {
-                        nav.navigateTo(AppRoute.ServerManagement)
-                    }
+        when (val result = serverRepo.activeServer()) {
+            is DomainResult.Success -> {
+                val server = result.value
+                if (server == null) {
+                    nav.navigateTo(AppRoute.ServerManagement)
+                } else {
+                    // 当前服务器身份与登录状态独立：即使会话已退出，也恢复该身份并由媒体页展示重新登录态。
+                    // 启动恢复不再调用 activateServer，避免钉选成员或手动顺序之外的隐式写入。
+                    nav.setActiveServer(server)
+                    nav.navigateTo(AppRoute.Library)
                 }
-                is DomainResult.Failure -> nav.navigateTo(AppRoute.ServerManagement)
             }
+            is DomainResult.Failure -> nav.navigateTo(AppRoute.ServerManagement)
         }
     }
 
@@ -687,6 +706,67 @@ private fun AppShell(
     }
     val strings = appShellStrings()
     val backLabel = currentRoute.backLabel(strings)
+
+    // 侧边栏服务器由仓库中的显式有序钉选列表驱动。首次失败保留 Error；已有成功快照后的失败
+    // 保留最后快照并叠加错误，绝不回退旧频率算法或服务器管理卡片顺序（ADR-0044 v2.0）。
+    var sidebarServers by remember { mutableStateOf<List<YanamixNavigationServerItem>>(emptyList()) }
+    var sidebarServersLoaded by remember { mutableStateOf(false) }
+    var sidebarServersLoading by remember { mutableStateOf(true) }
+    var sidebarServersError by remember { mutableStateOf<String?>(null) }
+    var sidebarServersRevision by remember { mutableStateOf(0) }
+    var pendingServerLoginId by remember { mutableStateOf<ServerId?>(null) }
+    var loggedOutServers by remember { mutableStateOf<Map<ServerId, String>>(emptyMap()) }
+    var sidebarSorting by remember { mutableStateOf(false) }
+    var sidebarSortingExitSignal by remember { mutableStateOf(0) }
+    val sidebarServerMutations = remember(serverRepo, appScope) {
+        SidebarServerMutationQueue(appScope)
+    }
+
+    fun requestSidebarServersRefresh() {
+        sidebarServersRevision += 1
+    }
+
+    fun requestServerLogin(serverId: ServerId) {
+        pendingServerLoginId = serverId
+        nav.navigateTo(AppRoute.ServerManagement)
+    }
+
+    fun isServerLoggedIn(serverId: ServerId): Boolean =
+        activeServer?.takeIf { it.id == serverId }?.loggedIn ?: (serverId !in loggedOutServers)
+
+    LaunchedEffect(sidebarServersRevision, activeServer?.id, activeServer?.loggedIn) {
+        if (!sidebarServersLoaded) sidebarServersLoading = true
+        when (val result = serverRepo.sidebarServers()) {
+            is DomainResult.Success -> {
+                val activeId = activeServer?.id
+                val pinnedIds = result.value.mapTo(mutableSetOf()) { it.id }
+                loggedOutServers = (loggedOutServers - pinnedIds) +
+                    result.value.filterNot { it.loggedIn }.associate { it.id to it.name }
+                sidebarServers = result.value.map { server ->
+                    YanamixNavigationServerItem(
+                        id = server.id.value,
+                        name = server.name,
+                        icon = serverCardIconSource(server),
+                        selected = server.id == activeId,
+                        loggedIn = server.loggedIn,
+                    )
+                }
+                sidebarServersLoaded = true
+                sidebarServersLoading = false
+                sidebarServersError = null
+            }
+            is DomainResult.Failure -> {
+                sidebarServersLoading = false
+                sidebarServersError = result.error.toDisplayMessage()
+            }
+        }
+    }
+
+    // 排序态优先消费系统返回；播放器返回处理在下方据此禁用，保证一次返回只退出排序态。
+    systemBackHandler(sidebarSorting) {
+        sidebarSortingExitSignal += 1
+    }
+
     // 每标签一份 SaveableStateHolder 槽位：保存离屏标签子树的 rememberSaveable（含各 NavDisplay 内建
     // SaveableStateHolder 的条目滚动/翻页位置），切回时恢复界面位置（ADR-0033 D2）。系统返回不再在此统一
     // 注册——标签内返回交给各标签 NavDisplay 自身（栈空即交还系统），播放覆盖层返回在其覆盖层内单独注册。
@@ -713,6 +793,88 @@ private fun AppShell(
                 // 每次进/换播放器触发收起；退出播放器（playerRoute 变 null）不强制展开，沿用用户当前状态。
                 sideNavigationResetSignal = playerRoute,
                 sideNavigationResetExpanded = playerRoute?.let { false },
+                sidebarServers = sidebarServers,
+                sidebarServersLoading = sidebarServersLoading,
+                sidebarServersError = sidebarServersError,
+                onSidebarServersRetry = {
+                    sidebarServersError = null
+                    requestSidebarServersRefresh()
+                },
+                onSidebarServerSelected = { serverId ->
+                    val target = sidebarServers.firstOrNull { it.id == serverId }
+                        ?: return@YanamixNavigationScaffold
+                    if (!target.loggedIn) {
+                        requestServerLogin(ServerId(serverId))
+                    } else {
+                        appScope.launch {
+                            when (val serverResult = serverRepo.server(ServerId(serverId))) {
+                                is DomainResult.Success -> {
+                                    val server = serverResult.value
+                                    if (!server.loggedIn) {
+                                        loggedOutServers = loggedOutServers + (server.id to server.name)
+                                        requestServerLogin(server.id)
+                                    } else {
+                                        when (val activateResult = serverRepo.activateServer(server.id)) {
+                                            is DomainResult.Success -> {
+                                                loggedOutServers = loggedOutServers - server.id
+                                                nav.setActiveServer(server)
+                                                nav.navigateTo(AppRoute.Library)
+                                            }
+                                            is DomainResult.Failure -> {
+                                                sidebarServersError = activateResult.error.toDisplayMessage()
+                                            }
+                                        }
+                                    }
+                                }
+                                is DomainResult.Failure -> sidebarServersError = serverResult.error.toDisplayMessage()
+                            }
+                        }
+                    }
+                },
+                onSidebarServerRemoved = { serverId ->
+                    val previous = sidebarServers
+                    val updated = previous.filterNot { it.id == serverId }
+                    sidebarServers = updated
+                    sidebarServersError = null
+                    sidebarServerMutations.submit(
+                        SidebarServerMutationCommand(
+                            execute = {
+                                serverRepo.updateServerPinnedToSidebar(
+                                    serverId = ServerId(serverId),
+                                    pinned = false,
+                                )
+                            },
+                            onSuccess = {
+                                if (updated.isEmpty() && sidebarServers.isEmpty()) {
+                                    sidebarSortingExitSignal += 1
+                                }
+                                serverManagementHolder.refreshAfterExternalChange()
+                            },
+                            onFailure = { error ->
+                                sidebarServers = previous
+                                sidebarServersError = strings.sidebarRemoveFailed(error.toDisplayMessage())
+                            },
+                        ),
+                    )
+                },
+                onSidebarServersReordered = { orderedIds ->
+                    val previous = sidebarServers
+                    val previousById = previous.associateBy { it.id }
+                    sidebarServers = orderedIds.mapNotNull(previousById::get)
+                    sidebarServersError = null
+                    sidebarServerMutations.submit(
+                        SidebarServerMutationCommand(
+                            execute = { serverRepo.reorderSidebarServers(orderedIds.map(::ServerId)) },
+                            onSuccess = {},
+                            onFailure = { error ->
+                                sidebarServers = previous
+                                sidebarServersError = strings.sidebarReorderFailed(error.toDisplayMessage())
+                            },
+                        ),
+                    )
+                },
+                sidebarSortingExitSignal = sidebarSortingExitSignal,
+                onSidebarSortingChanged = { sidebarSorting = it },
             ) { padding ->
                 // Nav3 条目工厂（ADR-0033）：所有可入标签栈的路由在此登记；四个标签共用同一 entryProvider，
                 // 每个标签的 NavDisplay 仅渲染各自栈内条目。Player / Splash 不入栈，不在此登记。
@@ -725,8 +887,26 @@ private fun AppShell(
                             ServerManagementRoute(
                                 holder = serverManagementHolder,
                                 onServerActivated = { server ->
+                                    pendingServerLoginId = null
+                                    loggedOutServers = loggedOutServers - server.id
                                     nav.setActiveServer(server)
+                                    requestSidebarServersRefresh()
                                     nav.navigateTo(AppRoute.Library)
+                                },
+                                requestedEditServerId = pendingServerLoginId,
+                                onRequestedEditServerHandled = { pendingServerLoginId = null },
+                                onSidebarServersChanged = { requestSidebarServersRefresh() },
+                                onServerLoggedOut = { server ->
+                                    loggedOutServers = loggedOutServers + (server.id to server.name)
+                                    if (activeServer?.id == server.id) {
+                                        nav.setActiveServer(server.copy(loggedIn = false))
+                                    }
+                                    requestSidebarServersRefresh()
+                                },
+                                onServerDeleted = { server ->
+                                    loggedOutServers = loggedOutServers - server.id
+                                    if (activeServer?.id == server.id) nav.clearActiveServer()
+                                    requestSidebarServersRefresh()
                                 },
                                 onManageIcons = {
                                     nav.navigateTo(AppRoute.IconManagement(IconManagementMode.ManageOnly))
@@ -738,10 +918,20 @@ private fun AppShell(
                         }
                     }
                     entry<AppRoute.Library> {
-                        val server = activeServer
-                        if (server != null && libraryHolder != null) {
+                        // 活动服务器身份或登录态变化时以 holder 一并作为过渡目标：退出登录后旧页面淡出，
+                        // 新目标显示重新登录；同服务器重新认证后 holder 重建并淡入。取消钉选不改变 activeServer，
+                        // 因此不会触发此过渡（ADR-0044 v2.0）。
+                        ActiveServerContent(
+                            target = ActiveServerContentTarget(activeServer, libraryHolder),
+                            strings = strings,
+                            missingMessage = strings.missingServerForLibrary,
+                            contentPadding = padding,
+                            label = "libraryServerSwitch",
+                            onOpenServerManagement = { nav.navigateTo(AppRoute.ServerManagement) },
+                            onRelogin = ::requestServerLogin,
+                        ) { server, holder ->
                             LibraryRoute(
-                                holder = libraryHolder,
+                                holder = holder,
                                 server = server,
                                 topStartInset = libraryTopStartInset,
                                 topAnchor = libraryNavButtonTopAnchor,
@@ -754,71 +944,49 @@ private fun AppShell(
                                 onSceneSeedChange = onSceneSeedChange,
                                 contentPadding = padding,
                             )
-                        } else {
-                            Box(Modifier.fillMaxSize().padding(padding)) {
-                                MissingServerContent(
-                                    message = "请先添加并选择服务器后再浏览媒体库。",
-                                    onOpenServerManagement = { nav.navigateTo(AppRoute.ServerManagement) },
-                                )
-                            }
                         }
                     }
                     entry<AppRoute.Search> {
-                        // 聚合模式开启：跨「参与聚合」服务器扇出搜索，按服务器分区（ADR-0042 §4）。
-                        // 聚合搜索不绑定单一 activeServer，故即使无活动服务器也可展示（由 Holder 内空态/回退提示承载）。
-                        // 关闭时回退单服务器搜索（需 activeServer + searchHolder）。
+                        // 聚合搜索不绑定单一 activeServer；仅单服务器模式进入登录态门控。
                         if (aggregationEnabled && aggregateSearchHolder != null) {
                             Box(Modifier.fillMaxSize().padding(padding)) {
                                 AggregateSearchRoute(
                                     holder = aggregateSearchHolder,
-                                    // 聚合搜索结果进入详情 / 演职人员：直接挂当前 Search 栈（跨服务器结果不归属媒体库标签）。
                                     onMediaClick = { ref -> nav.navigateTo(AppRoute.Details(ref)) },
                                     onPersonClick = { personRef -> nav.navigateTo(AppRoute.PersonDetails(personRef)) },
                                 )
                             }
-                        } else if (activeServer != null && searchHolder != null) {
-                            Box(Modifier.fillMaxSize().padding(padding)) {
-                                SearchRoute(
-                                    holder = searchHolder,
-                                    // 搜索结果进入详情 / 演职人员：切到媒体库标签并挂到 Library 栈（保留其现有浏览栈），
-                                    // 侧边栏高亮媒体库；Search 栈原样保留。过渡为标签切换淡入淡出（见 navigateToInTab）。
-                                    onMediaClick = { ref ->
-                                        nav.navigateToInTab(NavTab.Library, AppRoute.Details(ref))
-                                    },
-                                    onPersonClick = { personRef ->
-                                        nav.navigateToInTab(NavTab.Library, AppRoute.PersonDetails(personRef))
-                                    },
-                                )
-                            }
                         } else {
-                            Box(Modifier.fillMaxSize().padding(padding)) {
-                                MissingServerContent(
-                                    message = "请先添加并选择服务器后再搜索媒体。",
-                                    onOpenServerManagement = { nav.navigateTo(AppRoute.ServerManagement) },
-                                )
+                            ActiveServerContent(
+                                target = ActiveServerContentTarget(activeServer, searchHolder),
+                                strings = strings,
+                                missingMessage = strings.missingServerForSearch,
+                                contentPadding = padding,
+                                label = "searchServerSession",
+                                onOpenServerManagement = { nav.navigateTo(AppRoute.ServerManagement) },
+                                onRelogin = ::requestServerLogin,
+                            ) { _, holder ->
+                                Box(Modifier.fillMaxSize().padding(padding)) {
+                                    SearchRoute(
+                                        holder = holder,
+                                        // 单服务器搜索结果进入媒体库标签并保留 Search 栈。
+                                        onMediaClick = { ref ->
+                                            nav.navigateToInTab(NavTab.Library, AppRoute.Details(ref))
+                                        },
+                                        onPersonClick = { personRef ->
+                                            nav.navigateToInTab(NavTab.Library, AppRoute.PersonDetails(personRef))
+                                        },
+                                    )
+                                }
                             }
                         }
                     }
                     entry<AppRoute.Favorites> {
-                        // 聚合模式开启：跨「参与聚合」服务器扇出收藏，类型标签在外、服务器分区在内（ADR-0042 §5）。
-                        // 聚合收藏不绑定单一 activeServer，故即使无活动服务器也可展示（由 Holder 内空态/回退提示承载）。
-                        // 关闭时回退单服务器收藏（需 activeServer + favoritesHolder）。
+                        // 聚合收藏不绑定单一 activeServer；仅单服务器模式进入登录态门控。
                         if (aggregationEnabled && aggregateFavoritesHolder != null) {
                             Box(Modifier.fillMaxSize().padding(padding)) {
                                 AggregateFavoritesRoute(
                                     holder = aggregateFavoritesHolder,
-                                    // 聚合收藏结果进入详情 / 演职人员：直接挂当前 Favorites 栈（跨服务器结果不归属媒体库标签）。
-                                    onMediaClick = { ref -> nav.navigateTo(AppRoute.Details(ref)) },
-                                    onPersonClick = { personRef -> nav.navigateTo(AppRoute.PersonDetails(personRef)) },
-                                    onEpisodeClick = { seriesRef, episodeRef ->
-                                        nav.navigateTo(AppRoute.Details(seriesRef, episodeRef))
-                                    },
-                                )
-                            }
-                        } else if (activeServer != null && favoritesHolder != null) {
-                            Box(Modifier.fillMaxSize().padding(padding)) {
-                                FavoritesRoute(
-                                    holder = favoritesHolder,
                                     onMediaClick = { ref -> nav.navigateTo(AppRoute.Details(ref)) },
                                     onPersonClick = { personRef -> nav.navigateTo(AppRoute.PersonDetails(personRef)) },
                                     onEpisodeClick = { seriesRef, episodeRef ->
@@ -827,11 +995,25 @@ private fun AppShell(
                                 )
                             }
                         } else {
-                            Box(Modifier.fillMaxSize().padding(padding)) {
-                                MissingServerContent(
-                                    message = strings.missingServerForFavorites,
-                                    onOpenServerManagement = { nav.navigateTo(AppRoute.ServerManagement) },
-                                )
+                            ActiveServerContent(
+                                target = ActiveServerContentTarget(activeServer, favoritesHolder),
+                                strings = strings,
+                                missingMessage = strings.missingServerForFavorites,
+                                contentPadding = padding,
+                                label = "favoritesServerSession",
+                                onOpenServerManagement = { nav.navigateTo(AppRoute.ServerManagement) },
+                                onRelogin = ::requestServerLogin,
+                            ) { _, holder ->
+                                Box(Modifier.fillMaxSize().padding(padding)) {
+                                    FavoritesRoute(
+                                        holder = holder,
+                                        onMediaClick = { ref -> nav.navigateTo(AppRoute.Details(ref)) },
+                                        onPersonClick = { personRef -> nav.navigateTo(AppRoute.PersonDetails(personRef)) },
+                                        onEpisodeClick = { seriesRef, episodeRef ->
+                                            nav.navigateTo(AppRoute.Details(seriesRef, episodeRef))
+                                        },
+                                    )
+                                }
                             }
                         }
                     }
@@ -857,87 +1039,124 @@ private fun AppShell(
                         }
                     }
                     entry<AppRoute.Details> { route ->
-                        val holder = nav.entryHolder(route) { scope ->
-                            DetailsStateHolder(
-                                mediaRepo = mediaRepo,
-                                playbackUseCase = playbackUseCase,
-                                resolvePlaybackTargetUseCase = resolvePlaybackTargetUseCase,
-                                trackSelectionRepository = trackSelectionRepository,
-                                mediaUserDataUseCase = mediaUserDataUseCase,
-                                dataChangeBus = dataChangeBus,
-                                ref = route.mediaRef,
-                                requestedPlaybackTargetRef = route.playbackTargetRef,
-                                scope = scope,
-                                // 聚合模式（ADR-0042 surface 4）：开关开启时注入判同用例与服务器清单，
-                                // 详情页渲染「其他服务器上的同一部」卡片块；关闭时 crossServer 恒为 Hidden。
-                                // aggregationEnabled 未作为 entryHolder 的 key——holder 随条目存活，
-                                // 详情页停留期间开关切换属边缘场景，crossServer 状态在下次进入详情时按新开关生效。
-                                aggregationEnabled = aggregationEnabled,
-                                findSameMediaAcrossServersUseCase = findSameMediaAcrossServersUseCase,
-                                serverRepository = serverRepo,
-                            )
-                        }
-                        // 可见性边界重读派发（ADR-0041 §4）：详情 Holder 随条目存活，被其它页面（播放器 /
-                        // 演职人员 / 另一详情）覆盖后返回栈顶时，由 currentRoute 变回本 route 触发 onVisible()。
-                        // onVisible 内部仅当被外部数据变更标脏才重读，否则无副作用；当次自身写操作只置脏不重读，
-                        // 保住乐观状态（详情页在栈顶发起写时 currentRoute 不变，不触发本效果）。
-                        LaunchedEffect(currentRoute) {
-                            if (currentRoute == route) holder.onVisible()
-                        }
-                        PageBackAction(
-                            backLabel = route.backLabel(strings) ?: strings.back,
-                            onBack = { nav.goBack() },
-                            layout = navigationLayout,
+                        val serverId = route.mediaRef.serverId
+                        val serverName = activeServer?.takeIf { it.id == serverId }?.name
+                            ?: loggedOutServers[serverId]
+                            ?: serverId.value
+                        ServerBoundContent(
+                            loggedIn = isServerLoggedIn(serverId),
+                            serverId = serverId,
+                            serverName = serverName,
+                            strings = strings,
                             contentPadding = padding,
-                            contentTopInset = windowContentTopPadding,
-                        ) { backAwarePadding ->
-                            DetailsRoute(
-                                holder = holder,
-                                onPlay = { ref, resume, startPosition ->
-                                    // 竖屏进播放器先通知平台入口（对齐 try-mpv-overlay 合并前）：Android 竖屏需锁横屏 /
-                                    // 沉浸，桌面竖屏窗口同理由平台侧处理。横屏该回调为空实现，不影响。
-                                    if (orientationUi == OrientationUi.PortraitUi) {
-                                        onPortraitPlayerNavigationRequested()
-                                    }
-                                    nav.navigateTo(AppRoute.Player(ref, resume, startPosition))
-                                },
-                                onPersonClick = { personRef -> nav.navigateTo(AppRoute.PersonDetails(personRef)) },
-                                // 「其他服务器上的同一部」命中点击（ADR-0042 surface 4）：导航到对应服务器详情。
-                                // 当前服务器自身在卡片区不可点（onClick=null），不会走到这里。
-                                onCrossServerMatchClick = { matchRef -> nav.navigateTo(AppRoute.Details(matchRef)) },
+                            label = "detailsServerSession",
+                            onRelogin = ::requestServerLogin,
+                        ) {
+                            // Holder 只在所属服务器可用时创建。退出登录后条目和既有 Holder 仍由 Nav3 保留，
+                            // 但不会为首次进入的已退出服务器发起媒体请求（ADR-0044 v2.0）。
+                            val holder = nav.entryHolder(route) { scope ->
+                                DetailsStateHolder(
+                                    mediaRepo = mediaRepo,
+                                    playbackUseCase = playbackUseCase,
+                                    resolvePlaybackTargetUseCase = resolvePlaybackTargetUseCase,
+                                    trackSelectionRepository = trackSelectionRepository,
+                                    mediaUserDataUseCase = mediaUserDataUseCase,
+                                    dataChangeBus = dataChangeBus,
+                                    ref = route.mediaRef,
+                                    requestedPlaybackTargetRef = route.playbackTargetRef,
+                                    scope = scope,
+                                    // 聚合模式（ADR-0042 surface 4）：开关开启时注入判同用例与服务器清单，
+                                    // 详情页渲染「其他服务器上的同一部」卡片块；关闭时 crossServer 恒为 Hidden。
+                                    // aggregationEnabled 未作为 entryHolder 的 key——holder 随条目存活，
+                                    // 详情页停留期间开关切换属边缘场景，crossServer 状态在下次进入详情时按新开关生效。
+                                    aggregationEnabled = aggregationEnabled,
+                                    findSameMediaAcrossServersUseCase = findSameMediaAcrossServersUseCase,
+                                    serverRepository = serverRepo,
+                                )
+                            }
+                            // 可见性边界重读派发（ADR-0041 §4）：详情 Holder 随条目存活，被其它页面（播放器 /
+                            // 演职人员 / 另一详情）覆盖后返回栈顶时，由 currentRoute 变回本 route 触发 onVisible()。
+                            // onVisible 内部仅当被外部数据变更标脏才重读，否则无副作用；当次自身写操作只置脏不重读，
+                            // 保住乐观状态（详情页在栈顶发起写时 currentRoute 不变，不触发本效果）。
+                            LaunchedEffect(currentRoute) {
+                                if (currentRoute == route) holder.onVisible()
+                            }
+                            PageBackAction(
+                                backLabel = route.backLabel(strings) ?: strings.back,
                                 onBack = { nav.goBack() },
-                                dynamicThemeEnabled = detailDynamicThemeEnabled,
-                                onSceneSeedChange = onSceneSeedChange,
-                                contentPadding = backAwarePadding,
-                            )
+                                layout = navigationLayout,
+                                contentPadding = padding,
+                                contentTopInset = windowContentTopPadding,
+                            ) { backAwarePadding ->
+                                DetailsRoute(
+                                    holder = holder,
+                                    onPlay = { ref, resume, startPosition ->
+                                        // 竖屏进播放器先通知平台入口（对齐 try-mpv-overlay 合并前）：Android 竖屏需锁横屏 /
+                                        // 沉浸，桌面竖屏窗口同理由平台侧处理。横屏该回调为空实现，不影响。
+                                        if (orientationUi == OrientationUi.PortraitUi) {
+                                            onPortraitPlayerNavigationRequested()
+                                        }
+                                        nav.navigateTo(AppRoute.Player(ref, resume, startPosition))
+                                    },
+                                    onPersonClick = { personRef -> nav.navigateTo(AppRoute.PersonDetails(personRef)) },
+                                    // 「其他服务器上的同一部」命中点击（ADR-0042 surface 4）：导航到对应服务器详情。
+                                    // 当前服务器自身在卡片区不可点（onClick=null），不会走到这里。
+                                    onCrossServerMatchClick = { matchRef -> nav.navigateTo(AppRoute.Details(matchRef)) },
+                                    onBack = { nav.goBack() },
+                                    dynamicThemeEnabled = detailDynamicThemeEnabled,
+                                    onSceneSeedChange = onSceneSeedChange,
+                                    contentPadding = backAwarePadding,
+                                )
+                            }
                         }
                     }
                     entry<AppRoute.PersonDetails> { route ->
-                        val holder = nav.entryHolder(route) { scope ->
-                            PersonDetailsStateHolder(
-                                mediaRepo = mediaRepo,
-                                ref = route.personRef,
-                                scope = scope,
-                            )
-                        }
-                        PageBackAction(
-                            backLabel = route.backLabel(strings) ?: strings.back,
-                            onBack = { nav.goBack() },
-                            layout = navigationLayout,
+                        val serverId = route.personRef.serverId
+                        val serverName = activeServer?.takeIf { it.id == serverId }?.name
+                            ?: loggedOutServers[serverId]
+                            ?: serverId.value
+                        ServerBoundContent(
+                            loggedIn = isServerLoggedIn(serverId),
+                            serverId = serverId,
+                            serverName = serverName,
+                            strings = strings,
                             contentPadding = padding,
-                            contentTopInset = windowContentTopPadding,
-                        ) { backAwarePadding ->
-                            PersonDetailsRoute(
-                                holder = holder,
-                                onMediaClick = { ref -> nav.navigateTo(AppRoute.Details(ref)) },
+                            label = "personDetailsServerSession",
+                            onRelogin = ::requestServerLogin,
+                        ) {
+                            val holder = nav.entryHolder(route) { scope ->
+                                PersonDetailsStateHolder(
+                                    mediaRepo = mediaRepo,
+                                    ref = route.personRef,
+                                    scope = scope,
+                                )
+                            }
+                            PageBackAction(
+                                backLabel = route.backLabel(strings) ?: strings.back,
                                 onBack = { nav.goBack() },
-                                contentPadding = backAwarePadding,
-                            )
+                                layout = navigationLayout,
+                                contentPadding = padding,
+                                contentTopInset = windowContentTopPadding,
+                            ) { backAwarePadding ->
+                                PersonDetailsRoute(
+                                    holder = holder,
+                                    onMediaClick = { ref -> nav.navigateTo(AppRoute.Details(ref)) },
+                                    onBack = { nav.goBack() },
+                                    contentPadding = backAwarePadding,
+                                )
+                            }
                         }
                     }
                     entry<AppRoute.LibraryBrowse> { route ->
-                        val server = activeServer
-                        if (server != null) {
+                        ActiveServerContent(
+                            target = ActiveServerContentTarget(activeServer, Unit),
+                            strings = strings,
+                            missingMessage = strings.missingServerForLibrary,
+                            contentPadding = padding,
+                            label = "libraryBrowseServerSession",
+                            onOpenServerManagement = { nav.navigateTo(AppRoute.ServerManagement) },
+                            onRelogin = ::requestServerLogin,
+                        ) { server, _ ->
                             val holder = nav.entryHolder(route) { scope ->
                                 LibraryBrowserStateHolder(mediaRepo, server.id, route.libraryId, route.libraryName, scope)
                             }
@@ -974,31 +1193,45 @@ private fun AppShell(
                                     contentPadding = backAwarePadding,
                                 )
                             }
-                        } else {
-                            Box(Modifier.fillMaxSize().padding(padding)) {
-                                MissingServerContent(
-                                    message = strings.missingServerForLibrary,
-                                    onOpenServerManagement = { nav.navigateTo(AppRoute.ServerManagement) },
-                                )
-                            }
                         }
                     }
                     entry<AppRoute.MediaList> { route ->
-                        val holder = nav.entryHolder(route) { scope ->
-                            MediaListStateHolder(mediaRepo, route.serverId, route.libraryId, route.title, route.filter, scope)
-                        }
-                        PageBackAction(
-                            backLabel = route.backLabel(strings) ?: strings.back,
-                            onBack = { nav.goBack() },
-                            layout = navigationLayout,
+                        val serverId = route.serverId
+                        val serverName = activeServer?.takeIf { it.id == serverId }?.name
+                            ?: loggedOutServers[serverId]
+                            ?: serverId.value
+                        ServerBoundContent(
+                            loggedIn = isServerLoggedIn(serverId),
+                            serverId = serverId,
+                            serverName = serverName,
+                            strings = strings,
                             contentPadding = padding,
-                            contentTopInset = windowContentTopPadding,
-                        ) { backAwarePadding ->
-                            MediaListRoute(
-                                holder = holder,
-                                onMediaClick = { ref -> nav.navigateTo(AppRoute.Details(ref)) },
-                                contentPadding = backAwarePadding,
-                            )
+                            label = "mediaListServerSession",
+                            onRelogin = ::requestServerLogin,
+                        ) {
+                            val holder = nav.entryHolder(route) { scope ->
+                                MediaListStateHolder(
+                                    mediaRepo,
+                                    route.serverId,
+                                    route.libraryId,
+                                    route.title,
+                                    route.filter,
+                                    scope,
+                                )
+                            }
+                            PageBackAction(
+                                backLabel = route.backLabel(strings) ?: strings.back,
+                                onBack = { nav.goBack() },
+                                layout = navigationLayout,
+                                contentPadding = padding,
+                                contentTopInset = windowContentTopPadding,
+                            ) { backAwarePadding ->
+                                MediaListRoute(
+                                    holder = holder,
+                                    onMediaClick = { ref -> nav.navigateTo(AppRoute.Details(ref)) },
+                                    contentPadding = backAwarePadding,
+                                )
+                            }
                         }
                     }
                     entry<AppRoute.Settings> {
@@ -1249,7 +1482,7 @@ private fun AppShell(
                         }
                         // 系统返回：仅在播放态注册（NavDisplay 之后组合，LIFO 优先消费用于退出播放）；退出滑动期
                         // route 已 null → 不再拦截，交回 NavDisplay。位置固定，不随 PageBackButton 增删漂移。
-                        systemBackHandler(playerRoute != null) { nav.goBack() }
+                        systemBackHandler(playerRoute != null && !sidebarSorting) { nav.goBack() }
                         // 窗口态返回浮层：与其他次级页面同位同式（内容区左上角，横屏避开侧边栏与桌面标题拖拽带）。
                         // 作为**尾部条件兄弟节点**追加/移除，不改前面 PlayerRoute 的组合位置。退出滑动期一并卸载。
                         val backRoute = playerRoute
@@ -1318,15 +1551,106 @@ private fun NetworkState.toDiagnosticsText(): String {
     return "$status / ${type.name}"
 }
 
+private data class ActiveServerContentTarget<T : Any>(
+    val server: ServerProfile?,
+    val holder: T?,
+)
+
+@Composable
+private fun <T : Any> ActiveServerContent(
+    target: ActiveServerContentTarget<T>,
+    strings: AppShellStrings,
+    missingMessage: String,
+    contentPadding: PaddingValues,
+    label: String,
+    onOpenServerManagement: () -> Unit,
+    onRelogin: (ServerId) -> Unit,
+    content: @Composable (ServerProfile, T) -> Unit,
+) {
+    AnimatedContent(
+        targetState = target,
+        transitionSpec = { fadeIn(tween()) togetherWith fadeOut(tween()) },
+        label = label,
+    ) { current ->
+        val server = current.server
+        when {
+            server == null -> Box(Modifier.fillMaxSize().padding(contentPadding)) {
+                MissingServerContent(
+                    message = missingMessage,
+                    onOpenServerManagement = onOpenServerManagement,
+                )
+            }
+            !server.loggedIn -> Box(Modifier.fillMaxSize().padding(contentPadding)) {
+                ServerReloginContent(
+                    serverName = server.name,
+                    strings = strings,
+                    onRelogin = { onRelogin(server.id) },
+                )
+            }
+            current.holder != null -> content(server, current.holder)
+            else -> Box(Modifier.fillMaxSize().padding(contentPadding)) {
+                MissingServerContent(
+                    message = missingMessage,
+                    onOpenServerManagement = onOpenServerManagement,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ServerBoundContent(
+    loggedIn: Boolean,
+    serverId: ServerId,
+    serverName: String,
+    strings: AppShellStrings,
+    contentPadding: PaddingValues,
+    label: String,
+    onRelogin: (ServerId) -> Unit,
+    content: @Composable () -> Unit,
+) {
+    AnimatedContent(
+        targetState = loggedIn,
+        transitionSpec = { fadeIn(tween()) togetherWith fadeOut(tween()) },
+        label = label,
+    ) { sessionAvailable ->
+        if (sessionAvailable) {
+            content()
+        } else {
+            Box(Modifier.fillMaxSize().padding(contentPadding)) {
+                ServerReloginContent(
+                    serverName = serverName,
+                    strings = strings,
+                    onRelogin = { onRelogin(serverId) },
+                )
+            }
+        }
+    }
+}
+
 @Composable
 private fun MissingServerContent(
     message: String,
     onOpenServerManagement: () -> Unit,
+    actionLabel: String = "打开服务器管理",
 ) {
     EmptyState(
         message = message,
-        actionLabel = "打开服务器管理",
+        actionLabel = actionLabel,
         onAction = onOpenServerManagement,
+    )
+}
+
+@Composable
+private fun ServerReloginContent(
+    serverName: String,
+    strings: AppShellStrings,
+    onRelogin: () -> Unit,
+) {
+    MissingServerContent(
+        message = strings.serverRequiresLogin(serverName),
+        actionLabel = strings.relogin,
+        onOpenServerManagement = onRelogin,
     )
 }
 
@@ -1475,31 +1799,58 @@ private fun appShellStrings(): AppShellStrings = when (AppLanguageSettings.locke
         back = "返回",
         backToLibrary = "返回媒体库",
         missingServerForLibrary = "请先添加并选择服务器后再浏览媒体库。",
+        missingServerForSearch = "请先添加并选择服务器后再搜索媒体。",
         favorites = "收藏",
         missingServerForFavorites = "请先添加并选择服务器后再查看收藏。",
         backToSettings = "返回设置",
         aggregateHistory = "聚合历史",
         aggregationDisabled = "聚合模式未开启。请在设置中开启聚合模式后再查看聚合历史。",
+        sidebarRemoveFailedPrefix = "无法从侧边栏移除服务器：",
+        sidebarReorderFailedPrefix = "无法保存侧边栏服务器顺序：",
+        serverRequiresLoginTemplate = "服务器“%s”已退出登录，请重新登录后继续。",
+        relogin = "重新登录",
     )
     else -> AppShellStrings(
         back = "Back",
         backToLibrary = "Back to library",
         missingServerForLibrary = "Add and select a server before browsing libraries.",
+        missingServerForSearch = "Add and select a server before searching media.",
         favorites = "Favorites",
         missingServerForFavorites = "Add and select a server before viewing favorites.",
         backToSettings = "Back to settings",
         aggregateHistory = "Aggregate history",
         aggregationDisabled = "Aggregation mode is off. Enable it in Settings to view aggregate history.",
+        sidebarRemoveFailedPrefix = "Could not remove the server from the sidebar: ",
+        sidebarReorderFailedPrefix = "Could not save the sidebar server order: ",
+        serverRequiresLoginTemplate = "Server “%s” is signed out. Sign in again to continue.",
+        relogin = "Sign in again",
     )
+}
+
+private fun DomainError.toDisplayMessage(): String = when (this) {
+    is DomainError.ExternalFailure ->
+        cause?.takeIf { it.isNotBlank() }?.let { "$message $it" } ?: message
+    else -> message
 }
 
 private data class AppShellStrings(
     val back: String,
     val backToLibrary: String,
     val missingServerForLibrary: String,
+    val missingServerForSearch: String,
     val favorites: String,
     val missingServerForFavorites: String,
     val backToSettings: String,
     val aggregateHistory: String,
     val aggregationDisabled: String,
-)
+    val sidebarRemoveFailedPrefix: String,
+    val sidebarReorderFailedPrefix: String,
+    val serverRequiresLoginTemplate: String,
+    val relogin: String,
+) {
+    fun sidebarRemoveFailed(detail: String): String = sidebarRemoveFailedPrefix + detail
+
+    fun sidebarReorderFailed(detail: String): String = sidebarReorderFailedPrefix + detail
+
+    fun serverRequiresLogin(serverName: String): String = serverRequiresLoginTemplate.replace("%s", serverName)
+}
