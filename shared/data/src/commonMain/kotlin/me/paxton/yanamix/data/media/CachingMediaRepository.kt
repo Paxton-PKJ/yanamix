@@ -25,6 +25,8 @@ import me.paxton.yanamix.domain.media.Genre
 import me.paxton.yanamix.domain.media.GenreId
 import me.paxton.yanamix.domain.media.GenreQuery
 import me.paxton.yanamix.domain.media.CachePolicy
+import me.paxton.yanamix.domain.media.ExternalIdSource
+import me.paxton.yanamix.domain.media.MediaType
 import me.paxton.yanamix.domain.media.LibraryQuery
 import me.paxton.yanamix.domain.media.LibrarySummary
 import me.paxton.yanamix.domain.media.MediaDetail
@@ -139,6 +141,20 @@ class CachingMediaRepository(
     override suspend fun search(query: SearchQuery): DomainResult<List<MediaItem>> = withStorageErrorMapping {
         val session = readSession(query.serverId) ?: return@withStorageErrorMapping unauthorized(query.serverId)
         when (val result = datasource.search(session, query)) {
+            is DatasourceResult.Success -> DomainResult.Success(result.value.items)
+            is DatasourceResult.Failure -> DomainResult.Failure(result.error.toDomainError())
+        }
+    }
+
+    // 详情页判同强键路径（ADR-0042）：直接透传当前 datasource，不缓存——判同是一次性的跨服务器探测，
+    // 结果依赖源条目的外部 id 组合，缓存收益低且易与收藏/搜索一样产生一致性问题，故与 search 一样不缓存。
+    override suspend fun findByExternalIds(
+        serverId: ServerId,
+        externalIds: Map<ExternalIdSource, String>,
+        mediaTypes: Set<MediaType>,
+    ): DomainResult<List<MediaItem>> = withStorageErrorMapping {
+        val session = readSession(serverId) ?: return@withStorageErrorMapping unauthorized(serverId)
+        when (val result = datasource.findByExternalIds(session, externalIds, mediaTypes)) {
             is DatasourceResult.Success -> DomainResult.Success(result.value.items)
             is DatasourceResult.Failure -> DomainResult.Failure(result.error.toDomainError())
         }

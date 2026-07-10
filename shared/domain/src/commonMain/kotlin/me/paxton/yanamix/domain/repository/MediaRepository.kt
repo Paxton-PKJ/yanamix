@@ -7,8 +7,10 @@ import me.paxton.yanamix.domain.id.MediaId
 import me.paxton.yanamix.domain.id.MediaRef
 import me.paxton.yanamix.domain.id.PersonRef
 import me.paxton.yanamix.domain.id.ServerId
+import me.paxton.yanamix.domain.media.ExternalIdSource
 import me.paxton.yanamix.domain.media.Genre
 import me.paxton.yanamix.domain.media.GenreQuery
+import me.paxton.yanamix.domain.media.MediaType
 import me.paxton.yanamix.domain.media.LibraryQuery
 import me.paxton.yanamix.domain.media.LibrarySummary
 import me.paxton.yanamix.domain.media.MediaDetail
@@ -34,6 +36,19 @@ interface MediaRepository {
     suspend fun genres(query: GenreQuery): DomainResult<List<Genre>>
 
     suspend fun search(query: SearchQuery): DomainResult<List<MediaItem>>
+
+    /**
+     * 按外部 provider id（TMDB / TVDB / IMDb）在指定服务器上精确查找条目（ADR-0042 详情页判同强键路径）。
+     * [externalIds] 为源条目携带的全部外部 id，命中其中任意一个即算「同一部」（OR 语义）；[mediaTypes]
+     * 限定返回类型（判同粒度在剧/电影层）。数据源无该能力时返回 [DomainError.Unsupported]，由上层降级到
+     * 弱键（标题 + 年份 + 类型）判同，不静默吞错。默认 Unsupported，便于不支持该能力的仓库与测试桩沿用。
+     */
+    suspend fun findByExternalIds(
+        serverId: ServerId,
+        externalIds: Map<ExternalIdSource, String>,
+        mediaTypes: Set<MediaType>,
+    ): DomainResult<List<MediaItem>> =
+        DomainResult.Failure(DomainError.Unsupported("Find by external ids is not supported by this repository."))
 
     suspend fun searchResults(query: SearchQuery): DomainResult<List<SearchResult>> =
         when (val result = search(query)) {

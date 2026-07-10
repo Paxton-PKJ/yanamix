@@ -1,9 +1,9 @@
-package me.paxton.yanamix.feature.library
+package me.paxton.yanamix.ui.foundation.component
 
 import kotlin.test.Test
 import kotlin.test.assertEquals
 
-class LibraryVisibleImageLoadOrderTest {
+class VisibleImageLoadOrderTest {
     @Test
     fun appendsVisibleKeysInViewportOrder() {
         val keys = appendVisibleImageLoadKeys(

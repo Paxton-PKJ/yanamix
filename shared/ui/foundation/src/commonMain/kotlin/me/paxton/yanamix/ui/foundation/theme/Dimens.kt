@@ -28,6 +28,11 @@ val posterWidthSmall = 100.dp
 val posterHeightSmall = 150.dp
 val backdropHeight = 180.dp
 
+// -- Continue-watching (横向 16:9) 卡片尺寸 --
+// 沿用媒体库继续观看卡的既有取值（宽 200dp / 图高 112dp ≈ 16:9），令牌化以便聚合历史等面复用。
+val continueWatchingCardWidth = 200.dp
+val continueWatchingCardImageHeight = 112.dp
+
 // -- Icon sizes --
 val iconSizeSmall = 16.dp
 val iconSizeMedium = 24.dp

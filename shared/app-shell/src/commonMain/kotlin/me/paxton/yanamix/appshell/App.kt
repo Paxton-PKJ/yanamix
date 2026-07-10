@@ -23,6 +23,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Dns
 import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.VideoLibrary
 import androidx.compose.material.icons.filled.Storage
 import androidx.compose.material.icons.filled.Settings
@@ -81,6 +82,12 @@ import me.paxton.yanamix.feature.iconmanagement.IconManagementMode
 import me.paxton.yanamix.feature.iconmanagement.IconManagementRoute
 import me.paxton.yanamix.feature.iconmanagement.IconManagementStateHolder
 import me.paxton.yanamix.feature.diagnostics.PlatformDiagnosticsUiState
+import me.paxton.yanamix.data.aggregation.AggregateContentUseCase
+import me.paxton.yanamix.data.aggregation.FindSameMediaAcrossServersUseCase
+import me.paxton.yanamix.feature.aggregatehistory.AggregateHistoryRoute
+import me.paxton.yanamix.feature.aggregatehistory.AggregateHistoryStateHolder
+import me.paxton.yanamix.feature.favorites.AggregateFavoritesRoute
+import me.paxton.yanamix.feature.favorites.AggregateFavoritesStateHolder
 import me.paxton.yanamix.feature.favorites.FavoritesRoute
 import me.paxton.yanamix.feature.favorites.FavoritesStateHolder
 import me.paxton.yanamix.feature.library.LibraryRoute
@@ -92,6 +99,8 @@ import me.paxton.yanamix.feature.librarybrowser.MediaListStateHolder
 import me.paxton.yanamix.feature.persondetails.PersonDetailsRoute
 import me.paxton.yanamix.feature.persondetails.PersonDetailsStateHolder
 import me.paxton.yanamix.feature.player.PlayerRoute
+import me.paxton.yanamix.feature.search.AggregateSearchRoute
+import me.paxton.yanamix.feature.search.AggregateSearchStateHolder
 import me.paxton.yanamix.feature.search.SearchRoute
 import me.paxton.yanamix.feature.search.SearchStateHolder
 import me.paxton.yanamix.feature.servermanagement.ServerIconPresentation
@@ -362,6 +371,8 @@ private fun AppShell(
     val resolvePlaybackTargetUseCase = koinInject<ResolvePlaybackTargetUseCase>()
     val mediaUserDataUseCase = koinInject<MediaUserDataUseCase>()
     val dataChangeBus = koinInject<DataChangeBus>()
+    val aggregateContentUseCase = koinInject<AggregateContentUseCase>()
+    val findSameMediaAcrossServersUseCase = koinInject<FindSameMediaAcrossServersUseCase>()
     val settingsStore = koinInject<SettingsStore>()
     val settingsRepository = koinInject<SettingsRepository>()
     val platformServices = koinInject<PlatformServices>()
@@ -380,6 +391,8 @@ private fun AppShell(
     val systemAccentArgb by platformServices.systemAppearanceProvider.systemAccentColorArgb.collectAsState()
     val libraryDynamicThemeEnabled by settingsRepository.libraryDynamicThemeEnabled.collectAsState()
     val detailDynamicThemeEnabled by settingsRepository.detailDynamicThemeEnabled.collectAsState()
+    // 聚合模式全局开关（ADR-0042）：驱动聚合历史顶层入口显隐，及关闭时清空其独立回退栈。
+    val aggregationEnabled by settingsRepository.aggregationEnabled.collectAsState()
     // 全局种子色（ADR-0031 §2.6 色源二选一）：与 ResolvedYanamixTheme 同算法，保持单一事实源逻辑一致。
     val globalSeed: Color = if (dynamicColorEnabled && systemAccentArgb != null) {
         Color(systemAccentArgb!!)
@@ -525,6 +538,48 @@ private fun AppShell(
             )
         }
     }
+    // 聚合历史页 Holder（ADR-0042 §6）：内容跨「参与聚合」的多台服务器扇出，不绑定单一活动服务器，
+    // 故不以 activeServer?.id 为键；仅在聚合模式开启时创建（关闭时顶层入口隐藏、无需 Holder）。
+    // 根标签策略：Holder 上提壳层 appScope，切标签不销毁；订阅 DataChangeBus 做可见性边界重读。
+    val aggregateHistoryHolder = remember(aggregateContentUseCase, dataChangeBus, aggregationEnabled) {
+        if (aggregationEnabled) {
+            AggregateHistoryStateHolder(
+                aggregateContentUseCase = aggregateContentUseCase,
+                scope = appScope,
+                dataChangeBus = dataChangeBus,
+            )
+        } else {
+            null
+        }
+    }
+    // 聚合搜索页 Holder（ADR-0042 §4）：聚合模式开启时替代单服务器搜索，内容跨「参与聚合」多台服务器扇出，
+    // 不绑定单一活动服务器，故不以 activeServer?.id 为键；仅在聚合模式开启时创建（关闭时走单服务器 searchHolder）。
+    // 根标签策略：Holder 上提壳层 appScope，切标签不销毁。搜索为一次性拉取、无可见性边界重读需求，不订阅 DataChangeBus。
+    val aggregateSearchHolder = remember(aggregateContentUseCase, aggregationEnabled) {
+        if (aggregationEnabled) {
+            AggregateSearchStateHolder(
+                aggregateContentUseCase = aggregateContentUseCase,
+                scope = appScope,
+            )
+        } else {
+            null
+        }
+    }
+    // 聚合收藏页 Holder（ADR-0042 §5）：聚合模式开启时替代单服务器收藏，类型标签在外、服务器分区在内，
+    // 内容跨「参与聚合」多台服务器扇出，不绑定单一活动服务器，故不以 activeServer?.id 为键；
+    // 仅在聚合模式开启时创建（关闭时走单服务器 favoritesHolder）。根标签策略：Holder 上提壳层 appScope，
+    // 切标签不销毁；订阅 DataChangeBus 做可见性边界重读（收藏 / 已看变更标脏，对齐单服务器收藏页 ADR-0041）。
+    val aggregateFavoritesHolder = remember(aggregateContentUseCase, dataChangeBus, aggregationEnabled) {
+        if (aggregationEnabled) {
+            AggregateFavoritesStateHolder(
+                aggregateContentUseCase = aggregateContentUseCase,
+                scope = appScope,
+                dataChangeBus = dataChangeBus,
+            )
+        } else {
+            null
+        }
+    }
     // Settings 是根标签：Holder 用壳层 appScope 记忆（活在 AnimatedContent 之上，切标签不销毁），
     // 与 Library/Search/ServerManagement 根 Holder 同策略（ADR-0033 D2：根页 Holder 上提壳层）。
     val settingsHolder = remember(
@@ -546,8 +601,20 @@ private fun AppShell(
     LaunchedEffect(currentRoute) {
         when (currentRoute) {
             is AppRoute.Library -> libraryHolder?.onVisible()
-            is AppRoute.Favorites -> favoritesHolder?.onVisible()
+            is AppRoute.Favorites -> {
+                // 聚合模式开启时收藏页由 aggregateFavoritesHolder 承载，否则单服务器 favoritesHolder。
+                if (aggregationEnabled) aggregateFavoritesHolder?.onVisible() else favoritesHolder?.onVisible()
+            }
+            is AppRoute.AggregateHistory -> aggregateHistoryHolder?.onVisible()
             else -> Unit
+        }
+    }
+
+    // 聚合模式关闭时（ADR-0042 §6）：隐藏聚合历史顶层入口，并清空其独立回退栈；若当前正处该标签，
+    // 切回媒体库。开关变 false 即触发，是显式的用户设置结果（非静默降级），符合 Q15 的确认。
+    LaunchedEffect(aggregationEnabled) {
+        if (!aggregationEnabled) {
+            nav.clearAggregateHistory()
         }
     }
 
@@ -594,7 +661,7 @@ private fun AppShell(
 
     // 标签栏显隐：Splash 前置态（activeTab==null）隐藏；播放器全屏时也隐藏导航骨架与窗口标题栏。
     val showNavigation = activeTab != null && !fullscreenActive
-    val navigationItems = appNavigationItems(activeTab)
+    val navigationItems = appNavigationItems(activeTab, aggregationEnabled)
     val compactNavigationItems = navigationItems.filter { item ->
         item.id == NavId.ServerManagement ||
             item.id == NavId.Library ||
@@ -697,7 +764,19 @@ private fun AppShell(
                         }
                     }
                     entry<AppRoute.Search> {
-                        if (activeServer != null && searchHolder != null) {
+                        // 聚合模式开启：跨「参与聚合」服务器扇出搜索，按服务器分区（ADR-0042 §4）。
+                        // 聚合搜索不绑定单一 activeServer，故即使无活动服务器也可展示（由 Holder 内空态/回退提示承载）。
+                        // 关闭时回退单服务器搜索（需 activeServer + searchHolder）。
+                        if (aggregationEnabled && aggregateSearchHolder != null) {
+                            Box(Modifier.fillMaxSize().padding(padding)) {
+                                AggregateSearchRoute(
+                                    holder = aggregateSearchHolder,
+                                    // 聚合搜索结果进入详情 / 演职人员：直接挂当前 Search 栈（跨服务器结果不归属媒体库标签）。
+                                    onMediaClick = { ref -> nav.navigateTo(AppRoute.Details(ref)) },
+                                    onPersonClick = { personRef -> nav.navigateTo(AppRoute.PersonDetails(personRef)) },
+                                )
+                            }
+                        } else if (activeServer != null && searchHolder != null) {
                             Box(Modifier.fillMaxSize().padding(padding)) {
                                 SearchRoute(
                                     holder = searchHolder,
@@ -721,7 +800,22 @@ private fun AppShell(
                         }
                     }
                     entry<AppRoute.Favorites> {
-                        if (activeServer != null && favoritesHolder != null) {
+                        // 聚合模式开启：跨「参与聚合」服务器扇出收藏，类型标签在外、服务器分区在内（ADR-0042 §5）。
+                        // 聚合收藏不绑定单一 activeServer，故即使无活动服务器也可展示（由 Holder 内空态/回退提示承载）。
+                        // 关闭时回退单服务器收藏（需 activeServer + favoritesHolder）。
+                        if (aggregationEnabled && aggregateFavoritesHolder != null) {
+                            Box(Modifier.fillMaxSize().padding(padding)) {
+                                AggregateFavoritesRoute(
+                                    holder = aggregateFavoritesHolder,
+                                    // 聚合收藏结果进入详情 / 演职人员：直接挂当前 Favorites 栈（跨服务器结果不归属媒体库标签）。
+                                    onMediaClick = { ref -> nav.navigateTo(AppRoute.Details(ref)) },
+                                    onPersonClick = { personRef -> nav.navigateTo(AppRoute.PersonDetails(personRef)) },
+                                    onEpisodeClick = { seriesRef, episodeRef ->
+                                        nav.navigateTo(AppRoute.Details(seriesRef, episodeRef))
+                                    },
+                                )
+                            }
+                        } else if (activeServer != null && favoritesHolder != null) {
                             Box(Modifier.fillMaxSize().padding(padding)) {
                                 FavoritesRoute(
                                     holder = favoritesHolder,
@@ -741,6 +835,27 @@ private fun AppShell(
                             }
                         }
                     }
+                    // 聚合历史（ADR-0042 §6）：第 6 个条件顶层目的地。Holder 仅在聚合模式开启时存在；
+                    // 若栈仍指向本 route 但开关已关（Holder 为 null），显式提示前往设置开启，不静默空白。
+                    // 跳转与收藏页一致：电影进详情，剧集进剧集详情并带播放目标 ref。
+                    entry<AppRoute.AggregateHistory> {
+                        Box(Modifier.fillMaxSize().padding(padding)) {
+                            if (aggregateHistoryHolder != null) {
+                                AggregateHistoryRoute(
+                                    holder = aggregateHistoryHolder,
+                                    onMediaClick = { ref -> nav.navigateTo(AppRoute.Details(ref)) },
+                                    onEpisodeClick = { seriesRef, episodeRef ->
+                                        nav.navigateTo(AppRoute.Details(seriesRef, episodeRef))
+                                    },
+                                )
+                            } else {
+                                MissingServerContent(
+                                    message = strings.aggregationDisabled,
+                                    onOpenServerManagement = { nav.navigateTo(AppRoute.Settings) },
+                                )
+                            }
+                        }
+                    }
                     entry<AppRoute.Details> { route ->
                         val holder = nav.entryHolder(route) { scope ->
                             DetailsStateHolder(
@@ -753,6 +868,13 @@ private fun AppShell(
                                 ref = route.mediaRef,
                                 requestedPlaybackTargetRef = route.playbackTargetRef,
                                 scope = scope,
+                                // 聚合模式（ADR-0042 surface 4）：开关开启时注入判同用例与服务器清单，
+                                // 详情页渲染「其他服务器上的同一部」卡片块；关闭时 crossServer 恒为 Hidden。
+                                // aggregationEnabled 未作为 entryHolder 的 key——holder 随条目存活，
+                                // 详情页停留期间开关切换属边缘场景，crossServer 状态在下次进入详情时按新开关生效。
+                                aggregationEnabled = aggregationEnabled,
+                                findSameMediaAcrossServersUseCase = findSameMediaAcrossServersUseCase,
+                                serverRepository = serverRepo,
                             )
                         }
                         // 可见性边界重读派发（ADR-0041 §4）：详情 Holder 随条目存活，被其它页面（播放器 /
@@ -780,6 +902,9 @@ private fun AppShell(
                                     nav.navigateTo(AppRoute.Player(ref, resume, startPosition))
                                 },
                                 onPersonClick = { personRef -> nav.navigateTo(AppRoute.PersonDetails(personRef)) },
+                                // 「其他服务器上的同一部」命中点击（ADR-0042 surface 4）：导航到对应服务器详情。
+                                // 当前服务器自身在卡片区不可点（onClick=null），不会走到这里。
+                                onCrossServerMatchClick = { matchRef -> nav.navigateTo(AppRoute.Details(matchRef)) },
                                 onBack = { nav.goBack() },
                                 dynamicThemeEnabled = detailDynamicThemeEnabled,
                                 onSceneSeedChange = onSceneSeedChange,
@@ -1233,13 +1358,19 @@ private object NavId {
     const val Search = "search"
     const val Settings = "settings"
     const val Cache = "cache"
+    // 聚合历史顶层入口 id（ADR-0042 §6）：仅聚合模式开启时出现于导航项列表。
+    const val AggregateHistory = "aggregate-history"
 }
 
 // 侧边栏 / 底部栏高亮由**活动标签**驱动（ADR-0032：activeTab 是高亮的单一事实源），而非 currentRoute。
 // 这样标签栈内的子页（如媒体库栈里的 LibraryBrowse / MediaList / Details）统一高亮所属标签；搜索结果跨标签
 // 进入媒体库栈（navigateToInTab）后 activeTab==Library，媒体库随之高亮。activeTab==null 为 Splash 前置态，
 // 各项均不高亮。
-private fun appNavigationItems(activeTab: NavTab?): List<YanamixNavigationItem> = listOf(
+// aggregationEnabled 为 true 时追加聚合历史顶层入口（ADR-0042 §6）：位于收藏之下、设置之上；关闭时不出现。
+private fun appNavigationItems(
+    activeTab: NavTab?,
+    aggregationEnabled: Boolean,
+): List<YanamixNavigationItem> = listOfNotNull(
     YanamixNavigationItem(
         id = NavId.Search,
         label = "搜索",
@@ -1266,6 +1397,17 @@ private fun appNavigationItems(activeTab: NavTab?): List<YanamixNavigationItem> 
         icon = Icons.Filled.Favorite,
         selected = activeTab == NavTab.Favorites,
     ),
+    // 聚合历史：条件顶层入口（ADR-0042 §6），仅聚合模式开启时出现。文案经 appShellStrings 走 i18n 分支。
+    if (aggregationEnabled) {
+        YanamixNavigationItem(
+            id = NavId.AggregateHistory,
+            label = appShellStrings().aggregateHistory,
+            icon = Icons.Filled.History,
+            selected = activeTab == NavTab.AggregateHistory,
+        )
+    } else {
+        null
+    },
     YanamixNavigationItem(
         id = NavId.Cache,
         label = "缓存",
@@ -1287,6 +1429,7 @@ private fun navRouteFor(id: String): AppRoute? = when (id) {
     NavId.ServerManagement -> AppRoute.ServerManagement
     NavId.Library -> AppRoute.Library
     NavId.Favorites -> AppRoute.Favorites
+    NavId.AggregateHistory -> AppRoute.AggregateHistory
     NavId.Search -> AppRoute.Search
     NavId.Settings -> AppRoute.Settings
     NavId.Cache -> null
@@ -1321,6 +1464,7 @@ private fun AppRoute.backLabel(strings: AppShellStrings): String? = when (this) 
     AppRoute.ServerManagement,
     AppRoute.Library,
     AppRoute.Favorites,
+    AppRoute.AggregateHistory,
     AppRoute.Search,
     AppRoute.Settings,
     -> null
@@ -1334,6 +1478,8 @@ private fun appShellStrings(): AppShellStrings = when (AppLanguageSettings.locke
         favorites = "收藏",
         missingServerForFavorites = "请先添加并选择服务器后再查看收藏。",
         backToSettings = "返回设置",
+        aggregateHistory = "聚合历史",
+        aggregationDisabled = "聚合模式未开启。请在设置中开启聚合模式后再查看聚合历史。",
     )
     else -> AppShellStrings(
         back = "Back",
@@ -1342,6 +1488,8 @@ private fun appShellStrings(): AppShellStrings = when (AppLanguageSettings.locke
         favorites = "Favorites",
         missingServerForFavorites = "Add and select a server before viewing favorites.",
         backToSettings = "Back to settings",
+        aggregateHistory = "Aggregate history",
+        aggregationDisabled = "Aggregation mode is off. Enable it in Settings to view aggregate history.",
     )
 }
 
@@ -1352,4 +1500,6 @@ private data class AppShellStrings(
     val favorites: String,
     val missingServerForFavorites: String,
     val backToSettings: String,
+    val aggregateHistory: String,
+    val aggregationDisabled: String,
 )

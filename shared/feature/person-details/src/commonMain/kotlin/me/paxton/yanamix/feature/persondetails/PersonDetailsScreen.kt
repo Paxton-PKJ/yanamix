@@ -45,6 +45,7 @@ import me.paxton.yanamix.ui.foundation.component.SectionHeader
 import me.paxton.yanamix.ui.foundation.component.YanamixActionSurface
 import me.paxton.yanamix.ui.foundation.component.YanamixButton
 import me.paxton.yanamix.ui.foundation.component.YanamixMediaRail
+import me.paxton.yanamix.ui.foundation.component.YanamixRefreshablePage
 import me.paxton.yanamix.ui.foundation.image.AsyncMediaImage
 import me.paxton.yanamix.ui.foundation.state.ErrorState
 import me.paxton.yanamix.ui.foundation.state.LoadingState
@@ -56,6 +57,7 @@ import me.paxton.yanamix.ui.foundation.theme.spacingS
 fun PersonDetailsScreen(
     state: PersonDetailsUiState,
     onRetry: () -> Unit,
+    onRefresh: () -> Unit,
     onMediaClick: (MediaRef) -> Unit,
     onBack: () -> Unit,
     contentPadding: PaddingValues = PaddingValues(0.dp),
@@ -63,11 +65,16 @@ fun PersonDetailsScreen(
     when (state) {
         is PersonDetailsUiState.Loading -> LoadingState(message = "正在加载人物详情…")
         is PersonDetailsUiState.Error -> ErrorState(message = state.message, onRetry = onRetry)
-        is PersonDetailsUiState.Content -> PersonDetailsContent(
-            detail = state.detail,
-            onMediaClick = onMediaClick,
-            contentPadding = contentPadding,
-        )
+        is PersonDetailsUiState.Content -> YanamixRefreshablePage(
+            isRefreshing = state.isRefreshing,
+            onRefresh = onRefresh,
+        ) {
+            PersonDetailsContent(
+                detail = state.detail,
+                onMediaClick = onMediaClick,
+                contentPadding = contentPadding,
+            )
+        }
     }
 }
 

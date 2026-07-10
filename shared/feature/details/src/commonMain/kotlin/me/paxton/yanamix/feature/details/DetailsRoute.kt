@@ -52,6 +52,7 @@ fun DetailsRoute(
     holder: DetailsStateHolder,
     onPlay: (MediaRef, Boolean, kotlin.time.Duration?) -> Unit,
     onPersonClick: (PersonRef) -> Unit,
+    onCrossServerMatchClick: (MediaRef) -> Unit,
     onBack: () -> Unit,
     dynamicThemeEnabled: Boolean,
     onSceneSeedChange: (Color?) -> Unit,
@@ -93,8 +94,10 @@ fun DetailsRoute(
     DetailsScreen(
         state = state,
         onRetry = { holder.retry() },
+        onRefresh = { holder.forceRefresh() },
         onPlay = onPlay,
         onPersonClick = onPersonClick,
+        onCrossServerMatchClick = onCrossServerMatchClick,
         onSelectSeason = { holder.selectSeason(it) },
         onSelectEpisode = { holder.selectEpisode(it) },
         onSelectAudioTrack = { holder.selectAudioTrack(it) },

@@ -23,5 +23,6 @@ fun SettingsRoute(
         onNavigateToInteraction = onNavigateToInteraction,
         onNavigateToDanmaku = onNavigateToDanmaku,
         onClearCache = holder::clearCache,
+        onToggleAggregationEnabled = holder::setAggregationEnabled,
     )
 }

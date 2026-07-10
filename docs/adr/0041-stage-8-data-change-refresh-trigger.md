@@ -85,6 +85,8 @@ interface DataChangeBus {
 - 手动刷新（触控下拉刷新、指针刷新键、TV 菜单键）→ `ForceRefresh`，绕过脏标记，无条件重读。
 - 错误态重试沿用既有 `retry()`，不并入本机制。
 
+> **落地补记（2026-07-09）**：本节的三平台手动刷新已由 **ADR-0043**（三平台手动刷新交互 + holder `forceRefresh` 契约）正式落地——统一包装组件 `YanamixRefreshablePage` 按 `LocalInputMode` 分派下拉 / F5 / Menu 键，各内容 holder 新增 `forceRefresh()`，失败沿用本 ADR §4.5「保留旧内容 + 仅清 isRefreshing」。详见 ADR-0043。
+
 ## Consequences
 
 - 跨页面写操作（收藏、观看、播放结束）能在目标页面下次可见时正确反映，无需用户手动刷新。

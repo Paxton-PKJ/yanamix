@@ -1,27 +1,36 @@
-package me.paxton.yanamix.feature.library
+package me.paxton.yanamix.ui.foundation.media
 
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.time.Duration
 import me.paxton.yanamix.domain.id.MediaRef
+import me.paxton.yanamix.domain.media.MediaImageKind
 import me.paxton.yanamix.domain.media.MediaItem
 import me.paxton.yanamix.domain.media.MediaType
 import me.paxton.yanamix.domain.settings.AppDisplayLanguage
 import me.paxton.yanamix.domain.settings.AppLanguageSettings
 
-internal data class WatchHistoryCardDisplay(
+/**
+ * 继续观看卡的展示模型（原 library 私有，ADR-0042 上移为公共供聚合历史复用）。
+ *
+ * 仅承载与 UI 直接相关的已格式化字段，语义与 library 版本零改动。
+ */
+data class WatchHistoryCardDisplay(
     val title: String,
     val subtitle: String?,
     val progressFraction: Float?,
     val remainingLabel: String?,
 )
 
-internal data class WatchHistoryNavigation(
+/**
+ * 继续观看卡的导航目标：单集回落到剧集详情，并携带回放目标（该集）。
+ */
+data class WatchHistoryNavigation(
     val detailsRef: MediaRef,
     val playbackTargetRef: MediaRef?,
 )
 
-internal fun MediaItem.toWatchHistoryCardDisplay(
+fun MediaItem.toWatchHistoryCardDisplay(
     language: AppDisplayLanguage = AppLanguageSettings.lockedDisplayLanguage,
 ): WatchHistoryCardDisplay {
     val playbackPosition = watchedState?.position
@@ -37,7 +46,7 @@ internal fun MediaItem.toWatchHistoryCardDisplay(
     )
 }
 
-internal fun watchHistorySectionTitle(
+fun watchHistorySectionTitle(
     language: AppDisplayLanguage = AppLanguageSettings.lockedDisplayLanguage,
 ): String = when (language) {
     AppDisplayLanguage.SimplifiedChinese -> "继续观看"
@@ -53,7 +62,7 @@ internal fun watchHistorySectionTitle(
     AppDisplayLanguage.Italian -> "Continua a guardare"
 }
 
-internal fun MediaItem.toWatchHistoryNavigation(): WatchHistoryNavigation {
+fun MediaItem.toWatchHistoryNavigation(): WatchHistoryNavigation {
     val series = seriesRef
     return if (type == MediaType.Episode && series != null) {
         WatchHistoryNavigation(detailsRef = series, playbackTargetRef = ref)
@@ -61,6 +70,14 @@ internal fun MediaItem.toWatchHistoryNavigation(): WatchHistoryNavigation {
         WatchHistoryNavigation(detailsRef = ref, playbackTargetRef = null)
     }
 }
+
+/**
+ * 继续观看卡图片回落顺序：Primary → Thumbnail → 首个可用（原 library 私有 watchHistoryImageUrl）。
+ */
+fun MediaItem.watchHistoryImageUrl(): String? =
+    images.firstOrNull { it.kind == MediaImageKind.Primary }?.url
+        ?: images.firstOrNull { it.kind == MediaImageKind.Thumbnail }?.url
+        ?: images.firstOrNull()?.url
 
 private fun MediaItem.watchHistoryTitle(): String =
     if (type == MediaType.Episode) seriesTitle?.takeIf { it.isNotBlank() } ?: title else title

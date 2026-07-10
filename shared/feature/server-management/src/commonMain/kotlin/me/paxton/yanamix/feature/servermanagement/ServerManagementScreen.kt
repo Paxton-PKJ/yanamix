@@ -36,6 +36,7 @@ import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
@@ -136,6 +137,9 @@ fun ServerManagementScreen(
     onCloseCategoryManager: () -> Unit,
     onCategoryVisibleChange: (LibraryId, Boolean) -> Unit,
     onCategoryReorder: (List<LibraryId>) -> Unit,
+    onOpenAggregationManager: () -> Unit,
+    onCloseAggregationManager: () -> Unit,
+    onServerParticipatesInAggregationChange: (ServerId, Boolean) -> Unit,
 ) {
     when (state) {
         is ServerManagementUiState.Loading -> LoadingState(
@@ -166,6 +170,7 @@ fun ServerManagementScreen(
                 onManageIcons = onManageIcons,
                 onPickServerIcon = onPickServerIcon,
                 onOpenCategoryManager = onOpenCategoryManager,
+                onOpenAggregationManager = onOpenAggregationManager,
             )
             // 服务器选项「管理分类」弹窗（ADR-0034），随子状态出现/消失。
             state.categoryManager?.let { manager ->
@@ -174,6 +179,14 @@ fun ServerManagementScreen(
                     onVisibleChange = onCategoryVisibleChange,
                     onReorder = onCategoryReorder,
                     onDismiss = onCloseCategoryManager,
+                )
+            }
+            // 「聚合服务器管理」弹窗（ADR-0042），随 aggregationManagerOpen 出现/消失。
+            if (state.aggregationManagerOpen) {
+                AggregationServerManagerSheet(
+                    servers = state.servers,
+                    onParticipatesChange = onServerParticipatesInAggregationChange,
+                    onDismiss = onCloseAggregationManager,
                 )
             }
         }
@@ -200,6 +213,7 @@ private fun ServerListContent(
     onManageIcons: () -> Unit,
     onPickServerIcon: (ServerProfile) -> Unit,
     onOpenCategoryManager: (ServerProfile) -> Unit,
+    onOpenAggregationManager: () -> Unit,
 ) {
     var editTarget by remember { mutableStateOf<ServerProfile?>(null) }
     var showAddDialog by remember { mutableStateOf(false) }
@@ -278,6 +292,7 @@ private fun ServerListContent(
                     onDisplayModeChanged = onDisplayModeChanged,
                     onIconPresentationChanged = onIconPresentationChanged,
                     onManageIcons = onManageIcons,
+                    onManageAggregation = onOpenAggregationManager,
                 )
             }
 
@@ -539,6 +554,7 @@ private fun ServerMenuButton(
     onDisplayModeChanged: (ServerDisplayMode) -> Unit,
     onIconPresentationChanged: (ServerIconPresentation) -> Unit,
     onManageIcons: () -> Unit,
+    onManageAggregation: () -> Unit,
 ) {
     var expanded by remember { mutableStateOf(false) }
     val targetIconPresentation = when (iconPresentation) {
@@ -565,6 +581,13 @@ private fun ServerMenuButton(
                 onClick = {
                     expanded = false
                     onManageIcons()
+                },
+            )
+            YanamixDropdownMenuItem(
+                text = strings.aggregationManagement,
+                onClick = {
+                    expanded = false
+                    onManageAggregation()
                 },
             )
             YanamixDropdownMenuItem(
@@ -840,6 +863,83 @@ private fun serverCategoryManagerStrings(): ServerCategoryManagerStrings =
         )
     }
 
+/**
+ * 「聚合服务器管理」弹窗（ADR-0042）：列出全部已登录服务器，每行一个开关，控制该服务器是否参与
+ * 聚合模式（搜索 / 收藏 / 聚合历史 / 详情判同）。开关状态绑定 [ServerProfile.participatesInAggregation]，
+ * 切换即时通过 [onParticipatesChange] 回调持久化（乐观更新 + 失败回滚由状态层承担）。
+ *
+ * 与「管理分类」弹窗一致，采用居中固定面板 [YanamixCenteredPanel] 承载，避免底部 sheet 手势冲突。
+ */
+@Composable
+private fun AggregationServerManagerSheet(
+    servers: List<ServerProfile>,
+    onParticipatesChange: (ServerId, Boolean) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val strings = aggregationServerManagerStrings()
+    YanamixCenteredPanel(onDismissRequest = onDismiss, maxWidth = 360.dp) {
+        YanamixPanelHeader(
+            title = strings.title,
+            onClose = onDismiss,
+            closeContentDescription = strings.close,
+        )
+        if (servers.isEmpty()) {
+            Text(
+                text = strings.empty,
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(start = spacingL, end = spacingL, bottom = spacingL),
+            )
+        } else {
+            LazyColumn(
+                modifier = Modifier.fillMaxWidth().weight(1f, fill = false),
+                contentPadding = PaddingValues(start = spacingL, end = spacingL, bottom = spacingL),
+                verticalArrangement = Arrangement.spacedBy(spacingS),
+            ) {
+                items(servers, key = { it.id.value }) { server ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = server.name.ifBlank { server.baseUrl },
+                            style = MaterialTheme.typography.bodyLarge,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Spacer(Modifier.width(spacingS))
+                        Switch(
+                            checked = server.participatesInAggregation,
+                            onCheckedChange = { checked -> onParticipatesChange(server.id, checked) },
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+private data class AggregationServerManagerStrings(
+    val title: String,
+    val empty: String,
+    val close: String,
+)
+
+private fun aggregationServerManagerStrings(): AggregationServerManagerStrings =
+    when (AppLanguageSettings.lockedDisplayLanguage) {
+        AppDisplayLanguage.SimplifiedChinese -> AggregationServerManagerStrings(
+            title = "聚合服务器管理",
+            empty = "暂无可管理的服务器",
+            close = "关闭",
+        )
+        else -> AggregationServerManagerStrings(
+            title = "Aggregation servers",
+            empty = "No servers to manage",
+            close = "Close",
+        )
+    }
+
 private fun Modifier.serverCardReorderModifier(
     serverId: ServerId,
     isDragging: Boolean,
@@ -928,6 +1028,7 @@ private fun serverManagementIconStrings(): ServerManagementIconStrings =
             switchToLeadingIconPresentation = "切换为左侧图标",
             switchToBackgroundIconPresentation = "切换为背景图标",
             manageCategories = "管理分类",
+            aggregationManagement = "聚合服务器管理",
         )
         else -> ServerManagementIconStrings(
             iconManagement = "Icon management",
@@ -935,6 +1036,7 @@ private fun serverManagementIconStrings(): ServerManagementIconStrings =
             switchToLeadingIconPresentation = "Switch to leading icon",
             switchToBackgroundIconPresentation = "Switch to background icon",
             manageCategories = "Manage categories",
+            aggregationManagement = "Aggregation servers",
         )
     }
 
@@ -944,6 +1046,7 @@ private data class ServerManagementIconStrings(
     val switchToLeadingIconPresentation: String,
     val switchToBackgroundIconPresentation: String,
     val manageCategories: String,
+    val aggregationManagement: String,
 )
 
 @Composable

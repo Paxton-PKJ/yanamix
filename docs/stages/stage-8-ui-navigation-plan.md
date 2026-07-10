@@ -180,6 +180,7 @@ Stage 8 统一图片加载体验，作为 v1.76 媒体库图片可见顺序加�
 - 纳入 Stage 8 follow-ups：
   - 收藏状态通用建模、展示与写入能力。
   - 弱设备播放性能 gating 评估，优先建模和可观测信息，不在无依据时加入硬编码转码阈值。
+- <!-- v1.137 -->落地**服务器聚合模式**（ADR-0042，stage-1 补充 §4 推迟项的本阶段落地）：新增第 6 顶层目的地 `AggregateHistory`（仅聚合开关开启时出现，窄屏降级为二级入口，见 `03-adaptive-ui.md` v1.21）；聚合开关开启后搜索 / 收藏 / 聚合历史按服务器分区、详情页「其他服务器同一部」卡片区判同。两个正交开关（全局 `SettingsRepository.aggregationEnabled` + 每服务器 `ServerProfile.participatesInAggregation`），参与 <2 时回退单服务器 + 显式提示（非静默）。use-case 归 `shared/data`，弱键判同为确定性判等（类型 + 归一化标题 + 年份严格相等/缺失豁免，无魔法阈值，见 ADR-0042 §7 v1.1）。本特性改顶层目的地集合，已走变更提案 `docs/stages/changes/aggregation-mode.md`，导航地图 / 自适应 UI / initial-project-structure / stage-1-supplement §4 已同步。
 - 补齐阶段 8 相关文档：
   - 新建或更新 `docs/architecture/03-adaptive-ui.md`。
   - 如果修改路由 key、参数或顶层目的地，同步更新 `docs/architecture/01-navigation-map.md`。
@@ -669,6 +670,11 @@ $env:PATH = "${env:JAVA_HOME}\bin;$env:PATH"
 
 | Date | Version |
 |---|---|
+| 2026-07-09 | v1.141 |
+| 2026-07-09 | v1.140 |
+| 2026-07-09 | v1.139 |
+| 2026-07-09 | v1.138 |
+| 2026-07-09 | v1.137 |
 | 2026-07-08 | v1.136 |
 | 2026-07-08 | v1.135 |
 | 2026-07-08 | v1.134 |

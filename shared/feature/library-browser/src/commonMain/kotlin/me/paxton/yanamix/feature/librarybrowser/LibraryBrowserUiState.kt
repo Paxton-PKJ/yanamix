@@ -16,6 +16,7 @@ data class LibraryBrowserContent(
     val genres: List<Genre>? = null,
     val folders: List<MediaItem>? = null,
     val loadingTab: LibraryBrowserTab? = null,
+    val isRefreshing: Boolean = false,
 )
 
 sealed interface LibraryBrowserUiState {
@@ -26,7 +27,11 @@ sealed interface LibraryBrowserUiState {
 
 sealed interface MediaListUiState {
     data object Loading : MediaListUiState
-    data class Content(val title: String, val items: List<MediaItem>) : MediaListUiState
+    data class Content(
+        val title: String,
+        val items: List<MediaItem>,
+        val isRefreshing: Boolean = false,
+    ) : MediaListUiState
     data class Error(val message: String) : MediaListUiState
 }
 

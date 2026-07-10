@@ -34,5 +34,10 @@ fun ServerManagementRoute(
         onCloseCategoryManager = { holder.closeCategoryManager() },
         onCategoryVisibleChange = { libraryId, visible -> holder.setCategoryVisible(libraryId, visible) },
         onCategoryReorder = { orderedIds -> holder.reorderCategories(orderedIds) },
+        onOpenAggregationManager = { holder.openAggregationManager() },
+        onCloseAggregationManager = { holder.closeAggregationManager() },
+        onServerParticipatesInAggregationChange = { serverId, participates ->
+            holder.setServerParticipatesInAggregation(serverId, participates)
+        },
     )
 }

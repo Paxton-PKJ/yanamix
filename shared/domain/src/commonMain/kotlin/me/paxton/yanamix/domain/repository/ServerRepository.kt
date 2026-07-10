@@ -37,4 +37,10 @@ interface ServerRepository {
     suspend fun reorderServers(serverIds: List<ServerId>): DomainResult<Unit>
 
     suspend fun updateServerCustomIcon(serverId: ServerId, icon: ServerCustomIcon?): DomainResult<Unit>
+
+    /**
+     * 更新某服务器「是否参与聚合」标记（ADR-0042）。聚合模式下，搜索 / 收藏 / 聚合历史 / 详情「同一部」
+     * 只覆盖标记为参与聚合的服务器。默认不参与，须用户在「聚合服务器管理」中显式勾选。
+     */
+    suspend fun updateServerParticipatesInAggregation(serverId: ServerId, participates: Boolean): DomainResult<Unit>
 }

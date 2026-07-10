@@ -7,6 +7,7 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Instant
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -384,6 +385,107 @@ class DetailsStateHolderTest {
         assertEquals(false, after.currentTargetWatched)
         assertEquals(targetRef, userData.lastMarkedUnwatched)
         assertNull(userData.lastMarkedWatched)
+    }
+
+    @Test
+    fun forceRefreshShowsRefreshingWhileReloadingThenClearsOnSuccess() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val scope = TestScope(dispatcher)
+        val repo = MutableMediaRepository(movieDetail())
+        val holder = holderWith(scope, repo)
+        scope.advanceUntilIdle()
+        assertIs<DetailsUiState.Content>(holder.state.value)
+        val callsBefore = repo.detailsCount
+
+        // 门闩挂住重读，观察刷新进行中：Content 保留、isRefreshing 置真、不闪 Loading。
+        val gate = CompletableDeferred<Unit>()
+        repo.gate = gate
+        holder.forceRefresh()
+        scope.advanceUntilIdle()
+
+        val mid = assertIs<DetailsUiState.Content>(holder.state.value)
+        assertTrue(mid.isRefreshing)
+        assertEquals(callsBefore + 1, repo.detailsCount)
+
+        gate.complete(Unit)
+        scope.advanceUntilIdle()
+
+        val done = assertIs<DetailsUiState.Content>(holder.state.value)
+        assertEquals(false, done.isRefreshing)
+    }
+
+    @Test
+    fun forceRefreshFailureKeepsOldContentAndClearsRefreshing() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val scope = TestScope(dispatcher)
+        val repo = MutableMediaRepository(movieDetail())
+        val holder = holderWith(scope, repo)
+        scope.advanceUntilIdle()
+        val before = assertIs<DetailsUiState.Content>(holder.state.value)
+
+        // ADR-0041 §4.5：重读失败保留旧内容、仅清 isRefreshing，不覆盖为 Error、不伪造成功。
+        repo.failNext = true
+        holder.forceRefresh()
+        scope.advanceUntilIdle()
+
+        val after = assertIs<DetailsUiState.Content>(holder.state.value)
+        assertEquals(false, after.isRefreshing)
+        assertEquals(before.detail.title, after.detail.title)
+    }
+
+    @Test
+    fun forceRefreshFromErrorStateFallsBackToFullLoad() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val scope = TestScope(dispatcher)
+        val repo = MutableMediaRepository(movieDetail(), failFirstLoad = true)
+        val holder = holderWith(scope, repo)
+        scope.advanceUntilIdle()
+        assertIs<DetailsUiState.Error>(holder.state.value)
+
+        // 非 Content 态（Error）退化为整页 load，可从错误恢复到 Content。
+        repo.failNext = false
+        holder.forceRefresh()
+        scope.advanceUntilIdle()
+
+        assertIs<DetailsUiState.Content>(holder.state.value)
+    }
+
+    private fun holderWith(scope: TestScope, repo: MutableMediaRepository): DetailsStateHolder =
+        DetailsStateHolder(
+            mediaRepo = repo,
+            playbackUseCase = FakePlaybackUseCase(),
+            resolvePlaybackTargetUseCase = FakeResolvePlaybackTargetUseCase(null, repo.detail.ref),
+            trackSelectionRepository = RecordingTrackSelectionRepository(),
+            mediaUserDataUseCase = RecordingMediaUserDataUseCase(),
+            dataChangeBus = TestDataChangeBus(),
+            ref = repo.detail.ref,
+            requestedPlaybackTargetRef = null,
+            scope = scope,
+        )
+
+    private class MutableMediaRepository(
+        var detail: MediaDetail,
+        failFirstLoad: Boolean = false,
+    ) : MediaRepository {
+        var failNext: Boolean = failFirstLoad
+        var detailsCount: Int = 0
+        var gate: CompletableDeferred<Unit>? = null
+        override suspend fun libraries(query: me.paxton.yanamix.domain.media.LibraryQuery) = error("not needed")
+        override suspend fun latest(query: me.paxton.yanamix.domain.media.MediaQuery) = error("not needed")
+        override suspend fun browse(query: me.paxton.yanamix.domain.media.MediaQuery) = error("not needed")
+        override suspend fun genres(query: me.paxton.yanamix.domain.media.GenreQuery) = error("not needed")
+        override suspend fun search(query: me.paxton.yanamix.domain.media.SearchQuery) = error("not needed")
+        override suspend fun details(ref: MediaRef): DomainResult<MediaDetail> {
+            detailsCount++
+            gate?.await()
+            return if (failNext) {
+                DomainResult.Failure(DomainError.ExternalFailure("refresh failed"))
+            } else {
+                DomainResult.Success(detail)
+            }
+        }
+        override suspend fun personDetails(ref: me.paxton.yanamix.domain.id.PersonRef) = error("not needed")
+        override suspend fun setFavorite(ref: MediaRef, favorite: Boolean): DomainResult<Unit> = DomainResult.Success(Unit)
     }
 
     private fun holder(

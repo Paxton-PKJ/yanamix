@@ -2,6 +2,7 @@ package me.paxton.yanamix.feature.details
 
 import kotlin.time.Duration
 import kotlin.time.Instant
+import me.paxton.yanamix.domain.aggregation.MediaMatch
 import me.paxton.yanamix.domain.id.MediaRef
 import me.paxton.yanamix.domain.media.EpisodeSummary
 import me.paxton.yanamix.domain.media.ExternalLink
@@ -37,6 +38,16 @@ sealed interface DetailsUiState {
          * null=沿用 [me.paxton.yanamix.domain.media.MediaDetail.watchedState] / 集级 watchedState。
          */
         val localTargetWatchedOverride: Boolean? = null,
+        /**
+         * 跨服务器「同一部」匹配状态（ADR-0042 聚合模式 surface 4）。
+         * 聚合模式关闭或参与聚合服务器不足时为 [CrossServerMatchState.Hidden]，卡片块整体不渲染。
+         */
+        val crossServer: CrossServerMatchState = CrossServerMatchState.Hidden,
+        /**
+         * 手动刷新进行中（ADR-0043）。为 true 时页面在保留现有内容的同时展示刷新指示，
+         * 刷新完成（成功替换内容或失败保留旧内容）后回落为 false。
+         */
+        val isRefreshing: Boolean = false,
     ) : DetailsUiState {
         val seasons: List<SeasonSummary> get() = detail.seasons
 
@@ -119,4 +130,26 @@ enum class TrackPreviewState {
     Loading,
     Ready,
     Unavailable,
+}
+
+/**
+ * 详情页「其他服务器上的同一部」卡片块状态（ADR-0042 聚合模式 surface 4）。
+ *
+ * - [Hidden]：聚合模式关闭，卡片块整体不渲染（唯一的隐藏入口）。
+ * - [Loading]：聚合模式开启、匹配请求进行中。
+ * - [Ready]：匹配完成。[matches] 至少含当前服务器自身（[MediaMatch.isCurrentServer] = true，
+ *   永不为空），[singleServerFallback] 为 true 表示参与聚合的服务器不足 2 台，需展示回退提示。
+ * - [Error]：匹配请求失败，暴露领域层原因，不伪造成功、不静默吞没。
+ */
+sealed interface CrossServerMatchState {
+    data object Hidden : CrossServerMatchState
+
+    data object Loading : CrossServerMatchState
+
+    data class Ready(
+        val matches: List<MediaMatch>,
+        val singleServerFallback: Boolean,
+    ) : CrossServerMatchState
+
+    data class Error(val message: String) : CrossServerMatchState
 }

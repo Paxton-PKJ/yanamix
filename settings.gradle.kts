@@ -67,6 +67,7 @@ include(
     ":shared:feature:library-browser",
     ":shared:feature:search",
     ":shared:feature:favorites",
+    ":shared:feature:aggregate-history",
     ":shared:feature:details",
     ":shared:feature:person-details",
     ":shared:feature:player",

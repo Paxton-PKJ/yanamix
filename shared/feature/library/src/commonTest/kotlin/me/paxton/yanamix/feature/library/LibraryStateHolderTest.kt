@@ -5,6 +5,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertTrue
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
@@ -16,6 +17,7 @@ import me.paxton.yanamix.domain.id.MediaId
 import me.paxton.yanamix.domain.id.MediaRef
 import me.paxton.yanamix.domain.id.PersonRef
 import me.paxton.yanamix.domain.id.ServerId
+import me.paxton.yanamix.domain.media.CachePolicy
 import me.paxton.yanamix.domain.media.Genre
 import me.paxton.yanamix.domain.media.GenreQuery
 import me.paxton.yanamix.domain.media.LibraryQuery
@@ -275,6 +277,86 @@ class LibraryStateHolderTest {
         assertTrue("m-null" in watch, "归属无法解析的电影应保留（不误伤）")
     }
 
+    // region forceRefresh 手动刷新（ADR-0043 / ADR-0041 §5）
+
+    @Test
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun forceRefreshShowsRefreshingWhileReloadingThenClearsOnSuccessWithForceCachePolicy() = runTest {
+        val scope = TestScope(StandardTestDispatcher(testScheduler))
+        val repo = FakeMediaRepository(
+            libraries = listOf(lib("lib-a", "电影")),
+            sectionsByLibrary = mapOf(LibraryId("lib-a") to listOf(movie("m-a", "lib-a"))),
+        )
+        val holder = LibraryStateHolder(repo, MemoryCategoryPreferenceRepository(), serverId, scope, TestDataChangeBus())
+        advanceUntilIdle()
+        assertIs<LibraryUiState.Content>(holder.state.value)
+
+        // 门闩挂住重读，观察刷新进行中：Content 保留、isRefreshing 置真、不闪 Loading。
+        val gate = CompletableDeferred<Unit>()
+        repo.gate = gate
+        holder.forceRefresh()
+        advanceUntilIdle()
+
+        val mid = assertIs<LibraryUiState.Content>(holder.state.value)
+        assertTrue(mid.isRefreshing)
+
+        gate.complete(Unit)
+        advanceUntilIdle()
+
+        val done = assertIs<LibraryUiState.Content>(holder.state.value)
+        assertFalse(done.isRefreshing)
+        // 缓存端点手动刷新须走 ForceRefresh 绕过缓存（区别于 onVisible 的 Default）。
+        assertEquals(CachePolicy.ForceRefresh, repo.lastLibrariesCachePolicy)
+    }
+
+    @Test
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun forceRefreshFailureKeepsOldContentAndClearsRefreshing() = runTest {
+        val scope = TestScope(StandardTestDispatcher(testScheduler))
+        val repo = FakeMediaRepository(
+            libraries = listOf(lib("lib-a", "电影")),
+            sectionsByLibrary = mapOf(LibraryId("lib-a") to listOf(movie("m-a", "lib-a"))),
+        )
+        val holder = LibraryStateHolder(repo, MemoryCategoryPreferenceRepository(), serverId, scope, TestDataChangeBus())
+        advanceUntilIdle()
+        val before = assertIs<LibraryUiState.Content>(holder.state.value)
+
+        // ADR-0041 §4.5：重读失败保留旧内容、仅清 isRefreshing，不覆盖为 Error、不伪造成功。
+        repo.failNext = true
+        holder.forceRefresh()
+        advanceUntilIdle()
+
+        val after = assertIs<LibraryUiState.Content>(holder.state.value)
+        assertFalse(after.isRefreshing)
+        assertEquals(
+            before.sections.map { it.library.id.value },
+            after.sections.map { it.library.id.value },
+        )
+    }
+
+    @Test
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun forceRefreshFromErrorStateFallsBackToFullLoad() = runTest {
+        val scope = TestScope(StandardTestDispatcher(testScheduler))
+        val repo = FakeMediaRepository(
+            libraries = listOf(lib("lib-a", "电影")),
+            sectionsByLibrary = mapOf(LibraryId("lib-a") to listOf(movie("m-a", "lib-a"))),
+        )
+        repo.failNext = true
+        val holder = LibraryStateHolder(repo, MemoryCategoryPreferenceRepository(), serverId, scope, TestDataChangeBus())
+        advanceUntilIdle()
+        assertIs<LibraryUiState.Error>(holder.state.value)
+
+        // 非 Content 态（Error）退化为整页 load，可从错误恢复到 Content。
+        repo.failNext = false
+        holder.forceRefresh()
+        advanceUntilIdle()
+
+        assertIs<LibraryUiState.Content>(holder.state.value)
+    }
+
+    // endregion
+
     // region test doubles / helpers
 
     private fun lib(id: String, name: String) = LibrarySummary(
@@ -314,8 +396,24 @@ class LibraryStateHolderTest {
         var browseCallCount: Int = 0
             private set
 
-        override suspend fun libraries(query: LibraryQuery): DomainResult<List<LibrarySummary>> =
-            DomainResult.Success(libraries)
+        // forceRefresh 手动刷新用（ADR-0043）：
+        // - gate 非空时 libraries() 挂起等待，暴露刷新进行中的中间态（isRefreshing==true）。
+        // - failNext 为真时下一次 libraries() 返回失败，验证「保留旧内容、仅清刷新态」（ADR-0041 §4.5）。
+        // - lastLibrariesCachePolicy 记录最近一次 libraries() 携带的缓存策略，验证 forceRefresh 走 ForceRefresh。
+        var gate: CompletableDeferred<Unit>? = null
+        var failNext: Boolean = false
+        var lastLibrariesCachePolicy: CachePolicy? = null
+            private set
+
+        override suspend fun libraries(query: LibraryQuery): DomainResult<List<LibrarySummary>> {
+            lastLibrariesCachePolicy = query.cachePolicy
+            gate?.await()
+            return if (failNext) {
+                DomainResult.Failure(me.paxton.yanamix.domain.error.DomainError.ExternalFailure("refresh failed"))
+            } else {
+                DomainResult.Success(libraries)
+            }
+        }
 
         override suspend fun latest(query: MediaQuery): DomainResult<List<MediaItem>> =
             DomainResult.Success(latest)

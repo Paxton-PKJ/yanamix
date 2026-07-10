@@ -10,6 +10,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
+import me.paxton.yanamix.data.aggregation.FindSameMediaAcrossServersUseCase
 import me.paxton.yanamix.data.media.MediaUserDataUseCase
 import me.paxton.yanamix.data.playback.PlaybackUseCase
 import me.paxton.yanamix.data.playback.ResolvePlaybackTargetUseCase
@@ -21,6 +22,7 @@ import me.paxton.yanamix.domain.playback.UserTrackSelection
 import me.paxton.yanamix.domain.repository.DataChangeBus
 import me.paxton.yanamix.domain.repository.DataChangeEvent
 import me.paxton.yanamix.domain.repository.MediaRepository
+import me.paxton.yanamix.domain.repository.ServerRepository
 import me.paxton.yanamix.domain.repository.TrackSelectionRepository
 import me.paxton.yanamix.ui.foundation.retry.RetrySpec
 import me.paxton.yanamix.videoplayer.api.PlayerMedia
@@ -35,6 +37,11 @@ class DetailsStateHolder(
     private val ref: MediaRef,
     private val requestedPlaybackTargetRef: MediaRef? = null,
     private val scope: CoroutineScope,
+    // 聚合模式相关（ADR-0042 surface 4）。aggregationEnabled=false 时不注入判同用例的调用，
+    // crossServer 恒为 Hidden；App.kt 以 aggregationEnabled 作为 remember key，开关切换即重建 Holder。
+    private val aggregationEnabled: Boolean = false,
+    private val findSameMediaAcrossServersUseCase: FindSameMediaAcrossServersUseCase? = null,
+    private val serverRepository: ServerRepository? = null,
 ) {
     private val _state = MutableStateFlow<DetailsUiState>(DetailsUiState.Loading)
     val state: StateFlow<DetailsUiState> = _state.asStateFlow()
@@ -119,6 +126,24 @@ class DetailsStateHolder(
 
     fun retry() {
         scope.launch { load() }
+    }
+
+    /**
+     * 手动刷新（ADR-0043）。详情为实时端点，无条件重读服务器真实数据。
+     * Content 态下先置 [DetailsUiState.Content.isRefreshing]，重读期间保留当前内容不闪 Loading；
+     * 失败保留旧内容仅清 isRefreshing（沿用 ADR-0041 §4.5，不覆盖 Error、不伪造成功）。
+     * 非 Content 态（Loading/Error）退化为整页 [load]。
+     */
+    fun forceRefresh() {
+        scope.launch {
+            val current = _state.value
+            if (current is DetailsUiState.Content) {
+                _state.value = current.copy(isRefreshing = true)
+                load(preserveOnError = current)
+            } else {
+                load()
+            }
+        }
     }
 
     fun selectSeason(seasonNumber: Int?) {
@@ -232,12 +257,17 @@ class DetailsStateHolder(
         scope.launch { trackSelectionRepository.set(persistRef, updated) }
     }
 
-    private suspend fun load() {
-        _state.value = DetailsUiState.Loading
+    /**
+     * @param preserveOnError 手动刷新（forceRefresh）传入当前 Content：重读失败时保留旧内容仅清
+     *   isRefreshing（ADR-0041 §4.5），而非覆盖为整页 Error。为 null（首次加载 / retry）时失败即 Error。
+     */
+    private suspend fun load(preserveOnError: DetailsUiState.Content? = null) {
+        if (preserveOnError == null) _state.value = DetailsUiState.Loading
         val detail = when (val result = mediaRepo.details(ref)) {
             is DomainResult.Success -> result.value
             is DomainResult.Failure -> {
-                _state.value = DetailsUiState.Error(result.error.message)
+                _state.value = preserveOnError?.copy(isRefreshing = false)
+                    ?: DetailsUiState.Error(result.error.message)
                 return
             }
         }
@@ -259,9 +289,49 @@ class DetailsStateHolder(
             selectedEpisodeRef = initialTarget.selectedEpisodeRef,
             playbackButton = detail.playbackButtonState(targetRef),
             trackPreviewState = if (targetRef == null) TrackPreviewState.Idle else TrackPreviewState.Loading,
+            // 聚合模式关闭时卡片块整体不渲染（Hidden）；开启则先置 Loading，随后异步填充匹配结果。
+            crossServer = if (aggregationEnabled) CrossServerMatchState.Loading else CrossServerMatchState.Hidden,
         )
 
         resolveTracksFor(targetRef)
+        if (aggregationEnabled) resolveCrossServerMatches()
+    }
+
+    /**
+     * 加载「其他服务器上的同一部」卡片块（ADR-0042 surface 4）。仅在聚合模式开启时调用。
+     *
+     * 与详情主体独立并发：判同失败不影响详情正文，仅让卡片块进入 [CrossServerMatchState.Error]，
+     * 暴露领域层原因，不伪造成功、不静默吞没。
+     *
+     * [CrossServerMatchState.Ready.singleServerFallback] 由「参与聚合服务器数 < 2」判定——判同结果本身
+     * 无法反映该事实（无命中的参与服务器不会出现在列表里），故单独向 [serverRepository] 取参与服务器数。
+     * 服务器清单读取失败时不阻断卡片：视为无法判定回退态（false），仍展示已得到的匹配。
+     */
+    private fun resolveCrossServerMatches() {
+        val useCase = findSameMediaAcrossServersUseCase ?: return
+        scope.launch {
+            val participatingCount = when (val result = serverRepository?.servers()) {
+                is DomainResult.Success -> result.value.count { it.participatesInAggregation }
+                else -> null
+            }
+            when (val result = useCase.findSameMedia(ref)) {
+                is DomainResult.Success -> {
+                    val current = _state.value as? DetailsUiState.Content ?: return@launch
+                    _state.value = current.copy(
+                        crossServer = CrossServerMatchState.Ready(
+                            matches = result.value,
+                            singleServerFallback = participatingCount != null && participatingCount < 2,
+                        ),
+                    )
+                }
+                is DomainResult.Failure -> {
+                    val current = _state.value as? DetailsUiState.Content ?: return@launch
+                    _state.value = current.copy(
+                        crossServer = CrossServerMatchState.Error(result.error.message),
+                    )
+                }
+            }
+        }
     }
 
     private suspend fun resolveInitialTarget(detail: MediaDetail): InitialPlaybackTarget {

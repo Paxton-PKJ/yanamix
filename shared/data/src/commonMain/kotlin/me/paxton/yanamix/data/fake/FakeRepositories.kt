@@ -376,6 +376,7 @@ class FakeServerRepository(
 ) : ServerRepository {
     private var activeServerId: ServerId? = null
     private val customIcons = mutableMapOf<ServerId, ServerCustomIcon>()
+    private val aggregationFlags = mutableMapOf<ServerId, Boolean>()
     private val serverOrder = fakeServers().map { it.id }.toMutableList()
 
     override suspend fun servers(): DomainResult<List<ServerProfile>> = when (scenario) {
@@ -469,7 +470,21 @@ class FakeServerRepository(
         return serverOrder.mapNotNull { id -> serversById[id] }
     }
 
-    private fun ServerProfile.withCustomIcon(): ServerProfile = copy(customIcon = customIcons[id])
+    override suspend fun updateServerParticipatesInAggregation(
+        serverId: ServerId,
+        participates: Boolean,
+    ): DomainResult<Unit> {
+        if (fakeServers().none { it.id == serverId }) {
+            return DomainResult.Failure(DomainError.NotFound("Server not found: ${serverId.value}"))
+        }
+        aggregationFlags[serverId] = participates
+        return DomainResult.Success(Unit)
+    }
+
+    private fun ServerProfile.withCustomIcon(): ServerProfile = copy(
+        customIcon = customIcons[id],
+        participatesInAggregation = aggregationFlags[id] ?: participatesInAggregation,
+    )
 }
 
 class FakeIconPackRepository : me.paxton.yanamix.domain.repository.IconPackRepository {

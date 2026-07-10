@@ -21,6 +21,9 @@ enum class NavTab(val rootRoute: AppRoute) {
     Library(AppRoute.Library),
     Favorites(AppRoute.Favorites),
     Search(AppRoute.Search),
+    // 聚合历史为条件顶层目的地（ADR-0042 §6）：仅聚合模式开启时出现于导航栏；关闭时隐藏顶层项并清空其独立回退栈。
+    // 枚举成员恒定（其栈始终存在），显隐由壳层依据聚合开关决定，切关时经 [AppNavigationState.clearAggregateHistory] 清栈。
+    AggregateHistory(AppRoute.AggregateHistory),
     Settings(AppRoute.Settings),
     ;
 
@@ -31,6 +34,7 @@ enum class NavTab(val rootRoute: AppRoute) {
             AppRoute.Library -> Library
             AppRoute.Favorites -> Favorites
             AppRoute.Search -> Search
+            AppRoute.AggregateHistory -> AggregateHistory
             AppRoute.Settings -> Settings
             else -> null
         }
@@ -252,6 +256,21 @@ class AppNavigationState(
         clearToRoot(NavTab.Search)
         // Player 的 mediaRef 绑定具体服务器；换服务器时其内容已失效，清覆盖层。
         playerOverlay = null
+        recompute()
+    }
+
+    /**
+     * 关闭聚合模式时清空「聚合历史」标签的独立回退栈（ADR-0042 §6）。因每 tab 独立回退栈（ADR-0032），
+     * 切设置关开关时用户已不在该 tab，不存在「停在栈内被关闭」问题；此处只需把该栈弹回 root 并释放子页 Holder，
+     * 使下次开启聚合模式重新进入时为干净初始态。若当前活动标签恰为 AggregateHistory（边角场景），一并切回
+     * Library 顶层，避免壳层渲染已隐藏的顶层项。
+     */
+    fun clearAggregateHistory() {
+        clearToRoot(NavTab.AggregateHistory)
+        if (activeTabRef == NavTab.AggregateHistory) {
+            activeTabRef = NavTab.Library
+            _lastTransition.value = NavTransition.TabSwitch
+        }
         recompute()
     }
 

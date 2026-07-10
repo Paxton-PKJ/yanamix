@@ -90,9 +90,12 @@ import me.paxton.yanamix.domain.media.MediaType
 import me.paxton.yanamix.domain.server.ServerProfile
 import me.paxton.yanamix.domain.settings.AppDisplayLanguage
 import me.paxton.yanamix.domain.settings.AppLanguageSettings
+import me.paxton.yanamix.ui.foundation.component.ContinueWatchingCard
 import me.paxton.yanamix.ui.foundation.component.LibraryCategoryManager
 import me.paxton.yanamix.ui.foundation.component.LibraryCategoryManagerItem
 import me.paxton.yanamix.ui.foundation.component.MediaPoster
+import me.paxton.yanamix.ui.foundation.component.RailImagePreloadLayers
+import me.paxton.yanamix.ui.foundation.component.rememberRailImageLoadState
 import me.paxton.yanamix.ui.foundation.component.SectionHeader
 import me.paxton.yanamix.ui.foundation.component.ServerLogo
 import me.paxton.yanamix.ui.foundation.component.YanamixActionSurface
@@ -101,9 +104,16 @@ import me.paxton.yanamix.ui.foundation.component.LocalCardHighlighted
 import me.paxton.yanamix.ui.foundation.component.serverCardIconSource
 import me.paxton.yanamix.ui.foundation.component.YanamixIconButton
 import me.paxton.yanamix.ui.foundation.component.YanamixMediaRail
+import me.paxton.yanamix.ui.foundation.component.YanamixRefreshButton
+import me.paxton.yanamix.ui.foundation.component.YanamixRefreshButton
+import me.paxton.yanamix.ui.foundation.component.YanamixRefreshablePage
 import me.paxton.yanamix.ui.foundation.component.YanamixCenteredPanel
 import me.paxton.yanamix.ui.foundation.component.YanamixPanelHeader
 import me.paxton.yanamix.ui.foundation.image.AsyncMediaImage
+import me.paxton.yanamix.ui.foundation.media.toWatchHistoryCardDisplay
+import me.paxton.yanamix.ui.foundation.media.toWatchHistoryNavigation
+import me.paxton.yanamix.ui.foundation.media.watchHistoryImageUrl
+import me.paxton.yanamix.ui.foundation.media.watchHistorySectionTitle
 import me.paxton.yanamix.ui.foundation.state.EmptyState
 import me.paxton.yanamix.ui.foundation.state.ErrorState
 import me.paxton.yanamix.ui.foundation.state.LoadingState
@@ -123,6 +133,7 @@ fun LibraryScreen(
     topStartInset: Dp = 0.dp,
     topAnchor: Dp = 0.dp,
     onRetry: () -> Unit,
+    onRefresh: () -> Unit,
     onMediaClick: (MediaRef) -> Unit,
     onWatchHistoryClick: (MediaRef, MediaRef?) -> Unit,
     onLibraryClick: (LibrarySummary) -> Unit,
@@ -146,17 +157,24 @@ fun LibraryScreen(
             is LibraryUiState.Loading -> LoadingState(message = "正在加载媒体库…")
             is LibraryUiState.Error -> ErrorState(message = state.message, onRetry = onRetry)
             is LibraryUiState.Empty -> EmptyState(message = "媒体库为空")
-            is LibraryUiState.Content -> LibraryContent(
-                latestItems = state.latestItems,
-                watchHistoryItems = state.watchHistoryItems,
-                sections = state.sections,
-                onMediaClick = onMediaClick,
-                onWatchHistoryClick = onWatchHistoryClick,
-                onLibraryClick = onLibraryClick,
-                contentPadding = contentPadding,
-                onCurrentIndexChanged = onCurrentIndexChanged,
-                onCurrentPagePrimaryLoaded = onCurrentPagePrimaryLoaded,
-            )
+            is LibraryUiState.Content -> YanamixRefreshablePage(
+                isRefreshing = state.isRefreshing,
+                onRefresh = onRefresh,
+                // 刷新按钮改由 ServerBadge 内嵌为胶囊右侧分区（ADR-0043 v1.1），抑制默认右上角浮层。
+                showOverlayButton = false,
+            ) {
+                LibraryContent(
+                    latestItems = state.latestItems,
+                    watchHistoryItems = state.watchHistoryItems,
+                    sections = state.sections,
+                    onMediaClick = onMediaClick,
+                    onWatchHistoryClick = onWatchHistoryClick,
+                    onLibraryClick = onLibraryClick,
+                    contentPadding = contentPadding,
+                    onCurrentIndexChanged = onCurrentIndexChanged,
+                    onCurrentPagePrimaryLoaded = onCurrentPagePrimaryLoaded,
+                )
+            }
         }
 
         // 胶囊悬浮在内容区左上角，点击打开分类管理弹窗。
@@ -165,10 +183,13 @@ fun LibraryScreen(
         if (state is LibraryUiState.Content || state is LibraryUiState.Empty) {
             ServerBadge(
                 server = server,
-                onClick = {
+                // 刷新态仅 Content 携带；Empty 态无内容可刷新叠加，取 false（刷新入口仍可用）。
+                isRefreshing = (state as? LibraryUiState.Content)?.isRefreshing == true,
+                onManageClick = {
                     onCategorySheetOpen()
                     showCategorySheet = true
                 },
+                onRefresh = onRefresh,
                 modifier = Modifier
                     .align(Alignment.TopStart)
                     .padding(start = topStartInset + spacingS, top = badgeTopPadding)
@@ -324,10 +345,18 @@ private fun LibraryContent(
     }
 }
 
+/**
+ * 媒体库左上角服务器胶囊（ADR-0043 v1.1）：做成**分区胶囊**——
+ * 左分区（logo + 服务器名）点击打开分类管理弹窗，与右分区之间以竖向分隔线划开，
+ * 右分区为内嵌刷新按钮（[YanamixRefreshButton]，走与三端键位同一的 [onRefresh]）。
+ * 胶囊整体单一背景 + 圆角裁剪，两分区各自持有点击响应，互不干扰。
+ */
 @Composable
 private fun ServerBadge(
     server: ServerProfile,
-    onClick: () -> Unit,
+    isRefreshing: Boolean,
+    onManageClick: () -> Unit,
+    onRefresh: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val iconSource = serverCardIconSource(server)
@@ -339,26 +368,47 @@ private fun ServerBadge(
         modifier = modifier
             .widthIn(max = 280.dp)
             .clip(CircleShape)
-            .background(MaterialTheme.colorScheme.surfaceContainerHigh)
-            .clickable(
-                onClick = onClick,
-                onClickLabel = strings.openManager,
-            )
-            .padding(horizontal = spacingM, vertical = spacingS),
+            .background(MaterialTheme.colorScheme.surfaceContainerHigh),
     ) {
-        if (iconSource != null) {
-            ServerLogo(
-                icon = iconSource,
-                modifier = Modifier.size(32.dp),
+        // 左分区：logo + 服务器名，点击打开分类管理。weight(fill=false) 使其在触达胶囊上限时
+        // 收缩并让服务器名省略，同时把右分区（分隔线 + 刷新按钮）留在固定宽度。
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier
+                .weight(1f, fill = false)
+                .clickable(
+                    onClick = onManageClick,
+                    onClickLabel = strings.openManager,
+                )
+                .padding(start = spacingM, end = spacingS, top = spacingS, bottom = spacingS),
+        ) {
+            if (iconSource != null) {
+                ServerLogo(
+                    icon = iconSource,
+                    modifier = Modifier.size(32.dp),
+                )
+                Spacer(modifier = Modifier.width(spacingS))
+            }
+            Text(
+                text = server.name,
+                style = MaterialTheme.typography.titleSmall,
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f, fill = false),
             )
-            Spacer(modifier = Modifier.width(spacingS))
         }
-        Text(
-            text = server.name,
-            style = MaterialTheme.typography.titleSmall,
-            color = MaterialTheme.colorScheme.onSurface,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
+        // 分区分隔线：区分「管理」与「刷新」两个可点区域。
+        Box(
+            modifier = Modifier
+                .height(24.dp)
+                .width(1.dp)
+                .background(MaterialTheme.colorScheme.outlineVariant),
+        )
+        // 右分区：刷新按钮（与 F5 / 菜单键位、下拉刷新共用 onRefresh）。
+        YanamixRefreshButton(
+            isRefreshing = isRefreshing,
+            onRefresh = onRefresh,
         )
     }
 }
@@ -1204,7 +1254,7 @@ private fun WatchHistoryRow(
                     // animateItem 驱动该卡淡入淡出 + 相邻卡位移，而非整行硬跳。
                     modifier = Modifier.animateItem(),
                 ) {
-                    WatchHistoryLandscapeCard(
+                    ContinueWatchingCard(
                         media = media,
                         display = display,
                         loadImage = imageLoadKey in loadState.imageLoadKeys,
@@ -1218,100 +1268,9 @@ private fun WatchHistoryRow(
             itemCount = items.size,
             visibleIndexes = loadState.visibleIndexes,
             attemptedIndexes = loadState.attemptedIndexes,
-            preloadImageUrl = { idx -> watchHistoryImageUrl(items[idx]) },
+            preloadImageUrl = { idx -> items[idx].watchHistoryImageUrl() },
             onPreloadAttempted = loadState.markAttempted,
         )
-    }
-}
-
-@Composable
-private fun WatchHistoryLandscapeCard(
-    media: MediaItem,
-    display: WatchHistoryCardDisplay,
-    loadImage: Boolean = true,
-    onImageSuccess: () -> Unit = {},
-    onImageError: () -> Unit = {},
-) {
-    val isHighlighted = LocalCardHighlighted.current
-    val imageScale by animateFloatAsState(
-        targetValue = if (isHighlighted) 1.06f else 1f,
-        animationSpec = spring(),
-        label = "watchHistoryImageScale",
-    )
-    val imageUrl = watchHistoryImageUrl(media)
-
-    Column(
-        modifier = Modifier.width(200.dp),
-    ) {
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(112.dp)
-                .graphicsLayer(scaleX = imageScale, scaleY = imageScale)
-                .clip(MaterialTheme.shapes.medium)
-                .background(MaterialTheme.colorScheme.surfaceVariant),
-        ) {
-            if (imageUrl != null) {
-                AsyncMediaImage(
-                    url = imageUrl,
-                    contentDescription = display.title,
-                    modifier = Modifier.matchParentSize(),
-                    contentScale = ContentScale.Crop,
-                    loadImage = loadImage,
-                    onSuccess = onImageSuccess,
-                    onError = onImageError,
-                )
-            } else if (loadImage) {
-                LaunchedEffect(imageUrl) {
-                    onImageSuccess()
-                }
-            }
-            display.remainingLabel?.let { label ->
-                Text(
-                    text = label,
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.inverseOnSurface,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier
-                        .align(Alignment.BottomEnd)
-                        .padding(end = spacingXS, bottom = spacingXS + 3.dp)
-                        .background(
-                            color = MaterialTheme.colorScheme.inverseSurface.copy(alpha = 0.86f),
-                            shape = RoundedCornerShape(cornerRadiusM),
-                        )
-                        .padding(horizontal = spacingXS, vertical = 1.dp),
-                )
-            }
-            display.progressFraction?.let { fraction ->
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.BottomStart)
-                        .fillMaxWidth(fraction)
-                        .height(3.dp)
-                        .background(MaterialTheme.colorScheme.primary),
-                )
-            }
-        }
-        Text(
-            text = display.title,
-            style = MaterialTheme.typography.bodyMedium,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            textAlign = TextAlign.Center,
-            modifier = Modifier.padding(top = spacingXS).fillMaxWidth(),
-        )
-        display.subtitle?.let { subtitle ->
-            Text(
-                text = subtitle,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                textAlign = TextAlign.Center,
-                modifier = Modifier.fillMaxWidth(),
-            )
-        }
     }
 }
 
@@ -1472,179 +1431,8 @@ private fun CategoryRail(
     }
 }
 
-@Composable
-private fun <T> rememberRailImageLoadState(
-    items: List<T>,
-    state: LazyListState,
-    keyOf: (T) -> String,
-): RailImageLoadState {
-    val imageLoadKeys = remember(items) { mutableStateListOf<String>() }
-    val visibleIndexes = remember(items) { mutableStateListOf<Int>() }
-    val attemptedIndexes = remember(items) { mutableStateListOf<Int>() }
-
-    LaunchedEffect(items, state) {
-        snapshotFlow {
-            state.layoutInfo.visibleItemsInfo.map { it.index }
-        }
-            .distinctUntilChanged()
-            .collect { indexes ->
-                val visibleKeys = indexes.mapNotNull { index ->
-                    items.getOrNull(index)?.let(keyOf)
-                }
-                val nextKeys = appendVisibleImageLoadKeys(
-                    loadedKeys = imageLoadKeys,
-                    visibleKeys = visibleKeys,
-                )
-                if (nextKeys.size != imageLoadKeys.size) {
-                    imageLoadKeys.clear()
-                    imageLoadKeys.addAll(nextKeys)
-                }
-                if (indexes != visibleIndexes.toList()) {
-                    visibleIndexes.clear()
-                    visibleIndexes.addAll(indexes)
-                }
-            }
-    }
-
-    return RailImageLoadState(
-        imageLoadKeys = imageLoadKeys,
-        visibleIndexes = visibleIndexes,
-        attemptedIndexes = attemptedIndexes,
-        markAttempted = { index ->
-            if (index in 0 until items.size && index !in attemptedIndexes) {
-                attemptedIndexes += index
-            }
-        },
-    )
-}
-
-private class RailImageLoadState(
-    val imageLoadKeys: List<String>,
-    val visibleIndexes: List<Int>,
-    val attemptedIndexes: List<Int>,
-    val markAttempted: (Int) -> Unit,
-)
-
-/**
- * 计算当前应预加载的视口外索引：在可见区间两侧各向外扩展最多 [maxPerSide] 个
- * 「未尝试结束且不在可见区间内」的索引。
- *
- * 依据（写入 ADR-0030）：覆盖 2 次滚动步进，让用户滚动一步即命中内存缓存。
- */
-internal fun railPreloadIndexes(
-    itemCount: Int,
-    visibleIndexes: List<Int>,
-    attemptedIndexes: List<Int>,
-    maxPerSide: Int = 3,
-    preloadable: (Int) -> Boolean = { true },
-): List<Int> {
-    if (itemCount == 0 || visibleIndexes.isEmpty()) return emptyList()
-    val visible = visibleIndexes.toSet()
-    val attempted = attemptedIndexes.toSet()
-    val minVisible = visibleIndexes.min()
-    val maxVisible = visibleIndexes.max()
-    val result = mutableListOf<Int>()
-
-    var left = minVisible - 1
-    var added = 0
-    while (left >= 0 && added < maxPerSide) {
-        if (left !in visible && left !in attempted && preloadable(left)) {
-            result += left
-            added++
-        }
-        left--
-    }
-
-    var right = maxVisible + 1
-    added = 0
-    while (right < itemCount && added < maxPerSide) {
-        if (right !in visible && right !in attempted && preloadable(right)) {
-            result += right
-            added++
-        }
-        right++
-    }
-    return result
-}
-
-/**
- * 当前可见项是否全部「已尝试结束」（成功或失败）。只有可见项全部完成后才预加载窗口外，
- * 以此天然实现「视口内优先」——滚动带来新可见项时本判定变为 false，预加载层自动停止。
- */
-internal fun isRailContentLoaded(
-    visibleIndexes: List<Int>,
-    attemptedIndexes: List<Int>,
-): Boolean {
-    if (visibleIndexes.isEmpty()) return false
-    val attempted = attemptedIndexes.toSet()
-    return visibleIndexes.all { it in attempted }
-}
-
-internal fun <T> appendVisibleImageLoadKeys(
-    loadedKeys: List<T>,
-    visibleKeys: List<T>,
-): List<T> {
-    val nextKeys = loadedKeys.toMutableList()
-    visibleKeys.forEach { key ->
-        if (key !in nextKeys) {
-            nextKeys += key
-        }
-    }
-    return nextKeys
-}
-
-/**
- * 隐形预加载层：仅在当前可见项全部加载尝试结束后挂载，按 [railPreloadIndexes] 渲染视口外项的
- * 隐形 [AsyncMediaImage]（alpha=0），把位图喂入内存缓存，使后续滚动一步即命中、直接显示无动画。
- *
- * 「可见项未完成时不挂载」天然实现视口内优先：滚动带来新可见项时 [isRailContentLoaded] 变 false，
- * 本层自动卸载，让出带宽给视口内项（对应 grilling 5b/13c 的抢占语义）。
- */
-@Composable
-private fun RailImagePreloadLayers(
-    itemCount: Int,
-    visibleIndexes: List<Int>,
-    attemptedIndexes: List<Int>,
-    preloadImageUrl: (Int) -> String?,
-    onPreloadAttempted: (Int) -> Unit,
-) {
-    if (!isRailContentLoaded(visibleIndexes, attemptedIndexes)) return
-    val preloadable: (Int) -> Boolean = { idx -> preloadImageUrl(idx) != null }
-    val preloadIndexes = railPreloadIndexes(itemCount, visibleIndexes, attemptedIndexes, 3, preloadable)
-    for (index in preloadIndexes) {
-        val url = preloadImageUrl(index) ?: continue
-        key(url) {
-            // 0 尺寸隐形层：预加载只需把位图喂入内存缓存，不参与布局测量，
-            // 避免 fillMaxSize 与 rail 内容争夺空间导致滚动时整页 reflow 白屏/黑屏闪。
-            // preload=true 时命中分支不绘制（0 尺寸下 Crop 会算出负 inset 崩溃），只触发 onSuccess。
-            Box(
-                modifier = Modifier
-                    .size(0.dp)
-                    .alpha(0f),
-            ) {
-                AsyncMediaImage(
-                    url = url,
-                    contentDescription = "",
-                    modifier = Modifier.fillMaxSize(),
-                    contentScale = ContentScale.Crop,
-                    placeholderLabel = null,
-                    loadImage = true,
-                    preload = true,
-                    onSuccess = { onPreloadAttempted(index) },
-                    onError = { onPreloadAttempted(index) },
-                )
-            }
-        }
-    }
-}
-
 private fun mediaPrimaryImageUrl(media: MediaItem): String? =
     media.images.firstOrNull { it.kind == MediaImageKind.Primary }?.url
-        ?: media.images.firstOrNull()?.url
-
-private fun watchHistoryImageUrl(media: MediaItem): String? =
-    media.images.firstOrNull { it.kind == MediaImageKind.Primary }?.url
-        ?: media.images.firstOrNull { it.kind == MediaImageKind.Thumbnail }?.url
         ?: media.images.firstOrNull()?.url
 
 private fun libraryPrimaryImageUrl(library: LibrarySummary): String? =

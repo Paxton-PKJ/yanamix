@@ -112,6 +112,7 @@ fun LibraryRoute(
         topStartInset = topStartInset,
         topAnchor = topAnchor,
         onRetry = { holder.retry() },
+        onRefresh = { holder.forceRefresh() },
         onMediaClick = onMediaClick,
         onWatchHistoryClick = onWatchHistoryClick,
         onLibraryClick = onLibraryClick,
