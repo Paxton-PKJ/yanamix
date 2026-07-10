@@ -5,9 +5,17 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertNull
+import kotlin.test.assertTrue
 import kotlin.time.Duration.Companion.minutes
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.runTest
+import me.paxton.yanamix.domain.error.DomainError
 import me.paxton.yanamix.domain.error.DomainResult
 import me.paxton.yanamix.domain.media.Genre
 import me.paxton.yanamix.domain.media.GenreQuery
@@ -25,6 +33,7 @@ import me.paxton.yanamix.domain.media.MediaItem
 import me.paxton.yanamix.domain.media.MediaType
 import me.paxton.yanamix.domain.media.PersonSearchItem
 import me.paxton.yanamix.domain.media.SearchFilterOptions
+import me.paxton.yanamix.domain.media.SearchFilterOptionsQuery
 import me.paxton.yanamix.domain.media.SearchResult
 import me.paxton.yanamix.domain.media.SearchQuery
 import me.paxton.yanamix.domain.media.SearchSuggestionQuery
@@ -36,6 +45,7 @@ import me.paxton.yanamix.domain.repository.MediaRepository
 import me.paxton.yanamix.domain.settings.AppDisplayLanguage
 import me.paxton.yanamix.domain.settings.LibraryCategoryPreference
 
+@OptIn(ExperimentalCoroutinesApi::class)
 class SearchStateTest {
     private val serverId = ServerId("server-1")
 
@@ -215,6 +225,88 @@ class SearchStateTest {
         assertEquals("Inception", repository.lastSearchQuery?.keyword)
     }
 
+    @Test
+    fun forceRefreshShowsRefreshingWhileReloadingThenClearsOnSuccess() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val scope = TestScope(dispatcher)
+        val repo = MutableSearchRepository()
+        val holder = SearchStateHolder(
+            mediaRepo = repo,
+            categoryPreferenceRepo = EmptyCategoryPreferenceRepository(),
+            serverId = serverId,
+            scope = scope,
+        )
+        // 先经建议进入 Content 态（搜索为实时端点，Content 才走 isRefreshing 覆盖层）。
+        holder.selectSuggestion("Inception")
+        scope.advanceUntilIdle()
+        assertIs<SearchUiState.Content>(holder.state.value)
+        val callsBefore = repo.searchCount
+
+        // 门闩挂住重读，观察刷新进行中：Content 保留、isRefreshing 置真、不闪 Loading。
+        val gate = CompletableDeferred<Unit>()
+        repo.gate = gate
+        holder.forceRefresh()
+        scope.advanceUntilIdle()
+
+        val mid = assertIs<SearchUiState.Content>(holder.state.value)
+        assertTrue(mid.isRefreshing)
+        assertEquals(callsBefore + 1, repo.searchCount)
+
+        gate.complete(Unit)
+        scope.advanceUntilIdle()
+
+        val done = assertIs<SearchUiState.Content>(holder.state.value)
+        assertFalse(done.isRefreshing)
+    }
+
+    @Test
+    fun forceRefreshFailureKeepsOldContentAndClearsRefreshing() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val scope = TestScope(dispatcher)
+        val repo = MutableSearchRepository()
+        val holder = SearchStateHolder(
+            mediaRepo = repo,
+            categoryPreferenceRepo = EmptyCategoryPreferenceRepository(),
+            serverId = serverId,
+            scope = scope,
+        )
+        holder.selectSuggestion("Inception")
+        scope.advanceUntilIdle()
+        val before = assertIs<SearchUiState.Content>(holder.state.value)
+
+        // ADR-0041 §4.5：重读失败保留旧结果、仅清 isRefreshing，不覆盖为 Error、不伪造成功。
+        repo.failNext = true
+        holder.forceRefresh()
+        scope.advanceUntilIdle()
+
+        val after = assertIs<SearchUiState.Content>(holder.state.value)
+        assertFalse(after.isRefreshing)
+        assertEquals(before.query, after.query)
+        assertEquals(before.rawResults.mapTitle(), after.rawResults.mapTitle())
+    }
+
+    @Test
+    fun forceRefreshFromNonContentStateFallsBackToRetry() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val scope = TestScope(dispatcher)
+        val repo = MutableSearchRepository()
+        val holder = SearchStateHolder(
+            mediaRepo = repo,
+            categoryPreferenceRepo = EmptyCategoryPreferenceRepository(),
+            serverId = serverId,
+            scope = scope,
+        )
+        scope.advanceUntilIdle()
+        // 初始为 Idle（无关键词）：forceRefresh 退化为 retry，无关键词时重取建议，仍停留在 Idle。
+        assertIs<SearchUiState.Idle>(holder.state.value)
+
+        holder.forceRefresh()
+        scope.advanceUntilIdle()
+
+        val state = assertIs<SearchUiState.Idle>(holder.state.value)
+        assertIs<SearchSuggestionUiState.Content>(state.suggestions)
+    }
+
     private fun sampleResults(): List<SearchResult> = listOf(
         SearchResult.Media(
             MediaItem(
@@ -301,6 +393,68 @@ class SearchStateTest {
 
         override suspend fun searchSuggestions(query: SearchSuggestionQuery): DomainResult<List<String>> =
             DomainResult.Success(suggestions)
+
+        override suspend fun details(ref: MediaRef): DomainResult<MediaDetail> =
+            DomainResult.Success(MediaDetail(ref = ref, title = "Movie", type = MediaType.Movie))
+
+        override suspend fun personDetails(ref: PersonRef): DomainResult<me.paxton.yanamix.domain.media.PersonDetail> =
+            DomainResult.Success(me.paxton.yanamix.domain.media.PersonDetail(ref = ref, name = ref.name))
+
+        override suspend fun setFavorite(ref: MediaRef, favorite: Boolean): DomainResult<Unit> =
+            DomainResult.Success(Unit)
+    }
+
+    /**
+     * 可门闩 / 可失败的搜索仓库：用于 forceRefresh 手动刷新测试。
+     * - [gate] 非空时 searchResults 会挂起等待，暴露刷新进行中的中间态（isRefreshing==true）。
+     * - [failNext] 为真时下一次 searchResults 返回失败，验证「保留旧结果、仅清刷新态」（ADR-0041 §4.5）。
+     * - [searchCount] 记录重读实际发生的次数。
+     */
+    private class MutableSearchRepository : MediaRepository {
+        var failNext: Boolean = false
+        var gate: CompletableDeferred<Unit>? = null
+        var searchCount: Int = 0
+
+        override suspend fun libraries(query: LibraryQuery): DomainResult<List<LibrarySummary>> =
+            DomainResult.Success(emptyList())
+
+        override suspend fun latest(query: MediaQuery): DomainResult<List<MediaItem>> =
+            DomainResult.Success(emptyList())
+
+        override suspend fun browse(query: MediaQuery): DomainResult<List<MediaItem>> =
+            DomainResult.Success(emptyList())
+
+        override suspend fun genres(query: GenreQuery): DomainResult<List<Genre>> =
+            DomainResult.Success(emptyList())
+
+        override suspend fun search(query: SearchQuery): DomainResult<List<MediaItem>> =
+            DomainResult.Success(emptyList())
+
+        override suspend fun searchResults(query: SearchQuery): DomainResult<List<SearchResult>> {
+            searchCount++
+            gate?.await()
+            return if (failNext) {
+                DomainResult.Failure(DomainError.ExternalFailure("refresh failed"))
+            } else {
+                DomainResult.Success(
+                    listOf(
+                        SearchResult.Media(
+                            MediaItem(
+                                ref = MediaRef(query.serverId, MediaId("suggested-media")),
+                                title = query.keyword,
+                                type = MediaType.Movie,
+                            ),
+                        ),
+                    ),
+                )
+            }
+        }
+
+        override suspend fun searchSuggestions(query: SearchSuggestionQuery): DomainResult<List<String>> =
+            DomainResult.Success(listOf("Inception"))
+
+        override suspend fun searchFilterOptions(query: SearchFilterOptionsQuery): DomainResult<SearchFilterOptions> =
+            DomainResult.Success(SearchFilterOptions())
 
         override suspend fun details(ref: MediaRef): DomainResult<MediaDetail> =
             DomainResult.Success(MediaDetail(ref = ref, title = "Movie", type = MediaType.Movie))

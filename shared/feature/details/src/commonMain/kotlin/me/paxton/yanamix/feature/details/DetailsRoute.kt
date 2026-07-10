@@ -94,6 +94,7 @@ fun DetailsRoute(
     DetailsScreen(
         state = state,
         onRetry = { holder.retry() },
+        onRefresh = { holder.forceRefresh() },
         onPlay = onPlay,
         onPersonClick = onPersonClick,
         onCrossServerMatchClick = onCrossServerMatchClick,

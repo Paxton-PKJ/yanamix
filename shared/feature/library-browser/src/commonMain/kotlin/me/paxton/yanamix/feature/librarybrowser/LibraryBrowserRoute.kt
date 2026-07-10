@@ -22,6 +22,7 @@ fun LibraryBrowserRoute(
         state = state,
         onTabSelected = { holder.selectTab(it) },
         onRetry = { holder.retry() },
+        onRefresh = { holder.forceRefresh() },
         onMediaClick = onMediaClick,
         onGenreClick = onGenreClick,
         onFolderClick = onFolderClick,
@@ -40,6 +41,7 @@ fun MediaListRoute(
     MediaListScreen(
         state = state,
         onRetry = { holder.retry() },
+        onRefresh = { holder.forceRefresh() },
         onMediaClick = onMediaClick,
         contentPadding = contentPadding,
     )

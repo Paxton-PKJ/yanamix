@@ -207,6 +207,23 @@ class SearchStateHolder(
         }
     }
 
+    /**
+     * 手动刷新（ADR-0043）。搜索为实时端点：
+     * - Content 态（已有结果）无条件重跑当前关键词，置 [SearchUiState.Content.isRefreshing]，
+     *   重读期间保留当前结果不闪 Loading；失败保留旧结果仅清 isRefreshing（沿用 ADR-0041 §4.5，
+     *   不覆盖 Error、不伪造成功）。
+     * - 其它态（Idle/Loading/Empty/Error）退化为 [retry]：有关键词则重跑，无关键词则重取建议。
+     */
+    fun forceRefresh() {
+        val current = _state.value
+        if (current is SearchUiState.Content) {
+            _state.value = current.copy(isRefreshing = true)
+            scope.launch { load(current.query, current.options, preserveOnError = current) }
+        } else {
+            retry()
+        }
+    }
+
     fun selectSuggestion(suggestion: String) {
         val options = _state.value.options
         _state.value = _state.value.withQuery(suggestion)
@@ -246,13 +263,19 @@ class SearchStateHolder(
         scope.launch { writeSetting(searchDisplayStyleKey, displayStyle.storageValue) }
     }
 
-    private suspend fun load(query: String, options: SearchOptions) {
-        _state.value = SearchUiState.Loading(
-            query = query,
-            options = options,
-            displayStyle = _state.value.displayStyle,
-            suggestions = _state.value.suggestions,
-        )
+    /**
+     * @param preserveOnError 手动刷新（forceRefresh）传入当前 Content：重跑期间不闪 Loading（由 isRefreshing
+     *   覆盖层表达），失败保留旧结果仅清 isRefreshing（ADR-0041 §4.5），而非覆盖为整页 Error。
+     */
+    private suspend fun load(query: String, options: SearchOptions, preserveOnError: SearchUiState.Content? = null) {
+        if (preserveOnError == null) {
+            _state.value = SearchUiState.Loading(
+                query = query,
+                options = options,
+                displayStyle = _state.value.displayStyle,
+                suggestions = _state.value.suggestions,
+            )
+        }
         val mediaTypes = buildSet {
             if (options.includeMovies) add(MediaType.Movie)
             if (options.includeSeries) add(MediaType.Series)
@@ -287,13 +310,15 @@ class SearchStateHolder(
                     )
                 }
             }
-            is DomainResult.Failure -> _state.value = SearchUiState.Error(
-                query = query,
-                options = options,
-                displayStyle = _state.value.displayStyle,
-                suggestions = _state.value.suggestions,
-                message = result.error.message,
-            )
+            // 失败保留旧结果仅清 isRefreshing（ADR-0041 §4.5），首次搜索 / retry 则进整页 Error。
+            is DomainResult.Failure -> _state.value = preserveOnError?.copy(isRefreshing = false)
+                ?: SearchUiState.Error(
+                    query = query,
+                    options = options,
+                    displayStyle = _state.value.displayStyle,
+                    suggestions = _state.value.suggestions,
+                    message = result.error.message,
+                )
         }
     }
 
@@ -375,6 +400,7 @@ sealed interface SearchUiState {
         val sortDirection: SearchSortDirection = SearchSortDirection.Ascending,
         override val displayStyle: SearchDisplayStyle = SearchDisplayStyle.List,
         override val suggestions: SearchSuggestionUiState = SearchSuggestionUiState.Loading,
+        val isRefreshing: Boolean = false,
     ) : SearchUiState
 
     data class Empty(

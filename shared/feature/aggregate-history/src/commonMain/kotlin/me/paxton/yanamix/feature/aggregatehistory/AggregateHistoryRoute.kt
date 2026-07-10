@@ -39,6 +39,8 @@ import me.paxton.yanamix.ui.foundation.component.ContinueWatchingCard
 import me.paxton.yanamix.ui.foundation.component.RailImagePreloadLayers
 import me.paxton.yanamix.ui.foundation.component.YanamixHighlightableCard
 import me.paxton.yanamix.ui.foundation.component.YanamixMediaRail
+import me.paxton.yanamix.ui.foundation.component.YanamixRefreshButton
+import me.paxton.yanamix.ui.foundation.component.YanamixRefreshablePage
 import me.paxton.yanamix.ui.foundation.component.rememberRailImageLoadState
 import me.paxton.yanamix.ui.foundation.media.toWatchHistoryCardDisplay
 import me.paxton.yanamix.ui.foundation.media.toWatchHistoryNavigation
@@ -65,6 +67,7 @@ fun AggregateHistoryRoute(
     AggregateHistoryScreen(
         state = state,
         onRetry = holder::retry,
+        onRefresh = holder::forceRefresh,
         onMediaClick = onMediaClick,
         onEpisodeClick = onEpisodeClick,
     )
@@ -96,6 +99,27 @@ class AggregateHistoryStateHolder(
 
     fun retry() {
         scope.launch { load() }
+    }
+
+    /**
+     * ADR-0041 §5 / ADR-0043：手动刷新（触控下拉 / 桌面 F5 / TV 菜单键）。无条件向各聚合服务器扇出重读继续观看，
+     * 绕过脏标记。已在 Content 态时保留旧分区、只置 `isRefreshing` 叠加态（不闪整页 Loading）；重读失败保留旧数据、
+     * 仅清 `isRefreshing`（不以 Error 覆盖整页，ADR-0041 §4.5）。语义独立于 [retry] 与 [onVisible]。
+     */
+    fun forceRefresh() {
+        scope.launch {
+            val current = _state.value
+            if (current is AggregateHistoryUiState.Content) {
+                _state.value = current.copy(isRefreshing = true)
+                when (val result = aggregateContentUseCase.continueWatching()) {
+                    is DomainResult.Success -> _state.value = result.value.toContentState()
+                    // 保留旧数据、仅清 isRefreshing（不以 Error 覆盖整页，ADR-0041 §4.5）。
+                    is DomainResult.Failure -> _state.value = current.copy(isRefreshing = false)
+                }
+            } else {
+                load()
+            }
+        }
     }
 
     /** 可见性边界回调（ADR-0041）：从其它页面返回时由 Route 层调用，仅在被标脏时静默重读。 */
@@ -149,6 +173,7 @@ sealed interface AggregateHistoryUiState {
     data class Content(
         val partitions: List<ServerPartition<MediaItem>>,
         val singleServerFallback: Boolean,
+        val isRefreshing: Boolean = false,
     ) : AggregateHistoryUiState
 
     data class Error(val message: String) : AggregateHistoryUiState
@@ -158,26 +183,48 @@ sealed interface AggregateHistoryUiState {
 private fun AggregateHistoryScreen(
     state: AggregateHistoryUiState,
     onRetry: () -> Unit,
+    onRefresh: () -> Unit,
     onMediaClick: (MediaRef) -> Unit,
     onEpisodeClick: (MediaRef, MediaRef) -> Unit,
 ) {
     val strings = aggregateHistoryStrings()
+    // 聚合历史页级刷新态：仅 Content 携带 isRefreshing，其余态无内容可刷新叠加，取 false（入口仍可用）。
+    val isRefreshing = (state as? AggregateHistoryUiState.Content)?.isRefreshing == true
     Column(modifier = Modifier.fillMaxSize()) {
-        Text(
-            text = strings.title,
-            style = MaterialTheme.typography.headlineMedium,
-            modifier = Modifier.padding(horizontal = spacingL, vertical = spacingM),
-        )
+        // 标题与刷新按钮同行（ADR-0043 v1.1）：刷新走与三端键位、下拉刷新同一的 onRefresh。
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = spacingL, vertical = spacingM),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = strings.title,
+                style = MaterialTheme.typography.headlineMedium,
+                modifier = Modifier.weight(1f),
+            )
+            YanamixRefreshButton(
+                isRefreshing = isRefreshing,
+                onRefresh = onRefresh,
+            )
+        }
         when (state) {
             AggregateHistoryUiState.Loading -> LoadingState(message = strings.loading)
             is AggregateHistoryUiState.Error -> ErrorState(message = state.message, onRetry = onRetry)
             AggregateHistoryUiState.Empty -> EmptyNotice(message = strings.noParticipatingServers)
-            is AggregateHistoryUiState.Content -> AggregateHistoryContent(
-                content = state,
-                strings = strings,
-                onMediaClick = onMediaClick,
-                onEpisodeClick = onEpisodeClick,
-            )
+            is AggregateHistoryUiState.Content -> YanamixRefreshablePage(
+                isRefreshing = state.isRefreshing,
+                onRefresh = onRefresh,
+                // 刷新按钮改由标题行内嵌（ADR-0043 v1.1），抑制默认右上角浮层。
+                showOverlayButton = false,
+            ) {
+                AggregateHistoryContent(
+                    content = state,
+                    strings = strings,
+                    onMediaClick = onMediaClick,
+                    onEpisodeClick = onEpisodeClick,
+                )
+            }
         }
     }
 }

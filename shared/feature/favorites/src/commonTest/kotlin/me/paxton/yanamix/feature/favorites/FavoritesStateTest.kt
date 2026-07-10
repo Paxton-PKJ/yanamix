@@ -2,14 +2,21 @@ package me.paxton.yanamix.feature.favorites
 
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlin.time.Duration.Companion.minutes
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.runTest
 import me.paxton.yanamix.domain.error.DomainError
 import me.paxton.yanamix.domain.error.DomainResult
 import me.paxton.yanamix.domain.id.MediaId
@@ -147,6 +154,89 @@ class FavoritesStateTest {
         assertEquals("boom", error.message)
     }
 
+    // region forceRefresh 手动刷新（ADR-0043 / ADR-0041 §5，页级 isRefreshing）
+
+    @Test
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun forceRefreshShowsPageRefreshingWhileReloadingThenClearsOnSuccess() = runTest {
+        val scope = TestScope(StandardTestDispatcher(testScheduler))
+        val repo = GateableFavoritesRepository(sampleMediaResults())
+        val holder = FavoritesStateHolder(
+            mediaRepo = repo,
+            serverId = serverId,
+            scope = scope,
+            dataChangeBus = TestDataChangeBus(),
+        )
+        advanceUntilIdle()
+        assertIs<FavoritesTabState.Content>(holder.state.value.currentTabState)
+        val callsBefore = repo.favoriteCallCount
+
+        // 门闩挂住重读，观察刷新进行中：Content 保留、页级 isRefreshing 置真、不闪整页 Loading。
+        val gate = CompletableDeferred<Unit>()
+        repo.gate = gate
+        holder.forceRefresh()
+        advanceUntilIdle()
+
+        assertTrue(holder.state.value.isRefreshing)
+        assertIs<FavoritesTabState.Content>(holder.state.value.currentTabState)
+        assertEquals(callsBefore + 1, repo.favoriteCallCount)
+
+        gate.complete(Unit)
+        advanceUntilIdle()
+
+        assertFalse(holder.state.value.isRefreshing)
+        assertIs<FavoritesTabState.Content>(holder.state.value.currentTabState)
+    }
+
+    @Test
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun forceRefreshFailureKeepsOldContentAndClearsRefreshing() = runTest {
+        val scope = TestScope(StandardTestDispatcher(testScheduler))
+        val repo = GateableFavoritesRepository(sampleMediaResults())
+        val holder = FavoritesStateHolder(
+            mediaRepo = repo,
+            serverId = serverId,
+            scope = scope,
+            dataChangeBus = TestDataChangeBus(),
+        )
+        advanceUntilIdle()
+        val before = assertIs<FavoritesTabState.Content>(holder.state.value.currentTabState)
+
+        // ADR-0041 §4.5：重读失败保留旧结果、仅清 isRefreshing，不覆盖为 Error、不伪造成功。
+        repo.failNext = true
+        holder.forceRefresh()
+        advanceUntilIdle()
+
+        assertFalse(holder.state.value.isRefreshing)
+        val after = assertIs<FavoritesTabState.Content>(holder.state.value.currentTabState)
+        assertEquals(before.rawResults.size, after.rawResults.size)
+    }
+
+    @Test
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun forceRefreshFromErrorStateFallsBackToFullLoad() = runTest {
+        val scope = TestScope(StandardTestDispatcher(testScheduler))
+        val repo = GateableFavoritesRepository(sampleMediaResults())
+        repo.failNext = true
+        val holder = FavoritesStateHolder(
+            mediaRepo = repo,
+            serverId = serverId,
+            scope = scope,
+            dataChangeBus = TestDataChangeBus(),
+        )
+        advanceUntilIdle()
+        assertIs<FavoritesTabState.Error>(holder.state.value.currentTabState)
+
+        // 非 Content 态（Error）退化为整页 load，可从错误恢复到 Content。
+        repo.failNext = false
+        holder.forceRefresh()
+        advanceUntilIdle()
+
+        assertIs<FavoritesTabState.Content>(holder.state.value.currentTabState)
+    }
+
+    // endregion
+
     private fun sampleMediaResults(): List<SearchResult> = listOf(
         SearchResult.Media(
             MediaItem(
@@ -243,6 +333,31 @@ class FavoritesStateTest {
     private class FailingFavoritesRepository : StubMediaRepository() {
         override suspend fun favorites(query: MediaQuery): DomainResult<List<SearchResult>> =
             DomainResult.Failure(DomainError.ExternalFailure("boom"))
+    }
+
+    /**
+     * 可门闩 / 可失败的收藏仓库：用于 forceRefresh 手动刷新测试（ADR-0043）。
+     * - gate 非空时 favorites() 挂起等待，暴露刷新进行中的页级 isRefreshing 中间态。
+     * - failNext 为真时下一次 favorites() 返回失败，验证「保留旧结果、仅清刷新态」（ADR-0041 §4.5）。
+     * - favoriteCallCount 记录重读实际发生的次数。
+     */
+    private class GateableFavoritesRepository(
+        private val mediaResults: List<SearchResult>,
+    ) : StubMediaRepository() {
+        var gate: CompletableDeferred<Unit>? = null
+        var failNext: Boolean = false
+        var favoriteCallCount: Int = 0
+            private set
+
+        override suspend fun favorites(query: MediaQuery): DomainResult<List<SearchResult>> {
+            favoriteCallCount++
+            gate?.await()
+            return if (failNext) {
+                DomainResult.Failure(DomainError.ExternalFailure("refresh failed"))
+            } else {
+                DomainResult.Success(mediaResults)
+            }
+        }
     }
 
     private class TestDataChangeBus : DataChangeBus {

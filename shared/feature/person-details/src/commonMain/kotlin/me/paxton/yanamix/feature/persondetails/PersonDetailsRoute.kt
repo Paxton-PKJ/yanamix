@@ -19,6 +19,7 @@ fun PersonDetailsRoute(
     PersonDetailsScreen(
         state = state,
         onRetry = { holder.retry() },
+        onRefresh = { holder.forceRefresh() },
         onMediaClick = onMediaClick,
         onBack = onBack,
         contentPadding = contentPadding,

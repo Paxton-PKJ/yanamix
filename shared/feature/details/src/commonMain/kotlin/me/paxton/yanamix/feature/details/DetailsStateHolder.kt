@@ -128,6 +128,24 @@ class DetailsStateHolder(
         scope.launch { load() }
     }
 
+    /**
+     * 手动刷新（ADR-0043）。详情为实时端点，无条件重读服务器真实数据。
+     * Content 态下先置 [DetailsUiState.Content.isRefreshing]，重读期间保留当前内容不闪 Loading；
+     * 失败保留旧内容仅清 isRefreshing（沿用 ADR-0041 §4.5，不覆盖 Error、不伪造成功）。
+     * 非 Content 态（Loading/Error）退化为整页 [load]。
+     */
+    fun forceRefresh() {
+        scope.launch {
+            val current = _state.value
+            if (current is DetailsUiState.Content) {
+                _state.value = current.copy(isRefreshing = true)
+                load(preserveOnError = current)
+            } else {
+                load()
+            }
+        }
+    }
+
     fun selectSeason(seasonNumber: Int?) {
         val current = _state.value as? DetailsUiState.Content ?: return
         if (current.selectedSeasonNumber == seasonNumber && current.selectedEpisodeRef == null) return
@@ -239,12 +257,17 @@ class DetailsStateHolder(
         scope.launch { trackSelectionRepository.set(persistRef, updated) }
     }
 
-    private suspend fun load() {
-        _state.value = DetailsUiState.Loading
+    /**
+     * @param preserveOnError 手动刷新（forceRefresh）传入当前 Content：重读失败时保留旧内容仅清
+     *   isRefreshing（ADR-0041 §4.5），而非覆盖为整页 Error。为 null（首次加载 / retry）时失败即 Error。
+     */
+    private suspend fun load(preserveOnError: DetailsUiState.Content? = null) {
+        if (preserveOnError == null) _state.value = DetailsUiState.Loading
         val detail = when (val result = mediaRepo.details(ref)) {
             is DomainResult.Success -> result.value
             is DomainResult.Failure -> {
-                _state.value = DetailsUiState.Error(result.error.message)
+                _state.value = preserveOnError?.copy(isRefreshing = false)
+                    ?: DetailsUiState.Error(result.error.message)
                 return
             }
         }

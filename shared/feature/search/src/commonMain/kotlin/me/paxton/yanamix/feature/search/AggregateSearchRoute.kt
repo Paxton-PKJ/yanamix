@@ -132,8 +132,35 @@ class AggregateSearchStateHolder(
         }
     }
 
-    private suspend fun load(query: String, options: SearchOptions) {
-        _state.value = AggregateSearchUiState.Loading(query = query, options = options)
+    /**
+     * 手动刷新（ADR-0043）。聚合搜索为实时端点：
+     * - Content 态（已有结果）无条件重跑当前关键词，置 [AggregateSearchUiState.Content.isRefreshing]，
+     *   重读期间保留当前分区结果不闪 Loading；失败保留旧结果仅清 isRefreshing（沿用 ADR-0041 §4.5，
+     *   不覆盖 Error、不伪造成功）。
+     * - 其它态（Idle/Loading/Empty/Error）退化为 [retry]。
+     */
+    fun forceRefresh() {
+        val current = _state.value
+        if (current is AggregateSearchUiState.Content) {
+            _state.value = current.copy(isRefreshing = true)
+            scope.launch { load(current.query, current.options, preserveOnError = current) }
+        } else {
+            retry()
+        }
+    }
+
+    /**
+     * @param preserveOnError 手动刷新（forceRefresh）传入当前 Content：重跑期间不闪 Loading（由 isRefreshing
+     *   覆盖层表达），失败保留旧分区结果仅清 isRefreshing（ADR-0041 §4.5），而非覆盖为整页 Error。
+     */
+    private suspend fun load(
+        query: String,
+        options: SearchOptions,
+        preserveOnError: AggregateSearchUiState.Content? = null,
+    ) {
+        if (preserveOnError == null) {
+            _state.value = AggregateSearchUiState.Loading(query = query, options = options)
+        }
         val mediaTypes = buildSet {
             if (options.includeMovies) add(MediaType.Movie)
             if (options.includeSeries) add(MediaType.Series)
@@ -146,11 +173,13 @@ class AggregateSearchStateHolder(
             )
         ) {
             is DomainResult.Success -> result.value.toContentState(query, options)
-            is DomainResult.Failure -> AggregateSearchUiState.Error(
-                query = query,
-                options = options,
-                message = result.error.message,
-            )
+            // 失败保留旧结果仅清 isRefreshing（ADR-0041 §4.5），首次搜索 / retry 则进整页 Error。
+            is DomainResult.Failure -> preserveOnError?.copy(isRefreshing = false)
+                ?: AggregateSearchUiState.Error(
+                    query = query,
+                    options = options,
+                    message = result.error.message,
+                )
         }
     }
 
@@ -196,6 +225,7 @@ sealed interface AggregateSearchUiState {
         override val options: SearchOptions,
         val partitions: List<ServerPartition<SearchResult>>,
         val singleServerFallback: Boolean,
+        val isRefreshing: Boolean = false,
     ) : AggregateSearchUiState
 
     data class Error(

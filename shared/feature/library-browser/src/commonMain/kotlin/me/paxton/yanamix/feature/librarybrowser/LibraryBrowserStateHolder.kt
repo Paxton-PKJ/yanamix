@@ -39,6 +39,53 @@ class LibraryBrowserStateHolder(
         scope.launch { selectTab(tab, CachePolicy.ForceRefresh) }
     }
 
+    /**
+     * 手动刷新（ADR-0043）。进库为缓存端点，无条件以 [CachePolicy.ForceRefresh] 重读当前选中页签。
+     * Content 态下置 [LibraryBrowserContent.isRefreshing]，重读期间保留当前内容不闪 Loading/tab spinner；
+     * 失败保留旧内容仅清 isRefreshing（沿用 ADR-0041 §4.5，不覆盖 Error、不伪造成功）。
+     * 非 Content 态退化为整页 [retry] 等价加载。
+     */
+    fun forceRefresh() {
+        val current = (_state.value as? LibraryBrowserUiState.Content)?.content
+        if (current == null) {
+            scope.launch { selectTab(LibraryBrowserTab.All, CachePolicy.ForceRefresh) }
+            return
+        }
+        scope.launch { refreshTab(current.selectedTab, current) }
+    }
+
+    /**
+     * 刷新指定页签并在失败时保留 [preserve] 旧内容。与 [selectTab] 不同：不使用 tab spinner（loadingTab），
+     * 而是以 [LibraryBrowserContent.isRefreshing] 覆盖层表达刷新态，且失败不进整页 Error。
+     */
+    private suspend fun refreshTab(tab: LibraryBrowserTab, preserve: LibraryBrowserContent) {
+        _state.value = LibraryBrowserUiState.Content(preserve.copy(isRefreshing = true))
+        val result: DomainResult<LibraryBrowserContent> = when (tab) {
+            LibraryBrowserTab.All -> when (val r = loadAllItems(CachePolicy.ForceRefresh)) {
+                is DomainResult.Success -> {
+                    cacheSeriesAttribution(r.value)
+                    DomainResult.Success(preserve.copy(allItems = r.value))
+                }
+                is DomainResult.Failure -> r
+            }
+            LibraryBrowserTab.Genres -> when (
+                val r = mediaRepo.genres(GenreQuery(serverId, libraryId, CachePolicy.ForceRefresh))
+            ) {
+                is DomainResult.Success -> DomainResult.Success(preserve.copy(genres = r.value))
+                is DomainResult.Failure -> r
+            }
+            LibraryBrowserTab.Folders -> when (val r = loadFolders(CachePolicy.ForceRefresh)) {
+                is DomainResult.Success -> DomainResult.Success(preserve.copy(folders = r.value))
+                is DomainResult.Failure -> r
+            }
+        }
+        _state.value = when (result) {
+            is DomainResult.Success -> LibraryBrowserUiState.Content(result.value.copy(isRefreshing = false))
+            // 失败保留旧内容仅清 isRefreshing（ADR-0041 §4.5），不覆盖为整页 Error。
+            is DomainResult.Failure -> LibraryBrowserUiState.Content(preserve.copy(isRefreshing = false))
+        }
+    }
+
     private suspend fun selectTab(tab: LibraryBrowserTab, cachePolicy: CachePolicy) {
         val current = (_state.value as? LibraryBrowserUiState.Content)?.content
             ?: LibraryBrowserContent(libraryName = libraryName, selectedTab = tab)

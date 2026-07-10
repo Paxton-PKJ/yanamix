@@ -104,6 +104,9 @@ import me.paxton.yanamix.ui.foundation.component.LocalCardHighlighted
 import me.paxton.yanamix.ui.foundation.component.serverCardIconSource
 import me.paxton.yanamix.ui.foundation.component.YanamixIconButton
 import me.paxton.yanamix.ui.foundation.component.YanamixMediaRail
+import me.paxton.yanamix.ui.foundation.component.YanamixRefreshButton
+import me.paxton.yanamix.ui.foundation.component.YanamixRefreshButton
+import me.paxton.yanamix.ui.foundation.component.YanamixRefreshablePage
 import me.paxton.yanamix.ui.foundation.component.YanamixCenteredPanel
 import me.paxton.yanamix.ui.foundation.component.YanamixPanelHeader
 import me.paxton.yanamix.ui.foundation.image.AsyncMediaImage
@@ -130,6 +133,7 @@ fun LibraryScreen(
     topStartInset: Dp = 0.dp,
     topAnchor: Dp = 0.dp,
     onRetry: () -> Unit,
+    onRefresh: () -> Unit,
     onMediaClick: (MediaRef) -> Unit,
     onWatchHistoryClick: (MediaRef, MediaRef?) -> Unit,
     onLibraryClick: (LibrarySummary) -> Unit,
@@ -153,17 +157,24 @@ fun LibraryScreen(
             is LibraryUiState.Loading -> LoadingState(message = "正在加载媒体库…")
             is LibraryUiState.Error -> ErrorState(message = state.message, onRetry = onRetry)
             is LibraryUiState.Empty -> EmptyState(message = "媒体库为空")
-            is LibraryUiState.Content -> LibraryContent(
-                latestItems = state.latestItems,
-                watchHistoryItems = state.watchHistoryItems,
-                sections = state.sections,
-                onMediaClick = onMediaClick,
-                onWatchHistoryClick = onWatchHistoryClick,
-                onLibraryClick = onLibraryClick,
-                contentPadding = contentPadding,
-                onCurrentIndexChanged = onCurrentIndexChanged,
-                onCurrentPagePrimaryLoaded = onCurrentPagePrimaryLoaded,
-            )
+            is LibraryUiState.Content -> YanamixRefreshablePage(
+                isRefreshing = state.isRefreshing,
+                onRefresh = onRefresh,
+                // 刷新按钮改由 ServerBadge 内嵌为胶囊右侧分区（ADR-0043 v1.1），抑制默认右上角浮层。
+                showOverlayButton = false,
+            ) {
+                LibraryContent(
+                    latestItems = state.latestItems,
+                    watchHistoryItems = state.watchHistoryItems,
+                    sections = state.sections,
+                    onMediaClick = onMediaClick,
+                    onWatchHistoryClick = onWatchHistoryClick,
+                    onLibraryClick = onLibraryClick,
+                    contentPadding = contentPadding,
+                    onCurrentIndexChanged = onCurrentIndexChanged,
+                    onCurrentPagePrimaryLoaded = onCurrentPagePrimaryLoaded,
+                )
+            }
         }
 
         // 胶囊悬浮在内容区左上角，点击打开分类管理弹窗。
@@ -172,10 +183,13 @@ fun LibraryScreen(
         if (state is LibraryUiState.Content || state is LibraryUiState.Empty) {
             ServerBadge(
                 server = server,
-                onClick = {
+                // 刷新态仅 Content 携带；Empty 态无内容可刷新叠加，取 false（刷新入口仍可用）。
+                isRefreshing = (state as? LibraryUiState.Content)?.isRefreshing == true,
+                onManageClick = {
                     onCategorySheetOpen()
                     showCategorySheet = true
                 },
+                onRefresh = onRefresh,
                 modifier = Modifier
                     .align(Alignment.TopStart)
                     .padding(start = topStartInset + spacingS, top = badgeTopPadding)
@@ -331,10 +345,18 @@ private fun LibraryContent(
     }
 }
 
+/**
+ * 媒体库左上角服务器胶囊（ADR-0043 v1.1）：做成**分区胶囊**——
+ * 左分区（logo + 服务器名）点击打开分类管理弹窗，与右分区之间以竖向分隔线划开，
+ * 右分区为内嵌刷新按钮（[YanamixRefreshButton]，走与三端键位同一的 [onRefresh]）。
+ * 胶囊整体单一背景 + 圆角裁剪，两分区各自持有点击响应，互不干扰。
+ */
 @Composable
 private fun ServerBadge(
     server: ServerProfile,
-    onClick: () -> Unit,
+    isRefreshing: Boolean,
+    onManageClick: () -> Unit,
+    onRefresh: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val iconSource = serverCardIconSource(server)
@@ -346,26 +368,47 @@ private fun ServerBadge(
         modifier = modifier
             .widthIn(max = 280.dp)
             .clip(CircleShape)
-            .background(MaterialTheme.colorScheme.surfaceContainerHigh)
-            .clickable(
-                onClick = onClick,
-                onClickLabel = strings.openManager,
-            )
-            .padding(horizontal = spacingM, vertical = spacingS),
+            .background(MaterialTheme.colorScheme.surfaceContainerHigh),
     ) {
-        if (iconSource != null) {
-            ServerLogo(
-                icon = iconSource,
-                modifier = Modifier.size(32.dp),
+        // 左分区：logo + 服务器名，点击打开分类管理。weight(fill=false) 使其在触达胶囊上限时
+        // 收缩并让服务器名省略，同时把右分区（分隔线 + 刷新按钮）留在固定宽度。
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier
+                .weight(1f, fill = false)
+                .clickable(
+                    onClick = onManageClick,
+                    onClickLabel = strings.openManager,
+                )
+                .padding(start = spacingM, end = spacingS, top = spacingS, bottom = spacingS),
+        ) {
+            if (iconSource != null) {
+                ServerLogo(
+                    icon = iconSource,
+                    modifier = Modifier.size(32.dp),
+                )
+                Spacer(modifier = Modifier.width(spacingS))
+            }
+            Text(
+                text = server.name,
+                style = MaterialTheme.typography.titleSmall,
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f, fill = false),
             )
-            Spacer(modifier = Modifier.width(spacingS))
         }
-        Text(
-            text = server.name,
-            style = MaterialTheme.typography.titleSmall,
-            color = MaterialTheme.colorScheme.onSurface,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
+        // 分区分隔线：区分「管理」与「刷新」两个可点区域。
+        Box(
+            modifier = Modifier
+                .height(24.dp)
+                .width(1.dp)
+                .background(MaterialTheme.colorScheme.outlineVariant),
+        )
+        // 右分区：刷新按钮（与 F5 / 菜单键位、下拉刷新共用 onRefresh）。
+        YanamixRefreshButton(
+            isRefreshing = isRefreshing,
+            onRefresh = onRefresh,
         )
     }
 }

@@ -48,6 +48,7 @@ import me.paxton.yanamix.ui.foundation.component.RailImagePreloadLayers
 import me.paxton.yanamix.ui.foundation.component.YanamixHighlightableCard
 import me.paxton.yanamix.ui.foundation.component.YanamixMediaRail
 import me.paxton.yanamix.ui.foundation.component.ContinueWatchingCard
+import me.paxton.yanamix.ui.foundation.component.YanamixRefreshablePage
 import me.paxton.yanamix.ui.foundation.component.rememberRailImageLoadState
 import me.paxton.yanamix.ui.foundation.media.toWatchHistoryCardDisplay
 import me.paxton.yanamix.ui.foundation.media.watchHistoryImageUrl
@@ -82,6 +83,7 @@ fun AggregateFavoritesRoute(
         state = state,
         onTabSelected = holder::selectTab,
         onRetry = holder::retry,
+        onRefresh = holder::forceRefresh,
         onMediaClick = onMediaClick,
         onPersonClick = onPersonClick,
         onEpisodeClick = onEpisodeClick,
@@ -143,6 +145,35 @@ class AggregateFavoritesStateHolder(
         scope.launch { load(_state.value.selectedTab) }
     }
 
+    /**
+     * ADR-0041 §5 / ADR-0043：手动刷新（触控下拉 / 桌面 F5 / TV 菜单键）。无条件重扇出当前标签（实时端点），
+     * 绕过本次访问内缓存与脏标记。当前标签已在 Content 态时保留旧分区、只置页级 `isRefreshing` 叠加态
+     * （不闪整页 Loading）；重读失败保留旧数据（不以 Error 覆盖）、仅清 `isRefreshing`。
+     * 语义独立于 [retry]（错误态整页重载）与 [onVisible]（脏标记重读）。
+     */
+    fun forceRefresh() {
+        val tab = _state.value.selectedTab
+        if (_state.value.currentTabState !is AggregateFavoritesTabState.Content) {
+            scope.launch { load(tab) }
+            return
+        }
+        scope.launch {
+            _state.value = _state.value.copy(isRefreshing = true)
+            when (
+                val result = aggregateContentUseCase.favorites(
+                    mediaTypes = tab.mediaTypes,
+                    favoritePeople = tab.favoritePeople,
+                )
+            ) {
+                is DomainResult.Success -> _state.value = _state.value
+                    .withTabState(tab, result.value.toTabState())
+                    .copy(isRefreshing = false)
+                // 失败保留旧分区、仅清刷新态；不伪造成功、不 Error 覆盖（ADR-0041 §4.5）。
+                is DomainResult.Failure -> _state.value = _state.value.copy(isRefreshing = false)
+            }
+        }
+    }
+
     private fun observeDataChanges() {
         scope.launch {
             dataChangeBus.events.collect { event ->
@@ -189,6 +220,7 @@ class AggregateFavoritesStateHolder(
 data class AggregateFavoritesUiState(
     val selectedTab: FavoritesTab = FavoritesTab.Movies,
     val tabStates: Map<FavoritesTab, AggregateFavoritesTabState> = emptyMap(),
+    val isRefreshing: Boolean = false,
 ) {
     val currentTabState: AggregateFavoritesTabState
         get() = tabStates[selectedTab] ?: AggregateFavoritesTabState.Loading
@@ -216,6 +248,7 @@ private fun AggregateFavoritesScreen(
     state: AggregateFavoritesUiState,
     onTabSelected: (FavoritesTab) -> Unit,
     onRetry: () -> Unit,
+    onRefresh: () -> Unit,
     onMediaClick: (MediaRef) -> Unit,
     onPersonClick: (PersonRef) -> Unit,
     onEpisodeClick: (MediaRef, MediaRef) -> Unit,
@@ -223,25 +256,34 @@ private fun AggregateFavoritesScreen(
     val favoritesStrings = favoritesStrings()
     val strings = aggregateFavoritesStrings()
     Column(modifier = Modifier.fillMaxSize()) {
-        // 复用单服务器收藏页的类型标签头（标题 + 5 个类型标签）。
+        // 复用单服务器收藏页的类型标签头（标题 + 刷新按钮 + 5 个类型标签）。
         FavoritesHeader(
             selectedTab = state.selectedTab,
             strings = favoritesStrings,
+            isRefreshing = state.isRefreshing,
+            onRefresh = onRefresh,
             onTabSelected = onTabSelected,
         )
         when (val tabState = state.currentTabState) {
             AggregateFavoritesTabState.Loading -> LoadingState(message = favoritesStrings.loading)
             is AggregateFavoritesTabState.Error -> ErrorState(message = tabState.message, onRetry = onRetry)
             AggregateFavoritesTabState.Empty -> CenteredNotice(message = strings.noParticipatingServers)
-            is AggregateFavoritesTabState.Content -> AggregateFavoritesContent(
-                tab = state.selectedTab,
-                content = tabState,
-                favoritesStrings = favoritesStrings,
-                strings = strings,
-                onMediaClick = onMediaClick,
-                onPersonClick = onPersonClick,
-                onEpisodeClick = onEpisodeClick,
-            )
+            is AggregateFavoritesTabState.Content -> YanamixRefreshablePage(
+                isRefreshing = state.isRefreshing,
+                onRefresh = onRefresh,
+                // 刷新按钮改由 FavoritesHeader 标题行内嵌（ADR-0043 v1.1），抑制默认右上角浮层。
+                showOverlayButton = false,
+            ) {
+                AggregateFavoritesContent(
+                    tab = state.selectedTab,
+                    content = tabState,
+                    favoritesStrings = favoritesStrings,
+                    strings = strings,
+                    onMediaClick = onMediaClick,
+                    onPersonClick = onPersonClick,
+                    onEpisodeClick = onEpisodeClick,
+                )
+            }
         }
     }
 }

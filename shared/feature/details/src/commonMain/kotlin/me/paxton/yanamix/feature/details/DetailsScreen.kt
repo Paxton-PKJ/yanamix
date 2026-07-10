@@ -128,6 +128,7 @@ import me.paxton.yanamix.ui.foundation.component.LocalCardHighlighted
 import me.paxton.yanamix.ui.foundation.component.YanamixDropdownMenu
 import me.paxton.yanamix.ui.foundation.component.YanamixDropdownMenuItem
 import me.paxton.yanamix.ui.foundation.component.YanamixIconButton
+import me.paxton.yanamix.ui.foundation.component.YanamixRefreshablePage
 import me.paxton.yanamix.ui.foundation.image.AsyncMediaImage
 import me.paxton.yanamix.ui.foundation.state.ErrorState
 import me.paxton.yanamix.ui.foundation.state.LoadingState
@@ -151,6 +152,7 @@ private val DetailsPlayButtonWidth = 144.dp
 fun DetailsScreen(
     state: DetailsUiState,
     onRetry: () -> Unit,
+    onRefresh: () -> Unit,
     onPlay: (MediaRef, Boolean, Duration?) -> Unit,
     onPersonClick: (PersonRef) -> Unit,
     onSelectSeason: (Int?) -> Unit,
@@ -170,21 +172,26 @@ fun DetailsScreen(
     when (state) {
         is DetailsUiState.Loading -> LoadingState(message = "正在加载详情…")
         is DetailsUiState.Error -> ErrorState(message = state.message, onRetry = onRetry)
-        is DetailsUiState.Content -> DetailsContent(
-            state = state,
-            onPlay = onPlay,
-            onPersonClick = onPersonClick,
-            onSelectSeason = onSelectSeason,
-            onSelectEpisode = onSelectEpisode,
-            onSelectAudioTrack = onSelectAudioTrack,
-            onSelectSubtitleTrack = onSelectSubtitleTrack,
-            onSelectSource = onSelectSource,
-            onToggleFavorite = onToggleFavorite,
-            onToggleWatched = onToggleWatched,
-            onCrossServerMatchClick = onCrossServerMatchClick,
-            contentPadding = contentPadding,
-            onCoverImageLoaded = onCoverImageLoaded,
-        )
+        is DetailsUiState.Content -> YanamixRefreshablePage(
+            isRefreshing = state.isRefreshing,
+            onRefresh = onRefresh,
+        ) {
+            DetailsContent(
+                state = state,
+                onPlay = onPlay,
+                onPersonClick = onPersonClick,
+                onSelectSeason = onSelectSeason,
+                onSelectEpisode = onSelectEpisode,
+                onSelectAudioTrack = onSelectAudioTrack,
+                onSelectSubtitleTrack = onSelectSubtitleTrack,
+                onSelectSource = onSelectSource,
+                onToggleFavorite = onToggleFavorite,
+                onToggleWatched = onToggleWatched,
+                onCrossServerMatchClick = onCrossServerMatchClick,
+                contentPadding = contentPadding,
+                onCoverImageLoaded = onCoverImageLoaded,
+            )
+        }
     }
 }
 

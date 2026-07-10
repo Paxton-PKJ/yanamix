@@ -125,18 +125,45 @@ class LibraryStateHolder(
     }
 
     fun retry() {
+        forceRefresh()
+    }
+
+    /**
+     * ADR-0041 §5 / ADR-0043：手动刷新（触控下拉 / 桌面 F5 / TV 菜单键）。绕过缓存与脏标记，
+     * 走 `ForceRefresh` 无条件重读。已在 Content 态则保留旧内容、只置 `isRefreshing` 叠加态（不闪整页
+     * Loading）；非 Content 态由 [load] 走整页 Loading（无旧内容可保留）。语义独立于 [onVisible]（脏标记重读）。
+     * `retry()`（错误态重试）复用同一路径。
+     */
+    fun forceRefresh() {
         scope.launch {
             val current = _state.value
             if (current is LibraryUiState.Content) {
                 _state.value = current.copy(isRefreshing = true)
+                // 内容态手动刷新失败时保留旧内容（ADR-0041 §4.5 / ADR-0043 决策）：把刷新前内容传入 load，
+                // 失败分支恢复该内容并清 isRefreshing，而非以 Error 覆盖整页。
+                load(CachePolicy.ForceRefresh, preserveOnError = current)
+            } else {
+                load(CachePolicy.ForceRefresh)
             }
-            load(CachePolicy.ForceRefresh)
         }
     }
 
-    private suspend fun load(cachePolicy: CachePolicy) {
+    /**
+     * @param preserveOnError 非空表示本次为「内容态手动刷新」：任一数据源失败时恢复该内容（清 isRefreshing）、
+     *   保留旧数据，不以 Error 覆盖整页（ADR-0041 §4.5：失败保留旧数据，不伪造成功、不静默清脏）。
+     *   为空则为初次加载 / 错误重试：失败走整页 Error（既有语义）。
+     */
+    private suspend fun load(
+        cachePolicy: CachePolicy,
+        preserveOnError: LibraryUiState.Content? = null,
+    ) {
         if (_state.value !is LibraryUiState.Content) {
             _state.value = LibraryUiState.Loading
+        }
+        // 失败落地：内容态刷新→恢复旧内容（清 isRefreshing）；否则整页 Error。
+        fun fail(message: String) {
+            _state.value = preserveOnError?.copy(isRefreshing = false)
+                ?: LibraryUiState.Error(message)
         }
 
         val latestItemsResult = mediaRepo.latest(
@@ -159,7 +186,7 @@ class LibraryStateHolder(
         val watchHistoryItems = when (watchHistoryResult) {
             is DomainResult.Success -> watchHistoryResult.value
             is DomainResult.Failure -> {
-                _state.value = LibraryUiState.Error(watchHistoryResult.error.message)
+                fail(watchHistoryResult.error.message)
                 return
             }
         }
@@ -168,7 +195,7 @@ class LibraryStateHolder(
         val libraries = when (libsResult) {
             is DomainResult.Success -> libsResult.value
             is DomainResult.Failure -> {
-                _state.value = LibraryUiState.Error(libsResult.error.message)
+                fail(libsResult.error.message)
                 return
             }
         }
@@ -213,7 +240,7 @@ class LibraryStateHolder(
             val items = when (itemsResult) {
                 is DomainResult.Success -> itemsResult.value
                 is DomainResult.Failure -> {
-                    _state.value = LibraryUiState.Error(itemsResult.error.message)
+                    fail(itemsResult.error.message)
                     return
                 }
             }

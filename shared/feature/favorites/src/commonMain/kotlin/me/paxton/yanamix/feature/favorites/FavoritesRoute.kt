@@ -84,6 +84,8 @@ import me.paxton.yanamix.ui.foundation.component.YanamixMediaGrid
 import me.paxton.yanamix.ui.foundation.component.YanamixModalSheet
 import me.paxton.yanamix.ui.foundation.component.YanamixSelectionRow
 import me.paxton.yanamix.ui.foundation.component.YanamixTextButton
+import me.paxton.yanamix.ui.foundation.component.YanamixRefreshButton
+import me.paxton.yanamix.ui.foundation.component.YanamixRefreshablePage
 import me.paxton.yanamix.ui.foundation.image.AsyncMediaImage
 import me.paxton.yanamix.ui.foundation.state.ErrorState
 import me.paxton.yanamix.ui.foundation.state.LoadingState
@@ -108,6 +110,7 @@ fun FavoritesRoute(
         onFilterChange = holder::updateFilter,
         onDisplayStyleChange = holder::updateDisplayStyle,
         onRetry = holder::retry,
+        onRefresh = holder::forceRefresh,
         onMediaClick = onMediaClick,
         onPersonClick = onPersonClick,
         onEpisodeClick = onEpisodeClick,
@@ -244,6 +247,25 @@ class FavoritesStateHolder(
         scope.launch { load(_state.value.selectedTab) }
     }
 
+    /**
+     * ADR-0041 §5 / ADR-0043：手动刷新（触控下拉 / 桌面 F5 / TV 菜单键）。无条件重读当前标签（实时端点，
+     * 每次读即最新），绕过本次访问内的缓存与脏标记。当前标签已在 Content 态时保留旧结果、只置页级
+     * `isRefreshing` 叠加态（不闪整页 Loading）；重读失败保留旧数据（[reloadTab] 已保证），仅清 `isRefreshing`。
+     * 语义独立于 [retry]（错误态整页重载）与 [onVisible]（脏标记重读）。
+     */
+    fun forceRefresh() {
+        val tab = _state.value.selectedTab
+        scope.launch {
+            if (_state.value.currentTabState is FavoritesTabState.Content) {
+                _state.value = _state.value.copy(isRefreshing = true)
+                reloadTab(tab)
+                _state.value = _state.value.copy(isRefreshing = false)
+            } else {
+                load(tab)
+            }
+        }
+    }
+
     private suspend fun load(tab: FavoritesTab) {
         _state.value = _state.value.withTabState(tab, FavoritesTabState.Loading)
         val query = MediaQuery(
@@ -295,6 +317,8 @@ data class FavoritesUiState(
     val selectedTab: FavoritesTab = FavoritesTab.Movies,
     val tabStates: Map<FavoritesTab, FavoritesTabState> = emptyMap(),
     val displayStyles: Map<FavoritesTab, FavoritesDisplayStyle> = emptyMap(),
+    // ADR-0043：当前可见标签手动刷新中的叠加态（保留旧结果 + 顶部/下拉刷新指示）。页级单值：一次只刷可见标签。
+    val isRefreshing: Boolean = false,
 ) {
     val currentTabState: FavoritesTabState
         get() = tabStates[selectedTab] ?: FavoritesTabState.Loading
@@ -342,6 +366,7 @@ private fun FavoritesScreen(
     onFilterChange: (FavoritesFilterState) -> Unit,
     onDisplayStyleChange: (FavoritesDisplayStyle) -> Unit,
     onRetry: () -> Unit,
+    onRefresh: () -> Unit,
     onMediaClick: (MediaRef) -> Unit,
     onPersonClick: (PersonRef) -> Unit,
     onEpisodeClick: (MediaRef, MediaRef) -> Unit,
@@ -351,22 +376,31 @@ private fun FavoritesScreen(
         FavoritesHeader(
             selectedTab = state.selectedTab,
             strings = strings,
+            isRefreshing = state.isRefreshing,
+            onRefresh = onRefresh,
             onTabSelected = onTabSelected,
         )
         when (val tabState = state.currentTabState) {
             FavoritesTabState.Loading -> LoadingState(message = strings.loading)
             is FavoritesTabState.Error -> ErrorState(message = tabState.message, onRetry = onRetry)
-            is FavoritesTabState.Content -> FavoritesContent(
-                tab = state.selectedTab,
-                content = tabState,
-                displayStyle = state.displayStyleFor(state.selectedTab),
-                strings = strings,
-                onFilterChange = onFilterChange,
-                onDisplayStyleChange = onDisplayStyleChange,
-                onMediaClick = onMediaClick,
-                onPersonClick = onPersonClick,
-                onEpisodeClick = onEpisodeClick,
-            )
+            is FavoritesTabState.Content -> YanamixRefreshablePage(
+                isRefreshing = state.isRefreshing,
+                onRefresh = onRefresh,
+                // 刷新按钮改由 FavoritesHeader 标题行内嵌（ADR-0043 v1.1），抑制默认右上角浮层。
+                showOverlayButton = false,
+            ) {
+                FavoritesContent(
+                    tab = state.selectedTab,
+                    content = tabState,
+                    displayStyle = state.displayStyleFor(state.selectedTab),
+                    strings = strings,
+                    onFilterChange = onFilterChange,
+                    onDisplayStyleChange = onDisplayStyleChange,
+                    onMediaClick = onMediaClick,
+                    onPersonClick = onPersonClick,
+                    onEpisodeClick = onEpisodeClick,
+                )
+            }
         }
     }
 }
@@ -375,16 +409,29 @@ private fun FavoritesScreen(
 internal fun FavoritesHeader(
     selectedTab: FavoritesTab,
     strings: FavoritesStrings,
+    isRefreshing: Boolean,
+    onRefresh: () -> Unit,
     onTabSelected: (FavoritesTab) -> Unit,
 ) {
     Column(
         modifier = Modifier.padding(horizontal = spacingL, vertical = spacingM),
         verticalArrangement = Arrangement.spacedBy(spacingS),
     ) {
-        Text(
-            text = strings.title,
-            style = MaterialTheme.typography.headlineMedium,
-        )
+        // 标题与刷新按钮同行（ADR-0043 v1.1）：刷新走与三端键位、下拉刷新同一的 onRefresh。
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = strings.title,
+                style = MaterialTheme.typography.headlineMedium,
+                modifier = Modifier.weight(1f),
+            )
+            YanamixRefreshButton(
+                isRefreshing = isRefreshing,
+                onRefresh = onRefresh,
+            )
+        }
         me.paxton.yanamix.ui.foundation.component.YanamixSegmentedControl(
             options = FavoritesTab.entries,
             selected = selectedTab,

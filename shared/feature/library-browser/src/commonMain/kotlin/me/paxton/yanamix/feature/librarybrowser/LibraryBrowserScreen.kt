@@ -37,6 +37,7 @@ import me.paxton.yanamix.ui.foundation.component.YanamixActionSurface
 import me.paxton.yanamix.ui.foundation.component.YanamixHighlightableCard
 import me.paxton.yanamix.ui.foundation.component.LocalCardHighlighted
 import me.paxton.yanamix.ui.foundation.component.YanamixMediaGrid
+import me.paxton.yanamix.ui.foundation.component.YanamixRefreshablePage
 import me.paxton.yanamix.ui.foundation.component.YanamixSegmentedControl
 import me.paxton.yanamix.ui.foundation.state.EmptyState
 import me.paxton.yanamix.ui.foundation.state.ErrorState
@@ -54,6 +55,7 @@ fun LibraryBrowserScreen(
     state: LibraryBrowserUiState,
     onTabSelected: (LibraryBrowserTab) -> Unit,
     onRetry: () -> Unit,
+    onRefresh: () -> Unit,
     onMediaClick: (MediaRef) -> Unit,
     onGenreClick: (GenreRef) -> Unit,
     onFolderClick: (MediaRef, String) -> Unit,
@@ -63,15 +65,20 @@ fun LibraryBrowserScreen(
     when (state) {
         is LibraryBrowserUiState.Loading -> LoadingState(message = strings.loading)
         is LibraryBrowserUiState.Error -> ErrorState(message = state.message, onRetry = onRetry)
-        is LibraryBrowserUiState.Content -> LibraryBrowserBody(
-            content = state.content,
-            strings = strings,
-            onTabSelected = onTabSelected,
-            onMediaClick = onMediaClick,
-            onGenreClick = onGenreClick,
-            onFolderClick = onFolderClick,
-            contentPadding = contentPadding,
-        )
+        is LibraryBrowserUiState.Content -> YanamixRefreshablePage(
+            isRefreshing = state.content.isRefreshing,
+            onRefresh = onRefresh,
+        ) {
+            LibraryBrowserBody(
+                content = state.content,
+                strings = strings,
+                onTabSelected = onTabSelected,
+                onMediaClick = onMediaClick,
+                onGenreClick = onGenreClick,
+                onFolderClick = onFolderClick,
+                contentPadding = contentPadding,
+            )
+        }
     }
 }
 
@@ -79,6 +86,7 @@ fun LibraryBrowserScreen(
 fun MediaListScreen(
     state: MediaListUiState,
     onRetry: () -> Unit,
+    onRefresh: () -> Unit,
     onMediaClick: (MediaRef) -> Unit,
     contentPadding: PaddingValues = PaddingValues(0.dp),
 ) {
@@ -86,13 +94,18 @@ fun MediaListScreen(
     when (state) {
         is MediaListUiState.Loading -> LoadingState(message = strings.loading)
         is MediaListUiState.Error -> ErrorState(message = state.message, onRetry = onRetry)
-        is MediaListUiState.Content -> MediaListContent(
-            title = state.title,
-            items = state.items,
-            strings = strings,
-            onMediaClick = onMediaClick,
-            contentPadding = contentPadding,
-        )
+        is MediaListUiState.Content -> YanamixRefreshablePage(
+            isRefreshing = state.isRefreshing,
+            onRefresh = onRefresh,
+        ) {
+            MediaListContent(
+                title = state.title,
+                items = state.items,
+                strings = strings,
+                onMediaClick = onMediaClick,
+                contentPadding = contentPadding,
+            )
+        }
     }
 }
 

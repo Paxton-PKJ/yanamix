@@ -10,6 +10,46 @@
 
 ## 执行留痕
 
+##### v1.141（2026-07-09）
+
+状态：**手动刷新按钮按页放置改造**（ADR-0043 v1.1）已完成——取代 v1.140 落地时的「指针 / 遥控态一律右上角浮层按钮」统一放置契约。
+
+背景：用户要求「媒体库页面的刷新按钮移动到 logo 胶囊内部右侧，做成分区胶囊；收藏、聚合历史页面刷新按钮和页面标题同行；搜索页面不需要刷新按钮」。v1.140 落地时刷新按钮为 `YanamixRefreshablePage` 内私有 `RefreshOverlayButton`，指针 / 遥控态统一叠加在页面右上角，与本次的按页放置诉求冲突。
+
+方案（中变更，见 ADR-0043 v1.1 Revision History；不新增 route / 目的地 / 参数 / 跳转，导航契约不变）：
+
+- **`YanamixRefreshablePage` 新增 `showOverlayButton: Boolean = true` 开关**：默认沿用右上角浮层（未自定义放置的页面行为不变）；页面自定义放置时传 `false` 抑制默认叠加。触控端下拉刷新与三平台按键触发（F5 / Menu）不变。
+- **私有 `RefreshOverlayButton` 提升为公开可复用 `YanamixRefreshButton(isRefreshing, onRefresh, modifier)`**：进度指示、刷新中禁用、i18n「刷新 / Refresh」标签，供各页在自选位置渲染同一按钮。
+- **媒体库**：刷新按钮移入 `ServerBadge` logo 胶囊，做成分区胶囊——原「logo + 服务器名」段保留原有点击（打开分类管理），右侧以 1dp 分隔线分出独立刷新段。`isRefreshing` 经 `(state as? LibraryUiState.Content)?.isRefreshing == true` 取值。
+- **收藏 / 聚合收藏**：共享 `FavoritesHeader` 标题包进 Row，标题占 `weight(1f)`、右侧 `YanamixRefreshButton`；一处改动覆盖两页。
+- **聚合历史**：标题 Text 改为标题 + 刷新按钮同行 Row。
+- **搜索 / 聚合搜索**：拆除 `YanamixRefreshablePage` 包裹与 `onRefresh` 线路（搜索页不需要刷新按钮）；holder 侧 `forceRefresh()` 及其单测保留（独立测试域逻辑，非 UI 耦合，不删）。
+
+约束守恒：未新增无依据超时 / 上限 / 重试 / 截断 / 静默回退；`showOverlayButton` 默认 true 保持既有页面行为不变；新增无障碍文案沿用 `localizedAppText` 分支。
+
+验证：`:shared:ui:foundation`、`:shared:feature:{library,favorites,aggregate-history,search}` `compileKotlinDesktop` / `compileAndroidMain`；search 模块 `desktopTest`（forceRefresh 单测保留全绿）。
+
+证据：`shared/ui/foundation/.../component/YanamixRefreshablePage.kt`、`shared/feature/library/.../LibraryScreen.kt`、`shared/feature/favorites/.../FavoritesRoute.kt`、`AggregateFavoritesRoute.kt`、`shared/feature/aggregate-history/.../AggregateHistoryRoute.kt`、`shared/feature/search/.../SearchRoute.kt`、`AggregateSearchRoute.kt`、`docs/adr/0043-manual-refresh-three-platform.md`。
+
+##### v1.140（2026-07-09）
+
+状态：**三平台手动刷新落地**（ADR-0043）已完成——ADR-0041 §5「手动刷新（触控下拉 / 指针刷新键 / TV 菜单键）走 `ForceRefresh`，绕过脏标记无条件重读」此前只有设计、无实现，本次补齐全部内容页 × 桌面 / 移动 / TV 三平台的接线。
+
+背景：ADR-0041 定稿时手动刷新仅列为「与错误重试保持独立」的设计条目（§5），落地阶段只实现了「数据变更总线 + 可见性重读」主线（v1.136），§5 一直悬空。用户要求「调研如何合理地给本项目当前各页面添加刷新功能，桌面 / 移动 / TV」，并授权按调研自主决策。
+
+方案（中变更，见 ADR-0043；不新增 route / 目的地 / 参数 / 跳转，导航契约不变）：
+
+- **统一入口件 `YanamixRefreshablePage`（`shared/ui/foundation`）**：按 `LocalInputMode` 分发三平台交互——`Touch` → Material3 `PullToRefreshBox` 下拉刷新；`Pointer` → F5 键 + 右上角刷新浮层按钮；`Remote` → 遥控器菜单键 + 右上角刷新浮层按钮。仅接管 Content 态可滚动主体，Loading / Error / Empty 与页头 / 输入框 / 标签栏不包裹。
+- **holder 契约 `forceRefresh()`**（区别于 `retry()`）：Content 态先置 `isRefreshing = true` 并以 `preserveOnError = current` 重读（重读期不闪 Loading）；重读失败按 ADR-0041 §4.5 保留旧内容、仅清 `isRefreshing`，不覆盖为 Error、不伪造成功；非 Content 态退化为整页 `load()` / `retry()`。缓存端点（Library / LibraryBrowse / MediaList）刷新走 `ForceRefresh` CachePolicy，实时端点（Favorites / AggregateHistory / Details / PersonDetails / Search / AggregateSearch）无条件 `load()`。
+- **页面级 vs 内容级 `isRefreshing`**：收藏 / 聚合收藏为页面级（`FavoritesUiState` / `AggregateFavoritesUiState`，因多标签共享刷新态），其余为 Content 级。
+- **接线覆盖 9 个 Screen**：Library、LibraryBrowser、MediaList、Search、AggregateSearch、Details、PersonDetails、Favorites、AggregateFavorites、AggregateHistory，各 Route 透传 `holder::forceRefresh`。
+
+约束守恒：未新增无依据超时 / 上限 / 重试 / 截断 / 静默回退；刷新失败显式保留旧数据（§4.5），不注入 logger、不伪造成功；`YanamixRefreshablePage` 新增用户可见文案（刷新按钮无障碍描述）经 `localizedAppText` / `AppDisplayLanguage` 分支提供。
+
+验证：`:shared:feature:{search,details,person-details,favorites,aggregate-history,library,library-browser}:compileKotlinDesktop` BUILD SUCCESSFUL（26s）；同组 `:compileAndroidMain` BUILD SUCCESSFUL（23s）；`:shared:feature:details:desktopTest --tests DetailsStateHolderTest` 全绿（含新增 forceRefresh 生命周期 / 失败保留旧内容 / 错误态退化整页三项）。
+
+证据：`shared/ui/foundation/.../component/YanamixRefreshablePage.kt`、各 holder `forceRefresh()`、`docs/adr/0043-manual-refresh-three-platform.md`、`docs/fix-reports/manual-refresh-three-platform.md`。
+
 ##### v1.139（2026-07-09）
 
 状态：**聚合收藏「集」卡改用媒体库「继续观看」卡样式**（ADR-0042 卡片观感统一续）已完成——取代 v1.138「集卡本体不变」的旧决策。

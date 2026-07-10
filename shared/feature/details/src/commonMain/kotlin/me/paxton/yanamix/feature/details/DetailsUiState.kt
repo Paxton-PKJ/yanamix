@@ -43,6 +43,11 @@ sealed interface DetailsUiState {
          * 聚合模式关闭或参与聚合服务器不足时为 [CrossServerMatchState.Hidden]，卡片块整体不渲染。
          */
         val crossServer: CrossServerMatchState = CrossServerMatchState.Hidden,
+        /**
+         * 手动刷新进行中（ADR-0043）。为 true 时页面在保留现有内容的同时展示刷新指示，
+         * 刷新完成（成功替换内容或失败保留旧内容）后回落为 false。
+         */
+        val isRefreshing: Boolean = false,
     ) : DetailsUiState {
         val seasons: List<SeasonSummary> get() = detail.seasons
 
