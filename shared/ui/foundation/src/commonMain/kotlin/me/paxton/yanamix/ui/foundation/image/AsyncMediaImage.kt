@@ -29,6 +29,7 @@ import coil3.compose.asPainter
 import coil3.memory.MemoryCache
 import coil3.request.ImageRequest
 import coil3.request.crossfade
+import coil3.size.Size
 import kotlinx.coroutines.delay
 import me.paxton.yanamix.ui.foundation.theme.cornerRadiusS
 
@@ -51,6 +52,13 @@ import me.paxton.yanamix.ui.foundation.theme.cornerRadiusS
  *
  * @param loadImage 为 false 时仅显示占位、不发请求；沿用「追加不回退」语义——一旦 true 不应翻回 false，
  *   否则来回滑动会出现已渲染/未渲染硬切闪烁。
+ *
+ * @param fullSize 为 true 时按源图原始分辨率解码（[Size.ORIGINAL]）并使用独立内存缓存键（`"$url@full"`）。
+ *   供全屏 hero 图（推荐页 / 详情页顶部大图）使用：默认按布局约束解码的位图在窗口放大后会被 upscale 而模糊，
+ *   且同一 URL 被小卡片（search/favorites/watch-history）按约束先解码占坑后，hero 命中分支会拿到小图同样糊。
+ *   独立内存键让 hero 全分辨率位图与小卡片按约束位图各存各的，互不污染；hero 从全图缩放永不糊。
+ *   磁盘缓存键仍用 [url]（磁盘存原始下载字节，与解码尺寸无关，避免同图重复落盘）。
+ *   默认 false，对现有调用方（卡片 / logo / 头像等小图）非破坏，维持其低内存的按约束解码。
  */
 @Composable
 fun AsyncMediaImage(
@@ -65,8 +73,11 @@ fun AsyncMediaImage(
     onError: () -> Unit = {},
     loadImage: Boolean = true,
     preload: Boolean = false,
+    fullSize: Boolean = false,
     onImageLoaded: (Image) -> Unit = {},
 ) {
+    // 全尺寸 hero 用独立内存缓存键，与小卡片的按约束解码分槽存储（见 fullSize 参数说明）。
+    val memoryCacheKey = mediaImageMemoryCacheKey(url, fullSize)
     val platformContext = LocalPlatformContext.current
     val imageLoader = LocalImageLoader.current ?: remember(platformContext) { ImageLoader(platformContext) }
     val failedRegistry = LocalFailedImageRegistry.current
@@ -81,7 +92,7 @@ fun AsyncMediaImage(
     // 被命中分支替换」造成整页闪烁。只在重新挂载（LazyList 回收后重新进入组合）时重查。
     // 命中时无视 loadImage——位图已在内存，渲染不发请求、无开销；loadImage 仅在「内存未命中」时
     // 阻止发起新加载。这同时避免纵向快速滚动时回收 rail 后重组首帧 loadImage 暂为 false 的 1 帧闪烁。
-    val cached = remember(url) { imageLoader.memoryCache?.get(MemoryCache.Key(url)) }
+    val cached = remember(memoryCacheKey) { imageLoader.memoryCache?.get(MemoryCache.Key(memoryCacheKey)) }
     if (cached != null) {
         // 预加载模式下命中即达目的（位图已在内存），不绘制——预加载层尺寸为 0，绘制会因
         // ContentScale.Crop 在 0 尺寸上算出负 inset 而崩溃，且预加载无需可见输出。
@@ -126,11 +137,13 @@ fun AsyncMediaImage(
     var retryNonce by remember(url) { mutableIntStateOf(0) }
     var errorTick by remember(url) { mutableIntStateOf(0) }
 
-    val request = remember(url) {
+    val request = remember(url, memoryCacheKey, fullSize) {
         ImageRequest.Builder(platformContext)
             .data(url)
-            .memoryCacheKey(url)
+            // 内存键随 fullSize 切换（url@full / url）；磁盘键恒为 url（原始字节与解码尺寸无关）。
+            .memoryCacheKey(memoryCacheKey)
             .diskCacheKey(url)
+            .apply { if (fullSize) size(Size.ORIGINAL) }
             .crossfade(ImageTransitionSpec.crossfadeMillis)
             .build()
     }
@@ -157,7 +170,7 @@ fun AsyncMediaImage(
                 // SubcomposeAsyncImage 的 onSuccess 是零参回调，不直接暴露已加载 Image。
                 // Coil 在 onSuccess 触发前已把解码结果写入内存缓存（key=url），故此处查内存缓存取 Image
                 // 交给 onImageLoaded，与内存命中分支同源。onSuccess 与缓存写入是 Coil 内部顺序保证的。
-                val loaded = imageLoader.memoryCache?.get(MemoryCache.Key(url))?.image
+                val loaded = imageLoader.memoryCache?.get(MemoryCache.Key(memoryCacheKey))?.image
                 if (loaded != null) onImageLoaded(loaded)
             },
             onError = {
@@ -174,6 +187,16 @@ fun AsyncMediaImage(
         )
     }
 }
+
+/**
+ * 计算 [AsyncMediaImage] 的内存缓存键。
+ *
+ * [fullSize]=false（卡片 / logo / 头像等小图）：键为 [url] 本身，沿用「同 URL 共用一张按约束解码位图」。
+ * [fullSize]=true（全屏 hero）：键为 `"$url@full"`，与按约束解码分槽存储，使 hero 的全分辨率位图不被
+ * 小卡片先占坑的小图污染，也不会反过来把全图压给小卡片。仅作用于内存键；磁盘键恒为 [url]。
+ */
+internal fun mediaImageMemoryCacheKey(url: String, fullSize: Boolean): String =
+    if (fullSize) "$url@full" else url
 
 /**
  * Logo image that renders nothing while loading, on error, or when [url] is null. Unlike

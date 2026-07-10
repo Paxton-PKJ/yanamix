@@ -453,6 +453,8 @@ private fun DetailsHeroBackdrop(
                 modifier = Modifier.fillMaxSize(),
                 contentScale = ContentScale.Crop,
                 placeholderLabel = null,
+                // 详情页顶部大图（宽度随窗口放大）：按源图原始分辨率解码，避免 resize 放大后 upscale 模糊。
+                fullSize = true,
                 onImageLoaded = onCoverImageLoaded ?: {},
             )
         }
