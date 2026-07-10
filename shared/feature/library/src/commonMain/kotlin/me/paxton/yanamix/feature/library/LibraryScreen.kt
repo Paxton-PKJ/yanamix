@@ -836,6 +836,8 @@ private fun RecommendationPageImagePreloader(
             modifier = Modifier.fillMaxSize(),
             contentScale = ContentScale.Crop,
             placeholderLabel = null,
+            // 与 RecommendationPage 实际渲染同键（url@full），预加载的全尺寸位图才能被翻页后的 hero 命中。
+            fullSize = true,
             onSuccess = onPrimaryImageAttempted,
             onError = onPrimaryImageAttempted,
         )
@@ -1033,6 +1035,7 @@ private fun RecommendationPage(
                         modifier = Modifier.fillMaxSize(),
                         contentScale = ContentScale.Crop,
                         placeholderLabel = null,
+                        fullSize = true,
                         onSuccess = onPrimaryImageAttempted,
                         onError = onPrimaryImageAttempted,
                         onImageLoaded = onPrimaryImageLoaded ?: {},
@@ -1045,6 +1048,7 @@ private fun RecommendationPage(
                         modifier = Modifier.fillMaxSize(),
                         contentScale = ContentScale.Crop,
                         placeholderLabel = null,
+                        fullSize = true,
                         onSuccess = onPrimaryImageAttempted,
                         onError = onPrimaryImageAttempted,
                         onImageLoaded = onPrimaryImageLoaded ?: {},
@@ -1059,6 +1063,7 @@ private fun RecommendationPage(
                             .blur(32.dp),
                         contentScale = ContentScale.Crop,
                         placeholderLabel = null,
+                        fullSize = true,
                         onSuccess = onPrimaryImageAttempted,
                         onError = onPrimaryImageAttempted,
                         onImageLoaded = onPrimaryImageLoaded ?: {},
@@ -1071,6 +1076,7 @@ private fun RecommendationPage(
                             .fillMaxSize(0.4f),
                         contentScale = ContentScale.Fit,
                         placeholderLabel = null,
+                        fullSize = true,
                     )
                 }
             }
