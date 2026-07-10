@@ -2,9 +2,14 @@ package me.paxton.yanamix.data.server
 
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.async
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import me.paxton.yanamix.datasource.api.DatasourceAuthRequest
 import me.paxton.yanamix.datasource.api.DatasourceAuthSession
@@ -40,6 +45,7 @@ import me.paxton.yanamix.domain.server.ServerConnectionLine
 import me.paxton.yanamix.platform.api.storage.SettingsStore
 import me.paxton.yanamix.platform.api.storage.TokenStore
 
+@OptIn(ExperimentalCoroutinesApi::class)
 class RealServerRepositoryTest {
     @Test
     fun loginPersistsServerAndTokenThenRestoresCurrentUser() = runTest {
@@ -103,6 +109,564 @@ class RealServerRepositoryTest {
     }
 
     @Test
+    fun sidebarServersMigratesLegacyVisibleSixOnceAndClearsUsageFields() = runTest {
+        val settingsStore = MemorySettingsStore()
+        settingsStore.seedString(
+            "emby.servers",
+            """
+            {"servers":[
+              {"id":"s-freq7","name":"Freq7","baseUrl":"https://f7.test","type":"Emby","usageCount":7,"lastUsedAt":100,"session":{"sessionId":"a","userId":"u","userName":"U"}},
+              {"id":"s-freq6","name":"Freq6","baseUrl":"https://f6.test","type":"Emby","usageCount":6,"lastUsedAt":200,"session":{"sessionId":"b","userId":"u","userName":"U"}},
+              {"id":"s-freq5","name":"Freq5","baseUrl":"https://f5.test","type":"Emby","usageCount":5,"lastUsedAt":300,"session":{"sessionId":"c","userId":"u","userName":"U"}},
+              {"id":"s-freq4","name":"Freq4","baseUrl":"https://f4.test","type":"Emby","usageCount":4,"lastUsedAt":400,"session":{"sessionId":"d","userId":"u","userName":"U"}},
+              {"id":"s-tie-new","name":"TieNew","baseUrl":"https://tn.test","type":"Emby","usageCount":3,"lastUsedAt":600,"session":{"sessionId":"e","userId":"u","userName":"U"}},
+              {"id":"s-tie-old","name":"TieOld","baseUrl":"https://to.test","type":"Emby","usageCount":3,"lastUsedAt":500,"session":{"sessionId":"f","userId":"u","userName":"U"}},
+              {"id":"s-seventh","name":"Seventh","baseUrl":"https://seventh.test","type":"Emby","usageCount":2,"lastUsedAt":999,"session":{"sessionId":"g","userId":"u","userName":"U"}},
+              {"id":"s-logged-out","name":"LoggedOut","baseUrl":"https://out.test","type":"Emby","usageCount":99,"lastUsedAt":999}
+            ]}
+            """.trimIndent(),
+        )
+        val repository = RealServerRepository(FakeAuthDatasource(), settingsStore, MemoryTokenStore())
+
+        val migrated = assertIs<DomainResult.Success<List<me.paxton.yanamix.domain.server.ServerProfile>>>(
+            repository.sidebarServers(),
+        )
+
+        assertEquals(
+            listOf("s-freq7", "s-freq6", "s-freq5", "s-freq4", "s-tie-new", "s-tie-old"),
+            migrated.value.map { it.id.value },
+        )
+        assertTrue(migrated.value.all { it.loggedIn && it.pinnedToSidebar })
+        val savedPins = settingsStore.readString("emby.sidebarPinnedServers").orEmpty()
+        assertTrue(savedPins.contains("s-freq7"))
+        assertTrue(!savedPins.contains("s-seventh"))
+        val cleanedRecords = settingsStore.readString("emby.servers").orEmpty()
+        assertTrue(!cleanedRecords.contains("usageCount"))
+        assertTrue(!cleanedRecords.contains("lastUsedAt"))
+
+        // 已有显式空列表时表示用户主动清空，不得再次按旧算法迁移。
+        migrated.value.forEach { server ->
+            assertIs<DomainResult.Success<Unit>>(repository.updateServerPinnedToSidebar(server.id, false))
+        }
+        assertEquals(
+            emptyList(),
+            assertIs<DomainResult.Success<List<me.paxton.yanamix.domain.server.ServerProfile>>>(
+                repository.sidebarServers(),
+            ).value,
+        )
+    }
+
+    @Test
+    fun newLoginDefaultsUnpinnedAndPinOrderIsManual() = runTest {
+        val repository = RealServerRepository(FakeAuthDatasource(), MemorySettingsStore(), MemoryTokenStore())
+        val first = assertIs<DomainResult.Success<me.paxton.yanamix.domain.server.AuthenticatedUser>>(
+            repository.login(ServerLoginRequest("https://first.example.test", "demo", "secret", serverName = "First")),
+        ).value.server
+        val second = assertIs<DomainResult.Success<me.paxton.yanamix.domain.server.AuthenticatedUser>>(
+            repository.login(ServerLoginRequest("https://second.example.test", "demo", "secret", serverName = "Second")),
+        ).value.server
+
+        assertEquals(emptyList(), assertIs<DomainResult.Success<List<me.paxton.yanamix.domain.server.ServerProfile>>>(repository.sidebarServers()).value)
+        assertIs<DomainResult.Success<Unit>>(repository.updateServerPinnedToSidebar(second.id, true))
+        assertIs<DomainResult.Success<Unit>>(repository.updateServerPinnedToSidebar(first.id, true))
+        assertEquals(
+            listOf(second.id, first.id),
+            assertIs<DomainResult.Success<List<me.paxton.yanamix.domain.server.ServerProfile>>>(repository.sidebarServers()).value.map { it.id },
+        )
+
+        assertIs<DomainResult.Success<Unit>>(repository.reorderSidebarServers(listOf(first.id, second.id)))
+        assertIs<DomainResult.Success<Unit>>(repository.updateServerPinnedToSidebar(first.id, false))
+        assertIs<DomainResult.Success<Unit>>(repository.updateServerPinnedToSidebar(first.id, true))
+        assertEquals(
+            listOf(second.id, first.id),
+            assertIs<DomainResult.Success<List<me.paxton.yanamix.domain.server.ServerProfile>>>(repository.sidebarServers()).value.map { it.id },
+        )
+    }
+
+    @Test
+    fun logoutAndActivationKeepPinsWhileDeleteRemovesPinAndCurrentServer() = runTest {
+        val repository = RealServerRepository(FakeAuthDatasource(), MemorySettingsStore(), MemoryTokenStore())
+        val first = assertIs<DomainResult.Success<me.paxton.yanamix.domain.server.AuthenticatedUser>>(
+            repository.login(ServerLoginRequest("https://first.example.test", "demo", "secret")),
+        ).value.server
+        val second = assertIs<DomainResult.Success<me.paxton.yanamix.domain.server.AuthenticatedUser>>(
+            repository.login(ServerLoginRequest("https://second.example.test", "demo", "secret")),
+        ).value.server
+        assertIs<DomainResult.Success<Unit>>(repository.updateServerPinnedToSidebar(first.id, true))
+        assertIs<DomainResult.Success<Unit>>(repository.updateServerPinnedToSidebar(second.id, true))
+
+        assertIs<DomainResult.Success<Unit>>(repository.activateServer(first.id))
+        assertIs<DomainResult.Success<Unit>>(repository.logout(second.id))
+        val afterLogout = assertIs<DomainResult.Success<List<me.paxton.yanamix.domain.server.ServerProfile>>>(repository.sidebarServers()).value
+        assertEquals(listOf(first.id, second.id), afterLogout.map { it.id })
+        assertEquals(listOf(true, false), afterLogout.map { it.loggedIn })
+
+        assertIs<DomainResult.Success<Unit>>(repository.deleteServer(first.id))
+        assertEquals(
+            listOf(second.id),
+            assertIs<DomainResult.Success<List<me.paxton.yanamix.domain.server.ServerProfile>>>(repository.sidebarServers()).value.map { it.id },
+        )
+        assertNull(assertIs<DomainResult.Success<me.paxton.yanamix.domain.server.ServerProfile?>>(repository.activeServer()).value)
+    }
+
+    @Test
+    fun sidebarStorageFailuresAreExposed() = runTest {
+        val settingsStore = MemorySettingsStore(writeStringFailureKeys = setOf("emby.sidebarPinnedServers"))
+        settingsStore.seedString(
+            "emby.servers",
+            """{"servers":[{"id":"s1","name":"One","baseUrl":"https://one.test","type":"Emby","session":{"sessionId":"a","userId":"u","userName":"U"}}]}""",
+        )
+        val repository = RealServerRepository(FakeAuthDatasource(), settingsStore, MemoryTokenStore())
+
+        val result = repository.sidebarServers()
+
+        val failure = assertIs<DomainResult.Failure>(result)
+        val error = assertIs<DomainError.ExternalFailure>(failure.error)
+        assertTrue(error.cause?.contains("write failed for emby.sidebarPinnedServers") == true)
+    }
+
+    @Test
+    fun sidebarMutationsSerializeUnpinBeforeFollowingReorder() = runTest {
+        val settingsStore = MemorySettingsStore()
+        settingsStore.seedString(
+            "emby.servers",
+            """{"servers":[
+                {"id":"s1","name":"One","baseUrl":"https://one.test","type":"Emby"},
+                {"id":"s2","name":"Two","baseUrl":"https://two.test","type":"Emby"},
+                {"id":"s3","name":"Three","baseUrl":"https://three.test","type":"Emby"}
+            ]}""",
+        )
+        settingsStore.seedString(
+            "emby.sidebarPinnedServers",
+            """{"serverIds":["s1","s2","s3"]}""",
+        )
+        val repository = RealServerRepository(FakeAuthDatasource(), settingsStore, MemoryTokenStore())
+        val writeStarted = CompletableDeferred<Unit>()
+        val continueWrite = CompletableDeferred<Unit>()
+        settingsStore.blockNextStringWrite("emby.sidebarPinnedServers", writeStarted, continueWrite)
+
+        val unpin = async { repository.updateServerPinnedToSidebar(ServerId("s1"), false) }
+        writeStarted.await()
+        val reorder = async {
+            repository.reorderSidebarServers(listOf(ServerId("s3"), ServerId("s2")))
+        }
+        runCurrent()
+
+        val reorderCompletedBeforeUnpin = reorder.isCompleted
+        continueWrite.complete(Unit)
+        val unpinResult = unpin.await()
+        val reorderResult = reorder.await()
+        assertFalse(reorderCompletedBeforeUnpin)
+        assertIs<DomainResult.Success<Unit>>(unpinResult)
+        assertIs<DomainResult.Success<Unit>>(reorderResult)
+        assertEquals(
+            listOf("s3", "s2"),
+            assertIs<DomainResult.Success<List<me.paxton.yanamix.domain.server.ServerProfile>>>(
+                repository.sidebarServers(),
+            ).value.map { it.id.value },
+        )
+    }
+
+    @Test
+    fun activateServerSerializesWithConcurrentDelete() = runTest {
+        val settingsStore = MemorySettingsStore().apply {
+            seedString(
+                "emby.servers",
+                """{"servers":[
+                    {"id":"s1","name":"One","baseUrl":"https://one.test","type":"Emby"},
+                    {"id":"s2","name":"Two","baseUrl":"https://two.test","type":"Emby"}
+                ]}""",
+            )
+            seedString("emby.sidebarPinnedServers", """{"serverIds":[]}""")
+            seedString("emby.lastActiveServer", "s2")
+        }
+        val repository = RealServerRepository(FakeAuthDatasource(), settingsStore, MemoryTokenStore())
+        val writeStarted = CompletableDeferred<Unit>()
+        val continueWrite = CompletableDeferred<Unit>()
+        settingsStore.blockNextStringWrite("emby.lastActiveServer", writeStarted, continueWrite)
+
+        val activation = async { repository.activateServer(ServerId("s1")) }
+        writeStarted.await()
+        val deletion = async { repository.deleteServer(ServerId("s1")) }
+        runCurrent()
+
+        val deletionCompletedBeforeActivation = deletion.isCompleted
+        continueWrite.complete(Unit)
+
+        assertFalse(deletionCompletedBeforeActivation)
+        assertIs<DomainResult.Success<Unit>>(activation.await())
+        assertIs<DomainResult.Success<Unit>>(deletion.await())
+        assertEquals("", settingsStore.readString("emby.lastActiveServer"))
+        assertEquals(
+            listOf("s2"),
+            assertIs<DomainResult.Success<List<me.paxton.yanamix.domain.server.ServerProfile>>>(
+                repository.servers(),
+            ).value.map { it.id.value },
+        )
+    }
+
+    @Test
+    fun reorderServersSerializesWithConcurrentDelete() = runTest {
+        val settingsStore = MemorySettingsStore().apply {
+            seedString(
+                "emby.servers",
+                """{"servers":[
+                    {"id":"s1","name":"One","baseUrl":"https://one.test","type":"Emby"},
+                    {"id":"s2","name":"Two","baseUrl":"https://two.test","type":"Emby"}
+                ]}""",
+            )
+            seedString("emby.sidebarPinnedServers", """{"serverIds":[]}""")
+            seedString("emby.lastActiveServer", "s2")
+        }
+        val repository = RealServerRepository(FakeAuthDatasource(), settingsStore, MemoryTokenStore())
+        val writeStarted = CompletableDeferred<Unit>()
+        val continueWrite = CompletableDeferred<Unit>()
+        settingsStore.blockNextStringWrite("emby.servers", writeStarted, continueWrite)
+
+        val reorder = async {
+            repository.reorderServers(listOf(ServerId("s2"), ServerId("s1")))
+        }
+        writeStarted.await()
+        val deletion = async { repository.deleteServer(ServerId("s1")) }
+        runCurrent()
+
+        val deletionCompletedBeforeReorder = deletion.isCompleted
+        continueWrite.complete(Unit)
+
+        assertFalse(deletionCompletedBeforeReorder)
+        assertIs<DomainResult.Success<Unit>>(reorder.await())
+        assertIs<DomainResult.Success<Unit>>(deletion.await())
+        assertEquals(
+            listOf("s2"),
+            assertIs<DomainResult.Success<List<me.paxton.yanamix.domain.server.ServerProfile>>>(
+                repository.servers(),
+            ).value.map { it.id.value },
+        )
+    }
+
+    @Test
+    fun updateServerCustomIconSerializesWithConcurrentDelete() = runTest {
+        val settingsStore = MemorySettingsStore().apply {
+            seedString(
+                "emby.servers",
+                """{"servers":[
+                    {"id":"s1","name":"One","baseUrl":"https://one.test","type":"Emby"},
+                    {"id":"s2","name":"Two","baseUrl":"https://two.test","type":"Emby"}
+                ]}""",
+            )
+            seedString("emby.sidebarPinnedServers", """{"serverIds":[]}""")
+            seedString("emby.lastActiveServer", "s2")
+        }
+        val repository = RealServerRepository(FakeAuthDatasource(), settingsStore, MemoryTokenStore())
+        val writeStarted = CompletableDeferred<Unit>()
+        val continueWrite = CompletableDeferred<Unit>()
+        settingsStore.blockNextStringWrite("emby.servers", writeStarted, continueWrite)
+
+        val update = async {
+            repository.updateServerCustomIcon(
+                ServerId("s1"),
+                me.paxton.yanamix.domain.icon.ServerCustomIcon(
+                    packId = me.paxton.yanamix.domain.icon.IconPackId("pack"),
+                    iconName = "one",
+                    localFilePath = "one.svg",
+                ),
+            )
+        }
+        writeStarted.await()
+        val deletion = async { repository.deleteServer(ServerId("s1")) }
+        runCurrent()
+
+        val deletionCompletedBeforeUpdate = deletion.isCompleted
+        continueWrite.complete(Unit)
+
+        assertFalse(deletionCompletedBeforeUpdate)
+        assertIs<DomainResult.Success<Unit>>(update.await())
+        assertIs<DomainResult.Success<Unit>>(deletion.await())
+        assertEquals(
+            listOf("s2"),
+            assertIs<DomainResult.Success<List<me.paxton.yanamix.domain.server.ServerProfile>>>(
+                repository.servers(),
+            ).value.map { it.id.value },
+        )
+    }
+
+    @Test
+    fun updateServerAggregationSettingSerializesWithConcurrentDelete() = runTest {
+        val settingsStore = MemorySettingsStore().apply {
+            seedString(
+                "emby.servers",
+                """{"servers":[
+                    {"id":"s1","name":"One","baseUrl":"https://one.test","type":"Emby"},
+                    {"id":"s2","name":"Two","baseUrl":"https://two.test","type":"Emby"}
+                ]}""",
+            )
+            seedString("emby.sidebarPinnedServers", """{"serverIds":[]}""")
+            seedString("emby.lastActiveServer", "s2")
+        }
+        val repository = RealServerRepository(FakeAuthDatasource(), settingsStore, MemoryTokenStore())
+        val writeStarted = CompletableDeferred<Unit>()
+        val continueWrite = CompletableDeferred<Unit>()
+        settingsStore.blockNextStringWrite("emby.servers", writeStarted, continueWrite)
+
+        val update = async {
+            repository.updateServerParticipatesInAggregation(ServerId("s1"), true)
+        }
+        writeStarted.await()
+        val deletion = async { repository.deleteServer(ServerId("s1")) }
+        runCurrent()
+
+        val deletionCompletedBeforeUpdate = deletion.isCompleted
+        continueWrite.complete(Unit)
+
+        assertFalse(deletionCompletedBeforeUpdate)
+        assertIs<DomainResult.Success<Unit>>(update.await())
+        assertIs<DomainResult.Success<Unit>>(deletion.await())
+        assertEquals(
+            listOf("s2"),
+            assertIs<DomainResult.Success<List<me.paxton.yanamix.domain.server.ServerProfile>>>(
+                repository.servers(),
+            ).value.map { it.id.value },
+        )
+    }
+
+    @Test
+    fun pendingLogoutDoesNotRestoreConcurrentlyDeletedServer() = runTest {
+        val logoutStarted = CompletableDeferred<Unit>()
+        val continueLogout = CompletableDeferred<Unit>()
+        val settingsStore = MemorySettingsStore().apply {
+            seedString(
+                "emby.servers",
+                """{"servers":[
+                    {"id":"s1","name":"One","baseUrl":"https://one.test","type":"Emby","session":{"sessionId":"a","userId":"u","userName":"U"}}
+                ]}""",
+            )
+            seedString("emby.sidebarPinnedServers", """{"serverIds":["s1"]}""")
+            seedString("emby.lastActiveServer", "s1")
+        }
+        val tokenStore = MemoryTokenStore().apply {
+            seed(RealServerRepository.tokenKey(ServerId("s1")), "token-s1")
+        }
+        val repository = RealServerRepository(
+            datasource = FakeAuthDatasource(
+                logoutStarted = logoutStarted,
+                continueLogout = continueLogout,
+            ),
+            settingsStore = settingsStore,
+            tokenStore = tokenStore,
+        )
+
+        val pendingLogout = async { repository.logout(ServerId("s1")) }
+        logoutStarted.await()
+        val deletion = async { repository.deleteServer(ServerId("s1")) }
+        runCurrent()
+        continueLogout.complete(Unit)
+
+        assertIs<DomainResult.Success<Unit>>(pendingLogout.await())
+        assertIs<DomainResult.Success<Unit>>(deletion.await())
+        assertTrue(
+            assertIs<DomainResult.Success<List<me.paxton.yanamix.domain.server.ServerProfile>>>(
+                repository.servers(),
+            ).value.isEmpty(),
+        )
+    }
+    @Test
+    fun deleteServerReleasesStorageMutexBeforeRemoteLogout() = runTest {
+        val logoutStarted = CompletableDeferred<Unit>()
+        val continueLogout = CompletableDeferred<Unit>()
+        val settingsStore = MemorySettingsStore().apply {
+            seedString(
+                "emby.servers",
+                """{"servers":[
+                    {"id":"s1","name":"One","baseUrl":"https://one.test","type":"Emby","session":{"sessionId":"a","userId":"u","userName":"U"}},
+                    {"id":"s2","name":"Two","baseUrl":"https://two.test","type":"Emby"}
+                ]}""",
+            )
+            seedString("emby.sidebarPinnedServers", """{"serverIds":["s1","s2"]}""")
+        }
+        val tokenStore = MemoryTokenStore().apply {
+            seed(RealServerRepository.tokenKey(ServerId("s1")), "token-s1")
+        }
+        val repository = RealServerRepository(
+            datasource = FakeAuthDatasource(
+                logoutStarted = logoutStarted,
+                continueLogout = continueLogout,
+            ),
+            settingsStore = settingsStore,
+            tokenStore = tokenStore,
+        )
+
+        val deletion = async { repository.deleteServer(ServerId("s1")) }
+        logoutStarted.await()
+        val unpinRemaining = async { repository.updateServerPinnedToSidebar(ServerId("s2"), false) }
+        runCurrent()
+
+        val unpinCompletedWhileLogoutPending = unpinRemaining.isCompleted
+        continueLogout.complete(Unit)
+        val unpinResult = unpinRemaining.await()
+        val deletionResult = deletion.await()
+
+        assertTrue(unpinCompletedWhileLogoutPending)
+        assertIs<DomainResult.Success<Unit>>(unpinResult)
+        assertIs<DomainResult.Success<Unit>>(deletionResult)
+        assertTrue(
+            assertIs<DomainResult.Success<List<me.paxton.yanamix.domain.server.ServerProfile>>>(
+                repository.sidebarServers(),
+            ).value.isEmpty(),
+        )
+    }
+    @Test
+    fun serverLookupsExposeTheSamePinnedStateAsServers() = runTest {
+        val settingsStore = MemorySettingsStore()
+        settingsStore.seedString(
+            "emby.servers",
+            """{"servers":[
+                {"id":"s1","name":"One","baseUrl":"https://one.test","type":"Emby"},
+                {"id":"s2","name":"Two","baseUrl":"https://two.test","type":"Emby","session":{"sessionId":"b","userId":"u","userName":"U"}}
+            ]}""",
+        )
+        settingsStore.seedString("emby.sidebarPinnedServers", """{"serverIds":["s2"]}""")
+        settingsStore.seedString("emby.lastActiveServer", "s2")
+        val tokenStore = MemoryTokenStore().apply {
+            seed(RealServerRepository.tokenKey(ServerId("s2")), "token-s2")
+        }
+        val repository = RealServerRepository(FakeAuthDatasource(), settingsStore, tokenStore)
+
+        val allServers = assertIs<DomainResult.Success<List<me.paxton.yanamix.domain.server.ServerProfile>>>(
+            repository.servers(),
+        ).value.associateBy { it.id }
+        val direct = assertIs<DomainResult.Success<me.paxton.yanamix.domain.server.ServerProfile>>(
+            repository.server(ServerId("s2")),
+        ).value
+        val active = assertIs<DomainResult.Success<me.paxton.yanamix.domain.server.ServerProfile?>>(
+            repository.activeServer(),
+        ).value
+        val currentUser = assertIs<DomainResult.Success<me.paxton.yanamix.domain.server.AuthenticatedUser?>>(
+            repository.currentUser(ServerId("s2")),
+        ).value
+
+        assertTrue(allServers.getValue(ServerId("s2")).pinnedToSidebar)
+        assertTrue(direct.pinnedToSidebar)
+        assertTrue(active?.pinnedToSidebar == true)
+        assertTrue(currentUser?.server?.pinnedToSidebar == true)
+    }
+
+    @Test
+    fun deleteImplicitCurrentServerDoesNotActivateTheNextServer() = runTest {
+        val settingsStore = MemorySettingsStore()
+        settingsStore.seedString(
+            "emby.servers",
+            """{"servers":[
+                {"id":"s1","name":"One","baseUrl":"https://one.test","type":"Emby","session":{"sessionId":"a","userId":"u","userName":"U"}},
+                {"id":"s2","name":"Two","baseUrl":"https://two.test","type":"Emby"}
+            ]}""",
+        )
+        settingsStore.seedString("emby.sidebarPinnedServers", """{"serverIds":["s1","s2"]}""")
+        val tokenStore = MemoryTokenStore().apply {
+            seed(RealServerRepository.tokenKey(ServerId("s1")), "token-s1")
+        }
+        val repository = RealServerRepository(FakeAuthDatasource(), settingsStore, tokenStore)
+        assertEquals(
+            ServerId("s1"),
+            assertIs<DomainResult.Success<me.paxton.yanamix.domain.server.ServerProfile?>>(
+                repository.activeServer(),
+            ).value?.id,
+        )
+
+        assertIs<DomainResult.Success<Unit>>(repository.deleteServer(ServerId("s1")))
+
+        assertNull(
+            assertIs<DomainResult.Success<me.paxton.yanamix.domain.server.ServerProfile?>>(
+                repository.activeServer(),
+            ).value,
+        )
+        assertEquals(
+            listOf(ServerId("s2")),
+            assertIs<DomainResult.Success<List<me.paxton.yanamix.domain.server.ServerProfile>>>(
+                repository.servers(),
+            ).value.map { it.id },
+        )
+    }
+    @Test
+    fun deleteCurrentServerActiveWriteFailureRestoresServerPinsAndToken() = runTest {
+        val settingsStore = MemorySettingsStore(writeStringFailureKeys = setOf("emby.lastActiveServer"))
+        settingsStore.seedString(
+            "emby.servers",
+            """{"servers":[
+                {"id":"s1","name":"One","baseUrl":"https://one.test","type":"Emby","session":{"sessionId":"a","userId":"u","userName":"U"}},
+                {"id":"s2","name":"Two","baseUrl":"https://two.test","type":"Emby"}
+            ]}""",
+        )
+        settingsStore.seedString("emby.sidebarPinnedServers", """{"serverIds":["s1","s2"]}""")
+        settingsStore.seedString("emby.lastActiveServer", "s1")
+        val tokenStore = MemoryTokenStore().apply {
+            seed(RealServerRepository.tokenKey(ServerId("s1")), "token-s1")
+        }
+        val repository = RealServerRepository(FakeAuthDatasource(), settingsStore, tokenStore)
+
+        val result = repository.deleteServer(ServerId("s1"))
+
+        val failure = assertIs<DomainResult.Failure>(result)
+        val error = assertIs<DomainError.ExternalFailure>(failure.error)
+        assertTrue(error.cause?.contains("write failed for emby.lastActiveServer") == true)
+        assertEquals(
+            listOf("s1", "s2"),
+            assertIs<DomainResult.Success<List<me.paxton.yanamix.domain.server.ServerProfile>>>(
+                repository.servers(),
+            ).value.map { it.id.value },
+        )
+        assertEquals(
+            listOf("s1", "s2"),
+            assertIs<DomainResult.Success<List<me.paxton.yanamix.domain.server.ServerProfile>>>(
+                repository.sidebarServers(),
+            ).value.map { it.id.value },
+        )
+        assertEquals(
+            "s1",
+            assertIs<DomainResult.Success<me.paxton.yanamix.domain.server.ServerProfile?>>(
+                repository.activeServer(),
+            ).value?.id?.value,
+        )
+        assertEquals("token-s1", tokenStore.read(RealServerRepository.tokenKey(ServerId("s1"))))
+    }
+
+    @Test
+    fun deleteCurrentServerRecordWriteFailureRollsBackActivePinsAndToken() = runTest {
+        val settingsStore = MemorySettingsStore()
+        settingsStore.seedString(
+            "emby.servers",
+            """{"servers":[
+                {"id":"s1","name":"One","baseUrl":"https://one.test","type":"Emby","session":{"sessionId":"a","userId":"u","userName":"U"}},
+                {"id":"s2","name":"Two","baseUrl":"https://two.test","type":"Emby"}
+            ]}""",
+        )
+        settingsStore.seedString("emby.sidebarPinnedServers", """{"serverIds":["s1","s2"]}""")
+        settingsStore.seedString("emby.lastActiveServer", "s1")
+        settingsStore.failNextStringWrite("emby.servers")
+        val tokenStore = MemoryTokenStore().apply {
+            seed(RealServerRepository.tokenKey(ServerId("s1")), "token-s1")
+        }
+        val repository = RealServerRepository(FakeAuthDatasource(), settingsStore, tokenStore)
+
+        val result = repository.deleteServer(ServerId("s1"))
+
+        val failure = assertIs<DomainResult.Failure>(result)
+        assertIs<DomainError.ExternalFailure>(failure.error)
+        assertEquals(
+            listOf("s1", "s2"),
+            assertIs<DomainResult.Success<List<me.paxton.yanamix.domain.server.ServerProfile>>>(
+                repository.sidebarServers(),
+            ).value.map { it.id.value },
+        )
+        assertEquals(
+            "s1",
+            assertIs<DomainResult.Success<me.paxton.yanamix.domain.server.ServerProfile?>>(
+                repository.activeServer(),
+            ).value?.id?.value,
+        )
+        assertEquals("token-s1", tokenStore.read(RealServerRepository.tokenKey(ServerId("s1"))))
+    }
+
+    @Test
     fun reorderServersPersistsListOrder() = runTest {
         val tokenStore = MemoryTokenStore()
         val settingsStore = MemorySettingsStore()
@@ -142,6 +706,37 @@ class RealServerRepositoryTest {
         assertNull(tokenStore.read(RealServerRepository.tokenKey(login.value.server.id)))
         val current = assertIs<DomainResult.Success<me.paxton.yanamix.domain.server.AuthenticatedUser?>>(repository.currentUser(login.value.server.id))
         assertNull(current.value)
+    }
+
+    @Test
+    fun logoutServerRecordWriteFailureRestoresTokenAndSession() = runTest {
+        val settingsStore = MemorySettingsStore().apply {
+            seedString(
+                "emby.servers",
+                """{"servers":[
+                    {"id":"s1","name":"One","baseUrl":"https://one.test","type":"Emby","session":{"sessionId":"a","userId":"u","userName":"U"}}
+                ]}""",
+            )
+            seedString("emby.sidebarPinnedServers", """{"serverIds":["s1"]}""")
+            seedString("emby.lastActiveServer", "s1")
+            failNextStringWrite("emby.servers")
+        }
+        val tokenStore = MemoryTokenStore().apply {
+            seed(RealServerRepository.tokenKey(ServerId("s1")), "token-s1")
+        }
+        val repository = RealServerRepository(FakeAuthDatasource(), settingsStore, tokenStore)
+
+        val logout = repository.logout(ServerId("s1"))
+
+        val failure = assertIs<DomainResult.Failure>(logout)
+        val error = assertIs<DomainError.ExternalFailure>(failure.error)
+        assertTrue(error.cause?.contains("write failed for emby.servers") == true)
+        assertEquals("token-s1", tokenStore.read(RealServerRepository.tokenKey(ServerId("s1"))))
+        assertTrue(
+            assertIs<DomainResult.Success<List<me.paxton.yanamix.domain.server.ServerProfile>>>(
+                repository.servers(),
+            ).value.single().loggedIn,
+        )
     }
 
     @Test
@@ -238,6 +833,8 @@ class RealServerRepositoryTest {
     private class FakeAuthDatasource(
         private val restoreFailures: Map<String, DatasourceError> = emptyMap(),
         private val resolvedServerName: String? = null,
+        private val logoutStarted: CompletableDeferred<Unit>? = null,
+        private val continueLogout: CompletableDeferred<Unit>? = null,
     ) : MediaDatasource {
         override val identity = DatasourceIdentity(DatasourceId("emby"), DatasourceKind.MediaServer, "Emby")
         override val capabilities = DatasourceCapabilities()
@@ -268,7 +865,11 @@ class RealServerRepositoryTest {
             }
         }
 
-        override suspend fun logout(session: DatasourceAuthSession): DatasourceResult<Unit> = DatasourceResult.Success(Unit)
+        override suspend fun logout(session: DatasourceAuthSession): DatasourceResult<Unit> {
+            logoutStarted?.complete(Unit)
+            continueLogout?.await()
+            return DatasourceResult.Success(Unit)
+        }
 
         override suspend fun libraries(session: DatasourceAuthSession, query: LibraryQuery): DatasourceResult<List<LibrarySummary>> = unsupported()
         override suspend fun latest(session: DatasourceAuthSession, query: MediaQuery): DatasourceResult<PagedResult<MediaItem>> = unsupported()
@@ -294,6 +895,9 @@ class RealServerRepositoryTest {
         private val writeFailure: Throwable? = null,
     ) : TokenStore {
         private val values = mutableMapOf<String, String>()
+        fun seed(key: String, value: String) {
+            values[key] = value
+        }
         override suspend fun read(key: String): String? = values[key]
         override suspend fun write(key: String, value: String?) {
             writeFailure?.let { throw it }
@@ -306,9 +910,28 @@ class RealServerRepositoryTest {
     ) : SettingsStore {
         private val strings = mutableMapOf<String, String>()
         private val booleans = mutableMapOf<String, Boolean>()
+        private val blockedStringWrites = mutableMapOf<String, Pair<CompletableDeferred<Unit>, CompletableDeferred<Unit>>>()
+        private val nextStringWriteFailures = mutableSetOf<String>()
+        fun seedString(key: String, value: String) {
+            strings[key] = value
+        }
+        fun blockNextStringWrite(
+            key: String,
+            started: CompletableDeferred<Unit>,
+            proceed: CompletableDeferred<Unit>,
+        ) {
+            blockedStringWrites[key] = started to proceed
+        }
+        fun failNextStringWrite(key: String) {
+            nextStringWriteFailures += key
+        }
         override suspend fun readString(key: String): String? = strings[key]
         override suspend fun writeString(key: String, value: String?) {
-            if (key in writeStringFailureKeys) {
+            blockedStringWrites.remove(key)?.let { (started, proceed) ->
+                started.complete(Unit)
+                proceed.await()
+            }
+            if (nextStringWriteFailures.remove(key) || key in writeStringFailureKeys) {
                 error("write failed for $key")
             }
             if (value == null) strings.remove(key) else strings[key] = value

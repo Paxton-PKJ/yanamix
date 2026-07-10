@@ -130,6 +130,8 @@ flowchart TD
 ## 4. 约定
 
 - **登录是 `ServerManagementScreen` 内的对话框**，不是独立 Screen、不是 Route、不入导航栈；在此输入服务器地址与账号信息。
+- **已钉但未登录服务器复用服务器管理登录流程**：点击侧边栏服务器条目时切换到 `ServerManagementScreen`，并自动打开该服务器的编辑／登录对话框；该对话框仍不是独立 Route，也不进入导航栈。登录成功后再激活目标服务器。
+- **钉选、登录与当前激活 Server 相互独立（ADR-0044 v2.0）**：取消当前服务器钉选只让它从侧边栏消失，不改变当前身份、任何标签栈或播放器；当前服务器退出登录时保留当前身份与标签栈，不自动切服，当前服务器绑定的 Library、非聚合 Search／Favorites、Details、PersonDetails、LibraryBrowse、MediaList 旧内容淡出并显示重新登录状态；只有删除当前服务器才清空当前身份、清除服务器相关标签栈并关闭播放器，且不自动选择下一台服务器。
 - **Splash 不入后退栈**：判定后用 replace 进入起始目的地，无法返回 Splash。
 - **导航栏五顶层（ServerManagement / Library / Search / Favorites / Settings）**为 tab 切换语义；~~互相切换不堆后退栈~~ **（自 ADR-0032 起）** 各标签**各自保留独立回退栈**：切标签只切换活动栈、不清空任何栈，返回时数据 + 界面位置全保留；系统返回键只弹当前活动标签栈，到根不跨标签（栈空交还系统）。切换活动服务器时清空依赖服务器的标签栈（Library / Search / Favorites 回根），Settings / ServerManagement 栈不受影响。`Details` / `Player` / `Diagnostics` 为 push，返回回到来源；其中 `Player` 为独立全屏覆盖层（不纳入标签栈、退出即释放）。`ServerManagementScreen` 经导航栏进入，不从设置页进入。页面切换动画：标签互切淡入淡出（无方向）、栈内 push/pop 横向滑动（有方向）。详见 ADR-0032。
 - **导航栏呈现以 `03-adaptive-ui.md` 为准**：顶层目的地集合在本表定义，但竖屏底部导航 / 横屏侧边栏的具体排布、以及竖屏底部栏只展示高频子集（顶层目的地不等于始终出现在底部导航），由自适应 UI 文档决定。
@@ -162,3 +164,4 @@ flowchart TD
 | 2026-07-07 | 登记 `DanmakuSettings`（「弹幕」子页）与 Settings↔DanmakuSettings 跳转（在「交互与界面选项」之后）；将弹幕源 / 屏蔽关键词 / 字体设置从设置页内联段落改为独立子页面，设置页仅保留摘要入口 row（副标题「弹幕源、屏蔽关键词与字体」）；不新增顶层目的地 | 弹幕设置项统合进独立子页并优化布局，与 Diagnostics / Interaction 同款子页模式；见 ADR-0039 |
 | 2026-07-08 | 登记「页面重新可见时触发内容刷新」的信号链（**导航契约不变**：不新增 route / 目的地 / 参数 / 跳转）：`App.kt` 以 `nav.activeTab` + `nav.currentRoute` 为可见性唯一真源，在其变化时对新可见页对应 holder 调用 `onVisible()`；holder 订阅 domain 层 `DataChangeBus` 事件按 ref 标脏（Library 只关心 WatchedChanged、Favorites 关心两者、Details 只关心自身 / 当前播放目标 ref），可见时对缓存端点走 `Default`（命中即 SWR）、对 live 端点仅在脏时重读。写侧在 `setFavorite` / `markWatched` / `markUnwatched` / `PlaybackRepository.stop` 成功后 `emit` 事件。见 ADR-0041 | 常驻根标签 holder 只在 init 读一次、跨页面改动不回传，补显式刷新触发；见 ADR-0041 |
 | 2026-07-09 | 落地 ADR-0041 §5「手动刷新」为三平台交互（**导航契约不变**：不新增 route / 目的地 / 参数 / 跳转）：新增共享包装 `YanamixRefreshablePage`，按 `LocalInputMode` 分发——Touch 用下拉刷新 `PullToRefreshBox`、Pointer 用 F5 键、Remote 用菜单键，Pointer/Remote 额外提供右上角刷新按钮；各内容页 holder 新增 `forceRefresh()`（区别于 `retry()`），Content 态置 `isRefreshing` 并保留旧内容重读、失败仅清 `isRefreshing` 不覆盖为 Error（沿用 ADR-0041 §4.5），非 Content 态退化为整页 `load()`。覆盖 Library / LibraryBrowser / MediaList / Details / PersonDetails / Search / AggregateSearch / Favorites / AggregateFavorites / AggregateHistory。见 ADR-0043 | 落地 ADR-0041 §5 手动刷新（此前仅规范未实现）；见 ADR-0043 |
+| 2026-07-10 | 明确显式钉选服务器的导航语义：已钉但未登录服务器点击后进入 `ServerManagementScreen` 并自动打开目标登录对话框；取消当前服务器钉选不改变当前身份／栈／播放器；当前服务器退出登录保留身份与栈并让绑定页面进入重新登录态；仅删除当前服务器才清身份、服务器相关栈和播放器，且不自动切服 | 对齐 ADR-0044 v2.0 的显式钉选、退出登录与删除语义 |

@@ -2,6 +2,7 @@ package me.paxton.yanamix.feature.servermanagement
 
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertTrue
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -102,6 +103,141 @@ class ServerManagementStateHolderTest {
         assertEquals(listOf(third.id, first.id, second.id), serverRepository.persistedOrder)
     }
 
+
+    @Test
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun pinUpdateOptimisticallyUpdatesAndPersists() = runTest {
+        val target = server("s1", "第一台")
+        val repository = MemoryServerRepository(listOf(target))
+        val holder = newHolder(repository)
+        advanceUntilIdle()
+        var updated = false
+
+        holder.updateServerPinnedToSidebar(target, pinned = true) { updated = true }
+
+        val optimistic = assertIs<ServerManagementUiState.Content>(holder.state.value)
+        assertTrue(optimistic.servers.single().pinnedToSidebar)
+        assertTrue(target.id in optimistic.sidebarPinUpdatesInProgress)
+
+        advanceUntilIdle()
+
+        val saved = assertIs<ServerManagementUiState.Content>(holder.state.value)
+        assertTrue(saved.servers.single().pinnedToSidebar)
+        assertTrue(saved.sidebarPinUpdatesInProgress.isEmpty())
+        assertEquals(listOf(target.id to true), repository.pinUpdates)
+        assertTrue(updated)
+    }
+
+    @Test
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun pinUpdateFailureRollsBackAndShowsRealError() = runTest {
+        val target = server("s1", "第一台")
+        val repository = MemoryServerRepository(
+            initialServers = listOf(target),
+            pinUpdateResult = DomainResult.Failure(DomainError.ExternalFailure("写入失败", "磁盘不可用")),
+        )
+        val holder = newHolder(repository)
+        advanceUntilIdle()
+        var updated = false
+
+        holder.updateServerPinnedToSidebar(target, pinned = true) { updated = true }
+        advanceUntilIdle()
+
+        val content = assertIs<ServerManagementUiState.Content>(holder.state.value)
+        assertFalse(content.servers.single().pinnedToSidebar)
+        assertTrue(content.sidebarPinUpdatesInProgress.isEmpty())
+        val message = requireNotNull(content.dialogMessage)
+        assertEquals(ServerManagementDialogMessageType.Error, message.type)
+        assertTrue(message.text.contains("写入失败"))
+        assertTrue(message.text.contains("磁盘不可用"))
+        assertFalse(updated)
+    }
+
+    @Test
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun logoutCallbackRunsOnlyAfterSuccess() = runTest {
+        val target = server("s1", "第一台").copy(loggedIn = true, pinnedToSidebar = true)
+        val successRepository = MemoryServerRepository(listOf(target))
+        val successHolder = newHolder(successRepository)
+        advanceUntilIdle()
+        var successCalls = 0
+
+        successHolder.logout(target) { successCalls += 1 }
+        advanceUntilIdle()
+
+        assertEquals(1, successCalls)
+        assertTrue(assertIs<ServerManagementUiState.Content>(successHolder.state.value).servers.single().pinnedToSidebar)
+
+        val failureRepository = MemoryServerRepository(
+            initialServers = listOf(target),
+            logoutResult = DomainResult.Failure(
+                DomainError.ExternalFailure(
+                    message = "Failed to clear local Emby session.",
+                    cause = "IOException: disk unavailable; rollback: token rollback failed: IOException: token restore denied; server rollback failed: IOException: records restore denied",
+                ),
+            ),
+        )
+        val failureHolder = newHolder(failureRepository)
+        advanceUntilIdle()
+        var failureCalls = 0
+
+        failureHolder.logout(target) { failureCalls += 1 }
+        advanceUntilIdle()
+
+        assertEquals(0, failureCalls)
+        val failureMessage = assertIs<ServerManagementUiState.Content>(failureHolder.state.value).message.orEmpty()
+        assertTrue(failureMessage.contains("退出登录失败"))
+        assertTrue(failureMessage.contains("IOException: disk unavailable"))
+        assertTrue(failureMessage.contains("回滚失败"))
+        assertTrue(failureMessage.contains("令牌回滚失败"))
+        assertTrue(failureMessage.contains("服务器记录回滚失败"))
+        assertTrue(failureMessage.contains("IOException: token restore denied"))
+        assertTrue(failureMessage.contains("IOException: records restore denied"))
+        assertFalse(failureMessage.contains("Failed to clear local Emby session"))
+        assertFalse(failureMessage.contains("rollback failed"))
+    }
+
+    @Test
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun deleteCallbackRunsOnlyAfterSuccess() = runTest {
+        val target = server("s1", "第一台").copy(pinnedToSidebar = true)
+        val successRepository = MemoryServerRepository(listOf(target))
+        val successHolder = newHolder(successRepository)
+        advanceUntilIdle()
+        var deleted: ServerProfile? = null
+
+        successHolder.deleteServer(target) { deleted = it }
+        advanceUntilIdle()
+
+        assertEquals(target, deleted)
+        assertTrue(assertIs<ServerManagementUiState.Content>(successHolder.state.value).servers.isEmpty())
+
+        val failureRepository = MemoryServerRepository(
+            initialServers = listOf(target),
+            deleteResult = DomainResult.Failure(DomainError.ExternalFailure("删除失败")),
+        )
+        val failureHolder = newHolder(failureRepository)
+        advanceUntilIdle()
+        var failureCalls = 0
+
+        failureHolder.deleteServer(target) { failureCalls += 1 }
+        advanceUntilIdle()
+
+        assertEquals(0, failureCalls)
+        val failed = assertIs<ServerManagementUiState.Content>(failureHolder.state.value)
+        assertEquals(listOf(target), failed.servers)
+        assertTrue(failed.message.orEmpty().contains("删除失败"))
+    }
+
+    private suspend fun newHolder(repository: ServerRepository): ServerManagementStateHolder = ServerManagementStateHolder(
+        serverRepo = repository,
+        mediaRepo = FakeMediaRepository(),
+        categoryPreferenceRepo = MemoryCategoryPreferenceRepository(),
+        scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.currentCoroutineContext()),
+        readIconPresentation = { ServerIconPresentation.Leading },
+        writeIconPresentation = {},
+    )
+
     private fun server(id: String, name: String): ServerProfile = ServerProfile(
         id = ServerId(id),
         name = name,
@@ -111,8 +247,12 @@ class ServerManagementStateHolderTest {
 
     private class MemoryServerRepository(
         initialServers: List<ServerProfile> = emptyList(),
+        private val pinUpdateResult: DomainResult<Unit> = DomainResult.Success(Unit),
+        private val logoutResult: DomainResult<Unit> = DomainResult.Success(Unit),
+        private val deleteResult: DomainResult<Unit> = DomainResult.Success(Unit),
     ) : ServerRepository {
         private var storedServers = initialServers
+        val pinUpdates = mutableListOf<Pair<ServerId, Boolean>>()
         var persistedOrder: List<ServerId> = initialServers.map { it.id }
             private set
 
@@ -122,6 +262,24 @@ class ServerManagementStateHolderTest {
 
         override suspend fun activeServer(): DomainResult<ServerProfile?> = unsupported()
 
+        override suspend fun sidebarServers(): DomainResult<List<ServerProfile>> =
+            DomainResult.Success(storedServers.filter { it.pinnedToSidebar })
+
+        override suspend fun updateServerPinnedToSidebar(
+            serverId: ServerId,
+            pinned: Boolean,
+        ): DomainResult<Unit> {
+            pinUpdates += serverId to pinned
+            if (pinUpdateResult is DomainResult.Success) {
+                storedServers = storedServers.map { server ->
+                    if (server.id == serverId) server.copy(pinnedToSidebar = pinned) else server
+                }
+            }
+            return pinUpdateResult
+        }
+
+        override suspend fun reorderSidebarServers(serverIds: List<ServerId>): DomainResult<Unit> = unsupported()
+
         override suspend fun activateServer(serverId: ServerId): DomainResult<Unit> = unsupported()
 
         override suspend fun currentUser(serverId: ServerId): DomainResult<AuthenticatedUser?> = unsupported()
@@ -130,9 +288,21 @@ class ServerManagementStateHolderTest {
 
         override suspend fun login(request: ServerLoginRequest): DomainResult<AuthenticatedUser> = unsupported()
 
-        override suspend fun logout(serverId: ServerId): DomainResult<Unit> = unsupported()
+        override suspend fun logout(serverId: ServerId): DomainResult<Unit> {
+            if (logoutResult is DomainResult.Success) {
+                storedServers = storedServers.map { server ->
+                    if (server.id == serverId) server.copy(loggedIn = false) else server
+                }
+            }
+            return logoutResult
+        }
 
-        override suspend fun deleteServer(serverId: ServerId): DomainResult<Unit> = unsupported()
+        override suspend fun deleteServer(serverId: ServerId): DomainResult<Unit> {
+            if (deleteResult is DomainResult.Success) {
+                storedServers = storedServers.filterNot { it.id == serverId }
+            }
+            return deleteResult
+        }
 
         override suspend fun reorderServers(serverIds: List<ServerId>): DomainResult<Unit> {
             val serversById = storedServers.associateBy { it.id }

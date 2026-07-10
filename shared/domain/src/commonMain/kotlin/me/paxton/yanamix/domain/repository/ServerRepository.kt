@@ -22,6 +22,15 @@ interface ServerRepository {
 
     suspend fun activeServer(): DomainResult<ServerProfile?>
 
+    /** 返回用户显式钉在侧边栏的服务器；列表顺序就是展示顺序，登录状态不影响成员。 */
+    suspend fun sidebarServers(): DomainResult<List<ServerProfile>>
+
+    /** 立即更新单台服务器的侧边栏钉选状态；重新钉选时追加到末尾。 */
+    suspend fun updateServerPinnedToSidebar(serverId: ServerId, pinned: Boolean): DomainResult<Unit>
+
+    /** 保存完整侧边栏顺序；[serverIds] 必须恰好覆盖当前全部已钉服务器。 */
+    suspend fun reorderSidebarServers(serverIds: List<ServerId>): DomainResult<Unit>
+
     suspend fun activateServer(serverId: ServerId): DomainResult<Unit>
 
     suspend fun currentUser(serverId: ServerId): DomainResult<AuthenticatedUser?>

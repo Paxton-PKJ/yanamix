@@ -11,20 +11,40 @@ fun ServerManagementRoute(
     onServerActivated: (ServerProfile) -> Unit,
     onManageIcons: () -> Unit,
     onPickServerIcon: (ServerProfile) -> Unit,
+    requestedEditServerId: me.paxton.yanamix.domain.id.ServerId? = null,
+    onRequestedEditServerHandled: () -> Unit = {},
+    onSidebarServersChanged: () -> Unit = {},
+    onServerLoggedOut: (ServerProfile) -> Unit = {},
+    onServerDeleted: (ServerProfile) -> Unit = {},
 ) {
     val state by holder.state.collectAsState()
 
     ServerManagementScreen(
         state = state,
+        requestedEditServerId = requestedEditServerId,
+        onRequestedEditServerHandled = onRequestedEditServerHandled,
         onRetry = { holder.retry() },
         onDialogMessageCleared = { holder.clearDialogMessage() },
         onTestConnection = { serverUrl -> holder.testConnection(serverUrl) },
         onLogin = { serverName, url, alternateLines, username, password ->
             holder.login(serverName, url, alternateLines, username, password, onServerActivated)
         },
-        onLogout = { server -> holder.logout(server) },
+        onLogout = { server ->
+            holder.logout(server) {
+                onSidebarServersChanged()
+                onServerLoggedOut(server)
+            }
+        },
         onServerActivated = { server -> holder.activateServer(server, onServerActivated) },
-        onDeleteServer = { server -> holder.deleteServer(server) },
+        onDeleteServer = { server ->
+            holder.deleteServer(server) { deleted ->
+                onSidebarServersChanged()
+                onServerDeleted(deleted)
+            }
+        },
+        onServerPinnedToSidebarChanged = { server, pinned ->
+            holder.updateServerPinnedToSidebar(server, pinned, onSidebarServersChanged)
+        },
         onDisplayModeChanged = { mode -> holder.setDisplayMode(mode) },
         onIconPresentationChanged = { presentation -> holder.setIconPresentation(presentation) },
         onServerOrderChanged = { serverIds -> holder.reorderServers(serverIds) },
