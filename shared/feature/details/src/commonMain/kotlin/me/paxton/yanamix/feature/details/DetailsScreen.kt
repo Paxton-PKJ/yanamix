@@ -175,6 +175,9 @@ fun DetailsScreen(
         is DetailsUiState.Content -> YanamixRefreshablePage(
             isRefreshing = state.isRefreshing,
             onRefresh = onRefresh,
+            // 刷新按钮改由 app-shell 经 PageBackAction 的 trailingAction 摆放到返回按钮同行（本次需求①），
+            // 故抑制本组件默认右上角浮层。触控端仍走 PullToRefreshBox 下拉刷新（不受此参数影响）。
+            showOverlayButton = false,
         ) {
             DetailsContent(
                 state = state,
@@ -1662,49 +1665,65 @@ private fun CrossServerMatchCard(
     onClick: (() -> Unit)?,
 ) {
     val posterUrl = match.item.images.firstOrNull { it.kind == MediaImageKind.Primary }?.url
-    Column(
-        modifier = Modifier
-            .width(120.dp)
-            .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier),
-        horizontalAlignment = Alignment.CenterHorizontally,
+    // 卡片样式与演职人员卡（CreditCard）一致：YanamixHighlightableCard + 悬停/聚焦缩放；
+    // 标题仍仅显示服务器名（ADR-0042 surface 4）。当前服务器不可点（已在此详情页）。
+    YanamixHighlightableCard(
+        onClick = { onClick?.invoke() },
+        enabled = onClick != null,
+        contentDescription = match.server.name,
+        color = MaterialTheme.colorScheme.surface,
+        contentColor = MaterialTheme.colorScheme.onSurface,
+        contentPadding = PaddingValues(cardHighlightPadding),
     ) {
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(180.dp)
-                .clip(RoundedCornerShape(cornerRadiusM))
-                .background(MaterialTheme.colorScheme.surfaceVariant),
-            contentAlignment = Alignment.Center,
-        ) {
-            if (posterUrl != null) {
-                AsyncMediaImage(
-                    url = posterUrl,
-                    contentDescription = match.item.title,
-                    modifier = Modifier.matchParentSize(),
-                    contentScale = ContentScale.Crop,
-                )
-            }
-        }
-        // 服务器名（该命中所在服务器）。当前服务器额外标「当前」，弱键命中标「可能是」。
-        Text(
-            text = if (match.isCurrentServer) strings.currentServer(match.server.name) else match.server.name,
-            style = MaterialTheme.typography.bodyMedium,
-            color = if (match.isCurrentServer) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
-            textAlign = TextAlign.Center,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.padding(top = spacingXS).fillMaxWidth(),
+        val isHighlighted = LocalCardHighlighted.current
+        val imageScale by animateFloatAsState(
+            targetValue = if (isHighlighted) 1.06f else 1f,
+            animationSpec = spring(),
+            label = "crossServerImageScale",
         )
-        if (match.confidence == MatchConfidence.Weak) {
+        Column(
+            modifier = Modifier.width(120.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Box(
+                modifier = Modifier
+                    .width(120.dp)
+                    .height(180.dp)
+                    .graphicsLayer(scaleX = imageScale, scaleY = imageScale)
+                    .clip(RoundedCornerShape(cornerRadiusM))
+                    .background(MaterialTheme.colorScheme.surfaceVariant),
+                contentAlignment = Alignment.Center,
+            ) {
+                if (posterUrl != null) {
+                    AsyncMediaImage(
+                        url = posterUrl,
+                        contentDescription = match.item.title,
+                        modifier = Modifier.matchParentSize(),
+                        contentScale = ContentScale.Crop,
+                    )
+                }
+            }
+            // 服务器名（该命中所在服务器）。当前服务器额外标「当前」，弱键命中标「可能是」。
             Text(
-                text = strings.maybeMatch,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                text = if (match.isCurrentServer) strings.currentServer(match.server.name) else match.server.name,
+                style = MaterialTheme.typography.bodyMedium,
+                color = if (match.isCurrentServer) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
                 textAlign = TextAlign.Center,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier.padding(top = spacingXS).fillMaxWidth(),
             )
+            if (match.confidence == MatchConfidence.Weak) {
+                Text(
+                    text = strings.maybeMatch,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
         }
     }
 }

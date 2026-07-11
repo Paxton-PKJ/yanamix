@@ -77,10 +77,12 @@ fun DanmakuSettingsScreen(
             .fillMaxSize()
             .verticalScroll(rememberScrollState()),
     ) {
+        // 标题与返回按钮之间的间隙缩小一半（本次需求④）：标题竖直内边距 12dp 减半为 6dp。
+        // 仅改子页自身标题内边距，不动共享的 pageBackAvoidanceTop（其影响所有 PageBackAction 页面）。
         Text(
             text = localizedAppText(simplifiedChinese = "弹幕", english = "Danmaku"),
             style = MaterialTheme.typography.headlineMedium,
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
         )
 
         // —— 弹幕源 ——
