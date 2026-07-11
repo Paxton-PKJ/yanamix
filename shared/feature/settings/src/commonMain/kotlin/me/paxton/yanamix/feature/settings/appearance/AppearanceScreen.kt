@@ -32,6 +32,7 @@ import me.paxton.yanamix.ui.foundation.component.YanamixSwitchRow
 import me.paxton.yanamix.ui.foundation.theme.seedColor
 import me.paxton.yanamix.ui.foundation.theme.spacingM
 import me.paxton.yanamix.ui.foundation.theme.spacingS
+import me.paxton.yanamix.ui.foundation.theme.spacingXS
 
 @Composable
 fun AppearanceScreen(
@@ -50,10 +51,12 @@ fun AppearanceScreen(
             .fillMaxSize()
             .verticalScroll(rememberScrollState()),
     ) {
+        // 标题与返回按钮之间的间隙缩小一半（本次需求④）：标题竖直内边距由 spacingS(8) 减半为 spacingXS(4)。
+        // 仅改子页自身标题内边距，不动共享的 pageBackAvoidanceTop（其影响所有 PageBackAction 页面）。
         Text(
             text = strings.screenTitle,
             style = MaterialTheme.typography.headlineMedium,
-            modifier = Modifier.padding(horizontal = spacingM, vertical = spacingS),
+            modifier = Modifier.padding(horizontal = spacingM, vertical = spacingXS),
         )
 
         SectionHeader(title = strings.themeModeSection)

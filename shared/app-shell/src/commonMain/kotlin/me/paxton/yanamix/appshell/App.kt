@@ -81,6 +81,7 @@ import me.paxton.yanamix.domain.settings.AppDisplayLanguage
 import me.paxton.yanamix.domain.settings.AppLanguageSettings
 import me.paxton.yanamix.feature.details.DetailsRoute
 import me.paxton.yanamix.feature.details.DetailsStateHolder
+import me.paxton.yanamix.feature.details.DetailsUiState
 import me.paxton.yanamix.feature.diagnostics.DiagnosticsRoute
 import me.paxton.yanamix.feature.iconmanagement.IconManagementMode
 import me.paxton.yanamix.feature.iconmanagement.IconManagementRoute
@@ -134,6 +135,7 @@ import okio.Path.Companion.toPath
 import me.paxton.yanamix.ui.adaptive.AdaptiveScaffold
 import me.paxton.yanamix.ui.adaptive.AdaptiveLayoutSize
 import me.paxton.yanamix.ui.adaptive.InputMode
+import me.paxton.yanamix.ui.adaptive.LocalInputMode
 import me.paxton.yanamix.ui.adaptive.LocalAdaptiveLayoutSize
 import me.paxton.yanamix.ui.adaptive.LocalInputProfile
 import me.paxton.yanamix.ui.adaptive.LocalIsTv
@@ -151,6 +153,7 @@ import me.paxton.yanamix.ui.foundation.component.YanamixNavigationServerItem
 import me.paxton.yanamix.ui.foundation.component.serverCardIconSource
 import me.paxton.yanamix.ui.foundation.component.PageBackAction
 import me.paxton.yanamix.ui.foundation.component.PageBackButton
+import me.paxton.yanamix.ui.foundation.component.YanamixRefreshButton
 import me.paxton.yanamix.ui.foundation.component.pageBackAvoidanceTop
 import me.paxton.yanamix.ui.foundation.component.PortraitNavigationActionSize
 import me.paxton.yanamix.ui.foundation.image.FailedImageRegistry
@@ -1081,12 +1084,31 @@ private fun AppShell(
                             LaunchedEffect(currentRoute) {
                                 if (currentRoute == route) holder.onVisible()
                             }
+                            // 详情页刷新按钮与返回按钮同行（本次需求①）：经 PageBackAction 的 trailingAction
+                            // 摆放到右上角，与返回浮层同顶部避让口径。仅指针 / 遥控端渲染可见刷新按钮
+                            // （触控端走 PullToRefreshBox 下拉刷新，不叠加浮层，与既有 YanamixRefreshablePage 一致）。
+                            val detailsInputMode = LocalInputMode.current
+                            val detailsState by holder.state.collectAsState()
                             PageBackAction(
                                 backLabel = route.backLabel(strings) ?: strings.back,
                                 onBack = { nav.goBack() },
                                 layout = navigationLayout,
                                 contentPadding = padding,
                                 contentTopInset = windowContentTopPadding,
+                                trailingAction = if (
+                                    detailsInputMode != InputMode.Touch &&
+                                    detailsState is DetailsUiState.Content
+                                ) {
+                                    {
+                                        val content = detailsState as DetailsUiState.Content
+                                        YanamixRefreshButton(
+                                            isRefreshing = content.isRefreshing,
+                                            onRefresh = { holder.forceRefresh() },
+                                        )
+                                    }
+                                } else {
+                                    null
+                                },
                             ) { backAwarePadding ->
                                 DetailsRoute(
                                     holder = holder,
@@ -1255,6 +1277,7 @@ private fun AppShell(
                             layout = navigationLayout,
                             contentPadding = padding,
                             contentTopInset = windowContentTopPadding,
+                            compactTopAvoidance = true,
                         ) { backAwarePadding ->
                             Box(Modifier.fillMaxSize().padding(backAwarePadding)) {
                                 AppearanceRoute(
@@ -1271,6 +1294,7 @@ private fun AppShell(
                             layout = navigationLayout,
                             contentPadding = padding,
                             contentTopInset = windowContentTopPadding,
+                            compactTopAvoidance = true,
                         ) { backAwarePadding ->
                             Box(Modifier.fillMaxSize().padding(backAwarePadding)) {
                                 DiagnosticsRoute(
@@ -1300,6 +1324,7 @@ private fun AppShell(
                             layout = navigationLayout,
                             contentPadding = padding,
                             contentTopInset = windowContentTopPadding,
+                            compactTopAvoidance = true,
                         ) { backAwarePadding ->
                             Box(Modifier.fillMaxSize().padding(backAwarePadding)) {
                                 IconManagementRoute(
@@ -1324,6 +1349,7 @@ private fun AppShell(
                             layout = navigationLayout,
                             contentPadding = padding,
                             contentTopInset = windowContentTopPadding,
+                            compactTopAvoidance = true,
                         ) { backAwarePadding ->
                             Box(Modifier.fillMaxSize().padding(backAwarePadding)) {
                                 PlayerInteractionSettingsRoute(
@@ -1348,6 +1374,7 @@ private fun AppShell(
                             layout = navigationLayout,
                             contentPadding = padding,
                             contentTopInset = windowContentTopPadding,
+                            compactTopAvoidance = true,
                         ) { backAwarePadding ->
                             Box(Modifier.fillMaxSize().padding(backAwarePadding)) {
                                 DanmakuSettingsRoute(holder = holder)
@@ -1695,9 +1722,10 @@ private fun appNavigationItems(
     activeTab: NavTab?,
     aggregationEnabled: Boolean,
 ): List<YanamixNavigationItem> = listOfNotNull(
+    // 聚合模式开启时，搜索入口更名为“聚合搜索”（ADR-0042 聚合搜索 surface）。新增文案经 appShellStrings 走 i18n 分支。
     YanamixNavigationItem(
         id = NavId.Search,
-        label = "搜索",
+        label = if (aggregationEnabled) appShellStrings().aggregateSearch else "搜索",
         icon = Icons.Filled.Search,
         selected = activeTab == NavTab.Search,
         placement = YanamixNavigationPlacement.Top,
@@ -1715,9 +1743,10 @@ private fun appNavigationItems(
         selected = activeTab == NavTab.Library,
     ),
     // 收藏为主区第 6 个顶层入口，位于媒体库之下（ADR-0037）。新增文案经 appShellStrings 走 i18n 分支。
+    // 聚合模式开启时，收藏入口更名为“聚合收藏”（ADR-0042 聚合收藏 surface）。
     YanamixNavigationItem(
         id = NavId.Favorites,
-        label = appShellStrings().favorites,
+        label = if (aggregationEnabled) appShellStrings().aggregateFavorites else appShellStrings().favorites,
         icon = Icons.Filled.Favorite,
         selected = activeTab == NavTab.Favorites,
     ),
@@ -1801,6 +1830,8 @@ private fun appShellStrings(): AppShellStrings = when (AppLanguageSettings.locke
         missingServerForLibrary = "请先添加并选择服务器后再浏览媒体库。",
         missingServerForSearch = "请先添加并选择服务器后再搜索媒体。",
         favorites = "收藏",
+        aggregateFavorites = "聚合收藏",
+        aggregateSearch = "聚合搜索",
         missingServerForFavorites = "请先添加并选择服务器后再查看收藏。",
         backToSettings = "返回设置",
         aggregateHistory = "聚合历史",
@@ -1816,6 +1847,8 @@ private fun appShellStrings(): AppShellStrings = when (AppLanguageSettings.locke
         missingServerForLibrary = "Add and select a server before browsing libraries.",
         missingServerForSearch = "Add and select a server before searching media.",
         favorites = "Favorites",
+        aggregateFavorites = "Aggregate favorites",
+        aggregateSearch = "Aggregate search",
         missingServerForFavorites = "Add and select a server before viewing favorites.",
         backToSettings = "Back to settings",
         aggregateHistory = "Aggregate history",
@@ -1842,6 +1875,8 @@ private data class AppShellStrings(
     val missingServerForFavorites: String,
     val backToSettings: String,
     val aggregateHistory: String,
+    val aggregateFavorites: String,
+    val aggregateSearch: String,
     val aggregationDisabled: String,
     val sidebarRemoveFailedPrefix: String,
     val sidebarReorderFailedPrefix: String,

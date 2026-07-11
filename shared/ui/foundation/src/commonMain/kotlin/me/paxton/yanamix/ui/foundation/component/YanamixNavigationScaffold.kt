@@ -27,6 +27,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.calculateEndPadding
 import androidx.compose.foundation.layout.calculateStartPadding
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
@@ -605,9 +606,11 @@ fun PageBackAction(
     contentPadding: PaddingValues,
     contentTopInset: Dp = 0.dp,
     modifier: Modifier = Modifier,
+    trailingAction: (@Composable () -> Unit)? = null,
+    compactTopAvoidance: Boolean = false,
     content: @Composable (PaddingValues) -> Unit,
 ) {
-    val backAvoidanceTop = pageBackAvoidanceTop(layout, contentTopInset)
+    val backAvoidanceTop = pageBackAvoidanceTop(layout, contentTopInset, compact = compactTopAvoidance)
     Box(modifier = modifier.fillMaxSize()) {
         content(TopAddedPaddingValues(base = contentPadding, extraTop = backAvoidanceTop))
         PageBackButton(
@@ -618,6 +621,28 @@ fun PageBackAction(
             contentTopInset = contentTopInset,
             modifier = Modifier.align(Alignment.TopStart),
         )
+        // 尾部动作浮层（右上角），与返回浮层同顶部避让口径、左右对称落点：详情页刷新按钮由此渲染，
+        // 与返回按钮处于同一行（本次需求①）。start/end 对称：返回用 start=inset+spacingS，尾部用
+        // end=inset+spacingS；top 复用 PageBackButton 的竖屏 statusBar+spacingS / 横屏 contentTopInset+spacingS。
+        if (trailingAction != null) {
+            val isPortrait = layout == YanamixNavigationLayout.Bottom
+            val endInset = contentPadding.calculateEndPadding(LayoutDirection.Ltr)
+            val trailingModifier = if (isPortrait) {
+                Modifier
+                    .align(Alignment.TopEnd)
+                    .statusBarsPadding()
+                    .padding(end = endInset + spacingS, top = spacingS)
+                    .zIndex(1f)
+            } else {
+                Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(end = endInset + spacingS, top = contentTopInset + spacingS)
+                    .zIndex(1f)
+            }
+            Box(modifier = trailingModifier) {
+                trailingAction()
+            }
+        }
     }
 }
 
@@ -626,21 +651,29 @@ fun PageBackAction(
 // 避免两处避让数值漂移。
 // - 竖屏：有状态栏时 statusBar + spacingS + 按钮半高（沿用旧「允许内容进入按钮下半区」的留白）；
 //   无状态栏时 spacingS + 按钮全高。横屏：contentTopInset + spacingS + 按钮全高。
+// - compact=true（本次需求④，仅设置子页启用）：把「按钮高度」项再减半，令正文/标题相对返回按钮
+//   上移约半个按钮高，缩小标题与返回按钮之间的顶部空白。横屏由「全高」→「半高」，与竖屏既有口径
+//   一致；竖屏由「半高」→「四分之一高」。仅按钮高度项减半，状态栏/内容内嵌/spacingS 基线不变，
+//   保证标题不会被推到状态栏或桌面标题拖拽带之上。
 @Composable
 fun pageBackAvoidanceTop(
     layout: YanamixNavigationLayout,
     contentTopInset: Dp = 0.dp,
+    compact: Boolean = false,
 ): Dp {
     val isPortrait = layout == YanamixNavigationLayout.Bottom
     val statusBarTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+    val buttonTerm = if (compact) PortraitNavigationActionSize / 2 else PortraitNavigationActionSize
+    val portraitStatusBarButtonTerm =
+        if (compact) PortraitNavigationActionSize / 4 else PortraitNavigationActionSize / 2
     return if (isPortrait) {
         if (statusBarTop > 0.dp) {
-            statusBarTop + spacingS + PortraitNavigationActionSize / 2
+            statusBarTop + spacingS + portraitStatusBarButtonTerm
         } else {
-            spacingS + PortraitNavigationActionSize
+            spacingS + buttonTerm
         }
     } else {
-        contentTopInset + spacingS + PortraitNavigationActionSize
+        contentTopInset + spacingS + buttonTerm
     }
 }
 
