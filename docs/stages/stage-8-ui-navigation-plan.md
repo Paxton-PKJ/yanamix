@@ -15,6 +15,22 @@ Stage 8 当前有效计划是：在 `docs/architecture/01-navigation-map.md` 已
 
 <!-- v1.145: 侧边栏排序态交互增量修订：页面/侧边栏空白单击退出、服务器单击退出并切换、共享抖动相位、拖拽仅放大无阴影、首个/最后一个钉选服务器直接淡入淡出；v1.144 中“普通页面区域单击不退出”的表述已废弃 / Superseded。 -->
 <!-- v1.144: 侧边栏服务器策略改为显式钉选与手动排序；v1.142/v1.143 的运行时频率算法、仅已登录过滤和前 6 截断已废弃 / Superseded，见 ADR-0044 v2.0。 -->
+<!-- v1.158: v1.157 实现状态澄清：整页 Rail planner/executor、可见 terminal failure 门控、推荐 primary+Logo 门控及自动化门已完成；显式 multi-owner handle/promotion 事件与真实双平台全页证据仍开放。 -->
+<!-- v1.157: v1.156“仅单相邻 MediaRow 首屏、Category/WatchHistory 延后”范围已废弃 / Superseded；媒体库改为当前可见优先后的整页逐 Rail 链式预热，见 ADR-0030 v1.8。 -->
+媒体库图片预热的当前有效目标是：当前可见图片优先，随后从当前视口向页面末尾逐 Rail 预热当前 UI 实际会渲染的全部图片，到末尾后回绕顶部补齐；推荐轮播从当前项向后再回绕。调度保持页面级 / Rail-local ownership，使用 scoped identity 与 Coil 既有内存/磁盘/网络引擎，不新增跨页面全局 scheduler、固定并发数、图片条数上限或位图强持有缓存。成功目标至少进入 Coil disk cache；正常 LRU 淘汰后允许磁盘重解码但不得重复网络下载。手动刷新保留未变化成功 identity，新增/变化项入队，并重新开放既有 speculative failure 的后台机会。
+<!-- v1.156: MediaRow tracer 采用 Rail-local PrefetchPlan、显式可取消 preload handle 与方向感知的单相邻 Rail 首屏准备；Category/WatchHistory 暂留兼容路径，见 ADR-0030 v1.7。 -->
+<!-- v1.155: 修复 pending 推荐页在 settle 时从相邻页 positional 调用点切到当前页调用点而 remount、重绘占位的问题；三页统一为同一 keyed sibling 集合。 -->
+<!-- v1.154: 推荐启动预加载拆为全部磁盘 cache-only 并行预热与 miss 项顺序网络加载；v1.153 的 PendingWhenVisible 动画判定保留，但统一串行预加载调度已废弃 / Superseded，见 ADR-0030 v1.5。 -->
+<!-- v1.153: ADR-0030 v1.3 NetworkOnly 已废弃 / Superseded；推荐轮播改按可见时是否进入异步 pending 分支判定动画，预加载已完成则无缝直显，见 ADR-0030 v1.4。 -->
+<!-- v1.152: 推荐轮播图片维持页面打开后的顺序后台持久化，并按 Coil DataSource 仅对 NETWORK 完成播放 300ms 过渡；MEMORY/DISK/local 直接显示，见 ADR-0030 v1.3。 v1.153 根据用户最终澄清将 v1.152 的 NetworkOnly 结论标记为已废弃 / Superseded：推荐页可见时若已同步命中内存则无缝直显；若仍进入异步 loading，则后续无论 NETWORK/DISK/MEMORY/local success 都播放既有过渡，见 ADR-0030 v1.4。 -->
+<!-- v1.151: v1.150 推荐轮播“视觉回归已修复”结论已废弃 / Superseded：dev 无黑闪，分支新增异步图片身份解析让热缓存 remount 首帧进入空 resolution；当前修订恢复 scoped identity 的同步热解析命中。 -->
+<!-- v1.150: 真实运行视觉回归修复：推荐轮播 settle 原子提交 index/offset，图标可见缓存事务串行化，分别消除翻页结束闪帧与并发 metadata 丢失更新导致的图标反复跳变。 -->
+<!-- v1.149: S-08 数据库增长假设已由红灯测试证实并修复：snapshot replacement 结束时执行 scope-local reference-safe orphan cleanup；不增加定期 sweeper、时间阈值或条数上限。 -->
+<!-- v1.148: SQLDelight migration verification 环境问题已解决：向 Gradle process-isolation worker 工作目录提供与插件相同 sqlite-jdbc JAR 内的 native DLL，正式 aggregate task 完成 schema comparison；v1.147 中 migration“不可用”状态已废弃 / Superseded，真实运行矩阵仍未执行。 -->
+<!-- v1.147: 缓存与图片加载审计实现及自动化验证完成；真实 Android/Desktop 运行矩阵、H-01–H-04 与 SQLDelight isolated-worker migration task 保持“不可用/未通过”记录，见 ADR-0045 与 fix report。 -->
+<!-- v1.146: 缓存与图片加载身份、快照与生命周期中变更，见 ADR-0045。 -->
+Stage 8 当前有效的缓存与图片加载边界是：在不改变 12 小时 TTL、默认 stale-while-revalidate、logout cache retention、ADR-0030 图片动画/retry/preload 或导航契约的前提下，审计并修复共享 SQLDelight/Coil 链路的 server/user/query/request identity、空结果与损坏快照、快照替换、迁移、清理和错误所有权。鉴权数据使用 `CacheScope(serverId, userId)`；受保护图片的 memory/disk/failure key 由同一 request identity 派生；删除服务器只清理其 cache ownership，不影响账号、Token、设置或图标配置。该中变更不新增 route、全局 preload scheduler、任意 timeout/上限/静默 fallback；`0.dp` preload、constrained 尺寸复用、hero `Size.ORIGINAL`、capacity 与 loader dispose 仅在 Android/Desktop 证据成立后调整，详见 ADR-0045 与任务 `.trellis/tasks/07-11-cache-image-loading-audit/`。 v1.147 已完成实现与 affected-scope 自动化测试/Android、Desktop 编译；真实运行矩阵与 H-01–H-04 仍未执行；SQLDelight migration Gradle task 的 worker native loading 已在 v1.148 通过同版本 DLL fallback 解决，正式 aggregate task 已完成 schema comparison 并通过。 v1.149 的 S-08 增长测试已证明不重叠 query 结果会形成永久 orphan；当前 snapshot transaction 会按 server/user scope 删除无任何 query/library/genre 引用的媒体实体与图片，跨 query shared row 保留。 v1.150 修复两项真实运行视觉回归：推荐轮播动画结束时把新页索引与零位移作为同一 Compose mutable snapshot 提交，避免新索引短暂继承旧整页位移；图标包自动可见缓存通过仓储实例级互斥串行化 metadata read-modify-write，避免并发批次用旧快照覆盖彼此已缓存路径。 用户在 Android/Desktop 复验确认推荐页仍会在 settle 后让同一图片黑闪；v1.151 将 v1.150 的“推荐视觉回归已修复”结论标记为已废弃 / Superseded（原子状态修复本身保留），并依据 dev 差分把根因定位到分支新增的异步 scoped identity 解析阻断热缓存首帧。 v1.152 进一步按用户确认的资源语义修订推荐动画：页面打开后继续顺序预加载并持久化推荐主视觉/Logo；只有真实 NETWORK 结果完成时过渡，MEMORY/DISK/local 命中直显，见 ADR-0030 v1.3。
+
 侧边栏服务器的当前有效策略是：成员与顺序只由每台服务器编辑设置中的“钉在侧边栏”开关和用户手动拖拽决定；钉选、登录状态、当前服务器身份相互独立。侧边栏展示全部已钉服务器并内部滚动，未登录服务器保留原位置并提供明确状态与重新登录入口；取消当前服务器钉选只移除侧边栏条目，不改变当前服务器、页面、导航栈或播放器。长按服务器条目可直接拖拽，未移动松手进入显示快速移除叉并以轻微抖动提示的排序态；排序态中点击页面内空白区域或侧边栏空白区域退出排序态，点击任意侧边栏服务器也退出排序态并继续切换服务器；导航、展开／收起、重试、返回等显式操作仍退出排序态，Esc／系统返回只消费为退出排序态。所有未拖拽服务器共享同一抖动动画进度，拖拽服务器仅轻微放大且不显示阴影；无钉服务器区出现首个服务器或最后一个服务器移除时，分割线和服务器区直接淡入淡出。旧 `usageCount` / `lastUsedAt` 仅在首次新版迁移时用于还原旧算法当时可见的最多 6 台，迁移后清理且不再维护；该 6 台是一次性兼容范围，不是新运行时上限。读取、排序或取消钉选失败必须显式展示并回滚／保留最近成功数据，禁止回退旧算法。该变更不新增 route、顶层目的地、导航参数或模块边界，详见 ADR-0044 v2.0。
 
 <!-- v1.76: 媒体库横排图片加载按当前窗口可见顺序触发。 -->
@@ -674,6 +690,19 @@ $env:PATH = "${env:JAVA_HOME}\bin;$env:PATH"
 
 | Date | Version |
 |---|---|
+| 2026-07-12 | v1.158 |
+| 2026-07-12 | v1.157 |
+| 2026-07-11 | v1.156 |
+| 2026-07-11 | v1.155 |
+| 2026-07-11 | v1.154 |
+| 2026-07-11 | v1.153 |
+| 2026-07-11 | v1.152 |
+| 2026-07-11 | v1.151 |
+| 2026-07-11 | v1.150 |
+| 2026-07-11 | v1.149 |
+| 2026-07-11 | v1.148 |
+| 2026-07-11 | v1.147 |
+| 2026-07-11 | v1.146 |
 | 2026-07-10 | v1.145 |
 | 2026-07-10 | v1.144 |
 | 2026-07-10 | v1.143 |

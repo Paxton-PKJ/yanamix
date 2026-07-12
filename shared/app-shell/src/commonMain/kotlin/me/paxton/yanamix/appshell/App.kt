@@ -52,6 +52,7 @@ import me.paxton.yanamix.appshell.navigation.NavTab
 import me.paxton.yanamix.appshell.route.AppRoute
 import me.paxton.yanamix.data.dataFakeModule
 import me.paxton.yanamix.data.dataRealServerModule
+import me.paxton.yanamix.data.image.ServerImageRequestResolution
 import me.paxton.yanamix.data.image.ServerTokenResolver
 import me.paxton.yanamix.data.media.MediaUserDataUseCase
 import me.paxton.yanamix.data.danmaku.DanmakuFontStore
@@ -123,7 +124,7 @@ import me.paxton.yanamix.platform.api.logging.AppLogger
 import me.paxton.yanamix.platform.api.network.NetworkState
 import me.paxton.yanamix.platform.api.storage.SettingsStore
 import me.paxton.yanamix.data.cache.CacheCleaner
-import me.paxton.yanamix.data.cache.YanamixCache
+import me.paxton.yanamix.data.cache.SqlCacheLifecycle
 import coil3.ImageLoader
 import coil3.compose.setSingletonImageLoaderFactory
 import coil3.disk.DiskCache
@@ -157,8 +158,15 @@ import me.paxton.yanamix.ui.foundation.component.YanamixRefreshButton
 import me.paxton.yanamix.ui.foundation.component.pageBackAvoidanceTop
 import me.paxton.yanamix.ui.foundation.component.PortraitNavigationActionSize
 import me.paxton.yanamix.ui.foundation.image.FailedImageRegistry
+import me.paxton.yanamix.ui.foundation.image.ImageSourceIdentity
+import me.paxton.yanamix.ui.foundation.image.ImageSourceIdentityResolver
+import me.paxton.yanamix.ui.foundation.image.ImageSourceResolution
+import me.paxton.yanamix.ui.foundation.image.ImageSourceResolutionCache
 import me.paxton.yanamix.ui.foundation.image.LocalFailedImageRegistry
+import me.paxton.yanamix.ui.foundation.image.LocalImageIdentityRevision
 import me.paxton.yanamix.ui.foundation.image.LocalImageLoader
+import me.paxton.yanamix.ui.foundation.image.LocalImageSourceIdentityResolver
+import me.paxton.yanamix.ui.foundation.image.LocalImageSourceResolutionCache
 import me.paxton.yanamix.ui.foundation.state.EmptyState
 import me.paxton.yanamix.ui.foundation.theme.YanamixTheme
 import me.paxton.yanamix.ui.foundation.theme.animateColorSchemeAsState
@@ -456,6 +464,28 @@ private fun AppShell(
     val effectiveScheme: ColorScheme = animateColorSchemeAsState(sceneTarget)
 
     val tokenResolver = koinInject<ServerTokenResolver>()
+    val imageSourceResolutionCache = remember { ImageSourceResolutionCache() }
+    val imageSourceIdentityResolver = remember(tokenResolver) {
+        ImageSourceIdentityResolver { url ->
+            when (val resolution = tokenResolver.resolveRequest(url)) {
+                is ServerImageRequestResolution.Authenticated -> {
+                    val auth = resolution.auth
+                    ImageSourceResolution.Ready(
+                        source = ImageSourceIdentity.Authenticated(
+                            url = url,
+                            serverId = auth.serverId.value,
+                            userId = auth.userId.value,
+                        ),
+                        httpHeaders = mapOf("X-Emby-Token" to auth.token),
+                    )
+                }
+                ServerImageRequestResolution.Public -> ImageSourceResolution.Ready(
+                    source = ImageSourceIdentity.Public(url = url, contentKey = url),
+                )
+                is ServerImageRequestResolution.Unavailable -> ImageSourceResolution.Unavailable()
+            }
+        }
+    }
     val cacheDir = platformServices.fileSystem.directories.cache.value
     val imageDiskCache = remember(cacheDir) {
         DiskCache.Builder()
@@ -482,12 +512,29 @@ private fun AppShell(
     }
     // 同一 ImageLoader 实例同时作为 Coil 单例（供未传 imageLoader 的 Coil 调用）与 LocalImageLoader。
     setSingletonImageLoaderFactory { imageLoader }
-    val sqlCache = koinInject<YanamixCache>()
-    val cacheCleaner = remember(sqlCache, imageDiskCache) {
+    val sqlCacheLifecycle = koinInject<SqlCacheLifecycle>()
+    val cacheCleaner = remember(
+        sqlCacheLifecycle,
+        imageDiskCache,
+        imageLoader,
+        failedImageRegistry,
+        cacheDir,
+    ) {
         CacheCleaner(
-            sqlCache = sqlCache,
-            imageCacheSizeBytes = { imageDiskCache.size },
-            clearImageCache = { imageDiskCache.clear() },
+            sqlCacheLifecycle = sqlCacheLifecycle,
+            sqlCacheSizeBytes = {
+                listOf(
+                    "yanamix_cache.db",
+                    "yanamix_cache.db-wal",
+                    "yanamix_cache.db-shm",
+                ).sumOf { fileName ->
+                    FileSystem.SYSTEM.metadataOrNull("$cacheDir/$fileName".toPath())?.size ?: 0L
+                }
+            },
+            imageDiskCacheSizeBytes = { imageDiskCache.size },
+            clearImageMemoryCache = { imageLoader.memoryCache?.clear() },
+            clearImageDiskCache = { imageDiskCache.clear() },
+            clearFailedImageState = { failedImageRegistry.clearAll() },
         )
     }
 
@@ -618,7 +665,7 @@ private fun AppShell(
         SettingsStateHolder(
             settingsStore = settingsStore,
             settingsRepository = settingsRepository,
-            cacheCleaner = cacheCleaner,
+            cacheMaintenance = cacheCleaner,
             scope = appScope,
         )
     }
@@ -717,6 +764,7 @@ private fun AppShell(
     var sidebarServersLoading by remember { mutableStateOf(true) }
     var sidebarServersError by remember { mutableStateOf<String?>(null) }
     var sidebarServersRevision by remember { mutableStateOf(0) }
+    imageSourceResolutionCache.activateRevision(sidebarServersRevision)
     var pendingServerLoginId by remember { mutableStateOf<ServerId?>(null) }
     var loggedOutServers by remember { mutableStateOf<Map<ServerId, String>>(emptyMap()) }
     var sidebarSorting by remember { mutableStateOf(false) }
@@ -778,6 +826,9 @@ private fun AppShell(
     CompositionLocalProvider(
         LocalImageLoader provides imageLoader,
         LocalFailedImageRegistry provides failedImageRegistry,
+        LocalImageSourceIdentityResolver provides imageSourceIdentityResolver,
+        LocalImageSourceResolutionCache provides imageSourceResolutionCache,
+        LocalImageIdentityRevision provides sidebarServersRevision,
     ) {
     Box(modifier = Modifier.fillMaxSize()) {
         YanamixTheme(colorScheme = effectiveScheme) {

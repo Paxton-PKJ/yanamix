@@ -1,0 +1,135 @@
+package me.paxton.yanamix.data.cache
+
+import app.cash.sqldelight.db.QueryResult
+import app.cash.sqldelight.db.SqlDriver
+import app.cash.sqldelight.driver.jdbc.sqlite.JdbcSqliteDriver
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertTrue
+import me.paxton.yanamix.domain.id.ServerId
+
+class CacheLifecycleTest {
+    @Test
+    fun invalidateServerRemovesOnlyTargetServerAcrossEverySqlCacheTable() {
+        val driver = newDriver()
+        val cache = YanamixCache(driver)
+        seedEveryTable(cache, "server-1", "user-1")
+        seedEveryTable(cache, "server-1", "user-2")
+        seedEveryTable(cache, "server-2", "user-1")
+
+        SqlCacheLifecycle(cache).invalidateServer(ServerId("server-1"))
+
+        cacheTables.forEach { table ->
+            assertEquals(0L, driver.rowCount(table, "server-1"), "$table retained deleted-server cache")
+            assertTrue(driver.rowCount(table, "server-2") > 0L, "$table removed unrelated server cache")
+        }
+    }
+
+    @Test
+    fun clearAllReturnsEveryClearedComponentAndRemovesSqlRows() {
+        val driver = newDriver()
+        val cache = YanamixCache(driver)
+        seedEveryTable(cache, "server-1", "user-1")
+        var memoryClears = 0
+        var diskClears = 0
+        var failureClears = 0
+        val cleaner = CacheCleaner(
+            sqlCacheLifecycle = SqlCacheLifecycle(cache),
+            sqlCacheSizeBytes = { 300L },
+            imageDiskCacheSizeBytes = { 700L },
+            clearImageMemoryCache = { memoryClears++ },
+            clearImageDiskCache = { diskClears++ },
+            clearFailedImageState = { failureClears++ },
+        )
+
+        val result = cleaner.clearAll()
+
+        assertEquals(CacheComponent.entries.toSet(), result.clearedComponents)
+        assertEquals(1, memoryClears)
+        assertEquals(1, diskClears)
+        assertEquals(1, failureClears)
+        cacheTables.forEach { table -> assertEquals(0L, driver.rowCount(table)) }
+    }
+
+    @Test
+    fun clearAllAttemptsRemainingComponentsAndExposesRealFailures() {
+        val cache = YanamixCache(newDriver())
+        var diskCleared = false
+        var failuresCleared = false
+        val cleaner = CacheCleaner(
+            sqlCacheLifecycle = SqlCacheLifecycle(cache),
+            sqlCacheSizeBytes = { 0L },
+            imageDiskCacheSizeBytes = { 0L },
+            clearImageMemoryCache = { error("memory clear failed") },
+            clearImageDiskCache = { diskCleared = true },
+            clearFailedImageState = { failuresCleared = true },
+        )
+
+        val failure = assertFailsWith<CacheClearException> { cleaner.clearAll() }
+
+        assertTrue(diskCleared)
+        assertTrue(failuresCleared)
+        assertEquals(setOf(CacheComponent.IMAGE_MEMORY), failure.failures.keys)
+        assertTrue(failure.message.orEmpty().contains("memory clear failed"))
+    }
+
+    @Test
+    fun measureReportsExplicitPhysicalComponentsWithoutRowEstimates() {
+        val cache = YanamixCache(newDriver())
+        seedEveryTable(cache, "server-1", "user-1")
+        val cleaner = CacheCleaner(
+            sqlCacheLifecycle = SqlCacheLifecycle(cache),
+            sqlCacheSizeBytes = { 1_234L },
+            imageDiskCacheSizeBytes = { 5_678L },
+            clearImageMemoryCache = {},
+            clearImageDiskCache = {},
+            clearFailedImageState = {},
+        )
+
+        val measurement = cleaner.measure()
+
+        assertEquals(1_234L, measurement.sqlDatabaseBytes)
+        assertEquals(5_678L, measurement.imageDiskBytes)
+        assertEquals(6_912L, measurement.totalBytes)
+    }
+
+    private fun newDriver(): JdbcSqliteDriver = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY).also {
+        YanamixCache.Schema.create(it)
+    }
+
+    private fun seedEveryTable(cache: YanamixCache, serverId: String, userId: String) {
+        val suffix = "$serverId-$userId"
+        cache.cachedLibraryQueries.insertOrReplace("libraries:$suffix", serverId, userId, "library-$suffix", "Library", "Movie", 1L)
+        cache.cachedGenreQueries.insertOrReplace(serverId, userId, "library-$suffix", "genre-$suffix", "Genre", 1L)
+        cache.cachedMediaItemQueries.insertOrReplace(
+            serverId, userId, "media-$suffix", "Title", "Movie", "library-$suffix", null,
+            null, null, null, null, null, 1L,
+        )
+        cache.cachedMediaImageQueries.insertOrReplace(serverId, userId, "media-$suffix", "https://example.test/$suffix", "Primary")
+        cache.cachedQueryResultQueries.insertOrReplace("query:$suffix", "media-$suffix", serverId, userId, 0L)
+        cache.cacheMetadataQueries.upsert("query:$suffix", serverId, userId, 1L)
+        cache.itemLibraryAttributionQueries.insertOrReplace(serverId, userId, "media-$suffix", "library-$suffix", 1L)
+    }
+
+    private fun SqlDriver.rowCount(table: String, serverId: String? = null): Long {
+        val sql = if (serverId == null) "SELECT COUNT(*) FROM $table" else "SELECT COUNT(*) FROM $table WHERE server_id = ?"
+        return executeQuery(
+            identifier = null,
+            sql = sql,
+            mapper = { cursor ->
+                cursor.next().value
+                QueryResult.Value(cursor.getLong(0) ?: 0L)
+            },
+            parameters = if (serverId == null) 0 else 1,
+            binders = serverId?.let { value -> { bindString(0, value) } },
+        ).value
+    }
+
+    private companion object {
+        val cacheTables = listOf(
+            "CachedLibrary", "CachedGenre", "CachedMediaItem", "CachedMediaImage",
+            "CachedQueryResult", "CacheMetadata", "ItemLibraryAttribution",
+        )
+    }
+}

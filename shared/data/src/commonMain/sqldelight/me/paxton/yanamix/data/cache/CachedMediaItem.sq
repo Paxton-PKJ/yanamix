@@ -1,5 +1,6 @@
 CREATE TABLE CachedMediaItem (
     server_id TEXT NOT NULL,
+    user_id TEXT NOT NULL,
     media_id TEXT NOT NULL,
     title TEXT NOT NULL,
     type TEXT NOT NULL,
@@ -11,17 +12,26 @@ CREATE TABLE CachedMediaItem (
     episode_count INTEGER,
     community_rating REAL,
     cached_at_epoch_ms INTEGER NOT NULL,
-    PRIMARY KEY (server_id, media_id)
+    PRIMARY KEY (server_id, user_id, media_id)
 );
 
 selectByIds:
-SELECT * FROM CachedMediaItem WHERE server_id = ? AND media_id IN ?;
+SELECT * FROM CachedMediaItem WHERE server_id = ? AND user_id = ? AND media_id IN ?;
 
 insertOrReplace:
 INSERT OR REPLACE INTO CachedMediaItem (
-    server_id, media_id, title, type, library_id, overview,
+    server_id, user_id, media_id, title, type, library_id, overview,
     runtime_ms, production_year, production_end_year, episode_count, community_rating, cached_at_epoch_ms
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+
+deleteUnreferencedByScope:
+-- IDs are NOT NULL. Materializing the scope's owner set avoids a correlated full scan per candidate row.
+DELETE FROM CachedMediaItem
+WHERE server_id = :serverId AND user_id = :userId
+AND media_id NOT IN (
+    SELECT media_id FROM CachedQueryResult
+    WHERE server_id = :serverId AND user_id = :userId
+);
 
 deleteByServer:
 DELETE FROM CachedMediaItem WHERE server_id = ?;

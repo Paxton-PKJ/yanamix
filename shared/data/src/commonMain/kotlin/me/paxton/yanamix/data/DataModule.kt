@@ -7,6 +7,7 @@ import me.paxton.yanamix.data.aggregation.AggregateContentUseCase
 import me.paxton.yanamix.data.aggregation.FindSameMediaAcrossServersUseCase
 import me.paxton.yanamix.data.aggregation.RealAggregateContentUseCase
 import me.paxton.yanamix.data.aggregation.RealFindSameMediaAcrossServersUseCase
+import me.paxton.yanamix.data.cache.SqlCacheLifecycle
 import me.paxton.yanamix.data.cache.YanamixCache
 import me.paxton.yanamix.data.cache.createCacheDriver
 import me.paxton.yanamix.data.fake.FakeMediaRepository
@@ -113,6 +114,7 @@ val dataRealServerModule = module {
         val driver = createCacheDriver(cacheDir)
         YanamixCache(driver)
     }
+    single { SqlCacheLifecycle(get<YanamixCache>()) }
     single {
         ServerTokenResolver(
             settingsStore = get<SettingsStore>(),
@@ -131,6 +133,7 @@ val dataRealServerModule = module {
             datasource = get(),
             settingsStore = get<SettingsStore>(),
             tokenStore = get<TokenStore>(),
+            invalidateServerCache = get<SqlCacheLifecycle>()::invalidateServer,
         )
     } bind ServerRepository::class
     single {

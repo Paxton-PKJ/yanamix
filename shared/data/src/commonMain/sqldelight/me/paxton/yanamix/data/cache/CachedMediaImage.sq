@@ -1,17 +1,38 @@
 CREATE TABLE CachedMediaImage (
     server_id TEXT NOT NULL,
+    user_id TEXT NOT NULL,
     media_id TEXT NOT NULL,
     url TEXT NOT NULL,
     kind TEXT NOT NULL,
-    PRIMARY KEY (server_id, media_id, kind)
+    PRIMARY KEY (server_id, user_id, media_id, kind)
 );
 
 selectByMediaIds:
-SELECT * FROM CachedMediaImage WHERE server_id = ? AND media_id IN ?;
+SELECT * FROM CachedMediaImage WHERE server_id = ? AND user_id = ? AND media_id IN ?;
 
 insertOrReplace:
-INSERT OR REPLACE INTO CachedMediaImage (server_id, media_id, url, kind)
-VALUES (?, ?, ?, ?);
+INSERT OR REPLACE INTO CachedMediaImage (server_id, user_id, media_id, url, kind)
+VALUES (?, ?, ?, ?, ?);
+
+deleteByMediaIds:
+DELETE FROM CachedMediaImage WHERE server_id = ? AND user_id = ? AND media_id IN ?;
+
+deleteUnreferencedByScope:
+-- IDs are NOT NULL. Each owner set is evaluated once for the scope instead of as a correlated scan per image.
+DELETE FROM CachedMediaImage
+WHERE server_id = :serverId AND user_id = :userId
+AND media_id NOT IN (
+    SELECT media_id FROM CachedMediaItem
+    WHERE server_id = :serverId AND user_id = :userId
+)
+AND media_id NOT IN (
+    SELECT library_id FROM CachedLibrary
+    WHERE server_id = :serverId AND user_id = :userId
+)
+AND media_id NOT IN (
+    SELECT genre_id FROM CachedGenre
+    WHERE server_id = :serverId AND user_id = :userId
+);
 
 selectUrlsByServer:
 SELECT url FROM CachedMediaImage WHERE server_id = ?;

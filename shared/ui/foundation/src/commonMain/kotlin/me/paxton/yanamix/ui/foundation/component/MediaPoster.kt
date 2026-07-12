@@ -45,6 +45,7 @@ fun MediaPoster(
     communityRating: Double? = null,
     onImageSuccess: () -> Unit = {},
     onImageError: () -> Unit = {},
+    onImageTerminalError: () -> Unit = {},
 ) {
     val posterUrl = images
         .firstOrNull { it.kind == MediaImageKind.Primary }
@@ -72,6 +73,7 @@ fun MediaPoster(
                     loadImage = loadImage,
                     onSuccess = onImageSuccess,
                     onError = onImageError,
+                    onTerminalError = onImageTerminalError,
                 )
             } else if (loadImage) {
                 // 无图项：视为已尝试结束，通知调用方推进预加载链。

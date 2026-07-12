@@ -20,5 +20,6 @@ sealed interface SettingsUiState {
         val preferredSubtitleLanguage: String?,
         val cacheSizeBytes: Long = 0L,
         val isClearingCache: Boolean = false,
+        val cacheClearError: String? = null,
     ) : SettingsUiState
 }

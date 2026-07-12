@@ -31,7 +31,7 @@ token 经 HTTP header `X-Emby-Token` 注入（`EmbyImageInterceptor.kt:14`），
 
 - 「推荐页」仅指 `RecommendationPager` 轮播组件；`LibraryContent` 中推荐轮播以外的 rail 走通用策略。
 - 加载顺序：当前页优先 → 当前页主视觉图加载尝试结束后逐页链式预取后续页（`recommendationNextImageLoadIndex`）。预加载资源集合 = primary backdrop + logo，维持现有 `RecommendationPageImagePreloader` 不扩展。
-- 动画判定复用通用规则（查 Coil 内存缓存），不另起一套。
+- 动画判定复用通用规则（查 Coil 内存缓存），不另起一套。**v1.3：该句对推荐轮播已废弃 / Superseded；推荐页按真实 `DataSource` 仅对 NETWORK 完成播放过渡。**
 - 翻页到尚未预加载完成的页 = 立即最高优先级抢占 + 播放 crossfade。
 
 ### 动画判定最终规则（方案 C）
@@ -41,7 +41,7 @@ Coil 内存缓存为唯一位图权威（保留现有 25% 上限，不另建自�
 | 内存缓存命中 | 渲染分支 | 是否播动画 |
 |---|---|---|
 | 是（秒开） | `AsyncImagePainter` + `Image(painter)` 直接渲染，绕过 `SubcomposeAsyncImage` loading 子组合 | 否 |
-| 否（首次或磁盘解码） | `SubcomposeAsyncImage` + crossfade(300ms) + 退避重试 | 是 |
+| 否（首次或磁盘解码） | `SubcomposeAsyncImage` + crossfade(300ms) + 退避重试 | 是（v1.3：推荐轮播的 DISK/local 例外为直显） |
 
 「内存缓存命中直接渲染」用 `AsyncImagePainter` + `Image(painter)`（Coil3 推荐的同步渲染方式），这是消除第三层子组合闪烁的技术关键。每次重组实查 `memoryCache.get(url)`、不 `remember` 结果（HashMap O(1)，保证反映最新缓存状态）。
 
@@ -78,10 +78,59 @@ Coil 内存缓存为唯一位图权威（保留现有 25% 上限，不另建自�
 - `FailedImageRegistry` / URL 记录集不设上限（字符串/计数开销极小，进程寿命有限）。
 - registry key = 完整 URL（token 在 header，URL 天然稳定；无需解析 itemId，fake 数据源 URL 也无 itemId 结构）。
 
+
+### v1.3 推荐轮播数据来源动画与本地持久化
+
+推荐轮播从通用 non-memory crossfade 中分离，原因是用户明确要求：页面打开后应后台持久化推荐图片；已经位于内存、磁盘或本地文件的资源翻页时必须直接显示，只有翻到资源尚在等待网络请求的页面时，网络完成才播放过渡。
+
+- 页面打开后继续采用当前页优先、其余页面逐张顺序预加载；不改为全部全尺寸图片并发请求。
+- 预加载与可见渲染继续共享 full-size memory/disk identity，网络成功由 Coil 写入本地 disk cache。
+- `ImageTransitionPolicy.NetworkOnly` 根据 Coil `SuccessResult.dataSource` 判定：仅 `DataSource.NETWORK` 使用既有 300ms 过渡；`MEMORY_CACHE`、`MEMORY`、`DISK` 和本地文件直显。
+- 通用图片调用点默认仍为 `Standard`，保持 v1.0–v1.2 行为；本修订只改变推荐轮播主视觉、Logo 与其预加载调用。
+- 不通过延迟、文件存在猜测或自维护“网络完成”状态判断来源；以 Coil 实际结果为准。
+
+
+### v1.4 推荐轮播按“可见时是否 pending”判定动画
+
+v1.3 的 `NetworkOnly` 判定已废弃 / Superseded。用户进一步明确：动画条件不是最终 `DataSource`，而是目标页进入可见范围时图片是否已经加载完成。
+
+- 预加载在页面打开后继续顺序执行；预加载调用使用 `Preload` policy，不产生用户可见动画。
+- 推荐页可见调用使用 `PendingWhenVisible`：如果同步 memory hit，直接显示；只有进入异步 loading 分支时，后续 success 才播放既有 300ms 过渡。
+- 异步 success 无论最终来源是 NETWORK、DISK、MEMORY 或本地文件都动画，因为用户看到的是“可见后才完成”。
+- 如果网络/磁盘预加载在页面进入可见范围前已经完成并进入 memory cache，则可见调用走同步命中，翻页过程中无缝直显。
+- 不维护额外 URL loaded registry，不以 DataSource、耗时或页面成为 current 的时刻猜测完成状态；以可见 composable 首帧是否同步 memory hit 为唯一分支。
+
+### v1.5 推荐轮播两阶段启动预热
+
+v1.4 的动画判定继续有效，但其中“网络与磁盘统一顺序预加载”的调度部分已废弃 / Superseded。真实运行证明应用启动后内存为空时，串行 `Size.ORIGINAL` 磁盘解码无法领先于连续翻页，导致每一页首次可见都进入 pending 动画。
+
+- 页面打开后，对全部非当前推荐主视觉同时发起 `CacheOnlyProbe`；该请求允许 memory/disk、明确禁用 network。
+- cache-only 命中会完成全尺寸解码并写入同一 scoped memory key，使目标页可见前即可同步直显。
+- cache-only miss 是调度事实，不计入 `FailedImageRegistry`、不退避重试，也不伪装成图片成功。
+- 全部磁盘 probe 得出结果后，仅对 miss 项继续按既有推荐顺序执行标准网络预加载；不并发发起全部 `Size.ORIGINAL` 网络请求。
+- 当前可见页仍可独立优先加载，不等待后台 probe 阶段。
+
+### v1.7 MediaRow 显式 Rail-local prefetch
+
+普通 MediaRow 从 0dp 隐形 composable 迁移到纯 PrefetchPlan 与显式可取消 handle。首次/静止默认向下，滚动跟随方向，仅准备一个相邻 MediaRow 的实测首屏；MediaRow 原横向左右各 3 项也进入同一 planner。可见 owner 优先，相同 scoped identity 合并 owner，最后 owner 消失才取消。speculative failure 不消耗 visible retry。CategoryRail/WatchHistory 暂留兼容路径，验证后迁移并删除旧机制。
+
+### v1.8 媒体库整页 Rail 链式预热
+
+v1.7 中“仅准备方向相邻的一条 MediaRow 首屏、后续 Rail 排除、Category/WatchHistory 延后”的调度范围已废弃 / Superseded。用户最终目标是：当前可见内容优先完成后，媒体库页面继续后台预热当前 UI 实际会渲染的全部图片，使成功预热的目标在后续滚动/翻页时不等到成为活动窗口才发起请求。
+
+- 保留 v1.7 的 Rail-local pure plan、显式可取消 handle、scoped identity、多 owner promotion、隐私安全事件、真实目标尺寸和 speculative failure 隔离；不引入跨页面全局 scheduler。
+- 遍历顺序：当前可见优先 → 从当前视口向页面末尾逐 Rail 推进 → 回绕顶部补齐；推荐从当前项向后再回绕。
+- 纵向每次推进一个 Rail，Rail 内当前 UI 实际会渲染的全部图片交给 Coil 既有 dispatcher；推荐每项的主视觉与 Logo 为一个逻辑单元。无新增固定并发数。
+- 新可见未完成请求抢占后台优先级并复用相同 scoped identity/in-flight work；完成后从最新视口锚点恢复。离开页面或 server/user/loader revision 变化时释放最终 speculative owner，已完成 Coil cache 写入不回滚。
+- 不强持有全部位图；接受 Coil LRU 淘汰。成功目标至少进入 disk cache，内存淘汰后允许从磁盘重新解码，但有效缓存身份不得重复网络下载。
+- 刷新/重排保留 identity 未变化的成功完成状态；新增/变更 identity 入队，移除项退出页面状态；手动刷新重新开放既有 speculative failure 的后台尝试，不改变 visible retry/backoff 常量。
+- speculative failure 显式结束本轮单元且不阻塞后续工作、不消耗 visible failure budget；不得伪造成 ready/success。
+- 推荐页继续保留 v1.5 cache-only probe、顺序 network miss、v1.6 keyed sibling 与 `PendingWhenVisible` 行为。
+
 ## Consequences
 
 - 已加载图片内存缓存命中时直接渲染、无 loading 子组合闪烁、无动画，满足「已加载过不反复进加载态」。
-- 首次加载与磁盘解码（内存缓存被 LRU 淘汰后）仍播 crossfade，符合「首次可见窗口内所有图片要有过渡动画」「磁盘加载需动画」。
+- 首次加载与磁盘解码（内存缓存被 LRU 淘汰后）仍播 crossfade，符合通用页面策略。**v1.3：推荐轮播不再沿用“磁盘加载需动画”；其 DISK/local 结果直显，仅 NETWORK 完成时过渡。**
 - rail 窗口外预加载让滚动一步即命中内存缓存，进入视口直接显示无动画。
 - 加载失败不再阻塞预加载链（`onError` 推进）；退避重试覆盖瞬时故障、3 次后停止避免无效占用带宽；用户重新可见自然重新触发。
 - `AsyncMediaImage` 内聚动画/退避/失败追踪策略，调用方（`MediaPoster`、各 rail、`RecommendationPage`）只传 `url` + `loadImage` + `onSuccess`/`onError`，不感知策略细节。
@@ -94,10 +143,21 @@ Coil 内存缓存为唯一位图权威（保留现有 25% 上限，不另建自�
 - `LoadedImageRegistry`（进程级已加载 URL 集合）：方案 C 后动画判定查 Coil 内存缓存、失败追踪用 `FailedImageRegistry`，`LoadedImageRegistry` 无实际职能，撤回。
 - 动态分档位图上限（按可用内存分档 30/60/120 张）：随 B+ 撤回，沿用 Coil 25% 内存缓存上限。
 
+### v1.9 整页预热实现状态
+
+已落地循环 planner、Rail ledger、显式 Coil executor、Category/WatchHistory/全部 MediaRow 迁移及推荐主视觉+Logo 完成门控；可见 Rail 仅在既有自动重试真实终止后才向 ledger 上报失败。自动化测试、Android/Desktop 编译和 SQLDelight migration verification 已通过。显式 multi-owner handle / attach-detach-promotion 事件与真实双平台全页遍历、无重复网络和磁盘复用证据仍未完成，故 v1.8 产品验收尚不标记为全部完成。
+
 ## Revision History
 
 | Date | Version | Change | Reason |
 |---|---|---|---|
+| 2026-07-12 | v1.9 | 记录 v1.8 实现与验证状态：整页 Rail 调度、terminal-visible 门控和推荐 primary+Logo 门控已自动化通过；multi-owner handle 与真实运行仍开放 | 防止把 Compose effect + Coil 当前行为误报为已完成显式 promotion-without-restart 契约 |
+| 2026-07-12 | v1.8 | 将 v1.7 单相邻 MediaRow tracer 范围标记为 Superseded，改为媒体库当前可见优先后的整页逐 Rail 链式预热 | 用户明确最终目标是页面实际渲染的全部图片在后台完成预热，而不是轮到活动窗口才请求；保留 Rail-local ownership，不扩张为跨页面全局 scheduler |
+| 2026-07-11 | v1.7 | MediaRow 采用 Rail-local PrefetchPlan、显式 handle、方向感知相邻 Rail 首屏准备 | 成熟体验要求纵向进入前首屏 ready，同时保持滚动即时、请求可取消可观测 |
+| 2026-07-11 | v1.6 | 推荐 previous/next/current 改为统一 keyed sibling 集合，pending 目标页跨 settle 保持节点身份 | 相同 key 位于不同 positional 调用点仍会 remount，造成占位背景在 settle 完成时闪一下 |
+| 2026-07-11 | v1.5 | 推荐启动预加载拆为全部磁盘 cache-only 并行预热与 miss 项顺序网络加载；v1.4 动画判定保持 | 真实运行发现统一串行磁盘解码落后于首次连续翻页，导致磁盘已有页面仍逐页进入 pending 动画 |
+| 2026-07-11 | v1.4 | 推荐轮播动画从 NetworkOnly 修订为 PendingWhenVisible；预加载完成前可见的任何异步来源 success 均过渡，预加载已完成则同步直显 | 用户明确唯一动画条件是翻页到该页时图片尚未从网络/磁盘加载完成，而不是最终 DataSource；v1.3 已废弃 / Superseded |
+| 2026-07-11 | v1.3 | 推荐轮播改为仅 NETWORK 完成播放过渡，MEMORY/DISK/local 直显；页面打开后维持顺序后台持久化 | 用户明确本地资源翻页应直接显示，只有目标页网络请求尚未完成时才在网络成功后过渡；避免磁盘命中重复黑到图片动画，同时不引入全量并发下载 |
 | 2026-06-29 | v1.0 | 新增图片加载与动画策略决策 | 用户要求统一图片加载体验：首次可见窗口内过渡动画、窗口外预加载、已加载不反复进加载态、推荐页专属策略、失败退避重试；grilling 决策树见 `docs/research/image-loading-strategy-grilling.md` |
 | 2026-06-29 | v1.1 | 标注纵向 rail 级预加载为 Stage 8 follow-up | 纵向预加载需跨异构 rail 类型（CategoryRail / WatchHistoryRow / MediaRow）提取预加载图片 URL 并在 LibraryContent 层上提「可见卡片已尝试结束」状态，成本较高；本轮先落地横向 per-rail 预加载，纵向登记到 `docs/stage-follow-ups.md` |
 | 2026-06-29 | v1.2 | 修正状态机：内存缓存命中分支移到 `loadImage` 检查之前，命中时无视 `loadImage` 直接渲染 | 纵向快速滚动时 LazyColumn 回收 rail 后重组，`rememberRailImageLoadState` 首帧 `imageLoadKeys` 为空导致 `loadImage=false`，若命中分支在 `loadImage` 检查之后会先显示占位色块、下一帧命中后渲染位图，造成 1 帧闪烁；命中渲染不发请求无开销，应在 `loadImage` 之前 |

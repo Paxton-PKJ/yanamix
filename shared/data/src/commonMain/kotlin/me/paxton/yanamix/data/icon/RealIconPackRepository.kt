@@ -5,6 +5,9 @@ import io.ktor.client.request.get
 import io.ktor.client.statement.bodyAsBytes
 import io.ktor.client.statement.bodyAsText
 import io.ktor.http.isSuccess
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerializationException
@@ -33,6 +36,10 @@ class RealIconPackRepository(
     private val serverRepository: ServerRepository,
     private val httpClient: HttpClient = HttpClient(),
 ) : IconPackRepository {
+    // Visible-window updates may launch disjoint batches concurrently; serialize the full metadata
+    // read-modify-write transaction so a stale batch cannot erase paths committed by another batch.
+    private val cacheMutationMutex = Mutex()
+
     override suspend fun iconPacks(): DomainResult<List<IconPack>> = withStorageErrorMapping {
         DomainResult.Success(readRecords().map { it.toDomain() })
     }
@@ -45,9 +52,13 @@ class RealIconPackRepository(
             is DomainResult.Success -> result.value.firstOrNull { it.sourceUrl == normalizedUrl }
             is DomainResult.Failure -> return result
         }
-        return buildPackRecord(normalizedUrl, existing)
-            .alsoSuccess { record -> replaceRecord(record) }
-            .mapSuccess { it.toDomain() }
+        return when (val result = buildPackRecord(normalizedUrl, existing)) {
+            is DomainResult.Success -> when (val persisted = persistUpdatedRecord(existing, result.value)) {
+                is DomainResult.Success -> DomainResult.Success(result.value.toDomain())
+                is DomainResult.Failure -> persisted
+            }
+            is DomainResult.Failure -> result
+        }
     }
 
     override suspend fun update(packId: IconPackId): DomainResult<IconPack> {
@@ -58,9 +69,13 @@ class RealIconPackRepository(
         }
         val existing = records.find { it.id == packId.value }
             ?: return DomainResult.Failure(DomainError.NotFound(strings.notFound(packId.value)))
-        return buildPackRecord(existing.sourceUrl, existing)
-            .alsoSuccess { record -> replaceRecord(record) }
-            .mapSuccess { it.toDomain() }
+        return when (val result = buildPackRecord(existing.sourceUrl, existing)) {
+            is DomainResult.Success -> when (val persisted = persistUpdatedRecord(existing, result.value)) {
+                is DomainResult.Success -> DomainResult.Success(result.value.toDomain())
+                is DomainResult.Failure -> persisted
+            }
+            is DomainResult.Failure -> result
+        }
     }
 
     override suspend fun updateAll(): DomainResult<List<IconPack>> {
@@ -75,9 +90,25 @@ class RealIconPackRepository(
                 is DomainResult.Failure -> return DomainResult.Failure(result.error)
             }
         }
-        return withStorageErrorMapping {
+        val staleGenerations = when (val calculated = withStorageErrorMapping {
+            DomainResult.Success(
+                existing.zip(next)
+                    .flatMap { (previous, updated) -> unreferencedGenerationDirectories(previous, updated) }
+                    .toSet(),
+            )
+        }) {
+            is DomainResult.Success -> calculated.value
+            is DomainResult.Failure -> return calculated
+        }
+        return when (val persisted = withStorageErrorMapping {
             writeRecords(next)
-            DomainResult.Success(next.map { it.toDomain() })
+            DomainResult.Success(Unit)
+        }) {
+            is DomainResult.Failure -> persisted
+            is DomainResult.Success -> when (val cleaned = deleteGenerationDirectories(staleGenerations)) {
+                is DomainResult.Failure -> cleaned
+                is DomainResult.Success -> DomainResult.Success(next.map { it.toDomain() })
+            }
         }
     }
 
@@ -112,6 +143,7 @@ class RealIconPackRepository(
                 DomainError.Validation(strings.occupiedByServers(affected.size)),
             )
         }
+        val packDirectory = packCacheDirectory(target.id)
         affected.forEach { server ->
             when (val result = serverRepository.updateServerCustomIcon(server.id, null)) {
                 is DomainResult.Success -> Unit
@@ -119,34 +151,57 @@ class RealIconPackRepository(
             }
         }
         writeRecords(records.filterNot { it.id == target.id })
-        target.icons.filter { it.localFilePath.isNotBlank() }.forEach { icon -> fileSystem.delete(FileRef(icon.localFilePath)) }
+        fileSystem.deleteRecursively(
+            directory = FileRef(packDirectory),
+            allowedRoot = FileRef(iconPackCacheRoot()),
+        )
         DomainResult.Success(Unit)
     }
 
-    override suspend fun cacheIcons(packId: IconPackId, iconNames: List<String>): DomainResult<IconPack> {
+    override suspend fun cacheIcons(packId: IconPackId, iconNames: List<String>): DomainResult<IconPack> =
+        cacheMutationMutex.withLock {
+            cacheIconsTransaction(packId, iconNames)
+        }
+
+    private suspend fun cacheIconsTransaction(
+        packId: IconPackId,
+        iconNames: List<String>,
+    ): DomainResult<IconPack> {
         val strings = iconPackRepositoryStrings()
         val records = when (val result = readRecordsResult()) {
             is DomainResult.Success -> result.value
             is DomainResult.Failure -> return result
         }
-        var record = records.find { it.id == packId.value }
+        val previous = records.find { it.id == packId.value }
             ?: return DomainResult.Failure(DomainError.NotFound(strings.notFound(packId.value)))
+        val previouslyOwnedPaths = previous.icons.mapNotNull { it.localFilePath.takeIf(String::isNotBlank) }.toSet()
+        val stagedPaths = linkedSetOf<String>()
+        var next = previous
         iconNames.distinct().forEach { iconName ->
-            val icon = record.icons.find { it.name == iconName } ?: return@forEach
+            val icon = next.icons.find { it.name == iconName } ?: return@forEach
             if (icon.localFilePath.isNotBlank()) return@forEach
-            val cached = when (val result = cacheIcon(record, icon)) {
+            val cached = when (val result = cacheIcon(next, icon)) {
                 is DomainResult.Success -> result.value
-                is DomainResult.Failure -> return DomainResult.Failure(result.error)
+                is DomainResult.Failure -> return rollbackStagedFiles(
+                    stagedPaths = stagedPaths,
+                    previouslyOwnedPaths = previouslyOwnedPaths,
+                    originalError = result.error,
+                )
             }
-            record = record.copy(
-                icons = record.icons.map { existing -> if (existing.name == cached.name) cached else existing },
+            if (cached.localFilePath !in previouslyOwnedPaths) stagedPaths += cached.localFilePath
+            next = next.copy(
+                icons = next.icons.map { existing -> if (existing.name == cached.name) cached else existing },
             )
-            when (val result = replaceRecord(record)) {
-                is DomainResult.Success -> Unit
-                is DomainResult.Failure -> return DomainResult.Failure(result.error)
-            }
         }
-        return DomainResult.Success(record.toDomain())
+        if (stagedPaths.isEmpty()) return DomainResult.Success(next.toDomain())
+        return when (val persisted = replaceRecord(next)) {
+            is DomainResult.Success -> DomainResult.Success(next.toDomain())
+            is DomainResult.Failure -> rollbackStagedFiles(
+                stagedPaths = stagedPaths,
+                previouslyOwnedPaths = previouslyOwnedPaths,
+                originalError = persisted.error,
+            )
+        }
     }
 
     override suspend fun setServerIcon(serverId: ServerId, icon: IconPackIcon): DomainResult<Unit> {
@@ -177,16 +232,27 @@ class RealIconPackRepository(
             is DomainResult.Success -> result.value
             is DomainResult.Failure -> return DomainResult.Failure(result.error)
         }
-        val cacheDir = cacheDir(record)
-        fileSystem.createDirectories(FileRef(cacheDir))
-        val localFilePath = joinPath(cacheDir, stableHash(icon.remoteUrl))
-        fileSystem.writeBytes(FileRef(localFilePath), bytes)
-        return DomainResult.Success(icon.copy(localFilePath = localFilePath))
+        return withStorageErrorMapping {
+            val cacheDir = cacheDir(record)
+            fileSystem.createDirectories(FileRef(cacheDir))
+            val localFilePath = joinPath(cacheDir, stableHash(icon.remoteUrl))
+            fileSystem.writeBytes(FileRef(localFilePath), bytes)
+            DomainResult.Success(icon.copy(localFilePath = localFilePath))
+        }
+    }
+
+    private fun iconPackCacheRoot(): String = joinPath(fileSystem.directories.cache.value, "icon-packs")
+
+    private fun packCacheDirectory(packId: String): String {
+        check(packId.isNotBlank() && packId != "." && packId != ".." && '/' !in packId && '\\' !in packId) {
+            "Invalid icon pack cache directory id: $packId"
+        }
+        return joinPath(iconPackCacheRoot(), packId)
     }
 
     private fun cacheDir(record: IconPackRecordDto): String {
         val cacheGeneration = stableHash("${record.sourceUrl}:${record.icons.joinToString("|") { it.name + it.remoteUrl }}")
-        return joinPath(fileSystem.directories.cache.value, "icon-packs", record.id, cacheGeneration)
+        return joinPath(packCacheDirectory(record.id), cacheGeneration)
     }
 
     private suspend fun buildPackRecord(sourceUrl: String, existing: IconPackRecordDto?): DomainResult<IconPackRecordDto> {
@@ -248,6 +314,8 @@ class RealIconPackRepository(
         } else {
             DomainResult.Success(response.bodyAsText())
         }
+    } catch (error: CancellationException) {
+        throw error
     } catch (error: Throwable) {
         DomainResult.Failure(
             DomainError.ExternalFailure(iconPackRepositoryStrings().packRequestFailed, error.toErrorCause()),
@@ -264,15 +332,88 @@ class RealIconPackRepository(
         } else {
             DomainResult.Success(response.bodyAsBytes())
         }
+    } catch (error: CancellationException) {
+        throw error
     } catch (error: Throwable) {
         DomainResult.Failure(
             DomainError.ExternalFailure(iconPackRepositoryStrings().iconDownloadFailed, "$url ${error.toErrorCause()}"),
         )
     }
 
+    private suspend fun persistUpdatedRecord(
+        previous: IconPackRecordDto?,
+        next: IconPackRecordDto,
+    ): DomainResult<Unit> {
+        val staleGenerations = when (val calculated = withStorageErrorMapping {
+            DomainResult.Success(unreferencedGenerationDirectories(previous, next))
+        }) {
+            is DomainResult.Success -> calculated.value
+            is DomainResult.Failure -> return calculated
+        }
+        return when (val persisted = replaceRecord(next)) {
+            is DomainResult.Failure -> persisted
+            is DomainResult.Success -> deleteGenerationDirectories(staleGenerations)
+        }
+    }
+
     private suspend fun replaceRecord(record: IconPackRecordDto): DomainResult<Unit> = withStorageErrorMapping {
         writeRecords(readRecords().filterNot { it.id == record.id } + record)
         DomainResult.Success(Unit)
+    }
+
+    private fun unreferencedGenerationDirectories(
+        previous: IconPackRecordDto?,
+        next: IconPackRecordDto,
+    ): Set<String> = generationDirectories(previous) - generationDirectories(next)
+
+    private fun generationDirectories(record: IconPackRecordDto?): Set<String> =
+        generationDirectories(record?.icons.orEmpty().map { it.localFilePath })
+
+    private fun generationDirectories(paths: Collection<String>): Set<String> = paths
+        .mapNotNull { path -> path.takeIf(String::isNotBlank)?.let(::generationDirectory) }
+        .toSet()
+
+    private fun generationDirectory(path: String): String {
+        val normalized = path.replace('\\', '/')
+        val root = iconPackCacheRoot().replace('\\', '/').trimEnd('/')
+        check(normalized.split('/').none { it == "." || it == ".." }) { "Invalid cached icon path: $path" }
+        check(normalized.startsWith("$root/") && normalized.count { it == '/' } > root.count { it == '/' } + 2) {
+            "Cached icon path is outside its generation directory: $path"
+        }
+        return normalized.substringBeforeLast('/')
+    }
+
+    private suspend fun deleteGenerationDirectories(directories: Set<String>): DomainResult<Unit> = withStorageErrorMapping {
+        directories.forEach { directory ->
+            fileSystem.deleteRecursively(
+                directory = FileRef(directory),
+                allowedRoot = FileRef(iconPackCacheRoot()),
+            )
+        }
+        DomainResult.Success(Unit)
+    }
+
+    private suspend fun <T> rollbackStagedFiles(
+        stagedPaths: Set<String>,
+        previouslyOwnedPaths: Set<String>,
+        originalError: DomainError,
+    ): DomainResult<T> = when (val cleanup = withStorageErrorMapping {
+        val previouslyOwnedGenerations = generationDirectories(previouslyOwnedPaths)
+        val stagedByGeneration = stagedPaths.groupBy(::generationDirectory)
+        stagedByGeneration.forEach { (generation, paths) ->
+            if (generation in previouslyOwnedGenerations) {
+                paths.forEach { path -> fileSystem.delete(FileRef(path)) }
+            } else {
+                fileSystem.deleteRecursively(
+                    directory = FileRef(generation),
+                    allowedRoot = FileRef(iconPackCacheRoot()),
+                )
+            }
+        }
+        DomainResult.Success(Unit)
+    }) {
+        is DomainResult.Success -> DomainResult.Failure(originalError)
+        is DomainResult.Failure -> DomainResult.Failure(cleanup.error)
     }
 
     private suspend fun readRecordsResult(): DomainResult<List<IconPackRecordDto>> = withStorageErrorMapping {
@@ -290,6 +431,8 @@ class RealIconPackRepository(
 
     private suspend inline fun <T> withStorageErrorMapping(block: suspend () -> DomainResult<T>): DomainResult<T> = try {
         block()
+    } catch (error: CancellationException) {
+        throw error
     } catch (error: Throwable) {
         DomainResult.Failure(
             DomainError.ExternalFailure(iconPackRepositoryStrings().localStorageFailed, error.toErrorCause()),
@@ -383,19 +526,6 @@ private fun Throwable.toErrorCause(): String {
     val type = this::class.simpleName ?: "Throwable"
     val detail = message?.takeIf { it.isNotBlank() }
     return if (detail == null) type else "$type: $detail"
-}
-
-private inline fun <T> DomainResult<T>.alsoSuccess(block: (T) -> DomainResult<Unit>): DomainResult<T> = when (this) {
-    is DomainResult.Success -> when (val sideEffect = block(value)) {
-        is DomainResult.Success -> this
-        is DomainResult.Failure -> sideEffect
-    }
-    is DomainResult.Failure -> this
-}
-
-private inline fun <T, R> DomainResult<T>.mapSuccess(block: (T) -> R): DomainResult<R> = when (this) {
-    is DomainResult.Success -> DomainResult.Success(block(value))
-    is DomainResult.Failure -> this
 }
 
 @Serializable

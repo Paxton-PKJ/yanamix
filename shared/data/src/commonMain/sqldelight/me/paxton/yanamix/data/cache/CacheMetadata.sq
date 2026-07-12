@@ -1,15 +1,17 @@
 CREATE TABLE CacheMetadata (
-    cache_key TEXT NOT NULL PRIMARY KEY,
+    cache_key TEXT NOT NULL,
     server_id TEXT NOT NULL,
-    last_refresh_epoch_ms INTEGER NOT NULL
+    user_id TEXT NOT NULL,
+    last_refresh_epoch_ms INTEGER NOT NULL,
+    PRIMARY KEY (cache_key, server_id, user_id)
 );
 
 selectByKey:
-SELECT * FROM CacheMetadata WHERE cache_key = ?;
+SELECT * FROM CacheMetadata WHERE cache_key = ? AND server_id = ? AND user_id = ?;
 
 upsert:
-INSERT OR REPLACE INTO CacheMetadata (cache_key, server_id, last_refresh_epoch_ms)
-VALUES (?, ?, ?);
+INSERT OR REPLACE INTO CacheMetadata (cache_key, server_id, user_id, last_refresh_epoch_ms)
+VALUES (?, ?, ?, ?);
 
 deleteByServer:
 DELETE FROM CacheMetadata WHERE server_id = ?;

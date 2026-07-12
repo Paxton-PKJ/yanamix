@@ -10,6 +10,160 @@
 
 ## 执行留痕
 
+##### v1.155（2026-07-11）
+
+状态：**修复 pending 推荐页 settle 完成时占位背景闪烁**（小变更缺陷修订）。
+
+根因：previous/next/current 虽各自使用相同 `key(media.ref)`，但位于三个不同 positional 调用点。目标页仍 pending 时，settle 原子提交会将它从 next/previous 调用点卸载，再从 current 调用点挂载，正在进行的 loading composable 因此重建并重绘占位背景。
+
+实现：三页 placement 统一由 `recommendationPagerVisiblePagePlacements` 生成，并在同一个 `forEach + key(media.ref)` sibling 集合中渲染；目标 media 从相邻角色切换为 current 时保持 Compose 节点与 pending 加载状态连续。未增加遮罩、延时或动画修改。
+
+验证：红灯因缺少统一 placement seam 编译失败；pager 测试与 Library Android/Desktop 编译转绿：`BUILD SUCCESSFUL in 33s`，77 tasks。最终专项聚合门：`BUILD SUCCESSFUL in 1m 5s`，263 tasks；真实视觉复验待用户完成。
+
+##### v1.154（2026-07-11）
+
+状态：**推荐轮播启动预加载修订为磁盘并行预热、网络顺序加载**（中变更；见 ADR-0030 v1.5）。v1.153 的 `PendingWhenVisible` 动画判定继续有效，其网络/磁盘统一串行预加载调度已废弃 / Superseded。
+
+根因：应用启动后 Coil memory 为空；原实现一次只挂载一个 `Size.ORIGINAL` 预加载，磁盘读取与解码依次推进。用户连续翻页会持续早于后台队列，因此磁盘已有的每页在首次可见时仍进入异步 pending 并播放动画。
+
+实现：所有非当前推荐主视觉同时执行禁用 network 的 `CacheOnlyProbe`，磁盘命中直接按与可见 hero 相同的 scoped full-size key 解码进内存；probe miss 不写失败注册表。全部 probe 完成后，仅 miss 项继续按现有顺序进行标准网络预加载；当前可见页保持独立优先。
+
+验证：调度红灯因缺少 `recommendationDiskProbeIndexes` / `recommendationNetworkPreloadIndex` 编译失败；聚焦调度测试与 Foundation/Library Android/Desktop 编译转绿：`BUILD SUCCESSFUL in 40s`，77 tasks。最终专项聚合门（含 SQLDelight migration、全部受影响测试与双平台编译）：`BUILD SUCCESSFUL in 1m 19s`，263 tasks。真实 Android/Desktop 首次连续翻页待复验。
+
+##### v1.153（2026-07-11）
+
+状态：**推荐轮播动画判定修订为可见时 pending**（中变更行为契约修订；v1.152/ADR-0030 v1.3 NetworkOnly 已废弃 / Superseded，见 ADR-0030 v1.4）。
+
+最终用户契约：推荐图片在页面打开后顺序预加载；若网络/磁盘加载与解码在目标页进入可见范围前完成，翻页过程中直接无缝显示。唯一需要动画的情况是目标页可见时图片仍未完成；之后无论从网络、磁盘或本地完成，都播放一次既有过渡。
+
+实施计划：预加载调用使用无动画 policy；可见推荐图片使用 PendingWhenVisible。同步 Coil memory hit 继续绕过异步分支直显；只有可见调用首帧未命中、实际进入 Subcompose loading 后的 success 才动画。动态取色、顺序持久化、retry/backoff、full-size identity 均不变。
+
+实现：隐形顺序预加载使用 `Preload`（所有来源均无动画）；可见推荐图片使用 `PendingWhenVisible`。同步 memory hit 在进入异步 composable 前直接显示；若目标页可见时仍 pending，之后任一网络、磁盘或本地异步 success 均播放一次既有 300ms alpha 过渡。其他图片调用点继续使用 `Standard`。
+
+验证：红灯因缺少 `PendingWhenVisible`/`Preload` 枚举与策略分支而编译失败；策略测试及 Foundation/Library Android/Desktop 编译聚焦转绿：`BUILD SUCCESSFUL in 35s`，74 tasks。最终专项聚合门（含 SQLDelight schema comparison、数据/图片/推荐/图标测试及双平台编译）：`BUILD SUCCESSFUL in 1m 14s`，263 tasks。真实 Android/Desktop 无缝翻页与 pending 完成过渡仍待用户复验，不报告为已通过。
+
+##### v1.152（2026-07-11）
+
+状态：**推荐轮播数据来源动画与页面打开持久化契约已实施自动化修订**（中变更行为契约修订；见 ADR-0030 v1.3，真实 Android/Desktop 仍待复验）。
+
+用户决策：推荐页面打开后即开始将推荐图片持久化到本地，但保持当前页优先、后续逐张顺序请求，不改为全量 `Size.ORIGINAL` 并发下载。已加载资源翻页时直接显示；仅当用户到达的页面仍在等待网络请求时，网络完成后播放一次既有 300ms 过渡。
+
+实现：
+
+- `AsyncMediaImage` 新增默认 `Standard`、可选 `NetworkOnly` transition policy；默认调用点行为不变。
+- `Standard` 继续使用 Coil request crossfade；`NetworkOnly` 取消 request-level 非 memory crossfade，并读取 `SuccessResult.dataSource`。
+- 推荐轮播主视觉、Primary 双层、Logo 和隐形预加载统一使用 `NetworkOnly`：NETWORK 完成以 Compose alpha 播放既有 300ms 过渡，MEMORY_CACHE/MEMORY/DISK/local 直接显示。
+- 预加载顺序、full-size memory/disk key、失败推进、动态取色和 retry/backoff 不变。
+
+验证：策略红灯因缺少 `ImageTransitionPolicy`/DataSource seam 编译失败；策略测试与 Foundation/Library Android/Desktop 编译转绿：`BUILD SUCCESSFUL in 44s`，74 tasks。最终专项聚合门（含 SQLDelight migration 与全部受影响测试/双平台编译）：`BUILD SUCCESSFUL in 1m 39s`，263 tasks。
+
+##### v1.151（2026-07-11）
+
+状态：**推荐轮播 settle 黑闪重新打开并按 dev 差分修订**（小变更缺陷修订；v1.150“推荐视觉回归已修复”结论已废弃 / Superseded，原子 index/offset 修复与图标并发事务修复继续保留）。
+
+用户证据：本分支修改前的 `dev` 没有该问题；当前分支在 Android 与 Desktop 均表现为当前图片短暂黑闪，随后仍显示同一图片。因此错误页闪现和平台特有 painter 均被排除。
+
+差分根因：`dev` 在 composable remount 首帧直接用 `url + decodeClass` 查询 Coil memory cache；本分支为 server/user 隔离新增 `produceState(initialValue = null)` 异步解析 scoped identity，使已在相邻页显示并进入热缓存的同一图片，转为 current 调用点 remount 时仍先返回空占位、露出推荐区黑底，随后才解析 identity 并重新命中相同图片。
+
+当前计划：保留 server/user memory/disk/failure 隔离与 immutable token header snapshot；缓存同一 identity revision 下已经成功解析的 `ImageSourceResolution.Ready`，让 remount 首帧同步取得 scoped key。revision 变化不得复用旧 server/user/token resolution。若该 dev 差分修复真实复验仍失败，才恢复评估统一 pager keyed call-site；禁止延迟、遮罩、禁用动画或退回 URL-only 受保护缓存键。
+
+实施与自动化证据：
+
+- 新增 app-lifecycle `ImageSourceResolutionCache`；只记录成功的 immutable `Ready`，失败不缓存。
+- `AsyncMediaImage` 的 `produceState` 以同 revision 已解析 snapshot 作为 initial value，热 remount 首帧可直接计算 scoped memory key；首次解析路径保持异步和显式失败。
+- App 在 `sidebarServersRevision` 变化时同步激活新 revision 并清除旧 snapshot；旧 revision 的迟到 suspend 结果因 revision 不匹配被拒绝写回。
+- 红灯：新增测试因缺少 resolution cache/initial seam 编译失败；转绿聚焦测试 `BUILD SUCCESSFUL in 27s`，27 tasks。
+- Foundation/App Shell/Library 全量测试与 Android/Desktop 编译：`BUILD SUCCESSFUL in 1m 17s`，236 tasks。
+- 最终专项聚合门（含 SQLDelight migration 与全部受影响测试/双平台编译）：`BUILD SUCCESSFUL in 1m 11s`，263 tasks。
+- Android/Desktop 真实黑闪复验仍待用户执行；在取得结果前不把 v1.151 报告为 runtime passed。
+
+##### v1.150（2026-07-11）
+
+状态：**缓存/图片审计真实运行视觉回归已完成自动化根因修复**（小变更缺陷修订；推荐页与图标管理页仍需 Android/Desktop 真实界面复验）。
+
+问题与红灯证据：
+
+- 推荐轮播 settle 动画结束后先更新 `currentIndex`、再把旧的整页 `dragOffsetPx` 归零；这两个状态共同决定三层页槽中心内容，分步提交会让新索引短暂继承旧 offset，使“下一张之后”的页面在中心出现一帧。新增测试先因缺少原子完成状态 seam 编译红灯。
+- 图标管理页按可视区连续启动多个 `cacheIcons` 批次；仓储每批独立读取 metadata 后下载并整体写回。两个批次交错时，后完成者会用旧快照覆盖先完成者的 `localFilePath`，页面状态随返回结果在 remote/local model 间反复切换。确定性交错测试稳定失败，最终至少一个已完成图标路径重新变空。
+
+实现：
+
+- 新增 `RecommendationPagerPosition` / `recommendationPagerFinishedPosition`，settle 完成时通过 `Snapshot.withMutableSnapshot` 一次提交新索引与 `0f` offset；不禁用动画、不增加延时，保留三层 `key(media.ref)`、300ms crossfade 与取色契约。
+- `RealIconPackRepository.cacheIcons` 使用仓储实例级 `Mutex` 串行化完整 metadata read-download-stage-commit 事务；后续批次会读取前一批已提交路径，不再发生 lost update。互斥不设置 timeout/retry，取消继续按协程语义传播。
+
+验证：
+
+- 红灯：推荐测试 unresolved atomic position seam；图标并发测试 `1 test completed, 1 failed`，断言最终两条路径均非空失败。
+- 聚焦转绿：Library 推荐回归 + Data 并发缓存回归，`BUILD SUCCESSFUL in 41s`，66 tasks。
+- 相关模块全量：Library/Icon Management/Data `allTests` + Android/Desktop compile，`BUILD SUCCESSFUL in 44s`，103 tasks。
+- 最终专项聚合门（含 SQLDelight migration、Data/UI Foundation/App Shell/Settings/Library/Icon Management/Platform 测试及 Android/Desktop 编译）：`BUILD SUCCESSFUL in 1m 22s`，263 tasks。
+
+##### v1.149（2026-07-11）
+
+状态：**S-08 SQL 缓存增长假设已验证并修复**（小变更验证修订；真实 Android/Desktop runtime/H-01–H-04 仍未执行）。
+
+红灯证据：同一 user scope 下，browse cache 保留 shared item，latest cache 从 removed item 替换为 current item 后，活动 query 唯一引用集合应为 2 行，但 `CachedMediaItem.countAll()` 实际为 3；测试稳定失败为 `expected:<2> but was:<3>`。这证明旧 reusable entity/image row 会随不重叠 snapshot replacement 永久线性增长，不是推测性优化。
+
+实现：
+
+- `CachedMediaItem.deleteUnreferencedByScope(serverId, userId)` 只删除没有任何 `CachedQueryResult` 引用的媒体实体。
+- `CachedMediaImage.deleteUnreferencedByScope(serverId, userId)` 只删除没有任何 `CachedMediaItem`、`CachedLibrary` 或 `CachedGenre` owner 的图片。
+- owner ID 均为 `NOT NULL`；cleanup 使用按 scope 物化的 owner ID 集合，避免对每个候选行执行相关全表扫描，不新增索引或容量阈值。
+- item snapshot replacement 先完成 membership/entity/image 写入，再按相同 scope 清 entity，随后清 image；library/genre snapshot replacement 只执行通用 image owner cleanup。
+- cleanup 与 snapshot write 位于同一个 SQLDelight transaction；不跨 server/user，不删除仍由另一 query 引用的 shared row。
+- 未增加定期 sweeper、时间阈值、容量阈值、行数上限或静默降级。
+
+验证：
+
+- S-08 + library/genre image ownership 聚焦测试：`BUILD SUCCESSFUL in 21s`，36 tasks。
+- `:shared:data:allTests :shared:data:verifySqlDelightMigration :shared:data:compileAndroidMain :shared:data:compileKotlinDesktop --rerun-tasks --no-configuration-cache`：`BUILD SUCCESSFUL in 31s`，57 tasks。
+
+##### v1.148（2026-07-11）
+
+状态：**SQLDelight migration verification 工具链阻塞已解决**（小变更验证修订；v1.147 中 migration“不可用”状态已废弃 / Superseded，真实 Android/Desktop runtime/H-01–H-04 仍未执行）。
+
+根因：SQLDelight 2.0.2 的 `SqlDelightWorkerTask` 使用 Gradle `processIsolation`，worker JVM 由项目 `gradle/gradle-daemon-jvm.properties` 的 Amazon JDK 21 criteria 启动；worker fork options 不提供 JVM args，并且其 `java.library.path` 被清洗为 JDK/Windows 路径与工作目录 `.`。因此调用 shell 设置的 TEMP、`JAVA_TOOL_OPTIONS`、`_JAVA_OPTIONS` 或临时 PATH 均无法控制 sqlite-jdbc native extraction，xerial 首次尝试向 `C:\WINDOWS` 写入 lock/DLL 时失败，随后又因找不到同版本 `sqlitejdbc.dll` 出现 native symbol mismatch。
+
+解决：从 Gradle 实际解析的 `sqlite-jdbc-3.45.2.0.jar` 精确提取 `org/sqlite/native/Windows/x86_64/sqlitejdbc.dll`，放入 worker 固定工作目录 `%USERPROFILE%\.gradle\workers\sqlitejdbc.dll`。xerial extraction 失败后按既有 `System.loadLibrary("sqlitejdbc")` fallback 从 worker 的 `java.library.path=.` 加载同版本 DLL，不需要管理员权限、不修改 `C:\WINDOWS` 权限、不修改业务 schema 或项目构建文件。
+
+验证：
+
+- `:shared:data:verifyCommonMainYanamixCacheMigration --rerun-tasks --no-configuration-cache --info`：完成 SchemaCrawler schema comparison，SQLite 3.45.2 / JDBC 3.45.2.0，`BUILD SUCCESSFUL in 49s`。
+- `:shared:data:verifySqlDelightMigration --rerun-tasks --no-configuration-cache`：正式 aggregate task `BUILD SUCCESSFUL in 17s`。
+
+注意：若清空 `%USERPROFILE%\.gradle\workers` 或升级 sqlite-jdbc，需重新从当前实际解析的 sqlite-jdbc JAR 提取同版本/同架构 DLL；禁止复制来源不明或版本不匹配的 DLL。
+
+##### v1.147（2026-07-11）
+
+状态：**缓存与图片加载身份、快照与生命周期审计已实施并完成可用自动化质量门**（中变更实施记录，当前有效；见 ADR-0045 与 `.trellis/tasks/07-11-cache-image-loading-audit/fix-report.md`）。
+
+实施结果：
+
+- SQLDelight cache 全面纳入 `serverId + userId` scope 和 canonical query identity；修正 CacheOnly、合法空快照、损坏 membership、snapshot replacement 与 stale single-flight；legacy 无法证明用户归属的 cache tables 定向重建。
+- delete-server 接入 server-owned SQL cache invalidation，logout retention 保持不变；全局清理覆盖 SQL、Coil memory/disk 与 failed-image state；设置页使用真实物理字节测量并显式呈现失败、复位 busy。
+- protected/public 图片统一 request identity；token 作为同次解析的 header snapshot 而不进入 cache key；memory/disk/failure、logo 与 preload 使用一致 identity，取消异常继续传播。
+- 图标 pack 使用 staged file → metadata commit → unreferenced generation cleanup；失败回滚 staged files，delete 删除完整 owned pack tree；`AppFileSystem.deleteRecursively(directory, allowedRoot)` 使用 canonical strict-descendant containment 防止越界。
+
+验证状态：affected Desktop tests、Android main compile、Desktop main compile 均通过；旧 schema fixture、缓存/图片/Settings/图标回归测试通过。SQLDelight migration Gradle task 因 isolated worker 在 schema comparison 前向 `C:\WINDOWS` 提取 SQLite JDBC native library失败而不可用，不报告通过；真实 Android/Desktop runtime、H-01–H-04 与快速滚动矩阵未执行。因此 v1.146 明确要求的 `0.dp` preload、constrained/full sizing、hero `Size.ORIGINAL`、512 MiB/25% capacity、300ms crossfade、3 次 retry/backoff 和 rail 每侧 3 项均保持不变。
+
+本次未新增超时、重试上限、容量上限、截断或静默降级。新增的 owned-root/path validation 只约束递归删除安全边界；损坏 metadata 显式失败，正常生成路径不受影响。
+
+##### v1.146（2026-07-11）
+
+状态：**缓存与图片加载身份、快照与生命周期审计中变更**（中变更，当前有效；见 ADR-0045）。
+
+背景：审计确认 SQLDelight cache 的 `CacheOnly`、empty result、user scope、完整 query key、快照替换、删除服务器失效和损坏 membership 处理存在实现偏差；Coil 受保护图片的 raw URL key、全局失败状态、clear-all ownership 与图标 pack orphan 也存在隔离或生命周期风险。
+
+当前有效方案：
+
+- 鉴权 SQL/query/image cache 使用 `CacheScope(serverId, userId)`；canonical query key 覆盖完整契约维度；legacy cache 无法证明 user 归属时只定向失效 cache tables。
+- 内部 read result 区分 `Miss`、`Hit(value, freshness)`、`Corrupt(reason)`；`CacheOnly` 命中直接返回且零网络，miss/corrupt 显式失败；TTL、stale、logout retention 保持不变。
+- library、image kinds、query membership、metadata 通过 transaction 形成 snapshot replacement；delete server 接入 cache ownership；clear UI 覆盖 SQL、Coil memory/disk 和 failed-image state，错误与 busy 状态显式。
+- memory/disk/failure key 从同一 `ImageRequestIdentity(cacheScope, source, decodeClass)` 派生；不因新 consumer mount 清全局 failure。既有 ADR-0030 的 300ms crossfade、3 次 retry、可见性优先和 preload 模型保持不变。
+- `0.dp` preload、constrained 画质、hero `Size.ORIGINAL`、cache capacity、loader dispose 与 stale single-flight 先测后改；不得新增无依据 timeout、上限或静默 fallback。图标 pack update/delete/metadata failure 保持旧 current 可恢复并清新 orphan。
+
+影响边界：不新增导航 route、顶层目的地、全局 preload scheduler 或诊断 UI；不修改 12 小时 TTL、离线陈旧、logout retention、账号/Token/设置/图标配置语义。该变更需要 ADR、实现前 schema/identity contract tests、Android/Desktop 编译/测试/真实运行验证和 fix report。
+
 ##### v1.145（2026-07-10）
 
 状态：**侧边栏服务器排序态交互与出现/消失动画增量修订**（小变更，当前有效）。
@@ -2825,6 +2979,8 @@ $env:PATH = "${env:JAVA_HOME}\bin;$env:PATH"
 
 | Date | Version | Change | Reason |
 |---|---|---|---|
+| 2026-07-12 | v1.158 | 澄清 v1.157 实现状态：整页 Rail planner/executor、可见图片 terminal failure 优先门控、推荐 primary+Logo 完成门控与自动化聚合门已完成；显式 multi-owner handle/promotion 事件及 Android/Desktop 真实全页遍历、无重复网络、磁盘复用证据仍开放 | 质量审查发现首次可见失败会过早释放优先级、当前推荐 Logo 未参与 Rail 启动门控，已修复并回归；同时避免将尚未实现/实测的 ownership 契约虚报为完成 |
+| 2026-07-12 | v1.157 | 修订媒体库图片预热 Current Plan：v1.156 单相邻 MediaRow tracer 范围 Superseded，改为当前可见优先后逐 Rail 遍历整页全部实际渲染图片；保留 Rail-local/scoped identity/显式 handle 基础，刷新复用未变成功 identity 并重开失败机会，见 ADR-0030 v1.8 | 用户明确最终加载目标是页面停留后所有实际图片完成后台预热，而非轮到活动窗口才请求；属中变更，不改变 Stage 8 目标、route、repository contract 或跨页面调度边界 |
 | 2026-07-10 | v1.144 | 侧边栏服务器废弃频率算法，改为显式钉选、手动排序、未登录保留和一次性旧数据迁移 | 用户重新定义侧边栏显示与排序策略，并明确取消当前服务器钉选不改变当前状态；见 ADR-0044 v2.0 |
 | 2026-07-09 | v1.139 | 聚合收藏「集」卡改用继续观看卡样式、主副标题内容不变（小变更，取代 v1.138「集卡本体不变」旧决策）：用户要求「收藏的集卡片样式改用媒体库页面继续观看卡片的样式，主副标题内容不变」。`AggregateFavoritesRoute.EpisodeRail` 由原本地 16:9 图 + 标题（无进度条 / 剩余时长）改为复用公共 `ContinueWatchingCard`（16:9 图 + 进度条 + 高亮缩放 + 视口内优先预加载），但**主副标题内容不变**——以 `item.toWatchHistoryCardDisplay().copy(title = item.episodeMainTitle(), subtitle = item.episodeSubtitle(), remainingLabel = null)` 覆写展示模型的标题字段并置空剩余时长（收藏不显示剩余时间，进度条保留），仍取集卡自身的剧名（回退集名）主标题与 `SxEx · 集标题` 副标题，仅借用继续观看卡的进度 / 图片回落逻辑与观感。删除随之不再使用的 `episodeCardWidth`(240dp) token 与 `AsyncMediaImage`/`cornerRadiusM`/`aspectRatio`/`background`/`clip`/`graphicsLayer`/`ContentScale`/`RoundedCornerShape`/`LaunchedEffect`/`width`/`dp` 等导入。无新增用户可见文本（复用既有集卡文案与 11 语继续观看文案），无新增超时 / 截断 / 上限 / 重试 / 静默回退 | 用户在 v1.138 完成后追加要求收藏「集」卡也套继续观看卡样式；属小变更（单文件卡片呈现调整 + 未用导入清理，不新增 route / 不改顶层目的地 / 不改导航契约 / 不改数据契约），取代 v1.138 §「集卡本体不变」决策，ADR-0042 无需改动。经 `:shared:feature:favorites:compileKotlinDesktop` BUILD SUCCESSFUL 验证 |
 | 2026-07-09 | v1.138 | 聚合模式卡片 / 标题统一（中变更，见 ADR-0042）：把媒体库页的媒体卡观感套到聚合模式各分区面。①**聚合搜索 / 聚合收藏媒体卡** 由各自私有卡（搜索 2:3 `AggregateSearchResultCard` / 收藏 2:3 `AggregateFavoritePosterCard`）改为公共 `MediaPoster`（`ui/foundation`），媒体项带集数（仅剧集 / 季 `episodeCountIfSeriesOrSeason`）+ 评分（`communityRating`）角标、演员项两值皆空降级为无角标海报；卡宽由 132dp 统一到 `posterWidth`(140dp)；外层裹 `YanamixHighlightableCard`（高亮缩放 1.06f）；分区容器由 `LazyHorizontalGrid(rows=Fixed(1))` 换为 `YanamixMediaRail`(LazyRow) 并接入视口内优先预加载 `RailImagePreloadLayers`（ADR-0030）。②**聚合收藏「集」标签** 集卡本体（16:9、无进度条 / 剩余时长）不变，仅由网格换 rail 并接入高亮缩放 + 预加载。③**聚合历史卡** 由私有竖版卡换为公共 `ContinueWatchingCard`（自媒体库继续观看卡 `WatchHistoryLandscapeCard` 抽取到 `ui/foundation`，含进度条 + 剩余时长 + 高亮 + 预加载）。④**媒体库标题加大**——聚合搜索 / 收藏 / 历史三面的分区（媒体库）标题由 `titleMedium` 统一为 `titleLarge`（22sp）；仅聚合模式，单服务器收藏不变。为跨面复用，从 `feature/library` 私有搬迁到 `ui/foundation` 公共：预加载链（`rememberRailImageLoadState`/`RailImagePreloadLayers`/`RailImageLoadState`/`railPreloadIndexes`/`isRailContentLoaded`/`appendVisibleImageLoadKeys`，`component/RailImagePreload.kt`）、`ContinueWatchingCard`（`component/ContinueWatchingCard.kt`）、`WatchHistoryCardDisplay`/`WatchHistoryNavigation`/`MediaItem.toWatchHistoryCardDisplay`/`toWatchHistoryNavigation`/`watchHistoryImageUrl`/`watchHistorySectionTitle`（`media/WatchHistoryCardDisplay.kt`），逻辑逐字保持不变，库测随迁至 foundation 并全绿；库侧删私有副本改消费公共版，零行为变化。新增尺寸 token `continueWatchingCardWidth`(200dp)/`continueWatchingCardImageHeight`(112dp)。无新增用户可见文本，无新增超时 / 截断 / 上限 / 重试 / 静默回退 | 用户经 `/grilling` 逐条确认：①聚合搜索 / 收藏媒体卡套用媒体库媒体卡；②聚合历史卡套用媒体库继续观看卡；③聚合收藏 / 历史媒体库标题加大；集卡本体保持不变仅接 rail / 高亮 / 预加载；属中变更（跨模块搬迁公共组件 + 聚合三面卡片 / 标题呈现统一，不新增 route / 不改顶层目的地 / 不改导航契约 / 不改数据契约），ADR-0042 无需改动 |

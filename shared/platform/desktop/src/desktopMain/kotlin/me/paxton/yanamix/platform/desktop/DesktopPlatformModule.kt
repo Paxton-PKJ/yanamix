@@ -182,6 +182,17 @@ class DesktopAppFileSystem(paths: DesktopAppPaths) : AppFileSystem {
 		}
 	}
 
+	override suspend fun deleteRecursively(directory: FileRef, allowedRoot: FileRef) = withContext(Dispatchers.IO) {
+		val root = allowedRoot.toFile().canonicalFile
+		val target = directory.toFile().canonicalFile
+		check(target != root && target.toPath().startsWith(root.toPath())) {
+			"Refusing to recursively delete ${target.absolutePath} outside ${root.absolutePath}"
+		}
+		if (target.exists()) {
+			check(target.deleteRecursively()) { "Failed to recursively delete ${target.absolutePath}" }
+		}
+	}
+
 	override suspend fun createDirectories(directory: FileRef) = withContext(Dispatchers.IO) {
 		directory.toFile().ensureDirectory()
 	}

@@ -1,18 +1,24 @@
 CREATE TABLE CachedLibrary (
+    cache_key TEXT NOT NULL,
     server_id TEXT NOT NULL,
+    user_id TEXT NOT NULL,
     library_id TEXT NOT NULL,
     name TEXT NOT NULL,
     supported_types TEXT NOT NULL,
     cached_at_epoch_ms INTEGER NOT NULL,
-    PRIMARY KEY (server_id, library_id)
+    PRIMARY KEY (cache_key, server_id, user_id, library_id)
 );
 
-selectByServer:
-SELECT * FROM CachedLibrary WHERE server_id = ?;
+selectByKey:
+SELECT * FROM CachedLibrary WHERE cache_key = ? AND server_id = ? AND user_id = ?;
 
 insertOrReplace:
-INSERT OR REPLACE INTO CachedLibrary (server_id, library_id, name, supported_types, cached_at_epoch_ms)
-VALUES (?, ?, ?, ?, ?);
+INSERT OR REPLACE INTO CachedLibrary (
+    cache_key, server_id, user_id, library_id, name, supported_types, cached_at_epoch_ms
+) VALUES (?, ?, ?, ?, ?, ?, ?);
+
+deleteByCacheKey:
+DELETE FROM CachedLibrary WHERE cache_key = ? AND server_id = ? AND user_id = ?;
 
 deleteByServer:
 DELETE FROM CachedLibrary WHERE server_id = ?;

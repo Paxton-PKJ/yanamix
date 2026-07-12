@@ -4,6 +4,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
+import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlinx.coroutines.CompletableDeferred
@@ -52,7 +53,7 @@ class RealServerRepositoryTest {
         val tokenStore = MemoryTokenStore()
         val settingsStore = MemorySettingsStore()
         val datasource = FakeAuthDatasource()
-        val repository = RealServerRepository(datasource, settingsStore, tokenStore)
+        val repository = newRepository(datasource, settingsStore, tokenStore)
 
         val login = repository.login(
             ServerLoginRequest(
@@ -93,7 +94,7 @@ class RealServerRepositoryTest {
     fun activateServerPersistsLastActiveServer() = runTest {
         val tokenStore = MemoryTokenStore()
         val settingsStore = MemorySettingsStore()
-        val repository = RealServerRepository(FakeAuthDatasource(), settingsStore, tokenStore)
+        val repository = newRepository(FakeAuthDatasource(), settingsStore, tokenStore)
         val first = assertIs<DomainResult.Success<me.paxton.yanamix.domain.server.AuthenticatedUser>>(
             repository.login(ServerLoginRequest("https://first.example.test", "demo", "secret")),
         ).value.server
@@ -126,7 +127,7 @@ class RealServerRepositoryTest {
             ]}
             """.trimIndent(),
         )
-        val repository = RealServerRepository(FakeAuthDatasource(), settingsStore, MemoryTokenStore())
+        val repository = newRepository(FakeAuthDatasource(), settingsStore, MemoryTokenStore())
 
         val migrated = assertIs<DomainResult.Success<List<me.paxton.yanamix.domain.server.ServerProfile>>>(
             repository.sidebarServers(),
@@ -158,7 +159,7 @@ class RealServerRepositoryTest {
 
     @Test
     fun newLoginDefaultsUnpinnedAndPinOrderIsManual() = runTest {
-        val repository = RealServerRepository(FakeAuthDatasource(), MemorySettingsStore(), MemoryTokenStore())
+        val repository = newRepository(FakeAuthDatasource(), MemorySettingsStore(), MemoryTokenStore())
         val first = assertIs<DomainResult.Success<me.paxton.yanamix.domain.server.AuthenticatedUser>>(
             repository.login(ServerLoginRequest("https://first.example.test", "demo", "secret", serverName = "First")),
         ).value.server
@@ -185,7 +186,7 @@ class RealServerRepositoryTest {
 
     @Test
     fun logoutAndActivationKeepPinsWhileDeleteRemovesPinAndCurrentServer() = runTest {
-        val repository = RealServerRepository(FakeAuthDatasource(), MemorySettingsStore(), MemoryTokenStore())
+        val repository = newRepository(FakeAuthDatasource(), MemorySettingsStore(), MemoryTokenStore())
         val first = assertIs<DomainResult.Success<me.paxton.yanamix.domain.server.AuthenticatedUser>>(
             repository.login(ServerLoginRequest("https://first.example.test", "demo", "secret")),
         ).value.server
@@ -216,7 +217,7 @@ class RealServerRepositoryTest {
             "emby.servers",
             """{"servers":[{"id":"s1","name":"One","baseUrl":"https://one.test","type":"Emby","session":{"sessionId":"a","userId":"u","userName":"U"}}]}""",
         )
-        val repository = RealServerRepository(FakeAuthDatasource(), settingsStore, MemoryTokenStore())
+        val repository = newRepository(FakeAuthDatasource(), settingsStore, MemoryTokenStore())
 
         val result = repository.sidebarServers()
 
@@ -240,7 +241,7 @@ class RealServerRepositoryTest {
             "emby.sidebarPinnedServers",
             """{"serverIds":["s1","s2","s3"]}""",
         )
-        val repository = RealServerRepository(FakeAuthDatasource(), settingsStore, MemoryTokenStore())
+        val repository = newRepository(FakeAuthDatasource(), settingsStore, MemoryTokenStore())
         val writeStarted = CompletableDeferred<Unit>()
         val continueWrite = CompletableDeferred<Unit>()
         settingsStore.blockNextStringWrite("emby.sidebarPinnedServers", writeStarted, continueWrite)
@@ -280,7 +281,7 @@ class RealServerRepositoryTest {
             seedString("emby.sidebarPinnedServers", """{"serverIds":[]}""")
             seedString("emby.lastActiveServer", "s2")
         }
-        val repository = RealServerRepository(FakeAuthDatasource(), settingsStore, MemoryTokenStore())
+        val repository = newRepository(FakeAuthDatasource(), settingsStore, MemoryTokenStore())
         val writeStarted = CompletableDeferred<Unit>()
         val continueWrite = CompletableDeferred<Unit>()
         settingsStore.blockNextStringWrite("emby.lastActiveServer", writeStarted, continueWrite)
@@ -318,7 +319,7 @@ class RealServerRepositoryTest {
             seedString("emby.sidebarPinnedServers", """{"serverIds":[]}""")
             seedString("emby.lastActiveServer", "s2")
         }
-        val repository = RealServerRepository(FakeAuthDatasource(), settingsStore, MemoryTokenStore())
+        val repository = newRepository(FakeAuthDatasource(), settingsStore, MemoryTokenStore())
         val writeStarted = CompletableDeferred<Unit>()
         val continueWrite = CompletableDeferred<Unit>()
         settingsStore.blockNextStringWrite("emby.servers", writeStarted, continueWrite)
@@ -357,7 +358,7 @@ class RealServerRepositoryTest {
             seedString("emby.sidebarPinnedServers", """{"serverIds":[]}""")
             seedString("emby.lastActiveServer", "s2")
         }
-        val repository = RealServerRepository(FakeAuthDatasource(), settingsStore, MemoryTokenStore())
+        val repository = newRepository(FakeAuthDatasource(), settingsStore, MemoryTokenStore())
         val writeStarted = CompletableDeferred<Unit>()
         val continueWrite = CompletableDeferred<Unit>()
         settingsStore.blockNextStringWrite("emby.servers", writeStarted, continueWrite)
@@ -403,7 +404,7 @@ class RealServerRepositoryTest {
             seedString("emby.sidebarPinnedServers", """{"serverIds":[]}""")
             seedString("emby.lastActiveServer", "s2")
         }
-        val repository = RealServerRepository(FakeAuthDatasource(), settingsStore, MemoryTokenStore())
+        val repository = newRepository(FakeAuthDatasource(), settingsStore, MemoryTokenStore())
         val writeStarted = CompletableDeferred<Unit>()
         val continueWrite = CompletableDeferred<Unit>()
         settingsStore.blockNextStringWrite("emby.servers", writeStarted, continueWrite)
@@ -446,7 +447,7 @@ class RealServerRepositoryTest {
         val tokenStore = MemoryTokenStore().apply {
             seed(RealServerRepository.tokenKey(ServerId("s1")), "token-s1")
         }
-        val repository = RealServerRepository(
+        val repository = newRepository(
             datasource = FakeAuthDatasource(
                 logoutStarted = logoutStarted,
                 continueLogout = continueLogout,
@@ -486,7 +487,7 @@ class RealServerRepositoryTest {
         val tokenStore = MemoryTokenStore().apply {
             seed(RealServerRepository.tokenKey(ServerId("s1")), "token-s1")
         }
-        val repository = RealServerRepository(
+        val repository = newRepository(
             datasource = FakeAuthDatasource(
                 logoutStarted = logoutStarted,
                 continueLogout = continueLogout,
@@ -529,7 +530,7 @@ class RealServerRepositoryTest {
         val tokenStore = MemoryTokenStore().apply {
             seed(RealServerRepository.tokenKey(ServerId("s2")), "token-s2")
         }
-        val repository = RealServerRepository(FakeAuthDatasource(), settingsStore, tokenStore)
+        val repository = newRepository(FakeAuthDatasource(), settingsStore, tokenStore)
 
         val allServers = assertIs<DomainResult.Success<List<me.paxton.yanamix.domain.server.ServerProfile>>>(
             repository.servers(),
@@ -564,7 +565,7 @@ class RealServerRepositoryTest {
         val tokenStore = MemoryTokenStore().apply {
             seed(RealServerRepository.tokenKey(ServerId("s1")), "token-s1")
         }
-        val repository = RealServerRepository(FakeAuthDatasource(), settingsStore, tokenStore)
+        val repository = newRepository(FakeAuthDatasource(), settingsStore, tokenStore)
         assertEquals(
             ServerId("s1"),
             assertIs<DomainResult.Success<me.paxton.yanamix.domain.server.ServerProfile?>>(
@@ -601,7 +602,7 @@ class RealServerRepositoryTest {
         val tokenStore = MemoryTokenStore().apply {
             seed(RealServerRepository.tokenKey(ServerId("s1")), "token-s1")
         }
-        val repository = RealServerRepository(FakeAuthDatasource(), settingsStore, tokenStore)
+        val repository = newRepository(FakeAuthDatasource(), settingsStore, tokenStore)
 
         val result = repository.deleteServer(ServerId("s1"))
 
@@ -645,7 +646,7 @@ class RealServerRepositoryTest {
         val tokenStore = MemoryTokenStore().apply {
             seed(RealServerRepository.tokenKey(ServerId("s1")), "token-s1")
         }
-        val repository = RealServerRepository(FakeAuthDatasource(), settingsStore, tokenStore)
+        val repository = newRepository(FakeAuthDatasource(), settingsStore, tokenStore)
 
         val result = repository.deleteServer(ServerId("s1"))
 
@@ -671,7 +672,7 @@ class RealServerRepositoryTest {
         val tokenStore = MemoryTokenStore()
         val settingsStore = MemorySettingsStore()
         val datasource = FakeAuthDatasource()
-        val repository = RealServerRepository(datasource, settingsStore, tokenStore)
+        val repository = newRepository(datasource, settingsStore, tokenStore)
         val first = assertIs<DomainResult.Success<me.paxton.yanamix.domain.server.AuthenticatedUser>>(
             repository.login(ServerLoginRequest("https://first.example.test", "demo", "secret", serverName = "First")),
         ).value.server
@@ -686,7 +687,7 @@ class RealServerRepositoryTest {
 
         val servers = assertIs<DomainResult.Success<List<me.paxton.yanamix.domain.server.ServerProfile>>>(repository.servers())
         assertEquals(listOf(third.id, first.id, second.id), servers.value.map { it.id })
-        val restored = RealServerRepository(datasource, settingsStore, tokenStore)
+        val restored = newRepository(datasource, settingsStore, tokenStore)
         val restoredServers = assertIs<DomainResult.Success<List<me.paxton.yanamix.domain.server.ServerProfile>>>(restored.servers())
         assertEquals(listOf("Third", "First", "Second"), restoredServers.value.map { it.name })
     }
@@ -695,7 +696,7 @@ class RealServerRepositoryTest {
     fun logoutClearsTokenAndCurrentUser() = runTest {
         val tokenStore = MemoryTokenStore()
         val settingsStore = MemorySettingsStore()
-        val repository = RealServerRepository(FakeAuthDatasource(), settingsStore, tokenStore)
+        val repository = newRepository(FakeAuthDatasource(), settingsStore, tokenStore)
         val login = assertIs<DomainResult.Success<me.paxton.yanamix.domain.server.AuthenticatedUser>>(
             repository.login(ServerLoginRequest("https://emby.example.test", "demo", "secret")),
         )
@@ -724,7 +725,7 @@ class RealServerRepositoryTest {
         val tokenStore = MemoryTokenStore().apply {
             seed(RealServerRepository.tokenKey(ServerId("s1")), "token-s1")
         }
-        val repository = RealServerRepository(FakeAuthDatasource(), settingsStore, tokenStore)
+        val repository = newRepository(FakeAuthDatasource(), settingsStore, tokenStore)
 
         val logout = repository.logout(ServerId("s1"))
 
@@ -743,7 +744,7 @@ class RealServerRepositoryTest {
     fun loginTokenWriteFailureIncludesCauseAndDoesNotPersistServer() = runTest {
         val tokenStore = MemoryTokenStore(writeFailure = IllegalStateException("credential write denied"))
         val settingsStore = MemorySettingsStore()
-        val repository = RealServerRepository(FakeAuthDatasource(), settingsStore, tokenStore)
+        val repository = newRepository(FakeAuthDatasource(), settingsStore, tokenStore)
 
         val login = repository.login(ServerLoginRequest("https://emby.example.test", "demo", "secret"))
 
@@ -760,7 +761,7 @@ class RealServerRepositoryTest {
         val serverId = RealServerRepository.serverIdFromUrl("https://emby.example.test")
         tokenStore.write(RealServerRepository.tokenKey(serverId), "previous-token")
         val settingsStore = MemorySettingsStore(writeStringFailureKeys = setOf("emby.servers"))
-        val repository = RealServerRepository(FakeAuthDatasource(), settingsStore, tokenStore)
+        val repository = newRepository(FakeAuthDatasource(), settingsStore, tokenStore)
 
         val login = repository.login(ServerLoginRequest("https://emby.example.test", "demo", "secret"))
 
@@ -775,7 +776,7 @@ class RealServerRepositoryTest {
     fun loginLastActiveWriteFailureRollsBackServerAndToken() = runTest {
         val tokenStore = MemoryTokenStore()
         val settingsStore = MemorySettingsStore(writeStringFailureKeys = setOf("emby.lastActiveServer"))
-        val repository = RealServerRepository(FakeAuthDatasource(), settingsStore, tokenStore)
+        val repository = newRepository(FakeAuthDatasource(), settingsStore, tokenStore)
         val serverId = RealServerRepository.serverIdFromUrl("https://emby.example.test")
 
         val login = repository.login(ServerLoginRequest("https://emby.example.test", "demo", "secret"))
@@ -793,7 +794,7 @@ class RealServerRepositoryTest {
         val tokenStore = MemoryTokenStore()
         val settingsStore = MemorySettingsStore()
         val datasource = FakeAuthDatasource(resolvedServerName = "我的影院")
-        val repository = RealServerRepository(datasource, settingsStore, tokenStore)
+        val repository = newRepository(datasource, settingsStore, tokenStore)
 
         val login = repository.login(
             ServerLoginRequest(
@@ -814,7 +815,7 @@ class RealServerRepositoryTest {
         val tokenStore = MemoryTokenStore()
         val settingsStore = MemorySettingsStore()
         val datasource = FakeAuthDatasource(resolvedServerName = null)
-        val repository = RealServerRepository(datasource, settingsStore, tokenStore)
+        val repository = newRepository(datasource, settingsStore, tokenStore)
 
         val login = repository.login(
             ServerLoginRequest(
@@ -829,6 +830,78 @@ class RealServerRepositoryTest {
         val servers = assertIs<DomainResult.Success<List<me.paxton.yanamix.domain.server.ServerProfile>>>(repository.servers())
         assertEquals("demo", servers.value.first().name)
     }
+
+    @Test
+    fun deleteServerInvalidatesOnlyTheDeletedServerCacheScope() = runTest {
+        val invalidated = mutableListOf<ServerId>()
+        val repository = newRepository(
+            datasource = FakeAuthDatasource(),
+            settingsStore = MemorySettingsStore(),
+            tokenStore = MemoryTokenStore(),
+            invalidateServerCache = { invalidated += it },
+        )
+        val login = assertIs<DomainResult.Success<me.paxton.yanamix.domain.server.AuthenticatedUser>>(
+            repository.login(ServerLoginRequest("https://delete.example.test", "demo", "secret")),
+        )
+
+        assertIs<DomainResult.Success<Unit>>(repository.deleteServer(login.value.server.id))
+
+        assertEquals(listOf(login.value.server.id), invalidated)
+    }
+
+    @Test
+    fun cacheInvalidationFailureLeavesServerAccountStateUntouched() = runTest {
+        val tokenStore = MemoryTokenStore()
+        val repository = newRepository(
+            datasource = FakeAuthDatasource(),
+            settingsStore = MemorySettingsStore(),
+            tokenStore = tokenStore,
+            invalidateServerCache = { error("cache invalidation failed") },
+        )
+        val login = assertIs<DomainResult.Success<me.paxton.yanamix.domain.server.AuthenticatedUser>>(
+            repository.login(ServerLoginRequest("https://retain.example.test", "demo", "secret")),
+        )
+
+        val deletion = repository.deleteServer(login.value.server.id)
+
+        val failure = assertIs<DomainResult.Failure>(deletion)
+        assertTrue(failure.error.toString().contains("cache invalidation failed"))
+        val servers = assertIs<DomainResult.Success<List<me.paxton.yanamix.domain.server.ServerProfile>>>(
+            repository.servers(),
+        ).value
+        assertEquals(listOf(login.value.server.id), servers.map { it.id })
+        assertNotNull(tokenStore.read(RealServerRepository.tokenKey(login.value.server.id)))
+    }
+
+    @Test
+    fun logoutRetainsServerCache() = runTest {
+        val invalidated = mutableListOf<ServerId>()
+        val repository = newRepository(
+            datasource = FakeAuthDatasource(),
+            settingsStore = MemorySettingsStore(),
+            tokenStore = MemoryTokenStore(),
+            invalidateServerCache = { invalidated += it },
+        )
+        val login = assertIs<DomainResult.Success<me.paxton.yanamix.domain.server.AuthenticatedUser>>(
+            repository.login(ServerLoginRequest("https://logout.example.test", "demo", "secret")),
+        )
+
+        assertIs<DomainResult.Success<Unit>>(repository.logout(login.value.server.id))
+
+        assertTrue(invalidated.isEmpty())
+    }
+
+    private fun newRepository(
+        datasource: MediaDatasource,
+        settingsStore: SettingsStore,
+        tokenStore: TokenStore,
+        invalidateServerCache: (ServerId) -> Unit = {},
+    ): RealServerRepository = RealServerRepository(
+        datasource = datasource,
+        settingsStore = settingsStore,
+        tokenStore = tokenStore,
+        invalidateServerCache = invalidateServerCache,
+    )
 
     private class FakeAuthDatasource(
         private val restoreFailures: Map<String, DatasourceError> = emptyMap(),

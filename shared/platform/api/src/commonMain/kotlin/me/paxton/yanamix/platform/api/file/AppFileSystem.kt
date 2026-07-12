@@ -11,5 +11,11 @@ interface AppFileSystem {
 
     suspend fun delete(file: FileRef)
 
+    /**
+     * Recursively deletes [directory] only after resolving both paths and proving that the target is a
+     * strict descendant of [allowedRoot]. Implementations must reject the root itself and every escaped path.
+     */
+    suspend fun deleteRecursively(directory: FileRef, allowedRoot: FileRef)
+
     suspend fun createDirectories(directory: FileRef)
 }
