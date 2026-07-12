@@ -43,6 +43,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -54,6 +55,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -78,7 +80,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
 import kotlin.math.roundToInt
 import coil3.Image
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import me.paxton.yanamix.domain.id.LibraryId
@@ -94,7 +100,6 @@ import me.paxton.yanamix.ui.foundation.component.ContinueWatchingCard
 import me.paxton.yanamix.ui.foundation.component.LibraryCategoryManager
 import me.paxton.yanamix.ui.foundation.component.LibraryCategoryManagerItem
 import me.paxton.yanamix.ui.foundation.component.MediaPoster
-import me.paxton.yanamix.ui.foundation.component.RailImagePreloadLayers
 import me.paxton.yanamix.ui.foundation.component.rememberRailImageLoadState
 import me.paxton.yanamix.ui.foundation.component.SectionHeader
 import me.paxton.yanamix.ui.foundation.component.ServerLogo
@@ -110,6 +115,13 @@ import me.paxton.yanamix.ui.foundation.component.YanamixRefreshablePage
 import me.paxton.yanamix.ui.foundation.component.YanamixCenteredPanel
 import me.paxton.yanamix.ui.foundation.component.YanamixPanelHeader
 import me.paxton.yanamix.ui.foundation.image.AsyncMediaImage
+import me.paxton.yanamix.ui.foundation.image.ImagePreloadRequest
+import me.paxton.yanamix.ui.foundation.image.ImagePreloadResult
+import me.paxton.yanamix.ui.foundation.image.ImagePreloadRole
+import me.paxton.yanamix.ui.foundation.image.ImageRequestMode
+import me.paxton.yanamix.ui.foundation.image.LocalImageIdentityRevision
+import me.paxton.yanamix.ui.foundation.image.rememberImagePreloadExecutor
+import me.paxton.yanamix.ui.foundation.image.ImageTransitionPolicy
 import me.paxton.yanamix.ui.foundation.media.toWatchHistoryCardDisplay
 import me.paxton.yanamix.ui.foundation.media.toWatchHistoryNavigation
 import me.paxton.yanamix.ui.foundation.media.watchHistoryImageUrl
@@ -117,7 +129,11 @@ import me.paxton.yanamix.ui.foundation.media.watchHistorySectionTitle
 import me.paxton.yanamix.ui.foundation.state.EmptyState
 import me.paxton.yanamix.ui.foundation.state.ErrorState
 import me.paxton.yanamix.ui.foundation.state.LoadingState
+import me.paxton.yanamix.ui.foundation.theme.continueWatchingCardImageHeight
+import me.paxton.yanamix.ui.foundation.theme.continueWatchingCardWidth
 import me.paxton.yanamix.ui.foundation.theme.cornerRadiusM
+import me.paxton.yanamix.ui.foundation.theme.posterHeight
+import me.paxton.yanamix.ui.foundation.theme.posterWidth
 import me.paxton.yanamix.ui.foundation.theme.spacingL
 import me.paxton.yanamix.ui.foundation.theme.spacingXXL
 import me.paxton.yanamix.ui.foundation.theme.spacingM
@@ -173,6 +189,7 @@ fun LibraryScreen(
                     contentPadding = contentPadding,
                     onCurrentIndexChanged = onCurrentIndexChanged,
                     onCurrentPagePrimaryLoaded = onCurrentPagePrimaryLoaded,
+                    isRefreshing = state.isRefreshing,
                 )
             }
         }
@@ -223,6 +240,7 @@ private fun LibraryContent(
     contentPadding: PaddingValues,
     onCurrentIndexChanged: (Int) -> Unit,
     onCurrentPagePrimaryLoaded: ((Image) -> Unit)?,
+    isRefreshing: Boolean,
 ) {
     val layoutDirection = LocalLayoutDirection.current
     // 推荐轮播为全幅 hero：横向铺满非侧边栏区域、纵向顶到应用边框。其余内容（标题、
@@ -230,6 +248,76 @@ private fun LibraryContent(
     val startInset = contentPadding.calculateStartPadding(layoutDirection)
     val endInset = contentPadding.calculateEndPadding(layoutDirection)
     val bottomInset = contentPadding.calculateBottomPadding()
+    val density = LocalDensity.current
+    val identityRevision = LocalImageIdentityRevision.current
+    val preloadExecutor = rememberImagePreloadExecutor()
+    val verticalListState = rememberLazyListState()
+    val visibleRequestsByUnit = remember { mutableStateMapOf<String, Set<String>>() }
+    var visibleRailUnitKeys by remember { mutableStateOf(emptySet<String>()) }
+    var recommendationVisibleReady by remember(latestItems) { mutableStateOf(latestItems.isEmpty()) }
+    var warmLedger by remember(identityRevision) { mutableStateOf(LibraryWarmLedger()) }
+
+    val mediaWidthPx = with(density) { posterWidth.roundToPx() }
+    val mediaHeightPx = with(density) { posterHeight.roundToPx() }
+    val historyWidthPx = with(density) { continueWatchingCardWidth.roundToPx() }
+    val historyHeightPx = with(density) { continueWatchingCardImageHeight.roundToPx() }
+    val categoryWidthPx = with(density) { 180.dp.roundToPx() }
+    val categoryHeightPx = with(density) { 100.dp.roundToPx() }
+    val warmUnits = remember(sections, watchHistoryItems, mediaWidthPx, mediaHeightPx, historyWidthPx, historyHeightPx, categoryWidthPx, categoryHeightPx) {
+        buildList {
+            if (sections.isNotEmpty()) add(LibraryWarmUnit(CATEGORY_RAIL_UNIT_KEY, sections.mapNotNull { section ->
+                libraryPrimaryImageUrl(section.library)?.let { libraryWarmRequest(it, categoryWidthPx, categoryHeightPx) }
+            }))
+            if (watchHistoryItems.isNotEmpty()) add(LibraryWarmUnit(WATCH_HISTORY_RAIL_UNIT_KEY, watchHistoryItems.mapNotNull { media ->
+                media.watchHistoryImageUrl()?.let { libraryWarmRequest(it, historyWidthPx, historyHeightPx) }
+            }))
+            sections.forEach { section ->
+                add(LibraryWarmUnit(mediaRailUnitKey(section.library.id.value), section.items.mapNotNull { media ->
+                    mediaPrimaryImageUrl(media)?.let { libraryWarmRequest(it, mediaWidthPx, mediaHeightPx) }
+                }))
+            }
+        }
+    }
+    val warmRequestKeys = remember(warmUnits) { warmUnits.flatMapTo(mutableSetOf()) { it.requests.map { request -> request.key } } }
+    val warmGenerationSignature = remember(warmUnits) {
+        warmUnits.map { unit -> unit.key to unit.requests.map { it.key } }
+    }
+    val visibleRequestKeys = visibleRailUnitKeys.flatMapTo(mutableSetOf()) { visibleRequestsByUnit[it].orEmpty() }
+    val anchorUnitKey = warmUnits.lastOrNull { it.key in visibleRailUnitKeys }?.key ?: warmUnits.firstOrNull()?.key
+    val visibleReportsReady = visibleRailUnitKeys.all { it in visibleRequestsByUnit }
+    val warmPlan = libraryWholePageWarmPlan(warmUnits, anchorUnitKey, visibleRequestKeys, warmLedger)
+    val activeBackgroundUnit = warmPlan.backgroundUnits.firstOrNull().takeIf { recommendationVisibleReady && visibleReportsReady }
+
+    LaunchedEffect(verticalListState, warmUnits) {
+        val unitKeys = warmUnits.mapTo(mutableSetOf()) { it.key }
+        snapshotFlow { verticalListState.layoutInfo.visibleItemsInfo.mapNotNull { it.key as? String }.filterTo(mutableSetOf()) { it in unitKeys } }
+            .distinctUntilChanged()
+            .collect { visibleRailUnitKeys = it }
+    }
+    LaunchedEffect(warmRequestKeys) {
+        warmLedger = warmLedger.reconcile(warmRequestKeys, reopenFailures = false)
+        visibleRequestsByUnit.keys.retainAll(warmUnits.mapTo(mutableSetOf()) { it.key })
+    }
+    LaunchedEffect(isRefreshing) {
+        if (isRefreshing) warmLedger = warmLedger.reconcile(warmRequestKeys, reopenFailures = true)
+    }
+    LaunchedEffect(activeBackgroundUnit?.key, identityRevision, warmGenerationSignature) {
+        val unit = activeBackgroundUnit ?: return@LaunchedEffect
+        try {
+            coroutineScope {
+                unit.requests.map { request -> async {
+                    when (preloadExecutor.execute(ImagePreloadRequest(request.url, request.fullSize, widthPx = request.widthPx, heightPx = request.heightPx, role = ImagePreloadRole.VerticalSpeculative))) {
+                        is ImagePreloadResult.Success -> warmLedger = warmLedger.markSuccess(request.key)
+                        is ImagePreloadResult.Failure -> warmLedger = warmLedger.markFailure(request.key)
+                    }
+                } }.awaitAll()
+            }
+        } catch (error: CancellationException) { throw error }
+    }
+
+    fun reportVisibleResult(requestKey: String, successful: Boolean) {
+        warmLedger = if (successful) warmLedger.markSuccess(requestKey) else warmLedger.markFailure(requestKey)
+    }
 
     // BoxWithConstraints outside LazyColumn to get the real viewport height
     // (inside a lazy item, maxHeight is unbounded).
@@ -238,13 +326,14 @@ private fun LibraryContent(
         val pagerHeight = maxHeight * 0.45f
 
         LazyColumn(
+            state = verticalListState,
             modifier = Modifier.fillMaxSize(),
             // 顶部不留内边距，让 hero 直达应用边框上边界；底部沿用 scaffold 安全区。
             contentPadding = PaddingValues(bottom = bottomInset + spacingXXL),
             verticalArrangement = Arrangement.spacedBy(spacingS),
         ) {
             if (latestItems.isNotEmpty()) {
-                item {
+                item(key = RECOMMENDATION_CONTAINER_KEY) {
                     RecommendationPager(
                         items = latestItems,
                         onMediaClick = onMediaClick,
@@ -253,11 +342,12 @@ private fun LibraryContent(
                             .height(pagerHeight),
                         onCurrentIndexChanged = onCurrentIndexChanged,
                         onCurrentPagePrimaryLoaded = onCurrentPagePrimaryLoaded,
+                        onCurrentVisibleResourcesReadyChanged = { recommendationVisibleReady = it },
                     )
                 }
             }
 
-        item {
+        item(key = LIBRARY_TITLE_KEY) {
             Text(
                 text = "媒体库",
                 style = MaterialTheme.typography.headlineMedium,
@@ -271,7 +361,7 @@ private fun LibraryContent(
         }
 
         if (sections.isNotEmpty()) {
-            item {
+            item(key = CATEGORY_RAIL_UNIT_KEY) {
                 CategoryRail(
                     sections = sections,
                     onLibraryClick = onLibraryClick,
@@ -279,6 +369,8 @@ private fun LibraryContent(
                         start = startInset + spacingL,
                         end = endInset + spacingL,
                     ),
+                    onVisibleRequestsChanged = { visibleRequestsByUnit[CATEGORY_RAIL_UNIT_KEY] = it },
+                    onVisibleRequestResult = ::reportVisibleResult,
                 )
             }
         }
@@ -288,7 +380,7 @@ private fun LibraryContent(
         // 由「有内容」变为「空」（或反之），LazyColumn 据稳定 key 识别本项的增删，animateItem 驱动整块淡入淡出，
         // 而非硬切。header+row 合并进同一 keyed item，确保二者作为整体一起过渡、不被拆散。
         if (watchHistoryItems.isNotEmpty()) {
-            item(key = "watch-history") {
+            item(key = WATCH_HISTORY_RAIL_UNIT_KEY) {
                 Column(modifier = Modifier.animateItem()) {
                     SectionHeader(
                         title = watchHistorySectionTitle(),
@@ -306,6 +398,8 @@ private fun LibraryContent(
                             start = startInset + spacingL,
                             end = endInset + spacingL,
                         ),
+                        onVisibleRequestsChanged = { visibleRequestsByUnit[WATCH_HISTORY_RAIL_UNIT_KEY] = it },
+                        onVisibleRequestResult = ::reportVisibleResult,
                     )
                 }
             }
@@ -318,7 +412,7 @@ private fun LibraryContent(
         // 整体一起位移，不会在重排中被拆散。
         items(
             count = sections.size,
-            key = { sections[it].library.id.value },
+            key = { mediaRailUnitKey(sections[it].library.id.value) },
         ) { index ->
             val section = sections[index]
             Column(modifier = Modifier.animateItem()) {
@@ -338,6 +432,8 @@ private fun LibraryContent(
                         start = startInset + spacingL,
                         end = endInset + spacingL,
                     ),
+                    onVisibleRequestsChanged = { visibleRequestsByUnit[mediaRailUnitKey(section.library.id.value)] = it },
+                    onVisibleRequestResult = ::reportVisibleResult,
                 )
             }
         }
@@ -501,6 +597,7 @@ private fun RecommendationPager(
     modifier: Modifier = Modifier,
     onCurrentIndexChanged: (Int) -> Unit = {},
     onCurrentPagePrimaryLoaded: ((Image) -> Unit)? = null,
+    onCurrentVisibleResourcesReadyChanged: (Boolean) -> Unit = {},
 ) {
     var currentIndex by remember { mutableIntStateOf(0) }
     // 记录当前页 mediaId（随 currentIndex 稳定变化更新），供 items 按可见性过滤重组后重定位（ADR-0035）：
@@ -511,6 +608,8 @@ private fun RecommendationPager(
     var settleJob by remember { mutableStateOf<Job?>(null) }
     val imageLoadIndexes = remember(items) { mutableStateListOf<Int>() }
     val primaryImageAttemptedIndexes = remember(items) { mutableStateListOf<Int>() }
+    val primaryImageTerminalIndexes = remember(items) { mutableStateListOf<Int>() }
+    val logoImageTerminalIndexes = remember(items) { mutableStateListOf<Int>() }
     val density = LocalDensity.current
     val dragThresholdPx = with(density) { 60.dp.toPx() }
     val interactionSource = remember { MutableInteractionSource() }
@@ -604,6 +703,21 @@ private fun RecommendationPager(
             itemCount = items.size,
         )?.let(::allowImageLoad)
     }
+    fun markPrimaryImageTerminal(index: Int) {
+        if (index !in primaryImageTerminalIndexes) primaryImageTerminalIndexes += index
+    }
+
+    fun markLogoImageTerminal(index: Int) {
+        if (index !in logoImageTerminalIndexes) logoImageTerminalIndexes += index
+    }
+
+    val currentVisibleResourcesReady = recommendationVisibleResourcesReady(
+        primaryTerminal = currentIndex in primaryImageTerminalIndexes,
+        logoTerminal = currentIndex in logoImageTerminalIndexes,
+    )
+    LaunchedEffect(currentIndex, currentVisibleResourcesReady) {
+        onCurrentVisibleResourcesReadyChanged(currentVisibleResourcesReady)
+    }
 
     fun stopSettling() {
         settleJob?.cancel()
@@ -628,11 +742,17 @@ private fun RecommendationPager(
             ) { value, _ ->
                 dragOffsetPx = value
             }
-            when {
-                targetOffsetPx < 0f -> currentIndex = nextIndex(currentIndex)
-                targetOffsetPx > 0f -> currentIndex = previousIndex(currentIndex)
+            val finishedPosition = recommendationPagerFinishedPosition(
+                currentIndex = currentIndex,
+                targetOffsetPx = targetOffsetPx,
+                itemCount = items.size,
+            )
+            // currentIndex 与 dragOffsetPx 共同定义三层页面在中心显示的媒体；若分两次提交，
+            // 新 currentIndex 会短暂继承旧的整页 offset，使下一张之后的页面瞬时出现在中心。
+            Snapshot.withMutableSnapshot {
+                currentIndex = finishedPosition.currentIndex
+                dragOffsetPx = finishedPosition.dragOffsetPx
             }
-            dragOffsetPx = 0f
             settleJob = null
         }
     }
@@ -694,57 +814,29 @@ private fun RecommendationPager(
                 .fillMaxSize()
                 .clip(RectangleShape),
         ) {
-            // P-T8 动态主题取色修复：三层页槽按 media.ref 显式 key，翻页时强制 remount。
-            // 不加 key 时 Compose 把翻页当「同节点 media 参数更新」——旳确 remember(url)/LaunchedEffect(url)
-            // 的 key 会随 url 变化，但页槽在预加载链下新页图已在内存缓存、走 AsyncMediaImage 内存命中分支，
-            // 该分支的 LaunchedEffect(url){ onImageLoaded(cached.image) } 在 positional 复用语义下未按预期
-            // 以新 url 重启，导致新页不回调取色、不换色（仅首次未命中加载的 onSuccess 直接触发，故首张生效）。
-            // key(media.ref) 让「换页=换节点」，内存命中分支同步直接渲染（Image+asPainter），remount 无加载闪烁。
-            pageOffsets.previousOffsetPx?.let { offsetPx ->
-                val index = previousIndex(currentIndex)
+            // 所有可见页必须来自同一个 keyed sibling 集合。同一 pending media 在 settle 前是相邻页、
+            // settle 后是当前页；若分散在三个 positional 调用点，即使 key 相同也会 remount 并重绘占位。
+            recommendationPagerVisiblePagePlacements(
+                currentIndex = currentIndex,
+                itemCount = items.size,
+                offsets = pageOffsets,
+            ).forEach { placement ->
+                val index = placement.index
                 val media = items[index]
                 key(media.ref) {
                     RecommendationPageLayer(
                         media = media,
-                        offsetPx = offsetPx,
+                        offsetPx = placement.offsetPx,
                         loadImages = index in imageLoadIndexes,
                         onPrimaryImageAttempted = { onPagePrimaryImageAttempted(index) },
+                        onPrimaryImageTerminal = { markPrimaryImageTerminal(index) },
+                        onLogoImageTerminal = { markLogoImageTerminal(index) },
                         onPrimaryImageLoaded = if (onCurrentPagePrimaryLoaded != null) {
                             { image -> onPrimaryImageLoaded(index, image) }
                         } else null,
                         onClick = { onMediaClick(media.ref) },
                     )
                 }
-            }
-            pageOffsets.nextOffsetPx?.let { offsetPx ->
-                val index = nextIndex(currentIndex)
-                val media = items[index]
-                key(media.ref) {
-                    RecommendationPageLayer(
-                        media = media,
-                        offsetPx = offsetPx,
-                        loadImages = index in imageLoadIndexes,
-                        onPrimaryImageAttempted = { onPagePrimaryImageAttempted(index) },
-                        onPrimaryImageLoaded = if (onCurrentPagePrimaryLoaded != null) {
-                            { image -> onPrimaryImageLoaded(index, image) }
-                        } else null,
-                        onClick = { onMediaClick(media.ref) },
-                    )
-                }
-            }
-            val index = currentIndex
-            val media = items[currentIndex]
-            key(media.ref) {
-                RecommendationPageLayer(
-                    media = media,
-                    offsetPx = pageOffsets.currentOffsetPx,
-                    loadImages = index in imageLoadIndexes,
-                    onPrimaryImageAttempted = { onPagePrimaryImageAttempted(index) },
-                    onPrimaryImageLoaded = if (onCurrentPagePrimaryLoaded != null) {
-                        { image -> onPrimaryImageLoaded(index, image) }
-                    } else null,
-                    onClick = { onMediaClick(media.ref) },
-                )
             }
         }
 
@@ -802,32 +894,114 @@ private fun RecommendationImagePreloadLayers(
     currentIndex: Int,
     onPrimaryImageAttempted: (Int) -> Unit,
 ) {
-    val preloadIndex = loadIndexes.firstOrNull { index ->
-        index != currentIndex && index !in attemptedIndexes
-    } ?: return
+    val diskProbeResults = remember(items) { mutableStateMapOf<Int, Boolean?>() }
 
+    recommendationDiskProbeIndexes(
+        loadIndexes = loadIndexes,
+        currentIndex = currentIndex,
+        diskProbeResults = diskProbeResults,
+    ).forEach { index ->
+        key("recommendation-disk-probe-${items[index].ref}") {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .alpha(0f),
+            ) {
+                RecommendationPageImagePreloader(
+                    media = items[index],
+                    requestMode = ImageRequestMode.CacheOnlyProbe,
+                    onItemSuccess = {
+                        diskProbeResults[index] = true
+                        onPrimaryImageAttempted(index)
+                    },
+                    onItemError = { diskProbeResults[index] = false },
+                )
+            }
+        }
+    }
+
+    val networkPreloadIndex = recommendationNetworkPreloadIndex(
+        loadIndexes = loadIndexes,
+        currentIndex = currentIndex,
+        attemptedIndexes = attemptedIndexes,
+        diskProbeResults = diskProbeResults,
+    ) ?: return
     Box(
         modifier = Modifier
             .fillMaxSize()
             .alpha(0f),
     ) {
         RecommendationPageImagePreloader(
-            media = items[preloadIndex],
-            onPrimaryImageAttempted = { onPrimaryImageAttempted(preloadIndex) },
+            media = items[networkPreloadIndex],
+            requestMode = ImageRequestMode.Standard,
+            onItemSuccess = { onPrimaryImageAttempted(networkPreloadIndex) },
+            onItemError = { onPrimaryImageAttempted(networkPreloadIndex) },
         )
     }
+}
+
+internal fun recommendationDiskProbeIndexes(
+    loadIndexes: List<Int>,
+    currentIndex: Int,
+    diskProbeResults: Map<Int, Boolean?>,
+): List<Int> = loadIndexes.filter { index ->
+    index != currentIndex && diskProbeResults[index] == null
+}
+
+internal fun recommendationNetworkPreloadIndex(
+    loadIndexes: List<Int>,
+    currentIndex: Int,
+    attemptedIndexes: List<Int>,
+    diskProbeResults: Map<Int, Boolean?>,
+): Int? {
+    val candidates = loadIndexes.filter { it != currentIndex }
+    if (candidates.any { diskProbeResults[it] == null }) return null
+    return candidates.firstOrNull { index ->
+        diskProbeResults[index] == false && index !in attemptedIndexes
+    }
+}
+
+internal fun recommendationVisibleResourcesReady(
+    primaryTerminal: Boolean,
+    logoTerminal: Boolean,
+): Boolean = primaryTerminal && logoTerminal
+
+internal fun recommendationItemPreloadOutcome(
+    primarySuccessful: Boolean?,
+    logoSuccessful: Boolean?,
+): Boolean? = if (primarySuccessful == null || logoSuccessful == null) {
+    null
+} else {
+    primarySuccessful && logoSuccessful
 }
 
 @Composable
 private fun RecommendationPageImagePreloader(
     media: MediaItem,
-    onPrimaryImageAttempted: () -> Unit,
+    requestMode: ImageRequestMode,
+    onItemSuccess: () -> Unit,
+    onItemError: () -> Unit,
 ) {
     val primaryVisualUrl = media.images.firstOrNull { it.kind == MediaImageKind.Backdrop }?.url
         ?: media.images.firstOrNull { it.kind == MediaImageKind.Thumbnail }?.url
         ?: media.images.firstOrNull { it.kind == MediaImageKind.Primary }?.url
     val logoUrl = media.images.firstOrNull { it.kind == MediaImageKind.Logo }?.url
-    val lightLogoUrl = media.images.firstOrNull { it.kind == MediaImageKind.LogoLight }?.url
+        ?: media.images.firstOrNull { it.kind == MediaImageKind.LogoLight }?.url
+    var primarySuccessful by remember(media.ref, primaryVisualUrl, requestMode) {
+        mutableStateOf<Boolean?>(if (primaryVisualUrl == null) true else null)
+    }
+    var logoSuccessful by remember(media.ref, logoUrl, requestMode) {
+        mutableStateOf<Boolean?>(if (logoUrl == null) true else null)
+    }
+    var completionReported by remember(media.ref, primaryVisualUrl, logoUrl, requestMode) { mutableStateOf(false) }
+
+    val itemOutcome = recommendationItemPreloadOutcome(primarySuccessful, logoSuccessful)
+    LaunchedEffect(itemOutcome) {
+        val successful = itemOutcome ?: return@LaunchedEffect
+        if (completionReported) return@LaunchedEffect
+        completionReported = true
+        if (successful) onItemSuccess() else onItemError()
+    }
 
     if (primaryVisualUrl != null) {
         AsyncMediaImage(
@@ -836,25 +1010,27 @@ private fun RecommendationPageImagePreloader(
             modifier = Modifier.fillMaxSize(),
             contentScale = ContentScale.Crop,
             placeholderLabel = null,
-            // 与 RecommendationPage 实际渲染同键（url@full），预加载的全尺寸位图才能被翻页后的 hero 命中。
+            transitionPolicy = ImageTransitionPolicy.Preload,
+            requestMode = requestMode,
+            // 与 RecommendationPage 实际渲染同键（full decode），预加载后翻页才能同步命中。
             fullSize = true,
-            onSuccess = onPrimaryImageAttempted,
-            onError = onPrimaryImageAttempted,
+            onSuccess = { primarySuccessful = true },
+            onError = { primarySuccessful = false },
         )
-    } else {
-        LaunchedEffect(media.ref) {
-            onPrimaryImageAttempted()
-        }
     }
 
-    val resolvedLogoUrl = logoUrl ?: lightLogoUrl
-    if (resolvedLogoUrl != null) {
+    if (logoUrl != null) {
         AsyncMediaImage(
-            url = resolvedLogoUrl,
+            url = logoUrl,
             contentDescription = "",
             modifier = Modifier.fillMaxSize(),
             contentScale = ContentScale.Fit,
             placeholderLabel = null,
+            transitionPolicy = ImageTransitionPolicy.Preload,
+            requestMode = requestMode,
+            fullSize = true,
+            onSuccess = { logoSuccessful = true },
+            onError = { logoSuccessful = false },
         )
     }
 }
@@ -865,6 +1041,8 @@ private fun RecommendationPageLayer(
     offsetPx: Float,
     loadImages: Boolean,
     onPrimaryImageAttempted: () -> Unit,
+    onPrimaryImageTerminal: () -> Unit,
+    onLogoImageTerminal: () -> Unit,
     onPrimaryImageLoaded: ((Image) -> Unit)? = null,
     onClick: () -> Unit,
 ) {
@@ -877,10 +1055,33 @@ private fun RecommendationPageLayer(
             media = media,
             loadImages = loadImages,
             onPrimaryImageAttempted = onPrimaryImageAttempted,
+            onPrimaryImageTerminal = onPrimaryImageTerminal,
+            onLogoImageTerminal = onLogoImageTerminal,
             onPrimaryImageLoaded = onPrimaryImageLoaded,
             onClick = onClick,
         )
     }
+}
+
+internal data class RecommendationPagerPosition(
+    val currentIndex: Int,
+    val dragOffsetPx: Float,
+)
+
+internal fun recommendationPagerFinishedPosition(
+    currentIndex: Int,
+    targetOffsetPx: Float,
+    itemCount: Int,
+): RecommendationPagerPosition {
+    if (itemCount <= 0) {
+        return RecommendationPagerPosition(currentIndex = 0, dragOffsetPx = 0f)
+    }
+    val nextIndex = when {
+        targetOffsetPx < 0f -> (currentIndex + 1).floorMod(itemCount)
+        targetOffsetPx > 0f -> (currentIndex - 1).floorMod(itemCount)
+        else -> currentIndex.floorMod(itemCount)
+    }
+    return RecommendationPagerPosition(currentIndex = nextIndex, dragOffsetPx = 0f)
 }
 
 internal data class RecommendationPagerPageOffsets(
@@ -893,6 +1094,29 @@ internal data class RecommendationPagerDragStep(
     val indexDelta: Int,
     val dragOffsetPx: Float,
 )
+
+internal data class RecommendationPagerPagePlacement(
+    val index: Int,
+    val offsetPx: Float,
+)
+
+internal fun recommendationPagerVisiblePagePlacements(
+    currentIndex: Int,
+    itemCount: Int,
+    offsets: RecommendationPagerPageOffsets,
+): List<RecommendationPagerPagePlacement> {
+    if (itemCount <= 0) return emptyList()
+    val placements = buildList {
+        offsets.previousOffsetPx?.let { offsetPx ->
+            add(RecommendationPagerPagePlacement((currentIndex - 1).floorMod(itemCount), offsetPx))
+        }
+        offsets.nextOffsetPx?.let { offsetPx ->
+            add(RecommendationPagerPagePlacement((currentIndex + 1).floorMod(itemCount), offsetPx))
+        }
+        add(RecommendationPagerPagePlacement(currentIndex.floorMod(itemCount), offsets.currentOffsetPx))
+    }
+    return placements.distinctBy { it.index }
+}
 
 internal fun recommendationPagerPageOffsets(
     dragOffsetPx: Float,
@@ -999,6 +1223,8 @@ private fun RecommendationPage(
     media: MediaItem,
     loadImages: Boolean,
     onPrimaryImageAttempted: () -> Unit,
+    onPrimaryImageTerminal: () -> Unit,
+    onLogoImageTerminal: () -> Unit,
     onPrimaryImageLoaded: ((Image) -> Unit)? = null,
     onClick: () -> Unit,
 ) {
@@ -1024,6 +1250,7 @@ private fun RecommendationPage(
             if (loadImages && backdropUrl == null && thumbUrl == null && primaryUrl == null) {
                 LaunchedEffect(media.ref) {
                     onPrimaryImageAttempted()
+                    onPrimaryImageTerminal()
                 }
             }
             when {
@@ -1035,9 +1262,14 @@ private fun RecommendationPage(
                         modifier = Modifier.fillMaxSize(),
                         contentScale = ContentScale.Crop,
                         placeholderLabel = null,
+                        transitionPolicy = ImageTransitionPolicy.PendingWhenVisible,
                         fullSize = true,
-                        onSuccess = onPrimaryImageAttempted,
+                        onSuccess = {
+                            onPrimaryImageAttempted()
+                            onPrimaryImageTerminal()
+                        },
                         onError = onPrimaryImageAttempted,
+                        onTerminalError = onPrimaryImageTerminal,
                         onImageLoaded = onPrimaryImageLoaded ?: {},
                     )
                 }
@@ -1048,9 +1280,14 @@ private fun RecommendationPage(
                         modifier = Modifier.fillMaxSize(),
                         contentScale = ContentScale.Crop,
                         placeholderLabel = null,
+                        transitionPolicy = ImageTransitionPolicy.PendingWhenVisible,
                         fullSize = true,
-                        onSuccess = onPrimaryImageAttempted,
+                        onSuccess = {
+                            onPrimaryImageAttempted()
+                            onPrimaryImageTerminal()
+                        },
                         onError = onPrimaryImageAttempted,
+                        onTerminalError = onPrimaryImageTerminal,
                         onImageLoaded = onPrimaryImageLoaded ?: {},
                     )
                 }
@@ -1063,9 +1300,14 @@ private fun RecommendationPage(
                             .blur(32.dp),
                         contentScale = ContentScale.Crop,
                         placeholderLabel = null,
+                        transitionPolicy = ImageTransitionPolicy.PendingWhenVisible,
                         fullSize = true,
-                        onSuccess = onPrimaryImageAttempted,
+                        onSuccess = {
+                            onPrimaryImageAttempted()
+                            onPrimaryImageTerminal()
+                        },
                         onError = onPrimaryImageAttempted,
+                        onTerminalError = onPrimaryImageTerminal,
                         onImageLoaded = onPrimaryImageLoaded ?: {},
                     )
                     AsyncMediaImage(
@@ -1076,6 +1318,7 @@ private fun RecommendationPage(
                             .fillMaxSize(0.4f),
                         contentScale = ContentScale.Fit,
                         placeholderLabel = null,
+                        transitionPolicy = ImageTransitionPolicy.PendingWhenVisible,
                         fullSize = true,
                     )
                 }
@@ -1118,9 +1361,14 @@ private fun RecommendationPage(
                         contentScale = ContentScale.Fit,
                         loadingContent = { RecommendationLogoText(media.title, onHeroColor) },
                         errorContent = { RecommendationLogoText(media.title, onHeroColor) },
+                        onSuccess = onLogoImageTerminal,
+                        onTerminalError = onLogoImageTerminal,
                     )
                 } else {
                     RecommendationLogoText(media.title, onHeroColor)
+                    if (loadImages) {
+                        LaunchedEffect(media.ref, resolvedLogoUrl) { onLogoImageTerminal() }
+                    }
                 }
 
                 val metaParts = buildList {
@@ -1232,12 +1480,20 @@ private fun WatchHistoryRow(
     items: List<MediaItem>,
     onWatchHistoryClick: (MediaRef, MediaRef?) -> Unit,
     contentPadding: PaddingValues,
+    onVisibleRequestsChanged: (Set<String>) -> Unit,
+    onVisibleRequestResult: (String, Boolean) -> Unit,
 ) {
     val railState = rememberLazyListState()
     val loadState = rememberRailImageLoadState(
         items = items,
         state = railState,
         keyOf = { it.ref.mediaId.value },
+    )
+    ReportVisibleWarmRequests(
+        requestKeys = loadState.visibleIndexes.mapNotNull { index ->
+            items.getOrNull(index)?.watchHistoryImageUrl()?.let(::libraryWarmRequestKey)
+        }.toSet(),
+        onChanged = onVisibleRequestsChanged,
     )
 
     Box(modifier = Modifier.fillMaxWidth()) {
@@ -1264,19 +1520,18 @@ private fun WatchHistoryRow(
                         media = media,
                         display = display,
                         loadImage = imageLoadKey in loadState.imageLoadKeys,
-                        onImageSuccess = { loadState.markAttempted(index) },
+                        onImageSuccess = {
+                            loadState.markAttempted(index)
+                            items[index].watchHistoryImageUrl()?.let { onVisibleRequestResult(libraryWarmRequestKey(it), true) }
+                        },
                         onImageError = { loadState.markAttempted(index) },
+                        onImageTerminalError = {
+                            items[index].watchHistoryImageUrl()?.let { onVisibleRequestResult(libraryWarmRequestKey(it), false) }
+                        },
                     )
                 }
             }
         }
-        RailImagePreloadLayers(
-            itemCount = items.size,
-            visibleIndexes = loadState.visibleIndexes,
-            attemptedIndexes = loadState.attemptedIndexes,
-            preloadImageUrl = { idx -> items[idx].watchHistoryImageUrl() },
-            onPreloadAttempted = loadState.markAttempted,
-        )
     }
 }
 
@@ -1285,6 +1540,8 @@ private fun MediaRow(
     items: List<MediaItem>,
     onMediaClick: (MediaRef) -> Unit,
     contentPadding: PaddingValues,
+    onVisibleRequestsChanged: (Set<String>) -> Unit,
+    onVisibleRequestResult: (String, Boolean) -> Unit,
 ) {
     if (items.isEmpty()) {
         Text(
@@ -1301,6 +1558,12 @@ private fun MediaRow(
         items = items,
         state = railState,
         keyOf = { it.ref.mediaId.value },
+    )
+    ReportVisibleWarmRequests(
+        requestKeys = loadState.visibleIndexes.mapNotNull { index ->
+            items.getOrNull(index)?.let(::mediaPrimaryImageUrl)?.let(::libraryWarmRequestKey)
+        }.toSet(),
+        onChanged = onVisibleRequestsChanged,
     )
 
     Box(modifier = Modifier.fillMaxWidth()) {
@@ -1333,19 +1596,18 @@ private fun MediaRow(
                         // 集数角标仅剧集（电影不传 episodeCount）；评分角标有评分即显示。
                         episodeCount = media.episodeCountIfSeries(),
                         communityRating = media.communityRating,
-                        onImageSuccess = { loadState.markAttempted(index) },
+                        onImageSuccess = {
+                            loadState.markAttempted(index)
+                            mediaPrimaryImageUrl(media)?.let { onVisibleRequestResult(libraryWarmRequestKey(it), true) }
+                        },
                         onImageError = { loadState.markAttempted(index) },
+                        onImageTerminalError = {
+                            mediaPrimaryImageUrl(media)?.let { onVisibleRequestResult(libraryWarmRequestKey(it), false) }
+                        },
                     )
                 }
             }
         }
-        RailImagePreloadLayers(
-            itemCount = items.size,
-            visibleIndexes = loadState.visibleIndexes,
-            attemptedIndexes = loadState.attemptedIndexes,
-            preloadImageUrl = { idx -> mediaPrimaryImageUrl(items[idx]) },
-            onPreloadAttempted = loadState.markAttempted,
-        )
     }
 }
 
@@ -1354,12 +1616,20 @@ private fun CategoryRail(
     sections: List<LibrarySection>,
     onLibraryClick: (LibrarySummary) -> Unit,
     contentPadding: PaddingValues,
+    onVisibleRequestsChanged: (Set<String>) -> Unit,
+    onVisibleRequestResult: (String, Boolean) -> Unit,
 ) {
     val railState = rememberLazyListState()
     val loadState = rememberRailImageLoadState(
         items = sections,
         state = railState,
         keyOf = { it.library.id.value },
+    )
+    ReportVisibleWarmRequests(
+        requestKeys = loadState.visibleIndexes.mapNotNull { index ->
+            sections.getOrNull(index)?.library?.let(::libraryPrimaryImageUrl)?.let(::libraryWarmRequestKey)
+        }.toSet(),
+        onChanged = onVisibleRequestsChanged,
     )
 
     Box(modifier = Modifier.fillMaxWidth()) {
@@ -1404,8 +1674,14 @@ private fun CategoryRail(
                                     modifier = Modifier.matchParentSize(),
                                     contentScale = ContentScale.Crop,
                                     loadImage = imageLoadKey in loadState.imageLoadKeys,
-                                    onSuccess = { loadState.markAttempted(index) },
+                                    onSuccess = {
+                                        loadState.markAttempted(index)
+                                        onVisibleRequestResult(libraryWarmRequestKey(imageUrl), true)
+                                    },
                                     onError = { loadState.markAttempted(index) },
+                                    onTerminalError = {
+                                        onVisibleRequestResult(libraryWarmRequestKey(imageUrl), false)
+                                    },
                                 )
                             } else if (imageLoadKey in loadState.imageLoadKeys) {
                                 LaunchedEffect(imageUrl) {
@@ -1427,14 +1703,29 @@ private fun CategoryRail(
                 }
             }
         }
-        RailImagePreloadLayers(
-            itemCount = sections.size,
-            visibleIndexes = loadState.visibleIndexes,
-            attemptedIndexes = loadState.attemptedIndexes,
-            preloadImageUrl = { idx -> libraryPrimaryImageUrl(sections[idx].library) },
-            onPreloadAttempted = loadState.markAttempted,
-        )
     }
+}
+
+private const val RECOMMENDATION_CONTAINER_KEY = "library-recommendation"
+private const val LIBRARY_TITLE_KEY = "library-title"
+private const val CATEGORY_RAIL_UNIT_KEY = "library-categories"
+private const val WATCH_HISTORY_RAIL_UNIT_KEY = "watch-history"
+
+private fun mediaRailUnitKey(libraryId: String): String = "library-media:$libraryId"
+private fun libraryWarmRequestKey(url: String): String = "constrained:$url"
+
+private fun libraryWarmRequest(url: String, widthPx: Int, heightPx: Int): LibraryWarmRequest = LibraryWarmRequest(
+    key = libraryWarmRequestKey(url),
+    url = url,
+    fullSize = false,
+    widthPx = widthPx,
+    heightPx = heightPx,
+)
+
+@Composable
+private fun ReportVisibleWarmRequests(requestKeys: Set<String>, onChanged: (Set<String>) -> Unit) {
+    LaunchedEffect(requestKeys) { onChanged(requestKeys) }
+    DisposableEffect(Unit) { onDispose { onChanged(emptySet()) } }
 }
 
 private fun mediaPrimaryImageUrl(media: MediaItem): String? =

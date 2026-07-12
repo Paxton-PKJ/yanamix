@@ -1,8 +1,12 @@
 package me.paxton.yanamix.data.media
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.Json
+import me.paxton.yanamix.data.cache.CacheScope
 import me.paxton.yanamix.data.cache.YanamixCache
 import me.paxton.yanamix.data.cache.currentEpochMs
 import me.paxton.yanamix.data.cache.toDomain
@@ -54,19 +58,23 @@ class CachingMediaRepository(
     private val clock: () -> Long = { currentEpochMs() },
     private val cacheMaxAgeMs: Long = 12 * 60 * 60 * 1000L,
 ) : MediaRepository {
+    private val backgroundRefreshMutex = Mutex()
+    private val backgroundRefreshKeys = mutableSetOf<String>()
 
     override suspend fun libraries(query: LibraryQuery): DomainResult<List<LibrarySummary>> = withStorageErrorMapping {
+        val scope = readCacheScope(query.serverId) ?: return@withStorageErrorMapping unauthorized(query.serverId)
+        val cacheKey = query.librariesCacheKey(scope)
         if (query.cachePolicy == CachePolicy.ForceRefresh) {
-            return@withStorageErrorMapping refreshLibraries(query)
+            return@withStorageErrorMapping refreshLibraries(query, cacheKey)
         }
-        val cached = readCachedLibraries(query.serverId)
+        val cached = readCachedLibraries(scope, cacheKey)
         if (cached != null) {
-            if (isStale("libraries:${query.serverId.value}")) {
-                refreshScope.launch { refreshLibraries(query) }
+            if (query.cachePolicy != CachePolicy.CacheOnly && isStale(scope, cacheKey)) {
+                launchBackgroundRefresh(cacheKey) { refreshLibraries(query, cacheKey) }
             }
             return@withStorageErrorMapping DomainResult.Success(cached)
         }
-        refreshLibraries(query)
+        if (query.cachePolicy == CachePolicy.CacheOnly) cacheOnlyMiss() else refreshLibraries(query, cacheKey)
     }
 
     override suspend fun latest(query: MediaQuery): DomainResult<List<MediaItem>> = withStorageErrorMapping {
@@ -86,18 +94,19 @@ class CachingMediaRepository(
         //       故递增使其失效。
         //   v7：ADR-0040 v1.3 评分新增 CriticRating fallback——latestDetail Fields 追加 CriticRating，且
         //       community_rating 存储值改为「CommunityRating ?: CriticRating/10」；v6 缓存行未应用 fallback，故递增使其失效。
-        val cacheKey = "latest:v7:${query.serverId.value}"
+        val scope = readCacheScope(query.serverId) ?: return@withStorageErrorMapping unauthorized(query.serverId)
+        val cacheKey = query.latestCacheKey(scope)
         if (query.cachePolicy == CachePolicy.ForceRefresh) {
             return@withStorageErrorMapping refreshLatest(query, cacheKey)
         }
-        val cached = readCachedItems(query.serverId, cacheKey)
+        val cached = readCachedItems(scope, cacheKey)
         if (cached != null) {
-            if (isStale(cacheKey)) {
-                refreshScope.launch { refreshLatest(query, cacheKey) }
+            if (query.cachePolicy != CachePolicy.CacheOnly && isStale(scope, cacheKey)) {
+                launchBackgroundRefresh(cacheKey) { refreshLatest(query, cacheKey) }
             }
             return@withStorageErrorMapping DomainResult.Success(cached)
         }
-        refreshLatest(query, cacheKey)
+        if (query.cachePolicy == CachePolicy.CacheOnly) cacheOnlyMiss() else refreshLatest(query, cacheKey)
     }
 
     override suspend fun watchHistory(query: MediaQuery): DomainResult<List<MediaItem>> = withStorageErrorMapping {
@@ -109,33 +118,35 @@ class CachingMediaRepository(
     }
 
     override suspend fun browse(query: MediaQuery): DomainResult<List<MediaItem>> = withStorageErrorMapping {
-        val cacheKey = query.browseCacheKey()
+        val scope = readCacheScope(query.serverId) ?: return@withStorageErrorMapping unauthorized(query.serverId)
+        val cacheKey = query.browseCacheKey(scope)
         if (query.cachePolicy == CachePolicy.ForceRefresh) {
             return@withStorageErrorMapping refreshBrowse(query, cacheKey)
         }
-        val cached = readCachedItems(query.serverId, cacheKey)
+        val cached = readCachedItems(scope, cacheKey)
         if (cached != null) {
-            if (isStale(cacheKey)) {
-                refreshScope.launch { refreshBrowse(query, cacheKey) }
+            if (query.cachePolicy != CachePolicy.CacheOnly && isStale(scope, cacheKey)) {
+                launchBackgroundRefresh(cacheKey) { refreshBrowse(query, cacheKey) }
             }
             return@withStorageErrorMapping DomainResult.Success(cached)
         }
-        refreshBrowse(query, cacheKey)
+        if (query.cachePolicy == CachePolicy.CacheOnly) cacheOnlyMiss() else refreshBrowse(query, cacheKey)
     }
 
     override suspend fun genres(query: GenreQuery): DomainResult<List<Genre>> = withStorageErrorMapping {
-        val cacheKey = "genres:${query.serverId.value}:${query.libraryId.value}"
+        val scope = readCacheScope(query.serverId) ?: return@withStorageErrorMapping unauthorized(query.serverId)
+        val cacheKey = query.genresCacheKey(scope)
         if (query.cachePolicy == CachePolicy.ForceRefresh) {
             return@withStorageErrorMapping refreshGenres(query, cacheKey)
         }
-        val cached = readCachedGenres(query)
+        val cached = readCachedGenres(scope, query, cacheKey)
         if (cached != null) {
-            if (isStale(cacheKey)) {
-                refreshScope.launch { refreshGenres(query, cacheKey) }
+            if (query.cachePolicy != CachePolicy.CacheOnly && isStale(scope, cacheKey)) {
+                launchBackgroundRefresh(cacheKey) { refreshGenres(query, cacheKey) }
             }
             return@withStorageErrorMapping DomainResult.Success(cached)
         }
-        refreshGenres(query, cacheKey)
+        if (query.cachePolicy == CachePolicy.CacheOnly) cacheOnlyMiss() else refreshGenres(query, cacheKey)
     }
 
     override suspend fun search(query: SearchQuery): DomainResult<List<MediaItem>> = withStorageErrorMapping {
@@ -229,16 +240,21 @@ class CachingMediaRepository(
         entries: Map<MediaId, LibraryId>,
     ) {
         if (entries.isEmpty()) return
+        // 归因写入是成功 browse/resolve 后的可选缓存副作用。若调用期间 session 已被清除，
+        // 必须跳过而不能写入无用户作用域的行，业务数据结果本身仍保持成功。
+        val session = readSession(serverId) ?: return
+        val scope = CacheScope(serverId, session.user.id)
         val now = clock()
         cache.transaction {
             entries.forEach { (itemId, libraryId) ->
                 val existing = cache.itemLibraryAttributionQueries
-                    .selectByServerAndItem(serverId.value, itemId.value)
+                    .selectByServerAndItem(scope.serverId.value, scope.userId.value, itemId.value)
                     .executeAsOneOrNull()
                 // 去重：已存在且归属未变，则跳过写入，避免无意义落库与缓存清理压力。
                 if (existing == libraryId.value) return@forEach
                 cache.itemLibraryAttributionQueries.insertOrReplace(
-                    server_id = serverId.value,
+                    server_id = scope.serverId.value,
+                    user_id = scope.userId.value,
                     item_id = itemId.value,
                     library_id = libraryId.value,
                     cached_at_epoch_ms = now,
@@ -250,14 +266,15 @@ class CachingMediaRepository(
     // 解析条目所属顶层库（ADR-0035）：先查本地归属缓存，未命中再走数据源祖先链兜底，兜底结果写回缓存。
     // 无法解析时返回 Success(null)，由上层保留该条目（不误伤）。
     override suspend fun resolveItemLibraryId(ref: MediaRef): DomainResult<LibraryId?> = withStorageErrorMapping {
+        val session = readSession(ref.serverId)
+            ?: return@withStorageErrorMapping unauthorized(ref.serverId)
+        val scope = CacheScope(ref.serverId, session.user.id)
         val cached = cache.itemLibraryAttributionQueries
-            .selectByServerAndItem(ref.serverId.value, ref.mediaId.value)
+            .selectByServerAndItem(scope.serverId.value, scope.userId.value, ref.mediaId.value)
             .executeAsOneOrNull()
         if (cached != null) {
             return@withStorageErrorMapping DomainResult.Success(LibraryId(cached))
         }
-        val session = readSession(ref.serverId)
-            ?: return@withStorageErrorMapping unauthorized(ref.serverId)
         when (val result = datasource.resolveLibraryId(session, ref)) {
             is DatasourceResult.Success -> {
                 val libraryId = result.value
@@ -271,46 +288,62 @@ class CachingMediaRepository(
         }
     }
 
+    private suspend fun launchBackgroundRefresh(
+        cacheKey: String,
+        refresh: suspend () -> Unit,
+    ) {
+        val shouldLaunch = backgroundRefreshMutex.withLock { backgroundRefreshKeys.add(cacheKey) }
+        if (!shouldLaunch) return
+        refreshScope.launch {
+            try {
+                refresh()
+            } finally {
+                backgroundRefreshMutex.withLock { backgroundRefreshKeys.remove(cacheKey) }
+            }
+        }
+    }
+
     // --- Cache read helpers ---
 
-    private fun isStale(cacheKey: String): Boolean {
-        val metadata = cache.cacheMetadataQueries.selectByKey(cacheKey).executeAsOneOrNull()
+    private fun isStale(scope: CacheScope, cacheKey: String): Boolean {
+        val metadata = cache.cacheMetadataQueries.selectByKey(cacheKey, scope.serverId.value, scope.userId.value).executeAsOneOrNull()
             ?: return true
         return (clock() - metadata.last_refresh_epoch_ms) > cacheMaxAgeMs
     }
 
-    private fun readCachedLibraries(serverId: ServerId): List<LibrarySummary>? {
-        val rows = cache.cachedLibraryQueries.selectByServer(serverId.value).executeAsList()
-        if (rows.isEmpty()) return null
+    private fun readCachedLibraries(scope: CacheScope, cacheKey: String): List<LibrarySummary>? {
+        val rows = cache.cachedLibraryQueries.selectByKey(cacheKey, scope.serverId.value, scope.userId.value).executeAsList()
+        if (rows.isEmpty()) return emptyListIfSnapshotExists(scope, cacheKey)
         val libraryIds = rows.map { it.library_id }
-        val allImages = cache.cachedMediaImageQueries.selectByMediaIds(serverId.value, libraryIds).executeAsList()
+        val allImages = cache.cachedMediaImageQueries.selectByMediaIds(scope.serverId.value, scope.userId.value, libraryIds).executeAsList()
         val imagesByLibrary = allImages.groupBy { it.media_id }
         return rows.map { it.toDomain(imagesByLibrary[it.library_id].orEmpty()) }
     }
 
-    private fun readCachedItems(serverId: ServerId, cacheKey: String): List<MediaItem>? {
-        val refs = cache.cachedQueryResultQueries.selectByKey(cacheKey).executeAsList()
-        if (refs.isEmpty()) return null
+    private fun readCachedItems(scope: CacheScope, cacheKey: String): List<MediaItem>? {
+        val refs = cache.cachedQueryResultQueries.selectByKey(cacheKey, scope.serverId.value, scope.userId.value).executeAsList()
+        if (refs.isEmpty()) return emptyListIfSnapshotExists(scope, cacheKey)
         val mediaIds = refs.map { it.media_id }
-        val items = cache.cachedMediaItemQueries.selectByIds(serverId.value, mediaIds).executeAsList()
-        if (items.isEmpty()) return null
-        val allImages = cache.cachedMediaImageQueries.selectByMediaIds(serverId.value, mediaIds).executeAsList()
+        val items = cache.cachedMediaItemQueries.selectByIds(scope.serverId.value, scope.userId.value, mediaIds).executeAsList()
+        if (items.size != mediaIds.distinct().size) return null
+        val allImages = cache.cachedMediaImageQueries.selectByMediaIds(scope.serverId.value, scope.userId.value, mediaIds).executeAsList()
         val imagesByMedia = allImages.groupBy { it.media_id }
         val itemsById = items.associateBy { it.media_id }
-        return refs.mapNotNull { ref ->
-            val item = itemsById[ref.media_id] ?: return@mapNotNull null
+        return refs.map { ref ->
+            val item = itemsById.getValue(ref.media_id)
             item.toDomain(imagesByMedia[ref.media_id].orEmpty())
         }
     }
 
-    private fun readCachedGenres(query: GenreQuery): List<Genre>? {
+    private fun readCachedGenres(scope: CacheScope, query: GenreQuery, cacheKey: String): List<Genre>? {
         val rows = cache.cachedGenreQueries.selectByLibrary(
-            server_id = query.serverId.value,
+            server_id = scope.serverId.value,
+            user_id = scope.userId.value,
             library_id = query.libraryId.value,
         ).executeAsList()
-        if (rows.isEmpty()) return null
+        if (rows.isEmpty()) return emptyListIfSnapshotExists(scope, cacheKey)
         val genreIds = rows.map { it.genre_id }
-        val allImages = cache.cachedMediaImageQueries.selectByMediaIds(query.serverId.value, genreIds).executeAsList()
+        val allImages = cache.cachedMediaImageQueries.selectByMediaIds(scope.serverId.value, scope.userId.value, genreIds).executeAsList()
         val imagesByGenre = allImages.groupBy { it.media_id }
         return rows.map { row ->
             Genre(
@@ -323,13 +356,19 @@ class CachingMediaRepository(
         }
     }
 
+    private fun <T> emptyListIfSnapshotExists(scope: CacheScope, cacheKey: String): List<T>? =
+        if (cache.cacheMetadataQueries.selectByKey(cacheKey, scope.serverId.value, scope.userId.value).executeAsOneOrNull() != null) emptyList() else null
+
+    private fun <T> cacheOnlyMiss(): DomainResult<T> =
+        DomainResult.Failure(DomainError.NotFound("Not found"))
+
     // --- Cache write + network refresh ---
 
-    private suspend fun refreshLibraries(query: LibraryQuery): DomainResult<List<LibrarySummary>> {
+    private suspend fun refreshLibraries(query: LibraryQuery, cacheKey: String): DomainResult<List<LibrarySummary>> {
         val session = readSession(query.serverId) ?: return unauthorized(query.serverId)
         return when (val result = datasource.libraries(session, query)) {
             is DatasourceResult.Success -> {
-                writeCachedLibraries(query.serverId, result.value)
+                writeCachedLibraries(CacheScope(query.serverId, session.user.id), cacheKey, result.value)
                 DomainResult.Success(result.value)
             }
             is DatasourceResult.Failure -> DomainResult.Failure(result.error.toDomainError())
@@ -340,7 +379,7 @@ class CachingMediaRepository(
         val session = readSession(query.serverId) ?: return unauthorized(query.serverId)
         return when (val result = datasource.latest(session, query)) {
             is DatasourceResult.Success -> {
-                writeCachedItems(query.serverId, cacheKey, result.value.items)
+                writeCachedItems(CacheScope(query.serverId, session.user.id), cacheKey, result.value.items)
                 DomainResult.Success(result.value.items)
             }
             is DatasourceResult.Failure -> DomainResult.Failure(result.error.toDomainError())
@@ -351,7 +390,7 @@ class CachingMediaRepository(
         val session = readSession(query.serverId) ?: return unauthorized(query.serverId)
         return when (val result = datasource.browse(session, query)) {
             is DatasourceResult.Success -> {
-                writeCachedItems(query.serverId, cacheKey, result.value.items)
+                writeCachedItems(CacheScope(query.serverId, session.user.id), cacheKey, result.value.items)
                 DomainResult.Success(result.value.items)
             }
             is DatasourceResult.Failure -> DomainResult.Failure(result.error.toDomainError())
@@ -362,19 +401,30 @@ class CachingMediaRepository(
         val session = readSession(query.serverId) ?: return unauthorized(query.serverId)
         return when (val result = datasource.genres(session, query)) {
             is DatasourceResult.Success -> {
-                writeCachedGenres(query.serverId, query.libraryId, cacheKey, result.value)
+                writeCachedGenres(CacheScope(query.serverId, session.user.id), query.libraryId, cacheKey, result.value)
                 DomainResult.Success(result.value)
             }
             is DatasourceResult.Failure -> DomainResult.Failure(result.error.toDomainError())
         }
     }
 
-    private fun writeCachedLibraries(serverId: ServerId, libraries: List<LibrarySummary>) {
+    private fun writeCachedLibraries(scope: CacheScope, cacheKey: String, libraries: List<LibrarySummary>) {
         val now = clock()
         cache.transaction {
+            val libraryIds = libraries.map { it.id.value }
+            if (libraryIds.isNotEmpty()) {
+                cache.cachedMediaImageQueries.deleteByMediaIds(
+                    scope.serverId.value,
+                    scope.userId.value,
+                    libraryIds,
+                )
+            }
+            cache.cachedLibraryQueries.deleteByCacheKey(cacheKey, scope.serverId.value, scope.userId.value)
             libraries.forEach { lib ->
                 cache.cachedLibraryQueries.insertOrReplace(
-                    server_id = serverId.value,
+                    cache_key = cacheKey,
+                    server_id = scope.serverId.value,
+                    user_id = scope.userId.value,
                     library_id = lib.id.value,
                     name = lib.name,
                     supported_types = lib.supportedTypes.joinToString(",") { it.name },
@@ -382,28 +432,40 @@ class CachingMediaRepository(
                 )
                 lib.images.forEach { image ->
                     cache.cachedMediaImageQueries.insertOrReplace(
-                        server_id = serverId.value,
+                        server_id = scope.serverId.value,
+                        user_id = scope.userId.value,
                         media_id = lib.id.value,
                         url = image.url,
                         kind = image.kind.name,
                     )
                 }
             }
+            deleteUnreferencedImages(scope)
             cache.cacheMetadataQueries.upsert(
-                cache_key = "libraries:${serverId.value}",
-                server_id = serverId.value,
+                cache_key = cacheKey,
+                server_id = scope.serverId.value,
+                user_id = scope.userId.value,
                 last_refresh_epoch_ms = now,
             )
         }
     }
 
-    private fun writeCachedItems(serverId: ServerId, cacheKey: String, items: List<MediaItem>) {
+    private fun writeCachedItems(scope: CacheScope, cacheKey: String, items: List<MediaItem>) {
         val now = clock()
         cache.transaction {
-            cache.cachedQueryResultQueries.deleteByCacheKey(cacheKey)
+            cache.cachedQueryResultQueries.deleteByCacheKey(cacheKey, scope.serverId.value, scope.userId.value)
+            val mediaIds = items.map { it.ref.mediaId.value }
+            if (mediaIds.isNotEmpty()) {
+                cache.cachedMediaImageQueries.deleteByMediaIds(
+                    scope.serverId.value,
+                    scope.userId.value,
+                    mediaIds,
+                )
+            }
             items.forEachIndexed { index, item ->
                 cache.cachedMediaItemQueries.insertOrReplace(
-                    server_id = serverId.value,
+                    server_id = scope.serverId.value,
+                    user_id = scope.userId.value,
                     media_id = item.ref.mediaId.value,
                     title = item.title,
                     type = item.type.name,
@@ -418,7 +480,8 @@ class CachingMediaRepository(
                 )
                 item.images.forEach { image ->
                     cache.cachedMediaImageQueries.insertOrReplace(
-                        server_id = serverId.value,
+                        server_id = scope.serverId.value,
+                        user_id = scope.userId.value,
                         media_id = item.ref.mediaId.value,
                         url = image.url,
                         kind = image.kind.name,
@@ -427,30 +490,42 @@ class CachingMediaRepository(
                 cache.cachedQueryResultQueries.insertOrReplace(
                     cache_key = cacheKey,
                     media_id = item.ref.mediaId.value,
-                    server_id = serverId.value,
+                    server_id = scope.serverId.value,
+                    user_id = scope.userId.value,
                     position = index.toLong(),
                 )
             }
+            deleteUnreferencedMediaItemsAndImages(scope)
             cache.cacheMetadataQueries.upsert(
                 cache_key = cacheKey,
-                server_id = serverId.value,
+                server_id = scope.serverId.value,
+                user_id = scope.userId.value,
                 last_refresh_epoch_ms = now,
             )
         }
     }
 
     private fun writeCachedGenres(
-        serverId: ServerId,
+        scope: CacheScope,
         libraryId: me.paxton.yanamix.domain.id.LibraryId,
         cacheKey: String,
         genres: List<Genre>,
     ) {
         val now = clock()
         cache.transaction {
-            cache.cachedGenreQueries.deleteByLibrary(serverId.value, libraryId.value)
+            cache.cachedGenreQueries.deleteByLibrary(scope.serverId.value, scope.userId.value, libraryId.value)
+            val genreIds = genres.map { it.id.value }
+            if (genreIds.isNotEmpty()) {
+                cache.cachedMediaImageQueries.deleteByMediaIds(
+                    scope.serverId.value,
+                    scope.userId.value,
+                    genreIds,
+                )
+            }
             genres.forEach { genre ->
                 cache.cachedGenreQueries.insertOrReplace(
-                    server_id = serverId.value,
+                    server_id = scope.serverId.value,
+                    user_id = scope.userId.value,
                     library_id = libraryId.value,
                     genre_id = genre.id.value,
                     name = genre.name,
@@ -458,22 +533,55 @@ class CachingMediaRepository(
                 )
                 genre.images.forEach { image ->
                     cache.cachedMediaImageQueries.insertOrReplace(
-                        server_id = serverId.value,
+                        server_id = scope.serverId.value,
+                        user_id = scope.userId.value,
                         media_id = genre.id.value,
                         url = image.url,
                         kind = image.kind.name,
                     )
                 }
             }
+            deleteUnreferencedImages(scope)
             cache.cacheMetadataQueries.upsert(
                 cache_key = cacheKey,
-                server_id = serverId.value,
+                server_id = scope.serverId.value,
+                user_id = scope.userId.value,
                 last_refresh_epoch_ms = now,
             )
         }
     }
 
-    private fun MediaQuery.browseCacheKey(): String = buildString {
+    private fun deleteUnreferencedMediaItemsAndImages(scope: CacheScope) {
+        cache.cachedMediaItemQueries.deleteUnreferencedByScope(scope.serverId.value, scope.userId.value)
+        deleteUnreferencedImages(scope)
+    }
+
+    private fun deleteUnreferencedImages(scope: CacheScope) {
+        cache.cachedMediaImageQueries.deleteUnreferencedByScope(scope.serverId.value, scope.userId.value)
+    }
+
+    private fun LibraryQuery.librariesCacheKey(scope: CacheScope): String = buildString {
+        append("libraries:v2:").append(scope.serverId.value).append(":").append(scope.userId.value)
+        append(":").append(mediaTypes.map { it.name }.sorted().joinToString(","))
+    }
+
+    private fun MediaQuery.latestCacheKey(scope: CacheScope): String = buildString {
+        append("latest:v8:").append(scope.serverId.value).append(":").append(scope.userId.value)
+        append(":").append(libraryId?.value.orEmpty())
+        append(":").append(genreId?.value.orEmpty())
+        append(":").append(mediaTypes.map { it.name }.sorted().joinToString(","))
+        append(":").append(recursive?.toString().orEmpty())
+        append(":").append(sort?.field?.name.orEmpty())
+        append(":").append(sort?.direction?.name.orEmpty())
+        append(":").append(page.offset)
+        append(":").append(page.limit?.toString().orEmpty())
+        append(":").append(favoritePeople)
+    }
+
+    private fun GenreQuery.genresCacheKey(scope: CacheScope): String =
+        "genres:v2:${scope.serverId.value}:${scope.userId.value}:${libraryId.value}"
+
+    private fun MediaQuery.browseCacheKey(scope: CacheScope): String = buildString {
         // v2：ADR-0040 v1.1 缓存表新增 episode_count / community_rating 列，且 browse Fields 在
         //   ADR-0040 v1.0 已补 CommunityRating；v1 缓存行既无该列数据、表中也无新列，递增使其失效，
         //   升级后首次进媒体库即拉新数据带角标（而非等 12h TTL）。
@@ -483,7 +591,7 @@ class CachingMediaRepository(
         // v4：ADR-0040 v1.3 评分新增 CriticRating fallback——browse Fields 追加 CriticRating，且 community_rating
         //   存储值由「纯 CommunityRating」改为「CommunityRating ?: CriticRating/10」；v3 缓存行无 critic 数据、
         //   亦未应用 fallback 解析，故递增使其失效。
-        append("browse:v4:").append(serverId.value)
+        append("browse:v5:").append(scope.serverId.value).append(":").append(scope.userId.value)
         append(":").append(libraryId?.value.orEmpty())
         append(":").append(genreId?.value.orEmpty())
         append(":").append(mediaTypes.map { it.name }.sorted().joinToString(","))
@@ -492,9 +600,13 @@ class CachingMediaRepository(
         append(":").append(sort?.direction?.name.orEmpty())
         append(":").append(page.offset)
         append(":").append(page.limit?.toString().orEmpty())
+        append(":").append(favoritePeople)
     }
 
     // --- Session resolution (same as old RealMediaRepository) ---
+
+    private suspend fun readCacheScope(serverId: ServerId): CacheScope? =
+        readSession(serverId)?.let { session -> CacheScope(serverId, session.user.id) }
 
     private suspend fun readSession(serverId: ServerId): DatasourceAuthSession? {
         val raw = settingsStore.readString(serversKey) ?: return null
@@ -516,6 +628,8 @@ class CachingMediaRepository(
 
     private suspend inline fun <T> withStorageErrorMapping(block: suspend () -> DomainResult<T>): DomainResult<T> = try {
         block()
+    } catch (error: CancellationException) {
+        throw error
     } catch (error: Throwable) {
         DomainResult.Failure(DomainError.ExternalFailure("Media repository storage failure.", error.message))
     }

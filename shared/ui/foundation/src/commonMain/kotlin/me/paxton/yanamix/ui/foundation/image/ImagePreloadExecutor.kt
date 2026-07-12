@@ -1,0 +1,153 @@
+package me.paxton.yanamix.ui.foundation.image
+
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
+import coil3.ImageLoader
+import coil3.compose.LocalPlatformContext
+import coil3.decode.DataSource
+import coil3.request.ErrorResult
+import coil3.request.SuccessResult
+import kotlinx.coroutines.CancellationException
+
+/** The reason a page currently owns a preload request. */
+enum class ImagePreloadRole {
+    HorizontalSpeculative,
+    VerticalSpeculative,
+    RecommendationSpeculative,
+}
+
+data class ImagePreloadRequest(
+    val url: String,
+    val fullSize: Boolean,
+    val publicContentKey: String? = null,
+    val widthPx: Int? = null,
+    val heightPx: Int? = null,
+    val role: ImagePreloadRole,
+)
+
+sealed interface ImagePreloadResult {
+    data class Success(
+        val identity: ImageRequestIdentity,
+        val dataSource: DataSource,
+    ) : ImagePreloadResult
+
+    data class Failure(
+        val identity: ImageRequestIdentity?,
+        val cause: Throwable?,
+    ) : ImagePreloadResult
+}
+
+sealed interface ImagePreloadEvent {
+    val requestId: String
+    val role: ImagePreloadRole
+
+    data class Started(
+        override val requestId: String,
+        override val role: ImagePreloadRole,
+    ) : ImagePreloadEvent
+
+    data class Completed(
+        override val requestId: String,
+        override val role: ImagePreloadRole,
+        val successful: Boolean,
+        val dataSource: DataSource?,
+    ) : ImagePreloadEvent
+}
+
+fun interface ImagePreloadEventSink {
+    fun emit(event: ImagePreloadEvent)
+}
+
+object NoOpImagePreloadEventSink : ImagePreloadEventSink {
+    override fun emit(event: ImagePreloadEvent) = Unit
+}
+
+fun interface ImagePreloadExecutor {
+    suspend fun execute(request: ImagePreloadRequest): ImagePreloadResult
+}
+
+/**
+ * Creates the page-local explicit preload capability over the app-owned Coil loader.
+ *
+ * The executor does not retry speculative failures and never increments [FailedImageRegistry]. It shares the
+ * exact resolver, identity revision, request keys and request builder used by [AsyncMediaImage]. Cancelling the
+ * caller coroutine cancels Coil execution and propagates [CancellationException].
+ */
+@Composable
+fun rememberImagePreloadExecutor(
+    eventSink: ImagePreloadEventSink = NoOpImagePreloadEventSink,
+): ImagePreloadExecutor {
+    val platformContext = LocalPlatformContext.current
+    val imageLoader = LocalImageLoader.current ?: remember(platformContext) { ImageLoader(platformContext) }
+    val failedRegistry = LocalFailedImageRegistry.current
+    val sourceResolver = LocalImageSourceIdentityResolver.current
+    val identityRevision = LocalImageIdentityRevision.current
+    val sourceResolutionCache = LocalImageSourceResolutionCache.current
+
+    return remember(
+        platformContext,
+        imageLoader,
+        failedRegistry,
+        sourceResolver,
+        identityRevision,
+        sourceResolutionCache,
+        eventSink,
+    ) {
+        ImagePreloadExecutor { preload ->
+            val resolution = resolveImageSource(
+                url = preload.url,
+                publicContentKey = preload.publicContentKey,
+                identityRevision = identityRevision,
+                cache = sourceResolutionCache,
+                resolver = sourceResolver,
+            )
+            val ready = resolution as? ImageSourceResolution.Ready
+                ?: return@ImagePreloadExecutor ImagePreloadResult.Failure(
+                    identity = null,
+                    cause = (resolution as? ImageSourceResolution.Unavailable)?.cause,
+                )
+            val identity = ImageRequestIdentity(
+                source = ready.source,
+                decodeClass = if (preload.fullSize) ImageDecodeClass.Full else ImageDecodeClass.Constrained,
+            )
+            val requestId = identity.memoryCacheKey.hashCode().toUInt().toString(16)
+            eventSink.emit(ImagePreloadEvent.Started(requestId, preload.role))
+            when (val result = imageLoader.execute(
+                buildYanamixImageRequest(
+                    platformContext = platformContext,
+                    identity = identity,
+                    httpHeaders = ready.httpHeaders,
+                    transitionPolicy = ImageTransitionPolicy.Preload,
+                    requestMode = ImageRequestMode.Standard,
+                    widthPx = preload.widthPx,
+                    heightPx = preload.heightPx,
+                ),
+            )) {
+                is SuccessResult -> {
+                    failedRegistry.markSuccess(identity.failureKey)
+                    eventSink.emit(
+                        ImagePreloadEvent.Completed(
+                            requestId = requestId,
+                            role = preload.role,
+                            successful = true,
+                            dataSource = result.dataSource,
+                        ),
+                    )
+                    ImagePreloadResult.Success(identity, result.dataSource)
+                }
+                is ErrorResult -> {
+                    eventSink.emit(
+                        ImagePreloadEvent.Completed(
+                            requestId = requestId,
+                            role = preload.role,
+                            successful = false,
+                            dataSource = null,
+                        ),
+                    )
+                    ImagePreloadResult.Failure(identity, result.throwable)
+                }
+            }
+        }
+    }
+}
+

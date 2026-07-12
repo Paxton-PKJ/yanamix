@@ -63,6 +63,7 @@ fun ServerLogo(
             contentDescription = icon.icon.iconName,
             modifier = modifier,
             contentScale = ContentScale.Fit,
+            publicContentKey = icon.icon.localFilePath,
         )
         is ServerCardIconSource.Default -> ServerDefaultIcon(
             kind = icon.kind,

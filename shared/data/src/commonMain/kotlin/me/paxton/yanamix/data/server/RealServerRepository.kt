@@ -36,6 +36,7 @@ class RealServerRepository(
     private val datasource: MediaDatasource,
     private val settingsStore: SettingsStore,
     private val tokenStore: TokenStore,
+    private val invalidateServerCache: (ServerId) -> Unit,
 ) : ServerRepository {
     private val sidebarStorageMutex = Mutex()
 
@@ -371,6 +372,11 @@ class RealServerRepository(
             val effectiveActiveServerId = previousActiveServer ?: records.firstOrNull()?.id
             val storageTokenKey = tokenKey(serverId)
             val previousToken = tokenStore.read(storageTokenKey)
+
+            // Cache invalidation precedes account-storage mutation: if it fails, the server, token,
+            // active selection, and sidebar pins remain untouched. Losing cache before a later storage
+            // rollback is safe because cache data is disposable and can be fetched again.
+            invalidateServerCache(serverId)
 
             val session = record.session
 

@@ -49,6 +49,7 @@ fun ContinueWatchingCard(
     imageHeight: Dp = continueWatchingCardImageHeight,
     onImageSuccess: () -> Unit = {},
     onImageError: () -> Unit = {},
+    onImageTerminalError: () -> Unit = {},
 ) {
     val isHighlighted = LocalCardHighlighted.current
     val imageScale by animateFloatAsState(
@@ -78,6 +79,7 @@ fun ContinueWatchingCard(
                     loadImage = loadImage,
                     onSuccess = onImageSuccess,
                     onError = onImageError,
+                    onTerminalError = onImageTerminalError,
                 )
             } else if (loadImage) {
                 LaunchedEffect(imageUrl) {

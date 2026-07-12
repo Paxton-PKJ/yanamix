@@ -1,27 +1,24 @@
 -- 条目归属缓存（ADR-0035）：itemId -> 顶层库 libraryId 的映射。
--- 用途：媒体库「继续观看」「推荐」按可见性过滤时，部分条目自身的 parentId 不指向顶层库
---（剧集 Episode 的 parentId 是「季」；部分电影的 parentId 是子文件夹或缺失），需借此表把条目归到顶层库。
--- 归属关系静态（不随播放进度变），故长期持久化、跨会话存活。
--- 写入来源：(1) 进库详情页 browse 整库 Series 的副产品批量写入；(2) /Items/{Id}/Ancestors 兜底解析。
 CREATE TABLE ItemLibraryAttribution (
     server_id TEXT NOT NULL,
+    user_id TEXT NOT NULL,
     item_id TEXT NOT NULL,
     library_id TEXT NOT NULL,
     cached_at_epoch_ms INTEGER NOT NULL,
-    PRIMARY KEY (server_id, item_id)
+    PRIMARY KEY (server_id, user_id, item_id)
 );
 
 selectByServerAndItem:
 SELECT library_id FROM ItemLibraryAttribution
-WHERE server_id = ? AND item_id = ?;
+WHERE server_id = ? AND user_id = ? AND item_id = ?;
 
 selectLibraryIdByItemIds:
 SELECT item_id, library_id FROM ItemLibraryAttribution
-WHERE server_id = ? AND item_id IN ?;
+WHERE server_id = ? AND user_id = ? AND item_id IN ?;
 
 insertOrReplace:
-INSERT OR REPLACE INTO ItemLibraryAttribution (server_id, item_id, library_id, cached_at_epoch_ms)
-VALUES (?, ?, ?, ?);
+INSERT OR REPLACE INTO ItemLibraryAttribution (server_id, user_id, item_id, library_id, cached_at_epoch_ms)
+VALUES (?, ?, ?, ?, ?);
 
 deleteByServer:
 DELETE FROM ItemLibraryAttribution WHERE server_id = ?;

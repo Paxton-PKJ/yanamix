@@ -78,6 +78,7 @@ class FakeAppFileSystem : AppFileSystem {
     override suspend fun readBytes(file: FileRef): ByteArray = ByteArray(0)
     override suspend fun writeBytes(file: FileRef, bytes: ByteArray) = Unit
     override suspend fun delete(file: FileRef) = Unit
+    override suspend fun deleteRecursively(directory: FileRef, allowedRoot: FileRef) = Unit
     override suspend fun createDirectories(directory: FileRef) = Unit
 }
 

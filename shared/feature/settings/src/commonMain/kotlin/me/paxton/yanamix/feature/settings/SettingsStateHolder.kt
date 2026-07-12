@@ -1,13 +1,15 @@
 package me.paxton.yanamix.feature.settings
 
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import me.paxton.yanamix.data.cache.CacheCleaner
+import me.paxton.yanamix.data.cache.CacheMaintenance
 import me.paxton.yanamix.data.playback.PlaybackLanguageSettings
 import me.paxton.yanamix.data.settings.SettingsRepository
 import me.paxton.yanamix.domain.settings.AppLanguageSettings
@@ -16,8 +18,9 @@ import me.paxton.yanamix.platform.api.storage.SettingsStore
 class SettingsStateHolder(
     private val settingsStore: SettingsStore,
     private val settingsRepository: SettingsRepository,
-    private val cacheCleaner: CacheCleaner?,
+    private val cacheMaintenance: CacheMaintenance,
     private val scope: CoroutineScope,
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
 ) {
     private val _state = MutableStateFlow<SettingsUiState>(
         SettingsUiState.Content(
@@ -38,14 +41,21 @@ class SettingsStateHolder(
 
     init {
         scope.launch {
-            val cacheSize = withContext(Dispatchers.IO) {
-                cacheCleaner?.totalSizeBytes() ?: 0L
+            var cacheSize: Long? = null
+            var cacheMeasurementError: String? = null
+            try {
+                cacheSize = withContext(ioDispatcher) { cacheMaintenance.measure().totalBytes }
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Throwable) {
+                cacheMeasurementError = error.message ?: error.toString()
             }
             val current = _state.value as? SettingsUiState.Content ?: return@launch
             _state.value = current.copy(
                 preferredAudioLanguage = settingsStore.readString(PlaybackLanguageSettings.preferredAudioLanguageKey),
                 preferredSubtitleLanguage = settingsStore.readString(PlaybackLanguageSettings.preferredSubtitleLanguageKey),
-                cacheSizeBytes = cacheSize,
+                cacheSizeBytes = cacheSize ?: current.cacheSizeBytes,
+                cacheClearError = cacheMeasurementError,
             )
         }
         // 外观入口副标题跟随 SettingsRepository 主题模式 / 色源（调色板）/ AMOLED / 场景动态主题变化实时更新。
@@ -120,19 +130,29 @@ class SettingsStateHolder(
 
     fun clearCache() {
         val current = _state.value as? SettingsUiState.Content ?: return
-        _state.value = current.copy(isClearingCache = true)
+        _state.value = current.copy(isClearingCache = true, cacheClearError = null)
         scope.launch {
-            withContext(Dispatchers.IO) {
-                cacheCleaner?.clearAll()
+            var newSize: Long? = null
+            var clearError: String? = null
+            try {
+                newSize = withContext(ioDispatcher) {
+                    cacheMaintenance.clearAll()
+                    cacheMaintenance.measure().totalBytes
+                }
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Throwable) {
+                clearError = error.message ?: error.toString()
+            } finally {
+                val latest = _state.value as? SettingsUiState.Content
+                if (latest != null) {
+                    _state.value = latest.copy(
+                        cacheSizeBytes = newSize ?: latest.cacheSizeBytes,
+                        isClearingCache = false,
+                        cacheClearError = clearError,
+                    )
+                }
             }
-            val newSize = withContext(Dispatchers.IO) {
-                cacheCleaner?.totalSizeBytes() ?: 0L
-            }
-            val latest = _state.value as? SettingsUiState.Content ?: return@launch
-            _state.value = latest.copy(
-                cacheSizeBytes = newSize,
-                isClearingCache = false,
-            )
         }
     }
 }

@@ -1,0 +1,712 @@
+package me.paxton.yanamix.data.media
+
+import app.cash.sqldelight.driver.jdbc.sqlite.JdbcSqliteDriver
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertIs
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.runTest
+import me.paxton.yanamix.data.cache.YanamixCache
+import me.paxton.yanamix.data.server.RealServerRepository
+import me.paxton.yanamix.datasource.api.DatasourceAuthRequest
+import me.paxton.yanamix.datasource.api.DatasourceAuthSession
+import me.paxton.yanamix.datasource.api.DatasourceCapabilities
+import me.paxton.yanamix.datasource.api.DatasourceConnectionRequest
+import me.paxton.yanamix.datasource.api.DatasourceError
+import me.paxton.yanamix.datasource.api.DatasourceId
+import me.paxton.yanamix.datasource.api.DatasourceIdentity
+import me.paxton.yanamix.datasource.api.DatasourceKind
+import me.paxton.yanamix.datasource.api.DatasourcePlayback
+import me.paxton.yanamix.datasource.api.DatasourcePlaybackReporter
+import me.paxton.yanamix.datasource.api.DatasourcePlaybackRequest
+import me.paxton.yanamix.datasource.api.DatasourceResult
+import me.paxton.yanamix.datasource.api.MediaDatasource
+import me.paxton.yanamix.datasource.api.PagedResult
+import me.paxton.yanamix.domain.error.DomainError
+import me.paxton.yanamix.domain.error.DomainResult
+import me.paxton.yanamix.domain.id.LibraryId
+import me.paxton.yanamix.domain.id.MediaId
+import me.paxton.yanamix.domain.id.MediaRef
+import me.paxton.yanamix.domain.id.PersonRef
+import me.paxton.yanamix.domain.id.ServerId
+import me.paxton.yanamix.domain.media.CachePolicy
+import me.paxton.yanamix.domain.media.Genre
+import me.paxton.yanamix.domain.media.GenreId
+import me.paxton.yanamix.domain.media.GenreQuery
+import me.paxton.yanamix.domain.media.LibraryQuery
+import me.paxton.yanamix.domain.media.LibrarySummary
+import me.paxton.yanamix.domain.media.MediaDetail
+import me.paxton.yanamix.domain.media.MediaImage
+import me.paxton.yanamix.domain.media.MediaImageKind
+import me.paxton.yanamix.domain.media.MediaItem
+import me.paxton.yanamix.domain.media.MediaQuery
+import me.paxton.yanamix.domain.media.MediaSort
+import me.paxton.yanamix.domain.media.MediaSortField
+import me.paxton.yanamix.domain.media.MediaType
+import me.paxton.yanamix.domain.media.PageRequest
+import me.paxton.yanamix.domain.media.PersonDetail
+import me.paxton.yanamix.domain.media.SearchQuery
+import me.paxton.yanamix.domain.media.SortDirection
+import me.paxton.yanamix.domain.repository.DataChangeBus
+import me.paxton.yanamix.platform.api.storage.SettingsStore
+import me.paxton.yanamix.platform.api.storage.TokenStore
+
+class CachingMediaRepositoryTest {
+    @Test
+    fun cacheOnlyMissesNeverCallDatasource() = runTest {
+        val fixture = fixture(withSession = true)
+
+        assertIs<DomainError.NotFound>(assertFailure(fixture.repository.libraries(LibraryQuery(serverId, cachePolicy = CachePolicy.CacheOnly))))
+        assertIs<DomainError.NotFound>(assertFailure(fixture.repository.latest(MediaQuery(serverId, cachePolicy = CachePolicy.CacheOnly))))
+        assertIs<DomainError.NotFound>(assertFailure(fixture.repository.browse(MediaQuery(serverId, cachePolicy = CachePolicy.CacheOnly))))
+        assertIs<DomainError.NotFound>(
+            assertFailure(
+                fixture.repository.genres(GenreQuery(serverId, libraryId, cachePolicy = CachePolicy.CacheOnly)),
+            ),
+        )
+
+        assertEquals(0, fixture.datasource.totalCacheableCalls)
+    }
+
+    @Test
+    fun storageCancellationIsNotMappedToDomainFailure() = runTest {
+        val cancellation = CancellationException("cancelled storage read")
+        val fixture = fixture(
+            settingsStore = object : MemorySettingsStore() {
+                override suspend fun readString(key: String): String? = throw cancellation
+            },
+        )
+
+        val thrown = assertFailsWith<CancellationException> {
+            fixture.repository.libraries(LibraryQuery(serverId))
+        }
+
+        assertEquals(cancellation, thrown)
+    }
+
+    @Test
+    fun usersOnTheSameServerKeepIndependentLibrarySnapshots() = runTest {
+        val userOneLibrary = LibrarySummary(
+            id = libraryId,
+            serverId = serverId,
+            name = "User One",
+            supportedTypes = setOf(MediaType.Movie),
+        )
+        val userTwoLibrary = LibrarySummary(
+            id = LibraryId("library-2"),
+            serverId = serverId,
+            name = "User Two",
+            supportedTypes = setOf(MediaType.Series),
+        )
+        val datasource = CountingMediaDatasource(libraryItems = listOf(userOneLibrary))
+        val fixture = fixture(datasource = datasource, withSession = true)
+
+        assertEquals(listOf(userOneLibrary), assertSuccess(fixture.repository.libraries(LibraryQuery(serverId))))
+        assertEquals(1, datasource.libraryCalls)
+
+        writeStoredSession(fixture.settingsStore, fixture.tokenStore, userId = "user-2")
+        assertIs<DomainError.NotFound>(
+            assertFailure(
+                fixture.repository.libraries(
+                    LibraryQuery(serverId, cachePolicy = CachePolicy.CacheOnly),
+                ),
+            ),
+        )
+        assertEquals(1, datasource.libraryCalls)
+
+        datasource.libraryItems = listOf(userTwoLibrary)
+        assertEquals(listOf(userTwoLibrary), assertSuccess(fixture.repository.libraries(LibraryQuery(serverId))))
+        assertEquals(2, datasource.libraryCalls)
+
+        writeStoredSession(fixture.settingsStore, fixture.tokenStore, userId = "user-1")
+        assertEquals(
+            listOf(userOneLibrary),
+            assertSuccess(
+                fixture.repository.libraries(
+                    LibraryQuery(serverId, cachePolicy = CachePolicy.CacheOnly),
+                ),
+            ),
+        )
+        assertEquals(2, datasource.libraryCalls)
+    }
+
+    @Test
+    fun libraryMediaTypeOrderIsCanonicalAndDifferentFiltersDoNotCollide() = runTest {
+        val library = library("library-1", "Movies")
+        val datasource = CountingMediaDatasource(libraryItems = listOf(library))
+        val fixture = fixture(datasource = datasource, withSession = true)
+        val movieAndSeries = linkedSetOf(MediaType.Movie, MediaType.Series)
+        val seriesAndMovie = linkedSetOf(MediaType.Series, MediaType.Movie)
+
+        assertEquals(
+            listOf(library),
+            assertSuccess(fixture.repository.libraries(LibraryQuery(serverId, movieAndSeries))),
+        )
+        assertEquals(
+            listOf(library),
+            assertSuccess(
+                fixture.repository.libraries(
+                    LibraryQuery(serverId, seriesAndMovie, CachePolicy.CacheOnly),
+                ),
+            ),
+        )
+        assertIs<DomainError.NotFound>(
+            assertFailure(
+                fixture.repository.libraries(
+                    LibraryQuery(serverId, setOf(MediaType.Movie), CachePolicy.CacheOnly),
+                ),
+            ),
+        )
+        assertEquals(1, datasource.libraryCalls)
+    }
+
+    @Test
+    fun latestQueryDimensionsKeepIndependentSnapshots() = runTest {
+        val datasource = CountingMediaDatasource()
+        val fixture = fixture(datasource = datasource, withSession = true)
+        val baseQuery = MediaQuery(serverId)
+        val variants = listOf(
+            baseQuery.copy(libraryId = libraryId),
+            baseQuery.copy(genreId = GenreId("genre-1")),
+            baseQuery.copy(recursive = true),
+            baseQuery.copy(mediaTypes = setOf(MediaType.Series)),
+            baseQuery.copy(sort = MediaSort(MediaSortField.ReleaseDate, SortDirection.Descending)),
+            baseQuery.copy(page = PageRequest(offset = 10, limit = 20)),
+            baseQuery.copy(favoritePeople = true),
+        )
+
+        datasource.latestItems = listOf(mediaItem("base", "Base"))
+        assertEquals("Base", assertSuccess(fixture.repository.latest(baseQuery)).single().title)
+
+        variants.forEachIndexed { index, query ->
+            assertIs<DomainError.NotFound>(
+                assertFailure(fixture.repository.latest(query.copy(cachePolicy = CachePolicy.CacheOnly))),
+            )
+            datasource.latestItems = listOf(mediaItem("variant-$index", "Variant $index"))
+            assertEquals("Variant $index", assertSuccess(fixture.repository.latest(query)).single().title)
+        }
+
+        assertEquals(
+            "Base",
+            assertSuccess(fixture.repository.latest(baseQuery.copy(cachePolicy = CachePolicy.CacheOnly))).single().title,
+        )
+        assertEquals(variants.size + 1, datasource.latestCalls)
+    }
+
+    @Test
+    fun libraryRefreshReplacesMembershipAndImageKinds() = runTest {
+        val original = library(
+            id = "library-1",
+            name = "Original",
+            images = listOf(
+                MediaImage("primary-old", MediaImageKind.Primary),
+                MediaImage("backdrop-old", MediaImageKind.Backdrop),
+            ),
+        )
+        val removed = library(
+            id = "library-2",
+            name = "Removed",
+            images = listOf(MediaImage("removed-primary", MediaImageKind.Primary)),
+        )
+        val datasource = CountingMediaDatasource(libraryItems = listOf(original, removed))
+        val fixture = fixture(datasource = datasource, withSession = true)
+
+        assertEquals(2, assertSuccess(fixture.repository.libraries(LibraryQuery(serverId))).size)
+
+        val refreshed = original.copy(
+            name = "Refreshed",
+            images = listOf(MediaImage("primary-new", MediaImageKind.Primary)),
+        )
+        datasource.libraryItems = listOf(refreshed)
+        assertEquals(
+            listOf(refreshed),
+            assertSuccess(
+                fixture.repository.libraries(
+                    LibraryQuery(serverId, cachePolicy = CachePolicy.ForceRefresh),
+                ),
+            ),
+        )
+        assertEquals(
+            listOf(refreshed),
+            assertSuccess(
+                fixture.repository.libraries(
+                    LibraryQuery(serverId, cachePolicy = CachePolicy.CacheOnly),
+                ),
+            ),
+        )
+        assertEquals(1L, fixture.cache.cachedMediaImageQueries.countAll().executeAsOne())
+    }
+
+    @Test
+    fun itemRefreshReplacesMembershipAndImageKinds() = runTest {
+        val original = mediaItem(
+            id = "media-1",
+            title = "Original",
+            images = listOf(
+                MediaImage("primary-old", MediaImageKind.Primary),
+                MediaImage("backdrop-old", MediaImageKind.Backdrop),
+            ),
+        )
+        val datasource = CountingMediaDatasource(
+            browseItems = listOf(original, mediaItem("media-2", "Removed")),
+        )
+        val fixture = fixture(datasource = datasource, withSession = true)
+        val query = MediaQuery(serverId)
+
+        assertEquals(2, assertSuccess(fixture.repository.browse(query)).size)
+
+        val refreshed = original.copy(
+            title = "Refreshed",
+            images = listOf(MediaImage("primary-new", MediaImageKind.Primary)),
+        )
+        datasource.browseItems = listOf(refreshed)
+        assertEquals(
+            listOf(refreshed),
+            assertSuccess(fixture.repository.browse(query.copy(cachePolicy = CachePolicy.ForceRefresh))),
+        )
+        assertEquals(
+            listOf(refreshed),
+            assertSuccess(fixture.repository.browse(query.copy(cachePolicy = CachePolicy.CacheOnly))),
+        )
+    }
+
+    @Test
+    fun repeatedSnapshotsRemoveUnreferencedRowsAndKeepSharedRows() = runTest {
+        val shared = mediaItem(
+            id = "shared",
+            title = "Shared",
+            images = listOf(MediaImage("shared-primary", MediaImageKind.Primary)),
+        )
+        val removed = mediaItem(
+            id = "removed",
+            title = "Removed",
+            images = listOf(MediaImage("removed-primary", MediaImageKind.Primary)),
+        )
+        val current = mediaItem(
+            id = "current",
+            title = "Current",
+            images = listOf(MediaImage("current-primary", MediaImageKind.Primary)),
+        )
+        val datasource = CountingMediaDatasource(browseItems = listOf(shared))
+        val fixture = fixture(datasource = datasource, withSession = true)
+        val browseQuery = MediaQuery(serverId, cachePolicy = CachePolicy.ForceRefresh)
+        val latestQuery = MediaQuery(serverId, cachePolicy = CachePolicy.ForceRefresh)
+
+        assertEquals(listOf(shared), assertSuccess(fixture.repository.browse(browseQuery)))
+
+        datasource.latestItems = listOf(removed)
+        assertEquals(listOf(removed), assertSuccess(fixture.repository.latest(latestQuery)))
+
+        datasource.latestItems = listOf(current)
+        assertEquals(listOf(current), assertSuccess(fixture.repository.latest(latestQuery)))
+
+        assertEquals(2L, fixture.cache.cachedMediaItemQueries.countAll().executeAsOne())
+        assertEquals(2L, fixture.cache.cachedMediaImageQueries.countAll().executeAsOne())
+        assertEquals(
+            listOf(shared),
+            assertSuccess(fixture.repository.browse(browseQuery.copy(cachePolicy = CachePolicy.CacheOnly))),
+        )
+
+        datasource.browseItems = emptyList()
+        assertEquals(emptyList(), assertSuccess(fixture.repository.browse(browseQuery)))
+
+        assertEquals(1L, fixture.cache.cachedMediaItemQueries.countAll().executeAsOne())
+        assertEquals(1L, fixture.cache.cachedMediaImageQueries.countAll().executeAsOne())
+        assertEquals(
+            listOf(current),
+            assertSuccess(fixture.repository.latest(latestQuery.copy(cachePolicy = CachePolicy.CacheOnly))),
+        )
+    }
+
+    @Test
+    fun genreRefreshReplacesMembershipAndImageKinds() = runTest {
+        val original = genre(
+            id = "genre-1",
+            name = "Original",
+            images = listOf(
+                MediaImage("primary-old", MediaImageKind.Primary),
+                MediaImage("backdrop-old", MediaImageKind.Backdrop),
+            ),
+        )
+        val datasource = CountingMediaDatasource(
+            genreItems = listOf(
+                original,
+                genre(
+                    id = "genre-2",
+                    name = "Removed",
+                    images = listOf(MediaImage("removed-primary", MediaImageKind.Primary)),
+                ),
+            ),
+        )
+        val fixture = fixture(datasource = datasource, withSession = true)
+        val query = GenreQuery(serverId, libraryId)
+
+        assertEquals(2, assertSuccess(fixture.repository.genres(query)).size)
+
+        val refreshed = original.copy(
+            name = "Refreshed",
+            images = listOf(MediaImage("primary-new", MediaImageKind.Primary)),
+        )
+        datasource.genreItems = listOf(refreshed)
+        assertEquals(
+            listOf(refreshed),
+            assertSuccess(fixture.repository.genres(query.copy(cachePolicy = CachePolicy.ForceRefresh))),
+        )
+        assertEquals(
+            listOf(refreshed),
+            assertSuccess(fixture.repository.genres(query.copy(cachePolicy = CachePolicy.CacheOnly))),
+        )
+        assertEquals(1L, fixture.cache.cachedMediaImageQueries.countAll().executeAsOne())
+    }
+
+    @Test
+    fun emptySnapshotsRoundTripWithoutNetwork() = runTest {
+        val fixture = fixture(withSession = true)
+
+        assertEquals(emptyList(), assertSuccess(fixture.repository.libraries(LibraryQuery(serverId))))
+        assertEquals(emptyList(), assertSuccess(fixture.repository.latest(MediaQuery(serverId))))
+        assertEquals(emptyList(), assertSuccess(fixture.repository.browse(MediaQuery(serverId))))
+        assertEquals(emptyList(), assertSuccess(fixture.repository.genres(GenreQuery(serverId, libraryId))))
+        assertEquals(4, fixture.datasource.totalCacheableCalls)
+
+        assertEquals(
+            emptyList(),
+            assertSuccess(fixture.repository.libraries(LibraryQuery(serverId, cachePolicy = CachePolicy.CacheOnly))),
+        )
+        assertEquals(
+            emptyList(),
+            assertSuccess(fixture.repository.latest(MediaQuery(serverId, cachePolicy = CachePolicy.CacheOnly))),
+        )
+        assertEquals(
+            emptyList(),
+            assertSuccess(fixture.repository.browse(MediaQuery(serverId, cachePolicy = CachePolicy.CacheOnly))),
+        )
+        assertEquals(
+            emptyList(),
+            assertSuccess(
+                fixture.repository.genres(GenreQuery(serverId, libraryId, cachePolicy = CachePolicy.CacheOnly)),
+            ),
+        )
+        assertEquals(4, fixture.datasource.totalCacheableCalls)
+    }
+
+    @Test
+    fun staleEmptyCacheOnlySnapshotsDoNotRefresh() = runTest {
+        var now = 0L
+        val fixture = fixture(withSession = true, clock = { now }, cacheMaxAgeMs = 1L)
+
+        assertEquals(emptyList(), assertSuccess(fixture.repository.libraries(LibraryQuery(serverId))))
+        assertEquals(emptyList(), assertSuccess(fixture.repository.latest(MediaQuery(serverId))))
+        assertEquals(emptyList(), assertSuccess(fixture.repository.browse(MediaQuery(serverId))))
+        assertEquals(emptyList(), assertSuccess(fixture.repository.genres(GenreQuery(serverId, libraryId))))
+        assertEquals(4, fixture.datasource.totalCacheableCalls)
+
+        now = 2L
+        assertEquals(
+            emptyList(),
+            assertSuccess(fixture.repository.libraries(LibraryQuery(serverId, cachePolicy = CachePolicy.CacheOnly))),
+        )
+        assertEquals(
+            emptyList(),
+            assertSuccess(fixture.repository.latest(MediaQuery(serverId, cachePolicy = CachePolicy.CacheOnly))),
+        )
+        assertEquals(
+            emptyList(),
+            assertSuccess(fixture.repository.browse(MediaQuery(serverId, cachePolicy = CachePolicy.CacheOnly))),
+        )
+        assertEquals(
+            emptyList(),
+            assertSuccess(
+                fixture.repository.genres(GenreQuery(serverId, libraryId, cachePolicy = CachePolicy.CacheOnly)),
+            ),
+        )
+        testScheduler.runCurrent()
+
+        assertEquals(4, fixture.datasource.totalCacheableCalls)
+    }
+
+    @Test
+    fun staleConsumersShareOneBackgroundRefreshPerCacheKey() = runTest {
+        var now = 0L
+        val datasource = CountingMediaDatasource(
+            libraryItems = listOf(library("library-1", "Original")),
+        )
+        val fixture = fixture(
+            datasource = datasource,
+            withSession = true,
+            clock = { now },
+            cacheMaxAgeMs = 1L,
+        )
+        val query = LibraryQuery(serverId)
+
+        assertEquals("Original", assertSuccess(fixture.repository.libraries(query)).single().name)
+        assertEquals(1, datasource.libraryCalls)
+
+        now = 2L
+        datasource.libraryItems = listOf(library("library-1", "Refreshed"))
+        assertEquals("Original", assertSuccess(fixture.repository.libraries(query)).single().name)
+        assertEquals("Original", assertSuccess(fixture.repository.libraries(query)).single().name)
+        testScheduler.runCurrent()
+
+        assertEquals(2, datasource.libraryCalls)
+        assertEquals(
+            "Refreshed",
+            assertSuccess(
+                fixture.repository.libraries(query.copy(cachePolicy = CachePolicy.CacheOnly)),
+            ).single().name,
+        )
+    }
+
+    @Test
+    fun attributionCacheWithoutSessionDoesNotWriteUnscopedRows() = runTest {
+        val fixture = fixture(withSession = false)
+
+        fixture.repository.cacheItemLibraryAttribution(
+            serverId,
+            mapOf(MediaId("series-1") to libraryId),
+        )
+
+        assertEquals(0L, fixture.cache.itemLibraryAttributionQueries.countAll().executeAsOne())
+    }
+
+    @Test
+    fun corruptQuerySnapshotFailsWithoutPartialSuccessOrNetwork() = runTest {
+        val datasource = CountingMediaDatasource(
+            browseItems = listOf(
+                MediaItem(
+                    ref = MediaRef(serverId, MediaId("media-1")),
+                    title = "Movie",
+                    type = MediaType.Movie,
+                    libraryId = libraryId,
+                ),
+            ),
+        )
+        val fixture = fixture(datasource = datasource, withSession = true)
+
+        assertEquals(1, assertSuccess(fixture.repository.browse(MediaQuery(serverId))).size)
+        assertEquals(1, datasource.browseCalls)
+        fixture.cache.cachedMediaItemQueries.deleteAll()
+
+        val error = assertFailure(
+            fixture.repository.browse(MediaQuery(serverId, cachePolicy = CachePolicy.CacheOnly)),
+        )
+
+        assertIs<DomainError.NotFound>(error)
+        assertEquals(1, datasource.browseCalls)
+    }
+
+    private fun library(
+        id: String,
+        name: String,
+        images: List<MediaImage> = emptyList(),
+    ): LibrarySummary = LibrarySummary(
+        id = LibraryId(id),
+        serverId = serverId,
+        name = name,
+        supportedTypes = setOf(MediaType.Movie),
+        images = images,
+    )
+
+    private fun mediaItem(
+        id: String,
+        title: String,
+        images: List<MediaImage> = emptyList(),
+    ): MediaItem = MediaItem(
+        ref = MediaRef(serverId, MediaId(id)),
+        title = title,
+        type = MediaType.Movie,
+        libraryId = libraryId,
+        images = images,
+    )
+
+    private fun genre(
+        id: String,
+        name: String,
+        images: List<MediaImage> = emptyList(),
+    ): Genre = Genre(
+        id = GenreId(id),
+        serverId = serverId,
+        libraryId = libraryId,
+        name = name,
+        images = images,
+    )
+
+    private suspend fun TestScope.fixture(
+        datasource: CountingMediaDatasource = CountingMediaDatasource(),
+        withSession: Boolean = false,
+        clock: () -> Long = { 1_000L },
+        cacheMaxAgeMs: Long = 12 * 60 * 60 * 1000L,
+        settingsStore: SettingsStore = MemorySettingsStore(),
+        tokenStore: TokenStore = MemoryTokenStore(),
+    ): Fixture {
+        val driver = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY)
+        YanamixCache.Schema.create(driver)
+        val cache = YanamixCache(driver)
+        if (withSession) writeStoredSession(settingsStore, tokenStore)
+        return Fixture(
+            repository = CachingMediaRepository(
+                datasource = datasource,
+                cache = cache,
+                settingsStore = settingsStore,
+                tokenStore = tokenStore,
+                refreshScope = backgroundScope,
+                dataChangeBus = RealDataChangeBus(),
+                clock = clock,
+                cacheMaxAgeMs = cacheMaxAgeMs,
+            ),
+            cache = cache,
+            datasource = datasource,
+            settingsStore = settingsStore,
+            tokenStore = tokenStore,
+        )
+    }
+
+    private suspend fun writeStoredSession(
+        settingsStore: SettingsStore,
+        tokenStore: TokenStore,
+        userId: String = "user-1",
+    ) {
+        settingsStore.writeString(
+            "emby.servers",
+            """
+            {"servers":[{"id":"${serverId.value}","baseUrl":"https://example.test","session":{"sessionId":"session-1","userId":"$userId","userName":"Demo"}}]}
+            """.trimIndent(),
+        )
+        tokenStore.write(RealServerRepository.tokenKey(serverId), "token-1")
+    }
+
+    private fun <T> assertSuccess(result: DomainResult<T>): T = assertIs<DomainResult.Success<T>>(result).value
+
+    private fun assertFailure(result: DomainResult<*>): DomainError = assertIs<DomainResult.Failure>(result).error
+
+    private data class Fixture(
+        val repository: CachingMediaRepository,
+        val cache: YanamixCache,
+        val datasource: CountingMediaDatasource,
+        val settingsStore: SettingsStore,
+        val tokenStore: TokenStore,
+    )
+
+    private class CountingMediaDatasource(
+        var libraryItems: List<LibrarySummary> = emptyList(),
+        var latestItems: List<MediaItem> = emptyList(),
+        var browseItems: List<MediaItem> = emptyList(),
+        var genreItems: List<Genre> = emptyList(),
+    ) : MediaDatasource {
+        override val identity = DatasourceIdentity(DatasourceId("test"), DatasourceKind.MediaServer, "Test")
+        override val capabilities = DatasourceCapabilities()
+
+        var libraryCalls = 0
+            private set
+        var latestCalls = 0
+            private set
+        var browseCalls = 0
+            private set
+        var genreCalls = 0
+            private set
+
+        val totalCacheableCalls: Int
+            get() = libraryCalls + latestCalls + browseCalls + genreCalls
+
+        override suspend fun testConnection(request: DatasourceConnectionRequest): DatasourceResult<Unit> =
+            DatasourceResult.Success(Unit)
+
+        override suspend fun authenticate(request: DatasourceAuthRequest): DatasourceResult<DatasourceAuthSession> = unsupported()
+
+        override suspend fun restoreSession(session: DatasourceAuthSession): DatasourceResult<DatasourceAuthSession> =
+            DatasourceResult.Success(session)
+
+        override suspend fun logout(session: DatasourceAuthSession): DatasourceResult<Unit> = DatasourceResult.Success(Unit)
+
+        override suspend fun libraries(
+            session: DatasourceAuthSession,
+            query: LibraryQuery,
+        ): DatasourceResult<List<LibrarySummary>> {
+            libraryCalls += 1
+            return DatasourceResult.Success(libraryItems)
+        }
+
+        override suspend fun latest(
+            session: DatasourceAuthSession,
+            query: MediaQuery,
+        ): DatasourceResult<PagedResult<MediaItem>> {
+            latestCalls += 1
+            return DatasourceResult.Success(PagedResult(latestItems))
+        }
+
+        override suspend fun browse(
+            session: DatasourceAuthSession,
+            query: MediaQuery,
+        ): DatasourceResult<PagedResult<MediaItem>> {
+            browseCalls += 1
+            return DatasourceResult.Success(PagedResult(browseItems))
+        }
+
+        override suspend fun genres(
+            session: DatasourceAuthSession,
+            query: GenreQuery,
+        ): DatasourceResult<List<Genre>> {
+            genreCalls += 1
+            return DatasourceResult.Success(genreItems)
+        }
+
+        override suspend fun search(
+            session: DatasourceAuthSession,
+            query: SearchQuery,
+        ): DatasourceResult<PagedResult<MediaItem>> = unsupported()
+
+        override suspend fun details(session: DatasourceAuthSession, ref: MediaRef): DatasourceResult<MediaDetail> = unsupported()
+
+        override suspend fun personDetails(session: DatasourceAuthSession, ref: PersonRef): DatasourceResult<PersonDetail> = unsupported()
+
+        override suspend fun setFavorite(
+            session: DatasourceAuthSession,
+            ref: MediaRef,
+            favorite: Boolean,
+        ): DatasourceResult<Unit> = unsupported()
+
+        override suspend fun playback(
+            session: DatasourceAuthSession,
+            request: DatasourcePlaybackRequest,
+        ): DatasourceResult<DatasourcePlayback> = unsupported()
+
+        override fun playbackReporter(session: DatasourceAuthSession): DatasourcePlaybackReporter? = null
+
+        private fun unsupported(): DatasourceResult.Failure =
+            DatasourceResult.Failure(DatasourceError.Unsupported("not needed"))
+    }
+
+    private class MemoryTokenStore : TokenStore {
+        private val values = mutableMapOf<String, String>()
+
+        override suspend fun read(key: String): String? = values[key]
+
+        override suspend fun write(key: String, value: String?) {
+            if (value == null) values.remove(key) else values[key] = value
+        }
+    }
+
+    private open class MemorySettingsStore : SettingsStore {
+        private val strings = mutableMapOf<String, String>()
+        private val booleans = mutableMapOf<String, Boolean>()
+
+        override suspend fun readString(key: String): String? = strings[key]
+
+        override suspend fun writeString(key: String, value: String?) {
+            if (value == null) strings.remove(key) else strings[key] = value
+        }
+
+        override suspend fun readBoolean(key: String): Boolean? = booleans[key]
+
+        override suspend fun writeBoolean(key: String, value: Boolean?) {
+            if (value == null) booleans.remove(key) else booleans[key] = value
+        }
+    }
+
+    private companion object {
+        val serverId = ServerId("server-1")
+        val libraryId = LibraryId("library-1")
+    }
+}

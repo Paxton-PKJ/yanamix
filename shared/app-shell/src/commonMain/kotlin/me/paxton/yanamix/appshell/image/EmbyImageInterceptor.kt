@@ -10,10 +10,20 @@ fun createImageHttpClient(tokenResolver: ServerTokenResolver): HttpClient = Http
 }.also { client ->
     client.plugin(HttpSend).intercept { request ->
         val url = request.url.toString()
-        val token = tokenResolver.tokenForUrl(url)
-        if (token != null) {
+        resolveEmbyTokenToAppend(
+            existingToken = request.headers["X-Emby-Token"],
+            url = url,
+            resolveToken = tokenResolver::tokenForUrl,
+        )?.let { token ->
             request.headers.append("X-Emby-Token", token)
         }
         execute(request)
     }
 }
+
+
+internal suspend fun resolveEmbyTokenToAppend(
+    existingToken: String?,
+    url: String,
+    resolveToken: suspend (String) -> String?,
+): String? = if (existingToken == null) resolveToken(url) else null

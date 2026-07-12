@@ -1,98 +1,62 @@
 package me.paxton.yanamix.data.cache
 
-import app.cash.sqldelight.db.SqlDriver
 import app.cash.sqldelight.db.QueryResult
+import app.cash.sqldelight.db.SqlDriver
 
 internal fun SqlDriver.ensureCacheSchemaMaintenance() {
+    ensureUserScopedCacheTables()
     ensureGenreCacheTable()
     ensureCachedMediaItemProductionEndYearColumn()
     ensureCachedMediaItemBadgeColumns()
     ensureItemLibraryAttributionTable()
 }
 
+/**
+ * ADR-0045 requires authenticated cache rows to be isolated by user. Legacy rows have no user
+ * identity that can be migrated safely, so only the disposable cache tables are rebuilt. The
+ * database file itself and every non-cache store remain untouched.
+ */
+internal fun SqlDriver.ensureUserScopedCacheTables() {
+    val requiresRebuild = requiredCacheTableColumns.any { (tableName, requiredColumns) ->
+        requiredColumns.any { columnName -> !tableHasColumn(tableName, columnName) }
+    }
+    if (!requiresRebuild) return
+
+    YanamixCache(this).transaction {
+        userScopedCacheTableNames.forEach { tableName -> executeSql("DROP TABLE IF EXISTS $tableName") }
+        userScopedCacheCreateStatements.forEach(::executeSql)
+    }
+}
+
 internal fun SqlDriver.ensureItemLibraryAttributionTable() {
-    // Existing cache databases may predate ItemLibraryAttribution (ADR-0035). The table is additive
-    // and only stores disposable itemId -> libraryId attribution, so creating it idempotently keeps
-    // old cache files readable.
-    execute(
-        identifier = null,
-        sql = """
-            CREATE TABLE IF NOT EXISTS ItemLibraryAttribution (
-                server_id TEXT NOT NULL,
-                item_id TEXT NOT NULL,
-                library_id TEXT NOT NULL,
-                cached_at_epoch_ms INTEGER NOT NULL,
-                PRIMARY KEY (server_id, item_id)
-            )
-        """.trimIndent(),
-        parameters = 0,
-        binders = null,
-    )
+    executeSql(userScopedCacheCreateStatements.last())
 }
 
 internal fun SqlDriver.ensureGenreCacheTable() {
-    // Existing cache databases may predate CachedGenre. The table is additive and only stores
-    // disposable directory cache data, so creating it idempotently keeps old cache files readable.
-    execute(
-        identifier = null,
-        sql = """
-            CREATE TABLE IF NOT EXISTS CachedGenre (
-                server_id TEXT NOT NULL,
-                library_id TEXT NOT NULL,
-                genre_id TEXT NOT NULL,
-                name TEXT NOT NULL,
-                cached_at_epoch_ms INTEGER NOT NULL,
-                PRIMARY KEY (server_id, library_id, genre_id)
-            )
-        """.trimIndent(),
-        parameters = 0,
-        binders = null,
-    )
+    executeSql(userScopedCacheCreateStatements[1])
 }
 
 private fun SqlDriver.ensureCachedMediaItemProductionEndYearColumn() {
-    // Existing cache databases may predate the additive production_end_year column; without this
-    // idempotent schema maintenance, the next cached media write would fail on old cache files.
-    if (cachedMediaItemHasColumn("production_end_year")) return
-    execute(
-        identifier = null,
-        sql = "ALTER TABLE CachedMediaItem ADD COLUMN production_end_year INTEGER",
-        parameters = 0,
-        binders = null,
-    )
+    if (tableHasColumn("CachedMediaItem", "production_end_year")) return
+    executeSql("ALTER TABLE CachedMediaItem ADD COLUMN production_end_year INTEGER")
 }
 
 private fun SqlDriver.ensureCachedMediaItemBadgeColumns() {
-    // Existing cache databases may predate the additive episode_count / community_rating columns
-    // (ADR-0040 v1.1：媒体卡片集数/评分角标需从缓存还原）。不补列则旧库下一次 cached media 写入
-    // 会在 insertOrReplace 绑定新列时失败。两列独立幂等补列，互不依赖。
-    if (!cachedMediaItemHasColumn("episode_count")) {
-        execute(
-            identifier = null,
-            sql = "ALTER TABLE CachedMediaItem ADD COLUMN episode_count INTEGER",
-            parameters = 0,
-            binders = null,
-        )
+    if (!tableHasColumn("CachedMediaItem", "episode_count")) {
+        executeSql("ALTER TABLE CachedMediaItem ADD COLUMN episode_count INTEGER")
     }
-    if (!cachedMediaItemHasColumn("community_rating")) {
-        execute(
-            identifier = null,
-            sql = "ALTER TABLE CachedMediaItem ADD COLUMN community_rating REAL",
-            parameters = 0,
-            binders = null,
-        )
+    if (!tableHasColumn("CachedMediaItem", "community_rating")) {
+        executeSql("ALTER TABLE CachedMediaItem ADD COLUMN community_rating REAL")
     }
 }
 
-private fun SqlDriver.cachedMediaItemHasColumn(columnName: String): Boolean = executeQuery(
+private fun SqlDriver.tableHasColumn(tableName: String, columnName: String): Boolean = executeQuery(
     identifier = null,
-    sql = "PRAGMA table_info(CachedMediaItem)",
+    sql = "PRAGMA table_info($tableName)",
     mapper = { cursor ->
         var exists = false
         while (cursor.next().value) {
-            if (cursor.getString(1) == columnName) {
-                exists = true
-            }
+            if (cursor.getString(1) == columnName) exists = true
         }
         QueryResult.Value(exists)
     },
@@ -100,3 +64,106 @@ private fun SqlDriver.cachedMediaItemHasColumn(columnName: String): Boolean = ex
     binders = null,
 ).value
 
+private fun SqlDriver.executeSql(sql: String) {
+    execute(
+        identifier = null,
+        sql = sql,
+        parameters = 0,
+        binders = null,
+    )
+}
+
+private val requiredCacheTableColumns = mapOf(
+    "CachedLibrary" to setOf("cache_key", "user_id"),
+    "CachedGenre" to setOf("user_id"),
+    "CachedMediaItem" to setOf("user_id"),
+    "CachedMediaImage" to setOf("user_id"),
+    "CachedQueryResult" to setOf("user_id"),
+    "CacheMetadata" to setOf("user_id"),
+    "ItemLibraryAttribution" to setOf("user_id"),
+)
+
+private val userScopedCacheTableNames = requiredCacheTableColumns.keys
+
+private val userScopedCacheCreateStatements = listOf(
+    """
+        CREATE TABLE IF NOT EXISTS CachedLibrary (
+            cache_key TEXT NOT NULL,
+            server_id TEXT NOT NULL,
+            user_id TEXT NOT NULL,
+            library_id TEXT NOT NULL,
+            name TEXT NOT NULL,
+            supported_types TEXT NOT NULL,
+            cached_at_epoch_ms INTEGER NOT NULL,
+            PRIMARY KEY (cache_key, server_id, user_id, library_id)
+        )
+    """.trimIndent(),
+    """
+        CREATE TABLE IF NOT EXISTS CachedGenre (
+            server_id TEXT NOT NULL,
+            user_id TEXT NOT NULL,
+            library_id TEXT NOT NULL,
+            genre_id TEXT NOT NULL,
+            name TEXT NOT NULL,
+            cached_at_epoch_ms INTEGER NOT NULL,
+            PRIMARY KEY (server_id, user_id, library_id, genre_id)
+        )
+    """.trimIndent(),
+    """
+        CREATE TABLE IF NOT EXISTS CachedMediaItem (
+            server_id TEXT NOT NULL,
+            user_id TEXT NOT NULL,
+            media_id TEXT NOT NULL,
+            title TEXT NOT NULL,
+            type TEXT NOT NULL,
+            library_id TEXT,
+            overview TEXT,
+            runtime_ms INTEGER,
+            production_year INTEGER,
+            production_end_year INTEGER,
+            episode_count INTEGER,
+            community_rating REAL,
+            cached_at_epoch_ms INTEGER NOT NULL,
+            PRIMARY KEY (server_id, user_id, media_id)
+        )
+    """.trimIndent(),
+    """
+        CREATE TABLE IF NOT EXISTS CachedMediaImage (
+            server_id TEXT NOT NULL,
+            user_id TEXT NOT NULL,
+            media_id TEXT NOT NULL,
+            url TEXT NOT NULL,
+            kind TEXT NOT NULL,
+            PRIMARY KEY (server_id, user_id, media_id, kind)
+        )
+    """.trimIndent(),
+    """
+        CREATE TABLE IF NOT EXISTS CachedQueryResult (
+            cache_key TEXT NOT NULL,
+            media_id TEXT NOT NULL,
+            server_id TEXT NOT NULL,
+            user_id TEXT NOT NULL,
+            position INTEGER NOT NULL,
+            PRIMARY KEY (cache_key, media_id, server_id, user_id)
+        )
+    """.trimIndent(),
+    """
+        CREATE TABLE IF NOT EXISTS CacheMetadata (
+            cache_key TEXT NOT NULL,
+            server_id TEXT NOT NULL,
+            user_id TEXT NOT NULL,
+            last_refresh_epoch_ms INTEGER NOT NULL,
+            PRIMARY KEY (cache_key, server_id, user_id)
+        )
+    """.trimIndent(),
+    """
+        CREATE TABLE IF NOT EXISTS ItemLibraryAttribution (
+            server_id TEXT NOT NULL,
+            user_id TEXT NOT NULL,
+            item_id TEXT NOT NULL,
+            library_id TEXT NOT NULL,
+            cached_at_epoch_ms INTEGER NOT NULL,
+            PRIMARY KEY (server_id, user_id, item_id)
+        )
+    """.trimIndent(),
+)

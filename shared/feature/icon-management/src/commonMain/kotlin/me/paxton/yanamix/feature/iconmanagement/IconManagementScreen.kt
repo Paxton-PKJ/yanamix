@@ -273,6 +273,7 @@ private fun IconManagementContent(
                                     url = icon.displayImageModel(),
                                     contentDescription = icon.name,
                                     contentScale = ContentScale.Fit,
+                                    publicContentKey = icon.localFilePath.ifBlank { icon.remoteUrl },
                                     modifier = Modifier
                                         .fillMaxSize()
                                         .clip(RoundedCornerShape(6.dp)),

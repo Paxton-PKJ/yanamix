@@ -189,6 +189,7 @@ class PlatformApiContractTest {
             values.remove(file)
         }
 
+        override suspend fun deleteRecursively(directory: FileRef, allowedRoot: FileRef) = Unit
         override suspend fun createDirectories(directory: FileRef) = Unit
     }
 
