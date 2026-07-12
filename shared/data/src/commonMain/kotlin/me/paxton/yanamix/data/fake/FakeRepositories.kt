@@ -564,6 +564,16 @@ class FakeIconPackRepository : me.paxton.yanamix.domain.repository.IconPackRepos
 
     override suspend fun updateAll(): DomainResult<List<IconPack>> = DomainResult.Success(packs.toList())
 
+    override suspend fun reorder(orderedIds: List<IconPackId>): DomainResult<List<IconPack>> {
+        val byId = packs.associateBy { it.id }
+        val reordered = orderedIds.mapNotNull { byId[it] }
+        val remaining = packs.filter { it.id !in orderedIds.toSet() }
+        val next = reordered + remaining
+        packs.clear()
+        packs.addAll(next)
+        return DomainResult.Success(packs.toList())
+    }
+
     override suspend fun cacheIcons(packId: IconPackId, iconNames: List<String>): DomainResult<IconPack> =
         packs.find { it.id == packId }?.let { DomainResult.Success(it) }
             ?: DomainResult.Failure(DomainError.NotFound("Icon pack not found: ${packId.value}"))

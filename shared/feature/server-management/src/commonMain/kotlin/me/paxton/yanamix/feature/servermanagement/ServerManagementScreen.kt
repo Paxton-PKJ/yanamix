@@ -91,6 +91,7 @@ import me.paxton.yanamix.ui.foundation.component.YanamixDropdownMenu
 import me.paxton.yanamix.ui.foundation.component.YanamixDropdownMenuItem
 import me.paxton.yanamix.ui.foundation.component.YanamixIconButton
 import me.paxton.yanamix.ui.foundation.component.YanamixCenteredPanel
+import me.paxton.yanamix.ui.foundation.component.YanamixPanelHeight
 import me.paxton.yanamix.ui.foundation.component.YanamixPanelHeader
 import me.paxton.yanamix.ui.foundation.component.YanamixTextButton
 import me.paxton.yanamix.ui.foundation.component.YanamixTextField
@@ -940,7 +941,9 @@ private fun serverCategoryManagerStrings(): ServerCategoryManagerStrings =
  * 聚合模式（搜索 / 收藏 / 聚合历史 / 详情判同）。开关状态绑定 [ServerProfile.participatesInAggregation]，
  * 切换即时通过 [onParticipatesChange] 回调持久化（乐观更新 + 失败回滚由状态层承担）。
  *
- * 与「管理分类」弹窗一致，采用居中固定面板 [YanamixCenteredPanel] 承载，避免底部 sheet 手势冲突。
+ * 与「管理分类」弹窗一致，采用居中面板 [YanamixCenteredPanel] 承载，避免底部 sheet 手势冲突。
+ * 该弹窗仅含开关（无自身拖拽手势），故用 [YanamixPanelHeight.WrapContent]：高度随服务器条目数量伸缩，
+ * 服务器较少时贴合内容，较多时以窗口高度的比例为上限（R6）。
  */
 @Composable
 private fun AggregationServerManagerSheet(
@@ -949,7 +952,11 @@ private fun AggregationServerManagerSheet(
     onDismiss: () -> Unit,
 ) {
     val strings = aggregationServerManagerStrings()
-    YanamixCenteredPanel(onDismissRequest = onDismiss, maxWidth = 360.dp) {
+    YanamixCenteredPanel(
+        onDismissRequest = onDismiss,
+        maxWidth = 360.dp,
+        heightMode = YanamixPanelHeight.WrapContent,
+    ) {
         YanamixPanelHeader(
             title = strings.title,
             onClose = onDismiss,

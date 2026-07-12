@@ -112,6 +112,21 @@ class RealIconPackRepository(
         }
     }
 
+    override suspend fun reorder(orderedIds: List<IconPackId>): DomainResult<List<IconPack>> =
+        cacheMutationMutex.withLock {
+            withStorageErrorMapping {
+                val current = readRecords()
+                val byId = current.associateBy { it.id }
+                val orderedValues = orderedIds.map { it.value }
+                val reordered = orderedValues.mapNotNull { byId[it] }
+                // 未包含在 orderedIds 中的记录（如并发导入的新包）保持原相对顺序追加末尾，避免丢失。
+                val remaining = current.filter { it.id !in orderedValues.toSet() }
+                val next = reordered + remaining
+                writeRecords(next)
+                DomainResult.Success(next.map { it.toDomain() })
+            }
+        }
+
     override suspend fun deletePreview(packId: IconPackId): DomainResult<IconPackDeletePreview> = withStorageErrorMapping {
         val strings = iconPackRepositoryStrings()
         val record = readRecords().find { it.id == packId.value }
@@ -357,7 +372,14 @@ class RealIconPackRepository(
     }
 
     private suspend fun replaceRecord(record: IconPackRecordDto): DomainResult<Unit> = withStorageErrorMapping {
-        writeRecords(readRecords().filterNot { it.id == record.id } + record)
+        val current = readRecords()
+        // 已存在则原地替换以保持标签顺序（R1）；不存在（导入新包）则追加到末尾。
+        val next = if (current.any { it.id == record.id }) {
+            current.map { if (it.id == record.id) record else it }
+        } else {
+            current + record
+        }
+        writeRecords(next)
         DomainResult.Success(Unit)
     }
 

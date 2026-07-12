@@ -16,6 +16,12 @@ interface IconPackRepository {
 
     suspend fun updateAll(): DomainResult<List<IconPack>>
 
+    /**
+     * 按给定顺序重排图标包并持久化，返回重排后的完整列表（R2 标签拖拽排序）。
+     * 未包含在 [orderedIds] 中的包（例如并发导入的新包）保持相对顺序追加到末尾，避免丢失。
+     */
+    suspend fun reorder(orderedIds: List<IconPackId>): DomainResult<List<IconPack>>
+
     suspend fun cacheIcons(packId: IconPackId, iconNames: List<String>): DomainResult<IconPack>
 
     suspend fun deletePreview(packId: IconPackId): DomainResult<IconPackDeletePreview>

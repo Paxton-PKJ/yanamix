@@ -233,6 +233,44 @@ class RealIconPackRepositoryTest {
     }
 
     @Test
+    fun updateKeepsPackAtItsOriginalPosition() = runTest {
+        val fileSystem = MemoryFileSystem()
+        val repository = repository(
+            settingsStore = MemorySettingsStore(),
+            fileSystem = fileSystem,
+            httpClient = twoPackHttpClient(),
+        )
+        val packA = assertSuccess<IconPack>(repository.importOrUpdate(packAUrl))
+        assertSuccess<IconPack>(repository.importOrUpdate(packBUrl))
+
+        // 更新第一个包后其位置必须保持不变（R1）。
+        repository.update(packA.id)
+
+        val order = assertSuccess<List<IconPack>>(repository.iconPacks()).map { it.sourceUrl }
+        assertEquals(listOf(packAUrl, packBUrl), order)
+    }
+
+    @Test
+    fun reorderPersistsRequestedOrder() = runTest {
+        val fileSystem = MemoryFileSystem()
+        val repository = repository(
+            settingsStore = MemorySettingsStore(),
+            fileSystem = fileSystem,
+            httpClient = twoPackHttpClient(),
+        )
+        val packA = assertSuccess<IconPack>(repository.importOrUpdate(packAUrl))
+        val packB = assertSuccess<IconPack>(repository.importOrUpdate(packBUrl))
+
+        val reordered = assertSuccess<List<IconPack>>(
+            repository.reorder(listOf(packB.id, packA.id)),
+        )
+
+        assertEquals(listOf(packBUrl, packAUrl), reordered.map { it.sourceUrl })
+        val persisted = assertSuccess<List<IconPack>>(repository.iconPacks()).map { it.sourceUrl }
+        assertEquals(listOf(packBUrl, packAUrl), persisted)
+    }
+
+    @Test
     fun recursiveDeleteRejectsRootAndEscapedTarget() = runTest {
         val fileSystem = MemoryFileSystem()
 
@@ -305,6 +343,18 @@ class RealIconPackRepositoryTest {
                 url in imageBytes -> respond(
                     content = imageBytes.getValue(url),
                     headers = headersOf(HttpHeaders.ContentType, "image/png"),
+                )
+                else -> respondError(HttpStatusCode.NotFound)
+            }
+        },
+    )
+
+    private fun twoPackHttpClient(): HttpClient = HttpClient(
+        MockEngine { request ->
+            when (request.url.toString()) {
+                packAUrl, packBUrl -> respond(
+                    content = packJson(),
+                    headers = headersOf(HttpHeaders.ContentType, "application/json"),
                 )
                 else -> respondError(HttpStatusCode.NotFound)
             }
@@ -413,6 +463,8 @@ class RealIconPackRepositoryTest {
         const val firstIconUrl = "https://cdn.example.test/first.png"
         const val secondIconUrl = "https://cdn.example.test/second.png"
         const val replacementIconUrl = "https://cdn.example.test/replacement.png"
+        const val packAUrl = "https://raw.githubusercontent.com/owner/repo/main/icons/a.json"
+        const val packBUrl = "https://raw.githubusercontent.com/owner/repo/main/icons/b.json"
     }
 }
 
