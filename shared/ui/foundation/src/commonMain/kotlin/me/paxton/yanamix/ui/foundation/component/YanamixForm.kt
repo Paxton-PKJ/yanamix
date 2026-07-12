@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
@@ -28,6 +29,8 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -121,7 +124,10 @@ fun YanamixModalSheet(
  * @param widthFraction 面板宽度占屏幕宽度比例（0f~1f）。
  * @param maxWidth 面板宽度上限。小屏按 [widthFraction] 取比例宽度，大屏（如桌面）被此上限收住，
  *   避免面板在宽屏上被拉得过宽。为 `null` 时不设上限，仅按比例。
- * @param heightFraction 面板高度占屏幕高度比例（0f~1f）；固定高度即由此确定，内容超出时自行滚动。
+ * @param heightFraction 面板高度比例（0f~1f）。[YanamixPanelHeight.Fixed] 下为占屏幕高度的固定比例；
+ *   [YanamixPanelHeight.WrapContent] 下作为「占窗口高度的最大高度上限」。
+ * @param heightMode 高度模式。[YanamixPanelHeight.Fixed]（默认）固定高度，用于承载自身拖拽手势的面板；
+ *   [YanamixPanelHeight.WrapContent] 随内容高度伸缩，仅以 [heightFraction]×窗口高度为上限。
  */
 @Composable
 fun YanamixCenteredPanel(
@@ -130,8 +136,18 @@ fun YanamixCenteredPanel(
     widthFraction: Float = 0.9f,
     maxWidth: Dp? = null,
     heightFraction: Float = 0.7f,
+    heightMode: YanamixPanelHeight = YanamixPanelHeight.Fixed,
     content: @Composable ColumnScope.() -> Unit,
 ) {
+    // WrapContent 模式需按窗口高度的百分比换算出最大高度上限（R6 明确产品需求：
+    // 弹窗随内容伸缩但不得超过窗口高度的固定比例）。窗口高度取自 LocalWindowInfo。
+    val windowHeightPx = LocalWindowInfo.current.containerSize.height
+    val maxHeight = with(LocalDensity.current) { (windowHeightPx * heightFraction).toDp() }
+    val heightModifier = when (heightMode) {
+        YanamixPanelHeight.Fixed -> Modifier.fillMaxHeight(heightFraction)
+        // 仅设上限、不设下限：内容少时贴合内容自然高度，超上限时由内部可滚动内容承接。
+        YanamixPanelHeight.WrapContent -> Modifier.heightIn(max = maxHeight)
+    }
     Dialog(
         onDismissRequest = onDismissRequest,
         properties = DialogProperties(usePlatformDefaultWidth = false),
@@ -149,7 +165,7 @@ fun YanamixCenteredPanel(
                         Modifier.fillMaxWidth(widthFraction)
                     },
                 )
-                .fillMaxHeight(heightFraction),
+                .then(heightModifier),
             shape = MaterialTheme.shapes.large,
             color = MaterialTheme.colorScheme.surface,
             tonalElevation = 6.dp,
@@ -157,6 +173,15 @@ fun YanamixCenteredPanel(
             Column(content = content)
         }
     }
+}
+
+/** 居中面板的高度模式。 */
+enum class YanamixPanelHeight {
+    /** 固定高度（占窗口高度 heightFraction），用于承载自身拖拽手势的面板。 */
+    Fixed,
+
+    /** 随内容伸缩，仅以 heightFraction×窗口高度为最大高度上限。 */
+    WrapContent,
 }
 
 /**

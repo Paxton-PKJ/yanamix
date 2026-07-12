@@ -9,6 +9,8 @@ sealed interface IconManagementUiState {
         val selectedPackId: String? = null,
         val query: String = "",
         val operation: IconManagementOperation = IconManagementOperation.Idle,
+        /** 正在单独更新的图标包 id；用于把「更新中」加载态限定在该标签自身页面/标签内（不全页覆盖）。 */
+        val updatingPackId: String? = null,
         val message: String? = null,
         val dialogMessage: String? = null,
     ) : IconManagementUiState

@@ -1,5 +1,6 @@
 package me.paxton.yanamix.feature.iconmanagement
 
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.aspectRatio
@@ -18,10 +19,13 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.foundation.background
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -36,15 +40,20 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import me.paxton.yanamix.domain.icon.IconPack
 import me.paxton.yanamix.domain.icon.IconPackIcon
+import me.paxton.yanamix.domain.icon.IconPackId
 import me.paxton.yanamix.domain.settings.AppDisplayLanguage
 import me.paxton.yanamix.domain.settings.AppLanguageSettings
 import kotlinx.coroutines.flow.distinctUntilChanged
+import sh.calvin.reorderable.ReorderableItem
+import sh.calvin.reorderable.rememberReorderableLazyListState
 import me.paxton.yanamix.ui.foundation.component.YanamixActionSurface
 import me.paxton.yanamix.ui.foundation.component.YanamixCard
 import me.paxton.yanamix.ui.foundation.component.YanamixDialog
@@ -66,56 +75,35 @@ fun IconManagementScreen(
     onRetry: () -> Unit,
     onBack: () -> Unit,
     onImportPack: (String) -> Unit,
-    onUpdateSelectedPack: () -> Unit,
+    onUpdatePack: (IconPack) -> Unit,
     onUpdateAll: () -> Unit,
     onDeleteSelectedPack: (Boolean) -> Unit,
     onSelectPack: (IconPack) -> Unit,
+    onReorderPacks: (List<IconPackId>) -> Unit,
     onQueryChange: (String) -> Unit,
     onPickIcon: (IconPackIcon) -> Unit,
     onVisibleIconsChanged: (IconPack, List<String>) -> Unit,
 ) {
     val strings = iconManagementStrings()
     when (state) {
+        // 首次加载尚无内容，允许整页加载态；后续操作一律在内容区/标签内局部指示，不再全页覆盖。
         is IconManagementUiState.Loading -> LoadingState(message = strings.loading)
         is IconManagementUiState.Error -> ErrorState(message = state.message, onRetry = onRetry)
-        is IconManagementUiState.Content -> {
-            Box(modifier = Modifier.fillMaxSize()) {
-                IconManagementContent(
-                    mode = mode,
-                    state = state,
-                    strings = strings,
-                    onBack = onBack,
-                    onImportPack = onImportPack,
-                    onUpdateSelectedPack = onUpdateSelectedPack,
-                    onUpdateAll = onUpdateAll,
-                    onDeleteSelectedPack = onDeleteSelectedPack,
-                    onSelectPack = onSelectPack,
-                    onQueryChange = onQueryChange,
-                    onPickIcon = onPickIcon,
-                    onVisibleIconsChanged = onVisibleIconsChanged,
-                )
-                if (state.operation != IconManagementOperation.Idle) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .background(MaterialTheme.colorScheme.scrim.copy(alpha = 0.6f)),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Column(
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(spacingS),
-                        ) {
-                            CircularProgressIndicator()
-                            Text(
-                                text = strings.operationMessage(state.operation),
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurface,
-                            )
-                        }
-                    }
-                }
-            }
-        }
+        is IconManagementUiState.Content -> IconManagementContent(
+            mode = mode,
+            state = state,
+            strings = strings,
+            onBack = onBack,
+            onImportPack = onImportPack,
+            onUpdatePack = onUpdatePack,
+            onUpdateAll = onUpdateAll,
+            onDeleteSelectedPack = onDeleteSelectedPack,
+            onSelectPack = onSelectPack,
+            onReorderPacks = onReorderPacks,
+            onQueryChange = onQueryChange,
+            onPickIcon = onPickIcon,
+            onVisibleIconsChanged = onVisibleIconsChanged,
+        )
     }
 }
 
@@ -126,10 +114,11 @@ private fun IconManagementContent(
     strings: IconManagementStrings,
     onBack: () -> Unit,
     onImportPack: (String) -> Unit,
-    onUpdateSelectedPack: () -> Unit,
+    onUpdatePack: (IconPack) -> Unit,
     onUpdateAll: () -> Unit,
     onDeleteSelectedPack: (Boolean) -> Unit,
     onSelectPack: (IconPack) -> Unit,
+    onReorderPacks: (List<IconPackId>) -> Unit,
     onQueryChange: (String) -> Unit,
     onPickIcon: (IconPackIcon) -> Unit,
     onVisibleIconsChanged: (IconPack, List<String>) -> Unit,
@@ -200,14 +189,14 @@ private fun IconManagementContent(
                 selectedPack = selectedPack ?: state.packs.first(),
                 strings = strings,
                 onSelectPack = onSelectPack,
-                onUpdatePack = { pack ->
-                    onSelectPack(pack)
-                    onUpdateSelectedPack()
-                },
+                // 更新不切换选中标签（焦点保持不变）；加载态由该标签的 updatingPackId 局部指示。
+                onUpdatePack = onUpdatePack,
                 onDeletePack = { pack ->
                     onSelectPack(pack)
                     pendingDeletePack = pack
                 },
+                onReorderPacks = onReorderPacks,
+                updatingPackId = state.updatingPackId,
                 modifier = Modifier.padding(top = 12.dp),
             )
         }
@@ -221,72 +210,113 @@ private fun IconManagementContent(
             )
         }
 
-        if (selectedPack != null) {
-            Text(
-                text = selectedPack.description ?: "",
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.fillMaxWidth().padding(top = 12.dp),
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-            )
+        // 内容区加载态判定（仅限本区域，不全页覆盖）：
+        // - 页级操作（导入/更新全部/删除/选图）会改变整份列表，故在内容区显示加载；
+        // - 单标签更新只有在「正在更新的正是当前选中标签」时才在内容区显示，否则由标签自身小圈指示。
+        val showContentLoading = when (state.operation) {
+            IconManagementOperation.Importing,
+            IconManagementOperation.UpdatingAll,
+            IconManagementOperation.Deleting,
+            IconManagementOperation.Picking -> true
+            IconManagementOperation.Updating ->
+                state.updatingPackId != null && state.updatingPackId == selectedPack?.id?.value
+            IconManagementOperation.Idle -> false
+        }
 
-            val gridState = rememberLazyGridState()
-            LaunchedEffect(selectedPack.id, visibleIcons, gridState) {
-                snapshotFlow {
-                    gridState.layoutInfo.visibleItemsInfo.mapNotNull { item ->
-                        visibleIcons.getOrNull(item.index)?.name
+        Box(modifier = Modifier.fillMaxWidth().weight(1f)) {
+            if (selectedPack != null) {
+                Column(modifier = Modifier.fillMaxSize()) {
+                    Text(
+                        text = selectedPack.description ?: "",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.fillMaxWidth().padding(top = 12.dp),
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+
+                    val gridState = rememberLazyGridState()
+                    LaunchedEffect(selectedPack.id, visibleIcons, gridState) {
+                        snapshotFlow {
+                            gridState.layoutInfo.visibleItemsInfo.mapNotNull { item ->
+                                visibleIcons.getOrNull(item.index)?.name
+                            }
+                        }.distinctUntilChanged().collect { visibleNames ->
+                            if (visibleNames.isNotEmpty()) {
+                                onVisibleIconsChanged(selectedPack, visibleNames)
+                            }
+                        }
                     }
-                }.distinctUntilChanged().collect { visibleNames ->
-                    if (visibleNames.isNotEmpty()) {
-                        onVisibleIconsChanged(selectedPack, visibleNames)
+
+                    LazyVerticalGrid(
+                        columns = GridCells.Adaptive(minSize = 88.dp),
+                        state = gridState,
+                        contentPadding = PaddingValues(top = 12.dp, bottom = 24.dp),
+                        verticalArrangement = Arrangement.spacedBy(spacingS),
+                        horizontalArrangement = Arrangement.spacedBy(spacingS),
+                        modifier = Modifier.fillMaxSize(),
+                    ) {
+                        itemsIndexed(visibleIcons, key = { index, icon -> icon.iconGridKey(index) }) { _, icon ->
+                            val iconClick: (() -> Unit)? = when (mode) {
+                                IconManagementMode.ManageOnly -> null
+                                is IconManagementMode.PickForServer -> ({ onPickIcon(icon) })
+                            }
+                            YanamixCard(onClick = iconClick) {
+                                Column(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .aspectRatio(1f),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        AsyncMediaImage(
+                                            url = icon.displayImageModel(),
+                                            contentDescription = icon.name,
+                                            contentScale = ContentScale.Fit,
+                                            publicContentKey = icon.localFilePath.ifBlank { icon.remoteUrl },
+                                            modifier = Modifier
+                                                .fillMaxSize()
+                                                .clip(RoundedCornerShape(6.dp)),
+                                        )
+                                    }
+                                    Text(
+                                        text = icon.name,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.fillMaxWidth(),
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
             }
 
-            LazyVerticalGrid(
-                columns = GridCells.Adaptive(minSize = 88.dp),
-                state = gridState,
-                contentPadding = PaddingValues(top = 12.dp, bottom = 24.dp),
-                verticalArrangement = Arrangement.spacedBy(spacingS),
-                horizontalArrangement = Arrangement.spacedBy(spacingS),
-                modifier = Modifier.fillMaxSize(),
-            ) {
-                itemsIndexed(visibleIcons, key = { index, icon -> icon.iconGridKey(index) }) { _, icon ->
-                    val iconClick: (() -> Unit)? = when (mode) {
-                        IconManagementMode.ManageOnly -> null
-                        is IconManagementMode.PickForServer -> ({ onPickIcon(icon) })
-                    }
-                    YanamixCard(onClick = iconClick) {
-                        Column(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(4.dp),
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .aspectRatio(1f),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                AsyncMediaImage(
-                                    url = icon.displayImageModel(),
-                                    contentDescription = icon.name,
-                                    contentScale = ContentScale.Fit,
-                                    publicContentKey = icon.localFilePath.ifBlank { icon.remoteUrl },
-                                    modifier = Modifier
-                                        .fillMaxSize()
-                                        .clip(RoundedCornerShape(6.dp)),
-                                )
-                            }
-                            Text(
-                                text = icon.name,
-                                style = MaterialTheme.typography.labelMedium,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.fillMaxWidth(),
-                            )
-                        }
+            // 局部加载态：半透明遮罩 + 转圈，仅覆盖内容区（标签条/标题/搜索框保持可交互），
+            // 满足「不允许整页覆盖的加载态」。
+            if (showContentLoading) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.7f)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(spacingS),
+                    ) {
+                        CircularProgressIndicator()
+                        Text(
+                            text = strings.operationMessage(state.operation),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
                     }
                 }
             }
@@ -354,8 +384,25 @@ private fun IconPackTabStrip(
     onSelectPack: (IconPack) -> Unit,
     onUpdatePack: (IconPack) -> Unit,
     onDeletePack: (IconPack) -> Unit,
+    onReorderPacks: (List<IconPackId>) -> Unit,
+    updatingPackId: String?,
     modifier: Modifier = Modifier,
 ) {
+    val haptic = LocalHapticFeedback.current
+    var orderedPacks by remember { mutableStateOf(packs) }
+    val lazyListState = rememberLazyListState()
+    // 库在拖拽跨越标签时回调 (from, to)：仅更新本地临时顺序保证视觉跟手，
+    // 真正的持久化在拖拽结束（onDragStopped）时统一上报一次，避免拖拽途中反复写库。
+    val reorderableState = rememberReorderableLazyListState(lazyListState) { from, to ->
+        orderedPacks = orderedPacks.moved(from.index, to.index)
+    }
+    // 非拖拽状态下以外部数据为准（更新/新增/删除包）；拖拽中不覆盖本地临时顺序，
+    // 避免持久化回流打断正在进行的拖拽。isAnyItemDragging 由库维护。
+    LaunchedEffect(packs) {
+        if (!reorderableState.isAnyItemDragging) {
+            orderedPacks = packs
+        }
+    }
     Column(
         modifier = modifier
             .fillMaxWidth()
@@ -363,19 +410,30 @@ private fun IconPackTabStrip(
     ) {
         LazyRow(
             modifier = Modifier.fillMaxWidth().height(58.dp),
+            state = lazyListState,
             horizontalArrangement = Arrangement.spacedBy(0.dp),
             verticalAlignment = Alignment.Bottom,
         ) {
-            items(packs, key = { it.id.value }) { pack ->
+            items(orderedPacks, key = { it.id.value }) { pack ->
                 val selected = pack.id == selectedPack.id
-                IconPackTab(
-                    pack = pack,
-                    selected = selected,
-                    strings = strings,
-                    onSelectPack = { onSelectPack(pack) },
-                    onUpdatePack = { onUpdatePack(pack) },
-                    onDeletePack = { onDeletePack(pack) },
-                )
+                ReorderableItem(reorderableState, key = pack.id.value) { isDragging ->
+                    IconPackTab(
+                        pack = pack,
+                        selected = selected,
+                        isDragging = isDragging,
+                        updating = updatingPackId == pack.id.value,
+                        strings = strings,
+                        onSelectPack = { onSelectPack(pack) },
+                        onUpdatePack = { onUpdatePack(pack) },
+                        onDeletePack = { onDeletePack(pack) },
+                        // longPressDraggableHandle 是 ReorderableItem 内容作用域的成员扩展，只能在此处构造：
+                        // 长按整个标签即进入拖拽（R2），与父层手势冲突问题由库解决。
+                        dragHandleModifier = Modifier.longPressDraggableHandle(
+                            onDragStarted = { haptic.performHapticFeedback(HapticFeedbackType.LongPress) },
+                            onDragStopped = { onReorderPacks(orderedPacks.map { it.id }) },
+                        ),
+                    )
+                }
             }
         }
         Box(
@@ -387,23 +445,48 @@ private fun IconPackTabStrip(
     }
 }
 
+private fun <T> List<T>.moved(fromIndex: Int, toIndex: Int): List<T> =
+    toMutableList().apply {
+        val item = removeAt(fromIndex)
+        add(toIndex, item)
+    }
+
 @Composable
 private fun IconPackTab(
     pack: IconPack,
     selected: Boolean,
+    isDragging: Boolean,
+    updating: Boolean,
     strings: IconManagementStrings,
     onSelectPack: () -> Unit,
     onUpdatePack: () -> Unit,
     onDeletePack: () -> Unit,
+    dragHandleModifier: Modifier,
 ) {
     val contentColor = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
-    Column(modifier = Modifier.width(220.dp).height(58.dp)) {
+    val interactionSource = remember { MutableInteractionSource() }
+    val hovered by interactionSource.collectIsHoveredAsState()
+    // R3 + 阴影一致性：选中标签与悬停标签使用相同的圆角抬升阴影，避免两者视觉不一致；
+    // 拖拽中的标签额外抬升给出「被拾起」反馈。
+    val elevated = selected || hovered
+    val tabShape = if (elevated) RoundedCornerShape(topStart = 12.dp, topEnd = 12.dp) else RoundedCornerShape(0.dp)
+    val shadowElevation by animateDpAsState(
+        targetValue = when {
+            isDragging -> 8.dp
+            elevated -> 4.dp
+            else -> 0.dp
+        },
+        label = "icon-pack-tab-elevation",
+    )
+    Column(modifier = dragHandleModifier.width(220.dp).height(58.dp)) {
         YanamixActionSurface(
             onClick = onSelectPack,
             modifier = Modifier.fillMaxWidth().weight(1f),
-            shape = RoundedCornerShape(0.dp),
-            color = MaterialTheme.colorScheme.surface,
+            shape = tabShape,
+            color = if (selected) MaterialTheme.colorScheme.surfaceContainerHigh else MaterialTheme.colorScheme.surface,
             contentColor = contentColor,
+            shadowElevation = shadowElevation,
+            interactionSource = interactionSource,
             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
         ) {
             Row(
@@ -419,12 +502,21 @@ private fun IconPackTab(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
                 )
-                PackActionsMenu(
-                    strings = strings,
-                    onUpdate = onUpdatePack,
-                    onDelete = onDeletePack,
-                    contentColor = contentColor,
-                )
+                if (updating) {
+                    // 单标签更新：仅在该标签内以小圈指示（不全页覆盖，也不切换选中焦点）。
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(18.dp),
+                        strokeWidth = 2.dp,
+                        color = contentColor,
+                    )
+                } else {
+                    PackActionsMenu(
+                        strings = strings,
+                        onUpdate = onUpdatePack,
+                        onDelete = onDeletePack,
+                        contentColor = contentColor,
+                    )
+                }
             }
         }
         Box(
