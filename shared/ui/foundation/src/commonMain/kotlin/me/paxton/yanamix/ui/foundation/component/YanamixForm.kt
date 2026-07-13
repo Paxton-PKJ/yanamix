@@ -200,6 +200,9 @@ fun YanamixPanelHeader(
     onClose: () -> Unit,
     closeContentDescription: String,
     modifier: Modifier = Modifier,
+    actionContentDescription: String? = null,
+    onAction: (() -> Unit)? = null,
+    actionIcon: (@Composable () -> Unit)? = null,
 ) {
     Column(modifier = modifier.fillMaxWidth()) {
         Row(
@@ -215,6 +218,13 @@ fun YanamixPanelHeader(
                 color = MaterialTheme.colorScheme.onSurface,
                 modifier = Modifier.weight(1f),
             )
+            if (actionContentDescription != null && onAction != null && actionIcon != null) {
+                YanamixIconButton(
+                    onClick = onAction,
+                    contentDescription = actionContentDescription,
+                    icon = actionIcon,
+                )
+            }
             YanamixIconButton(
                 onClick = onClose,
                 contentDescription = closeContentDescription,

@@ -287,23 +287,25 @@ shared:danmaku:danmaku-source-dandanplay
 > v1.8 修订（ADR-0032）：源管理改为「内置 `dandanplay` 源（只做开关，不可删/不可编辑地址）+ 用户添加 `dandanplay-compatible` 自部署源（名称 + 地址，可删/可开关）」。添加弹幕源对话框只对 `dandanplay-compatible` 生效，收名称 + 地址。弹弹play 凭证配置（AppId/AppSecret）暂不暴露 UI，后续按需补充。
 >
 > v1.14 修订（ADR-0035）：设置页弹幕分区增「字体管理」子项——导入用户字体文件（.ttf/.otf，从内部 name table 读 family name 作显示名，写入 app 私有 fonts 目录）、切换已导入字体、粗体开关。字体切换/粗体与 D6 播放器面板共用同一份 `DanmakuConfig.fontId`/`bold`，双向经 `DanmakuSettingsRepository.setConfig` 持久化（read-merge-write，不覆盖播放器面板 owns 的 opacity/speed 等）。导入仅 D5 有；切换/粗体 D5、D6 都有。
+>
+> v1.19 修订（ADR-0039 v1.1，当前有效）：D5 管理 UI 重组。上方 v1.14 的「D5 粗体开关」已废弃 / Superseded，粗体仅留 D6；D5 字体区只保留「字体管理」入口，弹窗内完成导入/删除/选择。D5 重新提供 `DanmakuConfig.enabled` 全局「启用弹幕」开关；源区收敛为总开关 + 源管理弹窗（标题行添加、逐项启停/删除，内置 dandanplay 删除按钮置灰）；关键词黑名单改名「弹幕过滤」，以可换行标签直接管理（点击主体启停、`×` 删除、纯文本/正则视觉区分、显示操作提示，标题行加号打开输入弹窗）。D6 过滤卡同步改为同款标签直接管理，不再打开第二层列表弹窗。
 
-**目标**：设置页弹幕分区，供用户管理弹幕源、源凭证、关键词黑名单与弹幕字体（低频全局配置）。
+**目标**：设置页弹幕子页，供用户控制弹幕总开关并管理弹幕源、源凭证、弹幕过滤规则与弹幕字体（低频全局配置）。
 
 任务：
 
 - [x] 设置页「弹幕」分区：
-  - 弹幕源列表（启停 Switch + 删除 + 添加按钮）；内置 `dandanplay` 源不可删除，用户添加的 `dandanplay-compatible` 源可删除
+  - 「弹幕源」：全局「启用弹幕」开关 + 「管理弹幕源」入口；管理弹窗标题行带添加按钮，逐项启停/删除，内置 `dandanplay` 删除按钮置灰，用户添加的 `dandanplay-compatible` 源可删除
   - 添加弹幕源对话框（名称 + 地址，固定添加 `dandanplay-compatible` 类型，兼容弹弹play协议的自部署源如 danmu_api）
-  - 关键词黑名单管理：列表 + 添加/删除/启停 + 正则开关
-  - 字体管理（v1.14 / ADR-0035）：导入用户字体文件（.ttf/.otf，按内部 name table family 名作显示名，写 app 私有 fonts 目录）、切换已导入字体（含「默认」）、粗体开关、删除已导入字体；导入编排 `SettingsStateHolder.importDanmakuFont`（乐观更新 + 异步写盘 + 失败回滚 + 显式报错，扩展名校验仅放行 .ttf/.otf）
+  - 「弹幕过滤」：单一标签式管理项；规则标签支持启停/删除，纯文本与正则视觉区分，标题行加号打开输入 + 正则开关弹窗
+  - 「弹幕字体」：单一字体管理入口；弹窗导入用户字体文件（.ttf/.otf，按内部 name table family 名作显示名，写 app 私有 fonts 目录）、切换已导入字体（含「默认」）、删除已导入字体；D5 不再提供粗体，粗体仅留 D6
 - [x] 所有新增文案通过 `localizedAppText(simplifiedChinese=..., english=...)` 国际化
 - [x] 设置变更即时持久化到 `DanmakuSettingsRepository`
 
 完成标准：
 
-- 设置页弹幕分区可增删自部署源、开关内置/用户源、管理关键词黑名单
-- 设置页弹幕分区可导入/删除/切换字体、开关粗体
+- 设置页弹幕子页可开关弹幕总显示、增删自部署源、开关内置/用户源、以标签管理弹幕过滤规则
+- 设置页弹幕子页可导入/删除/切换字体；粗体仅在播放器 D6 面板调节
 - 修改即时持久化
 - 中英文文案均可用
 
@@ -316,6 +318,8 @@ shared:danmaku:danmaku-source-dandanplay
 > v1.6 修订：澄清「源启停」职责——D5 设置页与 D6 播放器面板的源启停**共用同一份持久化 `danmaku.sources`**，不引入会话级临时覆盖状态。D5 定位为「源生命周期管理（增删 + 凭证 + 全局启停）」，D6 定位为「播放时快捷操作（启停同一份数据 + 重新匹配 + 手动选集 + 渲染参数）」。原 v1.5「消除临时启停源职责重叠」指消除重复的临时覆盖语义，而非禁止两入口共用持久化数据。
 >
 > v1.14 修订（ADR-0035）：面板增「字体切换 + 粗体」两项高频渲染参数（导入入口仍在 D5）。字体切换在已导入字体列表 + 「默认」间切换，与 D5 共用同一份 `DanmakuConfig.fontId`/`bold`，即时生效并持久化。`DanmakuHost` 接收 `fontFamily`/`bold` 参数；`PlayerDanmakuEffect` 把 `config.fontId` 经 `DanmakuFontStore.fontFile` 解析为磁盘路径、`rememberFontFamilyFromFile` 加载为 `FontFamily` 注入（fontId 为 null 或字体已被删除时回退平台默认，不阻断渲染）。测量器缓存 key 已编码 fontFamily/bold，字体/粗体变更触发重测 + 已显示弹幕重排。
+>
+> v1.19 修订（ADR-0039 v1.1，当前有效）：字体切换仍与 D5 共用 `fontId`，但粗体只保留在 D6；屏蔽词卡改名「弹幕过滤」，直接显示可换行标签与添加按钮，不再通过「入口行 + 管理弹窗」。标签点击切换启停、`×` 删除，并显示操作提示；数据仍写同一份 `danmaku.blocklist`，即时过滤契约不变。
 
 **目标**：播放控制层内弹幕面板，承载全部高频渲染参数即时调节，以及匹配失败时的手动选集兜底。
 
@@ -411,6 +415,7 @@ shared:danmaku:danmaku-source-dandanplay
 | 2026-07-03 | v1.16 | 修复屏蔽词即时/后续屏蔽不生效（注入路径修订） | 见 ADR-0036 §2 修订与 fix report 修订 v1。v1.15 把谓词编译放 `danmakuContent` lambda 内、经 `DanmakuHost.blockPredicate` 参数注入，实测「播放中添加屏蔽词即时与后续屏蔽均不生效」。根因：`danmakuContent` lambda 实际在 overlay 独立 composition（桌面 overlay HWND / Android surface）内 invoke，`blocklist` 是 collectAsState，跨 composition 订阅不可靠——blocklist 变化未驱动 lambda 重组，谓词从不更新（字体/粗体生效靠同 composition 的 `danmakuState.config` mutableStateOf，不能证明 blocklist 跨 composition 订阅成立）。修复：谓词编译与注入改在 `rememberPlayerDanmakuController` 父组合作用域 `LaunchedEffect(blocklist) { danmakuState.setBlockPredicate(...) }`（blocklist 作 key 在父作用域直接读取 → 订阅同 composition 作用域，可靠）；移除 `DanmakuHost` 的 `blockPredicate` 参数与对应 LaunchedEffect（避免默认 `{false}` 覆盖父作用域注入）；`DanmakuHostState.setBlockPredicate` 由 internal 改 public（跨模块调用）。决策不变（ADR-0036 渲染层过滤职责不变），仅注入实现路径修正。全量 desktop + Android 编译通过 |
 | 2026-07-03 | v1.17 | overlay 屏蔽词管理 UI 改版：卡内入口行 + 管理弹窗（小变更） | 见 ADR-0036 §4 修订与 `docs/fix-reports/danmaku-blocklist-overlay-panel-ui.md`。D6 屏蔽词卡从「卡内列表 + 独立添加弹窗」改为「卡内入口行 + 管理弹窗」：①`BlocklistSummaryRow`——单行显示 `N 条规则 · M 条生效`（空态「未设置屏蔽词」）+ 编辑图标按钮（`Icons.Filled.Edit`）打开管理弹窗，卡片不再铺列表、不占纵向高度；②`BlocklistManageDialog`——复刻 `ManualSelectionDialog` 外壳的 overlay `Popup`（居中定位 + 弹性进出动画 + 半透 Surface），宽 320–420，内部上半限高滚动列表（复用 `BlocklistRow` 启停/删除，空态引导）+ 下半内联添加表单（输入框 + 正则开关 + 即时校验正则非法/重复 + 添加按钮，添加后清空不关面板，新条目默认启用）；③删除旧 `BlocklistSection` 与独立 `AddBlocklistDialog`（添加表单并入管理弹窗，避免两层 Popup 嵌套）；④打开弹窗同口径收起设置卡片组（`cardsExpandTarget` 同时扣两个弹窗），两弹窗互斥不加显式锁；⑤删除低危不二次确认；⑥全部文案 `localizedAppText`，按钮「管理屏蔽词」/面板标题「屏蔽词管理」略区分。不改回调签名/注入链路/数据流，`GROUP_CARD_COUNT` 维持 8。全量 desktop + Android 编译通过 |
 | 2026-07-07 | v1.18 | 设置页弹幕设置项统合为独立路由子页 + StateHolder 拆分（中变更） | 见 ADR-0039 与 `docs/architecture/01-navigation-map.md`。D5 设置页内联弹幕分区（`DanmakuSettingsSection`）改为独立 `AppRoute.DanmakuSettings` 路由子页（对齐 `AppearanceSettings` / `PlayerInteractionSettings`）：①新增 `DanmakuSettingsScreen`（`verticalScroll` + 三段 `SectionHeader`：弹幕源 / 屏蔽关键词 / 字体，字体段顺序 选择器→已导入列表→导入按钮→加粗开关）+ `DanmakuSettingsRoute`；②新建独立 `DanmakuSettingsStateHolder` + `DanmakuSettingsUiState`，把弹幕全部逻辑（源增删启停、dandanplay 凭证 `TokenStore`、屏蔽词、字体导入/选择/加粗）从 `SettingsStateHolder` 完整迁出，`SettingsStateHolder` 构造函数移除 `danmakuSettingsRepository` / `danmakuFontStore` / `tokenStore` 依赖；③沿用一次性 `get` + 乐观更新 + 异步持久化范式（非响应式 observe），行为与旧内联段落一致，`persistConfig` read-merge-write 不覆盖播放器面板 owns 的 opacity/speed 等字段；④`SettingsScreen` 弹幕入口 Row 置于「交互与界面选项」之后，静态副标题「弹幕源、屏蔽关键词与字体」，`onNavigateToDanmaku` push 进入；⑤`App.kt` 经 `nav.entryHolder` 创建 `DanmakuSettingsStateHolder`、`PageBackAction` 包裹、`backLabel` 复用 `strings.backToSettings`；⑥删除旧 `DanmakuSettingsSection.kt`；⑦新增文案经 `localizedAppText` i18n。范围限于原设置页已有的源/屏蔽词/字体，不引入 `DanmakuConfig` 运行时渲染参数。全量 desktop + Android 编译通过 |
+| 2026-07-13 | v1.19 | 弹幕设置/播放器过滤器管理 UI 重组（中变更） | 见 ADR-0035 v1.1、ADR-0039 v1.1 与导航地图。D5：共享 `SectionHeader` 强化层级；源区改为总开关 + 管理弹窗，逐项源操作按当前列表索引定位（不新增持久化 id），内置源删除按钮置灰；屏蔽关键词改名弹幕过滤并用标签直接管理，显示启停/删除操作提示；字体区只保留字体管理弹窗，D5 粗体入口废弃、粗体仅留 D6。D6：过滤卡改为同款标签直接管理，移除第二层列表弹窗。持久化键、provider/过滤/字体数据模型与导航契约不变 |
 
 ## D4/D6 联调验证项（v1.9 起，待真机确认）
 

@@ -31,9 +31,13 @@
 
 `SettingsStateHolder` 随之移除 `DanmakuSettingsRepository` / `DanmakuFontStore` / `TokenStore` 三项依赖，只保留外观/语言/缓存/诊断。新 Holder 沿用一次性 `get` + 乐观更新 + 写盘回滚 + read-merge-write 的既有约定，**行为与拆分前完全等价**（未改持久化时序语义，未改 `DanmakuConfig` 合并口径）。
 
+> **2026-07-13 v1.1 修订（当前有效）**：D5 子页重新接入 `DanmakuConfig.enabled` 全局开关，`DanmakuSettingsUiState` 新增 `enabled`、Holder 新增 `toggleEnabled`，继续以 read-merge-write 只更新目标字段。上方字体职责中的 `toggleBold` 已废弃 / Superseded，`bold` 仅留 D6。源启停/删除回调由 `providerId` 改为当前列表项索引，避免多个 `dandanplay-compatible` 条目因共享 providerId（甚至名称/地址完全相同）被同时修改；不新增持久化 id。
+
 ### 3. 布局优化：三小节 + 共享 `SectionHeader`
 
 弹幕子页 `DanmakuSettingsScreen` 整页 `verticalScroll`，三个小节（弹幕源 / 屏蔽关键词 / 字体）以 `ui.foundation` 的共享 `SectionHeader` 分隔；字体小节内部理顺为「字体选择器 → 已导入列表 → 导入按钮 → 粗体开关」。交互子页 `PlayerInteractionSettingsScreen` 的私有 `InteractionSectionHeader` 保持不动（不扩大本次改动范围），视觉上两者已足够接近。
+
+> **2026-07-13 v1.1 修订（当前有效）**：上方原布局已废弃 / Superseded，三小节改为：①「弹幕源」只含「启用弹幕」与「管理弹幕源」，源列表收进标题行带添加按钮的居中管理弹窗；②「弹幕过滤」只含一个标签式「弹幕过滤器管理」设置项，标题行加号打开输入弹窗，标签主体切换启停、`×` 删除，并显示操作提示；③「弹幕字体」只含「字体管理」入口，居中弹窗标题行提供添加按钮，列表承担默认/用户字体选择与用户字体删除。播放器 D6 的过滤器卡同步采用标签式直接管理，不再先打开第二层列表弹窗。共享 `SectionHeader` 统一为设置子页分区标题样式，交互子页也复用它，以明确页面主标题 / 分区标题 / 设置项标题与副标题层级。
 
 ## Consequences
 

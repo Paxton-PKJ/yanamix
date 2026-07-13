@@ -12,6 +12,7 @@ import me.paxton.yanamix.data.danmaku.DanmakuFontEntry
 import me.paxton.yanamix.data.danmaku.DanmakuFontStore
 import me.paxton.yanamix.data.danmaku.DanmakuSettingsRepository
 import me.paxton.yanamix.data.danmaku.DanmakuSourceEntry
+import me.paxton.yanamix.data.danmaku.RealDanmakuSettingsRepository
 import me.paxton.yanamix.danmaku.api.DanmakuConfig
 import me.paxton.yanamix.danmaku.api.FontNameTableParser
 import me.paxton.yanamix.domain.settings.AppDisplayLanguage
@@ -44,11 +45,11 @@ class DanmakuSettingsStateHolder(
             val dandanplayAppId = tokenStore.read(DANDANPLAY_TOKEN_KEY_APP_ID) ?: ""
             val dandanplayAppSecret = tokenStore.read(DANDANPLAY_TOKEN_KEY_APP_SECRET) ?: ""
             _state.value = _state.value.copy(
+                enabled = config.enabled,
                 sources = sources,
                 blocklist = blocklist,
                 fonts = fonts,
                 fontId = config.fontId,
-                bold = config.bold,
                 dandanplayAppId = dandanplayAppId,
                 dandanplayAppSecret = dandanplayAppSecret,
             )
@@ -57,18 +58,26 @@ class DanmakuSettingsStateHolder(
 
     // ---- 弹幕源管理 ----
 
-    fun toggleSource(providerId: String, enabled: Boolean) {
+    fun toggleEnabled(enabled: Boolean) {
         val current = _state.value
-        val updated = current.sources.map { source ->
-            if (source.providerId == providerId) source.copy(enabled = enabled) else source
+        _state.value = current.copy(enabled = enabled)
+        scope.launch { persistConfig { it.copy(enabled = enabled) } }
+    }
+
+    fun toggleSource(index: Int, enabled: Boolean) {
+        val current = _state.value
+        val updated = current.sources.mapIndexed { sourceIndex, source ->
+            if (sourceIndex == index) source.copy(enabled = enabled) else source
         }
         _state.value = current.copy(sources = updated)
         scope.launch { danmakuSettingsRepository.setSources(updated) }
     }
 
-    fun deleteSource(providerId: String) {
+    fun deleteSource(index: Int) {
         val current = _state.value
-        val updated = current.sources.filterNot { it.providerId == providerId }
+        val target = current.sources[index]
+        if (target.providerId == RealDanmakuSettingsRepository.BUILTIN_DANDANPLAY_PROVIDER_ID) return
+        val updated = current.sources.filterIndexed { sourceIndex, _ -> sourceIndex != index }
         _state.value = current.copy(sources = updated)
         scope.launch { danmakuSettingsRepository.setSources(updated) }
     }
@@ -225,15 +234,6 @@ class DanmakuSettingsStateHolder(
         val current = _state.value
         _state.value = current.copy(fontId = id)
         scope.launch { persistConfig { it.copy(fontId = id) } }
-    }
-
-    /**
-     * 切换弹幕粗体。仅持久化 config.bold。
-     */
-    fun toggleBold(enabled: Boolean) {
-        val current = _state.value
-        _state.value = current.copy(bold = enabled)
-        scope.launch { persistConfig { it.copy(bold = enabled) } }
     }
 
     /** 清除字体导入/删除的即时错误提示。 */

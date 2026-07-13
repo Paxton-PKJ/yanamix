@@ -176,7 +176,7 @@ fun SettingsScreen(
 
         HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp))
 
-        // 弹幕入口：进入弹幕设置子页面（弹幕源 / 屏蔽关键词 / 字体）。见 ADR-0039。
+        // 弹幕入口：进入弹幕设置子页面（弹幕源 / 弹幕过滤 / 弹幕字体）。见 ADR-0039 v1.1。
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -191,8 +191,8 @@ fun SettingsScreen(
                 )
                 Text(
                     text = localizedAppText(
-                        simplifiedChinese = "弹幕源、屏蔽关键词与字体",
-                        english = "Sources, blocked keywords, and fonts",
+                        simplifiedChinese = "弹幕源、弹幕过滤与弹幕字体",
+                        english = "Sources, danmaku filters, and danmaku fonts",
                     ),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
