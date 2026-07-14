@@ -33,6 +33,7 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -74,6 +75,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
@@ -88,6 +90,7 @@ import androidx.compose.ui.layout.boundsInParent
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.layout.SubcomposeLayout
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.platform.LocalDensity
@@ -147,6 +150,9 @@ private const val ServerCardDraggingScale = 1.08f
 private const val TagEditorDraggingScale = 1.06f
 private val ServerGridCardHeight = 160.dp
 private val ServerGridMinCellWidth = 220.dp
+private val ServerListTagColumnMaxWidth = 280.dp
+private val ServerListColumnSpacing = 8.dp
+private val ServerListTagColumnEndSpacing = 4.dp
 private val TagEditorHorizontalPadding = 12.dp
 private val TagEditorVerticalPadding = 8.dp
 private val TagEditorRemoveButtonSize = 32.dp
@@ -850,13 +856,23 @@ private fun ServerCardItem(
                         strings = statusStrings,
                     )
                     Spacer(Modifier.height(6.dp))
-                    ServerCardTagsPreview(
-                        items = serverCardTagItems(server, statusStrings),
-                        onOverflowClick = onEditTags,
-                        compactLayout = true,
-                    )
-                    Spacer(Modifier.weight(1f))
-                    Spacer(Modifier.height(6.dp))
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth()
+                            .clipToBounds(),
+                    ) {
+                        ServerCardTagsPreview(
+                            items = serverCardTagItems(server, statusStrings),
+                            onOverflowClick = onEditTags,
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(bottom = 6.dp)
+                                .clipToBounds(),
+                            compactLayout = true,
+                            maxLines = Int.MAX_VALUE,
+                        )
+                    }
                     ServerCollectionCountsRow(details.collectionCounts, statusStrings)
                 }
             } else {
@@ -870,25 +886,45 @@ private fun ServerCardItem(
                             Spacer(modifier = Modifier.width(4.dp))
                         }
                     }
-                    Column(modifier = Modifier.weight(1f)) {
-                        ServerCardIdentity(
-                            server = server,
-                            strings = statusStrings,
-                        )
-                        Spacer(Modifier.height(4.dp))
-                        ServerCardMetadataRow(
-                            server = server,
-                            details = details,
-                            usernameVisible = usernameVisible,
-                            lastPlayedVisible = lastPlayedVisible,
-                            strings = statusStrings,
-                        )
-                        ServerCardTagsPreview(
-                            items = serverCardTagItems(server, statusStrings),
-                            onOverflowClick = onEditTags,
-                        )
-                        ServerCollectionCountsRow(details.collectionCounts, statusStrings)
-                    }
+                    ServerListCardColumns(
+                        modifier = Modifier.weight(1f).heightIn(min = 72.dp),
+                        information = {
+                            Column {
+                                ServerCardIdentity(
+                                    server = server,
+                                    strings = statusStrings,
+                                )
+                                Spacer(Modifier.height(4.dp))
+                                ServerGridCardMetadataRow(
+                                    server = server,
+                                    details = details,
+                                    usernameVisible = usernameVisible,
+                                    lastPlayedVisible = lastPlayedVisible,
+                                    strings = statusStrings,
+                                    modifier = Modifier,
+                                )
+                            }
+                        },
+                        counts = {
+                            ServerCollectionCountsRow(
+                                state = details.collectionCounts,
+                                strings = statusStrings,
+                                spreadAcrossWidth = false,
+                            )
+                        },
+                        tags = {
+                            ServerCardTagsPreview(
+                                items = serverCardTagItems(server, statusStrings),
+                                onOverflowClick = onEditTags,
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .padding(vertical = 4.dp)
+                                    .clipToBounds(),
+                                compactLayout = true,
+                                maxLines = Int.MAX_VALUE,
+                            )
+                        },
+                    )
                     ServerCardOptionsButton(
                         onEdit = onEdit,
                         onDeleteRequested = onDeleteRequested,
@@ -915,6 +951,81 @@ private fun ServerCardItem(
     }
 }
 
+private enum class ServerListCardSlot {
+    Information,
+    Counts,
+    Tags,
+}
+
+@Composable
+private fun ServerListCardColumns(
+    information: @Composable () -> Unit,
+    counts: @Composable () -> Unit,
+    tags: @Composable () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    SubcomposeLayout(modifier = modifier) { constraints ->
+        val informationMaxWidth = (constraints.maxWidth * 0.65f).roundToInt()
+        val looseInformationConstraints = constraints.copy(
+            minWidth = 0,
+            maxWidth = informationMaxWidth,
+            minHeight = 0,
+        )
+        val informationPlaceable = subcompose(ServerListCardSlot.Information, information)
+            .single()
+            .measure(looseInformationConstraints)
+        val countsPlaceable = subcompose(ServerListCardSlot.Counts, counts)
+            .single()
+            .measure(looseInformationConstraints)
+        val informationWidth = maxOf(informationPlaceable.width, countsPlaceable.width)
+        val countsSpacing = 6.dp.roundToPx()
+        val layoutHeight = (informationPlaceable.height + countsSpacing + countsPlaceable.height)
+            .coerceIn(constraints.minHeight, constraints.maxHeight)
+        val columnSpacing = ServerListColumnSpacing.roundToPx()
+        val endSpacing = ServerListTagColumnEndSpacing.roundToPx()
+        val tagColumnWidth = serverListTagColumnWidth(
+            containerWidth = constraints.maxWidth,
+            informationWidth = informationWidth,
+            columnSpacing = columnSpacing,
+            endSpacing = endSpacing,
+            preferredWidth = ServerListTagColumnMaxWidth.roundToPx(),
+        )
+        val tagsPlaceable = subcompose(ServerListCardSlot.Tags, tags)
+            .singleOrNull()
+            ?.measure(
+                constraints.copy(
+                    minWidth = tagColumnWidth,
+                    maxWidth = tagColumnWidth,
+                    minHeight = layoutHeight,
+                    maxHeight = layoutHeight,
+                ),
+            )
+
+        layout(width = constraints.maxWidth, height = layoutHeight) {
+            informationPlaceable.placeRelative(x = 0, y = 0)
+            countsPlaceable.placeRelative(
+                x = 0,
+                y = layoutHeight - countsPlaceable.height,
+            )
+            tagsPlaceable?.placeRelative(
+                x = informationWidth + columnSpacing,
+                y = 0,
+            )
+        }
+    }
+}
+
+internal fun serverListTagColumnWidth(
+    containerWidth: Int,
+    informationWidth: Int,
+    columnSpacing: Int,
+    endSpacing: Int,
+    preferredWidth: Int,
+): Int = minOf(
+    preferredWidth,
+    (containerWidth - informationWidth - columnSpacing - endSpacing).coerceAtLeast(0),
+)
+
 @Composable
 private fun ServerCardIdentity(
     server: ServerProfile,
@@ -925,6 +1036,7 @@ private fun ServerCardIdentity(
         Text(
             text = server.name,
             style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.Bold,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
@@ -1025,6 +1137,7 @@ private fun ServerGridCardMetadataRow(
     usernameVisible: Boolean,
     lastPlayedVisible: Boolean,
     strings: ServerCardStatusStrings,
+    modifier: Modifier = Modifier.fillMaxWidth(),
 ) {
     val presentation = serverGridCardMetadataPresentation(
         server = server,
@@ -1036,7 +1149,7 @@ private fun ServerGridCardMetadataRow(
     ) ?: return
 
     Row(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = modifier,
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (presentation.showSessionDot) {
@@ -1074,10 +1187,18 @@ internal fun serverCardSeriesCountText(state: ServerCardFieldState<ServerCardCol
 private fun ServerCollectionCountsRow(
     state: ServerCardFieldState<ServerCardCollectionCounts>,
     strings: ServerCardStatusStrings,
+    spreadAcrossWidth: Boolean = true,
 ) {
     val movieCount = serverCardMovieCountText(state)
     val seriesCount = serverCardSeriesCountText(state)
-    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+    Row(
+        modifier = if (spreadAcrossWidth) Modifier.fillMaxWidth() else Modifier,
+        horizontalArrangement = if (spreadAcrossWidth) {
+            Arrangement.SpaceBetween
+        } else {
+            Arrangement.spacedBy(20.dp)
+        },
+    ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Icon(
                 imageVector = Icons.Filled.Movie,
@@ -1268,15 +1389,18 @@ internal fun serverTypeSubtitle(
 internal fun ServerCardTagsPreview(
     items: List<ServerCardTagItem>,
     onOverflowClick: () -> Unit,
+    modifier: Modifier = Modifier,
     compactLayout: Boolean = false,
+    maxLines: Int = 2,
 ) {
     if (items.isEmpty()) return
     val snapshot = items.toList()
     // Contextual Flow 会独立重组子项；以列表内容为 key 重建布局，确保 itemCount 与 index lookup 来自同一快照。
     key(snapshot) {
         ContextualFlowRow(
+            modifier = modifier,
             itemCount = snapshot.size,
-            maxLines = 2,
+            maxLines = maxLines,
             overflow = ContextualFlowRowOverflow.expandIndicator {
                 val remaining = remainingTagCount(totalItemCount, shownItemCount)
                 ServerUserTagChip(

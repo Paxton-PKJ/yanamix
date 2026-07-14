@@ -481,3 +481,23 @@ v1.172 移除拖拽项自身 `animateBounds` 后，用户复验症状完全相�
 - 启动最新 Desktop 并打开真实 `mebian` 标签编辑弹窗，确认布局与运行无异常。computer-use 的通用 `drag` 没有长按持续时间参数，未触发 `detectDragGesturesAfterLongPress`，因此仍需用户人工复验动态跟手与避让效果。
 - 未新增标签数量/长度、拖拽距离、超时、重试、截断、降级或静默回退。
 
+## 25. v1.174 调整 List/Grid 标签空间与数量行定位
+
+### 修复
+
+- List 改为先测量信息块与数量行，再将 Movie/Series 数量固定放在信息列底部；标签列在信息列右侧 `8.dp` 处开始。
+- List 标签列沿用既有 `280.dp` 首选最大宽度；卡片变窄时先消耗标签列右侧空白，仅剩 `4.dp` 卡片内留白后才压缩标签列。
+- List 标签预览使用保留上下 `4.dp` 后的卡片完整高度；Grid 标签预览使用元数据行与底部数量行之间的全部剩余高度，溢出继续通过既有 `+N` 进入完整标签云。
+- List/Grid 共用的服务器 identity 标题使用 `FontWeight.Bold`。
+
+### 边界
+
+- `280.dp` 是任务既有的 List 标签视觉首选宽度，不是标签文本长度或数量上限；`8.dp`/`4.dp` 只控制卡片内列间距与右侧留白。
+- 未改变标签持久化、排序、删除、溢出入口、服务器卡片点击、拖拽排序、数据读取或导航契约。
+
+### 验证
+
+- 新增标签列宽度边界测试；定向 Desktop 测试 `BUILD SUCCESSFUL in 53s`，51 actionable tasks。
+- `:shared:feature:server-management:allTests` + Android Mobile/TV/Desktop 编译 `BUILD SUCCESSFUL in 2m 11s`，282 actionable tasks 全部执行。
+- 真实 Desktop 800×600 复验：List 的多行标签、信息列底部数量与粗体标题正确；Grid 标签下边界位于数量行上方，标题与数量行正确。Android/TV 本轮未执行真机视觉验证。
+

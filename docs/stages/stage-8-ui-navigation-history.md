@@ -10,6 +10,16 @@
 
 ## 执行留痕
 
+##### v1.174（2026-07-14）
+
+状态：**调整服务器 List/Grid 卡片标签空间与信息底线**（小变更）。
+
+用户复验 List 后确认：标签列应紧跟信息列，只在标签列右侧剩余空间缩至卡片内小间距时才开始压缩；固定两行会浪费卡片纵向空间。当前规则将 v1.163-v1.166 的卡片固定两行预览标记为 Superseded：List 标签使用保留上下边距后的卡片完整高度，Grid 标签使用元数据与数量行之间的全部剩余高度，溢出仍由既有 `+N` 入口承接。List 的 Movie/Series 数量固定在信息列底部，两种模式的服务器标题统一加粗。
+
+实现保持既有 `280.dp` List 标签首选最大宽度；信息列与标签列间距为 `8.dp`，标签列右侧仅保留 `4.dp` 卡片内视觉留白后才压缩。这些数值只控制卡片布局，不限制标签数量或长度，不截断持久化数据。
+
+验证：新增 `listTagColumnOnlyCompressesAfterTheTrailingSpaceReachesItsReserve`，覆盖宽屏首选宽度、恰好到达右侧保留距离和再缩窄 1px 三个边界；定向 `desktopTest --rerun-tasks` `BUILD SUCCESSFUL in 53s`，51 actionable tasks。完整 `server-management:allTests` 与 Android Mobile/TV、Desktop 编译 `BUILD SUCCESSFUL in 2m 11s`，282 actionable tasks 全部执行。真实 Desktop 800×600 先后复验 List/Grid：List 的 `mebian` 标签使用三行且数量贴信息列底部；Grid 标签止于数量行上方；两种模式标题均为粗体。Android/TV 本轮只完成编译，不声称真机视觉验收。
+
 ##### v1.173（2026-07-14）
 
 状态：**修复标签换位目标逐帧反转**（小变更，见 ADR-0046 v1.10）。

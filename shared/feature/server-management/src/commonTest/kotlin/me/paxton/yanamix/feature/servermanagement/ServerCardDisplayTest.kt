@@ -259,6 +259,40 @@ class ServerCardDisplayTest {
     }
 
     @Test
+    fun listTagColumnOnlyCompressesAfterTheTrailingSpaceReachesItsReserve() {
+        assertEquals(
+            280,
+            serverListTagColumnWidth(
+                containerWidth = 600,
+                informationWidth = 200,
+                columnSpacing = 8,
+                endSpacing = 4,
+                preferredWidth = 280,
+            ),
+        )
+        assertEquals(
+            280,
+            serverListTagColumnWidth(
+                containerWidth = 492,
+                informationWidth = 200,
+                columnSpacing = 8,
+                endSpacing = 4,
+                preferredWidth = 280,
+            ),
+        )
+        assertEquals(
+            279,
+            serverListTagColumnWidth(
+                containerWidth = 491,
+                informationWidth = 200,
+                columnSpacing = 8,
+                endSpacing = 4,
+                preferredWidth = 280,
+            ),
+        )
+    }
+
+    @Test
     fun nonReadyAndUnknownCountsUseDashWhileReadyZeroUsesZero() {
         val failure = ServerCardFieldState.Failure(
             DomainResult.Failure(DomainError.ExternalFailure("failed")),
