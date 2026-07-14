@@ -80,6 +80,7 @@ import me.paxton.yanamix.domain.repository.ServerRepository
 import me.paxton.yanamix.domain.repository.TrackSelectionRepository
 import me.paxton.yanamix.domain.settings.AppDisplayLanguage
 import me.paxton.yanamix.domain.settings.AppLanguageSettings
+import me.paxton.yanamix.domain.settings.ThemeMode
 import me.paxton.yanamix.feature.details.DetailsRoute
 import me.paxton.yanamix.feature.details.DetailsStateHolder
 import me.paxton.yanamix.feature.details.DetailsUiState
@@ -462,6 +463,15 @@ private fun AppShell(
     // v1.7：始终用缓动方案——离开场景页时也由 animateColorSchemeAsState 从场景色平滑过渡到 globalScheme，
     // 不再用 sceneSeed!=null 条件切换（条件切换会在 null 边界闪切，违反「过渡而非闪切」）。
     val effectiveScheme: ColorScheme = animateColorSchemeAsState(sceneTarget)
+
+    // 播放页 ColorScheme（ADR-0031 §4.1 v1.11）：始终深色沉浸方案，但强调色跟随用户调色板种子色。
+    // isDark = true 固定深色（不受全局 themeMode / 场景 sceneSeed 影响，保持沉浸式播放本意）；
+    // seed = globalSeed（调色板或系统强调色，与全局同色源，见 §2.6），使进度条 / 选中高亮 / 错误色等
+    // colorScheme 着色遵守调色板。amoled = false：保持既有沉浸深色表面（非纯黑），仅新增「强调色跟随调色板」，
+    // 不改动播放页表面明度（零表面回归）。globalSeed 恒非空（系统强调色或调色板种子色，见上方 §2.6 色源），
+    // 故播放页强调色始终经 dynamicColorScheme 由种子色 tonal 派生。
+    val playerColorScheme: ColorScheme =
+        resolveColorScheme(ThemeMode.Dark, systemInDark = true, seed = globalSeed, amoled = false)
 
     val tokenResolver = koinInject<ServerTokenResolver>()
     val imageSourceResolutionCache = remember { ImageSourceResolutionCache() }
@@ -1545,6 +1555,7 @@ private fun AppShell(
                                     playerInteractionSettingsRepository = playerInteractionSettingsRepository,
                                     appLogger = appLogger,
                                     onExit = { nav.goBack() },
+                                    colorScheme = playerColorScheme,
                                     isFullscreen = fullscreenActive,
                                     // TV 不显示全屏按钮（进入即自动全屏，返回直接退出播放器）。
                                     onToggleFullscreen = if (isTv) {
