@@ -10,6 +10,125 @@
 
 ## 执行留痕
 
+##### v1.173（2026-07-14）
+
+状态：**修复标签换位目标逐帧反转**（小变更，见 ADR-0046 v1.10）。
+
+根因：旧算法从当前顺序中排除拖拽项，选择“最近的其他标签”，再把该标签映射回当前 `working` 索引。拖拽项首次跨过目标后，两者在 `working` 中交换位置；指针不动时，下一帧同一个目标标签映射出的索引随即反转，于是拖拽项被移回。连续帧在两种顺序间往返，表现为被拖拽标签严重抖动、其他标签无过渡闪现。v1.172 将问题归因于拖拽项自身 `animateBounds`，但用户复验症状完全相同，该根因判断标记为 Superseded。
+
+修复：拖拽开始时冻结用户标签的绝对槽位 bounds；每帧按指针中心选择最近槽位索引，并将拖拽项移到该绝对索引。拖拽项继续由独立 overlay 跟手，FlowRow 内保留同尺寸占位符，其他标签与输入项继续执行 180ms bounds tween。
+
+验证：新增连续帧回归 `frozenDragSlotsDoNotReverseTheReorderOnTheNextPointerFrame`，同一指针位置首次换位后再次计算保持同一顺序；`:shared:feature:server-management:desktopTest --rerun-tasks` `BUILD SUCCESSFUL in 35s`，51 actionable tasks。最新 Desktop 已启动并打开真实 `mebian` 标签弹窗；computer-use 通用 drag 仍无法触发 Compose 长按，因此不声称动态拖拽视觉已自动验收。
+
+##### v1.172（2026-07-14）
+
+状态：**修复被拖拽标签自身抖动**（小变更，见 ADR-0046 v1.9）。
+
+根因：被拖拽标签同时接受 Flow 槽位 `animateBounds` 和 `dragTranslation` 跟手位移；换位时两个位移源同时更新，造成标签严重抖动。
+
+修复：拖拽标签在 `isDragging` 时跳过 `animateBounds`，只由指针跟手 translation 和 1.06 scale 控制；其他用户标签、系统标签和输入项继续使用 180ms bounds tween 避让。由于 pointer input 已提升到 FlowRow 父层，移除拖拽项自身 bounds 动画不会再次取消手势。
+
+验证：`:shared:feature:server-management:desktopTest --rerun-tasks` `BUILD SUCCESSFUL in 1m 4s`，51 actionable tasks。
+
+##### v1.171（2026-07-14）
+
+状态：**扩大标签拖拽范围并稳定重排避让动画**（小变更，见 ADR-0046 v1.8）。
+
+问题：父层 pointer input 之前只挂在包住标签实际高度的 FlowRow 上，拖拽离开标签行后无法覆盖分割线下方的整个剩余弹窗区域；其他标签使用默认 bounds 弹簧，在连续换位时反复重新定向，表现为闪现、抖动而非平滑挤压。
+
+修复：编辑内容 Column 使用剩余高度约束，ReorderableTagFlowRow 的 FlowRow 填充该内容区，父层长按拖拽因此覆盖整个区域；用户标签 bounds 仍只负责识别拖拽起点。系统标签、非拖拽用户标签和输入项的 `animateBounds` 统一使用 `BoundsTransform { _, _ -> tween(180) }`，拖拽标签继续由独立 translation/scale 控制。
+
+验证：定向 `:shared:feature:server-management:desktopTest --rerun-tasks` `BUILD SUCCESSFUL in 29s`，51 actionable tasks；完整 `:shared:feature:server-management:allTests`、Android Mobile/TV、Desktop 编译 `BUILD SUCCESSFUL in 1m 8s`，282 actionable tasks。
+
+##### v1.170（2026-07-14）
+
+状态：**修复标签换位时拖拽手势退出**（小变更，见 ADR-0046 v1.7）。
+
+根因：上一版把 `detectDragGesturesAfterLongPress` 挂在每个用户标签子项上。拖拽过程中 `working` 顺序变化会让 FlowRow 重新布局，正在拖拽的子项命中布局节点随槽位变化，Compose 取消该 pointer input 手势；表现为长按缩放正常，但即将换位时立即退出拖拽态并回到原位。
+
+修复：将长按拖拽监听提升到整个 FlowRow 父层。`onDragStart` 只在起点位于当前用户标签 bounds 时建立拖拽状态；后续 `onDrag`、取消回滚和结束单次保存均由父层持续处理，换位时子项重排不再改变手势承载节点。`rememberUpdatedState` 确保父层协程读取当前拖拽标签与起始顺序。系统标签和输入项仍不会成为拖拽起点，既有 `dragVisualCenter` 跟手平移、1.06 放大、Lookahead 避让和用户标签最近中心目标算法保持不变。
+
+验证：`:shared:feature:server-management:desktopTest --rerun-tasks` `BUILD SUCCESSFUL in 40s`，51 actionable tasks；完整 `:shared:feature:server-management:allTests`、Android Mobile/TV、Desktop 编译 `BUILD SUCCESSFUL in 1m 6s`，282 actionable tasks。由于 computer-use 的 `drag` API 不支持长按时长，仍不虚报真实长按自动化证据。
+
+##### v1.169（2026-07-14）
+
+状态：**服务器卡片标签顺序与编辑器拖拽体验修订**（小变更，见 ADR-0046 v1.6）。
+
+根因与实现：卡片 `serverCardTagItems` 仍按 User → System 构造，导致与已修正的编辑器顺序不一致；编辑内容 Column 缺少 top padding；拖拽逻辑只更新 working list，没有给拖拽标签任何视觉 translation，因此标签看似无法移动，其他 Flow 子项也瞬间跳位。当前实现统一卡片为 System → User；弹窗增加 `spacingL` 顶部间距，并独立使用 `labelMedium + 12dp/8dp`、32dp 删除按钮与 16dp 图标，卡片紧凑尺寸不变。拖拽状态记录指针视觉中心，以“视觉中心 - 当前布局槽位中心”计算 `graphicsLayer` 位移并动画缩放到 1.06；FlowRow 放入 `LookaheadScope`，非拖拽用户标签、系统标签和输入项使用 `animateBounds` 做避让动画。排序目标 helper 只遍历当前用户标签及 bounds，指针移到标签云外时仍按最近用户标签中心选择目标，系统标签和输入项不进入持久化。
+
+测试与真实运行：Red 阶段新增 `tagReorderTargetIndex` 后旧代码编译失败；实现后 server-management Desktop 40 项测试转绿。真实 Yanamix Desktop Grid 确认 `mebian` 卡片按“聚合/钉住 → 用户标签”显示，标签编辑弹窗首行与分割线存在明确间距，系统/用户/输入标签统一放大且顺序正确，打开弹窗无 Lookahead 运行时异常。computer-use 的通用 `drag` 不支持长按持续时间，未能触发 `detectDragGesturesAfterLongPress`，因此不虚报自动化长按排序成功；拖拽算法由纯函数边界测试、运行时组合与三端编译覆盖，保留人工长按体验复验。
+
+验证：定向 `:shared:feature:server-management:desktopTest --rerun-tasks` 为 `BUILD SUCCESSFUL in 48s`（51 actionable tasks）；完整 `:shared:feature:server-management:allTests`、Android Mobile/TV、Desktop 编译为 `BUILD SUCCESSFUL in 1m 26s`（282 actionable tasks 全部执行）。`git diff --check` 通过，无新增 DEBUG/TODO/FIXME、标签长度/数量上限、超时、重试、截断或静默回退。
+
+##### v1.168（2026-07-13）
+
+状态：**标签编辑弹窗流式顺序重构**（小变更，见 ADR-0046 v1.5）。
+
+用户要求编辑弹窗由系统标签、用户标签和标签输入项组成统一 Flow：系统标签固定在列表头部且不可调整；用户标签位于中部，可长按拖动和点击叉叉删除；输入项始终是整个列表最后一项。新建用户标签继续追加到用户标签列表末尾，因此视觉上插入输入项之前。当前计划只重构 server-management 弹窗展示与 Flow 子项顺序，复用现有 `serverCardLabels`、系统/用户 Chip 和用户标签保存事务，不修改卡片预览、领域模型、Repository 或 List/Grid 卡片布局。
+
+实现中新增 `ServerTagEditorFlowItem.System/User/Input` presentation，`ReorderableTagFlowRow` 只为 User 分支注册 bounds、长按手势和删除按钮，系统标签与输入项无法进入用户排序。用户连续实跑指出输入框和输入后的用户标签仍明显大于系统/卡片标签：根因分别是 `BasicTextField` 默认最小测量宽度，以及编辑器用户标签原先使用 `labelLarge + 30.dp` 删除按钮。最终三类标签统一使用服务器卡片的 `labelSmall`、水平 8dp/纵向 3dp 规格；输入 Surface 由 `TextMeasurer` 按文字实宽加 16dp，用户标签删除叉局部关闭 Material 最小布局预留并使用 20dp 布局/12dp 图标。
+
+真实 Desktop 验证：`mebian` 的系统标签“聚合/钉住”固定在头部；创建临时“测试标签”后顺序为“聚合 → 钉住 → 测试标签× → 新标签”，三类胶囊同高同字体，用户标签仅因删除叉更宽；删除成功且已恢复原始数据。最终截图：`C:\Users\52563\.codex\visualizations\2026\07\12\019f5647-ab02-7133-835a-c5a0042e7331\server-tag-editor-v168-unified-chips.png`。定向测试 `BUILD SUCCESSFUL in 17s`（51 actionable tasks），完整 `server-management:allTests` 与 Android Mobile/TV、Desktop 编译 `BUILD SUCCESSFUL in 1m 29s`（282 actionable tasks 全部执行）。
+
+##### v1.167（2026-07-13）
+
+状态：**服务器管理 Grid 卡片密度与标签层级调整**（小变更，见 ADR-0046 v1.4）。
+
+用户明确只处理 Grid，并要求：卡片整体缩小；上次观看时间紧跟用户名并以 ` | ` 分隔；标签从用户名行下方固定间距开始；系统标签更醒目。当前计划将 Grid 从 240dp/176dp 调整为 220dp/160dp，元数据改为连续行，标签前固定 6dp、弹性留白移到标签之后，数量仍贴底；系统标签使用更高对比填充/边框和 SemiBold 字重。List 视图保持现状。
+
+实现与真实验证：Grid 已使用 `GridCells.Adaptive(minSize = 220.dp)` 与 `160.dp` 等高卡片；元数据展示覆盖“用户名 + 时间”“仅用户名”“仅时间”“均无”四种组合，不生成多余分隔符。Desktop 1200×800 背景图标模式截图 `server-tags-grid-v167-1200.png` 与左侧图标模式截图 `server-tags-grid-v167-leading.png` 均确认卡片体量下降、`noxtap | 4天前` 连续显示、标签紧随元数据且数量行仍贴底，系统标签相较用户描边标签更醒目，两种 Grid 图标模式均无挤压。
+
+验证：定向运行 `ServerCardDisplayTest` 与 `ServerUserTagsPreviewDesktopTest`，结果 `BUILD SUCCESSFUL in 43s`（55 actionable tasks）；完整运行 `:shared:feature:server-management:allTests`、Android Mobile/TV 与 Desktop 编译，结果 `BUILD SUCCESSFUL in 1m 12s`（282 actionable tasks 全部执行）。本轮没有修改 List，也没有新增标签长度/数量上限、超时、重试、截断或静默回退。
+
+##### v1.166（2026-07-13）
+
+状态：**服务器管理 Grid 标签垂直节奏修复**（小变更，见 ADR-0046 v1.3）。
+
+真实 Desktop 1200×800 网格截图显示：第一张卡片的用户标签“签到”明显下沉，而同一标签云中的系统标签“聚合/钉住”上浮。根因是普通用户标签即使 `enabled=false` 仍调用 clickable `Surface` overload，Material3 为该交互组件路径保留最小触控布局空间；系统标签使用普通 Surface，二者测量高度不同。当前计划只为 Grid 启用紧凑同高标签测量和 item 垂直居中，List 不变；保持用户标签在前、系统标签在后、同一两行云、3dp 间距、176dp 高度与 240dp 最小列宽。
+
+调研证据：`server-tags-grid-baseline-1200.png`；AndroidX Material3 官方参考 `Modifier.minimumInteractiveComponentSize()` 明确其会至少保留 48dp 布局空间。
+
+实现与验证：Grid 调用 `ServerCardTagsPreview(compactLayout = true)`；普通用户标签改用非交互 Surface，`+N` 仅局部将 `LocalMinimumInteractiveComponentSize` 设为 `0.dp`，Contextual Flow item 改为垂直居中。Desktop 像素回归修复前边界为 `user=13..34`、`system=1..20`（中心线相差 13px），修复后通过；真实 1200×800 截图中“签到/聚合/钉住”由上下错位变为同线排列。`:shared:feature:server-management:allTests` 与 Android Mobile/TV、Desktop 编译 `BUILD SUCCESSFUL in 1m 12s`，286 actionable tasks 全部执行。
+
+##### v1.165（2026-07-13）
+
+状态：**标签编辑器尺寸、服务器版本、合并标签云与删除稳定性**（中变更，见 ADR-0046 v1.2）。
+
+完成 240dp 编辑器最小高度、Emby/Jellyfin 后台版本持久化与副标题展示、用户/系统标签同一 3dp 两行云，以及 keyed immutable snapshot 删除越界修复。
+
+##### v1.164（2026-07-13）
+
+状态：**Desktop 标签新增后 Flow overflow composition 崩溃修复**（小变更，见 ADR-0046 v1.1）。
+
+普通 FlowRowOverflow 已废弃 / Superseded，改用 ContextualFlowRowOverflow，避免 composition 阶段过早读取尚未初始化的 shownItemCount。
+
+##### v1.163（2026-07-12）
+
+状态：**服务器卡片自定义标签与标签云编辑**（中变更，见 ADR-0046）。
+
+计划：`ServerProfile`/服务器记录新增有序 customTags，卡片在系统状态行上方以描边胶囊预览两行，原生 FlowRow overflow 生成 `+N`；Grid 保持 176dp、高度不变并将 Adaptive 最小列宽从 180dp 调整为用户确认的 240dp。卡片选项新增标签云编辑，首项输入、叉叉删除、长按二维拖动均逐项即时保存（拖动结束一次写入），失败显式回滚。编辑服务器表单删除重复钉选入口，卡片选项钉选不变。
+
+##### v1.162（2026-07-12）
+
+状态：**v1.161 服务器卡片实机复验修复**（小变更，见 ADR-0042 v1.5）。
+
+根因与实现：①状态文字虽有低透明 `background`，实机对比不足且与数量仅隔 4dp，改用带 1dp outline 的半透明 `secondaryContainer` 圆形 Surface，内边距增至 8×3dp，数量行间距增至 10dp；②最近观看请求误用 `Fields=UserData` 且 `Filters=IsPlayed` 排除进行中播放，改为合法 `UserDataLastPlayedDate` 并按 DatePlayed 降序覆盖 completed/resumable；③本地自定义 Logo 在多尺寸调用点共用 constrained memory identity，先出现的小图可能被后续放大，改为 Full 原图解码，背景图同时声明 public content identity。
+
+验证：最近观看请求测试和 Logo 解码策略测试均先红后绿；胶囊组件没有现成 Compose screenshot seam，以组件结构断言、代码审查和 Android/Desktop 编译门验证。
+
+##### v1.161（2026-07-12）
+
+状态：**服务器管理卡片内容行与上次观看天数增量**（小变更，见 ADR-0042 v1.4）。
+
+实现：名称与类型保持一体标题块，用户名移至与标题留有间距的卡片内容第一行；同一行可按服务器独立偏好显示距上次观看的整天数。Grid 将半透明状态胶囊固定在倒数第二行、Movie/Series 数量固定在最后一行。上次观看复用 `MediaRepository.lastPlayedDate`，设置使用独立 key 与长度前缀 server-id set 编码；读取/请求/保存失败均保留真实状态，保存失败回滚。
+
+##### v1.160（2026-07-12）
+
+状态：**服务器管理 Grid 固定卡片与当前用户媒体计数增量**（中变更，见 ADR-0042 v1.3）。
+
+实现：Grid 卡片统一固定高度，移除地址、当前使用和登录文字；类型改为副标题，每服务器独立持久化“显示用户名”，并以绿色圆点表达已保存会话而非实时在线。Emby 新增 `/Items/Counts?UserId=` 单请求契约，Movie/Series 数字固定在卡片底部，所有非数字状态显示“—”。钉选改为 Checkbox，Leading 图标缩小 25%，内容边距减半。固定尺寸所需 ellipsis 仅限制视觉呈现，不修改原始数据。 后续生产链路复核补齐 `CachingMediaRepository` 对该能力的显式委托；生产 DI 绑定该缓存仓库，缺少委托正是实际所有服务器数量恒为“—”的根因。
+
+
 ##### v1.155（2026-07-11）
 
 状态：**修复 pending 推荐页 settle 完成时占位背景闪烁**（小变更缺陷修订）。
@@ -2979,6 +3098,15 @@ $env:PATH = "${env:JAVA_HOME}\bin;$env:PATH"
 
 | Date | Version | Change | Reason |
 |---|---|---|---|
+| 2026-07-14 | v1.169 | 服务器卡片标签统一为系统 → 用户；编辑弹窗增加首行顶部间距与独立放大标签规格；用户标签拖拽改为全弹窗内容范围跟手移动，并为其他标签和输入项加入避让动画。 | 用户实机反馈卡片标签顺序错误、弹窗首行贴线、拖拽无效及移动/TV 标签尺寸不足；见 ADR-0046 v1.6。 |
+| 2026-07-13 | v1.168 | 标签编辑弹窗重构为系统标签 → 用户标签 → 末尾输入项；系统标签固定只读，用户标签继续支持删除和拖动。 | 用户明确要求三类标签使用统一流式顺序，且输入项始终保持整个列表末项；见 ADR-0046 v1.5。 |
+| 2026-07-13 | v1.165 | 标签编辑器增加 240dp 最小高度；Emby/Jellyfin 显示后台版本；用户/系统标签合并云；修复删除标签 Contextual Flow 越界 | 用户四项实机反馈；版本号新增 Datasource/Domain/JSON 数据流，见 ADR-0046 v1.2 |
+| 2026-07-13 | v1.164 | 服务器标签预览由普通 `FlowRowOverflow` 改为 `ContextualFlowRowOverflow`，保留两行和准确 `+N` | Desktop 在标签回车保存后的 LazyGrid 重组中，普通 overflow indicator 于 composition 阶段读取尚未初始化的 `shownItemCount` 并崩溃；Contextual Flow 在 composition 阶段初始化计数 |
+| 2026-07-12 | v1.163 | 新增服务器卡片自定义标签与标签云编辑（中变更，见 ADR-0046）：有序持久化、两行+N 预览、240dp Grid 最小列宽、首项输入/删除/长按拖动、即时保存失败回滚，并删除编辑表单重复钉选项。 | 用户逐项确认溢出、输入、保存、视觉和卡片尺寸策略并批准实现；涉及 domain/repository/JSON 契约，需中变更留痕。 |
+| 2026-07-12 | v1.162 | 修复 v1.161 实机问题：胶囊改为高对比 Surface+边框并扩大与数量行间距；最近观看使用 `UserDataLastPlayedDate` 且不再用 `IsPlayed` 排除 resumable；自定义 Logo 改为 Full 原图解码。 | 用户实机复验确认三项仍失败；进一步诊断发现视觉对比不足、Emby 查询字段/过滤器错误和跨尺寸图片缓存复用三个独立根因。 |
+| 2026-07-12 | v1.161 | 服务器管理卡片内容行与上次观看天数增量（小变更，见 ADR-0042 v1.4）：①名称+类型保持一体标题块，用户名移至有间距的内容第一行；②同行可显示距上次观看的整天数，“显示用户名/显示上次观看时间”为每服务器独立持久化开关；③Grid 半透明状态胶囊位于倒数第二行，Movie/Series 数量始终最后一行；④复用既有 `lastPlayedDate` 契约，缺失/失败不伪造日期。 | 用户明确要求调整服务器卡片信息层级、行序并新增上次观看天数独立开关；不改变页面职责、导航、领域边界或 Stage 范围，按小变更记录。 |
+| 2026-07-12 | v1.160 | 服务器管理 Grid 固定卡片、每服务器用户名隐私偏好与 Emby 媒体计数增量（中变更，见 ADR-0042 v1.3）：固定高度、类型副标题、用户名独立开关、Movie/Series 数量与紧凑状态文案。 | 用户要求统一网格卡片尺寸、隐私展示并修复媒体数量长期显示未知；该版本详细执行留痕已记录于本文件顶部。 |
+| 2026-07-12 | v1.159 | 服务器管理网格/卡片与聚合详情来源比较增量（中变更，见 ADR-0042 v1.2）：①服务器管理 List 保持紧凑横向卡片，Grid 使用独立纵向管理卡片；卡片新增显式「当前使用」、登录会话、参与聚合、侧边栏固定、备选线路数量、本地化类型，禁止把 loggedIn 表述为实时在线；②聚合详情在既有 series 判同上按当前选中单集（未手选时取 playbackTargetRef）映射其他服务器相同季/集，来源卡展示本次连接/媒体解析状态、Direct/Transcoded、分辨率、真实 HDR/SDR、视频编码/码率、音频编码/声道；③最多一个其他服务器候选按可用性 → delivery → 分辨率 → 码率 → 持久化顺序显示「自动优选」及原因，当前服务器不参评；④不展示检测耗时、不加固定超时，切集用 selectedEpisodeRef identity 拒绝旧结果；⑤标记纯展示，不修改 playbackTargetRef、preferredSourceId、主播放按钮、active server、卡片导航或实际播放来源。 | 用户完整审阅并批准服务器网格、卡片字段、来源比较卡、质量字段、默认比较集、唯一优选、排序及不展示耗时全部决策；需在实现前将原 series 级 surface 增量校准为 episode 级质量展示契约。 |
 | 2026-07-12 | v1.158 | 澄清 v1.157 实现状态：整页 Rail planner/executor、可见图片 terminal failure 优先门控、推荐 primary+Logo 完成门控与自动化聚合门已完成；显式 multi-owner handle/promotion 事件及 Android/Desktop 真实全页遍历、无重复网络、磁盘复用证据仍开放 | 质量审查发现首次可见失败会过早释放优先级、当前推荐 Logo 未参与 Rail 启动门控，已修复并回归；同时避免将尚未实现/实测的 ownership 契约虚报为完成 |
 | 2026-07-12 | v1.157 | 修订媒体库图片预热 Current Plan：v1.156 单相邻 MediaRow tracer 范围 Superseded，改为当前可见优先后逐 Rail 遍历整页全部实际渲染图片；保留 Rail-local/scoped identity/显式 handle 基础，刷新复用未变成功 identity 并重开失败机会，见 ADR-0030 v1.8 | 用户明确最终加载目标是页面停留后所有实际图片完成后台预热，而非轮到活动窗口才请求；属中变更，不改变 Stage 8 目标、route、repository contract 或跨页面调度边界 |
 | 2026-07-10 | v1.144 | 侧边栏服务器废弃频率算法，改为显式钉选、手动排序、未登录保留和一次性旧数据迁移 | 用户重新定义侧边栏显示与排序策略，并明确取消当前服务器钉选不改变当前状态；见 ADR-0044 v2.0 |

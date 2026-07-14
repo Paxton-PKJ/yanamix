@@ -117,6 +117,25 @@ class DatasourceContractTest {
         assertIs<DatasourceError.Unsupported>(result.error)
     }
 
+    @Test
+    fun collectionCountsDefaultsToUnsupported() {
+        val result = runSuspend {
+            FakeDatasource().collectionCounts(
+                DatasourceAuthSession(
+                    sessionId = "session-1",
+                    serverId = ServerId("server-1"),
+                    serverUrl = "https://example.test",
+                    user = DatasourceUser(me.paxton.yanamix.domain.id.UserId("user-1"), "Demo"),
+                    authState = DatasourceAuthState.Authenticated,
+                    accessToken = "token-1",
+                ),
+            )
+        }
+
+        val failure = assertIs<DatasourceResult.Failure>(result)
+        assertIs<DatasourceError.Unsupported>(failure.error)
+    }
+
     private fun <T> runSuspend(block: suspend () -> T): T {
         var outcome: Result<T>? = null
         block.startCoroutine(

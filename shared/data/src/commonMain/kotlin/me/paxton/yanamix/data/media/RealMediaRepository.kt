@@ -19,6 +19,7 @@ import me.paxton.yanamix.domain.media.Genre
 import me.paxton.yanamix.domain.media.GenreQuery
 import me.paxton.yanamix.domain.media.LibraryQuery
 import me.paxton.yanamix.domain.media.LibrarySummary
+import me.paxton.yanamix.domain.media.MediaCollectionCounts
 import me.paxton.yanamix.domain.media.MediaDetail
 import me.paxton.yanamix.domain.media.MediaItem
 import me.paxton.yanamix.domain.media.MediaQuery
@@ -41,6 +42,22 @@ class RealMediaRepository(
     override suspend fun libraries(query: LibraryQuery): DomainResult<List<LibrarySummary>> = withStorageErrorMapping {
         val session = readSession(query.serverId) ?: return@withStorageErrorMapping unauthorized(query.serverId)
         when (val result = datasource.libraries(session, query)) {
+            is DatasourceResult.Success -> DomainResult.Success(result.value)
+            is DatasourceResult.Failure -> DomainResult.Failure(result.error.toDomainError())
+        }
+    }
+
+    override suspend fun collectionCounts(serverId: ServerId): DomainResult<MediaCollectionCounts> = withStorageErrorMapping {
+        val session = readSession(serverId) ?: return@withStorageErrorMapping unauthorized(serverId)
+        when (val result = datasource.collectionCounts(session)) {
+            is DatasourceResult.Success -> DomainResult.Success(result.value)
+            is DatasourceResult.Failure -> DomainResult.Failure(result.error.toDomainError())
+        }
+    }
+
+    override suspend fun lastPlayedDate(serverId: ServerId): DomainResult<kotlin.time.Instant?> = withStorageErrorMapping {
+        val session = readSession(serverId) ?: return@withStorageErrorMapping unauthorized(serverId)
+        when (val result = datasource.lastPlayedDate(session)) {
             is DatasourceResult.Success -> DomainResult.Success(result.value)
             is DatasourceResult.Failure -> DomainResult.Failure(result.error.toDomainError())
         }

@@ -12,6 +12,7 @@ import me.paxton.yanamix.datasource.api.DatasourceAuthState
 import me.paxton.yanamix.datasource.api.DatasourceConnectionRequest
 import me.paxton.yanamix.datasource.api.DatasourceError
 import me.paxton.yanamix.datasource.api.DatasourceResult
+import me.paxton.yanamix.datasource.api.DatasourceServerInfo
 import me.paxton.yanamix.datasource.api.DatasourceServerNameRequest
 import me.paxton.yanamix.datasource.api.DatasourceUser
 import me.paxton.yanamix.datasource.api.MediaDatasource
@@ -159,6 +160,10 @@ class RealServerRepository(
                         ?: return@withLock DomainResult.Success(null)
                     val pinnedIds = readSidebarPinnedIds(currentRecords)
                     val nextRecord = currentRecord.copy(
+                        serverVersion = restored.value.serverInfo?.version
+                            ?.trim()
+                            ?.takeIf { it.isNotBlank() }
+                            ?: currentRecord.serverVersion,
                         session = currentSession.copy(
                             sessionId = restored.value.sessionId,
                             userId = user.id.value,
@@ -215,21 +220,21 @@ class RealServerRepository(
                 val session = auth.value
                 val token = session.accessToken
                     ?: return@withStorageErrorMapping DomainResult.Failure(DomainError.Unauthorized("Emby login succeeded without an access token."))
-                // 用户未填写服务器名称时，向数据源询问服务器自报名称：
-                // 先尝试无鉴权公共信息端点，再用登录获得的 token 尝试鉴权端点；都没有名称则回退到用户名。
-                val resolvedName = requestedName ?: resolveServerName(
+                // 名称与后台版本来自同一次服务器信息解析；即使用户自定义名称，也仍需读取版本。
+                val serverInfo = resolveServerInfo(
                     serverUrl = normalizedUrl,
                     token = token,
                     userId = session.user.id,
                 )
                 val fallbackName = request.username.trim().ifBlank { normalizedUrl }
-                val serverName = resolvedName ?: fallbackName
+                val serverName = requestedName ?: serverInfo?.serverName ?: fallbackName
                 sidebarStorageMutex.withLock {
                     val existingRecords = readRecords()
                     // 在写入本次登录记录之前完成旧数据迁移；这样新安装首次登录的服务器保持“默认不钉选”。
                     val pinnedIds = readSidebarPinnedIds(existingRecords)
                     val previousRecord = existingRecords.find { it.id == serverId.value }
                     val previousCustomIcon = previousRecord?.customIcon
+                    val previousCustomTags = previousRecord?.customTags.orEmpty()
                     // 重新登录同一服务器时保留其「参与聚合」标记，避免重认证悄悄重置用户显式选择。
                     val previousParticipatesInAggregation = previousRecord?.participatesInAggregation ?: false
                     val profile = ServerProfile(
@@ -237,6 +242,7 @@ class RealServerRepository(
                         name = serverName,
                         baseUrl = normalizedUrl,
                         type = ServerType.Emby,
+                        serverVersion = serverInfo?.version,
                         alternateLines = alternateLines,
                     )
                     val record = ServerRecordDto(
@@ -244,8 +250,10 @@ class RealServerRepository(
                         name = serverName,
                         baseUrl = profile.baseUrl,
                         type = profile.type.name,
+                        serverVersion = profile.serverVersion,
                         alternateLines = alternateLines.map { it.toRecord() },
                         customIcon = previousCustomIcon,
+                        customTags = previousCustomTags,
                         participatesInAggregation = previousParticipatesInAggregation,
                         session = SessionRecordDto(
                             sessionId = session.sessionId,
@@ -265,15 +273,13 @@ class RealServerRepository(
         }
     }
 
-    /**
-     * 解析服务器自报名称。失败时返回 null，由调用方决定后备名称，不在此处吞错伪造成功名称。
-     */
-    private suspend fun resolveServerName(
+    /** 解析服务器自报名称与版本；缺失信息返回 null，由调用方决定名称后备值。 */
+    private suspend fun resolveServerInfo(
         serverUrl: String,
         token: String,
         userId: UserId,
-    ): String? {
-        val result = datasource.resolveServerName(
+    ): DatasourceServerInfo? {
+        val result = datasource.resolveServerInfo(
             DatasourceServerNameRequest(
                 serverUrl = serverUrl,
                 accessToken = token,
@@ -281,7 +287,12 @@ class RealServerRepository(
             ),
         )
         return when (result) {
-            is DatasourceResult.Success -> result.value?.trim()?.takeIf { it.isNotBlank() }
+            is DatasourceResult.Success -> result.value?.let { info ->
+                DatasourceServerInfo(
+                    serverName = info.serverName?.trim()?.takeIf { it.isNotBlank() },
+                    version = info.version?.trim()?.takeIf { it.isNotBlank() },
+                )
+            }
             is DatasourceResult.Failure -> null
         }
     }
@@ -455,6 +466,24 @@ class RealServerRepository(
                 DomainResult.Success(Unit)
             }
         }
+
+    override suspend fun updateServerCustomTags(
+        serverId: ServerId,
+        tags: List<String>,
+    ): DomainResult<Unit> = withStorageErrorMapping {
+        sidebarStorageMutex.withLock {
+            val records = readRecords()
+            if (records.none { it.id == serverId.value }) {
+                return@withLock DomainResult.Failure(
+                    DomainError.NotFound("Server not found: ${serverId.value}"),
+                )
+            }
+            writeRecords(records.map { record ->
+                if (record.id == serverId.value) record.copy(customTags = tags) else record
+            })
+            DomainResult.Success(Unit)
+        }
+    }
 
     // 更新每服务器「参与聚合」标记（ADR-0042）：沿用 updateServerCustomIcon 的读-map-copy-写回范式。
     override suspend fun updateServerParticipatesInAggregation(
@@ -738,8 +767,10 @@ private data class ServerRecordDto(
     @SerialName("name") val name: String,
     @SerialName("baseUrl") val baseUrl: String,
     @SerialName("type") val type: String,
+    @SerialName("serverVersion") val serverVersion: String? = null,
     @SerialName("alternateLines") val alternateLines: List<ServerConnectionLineRecordDto> = emptyList(),
     @SerialName("customIcon") val customIcon: ServerCustomIconRecordDto? = null,
+    @SerialName("customTags") val customTags: List<String> = emptyList(),
     @SerialName("session") val session: SessionRecordDto? = null,
     // 每服务器「参与聚合」标记（ADR-0042）。Json{encodeDefaults=false} + 默认值 false ⇒ 旧记录无此字段时
     // 反序列化自动为 false，零迁移向后兼容。
@@ -754,8 +785,10 @@ private data class ServerRecordDto(
         name = name,
         baseUrl = baseUrl,
         type = ServerType.entries.find { it.name == type } ?: ServerType.Unknown,
+        serverVersion = serverVersion,
         alternateLines = alternateLines.map { it.toDomain() },
         customIcon = customIcon?.toDomain(),
+        customTags = customTags,
         loggedIn = session != null,
         pinnedToSidebar = pinnedToSidebar,
         participatesInAggregation = participatesInAggregation,

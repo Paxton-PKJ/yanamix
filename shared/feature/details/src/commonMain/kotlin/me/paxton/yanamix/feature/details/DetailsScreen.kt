@@ -1648,6 +1648,8 @@ private fun CrossServerSection(
                 items(state.matches, key = { "${it.server.id.value}-${it.ref.mediaId.value}" }) { match ->
                     CrossServerMatchCard(
                         match = match,
+                        evaluationState = state.episodeEvaluation,
+                        appDisplayLanguage = appDisplayLanguage,
                         strings = strings,
                         // 当前服务器自身不可点（已在此详情页），其余命中点击导航到对应服务器的详情。
                         onClick = if (match.isCurrentServer) null else { { onMatchClick(match.ref) } },
@@ -1661,67 +1663,78 @@ private fun CrossServerSection(
 @Composable
 private fun CrossServerMatchCard(
     match: MediaMatch,
+    evaluationState: CrossServerEpisodeEvaluationState,
+    appDisplayLanguage: AppDisplayLanguage,
     strings: CrossServerStrings,
     onClick: (() -> Unit)?,
 ) {
-    val posterUrl = match.item.images.firstOrNull { it.kind == MediaImageKind.Primary }?.url
-    // 卡片样式与演职人员卡（CreditCard）一致：YanamixHighlightableCard + 悬停/聚焦缩放；
-    // 标题仍仅显示服务器名（ADR-0042 surface 4）。当前服务器不可点（已在此详情页）。
+    val presentation = crossServerCardPresentation(match, evaluationState, appDisplayLanguage)
     YanamixHighlightableCard(
         onClick = { onClick?.invoke() },
         enabled = onClick != null,
-        contentDescription = match.server.name,
+        contentDescription = presentation.serverName,
         color = MaterialTheme.colorScheme.surface,
         contentColor = MaterialTheme.colorScheme.onSurface,
         contentPadding = PaddingValues(cardHighlightPadding),
     ) {
-        val isHighlighted = LocalCardHighlighted.current
-        val imageScale by animateFloatAsState(
-            targetValue = if (isHighlighted) 1.06f else 1f,
-            animationSpec = spring(),
-            label = "crossServerImageScale",
-        )
         Column(
-            modifier = Modifier.width(120.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
+            modifier = Modifier.width(264.dp).padding(spacingM),
+            verticalArrangement = Arrangement.spacedBy(spacingXS),
         ) {
-            Box(
-                modifier = Modifier
-                    .width(120.dp)
-                    .height(180.dp)
-                    .graphicsLayer(scaleX = imageScale, scaleY = imageScale)
-                    .clip(RoundedCornerShape(cornerRadiusM))
-                    .background(MaterialTheme.colorScheme.surfaceVariant),
-                contentAlignment = Alignment.Center,
-            ) {
-                if (posterUrl != null) {
-                    AsyncMediaImage(
-                        url = posterUrl,
-                        contentDescription = match.item.title,
-                        modifier = Modifier.matchParentSize(),
-                        contentScale = ContentScale.Crop,
+            Text(
+                text = presentation.serverName,
+                style = MaterialTheme.typography.titleMedium,
+                color = if (presentation.isCurrentServer) {
+                    MaterialTheme.colorScheme.primary
+                } else {
+                    MaterialTheme.colorScheme.onSurface
+                },
+            )
+            presentation.episodeLabel?.let { episodeLabel ->
+                Text(
+                    text = episodeLabel,
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            presentation.status?.let { status ->
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(spacingS),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    if (evaluationState is CrossServerEpisodeEvaluationState.Checking && !match.isCurrentServer) {
+                        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                    }
+                    Text(
+                        text = status,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = when {
+                            presentation.isCurrentServer -> MaterialTheme.colorScheme.primary
+                            evaluationState is CrossServerEpisodeEvaluationState.Failed -> MaterialTheme.colorScheme.error
+                            else -> MaterialTheme.colorScheme.onSurfaceVariant
+                        },
                     )
                 }
             }
-            // 服务器名（该命中所在服务器）。当前服务器额外标「当前」，弱键命中标「可能是」。
-            Text(
-                text = if (match.isCurrentServer) strings.currentServer(match.server.name) else match.server.name,
-                style = MaterialTheme.typography.bodyMedium,
-                color = if (match.isCurrentServer) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
-                textAlign = TextAlign.Center,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.padding(top = spacingXS).fillMaxWidth(),
-            )
-            if (match.confidence == MatchConfidence.Weak) {
+            presentation.qualityLines.forEach { line ->
+                Text(
+                    text = line,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            presentation.recommendation?.let { recommendation ->
+                Text(
+                    text = recommendation,
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+            }
+            if (presentation.isWeakMatch) {
                 Text(
                     text = strings.maybeMatch,
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    textAlign = TextAlign.Center,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.fillMaxWidth(),
                 )
             }
         }
@@ -1733,7 +1746,6 @@ private data class CrossServerStrings(
     val loading: String,
     val maybeMatch: String,
     val singleServerFallback: String,
-    val currentServer: (String) -> String,
     val error: (String) -> String,
 )
 
@@ -1748,7 +1760,6 @@ private fun crossServerStrings(appDisplayLanguage: AppDisplayLanguage): CrossSer
             loading = "正在跨服务器查找同一部…",
             maybeMatch = "可能是",
             singleServerFallback = "当前仅一台服务器参与聚合，暂以单服务器展示。标记至少两台服务器后即可跨服务器对照。",
-            currentServer = { name -> "$name（当前）" },
             error = { message -> "跨服务器查找失败：$message" },
         )
         else -> CrossServerStrings(
@@ -1756,7 +1767,6 @@ private fun crossServerStrings(appDisplayLanguage: AppDisplayLanguage): CrossSer
             loading = "Searching the same title across servers…",
             maybeMatch = "Possible match",
             singleServerFallback = "Only one server participates in aggregation, showing a single server for now. Mark at least two servers to compare across servers.",
-            currentServer = { name -> "$name (current)" },
             error = { message -> "Cross-server lookup failed: $message" },
         )
     }
@@ -2421,7 +2431,7 @@ private fun formatSize(bytes: Long): String {
 }
 
 // 比特率：bps → kbps（整数）。与 buildTags 中 "${it / 1000} kbps" 保持一致口径。
-private fun formatBitrate(bitrate: Long): String = "${bitrate / 1000} kbps"
+internal fun formatBitrate(bitrate: Long): String = "${bitrate / 1000} kbps"
 
 // 数值型字段（级别 / 帧率等）：整数去掉 ".0" 尾巴，非整数保留原值。不做四舍五入、不截断。
 private fun formatNumber(value: Double): String =

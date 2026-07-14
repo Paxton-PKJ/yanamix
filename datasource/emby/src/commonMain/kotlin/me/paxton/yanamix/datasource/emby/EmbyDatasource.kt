@@ -17,6 +17,7 @@ import me.paxton.yanamix.datasource.api.DatasourceUser
 import me.paxton.yanamix.datasource.emby.dto.EmbyAuthenticateByNameRequestDto
 import me.paxton.yanamix.datasource.emby.dto.EmbyAuthenticationResultDto
 import me.paxton.yanamix.datasource.emby.dto.EmbyBaseItemDto
+import me.paxton.yanamix.datasource.emby.dto.EmbyItemCountsDto
 import me.paxton.yanamix.datasource.emby.dto.EmbyFilterOptionDto
 import me.paxton.yanamix.datasource.emby.dto.EmbyPlaybackInfoRequestDto
 import me.paxton.yanamix.datasource.emby.dto.EmbyPlaybackInfoResponseDto
@@ -45,6 +46,7 @@ import me.paxton.yanamix.datasource.emby.mapper.toEmbyDeviceProfile
 import me.paxton.yanamix.datasource.emby.mapper.toGenre
 import me.paxton.yanamix.datasource.emby.mapper.toMediaDetail
 import me.paxton.yanamix.datasource.emby.mapper.toMediaItem
+import me.paxton.yanamix.datasource.emby.mapper.toInstantOrNull
 import me.paxton.yanamix.datasource.emby.mapper.toPersonDetail
 import me.paxton.yanamix.datasource.emby.mapper.toPersonSearchItem
 import me.paxton.yanamix.datasource.emby.mapper.toSeasonSummary
@@ -60,6 +62,7 @@ import me.paxton.yanamix.domain.media.Genre
 import me.paxton.yanamix.domain.media.GenreQuery
 import me.paxton.yanamix.domain.media.LibraryQuery
 import me.paxton.yanamix.domain.media.LibrarySummary
+import me.paxton.yanamix.domain.media.MediaCollectionCounts
 import me.paxton.yanamix.domain.media.MediaDetail
 import me.paxton.yanamix.domain.media.MediaItem
 import me.paxton.yanamix.domain.media.MediaQuery
@@ -127,36 +130,58 @@ internal class EmbyDatasource(
 
     override suspend fun resolveServerName(
         request: me.paxton.yanamix.datasource.api.DatasourceServerNameRequest,
-    ): DatasourceResult<String?> {
+    ): DatasourceResult<String?> = when (val result = resolveServerInfo(request)) {
+        is DatasourceResult.Success -> DatasourceResult.Success(result.value?.serverName)
+        is DatasourceResult.Failure -> result
+    }
+
+    override suspend fun resolveServerInfo(
+        request: me.paxton.yanamix.datasource.api.DatasourceServerNameRequest,
+    ): DatasourceResult<me.paxton.yanamix.datasource.api.DatasourceServerInfo?> {
         val client = clientFactory(request.serverUrl, clientProfile, logger)
-        // 先尝试无鉴权的公共系统信息端点。部分 Emby 部署对 /System/Info/Public 仍要求鉴权，
-        // 因此这里只把它当作“可能可用”的来源，失败或缺名都继续走鉴权端点。
-        val publicName = when (
+        val publicInfo = when (
             val publicResult = client.send<EmbyPublicSystemInfoDto>(EmbyRequest.get(EmbyEndpoint.publicSystemInfo))
         ) {
-            is DatasourceResult.Success -> publicResult.value.serverName?.trim()?.takeIf { it.isNotBlank() }
+            is DatasourceResult.Success -> publicResult.value.toDatasourceServerInfo()
             is DatasourceResult.Failure -> null
         }
-        if (publicName != null) {
-            return DatasourceResult.Success(publicName)
+        if (publicInfo?.serverName != null && publicInfo.version != null) {
+            return DatasourceResult.Success(publicInfo)
         }
 
         val token = request.accessToken?.takeIf { it.isNotBlank() }
-            ?: return DatasourceResult.Success(null)
+            ?: return DatasourceResult.Success(publicInfo)
         val userId = request.userId
-            ?: return DatasourceResult.Success(null)
-        // 带鉴权访问 /System/Info 获取 ServerName。
-        val authedName = when (
+            ?: return DatasourceResult.Success(publicInfo)
+        val authenticatedInfo = when (
             val systemResult = client.send<EmbySystemInfoDto>(
                 request = EmbyRequest.get(EmbyEndpoint.systemInfo),
                 authContext = EmbyAuthContext(userId = userId, accessToken = token),
             )
         ) {
-            is DatasourceResult.Success -> systemResult.value.serverName?.trim()?.takeIf { it.isNotBlank() }
+            is DatasourceResult.Success -> systemResult.value.toDatasourceServerInfo()
             is DatasourceResult.Failure -> null
         }
-        return DatasourceResult.Success(authedName)
+        val merged = me.paxton.yanamix.datasource.api.DatasourceServerInfo(
+            serverName = publicInfo?.serverName ?: authenticatedInfo?.serverName,
+            version = publicInfo?.version ?: authenticatedInfo?.version,
+        )
+        return DatasourceResult.Success(
+            merged.takeIf { it.serverName != null || it.version != null },
+        )
     }
+
+    private fun EmbyPublicSystemInfoDto.toDatasourceServerInfo() =
+        me.paxton.yanamix.datasource.api.DatasourceServerInfo(
+            serverName = serverName?.trim()?.takeIf { it.isNotBlank() },
+            version = version?.trim()?.takeIf { it.isNotBlank() },
+        )
+
+    private fun EmbySystemInfoDto.toDatasourceServerInfo() =
+        me.paxton.yanamix.datasource.api.DatasourceServerInfo(
+            serverName = serverName?.trim()?.takeIf { it.isNotBlank() },
+            version = version?.trim()?.takeIf { it.isNotBlank() },
+        )
 
     override suspend fun authenticate(request: DatasourceAuthRequest): DatasourceResult<DatasourceAuthSession> {
         val client = clientFactory(request.serverUrl, clientProfile, logger)
@@ -188,7 +213,12 @@ internal class EmbyDatasource(
             ),
         )
         return when (result) {
-            is DatasourceResult.Success -> DatasourceResult.Success(session.copy(authState = DatasourceAuthState.Authenticated))
+            is DatasourceResult.Success -> DatasourceResult.Success(
+                session.copy(
+                    authState = DatasourceAuthState.Authenticated,
+                    serverInfo = result.value.toDatasourceServerInfo(),
+                ),
+            )
             is DatasourceResult.Failure -> result
         }
     }
@@ -229,6 +259,50 @@ internal class EmbyDatasource(
                 result.value.items.mapNotNull { it.toLibrarySummary(query.serverId, client::imageUrl) }.filter { library ->
                     query.mediaTypes.isEmpty() || library.supportedTypes.isEmpty() || library.supportedTypes.any { it in query.mediaTypes }
                 },
+            )
+            is DatasourceResult.Failure -> result
+        }
+    }
+
+    override suspend fun collectionCounts(session: DatasourceAuthSession): DatasourceResult<MediaCollectionCounts> {
+        val context = authContext(session) ?: return missingTokenFailure()
+        val client = clientFactory(session.serverUrl, clientProfile, logger)
+        return when (
+            val result = client.send<EmbyItemCountsDto>(
+                request = EmbyRequest.get(
+                    endpoint = EmbyEndpoint.itemCounts,
+                    queryParameters = listOf(EmbyQueryParameter("UserId", session.user.id.value)),
+                ),
+                authContext = context,
+            )
+        ) {
+            is DatasourceResult.Success -> DatasourceResult.Success(result.value.toDomain())
+            is DatasourceResult.Failure -> result
+        }
+    }
+
+    override suspend fun lastPlayedDate(session: DatasourceAuthSession): DatasourceResult<kotlin.time.Instant?> {
+        val context = authContext(session) ?: return missingTokenFailure()
+        val client = clientFactory(session.serverUrl, clientProfile, logger)
+        return when (val result = client.send<EmbyQueryResultDto<EmbyBaseItemDto>>(
+            request = EmbyRequest.get(
+                endpoint = EmbyEndpoint.userItems(session.user.id.value),
+                queryParameters = listOf(
+                    EmbyQueryParameter("Recursive", "true"),
+                    // DatePlayed descending covers both completed and resumable playback. IsPlayed would
+                    // exclude the latter even when it is the user's actual most recent watch activity.
+                    EmbyQueryParameter("SortBy", "DatePlayed"),
+                    EmbyQueryParameter("SortOrder", "Descending"),
+                    EmbyQueryParameter("Limit", "1"),
+                    // Emby ItemFields uses this exact enum value; "UserData" is not the field that requests
+                    // UserData.LastPlayedDate in list responses.
+                    EmbyQueryParameter("Fields", "UserDataLastPlayedDate"),
+                ),
+            ),
+            authContext = context,
+        )) {
+            is DatasourceResult.Success -> DatasourceResult.Success(
+                result.value.items.firstOrNull()?.userData?.lastPlayedDate.toInstantOrNull(),
             )
             is DatasourceResult.Failure -> result
         }

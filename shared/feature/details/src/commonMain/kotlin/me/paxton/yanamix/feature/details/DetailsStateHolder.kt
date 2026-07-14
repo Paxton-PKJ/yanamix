@@ -10,6 +10,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
+import me.paxton.yanamix.data.aggregation.EvaluateCrossServerEpisodeCopiesUseCase
 import me.paxton.yanamix.data.aggregation.FindSameMediaAcrossServersUseCase
 import me.paxton.yanamix.data.media.MediaUserDataUseCase
 import me.paxton.yanamix.data.playback.PlaybackUseCase
@@ -41,6 +42,7 @@ class DetailsStateHolder(
     // crossServer 恒为 Hidden；App.kt 以 aggregationEnabled 作为 remember key，开关切换即重建 Holder。
     private val aggregationEnabled: Boolean = false,
     private val findSameMediaAcrossServersUseCase: FindSameMediaAcrossServersUseCase? = null,
+    private val evaluateCrossServerEpisodeCopiesUseCase: EvaluateCrossServerEpisodeCopiesUseCase? = null,
     private val serverRepository: ServerRepository? = null,
 ) {
     private val _state = MutableStateFlow<DetailsUiState>(DetailsUiState.Loading)
@@ -53,6 +55,9 @@ class DetailsStateHolder(
 
     // Cancels an in-flight track preview when the season changes again before it completes.
     private var resolveTracksJob: Job? = null
+
+    // 单集质量评估与播放预览互相独立。切换比较集时取消旧任务，并在应用结果前再次核对 source ref。
+    private var crossServerEpisodeEvaluationJob: Job? = null
 
     // The playback target whose track selection this page reads/writes (resume episode for a series,
     // the item itself otherwise). The reverse-sync subscription follows it as the season changes.
@@ -167,6 +172,7 @@ class DetailsStateHolder(
             localTargetWatchedOverride = null,
         )
         resolveTracksFor(targetRef)
+        resolveCrossServerEpisodeForCurrentTarget()
     }
 
     fun selectEpisode(episodeRef: MediaRef) {
@@ -188,6 +194,7 @@ class DetailsStateHolder(
             localTargetWatchedOverride = null,
         )
         resolveTracksFor(episodeRef)
+        resolveCrossServerEpisodeForCurrentTarget()
     }
 
     fun toggleFavorite() {
@@ -323,6 +330,7 @@ class DetailsStateHolder(
                             singleServerFallback = participatingCount != null && participatingCount < 2,
                         ),
                     )
+                    resolveCrossServerEpisodeForCurrentTarget()
                 }
                 is DomainResult.Failure -> {
                     val current = _state.value as? DetailsUiState.Content ?: return@launch
@@ -332,6 +340,75 @@ class DetailsStateHolder(
                 }
             }
         }
+    }
+
+
+    /**
+     * 在既有 series matches 上评估当前比较集。用户显式选集使用 selectedEpisodeRef；未显式选集时
+     * 使用详情页既有 playbackTargetRef。评估只更新 crossServer display state，不读取或写入播放选择。
+     */
+    private fun resolveCrossServerEpisodeForCurrentTarget() {
+        val current = _state.value as? DetailsUiState.Content ?: return
+        val ready = current.crossServer as? CrossServerMatchState.Ready ?: return
+        val useCase = evaluateCrossServerEpisodeCopiesUseCase ?: return
+        val sourceEpisodeRef = when (current.detail.type) {
+            MediaType.Series -> current.selectedEpisodeRef ?: current.playbackTargetRef
+            MediaType.Movie, MediaType.Episode -> current.playbackTargetRef ?: ref
+            else -> null
+        }
+        crossServerEpisodeEvaluationJob?.cancel()
+        if (sourceEpisodeRef == null) {
+            _state.value = current.copy(
+                crossServer = ready.copy(episodeEvaluation = CrossServerEpisodeEvaluationState.NotApplicable),
+            )
+            return
+        }
+
+        val sourceEpisode = current.detail.episodes.firstOrNull { it.id == sourceEpisodeRef.mediaId }
+        _state.value = current.copy(
+            crossServer = ready.copy(
+                episodeEvaluation = CrossServerEpisodeEvaluationState.Checking(
+                    sourceEpisodeRef = sourceEpisodeRef,
+                    seasonNumber = sourceEpisode?.seasonNumber,
+                    episodeNumber = sourceEpisode?.episodeNumber,
+                ),
+            ),
+        )
+        crossServerEpisodeEvaluationJob = scope.launch {
+            val result = useCase.evaluate(
+                currentSeriesRef = ref,
+                selectedEpisodeRef = sourceEpisodeRef,
+                seriesMatches = ready.matches,
+            )
+            val latest = _state.value as? DetailsUiState.Content ?: return@launch
+            val latestReady = latest.crossServer as? CrossServerMatchState.Ready ?: return@launch
+            val latestChecking = latestReady.episodeEvaluation as? CrossServerEpisodeEvaluationState.Checking
+                ?: return@launch
+            if (latestChecking.sourceEpisodeRef != sourceEpisodeRef || latest.comparisonEpisodeRef() != sourceEpisodeRef) {
+                return@launch
+            }
+            val evaluationState = when (result) {
+                is DomainResult.Success -> {
+                    if (result.value.sourceEpisodeRef != sourceEpisodeRef) return@launch
+                    CrossServerEpisodeEvaluationState.Ready(result.value)
+                }
+                is DomainResult.Failure -> CrossServerEpisodeEvaluationState.Failed(
+                    sourceEpisodeRef = sourceEpisodeRef,
+                    seasonNumber = latestChecking.seasonNumber,
+                    episodeNumber = latestChecking.episodeNumber,
+                    message = result.error.message,
+                )
+            }
+            _state.value = latest.copy(
+                crossServer = latestReady.copy(episodeEvaluation = evaluationState),
+            )
+        }
+    }
+
+    private fun DetailsUiState.Content.comparisonEpisodeRef(): MediaRef? = when (detail.type) {
+        MediaType.Series -> selectedEpisodeRef ?: playbackTargetRef
+        MediaType.Movie, MediaType.Episode -> playbackTargetRef ?: ref
+        else -> null
     }
 
     private suspend fun resolveInitialTarget(detail: MediaDetail): InitialPlaybackTarget {

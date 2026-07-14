@@ -65,6 +65,8 @@
 
 - [ ] 在 Stage 8 补充：在真实 Android 与 Desktop 运行环境执行缓存/图片矩阵及 H-01–H-04（`0.dp` preload、small→large constrained quality、hero `Size.ORIGINAL` residency、512 MiB/25% capacity）。原因：自动化测试、双平台编译与 SQLDelight migration verification 均已通过，但真实运行环境仍不可用；在取得运行证据前不得调整 sizing/capacity/loader lifecycle。SQLDelight worker native loading 已在 Stage 8 v1.148 通过同版本 DLL fallback 解决；同时复验 v1.153：推荐轮播同一图片 settle 后无黑闪；预加载在目标页可见前完成时翻页无缝直显且无动画；目标页可见时仍 pending，则网络/磁盘/本地异步完成后只播放一次既有 300ms 过渡；并复验图标管理首轮并发缓存完成时无内容反复跳变。
 
+- [ ] 在 Stage 8 补充：在真实 Android、Desktop 与 TV/遥控器环境验证服务器管理 List/Grid 卡片信息密度、长名称/状态换行、网格跨行拖拽、来源比较卡 Checking/失败/自动优选展示及焦点可读性。原因：本轮自动化测试与 Android Mobile/TV/Desktop 三端编译均通过，但当前没有真实运行截图和遥控器焦点证据；取得证据前不得调整卡片宽度或宣称视觉验收完成。
+
 ## Stage 9
 
 ## Stage 10

@@ -89,6 +89,7 @@ import me.paxton.yanamix.feature.iconmanagement.IconManagementRoute
 import me.paxton.yanamix.feature.iconmanagement.IconManagementStateHolder
 import me.paxton.yanamix.feature.diagnostics.PlatformDiagnosticsUiState
 import me.paxton.yanamix.data.aggregation.AggregateContentUseCase
+import me.paxton.yanamix.data.aggregation.EvaluateCrossServerEpisodeCopiesUseCase
 import me.paxton.yanamix.data.aggregation.FindSameMediaAcrossServersUseCase
 import me.paxton.yanamix.feature.aggregatehistory.AggregateHistoryRoute
 import me.paxton.yanamix.feature.aggregatehistory.AggregateHistoryStateHolder
@@ -390,6 +391,7 @@ private fun AppShell(
     val mediaUserDataUseCase = koinInject<MediaUserDataUseCase>()
     val dataChangeBus = koinInject<DataChangeBus>()
     val aggregateContentUseCase = koinInject<AggregateContentUseCase>()
+    val evaluateCrossServerEpisodeCopiesUseCase = koinInject<EvaluateCrossServerEpisodeCopiesUseCase>()
     val findSameMediaAcrossServersUseCase = koinInject<FindSameMediaAcrossServersUseCase>()
     val settingsStore = koinInject<SettingsStore>()
     val settingsRepository = koinInject<SettingsRepository>()
@@ -559,6 +561,24 @@ private fun AppShell(
                 settingsStore.writeBoolean(
                     ServerIconPresentationBackgroundKey,
                     presentation == ServerIconPresentation.Background,
+                )
+            },
+            readUsernameVisibleServerIds = {
+                decodeUsernameVisibleServerIds(settingsStore.readString(ServerUsernameVisibilityKey))
+            },
+            writeUsernameVisibleServerIds = { serverIds ->
+                settingsStore.writeString(
+                    ServerUsernameVisibilityKey,
+                    encodeUsernameVisibleServerIds(serverIds),
+                )
+            },
+            readLastPlayedVisibleServerIds = {
+                decodeLastPlayedVisibleServerIds(settingsStore.readString(ServerLastPlayedVisibilityKey))
+            },
+            writeLastPlayedVisibleServerIds = { serverIds ->
+                settingsStore.writeString(
+                    ServerLastPlayedVisibilityKey,
+                    encodeLastPlayedVisibleServerIds(serverIds),
                 )
             },
         )
@@ -940,6 +960,7 @@ private fun AppShell(
                         Box(Modifier.fillMaxSize().padding(padding)) {
                             ServerManagementRoute(
                                 holder = serverManagementHolder,
+                                activeServerId = activeServer?.id,
                                 onServerActivated = { server ->
                                     pendingServerLoginId = null
                                     loggedOutServers = loggedOutServers - server.id
@@ -1125,6 +1146,7 @@ private fun AppShell(
                                     // 详情页停留期间开关切换属边缘场景，crossServer 状态在下次进入详情时按新开关生效。
                                     aggregationEnabled = aggregationEnabled,
                                     findSameMediaAcrossServersUseCase = findSameMediaAcrossServersUseCase,
+                                    evaluateCrossServerEpisodeCopiesUseCase = evaluateCrossServerEpisodeCopiesUseCase,
                                     serverRepository = serverRepo,
                                 )
                             }
@@ -1595,6 +1617,62 @@ internal fun handleServerIconSelectionDone(
 }
 
 private const val ServerIconPresentationBackgroundKey = "serverManagement.iconPresentation.background"
+private const val ServerUsernameVisibilityKey = "serverManagement.usernameVisibleServerIds"
+private const val ServerLastPlayedVisibilityKey = "serverManagement.lastPlayedVisibleServerIds"
+private const val ServerVisibilityEncodingVersion = "v1"
+
+internal fun encodeUsernameVisibleServerIds(serverIds: Set<ServerId>): String =
+    encodeServerVisibilityIds(serverIds)
+
+internal fun decodeUsernameVisibleServerIds(encoded: String?): Set<ServerId> =
+    decodeServerVisibilityIds(encoded, settingName = "username")
+
+internal fun encodeLastPlayedVisibleServerIds(serverIds: Set<ServerId>): String =
+    encodeServerVisibilityIds(serverIds)
+
+internal fun decodeLastPlayedVisibleServerIds(encoded: String?): Set<ServerId> =
+    decodeServerVisibilityIds(encoded, settingName = "last-played")
+
+private fun encodeServerVisibilityIds(serverIds: Set<ServerId>): String = buildString {
+    append(ServerVisibilityEncodingVersion)
+    serverIds.map { it.value }.sorted().forEach { value ->
+        append('|')
+        append(value.length)
+        append(':')
+        append(value)
+    }
+}
+
+private fun decodeServerVisibilityIds(encoded: String?, settingName: String): Set<ServerId> {
+    if (encoded == null) return emptySet()
+    if (!encoded.startsWith(ServerVisibilityEncodingVersion)) {
+        corruptedServerVisibilitySetting(settingName, "unsupported encoding version")
+    }
+    var cursor = ServerVisibilityEncodingVersion.length
+    val decoded = linkedSetOf<ServerId>()
+    while (cursor < encoded.length) {
+        if (encoded[cursor] != '|') corruptedServerVisibilitySetting(settingName, "missing entry separator")
+        val lengthStart = cursor + 1
+        val colon = encoded.indexOf(':', startIndex = lengthStart)
+        if (colon < 0 || colon == lengthStart) corruptedServerVisibilitySetting(settingName, "missing entry length")
+        val lengthText = encoded.substring(lengthStart, colon)
+        if (lengthText.any { !it.isDigit() }) corruptedServerVisibilitySetting(settingName, "invalid entry length")
+        val valueLength = lengthText.toIntOrNull()
+            ?: corruptedServerVisibilitySetting(settingName, "entry length is out of range")
+        val valueStart = colon + 1
+        if (valueLength > encoded.length - valueStart) {
+            corruptedServerVisibilitySetting(settingName, "entry content is truncated")
+        }
+        val valueEnd = valueStart + valueLength
+        val serverId = ServerId(encoded.substring(valueStart, valueEnd))
+        if (!decoded.add(serverId)) corruptedServerVisibilitySetting(settingName, "duplicate server id")
+        cursor = valueEnd
+    }
+    return decoded
+}
+
+private fun corruptedServerVisibilitySetting(settingName: String, reason: String): Nothing =
+    throw IllegalArgumentException("Corrupted server-management $settingName visibility setting: $reason")
 
 private fun Boolean?.toServerIconPresentation(): ServerIconPresentation =
     if (this == true) ServerIconPresentation.Background else ServerIconPresentation.Leading

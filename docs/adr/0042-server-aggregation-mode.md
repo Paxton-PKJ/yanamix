@@ -95,6 +95,19 @@ Accepted
 
   即「年份容差」标定为 **0（严格相等）**，而非任意区间；无年份不作为排除条件。命中即打「可能是」标签（`MatchConfidence.Weak`）。
 
+### 7.1 选中单集质量对照与自动优选展示标记（v1.2）
+
+原 §7 的 **series 级判同继续有效**：先确定各参与聚合服务器上的同一部，再在详情 surface 内按当前比较单集补充只读质量评估。该增量不废弃、不替换强键/弱键判同。
+
+- **比较对象**：Series 详情由用户当前选中单集决定；尚未手动选集时使用既有 `playbackTargetRef`，并在 UI 明示具体 SxxExx。电影/单集详情以当前媒体本身为比较对象。
+- **跨服同集 identity**：在已匹配 series 的 episodes 中按 `seasonNumber + episodeNumber` 定位；缺集或季/集号不足时显式展示不可评估，不使用标题模糊猜测后参与推荐。
+- **展示信息**：其他服务器来源卡显示本次连接/媒体解析状态、Direct/Transcoded、分辨率、真实 HDR/SDR 字段、视频编码/码率、音频编码/声道；字段缺失保持未知，不伪造默认值。
+- **自动优选范围**：只在 `isCurrentServer=false` 的其他服务器可用候选中产生，最多一个；当前服务器卡保留「当前」标记但不参评。
+- **比较规则**：分层字典序为「本次评估可用 → Direct 优先于 Transcoded → 有效分辨率 → 视频码率 → ServerRepository 持久化顺序」。不使用加权总分；HDR、bit depth、codec 首版只展示，不脱离设备能力判断优劣。
+- **连接状态语义**：仅表达本次对应单集媒体信息解析的 Checking / Available / Unavailable(reason) / Unknown，不把 `loggedIn` 伪装成实时在线，不展示或排名单次检测耗时，不新增固定超时。
+- **纯展示边界**：自动优选只是一张其他服务器来源卡上的解释性标记及原因；不写 `playbackTargetRef`、`UserTrackSelection.preferredSourceId`、播放 session 或 active server，不改变主播放按钮、onPlay 参数、卡片点击导航和实际播放来源。
+- **切集一致性**：评估结果携带源 `selectedEpisodeRef`；切集后旧请求即使完成也不得覆盖新集结果。
+
 ### 8. 部分失败（Q9）
 
 某服务器扇出失败 → 该分区**显式降级展示**，`PartitionStatus.Degraded(reason)` 区分
@@ -133,6 +146,28 @@ delimeted value pairs."。此语义正合强键判同：详情页拿到当前媒
 `AnyProviderIdEquals=tmdb.12345,imdb.tt678&...`，服务端只回命中项，任一 id 命中即视为同一部。该参数在 15+
 条目端点重复出现，另有 `HasTmdbId` 布尔过滤。故强键路径原生受支持，弱键仅作强键无命中兜底。
 
+## v1.3：服务器管理卡片统计与隐私展示增量（2026-07-12）
+
+服务器管理 Grid 卡片改为固定 `176.dp` 高度与统一列宽；v1.2 中“当前使用、已登录/未登录、带类型前缀状态标签”的卡片展示已废弃 / Superseded。当前卡片不展示地址、当前使用或登录文字；服务器类型作为名称下副标题，“参与聚合/已固定”精简为“聚合/钉住”。用户名由每服务器独立偏好控制，只有已保存登录会话且 `currentUser` 成功返回非空用户名时，才连同用户名之前的绿色会话圆点一起显示。圆点不代表实时在线。
+
+媒体统计新增 `MediaRepository.collectionCounts(serverId)` / datasource 可选能力。Emby 通过一次 `GET /Items/Counts?UserId=<current user>` 获取当前用户可见的 `MovieCount` 与 `SeriesCount`；字段缺失保留 `null`，明确返回 `0` 才展示 `0`。未登录、加载、Unsupported、网络或解析失败均保留真实内部状态，卡片数字统一显示“—”，不得伪造为零。Jellyfin/WebDav/Local 当前没有 datasource 实现，沿用默认 Unsupported。 生产环境实际绑定的 `CachingMediaRepository` 必须显式委托该能力到 datasource；只在 `RealMediaRepository` 实现会落入接口默认 Unsupported，表现为所有卡片恒为“—”。该概览请求不进入媒体缓存。
+
+为满足“所有 Grid 卡片大小相同”的明确产品要求，Grid 名称、类型、用户名和状态使用单行 ellipsis；该限制仅影响视觉呈现，不截断领域数据或持久化值。卡片内边距和状态 chip padding 减半，Leading 图标从 `48.dp` 调整为 `36.dp`。
+
+## v1.4：服务器管理卡片内容行与上次观看天数（2026-07-12）
+
+名称和服务器类型构成一体标题块。用户名不再属于标题块，而是卡片内容第一行；标题块与内容之间保留明确间距。同一内容行可显示距上次观看的时间，展示文案只保留整天数。用户名与上次观看时间分别使用每服务器独立偏好，均在服务器选项菜单中即时保存；任一设置保存失败只回滚自身开关并显式展示错误。
+
+Grid 卡片状态胶囊位于倒数第二行，Movie/Series 数量始终位于最后一行。上次观看数据复用 `MediaRepository.lastPlayedDate(serverId)`；未登录、未请求、加载、Unsupported、网络/解析失败或服务端无历史日期时不伪造展示值。若服务端日期因时钟偏差晚于客户端当前时间，“距离上次观看”按 `0` 天展示，避免产生语义无效的负天数；该归零仅影响展示，不修改原始时间数据。
+
+## v1.5：服务器卡片实机复验修复（2026-07-12）
+
+v1.4 的卡片行序不变，但状态标签必须使用具有可辨识容器与轮廓的半透明胶囊 Surface，而不是仅给文字叠加低对比 background；胶囊与最后的 Movie/Series 数量行保留 `10.dp` 间距。
+
+最近观看单请求修正为 `/Users/{UserId}/Items?Recursive=true&SortBy=DatePlayed&SortOrder=Descending&Limit=1&Fields=UserDataLastPlayedDate`。`UserDataLastPlayedDate` 是 Emby `ItemFields` 的合法字段；不发送 `Filters=IsPlayed`，因为该过滤器会排除尚未完整看完但实际最近播放的 resumable 条目。仍只发一次请求，不增加 fallback、超时或重试。
+
+本地自定义服务器 Logo 在 Leading/Background/图标管理等不同尺寸调用点统一使用 Full 原图解码，避免共享 constrained memory identity 时把先前小尺寸位图放大。该策略仅作用于用户选择的本地 Logo 文件；普通媒体图片继续使用既有约束解码和缓存策略。
+
 ## Consequences
 
 正面：跨服务器搜索 / 收藏 / 继续观看 / 详情判同一次成型；三内容界面共用 `ServerPartitioned<T>` 骨架；
@@ -154,4 +189,7 @@ active server 模型零改动；datasource-api 契约不破。
 
 | Date | Version | Change | Reason |
 |---|---|---|---|
+| 2026-07-12 | v1.5 | 实机复验修复：增强状态胶囊容器/轮廓与数量间距；修正最近观看 ItemFields 和 resumable 过滤；自定义 Logo 使用 Full 原图解码。 | 用户确认 v1.4 三项呈现仍未达标；红灯测试定位协议参数与图片解码策略根因，胶囊通过组件结构修正。 |
+| 2026-07-12 | v1.4 | 增补服务器管理卡片内容层级：名称+类型为一体标题，用户名移入内容第一行并可同行显示上次观看整天数；用户名/上次观看各自独立按服务器保存；Grid 胶囊倒数第二行、数量最后一行。 | 用户继续审阅服务器管理网格并明确行序、间距与独立隐私开关；属于既有卡片展示契约的小范围增量。 |
+| 2026-07-12 | v1.2 | 在 §7 后增补选中单集级跨服质量对照：按季号+集号定位其他服务器同集，展示本次连接/播放解析状态与媒体质量，并以可用性 → delivery → 分辨率 → 码率 → 持久化顺序产生唯一「自动优选」展示标记；明确当前服务器不参评、检测耗时不展示、播放与导航链路完全不变。 | 用户审阅并确认服务器管理与聚合详情全部决策；原 ADR 仅定义 series 级判同与海报卡，需补充 episode 级展示契约和纯展示边界。 |
 | 2026-07-09 | v1.1 | 回填 §7 弱键判定规则标定结果：由「模糊打分 + 判定门限」改为**确定性判等**（类型相同 + 归一化标题相等 + 年份兼容），年份容差标定为 0（严格相等，缺失豁免），无任何魔法阈值数值；同步更新 Consequences「弱键阈值待标定」一项。 | 兑现 ADR 原文「弱键阈值实现期标定并回填本 ADR」承诺；实现见 `RealFindSameMediaAcrossServersUseCase.kt`，规则符合 AGENTS.md「禁止无依据的硬编码阈值」。 |

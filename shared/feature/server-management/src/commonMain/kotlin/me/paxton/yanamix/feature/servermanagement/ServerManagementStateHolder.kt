@@ -1,10 +1,13 @@
 package me.paxton.yanamix.feature.servermanagement
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import me.paxton.yanamix.domain.error.DomainError
 import me.paxton.yanamix.domain.error.DomainResult
 import me.paxton.yanamix.domain.id.LibraryId
@@ -29,6 +32,10 @@ class ServerManagementStateHolder(
     private val scope: CoroutineScope,
     private val readIconPresentation: suspend () -> ServerIconPresentation,
     private val writeIconPresentation: suspend (ServerIconPresentation) -> Unit,
+    private val readUsernameVisibleServerIds: suspend () -> Set<ServerId>,
+    private val writeUsernameVisibleServerIds: suspend (Set<ServerId>) -> Unit,
+    private val readLastPlayedVisibleServerIds: suspend () -> Set<ServerId> = { emptySet() },
+    private val writeLastPlayedVisibleServerIds: suspend (Set<ServerId>) -> Unit = {},
 ) {
     private val _state = MutableStateFlow<ServerManagementUiState>(ServerManagementUiState.Loading)
     val state: StateFlow<ServerManagementUiState> = _state.asStateFlow()
@@ -39,6 +46,8 @@ class ServerManagementStateHolder(
     private var categoryManagerServerId: ServerId? = null
     private var cachedCategoryLibraries: List<LibrarySummary> = emptyList()
     private var cachedCategoryPreference: LibraryCategoryPreference = LibraryCategoryPreference.Empty
+    private val usernameVisibilityWriteMutex = Mutex()
+    private val lastPlayedVisibilityWriteMutex = Mutex()
 
     init {
         scope.launch { load() }
@@ -239,6 +248,49 @@ class ServerManagementStateHolder(
         }
     }
 
+    fun setUsernameVisible(serverId: ServerId, visible: Boolean) {
+        val content = currentContent() ?: return
+        val preference = content.usernameVisibility as? ServerUsernameVisibilityState.Ready ?: return
+        if (serverId in content.usernameVisibilityUpdatesInProgress) return
+
+        val previousVisible = serverId in preference.serverIds
+        if (previousVisible == visible) return
+        val updatedIds = preference.serverIds.toMutableSet().apply {
+            if (visible) add(serverId) else remove(serverId)
+        }.toSet()
+        _state.value = content.copy(
+            usernameVisibility = ServerUsernameVisibilityState.Ready(updatedIds),
+            usernameVisibilityUpdatesInProgress = content.usernameVisibilityUpdatesInProgress + serverId,
+        )
+
+        scope.launch {
+            try {
+                usernameVisibilityWriteMutex.withLock {
+                    val latestIds = (currentContent()?.usernameVisibility as? ServerUsernameVisibilityState.Ready)
+                        ?.serverIds ?: return@withLock
+                    writeUsernameVisibleServerIds(latestIds)
+                }
+                val latest = currentContent() ?: return@launch
+                _state.value = latest.copy(
+                    usernameVisibilityUpdatesInProgress = latest.usernameVisibilityUpdatesInProgress - serverId,
+                )
+            } catch (error: Throwable) {
+                if (error is CancellationException) throw error
+                val latest = currentContent() ?: return@launch
+                val latestPreference = latest.usernameVisibility as? ServerUsernameVisibilityState.Ready
+                    ?: return@launch
+                val rolledBackIds = latestPreference.serverIds.toMutableSet().apply {
+                    if (previousVisible) add(serverId) else remove(serverId)
+                }.toSet()
+                _state.value = latest.copy(
+                    usernameVisibility = ServerUsernameVisibilityState.Ready(rolledBackIds),
+                    usernameVisibilityUpdatesInProgress = latest.usernameVisibilityUpdatesInProgress - serverId,
+                    message = usernameVisibilitySaveFailedMessage(error),
+                )
+            }
+        }
+    }
+
     fun activateServer(server: ServerProfile, onActivated: (ServerProfile) -> Unit) {
         scope.launch {
             val previous = currentContent()
@@ -295,6 +347,48 @@ class ServerManagementStateHolder(
                         message = result.error.toDisplayMessage(),
                     )
                 }
+            }
+        }
+    }
+
+    fun setLastPlayedVisible(serverId: ServerId, visible: Boolean) {
+        val content = currentContent() ?: return
+        val preference = content.lastPlayedVisibility as? ServerLastPlayedVisibilityState.Ready ?: return
+        if (serverId in content.lastPlayedVisibilityUpdatesInProgress) return
+        val previousVisible = serverId in preference.serverIds
+        if (previousVisible == visible) return
+        val updatedIds = preference.serverIds.toMutableSet().apply {
+            if (visible) add(serverId) else remove(serverId)
+        }.toSet()
+        _state.value = content.copy(
+            lastPlayedVisibility = ServerLastPlayedVisibilityState.Ready(updatedIds),
+            lastPlayedVisibilityUpdatesInProgress = content.lastPlayedVisibilityUpdatesInProgress + serverId,
+        )
+
+        scope.launch {
+            try {
+                lastPlayedVisibilityWriteMutex.withLock {
+                    val latestIds = (currentContent()?.lastPlayedVisibility as? ServerLastPlayedVisibilityState.Ready)
+                        ?.serverIds ?: return@withLock
+                    writeLastPlayedVisibleServerIds(latestIds)
+                }
+                val latest = currentContent() ?: return@launch
+                _state.value = latest.copy(
+                    lastPlayedVisibilityUpdatesInProgress = latest.lastPlayedVisibilityUpdatesInProgress - serverId,
+                )
+            } catch (error: Throwable) {
+                if (error is CancellationException) throw error
+                val latest = currentContent() ?: return@launch
+                val latestPreference = latest.lastPlayedVisibility as? ServerLastPlayedVisibilityState.Ready
+                    ?: return@launch
+                val rolledBackIds = latestPreference.serverIds.toMutableSet().apply {
+                    if (previousVisible) add(serverId) else remove(serverId)
+                }.toSet()
+                _state.value = latest.copy(
+                    lastPlayedVisibility = ServerLastPlayedVisibilityState.Ready(rolledBackIds),
+                    lastPlayedVisibilityUpdatesInProgress = latest.lastPlayedVisibilityUpdatesInProgress - serverId,
+                    message = lastPlayedVisibilitySaveFailedMessage(error),
+                )
             }
         }
     }
@@ -397,6 +491,84 @@ class ServerManagementStateHolder(
         val content = currentContent() ?: return
         if (content.categoryManager != null) {
             _state.value = content.copy(categoryManager = null)
+        }
+    }
+
+    /** 打开服务器自定义标签编辑器，并以当前 profile 标签作为最后成功基线。 */
+    fun openTagEditor(server: ServerProfile) {
+        val content = currentContent() ?: return
+        val currentServer = content.servers.firstOrNull { it.id == server.id } ?: return
+        _state.value = content.copy(
+            tagEditor = ServerTagEditorUiState(
+                serverId = currentServer.id,
+                serverName = currentServer.name,
+                tags = currentServer.customTags,
+                lastPersistedTags = currentServer.customTags,
+            ),
+        )
+    }
+
+    /** 关闭标签编辑器不取消已发出的持久化请求。 */
+    fun closeTagEditor() {
+        val content = currentContent() ?: return
+        if (content.tagEditor != null) {
+            _state.value = content.copy(tagEditor = null)
+        }
+    }
+
+    /**
+     * 乐观替换标签完整列表。保存中拒绝重入；失败时恢复最后成功列表并按弹窗是否仍打开展示错误。
+     */
+    fun replaceServerCustomTags(serverId: ServerId, tags: List<String>) {
+        val content = currentContent() ?: return
+        val editor = content.tagEditor
+        if (editor?.serverId != serverId || editor.saving) return
+        val rollbackTags = editor.lastPersistedTags
+        val optimisticServers = content.servers.map { server ->
+            if (server.id == serverId) server.copy(customTags = tags) else server
+        }
+        _state.value = content.copy(
+            servers = optimisticServers,
+            tagEditor = editor.copy(tags = tags, saving = true, message = null),
+        )
+        scope.launch {
+            when (val result = serverRepo.updateServerCustomTags(serverId, tags)) {
+                is DomainResult.Success -> {
+                    val latest = currentContent() ?: return@launch
+                    val latestEditor = latest.tagEditor
+                    if (latestEditor?.serverId == serverId) {
+                        _state.value = latest.copy(
+                            tagEditor = latestEditor.copy(
+                                tags = tags,
+                                lastPersistedTags = tags,
+                                saving = false,
+                                message = null,
+                            ),
+                        )
+                    }
+                }
+                is DomainResult.Failure -> {
+                    val latest = currentContent() ?: return@launch
+                    val rolledBackServers = latest.servers.map { server ->
+                        if (server.id == serverId) server.copy(customTags = rollbackTags) else server
+                    }
+                    val failureMessage = serverCustomTagsSaveFailedMessage(result.error)
+                    val latestEditor = latest.tagEditor
+                    _state.value = if (latestEditor?.serverId == serverId) {
+                        latest.copy(
+                            servers = rolledBackServers,
+                            tagEditor = latestEditor.copy(
+                                tags = rollbackTags,
+                                lastPersistedTags = rollbackTags,
+                                saving = false,
+                                message = failureMessage,
+                            ),
+                        )
+                    } else {
+                        latest.copy(servers = rolledBackServers, message = failureMessage)
+                    }
+                }
+            }
         }
     }
 
@@ -511,6 +683,14 @@ class ServerManagementStateHolder(
     private suspend fun load(message: String? = null) {
         val previous = currentContent()
         val iconPresentation = previous?.iconPresentation ?: readIconPresentation()
+        val usernameVisibility = when (val existing = previous?.usernameVisibility) {
+            is ServerUsernameVisibilityState.Ready -> existing
+            else -> readUsernameVisibilityState()
+        }
+        val lastPlayedVisibility = when (val existing = previous?.lastPlayedVisibility) {
+            is ServerLastPlayedVisibilityState.Ready -> existing
+            else -> readLastPlayedVisibilityState()
+        }
         if (previous == null) _state.value = ServerManagementUiState.Loading
         when (val result = serverRepo.servers()) {
             is DomainResult.Success -> {
@@ -520,25 +700,115 @@ class ServerManagementStateHolder(
                 val loadedServers = result.value.map { server ->
                     if (server.id in inProgress) latestById.getValue(server.id) else server
                 }
+                val cardDetails = loadedServers.associate { server ->
+                    server.id to if (server.loggedIn) {
+                        ServerCardDetails(
+                            username = ServerCardFieldState.Loading,
+                            lastPlayedDate = ServerCardFieldState.Loading,
+                            collectionCounts = ServerCardFieldState.Loading,
+                        )
+                    } else {
+                        ServerCardDetails()
+                    }
+                }
+                val visibilityFailureMessage = (usernameVisibility as? ServerUsernameVisibilityState.Failure)?.message
+                    ?: (lastPlayedVisibility as? ServerLastPlayedVisibilityState.Failure)?.message
                 _state.value = latest?.copy(
                     servers = loadedServers,
                     operation = ServerManagementOperation.Idle,
-                    message = message,
+                    message = message ?: visibilityFailureMessage,
                     iconPresentation = iconPresentation,
+                    cardDetails = cardDetails,
+                    usernameVisibility = usernameVisibility,
+                    lastPlayedVisibility = lastPlayedVisibility,
                 ) ?: ServerManagementUiState.Content(
                     servers = loadedServers,
-                    message = message,
+                    message = message ?: visibilityFailureMessage,
                     iconPresentation = iconPresentation,
+                    cardDetails = cardDetails,
+                    usernameVisibility = usernameVisibility,
+                    lastPlayedVisibility = lastPlayedVisibility,
                 )
+                loadCardDetails(loadedServers)
             }
             is DomainResult.Failure -> {
                 val latest = currentContent() ?: previous
                 _state.value = latest?.copy(
                     operation = ServerManagementOperation.Idle,
                     message = result.error.toDisplayMessage(),
+                    usernameVisibility = usernameVisibility,
+                    lastPlayedVisibility = lastPlayedVisibility,
                 ) ?: ServerManagementUiState.Error(result.error.toDisplayMessage())
             }
         }
+    }
+
+    private suspend fun readUsernameVisibilityState(): ServerUsernameVisibilityState = try {
+        ServerUsernameVisibilityState.Ready(readUsernameVisibleServerIds())
+    } catch (error: Throwable) {
+        if (error is CancellationException) throw error
+        ServerUsernameVisibilityState.Failure(usernameVisibilityLoadFailedMessage(error))
+    }
+
+    private suspend fun readLastPlayedVisibilityState(): ServerLastPlayedVisibilityState = try {
+        ServerLastPlayedVisibilityState.Ready(readLastPlayedVisibleServerIds())
+    } catch (error: Throwable) {
+        if (error is CancellationException) throw error
+        ServerLastPlayedVisibilityState.Failure(lastPlayedVisibilityLoadFailedMessage(error))
+    }
+
+    private fun loadCardDetails(servers: List<ServerProfile>) {
+        servers.filter { it.loggedIn }.forEach { server ->
+            scope.launch {
+                val currentUserResult = serverRepo.currentUser(server.id)
+                val usernameState = when (currentUserResult) {
+                    is DomainResult.Success -> ServerCardFieldState.Ready(currentUserResult.value?.profile?.displayName)
+                    is DomainResult.Failure -> ServerCardFieldState.Failure(currentUserResult)
+                }
+                if (currentUserResult is DomainResult.Success) {
+                    currentUserResult.value?.server?.serverVersion?.let { version ->
+                        updateServerVersion(server.id, version)
+                    }
+                }
+                updateCardDetails(server.id) { it.copy(username = usernameState) }
+            }
+            scope.launch {
+                val lastPlayedState = when (val result = mediaRepo.lastPlayedDate(server.id)) {
+                    is DomainResult.Success -> ServerCardFieldState.Ready(result.value)
+                    is DomainResult.Failure -> ServerCardFieldState.Failure(result)
+                }
+                updateCardDetails(server.id) { it.copy(lastPlayedDate = lastPlayedState) }
+            }
+            scope.launch {
+                val countsState = when (val result = mediaRepo.collectionCounts(server.id)) {
+                    is DomainResult.Success -> ServerCardFieldState.Ready(
+                        ServerCardCollectionCounts(
+                            movieCount = result.value.movieCount,
+                            seriesCount = result.value.seriesCount,
+                        ),
+                    )
+                    is DomainResult.Failure -> ServerCardFieldState.Failure(result)
+                }
+                updateCardDetails(server.id) { it.copy(collectionCounts = countsState) }
+            }
+        }
+    }
+
+    private fun updateServerVersion(serverId: ServerId, version: String) {
+        val content = currentContent() ?: return
+        _state.value = content.copy(
+            servers = content.servers.map { server ->
+                if (server.id == serverId) server.copy(serverVersion = version) else server
+            },
+        )
+    }
+
+    private fun updateCardDetails(serverId: ServerId, transform: (ServerCardDetails) -> ServerCardDetails) {
+        val content = currentContent() ?: return
+        val server = content.servers.firstOrNull { it.id == serverId } ?: return
+        if (!server.loggedIn) return
+        val currentDetails = content.cardDetails[serverId] ?: return
+        _state.value = content.copy(cardDetails = content.cardDetails + (serverId to transform(currentDetails)))
     }
 
     private fun currentContent(): ServerManagementUiState.Content? = _state.value as? ServerManagementUiState.Content
@@ -597,6 +867,38 @@ private fun serverOrderSaveFailedMessage(error: DomainError): String {
     return when (AppLanguageSettings.lockedDisplayLanguage) {
         AppDisplayLanguage.SimplifiedChinese -> "服务器顺序保存失败：$detail"
         else -> "Failed to save server order: $detail"
+    }
+}
+
+private fun usernameVisibilityLoadFailedMessage(error: Throwable): String =
+    when (AppLanguageSettings.lockedDisplayLanguage) {
+        AppDisplayLanguage.SimplifiedChinese -> "读取“显示用户名”设置失败：${error.message ?: error::class.simpleName}"
+        else -> "Failed to read the show-username setting: ${error.message ?: error::class.simpleName}"
+    }
+
+private fun usernameVisibilitySaveFailedMessage(error: Throwable): String =
+    when (AppLanguageSettings.lockedDisplayLanguage) {
+        AppDisplayLanguage.SimplifiedChinese -> "保存“显示用户名”设置失败：${error.message ?: error::class.simpleName}"
+        else -> "Failed to save the show-username setting: ${error.message ?: error::class.simpleName}"
+    }
+
+private fun lastPlayedVisibilityLoadFailedMessage(error: Throwable): String =
+    when (AppLanguageSettings.lockedDisplayLanguage) {
+        AppDisplayLanguage.SimplifiedChinese -> "读取“显示上次观看时间”设置失败：${error.message ?: error::class.simpleName}"
+        else -> "Failed to read the show-last-watched setting: ${error.message ?: error::class.simpleName}"
+    }
+
+private fun lastPlayedVisibilitySaveFailedMessage(error: Throwable): String =
+    when (AppLanguageSettings.lockedDisplayLanguage) {
+        AppDisplayLanguage.SimplifiedChinese -> "保存“显示上次观看时间”设置失败：${error.message ?: error::class.simpleName}"
+        else -> "Failed to save the show-last-watched setting: ${error.message ?: error::class.simpleName}"
+    }
+
+private fun serverCustomTagsSaveFailedMessage(error: DomainError): String {
+    val detail = error.toDisplayMessage()
+    return when (AppLanguageSettings.lockedDisplayLanguage) {
+        AppDisplayLanguage.SimplifiedChinese -> "服务器标签保存失败：$detail"
+        else -> "Failed to save server tags: $detail"
     }
 }
 

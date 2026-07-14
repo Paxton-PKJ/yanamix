@@ -26,5 +26,9 @@ kotlin {
         commonTest.dependencies {
             implementation(libs.kotlinx.coroutines.test)
         }
+
+        desktopTest.dependencies {
+            implementation(compose.desktop.currentOs)
+        }
     }
 }
