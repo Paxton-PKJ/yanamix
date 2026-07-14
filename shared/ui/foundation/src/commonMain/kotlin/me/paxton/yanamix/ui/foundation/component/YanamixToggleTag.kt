@@ -23,7 +23,8 @@ import me.paxton.yanamix.ui.foundation.theme.spacingXS
 /**
  * 可启停、可删除的紧凑标签。组件只接收展示值和回调，不依赖任何业务数据类型。
  *
- * 标签主体使用 [toggleable] 切换 [checked]；删除按钮是独立交互目标，点击删除不会触发主体切换。
+ * 完整标签容器使用 [toggleable] 切换 [checked]，让启停状态层覆盖删除按钮背后的区域；删除按钮
+ * 仍是独立子交互目标，点击删除由按钮消费，不会触发主体切换。
  * [accented] 提供第二种视觉变体，调用方可用它区分两类规则；[badge] 同时给出文字标记，避免只靠颜色区分。
  */
 @Composable
@@ -55,17 +56,18 @@ fun YanamixToggleTag(
         contentColor = contentColor,
     ) {
         Row(
-            modifier = Modifier.padding(end = spacingXS),
+            modifier = Modifier
+                .toggleable(
+                    value = checked,
+                    role = Role.Switch,
+                    onValueChange = onCheckedChange,
+                )
+                .padding(end = spacingXS),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Row(
                 modifier = Modifier
                     .weight(1f, fill = false)
-                    .toggleable(
-                        value = checked,
-                        role = Role.Switch,
-                        onValueChange = onCheckedChange,
-                    )
                     .padding(start = spacingS, top = spacingXS, bottom = spacingXS),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(spacingS),

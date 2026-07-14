@@ -1,5 +1,6 @@
 package me.paxton.yanamix.feature.settings.appearance
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -7,19 +8,35 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material3.ColorScheme
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.RadioButton
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -27,8 +44,9 @@ import androidx.compose.ui.unit.dp
 import me.paxton.yanamix.domain.settings.ThemeMode
 import me.paxton.yanamix.domain.settings.ThemePalette
 import me.paxton.yanamix.ui.foundation.component.SectionHeader
-import me.paxton.yanamix.ui.foundation.component.YanamixSegmentedControl
 import me.paxton.yanamix.ui.foundation.component.YanamixSwitchRow
+import me.paxton.yanamix.ui.foundation.theme.ThemeMode as FoundationThemeMode
+import me.paxton.yanamix.ui.foundation.theme.resolveColorScheme
 import me.paxton.yanamix.ui.foundation.theme.seedColor
 import me.paxton.yanamix.ui.foundation.theme.spacingM
 import me.paxton.yanamix.ui.foundation.theme.spacingS
@@ -51,8 +69,6 @@ fun AppearanceScreen(
             .fillMaxSize()
             .verticalScroll(rememberScrollState()),
     ) {
-        // 标题与返回按钮之间的间隙缩小一半（本次需求④）：标题竖直内边距由 spacingS(8) 减半为 spacingXS(4)。
-        // 仅改子页自身标题内边距，不动共享的 pageBackAvoidanceTop（其影响所有 PageBackAction 页面）。
         Text(
             text = strings.screenTitle,
             style = MaterialTheme.typography.headlineMedium,
@@ -60,18 +76,16 @@ fun AppearanceScreen(
         )
 
         SectionHeader(title = strings.themeModeSection)
-        YanamixSegmentedControl(
-            options = ThemeMode.entries,
+        ThemeModePicker(
             selected = state.themeMode,
-            label = { strings.modeLabel(it) },
+            seedColor = state.selectedPalette.seedColor,
+            label = strings::modeLabel,
             onSelected = onThemeModeSelected,
             modifier = Modifier.padding(horizontal = spacingM, vertical = spacingS),
         )
 
         // 主题色 = Level 2 色源。ADR-0031 §2.6 双字段互斥：系统强调色与调色板二选一。
-        // P-T3：系统强调色开关在「调色板」上方，systemAccentAvailable==false（系统不支持 / 读不到）时置灰不可点；
-        // 开启系统强调色后调色板网格置灰不可点（仍显示选中项作回退指示），selectPalette 互斥 setter 会同时关系统强调色。
-        // 系统不支持强调色时开关置灰，语义上不存在「开着但实际用调色板」的隐藏兜底。见 ADR-0031 §2.5 / §2.6。
+        // 系统强调色开启后调色板保留当前回退选择，但整体禁用，不制造「开着仍可选色板」的歧义。
         SectionHeader(title = strings.colorSourceSection)
         YanamixSwitchRow(
             title = strings.systemAccentTitle,
@@ -87,7 +101,7 @@ fun AppearanceScreen(
         )
         PaletteGrid(
             selected = state.selectedPalette,
-            label = { strings.paletteLabel(it) },
+            label = strings::paletteLabel,
             onSelected = onPaletteSelected,
             enabled = !state.dynamicColorEnabled,
             modifier = Modifier.padding(horizontal = spacingM),
@@ -101,8 +115,6 @@ fun AppearanceScreen(
             onCheckedChange = onAmoledChanged,
         )
 
-        // 场景动态主题（ADR-0031 §4）：两路独立并列开关，各管对应子树种子色，与 Level 2 色源独立并存、互不影响。
-        // 开关默认关（opt-in）；开启后由 LibraryRoute/DetailsRoute 按封面/推荐图取色派生子树 ColorScheme。
         SectionHeader(title = strings.dynamicThemeSection)
         YanamixSwitchRow(
             title = strings.libraryDynamicTitle,
@@ -119,8 +131,121 @@ fun AppearanceScreen(
     }
 }
 
-// 12 组预设调色板色块网格。父级为 verticalScroll，故用 FlowRow 自然换行而非 LazyVerticalGrid（嵌套滚动冲突）。
-// enabled=false（系统强调色开启，互斥置灰）时整网格不可选，色块降透明度作禁用视觉，仍显示选中项作回退指示。
+@Composable
+private fun ThemeModePicker(
+    selected: ThemeMode,
+    seedColor: Color,
+    label: (ThemeMode) -> String,
+    onSelected: (ThemeMode) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val lightScheme = remember(seedColor) {
+        resolveColorScheme(FoundationThemeMode.Light, systemInDark = false, seed = seedColor, amoled = false)
+    }
+    val darkScheme = remember(seedColor) {
+        resolveColorScheme(FoundationThemeMode.Dark, systemInDark = true, seed = seedColor, amoled = false)
+    }
+
+    Box(
+        modifier = modifier.fillMaxWidth(),
+        contentAlignment = Alignment.TopCenter,
+    ) {
+        Row(
+            modifier = Modifier.widthIn(max = 620.dp).fillMaxWidth().selectableGroup(),
+            horizontalArrangement = Arrangement.spacedBy(spacingS),
+            verticalAlignment = Alignment.Top,
+        ) {
+            ThemeMode.entries.forEach { mode ->
+                ThemeModePreviewCard(
+                    mode = mode,
+                    label = label(mode),
+                    selected = mode == selected,
+                    lightScheme = lightScheme,
+                    darkScheme = darkScheme,
+                    onClick = { onSelected(mode) },
+                    modifier = Modifier.weight(1f),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ThemeModePreviewCard(
+    mode: ThemeMode,
+    label: String,
+    selected: Boolean,
+    lightScheme: ColorScheme,
+    darkScheme: ColorScheme,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Column(
+        modifier = modifier
+            .clip(MaterialTheme.shapes.extraLarge)
+            .selectable(selected = selected, role = Role.RadioButton, onClick = onClick)
+            .semantics { contentDescription = label },
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(spacingXS),
+    ) {
+        Surface(
+            modifier = Modifier.fillMaxWidth().aspectRatio(0.86f),
+            shape = MaterialTheme.shapes.extraLarge,
+            color = MaterialTheme.colorScheme.surfaceContainer,
+            border = BorderStroke(
+                width = if (selected) 3.dp else 1.dp,
+                color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
+            ),
+        ) {
+            when (mode) {
+                ThemeMode.Light -> ThemePreviewPane(lightScheme)
+                ThemeMode.Dark -> ThemePreviewPane(darkScheme)
+                ThemeMode.Auto -> Row(Modifier.fillMaxSize()) {
+                    Box(modifier = Modifier.weight(1f).fillMaxSize()) { ThemePreviewPane(lightScheme) }
+                    Box(modifier = Modifier.weight(1f).fillMaxSize()) { ThemePreviewPane(darkScheme) }
+                }
+            }
+        }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            RadioButton(selected = selected, onClick = null)
+            Text(text = label, style = MaterialTheme.typography.labelLarge)
+        }
+    }
+}
+
+@Composable
+private fun ThemePreviewPane(scheme: ColorScheme) {
+    // 预览直接使用真实主题解析出的 ColorScheme 语义色，使预览尽量贴近应用实际渲染效果。
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(scheme.surface)
+            .padding(spacingS),
+        verticalArrangement = Arrangement.spacedBy(spacingXS),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(22.dp)
+                .clip(MaterialTheme.shapes.small)
+                .background(scheme.primaryContainer)
+                .padding(spacingXS),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(spacingXS),
+        ) {
+            Box(Modifier.size(10.dp).clip(CircleShape).background(scheme.primary))
+            Box(Modifier.weight(1f).height(5.dp).clip(CircleShape).background(scheme.onPrimaryContainer.copy(alpha = 0.5f)))
+        }
+        Box(Modifier.fillMaxWidth(0.78f).height(7.dp).clip(CircleShape).background(scheme.secondaryContainer))
+        Box(Modifier.fillMaxWidth(0.58f).height(7.dp).clip(CircleShape).background(scheme.tertiaryContainer))
+        Box(Modifier.fillMaxWidth().weight(1f))
+        Row(horizontalArrangement = Arrangement.spacedBy(spacingXS), verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.size(14.dp).clip(CircleShape).background(scheme.primary))
+            Box(Modifier.weight(1f).height(14.dp).clip(CircleShape).background(scheme.primaryContainer))
+        }
+    }
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun PaletteGrid(
@@ -130,27 +255,28 @@ private fun PaletteGrid(
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
 ) {
-    FlowRow(
-        modifier = modifier,
-        horizontalArrangement = Arrangement.spacedBy(spacingS),
-        verticalArrangement = Arrangement.spacedBy(spacingS),
+    Box(
+        modifier = modifier.fillMaxWidth(),
+        contentAlignment = Alignment.TopCenter,
     ) {
-        ThemePalette.entries.forEach { palette ->
-            PaletteSwatch(
-                seedColor = palette.seedColor,
-                label = label(palette),
-                selected = palette == selected,
-                enabled = enabled,
-                onClick = { onSelected(palette) },
-            )
+        FlowRow(
+            modifier = Modifier.widthIn(max = 620.dp).fillMaxWidth().selectableGroup(),
+            horizontalArrangement = Arrangement.spacedBy(spacingS),
+            verticalArrangement = Arrangement.spacedBy(spacingS),
+        ) {
+            ThemePalette.entries.forEach { palette ->
+                PaletteSwatch(
+                    seedColor = palette.seedColor,
+                    label = label(palette),
+                    selected = palette == selected,
+                    enabled = enabled,
+                    onClick = { onSelected(palette) },
+                )
+            }
         }
     }
 }
 
-// 单个色块：外圈恒定 56dp 预留选中环空间（选中/未选中尺寸一致，翻选不抖动）。
-// 选中环用 onSurface（中性高对比，不受任一种子色色相干扰）；未选中环为透明占位。
-// selectable + Role.RadioButton 让读屏正确播报「已选中」，contentDescription 提供调色板名。
-// 禁用时色块 alpha 0.38（Material 禁用惯例），selectable enabled=false 阻断点击与读屏交互。
 @Composable
 private fun PaletteSwatch(
     seedColor: Color,
@@ -159,18 +285,52 @@ private fun PaletteSwatch(
     onClick: () -> Unit,
     enabled: Boolean = true,
 ) {
+    val swatchColors = remember(seedColor) {
+        listOf(
+            lerp(seedColor, Color.White, 0.42f),
+            lerp(seedColor, Color.White, 0.12f),
+            lerp(seedColor, Color.Black, 0.12f),
+            lerp(seedColor, Color.Black, 0.34f),
+        )
+    }
     Box(
         modifier = Modifier
-            .size(56.dp)
+            .size(76.dp)
+            .alpha(if (enabled) 1f else 0.38f)
+            .clip(MaterialTheme.shapes.large)
             .selectable(selected = selected, enabled = enabled, role = Role.RadioButton, onClick = onClick)
             .semantics { contentDescription = label }
             .border(
-                width = 2.dp,
-                color = if (selected) MaterialTheme.colorScheme.onSurface else Color.Transparent,
-                shape = CircleShape,
+                width = if (selected) 2.dp else 1.dp,
+                color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
+                shape = MaterialTheme.shapes.large,
             )
-            .padding(6.dp)
-            .clip(CircleShape)
-            .background(seedColor.copy(alpha = if (enabled) 1f else 0.38f)),
-    )
+            .padding(5.dp)
+            .clip(MaterialTheme.shapes.medium),
+        contentAlignment = Alignment.Center,
+    ) {
+        Column(Modifier.fillMaxSize()) {
+            Row(Modifier.weight(1f)) {
+                Box(Modifier.weight(1f).fillMaxSize().background(swatchColors[0]))
+                Box(Modifier.weight(1f).fillMaxSize().background(swatchColors[1]))
+            }
+            Row(Modifier.weight(1f)) {
+                Box(Modifier.weight(1f).fillMaxSize().background(swatchColors[2]))
+                Box(Modifier.weight(1f).fillMaxSize().background(swatchColors[3]))
+            }
+        }
+        if (selected) {
+            Surface(
+                modifier = Modifier.size(28.dp),
+                shape = CircleShape,
+                color = MaterialTheme.colorScheme.primary,
+                contentColor = MaterialTheme.colorScheme.onPrimary,
+                shadowElevation = 2.dp,
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(imageVector = Icons.Filled.Check, contentDescription = null, modifier = Modifier.size(18.dp))
+                }
+            }
+        }
+    }
 }
