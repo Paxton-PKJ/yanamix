@@ -15,6 +15,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import me.paxton.yanamix.ui.foundation.theme.spacingL
@@ -29,6 +30,8 @@ fun YanamixListItem(
     onClick: (() -> Unit)? = null,
     leadingContent: (@Composable () -> Unit)? = null,
     trailingContent: (@Composable () -> Unit)? = null,
+    containerColor: Color = MaterialTheme.colorScheme.surface,
+    contentColor: Color = MaterialTheme.colorScheme.onSurface,
 ) {
     val content: @Composable () -> Unit = {
         Row(
@@ -61,16 +64,16 @@ fun YanamixListItem(
             modifier = modifier.fillMaxWidth(),
             enabled = enabled,
             contentDescription = title,
-            color = MaterialTheme.colorScheme.surface,
-            contentColor = MaterialTheme.colorScheme.onSurface,
+            color = containerColor,
+            contentColor = contentColor,
             contentPadding = PaddingValues(horizontal = spacingL, vertical = spacingM),
             content = content,
         )
     } else {
         YanamixSurfaceContainer(
             modifier = modifier.fillMaxWidth(),
-            color = MaterialTheme.colorScheme.surface,
-            contentColor = MaterialTheme.colorScheme.onSurface,
+            color = containerColor,
+            contentColor = contentColor,
             contentPadding = PaddingValues(horizontal = spacingL, vertical = spacingM),
             content = content,
         )
@@ -85,6 +88,8 @@ fun YanamixSettingsRow(
     enabled: Boolean = true,
     onClick: (() -> Unit)? = null,
     trailingContent: (@Composable () -> Unit)? = null,
+    containerColor: Color = MaterialTheme.colorScheme.surface,
+    contentColor: Color = MaterialTheme.colorScheme.onSurface,
 ) {
     YanamixListItem(
         title = title,
@@ -92,6 +97,8 @@ fun YanamixSettingsRow(
         enabled = enabled,
         onClick = onClick,
         trailingContent = trailingContent,
+        containerColor = containerColor,
+        contentColor = contentColor,
         modifier = modifier,
     )
 }
@@ -104,6 +111,8 @@ fun YanamixSwitchRow(
     modifier: Modifier = Modifier,
     summary: String? = null,
     enabled: Boolean = true,
+    containerColor: Color = MaterialTheme.colorScheme.surface,
+    contentColor: Color = MaterialTheme.colorScheme.onSurface,
 ) {
     YanamixSettingsRow(
         title = title,
@@ -117,6 +126,8 @@ fun YanamixSwitchRow(
                 enabled = enabled,
             )
         },
+        containerColor = containerColor,
+        contentColor = contentColor,
         modifier = modifier,
     )
 }
@@ -129,6 +140,8 @@ fun YanamixCheckboxRow(
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
     summary: String? = null,
+    containerColor: Color = MaterialTheme.colorScheme.surface,
+    contentColor: Color = MaterialTheme.colorScheme.onSurface,
 ) {
     YanamixActionSurface(
         onClick = { onCheckedChange(!checked) },
@@ -136,8 +149,8 @@ fun YanamixCheckboxRow(
         enabled = enabled,
         role = Role.Checkbox,
         contentDescription = title,
-        color = MaterialTheme.colorScheme.surface,
-        contentColor = MaterialTheme.colorScheme.onSurface,
+        color = containerColor,
+        contentColor = contentColor,
         contentPadding = PaddingValues(horizontal = spacingL, vertical = spacingM),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -169,6 +182,8 @@ fun YanamixSelectionRow(
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
     summary: String? = null,
+    containerColor: Color = MaterialTheme.colorScheme.surface,
+    contentColor: Color = MaterialTheme.colorScheme.onSurface,
 ) {
     YanamixActionSurface(
         onClick = onClick,
@@ -176,8 +191,8 @@ fun YanamixSelectionRow(
         enabled = enabled,
         role = Role.RadioButton,
         contentDescription = title,
-        color = MaterialTheme.colorScheme.surface,
-        contentColor = MaterialTheme.colorScheme.onSurface,
+        color = containerColor,
+        contentColor = contentColor,
         contentPadding = PaddingValues(horizontal = spacingL, vertical = spacingM),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {

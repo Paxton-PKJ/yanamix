@@ -77,6 +77,7 @@ import me.paxton.yanamix.ui.foundation.component.YanamixActionSurface
 import me.paxton.yanamix.ui.foundation.component.YanamixButton
 import me.paxton.yanamix.ui.foundation.component.YanamixCheckboxRow
 import me.paxton.yanamix.ui.foundation.component.YanamixDialog
+import me.paxton.yanamix.ui.foundation.component.YanamixDialogActions
 import me.paxton.yanamix.ui.foundation.component.YanamixHighlightableCard
 import me.paxton.yanamix.ui.foundation.component.YanamixIconButton
 import me.paxton.yanamix.ui.foundation.component.YanamixList
@@ -1111,7 +1112,9 @@ private fun FavoritesMultiSelectDialog(
     YanamixDialog(
         title = title,
         onDismissRequest = onDismiss,
-        confirmButton = { YanamixButton(text = strings.confirm, onClick = onDismiss) },
+        confirmButton = {
+            YanamixDialogActions(primaryText = strings.confirm, onPrimaryClick = onDismiss)
+        },
     ) {
         Column(
             modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
@@ -1122,6 +1125,7 @@ private fun FavoritesMultiSelectDialog(
                     title = item,
                     checked = item in selectedItems,
                     onCheckedChange = { checked -> onSelectionChange(selectedItems.toggle(item, checked)) },
+                    containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
                 )
             }
         }
@@ -1142,7 +1146,9 @@ private fun FavoritesYearDialog(
     YanamixDialog(
         title = strings.years,
         onDismissRequest = onDismiss,
-        confirmButton = { YanamixButton(text = strings.confirm, onClick = onDismiss) },
+        confirmButton = {
+            YanamixDialogActions(primaryText = strings.confirm, onPrimaryClick = onDismiss)
+        },
     ) {
         Column(
             modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
@@ -1158,6 +1164,7 @@ private fun FavoritesYearDialog(
                     title = strings.decadeLabel(decade),
                     checked = decade in selectedDecades,
                     onCheckedChange = { checked -> onDecadeSelectionChange(selectedDecades.toggle(decade, checked)) },
+                    containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
                 )
             }
             Text(
@@ -1170,6 +1177,7 @@ private fun FavoritesYearDialog(
                     title = year.toString(),
                     checked = year in selectedYears,
                     onCheckedChange = { checked -> onYearSelectionChange(selectedYears.toggle(year, checked)) },
+                    containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
                 )
             }
             Spacer(modifier = Modifier.height(spacingL))

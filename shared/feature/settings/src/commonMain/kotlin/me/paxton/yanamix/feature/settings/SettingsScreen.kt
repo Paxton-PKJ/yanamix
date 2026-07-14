@@ -1,6 +1,7 @@
 package me.paxton.yanamix.feature.settings
 
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -11,13 +12,11 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
-import androidx.compose.material3.AlertDialog
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -31,6 +30,9 @@ import me.paxton.yanamix.domain.settings.AppDisplayLanguage
 import me.paxton.yanamix.domain.settings.AppLanguageSettings
 import me.paxton.yanamix.feature.settings.appearance.appearanceStrings
 import me.paxton.yanamix.feature.settings.appearance.entrySummary
+import me.paxton.yanamix.ui.foundation.component.YanamixDialog
+import me.paxton.yanamix.ui.foundation.component.YanamixDialogActions
+import me.paxton.yanamix.ui.foundation.component.YanamixSelectionRow
 import me.paxton.yanamix.ui.foundation.i18n.localizedAppText
 import me.paxton.yanamix.ui.foundation.theme.buttonMinHeight
 
@@ -231,26 +233,23 @@ fun SettingsScreen(
     }
 
     if (showClearCacheDialog) {
-        AlertDialog(
+        YanamixDialog(
             onDismissRequest = { showClearCacheDialog = false },
-            title = { Text("清理缓存") },
-            text = {
-                Text("确定要清理所有服务器缓存吗？这将清除本地缓存的媒体库数据和图片缓存（${formatSizeBytes(content.cacheSizeBytes)}），不会影响服务器上的数据。")
-            },
+            title = "清理缓存",
             confirmButton = {
-                TextButton(onClick = {
-                    showClearCacheDialog = false
-                    onClearCache()
-                }) {
-                    Text("确认清理")
-                }
+                YanamixDialogActions(
+                    primaryText = "确认清理",
+                    onPrimaryClick = {
+                        showClearCacheDialog = false
+                        onClearCache()
+                    },
+                    dismissText = "取消",
+                    onDismissClick = { showClearCacheDialog = false },
+                )
             },
-            dismissButton = {
-                TextButton(onClick = { showClearCacheDialog = false }) {
-                    Text("取消")
-                }
-            },
-        )
+        ) {
+            Text("确定要清理所有服务器缓存吗？这将清除本地缓存的媒体库数据和图片缓存（${formatSizeBytes(content.cacheSizeBytes)}），不会影响服务器上的数据。")
+        }
     }
 
     languageDialog?.let { target ->
@@ -345,78 +344,52 @@ private fun LanguagePreferenceDialog(
     onDismiss: () -> Unit,
     onPlaybackSelected: (String?) -> Unit,
 ) {
-    AlertDialog(
+    YanamixDialog(
         onDismissRequest = onDismiss,
-        title = { Text(title) },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                if (target == LanguageDialogTarget.AppDisplay) {
-                    Text(
-                        text = "当前锁定为简体中文",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        title = title,
+        confirmButton = {
+            YanamixDialogActions(
+                primaryText = "关闭",
+                onPrimaryClick = onDismiss,
+            )
+        },
+    ) {
+        Column(
+            modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            if (target == LanguageDialogTarget.AppDisplay) {
+                Text(
+                    text = "当前锁定为简体中文",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                AppLanguageSettings.commonDisplayLanguageOptions.forEach { option ->
+                    YanamixSelectionRow(
+                        title = option.label,
+                        selected = appDisplayLanguage == option.language,
+                        enabled = false,
+                        onClick = {},
+                        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
                     )
-                    AppLanguageSettings.commonDisplayLanguageOptions.forEach { option ->
-                        LanguageOptionRow(
-                            label = option.label,
-                            selected = appDisplayLanguage == option.language,
-                            enabled = false,
-                            onClick = {},
-                        )
-                    }
-                } else {
-                    LanguageOptionRow(
-                        label = "跟随系统语言",
-                        selected = selectedPlaybackCode == null,
-                        onClick = { onPlaybackSelected(null) },
+                }
+            } else {
+                YanamixSelectionRow(
+                    title = "跟随系统语言",
+                    selected = selectedPlaybackCode == null,
+                    onClick = { onPlaybackSelected(null) },
+                    containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                )
+                PlaybackLanguageSettings.commonLanguageOptions.forEach { option ->
+                    YanamixSelectionRow(
+                        title = option.label,
+                        selected = selectedPlaybackCode == option.code,
+                        onClick = { onPlaybackSelected(option.code) },
+                        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
                     )
-                    PlaybackLanguageSettings.commonLanguageOptions.forEach { option ->
-                        LanguageOptionRow(
-                            label = option.label,
-                            selected = selectedPlaybackCode == option.code,
-                            onClick = { onPlaybackSelected(option.code) },
-                        )
-                    }
                 }
             }
-        },
-        confirmButton = {
-            TextButton(onClick = onDismiss) {
-                Text("关闭")
-            }
-        },
-    )
-}
-
-@Composable
-private fun LanguageOptionRow(
-    label: String,
-    selected: Boolean,
-    enabled: Boolean = true,
-    onClick: () -> Unit,
-) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable(enabled = enabled, onClick = onClick)
-            .padding(vertical = 6.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        RadioButton(
-            selected = selected,
-            onClick = null,
-            enabled = enabled,
-        )
-        Spacer(modifier = Modifier.width(8.dp))
-        Text(
-            text = label,
-            style = MaterialTheme.typography.bodyMedium,
-            color = when {
-                selected -> MaterialTheme.colorScheme.primary
-                enabled -> MaterialTheme.colorScheme.onSurface
-                else -> MaterialTheme.colorScheme.onSurfaceVariant
-            },
-        )
+        }
     }
 }
 

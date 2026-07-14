@@ -94,6 +94,7 @@ import me.paxton.yanamix.ui.foundation.component.LocalCardHighlighted
 import me.paxton.yanamix.ui.foundation.component.YanamixButton
 import me.paxton.yanamix.ui.foundation.component.YanamixCheckboxRow
 import me.paxton.yanamix.ui.foundation.component.YanamixDialog
+import me.paxton.yanamix.ui.foundation.component.YanamixDialogActions
 import me.paxton.yanamix.ui.foundation.component.YanamixIconButton
 import me.paxton.yanamix.ui.foundation.component.YanamixList
 import me.paxton.yanamix.ui.foundation.component.YanamixMediaGrid
@@ -1472,7 +1473,7 @@ private fun YearFilterMultiSelectDialog(
         title = title,
         onDismissRequest = onDismiss,
         confirmButton = {
-            YanamixButton(text = strings.confirm, onClick = onDismiss)
+            YanamixDialogActions(primaryText = strings.confirm, onPrimaryClick = onDismiss)
         },
     ) {
         Column(
@@ -1485,6 +1486,7 @@ private fun YearFilterMultiSelectDialog(
                     title = strings.decadeLabel(decade),
                     checked = decade in selectedDecades,
                     onCheckedChange = { checked -> onDecadeSelectionChange(selectedDecades.toggle(decade, checked)) },
+                    containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
                 )
             }
             SheetSectionTitle(strings.years)
@@ -1493,6 +1495,7 @@ private fun YearFilterMultiSelectDialog(
                     title = year.toString(),
                     checked = year in selectedYears,
                     onCheckedChange = { checked -> onYearSelectionChange(selectedYears.toggle(year, checked)) },
+                    containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
                 )
             }
         }
@@ -1513,7 +1516,7 @@ private fun <T> FilterMultiSelectDialog(
         title = title,
         onDismissRequest = onDismiss,
         confirmButton = {
-            YanamixButton(text = strings.confirm, onClick = onDismiss)
+            YanamixDialogActions(primaryText = strings.confirm, onPrimaryClick = onDismiss)
         },
     ) {
         Column(
@@ -1525,6 +1528,7 @@ private fun <T> FilterMultiSelectDialog(
                     title = itemLabel(item),
                     checked = item in selectedItems,
                     onCheckedChange = { checked -> onSelectionChange(selectedItems.toggle(item, checked)) },
+                    containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
                 )
             }
         }
