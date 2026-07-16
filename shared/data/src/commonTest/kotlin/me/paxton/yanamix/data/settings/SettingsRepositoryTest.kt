@@ -4,6 +4,12 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.runTest
+import me.paxton.yanamix.domain.settings.CrossServerComparisonCriterion
+import me.paxton.yanamix.domain.settings.CrossServerAudioCodec
+import me.paxton.yanamix.domain.settings.CrossServerHdrType
+import me.paxton.yanamix.domain.settings.CrossServerRecommendationMode
+import me.paxton.yanamix.domain.settings.CrossServerRecommendationPreferences
+import me.paxton.yanamix.domain.settings.CrossServerRecommendationPreset
 import me.paxton.yanamix.domain.settings.ThemeMode
 import me.paxton.yanamix.domain.settings.ThemePalette
 import me.paxton.yanamix.platform.api.storage.SettingsStore
@@ -94,6 +100,49 @@ class SettingsRepositoryTest {
 
         assertEquals(true, repository.amoledBlack.value)
         assertEquals(true, store.readBoolean(SettingsRepository.KeyAmoledBlack))
+    }
+
+    @Test
+    fun recommendationPreferencesDefaultIndependentlyFromAggregationMasterSwitch() = runTest {
+        val store = MemorySettingsStore()
+        store.writeBoolean(SettingsRepository.KeyAggregationEnabled, false)
+
+        val repository = SettingsRepository(store, CoroutineScope(UnconfinedTestDispatcher(testScheduler)))
+
+        assertEquals(false, repository.aggregationEnabled.value)
+        assertEquals(CrossServerRecommendationPreferences(), repository.crossServerRecommendationPreferences.value)
+        assertNull(store.readString(SettingsRepository.KeyCrossServerRecommendationPreferences))
+    }
+
+    @Test
+    fun recommendationPreferenceSnapshotSurvivesRepositoryRecreation() = runTest {
+        val store = MemorySettingsStore()
+        val scope = CoroutineScope(UnconfinedTestDispatcher(testScheduler))
+        val repository = SettingsRepository(store, scope)
+        val detailedOrder = listOf(
+            CrossServerComparisonCriterion.AudioCodec,
+            CrossServerComparisonCriterion.AudioChannels,
+            CrossServerComparisonCriterion.AudioBitrate,
+            CrossServerComparisonCriterion.Resolution,
+            CrossServerComparisonCriterion.Hdr,
+            CrossServerComparisonCriterion.FrameRate,
+            CrossServerComparisonCriterion.VideoBitrate,
+            CrossServerComparisonCriterion.Delivery,
+        )
+        val preferences = CrossServerRecommendationPreferences(
+            automaticServerRecommendationEnabled = false,
+            mode = CrossServerRecommendationMode.Detailed,
+            basicPreset = CrossServerRecommendationPreset.AudioQuality,
+            detailedOrder = detailedOrder,
+            hdrOrder = CrossServerHdrType.entries.reversed(),
+            audioCodecOrder = CrossServerAudioCodec.entries.reversed(),
+        )
+
+        repository.setCrossServerRecommendationPreferences(preferences)
+        val recreated = SettingsRepository(store, scope)
+
+        assertEquals(preferences, recreated.crossServerRecommendationPreferences.value)
+        assertEquals(false, recreated.aggregationEnabled.value)
     }
 
     private class MemorySettingsStore : SettingsStore {

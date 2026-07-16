@@ -2,6 +2,7 @@ package me.paxton.yanamix.feature.details
 
 import kotlin.time.Duration
 import kotlin.time.Instant
+import me.paxton.yanamix.domain.aggregation.CrossServerEpisodeEvaluation
 import me.paxton.yanamix.domain.aggregation.MediaMatch
 import me.paxton.yanamix.domain.id.MediaRef
 import me.paxton.yanamix.domain.media.EpisodeSummary
@@ -28,6 +29,8 @@ sealed interface DetailsUiState {
         val tracks: PlayerTracks? = null,
         val sources: List<PlayerMediaSource> = emptyList(),
         val selectedTracks: UserTrackSelection = UserTrackSelection(),
+        /** Persisted user intent, kept separate from resolver-effective language/default selection. */
+        val persistedTrackSelection: UserTrackSelection? = null,
         val trackPreviewState: TrackPreviewState = TrackPreviewState.Idle,
         val tracksError: String? = null,
         val favoriteError: String? = null,
@@ -149,7 +152,32 @@ sealed interface CrossServerMatchState {
     data class Ready(
         val matches: List<MediaMatch>,
         val singleServerFallback: Boolean,
+        val episodeEvaluation: CrossServerEpisodeEvaluationState = CrossServerEpisodeEvaluationState.NotApplicable,
     ) : CrossServerMatchState
 
     data class Error(val message: String) : CrossServerMatchState
+}
+
+/**
+ * 当前比较单集的跨服展示评估状态。每个异步状态都携带 [sourceEpisodeRef]，使状态持有者和 UI
+ * 能明确判定结果属于哪一集，避免快速切集时旧结果串入新卡片。
+ */
+sealed interface CrossServerEpisodeEvaluationState {
+    /** 当前详情类型或数据 API 不支持单集级评估。 */
+    data object NotApplicable : CrossServerEpisodeEvaluationState
+
+    data class Checking(
+        val sourceEpisodeRef: MediaRef,
+        val seasonNumber: Int?,
+        val episodeNumber: Int?,
+    ) : CrossServerEpisodeEvaluationState
+
+    data class Ready(val evaluation: CrossServerEpisodeEvaluation) : CrossServerEpisodeEvaluationState
+
+    data class Failed(
+        val sourceEpisodeRef: MediaRef,
+        val seasonNumber: Int?,
+        val episodeNumber: Int?,
+        val message: String,
+    ) : CrossServerEpisodeEvaluationState
 }

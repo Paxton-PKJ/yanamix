@@ -10,6 +10,9 @@ data class ServerProfile(
     val type: ServerType = ServerType.Unknown,
     val alternateLines: List<ServerConnectionLine> = emptyList(),
     val customIcon: ServerCustomIcon? = null,
+    // 用户自定义标签按其编辑顺序完整保存；卡片预览的两行约束不得反向截断领域数据。
+    val customTags: List<String> = emptyList(),
+    val serverVersion: String? = null,
     // 本地是否仍保存可恢复的登录会话；侧边栏用它表达“未登录”，但不得据此改变钉选成员或顺序。
     val loggedIn: Boolean = false,
     // 是否由用户显式钉在侧边栏。该状态与登录、当前服务器身份相互独立。

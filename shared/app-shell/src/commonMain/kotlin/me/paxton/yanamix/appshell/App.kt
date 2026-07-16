@@ -80,6 +80,7 @@ import me.paxton.yanamix.domain.repository.ServerRepository
 import me.paxton.yanamix.domain.repository.TrackSelectionRepository
 import me.paxton.yanamix.domain.settings.AppDisplayLanguage
 import me.paxton.yanamix.domain.settings.AppLanguageSettings
+import me.paxton.yanamix.domain.settings.ThemeMode
 import me.paxton.yanamix.feature.details.DetailsRoute
 import me.paxton.yanamix.feature.details.DetailsStateHolder
 import me.paxton.yanamix.feature.details.DetailsUiState
@@ -89,6 +90,7 @@ import me.paxton.yanamix.feature.iconmanagement.IconManagementRoute
 import me.paxton.yanamix.feature.iconmanagement.IconManagementStateHolder
 import me.paxton.yanamix.feature.diagnostics.PlatformDiagnosticsUiState
 import me.paxton.yanamix.data.aggregation.AggregateContentUseCase
+import me.paxton.yanamix.data.aggregation.EvaluateCrossServerEpisodeCopiesUseCase
 import me.paxton.yanamix.data.aggregation.FindSameMediaAcrossServersUseCase
 import me.paxton.yanamix.feature.aggregatehistory.AggregateHistoryRoute
 import me.paxton.yanamix.feature.aggregatehistory.AggregateHistoryStateHolder
@@ -114,6 +116,8 @@ import me.paxton.yanamix.feature.servermanagement.ServerManagementRoute
 import me.paxton.yanamix.feature.servermanagement.ServerManagementStateHolder
 import me.paxton.yanamix.feature.settings.SettingsRoute
 import me.paxton.yanamix.feature.settings.SettingsStateHolder
+import me.paxton.yanamix.feature.settings.AggregationSettingsRoute
+import me.paxton.yanamix.feature.settings.AggregationSettingsStateHolder
 import me.paxton.yanamix.feature.settings.appearance.AppearanceRoute
 import me.paxton.yanamix.feature.settings.appearance.AppearanceStateHolder
 import me.paxton.yanamix.feature.settings.PlayerInteractionSettingsRoute
@@ -390,6 +394,7 @@ private fun AppShell(
     val mediaUserDataUseCase = koinInject<MediaUserDataUseCase>()
     val dataChangeBus = koinInject<DataChangeBus>()
     val aggregateContentUseCase = koinInject<AggregateContentUseCase>()
+    val evaluateCrossServerEpisodeCopiesUseCase = koinInject<EvaluateCrossServerEpisodeCopiesUseCase>()
     val findSameMediaAcrossServersUseCase = koinInject<FindSameMediaAcrossServersUseCase>()
     val settingsStore = koinInject<SettingsStore>()
     val settingsRepository = koinInject<SettingsRepository>()
@@ -462,6 +467,15 @@ private fun AppShell(
     // v1.7：始终用缓动方案——离开场景页时也由 animateColorSchemeAsState 从场景色平滑过渡到 globalScheme，
     // 不再用 sceneSeed!=null 条件切换（条件切换会在 null 边界闪切，违反「过渡而非闪切」）。
     val effectiveScheme: ColorScheme = animateColorSchemeAsState(sceneTarget)
+
+    // 播放页 ColorScheme（ADR-0031 §4.1 v1.11）：始终深色沉浸方案，但强调色跟随用户调色板种子色。
+    // isDark = true 固定深色（不受全局 themeMode / 场景 sceneSeed 影响，保持沉浸式播放本意）；
+    // seed = globalSeed（调色板或系统强调色，与全局同色源，见 §2.6），使进度条 / 选中高亮 / 错误色等
+    // colorScheme 着色遵守调色板。amoled = false：保持既有沉浸深色表面（非纯黑），仅新增「强调色跟随调色板」，
+    // 不改动播放页表面明度（零表面回归）。globalSeed 恒非空（系统强调色或调色板种子色，见上方 §2.6 色源），
+    // 故播放页强调色始终经 dynamicColorScheme 由种子色 tonal 派生。
+    val playerColorScheme: ColorScheme =
+        resolveColorScheme(ThemeMode.Dark, systemInDark = true, seed = globalSeed, amoled = false)
 
     val tokenResolver = koinInject<ServerTokenResolver>()
     val imageSourceResolutionCache = remember { ImageSourceResolutionCache() }
@@ -559,6 +573,24 @@ private fun AppShell(
                 settingsStore.writeBoolean(
                     ServerIconPresentationBackgroundKey,
                     presentation == ServerIconPresentation.Background,
+                )
+            },
+            readUsernameVisibleServerIds = {
+                decodeUsernameVisibleServerIds(settingsStore.readString(ServerUsernameVisibilityKey))
+            },
+            writeUsernameVisibleServerIds = { serverIds ->
+                settingsStore.writeString(
+                    ServerUsernameVisibilityKey,
+                    encodeUsernameVisibleServerIds(serverIds),
+                )
+            },
+            readLastPlayedVisibleServerIds = {
+                decodeLastPlayedVisibleServerIds(settingsStore.readString(ServerLastPlayedVisibilityKey))
+            },
+            writeLastPlayedVisibleServerIds = { serverIds ->
+                settingsStore.writeString(
+                    ServerLastPlayedVisibilityKey,
+                    encodeLastPlayedVisibleServerIds(serverIds),
                 )
             },
         )
@@ -940,6 +972,7 @@ private fun AppShell(
                         Box(Modifier.fillMaxSize().padding(padding)) {
                             ServerManagementRoute(
                                 holder = serverManagementHolder,
+                                activeServerId = activeServer?.id,
                                 onServerActivated = { server ->
                                     pendingServerLoginId = null
                                     loggedOutServers = loggedOutServers - server.id
@@ -1121,11 +1154,14 @@ private fun AppShell(
                                     scope = scope,
                                     // 聚合模式（ADR-0042 surface 4）：开关开启时注入判同用例与服务器清单，
                                     // 详情页渲染「其他服务器上的同一部」卡片块；关闭时 crossServer 恒为 Hidden。
-                                    // aggregationEnabled 未作为 entryHolder 的 key——holder 随条目存活，
-                                    // 详情页停留期间开关切换属边缘场景，crossServer 状态在下次进入详情时按新开关生效。
+                                    // holder 随条目存活，同时订阅下方 aggregationEnabledState：从设置页切换后
+                                    // 返回既有详情条目也会即时隐藏/恢复跨服区，不需销毁详情状态。
                                     aggregationEnabled = aggregationEnabled,
                                     findSameMediaAcrossServersUseCase = findSameMediaAcrossServersUseCase,
+                                    evaluateCrossServerEpisodeCopiesUseCase = evaluateCrossServerEpisodeCopiesUseCase,
                                     serverRepository = serverRepo,
+                                    recommendationPreferences = settingsRepository.crossServerRecommendationPreferences,
+                                    aggregationEnabledState = settingsRepository.aggregationEnabled,
                                 )
                             }
                             // 可见性边界重读派发（ADR-0041 §4）：详情 Holder 随条目存活，被其它页面（播放器 /
@@ -1315,6 +1351,7 @@ private fun AppShell(
                                 onNavigateToDiagnostics = { nav.navigateTo(AppRoute.Diagnostics) },
                                 onNavigateToInteraction = { nav.navigateTo(AppRoute.PlayerInteractionSettings) },
                                 onNavigateToDanmaku = { nav.navigateTo(AppRoute.DanmakuSettings) },
+                                onNavigateToAggregation = { nav.navigateTo(AppRoute.AggregationSettings) },
                             )
                         }
                     }
@@ -1335,6 +1372,23 @@ private fun AppShell(
                                     holder = holder,
                                     systemAccentAvailable = systemAccentArgb != null,
                                 )
+                            }
+                        }
+                    }
+                    entry<AppRoute.AggregationSettings> {
+                        val holder = nav.entryHolder(AppRoute.AggregationSettings) { scope ->
+                            AggregationSettingsStateHolder(settingsRepository, scope)
+                        }
+                        PageBackAction(
+                            backLabel = AppRoute.AggregationSettings.backLabel(strings) ?: strings.back,
+                            onBack = { nav.goBack() },
+                            layout = navigationLayout,
+                            contentPadding = padding,
+                            contentTopInset = windowContentTopPadding,
+                            compactTopAvoidance = true,
+                        ) { backAwarePadding ->
+                            Box(Modifier.fillMaxSize().padding(backAwarePadding)) {
+                                AggregationSettingsRoute(holder)
                             }
                         }
                     }
@@ -1545,6 +1599,7 @@ private fun AppShell(
                                     playerInteractionSettingsRepository = playerInteractionSettingsRepository,
                                     appLogger = appLogger,
                                     onExit = { nav.goBack() },
+                                    colorScheme = playerColorScheme,
                                     isFullscreen = fullscreenActive,
                                     // TV 不显示全屏按钮（进入即自动全屏，返回直接退出播放器）。
                                     onToggleFullscreen = if (isTv) {
@@ -1595,6 +1650,62 @@ internal fun handleServerIconSelectionDone(
 }
 
 private const val ServerIconPresentationBackgroundKey = "serverManagement.iconPresentation.background"
+private const val ServerUsernameVisibilityKey = "serverManagement.usernameVisibleServerIds"
+private const val ServerLastPlayedVisibilityKey = "serverManagement.lastPlayedVisibleServerIds"
+private const val ServerVisibilityEncodingVersion = "v1"
+
+internal fun encodeUsernameVisibleServerIds(serverIds: Set<ServerId>): String =
+    encodeServerVisibilityIds(serverIds)
+
+internal fun decodeUsernameVisibleServerIds(encoded: String?): Set<ServerId> =
+    decodeServerVisibilityIds(encoded, settingName = "username")
+
+internal fun encodeLastPlayedVisibleServerIds(serverIds: Set<ServerId>): String =
+    encodeServerVisibilityIds(serverIds)
+
+internal fun decodeLastPlayedVisibleServerIds(encoded: String?): Set<ServerId> =
+    decodeServerVisibilityIds(encoded, settingName = "last-played")
+
+private fun encodeServerVisibilityIds(serverIds: Set<ServerId>): String = buildString {
+    append(ServerVisibilityEncodingVersion)
+    serverIds.map { it.value }.sorted().forEach { value ->
+        append('|')
+        append(value.length)
+        append(':')
+        append(value)
+    }
+}
+
+private fun decodeServerVisibilityIds(encoded: String?, settingName: String): Set<ServerId> {
+    if (encoded == null) return emptySet()
+    if (!encoded.startsWith(ServerVisibilityEncodingVersion)) {
+        corruptedServerVisibilitySetting(settingName, "unsupported encoding version")
+    }
+    var cursor = ServerVisibilityEncodingVersion.length
+    val decoded = linkedSetOf<ServerId>()
+    while (cursor < encoded.length) {
+        if (encoded[cursor] != '|') corruptedServerVisibilitySetting(settingName, "missing entry separator")
+        val lengthStart = cursor + 1
+        val colon = encoded.indexOf(':', startIndex = lengthStart)
+        if (colon < 0 || colon == lengthStart) corruptedServerVisibilitySetting(settingName, "missing entry length")
+        val lengthText = encoded.substring(lengthStart, colon)
+        if (lengthText.any { !it.isDigit() }) corruptedServerVisibilitySetting(settingName, "invalid entry length")
+        val valueLength = lengthText.toIntOrNull()
+            ?: corruptedServerVisibilitySetting(settingName, "entry length is out of range")
+        val valueStart = colon + 1
+        if (valueLength > encoded.length - valueStart) {
+            corruptedServerVisibilitySetting(settingName, "entry content is truncated")
+        }
+        val valueEnd = valueStart + valueLength
+        val serverId = ServerId(encoded.substring(valueStart, valueEnd))
+        if (!decoded.add(serverId)) corruptedServerVisibilitySetting(settingName, "duplicate server id")
+        cursor = valueEnd
+    }
+    return decoded
+}
+
+private fun corruptedServerVisibilitySetting(settingName: String, reason: String): Nothing =
+    throw IllegalArgumentException("Corrupted server-management $settingName visibility setting: $reason")
 
 private fun Boolean?.toServerIconPresentation(): ServerIconPresentation =
     if (this == true) ServerIconPresentation.Background else ServerIconPresentation.Leading
@@ -1862,6 +1973,7 @@ private fun AppRoute.backLabel(strings: AppShellStrings): String? = when (this) 
     is AppRoute.Player -> "退出播放"
     is AppRoute.Diagnostics -> "返回设置"
     is AppRoute.AppearanceSettings -> "返回设置"
+    is AppRoute.AggregationSettings -> strings.backToSettings
     is AppRoute.PlayerInteractionSettings -> strings.backToSettings
     is AppRoute.DanmakuSettings -> strings.backToSettings
     AppRoute.Splash,

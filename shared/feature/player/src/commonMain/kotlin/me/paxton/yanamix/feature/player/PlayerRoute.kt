@@ -1,5 +1,6 @@
 package me.paxton.yanamix.feature.player
 
+import androidx.compose.material3.ColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -53,6 +54,11 @@ fun PlayerRoute(
     startPosition: kotlin.time.Duration? = null,
     isFullscreen: Boolean = false,
     onToggleFullscreen: (() -> Unit)? = null,
+    // 播放页 ColorScheme：始终为深色沉浸方案（不受全局模式 / 场景动态主题影响，见 ADR-0031 §4.1），
+    // 但强调色（primary/secondary 等着色层）跟随用户调色板种子色——由宿主经 resolveColorScheme(Dark, seed=globalSeed)
+    // 派生后下发，使进度条 / 选中高亮 / 错误色等 colorScheme 着色遵守调色板。宿主未下发时回退品牌基础深色
+    // DarkColorScheme（seed=null），行为与历史一致（零回归）。见 ADR-0031 §4.1 v1.11。
+    colorScheme: ColorScheme = DarkColorScheme,
     // Switches the player to a sibling episode in place: the same MediaPlayer (and its bound surface +
     // fullscreen state) is kept alive and only re-load()ed with the new episode. The episode media id
     // comes from the overlay's PlayerEpisodeContext (opaque to the player layer); the host resolves it
@@ -179,8 +185,8 @@ fun PlayerRoute(
     }
 
     // 播放页强制深色（沉浸式），不受全局主题模式 / 场景动态主题影响，退出播放页自然恢复外层主题。
-    // 见 ADR-0031 §4.1。
-    YanamixTheme(colorScheme = DarkColorScheme) {
+    // colorScheme 由宿主下发：始终为深色方案，但强调色跟随用户调色板种子色（见形参注释与 ADR-0031 §4.1 v1.11）。
+    YanamixTheme(colorScheme = colorScheme) {
         when {
             error != null -> ErrorState(
                 message = error!!,

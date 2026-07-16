@@ -112,8 +112,8 @@ import me.paxton.yanamix.ui.foundation.component.YanamixMediaRail
 import me.paxton.yanamix.ui.foundation.component.YanamixRefreshButton
 import me.paxton.yanamix.ui.foundation.component.YanamixRefreshButton
 import me.paxton.yanamix.ui.foundation.component.YanamixRefreshablePage
-import me.paxton.yanamix.ui.foundation.component.YanamixCenteredPanel
-import me.paxton.yanamix.ui.foundation.component.YanamixPanelHeader
+import me.paxton.yanamix.ui.foundation.component.YanamixDialog
+import me.paxton.yanamix.ui.foundation.component.YanamixDialogActions
 import me.paxton.yanamix.ui.foundation.image.AsyncMediaImage
 import me.paxton.yanamix.ui.foundation.image.ImagePreloadRequest
 import me.paxton.yanamix.ui.foundation.image.ImagePreloadResult
@@ -510,11 +510,11 @@ private fun ServerBadge(
 }
 
 /**
- * 媒体库分类管理弹窗（ADR-0034）：屏幕中部固定尺寸面板，列出本服务器全部分类，
+ * 媒体库分类管理弹窗（ADR-0034）：使用应用标准居中对话框列出本服务器全部分类，
  * 复选框控制显隐、长按拖动 / 上下移动按钮调整顺序，改动经回调即时上报由状态持有方持久化。
  *
- * 采用居中固定面板而非底部 sheet：底部 sheet 的下拉关闭手势会与列表内的长按拖拽排序
- * 争抢手势，导致拖拽抖动 / 中断，故此类含自身手势的面板改用 [YanamixCenteredPanel] 承载。
+ * 标准对话框没有底部 sheet 的下拉关闭手势，不会与列表内的长按拖拽排序争抢手势；因此外层
+ * 统一使用 [YanamixDialog]，拖拽与自动滚动仍由 [LibraryCategoryManager] 自身处理。
  */
 @Composable
 private fun LibraryCategorySheet(
@@ -524,23 +524,22 @@ private fun LibraryCategorySheet(
     onDismiss: () -> Unit,
 ) {
     val strings = libraryCategoryEntryStrings()
-    YanamixCenteredPanel(onDismissRequest = onDismiss, maxWidth = 360.dp) {
-        YanamixPanelHeader(
-            title = strings.managerTitle,
-            onClose = onDismiss,
-            closeContentDescription = strings.close,
-        )
+    YanamixDialog(
+        title = strings.managerTitle,
+        onDismissRequest = onDismiss,
+        confirmButton = {
+            YanamixDialogActions(
+                primaryText = strings.close,
+                onPrimaryClick = onDismiss,
+            )
+        },
+    ) {
         if (categories.isEmpty()) {
             Text(
                 text = strings.emptyCategories,
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(
-                    start = spacingL,
-                    end = spacingL,
-                    top = spacingL,
-                    bottom = spacingL,
-                ),
+                modifier = Modifier.padding(vertical = spacingM),
             )
         } else {
             LibraryCategoryManager(
@@ -549,12 +548,10 @@ private fun LibraryCategorySheet(
                 },
                 onVisibilityChanged = onVisibleChange,
                 onOrderChanged = onReorder,
-                modifier = Modifier.fillMaxWidth().weight(1f),
+                modifier = Modifier.fillMaxWidth(),
                 contentPadding = PaddingValues(
-                    start = spacingL,
-                    end = spacingL,
                     top = spacingS,
-                    bottom = spacingL,
+                    bottom = spacingS,
                 ),
             )
         }

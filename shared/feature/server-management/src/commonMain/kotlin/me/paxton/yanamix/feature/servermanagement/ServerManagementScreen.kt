@@ -1,47 +1,68 @@
 package me.paxton.yanamix.feature.servermanagement
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.VectorConverter
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.animateOffsetAsState
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ContextualFlowRow
+import androidx.compose.foundation.layout.ContextualFlowRowOverflow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.LocalMinimumInteractiveComponentSize
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.Movie
+import androidx.compose.material.icons.filled.Tv
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -49,11 +70,15 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.scale
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
@@ -64,12 +89,20 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.boundsInParent
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.layout.SubcomposeLayout
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.zIndex
 import me.paxton.yanamix.domain.icon.ServerCustomIcon
 import me.paxton.yanamix.domain.id.LibraryId
@@ -78,6 +111,7 @@ import me.paxton.yanamix.domain.settings.AppDisplayLanguage
 import me.paxton.yanamix.domain.settings.AppLanguageSettings
 import me.paxton.yanamix.domain.server.ServerConnectionLine
 import me.paxton.yanamix.domain.server.ServerProfile
+import me.paxton.yanamix.domain.server.ServerType
 import me.paxton.yanamix.ui.foundation.component.LibraryCategoryManager
 import me.paxton.yanamix.ui.foundation.component.LibraryCategoryManagerItem
 import me.paxton.yanamix.ui.foundation.component.ServerCardIconSource
@@ -104,12 +138,27 @@ import me.paxton.yanamix.ui.foundation.state.LoadingState
 import me.paxton.yanamix.ui.foundation.theme.ColorSuccess
 import me.paxton.yanamix.ui.foundation.theme.spacingL
 import me.paxton.yanamix.ui.foundation.theme.spacingS
+import kotlin.time.Clock
 import kotlin.time.Duration.Companion.milliseconds
+import kotlin.time.Instant
+import kotlin.math.roundToInt
 
 // Product requirement: short server-management loads should not flash a loading indicator
 // during tab switches. This only delays the visual spinner; data loading and errors remain unchanged.
 private val ServerManagementLoadingIndicatorDelay = 150.milliseconds
 private const val ServerCardDraggingScale = 1.08f
+private const val TagEditorDraggingScale = 1.06f
+private val ServerGridCardHeight = 160.dp
+private val ServerGridMinCellWidth = 220.dp
+private val ServerListTagColumnMaxWidth = 280.dp
+private val ServerListColumnSpacing = 8.dp
+private val ServerListTagColumnEndSpacing = 4.dp
+private val TagEditorHorizontalPadding = 12.dp
+private val TagEditorVerticalPadding = 8.dp
+private val TagEditorRemoveButtonSize = 32.dp
+private val TagEditorRemoveIconSize = 16.dp
+private val TagEditorItemSpacing = 6.dp
+private const val TagEditorPlacementAnimationDurationMillis = 180
 private val ServerCardDraggingScaleAnimation = spring<Float>(
     dampingRatio = Spring.DampingRatioMediumBouncy,
     stiffness = Spring.StiffnessMediumLow,
@@ -123,6 +172,7 @@ private val ServerCardDraggingReturnAnimation = spring<Offset>(
 @Composable
 fun ServerManagementScreen(
     state: ServerManagementUiState,
+    activeServerId: ServerId? = null,
     requestedEditServerId: ServerId? = null,
     onRequestedEditServerHandled: () -> Unit = {},
     onRetry: () -> Unit,
@@ -133,12 +183,17 @@ fun ServerManagementScreen(
     onServerActivated: (ServerProfile) -> Unit,
     onDeleteServer: (ServerProfile) -> Unit,
     onServerPinnedToSidebarChanged: (ServerProfile, Boolean) -> Unit,
+    onUsernameVisibleChanged: (ServerId, Boolean) -> Unit,
+    onLastPlayedVisibleChanged: (ServerId, Boolean) -> Unit,
     onDisplayModeChanged: (ServerDisplayMode) -> Unit,
     onIconPresentationChanged: (ServerIconPresentation) -> Unit,
     onServerOrderChanged: (List<ServerId>) -> Unit,
     onManageIcons: () -> Unit,
     onPickServerIcon: (ServerProfile) -> Unit,
     onOpenCategoryManager: (ServerProfile) -> Unit,
+    onOpenTagEditor: (ServerProfile) -> Unit,
+    onCloseTagEditor: () -> Unit,
+    onServerCustomTagsChanged: (ServerId, List<String>) -> Unit,
     onCloseCategoryManager: () -> Unit,
     onCategoryVisibleChange: (LibraryId, Boolean) -> Unit,
     onCategoryReorder: (List<LibraryId>) -> Unit,
@@ -158,9 +213,15 @@ fun ServerManagementScreen(
         is ServerManagementUiState.Content -> {
             ServerListContent(
                 servers = state.servers,
+                activeServerId = activeServerId,
                 requestedEditServerId = requestedEditServerId,
                 onRequestedEditServerHandled = onRequestedEditServerHandled,
                 sidebarPinUpdatesInProgress = state.sidebarPinUpdatesInProgress,
+                cardDetails = state.cardDetails,
+                usernameVisibility = state.usernameVisibility,
+                usernameVisibilityUpdatesInProgress = state.usernameVisibilityUpdatesInProgress,
+                lastPlayedVisibility = state.lastPlayedVisibility,
+                lastPlayedVisibilityUpdatesInProgress = state.lastPlayedVisibilityUpdatesInProgress,
                 displayMode = state.displayMode,
                 iconPresentation = state.iconPresentation,
                 operation = state.operation,
@@ -173,12 +234,15 @@ fun ServerManagementScreen(
                 onServerActivated = onServerActivated,
                 onDeleteServer = onDeleteServer,
                 onServerPinnedToSidebarChanged = onServerPinnedToSidebarChanged,
+                onUsernameVisibleChanged = onUsernameVisibleChanged,
+                onLastPlayedVisibleChanged = onLastPlayedVisibleChanged,
                 onDisplayModeChanged = onDisplayModeChanged,
                 onIconPresentationChanged = onIconPresentationChanged,
                 onServerOrderChanged = onServerOrderChanged,
                 onManageIcons = onManageIcons,
                 onPickServerIcon = onPickServerIcon,
                 onOpenCategoryManager = onOpenCategoryManager,
+                onOpenTagEditor = onOpenTagEditor,
                 onOpenAggregationManager = onOpenAggregationManager,
             )
             // 服务器选项「管理分类」弹窗（ADR-0034），随子状态出现/消失。
@@ -188,6 +252,15 @@ fun ServerManagementScreen(
                     onVisibleChange = onCategoryVisibleChange,
                     onReorder = onCategoryReorder,
                     onDismiss = onCloseCategoryManager,
+                )
+            }
+            state.tagEditor?.let { editor ->
+                val editorServer = state.servers.first { server -> server.id == editor.serverId }
+                ServerTagEditorPanel(
+                    editor = editor,
+                    systemTags = serverCardLabels(editorServer, serverCardStatusStrings()),
+                    onTagsChanged = { tags -> onServerCustomTagsChanged(editor.serverId, tags) },
+                    onDismiss = onCloseTagEditor,
                 )
             }
             // 「聚合服务器管理」弹窗（ADR-0042），随 aggregationManagerOpen 出现/消失。
@@ -205,9 +278,15 @@ fun ServerManagementScreen(
 @Composable
 private fun ServerListContent(
     servers: List<ServerProfile>,
+    activeServerId: ServerId?,
     requestedEditServerId: ServerId?,
     onRequestedEditServerHandled: () -> Unit,
     sidebarPinUpdatesInProgress: Set<ServerId>,
+    cardDetails: Map<ServerId, ServerCardDetails>,
+    usernameVisibility: ServerUsernameVisibilityState,
+    usernameVisibilityUpdatesInProgress: Set<ServerId>,
+    lastPlayedVisibility: ServerLastPlayedVisibilityState,
+    lastPlayedVisibilityUpdatesInProgress: Set<ServerId>,
     displayMode: ServerDisplayMode,
     iconPresentation: ServerIconPresentation,
     operation: ServerManagementOperation,
@@ -220,12 +299,15 @@ private fun ServerListContent(
     onServerActivated: (ServerProfile) -> Unit,
     onDeleteServer: (ServerProfile) -> Unit,
     onServerPinnedToSidebarChanged: (ServerProfile, Boolean) -> Unit,
+    onUsernameVisibleChanged: (ServerId, Boolean) -> Unit,
+    onLastPlayedVisibleChanged: (ServerId, Boolean) -> Unit,
     onDisplayModeChanged: (ServerDisplayMode) -> Unit,
     onIconPresentationChanged: (ServerIconPresentation) -> Unit,
     onServerOrderChanged: (List<ServerId>) -> Unit,
     onManageIcons: () -> Unit,
     onPickServerIcon: (ServerProfile) -> Unit,
     onOpenCategoryManager: (ServerProfile) -> Unit,
+    onOpenTagEditor: (ServerProfile) -> Unit,
     onOpenAggregationManager: () -> Unit,
 ) {
     var editTarget by remember { mutableStateOf<ServerProfile?>(null) }
@@ -377,6 +459,8 @@ private fun ServerListContent(
                             )
                             ServerCardItem(
                                 server = server,
+                                displayMode = ServerDisplayMode.List,
+                                isActive = server.id == activeServerId,
                                 onEdit = {
                                     onDialogMessageCleared()
                                     editTarget = server
@@ -385,11 +469,23 @@ private fun ServerListContent(
                                 onDeleteRequested = { deleteConfirmTarget = server },
                                 onPickServerIcon = { onPickServerIcon(server) },
                                 onManageCategories = { onOpenCategoryManager(server) },
+                                onEditTags = { onOpenTagEditor(server) },
                                 pinnedToSidebar = server.pinnedToSidebar,
                                 pinUpdateInProgress = server.id in sidebarPinUpdatesInProgress,
                                 onPinnedToSidebarChanged = { pinned ->
                                     onServerPinnedToSidebarChanged(server, pinned)
                                 },
+                                details = cardDetails[server.id] ?: ServerCardDetails(),
+                                usernameVisible = (usernameVisibility as? ServerUsernameVisibilityState.Ready)
+                                    ?.serverIds?.contains(server.id) == true,
+                                usernameVisibilityEnabled = usernameVisibility is ServerUsernameVisibilityState.Ready &&
+                                    server.id !in usernameVisibilityUpdatesInProgress,
+                                onUsernameVisibleChanged = { visible -> onUsernameVisibleChanged(server.id, visible) },
+                                lastPlayedVisible = (lastPlayedVisibility as? ServerLastPlayedVisibilityState.Ready)
+                                    ?.serverIds?.contains(server.id) == true,
+                                lastPlayedVisibilityEnabled = lastPlayedVisibility is ServerLastPlayedVisibilityState.Ready &&
+                                    server.id !in lastPlayedVisibilityUpdatesInProgress,
+                                onLastPlayedVisibleChanged = { visible -> onLastPlayedVisibleChanged(server.id, visible) },
                                 iconPresentation = iconPresentation,
                                 iconStrings = iconStrings,
                                 sidebarPinStrings = sidebarPinStrings,
@@ -421,7 +517,8 @@ private fun ServerListContent(
                 }
                 ServerDisplayMode.Grid -> {
                     LazyVerticalGrid(
-                        columns = GridCells.Adaptive(minSize = 180.dp),
+                        // 用户确认：Grid 缩为 160dp 高、220dp 最小列宽；List 不使用该尺寸契约。
+                        columns = GridCells.Adaptive(minSize = ServerGridMinCellWidth),
                         contentPadding = PaddingValues(horizontal = 16.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -456,6 +553,8 @@ private fun ServerListContent(
                             )
                             ServerCardItem(
                                 server = server,
+                                displayMode = ServerDisplayMode.Grid,
+                                isActive = server.id == activeServerId,
                                 onEdit = {
                                     onDialogMessageCleared()
                                     editTarget = server
@@ -464,11 +563,23 @@ private fun ServerListContent(
                                 onDeleteRequested = { deleteConfirmTarget = server },
                                 onPickServerIcon = { onPickServerIcon(server) },
                                 onManageCategories = { onOpenCategoryManager(server) },
+                                onEditTags = { onOpenTagEditor(server) },
                                 pinnedToSidebar = server.pinnedToSidebar,
                                 pinUpdateInProgress = server.id in sidebarPinUpdatesInProgress,
                                 onPinnedToSidebarChanged = { pinned ->
                                     onServerPinnedToSidebarChanged(server, pinned)
                                 },
+                                details = cardDetails[server.id] ?: ServerCardDetails(),
+                                usernameVisible = (usernameVisibility as? ServerUsernameVisibilityState.Ready)
+                                    ?.serverIds?.contains(server.id) == true,
+                                usernameVisibilityEnabled = usernameVisibility is ServerUsernameVisibilityState.Ready &&
+                                    server.id !in usernameVisibilityUpdatesInProgress,
+                                onUsernameVisibleChanged = { visible -> onUsernameVisibleChanged(server.id, visible) },
+                                lastPlayedVisible = (lastPlayedVisibility as? ServerLastPlayedVisibilityState.Ready)
+                                    ?.serverIds?.contains(server.id) == true,
+                                lastPlayedVisibilityEnabled = lastPlayedVisibility is ServerLastPlayedVisibilityState.Ready &&
+                                    server.id !in lastPlayedVisibilityUpdatesInProgress,
+                                onLastPlayedVisibleChanged = { visible -> onLastPlayedVisibleChanged(server.id, visible) },
                                 iconPresentation = iconPresentation,
                                 iconStrings = iconStrings,
                                 sidebarPinStrings = sidebarPinStrings,
@@ -570,11 +681,6 @@ private fun ServerListContent(
             initialServerUrl = server.baseUrl,
             initialServerName = server.name,
             initialAlternateLines = server.alternateLines,
-            pinnedToSidebar = server.pinnedToSidebar,
-            pinUpdateInProgress = server.id in sidebarPinUpdatesInProgress,
-            onPinnedToSidebarChanged = { pinned ->
-                onServerPinnedToSidebarChanged(server, pinned)
-            },
             operation = operation,
             message = dialogMessage,
             confirmText = "保存",
@@ -667,76 +773,654 @@ private fun ServerMenuButton(
 @Composable
 private fun ServerCardItem(
     server: ServerProfile,
+    displayMode: ServerDisplayMode,
+    isActive: Boolean,
     onEdit: () -> Unit,
     onClick: () -> Unit,
     onDeleteRequested: () -> Unit,
     onPickServerIcon: () -> Unit,
     onManageCategories: () -> Unit,
+    onEditTags: () -> Unit,
     pinnedToSidebar: Boolean,
     pinUpdateInProgress: Boolean,
     onPinnedToSidebarChanged: (Boolean) -> Unit,
+    details: ServerCardDetails,
+    usernameVisible: Boolean,
+    usernameVisibilityEnabled: Boolean,
+    onUsernameVisibleChanged: (Boolean) -> Unit,
+    lastPlayedVisible: Boolean,
+    lastPlayedVisibilityEnabled: Boolean,
+    onLastPlayedVisibleChanged: (Boolean) -> Unit,
     iconPresentation: ServerIconPresentation,
     iconStrings: ServerManagementIconStrings,
     sidebarPinStrings: ServerSidebarPinStrings,
     modifier: Modifier = Modifier,
 ) {
     val iconSource = serverCardIconSource(server)
+    val statusStrings = serverCardStatusStrings()
+    val cardSizeModifier = if (displayMode == ServerDisplayMode.Grid) {
+        // Product requirement: every Grid card has the same fixed height. Text lines below are bounded
+        // and ellipsized so long legal names/usernames cannot resize one card and break the grid.
+        Modifier.fillMaxWidth().height(ServerGridCardHeight)
+    } else {
+        Modifier.fillMaxWidth().heightIn(min = 72.dp)
+    }
     YanamixCard(onClick = onClick, modifier = modifier) {
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .heightIn(min = 72.dp),
-        ) {
+        Box(modifier = cardSizeModifier) {
             if (iconPresentation == ServerIconPresentation.Background) {
-                iconSource?.let { icon ->
-                    ServerCardBackgroundIcon(icon = icon)
+                iconSource?.let { icon -> ServerCardBackgroundIcon(icon = icon) }
+            }
+            if (displayMode == ServerDisplayMode.Grid) {
+                Column(
+                    modifier = Modifier.fillMaxSize().padding(6.dp),
+                ) {
+                    Row(verticalAlignment = Alignment.Top) {
+                        if (iconPresentation == ServerIconPresentation.Leading) {
+                            iconSource?.let { icon ->
+                                ServerCardLeadingIcon(icon)
+                                Spacer(Modifier.width(4.dp))
+                            }
+                        }
+                        ServerCardIdentity(
+                            server = server,
+                            strings = statusStrings,
+                            modifier = Modifier.weight(1f),
+                        )
+                        ServerCardOptionsButton(
+                            onEdit = onEdit,
+                            onDeleteRequested = onDeleteRequested,
+                            onPickServerIcon = onPickServerIcon,
+                            onManageCategories = onManageCategories,
+                            onEditTags = onEditTags,
+                            pinnedToSidebar = pinnedToSidebar,
+                            pinUpdateInProgress = pinUpdateInProgress,
+                            onPinnedToSidebarChanged = onPinnedToSidebarChanged,
+                            usernameVisible = usernameVisible,
+                            usernameVisibilityEnabled = usernameVisibilityEnabled,
+                            onUsernameVisibleChanged = onUsernameVisibleChanged,
+                            lastPlayedVisible = lastPlayedVisible,
+                            lastPlayedVisibilityEnabled = lastPlayedVisibilityEnabled,
+                            onLastPlayedVisibleChanged = onLastPlayedVisibleChanged,
+                            sidebarPinStrings = sidebarPinStrings,
+                            showUsernameText = statusStrings.showUsername,
+                            showLastPlayedText = statusStrings.showLastPlayed,
+                            strings = iconStrings,
+                        )
+                    }
+                    Spacer(Modifier.height(6.dp))
+                    ServerGridCardMetadataRow(
+                        server = server,
+                        details = details,
+                        usernameVisible = usernameVisible,
+                        lastPlayedVisible = lastPlayedVisible,
+                        strings = statusStrings,
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth()
+                            .clipToBounds(),
+                    ) {
+                        ServerCardTagsPreview(
+                            items = serverCardTagItems(server, statusStrings),
+                            onOverflowClick = onEditTags,
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(bottom = 6.dp)
+                                .clipToBounds(),
+                            compactLayout = true,
+                            maxLines = Int.MAX_VALUE,
+                        )
+                    }
+                    ServerCollectionCountsRow(details.collectionCounts, statusStrings)
+                }
+            } else {
+                Row(
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 72.dp).padding(2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    if (iconPresentation == ServerIconPresentation.Leading) {
+                        iconSource?.let { icon ->
+                            ServerCardLeadingIcon(icon = icon)
+                            Spacer(modifier = Modifier.width(4.dp))
+                        }
+                    }
+                    ServerListCardColumns(
+                        modifier = Modifier.weight(1f).heightIn(min = 72.dp),
+                        information = {
+                            Column {
+                                ServerCardIdentity(
+                                    server = server,
+                                    strings = statusStrings,
+                                )
+                                Spacer(Modifier.height(4.dp))
+                                ServerGridCardMetadataRow(
+                                    server = server,
+                                    details = details,
+                                    usernameVisible = usernameVisible,
+                                    lastPlayedVisible = lastPlayedVisible,
+                                    strings = statusStrings,
+                                    modifier = Modifier,
+                                )
+                            }
+                        },
+                        counts = {
+                            ServerCollectionCountsRow(
+                                state = details.collectionCounts,
+                                strings = statusStrings,
+                                spreadAcrossWidth = false,
+                            )
+                        },
+                        tags = {
+                            ServerCardTagsPreview(
+                                items = serverCardTagItems(server, statusStrings),
+                                onOverflowClick = onEditTags,
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .padding(vertical = 4.dp)
+                                    .clipToBounds(),
+                                compactLayout = true,
+                                maxLines = Int.MAX_VALUE,
+                            )
+                        },
+                    )
+                    ServerCardOptionsButton(
+                        onEdit = onEdit,
+                        onDeleteRequested = onDeleteRequested,
+                        onPickServerIcon = onPickServerIcon,
+                        onManageCategories = onManageCategories,
+                        onEditTags = onEditTags,
+                        pinnedToSidebar = pinnedToSidebar,
+                        pinUpdateInProgress = pinUpdateInProgress,
+                        onPinnedToSidebarChanged = onPinnedToSidebarChanged,
+                        usernameVisible = usernameVisible,
+                        usernameVisibilityEnabled = usernameVisibilityEnabled,
+                        onUsernameVisibleChanged = onUsernameVisibleChanged,
+                        lastPlayedVisible = lastPlayedVisible,
+                        lastPlayedVisibilityEnabled = lastPlayedVisibilityEnabled,
+                        onLastPlayedVisibleChanged = onLastPlayedVisibleChanged,
+                        sidebarPinStrings = sidebarPinStrings,
+                        showUsernameText = statusStrings.showUsername,
+                        showLastPlayedText = statusStrings.showLastPlayed,
+                        strings = iconStrings,
+                    )
                 }
             }
+        }
+    }
+}
+
+private enum class ServerListCardSlot {
+    Information,
+    Counts,
+    Tags,
+}
+
+@Composable
+private fun ServerListCardColumns(
+    information: @Composable () -> Unit,
+    counts: @Composable () -> Unit,
+    tags: @Composable () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    SubcomposeLayout(modifier = modifier) { constraints ->
+        val informationMaxWidth = (constraints.maxWidth * 0.65f).roundToInt()
+        val looseInformationConstraints = constraints.copy(
+            minWidth = 0,
+            maxWidth = informationMaxWidth,
+            minHeight = 0,
+        )
+        val informationPlaceable = subcompose(ServerListCardSlot.Information, information)
+            .single()
+            .measure(looseInformationConstraints)
+        val countsPlaceable = subcompose(ServerListCardSlot.Counts, counts)
+            .single()
+            .measure(looseInformationConstraints)
+        val informationWidth = maxOf(informationPlaceable.width, countsPlaceable.width)
+        val countsSpacing = 6.dp.roundToPx()
+        val layoutHeight = (informationPlaceable.height + countsSpacing + countsPlaceable.height)
+            .coerceIn(constraints.minHeight, constraints.maxHeight)
+        val columnSpacing = ServerListColumnSpacing.roundToPx()
+        val endSpacing = ServerListTagColumnEndSpacing.roundToPx()
+        val tagColumnWidth = serverListTagColumnWidth(
+            containerWidth = constraints.maxWidth,
+            informationWidth = informationWidth,
+            columnSpacing = columnSpacing,
+            endSpacing = endSpacing,
+            preferredWidth = ServerListTagColumnMaxWidth.roundToPx(),
+        )
+        val tagsPlaceable = subcompose(ServerListCardSlot.Tags, tags)
+            .singleOrNull()
+            ?.measure(
+                constraints.copy(
+                    minWidth = tagColumnWidth,
+                    maxWidth = tagColumnWidth,
+                    minHeight = layoutHeight,
+                    maxHeight = layoutHeight,
+                ),
+            )
+
+        layout(width = constraints.maxWidth, height = layoutHeight) {
+            informationPlaceable.placeRelative(x = 0, y = 0)
+            countsPlaceable.placeRelative(
+                x = 0,
+                y = layoutHeight - countsPlaceable.height,
+            )
+            tagsPlaceable?.placeRelative(
+                x = informationWidth + columnSpacing,
+                y = 0,
+            )
+        }
+    }
+}
+
+internal fun serverListTagColumnWidth(
+    containerWidth: Int,
+    informationWidth: Int,
+    columnSpacing: Int,
+    endSpacing: Int,
+    preferredWidth: Int,
+): Int = minOf(
+    preferredWidth,
+    (containerWidth - informationWidth - columnSpacing - endSpacing).coerceAtLeast(0),
+)
+
+@Composable
+private fun ServerCardIdentity(
+    server: ServerProfile,
+    strings: ServerCardStatusStrings,
+    modifier: Modifier = Modifier,
+) {
+    Column(modifier = modifier) {
+        Text(
+            text = server.name,
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.Bold,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        Text(
+            text = serverTypeSubtitle(server, strings),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+@Composable
+private fun ServerCardMetadataRow(
+    server: ServerProfile,
+    details: ServerCardDetails,
+    usernameVisible: Boolean,
+    lastPlayedVisible: Boolean,
+    strings: ServerCardStatusStrings,
+) {
+    val username = (details.username as? ServerCardFieldState.Ready)?.value
+    val showUsername = server.loggedIn && usernameVisible && !username.isNullOrBlank()
+    val lastPlayed = if (server.loggedIn && lastPlayedVisible) {
+        serverCardLastPlayedText(details.lastPlayedDate, Clock.System.now(), strings)
+    } else {
+        null
+    }
+    if (!showUsername && lastPlayed == null) return
+
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        if (showUsername) {
             Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = 72.dp)
-                    .padding(4.dp),
+                modifier = Modifier.weight(1f),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                if (iconPresentation == ServerIconPresentation.Leading) {
-                    iconSource?.let { icon ->
-                        ServerCardLeadingIcon(icon = icon)
-                        Spacer(modifier = Modifier.width(8.dp))
-                    }
+                Box(Modifier.size(6.dp).background(ColorSuccess, CircleShape))
+                Spacer(Modifier.width(3.dp))
+                Text(
+                    text = username,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        } else {
+            Spacer(Modifier.weight(1f))
+        }
+        lastPlayed?.let {
+            Text(
+                text = it,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+            )
+        }
+    }
+}
+
+internal data class ServerGridCardMetadataPresentation(
+    val showSessionDot: Boolean,
+    val text: String,
+)
+
+internal fun serverGridCardMetadataPresentation(
+    server: ServerProfile,
+    details: ServerCardDetails,
+    usernameVisible: Boolean,
+    lastPlayedVisible: Boolean,
+    now: Instant,
+    strings: ServerCardStatusStrings,
+): ServerGridCardMetadataPresentation? {
+    val username = (details.username as? ServerCardFieldState.Ready)?.value
+        ?.takeIf { server.loggedIn && usernameVisible && it.isNotBlank() }
+    val lastPlayed = if (server.loggedIn && lastPlayedVisible) {
+        serverCardLastPlayedText(details.lastPlayedDate, now, strings)
+    } else {
+        null
+    }
+    val text = listOfNotNull(username, lastPlayed).joinToString(" | ")
+    return text.takeIf { it.isNotEmpty() }?.let {
+        ServerGridCardMetadataPresentation(
+            showSessionDot = username != null,
+            text = it,
+        )
+    }
+}
+
+@Composable
+private fun ServerGridCardMetadataRow(
+    server: ServerProfile,
+    details: ServerCardDetails,
+    usernameVisible: Boolean,
+    lastPlayedVisible: Boolean,
+    strings: ServerCardStatusStrings,
+    modifier: Modifier = Modifier.fillMaxWidth(),
+) {
+    val presentation = serverGridCardMetadataPresentation(
+        server = server,
+        details = details,
+        usernameVisible = usernameVisible,
+        lastPlayedVisible = lastPlayedVisible,
+        now = Clock.System.now(),
+        strings = strings,
+    ) ?: return
+
+    Row(
+        modifier = modifier,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (presentation.showSessionDot) {
+            Box(Modifier.size(6.dp).background(ColorSuccess, CircleShape))
+            Spacer(Modifier.width(3.dp))
+        }
+        Text(
+            text = presentation.text,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+internal fun serverCardLastPlayedText(
+    state: ServerCardFieldState<Instant?>,
+    now: Instant,
+    strings: ServerCardStatusStrings,
+): String? {
+    val lastPlayedDate = (state as? ServerCardFieldState.Ready)?.value ?: return null
+    // “距离上次观看”在语义上不能为负；服务端/客户端时钟偏差导致未来时间时只归零展示，原始 Instant 不变。
+    val days = (now - lastPlayedDate).inWholeDays.coerceAtLeast(0)
+    return strings.lastPlayedDays(days)
+}
+
+internal fun serverCardMovieCountText(state: ServerCardFieldState<ServerCardCollectionCounts>): String =
+    (state as? ServerCardFieldState.Ready)?.value?.movieCount?.toString() ?: "—"
+
+internal fun serverCardSeriesCountText(state: ServerCardFieldState<ServerCardCollectionCounts>): String =
+    (state as? ServerCardFieldState.Ready)?.value?.seriesCount?.toString() ?: "—"
+
+@Composable
+private fun ServerCollectionCountsRow(
+    state: ServerCardFieldState<ServerCardCollectionCounts>,
+    strings: ServerCardStatusStrings,
+    spreadAcrossWidth: Boolean = true,
+) {
+    val movieCount = serverCardMovieCountText(state)
+    val seriesCount = serverCardSeriesCountText(state)
+    Row(
+        modifier = if (spreadAcrossWidth) Modifier.fillMaxWidth() else Modifier,
+        horizontalArrangement = if (spreadAcrossWidth) {
+            Arrangement.SpaceBetween
+        } else {
+            Arrangement.spacedBy(20.dp)
+        },
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Icon(
+                imageVector = Icons.Filled.Movie,
+                contentDescription = strings.movies,
+                modifier = Modifier.size(16.dp),
+            )
+            Spacer(Modifier.width(3.dp))
+            Text(movieCount, style = MaterialTheme.typography.labelMedium)
+        }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Icon(
+                imageVector = Icons.Filled.Tv,
+                contentDescription = strings.series,
+                modifier = Modifier.size(16.dp),
+            )
+            Spacer(Modifier.width(3.dp))
+            Text(seriesCount, style = MaterialTheme.typography.labelMedium)
+        }
+    }
+}
+
+internal data class ServerCardStatusStrings(
+    val aggregation: String,
+    val pinned: String,
+    val showUsername: String,
+    val showLastPlayed: String,
+    val lastPlayedDays: (Long) -> String,
+    val movies: String,
+    val series: String,
+    val type: (ServerType) -> String,
+    val alternateLines: (Int) -> String,
+)
+
+internal fun serverCardStatusStrings(): ServerCardStatusStrings =
+    when (AppLanguageSettings.lockedDisplayLanguage) {
+        AppDisplayLanguage.SimplifiedChinese -> ServerCardStatusStrings(
+            aggregation = "聚合",
+            pinned = "钉住",
+            showUsername = "显示用户名",
+            showLastPlayed = "显示上次观看时间",
+            lastPlayedDays = { days -> "${days}天前" },
+            movies = "电影数量",
+            series = "剧集数量",
+            type = { type ->
+                when (type) {
+                    ServerType.Emby -> "Emby"
+                    ServerType.Jellyfin -> "Jellyfin"
+                    ServerType.WebDav -> "WebDAV"
+                    ServerType.Local -> "本地媒体"
+                    ServerType.Unknown -> "未知"
                 }
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = server.name,
-                        style = MaterialTheme.typography.titleMedium,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    Text(
-                        text = server.baseUrl,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    Text(
-                        text = "类型: ${server.type.name}",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+            },
+            alternateLines = { "另有 ${it} 条备选线路" },
+        )
+        else -> ServerCardStatusStrings(
+            aggregation = "Aggregate",
+            pinned = "Pinned",
+            showUsername = "Show username",
+            showLastPlayed = "Show last watched",
+            lastPlayedDays = { days -> "${days}d ago" },
+            movies = "Movie count",
+            series = "Series count",
+            type = { type ->
+                when (type) {
+                    ServerType.Emby -> "Emby"
+                    ServerType.Jellyfin -> "Jellyfin"
+                    ServerType.WebDav -> "WebDAV"
+                    ServerType.Local -> "Local media"
+                    ServerType.Unknown -> "Unknown"
                 }
-                ServerCardOptionsButton(
-                    onEdit = onEdit,
-                    onDeleteRequested = onDeleteRequested,
-                    onPickServerIcon = onPickServerIcon,
-                    onManageCategories = onManageCategories,
-                    pinnedToSidebar = pinnedToSidebar,
-                    pinUpdateInProgress = pinUpdateInProgress,
-                    onPinnedToSidebarChanged = onPinnedToSidebarChanged,
-                    sidebarPinStrings = sidebarPinStrings,
-                    strings = iconStrings,
+            },
+            alternateLines = { "$it alternate ${if (it == 1) "line" else "lines"}" },
+        )
+    }
+
+internal fun serverCardLabels(
+    server: ServerProfile,
+    strings: ServerCardStatusStrings,
+): List<String> = buildList {
+    if (server.participatesInAggregation) add(strings.aggregation)
+    if (server.pinnedToSidebar) add(strings.pinned)
+    if (server.alternateLines.isNotEmpty()) add(strings.alternateLines(server.alternateLines.size))
+}
+
+internal fun serverCardSummary(
+    server: ServerProfile,
+    strings: ServerCardStatusStrings,
+): String = serverCardLabels(server, strings).joinToString(" · ")
+
+internal sealed interface TagSubmission {
+    data object Empty : TagSubmission
+    data class Duplicate(val index: Int) : TagSubmission
+    data class Added(val tags: List<String>) : TagSubmission
+}
+
+internal fun resolveTagSubmission(draft: String, existingTags: List<String>): TagSubmission {
+    val normalized = draft.trim()
+    if (normalized.isEmpty()) return TagSubmission.Empty
+    val duplicateIndex = existingTags.indexOf(normalized)
+    return if (duplicateIndex >= 0) {
+        TagSubmission.Duplicate(duplicateIndex)
+    } else {
+        TagSubmission.Added(existingTags + normalized)
+    }
+}
+
+internal sealed interface ServerTagEditorFlowItem {
+    data class System(val label: String) : ServerTagEditorFlowItem
+    data class User(val label: String) : ServerTagEditorFlowItem
+    data object Input : ServerTagEditorFlowItem
+}
+
+internal fun serverTagEditorFlowItems(
+    systemTags: List<String>,
+    userTags: List<String>,
+): List<ServerTagEditorFlowItem> = buildList {
+    systemTags.forEach { label -> add(ServerTagEditorFlowItem.System(label)) }
+    userTags.forEach { label -> add(ServerTagEditorFlowItem.User(label)) }
+    add(ServerTagEditorFlowItem.Input)
+}
+
+internal fun remainingTagCount(totalItemCount: Int, shownItemCount: Int): Int =
+    (totalItemCount - shownItemCount).coerceAtLeast(0)
+
+internal fun moveTag(tags: List<String>, fromIndex: Int, toIndex: Int): List<String> =
+    tags.toMutableList().apply { add(toIndex, removeAt(fromIndex)) }
+
+internal sealed interface ServerCardTagItem {
+    val label: String
+
+    data class User(override val label: String) : ServerCardTagItem
+    data class System(override val label: String) : ServerCardTagItem
+}
+
+internal fun serverCardTagItems(
+    server: ServerProfile,
+    strings: ServerCardStatusStrings,
+): List<ServerCardTagItem> = buildList {
+    serverCardLabels(server, strings).forEach { label -> add(ServerCardTagItem.System(label)) }
+    server.customTags.forEach { tag -> add(ServerCardTagItem.User(tag)) }
+}
+
+internal fun tagReorderTargetIndex(
+    tags: List<String>,
+    itemBounds: Map<String, Rect>,
+    dragCenter: Offset,
+): Int? = tags.mapIndexedNotNull { index, tag ->
+    val center = itemBounds[tag]?.center ?: return@mapIndexedNotNull null
+    val dx = center.x - dragCenter.x
+    val dy = center.y - dragCenter.y
+    index to (dx * dx + dy * dy)
+}.minByOrNull { it.second }?.first
+
+internal fun moveTagToFrozenSlot(
+    tags: List<String>,
+    draggedTag: String,
+    slotBounds: List<Rect>,
+    dragCenter: Offset,
+): List<String> {
+    val fromIndex = tags.indexOf(draggedTag)
+    val toIndex = slotBounds.mapIndexed { index, bounds ->
+        val dx = bounds.center.x - dragCenter.x
+        val dy = bounds.center.y - dragCenter.y
+        index to (dx * dx + dy * dy)
+    }.minByOrNull { it.second }?.first
+    return if (fromIndex >= 0 && toIndex != null && toIndex in tags.indices && fromIndex != toIndex) {
+        moveTag(tags, fromIndex, toIndex)
+    } else {
+        tags
+    }
+}
+
+internal fun serverTypeSubtitle(
+    server: ServerProfile,
+    strings: ServerCardStatusStrings,
+): String {
+    val type = strings.type(server.type)
+    val version = server.serverVersion?.trim()?.takeIf { it.isNotEmpty() }
+    return if (version != null && (server.type == ServerType.Emby || server.type == ServerType.Jellyfin)) {
+        "$type · $version"
+    } else {
+        type
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun ServerCardTagsPreview(
+    items: List<ServerCardTagItem>,
+    onOverflowClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    compactLayout: Boolean = false,
+    maxLines: Int = 2,
+) {
+    if (items.isEmpty()) return
+    val snapshot = items.toList()
+    // Contextual Flow 会独立重组子项；以列表内容为 key 重建布局，确保 itemCount 与 index lookup 来自同一快照。
+    key(snapshot) {
+        ContextualFlowRow(
+            modifier = modifier,
+            itemCount = snapshot.size,
+            maxLines = maxLines,
+            overflow = ContextualFlowRowOverflow.expandIndicator {
+                val remaining = remainingTagCount(totalItemCount, shownItemCount)
+                ServerUserTagChip(
+                    label = "+$remaining",
+                    onClick = onOverflowClick,
+                    compactLayout = compactLayout,
+                )
+            },
+            horizontalArrangement = Arrangement.spacedBy(3.dp),
+            verticalArrangement = Arrangement.spacedBy(3.dp),
+            itemVerticalAlignment = if (compactLayout) Alignment.CenterVertically else Alignment.Top,
+        ) { index ->
+            when (val item = snapshot[index]) {
+                is ServerCardTagItem.User -> ServerUserTagChip(
+                    label = item.label,
+                    compactLayout = compactLayout,
+                )
+                is ServerCardTagItem.System -> ServerStatusChip(
+                    label = item.label,
+                    prominent = compactLayout,
                 )
             }
         }
@@ -744,8 +1428,107 @@ private fun ServerCardItem(
 }
 
 @Composable
+private fun ServerUserTagChip(
+    label: String,
+    onClick: (() -> Unit)? = null,
+    borderColor: Color = MaterialTheme.colorScheme.outlineVariant,
+    compactLayout: Boolean = false,
+) {
+    val shape = RoundedCornerShape(999.dp)
+    if (compactLayout && onClick == null) {
+        // Grid 普通标签不可交互，不应走 clickable Surface 而被 Material 最小触控尺寸撑高。
+        Surface(
+            color = Color.Transparent,
+            contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+            border = BorderStroke(1.dp, borderColor),
+            shape = shape,
+        ) {
+            ServerUserTagChipText(label)
+        }
+    } else if (compactLayout) {
+        // Grid 固定 160dp，+N 必须与其他胶囊同高；完整 48dp 级编辑入口仍由卡片选项菜单提供。
+        CompositionLocalProvider(LocalMinimumInteractiveComponentSize provides 0.dp) {
+            Surface(
+                onClick = requireNotNull(onClick),
+                color = Color.Transparent,
+                contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                border = BorderStroke(1.dp, borderColor),
+                shape = shape,
+            ) {
+                ServerUserTagChipText(label)
+            }
+        }
+    } else {
+        Surface(
+            onClick = onClick ?: {},
+            enabled = onClick != null,
+            color = Color.Transparent,
+            contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+            border = BorderStroke(1.dp, borderColor),
+            shape = shape,
+        ) {
+            ServerUserTagChipText(label)
+        }
+    }
+}
+
+@Composable
+private fun ServerUserTagChipText(label: String) {
+    Text(
+        text = label,
+        style = MaterialTheme.typography.labelSmall,
+        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+    )
+}
+
+@Composable
+private fun ServerStatusChip(
+    label: String,
+    prominent: Boolean = false,
+    editorLayout: Boolean = false,
+    modifier: Modifier = Modifier,
+) {
+    Surface(
+        modifier = modifier,
+        shape = CircleShape,
+        color = if (prominent) {
+            MaterialTheme.colorScheme.secondaryContainer
+        } else {
+            MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.82f)
+        },
+        contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+        border = BorderStroke(
+            width = 1.dp,
+            color = if (prominent) {
+                MaterialTheme.colorScheme.secondary.copy(alpha = 0.78f)
+            } else {
+                MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.72f)
+            },
+        ),
+    ) {
+        Text(
+            text = label,
+            style = if (editorLayout) {
+                MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold)
+            } else if (prominent) {
+                MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold)
+            } else {
+                MaterialTheme.typography.labelSmall
+            },
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.padding(
+                horizontal = if (editorLayout) TagEditorHorizontalPadding else 8.dp,
+                vertical = if (editorLayout) TagEditorVerticalPadding else 3.dp,
+            ),
+        )
+    }
+}
+
+@Composable
 private fun ServerCardLeadingIcon(icon: ServerCardIconSource) {
-    ServerLogo(icon = icon, modifier = Modifier.size(48.dp))
+    // Integral sizing avoids an extra raster resample when switching from background to leading mode.
+    ServerLogo(icon = icon, modifier = Modifier.size(40.dp))
 }
 
 @Composable
@@ -768,6 +1551,9 @@ private fun BoxScope.ServerCardBackgroundIcon(icon: ServerCardIconSource) {
             contentDescription = icon.icon.iconName,
             contentScale = ContentScale.Crop,
             modifier = modifier,
+            // 背景与前导模式共享同一本地 Logo；始终原图解码，避免较小调用点的缓存位图被放大。
+            fullSize = true,
+            publicContentKey = icon.icon.localFilePath,
         )
         is ServerCardIconSource.Default -> ServerDefaultIcon(
             kind = icon.kind,
@@ -783,10 +1569,19 @@ private fun ServerCardOptionsButton(
     onDeleteRequested: () -> Unit,
     onPickServerIcon: () -> Unit,
     onManageCategories: () -> Unit,
+    onEditTags: () -> Unit,
     pinnedToSidebar: Boolean,
     pinUpdateInProgress: Boolean,
     onPinnedToSidebarChanged: (Boolean) -> Unit,
+    usernameVisible: Boolean,
+    usernameVisibilityEnabled: Boolean,
+    onUsernameVisibleChanged: (Boolean) -> Unit,
+    lastPlayedVisible: Boolean,
+    lastPlayedVisibilityEnabled: Boolean,
+    onLastPlayedVisibleChanged: (Boolean) -> Unit,
     sidebarPinStrings: ServerSidebarPinStrings,
+    showUsernameText: String,
+    showLastPlayedText: String,
     strings: ServerManagementIconStrings,
 ) {
     var expanded by remember { mutableStateOf(false) }
@@ -795,10 +1590,12 @@ private fun ServerCardOptionsButton(
         YanamixIconButton(
             onClick = { expanded = true },
             contentDescription = "服务器选项",
+            modifier = Modifier.size(36.dp),
         ) {
             Icon(
                 imageVector = Icons.Filled.MoreVert,
                 contentDescription = "服务器选项",
+                modifier = Modifier.size(18.dp),
             )
         }
         YanamixDropdownMenu(
@@ -810,6 +1607,13 @@ private fun ServerCardOptionsButton(
                 onClick = {
                     expanded = false
                     onPickServerIcon()
+                },
+            )
+            YanamixDropdownMenuItem(
+                text = strings.editTags,
+                onClick = {
+                    expanded = false
+                    onEditTags()
                 },
             )
             YanamixDropdownMenuItem(
@@ -827,10 +1631,42 @@ private fun ServerCardOptionsButton(
                 },
                 enabled = !pinUpdateInProgress,
                 trailingContent = {
-                    Switch(
+                    Checkbox(
                         checked = pinnedToSidebar,
                         onCheckedChange = null,
                         enabled = !pinUpdateInProgress,
+                        modifier = Modifier.scale(0.85f),
+                    )
+                },
+            )
+            YanamixDropdownMenuItem(
+                text = showUsernameText,
+                onClick = {
+                    expanded = false
+                    onUsernameVisibleChanged(!usernameVisible)
+                },
+                enabled = usernameVisibilityEnabled,
+                trailingContent = {
+                    Checkbox(
+                        checked = usernameVisible,
+                        onCheckedChange = null,
+                        enabled = usernameVisibilityEnabled,
+                        modifier = Modifier.scale(0.85f),
+                    )
+                },
+            )
+            YanamixDropdownMenuItem(
+                text = showLastPlayedText,
+                onClick = {
+                    expanded = false
+                    onLastPlayedVisibleChanged(!lastPlayedVisible)
+                },
+                enabled = lastPlayedVisibilityEnabled,
+                trailingContent = {
+                    Checkbox(
+                        checked = lastPlayedVisible,
+                        onCheckedChange = null,
+                        enabled = lastPlayedVisibilityEnabled,
                         modifier = Modifier.scale(0.85f),
                     )
                 },
@@ -852,6 +1688,504 @@ private fun ServerCardOptionsButton(
             )
         }
     }
+}
+
+private data class ServerTagEditorStrings(
+    val title: (String) -> String,
+    val inputPlaceholder: String,
+    val close: String,
+    val removeTag: (String) -> String,
+)
+
+private fun serverTagEditorStrings(): ServerTagEditorStrings =
+    when (AppLanguageSettings.lockedDisplayLanguage) {
+        AppDisplayLanguage.SimplifiedChinese -> ServerTagEditorStrings(
+            title = { "编辑标签 · $it" },
+            inputPlaceholder = "新标签",
+            close = "关闭标签编辑器",
+            removeTag = { "删除标签 $it" },
+        )
+        else -> ServerTagEditorStrings(
+            title = { "Edit tags · $it" },
+            inputPlaceholder = "New tag",
+            close = "Close tag editor",
+            removeTag = { "Remove tag $it" },
+        )
+    }
+
+@Composable
+private fun ServerTagEditorPanel(
+    editor: ServerTagEditorUiState,
+    systemTags: List<String>,
+    onTagsChanged: (List<String>) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val strings = serverTagEditorStrings()
+    var draft by remember(editor.serverId) { mutableStateOf("") }
+    var duplicateIndex by remember(editor.serverId) { mutableStateOf<Int?>(null) }
+    var duplicatePulseGeneration by remember(editor.serverId) { mutableStateOf(0) }
+    var submittedDraft by remember(editor.serverId) { mutableStateOf<String?>(null) }
+    val duplicatePulse = remember(editor.serverId) { Animatable(0f) }
+    val focusRequester = remember(editor.serverId) { FocusRequester() }
+    val inputTextStyle = MaterialTheme.typography.labelMedium
+    val inputTextMeasurer = rememberTextMeasurer()
+    val inputTextWidth = with(LocalDensity.current) {
+        inputTextMeasurer.measure(
+            text = draft.ifEmpty { strings.inputPlaceholder },
+            style = inputTextStyle,
+        ).size.width.toDp()
+    }
+
+    LaunchedEffect(editor.serverId) { focusRequester.requestFocus() }
+    LaunchedEffect(duplicatePulseGeneration) {
+        if (duplicatePulseGeneration > 0) {
+            duplicatePulse.snapTo(1f)
+            duplicatePulse.animateTo(
+                targetValue = 0f,
+                animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy),
+            )
+        }
+    }
+
+    LaunchedEffect(editor.saving, editor.message) {
+        if (!editor.saving) {
+            submittedDraft?.let { submittedTag ->
+                if (editor.message != null) {
+                    val failedDraft = submittedTag
+                    if (draft.isEmpty()) draft = failedDraft
+                }
+                focusRequester.requestFocus()
+            }
+            submittedDraft = null
+        }
+    }
+
+    fun submitDraft() {
+        if (editor.saving) return
+        when (val submission = resolveTagSubmission(draft, editor.tags)) {
+            TagSubmission.Empty -> Unit
+            is TagSubmission.Duplicate -> {
+                duplicateIndex = submission.index
+                duplicatePulseGeneration += 1
+            }
+            is TagSubmission.Added -> {
+                submittedDraft = submission.tags.last()
+                draft = ""
+                duplicateIndex = null
+                onTagsChanged(submission.tags)
+                focusRequester.requestFocus()
+            }
+        }
+    }
+
+    YanamixCenteredPanel(
+        onDismissRequest = onDismiss,
+        modifier = Modifier.heightIn(min = 240.dp),
+        maxWidth = 520.dp,
+        heightMode = YanamixPanelHeight.WrapContent,
+    ) {
+        YanamixPanelHeader(
+            title = strings.title(editor.serverName),
+            onClose = onDismiss,
+            closeContentDescription = strings.close,
+        )
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .weight(1f)
+                .verticalScroll(rememberScrollState())
+                .padding(start = spacingL, top = spacingL, end = spacingL, bottom = spacingL),
+            verticalArrangement = Arrangement.spacedBy(spacingS),
+        ) {
+            editor.message?.let { message ->
+                Text(message, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+            }
+            ReorderableTagFlowRow(
+                modifier = Modifier.fillMaxWidth().fillMaxHeight(),
+                systemTags = systemTags,
+                tags = editor.tags,
+                enabled = !editor.saving,
+                input = { modifier ->
+                    Surface(
+                        modifier = modifier.width(inputTextWidth + TagEditorHorizontalPadding * 2),
+                        color = Color.Transparent,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                        shape = RoundedCornerShape(999.dp),
+                    ) {
+                        BasicTextField(
+                            value = draft,
+                            onValueChange = { draft = it },
+                            enabled = !editor.saving,
+                            singleLine = true,
+                            textStyle = inputTextStyle.copy(
+                                color = MaterialTheme.colorScheme.onSurface,
+                            ),
+                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                            keyboardActions = KeyboardActions(onDone = { submitDraft() }),
+                            decorationBox = { inner ->
+                                Box(
+                                    modifier = Modifier.padding(
+                                        horizontal = TagEditorHorizontalPadding,
+                                        vertical = TagEditorVerticalPadding,
+                                    ),
+                                ) {
+                                    if (draft.isEmpty()) {
+                                        Text(
+                                            strings.inputPlaceholder,
+                                            style = inputTextStyle,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
+                                    inner()
+                                }
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .focusRequester(focusRequester),
+                        )
+                    }
+                },
+                duplicateIndex = duplicateIndex,
+                duplicatePulse = duplicatePulse.value,
+                removeContentDescription = strings.removeTag,
+                onRemove = { index -> onTagsChanged(editor.tags.filterIndexed { itemIndex, _ -> itemIndex != index }) },
+                onReorder = onTagsChanged,
+            )
+        }
+    }
+}
+
+@Composable
+private fun ServerTagEditorUserChip(
+    tag: String,
+    pulse: Float,
+    enabled: Boolean,
+    removeContentDescription: String,
+    onRemove: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Surface(
+        color = Color.Transparent,
+        border = BorderStroke(
+            width = (1f + pulse * 2f).dp,
+            color = if (pulse > 0f) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.outlineVariant,
+        ),
+        shape = RoundedCornerShape(999.dp),
+        modifier = modifier,
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                text = tag,
+                style = MaterialTheme.typography.labelMedium,
+                modifier = Modifier.padding(
+                    start = TagEditorHorizontalPadding,
+                    top = TagEditorVerticalPadding,
+                    bottom = TagEditorVerticalPadding,
+                ),
+            )
+            CompositionLocalProvider(LocalMinimumInteractiveComponentSize provides 0.dp) {
+                YanamixIconButton(
+                    onClick = onRemove,
+                    enabled = enabled,
+                    contentDescription = removeContentDescription,
+                    modifier = Modifier.size(TagEditorRemoveButtonSize),
+                ) {
+                    Icon(
+                        Icons.Filled.Close,
+                        contentDescription = null,
+                        modifier = Modifier.size(TagEditorRemoveIconSize),
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ReorderableTagFlowRow(
+    modifier: Modifier = Modifier,
+    systemTags: List<String>,
+    tags: List<String>,
+    enabled: Boolean,
+    input: @Composable (Modifier) -> Unit,
+    duplicateIndex: Int?,
+    duplicatePulse: Float,
+    removeContentDescription: (String) -> String,
+    onRemove: (Int) -> Unit,
+    onReorder: (List<String>) -> Unit,
+) {
+    var working by remember { mutableStateOf<List<String>>(emptyList()) }
+    val bounds = remember { mutableStateMapOf<String, Rect>() }
+    var draggingTag by remember { mutableStateOf<String?>(null) }
+    var dragVisualCenter by remember { mutableStateOf<Offset?>(null) }
+    var dragGestureActive by remember { mutableStateOf(false) }
+    var releaseTargetCenter by remember { mutableStateOf<Offset?>(null) }
+    var pendingReorder by remember { mutableStateOf<List<String>?>(null) }
+    var draggedItemSize by remember { mutableStateOf(IntSize.Zero) }
+    val latestWorking by rememberUpdatedState(working)
+    val latestOnReorder by rememberUpdatedState(onReorder)
+    val draggingScale by animateFloatAsState(
+        targetValue = if (dragGestureActive) TagEditorDraggingScale else 1f,
+        animationSpec = ServerCardDraggingScaleAnimation,
+        label = "server-tag-dragging-scale",
+    )
+
+    LaunchedEffect(tags) {
+        if (draggingTag == null && working != tags) {
+            working = tags.toList()
+        }
+    }
+
+    val density = LocalDensity.current
+    val draggedWidth = with(density) { draggedItemSize.width.toDp() }
+    val draggedHeight = with(density) { draggedItemSize.height.toDp() }
+
+    Box(
+        modifier = modifier.pointerInput(enabled) {
+            if (!enabled) return@pointerInput
+            var activeTag: String? = null
+            var activeStartOrder: List<String>? = null
+            var activeSlotBounds: List<Rect>? = null
+            detectDragGesturesAfterLongPress(
+                onDragStart = { startPosition ->
+                    val tag = latestWorking.firstOrNull { candidate ->
+                        bounds[candidate]?.contains(startPosition) == true
+                    }
+                    val tagBounds = tag?.let(bounds::get)
+                    if (tag != null && tagBounds != null) {
+                        val slotBounds = latestWorking.mapNotNull(bounds::get)
+                        if (slotBounds.size == latestWorking.size) {
+                            activeTag = tag
+                            activeStartOrder = latestWorking
+                            activeSlotBounds = slotBounds
+                            draggingTag = tag
+                            dragGestureActive = true
+                            releaseTargetCenter = null
+                            pendingReorder = null
+                            dragVisualCenter = tagBounds.center
+                            draggedItemSize = IntSize(
+                                tagBounds.width.roundToInt(),
+                                tagBounds.height.roundToInt(),
+                            )
+                        }
+                    }
+                },
+                onDrag = { change, dragAmount ->
+                    val tag = activeTag
+                    if (tag != null) {
+                        change.consume()
+                        val center = (dragVisualCenter ?: bounds[tag]?.center ?: Offset.Zero) + dragAmount
+                        dragVisualCenter = center
+                        val current = latestWorking
+                        activeSlotBounds?.let { slots ->
+                            working = moveTagToFrozenSlot(current, tag, slots, center)
+                        }
+                    }
+                },
+                onDragCancel = {
+                    activeStartOrder?.let { working = it }
+                    activeTag = null
+                    activeStartOrder = null
+                    activeSlotBounds = null
+                    draggingTag = null
+                    dragGestureActive = false
+                    releaseTargetCenter = null
+                    pendingReorder = null
+                    dragVisualCenter = null
+                    draggedItemSize = IntSize.Zero
+                },
+                onDragEnd = {
+                    val original = activeStartOrder
+                    val reordered = latestWorking
+                    val tag = activeTag
+                    val targetIndex = tag?.let(reordered::indexOf) ?: -1
+                    val slots = activeSlotBounds
+                    val targetCenter = if (slots != null && targetIndex in slots.indices) {
+                        slots[targetIndex].center
+                    } else {
+                        null
+                    }
+                    activeTag = null
+                    activeStartOrder = null
+                    activeSlotBounds = null
+                    dragGestureActive = false
+                    releaseTargetCenter = targetCenter
+                    pendingReorder = reordered.takeIf { original != null && original != reordered }
+                },
+            )
+        },
+    ) {
+        val flowItems = serverTagEditorFlowItems(systemTags, working)
+        val placementStates = remember { mutableMapOf<String, TagEditorPlacementState>() }
+        Layout(
+            modifier = Modifier.fillMaxSize(),
+            content = {
+            flowItems.forEachIndexed { itemIndex, item ->
+                val itemKey = tagEditorFlowItemKey(itemIndex, item)
+                val placementState = placementStates.getOrPut(itemKey) { TagEditorPlacementState() }
+                TagEditorPlacementEffect(placementState)
+                when (item) {
+                    is ServerTagEditorFlowItem.System -> key("system:$itemIndex:${item.label}") {
+                        ServerStatusChip(
+                            label = item.label,
+                            prominent = true,
+                            editorLayout = true,
+                        )
+                    }
+                    is ServerTagEditorFlowItem.User -> key("user:${item.label}") {
+                        val tag = item.label
+                        val index = working.indexOf(tag)
+                        val isDragging = draggingTag == tag
+                        val pulse = if (duplicateIndex == index) duplicatePulse else 0f
+                        if (isDragging) {
+                            Spacer(Modifier.size(draggedWidth, draggedHeight))
+                        } else {
+                            ServerTagEditorUserChip(
+                                tag = tag,
+                                pulse = pulse,
+                                enabled = enabled,
+                                removeContentDescription = removeContentDescription(tag),
+                                onRemove = { onRemove(index) },
+                            )
+                        }
+                    }
+                    ServerTagEditorFlowItem.Input -> key("tag-input") {
+                        input(Modifier)
+                    }
+                }
+            }
+            },
+        ) { measurables, constraints ->
+            val placeables = measurables.map { measurable -> measurable.measure(constraints.copy(minWidth = 0, minHeight = 0)) }
+            val spacingPx = TagEditorItemSpacing.roundToPx()
+            val targets = ArrayList<IntOffset>(placeables.size)
+            var x = 0
+            var y = 0
+            var rowHeight = 0
+            placeables.forEach { placeable ->
+                if (x > 0 && x + placeable.width > constraints.maxWidth) {
+                    x = 0
+                    y += rowHeight + spacingPx
+                    rowHeight = 0
+                }
+                targets += IntOffset(x, y)
+                x += placeable.width + spacingPx
+                rowHeight = maxOf(rowHeight, placeable.height)
+            }
+
+            val contentHeight = y + rowHeight
+            val layoutHeight = if (constraints.hasBoundedHeight) {
+                constraints.maxHeight
+            } else {
+                contentHeight.coerceIn(constraints.minHeight, constraints.maxHeight)
+            }
+            layout(constraints.maxWidth, layoutHeight) {
+                placeables.forEachIndexed { index, placeable ->
+                    val item = flowItems[index]
+                    val itemKey = tagEditorFlowItemKey(index, item)
+                    val state = placementStates.getValue(itemKey)
+                    val target = targets[index]
+                    state.updateTarget(target)
+                    if (item is ServerTagEditorFlowItem.User) {
+                        bounds[item.label] = Rect(
+                            left = target.x.toFloat(),
+                            top = target.y.toFloat(),
+                            right = (target.x + placeable.width).toFloat(),
+                            bottom = (target.y + placeable.height).toFloat(),
+                        )
+                    }
+                    val visual = state.visualPosition(target)
+                    placeable.placeWithLayer(visual.x, visual.y)
+                }
+            }
+        }
+
+        val rawCenter = dragVisualCenter
+        val tag = draggingTag
+        val animatedCenter by animateOffsetAsState(
+            targetValue = if (dragGestureActive) {
+                rawCenter ?: Offset.Zero
+            } else {
+                releaseTargetCenter ?: rawCenter ?: Offset.Zero
+            },
+            animationSpec = if (dragGestureActive) snap() else ServerCardDraggingReturnAnimation,
+            finishedListener = {
+                if (!dragGestureActive && releaseTargetCenter != null) {
+                    pendingReorder?.let(latestOnReorder)
+                    pendingReorder = null
+                    releaseTargetCenter = null
+                    draggingTag = null
+                    dragVisualCenter = null
+                    draggedItemSize = IntSize.Zero
+                }
+            },
+            label = "server-tag-drag-release-center",
+        )
+        if (tag != null && rawCenter != null && draggedItemSize != IntSize.Zero) {
+            ServerTagEditorUserChip(
+                tag = tag,
+                pulse = 0f,
+                enabled = false,
+                removeContentDescription = removeContentDescription(tag),
+                onRemove = {},
+                modifier = Modifier
+                    .offset {
+                        IntOffset(
+                            (animatedCenter.x - draggedItemSize.width / 2f).roundToInt(),
+                            (animatedCenter.y - draggedItemSize.height / 2f).roundToInt(),
+                        )
+                    }
+                    .zIndex(10f)
+                    .graphicsLayer {
+                        scaleX = draggingScale
+                        scaleY = draggingScale
+                    },
+            )
+        }
+    }
+}
+
+private class TagEditorPlacementState {
+    val animatedPosition = Animatable(IntOffset.Zero, IntOffset.VectorConverter)
+    var targetPosition by mutableStateOf(IntOffset.Zero)
+    var initialized by mutableStateOf(false)
+    var animationInitialized = false
+
+    fun updateTarget(target: IntOffset) {
+        if (!initialized) {
+            initialized = true
+            targetPosition = target
+        } else if (targetPosition != target) {
+            targetPosition = target
+        }
+    }
+
+    fun visualPosition(target: IntOffset): IntOffset =
+        if (animationInitialized) animatedPosition.value else target
+}
+
+@Composable
+private fun TagEditorPlacementEffect(state: TagEditorPlacementState) {
+    val target = state.targetPosition
+    val initialized = state.initialized
+    LaunchedEffect(initialized, target) {
+        if (!initialized) return@LaunchedEffect
+        if (!state.animationInitialized) {
+            state.animatedPosition.snapTo(target)
+            state.animationInitialized = true
+        } else {
+            state.animatedPosition.animateTo(
+                targetValue = target,
+                animationSpec = tween(TagEditorPlacementAnimationDurationMillis),
+            )
+        }
+    }
+}
+
+private fun tagEditorFlowItemKey(index: Int, item: ServerTagEditorFlowItem): String = when (item) {
+    is ServerTagEditorFlowItem.System -> "system:$index:${item.label}"
+    is ServerTagEditorFlowItem.User -> "user:${item.label}"
+    ServerTagEditorFlowItem.Input -> "tag-input"
 }
 
 /**
@@ -1104,6 +2438,7 @@ private fun serverManagementIconStrings(): ServerManagementIconStrings =
         AppDisplayLanguage.SimplifiedChinese -> ServerManagementIconStrings(
             iconManagement = "图标管理",
             customIcon = "自定义图标",
+            editTags = "编辑标签",
             switchToLeadingIconPresentation = "切换为左侧图标",
             switchToBackgroundIconPresentation = "切换为背景图标",
             manageCategories = "管理分类",
@@ -1112,6 +2447,7 @@ private fun serverManagementIconStrings(): ServerManagementIconStrings =
         else -> ServerManagementIconStrings(
             iconManagement = "Icon management",
             customIcon = "Custom icon",
+            editTags = "Edit tags",
             switchToLeadingIconPresentation = "Switch to leading icon",
             switchToBackgroundIconPresentation = "Switch to background icon",
             manageCategories = "Manage categories",
@@ -1122,6 +2458,7 @@ private fun serverManagementIconStrings(): ServerManagementIconStrings =
 private data class ServerManagementIconStrings(
     val iconManagement: String,
     val customIcon: String,
+    val editTags: String,
     val switchToLeadingIconPresentation: String,
     val switchToBackgroundIconPresentation: String,
     val manageCategories: String,
@@ -1144,9 +2481,6 @@ private fun ServerLoginDialog(
     initialServerUrl: String,
     initialServerName: String,
     initialAlternateLines: List<ServerConnectionLine> = emptyList(),
-    pinnedToSidebar: Boolean? = null,
-    pinUpdateInProgress: Boolean = false,
-    onPinnedToSidebarChanged: (Boolean) -> Unit = {},
     operation: ServerManagementOperation,
     message: ServerManagementDialogMessage?,
     confirmText: String,
@@ -1270,27 +2604,6 @@ private fun ServerLoginDialog(
                     modifier = Modifier.fillMaxWidth(),
                 )
             }
-            if (pinnedToSidebar != null) {
-                val sidebarPinStrings = serverSidebarPinStrings()
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        text = sidebarPinStrings.pinToSidebar,
-                        style = MaterialTheme.typography.bodyLarge,
-                        modifier = Modifier.weight(1f),
-                    )
-                    Switch(
-                        checked = pinnedToSidebar,
-                        onCheckedChange = onPinnedToSidebarChanged,
-                        enabled = !pinUpdateInProgress,
-                        modifier = Modifier.scale(0.85f),
-                    )
-                }
-            }
-
             ServerEndpointFields(
                 nameLabel = "服务器名称",
                 name = serverName,

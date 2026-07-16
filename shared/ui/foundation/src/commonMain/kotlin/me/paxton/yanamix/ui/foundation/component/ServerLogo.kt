@@ -48,6 +48,9 @@ fun String.toLocalImageModel(): String = when {
     else -> "file:///${replace('\\', '/')}"
 }
 
+internal fun serverLogoUsesFullSizeDecode(icon: ServerCardIconSource): Boolean =
+    icon is ServerCardIconSource.Custom
+
 @Composable
 fun ServerLogo(
     icon: ServerCardIconSource,
@@ -61,6 +64,9 @@ fun ServerLogo(
             modifier = modifier,
             contentScale = ContentScale.Fit,
             publicContentKey = icon.icon.localFilePath,
+            // 同一 Logo 会在图标管理、卡片前导图和背景图等不同尺寸复用。若使用 constrained
+            // memory key，先出现的小尺寸解码会在较大调用点被放大；本地 Logo 因此固定从原图解码。
+            fullSize = serverLogoUsesFullSizeDecode(icon),
         )
         is ServerCardIconSource.Default -> ServerDefaultIcon(
             kind = icon.kind,

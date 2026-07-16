@@ -22,6 +22,13 @@ Managed by Trellis. Edits outside this block are preserved; edits inside may be 
 
 <!-- TRELLIS:END -->
 
+## Trellis Worktree 存放规则
+
+- `.trellis/` 仅允许存在于 `dev` 分支所在工作树 `D:\code\Yanamix`，该目录是本仓库唯一的 Trellis 数据源。
+- 其他 Git worktree 不得创建、复制或保留 `.trellis/`；需要读取或修改 Trellis workflow、spec、task、workspace、journal 时，统一使用 `D:\code\Yanamix\.trellis`，并将命令工作目录切换到 `D:\code\Yanamix`。
+- Trellis 任务、规范、归档与 journal 的修改只保存在 `dev` 工作树，本地保留且不在 `dev` 工作树暂存或提交。
+- 功能代码与普通项目文档仍在对应功能 worktree 修改和提交，不得因此把功能分支改动写入 `dev` 工作树。
+
 ## 全局前提：国际化 (i18n)
 
 - 项目中**已编写的用户可见文本暂不修改**。

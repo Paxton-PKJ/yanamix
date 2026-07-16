@@ -25,6 +25,7 @@ import me.paxton.yanamix.datasource.api.DatasourcePlayback
 import me.paxton.yanamix.datasource.api.DatasourcePlaybackRequest
 import me.paxton.yanamix.datasource.api.DatasourcePlaybackReporter
 import me.paxton.yanamix.datasource.api.DatasourceResult
+import me.paxton.yanamix.datasource.api.DatasourceServerInfo
 import me.paxton.yanamix.datasource.api.DatasourceUser
 import me.paxton.yanamix.datasource.api.MediaDatasource
 import me.paxton.yanamix.datasource.api.PagedResult
@@ -52,7 +53,7 @@ class RealServerRepositoryTest {
     fun loginPersistsServerAndTokenThenRestoresCurrentUser() = runTest {
         val tokenStore = MemoryTokenStore()
         val settingsStore = MemorySettingsStore()
-        val datasource = FakeAuthDatasource()
+        val datasource = FakeAuthDatasource(resolvedServerVersion = "4.8.11.0")
         val repository = newRepository(datasource, settingsStore, tokenStore)
 
         val login = repository.login(
@@ -76,6 +77,7 @@ class RealServerRepositoryTest {
         val servers = assertIs<DomainResult.Success<List<me.paxton.yanamix.domain.server.ServerProfile>>>(repository.servers())
         assertEquals(1, servers.value.size)
         assertEquals("家庭服务器", servers.value.first().name)
+        assertEquals("4.8.11.0", servers.value.first().serverVersion)
         assertEquals("https://emby.example.test", servers.value.first().baseUrl)
         assertEquals(
             listOf(ServerConnectionLine("公网线路", "https://public.example.test/emby")),
@@ -88,6 +90,96 @@ class RealServerRepositoryTest {
 
         val current = assertIs<DomainResult.Success<me.paxton.yanamix.domain.server.AuthenticatedUser?>>(repository.currentUser(servers.value.first().id))
         assertEquals("Demo", current.value?.profile?.displayName)
+    }
+
+    @Test
+    fun currentUserPersistsVersionReturnedWhileRestoringLegacySession() = runTest {
+        val settingsStore = MemorySettingsStore().apply {
+            seedString(
+                "emby.servers",
+                """{"servers":[{"id":"s1","name":"One","baseUrl":"https://one.test","type":"Emby","session":{"sessionId":"a","userId":"u","userName":"U"}}]}""",
+            )
+        }
+        val tokenStore = MemoryTokenStore().apply {
+            write(RealServerRepository.tokenKey(ServerId("s1")), "token-1")
+        }
+        val repository = newRepository(
+            FakeAuthDatasource(restoredServerVersion = " 4.8.11.0 "),
+            settingsStore,
+            tokenStore,
+        )
+
+        val current = assertIs<DomainResult.Success<me.paxton.yanamix.domain.server.AuthenticatedUser?>>(
+            repository.currentUser(ServerId("s1")),
+        ).value
+        val persisted = assertIs<DomainResult.Success<List<me.paxton.yanamix.domain.server.ServerProfile>>>(
+            repository.servers(),
+        ).value.single()
+
+        assertEquals("4.8.11.0", current?.server?.serverVersion)
+        assertEquals("4.8.11.0", persisted.serverVersion)
+    }
+
+    @Test
+    fun oldServerRecordsDefaultTagsEmptyAndTagUpdatePreservesOrderAndOtherFields() = runTest {
+        val settingsStore = MemorySettingsStore().apply {
+            seedString(
+                "emby.servers",
+                """{"servers":[{
+                    "id":"s1",
+                    "name":"One",
+                    "baseUrl":"https://one.test",
+                    "type":"Emby",
+                    "alternateLines":[{"name":"Backup","baseUrl":"https://backup.test"}],
+                    "customIcon":{"packId":"pack-1","iconName":"one","localFilePath":"one.svg"},
+                    "session":{"sessionId":"session-1","userId":"user-1","userName":"Demo"},
+                    "participatesInAggregation":true
+                }]}""",
+            )
+            seedString("emby.sidebarPinnedServers", """{"serverIds":["s1"]}""")
+        }
+        val repository = newRepository(FakeAuthDatasource(), settingsStore, MemoryTokenStore())
+
+        val before = assertIs<DomainResult.Success<List<me.paxton.yanamix.domain.server.ServerProfile>>>(
+            repository.servers(),
+        ).value.single()
+        assertEquals(emptyList(), before.customTags)
+        assertNull(before.serverVersion)
+
+        assertIs<DomainResult.Success<Unit>>(
+            repository.updateServerCustomTags(ServerId("s1"), listOf("家庭", "4K", "儿童")),
+        )
+
+        val after = assertIs<DomainResult.Success<List<me.paxton.yanamix.domain.server.ServerProfile>>>(
+            repository.servers(),
+        ).value.single()
+        assertEquals(listOf("家庭", "4K", "儿童"), after.customTags)
+        assertEquals(before.name, after.name)
+        assertEquals(before.baseUrl, after.baseUrl)
+        assertEquals(before.alternateLines, after.alternateLines)
+        assertEquals(before.customIcon, after.customIcon)
+        assertEquals(before.loggedIn, after.loggedIn)
+        assertEquals(before.pinnedToSidebar, after.pinnedToSidebar)
+        assertEquals(before.participatesInAggregation, after.participatesInAggregation)
+    }
+
+    @Test
+    fun updateServerCustomTagsReturnsNotFoundWithoutChangingStoredRecords() = runTest {
+        val settingsStore = MemorySettingsStore().apply {
+            seedString(
+                "emby.servers",
+                """{"servers":[{"id":"s1","name":"One","baseUrl":"https://one.test","type":"Emby"}]}""",
+            )
+        }
+        val repository = newRepository(FakeAuthDatasource(), settingsStore, MemoryTokenStore())
+        val before = settingsStore.readString("emby.servers")
+
+        val failure = assertIs<DomainResult.Failure>(
+            repository.updateServerCustomTags(ServerId("missing"), listOf("tag")),
+        )
+
+        assertIs<DomainError.NotFound>(failure.error)
+        assertEquals(before, settingsStore.readString("emby.servers"))
     }
 
     @Test
@@ -906,6 +998,8 @@ class RealServerRepositoryTest {
     private class FakeAuthDatasource(
         private val restoreFailures: Map<String, DatasourceError> = emptyMap(),
         private val resolvedServerName: String? = null,
+        private val resolvedServerVersion: String? = null,
+        private val restoredServerVersion: String? = null,
         private val logoutStarted: CompletableDeferred<Unit>? = null,
         private val continueLogout: CompletableDeferred<Unit>? = null,
     ) : MediaDatasource {
@@ -917,6 +1011,16 @@ class RealServerRepositoryTest {
         override suspend fun resolveServerName(
             request: me.paxton.yanamix.datasource.api.DatasourceServerNameRequest,
         ): DatasourceResult<String?> = DatasourceResult.Success(resolvedServerName)
+
+        override suspend fun resolveServerInfo(
+            request: me.paxton.yanamix.datasource.api.DatasourceServerNameRequest,
+        ): DatasourceResult<me.paxton.yanamix.datasource.api.DatasourceServerInfo?> =
+            DatasourceResult.Success(
+                me.paxton.yanamix.datasource.api.DatasourceServerInfo(
+                    serverName = resolvedServerName,
+                    version = resolvedServerVersion,
+                ),
+            )
 
         override suspend fun authenticate(request: DatasourceAuthRequest): DatasourceResult<DatasourceAuthSession> = DatasourceResult.Success(
             DatasourceAuthSession(
@@ -932,7 +1036,9 @@ class RealServerRepositoryTest {
         override suspend fun restoreSession(session: DatasourceAuthSession): DatasourceResult<DatasourceAuthSession> {
             val failure = restoreFailures[session.serverUrl]
             return if (failure == null) {
-                DatasourceResult.Success(session)
+                DatasourceResult.Success(
+                    session.copy(serverInfo = DatasourceServerInfo(version = restoredServerVersion)),
+                )
             } else {
                 DatasourceResult.Failure(failure)
             }

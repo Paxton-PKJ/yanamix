@@ -37,6 +37,7 @@ import me.paxton.yanamix.domain.media.GenreId
 import me.paxton.yanamix.domain.media.GenreQuery
 import me.paxton.yanamix.domain.media.LibraryQuery
 import me.paxton.yanamix.domain.media.LibrarySummary
+import me.paxton.yanamix.domain.media.MediaCollectionCounts
 import me.paxton.yanamix.domain.media.MediaDetail
 import me.paxton.yanamix.domain.media.MediaImage
 import me.paxton.yanamix.domain.media.MediaImageKind
@@ -68,6 +69,30 @@ class CachingMediaRepositoryTest {
         )
 
         assertEquals(0, fixture.datasource.totalCacheableCalls)
+    }
+
+    @Test
+    fun serverCardOverviewCapabilitiesUseTheStoredSessionInProductionRepository() = runTest {
+        val fixture = fixture(withSession = true)
+
+        val counts = assertSuccess(fixture.repository.collectionCounts(serverId))
+        val lastPlayed = assertSuccess(fixture.repository.lastPlayedDate(serverId))
+
+        assertEquals(12, counts.movieCount)
+        assertEquals(7, counts.seriesCount)
+        assertEquals(kotlin.time.Instant.parse("2026-07-10T08:00:00Z"), lastPlayed)
+        assertEquals("user-1", fixture.datasource.collectionCountUserId)
+        assertEquals("user-1", fixture.datasource.lastPlayedUserId)
+    }
+
+    @Test
+    fun serverCardOverviewCapabilitiesWithoutStoredSessionAreUnauthorized() = runTest {
+        val fixture = fixture(withSession = false)
+
+        assertIs<DomainError.Unauthorized>(assertFailure(fixture.repository.collectionCounts(serverId)))
+        assertIs<DomainError.Unauthorized>(assertFailure(fixture.repository.lastPlayedDate(serverId)))
+        assertEquals(null, fixture.datasource.collectionCountUserId)
+        assertEquals(null, fixture.datasource.lastPlayedUserId)
     }
 
     @Test
@@ -606,6 +631,10 @@ class CachingMediaRepositoryTest {
             private set
         var genreCalls = 0
             private set
+        var collectionCountUserId: String? = null
+            private set
+        var lastPlayedUserId: String? = null
+            private set
 
         val totalCacheableCalls: Int
             get() = libraryCalls + latestCalls + browseCalls + genreCalls
@@ -626,6 +655,35 @@ class CachingMediaRepositoryTest {
         ): DatasourceResult<List<LibrarySummary>> {
             libraryCalls += 1
             return DatasourceResult.Success(libraryItems)
+        }
+
+        override suspend fun collectionCounts(
+            session: DatasourceAuthSession,
+        ): DatasourceResult<MediaCollectionCounts> {
+            collectionCountUserId = session.user.id.value
+            return DatasourceResult.Success(
+                MediaCollectionCounts(
+                    movieCount = 12,
+                    seriesCount = 7,
+                    episodeCount = null,
+                    artistCount = null,
+                    programCount = null,
+                    trailerCount = null,
+                    songCount = null,
+                    albumCount = null,
+                    musicVideoCount = null,
+                    boxSetCount = null,
+                    bookCount = null,
+                    itemCount = null,
+                ),
+            )
+        }
+
+        override suspend fun lastPlayedDate(
+            session: DatasourceAuthSession,
+        ): DatasourceResult<kotlin.time.Instant?> {
+            lastPlayedUserId = session.user.id.value
+            return DatasourceResult.Success(kotlin.time.Instant.parse("2026-07-10T08:00:00Z"))
         }
 
         override suspend fun latest(

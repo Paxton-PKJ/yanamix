@@ -11,6 +11,7 @@ fun DanmakuSettingsRoute(
     val state by holder.state.collectAsState()
     DanmakuSettingsScreen(
         state = state,
+        onToggleEnabled = holder::toggleEnabled,
         onToggleSource = holder::toggleSource,
         onDeleteSource = holder::deleteSource,
         onAddSource = holder::addSource,
@@ -20,7 +21,6 @@ fun DanmakuSettingsRoute(
         onImportFont = holder::importFont,
         onDeleteFont = holder::deleteFont,
         onSelectFont = holder::selectFont,
-        onToggleBold = holder::toggleBold,
         onDismissFontError = holder::clearFontError,
     )
 }

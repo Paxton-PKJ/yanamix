@@ -4,8 +4,10 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import me.paxton.yanamix.data.aggregation.AggregateContentUseCase
+import me.paxton.yanamix.data.aggregation.EvaluateCrossServerEpisodeCopiesUseCase
 import me.paxton.yanamix.data.aggregation.FindSameMediaAcrossServersUseCase
 import me.paxton.yanamix.data.aggregation.RealAggregateContentUseCase
+import me.paxton.yanamix.data.aggregation.RealEvaluateCrossServerEpisodeCopiesUseCase
 import me.paxton.yanamix.data.aggregation.RealFindSameMediaAcrossServersUseCase
 import me.paxton.yanamix.data.cache.SqlCacheLifecycle
 import me.paxton.yanamix.data.cache.YanamixCache
@@ -90,6 +92,15 @@ val dataFakeModule = module {
             serverRepository = get(),
         )
     } bind FindSameMediaAcrossServersUseCase::class
+    single {
+        RealEvaluateCrossServerEpisodeCopiesUseCase(
+            mediaRepository = get(),
+            playbackUseCase = get(),
+            trackSelectionRepository = get(),
+            settingsStore = get<SettingsStore>(),
+            systemLanguageProvider = get<SystemLanguageProvider>(),
+        )
+    } bind EvaluateCrossServerEpisodeCopiesUseCase::class
 }
 
 val dataRealServerModule = module {
@@ -166,6 +177,15 @@ val dataRealServerModule = module {
             serverRepository = get(),
         )
     } bind FindSameMediaAcrossServersUseCase::class
+    single {
+        RealEvaluateCrossServerEpisodeCopiesUseCase(
+            mediaRepository = get(),
+            playbackUseCase = get(),
+            trackSelectionRepository = get(),
+            settingsStore = get<SettingsStore>(),
+            systemLanguageProvider = get<SystemLanguageProvider>(),
+        )
+    } bind EvaluateCrossServerEpisodeCopiesUseCase::class
     single {
         RealTrackSelectionRepository(settingsStore = get<SettingsStore>())
     } bind TrackSelectionRepository::class

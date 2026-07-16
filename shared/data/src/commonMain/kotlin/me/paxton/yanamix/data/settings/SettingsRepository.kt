@@ -7,6 +7,14 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
+import me.paxton.yanamix.domain.settings.CrossServerComparisonCriterion
+import me.paxton.yanamix.domain.settings.CrossServerAudioCodec
+import me.paxton.yanamix.domain.settings.CrossServerHdrType
+import me.paxton.yanamix.domain.settings.CrossServerRecommendationMode
+import me.paxton.yanamix.domain.settings.CrossServerRecommendationPreferences
+import me.paxton.yanamix.domain.settings.CrossServerRecommendationPreset
 import me.paxton.yanamix.domain.settings.ThemeMode
 import me.paxton.yanamix.domain.settings.ThemePalette
 import me.paxton.yanamix.platform.api.storage.SettingsStore
@@ -41,6 +49,10 @@ class SettingsRepository(
     private val _aggregationEnabled = MutableStateFlow(false)
     val aggregationEnabled: StateFlow<Boolean> = _aggregationEnabled.asStateFlow()
 
+    private val _crossServerRecommendationPreferences = MutableStateFlow(CrossServerRecommendationPreferences())
+    val crossServerRecommendationPreferences: StateFlow<CrossServerRecommendationPreferences> =
+        _crossServerRecommendationPreferences.asStateFlow()
+
     private val writeMutex = Mutex()
 
     init {
@@ -58,6 +70,7 @@ class SettingsRepository(
         _libraryDynamicThemeEnabled.value = store.readBoolean(KeyLibraryDynamicThemeEnabled) ?: false
         _detailDynamicThemeEnabled.value = store.readBoolean(KeyDetailDynamicThemeEnabled) ?: false
         _aggregationEnabled.value = store.readBoolean(KeyAggregationEnabled) ?: false
+        _crossServerRecommendationPreferences.value = readCrossServerRecommendationPreferences()
     }
 
     private suspend fun readThemeMode(): ThemeMode {
@@ -130,6 +143,21 @@ class SettingsRepository(
         _aggregationEnabled.value = enabled
     }
 
+    suspend fun setCrossServerRecommendationPreferences(preferences: CrossServerRecommendationPreferences) =
+        writeMutex.withLock {
+            store.writeString(
+                KeyCrossServerRecommendationPreferences,
+                json.encodeToString(CrossServerRecommendationPreferencesDto.serializer(), preferences.toDto()),
+            )
+            _crossServerRecommendationPreferences.value = preferences
+        }
+
+    private suspend fun readCrossServerRecommendationPreferences(): CrossServerRecommendationPreferences {
+        val raw = store.readString(KeyCrossServerRecommendationPreferences)
+            ?: return CrossServerRecommendationPreferences()
+        return json.decodeFromString(CrossServerRecommendationPreferencesDto.serializer(), raw).toDomain()
+    }
+
     companion object {
         const val KeyThemeMode = "theme_mode"
         const val KeyDynamicColorEnabled = "dynamic_color_enabled"
@@ -138,6 +166,40 @@ class SettingsRepository(
         const val KeyLibraryDynamicThemeEnabled = "library_dynamic_theme_enabled"
         const val KeyDetailDynamicThemeEnabled = "detail_dynamic_theme_enabled"
         const val KeyAggregationEnabled = "aggregation_enabled"
+        const val KeyCrossServerRecommendationPreferences = "cross_server_recommendation_preferences"
         const val LegacyKeyDarkTheme = "dark_theme"
+
+        private val json = Json {
+            ignoreUnknownKeys = true
+            encodeDefaults = true
+        }
     }
 }
+
+@Serializable
+private data class CrossServerRecommendationPreferencesDto(
+    val automaticServerRecommendationEnabled: Boolean = true,
+    val mode: String = CrossServerRecommendationMode.Basic.name,
+    val basicPreset: String = CrossServerRecommendationPreset.VideoQuality.name,
+    val detailedOrder: List<String>? = null,
+    val hdrOrder: List<String>? = null,
+    val audioCodecOrder: List<String>? = null,
+)
+
+private fun CrossServerRecommendationPreferences.toDto() = CrossServerRecommendationPreferencesDto(
+    automaticServerRecommendationEnabled = automaticServerRecommendationEnabled,
+    mode = mode.name,
+    basicPreset = basicPreset.name,
+    detailedOrder = detailedOrder?.map(CrossServerComparisonCriterion::name),
+    hdrOrder = hdrOrder?.map(CrossServerHdrType::name),
+    audioCodecOrder = audioCodecOrder?.map(CrossServerAudioCodec::name),
+)
+
+private fun CrossServerRecommendationPreferencesDto.toDomain() = CrossServerRecommendationPreferences(
+    automaticServerRecommendationEnabled = automaticServerRecommendationEnabled,
+    mode = CrossServerRecommendationMode.valueOf(mode),
+    basicPreset = CrossServerRecommendationPreset.valueOf(basicPreset),
+    detailedOrder = detailedOrder?.map(CrossServerComparisonCriterion::valueOf),
+    hdrOrder = hdrOrder?.map(CrossServerHdrType::valueOf),
+    audioCodecOrder = audioCodecOrder?.map(CrossServerAudioCodec::valueOf),
+)

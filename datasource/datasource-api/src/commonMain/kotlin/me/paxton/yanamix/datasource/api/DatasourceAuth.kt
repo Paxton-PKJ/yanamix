@@ -25,6 +25,11 @@ data class DatasourceServerNameRequest(
     val userId: UserId? = null,
 )
 
+data class DatasourceServerInfo(
+    val serverName: String? = null,
+    val version: String? = null,
+)
+
 data class DatasourceAuthSession(
     val sessionId: String,
     val serverId: ServerId,
@@ -32,6 +37,7 @@ data class DatasourceAuthSession(
     val user: DatasourceUser,
     val authState: DatasourceAuthState,
     val accessToken: String? = null,
+    val serverInfo: DatasourceServerInfo? = null,
 )
 
 data class DatasourceUser(

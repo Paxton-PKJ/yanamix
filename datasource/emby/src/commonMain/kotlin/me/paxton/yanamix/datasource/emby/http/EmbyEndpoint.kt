@@ -13,6 +13,7 @@ internal data class EmbyEndpoint(
         val sessionsPlaying: EmbyEndpoint = path("Sessions", "Playing")
         val sessionsPlayingProgress: EmbyEndpoint = path("Sessions", "Playing", "Progress")
         val sessionsPlayingStopped: EmbyEndpoint = path("Sessions", "Playing", "Stopped")
+        val itemCounts: EmbyEndpoint = path("Items", "Counts")
 
         fun userViews(userId: String): EmbyEndpoint = path("Users", userId, "Views")
 

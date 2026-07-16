@@ -13,6 +13,7 @@ import me.paxton.yanamix.domain.media.GenreQuery
 import me.paxton.yanamix.domain.media.MediaType
 import me.paxton.yanamix.domain.media.LibraryQuery
 import me.paxton.yanamix.domain.media.LibrarySummary
+import me.paxton.yanamix.domain.media.MediaCollectionCounts
 import me.paxton.yanamix.domain.media.MediaDetail
 import me.paxton.yanamix.domain.media.MediaItem
 import me.paxton.yanamix.domain.media.MediaQuery
@@ -25,6 +26,12 @@ import me.paxton.yanamix.domain.media.SearchSuggestionQuery
 
 interface MediaRepository {
     suspend fun libraries(query: LibraryQuery): DomainResult<List<LibrarySummary>>
+
+    suspend fun collectionCounts(serverId: ServerId): DomainResult<MediaCollectionCounts> =
+        DomainResult.Failure(DomainError.Unsupported("Media collection counts are not supported by this repository."))
+
+    suspend fun lastPlayedDate(serverId: ServerId): DomainResult<kotlin.time.Instant?> =
+        DomainResult.Failure(DomainError.Unsupported("Last played date is not supported by this repository."))
 
     suspend fun latest(query: MediaQuery): DomainResult<List<MediaItem>>
 

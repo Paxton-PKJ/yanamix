@@ -52,11 +52,31 @@ tasks.withType<JavaExec>().configureEach {
     )
 }
 
+// 免安装发行版（createDistributable / packageDistributionForCurrentOS）不会经由 run 任务注入 dll 路径，
+// 因此把整套 Windows libmpv 运行时 dll 同步进 Compose appResources 的 windows-x64 子目录。Compose Desktop
+// 仅在 Windows 目标打包时纳入该子目录，运行时经 compose.application.resources.dir 暴露（见 WindowsMpvNativeApi）。
+val appResourcesRoot = layout.buildDirectory.dir("appResources")
+val syncWindowsLibmpvAppResources by tasks.registering(Sync::class) {
+    dependsOn(unpackWindowsLibmpv)
+    from(windowsLibmpvBinDir)
+    into(appResourcesRoot.map { it.dir("windows-x64") })
+}
+
+tasks.matching { it.name == "prepareAppResources" }.configureEach {
+    dependsOn(syncWindowsLibmpvAppResources)
+}
+
 compose.desktop {
     application {
         mainClass = "me.paxton.yanamix.MainKt"
 
         nativeDistributions {
+            appResourcesRootDir.set(appResourcesRoot)
+            // SQLDelight 桌面缓存走 JdbcSqliteDriver（见 shared/data desktop CacheDriverFactory），
+            // 依赖 java.sql.DriverManager。jlink 生成的精简运行时默认不含 java.sql，导致内嵌 JRE
+            // 启动即报 "failed to launch jvm / java/sql/DriverManager"。以下模块为 Gradle
+            // suggestModules 任务对本应用运行时依赖的检测结果，显式声明后 jlink 才会纳入。
+            modules("java.instrument", "java.management", "java.sql", "jdk.unsupported")
             targetFormats(TargetFormat.Dmg, TargetFormat.Msi, TargetFormat.Deb)
             packageName = "me.paxton.yanamix"
             packageVersion = "1.0.0"

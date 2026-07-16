@@ -36,9 +36,10 @@ app 启动先显示 **Splash（启动动画 + logo）**，期间读取 fake `Ser
 | 详情页 | `DetailsScreen` | `DetailsRoute` | `mediaRef: MediaRef`, `playbackTargetRef: MediaRef? = null` | 展示电影 / 剧集 / 季 / 集详情；继续观看 episode 可用 `mediaRef=seriesRef` 打开剧集详情，同时用 `playbackTargetRef=episodeRef` 指定播放按钮、进度与选轨目标；**聚合模式开启**时底部展示「其他服务器上的同一部」卡片区（含当前服务器、永不为空、当前服务器打标记；进页自动判同；强键 provider id → 弱键标题+年份+类型兜底并标「可能」），聚合模式关闭时整区隐藏；见 ADR-0042 |
 | 播放页 | `PlayerScreen` | `PlayerRoute` | `mediaRef: MediaRef`、`resume: Boolean = false` | 播放入口、播放控制、fake player 联调 |
 | 设置页 | `SettingsScreen` | `SettingsRoute` | — | 应用设置、播放偏好、外观设置 |
+| 聚合与优选设置页 | `AggregationSettingsScreen` | `AggregationSettings`（`AppRoute`） | — | 从设置页 push；承载聚合总开关、自动优选开关、基础预设与详细八项排序。返回回到设置页；见 ADR-0042 v1.6 |
 | 诊断页 | `DiagnosticsScreen` | `DiagnosticsRoute` | — | 网络、平台能力、日志、错误诊断 |
 | 交互与界面选项子页 | `PlayerInteractionSettingsScreen` | `PlayerInteractionSettings`（`AppRoute`） | — | 从设置页 push；播放器滑动手势开关（亮度/音量/进度）、overlay 显示项开关（缓冲速度/系统时间/剩余电量/Logo）、长按倍速（开关 + 倍率条 + 长按滑动调速开关）；安卓独占项（`InputProfile.Touch`）在桌面/TV 不显示。返回回到设置页 |
-| 弹幕设置子页 | `DanmakuSettingsScreen` | `DanmakuSettings`（`AppRoute`） | — | 从设置页 push；弹幕源管理（含 dandanplay 凭证）、屏蔽关键词、字体导入/选择/加粗三段，按 `SectionHeader` 分区。返回回到设置页；见 ADR-0039 |
+| 弹幕设置子页 | `DanmakuSettingsScreen` | `DanmakuSettings`（`AppRoute`） | — | 从设置页 push；「弹幕源」（总开关 + 源管理弹窗）、「弹幕过滤」（标签式规则管理）、「弹幕字体」（字体管理弹窗）三段，按 `SectionHeader` 分区。返回回到设置页；见 ADR-0039 v1.1 |
 | 演职人员详情页 | `PersonDetailsScreen` | `PersonDetailsRoute` | `personRef: PersonRef` | 人物简介、参与作品、外部链接 |
 | 媒体库浏览页 | `LibraryBrowseScreen` | `LibraryBrowseRoute` | `libraryId: LibraryId`, `libraryName: String` | 某媒体库内全部/类型/文件夹三 tab 浏览（点库卡片进入） |
 | 媒体列表页 | `MediaListScreen` | `MediaListRoute` | `serverId: ServerId`, `libraryId: LibraryId`, `title: String`, `filter: MediaListFilter` | 按类型（`MediaListFilter.Genre(genreRef)`）或文件夹（`MediaListFilter.Folder(folderRef)`）过滤的媒体列表（单层下钻，不递归子文件夹） |
@@ -78,6 +79,9 @@ flowchart TD
 
     Set -->|弹幕| Danmaku[DanmakuSettingsScreen]
     Danmaku -->|返回| Set
+
+    Set -->|聚合与优选| AggSettings[AggregationSettingsScreen]
+    AggSettings -->|返回| Set
 ```
 
 边表（精确版）：
@@ -117,6 +121,8 @@ flowchart TD
 | PlayerInteractionSettings | 返回 | Settings | — | 返回 |
 | Settings | 弹幕 | DanmakuSettings | — | push；见 ADR-0039 |
 | DanmakuSettings | 返回 | Settings | — | 返回 |
+| Settings | 聚合与优选 | AggregationSettings | — | push；迁入既有聚合总开关并提供服务器自动优选策略；见 ADR-0042 v1.6 |
+| AggregationSettings | 返回 | Settings | — | 返回；系统返回键 / 页面返回按钮均出栈 |
 | Details | 其他服务器上的同一部 | Details | 目标 `mediaRef` | 聚合模式下详情页底部「同一部」卡片区，跨 server 判同后跳到另一 server 的同一部；当前服务器卡片打标记、点击不导航；见 ADR-0042 |
 | AggregateHistory | 选择继续观看 movie | Details | `mediaRef` | push；结果自带来源 serverId，进入该 server 的 Details；见 ADR-0042 |
 | AggregateHistory | 选择继续观看 episode | Details | `mediaRef=seriesRef`, `playbackTargetRef=episodeRef` | push；进入该 server 的剧集详情，播放目标为该集；见 ADR-0042 |
@@ -142,11 +148,13 @@ flowchart TD
 - **侧边栏 / 底部栏高亮由 `activeTab` 驱动**（非 `currentRoute`）：标签栈内所有子页（含 `Details` / `LibraryBrowse` / `MediaList`）统一高亮所属标签；`activeTab==null`（Splash 前置态）各项均不高亮。
 - 路由 key 与参数是**稳定契约**：屏内实现可随意改，但改路由 key / 参数算导航契约变更，需同步本表。
 - **新增屏幕先在本表登记路由与跳转，再写屏代码。**
+- **聚合与优选是 Settings 栈内子页**：不新增顶层目的地；聚合总开关继续使用既有持久化值，自动优选策略只控制详情来源卡推荐，不直接改变 active server 或播放目标。
 
 ## 变更记录
 
 | 日期 | 变更 | 原因 |
 | --- | --- | --- |
+| 2026-07-15 | 登记 `AggregationSettings`（“聚合与优选”子页）与 Settings↔AggregationSettings push/back；聚合总开关从 Settings 主页迁入该页，并增加只影响服务器间推荐的基础/详细策略 | 用户要求把聚合模式和优选控制集中到设置子页；该 route 属 Settings 独立栈内子页，不新增顶层目的地；见 ADR-0042 v1.6 |
 | 2026-06-15 | 登记「缓存」预留顶层 slot（未接入占位）；明确导航栏呈现以 `03-adaptive-ui.md` 为准、顶层目的地不等于始终出现在底部导航；补充两文档冲突时的优先级约定 | 与 `03-adaptive-ui.md` v1.1 对齐，消除缓存缺失与导航栏呈现两处不吻合 |
 | 2026-06-16 | 澄清竖屏完整侧边栏为定宽侧边栏，经左上角导航按钮打开，不是全屏覆盖式导航页 | 与 `03-adaptive-ui.md` v1.4 对齐，响应竖屏 Android 导航呈现调整 |
 | 2026-06-17 | 移除服务器管理页独立测试连接职责描述，改为登录弹窗内校验连接、线路和账号结果 | 用户要求不再提供测试连接按钮，登录时直接判断并在添加服务器窗口内提示 |
@@ -165,3 +173,4 @@ flowchart TD
 | 2026-07-08 | 登记「页面重新可见时触发内容刷新」的信号链（**导航契约不变**：不新增 route / 目的地 / 参数 / 跳转）：`App.kt` 以 `nav.activeTab` + `nav.currentRoute` 为可见性唯一真源，在其变化时对新可见页对应 holder 调用 `onVisible()`；holder 订阅 domain 层 `DataChangeBus` 事件按 ref 标脏（Library 只关心 WatchedChanged、Favorites 关心两者、Details 只关心自身 / 当前播放目标 ref），可见时对缓存端点走 `Default`（命中即 SWR）、对 live 端点仅在脏时重读。写侧在 `setFavorite` / `markWatched` / `markUnwatched` / `PlaybackRepository.stop` 成功后 `emit` 事件。见 ADR-0041 | 常驻根标签 holder 只在 init 读一次、跨页面改动不回传，补显式刷新触发；见 ADR-0041 |
 | 2026-07-09 | 落地 ADR-0041 §5「手动刷新」为三平台交互（**导航契约不变**：不新增 route / 目的地 / 参数 / 跳转）：新增共享包装 `YanamixRefreshablePage`，按 `LocalInputMode` 分发——Touch 用下拉刷新 `PullToRefreshBox`、Pointer 用 F5 键、Remote 用菜单键，Pointer/Remote 额外提供右上角刷新按钮；各内容页 holder 新增 `forceRefresh()`（区别于 `retry()`），Content 态置 `isRefreshing` 并保留旧内容重读、失败仅清 `isRefreshing` 不覆盖为 Error（沿用 ADR-0041 §4.5），非 Content 态退化为整页 `load()`。覆盖 Library / LibraryBrowser / MediaList / Details / PersonDetails / Search / AggregateSearch / Favorites / AggregateFavorites / AggregateHistory。见 ADR-0043 | 落地 ADR-0041 §5 手动刷新（此前仅规范未实现）；见 ADR-0043 |
 | 2026-07-10 | 明确显式钉选服务器的导航语义：已钉但未登录服务器点击后进入 `ServerManagementScreen` 并自动打开目标登录对话框；取消当前服务器钉选不改变当前身份／栈／播放器；当前服务器退出登录保留身份与栈并让绑定页面进入重新登录态；仅删除当前服务器才清身份、服务器相关栈和播放器，且不自动切服 | 对齐 ADR-0044 v2.0 的显式钉选、退出登录与删除语义 |
+| 2026-07-13 | 导航契约不变，仅校准 `DanmakuSettingsScreen` 页面描述：源区收敛为总开关 + 管理弹窗，过滤规则改为标签式直接管理，字体改为管理弹窗；D5 不再展示粗体 | 设置子页管理 UI 快捷修复；见 ADR-0039 v1.1 与弹幕 Stage Plan v1.19 |

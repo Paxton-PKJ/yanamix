@@ -47,6 +47,9 @@ interface ServerRepository {
 
     suspend fun updateServerCustomIcon(serverId: ServerId, icon: ServerCustomIcon?): DomainResult<Unit>
 
+    /** 按用户指定顺序完整保存服务器自定义标签。 */
+    suspend fun updateServerCustomTags(serverId: ServerId, tags: List<String>): DomainResult<Unit>
+
     /**
      * 更新某服务器「是否参与聚合」标记（ADR-0042）。聚合模式下，搜索 / 收藏 / 聚合历史 / 详情「同一部」
      * 只覆盖标记为参与聚合的服务器。默认不参与，须用户在「聚合服务器管理」中显式勾选。

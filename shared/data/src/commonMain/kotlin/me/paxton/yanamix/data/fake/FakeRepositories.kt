@@ -376,12 +376,13 @@ class FakeServerRepository(
 ) : ServerRepository {
     private var activeServerId: ServerId? = null
     private val customIcons = mutableMapOf<ServerId, ServerCustomIcon>()
+    private val customTagsByServerId = mutableMapOf<ServerId, List<String>>()
     private val aggregationFlags = mutableMapOf<ServerId, Boolean>()
     private val serverOrder = fakeServers().map { it.id }.toMutableList()
     private val sidebarPinnedServerIds = mutableListOf<ServerId>()
 
     override suspend fun servers(): DomainResult<List<ServerProfile>> = when (scenario) {
-        FakeDataScenario.Normal -> DomainResult.Success(orderedFakeServers().map { it.withCustomIcon() })
+        FakeDataScenario.Normal -> DomainResult.Success(orderedFakeServers().map { it.withPresentationState() })
         FakeDataScenario.Empty -> DomainResult.Success(emptyList())
         FakeDataScenario.Error -> DomainResult.Failure(
             DomainError.ExternalFailure("Fake server load error")
@@ -389,7 +390,7 @@ class FakeServerRepository(
     }
 
     override suspend fun server(id: ServerId): DomainResult<ServerProfile> {
-        val found = fakeServers().find { it.id == id }?.withCustomIcon()
+        val found = fakeServers().find { it.id == id }?.withPresentationState()
         return if (found != null) DomainResult.Success(found)
         else DomainResult.Failure(DomainError.NotFound("Server not found: ${id.value}"))
     }
@@ -406,7 +407,7 @@ class FakeServerRepository(
             val serversById = orderedFakeServers().associateBy { it.id }
             DomainResult.Success(
                 sidebarPinnedServerIds.mapNotNull { id ->
-                    serversById[id]?.withCustomIcon()?.copy(pinnedToSidebar = true)
+                    serversById[id]?.withPresentationState()?.copy(pinnedToSidebar = true)
                 },
             )
         }
@@ -447,7 +448,7 @@ class FakeServerRepository(
     }
 
     override suspend fun currentUser(serverId: ServerId): DomainResult<AuthenticatedUser?> {
-        val srv = fakeServers().find { it.id == serverId }?.withCustomIcon()
+        val srv = fakeServers().find { it.id == serverId }?.withPresentationState()
             ?: return DomainResult.Failure(DomainError.NotFound("Server not found"))
         val user = AuthenticatedUser(
             server = srv,
@@ -506,6 +507,17 @@ class FakeServerRepository(
         return DomainResult.Success(Unit)
     }
 
+    override suspend fun updateServerCustomTags(
+        serverId: ServerId,
+        tags: List<String>,
+    ): DomainResult<Unit> {
+        if (fakeServers().none { it.id == serverId }) {
+            return DomainResult.Failure(DomainError.NotFound("Server not found: ${serverId.value}"))
+        }
+        customTagsByServerId[serverId] = tags
+        return DomainResult.Success(Unit)
+    }
+
     private fun orderedFakeServers(): List<ServerProfile> {
         val serversById = fakeServers().associateBy { it.id }
         return serverOrder.mapNotNull { id -> serversById[id] }
@@ -522,8 +534,9 @@ class FakeServerRepository(
         return DomainResult.Success(Unit)
     }
 
-    private fun ServerProfile.withCustomIcon(): ServerProfile = copy(
+    private fun ServerProfile.withPresentationState(): ServerProfile = copy(
         customIcon = customIcons[id],
+        customTags = customTagsByServerId[id].orEmpty(),
         loggedIn = true,
         pinnedToSidebar = id in sidebarPinnedServerIds,
         participatesInAggregation = aggregationFlags[id] ?: participatesInAggregation,

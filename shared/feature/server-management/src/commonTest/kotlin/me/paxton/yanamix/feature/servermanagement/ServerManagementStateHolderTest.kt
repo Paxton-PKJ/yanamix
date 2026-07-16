@@ -5,20 +5,25 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertTrue
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import me.paxton.yanamix.domain.error.DomainError
 import me.paxton.yanamix.domain.error.DomainResult
 import me.paxton.yanamix.domain.icon.ServerCustomIcon
+import me.paxton.yanamix.domain.server.AuthSessionRef
 import me.paxton.yanamix.domain.id.LibraryId
 import me.paxton.yanamix.domain.id.MediaRef
 import me.paxton.yanamix.domain.id.PersonRef
 import me.paxton.yanamix.domain.id.ServerId
+import me.paxton.yanamix.domain.id.UserId
 import me.paxton.yanamix.domain.media.Genre
 import me.paxton.yanamix.domain.media.GenreQuery
 import me.paxton.yanamix.domain.media.LibraryQuery
 import me.paxton.yanamix.domain.media.LibrarySummary
+import me.paxton.yanamix.domain.media.MediaCollectionCounts
 import me.paxton.yanamix.domain.media.MediaDetail
 import me.paxton.yanamix.domain.media.MediaItem
 import me.paxton.yanamix.domain.media.MediaQuery
@@ -31,6 +36,7 @@ import me.paxton.yanamix.domain.repository.ServerRepository
 import me.paxton.yanamix.domain.server.AuthenticatedUser
 import me.paxton.yanamix.domain.server.ServerProfile
 import me.paxton.yanamix.domain.server.ServerType
+import me.paxton.yanamix.domain.server.UserProfile
 import me.paxton.yanamix.domain.settings.LibraryCategoryPreference
 import me.paxton.yanamix.domain.settings.LibraryCategoryVisibility
 
@@ -56,6 +62,8 @@ class ServerManagementStateHolderTest {
             writeIconPresentation = { presentation ->
                 persistedBackground = presentation == ServerIconPresentation.Background
             },
+            readUsernameVisibleServerIds = { emptySet() },
+            writeUsernameVisibleServerIds = {},
         )
 
         val holder = newHolder()
@@ -92,6 +100,8 @@ class ServerManagementStateHolderTest {
             scope = this,
             readIconPresentation = { ServerIconPresentation.Leading },
             writeIconPresentation = {},
+            readUsernameVisibleServerIds = { emptySet() },
+            writeUsernameVisibleServerIds = {},
         )
         advanceUntilIdle()
 
@@ -236,6 +246,8 @@ class ServerManagementStateHolderTest {
         scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.currentCoroutineContext()),
         readIconPresentation = { ServerIconPresentation.Leading },
         writeIconPresentation = {},
+        readUsernameVisibleServerIds = { emptySet() },
+        writeUsernameVisibleServerIds = {},
     )
 
     private fun server(id: String, name: String): ServerProfile = ServerProfile(
@@ -250,9 +262,15 @@ class ServerManagementStateHolderTest {
         private val pinUpdateResult: DomainResult<Unit> = DomainResult.Success(Unit),
         private val logoutResult: DomainResult<Unit> = DomainResult.Success(Unit),
         private val deleteResult: DomainResult<Unit> = DomainResult.Success(Unit),
+        private val currentUsers: Map<ServerId, DomainResult<AuthenticatedUser?>> = emptyMap(),
+        private val customTagsUpdate: suspend (ServerId, List<String>) -> DomainResult<Unit> = { _, _ ->
+            DomainResult.Success(Unit)
+        },
     ) : ServerRepository {
         private var storedServers = initialServers
         val pinUpdates = mutableListOf<Pair<ServerId, Boolean>>()
+        val currentUserRequests = mutableListOf<ServerId>()
+        val customTagUpdates = mutableListOf<Pair<ServerId, List<String>>>()
         var persistedOrder: List<ServerId> = initialServers.map { it.id }
             private set
 
@@ -282,7 +300,10 @@ class ServerManagementStateHolderTest {
 
         override suspend fun activateServer(serverId: ServerId): DomainResult<Unit> = unsupported()
 
-        override suspend fun currentUser(serverId: ServerId): DomainResult<AuthenticatedUser?> = unsupported()
+        override suspend fun currentUser(serverId: ServerId): DomainResult<AuthenticatedUser?> {
+            currentUserRequests += serverId
+            return currentUsers[serverId] ?: DomainResult.Success(null)
+        }
 
         override suspend fun testConnection(serverUrl: String): DomainResult<Unit> = unsupported()
 
@@ -316,12 +337,119 @@ class ServerManagementStateHolderTest {
             icon: ServerCustomIcon?,
         ): DomainResult<Unit> = unsupported()
 
+        override suspend fun updateServerCustomTags(
+            serverId: ServerId,
+            tags: List<String>,
+        ): DomainResult<Unit> {
+            customTagUpdates += serverId to tags
+            val result = customTagsUpdate(serverId, tags)
+            if (result is DomainResult.Success) {
+                storedServers = storedServers.map { server ->
+                    if (server.id == serverId) server.copy(customTags = tags) else server
+                }
+            }
+            return result
+        }
+
         override suspend fun updateServerParticipatesInAggregation(
             serverId: ServerId,
             participates: Boolean,
         ): DomainResult<Unit> = unsupported()
 
         private fun unsupported(): Nothing = error("not needed for this test")
+    }
+
+    @Test
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun tagEditorOpensFromServerAndClosesWithoutChangingTags() = runTest {
+        val target = server("s1", "第一台").copy(customTags = listOf("家庭", "4K"))
+        val holder = newHolder(MemoryServerRepository(listOf(target)))
+        advanceUntilIdle()
+
+        holder.openTagEditor(target)
+
+        val editor = assertIs<ServerManagementUiState.Content>(holder.state.value).tagEditor
+        assertEquals(target.id, editor?.serverId)
+        assertEquals(target.name, editor?.serverName)
+        assertEquals(target.customTags, editor?.tags)
+        assertEquals(target.customTags, editor?.lastPersistedTags)
+        assertFalse(editor?.saving ?: true)
+
+        holder.closeTagEditor()
+
+        assertEquals(null, assertIs<ServerManagementUiState.Content>(holder.state.value).tagEditor)
+        assertEquals(target.customTags, assertIs<ServerManagementUiState.Content>(holder.state.value).servers.single().customTags)
+    }
+
+    @Test
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun tagUpdateOptimisticallyPersistsAndAdvancesRollbackBaseline() = runTest {
+        val target = server("s1", "第一台").copy(customTags = listOf("家庭"))
+        val repository = MemoryServerRepository(listOf(target))
+        val holder = newHolder(repository)
+        advanceUntilIdle()
+        holder.openTagEditor(target)
+
+        holder.replaceServerCustomTags(target.id, listOf("家庭", "4K"))
+        advanceUntilIdle()
+
+        val content = assertIs<ServerManagementUiState.Content>(holder.state.value)
+        assertEquals(listOf(target.id to listOf("家庭", "4K")), repository.customTagUpdates)
+        assertEquals(listOf("家庭", "4K"), content.servers.single().customTags)
+        assertEquals(listOf("家庭", "4K"), content.tagEditor?.tags)
+        assertEquals(listOf("家庭", "4K"), content.tagEditor?.lastPersistedTags)
+        assertFalse(content.tagEditor?.saving ?: true)
+        assertEquals(null, content.tagEditor.message)
+    }
+
+    @Test
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun tagUpdateFailureRollsBackAndStaysInsideOpenEditor() = runTest {
+        val target = server("s1", "第一台").copy(customTags = listOf("家庭"))
+        val repository = MemoryServerRepository(
+            initialServers = listOf(target),
+            customTagsUpdate = { _, _ -> DomainResult.Failure(DomainError.ExternalFailure("disk failed")) },
+        )
+        val holder = newHolder(repository)
+        advanceUntilIdle()
+        holder.openTagEditor(target)
+
+        holder.replaceServerCustomTags(target.id, listOf("家庭", "4K"))
+        advanceUntilIdle()
+
+        val content = assertIs<ServerManagementUiState.Content>(holder.state.value)
+        assertEquals(listOf("家庭"), content.servers.single().customTags)
+        assertEquals(listOf("家庭"), content.tagEditor?.tags)
+        assertEquals(listOf("家庭"), content.tagEditor?.lastPersistedTags)
+        assertTrue(content.tagEditor?.message?.contains("disk failed") == true)
+        assertEquals(null, content.message)
+    }
+
+    @Test
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun closingDuringTagSaveRoutesFailureToPageAndSavingRejectsReentry() = runTest {
+        val target = server("s1", "第一台").copy(customTags = listOf("家庭"))
+        val completion = CompletableDeferred<DomainResult<Unit>>()
+        val repository = MemoryServerRepository(
+            initialServers = listOf(target),
+            customTagsUpdate = { _, _ -> completion.await() },
+        )
+        val holder = newHolder(repository)
+        advanceUntilIdle()
+        holder.openTagEditor(target)
+
+        holder.replaceServerCustomTags(target.id, listOf("家庭", "4K"))
+        runCurrent()
+        holder.replaceServerCustomTags(target.id, listOf("不应保存"))
+        holder.closeTagEditor()
+        completion.complete(DomainResult.Failure(DomainError.ExternalFailure("disk failed")))
+        advanceUntilIdle()
+
+        val content = assertIs<ServerManagementUiState.Content>(holder.state.value)
+        assertEquals(listOf(target.id to listOf("家庭", "4K")), repository.customTagUpdates)
+        assertEquals(listOf("家庭"), content.servers.single().customTags)
+        assertEquals(null, content.tagEditor)
+        assertTrue(content.message?.contains("disk failed") == true)
     }
 
     @Test
@@ -352,6 +480,8 @@ class ServerManagementStateHolderTest {
             scope = this,
             readIconPresentation = { ServerIconPresentation.Leading },
             writeIconPresentation = {},
+            readUsernameVisibleServerIds = { emptySet() },
+            writeUsernameVisibleServerIds = {},
         )
         advanceUntilIdle()
 
@@ -385,6 +515,8 @@ class ServerManagementStateHolderTest {
             scope = this,
             readIconPresentation = { ServerIconPresentation.Leading },
             writeIconPresentation = {},
+            readUsernameVisibleServerIds = { emptySet() },
+            writeUsernameVisibleServerIds = {},
         )
         advanceUntilIdle()
 
@@ -414,6 +546,8 @@ class ServerManagementStateHolderTest {
             scope = this,
             readIconPresentation = { ServerIconPresentation.Leading },
             writeIconPresentation = {},
+            readUsernameVisibleServerIds = { emptySet() },
+            writeUsernameVisibleServerIds = {},
         )
         advanceUntilIdle()
         holder.openCategoryManager(target)
@@ -456,6 +590,8 @@ class ServerManagementStateHolderTest {
             scope = this,
             readIconPresentation = { ServerIconPresentation.Leading },
             writeIconPresentation = {},
+            readUsernameVisibleServerIds = { emptySet() },
+            writeUsernameVisibleServerIds = {},
         )
         advanceUntilIdle()
         holder.openCategoryManager(target)
@@ -493,6 +629,8 @@ class ServerManagementStateHolderTest {
             scope = this,
             readIconPresentation = { ServerIconPresentation.Leading },
             writeIconPresentation = {},
+            readUsernameVisibleServerIds = { emptySet() },
+            writeUsernameVisibleServerIds = {},
         )
         advanceUntilIdle()
         holder.openCategoryManager(target)
@@ -506,6 +644,227 @@ class ServerManagementStateHolderTest {
         )
     }
 
+    @Test
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun loggedInServersLoadUsernameAndCountsWhileLoggedOutServersMakeNoRequests() = runTest {
+        val loggedIn = server("signed-in", "已登录").copy(loggedIn = true)
+        val restored = loggedIn.copy(serverVersion = "4.8.11.0")
+        val loggedOut = server("signed-out", "未登录")
+        val serverRepository = MemoryServerRepository(
+            initialServers = listOf(loggedIn, loggedOut),
+            currentUsers = mapOf(
+                loggedIn.id to DomainResult.Success(authenticatedUser(restored, "Alice")),
+            ),
+        )
+        val expectedLastPlayed = kotlin.time.Instant.parse("2026-07-10T08:00:00Z")
+        val mediaRepository = FakeMediaRepository(
+            countsByServer = mapOf(
+                loggedIn.id to DomainResult.Success(collectionCounts(movieCount = 0, seriesCount = 7)),
+            ),
+            lastPlayedByServer = mapOf(
+                loggedIn.id to DomainResult.Success(expectedLastPlayed),
+            ),
+        )
+        val holder = ServerManagementStateHolder(
+            serverRepo = serverRepository,
+            mediaRepo = mediaRepository,
+            categoryPreferenceRepo = MemoryCategoryPreferenceRepository(),
+            scope = this,
+            readIconPresentation = { ServerIconPresentation.Leading },
+            writeIconPresentation = {},
+            readUsernameVisibleServerIds = { setOf(loggedIn.id) },
+            writeUsernameVisibleServerIds = {},
+        )
+
+        advanceUntilIdle()
+
+        val content = assertIs<ServerManagementUiState.Content>(holder.state.value)
+        assertEquals(
+            "4.8.11.0",
+            content.servers.single { it.id == loggedIn.id }.serverVersion,
+        )
+        val signedInDetails = content.cardDetails.getValue(loggedIn.id)
+        assertEquals("Alice", assertIs<ServerCardFieldState.Ready<String?>>(signedInDetails.username).value)
+        assertEquals(
+            ServerCardCollectionCounts(movieCount = 0, seriesCount = 7),
+            assertIs<ServerCardFieldState.Ready<ServerCardCollectionCounts>>(signedInDetails.collectionCounts).value,
+        )
+        assertEquals(
+            expectedLastPlayed,
+            assertIs<ServerCardFieldState.Ready<kotlin.time.Instant?>>(signedInDetails.lastPlayedDate).value,
+        )
+        val signedOutDetails = content.cardDetails.getValue(loggedOut.id)
+        assertIs<ServerCardFieldState.NotRequested>(signedOutDetails.username)
+        assertIs<ServerCardFieldState.NotRequested>(signedOutDetails.lastPlayedDate)
+        assertIs<ServerCardFieldState.NotRequested>(signedOutDetails.collectionCounts)
+        assertEquals(listOf(loggedIn.id), serverRepository.currentUserRequests)
+        assertEquals(listOf(loggedIn.id), mediaRepository.collectionCountRequests)
+        assertEquals(
+            setOf(loggedIn.id),
+            assertIs<ServerUsernameVisibilityState.Ready>(content.usernameVisibility).serverIds,
+        )
+    }
+
+    @Test
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun usernameAndCountFailuresStayInsideCardContent() = runTest {
+        val server = server("failure", "失败服").copy(loggedIn = true)
+        val serverRepository = MemoryServerRepository(
+            initialServers = listOf(server),
+            currentUsers = mapOf(
+                server.id to DomainResult.Failure(DomainError.Unauthorized("session expired")),
+            ),
+        )
+        val mediaRepository = FakeMediaRepository(
+            countsByServer = mapOf(
+                server.id to DomainResult.Failure(DomainError.ExternalFailure("count failed")),
+            ),
+        )
+        val holder = ServerManagementStateHolder(
+            serverRepo = serverRepository,
+            mediaRepo = mediaRepository,
+            categoryPreferenceRepo = MemoryCategoryPreferenceRepository(),
+            scope = this,
+            readIconPresentation = { ServerIconPresentation.Leading },
+            writeIconPresentation = {},
+            readUsernameVisibleServerIds = { emptySet() },
+            writeUsernameVisibleServerIds = {},
+        )
+
+        advanceUntilIdle()
+
+        val details = assertIs<ServerManagementUiState.Content>(holder.state.value).cardDetails.getValue(server.id)
+        assertIs<ServerCardFieldState.Failure>(details.username)
+        assertIs<ServerCardFieldState.Failure>(details.lastPlayedDate)
+        assertIs<ServerCardFieldState.Failure>(details.collectionCounts)
+    }
+
+    @Test
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun usernameVisibilityPersistsPerServerAndRollsBackWriteFailure() = runTest {
+        val first = server("first", "第一台")
+        val second = server("second", "第二台")
+        var persisted = setOf(first.id)
+        var failWrites = false
+        val holder = ServerManagementStateHolder(
+            serverRepo = MemoryServerRepository(listOf(first, second)),
+            mediaRepo = FakeMediaRepository(),
+            categoryPreferenceRepo = MemoryCategoryPreferenceRepository(),
+            scope = this,
+            readIconPresentation = { ServerIconPresentation.Leading },
+            writeIconPresentation = {},
+            readUsernameVisibleServerIds = { persisted },
+            writeUsernameVisibleServerIds = { ids ->
+                if (failWrites) error("settings write failed")
+                persisted = ids
+            },
+        )
+        advanceUntilIdle()
+
+        holder.setUsernameVisible(second.id, true)
+        advanceUntilIdle()
+        assertEquals(setOf(first.id, second.id), persisted)
+
+        failWrites = true
+        holder.setUsernameVisible(first.id, false)
+        advanceUntilIdle()
+
+        val content = assertIs<ServerManagementUiState.Content>(holder.state.value)
+        assertEquals(
+            setOf(first.id, second.id),
+            assertIs<ServerUsernameVisibilityState.Ready>(content.usernameVisibility).serverIds,
+        )
+        assertTrue(content.message?.contains("settings write failed") == true)
+    }
+
+    @Test
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun lastPlayedVisibilityPersistsIndependentlyAndRollsBackWriteFailure() = runTest {
+        val first = server("first-last-played", "第一台")
+        val second = server("second-last-played", "第二台")
+        var persisted = setOf(first.id)
+        var failWrites = false
+        val holder = ServerManagementStateHolder(
+            serverRepo = MemoryServerRepository(listOf(first, second)),
+            mediaRepo = FakeMediaRepository(),
+            categoryPreferenceRepo = MemoryCategoryPreferenceRepository(),
+            scope = this,
+            readIconPresentation = { ServerIconPresentation.Leading },
+            writeIconPresentation = {},
+            readUsernameVisibleServerIds = { setOf(second.id) },
+            writeUsernameVisibleServerIds = {},
+            readLastPlayedVisibleServerIds = { persisted },
+            writeLastPlayedVisibleServerIds = { ids ->
+                if (failWrites) error("last-played settings write failed")
+                persisted = ids
+            },
+        )
+        advanceUntilIdle()
+
+        holder.setLastPlayedVisible(second.id, true)
+        advanceUntilIdle()
+        assertEquals(setOf(first.id, second.id), persisted)
+
+        failWrites = true
+        holder.setLastPlayedVisible(first.id, false)
+        advanceUntilIdle()
+
+        val content = assertIs<ServerManagementUiState.Content>(holder.state.value)
+        assertEquals(
+            setOf(first.id, second.id),
+            assertIs<ServerLastPlayedVisibilityState.Ready>(content.lastPlayedVisibility).serverIds,
+        )
+        assertEquals(
+            setOf(second.id),
+            assertIs<ServerUsernameVisibilityState.Ready>(content.usernameVisibility).serverIds,
+        )
+        assertTrue(content.message?.contains("last-played settings write failed") == true)
+    }
+
+    @Test
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun corruptUsernameVisibilitySettingIsExposedWithoutHidingServerContent() = runTest {
+        val target = server("visible", "可见服务器")
+        val holder = ServerManagementStateHolder(
+            serverRepo = MemoryServerRepository(listOf(target)),
+            mediaRepo = FakeMediaRepository(),
+            categoryPreferenceRepo = MemoryCategoryPreferenceRepository(),
+            scope = this,
+            readIconPresentation = { ServerIconPresentation.Leading },
+            writeIconPresentation = {},
+            readUsernameVisibleServerIds = { error("corrupted setting") },
+            writeUsernameVisibleServerIds = {},
+        )
+
+        advanceUntilIdle()
+
+        val content = assertIs<ServerManagementUiState.Content>(holder.state.value)
+        assertEquals(listOf(target), content.servers)
+        assertIs<ServerUsernameVisibilityState.Failure>(content.usernameVisibility)
+        assertTrue(content.message?.contains("corrupted setting") == true)
+    }
+
+    private fun authenticatedUser(server: ServerProfile, displayName: String): AuthenticatedUser = AuthenticatedUser(
+        server = server,
+        profile = UserProfile(UserId("user-${server.id.value}"), displayName),
+        session = AuthSessionRef("session-${server.id.value}"),
+    )
+
+    private fun collectionCounts(movieCount: Int?, seriesCount: Int?): MediaCollectionCounts = MediaCollectionCounts(
+        movieCount = movieCount,
+        seriesCount = seriesCount,
+        episodeCount = null,
+        artistCount = null,
+        programCount = null,
+        trailerCount = null,
+        songCount = null,
+        albumCount = null,
+        musicVideoCount = null,
+        boxSetCount = null,
+        bookCount = null,
+        itemCount = null,
+    )
+
     private fun librarySummary(id: String, name: String): LibrarySummary = LibrarySummary(
         id = LibraryId(id),
         serverId = ServerId("s1"),
@@ -516,10 +875,23 @@ class ServerManagementStateHolderTest {
     private class FakeMediaRepository(
         private val librariesByServer: Map<ServerId, List<LibrarySummary>> = emptyMap(),
         private val librariesError: DomainError? = null,
+        private val countsByServer: Map<ServerId, DomainResult<MediaCollectionCounts>> = emptyMap(),
+        private val lastPlayedByServer: Map<ServerId, DomainResult<kotlin.time.Instant?>> = emptyMap(),
     ) : MediaRepository {
+        val collectionCountRequests = mutableListOf<ServerId>()
+
         override suspend fun libraries(query: LibraryQuery): DomainResult<List<LibrarySummary>> =
             librariesError?.let { DomainResult.Failure(it) }
                 ?: DomainResult.Success(librariesByServer[query.serverId].orEmpty())
+
+        override suspend fun lastPlayedDate(serverId: ServerId): DomainResult<kotlin.time.Instant?> =
+            lastPlayedByServer[serverId] ?: DomainResult.Failure(DomainError.Unsupported("not configured"))
+
+        override suspend fun collectionCounts(serverId: ServerId): DomainResult<MediaCollectionCounts> {
+            collectionCountRequests += serverId
+            return countsByServer[serverId]
+                ?: DomainResult.Failure(DomainError.Unsupported("not configured"))
+        }
 
         override suspend fun latest(query: MediaQuery): DomainResult<List<MediaItem>> = unsupported()
 

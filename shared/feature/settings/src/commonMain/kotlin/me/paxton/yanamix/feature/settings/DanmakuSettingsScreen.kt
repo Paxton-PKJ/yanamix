@@ -2,24 +2,28 @@ package me.paxton.yanamix.feature.settings
 
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.ArrowDropDown
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -35,26 +39,30 @@ import me.paxton.yanamix.data.danmaku.DanmakuFontEntry
 import me.paxton.yanamix.data.danmaku.DanmakuSourceEntry
 import me.paxton.yanamix.data.danmaku.RealDanmakuSettingsRepository
 import me.paxton.yanamix.ui.foundation.component.SectionHeader
-import me.paxton.yanamix.ui.foundation.component.YanamixButton
 import me.paxton.yanamix.ui.foundation.component.YanamixDialog
 import me.paxton.yanamix.ui.foundation.component.YanamixDialogActions
+import me.paxton.yanamix.ui.foundation.component.YanamixDialogTitle
 import me.paxton.yanamix.ui.foundation.component.YanamixIconButton
 import me.paxton.yanamix.ui.foundation.component.YanamixListItem
+import me.paxton.yanamix.ui.foundation.component.YanamixSettingsRow
+import me.paxton.yanamix.ui.foundation.component.YanamixSurfaceContainer
 import me.paxton.yanamix.ui.foundation.component.YanamixSwitchRow
 import me.paxton.yanamix.ui.foundation.component.YanamixTextField
+import me.paxton.yanamix.ui.foundation.component.YanamixToggleTag
 import me.paxton.yanamix.ui.foundation.i18n.localizedAppText
 import me.paxton.yanamix.ui.foundation.text.rememberFontFilePicker
 
 /**
- * 「弹幕」设置子页（ADR-0039）。从主设置页内联段落抽出为独立路由子页，与外观 / 交互子页同构。
- * 三个小节（弹幕源 / 屏蔽关键词 / 字体）以共享的 [SectionHeader] 分隔，整页可滚动。
- * 行为与拆分前完全等价，仅重排布局。
+ * 「弹幕」设置子页（ADR-0039 v1.1）。页面只保留三类低频管理入口：弹幕源、弹幕过滤、弹幕字体。
+ * 源和字体的长列表收进居中管理面板；过滤规则按参考图在页面内以标签直接管理。
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun DanmakuSettingsScreen(
     state: DanmakuSettingsUiState,
-    onToggleSource: (String, Boolean) -> Unit,
-    onDeleteSource: (String) -> Unit,
+    onToggleEnabled: (Boolean) -> Unit,
+    onToggleSource: (Int, Boolean) -> Unit,
+    onDeleteSource: (Int) -> Unit,
     onAddSource: (name: String, address: String) -> Unit,
     onAddBlocklistEntry: (String, Boolean) -> Unit,
     onRemoveBlocklistEntry: (String) -> Unit,
@@ -62,12 +70,12 @@ fun DanmakuSettingsScreen(
     onImportFont: (fileName: String, bytes: ByteArray) -> Unit,
     onDeleteFont: (String) -> Unit,
     onSelectFont: (String?) -> Unit,
-    onToggleBold: (Boolean) -> Unit,
     onDismissFontError: () -> Unit,
 ) {
+    var showSourceManager by remember { mutableStateOf(false) }
+    var showFontManager by remember { mutableStateOf(false) }
     var showAddSourceDialog by remember { mutableStateOf(false) }
-    var showAddBlocklistDialog by remember { mutableStateOf(false) }
-    // 字体文件选择器：用户选中文件后回调携带文件名+字节，交给 holder 导入编排（ADR-0035）。
+    var showAddFilterDialog by remember { mutableStateOf(false) }
     val pickFont = rememberFontFilePicker { pick ->
         if (pick != null) onImportFont(pick.fileName, pick.bytes)
     }
@@ -77,111 +85,65 @@ fun DanmakuSettingsScreen(
             .fillMaxSize()
             .verticalScroll(rememberScrollState()),
     ) {
-        // 标题与返回按钮之间的间隙缩小一半（本次需求④）：标题竖直内边距 12dp 减半为 6dp。
-        // 仅改子页自身标题内边距，不动共享的 pageBackAvoidanceTop（其影响所有 PageBackAction 页面）。
         Text(
             text = localizedAppText(simplifiedChinese = "弹幕", english = "Danmaku"),
             style = MaterialTheme.typography.headlineMedium,
             modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
         )
 
-        // —— 弹幕源 ——
-        SectionHeader(
-            title = localizedAppText(simplifiedChinese = "弹幕源", english = "Sources"),
+        SectionHeader(title = localizedAppText(simplifiedChinese = "弹幕源", english = "Danmaku sources"))
+        YanamixSwitchRow(
+            title = localizedAppText(simplifiedChinese = "启用弹幕", english = "Enable danmaku"),
+            summary = localizedAppText(
+                simplifiedChinese = "控制播放器中的弹幕整体显示",
+                english = "Control danmaku visibility in the player",
+            ),
+            checked = state.enabled,
+            onCheckedChange = onToggleEnabled,
         )
-        state.sources.forEach { source ->
-            DanmakuSourceRow(
-                source = source,
-                isBuiltIn = source.providerId == RealDanmakuSettingsRepository.BUILTIN_DANDANPLAY_PROVIDER_ID,
-                onToggle = { onToggleSource(source.providerId, it) },
-                onDelete = { onDeleteSource(source.providerId) },
-            )
-        }
-        YanamixButton(
-            text = localizedAppText(simplifiedChinese = "添加弹幕源", english = "Add source"),
-            onClick = { showAddSourceDialog = true },
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+        YanamixSettingsRow(
+            title = localizedAppText(simplifiedChinese = "管理弹幕源", english = "Manage danmaku sources"),
+            summary = sourceSummary(state.sources),
+            onClick = { showSourceManager = true },
         )
 
-        HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp))
-
-        // —— 屏蔽关键词 ——
-        SectionHeader(
-            title = localizedAppText(simplifiedChinese = "屏蔽关键词", english = "Blocked keywords"),
-        )
-        state.blocklist.forEach { entry ->
-            BlocklistRow(
-                entry = entry,
-                onToggle = { onToggleBlocklistEntry(entry.pattern, it) },
-                onRemove = { onRemoveBlocklistEntry(entry.pattern) },
-            )
-        }
-        if (state.blocklist.isEmpty()) {
-            Text(
-                text = localizedAppText(
-                    simplifiedChinese = "暂无屏蔽关键词",
-                    english = "No blocked keywords.",
-                ),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
-            )
-        }
-        YanamixButton(
-            text = localizedAppText(simplifiedChinese = "添加屏蔽关键词", english = "Add keyword"),
-            onClick = { showAddBlocklistDialog = true },
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+        SectionHeader(title = localizedAppText(simplifiedChinese = "弹幕过滤", english = "Danmaku filtering"))
+        DanmakuFilterManager(
+            blocklist = state.blocklist,
+            onAdd = { showAddFilterDialog = true },
+            onToggle = { entry, enabled -> onToggleBlocklistEntry(entry.pattern, enabled) },
+            onDelete = { entry -> onRemoveBlocklistEntry(entry.pattern) },
+            modifier = Modifier.padding(horizontal = 16.dp),
         )
 
-        HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp))
-
-        // —— 字体（导入 / 切换 / 粗体）—— ADR-0035
-        SectionHeader(
-            title = localizedAppText(simplifiedChinese = "字体", english = "Font"),
+        SectionHeader(title = localizedAppText(simplifiedChinese = "弹幕字体", english = "Danmaku font"))
+        YanamixSettingsRow(
+            title = localizedAppText(simplifiedChinese = "字体管理", english = "Font management"),
+            summary = selectedFontSummary(state.fonts, state.fontId),
+            onClick = { showFontManager = true },
         )
-        FontSelectorRow(
+    }
+
+    if (showSourceManager) {
+        DanmakuSourceManagerPanel(
+            sources = state.sources,
+            onAdd = { showAddSourceDialog = true },
+            onToggle = onToggleSource,
+            onDelete = onDeleteSource,
+            onDismiss = { showSourceManager = false },
+        )
+    }
+
+    if (showFontManager) {
+        DanmakuFontManagerPanel(
             fonts = state.fonts,
             selectedFontId = state.fontId,
+            fontError = state.fontError,
+            onAdd = pickFont,
             onSelect = onSelectFont,
-        )
-        if (state.fonts.isEmpty()) {
-            Text(
-                text = localizedAppText(
-                    simplifiedChinese = "暂无导入字体，使用默认字体",
-                    english = "No imported fonts; using the default font.",
-                ),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
-            )
-        } else {
-            state.fonts.forEach { font ->
-                ImportedFontRow(
-                    font = font,
-                    isSelected = font.id == state.fontId,
-                    onDelete = { onDeleteFont(font.id) },
-                )
-            }
-        }
-        if (state.fontError != null) {
-            Text(
-                text = state.fontError,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.error,
-                modifier = Modifier
-                    .padding(horizontal = 16.dp, vertical = 4.dp)
-                    .clickable { onDismissFontError() },
-            )
-        }
-        YanamixButton(
-            text = localizedAppText(simplifiedChinese = "导入字体", english = "Import font"),
-            onClick = pickFont,
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
-        )
-        YanamixSwitchRow(
-            title = localizedAppText(simplifiedChinese = "粗体", english = "Bold"),
-            checked = state.bold,
-            onCheckedChange = onToggleBold,
+            onDelete = onDeleteFont,
+            onDismissFontError = onDismissFontError,
+            onDismiss = { showFontManager = false },
         )
     }
 
@@ -195,14 +157,151 @@ fun DanmakuSettingsScreen(
         )
     }
 
-    if (showAddBlocklistDialog) {
-        AddBlocklistDialog(
-            onDismiss = { showAddBlocklistDialog = false },
+    if (showAddFilterDialog) {
+        AddFilterDialog(
+            existingPatterns = state.blocklist.mapTo(mutableSetOf()) { it.pattern },
+            onDismiss = { showAddFilterDialog = false },
             onConfirm = { pattern, isRegex ->
                 onAddBlocklistEntry(pattern, isRegex)
-                showAddBlocklistDialog = false
+                showAddFilterDialog = false
             },
         )
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun DanmakuFilterManager(
+    blocklist: List<BlocklistEntry>,
+    onAdd: () -> Unit,
+    onToggle: (BlocklistEntry, Boolean) -> Unit,
+    onDelete: (BlocklistEntry) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    YanamixSurfaceContainer(
+        modifier = modifier.fillMaxWidth(),
+        contentPadding = PaddingValues(16.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = localizedAppText(
+                    simplifiedChinese = "弹幕过滤器管理",
+                    english = "Danmaku filter management",
+                ),
+                style = MaterialTheme.typography.bodyLarge,
+                modifier = Modifier.weight(1f),
+            )
+            YanamixIconButton(
+                onClick = onAdd,
+                contentDescription = localizedAppText(
+                    simplifiedChinese = "添加弹幕过滤器",
+                    english = "Add danmaku filter",
+                ),
+                icon = { Icon(imageVector = Icons.Filled.Add, contentDescription = null) },
+            )
+        }
+        Text(
+            text = localizedAppText(
+                simplifiedChinese = "点击标签启用或停用，点击 × 删除",
+                english = "Click a tag to enable or disable it; click × to delete it",
+            ),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(bottom = 12.dp),
+        )
+        if (blocklist.isEmpty()) {
+            Text(
+                text = localizedAppText(
+                    simplifiedChinese = "暂无弹幕过滤器",
+                    english = "No danmaku filters yet",
+                ),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        } else {
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                blocklist.forEach { entry ->
+                    YanamixToggleTag(
+                        text = entry.pattern,
+                        badge = if (entry.isRegex) {
+                            localizedAppText(simplifiedChinese = "正则", english = "Regex")
+                        } else {
+                            localizedAppText(simplifiedChinese = "文本", english = "Text")
+                        },
+                        checked = entry.enabled,
+                        accented = entry.isRegex,
+                        onCheckedChange = { onToggle(entry, it) },
+                        onDelete = { onDelete(entry) },
+                        deleteContentDescription = localizedAppText(
+                            simplifiedChinese = "删除过滤器 ${entry.pattern}",
+                            english = "Delete filter ${entry.pattern}",
+                        ),
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun DanmakuSourceManagerPanel(
+    sources: List<DanmakuSourceEntry>,
+    onAdd: () -> Unit,
+    onToggle: (Int, Boolean) -> Unit,
+    onDelete: (Int) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val title = localizedAppText(simplifiedChinese = "管理弹幕源", english = "Manage danmaku sources")
+    YanamixDialog(
+        title = title,
+        onDismissRequest = onDismiss,
+        titleContent = {
+            YanamixDialogTitle(
+                title = title,
+                actionContentDescription = localizedAppText(
+                    simplifiedChinese = "添加弹幕源",
+                    english = "Add source",
+                ),
+                onAction = onAdd,
+                actionIcon = { Icon(imageVector = Icons.Filled.Add, contentDescription = null) },
+            )
+        },
+        confirmButton = {
+            YanamixDialogActions(
+                primaryText = localizedAppText(simplifiedChinese = "关闭", english = "Close"),
+                onPrimaryClick = onDismiss,
+            )
+        },
+    ) {
+        Text(
+            text = localizedAppText(
+                simplifiedChinese = "使用开关启用或停用弹幕源，点击删除按钮移除自定义源。",
+                english = "Use the switch to enable or disable a source; delete buttons remove custom sources.",
+            ),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(bottom = 12.dp),
+        )
+        LazyColumn(
+            modifier = Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            itemsIndexed(sources) { index, source ->
+                DanmakuSourceRow(
+                    source = source,
+                    isBuiltIn = source.providerId == RealDanmakuSettingsRepository.BUILTIN_DANDANPLAY_PROVIDER_ID,
+                    onToggle = { onToggle(index, it) },
+                    onDelete = { onDelete(index) },
+                )
+            }
+        }
     }
 }
 
@@ -213,68 +312,32 @@ private fun DanmakuSourceRow(
     onToggle: (Boolean) -> Unit,
     onDelete: () -> Unit,
 ) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Column(modifier = Modifier.weight(1f)) {
-            Text(text = source.name, style = MaterialTheme.typography.bodyLarge)
-            val subtitle = source.address ?: if (isBuiltIn) {
-                localizedAppText(simplifiedChinese = "内置源", english = "Built-in source")
-            } else {
-                source.providerId
-            }
-            Text(
-                text = subtitle,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
-        Switch(checked = source.enabled, onCheckedChange = onToggle)
-        if (!isBuiltIn) {
+    val subtitle = source.address ?: if (isBuiltIn) {
+        localizedAppText(simplifiedChinese = "内置源", english = "Built-in source")
+    } else {
+        source.providerId
+    }
+    YanamixListItem(
+        title = source.name,
+        subtitle = subtitle,
+        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+        trailingContent = {
+            Switch(checked = source.enabled, onCheckedChange = onToggle)
             Spacer(modifier = Modifier.width(8.dp))
             YanamixIconButton(
                 onClick = onDelete,
-                contentDescription = localizedAppText(simplifiedChinese = "删除弹幕源", english = "Delete source"),
+                enabled = !isBuiltIn,
+                contentDescription = localizedAppText(
+                    simplifiedChinese = if (isBuiltIn) "内置弹幕源不可删除" else "删除弹幕源",
+                    english = if (isBuiltIn) "The built-in source cannot be deleted" else "Delete source",
+                ),
                 icon = {
                     Icon(
                         imageVector = Icons.Filled.Delete,
                         contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                },
-            )
-        }
-    }
-}
-
-@Composable
-private fun BlocklistRow(
-    entry: BlocklistEntry,
-    onToggle: (Boolean) -> Unit,
-    onRemove: () -> Unit,
-) {
-    YanamixListItem(
-        title = entry.pattern,
-        subtitle = if (entry.isRegex) {
-            localizedAppText(simplifiedChinese = "正则表达式", english = "Regex")
-        } else {
-            localizedAppText(simplifiedChinese = "关键词", english = "Keyword")
-        },
-        onClick = null,
-        trailingContent = {
-            Switch(checked = entry.enabled, onCheckedChange = onToggle)
-            Spacer(modifier = Modifier.width(8.dp))
-            YanamixIconButton(
-                onClick = onRemove,
-                contentDescription = localizedAppText(simplifiedChinese = "删除屏蔽词", english = "Remove keyword"),
-                icon = {
-                    Icon(
-                        imageVector = Icons.Filled.Delete,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(
+                            alpha = if (isBuiltIn) 0.38f else 1f,
+                        ),
                     )
                 },
             )
@@ -283,94 +346,119 @@ private fun BlocklistRow(
 }
 
 @Composable
-private fun FontSelectorRow(
+private fun DanmakuFontManagerPanel(
     fonts: List<DanmakuFontEntry>,
     selectedFontId: String?,
+    fontError: String?,
+    onAdd: () -> Unit,
     onSelect: (String?) -> Unit,
+    onDelete: (String) -> Unit,
+    onDismissFontError: () -> Unit,
+    onDismiss: () -> Unit,
 ) {
-    var expanded by remember { mutableStateOf(false) }
-    val selectedName = fonts.firstOrNull { it.id == selectedFontId }?.displayName
-        ?: localizedAppText(simplifiedChinese = "默认", english = "Default")
-    // Box 包裹行 + DropdownMenu，使菜单锚点对齐到整行（与播放器 overlay 面板的字体选择交互一致，ADR-0035）。
-    Box(modifier = Modifier.fillMaxWidth()) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clickable { expanded = true }
-                .padding(horizontal = 16.dp, vertical = 12.dp),
-            verticalAlignment = Alignment.CenterVertically,
+    val title = localizedAppText(simplifiedChinese = "字体管理", english = "Font management")
+    YanamixDialog(
+        title = title,
+        onDismissRequest = onDismiss,
+        titleContent = {
+            YanamixDialogTitle(
+                title = title,
+                actionContentDescription = localizedAppText(
+                    simplifiedChinese = "添加字体",
+                    english = "Add font",
+                ),
+                onAction = onAdd,
+                actionIcon = { Icon(imageVector = Icons.Filled.Add, contentDescription = null) },
+            )
+        },
+        confirmButton = {
+            YanamixDialogActions(
+                primaryText = localizedAppText(simplifiedChinese = "关闭", english = "Close"),
+                onPrimaryClick = onDismiss,
+            )
+        },
+    ) {
+        Text(
+            text = localizedAppText(
+                simplifiedChinese = "点击字体条目进行选择，点击删除按钮移除已添加的字体。",
+                english = "Select a font by clicking its row; delete buttons remove added fonts.",
+            ),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(bottom = 12.dp),
+        )
+        LazyColumn(
+            modifier = Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = localizedAppText(simplifiedChinese = "字体", english = "Font"),
-                    style = MaterialTheme.typography.bodyLarge,
-                )
-                Text(
-                    text = selectedName,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+            item {
+                FontOptionRow(
+                    title = localizedAppText(simplifiedChinese = "默认字体", english = "Default font"),
+                    subtitle = localizedAppText(
+                        simplifiedChinese = "使用应用内置默认字体",
+                        english = "Use the built-in default font",
+                    ),
+                    selected = selectedFontId == null,
+                    onClick = { onSelect(null) },
                 )
             }
-            Icon(
-                imageVector = Icons.Filled.ArrowDropDown,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
-        DropdownMenu(
-            expanded = expanded,
-            onDismissRequest = { expanded = false },
-        ) {
-            DropdownMenuItem(
-                text = { Text(localizedAppText(simplifiedChinese = "默认", english = "Default")) },
-                onClick = { onSelect(null); expanded = false },
-            )
-            fonts.forEach { font ->
-                DropdownMenuItem(
-                    text = { Text(font.displayName) },
-                    onClick = { onSelect(font.id); expanded = false },
+            items(fonts) { font ->
+                FontOptionRow(
+                    title = font.displayName,
+                    subtitle = font.fileName,
+                    selected = font.id == selectedFontId,
+                    onClick = { onSelect(font.id) },
+                    onDelete = { onDelete(font.id) },
                 )
+            }
+            if (fontError != null) {
+                item {
+                    Text(
+                        text = fontError,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { onDismissFontError() }
+                            .padding(8.dp),
+                    )
+                }
             }
         }
     }
 }
 
 @Composable
-private fun ImportedFontRow(
-    font: DanmakuFontEntry,
-    isSelected: Boolean,
-    onDelete: () -> Unit,
+private fun FontOptionRow(
+    title: String,
+    subtitle: String?,
+    selected: Boolean,
+    onClick: () -> Unit,
+    onDelete: (() -> Unit)? = null,
 ) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Column(modifier = Modifier.weight(1f)) {
-            Text(text = font.displayName, style = MaterialTheme.typography.bodyLarge)
-            Text(
-                text = if (isSelected) {
-                    localizedAppText(simplifiedChinese = "当前选中", english = "Selected")
-                } else {
-                    font.fileName
+    val trailing: (@Composable () -> Unit)? = onDelete?.let { delete ->
+        @Composable {
+            YanamixIconButton(
+                onClick = delete,
+                contentDescription = localizedAppText(simplifiedChinese = "删除字体", english = "Delete font"),
+                icon = {
+                    Icon(
+                        imageVector = Icons.Filled.Delete,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                 },
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
-        YanamixIconButton(
-            onClick = onDelete,
-            contentDescription = localizedAppText(simplifiedChinese = "删除字体", english = "Delete font"),
-            icon = {
-                Icon(
-                    imageVector = Icons.Filled.Delete,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            },
-        )
     }
+    YanamixListItem(
+        title = title,
+        subtitle = subtitle,
+        onClick = onClick,
+        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+        leadingContent = { RadioButton(selected = selected, onClick = null) },
+        trailingContent = trailing,
+    )
 }
 
 @Composable
@@ -419,6 +507,7 @@ private fun AddDanmakuSourceDialog(
                 value = name,
                 onValueChange = { name = it; error = null },
                 label = localizedAppText(simplifiedChinese = "显示名称", english = "Display name"),
+                modifier = Modifier.fillMaxWidth(),
                 isError = error != null,
                 supportingText = error,
             )
@@ -426,6 +515,7 @@ private fun AddDanmakuSourceDialog(
                 value = address,
                 onValueChange = { address = it; error = null },
                 label = localizedAppText(simplifiedChinese = "源地址", english = "Source address"),
+                modifier = Modifier.fillMaxWidth(),
                 placeholder = "https://example.com/your-token",
             )
         }
@@ -433,28 +523,44 @@ private fun AddDanmakuSourceDialog(
 }
 
 @Composable
-private fun AddBlocklistDialog(
+private fun AddFilterDialog(
+    existingPatterns: Set<String>,
     onDismiss: () -> Unit,
     onConfirm: (pattern: String, isRegex: Boolean) -> Unit,
 ) {
     var pattern by remember { mutableStateOf("") }
     var isRegex by remember { mutableStateOf(false) }
-    var error by remember { mutableStateOf<String?>(null) }
+    var submitted by remember { mutableStateOf(false) }
+    val trimmed = pattern.trim()
+    val regexInvalid = isRegex && trimmed.isNotEmpty() && runCatching { Regex(trimmed) }.isFailure
+    val duplicate = trimmed in existingPatterns
+    val error = when {
+        !submitted -> null
+        trimmed.isEmpty() -> localizedAppText(
+            simplifiedChinese = "过滤内容不能为空",
+            english = "Filter content cannot be empty.",
+        )
+        regexInvalid -> localizedAppText(
+            simplifiedChinese = "正则表达式无效",
+            english = "Invalid regular expression.",
+        )
+        duplicate -> localizedAppText(
+            simplifiedChinese = "该过滤器已存在",
+            english = "This filter already exists.",
+        )
+        else -> null
+    }
 
     YanamixDialog(
-        title = localizedAppText(simplifiedChinese = "添加屏蔽关键词", english = "Add blocked keyword"),
+        title = localizedAppText(simplifiedChinese = "添加弹幕过滤器", english = "Add danmaku filter"),
         onDismissRequest = onDismiss,
         confirmButton = {
             YanamixDialogActions(
                 primaryText = localizedAppText(simplifiedChinese = "添加", english = "Add"),
                 onPrimaryClick = {
-                    if (pattern.isBlank()) {
-                        error = localizedAppText(
-                            simplifiedChinese = "关键词不能为空",
-                            english = "Keyword cannot be empty.",
-                        )
-                    } else {
-                        onConfirm(pattern.trim(), isRegex)
+                    submitted = true
+                    if (trimmed.isNotEmpty() && !regexInvalid && !duplicate) {
+                        onConfirm(trimmed, isRegex)
                     }
                 },
                 dismissText = localizedAppText(simplifiedChinese = "取消", english = "Cancel"),
@@ -465,16 +571,33 @@ private fun AddBlocklistDialog(
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             YanamixTextField(
                 value = pattern,
-                onValueChange = { pattern = it; error = null },
-                label = localizedAppText(simplifiedChinese = "关键词或正则", english = "Keyword or regex"),
+                onValueChange = { pattern = it; submitted = false },
+                label = localizedAppText(simplifiedChinese = "文本或正则表达式", english = "Text or regular expression"),
+                modifier = Modifier.fillMaxWidth(),
                 isError = error != null,
                 supportingText = error,
             )
             YanamixSwitchRow(
                 title = localizedAppText(simplifiedChinese = "作为正则表达式", english = "Treat as regex"),
                 checked = isRegex,
-                onCheckedChange = { isRegex = it },
+                onCheckedChange = { isRegex = it; submitted = false },
+                containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
             )
         }
     }
+}
+
+@Composable
+private fun sourceSummary(sources: List<DanmakuSourceEntry>): String {
+    val enabledCount = sources.count { it.enabled }
+    return localizedAppText(
+        simplifiedChinese = "${sources.size} 个源 · $enabledCount 个启用",
+        english = "${sources.size} sources · $enabledCount enabled",
+    )
+}
+
+@Composable
+private fun selectedFontSummary(fonts: List<DanmakuFontEntry>, selectedFontId: String?): String {
+    return fonts.firstOrNull { it.id == selectedFontId }?.displayName
+        ?: localizedAppText(simplifiedChinese = "默认字体", english = "Default font")
 }

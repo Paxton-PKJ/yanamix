@@ -1,6 +1,7 @@
 package me.paxton.yanamix.feature.settings
 
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -11,13 +12,10 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
-import androidx.compose.material3.AlertDialog
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.RadioButton
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -31,6 +29,9 @@ import me.paxton.yanamix.domain.settings.AppDisplayLanguage
 import me.paxton.yanamix.domain.settings.AppLanguageSettings
 import me.paxton.yanamix.feature.settings.appearance.appearanceStrings
 import me.paxton.yanamix.feature.settings.appearance.entrySummary
+import me.paxton.yanamix.ui.foundation.component.YanamixDialog
+import me.paxton.yanamix.ui.foundation.component.YanamixDialogActions
+import me.paxton.yanamix.ui.foundation.component.YanamixSelectionRow
 import me.paxton.yanamix.ui.foundation.i18n.localizedAppText
 import me.paxton.yanamix.ui.foundation.theme.buttonMinHeight
 
@@ -43,8 +44,8 @@ fun SettingsScreen(
     onNavigateToDiagnostics: () -> Unit,
     onNavigateToInteraction: () -> Unit = {},
     onNavigateToDanmaku: () -> Unit = {},
+    onNavigateToAggregation: () -> Unit = {},
     onClearCache: () -> Unit,
-    onToggleAggregationEnabled: (Boolean) -> Unit = {},
 ) {
     val content = state as? SettingsUiState.Content ?: return
     var languageDialog by remember { mutableStateOf<LanguageDialogTarget?>(null) }
@@ -176,7 +177,7 @@ fun SettingsScreen(
 
         HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp))
 
-        // 弹幕入口：进入弹幕设置子页面（弹幕源 / 屏蔽关键词 / 字体）。见 ADR-0039。
+        // 弹幕入口：进入弹幕设置子页面（弹幕源 / 弹幕过滤 / 弹幕字体）。见 ADR-0039 v1.1。
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -191,14 +192,22 @@ fun SettingsScreen(
                 )
                 Text(
                     text = localizedAppText(
-                        simplifiedChinese = "弹幕源、屏蔽关键词与字体",
-                        english = "Sources, blocked keywords, and fonts",
+                        simplifiedChinese = "弹幕源、弹幕过滤与弹幕字体",
+                        english = "Sources, danmaku filters, and danmaku fonts",
                     ),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
         }
+
+        HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp))
+
+        LanguagePreferenceRow(
+            title = localizedAppText(simplifiedChinese = "聚合与优选", english = "Aggregation & recommendation"),
+            summary = aggregationSettingsSummary(content),
+            onClick = onNavigateToAggregation,
+        )
 
         HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp))
 
@@ -220,37 +229,26 @@ fun SettingsScreen(
             }
         }
 
-        HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp))
-
-        // 聚合模式总开关（ADR-0042）：app 级布尔。ON 时才启用聚合搜索 / 聚合收藏 / 聚合历史顶层项 /
-        // 详情页「其他服务器同一部」区块；具体是否有内容还取决于每服务器「参与聚合」标记。
-        AggregationToggleRow(
-            enabled = content.aggregationEnabled,
-            onToggle = onToggleAggregationEnabled,
-        )
     }
 
     if (showClearCacheDialog) {
-        AlertDialog(
+        YanamixDialog(
             onDismissRequest = { showClearCacheDialog = false },
-            title = { Text("清理缓存") },
-            text = {
-                Text("确定要清理所有服务器缓存吗？这将清除本地缓存的媒体库数据和图片缓存（${formatSizeBytes(content.cacheSizeBytes)}），不会影响服务器上的数据。")
-            },
+            title = "清理缓存",
             confirmButton = {
-                TextButton(onClick = {
-                    showClearCacheDialog = false
-                    onClearCache()
-                }) {
-                    Text("确认清理")
-                }
+                YanamixDialogActions(
+                    primaryText = "确认清理",
+                    onPrimaryClick = {
+                        showClearCacheDialog = false
+                        onClearCache()
+                    },
+                    dismissText = "取消",
+                    onDismissClick = { showClearCacheDialog = false },
+                )
             },
-            dismissButton = {
-                TextButton(onClick = { showClearCacheDialog = false }) {
-                    Text("取消")
-                }
-            },
-        )
+        ) {
+            Text("确定要清理所有服务器缓存吗？这将清除本地缓存的媒体库数据和图片缓存（${formatSizeBytes(content.cacheSizeBytes)}），不会影响服务器上的数据。")
+        }
     }
 
     languageDialog?.let { target ->
@@ -304,38 +302,6 @@ private fun LanguagePreferenceRow(
     }
 }
 
-// 聚合模式总开关行（ADR-0042）：标题 + 副标题 + 右侧 Switch。文案走 AppDisplayLanguage 分支（i18n）。
-@Composable
-private fun AggregationToggleRow(
-    enabled: Boolean,
-    onToggle: (Boolean) -> Unit,
-) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable { onToggle(!enabled) }
-            .padding(horizontal = 16.dp, vertical = 12.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = localizedAppText(simplifiedChinese = "聚合模式", english = "Aggregation mode"),
-                style = MaterialTheme.typography.bodyLarge,
-            )
-            Text(
-                text = localizedAppText(
-                    simplifiedChinese = "跨已标记的服务器聚合搜索、收藏、继续观看与详情判同",
-                    english = "Aggregate search, favorites, continue watching and detail matching across marked servers",
-                ),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
-        Spacer(Modifier.width(8.dp))
-        Switch(checked = enabled, onCheckedChange = onToggle)
-    }
-}
-
 @Composable
 private fun LanguagePreferenceDialog(
     title: String,
@@ -345,78 +311,52 @@ private fun LanguagePreferenceDialog(
     onDismiss: () -> Unit,
     onPlaybackSelected: (String?) -> Unit,
 ) {
-    AlertDialog(
+    YanamixDialog(
         onDismissRequest = onDismiss,
-        title = { Text(title) },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                if (target == LanguageDialogTarget.AppDisplay) {
-                    Text(
-                        text = "当前锁定为简体中文",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        title = title,
+        confirmButton = {
+            YanamixDialogActions(
+                primaryText = "关闭",
+                onPrimaryClick = onDismiss,
+            )
+        },
+    ) {
+        Column(
+            modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            if (target == LanguageDialogTarget.AppDisplay) {
+                Text(
+                    text = "当前锁定为简体中文",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                AppLanguageSettings.commonDisplayLanguageOptions.forEach { option ->
+                    YanamixSelectionRow(
+                        title = option.label,
+                        selected = appDisplayLanguage == option.language,
+                        enabled = false,
+                        onClick = {},
+                        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
                     )
-                    AppLanguageSettings.commonDisplayLanguageOptions.forEach { option ->
-                        LanguageOptionRow(
-                            label = option.label,
-                            selected = appDisplayLanguage == option.language,
-                            enabled = false,
-                            onClick = {},
-                        )
-                    }
-                } else {
-                    LanguageOptionRow(
-                        label = "跟随系统语言",
-                        selected = selectedPlaybackCode == null,
-                        onClick = { onPlaybackSelected(null) },
+                }
+            } else {
+                YanamixSelectionRow(
+                    title = "跟随系统语言",
+                    selected = selectedPlaybackCode == null,
+                    onClick = { onPlaybackSelected(null) },
+                    containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                )
+                PlaybackLanguageSettings.commonLanguageOptions.forEach { option ->
+                    YanamixSelectionRow(
+                        title = option.label,
+                        selected = selectedPlaybackCode == option.code,
+                        onClick = { onPlaybackSelected(option.code) },
+                        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
                     )
-                    PlaybackLanguageSettings.commonLanguageOptions.forEach { option ->
-                        LanguageOptionRow(
-                            label = option.label,
-                            selected = selectedPlaybackCode == option.code,
-                            onClick = { onPlaybackSelected(option.code) },
-                        )
-                    }
                 }
             }
-        },
-        confirmButton = {
-            TextButton(onClick = onDismiss) {
-                Text("关闭")
-            }
-        },
-    )
-}
-
-@Composable
-private fun LanguageOptionRow(
-    label: String,
-    selected: Boolean,
-    enabled: Boolean = true,
-    onClick: () -> Unit,
-) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable(enabled = enabled, onClick = onClick)
-            .padding(vertical = 6.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        RadioButton(
-            selected = selected,
-            onClick = null,
-            enabled = enabled,
-        )
-        Spacer(modifier = Modifier.width(8.dp))
-        Text(
-            text = label,
-            style = MaterialTheme.typography.bodyMedium,
-            color = when {
-                selected -> MaterialTheme.colorScheme.primary
-                enabled -> MaterialTheme.colorScheme.onSurface
-                else -> MaterialTheme.colorScheme.onSurfaceVariant
-            },
-        )
+        }
     }
 }
 
@@ -434,6 +374,21 @@ private fun playbackLanguageSummary(value: String?): String =
 
 private fun appDisplayLanguageSummary(value: AppDisplayLanguage): String =
     AppLanguageSettings.commonDisplayLanguageOptions.firstOrNull { it.language == value }?.label ?: value.tag
+
+private fun aggregationSettingsSummary(content: SettingsUiState.Content): String {
+    val preferences = content.crossServerRecommendationPreferences
+    val enabled = if (content.aggregationEnabled) {
+        localizedAppText(simplifiedChinese = "聚合已开启", english = "Aggregation on")
+    } else {
+        localizedAppText(simplifiedChinese = "聚合已关闭", english = "Aggregation off")
+    }
+    val recommendation = if (preferences.automaticServerRecommendationEnabled) {
+        localizedAppText(simplifiedChinese = "自动优选已开启", english = "Auto recommendation on")
+    } else {
+        localizedAppText(simplifiedChinese = "自动优选已关闭", english = "Auto recommendation off")
+    }
+    return "$enabled · $recommendation"
+}
 
 private enum class LanguageDialogTarget {
     AppDisplay,

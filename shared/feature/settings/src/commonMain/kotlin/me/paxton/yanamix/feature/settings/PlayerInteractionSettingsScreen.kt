@@ -21,6 +21,7 @@ import kotlin.math.roundToInt
 import me.paxton.yanamix.data.player.PlayerInteractionConfig
 import me.paxton.yanamix.ui.adaptive.InputProfile
 import me.paxton.yanamix.ui.adaptive.LocalInputProfile
+import me.paxton.yanamix.ui.foundation.component.SectionHeader
 import me.paxton.yanamix.ui.foundation.i18n.localizedAppText
 
 /**
@@ -54,8 +55,8 @@ fun PlayerInteractionSettingsScreen(
 
         // —— 第一组：滑动手势（触摸独占）——
         if (isTouch) {
-            InteractionSectionHeader(
-                localizedAppText(simplifiedChinese = "滑动手势", english = "Swipe gestures"),
+            SectionHeader(
+                title = localizedAppText(simplifiedChinese = "滑动手势", english = "Swipe gestures"),
             )
             InteractionToggleRow(
                 title = localizedAppText(simplifiedChinese = "左侧亮度手势", english = "Left-side brightness swipe"),
@@ -88,8 +89,8 @@ fun PlayerInteractionSettingsScreen(
         }
 
         // —— 第二组：overlay 顶栏显示项 ——
-        InteractionSectionHeader(
-            localizedAppText(simplifiedChinese = "overlay 显示", english = "Overlay display"),
+        SectionHeader(
+            title = localizedAppText(simplifiedChinese = "overlay 显示", english = "Overlay display"),
         )
         InteractionToggleRow(
             title = localizedAppText(simplifiedChinese = "缓冲速度", english = "Buffer speed"),
@@ -134,8 +135,8 @@ fun PlayerInteractionSettingsScreen(
         // —— 第三组：长按加速（触摸独占）——
         if (isTouch) {
             HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp))
-            InteractionSectionHeader(
-                localizedAppText(simplifiedChinese = "长按加速", english = "Long-press speed-up"),
+            SectionHeader(
+                title = localizedAppText(simplifiedChinese = "长按加速", english = "Long-press speed-up"),
             )
             InteractionToggleRow(
                 title = localizedAppText(simplifiedChinese = "长按加速", english = "Long-press to speed up"),
@@ -163,16 +164,6 @@ fun PlayerInteractionSettingsScreen(
             )
         }
     }
-}
-
-@Composable
-private fun InteractionSectionHeader(title: String) {
-    Text(
-        text = title,
-        style = MaterialTheme.typography.titleSmall,
-        color = MaterialTheme.colorScheme.primary,
-        modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 4.dp),
-    )
 }
 
 @Composable

@@ -29,6 +29,8 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.text.input.VisualTransformation
@@ -81,12 +83,13 @@ fun YanamixDialog(
     confirmButton: @Composable () -> Unit,
     modifier: Modifier = Modifier,
     dismissButton: (@Composable () -> Unit)? = null,
+    titleContent: (@Composable () -> Unit)? = null,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     AlertDialog(
         onDismissRequest = onDismissRequest,
         modifier = modifier,
-        title = { Text(title) },
+        title = titleContent ?: { Text(title) },
         text = {
             androidx.compose.foundation.layout.Column(
                 modifier = Modifier.fillMaxWidth(),
@@ -96,6 +99,38 @@ fun YanamixDialog(
         confirmButton = confirmButton,
         dismissButton = dismissButton,
     )
+}
+
+/**
+ * 标准居中弹窗的标题行：标题文本 + 可选标题操作。
+ *
+ * 该组件应放在 [YanamixDialog] 的 `titleContent` 中，让带“添加”等标题操作的管理弹窗仍
+ * 使用同一套 Material 3 `AlertDialog` 容器，而不是另起一套面板标题栏。
+ */
+@Composable
+fun YanamixDialogTitle(
+    title: String,
+    modifier: Modifier = Modifier,
+    actionContentDescription: String? = null,
+    onAction: (() -> Unit)? = null,
+    actionIcon: (@Composable () -> Unit)? = null,
+) {
+    Row(
+        modifier = modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = title,
+            modifier = Modifier.weight(1f),
+        )
+        if (actionContentDescription != null && onAction != null && actionIcon != null) {
+            YanamixIconButton(
+                onClick = onAction,
+                contentDescription = actionContentDescription,
+                icon = actionIcon,
+            )
+        }
+    }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -128,6 +163,10 @@ fun YanamixModalSheet(
  *   [YanamixPanelHeight.WrapContent] 下作为「占窗口高度的最大高度上限」。
  * @param heightMode 高度模式。[YanamixPanelHeight.Fixed]（默认）固定高度，用于承载自身拖拽手势的面板；
  *   [YanamixPanelHeight.WrapContent] 随内容高度伸缩，仅以 [heightFraction]×窗口高度为上限。
+ * @param shape 面板形状。默认保持既有 `large`；需要与标准 [YanamixDialog] 同族时，调用方可传
+ *   `MaterialTheme.shapes.extraLarge`，且不会影响仍沿用默认值的页面。
+ * @param containerColor 面板容器色。默认保持既有 `surface`；标准弹窗同族面板可传
+ *   `MaterialTheme.colorScheme.surfaceContainerHigh`。
  */
 @Composable
 fun YanamixCenteredPanel(
@@ -137,6 +176,8 @@ fun YanamixCenteredPanel(
     maxWidth: Dp? = null,
     heightFraction: Float = 0.7f,
     heightMode: YanamixPanelHeight = YanamixPanelHeight.Fixed,
+    shape: Shape = MaterialTheme.shapes.large,
+    containerColor: Color = MaterialTheme.colorScheme.surface,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     // WrapContent 模式需按窗口高度的百分比换算出最大高度上限（R6 明确产品需求：
@@ -166,8 +207,8 @@ fun YanamixCenteredPanel(
                     },
                 )
                 .then(heightModifier),
-            shape = MaterialTheme.shapes.large,
-            color = MaterialTheme.colorScheme.surface,
+            shape = shape,
+            color = containerColor,
             tonalElevation = 6.dp,
         ) {
             Column(content = content)
@@ -200,6 +241,9 @@ fun YanamixPanelHeader(
     onClose: () -> Unit,
     closeContentDescription: String,
     modifier: Modifier = Modifier,
+    actionContentDescription: String? = null,
+    onAction: (() -> Unit)? = null,
+    actionIcon: (@Composable () -> Unit)? = null,
 ) {
     Column(modifier = modifier.fillMaxWidth()) {
         Row(
@@ -215,6 +259,13 @@ fun YanamixPanelHeader(
                 color = MaterialTheme.colorScheme.onSurface,
                 modifier = Modifier.weight(1f),
             )
+            if (actionContentDescription != null && onAction != null && actionIcon != null) {
+                YanamixIconButton(
+                    onClick = onAction,
+                    contentDescription = actionContentDescription,
+                    icon = actionIcon,
+                )
+            }
             YanamixIconButton(
                 onClick = onClose,
                 contentDescription = closeContentDescription,

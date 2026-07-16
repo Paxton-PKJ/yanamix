@@ -88,6 +88,16 @@ internal class JnaWindowsMpvNativeApiProvider(
             }
         }
 
+        // 免安装发行版（createDistributable / packageDistributionForCurrentOS）不会经由 run 任务的
+        // jvmArgs/PATH 注入 dll 路径，故打包时把整套 Windows libmpv dll 放入 Compose appResources，
+        // 运行时经 compose.application.resources.dir 暴露。以绝对路径加载 libmpv-2.dll 时，Windows 的
+        // alternate search order 会在该 dll 所在目录解析其依赖 dll（avcodec-60 等），无需改动 PATH。
+        for (path in composeResourcesDlls()) {
+            loadCandidate(path.absolutePathString(), "Compose application resources", attempts)?.let {
+                return Result.success(it)
+            }
+        }
+
         for (path in defaultSpikeRuntimeDlls()) {
             loadCandidate(path.absolutePathString(), "Stage 6.1 worktree runtime", attempts)?.let {
                 return Result.success(it)
@@ -124,6 +134,22 @@ internal class JnaWindowsMpvNativeApiProvider(
         } else {
             listOf(resolved)
         }
+    }
+
+    private fun composeResourcesDlls(): List<Path> {
+        // compose.application.resources.dir 由 Compose Desktop 运行时（含免安装发行版）指向已合并的
+        // appResources 目录：构建时 common 与 windows-x64 子目录内容会被平铺进同一目录，运行时不再保留
+        // windows-x64 层级。这里优先按平铺后的根目录查找，并保留 windows-x64 子目录作为兜底，兼容两种布局。
+        val resourcesDir = System.getProperty("compose.application.resources.dir")
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() }
+            ?: return emptyList()
+        val root = Path.of(resourcesDir)
+        return listOf(root, root.resolve("windows-x64"))
+            .flatMap { base ->
+                listOf(base.resolve("libmpv-2.dll"), base.resolve("mpv-2.dll"))
+            }
+            .filter(Files::isRegularFile)
     }
 
     private fun defaultSpikeRuntimeDlls(): List<Path> {

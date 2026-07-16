@@ -8,6 +8,7 @@ import me.paxton.yanamix.domain.media.Genre
 import me.paxton.yanamix.domain.media.GenreQuery
 import me.paxton.yanamix.domain.media.LibraryQuery
 import me.paxton.yanamix.domain.media.LibrarySummary
+import me.paxton.yanamix.domain.media.MediaCollectionCounts
 import me.paxton.yanamix.domain.media.MediaDetail
 import me.paxton.yanamix.domain.media.MediaItem
 import me.paxton.yanamix.domain.media.MediaQuery
@@ -34,6 +35,18 @@ interface MediaDatasource {
     suspend fun resolveServerName(request: DatasourceServerNameRequest): DatasourceResult<String?> =
         DatasourceResult.Success(null)
 
+    /**
+     * 解析服务器自报名称与后台版本。默认复用 [resolveServerName] 以兼容现有数据源；支持版本的实现应覆盖本方法，
+     * 并从同一次系统信息响应返回两个字段。
+     */
+    suspend fun resolveServerInfo(request: DatasourceServerNameRequest): DatasourceResult<DatasourceServerInfo?> =
+        when (val result = resolveServerName(request)) {
+            is DatasourceResult.Success -> DatasourceResult.Success(
+                result.value?.let { name -> DatasourceServerInfo(serverName = name) },
+            )
+            is DatasourceResult.Failure -> result
+        }
+
     suspend fun authenticate(request: DatasourceAuthRequest): DatasourceResult<DatasourceAuthSession>
 
     suspend fun restoreSession(session: DatasourceAuthSession): DatasourceResult<DatasourceAuthSession>
@@ -41,6 +54,12 @@ interface MediaDatasource {
     suspend fun logout(session: DatasourceAuthSession): DatasourceResult<Unit>
 
     suspend fun libraries(session: DatasourceAuthSession, query: LibraryQuery): DatasourceResult<List<LibrarySummary>>
+
+    suspend fun collectionCounts(session: DatasourceAuthSession): DatasourceResult<MediaCollectionCounts> =
+        DatasourceResult.Failure(DatasourceError.Unsupported("Media collection counts are not supported by this datasource."))
+
+    suspend fun lastPlayedDate(session: DatasourceAuthSession): DatasourceResult<kotlin.time.Instant?> =
+        DatasourceResult.Failure(DatasourceError.Unsupported("Last played date is not supported by this datasource."))
 
     suspend fun latest(session: DatasourceAuthSession, query: MediaQuery): DatasourceResult<PagedResult<MediaItem>>
 

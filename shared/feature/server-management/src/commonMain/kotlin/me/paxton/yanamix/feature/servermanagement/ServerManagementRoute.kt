@@ -11,6 +11,7 @@ fun ServerManagementRoute(
     onServerActivated: (ServerProfile) -> Unit,
     onManageIcons: () -> Unit,
     onPickServerIcon: (ServerProfile) -> Unit,
+    activeServerId: me.paxton.yanamix.domain.id.ServerId? = null,
     requestedEditServerId: me.paxton.yanamix.domain.id.ServerId? = null,
     onRequestedEditServerHandled: () -> Unit = {},
     onSidebarServersChanged: () -> Unit = {},
@@ -21,6 +22,7 @@ fun ServerManagementRoute(
 
     ServerManagementScreen(
         state = state,
+        activeServerId = activeServerId,
         requestedEditServerId = requestedEditServerId,
         onRequestedEditServerHandled = onRequestedEditServerHandled,
         onRetry = { holder.retry() },
@@ -45,12 +47,17 @@ fun ServerManagementRoute(
         onServerPinnedToSidebarChanged = { server, pinned ->
             holder.updateServerPinnedToSidebar(server, pinned, onSidebarServersChanged)
         },
+        onUsernameVisibleChanged = { serverId, visible -> holder.setUsernameVisible(serverId, visible) },
+        onLastPlayedVisibleChanged = { serverId, visible -> holder.setLastPlayedVisible(serverId, visible) },
         onDisplayModeChanged = { mode -> holder.setDisplayMode(mode) },
         onIconPresentationChanged = { presentation -> holder.setIconPresentation(presentation) },
         onServerOrderChanged = { serverIds -> holder.reorderServers(serverIds) },
         onManageIcons = onManageIcons,
         onPickServerIcon = onPickServerIcon,
         onOpenCategoryManager = { server -> holder.openCategoryManager(server) },
+        onOpenTagEditor = { server -> holder.openTagEditor(server) },
+        onCloseTagEditor = { holder.closeTagEditor() },
+        onServerCustomTagsChanged = { serverId, tags -> holder.replaceServerCustomTags(serverId, tags) },
         onCloseCategoryManager = { holder.closeCategoryManager() },
         onCategoryVisibleChange = { libraryId, visible -> holder.setCategoryVisible(libraryId, visible) },
         onCategoryReorder = { orderedIds -> holder.reorderCategories(orderedIds) },

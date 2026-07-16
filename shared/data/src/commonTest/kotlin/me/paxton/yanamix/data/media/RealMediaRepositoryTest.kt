@@ -29,6 +29,7 @@ import me.paxton.yanamix.domain.media.Genre
 import me.paxton.yanamix.domain.media.GenreQuery
 import me.paxton.yanamix.domain.media.LibraryQuery
 import me.paxton.yanamix.domain.media.LibrarySummary
+import me.paxton.yanamix.domain.media.MediaCollectionCounts
 import me.paxton.yanamix.domain.media.MediaDetail
 import me.paxton.yanamix.domain.media.MediaItem
 import me.paxton.yanamix.domain.media.MediaQuery
@@ -66,6 +67,33 @@ class RealMediaRepositoryTest {
         assertEquals("media-1", search.value.first().ref.mediaId.value)
         assertEquals(listOf("Movie"), suggestions.value)
         assertEquals("media-1", details.value.ref.mediaId.value)
+    }
+
+    @Test
+    fun collectionCountsUsesStoredCurrentUserSession() = runTest {
+        val serverId = ServerId("server-1")
+        val settingsStore = MemorySettingsStore()
+        val tokenStore = MemoryTokenStore()
+        writeStoredSession(settingsStore, tokenStore, serverId)
+        val datasource = FakeLibraryDatasource()
+        val repository = RealMediaRepository(datasource, settingsStore, tokenStore)
+
+        val result = repository.collectionCounts(serverId)
+
+        val success = assertIs<DomainResult.Success<MediaCollectionCounts>>(result)
+        assertEquals(3, success.value.movieCount)
+        assertEquals(null, success.value.seriesCount)
+        assertEquals("user-1", datasource.collectionCountsUserId)
+    }
+
+    @Test
+    fun collectionCountsWithoutStoredSessionReturnsUnauthorized() = runTest {
+        val repository = RealMediaRepository(FakeLibraryDatasource(), MemorySettingsStore(), MemoryTokenStore())
+
+        val result = repository.collectionCounts(ServerId("missing"))
+
+        val failure = assertIs<DomainResult.Failure>(result)
+        assertIs<DomainError.Unauthorized>(failure.error)
     }
 
     @Test
@@ -135,6 +163,9 @@ class RealMediaRepositoryTest {
     }
 
     private open class FakeLibraryDatasource : MediaDatasource {
+        var collectionCountsUserId: String? = null
+            private set
+
         override val identity = DatasourceIdentity(DatasourceId("emby"), DatasourceKind.MediaServer, "Emby")
         override val capabilities = DatasourceCapabilities()
 
@@ -146,6 +177,26 @@ class RealMediaRepositoryTest {
         override suspend fun libraries(session: DatasourceAuthSession, query: LibraryQuery): DatasourceResult<List<LibrarySummary>> = DatasourceResult.Success(
             listOf(LibrarySummary(LibraryId("library-1"), query.serverId, "Movies", setOf(MediaType.Movie))),
         )
+
+        override suspend fun collectionCounts(session: DatasourceAuthSession): DatasourceResult<MediaCollectionCounts> {
+            collectionCountsUserId = session.user.id.value
+            return DatasourceResult.Success(
+                MediaCollectionCounts(
+                    movieCount = 3,
+                    seriesCount = null,
+                    episodeCount = null,
+                    artistCount = null,
+                    programCount = null,
+                    trailerCount = null,
+                    songCount = null,
+                    albumCount = null,
+                    musicVideoCount = null,
+                    boxSetCount = null,
+                    bookCount = null,
+                    itemCount = null,
+                ),
+            )
+        }
 
         override suspend fun latest(session: DatasourceAuthSession, query: MediaQuery): DatasourceResult<PagedResult<MediaItem>> = browse(session, query)
 

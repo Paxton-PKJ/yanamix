@@ -3,6 +3,7 @@ package me.paxton.yanamix.feature.details
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -18,6 +19,7 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -50,6 +52,7 @@ import androidx.compose.material3.AssistChip
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.LinearWavyProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Icon
@@ -57,6 +60,8 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
 import androidx.compose.material3.VerticalDivider
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AspectRatio
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
@@ -64,6 +69,7 @@ import androidx.compose.material.icons.filled.ImageNotSupported
 import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.Public
+import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.Subtitles
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.runtime.Composable
@@ -95,6 +101,7 @@ import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import coil3.Image
 import org.jetbrains.compose.resources.DrawableResource
 import org.jetbrains.compose.resources.painterResource
@@ -137,6 +144,8 @@ import me.paxton.yanamix.ui.foundation.theme.cornerRadiusM
 import me.paxton.yanamix.ui.foundation.theme.focusHighlight
 import me.paxton.yanamix.ui.foundation.theme.iconSizeLarge
 import me.paxton.yanamix.ui.foundation.theme.iconSizeSmall
+import me.paxton.yanamix.ui.foundation.theme.posterHeight
+import me.paxton.yanamix.ui.foundation.theme.posterWidth
 import me.paxton.yanamix.ui.foundation.theme.spacingL
 import me.paxton.yanamix.ui.foundation.theme.spacingM
 import me.paxton.yanamix.ui.foundation.theme.spacingS
@@ -1648,6 +1657,8 @@ private fun CrossServerSection(
                 items(state.matches, key = { "${it.server.id.value}-${it.ref.mediaId.value}" }) { match ->
                     CrossServerMatchCard(
                         match = match,
+                        evaluationState = state.episodeEvaluation,
+                        appDisplayLanguage = appDisplayLanguage,
                         strings = strings,
                         // 当前服务器自身不可点（已在此详情页），其余命中点击导航到对应服务器的详情。
                         onClick = if (match.isCurrentServer) null else { { onMatchClick(match.ref) } },
@@ -1661,70 +1672,350 @@ private fun CrossServerSection(
 @Composable
 private fun CrossServerMatchCard(
     match: MediaMatch,
+    evaluationState: CrossServerEpisodeEvaluationState,
+    appDisplayLanguage: AppDisplayLanguage,
     strings: CrossServerStrings,
     onClick: (() -> Unit)?,
 ) {
-    val posterUrl = match.item.images.firstOrNull { it.kind == MediaImageKind.Primary }?.url
-    // 卡片样式与演职人员卡（CreditCard）一致：YanamixHighlightableCard + 悬停/聚焦缩放；
-    // 标题仍仅显示服务器名（ADR-0042 surface 4）。当前服务器不可点（已在此详情页）。
-    YanamixHighlightableCard(
-        onClick = { onClick?.invoke() },
-        enabled = onClick != null,
-        contentDescription = match.server.name,
-        color = MaterialTheme.colorScheme.surface,
-        contentColor = MaterialTheme.colorScheme.onSurface,
-        contentPadding = PaddingValues(cardHighlightPadding),
+    val presentation = crossServerCardPresentation(
+        match = match,
+        evaluationState = evaluationState,
+        language = appDisplayLanguage,
+    )
+    val posterUrl = crossServerPosterUrl(match)
+    var posterLoaded by remember(posterUrl) { mutableStateOf(false) }
+    val hoverInteractionSource = remember { MutableInteractionSource() }
+    val cardInteractionSource = remember { MutableInteractionSource() }
+    val isHovered by hoverInteractionSource.collectIsHoveredAsState()
+    val isFocused by cardInteractionSource.collectIsFocusedAsState()
+    val isPressed by cardInteractionSource.collectIsPressedAsState()
+    val isHighlighted = isHovered || isFocused || isPressed
+    val cardScale by animateFloatAsState(
+        targetValue = if (isHighlighted) 1.04f else 1f,
+        animationSpec = spring(),
+        label = "crossServerCardScale",
+    )
+    val shadowElevation by animateDpAsState(
+        targetValue = if (isHighlighted) 10.dp else 0.dp,
+        animationSpec = spring(),
+        label = "crossServerCardShadow",
+    )
+    val cardShape = RoundedCornerShape(cornerRadiusM)
+    val cardContentDescription = buildList {
+        add(presentation.serverName)
+        presentation.episodeLabel?.let { add(it) }
+        presentation.status?.let { add(it) }
+        presentation.deliveryLabel?.let { add(it) }
+        presentation.mediaInfoRows.forEach { row -> add("${row.label} ${row.value}") }
+        presentation.recommendationDescription?.let { add(it) }
+        if (presentation.isWeakMatch) add(strings.maybeMatch)
+    }.joinToString(", ")
+    Box(
+        modifier = Modifier
+            .width(posterWidth + cardHighlightPadding * 2)
+            .height(posterHeight + cardHighlightPadding * 2)
+            .hoverable(hoverInteractionSource),
+        contentAlignment = Alignment.Center,
     ) {
-        val isHighlighted = LocalCardHighlighted.current
-        val imageScale by animateFloatAsState(
-            targetValue = if (isHighlighted) 1.06f else 1f,
-            animationSpec = spring(),
-            label = "crossServerImageScale",
-        )
-        Column(
-            modifier = Modifier.width(120.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
+        Box(
+            modifier = Modifier
+                .width(posterWidth)
+                .height(posterHeight)
+                .graphicsLayer {
+                    scaleX = cardScale
+                    scaleY = cardScale
+                    this.shadowElevation = shadowElevation.toPx()
+                    shape = cardShape
+                    clip = false
+                },
         ) {
-            Box(
-                modifier = Modifier
-                    .width(120.dp)
-                    .height(180.dp)
-                    .graphicsLayer(scaleX = imageScale, scaleY = imageScale)
-                    .clip(RoundedCornerShape(cornerRadiusM))
-                    .background(MaterialTheme.colorScheme.surfaceVariant),
-                contentAlignment = Alignment.Center,
+            YanamixHighlightableCard(
+                onClick = { onClick?.invoke() },
+                modifier = Modifier.fillMaxSize(),
+                enabled = onClick != null,
+                interactionSource = cardInteractionSource,
+                shape = cardShape,
+                contentDescription = cardContentDescription,
+                color = MaterialTheme.colorScheme.surfaceVariant,
+                contentColor = if (posterLoaded) Color.White else MaterialTheme.colorScheme.onSurface,
+                border = BorderStroke(
+                    width = 1.dp,
+                    color = if (posterLoaded) {
+                        Color.White.copy(alpha = 0.18f)
+                    } else {
+                        MaterialTheme.colorScheme.outlineVariant
+                    },
+                ),
+                contentPadding = PaddingValues(0.dp),
             ) {
-                if (posterUrl != null) {
-                    AsyncMediaImage(
-                        url = posterUrl,
-                        contentDescription = match.item.title,
-                        modifier = Modifier.matchParentSize(),
-                        contentScale = ContentScale.Crop,
-                    )
+                val primaryTextColor = if (posterLoaded) Color.White else MaterialTheme.colorScheme.onSurface
+                val secondaryTextColor = if (posterLoaded) {
+                    Color.White.copy(alpha = 0.76f)
+                } else {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                }
+                val accentColor = MaterialTheme.colorScheme.primary
+                val errorTextColor = if (posterLoaded) {
+                    MaterialTheme.colorScheme.errorContainer
+                } else {
+                    MaterialTheme.colorScheme.error
+                }
+
+                Box(modifier = Modifier.fillMaxSize()) {
+                    posterUrl?.let { url ->
+                        AsyncMediaImage(
+                            url = url,
+                            contentDescription = "",
+                            modifier = Modifier.fillMaxSize(),
+                            contentScale = ContentScale.Crop,
+                            placeholderLabel = null,
+                            loadingContent = {},
+                            errorContent = {},
+                            onSuccess = { posterLoaded = true },
+                            onError = { posterLoaded = false },
+                        )
+                    }
+                    if (posterLoaded) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(Color.Black.copy(alpha = 0.34f)),
+                        )
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(
+                                    Brush.horizontalGradient(
+                                        colorStops = arrayOf(
+                                            0f to Color.Black.copy(alpha = 0.70f),
+                                            0.58f to Color.Black.copy(alpha = 0.28f),
+                                            1f to Color.Transparent,
+                                        ),
+                                    ),
+                                ),
+                        )
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(
+                                    Brush.verticalGradient(
+                                        colorStops = arrayOf(
+                                            0f to Color.Black.copy(alpha = 0.08f),
+                                            0.44f to Color.Transparent,
+                                            1f to Color.Black.copy(alpha = 0.80f),
+                                        ),
+                                    ),
+                                ),
+                        )
+                    }
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(7.dp),
+                    ) {
+                        Text(
+                            text = presentation.serverName,
+                            style = MaterialTheme.typography.titleMedium.copy(lineHeight = 18.sp),
+                            color = primaryTextColor,
+                            fontWeight = FontWeight.Bold,
+                            // 产品要求卡片固定为海报尺寸；标题保留两行，避免异常长服务器名挤掉状态与质量信息。
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(
+                                end = when {
+                                    presentation.isCurrentServer && presentation.isRecommended -> 52.dp
+                                    presentation.isCurrentServer || presentation.isRecommended -> 26.dp
+                                    else -> 0.dp
+                                },
+                            ),
+                        )
+                        Spacer(Modifier.height(1.dp))
+                        if (presentation.episodeLabel != null || presentation.isWeakMatch) {
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(spacingXS),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                presentation.episodeLabel?.let { episodeLabel ->
+                                    Text(
+                                        text = episodeLabel,
+                                        style = MaterialTheme.typography.labelMedium.copy(lineHeight = 14.sp),
+                                        color = secondaryTextColor,
+                                    )
+                                }
+                                if (presentation.isWeakMatch) {
+                                    Text(
+                                        text = strings.maybeMatch,
+                                        style = MaterialTheme.typography.labelSmall.copy(lineHeight = 12.sp),
+                                        color = accentColor,
+                                        fontWeight = FontWeight.SemiBold,
+                                    )
+                                }
+                            }
+                        }
+                        Spacer(Modifier.height(4.dp))
+                        Box(
+                            modifier = Modifier
+                                .width(22.dp)
+                                .height(1.dp)
+                                .background(accentColor),
+                        )
+                        Spacer(Modifier.height(5.dp))
+                        if (presentation.status != null && presentation.statusKind != null) {
+                            CrossServerStatusPill(
+                                label = presentation.status,
+                                kind = presentation.statusKind,
+                                accentColor = accentColor,
+                                errorColor = errorTextColor,
+                                textColor = primaryTextColor,
+                                posterLoaded = posterLoaded,
+                            )
+                        }
+                        Spacer(Modifier.weight(1f))
+                        if (presentation.mediaInfoRows.isNotEmpty()) {
+                            Column(modifier = Modifier.fillMaxWidth()) {
+                                presentation.mediaInfoRows.forEachIndexed { index, row ->
+                                    CrossServerMediaInfo(
+                                        row = row,
+                                        iconColor = accentColor,
+                                        labelColor = secondaryTextColor,
+                                        valueColor = primaryTextColor,
+                                    )
+                                    if (index < presentation.mediaInfoRows.lastIndex) {
+                                        HorizontalDivider(
+                                            modifier = Modifier.padding(start = 21.dp),
+                                            thickness = 0.5.dp,
+                                            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.42f),
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if (presentation.isCurrentServer || presentation.isRecommended) {
+                        Row(
+                            modifier = Modifier.align(Alignment.TopEnd).padding(7.dp),
+                            horizontalArrangement = Arrangement.spacedBy(3.dp),
+                        ) {
+                            if (presentation.isCurrentServer) {
+                                CrossServerIdentityMarker(icon = Icons.Default.Check)
+                            }
+                            if (presentation.isRecommended) {
+                                CrossServerIdentityMarker(icon = Icons.Default.Star)
+                            }
+                        }
+                    }
                 }
             }
-            // 服务器名（该命中所在服务器）。当前服务器额外标「当前」，弱键命中标「可能是」。
-            Text(
-                text = if (match.isCurrentServer) strings.currentServer(match.server.name) else match.server.name,
-                style = MaterialTheme.typography.bodyMedium,
-                color = if (match.isCurrentServer) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
-                textAlign = TextAlign.Center,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.padding(top = spacingXS).fillMaxWidth(),
-            )
-            if (match.confidence == MatchConfidence.Weak) {
-                Text(
-                    text = strings.maybeMatch,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    textAlign = TextAlign.Center,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-            }
         }
+    }
+}
+
+@Composable
+private fun CrossServerStatusPill(
+    label: String,
+    kind: CrossServerCardStatusKind,
+    accentColor: Color,
+    errorColor: Color,
+    textColor: Color,
+    posterLoaded: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    val toneColor = if (kind == CrossServerCardStatusKind.Unavailable) errorColor else accentColor
+    val statusIcon = when (kind) {
+        CrossServerCardStatusKind.Unavailable -> Icons.Default.ImageNotSupported
+        CrossServerCardStatusKind.Checking -> null
+    }
+    Row(
+        modifier = modifier
+            .heightIn(min = 20.dp)
+            .clip(RoundedCornerShape(cornerRadiusM))
+            .background(
+                if (posterLoaded) Color.Black.copy(alpha = 0.24f) else MaterialTheme.colorScheme.surface,
+            )
+            .border(0.75.dp, toneColor.copy(alpha = 0.78f), RoundedCornerShape(cornerRadiusM))
+            .padding(horizontal = 5.dp, vertical = 2.dp),
+        horizontalArrangement = Arrangement.spacedBy(3.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (kind == CrossServerCardStatusKind.Checking) {
+            CircularProgressIndicator(
+                modifier = Modifier.size(12.dp),
+                color = toneColor,
+                strokeWidth = 1.5.dp,
+            )
+        } else if (statusIcon != null) {
+            Icon(
+                imageVector = statusIcon,
+                contentDescription = null,
+                modifier = Modifier.size(13.dp),
+                tint = toneColor,
+            )
+        }
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall.copy(lineHeight = 12.sp),
+            color = textColor,
+            fontWeight = FontWeight.SemiBold,
+        )
+    }
+}
+
+@Composable
+private fun CrossServerMediaInfo(
+    row: CrossServerMediaInfoRow,
+    iconColor: Color,
+    labelColor: Color,
+    valueColor: Color,
+) {
+    val icon = when (row.kind) {
+        CrossServerMediaInfoKind.Resolution -> Icons.Default.AspectRatio
+        CrossServerMediaInfoKind.Video -> Icons.Default.Movie
+        CrossServerMediaInfoKind.Audio -> Icons.Default.MusicNote
+    }
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            modifier = Modifier.size(15.dp),
+            tint = iconColor,
+        )
+        Spacer(Modifier.width(6.dp))
+        Column {
+            Text(
+                text = row.label,
+                style = MaterialTheme.typography.labelSmall.copy(lineHeight = 11.sp),
+                color = labelColor,
+            )
+            Text(
+                text = row.value,
+                style = MaterialTheme.typography.bodySmall.copy(lineHeight = 14.sp),
+                color = valueColor,
+                fontWeight = FontWeight.Medium,
+            )
+        }
+    }
+}
+
+@Composable
+private fun CrossServerIdentityMarker(
+    icon: ImageVector,
+    modifier: Modifier = Modifier,
+) {
+    Box(
+        modifier = modifier
+            .size(24.dp)
+            .background(MaterialTheme.colorScheme.primary, CircleShape),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            modifier = Modifier.size(15.dp),
+            tint = MaterialTheme.colorScheme.onPrimary,
+        )
     }
 }
 
@@ -1733,7 +2024,6 @@ private data class CrossServerStrings(
     val loading: String,
     val maybeMatch: String,
     val singleServerFallback: String,
-    val currentServer: (String) -> String,
     val error: (String) -> String,
 )
 
@@ -1748,7 +2038,6 @@ private fun crossServerStrings(appDisplayLanguage: AppDisplayLanguage): CrossSer
             loading = "正在跨服务器查找同一部…",
             maybeMatch = "可能是",
             singleServerFallback = "当前仅一台服务器参与聚合，暂以单服务器展示。标记至少两台服务器后即可跨服务器对照。",
-            currentServer = { name -> "$name（当前）" },
             error = { message -> "跨服务器查找失败：$message" },
         )
         else -> CrossServerStrings(
@@ -1756,7 +2045,6 @@ private fun crossServerStrings(appDisplayLanguage: AppDisplayLanguage): CrossSer
             loading = "Searching the same title across servers…",
             maybeMatch = "Possible match",
             singleServerFallback = "Only one server participates in aggregation, showing a single server for now. Mark at least two servers to compare across servers.",
-            currentServer = { name -> "$name (current)" },
             error = { message -> "Cross-server lookup failed: $message" },
         )
     }
@@ -2421,7 +2709,7 @@ private fun formatSize(bytes: Long): String {
 }
 
 // 比特率：bps → kbps（整数）。与 buildTags 中 "${it / 1000} kbps" 保持一致口径。
-private fun formatBitrate(bitrate: Long): String = "${bitrate / 1000} kbps"
+internal fun formatBitrate(bitrate: Long): String = "${bitrate / 1000} kbps"
 
 // 数值型字段（级别 / 帧率等）：整数去掉 ".0" 尾巴，非整数保留原值。不做四舍五入、不截断。
 private fun formatNumber(value: Double): String =

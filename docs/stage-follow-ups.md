@@ -44,6 +44,10 @@
 
 ## Stage 8
 
+- [ ] 在 Stage 8 补充：在真实 Android 与 TV/遥控器环境复验详情页跨服务器海报背景卡。验证：`140.dp × 210.dp` 卡片在触控窄屏横向 rail 中不被压缩；Primary 海报加载/失败时文字保持可读；Checking、失败、当前/优选右上角主题圆标与三段真实质量信息不溢出；TV 焦点使整卡在预留阴影空间内放大并显示阴影，rail 不重排且阴影不被卡片覆盖；当前服务器卡不可点击、其他服务器卡正确导航。原因：本轮已有 Desktop 800×600 真实运行基础，但没有 Android 真机或 TV 遥控器环境，不能以编译代替触控和 DPAD 视觉证据。
+
+- [ ] 在 Stage 8 补充：人工 Desktop 与 TV/遥控器复验“聚合与优选”详细顺序交互。验证：Desktop 指针拖动八项手柄可跨行重排、拖拽结束只持久化一次、写失败恢复最后成功顺序；TV/DPAD 可聚焦每项上移/下移按钮，首项上移与末项下移禁用，返回后顺序保持。原因：本轮 Desktop 已验证八项展示、上下按钮、恢复默认、两级禁用与三预设，代码复用现有 `LibraryCategoryManager` reorderable 范式；Computer Use 通用 drag 未触发 Compose reorder，不能以手柄存在或自动化坐标拖拽代替人工/遥控器验收。
+
 - [ ] 在 Stage 8 当前任务补充：按 ADR-0030 v1.8 / Stage Plan v1.157 完成媒体库整页图片链式预热，并在 Android/Desktop 真实运行中验证终态遍历、磁盘复用、无重复网络、handle 与内存行为。原因：v1.156 只规划单相邻 MediaRow tracer，已被用户最终“全部实际图片后台预热”目标取代。
 
 - [x] 在 Stage 8 补充：实现收藏状态的通用建模、展示与写入能力，并核对 `POST` / `DELETE /Users/{UserId}/FavoriteItems/{Id}`。原因：ADR-0012 已评估 `IsFavorite` 不属于 Stage 5 播放业务层交付范围，收藏会影响 domain、Details 动作和 datasource user-data 写入契约，应作为独立功能处理。完成：见 Stage 8 plan v1.40。
@@ -64,6 +68,8 @@
 - [ ] 在 Stage 8 补充：评估「切换服务器时保留旧服务器内容直至新数据就绪」（ADR-0044 v1.1 §5.3 Option B）。原因：本轮切服过渡采用 Option A——`entry<AppRoute.Library>` 内容层包一层 `AnimatedContent`（以 `activeServer.id` 为 key，淡入淡出）柔化「瞬间闪回加载态」。但根因是 `libraryHolder` 以 `activeServer?.id` 为 `remember` key，切服即被重建回 Loading 态，Option A 只淡化闪烁、不消除中间 Loading 帧。Option B 需改造 Holder 生命周期：切服时保留旧 `libraryHolder` 及其已加载内容，待新服务器 `LibraryStateHolder` 拉到首屏数据后再切换、并让过渡在「旧内容 → 新内容」之间发生（而非「旧内容 → Loading → 新内容」）。涉及 `LibraryStateHolder`/`SearchStateHolder`/`FavoritesStateHolder` 的 keyed-remember 重建策略与 app-shell 持有方式，属跨模块状态生命周期改造，不阻塞本轮交付，单独评估。
 
 - [ ] 在 Stage 8 补充：在真实 Android 与 Desktop 运行环境执行缓存/图片矩阵及 H-01–H-04（`0.dp` preload、small→large constrained quality、hero `Size.ORIGINAL` residency、512 MiB/25% capacity）。原因：自动化测试、双平台编译与 SQLDelight migration verification 均已通过，但真实运行环境仍不可用；在取得运行证据前不得调整 sizing/capacity/loader lifecycle。SQLDelight worker native loading 已在 Stage 8 v1.148 通过同版本 DLL fallback 解决；同时复验 v1.153：推荐轮播同一图片 settle 后无黑闪；预加载在目标页可见前完成时翻页无缝直显且无动画；目标页可见时仍 pending，则网络/磁盘/本地异步完成后只播放一次既有 300ms 过渡；并复验图标管理首轮并发缓存完成时无内容反复跳变。
+
+- [ ] 在 Stage 8 补充：在真实 Android、Desktop 与 TV/遥控器环境验证服务器管理 List/Grid 卡片信息密度、长名称/状态换行、网格跨行拖拽、来源比较卡 Checking/失败/自动优选展示及焦点可读性。原因：本轮自动化测试与 Android Mobile/TV/Desktop 三端编译均通过，但当前没有真实运行截图和遥控器焦点证据；取得证据前不得调整卡片宽度或宣称视觉验收完成。
 
 ## Stage 9
 

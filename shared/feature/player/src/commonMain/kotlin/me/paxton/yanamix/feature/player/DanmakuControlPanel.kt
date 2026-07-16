@@ -15,6 +15,8 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
@@ -31,8 +33,6 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.SearchOff
@@ -78,6 +78,7 @@ import me.paxton.yanamix.ui.foundation.component.YanamixSwitchRow
 import me.paxton.yanamix.ui.foundation.component.YanamixTextButton
 import me.paxton.yanamix.ui.foundation.component.YanamixTextField
 import me.paxton.yanamix.ui.foundation.component.YanamixTonalButton
+import me.paxton.yanamix.ui.foundation.component.YanamixToggleTag
 import me.paxton.yanamix.ui.foundation.i18n.localizedAppText
 import me.paxton.yanamix.videoplayer.ui.LocalOverlayViewportSize
 import me.paxton.yanamix.videoplayer.ui.LocalPanelExpandTarget
@@ -111,14 +112,14 @@ internal fun DanmakuControlPanel(
     modifier: Modifier = Modifier,
 ) {
     var showManualDialog by remember { mutableStateOf(false) }
-    var showBlocklistDialog by remember { mutableStateOf(false) }
+    var showFilterAddDialog by remember { mutableStateOf(false) }
 
-    // 打开中央弹窗（手动选集 / 屏蔽词管理）时收起弹幕设置面板：把面板展开目标强制翻转为 false，
+    // 打开中央弹窗（手动选集 / 添加过滤器）时收起弹幕设置面板：把面板展开目标强制翻转为 false，
     // 让各分组卡片播放「向右滑出」的收起动画（复用 StaggeredPanelItem 的错峰弹性）。弹窗关闭后恢复
     // 真实展开目标，卡片再滑回来。注意：宿主 Popup 仍保持挂载（弹幕菜单按钮仍是展开态），故弹窗作为
     // 兄弟节点不被卸载。两弹窗互斥（任一打开即收起卡片 → 另一入口随卡片滑出不可见，不会并发）。
     val panelExpandTarget = LocalPanelExpandTarget.current
-    val cardsExpandTarget = panelExpandTarget && !showManualDialog && !showBlocklistDialog
+    val cardsExpandTarget = panelExpandTarget && !showManualDialog && !showFilterAddDialog
 
     // 不在此处加 verticalScroll：本面板渲染在 PlayerOverlayDropdownMenu 的 Popup 内，该 Popup 的
     // Column 已带 verticalScroll。双层 verticalScroll 嵌套会让内层在无限高度约束下测量而崩溃。
@@ -271,12 +272,21 @@ internal fun DanmakuControlPanel(
             )
         }
 
-        // 屏蔽词（item 6）：卡片内只放一行入口——显示规则数/生效数 + 编辑按钮打开管理弹窗，
-        // 列表查看/删除与添加均收纳进弹窗。与设置页 D5 共享持久化源，命中弹幕在渲染层即时过滤。
-        GroupCard(index = 6, title = localizedAppText(simplifiedChinese = "屏蔽词", english = "Blocklist")) {
-            BlocklistSummaryRow(
+        // 弹幕过滤（item 6）：卡片内直接展示可换行标签；标题行加号只打开轻量添加弹窗。
+        // 与设置页 D5 共享持久化源，标签启停/删除后命中弹幕在渲染层即时过滤。
+        GroupCard(
+            index = 6,
+            title = localizedAppText(simplifiedChinese = "弹幕过滤", english = "Danmaku filtering"),
+            titleActionContentDescription = localizedAppText(
+                simplifiedChinese = "添加弹幕过滤器",
+                english = "Add danmaku filter",
+            ),
+            onTitleAction = { showFilterAddDialog = true },
+        ) {
+            FilterTagFlow(
                 blocklist = blocklist,
-                onOpenManage = { showBlocklistDialog = true },
+                onToggle = onToggleBlocklistEntry,
+                onDelete = onRemoveBlocklistEntry,
             )
         }
 
@@ -301,15 +311,12 @@ internal fun DanmakuControlPanel(
         onDismiss = { showManualDialog = false },
     )
 
-    // 屏蔽词管理弹窗：与手动选集弹窗同为面板兄弟节点（不在收起动画 Column 内），从播放器中央弹出、
-    // 半透明、带进出动画。列表查看/启停/删除 + 底部内联添加（输入框+正则开关+校验+添加按钮）。
-    BlocklistManageDialog(
-        visible = showBlocklistDialog,
+    // 添加过滤器弹窗：保留 overlay Popup 形态，避免平台 Dialog 逃逸独立 overlay HWND。
+    AddFilterDialog(
+        visible = showFilterAddDialog,
         blocklist = blocklist,
         onAddBlocklistEntry = onAddBlocklistEntry,
-        onRemoveBlocklistEntry = onRemoveBlocklistEntry,
-        onToggleBlocklistEntry = onToggleBlocklistEntry,
-        onDismiss = { showBlocklistDialog = false },
+        onDismiss = { showFilterAddDialog = false },
     )
 }
 
@@ -322,6 +329,8 @@ internal fun DanmakuControlPanel(
 private fun GroupCard(
     index: Int,
     title: String? = null,
+    titleActionContentDescription: String? = null,
+    onTitleAction: (() -> Unit)? = null,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     StaggeredPanelItem(index = index) {
@@ -336,13 +345,25 @@ private fun GroupCard(
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 if (title != null) {
-                    // 分组卡片标题：比卡内正文（bodyMedium 14sp）稍大即可，用 titleMedium（16sp），
-                    // 不与面板总标题（headlineLarge 24sp）抢层级。
-                    Text(
-                        text = title,
-                        style = MaterialTheme.typography.titleMedium,
-                        color = MaterialTheme.colorScheme.primary,
-                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        // 分组卡片标题：比卡内正文稍大，不与面板总标题抢层级。
+                        Text(
+                            text = title,
+                            style = MaterialTheme.typography.titleMedium,
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.weight(1f),
+                        )
+                        if (titleActionContentDescription != null && onTitleAction != null) {
+                            YanamixIconButton(
+                                onClick = onTitleAction,
+                                contentDescription = titleActionContentDescription,
+                                icon = { Icon(imageVector = Icons.Filled.Add, contentDescription = null) },
+                            )
+                        }
+                    }
                 }
                 content()
             }
@@ -1045,96 +1066,61 @@ private fun ManualSelectionEmptyState(loading: Boolean) {
     }
 }
 
-/**
- * 屏蔽词入口行：左文案显示规则总数与生效数（空态显示「未设置屏蔽词」），右编辑图标按钮打开管理弹窗。
- * 卡片本身只承载这一行（列表/添加收纳进弹窗），保持屏蔽词卡轻量、不占纵向高度。
- */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun BlocklistSummaryRow(
+private fun FilterTagFlow(
     blocklist: List<BlocklistEntry>,
-    onOpenManage: () -> Unit,
+    onToggle: (BlocklistEntry, Boolean) -> Unit,
+    onDelete: (BlocklistEntry) -> Unit,
 ) {
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        val summary = if (blocklist.isEmpty()) {
-            localizedAppText(simplifiedChinese = "未设置屏蔽词", english = "No blocklist rules")
-        } else {
-            val total = blocklist.size
-            val active = blocklist.count { it.enabled }
-            localizedAppText(
-                simplifiedChinese = "$total 条规则 · $active 条生效",
-                english = "$total rules · $active active",
-            )
-        }
+    Text(
+        text = localizedAppText(
+            simplifiedChinese = "点击标签启用或停用，点击 × 删除",
+            english = "Click a tag to enable or disable it; click × to delete it",
+        ),
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+    if (blocklist.isEmpty()) {
         Text(
-            text = summary,
-            style = MaterialTheme.typography.bodyMedium,
+            text = localizedAppText(simplifiedChinese = "暂无弹幕过滤器", english = "No danmaku filters yet"),
+            style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.weight(1f),
         )
-        YanamixIconButton(
-            onClick = onOpenManage,
-            contentDescription = localizedAppText(simplifiedChinese = "管理屏蔽词", english = "Manage blocklist"),
-            icon = { Icon(imageVector = Icons.Filled.Edit, contentDescription = null) },
-        )
-    }
-}
-
-/** 单条屏蔽词行：模式文本 + 关键词/正则副标题 + 启停开关 + 删除按钮。 */
-@Composable
-private fun BlocklistRow(
-    entry: BlocklistEntry,
-    onToggle: (Boolean) -> Unit,
-    onRemove: () -> Unit,
-) {
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = entry.pattern,
-                style = MaterialTheme.typography.bodyMedium,
-                maxLines = 1,
-            )
-            Text(
-                text = if (entry.isRegex) {
-                    localizedAppText(simplifiedChinese = "正则表达式", english = "Regex")
-                } else {
-                    localizedAppText(simplifiedChinese = "关键词", english = "Keyword")
-                },
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+    } else {
+        FlowRow(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            blocklist.forEach { entry ->
+                YanamixToggleTag(
+                    text = entry.pattern,
+                    badge = if (entry.isRegex) {
+                        localizedAppText(simplifiedChinese = "正则", english = "Regex")
+                    } else {
+                        localizedAppText(simplifiedChinese = "文本", english = "Text")
+                    },
+                    checked = entry.enabled,
+                    accented = entry.isRegex,
+                    onCheckedChange = { onToggle(entry, it) },
+                    onDelete = { onDelete(entry) },
+                    deleteContentDescription = localizedAppText(
+                        simplifiedChinese = "删除过滤器 ${entry.pattern}",
+                        english = "Delete filter ${entry.pattern}",
+                    ),
+                )
+            }
         }
-        androidx.compose.material3.Switch(
-            checked = entry.enabled,
-            onCheckedChange = onToggle,
-        )
-        YanamixIconButton(
-            onClick = onRemove,
-            contentDescription = localizedAppText(simplifiedChinese = "删除", english = "Delete"),
-            icon = { Icon(imageVector = Icons.Filled.Delete, contentDescription = null) },
-        )
     }
 }
 
-/**
- * 屏蔽词管理弹窗：overlay 内 Popup（与手动选集弹窗同口径，不用平台 Dialog 逃逸 overlay airspace）。
- * 上半部列表（限高滚动，每项可启停/删除），下半部内联添加表单（输入框 + 正则开关 + 即时校验 + 添加按钮）。
- * 增删改经回调写回 → observeBlocklist 驱动列表即时刷新。删除低危可逆，不二次确认。添加成功后清空输入、不关面板。
- */
+/** overlay 内仅负责新增规则的 Popup；规则查看、启停和删除已直接放在过滤卡标签区。 */
 @Composable
-private fun BlocklistManageDialog(
+private fun AddFilterDialog(
     visible: Boolean,
     blocklist: List<BlocklistEntry>,
     onAddBlocklistEntry: (String, Boolean) -> Unit,
-    onRemoveBlocklistEntry: (BlocklistEntry) -> Unit,
-    onToggleBlocklistEntry: (BlocklistEntry, Boolean) -> Unit,
     onDismiss: () -> Unit,
 ) {
     // 保活：visible 变 false 后先播退场动画再卸载 Popup。
@@ -1190,14 +1176,13 @@ private fun BlocklistManageDialog(
                     modifier = Modifier.padding(20.dp),
                     verticalArrangement = Arrangement.spacedBy(14.dp),
                 ) {
-                    // 头部：标题 + 关闭图标按钮。
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         Text(
-                            text = localizedAppText(simplifiedChinese = "屏蔽词管理", english = "Blocklist management"),
+                            text = localizedAppText(simplifiedChinese = "添加弹幕过滤器", english = "Add danmaku filter"),
                             style = MaterialTheme.typography.titleLarge,
                             modifier = Modifier.weight(1f),
                         )
@@ -1208,62 +1193,15 @@ private fun BlocklistManageDialog(
                         )
                     }
 
-                    // 列表区：限高滚动，条目多时不撑爆面板。空态给一句引导。
-                    if (blocklist.isEmpty()) {
-                        Text(
-                            text = localizedAppText(
-                                simplifiedChinese = "暂无屏蔽词，在下方添加",
-                                english = "No blocklist rules yet; add one below",
-                            ),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
-                        )
-                    } else {
-                        LazyColumn(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .heightIn(max = 300.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp),
-                        ) {
-                            items(blocklist, key = { it.pattern }) { entry ->
-                                BlocklistRow(
-                                    entry = entry,
-                                    onToggle = { enabled -> onToggleBlocklistEntry(entry, enabled) },
-                                    onRemove = { onRemoveBlocklistEntry(entry) },
-                                )
-                            }
-                        }
-                    }
-
-                    // 列表区与添加区之间的分割线：视觉上区分「已有屏蔽词」与「新增表单」两个区域。
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-
-                    // 底部内联添加表单：输入框 + 添加按钮同一行（按钮在输入框右侧）+ 正则开关 + 校验提示。不弹第二层 Popup。
-                    Row(
+                    YanamixTextField(
+                        value = pattern,
+                        onValueChange = { pattern = it },
+                        label = localizedAppText(
+                            simplifiedChinese = "文本或正则表达式",
+                            english = "Text or regular expression",
+                        ),
                         modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        YanamixTextField(
-                            value = pattern,
-                            onValueChange = { pattern = it },
-                            label = localizedAppText(simplifiedChinese = "关键词或正则", english = "Keyword or regex"),
-                            modifier = Modifier.weight(1f),
-                        )
-                        YanamixButton(
-                            text = localizedAppText(simplifiedChinese = "添加", english = "Add"),
-                            onClick = {
-                                onAddBlocklistEntry(trimmed, isRegex)
-                                // 添加成功后清空输入（方便连续添加多条），不关闭面板（仍停留在列表可看新条目）。
-                                pattern = ""
-                                isRegex = false
-                            },
-                            enabled = confirmEnabled,
-                        )
-                    }
-                    // 正则开关：用普通透明 Row（非 YanamixSwitchRow）。与列表项 BlocklistRow 同为透明 Row，
-                    // 整窗背景连续统一，不引入任何以默认 surface 色填充的子级（避免叠色）。
+                    )
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
@@ -1287,9 +1225,27 @@ private fun BlocklistManageDialog(
                         )
                     } else if (duplicate) {
                         Text(
-                            text = localizedAppText(simplifiedChinese = "该屏蔽词已存在", english = "This entry already exists"),
+                            text = localizedAppText(simplifiedChinese = "该过滤器已存在", english = "This filter already exists"),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.error,
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.End,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        YanamixTextButton(
+                            text = localizedAppText(simplifiedChinese = "取消", english = "Cancel"),
+                            onClick = onDismiss,
+                        )
+                        YanamixButton(
+                            text = localizedAppText(simplifiedChinese = "添加", english = "Add"),
+                            onClick = {
+                                onAddBlocklistEntry(trimmed, isRegex)
+                                onDismiss()
+                            },
+                            enabled = confirmEnabled,
                         )
                     }
                 }
