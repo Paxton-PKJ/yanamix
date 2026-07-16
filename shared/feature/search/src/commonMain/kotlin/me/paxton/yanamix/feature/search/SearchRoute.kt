@@ -6,6 +6,8 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -108,6 +110,7 @@ import me.paxton.yanamix.ui.foundation.state.LoadingState
 import me.paxton.yanamix.ui.adaptive.LocalWindowSizeClass
 import me.paxton.yanamix.ui.adaptive.WindowSizeClass
 import me.paxton.yanamix.ui.foundation.theme.cornerRadiusM
+import me.paxton.yanamix.ui.foundation.theme.focusHighlight
 import me.paxton.yanamix.ui.foundation.theme.spacingL
 import me.paxton.yanamix.ui.foundation.theme.spacingM
 import me.paxton.yanamix.ui.foundation.theme.spacingS
@@ -589,12 +592,18 @@ private fun SearchScopeButton(
     selected: Boolean,
     onClick: () -> Unit,
 ) {
+    val interactionSource = remember { MutableInteractionSource() }
+    val isHovered by interactionSource.collectIsHoveredAsState()
+    val isUnselectedHover = isHovered && !selected
+
     YanamixActionSurface(
         onClick = onClick,
         contentDescription = title,
         shape = RoundedCornerShape(100.dp),
         color = if (selected) {
             MaterialTheme.colorScheme.primaryContainer
+        } else if (isUnselectedHover) {
+            MaterialTheme.colorScheme.focusHighlight
         } else {
             MaterialTheme.colorScheme.surface
         },
@@ -603,8 +612,13 @@ private fun SearchScopeButton(
         } else {
             MaterialTheme.colorScheme.onSurfaceVariant
         },
-        border = if (selected) null else BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        border = if (selected || isUnselectedHover) {
+            null
+        } else {
+            BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+        },
         contentPadding = PaddingValues(horizontal = spacingL, vertical = spacingS),
+        interactionSource = interactionSource,
     ) {
         Text(
             text = title,
