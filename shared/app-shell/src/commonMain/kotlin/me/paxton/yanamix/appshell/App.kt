@@ -115,6 +115,8 @@ import me.paxton.yanamix.feature.servermanagement.ServerManagementRoute
 import me.paxton.yanamix.feature.servermanagement.ServerManagementStateHolder
 import me.paxton.yanamix.feature.settings.SettingsRoute
 import me.paxton.yanamix.feature.settings.SettingsStateHolder
+import me.paxton.yanamix.feature.settings.AggregationSettingsRoute
+import me.paxton.yanamix.feature.settings.AggregationSettingsStateHolder
 import me.paxton.yanamix.feature.settings.appearance.AppearanceRoute
 import me.paxton.yanamix.feature.settings.appearance.AppearanceStateHolder
 import me.paxton.yanamix.feature.settings.PlayerInteractionSettingsRoute
@@ -1142,12 +1144,14 @@ private fun AppShell(
                                     scope = scope,
                                     // 聚合模式（ADR-0042 surface 4）：开关开启时注入判同用例与服务器清单，
                                     // 详情页渲染「其他服务器上的同一部」卡片块；关闭时 crossServer 恒为 Hidden。
-                                    // aggregationEnabled 未作为 entryHolder 的 key——holder 随条目存活，
-                                    // 详情页停留期间开关切换属边缘场景，crossServer 状态在下次进入详情时按新开关生效。
+                                    // holder 随条目存活，同时订阅下方 aggregationEnabledState：从设置页切换后
+                                    // 返回既有详情条目也会即时隐藏/恢复跨服区，不需销毁详情状态。
                                     aggregationEnabled = aggregationEnabled,
                                     findSameMediaAcrossServersUseCase = findSameMediaAcrossServersUseCase,
                                     evaluateCrossServerEpisodeCopiesUseCase = evaluateCrossServerEpisodeCopiesUseCase,
                                     serverRepository = serverRepo,
+                                    recommendationPreferences = settingsRepository.crossServerRecommendationPreferences,
+                                    aggregationEnabledState = settingsRepository.aggregationEnabled,
                                 )
                             }
                             // 可见性边界重读派发（ADR-0041 §4）：详情 Holder 随条目存活，被其它页面（播放器 /
@@ -1337,6 +1341,7 @@ private fun AppShell(
                                 onNavigateToDiagnostics = { nav.navigateTo(AppRoute.Diagnostics) },
                                 onNavigateToInteraction = { nav.navigateTo(AppRoute.PlayerInteractionSettings) },
                                 onNavigateToDanmaku = { nav.navigateTo(AppRoute.DanmakuSettings) },
+                                onNavigateToAggregation = { nav.navigateTo(AppRoute.AggregationSettings) },
                             )
                         }
                     }
@@ -1357,6 +1362,23 @@ private fun AppShell(
                                     holder = holder,
                                     systemAccentAvailable = systemAccentArgb != null,
                                 )
+                            }
+                        }
+                    }
+                    entry<AppRoute.AggregationSettings> {
+                        val holder = nav.entryHolder(AppRoute.AggregationSettings) { scope ->
+                            AggregationSettingsStateHolder(settingsRepository, scope)
+                        }
+                        PageBackAction(
+                            backLabel = AppRoute.AggregationSettings.backLabel(strings) ?: strings.back,
+                            onBack = { nav.goBack() },
+                            layout = navigationLayout,
+                            contentPadding = padding,
+                            contentTopInset = windowContentTopPadding,
+                            compactTopAvoidance = true,
+                        ) { backAwarePadding ->
+                            Box(Modifier.fillMaxSize().padding(backAwarePadding)) {
+                                AggregationSettingsRoute(holder)
                             }
                         }
                     }
@@ -1940,6 +1962,7 @@ private fun AppRoute.backLabel(strings: AppShellStrings): String? = when (this) 
     is AppRoute.Player -> "退出播放"
     is AppRoute.Diagnostics -> "返回设置"
     is AppRoute.AppearanceSettings -> "返回设置"
+    is AppRoute.AggregationSettings -> strings.backToSettings
     is AppRoute.PlayerInteractionSettings -> strings.backToSettings
     is AppRoute.DanmakuSettings -> strings.backToSettings
     AppRoute.Splash,

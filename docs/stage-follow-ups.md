@@ -44,6 +44,10 @@
 
 ## Stage 8
 
+- [ ] 在 Stage 8 补充：在真实 Android 与 TV/遥控器环境复验详情页跨服务器海报背景卡。验证：`140.dp × 210.dp` 卡片在触控窄屏横向 rail 中不被压缩；Primary 海报加载/失败时文字保持可读；Checking、失败、当前/优选右上角主题圆标与三段真实质量信息不溢出；TV 焦点使整卡在预留阴影空间内放大并显示阴影，rail 不重排且阴影不被卡片覆盖；当前服务器卡不可点击、其他服务器卡正确导航。原因：本轮已有 Desktop 800×600 真实运行基础，但没有 Android 真机或 TV 遥控器环境，不能以编译代替触控和 DPAD 视觉证据。
+
+- [ ] 在 Stage 8 补充：人工 Desktop 与 TV/遥控器复验“聚合与优选”详细顺序交互。验证：Desktop 指针拖动八项手柄可跨行重排、拖拽结束只持久化一次、写失败恢复最后成功顺序；TV/DPAD 可聚焦每项上移/下移按钮，首项上移与末项下移禁用，返回后顺序保持。原因：本轮 Desktop 已验证八项展示、上下按钮、恢复默认、两级禁用与三预设，代码复用现有 `LibraryCategoryManager` reorderable 范式；Computer Use 通用 drag 未触发 Compose reorder，不能以手柄存在或自动化坐标拖拽代替人工/遥控器验收。
+
 - [ ] 在 Stage 8 当前任务补充：按 ADR-0030 v1.8 / Stage Plan v1.157 完成媒体库整页图片链式预热，并在 Android/Desktop 真实运行中验证终态遍历、磁盘复用、无重复网络、handle 与内存行为。原因：v1.156 只规划单相邻 MediaRow tracer，已被用户最终“全部实际图片后台预热”目标取代。
 
 - [x] 在 Stage 8 补充：实现收藏状态的通用建模、展示与写入能力，并核对 `POST` / `DELETE /Users/{UserId}/FavoriteItems/{Id}`。原因：ADR-0012 已评估 `IsFavorite` 不属于 Stage 5 播放业务层交付范围，收藏会影响 domain、Details 动作和 datasource user-data 写入契约，应作为独立功能处理。完成：见 Stage 8 plan v1.40。

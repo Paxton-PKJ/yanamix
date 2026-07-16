@@ -77,7 +77,9 @@
 
 失败候选不会被伪造成可用，也不会被推荐。
 
-## 5. 自动优选展示
+## 5. 自动优选展示（已由 ADR-0042 v1.6 / Stage 8 v1.178 废弃）
+
+以下“仅其他服务器参评”与固定 `delivery → 分辨率 → 视频码率` 顺序为 v1.159 历史实现，已废弃 / Superseded。当前有效契约为：每台服务器先按固定音轨与 source 质量顺序选出最佳版本，当前服务器复用 Details 已解析的全部 source 一同参评；服务器间按基础预设或详细八项顺序比较，完整说明见 `stage-8-cross-server-poster-cards.md`。
 
 只在其他服务器的 `Available` 候选中产生，最多一个。比较器使用分层字典序：
 
@@ -153,7 +155,7 @@ $env:PATH = "${env:JAVA_HOME}\bin;$env:PATH"
 结果：`BUILD SUCCESSFUL in 1m 8s`，307 actionable tasks 全部执行。
 定向覆盖：
 
-- data：同集映射、错误分类、source 质量拍平、唯一推荐、字典序、平局稳定、当前服务器排除、只读播放调用；
+- data（v1.159 历史验证）：同集映射、错误分类、source 质量拍平、唯一推荐、字典序、平局稳定、当前服务器排除、只读播放调用；当前服务器排除已由 v1.178 Superseded。
 - details：默认比较目标、切集旧结果隔离、展示 formatter、缺字段、无可用候选、播放状态不变；
 - server-management：active/login/aggregation/pinned/type/alternate lines 语义；
 - app-shell：生产 DI 与构造接线编译及测试。

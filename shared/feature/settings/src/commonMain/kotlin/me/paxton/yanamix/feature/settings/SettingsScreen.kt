@@ -15,7 +15,6 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.RadioButton
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -43,8 +42,8 @@ fun SettingsScreen(
     onNavigateToDiagnostics: () -> Unit,
     onNavigateToInteraction: () -> Unit = {},
     onNavigateToDanmaku: () -> Unit = {},
+    onNavigateToAggregation: () -> Unit = {},
     onClearCache: () -> Unit,
-    onToggleAggregationEnabled: (Boolean) -> Unit = {},
 ) {
     val content = state as? SettingsUiState.Content ?: return
     var languageDialog by remember { mutableStateOf<LanguageDialogTarget?>(null) }
@@ -202,6 +201,14 @@ fun SettingsScreen(
 
         HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp))
 
+        LanguagePreferenceRow(
+            title = localizedAppText(simplifiedChinese = "聚合与优选", english = "Aggregation & recommendation"),
+            summary = aggregationSettingsSummary(content),
+            onClick = onNavigateToAggregation,
+        )
+
+        HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp))
+
         // Diagnostics entry
         Row(
             modifier = Modifier
@@ -220,14 +227,6 @@ fun SettingsScreen(
             }
         }
 
-        HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp))
-
-        // 聚合模式总开关（ADR-0042）：app 级布尔。ON 时才启用聚合搜索 / 聚合收藏 / 聚合历史顶层项 /
-        // 详情页「其他服务器同一部」区块；具体是否有内容还取决于每服务器「参与聚合」标记。
-        AggregationToggleRow(
-            enabled = content.aggregationEnabled,
-            onToggle = onToggleAggregationEnabled,
-        )
     }
 
     if (showClearCacheDialog) {
@@ -301,38 +300,6 @@ private fun LanguagePreferenceRow(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
-    }
-}
-
-// 聚合模式总开关行（ADR-0042）：标题 + 副标题 + 右侧 Switch。文案走 AppDisplayLanguage 分支（i18n）。
-@Composable
-private fun AggregationToggleRow(
-    enabled: Boolean,
-    onToggle: (Boolean) -> Unit,
-) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable { onToggle(!enabled) }
-            .padding(horizontal = 16.dp, vertical = 12.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = localizedAppText(simplifiedChinese = "聚合模式", english = "Aggregation mode"),
-                style = MaterialTheme.typography.bodyLarge,
-            )
-            Text(
-                text = localizedAppText(
-                    simplifiedChinese = "跨已标记的服务器聚合搜索、收藏、继续观看与详情判同",
-                    english = "Aggregate search, favorites, continue watching and detail matching across marked servers",
-                ),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
-        Spacer(Modifier.width(8.dp))
-        Switch(checked = enabled, onCheckedChange = onToggle)
     }
 }
 
@@ -434,6 +401,21 @@ private fun playbackLanguageSummary(value: String?): String =
 
 private fun appDisplayLanguageSummary(value: AppDisplayLanguage): String =
     AppLanguageSettings.commonDisplayLanguageOptions.firstOrNull { it.language == value }?.label ?: value.tag
+
+private fun aggregationSettingsSummary(content: SettingsUiState.Content): String {
+    val preferences = content.crossServerRecommendationPreferences
+    val enabled = if (content.aggregationEnabled) {
+        localizedAppText(simplifiedChinese = "聚合已开启", english = "Aggregation on")
+    } else {
+        localizedAppText(simplifiedChinese = "聚合已关闭", english = "Aggregation off")
+    }
+    val recommendation = if (preferences.automaticServerRecommendationEnabled) {
+        localizedAppText(simplifiedChinese = "自动优选已开启", english = "Auto recommendation on")
+    } else {
+        localizedAppText(simplifiedChinese = "自动优选已关闭", english = "Auto recommendation off")
+    }
+    return "$enabled · $recommendation"
+}
 
 private enum class LanguageDialogTarget {
     AppDisplay,

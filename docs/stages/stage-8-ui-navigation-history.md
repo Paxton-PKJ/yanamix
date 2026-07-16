@@ -2,6 +2,336 @@
 
 本文件承载 `docs/stages/stage-8-ui-navigation-plan.md` 中迁移出的稳定执行留痕与详细修订说明。Stage 8 主计划只保留当前计划、版本号和修改日期索引。
 
+## v1.209：按钮换位复用单一根层 overlay 动画（2026-07-16）
+
+状态：**实现完成；按钮即时落槽规则已废弃 / Superseded；Stage 8 小变更。**
+
+用户要求上移/下移按钮也必须有换位动画。实现没有恢复 Lazy `animateItem`，而是创建一次按钮 overlay 事务：冻结当前全 draft 的统一轨道，提交最终顺序并保持首项双阶段视口锚定，由与拖拽相同的 `TypeOrderDisplacementOverlay` 将行移动到新 index。全部 overlay Animatable 完成后才清除事务并显示最终真实行。
+
+按钮事务不创建 drag session、活动跟手卡片或自动滚动，因此不会影响拖拽 resolver。手动时钟测试确认第二项从次槽移动到首槽时存在中间位置并最终落在原首槽 top；完整 TypeOrder、settings `allTests/check` 全部通过。
+
+## v1.208：TypeOrder 合并为单一根层让位动画（2026-07-16）
+
+状态：**实现完成；v1.207 的 Lazy placement 回退边界已废弃 / Superseded；Stage 8 小变更。**
+
+用户明确要求两套动画必须合并且只允许保留一种，并授权重构。历史逐帧证据已排除仅使用 Lazy `animateItem`：它在快速释放时会被截断，在快速反向时会追赶旧 target，在自动滚动时会与根层 overlay 形成不同槽位相位。reorderable 库也无法覆盖列表/标签跨区形态、冻结 insertion resolver、首项锚定和自定义 release。
+
+当前根层 overlay 是 TypeOrder 唯一让位动画权威。拖拽开始从一个 committed 可见参考卡片的 bounds/index/slot extent 推导整个 draft 的非活动行轨道；视口外 overlay 从 session 开始即存在但被列表裁剪，滚入后无需创建新轨道或切换动画。LazyColumn 只负责最终布局、滚动、稳定 key、测量和 release target。参考几何缺失时直接布局，不启用第二动画系统。
+
+验证：新增 `oneReferenceSlotCreatesOverlayTracksForEveryNonActiveRow`；完整 `TypeOrderDragBehaviorTest`、`TypeOrderViewportDesktopTest`、settings Desktop tests、`allTests` 与 `check` 全部通过。源码搜索确认 TypeOrder 生产文件不存在 `animateItem` 和 `TypeOrderPlacementAnimation`。
+
+## v1.207：自动滚动与让位动画使用统一槽位坐标（2026-07-16）
+
+状态：**实现完成；Stage 8 小变更。**
+
+用户实机确认非滚动换位正常，但触发可视窗口移动后，其他卡片在拖拽期间定位不准，直到松手才归位。保持 pointer down 并自动滚动的 Compose 红灯显示：初始槽距 64px，但冻结 overlay 与滚动后新进入视口的 Lazy 行出现不同相位。
+
+根因是 consumed scroll 被放入 spring target，导致持续滚动时 overlay 永远追赶视口；新进入视口的未冻结行又使用独立 `animateItem` placement，形成第二条动画坐标。当前 spring 只动画 index 换位距离，滚动量在 placement 阶段即时平移；session 已有冻结轨道时，后续进入视口行直接落入当前 Lazy 槽位。排序 resolver、边缘速度、首项锚点与条目身份均不变。
+
+验证：新增 `autoScrollKeepsDisplacementOverlaysOnTheLazyListSlotGrid` 在旧实现判红、修复后转绿；完整 `TypeOrderViewportDesktopTest`、`TypeOrderDragBehaviorTest`、settings `allTests` 与 `check` 全部 `BUILD SUCCESSFUL`。
+
+## v1.206：位移轨道限定为可见行并裁剪到列表视口（2026-07-16）
+
+状态：**实现完成；v1.205 的“所有已测量行”范围已废弃 / Superseded；Stage 8 小变更。**
+
+用户实机发现拖拽让位异常、卡片重叠与卡片越出有序列表视口仍显示。滚动往返后的真实 Compose 红灯证明：`onGloballyPositioned` Map 保留 LazyColumn 已离屏行的陈旧 bounds，v1.205 在新 session 中仍冻结这些几何；根层 overlay 又脱离 LazyColumn 裁剪，因此幽灵卡片会显示在分隔线或标签区，并与当前可见行使用不同坐标快照。
+
+当前只冻结拖拽开始帧 committed `visibleItemsInfo` 中真实可见的非活动行，全部位移 overlay 放入按 `orderedAreaBounds` 定位、定尺寸并 `clipToBounds()` 的统一宿主。生产逻辑仍不判断任何具体条目或索引；冻结 insertion resolver、活动项跟手、release 归位、按钮即时落槽均不变。
+
+验证：新增 `displacedRowsStayInsideTheOrderedViewportWithoutOverlapping` 在旧实现稳定判红、修复后转绿；完整 `TypeOrderViewportDesktopTest`、`TypeOrderDragBehaviorTest`、settings `allTests` 与 `check` 均 `BUILD SUCCESSFUL`。
+
+## v1.205：让位视觉轨道改为全列表统一机制（2026-07-16）
+
+状态：**实现完成；v1.204 专用分支已废弃 / Superseded；Stage 8 小变更。**
+
+用户明确要求不得针对任何单个列表项做特殊设定。本版删除 `leadingDisplacedItem`、原第二项 bounds 等身份化字段。拖拽开始统一冻结当前 draft 中所有已测量非活动行的 `startIndex + startBounds`；实际行统一透明并清除语义，根层按 item key 为每行渲染相同普通样式 overlay。目标 top 统一由原 index、当前 index、冻结槽距和实际 consumed scroll 推导，每个 overlay 使用独立可中断 `Animatable`。
+
+该实现没有首项/第二项分支；快速反向测试只是覆盖最容易暴露首帧错配的场景。未在拖拽开始时测量到的行仍沿用 Lazy placement，活动项/release 目标仍由拖拽 overlay 承载。排序 resolver、首项视口锚定、按钮即时落槽和持久化均不变。
+
+验证：`rapidFirstSecondReversalKeepsTheSecondItemBetweenItsSlots`、完整 `TypeOrderViewportDesktopTest`、`TypeOrderDragBehaviorTest`、settings `allTests` 与 `check` 均 `BUILD SUCCESSFUL`。
+
+## v1.204：首项相邻让位改用根层独立视觉轨道（2026-07-16）
+
+状态：**实现完成；快速反向逐帧红灯转绿；Stage 8 小变更。**
+
+用户确认快速松手和拖拽缩放均已解决，但按住首项在第一、第二槽之间快速来回拖拽时，第二项仍不走让位动画而闪现；慢速拖拽稳定正常。新增手动 Compose 时钟回归，在不松手的情况下执行 `0→1→0→1` 并逐帧采样第二项。
+
+诊断结果：常驻 `animateItem` 节点仍得到 `positions=[342,342,333]`，说明快速首换位发生在 Lazy placement 动画建立前；临时关闭首项锚点既未修复红灯，又使视口回归失败，已撤销。随后对实际行施加独立 translation 时捕获 `forward=[275.1784,339.1784,...]`，证明反向帧中 Lazy 行已切换槽位，而 translation 仍按上一 target 计算，形成一帧坐标错配。
+
+最终方案：拖拽 absolute 首项时冻结原第二项的完整卡片 bounds。其实际 Lazy 行在拖拽/release 期间透明并清除语义，只保留最终槽位、bounds 上报和列表测量；根 Box 的 zIndex 10 层渲染普通列表行样式副本，直接以冻结 top、槽距与累计滚动位移计算目标 top，并用可中断 `Animatable<Float>` 动画。快速反向只改变 overlay target，当前视觉值连续改向；拖拽项浮层仍位于 zIndex 20。其他让位项继续走 `animateItem`。
+
+验证：新增 `rapidFirstSecondReversalKeepsTheSecondItemBetweenItsSlots`；修复后完整 `TypeOrderDragBehaviorTest`、`TypeOrderViewportDesktopTest`、settings `allTests` 与 `check` 均 `BUILD SUCCESSFUL`。
+
+## v1.203：类型顺序快速释放让位连续性与拖拽缩放提示（2026-07-16）
+
+状态：**实现完成；逐帧红灯转绿；Stage 8 小变更。**
+
+用户实测发现：首项与第二项慢速换位时让位动画正常，快速换位时第二项会闪现；其他项目无此问题。新增 Desktop Compose 手动时钟回归后，旧实现的第二项逐帧 top 始终为最终槽位 `278.0`，没有任何中间位置，证明快速松手将 `activeDrag` 清空后立即移除了 `animateItem()`，在 placement animation 尚未推进时将其截断。该现象只发生在首项/第二项，是因为首项换位同时触发 stable-key 视口锚定且用户能在第一段换位后立刻松手。
+
+本版让 release overlay 存续期间的非目标行继续保留 `animateItem()`；目标卡片/标签仍隐藏并由 overlay 归位，按钮排序仍即时落槽。逐帧回归要求第二项始终位于首、次槽之间，位置单调向上，且至少出现一个中间位置。
+
+同时将列表卡片/标签浮层的拖拽态提示从高阴影改为按抓取锚点 `1.03x` 轻微放大；松手/取消时 scale 与位置一起使用无弹跳 spring 恢复。列表卡片仅保留普通行的基础 elevation，标签不增加 elevation；缩放不参与布局和 resolver。
+
+验证：`fastFirstSwapKeepsTheSecondItemPlacementContinuous` 在旧实现稳定失败；修复后 `TypeOrderDragBehaviorTest`、完整 `TypeOrderViewportDesktopTest`、`:shared:feature:settings:allTests` 与 `check` 均 `BUILD SUCCESSFUL`。
+
+## v1.202：类型顺序让位与释放归位动画（2026-07-16）
+
+状态：**实现完成并通过 TypeOrder 聚焦测试；Stage 8 小变更。**
+
+用户确认当前排序功能已满足需求，追加列表让位动画与列表卡片/标签归位动画。本版仅调整渲染时序，不改变冻结槽位 insertion resolver、首项双阶段视口锚定、按钮排序入口或持久化契约。
+
+真实拖拽期间，非活动列表行使用 `animateItem()` 平滑让位；活动项不参与 placement animation，继续由根级浮动 overlay 跟手。按钮上下移动保持即时落槽，避免把按钮路径重新暴露给 placement animation。
+
+松手或取消时先提交最终/恢复 draft，同时保留 release overlay；列表目标等待具有匹配 `slotIndex` 的真实行 bounds，标签目标等待真实 tag bounds。overlay 使用抓取锚点计算目标 pointer，并以 `Spring.DampingRatioNoBouncy` + `Spring.StiffnessMediumLow` 归位；动画完成后才显示目标节点并清除 release 状态。取消操作恢复拖拽开始时的列表顺序与卡片/标签所属区域。
+
+验证：`:shared:feature:settings:desktopTest --tests '*TypeOrderDragBehaviorTest' --rerun-tasks` `BUILD SUCCESSFUL`，覆盖列表最终槽位等待、标签真实 bounds、列表/标签取消归位纯函数契约。
+
+## v1.201：移除顶部卡片中心越界自动滚动门槛（2026-07-16）
+
+状态：**实现完成并通过 TypeOrder 聚焦回归；Stage 8 小变更。**
+
+用户复测确认冻结槽位让位算法整体已基本稳定，但 v1.200 保留的“浮动卡片中心越过列表顶部、约 50% 移出后才上滚”会产生不符合预期的手感，明确要求去除。
+
+本版移除 `calculateTypeOrderAutoScrollDelta` 的 `draggedCenterY` 参数。顶部与底部重新统一为 pointer edge 触发：pointer 进入列表顶部/底部 48dp 区域后按深入距离线性增加负/正滚动增量，edge 区起点为零，越过列表边缘后达到最大值。卡片中心继续仅服务冻结槽位 insertion resolver；冻结几何、实际 consumed scroll 位移、首项锚点、DragHandle 隔离和快速松手处理均不变。
+
+验证：`TypeOrderDragBehaviorTest` 新断言覆盖顶部 edge 区内部渐进负增量、edge 起点零增量、越过顶部最大负增量，以及底部/非边缘/disabled 既有行为；`--rerun-tasks` 下 28 项全部通过。
+
+## v1.200：类型顺序卡片让位算法冻结槽位重构（2026-07-16）
+
+状态：**实现完成；纯几何与真实 Desktop Compose 回归通过；Stage 8 小变更。**
+
+用户在视口移动问题已解决后继续确认：首项慢拖到只应与第二项让位的位置时正常，快速拖到同一终点却会让第二、第三项同时上移。此前的动态 `visibleItemsInfo` 稳定中心归一化仍把 preview 布局作为几何权威；新增红灯证明，同一卡片中心只因 LazyColumn 整列瞬态偏移即可把 insertionIndex 从 1 改成 2，因此该方案属于反馈回路而非稳定坐标系。
+
+本版在 preview 提交前冻结参考槽位的 absolute index、中心和槽距，并保存移除活动项后的原始候选槽位索引。拖拽期间 resolver 只按浮动卡片中心越过的冻结候选槽数量生成 insertionIndex；自动滚动只累计 `scrollBy` 实际 consumed delta 并整体平移冻结槽位。运行时不再读取 preview key/offset/center，不增加速度阈值、固定延迟或逐帧限槽。根 Box 手势、DragHandle/content bounds、原始 down anchor、首项双阶段锚定、50ms 松手 pending 消费、顶部卡片中心越界后才上滚和底部既有 edge 规则全部保留。
+
+验证：`TypeOrderDragBehaviorTest` 覆盖同 pointer 幂等、整列瞬态偏移无关、任意起始索引 × 任意目标槽的顺序/multiset 不变量和自动滚动位移；`TypeOrderViewportDesktopTest` 覆盖首项慢拖/50ms 快拖同终点只得到 `[b,a,c]` 且顶部槽位不变。两套测试均 `BUILD SUCCESSFUL`。
+
+## v1.199：类型偏好列表按钮换位停用 placement animation（2026-07-16）
+
+状态：**实现完成并通过 settings 全测试及三端编译；按用户要求未启动 Desktop Run、未控制用户电脑；Stage 8 小变更。**
+
+用户在 v1.198 后继续反馈首个偏好项目换位仍导致页面移动。对比用户要求参考的 `LibraryCategoryManager` 后确认：媒体库管理弹窗的 `ReorderableItem` 行没有额外 `Modifier.animateItem()`；类型偏好列表却在 `activeDrag == null` 时启用整行 placement animation，而按钮路径始终属于该分支。首项与第二项交换时，两行及后续布局会参与动画，视觉上仍表现为偏好列表/页面移动，即使滚动锚点已经归位。
+
+本版移除类型偏好列表行的 `animateItem()`。按钮换位直接按新 draft 落入目标槽位；拖拽期间继续由独立 overlay 提供跟手反馈，列表让位直接落槽。锚点、自动滚动、跨区卡片/标签切换和持久化逻辑不变。
+
+验证：`:shared:feature:settings:allTests :app:android-mobile:compileDebugKotlin :app:android-tv:compileDebugKotlin :app:desktop:compileKotlin --rerun-tasks` `BUILD SUCCESSFUL`；未进行 Desktop Run 或电脑界面操作。
+
+## v1.197：详细模式比较项按钮排序补齐视口锚点（2026-07-16）
+
+状态：**实现完成并通过 settings 全测试及三端编译；按用户要求未启动 Desktop Run、未控制用户电脑；Stage 8 小变更。**
+
+用户用按钮复现首项交换后列表仍跳到交换后第二张卡片的顶部。复核发现此前 v1.196 只修复 HDR/音频类型顺序弹窗的 `draft` 路径，详细模式外层 criterion 列表按钮仍直接调用 state holder；`orderedCriteria` 要等外部状态回流才更新，LazyColumn 会在 key 顺序变化期间按旧 key 重映射视口。
+
+本版为上下按钮增加本地顺序即时更新，并在每次换位前记录当前 LazyColumn 的 absolute index 与 scroll offset；状态更新前调用 `requestScrollToItem`，状态更新后调用 `scrollToItem`，让新首项填入旧槽位而不是让 LazyColumn 追随旧 key。这样换位只改变偏好项顺序，设置页面的滚动位置不移动。持久化仍复用既有 `onMoveCriterion`，拖拽路径和弹窗内部类型顺序逻辑不变。新增 headless Compose 回归测试，逐帧检查页面锚点与最终新首项槽位。
+
+## v1.198：类型偏好列表按钮首项锚点补齐（2026-07-16）
+
+状态：**实现完成并通过 settings 全测试及三端编译；按用户要求未启动 Desktop Run、未控制用户电脑；Stage 8 小变更。**
+
+用户继续反馈类型偏好列表首个项目通过上下按钮换位时仍带动列表。复核发现 v1.196 虽将按钮操作统一接入 `applyDragState`，但 `calculateTypeOrderLeadingAnchorRequest` 仍以 `dragActive` 为前提；按钮没有活动拖拽 session，因此首项 key 变化时没有任何锚点请求，LazyColumn 继续按 stable key 调整视口。
+
+本版移除 `dragActive` 前提：只要 draft 顺序变更导致 absolute index 0 的首项 key 改变，并且当前视口位于 index 0，就统一执行 `requestScrollToItem(0, currentOffset)` 与状态更新后的 `scrollToItem(0, currentOffset)`。拖拽与按钮路径共享同一首项归位规则。
+
+验证：`:shared:feature:settings:allTests :app:android-mobile:compileDebugKotlin :app:android-tv:compileDebugKotlin :app:desktop:compileKotlin --rerun-tasks` `BUILD SUCCESSFUL`；未进行 Desktop Run 或电脑界面操作。
+
+验证：`:shared:feature:settings:allTests :app:android-mobile:compileDebugKotlin :app:android-tv:compileDebugKotlin :app:desktop:compileKotlin --rerun-tasks` `BUILD SUCCESSFUL`；未进行 Desktop Run 或电脑界面操作。
+
+## v1.196：类型顺序按钮排序接入首项锚点状态机（2026-07-16）
+
+状态：**实现完成并通过 settings 全测试；按用户要求未启动 Desktop Run、未控制用户电脑；Stage 8 小变更。**
+
+用户用按钮复现后明确指出：1、2 卡片交换时，列表会移动到交换后卡片 2 为顶部的位置。复核发现上下移动按钮仍直接执行 `draft = draft.moved(...)`，绕过了 v1.195 的 `applyDragState` 首项锚点修复；拖拽路径已修复，但按钮路径保留了旧的直接写入。
+
+本版将上移、下移、移除、恢复默认和标签添加全部改为调用 `applyDragState(nextDraft = ...)`。因此按钮交换与拖拽交换统一比较前后首项 key，并共享 `requestScrollToItem` + `scrollToItem` 的 index 0 归位逻辑。
+
+验证：`:shared:feature:settings:allTests --rerun-tasks` `BUILD SUCCESSFUL`；未进行 Desktop Run 或电脑界面操作。
+
+## v1.195：类型顺序首项交换显式滚动归位（2026-07-16）
+
+状态：**实现完成并通过 settings 全测试及三端编译；按用户要求未启动 Desktop Run、未控制用户电脑；Stage 8 小变更。**
+
+用户继续反馈：拖拽首个列表卡片与第二项交换时，向上让位的第二项会带动列表整体移动，连带其他卡片让位。v1.192 的 `requestScrollToItem` 只覆盖下一次重测量前的锚点请求，但状态更新后的 key 维护仍可能在布局阶段移动新晋首项。
+
+本版复用 `LibraryCategoryManager` 的 index 0 修正规则：`applyDragState` 检测首项 key 变化后，先请求 `requestScrollToItem(0, currentOffset)`，写入新 draft/session，再通过 `rememberCoroutineScope` 调用 `scrollToItem(0, currentOffset)`。没有固定延迟；只有拖拽活动、首项 key 变化且视口仍在 absolute index 0 时触发。已滚动到中间位置、非首项交换和边缘自动滚动不受影响。
+
+验证：settings 全测试、Android Mobile/TV、Desktop 编译均 `BUILD SUCCESSFUL`。未进行 Desktop Run 或电脑界面操作。
+
+## v1.194：类型顺序跨区判定改用弹窗分割线（2026-07-16）
+
+状态：**实现完成并通过 settings 全测试及三端编译；按用户要求未启动 Desktop Run、未控制用户电脑；Stage 8 小变更。**
+
+用户明确规则：只要位于弹窗分割线以上，拖拽项就是卡片；位于分割线以下，拖拽项就是标签。此前实现使用排序列表视口 bounds 判定形态，导致列表上方标题/说明区域与排序区域之间存在不一致边界。
+
+本版为分割线内部 `HorizontalDivider` 记录真实 root bounds，拖拽形态只调用 `isTypeOrderDragInUpperRegion(pointerY, dividerTop)`：指针 y 小于分割线顶部为卡片，位于分割线或下方为标签。排序列表视口 bounds 保留给自动滚动和 `visibleItemsInfo` 插入测量，不再参与卡片/标签切换。
+
+验证：新增分割线上方、分割线位置、分割线下方三组纯逻辑断言；`:shared:feature:settings:allTests`、Android Mobile/TV、Desktop 编译均 `BUILD SUCCESSFUL`。未进行 Desktop Run 或电脑界面操作。
+
+## v1.193：类型顺序拖拽浮层尺寸修复（2026-07-16）
+
+状态：**实现完成并通过 settings 全测试及三端编译；按用户要求未启动 Desktop Run、未控制用户电脑；Stage 8 小变更。**
+
+用户反馈拖拽卡片会比列表中的原卡片缩小一圈。根因是浮动层重新绘制了一个紧凑仿制卡片：原列表行的三个操作位使用 Material3 `IconButton` 的 48.dp 触控布局，浮动层却使用裸 `Icon`；同时浮动层使用 small shape，导致高度和外轮廓均小于源卡片。
+
+本版将浮动层外轮廓改为与列表行一致的 medium shape，并新增视觉专用 `TypeOrderDragOverlayIconSlot`：三个上下/移除操作位使用 48.dp 非交互槽位，拖拽手柄保持 24.dp，继续复用列表行的水平/垂直 padding。浮层仍由根节点手势承载，不放入可点击按钮，避免拖拽过程中出现新的手势竞争；颜色、阴影和边框仍可表达拾起态。
+
+验证：`:shared:feature:settings:allTests`、`:app:android-mobile:compileDebugKotlin`、`:app:android-tv:compileDebugKotlin`、`:app:desktop:compileKotlin` `BUILD SUCCESSFUL`。未进行 Desktop Run 或电脑界面操作。
+
+## v1.192：类型顺序首项视口锚点修复（2026-07-16）
+
+状态：**实现完成并通过 settings 全测试；按用户要求未启动 Desktop Run、未控制用户电脑；Stage 8 小变更。**
+
+用户反馈列表中普通位置的拖拽让位正常，但一旦涉及首项就乱跳。根因不是插入索引本身，而是 `LazyColumn` 的 stable-key 位置保持：预览从 `[A, B, ...]` 变为 `[B, A, ...]` 时，旧首项 key `A` 移到 index 1，LazyColumn 会自动滚动以保持 `A` 的像素位置；下一帧 `visibleItemsInfo.offset` 因视口 remap 改变，拖拽算法再以变化后的行中心计算目标，形成首项附近的反复跳动。媒体库 `LibraryCategoryManager` 已对按钮触及 index 0 时使用 `scrollToItem(0)` 处理同类行为。
+
+本版将所有 draft/session 写入收口到 `applyDragState`。写入前比较前后可见顺序的首个 key；若拖拽仍活动、前后首项均存在且 key 变化、当前 `firstVisibleItemIndex == 0`，则调用 `LazyListState.requestScrollToItem(0, firstVisibleItemScrollOffset)`，让下一次重测量保持 absolute index 0 与当前 offset，覆盖 LazyColumn 对旧首项 key 的自动追随。列表已经滚动到中间时不请求回顶，边缘自动滚动与非首项重排路径保持不变。
+
+验证：先新增首项 key 变化、首项不变、视口已滚动三组测试并获得缺少实现的编译红灯；实现后 `:shared:feature:settings:allTests --rerun-tasks` `BUILD SUCCESSFUL`。未进行 Desktop Run 或电脑界面操作。
+
+## v1.191：类型顺序弹窗拖拽状态机重构（2026-07-15）
+
+状态：**实现完成并通过 settings 全测试；按用户要求未启动 Desktop Run、未控制用户电脑；Stage 8 小变更。**
+
+用户明确反馈 v1.190 后列表内拖拽彻底失效，并要求参考媒体库排序全面重构。后续复核确认 v1.190 的实际工作区曾同时保留根节点与行/标签拖拽入口，且 display draft 在列表项移出上方区域后仍保留源卡片；这两点分别造成手势竞争/取消风险和跨区形态与真实布局不一致。v1.190 的 Desktop Run 成功结论已被用户真实复验推翻，不再作为当前验收依据。
+
+本版只保留编辑器根 `Box` 的稳定 `pointerInput(Unit)`：列表卡片和标签只上报 bounds；按下命中时根据当前 draft 判断来源属于列表还是标签，忽略重组遗留的另一类旧 bounds；越过 Compose 触摸阈值后由根节点独占移动、结束与取消。浮动项继续使用独立 overlay，并在每次事件读取最新根节点 bounds，避免跨区重排改变弹窗布局后坐标原点过期。
+
+拖拽草稿与展示草稿统一：指针在排序区域内时，活动项才插入列表并以透明真实高度占位；移出时立即从列表移除，下方标签流出现透明来源槽位，浮动项同步切成标签。列表插入按浮动卡片中心和 `LazyListState.layoutInfo.visibleItemsInfo` 当前行中心直接得到真实槽位；删除 v1.188/v1.189 的相邻槽位限制，避免卡片已进入第 2 项位置却不让位、继续移动后多项集中跳动。上下移动按钮仍直接修改同一个 draft 顺序，首末禁用和移除逻辑不变。
+
+验证：新增红灯测试首先证明旧 `displayDraft` 在列表项移出后仍错误保留源项；重构后 `:shared:feature:settings:allTests --rerun-tasks` `BUILD SUCCESSFUL`。新增测试覆盖当前区域拖拽源命中、旧 bounds 过滤、列表项跨出立即变标签、标签跨入/跨出即时切换、插入索引、抓取锚点和边缘自动滚动。未进行任何桌面运行或电脑界面操作。
+
+## v1.190：拖拽手势承载节点全面重构（2026-07-15）
+
+状态：**实现完成并通过 settings 全测试；Desktop Run 已验证列表项可完成一次向下重排；Stage 8 小变更。**
+
+用户反馈上一轮修改后列表内拖拽再次失效。深度排查发现，即使 `pointerInput(Unit)` 保持稳定，拖拽源仍挂在 `LazyColumn` item 上；跨区重排或边缘滚动时该 item 可能离开视口被回收，Compose 会销毁手势节点并触发取消，造成浮动项消失或顺序回滚。v1.189 中“透明源行禁用拖拽回调”的契约因此标记为 **Superseded**。
+
+本版把唯一的按下即拖指针检测器提升到编辑器根 `Box`。列表行和待排序标签只通过 `onGloballyPositioned` 上报根坐标 bounds，根节点在按下时命中来源项并创建拖拽会话，之后持续接收移动、结束和取消事件；行重排、透明占位、浮动层和 LazyColumn 回收不再影响手势生命周期。跨区状态改为由排序列表视口 bounds 判定，标题/分割线区域不会继续触发重排；当实时可见候选暂时为空时沿用当前插入槽位，不把目标错误重置到首位。帧级单槽位门控、4.dp/帧自动滚动和拖拽期间停用 `animateItem()` 保持不变。
+
+验证：`:shared:feature:settings:allTests --rerun-tasks` `BUILD SUCCESSFUL`；Desktop Run 在 HDR 类型顺序弹窗中将首项拖到第二项位置后，顺序由 `HDR10+ → Dolby Vision` 变为 `Dolby Vision → HDR10+`，证明列表内拖拽可启动、让位并提交结果。新增测试覆盖列表内拖拽双草稿一致、源项初始槽位和标签拖出列表后的临时项移除。
+
+## v1.189：拖拽重排帧门控与占位手势隔离（2026-07-15，部分规则已由 v1.190 Superseded）
+
+状态：**实现完成并通过 settings 全测试、应用层 Desktop 编译；真实设置页拖拽复验受 Desktop Run 既有 classpath 错误阻塞；Stage 8 小变更。**
+
+用户复验 v1.188 仍出现顶部项未及时让位，继续下移后 2、3、4 项同时移动、拖拽项跳到第 4 项。深度排查确认 v1.188 的单槽位约束只限制单次 `onDrag` 回调；`detectDragGestures` 可在同一渲染帧内连续触发多个回调，多个 draft 更新会在下一帧一次性呈现，视觉上仍像跨越多个槽位。与此同时，拖拽源行仍注册自身拖拽回调，透明占位在重排过程中可能继续参与手势竞争。
+
+本版将最新指针跟手与草稿重排拆开：普通指针事件在同一渲染帧最多提交一次重排，后续事件只更新浮动层位置与自动滚动增量；自动滚动帧仅在本帧没有普通重排时推进一个槽位。拖拽期间所有列表行停用 `animateItem()`，避免动画追赶造成编号与卡片槽位错位。**由本版提出的“透明占位行禁用拖拽回调”已由 v1.190 的根节点手势承载方案取代；帧级门控与动画停用仍然有效。**
+
+验证：`:shared:feature:settings:allTests --rerun-tasks` 与 `:app:desktop:compileKotlin --rerun-tasks` 均 `BUILD SUCCESSFUL`。Desktop Run 已启动，但点击设置页时复现既有 `NoClassDefFoundError: me/paxton/yanamix/feature/settings/SettingsRouteKt`，因此未宣称本版动态拖拽视觉已完成运行时验收；该错误与 settings 模块独立编译通过的结果分离记录。
+
+## v1.188：拖拽插入单槽位步进（2026-07-15）
+
+状态：**实现完成并通过设置模块测试与三端编译；Stage 8 小变更。**
+
+用户继续反馈：顶部列表项向下移动时，单次移动会让 2、3、4 项一起让位，拖拽项直接跳到第 4 项。
+
+本版在原始目标索引写回 draft 前增加相邻槽位步进约束：普通指针事件按指针方向最多跨一个插入槽位；自动滚动期间允许每个滚动帧继续跨一个槽位。这样一次大幅鼠标移动不会直接跨越多个项目，用户可以在中间位置停住；向上移动同样适用。新增向下、向上单槽位步进测试。
+
+验证：`:shared:feature:settings:allTests`、`:app:android-mobile:compileDebugKotlin`、`:app:android-tv:compileDebugKotlin`、`:app:desktop:compileKotlin` 均 `BUILD SUCCESSFUL`。
+
+## v1.187：拖拽插入基准点修复（2026-07-15）
+
+状态：**实现完成并通过设置模块测试与三端编译；Stage 8 小变更。**
+
+用户反馈拖拽顶部列表项向下插入时，第二、第三项容易同时让位，难以准确放入中间位置。
+
+根因是插入算法直接使用鼠标指针 y。用户从卡片底部抓取时，指针相对浮动卡片视觉中心已经偏低，会在卡片本身尚未越过下一行中心前提前触发后续插入。
+
+修复为使用浮动列表卡片中心 y：根据拖拽开始时的抓取锚点和列表项高度换算 `pointerY + (0.5 - anchorFractionY) * itemHeight`，再与实时可见行中心比较。鼠标指针 y 仍只用于边缘滚动，拖拽卡片从顶部、中部或底部抓取时共享同一插入阈值。新增回归测试验证底部抓取场景不会越过中间项。
+
+验证：`:shared:feature:settings:allTests`、`:app:android-mobile:compileDebugKotlin`、`:app:android-tv:compileDebugKotlin`、`:app:desktop:compileKotlin` 均 `BUILD SUCCESSFUL`。
+
+## v1.186：拖拽边缘自动滚动速度调优（2026-07-15）
+
+状态：**实现完成并通过设置模块测试与三端编译；Stage 8 小变更。**
+
+用户实测反馈自动滚动触发后的速度过快。原实现最大增量为 `20.dp`/帧，该值会随显示帧率持续累积，导致列表在边缘停留时快速越过多个卡片。
+
+本版将最大每帧步长降为 `4.dp`，继续按指针进入 48.dp 边缘区域的深度线性插值；边缘触发范围、`LazyListState.layoutInfo` 全局插入定位、离开列表/松手/取消停止条件均不变。代码旁保留“每帧步长会快速累积”的原因注释，便于后续调节。
+
+验证：`:shared:feature:settings:allTests`、`:app:android-mobile:compileDebugKotlin`、`:app:android-tv:compileDebugKotlin`、`:app:desktop:compileKotlin` 均 `BUILD SUCCESSFUL`。
+
+## v1.185：自动滚动后的插入让位定位修复（2026-07-15）
+
+状态：**实现完成并通过设置模块测试与三端编译；Stage 8 小变更。**
+
+用户实测反馈 v1.184 加入列表边缘自动滚动后，拖拽插入让位位置不准确。
+
+根因是旧插入算法仍统计 `onGloballyPositioned` 缓存的全部行根坐标。LazyColumn 滚动后只有可见行会更新布局，已离屏行保留旧 center y，却继续参与 `count`，因此目标索引会提前或滞后。
+
+修复移除弹窗级 `rowBounds` 缓存和列表行外部 bounds 回调，改为每次读取 `LazyListState.layoutInfo.visibleItemsInfo` 的实时 offset；通过 stable key 将可见项映射到“移除当前拖拽项后的完整 draft”全局索引，再以当前指针相对列表视口的 y 与可见行中心决定插入位置。新增覆盖滚动视口从全局第 4 项开始时，顶部、行间和底部插入索引的纯函数测试。
+
+验证：`:shared:feature:settings:allTests`、`:app:android-mobile:compileDebugKotlin`、`:app:android-tv:compileDebugKotlin`、`:app:desktop:compileKotlin` 均 `BUILD SUCCESSFUL`。
+
+## v1.184：类型顺序弹窗列表边缘自动滚动（2026-07-15）
+
+状态：**实现完成并通过设置模块测试与三端编译；Stage 8 小变更。**
+
+用户补充：当已排序列表超出可视区域时，拖拽到列表顶部或底部应能够触发滚动。
+
+实现使用编辑器内已有的 `LazyListState`：指针靠近列表视口边缘时按距离计算滚动增量，由拖拽期间的逐帧循环调用 `scrollBy`；每次滚动后继续用当前根坐标指针与更新后的可见行中心重算 draft 插入位置。指针离开列表区域、松手或取消时立即清零增量，帧循环随拖拽项结束而取消。未增加候选数量、列表条数或请求超时限制。
+
+验证：`:shared:feature:settings:allTests`、`:app:android-mobile:compileDebugKotlin`、`:app:android-tv:compileDebugKotlin`、`:app:desktop:compileKotlin` 均 `BUILD SUCCESSFUL`。
+
+## v1.183：类型顺序弹窗跨区占位与空态间距修复（2026-07-15）
+
+状态：**实现完成并通过设置模块测试与三端编译；Stage 8 小变更。**
+
+用户反馈两个运行时问题：空列表提示卡底部到分割线仍有明显空隙；从列表拖出项目变成标签时偶发浮动拖拽态消失，视觉残留在标签流中的非预期位置且无法继续交互。
+
+根因是空态排序区域保留了不必要的最小高度，提示卡内容高度不足时底部留下额外空间；跨区拖出列表项时旧实现把透明源项追加到 `LazyColumn` 末尾，非末尾项目可能因此离开视口并被 Compose 回收，pointer input 随之取消，浮动层被清理。
+
+修复为：空态区域取消最小高度，仅保留内容高度并收紧提示卡底部到分割线的 spacing；拖拽开始时记录列表索引，跨区后在该索引保留透明占位，重新进入列表或松手/取消时再恢复正常 draft 生命周期。该修复不改变保存门、排序算法、标签自然流位置或持久化契约。
+
+验证：`:shared:feature:settings:allTests`、`:app:android-mobile:compileDebugKotlin`、`:app:android-tv:compileDebugKotlin`、`:app:desktop:compileKotlin` 均 `BUILD SUCCESSFUL`。
+
+## v1.182：类型顺序弹窗浮动拖拽项跟手（2026-07-15）
+
+状态：**实现完成并通过 Desktop 运行时落点复验；Stage 8 小变更。**
+
+用户继续反馈 v1.181 在跨区过程中仍会把拖拽视觉留在列表插入位置或标签流位置。实现改为编辑器根 Box 上方的独立浮动拖拽项：列表行和标签只保留透明手势占位，浮动项保存拖拽开始时的抓取锚点，按根坐标指针位置移动；进入列表区立即显示完整列表项样式，移出立即显示标签样式。draft 仍按指针 y 实时插入/重排，其他行继续使用 `animateItem()` 让位，取消和松手语义不变。
+
+Desktop 新构建验证标签拖入列表、列表项拖出标签后的最终落点、完整性禁用提示和上下文列表重排均正常；浮动层不再依赖两个布局节点之间的形态切换。
+
+## v1.181：类型顺序弹窗统一手势与实时位置重排（2026-07-15）
+
+状态：**实现完成并通过 Desktop 运行时交互复验；Stage 8 小变更。**
+
+v1.180 已让标签跨区按下即拖，但列表项的独立 `Reorderable` 手柄仍可能截获指针事件，导致从手柄拖动时没有进入跨区 draft 更新。当前将列表行、拖拽手柄和待排序标签统一到同一行级 `detectDragGestures`：按下立即开始，指针每次移动都用根坐标 y 与其他行中心计算目标位置并更新 draft；进入列表区立即显示临时列表项，移出立即恢复标签，列表位置变化使用 `LazyColumn` item animation 实时让位，取消恢复拖拽起始顺序，松手才结束临时状态。
+
+Desktop 新构建复验：从列表拖拽手柄跨行后顺序即时变化；拖出列表后待排序标签即时恢复且保存按钮按完整性禁用；标签拖入列表中部按目标 y 插入。未改变持久化格式、保存门、上下按钮或无障碍替代路径。
+
+## v1.180：类型顺序弹窗跨区拖拽修订（2026-07-15）
+
+状态：**实现完成并通过 Desktop 运行时交互复验；Stage 8 小变更。**
+
+用户实测指出 v1.179 类型顺序弹窗仍把标签拖动实现为长按，且拖入/拖出列表只有松手后才切换显示。当前交互改为 `detectDragGestures`：按下即可拖动；下半标签进入上半列表区域后立即以临时列表项显示并从标签区隐藏，移出列表区立即恢复为标签；松手才把临时项加入 draft 或把已有列表项从 draft 移除。点击标签仍作为键盘/TV/无障碍替代，列表内上下按钮和既有拖拽手柄排序继续保留。
+
+详细比较顺序行的名称与自定义标签改用 `FlowRow.itemVerticalAlignment = Alignment.CenterVertically`，使标签与名称在同一行垂直居中，宽度不足时仍按行换行。
+
+## v1.179：逐行分辨率、HDR 修复与 Detailed 类型顺序编辑（2026-07-15）
+
+状态：**实现中；Stage 8 中变更增量，见 ADR-0042 v1.7。**
+
+用户要求跨服卡片把 3840×2160/1920×1080 改为 `2160p`/`1080p`，且 Resolution criterion 直接比较该逐行数字；同时反馈卡片显示 `dolbyvision`、HDR criterion 已置顶时仍可能选中 SDR。根因契约包括无空格 Dolby Vision alias 未被旧分类覆盖，以及旧分类只取 `videoRangeType ?: videoRange` 的单字段优先语义。本版改为同时消费两个字段并由任一确认的具体 HDR 类型建立结构化分类。
+
+固定服务器内部音频 codec 等级由“无损/有损/未识别”细分为无损、现代有损（E-AC-3/AAC/Opus）、核心有损（DTS-HD HRA/DTS Core/Vorbis）、传统有损（AC-3/MP3/MPEG Audio）、未识别、缺失。Detailed 服务器间排名另可为 HDR 与全部已识别音频 codec 保存完整自定义顺序；该顺序不进入内部音轨/source 选择，也不进入 Basic。
+
+设置页对应两行增加编辑按钮。编辑弹窗上半展示顺序列表，下半展示尚未加入的拖动标签；支持拖入、列表重排、上下按钮与移除。空列表可保存为“使用默认”，非空时必须排列全部标签后确认按钮才可用。已保存顺序以紧凑标签跟在 criterion 名称后并按可用宽度自动换行。
+
+## v1.178：跨服务器两阶段优选与“聚合与优选”设置子页（2026-07-15）
+
+状态：**实现完成并通过自动化、三端编译与 Desktop 实测；Stage 8 中变更，见 ADR-0042 v1.6。**
+
+用户确认同一服务器媒体可能存在多个版本，必须先在服务器内部固定选出代表版本，再在服务器之间按用户策略比较。服务器内部音轨严格按已保存用户偏好、应用有效默认语言组最佳、默认标记组最佳、第一条音轨分层；内部 source 固定按分辨率、HDR、帧率、视频码率、音频编码、声道、音频码率、播放方式排序。基础与详细模式均不加入视频编码，且详细顺序只控制服务器间比较，不能改变内部选优。
+
+当前服务器由“只作上下文、不参评”修订为复用 Details 已解析的全部 source 参评；Details 等待当前 track preview 到 Ready 或最终 Unavailable 后只启动一次跨服评估，避免先排除当前服务器再重复远端解析。设置变化只对已有候选本地重排，不写回 `playbackTargetRef`、真实选轨、active server 或播放 session。
+
+Settings 新增栈内 `AggregationSettings` 子页，迁入既有 `aggregation_enabled` 总开关，并新增默认开启的自动优选开关、Basic/Detailed 模式、三个完整基础预设、全部八项详细拖拽/上下移动顺序及恢复画质默认。关闭自动优选仍执行服务器内部版本选择并展示三栏信息，只清除星标与推荐理由；两级禁用均保留配置。导航地图先于屏幕实现完成登记，不新增顶层目的地。
+
+最终验证：`playback-resolver/data/settings/details/app-shell` 五组 `allTests` 修复前为 `BUILD SUCCESSFUL in 55s`（185 tasks），质量检查补齐“拖拽保存失败后恢复最后成功顺序”后复跑为 `BUILD SUCCESSFUL in 10s`（181 tasks）；Android Mobile、Android TV、Desktop 编译最终为 `BUILD SUCCESSFUL in 13s`（276 tasks）。`git diff --check` 通过，未发现新增调试日志、旧 `compareNullableWhenBoth` 或代码侧当前服务器排除残留。
+
+Desktop `:app:desktop:run` 验证 Settings 主页入口、push/back、两级禁用、三个预设、Detailed 八项、上下按钮和恢复默认。真实《魔女与使魔》S01E01 详情同时显示三台服务器海报卡：当前 `nyamedia` 以 1920×1080 SDR / h264 8079 kbps / aac stereo 胜出并同时显示主题色勾与星，`mebian` 展示完整三栏，`野草地` 显式展示缺集。完成态没有可用、可直放、自动优选或唯一可用文字标记。Computer Use 通用拖拽未触发 Compose reorder，本轮不宣称动态拖拽已自动验收；实现已复用项目现有 reorderable 范式，人工拖拽与 TV DPAD 继续保留 follow-up。
+
 ## 迁移说明
 
 - 2026-06-24 / v1.123（原 try 分支 v1.61）：将 Stage 8 plan 中的详细执行留痕和完整 Revision History 迁移到本文件。
@@ -9,6 +339,34 @@
 - 本次只调整文档组织方式，不改变 Stage 8 当前有效计划、任务范围、导航契约、模块边界或任何实现行为。
 
 ## 执行留痕
+
+##### v1.177（2026-07-15）
+
+状态：**降低跨服务器海报卡信息密度并统一主题化悬停反馈**（小变更）。
+
+用户复验 v1.176 后指出完成态“可用”“可直放”胶囊和底部自动优选文字容器使卡片过于拥挤。当前服务器身份改为右上角主题色实心圆底勾图标，自动优选身份改为同位置主题色实心圆底星图标；Checking 与失败原因仍保留显式文字。当前服务器与其他可用服务器都显示分辨率、视频编码、音频三段真实信息；当前服务器直接从详情页已有 `PlayerMediaSource` 与用户选轨状态投影，不发起额外播放解析，也不制造缺失字段。
+
+v1.176 的完成态胶囊、固定绿色优选图标、底部推荐容器和只缩放背景海报的高亮方式已废弃 / Superseded。三段图标、段间分隔线、勾与星统一使用主题色。悬停/焦点改为整张 `140.dp × 210.dp` 卡片在 rail 预留的稳定阴影空间内轻微放大并抬升阴影，放大不裁切或覆盖自身阴影，文本布局与点击语义不变。
+
+验证：presentation 新增当前源用户选轨优先、源选轨/默认音轨回退、无源不伪造和当前卡三段信息测试；完整 `:shared:feature:details:allTests` 与 Android Mobile/TV、Desktop 编译最终 `BUILD SUCCESSFUL in 18s`，282 actionable tasks（61 executed / 221 up-to-date）。Desktop 以 `:app:desktop:run` 在 800×600 真实窗口复验《剑来》：`野草地` 当前卡显示右上角主题色勾圆标，`nyamedia` 优选卡显示主题色星圆标；两卡均显示分辨率、编码、音频三段，完成态不再出现“可用”“可直放”胶囊或自动优选文字容器。鼠标停留当前卡后整卡在稳定槽位内放大，四周阴影保持可见且旁卡不位移。Android/TV 本轮只完成编译，真机触控与 DPAD 焦点复验继续保留在 `docs/stage-follow-ups.md`。
+
+##### v1.176（2026-07-14）
+
+状态：**按参考图重构跨服务器海报卡的信息层级**（小变更）。
+
+用户复验 v1.175 后指出卡片仍像同字号文本清单，视觉过于单调，并提供三张参考图：整体采用大标题、季集号、短强调线、状态胶囊和定向暗色渐变；分辨率、编码、音频采用图标 + 类别标签 + 值 + 分隔线的三段信息结构；自动优选采用独立深色强调容器与绿色确认图标。同时明确移除“唯一可用”标示。
+
+本次保留 v1.175 的 `140.dp × 210.dp` 外框、Primary-only 海报、缺图主题底色、背景高亮缩放、当前服务器禁用和其他服务器导航边界。presentation 增加展示专用的状态类型、播放方式和三类媒体信息结构，但继续只消费 `EpisodeQualitySummary` 的真实非空字段，不在 UI 重算推荐。`EpisodeRecommendationReason.OnlyAvailable` 的文案收敛为“自动优选”/“Auto pick”，推荐身份与排序逻辑不变。
+
+验证：定向 `:shared:feature:details:desktopTest --rerun-tasks` `BUILD SUCCESSFUL in 32s`，63 actionable tasks；完整 `:shared:feature:details:allTests` 与 Android Mobile/TV、Desktop 编译 `BUILD SUCCESSFUL in 1m 12s`，282 actionable tasks 全部执行。Desktop 800×600 真实复验《剑来》完成态：`野草地` 卡的标题、S01E01/可能是、可用/可直放胶囊、分辨率/编码/音频三段信息与绿色“自动优选”容器全部位于 `140.dp × 210.dp` 边界内；海报右侧主体比 v1.175 清晰，`nyamedia` 当前卡保留更大图片露出；“唯一可用”不再出现。Android/TV 本轮只完成编译，真机触控与 DPAD 焦点复验保留在 `docs/stage-follow-ups.md`。
+
+##### v1.175（2026-07-14）
+
+状态：**将详情页跨服务器同媒体卡片改为文字优先的海报背景卡**（小变更）。
+
+用户确认“其他服务器上的同一部”卡片应使用每个服务器对应媒体自己的主海报，而不是当前媒体海报或季海报；卡片外框统一为项目既有 `140.dp × 210.dp` 海报尺寸。海报仅辅助识别，文字是第一优先内容，允许文字占据卡片大部分区域，不为露出图片而省略既有质量字段。
+
+当前方案只从 `MediaMatch.item.images` 选择 `MediaImageKind.Primary`，不回退 Backdrop、Thumbnail 或其他服务器图片；缺图和加载失败保留主题容器底色。海报上方叠加全卡稳定暗化和下半部渐强遮罩，前景使用稳定浅色，不为每段文字增加独立半透明底板。高亮只轻微缩放背景图，卡片尺寸与文字均不位移。服务器名、SxxExx、状态、现有质量行、推荐原因和“可能是”语义全部保留；当前服务器不可点击、其他服务器导航到原 `match.ref`、自动优选纯展示等交互与播放边界不变。
 
 ##### v1.174（2026-07-14）
 
@@ -3108,6 +3466,10 @@ $env:PATH = "${env:JAVA_HOME}\bin;$env:PATH"
 
 | Date | Version | Change | Reason |
 |---|---|---|---|
+| 2026-07-15 | v1.189 | 将类型顺序拖拽的单槽位限制提升到渲染帧边界，拖拽源行改为无手势透明占位，拖拽期间停用列表 placement animation。 | 用户复验 v1.188 仍出现同一帧内 2、3、4 项同时让位；根因为高频指针回调、占位行手势和 item 动画共同造成视觉/状态不同步。 |
+| 2026-07-15 | v1.180 | 类型顺序弹窗改为按下即拖，跨上下区域即时互换临时列表项/标签，列表项可直接拖出恢复标签；详细行标签垂直居中。 | 用户 Desktop 实测反馈长按门槛、拖动中显示滞后和行内标签对齐问题；不改变比较算法与持久化契约。 |
+| 2026-07-15 | v1.179 | 分辨率展示/比较统一为短边逐行 `p` 数字；修复 Dolby Vision HDR 分类；内部音频编码增加三档有损；Detailed 增加 HDR/音频类型完整自定义顺序与编辑弹窗。 | 用户实测 HDR 置顶仍误选 SDR，并要求更细内部音频等级和用户可控的服务器间类型顺序；见 ADR-0042 v1.7。 |
+| 2026-07-15 | v1.178 | 将跨服务器来源评估升级为固定服务器内部版本选择 + 可配置服务器间排名，当前服务器复用已有 source 参评；新增 Settings 栈内“聚合与优选”子页、自动优选开关、三个基础预设与详细八项顺序。 | 用户明确多版本必须先服务器内选优，详细顺序仅作用于服务器间比较；属于领域、data、Details 时序、settings 持久化与导航共同变化的中变更，见 ADR-0042 v1.6。 |
 | 2026-07-14 | v1.169 | 服务器卡片标签统一为系统 → 用户；编辑弹窗增加首行顶部间距与独立放大标签规格；用户标签拖拽改为全弹窗内容范围跟手移动，并为其他标签和输入项加入避让动画。 | 用户实机反馈卡片标签顺序错误、弹窗首行贴线、拖拽无效及移动/TV 标签尺寸不足；见 ADR-0046 v1.6。 |
 | 2026-07-13 | v1.168 | 标签编辑弹窗重构为系统标签 → 用户标签 → 末尾输入项；系统标签固定只读，用户标签继续支持删除和拖动。 | 用户明确要求三类标签使用统一流式顺序，且输入项始终保持整个列表末项；见 ADR-0046 v1.5。 |
 | 2026-07-13 | v1.165 | 标签编辑器增加 240dp 最小高度；Emby/Jellyfin 显示后台版本；用户/系统标签合并云；修复删除标签 Contextual Flow 越界 | 用户四项实机反馈；版本号新增 Datasource/Domain/JSON 数据流，见 ADR-0046 v1.2 |

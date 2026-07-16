@@ -32,6 +32,7 @@ class SettingsStateHolder(
             detailDynamicThemeEnabled = settingsRepository.detailDynamicThemeEnabled.value,
             diagnosticsAvailable = true,
             aggregationEnabled = settingsRepository.aggregationEnabled.value,
+            crossServerRecommendationPreferences = settingsRepository.crossServerRecommendationPreferences.value,
             appDisplayLanguage = AppLanguageSettings.lockedDisplayLanguage,
             preferredAudioLanguage = null,
             preferredSubtitleLanguage = null,
@@ -101,6 +102,12 @@ class SettingsStateHolder(
             settingsRepository.aggregationEnabled.collect { enabled ->
                 val current = _state.value as? SettingsUiState.Content ?: return@collect
                 _state.value = current.copy(aggregationEnabled = enabled)
+            }
+        }
+        scope.launch {
+            settingsRepository.crossServerRecommendationPreferences.collect { preferences ->
+                val current = _state.value as? SettingsUiState.Content ?: return@collect
+                _state.value = current.copy(crossServerRecommendationPreferences = preferences)
             }
         }
     }

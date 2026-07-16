@@ -5,6 +5,8 @@ import kotlin.test.assertEquals
 import kotlin.test.assertIs
 import kotlin.test.assertNull
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flowOf
 import me.paxton.yanamix.data.playback.PlaybackPrepareRequest
 import me.paxton.yanamix.data.playback.PlaybackProgressReason
 import me.paxton.yanamix.data.playback.PlaybackUseCase
@@ -35,7 +37,9 @@ import me.paxton.yanamix.domain.media.MediaType
 import me.paxton.yanamix.domain.media.PersonDetail
 import me.paxton.yanamix.domain.media.SearchQuery
 import me.paxton.yanamix.domain.playback.PlaybackSessionRef
+import me.paxton.yanamix.domain.playback.UserTrackSelection
 import me.paxton.yanamix.domain.repository.MediaRepository
+import me.paxton.yanamix.domain.repository.TrackSelectionRepository
 import me.paxton.yanamix.domain.server.ServerProfile
 import me.paxton.yanamix.videoplayer.api.PlayerAudioTrack
 import me.paxton.yanamix.videoplayer.api.PlayerMedia
@@ -43,10 +47,12 @@ import me.paxton.yanamix.videoplayer.api.PlayerMediaDelivery
 import me.paxton.yanamix.videoplayer.api.PlayerMediaSource
 import me.paxton.yanamix.videoplayer.api.PlayerTracks
 import me.paxton.yanamix.videoplayer.api.PlayerVideoTrack
+import me.paxton.yanamix.platform.api.storage.SettingsStore
+import me.paxton.yanamix.platform.api.system.SystemLanguageProvider
 
 class RealEvaluateCrossServerEpisodeCopiesUseCaseTest {
     @Test
-    fun directSourceWinsAndCurrentServerIsNeverRanked() = runTest {
+    fun defaultVideoQualityPresetPrefersResolutionBeforeDelivery() = runTest {
         val current = server("current")
         val transcoded = server("transcoded")
         val direct = server("direct")
@@ -63,16 +69,16 @@ class RealEvaluateCrossServerEpisodeCopiesUseCaseTest {
                 ref(direct, "direct-e5") to successMedia("d", PlayerMediaDelivery.Direct, 1920, 1080, 8_000_000),
             ),
         )
-        val result = RealEvaluateCrossServerEpisodeCopiesUseCase(repository, playback).evaluate(
+        val result = evaluator(repository, playback).evaluate(
             currentSeriesRef = ref(current, "series"),
             selectedEpisodeRef = ref(current, "current-e5"),
             seriesMatches = listOf(match(current, true), match(direct), match(transcoded)),
         )
 
         val evaluation = assertIs<DomainResult.Success<*>>(result).value as me.paxton.yanamix.domain.aggregation.CrossServerEpisodeEvaluation
-        assertEquals(direct, evaluation.recommendedServerId)
-        assertEquals(ref(direct, "direct-e5"), evaluation.recommendedEpisodeRef)
-        assertEquals(EpisodeRecommendationReason.DirectPlayback, evaluation.recommendationReason)
+        assertEquals(transcoded, evaluation.recommendedServerId)
+        assertEquals(ref(transcoded, "transcoded-e5"), evaluation.recommendedEpisodeRef)
+        assertEquals(EpisodeRecommendationReason.HigherResolution, evaluation.recommendationReason)
         assertIs<CrossServerEpisodeAvailability.CurrentServer>(evaluation.candidates.first().availability)
         assertEquals(listOf(ref(direct, "direct-e5"), ref(transcoded, "transcoded-e5")), playback.resolvedRefs)
     }
@@ -96,7 +102,7 @@ class RealEvaluateCrossServerEpisodeCopiesUseCaseTest {
             ),
         )
 
-        val result = RealEvaluateCrossServerEpisodeCopiesUseCase(repository, playback).evaluate(
+        val result = evaluator(repository, playback).evaluate(
             ref(current, "series"),
             ref(current, "$current-e1"),
             listOf(match(current, true), match(low), match(highBitrate), match(sameQualityLater)),
@@ -104,7 +110,7 @@ class RealEvaluateCrossServerEpisodeCopiesUseCaseTest {
         val evaluation = (result as DomainResult.Success).value
 
         assertEquals(highBitrate, evaluation.recommendedServerId)
-        assertEquals(EpisodeRecommendationReason.HigherBitrate, evaluation.recommendationReason)
+        assertEquals(EpisodeRecommendationReason.ServerOrder, evaluation.recommendationReason)
         val quality = assertIs<CrossServerEpisodeAvailability.Available>(evaluation.candidates[2].availability).quality
         assertEquals(EpisodeMediaDelivery.Direct, quality.delivery)
         assertEquals("hevc", quality.videoCodec)
@@ -129,7 +135,7 @@ class RealEvaluateCrossServerEpisodeCopiesUseCaseTest {
             ),
         )
 
-        val result = RealEvaluateCrossServerEpisodeCopiesUseCase(repository, playback).evaluate(
+        val result = evaluator(repository, playback).evaluate(
             ref(current, "series"),
             ref(current, "${current.value}-e1"),
             listOf(match(current, true), match(hd), match(uhd)),
@@ -139,6 +145,74 @@ class RealEvaluateCrossServerEpisodeCopiesUseCaseTest {
         assertEquals(uhd, evaluation.recommendedServerId)
         assertEquals(EpisodeRecommendationReason.HigherResolution, evaluation.recommendationReason)
     }
+
+    @Test
+    fun currentServerReusesProvidedSourcesAndCanWinWithoutAnotherPlaybackResolve() = runTest {
+        val current = server("current")
+        val other = server("other")
+        val repository = EpisodeRepository(
+            mapOf(
+                ref(current, "series") to seriesDetail(current, "series", episode(current, "current-e1", 1, 1)),
+                ref(other, "series") to seriesDetail(other, "series", episode(other, "other-e1", 1, 1)),
+            ),
+        )
+        val playback = ResolvingPlaybackUseCase(
+            mapOf(
+                ref(other, "other-e1") to successMedia("other", PlayerMediaDelivery.Direct, 1920, 1080, 8_000_000),
+            ),
+        )
+        val currentSources = (successMedia(
+            "current",
+            PlayerMediaDelivery.Transcoded,
+            3840,
+            2160,
+            24_000_000,
+        ) as DomainResult.Success).value.sources
+
+        val result = evaluator(repository, playback).evaluate(
+            currentSeriesRef = ref(current, "series"),
+            selectedEpisodeRef = ref(current, "current-e1"),
+            seriesMatches = listOf(match(current, true), match(other)),
+            currentSources = currentSources,
+        )
+        val evaluation = (result as DomainResult.Success).value
+
+        assertEquals(current, evaluation.recommendedServerId)
+        assertEquals(EpisodeRecommendationReason.HigherResolution, evaluation.recommendationReason)
+        assertEquals(listOf(ref(other, "other-e1")), playback.resolvedRefs)
+        val currentAvailability = assertIs<CrossServerEpisodeAvailability.CurrentServer>(
+            evaluation.candidates.first().availability,
+        )
+        assertEquals("current-source", currentAvailability.quality?.sourceId)
+    }
+
+    @Test
+    fun currentOnlyAvailableSourceUsesOnlyAvailableReason() = runTest {
+        val current = server("current")
+        val currentRef = ref(current, "movie")
+        val repository = EpisodeRepository(mapOf(currentRef to MediaDetail(currentRef, "Movie", MediaType.Movie)))
+        val playback = ResolvingPlaybackUseCase(emptyMap())
+        val currentSources = (successMedia(
+            "current",
+            PlayerMediaDelivery.Direct,
+            1920,
+            1080,
+            8_000_000,
+        ) as DomainResult.Success).value.sources
+
+        val result = evaluator(repository, playback).evaluate(
+            currentSeriesRef = currentRef,
+            selectedEpisodeRef = currentRef,
+            seriesMatches = listOf(match(current, current = true, media = "movie", type = MediaType.Movie)),
+            currentSources = currentSources,
+        )
+        val evaluation = (result as DomainResult.Success).value
+
+        assertEquals(current, evaluation.recommendedServerId)
+        assertEquals(EpisodeRecommendationReason.OnlyAvailable, evaluation.recommendationReason)
+        assertEquals(emptyList(), playback.resolvedRefs)
+    }
+
     @Test
     fun missingEpisodeAndPlaybackFailuresRemainDistinctAndNoCandidateIsInvented() = runTest {
         val current = server("current")
@@ -164,7 +238,7 @@ class RealEvaluateCrossServerEpisodeCopiesUseCaseTest {
             ),
         )
 
-        val result = RealEvaluateCrossServerEpisodeCopiesUseCase(EpisodeRepository(details), playback).evaluate(
+        val result = evaluator(EpisodeRepository(details), playback).evaluate(
             ref(current, "series"),
             ref(current, "current-e3"),
             listOf(match(current, true), match(missing)) + others.map { match(it) },
@@ -194,7 +268,7 @@ class RealEvaluateCrossServerEpisodeCopiesUseCaseTest {
             mapOf(otherMovie to successMedia("other", PlayerMediaDelivery.Direct, 1920, 1080, 8_000_000)),
         )
 
-        val result = RealEvaluateCrossServerEpisodeCopiesUseCase(repository, playback).evaluate(
+        val result = evaluator(repository, playback).evaluate(
             currentMovie,
             currentMovie,
             listOf(
@@ -221,7 +295,7 @@ class RealEvaluateCrossServerEpisodeCopiesUseCaseTest {
         )
         val playback = ResolvingPlaybackUseCase(emptyMap())
 
-        val result = RealEvaluateCrossServerEpisodeCopiesUseCase(repository, playback).evaluate(
+        val result = evaluator(repository, playback).evaluate(
             ref(current, "series"), ref(current, "e"), listOf(match(current, true)),
         )
 
@@ -233,6 +307,20 @@ class RealEvaluateCrossServerEpisodeCopiesUseCaseTest {
         (candidates[index].availability as CrossServerEpisodeAvailability.Unavailable).reason
 
     private fun server(value: String) = ServerId(value)
+
+    private fun evaluator(
+        repository: MediaRepository,
+        playback: PlaybackUseCase,
+        selections: Map<MediaRef, UserTrackSelection?> = emptyMap(),
+    ) = RealEvaluateCrossServerEpisodeCopiesUseCase(
+        mediaRepository = repository,
+        playbackUseCase = playback,
+        trackSelectionRepository = SelectionRepository(selections),
+        settingsStore = MemorySettingsStore(),
+        systemLanguageProvider = object : SystemLanguageProvider {
+            override fun currentLanguageTag(): String = "en"
+        },
+    )
     private fun ref(server: ServerId, media: String) = MediaRef(server, MediaId(media))
 
     private fun match(
@@ -318,5 +406,23 @@ class RealEvaluateCrossServerEpisodeCopiesUseCaseTest {
         override suspend fun reportStopped(session: PlaybackSessionRef, position: kotlin.time.Duration): DomainResult<Unit> = error("must not report")
         override suspend fun close(session: PlaybackSessionRef): DomainResult<Unit> = error("must not close")
     }
-}
 
+    private class SelectionRepository(
+        private val selections: Map<MediaRef, UserTrackSelection?>,
+    ) : TrackSelectionRepository {
+        override suspend fun get(ref: MediaRef): DomainResult<UserTrackSelection?> =
+            DomainResult.Success(selections[ref])
+
+        override suspend fun set(ref: MediaRef, selection: UserTrackSelection): DomainResult<Unit> =
+            error("must not write selection")
+
+        override fun observe(ref: MediaRef): Flow<UserTrackSelection?> = flowOf(selections[ref])
+    }
+
+    private class MemorySettingsStore : SettingsStore {
+        override suspend fun readString(key: String): String? = null
+        override suspend fun writeString(key: String, value: String?) = error("must not write settings")
+        override suspend fun readBoolean(key: String): Boolean? = null
+        override suspend fun writeBoolean(key: String, value: Boolean?) = error("must not write settings")
+    }
+}

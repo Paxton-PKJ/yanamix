@@ -96,6 +96,9 @@ val dataFakeModule = module {
         RealEvaluateCrossServerEpisodeCopiesUseCase(
             mediaRepository = get(),
             playbackUseCase = get(),
+            trackSelectionRepository = get(),
+            settingsStore = get<SettingsStore>(),
+            systemLanguageProvider = get<SystemLanguageProvider>(),
         )
     } bind EvaluateCrossServerEpisodeCopiesUseCase::class
 }
@@ -178,6 +181,9 @@ val dataRealServerModule = module {
         RealEvaluateCrossServerEpisodeCopiesUseCase(
             mediaRepository = get(),
             playbackUseCase = get(),
+            trackSelectionRepository = get(),
+            settingsStore = get<SettingsStore>(),
+            systemLanguageProvider = get<SystemLanguageProvider>(),
         )
     } bind EvaluateCrossServerEpisodeCopiesUseCase::class
     single {

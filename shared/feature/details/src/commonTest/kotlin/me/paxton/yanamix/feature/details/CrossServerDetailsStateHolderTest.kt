@@ -10,6 +10,7 @@ import kotlin.test.assertNull
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.test.StandardTestDispatcher
@@ -28,6 +29,8 @@ import me.paxton.yanamix.data.playback.ResolvePlaybackTargetUseCase
 import me.paxton.yanamix.domain.aggregation.CrossServerEpisodeAvailability
 import me.paxton.yanamix.domain.aggregation.CrossServerEpisodeCandidate
 import me.paxton.yanamix.domain.aggregation.CrossServerEpisodeEvaluation
+import me.paxton.yanamix.domain.aggregation.EpisodeMediaDelivery
+import me.paxton.yanamix.domain.aggregation.EpisodeQualitySummary
 import me.paxton.yanamix.domain.aggregation.MediaMatch
 import me.paxton.yanamix.domain.aggregation.MatchConfidence
 import me.paxton.yanamix.domain.error.DomainResult
@@ -46,6 +49,8 @@ import me.paxton.yanamix.domain.repository.DataChangeEvent
 import me.paxton.yanamix.domain.repository.MediaRepository
 import me.paxton.yanamix.domain.repository.TrackSelectionRepository
 import me.paxton.yanamix.domain.server.ServerProfile
+import me.paxton.yanamix.domain.settings.CrossServerRecommendationPreferences
+import me.paxton.yanamix.domain.settings.CrossServerRecommendationPreset
 import me.paxton.yanamix.videoplayer.api.PlayerMedia
 import me.paxton.yanamix.videoplayer.api.PlayerMediaSource
 import me.paxton.yanamix.videoplayer.api.PlayerTracks
@@ -76,6 +81,7 @@ class CrossServerDetailsStateHolderTest {
         assertEquals(episodeOneRef, playbackTargetBefore)
         assertNull(checkingContent.selectedEpisodeRef)
         assertEquals(episodeOneRef, evaluator.requestedRefs.single())
+        assertEquals(1, evaluator.receivedCurrentSources.getValue(episodeOneRef).size)
 
         evaluator.complete(episodeOneRef, evaluation(episodeOneRef, recommended = true))
         scope.advanceUntilIdle()
@@ -163,7 +169,60 @@ class CrossServerDetailsStateHolderTest {
         assertNull(applied.recommendationReason)
     }
 
-    private fun holder(scope: TestScope, evaluator: EvaluateCrossServerEpisodeCopiesUseCase) = DetailsStateHolder(
+    @Test
+    fun evaluationWaitsForCurrentTrackPreviewToReachTerminalState() = runTest {
+        val scope = TestScope(StandardTestDispatcher(testScheduler))
+        val evaluator = GateEvaluator()
+        val playback = GatePlaybackUseCase()
+        DetailsStateHolder(
+            mediaRepo = FakeMediaRepository(seriesDetail()),
+            playbackUseCase = playback,
+            resolvePlaybackTargetUseCase = ResolveTarget(episodeOneRef),
+            trackSelectionRepository = EmptyTrackSelectionRepository(),
+            mediaUserDataUseCase = NoOpMediaUserDataUseCase(),
+            dataChangeBus = EmptyDataChangeBus(),
+            ref = seriesRef,
+            scope = scope,
+            aggregationEnabled = true,
+            findSameMediaAcrossServersUseCase = FindMatches(matches),
+            evaluateCrossServerEpisodeCopiesUseCase = evaluator,
+        )
+        scope.runCurrent()
+
+        assertEquals(emptyList(), evaluator.requestedRefs)
+
+        playback.complete(episodeOneRef)
+        scope.runCurrent()
+        assertEquals(listOf(episodeOneRef), evaluator.requestedRefs)
+    }
+
+    @Test
+    fun preferenceChangeReranksReadyCandidatesWithoutEvaluatingAgain() = runTest {
+        val scope = TestScope(StandardTestDispatcher(testScheduler))
+        val evaluator = GateEvaluator()
+        val preferences = MutableStateFlow(CrossServerRecommendationPreferences())
+        val holder = holder(scope, evaluator, preferences)
+        scope.runCurrent()
+        evaluator.complete(episodeOneRef, rankableEvaluation(episodeOneRef))
+        scope.runCurrent()
+
+        preferences.value = CrossServerRecommendationPreferences(
+            basicPreset = CrossServerRecommendationPreset.DirectPlayback,
+        )
+        scope.runCurrent()
+
+        val content = assertIs<DetailsUiState.Content>(holder.state.value)
+        val ready = assertIs<CrossServerMatchState.Ready>(content.crossServer)
+        val evaluation = assertIs<CrossServerEpisodeEvaluationState.Ready>(ready.episodeEvaluation).evaluation
+        assertEquals(otherServerId, evaluation.recommendedServerId)
+        assertEquals(listOf(episodeOneRef), evaluator.requestedRefs)
+    }
+
+    private fun holder(
+        scope: TestScope,
+        evaluator: EvaluateCrossServerEpisodeCopiesUseCase,
+        preferences: MutableStateFlow<CrossServerRecommendationPreferences>? = null,
+    ) = DetailsStateHolder(
         mediaRepo = FakeMediaRepository(seriesDetail()),
         playbackUseCase = ReadOnlyPlaybackUseCase(),
         resolvePlaybackTargetUseCase = ResolveTarget(episodeOneRef),
@@ -175,6 +234,7 @@ class CrossServerDetailsStateHolderTest {
         aggregationEnabled = true,
         findSameMediaAcrossServersUseCase = FindMatches(matches),
         evaluateCrossServerEpisodeCopiesUseCase = evaluator,
+        recommendationPreferences = preferences,
     )
 
     private fun seriesDetail() = MediaDetail(
@@ -199,7 +259,7 @@ class CrossServerDetailsStateHolderTest {
                     seasonNumber = 1,
                     episodeNumber = if (source == episodeOneRef) 1 else 2,
                     availability = if (match.isCurrentServer) {
-                        CrossServerEpisodeAvailability.CurrentServer
+                        CrossServerEpisodeAvailability.CurrentServer(null)
                     } else {
                         CrossServerEpisodeAvailability.Unavailable(
                             me.paxton.yanamix.domain.aggregation.CrossServerEpisodeUnavailableReason.NoMediaSource,
@@ -213,6 +273,43 @@ class CrossServerDetailsStateHolderTest {
         )
     }
 
+    private fun rankableEvaluation(source: MediaRef): CrossServerEpisodeEvaluation {
+        val otherEpisode = MediaRef(otherServerId, MediaId("other-${source.mediaId.value}"))
+        return CrossServerEpisodeEvaluation(
+            sourceEpisodeRef = source,
+            candidates = listOf(
+                CrossServerEpisodeCandidate(
+                    match = matches[0],
+                    episodeRef = source,
+                    seasonNumber = 1,
+                    episodeNumber = 1,
+                    availability = CrossServerEpisodeAvailability.CurrentServer(
+                        EpisodeQualitySummary(
+                            sourceId = "current",
+                            delivery = EpisodeMediaDelivery.Transcoded,
+                            width = 3840,
+                            height = 2160,
+                        ),
+                    ),
+                ),
+                CrossServerEpisodeCandidate(
+                    match = matches[1],
+                    episodeRef = otherEpisode,
+                    seasonNumber = 1,
+                    episodeNumber = 1,
+                    availability = CrossServerEpisodeAvailability.Available(
+                        EpisodeQualitySummary(
+                            sourceId = "other",
+                            delivery = EpisodeMediaDelivery.Direct,
+                            width = 1920,
+                            height = 1080,
+                        ),
+                    ),
+                ),
+            ),
+        )
+    }
+
     private fun match(ref: MediaRef, name: String, current: Boolean = false): MediaMatch = MediaMatch(
         ref = ref,
         server = ServerProfile(ref.serverId, name, "https://example.invalid"),
@@ -223,14 +320,19 @@ class CrossServerDetailsStateHolderTest {
 
     private class GateEvaluator : EvaluateCrossServerEpisodeCopiesUseCase {
         val requestedRefs = mutableListOf<MediaRef>()
+        val receivedCurrentSources = mutableMapOf<MediaRef, List<PlayerMediaSource>>()
         private val continuations = mutableMapOf<MediaRef, Continuation<DomainResult<CrossServerEpisodeEvaluation>>>()
 
         override suspend fun evaluate(
             currentSeriesRef: MediaRef,
             selectedEpisodeRef: MediaRef,
             seriesMatches: List<MediaMatch>,
+            currentSources: List<PlayerMediaSource>,
+            currentUserSelection: UserTrackSelection?,
+            preferences: CrossServerRecommendationPreferences,
         ): DomainResult<CrossServerEpisodeEvaluation> {
             requestedRefs += selectedEpisodeRef
+            receivedCurrentSources[selectedEpisodeRef] = currentSources
             // suspendCoroutine 不注册取消处理：旧请求即使 job 已取消仍可返回，用于验证 identity 门禁本身。
             return suspendCoroutine { continuation -> continuations[selectedEpisodeRef] = continuation }
         }
@@ -276,6 +378,40 @@ class CrossServerDetailsStateHolderTest {
             )
         }
         override suspend fun prepare(request: PlaybackPrepareRequest): DomainResult<PreparedPlayback> = error("evaluation must not prepare playback")
+        override suspend fun reportStarted(session: PlaybackSessionRef, position: kotlin.time.Duration) = error("not needed")
+        override suspend fun reportProgress(session: PlaybackSessionRef, position: kotlin.time.Duration, reason: PlaybackProgressReason, isPaused: Boolean) = error("not needed")
+        override suspend fun reportCompleted(session: PlaybackSessionRef, position: kotlin.time.Duration) = error("not needed")
+        override suspend fun reportStopped(session: PlaybackSessionRef, position: kotlin.time.Duration) = error("not needed")
+        override suspend fun close(session: PlaybackSessionRef) = error("not needed")
+    }
+
+    private class GatePlaybackUseCase : PlaybackUseCase {
+        private val continuations = mutableMapOf<MediaRef, Continuation<DomainResult<PlayerMedia>>>()
+
+        override suspend fun resolvePlayback(ref: MediaRef): DomainResult<PlayerMedia> =
+            suspendCoroutine { continuation -> continuations[ref] = continuation }
+
+        fun complete(ref: MediaRef) {
+            val tracks = PlayerTracks()
+            continuations.getValue(ref).resume(
+                DomainResult.Success(
+                    PlayerMedia(
+                        id = ref.mediaId.value,
+                        tracks = tracks,
+                        sources = listOf(
+                            PlayerMediaSource(
+                                id = "source",
+                                uri = "fake://media",
+                                tracks = tracks,
+                                selectedTracks = SelectedTrackState(sourceId = "source"),
+                            ),
+                        ),
+                    ),
+                ),
+            )
+        }
+
+        override suspend fun prepare(request: PlaybackPrepareRequest): DomainResult<PreparedPlayback> = error("not needed")
         override suspend fun reportStarted(session: PlaybackSessionRef, position: kotlin.time.Duration) = error("not needed")
         override suspend fun reportProgress(session: PlaybackSessionRef, position: kotlin.time.Duration, reason: PlaybackProgressReason, isPaused: Boolean) = error("not needed")
         override suspend fun reportCompleted(session: PlaybackSessionRef, position: kotlin.time.Duration) = error("not needed")

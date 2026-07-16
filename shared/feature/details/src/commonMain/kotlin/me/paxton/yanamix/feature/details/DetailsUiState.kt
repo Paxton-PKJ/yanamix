@@ -29,6 +29,8 @@ sealed interface DetailsUiState {
         val tracks: PlayerTracks? = null,
         val sources: List<PlayerMediaSource> = emptyList(),
         val selectedTracks: UserTrackSelection = UserTrackSelection(),
+        /** Persisted user intent, kept separate from resolver-effective language/default selection. */
+        val persistedTrackSelection: UserTrackSelection? = null,
         val trackPreviewState: TrackPreviewState = TrackPreviewState.Idle,
         val tracksError: String? = null,
         val favoriteError: String? = null,

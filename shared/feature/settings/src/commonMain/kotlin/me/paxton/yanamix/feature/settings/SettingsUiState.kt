@@ -1,6 +1,7 @@
 package me.paxton.yanamix.feature.settings
 
 import me.paxton.yanamix.domain.settings.AppDisplayLanguage
+import me.paxton.yanamix.domain.settings.CrossServerRecommendationPreferences
 import me.paxton.yanamix.domain.settings.ThemeMode
 import me.paxton.yanamix.domain.settings.ThemePalette
 
@@ -15,6 +16,7 @@ sealed interface SettingsUiState {
         val diagnosticsAvailable: Boolean,
         // 聚合模式总开关（ADR-0042）：app 级布尔，OFF 时四个聚合界面一律不启用。
         val aggregationEnabled: Boolean,
+        val crossServerRecommendationPreferences: CrossServerRecommendationPreferences,
         val appDisplayLanguage: AppDisplayLanguage,
         val preferredAudioLanguage: String?,
         val preferredSubtitleLanguage: String?,

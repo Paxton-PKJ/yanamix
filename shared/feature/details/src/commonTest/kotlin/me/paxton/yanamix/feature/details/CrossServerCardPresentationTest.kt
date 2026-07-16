@@ -16,6 +16,8 @@ import me.paxton.yanamix.domain.aggregation.MediaMatch
 import me.paxton.yanamix.domain.id.MediaId
 import me.paxton.yanamix.domain.id.MediaRef
 import me.paxton.yanamix.domain.id.ServerId
+import me.paxton.yanamix.domain.media.MediaImage
+import me.paxton.yanamix.domain.media.MediaImageKind
 import me.paxton.yanamix.domain.media.MediaItem
 import me.paxton.yanamix.domain.media.MediaType
 import me.paxton.yanamix.domain.server.ServerProfile
@@ -26,6 +28,33 @@ class CrossServerCardPresentationTest {
     private val other = match("other")
     private val sourceRef = MediaRef(current.server.id, MediaId("e5"))
     private val otherEpisodeRef = MediaRef(other.server.id, MediaId("e5"))
+
+    @Test
+    fun posterUsesOnlyTheMatchingServersPrimaryImage() {
+        val match = match(
+            id = "poster",
+            images = listOf(
+                MediaImage("https://example.invalid/backdrop", MediaImageKind.Backdrop),
+                MediaImage("https://example.invalid/primary", MediaImageKind.Primary),
+                MediaImage("https://example.invalid/thumbnail", MediaImageKind.Thumbnail),
+            ),
+        )
+
+        assertEquals("https://example.invalid/primary", crossServerPosterUrl(match))
+    }
+
+    @Test
+    fun posterDoesNotFallBackWhenPrimaryImageIsMissing() {
+        val match = match(
+            id = "no-primary",
+            images = listOf(
+                MediaImage("https://example.invalid/backdrop", MediaImageKind.Backdrop),
+                MediaImage("https://example.invalid/thumbnail", MediaImageKind.Thumbnail),
+            ),
+        )
+
+        assertNull(crossServerPosterUrl(match))
+    }
 
     @Test
     fun availableRecommendationShowsOnlyRealQualityFieldsAndReason() {
@@ -51,8 +80,19 @@ class CrossServerCardPresentationTest {
 
         assertEquals("S02E05", presentation.episodeLabel)
         assertEquals("可用", presentation.status)
-        assertEquals(listOf("可直放", "3840×2160 · HDR10", "hevc · 24600 kbps", "truehd · 7.1"), presentation.qualityLines)
-        assertEquals("自动优选 · 可直放", presentation.recommendation)
+        assertNull(presentation.statusKind)
+        assertEquals("可直放", presentation.deliveryLabel)
+        assertEquals(
+            listOf(
+                CrossServerMediaInfoRow(CrossServerMediaInfoKind.Resolution, "分辨率", "2160p · HDR10"),
+                CrossServerMediaInfoRow(CrossServerMediaInfoKind.Video, "编码", "hevc · 24600 kbps"),
+                CrossServerMediaInfoRow(CrossServerMediaInfoKind.Audio, "音频", "truehd · 7.1"),
+            ),
+            presentation.mediaInfoRows,
+        )
+        assertEquals(listOf("可直放", "2160p · HDR10", "hevc · 24600 kbps", "truehd · 7.1"), presentation.qualityLines)
+        assertTrue(presentation.isRecommended)
+        assertEquals("自动优选 · 可直放", presentation.recommendationDescription)
     }
 
     @Test
@@ -69,25 +109,71 @@ class CrossServerCardPresentationTest {
 
         assertEquals(listOf("播放方式未知"), presentation.qualityLines)
         assertFalse(presentation.qualityLines.any { "0×0" in it || "SDR" in it || "0 kbps" in it })
-        assertNull(presentation.recommendation)
+        assertFalse(presentation.isRecommended)
+        assertNull(presentation.recommendationDescription)
     }
 
     @Test
-    fun currentServerRemainsCurrentAndCannotBecomeRecommendation() {
+    fun currentServerKeepsCurrentIdentityWhenItAlsoWinsRecommendation() {
         val presentation = crossServerCardPresentation(
             match = current,
-            evaluationState = readyState(CrossServerEpisodeAvailability.CurrentServer, recommended = true),
+            evaluationState = readyState(CrossServerEpisodeAvailability.CurrentServer(null), recommended = true),
             language = AppDisplayLanguage.SimplifiedChinese,
         )
 
         assertTrue(presentation.isCurrentServer)
         assertEquals("当前", presentation.status)
-        assertNull(presentation.recommendation)
+        assertNull(presentation.statusKind)
+        assertTrue(presentation.isRecommended)
+        assertEquals("自动优选 · 可直放", presentation.recommendationDescription)
+    }
+
+    @Test
+    fun onlyAvailableRecommendationOmitsTheUniqueAvailabilityMarker() {
+        val presentation = crossServerCardPresentation(
+            match = other,
+            evaluationState = readyState(
+                availability = CrossServerEpisodeAvailability.Available(
+                    EpisodeQualitySummary(sourceId = "source", delivery = EpisodeMediaDelivery.Direct),
+                ),
+                recommended = true,
+                recommendationReason = EpisodeRecommendationReason.OnlyAvailable,
+            ),
+            language = AppDisplayLanguage.SimplifiedChinese,
+        )
+
+        assertTrue(presentation.isRecommended)
+        assertEquals("自动优选", presentation.recommendationDescription)
+    }
+
+    @Test
+    fun currentServerPresentationUsesProjectedMediaInfoRows() {
+        val quality = EpisodeQualitySummary(
+            sourceId = "current-source",
+            delivery = EpisodeMediaDelivery.Transcoded,
+            width = 1920,
+            height = 1080,
+            videoCodec = "h264",
+            audioCodec = "aac",
+            audioChannels = 2,
+        )
+
+        val presentation = crossServerCardPresentation(
+            match = current,
+            evaluationState = readyState(CrossServerEpisodeAvailability.CurrentServer(quality)),
+            language = AppDisplayLanguage.SimplifiedChinese,
+        )
+
+        assertEquals(3, presentation.mediaInfoRows.size)
+        assertEquals("1080p", presentation.mediaInfoRows[0].value)
+        assertEquals("h264", presentation.mediaInfoRows[1].value)
+        assertEquals("aac · 2 声道", presentation.mediaInfoRows[2].value)
     }
 
     private fun readyState(
         availability: CrossServerEpisodeAvailability,
         recommended: Boolean = false,
+        recommendationReason: EpisodeRecommendationReason = EpisodeRecommendationReason.DirectPlayback,
     ): CrossServerEpisodeEvaluationState.Ready {
         val candidateMatch = if (availability is CrossServerEpisodeAvailability.CurrentServer) current else other
         val candidateRef = if (candidateMatch.isCurrentServer) sourceRef else otherEpisodeRef
@@ -99,18 +185,22 @@ class CrossServerCardPresentationTest {
                 ),
                 recommendedServerId = candidateMatch.server.id.takeIf { recommended },
                 recommendedEpisodeRef = candidateRef.takeIf { recommended },
-                recommendationReason = EpisodeRecommendationReason.DirectPlayback.takeIf { recommended },
+                recommendationReason = recommendationReason.takeIf { recommended },
             ),
         )
     }
 
-    private fun match(id: String, current: Boolean = false): MediaMatch {
+    private fun match(
+        id: String,
+        current: Boolean = false,
+        images: List<MediaImage> = emptyList(),
+    ): MediaMatch {
         val serverId = ServerId(id)
         val ref = MediaRef(serverId, MediaId("series"))
         return MediaMatch(
             ref = ref,
             server = ServerProfile(serverId, id.replaceFirstChar(Char::uppercase), "https://example.invalid"),
-            item = MediaItem(ref, "Series", MediaType.Series),
+            item = MediaItem(ref, "Series", MediaType.Series, images = images),
             confidence = if (current) MatchConfidence.Strong else MatchConfidence.Weak,
             isCurrentServer = current,
         )

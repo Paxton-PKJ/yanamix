@@ -117,6 +117,20 @@ class AppNavigationStateTest {
     }
 
     @Test
+    fun aggregationSettingsPushesWithinSettingsTabAndReturnsToSettings() {
+        val nav = newNav()
+
+        nav.navigateTo(AppRoute.Settings)
+        nav.navigateTo(AppRoute.AggregationSettings)
+
+        assertEquals(NavTab.Settings, nav.activeTab.value)
+        assertEquals(AppRoute.AggregationSettings, nav.currentRoute.value)
+        assertEquals(listOf(AppRoute.Settings, AppRoute.AggregationSettings), nav.backStackFor(NavTab.Settings).toList())
+        assertTrue(nav.goBack())
+        assertEquals(AppRoute.Settings, nav.currentRoute.value)
+    }
+
+    @Test
     fun navigateToInTabSwitchesActiveTabAndPushesOntoTargetStack() {
         val nav = newNav()
 

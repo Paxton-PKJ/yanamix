@@ -21,8 +21,8 @@ data class CrossServerEpisodeCandidate(
 )
 
 sealed interface CrossServerEpisodeAvailability {
-    /** The current server is displayed for context but is never evaluated or ranked. */
-    data object CurrentServer : CrossServerEpisodeAvailability
+    /** Current identity plus quality selected from Details' already-resolved sources. */
+    data class CurrentServer(val quality: EpisodeQualitySummary?) : CrossServerEpisodeAvailability
 
     data class Available(val quality: EpisodeQualitySummary) : CrossServerEpisodeAvailability
 
@@ -52,11 +52,18 @@ data class EpisodeQualitySummary(
     val container: String? = null,
     val sizeBytes: Long? = null,
     val audioCodec: String? = null,
+    val audioProfile: String? = null,
     val audioChannels: Int? = null,
     val audioChannelLayout: String? = null,
     val audioBitrate: Long? = null,
     val subtitleCount: Int = 0,
 )
+
+fun EpisodeQualitySummary.progressiveResolution(): Int? {
+    val resolvedWidth = width?.takeIf { it > 0 } ?: return null
+    val resolvedHeight = height?.takeIf { it > 0 } ?: return null
+    return minOf(resolvedWidth, resolvedHeight)
+}
 
 enum class EpisodeMediaDelivery {
     Direct,
@@ -68,6 +75,11 @@ enum class EpisodeRecommendationReason {
     OnlyAvailable,
     DirectPlayback,
     HigherResolution,
-    HigherBitrate,
+    Hdr,
+    HigherFrameRate,
+    HigherVideoBitrate,
+    BetterAudioCodec,
+    MoreAudioChannels,
+    HigherAudioBitrate,
     ServerOrder,
 }

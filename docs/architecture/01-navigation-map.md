@@ -36,6 +36,7 @@ app 启动先显示 **Splash（启动动画 + logo）**，期间读取 fake `Ser
 | 详情页 | `DetailsScreen` | `DetailsRoute` | `mediaRef: MediaRef`, `playbackTargetRef: MediaRef? = null` | 展示电影 / 剧集 / 季 / 集详情；继续观看 episode 可用 `mediaRef=seriesRef` 打开剧集详情，同时用 `playbackTargetRef=episodeRef` 指定播放按钮、进度与选轨目标；**聚合模式开启**时底部展示「其他服务器上的同一部」卡片区（含当前服务器、永不为空、当前服务器打标记；进页自动判同；强键 provider id → 弱键标题+年份+类型兜底并标「可能」），聚合模式关闭时整区隐藏；见 ADR-0042 |
 | 播放页 | `PlayerScreen` | `PlayerRoute` | `mediaRef: MediaRef`、`resume: Boolean = false` | 播放入口、播放控制、fake player 联调 |
 | 设置页 | `SettingsScreen` | `SettingsRoute` | — | 应用设置、播放偏好、外观设置 |
+| 聚合与优选设置页 | `AggregationSettingsScreen` | `AggregationSettings`（`AppRoute`） | — | 从设置页 push；承载聚合总开关、自动优选开关、基础预设与详细八项排序。返回回到设置页；见 ADR-0042 v1.6 |
 | 诊断页 | `DiagnosticsScreen` | `DiagnosticsRoute` | — | 网络、平台能力、日志、错误诊断 |
 | 交互与界面选项子页 | `PlayerInteractionSettingsScreen` | `PlayerInteractionSettings`（`AppRoute`） | — | 从设置页 push；播放器滑动手势开关（亮度/音量/进度）、overlay 显示项开关（缓冲速度/系统时间/剩余电量/Logo）、长按倍速（开关 + 倍率条 + 长按滑动调速开关）；安卓独占项（`InputProfile.Touch`）在桌面/TV 不显示。返回回到设置页 |
 | 弹幕设置子页 | `DanmakuSettingsScreen` | `DanmakuSettings`（`AppRoute`） | — | 从设置页 push；弹幕源管理（含 dandanplay 凭证）、屏蔽关键词、字体导入/选择/加粗三段，按 `SectionHeader` 分区。返回回到设置页；见 ADR-0039 |
@@ -78,6 +79,9 @@ flowchart TD
 
     Set -->|弹幕| Danmaku[DanmakuSettingsScreen]
     Danmaku -->|返回| Set
+
+    Set -->|聚合与优选| AggSettings[AggregationSettingsScreen]
+    AggSettings -->|返回| Set
 ```
 
 边表（精确版）：
@@ -117,6 +121,8 @@ flowchart TD
 | PlayerInteractionSettings | 返回 | Settings | — | 返回 |
 | Settings | 弹幕 | DanmakuSettings | — | push；见 ADR-0039 |
 | DanmakuSettings | 返回 | Settings | — | 返回 |
+| Settings | 聚合与优选 | AggregationSettings | — | push；迁入既有聚合总开关并提供服务器自动优选策略；见 ADR-0042 v1.6 |
+| AggregationSettings | 返回 | Settings | — | 返回；系统返回键 / 页面返回按钮均出栈 |
 | Details | 其他服务器上的同一部 | Details | 目标 `mediaRef` | 聚合模式下详情页底部「同一部」卡片区，跨 server 判同后跳到另一 server 的同一部；当前服务器卡片打标记、点击不导航；见 ADR-0042 |
 | AggregateHistory | 选择继续观看 movie | Details | `mediaRef` | push；结果自带来源 serverId，进入该 server 的 Details；见 ADR-0042 |
 | AggregateHistory | 选择继续观看 episode | Details | `mediaRef=seriesRef`, `playbackTargetRef=episodeRef` | push；进入该 server 的剧集详情，播放目标为该集；见 ADR-0042 |
@@ -142,11 +148,13 @@ flowchart TD
 - **侧边栏 / 底部栏高亮由 `activeTab` 驱动**（非 `currentRoute`）：标签栈内所有子页（含 `Details` / `LibraryBrowse` / `MediaList`）统一高亮所属标签；`activeTab==null`（Splash 前置态）各项均不高亮。
 - 路由 key 与参数是**稳定契约**：屏内实现可随意改，但改路由 key / 参数算导航契约变更，需同步本表。
 - **新增屏幕先在本表登记路由与跳转，再写屏代码。**
+- **聚合与优选是 Settings 栈内子页**：不新增顶层目的地；聚合总开关继续使用既有持久化值，自动优选策略只控制详情来源卡推荐，不直接改变 active server 或播放目标。
 
 ## 变更记录
 
 | 日期 | 变更 | 原因 |
 | --- | --- | --- |
+| 2026-07-15 | 登记 `AggregationSettings`（“聚合与优选”子页）与 Settings↔AggregationSettings push/back；聚合总开关从 Settings 主页迁入该页，并增加只影响服务器间推荐的基础/详细策略 | 用户要求把聚合模式和优选控制集中到设置子页；该 route 属 Settings 独立栈内子页，不新增顶层目的地；见 ADR-0042 v1.6 |
 | 2026-06-15 | 登记「缓存」预留顶层 slot（未接入占位）；明确导航栏呈现以 `03-adaptive-ui.md` 为准、顶层目的地不等于始终出现在底部导航；补充两文档冲突时的优先级约定 | 与 `03-adaptive-ui.md` v1.1 对齐，消除缓存缺失与导航栏呈现两处不吻合 |
 | 2026-06-16 | 澄清竖屏完整侧边栏为定宽侧边栏，经左上角导航按钮打开，不是全屏覆盖式导航页 | 与 `03-adaptive-ui.md` v1.4 对齐，响应竖屏 Android 导航呈现调整 |
 | 2026-06-17 | 移除服务器管理页独立测试连接职责描述，改为登录弹窗内校验连接、线路和账号结果 | 用户要求不再提供测试连接按钮，登录时直接判断并在添加服务器窗口内提示 |
