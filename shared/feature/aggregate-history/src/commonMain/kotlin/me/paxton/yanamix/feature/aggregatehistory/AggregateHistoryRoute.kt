@@ -8,20 +8,16 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
@@ -319,7 +315,7 @@ sealed interface AggregateHistoryUiState {
 }
 
 @Composable
-private fun AggregateHistoryScreen(
+internal fun AggregateHistoryScreen(
     state: AggregateHistoryUiState,
     onRetry: () -> Unit,
     onPartitionRetry: (ServerProfile) -> Unit,
@@ -443,8 +439,13 @@ private fun ServerPartitionSection(
                 .fillMaxWidth()
                 .padding(horizontal = spacingL),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(spacingS),
+            horizontalArrangement = Arrangement.Start,
         ) {
+            YanamixRefreshButton(
+                isRefreshing = partition.status == PartitionStatus.Loading,
+                onRefresh = onRetry,
+                contentDescription = strings.retry,
+            )
             Text(
                 text = partition.server.name.ifBlank { partition.server.baseUrl },
                 // 分区（媒体库）标题加大：与收藏聚合面统一为 titleLarge（ADR-0042 卡片/标题统一）。
@@ -453,9 +454,6 @@ private fun ServerPartitionSection(
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f),
             )
-            if (partition.status == PartitionStatus.Loading) {
-                CircularProgressIndicator(modifier = Modifier.size(24.dp), strokeWidth = 2.dp)
-            }
         }
         when (val status = partition.status) {
             is PartitionStatus.Degraded -> {
@@ -474,7 +472,6 @@ private fun ServerPartitionSection(
                         color = MaterialTheme.colorScheme.error,
                         modifier = Modifier.weight(1f),
                     )
-                    TextButton(onClick = onRetry) { Text(strings.retry) }
                 }
             }
             PartitionStatus.Loading -> if (partition.items.isNotEmpty()) {

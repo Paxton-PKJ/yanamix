@@ -3466,6 +3466,9 @@ $env:PATH = "${env:JAVA_HOME}\bin;$env:PATH"
 
 | Date | Version | Change | Reason |
 |---|---|---|---|
+| 2026-07-17 | v1.215 | 删除 v1.214 自建 `YanamixLoadingRetryAction`；三页直接复用已有 `YanamixRefreshButton`，为其增加可选无障碍描述与内部 fade 过渡；分区标题行改为 `Arrangement.Start`，按钮可见边界到标题实测仅余 4.dp。 | 用户反馈自建组件过大，要求改用已有页面刷新按钮并减小按钮与标题间隙；属共享既有组件兼容扩展 + 三处同构 feature 小变更，不改逐服务器请求、重试回调或其他页面默认文案。 |
+| 2026-07-17 | v1.214 | v1.213 的 Degraded 文字重试与 Success 无动作已废弃；三个聚合页改为共享固定 48.dp 前导槽，Loading 显示 24.dp 加载圈，所有请求终态显示同尺寸 Refresh 重试图标，二者使用 fade in/out 过渡且不推动服务器名称。 | 用户要求重试入口统一为图标、加载圈与重试图标等大且切换有动画，并要求不论加载结果均显示重试图标；属共享 UI + 三处同构 feature 的展示/交互小变更，不改逐服务器请求或重试所有权。 |
+| 2026-07-17 | v1.213 | 聚合搜索、收藏、历史的分区标题行将 Loading 加载圈和 Degraded 重试按钮移到服务器名称之前；错误文本保留在标题行下方，并以真实生产 Screen 的 Desktop Compose bounds/截图回归覆盖 Loading、Degraded、Success。 | 用户要求将三个聚合页面每个服务器的加载态提示和重载按钮放到服务器名称之前；属三处同构 feature UI 小变更，不改逐服务器请求、退避重试、排序、rail 或导航。 |
 | 2026-07-17 | v1.212 | 详情跨服 rail 新增 Missing 组，排序改为 Match → Loading → Missing → Degraded → NotFound；Missing/Degraded/NotFound 使用统一状态图标、提示与底部重试图标按钮；缺集/未收录文案更新并增加真实帧率行。 | 用户明确缺少当前集属于 !Match、位于 Degraded 前，并要求所有 !Match 终态统一布局及重试操作；属单 feature 展示/交互小变更，NotFound/Missing 只扩展显式手动重试，不改变自动 RetrySpec。 |
 | 2026-07-17 | v1.211 | 详情跨服卡片按 Match → Loading → Degraded → NotFound 稳定分组；状态内容使用固定尺寸 crossfade、跨组使用 Lazy placement animation；Loading 提示改为上部服务器名 + 中下部加载圈/文本；优选星改为大拇指。 | 用户追加四项详情卡片体验要求并确认非匹配分组顺序、全部 Loading 往返状态动画及跨组位置动画；属单 feature UI 投影与呈现小变更，不改请求、重试、推荐算法、播放或导航。 |
 | 2026-07-15 | v1.189 | 将类型顺序拖拽的单槽位限制提升到渲染帧边界，拖拽源行改为无手势透明占位，拖拽期间停用列表 placement animation。 | 用户复验 v1.188 仍出现同一帧内 2、3、4 项同时让位；根因为高频指针回调、占位行手势和 item 动画共同造成视觉/状态不同步。 |

@@ -8,13 +8,10 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -22,7 +19,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
@@ -51,6 +47,7 @@ import me.paxton.yanamix.ui.foundation.component.MediaPoster
 import me.paxton.yanamix.ui.foundation.component.RailImagePreloadLayers
 import me.paxton.yanamix.ui.foundation.component.YanamixHighlightableCard
 import me.paxton.yanamix.ui.foundation.component.YanamixMediaRail
+import me.paxton.yanamix.ui.foundation.component.YanamixRefreshButton
 import me.paxton.yanamix.ui.foundation.component.rememberRailImageLoadState
 import me.paxton.yanamix.ui.foundation.state.ErrorState
 import me.paxton.yanamix.ui.foundation.state.LoadingState
@@ -409,7 +406,7 @@ private fun AggregateSearchUiState.withOptions(options: SearchOptions): Aggregat
 }
 
 @Composable
-private fun AggregateSearchScreen(
+internal fun AggregateSearchScreen(
     state: AggregateSearchUiState,
     onQueryChange: (String) -> Unit,
     onSearch: () -> Unit,
@@ -524,8 +521,13 @@ private fun ServerPartitionSection(
                 .fillMaxWidth()
                 .padding(horizontal = spacingL),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(spacingS),
+            horizontalArrangement = Arrangement.Start,
         ) {
+            YanamixRefreshButton(
+                isRefreshing = partition.status == PartitionStatus.Loading,
+                onRefresh = onRetry,
+                contentDescription = strings.retry,
+            )
             Text(
                 text = partition.server.name.ifBlank { partition.server.baseUrl },
                 style = MaterialTheme.typography.titleLarge,
@@ -533,9 +535,6 @@ private fun ServerPartitionSection(
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f),
             )
-            if (partition.status == PartitionStatus.Loading) {
-                CircularProgressIndicator(modifier = Modifier.size(24.dp), strokeWidth = 2.dp)
-            }
         }
         when (val status = partition.status) {
             is PartitionStatus.Degraded -> {
@@ -554,7 +553,6 @@ private fun ServerPartitionSection(
                         color = MaterialTheme.colorScheme.error,
                         modifier = Modifier.weight(1f),
                     )
-                    TextButton(onClick = onRetry) { Text(strings.retry) }
                 }
             }
             PartitionStatus.Loading -> if (partition.items.isNotEmpty()) {
