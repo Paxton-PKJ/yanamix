@@ -2,7 +2,9 @@ package me.paxton.yanamix.feature.details
 
 import kotlin.time.Duration
 import kotlin.time.Instant
+import me.paxton.yanamix.domain.aggregation.CrossServerEpisodeAvailability
 import me.paxton.yanamix.domain.aggregation.CrossServerEpisodeEvaluation
+import me.paxton.yanamix.domain.aggregation.CrossServerEpisodeUnavailableReason
 import me.paxton.yanamix.domain.aggregation.MediaMatch
 import me.paxton.yanamix.domain.aggregation.PartitionStatus
 import me.paxton.yanamix.domain.aggregation.ServerPartition
@@ -163,9 +165,9 @@ sealed interface CrossServerMatchState {
                 if (partition.status == PartitionStatus.Success) partition.items else emptyList()
             }
 
-        /** Match 在前，非匹配按 Loading → Degraded → NotFound 稳定分组；同组保持服务器管理顺序。 */
+        /** Match 在前，非匹配按 Loading → Missing → Degraded → NotFound 稳定分组；同组保持服务器管理顺序。 */
         val orderedPartitions: List<ServerPartition<MediaMatch>>
-            get() = partitioned.partitions.stableOrderByCrossServerCardState()
+            get() = partitioned.partitions.stableOrderByCrossServerCardState(episodeEvaluation)
     }
 
     data class Error(val message: String) : CrossServerMatchState
@@ -174,20 +176,44 @@ sealed interface CrossServerMatchState {
 internal enum class CrossServerCardState {
     Match,
     Loading,
+    Missing,
     Degraded,
     NotFound,
 }
 
 /** UI 卡片的唯一状态投影；Degraded 即使保留旧 items 也不能伪装成成功匹配。 */
-internal fun ServerPartition<MediaMatch>.crossServerCardState(): CrossServerCardState = when (status) {
+internal fun ServerPartition<MediaMatch>.crossServerCardState(
+    evaluationState: CrossServerEpisodeEvaluationState = CrossServerEpisodeEvaluationState.NotApplicable,
+): CrossServerCardState = when (status) {
     PartitionStatus.Loading -> CrossServerCardState.Loading
-    PartitionStatus.Success -> if (items.isEmpty()) CrossServerCardState.NotFound else CrossServerCardState.Match
+    PartitionStatus.Success -> {
+        val match = items.firstOrNull() ?: return CrossServerCardState.NotFound
+        if (match.isCurrentServer) return CrossServerCardState.Match
+        when (evaluationState) {
+            is CrossServerEpisodeEvaluationState.Checking -> CrossServerCardState.Loading
+            is CrossServerEpisodeEvaluationState.Failed -> CrossServerCardState.Degraded
+            is CrossServerEpisodeEvaluationState.Ready -> when (
+                val availability = evaluationState.evaluation.candidates
+                    .firstOrNull { it.match.ref == match.ref }
+                    ?.availability
+            ) {
+                is CrossServerEpisodeAvailability.Unavailable -> when (availability.reason) {
+                    CrossServerEpisodeUnavailableReason.MissingEpisode -> CrossServerCardState.Missing
+                    else -> CrossServerCardState.Degraded
+                }
+                else -> CrossServerCardState.Match
+            }
+            CrossServerEpisodeEvaluationState.NotApplicable -> CrossServerCardState.Match
+        }
+    }
     is PartitionStatus.Degraded -> CrossServerCardState.Degraded
 }
 
-internal fun List<ServerPartition<MediaMatch>>.stableOrderByCrossServerCardState(): List<ServerPartition<MediaMatch>> =
+internal fun List<ServerPartition<MediaMatch>>.stableOrderByCrossServerCardState(
+    evaluationState: CrossServerEpisodeEvaluationState = CrossServerEpisodeEvaluationState.NotApplicable,
+): List<ServerPartition<MediaMatch>> =
     CrossServerCardState.entries.flatMap { targetState ->
-        filter { partition -> partition.crossServerCardState() == targetState }
+        filter { partition -> partition.crossServerCardState(evaluationState) == targetState }
     }
 
 /**

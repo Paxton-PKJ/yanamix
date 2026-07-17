@@ -46,9 +46,10 @@ Stage 8 当前有效计划是：在 `docs/architecture/01-navigation-map.md` 已
 <!-- v1.208: TypeOrder 单一让位动画权威（小变更，见 ADR-0042 v1.19）：删除全部 Lazy placement 动画与回退；从单个 committed 可见参考槽位推导全列表非活动行轨道，根层 overlay 统一覆盖视口内外及自动滚动场景。 -->
 <!-- v1.209: TypeOrder 按钮换位复用唯一 overlay 动画（小变更，见 ADR-0042 v1.20）：上移/下移冻结全 draft 轨道、提交最终顺序并由同一 Animatable 完成换位；v1.199-v1.208 的按钮即时落槽规则已废弃 / Superseded。 -->
 <!-- v1.210: 聚合内容逐服务器渐进加载与重试（中变更，见 ADR-0042 v1.21）：v1.137-v1.178 中列表型聚合等待全部服务器、详情判同失败即少卡的实现语义已废弃 / Superseded；改为预建服务器骨架、逐分区提交、既有 RetrySpec 自动退避与耗尽后单服务器手动重试。 -->
+<!-- v1.212: 详情跨服 Missing 与统一终态布局（小变更，见 ADR-0042 v1.23）：v1.211 的四组排序与仅 Degraded 底部手动重试呈现已废弃 / Superseded；改为五组排序、三终态统一布局与显式手动重试，并增加帧率。 -->
 <!-- v1.211: 详情跨服卡片状态排序与过渡（小变更，见 ADR-0042 v1.22）：v1.210 只把 NotFound 后置、v1.177 使用优选星的呈现已废弃 / Superseded；改为 Match → Loading → Degraded → NotFound 稳定分组、内容 crossfade、跨组 placement animation、中下部检测提示与优选大拇指。 -->
-详情页“其他服务器上的同一部”rail 当前按 `Match → Loading → Degraded → NotFound` 稳定分组；同组内保持参与服务器原始顺序，只有 Success 且真实命中的卡片进入匹配组和 episode evaluation。卡片以 server id 为稳定 key，状态跨组时平滑换位，同一服务器 Loading / Match / Degraded / NotFound 在固定尺寸内淡入淡出；Loading 卡保留上部服务器名，并在下方剩余区域中部直接显示加载圈与本地化提示。自动优选右上角圆标使用大拇指，当前服务器勾和纯展示语义不变。该增量不修改请求、RetrySpec、推荐算法、播放、选轨、active server 或导航契约。
-聚合搜索、收藏、历史与详情页“其他服务器上的同一部”当前均以服务器为独立加载单元：页面/rail 在取得服务器清单后立即展示全部分区或卡片，快服务器结果不等待慢服务器。单服务器 `ExternalFailure` 在既有 RetrySpec 预算内保持 Loading 并自动退避重试，确定性错误直接 Degraded，预算耗尽后提供单服务器手动重试；刷新保留旧 items 并渐进替换。详情判同明确区分匹配、成功未匹配与失败，未匹配卡保留并稳定移至 rail 末尾；匹配卡 Primary 海报异步完成使用既有 pending-visible 图片过渡，同步内存命中不重复动画。该变更不修改聚合范围、自动优选算法、播放目标、选轨、active server 或导航契约。
+详情页“其他服务器上的同一部”rail 当前按 `Match → Loading → Missing → Degraded → NotFound` 稳定分组；同组内保持参与服务器原始顺序。partition 与 episode evaluation 共同决定展示状态：当前服务器 partition 成功命中时保持 Match，其他服务器 Checking 为 Loading，缺少当前集为 Missing，其他单集不可用/评估失败为 Degraded，成功未匹配为 NotFound。卡片以 server id 为稳定 key，状态跨组时平滑换位，同一服务器五种状态在固定尺寸内淡入淡出；Loading 卡保留上部服务器名，并在下方显示加载圈与本地化提示。Missing/Degraded/NotFound 统一为状态类型图标、同位置提示文本与底部重试图标按钮。匹配卡新增真实帧率行，无值整行省略。自动优选右上角圆标继续使用大拇指，当前服务器勾和纯展示语义不变。
+聚合搜索、收藏、历史与详情页“其他服务器上的同一部”当前均以服务器为独立加载单元：页面/rail 在取得服务器清单后立即展示全部分区或卡片，快服务器结果不等待慢服务器。单服务器 `ExternalFailure` 在既有 RetrySpec 预算内保持 Loading 并自动退避重试，确定性错误直接 Degraded；自动预算耗尽后为 Degraded 提供手动重试，详情 Missing 与 NotFound 也允许用户显式触发同一单服务器重试，但仍不自动重试。刷新保留旧 items 并渐进替换。详情判同明确区分匹配、成功未匹配与失败，未匹配卡保留并稳定移至 rail 末尾；匹配卡 Primary 海报异步完成使用既有 pending-visible 图片过渡，同步内存命中不重复动画。该变更不修改聚合范围、自动 RetrySpec 资格/预算、自动优选算法、播放目标、选轨、active server 或导航契约。
 <!-- v1.188: 拖拽插入单槽位步进（小变更）：v1.187 允许一次指针更新跨越多个目标槽位的方式已废弃 / Superseded；普通事件最多跨一项，自动滚动逐帧跨一项。 -->
 跨服卡片分辨率统一显示为 `2160p`、`1080p` 等短边逐行值，内部与服务器间 Resolution criterion 直接比较该数字。HDR 分类同时消费 `videoRangeType`/`videoRange` 并覆盖 `dolbyvision` 等别名；固定内部音频等级改为无损、现代有损、核心有损、传统有损、未识别、缺失。Detailed 的 HDR/音频编码行增加编辑按钮和“上半列表 + 下半拖动标签”弹窗，只有空列表或完整排列全部类型时可保存；自定义顺序只影响服务器间对应 criterion，Basic 与内部固定选择不变。已保存顺序在行名称后以自动换行标签展示。
 类型顺序弹窗由编辑器根 `Box` 唯一承载按下即拖手势；列表卡片、拖拽手柄和待排序标签只上报当前根坐标 bounds，不再各自注册拖拽检测器。根节点按下时只命中当前 draft 所属区域的来源，过滤重组后残留的旧 bounds；越过 Compose 触摸阈值后接管移动、结束与取消，取消时恢复起始顺序。
@@ -776,6 +777,7 @@ $env:PATH = "${env:JAVA_HOME}\bin;$env:PATH"
 
 | Date | Version |
 |---|---|
+| 2026-07-17 | v1.212 |
 | 2026-07-17 | v1.211 |
 | 2026-07-17 | v1.210 |
 | 2026-07-16 | v1.209 |

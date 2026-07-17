@@ -8,6 +8,7 @@ import kotlin.test.assertTrue
 import me.paxton.yanamix.domain.aggregation.CrossServerEpisodeAvailability
 import me.paxton.yanamix.domain.aggregation.CrossServerEpisodeCandidate
 import me.paxton.yanamix.domain.aggregation.CrossServerEpisodeEvaluation
+import me.paxton.yanamix.domain.aggregation.CrossServerEpisodeUnavailableReason
 import me.paxton.yanamix.domain.aggregation.EpisodeMediaDelivery
 import me.paxton.yanamix.domain.aggregation.EpisodeQualitySummary
 import me.paxton.yanamix.domain.aggregation.EpisodeRecommendationReason
@@ -65,6 +66,7 @@ class CrossServerCardPresentationTest {
             height = 2160,
             videoBitrate = 24_600_000,
             videoCodec = "hevc",
+            frameRate = 23.976,
             videoRangeType = "HDR10",
             audioCodec = "truehd",
             audioChannelLayout = "7.1",
@@ -85,12 +87,16 @@ class CrossServerCardPresentationTest {
         assertEquals(
             listOf(
                 CrossServerMediaInfoRow(CrossServerMediaInfoKind.Resolution, "分辨率", "2160p · HDR10"),
+                CrossServerMediaInfoRow(CrossServerMediaInfoKind.FrameRate, "帧率", "23.976 fps"),
                 CrossServerMediaInfoRow(CrossServerMediaInfoKind.Video, "编码", "hevc · 24600 kbps"),
                 CrossServerMediaInfoRow(CrossServerMediaInfoKind.Audio, "音频", "truehd · 7.1"),
             ),
             presentation.mediaInfoRows,
         )
-        assertEquals(listOf("可直放", "2160p · HDR10", "hevc · 24600 kbps", "truehd · 7.1"), presentation.qualityLines)
+        assertEquals(
+            listOf("可直放", "2160p · HDR10", "23.976 fps", "hevc · 24600 kbps", "truehd · 7.1"),
+            presentation.qualityLines,
+        )
         assertTrue(presentation.isRecommended)
         assertEquals("自动优选 · 可直放", presentation.recommendationDescription)
     }
@@ -168,6 +174,42 @@ class CrossServerCardPresentationTest {
         assertEquals("1080p", presentation.mediaInfoRows[0].value)
         assertEquals("h264", presentation.mediaInfoRows[1].value)
         assertEquals("aac · 2 声道", presentation.mediaInfoRows[2].value)
+    }
+
+    @Test
+    fun integerFrameRateOmitsDecimalSuffix() {
+        val presentation = crossServerCardPresentation(
+            match = other,
+            evaluationState = readyState(
+                CrossServerEpisodeAvailability.Available(
+                    EpisodeQualitySummary(
+                        sourceId = "source",
+                        delivery = EpisodeMediaDelivery.Direct,
+                        frameRate = 60.0,
+                    ),
+                ),
+            ),
+            language = AppDisplayLanguage.SimplifiedChinese,
+        )
+
+        assertEquals(
+            CrossServerMediaInfoRow(CrossServerMediaInfoKind.FrameRate, "帧率", "60 fps"),
+            presentation.mediaInfoRows.single(),
+        )
+    }
+
+    @Test
+    fun missingEpisodeUsesTheNewLocalizedCopy() {
+        val presentation = crossServerCardPresentation(
+            match = other,
+            evaluationState = readyState(
+                CrossServerEpisodeAvailability.Unavailable(CrossServerEpisodeUnavailableReason.MissingEpisode),
+            ),
+            language = AppDisplayLanguage.SimplifiedChinese,
+        )
+
+        assertEquals("缺少该集", presentation.status)
+        assertEquals(CrossServerCardStatusKind.Unavailable, presentation.statusKind)
     }
 
     private fun readyState(

@@ -31,6 +31,7 @@ import me.paxton.yanamix.data.playback.ResolvePlaybackTargetUseCase
 import me.paxton.yanamix.domain.aggregation.CrossServerEpisodeAvailability
 import me.paxton.yanamix.domain.aggregation.CrossServerEpisodeCandidate
 import me.paxton.yanamix.domain.aggregation.CrossServerEpisodeEvaluation
+import me.paxton.yanamix.domain.aggregation.CrossServerEpisodeUnavailableReason
 import me.paxton.yanamix.domain.aggregation.EpisodeMediaDelivery
 import me.paxton.yanamix.domain.aggregation.EpisodeQualitySummary
 import me.paxton.yanamix.domain.aggregation.MediaMatch
@@ -258,6 +259,68 @@ class CrossServerDetailsStateHolderTest {
     }
 
     @Test
+    fun manualRetryOfMissingEpisodeReevaluatesTheSameSeriesMatch() = runTest {
+        val scope = TestScope(StandardTestDispatcher(testScheduler))
+        val evaluator = GateEvaluator()
+        val finder = GatePartitionFindMatches(
+            initial = ServerPartitioned(
+                matches.map { match -> ServerPartition(match.server, listOf(match), PartitionStatus.Success) },
+            ),
+            retryResult = ServerPartition(matches[1].server, listOf(matches[1]), PartitionStatus.Success),
+        )
+        val holder = holder(scope, evaluator, finder = finder)
+        scope.runCurrent()
+        evaluator.complete(episodeOneRef, missingEvaluation(episodeOneRef))
+        scope.runCurrent()
+
+        val missingReady = assertIs<CrossServerMatchState.Ready>(
+            assertIs<DetailsUiState.Content>(holder.state.value).crossServer,
+        )
+        assertEquals(
+            CrossServerCardState.Missing,
+            missingReady.partitioned.partitions[1].crossServerCardState(missingReady.episodeEvaluation),
+        )
+
+        holder.retryCrossServerPartition(matches[1].server)
+        scope.runCurrent()
+        finder.complete()
+        scope.runCurrent()
+
+        assertEquals(
+            listOf(currentServerId, otherServerId),
+            evaluator.receivedSeriesMatchServerIds.last(),
+        )
+    }
+
+    @Test
+    fun manualRetryOfNotFoundStartsEvaluationWhenTheServerBecomesAMatch() = runTest {
+        val scope = TestScope(StandardTestDispatcher(testScheduler))
+        val evaluator = GateEvaluator()
+        val finder = GatePartitionFindMatches(
+            initial = ServerPartitioned(
+                listOf(
+                    ServerPartition(matches[0].server, listOf(matches[0]), PartitionStatus.Success),
+                    ServerPartition(matches[1].server, emptyList(), PartitionStatus.Success),
+                ),
+            ),
+            retryResult = ServerPartition(matches[1].server, listOf(matches[1]), PartitionStatus.Success),
+        )
+        val holder = holder(scope, evaluator, finder = finder)
+        scope.runCurrent()
+        assertEquals(listOf(currentServerId), evaluator.receivedSeriesMatchServerIds.single())
+
+        holder.retryCrossServerPartition(matches[1].server)
+        scope.runCurrent()
+        finder.complete()
+        scope.runCurrent()
+
+        assertEquals(
+            listOf(currentServerId, otherServerId),
+            evaluator.receivedSeriesMatchServerIds.last(),
+        )
+    }
+
+    @Test
     fun crossServerPartitionsGroupNonMatchesByStateWhilePreservingServerOrder() {
         val loadingA = ServerProfile(ServerId("loading-a"), "Loading A", "https://loading-a.invalid")
         val loadingB = ServerProfile(ServerId("loading-b"), "Loading B", "https://loading-b.invalid")
@@ -265,8 +328,10 @@ class CrossServerDetailsStateHolderTest {
         val degradedB = ServerProfile(ServerId("degraded-b"), "Degraded B", "https://degraded-b.invalid")
         val notFoundA = serverA()
         val notFoundB = ServerProfile(ServerId("not-found-b"), "Not found B", "https://missing-b.invalid")
+        val missingServer = ServerProfile(ServerId("missing"), "Missing", "https://missing-episode.invalid")
+        val missingMatch = match(MediaRef(missingServer.id, MediaId("missing-series")), "Missing")
         val degradedMatch = match(MediaRef(degradedA.id, MediaId("stale-match")), "Degraded A")
-        val ordered = listOf(
+        val partitions = listOf(
             ServerPartition(notFoundA, emptyList(), PartitionStatus.Success),
             ServerPartition(
                 degradedA,
@@ -275,6 +340,7 @@ class CrossServerDetailsStateHolderTest {
             ),
             ServerPartition(matches[0].server, listOf(matches[0]), PartitionStatus.Success),
             ServerPartition(loadingA, emptyList(), PartitionStatus.Loading),
+            ServerPartition(missingServer, listOf(missingMatch), PartitionStatus.Success),
             ServerPartition(notFoundB, emptyList(), PartitionStatus.Success),
             ServerPartition(matches[1].server, listOf(matches[1]), PartitionStatus.Success),
             ServerPartition(
@@ -283,7 +349,24 @@ class CrossServerDetailsStateHolderTest {
                 PartitionStatus.Degraded(DomainError.ExternalFailure("timeout")),
             ),
             ServerPartition(loadingB, emptyList(), PartitionStatus.Loading),
-        ).stableOrderByCrossServerCardState()
+        )
+        val evaluationState = CrossServerEpisodeEvaluationState.Ready(
+            CrossServerEpisodeEvaluation(
+                sourceEpisodeRef = episodeOneRef,
+                candidates = listOf(
+                    CrossServerEpisodeCandidate(
+                        match = missingMatch,
+                        episodeRef = null,
+                        seasonNumber = 1,
+                        episodeNumber = 1,
+                        availability = CrossServerEpisodeAvailability.Unavailable(
+                            CrossServerEpisodeUnavailableReason.MissingEpisode,
+                        ),
+                    ),
+                ),
+            ),
+        )
+        val ordered = partitions.stableOrderByCrossServerCardState(evaluationState)
 
         assertEquals(
             listOf(
@@ -291,6 +374,7 @@ class CrossServerDetailsStateHolderTest {
                 otherServerId,
                 loadingA.id,
                 loadingB.id,
+                missingServer.id,
                 degradedA.id,
                 degradedB.id,
                 notFoundA.id,
@@ -310,10 +394,64 @@ class CrossServerDetailsStateHolderTest {
         assertEquals(allMatches, allMatches.stableOrderByCrossServerCardState())
     }
 
+    @Test
+    fun episodeEvaluationStatesProjectToLoadingMissingAndDegraded() {
+        val partition = ServerPartition(matches[1].server, listOf(matches[1]), PartitionStatus.Success)
+        assertEquals(
+            CrossServerCardState.Loading,
+            partition.crossServerCardState(
+                CrossServerEpisodeEvaluationState.Checking(episodeOneRef, seasonNumber = 1, episodeNumber = 1),
+            ),
+        )
+        assertEquals(
+            CrossServerCardState.Missing,
+            partition.crossServerCardState(
+                CrossServerEpisodeEvaluationState.Ready(
+                    CrossServerEpisodeEvaluation(
+                        sourceEpisodeRef = episodeOneRef,
+                        candidates = listOf(
+                            CrossServerEpisodeCandidate(
+                                match = matches[1],
+                                episodeRef = null,
+                                seasonNumber = 1,
+                                episodeNumber = 1,
+                                availability = CrossServerEpisodeAvailability.Unavailable(
+                                    CrossServerEpisodeUnavailableReason.MissingEpisode,
+                                ),
+                            ),
+                        ),
+                    ),
+                ),
+            ),
+        )
+        assertEquals(
+            CrossServerCardState.Degraded,
+            partition.crossServerCardState(
+                CrossServerEpisodeEvaluationState.Ready(
+                    CrossServerEpisodeEvaluation(
+                        sourceEpisodeRef = episodeOneRef,
+                        candidates = listOf(
+                            CrossServerEpisodeCandidate(
+                                match = matches[1],
+                                episodeRef = null,
+                                seasonNumber = 1,
+                                episodeNumber = 1,
+                                availability = CrossServerEpisodeAvailability.Unavailable(
+                                    CrossServerEpisodeUnavailableReason.Network("offline"),
+                                ),
+                            ),
+                        ),
+                    ),
+                ),
+            ),
+        )
+    }
+
     private fun holder(
         scope: TestScope,
         evaluator: EvaluateCrossServerEpisodeCopiesUseCase,
         preferences: MutableStateFlow<CrossServerRecommendationPreferences>? = null,
+        finder: FindSameMediaAcrossServersUseCase = FindMatches(matches),
     ) = DetailsStateHolder(
         mediaRepo = FakeMediaRepository(seriesDetail()),
         playbackUseCase = ReadOnlyPlaybackUseCase(),
@@ -324,7 +462,7 @@ class CrossServerDetailsStateHolderTest {
         ref = seriesRef,
         scope = scope,
         aggregationEnabled = true,
-        findSameMediaAcrossServersUseCase = FindMatches(matches),
+        findSameMediaAcrossServersUseCase = finder,
         evaluateCrossServerEpisodeCopiesUseCase = evaluator,
         recommendationPreferences = preferences,
     )
@@ -364,6 +502,28 @@ class CrossServerDetailsStateHolderTest {
             recommendationReason = me.paxton.yanamix.domain.aggregation.EpisodeRecommendationReason.OnlyAvailable.takeIf { recommended },
         )
     }
+
+    private fun missingEvaluation(source: MediaRef): CrossServerEpisodeEvaluation = CrossServerEpisodeEvaluation(
+        sourceEpisodeRef = source,
+        candidates = listOf(
+            CrossServerEpisodeCandidate(
+                match = matches[0],
+                episodeRef = source,
+                seasonNumber = 1,
+                episodeNumber = 1,
+                availability = CrossServerEpisodeAvailability.CurrentServer(null),
+            ),
+            CrossServerEpisodeCandidate(
+                match = matches[1],
+                episodeRef = null,
+                seasonNumber = 1,
+                episodeNumber = 1,
+                availability = CrossServerEpisodeAvailability.Unavailable(
+                    CrossServerEpisodeUnavailableReason.MissingEpisode,
+                ),
+            ),
+        ),
+    )
 
     private fun rankableEvaluation(source: MediaRef): CrossServerEpisodeEvaluation {
         val otherEpisode = MediaRef(otherServerId, MediaId("other-${source.mediaId.value}"))
@@ -415,6 +575,7 @@ class CrossServerDetailsStateHolderTest {
     private class GateEvaluator : EvaluateCrossServerEpisodeCopiesUseCase {
         val requestedRefs = mutableListOf<MediaRef>()
         val receivedCurrentSources = mutableMapOf<MediaRef, List<PlayerMediaSource>>()
+        val receivedSeriesMatchServerIds = mutableListOf<List<ServerId>>()
         private val continuations = mutableMapOf<MediaRef, Continuation<DomainResult<CrossServerEpisodeEvaluation>>>()
 
         override suspend fun evaluate(
@@ -427,12 +588,33 @@ class CrossServerDetailsStateHolderTest {
         ): DomainResult<CrossServerEpisodeEvaluation> {
             requestedRefs += selectedEpisodeRef
             receivedCurrentSources[selectedEpisodeRef] = currentSources
+            receivedSeriesMatchServerIds += seriesMatches.map { it.server.id }
             // suspendCoroutine 不注册取消处理：旧请求即使 job 已取消仍可返回，用于验证 identity 门禁本身。
             return suspendCoroutine { continuation -> continuations[selectedEpisodeRef] = continuation }
         }
 
         fun complete(ref: MediaRef, evaluation: CrossServerEpisodeEvaluation) {
             continuations.getValue(ref).resume(DomainResult.Success(evaluation))
+        }
+    }
+
+    private class GatePartitionFindMatches(
+        private val initial: ServerPartitioned<MediaMatch>,
+        private val retryResult: ServerPartition<MediaMatch>,
+    ) : FindSameMediaAcrossServersUseCase {
+        private var continuation: Continuation<ServerPartition<MediaMatch>>? = null
+
+        override fun findSameMedia(currentDetail: MediaDetail) = flowOf(
+            DomainResult.Success(ServerPartitionUpdate.Initialized(initial)),
+        )
+
+        override suspend fun findSameMediaPartition(
+            currentDetail: MediaDetail,
+            server: ServerProfile,
+        ): ServerPartition<MediaMatch> = suspendCoroutine { continuation = it }
+
+        fun complete() {
+            continuation!!.resume(retryResult)
         }
     }
 

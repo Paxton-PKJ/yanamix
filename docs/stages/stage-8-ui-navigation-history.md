@@ -3466,6 +3466,7 @@ $env:PATH = "${env:JAVA_HOME}\bin;$env:PATH"
 
 | Date | Version | Change | Reason |
 |---|---|---|---|
+| 2026-07-17 | v1.212 | 详情跨服 rail 新增 Missing 组，排序改为 Match → Loading → Missing → Degraded → NotFound；Missing/Degraded/NotFound 使用统一状态图标、提示与底部重试图标按钮；缺集/未收录文案更新并增加真实帧率行。 | 用户明确缺少当前集属于 !Match、位于 Degraded 前，并要求所有 !Match 终态统一布局及重试操作；属单 feature 展示/交互小变更，NotFound/Missing 只扩展显式手动重试，不改变自动 RetrySpec。 |
 | 2026-07-17 | v1.211 | 详情跨服卡片按 Match → Loading → Degraded → NotFound 稳定分组；状态内容使用固定尺寸 crossfade、跨组使用 Lazy placement animation；Loading 提示改为上部服务器名 + 中下部加载圈/文本；优选星改为大拇指。 | 用户追加四项详情卡片体验要求并确认非匹配分组顺序、全部 Loading 往返状态动画及跨组位置动画；属单 feature UI 投影与呈现小变更，不改请求、重试、推荐算法、播放或导航。 |
 | 2026-07-15 | v1.189 | 将类型顺序拖拽的单槽位限制提升到渲染帧边界，拖拽源行改为无手势透明占位，拖拽期间停用列表 placement animation。 | 用户复验 v1.188 仍出现同一帧内 2、3、4 项同时让位；根因为高频指针回调、占位行手势和 item 动画共同造成视觉/状态不同步。 |
 | 2026-07-15 | v1.180 | 类型顺序弹窗改为按下即拖，跨上下区域即时互换临时列表项/标签，列表项可直接拖出恢复标签；详细行标签垂直居中。 | 用户 Desktop 实测反馈长按门槛、拖动中显示滞后和行内标签对齐问题；不改变比较算法与持久化契约。 |

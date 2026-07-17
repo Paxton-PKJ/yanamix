@@ -63,12 +63,16 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AspectRatio
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Error
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.ImageNotSupported
 import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.Public
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.SearchOff
+import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.Subtitles
 import androidx.compose.material.icons.filled.ThumbUp
 import androidx.compose.material.icons.outlined.CheckCircle
@@ -1622,8 +1626,8 @@ private fun SectionTitle(text: String, modifier: Modifier = Modifier) {
  *
  * - [CrossServerMatchState.Hidden]：聚合模式关闭，整栏不渲染（唯一隐藏入口）。
  * - [CrossServerMatchState.Loading]：服务器清单尚未建立时显示整栏占位。
- * - [CrossServerMatchState.Ready]：完整服务器骨架已建立，每张卡独立展示 Loading / Match / NotFound / Degraded；
- *   弱键命中（[MatchConfidence.Weak]）标「可能是」；按 Match → Loading → Degraded → NotFound 稳定分组。
+ * - [CrossServerMatchState.Ready]：完整服务器骨架已建立，每张卡独立展示 Match / Loading / Missing / Degraded / NotFound；
+ *   弱键命中（[MatchConfidence.Weak]）标「可能是」；按 Match → Loading → Missing → Degraded → NotFound 稳定分组。
  * - [CrossServerMatchState.Error]：显式暴露领域层原因，不伪造成功、不静默吞没。
  */
 @Composable
@@ -1695,16 +1699,16 @@ private fun CrossServerPartitionCard(
             .height(posterHeight + cardHighlightPadding * 2),
         contentAlignment = Alignment.Center,
     ) {
+        val cardState = partition.crossServerCardState(evaluationState)
         AnimatedContent(
-            targetState = partition,
+            targetState = cardState,
             transitionSpec = { fadeIn() togetherWith fadeOut() },
-            contentKey = { displayed -> displayed.crossServerCardState() },
             modifier = Modifier.fillMaxSize(),
             contentAlignment = Alignment.Center,
             label = "crossServerPartitionCard",
-        ) { displayedPartition ->
-            val match = displayedPartition.items.firstOrNull()
-            if (displayedPartition.crossServerCardState() == CrossServerCardState.Match && match != null) {
+        ) { displayedState ->
+            val match = partition.items.firstOrNull()
+            if (displayedState == CrossServerCardState.Match && match != null) {
                 CrossServerMatchCard(
                     match = match,
                     evaluationState = evaluationState,
@@ -1715,8 +1719,15 @@ private fun CrossServerPartitionCard(
                 )
             } else {
                 CrossServerStatusCard(
-                    server = displayedPartition.server,
-                    status = displayedPartition.status,
+                    server = partition.server,
+                    cardState = displayedState,
+                    message = crossServerStatusMessage(
+                        partition = partition,
+                        cardState = displayedState,
+                        evaluationState = evaluationState,
+                        appDisplayLanguage = appDisplayLanguage,
+                        strings = strings,
+                    ),
                     strings = strings,
                     onRetry = onRetry,
                 )
@@ -1728,7 +1739,8 @@ private fun CrossServerPartitionCard(
 @Composable
 private fun CrossServerStatusCard(
     server: ServerProfile,
-    status: PartitionStatus,
+    cardState: CrossServerCardState,
+    message: String,
     strings: CrossServerStrings,
     onRetry: () -> Unit,
 ) {
@@ -1762,41 +1774,109 @@ private fun CrossServerStatusCard(
                     modifier = Modifier.weight(1f).fillMaxWidth(),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(spacingS),
-                    ) {
-                        when (status) {
-                            PartitionStatus.Loading -> {
+                    when (cardState) {
+                        CrossServerCardState.Loading -> {
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(spacingS),
+                            ) {
                                 CircularProgressIndicator(modifier = Modifier.size(28.dp), strokeWidth = 2.dp)
                                 Text(
-                                    text = strings.loadingServer,
+                                    text = message,
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     textAlign = TextAlign.Center,
                                 )
                             }
-                            PartitionStatus.Success -> Text(
-                                text = strings.notFound,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                textAlign = TextAlign.Center,
-                            )
-                            is PartitionStatus.Degraded -> {
-                                Text(
-                                    text = strings.partitionError(status.error.message),
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.error,
-                                    textAlign = TextAlign.Center,
-                                )
-                                androidx.compose.material3.TextButton(onClick = onRetry) {
-                                    Text(strings.retry)
+                        }
+                        CrossServerCardState.Missing,
+                        CrossServerCardState.Degraded,
+                        CrossServerCardState.NotFound,
+                        -> {
+                            val toneColor = if (cardState == CrossServerCardState.Degraded) {
+                                MaterialTheme.colorScheme.error
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            }
+                            Column(
+                                modifier = Modifier.fillMaxSize(),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                            ) {
+                                Box(
+                                    modifier = Modifier.weight(1f).fillMaxWidth(),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Icon(
+                                        imageVector = crossServerTerminalIcon(cardState),
+                                        contentDescription = null,
+                                        modifier = Modifier.size(36.dp),
+                                        tint = toneColor,
+                                    )
+                                }
+                                Box(
+                                    modifier = Modifier.weight(1f).fillMaxWidth(),
+                                    contentAlignment = Alignment.TopCenter,
+                                ) {
+                                    Text(
+                                        text = message,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = toneColor,
+                                        textAlign = TextAlign.Center,
+                                    )
+                                }
+                                YanamixIconButton(
+                                    onClick = onRetry,
+                                    contentDescription = strings.retry,
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Refresh,
+                                        contentDescription = null,
+                                    )
                                 }
                             }
                         }
+                        CrossServerCardState.Match -> Unit
                     }
                 }
             }
+        }
+    }
+}
+
+private fun crossServerTerminalIcon(cardState: CrossServerCardState): ImageVector = when (cardState) {
+    CrossServerCardState.Missing -> Icons.Default.ImageNotSupported
+    CrossServerCardState.Degraded -> Icons.Default.Error
+    CrossServerCardState.NotFound -> Icons.Default.SearchOff
+    CrossServerCardState.Match,
+    CrossServerCardState.Loading,
+    -> error("Terminal cross-server card expected")
+}
+
+private fun crossServerStatusMessage(
+    partition: ServerPartition<MediaMatch>,
+    cardState: CrossServerCardState,
+    evaluationState: CrossServerEpisodeEvaluationState,
+    appDisplayLanguage: AppDisplayLanguage,
+    strings: CrossServerStrings,
+): String = when (cardState) {
+    CrossServerCardState.Match -> error("Match cards do not use a status message")
+    CrossServerCardState.Loading -> if (partition.status == PartitionStatus.Loading) {
+        strings.loadingServer
+    } else {
+        strings.checkingServer
+    }
+    CrossServerCardState.Missing -> crossServerMissingEpisodeLabel(appDisplayLanguage)
+    CrossServerCardState.NotFound -> strings.notFound
+    CrossServerCardState.Degraded -> when (val status = partition.status) {
+        is PartitionStatus.Degraded -> strings.partitionError(status.error.message)
+        PartitionStatus.Loading -> error("Loading partitions cannot render a degraded card")
+        PartitionStatus.Success -> when (evaluationState) {
+            is CrossServerEpisodeEvaluationState.Failed -> strings.partitionError(evaluationState.message)
+            else -> requireNotNull(
+                partition.items.firstOrNull()?.let { match ->
+                    crossServerCardPresentation(match, evaluationState, appDisplayLanguage).status
+                },
+            )
         }
     }
 }
@@ -2102,6 +2182,7 @@ private fun CrossServerMediaInfo(
 ) {
     val icon = when (row.kind) {
         CrossServerMediaInfoKind.Resolution -> Icons.Default.AspectRatio
+        CrossServerMediaInfoKind.FrameRate -> Icons.Default.Speed
         CrossServerMediaInfoKind.Video -> Icons.Default.Movie
         CrossServerMediaInfoKind.Audio -> Icons.Default.MusicNote
     }
@@ -2156,6 +2237,7 @@ private data class CrossServerStrings(
     val sectionTitle: String,
     val loading: String,
     val loadingServer: String,
+    val checkingServer: String,
     val notFound: String,
     val retry: String,
     val maybeMatch: String,
@@ -2174,7 +2256,8 @@ private fun crossServerStrings(appDisplayLanguage: AppDisplayLanguage): CrossSer
             sectionTitle = "其他服务器上的同一部",
             loading = "正在跨服务器查找同一部…",
             loadingServer = "正在加载此服务器…",
-            notFound = "此服务器未找到同一部",
+            checkingServer = "正在检测",
+            notFound = "服务器未收录该剧",
             retry = "重试",
             maybeMatch = "可能是",
             singleServerFallback = "当前仅一台服务器参与聚合，暂以单服务器展示。标记至少两台服务器后即可跨服务器对照。",
@@ -2185,7 +2268,8 @@ private fun crossServerStrings(appDisplayLanguage: AppDisplayLanguage): CrossSer
             sectionTitle = "Same title on other servers",
             loading = "Searching the same title across servers…",
             loadingServer = "Loading this server…",
-            notFound = "No matching title on this server",
+            checkingServer = "Checking",
+            notFound = "This server does not have this title",
             retry = "Retry",
             maybeMatch = "Possible match",
             singleServerFallback = "Only one server participates in aggregation, showing a single server for now. Mark at least two servers to compare across servers.",
@@ -2857,7 +2941,7 @@ private fun formatSize(bytes: Long): String {
 internal fun formatBitrate(bitrate: Long): String = "${bitrate / 1000} kbps"
 
 // 数值型字段（级别 / 帧率等）：整数去掉 ".0" 尾巴，非整数保留原值。不做四舍五入、不截断。
-private fun formatNumber(value: Double): String =
+internal fun formatNumber(value: Double): String =
     if (value == value.toLong().toDouble()) value.toLong().toString() else value.toString()
 
 // 时长：Duration → 完整「X小时Y分Z秒」/「Xh Ym Zs」，秒不丢。

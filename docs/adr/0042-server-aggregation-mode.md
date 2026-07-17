@@ -237,6 +237,19 @@ v1.21 只规定明确未匹配卡后置，Loading 与 Degraded 仍可能夹在�
 
 本增量只调整 `feature:details` 的状态投影和 Compose 呈现，不修改聚合请求、RetrySpec、自动优选算法、播放目标、选轨、active server 或导航契约，也不新增动画时长常量。
 
+### 8.3 缺集状态、终态统一布局与显式手动重试（v1.23）
+
+v1.22 的 `Match → Loading → Degraded → NotFound` 只读取 partition 状态，已匹配 series 在当前目标集缺集或单集评估失败时仍留在 Match 卡片中；v1.21 的手动重试入口也只在 Degraded 暴露。当前有效增量为：
+
+- 详情卡片展示状态同时读取 partition 与 episode evaluation，完整稳定顺序改为 `Match → Loading → Missing → Degraded → NotFound`；同组继续保持服务器持久化顺序。
+- 其他服务器的单集 evaluation `Checking` 投影为 Loading；`Unavailable(MissingEpisode)` 投影为 Missing；其他 `Unavailable` 与 evaluation `Failed` 投影为 Degraded；当前服务器 partition 成功命中时保持 Match。
+- Missing 文案改为“缺少该集”；`Success + empty` 的 NotFound 文案改为“服务器未收录该剧”。简中与英文继续通过 `AppDisplayLanguage` 唯一分支提供。
+- Missing、Degraded、NotFound 使用同一固定卡片骨架：上部服务器身份、状态类型图标、统一位置的提示文本、底部重试图标按钮。Loading 继续只显示加载圈与提示，不显示错误图标或手动重试。
+- 三类终态的底部按钮都复用既有单服务器手动重试入口。NotFound 与 Missing 仍不获得自动重试资格；点击后仅目标 partition 进入 Loading，并沿用 generation + partition token latest-wins。Loading 暂时移除目标 success match，成功返回后重新加入，因此当前集 evaluation 会按既有 match-ref 变化规则重跑。
+- 匹配卡媒体信息在分辨率、视频、音频之外增加真实帧率行；`frameRate == null` 时整行省略，整数去 `.0`、非整数保留原值，不四舍五入、不伪造默认值。
+
+本增量只调整 `feature:details` 展示投影、Compose 呈现及既有手动重试入口的可达性；不修改 domain 类型、data 判同/评估算法、自动 RetrySpec 资格或预算、推荐、播放、选轨、active server 与导航，也不新增限制参数。
+
 ### 9. 数据层归属（Q10）
 
 - 判同 / 聚合 **use-case 住 `shared/data`**，组合既有单服务器 `RealMediaRepository` 方法（其单服务器签名不变）。
@@ -316,6 +329,7 @@ active server 模型零改动；datasource-api 契约不破。
 
 | Date | Version | Change | Reason |
 |---|---|---|---|
+| 2026-07-17 | v1.23 | 新增 Missing 独立组并形成 Match → Loading → Missing → Degraded → NotFound；Missing/Degraded/NotFound 统一图标、提示与底部手动重试；更新缺集/未收录文案并增加真实帧率行。 | 用户明确缺集属于 !Match 且位于 Degraded 前，并要求所有 !Match 终态统一布局、均提供底部重试图标按钮；本增量不改变自动重试资格与预算。 |
 | 2026-07-17 | v1.22 | 详情跨服卡片改为 Match → Loading → Degraded → NotFound 稳定分组；状态内容 crossfade、跨组 placement animation；Loading 提示移至卡片中下部；优选星改为大拇指。 | 用户要求除匹配外的状态按类型后置，并让服务器信息完成、重试和跨组换位具备过渡，同时调整检测提示布局与优选图标；该变更只影响详情 UI 投影与呈现。 |
 | 2026-07-17 | v1.21 | 聚合搜索/收藏/历史与详情判同改为逐服务器渐进分区；单服务器 ExternalFailure 复用既有 RetrySpec 自动退避，耗尽后显式错误和手动重试；详情未匹配卡保留并移至 rail 末尾，跨服海报使用 pending-visible 过渡。 | 用户明确要求快服务器不等待慢服务器、详情自动搜索立即展示全部参与卡片，并确认失败期间保持 Loading 自动退避、明确未找到移至末尾；现有 `awaitAll` 与最佳努力吞错无法表达该体验。 |
 | 2026-07-16 | v1.20 | 上移/下移按钮换位接入唯一根层 displacement overlay 事务，全部轨道完成后再显示最终真实行。 | 用户明确要求按钮换位也具有换位动画；不得恢复已删除的 Lazy placement，因此复用 v1.19 的单一动画权威。 |

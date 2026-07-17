@@ -19,6 +19,7 @@ internal enum class CrossServerCardStatusKind {
 
 internal enum class CrossServerMediaInfoKind {
     Resolution,
+    FrameRate,
     Video,
     Audio,
 }
@@ -138,6 +139,15 @@ private fun mediaInfoRows(
             ),
         )
     }
+    quality.frameRate?.let { frameRate ->
+        add(
+            CrossServerMediaInfoRow(
+                kind = CrossServerMediaInfoKind.FrameRate,
+                label = label(language, CardText.FrameRate),
+                value = "${formatNumber(frameRate)} fps",
+            ),
+        )
+    }
     listOfNotNull(
         quality.videoCodec?.takeIf { it.isNotBlank() },
         quality.videoBitrate?.let(::formatBitrate),
@@ -170,7 +180,7 @@ private fun unavailableLabel(
     language: AppDisplayLanguage,
     reason: CrossServerEpisodeUnavailableReason,
 ): String = when (reason) {
-    CrossServerEpisodeUnavailableReason.MissingEpisode -> label(language, CardText.MissingEpisode)
+    CrossServerEpisodeUnavailableReason.MissingEpisode -> crossServerMissingEpisodeLabel(language)
     is CrossServerEpisodeUnavailableReason.Authentication -> label(language, CardText.Authentication, reason.detail)
     is CrossServerEpisodeUnavailableReason.Network -> label(language, CardText.Network, reason.detail)
     is CrossServerEpisodeUnavailableReason.Response -> label(language, CardText.Response, reason.detail)
@@ -197,11 +207,14 @@ private fun recommendationLabel(language: AppDisplayLanguage, reason: EpisodeRec
 
 private enum class CardText {
     Current, Checking, Available, UnavailableWithDetail, Direct, Transcoded, UnknownDelivery,
-    MissingEpisode, Authentication, Network, Response, Server, NoMediaSource, AudioChannels, Resolution, Video, Audio,
+    MissingEpisode, Authentication, Network, Response, Server, NoMediaSource, AudioChannels, Resolution, FrameRate, Video, Audio,
     RecommendedOnlyAvailable, RecommendedDirect, RecommendedResolution, RecommendedHdr, RecommendedFrameRate,
     RecommendedVideoBitrate, RecommendedAudioCodec, RecommendedAudioChannels, RecommendedAudioBitrate,
     RecommendedServerOrder,
 }
+
+internal fun crossServerMissingEpisodeLabel(language: AppDisplayLanguage): String =
+    label(language, CardText.MissingEpisode)
 
 private fun label(language: AppDisplayLanguage, key: CardText, detail: String? = null): String =
     when (language) {
@@ -213,7 +226,7 @@ private fun label(language: AppDisplayLanguage, key: CardText, detail: String? =
             CardText.Direct -> "可直放"
             CardText.Transcoded -> "需转码"
             CardText.UnknownDelivery -> "播放方式未知"
-            CardText.MissingEpisode -> "暂无对应剧集"
+            CardText.MissingEpisode -> "缺少该集"
             CardText.Authentication -> "鉴权失败：$detail"
             CardText.Network -> "连接失败：$detail"
             CardText.Response -> "响应错误：$detail"
@@ -221,6 +234,7 @@ private fun label(language: AppDisplayLanguage, key: CardText, detail: String? =
             CardText.NoMediaSource -> "没有可播放媒体源"
             CardText.AudioChannels -> "${detail} 声道"
             CardText.Resolution -> "分辨率"
+            CardText.FrameRate -> "帧率"
             CardText.Video -> "编码"
             CardText.Audio -> "音频"
             CardText.RecommendedOnlyAvailable -> "自动优选"
@@ -242,7 +256,7 @@ private fun label(language: AppDisplayLanguage, key: CardText, detail: String? =
             CardText.Direct -> "Direct play"
             CardText.Transcoded -> "Transcoded"
             CardText.UnknownDelivery -> "Delivery unknown"
-            CardText.MissingEpisode -> "Episode unavailable"
+            CardText.MissingEpisode -> "Missing this episode"
             CardText.Authentication -> "Authentication failed: $detail"
             CardText.Network -> "Connection failed: $detail"
             CardText.Response -> "Response error: $detail"
@@ -250,6 +264,7 @@ private fun label(language: AppDisplayLanguage, key: CardText, detail: String? =
             CardText.NoMediaSource -> "No playable media source"
             CardText.AudioChannels -> "${detail} channels"
             CardText.Resolution -> "Resolution"
+            CardText.FrameRate -> "Frame rate"
             CardText.Video -> "Video"
             CardText.Audio -> "Audio"
             CardText.RecommendedOnlyAvailable -> "Auto pick"
