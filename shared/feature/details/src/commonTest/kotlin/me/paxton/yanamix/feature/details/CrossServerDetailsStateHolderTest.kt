@@ -12,6 +12,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
@@ -20,6 +21,7 @@ import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import me.paxton.yanamix.data.aggregation.EvaluateCrossServerEpisodeCopiesUseCase
 import me.paxton.yanamix.data.aggregation.FindSameMediaAcrossServersUseCase
+import me.paxton.yanamix.data.aggregation.ServerPartitionUpdate
 import me.paxton.yanamix.data.media.MediaUserDataUseCase
 import me.paxton.yanamix.data.playback.PlaybackPrepareRequest
 import me.paxton.yanamix.data.playback.PlaybackProgressReason
@@ -33,6 +35,10 @@ import me.paxton.yanamix.domain.aggregation.EpisodeMediaDelivery
 import me.paxton.yanamix.domain.aggregation.EpisodeQualitySummary
 import me.paxton.yanamix.domain.aggregation.MediaMatch
 import me.paxton.yanamix.domain.aggregation.MatchConfidence
+import me.paxton.yanamix.domain.aggregation.PartitionStatus
+import me.paxton.yanamix.domain.aggregation.ServerPartition
+import me.paxton.yanamix.domain.aggregation.ServerPartitioned
+import me.paxton.yanamix.domain.error.DomainError
 import me.paxton.yanamix.domain.error.DomainResult
 import me.paxton.yanamix.domain.id.MediaId
 import me.paxton.yanamix.domain.id.MediaRef
@@ -218,6 +224,55 @@ class CrossServerDetailsStateHolderTest {
         assertEquals(listOf(episodeOneRef), evaluator.requestedRefs)
     }
 
+    @Test
+    fun externalFailureStaysLoadingUntilAutomaticSingleServerRetrySucceeds() = runTest {
+        val scope = TestScope(StandardTestDispatcher(testScheduler))
+        val retryingMatches = RetryingFindMatches(matches)
+        val holder = DetailsStateHolder(
+            mediaRepo = FakeMediaRepository(seriesDetail()),
+            playbackUseCase = ReadOnlyPlaybackUseCase(),
+            resolvePlaybackTargetUseCase = ResolveTarget(episodeOneRef),
+            trackSelectionRepository = EmptyTrackSelectionRepository(),
+            mediaUserDataUseCase = NoOpMediaUserDataUseCase(),
+            dataChangeBus = EmptyDataChangeBus(),
+            ref = seriesRef,
+            scope = scope,
+            aggregationEnabled = true,
+            findSameMediaAcrossServersUseCase = retryingMatches,
+        )
+        scope.runCurrent()
+
+        val loadingReady = assertIs<CrossServerMatchState.Ready>(
+            assertIs<DetailsUiState.Content>(holder.state.value).crossServer,
+        )
+        assertEquals(PartitionStatus.Loading, loadingReady.partitioned.partitions[1].status)
+        assertEquals(0, retryingMatches.partitionCalls)
+
+        scope.advanceUntilIdle()
+
+        val completedReady = assertIs<CrossServerMatchState.Ready>(
+            assertIs<DetailsUiState.Content>(holder.state.value).crossServer,
+        )
+        assertEquals(PartitionStatus.Success, completedReady.partitioned.partitions[1].status)
+        assertEquals(1, retryingMatches.partitionCalls)
+    }
+
+    @Test
+    fun explicitNotFoundMovesToRailEndWithoutChangingOtherServerOrder() {
+        val serverC = ServerProfile(ServerId("third"), "Third", "https://third.invalid")
+        val ordered = listOf(
+            ServerPartition(serverA(), emptyList(), PartitionStatus.Success),
+            ServerPartition(matches[0].server, listOf(matches[0]), PartitionStatus.Success),
+            ServerPartition(serverC, emptyList(), PartitionStatus.Loading),
+            ServerPartition(matches[1].server, listOf(matches[1]), PartitionStatus.Success),
+        ).stableMoveNotFoundToEnd()
+
+        assertEquals(
+            listOf(currentServerId, serverC.id, otherServerId, serverA().id),
+            ordered.map { it.server.id },
+        )
+    }
+
     private fun holder(
         scope: TestScope,
         evaluator: EvaluateCrossServerEpisodeCopiesUseCase,
@@ -318,6 +373,8 @@ class CrossServerDetailsStateHolderTest {
         isCurrentServer = current,
     )
 
+    private fun serverA() = ServerProfile(ServerId("not-found"), "Not found", "https://missing.invalid")
+
     private class GateEvaluator : EvaluateCrossServerEpisodeCopiesUseCase {
         val requestedRefs = mutableListOf<MediaRef>()
         val receivedCurrentSources = mutableMapOf<MediaRef, List<PlayerMediaSource>>()
@@ -343,7 +400,56 @@ class CrossServerDetailsStateHolderTest {
     }
 
     private class FindMatches(private val matches: List<MediaMatch>) : FindSameMediaAcrossServersUseCase {
-        override suspend fun findSameMedia(currentRef: MediaRef) = DomainResult.Success(matches)
+        private val partitioned = ServerPartitioned(
+            matches.map { match -> ServerPartition(match.server, listOf(match), PartitionStatus.Success) },
+        )
+
+        override fun findSameMedia(currentDetail: MediaDetail) = flowOf(
+            DomainResult.Success(ServerPartitionUpdate.Initialized(partitioned)),
+        )
+
+        override suspend fun findSameMediaPartition(
+            currentDetail: MediaDetail,
+            server: ServerProfile,
+        ): ServerPartition<MediaMatch> = partitioned.partitions.first { it.server.id == server.id }
+    }
+
+    private class RetryingFindMatches(private val matches: List<MediaMatch>) : FindSameMediaAcrossServersUseCase {
+        var partitionCalls = 0
+
+        override fun findSameMedia(currentDetail: MediaDetail) = flow {
+            emit(
+                DomainResult.Success(
+                    ServerPartitionUpdate.Initialized(
+                        ServerPartitioned(
+                            listOf(
+                                ServerPartition(matches[0].server, listOf(matches[0]), PartitionStatus.Success),
+                                ServerPartition(matches[1].server, emptyList(), PartitionStatus.Loading),
+                            ),
+                        ),
+                    ),
+                ),
+            )
+            emit(
+                DomainResult.Success(
+                    ServerPartitionUpdate.Updated(
+                        ServerPartition<MediaMatch>(
+                            matches[1].server,
+                            emptyList(),
+                            PartitionStatus.Degraded(DomainError.ExternalFailure("offline")),
+                        ),
+                    ),
+                ),
+            )
+        }
+
+        override suspend fun findSameMediaPartition(
+            currentDetail: MediaDetail,
+            server: ServerProfile,
+        ): ServerPartition<MediaMatch> {
+            partitionCalls++
+            return ServerPartition(server, listOf(matches[1]), PartitionStatus.Success)
+        }
     }
 
     private class ResolveTarget(private val target: MediaRef) : ResolvePlaybackTargetUseCase {

@@ -4,13 +4,17 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -18,15 +22,20 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import me.paxton.yanamix.data.aggregation.AggregateContentUseCase
+import me.paxton.yanamix.data.aggregation.ServerPartitionUpdate
 import me.paxton.yanamix.domain.aggregation.PartitionStatus
 import me.paxton.yanamix.domain.aggregation.ServerPartition
 import me.paxton.yanamix.domain.aggregation.ServerPartitioned
+import me.paxton.yanamix.domain.aggregation.replacePartition
 import me.paxton.yanamix.domain.error.DomainError
 import me.paxton.yanamix.domain.error.DomainResult
 import me.paxton.yanamix.domain.id.MediaRef
@@ -37,6 +46,7 @@ import me.paxton.yanamix.domain.media.MediaType
 import me.paxton.yanamix.domain.media.SearchResult
 import me.paxton.yanamix.domain.settings.AppDisplayLanguage
 import me.paxton.yanamix.domain.settings.AppLanguageSettings
+import me.paxton.yanamix.domain.server.ServerProfile
 import me.paxton.yanamix.ui.foundation.component.MediaPoster
 import me.paxton.yanamix.ui.foundation.component.RailImagePreloadLayers
 import me.paxton.yanamix.ui.foundation.component.YanamixHighlightableCard
@@ -44,6 +54,8 @@ import me.paxton.yanamix.ui.foundation.component.YanamixMediaRail
 import me.paxton.yanamix.ui.foundation.component.rememberRailImageLoadState
 import me.paxton.yanamix.ui.foundation.state.ErrorState
 import me.paxton.yanamix.ui.foundation.state.LoadingState
+import me.paxton.yanamix.ui.foundation.retry.retryContentLoad
+import me.paxton.yanamix.ui.foundation.retry.hasRetryableContentFailure
 import me.paxton.yanamix.ui.foundation.theme.cardHighlightPadding
 import me.paxton.yanamix.ui.foundation.theme.posterWidth
 import me.paxton.yanamix.ui.foundation.theme.spacingL
@@ -70,6 +82,7 @@ fun AggregateSearchRoute(
         onQueryChange = holder::updateQuery,
         onSearch = holder::search,
         onRetry = holder::retry,
+        onPartitionRetry = holder::retryPartition,
         onOptionChange = holder::updateOption,
         onMediaClick = onMediaClick,
         onPersonClick = onPersonClick,
@@ -96,8 +109,15 @@ class AggregateSearchStateHolder(
     private val _state = MutableStateFlow<AggregateSearchUiState>(AggregateSearchUiState.Idle())
     val state: StateFlow<AggregateSearchUiState> = _state.asStateFlow()
 
+    private var loadJob: Job? = null
+    private var loadGeneration = 0L
+    private val partitionRetryJobs = mutableMapOf<String, Job>()
+    private var partitionRetrySequence = 0L
+    private val partitionRetryTokens = mutableMapOf<String, Long>()
+
     fun updateQuery(query: String) {
         val current = _state.value
+        if (query != current.query) invalidateActiveRequests()
         _state.value = if (query.isBlank()) {
             AggregateSearchUiState.Idle(query = query, options = current.options)
         } else {
@@ -110,7 +130,7 @@ class AggregateSearchStateHolder(
         val nextOptions = current.options.withOption(option, checked) ?: return
         _state.value = current.withOptions(nextOptions)
         if (current.query.isNotBlank()) {
-            scope.launch { load(current.query, nextOptions) }
+            startLoad(current.query, nextOptions)
         }
     }
 
@@ -120,7 +140,7 @@ class AggregateSearchStateHolder(
             _state.value = AggregateSearchUiState.Idle(query = current.query, options = current.options)
             return
         }
-        scope.launch { load(current.query, current.options) }
+        startLoad(current.query, current.options)
     }
 
     fun retry() {
@@ -128,7 +148,7 @@ class AggregateSearchStateHolder(
         if (current.query.isBlank()) {
             _state.value = AggregateSearchUiState.Idle(query = current.query, options = current.options)
         } else {
-            scope.launch { load(current.query, current.options) }
+            startLoad(current.query, current.options)
         }
     }
 
@@ -142,45 +162,167 @@ class AggregateSearchStateHolder(
     fun forceRefresh() {
         val current = _state.value
         if (current is AggregateSearchUiState.Content) {
+            if (current.isRefreshing) return
             _state.value = current.copy(isRefreshing = true)
-            scope.launch { load(current.query, current.options, preserveOnError = current) }
+            startLoad(current.query, current.options, preserveContent = current)
         } else {
             retry()
         }
     }
 
-    /**
-     * @param preserveOnError 手动刷新（forceRefresh）传入当前 Content：重跑期间不闪 Loading（由 isRefreshing
-     *   覆盖层表达），失败保留旧分区结果仅清 isRefreshing（ADR-0041 §4.5），而非覆盖为整页 Error。
-     */
-    private suspend fun load(
+    fun retryPartition(server: ServerProfile) {
+        val current = _state.value as? AggregateSearchUiState.Content ?: return
+        val generation = loadGeneration
+        val key = server.id.value
+        val retryToken = beginPartitionRetry(key)
+        replacePartitionIfCurrent(
+            generation = generation,
+            query = current.query,
+            options = current.options,
+            partition = current.partitions.firstOrNull { it.server.id == server.id }
+                ?.copy(status = PartitionStatus.Loading)
+                ?: return,
+        )
+        val job = scope.launch(start = CoroutineStart.LAZY) {
+            val result = retryContentLoad(
+                initialFailureCount = 0,
+                isRetryableFailure = { it.hasRetryableContentFailure() },
+            ) {
+                aggregateContentUseCase.searchPartition(
+                    server = server,
+                    keyword = current.query,
+                    mediaTypes = current.options.mediaTypes,
+                    includePeople = current.options.includeActors,
+                )
+            }
+            if (isCurrentPartitionRetry(key, retryToken)) {
+                replacePartitionIfCurrent(generation, current.query, current.options, result)
+            }
+            finishPartitionRetry(key, retryToken)
+        }
+        partitionRetryJobs[key] = job
+        job.start()
+    }
+
+    private fun startLoad(
         query: String,
         options: SearchOptions,
-        preserveOnError: AggregateSearchUiState.Content? = null,
+        preserveContent: AggregateSearchUiState.Content? = null,
     ) {
-        if (preserveOnError == null) {
+        val generation = invalidateActiveRequests()
+        if (preserveContent == null) {
             _state.value = AggregateSearchUiState.Loading(query = query, options = options)
         }
-        val mediaTypes = buildSet {
-            if (options.includeMovies) add(MediaType.Movie)
-            if (options.includeSeries) add(MediaType.Series)
-        }
-        _state.value = when (
-            val result = aggregateContentUseCase.search(
+        loadJob = scope.launch {
+            aggregateContentUseCase.search(
                 keyword = query,
-                mediaTypes = mediaTypes,
+                mediaTypes = options.mediaTypes,
                 includePeople = options.includeActors,
-            )
-        ) {
-            is DomainResult.Success -> result.value.toContentState(query, options)
-            // 失败保留旧结果仅清 isRefreshing（ADR-0041 §4.5），首次搜索 / retry 则进整页 Error。
-            is DomainResult.Failure -> preserveOnError?.copy(isRefreshing = false)
-                ?: AggregateSearchUiState.Error(
-                    query = query,
-                    options = options,
-                    message = result.error.message,
-                )
+            ).collect { result ->
+                if (!isCurrentRequest(generation, query, options)) return@collect
+                when (result) {
+                    is DomainResult.Failure -> {
+                        _state.value = preserveContent?.copy(isRefreshing = false)
+                            ?: AggregateSearchUiState.Error(query, options, result.error.message)
+                    }
+                    is DomainResult.Success -> when (val update = result.value) {
+                        is ServerPartitionUpdate.Initialized -> {
+                            val snapshot = if (preserveContent == null) {
+                                update.value
+                            } else {
+                                update.value.preserveItemsFrom(preserveContent.partitions)
+                            }
+                            _state.value = snapshot.toContentState(query, options)
+                        }
+                        is ServerPartitionUpdate.Updated -> handlePartitionUpdate(
+                            generation = generation,
+                            query = query,
+                            options = options,
+                            partition = update.partition,
+                        )
+                    }
+                }
+            }
         }
+    }
+
+    private fun handlePartitionUpdate(
+        generation: Long,
+        query: String,
+        options: SearchOptions,
+        partition: ServerPartition<SearchResult>,
+    ) {
+        if (partition.hasRetryableContentFailure()) {
+            replacePartitionIfCurrent(generation, query, options, partition.copy(status = PartitionStatus.Loading))
+            launchAutomaticPartitionRetry(generation, query, options, partition.server)
+        } else {
+            replacePartitionIfCurrent(generation, query, options, partition)
+        }
+    }
+
+    private fun launchAutomaticPartitionRetry(
+        generation: Long,
+        query: String,
+        options: SearchOptions,
+        server: ServerProfile,
+    ) {
+        val key = server.id.value
+        val retryToken = beginPartitionRetry(key)
+        val job = scope.launch(start = CoroutineStart.LAZY) {
+            val result = retryContentLoad(
+                initialFailureCount = 1,
+                isRetryableFailure = { it.hasRetryableContentFailure() },
+            ) {
+                aggregateContentUseCase.searchPartition(server, query, options.mediaTypes, options.includeActors)
+            }
+            if (isCurrentPartitionRetry(key, retryToken)) {
+                replacePartitionIfCurrent(generation, query, options, result)
+            }
+            finishPartitionRetry(key, retryToken)
+        }
+        partitionRetryJobs[key] = job
+        job.start()
+    }
+
+    private fun replacePartitionIfCurrent(
+        generation: Long,
+        query: String,
+        options: SearchOptions,
+        partition: ServerPartition<SearchResult>,
+    ) {
+        if (!isCurrentRequest(generation, query, options)) return
+        val current = _state.value as? AggregateSearchUiState.Content ?: return
+        val snapshot = ServerPartitioned(current.partitions).replacePartition(partition)
+        _state.value = snapshot.toContentState(query, options)
+    }
+
+    private fun isCurrentRequest(generation: Long, query: String, options: SearchOptions): Boolean =
+        generation == loadGeneration && _state.value.query == query && _state.value.options == options
+
+    private fun invalidateActiveRequests(): Long {
+        loadGeneration++
+        loadJob?.cancel()
+        loadJob = null
+        partitionRetryJobs.values.forEach(Job::cancel)
+        partitionRetryJobs.clear()
+        partitionRetryTokens.clear()
+        return loadGeneration
+    }
+
+    private fun beginPartitionRetry(key: String): Long {
+        partitionRetryJobs.remove(key)?.cancel()
+        val token = ++partitionRetrySequence
+        partitionRetryTokens[key] = token
+        return token
+    }
+
+    private fun isCurrentPartitionRetry(key: String, token: Long): Boolean =
+        partitionRetryTokens[key] == token
+
+    private fun finishPartitionRetry(key: String, token: Long) {
+        if (partitionRetryTokens[key] != token) return
+        partitionRetryTokens.remove(key)
+        partitionRetryJobs.remove(key)
     }
 
     private fun ServerPartitioned<SearchResult>.toContentState(
@@ -199,6 +341,21 @@ class AggregateSearchStateHolder(
             )
         }
 }
+
+private val SearchOptions.mediaTypes: Set<MediaType>
+    get() = buildSet {
+        if (includeMovies) add(MediaType.Movie)
+        if (includeSeries) add(MediaType.Series)
+    }
+
+private fun <T> ServerPartitioned<T>.preserveItemsFrom(
+    previous: List<ServerPartition<T>>,
+): ServerPartitioned<T> = copy(
+    partitions = partitions.map { partition ->
+        val old = previous.firstOrNull { it.server.id == partition.server.id }
+        if (old == null) partition else partition.copy(items = old.items)
+    },
+)
 
 sealed interface AggregateSearchUiState {
     val query: String
@@ -257,6 +414,7 @@ private fun AggregateSearchScreen(
     onQueryChange: (String) -> Unit,
     onSearch: () -> Unit,
     onRetry: () -> Unit,
+    onPartitionRetry: (ServerProfile) -> Unit,
     onOptionChange: (SearchScopeOption, Boolean) -> Unit,
     onMediaClick: (MediaRef) -> Unit,
     onPersonClick: (PersonRef) -> Unit,
@@ -281,6 +439,7 @@ private fun AggregateSearchScreen(
                 content = state,
                 searchStrings = searchStrings,
                 strings = strings,
+                onPartitionRetry = onPartitionRetry,
                 onMediaClick = onMediaClick,
                 onPersonClick = onPersonClick,
             )
@@ -306,6 +465,7 @@ private fun AggregateSearchContent(
     content: AggregateSearchUiState.Content,
     searchStrings: SearchStrings,
     strings: AggregateSearchStrings,
+    onPartitionRetry: (ServerProfile) -> Unit,
     onMediaClick: (MediaRef) -> Unit,
     onPersonClick: (PersonRef) -> Unit,
 ) {
@@ -325,6 +485,7 @@ private fun AggregateSearchContent(
                     partition = partition,
                     searchStrings = searchStrings,
                     strings = strings,
+                    onRetry = { onPartitionRetry(partition.server) },
                     onMediaClick = onMediaClick,
                     onPersonClick = onPersonClick,
                 )
@@ -350,6 +511,7 @@ private fun ServerPartitionSection(
     partition: ServerPartition<SearchResult>,
     searchStrings: SearchStrings,
     strings: AggregateSearchStrings,
+    onRetry: () -> Unit,
     onMediaClick: (MediaRef) -> Unit,
     onPersonClick: (PersonRef) -> Unit,
 ) {
@@ -357,25 +519,47 @@ private fun ServerPartitionSection(
         modifier = Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(spacingS),
     ) {
-        Text(
-            text = partition.server.name.ifBlank { partition.server.baseUrl },
-            // 分区（媒体库）标题加大：与聚合历史 / 收藏聚合面统一为 titleLarge（ADR-0042 卡片/标题统一）。
-            style = MaterialTheme.typography.titleLarge,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
+        Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = spacingL),
-        )
-        when (val status = partition.status) {
-            // 分区降级：显式暴露该服务器失败原因，不牵连其它分区、不伪造空态（ADR-0042 §8）。
-            is PartitionStatus.Degraded -> Text(
-                text = strings.partitionDegraded(status.error),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.error,
-                modifier = Modifier.padding(horizontal = spacingL),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(spacingS),
+        ) {
+            Text(
+                text = partition.server.name.ifBlank { partition.server.baseUrl },
+                style = MaterialTheme.typography.titleLarge,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
             )
-            PartitionStatus.Loading -> LoadingState(message = null)
+            if (partition.status == PartitionStatus.Loading) {
+                CircularProgressIndicator(modifier = Modifier.size(24.dp), strokeWidth = 2.dp)
+            }
+        }
+        when (val status = partition.status) {
+            is PartitionStatus.Degraded -> {
+                if (partition.items.isNotEmpty()) {
+                    SearchResultRail(partition.items, searchStrings, onMediaClick, onPersonClick)
+                }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = spacingL),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = strings.partitionDegraded(status.error),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                        modifier = Modifier.weight(1f),
+                    )
+                    TextButton(onClick = onRetry) { Text(strings.retry) }
+                }
+            }
+            PartitionStatus.Loading -> if (partition.items.isNotEmpty()) {
+                SearchResultRail(partition.items, searchStrings, onMediaClick, onPersonClick)
+            }
             PartitionStatus.Success -> if (partition.items.isEmpty()) {
                 Text(
                     text = strings.partitionEmpty,
@@ -509,6 +693,7 @@ private fun aggregateSearchStrings(): AggregateSearchStrings =
             noParticipatingServers = "尚无服务器参与聚合。请在服务器管理页的「聚合服务器管理」中标记要参与聚合的服务器。",
             singleServerFallback = "当前仅一台服务器参与聚合，暂以单服务器展示。标记至少两台服务器后即可跨服务器聚合。",
             partitionEmpty = "该服务器无匹配结果",
+            retry = "重试",
         )
         else -> AggregateSearchStrings(
             language = AppLanguageSettings.lockedDisplayLanguage,
@@ -516,6 +701,7 @@ private fun aggregateSearchStrings(): AggregateSearchStrings =
             noParticipatingServers = "No servers participate in aggregation yet. Mark servers in \"Aggregation servers\" on the server management page.",
             singleServerFallback = "Only one server participates in aggregation, showing a single server for now. Mark at least two servers to aggregate across servers.",
             partitionEmpty = "No matching results on this server",
+            retry = "Retry",
         )
     }
 
@@ -525,6 +711,7 @@ private data class AggregateSearchStrings(
     val noParticipatingServers: String,
     val singleServerFallback: String,
     val partitionEmpty: String,
+    val retry: String,
 ) {
     private val isChinese: Boolean get() = language == AppDisplayLanguage.SimplifiedChinese
 

@@ -4,6 +4,9 @@ import kotlin.time.Duration
 import kotlin.time.Instant
 import me.paxton.yanamix.domain.aggregation.CrossServerEpisodeEvaluation
 import me.paxton.yanamix.domain.aggregation.MediaMatch
+import me.paxton.yanamix.domain.aggregation.PartitionStatus
+import me.paxton.yanamix.domain.aggregation.ServerPartition
+import me.paxton.yanamix.domain.aggregation.ServerPartitioned
 import me.paxton.yanamix.domain.id.MediaRef
 import me.paxton.yanamix.domain.media.EpisodeSummary
 import me.paxton.yanamix.domain.media.ExternalLink
@@ -140,8 +143,8 @@ enum class TrackPreviewState {
  *
  * - [Hidden]：聚合模式关闭，卡片块整体不渲染（唯一的隐藏入口）。
  * - [Loading]：聚合模式开启、匹配请求进行中。
- * - [Ready]：匹配完成。[matches] 至少含当前服务器自身（[MediaMatch.isCurrentServer] = true，
- *   永不为空），[singleServerFallback] 为 true 表示参与聚合的服务器不足 2 台，需展示回退提示。
+ * - [Ready]：服务器骨架已建立，分区各自继续 Loading / Success / Degraded；当前服务器分区始终成功命中。
+ *   [singleServerFallback] 为 true 表示参与聚合的服务器不足 2 台，需展示回退提示。
  * - [Error]：匹配请求失败，暴露领域层原因，不伪造成功、不静默吞没。
  */
 sealed interface CrossServerMatchState {
@@ -150,12 +153,29 @@ sealed interface CrossServerMatchState {
     data object Loading : CrossServerMatchState
 
     data class Ready(
-        val matches: List<MediaMatch>,
+        val partitioned: ServerPartitioned<MediaMatch>,
         val singleServerFallback: Boolean,
         val episodeEvaluation: CrossServerEpisodeEvaluationState = CrossServerEpisodeEvaluationState.NotApplicable,
-    ) : CrossServerMatchState
+    ) : CrossServerMatchState {
+        /** 仅成功分区中的实际命中参与跨服单集质量评估；Loading/NotFound/Degraded 不伪造成匹配。 */
+        val matches: List<MediaMatch>
+            get() = partitioned.partitions.flatMap { partition ->
+                if (partition.status == PartitionStatus.Success) partition.items else emptyList()
+            }
+
+        /** 明确未匹配（Success + empty）稳定后置；其它卡片保持服务器管理顺序。 */
+        val orderedPartitions: List<ServerPartition<MediaMatch>>
+            get() = partitioned.partitions.stableMoveNotFoundToEnd()
+    }
 
     data class Error(val message: String) : CrossServerMatchState
+}
+
+internal fun List<ServerPartition<MediaMatch>>.stableMoveNotFoundToEnd(): List<ServerPartition<MediaMatch>> {
+    val (notFound, active) = partition { partition ->
+        partition.status == PartitionStatus.Success && partition.items.isEmpty()
+    }
+    return active + notFound
 }
 
 /**

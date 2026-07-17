@@ -208,6 +208,23 @@ v1.13-v1.19 中“按钮换位即时落槽”的规则已废弃 / Superseded。�
 **网络失败 / 状态码错误 / 服务端异常**（对应 AGENTS.md「区分用户取消 / 网络失败 / 状态码错误 / 服务端异常」）；
 **不加新超时、不静默吞错**。
 
+### 8.1 逐服务器渐进加载与重试（v1.21）
+
+v1.0-v1.20 的实现虽然定义了每分区 `Loading / Success / Degraded`，但列表型聚合仍由
+`async + awaitAll()` 等待全部服务器后一次性返回，详情判同也把单服务器失败与明确未命中都压成“没有卡片”。
+当前有效增量修订为：
+
+- 聚合搜索、收藏、历史以及详情判同均先按 `ServerRepository` 持久化顺序建立全部服务器骨架，再按服务器请求完成顺序逐分区提交；快服务器不得等待慢服务器。
+- 列表型聚合与详情判同共用 `ServerPartitioned<T>` 快照。详情判同中 `Success + one MediaMatch` 表示命中，`Success + empty` 表示请求成功且明确未匹配，`Degraded` 表示确定性错误或自动重试耗尽。
+- 详情当前服务器继续包含在 rail 中并立即 Success；其他参与服务器初始为 Loading。明确未匹配的卡片保留并移动到 rail 末尾，多个未匹配卡片仍按原服务器顺序排列。
+- 单服务器 `DomainError.ExternalFailure` 使用既有 `RetrySpec` 做 UI 内容级退避，等待期间保持该分区/卡片 Loading；`NotFound / Unauthorized / Unsupported / Validation` 不自动重试。预算耗尽后显式展示 Degraded 和单服务器手动重试，不永久 Loading、不伪造空结果。
+- query、收藏 tab、详情媒体或整页刷新变化必须使用 Job + generation 的 latest-wins；旧请求即使忽略取消并稍后完成，也不得覆盖新意图。
+- force refresh 保留旧 items，并按服务器完成顺序渐进替换；失败耗尽时允许旧 items 与 Degraded 同时存在，避免把刷新失败伪装为正常空数据。
+- 详情匹配成功卡可先展示服务器、Primary 海报和匹配状态；既有跨服务器单集质量选择、排名与纯展示边界不变。
+- 跨服 Primary 海报使用既有 `ImageTransitionPolicy.PendingWhenVisible` / `ImageTransitionSpec`：异步 pending 完成播放统一过渡，同步内存命中直接显示。
+
+本增量不新增固定超时、服务器条数上限、并发上限或后台轮询。
+
 ### 9. 数据层归属（Q10）
 
 - 判同 / 聚合 **use-case 住 `shared/data`**，组合既有单服务器 `RealMediaRepository` 方法（其单服务器签名不变）。
@@ -228,7 +245,11 @@ v1.13-v1.19 中“按钮换位即时落槽”的规则已废弃 / Superseded。�
 
 ### 11. 无依据限制（AGENTS.md 合规，Q13）
 
-判同**不加缓存、不加条数 / 超时 / 重试上限**。未来若确需，须先走 ADR 记录触发条件、目的、影响与可配置性。
+判同**不加缓存、不加条数 / 超时上限**。v1.21 经用户明确授权复用既有 `RetrySpec` 的连续失败预算，
+其触发条件仅为单服务器 `ExternalFailure`，目的为覆盖用户正在浏览时的瞬时网络/服务端故障；正常首次成功路径不变，
+达到预算后显式 Degraded + 手动重试。Emby safe GET transport 自身已有三次总尝试（2s/4s），UI 内容级预算会在持续
+瞬时故障时叠加多轮 transport 尝试；该影响必须在 fix report、代码注释与最终总结中保持可观测。未来若新增另一套
+缓存、上限或退避参数，仍须先走 ADR 记录触发条件、目的、影响与可配置性。
 
 ## API 核实（强键判同前提）
 
@@ -283,6 +304,7 @@ active server 模型零改动；datasource-api 契约不破。
 
 | Date | Version | Change | Reason |
 |---|---|---|---|
+| 2026-07-17 | v1.21 | 聚合搜索/收藏/历史与详情判同改为逐服务器渐进分区；单服务器 ExternalFailure 复用既有 RetrySpec 自动退避，耗尽后显式错误和手动重试；详情未匹配卡保留并移至 rail 末尾，跨服海报使用 pending-visible 过渡。 | 用户明确要求快服务器不等待慢服务器、详情自动搜索立即展示全部参与卡片，并确认失败期间保持 Loading 自动退避、明确未找到移至末尾；现有 `awaitAll` 与最佳努力吞错无法表达该体验。 |
 | 2026-07-16 | v1.20 | 上移/下移按钮换位接入唯一根层 displacement overlay 事务，全部轨道完成后再显示最终真实行。 | 用户明确要求按钮换位也具有换位动画；不得恢复已删除的 Lazy placement，因此复用 v1.19 的单一动画权威。 |
 | 2026-07-16 | v1.19 | 删除 TypeOrder 的全部 Lazy placement 动画与回退；从单个 committed 可见参考槽位推导全 draft 非活动行轨道，使根层 overlay 成为唯一让位动画权威。 | 用户明确要求合并两套动画且只保留一种；历史回归已证明 Lazy placement 与 overlay 在快速释放、反向和滚动场景存在结构性冲突。 |
 | 2026-07-16 | v1.18 | 将自动滚动量从让位 spring target 中拆出并在 placement 阶段即时应用；存在冻结轨道时关闭新进入视口行的第二套 Lazy placement 动画。 | 实机发现非滚动换位正常，但边缘滚动后其他卡片持续错位到松手。保持按下的 Compose 红灯证明 overlay 与滚动后新 Lazy 行处于不同槽位相位。 |

@@ -8,25 +8,33 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import me.paxton.yanamix.data.aggregation.AggregateContentUseCase
+import me.paxton.yanamix.data.aggregation.ServerPartitionUpdate
 import me.paxton.yanamix.domain.aggregation.PartitionStatus
 import me.paxton.yanamix.domain.aggregation.ServerPartition
 import me.paxton.yanamix.domain.aggregation.ServerPartitioned
+import me.paxton.yanamix.domain.aggregation.replacePartition
 import me.paxton.yanamix.domain.error.DomainError
 import me.paxton.yanamix.domain.error.DomainResult
 import me.paxton.yanamix.domain.id.MediaRef
@@ -35,6 +43,7 @@ import me.paxton.yanamix.domain.repository.DataChangeBus
 import me.paxton.yanamix.domain.repository.DataChangeEvent
 import me.paxton.yanamix.domain.settings.AppDisplayLanguage
 import me.paxton.yanamix.domain.settings.AppLanguageSettings
+import me.paxton.yanamix.domain.server.ServerProfile
 import me.paxton.yanamix.ui.foundation.component.ContinueWatchingCard
 import me.paxton.yanamix.ui.foundation.component.RailImagePreloadLayers
 import me.paxton.yanamix.ui.foundation.component.YanamixHighlightableCard
@@ -47,6 +56,8 @@ import me.paxton.yanamix.ui.foundation.media.toWatchHistoryNavigation
 import me.paxton.yanamix.ui.foundation.media.watchHistoryImageUrl
 import me.paxton.yanamix.ui.foundation.state.ErrorState
 import me.paxton.yanamix.ui.foundation.state.LoadingState
+import me.paxton.yanamix.ui.foundation.retry.retryContentLoad
+import me.paxton.yanamix.ui.foundation.retry.hasRetryableContentFailure
 import me.paxton.yanamix.ui.foundation.theme.cardHighlightPadding
 import me.paxton.yanamix.ui.foundation.theme.spacingL
 import me.paxton.yanamix.ui.foundation.theme.spacingM
@@ -67,6 +78,7 @@ fun AggregateHistoryRoute(
     AggregateHistoryScreen(
         state = state,
         onRetry = holder::retry,
+        onPartitionRetry = holder::retryPartition,
         onRefresh = holder::forceRefresh,
         onMediaClick = onMediaClick,
         onEpisodeClick = onEpisodeClick,
@@ -91,14 +103,19 @@ class AggregateHistoryStateHolder(
     val state: StateFlow<AggregateHistoryUiState> = _state.asStateFlow()
 
     private var dirty = false
+    private var loadJob: Job? = null
+    private var loadGeneration = 0L
+    private val partitionRetryJobs = mutableMapOf<String, Job>()
+    private var partitionRetrySequence = 0L
+    private val partitionRetryTokens = mutableMapOf<String, Long>()
 
     init {
-        scope.launch { load() }
+        startLoad()
         observeDataChanges()
     }
 
     fun retry() {
-        scope.launch { load() }
+        startLoad()
     }
 
     /**
@@ -107,26 +124,48 @@ class AggregateHistoryStateHolder(
      * 仅清 `isRefreshing`（不以 Error 覆盖整页，ADR-0041 §4.5）。语义独立于 [retry] 与 [onVisible]。
      */
     fun forceRefresh() {
-        scope.launch {
-            val current = _state.value
-            if (current is AggregateHistoryUiState.Content) {
-                _state.value = current.copy(isRefreshing = true)
-                when (val result = aggregateContentUseCase.continueWatching()) {
-                    is DomainResult.Success -> _state.value = result.value.toContentState()
-                    // 保留旧数据、仅清 isRefreshing（不以 Error 覆盖整页，ADR-0041 §4.5）。
-                    is DomainResult.Failure -> _state.value = current.copy(isRefreshing = false)
-                }
-            } else {
-                load()
-            }
+        val current = _state.value
+        if (current is AggregateHistoryUiState.Content) {
+            if (current.isRefreshing) return
+            _state.value = current.copy(isRefreshing = true)
+            startLoad(preserveContent = current)
+        } else {
+            startLoad()
         }
+    }
+
+    fun retryPartition(server: ServerProfile) {
+        val current = _state.value as? AggregateHistoryUiState.Content ?: return
+        val generation = loadGeneration
+        val key = server.id.value
+        val retryToken = beginPartitionRetry(key)
+        replacePartitionIfCurrent(
+            generation = generation,
+            partition = current.partitions.firstOrNull { it.server.id == server.id }
+                ?.copy(status = PartitionStatus.Loading)
+                ?: return,
+        )
+        val job = scope.launch(start = CoroutineStart.LAZY) {
+            val result = retryContentLoad(
+                initialFailureCount = 0,
+                isRetryableFailure = { it.hasRetryableContentFailure() },
+            ) {
+                aggregateContentUseCase.continueWatchingPartition(server)
+            }
+            if (isCurrentPartitionRetry(key, retryToken)) {
+                replacePartitionIfCurrent(generation, result)
+            }
+            finishPartitionRetry(key, retryToken)
+        }
+        partitionRetryJobs[key] = job
+        job.start()
     }
 
     /** 可见性边界回调（ADR-0041）：从其它页面返回时由 Route 层调用，仅在被标脏时静默重读。 */
     fun onVisible() {
         if (!dirty) return
         dirty = false
-        scope.launch { load() }
+        startLoad()
     }
 
     private fun observeDataChanges() {
@@ -144,12 +183,103 @@ class AggregateHistoryStateHolder(
         }
     }
 
-    private suspend fun load() {
-        _state.value = AggregateHistoryUiState.Loading
-        _state.value = when (val result = aggregateContentUseCase.continueWatching()) {
-            is DomainResult.Success -> result.value.toContentState()
-            is DomainResult.Failure -> AggregateHistoryUiState.Error(result.error.message)
+    private fun startLoad(preserveContent: AggregateHistoryUiState.Content? = null) {
+        val generation = invalidateActiveRequests()
+        if (preserveContent == null) {
+            _state.value = AggregateHistoryUiState.Loading
         }
+        loadJob = scope.launch {
+            aggregateContentUseCase.continueWatching().collect { result ->
+                if (generation != loadGeneration) return@collect
+                when (result) {
+                    is DomainResult.Failure -> {
+                        _state.value = preserveContent?.copy(isRefreshing = false)
+                            ?: AggregateHistoryUiState.Error(result.error.message)
+                    }
+                    is DomainResult.Success -> when (val update = result.value) {
+                        is ServerPartitionUpdate.Initialized -> {
+                            val snapshot = if (preserveContent == null) {
+                                update.value
+                            } else {
+                                update.value.preserveItemsFrom(preserveContent.partitions)
+                            }
+                            _state.value = snapshot.toContentState()
+                        }
+                        is ServerPartitionUpdate.Updated -> handlePartitionUpdate(
+                            generation = generation,
+                            partition = update.partition,
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    private fun handlePartitionUpdate(
+        generation: Long,
+        partition: ServerPartition<MediaItem>,
+    ) {
+        if (partition.hasRetryableContentFailure()) {
+            replacePartitionIfCurrent(generation, partition.copy(status = PartitionStatus.Loading))
+            launchAutomaticPartitionRetry(generation, partition.server)
+        } else {
+            replacePartitionIfCurrent(generation, partition)
+        }
+    }
+
+    private fun launchAutomaticPartitionRetry(generation: Long, server: ServerProfile) {
+        val key = server.id.value
+        val retryToken = beginPartitionRetry(key)
+        val job = scope.launch(start = CoroutineStart.LAZY) {
+            val result = retryContentLoad(
+                initialFailureCount = 1,
+                isRetryableFailure = { it.hasRetryableContentFailure() },
+            ) {
+                aggregateContentUseCase.continueWatchingPartition(server)
+            }
+            if (isCurrentPartitionRetry(key, retryToken)) {
+                replacePartitionIfCurrent(generation, result)
+            }
+            finishPartitionRetry(key, retryToken)
+        }
+        partitionRetryJobs[key] = job
+        job.start()
+    }
+
+    private fun replacePartitionIfCurrent(
+        generation: Long,
+        partition: ServerPartition<MediaItem>,
+    ) {
+        if (generation != loadGeneration) return
+        val current = _state.value as? AggregateHistoryUiState.Content ?: return
+        val snapshot = ServerPartitioned(current.partitions).replacePartition(partition)
+        _state.value = snapshot.toContentState()
+    }
+
+    private fun invalidateActiveRequests(): Long {
+        loadGeneration++
+        loadJob?.cancel()
+        loadJob = null
+        partitionRetryJobs.values.forEach(Job::cancel)
+        partitionRetryJobs.clear()
+        partitionRetryTokens.clear()
+        return loadGeneration
+    }
+
+    private fun beginPartitionRetry(key: String): Long {
+        partitionRetryJobs.remove(key)?.cancel()
+        val token = ++partitionRetrySequence
+        partitionRetryTokens[key] = token
+        return token
+    }
+
+    private fun isCurrentPartitionRetry(key: String, token: Long): Boolean =
+        partitionRetryTokens[key] == token
+
+    private fun finishPartitionRetry(key: String, token: Long) {
+        if (partitionRetryTokens[key] != token) return
+        partitionRetryTokens.remove(key)
+        partitionRetryJobs.remove(key)
     }
 
     private fun ServerPartitioned<MediaItem>.toContentState(): AggregateHistoryUiState =
@@ -163,6 +293,15 @@ class AggregateHistoryStateHolder(
             )
         }
 }
+
+private fun <T> ServerPartitioned<T>.preserveItemsFrom(
+    previous: List<ServerPartition<T>>,
+): ServerPartitioned<T> = copy(
+    partitions = partitions.map { partition ->
+        val old = previous.firstOrNull { it.server.id == partition.server.id }
+        if (old == null) partition else partition.copy(items = old.items)
+    },
+)
 
 sealed interface AggregateHistoryUiState {
     data object Loading : AggregateHistoryUiState
@@ -183,6 +322,7 @@ sealed interface AggregateHistoryUiState {
 private fun AggregateHistoryScreen(
     state: AggregateHistoryUiState,
     onRetry: () -> Unit,
+    onPartitionRetry: (ServerProfile) -> Unit,
     onRefresh: () -> Unit,
     onMediaClick: (MediaRef) -> Unit,
     onEpisodeClick: (MediaRef, MediaRef) -> Unit,
@@ -221,6 +361,7 @@ private fun AggregateHistoryScreen(
                 AggregateHistoryContent(
                     content = state,
                     strings = strings,
+                    onPartitionRetry = onPartitionRetry,
                     onMediaClick = onMediaClick,
                     onEpisodeClick = onEpisodeClick,
                 )
@@ -245,6 +386,7 @@ private fun EmptyNotice(message: String) {
 private fun AggregateHistoryContent(
     content: AggregateHistoryUiState.Content,
     strings: AggregateHistoryStrings,
+    onPartitionRetry: (ServerProfile) -> Unit,
     onMediaClick: (MediaRef) -> Unit,
     onEpisodeClick: (MediaRef, MediaRef) -> Unit,
 ) {
@@ -263,6 +405,7 @@ private fun AggregateHistoryContent(
                 ServerPartitionSection(
                     partition = partition,
                     strings = strings,
+                    onRetry = { onPartitionRetry(partition.server) },
                     onMediaClick = onMediaClick,
                     onEpisodeClick = onEpisodeClick,
                 )
@@ -287,6 +430,7 @@ private fun FallbackNotice(message: String) {
 private fun ServerPartitionSection(
     partition: ServerPartition<MediaItem>,
     strings: AggregateHistoryStrings,
+    onRetry: () -> Unit,
     onMediaClick: (MediaRef) -> Unit,
     onEpisodeClick: (MediaRef, MediaRef) -> Unit,
 ) {
@@ -309,16 +453,33 @@ private fun ServerPartitionSection(
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f),
             )
+            if (partition.status == PartitionStatus.Loading) {
+                CircularProgressIndicator(modifier = Modifier.size(24.dp), strokeWidth = 2.dp)
+            }
         }
         when (val status = partition.status) {
-            // 分区降级：显式暴露该服务器失败原因，不牵连其它分区、不伪造空态（ADR-0042 §8）。
-            is PartitionStatus.Degraded -> Text(
-                text = strings.partitionDegraded(status.error),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.error,
-                modifier = Modifier.padding(horizontal = spacingL),
-            )
-            PartitionStatus.Loading -> LoadingState(message = null)
+            is PartitionStatus.Degraded -> {
+                if (partition.items.isNotEmpty()) {
+                    ContinueWatchingRail(partition.items, onMediaClick, onEpisodeClick)
+                }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = spacingL),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = strings.partitionDegraded(status.error),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                        modifier = Modifier.weight(1f),
+                    )
+                    TextButton(onClick = onRetry) { Text(strings.retry) }
+                }
+            }
+            PartitionStatus.Loading -> if (partition.items.isNotEmpty()) {
+                ContinueWatchingRail(partition.items, onMediaClick, onEpisodeClick)
+            }
             PartitionStatus.Success -> if (partition.items.isEmpty()) {
                 Text(
                     text = strings.partitionEmpty,
@@ -406,6 +567,7 @@ private fun aggregateHistoryStrings(): AggregateHistoryStrings =
             noParticipatingServers = "尚无服务器参与聚合。请在服务器管理页的「聚合服务器管理」中标记要参与聚合的服务器。",
             singleServerFallback = "当前仅一台服务器参与聚合，暂以单服务器展示。标记至少两台服务器后即可跨服务器聚合。",
             partitionEmpty = "该服务器暂无继续观看内容",
+            retry = "重试",
         )
         else -> AggregateHistoryStrings(
             language = AppLanguageSettings.lockedDisplayLanguage,
@@ -414,6 +576,7 @@ private fun aggregateHistoryStrings(): AggregateHistoryStrings =
             noParticipatingServers = "No servers participate in aggregation yet. Mark servers in \"Aggregation servers\" on the server management page.",
             singleServerFallback = "Only one server participates in aggregation, showing a single server for now. Mark at least two servers to aggregate across servers.",
             partitionEmpty = "No continue-watching items on this server",
+            retry = "Retry",
         )
     }
 
@@ -424,6 +587,7 @@ private data class AggregateHistoryStrings(
     val noParticipatingServers: String,
     val singleServerFallback: String,
     val partitionEmpty: String,
+    val retry: String,
 ) {
     private val isChinese: Boolean get() = language == AppDisplayLanguage.SimplifiedChinese
 

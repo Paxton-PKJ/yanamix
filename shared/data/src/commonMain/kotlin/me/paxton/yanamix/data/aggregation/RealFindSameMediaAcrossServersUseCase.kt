@@ -1,10 +1,15 @@
 package me.paxton.yanamix.data.aggregation
 
-import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
-import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.channelFlow
+import kotlinx.coroutines.launch
 import me.paxton.yanamix.domain.aggregation.MatchConfidence
 import me.paxton.yanamix.domain.aggregation.MediaMatch
+import me.paxton.yanamix.domain.aggregation.PartitionStatus
+import me.paxton.yanamix.domain.aggregation.ServerPartition
+import me.paxton.yanamix.domain.aggregation.ServerPartitioned
 import me.paxton.yanamix.domain.error.DomainResult
 import me.paxton.yanamix.domain.id.MediaRef
 import me.paxton.yanamix.domain.media.MediaDetail
@@ -28,85 +33,131 @@ import me.paxton.yanamix.domain.repository.ServerRepository
  * - 年份兼容（[yearsCompatible]：两侧都有制作年份时须相等；任一缺失则不以年份排除，仅凭标题 + 类型）。
  * 该规则为**确定性判等**而非带魔法阈值的评分，符合 AGENTS.md「禁止无依据的硬编码阈值」。
  *
- * 当前服务器（[MediaRef.serverId] == currentRef.serverId）不发查询：它定义上就是同一部，直接以
+ * 当前服务器（[MediaRef.serverId] == currentDetail.ref.serverId）不发查询：它定义上就是同一部，直接以
  * [MatchConfidence.Strong] + [MediaMatch.isCurrentServer] = true 产出，保证结果永不为空（Q11）。
  *
- * 单台目标服务器查询失败（网络/鉴权/状态码）时该服务器**无命中**（返回 null），不牵连其他服务器、
- * 也不把失败伪造成命中。详情页「同一部」卡片区按 ADR-0042 设计不为单服务器错误单独设 UI 通道
- * （对比列表型三处用 ServerPartitioned 显式承载分区错误）；此处为最佳努力的交叉引用，失败即少一张卡。
+ * 单台目标服务器查询失败时返回 Degraded 分区；明确查不到则返回 Success + empty。详情页因此能始终保留
+ * 对应服务器卡片，分别自动退避、手动重试或稳定后置未匹配卡，而不会让某台服务器阻塞整条 rail。
  */
 class RealFindSameMediaAcrossServersUseCase(
     private val mediaRepository: MediaRepository,
     private val serverRepository: ServerRepository,
 ) : FindSameMediaAcrossServersUseCase {
 
-    override suspend fun findSameMedia(currentRef: MediaRef): DomainResult<List<MediaMatch>> {
-        val detail = when (val result = mediaRepository.details(currentRef)) {
-            is DomainResult.Success -> result.value
-            is DomainResult.Failure -> return result
-        }
-        val servers = when (val result = serverRepository.servers()) {
-            is DomainResult.Success -> result.value.filter { it.participatesInAggregation }
-            is DomainResult.Failure -> return result
-        }
-        val matches = coroutineScope {
-            servers.map { server ->
-                async {
-                    if (server.id == currentRef.serverId) {
-                        MediaMatch(
-                            ref = detail.ref,
-                            server = server,
-                            item = detail.toMediaItem(),
-                            confidence = MatchConfidence.Strong,
-                            isCurrentServer = true,
-                        )
-                    } else {
-                        matchOnServer(server, detail)
-                    }
+    override fun findSameMedia(
+        currentDetail: MediaDetail,
+    ): Flow<DomainResult<ServerPartitionUpdate<MediaMatch>>> = flow {
+        when (val result = serverRepository.servers()) {
+            is DomainResult.Success -> {
+                val servers = result.value.filter { server ->
+                    server.participatesInAggregation || server.id == currentDetail.ref.serverId
                 }
-            }.awaitAll()
-        }.filterNotNull()
-        return DomainResult.Success(matches)
+                findSameMediaUpdates(currentDetail, servers).collect { update ->
+                    emit(DomainResult.Success(update))
+                }
+            }
+            is DomainResult.Failure -> emit(DomainResult.Failure(result.error))
+        }
     }
 
-    /** 在单台非当前服务器上判同：先强键、后弱键；查不到（含查询失败）返回 null。 */
-    private suspend fun matchOnServer(server: ServerProfile, detail: MediaDetail): MediaMatch? {
-        strongMatch(server, detail)?.let { return it }
+    override suspend fun findSameMediaPartition(
+        currentDetail: MediaDetail,
+        server: ServerProfile,
+    ): ServerPartition<MediaMatch> {
+        if (server.id == currentDetail.ref.serverId) return currentPartition(server, currentDetail)
+        return when (val result = matchOnServer(server, currentDetail)) {
+            is DomainResult.Success -> ServerPartition(
+                server = server,
+                items = listOfNotNull(result.value),
+                status = PartitionStatus.Success,
+            )
+            is DomainResult.Failure -> ServerPartition(
+                server = server,
+                items = emptyList(),
+                status = PartitionStatus.Degraded(result.error),
+            )
+        }
+    }
+
+    private fun findSameMediaUpdates(
+        currentDetail: MediaDetail,
+        servers: List<ServerProfile>,
+    ): Flow<ServerPartitionUpdate<MediaMatch>> = channelFlow {
+        send(
+            ServerPartitionUpdate.Initialized(
+                ServerPartitioned(
+                    servers.map { server ->
+                        if (server.id == currentDetail.ref.serverId) {
+                            currentPartition(server, currentDetail)
+                        } else {
+                            ServerPartition(
+                                server = server,
+                                items = emptyList(),
+                                status = PartitionStatus.Loading,
+                            )
+                        }
+                    },
+                ),
+            ),
+        )
+        servers.filterNot { it.id == currentDetail.ref.serverId }.forEach { server ->
+            launch {
+                send(ServerPartitionUpdate.Updated(findSameMediaPartition(currentDetail, server)))
+            }
+        }
+    }
+
+    private fun currentPartition(
+        server: ServerProfile,
+        detail: MediaDetail,
+    ): ServerPartition<MediaMatch> = ServerPartition(
+        server = server,
+        items = listOf(
+            MediaMatch(
+                ref = detail.ref,
+                server = server,
+                item = detail.toMediaItem(),
+                confidence = MatchConfidence.Strong,
+                isCurrentServer = true,
+            ),
+        ),
+        status = PartitionStatus.Success,
+    )
+
+    /** 在单台非当前服务器上判同：先强键、后弱键；查不到返回 Success(null)，失败保留 Failure。 */
+    private suspend fun matchOnServer(
+        server: ServerProfile,
+        detail: MediaDetail,
+    ): DomainResult<MediaMatch?> {
+        if (detail.externalIds.isNotEmpty()) {
+            when (
+                val strong = mediaRepository.findByExternalIds(
+                    serverId = server.id,
+                    externalIds = detail.externalIds,
+                    mediaTypes = setOf(detail.type),
+                )
+            ) {
+                is DomainResult.Success -> strong.value.firstOrNull { it.type == detail.type }
+                    ?.let { return DomainResult.Success(it.toMatch(server, MatchConfidence.Strong)) }
+                is DomainResult.Failure -> when (strong.error) {
+                    is me.paxton.yanamix.domain.error.DomainError.NotFound,
+                    is me.paxton.yanamix.domain.error.DomainError.Unsupported,
+                    -> Unit
+                    else -> return DomainResult.Failure(strong.error)
+                }
+            }
+        }
         return weakMatch(server, detail)
     }
 
     /**
      * 强键：用源条目全部外部 id 在目标服务器精确查找。无外部 id 直接跳过（返回 null 交由弱键）。
-     * 查询 Unsupported / 失败 / 空结果一律降级为 null（由弱键兜底），不吞错到成功命中。
+     * 强键 Unsupported / NotFound / 空结果回退弱键；其它失败保留错误，不伪装为未找到。
      */
-    private suspend fun strongMatch(server: ServerProfile, detail: MediaDetail): MediaMatch? {
-        if (detail.externalIds.isEmpty()) return null
-        val hits = when (
-            val result = mediaRepository.findByExternalIds(
-                serverId = server.id,
-                externalIds = detail.externalIds,
-                mediaTypes = setOf(detail.type),
-            )
-        ) {
-            is DomainResult.Success -> result.value
-            is DomainResult.Failure -> return null
-        }
-        // 记忆：Emby IncludeItemTypes 运行时不可靠，须客户端按类型收敛（见 emby-includeitemtypes-unreliable）。
-        val hit = hits.firstOrNull { it.type == detail.type } ?: return null
-        return MediaMatch(
-            ref = hit.ref,
-            server = server,
-            item = hit,
-            confidence = MatchConfidence.Strong,
-            isCurrentServer = false,
-        )
-    }
-
-    /**
-     * 弱键：按源标题在目标服务器搜索，客户端按「类型 + 归一化标题 + 年份兼容」确定性判等取首个命中。
-     * 搜索失败返回 null（该服务器无命中），不伪造成功。
-     */
-    private suspend fun weakMatch(server: ServerProfile, detail: MediaDetail): MediaMatch? {
+    private suspend fun weakMatch(
+        server: ServerProfile,
+        detail: MediaDetail,
+    ): DomainResult<MediaMatch?> {
         val results = when (
             val result = mediaRepository.search(
                 me.paxton.yanamix.domain.media.SearchQuery(
@@ -117,22 +168,27 @@ class RealFindSameMediaAcrossServersUseCase(
             )
         ) {
             is DomainResult.Success -> result.value
-            is DomainResult.Failure -> return null
+            is DomainResult.Failure -> return result
         }
         val target = normalizeTitle(detail.title)
         val hit = results.firstOrNull { candidate ->
             candidate.type == detail.type &&
                 normalizeTitle(candidate.title) == target &&
                 yearsCompatible(detail.productionYear, candidate.productionYear)
-        } ?: return null
-        return MediaMatch(
-            ref = hit.ref,
-            server = server,
-            item = hit,
-            confidence = MatchConfidence.Weak,
-            isCurrentServer = false,
-        )
+        } ?: return DomainResult.Success(null)
+        return DomainResult.Success(hit.toMatch(server, MatchConfidence.Weak))
     }
+
+    private fun MediaItem.toMatch(
+        server: ServerProfile,
+        confidence: MatchConfidence,
+    ): MediaMatch = MediaMatch(
+        ref = ref,
+        server = server,
+        item = this,
+        confidence = confidence,
+        isCurrentServer = false,
+    )
 
     /** 当前服务器命中所用条目：由源 [MediaDetail] 平映为 [MediaItem]，不再回查一次网络。 */
     private fun MediaDetail.toMediaItem(): MediaItem = MediaItem(
