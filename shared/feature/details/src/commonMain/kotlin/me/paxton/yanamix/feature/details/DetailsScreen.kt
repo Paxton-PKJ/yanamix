@@ -69,8 +69,8 @@ import androidx.compose.material.icons.filled.ImageNotSupported
 import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.Public
-import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.Subtitles
+import androidx.compose.material.icons.filled.ThumbUp
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -1623,7 +1623,7 @@ private fun SectionTitle(text: String, modifier: Modifier = Modifier) {
  * - [CrossServerMatchState.Hidden]：聚合模式关闭，整栏不渲染（唯一隐藏入口）。
  * - [CrossServerMatchState.Loading]：服务器清单尚未建立时显示整栏占位。
  * - [CrossServerMatchState.Ready]：完整服务器骨架已建立，每张卡独立展示 Loading / Match / NotFound / Degraded；
- *   弱键命中（[MatchConfidence.Weak]）标「可能是」；明确未匹配卡稳定后置。
+ *   弱键命中（[MatchConfidence.Weak]）标「可能是」；按 Match → Loading → Degraded → NotFound 稳定分组。
  * - [CrossServerMatchState.Error]：显式暴露领域层原因，不伪造成功、不静默吞没。
  */
 @Composable
@@ -1671,6 +1671,7 @@ private fun CrossServerSection(
                         strings = strings,
                         onRetry = { onPartitionRetry(partition.server) },
                         onMatchClick = onMatchClick,
+                        modifier = Modifier.animateItem(),
                     )
                 }
             }
@@ -1686,24 +1687,41 @@ private fun CrossServerPartitionCard(
     strings: CrossServerStrings,
     onRetry: () -> Unit,
     onMatchClick: (MediaRef) -> Unit,
+    modifier: Modifier = Modifier,
 ) {
-    val match = partition.items.firstOrNull()
-    if (partition.status == PartitionStatus.Success && match != null) {
-        CrossServerMatchCard(
-            match = match,
-            evaluationState = evaluationState,
-            appDisplayLanguage = appDisplayLanguage,
-            strings = strings,
-            // 当前服务器自身不可点（已在此详情页），其余命中点击导航到对应服务器的详情。
-            onClick = if (match.isCurrentServer) null else { { onMatchClick(match.ref) } },
-        )
-    } else {
-        CrossServerStatusCard(
-            server = partition.server,
-            status = partition.status,
-            strings = strings,
-            onRetry = onRetry,
-        )
+    Box(
+        modifier = modifier
+            .width(posterWidth + cardHighlightPadding * 2)
+            .height(posterHeight + cardHighlightPadding * 2),
+        contentAlignment = Alignment.Center,
+    ) {
+        AnimatedContent(
+            targetState = partition,
+            transitionSpec = { fadeIn() togetherWith fadeOut() },
+            contentKey = { displayed -> displayed.crossServerCardState() },
+            modifier = Modifier.fillMaxSize(),
+            contentAlignment = Alignment.Center,
+            label = "crossServerPartitionCard",
+        ) { displayedPartition ->
+            val match = displayedPartition.items.firstOrNull()
+            if (displayedPartition.crossServerCardState() == CrossServerCardState.Match && match != null) {
+                CrossServerMatchCard(
+                    match = match,
+                    evaluationState = evaluationState,
+                    appDisplayLanguage = appDisplayLanguage,
+                    strings = strings,
+                    // 当前服务器自身不可点（已在此详情页），其余命中点击导航到对应服务器的详情。
+                    onClick = if (match.isCurrentServer) null else { { onMatchClick(match.ref) } },
+                )
+            } else {
+                CrossServerStatusCard(
+                    server = displayedPartition.server,
+                    status = displayedPartition.status,
+                    strings = strings,
+                    onRetry = onRetry,
+                )
+            }
+        }
     }
 }
 
@@ -1728,11 +1746,10 @@ private fun CrossServerStatusCard(
                 .background(MaterialTheme.colorScheme.surfaceVariant)
                 .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(cornerRadiusM))
                 .padding(spacingM),
-            contentAlignment = Alignment.Center,
         ) {
             Column(
+                modifier = Modifier.fillMaxSize(),
                 horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(spacingS),
             ) {
                 Text(
                     text = server.name.ifBlank { server.baseUrl },
@@ -1741,31 +1758,41 @@ private fun CrossServerStatusCard(
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
-                when (status) {
-                    PartitionStatus.Loading -> {
-                        CircularProgressIndicator(modifier = Modifier.size(28.dp), strokeWidth = 2.dp)
-                        Text(
-                            text = strings.loadingServer,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            textAlign = TextAlign.Center,
-                        )
-                    }
-                    PartitionStatus.Success -> Text(
-                        text = strings.notFound,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        textAlign = TextAlign.Center,
-                    )
-                    is PartitionStatus.Degraded -> {
-                        Text(
-                            text = strings.partitionError(status.error.message),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.error,
-                            textAlign = TextAlign.Center,
-                        )
-                        androidx.compose.material3.TextButton(onClick = onRetry) {
-                            Text(strings.retry)
+                Box(
+                    modifier = Modifier.weight(1f).fillMaxWidth(),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(spacingS),
+                    ) {
+                        when (status) {
+                            PartitionStatus.Loading -> {
+                                CircularProgressIndicator(modifier = Modifier.size(28.dp), strokeWidth = 2.dp)
+                                Text(
+                                    text = strings.loadingServer,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    textAlign = TextAlign.Center,
+                                )
+                            }
+                            PartitionStatus.Success -> Text(
+                                text = strings.notFound,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                textAlign = TextAlign.Center,
+                            )
+                            is PartitionStatus.Degraded -> {
+                                Text(
+                                    text = strings.partitionError(status.error.message),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.error,
+                                    textAlign = TextAlign.Center,
+                                )
+                                androidx.compose.material3.TextButton(onClick = onRetry) {
+                                    Text(strings.retry)
+                                }
+                            }
                         }
                     }
                 }
@@ -2006,7 +2033,7 @@ private fun CrossServerMatchCard(
                                 CrossServerIdentityMarker(icon = Icons.Default.Check)
                             }
                             if (presentation.isRecommended) {
-                                CrossServerIdentityMarker(icon = Icons.Default.Star)
+                                CrossServerIdentityMarker(icon = Icons.Default.ThumbUp)
                             }
                         }
                     }

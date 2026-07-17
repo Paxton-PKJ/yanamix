@@ -163,20 +163,32 @@ sealed interface CrossServerMatchState {
                 if (partition.status == PartitionStatus.Success) partition.items else emptyList()
             }
 
-        /** 明确未匹配（Success + empty）稳定后置；其它卡片保持服务器管理顺序。 */
+        /** Match 在前，非匹配按 Loading → Degraded → NotFound 稳定分组；同组保持服务器管理顺序。 */
         val orderedPartitions: List<ServerPartition<MediaMatch>>
-            get() = partitioned.partitions.stableMoveNotFoundToEnd()
+            get() = partitioned.partitions.stableOrderByCrossServerCardState()
     }
 
     data class Error(val message: String) : CrossServerMatchState
 }
 
-internal fun List<ServerPartition<MediaMatch>>.stableMoveNotFoundToEnd(): List<ServerPartition<MediaMatch>> {
-    val (notFound, active) = partition { partition ->
-        partition.status == PartitionStatus.Success && partition.items.isEmpty()
-    }
-    return active + notFound
+internal enum class CrossServerCardState {
+    Match,
+    Loading,
+    Degraded,
+    NotFound,
 }
+
+/** UI 卡片的唯一状态投影；Degraded 即使保留旧 items 也不能伪装成成功匹配。 */
+internal fun ServerPartition<MediaMatch>.crossServerCardState(): CrossServerCardState = when (status) {
+    PartitionStatus.Loading -> CrossServerCardState.Loading
+    PartitionStatus.Success -> if (items.isEmpty()) CrossServerCardState.NotFound else CrossServerCardState.Match
+    is PartitionStatus.Degraded -> CrossServerCardState.Degraded
+}
+
+internal fun List<ServerPartition<MediaMatch>>.stableOrderByCrossServerCardState(): List<ServerPartition<MediaMatch>> =
+    CrossServerCardState.entries.flatMap { targetState ->
+        filter { partition -> partition.crossServerCardState() == targetState }
+    }
 
 /**
  * 当前比较单集的跨服展示评估状态。每个异步状态都携带 [sourceEpisodeRef]，使状态持有者和 UI

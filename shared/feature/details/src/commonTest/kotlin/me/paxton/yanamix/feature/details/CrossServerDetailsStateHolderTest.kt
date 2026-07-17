@@ -258,19 +258,56 @@ class CrossServerDetailsStateHolderTest {
     }
 
     @Test
-    fun explicitNotFoundMovesToRailEndWithoutChangingOtherServerOrder() {
-        val serverC = ServerProfile(ServerId("third"), "Third", "https://third.invalid")
+    fun crossServerPartitionsGroupNonMatchesByStateWhilePreservingServerOrder() {
+        val loadingA = ServerProfile(ServerId("loading-a"), "Loading A", "https://loading-a.invalid")
+        val loadingB = ServerProfile(ServerId("loading-b"), "Loading B", "https://loading-b.invalid")
+        val degradedA = ServerProfile(ServerId("degraded-a"), "Degraded A", "https://degraded-a.invalid")
+        val degradedB = ServerProfile(ServerId("degraded-b"), "Degraded B", "https://degraded-b.invalid")
+        val notFoundA = serverA()
+        val notFoundB = ServerProfile(ServerId("not-found-b"), "Not found B", "https://missing-b.invalid")
+        val degradedMatch = match(MediaRef(degradedA.id, MediaId("stale-match")), "Degraded A")
         val ordered = listOf(
-            ServerPartition(serverA(), emptyList(), PartitionStatus.Success),
+            ServerPartition(notFoundA, emptyList(), PartitionStatus.Success),
+            ServerPartition(
+                degradedA,
+                listOf(degradedMatch),
+                PartitionStatus.Degraded(DomainError.ExternalFailure("offline")),
+            ),
             ServerPartition(matches[0].server, listOf(matches[0]), PartitionStatus.Success),
-            ServerPartition(serverC, emptyList(), PartitionStatus.Loading),
+            ServerPartition(loadingA, emptyList(), PartitionStatus.Loading),
+            ServerPartition(notFoundB, emptyList(), PartitionStatus.Success),
             ServerPartition(matches[1].server, listOf(matches[1]), PartitionStatus.Success),
-        ).stableMoveNotFoundToEnd()
+            ServerPartition(
+                degradedB,
+                emptyList(),
+                PartitionStatus.Degraded(DomainError.ExternalFailure("timeout")),
+            ),
+            ServerPartition(loadingB, emptyList(), PartitionStatus.Loading),
+        ).stableOrderByCrossServerCardState()
 
         assertEquals(
-            listOf(currentServerId, serverC.id, otherServerId, serverA().id),
+            listOf(
+                currentServerId,
+                otherServerId,
+                loadingA.id,
+                loadingB.id,
+                degradedA.id,
+                degradedB.id,
+                notFoundA.id,
+                notFoundB.id,
+            ),
             ordered.map { it.server.id },
         )
+    }
+
+    @Test
+    fun crossServerPartitionGroupingKeepsEmptyAndAllMatchInputsStable() {
+        assertEquals(emptyList(), emptyList<ServerPartition<MediaMatch>>().stableOrderByCrossServerCardState())
+
+        val allMatches = matches.map { match ->
+            ServerPartition(match.server, listOf(match), PartitionStatus.Success)
+        }
+        assertEquals(allMatches, allMatches.stableOrderByCrossServerCardState())
     }
 
     private fun holder(
