@@ -262,24 +262,24 @@ class ServerCardDisplayTest {
     @Test
     fun listInformationColumnKeepsItsPreferredWidthUntilTheLayoutBecomesNarrow() {
         assertEquals(
-            200,
+            140,
             serverListInformationColumnWidth(
                 containerWidth = 600,
-                preferredWidth = 200,
+                preferredWidth = 140,
             ),
         )
         assertEquals(
-            195,
+            117,
             serverListInformationColumnWidth(
-                containerWidth = 300,
-                preferredWidth = 200,
+                containerWidth = 180,
+                preferredWidth = 140,
             ),
         )
     }
 
     @Test
     fun listInformationColumnUsesTheExistingCompactWidthBaseline() {
-        assertEquals(200.dp, ServerListInformationColumnWidth)
+        assertEquals(140.dp, ServerListInformationColumnWidth)
     }
 
     @Test
@@ -300,7 +300,7 @@ class ServerCardDisplayTest {
             280,
             serverListTagColumnWidth(
                 containerWidth = 600,
-                informationWidth = 200,
+                informationWidth = 140,
                 columnSpacing = 4,
                 endSpacing = 4,
                 preferredWidth = 280,
@@ -309,8 +309,8 @@ class ServerCardDisplayTest {
         assertEquals(
             280,
             serverListTagColumnWidth(
-                containerWidth = 488,
-                informationWidth = 200,
+                containerWidth = 428,
+                informationWidth = 140,
                 columnSpacing = 4,
                 endSpacing = 4,
                 preferredWidth = 280,
@@ -319,8 +319,8 @@ class ServerCardDisplayTest {
         assertEquals(
             279,
             serverListTagColumnWidth(
-                containerWidth = 487,
-                informationWidth = 200,
+                containerWidth = 427,
+                informationWidth = 140,
                 columnSpacing = 4,
                 endSpacing = 4,
                 preferredWidth = 280,

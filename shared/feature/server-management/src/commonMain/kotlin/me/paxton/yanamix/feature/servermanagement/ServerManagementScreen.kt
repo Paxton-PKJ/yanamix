@@ -152,7 +152,7 @@ private val ServerGridCardHeight = 160.dp
 private val ServerGridMinCellWidth = 220.dp
 // Product requirement: List cards share one information-column slot so every tag column aligns.
 // The existing 65% responsive cap below only compresses this preferred width on narrow layouts.
-internal val ServerListInformationColumnWidth = 200.dp
+internal val ServerListInformationColumnWidth = 140.dp
 internal val ServerListCollectionCountColumnWidth = 70.dp
 private val ServerListTagColumnMaxWidth = 280.dp
 private val ServerListColumnSpacing = 4.dp

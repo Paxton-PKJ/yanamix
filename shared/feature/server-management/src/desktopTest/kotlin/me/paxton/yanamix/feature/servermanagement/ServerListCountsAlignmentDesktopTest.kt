@@ -121,6 +121,8 @@ class ServerListCountsAlignmentDesktopTest {
             type = ServerType.Emby,
             serverVersion = "4.8.0.62",
             loggedIn = true,
+            pinnedToSidebar = true,
+            participatesInAggregation = true,
         )
         composeRule.setContent {
             MaterialTheme {
