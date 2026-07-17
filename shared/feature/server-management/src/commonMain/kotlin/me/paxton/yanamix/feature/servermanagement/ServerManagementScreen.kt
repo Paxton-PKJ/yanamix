@@ -150,9 +150,16 @@ private const val ServerCardDraggingScale = 1.08f
 private const val TagEditorDraggingScale = 1.06f
 private val ServerGridCardHeight = 160.dp
 private val ServerGridMinCellWidth = 220.dp
+// Product requirement: List cards share one information-column slot so every tag column aligns.
+// The existing 65% responsive cap below only compresses this preferred width on narrow layouts.
+internal val ServerListInformationColumnWidth = 200.dp
+internal val ServerListCollectionCountColumnWidth = 70.dp
 private val ServerListTagColumnMaxWidth = 280.dp
-private val ServerListColumnSpacing = 8.dp
+private val ServerListColumnSpacing = 4.dp
 private val ServerListTagColumnEndSpacing = 4.dp
+// The count placeable already reaches the content boundary; this compensates the remaining
+// rounded-card visual inset reported in the real List rendering without changing Grid spacing.
+private val ServerListCollectionCountBottomOffset = 4.dp
 private val TagEditorHorizontalPadding = 12.dp
 private val TagEditorVerticalPadding = 8.dp
 private val TagEditorRemoveButtonSize = 32.dp
@@ -805,7 +812,15 @@ private fun ServerCardItem(
     } else {
         Modifier.fillMaxWidth().heightIn(min = 72.dp)
     }
-    YanamixCard(onClick = onClick, modifier = modifier) {
+    YanamixCard(
+        onClick = onClick,
+        modifier = modifier,
+        contentPadding = if (displayMode == ServerDisplayMode.Grid) {
+            PaddingValues(spacingS)
+        } else {
+            PaddingValues(start = spacingS, top = spacingS, end = spacingS, bottom = 0.dp)
+        },
+    ) {
         Box(modifier = cardSizeModifier) {
             if (iconPresentation == ServerIconPresentation.Background) {
                 iconSource?.let { icon -> ServerCardBackgroundIcon(icon = icon) }
@@ -877,7 +892,10 @@ private fun ServerCardItem(
                 }
             } else {
                 Row(
-                    modifier = Modifier.fillMaxWidth().heightIn(min = 72.dp).padding(2.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 72.dp)
+                        .padding(start = 2.dp, top = 2.dp, end = 2.dp, bottom = 0.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     if (iconPresentation == ServerIconPresentation.Leading) {
@@ -909,7 +927,7 @@ private fun ServerCardItem(
                             ServerCollectionCountsRow(
                                 state = details.collectionCounts,
                                 strings = statusStrings,
-                                spreadAcrossWidth = false,
+                                layout = ServerCollectionCountsLayout.EqualColumns,
                             )
                         },
                         tags = {
@@ -958,26 +976,28 @@ private enum class ServerListCardSlot {
 }
 
 @Composable
-private fun ServerListCardColumns(
+internal fun ServerListCardColumns(
     information: @Composable () -> Unit,
     counts: @Composable () -> Unit,
     tags: @Composable () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     SubcomposeLayout(modifier = modifier) { constraints ->
-        val informationMaxWidth = (constraints.maxWidth * 0.65f).roundToInt()
-        val looseInformationConstraints = constraints.copy(
-            minWidth = 0,
-            maxWidth = informationMaxWidth,
+        val informationWidth = serverListInformationColumnWidth(
+            containerWidth = constraints.maxWidth,
+            preferredWidth = ServerListInformationColumnWidth.roundToPx(),
+        )
+        val informationConstraints = constraints.copy(
+            minWidth = informationWidth,
+            maxWidth = informationWidth,
             minHeight = 0,
         )
         val informationPlaceable = subcompose(ServerListCardSlot.Information, information)
             .single()
-            .measure(looseInformationConstraints)
+            .measure(informationConstraints)
         val countsPlaceable = subcompose(ServerListCardSlot.Counts, counts)
             .single()
-            .measure(looseInformationConstraints)
-        val informationWidth = maxOf(informationPlaceable.width, countsPlaceable.width)
+            .measure(informationConstraints)
         val countsSpacing = 6.dp.roundToPx()
         val layoutHeight = (informationPlaceable.height + countsSpacing + countsPlaceable.height)
             .coerceIn(constraints.minHeight, constraints.maxHeight)
@@ -1005,7 +1025,11 @@ private fun ServerListCardColumns(
             informationPlaceable.placeRelative(x = 0, y = 0)
             countsPlaceable.placeRelative(
                 x = 0,
-                y = layoutHeight - countsPlaceable.height,
+                y = serverListBottomAlignedY(
+                    containerHeight = layoutHeight,
+                    contentHeight = countsPlaceable.height,
+                    visualBottomOffset = ServerListCollectionCountBottomOffset.roundToPx(),
+                ),
             )
             tagsPlaceable?.placeRelative(
                 x = informationWidth + columnSpacing,
@@ -1014,6 +1038,20 @@ private fun ServerListCardColumns(
         }
     }
 }
+
+internal fun serverListInformationColumnWidth(
+    containerWidth: Int,
+    preferredWidth: Int,
+): Int = minOf(
+    preferredWidth,
+    (containerWidth * 0.65f).roundToInt(),
+)
+
+internal fun serverListBottomAlignedY(
+    containerHeight: Int,
+    contentHeight: Int,
+    visualBottomOffset: Int = 0,
+): Int = containerHeight - contentHeight + visualBottomOffset
 
 internal fun serverListTagColumnWidth(
     containerWidth: Int,
@@ -1184,22 +1222,26 @@ internal fun serverCardSeriesCountText(state: ServerCardFieldState<ServerCardCol
     (state as? ServerCardFieldState.Ready)?.value?.seriesCount?.toString() ?: "—"
 
 @Composable
-private fun ServerCollectionCountsRow(
+internal fun ServerCollectionCountsRow(
     state: ServerCardFieldState<ServerCardCollectionCounts>,
     strings: ServerCardStatusStrings,
-    spreadAcrossWidth: Boolean = true,
+    layout: ServerCollectionCountsLayout = ServerCollectionCountsLayout.SpaceBetween,
 ) {
     val movieCount = serverCardMovieCountText(state)
     val seriesCount = serverCardSeriesCountText(state)
+    val equalColumns = layout == ServerCollectionCountsLayout.EqualColumns
     Row(
-        modifier = if (spreadAcrossWidth) Modifier.fillMaxWidth() else Modifier,
-        horizontalArrangement = if (spreadAcrossWidth) {
-            Arrangement.SpaceBetween
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = if (equalColumns) {
+            Arrangement.Start
         } else {
-            Arrangement.spacedBy(20.dp)
+            Arrangement.SpaceBetween
         },
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
+        Row(
+            modifier = if (equalColumns) Modifier.width(ServerListCollectionCountColumnWidth) else Modifier,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
             Icon(
                 imageVector = Icons.Filled.Movie,
                 contentDescription = strings.movies,
@@ -1208,7 +1250,10 @@ private fun ServerCollectionCountsRow(
             Spacer(Modifier.width(3.dp))
             Text(movieCount, style = MaterialTheme.typography.labelMedium)
         }
-        Row(verticalAlignment = Alignment.CenterVertically) {
+        Row(
+            modifier = Modifier,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
             Icon(
                 imageVector = Icons.Filled.Tv,
                 contentDescription = strings.series,
@@ -1218,6 +1263,11 @@ private fun ServerCollectionCountsRow(
             Text(seriesCount, style = MaterialTheme.typography.labelMedium)
         }
     }
+}
+
+internal enum class ServerCollectionCountsLayout {
+    SpaceBetween,
+    EqualColumns,
 }
 
 internal data class ServerCardStatusStrings(

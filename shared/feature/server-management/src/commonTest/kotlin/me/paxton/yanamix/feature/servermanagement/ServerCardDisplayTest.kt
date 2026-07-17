@@ -2,6 +2,7 @@ package me.paxton.yanamix.feature.servermanagement
 
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.unit.dp
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -259,13 +260,48 @@ class ServerCardDisplayTest {
     }
 
     @Test
+    fun listInformationColumnKeepsItsPreferredWidthUntilTheLayoutBecomesNarrow() {
+        assertEquals(
+            200,
+            serverListInformationColumnWidth(
+                containerWidth = 600,
+                preferredWidth = 200,
+            ),
+        )
+        assertEquals(
+            195,
+            serverListInformationColumnWidth(
+                containerWidth = 300,
+                preferredWidth = 200,
+            ),
+        )
+    }
+
+    @Test
+    fun listInformationColumnUsesTheExistingCompactWidthBaseline() {
+        assertEquals(200.dp, ServerListInformationColumnWidth)
+    }
+
+    @Test
+    fun listCollectionCountsArePlacedAtTheBottomOfTheInformationColumn() {
+        assertEquals(
+            60,
+            serverListBottomAlignedY(
+                containerHeight = 72,
+                contentHeight = 16,
+                visualBottomOffset = 4,
+            ),
+        )
+    }
+
+    @Test
     fun listTagColumnOnlyCompressesAfterTheTrailingSpaceReachesItsReserve() {
         assertEquals(
             280,
             serverListTagColumnWidth(
                 containerWidth = 600,
                 informationWidth = 200,
-                columnSpacing = 8,
+                columnSpacing = 4,
                 endSpacing = 4,
                 preferredWidth = 280,
             ),
@@ -273,9 +309,9 @@ class ServerCardDisplayTest {
         assertEquals(
             280,
             serverListTagColumnWidth(
-                containerWidth = 492,
+                containerWidth = 488,
                 informationWidth = 200,
-                columnSpacing = 8,
+                columnSpacing = 4,
                 endSpacing = 4,
                 preferredWidth = 280,
             ),
@@ -283,9 +319,9 @@ class ServerCardDisplayTest {
         assertEquals(
             279,
             serverListTagColumnWidth(
-                containerWidth = 491,
+                containerWidth = 487,
                 informationWidth = 200,
-                columnSpacing = 8,
+                columnSpacing = 4,
                 endSpacing = 4,
                 preferredWidth = 280,
             ),

@@ -29,6 +29,7 @@ kotlin {
 
         desktopTest.dependencies {
             implementation(compose.desktop.currentOs)
+            implementation("org.jetbrains.compose.ui:ui-test-junit4:${libs.versions.composeMultiplatform.get()}")
         }
     }
 }

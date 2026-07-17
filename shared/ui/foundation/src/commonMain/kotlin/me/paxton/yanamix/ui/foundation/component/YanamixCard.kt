@@ -1,6 +1,7 @@
 package me.paxton.yanamix.ui.foundation.component
 
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -14,6 +15,7 @@ import me.paxton.yanamix.ui.foundation.theme.spacingS
 fun YanamixCard(
     onClick: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
+    contentPadding: PaddingValues = PaddingValues(spacingS),
     content: @Composable () -> Unit,
 ) {
     Card(
@@ -25,7 +27,7 @@ fun YanamixCard(
         ),
         elevation = CardDefaults.cardElevation(defaultElevation = cardElevation),
     ) {
-        Column(modifier = Modifier.padding(spacingS)) {
+        Column(modifier = Modifier.padding(contentPadding)) {
             content()
         }
     }
