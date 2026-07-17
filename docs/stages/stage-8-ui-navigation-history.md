@@ -2,6 +2,16 @@
 
 本文件承载 `docs/stages/stage-8-ui-navigation-plan.md` 中迁移出的稳定执行留痕与详细修订说明。Stage 8 主计划只保留当前计划、版本号和修改日期索引。
 
+## v1.210：TypeOrder 改用 live Lazy 状态与真实行内让位（2026-07-17）
+
+状态：**实现完成；v1.200-v1.209 的冻结槽位、累计滚动位移与根层全列表副本机制已废弃 / Superseded；Stage 8 中变更增量。**
+
+顺序偏好弹窗已从 `AggregationSettingsScreen.kt` 提取为同包独立 deep module。编辑器根节点统一持有列表 DragHandle 与下方标签的 pointer 生命周期；拖拽期间 Lazy keyed 数据保持 `startOrder`，插入目标只读取当前 `LazyListState.layoutInfo.visibleItemsInfo` 的真实可见槽位中心。非活动行在自身 Lazy item 内以 `Animatable + graphicsLayer.translationY` 让位，活动项由唯一根层 overlay 跟手和归位；边缘滚动后新进入视口的真实行可直接参与目标解析，不再依赖冻结 bounds、累计 `scrollDisplacementPx` 或根层复制行。
+
+交互显式区分 Idle、Dragging、Settling 与 ButtonMoving。取消恢复起始顺序，正常结束等待当前可见受影响行与活动 overlay 收敛后只提交一次弹窗 draft；按钮换位复用真实行 translation，外部 `initialOrder` 仅在空闲且输入真实变化时同步。生产组件回归同时发现并修复三项首版缺陷：浮层 `fillMaxSize()` 参与父测量会把弹窗整体上移，改用 `matchParentSize()`；单项列表缺少非活动槽位时归位目标改取当前活动 Lazy 槽位；列表来源候选直接使用真实行中心，不再人为扣除 source gap。
+
+验证：`TypeOrderDragBehaviorTest` 与 `TypeOrderViewportDesktopTest` 已覆盖可见换位、快速 release、标签↔列表形态、单项归位、上下边缘滚动到初始不可见项、离开 edge 停止、registry 生命周期及 end/cancel reducer，定向 Desktop 测试通过。完整 settings 与三端集成编译结果见 `docs/fix-reports/stage-8-type-order-dialog-drag-reorder.md`。
+
 ## v1.209：按钮换位复用单一根层 overlay 动画（2026-07-16）
 
 状态：**实现完成；按钮即时落槽规则已废弃 / Superseded；Stage 8 小变更。**

@@ -202,6 +202,20 @@ v1.13-v1.19 中“按钮换位即时落槽”的规则已废弃 / Superseded。�
 
 按钮事务不创建 drag session、活动跟手浮层、跨区形态或自动滚动；它只复用根层让位系统，因此 TypeOrder 仍只有一种换位动画实现。移除、添加标签和恢复默认不属于相邻槽位换位，继续按各自状态操作直接布局。
 
+### 7.17 类型顺序弹窗改用 live Lazy 状态与行内让位（v1.21）
+
+v1.11-v1.20 中“拖拽开始冻结 absolute 槽位、累计 consumed scroll、根层复制全部非活动行并让按钮复用同一 displacement overlay”的技术契约已废弃 / Superseded。长期实测证明该系统同时维护 pointer、冻结几何、滚动位移、根层副本、release 副本、按钮副本和首项锚点，任一修补都会把错位、闪现或越界转移到另一条轨道；它也无法让滚动后新进入视口的真实 Lazy 行自然成为当前目标权威。
+
+当前 `TypeOrderEditorDialog` 提取为 `feature:settings` 内的独立 deep module，并由编辑器根 `Box` 作为列表手柄与下方标签的唯一 pointer 生命周期所有者。列表只允许显式 DragHandle 起拖，标签整块直接起拖；形态继续以真实分割线为边界。拖拽期间 `draft` 保持已提交弹窗草稿，`startOrder` 作为稳定 Lazy keyed 顺序，`previewOrder` 只负责视觉目标与最终结果；取消返回 `startOrder`，正常结束在归位完成后只提交一次 final draft，持久化仍仅由“保存”触发。
+
+插入目标只读取当前 `LazyListState.layoutInfo.visibleItemsInfo`。活动项不参与候选；候选使用当前真实 Lazy 槽位中心和移除活动项后的 `baseIndex`，浮动卡片中心越过哪个真实候选就得到哪个 insertion。列表来源留在上方时源行保持真实高度但透明，目标计算不得把后续真实槽位人为上移一格；移到下方时源行折叠为零高。标签进入上方时只在 Lazy 末尾增加一个固定透明测量占位，以提供真实卡片高度和新增滚动范围。
+
+非活动行不再复制到根层。每个真实 Lazy item 在自身节点内使用一个可中断 `Animatable<Float>` 和 `graphicsLayer.translationY`，目标为 preview index 与当前布局 index 的槽位差；滚动、裁剪、节点回收和新行进入视口继续由真实 LazyColumn 负责。活动项仍由根层唯一 overlay 跟手及归位，但 overlay host 必须使用 `matchParentSize()` 覆盖既有根容器，不能用 `fillMaxSize()` 参与父测量并在拖拽开始时撑高、重心移动整个弹窗。
+
+交互阶段显式分为 Idle、Dragging、Settling 与 ButtonMoving。Settling 等待当前可见受影响行及活动 overlay 完成后再原子提交/回滚，不使用固定延迟；单项列表可使用当前活动 Lazy 槽位作为归位目标。按钮上移/下移复用同一真实行 translation，完成后经首项 `requestScrollToItem` + post-commit `scrollToItem` 提交。外部 `initialOrder` 只在其值真实变化且当前事务空闲时同步，交互完成本身不得用未变化的旧输入覆盖本地 draft。
+
+边缘滚动继续保留既有 48.dp 触发区与 4.dp/帧最大增量。每次实际 `scrollBy` 后重新读取当前 live layout 解析 insertion；离开 edge、跨到标签区、松手、取消或到达边界后停止。未引入新的超时、重试、条数上限、截断、降级或隐藏 fallback。
+
 ### 8. 部分失败（Q9）
 
 某服务器扇出失败 → 该分区**显式降级展示**，`PartitionStatus.Degraded(reason)` 区分
@@ -283,6 +297,7 @@ active server 模型零改动；datasource-api 契约不破。
 
 | Date | Version | Change | Reason |
 |---|---|---|---|
+| 2026-07-17 | v1.21 | 将 TypeOrder 重构为单一根手势、稳定 startOrder、当前真实 Lazy 可见槽位解析、真实行内 translation 与显式 settle/button 事务；删除冻结槽位、scroll displacement 和根层全列表副本动画。 | 用户要求参考服务器管理的真实 Lazy 自动滚动经验重构跨区弹窗；新生产测试发现旧/首版 overlay 会参与父测量并整体移动弹窗，且旧 `initialOrder` 同步可回滚已完成草稿。当前方案直接移除这些反馈环与双重几何权威。 |
 | 2026-07-16 | v1.20 | 上移/下移按钮换位接入唯一根层 displacement overlay 事务，全部轨道完成后再显示最终真实行。 | 用户明确要求按钮换位也具有换位动画；不得恢复已删除的 Lazy placement，因此复用 v1.19 的单一动画权威。 |
 | 2026-07-16 | v1.19 | 删除 TypeOrder 的全部 Lazy placement 动画与回退；从单个 committed 可见参考槽位推导全 draft 非活动行轨道，使根层 overlay 成为唯一让位动画权威。 | 用户明确要求合并两套动画且只保留一种；历史回归已证明 Lazy placement 与 overlay 在快速释放、反向和滚动场景存在结构性冲突。 |
 | 2026-07-16 | v1.18 | 将自动滚动量从让位 spring target 中拆出并在 placement 阶段即时应用；存在冻结轨道时关闭新进入视口行的第二套 Lazy placement 动画。 | 实机发现非滚动换位正常，但边缘滚动后其他卡片持续错位到松手。保持按下的 Compose 红灯证明 overlay 与滚动后新 Lazy 行处于不同槽位相位。 |

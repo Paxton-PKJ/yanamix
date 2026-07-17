@@ -2,10 +2,15 @@ package me.paxton.yanamix.feature.settings
 
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.junit4.v2.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTouchInput
@@ -62,7 +67,7 @@ class TypeOrderViewportDesktopTest {
     }
 
     @Test
-    fun moveButtonUsesTheSharedDisplacementOverlayAnimation() {
+    fun moveButtonUsesTheSharedRowTranslationAnimation() {
         val strings = aggregationSettingsStrings()
         val initialOrder = listOf("a", "b", "c", "d", "e", "f")
 
@@ -82,27 +87,36 @@ class TypeOrderViewportDesktopTest {
         }
 
         composeRule.waitForIdle()
-        val firstSlotTop = composeRule.onNodeWithText("a").getUnclippedBoundsInRoot().top.value
-        val secondSlotTop = composeRule.onNodeWithText("b").getUnclippedBoundsInRoot().top.value
+        val firstSlotTop = composeRule.onNodeWithTag(typeOrderListRowTestTag("a"), useUnmergedTree = true)
+            .fetchSemanticsNode().boundsInRoot.top
+        val secondSlotTop = composeRule.onNodeWithTag(typeOrderListRowTestTag("b"), useUnmergedTree = true)
+            .fetchSemanticsNode().boundsInRoot.top
         composeRule.mainClock.autoAdvance = false
+        lateinit var positions: List<Float>
         try {
             composeRule.onAllNodesWithContentDescription(strings.moveDown)[0].performClick()
-            val positions = buildList {
+            positions = buildList {
                 repeat(36) {
                     composeRule.mainClock.advanceTimeByFrame()
                     composeRule.waitForIdle()
-                    add(composeRule.onNodeWithText("b").getUnclippedBoundsInRoot().top.value)
+                    add(
+                        composeRule.onNodeWithTag(typeOrderListRowTestTag("b"), useUnmergedTree = true)
+                            .fetchSemanticsNode().boundsInRoot.top,
+                    )
                 }
             }
 
             assertTrue(
                 positions.any { it > firstSlotTop && it < secondSlotTop },
-                "button move skipped the shared displacement animation: positions=$positions",
+                "button move skipped the row translation animation: positions=$positions",
             )
-            assertEquals(firstSlotTop, positions.last(), "button animation did not settle in the first slot")
         } finally {
             composeRule.mainClock.autoAdvance = true
         }
+        composeRule.waitForIdle()
+        val settledTop = composeRule.onNodeWithTag(typeOrderListRowTestTag("b"), useUnmergedTree = true)
+            .fetchSemanticsNode().boundsInRoot.top
+        assertEquals(firstSlotTop, settledTop, "button animation did not settle in the first slot")
     }
 
     @Test
@@ -471,9 +485,10 @@ class TypeOrderViewportDesktopTest {
     }
 
     @Test
-    fun autoScrollKeepsDisplacementOverlaysOnTheLazyListSlotGrid() {
+    fun bottomEdgeAutoScrollReachesInitiallyInvisibleItemsAndCommitsFinalDraft() {
         val strings = aggregationSettingsStrings()
         val initialOrder = ('a'..'l').map(Char::toString)
+        var savedOrder: List<String>? = null
 
         composeRule.setContent {
             MaterialTheme {
@@ -485,7 +500,7 @@ class TypeOrderViewportDesktopTest {
                     itemKey = { it },
                     strings = strings,
                     onDismiss = {},
-                    onSave = {},
+                    onSave = { savedOrder = it },
                 )
             }
         }
@@ -501,7 +516,8 @@ class TypeOrderViewportDesktopTest {
         composeRule.mainClock.autoAdvance = false
 
         try {
-            composeRule.onAllNodesWithContentDescription(strings.dragHandle)[0].performTouchInput {
+            composeRule.onNodeWithTag(typeOrderDragHandleTestTag("a"), useUnmergedTree = true)
+                .performTouchInput {
                 down(Offset(center.x, center.y))
                 moveBy(Offset(0f, 220f))
                 advanceEventTime(16)
@@ -510,7 +526,7 @@ class TypeOrderViewportDesktopTest {
                 composeRule.mainClock.advanceTimeByFrame()
                 composeRule.waitForIdle()
             }
-            composeRule.onAllNodesWithContentDescription(strings.dragHandle)[0].performTouchInput {
+            composeRule.onNodeWithTag(TypeOrderListOverlayTestTag).performTouchInput {
                 moveBy(Offset(0f, -80f))
                 advanceEventTime(16)
             }
@@ -539,13 +555,386 @@ class TypeOrderViewportDesktopTest {
             }
             assertTrue(
                 offGridRows.isEmpty(),
-                "auto-scroll split displacement overlays from the Lazy slot grid: " +
+                "auto-scroll split translated rows from the Lazy slot grid: " +
                     "slot=$slotExtent rows=$visibleRows offGrid=$offGridRows",
             )
         } finally {
-            composeRule.onAllNodesWithContentDescription(strings.dragHandle)[0].performTouchInput { up() }
+            composeRule.onNodeWithTag(TypeOrderListOverlayTestTag).performTouchInput { up() }
             composeRule.mainClock.autoAdvance = true
         }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText(strings.save).assertIsEnabled().performClick()
+        composeRule.waitForIdle()
+        assertTrue(
+            savedOrder?.indexOf("a")?.let { it > 0 } == true,
+            "bottom-edge drag did not commit a moved final draft: $savedOrder",
+        )
     }
+
+    @Test
+    fun visibleDragCommitsTheFinalDraftWhenSaveIsPressed() {
+        val strings = aggregationSettingsStrings()
+        val initialOrder = listOf("a", "b", "c", "d")
+        var savedOrder: List<String>? = null
+
+        composeRule.setContent {
+            MaterialTheme {
+                TypeOrderEditorDialog(
+                    title = "type order",
+                    items = initialOrder,
+                    initialOrder = initialOrder,
+                    itemLabel = { it },
+                    itemKey = { it },
+                    strings = strings,
+                    onDismiss = {},
+                    onSave = { savedOrder = it },
+                )
+            }
+        }
+
+        composeRule.waitForIdle()
+        composeRule.onAllNodesWithContentDescription(strings.dragHandle)[0].performTouchInput {
+            down(Offset(center.x, 1f))
+            moveBy(Offset(0f, 81f))
+            advanceEventTime(16)
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag(TypeOrderListOverlayTestTag).fetchSemanticsNode()
+        composeRule.onNodeWithTag(TypeOrderListOverlayIndexTestTag).assertTextEquals("2")
+        assertTrue(
+            composeRule.onAllNodesWithTag(TypeOrderTagOverlayTestTag).fetchSemanticsNodes().isEmpty(),
+            "drag switched to tag form before crossing the divider",
+        )
+        composeRule.onNodeWithTag(TypeOrderListOverlayTestTag).performTouchInput { up() }
+        composeRule.waitForIdle()
+        assertTrue(
+            composeRule.onAllNodesWithTag(TypeOrderListOverlayTestTag).fetchSemanticsNodes().isEmpty(),
+            "list overlay remained after release",
+        )
+        assertTrue(
+            composeRule.onAllNodesWithTag(TypeOrderTagOverlayTestTag).fetchSemanticsNodes().isEmpty(),
+            "tag overlay remained after release",
+        )
+        initialOrder.forEach { item ->
+            composeRule.onNodeWithTag(typeOrderListRowTestTag(item), useUnmergedTree = true)
+                .fetchSemanticsNode()
+        }
+        composeRule.onNodeWithText(strings.save).assertIsEnabled().performClick()
+        composeRule.waitForIdle()
+
+        assertEquals(listOf("b", "a", "c", "d"), savedOrder)
+    }
+
+    @Test
+    fun releasingTheOnlyOrderedItemDoesNotLeaveTheDialogSettling() {
+        val strings = aggregationSettingsStrings()
+        var savedOrder: List<String>? = null
+
+        composeRule.setContent {
+            MaterialTheme {
+                TypeOrderEditorDialog(
+                    title = "type order",
+                    items = listOf("a"),
+                    initialOrder = listOf("a"),
+                    itemLabel = { it },
+                    itemKey = { it },
+                    strings = strings,
+                    onDismiss = {},
+                    onSave = { savedOrder = it },
+                )
+            }
+        }
+
+        composeRule.waitForIdle()
+        composeRule.onAllNodesWithContentDescription(strings.dragHandle)[0].performTouchInput {
+            down(Offset(center.x, 1f))
+            moveBy(Offset(0f, 20f))
+            advanceEventTime(16)
+            up()
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText(strings.save).performClick()
+
+        assertEquals(listOf("a"), savedOrder)
+    }
+
+    @Test
+    fun tagDragIntoTheListSwitchesToCardFormAndCommitsItsInsertion() {
+        val strings = aggregationSettingsStrings()
+        val items = listOf("a", "b", "c")
+        var savedOrder: List<String>? = null
+
+        composeRule.setContent {
+            MaterialTheme {
+                TypeOrderEditorDialog(
+                    title = "type order",
+                    items = items,
+                    initialOrder = listOf("a", "b"),
+                    itemLabel = { it },
+                    itemKey = { it },
+                    strings = strings,
+                    onDismiss = {},
+                    onSave = { savedOrder = it },
+                )
+            }
+        }
+
+        composeRule.waitForIdle()
+        val firstCenter = composeRule.onNodeWithTag(typeOrderListRowTestTag("a"), useUnmergedTree = true)
+            .fetchSemanticsNode().boundsInRoot.center
+        val secondCenter = composeRule.onNodeWithTag(typeOrderListRowTestTag("b"), useUnmergedTree = true)
+            .fetchSemanticsNode().boundsInRoot.center
+        val tag = composeRule.onNodeWithTag(typeOrderTagTestTag("c"), useUnmergedTree = true)
+        val tagCenter = tag.fetchSemanticsNode().boundsInRoot.center
+        val insertionPointer = Offset(
+            x = firstCenter.x,
+            y = (firstCenter.y + secondCenter.y) / 2f,
+        )
+
+        tag.performTouchInput {
+            down(center)
+            moveBy(insertionPointer - tagCenter)
+            advanceEventTime(16)
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag(TypeOrderListOverlayTestTag).fetchSemanticsNode()
+        composeRule.onNodeWithTag(TypeOrderListOverlayIndexTestTag).assertTextEquals("2")
+        assertTrue(
+            composeRule.onAllNodesWithTag(TypeOrderTagOverlayTestTag).fetchSemanticsNodes().isEmpty(),
+            "tag drag did not switch to card form above the divider",
+        )
+
+        composeRule.onNodeWithTag(TypeOrderListOverlayTestTag).performTouchInput { up() }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag(typeOrderListRowTestTag("c"), useUnmergedTree = true)
+            .fetchSemanticsNode()
+        assertTrue(
+            composeRule.onAllNodesWithTag(typeOrderTagTestTag("c"), useUnmergedTree = true)
+                .fetchSemanticsNodes().isEmpty(),
+            "inserted item remained in the tag area",
+        )
+        composeRule.onNodeWithText(strings.save).assertIsEnabled().performClick()
+        composeRule.waitForIdle()
+
+        assertEquals(listOf("a", "c", "b"), savedOrder)
+    }
+
+    @Test
+    fun listDragIntoTheTagAreaSwitchesFormAndRemovesTheItemFromTheDraft() {
+        val strings = aggregationSettingsStrings()
+        val items = listOf("a", "b", "c")
+        var savedOrder: List<String>? = null
+
+        composeRule.setContent {
+            MaterialTheme {
+                TypeOrderEditorDialog(
+                    title = "type order",
+                    items = items,
+                    initialOrder = items,
+                    itemLabel = { it },
+                    itemKey = { it },
+                    strings = strings,
+                    onDismiss = {},
+                    onSave = { savedOrder = it },
+                )
+            }
+        }
+
+        composeRule.waitForIdle()
+        val handle = composeRule.onNodeWithTag(typeOrderDragHandleTestTag("b"), useUnmergedTree = true)
+        val handleCenter = handle.fetchSemanticsNode().boundsInRoot.center
+        val tagAreaCenter = composeRule.onNodeWithText(strings.allTypesOrdered)
+            .fetchSemanticsNode().boundsInRoot.center
+
+        handle.performTouchInput {
+            down(center)
+            moveBy(tagAreaCenter - handleCenter)
+            advanceEventTime(16)
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag(TypeOrderTagOverlayTestTag).fetchSemanticsNode()
+        assertTrue(
+            composeRule.onAllNodesWithTag(TypeOrderListOverlayTestTag).fetchSemanticsNodes().isEmpty(),
+            "list drag did not switch to tag form below the divider",
+        )
+
+        composeRule.onNodeWithTag(TypeOrderTagOverlayTestTag).performTouchInput { up() }
+        composeRule.waitForIdle()
+        assertTrue(
+            composeRule.onAllNodesWithTag(typeOrderListRowTestTag("b"), useUnmergedTree = true)
+                .fetchSemanticsNodes().isEmpty(),
+            "removed item remained in the ordered list",
+        )
+        val restoredTag = composeRule.onNodeWithTag(typeOrderTagTestTag("b"), useUnmergedTree = true)
+        restoredTag.fetchSemanticsNode()
+        restoredTag.performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText(strings.save).assertIsEnabled().performClick()
+        composeRule.waitForIdle()
+
+        assertEquals(listOf("a", "c", "b"), savedOrder)
+    }
+
+    @Test
+    fun topEdgeAutoScrollReturnsToInitiallyInvisibleItemsAndCommitsFinalDraft() {
+        val strings = aggregationSettingsStrings()
+        val initialOrder = ('a'..'l').map(Char::toString)
+        var savedOrder: List<String>? = null
+
+        composeRule.setContent {
+            MaterialTheme {
+                TypeOrderEditorDialog(
+                    title = "type order",
+                    items = initialOrder,
+                    initialOrder = initialOrder,
+                    itemLabel = { it },
+                    itemKey = { it },
+                    strings = strings,
+                    onDismiss = {},
+                    onSave = { savedOrder = it },
+                )
+            }
+        }
+
+        composeRule.waitForIdle()
+        val viewport = composeRule.onNodeWithTag(TypeOrderOrderedViewportTestTag, useUnmergedTree = true)
+        val initialViewportBounds = viewport.fetchSemanticsNode().boundsInRoot
+        viewport.performTouchInput {
+            swipe(
+                start = Offset(initialViewportBounds.width / 2f, initialViewportBounds.height - 12f),
+                end = Offset(center.x, 12f),
+                durationMillis = 500,
+            )
+        }
+        composeRule.waitForIdle()
+        val viewportBounds = viewport.fetchSemanticsNode().boundsInRoot
+        val visibleBefore = visibleRowBounds(initialOrder, viewportBounds)
+        assertTrue("a" !in visibleBefore, "setup did not move the first item out of view: $visibleBefore")
+        val fullyVisibleRows = visibleBefore.entries
+            .filter { (_, bounds) -> bounds.bottom <= viewportBounds.bottom }
+            .sortedBy { (_, bounds) -> bounds.center.y }
+        val draggedItem = fullyVisibleRows[fullyVisibleRows.size / 2].key
+        val handle = composeRule.onNodeWithTag(typeOrderDragHandleTestTag(draggedItem), useUnmergedTree = true)
+        val handleCenter = handle.fetchSemanticsNode().boundsInRoot.center
+        val topEdgePointer = Offset(handleCenter.x, viewportBounds.top + 4f)
+
+        composeRule.mainClock.autoAdvance = false
+        try {
+            val pointerAfterStart = handleCenter + Offset(0f, -20f)
+            handle.performTouchInput {
+                down(center)
+                moveBy(Offset(0f, -20f))
+                advanceEventTime(16)
+            }
+            composeRule.mainClock.advanceTimeByFrame()
+            composeRule.waitForIdle()
+            composeRule.onNodeWithTag(TypeOrderListOverlayTestTag).fetchSemanticsNode()
+            composeRule.onNodeWithTag(TypeOrderListOverlayTestTag).performTouchInput {
+                moveBy(topEdgePointer - pointerAfterStart)
+                advanceEventTime(16)
+            }
+            repeat(100) {
+                composeRule.mainClock.advanceTimeByFrame()
+                composeRule.waitForIdle()
+            }
+            val visibleAfter = visibleRowBounds(initialOrder, viewportBounds)
+            assertTrue(
+                "a" in visibleAfter || "b" in visibleAfter,
+                "top-edge drag did not reveal initially invisible rows: before=$visibleBefore after=$visibleAfter",
+            )
+        } finally {
+            viewport.performTouchInput { up() }
+            composeRule.mainClock.autoAdvance = true
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText(strings.save).assertIsEnabled().performClick()
+        composeRule.waitForIdle()
+        assertTrue(
+            savedOrder?.indexOf(draggedItem)?.let { it < initialOrder.indexOf(draggedItem) } == true,
+            "top-edge drag did not commit an earlier final index: item=$draggedItem order=$savedOrder",
+        )
+    }
+
+    @Test
+    fun movingAwayFromTheBottomEdgeStopsAutoScroll() {
+        val strings = aggregationSettingsStrings()
+        val initialOrder = ('a'..'l').map(Char::toString)
+
+        composeRule.setContent {
+            MaterialTheme {
+                TypeOrderEditorDialog(
+                    title = "type order",
+                    items = initialOrder,
+                    initialOrder = initialOrder,
+                    itemLabel = { it },
+                    itemKey = { it },
+                    strings = strings,
+                    onDismiss = {},
+                    onSave = {},
+                )
+            }
+        }
+
+        composeRule.waitForIdle()
+        val viewport = composeRule.onNodeWithTag(TypeOrderOrderedViewportTestTag, useUnmergedTree = true)
+        val viewportBounds = viewport.fetchSemanticsNode().boundsInRoot
+        val handle = composeRule.onNodeWithTag(typeOrderDragHandleTestTag("a"), useUnmergedTree = true)
+        val handleCenter = handle.fetchSemanticsNode().boundsInRoot.center
+        val bottomEdgePointer = Offset(handleCenter.x, viewportBounds.bottom - 4f)
+
+        composeRule.mainClock.autoAdvance = false
+        try {
+            handle.performTouchInput {
+                down(center)
+                moveBy(bottomEdgePointer - handleCenter)
+                advanceEventTime(16)
+            }
+            repeat(48) {
+                composeRule.mainClock.advanceTimeByFrame()
+                composeRule.waitForIdle()
+            }
+            composeRule.onNodeWithTag(TypeOrderListOverlayTestTag).performTouchInput {
+                moveBy(Offset(0f, viewportBounds.center.y - bottomEdgePointer.y))
+                advanceEventTime(16)
+            }
+            repeat(80) {
+                composeRule.mainClock.advanceTimeByFrame()
+                composeRule.waitForIdle()
+            }
+            val stableRows = visibleRowBounds(initialOrder.filterNot { it == "a" }, viewportBounds)
+            val (referenceItem, referenceBounds) = stableRows.entries
+                .first { (_, bounds) -> bounds.top >= viewportBounds.top && bounds.bottom <= viewportBounds.bottom }
+            repeat(40) {
+                composeRule.mainClock.advanceTimeByFrame()
+                composeRule.waitForIdle()
+            }
+            val afterBounds = composeRule.onNodeWithTag(
+                typeOrderListRowTestTag(referenceItem),
+                useUnmergedTree = true,
+            ).fetchSemanticsNode().boundsInRoot
+            assertEquals(
+                referenceBounds.top,
+                afterBounds.top,
+                "ordered viewport kept scrolling after the pointer left the bottom edge",
+            )
+        } finally {
+            composeRule.onNodeWithTag(TypeOrderListOverlayTestTag).performTouchInput { up() }
+            composeRule.mainClock.autoAdvance = true
+        }
+        composeRule.waitForIdle()
+    }
+
+    private fun visibleRowBounds(
+        items: List<String>,
+        viewportBounds: Rect,
+    ): Map<String, Rect> = items.mapNotNull { item ->
+        composeRule.onAllNodesWithTag(typeOrderListRowTestTag(item), useUnmergedTree = true)
+            .fetchSemanticsNodes()
+            .firstOrNull { node -> node.boundsInRoot.intersects(viewportBounds) }
+            ?.let { node -> item to node.boundsInRoot }
+    }.toMap()
+
+    private fun Rect.intersects(other: Rect): Boolean =
+        right > other.left && left < other.right && bottom > other.top && top < other.bottom
 
 }
