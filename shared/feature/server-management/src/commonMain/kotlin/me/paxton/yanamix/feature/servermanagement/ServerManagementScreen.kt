@@ -1,6 +1,13 @@
 package me.paxton.yanamix.feature.servermanagement
 
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.BoundsTransform
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.ExperimentalSharedTransitionApi
+import androidx.compose.animation.SharedTransitionLayout
+import androidx.compose.animation.SharedTransitionScope
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.VectorConverter
@@ -9,8 +16,12 @@ import androidx.compose.animation.core.animateOffsetAsState
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandHorizontally
+import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
@@ -163,6 +174,7 @@ internal val LocalServerCardDragGestureDetector = compositionLocalOf<DragGesture
 }
 private const val TagEditorDraggingScale = 1.06f
 private val ServerGridCardHeight = 160.dp
+private val ServerListCardHeight = 96.dp
 private val ServerGridMinCellWidth = 220.dp
 private val ServerListHorizontalPadding = 16.dp
 // Product requirement: List cards share one information-column slot so every tag column aligns.
@@ -185,6 +197,12 @@ private val ServerCardDraggingScaleAnimation = spring<Float>(
     dampingRatio = Spring.DampingRatioMediumBouncy,
     stiffness = Spring.StiffnessMediumLow,
 )
+private val ServerCardLayoutBoundsTransform = BoundsTransform { _, _ ->
+    spring(
+        dampingRatio = Spring.DampingRatioNoBouncy,
+        stiffness = Spring.StiffnessMediumLow,
+    )
+}
 private val ServerCardDraggingReturnAnimation = spring<Offset>(
     dampingRatio = Spring.DampingRatioNoBouncy,
     stiffness = Spring.StiffnessMediumLow,
@@ -297,6 +315,7 @@ fun ServerManagementScreen(
     }
 }
 
+@OptIn(ExperimentalSharedTransitionApi::class)
 @Composable
 private fun ServerListContent(
     servers: List<ServerProfile>,
@@ -448,175 +467,228 @@ private fun ServerListContent(
                 return@Column
             }
 
-            when (displayMode) {
-                ServerDisplayMode.List -> {
-                    LazyColumn(
-                        state = lazyListState,
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .padding(horizontal = ServerListHorizontalPadding),
-                    ) {
-                        items(orderedServers, key = { it.id.value }) { server ->
-                            ReorderableItem(
-                                state = listReorderableState,
-                                key = server.id.value,
-                            ) { isServerDragging ->
-                                val draggingScale by animateFloatAsState(
-                                    targetValue = if (isServerDragging) {
-                                        serverCardDraggingScale(ServerDisplayMode.List)
-                                    } else {
-                                        1f
-                                    },
-                                    animationSpec = ServerCardDraggingScaleAnimation,
-                                    label = "server-card-dragging-scale",
-                                )
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .animateItem()
-                                        .testTag(serverCardReorderTestTag(server.id))
-                                        .zIndex(if (isServerDragging) 1f else 0f)
-                                        .graphicsLayer {
-                                            val safeDraggingScale = serverListCardDraggingScale(
-                                                requestedScale = draggingScale,
-                                                cardWidth = size.width,
-                                                horizontalPadding = ServerListHorizontalPadding.toPx(),
+            SharedTransitionLayout(
+                modifier = Modifier.fillMaxSize(),
+            ) sharedTransition@ {
+                AnimatedContent(
+                    targetState = displayMode,
+                    transitionSpec = { EnterTransition.None togetherWith ExitTransition.None },
+                    modifier = Modifier.fillMaxSize(),
+                    label = "server-card-display-mode",
+                ) displayTransition@ { targetDisplayMode ->
+                    when (targetDisplayMode) {
+                        ServerDisplayMode.List -> {
+                            LazyColumn(
+                                state = lazyListState,
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .padding(horizontal = ServerListHorizontalPadding)
+                                    .testTag(serverDisplayModeContentTestTag(ServerDisplayMode.List)),
+                            ) {
+                                items(orderedServers, key = { it.id.value }) { server ->
+                                    ReorderableItem(
+                                        state = listReorderableState,
+                                        key = server.id.value,
+                                    ) { isServerDragging ->
+                                        val draggingScale by animateFloatAsState(
+                                            targetValue = if (isServerDragging) {
+                                                serverCardDraggingScale(ServerDisplayMode.List)
+                                            } else {
+                                                1f
+                                            },
+                                            animationSpec = ServerCardDraggingScaleAnimation,
+                                            label = "server-card-dragging-scale",
+                                        )
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .animateItem()
+                                                .testTag(serverCardReorderTestTag(server.id))
+                                                .zIndex(if (isServerDragging) 1f else 0f)
+                                                .graphicsLayer {
+                                                    val safeDraggingScale = serverListCardDraggingScale(
+                                                        requestedScale = draggingScale,
+                                                        cardWidth = size.width,
+                                                        horizontalPadding = ServerListHorizontalPadding.toPx(),
+                                                    )
+                                                    scaleX = safeDraggingScale
+                                                    scaleY = safeDraggingScale
+                                                }
+                                                .draggableHandle(
+                                                    onDragStarted = { startDrag() },
+                                                    onDragStopped = { finishDrag() },
+                                                    dragGestureDetector = dragGestureDetector,
+                                                ),
+                                        ) {
+                                            ServerCardItem(
+                                                server = server,
+                                                displayMode = ServerDisplayMode.List,
+                                                isActive = server.id == activeServerId,
+                                                onEdit = {
+                                                    onDialogMessageCleared()
+                                                    editTarget = server
+                                                },
+                                                onClick = { onServerActivated(server) },
+                                                onDeleteRequested = { deleteConfirmTarget = server },
+                                                onPickServerIcon = { onPickServerIcon(server) },
+                                                onManageCategories = { onOpenCategoryManager(server) },
+                                                onEditTags = { onOpenTagEditor(server) },
+                                                pinnedToSidebar = server.pinnedToSidebar,
+                                                pinUpdateInProgress = server.id in sidebarPinUpdatesInProgress,
+                                                onPinnedToSidebarChanged = { pinned ->
+                                                    onServerPinnedToSidebarChanged(server, pinned)
+                                                },
+                                                details = cardDetails[server.id] ?: ServerCardDetails(),
+                                                usernameVisible =
+                                                    (usernameVisibility as? ServerUsernameVisibilityState.Ready)
+                                                        ?.serverIds?.contains(server.id) == true,
+                                                usernameVisibilityEnabled =
+                                                    usernameVisibility is ServerUsernameVisibilityState.Ready &&
+                                                        server.id !in usernameVisibilityUpdatesInProgress,
+                                                onUsernameVisibleChanged = { visible ->
+                                                    onUsernameVisibleChanged(server.id, visible)
+                                                },
+                                                lastPlayedVisible =
+                                                    (lastPlayedVisibility as? ServerLastPlayedVisibilityState.Ready)
+                                                        ?.serverIds?.contains(server.id) == true,
+                                                lastPlayedVisibilityEnabled =
+                                                    lastPlayedVisibility is ServerLastPlayedVisibilityState.Ready &&
+                                                        server.id !in lastPlayedVisibilityUpdatesInProgress,
+                                                onLastPlayedVisibleChanged = { visible ->
+                                                    onLastPlayedVisibleChanged(server.id, visible)
+                                                },
+                                                iconPresentation = iconPresentation,
+                                                iconStrings = iconStrings,
+                                                sidebarPinStrings = sidebarPinStrings,
+                                                modifier = with(this@sharedTransition) {
+                                                    Modifier
+                                                        .fillMaxWidth()
+                                                        .sharedBounds(
+                                                            sharedContentState = rememberSharedContentState(
+                                                                key = "server-card-${server.id.value}",
+                                                            ),
+                                                            animatedVisibilityScope = this@displayTransition,
+                                                            boundsTransform = ServerCardLayoutBoundsTransform,
+                                                            resizeMode = SharedTransitionScope.ResizeMode.RemeasureToBounds,
+                                                        )
+                                                        .testTag(
+                                                            serverCardSharedBoundsTestTag(
+                                                                server.id,
+                                                                ServerDisplayMode.List,
+                                                            ),
+                                                        )
+                                                },
                                             )
-                                            scaleX = safeDraggingScale
-                                            scaleY = safeDraggingScale
                                         }
-                                        .draggableHandle(
-                                            onDragStarted = { startDrag() },
-                                            onDragStopped = { finishDrag() },
-                                            dragGestureDetector = dragGestureDetector,
-                                        ),
-                                ) {
-                                    ServerCardItem(
-                                        server = server,
-                                        displayMode = ServerDisplayMode.List,
-                                        isActive = server.id == activeServerId,
-                                        onEdit = {
-                                            onDialogMessageCleared()
-                                            editTarget = server
-                                        },
-                                        onClick = { onServerActivated(server) },
-                                        onDeleteRequested = { deleteConfirmTarget = server },
-                                        onPickServerIcon = { onPickServerIcon(server) },
-                                        onManageCategories = { onOpenCategoryManager(server) },
-                                        onEditTags = { onOpenTagEditor(server) },
-                                        pinnedToSidebar = server.pinnedToSidebar,
-                                        pinUpdateInProgress = server.id in sidebarPinUpdatesInProgress,
-                                        onPinnedToSidebarChanged = { pinned ->
-                                            onServerPinnedToSidebarChanged(server, pinned)
-                                        },
-                                        details = cardDetails[server.id] ?: ServerCardDetails(),
-                                        usernameVisible = (usernameVisibility as? ServerUsernameVisibilityState.Ready)
-                                            ?.serverIds?.contains(server.id) == true,
-                                        usernameVisibilityEnabled =
-                                            usernameVisibility is ServerUsernameVisibilityState.Ready &&
-                                                server.id !in usernameVisibilityUpdatesInProgress,
-                                        onUsernameVisibleChanged = { visible ->
-                                            onUsernameVisibleChanged(server.id, visible)
-                                        },
-                                        lastPlayedVisible = (lastPlayedVisibility as? ServerLastPlayedVisibilityState.Ready)
-                                            ?.serverIds?.contains(server.id) == true,
-                                        lastPlayedVisibilityEnabled =
-                                            lastPlayedVisibility is ServerLastPlayedVisibilityState.Ready &&
-                                                server.id !in lastPlayedVisibilityUpdatesInProgress,
-                                        onLastPlayedVisibleChanged = { visible ->
-                                            onLastPlayedVisibleChanged(server.id, visible)
-                                        },
-                                        iconPresentation = iconPresentation,
-                                        iconStrings = iconStrings,
-                                        sidebarPinStrings = sidebarPinStrings,
-                                        modifier = Modifier.fillMaxWidth(),
-                                    )
+                                    }
                                 }
                             }
                         }
-                    }
-                }
-                ServerDisplayMode.Grid -> {
-                    LazyVerticalGrid(
-                        // 用户确认：Grid 缩为 160dp 高、220dp 最小列宽；List 不使用该尺寸契约。
-                        columns = GridCells.Adaptive(minSize = ServerGridMinCellWidth),
-                        state = lazyGridState,
-                        contentPadding = PaddingValues(horizontal = 16.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        modifier = Modifier.fillMaxSize(),
-                    ) {
-                        items(orderedServers, key = { it.id.value }) { server ->
-                            ReorderableItem(
-                                state = gridReorderableState,
-                                key = server.id.value,
-                            ) { isServerDragging ->
-                                val draggingScale by animateFloatAsState(
-                                    targetValue = if (isServerDragging) {
-                                        serverCardDraggingScale(ServerDisplayMode.Grid)
-                                    } else {
-                                        1f
-                                    },
-                                    animationSpec = ServerCardDraggingScaleAnimation,
-                                    label = "server-card-dragging-scale",
-                                )
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .animateItem()
-                                        .testTag(serverCardReorderTestTag(server.id))
-                                        .zIndex(if (isServerDragging) 1f else 0f)
-                                        .graphicsLayer {
-                                            scaleX = draggingScale
-                                            scaleY = draggingScale
+
+                        ServerDisplayMode.Grid -> {
+                            LazyVerticalGrid(
+                                // 用户确认：Grid 缩为 160dp 高、220dp 最小列宽；List 不使用该尺寸契约。
+                                columns = GridCells.Adaptive(minSize = ServerGridMinCellWidth),
+                                state = lazyGridState,
+                                contentPadding = PaddingValues(horizontal = 16.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .testTag(serverDisplayModeContentTestTag(ServerDisplayMode.Grid)),
+                            ) {
+                                items(orderedServers, key = { it.id.value }) { server ->
+                                    ReorderableItem(
+                                        state = gridReorderableState,
+                                        key = server.id.value,
+                                    ) { isServerDragging ->
+                                        val draggingScale by animateFloatAsState(
+                                            targetValue = if (isServerDragging) {
+                                                serverCardDraggingScale(ServerDisplayMode.Grid)
+                                            } else {
+                                                1f
+                                            },
+                                            animationSpec = ServerCardDraggingScaleAnimation,
+                                            label = "server-card-dragging-scale",
+                                        )
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .animateItem()
+                                                .testTag(serverCardReorderTestTag(server.id))
+                                                .zIndex(if (isServerDragging) 1f else 0f)
+                                                .graphicsLayer {
+                                                    scaleX = draggingScale
+                                                    scaleY = draggingScale
+                                                }
+                                                .draggableHandle(
+                                                    onDragStarted = { startDrag() },
+                                                    onDragStopped = { finishDrag() },
+                                                    dragGestureDetector = dragGestureDetector,
+                                                ),
+                                        ) {
+                                            ServerCardItem(
+                                                server = server,
+                                                displayMode = ServerDisplayMode.Grid,
+                                                isActive = server.id == activeServerId,
+                                                onEdit = {
+                                                    onDialogMessageCleared()
+                                                    editTarget = server
+                                                },
+                                                onClick = { onServerActivated(server) },
+                                                onDeleteRequested = { deleteConfirmTarget = server },
+                                                onPickServerIcon = { onPickServerIcon(server) },
+                                                onManageCategories = { onOpenCategoryManager(server) },
+                                                onEditTags = { onOpenTagEditor(server) },
+                                                pinnedToSidebar = server.pinnedToSidebar,
+                                                pinUpdateInProgress = server.id in sidebarPinUpdatesInProgress,
+                                                onPinnedToSidebarChanged = { pinned ->
+                                                    onServerPinnedToSidebarChanged(server, pinned)
+                                                },
+                                                details = cardDetails[server.id] ?: ServerCardDetails(),
+                                                usernameVisible =
+                                                    (usernameVisibility as? ServerUsernameVisibilityState.Ready)
+                                                        ?.serverIds?.contains(server.id) == true,
+                                                usernameVisibilityEnabled =
+                                                    usernameVisibility is ServerUsernameVisibilityState.Ready &&
+                                                        server.id !in usernameVisibilityUpdatesInProgress,
+                                                onUsernameVisibleChanged = { visible ->
+                                                    onUsernameVisibleChanged(server.id, visible)
+                                                },
+                                                lastPlayedVisible =
+                                                    (lastPlayedVisibility as? ServerLastPlayedVisibilityState.Ready)
+                                                        ?.serverIds?.contains(server.id) == true,
+                                                lastPlayedVisibilityEnabled =
+                                                    lastPlayedVisibility is ServerLastPlayedVisibilityState.Ready &&
+                                                        server.id !in lastPlayedVisibilityUpdatesInProgress,
+                                                onLastPlayedVisibleChanged = { visible ->
+                                                    onLastPlayedVisibleChanged(server.id, visible)
+                                                },
+                                                iconPresentation = iconPresentation,
+                                                iconStrings = iconStrings,
+                                                sidebarPinStrings = sidebarPinStrings,
+                                                modifier = with(this@sharedTransition) {
+                                                    Modifier
+                                                        .fillMaxWidth()
+                                                        .sharedBounds(
+                                                            sharedContentState = rememberSharedContentState(
+                                                                key = "server-card-${server.id.value}",
+                                                            ),
+                                                            animatedVisibilityScope = this@displayTransition,
+                                                            boundsTransform = ServerCardLayoutBoundsTransform,
+                                                            resizeMode = SharedTransitionScope.ResizeMode.RemeasureToBounds,
+                                                        )
+                                                        .testTag(
+                                                            serverCardSharedBoundsTestTag(
+                                                                server.id,
+                                                                ServerDisplayMode.Grid,
+                                                            ),
+                                                        )
+                                                },
+                                            )
                                         }
-                                        .draggableHandle(
-                                            onDragStarted = { startDrag() },
-                                            onDragStopped = { finishDrag() },
-                                            dragGestureDetector = dragGestureDetector,
-                                        ),
-                                ) {
-                                    ServerCardItem(
-                                        server = server,
-                                        displayMode = ServerDisplayMode.Grid,
-                                        isActive = server.id == activeServerId,
-                                        onEdit = {
-                                            onDialogMessageCleared()
-                                            editTarget = server
-                                        },
-                                        onClick = { onServerActivated(server) },
-                                        onDeleteRequested = { deleteConfirmTarget = server },
-                                        onPickServerIcon = { onPickServerIcon(server) },
-                                        onManageCategories = { onOpenCategoryManager(server) },
-                                        onEditTags = { onOpenTagEditor(server) },
-                                        pinnedToSidebar = server.pinnedToSidebar,
-                                        pinUpdateInProgress = server.id in sidebarPinUpdatesInProgress,
-                                        onPinnedToSidebarChanged = { pinned ->
-                                            onServerPinnedToSidebarChanged(server, pinned)
-                                        },
-                                        details = cardDetails[server.id] ?: ServerCardDetails(),
-                                        usernameVisible = (usernameVisibility as? ServerUsernameVisibilityState.Ready)
-                                            ?.serverIds?.contains(server.id) == true,
-                                        usernameVisibilityEnabled =
-                                            usernameVisibility is ServerUsernameVisibilityState.Ready &&
-                                                server.id !in usernameVisibilityUpdatesInProgress,
-                                        onUsernameVisibleChanged = { visible ->
-                                            onUsernameVisibleChanged(server.id, visible)
-                                        },
-                                        lastPlayedVisible = (lastPlayedVisibility as? ServerLastPlayedVisibilityState.Ready)
-                                            ?.serverIds?.contains(server.id) == true,
-                                        lastPlayedVisibilityEnabled =
-                                            lastPlayedVisibility is ServerLastPlayedVisibilityState.Ready &&
-                                                server.id !in lastPlayedVisibilityUpdatesInProgress,
-                                        onLastPlayedVisibleChanged = { visible ->
-                                            onLastPlayedVisibleChanged(server.id, visible)
-                                        },
-                                        iconPresentation = iconPresentation,
-                                        iconStrings = iconStrings,
-                                        sidebarPinStrings = sidebarPinStrings,
-                                        modifier = Modifier.fillMaxWidth(),
-                                    )
+                                    }
                                 }
                             }
                         }
@@ -816,7 +888,9 @@ private fun ServerCardItem(
         // and ellipsized so long legal names/usernames cannot resize one card and break the grid.
         Modifier.fillMaxWidth().height(ServerGridCardHeight)
     } else {
-        Modifier.fillMaxWidth().heightIn(min = 72.dp)
+        // Background icons are 96dp and participate in Box measurement. Keep List cards at the
+        // same established height so switching to a 40dp leading icon cannot shrink and clip content.
+        Modifier.fillMaxWidth().height(ServerListCardHeight)
     }
     YanamixCard(
         onClick = onClick,
@@ -828,20 +902,33 @@ private fun ServerCardItem(
         },
     ) {
         Box(modifier = cardSizeModifier) {
-            if (iconPresentation == ServerIconPresentation.Background) {
-                iconSource?.let { icon -> ServerCardBackgroundIcon(icon = icon) }
+            AnimatedVisibility(
+                visible = iconPresentation == ServerIconPresentation.Background && iconSource != null,
+                enter = fadeIn(),
+                exit = fadeOut(),
+                modifier = Modifier
+                    .matchParentSize()
+                    .testTag(
+                        serverIconPresentationContentTestTag(
+                            displayMode = displayMode,
+                            iconPresentation = ServerIconPresentation.Background,
+                        ),
+                    ),
+            ) {
+                Box(Modifier.fillMaxSize()) {
+                    iconSource?.let { icon -> ServerCardBackgroundIcon(icon = icon) }
+                }
             }
             if (displayMode == ServerDisplayMode.Grid) {
                 Column(
                     modifier = Modifier.fillMaxSize().padding(6.dp),
                 ) {
                     Row(verticalAlignment = Alignment.Top) {
-                        if (iconPresentation == ServerIconPresentation.Leading) {
-                            iconSource?.let { icon ->
-                                ServerCardLeadingIcon(icon)
-                                Spacer(Modifier.width(4.dp))
-                            }
-                        }
+                        ServerCardLeadingIconTransition(
+                            icon = iconSource,
+                            visible = iconPresentation == ServerIconPresentation.Leading,
+                            displayMode = displayMode,
+                        )
                         ServerCardIdentity(
                             server = server,
                             strings = statusStrings,
@@ -904,12 +991,11 @@ private fun ServerCardItem(
                         .padding(start = 2.dp, top = 2.dp, end = 2.dp, bottom = 0.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    if (iconPresentation == ServerIconPresentation.Leading) {
-                        iconSource?.let { icon ->
-                            ServerCardLeadingIcon(icon = icon)
-                            Spacer(modifier = Modifier.width(4.dp))
-                        }
-                    }
+                    ServerCardLeadingIconTransition(
+                        icon = iconSource,
+                        visible = iconPresentation == ServerIconPresentation.Leading,
+                        displayMode = displayMode,
+                    )
                     ServerListCardColumns(
                         modifier = Modifier.weight(1f).heightIn(min = 72.dp),
                         information = {
@@ -1578,6 +1664,32 @@ private fun ServerStatusChip(
                 vertical = if (editorLayout) TagEditorVerticalPadding else 3.dp,
             ),
         )
+    }
+}
+
+@Composable
+private fun ServerCardLeadingIconTransition(
+    icon: ServerCardIconSource?,
+    visible: Boolean,
+    displayMode: ServerDisplayMode,
+) {
+    AnimatedVisibility(
+        visible = visible && icon != null,
+        enter = fadeIn() + expandHorizontally(expandFrom = Alignment.Start),
+        exit = fadeOut() + shrinkHorizontally(shrinkTowards = Alignment.Start),
+        modifier = Modifier.testTag(
+            serverIconPresentationContentTestTag(
+                displayMode = displayMode,
+                iconPresentation = ServerIconPresentation.Leading,
+            ),
+        ),
+    ) {
+        icon?.let {
+            Row {
+                ServerCardLeadingIcon(icon = it)
+                Spacer(modifier = Modifier.width(4.dp))
+            }
+        }
     }
 }
 
@@ -2430,6 +2542,19 @@ internal fun serverListCardDraggingScale(
 }
 
 internal fun serverCardReorderTestTag(serverId: ServerId): String = "server-card-reorder-${serverId.value}"
+
+internal fun serverCardSharedBoundsTestTag(
+    serverId: ServerId,
+    displayMode: ServerDisplayMode,
+): String = "server-card-shared-bounds-${serverId.value}-${displayMode.name}"
+
+internal fun serverDisplayModeContentTestTag(displayMode: ServerDisplayMode): String =
+    "server-display-mode-${displayMode.name}"
+
+internal fun serverIconPresentationContentTestTag(
+    displayMode: ServerDisplayMode,
+    iconPresentation: ServerIconPresentation,
+): String = "server-icon-presentation-${displayMode.name}-${iconPresentation.name}"
 
 private fun serverManagementIconStrings(): ServerManagementIconStrings =
     when (AppLanguageSettings.lockedDisplayLanguage) {

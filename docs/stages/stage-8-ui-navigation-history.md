@@ -2,6 +2,22 @@
 
 本文件承载 `docs/stages/stage-8-ui-navigation-plan.md` 中迁移出的稳定执行留痕与详细修订说明。Stage 8 主计划只保留当前计划、版本号和修改日期索引。
 
+## v1.223：List/Grid 同卡片共享边界变形（2026-07-18）
+
+状态：**规划确认；Stage 8 小变更；v1.222 整页 fade-through 已废弃 / Superseded。**
+
+用户复核指出列表与网格的内容量完全相同，因此不应把两种布局当作两张无关页面整页淡出再淡入。当前有效方案以稳定 server id 匹配 List 与 Grid 中的同一张生产卡片，在两个真实 Lazy 布局的起止边界之间插值 x/y/width/height，卡片内容随动画边界重新测量或变形；页面容器自身不做透明度过渡。Leading/Background 的局部图标动画保持 v1.222 已验证方案；两个维度同时变化仍不做专项状态机。
+
+## v1.222：服务器卡片四种展示方式切换动画（2026-07-18）
+
+状态：**实现完成；Stage 8 小变更。**
+
+用户要求服务器管理页的 List + Leading、List + Background、Grid + Leading、Grid + Background 四种卡片展示方式都具备切换过渡，并明确不需要专项处理 List + Leading 直接切至 Grid + Background 等两个维度同时变化的对角交叉场景。当前计划对同一图标呈现下的 List/Grid 双向切换使用页面内容淡入淡出，对同一布局下的 Leading/Background 双向切换使用固定卡片边界内的内容淡入淡出；保持现有固定高度、滚动状态、拖拽排序、菜单操作、偏好持久化与点击行为，不新增用户可见文本、依赖或限制。
+
+实现使用两层局部动画：List/Grid 容器采用先淡出再淡入的短 fade-through，避免 `96.dp` List 卡与 `160.dp` Grid 卡在中间帧几何叠层；卡片内背景图标单独淡入淡出，左侧图标槽在淡入淡出的同时横向展开/收起，因此标题、标签、统计与菜单始终只有一份，不产生整卡文字重影。两个维度同时变化时不增加专项状态机或分支。
+
+验证：`ServerListCountsAlignmentDesktopTest` 以手动时钟覆盖四条相邻边的 8 个有向切换，要求中间帧离场/入场节点共存、最终帧只保留目标节点，并检查目标卡片内容不越出真实 List/Grid 容器；持久化图标切换与布局切换两张非单色生产截图并人工确认无文字重影、尺寸叠层或裁切。定向 Desktop 测试、`:shared:feature:server-management:check`、`:shared:app-shell:compileKotlinDesktop`、Android Mobile/TV Debug Kotlin 编译及 `git diff --check` 全部通过；仅有既存 `ContextualFlowRow` 弃用警告。
+
 ## v1.221：并行分支合并编号校准（2026-07-18）
 
 状态：**文档同步完成；Stage 8 小变更。**
@@ -3520,6 +3536,8 @@ $env:PATH = "${env:JAVA_HOME}\bin;$env:PATH"
 
 | Date | Version | Change | Reason |
 |---|---|---|---|
+| 2026-07-18 | v1.223 | 已实现并验证 List/Grid 按稳定 server id 的卡片共享边界位移与尺寸变形：`SharedTransitionLayout` + 无容器透明度过渡的 `AnimatedContent` 匹配两种真实 Lazy 布局，`sharedBounds` 以 `RemeasureToBounds` 让卡片内容随边界变化；Leading/Background 保留局部图标淡入淡出与槽位展开/收起。三服务器生产页面 Desktop 测试逐帧证明同一卡片的 left/top/width/height 中间值严格位于起止值之间，并持久化非单色截图；`server-management:check`、app-shell Desktop、Android mobile/TV 编译及 `git diff --check` 通过。 | 用户指出列表与网格内容量完全相同，要求切换表达同一批卡片的布局变化，而不是两张页面的替换。 |
+| 2026-07-18 | v1.222 | 为服务器管理四种卡片展示组合补充相邻切换淡入淡出动画；对角交叉切换不作专项处理。 | 用户要求列表/网格与左侧/背景图标的四种方式切换不再瞬时跳变，同时明确排除两个维度同时变化的专项处理。 |
 | 2026-07-18 | v1.221 | 合并并行的聚合 UX 与 UI quickfix 修订；保留聚合线 v1.210-v1.215，将 UI quickfix 顺延为 v1.216-v1.220，并同步 ADR-0042 TypeOrder 为 v1.24-v1.25。 | 两条分支从同一基线独立推进并产生版本号碰撞；本条显式记录重编号与关联文档同步，功能语义不变。 |
 | 2026-07-18 | v1.220 | 播放器弹幕按钮改为 MingCute 实心三态图标，关闭 / 开启未匹配 / 开启已匹配分别映射 off / fill / on；媒体切换先清旧匹配态。 | 用户复核要求播放器状态使用三种实心语义图标；不改弹幕匹配、配置或用户文案。 |
 | 2026-07-18 | v1.219 | 设置与播放器音轨入口统一为 `MusicNote`，弹幕入口统一复用 `ui:foundation` 的 MingCute 图标源。 | 用户指定最终图标语义；共享单一向量来源避免消费端复制。 |
