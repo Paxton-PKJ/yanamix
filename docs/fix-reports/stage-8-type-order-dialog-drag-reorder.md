@@ -61,3 +61,39 @@ git diff --check
 - cancel 的状态恢复由纯 reducer 覆盖；Compose Desktop 无法稳定注入生产 pointer cancel，因此未保留不可靠的平台 cancel 手势用例。
 - 不改变聚合排名算法、类型集合、设置持久化格式、导航、repository 或 datasource 契约；不新增用户可见文本。
 - 未新增超时、长度上限、条数上限、重试上限、截断、降级或隐藏回退。48.dp edge 与 4.dp/帧最大增量沿用 ADR-0042 既有产品参数，不是本任务新增限制。
+
+## 2026-07-18 Follow-up: Release Endpoint Continuity
+
+### Symptom And Reproduction
+
+用户实测：被拖拽对象 `finalIndex >= originIndex` 时，归位 overlay 严重偏离最终槽，退场后立即跳到正确位置；`finalIndex < originIndex` 时 overlay 略高，退场后仍有细微修正。
+
+新增生产 `TypeOrderEditorDialog` 手动时钟测试，在 release 后逐帧记录 `TypeOrderListOverlayTestTag` 最后可见 `boundsInRoot`，再读取提交后同 item 的真实行 bounds。最小 `[a,b]` 红灯连续两次得到：
+
+- 向下：overlay top 446，stable top 386，偏低 60px。
+- 向上：overlay top 318，stable top 322，偏高 4px。
+- left、width、height 差均为 0。
+
+### Root Cause
+
+1. 列表源留在上方时继续在 `startOrder` Lazy layout 中占全高槽位。旧 `targetListBounds` 从非活动参考行的真实 center 出发，却按移除 source 后的 `baseIndex` 外推 insertion；向下移动会重复跨过 source slot。64px 槽距与 -4px 原点误差叠加后表现为 +60px。
+2. `LazyListItemInfo.offset` 属于 Lazy viewport 坐标。release target 转为 root 坐标时漏掉 `-layoutInfo.viewportStartOffset`；当前 before-content padding 对应 -4px，因此向上/原位统一偏高 4px。
+
+最后可见 overlay Rect 正好等于旧公式 target，证明不是 spring finished listener 提前退场、scale/anchor 或不对称 card padding。
+
+### Fix
+
+- 新增纯函数 `calculateTypeOrderReleaseCenterY`。活动源可见时，从 active startOrder 物理槽按 `(insertionIndex-originIndex)*slotExtent` 推导 final center。
+- source 不可见时，将参考行的 `baseIndex` 先映射为当前 layout 是否包含全高 source 的 physical slot，再外推 final center。
+- 调用侧只对 release geometry 应用实时 `-layoutInfo.viewportStartOffset` 修正；insertion resolver 继续使用原 live candidate contract。
+- 未增加方向性 if、固定 4px / 64px 补偿、固定延迟或第二套动画机制。
+
+### Verification
+
+- `releaseReturnAnimationSettlesAtFinalSlotWhenMovingDown`
+- `releaseReturnAnimationSettlesAtFinalSlotWhenMovingUp`
+- `releaseReturnAnimationSettlesAtOriginalSlotWhenOrderDoesNotChange`
+- `releaseCenterUsesTheActiveStartOrderSlotForEveryMoveDirection`
+- `releaseCenterUsesTheReferencesPhysicalSlotWhenTheSourceIsNotVisible`
+
+三个生产测试以零容差 `assertEquals(stableBounds, overlayEndpoint)` 验证无退场瞬移；完整 `TypeOrderDragBehaviorTest` 与 `TypeOrderViewportDesktopTest` 已 `BUILD SUCCESSFUL`。全量 `:shared:feature:settings:check`、`:shared:feature:settings:compileAndroidMain` 以及 Mobile、TV、Desktop 三端集成编译均 `BUILD SUCCESSFUL`。

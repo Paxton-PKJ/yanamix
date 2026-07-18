@@ -20,6 +20,7 @@ import org.junit.Test
 import kotlin.math.abs
 import kotlin.math.roundToInt
 import kotlin.test.assertEquals
+import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 
 class TypeOrderViewportDesktopTest {
@@ -626,6 +627,33 @@ class TypeOrderViewportDesktopTest {
     }
 
     @Test
+    fun releaseReturnAnimationSettlesAtFinalSlotWhenMovingDown() {
+        assertReleaseReturnEndpointMatchesStableRow(
+            draggedItem = "a",
+            dragDeltaY = 81f,
+            expectedOrder = listOf("b", "a"),
+        )
+    }
+
+    @Test
+    fun releaseReturnAnimationSettlesAtFinalSlotWhenMovingUp() {
+        assertReleaseReturnEndpointMatchesStableRow(
+            draggedItem = "b",
+            dragDeltaY = -81f,
+            expectedOrder = listOf("b", "a"),
+        )
+    }
+
+    @Test
+    fun releaseReturnAnimationSettlesAtOriginalSlotWhenOrderDoesNotChange() {
+        assertReleaseReturnEndpointMatchesStableRow(
+            draggedItem = "a",
+            dragDeltaY = 20f,
+            expectedOrder = listOf("a", "b"),
+        )
+    }
+
+    @Test
     fun releasingTheOnlyOrderedItemDoesNotLeaveTheDialogSettling() {
         val strings = aggregationSettingsStrings()
         var savedOrder: List<String>? = null
@@ -933,6 +961,77 @@ class TypeOrderViewportDesktopTest {
             .firstOrNull { node -> node.boundsInRoot.intersects(viewportBounds) }
             ?.let { node -> item to node.boundsInRoot }
     }.toMap()
+
+    private fun assertReleaseReturnEndpointMatchesStableRow(
+        draggedItem: String,
+        dragDeltaY: Float,
+        expectedOrder: List<String>,
+    ) {
+        val strings = aggregationSettingsStrings()
+        val initialOrder = listOf("a", "b")
+        var savedOrder: List<String>? = null
+
+        composeRule.setContent {
+            MaterialTheme {
+                TypeOrderEditorDialog(
+                    title = "type order",
+                    items = initialOrder,
+                    initialOrder = initialOrder,
+                    itemLabel = { it },
+                    itemKey = { it },
+                    strings = strings,
+                    onDismiss = {},
+                    onSave = { savedOrder = it },
+                )
+            }
+        }
+
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag(typeOrderDragHandleTestTag(draggedItem), useUnmergedTree = true)
+            .performTouchInput {
+                down(center)
+                moveBy(Offset(0f, dragDeltaY))
+                advanceEventTime(16)
+            }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag(TypeOrderListOverlayTestTag).fetchSemanticsNode()
+
+        var lastOverlayBounds: Rect? = null
+        composeRule.mainClock.autoAdvance = false
+        try {
+            composeRule.onNodeWithTag(TypeOrderListOverlayTestTag).performTouchInput { up() }
+            repeat(100) {
+                composeRule.waitForIdle()
+                composeRule.onAllNodesWithTag(TypeOrderListOverlayTestTag)
+                    .fetchSemanticsNodes()
+                    .singleOrNull()
+                    ?.let { node -> lastOverlayBounds = node.boundsInRoot }
+                composeRule.mainClock.advanceTimeByFrame()
+            }
+        } finally {
+            composeRule.mainClock.autoAdvance = true
+        }
+
+        composeRule.waitForIdle()
+        val overlayEndpoint = assertNotNull(
+            lastOverlayBounds,
+            "release overlay disappeared before its return animation could be sampled",
+        )
+        val stableBounds = composeRule.onNodeWithTag(
+            typeOrderListRowTestTag(draggedItem),
+            useUnmergedTree = true,
+        ).fetchSemanticsNode().boundsInRoot
+        assertEquals(
+            stableBounds,
+            overlayEndpoint,
+            "release overlay endpoint did not match the final stable row: " +
+                "item=$draggedItem overlay=$overlayEndpoint stable=$stableBounds",
+        )
+
+        composeRule.onNodeWithText(strings.save).assertIsEnabled().performClick()
+        composeRule.waitForIdle()
+        assertEquals(expectedOrder, savedOrder)
+    }
 
     private fun Rect.intersects(other: Rect): Boolean =
         right > other.left && left < other.right && bottom > other.top && top < other.bottom

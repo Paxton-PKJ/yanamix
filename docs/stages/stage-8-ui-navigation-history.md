@@ -2,6 +2,16 @@
 
 本文件承载 `docs/stages/stage-8-ui-navigation-plan.md` 中迁移出的稳定执行留痕与详细修订说明。Stage 8 主计划只保留当前计划、版本号和修改日期索引。
 
+## v1.211：TypeOrder 归位 overlay 与最终真实行零跳变（2026-07-18）
+
+状态：**实现完成；Stage 8 小变更。**
+
+用户实测指出，被拖拽对象向下或保持原序号时，归位动画会落到远低于最终位置的槽位，overlay 退出后再瞬移；向上移动虽基本正常，仍会在退出时细微下移。新增生产 `TypeOrderEditorDialog` 手动时钟红灯，逐帧保存 overlay 消失前最后 Rect 并比较提交后同一真实行 Rect：最小 `[a,b]` 场景稳定得到向下偏低 60px、向上偏高 4px，left/width/height 全部相等。
+
+根因是 release target 混用了两种正确但不同的几何：非活动候选的 center 属于仍保留全高 source 的 `startOrder` 物理槽，索引却使用移除 source 后的 `baseIndex`，向下时因此再次外推一个 64px slot；同时 `LazyListItemInfo.offset` 转 root 坐标漏减 `viewportStartOffset=-4`。修复新增统一 release-center 纯函数：优先从 active source 物理槽按 index delta 推导；source 不可见时先将参考 baseIndex 映射为 physical slot；调用侧应用实时 viewport-start 修正。没有方向分支或固定 px 补偿，insertion resolver 保持不变。
+
+验证：向下、向上、原位三个生产测试要求 overlay endpoint Rect 与 stable row Rect 零容差相等并通过；完整 `TypeOrderDragBehaviorTest` / `TypeOrderViewportDesktopTest` 通过，临时 `[DEBUG-type-order-settle]` 已清理。完整 settings 与三端集成结果见 fix report。
+
 ## v1.210：TypeOrder 改用 live Lazy 状态与真实行内让位（2026-07-17）
 
 状态：**实现完成；v1.200-v1.209 的冻结槽位、累计滚动位移与根层全列表副本机制已废弃 / Superseded；Stage 8 中变更增量。**

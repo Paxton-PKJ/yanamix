@@ -167,6 +167,38 @@ internal fun calculateTypeOrderInsertionFromVisibleSlots(
     return (crossedSlot.baseIndex + 1).coerceIn(0, baseSize)
 }
 
+internal fun calculateTypeOrderReleaseCenterY(
+    insertionIndex: Int,
+    originIndex: Int,
+    sourceOccupiesLayoutSlot: Boolean,
+    activeLayoutCenterY: Float?,
+    visibleSlots: List<TypeOrderVisibleSlot>,
+    slotExtent: Float?,
+    fallbackCenterY: Float?,
+): Float? {
+    if (slotExtent != null && slotExtent > 0f) {
+        if (activeLayoutCenterY != null && originIndex >= 0) {
+            return activeLayoutCenterY + (insertionIndex - originIndex) * slotExtent
+        }
+        if (visibleSlots.isNotEmpty()) {
+            fun TypeOrderVisibleSlot.physicalSlotIndex(): Int = baseIndex + if (
+                sourceOccupiesLayoutSlot && originIndex >= 0 && baseIndex >= originIndex
+            ) {
+                1
+            } else {
+                0
+            }
+
+            val reference = visibleSlots.minBy { slot ->
+                kotlin.math.abs(slot.physicalSlotIndex() - insertionIndex)
+            }
+            return reference.centerY +
+                (insertionIndex - reference.physicalSlotIndex()) * slotExtent
+        }
+    }
+    return fallbackCenterY
+}
+
 internal fun isTypeOrderDragInUpperRegion(
     pointerY: Float,
     dividerTop: Float?,
@@ -467,30 +499,33 @@ internal fun <T> TypeOrderEditorDialog(
 
     fun targetListBounds(session: StableTypeOrderDragSession<T>): Rect? {
         val area = orderedAreaBounds ?: return null
+        val layoutInfo = orderedListState.layoutInfo
         val cardHeight = measuredCardHeightPx.takeIf { it > 0f }
             ?: session.originBounds.height.takeIf { session.origin == StableTypeOrderOrigin.List }
             ?: measurementPlaceholderBounds?.height
             ?: return null
-        val slots = visibleSlots(session)
+        val viewportStartCorrection = -layoutInfo.viewportStartOffset.toFloat()
+        val slots = visibleSlots(session).map { slot ->
+            slot.copy(centerY = slot.centerY + viewportStartCorrection)
+        }
         val slotExtent = measuredSlotExtentPx.takeIf { it > 0f }
-            ?: orderedListState.layoutInfo.visibleItemsInfo.firstOrNull { it.size > 0 }?.size?.toFloat()
-        val activeLayoutCenter = orderedListState.layoutInfo.visibleItemsInfo
+            ?: layoutInfo.visibleItemsInfo.firstOrNull { it.size > 0 }?.size?.toFloat()
+        val activeLayoutCenter = layoutInfo.visibleItemsInfo
             .firstOrNull { info ->
                 info.size > 0 && rawItemKey(info.key) == itemKey(session.item)
             }
-            ?.let { info -> area.top + info.offset + info.size / 2f }
+            ?.let { info -> area.top + info.offset + info.size / 2f + viewportStartCorrection }
         val originIndex = session.startOrder.indexOf(session.item)
-        val centerY = when {
-            slots.isNotEmpty() && slotExtent != null -> {
-                val reference = slots.minBy { slot -> kotlin.math.abs(slot.baseIndex - session.insertionIndex) }
-                reference.centerY + (session.insertionIndex - reference.baseIndex) * slotExtent
-            }
-            activeLayoutCenter != null && slotExtent != null && originIndex >= 0 -> {
-                activeLayoutCenter + (session.insertionIndex - originIndex) * slotExtent
-            }
-            measurementPlaceholderBounds != null -> measurementPlaceholderBounds!!.center.y
-            else -> return null
-        }
+        val centerY = calculateTypeOrderReleaseCenterY(
+            insertionIndex = session.insertionIndex,
+            originIndex = originIndex,
+            sourceOccupiesLayoutSlot = session.origin == StableTypeOrderOrigin.List &&
+                session.zone == StableTypeOrderZone.List,
+            activeLayoutCenterY = activeLayoutCenter,
+            visibleSlots = slots,
+            slotExtent = slotExtent,
+            fallbackCenterY = measurementPlaceholderBounds?.center?.y,
+        ) ?: return null
         return Rect(
             left = area.left + horizontalCardPaddingPx,
             top = centerY - cardHeight / 2f,

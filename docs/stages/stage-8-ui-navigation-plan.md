@@ -46,6 +46,7 @@ Stage 8 当前有效计划是：在 `docs/architecture/01-navigation-map.md` 已
 <!-- v1.208: TypeOrder 单一让位动画权威（小变更，见 ADR-0042 v1.19）：删除全部 Lazy placement 动画与回退；从单个 committed 可见参考槽位推导全列表非活动行轨道，根层 overlay 统一覆盖视口内外及自动滚动场景。 -->
 <!-- v1.209: TypeOrder 按钮换位复用唯一 overlay 动画（小变更，见 ADR-0042 v1.20）：上移/下移冻结全 draft 轨道、提交最终顺序并由同一 Animatable 完成换位；v1.199-v1.208 的按钮即时落槽规则已废弃 / Superseded。 -->
 <!-- v1.210: TypeOrder live Lazy 与真实行内让位重构（中变更增量，见 ADR-0042 v1.21）：v1.200-v1.209 的冻结 absolute 槽位、consumed-scroll 位移、根层全列表 displacement/release/button 副本动画已废弃 / Superseded；改为稳定 startOrder、当前真实 Lazy 可见槽位、真实行内 translation 与显式 settle 事务。 -->
+<!-- v1.211: TypeOrder 归位目标坐标修复（小变更，见 ADR-0042 v1.22）：release overlay 从 startOrder 物理槽映射 final insertion，并以实时 -viewportStartOffset 转为 root 坐标；不改变 insertion resolver。 -->
 <!-- v1.188: 拖拽插入单槽位步进（小变更）：v1.187 允许一次指针更新跨越多个目标槽位的方式已废弃 / Superseded；普通事件最多跨一项，自动滚动逐帧跨一项。 -->
 跨服卡片分辨率统一显示为 `2160p`、`1080p` 等短边逐行值，内部与服务器间 Resolution criterion 直接比较该数字。HDR 分类同时消费 `videoRangeType`/`videoRange` 并覆盖 `dolbyvision` 等别名；固定内部音频等级改为无损、现代有损、核心有损、传统有损、未识别、缺失。Detailed 的 HDR/音频编码行增加编辑按钮和“上半列表 + 下半拖动标签”弹窗，只有空列表或完整排列全部类型时可保存；自定义顺序只影响服务器间对应 criterion，Basic 与内部固定选择不变。已保存顺序在行名称后以自动换行标签展示。
 类型顺序弹窗提取为 `feature:settings` 内独立模块；编辑器根 `Box` 是唯一 pointer 生命周期所有者。上方列表只有显式 DragHandle 可直接起拖，下方标签整块直接起拖；行和标签只注册/注销当前 root bounds。越过 Compose touch slop 后根节点接管移动、结束与取消，Lazy 节点回收、形态切换或重组不得终止会话。
@@ -53,6 +54,7 @@ Stage 8 当前有效计划是：在 `docs/architecture/01-navigation-map.md` 已
 卡片/标签形态边界继续读取弹窗真实分割线：分割线上方显示列表卡片，分割线及以下显示标签。列表来源留在上方时源行保留真实高度但透明，移到下方时折叠为零高；标签进入上方时只在 Lazy 末尾增加固定透明测量占位，用真实列表卡片高度补足新增一行和滚动范围。
 插入 resolver 每帧只读取当前 `LazyListState.layoutInfo.visibleItemsInfo`：排除活动项与测量占位，把当前真实行 key 映射到 `baseOrder` index，并用浮动卡片视觉中心越过的真实可见槽位中心得到 insertion。列表来源保留源高度时，后续真实槽位中心不得人为上移；指针位于当前可见范围之外时只推进到可见边界，后续由 edge scroll 暴露新候选继续前进。
 非活动行只在自己的真实 Lazy item 内使用 `Animatable<Float>` 与 `graphicsLayer.translationY`，目标为 preview index 与当前布局 index 的槽位差；不得再生成全列表根层副本、scroll displacement 或 Lazy placement fallback。真实 LazyColumn 继续统一负责滚动、裁剪、节点回收和新行进入视口。活动项由根层唯一 overlay 跟手和归位，overlay host 必须使用 `matchParentSize()`，不得以 `fillMaxSize()` 参与父测量并移动整个弹窗。
+active overlay 的 release target 必须使用提交后真实卡片的物理槽坐标，而不能把 insertion 使用的 `baseIndex` 直接套到仍保留全高 source 的 `startOrder` layout。活动源可见时从当前 source center 按 `insertionIndex-originIndex` 槽距推导；source 不可见时先把参考 `baseIndex` 映射为当前 physical slot。`LazyListItemInfo.offset` 转 root 坐标必须减去实时 `layoutInfo.viewportStartOffset`，不得以固定 4px 补偿 content padding。该修正只属于归位几何，不反馈 insertion resolver。
 交互阶段显式分为 Idle、Dragging、Settling 与 ButtonMoving。Settling 等待当前可见受影响行和活动 overlay 完成后原子提交/回滚，不使用固定延迟；单项列表归位使用当前活动 Lazy 槽位。上移/下移按钮复用同一真实行 translation，完成后经首项 `requestScrollToItem` 与 post-commit `scrollToItem` 提交；添加、移除和恢复默认继续经过统一 draft 入口。
 边缘自动滚动保留顶部/底部 48.dp 触发区和 `4.dp`/帧最大增量。每次真实 `scrollBy` 后重新读取 live layout 解析 insertion；离开 edge、跨到标签区、松手、取消或到达边界后停止，不累计自定义 scroll displacement。卡片中心只用于插入，裸 pointer y 只用于 edge delta。
 拖拽浮层继续复用真实列表卡片的 shape、padding、48.dp 操作槽与 24.dp 手柄，拾起态只允许轻微 `1.03x` 缩放和基础阴影。首项 stable-key 双阶段视口锚点、完整排列保存门、空顺序表示默认以及现有 i18n 文案保持不变。
@@ -768,6 +770,7 @@ $env:PATH = "${env:JAVA_HOME}\bin;$env:PATH"
 
 | Date | Version |
 |---|---|
+| 2026-07-18 | v1.211 |
 | 2026-07-17 | v1.210 |
 | 2026-07-16 | v1.209 |
 | 2026-07-16 | v1.208 |

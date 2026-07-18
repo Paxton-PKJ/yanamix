@@ -452,4 +452,84 @@ class TypeOrderDragBehaviorTest {
             ),
         )
     }
+
+    @Test
+    fun releaseCenterUsesTheActiveStartOrderSlotForEveryMoveDirection() {
+        assertEquals(
+            414f,
+            calculateTypeOrderReleaseCenterY(
+                insertionIndex = 1,
+                originIndex = 0,
+                sourceOccupiesLayoutSlot = true,
+                activeLayoutCenterY = 350f,
+                visibleSlots = listOf(TypeOrderVisibleSlot(baseIndex = 0, centerY = 414f)),
+                slotExtent = 64f,
+                fallbackCenterY = null,
+            ),
+        )
+        assertEquals(
+            350f,
+            calculateTypeOrderReleaseCenterY(
+                insertionIndex = 0,
+                originIndex = 1,
+                sourceOccupiesLayoutSlot = true,
+                activeLayoutCenterY = 414f,
+                visibleSlots = listOf(TypeOrderVisibleSlot(baseIndex = 0, centerY = 350f)),
+                slotExtent = 64f,
+                fallbackCenterY = null,
+            ),
+        )
+        assertEquals(
+            350f,
+            calculateTypeOrderReleaseCenterY(
+                insertionIndex = 0,
+                originIndex = 0,
+                sourceOccupiesLayoutSlot = true,
+                activeLayoutCenterY = 350f,
+                visibleSlots = listOf(TypeOrderVisibleSlot(baseIndex = 0, centerY = 414f)),
+                slotExtent = 64f,
+                fallbackCenterY = null,
+            ),
+        )
+    }
+
+    @Test
+    fun releaseCenterUsesTheReferencesPhysicalSlotWhenTheSourceIsNotVisible() {
+        assertEquals(
+            414f,
+            calculateTypeOrderReleaseCenterY(
+                insertionIndex = 1,
+                originIndex = 0,
+                sourceOccupiesLayoutSlot = true,
+                activeLayoutCenterY = null,
+                visibleSlots = listOf(TypeOrderVisibleSlot(baseIndex = 0, centerY = 414f)),
+                slotExtent = 64f,
+                fallbackCenterY = null,
+            ),
+        )
+        assertEquals(
+            414f,
+            calculateTypeOrderReleaseCenterY(
+                insertionIndex = 1,
+                originIndex = -1,
+                sourceOccupiesLayoutSlot = false,
+                activeLayoutCenterY = null,
+                visibleSlots = listOf(TypeOrderVisibleSlot(baseIndex = 0, centerY = 350f)),
+                slotExtent = 64f,
+                fallbackCenterY = null,
+            ),
+        )
+        assertEquals(
+            350f,
+            calculateTypeOrderReleaseCenterY(
+                insertionIndex = 0,
+                originIndex = -1,
+                sourceOccupiesLayoutSlot = false,
+                activeLayoutCenterY = null,
+                visibleSlots = emptyList(),
+                slotExtent = 64f,
+                fallbackCenterY = 350f,
+            ),
+        )
+    }
 }

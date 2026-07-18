@@ -216,6 +216,14 @@ v1.11-v1.20 中“拖拽开始冻结 absolute 槽位、累计 consumed scroll、
 
 边缘滚动继续保留既有 48.dp 触发区与 4.dp/帧最大增量。每次实际 `scrollBy` 后重新读取当前 live layout 解析 insertion；离开 edge、跨到标签区、松手、取消或到达边界后停止。未引入新的超时、重试、条数上限、截断、降级或隐藏 fallback。
 
+### 7.18 归位 overlay 使用真实物理槽与 Lazy viewport 原点（v1.22）
+
+v1.21 的 insertion resolver 与 release target 虽都读取 live Lazy geometry，但两者不能共用同一 index-space 外推。insertion 比较的是移除 active item 后的 `baseIndex` 与当前真实候选中心；release 则必须把 active overlay 落到提交后真实卡片的物理槽。列表源在上方仍以 `startOrder` 占全高槽位，若 release 从后续真实行中心出发却继续按其 `baseIndex` 外推，会再次跨过 source slot：向下相邻移动实测多落一槽。release target 现在优先从 active source 当前物理槽按 `(insertionIndex - originIndex) * slotExtent` 推导；source 离开视口时，参考行先把 `baseIndex` 映射为是否包含全高 source 的 physical slot，再外推 target。该修正只用于归位，不反馈 insertion resolver。
+
+`LazyListItemInfo.offset` 使用 Lazy viewport 坐标，转为 root 坐标时还必须减去 `layoutInfo.viewportStartOffset`。当前列表存在 4px before-content padding，旧 release center 因漏掉该原点修正而统一比真实卡片中心高 4px。修复不是硬编码 4px：使用实时 `-viewportStartOffset`，内容 padding 或滚动状态变化时仍保持同一坐标契约。
+
+生产 Compose 红灯逐帧记录 overlay 消失前最后 `boundsInRoot` 并与提交后真实行比较：修复前向下相邻移动偏低 60px，向上偏高 4px；修复后向下、向上与原位 release 的两个 Rect 零容差完全相等。未改变 preview、edge scroll、真实行 translation、首项锚点、Settling gate、保存语义或动画规格，也未新增固定延迟、方向分支或固定像素补偿。
+
 ### 8. 部分失败（Q9）
 
 某服务器扇出失败 → 该分区**显式降级展示**，`PartitionStatus.Degraded(reason)` 区分
@@ -297,6 +305,7 @@ active server 模型零改动；datasource-api 契约不破。
 
 | Date | Version | Change | Reason |
 |---|---|---|---|
+| 2026-07-18 | v1.22 | TypeOrder release target 改用 startOrder 物理槽映射并应用实时 `-viewportStartOffset` root 修正；新增向下、向上、原位归位末端与最终真实行 bounds 零容差回归。 | 用户实测 finalIndex ≥ originIndex 时归位严重偏离、向上时仍有细微跳动；生产红灯定位为 baseIndex 重复跨 source slot 与 Lazy viewport 原点缺失两项叠加。 |
 | 2026-07-17 | v1.21 | 将 TypeOrder 重构为单一根手势、稳定 startOrder、当前真实 Lazy 可见槽位解析、真实行内 translation 与显式 settle/button 事务；删除冻结槽位、scroll displacement 和根层全列表副本动画。 | 用户要求参考服务器管理的真实 Lazy 自动滚动经验重构跨区弹窗；新生产测试发现旧/首版 overlay 会参与父测量并整体移动弹窗，且旧 `initialOrder` 同步可回滚已完成草稿。当前方案直接移除这些反馈环与双重几何权威。 |
 | 2026-07-16 | v1.20 | 上移/下移按钮换位接入唯一根层 displacement overlay 事务，全部轨道完成后再显示最终真实行。 | 用户明确要求按钮换位也具有换位动画；不得恢复已删除的 Lazy placement，因此复用 v1.19 的单一动画权威。 |
 | 2026-07-16 | v1.19 | 删除 TypeOrder 的全部 Lazy placement 动画与回退；从单个 committed 可见参考槽位推导全 draft 非活动行轨道，使根层 overlay 成为唯一让位动画权威。 | 用户明确要求合并两套动画且只保留一种；历史回归已证明 Lazy placement 与 overlay 在快速释放、反向和滚动场景存在结构性冲突。 |
