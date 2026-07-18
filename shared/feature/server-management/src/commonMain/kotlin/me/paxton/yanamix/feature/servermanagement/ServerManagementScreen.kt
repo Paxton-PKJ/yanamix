@@ -129,9 +129,7 @@ import me.paxton.yanamix.ui.foundation.component.YanamixDialogActions
 import me.paxton.yanamix.ui.foundation.component.YanamixDropdownMenu
 import me.paxton.yanamix.ui.foundation.component.YanamixDropdownMenuItem
 import me.paxton.yanamix.ui.foundation.component.YanamixIconButton
-import me.paxton.yanamix.ui.foundation.component.YanamixCenteredPanel
-import me.paxton.yanamix.ui.foundation.component.YanamixPanelHeight
-import me.paxton.yanamix.ui.foundation.component.YanamixPanelHeader
+import me.paxton.yanamix.ui.foundation.component.YanamixSwitchRow
 import me.paxton.yanamix.ui.foundation.component.YanamixTextButton
 import me.paxton.yanamix.ui.foundation.component.YanamixTextField
 import me.paxton.yanamix.ui.foundation.component.serverCardIconSource
@@ -142,6 +140,7 @@ import me.paxton.yanamix.ui.foundation.state.ErrorState
 import me.paxton.yanamix.ui.foundation.state.LoadingState
 import me.paxton.yanamix.ui.foundation.theme.ColorSuccess
 import me.paxton.yanamix.ui.foundation.theme.spacingL
+import me.paxton.yanamix.ui.foundation.theme.spacingM
 import me.paxton.yanamix.ui.foundation.theme.spacingS
 import kotlin.time.Clock
 import sh.calvin.reorderable.DragGestureDetector
@@ -268,7 +267,7 @@ fun ServerManagementScreen(
                 onOpenTagEditor = onOpenTagEditor,
                 onOpenAggregationManager = onOpenAggregationManager,
             )
-            // 服务器选项「管理分类」弹窗（ADR-0034），随子状态出现/消失。
+            // 服务器选项「媒体库管理」弹窗（ADR-0034），随子状态出现/消失。
             state.categoryManager?.let { manager ->
                 ServerCategoryManagerSheet(
                     manager = manager,
@@ -1674,7 +1673,7 @@ private fun ServerCardOptionsButton(
                 },
             )
             YanamixDropdownMenuItem(
-                text = strings.manageCategories,
+                text = strings.manageLibraries,
                 onClick = {
                     expanded = false
                     onManageCategories()
@@ -1754,24 +1753,26 @@ private data class ServerTagEditorStrings(
     val removeTag: (String) -> String,
 )
 
+internal const val ServerTagEditorDialogTestTag = "server-tag-editor-dialog"
+
 private fun serverTagEditorStrings(): ServerTagEditorStrings =
     when (AppLanguageSettings.lockedDisplayLanguage) {
         AppDisplayLanguage.SimplifiedChinese -> ServerTagEditorStrings(
             title = { "编辑标签 · $it" },
             inputPlaceholder = "新标签",
-            close = "关闭标签编辑器",
+            close = "关闭",
             removeTag = { "删除标签 $it" },
         )
         else -> ServerTagEditorStrings(
             title = { "Edit tags · $it" },
             inputPlaceholder = "New tag",
-            close = "Close tag editor",
+            close = "Close",
             removeTag = { "Remove tag $it" },
         )
     }
 
 @Composable
-private fun ServerTagEditorPanel(
+internal fun ServerTagEditorPanel(
     editor: ServerTagEditorUiState,
     systemTags: List<String>,
     onTagsChanged: (List<String>) -> Unit,
@@ -1835,30 +1836,28 @@ private fun ServerTagEditorPanel(
         }
     }
 
-    YanamixCenteredPanel(
+    YanamixDialog(
+        title = strings.title(editor.serverName),
         onDismissRequest = onDismiss,
-        modifier = Modifier.heightIn(min = 240.dp),
-        maxWidth = 520.dp,
-        heightMode = YanamixPanelHeight.WrapContent,
+        modifier = Modifier.testTag(ServerTagEditorDialogTestTag),
+        confirmButton = {
+            YanamixDialogActions(
+                primaryText = strings.close,
+                onPrimaryClick = onDismiss,
+            )
+        },
     ) {
-        YanamixPanelHeader(
-            title = strings.title(editor.serverName),
-            onClose = onDismiss,
-            closeContentDescription = strings.close,
-        )
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .weight(1f)
-                .verticalScroll(rememberScrollState())
-                .padding(start = spacingL, top = spacingL, end = spacingL, bottom = spacingL),
+                .verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(spacingS),
         ) {
             editor.message?.let { message ->
                 Text(message, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
             }
             ReorderableTagFlowRow(
-                modifier = Modifier.fillMaxWidth().fillMaxHeight(),
+                modifier = Modifier.fillMaxWidth(),
                 systemTags = systemTags,
                 tags = editor.tags,
                 enabled = !editor.saving,
@@ -1934,11 +1933,13 @@ private fun ServerTagEditorUserChip(
             Text(
                 text = tag,
                 style = MaterialTheme.typography.labelMedium,
-                modifier = Modifier.padding(
-                    start = TagEditorHorizontalPadding,
-                    top = TagEditorVerticalPadding,
-                    bottom = TagEditorVerticalPadding,
-                ),
+                modifier = Modifier
+                    .weight(1f, fill = false)
+                    .padding(
+                        start = TagEditorHorizontalPadding,
+                        top = TagEditorVerticalPadding,
+                        bottom = TagEditorVerticalPadding,
+                    ),
             )
             CompositionLocalProvider(LocalMinimumInteractiveComponentSize provides 0.dp) {
                 YanamixIconButton(
@@ -2246,12 +2247,12 @@ private fun tagEditorFlowItemKey(index: Int, item: ServerTagEditorFlowItem): Str
 }
 
 /**
- * 服务器管理页「管理分类」弹窗（ADR-0034）：屏幕中部固定尺寸面板，列出该服务器全部媒体库分类，
+ * 服务器管理页「媒体库管理」弹窗（ADR-0034）：使用应用标准居中对话框列出该服务器全部媒体库分类，
  * 复选框控制显隐、长按拖动 / 上下移动按钮调整顺序。分类拉取三态（加载/错误/就绪）由子状态 [manager] 表达；
  * 拉取失败（如未登录、网络异常）直接展示真实错误，不伪造成功。
  *
- * 采用居中固定面板而非底部 sheet：底部 sheet 的下拉关闭手势会与列表内的长按拖拽排序
- * 争抢手势，导致拖拽抖动 / 中断，故此类含自身手势的面板改用 [YanamixCenteredPanel] 承载。
+ * 标准对话框没有底部 sheet 的下拉关闭手势，不会与列表内的长按拖拽排序争抢手势；拖拽与
+ * 自动滚动继续由 [LibraryCategoryManager] 自身处理。
  */
 @Composable
 private fun ServerCategoryManagerSheet(
@@ -2261,24 +2262,28 @@ private fun ServerCategoryManagerSheet(
     onDismiss: () -> Unit,
 ) {
     val strings = serverCategoryManagerStrings()
-    YanamixCenteredPanel(onDismissRequest = onDismiss, maxWidth = 360.dp) {
-        YanamixPanelHeader(
-            title = manager.serverName.ifBlank { strings.title },
-            onClose = onDismiss,
-            closeContentDescription = strings.close,
-        )
+    YanamixDialog(
+        title = strings.title,
+        onDismissRequest = onDismiss,
+        confirmButton = {
+            YanamixDialogActions(
+                primaryText = strings.close,
+                onPrimaryClick = onDismiss,
+            )
+        },
+    ) {
         when (val phase = manager.phase) {
             is ServerCategoryManagerPhase.Loading -> Text(
                 text = strings.loading,
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(start = spacingL, end = spacingL, bottom = spacingL),
+                modifier = Modifier.padding(vertical = spacingM),
             )
             is ServerCategoryManagerPhase.Error -> Text(
                 text = phase.message,
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.error,
-                modifier = Modifier.padding(start = spacingL, end = spacingL, bottom = spacingL),
+                modifier = Modifier.padding(vertical = spacingM),
             )
             is ServerCategoryManagerPhase.Ready -> {
                 if (phase.categories.isEmpty()) {
@@ -2286,7 +2291,7 @@ private fun ServerCategoryManagerSheet(
                         text = strings.empty,
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(start = spacingL, end = spacingL, bottom = spacingL),
+                        modifier = Modifier.padding(vertical = spacingM),
                     )
                 } else {
                     LibraryCategoryManager(
@@ -2295,8 +2300,11 @@ private fun ServerCategoryManagerSheet(
                         },
                         onVisibilityChanged = onVisibleChange,
                         onOrderChanged = onReorder,
-                        modifier = Modifier.fillMaxWidth().weight(1f),
-                        contentPadding = PaddingValues(start = spacingL, end = spacingL, bottom = spacingL),
+                        modifier = Modifier.fillMaxWidth(),
+                        contentPadding = PaddingValues(
+                            top = spacingS,
+                            bottom = spacingS,
+                        ),
                     )
                 }
             }
@@ -2332,58 +2340,45 @@ private fun serverCategoryManagerStrings(): ServerCategoryManagerStrings =
  * 聚合模式（搜索 / 收藏 / 聚合历史 / 详情判同）。开关状态绑定 [ServerProfile.participatesInAggregation]，
  * 切换即时通过 [onParticipatesChange] 回调持久化（乐观更新 + 失败回滚由状态层承担）。
  *
- * 与「管理分类」弹窗一致，采用居中面板 [YanamixCenteredPanel] 承载，避免底部 sheet 手势冲突。
- * 该弹窗仅含开关（无自身拖拽手势），故用 [YanamixPanelHeight.WrapContent]：高度随服务器条目数量伸缩，
- * 服务器较少时贴合内容，较多时以窗口高度的比例为上限（R6）。
+ * 与「媒体库管理」弹窗一致，使用 [YanamixDialog] 与底部 [YanamixDialogActions]；服务器行复用
+ * [YanamixSwitchRow] 并显式使用对话框容器色，避免浅色纯白块或深色纯黑块。
  */
 @Composable
-private fun AggregationServerManagerSheet(
+internal fun AggregationServerManagerSheet(
     servers: List<ServerProfile>,
     onParticipatesChange: (ServerId, Boolean) -> Unit,
     onDismiss: () -> Unit,
 ) {
     val strings = aggregationServerManagerStrings()
-    YanamixCenteredPanel(
+    YanamixDialog(
+        title = strings.title,
         onDismissRequest = onDismiss,
-        maxWidth = 360.dp,
-        heightMode = YanamixPanelHeight.WrapContent,
+        confirmButton = {
+            YanamixDialogActions(
+                primaryText = strings.close,
+                onPrimaryClick = onDismiss,
+            )
+        },
     ) {
-        YanamixPanelHeader(
-            title = strings.title,
-            onClose = onDismiss,
-            closeContentDescription = strings.close,
-        )
         if (servers.isEmpty()) {
             Text(
                 text = strings.empty,
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(start = spacingL, end = spacingL, bottom = spacingL),
+                modifier = Modifier.padding(vertical = spacingM),
             )
         } else {
             LazyColumn(
-                modifier = Modifier.fillMaxWidth().weight(1f, fill = false),
-                contentPadding = PaddingValues(start = spacingL, end = spacingL, bottom = spacingL),
-                verticalArrangement = Arrangement.spacedBy(spacingS),
+                modifier = Modifier.fillMaxWidth(),
             ) {
                 items(servers, key = { it.id.value }) { server ->
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(
-                            text = server.name.ifBlank { server.baseUrl },
-                            style = MaterialTheme.typography.bodyLarge,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f),
-                        )
-                        Spacer(Modifier.width(spacingS))
-                        Switch(
-                            checked = server.participatesInAggregation,
-                            onCheckedChange = { checked -> onParticipatesChange(server.id, checked) },
-                        )
-                    }
+                    YanamixSwitchRow(
+                        title = server.name.ifBlank { server.baseUrl },
+                        checked = server.participatesInAggregation,
+                        onCheckedChange = { checked -> onParticipatesChange(server.id, checked) },
+                        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        contentPadding = PaddingValues(horizontal = spacingL),
+                    )
                 }
             }
         }
@@ -2444,7 +2439,7 @@ private fun serverManagementIconStrings(): ServerManagementIconStrings =
             editTags = "编辑标签",
             switchToLeadingIconPresentation = "切换为左侧图标",
             switchToBackgroundIconPresentation = "切换为背景图标",
-            manageCategories = "管理分类",
+            manageLibraries = "媒体库管理",
             aggregationManagement = "聚合服务器管理",
         )
         else -> ServerManagementIconStrings(
@@ -2453,7 +2448,7 @@ private fun serverManagementIconStrings(): ServerManagementIconStrings =
             editTags = "Edit tags",
             switchToLeadingIconPresentation = "Switch to leading icon",
             switchToBackgroundIconPresentation = "Switch to background icon",
-            manageCategories = "Manage categories",
+            manageLibraries = "Manage libraries",
             aggregationManagement = "Aggregation servers",
         )
     }
@@ -2464,7 +2459,7 @@ private data class ServerManagementIconStrings(
     val editTags: String,
     val switchToLeadingIconPresentation: String,
     val switchToBackgroundIconPresentation: String,
-    val manageCategories: String,
+    val manageLibraries: String,
     val aggregationManagement: String,
 )
 
