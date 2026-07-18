@@ -2,6 +2,34 @@
 
 本文件承载 `docs/stages/stage-8-ui-navigation-plan.md` 中迁移出的稳定执行留痕与详细修订说明。Stage 8 主计划只保留当前计划、版本号和修改日期索引。
 
+## v1.214：播放器弹幕按钮使用实心三态图标（2026-07-18）
+
+状态：**实现完成；Stage 8 小变更。**
+
+用户复核后明确播放器弹幕按钮不再复用设置主页的 `danmaku_line`，改为 MingCute 实心三态：总开关关闭使用 `danmaku_off_fill`；开启但尚未匹配使用 `danmaku_fill`；开启且匹配成功使用 `danmaku_on_fill`。`ui:foundation` 在同一 `MingCuteIcons` 来源内追加三个官方向量，保留固定提交与 Apache-2.0 追溯信息，并按 SVG `fill-rule=evenodd` 使用 `PathFillType.EvenOdd`；设置主页继续使用 `DanmakuLine`。
+
+feature 层从既有 `DanmakuPanelState.config.enabled` 与 `currentDanmakuCount` 投影为 `PlayerDanmakuIconState`，video-player-ui 穷举映射具体向量，再经 common `VideoPlayerUi`、Android actual、Desktop actual 与独立透明 overlay 窗口传递到按钮。关闭状态优先；`currentDanmakuCount == null` 表示未匹配，非 null（包括 0 条）表示匹配流程成功。媒体切换时先清空旧匹配信息，避免新媒体短暂沿用上一集的 on 状态。未新增 repository、domain 字段、用户文案或第三方依赖。
+
+验证：feature-player 单元测试覆盖关闭优先、开启未匹配、匹配 0 条与正数；video-player-ui 单元测试穷举三态到 `DanmakuOffFill` / `DanmakuFill` / `DanmakuOnFill`，并继续锁定音轨 `MusicNote`。四个本地 path 与官方固定 revision 逐字符（忽略空白）一致；off / 普通 / on 官方图形已栅格化人工检查，禁止标记、无标记与勾选标记清晰可辨。`:shared:ui:foundation:check`、`:shared:feature:player:check`、`:shared:feature:settings:check`、`:shared:video-player:video-player-ui:check`、四模块 Android common 编译及 Android Mobile、Android TV、Desktop 集成编译全部 `BUILD SUCCESSFUL`。
+
+## v1.213：设置与播放器统一音轨、弹幕图标（2026-07-18）
+
+状态：**实现完成；Stage 8 小变更。**
+
+用户最终指定默认音轨语言与播放器音轨菜单统一使用 Material `MusicNote`，设置主页弹幕入口与播放器弹幕按钮统一使用 MingCute Icons 的 `danmaku_line`。`ui:foundation` 新增唯一共享 `MingCuteIcons.DanmakuLine` `ImageVector`，直接复用官方 24×24 可见 path，并在定义旁记录官方仓库、固定提交 `490ddfc916056b847d1b3b011de1a8efb7670adf` 与 Apache-2.0 许可证；消费端不复制 SVG path，也不引入完整第三方图标依赖。播放器手势音量 HUD 仍使用 `VolumeUp`，未把音轨语义变更误扩散到真实音量控制。
+
+验证：设置 Desktop 生产测试增加精确图标对象断言，并重新输出顶部/底部真实截图；人工检查确认 `MusicNote` 与 MingCute 弹幕轮廓在 24dp、`onSurfaceVariant` tint 下清晰且不改变行布局。播放器 commonTest 锁定音轨/弹幕映射，设置与播放器复用同一 `DanmakuLine` 对象。`:shared:ui:foundation:check`、`:shared:feature:settings:check`、`:shared:video-player:video-player-ui:check`、三个模块 Android common 编译及 Android Mobile、Android TV、Desktop 集成编译全部 `BUILD SUCCESSFUL`；旧 `Headphones`、`FeaturedVideo` 与播放器弹幕 `Chat` 引用已从目标模块清除。
+
+## v1.212：设置主页滚动与九项入口图标（2026-07-18）
+
+状态：**实现完成；Stage 8 小变更。**
+
+设置主页原根 `Column(fillMaxSize)` 没有页面级滚动，文件内既有 `verticalScroll` 只属于语言选择弹窗；紧凑高度下底部“诊断信息”无法访问。现将标题、假数据提示与全部设置项纳入同一个 `verticalScroll(rememberScrollState())` 页面容器，不改变弹窗、导航回调、状态更新或缓存清理时机。
+
+主页九项统一由本地 `SettingsHomeEntryRow` 承载 24dp 前导图标：外观 / Palette、应用语言 / Language、音轨 / Headphones、字幕 / ClosedCaption、交互 / Tune、弹幕 / FeaturedVideo、聚合 / MergeType、缓存 / DeleteSweep、诊断 / BugReport。用户复核后，初版表示音量控制的 VolumeUp 与聊天气泡 Chat 已在提交前替换；“清理缓存”同时移动到“诊断信息”正上方，其余项目相对顺序不变。图标统一使用 `onSurfaceVariant`，`contentDescription = null`，由原行标题承担无障碍语义；原文字、摘要、分隔线、禁用态与缓存错误颜色保持不变。没有扩展共享行 API 或新增依赖。
+
+验证：新增生产 `SettingsScreen` Desktop 测试，在 `360dp × 320dp` 受限视口中证明“诊断信息”初始不可见、`performScrollTo()` 后可见且点击回调只触发一次；逐项断言九个图标均存在且尺寸为 24dp，并以行 bounds 锁定“聚合与优选 → 清理缓存 → 诊断信息”顺序。测试同时输出顶部/底部真实组合截图并验证非单色，人工检查确认标题、文本、图标与分隔线清晰且无重叠。`:shared:feature:settings:check`、`:shared:feature:settings:compileAndroidMain` 以及 Mobile、TV、Desktop 三端集成编译全部 `BUILD SUCCESSFUL`。
+
 ## v1.211：TypeOrder 归位 overlay 与最终真实行零跳变（2026-07-18）
 
 状态：**实现完成；Stage 8 小变更。**

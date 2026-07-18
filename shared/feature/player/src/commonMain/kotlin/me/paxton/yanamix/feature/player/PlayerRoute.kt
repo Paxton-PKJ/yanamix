@@ -34,6 +34,7 @@ import me.paxton.yanamix.videoplayer.api.PlayerError
 import me.paxton.yanamix.videoplayer.api.PlayerMedia
 import me.paxton.yanamix.videoplayer.api.PlayerPosition
 import me.paxton.yanamix.videoplayer.api.PlayerResult
+import me.paxton.yanamix.videoplayer.ui.PlayerDanmakuIconState
 import me.paxton.yanamix.videoplayer.ui.PlayerOverlayInteractionOptions
 import me.paxton.yanamix.videoplayer.ui.VideoPlayerUi
 
@@ -205,12 +206,27 @@ fun PlayerRoute(
                     },
                     danmakuContent = danmakuController?.danmakuContent,
                     danmakuPanelContent = danmakuController?.panelContent,
+                    danmakuIconState = danmakuController?.panelState?.let { panelState ->
+                        resolvePlayerDanmakuIconState(
+                            enabled = panelState.config.enabled,
+                            currentDanmakuCount = panelState.currentDanmakuCount,
+                        )
+                    } ?: PlayerDanmakuIconState.Disabled,
                     interactionOptions = interactionConfig.toOverlayOptions(),
                 )
             }
             else -> LoadingState(message = "正在准备播放…")
         }
     }
+}
+
+internal fun resolvePlayerDanmakuIconState(
+    enabled: Boolean,
+    currentDanmakuCount: Int?,
+): PlayerDanmakuIconState = when {
+    !enabled -> PlayerDanmakuIconState.Disabled
+    currentDanmakuCount == null -> PlayerDanmakuIconState.EnabledUnmatched
+    else -> PlayerDanmakuIconState.EnabledMatched
 }
 
 // Maps the persisted interaction/overlay config to the video-player-ui layer's own options type. The two

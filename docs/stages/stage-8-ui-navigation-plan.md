@@ -544,11 +544,16 @@ Stage 8 统一图片加载体验，作为 v1.76 媒体库图片可见顺序加�
 - `Settings`：
   - 使用统一 settings section、settings row、switch row、selection row。
   - 播放语言设置继续使用现有 data 层偏好，不引入 Stage 7 缓存功能。
+<!-- v1.212: 设置主页滚动与入口图标（小变更）：标题、提示与全部设置项进入同一页面级滚动容器；九个主页项目增加各自语义对应的统一前导图标；用户复核后音轨使用 Headphones、弹幕使用 FeaturedVideo，清理缓存移动到诊断信息正上方。 -->
+<!-- v1.213: 音轨与弹幕图标统一（小变更）：保留 v1.212 历史；设置与播放器音轨入口改用 MusicNote，弹幕入口统一复用 ui:foundation 的 MingCute danmaku_line。 -->
+  - 设置主页从标题到“诊断信息”使用同一纵向滚动容器；外观、应用语言、默认音轨语言、默认字幕语言、交互与界面选项、弹幕、聚合与优选、清理缓存、诊断信息均显示独立的装饰性前导图标，其中音轨使用 `MusicNote`、弹幕使用共享 `MingCuteIcons.DanmakuLine`；保持原文字、摘要、分隔线和点击语义。“清理缓存”固定在“诊断信息”正上方。
 - `Diagnostics`：
   - 增加 adaptive/profile 与 backend 信息的可扫描分组。
   - 保持诊断信息显式，不把真实错误伪装成正常无数据。
 - `Player` / `video-player-ui`：
   - 控制按钮、进度条、轨道选择入口走 wrapper。
+<!-- v1.214: 播放器弹幕按钮实心三态（小变更）：关闭使用 danmaku_off_fill，开启未匹配使用 danmaku_fill，开启已匹配使用 danmaku_on_fill；设置主页继续使用 danmaku_line。 -->
+  - 播放器音轨菜单使用 `MusicNote`；弹幕按钮按关闭 / 开启未匹配 / 开启已匹配状态分别使用 `MingCuteIcons.DanmakuOffFill` / `DanmakuFill` / `DanmakuOnFill`，设置主页弹幕入口继续使用 `DanmakuLine`；音量 HUD 继续使用 `VolumeUp`。
   - 按 `InputMode` 预留 touch/pointer/remote 控制层布局入口。
   - 不在本阶段新增 DPAD 特殊按键、焦点记忆或复杂 focus state。
 <!-- v1.119: 用户补充播放器区域不覆盖侧边栏。 -->
@@ -770,6 +775,9 @@ $env:PATH = "${env:JAVA_HOME}\bin;$env:PATH"
 
 | Date | Version |
 |---|---|
+| 2026-07-18 | v1.214 |
+| 2026-07-18 | v1.213 |
+| 2026-07-18 | v1.212 |
 | 2026-07-18 | v1.211 |
 | 2026-07-17 | v1.210 |
 | 2026-07-16 | v1.209 |
