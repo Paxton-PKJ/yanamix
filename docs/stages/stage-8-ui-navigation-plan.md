@@ -45,21 +45,29 @@ Stage 8 当前有效计划是：在 `docs/architecture/01-navigation-map.md` 已
 <!-- v1.207: 自动滚动与让位动画正交化（小变更，见 ADR-0042 v1.18）：位移 spring 只动画 index 换位，consumed scroll 在 placement 阶段即时应用；已有冻结轨道时，新进入视口行不再启用第二套 Lazy placement 动画。 -->
 <!-- v1.208: TypeOrder 单一让位动画权威（小变更，见 ADR-0042 v1.19）：删除全部 Lazy placement 动画与回退；从单个 committed 可见参考槽位推导全列表非活动行轨道，根层 overlay 统一覆盖视口内外及自动滚动场景。 -->
 <!-- v1.209: TypeOrder 按钮换位复用唯一 overlay 动画（小变更，见 ADR-0042 v1.20）：上移/下移冻结全 draft 轨道、提交最终顺序并由同一 Animatable 完成换位；v1.199-v1.208 的按钮即时落槽规则已废弃 / Superseded。 -->
+<!-- v1.210: 聚合内容逐服务器渐进加载与重试（中变更，见 ADR-0042 v1.21）：v1.137-v1.178 中列表型聚合等待全部服务器、详情判同失败即少卡的实现语义已废弃 / Superseded；改为预建服务器骨架、逐分区提交、既有 RetrySpec 自动退避与耗尽后单服务器手动重试。 -->
+<!-- v1.212: 详情跨服 Missing 与统一终态布局（小变更，见 ADR-0042 v1.23）：v1.211 的四组排序与仅 Degraded 底部手动重试呈现已废弃 / Superseded；改为五组排序、三终态统一布局与显式手动重试，并增加帧率。 -->
+<!-- v1.211: 详情跨服卡片状态排序与过渡（小变更，见 ADR-0042 v1.22）：v1.210 只把 NotFound 后置、v1.177 使用优选星的呈现已废弃 / Superseded；改为 Match → Loading → Degraded → NotFound 稳定分组、内容 crossfade、跨组 placement animation、中下部检测提示与优选大拇指。 -->
+详情页“其他服务器上的同一部”rail 当前按 `Match → Loading → Missing → Degraded → NotFound` 稳定分组；同组内保持参与服务器原始顺序。partition 与 episode evaluation 共同决定展示状态：当前服务器 partition 成功命中时保持 Match，其他服务器 Checking 为 Loading，缺少当前集为 Missing，其他单集不可用/评估失败为 Degraded，成功未匹配为 NotFound。卡片以 server id 为稳定 key，状态跨组时平滑换位，同一服务器五种状态在固定尺寸内淡入淡出；Loading 卡保留上部服务器名，并在下方显示加载圈与本地化提示。Missing/Degraded/NotFound 统一为状态类型图标、同位置提示文本与底部重试图标按钮。匹配卡新增真实帧率行，无值整行省略。自动优选右上角圆标继续使用大拇指，当前服务器勾和纯展示语义不变。
+<!-- v1.215: 聚合分区复用页面刷新按钮并压缩标题间距（小变更）：v1.214 新建独立固定槽组件的方案已废弃 / Superseded；三页直接复用 YanamixRefreshButton，按钮内部淡入淡出，标题行不增加额外 item spacing。 -->
+<!-- v1.214: 聚合分区前导动作图标与动画槽（小变更；已废弃 / Superseded by v1.215）：v1.213 的“仅 Degraded 显示文字重试、Success 无动作”已废弃；改为 Loading 加载圈、所有终态重试图标共享自建固定尺寸前导槽。 -->
+<!-- v1.213: 聚合分区标题状态前置（小变更；已废弃 / Superseded by v1.214）：搜索、收藏、历史的单服务器 Loading 加载圈与 Degraded 文字重试按钮移到服务器名称之前；错误文本保留在标题行下方。 -->
+聚合搜索、收藏、历史与详情页“其他服务器上的同一部”当前均以服务器为独立加载单元：页面/rail 在取得服务器清单后立即展示全部分区或卡片，快服务器结果不等待慢服务器。单服务器 `ExternalFailure` 在既有 RetrySpec 预算内保持 Loading 并自动退避重试，确定性错误直接 Degraded；自动预算耗尽后为 Degraded 提供手动重试，详情 Missing 与 NotFound 也允许用户显式触发同一单服务器重试，但仍不自动重试。刷新保留旧 items 并渐进替换。详情判同明确区分匹配、成功未匹配与失败，未匹配卡保留并稳定移至 rail 末尾；匹配卡 Primary 海报异步完成使用既有 pending-visible 图片过渡，同步内存命中不重复动画。该变更不修改聚合范围、自动 RetrySpec 资格/预算、自动优选算法、播放目标、选轨、active server 或导航契约。
+聚合搜索、收藏、历史的每个服务器分区标题行直接复用既有 `YanamixRefreshButton`：Loading 使用按钮既有 refreshing 态，Success/Degraded 等所有请求终态显示 Refresh 重试图标；按钮内容在原容器内淡入淡出，服务器名称位置不随状态改变。标题行使用 `Arrangement.Start`，不再叠加额外 item spacing，按钮自身视觉边界到标题只保留 `spacingXS`。重试入口只显示图标，分区调用传入本地化“重试”作为无障碍描述；其他页面刷新按钮仍沿用默认“刷新”。Degraded 错误文本继续位于标题行下方；旧 rail 内容、单服务器回调和状态机不因标题排布改变。
+<!-- v1.216: TypeOrder live Lazy 与真实行内让位重构（中变更增量，见 ADR-0042 v1.24）：v1.200-v1.209 的冻结 absolute 槽位、consumed-scroll 位移、根层全列表 displacement/release/button 副本动画已废弃 / Superseded；改为稳定 startOrder、当前真实 Lazy 可见槽位、真实行内 translation 与显式 settle 事务。 -->
+<!-- v1.217: TypeOrder 归位目标坐标修复（小变更，见 ADR-0042 v1.25）：release overlay 从 startOrder 物理槽映射 final insertion，并以实时 -viewportStartOffset 转为 root 坐标；不改变 insertion resolver。 -->
+<!-- v1.221: 并行分支合并编号校准（小变更）：保留聚合 UX 线 v1.210-v1.215，将 UI quickfix 线顺延为 v1.216-v1.220；ADR-0042 的 TypeOrder 修订同步顺延为 v1.24-v1.25。仅消除版本碰撞并同步 history，不改变 Current Plan 功能语义。 -->
 <!-- v1.188: 拖拽插入单槽位步进（小变更）：v1.187 允许一次指针更新跨越多个目标槽位的方式已废弃 / Superseded；普通事件最多跨一项，自动滚动逐帧跨一项。 -->
 跨服卡片分辨率统一显示为 `2160p`、`1080p` 等短边逐行值，内部与服务器间 Resolution criterion 直接比较该数字。HDR 分类同时消费 `videoRangeType`/`videoRange` 并覆盖 `dolbyvision` 等别名；固定内部音频等级改为无损、现代有损、核心有损、传统有损、未识别、缺失。Detailed 的 HDR/音频编码行增加编辑按钮和“上半列表 + 下半拖动标签”弹窗，只有空列表或完整排列全部类型时可保存；自定义顺序只影响服务器间对应 criterion，Basic 与内部固定选择不变。已保存顺序在行名称后以自动换行标签展示。
-类型顺序弹窗由编辑器根 `Box` 唯一承载按下即拖手势；列表卡片、拖拽手柄和待排序标签只上报当前根坐标 bounds，不再各自注册拖拽检测器。根节点按下时只命中当前 draft 所属区域的来源，过滤重组后残留的旧 bounds；越过 Compose 触摸阈值后接管移动、结束与取消，取消时恢复起始顺序。
-拖拽视觉独立渲染在编辑器根 `Box` 的浮动层中，保持抓取锚点跟随最新根坐标。指针位于上方排序视口时，拖拽项以卡片样式显示并在列表当前位置保留真实高度占位；指针离开时，该项立即从列表布局移除并以标签样式显示，下方标签流为活动来源保留透明标签槽位。跨区形态不依赖松手提交，也不依赖 `LazyColumn` item 继续存活。
-列表让位在拖拽开始、preview 尚未提交时冻结 absolute 槽位坐标系：保存参考槽位 index/center/extent，以及移除活动项后的原始候选槽位索引。运行中只以浮动卡片视觉中心越过的冻结候选槽数量决定真实插入槽位，当前 preview 的 key/offset/center 不得反馈进目标计算。拖拽期间关闭 placement animation；v1.188/v1.189 的相邻槽位限制同样已废弃，同一渲染帧只消费最新指针快照但不截断合法目标槽位。
-当拖拽预览使列表首个 stable key 发生变化且 `firstVisibleItemIndex == 0` 时，必须在写入新 draft/session 前调用 `LazyListState.requestScrollToItem(0, firstVisibleItemScrollOffset)`。这会让下一次重测量继续以 absolute index 0 为视口锚点，而不是让 `LazyColumn` 追随已移动到 index 1 的旧首项 key；若列表已经滚动到中间位置，则不得强制回到顶部。
-首项锚点请求后，状态更新完成还必须按同一个 index/offset 调用 `scrollToItem`，因为 key 维护可能在状态变更后的布局阶段再次移动新晋首项；该调用不得使用固定延迟，只在首项 key 变化且视口位于 index 0 时执行。
-弹窗内所有会改变排序 draft 的按钮和标签操作（上移、下移、移除、恢复默认、添加）必须经过同一个状态更新入口，不能直接赋值 `draft`，否则会绕过首项锚点修复。
-拖拽浮层必须与 `TypeOrderListRow` 使用相同的外部 shape、行内 padding 和操作位测量：Material3 `IconButton` 的三个操作位使用 48.dp 等效视觉槽，拖拽手柄使用 24.dp；浮层可以改变颜色、阴影和边框表达拾起态，但不得因裸 `Icon` 或更小 typography 造成卡片尺寸缩小。
-拖拽形态边界以弹窗真实分割线 bounds 为准：指针 y 小于分割线顶部时一律显示卡片，指针位于分割线或其下方时一律显示标签；排序列表自身 bounds 只用于自动滚动和可见行插入计算，不得再作为卡片/标签形态边界。
-当排序列表内容超过视口时，拖拽指针靠近列表顶部/底部边缘会持续滚动 `LazyColumn`；每帧只把 `scrollBy` 返回的实际 consumed delta 累加到拖拽 session，并用该位移整体平移冻结槽位后重新解析 draft。离开列表、松手或取消时清零滚动增量。
-`LazyListState.layoutInfo.visibleItemsInfo` 只允许在拖拽开始、preview 尚未提交时捕获参考槽位；拖拽运行中不得再用当前 key/offset/index 反推目标。离屏旧 bounds 不参与，preview 整列瞬态偏移也不能改变同一卡片中心对应的 insertion index。
-边缘自动滚动在顶部与底部均按 pointer 进入 48.dp edge 区的距离线性变化，最大步长固定为 `4.dp`/帧，避免逐帧累积后滚动过快而越过目标卡片；浮动卡片中心只用于插入阈值，不参与滚动触发。
-插入阈值使用拖拽浮动卡片中心 y；根据抓取锚点和列表项高度从指针位置换算中心，避免从卡片底部抓取时指针提前越过多个行中心。鼠标指针 y 仍仅用于边缘自动滚动触发。
-拖拽过程将最新指针跟手位置与草稿重排提交拆开：同一渲染帧内密集到达的普通指针事件只提交一次最新位置，自动滚动帧使用累计实际位移平移冻结槽位后解析目标。跨区判定只接受排序列表视口内的指针，拖到标题或分割线区域不会误触发重排；缺少冻结几何时保留当前插入槽位，避免把目标重置到首位。
+类型顺序弹窗提取为 `feature:settings` 内独立模块；编辑器根 `Box` 是唯一 pointer 生命周期所有者。上方列表只有显式 DragHandle 可直接起拖，下方标签整块直接起拖；行和标签只注册/注销当前 root bounds。越过 Compose touch slop 后根节点接管移动、结束与取消，Lazy 节点回收、形态切换或重组不得终止会话。
+拖拽事务使用稳定的 `draft / startOrder / baseOrder / previewOrder`：Dragging 与 Settling 期间真实 Lazy keyed 顺序保持 `startOrder`，preview 只决定让位目标与最终结果。取消恢复 `startOrder`；正常结束等待视觉收敛后只提交一次弹窗 draft；设置持久化仍只由“保存”触发。外部 `initialOrder` 只有值真实变化且当前事务空闲时才同步，交互完成本身不得用旧输入回滚本地草稿。
+卡片/标签形态边界继续读取弹窗真实分割线：分割线上方显示列表卡片，分割线及以下显示标签。列表来源留在上方时源行保留真实高度但透明，移到下方时折叠为零高；标签进入上方时只在 Lazy 末尾增加固定透明测量占位，用真实列表卡片高度补足新增一行和滚动范围。
+插入 resolver 每帧只读取当前 `LazyListState.layoutInfo.visibleItemsInfo`：排除活动项与测量占位，把当前真实行 key 映射到 `baseOrder` index，并用浮动卡片视觉中心越过的真实可见槽位中心得到 insertion。列表来源保留源高度时，后续真实槽位中心不得人为上移；指针位于当前可见范围之外时只推进到可见边界，后续由 edge scroll 暴露新候选继续前进。
+非活动行只在自己的真实 Lazy item 内使用 `Animatable<Float>` 与 `graphicsLayer.translationY`，目标为 preview index 与当前布局 index 的槽位差；不得再生成全列表根层副本、scroll displacement 或 Lazy placement fallback。真实 LazyColumn 继续统一负责滚动、裁剪、节点回收和新行进入视口。活动项由根层唯一 overlay 跟手和归位，overlay host 必须使用 `matchParentSize()`，不得以 `fillMaxSize()` 参与父测量并移动整个弹窗。
+active overlay 的 release target 必须使用提交后真实卡片的物理槽坐标，而不能把 insertion 使用的 `baseIndex` 直接套到仍保留全高 source 的 `startOrder` layout。活动源可见时从当前 source center 按 `insertionIndex-originIndex` 槽距推导；source 不可见时先把参考 `baseIndex` 映射为当前 physical slot。`LazyListItemInfo.offset` 转 root 坐标必须减去实时 `layoutInfo.viewportStartOffset`，不得以固定 4px 补偿 content padding。该修正只属于归位几何，不反馈 insertion resolver。
+交互阶段显式分为 Idle、Dragging、Settling 与 ButtonMoving。Settling 等待当前可见受影响行和活动 overlay 完成后原子提交/回滚，不使用固定延迟；单项列表归位使用当前活动 Lazy 槽位。上移/下移按钮复用同一真实行 translation，完成后经首项 `requestScrollToItem` 与 post-commit `scrollToItem` 提交；添加、移除和恢复默认继续经过统一 draft 入口。
+边缘自动滚动保留顶部/底部 48.dp 触发区和 `4.dp`/帧最大增量。每次真实 `scrollBy` 后重新读取 live layout 解析 insertion；离开 edge、跨到标签区、松手、取消或到达边界后停止，不累计自定义 scroll displacement。卡片中心只用于插入，裸 pointer y 只用于 edge delta。
+拖拽浮层继续复用真实列表卡片的 shape、padding、48.dp 操作槽与 24.dp 手柄，拾起态只允许轻微 `1.03x` 缩放和基础阴影。首项 stable-key 双阶段视口锚点、完整排列保存门、空顺序表示默认以及现有 i18n 文案保持不变。
 <!-- v1.178: 跨服务器两阶段优选与“聚合与优选”设置子页（中变更，见 ADR-0042 v1.6）：v1.159/v1.177 的当前服务器不参评、feature 侧 current quality 投影与固定服务器间比较顺序已废弃 / Superseded。 -->
 详情来源比较先在每台服务器内部固定选择代表音轨与最佳 source，再按用户策略进行服务器间排名。内部音轨层级固定为用户持久化选择 → 应用有效默认语言组最佳 → 默认标记组最佳 → 第一条；source 固定按分辨率 → HDR → 帧率 → 视频码率 → 音频编码 → 声道 → 音频码率 → 播放方式，完全相同时保留服务端顺序。当前服务器等待详情已有 source 解析终态后复用全部 source 参评，不重复解析；基础/详细设置仅改变服务器间八项字典序，不影响内部选择，视频编码不参评。Settings 新增栈内“聚合与优选”子页并迁入既有聚合总开关，提供默认开启的自动优选开关、画质/直放/音频基础预设及全部八项详细排序；关闭自动优选仍保留各卡内部最佳版本和三栏信息，已加载候选只本地重排，真实播放状态不变。
 <!-- v1.177: 跨服务器海报卡密度与悬停修订（小变更）：v1.176 的完成态“可用/可直放”胶囊、底部自动优选文字容器和只缩放背景的高亮方式已废弃 / Superseded。 -->
@@ -546,11 +554,16 @@ Stage 8 统一图片加载体验，作为 v1.76 媒体库图片可见顺序加�
 - `Settings`：
   - 使用统一 settings section、settings row、switch row、selection row。
   - 播放语言设置继续使用现有 data 层偏好，不引入 Stage 7 缓存功能。
+<!-- v1.218: 设置主页滚动与入口图标（小变更）：标题、提示与全部设置项进入同一页面级滚动容器；九个主页项目增加各自语义对应的统一前导图标；用户复核后音轨使用 Headphones、弹幕使用 FeaturedVideo，清理缓存移动到诊断信息正上方。 -->
+<!-- v1.219: 音轨与弹幕图标统一（小变更）：保留 v1.218 历史；设置与播放器音轨入口改用 MusicNote，弹幕入口统一复用 ui:foundation 的 MingCute danmaku_line。 -->
+  - 设置主页从标题到“诊断信息”使用同一纵向滚动容器；外观、应用语言、默认音轨语言、默认字幕语言、交互与界面选项、弹幕、聚合与优选、清理缓存、诊断信息均显示独立的装饰性前导图标，其中音轨使用 `MusicNote`、弹幕使用共享 `MingCuteIcons.DanmakuLine`；保持原文字、摘要、分隔线和点击语义。“清理缓存”固定在“诊断信息”正上方。
 - `Diagnostics`：
   - 增加 adaptive/profile 与 backend 信息的可扫描分组。
   - 保持诊断信息显式，不把真实错误伪装成正常无数据。
 - `Player` / `video-player-ui`：
   - 控制按钮、进度条、轨道选择入口走 wrapper。
+<!-- v1.220: 播放器弹幕按钮实心三态（小变更）：关闭使用 danmaku_off_fill，开启未匹配使用 danmaku_fill，开启已匹配使用 danmaku_on_fill；设置主页继续使用 danmaku_line。 -->
+  - 播放器音轨菜单使用 `MusicNote`；弹幕按钮按关闭 / 开启未匹配 / 开启已匹配状态分别使用 `MingCuteIcons.DanmakuOffFill` / `DanmakuFill` / `DanmakuOnFill`，设置主页弹幕入口继续使用 `DanmakuLine`；音量 HUD 继续使用 `VolumeUp`。
   - 按 `InputMode` 预留 touch/pointer/remote 控制层布局入口。
   - 不在本阶段新增 DPAD 特殊按键、焦点记忆或复杂 focus state。
 <!-- v1.119: 用户补充播放器区域不覆盖侧边栏。 -->
@@ -772,6 +785,18 @@ $env:PATH = "${env:JAVA_HOME}\bin;$env:PATH"
 
 | Date | Version |
 |---|---|
+| 2026-07-18 | v1.221 |
+| 2026-07-18 | v1.220 |
+| 2026-07-18 | v1.219 |
+| 2026-07-18 | v1.218 |
+| 2026-07-18 | v1.217 |
+| 2026-07-17 | v1.216 |
+| 2026-07-17 | v1.215 |
+| 2026-07-17 | v1.214 |
+| 2026-07-17 | v1.213 |
+| 2026-07-17 | v1.212 |
+| 2026-07-17 | v1.211 |
+| 2026-07-17 | v1.210 |
 | 2026-07-16 | v1.209 |
 | 2026-07-16 | v1.208 |
 | 2026-07-16 | v1.207 |

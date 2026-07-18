@@ -7,11 +7,15 @@ import kotlin.test.assertIs
 import kotlin.test.assertTrue
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import me.paxton.yanamix.data.aggregation.AggregateContentUseCase
+import me.paxton.yanamix.data.aggregation.ServerPartitionUpdate
 import me.paxton.yanamix.domain.aggregation.PartitionStatus
 import me.paxton.yanamix.domain.aggregation.ServerPartition
 import me.paxton.yanamix.domain.aggregation.ServerPartitioned
@@ -56,6 +60,8 @@ class AggregateSearchStateTest {
         useCase.gate = gate
         holder.forceRefresh()
         scope.advanceUntilIdle()
+        holder.forceRefresh()
+        scope.runCurrent()
 
         val mid = assertIs<AggregateSearchUiState.Content>(holder.state.value)
         assertTrue(mid.isRefreshing)
@@ -109,6 +115,34 @@ class AggregateSearchStateTest {
         assertIs<AggregateSearchUiState.Content>(holder.state.value)
     }
 
+    @Test
+    fun serverSkeletonIsVisibleBeforeIndividualPartitionsComplete() = runTest {
+        val scope = TestScope(StandardTestDispatcher(testScheduler))
+        val useCase = MutableAggregateContentUseCase(partitioned(), progressive = true)
+        val holder = AggregateSearchStateHolder(useCase, scope)
+        holder.updateQuery("series")
+        holder.search()
+        scope.runCurrent()
+
+        val skeleton = assertIs<AggregateSearchUiState.Content>(holder.state.value)
+        assertEquals(listOf(PartitionStatus.Loading, PartitionStatus.Loading), skeleton.partitions.map { it.status })
+
+        useCase.completePartition(serverA.id)
+        scope.runCurrent()
+
+        val partial = assertIs<AggregateSearchUiState.Content>(holder.state.value)
+        assertEquals(PartitionStatus.Success, partial.partitions[0].status)
+        assertEquals(PartitionStatus.Loading, partial.partitions[1].status)
+        assertEquals("Breaking Bad", (partial.partitions[0].items.single() as SearchResult.Media).item.title)
+
+        useCase.completePartition(serverB.id)
+        scope.advanceUntilIdle()
+        assertEquals(
+            listOf(PartitionStatus.Success, PartitionStatus.Success),
+            assertIs<AggregateSearchUiState.Content>(holder.state.value).partitions.map { it.status },
+        )
+    }
+
     private fun partitioned(): ServerPartitioned<SearchResult> = ServerPartitioned(
         partitions = listOf(
             ServerPartition(
@@ -142,31 +176,72 @@ class AggregateSearchStateTest {
     private class MutableAggregateContentUseCase(
         private val result: ServerPartitioned<SearchResult>,
         failFirstLoad: Boolean = false,
+        private val progressive: Boolean = false,
     ) : AggregateContentUseCase {
         var failNext: Boolean = failFirstLoad
         var gate: CompletableDeferred<Unit>? = null
         var searchCount: Int = 0
+        private val partitionGates = result.partitions.associate { it.server.id to CompletableDeferred<Unit>() }
 
-        override suspend fun search(
+        fun completePartition(serverId: ServerId) {
+            partitionGates.getValue(serverId).complete(Unit)
+        }
+
+        override fun search(
             keyword: String,
             mediaTypes: Set<MediaType>,
             includePeople: Boolean,
-        ): DomainResult<ServerPartitioned<SearchResult>> {
+        ): Flow<DomainResult<ServerPartitionUpdate<SearchResult>>> = flow {
             searchCount++
             gate?.await()
-            return if (failNext) {
-                DomainResult.Failure(DomainError.ExternalFailure("refresh failed"))
+            if (failNext) {
+                emit(DomainResult.Failure(DomainError.ExternalFailure("refresh failed")))
+            } else if (progressive) {
+                emit(
+                    DomainResult.Success(
+                        ServerPartitionUpdate.Initialized(
+                            ServerPartitioned(
+                                result.partitions.map { partition ->
+                                    partition.copy(items = emptyList(), status = PartitionStatus.Loading)
+                                },
+                            ),
+                        ),
+                    ),
+                )
+                result.partitions.forEach { partition ->
+                    partitionGates.getValue(partition.server.id).await()
+                    emit(DomainResult.Success(ServerPartitionUpdate.Updated(partition)))
+                }
             } else {
-                DomainResult.Success(result)
+                emit(DomainResult.Success(ServerPartitionUpdate.Initialized(result)))
             }
         }
 
-        override suspend fun favorites(
+        override suspend fun searchPartition(
+            server: ServerProfile,
+            keyword: String,
+            mediaTypes: Set<MediaType>,
+            includePeople: Boolean,
+        ): ServerPartition<SearchResult> = result.partitions.first { it.server.id == server.id }
+
+        override fun favorites(
             mediaTypes: Set<MediaType>,
             favoritePeople: Boolean,
-        ): DomainResult<ServerPartitioned<SearchResult>> = DomainResult.Success(result)
+        ): Flow<DomainResult<ServerPartitionUpdate<SearchResult>>> = flow {
+            emit(DomainResult.Success(ServerPartitionUpdate.Initialized(result)))
+        }
 
-        override suspend fun continueWatching(): DomainResult<ServerPartitioned<MediaItem>> =
-            DomainResult.Success(ServerPartitioned(emptyList()))
+        override suspend fun favoritesPartition(
+            server: ServerProfile,
+            mediaTypes: Set<MediaType>,
+            favoritePeople: Boolean,
+        ): ServerPartition<SearchResult> = result.partitions.first { it.server.id == server.id }
+
+        override fun continueWatching(): Flow<DomainResult<ServerPartitionUpdate<MediaItem>>> = flow {
+            emit(DomainResult.Success(ServerPartitionUpdate.Initialized(ServerPartitioned(emptyList()))))
+        }
+
+        override suspend fun continueWatchingPartition(server: ServerProfile): ServerPartition<MediaItem> =
+            error("Not used")
     }
 }

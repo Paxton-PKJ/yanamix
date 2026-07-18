@@ -1,5 +1,9 @@
 package me.paxton.yanamix.ui.foundation.component
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
@@ -125,21 +129,29 @@ fun YanamixRefreshButton(
     isRefreshing: Boolean,
     onRefresh: () -> Unit,
     modifier: Modifier = Modifier,
+    contentDescription: String? = null,
 ) {
-    val label = localizedAppText(simplifiedChinese = "刷新", english = "Refresh")
+    val label = contentDescription ?: localizedAppText(simplifiedChinese = "刷新", english = "Refresh")
     YanamixIconButton(
         onClick = onRefresh,
         contentDescription = label,
         modifier = modifier,
         enabled = !isRefreshing,
     ) {
-        if (isRefreshing) {
-            CircularProgressIndicator(modifier = Modifier.size(20.dp))
-        } else {
-            Icon(
-                imageVector = Icons.Filled.Refresh,
-                contentDescription = label,
-            )
+        AnimatedContent(
+            targetState = isRefreshing,
+            transitionSpec = { fadeIn() togetherWith fadeOut() },
+            contentAlignment = Alignment.Center,
+            label = "refreshButtonContent",
+        ) { refreshing ->
+            if (refreshing) {
+                CircularProgressIndicator(modifier = Modifier.size(20.dp))
+            } else {
+                Icon(
+                    imageVector = Icons.Filled.Refresh,
+                    contentDescription = null,
+                )
+            }
         }
     }
 }

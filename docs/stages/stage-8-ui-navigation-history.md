@@ -2,6 +2,60 @@
 
 本文件承载 `docs/stages/stage-8-ui-navigation-plan.md` 中迁移出的稳定执行留痕与详细修订说明。Stage 8 主计划只保留当前计划、版本号和修改日期索引。
 
+## v1.221：并行分支合并编号校准（2026-07-18）
+
+状态：**文档同步完成；Stage 8 小变更。**
+
+`research/server-aggregate-media-ux` 与 `ui-quickfixes` 从同一 Stage Plan v1.209 / ADR-0042 v1.20 基线并行追加修订，分别占用了 Stage Plan v1.210-v1.215 与 v1.210-v1.214、ADR-0042 v1.21-v1.23 与 v1.21-v1.22。合并时保留较早完成且内部引用完整的聚合 UX 编号，UI quickfix 顺延为 Stage Plan v1.216-v1.220，TypeOrder ADR 顺延为 v1.24-v1.25；正文、Superseded 关系、测试证据和功能语义全部保留。本条只记录冲突裁决与关联文档同步，不新增 route、模块、接口、限制或用户可见文本。
+
+## v1.220：播放器弹幕按钮使用实心三态图标（2026-07-18）
+
+状态：**实现完成；Stage 8 小变更。**
+
+用户复核后明确播放器弹幕按钮不再复用设置主页的 `danmaku_line`，改为 MingCute 实心三态：总开关关闭使用 `danmaku_off_fill`；开启但尚未匹配使用 `danmaku_fill`；开启且匹配成功使用 `danmaku_on_fill`。`ui:foundation` 在同一 `MingCuteIcons` 来源内追加三个官方向量，保留固定提交与 Apache-2.0 追溯信息，并按 SVG `fill-rule=evenodd` 使用 `PathFillType.EvenOdd`；设置主页继续使用 `DanmakuLine`。
+
+feature 层从既有 `DanmakuPanelState.config.enabled` 与 `currentDanmakuCount` 投影为 `PlayerDanmakuIconState`，video-player-ui 穷举映射具体向量，再经 common `VideoPlayerUi`、Android actual、Desktop actual 与独立透明 overlay 窗口传递到按钮。关闭状态优先；`currentDanmakuCount == null` 表示未匹配，非 null（包括 0 条）表示匹配流程成功。媒体切换时先清空旧匹配信息，避免新媒体短暂沿用上一集的 on 状态。未新增 repository、domain 字段、用户文案或第三方依赖。
+
+验证：feature-player 单元测试覆盖关闭优先、开启未匹配、匹配 0 条与正数；video-player-ui 单元测试穷举三态到 `DanmakuOffFill` / `DanmakuFill` / `DanmakuOnFill`，并继续锁定音轨 `MusicNote`。四个本地 path 与官方固定 revision 逐字符（忽略空白）一致；off / 普通 / on 官方图形已栅格化人工检查，禁止标记、无标记与勾选标记清晰可辨。`:shared:ui:foundation:check`、`:shared:feature:player:check`、`:shared:feature:settings:check`、`:shared:video-player:video-player-ui:check`、四模块 Android common 编译及 Android Mobile、Android TV、Desktop 集成编译全部 `BUILD SUCCESSFUL`。
+
+## v1.219：设置与播放器统一音轨、弹幕图标（2026-07-18）
+
+状态：**实现完成；Stage 8 小变更。**
+
+用户最终指定默认音轨语言与播放器音轨菜单统一使用 Material `MusicNote`，设置主页弹幕入口与播放器弹幕按钮统一使用 MingCute Icons 的 `danmaku_line`。`ui:foundation` 新增唯一共享 `MingCuteIcons.DanmakuLine` `ImageVector`，直接复用官方 24×24 可见 path，并在定义旁记录官方仓库、固定提交 `490ddfc916056b847d1b3b011de1a8efb7670adf` 与 Apache-2.0 许可证；消费端不复制 SVG path，也不引入完整第三方图标依赖。播放器手势音量 HUD 仍使用 `VolumeUp`，未把音轨语义变更误扩散到真实音量控制。
+
+验证：设置 Desktop 生产测试增加精确图标对象断言，并重新输出顶部/底部真实截图；人工检查确认 `MusicNote` 与 MingCute 弹幕轮廓在 24dp、`onSurfaceVariant` tint 下清晰且不改变行布局。播放器 commonTest 锁定音轨/弹幕映射，设置与播放器复用同一 `DanmakuLine` 对象。`:shared:ui:foundation:check`、`:shared:feature:settings:check`、`:shared:video-player:video-player-ui:check`、三个模块 Android common 编译及 Android Mobile、Android TV、Desktop 集成编译全部 `BUILD SUCCESSFUL`；旧 `Headphones`、`FeaturedVideo` 与播放器弹幕 `Chat` 引用已从目标模块清除。
+
+## v1.218：设置主页滚动与九项入口图标（2026-07-18）
+
+状态：**实现完成；Stage 8 小变更。**
+
+设置主页原根 `Column(fillMaxSize)` 没有页面级滚动，文件内既有 `verticalScroll` 只属于语言选择弹窗；紧凑高度下底部“诊断信息”无法访问。现将标题、假数据提示与全部设置项纳入同一个 `verticalScroll(rememberScrollState())` 页面容器，不改变弹窗、导航回调、状态更新或缓存清理时机。
+
+主页九项统一由本地 `SettingsHomeEntryRow` 承载 24dp 前导图标：外观 / Palette、应用语言 / Language、音轨 / Headphones、字幕 / ClosedCaption、交互 / Tune、弹幕 / FeaturedVideo、聚合 / MergeType、缓存 / DeleteSweep、诊断 / BugReport。用户复核后，初版表示音量控制的 VolumeUp 与聊天气泡 Chat 已在提交前替换；“清理缓存”同时移动到“诊断信息”正上方，其余项目相对顺序不变。图标统一使用 `onSurfaceVariant`，`contentDescription = null`，由原行标题承担无障碍语义；原文字、摘要、分隔线、禁用态与缓存错误颜色保持不变。没有扩展共享行 API 或新增依赖。
+
+验证：新增生产 `SettingsScreen` Desktop 测试，在 `360dp × 320dp` 受限视口中证明“诊断信息”初始不可见、`performScrollTo()` 后可见且点击回调只触发一次；逐项断言九个图标均存在且尺寸为 24dp，并以行 bounds 锁定“聚合与优选 → 清理缓存 → 诊断信息”顺序。测试同时输出顶部/底部真实组合截图并验证非单色，人工检查确认标题、文本、图标与分隔线清晰且无重叠。`:shared:feature:settings:check`、`:shared:feature:settings:compileAndroidMain` 以及 Mobile、TV、Desktop 三端集成编译全部 `BUILD SUCCESSFUL`。
+
+## v1.217：TypeOrder 归位 overlay 与最终真实行零跳变（2026-07-18）
+
+状态：**实现完成；Stage 8 小变更。**
+
+用户实测指出，被拖拽对象向下或保持原序号时，归位动画会落到远低于最终位置的槽位，overlay 退出后再瞬移；向上移动虽基本正常，仍会在退出时细微下移。新增生产 `TypeOrderEditorDialog` 手动时钟红灯，逐帧保存 overlay 消失前最后 Rect 并比较提交后同一真实行 Rect：最小 `[a,b]` 场景稳定得到向下偏低 60px、向上偏高 4px，left/width/height 全部相等。
+
+根因是 release target 混用了两种正确但不同的几何：非活动候选的 center 属于仍保留全高 source 的 `startOrder` 物理槽，索引却使用移除 source 后的 `baseIndex`，向下时因此再次外推一个 64px slot；同时 `LazyListItemInfo.offset` 转 root 坐标漏减 `viewportStartOffset=-4`。修复新增统一 release-center 纯函数：优先从 active source 物理槽按 index delta 推导；source 不可见时先将参考 baseIndex 映射为 physical slot；调用侧应用实时 viewport-start 修正。没有方向分支或固定 px 补偿，insertion resolver 保持不变。
+
+验证：向下、向上、原位三个生产测试要求 overlay endpoint Rect 与 stable row Rect 零容差相等并通过；完整 `TypeOrderDragBehaviorTest` / `TypeOrderViewportDesktopTest` 通过，临时 `[DEBUG-type-order-settle]` 已清理。完整 settings 与三端集成结果见 fix report。
+
+## v1.216：TypeOrder 改用 live Lazy 状态与真实行内让位（2026-07-17）
+
+状态：**实现完成；v1.200-v1.209 的冻结槽位、累计滚动位移与根层全列表副本机制已废弃 / Superseded；Stage 8 中变更增量。**
+
+顺序偏好弹窗已从 `AggregationSettingsScreen.kt` 提取为同包独立 deep module。编辑器根节点统一持有列表 DragHandle 与下方标签的 pointer 生命周期；拖拽期间 Lazy keyed 数据保持 `startOrder`，插入目标只读取当前 `LazyListState.layoutInfo.visibleItemsInfo` 的真实可见槽位中心。非活动行在自身 Lazy item 内以 `Animatable + graphicsLayer.translationY` 让位，活动项由唯一根层 overlay 跟手和归位；边缘滚动后新进入视口的真实行可直接参与目标解析，不再依赖冻结 bounds、累计 `scrollDisplacementPx` 或根层复制行。
+
+交互显式区分 Idle、Dragging、Settling 与 ButtonMoving。取消恢复起始顺序，正常结束等待当前可见受影响行与活动 overlay 收敛后只提交一次弹窗 draft；按钮换位复用真实行 translation，外部 `initialOrder` 仅在空闲且输入真实变化时同步。生产组件回归同时发现并修复三项首版缺陷：浮层 `fillMaxSize()` 参与父测量会把弹窗整体上移，改用 `matchParentSize()`；单项列表缺少非活动槽位时归位目标改取当前活动 Lazy 槽位；列表来源候选直接使用真实行中心，不再人为扣除 source gap。
+
+验证：`TypeOrderDragBehaviorTest` 与 `TypeOrderViewportDesktopTest` 已覆盖可见换位、快速 release、标签↔列表形态、单项归位、上下边缘滚动到初始不可见项、离开 edge 停止、registry 生命周期及 end/cancel reducer，定向 Desktop 测试通过。完整 settings 与三端集成编译结果见 `docs/fix-reports/stage-8-type-order-dialog-drag-reorder.md`。
+
 ## v1.209：按钮换位复用单一根层 overlay 动画（2026-07-16）
 
 状态：**实现完成；按钮即时落槽规则已废弃 / Superseded；Stage 8 小变更。**
@@ -3466,6 +3520,17 @@ $env:PATH = "${env:JAVA_HOME}\bin;$env:PATH"
 
 | Date | Version | Change | Reason |
 |---|---|---|---|
+| 2026-07-18 | v1.221 | 合并并行的聚合 UX 与 UI quickfix 修订；保留聚合线 v1.210-v1.215，将 UI quickfix 顺延为 v1.216-v1.220，并同步 ADR-0042 TypeOrder 为 v1.24-v1.25。 | 两条分支从同一基线独立推进并产生版本号碰撞；本条显式记录重编号与关联文档同步，功能语义不变。 |
+| 2026-07-18 | v1.220 | 播放器弹幕按钮改为 MingCute 实心三态图标，关闭 / 开启未匹配 / 开启已匹配分别映射 off / fill / on；媒体切换先清旧匹配态。 | 用户复核要求播放器状态使用三种实心语义图标；不改弹幕匹配、配置或用户文案。 |
+| 2026-07-18 | v1.219 | 设置与播放器音轨入口统一为 `MusicNote`，弹幕入口统一复用 `ui:foundation` 的 MingCute 图标源。 | 用户指定最终图标语义；共享单一向量来源避免消费端复制。 |
+| 2026-07-18 | v1.218 | 设置主页改为整页可滚动，九个入口补齐语义图标，并将清理缓存移动到诊断信息正上方。 | 紧凑高度下底部入口不可访问；本次保持原文字、摘要、分隔线和点击语义。 |
+| 2026-07-18 | v1.217 | TypeOrder release target 改用 startOrder 物理槽映射与实时 viewport 原点，消除 overlay 归位后跳变。 | 生产红灯证明 baseIndex 重复跨 source slot 与 viewport 原点缺失叠加导致偏移。 |
+| 2026-07-17 | v1.216 | TypeOrder 重构为 live Lazy 可见槽位、真实行内 translation 与显式 settle/button 事务。 | 旧冻结几何与根层全列表副本形成多重权威，滚动和释放修补会相互转移问题。 |
+| 2026-07-17 | v1.215 | 删除 v1.214 自建 `YanamixLoadingRetryAction`；三页直接复用已有 `YanamixRefreshButton`，为其增加可选无障碍描述与内部 fade 过渡；分区标题行改为 `Arrangement.Start`，按钮可见边界到标题实测仅余 4.dp。 | 用户反馈自建组件过大，要求改用已有页面刷新按钮并减小按钮与标题间隙；属共享既有组件兼容扩展 + 三处同构 feature 小变更，不改逐服务器请求、重试回调或其他页面默认文案。 |
+| 2026-07-17 | v1.214 | v1.213 的 Degraded 文字重试与 Success 无动作已废弃；三个聚合页改为共享固定 48.dp 前导槽，Loading 显示 24.dp 加载圈，所有请求终态显示同尺寸 Refresh 重试图标，二者使用 fade in/out 过渡且不推动服务器名称。 | 用户要求重试入口统一为图标、加载圈与重试图标等大且切换有动画，并要求不论加载结果均显示重试图标；属共享 UI + 三处同构 feature 的展示/交互小变更，不改逐服务器请求或重试所有权。 |
+| 2026-07-17 | v1.213 | 聚合搜索、收藏、历史的分区标题行将 Loading 加载圈和 Degraded 重试按钮移到服务器名称之前；错误文本保留在标题行下方，并以真实生产 Screen 的 Desktop Compose bounds/截图回归覆盖 Loading、Degraded、Success。 | 用户要求将三个聚合页面每个服务器的加载态提示和重载按钮放到服务器名称之前；属三处同构 feature UI 小变更，不改逐服务器请求、退避重试、排序、rail 或导航。 |
+| 2026-07-17 | v1.212 | 详情跨服 rail 新增 Missing 组，排序改为 Match → Loading → Missing → Degraded → NotFound；Missing/Degraded/NotFound 使用统一状态图标、提示与底部重试图标按钮；缺集/未收录文案更新并增加真实帧率行。 | 用户明确缺少当前集属于 !Match、位于 Degraded 前，并要求所有 !Match 终态统一布局及重试操作；属单 feature 展示/交互小变更，NotFound/Missing 只扩展显式手动重试，不改变自动 RetrySpec。 |
+| 2026-07-17 | v1.211 | 详情跨服卡片按 Match → Loading → Degraded → NotFound 稳定分组；状态内容使用固定尺寸 crossfade、跨组使用 Lazy placement animation；Loading 提示改为上部服务器名 + 中下部加载圈/文本；优选星改为大拇指。 | 用户追加四项详情卡片体验要求并确认非匹配分组顺序、全部 Loading 往返状态动画及跨组位置动画；属单 feature UI 投影与呈现小变更，不改请求、重试、推荐算法、播放或导航。 |
 | 2026-07-15 | v1.189 | 将类型顺序拖拽的单槽位限制提升到渲染帧边界，拖拽源行改为无手势透明占位，拖拽期间停用列表 placement animation。 | 用户复验 v1.188 仍出现同一帧内 2、3、4 项同时让位；根因为高频指针回调、占位行手势和 item 动画共同造成视觉/状态不同步。 |
 | 2026-07-15 | v1.180 | 类型顺序弹窗改为按下即拖，跨上下区域即时互换临时列表项/标签，列表项可直接拖出恢复标签；详细行标签垂直居中。 | 用户 Desktop 实测反馈长按门槛、拖动中显示滞后和行内标签对齐问题；不改变比较算法与持久化契约。 |
 | 2026-07-15 | v1.179 | 分辨率展示/比较统一为短边逐行 `p` 数字；修复 Dolby Vision HDR 分类；内部音频编码增加三档有损；Detailed 增加 HDR/音频类型完整自定义顺序与编辑弹窗。 | 用户实测 HDR 置顶仍误选 SDR，并要求更细内部音频等级和用户可控的服务器间类型顺序；见 ADR-0042 v1.7。 |

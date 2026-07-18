@@ -21,6 +21,7 @@ kotlin {
             implementation(libs.compose.material3)
             implementation(libs.compose.ui)
             implementation(libs.compose.material.icons.extended)
+            implementation(libs.reorderable)
         }
 
         commonTest.dependencies {
@@ -29,6 +30,7 @@ kotlin {
 
         desktopTest.dependencies {
             implementation(compose.desktop.currentOs)
+            implementation("org.jetbrains.compose.ui:ui-test-junit4:${libs.versions.composeMultiplatform.get()}")
         }
     }
 }

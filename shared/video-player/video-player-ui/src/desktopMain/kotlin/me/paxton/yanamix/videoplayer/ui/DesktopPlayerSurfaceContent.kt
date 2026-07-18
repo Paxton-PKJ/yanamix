@@ -68,6 +68,7 @@ internal actual fun PlatformPlayerSurfaceContent(
     onPlayEpisode: ((String) -> Unit)?,
     danmakuContent: (@Composable () -> Unit)?,
     danmakuPanelContent: (@Composable () -> Unit)?,
+    danmakuIconState: PlayerDanmakuIconState,
     interactionOptions: PlayerOverlayInteractionOptions,
     // 长按加速控制器：桌面无触摸手势（长按加速仅 Touch 档位），故接收即忽略，不向 overlay 转发。
     @Suppress("UNUSED_PARAMETER") speedBoost: PlayerSpeedBoostController?,
@@ -198,6 +199,7 @@ internal actual fun PlatformPlayerSurfaceContent(
                 onPlayEpisode = onPlayEpisode,
                 danmakuContent = danmakuContent,
                 danmakuPanelContent = danmakuPanelContent,
+                danmakuIconState = danmakuIconState,
                 interactionOptions = interactionOptions,
                 currentSpeed = currentSpeed,
                 onSpeedSelected = onSpeedSelected,

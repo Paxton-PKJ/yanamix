@@ -15,6 +15,20 @@ data class ServerPartitioned<T>(
 )
 
 /**
+ * 按服务器身份替换一个既有分区，同时保留 [partitions] 的持久化服务器顺序。
+ *
+ * 渐进 fan-out、自动重试和手动重试都会通过同一 reducer 提交结果。未知服务器不追加：它表示更新属于
+ * 已被新 query/tab/media 取代的旧请求，调用方的 generation guard 会负责记录/拒绝该陈旧结果。
+ */
+fun <T> ServerPartitioned<T>.replacePartition(updated: ServerPartition<T>): ServerPartitioned<T> {
+    val index = partitions.indexOfFirst { it.server.id == updated.server.id }
+    if (index < 0) return this
+    return copy(
+        partitions = partitions.toMutableList().apply { this[index] = updated },
+    )
+}
+
+/**
  * 单台服务器的分区结果。[server] 标明来源，[items] 为该服务器返回的内容，[status] 表达该分区自身的
  * 加载状态与失败原因。[items] 与 [status] 相互独立：[PartitionStatus.Degraded] 时 [items] 通常为空，
  * 但不强制——保留「部分成功 + 降级提示」的表达空间，不做无依据截断。

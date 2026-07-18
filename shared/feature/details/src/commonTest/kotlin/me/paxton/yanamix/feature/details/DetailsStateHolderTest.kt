@@ -19,6 +19,7 @@ import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import me.paxton.yanamix.data.media.MediaUserDataUseCase
 import me.paxton.yanamix.data.playback.PlaybackPrepareRequest
@@ -402,6 +403,8 @@ class DetailsStateHolderTest {
         repo.gate = gate
         holder.forceRefresh()
         scope.advanceUntilIdle()
+        holder.forceRefresh()
+        scope.runCurrent()
 
         val mid = assertIs<DetailsUiState.Content>(holder.state.value)
         assertTrue(mid.isRefreshing)

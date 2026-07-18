@@ -1,7 +1,6 @@
 package me.paxton.yanamix.feature.settings
 
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -11,9 +10,21 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.MergeType
+import androidx.compose.material.icons.filled.BugReport
+import androidx.compose.material.icons.filled.ClosedCaption
+import androidx.compose.material.icons.filled.DeleteSweep
+import androidx.compose.material.icons.filled.Language
+import androidx.compose.material.icons.filled.MusicNote
+import androidx.compose.material.icons.filled.Palette
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -23,6 +34,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import me.paxton.yanamix.data.playback.PlaybackLanguageSettings
 import me.paxton.yanamix.domain.settings.AppDisplayLanguage
@@ -33,6 +46,7 @@ import me.paxton.yanamix.ui.foundation.component.YanamixDialog
 import me.paxton.yanamix.ui.foundation.component.YanamixDialogActions
 import me.paxton.yanamix.ui.foundation.component.YanamixSelectionRow
 import me.paxton.yanamix.ui.foundation.i18n.localizedAppText
+import me.paxton.yanamix.ui.foundation.icon.MingCuteIcons
 import me.paxton.yanamix.ui.foundation.theme.buttonMinHeight
 
 @Composable
@@ -54,7 +68,12 @@ fun SettingsScreen(
         appearanceStrings(content.appDisplayLanguage)
     }
 
-    Column(modifier = Modifier.fillMaxSize()) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .testTag(SettingsScreenScrollTestTag),
+    ) {
         // 标题行与收藏 / 聚合历史等页保持一致的页面高度（本次需求⑤）：那些页标题包在
         // Column(padding v=12) 内的一行里，由同行 48dp 刷新按钮把内容行撑到 buttonMinHeight，
         // 总高 = 48 + 12*2 = 72dp。设置主页无刷新按钮，故须让 padding 在外、heightIn 在内：
@@ -84,7 +103,8 @@ fun SettingsScreen(
         Spacer(Modifier.height(16.dp))
 
         // 外观入口：进入外观设置子页面（主题模式 / AMOLED / 色源 / 场景动态主题）。见 ADR-0031 §2.5。
-        LanguagePreferenceRow(
+        SettingsHomeEntryRow(
+            entry = SettingsHomeEntry.Appearance,
             title = appearanceStrings.entryTitle,
             summary = appearanceStrings.entrySummary(
                 content.themeMode,
@@ -99,7 +119,8 @@ fun SettingsScreen(
 
         HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp))
 
-        LanguagePreferenceRow(
+        SettingsHomeEntryRow(
+            entry = SettingsHomeEntry.AppLanguage,
             title = "应用语言",
             summary = appDisplayLanguageSummary(content.appDisplayLanguage),
             onClick = { languageDialog = LanguageDialogTarget.AppDisplay },
@@ -107,7 +128,8 @@ fun SettingsScreen(
 
         HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp))
 
-        LanguagePreferenceRow(
+        SettingsHomeEntryRow(
+            entry = SettingsHomeEntry.AudioLanguage,
             title = "默认音轨语言",
             summary = playbackLanguageSummary(content.preferredAudioLanguage),
             onClick = { languageDialog = LanguageDialogTarget.Audio },
@@ -115,7 +137,8 @@ fun SettingsScreen(
 
         HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp))
 
-        LanguagePreferenceRow(
+        SettingsHomeEntryRow(
+            entry = SettingsHomeEntry.SubtitleLanguage,
             title = "默认字幕语言",
             summary = playbackLanguageSummary(content.preferredSubtitleLanguage),
             onClick = { languageDialog = LanguageDialogTarget.Subtitle },
@@ -123,87 +146,34 @@ fun SettingsScreen(
 
         HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp))
 
-        // Clear cache
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clickable(enabled = !content.isClearingCache) { showClearCacheDialog = true }
-                .padding(horizontal = 16.dp, vertical = 12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text(text = "清理缓存", style = MaterialTheme.typography.bodyLarge)
-                Text(
-                    text = if (content.isClearingCache) "正在清理…"
-                    else "当前缓存：${formatSizeBytes(content.cacheSizeBytes)}",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                content.cacheClearError?.let { error ->
-                    Text(
-                        text = "${localizedAppText(simplifiedChinese = "缓存清理失败：", english = "Failed to clear cache: ")}$error",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.error,
-                    )
-                }
-            }
-        }
-
-        HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp))
-
         // 交互与界面选项入口（子页：滑动手势 / overlay 显示项 / 长按倍速）。
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clickable { onNavigateToInteraction() }
-                .padding(horizontal = 16.dp, vertical = 12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = localizedAppText(simplifiedChinese = "交互与界面选项", english = "Interaction & interface"),
-                    style = MaterialTheme.typography.bodyLarge,
-                )
-                Text(
-                    text = localizedAppText(
-                        simplifiedChinese = "滑动手势、overlay 显示项与长按倍速",
-                        english = "Swipe gestures, overlay display, long-press speed",
-                    ),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-        }
+        SettingsHomeEntryRow(
+            entry = SettingsHomeEntry.Interaction,
+            title = localizedAppText(simplifiedChinese = "交互与界面选项", english = "Interaction & interface"),
+            summary = localizedAppText(
+                simplifiedChinese = "滑动手势、overlay 显示项与长按倍速",
+                english = "Swipe gestures, overlay display, long-press speed",
+            ),
+            onClick = onNavigateToInteraction,
+        )
 
         HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp))
 
         // 弹幕入口：进入弹幕设置子页面（弹幕源 / 弹幕过滤 / 弹幕字体）。见 ADR-0039 v1.1。
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clickable { onNavigateToDanmaku() }
-                .padding(horizontal = 16.dp, vertical = 12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = localizedAppText(simplifiedChinese = "弹幕", english = "Danmaku"),
-                    style = MaterialTheme.typography.bodyLarge,
-                )
-                Text(
-                    text = localizedAppText(
-                        simplifiedChinese = "弹幕源、弹幕过滤与弹幕字体",
-                        english = "Sources, danmaku filters, and danmaku fonts",
-                    ),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-        }
+        SettingsHomeEntryRow(
+            entry = SettingsHomeEntry.Danmaku,
+            title = localizedAppText(simplifiedChinese = "弹幕", english = "Danmaku"),
+            summary = localizedAppText(
+                simplifiedChinese = "弹幕源、弹幕过滤与弹幕字体",
+                english = "Sources, danmaku filters, and danmaku fonts",
+            ),
+            onClick = onNavigateToDanmaku,
+        )
 
         HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp))
 
-        LanguagePreferenceRow(
+        SettingsHomeEntryRow(
+            entry = SettingsHomeEntry.Aggregation,
             title = localizedAppText(simplifiedChinese = "聚合与优选", english = "Aggregation & recommendation"),
             summary = aggregationSettingsSummary(content),
             onClick = onNavigateToAggregation,
@@ -211,23 +181,28 @@ fun SettingsScreen(
 
         HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp))
 
+        // Clear cache
+        SettingsHomeEntryRow(
+            entry = SettingsHomeEntry.Cache,
+            title = "清理缓存",
+            summary = if (content.isClearingCache) "正在清理…"
+            else "当前缓存：${formatSizeBytes(content.cacheSizeBytes)}",
+            enabled = !content.isClearingCache,
+            error = content.cacheClearError?.let { error ->
+                "${localizedAppText(simplifiedChinese = "缓存清理失败：", english = "Failed to clear cache: ")}$error"
+            },
+            onClick = { showClearCacheDialog = true },
+        )
+
+        HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp))
+
         // Diagnostics entry
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clickable { onNavigateToDiagnostics() }
-                .padding(horizontal = 16.dp, vertical = 12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text(text = "诊断信息", style = MaterialTheme.typography.bodyLarge)
-                Text(
-                    text = "查看当前运行状态与假数据来源",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-        }
+        SettingsHomeEntryRow(
+            entry = SettingsHomeEntry.Diagnostics,
+            title = "诊断信息",
+            summary = "查看当前运行状态与假数据来源",
+            onClick = onNavigateToDiagnostics,
+        )
 
     }
 
@@ -279,18 +254,31 @@ fun SettingsScreen(
 }
 
 @Composable
-private fun LanguagePreferenceRow(
+private fun SettingsHomeEntryRow(
+    entry: SettingsHomeEntry,
     title: String,
     summary: String,
+    enabled: Boolean = true,
+    error: String? = null,
     onClick: () -> Unit,
 ) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(onClick = onClick)
+            .testTag(settingsHomeEntryRowTestTag(entry))
+            .clickable(enabled = enabled, onClick = onClick)
             .padding(horizontal = 16.dp, vertical = 12.dp),
+        horizontalArrangement = Arrangement.spacedBy(16.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
+        Icon(
+            imageVector = entry.icon,
+            contentDescription = null,
+            modifier = Modifier
+                .size(24.dp)
+                .testTag(settingsHomeEntryIconTestTag(entry)),
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
         Column(modifier = Modifier.weight(1f)) {
             Text(text = title, style = MaterialTheme.typography.bodyLarge)
             Text(
@@ -298,6 +286,13 @@ private fun LanguagePreferenceRow(
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
+            if (error != null) {
+                Text(
+                    text = error,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error,
+                )
+            }
         }
     }
 }
@@ -374,6 +369,39 @@ private fun playbackLanguageSummary(value: String?): String =
 
 private fun appDisplayLanguageSummary(value: AppDisplayLanguage): String =
     AppLanguageSettings.commonDisplayLanguageOptions.firstOrNull { it.language == value }?.label ?: value.tag
+
+internal const val SettingsScreenScrollTestTag = "settings-screen-scroll"
+
+internal enum class SettingsHomeEntry {
+    Appearance,
+    AppLanguage,
+    AudioLanguage,
+    SubtitleLanguage,
+    Cache,
+    Interaction,
+    Danmaku,
+    Aggregation,
+    Diagnostics,
+}
+
+internal fun settingsHomeEntryRowTestTag(entry: SettingsHomeEntry): String =
+    "settings-home-entry-row:${entry.name}"
+
+internal fun settingsHomeEntryIconTestTag(entry: SettingsHomeEntry): String =
+    "settings-home-entry-icon:${entry.name}"
+
+internal val SettingsHomeEntry.icon: ImageVector
+    get() = when (this) {
+        SettingsHomeEntry.Appearance -> Icons.Filled.Palette
+        SettingsHomeEntry.AppLanguage -> Icons.Filled.Language
+        SettingsHomeEntry.AudioLanguage -> Icons.Filled.MusicNote
+        SettingsHomeEntry.SubtitleLanguage -> Icons.Filled.ClosedCaption
+        SettingsHomeEntry.Cache -> Icons.Filled.DeleteSweep
+        SettingsHomeEntry.Interaction -> Icons.Filled.Tune
+        SettingsHomeEntry.Danmaku -> MingCuteIcons.DanmakuLine
+        SettingsHomeEntry.Aggregation -> Icons.AutoMirrored.Filled.MergeType
+        SettingsHomeEntry.Diagnostics -> Icons.Filled.BugReport
+    }
 
 private fun aggregationSettingsSummary(content: SettingsUiState.Content): String {
     val preferences = content.crossServerRecommendationPreferences

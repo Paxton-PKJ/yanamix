@@ -98,6 +98,7 @@ fun DetailsRoute(
         onPlay = onPlay,
         onPersonClick = onPersonClick,
         onCrossServerMatchClick = onCrossServerMatchClick,
+        onCrossServerPartitionRetry = { holder.retryCrossServerPartition(it) },
         onSelectSeason = { holder.selectSeason(it) },
         onSelectEpisode = { holder.selectEpisode(it) },
         onSelectAudioTrack = { holder.selectAudioTrack(it) },

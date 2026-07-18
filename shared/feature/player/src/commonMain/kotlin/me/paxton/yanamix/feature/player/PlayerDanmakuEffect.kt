@@ -114,6 +114,8 @@ internal fun rememberPlayerDanmakuController(
         // 预填手动选集搜索框：用与自动匹配同源的剧名/标题。在任何早退之前更新，保证即使弹幕关闭
         // 或已有绑定时，用户打开手动选集也能拿到默认番名。
         panelState.updateSuggestedSearchTitle(media?.let { suggestedSearchTitle(it) })
+        // 媒体切换后旧集匹配已不再代表当前媒体；先清空，避免新匹配完成前控制栏和面板仍显示旧集已匹配。
+        panelState.updateMatchInfo(null, null)
         if (media == null) {
             resolvedDanmaku = emptyList()
             danmakuState.repopulate(emptyList(), 0L)

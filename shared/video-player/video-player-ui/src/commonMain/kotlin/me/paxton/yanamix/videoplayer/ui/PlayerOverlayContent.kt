@@ -66,7 +66,7 @@ import androidx.compose.material.icons.filled.BrightnessHigh
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.HighQuality
 import androidx.compose.material.icons.filled.Movie
-import androidx.compose.material.icons.automirrored.filled.Chat
+import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.Fullscreen
 import androidx.compose.material.icons.filled.FullscreenExit
 import androidx.compose.material.icons.filled.Pause
@@ -145,6 +145,7 @@ import me.paxton.yanamix.ui.adaptive.InputProfile
 import me.paxton.yanamix.ui.adaptive.LocalInputProfile
 import me.paxton.yanamix.ui.foundation.component.YanamixDropdownMenuItem
 import me.paxton.yanamix.ui.foundation.component.YanamixIconButton
+import me.paxton.yanamix.ui.foundation.icon.MingCuteIcons
 import me.paxton.yanamix.ui.foundation.i18n.localizedAppText
 import me.paxton.yanamix.ui.foundation.image.AsyncLogoImage
 import me.paxton.yanamix.ui.foundation.image.AsyncMediaImage
@@ -357,6 +358,7 @@ fun PlayerOverlayContent(
     episodeContext: PlayerEpisodeContext? = null,
     onPlayEpisode: ((String) -> Unit)? = null,
     danmakuPanelContent: (@Composable () -> Unit)? = null,
+    danmakuIconState: PlayerDanmakuIconState = PlayerDanmakuIconState.EnabledUnmatched,
     // 移动端手势注入的平台副作用（仅 Touch 档位、平台提供能力时非空）：brightnessFraction/volumeFraction
     // 为当前归一化值（0..1），onBrightnessChange/onVolumeChange 为拖动中的提交回调。desktop 及无能力平台
     // 保持 null → 不启用对应竖向亮度/音量手势。水平 seek 复用既有 onSeek。见 ADR-0037。
@@ -669,6 +671,7 @@ fun PlayerOverlayContent(
                     }
                 },
                 danmakuPanelContent = danmakuPanelContent,
+                danmakuIconState = danmakuIconState,
                 strings = strings,
                 contentColor = Color.White,
                 errorColor = MaterialTheme.colorScheme.error,
@@ -1520,6 +1523,7 @@ internal fun PlayerOverlayControls(
     episodeContext: PlayerEpisodeContext? = null,
     onPlayEpisode: ((String) -> Unit)? = null,
     danmakuPanelContent: (@Composable () -> Unit)? = null,
+    danmakuIconState: PlayerDanmakuIconState = PlayerDanmakuIconState.EnabledUnmatched,
 ) {
     val inputProfile = LocalInputProfile.current
 
@@ -1572,6 +1576,7 @@ internal fun PlayerOverlayControls(
             episodeContext = episodeContext,
             onPlayEpisode = onPlayEpisode,
             danmakuPanelContent = danmakuPanelContent,
+            danmakuIconState = danmakuIconState,
         )
     }
 }
@@ -1773,6 +1778,7 @@ private fun PlayerControlRow(
     episodeContext: PlayerEpisodeContext? = null,
     onPlayEpisode: ((String) -> Unit)? = null,
     danmakuPanelContent: (@Composable () -> Unit)? = null,
+    danmakuIconState: PlayerDanmakuIconState = PlayerDanmakuIconState.EnabledUnmatched,
 ) {
     val arrangement = when (inputProfile) {
         InputProfile.Touch -> Arrangement.spacedBy(spacingS)
@@ -1875,6 +1881,7 @@ private fun PlayerControlRow(
             }
             if (danmakuPanelContent != null) {
                 DanmakuPanelButton(
+                    iconState = danmakuIconState,
                     contentColor = contentColor,
                     expanded = expandedMenu == PlayerOptionMenu.Danmaku,
                     onExpandedChange = { expanded -> setExpandedMenu(PlayerOptionMenu.Danmaku, expanded) },
@@ -1980,6 +1987,21 @@ private fun VideoTrackMenu(
     }
 }
 
+internal val PlayerAudioTrackIcon: ImageVector
+    get() = Icons.Filled.MusicNote
+
+enum class PlayerDanmakuIconState {
+    Disabled,
+    EnabledUnmatched,
+    EnabledMatched,
+}
+
+internal fun playerDanmakuIcon(state: PlayerDanmakuIconState): ImageVector = when (state) {
+    PlayerDanmakuIconState.Disabled -> MingCuteIcons.DanmakuOffFill
+    PlayerDanmakuIconState.EnabledUnmatched -> MingCuteIcons.DanmakuFill
+    PlayerDanmakuIconState.EnabledMatched -> MingCuteIcons.DanmakuOnFill
+}
+
 @Composable
 private fun AudioTrackMenu(
     tracks: List<PlayerAudioTrack>,
@@ -1992,7 +2014,7 @@ private fun AudioTrackMenu(
     overlayViewportSize: IntSize,
 ) {
     PlayerOptionIconMenu(
-        icon = Icons.AutoMirrored.Filled.VolumeUp,
+        icon = PlayerAudioTrackIcon,
         label = strings.audioTrack,
         contentColor = contentColor,
         expanded = expanded,
@@ -2056,6 +2078,7 @@ private fun SubtitleTrackMenu(
 
 @Composable
 private fun DanmakuPanelButton(
+    iconState: PlayerDanmakuIconState,
     contentColor: Color,
     expanded: Boolean,
     onExpandedChange: (Boolean) -> Unit,
@@ -2064,7 +2087,7 @@ private fun DanmakuPanelButton(
 ) {
     Box {
         PlayerIconButton(
-            icon = Icons.AutoMirrored.Filled.Chat,
+            icon = playerDanmakuIcon(iconState),
             label = localizedAppText(simplifiedChinese = "弹幕", english = "Danmaku"),
             contentColor = contentColor,
             onClick = { onExpandedChange(!expanded) },

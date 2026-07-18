@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.MaterialTheme
@@ -21,14 +22,18 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import me.paxton.yanamix.data.aggregation.AggregateContentUseCase
+import me.paxton.yanamix.data.aggregation.ServerPartitionUpdate
 import me.paxton.yanamix.domain.aggregation.PartitionStatus
 import me.paxton.yanamix.domain.aggregation.ServerPartition
 import me.paxton.yanamix.domain.aggregation.ServerPartitioned
+import me.paxton.yanamix.domain.aggregation.replacePartition
 import me.paxton.yanamix.domain.error.DomainError
 import me.paxton.yanamix.domain.error.DomainResult
 import me.paxton.yanamix.domain.id.MediaRef
@@ -42,11 +47,13 @@ import me.paxton.yanamix.domain.repository.DataChangeBus
 import me.paxton.yanamix.domain.repository.DataChangeEvent
 import me.paxton.yanamix.domain.settings.AppDisplayLanguage
 import me.paxton.yanamix.domain.settings.AppLanguageSettings
+import me.paxton.yanamix.domain.server.ServerProfile
 import me.paxton.yanamix.ui.foundation.component.LocalCardHighlighted
 import me.paxton.yanamix.ui.foundation.component.MediaPoster
 import me.paxton.yanamix.ui.foundation.component.RailImagePreloadLayers
 import me.paxton.yanamix.ui.foundation.component.YanamixHighlightableCard
 import me.paxton.yanamix.ui.foundation.component.YanamixMediaRail
+import me.paxton.yanamix.ui.foundation.component.YanamixRefreshButton
 import me.paxton.yanamix.ui.foundation.component.ContinueWatchingCard
 import me.paxton.yanamix.ui.foundation.component.YanamixRefreshablePage
 import me.paxton.yanamix.ui.foundation.component.rememberRailImageLoadState
@@ -54,6 +61,8 @@ import me.paxton.yanamix.ui.foundation.media.toWatchHistoryCardDisplay
 import me.paxton.yanamix.ui.foundation.media.watchHistoryImageUrl
 import me.paxton.yanamix.ui.foundation.state.ErrorState
 import me.paxton.yanamix.ui.foundation.state.LoadingState
+import me.paxton.yanamix.ui.foundation.retry.retryContentLoad
+import me.paxton.yanamix.ui.foundation.retry.hasRetryableContentFailure
 import me.paxton.yanamix.ui.foundation.theme.cardHighlightPadding
 import me.paxton.yanamix.ui.foundation.theme.posterWidth
 import me.paxton.yanamix.ui.foundation.theme.spacingL
@@ -83,6 +92,7 @@ fun AggregateFavoritesRoute(
         state = state,
         onTabSelected = holder::selectTab,
         onRetry = holder::retry,
+        onPartitionRetry = holder::retryPartition,
         onRefresh = holder::forceRefresh,
         onMediaClick = onMediaClick,
         onPersonClick = onPersonClick,
@@ -112,21 +122,27 @@ class AggregateFavoritesStateHolder(
     // 本次访问内被数据变更标记为「需重读」的标签集合（ADR-0041）。
     // 事件仅携带 ref 不含媒体类型，无法判定归属哪个标签，因此命中即标记所有已加载标签。
     private val dirtyTabs = mutableSetOf<FavoritesTab>()
+    private var loadJob: Job? = null
+    private var loadGeneration = 0L
+    private val partitionRetryJobs = mutableMapOf<PartitionRetryKey, Job>()
+    private var partitionRetrySequence = 0L
+    private val partitionRetryTokens = mutableMapOf<PartitionRetryKey, Long>()
 
     init {
-        scope.launch { load(_state.value.selectedTab) }
+        startLoad(_state.value.selectedTab)
         observeDataChanges()
     }
 
     fun selectTab(tab: FavoritesTab) {
         if (tab == _state.value.selectedTab) return
-        _state.value = _state.value.copy(selectedTab = tab)
+        invalidateActiveRequests()
+        _state.value = _state.value.copy(selectedTab = tab, isRefreshing = false)
         // 目标标签被标脏则重读；否则本次访问内已加载过就复用缓存，不重复请求。
         if (tab in dirtyTabs) {
             dirtyTabs.remove(tab)
-            scope.launch { load(tab) }
+            startLoad(tab)
         } else if (_state.value.tabStates[tab] == null) {
-            scope.launch { load(tab) }
+            startLoad(tab)
         }
     }
 
@@ -138,11 +154,11 @@ class AggregateFavoritesStateHolder(
         val tab = _state.value.selectedTab
         if (tab !in dirtyTabs) return
         dirtyTabs.remove(tab)
-        scope.launch { load(tab) }
+        startLoad(tab)
     }
 
     fun retry() {
-        scope.launch { load(_state.value.selectedTab) }
+        startLoad(_state.value.selectedTab)
     }
 
     /**
@@ -152,26 +168,44 @@ class AggregateFavoritesStateHolder(
      * 语义独立于 [retry]（错误态整页重载）与 [onVisible]（脏标记重读）。
      */
     fun forceRefresh() {
+        if (_state.value.isRefreshing) return
         val tab = _state.value.selectedTab
-        if (_state.value.currentTabState !is AggregateFavoritesTabState.Content) {
-            scope.launch { load(tab) }
+        val current = _state.value.currentTabState
+        if (current !is AggregateFavoritesTabState.Content) {
+            startLoad(tab)
             return
         }
-        scope.launch {
-            _state.value = _state.value.copy(isRefreshing = true)
-            when (
-                val result = aggregateContentUseCase.favorites(
-                    mediaTypes = tab.mediaTypes,
-                    favoritePeople = tab.favoritePeople,
-                )
+        _state.value = _state.value.copy(isRefreshing = true)
+        startLoad(tab, preserveContent = current)
+    }
+
+    fun retryPartition(server: ServerProfile) {
+        val tab = _state.value.selectedTab
+        val current = _state.value.currentTabState as? AggregateFavoritesTabState.Content ?: return
+        val generation = loadGeneration
+        val key = PartitionRetryKey(tab, server.id.value)
+        val retryToken = beginPartitionRetry(key)
+        replacePartitionIfCurrent(
+            generation = generation,
+            tab = tab,
+            partition = current.partitions.firstOrNull { it.server.id == server.id }
+                ?.copy(status = PartitionStatus.Loading)
+                ?: return,
+        )
+        val job = scope.launch(start = CoroutineStart.LAZY) {
+            val result = retryContentLoad(
+                initialFailureCount = 0,
+                isRetryableFailure = { it.hasRetryableContentFailure() },
             ) {
-                is DomainResult.Success -> _state.value = _state.value
-                    .withTabState(tab, result.value.toTabState())
-                    .copy(isRefreshing = false)
-                // 失败保留旧分区、仅清刷新态；不伪造成功、不 Error 覆盖（ADR-0041 §4.5）。
-                is DomainResult.Failure -> _state.value = _state.value.copy(isRefreshing = false)
+                aggregateContentUseCase.favoritesPartition(server, tab.mediaTypes, tab.favoritePeople)
             }
+            if (isCurrentPartitionRetry(key, retryToken)) {
+                replacePartitionIfCurrent(generation, tab, result)
+            }
+            finishPartitionRetry(key, retryToken)
         }
+        partitionRetryJobs[key] = job
+        job.start()
     }
 
     private fun observeDataChanges() {
@@ -191,18 +225,124 @@ class AggregateFavoritesStateHolder(
         }
     }
 
-    private suspend fun load(tab: FavoritesTab) {
-        _state.value = _state.value.withTabState(tab, AggregateFavoritesTabState.Loading)
-        val nextState = when (
-            val result = aggregateContentUseCase.favorites(
+    private fun startLoad(
+        tab: FavoritesTab,
+        preserveContent: AggregateFavoritesTabState.Content? = null,
+    ) {
+        val generation = invalidateActiveRequests()
+        if (preserveContent == null) {
+            _state.value = _state.value.withTabState(tab, AggregateFavoritesTabState.Loading)
+        }
+        loadJob = scope.launch {
+            aggregateContentUseCase.favorites(
                 mediaTypes = tab.mediaTypes,
                 favoritePeople = tab.favoritePeople,
-            )
-        ) {
-            is DomainResult.Success -> result.value.toTabState()
-            is DomainResult.Failure -> AggregateFavoritesTabState.Error(result.error.message)
+            ).collect { result ->
+                if (!isCurrentRequest(generation, tab)) return@collect
+                when (result) {
+                    is DomainResult.Failure -> {
+                        _state.value = if (preserveContent == null) {
+                            _state.value.withTabState(tab, AggregateFavoritesTabState.Error(result.error.message))
+                        } else {
+                            _state.value.withTabState(tab, preserveContent).copy(isRefreshing = false)
+                        }
+                    }
+                    is DomainResult.Success -> when (val update = result.value) {
+                        is ServerPartitionUpdate.Initialized -> {
+                            val snapshot = if (preserveContent == null) {
+                                update.value
+                            } else {
+                                update.value.preserveItemsFrom(preserveContent.partitions)
+                            }
+                            _state.value = _state.value
+                                .withTabState(tab, snapshot.toTabState())
+                                .copy(isRefreshing = false)
+                        }
+                        is ServerPartitionUpdate.Updated -> handlePartitionUpdate(
+                            generation = generation,
+                            tab = tab,
+                            partition = update.partition,
+                        )
+                    }
+                }
+            }
         }
-        _state.value = _state.value.withTabState(tab, nextState)
+    }
+
+    private fun handlePartitionUpdate(
+        generation: Long,
+        tab: FavoritesTab,
+        partition: ServerPartition<SearchResult>,
+    ) {
+        if (partition.hasRetryableContentFailure()) {
+            replacePartitionIfCurrent(generation, tab, partition.copy(status = PartitionStatus.Loading))
+            launchAutomaticPartitionRetry(generation, tab, partition.server)
+        } else {
+            replacePartitionIfCurrent(generation, tab, partition)
+        }
+    }
+
+    private fun launchAutomaticPartitionRetry(
+        generation: Long,
+        tab: FavoritesTab,
+        server: ServerProfile,
+    ) {
+        val key = PartitionRetryKey(tab, server.id.value)
+        val retryToken = beginPartitionRetry(key)
+        val job = scope.launch(start = CoroutineStart.LAZY) {
+            val result = retryContentLoad(
+                initialFailureCount = 1,
+                isRetryableFailure = { it.hasRetryableContentFailure() },
+            ) {
+                aggregateContentUseCase.favoritesPartition(server, tab.mediaTypes, tab.favoritePeople)
+            }
+            if (isCurrentPartitionRetry(key, retryToken)) {
+                replacePartitionIfCurrent(generation, tab, result)
+            }
+            finishPartitionRetry(key, retryToken)
+        }
+        partitionRetryJobs[key] = job
+        job.start()
+    }
+
+    private fun replacePartitionIfCurrent(
+        generation: Long,
+        tab: FavoritesTab,
+        partition: ServerPartition<SearchResult>,
+    ) {
+        if (!isCurrentRequest(generation, tab)) return
+        val current = _state.value.tabStates[tab] as? AggregateFavoritesTabState.Content ?: return
+        val snapshot = ServerPartitioned(current.partitions).replacePartition(partition)
+        _state.value = _state.value.withTabState(tab, snapshot.toTabState()).copy(isRefreshing = false)
+    }
+
+    private fun isCurrentRequest(generation: Long, tab: FavoritesTab): Boolean =
+        generation == loadGeneration && _state.value.selectedTab == tab
+
+    private fun invalidateActiveRequests(): Long {
+        loadGeneration++
+        loadJob?.cancel()
+        loadJob = null
+        partitionRetryJobs.values.forEach(Job::cancel)
+        partitionRetryJobs.clear()
+        partitionRetryTokens.clear()
+        return loadGeneration
+    }
+
+    private fun beginPartitionRetry(key: PartitionRetryKey): Long {
+        partitionRetryJobs.remove(key)?.cancel()
+        val token = ++partitionRetrySequence
+        partitionRetryTokens[key] = token
+        return token
+    }
+
+    private fun isCurrentPartitionRetry(key: PartitionRetryKey, token: Long): Boolean =
+        partitionRetryTokens[key] == token
+
+    private fun finishPartitionRetry(key: PartitionRetryKey, token: Long) {
+        if (partitionRetryTokens[key] != token) return
+        partitionRetryTokens.remove(key)
+        partitionRetryJobs.remove(key)
     }
 
     private fun ServerPartitioned<SearchResult>.toTabState(): AggregateFavoritesTabState =
@@ -216,6 +356,20 @@ class AggregateFavoritesStateHolder(
             )
         }
 }
+
+private data class PartitionRetryKey(
+    val tab: FavoritesTab,
+    val serverId: String,
+)
+
+private fun <T> ServerPartitioned<T>.preserveItemsFrom(
+    previous: List<ServerPartition<T>>,
+): ServerPartitioned<T> = copy(
+    partitions = partitions.map { partition ->
+        val old = previous.firstOrNull { it.server.id == partition.server.id }
+        if (old == null) partition else partition.copy(items = old.items)
+    },
+)
 
 data class AggregateFavoritesUiState(
     val selectedTab: FavoritesTab = FavoritesTab.Movies,
@@ -244,10 +398,11 @@ sealed interface AggregateFavoritesTabState {
 }
 
 @Composable
-private fun AggregateFavoritesScreen(
+internal fun AggregateFavoritesScreen(
     state: AggregateFavoritesUiState,
     onTabSelected: (FavoritesTab) -> Unit,
     onRetry: () -> Unit,
+    onPartitionRetry: (ServerProfile) -> Unit,
     onRefresh: () -> Unit,
     onMediaClick: (MediaRef) -> Unit,
     onPersonClick: (PersonRef) -> Unit,
@@ -279,6 +434,7 @@ private fun AggregateFavoritesScreen(
                     content = tabState,
                     favoritesStrings = favoritesStrings,
                     strings = strings,
+                    onPartitionRetry = onPartitionRetry,
                     onMediaClick = onMediaClick,
                     onPersonClick = onPersonClick,
                     onEpisodeClick = onEpisodeClick,
@@ -307,6 +463,7 @@ private fun AggregateFavoritesContent(
     content: AggregateFavoritesTabState.Content,
     favoritesStrings: FavoritesStrings,
     strings: AggregateFavoritesStrings,
+    onPartitionRetry: (ServerProfile) -> Unit,
     onMediaClick: (MediaRef) -> Unit,
     onPersonClick: (PersonRef) -> Unit,
     onEpisodeClick: (MediaRef, MediaRef) -> Unit,
@@ -328,6 +485,7 @@ private fun AggregateFavoritesContent(
                     partition = partition,
                     favoritesStrings = favoritesStrings,
                     strings = strings,
+                    onRetry = { onPartitionRetry(partition.server) },
                     onMediaClick = onMediaClick,
                     onPersonClick = onPersonClick,
                     onEpisodeClick = onEpisodeClick,
@@ -355,6 +513,7 @@ private fun ServerPartitionSection(
     partition: ServerPartition<SearchResult>,
     favoritesStrings: FavoritesStrings,
     strings: AggregateFavoritesStrings,
+    onRetry: () -> Unit,
     onMediaClick: (MediaRef) -> Unit,
     onPersonClick: (PersonRef) -> Unit,
     onEpisodeClick: (MediaRef, MediaRef) -> Unit,
@@ -364,25 +523,56 @@ private fun ServerPartitionSection(
         modifier = Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(spacingS),
     ) {
-        Text(
-            text = partition.server.name.ifBlank { partition.server.baseUrl },
-            // 分区（媒体库）标题加大：与聚合搜索 / 历史面统一为 titleLarge（ADR-0042 卡片/标题统一）。
-            style = MaterialTheme.typography.titleLarge,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
+        Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = spacingL),
-        )
-        when (val status = partition.status) {
-            // 分区降级：显式暴露该服务器失败原因，不牵连其它分区、不伪造空态（ADR-0042 §8）。
-            is PartitionStatus.Degraded -> Text(
-                text = strings.partitionDegraded(status.error),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.error,
-                modifier = Modifier.padding(horizontal = spacingL),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.Start,
+        ) {
+            YanamixRefreshButton(
+                isRefreshing = partition.status == PartitionStatus.Loading,
+                onRefresh = onRetry,
+                contentDescription = strings.retry,
             )
-            PartitionStatus.Loading -> LoadingState(message = null)
+            Text(
+                text = partition.server.name.ifBlank { partition.server.baseUrl },
+                style = MaterialTheme.typography.titleLarge,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+        }
+        when (val status = partition.status) {
+            is PartitionStatus.Degraded -> {
+                if (partition.items.isNotEmpty()) {
+                    if (isEpisodeTab) {
+                        EpisodeRail(partition.items, onEpisodeClick, onMediaClick)
+                    } else {
+                        PosterRail(partition.items, favoritesStrings, onMediaClick, onPersonClick)
+                    }
+                }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = spacingL),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = strings.partitionDegraded(status.error),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+            }
+            PartitionStatus.Loading -> if (partition.items.isNotEmpty()) {
+                if (isEpisodeTab) {
+                    EpisodeRail(partition.items, onEpisodeClick, onMediaClick)
+                } else {
+                    PosterRail(partition.items, favoritesStrings, onMediaClick, onPersonClick)
+                }
+            }
             PartitionStatus.Success -> if (partition.items.isEmpty()) {
                 Text(
                     text = strings.partitionEmpty,
@@ -643,12 +833,14 @@ private fun aggregateFavoritesStrings(): AggregateFavoritesStrings =
             noParticipatingServers = "尚无服务器参与聚合。请在服务器管理页的「聚合服务器管理」中标记要参与聚合的服务器。",
             singleServerFallback = "当前仅一台服务器参与聚合，暂以单服务器展示。标记至少两台服务器后即可跨服务器聚合。",
             partitionEmpty = "该服务器无此类收藏",
+            retry = "重试",
         )
         else -> AggregateFavoritesStrings(
             language = AppLanguageSettings.lockedDisplayLanguage,
             noParticipatingServers = "No servers participate in aggregation yet. Mark servers in \"Aggregation servers\" on the server management page.",
             singleServerFallback = "Only one server participates in aggregation, showing a single server for now. Mark at least two servers to aggregate across servers.",
             partitionEmpty = "No favorites of this type on this server",
+            retry = "Retry",
         )
     }
 
@@ -657,6 +849,7 @@ private data class AggregateFavoritesStrings(
     val noParticipatingServers: String,
     val singleServerFallback: String,
     val partitionEmpty: String,
+    val retry: String,
 ) {
     private val isChinese: Boolean get() = language == AppDisplayLanguage.SimplifiedChinese
 

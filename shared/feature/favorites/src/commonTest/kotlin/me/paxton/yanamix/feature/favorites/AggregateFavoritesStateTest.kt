@@ -7,13 +7,17 @@ import kotlin.test.assertIs
 import kotlin.test.assertTrue
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import me.paxton.yanamix.data.aggregation.AggregateContentUseCase
+import me.paxton.yanamix.data.aggregation.ServerPartitionUpdate
 import me.paxton.yanamix.domain.aggregation.PartitionStatus
 import me.paxton.yanamix.domain.aggregation.ServerPartition
 import me.paxton.yanamix.domain.aggregation.ServerPartitioned
@@ -56,6 +60,8 @@ class AggregateFavoritesStateTest {
         useCase.gate = gate
         holder.forceRefresh()
         scope.advanceUntilIdle()
+        holder.forceRefresh()
+        scope.runCurrent()
 
         assertTrue(holder.state.value.isRefreshing)
         assertIs<AggregateFavoritesTabState.Content>(holder.state.value.currentTabState)
@@ -102,6 +108,36 @@ class AggregateFavoritesStateTest {
         assertIs<AggregateFavoritesTabState.Content>(holder.state.value.currentTabState)
     }
 
+    @Test
+    fun switchingTabsCancelsLateUpdatesFromThePreviousTab() = runTest {
+        val scope = TestScope(StandardTestDispatcher(testScheduler))
+        val moviePartition = ServerPartition(
+            serverA,
+            listOf(mediaResult(serverA.id, "movie", "Movie result")),
+            PartitionStatus.Success,
+        )
+        val seriesPartition = ServerPartition(
+            serverA,
+            listOf(mediaResult(serverA.id, "series", "Series result")),
+            PartitionStatus.Success,
+        )
+        val useCase = TabRaceAggregateContentUseCase(moviePartition, seriesPartition)
+        val holder = AggregateFavoritesStateHolder(useCase, scope, TestDataChangeBus())
+        scope.runCurrent()
+
+        holder.selectTab(FavoritesTab.Series)
+        scope.runCurrent()
+        useCase.completeMovies()
+        scope.advanceUntilIdle()
+
+        assertEquals(FavoritesTab.Series, holder.state.value.selectedTab)
+        val current = assertIs<AggregateFavoritesTabState.Content>(holder.state.value.currentTabState)
+        assertEquals(
+            "Series result",
+            (current.partitions.single().items.single() as SearchResult.Media).item.title,
+        )
+    }
+
     private fun partitioned(): ServerPartitioned<SearchResult> = ServerPartitioned(
         partitions = listOf(
             ServerPartition(
@@ -140,27 +176,111 @@ class AggregateFavoritesStateTest {
         var gate: CompletableDeferred<Unit>? = null
         var favoritesCount: Int = 0
 
-        override suspend fun favorites(
+        override fun favorites(
             mediaTypes: Set<MediaType>,
             favoritePeople: Boolean,
-        ): DomainResult<ServerPartitioned<SearchResult>> {
+        ): Flow<DomainResult<ServerPartitionUpdate<SearchResult>>> = flow {
             favoritesCount++
             gate?.await()
-            return if (failNext) {
-                DomainResult.Failure(DomainError.ExternalFailure("refresh failed"))
+            if (failNext) {
+                emit(DomainResult.Failure(DomainError.ExternalFailure("refresh failed")))
             } else {
-                DomainResult.Success(result)
+                emit(DomainResult.Success(ServerPartitionUpdate.Initialized(result)))
             }
         }
 
-        override suspend fun search(
+        override suspend fun favoritesPartition(
+            server: ServerProfile,
+            mediaTypes: Set<MediaType>,
+            favoritePeople: Boolean,
+        ): ServerPartition<SearchResult> = result.partitions.first { it.server.id == server.id }
+
+        override fun search(
             keyword: String,
             mediaTypes: Set<MediaType>,
             includePeople: Boolean,
-        ): DomainResult<ServerPartitioned<SearchResult>> = DomainResult.Success(ServerPartitioned(emptyList()))
+        ): Flow<DomainResult<ServerPartitionUpdate<SearchResult>>> = flow {
+            emit(DomainResult.Success(ServerPartitionUpdate.Initialized(ServerPartitioned(emptyList()))))
+        }
 
-        override suspend fun continueWatching(): DomainResult<ServerPartitioned<MediaItem>> =
-            DomainResult.Success(ServerPartitioned(emptyList()))
+        override suspend fun searchPartition(
+            server: ServerProfile,
+            keyword: String,
+            mediaTypes: Set<MediaType>,
+            includePeople: Boolean,
+        ): ServerPartition<SearchResult> = error("Not used")
+
+        override fun continueWatching(): Flow<DomainResult<ServerPartitionUpdate<MediaItem>>> = flow {
+            emit(DomainResult.Success(ServerPartitionUpdate.Initialized(ServerPartitioned(emptyList()))))
+        }
+
+        override suspend fun continueWatchingPartition(server: ServerProfile): ServerPartition<MediaItem> =
+            error("Not used")
+    }
+
+    private class TabRaceAggregateContentUseCase(
+        private val moviePartition: ServerPartition<SearchResult>,
+        private val seriesPartition: ServerPartition<SearchResult>,
+    ) : AggregateContentUseCase {
+        private val movieGate = CompletableDeferred<Unit>()
+
+        fun completeMovies() {
+            movieGate.complete(Unit)
+        }
+
+        override fun favorites(
+            mediaTypes: Set<MediaType>,
+            favoritePeople: Boolean,
+        ): Flow<DomainResult<ServerPartitionUpdate<SearchResult>>> = flow {
+            if (mediaTypes == FavoritesTab.Movies.mediaTypes) {
+                emit(
+                    DomainResult.Success(
+                        ServerPartitionUpdate.Initialized(
+                            ServerPartitioned(
+                                listOf(moviePartition.copy(items = emptyList(), status = PartitionStatus.Loading)),
+                            ),
+                        ),
+                    ),
+                )
+                movieGate.await()
+                emit(DomainResult.Success(ServerPartitionUpdate.Updated(moviePartition)))
+            } else {
+                emit(
+                    DomainResult.Success(
+                        ServerPartitionUpdate.Initialized(ServerPartitioned(listOf(seriesPartition))),
+                    ),
+                )
+            }
+        }
+
+        override suspend fun favoritesPartition(
+            server: ServerProfile,
+            mediaTypes: Set<MediaType>,
+            favoritePeople: Boolean,
+        ): ServerPartition<SearchResult> =
+            if (mediaTypes == FavoritesTab.Movies.mediaTypes) moviePartition else seriesPartition
+
+        override fun search(
+            keyword: String,
+            mediaTypes: Set<MediaType>,
+            includePeople: Boolean,
+        ): Flow<DomainResult<ServerPartitionUpdate<SearchResult>>> = flow {
+            emit(DomainResult.Success(ServerPartitionUpdate.Initialized(ServerPartitioned(emptyList()))))
+        }
+
+        override suspend fun searchPartition(
+            server: ServerProfile,
+            keyword: String,
+            mediaTypes: Set<MediaType>,
+            includePeople: Boolean,
+        ): ServerPartition<SearchResult> = error("Not used")
+
+        override fun continueWatching(): Flow<DomainResult<ServerPartitionUpdate<MediaItem>>> = flow {
+            emit(DomainResult.Success(ServerPartitionUpdate.Initialized(ServerPartitioned(emptyList()))))
+        }
+
+        override suspend fun continueWatchingPartition(server: ServerProfile): ServerPartition<MediaItem> =
+            error("Not used")
     }
 
     /** 测试用数据变更总线：本套用例不发事件，仅满足 Holder 构造依赖。 */

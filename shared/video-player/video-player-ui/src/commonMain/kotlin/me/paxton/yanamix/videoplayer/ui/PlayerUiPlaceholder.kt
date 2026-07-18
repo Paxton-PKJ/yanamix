@@ -67,6 +67,7 @@ internal expect fun PlatformPlayerSurfaceContent(
     onPlayEpisode: ((String) -> Unit)?,
     danmakuContent: (@Composable () -> Unit)?,
     danmakuPanelContent: (@Composable () -> Unit)?,
+    danmakuIconState: PlayerDanmakuIconState,
     interactionOptions: PlayerOverlayInteractionOptions,
     speedBoost: PlayerSpeedBoostController?,
     batteryPercent: Int?,
@@ -89,6 +90,7 @@ fun VideoPlayerUi(
     onPlayEpisode: ((String) -> Unit)? = null,
     danmakuContent: (@Composable () -> Unit)? = null,
     danmakuPanelContent: (@Composable () -> Unit)? = null,
+    danmakuIconState: PlayerDanmakuIconState = PlayerDanmakuIconState.EnabledUnmatched,
     interactionOptions: PlayerOverlayInteractionOptions = PlayerOverlayInteractionOptions(),
 ) {
     val playerState by player.state.collectAsState()
@@ -285,6 +287,7 @@ fun VideoPlayerUi(
                 onPlayEpisode = onPlayEpisode,
                 danmakuContent = danmakuContent,
                 danmakuPanelContent = danmakuPanelContent,
+                danmakuIconState = danmakuIconState,
                 interactionOptions = interactionOptions,
                 speedBoost = speedBoost,
                 batteryPercent = batteryPercent,

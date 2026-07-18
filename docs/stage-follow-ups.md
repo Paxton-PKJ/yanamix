@@ -71,6 +71,8 @@
 
 - [ ] 在 Stage 8 补充：在真实 Android、Desktop 与 TV/遥控器环境验证服务器管理 List/Grid 卡片信息密度、长名称/状态换行、网格跨行拖拽、来源比较卡 Checking/失败/自动优选展示及焦点可读性。原因：本轮自动化测试与 Android Mobile/TV/Desktop 三端编译均通过，但当前没有真实运行截图和遥控器焦点证据；取得证据前不得调整卡片宽度或宣称视觉验收完成。
 
+- [ ] 在 Stage 8 补充：在真实 Android 与 TV/遥控器环境验证聚合搜索、收藏、历史的分区标题行在窄屏、长服务器名和 DPAD 焦点下仍按“页面刷新按钮 → 服务器名称”显示，所有终态重试图标均可聚焦，Loading/终态切换不推动标题且动画观感自然，4.dp 视觉间距不过密，Degraded 错误文本保持在标题下方。原因：本轮已由真实生产 Screen 的 Desktop Compose bounds/截图与手动时钟测试覆盖 Loading、Degraded、Success、过渡中间帧和间距，但未执行移动端窄屏和 TV 遥控器运行时视觉/焦点复验。
+
 ## Stage 9
 
 ## Stage 10
