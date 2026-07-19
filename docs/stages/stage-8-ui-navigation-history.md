@@ -2,6 +2,22 @@
 
 本文件承载 `docs/stages/stage-8-ui-navigation-plan.md` 中迁移出的稳定执行留痕与详细修订说明。Stage 8 主计划只保留当前计划、版本号和修改日期索引。
 
+## v1.224：推荐区 Hero 两段速翻页与背景优先预加载全量重构（2026-07-19）
+
+状态：**实现完成；Stage 8 小变更；保留既有外部契约，不废弃已接受 ADR。**
+
+用户要求对媒体库顶部推荐区 Hero（`RecommendationPager` 及其子组件）做全量重构，复用既有架构/组件/状态/网络/设计，落实十节规格（数据源、详情补全、资源加载背景优先、背景切换、两段速翻页、左下三层内容、Logo/文本降级、竞态处理、性能、验收）。数据源「Suggestions 优先、空回退 Latest、仅 Movie/Series、按 Id 去重」已由 ADR-0036 v1.4 在数据层落地（`EmbyDatasource.latest()` + `EmbyDatasourceAuthTest`），本次为 UI 层重构。
+
+当前有效方案把翻页从「整页平移/交叉淡出/硬切」改为「两段速」：过渡时舞台叠放**离场页 Outgoing**（下层）与**入场页 Incoming**（上层）两层，二者背景图共存并各自做**单侧视差**缓慢平移（图片慢，`recommendationImageShiftFraction(p)=p²(3-2p)` smoothstep）；入场页背景由一条按 `recommendationRevealFraction(p)=1-(1-p)^2.2` 推进的**裁剪边界**从来向缘快速扫过（遮罩快），数学上恒有 `reveal(p) ≥ imageShift(p)`（端点相等、内部严格领先），使「缝」不钉在几何中线、遮罩始终领先图片。左下 **Logo/标题、信息行、简介三层**不被背景裁剪（避免切字），改由 `translationX + alpha` 跟随揭示边界**错峰**（延迟 0/0.08/0.16 进度）滑入、旧层反向滑出并交叉淡出。整套动画由 14 个按进度 p 计算的纯函数驱动，全部可单测。
+
+竞态与最终态：唯一 `Animatable` 进度 + 单驱动协程串行消费按钮 `pendingDelta`（同一时刻至多一个过渡），拖动按下即 `stop()` 打断按钮动画并接管，松手按 `recommendationSettleDurationMillis` 补完或回弹；每次提交经 `Snapshot.withMutableSnapshot` 且带 `animTransition` 归属校验，避免旧过渡误提交；`items` 按可见性过滤重组后用 `currentMediaId` 重定位并重置在途过渡（ADR-0035）。取色沿用 ADR-0031 §4.3：过渡过半即认定目标页为视觉主导页，`onCurrentPagePrimaryLoaded` 对主导页触发、覆盖「先加载后主导」时序。
+
+资源加载背景优先：可见页（当前页、过渡入场页）走渲染路径直接加载；离屏页由 `RecommendationBackgroundFirstPreloader` 按 `[当前bg,当前logo,下页bg,下页logo,其余bg…,其余logo…]` 优先级队列预热，每槽先 `CacheOnlyProbe` 探磁盘缓存（命中零网络复用）、未命中转 `Standard` 网络加载并由既有 `FailedImageRegistry` 承担重试/退避，成功或彻底失败均标终态释放窗口。离屏预热并发受 `RecommendationPreloadConcurrency = 3` 约束（§三「合理并发上限」，见 fix report 限制说明）。Logo/文本降级：Logo 加载中/缺失显示标题文本、预留稳定高度槽位避免信息行跳动，预热命中的 Logo（同 `fullSize=true`→ORIGINAL 键）直接出图；缺 Logo 时标记终态放行「可见资源就绪」门控（primary && logo），门控继续驱动下游竖向 rail 预热。
+
+信息行顺序改为**年份 · 类型 · 类别 · 分级 · 评分**（`recommendationMetaLine`，`joinToString("  ·  ")`），缺失字段不加入、天然不产生空段或双分隔符；新增文案经 `AppLanguageSettings.lockedDisplayLanguage` 的 `AppDisplayLanguage` 分支（i18n）。保留 v1.74 拖拽跟手、v1.94 当前页优先、v1.150/v1.155 settle 原子提交与同 keyed sibling 身份、ADR-0035 过滤重定位、ADR-0036 数据源等外部契约不变；不新增 route、顶层目的地或第三方依赖。删除旧 `RecommendationPage` / `RecommendationPageLayer` / `RecommendationPageImagePreloader` 及对应旧纯函数与旧拖拽单测。
+
+验证：`LibraryRecommendationPagerDragTest` 重写为覆盖新纯函数——舞台落位/主导页、`imageShift`/`reveal` 端点与全程 `reveal≥imageShift` 严格不变量 + 单调性、内容错峰揭示、视差位移、揭示裁剪边界、内容位移/透明交叉、吸附时长（含退化输入 ≥1ms）、背景优先预热队列/并发窗口、可见资源就绪门控、信息行顺序与缺字段拼接。Gradle 经 Windows `gradlew.bat` + Android Studio JBR 执行 `:shared:feature:library:desktopTest`、`compileKotlinDesktop`、`compileAndroidMain`。
+
 ## v1.223：List/Grid 同卡片共享边界变形（2026-07-18）
 
 状态：**规划确认；Stage 8 小变更；v1.222 整页 fade-through 已废弃 / Superseded。**
