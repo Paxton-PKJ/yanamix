@@ -69,3 +69,34 @@
   - `LibraryRecommendationPagerDragTest` 28/28 通过（0 failures/errors/skipped）；同模块 `LibraryMediaCardSubtitleTest` 6/6、`LibraryStateHolderTest` 10/10、`LibraryWholePageWarmPlannerTest` 8/8 均未受影响。
   - 首轮编译暴露：`RecommendationImageParallaxFraction` / `RecommendationPreloadConcurrency` 原为 `private`（文件私有），`commonTest` 无法访问。按「测试即契约」将两常量放宽为 `internal`（与其余被测符号一致），仅可见性调整、不改变取值与行为；已在源码注释标注放宽原因。
 - 运行时视觉/竞态（动画手感、视差与遮罩速度差观感、预热时序、快速连点/自动轮播 vs 手动等）需真机 / 桌面 `run` 复验，已记入 `docs/stage-follow-ups.md` Stage 8。
+
+## Follow-up Fix (2026-07-19)：入场层不透明占位底（修复翻页"上一页残留 + 右侧纯深色 + 闪现铺满"）
+
+### 现象
+
+亮色模式下翻页时：指示器与左下角信息已到位，但**上一页仍占据大部分页面**、**下一页纯深色图片在右侧只露一点**、随后**直接闪现铺满整个推荐区**。用户无法判断该深色是图片本身还是深色占位。
+
+### 根因（对原 Decision「无穿帮」前提的修正）
+
+原 Decision 称「单侧视差使背景露边恒落在『被裁掉』或『被入场层覆盖』区域，无穿帮」。该结论**隐含假设入场层不透明**，但 `RecommendationPageBackground` 的根 `Box` 原本只有 `fillMaxSize()`、**无不透明底色**，假设并未被代码保证：
+
+- 入场层在 `loadImages=false` 的帧窗口（拖拽 `LaunchedEffect(incomingIndex)` 触发前的首帧）、或图片成功后 `PendingWhenVisible` 的 alpha 0→1 淡入段，**层是半透明/透明的** → 透出下层旧页（"上一页仍占据大部分"）。
+- 离场页视差左移在右侧露出的缝，被半透明入场层放过 → 露出翻页容器 `Color.Black.copy(alpha = 0.85f)`（亮色模式下即用户看到的"纯深色"）。
+- 图片真正解码后 alpha 0→1 淡入（冷缓存）或内存命中瞬现（`AsyncMediaImage` 的 `cached` 快路径无淡入）铺满 → "闪现铺满"。
+
+### 修复
+
+给 `RecommendationPageBackground` 的根 `Box` 加不透明 `MaterialTheme.colorScheme.surfaceVariant` 底（与 `AsyncMediaImage` 内部 `ImagePlaceholder` 同色），使每页恒有不透明占位面：
+
+- 入场层始终不透明 → 不透出旧页、不露容器黑缝 → "上一页仍占大部分"与"右侧纯深色"消除。
+- 亮色模式下占位为浅 `surfaceVariant` → 直接回答用户"浅色占位"的疑问（占位与图片由此可区分：浅灰即占位、深色即图片内容）。
+- 图片淡入/瞬现在稳定 `surfaceVariant` 底上发生，而非在旧页或容器黑上 → "闪现"变为色连续的柔和淡入。
+- 使 `reveal(p) ≥ imageShift(p) ⇒ 无穿帮` 不变量在入场层图片未就绪时也真正成立。
+
+未新增超时/截断/重试上限/静默 fallback；`surfaceVariant` 为既有主题色只读引用，非新限制。未改 `RecommendationTransitionDurationMillis` 等呈现参数，揭示速度不变（"上一页缓慢退场"仍属 §五 两段速设计，非 bug）。
+
+### 验证
+
+- 代码改动为 `RecommendationPageBackground` 根 `Box` 单点：`Modifier.fillMaxSize()` → `Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surfaceVariant)` + 说明注释。
+- 纯函数与不变量未变，`LibraryRecommendationPagerDragTest` 28/28 仍应通过（待重建确认）。
+- 运行时观感（亮色模式下翻页无深色闪现、占位为浅色）需真机 / 桌面 `run` 复验，并入 `docs/stage-follow-ups.md` Stage 8 既有"运行时视觉"项。

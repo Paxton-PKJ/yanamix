@@ -1083,7 +1083,14 @@ private fun RecommendationPageBackground(
     val thumbUrl = media.images.firstOrNull { it.kind == MediaImageKind.Thumbnail }?.url
     val primaryUrl = media.images.firstOrNull { it.kind == MediaImageKind.Primary }?.url
 
-    Box(modifier = Modifier.fillMaxSize()) {
+    // 不透明占位底：页背景恒为不透明 surfaceVariant（与 AsyncMediaImage 内部 ImagePlaceholder 同色），
+    // 亮色模式下即「浅色占位」。图片未加载 / 未允许加载 / 成功后 alpha 由 0 淡入期间，避免入场层半透明
+    // 而透出下层旧页或翻页容器的半透明黑（Color.Black 0.85），并覆盖离场页视差左移在右侧露出的容器缝——
+    // 使「reveal(p) ≥ imageShift(p) ⇒ 无穿帮」不变量在入场层图片未就绪时也成立（§四 无缝切换此前提原本依赖
+    // 入场层不透明，旧实现未保证，故出现「上一页仍占大部分 + 右侧纯深色 + 闪现铺满」）。
+    Box(modifier = Modifier
+        .fillMaxSize()
+        .background(MaterialTheme.colorScheme.surfaceVariant)) {
         if (loadImages && backdropUrl == null && thumbUrl == null && primaryUrl == null) {
             // 无任何背景图 URL：仍把 primary 标记为终态，避免可见资源就绪门控永远挂起（§二 安全降级 / §八）。
             LaunchedEffect(media.ref) { onPrimaryImageTerminal() }
