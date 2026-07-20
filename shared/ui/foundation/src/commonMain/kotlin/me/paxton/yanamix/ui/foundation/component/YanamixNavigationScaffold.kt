@@ -170,6 +170,13 @@ fun YanamixNavigationScaffold(
     contentTopInset: Dp = 0.dp,
     sideNavigationResetSignal: Any? = null,
     sideNavigationResetExpanded: Boolean? = null,
+    // 用户主动设置的展开/收起偏好（由 app-shell 在 Splash 期间从 SettingsStore 读好后注入）。
+    // null = 从未保存，使用 layout 默认值；非 null 则用该值。
+    // ready=false 时仍在 Splash（showNavigation=false）；ready 变为 true 时 remember 以最终偏好重初始化，
+    // 保证侧边栏首次可见即为最终态。播放器临时收起不会回调 preference change。
+    sideNavigationExpandedPreference: Boolean? = null,
+    sideNavigationExpandedPreferenceReady: Boolean = false,
+    onSideNavigationExpandedPreferenceChange: (Boolean) -> Unit = {},
     sidebarServers: List<YanamixNavigationServerItem> = emptyList(),
     sidebarServersLoading: Boolean = false,
     sidebarServersError: String? = null,
@@ -258,8 +265,16 @@ fun YanamixNavigationScaffold(
     var portraitNavigationWidthPx by remember(layout) {
         mutableStateOf(0)
     }
-    var sideNavigationExpanded by remember(layout) {
-        mutableStateOf(layout == YanamixNavigationLayout.Side)
+    // ready 从 false→true 时（Splash 内偏好读完）按最终偏好重初始化；之后用户切换只改本地 state，
+    // 不再以 preference 为 key，避免写回触发 remember 重置。
+    var sideNavigationExpanded by remember(layout, sideNavigationExpandedPreferenceReady) {
+        mutableStateOf(
+            if (sideNavigationExpandedPreferenceReady) {
+                sideNavigationExpandedPreference ?: (layout == YanamixNavigationLayout.Side)
+            } else {
+                layout == YanamixNavigationLayout.Side
+            },
+        )
     }
     LaunchedEffect(sideNavigationResetSignal) {
         val resetExpanded = sideNavigationResetExpanded
@@ -484,6 +499,7 @@ fun YanamixNavigationScaffold(
                         onExpandedChange = {
                             exitSidebarSorting()
                             sideNavigationExpanded = it
+                            onSideNavigationExpandedPreferenceChange(it)
                         },
                         onItemSelected = { id ->
                             exitSidebarSorting()

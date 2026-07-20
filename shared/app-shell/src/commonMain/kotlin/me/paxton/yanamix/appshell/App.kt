@@ -5,6 +5,7 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
@@ -111,6 +112,7 @@ import me.paxton.yanamix.feature.search.AggregateSearchRoute
 import me.paxton.yanamix.feature.search.AggregateSearchStateHolder
 import me.paxton.yanamix.feature.search.SearchRoute
 import me.paxton.yanamix.feature.search.SearchStateHolder
+import me.paxton.yanamix.feature.servermanagement.ServerDisplayMode
 import me.paxton.yanamix.feature.servermanagement.ServerIconPresentation
 import me.paxton.yanamix.feature.servermanagement.ServerManagementRoute
 import me.paxton.yanamix.feature.servermanagement.ServerManagementStateHolder
@@ -134,6 +136,8 @@ import coil3.compose.setSingletonImageLoaderFactory
 import coil3.disk.DiskCache
 import coil3.memory.MemoryCache
 import coil3.network.ktor3.KtorNetworkFetcherFactory
+import kotlin.time.TimeSource
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import okio.FileSystem
 import okio.Path.Companion.toPath
@@ -593,6 +597,12 @@ private fun AppShell(
                     encodeLastPlayedVisibleServerIds(serverIds),
                 )
             },
+            readDisplayMode = {
+                settingsStore.readString(ServerDisplayModeKey).toServerDisplayMode()
+            },
+            writeDisplayMode = { mode ->
+                settingsStore.writeString(ServerDisplayModeKey, mode.name)
+            },
         )
     }
     val libraryHolder = remember(
@@ -725,10 +735,25 @@ private fun AppShell(
         }
     }
 
-    LaunchedEffect(Unit) {
-        when (val result = serverRepo.activeServer()) {
+    // 开屏（Splash）前置门：在切出 Splash 前一并完成
+    // 1) 侧边栏展开/收起偏好读取——主界面首帧即用最终态，避免侧边栏宽度动画切换
+    // 2) 活动服务器判定——决定进入 Library / ServerManagement
+    // 偏好与服务器判定在 Splash 展示期完成；两者就绪且满足最短展示时长后才 navigate 离开 Splash。
+    // 最短 1s：临时产品观感要求（本地读取过快时开屏几乎一闪而过）；后续可改为可配置或取消固定下限。
+    var sideNavigationExpandedPreference by remember { mutableStateOf<Boolean?>(null) }
+    var sideNavigationExpandedPreferenceReady by remember { mutableStateOf(false) }
+    LaunchedEffect(settingsStore, serverRepo) {
+        val splashStartedAt = TimeSource.Monotonic.markNow()
+        sideNavigationExpandedPreference = settingsStore.readBoolean(SideNavigationExpandedKey)
+        sideNavigationExpandedPreferenceReady = true
+        val activeServerResult = serverRepo.activeServer()
+        val remainingMs = SplashMinDisplayMs - splashStartedAt.elapsedNow().inWholeMilliseconds
+        if (remainingMs > 0) {
+            delay(remainingMs)
+        }
+        when (activeServerResult) {
             is DomainResult.Success -> {
-                val server = result.value
+                val server = activeServerResult.value
                 if (server == null) {
                     nav.navigateTo(AppRoute.ServerManagement)
                 } else {
@@ -864,6 +889,8 @@ private fun AppShell(
     ) {
     Box(modifier = Modifier.fillMaxSize()) {
         YanamixTheme(colorScheme = effectiveScheme) {
+            // Splash 前置门覆盖侧边栏偏好加载：showNavigation 在 activeTab!=null 时才为 true，
+            // 而 navigate 离开 Splash 发生在偏好 ready 之后，故侧边栏首帧即用最终展开态。
             YanamixNavigationScaffold(
                 layout = navigationLayout,
                 items = navigationItems,
@@ -877,8 +904,17 @@ private fun AppShell(
                 // 进入播放器时收起侧边栏（对齐 try-mpv-overlay 合并前行为）：播放覆盖层已渲染在内容区内、
                 // 侧边栏保持可见，收起是为让播放画面获得更大横向空间。playerRoute 作为一次性信号，
                 // 每次进/换播放器触发收起；退出播放器（playerRoute 变 null）不强制展开，沿用用户当前状态。
+                // 该临时收起不写回偏好；用户点展开/收起按钮时才持久化。
                 sideNavigationResetSignal = playerRoute,
                 sideNavigationResetExpanded = playerRoute?.let { false },
+                sideNavigationExpandedPreference = sideNavigationExpandedPreference,
+                sideNavigationExpandedPreferenceReady = sideNavigationExpandedPreferenceReady,
+                onSideNavigationExpandedPreferenceChange = { expanded ->
+                    sideNavigationExpandedPreference = expanded
+                    appScope.launch {
+                        settingsStore.writeBoolean(SideNavigationExpandedKey, expanded)
+                    }
+                },
                 sidebarServers = sidebarServers,
                 sidebarServersLoading = sidebarServersLoading,
                 sidebarServersError = sidebarServersError,
@@ -1650,6 +1686,10 @@ internal fun handleServerIconSelectionDone(
 }
 
 private const val ServerIconPresentationBackgroundKey = "serverManagement.iconPresentation.background"
+private const val ServerDisplayModeKey = "serverManagement.displayMode"
+private const val SideNavigationExpandedKey = "navigation.sideNavigation.expanded"
+// 临时：开屏最短展示 1s，避免本地设置/服务器判定过快导致 Splash 几乎不可见。非协议硬限制，后续可调。
+private const val SplashMinDisplayMs = 1_000L
 private const val ServerUsernameVisibilityKey = "serverManagement.usernameVisibleServerIds"
 private const val ServerLastPlayedVisibilityKey = "serverManagement.lastPlayedVisibleServerIds"
 private const val ServerVisibilityEncodingVersion = "v1"
@@ -1709,6 +1749,13 @@ private fun corruptedServerVisibilitySetting(settingName: String, reason: String
 
 private fun Boolean?.toServerIconPresentation(): ServerIconPresentation =
     if (this == true) ServerIconPresentation.Background else ServerIconPresentation.Leading
+
+private fun String?.toServerDisplayMode(): ServerDisplayMode =
+    when (this?.lowercase()) {
+        "grid" -> ServerDisplayMode.Grid
+        "list" -> ServerDisplayMode.List
+        else -> ServerDisplayMode.List
+    }
 
 private fun PlatformServices.toDiagnosticsUiState(
     platformDiagnosticsConfig: PlatformDiagnosticsConfig,
@@ -1845,24 +1892,47 @@ private fun ServerReloginContent(
 
 @Composable
 private fun SplashContent() {
+    // 开屏动画：覆盖侧边栏偏好与起始路由判定的加载窗口；切出后由 AnimatedContent 淡出，不再回到 Splash。
+    var visible by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        visible = true
+    }
     Box(
-        modifier = Modifier.fillMaxSize(),
+        modifier = Modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background),
         contentAlignment = Alignment.Center,
     ) {
-        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            Text(
-                text = "Yanamix",
-                style = MaterialTheme.typography.headlineLarge,
-                color = MaterialTheme.colorScheme.primary,
-            )
-            Text(
-                text = "正在启动…",
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+        AnimatedVisibility(
+            visible = visible,
+            enter = fadeIn(animationSpec = tween(durationMillis = 420)) +
+                scaleIn(
+                    initialScale = 0.92f,
+                    animationSpec = tween(durationMillis = 420),
+                ),
+        ) {
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Text(
+                    text = "Yanamix",
+                    style = MaterialTheme.typography.headlineLarge,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+                Text(
+                    text = splashStartingLabel(),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(top = 12.dp),
+                )
+            }
         }
     }
 }
+
+private fun splashStartingLabel(): String =
+    when (AppLanguageSettings.lockedDisplayLanguage) {
+        AppDisplayLanguage.SimplifiedChinese -> "正在启动…"
+        else -> "Starting…"
+    }
 
 private object NavId {
     const val ServerManagement = "server-management"

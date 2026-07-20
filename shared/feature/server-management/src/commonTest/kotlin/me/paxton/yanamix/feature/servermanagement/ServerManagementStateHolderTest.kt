@@ -88,6 +88,51 @@ class ServerManagementStateHolderTest {
 
     @Test
     @OptIn(ExperimentalCoroutinesApi::class)
+    fun displayModeIsPersistedAndRestored() = runTest {
+        val serverRepository = MemoryServerRepository()
+        var persistedMode: ServerDisplayMode = ServerDisplayMode.List
+
+        fun newHolder(): ServerManagementStateHolder = ServerManagementStateHolder(
+            serverRepo = serverRepository,
+            mediaRepo = FakeMediaRepository(),
+            categoryPreferenceRepo = MemoryCategoryPreferenceRepository(),
+            scope = this,
+            readIconPresentation = { ServerIconPresentation.Leading },
+            writeIconPresentation = {},
+            readUsernameVisibleServerIds = { emptySet() },
+            writeUsernameVisibleServerIds = {},
+            readDisplayMode = { persistedMode },
+            writeDisplayMode = { mode -> persistedMode = mode },
+        )
+
+        val holder = newHolder()
+        advanceUntilIdle()
+
+        assertEquals(
+            ServerDisplayMode.List,
+            assertIs<ServerManagementUiState.Content>(holder.state.value).displayMode,
+        )
+
+        holder.setDisplayMode(ServerDisplayMode.Grid)
+        advanceUntilIdle()
+
+        assertEquals(ServerDisplayMode.Grid, persistedMode)
+        assertEquals(
+            ServerDisplayMode.Grid,
+            assertIs<ServerManagementUiState.Content>(holder.state.value).displayMode,
+        )
+
+        val restoredHolder = newHolder()
+        advanceUntilIdle()
+
+        assertEquals(
+            ServerDisplayMode.Grid,
+            assertIs<ServerManagementUiState.Content>(restoredHolder.state.value).displayMode,
+        )
+    }
+
+    @Test
+    @OptIn(ExperimentalCoroutinesApi::class)
     fun reorderServersUpdatesUiAndPersistsOrder() = runTest {
         val first = server("s1", "第一台")
         val second = server("s2", "第二台")

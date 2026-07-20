@@ -36,6 +36,10 @@ class ServerManagementStateHolder(
     private val writeUsernameVisibleServerIds: suspend (Set<ServerId>) -> Unit,
     private val readLastPlayedVisibleServerIds: suspend () -> Set<ServerId> = { emptySet() },
     private val writeLastPlayedVisibleServerIds: suspend (Set<ServerId>) -> Unit = {},
+    // 列表/网格（卡片模式）与图标模式同构：由 app-shell 注入 SettingsStore 读写，
+    // 启动 load 时恢复，用户切换时先更新 UI 再异步持久化。
+    private val readDisplayMode: suspend () -> ServerDisplayMode = { ServerDisplayMode.List },
+    private val writeDisplayMode: suspend (ServerDisplayMode) -> Unit = {},
 ) {
     private val _state = MutableStateFlow<ServerManagementUiState>(ServerManagementUiState.Loading)
     val state: StateFlow<ServerManagementUiState> = _state.asStateFlow()
@@ -397,6 +401,9 @@ class ServerManagementStateHolder(
         val current = _state.value
         if (current is ServerManagementUiState.Content) {
             _state.value = current.copy(displayMode = mode)
+            scope.launch {
+                writeDisplayMode(mode)
+            }
         }
     }
 
@@ -683,6 +690,7 @@ class ServerManagementStateHolder(
     private suspend fun load(message: String? = null) {
         val previous = currentContent()
         val iconPresentation = previous?.iconPresentation ?: readIconPresentation()
+        val displayMode = previous?.displayMode ?: readDisplayMode()
         val usernameVisibility = when (val existing = previous?.usernameVisibility) {
             is ServerUsernameVisibilityState.Ready -> existing
             else -> readUsernameVisibilityState()
@@ -717,6 +725,7 @@ class ServerManagementStateHolder(
                     servers = loadedServers,
                     operation = ServerManagementOperation.Idle,
                     message = message ?: visibilityFailureMessage,
+                    displayMode = displayMode,
                     iconPresentation = iconPresentation,
                     cardDetails = cardDetails,
                     usernameVisibility = usernameVisibility,
@@ -724,6 +733,7 @@ class ServerManagementStateHolder(
                 ) ?: ServerManagementUiState.Content(
                     servers = loadedServers,
                     message = message ?: visibilityFailureMessage,
+                    displayMode = displayMode,
                     iconPresentation = iconPresentation,
                     cardDetails = cardDetails,
                     usernameVisibility = usernameVisibility,

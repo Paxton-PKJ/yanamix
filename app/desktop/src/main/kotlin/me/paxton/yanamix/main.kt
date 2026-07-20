@@ -1,13 +1,17 @@
 package me.paxton.yanamix
 
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Window
 import androidx.compose.ui.window.WindowPlacement
 import androidx.compose.ui.window.application
 import androidx.compose.ui.window.rememberWindowState
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.debounce
 import me.paxton.yanamix.appshell.DesktopWindowChromeContentTopPadding
 import me.paxton.yanamix.appshell.DesktopWindowChromeOverlay
 import me.paxton.yanamix.appshell.PlatformDiagnosticsConfig
@@ -19,6 +23,7 @@ import me.paxton.yanamix.ui.adaptive.InputMode
 import me.paxton.yanamix.ui.adaptive.UiFormFactor
 import me.paxton.yanamix.videoplayer.backend.mpv.mpvPlayerBackendModule
 import me.paxton.yanamix.window.CaptionRect
+import me.paxton.yanamix.window.DesktopWindowGeometryStore
 import me.paxton.yanamix.window.WindowsCaptionHitState
 import me.paxton.yanamix.window.installWindowsCustomTitleBar
 import java.awt.Dimension
@@ -27,7 +32,11 @@ import java.io.FileOutputStream
 import java.io.PrintStream
 
 private val DesktopMinimumWindowSize = Dimension(360, 480)
+private val DesktopMinimumWindowDpSize = DpSize(360.dp, 480.dp)
+private val DesktopDefaultWindowDpSize = DpSize(1280.dp, 800.dp)
 private val DesktopLandscapeUiMinimumWidth = 600.dp
+// 拖拽缩放会连续改 size；防抖后再写盘，关闭时再立刻落盘一次，避免丢最后一次尺寸。
+private const val WindowSizePersistDebounceMs = 400L
 
 fun main() {
     // Java 18+ 起 stdout.encoding 与 file.encoding 解耦：Windows 上标准输出/错误流默认仍按控制台代码页
@@ -41,17 +50,34 @@ fun main() {
 }
 
 private fun launchDesktopApp() = application {
-    val windowState = rememberWindowState()
+    // 启动前同步读取上次窗口尺寸；无有效记录时用桌面默认尺寸。
+    val initialWindowSize = remember {
+        DesktopWindowGeometryStore.loadSize(DesktopMinimumWindowDpSize) ?: DesktopDefaultWindowDpSize
+    }
+    val windowState = rememberWindowState(size = initialWindowSize)
     // 保留标准（非 undecorated）窗口框架：让 DWM 继续提供最小化/最大化/还原动画、Aero Snap、
     // 阴影与原生边缘缩放；标题栏的隐藏与拖拽/缩放命中改由自定义窗口过程接管（见 ADR-0020）。
     Window(
-        onCloseRequest = ::exitApplication,
+        onCloseRequest = {
+            // 关闭前立即保存当前浮动尺寸，不依赖防抖定时器是否已触发。
+            DesktopWindowGeometryStore.saveSize(windowState.size)
+            exitApplication()
+        },
         state = windowState,
         title = "Yanamix",
     ) {
         // The adaptive UI spec requires desktop to shrink to a half-screen portrait phone baseline.
         // Keeping the minimum width below the compact breakpoint lets Diagnostics verify Compact / PortraitUi.
         window.minimumSize = DesktopMinimumWindowSize
+
+        // 尺寸变化防抖落盘：最大化时 Compose 仍保留还原用 size，下次启动以浮动窗口恢复该尺寸。
+        LaunchedEffect(windowState) {
+            snapshotFlow { windowState.size }
+                .debounce(WindowSizePersistDebounceMs)
+                .collectLatest { size ->
+                    DesktopWindowGeometryStore.saveSize(size)
+                }
+        }
 
         val hitState = remember { WindowsCaptionHitState() }
         DisposableEffect(window) {
