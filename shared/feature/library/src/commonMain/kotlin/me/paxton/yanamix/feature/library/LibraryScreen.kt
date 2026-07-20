@@ -256,8 +256,8 @@ private fun LibraryContent(
     isRefreshing: Boolean,
 ) {
     val layoutDirection = LocalLayoutDirection.current
-    // 推荐轮播为全幅 hero：横向铺满非侧边栏区域、纵向顶到应用边框。其余内容（标题、
-    // 分区）仍保留来自 scaffold 的左右安全内边距，避免贴边或落入侧边栏圆角缺口。
+    // 推荐轮播为全幅 hero：横向铺满非侧边栏区域、纵向顶到应用边框。其余内容（分区标题与 rail）
+    // 仍保留来自 scaffold 的左右安全内边距，避免贴边或落入侧边栏圆角缺口。无独立页面大标题。
     val startInset = contentPadding.calculateStartPadding(layoutDirection)
     val endInset = contentPadding.calculateEndPadding(layoutDirection)
     val bottomInset = contentPadding.calculateBottomPadding()
@@ -337,6 +337,10 @@ private fun LibraryContent(
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         // Pager occupies 45% of the available content-area height.
         val pagerHeight = maxHeight * 0.45f
+        // 分区标题统一：黑色（onSurface）+ 更大字号；「媒体库」不再作页面标题，
+        // 与继续观看 / 各库分区同级，仅作为分类 rail 的区块标题。
+        val sectionTitleStyle = MaterialTheme.typography.titleLarge
+        val sectionTitleColor = MaterialTheme.colorScheme.onSurface
 
         LazyColumn(
             state = verticalListState,
@@ -369,31 +373,32 @@ private fun LibraryContent(
                 }
             }
 
-        item(key = LIBRARY_TITLE_KEY) {
-            Text(
-                text = "媒体库",
-                style = MaterialTheme.typography.headlineMedium,
-                modifier = Modifier.padding(
-                    start = startInset + spacingL,
-                    end = endInset + spacingL,
-                    top = 12.dp,
-                    bottom = 12.dp,
-                ),
-            )
-        }
-
+        // 分类 rail：标题「媒体库」+ 横向分类卡，与继续观看、各库分区同级（无独立页面大标题）。
         if (sections.isNotEmpty()) {
             item(key = CATEGORY_RAIL_UNIT_KEY) {
-                CategoryRail(
-                    sections = sections,
-                    onLibraryClick = onLibraryClick,
-                    contentPadding = PaddingValues(
-                        start = startInset + spacingL,
-                        end = endInset + spacingL,
-                    ),
-                    onVisibleRequestsChanged = { visibleRequestsByUnit[CATEGORY_RAIL_UNIT_KEY] = it },
-                    onVisibleRequestResult = ::reportVisibleResult,
-                )
+                Column {
+                    SectionHeader(
+                        title = "媒体库",
+                        titleStyle = sectionTitleStyle,
+                        titleColor = sectionTitleColor,
+                        modifier = Modifier.padding(
+                            start = startInset + spacingL,
+                            top = 8.dp,
+                            end = endInset + spacingL,
+                        ),
+                    )
+                    Spacer(modifier = Modifier.height(spacingS))
+                    CategoryRail(
+                        sections = sections,
+                        onLibraryClick = onLibraryClick,
+                        contentPadding = PaddingValues(
+                            start = startInset + spacingL,
+                            end = endInset + spacingL,
+                        ),
+                        onVisibleRequestsChanged = { visibleRequestsByUnit[CATEGORY_RAIL_UNIT_KEY] = it },
+                        onVisibleRequestResult = ::reportVisibleResult,
+                    )
+                }
             }
         }
 
@@ -406,6 +411,8 @@ private fun LibraryContent(
                 Column(modifier = Modifier.animateItem()) {
                     SectionHeader(
                         title = watchHistorySectionTitle(),
+                        titleStyle = sectionTitleStyle,
+                        titleColor = sectionTitleColor,
                         modifier = Modifier.padding(
                             start = startInset + spacingL,
                             top = 8.dp,
@@ -438,8 +445,12 @@ private fun LibraryContent(
         ) { index ->
             val section = sections[index]
             Column(modifier = Modifier.animateItem()) {
+                // 分区标题可点：进入对应库全览，与分类 rail 卡片 onLibraryClick 同路径；无 ripple/选中/悬浮动画。
                 SectionHeader(
                     title = section.library.name,
+                    titleStyle = sectionTitleStyle,
+                    titleColor = sectionTitleColor,
+                    onTitleClick = { onLibraryClick(section.library) },
                     modifier = Modifier.padding(
                         start = startInset + spacingL,
                         top = 8.dp,
@@ -2148,7 +2159,6 @@ private fun CategoryRail(
 }
 
 private const val RECOMMENDATION_CONTAINER_KEY = "library-recommendation"
-private const val LIBRARY_TITLE_KEY = "library-title"
 private const val CATEGORY_RAIL_UNIT_KEY = "library-categories"
 private const val WATCH_HISTORY_RAIL_UNIT_KEY = "watch-history"
 
