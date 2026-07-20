@@ -1,7 +1,5 @@
 package me.paxton.yanamix.feature.librarybrowser
 
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.spring
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -13,12 +11,10 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalLayoutDirection
@@ -27,28 +23,21 @@ import androidx.compose.ui.unit.dp
 import me.paxton.yanamix.domain.id.MediaRef
 import me.paxton.yanamix.domain.media.Genre
 import me.paxton.yanamix.domain.media.GenreRef
-import me.paxton.yanamix.domain.media.MediaImage
 import me.paxton.yanamix.domain.media.MediaItem
-import me.paxton.yanamix.domain.media.MediaType
 import me.paxton.yanamix.domain.settings.AppDisplayLanguage
 import me.paxton.yanamix.domain.settings.AppLanguageSettings
-import me.paxton.yanamix.ui.foundation.component.MediaPoster
-import me.paxton.yanamix.ui.foundation.component.YanamixActionSurface
-import me.paxton.yanamix.ui.foundation.component.YanamixHighlightableCard
-import me.paxton.yanamix.ui.foundation.component.LocalCardHighlighted
+import me.paxton.yanamix.ui.foundation.component.LibraryMediaPosterCard
+import me.paxton.yanamix.ui.foundation.component.LibraryMediaPosterCardMinCellWidth
 import me.paxton.yanamix.ui.foundation.component.YanamixMediaGrid
 import me.paxton.yanamix.ui.foundation.component.YanamixRefreshablePage
 import me.paxton.yanamix.ui.foundation.component.YanamixSegmentedControl
 import me.paxton.yanamix.ui.foundation.state.EmptyState
 import me.paxton.yanamix.ui.foundation.state.ErrorState
 import me.paxton.yanamix.ui.foundation.state.LoadingState
-import me.paxton.yanamix.ui.foundation.theme.posterWidth
 import me.paxton.yanamix.ui.foundation.theme.spacingL
 import me.paxton.yanamix.ui.foundation.theme.spacingXXL
 import me.paxton.yanamix.ui.foundation.theme.spacingM
 import me.paxton.yanamix.ui.foundation.theme.spacingS
-import me.paxton.yanamix.ui.foundation.theme.cardHighlightPadding
-import me.paxton.yanamix.ui.foundation.theme.spacingXS
 
 @Composable
 fun LibraryBrowserScreen(
@@ -229,20 +218,21 @@ private fun MediaGrid(
         EmptyState(message = emptyMessage)
         return
     }
+    // 直接复用媒体库页 [LibraryMediaPosterCard]，网格列宽下限用同一外包尺寸常量。
     YanamixMediaGrid(
-        minCellWidth = posterWidth,
+        minCellWidth = LibraryMediaPosterCardMinCellWidth,
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(bottom = bottomInset + spacingXXL),
         verticalArrangement = Arrangement.spacedBy(spacingM),
         horizontalArrangement = Arrangement.spacedBy(spacingS),
     ) {
         items(items, key = { item -> item.ref.mediaId.value }) { item ->
-            PosterActionCard(
-                title = item.title,
-                images = item.images,
-                subtitle = item.formattedSubtitle(),
-                onClick = { onMediaClick(item.ref) },
-            )
+            BrowserPosterCardSlot {
+                LibraryMediaPosterCard(
+                    media = item,
+                    onClick = { onMediaClick(item.ref) },
+                )
+            }
         }
     }
 }
@@ -259,27 +249,29 @@ private fun GenreGrid(
         return
     }
     YanamixMediaGrid(
-        minCellWidth = posterWidth,
+        minCellWidth = LibraryMediaPosterCardMinCellWidth,
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(bottom = bottomInset + spacingXXL),
         verticalArrangement = Arrangement.spacedBy(spacingM),
         horizontalArrangement = Arrangement.spacedBy(spacingS),
     ) {
         items(genres, key = { genre -> genre.id.value }) { genre ->
-            PosterActionCard(
-                title = genre.name,
-                images = genre.images,
-                subtitle = null,
-                onClick = {
-                    onGenreClick(
-                        GenreRef(
-                            serverId = genre.serverId,
-                            genreId = genre.id,
-                            name = genre.name,
-                        ),
-                    )
-                },
-            )
+            // 类型卡：同一 [LibraryMediaPosterCard]，无副标题/角标数据则按需省略。
+            BrowserPosterCardSlot {
+                LibraryMediaPosterCard(
+                    title = genre.name,
+                    images = genre.images,
+                    onClick = {
+                        onGenreClick(
+                            GenreRef(
+                                serverId = genre.serverId,
+                                genreId = genre.id,
+                                name = genre.name,
+                            ),
+                        )
+                    },
+                )
+            }
         }
     }
 }
@@ -296,69 +288,31 @@ private fun FolderGrid(
         return
     }
     YanamixMediaGrid(
-        minCellWidth = posterWidth,
+        minCellWidth = LibraryMediaPosterCardMinCellWidth,
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(bottom = bottomInset + spacingXXL),
         verticalArrangement = Arrangement.spacedBy(spacingM),
         horizontalArrangement = Arrangement.spacedBy(spacingS),
     ) {
         items(folders, key = { folder -> folder.ref.mediaId.value }) { folder ->
-            PosterActionCard(
-                title = folder.title,
-                images = folder.images,
-                subtitle = null,
-                onClick = { onFolderClick(folder.ref, folder.title) },
-            )
+            BrowserPosterCardSlot {
+                LibraryMediaPosterCard(
+                    media = folder,
+                    onClick = { onFolderClick(folder.ref, folder.title) },
+                )
+            }
         }
     }
 }
 
+/** 网格单元格内居中放置与媒体库页完全相同的海报卡，不另套尺寸或样式。 */
 @Composable
-private fun PosterActionCard(
-    title: String,
-    images: List<MediaImage>,
-    subtitle: String?,
-    onClick: () -> Unit,
-) {
+private fun BrowserPosterCardSlot(content: @Composable () -> Unit) {
     Box(
         modifier = Modifier.fillMaxWidth(),
-        contentAlignment = Alignment.TopStart,
-    ) {
-        YanamixHighlightableCard(
-            onClick = onClick,
-            modifier = Modifier.width(posterWidth),
-            contentDescription = title,
-            color = MaterialTheme.colorScheme.surface,
-            contentPadding = PaddingValues(cardHighlightPadding),
-        ) {
-            val isHighlighted = LocalCardHighlighted.current
-            val imageScale by animateFloatAsState(
-                targetValue = if (isHighlighted) 1.06f else 1f,
-                animationSpec = spring(),
-                label = "posterActionImageScale",
-            )
-            MediaPoster(
-                images = images,
-                title = title,
-                subtitle = subtitle,
-                imageScale = imageScale,
-            )
-        }
-    }
-}
-
-private fun MediaItem.formattedSubtitle(): String {
-    val strings = mediaTypeStrings(AppLanguageSettings.lockedDisplayLanguage)
-    val typeName = when (type) {
-        MediaType.Movie -> strings.movie
-        MediaType.Series -> strings.series
-        MediaType.Episode -> strings.episode
-        MediaType.Season -> strings.season
-        MediaType.Collection -> strings.collection
-        MediaType.Folder -> strings.folder
-        MediaType.Unknown -> strings.unknown
-    }
-    return productionYear?.let { "$typeName · $it" } ?: typeName
+        contentAlignment = Alignment.TopCenter,
+        content = { content() },
+    )
 }
 
 @Composable
@@ -402,34 +356,3 @@ private data class LibraryBrowserStrings(
         LibraryBrowserTab.Folders -> folders
     }
 }
-
-private fun mediaTypeStrings(language: AppDisplayLanguage): MediaTypeStrings = when (language) {
-    AppDisplayLanguage.SimplifiedChinese -> MediaTypeStrings(
-        movie = "电影",
-        series = "剧集",
-        episode = "单集",
-        season = "季",
-        collection = "合集",
-        folder = "文件夹",
-        unknown = "未知",
-    )
-    else -> MediaTypeStrings(
-        movie = "Movie",
-        series = "Series",
-        episode = "Episode",
-        season = "Season",
-        collection = "Collection",
-        folder = "Folder",
-        unknown = "Unknown",
-    )
-}
-
-private data class MediaTypeStrings(
-    val movie: String,
-    val series: String,
-    val episode: String,
-    val season: String,
-    val collection: String,
-    val folder: String,
-    val unknown: String,
-)

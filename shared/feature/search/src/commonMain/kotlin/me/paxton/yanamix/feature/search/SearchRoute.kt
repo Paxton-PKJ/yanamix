@@ -88,6 +88,8 @@ import me.paxton.yanamix.domain.repository.MediaRepository
 import me.paxton.yanamix.domain.settings.AppDisplayLanguage
 import me.paxton.yanamix.domain.settings.AppLanguageSettings
 import me.paxton.yanamix.domain.playback.WatchStatus
+import me.paxton.yanamix.ui.foundation.component.LibraryMediaPosterCard
+import me.paxton.yanamix.ui.foundation.component.LibraryMediaPosterCardMinCellWidth
 import me.paxton.yanamix.ui.foundation.component.MediaPoster
 import me.paxton.yanamix.ui.foundation.component.MediaPosterBadges
 import me.paxton.yanamix.ui.foundation.component.YanamixActionSurface
@@ -985,9 +987,23 @@ private fun SearchResultList(
                 SearchResultRow(result = results[index], strings = strings, onMediaClick = onMediaClick, onPersonClick = onPersonClick)
             }
         }
-        SearchDisplayStyle.PosterGrid -> YanamixMediaGrid(minCellWidth = 132.dp, modifier = Modifier.fillMaxSize()) {
+        // 海报网格：直接复用媒体库 [LibraryMediaPosterCard]。
+        SearchDisplayStyle.PosterGrid -> YanamixMediaGrid(
+            minCellWidth = LibraryMediaPosterCardMinCellWidth,
+            modifier = Modifier.fillMaxSize(),
+        ) {
             items(results, key = { it.stableKey() }) { result ->
-                SearchPosterCard(result = result, strings = strings, onMediaClick = onMediaClick, onPersonClick = onPersonClick)
+                Box(
+                    modifier = Modifier.fillMaxWidth(),
+                    contentAlignment = Alignment.TopCenter,
+                ) {
+                    SearchLibraryPosterCard(
+                        result = result,
+                        strings = strings,
+                        onMediaClick = onMediaClick,
+                        onPersonClick = onPersonClick,
+                    )
+                }
             }
         }
         SearchDisplayStyle.BackdropCards -> YanamixMediaGrid(minCellWidth = 280.dp, modifier = Modifier.fillMaxSize()) {
@@ -1065,49 +1081,25 @@ private fun SearchResultRow(
     }
 }
 
+/** 搜索海报格：媒体项走 [LibraryMediaPosterCard]；演员同组件，副标题为演员标签。 */
 @Composable
-private fun SearchPosterCard(
+private fun SearchLibraryPosterCard(
     result: SearchResult,
     strings: SearchStrings,
     onMediaClick: (MediaRef) -> Unit,
     onPersonClick: (PersonRef) -> Unit,
 ) {
-    YanamixHighlightableCard(
-        onClick = { result.open(onMediaClick, onPersonClick) },
-        modifier = Modifier.fillMaxWidth(),
-        contentDescription = result.title(),
-        color = MaterialTheme.colorScheme.surface,
-        contentColor = MaterialTheme.colorScheme.onSurface,
-        contentPadding = PaddingValues(cardHighlightPadding),
-    ) {
-        val isHighlighted = LocalCardHighlighted.current
-        val imageScale by animateFloatAsState(
-            targetValue = if (isHighlighted) 1.06f else 1f,
-            animationSpec = spring(),
-            label = "posterImageScale",
+    when (result) {
+        is SearchResult.Media -> LibraryMediaPosterCard(
+            media = result.item,
+            onClick = { result.open(onMediaClick, onPersonClick) },
         )
-        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .aspectRatio(2f / 3f)
-                    .graphicsLayer(scaleX = imageScale, scaleY = imageScale)
-                    .clip(RoundedCornerShape(cornerRadiusM))
-                    .background(MaterialTheme.colorScheme.surfaceVariant),
-                contentAlignment = Alignment.Center,
-            ) {
-                result.imageUrl(MediaImageKind.Primary)?.let { imageUrl ->
-                    AsyncMediaImage(
-                        url = imageUrl,
-                        contentDescription = result.title(),
-                        modifier = Modifier.matchParentSize(),
-                        contentScale = ContentScale.Crop,
-                    )
-                }
-                posterBadges(result)
-            }
-            SearchResultCaption(result = result, strings = strings)
-        }
+        is SearchResult.Person -> LibraryMediaPosterCard(
+            title = result.person.name,
+            images = result.person.images,
+            subtitle = strings.actorResult,
+            onClick = { result.open(onMediaClick, onPersonClick) },
+        )
     }
 }
 

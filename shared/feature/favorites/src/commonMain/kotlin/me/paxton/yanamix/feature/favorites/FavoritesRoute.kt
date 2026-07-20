@@ -71,6 +71,8 @@ import me.paxton.yanamix.domain.repository.MediaRepository
 import me.paxton.yanamix.domain.settings.AppDisplayLanguage
 import me.paxton.yanamix.domain.settings.AppLanguageSettings
 import me.paxton.yanamix.ui.foundation.component.LocalCardHighlighted
+import me.paxton.yanamix.ui.foundation.component.LibraryMediaPosterCard
+import me.paxton.yanamix.ui.foundation.component.LibraryMediaPosterCardMinCellWidth
 import me.paxton.yanamix.ui.foundation.component.MediaPoster
 import me.paxton.yanamix.ui.foundation.component.MediaPosterBadges
 import me.paxton.yanamix.ui.foundation.component.YanamixActionSurface
@@ -586,14 +588,22 @@ private fun FavoritesResultList(
                 )
             }
         }
-        FavoritesDisplayStyle.PosterGrid -> YanamixMediaGrid(minCellWidth = 132.dp, modifier = Modifier.fillMaxSize()) {
+        // 海报网格：直接复用媒体库 [LibraryMediaPosterCard]，列宽下限与库页外包尺寸一致。
+        FavoritesDisplayStyle.PosterGrid -> YanamixMediaGrid(
+            minCellWidth = LibraryMediaPosterCardMinCellWidth,
+            modifier = Modifier.fillMaxSize(),
+        ) {
             items(results, key = { it.stableKey() }) { result ->
-                FavoritesPosterCard(
-                    result = result,
-                    strings = strings,
-                    onMediaClick = onMediaClick,
-                    onPersonClick = onPersonClick,
-                )
+                Box(
+                    modifier = Modifier.fillMaxWidth(),
+                    contentAlignment = Alignment.TopCenter,
+                ) {
+                    FavoritesLibraryPosterCard(
+                        result = result,
+                        onMediaClick = onMediaClick,
+                        onPersonClick = onPersonClick,
+                    )
+                }
             }
         }
         FavoritesDisplayStyle.BackdropCards -> YanamixMediaGrid(minCellWidth = 280.dp, modifier = Modifier.fillMaxSize()) {
@@ -673,49 +683,24 @@ private fun FavoritesResultRow(
     }
 }
 
+/** 收藏海报格：媒体项走 [LibraryMediaPosterCard]（与媒体库页同组件）；演员无完整 MediaItem 时同组件降级。 */
 @Composable
-private fun FavoritesPosterCard(
+private fun FavoritesLibraryPosterCard(
     result: SearchResult,
-    strings: FavoritesStrings,
     onMediaClick: (MediaRef) -> Unit,
     onPersonClick: (PersonRef) -> Unit,
 ) {
-    YanamixHighlightableCard(
-        onClick = { result.open(onMediaClick, onPersonClick) },
-        modifier = Modifier.fillMaxWidth(),
-        contentDescription = result.title(),
-        color = MaterialTheme.colorScheme.surface,
-        contentColor = MaterialTheme.colorScheme.onSurface,
-        contentPadding = PaddingValues(cardHighlightPadding),
-    ) {
-        val isHighlighted = LocalCardHighlighted.current
-        val imageScale by animateFloatAsState(
-            targetValue = if (isHighlighted) 1.06f else 1f,
-            animationSpec = spring(),
-            label = "favoritePosterImageScale",
+    when (result) {
+        is SearchResult.Media -> LibraryMediaPosterCard(
+            media = result.item,
+            onClick = { result.open(onMediaClick, onPersonClick) },
         )
-        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .aspectRatio(2f / 3f)
-                    .graphicsLayer(scaleX = imageScale, scaleY = imageScale)
-                    .clip(RoundedCornerShape(cornerRadiusM))
-                    .background(MaterialTheme.colorScheme.surfaceVariant),
-                contentAlignment = Alignment.Center,
-            ) {
-                result.imageUrl(MediaImageKind.Primary)?.let { url ->
-                    AsyncMediaImage(
-                        url = url,
-                        contentDescription = result.title(),
-                        modifier = Modifier.matchParentSize(),
-                        contentScale = ContentScale.Crop,
-                    )
-                }
-                posterBadges(result)
-            }
-            FavoritesCaption(title = result.title(), subtitle = result.subtitle(strings))
-        }
+        is SearchResult.Person -> LibraryMediaPosterCard(
+            title = result.person.name,
+            images = result.person.images,
+            onClick = { result.open(onMediaClick, onPersonClick) },
+            // 演员无库页副标题/角标数据，按需省略。
+        )
     }
 }
 

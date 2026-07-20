@@ -42,25 +42,25 @@ fun SectionHeader(
             .padding(start = spacingM, end = spacingM, top = spacingM, bottom = spacingXS),
         verticalAlignment = Alignment.CenterVertically,
     ) {
+        // 可点时 weight(fill=false)：占位上限仍是剩余行宽（长标题可 ellipsis），
+        // 实测宽度贴合文字，不把行内空白一并点进详情。
         Text(
             text = title,
             style = titleStyle,
             color = titleColor,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
-            modifier = Modifier
-                .weight(1f)
-                .then(
-                    if (onTitleClick != null) {
-                        Modifier.clickable(
-                            interactionSource = remember { MutableInteractionSource() },
-                            indication = null,
-                            onClick = onTitleClick,
-                        )
-                    } else {
-                        Modifier
-                    },
-                ),
+            modifier = if (onTitleClick != null) {
+                Modifier
+                    .weight(weight = 1f, fill = false)
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = onTitleClick,
+                    )
+            } else {
+                Modifier.weight(1f)
+            },
         )
         if (actionLabel != null && onAction != null) {
             Spacer(modifier = Modifier.width(spacingS))

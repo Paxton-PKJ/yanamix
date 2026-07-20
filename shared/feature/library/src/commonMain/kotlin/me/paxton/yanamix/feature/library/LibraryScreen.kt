@@ -110,7 +110,7 @@ import me.paxton.yanamix.domain.settings.AppLanguageSettings
 import me.paxton.yanamix.ui.foundation.component.ContinueWatchingCard
 import me.paxton.yanamix.ui.foundation.component.LibraryCategoryManager
 import me.paxton.yanamix.ui.foundation.component.LibraryCategoryManagerItem
-import me.paxton.yanamix.ui.foundation.component.MediaPoster
+import me.paxton.yanamix.ui.foundation.component.LibraryMediaPosterCard
 import me.paxton.yanamix.ui.foundation.component.rememberRailImageLoadState
 import me.paxton.yanamix.ui.foundation.component.SectionHeader
 import me.paxton.yanamix.ui.foundation.component.ServerLogo
@@ -133,6 +133,7 @@ import me.paxton.yanamix.ui.foundation.image.ImageRequestMode
 import me.paxton.yanamix.ui.foundation.image.LocalImageIdentityRevision
 import me.paxton.yanamix.ui.foundation.image.rememberImagePreloadExecutor
 import me.paxton.yanamix.ui.foundation.image.ImageTransitionPolicy
+import me.paxton.yanamix.ui.foundation.media.toMediaCardTypeLabel
 import me.paxton.yanamix.ui.foundation.media.toWatchHistoryCardDisplay
 import me.paxton.yanamix.ui.foundation.media.toWatchHistoryNavigation
 import me.paxton.yanamix.ui.foundation.media.watchHistoryImageUrl
@@ -1724,7 +1725,7 @@ internal fun recommendationMetaLine(media: MediaItem, language: AppDisplayLangua
     val parts = buildList {
         media.communityRating?.let { add("★ ${formatRating(it)}") }
         media.productionYear?.let { add(it.toString()) }
-        if (media.type != MediaType.Unknown) add(media.type.toDisplayLabel(language))
+        if (media.type != MediaType.Unknown) add(media.type.toMediaCardTypeLabel(language))
         media.genres
             .map { it.trim() }
             .filter { it.isNotEmpty() }
@@ -2027,37 +2028,19 @@ private fun MediaRow(
             items(items.size, key = { items[it].ref.mediaId.value }) { index ->
                 val media = items[index]
                 val imageLoadKey = media.ref.mediaId.value
-                YanamixHighlightableCard(
+                LibraryMediaPosterCard(
+                    media = media,
                     onClick = { onMediaClick(media.ref) },
-                    contentDescription = media.title,
-                    color = MaterialTheme.colorScheme.surface,
-                    contentPadding = PaddingValues(cardHighlightPadding),
-                ) {
-                    val isHighlighted = LocalCardHighlighted.current
-                    val imageScale by animateFloatAsState(
-                        targetValue = if (isHighlighted) 1.06f else 1f,
-                        animationSpec = spring(),
-                        label = "mediaRowImageScale",
-                    )
-                    MediaPoster(
-                        images = media.images,
-                        title = media.title,
-                        subtitle = media.libraryMediaCardSubtitle(),
-                        loadImage = imageLoadKey in loadState.imageLoadKeys,
-                        imageScale = imageScale,
-                        // 集数角标仅剧集（电影不传 episodeCount）；评分角标有评分即显示。
-                        episodeCount = media.episodeCountIfSeries(),
-                        communityRating = media.communityRating,
-                        onImageSuccess = {
-                            loadState.markAttempted(index)
-                            mediaPrimaryImageUrl(media)?.let { onVisibleRequestResult(libraryWarmRequestKey(it), true) }
-                        },
-                        onImageError = { loadState.markAttempted(index) },
-                        onImageTerminalError = {
-                            mediaPrimaryImageUrl(media)?.let { onVisibleRequestResult(libraryWarmRequestKey(it), false) }
-                        },
-                    )
-                }
+                    loadImage = imageLoadKey in loadState.imageLoadKeys,
+                    onImageSuccess = {
+                        loadState.markAttempted(index)
+                        mediaPrimaryImageUrl(media)?.let { onVisibleRequestResult(libraryWarmRequestKey(it), true) }
+                    },
+                    onImageError = { loadState.markAttempted(index) },
+                    onImageTerminalError = {
+                        mediaPrimaryImageUrl(media)?.let { onVisibleRequestResult(libraryWarmRequestKey(it), false) }
+                    },
+                )
             }
         }
     }
@@ -2186,45 +2169,6 @@ private fun mediaPrimaryImageUrl(media: MediaItem): String? =
 private fun libraryPrimaryImageUrl(library: LibrarySummary): String? =
     library.images.firstOrNull { it.kind == MediaImageKind.Primary }?.url
         ?: library.images.firstOrNull()?.url
-
-internal fun MediaItem.libraryMediaCardSubtitle(): String {
-    val lang = AppLanguageSettings.lockedDisplayLanguage
-    val typeName = type.toDisplayLabel(lang)
-    val yearLabel = productionYearRangeLabel(lang)
-    return yearLabel?.let { "$typeName · $it" } ?: typeName
-}
-
-// 集数角标仅剧集显示（电影不需要集数）；季在详情页/收藏页单独处理。
-internal fun MediaItem.episodeCountIfSeries(): Int? =
-    if (type == MediaType.Series) episodeCount else null
-
-private fun MediaItem.productionYearRangeLabel(language: AppDisplayLanguage): String? {
-    val startYear = productionYear ?: return productionEndYear?.toString()
-    val endYear = productionEndYear
-    return when {
-        endYear != null && endYear != startYear -> "$startYear-$endYear"
-        endYear == null && type == MediaType.Series -> "$startYear-${language.ongoingYearLabel()}"
-        else -> startYear.toString()
-    }
-}
-
-private fun AppDisplayLanguage.ongoingYearLabel(): String = when (this) {
-    AppDisplayLanguage.SimplifiedChinese -> "至今"
-    else -> "Present"
-}
-
-private fun MediaType.toDisplayLabel(language: AppDisplayLanguage): String = when (language) {
-    AppDisplayLanguage.SimplifiedChinese -> when (this) {
-        MediaType.Movie -> "电影"
-        MediaType.Series -> "剧集"
-        MediaType.Episode -> "单集"
-        MediaType.Season -> "季"
-        MediaType.Collection -> "合集"
-        MediaType.Folder -> "文件夹"
-        MediaType.Unknown -> "未知"
-    }
-    else -> name
-}
 
 private fun formatRating(value: Double): String {
     val rounded = (value * 10).toLong() / 10.0
