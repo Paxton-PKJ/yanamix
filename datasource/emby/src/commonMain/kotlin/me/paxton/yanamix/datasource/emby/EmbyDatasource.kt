@@ -54,6 +54,8 @@ import me.paxton.yanamix.datasource.api.MediaDatasource
 import me.paxton.yanamix.datasource.api.PagedResult
 import me.paxton.yanamix.datasource.api.PlaybackCapability
 import me.paxton.yanamix.datasource.api.DatasourcePlaybackProfile
+import me.paxton.yanamix.domain.id.LibraryId
+import me.paxton.yanamix.domain.id.MediaId
 import me.paxton.yanamix.domain.id.MediaRef
 import me.paxton.yanamix.domain.id.PersonRef
 import me.paxton.yanamix.domain.id.ServerId
@@ -73,6 +75,7 @@ import me.paxton.yanamix.domain.media.SearchQuery
 import me.paxton.yanamix.domain.media.SearchFilterOptions
 import me.paxton.yanamix.domain.media.SearchFilterOptionsQuery
 import me.paxton.yanamix.domain.media.SearchResult
+import me.paxton.yanamix.domain.media.SearchSuggestion
 import me.paxton.yanamix.domain.media.SearchSuggestionQuery
 import me.paxton.yanamix.domain.media.EpisodeSummary
 import me.paxton.yanamix.domain.media.SeasonSummary
@@ -681,7 +684,7 @@ internal class EmbyDatasource(
     override suspend fun searchSuggestions(
         session: DatasourceAuthSession,
         query: SearchSuggestionQuery,
-    ): DatasourceResult<List<String>> {
+    ): DatasourceResult<List<SearchSuggestion>> {
         val context = authContext(session) ?: return missingTokenFailure()
         val client = clientFactory(session.serverUrl, clientProfile, logger)
         val result = client.send<JsonElement>(
@@ -707,11 +710,8 @@ internal class EmbyDatasource(
                 when (searchHints) {
                     is DatasourceResult.Success -> {
                         val suggestions = searchHints.value
-                            .mapNotNull { hint ->
-                                hint.matchedTerm?.trim()?.takeIf { it.isNotBlank() }
-                                    ?: hint.name?.trim()?.takeIf { it.isNotBlank() }
-                            }
-                            .distinct()
+                            .mapNotNull { hint -> hint.toSearchSuggestion() }
+                            .distinctBy { it.text }
                         if (suggestions.isNotEmpty()) {
                             DatasourceResult.Success(suggestions)
                         } else {
@@ -745,7 +745,7 @@ internal class EmbyDatasource(
         serverId: ServerId,
         client: EmbyHttpClient,
         authContext: EmbyAuthContext,
-    ): DatasourceResult<List<String>> {
+    ): DatasourceResult<List<SearchSuggestion>> {
         // /Search/Hints can return [] for an empty SearchTerm. The empty search page still needs
         // server-provided text suggestions, so use the existing latest-media endpoint as the second source.
         // Emby applies its own small default when Latest omits Limit; request a documented prefetch batch
@@ -767,11 +767,30 @@ internal class EmbyDatasource(
         return when (result) {
             is DatasourceResult.Success -> DatasourceResult.Success(
                 result.value.items
-                    .mapNotNull { item -> item.name?.trim()?.takeIf { it.isNotBlank() } }
-                    .distinct(),
+                    .mapNotNull { item ->
+                        val text = item.name?.trim()?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+                        SearchSuggestion(
+                            text = text,
+                            mediaId = item.id?.takeIf { it.isNotBlank() }?.let(::MediaId),
+                            libraryId = item.parentId?.takeIf { it.isNotBlank() }?.let(::LibraryId),
+                        )
+                    }
+                    .distinctBy { it.text },
             )
             is DatasourceResult.Failure -> result
         }
+    }
+
+    private fun EmbySearchHintDto.toSearchSuggestion(): SearchSuggestion? {
+        val text = matchedTerm?.trim()?.takeIf { it.isNotBlank() }
+            ?: name?.trim()?.takeIf { it.isNotBlank() }
+            ?: return null
+        val mediaIdValue = itemId?.takeIf { it.isNotBlank() } ?: id?.takeIf { it.isNotBlank() }
+        return SearchSuggestion(
+            text = text,
+            mediaId = mediaIdValue?.let(::MediaId),
+            libraryId = parentId?.takeIf { it.isNotBlank() }?.let(::LibraryId),
+        )
     }
 
     override suspend fun searchFilterOptions(

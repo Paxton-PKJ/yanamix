@@ -71,9 +71,11 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import me.paxton.yanamix.domain.error.DomainResult
+import me.paxton.yanamix.domain.id.LibraryId
 import me.paxton.yanamix.domain.id.MediaRef
 import me.paxton.yanamix.domain.id.PersonRef
 import me.paxton.yanamix.domain.id.ServerId
+import me.paxton.yanamix.domain.media.LibraryQuery
 import me.paxton.yanamix.domain.media.MediaImage
 import me.paxton.yanamix.domain.media.MediaImageKind
 import me.paxton.yanamix.domain.media.MediaItem
@@ -82,11 +84,13 @@ import me.paxton.yanamix.domain.media.SearchFilterOptions
 import me.paxton.yanamix.domain.media.SearchQuery
 import me.paxton.yanamix.domain.media.SearchFilterOptionsQuery
 import me.paxton.yanamix.domain.media.SearchResult
+import me.paxton.yanamix.domain.media.SearchSuggestion
 import me.paxton.yanamix.domain.media.SearchSuggestionQuery
 import me.paxton.yanamix.domain.repository.LibraryCategoryPreferenceRepository
 import me.paxton.yanamix.domain.repository.MediaRepository
 import me.paxton.yanamix.domain.settings.AppDisplayLanguage
 import me.paxton.yanamix.domain.settings.AppLanguageSettings
+import me.paxton.yanamix.domain.settings.reconcile
 import me.paxton.yanamix.domain.playback.WatchStatus
 import me.paxton.yanamix.ui.foundation.component.LibraryMediaPosterCard
 import me.paxton.yanamix.ui.foundation.component.LibraryMediaPosterCardMinCellWidth
@@ -335,39 +339,107 @@ class SearchStateHolder(
         }
 
     /**
-     * 按本服务器「可见分类」偏好过滤搜索结果（ADR-0034）。
+     * 按本服务器「可见分类」偏好过滤搜索结果（ADR-0034 + ADR-0035 顶层库归属）。
      *
-     * 规则（已确认的产品决策）：
-     * - 人物结果（[SearchResult.Person]）永不因分类隐藏而被过滤——分类是媒体库视图概念，与人物无关。
-     * - 媒体结果仅当其 [MediaItem.libraryId] 命中某个「已隐藏」分类时才被剔除；
-     *   libraryId 为空或未命中任何已知分类的媒体一律保留，避免因归属未知而误伤合法结果。
-     * - 偏好读取失败或无任何隐藏分类时，不做任何过滤，原样返回。
+     * 规则：
+     * - 人物结果永不因分类隐藏而被过滤。
+     * - 媒体结果按**顶层库**归属判定：自身 libraryId 若在已知顶层库集合内则直接采信，
+     *   否则走 [MediaRepository.resolveItemLibraryId]（缓存 + 祖先链）；解析到已隐藏库则剔除。
+     * - 仍无法解析归属者保留（不误伤）。
+     * - 偏好读取失败、库列表失败、或无任何隐藏分类时，不做过滤。
      */
     private suspend fun filterByVisibleCategories(results: List<SearchResult>): List<SearchResult> {
-        val preference = when (val result = categoryPreferenceRepo.get(serverId)) {
-            is DomainResult.Success -> result.value
-            is DomainResult.Failure -> return results
-        }
-        val hiddenIds = preference.entries
-            .filterNot { it.visible }
-            .mapTo(mutableSetOf()) { it.libraryId }
-        if (hiddenIds.isEmpty()) return results
+        val hiddenContext = loadHiddenLibraryContext() ?: return results
+        if (hiddenContext.hiddenIds.isEmpty()) return results
         return results.filter { result ->
             val media = (result as? SearchResult.Media)?.item ?: return@filter true
-            val libraryId = media.libraryId ?: return@filter true
-            libraryId !in hiddenIds
+            val resolved = resolveTopLevelLibraryId(media, hiddenContext.knownLibraryIds)
+            resolved == null || resolved !in hiddenContext.hiddenIds
         }
     }
 
     private suspend fun loadSuggestions() {
         _state.value = _state.value.withSuggestions(SearchSuggestionUiState.Loading)
         when (val result = mediaRepo.searchSuggestions(SearchSuggestionQuery(serverId))) {
-            is DomainResult.Success -> _state.value = _state.value.withSuggestions(
-                SearchSuggestionUiState.Content(result.value),
-            )
+            is DomainResult.Success -> {
+                val texts = filterSuggestionsByVisibleCategories(result.value)
+                    .map { it.text }
+                    .distinct()
+                _state.value = _state.value.withSuggestions(
+                    SearchSuggestionUiState.Content(texts),
+                )
+            }
             is DomainResult.Failure -> _state.value = _state.value.withSuggestions(
                 SearchSuggestionUiState.Error(result.error.message),
             )
+        }
+    }
+
+    /**
+     * 搜索建议同样套用可见分类过滤（ADR-0034）。
+     * 有顶层库 id 直接判；否则用 mediaId 走 resolveItemLibraryId；仍无归属则保留。
+     */
+    private suspend fun filterSuggestionsByVisibleCategories(
+        suggestions: List<SearchSuggestion>,
+    ): List<SearchSuggestion> {
+        val hiddenContext = loadHiddenLibraryContext() ?: return suggestions
+        if (hiddenContext.hiddenIds.isEmpty()) return suggestions
+        return suggestions.filter { suggestion ->
+            val resolved = resolveSuggestionLibraryId(suggestion, hiddenContext.knownLibraryIds)
+            resolved == null || resolved !in hiddenContext.hiddenIds
+        }
+    }
+
+    private data class HiddenLibraryContext(
+        val hiddenIds: Set<LibraryId>,
+        val knownLibraryIds: Set<LibraryId>,
+    )
+
+    private suspend fun loadHiddenLibraryContext(): HiddenLibraryContext? {
+        val preference = when (val result = categoryPreferenceRepo.get(serverId)) {
+            is DomainResult.Success -> result.value
+            is DomainResult.Failure -> return null
+        }
+        val libraries = when (val result = mediaRepo.libraries(LibraryQuery(serverId))) {
+            is DomainResult.Success -> result.value
+            is DomainResult.Failure -> return null
+        }
+        val reconciled = preference.reconcile(libraries)
+        val hiddenIds = reconciled.preference.entries
+            .filterNot { it.visible }
+            .mapTo(mutableSetOf()) { it.libraryId }
+        val knownLibraryIds = libraries.mapTo(mutableSetOf()) { it.id }
+        return HiddenLibraryContext(hiddenIds = hiddenIds, knownLibraryIds = knownLibraryIds)
+    }
+
+    private suspend fun resolveTopLevelLibraryId(
+        item: MediaItem,
+        knownLibraryIds: Set<LibraryId>,
+    ): LibraryId? {
+        val own = item.libraryId
+        if (own != null && own in knownLibraryIds) return own
+        val refToResolve = when (item.type) {
+            MediaType.Episode -> item.seriesRef ?: return null
+            else -> item.ref
+        }
+        return when (val result = mediaRepo.resolveItemLibraryId(refToResolve)) {
+            is DomainResult.Success -> result.value
+            is DomainResult.Failure -> null
+        }
+    }
+
+    private suspend fun resolveSuggestionLibraryId(
+        suggestion: SearchSuggestion,
+        knownLibraryIds: Set<LibraryId>,
+    ): LibraryId? {
+        val own = suggestion.libraryId
+        if (own != null && own in knownLibraryIds) return own
+        val mediaId = suggestion.mediaId ?: return null
+        return when (
+            val result = mediaRepo.resolveItemLibraryId(MediaRef(serverId, mediaId))
+        ) {
+            is DomainResult.Success -> result.value
+            is DomainResult.Failure -> null
         }
     }
 

@@ -35,6 +35,7 @@ import me.paxton.yanamix.domain.media.MediaType
 import me.paxton.yanamix.domain.media.SearchFilterOptionsQuery
 import me.paxton.yanamix.domain.media.SearchQuery
 import me.paxton.yanamix.domain.media.SearchResult
+import me.paxton.yanamix.domain.media.SearchSuggestion
 import me.paxton.yanamix.domain.media.SearchSuggestionQuery
 import me.paxton.yanamix.domain.playback.WatchStatus
 import me.paxton.yanamix.domain.id.ServerId
@@ -475,8 +476,8 @@ class EmbyDatasourceAuthTest {
 
         val result = datasource.searchSuggestions(session(), SearchSuggestionQuery(ServerId("server-1")))
 
-        val success = assertIs<DatasourceResult.Success<List<String>>>(result)
-        assertEquals(listOf("Inception", "Breaking Bad"), success.value)
+        val success = assertIs<DatasourceResult.Success<List<SearchSuggestion>>>(result)
+        assertEquals(listOf("Inception", "Breaking Bad"), success.value.map { it.text })
         assertTrue(requestedUrl.contains("/Search/Hints"))
         assertTrue(requestedUrl.contains("SearchTerm="))
         assertTrue(requestedUrl.contains("UserId=user-1"))
@@ -502,8 +503,8 @@ class EmbyDatasourceAuthTest {
 
         val result = datasource.searchSuggestions(session(), SearchSuggestionQuery(ServerId("server-1")))
 
-        val success = assertIs<DatasourceResult.Success<List<String>>>(result)
-        assertEquals(listOf("Inception", "Breaking Bad"), success.value)
+        val success = assertIs<DatasourceResult.Success<List<SearchSuggestion>>>(result)
+        assertEquals(listOf("Inception", "Breaking Bad"), success.value.map { it.text })
         assertTrue(requestedUrl.contains("/Search/Hints"))
         assertTrue(requestedUrl.contains("SearchTerm="))
         assertTrue(requestedUrl.contains("UserId=user-1"))
@@ -525,8 +526,8 @@ class EmbyDatasourceAuthTest {
 
         val result = datasource.searchSuggestions(session(), SearchSuggestionQuery(ServerId("server-1")))
 
-        val success = assertIs<DatasourceResult.Success<List<String>>>(result)
-        assertEquals(listOf("Latest Movie", "Latest Series"), success.value)
+        val success = assertIs<DatasourceResult.Success<List<SearchSuggestion>>>(result)
+        assertEquals(listOf("Latest Movie", "Latest Series"), success.value.map { it.text })
         assertTrue(requestedUrls.any { it.contains("/Search/Hints") && it.contains("SearchTerm=") })
         assertTrue(
             requestedUrls.any {

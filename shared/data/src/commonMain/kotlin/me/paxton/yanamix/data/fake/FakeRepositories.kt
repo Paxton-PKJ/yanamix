@@ -42,6 +42,7 @@ import me.paxton.yanamix.domain.media.SearchQuery
 import me.paxton.yanamix.domain.media.SearchFilterOptions
 import me.paxton.yanamix.domain.media.SearchFilterOptionsQuery
 import me.paxton.yanamix.domain.media.SearchResult
+import me.paxton.yanamix.domain.media.SearchSuggestion
 import me.paxton.yanamix.domain.media.SearchSuggestionQuery
 import me.paxton.yanamix.domain.media.SeasonSummary
 import me.paxton.yanamix.domain.playback.PlaybackHistory
@@ -696,9 +697,11 @@ class FakeMediaRepository(
             )
         }
 
-    override suspend fun searchSuggestions(query: SearchSuggestionQuery): DomainResult<List<String>> =
+    override suspend fun searchSuggestions(query: SearchSuggestionQuery): DomainResult<List<SearchSuggestion>> =
         when (scenario) {
-            FakeDataScenario.Normal -> DomainResult.Success(fakeSearchSuggestions(query.serverId))
+            FakeDataScenario.Normal -> DomainResult.Success(
+                fakeSearchSuggestions(query.serverId).map { SearchSuggestion(text = it) },
+            )
             FakeDataScenario.Empty -> DomainResult.Success(emptyList())
             FakeDataScenario.Error -> DomainResult.Failure(
                 DomainError.ExternalFailure("Fake search suggestions error")
