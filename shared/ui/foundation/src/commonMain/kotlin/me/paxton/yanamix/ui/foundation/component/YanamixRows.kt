@@ -32,6 +32,7 @@ fun YanamixListItem(
     trailingContent: (@Composable () -> Unit)? = null,
     containerColor: Color = MaterialTheme.colorScheme.surface,
     contentColor: Color = MaterialTheme.colorScheme.onSurface,
+    contentPadding: PaddingValues = PaddingValues(horizontal = spacingL, vertical = spacingM),
 ) {
     val content: @Composable () -> Unit = {
         Row(
@@ -66,7 +67,7 @@ fun YanamixListItem(
             contentDescription = title,
             color = containerColor,
             contentColor = contentColor,
-            contentPadding = PaddingValues(horizontal = spacingL, vertical = spacingM),
+            contentPadding = contentPadding,
             content = content,
         )
     } else {
@@ -74,7 +75,7 @@ fun YanamixListItem(
             modifier = modifier.fillMaxWidth(),
             color = containerColor,
             contentColor = contentColor,
-            contentPadding = PaddingValues(horizontal = spacingL, vertical = spacingM),
+            contentPadding = contentPadding,
             content = content,
         )
     }
@@ -90,6 +91,7 @@ fun YanamixSettingsRow(
     trailingContent: (@Composable () -> Unit)? = null,
     containerColor: Color = MaterialTheme.colorScheme.surface,
     contentColor: Color = MaterialTheme.colorScheme.onSurface,
+    contentPadding: PaddingValues = PaddingValues(horizontal = spacingL, vertical = spacingM),
 ) {
     YanamixListItem(
         title = title,
@@ -99,6 +101,7 @@ fun YanamixSettingsRow(
         trailingContent = trailingContent,
         containerColor = containerColor,
         contentColor = contentColor,
+        contentPadding = contentPadding,
         modifier = modifier,
     )
 }
@@ -113,6 +116,7 @@ fun YanamixSwitchRow(
     enabled: Boolean = true,
     containerColor: Color = MaterialTheme.colorScheme.surface,
     contentColor: Color = MaterialTheme.colorScheme.onSurface,
+    contentPadding: PaddingValues = PaddingValues(horizontal = spacingL, vertical = spacingM),
 ) {
     YanamixSettingsRow(
         title = title,
@@ -128,6 +132,7 @@ fun YanamixSwitchRow(
         },
         containerColor = containerColor,
         contentColor = contentColor,
+        contentPadding = contentPadding,
         modifier = modifier,
     )
 }

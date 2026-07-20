@@ -35,6 +35,7 @@ import me.paxton.yanamix.domain.media.MediaType
 import me.paxton.yanamix.domain.media.SearchFilterOptionsQuery
 import me.paxton.yanamix.domain.media.SearchQuery
 import me.paxton.yanamix.domain.media.SearchResult
+import me.paxton.yanamix.domain.media.SearchSuggestion
 import me.paxton.yanamix.domain.media.SearchSuggestionQuery
 import me.paxton.yanamix.domain.playback.WatchStatus
 import me.paxton.yanamix.domain.id.ServerId
@@ -267,9 +268,39 @@ class EmbyDatasourceAuthTest {
     }
 
     @Test
-    fun latestReturnsFailureWithoutFallbackWhenSuggestionsRequestFails() = runTest {
-        // 错误处理（ADR-0036 / AGENTS.md）：Suggestions 请求失败（此处状态码 500）时，
-        // 直接返回失败，不吞异常、不静默回退到 /Items/Latest。
+    fun latestFallsBackToRecentlyAddedWhenSuggestionsRequestFails() = runTest {
+        // 回退（用户需求 §一.2 / ADR-0036 v1.5）：Suggestions 请求失败（此处状态码 500）时，
+        // 记录 Warning 后回退到 /Items/Latest 最新入库两步流程（非静默降级），
+        // 保证首页推荐区不因个性化端点故障而空白。
+        val requestedUrls = mutableListOf<String>()
+        val datasource = datasourceWithResponses(onRequestUrl = { requestedUrls += it }) { url ->
+            when {
+                url.contains("/Users/user-1/Suggestions") -> HttpStatusCode.InternalServerError to "{}"
+                url.contains("/Users/user-1/Items/Latest") -> HttpStatusCode.OK to latestLatestIdsResponse
+                url.contains("/Users/user-1/Items") -> HttpStatusCode.OK to latestDetailItemsResponse
+                else -> error("Unexpected URL: $url")
+            }
+        }
+
+        val result = datasource.latest(
+            session(),
+            MediaQuery(
+                serverId = ServerId("server-1"),
+                mediaTypes = setOf(MediaType.Movie, MediaType.Series),
+            ),
+        )
+
+        val success = assertIs<DatasourceResult.Success<PagedResult<MediaItem>>>(result)
+        assertEquals(listOf("latest-movie", "latest-series"), success.value.items.map { it.ref.mediaId.value })
+        assertTrue(requestedUrls.any { it.contains("/Users/user-1/Suggestions") })
+        // 回退确实发生：命中 /Items/Latest 链路。
+        assertTrue(requestedUrls.any { it.contains("/Users/user-1/Items/Latest") })
+    }
+
+    @Test
+    fun latestSurfacesFailureWhenSuggestionsAndFallbackBothFail() = runTest {
+        // 错误暴露（ADR-0036 v1.5 / AGENTS.md）：Suggestions 与回退的 /Items/Latest 均失败（此处都 500）时，
+        // 返回真实失败，不伪造成功、不吞异常；且回退确实被尝试过（命中 /Items/Latest）。
         val requestedUrls = mutableListOf<String>()
         val datasource = datasourceWith(HttpStatusCode.InternalServerError, "{}") { requestedUrls += it }
 
@@ -283,7 +314,7 @@ class EmbyDatasourceAuthTest {
 
         assertIs<DatasourceResult.Failure>(result)
         assertTrue(requestedUrls.any { it.contains("/Users/user-1/Suggestions") })
-        assertFalse(requestedUrls.any { it.contains("/Users/user-1/Items/Latest") })
+        assertTrue(requestedUrls.any { it.contains("/Users/user-1/Items/Latest") })
     }
 
     @Test
@@ -445,8 +476,8 @@ class EmbyDatasourceAuthTest {
 
         val result = datasource.searchSuggestions(session(), SearchSuggestionQuery(ServerId("server-1")))
 
-        val success = assertIs<DatasourceResult.Success<List<String>>>(result)
-        assertEquals(listOf("Inception", "Breaking Bad"), success.value)
+        val success = assertIs<DatasourceResult.Success<List<SearchSuggestion>>>(result)
+        assertEquals(listOf("Inception", "Breaking Bad"), success.value.map { it.text })
         assertTrue(requestedUrl.contains("/Search/Hints"))
         assertTrue(requestedUrl.contains("SearchTerm="))
         assertTrue(requestedUrl.contains("UserId=user-1"))
@@ -472,8 +503,8 @@ class EmbyDatasourceAuthTest {
 
         val result = datasource.searchSuggestions(session(), SearchSuggestionQuery(ServerId("server-1")))
 
-        val success = assertIs<DatasourceResult.Success<List<String>>>(result)
-        assertEquals(listOf("Inception", "Breaking Bad"), success.value)
+        val success = assertIs<DatasourceResult.Success<List<SearchSuggestion>>>(result)
+        assertEquals(listOf("Inception", "Breaking Bad"), success.value.map { it.text })
         assertTrue(requestedUrl.contains("/Search/Hints"))
         assertTrue(requestedUrl.contains("SearchTerm="))
         assertTrue(requestedUrl.contains("UserId=user-1"))
@@ -495,8 +526,8 @@ class EmbyDatasourceAuthTest {
 
         val result = datasource.searchSuggestions(session(), SearchSuggestionQuery(ServerId("server-1")))
 
-        val success = assertIs<DatasourceResult.Success<List<String>>>(result)
-        assertEquals(listOf("Latest Movie", "Latest Series"), success.value)
+        val success = assertIs<DatasourceResult.Success<List<SearchSuggestion>>>(result)
+        assertEquals(listOf("Latest Movie", "Latest Series"), success.value.map { it.text })
         assertTrue(requestedUrls.any { it.contains("/Search/Hints") && it.contains("SearchTerm=") })
         assertTrue(
             requestedUrls.any {
@@ -600,6 +631,34 @@ class EmbyDatasourceAuthTest {
                             respond(
                                 content = responseForUrl(request.url.toString()),
                                 status = HttpStatusCode.OK,
+                                headers = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString()),
+                            )
+                        }
+                    }
+                },
+            )
+        },
+    )
+
+    private fun datasourceWithResponses(
+        onRequestUrl: (String) -> Unit = {},
+        responseForUrl: (String) -> Pair<HttpStatusCode, String>,
+    ): EmbyDatasource = EmbyDatasource(
+        clientProfile = profile,
+        clientFactory = { baseUrl, clientProfile, _ ->
+            EmbyHttpClient(
+                rawBaseUrl = baseUrl,
+                clientProfile = clientProfile,
+                ktorClient = HttpClient(MockEngine) {
+                    install(ContentNegotiation) { json(embyJson) }
+                    engine {
+                        addHandler { request ->
+                            val url = request.url.toString()
+                            onRequestUrl(url)
+                            val (status, body) = responseForUrl(url)
+                            respond(
+                                content = body,
+                                status = status,
                                 headers = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString()),
                             )
                         }

@@ -346,6 +346,35 @@ class CachingMediaRepositoryTest {
     }
 
     @Test
+    fun browseCacheRoundTripKeepsGenresContentRatingAndTags() = runTest {
+        // 推荐信息行 / 亲和度依赖 genres、contentRating、tags；缓存读写不得丢弃。
+        val item = MediaItem(
+            ref = MediaRef(serverId, MediaId("media-meta")),
+            title = "Meta Movie",
+            type = MediaType.Movie,
+            libraryId = libraryId,
+            contentRating = "PG-13",
+            genres = listOf("Action", "Sci-Fi"),
+            tags = listOf("space", "future"),
+            communityRating = 8.5,
+        )
+        val datasource = CountingMediaDatasource(browseItems = listOf(item))
+        val fixture = fixture(datasource = datasource, withSession = true)
+        val query = MediaQuery(serverId)
+
+        assertEquals(listOf(item), assertSuccess(fixture.repository.browse(query)))
+        assertEquals(1, datasource.browseCalls)
+
+        val cached = assertSuccess(fixture.repository.browse(query.copy(cachePolicy = CachePolicy.CacheOnly)))
+        assertEquals(1, datasource.browseCalls, "CacheOnly 不得再打网络")
+        val restored = cached.single()
+        assertEquals(listOf("Action", "Sci-Fi"), restored.genres)
+        assertEquals("PG-13", restored.contentRating)
+        assertEquals(listOf("space", "future"), restored.tags)
+        assertEquals(8.5, restored.communityRating)
+    }
+
+    @Test
     fun genreRefreshReplacesMembershipAndImageKinds() = runTest {
         val original = genre(
             id = "genre-1",

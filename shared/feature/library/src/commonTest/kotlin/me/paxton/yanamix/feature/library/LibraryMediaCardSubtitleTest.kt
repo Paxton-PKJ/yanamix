@@ -7,6 +7,7 @@ import me.paxton.yanamix.domain.id.MediaRef
 import me.paxton.yanamix.domain.id.ServerId
 import me.paxton.yanamix.domain.media.MediaItem
 import me.paxton.yanamix.domain.media.MediaType
+import me.paxton.yanamix.ui.foundation.media.libraryMediaCardSubtitle
 
 class LibraryMediaCardSubtitleTest {
     private val serverId = ServerId("server-1")

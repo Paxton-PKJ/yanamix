@@ -71,6 +71,8 @@
 
 - [ ] 在 Stage 8 补充：在真实 Android、Desktop 与 TV/遥控器环境验证服务器管理 List/Grid 卡片信息密度、长名称/状态换行、网格跨行拖拽、来源比较卡 Checking/失败/自动优选展示及焦点可读性。原因：本轮自动化测试与 Android Mobile/TV/Desktop 三端编译均通过，但当前没有真实运行截图和遥控器焦点证据；取得证据前不得调整卡片宽度或宣称视觉验收完成。
 
+- [ ] 在 Stage 8 补充：在真实 Android 与 Desktop 运行环境验证推荐区 Hero 两段速翻页与背景优先预加载（Stage Plan v1.224 / history v1.224 / fix-report `stage-8-library-recommendation-hero-refactor.md`）。验证：翻页时离场+入场两层背景视差平移且揭示遮罩恒领先图片扫过、无整页硬切/黑闪/布局跳变；左下 Logo/信息行/简介三层错峰滑入、旧层反向滑出、无重影或切字；离屏页按 [当前bg,当前logo,下页bg,下页logo,其余bg…,其余logo…] 背景优先队列预热、活跃并发不超过 `RecommendationPreloadConcurrency=3`、命中磁盘零重复网络；Logo 加载中显示标题文本且信息行不跳动、预热命中直显无额外淡入；快速连点 / 自动轮播 vs 手动 / 加载中翻页 / 翻页中加载 / 列表刷新等竞态下最终停在最后一次用户意图、无动画堆叠。原因：本会话仅完成纯函数单测 + Desktop/Android 编译验证，动画手感、视差/遮罩速度差观感、预热时序与竞态需真机 / 桌面 `run` 确认。
+
 - [ ] 在 Stage 8 补充：在真实 Android 与 TV/遥控器环境验证聚合搜索、收藏、历史的分区标题行在窄屏、长服务器名和 DPAD 焦点下仍按“页面刷新按钮 → 服务器名称”显示，所有终态重试图标均可聚焦，Loading/终态切换不推动标题且动画观感自然，4.dp 视觉间距不过密，Degraded 错误文本保持在标题下方。原因：本轮已由真实生产 Screen 的 Desktop Compose bounds/截图与手动时钟测试覆盖 Loading、Degraded、Success、过渡中间帧和间距，但未执行移动端窄屏和 TV 遥控器运行时视觉/焦点复验。
 
 ## Stage 9

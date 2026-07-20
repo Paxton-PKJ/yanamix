@@ -9,6 +9,7 @@ import kotlinx.serialization.json.Json
 import me.paxton.yanamix.data.cache.CacheScope
 import me.paxton.yanamix.data.cache.YanamixCache
 import me.paxton.yanamix.data.cache.currentEpochMs
+import me.paxton.yanamix.data.cache.encodeCachedStringList
 import me.paxton.yanamix.data.cache.toDomain
 import me.paxton.yanamix.data.server.RealServerRepository
 import me.paxton.yanamix.data.toDomainError
@@ -42,6 +43,7 @@ import me.paxton.yanamix.domain.media.SearchQuery
 import me.paxton.yanamix.domain.media.SearchFilterOptions
 import me.paxton.yanamix.domain.media.SearchFilterOptionsQuery
 import me.paxton.yanamix.domain.media.SearchResult
+import me.paxton.yanamix.domain.media.SearchSuggestion
 import me.paxton.yanamix.domain.media.SearchSuggestionQuery
 import me.paxton.yanamix.domain.repository.DataChangeBus
 import me.paxton.yanamix.domain.repository.DataChangeEvent
@@ -205,7 +207,7 @@ class CachingMediaRepository(
         }
     }
 
-    override suspend fun searchSuggestions(query: SearchSuggestionQuery): DomainResult<List<String>> = withStorageErrorMapping {
+    override suspend fun searchSuggestions(query: SearchSuggestionQuery): DomainResult<List<SearchSuggestion>> = withStorageErrorMapping {
         val session = readSession(query.serverId) ?: return@withStorageErrorMapping unauthorized(query.serverId)
         when (val result = datasource.searchSuggestions(session, query)) {
             is DatasourceResult.Success -> DomainResult.Success(result.value)
@@ -493,6 +495,9 @@ class CachingMediaRepository(
                     production_end_year = item.productionEndYear?.toLong(),
                     episode_count = item.episodeCount?.toLong(),
                     community_rating = item.communityRating,
+                    genres = encodeCachedStringList(item.genres),
+                    content_rating = item.contentRating?.takeIf { it.isNotBlank() },
+                    tags = encodeCachedStringList(item.tags),
                     cached_at_epoch_ms = now,
                 )
                 item.images.forEach { image ->
@@ -583,7 +588,8 @@ class CachingMediaRepository(
     }
 
     private fun MediaQuery.latestCacheKey(scope: CacheScope): String = buildString {
-        append("latest:v8:").append(scope.serverId.value).append(":").append(scope.userId.value)
+        // v9：CachedMediaItem 新增 genres/content_rating/tags 列并参与读写；v8 行无流派/分级/标签，递增失效。
+        append("latest:v9:").append(scope.serverId.value).append(":").append(scope.userId.value)
         append(":").append(libraryId?.value.orEmpty())
         append(":").append(genreId?.value.orEmpty())
         append(":").append(mediaTypes.map { it.name }.sorted().joinToString(","))
@@ -608,7 +614,10 @@ class CachingMediaRepository(
         // v4：ADR-0040 v1.3 评分新增 CriticRating fallback——browse Fields 追加 CriticRating，且 community_rating
         //   存储值由「纯 CommunityRating」改为「CommunityRating ?: CriticRating/10」；v3 缓存行无 critic 数据、
         //   亦未应用 fallback 解析，故递增使其失效。
-        append("browse:v5:").append(scope.serverId.value).append(":").append(scope.userId.value)
+        // v5：保留历史 key（社区评分/集数角标稳定后的基线）。
+        // v6：CachedMediaItem 新增 genres/content_rating/tags 列并参与读写；browse Fields 补 OfficialRating；
+        //   v5 缓存行流派/分级/标签恒空（推荐信息行与亲和度推算依赖它们），故递增使其失效后重拉。
+        append("browse:v6:").append(scope.serverId.value).append(":").append(scope.userId.value)
         append(":").append(libraryId?.value.orEmpty())
         append(":").append(genreId?.value.orEmpty())
         append(":").append(mediaTypes.map { it.name }.sorted().joinToString(","))

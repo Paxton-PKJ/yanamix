@@ -54,6 +54,8 @@ import me.paxton.yanamix.datasource.api.MediaDatasource
 import me.paxton.yanamix.datasource.api.PagedResult
 import me.paxton.yanamix.datasource.api.PlaybackCapability
 import me.paxton.yanamix.datasource.api.DatasourcePlaybackProfile
+import me.paxton.yanamix.domain.id.LibraryId
+import me.paxton.yanamix.domain.id.MediaId
 import me.paxton.yanamix.domain.id.MediaRef
 import me.paxton.yanamix.domain.id.PersonRef
 import me.paxton.yanamix.domain.id.ServerId
@@ -73,6 +75,7 @@ import me.paxton.yanamix.domain.media.SearchQuery
 import me.paxton.yanamix.domain.media.SearchFilterOptions
 import me.paxton.yanamix.domain.media.SearchFilterOptionsQuery
 import me.paxton.yanamix.domain.media.SearchResult
+import me.paxton.yanamix.domain.media.SearchSuggestion
 import me.paxton.yanamix.domain.media.SearchSuggestionQuery
 import me.paxton.yanamix.domain.media.EpisodeSummary
 import me.paxton.yanamix.domain.media.SeasonSummary
@@ -308,12 +311,15 @@ internal class EmbyDatasource(
         }
     }
 
-    // 推荐页数据源（ADR-0036）：主路径走 Emby 个性化推荐端点 /Users/{UserId}/Suggestions，
-    // 该端点依据用户观看历史返回「因为你看了…/相似/最新」等个性化条目，且一步即返回完整字段。
-    // 仅当 Suggestions「成功但为空」（典型：新用户、无观看历史）时，回退到旧的 /Items/Latest
-    // 两步流程（最新入库）。回退触发条件严格限定为「成功且空」——依据用户明确需求：个性化推荐
-    // 为空时以最新入库兜底，保证首页推荐区不空白。Suggestions 请求失败（网络/鉴权/状态码异常）
-    // 直接返回失败，不吞异常、不静默降级，以显式暴露问题（AGENTS.md 错误处理原则）。
+    // 推荐页数据源（ADR-0036 v1.5）：主路径走 Emby 个性化推荐端点 /Users/{UserId}/Suggestions，
+    // 该端点依据用户观看历史返回「因为你看了…/相似/最新」等个性化条目。以下任一情况回退到旧的
+    // /Items/Latest 最新入库两步流程（用户需求 §一.2）：
+    //   (a) Suggestions 请求失败（网络/鉴权/状态码异常）；
+    //   (b) Suggestions 成功但为空（新用户/无观看历史）；
+    //   (c) 补全并按类型收敛后为空（Suggestions 全为非请求类型，ADR-0025）。
+    // 关于「失败也回退」与 AGENTS.md「不静默回退」的调和（见 ADR-0036 v1.5）：回退全程保留 Warning
+    // 日志（非静默降级）；若回退的 /Items/Latest 亦失败，latestByRecentlyAdded 会返回其真实错误
+    // （不伪造成功、不吞异常），故真正的整体故障仍会显式暴露、便于排查。
     override suspend fun latest(
         session: DatasourceAuthSession,
         query: MediaQuery,
@@ -335,13 +341,15 @@ internal class EmbyDatasource(
         val rawSuggestions = when (suggestionsResult) {
             is DatasourceResult.Success -> suggestionsResult.value.items
             is DatasourceResult.Failure -> {
-                // 诊断：Suggestions 请求失败时记录错误，便于在真实服务器上区分「失败」与「成功但空」。
+                // 回退（用户需求 §一.2 / ADR-0036 v1.5）：Suggestions 请求失败时记录 Warning 后回退
+                // /Items/Latest 最新入库；保留日志以非静默方式暴露降级。若 /Items/Latest 亦失败，
+                // latestByRecentlyAdded 返回其真实错误，整体故障仍显式暴露（不吞异常、不伪造成功）。
                 logger?.log(
                     LogLevel.Warning,
                     tag = embyLogTag,
-                    message = "latest(): Suggestions 请求失败，直接返回失败，不回退。error=${suggestionsResult.error}",
+                    message = "latest(): Suggestions 请求失败，回退到 /Items/Latest 最新入库。error=${suggestionsResult.error}",
                 )
-                return suggestionsResult
+                return latestByRecentlyAdded(session = session, query = query, client = client, context = context)
             }
         }
         val suggestionIds = rawSuggestions.mapNotNull { it.id?.takeIf(String::isNotBlank) }
@@ -676,7 +684,7 @@ internal class EmbyDatasource(
     override suspend fun searchSuggestions(
         session: DatasourceAuthSession,
         query: SearchSuggestionQuery,
-    ): DatasourceResult<List<String>> {
+    ): DatasourceResult<List<SearchSuggestion>> {
         val context = authContext(session) ?: return missingTokenFailure()
         val client = clientFactory(session.serverUrl, clientProfile, logger)
         val result = client.send<JsonElement>(
@@ -702,11 +710,8 @@ internal class EmbyDatasource(
                 when (searchHints) {
                     is DatasourceResult.Success -> {
                         val suggestions = searchHints.value
-                            .mapNotNull { hint ->
-                                hint.matchedTerm?.trim()?.takeIf { it.isNotBlank() }
-                                    ?: hint.name?.trim()?.takeIf { it.isNotBlank() }
-                            }
-                            .distinct()
+                            .mapNotNull { hint -> hint.toSearchSuggestion() }
+                            .distinctBy { it.text }
                         if (suggestions.isNotEmpty()) {
                             DatasourceResult.Success(suggestions)
                         } else {
@@ -740,7 +745,7 @@ internal class EmbyDatasource(
         serverId: ServerId,
         client: EmbyHttpClient,
         authContext: EmbyAuthContext,
-    ): DatasourceResult<List<String>> {
+    ): DatasourceResult<List<SearchSuggestion>> {
         // /Search/Hints can return [] for an empty SearchTerm. The empty search page still needs
         // server-provided text suggestions, so use the existing latest-media endpoint as the second source.
         // Emby applies its own small default when Latest omits Limit; request a documented prefetch batch
@@ -762,11 +767,30 @@ internal class EmbyDatasource(
         return when (result) {
             is DatasourceResult.Success -> DatasourceResult.Success(
                 result.value.items
-                    .mapNotNull { item -> item.name?.trim()?.takeIf { it.isNotBlank() } }
-                    .distinct(),
+                    .mapNotNull { item ->
+                        val text = item.name?.trim()?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+                        SearchSuggestion(
+                            text = text,
+                            mediaId = item.id?.takeIf { it.isNotBlank() }?.let(::MediaId),
+                            libraryId = item.parentId?.takeIf { it.isNotBlank() }?.let(::LibraryId),
+                        )
+                    }
+                    .distinctBy { it.text },
             )
             is DatasourceResult.Failure -> result
         }
+    }
+
+    private fun EmbySearchHintDto.toSearchSuggestion(): SearchSuggestion? {
+        val text = matchedTerm?.trim()?.takeIf { it.isNotBlank() }
+            ?: name?.trim()?.takeIf { it.isNotBlank() }
+            ?: return null
+        val mediaIdValue = itemId?.takeIf { it.isNotBlank() } ?: id?.takeIf { it.isNotBlank() }
+        return SearchSuggestion(
+            text = text,
+            mediaId = mediaIdValue?.let(::MediaId),
+            libraryId = parentId?.takeIf { it.isNotBlank() }?.let(::LibraryId),
+        )
     }
 
     override suspend fun searchFilterOptions(
@@ -1159,7 +1183,8 @@ internal class EmbyDatasource(
         add(EmbyQueryParameter("EnableImageTypes", embyImageTypes))
         // ChildCount/RecursiveItemCount 为 Emby Fields 门控字段（不请求即返回 null）：媒体卡集数角标依赖它们。
         // Series 用 RecursiveItemCount（全季总集数），Season 用 ChildCount（该季集数）——见 EmbyMediaMapper.toMediaItem。
-        add(EmbyQueryParameter("Fields", "Overview,PrimaryImageAspectRatio,ProviderIds,ImageTags,Genres,Tags,PremiereDate,EndDate,CommunityRating,CriticRating,ChildCount,RecursiveItemCount"))
+        // OfficialRating 门控：推荐信息行「分级」依赖 contentRating；此前 browse 未请求则恒空。
+        add(EmbyQueryParameter("Fields", "Overview,PrimaryImageAspectRatio,ProviderIds,ImageTags,Genres,Tags,PremiereDate,EndDate,CommunityRating,CriticRating,OfficialRating,ChildCount,RecursiveItemCount"))
         page.offset.takeIf { it > 0 }?.let { add(EmbyQueryParameter("StartIndex", it.toString())) }
         page.limit?.let { add(EmbyQueryParameter("Limit", it.toString())) }
         sort?.let { mediaSort ->
@@ -1185,7 +1210,8 @@ internal class EmbyDatasource(
         add(EmbyQueryParameter("EnableImageTypes", embyImageTypes))
         // ChildCount/RecursiveItemCount 为 Emby Fields 门控字段（不请求即不返回）：卡片集数角标依赖它们。
         // Series 用 RecursiveItemCount（全季总集数），Season 用 ChildCount（该季集数）——见 EmbyMediaMapper.toMediaItem。
-        add(EmbyQueryParameter("Fields", "Overview,PrimaryImageAspectRatio,ProviderIds,ImageTags,Genres,Tags,PremiereDate,EndDate,CommunityRating,CriticRating,ChildCount,RecursiveItemCount"))
+        // OfficialRating 与 browse 字段集对齐，保证收藏卡片/元信息行可显示分级。
+        add(EmbyQueryParameter("Fields", "Overview,PrimaryImageAspectRatio,ProviderIds,ImageTags,Genres,Tags,PremiereDate,EndDate,CommunityRating,CriticRating,OfficialRating,ChildCount,RecursiveItemCount"))
         page.offset.takeIf { it > 0 }?.let { add(EmbyQueryParameter("StartIndex", it.toString())) }
         page.limit?.let { add(EmbyQueryParameter("Limit", it.toString())) }
     }

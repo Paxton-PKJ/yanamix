@@ -43,9 +43,8 @@ import me.paxton.yanamix.domain.media.SearchResult
 import me.paxton.yanamix.domain.settings.AppDisplayLanguage
 import me.paxton.yanamix.domain.settings.AppLanguageSettings
 import me.paxton.yanamix.domain.server.ServerProfile
-import me.paxton.yanamix.ui.foundation.component.MediaPoster
+import me.paxton.yanamix.ui.foundation.component.LibraryMediaPosterCard
 import me.paxton.yanamix.ui.foundation.component.RailImagePreloadLayers
-import me.paxton.yanamix.ui.foundation.component.YanamixHighlightableCard
 import me.paxton.yanamix.ui.foundation.component.YanamixMediaRail
 import me.paxton.yanamix.ui.foundation.component.YanamixRefreshButton
 import me.paxton.yanamix.ui.foundation.component.rememberRailImageLoadState
@@ -53,8 +52,6 @@ import me.paxton.yanamix.ui.foundation.state.ErrorState
 import me.paxton.yanamix.ui.foundation.state.LoadingState
 import me.paxton.yanamix.ui.foundation.retry.retryContentLoad
 import me.paxton.yanamix.ui.foundation.retry.hasRetryableContentFailure
-import me.paxton.yanamix.ui.foundation.theme.cardHighlightPadding
-import me.paxton.yanamix.ui.foundation.theme.posterWidth
 import me.paxton.yanamix.ui.foundation.theme.spacingL
 import me.paxton.yanamix.ui.foundation.theme.spacingM
 import me.paxton.yanamix.ui.foundation.theme.spacingS
@@ -578,8 +575,8 @@ private fun ServerPartitionSection(
 }
 
 /**
- * 搜索结果横向 rail：套用媒体库媒体卡观感——公共 [MediaPoster] + 高亮卡 + 视口内优先预加载
- * （ADR-0030 / ADR-0042）。媒体项带集数 / 评分角标；演员项降级为无角标海报。
+ * 搜索结果横向 rail：直接复用媒体库 [LibraryMediaPosterCard] + 视口内优先预加载
+ * （ADR-0030 / ADR-0042）。媒体项走库页副标题/角标；演员同组件、副标题为演员标签。
  */
 @Composable
 private fun SearchResultRail(
@@ -604,22 +601,20 @@ private fun SearchResultRail(
             items(items.size, key = { items[it].stableKey() }) { index ->
                 val result = items[index]
                 val imageLoadKey = result.stableKey()
-                YanamixHighlightableCard(
-                    onClick = { result.open(onMediaClick, onPersonClick) },
-                    contentDescription = result.cardTitle(),
-                    color = MaterialTheme.colorScheme.surface,
-                    contentPadding = PaddingValues(cardHighlightPadding),
-                ) {
-                    val media = (result as? SearchResult.Media)?.item
-                    MediaPoster(
-                        images = result.cardImages(),
-                        title = result.cardTitle(),
-                        subtitle = result.cardSubtitle(searchStrings),
-                        width = posterWidth,
+                when (result) {
+                    is SearchResult.Media -> LibraryMediaPosterCard(
+                        media = result.item,
+                        onClick = { result.open(onMediaClick, onPersonClick) },
                         loadImage = imageLoadKey in loadState.imageLoadKeys,
-                        // 集数角标仅剧集 / 季；评分角标有评分即显示；演员项两者皆空 → 无角标。
-                        episodeCount = media?.episodeCountIfSeriesOrSeason(),
-                        communityRating = media?.communityRating,
+                        onImageSuccess = { loadState.markAttempted(index) },
+                        onImageError = { loadState.markAttempted(index) },
+                    )
+                    is SearchResult.Person -> LibraryMediaPosterCard(
+                        title = result.person.name,
+                        images = result.person.images,
+                        subtitle = searchStrings.actorResult,
+                        onClick = { result.open(onMediaClick, onPersonClick) },
+                        loadImage = imageLoadKey in loadState.imageLoadKeys,
                         onImageSuccess = { loadState.markAttempted(index) },
                         onImageError = { loadState.markAttempted(index) },
                     )

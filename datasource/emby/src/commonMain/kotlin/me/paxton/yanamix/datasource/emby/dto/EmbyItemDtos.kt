@@ -95,6 +95,10 @@ internal data class EmbySearchHintResultDto(
 internal data class EmbySearchHintDto(
     @SerialName("Name") val name: String? = null,
     @SerialName("MatchedTerm") val matchedTerm: String? = null,
+    // 归属 / 过滤：Search/Hints 常带 ItemId 与 ParentId，供搜索建议按可见分类剔除（ADR-0034）。
+    @SerialName("ItemId") val itemId: String? = null,
+    @SerialName("Id") val id: String? = null,
+    @SerialName("ParentId") val parentId: String? = null,
 )
 
 @Serializable

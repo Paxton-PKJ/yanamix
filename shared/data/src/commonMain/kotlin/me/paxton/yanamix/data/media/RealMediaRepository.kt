@@ -29,6 +29,7 @@ import me.paxton.yanamix.domain.media.SearchQuery
 import me.paxton.yanamix.domain.media.SearchFilterOptions
 import me.paxton.yanamix.domain.media.SearchFilterOptionsQuery
 import me.paxton.yanamix.domain.media.SearchResult
+import me.paxton.yanamix.domain.media.SearchSuggestion
 import me.paxton.yanamix.domain.media.SearchSuggestionQuery
 import me.paxton.yanamix.domain.repository.MediaRepository
 import me.paxton.yanamix.platform.api.storage.SettingsStore
@@ -131,7 +132,7 @@ class RealMediaRepository(
         }
     }
 
-    override suspend fun searchSuggestions(query: SearchSuggestionQuery): DomainResult<List<String>> = withStorageErrorMapping {
+    override suspend fun searchSuggestions(query: SearchSuggestionQuery): DomainResult<List<SearchSuggestion>> = withStorageErrorMapping {
         val session = readSession(query.serverId) ?: return@withStorageErrorMapping unauthorized(query.serverId)
         when (val result = datasource.searchSuggestions(session, query)) {
             is DatasourceResult.Success -> DomainResult.Success(result.value)

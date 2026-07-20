@@ -17,6 +17,7 @@ import me.paxton.yanamix.domain.media.SearchQuery
 import me.paxton.yanamix.domain.media.SearchFilterOptions
 import me.paxton.yanamix.domain.media.SearchFilterOptionsQuery
 import me.paxton.yanamix.domain.media.SearchResult
+import me.paxton.yanamix.domain.media.SearchSuggestion
 import me.paxton.yanamix.domain.media.SearchSuggestionQuery
 
 interface MediaDatasource {
@@ -118,7 +119,7 @@ interface MediaDatasource {
     suspend fun searchSuggestions(
         session: DatasourceAuthSession,
         query: SearchSuggestionQuery,
-    ): DatasourceResult<List<String>> =
+    ): DatasourceResult<List<SearchSuggestion>> =
         DatasourceResult.Failure(DatasourceError.Unsupported("Search suggestions are not supported by this datasource."))
 
     suspend fun searchFilterOptions(

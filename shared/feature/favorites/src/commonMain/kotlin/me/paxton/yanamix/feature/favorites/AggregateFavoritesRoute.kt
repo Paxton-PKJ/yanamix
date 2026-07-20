@@ -48,8 +48,7 @@ import me.paxton.yanamix.domain.repository.DataChangeEvent
 import me.paxton.yanamix.domain.settings.AppDisplayLanguage
 import me.paxton.yanamix.domain.settings.AppLanguageSettings
 import me.paxton.yanamix.domain.server.ServerProfile
-import me.paxton.yanamix.ui.foundation.component.LocalCardHighlighted
-import me.paxton.yanamix.ui.foundation.component.MediaPoster
+import me.paxton.yanamix.ui.foundation.component.LibraryMediaPosterCard
 import me.paxton.yanamix.ui.foundation.component.RailImagePreloadLayers
 import me.paxton.yanamix.ui.foundation.component.YanamixHighlightableCard
 import me.paxton.yanamix.ui.foundation.component.YanamixMediaRail
@@ -64,7 +63,6 @@ import me.paxton.yanamix.ui.foundation.state.LoadingState
 import me.paxton.yanamix.ui.foundation.retry.retryContentLoad
 import me.paxton.yanamix.ui.foundation.retry.hasRetryableContentFailure
 import me.paxton.yanamix.ui.foundation.theme.cardHighlightPadding
-import me.paxton.yanamix.ui.foundation.theme.posterWidth
 import me.paxton.yanamix.ui.foundation.theme.spacingL
 import me.paxton.yanamix.ui.foundation.theme.spacingM
 import me.paxton.yanamix.ui.foundation.theme.spacingS
@@ -549,7 +547,7 @@ private fun ServerPartitionSection(
                     if (isEpisodeTab) {
                         EpisodeRail(partition.items, onEpisodeClick, onMediaClick)
                     } else {
-                        PosterRail(partition.items, favoritesStrings, onMediaClick, onPersonClick)
+                        PosterRail(partition.items, onMediaClick, onPersonClick)
                     }
                 }
                 Row(
@@ -570,7 +568,7 @@ private fun ServerPartitionSection(
                 if (isEpisodeTab) {
                     EpisodeRail(partition.items, onEpisodeClick, onMediaClick)
                 } else {
-                    PosterRail(partition.items, favoritesStrings, onMediaClick, onPersonClick)
+                    PosterRail(partition.items, onMediaClick, onPersonClick)
                 }
             }
             PartitionStatus.Success -> if (partition.items.isEmpty()) {
@@ -589,7 +587,6 @@ private fun ServerPartitionSection(
             } else {
                 PosterRail(
                     items = partition.items,
-                    favoritesStrings = favoritesStrings,
                     onMediaClick = onMediaClick,
                     onPersonClick = onPersonClick,
                 )
@@ -599,13 +596,12 @@ private fun ServerPartitionSection(
 }
 
 /**
- * 收藏海报横向 rail：套用媒体库媒体卡观感——公共 [MediaPoster] + 高亮卡 + 视口内优先预加载
- * （ADR-0030 / ADR-0042）。媒体项带集数 / 评分角标；演员项降级为无角标海报。
+ * 收藏海报横向 rail：直接复用媒体库 [LibraryMediaPosterCard] + 视口内优先预加载
+ * （ADR-0030 / ADR-0042）。媒体项走库页副标题/角标；演员同组件、无副标题。
  */
 @Composable
 private fun PosterRail(
     items: List<SearchResult>,
-    favoritesStrings: FavoritesStrings,
     onMediaClick: (MediaRef) -> Unit,
     onPersonClick: (PersonRef) -> Unit,
 ) {
@@ -625,29 +621,19 @@ private fun PosterRail(
             items(items.size, key = { items[it].stableKey() }) { index ->
                 val result = items[index]
                 val imageLoadKey = result.stableKey()
-                YanamixHighlightableCard(
-                    onClick = { result.open(onMediaClick, onPersonClick) },
-                    contentDescription = result.title(),
-                    color = MaterialTheme.colorScheme.surface,
-                    contentPadding = PaddingValues(cardHighlightPadding),
-                ) {
-                    val isHighlighted = LocalCardHighlighted.current
-                    val imageScale by animateFloatAsState(
-                        targetValue = if (isHighlighted) 1.06f else 1f,
-                        animationSpec = spring(),
-                        label = "favoritePosterRailImageScale",
-                    )
-                    val media = (result as? SearchResult.Media)?.item
-                    MediaPoster(
-                        images = result.images(),
-                        title = result.title(),
-                        subtitle = result.subtitle(favoritesStrings),
-                        width = posterWidth,
+                when (result) {
+                    is SearchResult.Media -> LibraryMediaPosterCard(
+                        media = result.item,
+                        onClick = { result.open(onMediaClick, onPersonClick) },
                         loadImage = imageLoadKey in loadState.imageLoadKeys,
-                        imageScale = imageScale,
-                        // 集数角标仅剧集 / 季；评分角标有评分即显示；演员项两者皆空 → 无角标。
-                        episodeCount = media?.episodeCountIfSeriesOrSeason(),
-                        communityRating = media?.communityRating,
+                        onImageSuccess = { loadState.markAttempted(index) },
+                        onImageError = { loadState.markAttempted(index) },
+                    )
+                    is SearchResult.Person -> LibraryMediaPosterCard(
+                        title = result.person.name,
+                        images = result.person.images,
+                        onClick = { result.open(onMediaClick, onPersonClick) },
+                        loadImage = imageLoadKey in loadState.imageLoadKeys,
                         onImageSuccess = { loadState.markAttempted(index) },
                         onImageError = { loadState.markAttempted(index) },
                     )

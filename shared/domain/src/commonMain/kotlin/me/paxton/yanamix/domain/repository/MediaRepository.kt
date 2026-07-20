@@ -22,6 +22,7 @@ import me.paxton.yanamix.domain.media.SearchQuery
 import me.paxton.yanamix.domain.media.SearchFilterOptions
 import me.paxton.yanamix.domain.media.SearchFilterOptionsQuery
 import me.paxton.yanamix.domain.media.SearchResult
+import me.paxton.yanamix.domain.media.SearchSuggestion
 import me.paxton.yanamix.domain.media.SearchSuggestionQuery
 
 interface MediaRepository {
@@ -72,7 +73,7 @@ interface MediaRepository {
     suspend fun favorites(query: MediaQuery): DomainResult<List<SearchResult>> =
         DomainResult.Failure(DomainError.Unsupported("Favorites listing is not supported by this repository."))
 
-    suspend fun searchSuggestions(query: SearchSuggestionQuery): DomainResult<List<String>> =
+    suspend fun searchSuggestions(query: SearchSuggestionQuery): DomainResult<List<SearchSuggestion>> =
         DomainResult.Failure(DomainError.Unsupported("Search suggestions are not supported by this repository."))
 
     suspend fun searchFilterOptions(query: SearchFilterOptionsQuery): DomainResult<SearchFilterOptions> =

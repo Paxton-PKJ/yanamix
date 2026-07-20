@@ -23,6 +23,7 @@ import me.paxton.yanamix.domain.media.LibraryQuery
 import me.paxton.yanamix.domain.media.LibrarySummary
 import me.paxton.yanamix.domain.media.MediaDetail
 import me.paxton.yanamix.domain.media.MediaQuery
+import me.paxton.yanamix.domain.id.LibraryId
 import me.paxton.yanamix.domain.id.MediaId
 import me.paxton.yanamix.domain.id.MediaRef
 import me.paxton.yanamix.domain.id.PersonId
@@ -36,14 +37,16 @@ import me.paxton.yanamix.domain.media.SearchFilterOptions
 import me.paxton.yanamix.domain.media.SearchFilterOptionsQuery
 import me.paxton.yanamix.domain.media.SearchResult
 import me.paxton.yanamix.domain.media.SearchQuery
+import me.paxton.yanamix.domain.media.SearchSuggestion
 import me.paxton.yanamix.domain.media.SearchSuggestionQuery
 import me.paxton.yanamix.domain.playback.PlaybackPosition
+import me.paxton.yanamix.domain.settings.LibraryCategoryPreference
+import me.paxton.yanamix.domain.settings.LibraryCategoryVisibility
 import me.paxton.yanamix.domain.playback.WatchStatus
 import me.paxton.yanamix.domain.playback.WatchedState
 import me.paxton.yanamix.domain.repository.LibraryCategoryPreferenceRepository
 import me.paxton.yanamix.domain.repository.MediaRepository
 import me.paxton.yanamix.domain.settings.AppDisplayLanguage
-import me.paxton.yanamix.domain.settings.LibraryCategoryPreference
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class SearchStateTest {
@@ -307,6 +310,76 @@ class SearchStateTest {
         assertIs<SearchSuggestionUiState.Content>(state.suggestions)
     }
 
+    @Test
+    fun searchResultsExcludeMediaFromHiddenLibraries() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val scope = TestScope(dispatcher)
+        val libVisible = LibraryId("lib-visible")
+        val libHidden = LibraryId("lib-hidden")
+        val repo = FilteringSearchRepository(
+            libraries = listOf(
+                LibrarySummary(libVisible, serverId, "Visible", setOf(MediaType.Movie)),
+                LibrarySummary(libHidden, serverId, "Hidden", setOf(MediaType.Movie)),
+            ),
+            searchResults = listOf(
+                SearchResult.Media(
+                    MediaItem(
+                        ref = MediaRef(serverId, MediaId("m-visible")),
+                        title = "Visible Movie",
+                        type = MediaType.Movie,
+                        libraryId = libVisible,
+                    ),
+                ),
+                SearchResult.Media(
+                    MediaItem(
+                        ref = MediaRef(serverId, MediaId("m-hidden")),
+                        title = "Hidden Movie",
+                        type = MediaType.Movie,
+                        libraryId = libHidden,
+                    ),
+                ),
+                SearchResult.Person(
+                    PersonSearchItem(
+                        ref = PersonRef(serverId, PersonId("p1"), "Actor"),
+                        name = "Actor",
+                    ),
+                ),
+            ),
+            suggestions = listOf(
+                SearchSuggestion(text = "Visible Hint", libraryId = libVisible),
+                SearchSuggestion(text = "Hidden Hint", libraryId = libHidden),
+            ),
+        )
+        val holder = SearchStateHolder(
+            mediaRepo = repo,
+            categoryPreferenceRepo = MemoryCategoryPreferenceRepository(
+                LibraryCategoryPreference(
+                    entries = listOf(
+                        LibraryCategoryVisibility(libVisible, visible = true),
+                        LibraryCategoryVisibility(libHidden, visible = false),
+                    ),
+                ),
+            ),
+            serverId = serverId,
+            scope = scope,
+        )
+        scope.advanceUntilIdle()
+
+        val idle = assertIs<SearchUiState.Idle>(holder.state.value)
+        val suggestions = assertIs<SearchSuggestionUiState.Content>(idle.suggestions)
+        assertEquals(listOf("Visible Hint"), suggestions.suggestions)
+
+        holder.updateQuery("movie")
+        holder.search()
+        scope.advanceUntilIdle()
+
+        val content = assertIs<SearchUiState.Content>(holder.state.value)
+        assertEquals(
+            listOf("Visible Movie", "Actor"),
+            content.rawResults.mapTitle(),
+        )
+    }
+
     private fun sampleResults(): List<SearchResult> = listOf(
         SearchResult.Media(
             MediaItem(
@@ -391,8 +464,8 @@ class SearchStateTest {
             )
         }
 
-        override suspend fun searchSuggestions(query: SearchSuggestionQuery): DomainResult<List<String>> =
-            DomainResult.Success(suggestions)
+        override suspend fun searchSuggestions(query: SearchSuggestionQuery): DomainResult<List<SearchSuggestion>> =
+            DomainResult.Success(suggestions.map { SearchSuggestion(text = it) })
 
         override suspend fun details(ref: MediaRef): DomainResult<MediaDetail> =
             DomainResult.Success(MediaDetail(ref = ref, title = "Movie", type = MediaType.Movie))
@@ -450,8 +523,8 @@ class SearchStateTest {
             }
         }
 
-        override suspend fun searchSuggestions(query: SearchSuggestionQuery): DomainResult<List<String>> =
-            DomainResult.Success(listOf("Inception"))
+        override suspend fun searchSuggestions(query: SearchSuggestionQuery): DomainResult<List<SearchSuggestion>> =
+            DomainResult.Success(listOf(SearchSuggestion(text = "Inception")))
 
         override suspend fun searchFilterOptions(query: SearchFilterOptionsQuery): DomainResult<SearchFilterOptions> =
             DomainResult.Success(SearchFilterOptions())
@@ -475,5 +548,53 @@ class SearchStateTest {
             serverId: ServerId,
             preference: LibraryCategoryPreference,
         ): DomainResult<Unit> = DomainResult.Success(Unit)
+    }
+
+    private class MemoryCategoryPreferenceRepository(
+        private val preference: LibraryCategoryPreference,
+    ) : LibraryCategoryPreferenceRepository {
+        override suspend fun get(serverId: ServerId): DomainResult<LibraryCategoryPreference> =
+            DomainResult.Success(preference)
+
+        override suspend fun set(
+            serverId: ServerId,
+            preference: LibraryCategoryPreference,
+        ): DomainResult<Unit> = DomainResult.Success(Unit)
+    }
+
+    private class FilteringSearchRepository(
+        private val libraries: List<LibrarySummary>,
+        private val searchResults: List<SearchResult>,
+        private val suggestions: List<SearchSuggestion>,
+    ) : MediaRepository {
+        override suspend fun libraries(query: LibraryQuery): DomainResult<List<LibrarySummary>> =
+            DomainResult.Success(libraries)
+
+        override suspend fun latest(query: MediaQuery): DomainResult<List<MediaItem>> =
+            DomainResult.Success(emptyList())
+
+        override suspend fun browse(query: MediaQuery): DomainResult<List<MediaItem>> =
+            DomainResult.Success(emptyList())
+
+        override suspend fun genres(query: GenreQuery): DomainResult<List<Genre>> =
+            DomainResult.Success(emptyList())
+
+        override suspend fun search(query: SearchQuery): DomainResult<List<MediaItem>> =
+            DomainResult.Success(emptyList())
+
+        override suspend fun searchResults(query: SearchQuery): DomainResult<List<SearchResult>> =
+            DomainResult.Success(searchResults)
+
+        override suspend fun searchSuggestions(query: SearchSuggestionQuery): DomainResult<List<SearchSuggestion>> =
+            DomainResult.Success(suggestions)
+
+        override suspend fun details(ref: MediaRef): DomainResult<MediaDetail> =
+            DomainResult.Success(MediaDetail(ref = ref, title = "Movie", type = MediaType.Movie))
+
+        override suspend fun personDetails(ref: PersonRef): DomainResult<me.paxton.yanamix.domain.media.PersonDetail> =
+            DomainResult.Success(me.paxton.yanamix.domain.media.PersonDetail(ref = ref, name = ref.name))
+
+        override suspend fun setFavorite(ref: MediaRef, favorite: Boolean): DomainResult<Unit> =
+            DomainResult.Success(Unit)
     }
 }

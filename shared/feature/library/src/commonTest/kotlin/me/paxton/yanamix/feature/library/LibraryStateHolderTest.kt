@@ -40,12 +40,15 @@ import me.paxton.yanamix.domain.settings.LibraryCategoryPreference
 /**
  * [LibraryStateHolder] 的延迟应用 + 本地重组 + 按可见性过滤（ADR-0035）测试。
  *
- * 覆盖：
- * - 退出弹窗有净变化 -> 持久化一次 + 本地重组（不重新加载网络）
- * - 退出弹窗无净变化 -> 完全跳过（不持久化、不重组）
- * - 弹窗内勾选/排序仅缓冲（退出前不持久化、不改变已显示页面）
- * - 推荐（latest）按可见性过滤，无归属项保留
- * - 继续观看过滤：电影按自身 libraryId（平库可信）或经 Ancestors 归属（parentId 不可靠时）、剧集经 seriesId 归属映射；未解析保留
+ * 推荐区（本提案 / Stage Change Proposal「本地推算 + 定稿池」）覆盖：
+ * - 无继续观看 → 伪随机精选（确定性，同集合多次加载结果稳定）
+ * - 有继续观看 → 完全由继续观看推算：聚焦候选（在看库 + 命中在看题材）优先入选
+ * - 屏蔽某库 → 该库推荐条目就地剔除并从定稿池补满 10，不重新推算
+ * - 同一加载后续屏蔽切换不重算（推荐序列不因屏蔽而洗牌重排）
+ * - 推荐不含正在继续观看项，页数硬上限 10
+ * - 推荐过滤权威键为分区 browse 的 sourceLibraryId：item.libraryId 缺失/子文件夹时仍按所属分区屏蔽
+ *
+ * 继续观看过滤：电影按自身 libraryId（平库可信）或经 Ancestors 归属（parentId 不可靠时）、剧集经 seriesId 归属映射；未解析保留
  */
 class LibraryStateHolderTest {
     private val serverId = ServerId("s1")
@@ -176,18 +179,26 @@ class LibraryStateHolderTest {
 
     @Test
     @OptIn(ExperimentalCoroutinesApi::class)
-    fun recommendationFiltersByVisibilityAndPreservesUnattributed() = runTest {
+    fun recommendationFiltersBySectionSourceLibraryEvenWhenItemLibraryIdMissing() = runTest {
+        // 推荐候选取自分区 browse：过滤权威键是 section.library.id，不是 item.libraryId。
+        // 真实 Emby 条目 libraryId 可能缺失/指向子文件夹；若仍用 isItemVisible 的「无归属保留」，
+        // 被屏蔽库分区里的内容会漏进推荐区——本测锁定该回归。
         val scope = TestScope(StandardTestDispatcher(testScheduler))
         val repo = FakeMediaRepository(
             libraries = listOf(lib("lib-a", "电影"), lib("lib-b", "剧集")),
-            latest = listOf(
-                movie("m-a", "lib-a"),
-                series("se-b", "lib-b"),
-                movie("m-x", libraryId = null), // 无归属 -> 保留
-            ),
+            watchHistory = emptyList(),
             sectionsByLibrary = mapOf(
-                LibraryId("lib-a") to listOf(movie("m-a", "lib-a")),
-                LibraryId("lib-b") to listOf(series("se-b", "lib-b")),
+                LibraryId("lib-a") to listOf(
+                    movie("m-a", "lib-a"),
+                    // 可见库分区内 libraryId 缺失：仍应按 section 归属保留。
+                    movie("m-a-null", libraryId = null),
+                ),
+                LibraryId("lib-b") to listOf(
+                    series("se-b", "lib-b"),
+                    // 被屏蔽库分区内 libraryId 缺失 / 指向非顶层：必须剔除，不得因「无归属保留」漏出。
+                    movie("m-b-null", libraryId = null),
+                    movie("m-b-sub", "sub-x"),
+                ),
             ),
         )
         val holder = LibraryStateHolder(repo, MemoryCategoryPreferenceRepository(), serverId, scope, TestDataChangeBus())
@@ -201,8 +212,197 @@ class LibraryStateHolderTest {
         val content = assertIs<LibraryUiState.Content>(holder.state.value)
         val latestIds = content.latestItems.map { it.ref.mediaId.value }
         assertTrue("m-a" in latestIds, "可见库的推荐项应保留")
-        assertFalse("se-b" in latestIds, "隐藏库的推荐项应过滤")
-        assertTrue("m-x" in latestIds, "无归属推荐项应保留（不误伤）")
+        assertTrue("m-a-null" in latestIds, "可见库分区内 libraryId 缺失项应按 section 归属保留")
+        assertFalse("se-b" in latestIds, "隐藏库的推荐项应就地剔除")
+        assertFalse("m-b-null" in latestIds, "隐藏库分区内 libraryId 缺失项不得漏进推荐")
+        assertFalse("m-b-sub" in latestIds, "隐藏库分区内 libraryId 指向子文件夹的项不得漏进推荐")
+    }
+
+    @Test
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun recommendationInferByAffinityWhenWatchHistoryHasSignal() = runTest {
+        // 有继续观看 -> 完全由继续观看推算：命中在看题材的候选即使评分更低也应排前。
+        val scope = TestScope(StandardTestDispatcher(testScheduler))
+        val repo = FakeMediaRepository(
+            libraries = listOf(lib("lib-a", "电影")),
+            watchHistory = listOf(
+                movieWith("w-1", "lib-a", genres = listOf("科幻"), rating = null),
+            ),
+            sectionsByLibrary = mapOf(
+                LibraryId("lib-a") to listOf(
+                    movieWith("c-drama", "lib-a", genres = listOf("剧情"), rating = 9.0),
+                    movieWith("c-scifi", "lib-a", genres = listOf("科幻"), rating = 5.0),
+                ),
+            ),
+        )
+        val holder = LibraryStateHolder(repo, MemoryCategoryPreferenceRepository(), serverId, scope, TestDataChangeBus())
+        advanceUntilIdle()
+
+        val content = assertIs<LibraryUiState.Content>(holder.state.value)
+        val ids = content.latestItems.map { it.ref.mediaId.value }
+        // 尽管 c-drama 评分更高，但在看题材是「科幻」，c-scifi 命中题材权重应排前。
+        assertEquals(listOf("c-scifi", "c-drama"), ids, "亲和度：命中在看题材的候选应优先")
+        // 在看条目本身不应出现在推荐中（已从候选剔除）。
+        assertFalse("w-1" in ids, "正在继续观看的条目不应重复出现在推荐区")
+    }
+
+    @Test
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun recommendationPseudoRandomWhenNoWatchHistory() = runTest {
+        // 无继续观看 -> 伪随机精选：结果集等于全部可见候选（去重）、不重复，且确定性复现。
+        val scope = TestScope(StandardTestDispatcher(testScheduler))
+        val candidates = listOf(
+            movieWith("a-hi", "lib-a", rating = 9.0),
+            movieWith("a-lo", "lib-a", rating = 1.0),
+            movieWith("b-hi", "lib-b", rating = 8.0),
+        )
+        val repo = FakeMediaRepository(
+            libraries = listOf(lib("lib-a", "电影"), lib("lib-b", "剧集")),
+            watchHistory = emptyList(),
+            sectionsByLibrary = mapOf(
+                LibraryId("lib-a") to listOf(candidates[0], candidates[1]),
+                LibraryId("lib-b") to listOf(candidates[2]),
+            ),
+        )
+        val holder = LibraryStateHolder(repo, MemoryCategoryPreferenceRepository(), serverId, scope, TestDataChangeBus())
+        advanceUntilIdle()
+
+        val ids = assertIs<LibraryUiState.Content>(holder.state.value).latestItems.map { it.ref.mediaId.value }
+        // 伪随机只换顺序，候选全集不变、不重复。
+        assertEquals(setOf("a-hi", "a-lo", "b-hi"), ids.toSet(), "伪随机应覆盖全部候选且不重复")
+
+        // 确定性：同一候选集合再次真加载（forceRefresh）后序列必须与上次一致。
+        holder.forceRefresh()
+        advanceUntilIdle()
+        val ids2 = assertIs<LibraryUiState.Content>(holder.state.value).latestItems.map { it.ref.mediaId.value }
+        assertEquals(ids, ids2, "伪随机为确定性：同集合多次加载结果稳定")
+    }
+
+    @Test
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun recommendationCapsAtTenPagesAcrossSources() = runTest {
+        // 页数硬上限：即便可见分区候选很多，推荐区也不超过 10 页。
+        val scope = TestScope(StandardTestDispatcher(testScheduler))
+        val many = (1..25).map { movieWith("c-$it", "lib-a", rating = it.toDouble()) }
+        val repo = FakeMediaRepository(
+            libraries = listOf(lib("lib-a", "电影")),
+            watchHistory = emptyList(),
+            sectionsByLibrary = mapOf(LibraryId("lib-a") to many),
+        )
+        val holder = LibraryStateHolder(repo, MemoryCategoryPreferenceRepository(), serverId, scope, TestDataChangeBus())
+        advanceUntilIdle()
+
+        val count = assertIs<LibraryUiState.Content>(holder.state.value).latestItems.size
+        assertEquals(10, count, "推荐区页数硬上限为 10")
+    }
+
+    @Test
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun recommendationEmptyWhenNoCandidates() = runTest {
+        // 可见分区无可推荐媒体：推荐列表为空（UI 侧渲染空态占位，推荐区仍存在）。
+        val scope = TestScope(StandardTestDispatcher(testScheduler))
+        val repo = FakeMediaRepository(
+            libraries = listOf(lib("lib-a", "电影"), lib("lib-b", "剧集")),
+            watchHistory = emptyList(),
+            sectionsByLibrary = mapOf(
+                // lib-a 有分区但无条目；lib-b 隐藏后不参与候选。
+                LibraryId("lib-a") to emptyList(),
+                LibraryId("lib-b") to listOf(series("se-b", "lib-b")),
+            ),
+        )
+        val holder = LibraryStateHolder(repo, MemoryCategoryPreferenceRepository(), serverId, scope, TestDataChangeBus())
+        advanceUntilIdle()
+
+        holder.onCategorySheetOpen()
+        holder.setCategoryVisible(LibraryId("lib-b"), visible = false)
+        holder.onCategorySheetDismiss()
+        advanceUntilIdle()
+
+        val content = assertIs<LibraryUiState.Content>(holder.state.value)
+        assertTrue(content.latestItems.isEmpty(), "无候选时推荐列表为空")
+        // 分区 lib-a 仍可见（有分区节点，只是无条目）——推荐空不影响分区展示。
+        assertTrue(content.sections.any { it.library.id.value == "lib-a" })
+    }
+
+    @Test
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun recommendationBlockRemovesFromListAndBackfillsFromPoolWithoutRecompute() = runTest {
+        // 屏蔽某库：被屏蔽库条目就地从推荐剔除，并从定稿池剩余可见项补满 10，不重新推算（定稿池不重生）。
+        // 关键不变式：屏蔽切换不重算。证法——记录初始序列，屏蔽 lib-b 后剔除其条目并从 lib-a 剩余项补满 10；
+        // 再把 lib-b 切回可见，恢复后序列必须**逐项等于**初始序列（若屏蔽时重算了，恢复后的序列就会变化）。
+        // lib-a 给 ≥10 项使「剔除 lib-b 后仍能从 lib-a 补满 10」真正发生；lib-b 给若干项确保初始序列中混有 b- 项。
+        val scope = TestScope(StandardTestDispatcher(testScheduler))
+        val libA = (1..12).map { movieWith("a-$it", "lib-a", rating = (13 - it).toDouble()) }
+        val libB = (1..6).map { movieWith("b-$it", "lib-b", rating = (6 - it).toDouble()) }
+        val repo = FakeMediaRepository(
+            libraries = listOf(lib("lib-a", "电影"), lib("lib-b", "电影")),
+            watchHistory = emptyList(),
+            sectionsByLibrary = mapOf(
+                LibraryId("lib-a") to libA,
+                LibraryId("lib-b") to libB,
+            ),
+        )
+        val holder = LibraryStateHolder(repo, MemoryCategoryPreferenceRepository(), serverId, scope, TestDataChangeBus())
+        advanceUntilIdle()
+
+        val before = assertIs<LibraryUiState.Content>(holder.state.value)
+        val beforeIds = before.latestItems.map { it.ref.mediaId.value }
+        assertEquals(10, beforeIds.size, "初始推荐补满 10")
+        // 初始应由两库混合（伪随机定稿后取前 10）；若全为 a- 则无法验证剔除路径，断言混合以使测试有效。
+        assertTrue(beforeIds.any { it.startsWith("a-") } && beforeIds.any { it.startsWith("b-") },
+            "初始应含两库条目以验证剔除路径")
+
+        // 屏蔽 lib-b：剔除 lib-b 条目，从 lib-a 剩余项按定稿序补满 10。
+        holder.onCategorySheetOpen()
+        holder.setCategoryVisible(LibraryId("lib-b"), visible = false)
+        holder.onCategorySheetDismiss()
+        advanceUntilIdle()
+
+        val after = assertIs<LibraryUiState.Content>(holder.state.value)
+        val afterIds = after.latestItems.map { it.ref.mediaId.value }
+        assertEquals(10, afterIds.size, "屏蔽后仍从定稿池补满 10")
+        assertTrue(afterIds.all { it.startsWith("a-") }, "被屏蔽库条目应全部从推荐剔除")
+
+        // 把 lib-b 切回可见、关闭弹窗并推进——若屏蔽时未重算定稿池，恢复后必须与初始序列逐项一致。
+        holder.onCategorySheetOpen()
+        holder.setCategoryVisible(LibraryId("lib-b"), visible = true)
+        holder.onCategorySheetDismiss()
+        advanceUntilIdle()
+
+        val restored = assertIs<LibraryUiState.Content>(holder.state.value)
+        val restoredIds = restored.latestItems.map { it.ref.mediaId.value }
+        assertEquals(beforeIds, restoredIds, "屏蔽切换不重算：恢复可见后序列与初始一致")
+    }
+
+    @Test
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun recommendationPrefersWatchHistoryLibraryAndSignalMatchesBeforeOthers() = runTest {
+        // 有口味信号：聚焦候选（继续观看所属库分类 + 命中在看 genres/tags）应先于其他可见分区候选入选。
+        val scope = TestScope(StandardTestDispatcher(testScheduler))
+        val repo = FakeMediaRepository(
+            libraries = listOf(lib("lib-a", "电影"), lib("lib-b", "电影")),
+            watchHistory = listOf(
+                movieWith("w-1", "lib-a", genres = listOf("科幻")),
+            ),
+            sectionsByLibrary = mapOf(
+                // lib-a 内：c-focal 命中题材（聚焦），c-other 不命中（全量回退才到）。
+                LibraryId("lib-a") to listOf(
+                    movieWith("c-other", "lib-a", genres = listOf("剧情"), rating = 9.0),
+                    movieWith("c-focal", "lib-a", genres = listOf("科幻"), rating = 1.0),
+                ),
+                // lib-b 不属在看库：c-b-hi 评分更高，但应排在聚焦候选之后。
+                LibraryId("lib-b") to listOf(
+                    movieWith("c-b-hi", "lib-b", genres = listOf("科幻"), rating = 10.0),
+                ),
+            ),
+        )
+        val holder = LibraryStateHolder(repo, MemoryCategoryPreferenceRepository(), serverId, scope, TestDataChangeBus())
+        advanceUntilIdle()
+
+        val ids = assertIs<LibraryUiState.Content>(holder.state.value).latestItems.map { it.ref.mediaId.value }
+        // 聚焦候选 c-focal 命中 lib-a+科幻 → 必先入选；其他两项随后（全量亲和排序补齐）。
+        assertEquals("c-focal", ids.first(), "聚焦候选（在看库 + 命中题材）应最先入选")
+        assertFalse("w-1" in ids, "正在继续观看的条目不应重复出现在推荐区")
     }
 
     @Test
@@ -370,6 +570,22 @@ class LibraryStateHolderTest {
         title = id,
         type = MediaType.Movie,
         libraryId = libraryId?.let { LibraryId(it) },
+    )
+
+    private fun movieWith(
+        id: String,
+        libraryId: String?,
+        genres: List<String> = emptyList(),
+        tags: List<String> = emptyList(),
+        rating: Double? = null,
+    ) = MediaItem(
+        ref = MediaRef(serverId, MediaId(id)),
+        title = id,
+        type = MediaType.Movie,
+        libraryId = libraryId?.let { LibraryId(it) },
+        genres = genres,
+        tags = tags,
+        communityRating = rating,
     )
 
     private fun series(id: String, libraryId: String) = MediaItem(

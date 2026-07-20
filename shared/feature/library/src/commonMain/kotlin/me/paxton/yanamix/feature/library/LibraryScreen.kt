@@ -1,10 +1,13 @@
 package me.paxton.yanamix.feature.library
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
@@ -29,6 +32,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
@@ -62,8 +66,10 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.luminance
@@ -78,7 +84,10 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
+import kotlin.math.abs
+import kotlin.math.pow
 import kotlin.math.roundToInt
+import kotlin.math.sign
 import coil3.Image
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
@@ -86,6 +95,8 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import me.paxton.yanamix.domain.id.LibraryId
 import me.paxton.yanamix.domain.id.MediaRef
@@ -99,7 +110,7 @@ import me.paxton.yanamix.domain.settings.AppLanguageSettings
 import me.paxton.yanamix.ui.foundation.component.ContinueWatchingCard
 import me.paxton.yanamix.ui.foundation.component.LibraryCategoryManager
 import me.paxton.yanamix.ui.foundation.component.LibraryCategoryManagerItem
-import me.paxton.yanamix.ui.foundation.component.MediaPoster
+import me.paxton.yanamix.ui.foundation.component.LibraryMediaPosterCard
 import me.paxton.yanamix.ui.foundation.component.rememberRailImageLoadState
 import me.paxton.yanamix.ui.foundation.component.SectionHeader
 import me.paxton.yanamix.ui.foundation.component.ServerLogo
@@ -122,10 +133,13 @@ import me.paxton.yanamix.ui.foundation.image.ImageRequestMode
 import me.paxton.yanamix.ui.foundation.image.LocalImageIdentityRevision
 import me.paxton.yanamix.ui.foundation.image.rememberImagePreloadExecutor
 import me.paxton.yanamix.ui.foundation.image.ImageTransitionPolicy
+import me.paxton.yanamix.ui.foundation.media.toMediaCardTypeLabel
 import me.paxton.yanamix.ui.foundation.media.toWatchHistoryCardDisplay
 import me.paxton.yanamix.ui.foundation.media.toWatchHistoryNavigation
 import me.paxton.yanamix.ui.foundation.media.watchHistoryImageUrl
 import me.paxton.yanamix.ui.foundation.media.watchHistorySectionTitle
+import me.paxton.yanamix.ui.adaptive.InputMode
+import me.paxton.yanamix.ui.adaptive.LocalInputMode
 import me.paxton.yanamix.ui.foundation.state.EmptyState
 import me.paxton.yanamix.ui.foundation.state.ErrorState
 import me.paxton.yanamix.ui.foundation.state.LoadingState
@@ -243,8 +257,8 @@ private fun LibraryContent(
     isRefreshing: Boolean,
 ) {
     val layoutDirection = LocalLayoutDirection.current
-    // 推荐轮播为全幅 hero：横向铺满非侧边栏区域、纵向顶到应用边框。其余内容（标题、
-    // 分区）仍保留来自 scaffold 的左右安全内边距，避免贴边或落入侧边栏圆角缺口。
+    // 推荐轮播为全幅 hero：横向铺满非侧边栏区域、纵向顶到应用边框。其余内容（分区标题与 rail）
+    // 仍保留来自 scaffold 的左右安全内边距，避免贴边或落入侧边栏圆角缺口。无独立页面大标题。
     val startInset = contentPadding.calculateStartPadding(layoutDirection)
     val endInset = contentPadding.calculateEndPadding(layoutDirection)
     val bottomInset = contentPadding.calculateBottomPadding()
@@ -324,6 +338,10 @@ private fun LibraryContent(
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         // Pager occupies 45% of the available content-area height.
         val pagerHeight = maxHeight * 0.45f
+        // 分区标题统一：黑色（onSurface）+ 更大字号；「媒体库」不再作页面标题，
+        // 与继续观看 / 各库分区同级，仅作为分类 rail 的区块标题。
+        val sectionTitleStyle = MaterialTheme.typography.titleLarge
+        val sectionTitleColor = MaterialTheme.colorScheme.onSurface
 
         LazyColumn(
             state = verticalListState,
@@ -332,8 +350,11 @@ private fun LibraryContent(
             contentPadding = PaddingValues(bottom = bottomInset + spacingXXL),
             verticalArrangement = Arrangement.spacedBy(spacingS),
         ) {
-            if (latestItems.isNotEmpty()) {
-                item(key = RECOMMENDATION_CONTAINER_KEY) {
+            // 推荐区恒存在（用户要求）：有推荐条目 → 渲染 RecommendationPager；无（端点无数据 + 本地合成也为空，
+            // 即可见分区无可推荐 Movie/Series）→ 渲染空态占位卡。推荐列表的降级合成在状态持有方完成
+            // （LibraryStateHolder.buildContentState），UI 只按 latestItems 是否为空分支呈现。
+            item(key = RECOMMENDATION_CONTAINER_KEY) {
+                if (latestItems.isNotEmpty()) {
                     RecommendationPager(
                         items = latestItems,
                         onMediaClick = onMediaClick,
@@ -344,34 +365,41 @@ private fun LibraryContent(
                         onCurrentPagePrimaryLoaded = onCurrentPagePrimaryLoaded,
                         onCurrentVisibleResourcesReadyChanged = { recommendationVisibleReady = it },
                     )
+                } else {
+                    RecommendationEmptyPlaceholder(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(pagerHeight),
+                    )
                 }
             }
 
-        item(key = LIBRARY_TITLE_KEY) {
-            Text(
-                text = "媒体库",
-                style = MaterialTheme.typography.headlineMedium,
-                modifier = Modifier.padding(
-                    start = startInset + spacingL,
-                    end = endInset + spacingL,
-                    top = 12.dp,
-                    bottom = 12.dp,
-                ),
-            )
-        }
-
+        // 分类 rail：标题「媒体库」+ 横向分类卡，与继续观看、各库分区同级（无独立页面大标题）。
         if (sections.isNotEmpty()) {
             item(key = CATEGORY_RAIL_UNIT_KEY) {
-                CategoryRail(
-                    sections = sections,
-                    onLibraryClick = onLibraryClick,
-                    contentPadding = PaddingValues(
-                        start = startInset + spacingL,
-                        end = endInset + spacingL,
-                    ),
-                    onVisibleRequestsChanged = { visibleRequestsByUnit[CATEGORY_RAIL_UNIT_KEY] = it },
-                    onVisibleRequestResult = ::reportVisibleResult,
-                )
+                Column {
+                    SectionHeader(
+                        title = "媒体库",
+                        titleStyle = sectionTitleStyle,
+                        titleColor = sectionTitleColor,
+                        modifier = Modifier.padding(
+                            start = startInset + spacingL,
+                            top = 8.dp,
+                            end = endInset + spacingL,
+                        ),
+                    )
+                    Spacer(modifier = Modifier.height(spacingS))
+                    CategoryRail(
+                        sections = sections,
+                        onLibraryClick = onLibraryClick,
+                        contentPadding = PaddingValues(
+                            start = startInset + spacingL,
+                            end = endInset + spacingL,
+                        ),
+                        onVisibleRequestsChanged = { visibleRequestsByUnit[CATEGORY_RAIL_UNIT_KEY] = it },
+                        onVisibleRequestResult = ::reportVisibleResult,
+                    )
+                }
             }
         }
 
@@ -384,6 +412,8 @@ private fun LibraryContent(
                 Column(modifier = Modifier.animateItem()) {
                     SectionHeader(
                         title = watchHistorySectionTitle(),
+                        titleStyle = sectionTitleStyle,
+                        titleColor = sectionTitleColor,
                         modifier = Modifier.padding(
                             start = startInset + spacingL,
                             top = 8.dp,
@@ -416,8 +446,12 @@ private fun LibraryContent(
         ) { index ->
             val section = sections[index]
             Column(modifier = Modifier.animateItem()) {
+                // 分区标题可点：进入对应库全览，与分类 rail 卡片 onLibraryClick 同路径；无 ripple/选中/悬浮动画。
                 SectionHeader(
                     title = section.library.name,
+                    titleStyle = sectionTitleStyle,
+                    titleColor = sectionTitleColor,
+                    onTitleClick = { onLibraryClick(section.library) },
                     modifier = Modifier.padding(
                         start = startInset + spacingL,
                         top = 8.dp,
@@ -583,9 +617,125 @@ private fun libraryCategoryEntryStrings(): LibraryCategoryEntryStrings =
     }
 
 
-// 推荐区吸附 / 翻页滑动动画时长（毫秒）。原 180ms 偏快，用户要求「减缓一点滑动动画速度」，
-// 上调至 260ms；纯 UI 呈现参数、非功能限制（与 ImageTransitionSpec 同属「UI 呈现参数」定性）。
-private const val RecommendationSettleDurationMillis: Int = 260
+// ── 推荐区 Hero：两段速翻页 + 背景优先预加载（§三–§八 全量重构）─────────────────────────────
+//
+// 渲染模型：静止时只渲染「当前页」；翻页时叠放「离场页 Outgoing」与「入场页 Incoming」两层，二者背景图
+// 共存并各自缓慢视差平移（图片慢），入场页由一条从右→左（或左→右）快速扫过的裁剪边界揭示（遮罩快，
+// 恒有 reveal(p) ≥ imageShift(p)，见 recommendationRevealFraction / recommendationImageShiftFraction 的
+// 不变量单测）；这不是整页平移或硬切，遮罩也不钉在几何缝上，满足 §五「两段速」。左下三层文字（Logo/标题、
+// 信息行、简介）跟随揭示边界从侧向错峰滑入、旧内容向反向滑出（§六）。所有动画均由纯函数按进度 p 计算，可单测。
+
+// 两段速翻页时长（毫秒）。纯 UI 呈现参数（非功能限制），沿用旧「减缓滑动」定性。
+private const val RecommendationTransitionDurationMillis: Int = 420
+
+// 揭示遮罩相对背景图视差位移的「提前量」指数 k：reveal(p)=1-(1-p)^k，k>1 使遮罩恒领先图片位移（§五）。纯呈现参数。
+private const val RecommendationRevealExponent: Float = 2.2f
+
+// 背景图视差位移幅度（占页宽比例）。远小于 1，背景只做小幅缓慢平移，主运动交给揭示遮罩（§五）。纯呈现参数。
+// internal：供 recommendationImageTranslationPx 的纯函数单测直接引用同一常量校验视差幅度。
+internal const val RecommendationImageParallaxFraction: Float = 0.16f
+
+// 左下内容三层滑入/滑出的水平行程。跟随揭示边界的错峰滑动（§六）。纯呈现参数。
+private val RecommendationContentEnterTravel: Dp = 56.dp
+
+// 内容三层（Logo/标题、信息行、简介）的错峰延迟（进度轴），同节奏依次入场（§六）。纯呈现参数。
+private val RecommendationContentStaggerDelays: List<Float> = listOf(0f, 0.08f, 0.16f)
+
+// 松手吸附判据：拖动跨过半页即提交到相邻页，否则回弹当前页（§八 归位判定）。纯呈现参数。
+private const val RecommendationDragCommitFraction: Float = 0.5f
+
+// 推荐区「离屏页」预热并发窗口（§三「合理并发上限」）。
+// 依据：§三 明确要求合理并发上限；当前页/入场页由可见渲染路径直接加载，本窗口只约束「离屏页」的离屏预热，
+// 避免一次性对全部离屏页发起网络预热造成带宽争抢。触发条件=离屏未终态槽位数 > 窗口；影响范围=仅离屏预热调度顺序，
+// 不改变可见页加载与成功路径；可观测=每槽经 AsyncMediaImage Standard 路径自带 FailedImageRegistry 计数；可调。
+// internal：供 recommendationPreloadActiveSlots 的并发窗口纯函数单测直接引用同一常量。
+internal const val RecommendationPreloadConcurrency: Int = 3
+
+// 简介固定行数：超出 ellipsis，缺失以 minLines 保留等高空行，翻页信息不跳动。纯呈现参数。
+internal const val RecommendationOverviewLines: Int = 3
+
+// Logo 显示预算（占 hero 宽/高比例）。
+// - maxHeight 给竖条/方形贴高放大（旧 0.22 竖条过小）。
+// - maxWidth 专收横条：过宽会使横条在 Fit 后视觉过大；竖条/方通常先触高度上限，收宽不伤它们。
+// 纯呈现参数。
+internal const val RecommendationLogoMaxWidthFraction: Float = 0.36f
+internal const val RecommendationLogoMaxHeightFraction: Float = 0.38f
+
+// 渲染舞台上一页所处角色：静止当前页 / 过渡中的离场页 / 过渡中的入场页。
+internal enum class RecommendationStageRole { Current, Outgoing, Incoming }
+
+/** 驱动协程待消费的翻页意图：圆点绝对跳转优先于按钮相对步进。 */
+private sealed interface RecommendationPageNav {
+    data class Jump(val index: Int) : RecommendationPageNav
+    data class Step(val direction: Int) : RecommendationPageNav
+}
+
+// 离屏预热的资源类型（背景优先于 Logo）。
+internal enum class RecommendationPreloadImageRole { Background, Logo }
+
+// 离屏预热队列的一个槽位（页索引 + 资源类型）。
+internal data class RecommendationPreloadSlot(
+    val index: Int,
+    val role: RecommendationPreloadImageRole,
+)
+
+// 一次按钮/吸附过渡的定义。direction：+1=去下一页（内容左移、入场自右），-1=去上一页。
+private data class RecommendationTransition(
+    val fromIndex: Int,
+    val toIndex: Int,
+    val direction: Int,
+)
+
+// 手指按下期间的实时拖动比例（有符号 [-1,1]；<0 向左拖=前往下一页）。
+private data class RecommendationDragState(val fraction: Float)
+
+// 渲染舞台：静止（仅当前页）或过渡（离场+入场两层 + 进度 0..1）。纯数据，供纯函数派生布局。
+internal sealed interface RecommendationStage {
+    data class Rest(val index: Int) : RecommendationStage
+    data class Transition(
+        val fromIndex: Int,
+        val toIndex: Int,
+        val direction: Int,
+        val progress: Float,
+    ) : RecommendationStage
+}
+
+// 一页在舞台上的落位（页索引 + 角色 + 方向 + 进度），供渲染层逐页套用平移/裁剪/内容动画。
+internal data class RecommendationStagePlacement(
+    val index: Int,
+    val role: RecommendationStageRole,
+    val direction: Int,
+    val progress: Float,
+)
+
+// 入场页背景的揭示裁剪边界（占页宽比例的左右界）。
+internal data class RecommendationRevealBounds(
+    val leftFraction: Float,
+    val rightFraction: Float,
+)
+
+// 推荐区空态占位（用户要求：推荐区恒存在）。仅当端点无数据且本地合成也为空（可见分区无可推荐 Movie/Series）
+// 时出现：不造数据，渲染与推荐区同尺寸的占位卡 + 本地化文案。文案经 AppDisplayLanguage 分支（i18n），
+// 底色沿用推荐区不透明基色，避免透出下层。
+@Composable
+private fun RecommendationEmptyPlaceholder(modifier: Modifier = Modifier) {
+    val message = when (AppLanguageSettings.lockedDisplayLanguage) {
+        AppDisplayLanguage.SimplifiedChinese -> "暂无可推荐的内容"
+        else -> "No recommendations available"
+    }
+    Box(
+        modifier = modifier.background(MaterialTheme.colorScheme.surfaceVariant),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = message,
+            style = MaterialTheme.typography.bodyLarge,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            textAlign = TextAlign.Center,
+            modifier = Modifier.padding(horizontal = spacingL),
+        )
+    }
+}
 
 @Composable
 private fun RecommendationPager(
@@ -600,114 +750,110 @@ private fun RecommendationPager(
     // 记录当前页 mediaId（随 currentIndex 稳定变化更新），供 items 按可见性过滤重组后重定位（ADR-0035）：
     // items 变化后不能再用旧 currentIndex 反查新列表（索引可能错位/越界），必须提前记住当前项标识。
     var currentMediaId by remember { mutableStateOf<String?>(null) }
-    var dragOffsetPx by remember { mutableStateOf(0f) }
-    var pageWidthPx by remember { mutableStateOf(0f) }
+    var pendingDelta by remember { mutableIntStateOf(0) }                              // 按钮请求累加的净翻页步数（§八 合并/排队）
+    // Pointer 模式点击圆点：绝对页跳转目标；与 pendingDelta 互斥，优先消费。非相邻页单次过渡直达。
+    var pendingJumpTo by remember { mutableStateOf<Int?>(null) }
+    var dragState by remember { mutableStateOf<RecommendationDragState?>(null) }       // 手指按下期间的实时拖动
+    var animTransition by remember { mutableStateOf<RecommendationTransition?>(null) } // 按钮/吸附/圆点跳转对应的过渡
+    val animProgress = remember { Animatable(0f) }                                     // 唯一过渡进度（仅驱动/吸附协程触碰）
     var settleJob by remember { mutableStateOf<Job?>(null) }
+    var pageWidthPx by remember { mutableStateOf(0f) }
+    val inputMode = LocalInputMode.current
+
+    // 预加载/可见性/取色的按索引状态（渲染路径回填；items 变化即随 remember(items) 重置）。
     val imageLoadIndexes = remember(items) { mutableStateListOf<Int>() }
-    val primaryImageAttemptedIndexes = remember(items) { mutableStateListOf<Int>() }
     val primaryImageTerminalIndexes = remember(items) { mutableStateListOf<Int>() }
     val logoImageTerminalIndexes = remember(items) { mutableStateListOf<Int>() }
-    val density = LocalDensity.current
-    val dragThresholdPx = with(density) { 60.dp.toPx() }
+    val preloadTerminalSlots = remember(items) { mutableStateListOf<RecommendationPreloadSlot>() }
+    // P-T8 动态主题取色：按页索引缓存已加载成功的 primary backdrop Image。取色对「视觉主导页」触发
+    // （图片滑过推荐区一半即为主导页，含手动拖动）；非主导页仅缓存 Image，待其成为主导页时复用（不重复网络/解码）。
+    val loadedPrimaryByIndex = remember(items) { mutableStateMapOf<Int, Image>() }
+
     val interactionSource = remember { MutableInteractionSource() }
     val isHovered by interactionSource.collectIsHoveredAsState()
     val coroutineScope = rememberCoroutineScope()
 
-    // P-T8 动态主题取色：按页索引缓存已加载成功的 primary backdrop Image。取色对「视觉主导页」触发
-    // （图片滑过推荐区一半即为主导页，含手动拖动）；非主导页仅缓存 Image，待其成为主导页时复用（不重复发起网络/解码）。
-    val loadedPrimaryByIndex = remember(items) { mutableStateMapOf<Int, Image>() }
-
-    // 循环翻页：到首页再往前回到末页、到末页再往后回到首页。
-    fun previousIndex(index: Int): Int = (index - 1 + items.size) % items.size
-    fun nextIndex(index: Int): Int = (index + 1) % items.size
     fun shiftIndex(index: Int, delta: Int): Int = (index + delta).floorMod(items.size)
 
-    // 视觉主导页索引（ADR-0031 §4.3 v1.10）：拖拽 / 吸附时某相邻页在推荐区可见宽度过半即成为主导页；
-    // 取色时机跟随它——图片滑过推荐区一半即换色（含手动拖动），而非等松手吸附稳定。
-    val colorIndex = shiftIndex(
-        currentIndex,
-        recommendationPagerDominantIndexDelta(dragOffsetPx = dragOffsetPx, pageWidthPx = pageWidthPx),
-    )
+    // 当前渲染舞台：拖动优先于按钮/吸附动画；都没有则静止。items<=1 恒静止。
+    val stage: RecommendationStage = run {
+        val drag = dragState
+        val anim = animTransition
+        when {
+            items.size <= 1 -> RecommendationStage.Rest(currentIndex.coerceIn(0, (items.size - 1).coerceAtLeast(0)))
+            drag != null && drag.fraction != 0f && pageWidthPx > 0f -> RecommendationStage.Transition(
+                fromIndex = currentIndex,
+                toIndex = shiftIndex(currentIndex, if (drag.fraction < 0f) 1 else -1),
+                direction = if (drag.fraction < 0f) 1 else -1,
+                progress = abs(drag.fraction).coerceIn(0f, 1f),
+            )
+            anim != null -> RecommendationStage.Transition(
+                fromIndex = anim.fromIndex,
+                toIndex = anim.toIndex,
+                direction = anim.direction,
+                progress = animProgress.value.coerceIn(0f, 1f),
+            )
+            else -> RecommendationStage.Rest(currentIndex)
+        }
+    }
+    val placements = recommendationStagePlacements(stage)
+    // 视觉主导页（ADR-0031 §4.3 v1.10）：过渡进度过半即切到目标页，用于动态主题取色时机（含拖动跟手）。
+    val dominantIndex = recommendationDominantIndex(stage)
 
     fun allowImageLoad(index: Int) {
-        if (index !in imageLoadIndexes) {
-            imageLoadIndexes += index
-        }
+        if (index in items.indices && index !in imageLoadIndexes) imageLoadIndexes += index
     }
-
+    fun markPrimaryTerminal(index: Int) {
+        if (index !in primaryImageTerminalIndexes) primaryImageTerminalIndexes += index
+    }
+    fun markLogoTerminal(index: Int) {
+        if (index !in logoImageTerminalIndexes) logoImageTerminalIndexes += index
+    }
+    fun markPreloadTerminal(slot: RecommendationPreloadSlot) {
+        if (slot !in preloadTerminalSlots) preloadTerminalSlots += slot
+    }
     fun onPrimaryImageLoaded(index: Int, image: Image) {
         loadedPrimaryByIndex[index] = image
-        // 取色跟随「视觉主导页」（图片滑过推荐区一半即换色，含手动拖动）——ADR-0031 §4.3 v1.10。
-        // 用实时快照（dragOffsetPx/pageWidthPx/currentIndex）判定，覆盖「图片在成为主导页之后才加载完成」的时序。
-        val dominantIndex = shiftIndex(
-            currentIndex,
-            recommendationPagerDominantIndexDelta(dragOffsetPx = dragOffsetPx, pageWidthPx = pageWidthPx),
-        )
-        if (index == dominantIndex) {
-            onCurrentPagePrimaryLoaded?.invoke(image)
-        }
+        // 取色跟随「视觉主导页」，覆盖「图片在成为主导页之后才加载完成」的时序（ADR-0031 §4.3 v1.10）。
+        if (index == recommendationDominantIndex(stage)) onCurrentPagePrimaryLoaded?.invoke(image)
     }
 
-    // 当前页始终允许加载，作为逐页预加载链的起点。
-    LaunchedEffect(items, currentIndex) {
-        allowImageLoad(currentIndex)
+    // 当前页始终允许加载（可见渲染路径的主加载起点）。
+    LaunchedEffect(items, currentIndex) { allowImageLoad(currentIndex) }
+    // 入场页（拖动/按钮目标页）一旦确定即允许加载，使其能立即渲染（未就绪则显示占位，§四）。仅按目标索引为 key，
+    // 不随过渡进度每帧重启。
+    val incomingIndex = (stage as? RecommendationStage.Transition)?.toIndex
+    LaunchedEffect(incomingIndex) { incomingIndex?.let { allowImageLoad(it) } }
+
+    // 取色时机（ADR-0031 §4.3 v1.10）：主导页变化时允许其加载并立即用已缓存 Image 取色，
+    // 覆盖「先加载成功、后才成为主导页」的时序。
+    LaunchedEffect(dominantIndex) {
+        allowImageLoad(dominantIndex)
+        loadedPrimaryByIndex[dominantIndex]?.let { onCurrentPagePrimaryLoaded?.invoke(it) }
     }
 
-    // 取色时机（ADR-0031 §4.3 v1.10）：主导页变化（拖拽/吸附越过半屏、或翻页 currentIndex 变化）时，
-    // 允许主导页加载并立即用已缓存 Image 取色，覆盖「先加载成功、后才成为主导页」的时序——无需等待新一轮 onSuccess。
-    LaunchedEffect(items, colorIndex) {
-        allowImageLoad(colorIndex)
-        loadedPrimaryByIndex[colorIndex]?.let { image ->
-            onCurrentPagePrimaryLoaded?.invoke(image)
-        }
-    }
-
-    // 上报当前页索引给路由（路由侧当前仅记录，取色由子树回调驱动），同步记录当前项 mediaId 供过滤重组重定位。
-    // 仅按 currentIndex 为 key（不含 items）：items 因可见性过滤重组时本 effect 不重启，currentMediaId 保留
-    // 过滤前的当前项标识，供下方重定位 effect 读取；待重定位改动 currentIndex 后本 effect 才重启，用新 items
-    // + 新 currentIndex 刷新为新当前项标识。若含 items 为 key，会在重定位前用旧 currentIndex 反查新列表覆盖
-    // currentMediaId（索引错位），破坏重定位依据。
+    // 上报当前页索引给路由，并记录当前项 mediaId 供过滤重组重定位（仅按 currentIndex 为 key，理由见 ADR-0035）。
     LaunchedEffect(currentIndex) {
         currentMediaId = items.getOrNull(currentIndex)?.ref?.mediaId?.value
         onCurrentIndexChanged(currentIndex)
     }
 
-    // items 按可见性过滤重组后（ADR-0035：退出分类管理弹窗、当前推荐项所属库被隐藏）重定位当前页：
-    // 若当前项仍在新列表中，跟随其新索引（不换色、不打断）；若被过滤掉，回到第 0 页——
-    // 这会经上面的取色链路重新对新首页取色（重新触发封面取色），符合锁定设计。
+    // items 按可见性过滤重组后（ADR-0035）重定位当前页并重置一切在途过渡（§八 列表刷新）：
+    // 当前项仍在则跟随其新索引，否则回到第 0 页（经取色链路对新首页重新取色）。
     LaunchedEffect(items) {
+        pendingDelta = 0
+        dragState = null
+        animTransition = null
+        settleJob?.cancel()
+        settleJob = null
+        animProgress.snapTo(0f)
         val previousId = currentMediaId
-        val newIndex = if (previousId != null) {
-            items.indexOfFirst { it.ref.mediaId.value == previousId }
-        } else {
-            -1
-        }
+        val newIndex = if (previousId != null) items.indexOfFirst { it.ref.mediaId.value == previousId } else -1
         val resolved = if (newIndex >= 0) newIndex else 0
-        if (resolved != currentIndex) {
-            currentIndex = resolved
-            dragOffsetPx = 0f
-        }
+        if (resolved != currentIndex) currentIndex = resolved
     }
 
-    fun onPagePrimaryImageAttempted(index: Int) {
-        if (index !in primaryImageAttemptedIndexes) {
-            primaryImageAttemptedIndexes += index
-        }
-        // 主视觉图加载尝试结束（成功或失败）后逐页推进预加载链，失败不阻塞后续页预加载。
-        recommendationNextImageLoadIndex(
-            loadedIndex = index,
-            currentIndex = currentIndex,
-            itemCount = items.size,
-        )?.let(::allowImageLoad)
-    }
-    fun markPrimaryImageTerminal(index: Int) {
-        if (index !in primaryImageTerminalIndexes) primaryImageTerminalIndexes += index
-    }
-
-    fun markLogoImageTerminal(index: Int) {
-        if (index !in logoImageTerminalIndexes) logoImageTerminalIndexes += index
-    }
-
+    // 当前页资源就绪（bg+logo 均终态）→ 门控下游竖向 rail 预加载（务必保留此回调，否则 rail 预热不启动）。
     val currentVisibleResourcesReady = recommendationVisibleResourcesReady(
         primaryTerminal = currentIndex in primaryImageTerminalIndexes,
         logoTerminal = currentIndex in logoImageTerminalIndexes,
@@ -716,58 +862,148 @@ private fun RecommendationPager(
         onCurrentVisibleResourcesReadyChanged(currentVisibleResourcesReady)
     }
 
-    fun stopSettling() {
-        settleJob?.cancel()
-        settleJob = null
+    // 手指按下时停掉在跑的按钮/吸附动画，让拖动接管（§八 加载中翻页 / 动画中再触发）。
+    LaunchedEffect(Unit) {
+        snapshotFlow { dragState != null }.distinctUntilChanged().collect { dragging ->
+            if (dragging) {
+                settleJob?.cancel()
+                settleJob = null
+                animProgress.stop() // 打断驱动协程的 animateTo；其 commit 有 animTransition 归属校验，不会误提交
+            }
+        }
     }
 
-    fun settleTo(targetOffsetPx: Float) {
-        if (items.size <= 1) {
-            dragOffsetPx = 0f
-            return
-        }
-        stopSettling()
-        if (pageWidthPx <= 0f) {
-            dragOffsetPx = 0f
-            return
-        }
-        settleJob = coroutineScope.launch {
-            animate(
-                initialValue = dragOffsetPx,
-                targetValue = targetOffsetPx,
-                animationSpec = tween(RecommendationSettleDurationMillis),
-            ) { value, _ ->
-                dragOffsetPx = value
+    // 唯一翻页驱动协程：串行消费圆点跳转 pendingJumpTo 或按钮 pendingDelta（仅当无拖动、无在途过渡时启动），
+    // 保证「同一时刻至多一个过渡」，且最终停在最后一次用户意图对应的页（§八 合并/排队/最终态）。
+    // 圆点跳转优先：非相邻页以最短环向方向一次过渡直达，避免连跳多步。
+    LaunchedEffect(items) {
+        while (isActive) {
+            val work = snapshotFlow {
+                when {
+                    dragState != null || animTransition != null -> null
+                    pendingJumpTo != null -> RecommendationPageNav.Jump(pendingJumpTo!!)
+                    pendingDelta != 0 -> RecommendationPageNav.Step(pendingDelta.sign)
+                    else -> null
+                }
+            }.first { it != null }
+            if (items.size <= 1) {
+                pendingDelta = 0
+                pendingJumpTo = null
+                continue
             }
-            val finishedPosition = recommendationPagerFinishedPosition(
-                currentIndex = currentIndex,
-                targetOffsetPx = targetOffsetPx,
-                itemCount = items.size,
-            )
-            // currentIndex 与 dragOffsetPx 共同定义三层页面在中心显示的媒体；若分两次提交，
-            // 新 currentIndex 会短暂继承旧的整页 offset，使下一张之后的页面瞬时出现在中心。
+            val from = currentIndex
+            val to: Int
+            val direction: Int
+            when (val nav = work!!) {
+                is RecommendationPageNav.Jump -> {
+                    pendingJumpTo = null
+                    val target = nav.index
+                    if (target !in items.indices || target == from) continue
+                    to = target
+                    direction = recommendationShortestPageDirection(from, target, items.size)
+                }
+                is RecommendationPageNav.Step -> {
+                    pendingDelta -= nav.direction
+                    to = shiftIndex(from, nav.direction)
+                    direction = nav.direction
+                }
+            }
+            val myTransition = RecommendationTransition(fromIndex = from, toIndex = to, direction = direction)
+            Snapshot.withMutableSnapshot { animTransition = myTransition }
+            allowImageLoad(to)
+            animProgress.snapTo(0f)
+            try {
+                animProgress.animateTo(
+                    targetValue = 1f,
+                    animationSpec = tween(RecommendationTransitionDurationMillis, easing = LinearEasing),
+                )
+            } catch (cancellation: CancellationException) {
+                if (!isActive) throw cancellation
+                // 被拖动/新圆点跳转打断：放弃本次过渡提交，交由后续意图接管。
+            }
             Snapshot.withMutableSnapshot {
-                currentIndex = finishedPosition.currentIndex
-                dragOffsetPx = finishedPosition.dragOffsetPx
+                if (animTransition == myTransition) {
+                    currentIndex = to
+                    animTransition = null
+                }
             }
+            if (animTransition == null && dragState == null) animProgress.snapTo(0f)
+        }
+    }
+
+    // 松手吸附：从手指离开处把过渡补完（提交到相邻页）或回弹（回当前页），复用同一 animProgress（§八 归位）。
+    fun settleFromDrag(fraction: Float) {
+        dragState = null
+        if (items.size <= 1 || pageWidthPx <= 0f || fraction == 0f) return
+        val direction = if (fraction < 0f) 1 else -1
+        val magnitude = abs(fraction).coerceIn(0f, 1f)
+        val complete = magnitude >= RecommendationDragCommitFraction
+        val from = currentIndex
+        val to = shiftIndex(from, direction)
+        val myTransition = RecommendationTransition(fromIndex = from, toIndex = to, direction = direction)
+        animTransition = myTransition
+        allowImageLoad(to)
+        settleJob?.cancel()
+        settleJob = coroutineScope.launch {
+            animProgress.snapTo(magnitude)
+            animProgress.animateTo(
+                targetValue = if (complete) 1f else 0f,
+                animationSpec = tween(
+                    durationMillis = recommendationSettleDurationMillis(
+                        magnitude = magnitude,
+                        complete = complete,
+                        fullDurationMillis = RecommendationTransitionDurationMillis,
+                    ),
+                    easing = LinearEasing,
+                ),
+            )
+            Snapshot.withMutableSnapshot {
+                if (animTransition == myTransition) {
+                    if (complete) currentIndex = to
+                    animTransition = null
+                }
+            }
+            if (animTransition == null && dragState == null) animProgress.snapTo(0f)
             settleJob = null
         }
     }
 
-    fun settleDrag() {
-        val targetOffsetPx = recommendationPagerSettleTargetOffset(
-            dragOffsetPx = dragOffsetPx,
-            dragThresholdPx = dragThresholdPx,
-            pageWidthPx = pageWidthPx,
-        )
-        settleTo(targetOffsetPx)
+    fun requestStep(delta: Int) {
+        if (items.size > 1) pendingDelta += delta
     }
 
-    fun goPrev() {
-        settleTo(pageWidthPx)
-    }
-    fun goNext() {
-        settleTo(-pageWidthPx)
+    /**
+     * Pointer 模式点击圆点：最短环向一次过渡跳到目标页（复用两段速动画，非硬切）。
+     * 必须先 stop 在途动画再入队 pendingJumpTo，避免异步 stop 把新开的 animateTo 立刻掐掉导致无动画。
+     */
+    fun requestJumpTo(target: Int) {
+        if (items.size <= 1 || target !in items.indices) return
+        settleJob?.cancel()
+        settleJob = null
+        coroutineScope.launch {
+            val anim = animTransition
+            if (anim != null && animProgress.value >= 0.5f) {
+                currentIndex = anim.toIndex
+            }
+            Snapshot.withMutableSnapshot {
+                animTransition = null
+                dragState = null
+                pendingDelta = 0
+                // 先清空旧跳转，等 stop 完成后再写入目标，防止被旧 cancel 路径清掉。
+                pendingJumpTo = null
+            }
+            try {
+                animProgress.stop()
+            } catch (_: CancellationException) {
+                // stop 在部分状态下以取消形式结束，属预期。
+            }
+            if (animProgress.value != 0f) {
+                animProgress.snapTo(0f)
+            }
+            if (target in items.indices && target != currentIndex) {
+                pendingJumpTo = target
+            }
+        }
     }
 
     Box(
@@ -778,58 +1014,44 @@ private fun RecommendationPager(
             .pointerInput(items.size) {
                 detectHorizontalDragGestures(
                     onDragStart = {
-                        stopSettling()
+                        // 交出在途按钮动画：进度过半先提交近页，避免松手视觉回跳（§八 动画中再触发）。
+                        val anim = animTransition
+                        if (anim != null && animProgress.value >= 0.5f) currentIndex = anim.toIndex
+                        animTransition = null
+                        dragState = RecommendationDragState(0f)
                     },
                     onHorizontalDrag = { _, dragAmount ->
-                        if (items.size > 1) {
-                            val step = recommendationPagerStepDrag(
-                                dragOffsetPx = dragOffsetPx,
-                                dragAmountPx = dragAmount,
-                                pageWidthPx = pageWidthPx,
-                            )
-                            if (step.indexDelta != 0) {
-                                currentIndex = shiftIndex(currentIndex, step.indexDelta)
-                            }
-                            dragOffsetPx = step.dragOffsetPx
+                        if (items.size > 1 && pageWidthPx > 0f) {
+                            val base = dragState ?: RecommendationDragState(0f)
+                            val next = (base.fraction + dragAmount / pageWidthPx).coerceIn(-1f, 1f)
+                            dragState = RecommendationDragState(next)
                         }
                     },
-                    onDragEnd = {
-                        settleDrag()
-                    },
-                    onDragCancel = {
-                        settleTo(0f)
-                    },
+                    onDragEnd = { settleFromDrag(dragState?.fraction ?: 0f) },
+                    onDragCancel = { settleFromDrag(0f) },
                 )
             },
     ) {
-        val pageOffsets = recommendationPagerPageOffsets(
-            dragOffsetPx = dragOffsetPx,
-            pageWidthPx = pageWidthPx,
-        )
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .clip(RectangleShape),
         ) {
-            // 所有可见页必须来自同一个 keyed sibling 集合。同一 pending media 在 settle 前是相邻页、
-            // settle 后是当前页；若分散在三个 positional 调用点，即使 key 相同也会 remount 并重绘占位。
-            recommendationPagerVisiblePagePlacements(
-                currentIndex = currentIndex,
-                itemCount = items.size,
-                offsets = pageOffsets,
-            ).forEach { placement ->
-                val index = placement.index
-                val media = items[index]
+            // 所有可见页来自同一 keyed sibling 集合：同一 pending media 在 from/to 间不 remount 重绘占位。
+            placements.forEach { placement ->
+                val media = items[placement.index]
                 key(media.ref) {
-                    RecommendationPageLayer(
+                    RecommendationStageLayer(
                         media = media,
-                        offsetPx = placement.offsetPx,
-                        loadImages = index in imageLoadIndexes,
-                        onPrimaryImageAttempted = { onPagePrimaryImageAttempted(index) },
-                        onPrimaryImageTerminal = { markPrimaryImageTerminal(index) },
-                        onLogoImageTerminal = { markLogoImageTerminal(index) },
+                        role = placement.role,
+                        direction = placement.direction,
+                        progress = placement.progress,
+                        pageWidthPx = pageWidthPx,
+                        loadImages = placement.index in imageLoadIndexes,
+                        onPrimaryImageTerminal = { markPrimaryTerminal(placement.index) },
+                        onLogoImageTerminal = { markLogoTerminal(placement.index) },
                         onPrimaryImageLoaded = if (onCurrentPagePrimaryLoaded != null) {
-                            { image -> onPrimaryImageLoaded(index, image) }
+                            { image -> onPrimaryImageLoaded(placement.index, image) }
                         } else null,
                         onClick = { onMediaClick(media.ref) },
                     )
@@ -837,12 +1059,14 @@ private fun RecommendationPager(
             }
         }
 
-        RecommendationImagePreloadLayers(
+        // 背景优先离屏预热：按 [当前bg,当前logo,下页bg,下页logo,其余bg...,其余logo...] 顺序，跳过已渲染页，
+        // 受并发窗口约束（§三）。可见页自身走渲染路径加载，不在此重复。
+        RecommendationBackgroundFirstPreloader(
             items = items,
-            loadIndexes = imageLoadIndexes,
-            attemptedIndexes = primaryImageAttemptedIndexes,
             currentIndex = currentIndex,
-            onPrimaryImageAttempted = ::onPagePrimaryImageAttempted,
+            renderedIndexes = placements.mapTo(mutableSetOf()) { it.index },
+            terminalSlots = preloadTerminalSlots,
+            onSlotTerminal = ::markPreloadTerminal,
         )
 
         // 翻页按钮仅在悬停推荐区域时显示；循环翻页下两个方向始终可用。
@@ -854,7 +1078,7 @@ private fun RecommendationPager(
         ) {
             CarouselArrowButton(
                 direction = CarouselDirection.LEFT,
-                onClick = { goPrev() },
+                onClick = { requestStep(-1) },
             )
         }
 
@@ -866,370 +1090,51 @@ private fun RecommendationPager(
         ) {
             CarouselArrowButton(
                 direction = CarouselDirection.RIGHT,
-                onClick = { goNext() },
+                onClick = { requestStep(1) },
             )
         }
 
-        // Dot indicators — always visible when more than one item
+        // Dot indicators — always visible when more than one item；Pointer 模式可点击跳页。
         if (items.size > 1) {
             PagerIndicator(
                 total = items.size,
                 current = currentIndex,
+                onDotClick = if (inputMode == InputMode.Pointer) {
+                    { index -> requestJumpTo(index) }
+                } else {
+                    null
+                },
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
-                    .padding(bottom = 12.dp),
+                    .padding(bottom = 12.dp)
+                    .zIndex(2f),
             )
         }
     }
 }
 
+// ── 舞台渲染层：把一页按其在舞台上的角色（当前/离场/入场）渲染为背景 + 左下内容 ────────────────
+// 背景：视差平移；入场页额外按揭示边界硬裁剪（§五 两段速的「缝」）。内容：三层错峰滑入/滑出（§六）。
 @Composable
-private fun RecommendationImagePreloadLayers(
-    items: List<MediaItem>,
-    loadIndexes: List<Int>,
-    attemptedIndexes: List<Int>,
-    currentIndex: Int,
-    onPrimaryImageAttempted: (Int) -> Unit,
-) {
-    val diskProbeResults = remember(items) { mutableStateMapOf<Int, Boolean?>() }
-
-    recommendationDiskProbeIndexes(
-        loadIndexes = loadIndexes,
-        currentIndex = currentIndex,
-        diskProbeResults = diskProbeResults,
-    ).forEach { index ->
-        key("recommendation-disk-probe-${items[index].ref}") {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .alpha(0f),
-            ) {
-                RecommendationPageImagePreloader(
-                    media = items[index],
-                    requestMode = ImageRequestMode.CacheOnlyProbe,
-                    onItemSuccess = {
-                        diskProbeResults[index] = true
-                        onPrimaryImageAttempted(index)
-                    },
-                    onItemError = { diskProbeResults[index] = false },
-                )
-            }
-        }
-    }
-
-    val networkPreloadIndex = recommendationNetworkPreloadIndex(
-        loadIndexes = loadIndexes,
-        currentIndex = currentIndex,
-        attemptedIndexes = attemptedIndexes,
-        diskProbeResults = diskProbeResults,
-    ) ?: return
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .alpha(0f),
-    ) {
-        RecommendationPageImagePreloader(
-            media = items[networkPreloadIndex],
-            requestMode = ImageRequestMode.Standard,
-            onItemSuccess = { onPrimaryImageAttempted(networkPreloadIndex) },
-            onItemError = { onPrimaryImageAttempted(networkPreloadIndex) },
-        )
-    }
-}
-
-internal fun recommendationDiskProbeIndexes(
-    loadIndexes: List<Int>,
-    currentIndex: Int,
-    diskProbeResults: Map<Int, Boolean?>,
-): List<Int> = loadIndexes.filter { index ->
-    index != currentIndex && diskProbeResults[index] == null
-}
-
-internal fun recommendationNetworkPreloadIndex(
-    loadIndexes: List<Int>,
-    currentIndex: Int,
-    attemptedIndexes: List<Int>,
-    diskProbeResults: Map<Int, Boolean?>,
-): Int? {
-    val candidates = loadIndexes.filter { it != currentIndex }
-    if (candidates.any { diskProbeResults[it] == null }) return null
-    return candidates.firstOrNull { index ->
-        diskProbeResults[index] == false && index !in attemptedIndexes
-    }
-}
-
-internal fun recommendationVisibleResourcesReady(
-    primaryTerminal: Boolean,
-    logoTerminal: Boolean,
-): Boolean = primaryTerminal && logoTerminal
-
-internal fun recommendationItemPreloadOutcome(
-    primarySuccessful: Boolean?,
-    logoSuccessful: Boolean?,
-): Boolean? = if (primarySuccessful == null || logoSuccessful == null) {
-    null
-} else {
-    primarySuccessful && logoSuccessful
-}
-
-@Composable
-private fun RecommendationPageImagePreloader(
+private fun RecommendationStageLayer(
     media: MediaItem,
-    requestMode: ImageRequestMode,
-    onItemSuccess: () -> Unit,
-    onItemError: () -> Unit,
-) {
-    val primaryVisualUrl = media.images.firstOrNull { it.kind == MediaImageKind.Backdrop }?.url
-        ?: media.images.firstOrNull { it.kind == MediaImageKind.Thumbnail }?.url
-        ?: media.images.firstOrNull { it.kind == MediaImageKind.Primary }?.url
-    val logoUrl = media.images.firstOrNull { it.kind == MediaImageKind.Logo }?.url
-        ?: media.images.firstOrNull { it.kind == MediaImageKind.LogoLight }?.url
-    var primarySuccessful by remember(media.ref, primaryVisualUrl, requestMode) {
-        mutableStateOf<Boolean?>(if (primaryVisualUrl == null) true else null)
-    }
-    var logoSuccessful by remember(media.ref, logoUrl, requestMode) {
-        mutableStateOf<Boolean?>(if (logoUrl == null) true else null)
-    }
-    var completionReported by remember(media.ref, primaryVisualUrl, logoUrl, requestMode) { mutableStateOf(false) }
-
-    val itemOutcome = recommendationItemPreloadOutcome(primarySuccessful, logoSuccessful)
-    LaunchedEffect(itemOutcome) {
-        val successful = itemOutcome ?: return@LaunchedEffect
-        if (completionReported) return@LaunchedEffect
-        completionReported = true
-        if (successful) onItemSuccess() else onItemError()
-    }
-
-    if (primaryVisualUrl != null) {
-        AsyncMediaImage(
-            url = primaryVisualUrl,
-            contentDescription = "",
-            modifier = Modifier.fillMaxSize(),
-            contentScale = ContentScale.Crop,
-            placeholderLabel = null,
-            transitionPolicy = ImageTransitionPolicy.Preload,
-            requestMode = requestMode,
-            // 与 RecommendationPage 实际渲染同键（full decode），预加载后翻页才能同步命中。
-            fullSize = true,
-            onSuccess = { primarySuccessful = true },
-            onError = { primarySuccessful = false },
-        )
-    }
-
-    if (logoUrl != null) {
-        AsyncMediaImage(
-            url = logoUrl,
-            contentDescription = "",
-            modifier = Modifier.fillMaxSize(),
-            contentScale = ContentScale.Fit,
-            placeholderLabel = null,
-            transitionPolicy = ImageTransitionPolicy.Preload,
-            requestMode = requestMode,
-            fullSize = true,
-            onSuccess = { logoSuccessful = true },
-            onError = { logoSuccessful = false },
-        )
-    }
-}
-
-@Composable
-private fun RecommendationPageLayer(
-    media: MediaItem,
-    offsetPx: Float,
+    role: RecommendationStageRole,
+    direction: Int,
+    progress: Float,
+    pageWidthPx: Float,
     loadImages: Boolean,
-    onPrimaryImageAttempted: () -> Unit,
     onPrimaryImageTerminal: () -> Unit,
     onLogoImageTerminal: () -> Unit,
     onPrimaryImageLoaded: ((Image) -> Unit)? = null,
     onClick: () -> Unit,
 ) {
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .offset { IntOffset(offsetPx.roundToInt(), 0) },
-    ) {
-        RecommendationPage(
-            media = media,
-            loadImages = loadImages,
-            onPrimaryImageAttempted = onPrimaryImageAttempted,
-            onPrimaryImageTerminal = onPrimaryImageTerminal,
-            onLogoImageTerminal = onLogoImageTerminal,
-            onPrimaryImageLoaded = onPrimaryImageLoaded,
-            onClick = onClick,
-        )
+    val contentTravelPx = with(LocalDensity.current) { RecommendationContentEnterTravel.toPx() }
+    val bgTranslationX = recommendationImageTranslationPx(role, direction, progress, pageWidthPx)
+    val revealBounds = if (role == RecommendationStageRole.Incoming) {
+        recommendationIncomingRevealBounds(direction, progress)
+    } else {
+        RecommendationRevealBounds(leftFraction = 0f, rightFraction = 1f)
     }
-}
-
-internal data class RecommendationPagerPosition(
-    val currentIndex: Int,
-    val dragOffsetPx: Float,
-)
-
-internal fun recommendationPagerFinishedPosition(
-    currentIndex: Int,
-    targetOffsetPx: Float,
-    itemCount: Int,
-): RecommendationPagerPosition {
-    if (itemCount <= 0) {
-        return RecommendationPagerPosition(currentIndex = 0, dragOffsetPx = 0f)
-    }
-    val nextIndex = when {
-        targetOffsetPx < 0f -> (currentIndex + 1).floorMod(itemCount)
-        targetOffsetPx > 0f -> (currentIndex - 1).floorMod(itemCount)
-        else -> currentIndex.floorMod(itemCount)
-    }
-    return RecommendationPagerPosition(currentIndex = nextIndex, dragOffsetPx = 0f)
-}
-
-internal data class RecommendationPagerPageOffsets(
-    val currentOffsetPx: Float,
-    val previousOffsetPx: Float?,
-    val nextOffsetPx: Float?,
-)
-
-internal data class RecommendationPagerDragStep(
-    val indexDelta: Int,
-    val dragOffsetPx: Float,
-)
-
-internal data class RecommendationPagerPagePlacement(
-    val index: Int,
-    val offsetPx: Float,
-)
-
-internal fun recommendationPagerVisiblePagePlacements(
-    currentIndex: Int,
-    itemCount: Int,
-    offsets: RecommendationPagerPageOffsets,
-): List<RecommendationPagerPagePlacement> {
-    if (itemCount <= 0) return emptyList()
-    val placements = buildList {
-        offsets.previousOffsetPx?.let { offsetPx ->
-            add(RecommendationPagerPagePlacement((currentIndex - 1).floorMod(itemCount), offsetPx))
-        }
-        offsets.nextOffsetPx?.let { offsetPx ->
-            add(RecommendationPagerPagePlacement((currentIndex + 1).floorMod(itemCount), offsetPx))
-        }
-        add(RecommendationPagerPagePlacement(currentIndex.floorMod(itemCount), offsets.currentOffsetPx))
-    }
-    return placements.distinctBy { it.index }
-}
-
-internal fun recommendationPagerPageOffsets(
-    dragOffsetPx: Float,
-    pageWidthPx: Float,
-): RecommendationPagerPageOffsets {
-    if (pageWidthPx <= 0f) {
-        return RecommendationPagerPageOffsets(
-            currentOffsetPx = 0f,
-            previousOffsetPx = null,
-            nextOffsetPx = null,
-        )
-    }
-
-    return RecommendationPagerPageOffsets(
-        currentOffsetPx = dragOffsetPx,
-        previousOffsetPx = if (dragOffsetPx > 0f) dragOffsetPx - pageWidthPx else null,
-        nextOffsetPx = if (dragOffsetPx < 0f) dragOffsetPx + pageWidthPx else null,
-    )
-}
-
-internal fun recommendationPagerStepDrag(
-    dragOffsetPx: Float,
-    dragAmountPx: Float,
-    pageWidthPx: Float,
-): RecommendationPagerDragStep {
-    if (pageWidthPx <= 0f) {
-        return RecommendationPagerDragStep(
-            indexDelta = 0,
-            dragOffsetPx = 0f,
-        )
-    }
-
-    var indexDelta = 0
-    var nextOffsetPx = dragOffsetPx + dragAmountPx
-    while (nextOffsetPx <= -pageWidthPx) {
-        indexDelta += 1
-        nextOffsetPx += pageWidthPx
-    }
-    while (nextOffsetPx >= pageWidthPx) {
-        indexDelta -= 1
-        nextOffsetPx -= pageWidthPx
-    }
-    return RecommendationPagerDragStep(
-        indexDelta = indexDelta,
-        dragOffsetPx = nextOffsetPx,
-    )
-}
-
-internal fun recommendationPagerSettleTargetOffset(
-    dragOffsetPx: Float,
-    dragThresholdPx: Float,
-    pageWidthPx: Float,
-): Float {
-    if (pageWidthPx <= 0f) {
-        return 0f
-    }
-    return when {
-        dragOffsetPx < -dragThresholdPx -> -pageWidthPx
-        dragOffsetPx > dragThresholdPx -> pageWidthPx
-        else -> 0f
-    }
-}
-
-/**
- * 推荐区「视觉主导页」相对当前页的索引偏移（ADR-0031 §4.3 v1.10）。
- *
- * 拖拽 / 吸附过程中，当相邻页在推荐区的可见宽度超过一半（`|dragOffsetPx| >= pageWidthPx / 2`）时，
- * 该相邻页即视觉主导页。返回：`+1`=下一页主导（向左滑过半），`-1`=上一页主导（向右滑过半），`0`=当前页仍主导。
- *
- * 用于动态主题取色时机：图片滑过推荐区一半即换色（含手动拖动跟手），取代旧「松手吸附稳定后才换色」。
- * 越过半屏才离散切一次（而非跟手连续插值），色板本身再由 `animateColorSchemeAsState` 缓动——
- * 既满足「滑过一半即换色」诉求，又避免整页色调随手指连续抖动。`pageWidthPx <= 0`（未测量）返回 `0`。
- */
-internal fun recommendationPagerDominantIndexDelta(
-    dragOffsetPx: Float,
-    pageWidthPx: Float,
-): Int {
-    if (pageWidthPx <= 0f) {
-        return 0
-    }
-    val halfPageWidthPx = pageWidthPx / 2f
-    return when {
-        dragOffsetPx <= -halfPageWidthPx -> 1
-        dragOffsetPx >= halfPageWidthPx -> -1
-        else -> 0
-    }
-}
-
-internal fun recommendationNextImageLoadIndex(
-    loadedIndex: Int,
-    currentIndex: Int,
-    itemCount: Int,
-): Int? {
-    if (itemCount <= 1) return null
-    val lastIndex = (currentIndex + itemCount - 1).floorMod(itemCount)
-    if (loadedIndex == lastIndex) return null
-    return (loadedIndex + 1).floorMod(itemCount)
-}
-
-private fun Int.floorMod(modulus: Int): Int = ((this % modulus) + modulus) % modulus
-
-@Composable
-private fun RecommendationPage(
-    media: MediaItem,
-    loadImages: Boolean,
-    onPrimaryImageAttempted: () -> Unit,
-    onPrimaryImageTerminal: () -> Unit,
-    onLogoImageTerminal: () -> Unit,
-    onPrimaryImageLoaded: ((Image) -> Unit)? = null,
-    onClick: () -> Unit,
-) {
-    val backdropUrl = media.images.firstOrNull { it.kind == MediaImageKind.Backdrop }?.url
-    val thumbUrl = media.images.firstOrNull { it.kind == MediaImageKind.Thumbnail }?.url
-    val primaryUrl = media.images.firstOrNull { it.kind == MediaImageKind.Primary }?.url
-    val logoUrl = media.images.firstOrNull { it.kind == MediaImageKind.Logo }?.url
-    val lightLogoUrl = media.images.firstOrNull { it.kind == MediaImageKind.LogoLight }?.url
 
     YanamixActionSurface(
         onClick = onClick,
@@ -1239,166 +1144,639 @@ private fun RecommendationPage(
         contentPadding = PaddingValues(0.dp),
         interactionSource = remember { NoHoverInteractionSource() },
     ) {
-        BoxWithConstraints(
-            modifier = Modifier.fillMaxSize(),
-        ) {
+        BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
             val heroHeight = maxHeight
             val heroWidth = maxWidth
-            if (loadImages && backdropUrl == null && thumbUrl == null && primaryUrl == null) {
-                LaunchedEffect(media.ref) {
-                    onPrimaryImageAttempted()
-                    onPrimaryImageTerminal()
-                }
-            }
-            when {
-                !loadImages -> Unit
-                backdropUrl != null -> {
-                    AsyncMediaImage(
-                        url = backdropUrl,
-                        contentDescription = media.title,
-                        modifier = Modifier.fillMaxSize(),
-                        contentScale = ContentScale.Crop,
-                        placeholderLabel = null,
-                        transitionPolicy = ImageTransitionPolicy.PendingWhenVisible,
-                        fullSize = true,
-                        onSuccess = {
-                            onPrimaryImageAttempted()
-                            onPrimaryImageTerminal()
-                        },
-                        onError = onPrimaryImageAttempted,
-                        onTerminalError = onPrimaryImageTerminal,
-                        onImageLoaded = onPrimaryImageLoaded ?: {},
-                    )
-                }
-                thumbUrl != null -> {
-                    AsyncMediaImage(
-                        url = thumbUrl,
-                        contentDescription = media.title,
-                        modifier = Modifier.fillMaxSize(),
-                        contentScale = ContentScale.Crop,
-                        placeholderLabel = null,
-                        transitionPolicy = ImageTransitionPolicy.PendingWhenVisible,
-                        fullSize = true,
-                        onSuccess = {
-                            onPrimaryImageAttempted()
-                            onPrimaryImageTerminal()
-                        },
-                        onError = onPrimaryImageAttempted,
-                        onTerminalError = onPrimaryImageTerminal,
-                        onImageLoaded = onPrimaryImageLoaded ?: {},
-                    )
-                }
-                primaryUrl != null -> {
-                    AsyncMediaImage(
-                        url = primaryUrl,
-                        contentDescription = "",
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .blur(32.dp),
-                        contentScale = ContentScale.Crop,
-                        placeholderLabel = null,
-                        transitionPolicy = ImageTransitionPolicy.PendingWhenVisible,
-                        fullSize = true,
-                        onSuccess = {
-                            onPrimaryImageAttempted()
-                            onPrimaryImageTerminal()
-                        },
-                        onError = onPrimaryImageAttempted,
-                        onTerminalError = onPrimaryImageTerminal,
-                        onImageLoaded = onPrimaryImageLoaded ?: {},
-                    )
-                    AsyncMediaImage(
-                        url = primaryUrl,
-                        contentDescription = media.title,
-                        modifier = Modifier
-                            .align(Alignment.Center)
-                            .fillMaxSize(0.4f),
-                        contentScale = ContentScale.Fit,
-                        placeholderLabel = null,
-                        transitionPolicy = ImageTransitionPolicy.PendingWhenVisible,
-                        fullSize = true,
-                    )
-                }
-            }
-
             val gradientColor = MaterialTheme.colorScheme.background
+            val useLightLogo = gradientColor.luminance() < 0.5f
+            val onHeroColor = if (useLightLogo) Color.White else Color.Black
+
+            // 背景层：视差平移；入场页按揭示边界硬裁剪出「扫过的缝」。裁剪/位移均不改变布局尺寸（§四 无跳变）。
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .drawWithCache {
-                        val brush = Brush.verticalGradient(
-                            colors = listOf(Color.Transparent, gradientColor),
-                            startY = size.height * 0.5f,
-                        )
-                        onDrawBehind { drawRect(brush) }
-                    },
-            )
-
-            val useLightLogo = gradientColor.luminance() < 0.5f
-            val resolvedLogoUrl = if (useLightLogo) (lightLogoUrl ?: logoUrl) else (logoUrl ?: lightLogoUrl)
-            // 推荐区文本浮于「渐隐至页面背景」的渐变之上，其可读前景色随背景明暗切换：
-            // 背景偏暗（深色模式）用白字、背景偏亮（浅色模式）用黑字，与上方 useLightLogo 同一判据。
-            val onHeroColor = if (useLightLogo) Color.White else Color.Black
-            val logoMaxHeight = heroHeight * 0.22f
-            val logoMaxWidth = heroWidth * 0.62f
-
-            Column(
-                modifier = Modifier
-                    .align(Alignment.BottomStart)
-                    .padding(start = spacingL, end = spacingL, top = spacingL, bottom = spacingXXL)
-                    .widthIn(max = heroWidth * 0.7f),
+                    .graphicsLayer { translationX = bgTranslationX }
+                    .then(
+                        if (role == RecommendationStageRole.Incoming) {
+                            Modifier.drawWithContent {
+                                clipRect(
+                                    left = revealBounds.leftFraction * size.width,
+                                    top = 0f,
+                                    right = revealBounds.rightFraction * size.width,
+                                    bottom = size.height,
+                                ) { this@drawWithContent.drawContent() }
+                            }
+                        } else {
+                            Modifier
+                        },
+                    ),
             ) {
-                if (resolvedLogoUrl != null && loadImages) {
-                    AsyncMediaImage(
-                        url = resolvedLogoUrl,
-                        contentDescription = media.title,
-                        modifier = Modifier
-                            .heightIn(min = 40.dp, max = logoMaxHeight)
-                            .widthIn(max = logoMaxWidth),
-                        contentScale = ContentScale.Fit,
-                        loadingContent = { RecommendationLogoText(media.title, onHeroColor) },
-                        errorContent = { RecommendationLogoText(media.title, onHeroColor) },
-                        onSuccess = onLogoImageTerminal,
-                        onTerminalError = onLogoImageTerminal,
-                    )
-                } else {
-                    RecommendationLogoText(media.title, onHeroColor)
-                    if (loadImages) {
-                        LaunchedEffect(media.ref, resolvedLogoUrl) { onLogoImageTerminal() }
-                    }
-                }
+                RecommendationPageBackground(
+                    media = media,
+                    loadImages = loadImages,
+                    gradientColor = gradientColor,
+                    onPrimaryImageTerminal = onPrimaryImageTerminal,
+                    onPrimaryImageLoaded = onPrimaryImageLoaded,
+                )
+            }
 
-                val metaParts = buildList {
-                    val lang = AppLanguageSettings.lockedDisplayLanguage
-                    media.communityRating?.let { add("★ ${formatRating(it)}") }
-                    media.productionYear?.let { add(it.toString()) }
-                    if (media.type != MediaType.Unknown) add(media.type.toDisplayLabel(lang))
-                    media.genres.firstOrNull()?.let { add(it) }
-                    media.contentRating?.let { add(it) }
-                }
+            // 左下三层内容：不被背景裁剪（避免切字），改由错峰位移 + 交叉淡入淡出跟随揭示边界（§六）。
+            RecommendationPageContent(
+                media = media,
+                role = role,
+                direction = direction,
+                progress = progress,
+                loadImages = loadImages,
+                heroWidth = heroWidth,
+                heroHeight = heroHeight,
+                useLightLogo = useLightLogo,
+                onHeroColor = onHeroColor,
+                contentTravelPx = contentTravelPx,
+                onLogoImageTerminal = onLogoImageTerminal,
+                modifier = Modifier.align(Alignment.BottomStart),
+            )
+        }
+    }
+}
+
+@Composable
+private fun RecommendationPageBackground(
+    media: MediaItem,
+    loadImages: Boolean,
+    gradientColor: Color,
+    onPrimaryImageTerminal: () -> Unit,
+    onPrimaryImageLoaded: ((Image) -> Unit)?,
+) {
+    val backdropUrl = media.images.firstOrNull { it.kind == MediaImageKind.Backdrop }?.url
+    val thumbUrl = media.images.firstOrNull { it.kind == MediaImageKind.Thumbnail }?.url
+    val primaryUrl = media.images.firstOrNull { it.kind == MediaImageKind.Primary }?.url
+
+    // 不透明占位底：页背景恒为不透明 surfaceVariant（与 AsyncMediaImage 内部 ImagePlaceholder 同色），
+    // 亮色模式下即「浅色占位」。图片未加载 / 未允许加载 / 成功后 alpha 由 0 淡入期间，避免入场层半透明
+    // 而透出下层旧页或翻页容器的半透明黑（Color.Black 0.85），并覆盖离场页视差左移在右侧露出的容器缝——
+    // 使「reveal(p) ≥ imageShift(p) ⇒ 无穿帮」不变量在入场层图片未就绪时也成立（§四 无缝切换此前提原本依赖
+    // 入场层不透明，旧实现未保证，故出现「上一页仍占大部分 + 右侧纯深色 + 闪现铺满」）。
+    Box(modifier = Modifier
+        .fillMaxSize()
+        .background(MaterialTheme.colorScheme.surfaceVariant)) {
+        if (loadImages && backdropUrl == null && thumbUrl == null && primaryUrl == null) {
+            // 无任何背景图 URL：仍把 primary 标记为终态，避免可见资源就绪门控永远挂起（§二 安全降级 / §八）。
+            LaunchedEffect(media.ref) { onPrimaryImageTerminal() }
+        }
+        when {
+            !loadImages -> Unit
+            backdropUrl != null -> RecommendationBackdropImage(
+                url = backdropUrl,
+                contentDescription = media.title,
+                blurred = false,
+                onPrimaryImageTerminal = onPrimaryImageTerminal,
+                onPrimaryImageLoaded = onPrimaryImageLoaded,
+            )
+            thumbUrl != null -> RecommendationBackdropImage(
+                url = thumbUrl,
+                contentDescription = media.title,
+                blurred = false,
+                onPrimaryImageTerminal = onPrimaryImageTerminal,
+                onPrimaryImageLoaded = onPrimaryImageLoaded,
+            )
+            primaryUrl != null -> {
+                RecommendationBackdropImage(
+                    url = primaryUrl,
+                    contentDescription = "",
+                    blurred = true,
+                    onPrimaryImageTerminal = onPrimaryImageTerminal,
+                    onPrimaryImageLoaded = onPrimaryImageLoaded,
+                )
+                AsyncMediaImage(
+                    url = primaryUrl,
+                    contentDescription = media.title,
+                    modifier = Modifier
+                        .align(Alignment.Center)
+                        .fillMaxSize(0.4f),
+                    contentScale = ContentScale.Fit,
+                    placeholderLabel = null,
+                    transitionPolicy = ImageTransitionPolicy.PendingWhenVisible,
+                    fullSize = true,
+                )
+            }
+        }
+
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .drawWithCache {
+                    val brush = Brush.verticalGradient(
+                        colors = listOf(Color.Transparent, gradientColor),
+                        startY = size.height * 0.5f,
+                    )
+                    onDrawBehind { drawRect(brush) }
+                },
+        )
+    }
+}
+
+@Composable
+private fun RecommendationBackdropImage(
+    url: String,
+    contentDescription: String,
+    blurred: Boolean,
+    onPrimaryImageTerminal: () -> Unit,
+    onPrimaryImageLoaded: ((Image) -> Unit)?,
+) {
+    AsyncMediaImage(
+        url = url,
+        contentDescription = contentDescription,
+        modifier = Modifier
+            .fillMaxSize()
+            .then(if (blurred) Modifier.blur(32.dp) else Modifier),
+        contentScale = ContentScale.Crop,
+        placeholderLabel = null,
+        transitionPolicy = ImageTransitionPolicy.PendingWhenVisible,
+        fullSize = true,
+        // 仅在真正成功或重试彻底失败时标终态；瞬时错误交由 FailedImageRegistry 重试，不提前放行门控（§三/§八）。
+        onSuccess = onPrimaryImageTerminal,
+        onTerminalError = onPrimaryImageTerminal,
+        onImageLoaded = onPrimaryImageLoaded ?: {},
+    )
+}
+
+@Composable
+private fun RecommendationPageContent(
+    media: MediaItem,
+    role: RecommendationStageRole,
+    direction: Int,
+    progress: Float,
+    loadImages: Boolean,
+    heroWidth: Dp,
+    heroHeight: Dp,
+    useLightLogo: Boolean,
+    onHeroColor: Color,
+    contentTravelPx: Float,
+    onLogoImageTerminal: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val logoUrl = media.images.firstOrNull { it.kind == MediaImageKind.Logo }?.url
+    val lightLogoUrl = media.images.firstOrNull { it.kind == MediaImageKind.LogoLight }?.url
+    val resolvedLogoUrl = if (useLightLogo) (lightLogoUrl ?: logoUrl) else (logoUrl ?: lightLogoUrl)
+    val logoBounds = recommendationLogoBounds(heroWidth = heroWidth, heroHeight = heroHeight)
+    val metaText = recommendationMetaLine(media, AppLanguageSettings.lockedDisplayLanguage)
+    // 简介恒占 3 行槽位：有文案时 ellipsis 截断，无文案时以空串 + minLines 保留等高空行，翻页不跳动。
+    val overviewText = media.overview?.trim().orEmpty()
+
+    Column(
+        modifier = modifier
+            .padding(start = spacingL, end = spacingL, top = spacingL, bottom = spacingXXL)
+            .widthIn(max = heroWidth * 0.7f),
+    ) {
+        // 第 0 层：Logo/标题
+        RecommendationContentRow(
+            role = role,
+            direction = direction,
+            progress = progress,
+            layerIndex = 0,
+            contentTravelPx = contentTravelPx,
+        ) {
+            RecommendationLogoOrText(
+                title = media.title,
+                logoUrl = resolvedLogoUrl,
+                loadImages = loadImages,
+                onHeroColor = onHeroColor,
+                logoMaxHeight = logoBounds.maxHeight,
+                logoMaxWidth = logoBounds.maxWidth,
+                onLogoImageTerminal = onLogoImageTerminal,
+            )
+        }
+
+        // 第 1 层：信息行（评分 · 年份 · 类型 · 流派 · 分级；缺失字段不产生分隔符，见 recommendationMetaLine）
+        if (metaText.isNotEmpty()) {
+            RecommendationContentRow(
+                role = role,
+                direction = direction,
+                progress = progress,
+                layerIndex = 1,
+                contentTravelPx = contentTravelPx,
+            ) {
                 Text(
-                    text = metaParts.joinToString("  ·  "),
+                    text = metaText,
                     style = MaterialTheme.typography.bodySmall,
                     color = onHeroColor.copy(alpha = 0.8f),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.padding(top = spacingXS),
                 )
+            }
+        }
 
-                media.overview?.takeIf { it.isNotBlank() }?.let { overview ->
-                    Text(
-                        text = overview,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = onHeroColor.copy(alpha = 0.7f),
-                        maxLines = 3,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.padding(top = spacingXS),
-                    )
-                }
+        // 第 2 层：简介（固定 3 行：超出省略，缺失保留空行）
+        RecommendationContentRow(
+            role = role,
+            direction = direction,
+            progress = progress,
+            layerIndex = 2,
+            contentTravelPx = contentTravelPx,
+        ) {
+            Text(
+                text = overviewText,
+                style = MaterialTheme.typography.bodySmall,
+                color = onHeroColor.copy(alpha = 0.7f),
+                minLines = RecommendationOverviewLines,
+                maxLines = RecommendationOverviewLines,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(top = spacingXS),
+            )
+        }
+    }
+}
+
+@Composable
+private fun RecommendationContentRow(
+    role: RecommendationStageRole,
+    direction: Int,
+    progress: Float,
+    layerIndex: Int,
+    contentTravelPx: Float,
+    content: @Composable () -> Unit,
+) {
+    val translationXPx = recommendationContentTranslationPx(role, direction, progress, layerIndex, contentTravelPx)
+    val contentAlpha = recommendationContentAlpha(role, progress, layerIndex)
+    Box(
+        modifier = Modifier.graphicsLayer {
+            translationX = translationXPx
+            alpha = contentAlpha
+        },
+    ) {
+        content()
+    }
+}
+
+@Composable
+private fun RecommendationLogoOrText(
+    title: String,
+    logoUrl: String?,
+    loadImages: Boolean,
+    onHeroColor: Color,
+    logoMaxHeight: Dp,
+    logoMaxWidth: Dp,
+    onLogoImageTerminal: () -> Unit,
+) {
+    if (logoUrl == null || !loadImages) {
+        // 无 Logo 或尚未允许加载：显示标题文本。已允许加载但无 Logo → 标记 Logo 终态放行门控（§七 缺失保留文本）。
+        RecommendationLogoText(title, onHeroColor)
+        if (loadImages && logoUrl == null) {
+            LaunchedEffect(title) { onLogoImageTerminal() }
+        }
+        return
+    }
+    // 稳定高度槽位 + sizeIn(max) 内容自适配：不 fillMaxSize，避免横条被撑满宽框后过大、居中显得不靠左。
+    // Fit + BottomStart：在 maxW×maxH 内按原比例缩放，竖条贴高、横条贴宽（受 maxW 约束）、方形贴较短边；
+    // 绘制原点左下，与信息列左对齐。文本→Logo 切换时高度槽稳定（§七）。
+    Box(
+        modifier = Modifier.height(logoMaxHeight),
+        contentAlignment = Alignment.BottomStart,
+    ) {
+        AsyncMediaImage(
+            url = logoUrl,
+            contentDescription = title,
+            modifier = Modifier.sizeIn(maxWidth = logoMaxWidth, maxHeight = logoMaxHeight),
+            contentScale = ContentScale.Fit,
+            alignment = Alignment.BottomStart,
+            // 与离屏预热同键（fullSize=true→ORIGINAL）：预热命中后渲染直接出图、无额外淡入（§七）。
+            fullSize = true,
+            loadingContent = { RecommendationLogoText(title, onHeroColor) },
+            errorContent = { RecommendationLogoText(title, onHeroColor) },
+            onSuccess = onLogoImageTerminal,
+            onTerminalError = onLogoImageTerminal,
+        )
+    }
+}
+
+// ── 背景优先离屏预热：按 §三 优先级 [当前bg,当前logo,下页bg,下页logo,其余bg…,其余logo…] 预热离屏页 ──
+// 已渲染页（当前页恒渲染、过渡期入场页也渲染）走渲染路径加载，这里跳过；仅约束离屏页并发窗口。
+@Composable
+private fun RecommendationBackgroundFirstPreloader(
+    items: List<MediaItem>,
+    currentIndex: Int,
+    renderedIndexes: Set<Int>,
+    terminalSlots: List<RecommendationPreloadSlot>,
+    onSlotTerminal: (RecommendationPreloadSlot) -> Unit,
+) {
+    if (items.size <= 1) return
+    // 预热的 Logo 变体与渲染侧一致（同 useLightLogo 判据），保证预热命中的正是渲染将用的那张。
+    val preferLightLogo = MaterialTheme.colorScheme.background.luminance() < 0.5f
+    val queue = remember(items, currentIndex) { recommendationPreloadQueue(items.size, currentIndex) }
+    val activeSlots = recommendationPreloadActiveSlots(
+        queue = queue,
+        renderedIndexes = renderedIndexes,
+        terminalSlots = terminalSlots.toSet(),
+        concurrency = RecommendationPreloadConcurrency,
+    )
+    activeSlots.forEach { slot ->
+        val media = items.getOrNull(slot.index) ?: return@forEach
+        key(slot.index, slot.role, media.ref) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .alpha(0f),
+            ) {
+                RecommendationSlotWarmer(
+                    url = recommendationSlotUrl(media, slot.role, preferLightLogo),
+                    onTerminal = { onSlotTerminal(slot) },
+                )
             }
         }
     }
 }
+
+// 单资源离屏预热：先 CacheOnlyProbe 探磁盘缓存（命中即复用、零网络）；未命中转 Standard 网络加载，
+// 由 AsyncMediaImage 的 FailedImageRegistry 承担重试/退避（§三 失败重试）。成功或彻底失败均标终态释放窗口（§八）。
+@Composable
+private fun RecommendationSlotWarmer(
+    url: String?,
+    onTerminal: () -> Unit,
+) {
+    if (url == null) {
+        LaunchedEffect(Unit) { onTerminal() }
+        return
+    }
+    // 三态：null=探测中；true=磁盘命中（复用）；false=未命中→转网络。
+    var probeResult by remember(url) { mutableStateOf<Boolean?>(null) }
+    var terminal by remember(url) { mutableStateOf(false) }
+    LaunchedEffect(url, terminal) { if (terminal) onTerminal() }
+
+    when (probeResult) {
+        null -> AsyncMediaImage(
+            url = url,
+            contentDescription = "",
+            modifier = Modifier.fillMaxSize(),
+            contentScale = ContentScale.Crop,
+            placeholderLabel = null,
+            transitionPolicy = ImageTransitionPolicy.Preload,
+            requestMode = ImageRequestMode.CacheOnlyProbe,
+            fullSize = true,
+            onSuccess = { probeResult = true; terminal = true },
+            onError = { probeResult = false },
+        )
+        false -> AsyncMediaImage(
+            url = url,
+            contentDescription = "",
+            modifier = Modifier.fillMaxSize(),
+            contentScale = ContentScale.Crop,
+            placeholderLabel = null,
+            transitionPolicy = ImageTransitionPolicy.Preload,
+            requestMode = ImageRequestMode.Standard,
+            fullSize = true,
+            onSuccess = { terminal = true },
+            onTerminalError = { terminal = true },
+        )
+        true -> Unit
+    }
+}
+
+private fun recommendationSlotUrl(
+    media: MediaItem,
+    role: RecommendationPreloadImageRole,
+    preferLightLogo: Boolean,
+): String? = when (role) {
+    RecommendationPreloadImageRole.Background ->
+        media.images.firstOrNull { it.kind == MediaImageKind.Backdrop }?.url
+            ?: media.images.firstOrNull { it.kind == MediaImageKind.Thumbnail }?.url
+            ?: media.images.firstOrNull { it.kind == MediaImageKind.Primary }?.url
+    RecommendationPreloadImageRole.Logo -> {
+        val logo = media.images.firstOrNull { it.kind == MediaImageKind.Logo }?.url
+        val light = media.images.firstOrNull { it.kind == MediaImageKind.LogoLight }?.url
+        if (preferLightLogo) (light ?: logo) else (logo ?: light)
+    }
+}
+
+// 离屏预热优先级队列（§三）：近端两页（当前、下一页）背景+Logo 交替，远端页先全部背景后全部 Logo。
+internal fun recommendationPreloadQueue(
+    itemCount: Int,
+    currentIndex: Int,
+): List<RecommendationPreloadSlot> {
+    if (itemCount <= 0) return emptyList()
+    val order = (0 until itemCount).map { (currentIndex + it).floorMod(itemCount) }
+    val nearCount = minOf(2, order.size)
+    val queue = mutableListOf<RecommendationPreloadSlot>()
+    for (i in 0 until nearCount) {
+        queue += RecommendationPreloadSlot(order[i], RecommendationPreloadImageRole.Background)
+        queue += RecommendationPreloadSlot(order[i], RecommendationPreloadImageRole.Logo)
+    }
+    for (i in nearCount until order.size) {
+        queue += RecommendationPreloadSlot(order[i], RecommendationPreloadImageRole.Background)
+    }
+    for (i in nearCount until order.size) {
+        queue += RecommendationPreloadSlot(order[i], RecommendationPreloadImageRole.Logo)
+    }
+    return queue
+}
+
+// 从优先级队列中取当前应活跃的预热槽位：跳过已渲染页与已终态槽位，取前 concurrency 个（§三 并发窗口）。
+internal fun recommendationPreloadActiveSlots(
+    queue: List<RecommendationPreloadSlot>,
+    renderedIndexes: Set<Int>,
+    terminalSlots: Set<RecommendationPreloadSlot>,
+    concurrency: Int,
+): List<RecommendationPreloadSlot> {
+    if (concurrency <= 0) return emptyList()
+    return queue.asSequence()
+        .filter { it.index !in renderedIndexes }
+        .filter { it !in terminalSlots }
+        .take(concurrency)
+        .toList()
+}
+
+// 舞台落位：静止仅当前页；过渡叠放离场（下）+入场（上）两层，共享同一进度。纯函数，供单测。
+internal fun recommendationStagePlacements(
+    stage: RecommendationStage,
+): List<RecommendationStagePlacement> = when (stage) {
+    is RecommendationStage.Rest -> listOf(
+        RecommendationStagePlacement(
+            index = stage.index,
+            role = RecommendationStageRole.Current,
+            direction = 0,
+            progress = 0f,
+        ),
+    )
+    is RecommendationStage.Transition -> {
+        val progress = stage.progress.coerceIn(0f, 1f)
+        // fromIndex==toIndex 仅当 itemCount<=1，而此时舞台恒为 Rest，故过渡态两页索引必不同；仍保护以防同 key
+        // 双层导致 Compose 重复键崩溃（最小必要兜底，非产品限制）。
+        if (stage.fromIndex == stage.toIndex) {
+            listOf(
+                RecommendationStagePlacement(stage.toIndex, RecommendationStageRole.Current, 0, 0f),
+            )
+        } else {
+            listOf(
+                RecommendationStagePlacement(stage.fromIndex, RecommendationStageRole.Outgoing, stage.direction, progress),
+                RecommendationStagePlacement(stage.toIndex, RecommendationStageRole.Incoming, stage.direction, progress),
+            )
+        }
+    }
+}
+
+// 视觉主导页索引（取色时机，ADR-0031 §4.3）：过渡过半即认定目标页主导，与拖动提交判据 0.5 一致。
+internal fun recommendationDominantIndex(stage: RecommendationStage): Int = when (stage) {
+    is RecommendationStage.Rest -> stage.index
+    is RecommendationStage.Transition ->
+        if (stage.progress >= RecommendationDragCommitFraction) stage.toIndex else stage.fromIndex
+}
+
+// 背景图视差位移进度（smoothstep：慢起慢收）。§五「图片慢」。恒 ≤ recommendationRevealFraction（见单测不变量）。
+internal fun recommendationImageShiftFraction(progress: Float): Float {
+    val p = progress.coerceIn(0f, 1f)
+    return p * p * (3f - 2f * p)
+}
+
+// 揭示遮罩推进进度：reveal(p)=1-(1-p)^k，k>1 使遮罩恒领先图片位移。§五「遮罩快」。
+internal fun recommendationRevealFraction(progress: Float): Float {
+    val p = progress.coerceIn(0f, 1f)
+    return 1f - (1f - p).pow(RecommendationRevealExponent)
+}
+
+// 左下内容第 i 层入场进度：在总进度上施加错峰延迟 delay 后重标定，再套用揭示曲线（跟随揭示边界，§六）。
+internal fun recommendationContentRevealFraction(progress: Float, delayFraction: Float): Float {
+    val p = progress.coerceIn(0f, 1f)
+    val delay = delayFraction.coerceIn(0f, 0.99f)
+    if (p <= delay) return 0f
+    val rescaled = (p - delay) / (1f - delay)
+    return recommendationRevealFraction(rescaled)
+}
+
+// 背景图水平视差位移（像素，有符号）：入场页从来向侧收敛到 0，离场页朝反向缓慢漂移；单侧位移使露边恒被裁剪或覆盖。
+internal fun recommendationImageTranslationPx(
+    role: RecommendationStageRole,
+    direction: Int,
+    progress: Float,
+    pageWidthPx: Float,
+): Float {
+    if (pageWidthPx <= 0f) return 0f
+    val parallax = RecommendationImageParallaxFraction * pageWidthPx
+    val shift = recommendationImageShiftFraction(progress)
+    return when (role) {
+        RecommendationStageRole.Current -> 0f
+        RecommendationStageRole.Outgoing -> -direction * parallax * shift
+        RecommendationStageRole.Incoming -> direction * parallax * (1f - shift)
+    }
+}
+
+// 入场页背景揭示裁剪边界：direction>=0（去下页）从右向左揭示 [1-reveal,1]；否则从左向右揭示 [0,reveal]。
+internal fun recommendationIncomingRevealBounds(
+    direction: Int,
+    progress: Float,
+): RecommendationRevealBounds {
+    val reveal = recommendationRevealFraction(progress).coerceIn(0f, 1f)
+    return if (direction >= 0) {
+        RecommendationRevealBounds(leftFraction = 1f - reveal, rightFraction = 1f)
+    } else {
+        RecommendationRevealBounds(leftFraction = 0f, rightFraction = reveal)
+    }
+}
+
+// 左下内容第 i 层水平位移（像素）：入场跟随错峰揭示从来向侧滑入到 0；离场按 smoothstep 朝反向滑出。
+internal fun recommendationContentTranslationPx(
+    role: RecommendationStageRole,
+    direction: Int,
+    progress: Float,
+    layerIndex: Int,
+    travelPx: Float,
+): Float = when (role) {
+    RecommendationStageRole.Current -> 0f
+    RecommendationStageRole.Incoming -> {
+        val delay = RecommendationContentStaggerDelays.getOrElse(layerIndex) {
+            RecommendationContentStaggerDelays.lastOrNull() ?: 0f
+        }
+        val enter = recommendationContentRevealFraction(progress, delay)
+        direction * travelPx * (1f - enter)
+    }
+    RecommendationStageRole.Outgoing -> -direction * travelPx * recommendationImageShiftFraction(progress)
+}
+
+// 左下内容第 i 层不透明度：入场随错峰揭示 0→1，离场随 smoothstep 1→0，交叉淡入淡出避免重影（§六）。
+internal fun recommendationContentAlpha(
+    role: RecommendationStageRole,
+    progress: Float,
+    layerIndex: Int,
+): Float = when (role) {
+    RecommendationStageRole.Current -> 1f
+    RecommendationStageRole.Incoming -> {
+        val delay = RecommendationContentStaggerDelays.getOrElse(layerIndex) {
+            RecommendationContentStaggerDelays.lastOrNull() ?: 0f
+        }
+        recommendationContentRevealFraction(progress, delay).coerceIn(0f, 1f)
+    }
+    RecommendationStageRole.Outgoing -> (1f - recommendationImageShiftFraction(progress)).coerceIn(0f, 1f)
+}
+
+// 松手吸附/回弹时长：按剩余行程等比缩放全程时长（松手越接近目标收尾越短，视觉连续）。非固定阈值。
+internal fun recommendationSettleDurationMillis(
+    magnitude: Float,
+    complete: Boolean,
+    fullDurationMillis: Int,
+): Int {
+    val remaining = (if (complete) 1f - magnitude else magnitude).coerceIn(0f, 1f)
+    // coerceAtLeast(1)：tween 时长须为正，remaining≈0 时退化为 1ms（≈即时），属退化输入保护而非产品限制。
+    return (fullDurationMillis * remaining).roundToInt().coerceAtLeast(1)
+}
+
+// 信息行文案：评分 · 年份 · 剧集/电影 · 流派 · 分级。缺失字段不加入，joinToString 只在相邻存在项间插分隔符，
+// 天然满足「缺字段不产生分隔符/双分隔符」（§六）。流派有多项时作为同一字段段内连接（不拆成多个 · 段）。
+// 新增用户可见文案经 AppDisplayLanguage 分支（i18n）。
+internal fun recommendationMetaLine(media: MediaItem, language: AppDisplayLanguage): String {
+    val parts = buildList {
+        media.communityRating?.let { add("★ ${formatRating(it)}") }
+        media.productionYear?.let { add(it.toString()) }
+        if (media.type != MediaType.Unknown) add(media.type.toMediaCardTypeLabel(language))
+        media.genres
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .takeIf { it.isNotEmpty() }
+            ?.let { add(it.joinToString(recommendationGenreListSeparator(language))) }
+        media.contentRating?.takeIf { it.isNotBlank() }?.let { add(it) }
+    }
+    return parts.joinToString("  ·  ")
+}
+
+/** 信息行内多个流派的连接符：中文用顿号，其它语言用逗号空格，与字段间「 · 」区分。 */
+internal fun recommendationGenreListSeparator(language: AppDisplayLanguage): String = when (language) {
+    AppDisplayLanguage.SimplifiedChinese,
+    AppDisplayLanguage.TraditionalChinese,
+    -> "、"
+    else -> ", "
+}
+
+/**
+ * Logo 最大显示预算（横条/竖条/方形共用上限，非强制铺满）。
+ * 实际绘制用 sizeIn(max) + Fit：竖条贴 maxHeight、横条贴 maxWidth、方形贴较短边；
+ * maxWidth 刻意小于旧宽预算，避免横条在宽槽内被 Fit 撑得过大。
+ */
+internal data class RecommendationLogoBounds(
+    val maxWidth: Dp,
+    val maxHeight: Dp,
+)
+
+internal fun recommendationLogoBounds(heroWidth: Dp, heroHeight: Dp): RecommendationLogoBounds =
+    RecommendationLogoBounds(
+        maxWidth = heroWidth * RecommendationLogoMaxWidthFraction,
+        maxHeight = heroHeight * RecommendationLogoMaxHeightFraction,
+    )
+
+/**
+ * 循环推荐页上从 [from] 到 [to] 的最短环向方向：`+1` 前进、`-1` 后退。
+ * 等距时取前进（与按钮「下一页」一致）。
+ */
+internal fun recommendationShortestPageDirection(from: Int, to: Int, count: Int): Int {
+    if (count <= 1 || from == to) return 1
+    val forward = (to - from).floorMod(count)
+    val backward = (from - to).floorMod(count)
+    return if (forward <= backward) 1 else -1
+}
+
+internal fun recommendationVisibleResourcesReady(
+    primaryTerminal: Boolean,
+    logoTerminal: Boolean,
+): Boolean = primaryTerminal && logoTerminal
+
+private fun Int.floorMod(modulus: Int): Int = ((this % modulus) + modulus) % modulus
 
 @Composable
 private fun RecommendationLogoText(title: String, color: Color) {
@@ -1416,24 +1794,102 @@ private fun PagerIndicator(
     total: Int,
     current: Int,
     modifier: Modifier = Modifier,
+    /** 非空时圆点可点跳页并启用悬浮选中动画（Pointer 模式）；Touch 传 null 避免误触。静止态尺寸/间距不变。 */
+    onDotClick: ((Int) -> Unit)? = null,
 ) {
+    // 指示器落在 hero 底部渐变到 colorScheme.background 的区域：
+    // 暗色主题用白点；亮色主题若仍用白点会几乎不可见，改为黑点并略提高未选中对比。
+    val isDarkChrome = MaterialTheme.colorScheme.background.luminance() < 0.5f
+    val activeColor = if (isDarkChrome) Color.White else Color.Black
+    val inactiveAlpha = if (isDarkChrome) 0.4f else 0.42f
+    val pageLabelPrefix = when (AppLanguageSettings.lockedDisplayLanguage) {
+        AppDisplayLanguage.SimplifiedChinese -> "跳到第"
+        else -> "Go to page "
+    }
+    val pageLabelSuffix = when (AppLanguageSettings.lockedDisplayLanguage) {
+        AppDisplayLanguage.SimplifiedChinese -> "页"
+        else -> ""
+    }
+
     Row(
         modifier = modifier,
         horizontalArrangement = Arrangement.spacedBy(6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         for (i in 0 until total) {
-            Box(
-                modifier = Modifier
-                    .size(if (i == current) 8.dp else 6.dp)
-                    .clip(CircleShape)
-                    .background(
-                        if (i == current) Color.White
-                        else Color.White.copy(alpha = 0.4f),
-                    ),
+            PagerIndicatorDot(
+                selected = i == current,
+                activeColor = activeColor,
+                inactiveAlpha = inactiveAlpha,
+                contentDescription = "$pageLabelPrefix${i + 1}$pageLabelSuffix",
+                onClick = onDotClick?.let { handler -> { handler(i) } },
             )
         }
     }
+}
+
+/**
+ * 单枚指示圆点。静止：选中 8dp / 未选中 6dp（与历史样式一致）。
+ * Pointer（[onClick] 非空）悬浮：未选中抬升到接近选中尺寸与不透明度，选中略放大，带缓动。
+ */
+@Composable
+private fun PagerIndicatorDot(
+    selected: Boolean,
+    activeColor: Color,
+    inactiveAlpha: Float,
+    contentDescription: String,
+    onClick: (() -> Unit)?,
+) {
+    val interactive = onClick != null
+    val interactionSource = remember { MutableInteractionSource() }
+    val hovered by interactionSource.collectIsHoveredAsState()
+    // 仅 Pointer 可点时响应悬浮；Touch 无 onClick，永不进入 hover 抬升。
+    val highlight = interactive && hovered
+
+    // 布局尺寸保持 8/6，避免 Row 间距被撑开；悬浮用 scale 做选中感（未选中 6→约 8，选中略放大）。
+    val targetScale = when {
+        selected && highlight -> 1.15f
+        !selected && highlight -> 8f / 6f
+        else -> 1f
+    }
+    val targetAlpha = when {
+        selected -> 1f
+        highlight -> 0.85f
+        else -> inactiveAlpha
+    }
+    val scale by animateFloatAsState(
+        targetValue = targetScale,
+        animationSpec = tween(durationMillis = 160, easing = FastOutSlowInEasing),
+        label = "pagerDotScale",
+    )
+    val alpha by animateFloatAsState(
+        targetValue = targetAlpha,
+        animationSpec = tween(durationMillis = 160, easing = FastOutSlowInEasing),
+        label = "pagerDotAlpha",
+    )
+
+    Box(
+        modifier = Modifier
+            .size(if (selected) 8.dp else 6.dp)
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+            }
+            .clip(CircleShape)
+            .background(activeColor.copy(alpha = alpha))
+            .then(
+                if (onClick != null) {
+                    Modifier.clickable(
+                        interactionSource = interactionSource,
+                        indication = null,
+                        onClickLabel = contentDescription,
+                        onClick = onClick,
+                    )
+                } else {
+                    Modifier
+                },
+            ),
+    )
 }
 
 private enum class CarouselDirection { LEFT, RIGHT }
@@ -1572,37 +2028,19 @@ private fun MediaRow(
             items(items.size, key = { items[it].ref.mediaId.value }) { index ->
                 val media = items[index]
                 val imageLoadKey = media.ref.mediaId.value
-                YanamixHighlightableCard(
+                LibraryMediaPosterCard(
+                    media = media,
                     onClick = { onMediaClick(media.ref) },
-                    contentDescription = media.title,
-                    color = MaterialTheme.colorScheme.surface,
-                    contentPadding = PaddingValues(cardHighlightPadding),
-                ) {
-                    val isHighlighted = LocalCardHighlighted.current
-                    val imageScale by animateFloatAsState(
-                        targetValue = if (isHighlighted) 1.06f else 1f,
-                        animationSpec = spring(),
-                        label = "mediaRowImageScale",
-                    )
-                    MediaPoster(
-                        images = media.images,
-                        title = media.title,
-                        subtitle = media.libraryMediaCardSubtitle(),
-                        loadImage = imageLoadKey in loadState.imageLoadKeys,
-                        imageScale = imageScale,
-                        // 集数角标仅剧集（电影不传 episodeCount）；评分角标有评分即显示。
-                        episodeCount = media.episodeCountIfSeries(),
-                        communityRating = media.communityRating,
-                        onImageSuccess = {
-                            loadState.markAttempted(index)
-                            mediaPrimaryImageUrl(media)?.let { onVisibleRequestResult(libraryWarmRequestKey(it), true) }
-                        },
-                        onImageError = { loadState.markAttempted(index) },
-                        onImageTerminalError = {
-                            mediaPrimaryImageUrl(media)?.let { onVisibleRequestResult(libraryWarmRequestKey(it), false) }
-                        },
-                    )
-                }
+                    loadImage = imageLoadKey in loadState.imageLoadKeys,
+                    onImageSuccess = {
+                        loadState.markAttempted(index)
+                        mediaPrimaryImageUrl(media)?.let { onVisibleRequestResult(libraryWarmRequestKey(it), true) }
+                    },
+                    onImageError = { loadState.markAttempted(index) },
+                    onImageTerminalError = {
+                        mediaPrimaryImageUrl(media)?.let { onVisibleRequestResult(libraryWarmRequestKey(it), false) }
+                    },
+                )
             }
         }
     }
@@ -1704,7 +2142,6 @@ private fun CategoryRail(
 }
 
 private const val RECOMMENDATION_CONTAINER_KEY = "library-recommendation"
-private const val LIBRARY_TITLE_KEY = "library-title"
 private const val CATEGORY_RAIL_UNIT_KEY = "library-categories"
 private const val WATCH_HISTORY_RAIL_UNIT_KEY = "watch-history"
 
@@ -1732,45 +2169,6 @@ private fun mediaPrimaryImageUrl(media: MediaItem): String? =
 private fun libraryPrimaryImageUrl(library: LibrarySummary): String? =
     library.images.firstOrNull { it.kind == MediaImageKind.Primary }?.url
         ?: library.images.firstOrNull()?.url
-
-internal fun MediaItem.libraryMediaCardSubtitle(): String {
-    val lang = AppLanguageSettings.lockedDisplayLanguage
-    val typeName = type.toDisplayLabel(lang)
-    val yearLabel = productionYearRangeLabel(lang)
-    return yearLabel?.let { "$typeName · $it" } ?: typeName
-}
-
-// 集数角标仅剧集显示（电影不需要集数）；季在详情页/收藏页单独处理。
-internal fun MediaItem.episodeCountIfSeries(): Int? =
-    if (type == MediaType.Series) episodeCount else null
-
-private fun MediaItem.productionYearRangeLabel(language: AppDisplayLanguage): String? {
-    val startYear = productionYear ?: return productionEndYear?.toString()
-    val endYear = productionEndYear
-    return when {
-        endYear != null && endYear != startYear -> "$startYear-$endYear"
-        endYear == null && type == MediaType.Series -> "$startYear-${language.ongoingYearLabel()}"
-        else -> startYear.toString()
-    }
-}
-
-private fun AppDisplayLanguage.ongoingYearLabel(): String = when (this) {
-    AppDisplayLanguage.SimplifiedChinese -> "至今"
-    else -> "Present"
-}
-
-private fun MediaType.toDisplayLabel(language: AppDisplayLanguage): String = when (language) {
-    AppDisplayLanguage.SimplifiedChinese -> when (this) {
-        MediaType.Movie -> "电影"
-        MediaType.Series -> "剧集"
-        MediaType.Episode -> "单集"
-        MediaType.Season -> "季"
-        MediaType.Collection -> "合集"
-        MediaType.Folder -> "文件夹"
-        MediaType.Unknown -> "未知"
-    }
-    else -> name
-}
 
 private fun formatRating(value: Double): String {
     val rounded = (value * 10).toLong() / 10.0

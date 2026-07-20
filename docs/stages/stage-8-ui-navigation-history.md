@@ -2,6 +2,51 @@
 
 本文件承载 `docs/stages/stage-8-ui-navigation-plan.md` 中迁移出的稳定执行留痕与详细修订说明。Stage 8 主计划只保留当前计划、版本号和修改日期索引。
 
+## v1.225：推荐列表本地推算定稿池（2026-07-20）
+
+状态：**实现完成；Stage 8 中变更；见 Stage Change Proposal `docs/stages/changes/stage-8-recommendation-local-synthesis-from-watch-history.md`。**
+
+用户要求重构媒体库推荐列表生成，不再以端点 `latest()` 打底：
+
+1. 无继续观看记录 → 从本地未屏蔽媒体库确定性伪随机精选 10 条。
+2. 有继续观看记录 → 完全由继续观看所属库分类与命中 `genres`/`tags` 按亲和度推算，不再包含端点结果。
+3. 两种模式均填满 10 页，且不得包含被屏蔽库内容。
+4. 加载完成后屏蔽某库时，从定稿池就地剔除并按定稿序补满 10，**不重算、不重抽**；下次真加载（`load` / `forceRefresh` / `reloadWatchHistory`）才生成新池。
+
+实现：`LibraryStateHolder` 移除 `allLatest` 与 `MediaRepository.latest()` 调用；真加载时生成 `recommendationDraft`；`buildContentState` 仅从 draft 按 `isItemVisible` 过滤补满。ADR-0036 标为 Superseded（`MediaDatasource.latest()` 能力保留，推荐侧不再调用）；ADR-0035 v1.2 补述推荐侧「定稿池 + 过滤剔除」。桌面 `LibraryStateHolderTest` 推荐用例已重写并通过。
+
+## v1.224：推荐区 Hero 两段速翻页与背景优先预加载全量重构（2026-07-19）
+
+状态：**实现完成；Stage 8 小变更；保留既有外部契约，不废弃已接受 ADR。**
+
+用户要求对媒体库顶部推荐区 Hero（`RecommendationPager` 及其子组件）做全量重构，复用既有架构/组件/状态/网络/设计，落实十节规格（数据源、详情补全、资源加载背景优先、背景切换、两段速翻页、左下三层内容、Logo/文本降级、竞态处理、性能、验收）。数据源「Suggestions 优先、空回退 Latest、仅 Movie/Series、按 Id 去重」已由 ADR-0036 v1.4 在数据层落地（`EmbyDatasource.latest()` + `EmbyDatasourceAuthTest`），本次为 UI 层重构。
+
+当前有效方案把翻页从「整页平移/交叉淡出/硬切」改为「两段速」：过渡时舞台叠放**离场页 Outgoing**（下层）与**入场页 Incoming**（上层）两层，二者背景图共存并各自做**单侧视差**缓慢平移（图片慢，`recommendationImageShiftFraction(p)=p²(3-2p)` smoothstep）；入场页背景由一条按 `recommendationRevealFraction(p)=1-(1-p)^2.2` 推进的**裁剪边界**从来向缘快速扫过（遮罩快），数学上恒有 `reveal(p) ≥ imageShift(p)`（端点相等、内部严格领先），使「缝」不钉在几何中线、遮罩始终领先图片。左下 **Logo/标题、信息行、简介三层**不被背景裁剪（避免切字），改由 `translationX + alpha` 跟随揭示边界**错峰**（延迟 0/0.08/0.16 进度）滑入、旧层反向滑出并交叉淡出。整套动画由 14 个按进度 p 计算的纯函数驱动，全部可单测。
+
+竞态与最终态：唯一 `Animatable` 进度 + 单驱动协程串行消费按钮 `pendingDelta`（同一时刻至多一个过渡），拖动按下即 `stop()` 打断按钮动画并接管，松手按 `recommendationSettleDurationMillis` 补完或回弹；每次提交经 `Snapshot.withMutableSnapshot` 且带 `animTransition` 归属校验，避免旧过渡误提交；`items` 按可见性过滤重组后用 `currentMediaId` 重定位并重置在途过渡（ADR-0035）。取色沿用 ADR-0031 §4.3：过渡过半即认定目标页为视觉主导页，`onCurrentPagePrimaryLoaded` 对主导页触发、覆盖「先加载后主导」时序。
+
+资源加载背景优先：可见页（当前页、过渡入场页）走渲染路径直接加载；离屏页由 `RecommendationBackgroundFirstPreloader` 按 `[当前bg,当前logo,下页bg,下页logo,其余bg…,其余logo…]` 优先级队列预热，每槽先 `CacheOnlyProbe` 探磁盘缓存（命中零网络复用）、未命中转 `Standard` 网络加载并由既有 `FailedImageRegistry` 承担重试/退避，成功或彻底失败均标终态释放窗口。离屏预热并发受 `RecommendationPreloadConcurrency = 3` 约束（§三「合理并发上限」，见 fix report 限制说明）。Logo/文本降级：Logo 加载中/缺失显示标题文本、预留稳定高度槽位避免信息行跳动，预热命中的 Logo（同 `fullSize=true`→ORIGINAL 键）直接出图；缺 Logo 时标记终态放行「可见资源就绪」门控（primary && logo），门控继续驱动下游竖向 rail 预热。
+
+信息行顺序改为**年份 · 类型 · 类别 · 分级 · 评分**（`recommendationMetaLine`，`joinToString("  ·  ")`），缺失字段不加入、天然不产生空段或双分隔符；新增文案经 `AppLanguageSettings.lockedDisplayLanguage` 的 `AppDisplayLanguage` 分支（i18n）。保留 v1.74 拖拽跟手、v1.94 当前页优先、v1.150/v1.155 settle 原子提交与同 keyed sibling 身份、ADR-0035 过滤重定位、ADR-0036 数据源等外部契约不变；不新增 route、顶层目的地或第三方依赖。删除旧 `RecommendationPage` / `RecommendationPageLayer` / `RecommendationPageImagePreloader` 及对应旧纯函数与旧拖拽单测。
+
+验证：`LibraryRecommendationPagerDragTest` 重写为覆盖新纯函数——舞台落位/主导页、`imageShift`/`reveal` 端点与全程 `reveal≥imageShift` 严格不变量 + 单调性、内容错峰揭示、视差位移、揭示裁剪边界、内容位移/透明交叉、吸附时长（含退化输入 ≥1ms）、背景优先预热队列/并发窗口、可见资源就绪门控、信息行顺序与缺字段拼接。Gradle 经 Windows `gradlew.bat` + Android Studio JBR 执行 `:shared:feature:library:desktopTest`、`compileKotlinDesktop`、`compileAndroidMain`。
+
+## v1.223：List/Grid 同卡片共享边界变形（2026-07-18）
+
+状态：**规划确认；Stage 8 小变更；v1.222 整页 fade-through 已废弃 / Superseded。**
+
+用户复核指出列表与网格的内容量完全相同，因此不应把两种布局当作两张无关页面整页淡出再淡入。当前有效方案以稳定 server id 匹配 List 与 Grid 中的同一张生产卡片，在两个真实 Lazy 布局的起止边界之间插值 x/y/width/height，卡片内容随动画边界重新测量或变形；页面容器自身不做透明度过渡。Leading/Background 的局部图标动画保持 v1.222 已验证方案；两个维度同时变化仍不做专项状态机。
+
+## v1.222：服务器卡片四种展示方式切换动画（2026-07-18）
+
+状态：**实现完成；Stage 8 小变更。**
+
+用户要求服务器管理页的 List + Leading、List + Background、Grid + Leading、Grid + Background 四种卡片展示方式都具备切换过渡，并明确不需要专项处理 List + Leading 直接切至 Grid + Background 等两个维度同时变化的对角交叉场景。当前计划对同一图标呈现下的 List/Grid 双向切换使用页面内容淡入淡出，对同一布局下的 Leading/Background 双向切换使用固定卡片边界内的内容淡入淡出；保持现有固定高度、滚动状态、拖拽排序、菜单操作、偏好持久化与点击行为，不新增用户可见文本、依赖或限制。
+
+实现使用两层局部动画：List/Grid 容器采用先淡出再淡入的短 fade-through，避免 `96.dp` List 卡与 `160.dp` Grid 卡在中间帧几何叠层；卡片内背景图标单独淡入淡出，左侧图标槽在淡入淡出的同时横向展开/收起，因此标题、标签、统计与菜单始终只有一份，不产生整卡文字重影。两个维度同时变化时不增加专项状态机或分支。
+
+验证：`ServerListCountsAlignmentDesktopTest` 以手动时钟覆盖四条相邻边的 8 个有向切换，要求中间帧离场/入场节点共存、最终帧只保留目标节点，并检查目标卡片内容不越出真实 List/Grid 容器；持久化图标切换与布局切换两张非单色生产截图并人工确认无文字重影、尺寸叠层或裁切。定向 Desktop 测试、`:shared:feature:server-management:check`、`:shared:app-shell:compileKotlinDesktop`、Android Mobile/TV Debug Kotlin 编译及 `git diff --check` 全部通过；仅有既存 `ContextualFlowRow` 弃用警告。
+
 ## v1.221：并行分支合并编号校准（2026-07-18）
 
 状态：**文档同步完成；Stage 8 小变更。**
@@ -3520,6 +3565,9 @@ $env:PATH = "${env:JAVA_HOME}\bin;$env:PATH"
 
 | Date | Version | Change | Reason |
 |---|---|---|---|
+| 2026-07-20 | v1.225 | 重构推荐列表生成（中变更；见 Stage Change Proposal `docs/stages/changes/stage-8-recommendation-local-synthesis-from-watch-history.md`）。`LibraryStateHolder` 移除 `allLatest` 与 `MediaRepository.latest()` 调用，新增真加载时一次性定稿的 `recommendationDraft`：有继续观看时完全由继续观看所属媒体库分类 + 命中 genres/tags 按亲和度推算；无继续观看时确定性伪随机精选；屏蔽库时只从定稿池按 `isItemVisible` 剔除并补满 10，不重算、不重抽。ADR-0036 标 Superseded；ADR-0035 v1.2 补述「定稿池 + 过滤剔除」。 | 用户要求：无观看记录时本地未屏蔽库随机精选、有观看记录时完全由继续观看推算、均填满 10 且不含被屏蔽库内容、加载完成后屏蔽立即从定稿池剔除、下次加载才生成新列表。 |
+| 2026-07-18 | v1.223 | 已实现并验证 List/Grid 按稳定 server id 的卡片共享边界位移与尺寸变形：`SharedTransitionLayout` + 无容器透明度过渡的 `AnimatedContent` 匹配两种真实 Lazy 布局，`sharedBounds` 以 `RemeasureToBounds` 让卡片内容随边界变化；Leading/Background 保留局部图标淡入淡出与槽位展开/收起。三服务器生产页面 Desktop 测试逐帧证明同一卡片的 left/top/width/height 中间值严格位于起止值之间，并持久化非单色截图；`server-management:check`、app-shell Desktop、Android mobile/TV 编译及 `git diff --check` 通过。 | 用户指出列表与网格内容量完全相同，要求切换表达同一批卡片的布局变化，而不是两张页面的替换。 |
+| 2026-07-18 | v1.222 | 为服务器管理四种卡片展示组合补充相邻切换淡入淡出动画；对角交叉切换不作专项处理。 | 用户要求列表/网格与左侧/背景图标的四种方式切换不再瞬时跳变，同时明确排除两个维度同时变化的专项处理。 |
 | 2026-07-18 | v1.221 | 合并并行的聚合 UX 与 UI quickfix 修订；保留聚合线 v1.210-v1.215，将 UI quickfix 顺延为 v1.216-v1.220，并同步 ADR-0042 TypeOrder 为 v1.24-v1.25。 | 两条分支从同一基线独立推进并产生版本号碰撞；本条显式记录重编号与关联文档同步，功能语义不变。 |
 | 2026-07-18 | v1.220 | 播放器弹幕按钮改为 MingCute 实心三态图标，关闭 / 开启未匹配 / 开启已匹配分别映射 off / fill / on；媒体切换先清旧匹配态。 | 用户复核要求播放器状态使用三种实心语义图标；不改弹幕匹配、配置或用户文案。 |
 | 2026-07-18 | v1.219 | 设置与播放器音轨入口统一为 `MusicNote`，弹幕入口统一复用 `ui:foundation` 的 MingCute 图标源。 | 用户指定最终图标语义；共享单一向量来源避免消费端复制。 |
