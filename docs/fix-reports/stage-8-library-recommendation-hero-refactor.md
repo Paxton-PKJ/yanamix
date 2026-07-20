@@ -100,3 +100,52 @@
 - 代码改动为 `RecommendationPageBackground` 根 `Box` 单点：`Modifier.fillMaxSize()` → `Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surfaceVariant)` + 说明注释。
 - 纯函数与不变量未变，`LibraryRecommendationPagerDragTest` 28/28 仍应通过（待重建确认）。
 - 运行时观感（亮色模式下翻页无深色闪现、占位为浅色）需真机 / 桌面 `run` 复验，并入 `docs/stage-follow-ups.md` Stage 8 既有"运行时视觉"项。
+
+## Follow-up Feature (2026-07-19→2026-07-20 修订)：推荐改为本地推算 + 随机精选，屏蔽不重算
+
+### 需求
+
+用户要求重构推荐列表生成（详见 Stage Change Proposal `docs/stages/changes/stage-8-recommendation-local-synthesis-from-watch-history.md`）：
+
+1. **无继续观看记录** → 从本地未屏蔽媒体库分类中**伪随机精选**填满 10。
+2. **存在继续观看记录**（不含被本地屏蔽内容）→ **完全由继续观看记录推算**推荐：从继续观看所属媒体库分类中、命中在看 `genres`/`tags`/题材的候选按亲和度排序优先，不足回退到同库其他条目 / 其他可见分区继续按亲和度排序补齐填满 10；**不再使用端点 `latest()` 的结果**。
+3. 两种模式均填满 10；推荐内容**不得包含被屏蔽媒体库的内容**。
+4. 已加载完成后被屏蔽的媒体库推荐页**立即从推荐列表消失**（就地剔除，**不重新生成整张推荐列表**），只在**下次加载该媒体库时**才生成新列表。
+
+### Decision（本地推算定稿池 + 过滤剔除，不再调用端点；中变更）
+
+> 变更（2026-07-20）：原「端点 `latest()` 打底 + 本地合成补齐（2026-07-19 修订）」方案**整体废弃**——用户明确不再使用 `latest` 端点。推荐改为**完全本地推算**：有继续观看时由继续观看推算、无继续观看时伪随机精选，均在「真加载」时一次性定稿为 `recommendationDraft`。ADR-0036 → Superseded，ADR-0035 v1.2 补述推荐侧改为「定稿池 + 过滤剔除」。
+
+`LibraryStateHolder` 重写推荐链路（纯本地、无网络）：
+
+- **移除** `allLatest` 字段与 `load()` 中的 `mediaRepo.latest(...)` 调用；`LibraryStateHolder` 不再依赖 `MediaRepository.latest()`（`MediaDatasource.latest()` / `EmbyDatasource.latest()` 数据源能力本身保留，其他模块若用不受影响）。
+- 新增定稿池字段 `recommendationDraft: List<MediaItem>`，由 `buildRecommendationDraft()` 在**真加载**时（`load`/`forceRefresh`/`reloadWatchHistory`）一次性生成，结果缓存；此后屏蔽切换**不重算、不重抽**。
+- `buildRecommendationDraft()`：
+  - **候选来源**：**全部分区**（含被屏蔽库，刻意包含——屏蔽触发的是过滤剔除而非重算）全部条目（已 Movie/Series、CreatedAt 降序），按 `ref` 去重、剔除正在继续观看项。
+  - **有继续观看**：**完全由继续观看推算**。按近期衰减 `w=1/(1+i)` 累积题材权重 `genreWeight` 与库亲和权重 `libraryWeight`；候选打分 `score = Σ命中题材权重 + RecommendationLibraryAffinityFactor×归属库权重`，排序 `score↓ → communityRating↓ → 候选原序`。**聚焦候选优先**——继续观看所属媒体库分类中、命中任一在看 `genres`/`tags` 的条目按亲和度排序在前，其后接其他候选按亲和度排序继续补齐（聚焦项不重复入选）；无口味信号或聚焦为空时回退到全量候选亲和度排序。
+  - **无继续观看**：从候选池**伪随机精选**。伪随机为**确定性**——以 `ref.mediaId.value` 稳定 String hashCode 为种子的 Fisher-Yates 洗牌（xorshift 推进，`(seed and Long.MAX_VALUE).toInt() % (i+1)` 取模落点），不依赖 `Math.random` / 平台时间，保证同一候选集合在多次加载间结果稳定且可单测复现。
+  - 返回**完整定稿池**（不截断）；候选不足时有多少给多少（不重复填充、不伪造）。
+- `buildContentState()`：推荐改为 `recommendationDraft.filter{isItemVisible(it,visibleIds)}.take(RecommendationMaxPages)`——按当前可见库集合就地过滤（被屏蔽库条目剔除）并按定稿序补满 10，**不重算**。可见分区为空时上游返回 `LibraryUiState.Empty`。
+- 归属判定（`resolvedLibraryId` / `isItemVisible` 的可解析-否则保留规则）与继续观看一致不变（ADR-0035 v1.1）。
+
+场景 (a) 屏蔽某库：被屏蔽库条目从定稿池就地剔除、从池内其他可见项按定稿序补满 10；**不移除推荐区、不重新生成列表**。场景 (b) 无候选：推荐列表为空，UI 渲染 `RecommendationEmptyPlaceholder`，推荐区仍存在、不造数据。「全部分类被屏蔽」时 `visibleSections` 为空、上游返回 `LibraryUiState.Empty`，不进入本路径。
+
+### Added Limit
+
+本次仅引入**一处**既存硬上限，沿用不变，按 AGENTS.md 在代码注释、本报告、最终总结说明：
+
+1. **推荐区页数硬上限 `RecommendationMaxPages = 10`**（`LibraryStateHolder.kt`）。
+   - 依据：用户 2026-07-19 明确要求「任何情况下推荐区页数限制为 10」，本次重构沿用该用户既定约束。
+   - 触发条件：`buildContentState` 从定稿池过滤后 `take(10)` 截断；定稿池生成时返回完整池（不截断），截断只发生在出口过滤补满环节。
+   - 影响范围：仅约束推荐区页数；不影响分区导轨、继续观看行。
+   - 可调：单一具名常量，后续可直接调整或提为配置项。
+
+> 原方案中的「推荐端点 `latest` 请求条数 = 10」限制**已随本次重构移除**（`LibraryStateHolder` 不再调用 `latest()`，该请求条数约束在媒体库功能内不再适用，端点能力本身保留）。
+
+`RecommendationLibraryAffinityFactor=0.5` 与衰减 `w=1/(1+i)` 为**排序权重**（非硬阈值/非截断）；伪随机为确定性算法（非随机源、无种子上限/截断）。未新增超时、文本截断、重试上限或静默 fallback；空态为显式占位而非伪造成功/伪造数据。
+
+### 验证
+
+- `LibraryStateHolderTest` 推荐用例重写为 6 例（端点打底相关用例删除/改写）：可见性过滤 + 无归属保留、有继续观看时按亲和度推算（命中题材项 `c-scifi`/`c-drama` 排序在前）、**无继续观看时伪随机精选（结果集=全候选且不重复、forceRefresh 后序列稳定复现）**、页数硬上限（25 候选截为 10）、空态（无候选时推荐列表空、分区不受影响）、**屏蔽剔除不重算（屏蔽 lib-b 后从 lib-a 补满 10、再切回 lib-b 恢复后序列与初始逐项一致——证明定稿池未重算）**、聚焦候选优先（命中在看所属库+题材项 `c-focal` 先于他库高评分项入选）。
+- Gradle 经 Windows `gradlew.bat` + Android Studio JBR 执行 `:shared:feature:library:desktopTest --tests LibraryStateHolderTest --rerun-tasks`：`BUILD SUCCESSFUL in 36s`；TEST XML `TEST-me.paxton.yanamix.feature.library.LibraryStateHolderTest.xml`：`tests="16" skipped="0" failures="0" errors="0"`。desktopTest 已连带编译 `commonMain`。
+- 运行时观感（无继续观看时随机精选呈现、有继续观看时亲和度推断主观质量、屏蔽某库后推荐即时剔除不重算的稳定性）需真机 / 桌面 `run` 复验，并入 `docs/stage-follow-ups.md` Stage 8 既有"运行时视觉"项。

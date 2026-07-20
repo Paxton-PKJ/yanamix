@@ -341,8 +341,11 @@ private fun LibraryContent(
             contentPadding = PaddingValues(bottom = bottomInset + spacingXXL),
             verticalArrangement = Arrangement.spacedBy(spacingS),
         ) {
-            if (latestItems.isNotEmpty()) {
-                item(key = RECOMMENDATION_CONTAINER_KEY) {
+            // 推荐区恒存在（用户要求）：有推荐条目 → 渲染 RecommendationPager；无（端点无数据 + 本地合成也为空，
+            // 即可见分区无可推荐 Movie/Series）→ 渲染空态占位卡。推荐列表的降级合成在状态持有方完成
+            // （LibraryStateHolder.buildContentState），UI 只按 latestItems 是否为空分支呈现。
+            item(key = RECOMMENDATION_CONTAINER_KEY) {
+                if (latestItems.isNotEmpty()) {
                     RecommendationPager(
                         items = latestItems,
                         onMediaClick = onMediaClick,
@@ -352,6 +355,12 @@ private fun LibraryContent(
                         onCurrentIndexChanged = onCurrentIndexChanged,
                         onCurrentPagePrimaryLoaded = onCurrentPagePrimaryLoaded,
                         onCurrentVisibleResourcesReadyChanged = { recommendationVisibleReady = it },
+                    )
+                } else {
+                    RecommendationEmptyPlaceholder(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(pagerHeight),
                     )
                 }
             }
@@ -672,6 +681,29 @@ internal data class RecommendationRevealBounds(
     val leftFraction: Float,
     val rightFraction: Float,
 )
+
+// 推荐区空态占位（用户要求：推荐区恒存在）。仅当端点无数据且本地合成也为空（可见分区无可推荐 Movie/Series）
+// 时出现：不造数据，渲染与推荐区同尺寸的占位卡 + 本地化文案。文案经 AppDisplayLanguage 分支（i18n），
+// 底色沿用推荐区不透明基色，避免透出下层。
+@Composable
+private fun RecommendationEmptyPlaceholder(modifier: Modifier = Modifier) {
+    val message = when (AppLanguageSettings.lockedDisplayLanguage) {
+        AppDisplayLanguage.SimplifiedChinese -> "暂无可推荐的内容"
+        else -> "No recommendations available"
+    }
+    Box(
+        modifier = modifier.background(MaterialTheme.colorScheme.surfaceVariant),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = message,
+            style = MaterialTheme.typography.bodyLarge,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            textAlign = TextAlign.Center,
+            modifier = Modifier.padding(horizontal = spacingL),
+        )
+    }
+}
 
 @Composable
 private fun RecommendationPager(

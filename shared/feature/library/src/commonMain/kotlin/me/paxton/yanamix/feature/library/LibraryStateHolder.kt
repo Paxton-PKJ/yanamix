@@ -25,6 +25,26 @@ import me.paxton.yanamix.domain.repository.MediaRepository
 import me.paxton.yanamix.domain.settings.LibraryCategoryPreference
 import me.paxton.yanamix.domain.settings.reconcile
 
+// 推荐区页数硬上限（用户明确要求 2026-07-19）：RecommendationPager 一条目 = 一页，页数过多影响浏览体验。
+// 同时用作本地合成/出口截断的目标，保证「任何情况下推荐区页数 ≤ 10」。
+private const val RecommendationMaxPages: Int = 10
+
+// 本地合成亲和度打分中「库亲和」相对「题材命中」的权重系数（纯排序权重，非硬阈值）。
+// <1：题材相似优先于同库，库亲和作次要加成。可调；此默认值使同题材内容优先浮出、同库内容其次。
+private const val RecommendationLibraryAffinityFactor: Double = 0.5
+
+/**
+ * 推荐定稿池条目：保留分区 browse 时的顶层库归属（[sourceLibraryId]）。
+ *
+ * 真实 Emby 条目的 `MediaItem.libraryId` 可能缺失或指向子文件夹（非顶层库），
+ * 若仅靠 [LibraryStateHolder.resolvedLibraryId] 判定可见性，无归属时会「保留不误伤」
+ * 而把被屏蔽库分区里的内容漏进推荐区。分区 browse 的 [LibrarySection.library] 才是权威来源。
+ */
+private data class RecommendationDraftEntry(
+    val item: MediaItem,
+    val sourceLibraryId: LibraryId,
+)
+
 class LibraryStateHolder(
     private val mediaRepo: MediaRepository,
     private val categoryPreferenceRepo: LibraryCategoryPreferenceRepository,
@@ -44,11 +64,18 @@ class LibraryStateHolder(
     private var cachedLibraries: List<me.paxton.yanamix.domain.media.LibrarySummary> = emptyList()
     private var cachedPreference: LibraryCategoryPreference = LibraryCategoryPreference.Empty
 
-    // 完整已加载数据集（ADR-0035）：保留「全部分类」（含隐藏）的分区、完整继续观看、完整推荐列表，
+    // 完整已加载数据集（ADR-0035）：保留「全部分类」（含隐藏）的分区、完整继续观看，
     // 使退出弹窗后的重组纯本地完成（过滤 + 排序），不触发任何网络请求，从而让重排动画连续不闪断。
     private var allSections: List<LibrarySection> = emptyList()
     private var allWatchHistory: List<MediaItem> = emptyList()
-    private var allLatest: List<MediaItem> = emptyList()
+
+    // 推荐区定稿候选池（ADR-0035 推荐侧补述 + 本提案）：每次「真加载」时生成一次并缓存，后续屏蔽切换
+    // 不重算、只按可见集合从该池过滤（被屏蔽库条目就地剔除并从池内剩余项补满 10）。
+    // 池内条目已按生成顺序排好；由 [buildRecommendationDraft] 产出：有继续观看时按亲和度推算，
+    // 无继续观看时按伪随机精选。池中不包含正在继续观看的条目。
+    // 每条带 [RecommendationDraftEntry.sourceLibraryId]（分区 browse 归属），过滤时优先用它，
+    // 避免 item.libraryId 缺失/非顶层时 isItemVisible 的「无归属保留」把屏蔽库内容漏进推荐区。
+    private var recommendationDraft: List<RecommendationDraftEntry> = emptyList()
 
     // 条目 itemId -> 顶层库 libraryId 归属映射（ADR-0035），在 load 时对「自身 libraryId 不指向已知顶层库」的
     // 条目（剧集按 seriesId、parentId 缺失/指向子文件夹的电影按自身 id）解析一次并缓存，
@@ -113,9 +140,18 @@ class LibraryStateHolder(
                 // 归属解析后按可见性过滤，与 load 路径一致；成功才清脏。
                 resolveAttribution(result.value)
                 allWatchHistory = result.value
+                // 继续观看变化即口味信号变化：重生推荐定稿池（本提案）。
+                recommendationDraft = buildRecommendationDraft()
                 _state.value = buildContentState().let { rebuilt ->
-                    // buildContentState 在无可见分区时返回 Empty；此处仅刷新继续观看行，保持既有 Content 结构。
-                    if (rebuilt is LibraryUiState.Content) current.copy(watchHistoryItems = rebuilt.watchHistoryItems) else current
+                    // buildContentState 在无可见分区时返回 Empty；此处刷新继续观看 + 推荐（定稿池已因口味信号重生）。
+                    if (rebuilt is LibraryUiState.Content) {
+                        current.copy(
+                            watchHistoryItems = rebuilt.watchHistoryItems,
+                            latestItems = rebuilt.latestItems,
+                        )
+                    } else {
+                        current
+                    }
                 }
                 dirtyWatchHistory = false
             }
@@ -165,16 +201,6 @@ class LibraryStateHolder(
             _state.value = preserveOnError?.copy(isRefreshing = false)
                 ?: LibraryUiState.Error(message)
         }
-
-        val latestItemsResult = mediaRepo.latest(
-            MediaQuery(
-                serverId = serverId,
-                mediaTypes = setOf(MediaType.Movie, MediaType.Series),
-                page = PageRequest(limit = 15),
-                cachePolicy = cachePolicy,
-            ),
-        )
-        val latestItems = (latestItemsResult as? DomainResult.Success)?.value.orEmpty()
 
         val watchHistoryResult = mediaRepo.watchHistory(
             MediaQuery(
@@ -247,21 +273,27 @@ class LibraryStateHolder(
             LibrarySection(library = lib, items = items)
         }
 
-        // 继续观看与推荐中「自身 libraryId 不指向已知顶层库」的条目：解析其顶层库归属（ADR-0035），
+        // 继续观看中「自身 libraryId 不指向已知顶层库」的条目：解析其顶层库归属（ADR-0035），
         // 先本地归属缓存、未命中走祖先链兜底。剧集按 seriesId 解析；parentId 缺失/指向子文件夹的电影按自身 id 解析。
         // 平库条目（libraryId 已是已知顶层库）直接采信，不发请求。
-        resolveAttribution(latestItems + watchHistoryItems)
+        resolveAttribution(watchHistoryItems)
 
-        allLatest = latestItems
         allWatchHistory = watchHistoryItems
         allSections = sections
+        // 真加载路径：生成一次推荐定稿池（本提案），后续屏蔽切换只从该池过滤、不重算。
+        recommendationDraft = buildRecommendationDraft()
 
         _state.value = buildContentState()
     }
 
     /**
      * 由完整数据集 + 当前偏好推导可见视图（ADR-0035）：分区按偏好顺序过滤可见，
-     * 推荐与继续观看按可见性过滤。纯本地，无网络。
+     * 继续观看按可见性过滤。纯本地，无网络。
+     *
+     * 推荐区（本提案）：**不重算**，从 [recommendationDraft] 定稿池中按当前可见库集合过滤——
+     * 被屏蔽库的条目就地剔除——并从池内剩余项**按定稿顺序补满 [RecommendationMaxPages]**。
+     * 屏蔽切换只走这条路径，不重新推算；真生成/重算只在 [load]/[forceRefresh]/[reloadWatchHistory] 时发生。
+     * 可见分区为空时上游返回 Empty（推荐也随之为空，但 UI 渲染空态占位，推荐区仍存在）。
      */
     private fun buildContentState(): LibraryUiState {
         val orderIndex = cachedPreference.entries.withIndex()
@@ -278,20 +310,170 @@ class LibraryStateHolder(
             return LibraryUiState.Empty
         }
 
-        // 推荐（latest）与继续观看按同一归属判定过滤（ADR-0035）：条目自身 libraryId 若是已知顶层库则直接判定；
+        // 继续观看按同一归属判定过滤（ADR-0035）：条目自身 libraryId 若是已知顶层库则直接判定；
         // 否则用祖先链解析出的归属（剧集经 seriesId、电影经自身 id）判定；仍无归属者保留（不误伤）。
-        val visibleLatest = allLatest.filter { item ->
-            isItemVisible(item, visibleIds)
-        }
         val visibleWatchHistory = allWatchHistory.filter { item ->
             isItemVisible(item, visibleIds)
         }
 
+        // 推荐定稿池按当前可见集合就地过滤 + 补满 10。
+        // 过滤权威键是分区 browse 写入的 sourceLibraryId（不是 item.libraryId / 祖先链解析），
+        // 保证被屏蔽库分区内即便条目 libraryId 缺失/指向子文件夹也不会漏进推荐区。
+        val recommendations = recommendationDraft
+            .filter { it.sourceLibraryId in visibleIds }
+            .take(RecommendationMaxPages)
+            .map { it.item }
+
         return LibraryUiState.Content(
-            latestItems = visibleLatest,
+            latestItems = recommendations,
             watchHistoryItems = visibleWatchHistory,
             sections = visibleSections,
         )
+    }
+
+    /**
+     * 生成推荐定稿池（本提案 / Stage Change Proposal「推荐由继续观看推算 + 无记录时随机精选」）。
+     * **只在「真加载」时调用一次**（[load]/[forceRefresh]/[reloadWatchHistory]），结果缓存到 [recommendationDraft]；
+     * 此后的屏蔽切换只走 [buildContentState] 的「从池过滤 + 补满 10」路径，**不重算、不重抽**。
+     *
+     * 候选来源：**全部分区**（含被屏蔽库）的全部条目（已 Movie/Series、CreatedAt 降序），按 ref 去重、剔除正在继续观看项。
+     * 此处**刻意包含被屏蔽库的条目**——屏蔽库触发的是「过滤剔除」而非「重算」：
+     * 屏蔽某库后 [buildContentState] 按 [RecommendationDraftEntry.sourceLibraryId] 立刻剔除该库条目并从池内其他可见项补满 10；
+     * 下次「真加载」该库时才按当前可见集合重生本池。
+     *
+     * 继续观看信号：**仅使用当前未被屏蔽库的继续观看**（用户要求「存在观看记录时不含被本地屏蔽内容」）。
+     *
+     * 排列策略：
+     * - **有有效继续观看**：**完全由继续观看推算**。按近期衰减 `w=1/(1+i)` 累积题材权重 `genreWeight`
+     *   与库亲和权重 `libraryWeight`，候选按亲和度 `score = Σ命中题材权重 + RecommendationLibraryAffinityFactor×归属库权重` 排序。
+     *   **聚焦候选优先**——继续观看所属媒体库分类中、命中任一在看 `genres`/`tags` 的条目按亲和度排序在前，
+     *   其后接其他候选按亲和度排序继续补齐（聚焦项不重复入选），无需端点打底。
+     * - **无有效继续观看**：从候选池中**伪随机精选**。伪随机为**确定性**——以 `ref.mediaId.value` 稳定哈希为种子的 Fisher-Yates
+     *   洗牌，保证同一候选集合在多次加载间结果稳定（避免每次可见就变序列），且可单测复现；不依赖 `Math.random` 等不可控随机源。
+     *
+     * 返回**完整定稿池**（不截断）；由调用方 [buildContentState] 按可见集合过滤后 `take(RecommendationMaxPages)`。
+     * 候选数本就不足时有多少给多少（极端场景，不重复填充、不伪造）。
+     */
+    private fun buildRecommendationDraft(): List<RecommendationDraftEntry> {
+        val visibleIds = cachedPreference.entries
+            .filter { it.visible }
+            .mapTo(mutableSetOf()) { it.libraryId }
+
+        // 口味信号只采信当前可见库的继续观看（屏蔽库内的在看不参与推算）。
+        val effectiveWatchHistory = allWatchHistory.filter { isItemVisible(it, visibleIds) }
+
+        // 排除已在继续观看中的条目（按 ref / 剧集按 seriesRef），避免推荐区与继续观看行重复。
+        // 这里用完整 allWatchHistory：即使在看项属于被屏蔽库，也不应出现在推荐区造成重复感。
+        val watchingRefs: Set<MediaId> = allWatchHistory.mapNotNullTo(mutableSetOf()) { item ->
+            when (item.type) {
+                MediaType.Episode -> item.seriesRef?.mediaId
+                else -> item.ref.mediaId
+            }
+        }
+        // 全量候选：全部分区全部条目（含被屏蔽库；已 Movie/Series、CreatedAt 降序），按 ref 去重、剔除正在继续观看项。
+        // sourceLibraryId = 分区顶层库 id，是后续屏蔽过滤的权威键。
+        val candidates = buildList {
+            val seen = mutableSetOf<MediaId>()
+            for (section in allSections) {
+                val sourceLibraryId = section.library.id
+                for (item in section.items) {
+                    val id = item.ref.mediaId
+                    if (id in watchingRefs) continue
+                    if (seen.add(id)) {
+                        add(RecommendationDraftEntry(item = item, sourceLibraryId = sourceLibraryId))
+                    }
+                }
+            }
+        }
+        if (candidates.isEmpty()) return emptyList()
+
+        if (effectiveWatchHistory.isEmpty()) {
+            // 无有效继续观看 → 伪随机精选（确定性洗牌，见 KDoc）。
+            return pseudoRandomDraft(candidates)
+        }
+
+        // 有有效继续观看 → 完全由继续观看推算：亲和度排序，聚焦候选优先。
+        // 题材权重 + 库亲和权重，按列表顺序近期衰减（越近期权重越大）。
+        val genreWeight = mutableMapOf<String, Double>()
+        val libraryWeight = mutableMapOf<LibraryId, Double>()
+        effectiveWatchHistory.forEachIndexed { index, item ->
+            val w = 1.0 / (1.0 + index) // 近期衰减权重（排序权重，非硬阈值），越靠前越近期、权重越大
+            for (genre in item.genres) {
+                genreWeight[genre] = (genreWeight[genre] ?: 0.0) + w
+            }
+            resolvedLibraryId(item)?.let { libId ->
+                libraryWeight[libId] = (libraryWeight[libId] ?: 0.0) + w
+            }
+        }
+        // 聚焦候选 = 继续观看所属媒体库分类条目中、命中任一在看 genres/tags 者。
+        // 库判定用 sourceLibraryId（分区权威），不用 item.libraryId。
+        val watchingLibs = effectiveWatchHistory.mapNotNullTo(mutableSetOf()) { resolvedLibraryId(it) }
+        val watchingSignals = effectiveWatchHistory.flatMapTo(mutableSetOf()) { it.genres + it.tags }
+        val hasSignal = genreWeight.isNotEmpty() || libraryWeight.isNotEmpty()
+        if (!hasSignal) {
+            // 有继续观看但无题材且归属未解析（无口味信号）→ 退化为亲和度全量排序（等价于按 communityRating/原序兜底）。
+            return rankByAffinity(candidates, genreWeight, libraryWeight)
+        }
+        val focused = candidates.filter { entry ->
+            entry.sourceLibraryId in watchingLibs &&
+                ((entry.item.genres + entry.item.tags).any { it in watchingSignals })
+        }
+        if (focused.isEmpty()) return rankByAffinity(candidates, genreWeight, libraryWeight)
+        val focusedRank = rankByAffinity(focused, genreWeight, libraryWeight)
+        val focusedIds = focusedRank.mapTo(mutableSetOf()) { it.item.ref.mediaId }
+        val remaining = candidates.filter { it.item.ref.mediaId !in focusedIds }
+        return focusedRank + rankByAffinity(remaining, genreWeight, libraryWeight)
+    }
+
+    /**
+     * 确定性伪随机洗牌生成定稿池（无继续观看时使用）。以 `MediaId.value` 的稳定 String hashCode 为种子，
+     * 对候选集做 Fisher-Yates 洗牌：同一候选集合结果在多次加载间稳定（不每次可见就变）且可单测复现；
+     * 不依赖 `Math.random` / 平台时间等不可控、不可复现的随机源。
+     */
+    private fun pseudoRandomDraft(candidates: List<RecommendationDraftEntry>): List<RecommendationDraftEntry> {
+        if (candidates.size <= 1) return candidates
+        val list = candidates.toMutableList()
+        // 种子由候选集各 MediaId 值聚合而成，保证「同一集合 → 同一序列」，而集合变化时序列也随之改变。
+        var seed = 0L
+        for (entry in list) {
+            seed = seed * 31L + entry.item.ref.mediaId.value.hashCode()
+        }
+        for (i in list.lastIndex downTo 1) {
+            // xorshift 风格从 seed 推进，避免引入平台随机；i+1 保证取模后落到 [0, i]。
+            seed = seed xor (seed shl 13)
+            seed = seed xor (seed.ushr(7))
+            seed = seed xor (seed shl 17)
+            val j = (seed and Long.MAX_VALUE).toInt().let { pos ->
+                if (pos < 0) 0 else pos % (i + 1)
+            }
+            list[i] = list[j].also { list[j] = list[i] }
+        }
+        return list
+    }
+
+    /**
+     * 亲和度打分排序：score = Σ 命中题材权重 + 库亲和系数 × 归属库权重。
+     * 排序 score 降序 → communityRating 降序 → 保持候选原序（分区 CreatedAt 降序）稳定兜底。
+     * 库亲和用 [RecommendationDraftEntry.sourceLibraryId]（分区权威），不用 item.libraryId。
+     */
+    private fun rankByAffinity(
+        candidates: List<RecommendationDraftEntry>,
+        genreWeight: Map<String, Double>,
+        libraryWeight: Map<LibraryId, Double>,
+    ): List<RecommendationDraftEntry> {
+        fun score(entry: RecommendationDraftEntry): Double {
+            val genreScore = entry.item.genres.sumOf { genreWeight[it] ?: 0.0 }
+            val libScore = libraryWeight[entry.sourceLibraryId] ?: 0.0
+            return genreScore + RecommendationLibraryAffinityFactor * libScore
+        }
+        // withIndex 保序：score / rating 相等时按候选原序（分区已 CreatedAt 降序）稳定排列。
+        return candidates.withIndex()
+            .sortedWith(
+                compareByDescending<IndexedValue<RecommendationDraftEntry>> { score(it.value) }
+                    .thenByDescending { it.value.item.communityRating ?: Double.NEGATIVE_INFINITY }
+                    .thenBy { it.index },
+            )
+            .map { it.value }
     }
 
     /**
