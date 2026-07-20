@@ -7,6 +7,7 @@ import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
@@ -136,6 +137,8 @@ import me.paxton.yanamix.ui.foundation.media.toWatchHistoryCardDisplay
 import me.paxton.yanamix.ui.foundation.media.toWatchHistoryNavigation
 import me.paxton.yanamix.ui.foundation.media.watchHistoryImageUrl
 import me.paxton.yanamix.ui.foundation.media.watchHistorySectionTitle
+import me.paxton.yanamix.ui.adaptive.InputMode
+import me.paxton.yanamix.ui.adaptive.LocalInputMode
 import me.paxton.yanamix.ui.foundation.state.EmptyState
 import me.paxton.yanamix.ui.foundation.state.ErrorState
 import me.paxton.yanamix.ui.foundation.state.LoadingState
@@ -649,6 +652,12 @@ internal const val RecommendationLogoMaxHeightFraction: Float = 0.38f
 // 渲染舞台上一页所处角色：静止当前页 / 过渡中的离场页 / 过渡中的入场页。
 internal enum class RecommendationStageRole { Current, Outgoing, Incoming }
 
+/** 驱动协程待消费的翻页意图：圆点绝对跳转优先于按钮相对步进。 */
+private sealed interface RecommendationPageNav {
+    data class Jump(val index: Int) : RecommendationPageNav
+    data class Step(val direction: Int) : RecommendationPageNav
+}
+
 // 离屏预热的资源类型（背景优先于 Logo）。
 internal enum class RecommendationPreloadImageRole { Background, Logo }
 
@@ -730,11 +739,14 @@ private fun RecommendationPager(
     // items 变化后不能再用旧 currentIndex 反查新列表（索引可能错位/越界），必须提前记住当前项标识。
     var currentMediaId by remember { mutableStateOf<String?>(null) }
     var pendingDelta by remember { mutableIntStateOf(0) }                              // 按钮请求累加的净翻页步数（§八 合并/排队）
+    // Pointer 模式点击圆点：绝对页跳转目标；与 pendingDelta 互斥，优先消费。非相邻页单次过渡直达。
+    var pendingJumpTo by remember { mutableStateOf<Int?>(null) }
     var dragState by remember { mutableStateOf<RecommendationDragState?>(null) }       // 手指按下期间的实时拖动
-    var animTransition by remember { mutableStateOf<RecommendationTransition?>(null) } // 按钮/吸附动画对应的过渡
+    var animTransition by remember { mutableStateOf<RecommendationTransition?>(null) } // 按钮/吸附/圆点跳转对应的过渡
     val animProgress = remember { Animatable(0f) }                                     // 唯一过渡进度（仅驱动/吸附协程触碰）
     var settleJob by remember { mutableStateOf<Job?>(null) }
     var pageWidthPx by remember { mutableStateOf(0f) }
+    val inputMode = LocalInputMode.current
 
     // 预加载/可见性/取色的按索引状态（渲染路径回填；items 变化即随 remember(items) 重置）。
     val imageLoadIndexes = remember(items) { mutableStateListOf<Int>() }
@@ -849,20 +861,41 @@ private fun RecommendationPager(
         }
     }
 
-    // 唯一翻页驱动协程：串行消费按钮累计的 pendingDelta（仅当无拖动、无在途过渡时启动一步），
+    // 唯一翻页驱动协程：串行消费圆点跳转 pendingJumpTo 或按钮 pendingDelta（仅当无拖动、无在途过渡时启动），
     // 保证「同一时刻至多一个过渡」，且最终停在最后一次用户意图对应的页（§八 合并/排队/最终态）。
+    // 圆点跳转优先：非相邻页以最短环向方向一次过渡直达，避免连跳多步。
     LaunchedEffect(items) {
         while (isActive) {
-            val direction = snapshotFlow {
-                if (dragState == null && animTransition == null && pendingDelta != 0) pendingDelta.sign else 0
-            }.first { it != 0 }
+            val work = snapshotFlow {
+                when {
+                    dragState != null || animTransition != null -> null
+                    pendingJumpTo != null -> RecommendationPageNav.Jump(pendingJumpTo!!)
+                    pendingDelta != 0 -> RecommendationPageNav.Step(pendingDelta.sign)
+                    else -> null
+                }
+            }.first { it != null }
             if (items.size <= 1) {
                 pendingDelta = 0
+                pendingJumpTo = null
                 continue
             }
-            pendingDelta -= direction
             val from = currentIndex
-            val to = shiftIndex(from, direction)
+            val to: Int
+            val direction: Int
+            when (val nav = work!!) {
+                is RecommendationPageNav.Jump -> {
+                    pendingJumpTo = null
+                    val target = nav.index
+                    if (target !in items.indices || target == from) continue
+                    to = target
+                    direction = recommendationShortestPageDirection(from, target, items.size)
+                }
+                is RecommendationPageNav.Step -> {
+                    pendingDelta -= nav.direction
+                    to = shiftIndex(from, nav.direction)
+                    direction = nav.direction
+                }
+            }
             val myTransition = RecommendationTransition(fromIndex = from, toIndex = to, direction = direction)
             Snapshot.withMutableSnapshot { animTransition = myTransition }
             allowImageLoad(to)
@@ -874,7 +907,7 @@ private fun RecommendationPager(
                 )
             } catch (cancellation: CancellationException) {
                 if (!isActive) throw cancellation
-                // 被拖动打断：放弃本次按钮过渡的提交，交由拖动/吸附接管。
+                // 被拖动/新圆点跳转打断：放弃本次过渡提交，交由后续意图接管。
             }
             Snapshot.withMutableSnapshot {
                 if (animTransition == myTransition) {
@@ -925,6 +958,40 @@ private fun RecommendationPager(
 
     fun requestStep(delta: Int) {
         if (items.size > 1) pendingDelta += delta
+    }
+
+    /**
+     * Pointer 模式点击圆点：最短环向一次过渡跳到目标页（复用两段速动画，非硬切）。
+     * 必须先 stop 在途动画再入队 pendingJumpTo，避免异步 stop 把新开的 animateTo 立刻掐掉导致无动画。
+     */
+    fun requestJumpTo(target: Int) {
+        if (items.size <= 1 || target !in items.indices) return
+        settleJob?.cancel()
+        settleJob = null
+        coroutineScope.launch {
+            val anim = animTransition
+            if (anim != null && animProgress.value >= 0.5f) {
+                currentIndex = anim.toIndex
+            }
+            Snapshot.withMutableSnapshot {
+                animTransition = null
+                dragState = null
+                pendingDelta = 0
+                // 先清空旧跳转，等 stop 完成后再写入目标，防止被旧 cancel 路径清掉。
+                pendingJumpTo = null
+            }
+            try {
+                animProgress.stop()
+            } catch (_: CancellationException) {
+                // stop 在部分状态下以取消形式结束，属预期。
+            }
+            if (animProgress.value != 0f) {
+                animProgress.snapTo(0f)
+            }
+            if (target in items.indices && target != currentIndex) {
+                pendingJumpTo = target
+            }
+        }
     }
 
     Box(
@@ -1015,14 +1082,20 @@ private fun RecommendationPager(
             )
         }
 
-        // Dot indicators — always visible when more than one item
+        // Dot indicators — always visible when more than one item；Pointer 模式可点击跳页。
         if (items.size > 1) {
             PagerIndicator(
                 total = items.size,
                 current = currentIndex,
+                onDotClick = if (inputMode == InputMode.Pointer) {
+                    { index -> requestJumpTo(index) }
+                } else {
+                    null
+                },
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
-                    .padding(bottom = 12.dp),
+                    .padding(bottom = 12.dp)
+                    .zIndex(2f),
             )
         }
     }
@@ -1675,6 +1748,17 @@ internal fun recommendationLogoBounds(heroWidth: Dp, heroHeight: Dp): Recommenda
         maxHeight = heroHeight * RecommendationLogoMaxHeightFraction,
     )
 
+/**
+ * 循环推荐页上从 [from] 到 [to] 的最短环向方向：`+1` 前进、`-1` 后退。
+ * 等距时取前进（与按钮「下一页」一致）。
+ */
+internal fun recommendationShortestPageDirection(from: Int, to: Int, count: Int): Int {
+    if (count <= 1 || from == to) return 1
+    val forward = (to - from).floorMod(count)
+    val backward = (from - to).floorMod(count)
+    return if (forward <= backward) 1 else -1
+}
+
 internal fun recommendationVisibleResourcesReady(
     primaryTerminal: Boolean,
     logoTerminal: Boolean,
@@ -1698,24 +1782,102 @@ private fun PagerIndicator(
     total: Int,
     current: Int,
     modifier: Modifier = Modifier,
+    /** 非空时圆点可点跳页并启用悬浮选中动画（Pointer 模式）；Touch 传 null 避免误触。静止态尺寸/间距不变。 */
+    onDotClick: ((Int) -> Unit)? = null,
 ) {
+    // 指示器落在 hero 底部渐变到 colorScheme.background 的区域：
+    // 暗色主题用白点；亮色主题若仍用白点会几乎不可见，改为黑点并略提高未选中对比。
+    val isDarkChrome = MaterialTheme.colorScheme.background.luminance() < 0.5f
+    val activeColor = if (isDarkChrome) Color.White else Color.Black
+    val inactiveAlpha = if (isDarkChrome) 0.4f else 0.42f
+    val pageLabelPrefix = when (AppLanguageSettings.lockedDisplayLanguage) {
+        AppDisplayLanguage.SimplifiedChinese -> "跳到第"
+        else -> "Go to page "
+    }
+    val pageLabelSuffix = when (AppLanguageSettings.lockedDisplayLanguage) {
+        AppDisplayLanguage.SimplifiedChinese -> "页"
+        else -> ""
+    }
+
     Row(
         modifier = modifier,
         horizontalArrangement = Arrangement.spacedBy(6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         for (i in 0 until total) {
-            Box(
-                modifier = Modifier
-                    .size(if (i == current) 8.dp else 6.dp)
-                    .clip(CircleShape)
-                    .background(
-                        if (i == current) Color.White
-                        else Color.White.copy(alpha = 0.4f),
-                    ),
+            PagerIndicatorDot(
+                selected = i == current,
+                activeColor = activeColor,
+                inactiveAlpha = inactiveAlpha,
+                contentDescription = "$pageLabelPrefix${i + 1}$pageLabelSuffix",
+                onClick = onDotClick?.let { handler -> { handler(i) } },
             )
         }
     }
+}
+
+/**
+ * 单枚指示圆点。静止：选中 8dp / 未选中 6dp（与历史样式一致）。
+ * Pointer（[onClick] 非空）悬浮：未选中抬升到接近选中尺寸与不透明度，选中略放大，带缓动。
+ */
+@Composable
+private fun PagerIndicatorDot(
+    selected: Boolean,
+    activeColor: Color,
+    inactiveAlpha: Float,
+    contentDescription: String,
+    onClick: (() -> Unit)?,
+) {
+    val interactive = onClick != null
+    val interactionSource = remember { MutableInteractionSource() }
+    val hovered by interactionSource.collectIsHoveredAsState()
+    // 仅 Pointer 可点时响应悬浮；Touch 无 onClick，永不进入 hover 抬升。
+    val highlight = interactive && hovered
+
+    // 布局尺寸保持 8/6，避免 Row 间距被撑开；悬浮用 scale 做选中感（未选中 6→约 8，选中略放大）。
+    val targetScale = when {
+        selected && highlight -> 1.15f
+        !selected && highlight -> 8f / 6f
+        else -> 1f
+    }
+    val targetAlpha = when {
+        selected -> 1f
+        highlight -> 0.85f
+        else -> inactiveAlpha
+    }
+    val scale by animateFloatAsState(
+        targetValue = targetScale,
+        animationSpec = tween(durationMillis = 160, easing = FastOutSlowInEasing),
+        label = "pagerDotScale",
+    )
+    val alpha by animateFloatAsState(
+        targetValue = targetAlpha,
+        animationSpec = tween(durationMillis = 160, easing = FastOutSlowInEasing),
+        label = "pagerDotAlpha",
+    )
+
+    Box(
+        modifier = Modifier
+            .size(if (selected) 8.dp else 6.dp)
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+            }
+            .clip(CircleShape)
+            .background(activeColor.copy(alpha = alpha))
+            .then(
+                if (onClick != null) {
+                    Modifier.clickable(
+                        interactionSource = interactionSource,
+                        indication = null,
+                        onClickLabel = contentDescription,
+                        onClick = onClick,
+                    )
+                } else {
+                    Modifier
+                },
+            ),
+    )
 }
 
 private enum class CarouselDirection { LEFT, RIGHT }

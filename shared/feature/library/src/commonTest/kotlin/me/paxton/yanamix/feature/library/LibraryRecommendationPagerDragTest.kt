@@ -470,6 +470,19 @@ class LibraryRecommendationPagerDragTest {
         )
     }
 
+    @Test
+    fun shortestPageDirectionPicksForwardWhenCloserOrTied() {
+        assertEquals(1, recommendationShortestPageDirection(from = 0, to = 2, count = 10))
+        assertEquals(1, recommendationShortestPageDirection(from = 0, to = 5, count = 10)) // 等距取前进
+        assertEquals(1, recommendationShortestPageDirection(from = 8, to = 1, count = 10)) // 前向 3 步
+    }
+
+    @Test
+    fun shortestPageDirectionPicksBackwardWhenCloser() {
+        assertEquals(-1, recommendationShortestPageDirection(from = 0, to = 8, count = 10))
+        assertEquals(-1, recommendationShortestPageDirection(from = 2, to = 0, count = 10))
+    }
+
     private fun mediaItem(
         type: MediaType,
         productionYear: Int? = null,
