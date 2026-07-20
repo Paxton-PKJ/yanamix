@@ -99,13 +99,15 @@ Two ways to bridge this were considered and rejected as the primary mechanism:
 
 ### Continue-watching and recommendation filtering (supersedes ADR-0034)
 
-- **Recommendation pager (`latest`)**: filtered locally by owning top-level library ∈ visible set,
-  using the **same attribution rule** as continue-watching: trust `MediaItem.libraryId` when it is
-  a known top-level library, otherwise resolve the owning library via the attribution cache below
-  (Series' `libraryId` is reliable; Movies' may not be). Items whose attribution cannot be resolved
-  are preserved. If the currently displayed page's
-  item is filtered out, the pager resets to index 0 and re-triggers cover color extraction; if
-  the current item survives, position is preserved.
+- **Recommendation pager (`latestItems`)**: 本地重组，但重组源在 Stage Change Proposal
+  `docs/stages/changes/stage-8-recommendation-local-synthesis-from-watch-history.md`（2026-07-20）
+  后由「端点 `latest()` 打底 + 本地补齐」改为「**定稿池 + 过滤剔除**」：真加载
+  （`load`/`forceRefresh`/`reloadWatchHistory`）时一次性生成完整定稿池 `recommendationDraft`（有继续观看
+  时完全由继续观看所属媒体库分类 + 命中题材按亲和度推算；无继续观看时确定性伪随机精选），此后**不再调用
+  `MediaRepository.latest()`**。屏蔽某库时 `buildContentState` 仅从定稿池按当前可见库集合 `isItemVisible`
+  过滤（被屏蔽库条目就地剔除）并按定稿序补满 10，**不重算、不重抽**；下次真加载该媒体库时才生成新池。
+  归属判定（`resolvedLibraryId` / `isItemVisible` 的可解析-否则保留规则）与 continue-watching 一致不变。
+  （端点侧请见 ADR-0036 Superseded 记录。）
 - **Continue-watching (`watchHistory`)**: filtered locally by the same rule.
   - Movies whose `libraryId` is a known top-level library → filtered by that `libraryId` directly.
   - Movies whose `libraryId` is absent / not a known top-level library, **and** all episodes →
@@ -191,3 +193,4 @@ A layered mechanism, ordered by cost:
 | Date | Version | Change | Reason |
 |---|---|---|---|
 | 2026-07-05 | v1.1 | 归属机制由「仅剧集」泛化为「任意条目」：修正原文「电影 `parentId` 即所属库、直接可答」的失实结论——真实 Emby 电影 `parentId` 可能指向子文件夹或缺失，与剧集同属不可靠。据此把归属表 `SeriesLibraryAttribution`→`ItemLibraryAttribution`、领域方法 `resolveSeriesLibraryId`/`cacheSeriesLibraryAttribution`→`resolveItemLibraryId`/`cacheItemLibraryAttribution`，并让推荐/继续观看的电影在 `libraryId` 非已知顶层库（含 null）时经 Ancestors 归属过滤。同时新增继续观看「块级 + 卡片级」两层 `animateItem` 过渡。 | 修复「隐藏媒体库时电影未隐藏」缺陷（根因为电影 `parentId` 不可靠），及「继续观看显隐需过渡动画」诉求。表/方法尚未提交，故就地泛化重命名而非另建。 |
+| 2026-07-20 | v1.2 | 推荐侧补述：推荐区重组源由「过滤 + 端点 `latest()` 打底」改为「定稿池 + 过滤剔除」（真加载时生成 `recommendationDraft`，屏蔽只剔除不重算，下次加载才重生），不再调用 `MediaRepository.latest()`。归属判定规则（`resolvedLibraryId` / `isItemVisible`）与继续观看一致不变 | 见 Stage Change Proposal `docs/stages/changes/stage-8-recommendation-local-synthesis-from-watch-history.md`；端点数据源去留见 ADR-0036 Superseded |

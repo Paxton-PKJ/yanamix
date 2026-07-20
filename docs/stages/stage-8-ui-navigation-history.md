@@ -2,6 +2,19 @@
 
 本文件承载 `docs/stages/stage-8-ui-navigation-plan.md` 中迁移出的稳定执行留痕与详细修订说明。Stage 8 主计划只保留当前计划、版本号和修改日期索引。
 
+## v1.225：推荐列表本地推算定稿池（2026-07-20）
+
+状态：**实现完成；Stage 8 中变更；见 Stage Change Proposal `docs/stages/changes/stage-8-recommendation-local-synthesis-from-watch-history.md`。**
+
+用户要求重构媒体库推荐列表生成，不再以端点 `latest()` 打底：
+
+1. 无继续观看记录 → 从本地未屏蔽媒体库确定性伪随机精选 10 条。
+2. 有继续观看记录 → 完全由继续观看所属库分类与命中 `genres`/`tags` 按亲和度推算，不再包含端点结果。
+3. 两种模式均填满 10 页，且不得包含被屏蔽库内容。
+4. 加载完成后屏蔽某库时，从定稿池就地剔除并按定稿序补满 10，**不重算、不重抽**；下次真加载（`load` / `forceRefresh` / `reloadWatchHistory`）才生成新池。
+
+实现：`LibraryStateHolder` 移除 `allLatest` 与 `MediaRepository.latest()` 调用；真加载时生成 `recommendationDraft`；`buildContentState` 仅从 draft 按 `isItemVisible` 过滤补满。ADR-0036 标为 Superseded（`MediaDatasource.latest()` 能力保留，推荐侧不再调用）；ADR-0035 v1.2 补述推荐侧「定稿池 + 过滤剔除」。桌面 `LibraryStateHolderTest` 推荐用例已重写并通过。
+
 ## v1.224：推荐区 Hero 两段速翻页与背景优先预加载全量重构（2026-07-19）
 
 状态：**实现完成；Stage 8 小变更；保留既有外部契约，不废弃已接受 ADR。**
@@ -3552,6 +3565,7 @@ $env:PATH = "${env:JAVA_HOME}\bin;$env:PATH"
 
 | Date | Version | Change | Reason |
 |---|---|---|---|
+| 2026-07-20 | v1.225 | 重构推荐列表生成（中变更；见 Stage Change Proposal `docs/stages/changes/stage-8-recommendation-local-synthesis-from-watch-history.md`）。`LibraryStateHolder` 移除 `allLatest` 与 `MediaRepository.latest()` 调用，新增真加载时一次性定稿的 `recommendationDraft`：有继续观看时完全由继续观看所属媒体库分类 + 命中 genres/tags 按亲和度推算；无继续观看时确定性伪随机精选；屏蔽库时只从定稿池按 `isItemVisible` 剔除并补满 10，不重算、不重抽。ADR-0036 标 Superseded；ADR-0035 v1.2 补述「定稿池 + 过滤剔除」。 | 用户要求：无观看记录时本地未屏蔽库随机精选、有观看记录时完全由继续观看推算、均填满 10 且不含被屏蔽库内容、加载完成后屏蔽立即从定稿池剔除、下次加载才生成新列表。 |
 | 2026-07-18 | v1.223 | 已实现并验证 List/Grid 按稳定 server id 的卡片共享边界位移与尺寸变形：`SharedTransitionLayout` + 无容器透明度过渡的 `AnimatedContent` 匹配两种真实 Lazy 布局，`sharedBounds` 以 `RemeasureToBounds` 让卡片内容随边界变化；Leading/Background 保留局部图标淡入淡出与槽位展开/收起。三服务器生产页面 Desktop 测试逐帧证明同一卡片的 left/top/width/height 中间值严格位于起止值之间，并持久化非单色截图；`server-management:check`、app-shell Desktop、Android mobile/TV 编译及 `git diff --check` 通过。 | 用户指出列表与网格内容量完全相同，要求切换表达同一批卡片的布局变化，而不是两张页面的替换。 |
 | 2026-07-18 | v1.222 | 为服务器管理四种卡片展示组合补充相邻切换淡入淡出动画；对角交叉切换不作专项处理。 | 用户要求列表/网格与左侧/背景图标的四种方式切换不再瞬时跳变，同时明确排除两个维度同时变化的专项处理。 |
 | 2026-07-18 | v1.221 | 合并并行的聚合 UX 与 UI quickfix 修订；保留聚合线 v1.210-v1.215，将 UI quickfix 顺延为 v1.216-v1.220，并同步 ADR-0042 TypeOrder 为 v1.24-v1.25。 | 两条分支从同一基线独立推进并产生版本号碰撞；本条显式记录重编号与关联文档同步，功能语义不变。 |
