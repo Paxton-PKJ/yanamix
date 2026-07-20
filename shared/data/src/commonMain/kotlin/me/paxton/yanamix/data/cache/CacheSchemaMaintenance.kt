@@ -8,6 +8,7 @@ internal fun SqlDriver.ensureCacheSchemaMaintenance() {
     ensureGenreCacheTable()
     ensureCachedMediaItemProductionEndYearColumn()
     ensureCachedMediaItemBadgeColumns()
+    ensureCachedMediaItemMetaColumns()
     ensureItemLibraryAttributionTable()
 }
 
@@ -47,6 +48,20 @@ private fun SqlDriver.ensureCachedMediaItemBadgeColumns() {
     }
     if (!tableHasColumn("CachedMediaItem", "community_rating")) {
         executeSql("ALTER TABLE CachedMediaItem ADD COLUMN community_rating REAL")
+    }
+}
+
+// 推荐信息行 / 亲和度推算依赖 genres、contentRating、tags；旧缓存表无这些列时命中后恒为空。
+// 仅 ADD COLUMN，不删表、不迁移业务值；配合 browse/latest cacheKey 版本递增使旧行失效后重拉。
+private fun SqlDriver.ensureCachedMediaItemMetaColumns() {
+    if (!tableHasColumn("CachedMediaItem", "genres")) {
+        executeSql("ALTER TABLE CachedMediaItem ADD COLUMN genres TEXT")
+    }
+    if (!tableHasColumn("CachedMediaItem", "content_rating")) {
+        executeSql("ALTER TABLE CachedMediaItem ADD COLUMN content_rating TEXT")
+    }
+    if (!tableHasColumn("CachedMediaItem", "tags")) {
+        executeSql("ALTER TABLE CachedMediaItem ADD COLUMN tags TEXT")
     }
 }
 
@@ -123,6 +138,9 @@ private val userScopedCacheCreateStatements = listOf(
             production_end_year INTEGER,
             episode_count INTEGER,
             community_rating REAL,
+            genres TEXT,
+            content_rating TEXT,
+            tags TEXT,
             cached_at_epoch_ms INTEGER NOT NULL,
             PRIMARY KEY (server_id, user_id, media_id)
         )

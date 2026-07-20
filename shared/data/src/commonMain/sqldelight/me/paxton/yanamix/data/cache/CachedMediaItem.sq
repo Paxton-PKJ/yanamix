@@ -11,6 +11,10 @@ CREATE TABLE CachedMediaItem (
     production_end_year INTEGER,
     episode_count INTEGER,
     community_rating REAL,
+    -- 列表字段用 U+001F 单元分隔符编码（genre/tag 显示名可含逗号，避免 split 歧义）。
+    genres TEXT,
+    content_rating TEXT,
+    tags TEXT,
     cached_at_epoch_ms INTEGER NOT NULL,
     PRIMARY KEY (server_id, user_id, media_id)
 );
@@ -21,8 +25,9 @@ SELECT * FROM CachedMediaItem WHERE server_id = ? AND user_id = ? AND media_id I
 insertOrReplace:
 INSERT OR REPLACE INTO CachedMediaItem (
     server_id, user_id, media_id, title, type, library_id, overview,
-    runtime_ms, production_year, production_end_year, episode_count, community_rating, cached_at_epoch_ms
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+    runtime_ms, production_year, production_end_year, episode_count, community_rating,
+    genres, content_rating, tags, cached_at_epoch_ms
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
 
 deleteUnreferencedByScope:
 -- IDs are NOT NULL. Materializing the scope's owner set avoids a correlated full scan per candidate row.

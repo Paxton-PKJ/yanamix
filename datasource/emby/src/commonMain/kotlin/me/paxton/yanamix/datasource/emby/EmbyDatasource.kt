@@ -1164,7 +1164,8 @@ internal class EmbyDatasource(
         add(EmbyQueryParameter("EnableImageTypes", embyImageTypes))
         // ChildCount/RecursiveItemCount 为 Emby Fields 门控字段（不请求即返回 null）：媒体卡集数角标依赖它们。
         // Series 用 RecursiveItemCount（全季总集数），Season 用 ChildCount（该季集数）——见 EmbyMediaMapper.toMediaItem。
-        add(EmbyQueryParameter("Fields", "Overview,PrimaryImageAspectRatio,ProviderIds,ImageTags,Genres,Tags,PremiereDate,EndDate,CommunityRating,CriticRating,ChildCount,RecursiveItemCount"))
+        // OfficialRating 门控：推荐信息行「分级」依赖 contentRating；此前 browse 未请求则恒空。
+        add(EmbyQueryParameter("Fields", "Overview,PrimaryImageAspectRatio,ProviderIds,ImageTags,Genres,Tags,PremiereDate,EndDate,CommunityRating,CriticRating,OfficialRating,ChildCount,RecursiveItemCount"))
         page.offset.takeIf { it > 0 }?.let { add(EmbyQueryParameter("StartIndex", it.toString())) }
         page.limit?.let { add(EmbyQueryParameter("Limit", it.toString())) }
         sort?.let { mediaSort ->
@@ -1190,7 +1191,8 @@ internal class EmbyDatasource(
         add(EmbyQueryParameter("EnableImageTypes", embyImageTypes))
         // ChildCount/RecursiveItemCount 为 Emby Fields 门控字段（不请求即不返回）：卡片集数角标依赖它们。
         // Series 用 RecursiveItemCount（全季总集数），Season 用 ChildCount（该季集数）——见 EmbyMediaMapper.toMediaItem。
-        add(EmbyQueryParameter("Fields", "Overview,PrimaryImageAspectRatio,ProviderIds,ImageTags,Genres,Tags,PremiereDate,EndDate,CommunityRating,CriticRating,ChildCount,RecursiveItemCount"))
+        // OfficialRating 与 browse 字段集对齐，保证收藏卡片/元信息行可显示分级。
+        add(EmbyQueryParameter("Fields", "Overview,PrimaryImageAspectRatio,ProviderIds,ImageTags,Genres,Tags,PremiereDate,EndDate,CommunityRating,CriticRating,OfficialRating,ChildCount,RecursiveItemCount"))
         page.offset.takeIf { it > 0 }?.let { add(EmbyQueryParameter("StartIndex", it.toString())) }
         page.limit?.let { add(EmbyQueryParameter("Limit", it.toString())) }
     }

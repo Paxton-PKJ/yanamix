@@ -1250,7 +1250,7 @@ private fun RecommendationPageContent(
             )
         }
 
-        // 第 1 层：信息行（年份 · 类型 · 类别 · 分级 · 评分；缺失字段不产生分隔符，见 recommendationMetaLine）
+        // 第 1 层：信息行（年份 · 类型 · 流派 · 分级 · 评分；缺失字段不产生分隔符，见 recommendationMetaLine）
         if (metaText.isNotEmpty()) {
             RecommendationContentRow(
                 role = role,
@@ -1621,17 +1621,30 @@ internal fun recommendationSettleDurationMillis(
     return (fullDurationMillis * remaining).roundToInt().coerceAtLeast(1)
 }
 
-// 信息行文案：年份 · 类型 · 类别 · 分级 · 评分。缺失字段不加入，joinToString 只在相邻存在项间插分隔符，
-// 天然满足「缺字段不产生分隔符/双分隔符」（§六）。新增用户可见文案经 AppDisplayLanguage 分支（i18n）。
+// 信息行文案：年份 · 类型 · 流派(genres) · 分级 · 评分。缺失字段不加入，joinToString 只在相邻存在项间插分隔符，
+// 天然满足「缺字段不产生分隔符/双分隔符」（§六）。流派有多项时作为同一字段段内连接（不拆成多个 · 段）。
+// 新增用户可见文案经 AppDisplayLanguage 分支（i18n）。
 internal fun recommendationMetaLine(media: MediaItem, language: AppDisplayLanguage): String {
     val parts = buildList {
         media.productionYear?.let { add(it.toString()) }
         if (media.type != MediaType.Unknown) add(media.type.toDisplayLabel(language))
-        media.genres.firstOrNull()?.let { add(it) }
-        media.contentRating?.let { add(it) }
+        media.genres
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .takeIf { it.isNotEmpty() }
+            ?.let { add(it.joinToString(recommendationGenreListSeparator(language))) }
+        media.contentRating?.takeIf { it.isNotBlank() }?.let { add(it) }
         media.communityRating?.let { add("★ ${formatRating(it)}") }
     }
     return parts.joinToString("  ·  ")
+}
+
+/** 信息行内多个流派的连接符：中文用顿号，其它语言用逗号空格，与字段间「 · 」区分。 */
+internal fun recommendationGenreListSeparator(language: AppDisplayLanguage): String = when (language) {
+    AppDisplayLanguage.SimplifiedChinese,
+    AppDisplayLanguage.TraditionalChinese,
+    -> "、"
+    else -> ", "
 }
 
 internal fun recommendationVisibleResourcesReady(

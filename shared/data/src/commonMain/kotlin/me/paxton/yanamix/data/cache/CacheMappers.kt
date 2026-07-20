@@ -33,6 +33,9 @@ internal fun CachedMediaItem.toDomain(images: List<CachedMediaImage>): MediaItem
     productionEndYear = production_end_year?.toInt(),
     images = images.map { it.toDomain() },
     watchedState = null,
+    contentRating = content_rating?.takeIf { it.isNotBlank() },
+    genres = decodeCachedStringList(genres),
+    tags = decodeCachedStringList(tags),
     episodeCount = episode_count?.toInt(),
     communityRating = community_rating,
 )
@@ -41,3 +44,16 @@ internal fun CachedMediaImage.toDomain(): MediaImage = MediaImage(
     url = url,
     kind = runCatching { MediaImageKind.valueOf(kind) }.getOrDefault(MediaImageKind.Primary),
 )
+
+/** 缓存表列表字段分隔符：U+001F，避免 genre/tag 显示名中的逗号被误切。 */
+internal const val CachedStringListSeparator: String = "\u001F"
+
+internal fun encodeCachedStringList(values: List<String>): String? =
+    values.map { it.trim() }.filter { it.isNotEmpty() }.takeIf { it.isNotEmpty() }
+        ?.joinToString(CachedStringListSeparator)
+
+internal fun decodeCachedStringList(raw: String?): List<String> =
+    raw?.split(CachedStringListSeparator)
+        ?.map { it.trim() }
+        ?.filter { it.isNotEmpty() }
+        .orEmpty()

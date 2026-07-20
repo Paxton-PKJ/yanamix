@@ -407,7 +407,7 @@ class LibraryRecommendationPagerDragTest {
             communityRating = 8.5,
         )
         assertEquals(
-            "2024  ·  电影  ·  动作  ·  PG-13  ·  ★ 8.5",
+            "2024  ·  电影  ·  动作、冒险  ·  PG-13  ·  ★ 8.5",
             recommendationMetaLine(movie, AppDisplayLanguage.SimplifiedChinese),
         )
 
@@ -421,6 +421,21 @@ class LibraryRecommendationPagerDragTest {
         assertEquals(
             "2008  ·  剧集  ·  剧情  ·  TV-14  ·  ★ 9.0",
             recommendationMetaLine(series, AppDisplayLanguage.SimplifiedChinese),
+        )
+
+        // 英文语言：多流派用逗号空格连接，字段间仍用「 · 」。
+        assertEquals(
+            "2024  ·  Movie  ·  Action, Adventure  ·  PG-13  ·  ★ 8.5",
+            recommendationMetaLine(
+                mediaItem(
+                    type = MediaType.Movie,
+                    productionYear = 2024,
+                    genres = listOf("Action", "Adventure"),
+                    contentRating = "PG-13",
+                    communityRating = 8.5,
+                ),
+                AppDisplayLanguage.English,
+            ),
         )
     }
 
