@@ -31,6 +31,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
@@ -635,6 +636,16 @@ private const val RecommendationDragCommitFraction: Float = 0.5f
 // internal：供 recommendationPreloadActiveSlots 的并发窗口纯函数单测直接引用同一常量。
 internal const val RecommendationPreloadConcurrency: Int = 3
 
+// 简介固定行数：超出 ellipsis，缺失以 minLines 保留等高空行，翻页信息不跳动。纯呈现参数。
+internal const val RecommendationOverviewLines: Int = 3
+
+// Logo 显示预算（占 hero 宽/高比例）。
+// - maxHeight 给竖条/方形贴高放大（旧 0.22 竖条过小）。
+// - maxWidth 专收横条：过宽会使横条在 Fit 后视觉过大；竖条/方通常先触高度上限，收宽不伤它们。
+// 纯呈现参数。
+internal const val RecommendationLogoMaxWidthFraction: Float = 0.36f
+internal const val RecommendationLogoMaxHeightFraction: Float = 0.38f
+
 // 渲染舞台上一页所处角色：静止当前页 / 过渡中的离场页 / 过渡中的入场页。
 internal enum class RecommendationStageRole { Current, Outgoing, Incoming }
 
@@ -1222,9 +1233,10 @@ private fun RecommendationPageContent(
     val logoUrl = media.images.firstOrNull { it.kind == MediaImageKind.Logo }?.url
     val lightLogoUrl = media.images.firstOrNull { it.kind == MediaImageKind.LogoLight }?.url
     val resolvedLogoUrl = if (useLightLogo) (lightLogoUrl ?: logoUrl) else (logoUrl ?: lightLogoUrl)
-    val logoMaxHeight = heroHeight * 0.22f
-    val logoMaxWidth = heroWidth * 0.62f
+    val logoBounds = recommendationLogoBounds(heroWidth = heroWidth, heroHeight = heroHeight)
     val metaText = recommendationMetaLine(media, AppLanguageSettings.lockedDisplayLanguage)
+    // 简介恒占 3 行槽位：有文案时 ellipsis 截断，无文案时以空串 + minLines 保留等高空行，翻页不跳动。
+    val overviewText = media.overview?.trim().orEmpty()
 
     Column(
         modifier = modifier
@@ -1244,13 +1256,13 @@ private fun RecommendationPageContent(
                 logoUrl = resolvedLogoUrl,
                 loadImages = loadImages,
                 onHeroColor = onHeroColor,
-                logoMaxHeight = logoMaxHeight,
-                logoMaxWidth = logoMaxWidth,
+                logoMaxHeight = logoBounds.maxHeight,
+                logoMaxWidth = logoBounds.maxWidth,
                 onLogoImageTerminal = onLogoImageTerminal,
             )
         }
 
-        // 第 1 层：信息行（年份 · 类型 · 流派 · 分级 · 评分；缺失字段不产生分隔符，见 recommendationMetaLine）
+        // 第 1 层：信息行（评分 · 年份 · 类型 · 流派 · 分级；缺失字段不产生分隔符，见 recommendationMetaLine）
         if (metaText.isNotEmpty()) {
             RecommendationContentRow(
                 role = role,
@@ -1270,24 +1282,23 @@ private fun RecommendationPageContent(
             }
         }
 
-        // 第 2 层：简介
-        media.overview?.takeIf { it.isNotBlank() }?.let { overview ->
-            RecommendationContentRow(
-                role = role,
-                direction = direction,
-                progress = progress,
-                layerIndex = 2,
-                contentTravelPx = contentTravelPx,
-            ) {
-                Text(
-                    text = overview,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = onHeroColor.copy(alpha = 0.7f),
-                    maxLines = 3,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.padding(top = spacingXS),
-                )
-            }
+        // 第 2 层：简介（固定 3 行：超出省略，缺失保留空行）
+        RecommendationContentRow(
+            role = role,
+            direction = direction,
+            progress = progress,
+            layerIndex = 2,
+            contentTravelPx = contentTravelPx,
+        ) {
+            Text(
+                text = overviewText,
+                style = MaterialTheme.typography.bodySmall,
+                color = onHeroColor.copy(alpha = 0.7f),
+                minLines = RecommendationOverviewLines,
+                maxLines = RecommendationOverviewLines,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(top = spacingXS),
+            )
         }
     }
 }
@@ -1331,18 +1342,19 @@ private fun RecommendationLogoOrText(
         }
         return
     }
-    // 有 Logo：预留稳定高度槽位（min=logoMaxHeight），文本→Logo 切换时信息行/简介不跳动（§七 稳定槽位）。
+    // 稳定高度槽位 + sizeIn(max) 内容自适配：不 fillMaxSize，避免横条被撑满宽框后过大、居中显得不靠左。
+    // Fit + BottomStart：在 maxW×maxH 内按原比例缩放，竖条贴高、横条贴宽（受 maxW 约束）、方形贴较短边；
+    // 绘制原点左下，与信息列左对齐。文本→Logo 切换时高度槽稳定（§七）。
     Box(
-        modifier = Modifier.heightIn(min = logoMaxHeight),
+        modifier = Modifier.height(logoMaxHeight),
         contentAlignment = Alignment.BottomStart,
     ) {
         AsyncMediaImage(
             url = logoUrl,
             contentDescription = title,
-            modifier = Modifier
-                .heightIn(min = 40.dp, max = logoMaxHeight)
-                .widthIn(max = logoMaxWidth),
+            modifier = Modifier.sizeIn(maxWidth = logoMaxWidth, maxHeight = logoMaxHeight),
             contentScale = ContentScale.Fit,
+            alignment = Alignment.BottomStart,
             // 与离屏预热同键（fullSize=true→ORIGINAL）：预热命中后渲染直接出图、无额外淡入（§七）。
             fullSize = true,
             loadingContent = { RecommendationLogoText(title, onHeroColor) },
@@ -1621,11 +1633,12 @@ internal fun recommendationSettleDurationMillis(
     return (fullDurationMillis * remaining).roundToInt().coerceAtLeast(1)
 }
 
-// 信息行文案：年份 · 类型 · 流派(genres) · 分级 · 评分。缺失字段不加入，joinToString 只在相邻存在项间插分隔符，
+// 信息行文案：评分 · 年份 · 剧集/电影 · 流派 · 分级。缺失字段不加入，joinToString 只在相邻存在项间插分隔符，
 // 天然满足「缺字段不产生分隔符/双分隔符」（§六）。流派有多项时作为同一字段段内连接（不拆成多个 · 段）。
 // 新增用户可见文案经 AppDisplayLanguage 分支（i18n）。
 internal fun recommendationMetaLine(media: MediaItem, language: AppDisplayLanguage): String {
     val parts = buildList {
+        media.communityRating?.let { add("★ ${formatRating(it)}") }
         media.productionYear?.let { add(it.toString()) }
         if (media.type != MediaType.Unknown) add(media.type.toDisplayLabel(language))
         media.genres
@@ -1634,7 +1647,6 @@ internal fun recommendationMetaLine(media: MediaItem, language: AppDisplayLangua
             .takeIf { it.isNotEmpty() }
             ?.let { add(it.joinToString(recommendationGenreListSeparator(language))) }
         media.contentRating?.takeIf { it.isNotBlank() }?.let { add(it) }
-        media.communityRating?.let { add("★ ${formatRating(it)}") }
     }
     return parts.joinToString("  ·  ")
 }
@@ -1646,6 +1658,22 @@ internal fun recommendationGenreListSeparator(language: AppDisplayLanguage): Str
     -> "、"
     else -> ", "
 }
+
+/**
+ * Logo 最大显示预算（横条/竖条/方形共用上限，非强制铺满）。
+ * 实际绘制用 sizeIn(max) + Fit：竖条贴 maxHeight、横条贴 maxWidth、方形贴较短边；
+ * maxWidth 刻意小于旧宽预算，避免横条在宽槽内被 Fit 撑得过大。
+ */
+internal data class RecommendationLogoBounds(
+    val maxWidth: Dp,
+    val maxHeight: Dp,
+)
+
+internal fun recommendationLogoBounds(heroWidth: Dp, heroHeight: Dp): RecommendationLogoBounds =
+    RecommendationLogoBounds(
+        maxWidth = heroWidth * RecommendationLogoMaxWidthFraction,
+        maxHeight = heroHeight * RecommendationLogoMaxHeightFraction,
+    )
 
 internal fun recommendationVisibleResourcesReady(
     primaryTerminal: Boolean,

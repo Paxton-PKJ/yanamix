@@ -1,5 +1,6 @@
 package me.paxton.yanamix.feature.library
 
+import androidx.compose.ui.unit.dp
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -395,7 +396,7 @@ class LibraryRecommendationPagerDragTest {
         assertTrue(recommendationVisibleResourcesReady(primaryTerminal = true, logoTerminal = true))
     }
 
-    // ── §六 信息行拼接：顺序（年份·类型·类别·分级·评分）与缺失字段无多余分隔符 ─────────
+    // ── §六 信息行拼接：顺序（评分·年份·类型·流派·分级）与缺失字段无多余分隔符 ─────────
 
     @Test
     fun metaLineOrdersFieldsAndUsesLocalizedTypeLabel() {
@@ -407,7 +408,7 @@ class LibraryRecommendationPagerDragTest {
             communityRating = 8.5,
         )
         assertEquals(
-            "2024  ·  电影  ·  动作、冒险  ·  PG-13  ·  ★ 8.5",
+            "★ 8.5  ·  2024  ·  电影  ·  动作、冒险  ·  PG-13",
             recommendationMetaLine(movie, AppDisplayLanguage.SimplifiedChinese),
         )
 
@@ -419,13 +420,13 @@ class LibraryRecommendationPagerDragTest {
             communityRating = 9.0,
         )
         assertEquals(
-            "2008  ·  剧集  ·  剧情  ·  TV-14  ·  ★ 9.0",
+            "★ 9.0  ·  2008  ·  剧集  ·  剧情  ·  TV-14",
             recommendationMetaLine(series, AppDisplayLanguage.SimplifiedChinese),
         )
 
         // 英文语言：多流派用逗号空格连接，字段间仍用「 · 」。
         assertEquals(
-            "2024  ·  Movie  ·  Action, Adventure  ·  PG-13  ·  ★ 8.5",
+            "★ 8.5  ·  2024  ·  Movie  ·  Action, Adventure  ·  PG-13",
             recommendationMetaLine(
                 mediaItem(
                     type = MediaType.Movie,
@@ -441,19 +442,32 @@ class LibraryRecommendationPagerDragTest {
 
     @Test
     fun metaLineOmitsMissingFieldsWithoutDoubleSeparators() {
-        // 仅年份 + 评分，类型 Unknown、无类别、无分级：中间不出现空段或双分隔符。
+        // 仅评分 + 年份，类型 Unknown、无类别、无分级：中间不出现空段或双分隔符；顺序仍是评分在前。
         val sparse = mediaItem(
             type = MediaType.Unknown,
             productionYear = 2024,
             communityRating = 8.5,
         )
-        assertEquals("2024  ·  ★ 8.5", recommendationMetaLine(sparse, AppDisplayLanguage.SimplifiedChinese))
+        assertEquals("★ 8.5  ·  2024", recommendationMetaLine(sparse, AppDisplayLanguage.SimplifiedChinese))
     }
 
     @Test
     fun metaLineIsEmptyWhenNoFieldsPresent() {
         val empty = mediaItem(type = MediaType.Unknown)
         assertEquals("", recommendationMetaLine(empty, AppDisplayLanguage.SimplifiedChinese))
+    }
+
+    @Test
+    fun logoBoundsFavorHeightForPortraitAndCapWidthForLandscape() {
+        // 竖条靠更高 maxHeight；横条靠更紧的 maxWidth，避免宽槽 Fit 后过大。
+        val bounds = recommendationLogoBounds(heroWidth = 400.dp, heroHeight = 200.dp)
+        assertEquals(400.dp * RecommendationLogoMaxWidthFraction, bounds.maxWidth)
+        assertEquals(200.dp * RecommendationLogoMaxHeightFraction, bounds.maxHeight)
+        assertTrue(RecommendationLogoMaxHeightFraction > 0.22f, "竖条 logo 高度预算应高于旧 0.22")
+        assertTrue(
+            RecommendationLogoMaxWidthFraction < 0.5f,
+            "横条 logo 宽度预算应明显收紧，避免铺满宽槽",
+        )
     }
 
     private fun mediaItem(
