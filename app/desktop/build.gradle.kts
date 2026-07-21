@@ -12,7 +12,9 @@ dependencies {
     implementation(project(":shared:app-shell"))
     implementation(project(":shared:data"))
     implementation(project(":shared:platform:desktop"))
+    implementation(project(":shared:video-player:video-player-api"))
     implementation(project(":shared:video-player:video-player-backend-mpv"))
+    implementation(project(":shared:video-player:video-player-backend-mediamp"))
     implementation(project(":datasource:emby"))
 
     implementation(compose.desktop.currentOs)
@@ -22,6 +24,11 @@ dependencies {
     // 在隐藏系统标题栏的同时保留 DWM 提供的系统窗口动画、阴影、Aero Snap 与原生缩放。
     implementation(libs.jna)
     implementation(libs.jna.platform)
+
+    // MediaMP Windows x64 native runtime（libmpv/ffmpeg/mediampv.dll，GPLv3）：仅运行期需要，
+    // MpvMediampPlayer 首次创建时从该 classpath jar 零配置解包 DLL。与旧后端的 Paxton-PKJ LGPL
+    // libmpv 互不冲突——单次进程只初始化被选后端。
+    runtimeOnly(libs.mediamp.mpv.runtime.windows.x64)
 }
 
 val unpackWindowsLibmpv = ":shared:video-player:video-player-backend-mpv:unpackWindowsLibmpv"
@@ -46,6 +53,15 @@ tasks.withType<JavaExec>().configureEach {
     dependsOn(unpackWindowsLibmpv)
     jvmArgs("-Dyanamix.mpv.windows.dll=${windowsLibmpvBinDir.file("libmpv-2.dll").asFile.absolutePath}")
     desktopCacheDir?.let { jvmArgs("-Dyanamix.desktop.cacheDir=$it") }
+    // 播放器后端切换透传：`gradlew :app:desktop:run -Pyanamix.player.backend=mpv` 切回旧 --wid 后端；
+    // 缺省走 main.kt 的默认（mediamp）。providers.gradleProperty 为配置缓存友好写法（属性值
+    // 变化会正确失效缓存），argument provider 在执行期求值。
+    val backendProperty = providers.gradleProperty("yanamix.player.backend")
+    jvmArgumentProviders.add(
+        CommandLineArgumentProvider {
+            backendProperty.orNull?.let { listOf("-Dyanamix.player.backend=$it") } ?: emptyList()
+        },
+    )
     environment(
         "PATH",
         windowsLibmpvBinDir.asFile.absolutePath + System.getProperty("path.separator") + System.getenv("PATH").orEmpty(),

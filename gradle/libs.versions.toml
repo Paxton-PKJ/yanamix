@@ -22,6 +22,8 @@ kotlinx-coroutines = "1.11.0"
 ktor = "3.4.3"
 material3 = "1.11.0-alpha07"
 materialKolor = "2.1.1"
+# MediaMP（mpv Render API 后端）版本集中管理：升级仅改此处。制品来自 Maven Central org.openani.mediamp。
+mediamp = "0.2.0"
 navigation3 = "1.0.0-alpha05"
 reorderable = "3.1.0"
 serialization = "1.9.0"
@@ -72,6 +74,11 @@ coil-core = { module = "io.coil-kt.coil3:coil", version.ref = "coil" }
 coil-network-core = { module = "io.coil-kt.coil3:coil-network-core", version.ref = "coil" }
 coil-network-ktor = { module = "io.coil-kt.coil3:coil-network-ktor3", version.ref = "coil" }
 material-kolor = { module = "com.materialkolor:material-kolor", version.ref = "materialKolor" }
+# MediaMP：mediamp-api（MediampPlayer 接口）、mediamp-mpv（mpv Render API 后端 + Compose surface）、
+# mediamp-mpv-runtime-windows-x64（Windows x64 native runtime：libmpv/ffmpeg/mediampv.dll，GPLv3）。
+mediamp-api = { module = "org.openani.mediamp:mediamp-api", version.ref = "mediamp" }
+mediamp-mpv = { module = "org.openani.mediamp:mediamp-mpv", version.ref = "mediamp" }
+mediamp-mpv-runtime-windows-x64 = { module = "org.openani.mediamp:mediamp-mpv-runtime-windows-x64", version.ref = "mediamp" }
 reorderable = { module = "sh.calvin.reorderable:reorderable", version.ref = "reorderable" }
 android-gradlePlugin = { module = "com.android.tools.build:gradle", version.ref = "agp" }
 kotlin-gradlePlugin = { module = "org.jetbrains.kotlin:kotlin-gradle-plugin", version.ref = "kotlin" }

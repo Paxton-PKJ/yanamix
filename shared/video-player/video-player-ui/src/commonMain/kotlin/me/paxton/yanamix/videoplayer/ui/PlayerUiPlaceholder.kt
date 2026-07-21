@@ -33,7 +33,9 @@ import me.paxton.yanamix.videoplayer.api.SelectedTrackState
  * 平台特定的播放器 Surface 内容实现
  *
  * - Android 端：使用 Box { SurfaceView + PlayerOverlayContent } 叠加布局
- * - 桌面端：mpv child window 留在应用页面区域，控制层用透明 overlay 叠加并跟随页面 bounds
+ * - 桌面端（mpv --wid 后端）：mpv child window 留在应用页面区域，控制层用透明 overlay 叠加并跟随页面 bounds
+ * - 桌面端（Compose 画布后端，如 MediaMP Render API）：宿主注入 videoSurface，视频与控制层同在主窗口
+ *   Compose 树内 Box 叠加，无独立 overlay 窗口
  */
 @Composable
 internal expect fun PlatformPlayerSurfaceContent(
@@ -73,6 +75,10 @@ internal expect fun PlatformPlayerSurfaceContent(
     batteryPercent: Int?,
     currentSpeed: PlaybackSpeed,
     onSpeedSelected: ((Float) -> Unit)?,
+    // 后端注入的视频画布 Composable（Compose 画布渲染路径，如 MediaMP Render API）。
+    // null=当前后端使用平台原生 surface（Android SurfaceView / 桌面 --wid child window），
+    // 走各平台既有宿主；非 null 且后端 renderPaths 含 ComposeCanvas 时桌面端改走 Box 叠加布局。
+    videoSurface: (@Composable (MediaPlayer, Modifier) -> Unit)?,
 )
 
 @Composable
@@ -92,6 +98,9 @@ fun VideoPlayerUi(
     danmakuPanelContent: (@Composable () -> Unit)? = null,
     danmakuIconState: PlayerDanmakuIconState = PlayerDanmakuIconState.EnabledUnmatched,
     interactionOptions: PlayerOverlayInteractionOptions = PlayerOverlayInteractionOptions(),
+    // 后端注入的视频画布（见 PlatformPlayerSurfaceContent.videoSurface）。由应用入口按所选后端下发，
+    // 经 PlayerRoute 原样透传；默认 null 保持既有平台 surface 行为（零回归）。
+    videoSurface: (@Composable (MediaPlayer, Modifier) -> Unit)? = null,
 ) {
     val playerState by player.state.collectAsState()
     val coroutineScope = rememberCoroutineScope()
@@ -297,6 +306,7 @@ fun VideoPlayerUi(
                 } else {
                     null
                 },
+                videoSurface = videoSurface,
             )
         }
     }

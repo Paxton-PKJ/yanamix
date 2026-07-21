@@ -1,0 +1,90 @@
+package me.paxton.yanamix.videoplayer.backend.mediamp
+
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertIs
+import kotlin.test.assertTrue
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
+import me.paxton.yanamix.videoplayer.api.PlayerEvent
+import me.paxton.yanamix.videoplayer.api.PlayerResult
+import me.paxton.yanamix.videoplayer.api.PlayerState
+import me.paxton.yanamix.videoplayer.api.DesktopComposeCanvasPlayerSurface
+import me.paxton.yanamix.videoplayer.api.PlayerSurfaceRequest
+
+/**
+ * 真实 native runtime 冒烟测试：验证 Windows 工厂能加载 MediaMP runtime（classpath 零配置提取）、
+ * 创建/释放播放器且 surface 协议成立。无媒体播放（无网络/文件依赖），只覆盖生命周期与协议面。
+ *
+ * 非 Windows 环境跳过（该工厂在其它平台不会被 platformMediampMediaPlayerFactory 选中）。
+ */
+class WindowsMediampSmokeTest {
+    private val isWindows = "windows" in System.getProperty("os.name").orEmpty().lowercase()
+
+    @Test
+    fun createBindReleaseLifecycle() {
+        if (!isWindows) return
+        runBlocking {
+            val factory = WindowsMediampMediaPlayerFactory()
+            assertTrue(factory.capabilities.supportsSurfaceBinding)
+
+            val player = withTimeout(60_000) { factory.createPlayer() }
+            try {
+                assertEquals(PlayerState.Idle, player.state.value)
+
+                val bind = player.bindSurface(PlayerSurfaceRequest(DesktopComposeCanvasPlayerSurface()))
+                val handle = assertIs<PlayerResult.Success<me.paxton.yanamix.videoplayer.api.PlayerSurfaceHandle>>(bind).value
+
+                assertIs<PlayerResult.Success<Unit>>(player.unbindSurface(handle))
+            } finally {
+                val release = withContext(Dispatchers.IO) { player.release() }
+                assertIs<PlayerResult.Success<Unit>>(release)
+            }
+            assertEquals(PlayerState.Released, player.state.value)
+
+            // release 后所有操作显式失败，不静默成功。
+            val afterRelease = player.play()
+            assertIs<PlayerResult.Failure>(afterRelease)
+        }
+    }
+
+    @Test
+    fun surfaceBindingRejectsWrongSurfaceType() {
+        if (!isWindows) return
+        runBlocking {
+            val factory = WindowsMediampMediaPlayerFactory()
+            val player = withTimeout(60_000) { factory.createPlayer() }
+            try {
+                val wrongSurface = object : me.paxton.yanamix.videoplayer.api.PlayerSurface {}
+                val result = player.bindSurface(PlayerSurfaceRequest(wrongSurface))
+                val failure = assertIs<PlayerResult.Failure>(result)
+                assertIs<me.paxton.yanamix.videoplayer.api.PlayerError.SurfaceBindingFailed>(failure.error)
+            } finally {
+                withContext(Dispatchers.IO) { player.release() }
+            }
+        }
+    }
+
+    @Test
+    fun bindEmitsSurfaceChangedEventForAutoplayChain() {
+        if (!isWindows) return
+        runBlocking {
+            val factory = WindowsMediampMediaPlayerFactory()
+            val player = withTimeout(60_000) { factory.createPlayer() }
+            try {
+                player.bindSurface(PlayerSurfaceRequest(DesktopComposeCanvasPlayerSurface()))
+                // events 带 replay：bind 先行、订阅在后也必须能读到 SurfaceChanged（宿主 autoplay 链依赖）。
+                withTimeout(10_000) {
+                    player.events.first { event ->
+                        event is PlayerEvent.SurfaceChanged && event.handle != null
+                    }
+                }
+            } finally {
+                withContext(Dispatchers.IO) { player.release() }
+            }
+        }
+    }
+}

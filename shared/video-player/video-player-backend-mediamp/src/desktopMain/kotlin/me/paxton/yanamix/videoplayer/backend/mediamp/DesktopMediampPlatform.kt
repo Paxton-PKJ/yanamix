@@ -1,0 +1,65 @@
+package me.paxton.yanamix.videoplayer.backend.mediamp
+
+import kotlin.coroutines.EmptyCoroutineContext
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import me.paxton.yanamix.videoplayer.api.MediaPlayer
+import me.paxton.yanamix.videoplayer.api.MediaPlayerFactory
+import org.openani.mediamp.mpv.MPVHandle
+import org.openani.mediamp.mpv.MPVLog
+import org.openani.mediamp.mpv.MpvMediampPlayer
+
+internal actual fun platformMediampMediaPlayerFactory(): MediaPlayerFactory {
+    val osName = System.getProperty("os.name").orEmpty()
+    return if ("windows" in osName.lowercase()) {
+        WindowsMediampMediaPlayerFactory()
+    } else {
+        // 本阶段仅接入 Windows（任务范围）；MediaMP 自身具备 macOS/Linux 后端，未来平台接入时
+        // 在此分支补充对应实现与 runtime 依赖即可，公共架构不变。
+        UnavailableMediampMediaPlayerFactory(
+            reason = "MediaMP desktop backend is wired for Windows only in this stage (os.name=$osName).",
+        )
+    }
+}
+
+internal class WindowsMediampMediaPlayerFactory : MediaPlayerFactory {
+    override val capabilities = mediampWindowsCapabilities()
+
+    override suspend fun createPlayer(): MediaPlayer {
+        installMediampLogBridge()
+        // MpvMediampPlayer 构造会加载 native runtime（零配置路径：首个实例创建时从 classpath 的
+        // mediamp-mpv-runtime-windows-x64 jar 解包 DLL）并执行 mpv_create/initialize，
+        // 属阻塞型初始化工作，切到 IO 线程避免卡住 Compose 主线程。
+        val mediampPlayer = withContext(Dispatchers.IO) {
+            // context 参数仅 Android 使用（native 层只对其做 global ref），桌面端传占位对象。
+            MpvMediampPlayer(context = Any(), parentCoroutineContext = EmptyCoroutineContext)
+        }
+        return DesktopMediampMediaPlayer(
+            mediamp = mediampPlayer,
+            capabilities = capabilities,
+        )
+    }
+}
+
+private val logBridgeInstalled = java.util.concurrent.atomic.AtomicBoolean(false)
+
+/**
+ * 把 MediaMP 后端（mpv 本体 / JNI 层 / mediamp Kotlin 层）的日志统一桥接到 System.err，
+ * 与现有 WindowsMpvLogSink 的落点一致，便于排查。仅安装一次（MPVLog 为全局单槽 handler）。
+ *
+ * V/DEBUG/TRACE 级别不输出：这是日志冗长度过滤（mpv verbose 级别每帧多条），不改变任何
+ * 播放行为，错误与告警全部保留。
+ */
+private fun installMediampLogBridge() {
+    if (!logBridgeInstalled.compareAndSet(false, true)) return
+    MPVHandle.setLogHandler { message ->
+        if (message.level <= MPVLog.INFO) {
+            val severity = when {
+                message.level <= MPVLog.ERROR -> "error"
+                message.level <= MPVLog.WARN -> "warn"
+                else -> "info"
+            }
+            System.err.println("[Yanamix mediamp][$severity][${message.prefix}] ${message.line}")
+        }
+    }
+}

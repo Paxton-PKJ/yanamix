@@ -65,6 +65,9 @@ fun PlayerRoute(
     // comes from the overlay's PlayerEpisodeContext (opaque to the player layer); the host resolves it
     // against the active server and re-enters playback (resume from history).
     onPlayEpisode: ((MediaRef) -> Unit)? = null,
+    // 后端注入的视频画布 Composable（Compose 画布渲染路径，如 MediaMP Render API）。由应用入口按
+    // 所选后端下发（backend 选择的唯一装配点），原样透传给 VideoPlayerUi；null=既有平台 surface。
+    videoSurface: (@Composable (MediaPlayer, androidx.compose.ui.Modifier) -> Unit)? = null,
 ) {
     // The active media shown by the player UI. Created once and re-load()ed on episode switch, so the
     // surface binding and desktop native fullscreen controller survive the switch (a route teardown
@@ -213,6 +216,7 @@ fun PlayerRoute(
                         )
                     } ?: PlayerDanmakuIconState.Disabled,
                     interactionOptions = interactionConfig.toOverlayOptions(),
+                    videoSurface = videoSurface,
                 )
             }
             else -> LoadingState(message = "正在准备播放…")

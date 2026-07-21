@@ -210,6 +210,10 @@ fun YanamixApp(
     onPortraitPlayerNavigationRequested: () -> Unit = {},
     systemBackHandler: @Composable (enabled: Boolean, onBack: () -> Unit) -> Unit = { _, _ -> },
     onPlayerFullscreenChanged: (Boolean) -> Unit = {},
+    // 后端注入的播放器视频画布 Composable（Compose 画布渲染路径，如 MediaMP Render API）。
+    // 与 playerBackendModule 在同一装配点（应用入口）下发，保持后端选择的单一事实源；
+    // null=当前后端使用平台原生 surface，播放器 UI 走既有路径（零回归）。
+    playerVideoSurface: (@Composable (me.paxton.yanamix.videoplayer.api.MediaPlayer, androidx.compose.ui.Modifier) -> Unit)? = null,
 ) {
     val dataDiagnosticsConfig = if (datasourceModule != null) {
         DataDiagnosticsConfig.emby(playerBackendDiagnosticsConfig)
@@ -241,6 +245,7 @@ fun YanamixApp(
                     onPortraitPlayerNavigationRequested = onPortraitPlayerNavigationRequested,
                     systemBackHandler = systemBackHandler,
                     onPlayerFullscreenChanged = onPlayerFullscreenChanged,
+                    playerVideoSurface = playerVideoSurface,
                 )
             }
         }
@@ -292,6 +297,12 @@ data class PlayerBackendDiagnosticsConfig(
         fun mpv(): PlayerBackendDiagnosticsConfig = PlayerBackendDiagnosticsConfig(
             playerBackend = "MpvMediaPlayer (video-player-backend-mpv)",
             stageDescription = "正式入口默认使用 mpv 后端；native runtime 与真实播放验证继续按 Stage 6 门禁推进。",
+        )
+
+        fun mediamp(): PlayerBackendDiagnosticsConfig = PlayerBackendDiagnosticsConfig(
+            playerBackend = "MediampMediaPlayer (video-player-backend-mediamp)",
+            stageDescription = "Windows 桌面使用 MediaMP mpv Render API 后端（视频渲染于主窗口 Compose 画布内）；" +
+                "旧 mpv --wid 后端保留，可经 -Dyanamix.player.backend=mpv 切回。",
         )
     }
 }
@@ -375,6 +386,7 @@ private fun AppShell(
     onPortraitPlayerNavigationRequested: () -> Unit,
     systemBackHandler: @Composable (enabled: Boolean, onBack: () -> Unit) -> Unit,
     onPlayerFullscreenChanged: (Boolean) -> Unit,
+    playerVideoSurface: (@Composable (me.paxton.yanamix.videoplayer.api.MediaPlayer, androidx.compose.ui.Modifier) -> Unit)?,
 ) {
     val appScope = rememberCoroutineScope()
     val nav = remember(appScope) { AppNavigationState(holderScope = appScope) }
@@ -1646,6 +1658,7 @@ private fun AppShell(
                                     onPlayEpisode = { episodeRef ->
                                         nav.replaceCurrent(AppRoute.Player(episodeRef, resume = true))
                                     },
+                                    videoSurface = playerVideoSurface,
                                 )
                             }
                         }
