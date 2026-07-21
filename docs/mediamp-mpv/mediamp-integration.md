@@ -139,10 +139,30 @@
 
 ## 8. 后端切换（新旧共存）
 
-- 默认 `mediamp`；`gradlew :app:desktop:run -Pyanamix.player.backend=mpv`（或打包后
-  `-Dyanamix.player.backend=mpv`）切回旧 mpv `--wid` + 透明 Overlay 窗口路径。
+### 8.1 应用内切换（主入口）
+
+- 桌面「设置 → 播放器」子页提供后端单选（MediaMP / mpv），默认 MediaMP；选择持久化于
+  `SettingsStore` 键 `player.backend`（`RealPlayerBackendSettingsRepository`）。
+- **生效语义：下次进入播放页时生效**，不热替换正在播放的实例。原因：播放器实例本就在进入播放页时
+  由 `PlayerRoute` 的 `LaunchedEffect(Unit)` 创建；`SettingsDrivenMediaPlayerFactory`（`app/desktop`
+  装配的委托工厂）在每次 `createPlayer()` 读取当前设置并委托对应后端工厂。子页文案已明示该语义。
+- 装配要点（`app/desktop/main.kt`）：
+  - 委托工厂持有 mediamp + mpv 两个真实工厂；`createPlayer()` 按持久化设置（或调试覆盖）委托，
+    并经 `onBackendActivated` 回写「当前活跃后端」供全屏策略/诊断分流。
+  - `capabilities`（Emby 协商 profile 来源）在**首个播放器创建前**跟随设置；创建后固定为最近一次
+    创建所用后端，直到下次 `createPlayer` 重读——保证换集（同一实例 prepare+load）的协商 profile 与
+    正在使用的后端一致。
+  - `MediampVideoSurface` 恒注入：桌面播放器 UI 按 `player.capabilities.renderPaths` 分流，mediamp
+    （ComposeCanvas）才调用它、mpv（DesktopChildWindow）走 `--wid` + Overlay 路径不调用它。
+  - 全屏按活跃后端分流：mediamp 切 Compose `WindowPlacement`，mpv 维持 `Win32PlayerFullscreenController`。
+- 该子页仅桌面注册入口（Android/TV 后端固定，主页整行隐藏）。
+
+### 8.2 调试覆盖（逃生口）
+
+- `-Dyanamix.player.backend=mpv|mediamp`（run 任务经 `-P` 透传）显式指定时**优先于应用内设置**，
+  用于快速定位；未指定（默认）走应用内设置。
+- 启动日志 `[Yanamix] player backend override = ...` 播报是否存在覆盖。
 - 旧后端 `video-player-backend-mpv` 代码零修改，编译、测试、运行路径完整保留。
-- 启动日志 `[Yanamix] player backend = ...` 播报实际选中的后端。
 - 两套 libmpv DLL（MediaMP runtime jar 解包版 / Paxton-PKJ zip 解包版）互不冲突：单次进程只初始化
   被选后端的 native 库。
 

@@ -16,4 +16,10 @@ fun mediampPlayerBackendModule(): Module = module {
     single { platformMediampMediaPlayerFactory() } bind MediaPlayerFactory::class
 }
 
+/**
+ * 供宿主自行装配（如运行期后端切换的委托工厂）时获取 MediaMP 平台工厂的公开入口；
+ * 与 [mediampPlayerBackendModule] 返回同一平台解析结果。
+ */
+fun mediampMediaPlayerFactory(): MediaPlayerFactory = platformMediampMediaPlayerFactory()
+
 internal expect fun platformMediampMediaPlayerFactory(): MediaPlayerFactory

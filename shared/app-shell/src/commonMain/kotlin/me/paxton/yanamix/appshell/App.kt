@@ -61,6 +61,8 @@ import me.paxton.yanamix.data.danmaku.DanmakuSettingsRepository
 import me.paxton.yanamix.data.danmaku.DanmakuUseCase
 import me.paxton.yanamix.platform.api.storage.TokenStore
 import me.paxton.yanamix.data.danmaku.danmakuModule
+import me.paxton.yanamix.data.player.PlayerBackendSettingsRepository
+import me.paxton.yanamix.data.player.playerBackendSettingsModule
 import me.paxton.yanamix.data.player.PlayerInteractionSettingsRepository
 import me.paxton.yanamix.data.player.playerInteractionModule
 import me.paxton.yanamix.danmaku.source.dandanplay.dandanplayModule as dandanplayProviderModule
@@ -123,6 +125,7 @@ import me.paxton.yanamix.feature.settings.AggregationSettingsStateHolder
 import me.paxton.yanamix.feature.settings.appearance.AppearanceRoute
 import me.paxton.yanamix.feature.settings.appearance.AppearanceStateHolder
 import me.paxton.yanamix.feature.settings.PlayerInteractionSettingsRoute
+import me.paxton.yanamix.feature.settings.PlayerBackendSettingsRoute
 import me.paxton.yanamix.feature.settings.DanmakuSettingsRoute
 import me.paxton.yanamix.feature.settings.DanmakuSettingsStateHolder
 import me.paxton.yanamix.platform.api.PlatformServices
@@ -228,6 +231,7 @@ fun YanamixApp(
         datasourceModule,
         danmakuModule,
         playerInteractionModule,
+        playerBackendSettingsModule,
         dandanplayProviderModule,
         dandanplayCompatibleModule,
     )
@@ -403,6 +407,7 @@ private fun AppShell(
     val danmakuUseCase = koinInject<DanmakuUseCase>()
     val danmakuSettingsRepository = koinInject<DanmakuSettingsRepository>()
     val playerInteractionSettingsRepository = koinInject<PlayerInteractionSettingsRepository>()
+    val playerBackendSettingsRepository = koinInject<PlayerBackendSettingsRepository>()
     val danmakuFontStore = koinInject<DanmakuFontStore>()
     val tokenStore = koinInject<TokenStore>()
     val appLogger = getKoin().getOrNull<AppLogger>()
@@ -1400,6 +1405,13 @@ private fun AppShell(
                                 onNavigateToInteraction = { nav.navigateTo(AppRoute.PlayerInteractionSettings) },
                                 onNavigateToDanmaku = { nav.navigateTo(AppRoute.DanmakuSettings) },
                                 onNavigateToAggregation = { nav.navigateTo(AppRoute.AggregationSettings) },
+                                // 播放器子页仅桌面提供（后端选择当前只在桌面装配了双后端；Android/TV
+                                // 后端固定 → 传 null，主页入口整行隐藏）。
+                                onNavigateToPlayerBackend = if (uiFormFactor == UiFormFactor.Desktop) {
+                                    { nav.navigateTo(AppRoute.PlayerBackendSettings) }
+                                } else {
+                                    null
+                                },
                             )
                         }
                     }
@@ -1507,6 +1519,23 @@ private fun AppShell(
                             Box(Modifier.fillMaxSize().padding(backAwarePadding)) {
                                 PlayerInteractionSettingsRoute(
                                     repository = playerInteractionSettingsRepository,
+                                )
+                            }
+                        }
+                    }
+                    // 播放器设置（桌面播放后端选择）：作为可入栈子页登记，从设置页进入（仅桌面注册入口）。
+                    entry<AppRoute.PlayerBackendSettings> {
+                        PageBackAction(
+                            backLabel = AppRoute.PlayerBackendSettings.backLabel(strings) ?: strings.back,
+                            onBack = { nav.goBack() },
+                            layout = navigationLayout,
+                            contentPadding = padding,
+                            contentTopInset = windowContentTopPadding,
+                            compactTopAvoidance = true,
+                        ) { backAwarePadding ->
+                            Box(Modifier.fillMaxSize().padding(backAwarePadding)) {
+                                PlayerBackendSettingsRoute(
+                                    repository = playerBackendSettingsRepository,
                                 )
                             }
                         }
@@ -2058,6 +2087,7 @@ private fun AppRoute.backLabel(strings: AppShellStrings): String? = when (this) 
     is AppRoute.AppearanceSettings -> "返回设置"
     is AppRoute.AggregationSettings -> strings.backToSettings
     is AppRoute.PlayerInteractionSettings -> strings.backToSettings
+    is AppRoute.PlayerBackendSettings -> strings.backToSettings
     is AppRoute.DanmakuSettings -> strings.backToSettings
     AppRoute.Splash,
     AppRoute.ServerManagement,
