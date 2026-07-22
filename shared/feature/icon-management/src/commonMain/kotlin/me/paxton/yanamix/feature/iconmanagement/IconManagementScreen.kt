@@ -133,19 +133,12 @@ private fun IconManagementContent(
     }.orEmpty()
 
     Column(modifier = Modifier.fillMaxSize().padding(horizontal = spacingL, vertical = spacingS)) {
+        // 页面标题已上移至 PageBackAction 顶栏与返回同行；页级菜单仍在正文顶行靠右。
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(spacingS),
+            horizontalArrangement = Arrangement.End,
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text(
-                text = when (mode) {
-                    IconManagementMode.ManageOnly -> strings.manageTitle
-                    is IconManagementMode.PickForServer -> strings.pickTitle
-                },
-                style = MaterialTheme.typography.headlineMedium,
-                modifier = Modifier.weight(1f),
-            )
             Box {
                 YanamixIconButton(
                     onClick = { pageMenuExpanded = true },

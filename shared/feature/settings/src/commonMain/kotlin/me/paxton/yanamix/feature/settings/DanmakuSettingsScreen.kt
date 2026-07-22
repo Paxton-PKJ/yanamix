@@ -85,11 +85,7 @@ fun DanmakuSettingsScreen(
             .fillMaxSize()
             .verticalScroll(rememberScrollState()),
     ) {
-        Text(
-            text = localizedAppText(simplifiedChinese = "弹幕", english = "Danmaku"),
-            style = MaterialTheme.typography.headlineMedium,
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
-        )
+        // 页面标题已上移至 PageBackAction 顶栏与返回同行。
 
         SectionHeader(title = localizedAppText(simplifiedChinese = "弹幕源", english = "Danmaku sources"))
         YanamixSwitchRow(

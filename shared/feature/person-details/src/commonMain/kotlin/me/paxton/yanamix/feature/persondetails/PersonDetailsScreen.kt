@@ -68,6 +68,8 @@ fun PersonDetailsScreen(
         is PersonDetailsUiState.Content -> YanamixRefreshablePage(
             isRefreshing = state.isRefreshing,
             onRefresh = onRefresh,
+            // 刷新与返回同行由 app-shell PageBackAction.trailingAction 承载，抑制默认右上角浮层。
+            showOverlayButton = false,
         ) {
             PersonDetailsContent(
                 detail = state.detail,

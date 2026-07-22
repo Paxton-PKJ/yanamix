@@ -18,7 +18,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalLayoutDirection
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import me.paxton.yanamix.domain.id.MediaRef
 import me.paxton.yanamix.domain.media.Genre
@@ -57,6 +56,8 @@ fun LibraryBrowserScreen(
         is LibraryBrowserUiState.Content -> YanamixRefreshablePage(
             isRefreshing = state.content.isRefreshing,
             onRefresh = onRefresh,
+            // 刷新与返回同行由 app-shell PageBackAction.trailingAction 承载，抑制默认右上角浮层。
+            showOverlayButton = false,
         ) {
             LibraryBrowserBody(
                 content = state.content,
@@ -86,9 +87,10 @@ fun MediaListScreen(
         is MediaListUiState.Content -> YanamixRefreshablePage(
             isRefreshing = state.isRefreshing,
             onRefresh = onRefresh,
+            // 刷新与返回同行由 app-shell PageBackAction.trailingAction 承载，抑制默认右上角浮层。
+            showOverlayButton = false,
         ) {
             MediaListContent(
-                title = state.title,
                 items = state.items,
                 strings = strings,
                 onMediaClick = onMediaClick,
@@ -119,17 +121,16 @@ private fun LibraryBrowserBody(
             .fillMaxSize()
             .padding(
                 start = startInset + spacingL,
-                top = topInset + 12.dp,
+                // 库名标题已上移至 PageBackAction 顶栏与返回同行，正文顶距收紧。
+                top = topInset + spacingS,
                 end = endInset + spacingL,
             ),
     ) {
-        PageTitle(title = content.libraryName)
         YanamixSegmentedControl(
             options = LibraryBrowserTab.entries,
             selected = content.selectedTab,
             label = { tab -> strings.tabLabel(tab) },
             onSelected = onTabSelected,
-            modifier = Modifier.padding(top = spacingM),
         )
         Spacer(modifier = Modifier.height(spacingM))
 
@@ -163,7 +164,6 @@ private fun LibraryBrowserBody(
 
 @Composable
 private fun MediaListContent(
-    title: String,
     items: List<MediaItem>,
     strings: LibraryBrowserStrings,
     onMediaClick: (MediaRef) -> Unit,
@@ -174,17 +174,16 @@ private fun MediaListContent(
     val endInset = contentPadding.calculateEndPadding(layoutDirection)
     val topInset = contentPadding.calculateTopPadding()
     val bottomInset = contentPadding.calculateBottomPadding()
-    Column(
+    // 列表标题已上移至 PageBackAction 顶栏；正文直接铺网格。
+    Box(
         modifier = Modifier
             .fillMaxSize()
             .padding(
                 start = startInset + spacingL,
-                top = topInset + 12.dp,
+                top = topInset + spacingS,
                 end = endInset + spacingL,
             ),
     ) {
-        PageTitle(title = title)
-        Spacer(modifier = Modifier.height(spacingM))
         MediaGrid(
             items = items,
             emptyMessage = strings.emptyMediaList,
@@ -192,19 +191,6 @@ private fun MediaListContent(
             onMediaClick = onMediaClick,
         )
     }
-}
-
-@Composable
-private fun PageTitle(
-    title: String,
-) {
-    Text(
-        text = title,
-        style = MaterialTheme.typography.headlineMedium,
-        maxLines = 1,
-        overflow = TextOverflow.Ellipsis,
-        modifier = Modifier.fillMaxWidth(),
-    )
 }
 
 @Composable

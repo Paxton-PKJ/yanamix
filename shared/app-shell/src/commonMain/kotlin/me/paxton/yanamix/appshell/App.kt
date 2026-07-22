@@ -103,10 +103,13 @@ import me.paxton.yanamix.feature.library.LibraryRoute
 import me.paxton.yanamix.feature.library.LibraryStateHolder
 import me.paxton.yanamix.feature.librarybrowser.LibraryBrowserRoute
 import me.paxton.yanamix.feature.librarybrowser.LibraryBrowserStateHolder
+import me.paxton.yanamix.feature.librarybrowser.LibraryBrowserUiState
 import me.paxton.yanamix.feature.librarybrowser.MediaListRoute
 import me.paxton.yanamix.feature.librarybrowser.MediaListStateHolder
+import me.paxton.yanamix.feature.librarybrowser.MediaListUiState
 import me.paxton.yanamix.feature.persondetails.PersonDetailsRoute
 import me.paxton.yanamix.feature.persondetails.PersonDetailsStateHolder
+import me.paxton.yanamix.feature.persondetails.PersonDetailsUiState
 import me.paxton.yanamix.feature.player.PlayerRoute
 import me.paxton.yanamix.feature.search.AggregateSearchRoute
 import me.paxton.yanamix.feature.search.AggregateSearchStateHolder
@@ -1210,9 +1213,7 @@ private fun AppShell(
                             LaunchedEffect(currentRoute) {
                                 if (currentRoute == route) holder.onVisible()
                             }
-                            // 详情页刷新按钮与返回按钮同行（本次需求①）：经 PageBackAction 的 trailingAction
-                            // 摆放到右上角，与返回浮层同顶部避让口径。仅指针 / 遥控端渲染可见刷新按钮
-                            // （触控端走 PullToRefreshBox 下拉刷新，不叠加浮层，与既有 YanamixRefreshablePage 一致）。
+                            // 详情页无 chrome 标题；刷新与返回同行（指针/遥控）。触控端下拉刷新，不叠刷新图标。
                             val detailsInputMode = LocalInputMode.current
                             val detailsState by holder.state.collectAsState()
                             PageBackAction(
@@ -1290,12 +1291,29 @@ private fun AppShell(
                                     scope = scope,
                                 )
                             }
+                            // 人物名在 hero 内，非 chrome 标题；刷新与返回同行（指针/遥控）。
+                            val personInputMode = LocalInputMode.current
+                            val personState by holder.state.collectAsState()
                             PageBackAction(
                                 backLabel = route.backLabel(strings) ?: strings.back,
                                 onBack = { nav.goBack() },
                                 layout = navigationLayout,
                                 contentPadding = padding,
                                 contentTopInset = windowContentTopPadding,
+                                trailingAction = if (
+                                    personInputMode != InputMode.Touch &&
+                                    personState is PersonDetailsUiState.Content
+                                ) {
+                                    {
+                                        val content = personState as PersonDetailsUiState.Content
+                                        YanamixRefreshButton(
+                                            isRefreshing = content.isRefreshing,
+                                            onRefresh = { holder.forceRefresh() },
+                                        )
+                                    }
+                                } else {
+                                    null
+                                },
                             ) { backAwarePadding ->
                                 PersonDetailsRoute(
                                     holder = holder,
@@ -1319,12 +1337,30 @@ private fun AppShell(
                             val holder = nav.entryHolder(route) { scope ->
                                 LibraryBrowserStateHolder(mediaRepo, server.id, route.libraryId, route.libraryName, scope)
                             }
+                            // 库名作顶栏标题与返回同行；刷新与返回同行（指针/遥控）。
+                            val browseInputMode = LocalInputMode.current
+                            val browseState by holder.state.collectAsState()
                             PageBackAction(
                                 backLabel = route.backLabel(strings) ?: strings.back,
                                 onBack = { nav.goBack() },
                                 layout = navigationLayout,
                                 contentPadding = padding,
                                 contentTopInset = windowContentTopPadding,
+                                title = route.libraryName,
+                                trailingAction = if (
+                                    browseInputMode != InputMode.Touch &&
+                                    browseState is LibraryBrowserUiState.Content
+                                ) {
+                                    {
+                                        val content = (browseState as LibraryBrowserUiState.Content).content
+                                        YanamixRefreshButton(
+                                            isRefreshing = content.isRefreshing,
+                                            onRefresh = { holder.forceRefresh() },
+                                        )
+                                    }
+                                } else {
+                                    null
+                                },
                             ) { backAwarePadding ->
                                 LibraryBrowserRoute(
                                     holder = holder,
@@ -1378,12 +1414,30 @@ private fun AppShell(
                                     scope,
                                 )
                             }
+                            // 列表标题（流派名/文件夹名）与返回同行；刷新与返回同行（指针/遥控）。
+                            val mediaListInputMode = LocalInputMode.current
+                            val mediaListState by holder.state.collectAsState()
                             PageBackAction(
                                 backLabel = route.backLabel(strings) ?: strings.back,
                                 onBack = { nav.goBack() },
                                 layout = navigationLayout,
                                 contentPadding = padding,
                                 contentTopInset = windowContentTopPadding,
+                                title = route.title,
+                                trailingAction = if (
+                                    mediaListInputMode != InputMode.Touch &&
+                                    mediaListState is MediaListUiState.Content
+                                ) {
+                                    {
+                                        val content = mediaListState as MediaListUiState.Content
+                                        YanamixRefreshButton(
+                                            isRefreshing = content.isRefreshing,
+                                            onRefresh = { holder.forceRefresh() },
+                                        )
+                                    }
+                                } else {
+                                    null
+                                },
                             ) { backAwarePadding ->
                                 MediaListRoute(
                                     holder = holder,
@@ -1415,7 +1469,7 @@ private fun AppShell(
                             layout = navigationLayout,
                             contentPadding = padding,
                             contentTopInset = windowContentTopPadding,
-                            compactTopAvoidance = true,
+                            title = subPageTitleAppearance(),
                         ) { backAwarePadding ->
                             Box(Modifier.fillMaxSize().padding(backAwarePadding)) {
                                 AppearanceRoute(
@@ -1435,7 +1489,7 @@ private fun AppShell(
                             layout = navigationLayout,
                             contentPadding = padding,
                             contentTopInset = windowContentTopPadding,
-                            compactTopAvoidance = true,
+                            title = subPageTitleAggregation(),
                         ) { backAwarePadding ->
                             Box(Modifier.fillMaxSize().padding(backAwarePadding)) {
                                 AggregationSettingsRoute(holder)
@@ -1449,7 +1503,7 @@ private fun AppShell(
                             layout = navigationLayout,
                             contentPadding = padding,
                             contentTopInset = windowContentTopPadding,
-                            compactTopAvoidance = true,
+                            title = subPageTitleDiagnostics(),
                         ) { backAwarePadding ->
                             Box(Modifier.fillMaxSize().padding(backAwarePadding)) {
                                 DiagnosticsRoute(
@@ -1479,7 +1533,7 @@ private fun AppShell(
                             layout = navigationLayout,
                             contentPadding = padding,
                             contentTopInset = windowContentTopPadding,
-                            compactTopAvoidance = true,
+                            title = subPageTitleIconManagement(route.mode),
                         ) { backAwarePadding ->
                             Box(Modifier.fillMaxSize().padding(backAwarePadding)) {
                                 IconManagementRoute(
@@ -1504,7 +1558,7 @@ private fun AppShell(
                             layout = navigationLayout,
                             contentPadding = padding,
                             contentTopInset = windowContentTopPadding,
-                            compactTopAvoidance = true,
+                            title = subPageTitlePlayerInteraction(),
                         ) { backAwarePadding ->
                             Box(Modifier.fillMaxSize().padding(backAwarePadding)) {
                                 PlayerInteractionSettingsRoute(
@@ -1529,7 +1583,7 @@ private fun AppShell(
                             layout = navigationLayout,
                             contentPadding = padding,
                             contentTopInset = windowContentTopPadding,
-                            compactTopAvoidance = true,
+                            title = subPageTitleDanmaku(),
                         ) { backAwarePadding ->
                             Box(Modifier.fillMaxSize().padding(backAwarePadding)) {
                                 DanmakuSettingsRoute(holder = holder)
@@ -2045,6 +2099,43 @@ private fun navigationLayoutFor(
         AdaptiveLayoutSize.Pointer,
         AdaptiveLayoutSize.Remote,
         -> YanamixNavigationLayout.Side
+    }
+}
+
+/** 设置/子页 chrome 标题（与返回同行）；文案与各 Screen 原 headline 对齐。 */
+private fun subPageTitleAppearance(): String = when (AppLanguageSettings.lockedDisplayLanguage) {
+    AppDisplayLanguage.SimplifiedChinese -> "外观"
+    else -> "Appearance"
+}
+
+private fun subPageTitleAggregation(): String = when (AppLanguageSettings.lockedDisplayLanguage) {
+    AppDisplayLanguage.SimplifiedChinese -> "聚合与优选"
+    else -> "Aggregation & preference"
+}
+
+private fun subPageTitleDiagnostics(): String = when (AppLanguageSettings.lockedDisplayLanguage) {
+    AppDisplayLanguage.SimplifiedChinese -> "诊断信息"
+    else -> "Diagnostics"
+}
+
+private fun subPageTitlePlayerInteraction(): String = when (AppLanguageSettings.lockedDisplayLanguage) {
+    AppDisplayLanguage.SimplifiedChinese -> "交互与界面选项"
+    else -> "Interaction & interface"
+}
+
+private fun subPageTitleDanmaku(): String = when (AppLanguageSettings.lockedDisplayLanguage) {
+    AppDisplayLanguage.SimplifiedChinese -> "弹幕"
+    else -> "Danmaku"
+}
+
+private fun subPageTitleIconManagement(mode: IconManagementMode): String = when (AppLanguageSettings.lockedDisplayLanguage) {
+    AppDisplayLanguage.SimplifiedChinese -> when (mode) {
+        IconManagementMode.ManageOnly -> "图标管理"
+        is IconManagementMode.PickForServer -> "选择服务器图标"
+    }
+    else -> when (mode) {
+        IconManagementMode.ManageOnly -> "Icon Management"
+        is IconManagementMode.PickForServer -> "Choose Server Icon"
     }
 }
 

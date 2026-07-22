@@ -70,11 +70,7 @@ fun AppearanceScreen(
             .fillMaxSize()
             .verticalScroll(rememberScrollState()),
     ) {
-        Text(
-            text = strings.screenTitle,
-            style = MaterialTheme.typography.headlineMedium,
-            modifier = Modifier.padding(horizontal = spacingM, vertical = spacingXS),
-        )
+        // 页面标题已上移至 PageBackAction 顶栏与返回同行。
 
         SectionHeader(title = strings.themeModeSection)
         ThemeModePicker(

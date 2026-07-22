@@ -609,11 +609,13 @@ private fun PortraitNavigationAction(
 // 页面级返回浮层：下沉到各 NavDisplay 条目内部渲染（见 ADR-0022 修订注记），故随页面横向 push/pop
 // 一起滑动，Android 预测式返回手势也自动跟手，不再像旧壳层浮层那样在页面滑入时就地淡入造成错位。
 //
-// 呈现位置与 ADR-0022 约束完全一致（内容区左上角，横屏避开侧边栏、避开 ADR-0020 桌面标题拖拽带）：
-// - start：contentPadding.start + spacingS。横屏内容 Surface 左移 overlap、contentPadding.start=overlap
-//   正好补偿，按钮落在内容区左边 spacingS；竖屏 start≈0，落在 spacingS。横竖屏用同一式子。
-// - top：竖屏用 statusBarsPadding + spacingS；横屏用 contentTopInset(桌面=标题栏高)+ spacingS。
-// content 收到「已叠加返回避让」的 padding，避让数值沿用壳层旧值，保证页面标题不与浮层重合、位置零偏移。
+// 顶栏单行布局（返回 | 可选标题 | 可选尾部动作）：
+// - 有页面标题的子页：标题与返回按钮同行（不再落在返回避让区下方的第二行）。
+// - 有刷新等尾部动作：与返回按钮同行靠右（不再与标题分两行，也不再单独 TopEnd 浮层错位）。
+// 呈现位置与 ADR-0022 约束一致（内容区顶栏，横屏避开侧边栏与 ADR-0020 桌面标题拖拽带）：
+// - start/end：contentPadding + spacingS；横屏 start=overlap 时自然避开侧边栏。
+// - top：竖屏 statusBarsPadding + spacingS；横屏 contentTopInset + spacingS。
+// content 收到「已叠加返回避让」的 padding，正文从顶栏下缘开始，不与顶栏重叠。
 @Composable
 fun PageBackAction(
     backLabel: String,
@@ -622,6 +624,8 @@ fun PageBackAction(
     contentPadding: PaddingValues,
     contentTopInset: Dp = 0.dp,
     modifier: Modifier = Modifier,
+    /** 页面标题；非空时与返回按钮同一行展示（headlineMedium，单行省略）。 */
+    title: String? = null,
     trailingAction: (@Composable () -> Unit)? = null,
     compactTopAvoidance: Boolean = false,
     content: @Composable (PaddingValues) -> Unit,
@@ -629,48 +633,92 @@ fun PageBackAction(
     val backAvoidanceTop = pageBackAvoidanceTop(layout, contentTopInset, compact = compactTopAvoidance)
     Box(modifier = modifier.fillMaxSize()) {
         content(TopAddedPaddingValues(base = contentPadding, extraTop = backAvoidanceTop))
-        PageBackButton(
+        PageBackTopBar(
             backLabel = backLabel,
             onBack = onBack,
             layout = layout,
             contentPadding = contentPadding,
             contentTopInset = contentTopInset,
-            modifier = Modifier.align(Alignment.TopStart),
+            title = title,
+            trailingAction = trailingAction,
         )
-        // 尾部动作浮层（右上角），与返回浮层同顶部避让口径、左右对称落点：详情页刷新按钮由此渲染，
-        // 与返回按钮处于同一行（本次需求①）。start/end 对称：返回用 start=inset+spacingS，尾部用
-        // end=inset+spacingS；top 复用 PageBackButton 的竖屏 statusBar+spacingS / 横屏 contentTopInset+spacingS。
+    }
+}
+
+/**
+ * 子页顶栏：返回按钮 + 可选标题 + 可选尾部动作（如刷新），垂直居中同一行。
+ * 定位口径与历史 [PageBackButton] 一致，保证横竖屏避让不漂移。
+ */
+@Composable
+private fun PageBackTopBar(
+    backLabel: String,
+    onBack: () -> Unit,
+    layout: YanamixNavigationLayout,
+    contentPadding: PaddingValues,
+    contentTopInset: Dp,
+    title: String?,
+    trailingAction: (@Composable () -> Unit)?,
+) {
+    val isPortrait = layout == YanamixNavigationLayout.Bottom
+    val startInset = contentPadding.calculateStartPadding(LayoutDirection.Ltr)
+    val endInset = contentPadding.calculateEndPadding(LayoutDirection.Ltr)
+    val barModifier = if (isPortrait) {
+        Modifier
+            .fillMaxWidth()
+            .statusBarsPadding()
+            .padding(start = startInset + spacingS, end = endInset + spacingS, top = spacingS)
+            .zIndex(1f)
+    } else {
+        Modifier
+            .fillMaxWidth()
+            .padding(start = startInset + spacingS, end = endInset + spacingS, top = contentTopInset + spacingS)
+            .zIndex(1f)
+    }
+    Row(
+        modifier = barModifier.height(PortraitNavigationActionSize),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        YanamixIconButton(
+            onClick = onBack,
+            contentDescription = backLabel,
+        ) {
+            Icon(
+                imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                contentDescription = backLabel,
+            )
+        }
+        if (title != null) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.headlineMedium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(start = spacingS, end = if (trailingAction != null) spacingS else 0.dp),
+            )
+        } else if (trailingAction != null) {
+            Spacer(modifier = Modifier.weight(1f))
+        }
         if (trailingAction != null) {
-            val isPortrait = layout == YanamixNavigationLayout.Bottom
-            val endInset = contentPadding.calculateEndPadding(LayoutDirection.Ltr)
-            val trailingModifier = if (isPortrait) {
-                Modifier
-                    .align(Alignment.TopEnd)
-                    .statusBarsPadding()
-                    .padding(end = endInset + spacingS, top = spacingS)
-                    .zIndex(1f)
-            } else {
-                Modifier
-                    .align(Alignment.TopEnd)
-                    .padding(end = endInset + spacingS, top = contentTopInset + spacingS)
-                    .zIndex(1f)
-            }
-            Box(modifier = trailingModifier) {
-                trailingAction()
-            }
+            trailingAction()
         }
     }
 }
 
-// 返回避让顶部量（叠加到内容 padding，使页面正文下移到返回浮层下缘之外）。提取为公开函数，供
-// 需要「单一稳定内容 + 兄弟叠加返回按钮」的场景（如播放器覆盖层）与 PageBackAction 共用同一口径，
-// 避免两处避让数值漂移。
-// - 竖屏：有状态栏时 statusBar + spacingS + 按钮半高（沿用旧「允许内容进入按钮下半区」的留白）；
-//   无状态栏时 spacingS + 按钮全高。横屏：contentTopInset + spacingS + 按钮全高。
-// - compact=true（本次需求④，仅设置子页启用）：把「按钮高度」项再减半，令正文/标题相对返回按钮
-//   上移约半个按钮高，缩小标题与返回按钮之间的顶部空白。横屏由「全高」→「半高」，与竖屏既有口径
-//   一致；竖屏由「半高」→「四分之一高」。仅按钮高度项减半，状态栏/内容内嵌/spacingS 基线不变，
-//   保证标题不会被推到状态栏或桌面标题拖拽带之上。
+// 返回避让顶部量（作为 **extraTop** 叠加到已有 contentPadding 上，使正文下移到顶栏下缘之外）。
+// 提取为公开函数，供 PageBackAction 与播放器覆盖层共用，避免两处漂移。
+//
+// 重要：横屏/侧栏布局下，scaffold 已把 contentTopInset（桌面标题拖拽带高度）写入 contentPadding.top；
+// 顶栏自身再用 contentTopInset 做定位。本函数作为 extraTop **不得再加 contentTopInset**，否则
+// contentPadding.top + extraTop 会重复计入，顶栏下方出现约一整段标题栏高度的空白
+// （顶栏下缘到正文之间的大块空白，用户可见「顶栏下方空白过大」）。
+//
+// - 竖屏：有状态栏时 statusBar + spacingS + 按钮半高；无状态栏时 spacingS + 按钮全高。
+// - 横屏：仅 spacingS + 按钮全高（contentTopInset 已在 base padding，勿重复）。
+// - compact=true：按钮高度项再减半。
+//
+// [contentTopInset] 保留参数以兼容既有调用签名；横屏避让不再读取它（见上）。
 @Composable
 fun pageBackAvoidanceTop(
     layout: YanamixNavigationLayout,
@@ -689,7 +737,8 @@ fun pageBackAvoidanceTop(
             spacingS + buttonTerm
         }
     } else {
-        contentTopInset + spacingS + buttonTerm
+        // 不重复加 contentTopInset（已在 contentPadding.top）。
+        spacingS + buttonTerm
     }
 }
 
