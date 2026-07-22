@@ -1,10 +1,12 @@
 package me.paxton.yanamix.feature.details
 
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.Crossfade
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
@@ -84,13 +86,18 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.SubcomposeLayout
 import androidx.compose.ui.platform.LocalDensity
@@ -147,7 +154,9 @@ import me.paxton.yanamix.ui.foundation.image.AsyncMediaImage
 import me.paxton.yanamix.ui.foundation.image.ImageTransitionPolicy
 import me.paxton.yanamix.ui.foundation.state.ErrorState
 import me.paxton.yanamix.ui.foundation.state.LoadingState
+import me.paxton.yanamix.ui.foundation.theme.SceneThemeTransitionMillis
 import me.paxton.yanamix.ui.foundation.theme.buttonMinHeight
+import me.paxton.yanamix.ui.foundation.theme.cardHighlightPadding
 import me.paxton.yanamix.ui.foundation.theme.cornerRadiusM
 import me.paxton.yanamix.ui.foundation.theme.focusHighlight
 import me.paxton.yanamix.ui.foundation.theme.iconSizeLarge
@@ -158,12 +167,25 @@ import me.paxton.yanamix.ui.foundation.theme.spacingL
 import me.paxton.yanamix.ui.foundation.theme.spacingM
 import me.paxton.yanamix.ui.foundation.theme.spacingS
 import me.paxton.yanamix.ui.foundation.theme.spacingXS
-import me.paxton.yanamix.ui.foundation.theme.cardHighlightPadding
 import me.paxton.yanamix.platform.api.system.formatLocalDateTime
 import me.paxton.yanamix.videoplayer.api.PlayerMediaSource
 import me.paxton.yanamix.ui.mediaselect.subtitleLanguageCodeSummary
 
 private val DetailsPlayButtonWidth = 144.dp
+
+// ── 详情页分轨滚动 / 毛玻璃（与媒体库 LibraryScreen 同口径）────────────────────────
+
+/** Hero 背景层相对内容层的纵向视差速度比（内容 = 1，背景 = 50%）。 */
+private const val DetailsHeroVerticalParallaxFactor: Float = 0.5f
+
+/** 整页固定毛玻璃模糊半径。 */
+private val DetailsPageFrostedBackdropBlur: Dp = 48.dp
+
+/** 整页毛玻璃半透明 scrim 不透明度。 */
+private const val DetailsPageFrostedBackdropScrimAlpha: Float = 0.52f
+
+/** Hero 背景底边 alpha 淡出起点（占 hero 高度比例）；不得包住 Logo/信息前景。 */
+private const val DetailsHeroBottomFadeStart: Float = 0.62f
 
 @Composable
 fun DetailsScreen(
@@ -244,18 +266,30 @@ private fun DetailsContent(
     val appDisplayLanguage = AppLanguageSettings.lockedDisplayLanguage
 
     var showOverviewSheet by remember { mutableStateOf(false) }
+    val scrollState = rememberScrollState()
+    // 与 hero 主视觉同源：Backdrop > Thumbnail > Primary；驱动固定毛玻璃 + Crossfade。
+    val pageBackdropUrl = remember(detail.images) { detailsPageBackdropUrl(detail) }
 
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         val heroHeight = maxHeight * 0.55f
+        // 页面滚动像素 → hero 背景 50% 视差（与媒体库推荐区同公式）。
+        val heroParallaxScrollPx = scrollState.value.toFloat().coerceAtLeast(0f)
+
+        // 整页固定毛玻璃：不随滚动；换封面/条目时 Crossfade 与主题色同拍时长。
+        DetailsPageFrostedBackdrop(
+            imageUrl = pageBackdropUrl,
+            modifier = Modifier.fillMaxSize(),
+        )
 
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .verticalScroll(rememberScrollState()),
+                .verticalScroll(scrollState),
         ) {
             DetailsHeroBackdrop(
                 detail = detail,
                 heroHeight = heroHeight,
+                verticalParallaxScrollPx = heroParallaxScrollPx,
                 modifier = Modifier.fillMaxWidth().height(heroHeight),
                 onCoverImageLoaded = onCoverImageLoaded,
             ) {
@@ -455,46 +489,160 @@ private fun DetailsContent(
     }
 }
 
+/**
+ * 详情页整页固定毛玻璃背景（与媒体库同口径）：不随列表滚动；
+ * 图源 = hero 封面同源；换图 Crossfade 时长对齐 [SceneThemeTransitionMillis]。
+ */
+@Composable
+private fun DetailsPageFrostedBackdrop(
+    imageUrl: String?,
+    modifier: Modifier = Modifier,
+) {
+    val scrimColor = MaterialTheme.colorScheme.background
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .background(scrimColor)
+            .clip(RectangleShape),
+    ) {
+        Crossfade(
+            targetState = imageUrl,
+            animationSpec = tween(durationMillis = SceneThemeTransitionMillis),
+            label = "detailsPageFrostedBackdrop",
+            modifier = Modifier.fillMaxSize(),
+        ) { url ->
+            if (url != null) {
+                AsyncMediaImage(
+                    url = url,
+                    contentDescription = "",
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .graphicsLayer {
+                            scaleX = 1.08f
+                            scaleY = 1.08f
+                        }
+                        .blur(DetailsPageFrostedBackdropBlur),
+                    contentScale = ContentScale.Crop,
+                    placeholderLabel = null,
+                    transitionPolicy = ImageTransitionPolicy.Preload,
+                    fullSize = true,
+                )
+            } else {
+                Box(Modifier.fillMaxSize().background(scrimColor))
+            }
+        }
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(scrimColor.copy(alpha = DetailsPageFrostedBackdropScrimAlpha)),
+        )
+    }
+}
+
+/** 详情 hero / 毛玻璃共用图源：Backdrop > Thumbnail > Primary。 */
+private fun detailsPageBackdropUrl(detail: MediaDetail): String? =
+    detail.images.firstOrNull { it.kind == MediaImageKind.Backdrop }?.url
+        ?: detail.images.firstOrNull { it.kind == MediaImageKind.Thumbnail }?.url
+        ?: detail.images.firstOrNull { it.kind == MediaImageKind.Primary }?.url
+
+/**
+ * Hero 底边可读性 scrim：钉在裁剪框上，不随背景 50% 视差位移；末端透明以免与毛玻璃硬切。
+ */
+@Composable
+private fun DetailsHeroEdgeGradient(
+    gradientColor: Color,
+    modifier: Modifier = Modifier,
+) {
+    Box(
+        modifier = modifier.drawWithCache {
+            val brush = Brush.verticalGradient(
+                colorStops = arrayOf(
+                    0.45f to Color.Transparent,
+                    0.72f to gradientColor.copy(alpha = 0.42f),
+                    1.0f to Color.Transparent,
+                ),
+            )
+            onDrawBehind { drawRect(brush) }
+        },
+    )
+}
+
+/** 仅用于背景层：底边 alpha 淡出溶入整页毛玻璃；不得包住 Logo/信息前景。 */
+private fun Modifier.detailsHeroBottomFadeModifier(): Modifier =
+    this
+        .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+        .drawWithContent {
+            drawContent()
+            drawRect(
+                brush = Brush.verticalGradient(
+                    colorStops = arrayOf(
+                        0.0f to Color.White,
+                        DetailsHeroBottomFadeStart to Color.White,
+                        1.0f to Color.Transparent,
+                    ),
+                ),
+                blendMode = BlendMode.DstIn,
+            )
+        }
+
+/**
+ * 详情 hero 分轨：
+ * - **背景层**：封面大图，纵向视差 50% + 底边淡出（溶入毛玻璃）
+ * - **前景层**：Logo / 元信息 / 收藏·已看（与下方内容同滚动速度，全不透明）
+ */
 @Composable
 private fun DetailsHeroBackdrop(
     detail: MediaDetail,
     heroHeight: Dp,
+    verticalParallaxScrollPx: Float,
     modifier: Modifier = Modifier,
     onCoverImageLoaded: ((Image) -> Unit)? = null,
     logoActions: @Composable RowScope.() -> Unit = {},
 ) {
-    val backdropUrl = detail.images.firstOrNull { it.kind == MediaImageKind.Backdrop }?.url
-        ?: detail.images.firstOrNull { it.kind == MediaImageKind.Thumbnail }?.url
-        ?: detail.images.firstOrNull { it.kind == MediaImageKind.Primary }?.url
+    val backdropUrl = detailsPageBackdropUrl(detail)
     val logoUrl = detail.images.firstOrNull { it.kind == MediaImageKind.Logo }?.url
     val lightLogoUrl = detail.images.firstOrNull { it.kind == MediaImageKind.LogoLight }?.url
+    val bgParallaxY = verticalParallaxScrollPx.coerceAtLeast(0f) * DetailsHeroVerticalParallaxFactor
+    val gradientColor = MaterialTheme.colorScheme.background
 
-    Box(modifier = modifier) {
-        if (backdropUrl != null) {
-            AsyncMediaImage(
-                url = backdropUrl,
-                contentDescription = detail.title,
+    Box(modifier = modifier.clip(RectangleShape)) {
+        // ── 背景层：封面 + 底边 scrim；50% 视差；底边淡出 ──
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .detailsHeroBottomFadeModifier(),
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer { translationY = bgParallaxY },
+            ) {
+                if (backdropUrl != null) {
+                    AsyncMediaImage(
+                        url = backdropUrl,
+                        contentDescription = detail.title,
+                        modifier = Modifier.fillMaxSize(),
+                        contentScale = ContentScale.Crop,
+                        placeholderLabel = null,
+                        // 详情页顶部大图：按源图原始分辨率解码，避免 resize 放大后 upscale 模糊。
+                        fullSize = true,
+                        onImageLoaded = onCoverImageLoaded ?: {},
+                    )
+                } else {
+                    Box(
+                        Modifier
+                            .fillMaxSize()
+                            .background(MaterialTheme.colorScheme.surfaceVariant),
+                    )
+                }
+            }
+            DetailsHeroEdgeGradient(
+                gradientColor = gradientColor,
                 modifier = Modifier.fillMaxSize(),
-                contentScale = ContentScale.Crop,
-                placeholderLabel = null,
-                // 详情页顶部大图（宽度随窗口放大）：按源图原始分辨率解码，避免 resize 放大后 upscale 模糊。
-                fullSize = true,
-                onImageLoaded = onCoverImageLoaded ?: {},
             )
         }
 
-        val gradientColor = MaterialTheme.colorScheme.background
-        Box(
-            modifier = Modifier.fillMaxSize().drawWithCache {
-                val brush = Brush.verticalGradient(
-                    colors = listOf(Color.Transparent, gradientColor.copy(alpha = 0.6f), gradientColor),
-                    startY = size.height * 0.35f,
-                    endY = size.height,
-                )
-                onDrawBehind { drawRect(brush) }
-            },
-        )
-
+        // ── 前景层：信息与封面 Logo（正常滚动，不受底边淡出影响）──
         BoxWithConstraints(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
@@ -1238,7 +1386,8 @@ private fun EpisodeCard(
         onClick = onClick,
         modifier = Modifier.width(200.dp),
         contentDescription = episode.title,
-        color = MaterialTheme.colorScheme.surface,
+        // 常态透明；悬停半透明阴影（与媒体库同口径，避免毛玻璃页常亮底板）。
+        color = Color.Transparent,
         contentColor = MaterialTheme.colorScheme.onSurface,
         border = if (selected) BorderStroke(2.dp, MaterialTheme.colorScheme.primary) else null,
         contentPadding = PaddingValues(cardHighlightPadding),
@@ -1347,7 +1496,7 @@ private fun ChapterCard(
         onClick = onClick,
         modifier = Modifier.width(200.dp),
         contentDescription = title,
-        color = MaterialTheme.colorScheme.surface,
+        color = Color.Transparent,
         contentColor = MaterialTheme.colorScheme.onSurface,
         contentPadding = PaddingValues(cardHighlightPadding),
     ) {
@@ -1462,7 +1611,7 @@ private fun CreditCard(
         onClick = { personRef?.let { onPersonClick(it) } },
         enabled = personRef != null,
         contentDescription = credit.name,
-        color = MaterialTheme.colorScheme.surface,
+        color = Color.Transparent,
         contentColor = MaterialTheme.colorScheme.onSurface,
         contentPadding = PaddingValues(cardHighlightPadding),
     ) {
@@ -1567,7 +1716,7 @@ private fun SeasonCard(
     YanamixHighlightableCard(
         onClick = onClick,
         contentDescription = season.title,
-        color = MaterialTheme.colorScheme.surface,
+        color = Color.Transparent,
         contentColor = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
         contentPadding = PaddingValues(cardHighlightPadding),
     ) {
