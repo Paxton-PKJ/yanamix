@@ -1610,7 +1610,7 @@ private fun AppShell(
                 // 播放滑出动画。关键：容器内部读**实时** playerRoute，一旦转 null 即卸载 PlayerRoute → 触发桌面端
                 // mpv `--wid` 与透明 overlay 两个原生 Win32 窗口的 onDispose 拆除；原生窗口由 SetWindowPos 钉在屏幕
                 // 坐标、不随 Compose graphicsLayer 平移，若不先拆则滑动会「背景滑、视频钉住」撕裂。拆掉后仅留一块
-                // 不透明容器（退出时 fullscreenActive 随 playerActive 转 false → 铺 background 页面背景色）继续滑出，
+                // 不透明容器（退出时 fullscreenActive 随 playerActive 转 false → 铺黑色退出块）继续滑出，
                 // 全程无原生窗口参与，滑动干净。进入方向天然有「纯 Compose 期」（背景 Box 先出、owner/bounds 就绪后
                 // 原生窗口才挂），故滑入不撕裂，且与观察到的「先主题背景后视频黑窗」节奏吻合。
                 //
@@ -1636,15 +1636,15 @@ private fun AppShell(
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
-                            // 窗口态铺不透明「页面背景色」盖住底下标签栈顶页面（详情页），消除嵌入区外透出下层内容；
-                            // 全屏态不铺色，画面铺满客户区（showNavigation=false 收起导航骨架、windowOverlay 隐藏标题栏）。
-                            // 退出滑动期 playerActive→false → fullscreenActive→false → 恒铺背景，滑出块不透明。
+                            // 窗口态铺不透明页面色盖住底下详情；全屏态不铺色，让视频画布铺满客户区。
+                            // 退出滑动期 route 已 null、PlayerRoute 已卸载，改用黑色块继续滑出：旧实现改回页面色，
+                            // 与下层详情背景同色时视觉上像“没有退出动画”。
                             .then(
-                                if (fullscreenActive) {
-                                    Modifier
-                                } else {
-                                    Modifier.background(MaterialTheme.colorScheme.background)
-                                },
+                                playerOverlayContainerColor(
+                                    fullscreenActive = fullscreenActive,
+                                    playerRoutePresent = playerRoute != null,
+                                    pageColor = MaterialTheme.colorScheme.background,
+                                )?.let { color -> Modifier.background(color) } ?: Modifier,
                             ),
                     ) {
                         // 内层包裹 Box：**始终存在**、位置固定为首子节点，保证 PlayerRoute identity 稳定。
@@ -1717,6 +1717,17 @@ private fun AppShell(
         }
     }
     }
+}
+
+/** 播放覆盖层的三态背景：全屏透明、窗口态页面色、route 卸载后的退出动画黑块。 */
+internal fun playerOverlayContainerColor(
+    fullscreenActive: Boolean,
+    playerRoutePresent: Boolean,
+    pageColor: Color,
+): Color? = when {
+    fullscreenActive -> null
+    playerRoutePresent -> pageColor
+    else -> Color.Black
 }
 
 internal fun handleServerIconSelectionDone(

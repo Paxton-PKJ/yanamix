@@ -125,7 +125,19 @@ class DetailsStateHolder(
     fun onVisible() {
         if (!dirty) return
         dirty = false
-        scope.launch { load() }
+        val current = _state.value as? DetailsUiState.Content
+        if (current?.isRefreshing == true) return
+        if (current == null) {
+            scope.launch { load() }
+            return
+        }
+
+        // 播放器覆盖期间 holder 与 Content 一直存活；返回时只需后台重读进度/watched 的真实服务器状态。
+        // 旧实现先写整页 Loading，导致长时间播放后返回详情时页面闪空，也让下层退出动画难以辨认。
+        // 沿用 forceRefresh 的 preserveOnError 契约：保留现有详情、显式显示 refreshing，成功后原子替换。
+        val refreshing = current.copy(isRefreshing = true)
+        _state.value = refreshing
+        scope.launch { load(preserveOnError = refreshing) }
     }
 
     // Reflects a selection made elsewhere (the player overlay writes the same repository) back into

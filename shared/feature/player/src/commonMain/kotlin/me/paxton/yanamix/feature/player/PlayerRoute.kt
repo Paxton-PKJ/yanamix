@@ -7,10 +7,8 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import kotlinx.coroutines.NonCancellable
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import me.paxton.yanamix.data.danmaku.DanmakuFontStore
 import me.paxton.yanamix.data.danmaku.DanmakuSettingsRepository
@@ -24,6 +22,7 @@ import me.paxton.yanamix.domain.id.MediaId
 import me.paxton.yanamix.domain.id.MediaRef
 import me.paxton.yanamix.domain.repository.TrackSelectionRepository
 import me.paxton.yanamix.platform.api.logging.AppLogger
+import me.paxton.yanamix.platform.api.logging.LogLevel
 import me.paxton.yanamix.ui.foundation.state.ErrorState
 import me.paxton.yanamix.ui.foundation.state.LoadingState
 import me.paxton.yanamix.ui.foundation.theme.DarkColorScheme
@@ -81,7 +80,6 @@ fun PlayerRoute(
     // returns. Drives the overlay buffering spinner across the prepare() network window, where the
     // player's own state would otherwise read Stopped and show nothing.
     var switching by remember { mutableStateOf(false) }
-    val coroutineScope = rememberCoroutineScope()
 
     // Player interaction/overlay preferences (gesture toggles, overlay info clusters, long-press speed).
     // Observed live so a change made in the settings subpage takes effect on the open player at once;
@@ -104,8 +102,22 @@ fun PlayerRoute(
             }
         } finally {
             withContext(NonCancellable) {
-                eventBridge?.close()
-                activePlayer.release()
+                when (val closeResult = eventBridge?.close()) {
+                    is DomainResult.Failure -> appLogger?.log(
+                        LogLevel.Warning,
+                        PlayerRouteLogTag,
+                        "播放器会话关闭失败: ${closeResult.error.message}",
+                    )
+                    else -> Unit
+                }
+                when (val releaseResult = activePlayer.release()) {
+                    is PlayerResult.Failure -> appLogger?.log(
+                        LogLevel.Warning,
+                        PlayerRouteLogTag,
+                        "播放器实例释放失败: ${releaseResult.error.message}",
+                    )
+                    is PlayerResult.Success -> Unit
+                }
             }
         }
     }
@@ -168,10 +180,10 @@ fun PlayerRoute(
     }
 
     fun exitPlayer() {
-        coroutineScope.launch {
-            eventBridge?.close()
-            onExit()
-        }
+        // 导航与退出动画必须立即响应点击；session close 可能包含服务端 stop/report IO，不能成为 UI
+        // 退出的前置门。route 卸载会取消上方 player LaunchedEffect，其 finally 已在 NonCancellable 中
+        // 严格执行 eventBridge.close() + player.release()，因此提前导航不会丢失关闭上报或 native 释放。
+        onExit()
     }
 
     val danmakuController = if (player != null) {
@@ -232,6 +244,8 @@ internal fun resolvePlayerDanmakuIconState(
     currentDanmakuCount == null -> PlayerDanmakuIconState.EnabledUnmatched
     else -> PlayerDanmakuIconState.EnabledMatched
 }
+
+private const val PlayerRouteLogTag = "PlayerRoute"
 
 // Maps the persisted interaction/overlay config to the video-player-ui layer's own options type. The two
 // mirror each other field-for-field but are deliberately separate types: PlayerInteractionConfig lives in

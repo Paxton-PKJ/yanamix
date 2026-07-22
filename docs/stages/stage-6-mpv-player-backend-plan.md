@@ -173,6 +173,8 @@ feature/player
 
 > v1.59：修复 MediaMP 全屏顶部露底、失焦退出、退出/返回卡顿、窗口比例错乱、连续 resize 卡死和 Maximized 恢复错误。MediaMP 主 Compose 画布不再使用独占 `WindowPlacement.Fullscreen/Floating`，改由主窗口专用 Win32 无边框控制器保存/恢复完整 placement；隐藏导航时 scaffold 下发零 padding 完整客户区；Windows 明确的交互 resize 生命周期内暂时卸载 MediaMP GPU surface。mpv child Canvas + overlay 全屏路径保持不变。见 `docs/mediamp-mpv/adr-0002-compose-window-fullscreen-and-resize.md` 与 `docs/mediamp-mpv/fix-report-fullscreen-window-and-resize.md`。
 
+> v1.60：修复长时间播放后返回详情闪回整页 Loading、退出动画不明显与退出前等待 stop/report IO。dirty 详情改为保留 Content 的后台真实性重读；播放器 route 先退出并开始动画，session close/release 继续由 `NonCancellable finally` 完成；route 卸载后的退出容器使用黑色滑出块。该共享生命周期修复同时覆盖 MediaMP 与 mpv。见 `docs/mediamp-mpv/adr-0003-player-exit-and-details-refresh.md` 与 `docs/mediamp-mpv/fix-report-player-exit-and-details-refresh.md`。
+
 ### 5.1 libmpv 原生接入与渲染 Spike
 
 目标：在公共契约定型前，用一次性 spike 提前暴露 libmpv 原生库、渲染嵌入、线程模型、headers、HLS 和 license 风险。
@@ -1239,3 +1241,4 @@ Select-String -Path shared\**\*.kt,datasource\**\*.kt -Pattern "timeout|Timeout|
 | 2026-07-21 | v1.57 | 新增 Windows MediaMP Render API 并存后端与应用内切换，并明确与 mpv `--wid` 路径的渲染/全屏边界 | 见 `docs/stages/changes/stage-6-windows-mediamp-backend-coexistence.md`、`docs/initial-changes/2026-07-21-video-player-backend-mediamp.md` 与 `docs/mediamp-mpv/mediamp-integration.md` |
 | 2026-07-22 | v1.58 | 修复 MediaMP 换集旧帧、seek 缓冲提示、缓冲速度常驻采样，并记录无原生 stats feature 的结论 | 见 `docs/mediamp-mpv/fix-report-playback-state-and-buffering.md`；共享 UI 仅消费后端中性首帧/缓冲状态，mpv 路径保持不变 |
 | 2026-07-22 | v1.59 | MediaMP 主画布改用非独占 Win32 无边框全屏，修复零 padding、原窗口 placement 恢复，并在交互 resize 期间门控 GPU surface | 见 `docs/mediamp-mpv/adr-0002-compose-window-fullscreen-and-resize.md` 与 `docs/mediamp-mpv/fix-report-fullscreen-window-and-resize.md`；mpv child Canvas + overlay 全屏路径保持不变 |
+| 2026-07-22 | v1.60 | 返回详情改为保留 Content 的真实性重读，播放器退出先开始导航动画、再由既有 NonCancellable 生命周期关闭 session/player | 见 `docs/mediamp-mpv/adr-0003-player-exit-and-details-refresh.md` 与 `docs/mediamp-mpv/fix-report-player-exit-and-details-refresh.md`；MediaMP 与 mpv 共用修复 |

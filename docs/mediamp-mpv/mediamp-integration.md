@@ -91,6 +91,9 @@
 - **释放**：`PlayerRoute` dispose 时 `release()` → 适配器在 `Dispatchers.IO` 调 `mediamp.close()`
   （`stop` + `mpv_terminate_destroy` + native handle 释放，AtomicLong claim 保证只释放一次），
   随后取消适配器协程域。释放后任何操作显式失败（InvalidState），不静默成功。
+- **退出响应与详情刷新**：退出操作先清 route、立即启动 Compose 滑出动画；session close 与 player release
+  仍在 `NonCancellable finally` 完成，不让服务端 stop/report IO 阻塞 UI。下层详情 Holder 收到播放进度 dirty
+  后保留现有 Content 做后台重读，不再闪回整页 Loading。见 ADR-0003 / 对应 fix report。
 - **线程模型**：命令走宿主主线程协程（MediaMP 桌面端要求单线程调用，满足）；`release` 的阻塞
   native 拆除切 IO 线程；MediaMP 流观察在适配器 `Default` 域，UI 经 SharedFlow（replay=32）收敛。
   Native mpv 事件线程只回调 MediaMP 内部监听器，不进入 Yanamix 代码。
@@ -212,3 +215,5 @@
 - 换集首帧 / seek 缓冲 / 常驻速率修复报告：`docs/mediamp-mpv/fix-report-playback-state-and-buffering.md`
 - MediaMP 主窗口全屏 ADR：`docs/mediamp-mpv/adr-0002-compose-window-fullscreen-and-resize.md`
 - 全屏 / 窗口恢复 / resize 修复报告：`docs/mediamp-mpv/fix-report-fullscreen-window-and-resize.md`
+- 播放器退出 / 详情刷新 ADR：`docs/mediamp-mpv/adr-0003-player-exit-and-details-refresh.md`
+- 播放器退出 / 详情刷新修复报告：`docs/mediamp-mpv/fix-report-player-exit-and-details-refresh.md`
