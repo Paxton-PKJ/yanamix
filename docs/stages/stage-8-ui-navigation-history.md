@@ -2,6 +2,34 @@
 
 本文件承载 `docs/stages/stage-8-ui-navigation-plan.md` 中迁移出的稳定执行留痕与详细修订说明。Stage 8 主计划只保留当前计划、版本号和修改日期索引。
 
+## v1.226：媒体库顶停推荐区加高（2026-07-22）
+
+状态：**实现完成；Stage 8 小变更；不新增 route / 数据契约 / 用户可见文案。**
+
+用户要求改造媒体库页面顶停显示结构：加高推荐区，使推荐区 + 媒体库分类行在页面位于最顶端时刚好占满窗口 Y 轴；分类行**不在代码中强制绑定高度**（不 measure CategoryRail、不把推荐高度锁死到该行实际高度），仅用版式估算让高度刚好能显示分类行；存在短窗限制阈值，窗口过矮时允许分类与更下方 rail 随缩放逐渐移出可视区。
+
+当前有效方案（`LibraryScreen` / `LibraryContent`）：
+
+- 废弃视口 **45%** 固定比例。
+- 新增纯函数 `libraryTopPinnedRecommendationHeight(viewport, categoryReserve, absoluteMin)`：
+  - 常规：`viewport − categoryReserve`（推荐 + 预留 ≈ 视口）。
+  - `categoryReserve`：有分类 sections 时用 `LibraryCategoryViewportReserve`（token 量级估算：item 间距 + 标题区 + 分类卡 100dp 图 + 名行 + highlight padding）；无 sections 时传 `0.dp`，推荐铺满视口。
+  - 短窗 floor：`absoluteMin = minWindow − reserve + headroom(160.dp)`≈424；触底起始≈640；**最小 480 必触底**；提前量保证到达最小前即可明显观察到推荐粘住与分类/下方 rail 移出。
+  - 推荐自身 `coerceAtMost(viewport)`。
+- 单测锁定：最小窗/最小内容区必触底、floor 起始=min+headroom、触底区缩窗推荐粘住、大窗 fill。
+
+### Follow-up Fix（2026-07-22）：短窗触底产品语义校正
+
+用户澄清：
+1. **到达最小高度时必须已触底**；
+2. **在到达最小高度之前**，触底阈值要更明显（缩窗时尽早进入「推荐粘住、分类/下方 rail 移出」）。
+
+现公式（锚定桌面最小窗 480.dp）：
+- `headroom = 160.dp`（可调）
+- `absoluteMin = minWindow − reserve + headroom`（约 424.dp）
+- 触底起始视口 = `minWindow + headroom`（约 640.dp）
+- 大窗 fill；640→480 触底区推荐粘住；480 最小窗必触底。
+
 ## v1.225：推荐列表本地推算定稿池（2026-07-20）
 
 状态：**实现完成；Stage 8 中变更；见 Stage Change Proposal `docs/stages/changes/stage-8-recommendation-local-synthesis-from-watch-history.md`。**
@@ -3565,6 +3593,7 @@ $env:PATH = "${env:JAVA_HOME}\bin;$env:PATH"
 
 | Date | Version | Change | Reason |
 |---|---|---|---|
+| 2026-07-22 | v1.226 | 媒体库顶停推荐区加高（小变更）：fill=`viewport−reserve`；触底 `absoluteMin=minWindow−reserve+headroom(160)`≈424，自约 640 起粘推荐，桌面最小 480 必触底，分类/下方 rail 移出。单测锁定最小窗必触底与提前量。 | 用户要求顶停推荐+分类占满 Y；到达最小高度前触底要明显；最小高度时必触底 |
 | 2026-07-20 | v1.225 | 重构推荐列表生成（中变更；见 Stage Change Proposal `docs/stages/changes/stage-8-recommendation-local-synthesis-from-watch-history.md`）。`LibraryStateHolder` 移除 `allLatest` 与 `MediaRepository.latest()` 调用，新增真加载时一次性定稿的 `recommendationDraft`：有继续观看时完全由继续观看所属媒体库分类 + 命中 genres/tags 按亲和度推算；无继续观看时确定性伪随机精选；屏蔽库时只从定稿池按 `isItemVisible` 剔除并补满 10，不重算、不重抽。ADR-0036 标 Superseded；ADR-0035 v1.2 补述「定稿池 + 过滤剔除」。 | 用户要求：无观看记录时本地未屏蔽库随机精选、有观看记录时完全由继续观看推算、均填满 10 且不含被屏蔽库内容、加载完成后屏蔽立即从定稿池剔除、下次加载才生成新列表。 |
 | 2026-07-18 | v1.223 | 已实现并验证 List/Grid 按稳定 server id 的卡片共享边界位移与尺寸变形：`SharedTransitionLayout` + 无容器透明度过渡的 `AnimatedContent` 匹配两种真实 Lazy 布局，`sharedBounds` 以 `RemeasureToBounds` 让卡片内容随边界变化；Leading/Background 保留局部图标淡入淡出与槽位展开/收起。三服务器生产页面 Desktop 测试逐帧证明同一卡片的 left/top/width/height 中间值严格位于起止值之间，并持久化非单色截图；`server-management:check`、app-shell Desktop、Android mobile/TV 编译及 `git diff --check` 通过。 | 用户指出列表与网格内容量完全相同，要求切换表达同一批卡片的布局变化，而不是两张页面的替换。 |
 | 2026-07-18 | v1.222 | 为服务器管理四种卡片展示组合补充相邻切换淡入淡出动画；对角交叉切换不作专项处理。 | 用户要求列表/网格与左侧/背景图标的四种方式切换不再瞬时跳变，同时明确排除两个维度同时变化的专项处理。 |

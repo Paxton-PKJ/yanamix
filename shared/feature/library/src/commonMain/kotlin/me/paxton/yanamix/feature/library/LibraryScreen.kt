@@ -336,8 +336,17 @@ private fun LibraryContent(
     // BoxWithConstraints outside LazyColumn to get the real viewport height
     // (inside a lazy item, maxHeight is unbounded).
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-        // Pager occupies 45% of the available content-area height.
-        val pagerHeight = maxHeight * 0.45f
+        // 顶停布局：推荐区加高，使「推荐 + 分类区版式预留」≈ 视口高度。
+        // 预留是常量估算，不测量 / 不绑定 CategoryRail；无分类 sections 时预留为 0，推荐铺满视口。
+        // 短窗触底下限后不再压扁推荐区，分类与更下方 rail 随缩放逐渐移出可视区。
+        val pagerHeight = libraryTopPinnedRecommendationHeight(
+            viewportHeight = maxHeight,
+            categoryReserve = if (sections.isNotEmpty()) {
+                LibraryCategoryViewportReserve
+            } else {
+                0.dp
+            },
+        )
         // 分区标题统一：黑色（onSurface）+ 更大字号；「媒体库」不再作页面标题，
         // 与继续观看 / 各库分区同级，仅作为分类 rail 的区块标题。
         val sectionTitleStyle = MaterialTheme.typography.titleLarge
@@ -2144,6 +2153,118 @@ private fun CategoryRail(
 private const val RECOMMENDATION_CONTAINER_KEY = "library-recommendation"
 private const val CATEGORY_RAIL_UNIT_KEY = "library-categories"
 private const val WATCH_HISTORY_RAIL_UNIT_KEY = "watch-history"
+
+// ── 顶停推荐区高度：推荐 + 分类版式预留 ≈ 视口；短窗触底后下方 rail 移出 ──────────────
+
+/**
+ * 顶停时推荐区下方为「媒体库分类」预留的版式高度估算。
+ *
+ * **不** `onGloballyPositioned` 测量 CategoryRail，也**不**把推荐高度绑定到该行实际 measure：
+ * 仅用与当前分类 item 结构对齐的 token 量级，使常规窗口下分类行刚好落在视口下沿附近。
+ * 分类行仍按自身内容自然高度布局；预留只影响推荐区目标高度。
+ *
+ * 组成量级（与 LibraryContent 分类 item 对齐，非强制布局约束）：
+ * LazyColumn item 间距 + 标题区外/内边距 + titleLarge 单行 + Spacer + 分类卡（图 100 + 名 + highlight）。
+ */
+internal val LibraryCategoryViewportReserve: Dp =
+    spacingS + // LazyColumn spacedBy(recommendation → category)
+        8.dp + // SectionHeader 外层 top padding（LibraryContent）
+        spacingM + // SectionHeader 内部 top
+        28.dp + // titleLarge 单行约高
+        spacingXS + // SectionHeader 内部 bottom
+        spacingS + // 标题与 rail 间距
+        cardHighlightPadding * 2 + // YanamixHighlightableCard contentPadding
+        100.dp + // 分类卡图片高
+        spacingS + // 库名 top padding
+        20.dp // titleSmall 单行约高
+
+// ── 短窗触底：大窗 fill；到达最小窗前明显触底；最小高度时必触底 ──────────────
+
+/**
+ * 桌面最小窗口高度，与 `app/desktop` `DesktopMinimumWindowDpSize.height`（480.dp）对齐。
+ * **产品要求：到达该最小高度时推荐区必须已触底**（推荐粘住下限，分类/下方 rail 可被顶出）。
+ */
+internal val LibraryDesktopMinWindowHeight: Dp = 480.dp
+
+/**
+ * 桌面标题栏控件高度，与 `YanamixDesktopWindowControlHeight` /
+ * `DesktopWindowChromeContentTopPadding`（32.dp）对齐。
+ */
+internal val LibraryDesktopChromeTopPadding: Dp = 32.dp
+
+/**
+ * 桌面最小窗下媒体库内容区高度估计 = 最小窗高 − chrome 顶垫。
+ * 内容区可能等于或略小于窗高；触底判定对两者都要求在最小态必触底。
+ */
+internal val LibraryDesktopMinContentHeightEstimate: Dp =
+    LibraryDesktopMinWindowHeight - LibraryDesktopChromeTopPadding
+
+/**
+ * 触底提前量（相对桌面最小窗高）。越大则缩窗时越早进入触底区。
+ *
+ * 取 **≥ [LibraryCategoryViewportReserve]**：最小窗时
+ * `viewport − absoluteMin = reserve − headroom ≤ 0`，分类预留带在缩到最小前被**逐渐**顶完，
+ * 不会只剩半截 SectionHeader 标题挂在底部。
+ * 仍靠粘住 absoluteMin + 缩窗实现，**禁止**把推荐一次性改成铺满视口。
+ *
+ * 触底起始视口 ≈ minWindow + headroom（约 480+216=696.dp）。
+ */
+internal val LibraryRecommendationFloorHeadroom: Dp = LibraryCategoryViewportReserve
+
+/**
+ * 推荐区触底粘住高度（固定下限，**不**随视口同比缩小）。
+ *
+ * 公式：`minWindow − categoryReserve + headroom`
+ * - 大窗：`fill = viewport − reserve ≥ absoluteMin` → 用 fill（推荐+分类占满 Y）
+ * - 触底区：`fill < absoluteMin` → 推荐**粘住**本值；继续缩窗时视口变矮、粘住高度不变，
+ *   分类与下方 rail **逐渐**从底部移出
+ * - 最小窗：必触底；在 headroom ≥ reserve 时底部预留带被逐渐顶尽
+ *
+ * **禁止**用「推荐高度 = 视口」藏标题残片（会满屏跳变，违背逐渐触底）。
+ */
+internal val LibraryRecommendationAbsoluteMinHeight: Dp =
+    (LibraryDesktopMinWindowHeight - LibraryCategoryViewportReserve + LibraryRecommendationFloorHeadroom)
+        .coerceAtLeast(200.dp)
+
+/**
+ * 触底起始视口高度（内容区）。`viewport &lt; 此值` 时 [libraryRecommendationFloorActive] 为 true。
+ * = absoluteMin + categoryReserve = minWindow + headroom。
+ */
+internal val LibraryRecommendationFloorStartViewport: Dp =
+    LibraryRecommendationAbsoluteMinHeight + LibraryCategoryViewportReserve
+
+/**
+ * 媒体库顶停时推荐区目标高度。
+ *
+ * - **大窗**（未触底）：`viewport − categoryReserve`，推荐+分类版式占满 Y。
+ * - **触底区**（`fill &lt; absoluteMin`，含最小窗）：推荐粘住 [LibraryRecommendationAbsoluteMinHeight]
+ *   （再 `coerceAtMost(viewport)`）；缩窗过程中下方内容逐渐移出可视区。
+ * - 不在触底时把推荐设为铺满视口。
+ */
+internal fun libraryTopPinnedRecommendationHeight(
+    viewportHeight: Dp,
+    categoryReserve: Dp,
+    absoluteMin: Dp = LibraryRecommendationAbsoluteMinHeight,
+): Dp {
+    if (viewportHeight <= 0.dp) return absoluteMin
+    val fillToCategory = (viewportHeight - categoryReserve).coerceAtLeast(0.dp)
+    // 逐渐触底：fill 不足时粘住 absoluteMin；视口继续变矮时由 coerceAtMost 跟着封顶，
+    // 下方 rail 随窗口缩小逐渐移出（禁止改为 return viewportHeight 的满屏跳变）。
+    return maxOf(fillToCategory, absoluteMin).coerceAtMost(viewportHeight)
+}
+
+/**
+ * 短窗触底是否生效。供单测；UI 不直接分支。
+ * 桌面最小窗 / 最小内容区估计下必须为 true。
+ */
+internal fun libraryRecommendationFloorActive(
+    viewportHeight: Dp,
+    categoryReserve: Dp,
+    absoluteMin: Dp = LibraryRecommendationAbsoluteMinHeight,
+): Boolean =
+    viewportHeight > 0.dp &&
+        (viewportHeight - categoryReserve) < absoluteMin
+
 
 private fun mediaRailUnitKey(libraryId: String): String = "library-media:$libraryId"
 private fun libraryWarmRequestKey(url: String): String = "constrained:$url"
