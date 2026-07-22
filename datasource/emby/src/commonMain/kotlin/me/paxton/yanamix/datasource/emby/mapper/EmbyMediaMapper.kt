@@ -68,6 +68,21 @@ internal fun EmbyBaseItemDto.toGenre(
     )
 }
 
+internal fun EmbyBaseItemDto.toTag(
+    serverId: ServerId,
+    libraryId: LibraryId,
+    imageUrlFactory: (String, MediaImageKind, String?) -> String,
+): me.paxton.yanamix.domain.media.Tag? {
+    val itemId = id?.takeIf { it.isNotBlank() } ?: return null
+    return me.paxton.yanamix.domain.media.Tag(
+        id = me.paxton.yanamix.domain.media.TagId(itemId),
+        serverId = serverId,
+        libraryId = libraryId,
+        name = name?.takeIf { it.isNotBlank() } ?: itemId,
+        images = toMediaImages(itemId, imageUrlFactory),
+    )
+}
+
 internal fun EmbyBaseItemDto.toMediaItem(
     serverId: ServerId,
     userId: UserId,

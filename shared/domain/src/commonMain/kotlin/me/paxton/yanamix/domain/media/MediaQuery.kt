@@ -12,6 +12,8 @@ data class MediaQuery(
      * 与 [genreId] 可并存（库浏览器已有 Id 时仍传名作补充）。
      */
     val genreName: String? = null,
+    /** 按标签 Id 过滤（Emby `TagIds`）。 */
+    val tagId: TagId? = null,
     val recursive: Boolean? = null,
     val mediaTypes: Set<MediaType> = emptySet(),
     val sort: MediaSort? = null,

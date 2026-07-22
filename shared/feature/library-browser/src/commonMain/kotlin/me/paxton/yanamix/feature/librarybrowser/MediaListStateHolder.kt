@@ -68,6 +68,14 @@ class MediaListStateHolder(
                     cachePolicy = cachePolicy,
                 )
             }
+            is MediaListFilter.Tag -> MediaQuery(
+                serverId = serverId,
+                libraryId = libraryId,
+                tagId = filter.tagRef.tagId,
+                recursive = true,
+                mediaTypes = mediaCardTypes,
+                cachePolicy = cachePolicy,
+            )
             is MediaListFilter.Folder -> MediaQuery(
                 serverId = serverId,
                 libraryId = LibraryId(filter.folderRef.mediaId.value),

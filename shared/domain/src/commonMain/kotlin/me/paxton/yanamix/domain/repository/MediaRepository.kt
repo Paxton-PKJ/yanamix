@@ -10,6 +10,8 @@ import me.paxton.yanamix.domain.id.ServerId
 import me.paxton.yanamix.domain.media.ExternalIdSource
 import me.paxton.yanamix.domain.media.Genre
 import me.paxton.yanamix.domain.media.GenreQuery
+import me.paxton.yanamix.domain.media.Tag
+import me.paxton.yanamix.domain.media.TagQuery
 import me.paxton.yanamix.domain.media.MediaType
 import me.paxton.yanamix.domain.media.LibraryQuery
 import me.paxton.yanamix.domain.media.LibrarySummary
@@ -42,6 +44,12 @@ interface MediaRepository {
     suspend fun browse(query: MediaQuery): DomainResult<List<MediaItem>>
 
     suspend fun genres(query: GenreQuery): DomainResult<List<Genre>>
+
+    /**
+     * 列出某库内标签（Emby `/Tags`）。默认 Unsupported，便于测试桩沿用。
+     */
+    suspend fun tags(query: TagQuery): DomainResult<List<Tag>> =
+        DomainResult.Failure(DomainError.Unsupported("Tags listing is not supported by this repository."))
 
     suspend fun search(query: SearchQuery): DomainResult<List<MediaItem>>
 

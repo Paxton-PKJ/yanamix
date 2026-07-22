@@ -96,6 +96,15 @@ class RealMediaRepository(
         }
     }
 
+    override suspend fun tags(query: me.paxton.yanamix.domain.media.TagQuery): DomainResult<List<me.paxton.yanamix.domain.media.Tag>> =
+        withStorageErrorMapping {
+            val session = readSession(query.serverId) ?: return@withStorageErrorMapping unauthorized(query.serverId)
+            when (val result = datasource.tags(session, query)) {
+                is DatasourceResult.Success -> DomainResult.Success(result.value)
+                is DatasourceResult.Failure -> DomainResult.Failure(result.error.toDomainError())
+            }
+        }
+
     override suspend fun search(query: SearchQuery): DomainResult<List<MediaItem>> = withStorageErrorMapping {
         val session = readSession(query.serverId) ?: return@withStorageErrorMapping unauthorized(query.serverId)
         when (val result = datasource.search(session, query)) {

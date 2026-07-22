@@ -1365,6 +1365,9 @@ private fun AppShell(
                                 LibraryBrowserRoute(
                                     holder = holder,
                                     onMediaClick = { ref -> nav.navigateTo(AppRoute.Details(ref)) },
+                                    onWatchHistoryClick = { detailsRef, playbackTargetRef ->
+                                        nav.navigateTo(AppRoute.Details(detailsRef, playbackTargetRef))
+                                    },
                                     onGenreClick = { genreRef ->
                                         nav.navigateTo(
                                             AppRoute.MediaList(
@@ -1372,6 +1375,16 @@ private fun AppShell(
                                                 libraryId = route.libraryId,
                                                 title = genreRef.name,
                                                 filter = MediaListFilter.Genre(genreRef),
+                                            ),
+                                        )
+                                    },
+                                    onTagClick = { tagRef ->
+                                        nav.navigateTo(
+                                            AppRoute.MediaList(
+                                                serverId = server.id,
+                                                libraryId = route.libraryId,
+                                                title = tagRef.name,
+                                                filter = MediaListFilter.Tag(tagRef),
                                             ),
                                         )
                                     },

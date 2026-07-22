@@ -44,6 +44,7 @@ import me.paxton.yanamix.datasource.emby.mapper.toEpisodeSummary
 import me.paxton.yanamix.datasource.emby.mapper.toDatasourcePlayback
 import me.paxton.yanamix.datasource.emby.mapper.toEmbyDeviceProfile
 import me.paxton.yanamix.datasource.emby.mapper.toGenre
+import me.paxton.yanamix.datasource.emby.mapper.toTag
 import me.paxton.yanamix.datasource.emby.mapper.toMediaDetail
 import me.paxton.yanamix.datasource.emby.mapper.toMediaItem
 import me.paxton.yanamix.datasource.emby.mapper.toInstantOrNull
@@ -532,6 +533,36 @@ internal class EmbyDatasource(
             is DatasourceResult.Success -> DatasourceResult.Success(
                 result.value.items.mapNotNull { item ->
                     item.toGenre(
+                        serverId = query.serverId,
+                        libraryId = query.libraryId,
+                        imageUrlFactory = client::imageUrl,
+                    )
+                },
+            )
+            is DatasourceResult.Failure -> result
+        }
+    }
+
+    override suspend fun tags(
+        session: DatasourceAuthSession,
+        query: me.paxton.yanamix.domain.media.TagQuery,
+    ): DatasourceResult<List<me.paxton.yanamix.domain.media.Tag>> {
+        val context = authContext(session) ?: return missingTokenFailure()
+        val client = clientFactory(session.serverUrl, clientProfile, logger)
+        val result = client.send<EmbyQueryResultDto<EmbyBaseItemDto>>(
+            request = EmbyRequest.get(
+                endpoint = EmbyEndpoint.tags(),
+                queryParameters = genreQueryParameters(
+                    userId = session.user.id.value,
+                    libraryId = query.libraryId.value,
+                ),
+            ),
+            authContext = context,
+        )
+        return when (result) {
+            is DatasourceResult.Success -> DatasourceResult.Success(
+                result.value.items.mapNotNull { item ->
+                    item.toTag(
                         serverId = query.serverId,
                         libraryId = query.libraryId,
                         imageUrlFactory = client::imageUrl,
@@ -1177,6 +1208,7 @@ internal class EmbyDatasource(
         genreId?.let { add(EmbyQueryParameter("GenreIds", it.value)) }
         // 流派显示名过滤（详情页芯片仅有名称时用）；与 GenreIds 可并存。
         genreName?.takeIf { it.isNotBlank() }?.let { add(EmbyQueryParameter("Genres", it)) }
+        tagId?.let { add(EmbyQueryParameter("TagIds", it.value)) }
         mediaTypes.toIncludeItemTypes()?.let { add(EmbyQueryParameter("IncludeItemTypes", it)) }
         // recursive == null preserves the existing Emby browse behavior: derive Recursive=true from ParentId.
         recursive?.let { add(EmbyQueryParameter("Recursive", it.toString())) }
@@ -1203,6 +1235,8 @@ internal class EmbyDatasource(
     private fun MediaQuery.toEmbyFavoritesQueryParameters(): List<EmbyQueryParameter> = buildList {
         add(EmbyQueryParameter("Filters", "IsFavorite"))
         add(EmbyQueryParameter("Recursive", "true"))
+        // 库内收藏：ParentId 限定在当前媒体库（库浏览「收藏」页签）。
+        libraryId?.let { add(EmbyQueryParameter("ParentId", it.value)) }
         if (favoritePeople) {
             add(EmbyQueryParameter("IncludeItemTypes", "Person"))
         } else {

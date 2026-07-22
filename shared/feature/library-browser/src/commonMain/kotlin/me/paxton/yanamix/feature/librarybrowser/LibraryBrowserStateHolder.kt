@@ -14,7 +14,13 @@ import me.paxton.yanamix.domain.media.GenreQuery
 import me.paxton.yanamix.domain.media.MediaItem
 import me.paxton.yanamix.domain.media.MediaQuery
 import me.paxton.yanamix.domain.media.MediaType
+import me.paxton.yanamix.domain.media.SearchResult
+import me.paxton.yanamix.domain.media.Tag
+import me.paxton.yanamix.domain.media.TagQuery
 import me.paxton.yanamix.domain.repository.MediaRepository
+import me.paxton.yanamix.ui.foundation.component.MediaCardDisplayStyle
+import me.paxton.yanamix.ui.foundation.component.MediaItemFilterState
+import me.paxton.yanamix.ui.foundation.component.applyMediaItemFilter
 
 class LibraryBrowserStateHolder(
     private val mediaRepo: MediaRepository,
@@ -34,6 +40,16 @@ class LibraryBrowserStateHolder(
         scope.launch { selectTab(tab, CachePolicy.Default) }
     }
 
+    fun updateDisplayStyle(style: MediaCardDisplayStyle) {
+        val current = (_state.value as? LibraryBrowserUiState.Content)?.content ?: return
+        _state.value = LibraryBrowserUiState.Content(current.copy(displayStyle = style))
+    }
+
+    fun updateFilter(filter: MediaItemFilterState) {
+        val current = (_state.value as? LibraryBrowserUiState.Content)?.content ?: return
+        _state.value = LibraryBrowserUiState.Content(current.copy(filter = filter))
+    }
+
     fun retry() {
         val tab = (_state.value as? LibraryBrowserUiState.Content)?.content?.selectedTab ?: LibraryBrowserTab.All
         scope.launch { selectTab(tab, CachePolicy.ForceRefresh) }
@@ -41,9 +57,6 @@ class LibraryBrowserStateHolder(
 
     /**
      * 手动刷新（ADR-0043）。进库为缓存端点，无条件以 [CachePolicy.ForceRefresh] 重读当前选中页签。
-     * Content 态下置 [LibraryBrowserContent.isRefreshing]，重读期间保留当前内容不闪 Loading/tab spinner；
-     * 失败保留旧内容仅清 isRefreshing（沿用 ADR-0041 §4.5，不覆盖 Error、不伪造成功）。
-     * 非 Content 态退化为整页 [retry] 等价加载。
      */
     fun forceRefresh() {
         val current = (_state.value as? LibraryBrowserUiState.Content)?.content
@@ -54,10 +67,6 @@ class LibraryBrowserStateHolder(
         scope.launch { refreshTab(current.selectedTab, current) }
     }
 
-    /**
-     * 刷新指定页签并在失败时保留 [preserve] 旧内容。与 [selectTab] 不同：不使用 tab spinner（loadingTab），
-     * 而是以 [LibraryBrowserContent.isRefreshing] 覆盖层表达刷新态，且失败不进整页 Error。
-     */
     private suspend fun refreshTab(tab: LibraryBrowserTab, preserve: LibraryBrowserContent) {
         _state.value = LibraryBrowserUiState.Content(preserve.copy(isRefreshing = true))
         val result: DomainResult<LibraryBrowserContent> = when (tab) {
@@ -68,10 +77,28 @@ class LibraryBrowserStateHolder(
                 }
                 is DomainResult.Failure -> r
             }
+            LibraryBrowserTab.ContinueWatching -> when (val r = loadContinueWatching(CachePolicy.ForceRefresh)) {
+                is DomainResult.Success -> DomainResult.Success(preserve.copy(continueWatching = r.value))
+                is DomainResult.Failure -> r
+            }
+            LibraryBrowserTab.Favorites -> when (val r = loadFavorites(CachePolicy.ForceRefresh)) {
+                is DomainResult.Success -> DomainResult.Success(preserve.copy(favorites = r.value))
+                is DomainResult.Failure -> r
+            }
             LibraryBrowserTab.Genres -> when (
                 val r = mediaRepo.genres(GenreQuery(serverId, libraryId, CachePolicy.ForceRefresh))
             ) {
                 is DomainResult.Success -> DomainResult.Success(preserve.copy(genres = r.value))
+                is DomainResult.Failure -> r
+            }
+            LibraryBrowserTab.Tags -> when (
+                val r = mediaRepo.tags(TagQuery(serverId, libraryId, CachePolicy.ForceRefresh))
+            ) {
+                is DomainResult.Success -> DomainResult.Success(preserve.copy(tags = r.value))
+                is DomainResult.Failure -> r
+            }
+            LibraryBrowserTab.BoxSets -> when (val r = loadBoxSets(CachePolicy.ForceRefresh)) {
+                is DomainResult.Success -> DomainResult.Success(preserve.copy(boxSets = r.value))
                 is DomainResult.Failure -> r
             }
             LibraryBrowserTab.Folders -> when (val r = loadFolders(CachePolicy.ForceRefresh)) {
@@ -81,7 +108,6 @@ class LibraryBrowserStateHolder(
         }
         _state.value = when (result) {
             is DomainResult.Success -> LibraryBrowserUiState.Content(result.value.copy(isRefreshing = false))
-            // 失败保留旧内容仅清 isRefreshing（ADR-0041 §4.5），不覆盖为整页 Error。
             is DomainResult.Failure -> LibraryBrowserUiState.Content(preserve.copy(isRefreshing = false))
         }
     }
@@ -93,56 +119,93 @@ class LibraryBrowserStateHolder(
         _state.value = LibraryBrowserUiState.Content(next)
 
         when (tab) {
-            LibraryBrowserTab.All -> {
-                if (next.allItems != null && cachePolicy != CachePolicy.ForceRefresh) {
-                    _state.value = LibraryBrowserUiState.Content(next.copy(loadingTab = null))
-                    return
-                }
-                val result = loadAllItems(cachePolicy)
-                _state.value = when (result) {
-                    is DomainResult.Success -> {
-                        // 归属缓存主要来源（ADR-0035）：进库「全部」列表包含整库 Series，
-                        // 借此把 seriesId -> 当前顶层库 libraryId 批量写入，作为剧集「继续观看」按可见性过滤的主依据。
-                        // 该列表完整、不受「最新 15 条」限制，属 browse 的副产品，不产生额外请求。
-                        cacheSeriesAttribution(result.value)
-                        LibraryBrowserUiState.Content(
-                            next.copy(allItems = result.value, loadingTab = null),
-                        )
-                    }
-                    is DomainResult.Failure -> LibraryBrowserUiState.Error(result.error.message)
-                }
-            }
+            LibraryBrowserTab.All -> loadTabCached(
+                next = next,
+                cachePolicy = cachePolicy,
+                cached = { it.allItems },
+                afterLoad = { cacheSeriesAttribution(it) },
+                mapSuccess = { items -> next.copy(allItems = items, loadingTab = null) },
+            )
+            LibraryBrowserTab.ContinueWatching -> loadTabCached(
+                next = next,
+                cachePolicy = cachePolicy,
+                cached = { it.continueWatching },
+                mapSuccess = { items -> next.copy(continueWatching = items, loadingTab = null) },
+            )
+            LibraryBrowserTab.Favorites -> loadTabCached(
+                next = next,
+                cachePolicy = cachePolicy,
+                cached = { it.favorites },
+                mapSuccess = { items -> next.copy(favorites = items, loadingTab = null) },
+            )
             LibraryBrowserTab.Genres -> {
                 if (next.genres != null && cachePolicy != CachePolicy.ForceRefresh) {
                     _state.value = LibraryBrowserUiState.Content(next.copy(loadingTab = null))
                     return
                 }
-                val result = mediaRepo.genres(GenreQuery(serverId, libraryId, cachePolicy))
-                _state.value = when (result) {
+                _state.value = when (val result = mediaRepo.genres(GenreQuery(serverId, libraryId, cachePolicy))) {
                     is DomainResult.Success -> LibraryBrowserUiState.Content(
                         next.copy(genres = result.value, loadingTab = null),
                     )
                     is DomainResult.Failure -> LibraryBrowserUiState.Error(result.error.message)
                 }
             }
-            LibraryBrowserTab.Folders -> {
-                if (next.folders != null && cachePolicy != CachePolicy.ForceRefresh) {
+            LibraryBrowserTab.Tags -> {
+                if (next.tags != null && cachePolicy != CachePolicy.ForceRefresh) {
                     _state.value = LibraryBrowserUiState.Content(next.copy(loadingTab = null))
                     return
                 }
-                val result = loadFolders(cachePolicy)
-                _state.value = when (result) {
+                _state.value = when (val result = mediaRepo.tags(TagQuery(serverId, libraryId, cachePolicy))) {
                     is DomainResult.Success -> LibraryBrowserUiState.Content(
-                        next.copy(folders = result.value, loadingTab = null),
+                        next.copy(tags = result.value, loadingTab = null),
                     )
                     is DomainResult.Failure -> LibraryBrowserUiState.Error(result.error.message)
                 }
             }
+            LibraryBrowserTab.BoxSets -> loadTabCached(
+                next = next,
+                cachePolicy = cachePolicy,
+                cached = { it.boxSets },
+                mapSuccess = { items -> next.copy(boxSets = items, loadingTab = null) },
+            )
+            LibraryBrowserTab.Folders -> loadTabCached(
+                next = next,
+                cachePolicy = cachePolicy,
+                cached = { it.folders },
+                mapSuccess = { items -> next.copy(folders = items, loadingTab = null) },
+            )
+        }
+    }
+
+    private suspend fun loadTabCached(
+        next: LibraryBrowserContent,
+        cachePolicy: CachePolicy,
+        cached: (LibraryBrowserContent) -> List<MediaItem>?,
+        afterLoad: suspend (List<MediaItem>) -> Unit = {},
+        mapSuccess: (List<MediaItem>) -> LibraryBrowserContent,
+    ) {
+        if (cached(next) != null && cachePolicy != CachePolicy.ForceRefresh) {
+            _state.value = LibraryBrowserUiState.Content(next.copy(loadingTab = null))
+            return
+        }
+        val result = when (next.selectedTab) {
+            LibraryBrowserTab.All -> loadAllItems(cachePolicy)
+            LibraryBrowserTab.ContinueWatching -> loadContinueWatching(cachePolicy)
+            LibraryBrowserTab.Favorites -> loadFavorites(cachePolicy)
+            LibraryBrowserTab.BoxSets -> loadBoxSets(cachePolicy)
+            LibraryBrowserTab.Folders -> loadFolders(cachePolicy)
+            else -> error("loadTabCached only for item lists")
+        }
+        _state.value = when (result) {
+            is DomainResult.Success -> {
+                afterLoad(result.value)
+                LibraryBrowserUiState.Content(mapSuccess(result.value))
+            }
+            is DomainResult.Failure -> LibraryBrowserUiState.Error(result.error.message)
         }
     }
 
     private suspend fun cacheSeriesAttribution(items: List<MediaItem>) {
-        // 只取 Series，其 ref.mediaId 即 seriesId，归属库为当前 browse 的 libraryId。
         val entries = items
             .filter { it.type == MediaType.Series }
             .associate { it.ref.mediaId to libraryId }
@@ -157,6 +220,46 @@ class LibraryBrowserStateHolder(
                 libraryId = libraryId,
                 recursive = true,
                 mediaTypes = mediaCardTypes,
+                cachePolicy = cachePolicy,
+            ),
+        )
+
+    private suspend fun loadContinueWatching(cachePolicy: CachePolicy): DomainResult<List<MediaItem>> =
+        mediaRepo.watchHistory(
+            MediaQuery(
+                serverId = serverId,
+                libraryId = libraryId,
+                recursive = true,
+                mediaTypes = mediaCardTypes,
+                cachePolicy = cachePolicy,
+            ),
+        )
+
+    private suspend fun loadFavorites(cachePolicy: CachePolicy): DomainResult<List<MediaItem>> =
+        when (
+            val result = mediaRepo.favorites(
+                MediaQuery(
+                    serverId = serverId,
+                    libraryId = libraryId,
+                    recursive = true,
+                    mediaTypes = mediaCardTypes,
+                    cachePolicy = cachePolicy,
+                ),
+            )
+        ) {
+            is DomainResult.Success -> DomainResult.Success(
+                result.value.mapNotNull { (it as? SearchResult.Media)?.item },
+            )
+            is DomainResult.Failure -> result
+        }
+
+    private suspend fun loadBoxSets(cachePolicy: CachePolicy): DomainResult<List<MediaItem>> =
+        mediaRepo.browse(
+            MediaQuery(
+                serverId = serverId,
+                libraryId = libraryId,
+                recursive = true,
+                mediaTypes = setOf(MediaType.Collection),
                 cachePolicy = cachePolicy,
             ),
         )
@@ -180,3 +283,7 @@ class LibraryBrowserStateHolder(
 }
 
 internal val mediaCardTypes = setOf(MediaType.Movie, MediaType.Series)
+
+/** 全部 / 收藏本地筛选：复用 foundation [applyMediaItemFilter]。 */
+internal fun List<MediaItem>.applyBrowserFilter(filter: MediaItemFilterState): List<MediaItem> =
+    applyMediaItemFilter(filter)

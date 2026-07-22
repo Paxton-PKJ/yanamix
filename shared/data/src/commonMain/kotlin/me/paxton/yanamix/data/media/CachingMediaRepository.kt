@@ -168,6 +168,16 @@ class CachingMediaRepository(
         if (query.cachePolicy == CachePolicy.CacheOnly) cacheOnlyMiss() else refreshGenres(query, cacheKey)
     }
 
+    // 标签列表：当前不缓存（与 search 同理，库浏览页签按需拉取；后续若需可对齐 genres 缓存）。
+    override suspend fun tags(query: me.paxton.yanamix.domain.media.TagQuery): DomainResult<List<me.paxton.yanamix.domain.media.Tag>> =
+        withStorageErrorMapping {
+            val session = readSession(query.serverId) ?: return@withStorageErrorMapping unauthorized(query.serverId)
+            when (val result = datasource.tags(session, query)) {
+                is DatasourceResult.Success -> DomainResult.Success(result.value)
+                is DatasourceResult.Failure -> DomainResult.Failure(result.error.toDomainError())
+            }
+        }
+
     override suspend fun search(query: SearchQuery): DomainResult<List<MediaItem>> = withStorageErrorMapping {
         val session = readSession(query.serverId) ?: return@withStorageErrorMapping unauthorized(query.serverId)
         when (val result = datasource.search(session, query)) {
