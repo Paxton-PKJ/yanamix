@@ -49,8 +49,8 @@ class WindowsComposeFullscreenControllerTest {
     }
 
     @Test
-    fun interactiveResizeSuspendsOnlyTheMediampGpuSurface() {
-        assertFalse(shouldRenderMediampVideoSurface(interactiveWindowResize = true))
+    fun interactiveResizeKeepsTheMediampGpuSurfaceMounted() {
+        assertTrue(shouldRenderMediampVideoSurface(interactiveWindowResize = true))
         assertTrue(shouldRenderMediampVideoSurface(interactiveWindowResize = false))
     }
 

@@ -193,9 +193,8 @@ private fun launchDesktopApp() = application {
         // Overlay 窗口路径、根本不调用它。故无论当前设置为何都可安全注入，无需随后端切换重建。
         val playerVideoSurface: (@Composable (MediaPlayer, Modifier) -> Unit) =
             { player, modifier ->
-                // WM_ENTERSIZEMOVE/WM_EXITSIZEMOVE 是系统明确的交互 resize 边界。拖拽期间卸载
-                // MediaMP GPU surface ring、由播放器容器的既有黑底承接；播放和音频继续，结束时重新挂载。
-                // 这避免 D3D11 shared texture 与 Skiko D3D12 swapchain 在每个边框帧同时重配。
+                // MediaMP surface 必须在 WM_ENTERSIZEMOVE/WM_EXITSIZEMOVE 全程保持挂载：依赖侧会
+                // 继续用既有 ring 出帧并缩放到当前 Canvas，尺寸稳定后才同步最终 ring，避免黑屏及逐帧重建。
                 if (shouldRenderMediampVideoSurface(interactiveWindowResize)) {
                     MediampVideoSurface(player, modifier)
                 }
@@ -266,6 +265,7 @@ private fun launchDesktopApp() = application {
     }
 }
 
-/** MediaMP GPU 画布仅在 Windows 明确的交互 resize 生命周期之外挂载。 */
+/** MediaMP GPU 画布在 Windows 交互移动/缩放期间也必须保持挂载。 */
+@Suppress("UNUSED_PARAMETER")
 internal fun shouldRenderMediampVideoSurface(interactiveWindowResize: Boolean): Boolean =
-    !interactiveWindowResize
+    true
