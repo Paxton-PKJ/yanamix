@@ -12,7 +12,7 @@
 - `shared` 单独放在根目录，作为 Yanamix 的 KMP 主体。
 - `shared` 内以 `domain / data / platform` 为骨架；UI、feature 各自分组到 `shared/ui/` 与 `shared/feature/`；播放业务与播放器分别独立成层 `shared/playback/` 与 `shared/video-player/`。
 - 播放相关结构借鉴 Animeko 的集中式播放器模块思路，但不直接围绕 mpv、MediaMP 或任何具体播放器后端组织业务。
-- Yanamix 自己定义 `MediaPlayer` / `PlayerMedia` / `PlayerCapabilities` 等稳定接口，阶段六默认真实后端为 mpv；MediaMP 已不再作为默认后端。
+- Yanamix 自己定义 `MediaPlayer` / `PlayerMedia` / `PlayerCapabilities` 等稳定接口；mpv 仍是跨平台真实后端基线，Windows 桌面按 v1.6 可选/默认使用 MediaMP，MediaMP 与 mpv 并存且经应用设置切换。
 - 播放 URL 解析、播放会话、进度上报、resume/watched 同步拆入 `shared/playback`，不放入具体播放器后端。
 - UI 不按 phone/tablet/tv/desktop 平台拆；按功能模块拆，运行时由 `shared/ui/adaptive` 提供的窗口/输入策略选择布局
 

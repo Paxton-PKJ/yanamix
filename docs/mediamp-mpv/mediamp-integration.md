@@ -201,3 +201,5 @@
 - 注入链：`main.kt` → `YanamixApp(playerVideoSurface)` → `AppShell` → `PlayerRoute(videoSurface)` →
   `VideoPlayerUi(videoSurface)` → `PlatformPlayerSurfaceContent(videoSurface)`
 - 装配：`app/desktop/src/main/kotlin/me/paxton/yanamix/main.kt`、`app/desktop/build.gradle.kts`
+- MediaMP 嵌入视口 Popup 坐标 ADR：`docs/mediamp-mpv/adr-0001-overlay-popup-window-origin.md`
+- Popup / 倍速轮盘修复报告：`docs/mediamp-mpv/fix-report-overlay-popup-and-speed-wheel.md`

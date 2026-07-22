@@ -2,9 +2,11 @@
 
 本文基于 `docs/01-initial-project-structure.md`、`docs/02-development-order.md`、`docs/stages/stage-5-playback-business-plan.md`、`docs/stage-follow-ups.md`、`docs/architecture/02-emby-player-capabilities.md`、`docs/protocols/01-emby.md`、ADR-0004、ADR-0012、ADR-0013、ADR-0014、ADR-0015、ADR-0016、ADR-0017 与 ADR-0018，指导 Yanamix 阶段 6「mpv 真实播放器后端」开发。
 
+> v1.57：Windows 新增 MediaMP Render API 并存后端；本计划原有 mpv 条款继续约束 `video-player-backend-mpv`，MediaMP 的 Windows 主窗口 Compose 画布路径、设置切换和独立验收见 `docs/stages/changes/stage-6-windows-mediamp-backend-coexistence.md` 与 `docs/mediamp-mpv/mediamp-integration.md`。
+
 ## 1. 阶段目标
 
-阶段 6 的目标是用 mpv 替代原 Stage 6 MediaMP 默认路径，构建 `shared/video-player/video-player-backend-mpv`，统一 Android、Windows 两端 mpv 调用接口，并让真实 Emby 播放链路走通。Linux 当前 Stage 6 暂不提供 native runtime，也不做真实播放测试：
+阶段 6 的 mpv 基线目标是构建 `shared/video-player/video-player-backend-mpv`，统一 Android、Windows 两端 mpv 调用接口，并让真实 Emby 播放链路走通；Windows 同时允许使用独立的 `video-player-backend-mediamp` Render API 后端。Linux 当前 Stage 6 暂不提供 native runtime，也不做真实播放测试：
 
 ```text
 feature/player
@@ -20,7 +22,7 @@ feature/player
 
 完成后应满足：
 
-- Android、Windows 都通过同一套 Yanamix `MediaPlayer` / `MediaPlayerFactory` 接口创建和控制 mpv 后端；Linux 当前 Stage 6 不提供 runtime、不做真实播放验证。
+- Android 通过 Yanamix `MediaPlayer` / `MediaPlayerFactory` 创建和控制 mpv 后端；Windows 通过同一公共接口选择 mpv 或 MediaMP；Linux 当前 Stage 6 不提供 runtime、不做真实播放验证。
 - `feature/player`、`shared:data`、`shared/playback`、`video-player-ui` 仍只依赖 `video-player-api`，不直接依赖 mpv、libmpv、JNI/JNA、native window 或平台 mpv binding。
 - mpv 后端能真实使用 `PlayerMediaSource.uri`、`delivery`、`requiredHttpHeaders`、track 和 selected source 信息。
 - Emby PlaybackInfo 请求中的 `DeviceProfile` 来自当前 mpv 后端能力映射，不在 `datasource/emby` 内硬编码默认播放器能力。
@@ -51,7 +53,7 @@ feature/player
 
 ## 3. 变更记录
 
-阶段六从 MediaMP 改为 mpv 属于大变更，已按项目规则记录：
+阶段六从 MediaMP 改为 mpv 属于大变更，已按项目规则记录；Windows MediaMP 并存属于后续大变更，已按项目规则追加记录：
 
 - Stage Change Proposal：`docs/stages/changes/stage-6-mediamp-to-mpv.md`
 - Initial Structure Change Proposal：`docs/initial-changes/2026-06-09-default-player-backend-mpv.md`
@@ -61,8 +63,9 @@ feature/player
 - ADR-0017：Windows spike 后先推进 5.2 契约建模，Android 验证仍保留为 Stage 6 完成门禁
 - ADR-0018：native 产物来源、Windows `--wid` 路径、Android `Paxton-PKJ/libmpv` 自构建 LGPL `gpu-next` 产物与 Linux 当前阶段延期
 - ADR-0005：已标记为已废弃 / Superseded
+- Windows MediaMP 并存提案：`docs/stages/changes/stage-6-windows-mediamp-backend-coexistence.md`
 
-本文的 `Current Plan` 是阶段 6 当前有效依据。若旧阶段计划、旧 ADR 或 `docs/02-development-order.md` 中仍出现 MediaMP 作为默认阶段六路径的历史描述，以本文、ADR-0014、ADR-0015、ADR-0016、ADR-0017 和 ADR-0018 为准；若实现过程中发现冲突，必须先更新对应文档并记录 Revision History。
+本文的 `Current Plan` 是阶段 6 当前有效依据。mpv 条款约束 `video-player-backend-mpv`；v1.57 追加的 Windows MediaMP 并存路径受上述提案、`docs/mediamp-mpv/mediamp-integration.md` 和应用设置契约约束。若旧阶段计划、旧 ADR 或 `docs/02-development-order.md` 中仍出现 MediaMP 作为唯一默认阶段六路径的历史描述，以本文 v1.57、ADR-0014、ADR-0015、ADR-0016、ADR-0017 和 ADR-0018 为准；若实现过程中发现冲突，必须先更新对应文档并记录 Revision History。
 
 ## 4. 开发边界
 
@@ -84,7 +87,7 @@ feature/player
 
 ### 4.2 本阶段不做
 
-- 不接入 MediaMP、VLC、Media3 等其他真实后端；MediaMP 只作为已废弃默认决策保留在 ADR-0005。
+- 已废弃 / Superseded v1.57：不接入 MediaMP。Windows MediaMP 已按并存提案接入；本条仍适用于 Android/Linux 及其他未明确支持的平台，且不改变 mpv backend 的独立路径。
 - 不实现下载、离线缓存、SQLDelight schema 或本地文件播放；属于阶段 7。
 - 不深化 Android TV 专属遥控器/焦点体验；Android TV 只要求后端不破坏 app-shell / Player route，完整 TV 体验属于阶段 8。
 - 不实现 Emby P1/P2 全量体验：HDR/Tone Mapping 精细配置、音频直通、PGS/VobSub UI 全场景、Trickplay、Live TV、投屏、预加载、逐帧、AB 循环等留后续阶段，除非阶段六真实播放 P0 被其阻塞。注意：PGS 即使不做完整 UI 体验，也必须在 DeviceProfile 中与真实 pipeline 保持一致，避免静默烧录转码或字幕失效。
@@ -163,6 +166,8 @@ feature/player
 > v1.41：修复 v1.40 后 AltSnap 仍选中 overlay HWND 的问题。实测说明 AltSnap 目标选择不能只依赖 `WM_NCHITTEST`，因此 Windows overlay 安装期间按一帧节奏读取 Win32 全局键鼠状态；当 `Alt` / `Ctrl` / `Shift` / `Win` 任一修饰键按下且鼠标位于实际播放器 viewport 内时，临时 `SW_HIDE` overlay HWND。隐藏状态会保持到鼠标按键释放，期间主窗口移动 / 缩放仍继续同步 overlay 位置、region、viewport 和 Compose scene size，但不重新显示 overlay；释放修饰键与鼠标后通过现有 bounds 同步路径 `SW_SHOWNOACTIVATE` 恢复。`16ms` 为检测节奏，不是超时或重试上限，原因、测试和风险记录在 `docs/fix-reports/overlay-resize-windows.md`。
 >
 > v1.42：见 ADR-0026。播放器 overlay 增加 libmpv 播放统计数据层开关。`video-player-api` 的 `MediaPlayer` 新增后端中性 `toggleStatsOverlay()`，`PlayerCapabilities` 新增 `supportsStatsOverlay`；统计层由 libmpv 自身 OSD `osd-msg1` + `${property}` 模板实时渲染（File / Video / Audio / Cache，对齐 stats.lua page 1），不依赖 Lua——当前 `Paxton-PKJ/libmpv` 自构建 LGPL 产物无 Lua，`script-binding stats/display-stats-toggle` 返回 `MPV_ERROR_COMMAND`(-12)。能力门控 + 需已加载媒体，否则显式 `UnsupportedOperation` / `InvalidState`；overlay 按钮仅在后端声明支持时显示，文案经 `localizedAppText`。桌面端已验证显示并实时刷新；Android OSD 文本受 libmpv libass 无 font provider 限制暂不渲染，engine 已加入 libass 字体配置路径，实际生效待 native 构建侧字体捆绑确认，记录于 `docs/fix-reports/stage-6-mpv-stats-overlay.md` 与 `docs/stage-follow-ups.md`。
+
+> v1.57：Windows MediaMP Render API 后端与应用内切换完成。MediaMP adapter / runtime / 主窗口 Compose canvas surface 仅位于 `video-player-backend-mediamp` 与 desktop assembly；mpv `--wid` backend、Win32 fullscreen 与 overlay 生命周期保持独立。设置变更在下次进入播放器时生效，不热替换当前实例；真实 Windows 长时、多显示器与 resize 验收仍是 follow-up。见 `docs/stages/changes/stage-6-windows-mediamp-backend-coexistence.md`。
 
 ### 5.1 libmpv 原生接入与渲染 Spike
 
@@ -1227,3 +1232,4 @@ Select-String -Path shared\**\*.kt,datasource\**\*.kt -Pattern "timeout|Timeout|
 | 2026-06-28 | v1.54 | 修复切集时旧集仍播一段、不显缓冲、起点闪帧重现 | 见 ADR-0029 v2.3。三处：(1) 旧集立即停——媒体 effect 进入即对在播集 `stop()`，不再让旧集在 prepare 网络往返期间继续播放；(2) 切集中缓冲态——`PlayerRoute` 持 `switching` 标志（停旧集→新集 load 返回为 true），经 `VideoPlayerUi(loadingOverride=)` OR 进 buffering，prepare 窗口内 overlay 显缓冲转圈；(3) 无起点闪帧——`MediaPlayer.load` 新增可选 `startPosition`，透传到 `MpvLoadRequest.startPosition`，两端引擎 `executeLoadLocked` 用它设 mpv `start=`；PlayerRoute 改 `load(startPosition=resume)` 并删除独立 `seek()`，消除 post-load seek 的「先放帧0再跳历史位置」闪帧（原 `pendingSeek→start=` 路径保留为延迟 load 场景回退）。Android 引擎此前无 `start=` 逻辑，一并补上 |
 | 2026-07-06 | v1.55 | 移动端播放器 overlay 增加水平拖动 seek、左半屏调亮度/右半屏调音量的触摸手势（含对侧半屏亮度/音量条与居中 seek 预览 HUD） | 见 ADR-0037。手势层仅 `InputProfile.Touch` 且无展开菜单时生效；越过 touchSlop 后按首段主轴锁向（`\|dx\|≥\|dy\|` seek，否则纵向按落点半屏分亮度/音量，50/50 无死区），因 Compose 2D `awaitTouchSlopOrCancel` 为 internal，改用公开 `awaitPointerEvent` 循环手动实现 slop 检测。水平 seek 满屏宽=整片时长比例映射、抬指提交一次绝对目标（总时长未知则置惰）；亮度/音量满屏高=量程相对增量、拖动中实时提交。亮度/音量作为 androidMain 平台副作用（`rememberWindowBrightnessController`/`rememberSystemVolumeController`：窗口 `screenBrightness` 仅会话、退出恢复跟随系统；`AudioManager` STREAM_MUSIC `flag=0` 压制系统 HUD）经 4 个可选参数注入 common，不改 `MediaPlayer` API / expect-actual / `VideoPlayerUi`，桌面零改动。HUD 可见性严格等于拖动进行中、无 linger 计时器。纯映射函数 `seekTargetMillis`/`verticalAdjustFraction`/`formatSignedClock` 覆盖单测，见 `docs/fix-reports/stage-6-mobile-player-touch-gestures.md` |
 | 2026-07-06 | v1.56 | 新增「交互与界面选项」设置子页并接入 overlay：3 类手势开关 + 4 项 overlay 显示开关（缓冲速度/系统时间/剩余电量/Logo）+ 长按加速（开关+倍率条 1.0–5.0×+长按滑动调速开关）；引擎接入 mpv `cache-speed` 上报下载速率 | 见 ADR-0038（承接 ADR-0037 平台副作用注入口径）。`PlayerInteractionConfig` 扩为 10 字段，经 `observeConfig()` 持久化，`PlayerRoute` 注入 overlay。手势开关分别门控 v1.55 三类手势；overlay 显示项经 `interactionOptions` 逐项开关；系统时间/剩余电量为「安卓独占」——`rememberSystemTimeLabel`/`rememberBatteryPercent` expect/actual，桌面 actual 返回 null 即隐藏，遵循 ADR-0037 「能力缺席→功能隐藏」口径，非防御性兜底。长按加速用 `AwaitPointerEventScope.withTimeoutOrNull` 竞速 `longPressTimeoutMillis` 检测长按，`PlayerSpeedBoostController` 捕获/恢复 boost 前速率与播放态、`speedBoostActive` 隔离引擎回声，仅 `supportsPlaybackSpeedChange` 时启用。缓冲速度经 `PlayerBufferingState.downloadRateBytesPerSec` 显示，两端引擎新增 `cache-speed`（FormatInt64）ObservedProperty，与 `paused-for-cache` 各保留最新值合成缓冲状态。纯函数 `longPressAdjustedMultiplier`/`formatSpeedMultiplier`/`formatDownloadRate` 覆盖单测，见 `docs/fix-reports/stage-6-player-interaction-options.md` |
+| 2026-07-21 | v1.57 | 新增 Windows MediaMP Render API 并存后端与应用内切换，并明确与 mpv `--wid` 路径的渲染/全屏边界 | 见 `docs/stages/changes/stage-6-windows-mediamp-backend-coexistence.md`、`docs/initial-changes/2026-07-21-video-player-backend-mediamp.md` 与 `docs/mediamp-mpv/mediamp-integration.md` |

@@ -169,7 +169,7 @@
 
 ## 阶段 6：真实播放器后端
 
-目标：接入 mpv 作为默认真实后端，构建 `video-player-backend-mpv` 统一 Android 与 Windows 的 mpv 调用接口，并验证播放页能播放真实 Emby 直链或转码地址。Windows 使用 `Paxton-PKJ/libmpv` 自构建 LGPL Windows x86_64 产物与 `--wid` child-window 渲染；Android 使用 `Paxton-PKJ/libmpv` 自构建 LGPL `gpu-next` 产物（当前附件：`libmpv-lgpl-android-arm64-v8a.zip`、`libmpv-lgpl-android-armeabi-v7a.zip`）；Linux 当前阶段暂不提供 native runtime，也不做真实播放测试。
+目标：接入 mpv 作为跨平台真实后端基线，构建 `video-player-backend-mpv` 统一 Android 与 Windows 的 mpv 调用接口，并验证播放页能播放真实 Emby 直链或转码地址。Windows 额外提供并行的 `video-player-backend-mediamp` Render API 路径；应用设置可在 Windows 的 MediaMP 与 mpv 之间切换，MediaMP 只使用主窗口 Compose 画布，不改变 mpv 的 `--wid` child-window 路径。Windows mpv 使用 `Paxton-PKJ/libmpv` 自构建 LGPL Windows x86_64 产物；Android 使用 `Paxton-PKJ/libmpv` 自构建 LGPL `gpu-next` 产物（当前附件：`libmpv-lgpl-android-arm64-v8a.zip`、`libmpv-lgpl-android-armeabi-v7a.zip`）；Linux 当前阶段暂不提供 native runtime，也不做真实播放测试。
 
 开发顺序：
 
@@ -308,3 +308,4 @@
 | 2026-06-09 | v1.3 | 补充 Stage 6 spike go/no-go 与 spike 代码处置要求 | 见 ADR-0016；spike 需要能触发转向，且一次性探路代码不得直接演化为生产 backend |
 | 2026-06-10 | v1.4 | 已废弃 / Superseded：调整 Stage 6 native 产物与平台范围为 desktop render API 方向 | 见 ADR-0018 旧版；该 render API 决策已被 2026-06-11 Stage 6.1 重新验证取代 |
 | 2026-06-11 | v1.5 | 调整 Stage 6 native 产物与平台范围：Windows 与 Android 均使用 `Paxton-PKJ/libmpv` 自构建 LGPL 产物，Windows 使用 `--wid`，Linux 当前阶段暂不提供不测试 | 见 ADR-0017、ADR-0018 与 Stage 6.1 spike report；Android `Paxton-PKJ/libmpv` 可渲染 PGS 且提供 `gpu-next`，当前 Windows/Android `gpu-next` 结论以 `Paxton-PKJ/libmpv` 自构建 LGPL 产物为准 |
+| 2026-07-21 | v1.6 | 新增 Windows MediaMP Render API 并存路径，保留 mpv 基线与切换入口 | 见 `docs/stages/changes/stage-6-windows-mediamp-backend-coexistence.md` 与 `docs/initial-changes/2026-07-21-video-player-backend-mediamp.md`；MediaMP 仅接入 Windows 主窗口 Compose 画布，mpv `--wid` 路径保持独立 |
