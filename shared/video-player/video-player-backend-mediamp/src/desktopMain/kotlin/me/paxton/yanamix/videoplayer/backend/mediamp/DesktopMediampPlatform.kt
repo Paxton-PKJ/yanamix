@@ -32,7 +32,15 @@ internal class WindowsMediampMediaPlayerFactory : MediaPlayerFactory {
         // 属阻塞型初始化工作，切到 IO 线程避免卡住 Compose 主线程。
         val mediampPlayer = withContext(Dispatchers.IO) {
             // context 参数仅 Android 使用（native 层只对其做 global ref），桌面端传占位对象。
-            MpvMediampPlayer(context = Any(), parentCoroutineContext = EmptyCoroutineContext)
+            MpvMediampPlayer(context = Any(), parentCoroutineContext = EmptyCoroutineContext).also { player ->
+                val handle = player.impl as MPVHandle
+                // MediaMP 0.2.0 其余 PGS profile 已与已验证的 Windows mpv 路径一致，只有
+                // blend-subtitles 默认为 no；video 会在视频坐标/色彩路径中合成图形字幕。
+                if (!handle.setPropertyString("blend-subtitles", "video")) {
+                    player.close()
+                    error("MediaMP runtime rejected blend-subtitles=video.")
+                }
+            }
         }
         return DesktopMediampMediaPlayer(
             mediamp = mediampPlayer,

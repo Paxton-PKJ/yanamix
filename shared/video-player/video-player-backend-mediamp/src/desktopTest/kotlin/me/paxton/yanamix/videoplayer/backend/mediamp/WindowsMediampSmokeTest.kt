@@ -14,6 +14,7 @@ import me.paxton.yanamix.videoplayer.api.PlayerResult
 import me.paxton.yanamix.videoplayer.api.PlayerState
 import me.paxton.yanamix.videoplayer.api.DesktopComposeCanvasPlayerSurface
 import me.paxton.yanamix.videoplayer.api.PlayerSurfaceRequest
+import org.openani.mediamp.mpv.MPVHandle
 
 /**
  * 真实 native runtime 冒烟测试：验证 Windows 工厂能加载 MediaMP runtime（classpath 零配置提取）、
@@ -23,6 +24,34 @@ import me.paxton.yanamix.videoplayer.api.PlayerSurfaceRequest
  */
 class WindowsMediampSmokeTest {
     private val isWindows = "windows" in System.getProperty("os.name").orEmpty().lowercase()
+
+    @Test
+    fun imageSubtitlesUseTheValidatedWindowsPgsProfile() {
+        if (!isWindows) return
+        runBlocking {
+            val player = withTimeout(60_000) { WindowsMediampMediaPlayerFactory().createPlayer() }
+            try {
+                val adapter = assertIs<DesktopMediampMediaPlayer>(player)
+                val handle = assertIs<MPVHandle>(adapter.mediamp.impl)
+                assertEquals(
+                    mapOf(
+                        "blend-subtitles" to "video",
+                        "sub-hdr-peak" to "sdr",
+                        "image-subs-hdr-peak" to "sdr",
+                        "image-subs-video-resolution" to "no",
+                    ),
+                    listOf(
+                        "blend-subtitles",
+                        "sub-hdr-peak",
+                        "image-subs-hdr-peak",
+                        "image-subs-video-resolution",
+                    ).associateWith(handle::getPropertyString),
+                )
+            } finally {
+                withContext(Dispatchers.IO) { player.release() }
+            }
+        }
+    }
 
     @Test
     fun createBindReleaseLifecycle() {
