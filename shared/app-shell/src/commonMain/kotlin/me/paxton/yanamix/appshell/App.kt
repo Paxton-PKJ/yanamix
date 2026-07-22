@@ -2,6 +2,7 @@ package me.paxton.yanamix.appshell
 
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.MutableTransitionState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -217,6 +218,8 @@ fun YanamixApp(
     // 与 playerBackendModule 在同一装配点（应用入口）下发，保持后端选择的单一事实源；
     // null=当前后端使用平台原生 surface，播放器 UI 走既有路径（零回归）。
     playerVideoSurface: (@Composable (me.paxton.yanamix.videoplayer.api.MediaPlayer, androidx.compose.ui.Modifier) -> Unit)? = null,
+    // ComposeCanvas 随 Compose 退出动画一起移动，可以保留播放器内容；native HWND 路径保持 false。
+    retainPlayerContentOnExit: Boolean = false,
 ) {
     val dataDiagnosticsConfig = if (datasourceModule != null) {
         DataDiagnosticsConfig.emby(playerBackendDiagnosticsConfig)
@@ -250,6 +253,7 @@ fun YanamixApp(
                     systemBackHandler = systemBackHandler,
                     onPlayerFullscreenChanged = onPlayerFullscreenChanged,
                     playerVideoSurface = playerVideoSurface,
+                    retainPlayerContentOnExit = retainPlayerContentOnExit,
                 )
             }
         }
@@ -391,6 +395,7 @@ private fun AppShell(
     systemBackHandler: @Composable (enabled: Boolean, onBack: () -> Unit) -> Unit,
     onPlayerFullscreenChanged: (Boolean) -> Unit,
     playerVideoSurface: (@Composable (me.paxton.yanamix.videoplayer.api.MediaPlayer, androidx.compose.ui.Modifier) -> Unit)?,
+    retainPlayerContentOnExit: Boolean,
 ) {
     val appScope = rememberCoroutineScope()
     val nav = remember(appScope) { AppNavigationState(holderScope = appScope) }
@@ -786,8 +791,24 @@ private fun AppShell(
 
     // 播放器为覆盖在标签 scaffold 之上的全屏层（ADR-0032 §5 / ADR-0033 §6）。全屏状态由 app-shell 持有、
     // 不持久化：退出播放器路由时复位；TV 进入播放器即自动全屏。（try-mpv-overlay 播放器全屏能力并入 Nav3 壳。）
-    val playerRoute = currentRoute as? AppRoute.Player
+    val activePlayerRoute = currentRoute as? AppRoute.Player
+    val playerExitPresentation = remember { PlayerExitPresentationState() }
+    val playerRoute = playerExitPresentation.presentedRoute(activePlayerRoute)
     val playerActive = playerRoute != null
+    val playerExitInProgress = activePlayerRoute == null && playerExitPresentation.isRetainingRoute
+    val playerOverlayVisibility = remember { MutableTransitionState(false) }
+    playerOverlayVisibility.targetState = activePlayerRoute != null
+    LaunchedEffect(playerOverlayVisibility.isIdle, playerOverlayVisibility.currentState) {
+        if (playerOverlayVisibility.isIdle && !playerOverlayVisibility.currentState) {
+            playerExitPresentation.finishExit()
+        }
+    }
+    val requestPlayerExit: (AppRoute.Player) -> Unit = { route ->
+        playerExitPresentation.beginExit(route, retainPlayerContentOnExit)
+        if (!nav.goBack()) {
+            playerExitPresentation.finishExit()
+        }
+    }
     var playerFullscreen by remember { mutableStateOf(false) }
     LaunchedEffect(playerActive, isTv) {
         playerFullscreen = when {
@@ -1605,22 +1626,18 @@ private fun AppShell(
                 // showNavigation=false 收起导航骨架、windowOverlay 隐藏标题栏，画面铺满客户区（桌面端另经
                 // onPlayerFullscreenChanged 移窗 + canvas reparent）。playerOverlay 状态不变，换集仍原地换源
                 //（ADR-0029）。系统返回在 NavDisplay 之后组合，LIFO 优先消费用于退出播放；退出后交回 NavDisplay。
-                // 播放覆盖层的进出过渡动画（ADR-0033 §6 v1.5）：进入横向滑入、退出「黑块横向滑出」。
-                // 用 AnimatedVisibility 承载——visible=playerRoute!=null，退出时 visible→false，容器**保持存活**
-                // 播放滑出动画。关键：容器内部读**实时** playerRoute，一旦转 null 即卸载 PlayerRoute → 触发桌面端
-                // mpv `--wid` 与透明 overlay 两个原生 Win32 窗口的 onDispose 拆除；原生窗口由 SetWindowPos 钉在屏幕
-                // 坐标、不随 Compose graphicsLayer 平移，若不先拆则滑动会「背景滑、视频钉住」撕裂。拆掉后仅留一块
-                // 不透明容器（退出时 fullscreenActive 随 playerActive 转 false → 铺黑色退出块）继续滑出，
-                // 全程无原生窗口参与，滑动干净。进入方向天然有「纯 Compose 期」（背景 Box 先出、owner/bounds 就绪后
-                // 原生窗口才挂），故滑入不撕裂，且与观察到的「先主题背景后视频黑窗」节奏吻合。
+                // 播放覆盖层的进出过渡动画：进入横向滑入；退出按渲染能力分流。ComposeCanvas 视频与 UI
+                // 同属 Compose 场景，保留 route snapshot 到退出动画结束，并先 pause 保持最后帧。mpv `--wid`
+                // 与透明 overlay 是钉在屏幕坐标的原生窗口，不随 Compose graphicsLayer 平移，仍在 route 变 null
+                // 时立即卸载，仅让不透明黑色容器滑出，避免「背景滑、视频钉住」撕裂。
                 //
                 // contentKey 语义：AnimatedVisibility 只看布尔 visible，换集（replaceCurrent 换新 Player 实例，route
                 // 仍非空 → visible 恒 true）与全屏切换（仅改 playerFullscreen，route 引用不变 → visible 恒 true）
                 // 均**不触发过渡**，PlayerRoute 留原 slot 不重建——ADR-0029 原地换源与 ADR-0033 v1.4 单一稳定调用点
                 // 约束均不破。动画为纯 UI 呈现，时长为呈现参数、非功能限制/超时（与 ADR-0031/§4 定性一致）。
                 AnimatedVisibility(
-                    visible = playerRoute != null,
-                    // 进入：从右滑入（与栈内 push 同向）；退出：向右滑出（与 pop 同向），此时内容已是不透明黑块。
+                    visibleState = playerOverlayVisibility,
+                    // 进入：从右滑入（与栈内 push 同向）；退出：向右滑出（与 pop 同向）。
                     enter = slideInHorizontally(tween()) { it },
                     exit = slideOutHorizontally(tween()) { it },
                     modifier = Modifier.fillMaxSize(),
@@ -1637,12 +1654,11 @@ private fun AppShell(
                         modifier = Modifier
                             .fillMaxSize()
                             // 窗口态铺不透明页面色盖住底下详情；全屏态不铺色，让视频画布铺满客户区。
-                            // 退出滑动期 route 已 null、PlayerRoute 已卸载，改用黑色块继续滑出：旧实现改回页面色，
-                            // 与下层详情背景同色时视觉上像“没有退出动画”。
+                            // ComposeCanvas 退出期 snapshot 仍在，保持播放器背景；native route 卸载后使用黑色块滑出。
                             .then(
                                 playerOverlayContainerColor(
                                     fullscreenActive = fullscreenActive,
-                                    playerRoutePresent = playerRoute != null,
+                                    playerContentPresent = playerRoute != null,
                                     pageColor = MaterialTheme.colorScheme.background,
                                 )?.let { color -> Modifier.background(color) } ?: Modifier,
                             ),
@@ -1660,8 +1676,7 @@ private fun AppShell(
                                     if (fullscreenActive) Modifier else Modifier.padding(top = avoidanceTop),
                                 ),
                         ) {
-                            // 读**实时** playerRoute：非空才挂 PlayerRoute；退出滑动期 route 已 null → PlayerRoute
-                            // 卸载、原生窗口按既有 onDispose 拆除，仅留上面的不透明容器继续滑出（见块首说明）。
+                            // playerRoute 是 active route 或 ComposeCanvas 退出 snapshot；native 路径不会生成 snapshot。
                             playerRoute?.let { route ->
                                 PlayerRoute(
                                     mediaRef = route.mediaRef,
@@ -1675,7 +1690,8 @@ private fun AppShell(
                                     danmakuFontStore = danmakuFontStore,
                                     playerInteractionSettingsRepository = playerInteractionSettingsRepository,
                                     appLogger = appLogger,
-                                    onExit = { nav.goBack() },
+                                    onExit = { activePlayerRoute?.let(requestPlayerExit) },
+                                    isExiting = playerExitInProgress,
                                     colorScheme = playerColorScheme,
                                     isFullscreen = fullscreenActive,
                                     // TV 不显示全屏按钮（进入即自动全屏，返回直接退出播放器）。
@@ -1693,14 +1709,16 @@ private fun AppShell(
                         }
                         // 系统返回：仅在播放态注册（NavDisplay 之后组合，LIFO 优先消费用于退出播放）；退出滑动期
                         // route 已 null → 不再拦截，交回 NavDisplay。位置固定，不随 PageBackButton 增删漂移。
-                        systemBackHandler(playerRoute != null && !sidebarSorting) { nav.goBack() }
+                        systemBackHandler(activePlayerRoute != null && !sidebarSorting) {
+                            activePlayerRoute?.let(requestPlayerExit)
+                        }
                         // 窗口态返回浮层：与其他次级页面同位同式（内容区左上角，横屏避开侧边栏与桌面标题拖拽带）。
                         // 作为**尾部条件兄弟节点**追加/移除，不改前面 PlayerRoute 的组合位置。退出滑动期一并卸载。
                         val backRoute = playerRoute
                         if (backRoute != null && !fullscreenActive) {
                             PageBackButton(
                                 backLabel = backRoute.backLabel(strings) ?: strings.back,
-                                onBack = { nav.goBack() },
+                                onBack = { activePlayerRoute?.let(requestPlayerExit) },
                                 layout = navigationLayout,
                                 contentPadding = padding,
                                 contentTopInset = windowContentTopPadding,
@@ -1719,14 +1737,31 @@ private fun AppShell(
     }
 }
 
-/** 播放覆盖层的三态背景：全屏透明、窗口态页面色、route 卸载后的退出动画黑块。 */
+internal class PlayerExitPresentationState {
+    private var exitingRoute by mutableStateOf<AppRoute.Player?>(null)
+
+    val isRetainingRoute: Boolean
+        get() = exitingRoute != null
+
+    fun beginExit(route: AppRoute.Player, retainPlayerContent: Boolean) {
+        exitingRoute = route.takeIf { retainPlayerContent }
+    }
+
+    fun presentedRoute(activeRoute: AppRoute.Player?): AppRoute.Player? = activeRoute ?: exitingRoute
+
+    fun finishExit() {
+        exitingRoute = null
+    }
+}
+
+/** 播放覆盖层的三态背景：全屏透明、有播放器内容时页面色、native route 卸载后为黑色。 */
 internal fun playerOverlayContainerColor(
     fullscreenActive: Boolean,
-    playerRoutePresent: Boolean,
+    playerContentPresent: Boolean,
     pageColor: Color,
 ): Color? = when {
     fullscreenActive -> null
-    playerRoutePresent -> pageColor
+    playerContentPresent -> pageColor
     else -> Color.Black
 }
 

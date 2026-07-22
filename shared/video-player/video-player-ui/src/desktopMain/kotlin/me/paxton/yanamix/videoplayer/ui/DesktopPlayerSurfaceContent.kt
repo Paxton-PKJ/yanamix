@@ -247,7 +247,7 @@ private fun DesktopComposeCanvasPlayerContent(
         PlayerOverlayContent(
             state = state,
             position = position,
-            buffering = buffering,
+            buffering = composeCanvasBufferingState(buffering, hasRenderedFirstFrame),
             tracks = tracks,
             selected = selected,
             sources = media.sources,
@@ -281,6 +281,15 @@ private fun DesktopComposeCanvasPlayerContent(
 }
 
 internal fun shouldMaskComposeCanvasFrame(hasRenderedFirstFrame: Boolean): Boolean = !hasRenderedFirstFrame
+
+internal fun composeCanvasBufferingState(
+    buffering: PlayerBufferingState,
+    hasRenderedFirstFrame: Boolean,
+): PlayerBufferingState = if (hasRenderedFirstFrame) {
+    buffering
+} else {
+    buffering.copy(isBuffering = true)
+}
 
 /**
  * 现有 mpv `--wid` child window 路径（原 PlatformPlayerSurfaceContent 主体，逻辑不变）。

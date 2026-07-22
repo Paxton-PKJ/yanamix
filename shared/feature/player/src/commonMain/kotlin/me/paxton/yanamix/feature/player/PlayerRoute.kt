@@ -1,6 +1,9 @@
 package me.paxton.yanamix.feature.player
 
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.ColorScheme
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -8,6 +11,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
 import me.paxton.yanamix.data.danmaku.DanmakuFontStore
@@ -23,6 +27,7 @@ import me.paxton.yanamix.domain.id.MediaRef
 import me.paxton.yanamix.domain.repository.TrackSelectionRepository
 import me.paxton.yanamix.platform.api.logging.AppLogger
 import me.paxton.yanamix.platform.api.logging.LogLevel
+import me.paxton.yanamix.ui.foundation.i18n.localizedAppText
 import me.paxton.yanamix.ui.foundation.state.ErrorState
 import me.paxton.yanamix.ui.foundation.state.LoadingState
 import me.paxton.yanamix.ui.foundation.theme.DarkColorScheme
@@ -33,6 +38,7 @@ import me.paxton.yanamix.videoplayer.api.PlayerError
 import me.paxton.yanamix.videoplayer.api.PlayerMedia
 import me.paxton.yanamix.videoplayer.api.PlayerPosition
 import me.paxton.yanamix.videoplayer.api.PlayerResult
+import me.paxton.yanamix.videoplayer.api.PlayerState
 import me.paxton.yanamix.videoplayer.ui.PlayerDanmakuIconState
 import me.paxton.yanamix.videoplayer.ui.PlayerOverlayInteractionOptions
 import me.paxton.yanamix.videoplayer.ui.VideoPlayerUi
@@ -67,6 +73,8 @@ fun PlayerRoute(
     // 后端注入的视频画布 Composable（Compose 画布渲染路径，如 MediaMP Render API）。由应用入口按
     // 所选后端下发（backend 选择的唯一装配点），原样透传给 VideoPlayerUi；null=既有平台 surface。
     videoSurface: (@Composable (MediaPlayer, androidx.compose.ui.Modifier) -> Unit)? = null,
+    // true only while a ComposeCanvas exit animation retains this route; pause preserves the last frame.
+    isExiting: Boolean = false,
 ) {
     // The active media shown by the player UI. Created once and re-load()ed on episode switch, so the
     // surface binding and desktop native fullscreen controller survive the switch (a route teardown
@@ -125,8 +133,9 @@ fun PlayerRoute(
     // Media lifecycle: on first entry and on every episode switch, close the previous session bridge,
     // prepare the next episode, and re-load() it on the existing player. The previous mpv file is
     // replaced in place (loadfile ... replace); no surface rebind, no fullscreen reset.
-    LaunchedEffect(mediaRef, resume, startPosition, player) {
+    LaunchedEffect(mediaRef, resume, startPosition, player, isExiting) {
         val activePlayer = player ?: return@LaunchedEffect
+        if (isExiting) return@LaunchedEffect
         error = null
         // On an episode switch the previous episode is already loaded: stop it immediately so it does
         // not keep playing through the prepare() network window, and raise the switching flag so the
@@ -179,6 +188,12 @@ fun PlayerRoute(
         }
     }
 
+    LaunchedEffect(isExiting, player) {
+        if (isExiting) {
+            player?.let { activePlayer -> pausePlayerForExit(activePlayer, appLogger) }
+        }
+    }
+
     fun exitPlayer() {
         // 导航与退出动画必须立即响应点击；session close 可能包含服务端 stop/report IO，不能成为 UI
         // 退出的前置门。route 卸载会取消上方 player LaunchedEffect，其 finally 已在 NonCancellable 中
@@ -203,36 +218,61 @@ fun PlayerRoute(
     // 播放页强制深色（沉浸式），不受全局主题模式 / 场景动态主题影响，退出播放页自然恢复外层主题。
     // colorScheme 由宿主下发：始终为深色方案，但强调色跟随用户调色板种子色（见形参注释与 ADR-0031 §4.1 v1.11）。
     YanamixTheme(colorScheme = colorScheme) {
-        when {
-            error != null -> ErrorState(
-                message = error!!,
-                onRetry = { exitPlayer() },
-            )
-            player != null && media != null -> {
-                VideoPlayerUi(
-                    player = player!!,
-                    media = media!!,
-                    onExit = { exitPlayer() },
-                    isFullscreen = isFullscreen,
-                    onToggleFullscreen = onToggleFullscreen,
-                    loadingOverride = switching,
-                    onPlayEpisode = onPlayEpisode?.let { play ->
-                        { episodeId -> play(MediaRef(mediaRef.serverId, MediaId(episodeId))) }
-                    },
-                    danmakuContent = danmakuController?.danmakuContent,
-                    danmakuPanelContent = danmakuController?.panelContent,
-                    danmakuIconState = danmakuController?.panelState?.let { panelState ->
-                        resolvePlayerDanmakuIconState(
-                            enabled = panelState.config.enabled,
-                            currentDanmakuCount = panelState.currentDanmakuCount,
-                        )
-                    } ?: PlayerDanmakuIconState.Disabled,
-                    interactionOptions = interactionConfig.toOverlayOptions(),
-                    videoSurface = videoSurface,
+        Surface(
+            modifier = Modifier.fillMaxSize(),
+            color = MaterialTheme.colorScheme.background,
+        ) {
+            when {
+                error != null -> ErrorState(
+                    message = error!!,
+                    onRetry = { exitPlayer() },
                 )
+                player != null && media != null -> {
+                    VideoPlayerUi(
+                        player = player!!,
+                        media = media!!,
+                        onExit = { exitPlayer() },
+                        isFullscreen = isFullscreen,
+                        onToggleFullscreen = onToggleFullscreen,
+                        loadingOverride = switching,
+                        onPlayEpisode = onPlayEpisode?.let { play ->
+                            { episodeId -> play(MediaRef(mediaRef.serverId, MediaId(episodeId))) }
+                        },
+                        danmakuContent = danmakuController?.danmakuContent,
+                        danmakuPanelContent = danmakuController?.panelContent,
+                        danmakuIconState = danmakuController?.panelState?.let { panelState ->
+                            resolvePlayerDanmakuIconState(
+                                enabled = panelState.config.enabled,
+                                currentDanmakuCount = panelState.currentDanmakuCount,
+                            )
+                        } ?: PlayerDanmakuIconState.Disabled,
+                        interactionOptions = interactionConfig.toOverlayOptions(),
+                        videoSurface = videoSurface,
+                    )
+                }
+                else -> LoadingState(message = playerLoadingMessage())
             }
-            else -> LoadingState(message = "正在准备播放…")
         }
+    }
+}
+
+internal fun playerLoadingMessage(): String = localizedAppText(
+    simplifiedChinese = "正在加载播放器…",
+    english = "Loading player…",
+)
+
+internal suspend fun pausePlayerForExit(
+    player: MediaPlayer,
+    appLogger: AppLogger?,
+) {
+    if (player.state.value != PlayerState.Playing && player.state.value != PlayerState.Buffering) return
+    when (val result = player.pause()) {
+        is PlayerResult.Success -> Unit
+        is PlayerResult.Failure -> appLogger?.log(
+            LogLevel.Warning,
+            PlayerRouteLogTag,
+            "播放器退出暂停失败: ${result.error.message}",
+        )
     }
 }
 

@@ -229,6 +229,7 @@ private fun launchDesktopApp() = application {
             },
             onPlayerFullscreenChanged = onPlayerFullscreenChanged,
             playerVideoSurface = playerVideoSurface,
+            retainPlayerContentOnExit = activeBackend == PlayerBackendChoice.Mediamp,
             windowOverlay = {
                 DesktopWindowChromeOverlay(
                     isMaximized = windowState.placement == WindowPlacement.Maximized,

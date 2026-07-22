@@ -11,12 +11,21 @@ import kotlin.test.assertTrue
 import me.paxton.yanamix.videoplayer.ui.platform.computeOverlayExternalDelta
 import me.paxton.yanamix.videoplayer.ui.platform.classifyOverlayResizeEdges
 import me.paxton.yanamix.videoplayer.ui.platform.computeOwnerResizeRect
+import me.paxton.yanamix.videoplayer.api.PlayerBufferingState
 
 class DesktopPlayerOverlayGeometryTest {
     @Test
     fun composeCanvasMasksOnlyUntilCurrentMediaFirstFrame() {
         assertTrue(shouldMaskComposeCanvasFrame(hasRenderedFirstFrame = false))
         assertFalse(shouldMaskComposeCanvasFrame(hasRenderedFirstFrame = true))
+    }
+
+    @Test
+    fun composeCanvasShowsLoadingBannerUntilCurrentMediaFirstFrame() {
+        val idleBuffering = PlayerBufferingState(isBuffering = false)
+
+        assertTrue(composeCanvasBufferingState(idleBuffering, hasRenderedFirstFrame = false).isBuffering)
+        assertFalse(composeCanvasBufferingState(idleBuffering, hasRenderedFirstFrame = true).isBuffering)
     }
 
     @Test
