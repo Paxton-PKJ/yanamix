@@ -8,6 +8,22 @@ import kotlin.test.assertTrue
 class MpvStatsOverlayTest {
 
     @Test
+    fun template_doesNotExpandSensitiveMediaIdentityProperties() {
+        listOf(
+            "filename",
+            "media-title",
+            "path",
+            "stream-open-filename",
+            "http-header-fields",
+        ).forEach { property ->
+            assertFalse(
+                MPV_STATS_OVERLAY_OSD_TEMPLATE.contains("\${$property}"),
+                "stats template must not expand sensitive property $property",
+            )
+        }
+    }
+
+    @Test
     fun template_isAsciiOnly_soBundledFontHasEveryGlyph() {
         // The bundled LGPL libmpv font lacks decorative glyphs (e.g. U+25A0); any non-ASCII char in the
         // template would render as a fallback/garbage ("io"-like). Property names and separators must

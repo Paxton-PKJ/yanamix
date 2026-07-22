@@ -33,8 +33,7 @@ internal const val MEDIAMP_OSD_FONT_SIZE_DEFAULT = 55
 // 纯 ASCII 文本行（无 ASS 控制码）：LGPL 字体缺少装饰字形，ASS 转义在该类构建上不可靠。
 private val MEDIAMP_STATS_OVERLAY_OSD_LINES: List<String> = listOf(
     section("File"),
-    "File: \${filename}",
-    "Format: \${file-format}   Size: \${file-size}   Title: \${media-title}",
+    "Format: \${file-format}   Size: \${file-size}",
     "Chapter: \${chapter}/\${chapters}",
     "",
     section("Playback"),
