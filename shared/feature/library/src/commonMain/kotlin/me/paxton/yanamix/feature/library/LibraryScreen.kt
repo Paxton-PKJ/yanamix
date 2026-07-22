@@ -1,6 +1,7 @@
 package me.paxton.yanamix.feature.library
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.animate
@@ -69,7 +70,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
@@ -144,17 +147,18 @@ import me.paxton.yanamix.ui.adaptive.LocalInputMode
 import me.paxton.yanamix.ui.foundation.state.EmptyState
 import me.paxton.yanamix.ui.foundation.state.ErrorState
 import me.paxton.yanamix.ui.foundation.state.LoadingState
+import me.paxton.yanamix.ui.foundation.theme.SceneThemeTransitionMillis
+import me.paxton.yanamix.ui.foundation.theme.cardHighlightPadding
 import me.paxton.yanamix.ui.foundation.theme.continueWatchingCardImageHeight
 import me.paxton.yanamix.ui.foundation.theme.continueWatchingCardWidth
 import me.paxton.yanamix.ui.foundation.theme.cornerRadiusM
 import me.paxton.yanamix.ui.foundation.theme.posterHeight
 import me.paxton.yanamix.ui.foundation.theme.posterWidth
 import me.paxton.yanamix.ui.foundation.theme.spacingL
-import me.paxton.yanamix.ui.foundation.theme.spacingXXL
 import me.paxton.yanamix.ui.foundation.theme.spacingM
 import me.paxton.yanamix.ui.foundation.theme.spacingS
 import me.paxton.yanamix.ui.foundation.theme.spacingXS
-import me.paxton.yanamix.ui.foundation.theme.cardHighlightPadding
+import me.paxton.yanamix.ui.foundation.theme.spacingXXL
 
 @Composable
 fun LibraryScreen(
@@ -334,6 +338,36 @@ private fun LibraryContent(
         warmLedger = if (successful) warmLedger.markSuccess(requestKey) else warmLedger.markFailure(requestKey)
     }
 
+    // 整页毛玻璃图源索引：与主题色切换同一时机——视觉主导页（过渡过半 / 含拖动，ADR-0031 §4.3）。
+    var pageBackdropDominantIndex by remember { mutableIntStateOf(0) }
+    val pageBackdropUrl = remember(latestItems, pageBackdropDominantIndex) {
+        latestItems.getOrNull(pageBackdropDominantIndex)?.let(::recommendationPageBackdropUrl)
+    }
+
+    // 推荐页索引/mediaId 提升到 LazyColumn 外：滚走回收 item 再滚回时不重置到第 0 页。
+    // mediaId 用于 latestItems 过滤重组后重定位（与 ADR-0035 / Pager 内逻辑一致）。
+    var recommendationPageIndex by remember { mutableIntStateOf(0) }
+    var recommendationPageMediaId by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(latestItems) {
+        if (latestItems.isEmpty()) {
+            recommendationPageIndex = 0
+            recommendationPageMediaId = null
+            pageBackdropDominantIndex = 0
+            return@LaunchedEffect
+        }
+        val id = recommendationPageMediaId
+        val relocated = if (id != null) {
+            latestItems.indexOfFirst { it.ref.mediaId.value == id }
+        } else {
+            -1
+        }
+        val resolved = if (relocated >= 0) relocated else 0
+        recommendationPageIndex = resolved
+        recommendationPageMediaId = latestItems[resolved].ref.mediaId.value
+        // 列表重组时主导页索引同步钳位，避免毛玻璃指向越界项。
+        pageBackdropDominantIndex = pageBackdropDominantIndex.coerceIn(0, latestItems.lastIndex)
+    }
+
     // BoxWithConstraints outside LazyColumn to get the real viewport height
     // (inside a lazy item, maxHeight is unbounded).
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
@@ -368,6 +402,12 @@ private fun LibraryContent(
             }
         }
 
+        // 整页固定背景：不跟随列表滚动；图源随视觉主导页切换（与动态主题换色同拍）。
+        LibraryPageFrostedBackdrop(
+            imageUrl = pageBackdropUrl,
+            modifier = Modifier.fillMaxSize(),
+        )
+
         LazyColumn(
             state = verticalListState,
             modifier = Modifier.fillMaxSize(),
@@ -387,8 +427,20 @@ private fun LibraryContent(
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(pagerHeight),
+                        // 从 LazyColumn 外恢复的页码：item 被回收再进入组合时不回到第 0 页。
+                        initialIndex = recommendationPageIndex.coerceIn(
+                            0,
+                            (latestItems.size - 1).coerceAtLeast(0),
+                        ),
                         verticalParallaxScrollPx = heroScrollPx,
-                        onCurrentIndexChanged = onCurrentIndexChanged,
+                        onCurrentIndexChanged = { index ->
+                            recommendationPageIndex = index
+                            recommendationPageMediaId =
+                                latestItems.getOrNull(index)?.ref?.mediaId?.value
+                            onCurrentIndexChanged(index)
+                        },
+                        // 毛玻璃与主题色同拍：主导页过半即换图（含拖动跟手）。
+                        onDominantIndexChanged = { pageBackdropDominantIndex = it },
                         onCurrentPagePrimaryLoaded = onCurrentPagePrimaryLoaded,
                         onCurrentVisibleResourcesReadyChanged = { recommendationVisibleReady = it },
                     )
@@ -669,6 +721,18 @@ internal const val RecommendationImageParallaxFraction: Float = 0.16f
  */
 internal const val RecommendationVerticalParallaxFactor: Float = 0.5f
 
+/** 整页固定毛玻璃背景模糊半径（与 PersonDetails 背景模糊同量级，纯呈现参数）。 */
+internal val LibraryPageFrostedBackdropBlur: Dp = 48.dp
+
+/** 整页毛玻璃半透明 scrim 不透明度（贴 background，保证列表文案可读）。纯呈现参数。 */
+internal const val LibraryPageFrostedBackdropScrimAlpha: Float = 0.52f
+
+/**
+ * 推荐区底部 alpha 淡出起点（占 hero 高度比例）。此高度以下逐渐透明，透出固定毛玻璃页背景，
+ * 避免实心渐变与下方通透区形成硬分界。纯呈现参数。
+ */
+internal const val RecommendationHeroBottomFadeStart: Float = 0.62f
+
 // 左下内容三层滑入/滑出的水平行程。跟随揭示边界的错峰滑动（§六）。纯呈现参数。
 private val RecommendationContentEnterTravel: Dp = 56.dp
 
@@ -748,6 +812,61 @@ internal data class RecommendationRevealBounds(
     val rightFraction: Float,
 )
 
+/**
+ * 媒体库整页固定毛玻璃背景：不随列表滚动。
+ * 图源随视觉主导页切换（与主题色同拍）；换图时 [Crossfade] 与 [SceneThemeTransitionMillis] 同时长，
+ * 避免硬切；模糊 + 半透明 scrim 保证下方文案可读。
+ */
+@Composable
+private fun LibraryPageFrostedBackdrop(
+    imageUrl: String?,
+    modifier: Modifier = Modifier,
+) {
+    val scrimColor = MaterialTheme.colorScheme.background
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .background(scrimColor)
+            .clip(RectangleShape),
+    ) {
+        // 主导页切换时新旧毛玻璃交叉淡入淡出；时长对齐场景主题色过渡，视觉同拍。
+        Crossfade(
+            targetState = imageUrl,
+            animationSpec = tween(durationMillis = SceneThemeTransitionMillis),
+            label = "libraryPageFrostedBackdrop",
+            modifier = Modifier.fillMaxSize(),
+        ) { url ->
+            if (url != null) {
+                AsyncMediaImage(
+                    url = url,
+                    contentDescription = "",
+                    modifier = Modifier
+                        .fillMaxSize()
+                        // 略放大再模糊，减轻裁边发硬（与 PersonDetails 毛玻璃背景同思路）。
+                        .graphicsLayer {
+                            scaleX = 1.08f
+                            scaleY = 1.08f
+                        }
+                        .blur(LibraryPageFrostedBackdropBlur),
+                    contentScale = ContentScale.Crop,
+                    placeholderLabel = null,
+                    // 换页由外层 Crossfade 负责过渡；层内命中缓存时不额外播一遍加载动画。
+                    transitionPolicy = ImageTransitionPolicy.Preload,
+                    fullSize = true,
+                )
+            } else {
+                Box(Modifier.fillMaxSize().background(scrimColor))
+            }
+        }
+        // 半透明 scrim：毛玻璃「雾面」+ 保证分区标题 / rail 在任意图上可读。
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(scrimColor.copy(alpha = LibraryPageFrostedBackdropScrimAlpha)),
+        )
+    }
+}
+
 // 推荐区空态占位（用户要求：推荐区恒存在）。仅当端点无数据且本地合成也为空（可见分区无可推荐 Movie/Series）
 // 时出现：不造数据，渲染与推荐区同尺寸的占位卡 + 本地化文案。文案经 AppDisplayLanguage 分支（i18n）。
 // 背景层仍做纵向 50% 视差，文案与页面内容同滚动层级。
@@ -762,16 +881,23 @@ private fun RecommendationEmptyPlaceholder(
     }
     val bgTranslationY = recommendationBackgroundParallaxTranslationY(verticalParallaxScrollPx)
     Box(modifier = modifier.clip(RectangleShape)) {
+        // 仅背景淡出；文案全不透明，不受过渡影响。
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .graphicsLayer { translationY = bgTranslationY }
-                .background(MaterialTheme.colorScheme.surfaceVariant),
-        )
-        RecommendationHeroEdgeGradient(
-            gradientColor = MaterialTheme.colorScheme.background,
-            modifier = Modifier.fillMaxSize(),
-        )
+                .recommendationHeroBottomFadeModifier(),
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer { translationY = bgTranslationY }
+                    .background(MaterialTheme.colorScheme.surfaceVariant),
+            )
+            RecommendationHeroEdgeGradient(
+                gradientColor = MaterialTheme.colorScheme.background,
+                modifier = Modifier.fillMaxSize(),
+            )
+        }
         Box(
             modifier = Modifier.fillMaxSize(),
             contentAlignment = Alignment.Center,
@@ -792,16 +918,29 @@ private fun RecommendationPager(
     items: List<MediaItem>,
     onMediaClick: (MediaRef) -> Unit,
     modifier: Modifier = Modifier,
+    /**
+     * 进入组合时的起始页。LazyColumn 滚走会 dispose 本组件，滚回时用外层保存的页码恢复，
+     * 避免重置到第 0 页。仅用于首次 remember 初始化，挂载期间由内部 state 驱动。
+     */
+    initialIndex: Int = 0,
     /** 推荐 hero 已被列表滚过的像素（≥0）；背景层按 [RecommendationVerticalParallaxFactor] 错位。 */
     verticalParallaxScrollPx: Float = 0f,
     onCurrentIndexChanged: (Int) -> Unit = {},
+    /**
+     * 视觉主导页变化（[recommendationDominantIndex]：过渡 progress≥0.5 切目标页，含拖动）。
+     * 与动态主题取色同拍；整页毛玻璃背景图切换走此回调，勿用 [onCurrentIndexChanged]（仅最终提交页）。
+     */
+    onDominantIndexChanged: (Int) -> Unit = {},
     onCurrentPagePrimaryLoaded: ((Image) -> Unit)? = null,
     onCurrentVisibleResourcesReadyChanged: (Boolean) -> Unit = {},
 ) {
-    var currentIndex by remember { mutableIntStateOf(0) }
+    val safeInitial = initialIndex.coerceIn(0, (items.size - 1).coerceAtLeast(0))
+    var currentIndex by remember { mutableIntStateOf(safeInitial) }
     // 记录当前页 mediaId（随 currentIndex 稳定变化更新），供 items 按可见性过滤重组后重定位（ADR-0035）：
     // items 变化后不能再用旧 currentIndex 反查新列表（索引可能错位/越界），必须提前记住当前项标识。
-    var currentMediaId by remember { mutableStateOf<String?>(null) }
+    var currentMediaId by remember {
+        mutableStateOf(items.getOrNull(safeInitial)?.ref?.mediaId?.value)
+    }
     var pendingDelta by remember { mutableIntStateOf(0) }                              // 按钮请求累加的净翻页步数（§八 合并/排队）
     // Pointer 模式点击圆点：绝对页跳转目标；与 pendingDelta 互斥，优先消费。非相邻页单次过渡直达。
     var pendingJumpTo by remember { mutableStateOf<Int?>(null) }
@@ -879,9 +1018,11 @@ private fun RecommendationPager(
 
     // 取色时机（ADR-0031 §4.3 v1.10）：主导页变化时允许其加载并立即用已缓存 Image 取色，
     // 覆盖「先加载成功、后才成为主导页」的时序。
+    // 同时上报主导页索引：整页毛玻璃背景与主题色切换同拍（过半即换，含拖动）。
     LaunchedEffect(dominantIndex) {
         allowImageLoad(dominantIndex)
         loadedPrimaryByIndex[dominantIndex]?.let { onCurrentPagePrimaryLoaded?.invoke(it) }
+        onDominantIndexChanged(dominantIndex)
     }
 
     // 上报当前页索引给路由，并记录当前项 mediaId 供过滤重组重定位（仅按 currentIndex 为 key，理由见 ADR-0035）。
@@ -1064,7 +1205,6 @@ private fun RecommendationPager(
     Box(
         modifier = modifier
             .clip(RectangleShape)
-            .background(Color.Black.copy(alpha = 0.85f))
             .hoverable(interactionSource)
             .onSizeChanged { pageWidthPx = it.width.toFloat() }
             .pointerInput(items.size) {
@@ -1089,11 +1229,12 @@ private fun RecommendationPager(
             },
     ) {
         // ── 背景层（单独滚动层级）：横向两段速 + 纵向页面视差 50% ─────────────────
-        // 内容层随 LazyColumn 以 100% 上移；此处 translationY = scroll×0.5，净速度 50%。
+        // 仅背景做底边 alpha 淡出溶入毛玻璃；信息区/指示器在前景全不透明，不受过渡影响。
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .clip(RectangleShape),
+                .clip(RectangleShape)
+                .recommendationHeroBottomFadeModifier(),
         ) {
             Box(
                 modifier = Modifier
@@ -1120,16 +1261,15 @@ private fun RecommendationPager(
                     }
                 }
             }
+            // 底边可读性 scrim 随背景淡出层一起，不盖住前景信息。
+            RecommendationHeroEdgeGradient(
+                gradientColor = MaterialTheme.colorScheme.background,
+                modifier = Modifier.fillMaxSize(),
+            )
         }
 
-        // 底边渐变固定在 hero 裁剪框（与内容层同速），不随背景 50% 视差位移。
-        // 否则渐变画在视差背景上，滚动后被裁出下沿，边缘失去过渡。
-        RecommendationHeroEdgeGradient(
-            gradientColor = MaterialTheme.colorScheme.background,
-            modifier = Modifier.fillMaxSize(),
-        )
-
         // ── 前景层（与下方 rails 同一滚动层级）：信息区 + 指示器 + 箭头 + 点击 ──
+        // 无 bottomFade：Logo/信息行/简介/指示器全程清晰。
         if (currentMedia != null) {
             YanamixActionSurface(
                 onClick = { onMediaClick(currentMedia.ref) },
@@ -1296,8 +1436,9 @@ private fun RecommendationStageContentLayer(
 }
 
 /**
- * Hero 底边渐变：贴在推荐区裁剪框上，与信息区/下方内容同滚动速度，**不**随背景 50% 视差位移。
- * 保证页面滚动时下沿始终有到 `background` 的过渡，不出现硬切边。
+ * Hero 底边可读性 scrim：贴在推荐区裁剪框上，不随背景 50% 视差位移。
+ * 末端须回到透明，配合 [recommendationHeroBottomFadeModifier] 把 hero 溶入整页毛玻璃，
+ * 禁止实心 `background` 收尾（会与下方毛玻璃形成硬分界线）。
  */
 @Composable
 private fun RecommendationHeroEdgeGradient(
@@ -1307,13 +1448,38 @@ private fun RecommendationHeroEdgeGradient(
     Box(
         modifier = modifier.drawWithCache {
             val brush = Brush.verticalGradient(
-                colors = listOf(Color.Transparent, gradientColor),
-                startY = size.height * 0.5f,
+                colorStops = arrayOf(
+                    0.45f to Color.Transparent,
+                    0.72f to gradientColor.copy(alpha = 0.42f),
+                    1.0f to Color.Transparent,
+                ),
             )
             onDrawBehind { drawRect(brush) }
         },
     )
 }
+
+/**
+ * 仅施加于**背景层**（图 + 底边 scrim）：下半 alpha 淡出溶入整页毛玻璃。
+ * 不得包在含 Logo/信息行/指示器的前景上——否则会冲淡推荐信息。
+ * Offscreen + DstIn 纵向 mask。
+ */
+private fun Modifier.recommendationHeroBottomFadeModifier(): Modifier =
+    this
+        .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+        .drawWithContent {
+            drawContent()
+            drawRect(
+                brush = Brush.verticalGradient(
+                    colorStops = arrayOf(
+                        0.0f to Color.White,
+                        RecommendationHeroBottomFadeStart to Color.White,
+                        1.0f to Color.Transparent,
+                    ),
+                ),
+                blendMode = BlendMode.DstIn,
+            )
+        }
 
 @Composable
 private fun RecommendationPageBackground(
@@ -1322,6 +1488,7 @@ private fun RecommendationPageBackground(
     onPrimaryImageTerminal: () -> Unit,
     onPrimaryImageLoaded: ((Image) -> Unit)?,
 ) {
+    // 与整页毛玻璃 [recommendationPageBackdropUrl] 同源优先级；Primary 无 backdrop/thumb 时另走模糊+居中海报分支。
     val backdropUrl = media.images.firstOrNull { it.kind == MediaImageKind.Backdrop }?.url
     val thumbUrl = media.images.firstOrNull { it.kind == MediaImageKind.Thumbnail }?.url
     val primaryUrl = media.images.firstOrNull { it.kind == MediaImageKind.Primary }?.url
@@ -2067,7 +2234,8 @@ private fun WatchHistoryRow(
                 YanamixHighlightableCard(
                     onClick = { onWatchHistoryClick(navigation.detailsRef, navigation.playbackTargetRef) },
                     contentDescription = display.title,
-                    color = MaterialTheme.colorScheme.surface,
+                    // 常态透明底板，仅悬停/焦点高亮（避免毛玻璃页上常亮选中态）。
+                    color = Color.Transparent,
                     contentPadding = PaddingValues(cardHighlightPadding),
                     // 行内单卡过渡（ADR-0035）：按可见性重组使继续观看增删单条时，LazyRow 据 key 识别，
                     // animateItem 驱动该卡淡入淡出 + 相邻卡位移，而非整行硬跳。
@@ -2184,7 +2352,8 @@ private fun CategoryRail(
                 YanamixHighlightableCard(
                     onClick = { onLibraryClick(library) },
                     contentDescription = library.name,
-                    color = MaterialTheme.colorScheme.surface,
+                    // 常态透明底板，仅悬停/焦点高亮（避免毛玻璃页上常亮选中态）。
+                    color = Color.Transparent,
                     contentPadding = PaddingValues(cardHighlightPadding),
                 ) {
                     val isHighlighted = LocalCardHighlighted.current
@@ -2386,6 +2555,15 @@ internal fun recommendationBackgroundParallaxTranslationY(
     heroScrollPx: Float,
     factor: Float = RecommendationVerticalParallaxFactor,
 ): Float = heroScrollPx.coerceAtLeast(0f) * factor
+
+/**
+ * 推荐页 / 整页毛玻璃背景共用图源选择：Backdrop > Thumbnail > Primary。
+ * 与 [RecommendationPageBackground] 一致，保证整页背景与当前推荐页同图。
+ */
+internal fun recommendationPageBackdropUrl(media: MediaItem): String? =
+    media.images.firstOrNull { it.kind == MediaImageKind.Backdrop }?.url
+        ?: media.images.firstOrNull { it.kind == MediaImageKind.Thumbnail }?.url
+        ?: media.images.firstOrNull { it.kind == MediaImageKind.Primary }?.url
 
 
 private fun mediaRailUnitKey(libraryId: String): String = "library-media:$libraryId"

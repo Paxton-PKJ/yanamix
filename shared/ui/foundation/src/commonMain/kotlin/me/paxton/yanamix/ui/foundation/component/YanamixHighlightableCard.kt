@@ -1,7 +1,5 @@
 package me.paxton.yanamix.ui.foundation.component
 
-import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.spring
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -10,6 +8,7 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.padding
@@ -28,7 +27,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
-import me.paxton.yanamix.ui.foundation.theme.focusHighlight
+import me.paxton.yanamix.ui.foundation.theme.cardHighlightShadow
 import me.paxton.yanamix.ui.foundation.theme.spacingS
 
 // 透传当前卡片是否处于高亮态（悬停/焦点/按压），供内容里的图片读取后驱动缩放动画。
@@ -42,7 +41,11 @@ fun YanamixHighlightableCard(
     role: Role = Role.Button,
     contentDescription: String? = null,
     shape: Shape = MaterialTheme.shapes.medium,
-    color: Color = MaterialTheme.colorScheme.surface,
+    /**
+     * 未高亮时的底板色。默认 [Color.Transparent]：常态不显示底板。
+     * 高亮时改用半透明阴影 [cardHighlightShadow]（按明暗主题切换），不再在两色间动画以免闪烁。
+     */
+    color: Color = Color.Transparent,
     contentColor: Color = MaterialTheme.colorScheme.onSurface,
     border: BorderStroke? = null,
     contentPadding: PaddingValues = PaddingValues(spacingS),
@@ -54,17 +57,17 @@ fun YanamixHighlightableCard(
     val isPressed by interactionSource.collectIsPressedAsState()
     val isHighlighted = isHovered || isFocused || isPressed
 
-    // 底色层：卡片容器自身的背景色，悬停时从 color 过渡到 focusHighlight，填满整个卡片。
-    val backgroundColor by animateColorAsState(
-        targetValue = if (isHighlighted) MaterialTheme.colorScheme.focusHighlight else color,
-        animationSpec = spring(),
-        label = "highlightBackground",
-    )
+    // 半透明阴影底板：显色随明暗主题（浅色黑影 / 深色浅影）；无 animateColorAsState，避免两色闪烁。
+    val plateColor = if (isHighlighted) {
+        MaterialTheme.colorScheme.cardHighlightShadow
+    } else {
+        color
+    }
 
-    Column(
+    Box(
         modifier = modifier
             .clip(shape)
-            .background(backgroundColor)
+            .background(plateColor)
             .then(
                 Modifier.clickable(
                     interactionSource = interactionSource,
@@ -80,14 +83,17 @@ fun YanamixHighlightableCard(
                 if (contentDescription != null) {
                     this.contentDescription = contentDescription
                 }
-            }
-            .padding(contentPadding),
+            },
     ) {
-        CompositionLocalProvider(
-            LocalContentColor provides contentColor,
-            LocalCardHighlighted provides isHighlighted,
+        Column(
+            modifier = Modifier.padding(contentPadding),
         ) {
-            content()
+            CompositionLocalProvider(
+                LocalContentColor provides contentColor,
+                LocalCardHighlighted provides isHighlighted,
+            ) {
+                content()
+            }
         }
     }
 }

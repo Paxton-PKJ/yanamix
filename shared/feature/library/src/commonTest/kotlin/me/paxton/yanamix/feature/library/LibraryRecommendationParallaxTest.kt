@@ -1,10 +1,18 @@
 package me.paxton.yanamix.feature.library
 
+import me.paxton.yanamix.domain.id.MediaId
+import me.paxton.yanamix.domain.id.MediaRef
+import me.paxton.yanamix.domain.id.ServerId
+import me.paxton.yanamix.domain.media.MediaImage
+import me.paxton.yanamix.domain.media.MediaImageKind
+import me.paxton.yanamix.domain.media.MediaItem
+import me.paxton.yanamix.domain.media.MediaType
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertNull
 
 /**
- * 推荐区纵向视差：背景层 50% 速度；hero 滚动量派生。
+ * 推荐区纵向视差：背景层 50% 速度；hero 滚动量派生；整页毛玻璃图源选择。
  */
 class LibraryRecommendationParallaxTest {
 
@@ -78,4 +86,41 @@ class LibraryRecommendationParallaxTest {
             ),
         )
     }
+
+    @Test
+    fun pageBackdropUrl_prefersBackdropThenThumbnailThenPrimary() {
+        assertEquals(
+            "bd",
+            recommendationPageBackdropUrl(
+                media(
+                    MediaImage(url = "pr", kind = MediaImageKind.Primary),
+                    MediaImage(url = "th", kind = MediaImageKind.Thumbnail),
+                    MediaImage(url = "bd", kind = MediaImageKind.Backdrop),
+                ),
+            ),
+        )
+        assertEquals(
+            "th",
+            recommendationPageBackdropUrl(
+                media(
+                    MediaImage(url = "pr", kind = MediaImageKind.Primary),
+                    MediaImage(url = "th", kind = MediaImageKind.Thumbnail),
+                ),
+            ),
+        )
+        assertEquals(
+            "pr",
+            recommendationPageBackdropUrl(
+                media(MediaImage(url = "pr", kind = MediaImageKind.Primary)),
+            ),
+        )
+        assertNull(recommendationPageBackdropUrl(media()))
+    }
+
+    private fun media(vararg images: MediaImage): MediaItem = MediaItem(
+        ref = MediaRef(ServerId("s"), MediaId("m")),
+        title = "t",
+        type = MediaType.Movie,
+        images = images.toList(),
+    )
 }
