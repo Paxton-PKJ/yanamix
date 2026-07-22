@@ -262,7 +262,7 @@ fun VideoPlayerUi(
                 },
                 onExit = onExit,
                 onPlayPause = {
-                    if (playerState == PlayerState.Playing) {
+                    if (playerShowsPauseAction(playerState)) {
                         runCommand { pause() }
                     } else {
                         runCommand { play() }

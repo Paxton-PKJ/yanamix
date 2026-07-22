@@ -5,6 +5,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -14,6 +15,7 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -108,6 +110,13 @@ internal class DesktopMediampMediaPlayer(
     @Volatile
     private var loadfileIssuedEpoch = -1L
 
+    /** seek 期间 MediaMP 没有独立的 Yanamix 事件；合成到 BufferingChanged 供 UI 显示加载态。 */
+    @Volatile
+    private var seekInProgress = false
+
+    /** 取消上一项 seek 监视，避免旧集的完成信号清掉新集的缓冲态。 */
+    private val seekMonitorToken = AtomicLong(0)
+
     private var statsOverlayVisible = false
 
     init {
@@ -139,6 +148,8 @@ internal class DesktopMediampMediaPlayer(
         // 新装载重置终态标志：上一集的 stop 请求不得影响本集的 FINISHED 语义（EOF→Completed）。
         stopRequested = false
         val epoch = loadEpoch.incrementAndGet()
+        seekMonitorToken.incrementAndGet()
+        seekInProgress = false
         firstFrameEmitted = false
         transitionTo(PlayerState.Loading)
 
@@ -222,6 +233,8 @@ internal class DesktopMediampMediaPlayer(
         if (isReleased()) return@withLock invalidReleased()
         // stop 不清 desiredPlaying：唯一的调用方是换集流程（stop→load 下一集，播放意图延续）
         // 与保留的命令链（overlay 已移除 stop 按钮）。
+        seekMonitorToken.incrementAndGet()
+        seekInProgress = false
         stopRequested = true
         mediamp.stopPlayback()
         transitionTo(PlayerState.Stopped)
@@ -233,6 +246,7 @@ internal class DesktopMediampMediaPlayer(
         val activeSession = session ?: return@withLock fail(
             PlayerError.InvalidState("Cannot seek before media is loaded."),
         )
+        val performsNativeSeek = mediamp.getCurrentPlaybackState() != PlaybackState.READY
         when (mediamp.getCurrentPlaybackState()) {
             PlaybackState.READY -> {
                 // 尚未 loadfile：把目标折进 `start` 选项（与装载路径同一无闪帧机制），不发真 seek。
@@ -242,8 +256,20 @@ internal class DesktopMediampMediaPlayer(
             }
             else -> mediamp.seekTo(position.position.inWholeMilliseconds)
         }
+        if (performsNativeSeek) {
+            seekInProgress = true
+            emitBufferingSnapshot(isBuffering = true)
+        }
         emit(PlayerEvent.PositionChanged(position))
-        emit(PlayerEvent.SeekCompleted(position))
+        if (performsNativeSeek) {
+            val token = seekMonitorToken.incrementAndGet()
+            val epoch = loadEpoch.get()
+            scope.launch {
+                monitorSeekCompletion(epoch, token, position)
+            }
+        } else {
+            emit(PlayerEvent.SeekCompleted(position))
+        }
         PlayerResult.Success(Unit)
     }
 
@@ -406,6 +432,8 @@ internal class DesktopMediampMediaPlayer(
     override suspend fun release(): PlayerResult<Unit> {
         commandMutex.withLock {
             if (isReleased()) return@withLock
+            seekMonitorToken.incrementAndGet()
+            seekInProgress = false
             // close() 内部执行 stop + mpv terminate_destroy（阻塞式 native 拆除），切到 IO 线程，
             // 不卡宿主主线程；MediaMP mpv 桌面后端对 close 无 UI 线程要求。
             withContext(Dispatchers.IO) {
@@ -503,41 +531,69 @@ internal class DesktopMediampMediaPlayer(
     private fun observeBuffering() {
         scope.launch {
             val feature = mediamp.features[Buffering.Key] ?: return@launch
-            feature.isBuffering.collect { buffering ->
-                if (buffering) {
-                    emit(
-                        PlayerEvent.BufferingChanged(
-                            PlayerBufferingState(
-                                isBuffering = true,
-                                downloadRateBytesPerSec = readCacheSpeed(),
-                            ),
-                        ),
-                    )
-                    // 缓冲期间以 1s 周期刷新下载速率：MediaMP 占用 mpv 的单槽事件监听器，cache-speed
-                    // 属性变更无法经事件送达本适配器，轮询是唯一非侵入通道；1s 与 mpv 自身的
-                    // cache-speed 统计粒度一致。仅在缓冲中运行（overlay 只在缓冲时显示速率），
-                    // isBuffering 翻转即由外层 collect 取消本循环，不涉及超时或次数上限。
-                    while (true) {
-                        delay(1_000)
-                        if (mediamp.getCurrentPlaybackState() != PlaybackState.PAUSED_BUFFERING) break
-                        emit(
-                            PlayerEvent.BufferingChanged(
-                                PlayerBufferingState(
-                                    isBuffering = true,
-                                    downloadRateBytesPerSec = readCacheSpeed(),
-                                ),
-                            ),
-                        )
-                    }
-                } else {
-                    emit(PlayerEvent.BufferingChanged(PlayerBufferingState(isBuffering = false)))
+            val latestBuffering = MutableStateFlow(false)
+            // MediaMP exposes buffering as a state Flow but has no cache-speed observer. Keep the state
+            // collector independent from the rate sampler so a true emission cannot block the false edge,
+            // and keep the rate visible outside buffering whenever the setting is enabled in the overlay.
+            launch {
+                feature.isBuffering.collect { buffering ->
+                    latestBuffering.value = buffering
+                    emitBufferingSnapshot(isBuffering = buffering)
+                }
+            }
+            // The 1s cadence is MediaMP's existing cache-speed sampling granularity. It is a UI refresh
+            // cadence, not a timeout or retry limit; the loop ends only with the player scope.
+            while (currentCoroutineContext().isActive) {
+                delay(1_000)
+                if (session != null && !isReleased()) {
+                    emitBufferingSnapshot(isBuffering = latestBuffering.value)
                 }
             }
         }
     }
 
+    private suspend fun emitBufferingSnapshot(isBuffering: Boolean) {
+        emit(
+            PlayerEvent.BufferingChanged(
+                PlayerBufferingState(
+                    isBuffering = isBuffering || seekInProgress,
+                    downloadRateBytesPerSec = readCacheSpeed(),
+                ),
+            ),
+        )
+    }
+
+    // MediaMP's Windows runtime exposes mpv's cache-speed property. Zero is a real idle rate, while a
+    // missing/invalid native value remains null so the shared API does not invent a metric for other backends.
     private fun readCacheSpeed(): Long? =
-        handle.getPropertyDouble("cache-speed").takeIf { it > 0.0 }?.toLong()
+        handle.getPropertyDouble("cache-speed")
+            .takeIf { it.isFinite() && it >= 0.0 }
+            ?.toLong()
+
+    private suspend fun monitorSeekCompletion(epoch: Long, token: Long, position: PlayerPosition) {
+        // Let mpv process the queued seek before the first property read. One display-frame cadence is
+        // enough to distinguish an active seek; a faster seek is already complete by the first read.
+        delay(16)
+        while (
+            currentCoroutineContext().isActive &&
+            loadEpoch.get() == epoch &&
+            seekMonitorToken.get() == token &&
+            !isReleased()
+        ) {
+            val seeking = handle.getPropertyBoolean("seeking")
+            // There is no fixed failure timeout: an active seek is observed until MediaMP reports it
+            // finished or a newer seek/load/release invalidates this monitor token.
+            if (!seeking) {
+                seekInProgress = false
+                emitBufferingSnapshot(
+                    isBuffering = mediamp.getCurrentPlaybackState() == PlaybackState.PAUSED_BUFFERING,
+                )
+                emit(PlayerEvent.SeekCompleted(position))
+                return
+            }
+            delay(16)
+        }
+    }
 
     private fun applyExternalSubtitlesForCurrentSession() {
         val activeSession = session ?: return

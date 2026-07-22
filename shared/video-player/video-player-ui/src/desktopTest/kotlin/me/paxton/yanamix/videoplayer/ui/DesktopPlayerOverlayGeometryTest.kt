@@ -14,6 +14,12 @@ import me.paxton.yanamix.videoplayer.ui.platform.computeOwnerResizeRect
 
 class DesktopPlayerOverlayGeometryTest {
     @Test
+    fun composeCanvasMasksOnlyUntilCurrentMediaFirstFrame() {
+        assertTrue(shouldMaskComposeCanvasFrame(hasRenderedFirstFrame = false))
+        assertFalse(shouldMaskComposeCanvasFrame(hasRenderedFirstFrame = true))
+    }
+
+    @Test
     fun contentBoundsIsUsableWhenPositive() {
         val bounds = PlayerContentBounds(
             leftPx = 80,

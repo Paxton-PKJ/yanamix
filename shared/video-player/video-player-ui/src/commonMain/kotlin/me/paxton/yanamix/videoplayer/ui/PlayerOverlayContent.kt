@@ -1844,9 +1844,10 @@ private fun PlayerControlRow(
                     onClick = { onPlayPrevious?.invoke() },
                 )
             }
+            val showsPauseAction = playerShowsPauseAction(state)
             PlayerIconButton(
-                icon = if (state == PlayerState.Playing) Icons.Filled.Pause else Icons.Filled.PlayArrow,
-                label = if (state == PlayerState.Playing) strings.pause else strings.play,
+                icon = if (showsPauseAction) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+                label = if (showsPauseAction) strings.pause else strings.play,
                 contentColor = contentColor,
                 enabled = state != PlayerState.Released,
                 onClick = onPlayPause,
@@ -2825,6 +2826,8 @@ internal fun playerOverlayMenuVerticalPosition(
         below.coerceIn(visibleWindowTop, maxTop)
     }
 }
+
+internal fun playerShowsPauseAction(state: PlayerState): Boolean = state == PlayerState.Playing
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable

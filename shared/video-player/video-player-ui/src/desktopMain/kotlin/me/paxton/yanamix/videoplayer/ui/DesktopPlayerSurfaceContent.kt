@@ -95,6 +95,7 @@ internal actual fun PlatformPlayerSurfaceContent(
             tracks = tracks,
             selected = selected,
             commandError = commandError,
+            hasRenderedFirstFrame = hasRenderedFirstFrame,
             onSurfaceError = onSurfaceError,
             onExit = onExit,
             onPlayPause = onPlayPause,
@@ -180,6 +181,7 @@ private fun DesktopComposeCanvasPlayerContent(
     tracks: PlayerTracks,
     selected: SelectedTrackState,
     commandError: PlayerError?,
+    hasRenderedFirstFrame: Boolean,
     onSurfaceError: (PlayerError) -> Unit,
     onExit: () -> Unit,
     onPlayPause: () -> Unit,
@@ -228,6 +230,17 @@ private fun DesktopComposeCanvasPlayerContent(
     ) {
         videoSurface(player, Modifier.fillMaxSize())
 
+        // MediaMP keeps the last shared texture alive while a new source is loading. Mask it until the
+        // new epoch reports its first decoded frame, matching the existing mpv child-window mask and
+        // preventing the previous episode from remaining frozen on screen during an in-place switch.
+        if (shouldMaskComposeCanvasFrame(hasRenderedFirstFrame)) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black),
+            )
+        }
+
         // 弹幕层：视频之上、控件之下（与 Android 端同序）。
         danmakuContent?.invoke()
 
@@ -266,6 +279,8 @@ private fun DesktopComposeCanvasPlayerContent(
         )
     }
 }
+
+internal fun shouldMaskComposeCanvasFrame(hasRenderedFirstFrame: Boolean): Boolean = !hasRenderedFirstFrame
 
 /**
  * 现有 mpv `--wid` child window 路径（原 PlatformPlayerSurfaceContent 主体，逻辑不变）。

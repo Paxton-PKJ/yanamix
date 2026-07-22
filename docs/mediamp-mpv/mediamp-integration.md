@@ -114,9 +114,9 @@
 - 本 epoch 首个位置事件 → `FirstFrameRendered`（MediaMP 占用 native 事件监听/渲染回调两个单槽，
   playback-restart 不可直接订阅；time-pos 只在真实解码后推送，最多晚一帧）+ 外挂字幕 `sub-add`
   注入锚点（per-file 命令须在 file-loaded 后执行）。
-- `PlaybackSpeed.valueFlow` → `SpeedChanged`；`Buffering.isBuffering` → `BufferingChanged`
-  （缓冲期间以 1s 周期读 `cache-speed` 属性补下载速率——MediaMP 占用事件监听单槽，属性变更事件
-  无法送达适配器，轮询为唯一非侵入通道，仅在缓冲中运行）。
+- `PlaybackSpeed.valueFlow` → `SpeedChanged`；`Buffering.isBuffering` 与 mpv `seeking` → `BufferingChanged`。
+  `cache-speed` 以 1s 周期持续采样（MediaMP 占用事件监听单槽，属性变更事件无法送达适配器），因此启用
+  缓冲速度显示时在非缓冲态也保留常驻速率；seek 监视没有固定失败超时，按 generation 随新 seek/load/release 失效。
 - 轨道/清晰度：沿用 datasource id 纪律（ADR-0023）——UI/事件边界全程 datasource id，mpv 序数仅在
   `aid/vid/sid` 写入点换算（数字 id 按流索引排序得 1-based 序数）。轨道快照来自 Emby 的
   `PlayerMedia`（与 backend-mpv 相同的信息源），不读 MediaMP 的 `MediaMetadata`（其 track 列表
@@ -203,3 +203,4 @@
 - 装配：`app/desktop/src/main/kotlin/me/paxton/yanamix/main.kt`、`app/desktop/build.gradle.kts`
 - MediaMP 嵌入视口 Popup 坐标 ADR：`docs/mediamp-mpv/adr-0001-overlay-popup-window-origin.md`
 - Popup / 倍速轮盘修复报告：`docs/mediamp-mpv/fix-report-overlay-popup-and-speed-wheel.md`
+- 换集首帧 / seek 缓冲 / 常驻速率修复报告：`docs/mediamp-mpv/fix-report-playback-state-and-buffering.md`

@@ -1,10 +1,12 @@
 package me.paxton.yanamix.videoplayer.backend.mediamp
 
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertIs
 import kotlin.test.assertTrue
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.first
@@ -36,8 +38,31 @@ class WindowsMediampPlaybackLoopTest {
             val factory = WindowsMediampMediaPlayerFactory()
             val player = withTimeout(60_000) { factory.createPlayer() }
             val collected = mutableListOf<PlayerEvent>()
+            val acceptSteadyRate = AtomicBoolean(false)
+            val steadyRateObserved = CompletableDeferred<Long>()
+            val acceptSeekBuffering = AtomicBoolean(false)
+            val seekBufferingStarted = CompletableDeferred<Unit>()
+            val seekBufferingFinished = CompletableDeferred<Unit>()
             val collector = CoroutineScope(Dispatchers.Default).launch {
-                player.events.collect { collected.add(it) }
+                player.events.collect { event ->
+                    collected.add(event)
+                    if (event is PlayerEvent.BufferingChanged) {
+                        if (
+                            acceptSteadyRate.get() &&
+                            !event.buffering.isBuffering &&
+                            event.buffering.downloadRateBytesPerSec != null
+                        ) {
+                            steadyRateObserved.complete(event.buffering.downloadRateBytesPerSec!!)
+                        }
+                        if (acceptSeekBuffering.get()) {
+                            if (event.buffering.isBuffering) {
+                                seekBufferingStarted.complete(Unit)
+                            } else if (seekBufferingStarted.isCompleted) {
+                                seekBufferingFinished.complete(Unit)
+                            }
+                        }
+                    }
+                }
             }
             try {
                 val media = PlayerMedia(
@@ -62,11 +87,16 @@ class WindowsMediampPlaybackLoopTest {
                 withTimeout(10_000) {
                     player.events.first { it is PlayerEvent.PositionChanged }
                 }
+                acceptSteadyRate.set(true)
+                assertTrue(withTimeout(5_000) { steadyRateObserved.await() } >= 0L)
 
                 assertIs<PlayerResult.Success<Unit>>(player.pause())
                 assertEquals(PlayerState.Paused, player.state.value)
 
+                acceptSeekBuffering.set(true)
                 assertIs<PlayerResult.Success<Unit>>(player.seek(PlayerPosition(10.seconds, 30.seconds)))
+                withTimeout(10_000) { seekBufferingStarted.await() }
+                withTimeout(10_000) { seekBufferingFinished.await() }
 
                 assertIs<PlayerResult.Success<Unit>>(player.play())
                 assertEquals(PlayerState.Playing, player.state.value)
