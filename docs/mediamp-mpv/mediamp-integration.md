@@ -70,12 +70,14 @@
   `DesktopComposeCanvasPlayerSurface`（api 模块 desktopMain 新增）执行 `bindSurface` → 触发既有
   `SurfaceChanged → autoplay` 链；离开组合 unbind。视频画布的真实渲染绑定由
   `MpvMediampPlayerSurface` 自身的组合生命周期完成（`DisposableEffect` 创建/释放 surface ring）。
-- **窗口尺寸 / DPI / resize**：`MpvMediampPlayerSurface` 内部以物理像素跟踪画布尺寸，
-  （首个布局立即配置，后续 resize 有 150ms settle——MediaMP 内建行为），buffer ring 在渲染线程
-  帧间重分配，resize 期间旧帧按比例 letterbox 绘制，无黑闪。
-- **全屏 / 最小化**：视频在 Compose 树内 → 全屏仅切 `WindowPlacement.Fullscreen/Floating`
-  （`main.kt` 在 mediamp 路径的 `onPlayerFullscreenChanged` 实现），最小化/恢复由窗口系统与
-  Skiko 自然处理，无任何 Win32 移窗/重父级操作。
+- **窗口尺寸 / DPI / resize**：`MpvMediampPlayerSurface` 内部以物理像素跟踪画布尺寸。Windows 手动拖边
+  的 `WM_ENTERSIZEMOVE/WM_EXITSIZEMOVE` 期间，Yanamix 暂时卸载 MediaMP GPU surface ring、由播放器
+  既有黑底承接，结束后重新挂载；播放/音频不停。该事件门控避免 D3D11 shared texture 与 Skiko D3D12
+  swapchain 在每个边框帧同时重配，不含固定 settle 超时。
+- **全屏 / 最小化**：MediaMP 使用主窗口专用 `WindowsComposeFullscreenController` 做非独占无边框铺满：
+  保存完整 `WINDOWPLACEMENT`/style，以 `SetWindowPos` 铺满当前显示器，退出原样恢复（含 Maximized）。
+  不再使用 `WindowPlacement.Fullscreen/Floating`，也不复用 mpv child Canvas reparent 控制器。最小化/恢复
+  仍由窗口系统与 Skiko 自然处理。
 
 ## 5. 生命周期管理
 
@@ -154,7 +156,8 @@
     正在使用的后端一致。
   - `MediampVideoSurface` 恒注入：桌面播放器 UI 按 `player.capabilities.renderPaths` 分流，mediamp
     （ComposeCanvas）才调用它、mpv（DesktopChildWindow）走 `--wid` + Overlay 路径不调用它。
-  - 全屏按活跃后端分流：mediamp 切 Compose `WindowPlacement`，mpv 维持 `Win32PlayerFullscreenController`。
+  - 全屏按活跃后端分流：mediamp 使用主窗口非独占无边框控制器，mpv 维持
+    `Win32PlayerFullscreenController` 的 child Canvas + overlay reparent 路径。
 - 该子页仅桌面注册入口（Android/TV 后端固定，主页整行隐藏）。
 
 ### 8.2 调试覆盖（逃生口）
@@ -187,6 +190,9 @@
   环境：NVIDIA + 3 个虚拟显示适配器）。后续会话未复现。若再现，排查方向：虚拟显卡（Zako/OrayIdd/
   GameViewer）干扰 D3D12 设备选择；可用 `skiko.gpu.priority` 或禁用虚拟适配器对照。记录于
   stage-follow-ups 待长测观察。
+- **交互 resize 可见门控**：为避免上述 GPU/context 重配卡死，Windows 手动拖边期间 MediaMP 视频画布
+  暂时显示黑底，音频与播放继续；释放鼠标后由系统退出消息立即重新挂载。背景、测试与风险见
+  `fix-report-fullscreen-window-and-resize.md`。
 - **弹幕/首帧门控信号**：`FirstFrameRendered` 以本次装载首个 time-pos 近似（见 §6），比真实首帧
   最多晚一帧，对弹幕时钟与 UI 门控无可感知影响。
 - **`seek` 在 READY 态**（尚未 loadfile）折入 `start` 选项而非真 seek——与装载路径同一无闪帧机制。
@@ -204,3 +210,5 @@
 - MediaMP 嵌入视口 Popup 坐标 ADR：`docs/mediamp-mpv/adr-0001-overlay-popup-window-origin.md`
 - Popup / 倍速轮盘修复报告：`docs/mediamp-mpv/fix-report-overlay-popup-and-speed-wheel.md`
 - 换集首帧 / seek 缓冲 / 常驻速率修复报告：`docs/mediamp-mpv/fix-report-playback-state-and-buffering.md`
+- MediaMP 主窗口全屏 ADR：`docs/mediamp-mpv/adr-0002-compose-window-fullscreen-and-resize.md`
+- 全屏 / 窗口恢复 / resize 修复报告：`docs/mediamp-mpv/fix-report-fullscreen-window-and-resize.md`

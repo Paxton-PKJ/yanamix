@@ -171,6 +171,8 @@ feature/player
 
 > v1.58：修复 MediaMP 原地换集旧帧、seek 加载提示与缓冲速度常驻状态。Compose-canvas 路径接入已有 `FirstFrameRendered` 黑底门控；adapter 将 mpv `seeking` 合成为后端中性缓冲事件，并把 cache-speed 状态采样从 buffering collector 解耦。MediaMP 0.2.0 无原生 stats feature 且 runtime 禁用 Lua，统计层继续使用既有 `osd-msg1` 模板。见 `docs/mediamp-mpv/fix-report-playback-state-and-buffering.md`。
 
+> v1.59：修复 MediaMP 全屏顶部露底、失焦退出、退出/返回卡顿、窗口比例错乱、连续 resize 卡死和 Maximized 恢复错误。MediaMP 主 Compose 画布不再使用独占 `WindowPlacement.Fullscreen/Floating`，改由主窗口专用 Win32 无边框控制器保存/恢复完整 placement；隐藏导航时 scaffold 下发零 padding 完整客户区；Windows 明确的交互 resize 生命周期内暂时卸载 MediaMP GPU surface。mpv child Canvas + overlay 全屏路径保持不变。见 `docs/mediamp-mpv/adr-0002-compose-window-fullscreen-and-resize.md` 与 `docs/mediamp-mpv/fix-report-fullscreen-window-and-resize.md`。
+
 ### 5.1 libmpv 原生接入与渲染 Spike
 
 目标：在公共契约定型前，用一次性 spike 提前暴露 libmpv 原生库、渲染嵌入、线程模型、headers、HLS 和 license 风险。
@@ -1236,3 +1238,4 @@ Select-String -Path shared\**\*.kt,datasource\**\*.kt -Pattern "timeout|Timeout|
 | 2026-07-06 | v1.56 | 新增「交互与界面选项」设置子页并接入 overlay：3 类手势开关 + 4 项 overlay 显示开关（缓冲速度/系统时间/剩余电量/Logo）+ 长按加速（开关+倍率条 1.0–5.0×+长按滑动调速开关）；引擎接入 mpv `cache-speed` 上报下载速率 | 见 ADR-0038（承接 ADR-0037 平台副作用注入口径）。`PlayerInteractionConfig` 扩为 10 字段，经 `observeConfig()` 持久化，`PlayerRoute` 注入 overlay。手势开关分别门控 v1.55 三类手势；overlay 显示项经 `interactionOptions` 逐项开关；系统时间/剩余电量为「安卓独占」——`rememberSystemTimeLabel`/`rememberBatteryPercent` expect/actual，桌面 actual 返回 null 即隐藏，遵循 ADR-0037 「能力缺席→功能隐藏」口径，非防御性兜底。长按加速用 `AwaitPointerEventScope.withTimeoutOrNull` 竞速 `longPressTimeoutMillis` 检测长按，`PlayerSpeedBoostController` 捕获/恢复 boost 前速率与播放态、`speedBoostActive` 隔离引擎回声，仅 `supportsPlaybackSpeedChange` 时启用。缓冲速度经 `PlayerBufferingState.downloadRateBytesPerSec` 显示，两端引擎新增 `cache-speed`（FormatInt64）ObservedProperty，与 `paused-for-cache` 各保留最新值合成缓冲状态。纯函数 `longPressAdjustedMultiplier`/`formatSpeedMultiplier`/`formatDownloadRate` 覆盖单测，见 `docs/fix-reports/stage-6-player-interaction-options.md` |
 | 2026-07-21 | v1.57 | 新增 Windows MediaMP Render API 并存后端与应用内切换，并明确与 mpv `--wid` 路径的渲染/全屏边界 | 见 `docs/stages/changes/stage-6-windows-mediamp-backend-coexistence.md`、`docs/initial-changes/2026-07-21-video-player-backend-mediamp.md` 与 `docs/mediamp-mpv/mediamp-integration.md` |
 | 2026-07-22 | v1.58 | 修复 MediaMP 换集旧帧、seek 缓冲提示、缓冲速度常驻采样，并记录无原生 stats feature 的结论 | 见 `docs/mediamp-mpv/fix-report-playback-state-and-buffering.md`；共享 UI 仅消费后端中性首帧/缓冲状态，mpv 路径保持不变 |
+| 2026-07-22 | v1.59 | MediaMP 主画布改用非独占 Win32 无边框全屏，修复零 padding、原窗口 placement 恢复，并在交互 resize 期间门控 GPU surface | 见 `docs/mediamp-mpv/adr-0002-compose-window-fullscreen-and-resize.md` 与 `docs/mediamp-mpv/fix-report-fullscreen-window-and-resize.md`；mpv child Canvas + overlay 全屏路径保持不变 |

@@ -29,6 +29,8 @@ dependencies {
     // MpvMediampPlayer 首次创建时从该 classpath jar 零配置解包 DLL。与旧后端的 Paxton-PKJ LGPL
     // libmpv 互不冲突——单次进程只初始化被选后端。
     runtimeOnly(libs.mediamp.mpv.runtime.windows.x64)
+
+    testImplementation(kotlin("test"))
 }
 
 val unpackWindowsLibmpv = ":shared:video-player:video-player-backend-mpv:unpackWindowsLibmpv"

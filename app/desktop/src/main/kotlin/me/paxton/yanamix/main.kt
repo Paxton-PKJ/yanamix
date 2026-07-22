@@ -38,6 +38,7 @@ import me.paxton.yanamix.videoplayer.backend.mpv.MpvMediaPlayerFactory
 import me.paxton.yanamix.window.CaptionRect
 import me.paxton.yanamix.window.DesktopWindowGeometryStore
 import me.paxton.yanamix.window.WindowsCaptionHitState
+import me.paxton.yanamix.window.WindowsComposeFullscreenController
 import me.paxton.yanamix.window.installWindowsCustomTitleBar
 import org.koin.dsl.bind
 import org.koin.dsl.module
@@ -105,6 +106,7 @@ private fun launchDesktopApp() = application {
     // 经 onBackendActivated 回写实际所用后端。用可变状态而非固定值，才能让「设置里切了 mpv、下次进
     // 播放页」后，全屏改走 mpv 的 Win32 控制器（不再误切 WindowPlacement）。
     var activeBackend by remember { mutableStateOf(backendOverride ?: PlayerBackendChoice.Mediamp) }
+    var interactiveWindowResize by remember { mutableStateOf(false) }
     // 保留标准（非 undecorated）窗口框架：让 DWM 继续提供最小化/最大化/还原动画、Aero Snap、
     // 阴影与原生边缘缩放；标题栏的隐藏与拖拽/缩放命中改由自定义窗口过程接管（见 ADR-0020）。
     Window(
@@ -132,7 +134,11 @@ private fun launchDesktopApp() = application {
         val hitState = remember { WindowsCaptionHitState() }
         DisposableEffect(window) {
             val handle = try {
-                installWindowsCustomTitleBar(window, hitState)
+                installWindowsCustomTitleBar(
+                    window = window,
+                    hitState = hitState,
+                    onInteractiveResizeChanged = { interactiveWindowResize = it },
+                )
             } catch (t: Throwable) {
                 // 显式暴露失败原因而非静默吞掉：接管失败时窗口回退为系统标准标题栏（可见、可用），
                 // 不伪造成功，也不让应用崩溃。
@@ -140,7 +146,21 @@ private fun launchDesktopApp() = application {
                 t.printStackTrace()
                 null
             }
-            onDispose { handle?.close() }
+            onDispose {
+                interactiveWindowResize = false
+                handle?.close()
+            }
+        }
+
+        val mediampFullscreenController = remember(window) {
+            WindowsComposeFullscreenController(window)
+        }
+        DisposableEffect(mediampFullscreenController) {
+            onDispose {
+                if (mediampFullscreenController.isFullscreen) {
+                    mediampFullscreenController.apply(false)
+                }
+            }
         }
 
         val platformModule = remember { desktopPlatformModule() }
@@ -172,17 +192,20 @@ private fun launchDesktopApp() = application {
         // mediamp（ComposeCanvas）才调用它在主窗口内渲染；mpv（DesktopChildWindow）走 --wid + 透明
         // Overlay 窗口路径、根本不调用它。故无论当前设置为何都可安全注入，无需随后端切换重建。
         val playerVideoSurface: (@Composable (MediaPlayer, Modifier) -> Unit) =
-            { player, modifier -> MediampVideoSurface(player, modifier) }
-        // 全屏策略按**当前活跃后端**分流：MediaMP 视频在主窗口 Compose 树内，直接切 Compose
-        // WindowPlacement（DWM 负责过渡）；mpv 维持既有 Win32PlayerFullscreenController，此处空实现
+            { player, modifier ->
+                // WM_ENTERSIZEMOVE/WM_EXITSIZEMOVE 是系统明确的交互 resize 边界。拖拽期间卸载
+                // MediaMP GPU surface ring、由播放器容器的既有黑底承接；播放和音频继续，结束时重新挂载。
+                // 这避免 D3D11 shared texture 与 Skiko D3D12 swapchain 在每个边框帧同时重配。
+                if (shouldRenderMediampVideoSurface(interactiveWindowResize)) {
+                    MediampVideoSurface(player, modifier)
+                }
+            }
+        // 全屏策略按**当前活跃后端**分流：MediaMP 视频在主窗口 Compose 树内，使用非独占 Win32
+        // 无边框铺满（保留/恢复完整 WINDOWPLACEMENT）；mpv 维持既有 Win32PlayerFullscreenController，此处空实现
         // 不重复移窗。activeBackend 为可变状态：设置切换后下次进播放页 createPlayer 回写，全屏随之改道。
         val onPlayerFullscreenChanged: (Boolean) -> Unit = when (activeBackend) {
             PlayerBackendChoice.Mediamp -> { fullscreen ->
-                windowState.placement = if (fullscreen) {
-                    WindowPlacement.Fullscreen
-                } else {
-                    WindowPlacement.Floating
-                }
+                mediampFullscreenController.apply(fullscreen)
             }
             PlayerBackendChoice.Mpv -> { _ -> }
         }
@@ -242,3 +265,7 @@ private fun launchDesktopApp() = application {
         )
     }
 }
+
+/** MediaMP GPU 画布仅在 Windows 明确的交互 resize 生命周期之外挂载。 */
+internal fun shouldRenderMediampVideoSurface(interactiveWindowResize: Boolean): Boolean =
+    !interactiveWindowResize
