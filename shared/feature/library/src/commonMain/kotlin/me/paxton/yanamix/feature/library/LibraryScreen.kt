@@ -49,6 +49,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
@@ -352,6 +353,21 @@ private fun LibraryContent(
         val sectionTitleStyle = MaterialTheme.typography.titleLarge
         val sectionTitleColor = MaterialTheme.colorScheme.onSurface
 
+        // 推荐区纵向视差：hero 被滚过的像素（内容层位移）；背景层用 50% 做错位滚动。
+        val pagerHeightPx = with(density) { pagerHeight.roundToPx() }
+        val heroScrollPx by remember(verticalListState, pagerHeightPx) {
+            derivedStateOf {
+                recommendationHeroScrollPx(
+                    visibleItems = verticalListState.layoutInfo.visibleItemsInfo.map { item ->
+                        item.key to item.offset
+                    },
+                    firstVisibleItemIndex = verticalListState.firstVisibleItemIndex,
+                    recommendationKey = RECOMMENDATION_CONTAINER_KEY,
+                    pagerHeightPx = pagerHeightPx,
+                )
+            }
+        }
+
         LazyColumn(
             state = verticalListState,
             modifier = Modifier.fillMaxSize(),
@@ -362,6 +378,7 @@ private fun LibraryContent(
             // 推荐区恒存在（用户要求）：有推荐条目 → 渲染 RecommendationPager；无（端点无数据 + 本地合成也为空，
             // 即可见分区无可推荐 Movie/Series）→ 渲染空态占位卡。推荐列表的降级合成在状态持有方完成
             // （LibraryStateHolder.buildContentState），UI 只按 latestItems 是否为空分支呈现。
+            // 信息区 + 指示器与下方 rails 同滚动层级；背景层在 Pager 内按 50% 速度错位。
             item(key = RECOMMENDATION_CONTAINER_KEY) {
                 if (latestItems.isNotEmpty()) {
                     RecommendationPager(
@@ -370,6 +387,7 @@ private fun LibraryContent(
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(pagerHeight),
+                        verticalParallaxScrollPx = heroScrollPx,
                         onCurrentIndexChanged = onCurrentIndexChanged,
                         onCurrentPagePrimaryLoaded = onCurrentPagePrimaryLoaded,
                         onCurrentVisibleResourcesReadyChanged = { recommendationVisibleReady = it },
@@ -379,6 +397,7 @@ private fun LibraryContent(
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(pagerHeight),
+                        verticalParallaxScrollPx = heroScrollPx,
                     )
                 }
             }
@@ -644,6 +663,12 @@ private const val RecommendationRevealExponent: Float = 2.2f
 // internal：供 recommendationImageTranslationPx 的纯函数单测直接引用同一常量校验视差幅度。
 internal const val RecommendationImageParallaxFraction: Float = 0.16f
 
+/**
+ * 页面纵向滚动时，推荐区**背景层**相对内容层的速度比（内容层 = 1）。
+ * 背景单独一层；信息区 / 指示器 / 下方 rails 同层正常滚动；背景按 50% 错位滚动。
+ */
+internal const val RecommendationVerticalParallaxFactor: Float = 0.5f
+
 // 左下内容三层滑入/滑出的水平行程。跟随揭示边界的错峰滑动（§六）。纯呈现参数。
 private val RecommendationContentEnterTravel: Dp = 56.dp
 
@@ -724,25 +749,41 @@ internal data class RecommendationRevealBounds(
 )
 
 // 推荐区空态占位（用户要求：推荐区恒存在）。仅当端点无数据且本地合成也为空（可见分区无可推荐 Movie/Series）
-// 时出现：不造数据，渲染与推荐区同尺寸的占位卡 + 本地化文案。文案经 AppDisplayLanguage 分支（i18n），
-// 底色沿用推荐区不透明基色，避免透出下层。
+// 时出现：不造数据，渲染与推荐区同尺寸的占位卡 + 本地化文案。文案经 AppDisplayLanguage 分支（i18n）。
+// 背景层仍做纵向 50% 视差，文案与页面内容同滚动层级。
 @Composable
-private fun RecommendationEmptyPlaceholder(modifier: Modifier = Modifier) {
+private fun RecommendationEmptyPlaceholder(
+    modifier: Modifier = Modifier,
+    verticalParallaxScrollPx: Float = 0f,
+) {
     val message = when (AppLanguageSettings.lockedDisplayLanguage) {
         AppDisplayLanguage.SimplifiedChinese -> "暂无可推荐的内容"
         else -> "No recommendations available"
     }
-    Box(
-        modifier = modifier.background(MaterialTheme.colorScheme.surfaceVariant),
-        contentAlignment = Alignment.Center,
-    ) {
-        Text(
-            text = message,
-            style = MaterialTheme.typography.bodyLarge,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            textAlign = TextAlign.Center,
-            modifier = Modifier.padding(horizontal = spacingL),
+    val bgTranslationY = recommendationBackgroundParallaxTranslationY(verticalParallaxScrollPx)
+    Box(modifier = modifier.clip(RectangleShape)) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .graphicsLayer { translationY = bgTranslationY }
+                .background(MaterialTheme.colorScheme.surfaceVariant),
         )
+        RecommendationHeroEdgeGradient(
+            gradientColor = MaterialTheme.colorScheme.background,
+            modifier = Modifier.fillMaxSize(),
+        )
+        Box(
+            modifier = Modifier.fillMaxSize(),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                text = message,
+                style = MaterialTheme.typography.bodyLarge,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.padding(horizontal = spacingL),
+            )
+        }
     }
 }
 
@@ -751,6 +792,8 @@ private fun RecommendationPager(
     items: List<MediaItem>,
     onMediaClick: (MediaRef) -> Unit,
     modifier: Modifier = Modifier,
+    /** 推荐 hero 已被列表滚过的像素（≥0）；背景层按 [RecommendationVerticalParallaxFactor] 错位。 */
+    verticalParallaxScrollPx: Float = 0f,
     onCurrentIndexChanged: (Int) -> Unit = {},
     onCurrentPagePrimaryLoaded: ((Image) -> Unit)? = null,
     onCurrentVisibleResourcesReadyChanged: (Boolean) -> Unit = {},
@@ -1015,8 +1058,12 @@ private fun RecommendationPager(
         }
     }
 
+    val bgParallaxY = recommendationBackgroundParallaxTranslationY(verticalParallaxScrollPx)
+    val currentMedia = items.getOrNull(currentIndex)
+
     Box(
         modifier = modifier
+            .clip(RectangleShape)
             .background(Color.Black.copy(alpha = 0.85f))
             .hoverable(interactionSource)
             .onSizeChanged { pageWidthPx = it.width.toFloat() }
@@ -1041,29 +1088,72 @@ private fun RecommendationPager(
                 )
             },
     ) {
+        // ── 背景层（单独滚动层级）：横向两段速 + 纵向页面视差 50% ─────────────────
+        // 内容层随 LazyColumn 以 100% 上移；此处 translationY = scroll×0.5，净速度 50%。
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .clip(RectangleShape),
         ) {
-            // 所有可见页来自同一 keyed sibling 集合：同一 pending media 在 from/to 间不 remount 重绘占位。
-            placements.forEach { placement ->
-                val media = items[placement.index]
-                key(media.ref) {
-                    RecommendationStageLayer(
-                        media = media,
-                        role = placement.role,
-                        direction = placement.direction,
-                        progress = placement.progress,
-                        pageWidthPx = pageWidthPx,
-                        loadImages = placement.index in imageLoadIndexes,
-                        onPrimaryImageTerminal = { markPrimaryTerminal(placement.index) },
-                        onLogoImageTerminal = { markLogoTerminal(placement.index) },
-                        onPrimaryImageLoaded = if (onCurrentPagePrimaryLoaded != null) {
-                            { image -> onPrimaryImageLoaded(placement.index, image) }
-                        } else null,
-                        onClick = { onMediaClick(media.ref) },
-                    )
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer { translationY = bgParallaxY },
+            ) {
+                placements.forEach { placement ->
+                    val media = items[placement.index]
+                    key(media.ref, "bg") {
+                        RecommendationStageBackgroundLayer(
+                            media = media,
+                            role = placement.role,
+                            direction = placement.direction,
+                            progress = placement.progress,
+                            pageWidthPx = pageWidthPx,
+                            loadImages = placement.index in imageLoadIndexes,
+                            onPrimaryImageTerminal = { markPrimaryTerminal(placement.index) },
+                            onPrimaryImageLoaded = if (onCurrentPagePrimaryLoaded != null) {
+                                { image -> onPrimaryImageLoaded(placement.index, image) }
+                            } else {
+                                null
+                            },
+                        )
+                    }
+                }
+            }
+        }
+
+        // 底边渐变固定在 hero 裁剪框（与内容层同速），不随背景 50% 视差位移。
+        // 否则渐变画在视差背景上，滚动后被裁出下沿，边缘失去过渡。
+        RecommendationHeroEdgeGradient(
+            gradientColor = MaterialTheme.colorScheme.background,
+            modifier = Modifier.fillMaxSize(),
+        )
+
+        // ── 前景层（与下方 rails 同一滚动层级）：信息区 + 指示器 + 箭头 + 点击 ──
+        if (currentMedia != null) {
+            YanamixActionSurface(
+                onClick = { onMediaClick(currentMedia.ref) },
+                contentDescription = currentMedia.title,
+                color = Color.Transparent,
+                shape = RectangleShape,
+                contentPadding = PaddingValues(0.dp),
+                interactionSource = remember { NoHoverInteractionSource() },
+                modifier = Modifier.fillMaxSize(),
+            ) {
+                Box(Modifier.fillMaxSize()) {
+                    placements.forEach { placement ->
+                        val media = items[placement.index]
+                        key(media.ref, "fg") {
+                            RecommendationStageContentLayer(
+                                media = media,
+                                role = placement.role,
+                                direction = placement.direction,
+                                progress = placement.progress,
+                                loadImages = placement.index in imageLoadIndexes,
+                                onLogoImageTerminal = { markLogoTerminal(placement.index) },
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -1103,7 +1193,7 @@ private fun RecommendationPager(
             )
         }
 
-        // Dot indicators — always visible when more than one item；Pointer 模式可点击跳页。
+        // Dot indicators — 与信息区同属内容滚动层；Pointer 模式可点击跳页。
         if (items.size > 1) {
             PagerIndicator(
                 total = items.size,
@@ -1122,10 +1212,9 @@ private fun RecommendationPager(
     }
 }
 
-// ── 舞台渲染层：把一页按其在舞台上的角色（当前/离场/入场）渲染为背景 + 左下内容 ────────────────
-// 背景：视差平移；入场页额外按揭示边界硬裁剪（§五 两段速的「缝」）。内容：三层错峰滑入/滑出（§六）。
+// ── 舞台背景层：横向两段速视差 + 揭示裁剪（§五）；纵向页面视差由外层 graphicsLayer 统一施加 ──
 @Composable
-private fun RecommendationStageLayer(
+private fun RecommendationStageBackgroundLayer(
     media: MediaItem,
     role: RecommendationStageRole,
     direction: Int,
@@ -1133,86 +1222,103 @@ private fun RecommendationStageLayer(
     pageWidthPx: Float,
     loadImages: Boolean,
     onPrimaryImageTerminal: () -> Unit,
-    onLogoImageTerminal: () -> Unit,
     onPrimaryImageLoaded: ((Image) -> Unit)? = null,
-    onClick: () -> Unit,
 ) {
-    val contentTravelPx = with(LocalDensity.current) { RecommendationContentEnterTravel.toPx() }
     val bgTranslationX = recommendationImageTranslationPx(role, direction, progress, pageWidthPx)
     val revealBounds = if (role == RecommendationStageRole.Incoming) {
         recommendationIncomingRevealBounds(direction, progress)
     } else {
         RecommendationRevealBounds(leftFraction = 0f, rightFraction = 1f)
     }
-
-    YanamixActionSurface(
-        onClick = onClick,
-        contentDescription = media.title,
-        color = Color.Transparent,
-        shape = RectangleShape,
-        contentPadding = PaddingValues(0.dp),
-        interactionSource = remember { NoHoverInteractionSource() },
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .graphicsLayer { translationX = bgTranslationX }
+            .then(
+                if (role == RecommendationStageRole.Incoming) {
+                    Modifier.drawWithContent {
+                        clipRect(
+                            left = revealBounds.leftFraction * size.width,
+                            top = 0f,
+                            right = revealBounds.rightFraction * size.width,
+                            bottom = size.height,
+                        ) { this@drawWithContent.drawContent() }
+                    }
+                } else {
+                    Modifier
+                },
+            ),
     ) {
-        BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-            val heroHeight = maxHeight
-            val heroWidth = maxWidth
-            val gradientColor = MaterialTheme.colorScheme.background
-            val useLightLogo = gradientColor.luminance() < 0.5f
-            val onHeroColor = if (useLightLogo) Color.White else Color.Black
-
-            // 背景层：视差平移；入场页按揭示边界硬裁剪出「扫过的缝」。裁剪/位移均不改变布局尺寸（§四 无跳变）。
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .graphicsLayer { translationX = bgTranslationX }
-                    .then(
-                        if (role == RecommendationStageRole.Incoming) {
-                            Modifier.drawWithContent {
-                                clipRect(
-                                    left = revealBounds.leftFraction * size.width,
-                                    top = 0f,
-                                    right = revealBounds.rightFraction * size.width,
-                                    bottom = size.height,
-                                ) { this@drawWithContent.drawContent() }
-                            }
-                        } else {
-                            Modifier
-                        },
-                    ),
-            ) {
-                RecommendationPageBackground(
-                    media = media,
-                    loadImages = loadImages,
-                    gradientColor = gradientColor,
-                    onPrimaryImageTerminal = onPrimaryImageTerminal,
-                    onPrimaryImageLoaded = onPrimaryImageLoaded,
-                )
-            }
-
-            // 左下三层内容：不被背景裁剪（避免切字），改由错峰位移 + 交叉淡入淡出跟随揭示边界（§六）。
-            RecommendationPageContent(
-                media = media,
-                role = role,
-                direction = direction,
-                progress = progress,
-                loadImages = loadImages,
-                heroWidth = heroWidth,
-                heroHeight = heroHeight,
-                useLightLogo = useLightLogo,
-                onHeroColor = onHeroColor,
-                contentTravelPx = contentTravelPx,
-                onLogoImageTerminal = onLogoImageTerminal,
-                modifier = Modifier.align(Alignment.BottomStart),
-            )
-        }
+        // 底边渐变不在此绘制：改由 hero 裁剪框上的 RecommendationHeroEdgeGradient 固定层承担，
+        // 避免随纵向视差被裁出下沿。
+        RecommendationPageBackground(
+            media = media,
+            loadImages = loadImages,
+            onPrimaryImageTerminal = onPrimaryImageTerminal,
+            onPrimaryImageLoaded = onPrimaryImageLoaded,
+        )
     }
+}
+
+// ── 舞台内容层：左下三层错峰滑入/滑出（§六）；与下方 rails 同一列表滚动速度 ──
+@Composable
+private fun RecommendationStageContentLayer(
+    media: MediaItem,
+    role: RecommendationStageRole,
+    direction: Int,
+    progress: Float,
+    loadImages: Boolean,
+    onLogoImageTerminal: () -> Unit,
+) {
+    val contentTravelPx = with(LocalDensity.current) { RecommendationContentEnterTravel.toPx() }
+    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+        val heroHeight = maxHeight
+        val heroWidth = maxWidth
+        val gradientColor = MaterialTheme.colorScheme.background
+        val useLightLogo = gradientColor.luminance() < 0.5f
+        val onHeroColor = if (useLightLogo) Color.White else Color.Black
+
+        RecommendationPageContent(
+            media = media,
+            role = role,
+            direction = direction,
+            progress = progress,
+            loadImages = loadImages,
+            heroWidth = heroWidth,
+            heroHeight = heroHeight,
+            useLightLogo = useLightLogo,
+            onHeroColor = onHeroColor,
+            contentTravelPx = contentTravelPx,
+            onLogoImageTerminal = onLogoImageTerminal,
+            modifier = Modifier.align(Alignment.BottomStart),
+        )
+    }
+}
+
+/**
+ * Hero 底边渐变：贴在推荐区裁剪框上，与信息区/下方内容同滚动速度，**不**随背景 50% 视差位移。
+ * 保证页面滚动时下沿始终有到 `background` 的过渡，不出现硬切边。
+ */
+@Composable
+private fun RecommendationHeroEdgeGradient(
+    gradientColor: Color,
+    modifier: Modifier = Modifier,
+) {
+    Box(
+        modifier = modifier.drawWithCache {
+            val brush = Brush.verticalGradient(
+                colors = listOf(Color.Transparent, gradientColor),
+                startY = size.height * 0.5f,
+            )
+            onDrawBehind { drawRect(brush) }
+        },
+    )
 }
 
 @Composable
 private fun RecommendationPageBackground(
     media: MediaItem,
     loadImages: Boolean,
-    gradientColor: Color,
     onPrimaryImageTerminal: () -> Unit,
     onPrimaryImageLoaded: ((Image) -> Unit)?,
 ) {
@@ -1225,6 +1331,7 @@ private fun RecommendationPageBackground(
     // 而透出下层旧页或翻页容器的半透明黑（Color.Black 0.85），并覆盖离场页视差左移在右侧露出的容器缝——
     // 使「reveal(p) ≥ imageShift(p) ⇒ 无穿帮」不变量在入场层图片未就绪时也成立（§四 无缝切换此前提原本依赖
     // 入场层不透明，旧实现未保证，故出现「上一页仍占大部分 + 右侧纯深色 + 闪现铺满」）。
+    // 底边渐变见 [RecommendationHeroEdgeGradient]（固定层，不随纵向视差位移）。
     Box(modifier = Modifier
         .fillMaxSize()
         .background(MaterialTheme.colorScheme.surfaceVariant)) {
@@ -1269,18 +1376,6 @@ private fun RecommendationPageBackground(
                 )
             }
         }
-
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .drawWithCache {
-                    val brush = Brush.verticalGradient(
-                        colors = listOf(Color.Transparent, gradientColor),
-                        startY = size.height * 0.5f,
-                    )
-                    onDrawBehind { drawRect(brush) }
-                },
-        )
     }
 }
 
@@ -2264,6 +2359,33 @@ internal fun libraryRecommendationFloorActive(
 ): Boolean =
     viewportHeight > 0.dp &&
         (viewportHeight - categoryReserve) < absoluteMin
+
+/**
+ * 推荐 hero 已被列表滚过的像素（内容层位移，≥0）。
+ * [visibleItems] 为 `(key, offset)`；offset 为 Lazy 项相对视口顶的偏移（滚出上方为负）。
+ */
+internal fun recommendationHeroScrollPx(
+    visibleItems: List<Pair<Any?, Int>>,
+    firstVisibleItemIndex: Int,
+    recommendationKey: String,
+    pagerHeightPx: Int,
+): Float {
+    val item = visibleItems.firstOrNull { it.first == recommendationKey }
+    return when {
+        item != null -> (-item.second).coerceAtLeast(0).toFloat()
+        firstVisibleItemIndex > 0 -> pagerHeightPx.toFloat().coerceAtLeast(0f)
+        else -> 0f
+    }
+}
+
+/**
+ * 背景层相对 hero 容器的纵向 translationY。
+ * 内容层随列表上移 [heroScrollPx]；背景再加本位移 → 净速度 = factor（默认 50%）。
+ */
+internal fun recommendationBackgroundParallaxTranslationY(
+    heroScrollPx: Float,
+    factor: Float = RecommendationVerticalParallaxFactor,
+): Float = heroScrollPx.coerceAtLeast(0f) * factor
 
 
 private fun mediaRailUnitKey(libraryId: String): String = "library-media:$libraryId"
