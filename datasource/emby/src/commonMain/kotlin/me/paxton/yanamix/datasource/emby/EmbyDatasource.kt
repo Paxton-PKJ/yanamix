@@ -1095,7 +1095,8 @@ internal class EmbyDatasource(
         // the series logo during episode playback (episodes have no own Logo).
         // CommunityRating/OfficialRating 为 Emby Fields 门控字段（不请求即不返回），详情页元信息行的评分/分级依赖它们。
         // PremiereDate/EndDate 同为 Fields 门控字段：PremiereDate 用于 ProductionYear 缺失时回退取年份，EndDate 用于剧集完结年份区间。
-        EmbyQueryParameter("Fields", "Overview,PrimaryImageAspectRatio,ProviderIds,ImageTags,People,DateCreated,ExternalUrls,Chapters,ParentLogoImageTag,CommunityRating,CriticRating,OfficialRating,PremiereDate,EndDate"),
+        // Genres 同为 Fields 门控：详情 hero 流派行依赖 detail.genres；此前未请求则恒空、UI 整行不出现。
+        EmbyQueryParameter("Fields", "Overview,PrimaryImageAspectRatio,ProviderIds,ImageTags,People,DateCreated,ExternalUrls,Chapters,ParentLogoImageTag,CommunityRating,CriticRating,OfficialRating,PremiereDate,EndDate,Genres"),
     )
 
     private fun personQueryParameters(userId: String): List<EmbyQueryParameter> = listOf(
@@ -1174,6 +1175,8 @@ internal class EmbyDatasource(
     private fun MediaQuery.toEmbyItemQueryParameters(): List<EmbyQueryParameter> = buildList {
         libraryId?.let { add(EmbyQueryParameter("ParentId", it.value)) }
         genreId?.let { add(EmbyQueryParameter("GenreIds", it.value)) }
+        // 流派显示名过滤（详情页芯片仅有名称时用）；与 GenreIds 可并存。
+        genreName?.takeIf { it.isNotBlank() }?.let { add(EmbyQueryParameter("Genres", it)) }
         mediaTypes.toIncludeItemTypes()?.let { add(EmbyQueryParameter("IncludeItemTypes", it)) }
         // recursive == null preserves the existing Emby browse behavior: derive Recursive=true from ParentId.
         recursive?.let { add(EmbyQueryParameter("Recursive", it.toString())) }
@@ -1394,7 +1397,8 @@ internal class EmbyDatasource(
         EmbyQueryParameter("EnableImages", "true"),
         EmbyQueryParameter("EnableImageTypes", embyImageTypes),
         // CommunityRating/OfficialRating 为 Emby Fields 门控字段：季/集详情的评分、分级依赖它们才返回。
-        EmbyQueryParameter("Fields", "Overview,PrimaryImageAspectRatio,ProviderIds,ImageTags,DateCreated,ExternalUrls,Chapters,CommunityRating,CriticRating,OfficialRating"),
+        // Genres 同为门控：详情 hero 流派行依赖。
+        EmbyQueryParameter("Fields", "Overview,PrimaryImageAspectRatio,ProviderIds,ImageTags,DateCreated,ExternalUrls,Chapters,CommunityRating,CriticRating,OfficialRating,Genres"),
     )
 
     private fun Set<me.paxton.yanamix.domain.media.MediaType>.toIncludeItemTypes(): String? =

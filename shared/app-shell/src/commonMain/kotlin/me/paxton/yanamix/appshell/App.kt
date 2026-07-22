@@ -1250,6 +1250,16 @@ private fun AppShell(
                                     // 「其他服务器上的同一部」命中点击（ADR-0042 surface 4）：导航到对应服务器详情。
                                     // 当前服务器自身在卡片区不可点（onClick=null），不会走到这里。
                                     onCrossServerMatchClick = { matchRef -> nav.navigateTo(AppRoute.Details(matchRef)) },
+                                    onGenreClick = { libraryId, genreRef ->
+                                        nav.navigateTo(
+                                            AppRoute.MediaList(
+                                                serverId = genreRef.serverId,
+                                                libraryId = libraryId,
+                                                title = genreRef.name,
+                                                filter = MediaListFilter.Genre(genreRef),
+                                            ),
+                                        )
+                                    },
                                     onBack = { nav.goBack() },
                                     dynamicThemeEnabled = detailDynamicThemeEnabled,
                                     frostedPageBackgroundEnabled = frostedPageBackgroundEnabled,

@@ -16,7 +16,8 @@ import me.paxton.yanamix.domain.repository.MediaRepository
 class MediaListStateHolder(
     private val mediaRepo: MediaRepository,
     private val serverId: ServerId,
-    private val libraryId: LibraryId,
+    /** 可空：详情流派链在无库归属时按流派名全范围过滤（不传 ParentId）。 */
+    private val libraryId: LibraryId?,
     private val title: String,
     private val filter: MediaListFilter,
     private val scope: CoroutineScope,
@@ -53,14 +54,20 @@ class MediaListStateHolder(
     private suspend fun load(cachePolicy: CachePolicy, preserveOnError: MediaListUiState.Content? = null) {
         if (preserveOnError == null) _state.value = MediaListUiState.Loading
         val query = when (filter) {
-            is MediaListFilter.Genre -> MediaQuery(
-                serverId = serverId,
-                libraryId = libraryId,
-                genreId = filter.genreRef.genreId,
-                recursive = true,
-                mediaTypes = mediaCardTypes,
-                cachePolicy = cachePolicy,
-            )
+            is MediaListFilter.Genre -> {
+                val ref = filter.genreRef
+                // 详情页以名称构造 GenreRef 时 genreId.value == name（占位 Id），勿传 GenreIds 以免空结果。
+                val idIsNamePlaceholder = ref.genreId.value == ref.name
+                MediaQuery(
+                    serverId = serverId,
+                    libraryId = libraryId,
+                    genreId = if (idIsNamePlaceholder) null else ref.genreId,
+                    genreName = ref.name,
+                    recursive = true,
+                    mediaTypes = mediaCardTypes,
+                    cachePolicy = cachePolicy,
+                )
+            }
             is MediaListFilter.Folder -> MediaQuery(
                 serverId = serverId,
                 libraryId = LibraryId(filter.folderRef.mediaId.value),

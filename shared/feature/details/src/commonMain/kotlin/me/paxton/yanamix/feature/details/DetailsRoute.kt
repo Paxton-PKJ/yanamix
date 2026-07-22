@@ -13,8 +13,10 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import coil3.Image
 import kotlinx.coroutines.launch
+import me.paxton.yanamix.domain.id.LibraryId
 import me.paxton.yanamix.domain.id.MediaRef
 import me.paxton.yanamix.domain.id.PersonRef
+import me.paxton.yanamix.domain.media.GenreRef
 import me.paxton.yanamix.ui.foundation.theme.CoverColorExtractor
 
 /**
@@ -53,6 +55,7 @@ fun DetailsRoute(
     onPlay: (MediaRef, Boolean, kotlin.time.Duration?) -> Unit,
     onPersonClick: (PersonRef) -> Unit,
     onCrossServerMatchClick: (MediaRef) -> Unit,
+    onGenreClick: (LibraryId?, GenreRef) -> Unit = { _, _ -> },
     onBack: () -> Unit,
     dynamicThemeEnabled: Boolean,
     /** 整页毛玻璃背景（外观设置）；false 时详情用纯色底。默认 true。 */
@@ -113,6 +116,7 @@ fun DetailsRoute(
         onBack = onBack,
         contentPadding = contentPadding,
         frostedPageBackgroundEnabled = frostedPageBackgroundEnabled,
+        onGenreClick = onGenreClick,
         onCoverImageLoaded = if (dynamicThemeEnabled) onCoverImageLoaded else null,
     )
 }

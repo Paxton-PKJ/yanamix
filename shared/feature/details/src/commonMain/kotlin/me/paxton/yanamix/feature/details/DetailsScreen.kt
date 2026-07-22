@@ -50,7 +50,6 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.material3.AssistChip
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -106,6 +105,7 @@ import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.UriHandler
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
@@ -128,10 +128,13 @@ import me.paxton.yanamix.domain.aggregation.MatchConfidence
 import me.paxton.yanamix.domain.aggregation.MediaMatch
 import me.paxton.yanamix.domain.aggregation.PartitionStatus
 import me.paxton.yanamix.domain.aggregation.ServerPartition
+import me.paxton.yanamix.domain.id.LibraryId
 import me.paxton.yanamix.domain.id.MediaRef
 import me.paxton.yanamix.domain.id.PersonRef
 import me.paxton.yanamix.domain.media.EpisodeSummary
 import me.paxton.yanamix.domain.media.ExternalLink
+import me.paxton.yanamix.domain.media.GenreId
+import me.paxton.yanamix.domain.media.GenreRef
 import me.paxton.yanamix.domain.media.MediaCredit
 import me.paxton.yanamix.domain.media.MediaDetail
 import me.paxton.yanamix.domain.media.MediaChapter
@@ -209,6 +212,12 @@ fun DetailsScreen(
     contentPadding: PaddingValues = PaddingValues(0.dp),
     /** 整页毛玻璃背景；false 时用纯色 background。 */
     frostedPageBackgroundEnabled: Boolean = true,
+    /**
+     * 点击流派文字链 → 进入流派媒体列表。
+     * 参数：所属库（可空，空时列表侧不带 ParentId，按流派名全库过滤）+ GenreRef
+     * （详情仅有名称时 GenreId 用名占位，列表侧走 Genres 名过滤）。
+     */
+    onGenreClick: (LibraryId?, GenreRef) -> Unit = { _, _ -> },
     onCoverImageLoaded: ((Image) -> Unit)? = null,
 ) {
     when (state) {
@@ -236,6 +245,7 @@ fun DetailsScreen(
                 onCrossServerPartitionRetry = onCrossServerPartitionRetry,
                 contentPadding = contentPadding,
                 frostedPageBackgroundEnabled = frostedPageBackgroundEnabled,
+                onGenreClick = onGenreClick,
                 onCoverImageLoaded = onCoverImageLoaded,
             )
         }
@@ -259,6 +269,7 @@ private fun DetailsContent(
     onCrossServerPartitionRetry: (ServerProfile) -> Unit,
     contentPadding: PaddingValues,
     frostedPageBackgroundEnabled: Boolean,
+    onGenreClick: (LibraryId?, GenreRef) -> Unit,
     onCoverImageLoaded: ((Image) -> Unit)? = null,
 ) {
     val detail = state.detail
@@ -303,6 +314,7 @@ private fun DetailsContent(
                 heroHeight = heroHeight,
                 verticalParallaxScrollPx = heroParallaxScrollPx,
                 frostedPageBackgroundEnabled = frostedPageBackgroundEnabled,
+                onGenreClick = onGenreClick,
                 modifier = Modifier.fillMaxWidth().height(heroHeight),
                 onCoverImageLoaded = onCoverImageLoaded,
             ) {
@@ -316,12 +328,7 @@ private fun DetailsContent(
 
             Spacer(Modifier.height(spacingM))
 
-            // 元信息行已移入 hero（logo 正下方居中，见 DetailsMetaLine），此处不再重复展示。
-
-            if (detail.genres.isNotEmpty()) {
-                Spacer(Modifier.height(spacingS))
-                GenreRow(genres = detail.genres, modifier = horizontal)
-            }
+            // 元信息 / 流派已移入 hero（logo 正下方，见 DetailsMetaLine / DetailsGenreRow）。
 
             Spacer(Modifier.height(spacingM))
             // 选轨器/播放按钮块：切集时不整块重建、不做整块 crossfade。
@@ -619,6 +626,7 @@ private fun DetailsHeroBackdrop(
     heroHeight: Dp,
     verticalParallaxScrollPx: Float,
     frostedPageBackgroundEnabled: Boolean,
+    onGenreClick: (LibraryId?, GenreRef) -> Unit,
     modifier: Modifier = Modifier,
     onCoverImageLoaded: ((Image) -> Unit)? = null,
     logoActions: @Composable RowScope.() -> Unit = {},
@@ -703,6 +711,16 @@ private fun DetailsHeroBackdrop(
                 }
                 // logo 下方一行：评分 · 年份 · 时长 · 分级，居中；缺失项自动跳过，全无则不占位。
                 DetailsMetaLine(detail = detail, appDisplayLanguage = AppLanguageSettings.lockedDisplayLanguage)
+                // 元信息下再一行：流派文字链（无填充、字号与 meta 同行）；可点进入流派列表。
+                if (detail.genres.isNotEmpty()) {
+                    Spacer(Modifier.height(spacingS))
+                    DetailsGenreRow(
+                        genres = detail.genres,
+                        serverId = detail.ref.serverId,
+                        libraryId = detail.libraryId,
+                        onGenreClick = onGenreClick,
+                    )
+                }
                 Spacer(Modifier.height(spacingS))
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(spacingS),
@@ -785,18 +803,81 @@ private fun formatRuntimeCompact(duration: Duration, appDisplayLanguage: AppDisp
     }
 }
 
+/**
+ * logo 元信息下方的流派行：居中换行；与上方 meta 同行等大、无填充底板。
+ * 悬停/焦点用字色 + 下划线高亮；点击进入对应流派媒体列表。
+ * [libraryId] 可空：空时仍回调，列表侧不带 ParentId、按流派名过滤。
+ */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun GenreRow(genres: List<String>, modifier: Modifier = Modifier) {
+private fun DetailsGenreRow(
+    genres: List<String>,
+    serverId: me.paxton.yanamix.domain.id.ServerId,
+    libraryId: LibraryId?,
+    onGenreClick: (LibraryId?, GenreRef) -> Unit,
+    modifier: Modifier = Modifier,
+) {
     FlowRow(
         modifier = modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(spacingS),
+        horizontalArrangement = Arrangement.spacedBy(spacingS, Alignment.CenterHorizontally),
         verticalArrangement = Arrangement.spacedBy(spacingXS),
     ) {
-        genres.forEach { genre ->
-            AssistChip(onClick = {}, label = { Text(genre) })
+        genres.forEach { genreName ->
+            DetailsGenreLabel(
+                name = genreName,
+                onClick = {
+                    // 详情仅有流派名：GenreId 用名占位，MediaList 侧走 Genres 名过滤。
+                    onGenreClick(
+                        libraryId,
+                        GenreRef(
+                            serverId = serverId,
+                            genreId = GenreId(genreName),
+                            name = genreName,
+                        ),
+                    )
+                },
+            )
         }
     }
+}
+
+/**
+ * 流派文字链：字号/默认色对齐 [DetailsMetaLine]（bodyMedium + onSurfaceVariant），
+ * 无填充、无描边；悬停/焦点/按压时加亮字色并加下划线，保证在封面 hero 上可辨。
+ */
+@Composable
+private fun DetailsGenreLabel(
+    name: String,
+    onClick: () -> Unit,
+) {
+    val interactionSource = remember { MutableInteractionSource() }
+    val isHovered by interactionSource.collectIsHoveredAsState()
+    val isFocused by interactionSource.collectIsFocusedAsState()
+    val isPressed by interactionSource.collectIsPressedAsState()
+    val highlighted = isHovered || isFocused || isPressed
+    val contentColor = if (highlighted) {
+        MaterialTheme.colorScheme.onSurface
+    } else {
+        MaterialTheme.colorScheme.onSurfaceVariant
+    }
+    Text(
+        text = name,
+        // 与上方信息行 DetailsMetaLine 同字号。
+        style = MaterialTheme.typography.bodyMedium,
+        color = contentColor,
+        textDecoration = if (highlighted) TextDecoration.Underline else TextDecoration.None,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+        modifier = Modifier
+            // padding 在 clickable/hoverable 之前：扩大可点/可悬停区域。
+            .padding(horizontal = spacingXS, vertical = 2.dp)
+            .hoverable(interactionSource)
+            .clickable(
+                interactionSource = interactionSource,
+                indication = null,
+                onClick = onClick,
+            ),
+    )
 }
 
 @Composable
@@ -1192,6 +1273,8 @@ private fun TrackSegmentedPicker(
             .then(if (fillWidth) Modifier.fillMaxWidth() else Modifier)
             .height(buttonMinHeight)
             .clip(RoundedCornerShape(percent = 50))
+            // 主题色实心底：毛玻璃页上不可透明，否则与页底糊成一片。
+            .background(MaterialTheme.colorScheme.surface)
             .border(
                 width = 1.dp,
                 color = MaterialTheme.colorScheme.outlineVariant,
@@ -1319,16 +1402,22 @@ private fun ReservedSourceTagRow(source: PlayerMediaSource?) {
 
 @Composable
 private fun SourceTag(text: String) {
+    val shape = RoundedCornerShape(spacingXS)
     Text(
         text = text,
         style = MaterialTheme.typography.labelSmall,
         color = MaterialTheme.colorScheme.onSurfaceVariant,
         maxLines = 1,
         modifier = Modifier
+            // 主题色实心底：与选轨胶囊同用 surface，毛玻璃页上保持可读、不透底。
+            .background(
+                color = MaterialTheme.colorScheme.surface,
+                shape = shape,
+            )
             .border(
                 width = 1.dp,
                 color = MaterialTheme.colorScheme.outlineVariant,
-                shape = RoundedCornerShape(spacingXS),
+                shape = shape,
             )
             .padding(horizontal = spacingS, vertical = 2.dp),
     )
