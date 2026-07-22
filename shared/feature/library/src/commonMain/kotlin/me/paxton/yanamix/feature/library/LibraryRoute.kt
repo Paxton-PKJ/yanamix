@@ -66,6 +66,8 @@ fun LibraryRoute(
     onWatchHistoryClick: (MediaRef, MediaRef?) -> Unit,
     onLibraryClick: (LibrarySummary) -> Unit,
     dynamicThemeEnabled: Boolean,
+    /** 整页毛玻璃背景（外观设置）；false 时媒体库用纯色底。默认 true 与已落地体验一致。 */
+    frostedPageBackgroundEnabled: Boolean = true,
     onSceneSeedChange: (Color?) -> Unit,
     contentPadding: PaddingValues = PaddingValues(0.dp),
 ) {
@@ -121,6 +123,7 @@ fun LibraryRoute(
         onCategorySheetOpen = { holder.onCategorySheetOpen() },
         onCategorySheetDismiss = { holder.onCategorySheetDismiss() },
         contentPadding = contentPadding,
+        frostedPageBackgroundEnabled = frostedPageBackgroundEnabled,
         onCurrentIndexChanged = { currentIndex = it },
         onCurrentPagePrimaryLoaded = if (dynamicThemeEnabled) onCurrentPagePrimaryLoaded else null,
     )

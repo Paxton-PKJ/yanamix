@@ -418,6 +418,8 @@ private fun AppShell(
     val systemAccentArgb by platformServices.systemAppearanceProvider.systemAccentColorArgb.collectAsState()
     val libraryDynamicThemeEnabled by settingsRepository.libraryDynamicThemeEnabled.collectAsState()
     val detailDynamicThemeEnabled by settingsRepository.detailDynamicThemeEnabled.collectAsState()
+    // 媒体库 / 详情整页毛玻璃背景（外观设置开关；关闭后两页用纯色底）。
+    val frostedPageBackgroundEnabled by settingsRepository.frostedPageBackgroundEnabled.collectAsState()
     // 聚合模式全局开关（ADR-0042）：驱动聚合历史顶层入口显隐，及关闭时清空其独立回退栈。
     val aggregationEnabled by settingsRepository.aggregationEnabled.collectAsState()
     // 全局种子色（ADR-0031 §2.6 色源二选一）：与 ResolvedYanamixTheme 同算法，保持单一事实源逻辑一致。
@@ -1064,6 +1066,7 @@ private fun AppShell(
                                 },
                                 onLibraryClick = { lib -> nav.navigateTo(AppRoute.LibraryBrowse(lib.id, lib.name)) },
                                 dynamicThemeEnabled = libraryDynamicThemeEnabled,
+                                frostedPageBackgroundEnabled = frostedPageBackgroundEnabled,
                                 onSceneSeedChange = onSceneSeedChange,
                                 contentPadding = padding,
                             )
@@ -1249,6 +1252,7 @@ private fun AppShell(
                                     onCrossServerMatchClick = { matchRef -> nav.navigateTo(AppRoute.Details(matchRef)) },
                                     onBack = { nav.goBack() },
                                     dynamicThemeEnabled = detailDynamicThemeEnabled,
+                                    frostedPageBackgroundEnabled = frostedPageBackgroundEnabled,
                                     onSceneSeedChange = onSceneSeedChange,
                                     contentPadding = backAwarePadding,
                                 )

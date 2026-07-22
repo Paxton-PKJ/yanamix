@@ -26,5 +26,6 @@ fun AppearanceRoute(
         onAmoledChanged = holder::setAmoledBlack,
         onLibraryDynamicChanged = holder::setLibraryDynamicThemeEnabled,
         onDetailDynamicChanged = holder::setDetailDynamicThemeEnabled,
+        onFrostedPageBackgroundChanged = holder::setFrostedPageBackgroundEnabled,
     )
 }

@@ -26,6 +26,9 @@ data class AppearanceStrings(
     val libraryDynamicSummary: String,
     val detailDynamicTitle: String,
     val detailDynamicSummary: String,
+    val pageBackgroundSection: String,
+    val frostedPageBackgroundTitle: String,
+    val frostedPageBackgroundSummary: String,
     val summarySeparator: String,
 )
 
@@ -50,6 +53,9 @@ fun appearanceStrings(language: AppDisplayLanguage): AppearanceStrings = when (l
         libraryDynamicSummary = "按媒体库顶部推荐图动态切换该页主题色",
         detailDynamicTitle = "详情页封面取色",
         detailDynamicSummary = "按详情页封面动态切换该页主题色",
+        pageBackgroundSection = "页面背景",
+        frostedPageBackgroundTitle = "毛玻璃页面背景",
+        frostedPageBackgroundSummary = "媒体库与详情页使用封面毛玻璃底；关闭后恢复纯色背景",
         summarySeparator = " · ",
     )
     else -> AppearanceStrings(
@@ -72,6 +78,9 @@ fun appearanceStrings(language: AppDisplayLanguage): AppearanceStrings = when (l
         libraryDynamicSummary = "Theme the library page from its recommendation image",
         detailDynamicTitle = "Details cover color",
         detailDynamicSummary = "Theme the details page from its cover image",
+        pageBackgroundSection = "Page background",
+        frostedPageBackgroundTitle = "Frosted page background",
+        frostedPageBackgroundSummary = "Use frosted cover backdrops on library and details; off restores solid color",
         summarySeparator = " · ",
     )
 }
@@ -132,10 +141,12 @@ fun AppearanceStrings.entrySummary(
     dynamicColor: Boolean,
     libraryDynamic: Boolean,
     detailDynamic: Boolean,
+    frostedPageBackground: Boolean = true,
 ): String = buildList {
     add(modeLabel(mode))
     add(if (dynamicColor) systemAccentTitle else paletteLabel(palette))
     if (amoled) add(amoledTitle)
     if (libraryDynamic) add(libraryDynamicTitle)
     if (detailDynamic) add(detailDynamicTitle)
+    if (frostedPageBackground) add(frostedPageBackgroundTitle)
 }.joinToString(summarySeparator)

@@ -17,21 +17,22 @@ data class AppearanceUiState(
     val dynamicColorEnabled: Boolean,
     val libraryDynamicThemeEnabled: Boolean,
     val detailDynamicThemeEnabled: Boolean,
+    /** 媒体库 / 详情页整页毛玻璃背景（false = 纯色 background）。 */
+    val frostedPageBackgroundEnabled: Boolean,
 )
 
 // 外观设置状态：直接订阅 SettingsRepository 的响应式流，写入走 repository setter（先持久化再更新 flow）。
 // P-T1/P-T4 落地主题模式与 AMOLED；P-T2 追加预设调色板色源（selectedPalette）；
 // P-T3 追加系统强调色开关（dynamicColorEnabled，与 selectedPalette 双字段互斥，见 ADR-0031 §2.6）；
 // P-T6/P-T8 追加场景动态主题两路独立并列开关（libraryDynamicThemeEnabled / detailDynamicThemeEnabled）。
+// 另：媒体库/详情整页毛玻璃背景开关 frostedPageBackgroundEnabled。
 // systemAccentAvailable 不在此 state：它来自平台 SystemAppearanceProvider，feature/settings 不依赖平台层
 // （ADR-0031 §1），故由 AppearanceRoute 从 app-shell 接收后作 UI 参数直传 AppearanceScreen。
 class AppearanceStateHolder(
     private val repository: SettingsRepository,
     private val scope: CoroutineScope,
 ) {
-    // 6 路异构流合并：超过 combine 的 5 参数重载，用嵌套 combine（3 流 + 3 流，各走类型明确的 3 参数重载，
-    // 中间用 Triple 承载）避开 vararg 重载 reified T 推断为交集类型 ThemeMode & ThemePalette & Boolean 的
-    // reification 问题；无静默兜底，每路值原样透传。
+    // 7 路异构流：嵌套 combine（3+3）再与 frosted 合并，避开 vararg reification 问题；无静默兜底。
     val state: StateFlow<AppearanceUiState> =
         combine(
             combine(repository.themeMode, repository.selectedPalette, repository.amoledBlack) { mode, palette, amoled ->
@@ -44,7 +45,8 @@ class AppearanceStateHolder(
             ) { dynamic, libraryDynamic, detailDynamic ->
                 Triple(dynamic, libraryDynamic, detailDynamic)
             },
-        ) { (mode, palette, amoled), (dynamic, libraryDynamic, detailDynamic) ->
+            repository.frostedPageBackgroundEnabled,
+        ) { (mode, palette, amoled), (dynamic, libraryDynamic, detailDynamic), frosted ->
             AppearanceUiState(
                 themeMode = mode,
                 selectedPalette = palette,
@@ -52,6 +54,7 @@ class AppearanceStateHolder(
                 dynamicColorEnabled = dynamic,
                 libraryDynamicThemeEnabled = libraryDynamic,
                 detailDynamicThemeEnabled = detailDynamic,
+                frostedPageBackgroundEnabled = frosted,
             )
         }.stateIn(
             scope = scope,
@@ -63,6 +66,7 @@ class AppearanceStateHolder(
                 dynamicColorEnabled = repository.dynamicColorEnabled.value,
                 libraryDynamicThemeEnabled = repository.libraryDynamicThemeEnabled.value,
                 detailDynamicThemeEnabled = repository.detailDynamicThemeEnabled.value,
+                frostedPageBackgroundEnabled = repository.frostedPageBackgroundEnabled.value,
             ),
         )
 
@@ -95,5 +99,9 @@ class AppearanceStateHolder(
 
     fun setDetailDynamicThemeEnabled(enabled: Boolean) {
         scope.launch { repository.setDetailDynamicThemeEnabled(enabled) }
+    }
+
+    fun setFrostedPageBackgroundEnabled(enabled: Boolean) {
+        scope.launch { repository.setFrostedPageBackgroundEnabled(enabled) }
     }
 }

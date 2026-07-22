@@ -177,6 +177,8 @@ fun LibraryScreen(
     onCategorySheetOpen: () -> Unit = {},
     onCategorySheetDismiss: () -> Unit = {},
     contentPadding: PaddingValues = PaddingValues(0.dp),
+    /** 整页毛玻璃背景；false 时用纯色 background。 */
+    frostedPageBackgroundEnabled: Boolean = true,
     onCurrentIndexChanged: (Int) -> Unit = {},
     onCurrentPagePrimaryLoaded: ((Image) -> Unit)? = null,
 ) {
@@ -206,6 +208,7 @@ fun LibraryScreen(
                     onWatchHistoryClick = onWatchHistoryClick,
                     onLibraryClick = onLibraryClick,
                     contentPadding = contentPadding,
+                    frostedPageBackgroundEnabled = frostedPageBackgroundEnabled,
                     onCurrentIndexChanged = onCurrentIndexChanged,
                     onCurrentPagePrimaryLoaded = onCurrentPagePrimaryLoaded,
                     isRefreshing = state.isRefreshing,
@@ -257,6 +260,7 @@ private fun LibraryContent(
     onWatchHistoryClick: (MediaRef, MediaRef?) -> Unit,
     onLibraryClick: (LibrarySummary) -> Unit,
     contentPadding: PaddingValues,
+    frostedPageBackgroundEnabled: Boolean,
     onCurrentIndexChanged: (Int) -> Unit,
     onCurrentPagePrimaryLoaded: ((Image) -> Unit)?,
     isRefreshing: Boolean,
@@ -402,11 +406,19 @@ private fun LibraryContent(
             }
         }
 
-        // 整页固定背景：不跟随列表滚动；图源随视觉主导页切换（与动态主题换色同拍）。
-        LibraryPageFrostedBackdrop(
-            imageUrl = pageBackdropUrl,
-            modifier = Modifier.fillMaxSize(),
-        )
+        // 整页底：毛玻璃（外观开关）或纯色 background。
+        if (frostedPageBackgroundEnabled) {
+            LibraryPageFrostedBackdrop(
+                imageUrl = pageBackdropUrl,
+                modifier = Modifier.fillMaxSize(),
+            )
+        } else {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(MaterialTheme.colorScheme.background),
+            )
+        }
 
         LazyColumn(
             state = verticalListState,
@@ -433,6 +445,7 @@ private fun LibraryContent(
                             (latestItems.size - 1).coerceAtLeast(0),
                         ),
                         verticalParallaxScrollPx = heroScrollPx,
+                        frostedPageBackgroundEnabled = frostedPageBackgroundEnabled,
                         onCurrentIndexChanged = { index ->
                             recommendationPageIndex = index
                             recommendationPageMediaId =
@@ -450,6 +463,7 @@ private fun LibraryContent(
                             .fillMaxWidth()
                             .height(pagerHeight),
                         verticalParallaxScrollPx = heroScrollPx,
+                        frostedPageBackgroundEnabled = frostedPageBackgroundEnabled,
                     )
                 }
             }
@@ -874,18 +888,26 @@ private fun LibraryPageFrostedBackdrop(
 private fun RecommendationEmptyPlaceholder(
     modifier: Modifier = Modifier,
     verticalParallaxScrollPx: Float = 0f,
+    frostedPageBackgroundEnabled: Boolean = true,
 ) {
     val message = when (AppLanguageSettings.lockedDisplayLanguage) {
         AppDisplayLanguage.SimplifiedChinese -> "暂无可推荐的内容"
         else -> "No recommendations available"
     }
     val bgTranslationY = recommendationBackgroundParallaxTranslationY(verticalParallaxScrollPx)
+    val gradientColor = MaterialTheme.colorScheme.background
     Box(modifier = modifier.clip(RectangleShape)) {
-        // 仅背景淡出；文案全不透明，不受过渡影响。
+        // 仅背景淡出（毛玻璃模式）或实心渐变（纯色模式）；文案全不透明。
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .recommendationHeroBottomFadeModifier(),
+                .then(
+                    if (frostedPageBackgroundEnabled) {
+                        Modifier.recommendationHeroBottomFadeModifier()
+                    } else {
+                        Modifier
+                    },
+                ),
         ) {
             Box(
                 modifier = Modifier
@@ -894,7 +916,8 @@ private fun RecommendationEmptyPlaceholder(
                     .background(MaterialTheme.colorScheme.surfaceVariant),
             )
             RecommendationHeroEdgeGradient(
-                gradientColor = MaterialTheme.colorScheme.background,
+                gradientColor = gradientColor,
+                frostedPageBackgroundEnabled = frostedPageBackgroundEnabled,
                 modifier = Modifier.fillMaxSize(),
             )
         }
@@ -925,6 +948,8 @@ private fun RecommendationPager(
     initialIndex: Int = 0,
     /** 推荐 hero 已被列表滚过的像素（≥0）；背景层按 [RecommendationVerticalParallaxFactor] 错位。 */
     verticalParallaxScrollPx: Float = 0f,
+    /** 与外观「毛玻璃页面背景」同步：影响 hero 底边淡出/实心渐变。 */
+    frostedPageBackgroundEnabled: Boolean = true,
     onCurrentIndexChanged: (Int) -> Unit = {},
     /**
      * 视觉主导页变化（[recommendationDominantIndex]：过渡 progress≥0.5 切目标页，含拖动）。
@@ -1229,12 +1254,18 @@ private fun RecommendationPager(
             },
     ) {
         // ── 背景层（单独滚动层级）：横向两段速 + 纵向页面视差 50% ─────────────────
-        // 仅背景做底边 alpha 淡出溶入毛玻璃；信息区/指示器在前景全不透明，不受过渡影响。
+        // 毛玻璃模式：底边 alpha 淡出溶入页底；纯色模式：实心渐变接到 background。信息前景不受影响。
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .clip(RectangleShape)
-                .recommendationHeroBottomFadeModifier(),
+                .then(
+                    if (frostedPageBackgroundEnabled) {
+                        Modifier.recommendationHeroBottomFadeModifier()
+                    } else {
+                        Modifier
+                    },
+                ),
         ) {
             Box(
                 modifier = Modifier
@@ -1261,9 +1292,9 @@ private fun RecommendationPager(
                     }
                 }
             }
-            // 底边可读性 scrim 随背景淡出层一起，不盖住前景信息。
             RecommendationHeroEdgeGradient(
                 gradientColor = MaterialTheme.colorScheme.background,
+                frostedPageBackgroundEnabled = frostedPageBackgroundEnabled,
                 modifier = Modifier.fillMaxSize(),
             )
         }
@@ -1436,24 +1467,33 @@ private fun RecommendationStageContentLayer(
 }
 
 /**
- * Hero 底边可读性 scrim：贴在推荐区裁剪框上，不随背景 50% 视差位移。
- * 末端须回到透明，配合 [recommendationHeroBottomFadeModifier] 把 hero 溶入整页毛玻璃，
- * 禁止实心 `background` 收尾（会与下方毛玻璃形成硬分界线）。
+ * Hero 底边渐变：贴在裁剪框上，不随背景 50% 视差。
+ * - 毛玻璃模式：末端透明，配合 bottomFade 溶入页底。
+ * - 纯色模式：收到实心 [gradientColor]，与页面纯色底衔接（恢复毛玻璃前行为）。
  */
 @Composable
 private fun RecommendationHeroEdgeGradient(
     gradientColor: Color,
+    frostedPageBackgroundEnabled: Boolean,
     modifier: Modifier = Modifier,
 ) {
     Box(
         modifier = modifier.drawWithCache {
-            val brush = Brush.verticalGradient(
-                colorStops = arrayOf(
-                    0.45f to Color.Transparent,
-                    0.72f to gradientColor.copy(alpha = 0.42f),
-                    1.0f to Color.Transparent,
-                ),
-            )
+            val brush = if (frostedPageBackgroundEnabled) {
+                Brush.verticalGradient(
+                    colorStops = arrayOf(
+                        0.45f to Color.Transparent,
+                        0.72f to gradientColor.copy(alpha = 0.42f),
+                        1.0f to Color.Transparent,
+                    ),
+                )
+            } else {
+                Brush.verticalGradient(
+                    colors = listOf(Color.Transparent, gradientColor.copy(alpha = 0.6f), gradientColor),
+                    startY = size.height * 0.35f,
+                    endY = size.height,
+                )
+            }
             onDrawBehind { drawRect(brush) }
         },
     )

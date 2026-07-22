@@ -55,6 +55,8 @@ fun DetailsRoute(
     onCrossServerMatchClick: (MediaRef) -> Unit,
     onBack: () -> Unit,
     dynamicThemeEnabled: Boolean,
+    /** 整页毛玻璃背景（外观设置）；false 时详情用纯色底。默认 true。 */
+    frostedPageBackgroundEnabled: Boolean = true,
     onSceneSeedChange: (Color?) -> Unit,
     contentPadding: PaddingValues = PaddingValues(0.dp),
 ) {
@@ -110,6 +112,7 @@ fun DetailsRoute(
         onClearWatchedError = { holder.clearWatchedError() },
         onBack = onBack,
         contentPadding = contentPadding,
+        frostedPageBackgroundEnabled = frostedPageBackgroundEnabled,
         onCoverImageLoaded = if (dynamicThemeEnabled) onCoverImageLoaded else null,
     )
 }

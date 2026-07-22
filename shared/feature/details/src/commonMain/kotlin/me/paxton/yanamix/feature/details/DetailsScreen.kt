@@ -207,6 +207,8 @@ fun DetailsScreen(
     onCrossServerMatchClick: (MediaRef) -> Unit = {},
     onCrossServerPartitionRetry: (ServerProfile) -> Unit = {},
     contentPadding: PaddingValues = PaddingValues(0.dp),
+    /** 整页毛玻璃背景；false 时用纯色 background。 */
+    frostedPageBackgroundEnabled: Boolean = true,
     onCoverImageLoaded: ((Image) -> Unit)? = null,
 ) {
     when (state) {
@@ -233,6 +235,7 @@ fun DetailsScreen(
                 onCrossServerMatchClick = onCrossServerMatchClick,
                 onCrossServerPartitionRetry = onCrossServerPartitionRetry,
                 contentPadding = contentPadding,
+                frostedPageBackgroundEnabled = frostedPageBackgroundEnabled,
                 onCoverImageLoaded = onCoverImageLoaded,
             )
         }
@@ -255,6 +258,7 @@ private fun DetailsContent(
     onCrossServerMatchClick: (MediaRef) -> Unit,
     onCrossServerPartitionRetry: (ServerProfile) -> Unit,
     contentPadding: PaddingValues,
+    frostedPageBackgroundEnabled: Boolean,
     onCoverImageLoaded: ((Image) -> Unit)? = null,
 ) {
     val detail = state.detail
@@ -275,11 +279,19 @@ private fun DetailsContent(
         // 页面滚动像素 → hero 背景 50% 视差（与媒体库推荐区同公式）。
         val heroParallaxScrollPx = scrollState.value.toFloat().coerceAtLeast(0f)
 
-        // 整页固定毛玻璃：不随滚动；换封面/条目时 Crossfade 与主题色同拍时长。
-        DetailsPageFrostedBackdrop(
-            imageUrl = pageBackdropUrl,
-            modifier = Modifier.fillMaxSize(),
-        )
+        // 整页底：毛玻璃或纯色 background。
+        if (frostedPageBackgroundEnabled) {
+            DetailsPageFrostedBackdrop(
+                imageUrl = pageBackdropUrl,
+                modifier = Modifier.fillMaxSize(),
+            )
+        } else {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(MaterialTheme.colorScheme.background),
+            )
+        }
 
         Column(
             modifier = Modifier
@@ -290,6 +302,7 @@ private fun DetailsContent(
                 detail = detail,
                 heroHeight = heroHeight,
                 verticalParallaxScrollPx = heroParallaxScrollPx,
+                frostedPageBackgroundEnabled = frostedPageBackgroundEnabled,
                 modifier = Modifier.fillMaxWidth().height(heroHeight),
                 onCoverImageLoaded = onCoverImageLoaded,
             ) {
@@ -546,22 +559,32 @@ private fun detailsPageBackdropUrl(detail: MediaDetail): String? =
         ?: detail.images.firstOrNull { it.kind == MediaImageKind.Primary }?.url
 
 /**
- * Hero 底边可读性 scrim：钉在裁剪框上，不随背景 50% 视差位移；末端透明以免与毛玻璃硬切。
+ * Hero 底边渐变：钉在裁剪框上，不随背景 50% 视差。
+ * 毛玻璃模式末端透明；纯色模式收到实心 background。
  */
 @Composable
 private fun DetailsHeroEdgeGradient(
     gradientColor: Color,
+    frostedPageBackgroundEnabled: Boolean,
     modifier: Modifier = Modifier,
 ) {
     Box(
         modifier = modifier.drawWithCache {
-            val brush = Brush.verticalGradient(
-                colorStops = arrayOf(
-                    0.45f to Color.Transparent,
-                    0.72f to gradientColor.copy(alpha = 0.42f),
-                    1.0f to Color.Transparent,
-                ),
-            )
+            val brush = if (frostedPageBackgroundEnabled) {
+                Brush.verticalGradient(
+                    colorStops = arrayOf(
+                        0.45f to Color.Transparent,
+                        0.72f to gradientColor.copy(alpha = 0.42f),
+                        1.0f to Color.Transparent,
+                    ),
+                )
+            } else {
+                Brush.verticalGradient(
+                    colors = listOf(Color.Transparent, gradientColor.copy(alpha = 0.6f), gradientColor),
+                    startY = size.height * 0.35f,
+                    endY = size.height,
+                )
+            }
             onDrawBehind { drawRect(brush) }
         },
     )
@@ -595,6 +618,7 @@ private fun DetailsHeroBackdrop(
     detail: MediaDetail,
     heroHeight: Dp,
     verticalParallaxScrollPx: Float,
+    frostedPageBackgroundEnabled: Boolean,
     modifier: Modifier = Modifier,
     onCoverImageLoaded: ((Image) -> Unit)? = null,
     logoActions: @Composable RowScope.() -> Unit = {},
@@ -606,11 +630,17 @@ private fun DetailsHeroBackdrop(
     val gradientColor = MaterialTheme.colorScheme.background
 
     Box(modifier = modifier.clip(RectangleShape)) {
-        // ── 背景层：封面 + 底边 scrim；50% 视差；底边淡出 ──
+        // ── 背景层：封面 + 底边；50% 视差；毛玻璃时底边淡出 ──
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .detailsHeroBottomFadeModifier(),
+                .then(
+                    if (frostedPageBackgroundEnabled) {
+                        Modifier.detailsHeroBottomFadeModifier()
+                    } else {
+                        Modifier
+                    },
+                ),
         ) {
             Box(
                 modifier = Modifier
@@ -638,6 +668,7 @@ private fun DetailsHeroBackdrop(
             }
             DetailsHeroEdgeGradient(
                 gradientColor = gradientColor,
+                frostedPageBackgroundEnabled = frostedPageBackgroundEnabled,
                 modifier = Modifier.fillMaxSize(),
             )
         }

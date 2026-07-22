@@ -63,6 +63,7 @@ fun AppearanceScreen(
     onAmoledChanged: (Boolean) -> Unit,
     onLibraryDynamicChanged: (Boolean) -> Unit,
     onDetailDynamicChanged: (Boolean) -> Unit,
+    onFrostedPageBackgroundChanged: (Boolean) -> Unit,
 ) {
     Column(
         modifier = Modifier
@@ -127,6 +128,15 @@ fun AppearanceScreen(
             summary = strings.detailDynamicSummary,
             checked = state.detailDynamicThemeEnabled,
             onCheckedChange = onDetailDynamicChanged,
+        )
+
+        // 媒体库 / 详情整页底：毛玻璃（封面模糊）与纯色 background 二选一。
+        SectionHeader(title = strings.pageBackgroundSection)
+        YanamixSwitchRow(
+            title = strings.frostedPageBackgroundTitle,
+            summary = strings.frostedPageBackgroundSummary,
+            checked = state.frostedPageBackgroundEnabled,
+            onCheckedChange = onFrostedPageBackgroundChanged,
         )
     }
 }

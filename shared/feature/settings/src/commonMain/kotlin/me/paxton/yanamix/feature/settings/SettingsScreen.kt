@@ -113,6 +113,7 @@ fun SettingsScreen(
                 content.dynamicColorEnabled,
                 content.libraryDynamicThemeEnabled,
                 content.detailDynamicThemeEnabled,
+                content.frostedPageBackgroundEnabled,
             ),
             onClick = onNavigateToAppearance,
         )

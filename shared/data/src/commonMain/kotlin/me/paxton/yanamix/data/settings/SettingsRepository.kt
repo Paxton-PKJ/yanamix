@@ -43,6 +43,11 @@ class SettingsRepository(
     private val _detailDynamicThemeEnabled = MutableStateFlow(false)
     val detailDynamicThemeEnabled: StateFlow<Boolean> = _detailDynamicThemeEnabled.asStateFlow()
 
+    // 媒体库 / 详情页整页毛玻璃背景（相对纯色 background）：默认 true 保持当前毛玻璃体验；
+    // 关闭后两页恢复纯色底，hero 底边改用实心渐变衔接。
+    private val _frostedPageBackgroundEnabled = MutableStateFlow(true)
+    val frostedPageBackgroundEnabled: StateFlow<Boolean> = _frostedPageBackgroundEnabled.asStateFlow()
+
     // 聚合模式总开关（ADR-0042）：app 级布尔偏好，与每服务器「参与聚合」标记
     // （ServerProfile.participatesInAggregation）是两个独立概念。总开关 OFF 时聚合搜索 / 聚合收藏 /
     // 聚合历史顶层项 / 详情页「同一部」区块一律不启用。默认 false（聚合是显式选择）。
@@ -69,6 +74,8 @@ class SettingsRepository(
         _amoledBlack.value = store.readBoolean(KeyAmoledBlack) ?: false
         _libraryDynamicThemeEnabled.value = store.readBoolean(KeyLibraryDynamicThemeEnabled) ?: false
         _detailDynamicThemeEnabled.value = store.readBoolean(KeyDetailDynamicThemeEnabled) ?: false
+        // 缺省 true：与已落地的毛玻璃页默认一致；首次无键时不写盘，读侧默认开启。
+        _frostedPageBackgroundEnabled.value = store.readBoolean(KeyFrostedPageBackgroundEnabled) ?: true
         _aggregationEnabled.value = store.readBoolean(KeyAggregationEnabled) ?: false
         _crossServerRecommendationPreferences.value = readCrossServerRecommendationPreferences()
     }
@@ -137,6 +144,11 @@ class SettingsRepository(
         _detailDynamicThemeEnabled.value = enabled
     }
 
+    suspend fun setFrostedPageBackgroundEnabled(enabled: Boolean) = writeMutex.withLock {
+        store.writeBoolean(KeyFrostedPageBackgroundEnabled, enabled)
+        _frostedPageBackgroundEnabled.value = enabled
+    }
+
     // 聚合模式总开关写入（ADR-0042）：先持久化再更新 flow，与其它偏好写入同构。
     suspend fun setAggregationEnabled(enabled: Boolean) = writeMutex.withLock {
         store.writeBoolean(KeyAggregationEnabled, enabled)
@@ -165,6 +177,7 @@ class SettingsRepository(
         const val KeyAmoledBlack = "amoled_black"
         const val KeyLibraryDynamicThemeEnabled = "library_dynamic_theme_enabled"
         const val KeyDetailDynamicThemeEnabled = "detail_dynamic_theme_enabled"
+        const val KeyFrostedPageBackgroundEnabled = "frosted_page_background_enabled"
         const val KeyAggregationEnabled = "aggregation_enabled"
         const val KeyCrossServerRecommendationPreferences = "cross_server_recommendation_preferences"
         const val LegacyKeyDarkTheme = "dark_theme"
