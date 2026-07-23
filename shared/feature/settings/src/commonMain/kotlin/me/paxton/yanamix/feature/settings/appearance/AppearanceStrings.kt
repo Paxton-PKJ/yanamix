@@ -1,5 +1,6 @@
 package me.paxton.yanamix.feature.settings.appearance
 
+import kotlin.math.roundToInt
 import me.paxton.yanamix.domain.settings.AppDisplayLanguage
 import me.paxton.yanamix.domain.settings.ThemeMode
 import me.paxton.yanamix.domain.settings.ThemePalette
@@ -29,6 +30,12 @@ data class AppearanceStrings(
     val pageBackgroundSection: String,
     val frostedPageBackgroundTitle: String,
     val frostedPageBackgroundSummary: String,
+    val frostedContentScrimTitle: String,
+    val frostedContentScrimSummary: String,
+    val frostedSidebarScrimTitle: String,
+    val frostedSidebarScrimSummary: String,
+    val frostedBlurTitle: String,
+    val frostedBlurSummary: String,
     val summarySeparator: String,
 )
 
@@ -56,6 +63,12 @@ fun appearanceStrings(language: AppDisplayLanguage): AppearanceStrings = when (l
         pageBackgroundSection = "页面背景",
         frostedPageBackgroundTitle = "毛玻璃页面背景",
         frostedPageBackgroundSummary = "媒体库与详情页使用封面毛玻璃底；关闭后恢复纯色背景",
+        frostedContentScrimTitle = "主内容区遮罩强度",
+        frostedContentScrimSummary = "越低越通透、越高越实；仅毛玻璃背景开启时生效",
+        frostedSidebarScrimTitle = "侧边栏遮罩强度",
+        frostedSidebarScrimSummary = "侧边栏磨砂厚度，越高越实；仅毛玻璃背景开启时生效",
+        frostedBlurTitle = "背景模糊度",
+        frostedBlurSummary = "越低越清晰、越高越模糊；仅毛玻璃背景开启时生效",
         summarySeparator = " · ",
     )
     else -> AppearanceStrings(
@@ -81,6 +94,12 @@ fun appearanceStrings(language: AppDisplayLanguage): AppearanceStrings = when (l
         pageBackgroundSection = "Page background",
         frostedPageBackgroundTitle = "Frosted page background",
         frostedPageBackgroundSummary = "Use frosted cover backdrops on library and details; off restores solid color",
+        frostedContentScrimTitle = "Main content scrim",
+        frostedContentScrimSummary = "Lower is more translucent, higher more opaque. Effective only with frosted background on",
+        frostedSidebarScrimTitle = "Sidebar scrim",
+        frostedSidebarScrimSummary = "Sidebar frost thickness; higher is more opaque. Effective only with frosted background on",
+        frostedBlurTitle = "Backdrop blur",
+        frostedBlurSummary = "Lower is sharper, higher is blurrier. Effective only with frosted background on",
         summarySeparator = " · ",
     )
 }
@@ -121,6 +140,15 @@ private fun resolvePaletteLabel(language: AppDisplayLanguage, palette: ThemePale
             ThemePalette.Rose -> "Rose"
         }
     }
+
+// 遮罩强度百分比标签（0..1 → 整数百分比）。纯数字 + %，与语言无关，两分支同一实现。
+fun AppearanceStrings.percentLabel(fraction: Float): String {
+    val percent = (fraction * 100f).roundToInt()
+    return "$percent%"
+}
+
+// 模糊度 dp 标签。纯数字 + dp，与语言无关。
+fun AppearanceStrings.dpLabel(dp: Float): String = "${dp.roundToInt()}dp"
 
 fun AppearanceStrings.modeLabel(mode: ThemeMode): String = when (mode) {
     ThemeMode.Light -> modeLight

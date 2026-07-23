@@ -11,6 +11,8 @@ import me.paxton.yanamix.domain.settings.AppLanguageSettings
 fun AppearanceRoute(
     holder: AppearanceStateHolder,
     systemAccentAvailable: Boolean,
+    /** 拖动毛玻璃滑块进入 / 退出预览态回调，app-shell 据此驱动真实导航壳背景层铺满整窗预览。 */
+    onFrostedPreviewActiveChange: (Boolean) -> Unit = {},
     displayLanguage: AppDisplayLanguage = AppLanguageSettings.lockedDisplayLanguage,
 ) {
     val state by holder.state.collectAsState()
@@ -27,5 +29,9 @@ fun AppearanceRoute(
         onLibraryDynamicChanged = holder::setLibraryDynamicThemeEnabled,
         onDetailDynamicChanged = holder::setDetailDynamicThemeEnabled,
         onFrostedPageBackgroundChanged = holder::setFrostedPageBackgroundEnabled,
+        onFrostedContentScrimChanged = holder::setFrostedContentScrimAlpha,
+        onFrostedSidebarScrimChanged = holder::setFrostedSidebarScrimAlpha,
+        onFrostedBlurChanged = holder::setFrostedBackdropBlurDp,
+        onFrostedPreviewActiveChange = onFrostedPreviewActiveChange,
     )
 }

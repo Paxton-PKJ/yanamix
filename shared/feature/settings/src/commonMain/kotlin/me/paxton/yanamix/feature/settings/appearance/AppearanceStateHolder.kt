@@ -10,6 +10,13 @@ import me.paxton.yanamix.data.settings.SettingsRepository
 import me.paxton.yanamix.domain.settings.ThemeMode
 import me.paxton.yanamix.domain.settings.ThemePalette
 
+private data class FrostedGroup(
+    val enabled: Boolean,
+    val contentScrimAlpha: Float,
+    val sidebarScrimAlpha: Float,
+    val blurDp: Float,
+)
+
 data class AppearanceUiState(
     val themeMode: ThemeMode,
     val selectedPalette: ThemePalette,
@@ -19,6 +26,12 @@ data class AppearanceUiState(
     val detailDynamicThemeEnabled: Boolean,
     /** 媒体库 / 详情页整页毛玻璃背景（false = 纯色 background）。 */
     val frostedPageBackgroundEnabled: Boolean,
+    /** 主内容区毛玻璃遮罩不透明度（仅毛玻璃开启时可调、生效）。 */
+    val frostedContentScrimAlpha: Float,
+    /** 侧边栏毛玻璃遮罩不透明度（仅毛玻璃开启时可调、生效）。 */
+    val frostedSidebarScrimAlpha: Float,
+    /** 背景模糊度 dp（仅毛玻璃开启时可调、生效）。 */
+    val frostedBackdropBlurDp: Float,
 )
 
 // 外观设置状态：直接订阅 SettingsRepository 的响应式流，写入走 repository setter（先持久化再更新 flow）。
@@ -32,7 +45,8 @@ class AppearanceStateHolder(
     private val repository: SettingsRepository,
     private val scope: CoroutineScope,
 ) {
-    // 7 路异构流：嵌套 combine（3+3）再与 frosted 合并，避开 vararg reification 问题；无静默兜底。
+    // 9 路异构流：嵌套 combine（3+3+3）再合并，避开 vararg reification 问题；无静默兜底。
+    // 第三组把整页毛玻璃开关与两路遮罩强度（内容区 / 侧边栏）合为一 Triple。
     val state: StateFlow<AppearanceUiState> =
         combine(
             combine(repository.themeMode, repository.selectedPalette, repository.amoledBlack) { mode, palette, amoled ->
@@ -45,8 +59,15 @@ class AppearanceStateHolder(
             ) { dynamic, libraryDynamic, detailDynamic ->
                 Triple(dynamic, libraryDynamic, detailDynamic)
             },
-            repository.frostedPageBackgroundEnabled,
-        ) { (mode, palette, amoled), (dynamic, libraryDynamic, detailDynamic), frosted ->
+            combine(
+                repository.frostedPageBackgroundEnabled,
+                repository.frostedContentScrimAlpha,
+                repository.frostedSidebarScrimAlpha,
+                repository.frostedBackdropBlurDp,
+            ) { frosted, contentAlpha, sidebarAlpha, blurDp ->
+                FrostedGroup(frosted, contentAlpha, sidebarAlpha, blurDp)
+            },
+        ) { (mode, palette, amoled), (dynamic, libraryDynamic, detailDynamic), frostedGroup ->
             AppearanceUiState(
                 themeMode = mode,
                 selectedPalette = palette,
@@ -54,7 +75,10 @@ class AppearanceStateHolder(
                 dynamicColorEnabled = dynamic,
                 libraryDynamicThemeEnabled = libraryDynamic,
                 detailDynamicThemeEnabled = detailDynamic,
-                frostedPageBackgroundEnabled = frosted,
+                frostedPageBackgroundEnabled = frostedGroup.enabled,
+                frostedContentScrimAlpha = frostedGroup.contentScrimAlpha,
+                frostedSidebarScrimAlpha = frostedGroup.sidebarScrimAlpha,
+                frostedBackdropBlurDp = frostedGroup.blurDp,
             )
         }.stateIn(
             scope = scope,
@@ -67,6 +91,9 @@ class AppearanceStateHolder(
                 libraryDynamicThemeEnabled = repository.libraryDynamicThemeEnabled.value,
                 detailDynamicThemeEnabled = repository.detailDynamicThemeEnabled.value,
                 frostedPageBackgroundEnabled = repository.frostedPageBackgroundEnabled.value,
+                frostedContentScrimAlpha = repository.frostedContentScrimAlpha.value,
+                frostedSidebarScrimAlpha = repository.frostedSidebarScrimAlpha.value,
+                frostedBackdropBlurDp = repository.frostedBackdropBlurDp.value,
             ),
         )
 
@@ -103,5 +130,18 @@ class AppearanceStateHolder(
 
     fun setFrostedPageBackgroundEnabled(enabled: Boolean) {
         scope.launch { repository.setFrostedPageBackgroundEnabled(enabled) }
+    }
+
+    // 毛玻璃遮罩强度两路独立（内容区 / 侧边栏），仅整页毛玻璃开启时可调、生效；repository setter 内部钳制区间。
+    fun setFrostedContentScrimAlpha(alpha: Float) {
+        scope.launch { repository.setFrostedContentScrimAlpha(alpha) }
+    }
+
+    fun setFrostedSidebarScrimAlpha(alpha: Float) {
+        scope.launch { repository.setFrostedSidebarScrimAlpha(alpha) }
+    }
+
+    fun setFrostedBackdropBlurDp(dp: Float) {
+        scope.launch { repository.setFrostedBackdropBlurDp(dp) }
     }
 }

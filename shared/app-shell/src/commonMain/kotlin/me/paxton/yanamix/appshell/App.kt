@@ -2,6 +2,7 @@ package me.paxton.yanamix.appshell
 
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -423,6 +424,11 @@ private fun AppShell(
     val detailDynamicThemeEnabled by settingsRepository.detailDynamicThemeEnabled.collectAsState()
     // 媒体库 / 详情整页毛玻璃背景（外观设置开关；关闭后两页用纯色底）。
     val frostedPageBackgroundEnabled by settingsRepository.frostedPageBackgroundEnabled.collectAsState()
+    // 毛玻璃遮罩强度（外观设置，仅毛玻璃开启时生效）：主内容区与侧边栏两路独立不透明度，下发导航壳。
+    val frostedContentScrimAlpha by settingsRepository.frostedContentScrimAlpha.collectAsState()
+    val frostedSidebarScrimAlpha by settingsRepository.frostedSidebarScrimAlpha.collectAsState()
+    // 背景模糊半径（外观设置，仅毛玻璃开启时生效）：用户可调模糊强度，下发导航壳。
+    val frostedBackdropBlurDp by settingsRepository.frostedBackdropBlurDp.collectAsState()
     // 聚合模式全局开关（ADR-0042）：驱动聚合历史顶层入口显隐，及关闭时清空其独立回退栈。
     val aggregationEnabled by settingsRepository.aggregationEnabled.collectAsState()
     // 全局种子色（ADR-0031 §2.6 色源二选一）：与 ResolvedYanamixTheme 同算法，保持单一事实源逻辑一致。
@@ -481,6 +487,23 @@ private fun AppShell(
     val onPageBackdropChange: (String?) -> Unit = { url ->
         if (url != null) pageBackdropUrl = url
     }
+    // 外观设置预览用：保留最近一张背景图 URL（不受导航切换清空影响），供外观设置页拖动滑块时实时预览。
+    var lastKnownBackdropUrl by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(pageBackdropUrl) {
+        if (pageBackdropUrl != null) lastKnownBackdropUrl = pageBackdropUrl
+    }
+    // 外观设置页拖动毛玻璃滑块时进入预览态：把 lastKnownBackdropUrl 喂给真正的导航壳背景层，使整窗（含侧边栏）
+    // 呈现与详情页完全一致的毛玻璃预览；松手退出，导航壳背景层随 Crossfade 复原。设置页正文淡出仅留拖拽条。
+    var frostedPreviewActive by remember { mutableStateOf(false) }
+    // 安全复位：离开外观设置页时强制退出预览态，避免松手回调偶发缺失导致预览态残留（非静默兜底，是显式的
+    // 生命周期边界复位——预览仅在外观设置页有意义）。
+    LaunchedEffect(currentRoute) {
+        if (currentRoute !is AppRoute.AppearanceSettings) frostedPreviewActive = false
+    }
+    // 导航壳实际使用的背景图源：预览态用 lastKnownBackdropUrl（覆盖当前 pageBackdropUrl——设置页本无背景），
+    // 否则用场景页回传的 pageBackdropUrl。预览态进出切换背景图源，导航壳内 Crossfade 负责淡入 / 复原过渡。
+    val effectiveFrostedBackdropUrl: String? =
+        if (frostedPreviewActive) lastKnownBackdropUrl else pageBackdropUrl
 
     // 全局 ColorScheme（与 ResolvedYanamixTheme 同算法）：场景 seed 为 null 时导航壳沿用此方案。
     val globalScheme: ColorScheme = resolveColorScheme(themeMode, systemInDark, globalSeed, amoledBlack)
@@ -941,7 +964,12 @@ private fun AppShell(
                 // 整页毛玻璃背景图源（媒体库 / 详情经 onPageBackdropChange 上报）：非空时导航壳在侧边栏
                 // 与内容区之下铺满整窗（含侧边栏区域）的模糊背景图 + 遮罩，形成连续整窗毛玻璃底；侧边栏
                 // 另叠更实遮罩（更厚磨砂玻璃）。为 null（关闭 / 非场景页 / 加载态离开上下文）走原纯色底。
-                frostedBackdropUrl = pageBackdropUrl,
+                frostedBackdropUrl = effectiveFrostedBackdropUrl,
+                // 毛玻璃遮罩强度（外观设置，用户可分别调节）：内容区较通透 / 侧边栏更实。
+                frostedContentScrimAlpha = frostedContentScrimAlpha,
+                frostedSidebarScrimAlpha = frostedSidebarScrimAlpha,
+                // 背景模糊半径（外观设置，用户可调）。
+                frostedBackdropBlurDp = frostedBackdropBlurDp,
                 sidebarServers = sidebarServers,
                 sidebarServersLoading = sidebarServersLoading,
                 sidebarServersError = sidebarServersError,
@@ -1500,6 +1528,13 @@ private fun AppShell(
                         val holder = nav.entryHolder(AppRoute.AppearanceSettings) { scope ->
                             AppearanceStateHolder(settingsRepository, scope)
                         }
+                        // 预览态（拖动毛玻璃滑块）时连同顶栏（返回 + 标题）一起淡出，只留被拖拽的拖拽条，
+                        // 露出整窗真实毛玻璃预览；退出预览缓动复原。与 AppearanceScreen 正文淡出同拍（220ms）。
+                        val appearanceChromeAlpha by animateFloatAsState(
+                            targetValue = if (frostedPreviewActive) 0f else 1f,
+                            animationSpec = tween(durationMillis = 220),
+                            label = "appearanceChromeAlpha",
+                        )
                         PageBackAction(
                             backLabel = AppRoute.AppearanceSettings.backLabel(strings) ?: strings.back,
                             onBack = { nav.goBack() },
@@ -1507,11 +1542,13 @@ private fun AppShell(
                             contentPadding = padding,
                             contentTopInset = windowContentTopPadding,
                             title = subPageTitleAppearance(),
+                            chromeAlpha = appearanceChromeAlpha,
                         ) { backAwarePadding ->
                             Box(Modifier.fillMaxSize().padding(backAwarePadding)) {
                                 AppearanceRoute(
                                     holder = holder,
                                     systemAccentAvailable = systemAccentArgb != null,
+                                    onFrostedPreviewActiveChange = { active -> frostedPreviewActive = active },
                                 )
                             }
                         }

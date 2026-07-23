@@ -1,5 +1,7 @@
 package me.paxton.yanamix.feature.settings.appearance
 
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -30,12 +32,17 @@ import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -43,14 +50,24 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import me.paxton.yanamix.domain.settings.ThemeMode
 import me.paxton.yanamix.domain.settings.ThemePalette
+import me.paxton.yanamix.data.settings.SettingsRepository.Companion.FrostedBackdropBlurMax
+import me.paxton.yanamix.data.settings.SettingsRepository.Companion.FrostedBackdropBlurMin
+import me.paxton.yanamix.data.settings.SettingsRepository.Companion.FrostedScrimAlphaMax
+import me.paxton.yanamix.data.settings.SettingsRepository.Companion.FrostedScrimAlphaMin
 import me.paxton.yanamix.ui.foundation.component.SectionHeader
+import me.paxton.yanamix.ui.foundation.component.YanamixSliderRow
 import me.paxton.yanamix.ui.foundation.component.YanamixSwitchRow
+import me.paxton.yanamix.ui.foundation.image.AsyncMediaImage
+import me.paxton.yanamix.ui.foundation.image.ImageTransitionPolicy
 import me.paxton.yanamix.ui.foundation.theme.ThemeMode as FoundationThemeMode
 import me.paxton.yanamix.ui.foundation.theme.resolveColorScheme
 import me.paxton.yanamix.ui.foundation.theme.seedColor
 import me.paxton.yanamix.ui.foundation.theme.spacingM
 import me.paxton.yanamix.ui.foundation.theme.spacingS
 import me.paxton.yanamix.ui.foundation.theme.spacingXS
+
+// 正在拖拽的毛玻璃滑块类别（用于预览态只显示被拖拽的那一条）。
+private enum class FrostedSliderKind { Blur, ContentScrim, SidebarScrim }
 
 @Composable
 fun AppearanceScreen(
@@ -64,76 +81,146 @@ fun AppearanceScreen(
     onLibraryDynamicChanged: (Boolean) -> Unit,
     onDetailDynamicChanged: (Boolean) -> Unit,
     onFrostedPageBackgroundChanged: (Boolean) -> Unit,
+    onFrostedContentScrimChanged: (Float) -> Unit,
+    onFrostedSidebarScrimChanged: (Float) -> Unit,
+    onFrostedBlurChanged: (Float) -> Unit,
+    /**
+     * 预览态回调：拖动毛玻璃滑块时置 true。app-shell 据此把「最近一张毛玻璃背景图」喂给真正的导航壳背景层，
+     * 让整窗（含侧边栏）呈现与详情页完全一致的毛玻璃预览；松手置 false 复原。见 [AppearanceRoute]。
+     */
+    onFrostedPreviewActiveChange: (Boolean) -> Unit = {},
 ) {
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState()),
-    ) {
-        // 页面标题已上移至 PageBackAction 顶栏与返回同行。
+    // 当前正在拖拽的毛玻璃滑块类别；非空即预览态（真正的导航壳背景由 app-shell 铺满整窗，本页内容淡出）。
+    var draggingSlider by remember { mutableStateOf<FrostedSliderKind?>(null) }
+    val previewing = draggingSlider != null
+    // 预览态上报 app-shell（驱动真实导航壳背景层）。仅在 draggingSlider 跨越 null 边界时触发。
+    LaunchedEffect(previewing) { onFrostedPreviewActiveChange(previewing) }
 
-        SectionHeader(title = strings.themeModeSection)
-        ThemeModePicker(
-            selected = state.themeMode,
-            seedColor = state.selectedPalette.seedColor,
-            label = strings::modeLabel,
-            onSelected = onThemeModeSelected,
-            modifier = Modifier.padding(horizontal = spacingM, vertical = spacingS),
-        )
+    // 预览态：设置正文（标题栏之外的一切）淡出到 0，只留被拖拽的滑块拖拽条可见，露出下方整窗毛玻璃预览。
+    // 用 alpha 过渡而非增删节点：保持组合树结构稳定，进行中的拖拽手势不因结构变化而中断。淡入淡出各 220ms。
+    val contentAlpha by animateFloatAsState(
+        targetValue = if (previewing) 0f else 1f,
+        animationSpec = tween(durationMillis = 220),
+        label = "appearanceContentAlpha",
+    )
 
-        // 主题色 = Level 2 色源。ADR-0031 §2.6 双字段互斥：系统强调色与调色板二选一。
-        // 系统强调色开启后调色板保留当前回退选择，但整体禁用，不制造「开着仍可选色板」的歧义。
-        SectionHeader(title = strings.colorSourceSection)
-        YanamixSwitchRow(
-            title = strings.systemAccentTitle,
-            summary = strings.systemAccentSummary,
-            checked = state.dynamicColorEnabled,
-            onCheckedChange = onDynamicColorChanged,
-            enabled = systemAccentAvailable,
-        )
-        Text(
-            text = strings.paletteSectionLabel,
-            style = MaterialTheme.typography.bodyLarge,
-            modifier = Modifier.padding(horizontal = spacingM, vertical = spacingS),
-        )
-        PaletteGrid(
-            selected = state.selectedPalette,
-            label = strings::paletteLabel,
-            onSelected = onPaletteSelected,
-            enabled = !state.dynamicColorEnabled,
-            modifier = Modifier.padding(horizontal = spacingM),
-        )
+    // 每个滑块的 onValueChange 记录自身为拖拽项、onValueChangeFinished 清除。预览态下仅被拖拽项 chromeless
+    // 显示拖拽条（其余滑块随正文一起淡出）。滑块节点位置在两态间保持稳定，拖拽手势不中断。
+    fun sliderRowModifier(kind: FrostedSliderKind): Modifier =
+        if (previewing && draggingSlider != kind) Modifier.alpha(0f) else Modifier
 
-        SectionHeader(title = strings.darkModeSection)
-        YanamixSwitchRow(
-            title = strings.amoledTitle,
-            summary = strings.amoledSummary,
-            checked = state.amoledBlack,
-            onCheckedChange = onAmoledChanged,
-        )
+    Box(modifier = Modifier.fillMaxSize()) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState()),
+        ) {
+            // 页面标题已上移至 PageBackAction 顶栏与返回同行。
+            // 预览态：整段正文（含所有非拖拽项）淡出，露出下方由 app-shell 铺满整窗的真实毛玻璃预览。
+            Column(modifier = Modifier.fillMaxWidth().graphicsLayer { alpha = contentAlpha }) {
+                SectionHeader(title = strings.themeModeSection)
+                ThemeModePicker(
+                    selected = state.themeMode,
+                    seedColor = state.selectedPalette.seedColor,
+                    label = strings::modeLabel,
+                    onSelected = onThemeModeSelected,
+                    modifier = Modifier.padding(horizontal = spacingM, vertical = spacingS),
+                )
 
-        SectionHeader(title = strings.dynamicThemeSection)
-        YanamixSwitchRow(
-            title = strings.libraryDynamicTitle,
-            summary = strings.libraryDynamicSummary,
-            checked = state.libraryDynamicThemeEnabled,
-            onCheckedChange = onLibraryDynamicChanged,
-        )
-        YanamixSwitchRow(
-            title = strings.detailDynamicTitle,
-            summary = strings.detailDynamicSummary,
-            checked = state.detailDynamicThemeEnabled,
-            onCheckedChange = onDetailDynamicChanged,
-        )
+                // 主题色 = Level 2 色源。ADR-0031 §2.6 双字段互斥：系统强调色与调色板二选一。
+                // 系统强调色开启后调色板保留当前回退选择，但整体禁用，不制造「开着仍可选色板」的歧义。
+                SectionHeader(title = strings.colorSourceSection)
+                YanamixSwitchRow(
+                    title = strings.systemAccentTitle,
+                    summary = strings.systemAccentSummary,
+                    checked = state.dynamicColorEnabled,
+                    onCheckedChange = onDynamicColorChanged,
+                    enabled = systemAccentAvailable,
+                )
+                Text(
+                    text = strings.paletteSectionLabel,
+                    style = MaterialTheme.typography.bodyLarge,
+                    modifier = Modifier.padding(horizontal = spacingM, vertical = spacingS),
+                )
+                PaletteGrid(
+                    selected = state.selectedPalette,
+                    label = strings::paletteLabel,
+                    onSelected = onPaletteSelected,
+                    enabled = !state.dynamicColorEnabled,
+                    modifier = Modifier.padding(horizontal = spacingM),
+                )
 
-        // 媒体库 / 详情整页底：毛玻璃（封面模糊）与纯色 background 二选一。
-        SectionHeader(title = strings.pageBackgroundSection)
-        YanamixSwitchRow(
-            title = strings.frostedPageBackgroundTitle,
-            summary = strings.frostedPageBackgroundSummary,
-            checked = state.frostedPageBackgroundEnabled,
-            onCheckedChange = onFrostedPageBackgroundChanged,
-        )
+                SectionHeader(title = strings.darkModeSection)
+                YanamixSwitchRow(
+                    title = strings.amoledTitle,
+                    summary = strings.amoledSummary,
+                    checked = state.amoledBlack,
+                    onCheckedChange = onAmoledChanged,
+                )
+
+                SectionHeader(title = strings.dynamicThemeSection)
+                YanamixSwitchRow(
+                    title = strings.libraryDynamicTitle,
+                    summary = strings.libraryDynamicSummary,
+                    checked = state.libraryDynamicThemeEnabled,
+                    onCheckedChange = onLibraryDynamicChanged,
+                )
+                YanamixSwitchRow(
+                    title = strings.detailDynamicTitle,
+                    summary = strings.detailDynamicSummary,
+                    checked = state.detailDynamicThemeEnabled,
+                    onCheckedChange = onDetailDynamicChanged,
+                )
+
+                // 媒体库 / 详情整页底：毛玻璃（封面模糊）与纯色 background 二选一。
+                SectionHeader(title = strings.pageBackgroundSection)
+                YanamixSwitchRow(
+                    title = strings.frostedPageBackgroundTitle,
+                    summary = strings.frostedPageBackgroundSummary,
+                    checked = state.frostedPageBackgroundEnabled,
+                    onCheckedChange = onFrostedPageBackgroundChanged,
+                )
+            }
+
+            // 三个毛玻璃滑块放在淡出正文之外：预览态下正文淡出、被拖拽的滑块仍 chromeless 可见。
+            // 仅毛玻璃背景开启时可调（关闭时不参与呈现）。拖动任一滑块 → app-shell 铺满整窗真实预览。
+            YanamixSliderRow(
+                title = strings.frostedBlurTitle,
+                summary = strings.frostedBlurSummary,
+                value = state.frostedBackdropBlurDp,
+                onValueChange = { draggingSlider = FrostedSliderKind.Blur; onFrostedBlurChanged(it) },
+                onValueChangeFinished = { draggingSlider = null },
+                valueRange = FrostedBackdropBlurMin..FrostedBackdropBlurMax,
+                valueLabel = strings.dpLabel(state.frostedBackdropBlurDp),
+                enabled = state.frostedPageBackgroundEnabled,
+                chromeless = previewing && draggingSlider == FrostedSliderKind.Blur,
+                modifier = sliderRowModifier(FrostedSliderKind.Blur),
+            )
+            YanamixSliderRow(
+                title = strings.frostedContentScrimTitle,
+                summary = strings.frostedContentScrimSummary,
+                value = state.frostedContentScrimAlpha,
+                onValueChange = { draggingSlider = FrostedSliderKind.ContentScrim; onFrostedContentScrimChanged(it) },
+                onValueChangeFinished = { draggingSlider = null },
+                valueRange = FrostedScrimAlphaMin..FrostedScrimAlphaMax,
+                valueLabel = strings.percentLabel(state.frostedContentScrimAlpha),
+                enabled = state.frostedPageBackgroundEnabled,
+                chromeless = previewing && draggingSlider == FrostedSliderKind.ContentScrim,
+                modifier = sliderRowModifier(FrostedSliderKind.ContentScrim),
+            )
+            YanamixSliderRow(
+                title = strings.frostedSidebarScrimTitle,
+                summary = strings.frostedSidebarScrimSummary,
+                value = state.frostedSidebarScrimAlpha,
+                onValueChange = { draggingSlider = FrostedSliderKind.SidebarScrim; onFrostedSidebarScrimChanged(it) },
+                onValueChangeFinished = { draggingSlider = null },
+                valueRange = FrostedScrimAlphaMin..FrostedScrimAlphaMax,
+                valueLabel = strings.percentLabel(state.frostedSidebarScrimAlpha),
+                enabled = state.frostedPageBackgroundEnabled,
+                chromeless = previewing && draggingSlider == FrostedSliderKind.SidebarScrim,
+                modifier = sliderRowModifier(FrostedSliderKind.SidebarScrim),
+            )
+        }
     }
 }
 
