@@ -495,6 +495,9 @@ private fun AppShell(
     // 外观设置页拖动毛玻璃滑块时进入预览态：把 lastKnownBackdropUrl 喂给真正的导航壳背景层，使整窗（含侧边栏）
     // 呈现与详情页完全一致的毛玻璃预览；松手退出，导航壳背景层随 Crossfade 复原。设置页正文淡出仅留拖拽条。
     var frostedPreviewActive by remember { mutableStateOf(false) }
+    // 预览态退出信号（计数器）：预览态收到返回 / Esc 时自增，经 AppearanceRoute 传入外观页触发退出预览
+    // （而非导航返回 / 退出页面）。满足「可通过返回按钮、esc 退出预览」。
+    var frostedPreviewExitSignal by remember { mutableStateOf(0) }
     // 安全复位：离开外观设置页时强制退出预览态，避免松手回调偶发缺失导致预览态残留（非静默兜底，是显式的
     // 生命周期边界复位——预览仅在外观设置页有意义）。
     LaunchedEffect(currentRoute) {
@@ -1535,9 +1538,13 @@ private fun AppShell(
                             animationSpec = tween(durationMillis = 220),
                             label = "appearanceChromeAlpha",
                         )
+                        // 预览态时系统返回（Android 返回手势 / 遥控返回）优先退出预览，而非退出页面。
+                        // 位置固定注册；enabled 仅预览态为 true，非预览态交回默认返回处理。
+                        systemBackHandler(frostedPreviewActive) { frostedPreviewExitSignal += 1 }
                         PageBackAction(
                             backLabel = AppRoute.AppearanceSettings.backLabel(strings) ?: strings.back,
-                            onBack = { nav.goBack() },
+                            // 预览态点返回箭头先退出预览，否则正常导航返回。满足「可通过返回按钮退出预览」。
+                            onBack = { if (frostedPreviewActive) frostedPreviewExitSignal += 1 else nav.goBack() },
                             layout = navigationLayout,
                             contentPadding = padding,
                             contentTopInset = windowContentTopPadding,
@@ -1549,6 +1556,7 @@ private fun AppShell(
                                     holder = holder,
                                     systemAccentAvailable = systemAccentArgb != null,
                                     onFrostedPreviewActiveChange = { active -> frostedPreviewActive = active },
+                                    exitPreviewSignal = frostedPreviewExitSignal,
                                 )
                             }
                         }

@@ -31,6 +31,14 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -57,9 +65,8 @@ import me.paxton.yanamix.data.settings.SettingsRepository.Companion.FrostedScrim
 import me.paxton.yanamix.ui.foundation.component.SectionHeader
 import me.paxton.yanamix.ui.foundation.component.YanamixSliderRow
 import me.paxton.yanamix.ui.foundation.component.YanamixSwitchRow
-import me.paxton.yanamix.ui.foundation.image.AsyncMediaImage
-import me.paxton.yanamix.ui.foundation.image.ImageTransitionPolicy
 import me.paxton.yanamix.ui.foundation.theme.ThemeMode as FoundationThemeMode
+import kotlin.math.roundToInt
 import me.paxton.yanamix.ui.foundation.theme.resolveColorScheme
 import me.paxton.yanamix.ui.foundation.theme.seedColor
 import me.paxton.yanamix.ui.foundation.theme.spacingM
@@ -89,14 +96,37 @@ fun AppearanceScreen(
      * 让整窗（含侧边栏）呈现与详情页完全一致的毛玻璃预览；松手置 false 复原。见 [AppearanceRoute]。
      */
     onFrostedPreviewActiveChange: (Boolean) -> Unit = {},
+    /**
+     * 退出预览信号：app-shell 在预览态收到返回 / Esc 时递增此计数，本页据此退出预览（清拖动 + 清焦点 + 失焦）。
+     * 用计数器而非布尔，避免同值不触发；与 [onFrostedPreviewActiveChange] 配合，返回 / Esc 在预览态优先退预览
+     * 而非导航离开。
+     */
+    exitPreviewSignal: Int = 0,
 ) {
-    // 当前正在拖拽的毛玻璃滑块类别；非空即预览态（真正的导航壳背景由 app-shell 铺满整窗，本页内容淡出）。
+    // 「正在交互的毛玻璃滑块」类别：拖动或其数值框获得焦点时置为对应类别，非空即预览态。
+    // 拖动态与焦点态分开记录：拖动结束（松手）不立即退出预览——若此后数值框仍有焦点则保持预览，
+    // 直到焦点也移出。这样满足「输入焦点未移出时始终位于预览态」。
     var draggingSlider by remember { mutableStateOf<FrostedSliderKind?>(null) }
-    val previewing = draggingSlider != null
-    // 预览态上报 app-shell（驱动真实导航壳背景层）。仅在 draggingSlider 跨越 null 边界时触发。
+    var focusedSlider by remember { mutableStateOf<FrostedSliderKind?>(null) }
+    // 当前生效的交互项：优先拖动项，其次聚焦项。决定预览态与「仅显示哪一条滑块」。
+    val activeSlider = draggingSlider ?: focusedSlider
+    val previewing = activeSlider != null
+    // 预览态上报 app-shell（驱动真实导航壳背景层）。仅在 previewing 跨越边界时触发。
     LaunchedEffect(previewing) { onFrostedPreviewActiveChange(previewing) }
 
-    // 预览态：设置正文（标题栏之外的一切）淡出到 0，只留被拖拽的滑块拖拽条可见，露出下方整窗毛玻璃预览。
+    // 退出预览：清拖动 + 清焦点（并让数值框失焦）。供返回 / Esc / 点击空白区调用。
+    val focusManager = LocalFocusManager.current
+    fun exitPreview() {
+        draggingSlider = null
+        focusedSlider = null
+        focusManager.clearFocus()
+    }
+    // app-shell 返回 / Esc 触发的退出信号：初值跳过（仅在计数变化时退出）。
+    LaunchedEffect(exitPreviewSignal) {
+        if (exitPreviewSignal > 0) exitPreview()
+    }
+
+    // 预览态：设置正文（标题栏之外的一切）淡出到 0，只留当前交互的滑块拖拽条 + 数值框可见，露出下方整窗毛玻璃预览。
     // 用 alpha 过渡而非增删节点：保持组合树结构稳定，进行中的拖拽手势不因结构变化而中断。淡入淡出各 220ms。
     val contentAlpha by animateFloatAsState(
         targetValue = if (previewing) 0f else 1f,
@@ -104,12 +134,54 @@ fun AppearanceScreen(
         label = "appearanceContentAlpha",
     )
 
-    // 每个滑块的 onValueChange 记录自身为拖拽项、onValueChangeFinished 清除。预览态下仅被拖拽项 chromeless
-    // 显示拖拽条（其余滑块随正文一起淡出）。滑块节点位置在两态间保持稳定，拖拽手势不中断。
-    fun sliderRowModifier(kind: FrostedSliderKind): Modifier =
-        if (previewing && draggingSlider != kind) Modifier.alpha(0f) else Modifier
+    // 预览态下仅当前交互项可见（其余滑块随正文一起淡出）。用缓动 alpha 而非瞬切：进入 / 退出预览时非交互
+    // 滑块与正文同拍（220ms）淡入淡出，不硬切。滑块节点位置在两态间保持稳定，手势不中断。
+    val blurRowAlpha by animateFloatAsState(
+        targetValue = if (!previewing || activeSlider == FrostedSliderKind.Blur) 1f else 0f,
+        animationSpec = tween(durationMillis = 220),
+        label = "blurRowAlpha",
+    )
+    val contentScrimRowAlpha by animateFloatAsState(
+        targetValue = if (!previewing || activeSlider == FrostedSliderKind.ContentScrim) 1f else 0f,
+        animationSpec = tween(durationMillis = 220),
+        label = "contentScrimRowAlpha",
+    )
+    val sidebarScrimRowAlpha by animateFloatAsState(
+        targetValue = if (!previewing || activeSlider == FrostedSliderKind.SidebarScrim) 1f else 0f,
+        animationSpec = tween(durationMillis = 220),
+        label = "sidebarScrimRowAlpha",
+    )
+    fun rowAlphaFor(kind: FrostedSliderKind): Float = when (kind) {
+        FrostedSliderKind.Blur -> blurRowAlpha
+        FrostedSliderKind.ContentScrim -> contentScrimRowAlpha
+        FrostedSliderKind.SidebarScrim -> sidebarScrimRowAlpha
+    }
 
-    Box(modifier = Modifier.fillMaxSize()) {
+    // 预览态点击空白区退出（需求：可通过点击任意区域退出）。用 pointerInput 在**父层**做「未被子控件消费的 tap」
+    // 检测（与侧边栏排序退出同范式）：预览态下点击任意非交互区域（含滚动列表空白、正文淡出区）都触发退出；
+    // 点在当前交互滑块 / 数值框上时事件被子控件消费、不触发退出。放在最外层保证覆盖整页空白，而非仅底层被遮挡处。
+    val exitOnUnconsumedTap = if (previewing) {
+        Modifier.pointerInput(previewing) {
+            detectTapGestures { exitPreview() }
+        }
+    } else {
+        Modifier
+    }
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            // Esc 退出预览（需求：可通过 esc 退出）：数值框获得焦点时本 Box 为其祖先，Esc 按下先经此预览拦截；
+            // 纯拖动（无焦点）场景由点击空白 / 返回按钮覆盖。仅预览态拦截，非预览态放行。
+            .onPreviewKeyEvent { event ->
+                if (previewing && event.type == KeyEventType.KeyDown && event.key == Key.Escape) {
+                    exitPreview()
+                    true
+                } else {
+                    false
+                }
+            }
+            .then(exitOnUnconsumedTap),
+    ) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
@@ -184,6 +256,9 @@ fun AppearanceScreen(
 
             // 三个毛玻璃滑块放在淡出正文之外：预览态下正文淡出、被拖拽的滑块仍 chromeless 可见。
             // 仅毛玻璃背景开启时可调（关闭时不参与呈现）。拖动任一滑块 → app-shell 铺满整窗真实预览。
+            // 三个滑块均以百分比整数展示 + 可直接输入（displayValue/displayToValue 映射）；拖动时隔帧传播
+            // （halvePropagationRate=true）使预览刷新减半；数值框获得焦点→ focusedSlider 记录该项、保持预览态，
+            // 焦点移出→清除。onValueChangeFinished 仅清拖动态，若此时数值框仍有焦点则由 focusedSlider 续持预览。
             YanamixSliderRow(
                 title = strings.frostedBlurTitle,
                 summary = strings.frostedBlurSummary,
@@ -191,10 +266,15 @@ fun AppearanceScreen(
                 onValueChange = { draggingSlider = FrostedSliderKind.Blur; onFrostedBlurChanged(it) },
                 onValueChangeFinished = { draggingSlider = null },
                 valueRange = FrostedBackdropBlurMin..FrostedBackdropBlurMax,
-                valueLabel = strings.dpLabel(state.frostedBackdropBlurDp),
+                displayValue = { rangeValueToPercent(it, FrostedBackdropBlurMin, FrostedBackdropBlurMax) },
+                displayToValue = { percentToRangeValue(it, FrostedBackdropBlurMin, FrostedBackdropBlurMax) },
+                displaySuffix = "%",
+                halvePropagationRate = true,
+                onDragStateChange = { if (it) draggingSlider = FrostedSliderKind.Blur },
+                onEditFocusChange = { focusedSlider = if (it) FrostedSliderKind.Blur else null },
                 enabled = state.frostedPageBackgroundEnabled,
-                chromeless = previewing && draggingSlider == FrostedSliderKind.Blur,
-                modifier = sliderRowModifier(FrostedSliderKind.Blur),
+                chromeless = previewing && activeSlider == FrostedSliderKind.Blur,
+                modifier = Modifier.alpha(rowAlphaFor(FrostedSliderKind.Blur)),
             )
             YanamixSliderRow(
                 title = strings.frostedContentScrimTitle,
@@ -203,10 +283,15 @@ fun AppearanceScreen(
                 onValueChange = { draggingSlider = FrostedSliderKind.ContentScrim; onFrostedContentScrimChanged(it) },
                 onValueChangeFinished = { draggingSlider = null },
                 valueRange = FrostedScrimAlphaMin..FrostedScrimAlphaMax,
-                valueLabel = strings.percentLabel(state.frostedContentScrimAlpha),
+                displayValue = { scrimAlphaToPercent(it) },
+                displayToValue = { percentToScrimAlpha(it) },
+                displaySuffix = "%",
+                halvePropagationRate = true,
+                onDragStateChange = { if (it) draggingSlider = FrostedSliderKind.ContentScrim },
+                onEditFocusChange = { focusedSlider = if (it) FrostedSliderKind.ContentScrim else null },
                 enabled = state.frostedPageBackgroundEnabled,
-                chromeless = previewing && draggingSlider == FrostedSliderKind.ContentScrim,
-                modifier = sliderRowModifier(FrostedSliderKind.ContentScrim),
+                chromeless = previewing && activeSlider == FrostedSliderKind.ContentScrim,
+                modifier = Modifier.alpha(rowAlphaFor(FrostedSliderKind.ContentScrim)),
             )
             YanamixSliderRow(
                 title = strings.frostedSidebarScrimTitle,
@@ -215,10 +300,15 @@ fun AppearanceScreen(
                 onValueChange = { draggingSlider = FrostedSliderKind.SidebarScrim; onFrostedSidebarScrimChanged(it) },
                 onValueChangeFinished = { draggingSlider = null },
                 valueRange = FrostedScrimAlphaMin..FrostedScrimAlphaMax,
-                valueLabel = strings.percentLabel(state.frostedSidebarScrimAlpha),
+                displayValue = { scrimAlphaToPercent(it) },
+                displayToValue = { percentToScrimAlpha(it) },
+                displaySuffix = "%",
+                halvePropagationRate = true,
+                onDragStateChange = { if (it) draggingSlider = FrostedSliderKind.SidebarScrim },
+                onEditFocusChange = { focusedSlider = if (it) FrostedSliderKind.SidebarScrim else null },
                 enabled = state.frostedPageBackgroundEnabled,
-                chromeless = previewing && draggingSlider == FrostedSliderKind.SidebarScrim,
-                modifier = sliderRowModifier(FrostedSliderKind.SidebarScrim),
+                chromeless = previewing && activeSlider == FrostedSliderKind.SidebarScrim,
+                modifier = Modifier.alpha(rowAlphaFor(FrostedSliderKind.SidebarScrim)),
             )
         }
     }

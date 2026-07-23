@@ -147,8 +147,17 @@ fun AppearanceStrings.percentLabel(fraction: Float): String {
     return "$percent%"
 }
 
-// 模糊度 dp 标签。纯数字 + dp，与语言无关。
-fun AppearanceStrings.dpLabel(dp: Float): String = "${dp.roundToInt()}dp"
+// 归一化区间值 ↔ 百分比整数（0~100）互转，供毛玻璃各滑块以统一百分比展示与输入。
+// 遮罩为 [0,1] 直接 ×100；模糊度等非 [0,1] 区间按 (v-min)/(max-min) 归一化后 ×100。纯数值映射，与语言无关。
+fun scrimAlphaToPercent(alpha: Float): Int = (alpha * 100f).roundToInt()
+
+fun percentToScrimAlpha(percent: Int): Float = percent / 100f
+
+fun rangeValueToPercent(value: Float, min: Float, max: Float): Int =
+    (((value - min) / (max - min)) * 100f).roundToInt()
+
+fun percentToRangeValue(percent: Int, min: Float, max: Float): Float =
+    min + (percent / 100f) * (max - min)
 
 fun AppearanceStrings.modeLabel(mode: ThemeMode): String = when (mode) {
     ThemeMode.Light -> modeLight
