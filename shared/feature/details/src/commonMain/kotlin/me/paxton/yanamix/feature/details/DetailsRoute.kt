@@ -61,6 +61,11 @@ fun DetailsRoute(
     /** 整页毛玻璃背景（外观设置）；false 时详情用纯色底。默认 true。 */
     frostedPageBackgroundEnabled: Boolean = true,
     onSceneSeedChange: (Color?) -> Unit,
+    /**
+     * 整页毛玻璃背景图源回传：开启毛玻璃时上报本页背景图 URL，由 app-shell 在导航壳层级铺满整窗
+     * （含侧边栏区域）；关闭 / 非内容态时上报 null。与 [onSceneSeedChange] 同思路（导航壳上提，ADR-0031 v1.6）。
+     */
+    onPageBackdropChange: (String?) -> Unit = {},
     contentPadding: PaddingValues = PaddingValues(0.dp),
 ) {
     // 封面取色协程作用域：属本条目组合，随条目出栈销毁；与 holder 数据加载作用域隔离，仅服务 UI 取色。
@@ -116,6 +121,7 @@ fun DetailsRoute(
         onBack = onBack,
         contentPadding = contentPadding,
         frostedPageBackgroundEnabled = frostedPageBackgroundEnabled,
+        onPageBackdropChange = onPageBackdropChange,
         onGenreClick = onGenreClick,
         onCoverImageLoaded = if (dynamicThemeEnabled) onCoverImageLoaded else null,
     )

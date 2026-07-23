@@ -464,6 +464,24 @@ private fun AppShell(
         if (seed != null) sceneSeed = seed
     }
 
+    // 整页毛玻璃背景图源（媒体库 / 详情，全窗口，含侧边栏区域）：由当前场景页经 onPageBackdropChange 回传，
+    // 导航壳据此在侧边栏与内容区之下铺一张横跨整窗的模糊图 + 遮罩（见 NavigationFrostedBackdrop）。
+    // 生命周期与 sceneSeed 同构：加载中 / 未取到图（回传 null）时保留上一成功图源作底色，避免闪切；
+    // 仅当离开「毛玻璃场景上下文」（非场景路由 / 毛玻璃开关关闭）时清空、导航壳缓动回纯色底。
+    var pageBackdropUrl by remember { mutableStateOf<String?>(null) }
+    // 当前路由是否为「毛玻璃开启的场景页」（Library / Details 且整页毛玻璃开关开启）。
+    val currentSceneFrostedEnabled: Boolean = frostedPageBackgroundEnabled && when (currentRoute) {
+        is AppRoute.Library, is AppRoute.Details -> true
+        else -> false
+    }
+    LaunchedEffect(currentRoute, currentSceneFrostedEnabled) {
+        if (!currentSceneFrostedEnabled) pageBackdropUrl = null
+    }
+    // 图源回传：仅非空 URL 更新（加载中 / 无图回传 null 不清空，保留上一成功图源）；清空时机由上方效果统一控制。
+    val onPageBackdropChange: (String?) -> Unit = { url ->
+        if (url != null) pageBackdropUrl = url
+    }
+
     // 全局 ColorScheme（与 ResolvedYanamixTheme 同算法）：场景 seed 为 null 时导航壳沿用此方案。
     val globalScheme: ColorScheme = resolveColorScheme(themeMode, systemInDark, globalSeed, amoledBlack)
     // 场景目标方案：场景 seed 非空时按同参数派生；为空则与 globalScheme 一致。
@@ -920,6 +938,10 @@ private fun AppShell(
                         settingsStore.writeBoolean(SideNavigationExpandedKey, expanded)
                     }
                 },
+                // 整页毛玻璃背景图源（媒体库 / 详情经 onPageBackdropChange 上报）：非空时导航壳在侧边栏
+                // 与内容区之下铺满整窗（含侧边栏区域）的模糊背景图 + 遮罩，形成连续整窗毛玻璃底；侧边栏
+                // 另叠更实遮罩（更厚磨砂玻璃）。为 null（关闭 / 非场景页 / 加载态离开上下文）走原纯色底。
+                frostedBackdropUrl = pageBackdropUrl,
                 sidebarServers = sidebarServers,
                 sidebarServersLoading = sidebarServersLoading,
                 sidebarServersError = sidebarServersError,
@@ -1071,6 +1093,7 @@ private fun AppShell(
                                 dynamicThemeEnabled = libraryDynamicThemeEnabled,
                                 frostedPageBackgroundEnabled = frostedPageBackgroundEnabled,
                                 onSceneSeedChange = onSceneSeedChange,
+                                onPageBackdropChange = onPageBackdropChange,
                                 contentPadding = padding,
                             )
                         }
@@ -1265,6 +1288,7 @@ private fun AppShell(
                                     dynamicThemeEnabled = detailDynamicThemeEnabled,
                                     frostedPageBackgroundEnabled = frostedPageBackgroundEnabled,
                                     onSceneSeedChange = onSceneSeedChange,
+                                    onPageBackdropChange = onPageBackdropChange,
                                     contentPadding = backAwarePadding,
                                 )
                             }

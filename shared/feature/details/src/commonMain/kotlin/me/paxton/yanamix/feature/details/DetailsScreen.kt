@@ -78,6 +78,7 @@ import androidx.compose.material.icons.filled.Subtitles
 import androidx.compose.material.icons.filled.ThumbUp
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -181,12 +182,6 @@ private val DetailsPlayButtonWidth = 144.dp
 /** Hero 背景层相对内容层的纵向视差速度比（内容 = 1，背景 = 50%）。 */
 private const val DetailsHeroVerticalParallaxFactor: Float = 0.5f
 
-/** 整页固定毛玻璃模糊半径。 */
-private val DetailsPageFrostedBackdropBlur: Dp = 48.dp
-
-/** 整页毛玻璃半透明 scrim 不透明度。 */
-private const val DetailsPageFrostedBackdropScrimAlpha: Float = 0.52f
-
 /** Hero 背景底边 alpha 淡出起点（占 hero 高度比例）；不得包住 Logo/信息前景。 */
 private const val DetailsHeroBottomFadeStart: Float = 0.62f
 
@@ -213,6 +208,11 @@ fun DetailsScreen(
     /** 整页毛玻璃背景；false 时用纯色 background。 */
     frostedPageBackgroundEnabled: Boolean = true,
     /**
+     * 整页毛玻璃背景图源回传（与媒体库同思路，导航壳上提）：开启毛玻璃时上报本页背景图 URL，由 app-shell
+     * 在导航壳层级铺满整窗（含侧边栏区域）；关闭 / 非内容态时上报 null。本页不再自绘整页毛玻璃底。
+     */
+    onPageBackdropChange: (String?) -> Unit = {},
+    /**
      * 点击流派文字链 → 进入流派媒体列表。
      * 参数：所属库（可空，空时列表侧不带 ParentId，按流派名全库过滤）+ GenreRef
      * （详情仅有名称时 GenreId 用名占位，列表侧走 Genres 名过滤）。
@@ -220,6 +220,11 @@ fun DetailsScreen(
     onGenreClick: (LibraryId?, GenreRef) -> Unit = { _, _ -> },
     onCoverImageLoaded: ((Image) -> Unit)? = null,
 ) {
+    // 非内容态（加载 / 错误）无背景图可上报：上报 null，导航壳回退纯色底（含侧边栏不透明 surface）。
+    // 内容态由 DetailsContent 内按 frostedPageBackgroundEnabled 与实际图源上报。
+    if (state !is DetailsUiState.Content) {
+        LaunchedEffect(state) { onPageBackdropChange(null) }
+    }
     when (state) {
         is DetailsUiState.Loading -> LoadingState(message = "正在加载详情…")
         is DetailsUiState.Error -> ErrorState(message = state.message, onRetry = onRetry)
@@ -245,6 +250,7 @@ fun DetailsScreen(
                 onCrossServerPartitionRetry = onCrossServerPartitionRetry,
                 contentPadding = contentPadding,
                 frostedPageBackgroundEnabled = frostedPageBackgroundEnabled,
+                onPageBackdropChange = onPageBackdropChange,
                 onGenreClick = onGenreClick,
                 onCoverImageLoaded = onCoverImageLoaded,
             )
@@ -269,6 +275,7 @@ private fun DetailsContent(
     onCrossServerPartitionRetry: (ServerProfile) -> Unit,
     contentPadding: PaddingValues,
     frostedPageBackgroundEnabled: Boolean,
+    onPageBackdropChange: (String?) -> Unit,
     onGenreClick: (LibraryId?, GenreRef) -> Unit,
     onCoverImageLoaded: ((Image) -> Unit)? = null,
 ) {
@@ -284,19 +291,22 @@ private fun DetailsContent(
     val scrollState = rememberScrollState()
     // 与 hero 主视觉同源：Backdrop > Thumbnail > Primary；驱动固定毛玻璃 + Crossfade。
     val pageBackdropUrl = remember(detail.images) { detailsPageBackdropUrl(detail) }
+    // 整页毛玻璃背景图源上报 app-shell（导航壳层级铺满整窗，含侧边栏区域）：开启毛玻璃时上报本页背景图 URL；
+    // 关闭时上报 null。本页不再自绘整页毛玻璃底（改由导航壳统一绘制）。
+    LaunchedEffect(pageBackdropUrl, frostedPageBackgroundEnabled) {
+        onPageBackdropChange(if (frostedPageBackgroundEnabled) pageBackdropUrl else null)
+    }
 
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         val heroHeight = maxHeight * 0.55f
         // 页面滚动像素 → hero 背景 50% 视差（与媒体库推荐区同公式）。
         val heroParallaxScrollPx = scrollState.value.toFloat().coerceAtLeast(0f)
 
-        // 整页底：毛玻璃或纯色 background。
-        if (frostedPageBackgroundEnabled) {
-            DetailsPageFrostedBackdrop(
-                imageUrl = pageBackdropUrl,
-                modifier = Modifier.fillMaxSize(),
-            )
-        } else {
+        // 整页底：
+        // - 毛玻璃开启：不在本页自绘背景。整窗毛玻璃底（含侧边栏区域）由 app-shell 经导航壳统一绘制
+        //   （见 NavigationFrostedBackdrop），本页内容区透明，露出下方铺满整窗的模糊图 + 遮罩。
+        // - 毛玻璃关闭：本页铺纯色 background，恢复毛玻璃前行为。
+        if (!frostedPageBackgroundEnabled) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -506,56 +516,6 @@ private fun DetailsContent(
                 )
             }
         }
-    }
-}
-
-/**
- * 详情页整页固定毛玻璃背景（与媒体库同口径）：不随列表滚动；
- * 图源 = hero 封面同源；换图 Crossfade 时长对齐 [SceneThemeTransitionMillis]。
- */
-@Composable
-private fun DetailsPageFrostedBackdrop(
-    imageUrl: String?,
-    modifier: Modifier = Modifier,
-) {
-    val scrimColor = MaterialTheme.colorScheme.background
-    Box(
-        modifier = modifier
-            .fillMaxSize()
-            .background(scrimColor)
-            .clip(RectangleShape),
-    ) {
-        Crossfade(
-            targetState = imageUrl,
-            animationSpec = tween(durationMillis = SceneThemeTransitionMillis),
-            label = "detailsPageFrostedBackdrop",
-            modifier = Modifier.fillMaxSize(),
-        ) { url ->
-            if (url != null) {
-                AsyncMediaImage(
-                    url = url,
-                    contentDescription = "",
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .graphicsLayer {
-                            scaleX = 1.08f
-                            scaleY = 1.08f
-                        }
-                        .blur(DetailsPageFrostedBackdropBlur),
-                    contentScale = ContentScale.Crop,
-                    placeholderLabel = null,
-                    transitionPolicy = ImageTransitionPolicy.Preload,
-                    fullSize = true,
-                )
-            } else {
-                Box(Modifier.fillMaxSize().background(scrimColor))
-            }
-        }
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(scrimColor.copy(alpha = DetailsPageFrostedBackdropScrimAlpha)),
-        )
     }
 }
 

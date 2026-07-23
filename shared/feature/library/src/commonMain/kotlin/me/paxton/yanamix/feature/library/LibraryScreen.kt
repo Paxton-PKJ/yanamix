@@ -179,10 +179,23 @@ fun LibraryScreen(
     contentPadding: PaddingValues = PaddingValues(0.dp),
     /** 整页毛玻璃背景；false 时用纯色 background。 */
     frostedPageBackgroundEnabled: Boolean = true,
+    /**
+     * 整页毛玻璃背景图源回传（ADR-0031 v1.6 导航壳上提同思路）：开启毛玻璃时上报当前主导页背景图 URL，
+     * 由 app-shell 在导航壳层级铺满整窗（含侧边栏区域）；关闭时上报 null。本页不再自绘整页毛玻璃底。
+     */
+    onPageBackdropChange: (String?) -> Unit = {},
     onCurrentIndexChanged: (Int) -> Unit = {},
     onCurrentPagePrimaryLoaded: ((Image) -> Unit)? = null,
 ) {
     var showCategorySheet by remember { mutableStateOf(false) }
+
+    // 非 Content 态（加载 / 错误 / 空）或关闭毛玻璃时无背景图可上报：上报 null，导航壳回退纯色底。
+    // Content 态由 LibraryContent 依主导页上报当前背景图 URL。
+    if (!frostedPageBackgroundEnabled || state !is LibraryUiState.Content) {
+        LaunchedEffect(frostedPageBackgroundEnabled, state::class) {
+            onPageBackdropChange(null)
+        }
+    }
 
     // 服务器标识悬浮定位：横向先避让左上角导航/返回按钮（topStartInset）再留边距；
     // 纵向竖屏（topAnchor > 0）对齐悬浮按钮顶部，横屏取 topInset + spacingS 避开标题栏。
@@ -209,6 +222,7 @@ fun LibraryScreen(
                     onLibraryClick = onLibraryClick,
                     contentPadding = contentPadding,
                     frostedPageBackgroundEnabled = frostedPageBackgroundEnabled,
+                    onPageBackdropChange = onPageBackdropChange,
                     onCurrentIndexChanged = onCurrentIndexChanged,
                     onCurrentPagePrimaryLoaded = onCurrentPagePrimaryLoaded,
                     isRefreshing = state.isRefreshing,
@@ -261,6 +275,7 @@ private fun LibraryContent(
     onLibraryClick: (LibrarySummary) -> Unit,
     contentPadding: PaddingValues,
     frostedPageBackgroundEnabled: Boolean,
+    onPageBackdropChange: (String?) -> Unit,
     onCurrentIndexChanged: (Int) -> Unit,
     onCurrentPagePrimaryLoaded: ((Image) -> Unit)?,
     isRefreshing: Boolean,
@@ -347,6 +362,11 @@ private fun LibraryContent(
     val pageBackdropUrl = remember(latestItems, pageBackdropDominantIndex) {
         latestItems.getOrNull(pageBackdropDominantIndex)?.let(::recommendationPageBackdropUrl)
     }
+    // 整页毛玻璃背景图源上报 app-shell（导航壳层级铺满整窗，含侧边栏区域）：开启毛玻璃时上报当前主导页
+    // 背景图 URL，随主导页切换更新；关闭毛玻璃时上报 null。本页不再自绘整页毛玻璃底（改由导航壳统一绘制）。
+    LaunchedEffect(pageBackdropUrl, frostedPageBackgroundEnabled) {
+        onPageBackdropChange(if (frostedPageBackgroundEnabled) pageBackdropUrl else null)
+    }
 
     // 推荐页索引/mediaId 提升到 LazyColumn 外：滚走回收 item 再滚回时不重置到第 0 页。
     // mediaId 用于 latestItems 过滤重组后重定位（与 ADR-0035 / Pager 内逻辑一致）。
@@ -406,13 +426,11 @@ private fun LibraryContent(
             }
         }
 
-        // 整页底：毛玻璃（外观开关）或纯色 background。
-        if (frostedPageBackgroundEnabled) {
-            LibraryPageFrostedBackdrop(
-                imageUrl = pageBackdropUrl,
-                modifier = Modifier.fillMaxSize(),
-            )
-        } else {
+        // 整页底：
+        // - 毛玻璃开启：不在本页自绘背景。整窗毛玻璃底（含侧边栏区域）由 app-shell 经导航壳统一绘制
+        //   （见 NavigationFrostedBackdrop），本页内容区透明，露出下方铺满整窗的模糊图 + 遮罩。
+        // - 毛玻璃关闭：本页铺纯色 background，恢复毛玻璃前行为。
+        if (!frostedPageBackgroundEnabled) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -735,12 +753,6 @@ internal const val RecommendationImageParallaxFraction: Float = 0.16f
  */
 internal const val RecommendationVerticalParallaxFactor: Float = 0.5f
 
-/** 整页固定毛玻璃背景模糊半径（与 PersonDetails 背景模糊同量级，纯呈现参数）。 */
-internal val LibraryPageFrostedBackdropBlur: Dp = 48.dp
-
-/** 整页毛玻璃半透明 scrim 不透明度（贴 background，保证列表文案可读）。纯呈现参数。 */
-internal const val LibraryPageFrostedBackdropScrimAlpha: Float = 0.52f
-
 /**
  * 推荐区底部 alpha 淡出起点（占 hero 高度比例）。此高度以下逐渐透明，透出固定毛玻璃页背景，
  * 避免实心渐变与下方通透区形成硬分界。纯呈现参数。
@@ -825,61 +837,6 @@ internal data class RecommendationRevealBounds(
     val leftFraction: Float,
     val rightFraction: Float,
 )
-
-/**
- * 媒体库整页固定毛玻璃背景：不随列表滚动。
- * 图源随视觉主导页切换（与主题色同拍）；换图时 [Crossfade] 与 [SceneThemeTransitionMillis] 同时长，
- * 避免硬切；模糊 + 半透明 scrim 保证下方文案可读。
- */
-@Composable
-private fun LibraryPageFrostedBackdrop(
-    imageUrl: String?,
-    modifier: Modifier = Modifier,
-) {
-    val scrimColor = MaterialTheme.colorScheme.background
-    Box(
-        modifier = modifier
-            .fillMaxSize()
-            .background(scrimColor)
-            .clip(RectangleShape),
-    ) {
-        // 主导页切换时新旧毛玻璃交叉淡入淡出；时长对齐场景主题色过渡，视觉同拍。
-        Crossfade(
-            targetState = imageUrl,
-            animationSpec = tween(durationMillis = SceneThemeTransitionMillis),
-            label = "libraryPageFrostedBackdrop",
-            modifier = Modifier.fillMaxSize(),
-        ) { url ->
-            if (url != null) {
-                AsyncMediaImage(
-                    url = url,
-                    contentDescription = "",
-                    modifier = Modifier
-                        .fillMaxSize()
-                        // 略放大再模糊，减轻裁边发硬（与 PersonDetails 毛玻璃背景同思路）。
-                        .graphicsLayer {
-                            scaleX = 1.08f
-                            scaleY = 1.08f
-                        }
-                        .blur(LibraryPageFrostedBackdropBlur),
-                    contentScale = ContentScale.Crop,
-                    placeholderLabel = null,
-                    // 换页由外层 Crossfade 负责过渡；层内命中缓存时不额外播一遍加载动画。
-                    transitionPolicy = ImageTransitionPolicy.Preload,
-                    fullSize = true,
-                )
-            } else {
-                Box(Modifier.fillMaxSize().background(scrimColor))
-            }
-        }
-        // 半透明 scrim：毛玻璃「雾面」+ 保证分区标题 / rail 在任意图上可读。
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(scrimColor.copy(alpha = LibraryPageFrostedBackdropScrimAlpha)),
-        )
-    }
-}
 
 // 推荐区空态占位（用户要求：推荐区恒存在）。仅当端点无数据且本地合成也为空（可见分区无可推荐 Movie/Series）
 // 时出现：不造数据，渲染与推荐区同尺寸的占位卡 + 本地化文案。文案经 AppDisplayLanguage 分支（i18n）。
