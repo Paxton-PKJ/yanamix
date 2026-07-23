@@ -84,6 +84,7 @@ val dataFakeModule = module {
         RealAggregateContentUseCase(
             mediaRepository = get(),
             serverRepository = get(),
+            categoryPreferenceRepo = get(),
         )
     } bind AggregateContentUseCase::class
     single {
@@ -169,6 +170,7 @@ val dataRealServerModule = module {
         RealAggregateContentUseCase(
             mediaRepository = get(),
             serverRepository = get(),
+            categoryPreferenceRepo = get(),
         )
     } bind AggregateContentUseCase::class
     single {
