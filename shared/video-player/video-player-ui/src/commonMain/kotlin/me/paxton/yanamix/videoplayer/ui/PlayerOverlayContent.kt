@@ -92,6 +92,7 @@ import androidx.compose.material3.TooltipDefaults
 import androidx.compose.material3.rememberTooltipState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -120,7 +121,9 @@ import androidx.compose.ui.input.pointer.PointerInputScope
 import androidx.compose.ui.input.pointer.changedToUpIgnoreConsumed
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.unit.IntOffset
@@ -248,6 +251,17 @@ val LocalPanelAnimating = staticCompositionLocalOf { false }
 // 桌面端 overlay HWND 可能大于真实视口，直接居中会偏移到被裁剪的预分配画布里，故下发实测视口。
 // public：面板内容由 feature:player 提供，需跨模块读取。默认 Zero，取不到时由弹窗回退到窗口居中。
 val LocalOverlayViewportSize = staticCompositionLocalOf { IntSize.Zero }
+
+// overlay 根在其所属 Compose 窗口内的左上角坐标（像素）。Popup 的 PopupPositionProvider 以**窗口**坐标系
+// 计算落点，而 overlay 视口未必与窗口原点重合：
+// - mpv `--wid` 路径：overlay 是一个独立透明窗口、精确覆盖视频区，视口原点==窗口原点(0,0)，此值恒 Zero。
+// - MediaMP Compose 画布路径：overlay 是主窗口合成树内的普通层，被侧边栏/标题栏/内边距推离窗口原点，
+//   视口原点≠窗口原点。侧边抽屉与下拉菜单若仍按 (0,0)/纯视口尺寸定位，会整体偏到窗口左上（露出与
+//   播放器边缘不齐的空隙、上溢下不达）。故下发 overlay 根的窗口内偏移，供 Popup 定位叠加还原到视口坐标。
+// 默认 Zero 保持 mpv 路径既有行为不变（零回归）。用动态 compositionLocalOf（非 static）：原点随窗口
+// resize 变化，动态 local 仅重组真正读取它的 Popup 定位器，不牵动整棵 overlay 子树（static 会全量重组，
+// 徒增 resize 期开销）。
+internal val LocalOverlayWindowOrigin = compositionLocalOf { IntOffset.Zero }
 
 // Overlay top-left logo bounds. The logo keeps its aspect ratio via ContentScale.Fit inside a
 // maxHeight × maxWidth allowance box: Fit maximizes the image within that box, so a WIDE logo hits the
@@ -388,6 +402,12 @@ fun PlayerOverlayContent(
     var interactionVersion by remember { mutableIntStateOf(0) }
     var menuExpanded by remember { mutableStateOf(false) }
     var overlayViewportSize by remember { mutableStateOf(IntSize.Zero) }
+    // overlay 根在其所属 Compose 窗口内的左上角坐标（物理像素）。Popup 的定位以**所属窗口**坐标系为准，
+    // 而本 overlay 在不同后端下相对窗口的位置不同：mpv 后端 overlay 独占一个正好覆盖视频区的窗口，原点即
+    // 窗口 (0,0)；mediamp 后端 overlay 是主窗口 Compose 树内的普通层，被侧边栏/标题栏/内容区 padding 推离
+    // 窗口原点。侧边弹窗（选集/弹幕抽屉、下拉菜单）此前按窗口 (0,0)==视口原点定位，故 mediamp 下整体偏移
+    // （距侧边留空、y 轴上溢下不达底）。下发实测原点，供 Popup 定位补偿该偏移。
+    var overlayWindowOrigin by remember { mutableStateOf(IntOffset.Zero) }
     // 常驻倍速控件展开态：点数值按钮拉伸为 0.25 档轮盘。展开时暂停自动隐藏并挂空 Touch 手势层
     // （与 menuExpanded 同口径），避免轮盘滑动与手势/淡出竞争。收起后恢复常规行为。
     var speedWheelExpanded by remember { mutableStateOf(false) }
@@ -463,6 +483,15 @@ fun PlayerOverlayContent(
         modifier = modifier
             .fillMaxSize()
             .onSizeChanged { overlayViewportSize = it }
+            // overlay 根在**宿主窗口**中的左上原点（像素）。Popup 的 PopupPositionProvider 收到的
+            // windowSize/anchorBounds 均为窗口坐标系；MediaMP 路径下 overlay 处于主窗口 Compose 树内，
+            // 被侧边栏 / 标题栏 / 内容内边距挤到窗口非零偏移处，故侧栏抽屉与下拉菜单须按此原点平移，才能
+            // 贴合真实播放视口（mpv 路径 overlay 独占一个恰好覆盖视口的窗口，原点恒 (0,0)，平移为零、无回归）。
+            .onGloballyPositioned { coordinates ->
+                overlayWindowOrigin = coordinates.positionInWindow().let { position ->
+                    IntOffset(position.x.toInt(), position.y.toInt())
+                }
+            }
             // 指针/遥控档位：移动或按下即唤醒控件（桌面移动鼠标显控件）。触摸档位不在此唤醒——触摸的
             // 「点按唤醒」与「拖动只显 HUD、不弹控件」由下方 Touch 专用手势层统一处理（见 ADR-0037 Q10）。
             .pointerInput(inputProfile) {
@@ -601,95 +630,97 @@ fun PlayerOverlayContent(
 
         // 底部对齐：控件条（可自动隐藏）
         if (visibilityState != OverlayVisibilityState.Hidden) {
-            PlayerOverlayControls(
-                state = state,
-                position = position,
-                tracks = tracks,
-                selected = selected,
-                sources = sources,
-                commandError = commandError,
-                onPlayPause = {
-                    onUserInteraction()
-                    onPlayPause()
-                },
-                onSeek = { seekPos ->
-                    onUserInteraction()
-                    onSeek(seekPos)
-                },
-                onVideoSelected = {
-                    onUserInteraction()
-                    onVideoSelected(it)
-                },
-                onAudioSelected = {
-                    onUserInteraction()
-                    onAudioSelected(it)
-                },
-                onSubtitleSelected = {
-                    onUserInteraction()
-                    onSubtitleSelected(it)
-                },
-                onSourceSelected = {
-                    onUserInteraction()
-                    onSourceSelected(it)
-                },
-                onToggleStats = onToggleStats?.let { toggle ->
-                    {
+            CompositionLocalProvider(LocalOverlayWindowOrigin provides overlayWindowOrigin) {
+                PlayerOverlayControls(
+                    state = state,
+                    position = position,
+                    tracks = tracks,
+                    selected = selected,
+                    sources = sources,
+                    commandError = commandError,
+                    onPlayPause = {
                         onUserInteraction()
-                        toggle()
-                    }
-                },
-                isFullscreen = isFullscreen,
-                onToggleFullscreen = onToggleFullscreen?.let { toggle ->
-                    {
+                        onPlayPause()
+                    },
+                    onSeek = { seekPos ->
                         onUserInteraction()
-                        toggle()
-                    }
-                },
-                onMenuExpandedChange = { expanded ->
-                    menuExpanded = expanded
-                    onUserInteraction()
-                },
-                episodeLabel = episodeLabel,
-                showEpisodeNavigation = showEpisodeNavigation,
-                onPlayPrevious = onPlayPrevious?.let { play ->
-                    {
+                        onSeek(seekPos)
+                    },
+                    onVideoSelected = {
                         onUserInteraction()
-                        play()
-                    }
-                },
-                onPlayNext = onPlayNext?.let { play ->
-                    {
+                        onVideoSelected(it)
+                    },
+                    onAudioSelected = {
                         onUserInteraction()
-                        play()
-                    }
-                },
-                episodeContext = episodeContext,
-                onPlayEpisode = onPlayEpisode?.let { play ->
-                    { episodeId ->
+                        onAudioSelected(it)
+                    },
+                    onSubtitleSelected = {
                         onUserInteraction()
-                        play(episodeId)
-                    }
-                },
-                danmakuPanelContent = danmakuPanelContent,
-                danmakuIconState = danmakuIconState,
-                strings = strings,
-                contentColor = Color.White,
-                errorColor = MaterialTheme.colorScheme.error,
-                alpha = overlayAlpha,
-                overlayViewportSize = overlayViewportSize,
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .fillMaxWidth()
-                    .background(
-                        brush = Brush.verticalGradient(
-                            colors = listOf(
-                                Color.Transparent,
-                                Color.Black.copy(alpha = 0.72f * overlayAlpha),
+                        onSubtitleSelected(it)
+                    },
+                    onSourceSelected = {
+                        onUserInteraction()
+                        onSourceSelected(it)
+                    },
+                    onToggleStats = onToggleStats?.let { toggle ->
+                        {
+                            onUserInteraction()
+                            toggle()
+                        }
+                    },
+                    isFullscreen = isFullscreen,
+                    onToggleFullscreen = onToggleFullscreen?.let { toggle ->
+                        {
+                            onUserInteraction()
+                            toggle()
+                        }
+                    },
+                    onMenuExpandedChange = { expanded ->
+                        menuExpanded = expanded
+                        onUserInteraction()
+                    },
+                    episodeLabel = episodeLabel,
+                    showEpisodeNavigation = showEpisodeNavigation,
+                    onPlayPrevious = onPlayPrevious?.let { play ->
+                        {
+                            onUserInteraction()
+                            play()
+                        }
+                    },
+                    onPlayNext = onPlayNext?.let { play ->
+                        {
+                            onUserInteraction()
+                            play()
+                        }
+                    },
+                    episodeContext = episodeContext,
+                    onPlayEpisode = onPlayEpisode?.let { play ->
+                        { episodeId ->
+                            onUserInteraction()
+                            play(episodeId)
+                        }
+                    },
+                    danmakuPanelContent = danmakuPanelContent,
+                    danmakuIconState = danmakuIconState,
+                    strings = strings,
+                    contentColor = Color.White,
+                    errorColor = MaterialTheme.colorScheme.error,
+                    alpha = overlayAlpha,
+                    overlayViewportSize = overlayViewportSize,
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .background(
+                            brush = Brush.verticalGradient(
+                                colors = listOf(
+                                    Color.Transparent,
+                                    Color.Black.copy(alpha = 0.72f * overlayAlpha),
+                                ),
                             ),
-                        ),
-                    )
-                    .padding(horizontal = spacingL, vertical = spacingM),
-            )
+                        )
+                        .padding(horizontal = spacingL, vertical = spacingM),
+                )
+            }
         }
 
         // 常驻倍速控件（overlay 左中部）：引擎支持变速（onSpeedSelected != null）时显示。收起态为三段圆角矩形
@@ -1026,9 +1057,14 @@ private fun PlaybackSpeedWheel(
             .requiredHeight(PlaybackSpeedExpandedHeight),
         contentAlignment = Alignment.TopStart,
     ) {
-        // 中心高亮窗：标示选中档所在中心行。
+        // 中心高亮窗：标示选中档所在中心行。轮盘用 contentPadding=edgePadding（上下各 visible/2 档）
+        // 把选中档吸附到视口正中，故高亮框必须落在视口垂直中心那一行——用 Alignment.Center 覆盖父
+        // Box 的 TopStart 对齐（父用 TopStart 是为消除高度伸展期的居中重算抖动，见上方注释；那只针对
+        // LazyColumn 内容盒，高亮框是独立兄弟节点，须各自对齐）。此前高亮框继承 TopStart 落在顶部第 0
+        // 行，与实际居中的选中档错开 (visible/2) 行，表现为「高亮停在轮盘第一个而非中央」。
         Box(
             modifier = Modifier
+                .align(Alignment.Center)
                 .fillMaxWidth()
                 .height(PlaybackSpeedTickHeight)
                 .clip(RoundedCornerShape(cornerRadiusS))
@@ -1808,9 +1844,10 @@ private fun PlayerControlRow(
                     onClick = { onPlayPrevious?.invoke() },
                 )
             }
+            val showsPauseAction = playerShowsPauseAction(state)
             PlayerIconButton(
-                icon = if (state == PlayerState.Playing) Icons.Filled.Pause else Icons.Filled.PlayArrow,
-                label = if (state == PlayerState.Playing) strings.pause else strings.play,
+                icon = if (showsPauseAction) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+                label = if (showsPauseAction) strings.pause else strings.play,
                 contentColor = contentColor,
                 enabled = state != PlayerState.Released,
                 onClick = onPlayPause,
@@ -2163,7 +2200,9 @@ private fun EpisodeSelectionDrawer(
     if (!transitionState.targetState && !transitionState.currentState) return
 
     // 抽屉铺满整个视口：左侧透明遮罩吞掉抽屉外点击→关闭，右侧定宽容器横向滑入。Popup 覆盖全窗，焦点化以吃返回键。
-    val positionProvider = remember { FillViewportPositionProvider() }
+    val windowOrigin = LocalOverlayWindowOrigin.current
+    val effectiveOrigin = playerOverlayViewportOrigin(windowOrigin, overlayViewportSize)
+    val positionProvider = remember(effectiveOrigin) { FillViewportPositionProvider(effectiveOrigin) }
     Popup(
         popupPositionProvider = positionProvider,
         onDismissRequest = onDismissRequest,
@@ -2545,14 +2584,16 @@ private fun EpisodeStaggeredItem(
     }
 }
 
-// 抽屉铺满整个 overlay 视口，从 (0,0) 起绘。抽屉本体靠内部 Box 的 CenterEnd 对齐贴右。
-private class FillViewportPositionProvider : PopupPositionProvider {
+// 抽屉铺满整个 overlay 视口，从视口在宿主窗口内的原点起绘。抽屉本体靠内部 Box 的 CenterEnd 对齐贴右。
+private class FillViewportPositionProvider(
+    private val windowOrigin: IntOffset,
+) : PopupPositionProvider {
     override fun calculatePosition(
         anchorBounds: IntRect,
         windowSize: IntSize,
         layoutDirection: LayoutDirection,
         popupContentSize: IntSize,
-    ): IntOffset = IntOffset(0, 0)
+    ): IntOffset = windowOrigin
 }
 
 @Composable
@@ -2682,8 +2723,10 @@ private fun PlayerOverlayMenuPopup(
     overlayViewportSize: IntSize,
     content: @Composable () -> Unit,
 ) {
-    val positionProvider = remember(overlayViewportSize) {
-        PlayerOverlayMenuPositionProvider(overlayViewportSize)
+    val windowOrigin = LocalOverlayWindowOrigin.current
+    val effectiveOrigin = playerOverlayViewportOrigin(windowOrigin, overlayViewportSize)
+    val positionProvider = remember(overlayViewportSize, effectiveOrigin) {
+        PlayerOverlayMenuPositionProvider(overlayViewportSize, effectiveOrigin)
     }
     Popup(
         popupPositionProvider = positionProvider,
@@ -2715,6 +2758,7 @@ private fun DropdownScrollColumn(
 
 private class PlayerOverlayMenuPositionProvider(
     private val overlayViewportSize: IntSize,
+    private val windowOrigin: IntOffset,
 ) : PopupPositionProvider {
     override fun calculatePosition(
         anchorBounds: IntRect,
@@ -2728,14 +2772,25 @@ private class PlayerOverlayMenuPositionProvider(
             visibleWindowWidth = visibleWindowSize.width,
             menuWidth = popupContentSize.width,
             layoutDirection = layoutDirection,
+            visibleWindowLeft = windowOrigin.x,
         )
         val y = playerOverlayMenuVerticalPosition(
             anchorBounds = anchorBounds,
             visibleWindowHeight = visibleWindowSize.height,
             menuHeight = popupContentSize.height,
+            visibleWindowTop = windowOrigin.y,
         )
         return IntOffset(x, y)
     }
+}
+
+internal fun playerOverlayViewportOrigin(
+    windowOrigin: IntOffset,
+    overlayViewportSize: IntSize,
+): IntOffset = if (overlayViewportSize.width > 0 && overlayViewportSize.height > 0) {
+    windowOrigin
+} else {
+    IntOffset.Zero
 }
 
 internal fun playerOverlayMenuHorizontalPosition(
@@ -2743,6 +2798,7 @@ internal fun playerOverlayMenuHorizontalPosition(
     visibleWindowWidth: Int,
     menuWidth: Int,
     layoutDirection: LayoutDirection,
+    visibleWindowLeft: Int = 0,
 ): Int {
     if (visibleWindowWidth <= 0) return anchorBounds.left
     val preferred = if (layoutDirection == LayoutDirection.Ltr) {
@@ -2750,24 +2806,28 @@ internal fun playerOverlayMenuHorizontalPosition(
     } else {
         anchorBounds.right - menuWidth
     }
-    return preferred.coerceIn(0, (visibleWindowWidth - menuWidth).coerceAtLeast(0))
+    val maxLeft = visibleWindowLeft + (visibleWindowWidth - menuWidth).coerceAtLeast(0)
+    return preferred.coerceIn(visibleWindowLeft, maxLeft)
 }
 
 internal fun playerOverlayMenuVerticalPosition(
     anchorBounds: IntRect,
     visibleWindowHeight: Int,
     menuHeight: Int,
+    visibleWindowTop: Int = 0,
 ): Int {
     if (visibleWindowHeight <= 0) return anchorBounds.top - menuHeight
     val above = anchorBounds.top - menuHeight
     val below = anchorBounds.bottom
-    val maxTop = (visibleWindowHeight - menuHeight).coerceAtLeast(0)
-    return if (above >= 0) {
+    val maxTop = visibleWindowTop + (visibleWindowHeight - menuHeight).coerceAtLeast(0)
+    return if (above >= visibleWindowTop) {
         above
     } else {
-        below.coerceIn(0, maxTop)
+        below.coerceIn(visibleWindowTop, maxTop)
     }
 }
+
+internal fun playerShowsPauseAction(state: PlayerState): Boolean = state == PlayerState.Playing
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable

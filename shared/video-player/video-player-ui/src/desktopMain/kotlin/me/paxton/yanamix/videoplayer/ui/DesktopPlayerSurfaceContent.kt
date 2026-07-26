@@ -14,6 +14,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInWindow
 import java.awt.KeyboardFocusManager
@@ -24,6 +25,7 @@ import me.paxton.yanamix.videoplayer.api.PlayerBufferingState
 import me.paxton.yanamix.videoplayer.api.PlayerError
 import me.paxton.yanamix.videoplayer.api.PlayerMedia
 import me.paxton.yanamix.videoplayer.api.PlayerPosition
+import me.paxton.yanamix.videoplayer.api.PlayerRenderPath
 import me.paxton.yanamix.videoplayer.api.PlayerState
 import me.paxton.yanamix.videoplayer.api.PlayerTracks
 import me.paxton.yanamix.videoplayer.api.PlaybackSpeed
@@ -31,10 +33,13 @@ import me.paxton.yanamix.videoplayer.api.SelectedTrackState
 import me.paxton.yanamix.videoplayer.ui.fullscreen.Win32PlayerFullscreenController
 
 /**
- * 桌面端播放器 Surface 内容。
+ * 桌面端播放器 Surface 内容——按后端渲染路径二选一：
  *
- * mpv `--wid` 绑定应用页面区域内的 AWT child window；播放器控制组件仍使用透明
- * overlay 叠加在视频上，但 overlay bounds 只跟随本页面区域，不再覆盖整个应用客户区。
+ * - Compose 画布路径（MediaMP Render API 等，capabilities.renderPaths 含 ComposeCanvas 且宿主
+ *   注入了 videoSurface）：视频是 Compose 场景内的普通 draw call，视频/弹幕/控制层在**主窗口**
+ *   同一 Box 内叠加（与 Android 端同构），无独立 Overlay 窗口、无 Win32 hack。
+ * - child window 路径（现有 mpv `--wid` 后端）：mpv 绑定应用页面区域内的 AWT child window；
+ *   播放器控制组件使用透明 overlay 窗口叠加在视频上，overlay bounds 跟随本页面区域。
  */
 @Composable
 internal actual fun PlatformPlayerSurfaceContent(
@@ -74,6 +79,255 @@ internal actual fun PlatformPlayerSurfaceContent(
     @Suppress("UNUSED_PARAMETER") speedBoost: PlayerSpeedBoostController?,
     // 电量百分比：桌面端未接入电量能力（其 actual 恒为 null），故接收即忽略，不向 overlay 转发。
     @Suppress("UNUSED_PARAMETER") batteryPercent: Int?,
+    currentSpeed: PlaybackSpeed,
+    onSpeedSelected: ((Float) -> Unit)?,
+    videoSurface: (@Composable (MediaPlayer, Modifier) -> Unit)?,
+) {
+    val composeCanvasCapable =
+        PlayerRenderPath.ComposeCanvas in player.capabilities.surfaceCapabilities.renderPaths
+    if (composeCanvasCapable && videoSurface != null) {
+        DesktopComposeCanvasPlayerContent(
+            player = player,
+            media = media,
+            state = state,
+            position = position,
+            buffering = buffering,
+            tracks = tracks,
+            selected = selected,
+            commandError = commandError,
+            hasRenderedFirstFrame = hasRenderedFirstFrame,
+            onSurfaceError = onSurfaceError,
+            onExit = onExit,
+            onPlayPause = onPlayPause,
+            onSeek = onSeek,
+            onStop = onStop,
+            onVideoSelected = onVideoSelected,
+            onAudioSelected = onAudioSelected,
+            onSubtitleSelected = onSubtitleSelected,
+            onSourceSelected = onSourceSelected,
+            onToggleStats = onToggleStats,
+            isFullscreen = isFullscreen,
+            onToggleFullscreen = onToggleFullscreen,
+            logoUrl = logoUrl,
+            episodeLabel = episodeLabel,
+            showEpisodeNavigation = showEpisodeNavigation,
+            onPlayPrevious = onPlayPrevious,
+            onPlayNext = onPlayNext,
+            episodeContext = episodeContext,
+            onPlayEpisode = onPlayEpisode,
+            danmakuContent = danmakuContent,
+            danmakuPanelContent = danmakuPanelContent,
+            danmakuIconState = danmakuIconState,
+            interactionOptions = interactionOptions,
+            currentSpeed = currentSpeed,
+            onSpeedSelected = onSpeedSelected,
+            videoSurface = videoSurface,
+        )
+    } else {
+        DesktopChildWindowPlayerContent(
+            player = player,
+            media = media,
+            state = state,
+            position = position,
+            buffering = buffering,
+            tracks = tracks,
+            selected = selected,
+            commandError = commandError,
+            hasRenderedFirstFrame = hasRenderedFirstFrame,
+            onSurfaceError = onSurfaceError,
+            onExit = onExit,
+            onPlayPause = onPlayPause,
+            onSeek = onSeek,
+            onStop = onStop,
+            onVideoSelected = onVideoSelected,
+            onAudioSelected = onAudioSelected,
+            onSubtitleSelected = onSubtitleSelected,
+            onSourceSelected = onSourceSelected,
+            onToggleStats = onToggleStats,
+            isFullscreen = isFullscreen,
+            onToggleFullscreen = onToggleFullscreen,
+            logoUrl = logoUrl,
+            episodeLabel = episodeLabel,
+            showEpisodeNavigation = showEpisodeNavigation,
+            onPlayPrevious = onPlayPrevious,
+            onPlayNext = onPlayNext,
+            episodeContext = episodeContext,
+            onPlayEpisode = onPlayEpisode,
+            danmakuContent = danmakuContent,
+            danmakuPanelContent = danmakuPanelContent,
+            danmakuIconState = danmakuIconState,
+            interactionOptions = interactionOptions,
+            currentSpeed = currentSpeed,
+            onSpeedSelected = onSpeedSelected,
+        )
+    }
+}
+
+/**
+ * Compose 画布渲染路径（MediaMP Render API）：主窗口内 Box 叠加，结构与 Android 端一致——
+ * 底层视频画布、中层弹幕、上层 PlayerOverlayContent（现有控制 UI 原样复用，无独立窗口）。
+ *
+ * surface 协议经 [BindPlayerSurfaceRequest] 以 [me.paxton.yanamix.videoplayer.api.DesktopComposeCanvasPlayerSurface]
+ * 标记 surface 履行：进入组合即 bindSurface（触发宿主 SurfaceChanged→autoplay 链），离开组合
+ * unbind。视频画布本身的渲染绑定由注入的 videoSurface Composable 在其组合生命周期内完成。
+ */
+@Composable
+private fun DesktopComposeCanvasPlayerContent(
+    player: MediaPlayer,
+    media: PlayerMedia,
+    state: PlayerState,
+    position: PlayerPosition,
+    buffering: PlayerBufferingState,
+    tracks: PlayerTracks,
+    selected: SelectedTrackState,
+    commandError: PlayerError?,
+    hasRenderedFirstFrame: Boolean,
+    onSurfaceError: (PlayerError) -> Unit,
+    onExit: () -> Unit,
+    onPlayPause: () -> Unit,
+    onSeek: (Duration) -> Unit,
+    onStop: () -> Unit,
+    onVideoSelected: (me.paxton.yanamix.videoplayer.api.PlayerVideoTrack) -> Unit,
+    onAudioSelected: (me.paxton.yanamix.videoplayer.api.PlayerAudioTrack) -> Unit,
+    onSubtitleSelected: (me.paxton.yanamix.videoplayer.api.PlayerSubtitleTrack?) -> Unit,
+    onSourceSelected: (me.paxton.yanamix.videoplayer.api.PlayerMediaSource) -> Unit,
+    onToggleStats: (() -> Unit)?,
+    isFullscreen: Boolean,
+    onToggleFullscreen: (() -> Unit)?,
+    logoUrl: String?,
+    episodeLabel: String?,
+    showEpisodeNavigation: Boolean,
+    onPlayPrevious: (() -> Unit)?,
+    onPlayNext: (() -> Unit)?,
+    episodeContext: me.paxton.yanamix.videoplayer.api.PlayerEpisodeContext?,
+    onPlayEpisode: ((String) -> Unit)?,
+    danmakuContent: (@Composable () -> Unit)?,
+    danmakuPanelContent: (@Composable () -> Unit)?,
+    danmakuIconState: PlayerDanmakuIconState,
+    interactionOptions: PlayerOverlayInteractionOptions,
+    currentSpeed: PlaybackSpeed,
+    onSpeedSelected: ((Float) -> Unit)?,
+    videoSurface: @Composable (MediaPlayer, Modifier) -> Unit,
+) {
+    // 标记 surface：进入组合即绑定（宿主 autoplay 链依赖 SurfaceChanged），离开组合解绑。
+    val surfaceRequest = remember(player) {
+        me.paxton.yanamix.videoplayer.api.PlayerSurfaceRequest(
+            surface = me.paxton.yanamix.videoplayer.api.DesktopComposeCanvasPlayerSurface(),
+        )
+    }
+    BindPlayerSurfaceRequest(
+        player = player,
+        request = surfaceRequest,
+        onError = onSurfaceError,
+    )
+
+    // 视频区域背景恒黑：与视频 letterbox 边一致（页面主题色只适合无视频的加载态，这里视频
+    // 画布常驻，黑底避免视频比例与容器不同时露出主题色边条）。
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color.Black),
+    ) {
+        videoSurface(player, Modifier.fillMaxSize())
+
+        // MediaMP keeps the last shared texture alive while a new source is loading. Mask it until the
+        // new epoch reports its first decoded frame, matching the existing mpv child-window mask and
+        // preventing the previous episode from remaining frozen on screen during an in-place switch.
+        if (shouldMaskComposeCanvasFrame(hasRenderedFirstFrame)) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black),
+            )
+        }
+
+        // 弹幕层：视频之上、控件之下（与 Android 端同序）。
+        danmakuContent?.invoke()
+
+        PlayerOverlayContent(
+            state = state,
+            position = position,
+            buffering = composeCanvasBufferingState(buffering, hasRenderedFirstFrame),
+            tracks = tracks,
+            selected = selected,
+            sources = media.sources,
+            commandError = commandError,
+            onPlayPause = onPlayPause,
+            onSeek = onSeek,
+            onStop = onStop,
+            onExit = onExit,
+            onVideoSelected = onVideoSelected,
+            onAudioSelected = onAudioSelected,
+            onSubtitleSelected = onSubtitleSelected,
+            onSourceSelected = onSourceSelected,
+            onToggleStats = onToggleStats,
+            isFullscreen = isFullscreen,
+            onToggleFullscreen = onToggleFullscreen,
+            logoUrl = logoUrl,
+            episodeLabel = episodeLabel,
+            showEpisodeNavigation = showEpisodeNavigation,
+            onPlayPrevious = onPlayPrevious,
+            onPlayNext = onPlayNext,
+            episodeContext = episodeContext,
+            onPlayEpisode = onPlayEpisode,
+            danmakuPanelContent = danmakuPanelContent,
+            danmakuIconState = danmakuIconState,
+            interactionOptions = interactionOptions,
+            currentSpeed = currentSpeed,
+            onSpeedSelected = onSpeedSelected,
+            modifier = Modifier.fillMaxSize(),
+        )
+    }
+}
+
+internal fun shouldMaskComposeCanvasFrame(hasRenderedFirstFrame: Boolean): Boolean = !hasRenderedFirstFrame
+
+internal fun composeCanvasBufferingState(
+    buffering: PlayerBufferingState,
+    hasRenderedFirstFrame: Boolean,
+): PlayerBufferingState = if (hasRenderedFirstFrame) {
+    buffering
+} else {
+    buffering.copy(isBuffering = true)
+}
+
+/**
+ * 现有 mpv `--wid` child window 路径（原 PlatformPlayerSurfaceContent 主体，逻辑不变）。
+ */
+@Composable
+private fun DesktopChildWindowPlayerContent(
+    player: MediaPlayer,
+    media: PlayerMedia,
+    state: PlayerState,
+    position: PlayerPosition,
+    buffering: PlayerBufferingState,
+    tracks: PlayerTracks,
+    selected: SelectedTrackState,
+    commandError: PlayerError?,
+    hasRenderedFirstFrame: Boolean,
+    onSurfaceError: (PlayerError) -> Unit,
+    onExit: () -> Unit,
+    onPlayPause: () -> Unit,
+    onSeek: (Duration) -> Unit,
+    onStop: () -> Unit,
+    onVideoSelected: (me.paxton.yanamix.videoplayer.api.PlayerVideoTrack) -> Unit,
+    onAudioSelected: (me.paxton.yanamix.videoplayer.api.PlayerAudioTrack) -> Unit,
+    onSubtitleSelected: (me.paxton.yanamix.videoplayer.api.PlayerSubtitleTrack?) -> Unit,
+    onSourceSelected: (me.paxton.yanamix.videoplayer.api.PlayerMediaSource) -> Unit,
+    onToggleStats: (() -> Unit)?,
+    isFullscreen: Boolean,
+    onToggleFullscreen: (() -> Unit)?,
+    logoUrl: String?,
+    episodeLabel: String?,
+    showEpisodeNavigation: Boolean,
+    onPlayPrevious: (() -> Unit)?,
+    onPlayNext: (() -> Unit)?,
+    episodeContext: me.paxton.yanamix.videoplayer.api.PlayerEpisodeContext?,
+    onPlayEpisode: ((String) -> Unit)?,
+    danmakuContent: (@Composable () -> Unit)?,
+    danmakuPanelContent: (@Composable () -> Unit)?,
+    danmakuIconState: PlayerDanmakuIconState,
+    interactionOptions: PlayerOverlayInteractionOptions,
     currentSpeed: PlaybackSpeed,
     onSpeedSelected: ((Float) -> Unit)?,
 ) {

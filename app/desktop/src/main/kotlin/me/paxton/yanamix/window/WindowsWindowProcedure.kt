@@ -33,14 +33,16 @@ import java.awt.Window
 internal fun installWindowsCustomTitleBar(
     window: Window,
     hitState: WindowsCaptionHitState,
+    onInteractiveResizeChanged: (Boolean) -> Unit = {},
 ): AutoCloseable? {
     if (!System.getProperty("os.name").orEmpty().lowercase().contains("win")) return null
-    return WindowsCustomTitleBar(window, hitState)
+    return WindowsCustomTitleBar(window, hitState, onInteractiveResizeChanged)
 }
 
 private class WindowsCustomTitleBar(
     window: Window,
     private val hitState: WindowsCaptionHitState,
+    private val onInteractiveResizeChanged: (Boolean) -> Unit,
 ) : AutoCloseable {
     private val user32 = ExtendedUser32.INSTANCE
     private val parentHandle = HWND(Native.getWindowPointer(window))
@@ -223,6 +225,18 @@ private class WindowsCustomTitleBar(
                     user32.CallWindowProc(previous, hwnd, uMsg, wParam, lParam)
                 }
 
+                Win32.WM_ENTERSIZEMOVE -> {
+                    // 只跟随 Windows 明确的交互 resize 生命周期；不使用固定延时猜测拖拽是否结束。
+                    // MediaMP 主 Compose 画布据此暂停 D3D11/D3D12 纹理互操作，避免每个边框帧都重配 GPU surface。
+                    onInteractiveResizeChanged(true)
+                    user32.CallWindowProc(previous, hwnd, uMsg, wParam, lParam)
+                }
+
+                Win32.WM_EXITSIZEMOVE -> {
+                    onInteractiveResizeChanged(false)
+                    user32.CallWindowProc(previous, hwnd, uMsg, wParam, lParam)
+                }
+
                 else -> user32.CallWindowProc(previous, hwnd, uMsg, wParam, lParam)
             }
         }
@@ -231,7 +245,7 @@ private class WindowsCustomTitleBar(
             // NCCALCSIZE_PARAMS 的首个成员 rgrc[0] 是建议的新窗口矩形（偏移 0），按 RECT 直接读写即可。
             val rect = Structure.newInstance(RECT::class.java, Win32.pointer(lParam.toLong()))
             rect.read()
-            if (isMaximized()) {
+            if (isMaximized() && hasResizableFrame()) {
                 // 最大化时系统把窗口向外扩展一圈边框并略微移出屏幕，需向内收缩等量边框，
                 // 否则客户区内容会被裁剪到屏幕外（含任务栏一侧）。
                 val dpi: UINT = user32.GetDpiForWindow(parentHandle)

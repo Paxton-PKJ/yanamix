@@ -453,14 +453,48 @@ class DetailsStateHolderTest {
         assertIs<DetailsUiState.Content>(holder.state.value)
     }
 
-    private fun holderWith(scope: TestScope, repo: MutableMediaRepository): DetailsStateHolder =
+    @Test
+    fun playbackProgressRefreshOnReturnKeepsExistingDetailsVisible() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val scope = TestScope(dispatcher)
+        val repo = MutableMediaRepository(movieDetail())
+        val changeBus = TestDataChangeBus()
+        val holder = holderWith(scope, repo, changeBus)
+        scope.advanceUntilIdle()
+        val before = assertIs<DetailsUiState.Content>(holder.state.value)
+
+        val gate = CompletableDeferred<Unit>()
+        repo.detail = repo.detail.copy(title = "Updated after playback")
+        repo.gate = gate
+        changeBus.emit(DataChangeEvent.PlaybackProgressChanged(repo.detail.ref))
+        scope.runCurrent()
+        holder.onVisible()
+        scope.runCurrent()
+
+        val refreshing = assertIs<DetailsUiState.Content>(holder.state.value)
+        assertEquals(before.detail.title, refreshing.detail.title)
+        assertTrue(refreshing.isRefreshing)
+
+        gate.complete(Unit)
+        scope.advanceUntilIdle()
+
+        val updated = assertIs<DetailsUiState.Content>(holder.state.value)
+        assertEquals("Updated after playback", updated.detail.title)
+        assertEquals(false, updated.isRefreshing)
+    }
+
+    private fun holderWith(
+        scope: TestScope,
+        repo: MutableMediaRepository,
+        dataChangeBus: DataChangeBus = TestDataChangeBus(),
+    ): DetailsStateHolder =
         DetailsStateHolder(
             mediaRepo = repo,
             playbackUseCase = FakePlaybackUseCase(),
             resolvePlaybackTargetUseCase = FakeResolvePlaybackTargetUseCase(null, repo.detail.ref),
             trackSelectionRepository = RecordingTrackSelectionRepository(),
             mediaUserDataUseCase = RecordingMediaUserDataUseCase(),
-            dataChangeBus = TestDataChangeBus(),
+            dataChangeBus = dataChangeBus,
             ref = repo.detail.ref,
             requestedPlaybackTargetRef = null,
             scope = scope,
@@ -641,7 +675,9 @@ class DetailsStateHolderTest {
     }
 
     private class TestDataChangeBus : DataChangeBus {
-        private val _events = MutableSharedFlow<DataChangeEvent>()
+        // DataChangeBus.emit 是非挂起 API；测试总线需要与生产总线一样提供即时发送缓冲，避免 tryEmit
+        // 在 StandardTestDispatcher 尚未恢复 collector 的同一调度片内丢弃事件。
+        private val _events = MutableSharedFlow<DataChangeEvent>(extraBufferCapacity = 1)
         override val events: SharedFlow<DataChangeEvent> = _events
         override fun emit(event: DataChangeEvent) {
             _events.tryEmit(event)

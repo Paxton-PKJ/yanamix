@@ -546,11 +546,13 @@ fun YanamixNavigationScaffold(
                 ) {
                     // 页面面板左上 / 左下角为圆角，并向左偏移 overlap 伸入侧边栏，
                     // 圆角缺口处露出底下的侧边栏色，形成页面圆角嵌入侧边栏的边界效果。
-                    val overlap = NavigationContentCornerRadius
+                    // 全屏只改几何取值，不切换 Scaffold/Row/Surface/content 调用结构；播放器因此保持同一
+                    // composition identity。隐藏导航时 overlap/top inset 必须归零，让内容拿到完整客户区。
+                    val overlap = if (showNavigation) NavigationContentCornerRadius else 0.dp
                     // 横屏返回入口已下沉到各 NavDisplay 条目内部（PageBackAction），随页面一起横向滑动
                     // （见 ADR-0022 修订注记）。壳层内容区只下发基础 contentTopInset（桌面=标题栏高度，
                     // 避开 ADR-0020 标题拖拽带）；返回浮层与其顶部避让由页面内 PageBackAction 自行叠加。
-                    val contentTop = contentTopInset
+                    val contentTop = if (showNavigation) contentTopInset else 0.dp
                     Surface(
                         modifier = Modifier
                             .fillMaxHeight()

@@ -89,6 +89,7 @@ internal object Win32 {
     // 窗口样式
     const val WS_CAPTION: Int = 0x00C00000
     const val WS_THICKFRAME: Int = 0x00040000
+    const val WS_MAXIMIZE: Int = 0x01000000
 
     // 系统度量
     const val SM_CXFRAME: Int = 32
@@ -102,6 +103,7 @@ internal object Win32 {
     const val MONITOR_DEFAULTTONEAREST: Int = 0x00000002
 
     // ShowWindow / WINDOWPLACEMENT.showCmd
+    const val SW_SHOWNORMAL: Int = 1
     const val SW_SHOWMAXIMIZED: Int = 3
 
     // SetWindowPos 标志
@@ -115,6 +117,8 @@ internal object Win32 {
     const val WM_NCCALCSIZE: Int = 0x0083
     const val WM_NCHITTEST: Int = 0x0084
     const val WM_WINDOWPOSCHANGED: Int = 0x0047
+    const val WM_ENTERSIZEMOVE: Int = 0x0231
+    const val WM_EXITSIZEMOVE: Int = 0x0232
 
     /** lParam 低 16 位，按有符号短整型解释（多显示器下坐标可能为负）。 */
     fun loWordSigned(value: Long): Int = (value and 0xFFFF).toShort().toInt()

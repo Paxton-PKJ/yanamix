@@ -12,6 +12,8 @@ fun SettingsRoute(
     onNavigateToInteraction: () -> Unit,
     onNavigateToDanmaku: () -> Unit,
     onNavigateToAggregation: () -> Unit,
+    // 播放器子页入口（桌面播放后端选择）。null=当前端不提供，主页整行隐藏。
+    onNavigateToPlayerBackend: (() -> Unit)? = null,
 ) {
     val state by holder.state.collectAsState()
 
@@ -24,6 +26,7 @@ fun SettingsRoute(
         onNavigateToInteraction = onNavigateToInteraction,
         onNavigateToDanmaku = onNavigateToDanmaku,
         onNavigateToAggregation = onNavigateToAggregation,
+        onNavigateToPlayerBackend = onNavigateToPlayerBackend,
         onClearCache = holder::clearCache,
     )
 }

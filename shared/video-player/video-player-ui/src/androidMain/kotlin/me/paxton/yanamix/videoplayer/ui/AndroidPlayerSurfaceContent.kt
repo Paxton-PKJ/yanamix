@@ -68,6 +68,8 @@ internal actual fun PlatformPlayerSurfaceContent(
     batteryPercent: Int?,
     currentSpeed: PlaybackSpeed,
     onSpeedSelected: ((Float) -> Unit)?,
+    // Compose 画布视频注入：Android 端当前后端均走 SurfaceView 原生路径，接收即忽略。
+    @Suppress("UNUSED_PARAMETER") videoSurface: (@Composable (MediaPlayer, Modifier) -> Unit)?,
 ) {
     Box(
         modifier = Modifier

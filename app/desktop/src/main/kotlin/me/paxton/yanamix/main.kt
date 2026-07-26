@@ -1,9 +1,15 @@
 package me.paxton.yanamix
 
+import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Window
@@ -17,15 +23,25 @@ import me.paxton.yanamix.appshell.DesktopWindowChromeOverlay
 import me.paxton.yanamix.appshell.PlatformDiagnosticsConfig
 import me.paxton.yanamix.appshell.PlayerBackendDiagnosticsConfig
 import me.paxton.yanamix.appshell.YanamixApp
+import me.paxton.yanamix.data.player.PlayerBackendChoice
+import me.paxton.yanamix.data.player.PlayerBackendSettingsRepository
 import me.paxton.yanamix.datasource.emby.embyDatasourceModule
 import me.paxton.yanamix.platform.desktop.desktopPlatformModule
+import me.paxton.yanamix.player.SettingsDrivenMediaPlayerFactory
 import me.paxton.yanamix.ui.adaptive.InputMode
 import me.paxton.yanamix.ui.adaptive.UiFormFactor
-import me.paxton.yanamix.videoplayer.backend.mpv.mpvPlayerBackendModule
+import me.paxton.yanamix.videoplayer.api.MediaPlayer
+import me.paxton.yanamix.videoplayer.api.MediaPlayerFactory
+import me.paxton.yanamix.videoplayer.backend.mediamp.MediampVideoSurface
+import me.paxton.yanamix.videoplayer.backend.mediamp.mediampMediaPlayerFactory
+import me.paxton.yanamix.videoplayer.backend.mpv.MpvMediaPlayerFactory
 import me.paxton.yanamix.window.CaptionRect
 import me.paxton.yanamix.window.DesktopWindowGeometryStore
 import me.paxton.yanamix.window.WindowsCaptionHitState
+import me.paxton.yanamix.window.WindowsComposeFullscreenController
 import me.paxton.yanamix.window.installWindowsCustomTitleBar
+import org.koin.dsl.bind
+import org.koin.dsl.module
 import java.awt.Dimension
 import java.io.FileDescriptor
 import java.io.FileOutputStream
@@ -37,6 +53,35 @@ private val DesktopDefaultWindowDpSize = DpSize(1280.dp, 800.dp)
 private val DesktopLandscapeUiMinimumWidth = 600.dp
 // 拖拽缩放会连续改 size；防抖后再写盘，关闭时再立刻落盘一次，避免丢最后一次尺寸。
 private const val WindowSizePersistDebounceMs = 400L
+
+/**
+ * 桌面播放后端在**应用内「设置 → 播放器」**切换（持久化于 SettingsStore），下次进入播放页生效。
+ * 新旧后端共存：
+ * - MediaMP（默认）：mpv Render API 后端，视频渲染在主窗口 Compose 画布内，控制层为主窗口内
+ *   普通覆盖层（无独立 Overlay 窗口）。
+ * - mpv：既有 mpv `--wid` child window 后端 + 透明 Overlay 窗口（完整保留，可随时切回）。
+ *
+ * [resolveDesktopBackendOverride] 为调试逃生口：`-Dyanamix.player.backend=mpv|mediamp` 显式设置时
+ * 优先于应用内设置（返回 null 表示未指定，走应用内设置）。
+ */
+private fun resolveDesktopBackendOverride(): PlayerBackendChoice? {
+    val configured = System.getProperty("yanamix.player.backend")?.trim()?.lowercase()
+    val override = when (configured) {
+        "mpv" -> PlayerBackendChoice.Mpv
+        "mediamp" -> PlayerBackendChoice.Mediamp
+        null, "" -> null
+        else -> {
+            // 显式暴露配置错误而非静默吞掉；返回 null 交回应用内设置，保证应用可用。
+            System.err.println("[Yanamix] 未知的 yanamix.player.backend=$configured，忽略该覆盖，改用应用内设置。")
+            null
+        }
+    }
+    System.err.println(
+        "[Yanamix] player backend override = ${override ?: "<none, use in-app setting>"} " +
+            "(yanamix.player.backend=${configured ?: "<unset>"})",
+    )
+    return override
+}
 
 fun main() {
     // Java 18+ 起 stdout.encoding 与 file.encoding 解耦：Windows 上标准输出/错误流默认仍按控制台代码页
@@ -55,6 +100,13 @@ private fun launchDesktopApp() = application {
         DesktopWindowGeometryStore.loadSize(DesktopMinimumWindowDpSize) ?: DesktopDefaultWindowDpSize
     }
     val windowState = rememberWindowState(size = initialWindowSize)
+    val backendOverride = remember { resolveDesktopBackendOverride() }
+    val appScope = rememberCoroutineScope()
+    // 当前活跃后端（供全屏策略与诊断分流用）：初值取覆盖或默认 MediaMP；委托工厂每次创建播放器时
+    // 经 onBackendActivated 回写实际所用后端。用可变状态而非固定值，才能让「设置里切了 mpv、下次进
+    // 播放页」后，全屏改走 mpv 的 Win32 控制器（不再误切 WindowPlacement）。
+    var activeBackend by remember { mutableStateOf(backendOverride ?: PlayerBackendChoice.Mediamp) }
+    var interactiveWindowResize by remember { mutableStateOf(false) }
     // 保留标准（非 undecorated）窗口框架：让 DWM 继续提供最小化/最大化/还原动画、Aero Snap、
     // 阴影与原生边缘缩放；标题栏的隐藏与拖拽/缩放命中改由自定义窗口过程接管（见 ADR-0020）。
     Window(
@@ -82,7 +134,11 @@ private fun launchDesktopApp() = application {
         val hitState = remember { WindowsCaptionHitState() }
         DisposableEffect(window) {
             val handle = try {
-                installWindowsCustomTitleBar(window, hitState)
+                installWindowsCustomTitleBar(
+                    window = window,
+                    hitState = hitState,
+                    onInteractiveResizeChanged = { interactiveWindowResize = it },
+                )
             } catch (t: Throwable) {
                 // 显式暴露失败原因而非静默吞掉：接管失败时窗口回退为系统标准标题栏（可见、可用），
                 // 不伪造成功，也不让应用崩溃。
@@ -90,17 +146,73 @@ private fun launchDesktopApp() = application {
                 t.printStackTrace()
                 null
             }
-            onDispose { handle?.close() }
+            onDispose {
+                interactiveWindowResize = false
+                handle?.close()
+            }
+        }
+
+        val mediampFullscreenController = remember(window) {
+            WindowsComposeFullscreenController(window)
+        }
+        DisposableEffect(mediampFullscreenController) {
+            onDispose {
+                if (mediampFullscreenController.isFullscreen) {
+                    mediampFullscreenController.apply(false)
+                }
+            }
         }
 
         val platformModule = remember { desktopPlatformModule() }
         val datasourceModule = remember { embyDatasourceModule() }
-        val playerBackendModule = remember { mpvPlayerBackendModule() }
+        // 后端选择改由应用内「设置 → 播放器」驱动：装配唯一的委托工厂，两后端实例都持有，
+        // createPlayer 时按持久化设置（或调试覆盖）委托对应后端，并回写 activeBackend 供全屏/诊断分流。
+        // repository 由 YanamixApp 内 playerBackendSettingsModule 提供，与本模块同一 Koin 容器，故可 get()。
+        val playerBackendModule = remember {
+            module {
+                single<MediaPlayerFactory> {
+                    SettingsDrivenMediaPlayerFactory(
+                        repository = get<PlayerBackendSettingsRepository>(),
+                        mediampFactory = mediampMediaPlayerFactory(),
+                        mpvFactory = MpvMediaPlayerFactory(),
+                        overrideChoice = backendOverride,
+                        onBackendActivated = { activeBackend = it },
+                        observeScope = appScope,
+                    )
+                } bind MediaPlayerFactory::class
+            }
+        }
+        val playerBackendDiagnostics = remember(activeBackend) {
+            when (activeBackend) {
+                PlayerBackendChoice.Mediamp -> PlayerBackendDiagnosticsConfig.mediamp()
+                PlayerBackendChoice.Mpv -> PlayerBackendDiagnosticsConfig.mpv()
+            }
+        }
+        // 视频画布注入始终传 MediaMP 画布：桌面播放器 UI 按 player.capabilities.renderPaths 分流——
+        // mediamp（ComposeCanvas）才调用它在主窗口内渲染；mpv（DesktopChildWindow）走 --wid + 透明
+        // Overlay 窗口路径、根本不调用它。故无论当前设置为何都可安全注入，无需随后端切换重建。
+        val playerVideoSurface: (@Composable (MediaPlayer, Modifier) -> Unit) =
+            { player, modifier ->
+                // MediaMP surface 必须在 WM_ENTERSIZEMOVE/WM_EXITSIZEMOVE 全程保持挂载：依赖侧会
+                // 继续用既有 ring 出帧并缩放到当前 Canvas，尺寸稳定后才同步最终 ring，避免黑屏及逐帧重建。
+                if (shouldRenderMediampVideoSurface(interactiveWindowResize)) {
+                    MediampVideoSurface(player, modifier)
+                }
+            }
+        // 全屏策略按**当前活跃后端**分流：MediaMP 视频在主窗口 Compose 树内，使用非独占 Win32
+        // 无边框铺满（保留/恢复完整 WINDOWPLACEMENT）；mpv 维持既有 Win32PlayerFullscreenController，此处空实现
+        // 不重复移窗。activeBackend 为可变状态：设置切换后下次进播放页 createPlayer 回写，全屏随之改道。
+        val onPlayerFullscreenChanged: (Boolean) -> Unit = when (activeBackend) {
+            PlayerBackendChoice.Mediamp -> { fullscreen ->
+                mediampFullscreenController.apply(fullscreen)
+            }
+            PlayerBackendChoice.Mpv -> { _ -> }
+        }
         YanamixApp(
             platformModule = platformModule,
             datasourceModule = datasourceModule,
             playerBackendModule = playerBackendModule,
-            playerBackendDiagnosticsConfig = PlayerBackendDiagnosticsConfig.mpv(),
+            playerBackendDiagnosticsConfig = playerBackendDiagnostics,
             platformDiagnosticsConfig = PlatformDiagnosticsConfig.desktop(),
             inputMode = InputMode.Pointer,
             uiFormFactor = UiFormFactor.Desktop,
@@ -115,6 +227,9 @@ private fun launchDesktopApp() = application {
                     )
                 }
             },
+            onPlayerFullscreenChanged = onPlayerFullscreenChanged,
+            playerVideoSurface = playerVideoSurface,
+            retainPlayerContentOnExit = activeBackend == PlayerBackendChoice.Mediamp,
             windowOverlay = {
                 DesktopWindowChromeOverlay(
                     isMaximized = windowState.placement == WindowPlacement.Maximized,
@@ -150,3 +265,8 @@ private fun launchDesktopApp() = application {
         )
     }
 }
+
+/** MediaMP GPU 画布在 Windows 交互移动/缩放期间也必须保持挂载。 */
+@Suppress("UNUSED_PARAMETER")
+internal fun shouldRenderMediampVideoSurface(interactiveWindowResize: Boolean): Boolean =
+    true

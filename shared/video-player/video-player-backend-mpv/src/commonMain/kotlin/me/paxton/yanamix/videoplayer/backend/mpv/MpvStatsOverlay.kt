@@ -52,8 +52,7 @@ internal fun statsOverlayFontSize(lineCount: Int): Int {
 // because the user asked for mpv's most-detailed tier, which surfaces them.
 private val MPV_STATS_OVERLAY_OSD_LINES: List<String> = listOf(
     section("File"),
-    "File: \${filename}",
-    "Format: \${file-format}   Size: \${file-size}   Title: \${media-title}",
+    "Format: \${file-format}   Size: \${file-size}",
     "Chapter: \${chapter}/\${chapters}",
     "",
     section("Playback"),

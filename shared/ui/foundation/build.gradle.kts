@@ -38,6 +38,10 @@ kotlin {
             implementation(libs.kotlin.test)
             implementation(libs.kotlinx.coroutines.test)
         }
+        desktopTest.dependencies {
+            implementation(compose.desktop.currentOs)
+            implementation("org.jetbrains.compose.ui:ui-test-junit4:${libs.versions.composeMultiplatform.get()}")
+        }
         // 字体文件导入选择器（rememberFontFilePicker）在 Android 侧用 SAF OpenDocument result launcher，
         // 需 activity-compose；桌面侧用 JDK AWT FileDialog，无需额外依赖（ADR-0034）。
         androidMain.dependencies {

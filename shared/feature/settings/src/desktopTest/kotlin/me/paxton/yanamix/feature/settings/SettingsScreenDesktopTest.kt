@@ -62,7 +62,7 @@ class SettingsScreenDesktopTest {
             ).getUnclippedBoundsInRoot()
         }
 
-        assertEquals(9, iconBounds.size)
+        assertEquals(10, iconBounds.size)
         iconBounds.forEach { bounds ->
             assertEquals(24.dp, bounds.right - bounds.left)
             assertEquals(24.dp, bounds.bottom - bounds.top)
@@ -127,6 +127,8 @@ class SettingsScreenDesktopTest {
                         onNavigateToInteraction = {},
                         onNavigateToDanmaku = {},
                         onNavigateToAggregation = {},
+                        // 桌面测试环境：提供播放器子页入口，使全入口图标断言覆盖 PlayerBackend 行。
+                        onNavigateToPlayerBackend = {},
                         onClearCache = {},
                     )
                 }

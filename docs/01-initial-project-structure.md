@@ -12,7 +12,7 @@
 - `shared` 单独放在根目录，作为 Yanamix 的 KMP 主体。
 - `shared` 内以 `domain / data / platform` 为骨架；UI、feature 各自分组到 `shared/ui/` 与 `shared/feature/`；播放业务与播放器分别独立成层 `shared/playback/` 与 `shared/video-player/`。
 - 播放相关结构借鉴 Animeko 的集中式播放器模块思路，但不直接围绕 mpv、MediaMP 或任何具体播放器后端组织业务。
-- Yanamix 自己定义 `MediaPlayer` / `PlayerMedia` / `PlayerCapabilities` 等稳定接口，阶段六默认真实后端为 mpv；MediaMP 已不再作为默认后端。
+- Yanamix 自己定义 `MediaPlayer` / `PlayerMedia` / `PlayerCapabilities` 等稳定接口；mpv 仍是跨平台真实后端基线，Windows 桌面按 v1.6 可选/默认使用 MediaMP，MediaMP 与 mpv 并存且经应用设置切换。
 - 播放 URL 解析、播放会话、进度上报、resume/watched 同步拆入 `shared/playback`，不放入具体播放器后端。
 - UI 不按 phone/tablet/tv/desktop 平台拆；按功能模块拆，运行时由 `shared/ui/adaptive` 提供的窗口/输入策略选择布局
 
@@ -136,6 +136,7 @@ Yanamix/
 │       ├── video-player-api/
 │       ├── video-player-ui/
 │       ├── video-player-backend-mpv/
+│       ├── video-player-backend-mediamp/   # v1.6：MediaMP mpv Render API 后端（Windows 桌面默认）
 │       └── video-player-backend-fake/
 ├── datasource/
 │   ├── datasource-api/
@@ -277,6 +278,7 @@ Emby/Jellyfin DTO 不放入 domain，属于 `datasource` 或 `shared/data` 的 m
 - `video-player-api`：Yanamix 自己的 `MediaPlayer` / `PlayerState` / `PlayerEvent` / `PlayerMedia` / `PlayerCapabilities` / `PlayerSurface`。所有 feature 只依赖这一层。**禁止任何后端依赖。**
 - `video-player-ui`：播放控件、进度条、音轨/字幕/清晰度面板、touch/remote/keyboard 控制 UI。依赖 `video-player-api`、`ui/foundation`、`ui/adaptive`；**禁止依赖任何具体 backend artifact、datasource 或 playback 模块**。
 - `video-player-backend-mpv`：mpv 的 `MediaPlayer` 实现。**是唯一允许直接依赖 mpv / libmpv / mpv IPC 或平台 mpv binding 的模块。** 负责把 mpv 能力映射成 Yanamix 的 `PlayerCapabilities`。
+- `video-player-backend-mediamp`（v1.6）：MediaMP（`org.openani.mediamp` mpv Render API）的 `MediaPlayer` 适配实现。**是唯一允许 import `org.openani.mediamp.*` 的模块。** Windows 桌面默认后端（视频渲染于主窗口 Compose 画布内）；与 backend-mpv 并存，经应用入口 `-Dyanamix.player.backend` 切换。依赖 Maven Central 官方发布物，版本集中在 `gradle/libs.versions.toml`。详见 `docs/mediamp-mpv/mediamp-integration.md`。
 - `video-player-backend-fake`：纯 commonMain 的内存实现，用协程模拟 position 推进，供测试与 Compose Preview。
 
 新增播放器后端的步骤只有一条：在 `shared/video-player/` 下新建 `video-player-backend-<name>/` 实现 `MediaPlayer`，并在 DI 中替换工厂注入。`video-player-api`、`video-player-ui`、`playback-resolver`、`playback-session` 和所有 feature 不动。
@@ -356,6 +358,10 @@ shared:video-player:video-player-ui
 shared:video-player:video-player-backend-mpv
   -> shared:video-player:video-player-api
   -> mpv / libmpv
+
+shared:video-player:video-player-backend-mediamp
+  -> shared:video-player:video-player-api
+  -> org.openani.mediamp (mediamp-api / mediamp-mpv, Maven Central)
 
 shared:danmaku:danmaku-ui
   -> shared:danmaku:danmaku-api
@@ -497,6 +503,7 @@ include(
     ":shared:video-player:video-player-api",
     ":shared:video-player:video-player-ui",
     ":shared:video-player:video-player-backend-mpv",
+    ":shared:video-player:video-player-backend-mediamp",
     ":shared:video-player:video-player-backend-fake",
 
     ":datasource:datasource-api",
@@ -540,3 +547,4 @@ include(
 | 2026-06-29 | v1.3 | 新增 `shared/danmaku/` 聚合模块组（danmaku-api、danmaku-ui、danmaku-source-dandanplay、danmaku-testing）；更新目录树、依赖方向图、禁止条款、settings include 草案 | 弹幕系统作为新增子系统，见 `docs/initial-changes/2026-06-29-danmaku-module-group.md`、ADR-0030、ADR-0031 |
 | 2026-06-30 | v1.4 | 新增 `danmaku-source-dandanplay-compatible` 子模块；更新目录树、依赖方向图、禁止条款、settings include 草案 | 支持兼容弹弹play协议、无需签名、baseUrl 可配的自部署弹幕源（如 danmu_api），见 `docs/initial-changes/2026-06-30-danmaku-compatible-provider.md`、ADR-0032 |
 | 2026-07-09 | v1.5 | 校准 `shared/data` 跨服务器能力描述为 ADR-0042 定稿的四界面（聚合搜索 / 聚合收藏 / 聚合历史 / 详情判同）+ 两个正交开关（全局 `aggregationEnabled` + 每服务器 `participatesInAggregation`），并明确不聚合媒体库首页 | 聚合模式已由 ADR-0042 定稿并进入实现期，原描述仅覆盖搜索与详情判同、未含收藏/历史与开关模型，见 ADR-0042、`docs/stages/changes/aggregation-mode.md` |
+| 2026-07-21 | v1.6 | 新增 `video-player-backend-mediamp` 模块（MediaMP mpv Render API 后端，Windows 桌面默认，与 backend-mpv 并存可切换）；更新目录树、模块职责、依赖方向图、settings include 草案 | 按既有预留条款（「MediaMP import 只能出现在 video-player-backend-mediamp」）落地 MediaMP 后端，视频渲染迁入主窗口 Compose 画布、去除独立 Overlay 窗口依赖；见 `docs/mediamp-mpv/mediamp-integration.md` |

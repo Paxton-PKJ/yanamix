@@ -22,6 +22,7 @@ import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.Palette
+import androidx.compose.material.icons.filled.SmartDisplay
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -59,6 +60,8 @@ fun SettingsScreen(
     onNavigateToInteraction: () -> Unit = {},
     onNavigateToDanmaku: () -> Unit = {},
     onNavigateToAggregation: () -> Unit = {},
+    // 播放器子页入口（桌面播放后端选择）。null=当前端不提供该子页（Android/TV 后端固定），入口整行隐藏。
+    onNavigateToPlayerBackend: (() -> Unit)? = null,
     onClearCache: () -> Unit,
 ) {
     val content = state as? SettingsUiState.Content ?: return
@@ -145,6 +148,22 @@ fun SettingsScreen(
         )
 
         HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp))
+
+        // 播放器入口（桌面独占）：播放后端选择子页。onNavigateToPlayerBackend 为 null（Android/TV
+        // 后端固定）时整行隐藏，镜像触摸独占设置项「无能力即不显示」的既有口径。
+        if (onNavigateToPlayerBackend != null) {
+            SettingsHomeEntryRow(
+                entry = SettingsHomeEntry.PlayerBackend,
+                title = localizedAppText(simplifiedChinese = "播放器", english = "Player"),
+                summary = localizedAppText(
+                    simplifiedChinese = "播放后端（MediaMP / mpv）",
+                    english = "Playback backend (MediaMP / mpv)",
+                ),
+                onClick = onNavigateToPlayerBackend,
+            )
+
+            HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp))
+        }
 
         // 交互与界面选项入口（子页：滑动手势 / overlay 显示项 / 长按倍速）。
         SettingsHomeEntryRow(
@@ -378,6 +397,7 @@ internal enum class SettingsHomeEntry {
     AudioLanguage,
     SubtitleLanguage,
     Cache,
+    PlayerBackend,
     Interaction,
     Danmaku,
     Aggregation,
@@ -397,6 +417,7 @@ internal val SettingsHomeEntry.icon: ImageVector
         SettingsHomeEntry.AudioLanguage -> Icons.Filled.MusicNote
         SettingsHomeEntry.SubtitleLanguage -> Icons.Filled.ClosedCaption
         SettingsHomeEntry.Cache -> Icons.Filled.DeleteSweep
+        SettingsHomeEntry.PlayerBackend -> Icons.Filled.SmartDisplay
         SettingsHomeEntry.Interaction -> Icons.Filled.Tune
         SettingsHomeEntry.Danmaku -> MingCuteIcons.DanmakuLine
         SettingsHomeEntry.Aggregation -> Icons.AutoMirrored.Filled.MergeType
