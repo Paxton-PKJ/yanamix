@@ -6,9 +6,11 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
 import me.paxton.yanamix.appshell.route.AppRoute
 import me.paxton.yanamix.domain.server.ServerProfile
 
@@ -225,9 +227,16 @@ class AppNavigationState(
     fun goBack(): Boolean {
         // 全屏播放覆盖层优先出栈（退出播放）。
         if (playerOverlay != null) {
+            val poppedPlayer: AppRoute = playerOverlay!!
             playerOverlay = null
             _lastTransition.value = NavTransition.Pop
             recompute()
+            // 延迟释放播放器 Holder，等待 pop 动画完成（典型动画时长 300ms，预留 400ms）。
+            // 避免动画期间 Holder 被销毁导致页面内容被替换成加载态。
+            holderScope.launch {
+                delay(400)
+                disposeEntry(poppedPlayer)
+            }
             return true
         }
         // 只弹当前活动标签栈；到根不跨标签（ADR-0032 §1），交还系统。
@@ -237,10 +246,14 @@ class AppNavigationState(
         // Android runtime may not provide Java's list tail-removal API; keep removal on the
         // long-supported MutableList.removeAt path.
         val popped = stack.removeAt(stack.lastIndex)
-        // 出栈即释放该条目的 feature Holder（ADR-0033 D2-A：出栈才释放，入栈保留）。
-        disposeEntry(popped)
         _lastTransition.value = NavTransition.Pop
         recompute()
+        // 延迟释放该条目的 feature Holder，等待 pop 动画完成（典型动画时长 300ms，预留 400ms）。
+        // 立即释放会导致正在滑出的页面 Holder 被销毁，状态变回 Loading，用户看到"正在加载详情..."。
+        holderScope.launch {
+            delay(400)
+            disposeEntry(popped)
+        }
         return true
     }
 
