@@ -82,6 +82,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -115,6 +116,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil3.Image
+import kotlinx.coroutines.launch
 import org.jetbrains.compose.resources.DrawableResource
 import org.jetbrains.compose.resources.painterResource
 import yanamix.shared.feature.details.generated.resources.Res
@@ -155,6 +157,7 @@ import me.paxton.yanamix.ui.foundation.component.YanamixDropdownMenuItem
 import me.paxton.yanamix.ui.foundation.component.YanamixIconButton
 import me.paxton.yanamix.ui.foundation.component.YanamixRefreshablePage
 import me.paxton.yanamix.ui.foundation.image.AsyncMediaImage
+import me.paxton.yanamix.ui.foundation.image.HeroImageLuminanceAnalyzer
 import me.paxton.yanamix.ui.foundation.image.ImageTransitionPolicy
 import me.paxton.yanamix.ui.foundation.state.ErrorState
 import me.paxton.yanamix.ui.foundation.state.LoadingState
@@ -213,6 +216,11 @@ fun DetailsScreen(
      */
     onPageBackdropChange: (String?) -> Unit = {},
     /**
+     * 顶部按钮主题回传：根据 hero 图片亮度与滚动位置动态决定悬浮按钮（返回/刷新）应使用亮色还是暗色。
+     * true = 使用亮色按钮（暗色背景），false = 使用暗色按钮（亮色背景），null = 使用主题默认色。
+     */
+    onTopButtonThemeChange: (Boolean?) -> Unit = {},
+    /**
      * 点击流派文字链 → 进入流派媒体列表。
      * 参数：所属库（可空，空时列表侧不带 ParentId，按流派名全库过滤）+ GenreRef
      * （详情仅有名称时 GenreId 用名占位，列表侧走 Genres 名过滤）。
@@ -223,7 +231,10 @@ fun DetailsScreen(
     // 非内容态（加载 / 错误）无背景图可上报：上报 null，导航壳回退纯色底（含侧边栏不透明 surface）。
     // 内容态由 DetailsContent 内按 frostedPageBackgroundEnabled 与实际图源上报。
     if (state !is DetailsUiState.Content) {
-        LaunchedEffect(state) { onPageBackdropChange(null) }
+        LaunchedEffect(state) {
+            onPageBackdropChange(null)
+            onTopButtonThemeChange(null)
+        }
     }
     when (state) {
         is DetailsUiState.Loading -> LoadingState(message = "正在加载详情…")
@@ -251,6 +262,7 @@ fun DetailsScreen(
                 contentPadding = contentPadding,
                 frostedPageBackgroundEnabled = frostedPageBackgroundEnabled,
                 onPageBackdropChange = onPageBackdropChange,
+                onTopButtonThemeChange = onTopButtonThemeChange,
                 onGenreClick = onGenreClick,
                 onCoverImageLoaded = onCoverImageLoaded,
             )
@@ -276,6 +288,7 @@ private fun DetailsContent(
     contentPadding: PaddingValues,
     frostedPageBackgroundEnabled: Boolean,
     onPageBackdropChange: (String?) -> Unit,
+    onTopButtonThemeChange: (Boolean?) -> Unit,
     onGenreClick: (LibraryId?, GenreRef) -> Unit,
     onCoverImageLoaded: ((Image) -> Unit)? = null,
 ) {
@@ -284,6 +297,7 @@ private fun DetailsContent(
     val startInset = contentPadding.calculateStartPadding(layoutDirection)
     val endInset = contentPadding.calculateEndPadding(layoutDirection)
     val bottomInset = contentPadding.calculateBottomPadding()
+    val coroutineScope = rememberCoroutineScope()
     val horizontal = Modifier.padding(start = startInset + spacingL, end = endInset + spacingL)
     val appDisplayLanguage = AppLanguageSettings.lockedDisplayLanguage
 
@@ -297,10 +311,30 @@ private fun DetailsContent(
         onPageBackdropChange(if (frostedPageBackgroundEnabled) pageBackdropUrl else null)
     }
 
+    // Hero 图片亮度分析：图片加载成功后分析顶部区域亮度，缓存结果供滚动判定使用。
+    var heroImageLuminance by remember { mutableStateOf<Float?>(null) }
+
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         val heroHeight = maxHeight * 0.55f
+        val heroHeightPx = with(LocalDensity.current) { heroHeight.toPx() }
+        val buttonAreaHeightPx = with(LocalDensity.current) { 56.dp.toPx() }
         // 页面滚动像素 → hero 背景 50% 视差（与媒体库推荐区同公式）。
         val heroParallaxScrollPx = scrollState.value.toFloat().coerceAtLeast(0f)
+
+        // 顶部按钮主题判定：滚动稳定后（debounce 200ms）根据滚动位置与图片亮度决定按钮明暗。
+        val colorScheme = MaterialTheme.colorScheme
+        LaunchedEffect(scrollState.value, heroImageLuminance) {
+            kotlinx.coroutines.delay(200)
+            val scrollPx = scrollState.value.toFloat()
+            val useLightButtons = if (scrollPx < heroHeightPx - buttonAreaHeightPx) {
+                // 按钮仍在 hero 图片上：根据图片亮度判定（亮度 < 0.5 为暗背景，需亮色按钮）
+                heroImageLuminance?.let { it < 0.5f }
+            } else {
+                // 按钮已滚出图片区域：根据主题明暗判定
+                colorScheme.background.luminance() < 0.5f
+            }
+            onTopButtonThemeChange(useLightButtons)
+        }
 
         // 整页底：
         // - 毛玻璃开启：不在本页自绘背景。整窗毛玻璃底（含侧边栏区域）由 app-shell 经导航壳统一绘制
@@ -326,7 +360,13 @@ private fun DetailsContent(
                 frostedPageBackgroundEnabled = frostedPageBackgroundEnabled,
                 onGenreClick = onGenreClick,
                 modifier = Modifier.fillMaxWidth().height(heroHeight),
-                onCoverImageLoaded = onCoverImageLoaded,
+                onCoverImageLoaded = { image ->
+                    onCoverImageLoaded?.invoke(image)
+                    // 图片加载成功后分析亮度（采样顶部 25% 区域）
+                    coroutineScope.launch {
+                        heroImageLuminance = HeroImageLuminanceAnalyzer.analyzeTopRegion(image)
+                    }
+                },
             ) {
                 FavoriteButton(state = state, onToggleFavorite = onToggleFavorite)
                 MarkWatchedButton(

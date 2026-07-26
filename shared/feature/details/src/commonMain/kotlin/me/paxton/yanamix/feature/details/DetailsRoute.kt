@@ -48,6 +48,8 @@ import me.paxton.yanamix.ui.foundation.theme.CoverColorExtractor
  * @param dynamicThemeEnabled 是否启用详情页封面动态主题（= `detailDynamicThemeEnabled`）。
  * @param onSceneSeedChange 场景种子色回传：seed 非空=取色成功用封面色；null=加载中 / 取色失败（app-shell
  *   保留上一成功种子，不清空；清空时机由 app-shell 离开场景上下文时统一控制）。
+ * @param onTopButtonThemeChange 顶部按钮主题回传：根据 hero 图片亮度与滚动位置动态决定悬浮按钮（返回/刷新）
+ *   应使用亮色还是暗色。true = 使用亮色按钮（暗色背景），false = 使用暗色按钮（亮色背景），null = 使用主题默认色。
  */
 @Composable
 fun DetailsRoute(
@@ -66,6 +68,7 @@ fun DetailsRoute(
      * （含侧边栏区域）；关闭 / 非内容态时上报 null。与 [onSceneSeedChange] 同思路（导航壳上提，ADR-0031 v1.6）。
      */
     onPageBackdropChange: (String?) -> Unit = {},
+    onTopButtonThemeChange: (Boolean?) -> Unit = {},
     contentPadding: PaddingValues = PaddingValues(0.dp),
 ) {
     // 封面取色协程作用域：属本条目组合，随条目出栈销毁；与 holder 数据加载作用域隔离，仅服务 UI 取色。
@@ -122,6 +125,7 @@ fun DetailsRoute(
         contentPadding = contentPadding,
         frostedPageBackgroundEnabled = frostedPageBackgroundEnabled,
         onPageBackdropChange = onPageBackdropChange,
+        onTopButtonThemeChange = onTopButtonThemeChange,
         onGenreClick = onGenreClick,
         onCoverImageLoaded = if (dynamicThemeEnabled) onCoverImageLoaded else null,
     )

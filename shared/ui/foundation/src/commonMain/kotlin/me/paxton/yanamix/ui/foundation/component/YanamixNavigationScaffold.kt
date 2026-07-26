@@ -2,6 +2,8 @@ package me.paxton.yanamix.ui.foundation.component
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.Crossfade
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateDp
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
@@ -71,6 +73,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -83,7 +86,6 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Outline
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathOperation
@@ -829,10 +831,15 @@ fun PageBackAction(
     modifier: Modifier = Modifier,
     /** 页面标题；非空时与返回按钮同一行展示（headlineMedium，单行省略）。 */
     title: String? = null,
-    trailingAction: (@Composable () -> Unit)? = null,
+    trailingAction: (@Composable (buttonTint: Color) -> Unit)? = null,
     compactTopAvoidance: Boolean = false,
     /** 顶栏（返回 / 标题 / 尾部动作）不透明度；<1 时淡出顶栏。用于外观设置毛玻璃预览态隐藏页面 chrome。 */
     chromeAlpha: Float = 1f,
+    /**
+     * 顶部按钮主题：根据页面内容动态决定按钮颜色（亮色/暗色）。
+     * true = 使用亮色按钮（暗色背景），false = 使用暗色按钮（亮色背景），null = 使用主题默认色。
+     */
+    useLightButtons: Boolean? = null,
     content: @Composable (PaddingValues) -> Unit,
 ) {
     val backAvoidanceTop = pageBackAvoidanceTop(layout, contentTopInset, compact = compactTopAvoidance)
@@ -848,6 +855,7 @@ fun PageBackAction(
                 contentTopInset = contentTopInset,
                 title = title,
                 trailingAction = trailingAction,
+                useLightButtons = useLightButtons,
             )
         }
     }
@@ -865,7 +873,8 @@ private fun PageBackTopBar(
     contentPadding: PaddingValues,
     contentTopInset: Dp,
     title: String?,
-    trailingAction: (@Composable () -> Unit)?,
+    trailingAction: (@Composable (buttonTint: Color) -> Unit)?,
+    useLightButtons: Boolean?,
 ) {
     val isPortrait = layout == YanamixNavigationLayout.Bottom
     val startInset = contentPadding.calculateStartPadding(LayoutDirection.Ltr)
@@ -882,6 +891,18 @@ private fun PageBackTopBar(
             .padding(start = startInset + spacingS, end = endInset + spacingS, top = contentTopInset + spacingS)
             .zIndex(1f)
     }
+
+    // 根据 useLightButtons 决定按钮颜色：true=白色（暗背景），false=纯黑（亮背景），null=主题默认
+    val buttonTintTarget = when (useLightButtons) {
+        true -> Color.White
+        false -> Color.Black
+        null -> MaterialTheme.colorScheme.onSurface
+    }
+    val buttonTint by animateColorAsState(
+        targetValue = buttonTintTarget,
+        animationSpec = tween(durationMillis = 300, easing = FastOutSlowInEasing),
+    )
+
     Row(
         modifier = barModifier.height(PortraitNavigationActionSize),
         verticalAlignment = Alignment.CenterVertically,
@@ -889,6 +910,7 @@ private fun PageBackTopBar(
         YanamixIconButton(
             onClick = onBack,
             contentDescription = backLabel,
+            tint = buttonTint,
         ) {
             Icon(
                 imageVector = Icons.AutoMirrored.Filled.ArrowBack,
@@ -901,6 +923,7 @@ private fun PageBackTopBar(
                 style = MaterialTheme.typography.headlineMedium,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
+                color = buttonTint,
                 modifier = Modifier
                     .weight(1f)
                     .padding(start = spacingS, end = if (trailingAction != null) spacingS else 0.dp),
@@ -909,7 +932,7 @@ private fun PageBackTopBar(
             Spacer(modifier = Modifier.weight(1f))
         }
         if (trailingAction != null) {
-            trailingAction()
+            trailingAction(buttonTint)
         }
     }
 }

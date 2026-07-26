@@ -13,6 +13,11 @@ fun PersonDetailsRoute(
     onMediaClick: (MediaRef) -> Unit,
     onBack: () -> Unit,
     contentPadding: PaddingValues = PaddingValues(0.dp),
+    /**
+     * 顶部按钮主题回传：根据 hero 图片亮度与滚动位置动态决定悬浮按钮（返回/刷新）应使用亮色还是暗色。
+     * true = 使用亮色按钮（暗色背景），false = 使用暗色按钮（亮色背景），null = 使用主题默认色。
+     */
+    onTopButtonThemeChange: (Boolean?) -> Unit = {},
 ) {
     val state by holder.state.collectAsState()
 
@@ -23,5 +28,6 @@ fun PersonDetailsRoute(
         onMediaClick = onMediaClick,
         onBack = onBack,
         contentPadding = contentPadding,
+        onTopButtonThemeChange = onTopButtonThemeChange,
     )
 }

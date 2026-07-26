@@ -1270,24 +1270,27 @@ private fun AppShell(
                             LaunchedEffect(currentRoute) {
                                 if (currentRoute == route) holder.onVisible()
                             }
-                            // 详情页无 chrome 标题；刷新与返回同行（指针/遥控）。触控端下拉刷新，不叠刷新图标。
+                            // 详情页无 chrome 标题;刷新与返回同行（指针/遥控）。触控端下拉刷新,不叠刷新图标。
                             val detailsInputMode = LocalInputMode.current
                             val detailsState by holder.state.collectAsState()
+                            var detailsUseLightButtons by remember { mutableStateOf<Boolean?>(null) }
                             PageBackAction(
                                 backLabel = route.backLabel(strings) ?: strings.back,
                                 onBack = { nav.goBack() },
                                 layout = navigationLayout,
                                 contentPadding = padding,
                                 contentTopInset = windowContentTopPadding,
+                                useLightButtons = detailsUseLightButtons,
                                 trailingAction = if (
                                     detailsInputMode != InputMode.Touch &&
                                     detailsState is DetailsUiState.Content
                                 ) {
-                                    {
+                                    { buttonTint ->
                                         val content = detailsState as DetailsUiState.Content
                                         YanamixRefreshButton(
                                             isRefreshing = content.isRefreshing,
                                             onRefresh = { holder.forceRefresh() },
+                                            tint = buttonTint,
                                         )
                                     }
                                 } else {
@@ -1323,6 +1326,7 @@ private fun AppShell(
                                     frostedPageBackgroundEnabled = frostedPageBackgroundEnabled,
                                     onSceneSeedChange = onSceneSeedChange,
                                     onPageBackdropChange = onPageBackdropChange,
+                                    onTopButtonThemeChange = { useLightButtons -> detailsUseLightButtons = useLightButtons },
                                     contentPadding = backAwarePadding,
                                 )
                             }
@@ -1352,21 +1356,24 @@ private fun AppShell(
                             // 人物名在 hero 内，非 chrome 标题；刷新与返回同行（指针/遥控）。
                             val personInputMode = LocalInputMode.current
                             val personState by holder.state.collectAsState()
+                            var personUseLightButtons by remember { mutableStateOf<Boolean?>(null) }
                             PageBackAction(
                                 backLabel = route.backLabel(strings) ?: strings.back,
                                 onBack = { nav.goBack() },
                                 layout = navigationLayout,
                                 contentPadding = padding,
                                 contentTopInset = windowContentTopPadding,
+                                useLightButtons = personUseLightButtons,
                                 trailingAction = if (
                                     personInputMode != InputMode.Touch &&
                                     personState is PersonDetailsUiState.Content
                                 ) {
-                                    {
+                                    { buttonTint ->
                                         val content = personState as PersonDetailsUiState.Content
                                         YanamixRefreshButton(
                                             isRefreshing = content.isRefreshing,
                                             onRefresh = { holder.forceRefresh() },
+                                            tint = buttonTint,
                                         )
                                     }
                                 } else {
@@ -1377,6 +1384,7 @@ private fun AppShell(
                                     holder = holder,
                                     onMediaClick = { ref -> nav.navigateTo(AppRoute.Details(ref)) },
                                     onBack = { nav.goBack() },
+                                    onTopButtonThemeChange = { useLightButtons -> personUseLightButtons = useLightButtons },
                                     contentPadding = backAwarePadding,
                                 )
                             }
@@ -1409,11 +1417,12 @@ private fun AppShell(
                                     browseInputMode != InputMode.Touch &&
                                     browseState is LibraryBrowserUiState.Content
                                 ) {
-                                    {
+                                    { buttonTint ->
                                         val content = (browseState as LibraryBrowserUiState.Content).content
                                         YanamixRefreshButton(
                                             isRefreshing = content.isRefreshing,
                                             onRefresh = { holder.forceRefresh() },
+                                            tint = buttonTint,
                                         )
                                     }
                                 } else {
@@ -1499,11 +1508,12 @@ private fun AppShell(
                                     mediaListInputMode != InputMode.Touch &&
                                     mediaListState is MediaListUiState.Content
                                 ) {
-                                    {
+                                    { buttonTint ->
                                         val content = mediaListState as MediaListUiState.Content
                                         YanamixRefreshButton(
                                             isRefreshing = content.isRefreshing,
                                             onRefresh = { holder.forceRefresh() },
+                                            tint = buttonTint,
                                         )
                                     }
                                 } else {

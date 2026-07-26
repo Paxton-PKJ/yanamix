@@ -21,6 +21,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.input.key.Key
@@ -130,6 +131,7 @@ fun YanamixRefreshButton(
     onRefresh: () -> Unit,
     modifier: Modifier = Modifier,
     contentDescription: String? = null,
+    tint: Color? = null,
 ) {
     val label = contentDescription ?: localizedAppText(simplifiedChinese = "刷新", english = "Refresh")
     YanamixIconButton(
@@ -137,6 +139,7 @@ fun YanamixRefreshButton(
         contentDescription = label,
         modifier = modifier,
         enabled = !isRefreshing,
+        tint = tint,
     ) {
         AnimatedContent(
             targetState = isRefreshing,
