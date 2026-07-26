@@ -420,20 +420,24 @@ private fun DetailsContent(
 
             state.favoriteError?.let { message ->
                 Spacer(Modifier.height(spacingS))
+                val isDarkTheme = MaterialTheme.colorScheme.background.luminance() < 0.5f
+                val errorColor = if (isDarkTheme) Color(0xFFFFB4AB) else Color(0xFFB3261E)
                 Text(
                     text = message,
                     style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.error,
+                    color = errorColor,
                     modifier = horizontal,
                 )
             }
 
             state.watchedError?.let { message ->
                 Spacer(Modifier.height(spacingS))
+                val isDarkTheme = MaterialTheme.colorScheme.background.luminance() < 0.5f
+                val errorColor = if (isDarkTheme) Color(0xFFFFB4AB) else Color(0xFFB3261E)
                 Text(
                     text = watchedErrorLabel(appDisplayLanguage, message),
                     style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.error,
+                    color = errorColor,
                     modifier = horizontal,
                 )
             }
@@ -734,10 +738,12 @@ private fun DetailsHeroBackdrop(
 
 @Composable
 private fun DetailsLogoText(title: String) {
+    val isDarkTheme = MaterialTheme.colorScheme.background.luminance() < 0.5f
+    val textColor = if (isDarkTheme) Color.White else Color.Black
     Text(
         text = title,
         style = MaterialTheme.typography.headlineMedium,
-        color = Color.White,
+        color = textColor,
         fontWeight = FontWeight.Bold,
     )
 }
@@ -1833,6 +1839,8 @@ private fun SeasonCard(
     onClick: () -> Unit,
 ) {
     val posterUrl = season.images.firstOrNull { it.kind == MediaImageKind.Primary }?.url
+    val isDarkTheme = MaterialTheme.colorScheme.background.luminance() < 0.5f
+    val defaultTextColor = if (isDarkTheme) Color.White else Color.Black
     YanamixHighlightableCard(
         onClick = onClick,
         contentDescription = season.title,
@@ -1875,7 +1883,7 @@ private fun SeasonCard(
             Text(
                 text = season.title,
                 style = MaterialTheme.typography.bodyMedium,
-                color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                color = if (selected) MaterialTheme.colorScheme.primary else defaultTextColor,
                 textAlign = TextAlign.Center,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -1887,7 +1895,14 @@ private fun SeasonCard(
 
 @Composable
 private fun SectionTitle(text: String, modifier: Modifier = Modifier) {
-    Text(text = text, style = MaterialTheme.typography.titleMedium, modifier = modifier)
+    val isDarkTheme = MaterialTheme.colorScheme.background.luminance() < 0.5f
+    val textColor = if (isDarkTheme) Color.White else Color.Black
+    Text(
+        text = text,
+        style = MaterialTheme.typography.titleMedium,
+        color = textColor,
+        modifier = modifier,
+    )
 }
 
 /**
@@ -1916,12 +1931,16 @@ private fun CrossServerSection(
     when (state) {
         CrossServerMatchState.Hidden -> Unit
         CrossServerMatchState.Loading -> LoadingState(message = strings.loading)
-        is CrossServerMatchState.Error -> Text(
-            text = strings.error(state.message),
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.error,
-            modifier = titleModifier,
-        )
+        is CrossServerMatchState.Error -> {
+            val isDarkTheme = MaterialTheme.colorScheme.background.luminance() < 0.5f
+            val errorColor = if (isDarkTheme) Color(0xFFFFB4AB) else Color(0xFFB3261E)
+            Text(
+                text = strings.error(state.message),
+                style = MaterialTheme.typography.bodySmall,
+                color = errorColor,
+                modifier = titleModifier,
+            )
+        }
         is CrossServerMatchState.Ready -> {
             if (state.singleServerFallback) {
                 Text(
@@ -2816,6 +2835,8 @@ private fun MediaInfoSection(
         runtime?.let { add(mediaInfoLabel(appDisplayLanguage, MediaInfoKey.Duration) to formatRuntime(it, appDisplayLanguage)) }
     }
     if (textRows.isNotEmpty()) {
+        val isDarkTheme = MaterialTheme.colorScheme.background.luminance() < 0.5f
+        val valueTextColor = if (isDarkTheme) Color.White else Color.Black
         Column(
             modifier = titleModifier.padding(top = spacingXS),
             verticalArrangement = Arrangement.spacedBy(spacingXS),
@@ -2830,6 +2851,7 @@ private fun MediaInfoSection(
                     Text(
                         text = value,
                         style = MaterialTheme.typography.bodySmall,
+                        color = valueTextColor,
                         modifier = Modifier.weight(1f, fill = false),
                     )
                 }
@@ -2991,6 +3013,9 @@ private fun TrackInfoCard(card: TrackInfoCard, cardWidth: Dp) {
         label = "trackCardScale",
     )
     val shape = RoundedCornerShape(cornerRadiusM)
+    val isDarkTheme = MaterialTheme.colorScheme.background.luminance() < 0.5f
+    val headerTextColor = if (isDarkTheme) Color.White else Color.Black
+    val valueTextColor = if (isDarkTheme) Color.White else Color.Black
     Column(
         modifier = Modifier
             .width(cardWidth)
@@ -3015,6 +3040,7 @@ private fun TrackInfoCard(card: TrackInfoCard, cardWidth: Dp) {
             Text(
                 text = card.header,
                 style = MaterialTheme.typography.labelLarge,
+                color = headerTextColor,
                 fontWeight = FontWeight.Bold,
             )
         }
@@ -3028,6 +3054,7 @@ private fun TrackInfoCard(card: TrackInfoCard, cardWidth: Dp) {
                 Text(
                     text = value,
                     style = MaterialTheme.typography.labelSmall,
+                    color = valueTextColor,
                     modifier = Modifier.weight(1f, fill = false),
                 )
             }
