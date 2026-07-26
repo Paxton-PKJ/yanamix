@@ -45,9 +45,11 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ChevronLeft
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
@@ -659,10 +661,16 @@ private fun ServerBadge(
                 .background(MaterialTheme.colorScheme.outlineVariant),
         )
         // 右分区：刷新按钮（与 F5 / 菜单键位、下拉刷新共用 onRefresh）。
-        YanamixRefreshButton(
-            isRefreshing = isRefreshing,
-            onRefresh = onRefresh,
-        )
+        // 图标默认取 LocalContentColor（本胶囊未被 Surface 设置，会固定为黑色，不随动态主题明暗切换）；
+        // 显式将内容色设为与胶囊文字一致的 onSurface，使刷新图标随主题明暗切换（与服务器名同步）。
+        CompositionLocalProvider(
+            LocalContentColor provides MaterialTheme.colorScheme.onSurface,
+        ) {
+            YanamixRefreshButton(
+                isRefreshing = isRefreshing,
+                onRefresh = onRefresh,
+            )
+        }
     }
 }
 
