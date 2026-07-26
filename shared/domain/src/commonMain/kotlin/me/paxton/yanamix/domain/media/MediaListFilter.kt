@@ -9,8 +9,15 @@ data class GenreRef(
     val name: String,
 )
 
+data class TagRef(
+    val serverId: ServerId,
+    val tagId: TagId,
+    val name: String,
+)
+
 sealed interface MediaListFilter {
     data class Genre(val genreRef: GenreRef) : MediaListFilter
+    data class Tag(val tagRef: TagRef) : MediaListFilter
     data class Folder(val folderRef: MediaRef) : MediaListFilter
 }
 

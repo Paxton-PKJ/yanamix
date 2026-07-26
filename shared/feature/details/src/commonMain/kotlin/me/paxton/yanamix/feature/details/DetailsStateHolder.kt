@@ -385,7 +385,7 @@ class DetailsStateHolder(
      */
     private suspend fun load(preserveOnError: DetailsUiState.Content? = null) {
         if (preserveOnError == null) _state.value = DetailsUiState.Loading
-        val detail = when (val result = mediaRepo.details(ref)) {
+        val rawDetail = when (val result = mediaRepo.details(ref)) {
             is DomainResult.Success -> result.value
             is DomainResult.Failure -> {
                 _state.value = preserveOnError?.copy(isRefreshing = false)
@@ -393,6 +393,9 @@ class DetailsStateHolder(
                 return
             }
         }
+        // 流派点击导航需要 libraryId。Emby ParentId 可能缺失或只是子文件夹（ADR-0035）；
+        // 缺失时走 resolveItemLibraryId（缓存 + 祖先链）补顶层库，供 hero 流派链构造 MediaList。
+        val detail = rawDetail.withResolvedLibraryId()
 
         val initialTarget = resolveInitialTarget(detail)
         val selectedSeason = initialTarget.playbackTargetRef?.let { detail.seasonNumberOf(it) }
@@ -746,6 +749,19 @@ class DetailsStateHolder(
 
     private fun MediaDetail.defaultSeasonNumber(): Int? =
         seasons.minByOrNull { it.seasonNumber ?: Int.MAX_VALUE }?.seasonNumber
+
+    /**
+     * 详情 hero 流派链导航依赖 libraryId。ParentId 缺失时补解析顶层库（ADR-0035）。
+     * 已有 libraryId（可能是库或子文件夹）保留原值：可作为 MediaQuery.ParentId 使用。
+     * 解析失败保持 null，不伪造库归属。
+     */
+    private suspend fun MediaDetail.withResolvedLibraryId(): MediaDetail {
+        if (libraryId != null) return this
+        return when (val result = mediaRepo.resolveItemLibraryId(ref)) {
+            is DomainResult.Success -> result.value?.let { copy(libraryId = it) } ?: this
+            is DomainResult.Failure -> this
+        }
+    }
 
     private fun MediaDetail.isContinueTarget(targetRef: MediaRef): Boolean =
         episodes.any { episode ->

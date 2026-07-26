@@ -94,15 +94,31 @@ fun YanamixIconButton(
     contentDescription: String,
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
+    tint: androidx.compose.ui.graphics.Color? = null,
     icon: @Composable () -> Unit,
 ) {
-    IconButton(
-        onClick = onClick,
-        modifier = modifier.semantics {
-            this.contentDescription = contentDescription
-        },
-        enabled = enabled,
-    ) {
-        icon()
+    val finalModifier = modifier.semantics {
+        this.contentDescription = contentDescription
+    }
+    if (tint != null) {
+        androidx.compose.runtime.CompositionLocalProvider(
+            androidx.compose.material3.LocalContentColor provides tint
+        ) {
+            IconButton(
+                onClick = onClick,
+                modifier = finalModifier,
+                enabled = enabled,
+            ) {
+                icon()
+            }
+        }
+    } else {
+        IconButton(
+            onClick = onClick,
+            modifier = finalModifier,
+            enabled = enabled,
+        ) {
+            icon()
+        }
     }
 }

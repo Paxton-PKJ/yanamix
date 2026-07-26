@@ -125,13 +125,7 @@ fun AggregationSettingsScreen(
         state = listState,
         contentPadding = PaddingValues(bottom = spacingL),
     ) {
-        item("title") {
-            Text(
-                text = strings.title,
-                style = MaterialTheme.typography.headlineMedium,
-                modifier = Modifier.padding(horizontal = spacingM, vertical = spacingL),
-            )
-        }
+        // 页面标题已上移至 PageBackAction 顶栏与返回同行。
 
         item("aggregation-toggle") {
             AggregationSwitchRow(

@@ -1,43 +1,104 @@
 package me.paxton.yanamix.feature.librarybrowser
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
+import androidx.compose.foundation.interaction.collectIsHoveredAsState
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.calculateEndPadding
 import androidx.compose.foundation.layout.calculateStartPadding
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.items as lazyListItems
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.FilterList
+import androidx.compose.material.icons.filled.ViewAgenda
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import me.paxton.yanamix.domain.id.MediaRef
 import me.paxton.yanamix.domain.media.Genre
 import me.paxton.yanamix.domain.media.GenreRef
+import me.paxton.yanamix.domain.media.MediaImageKind
 import me.paxton.yanamix.domain.media.MediaItem
+import me.paxton.yanamix.domain.media.MediaType
+import me.paxton.yanamix.domain.media.Tag
+import me.paxton.yanamix.domain.media.TagRef
 import me.paxton.yanamix.domain.settings.AppDisplayLanguage
 import me.paxton.yanamix.domain.settings.AppLanguageSettings
+import me.paxton.yanamix.ui.foundation.component.ContinueWatchingCard
 import me.paxton.yanamix.ui.foundation.component.LibraryMediaPosterCard
 import me.paxton.yanamix.ui.foundation.component.LibraryMediaPosterCardMinCellWidth
+import me.paxton.yanamix.ui.foundation.component.LocalCardHighlighted
+import me.paxton.yanamix.ui.foundation.component.MediaCardDisplayStyle
+import me.paxton.yanamix.ui.foundation.component.MediaCardDisplayStyleSheet
+import me.paxton.yanamix.ui.foundation.component.MediaItemFilterSheet
+import me.paxton.yanamix.ui.foundation.component.MediaItemFilterState
+import me.paxton.yanamix.ui.foundation.component.MediaPoster
+import me.paxton.yanamix.ui.foundation.component.MediaPosterBadges
+import me.paxton.yanamix.ui.foundation.component.YanamixHighlightableCard
+import me.paxton.yanamix.ui.foundation.component.YanamixIconButton
+import me.paxton.yanamix.ui.foundation.component.YanamixList
 import me.paxton.yanamix.ui.foundation.component.YanamixMediaGrid
+import me.paxton.yanamix.ui.foundation.component.YanamixModalSheet
 import me.paxton.yanamix.ui.foundation.component.YanamixRefreshablePage
-import me.paxton.yanamix.ui.foundation.component.YanamixSegmentedControl
+import me.paxton.yanamix.ui.foundation.component.toMediaItemFilterOptions
+import me.paxton.yanamix.ui.foundation.image.AsyncMediaImage
+import me.paxton.yanamix.ui.foundation.media.libraryMediaCardSubtitle
+import me.paxton.yanamix.ui.foundation.media.toWatchHistoryCardDisplay
+import me.paxton.yanamix.ui.foundation.media.toWatchHistoryNavigation
 import me.paxton.yanamix.ui.foundation.state.EmptyState
 import me.paxton.yanamix.ui.foundation.state.ErrorState
 import me.paxton.yanamix.ui.foundation.state.LoadingState
+import me.paxton.yanamix.ui.foundation.theme.cardHighlightPadding
+import me.paxton.yanamix.ui.foundation.theme.cardHighlightShadow
+import me.paxton.yanamix.ui.foundation.theme.continueWatchingCardImageHeight
+import me.paxton.yanamix.ui.foundation.theme.continueWatchingCardWidth
+import me.paxton.yanamix.ui.foundation.theme.cornerRadiusM
 import me.paxton.yanamix.ui.foundation.theme.spacingL
-import me.paxton.yanamix.ui.foundation.theme.spacingXXL
 import me.paxton.yanamix.ui.foundation.theme.spacingM
 import me.paxton.yanamix.ui.foundation.theme.spacingS
+import me.paxton.yanamix.ui.foundation.theme.spacingXS
+import me.paxton.yanamix.ui.foundation.theme.spacingXXL
 
 @Composable
 fun LibraryBrowserScreen(
@@ -46,8 +107,12 @@ fun LibraryBrowserScreen(
     onRetry: () -> Unit,
     onRefresh: () -> Unit,
     onMediaClick: (MediaRef) -> Unit,
+    onWatchHistoryClick: (MediaRef, MediaRef?) -> Unit,
     onGenreClick: (GenreRef) -> Unit,
+    onTagClick: (TagRef) -> Unit,
     onFolderClick: (MediaRef, String) -> Unit,
+    onDisplayStyleChange: (MediaCardDisplayStyle) -> Unit,
+    onFilterChange: (MediaItemFilterState) -> Unit,
     contentPadding: PaddingValues = PaddingValues(0.dp),
 ) {
     val strings = libraryBrowserStrings()
@@ -57,14 +122,19 @@ fun LibraryBrowserScreen(
         is LibraryBrowserUiState.Content -> YanamixRefreshablePage(
             isRefreshing = state.content.isRefreshing,
             onRefresh = onRefresh,
+            showOverlayButton = false,
         ) {
             LibraryBrowserBody(
                 content = state.content,
                 strings = strings,
                 onTabSelected = onTabSelected,
                 onMediaClick = onMediaClick,
+                onWatchHistoryClick = onWatchHistoryClick,
                 onGenreClick = onGenreClick,
+                onTagClick = onTagClick,
                 onFolderClick = onFolderClick,
+                onDisplayStyleChange = onDisplayStyleChange,
+                onFilterChange = onFilterChange,
                 contentPadding = contentPadding,
             )
         }
@@ -77,6 +147,8 @@ fun MediaListScreen(
     onRetry: () -> Unit,
     onRefresh: () -> Unit,
     onMediaClick: (MediaRef) -> Unit,
+    onDisplayStyleChange: (MediaCardDisplayStyle) -> Unit = {},
+    onFilterChange: (MediaItemFilterState) -> Unit = {},
     contentPadding: PaddingValues = PaddingValues(0.dp),
 ) {
     val strings = libraryBrowserStrings()
@@ -86,12 +158,16 @@ fun MediaListScreen(
         is MediaListUiState.Content -> YanamixRefreshablePage(
             isRefreshing = state.isRefreshing,
             onRefresh = onRefresh,
+            showOverlayButton = false,
         ) {
             MediaListContent(
-                title = state.title,
                 items = state.items,
+                displayStyle = state.displayStyle,
+                filter = state.filter,
                 strings = strings,
                 onMediaClick = onMediaClick,
+                onDisplayStyleChange = onDisplayStyleChange,
+                onFilterChange = onFilterChange,
                 contentPadding = contentPadding,
             )
         }
@@ -104,8 +180,12 @@ private fun LibraryBrowserBody(
     strings: LibraryBrowserStrings,
     onTabSelected: (LibraryBrowserTab) -> Unit,
     onMediaClick: (MediaRef) -> Unit,
+    onWatchHistoryClick: (MediaRef, MediaRef?) -> Unit,
     onGenreClick: (GenreRef) -> Unit,
+    onTagClick: (TagRef) -> Unit,
     onFolderClick: (MediaRef, String) -> Unit,
+    onDisplayStyleChange: (MediaCardDisplayStyle) -> Unit,
+    onFilterChange: (MediaItemFilterState) -> Unit,
     contentPadding: PaddingValues,
 ) {
     val layoutDirection = LocalLayoutDirection.current
@@ -113,60 +193,526 @@ private fun LibraryBrowserBody(
     val endInset = contentPadding.calculateEndPadding(layoutDirection)
     val topInset = contentPadding.calculateTopPadding()
     val bottomInset = contentPadding.calculateBottomPadding()
+    val showToolbar = content.selectedTab == LibraryBrowserTab.All ||
+        content.selectedTab == LibraryBrowserTab.Favorites
 
     Column(
         modifier = Modifier
             .fillMaxSize()
             .padding(
                 start = startInset + spacingL,
-                top = topInset + 12.dp,
+                top = topInset + spacingS,
                 end = endInset + spacingL,
             ),
     ) {
-        PageTitle(title = content.libraryName)
-        YanamixSegmentedControl(
-            options = LibraryBrowserTab.entries,
+        LibraryBrowserTabRow(
             selected = content.selectedTab,
-            label = { tab -> strings.tabLabel(tab) },
-            onSelected = onTabSelected,
-            modifier = Modifier.padding(top = spacingM),
+            strings = strings,
+            onTabSelected = onTabSelected,
         )
-        Spacer(modifier = Modifier.height(spacingM))
-
-        if (content.loadingTab == content.selectedTab) {
-            LoadingState(message = strings.loading)
-            return@Column
+        if (showToolbar) {
+            val sourceItems = when (content.selectedTab) {
+                LibraryBrowserTab.All -> content.allItems.orEmpty()
+                LibraryBrowserTab.Favorites -> content.favorites.orEmpty()
+                LibraryBrowserTab.ContinueWatching,
+                LibraryBrowserTab.Genres,
+                LibraryBrowserTab.Tags,
+                LibraryBrowserTab.BoxSets,
+                LibraryBrowserTab.Folders,
+                -> emptyList()
+            }
+            val filtered = sourceItems.applyBrowserFilter(content.filter)
+            LibraryBrowserToolbar(
+                resultCount = filtered.size,
+                strings = strings,
+                filter = content.filter,
+                displayStyle = content.displayStyle,
+                sourceItems = sourceItems,
+                showPlaybackFilter = content.selectedTab == LibraryBrowserTab.Favorites,
+                onFilterChange = onFilterChange,
+                onDisplayStyleChange = onDisplayStyleChange,
+            )
+        } else {
+            Spacer(Modifier.height(spacingM))
         }
 
-        when (content.selectedTab) {
-            LibraryBrowserTab.All -> MediaGrid(
-                items = content.allItems.orEmpty(),
-                emptyMessage = strings.emptyAll,
-                bottomInset = bottomInset,
-                onMediaClick = onMediaClick,
+        // 标签页内容切换：按标签相对顺序左右滑动（右移 = 新页从右入、旧页向左出）。
+        AnimatedContent(
+            targetState = content.selectedTab,
+            transitionSpec = {
+                val forward = targetState.ordinal > initialState.ordinal
+                if (forward) {
+                    slideInHorizontally { it } togetherWith slideOutHorizontally { -it }
+                } else {
+                    slideInHorizontally { -it } togetherWith slideOutHorizontally { it }
+                }
+            },
+            modifier = Modifier.fillMaxSize().weight(1f),
+            label = "libraryBrowserTabContent",
+        ) { selectedTab ->
+            if (content.loadingTab == selectedTab) {
+                LoadingState(message = strings.loading)
+                return@AnimatedContent
+            }
+            when (selectedTab) {
+                LibraryBrowserTab.All -> StyledMediaItems(
+                    items = content.allItems.orEmpty().applyBrowserFilter(content.filter),
+                    displayStyle = content.displayStyle,
+                    emptyMessage = strings.emptyAll,
+                    bottomInset = bottomInset,
+                    onMediaClick = onMediaClick,
+                )
+                LibraryBrowserTab.ContinueWatching -> ContinueWatchingGrid(
+                    items = content.continueWatching.orEmpty(),
+                    emptyMessage = strings.emptyContinue,
+                    bottomInset = bottomInset,
+                    onWatchHistoryClick = onWatchHistoryClick,
+                )
+                LibraryBrowserTab.Favorites -> StyledMediaItems(
+                    items = content.favorites.orEmpty().applyBrowserFilter(content.filter),
+                    displayStyle = content.displayStyle,
+                    emptyMessage = strings.emptyFavorites,
+                    bottomInset = bottomInset,
+                    onMediaClick = onMediaClick,
+                )
+                LibraryBrowserTab.Genres -> GenreGrid(
+                    genres = content.genres.orEmpty(),
+                    emptyMessage = strings.emptyGenres,
+                    bottomInset = bottomInset,
+                    onGenreClick = onGenreClick,
+                )
+                LibraryBrowserTab.Tags -> TagGrid(
+                    tags = content.tags.orEmpty(),
+                    emptyMessage = strings.emptyTags,
+                    bottomInset = bottomInset,
+                    onTagClick = onTagClick,
+                )
+                LibraryBrowserTab.BoxSets -> MediaGrid(
+                    items = content.boxSets.orEmpty(),
+                    emptyMessage = strings.emptyBoxSets,
+                    bottomInset = bottomInset,
+                    onMediaClick = onMediaClick,
+                )
+                LibraryBrowserTab.Folders -> FolderGrid(
+                    folders = content.folders.orEmpty(),
+                    emptyMessage = strings.emptyFolders,
+                    bottomInset = bottomInset,
+                    onFolderClick = onFolderClick,
+                )
+            }
+        }
+    }
+}
+
+/**
+ * 库浏览标签指示器：靠左横滑；悬停/焦点半透明阴影高亮；选中项底部横线指示。
+ */
+@Composable
+private fun LibraryBrowserTabRow(
+    selected: LibraryBrowserTab,
+    strings: LibraryBrowserStrings,
+    onTabSelected: (LibraryBrowserTab) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(spacingS),
+        verticalAlignment = Alignment.Bottom,
+    ) {
+        LibraryBrowserTab.entries.forEach { tab ->
+            LibraryBrowserTabLabel(
+                label = strings.tabLabel(tab),
+                selected = tab == selected,
+                onClick = { onTabSelected(tab) },
             )
-            LibraryBrowserTab.Genres -> GenreGrid(
-                genres = content.genres.orEmpty(),
-                emptyMessage = strings.emptyGenres,
-                bottomInset = bottomInset,
-                onGenreClick = onGenreClick,
+        }
+    }
+    HorizontalDivider(
+        modifier = Modifier.fillMaxWidth().padding(top = 0.dp),
+        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f),
+    )
+}
+
+@Composable
+private fun LibraryBrowserTabLabel(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+) {
+    val interactionSource = remember { MutableInteractionSource() }
+    val isHovered by interactionSource.collectIsHoveredAsState()
+    val isFocused by interactionSource.collectIsFocusedAsState()
+    val isPressed by interactionSource.collectIsPressedAsState()
+    val highlighted = isHovered || isFocused || isPressed
+    val shape = RoundedCornerShape(spacingXS)
+    val plate = when {
+        highlighted -> MaterialTheme.colorScheme.cardHighlightShadow
+        else -> Color.Transparent
+    }
+    Column(
+        modifier = Modifier
+            .clip(shape)
+            .background(plate, shape)
+            .clickable(
+                interactionSource = interactionSource,
+                indication = null,
+                onClick = onClick,
             )
-            LibraryBrowserTab.Folders -> FolderGrid(
-                folders = content.folders.orEmpty(),
-                emptyMessage = strings.emptyFolders,
-                bottomInset = bottomInset,
-                onFolderClick = onFolderClick,
+            .padding(horizontal = spacingS, vertical = spacingS),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.titleSmall,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+            color = if (selected) {
+                MaterialTheme.colorScheme.onSurface
+            } else {
+                MaterialTheme.colorScheme.onSurfaceVariant
+            },
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        Spacer(Modifier.height(spacingXS))
+        Box(
+            modifier = Modifier
+                .height(2.dp)
+                .width(28.dp)
+                .background(
+                    if (selected) MaterialTheme.colorScheme.primary else Color.Transparent,
+                    RoundedCornerShape(1.dp),
+                ),
+        )
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun LibraryBrowserToolbar(
+    resultCount: Int,
+    strings: LibraryBrowserStrings,
+    filter: MediaItemFilterState,
+    displayStyle: MediaCardDisplayStyle,
+    sourceItems: List<MediaItem>,
+    showPlaybackFilter: Boolean,
+    onFilterChange: (MediaItemFilterState) -> Unit,
+    onDisplayStyleChange: (MediaCardDisplayStyle) -> Unit,
+) {
+    var filterOpen by remember { mutableStateOf(false) }
+    var displayOpen by remember { mutableStateOf(false) }
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = spacingS),
+        horizontalArrangement = Arrangement.spacedBy(spacingS),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = strings.resultCount(resultCount),
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.weight(1f),
+        )
+        YanamixIconButton(
+            onClick = { filterOpen = true },
+            contentDescription = strings.filter,
+        ) {
+            Icon(Icons.Filled.FilterList, contentDescription = null)
+        }
+        YanamixIconButton(
+            onClick = { displayOpen = true },
+            contentDescription = strings.display,
+        ) {
+            Icon(Icons.Filled.ViewAgenda, contentDescription = null)
+        }
+    }
+    // 筛选 / 样式弹窗：直接复用 foundation 中与收藏页同构的 sheet 组件。
+    if (filterOpen) {
+        YanamixModalSheet(onDismissRequest = { filterOpen = false }) {
+            MediaItemFilterSheet(
+                filter = filter,
+                options = sourceItems.toMediaItemFilterOptions(),
+                onApply = onFilterChange,
+                onConfirm = { filterOpen = false },
+                showPlaybackFilter = showPlaybackFilter,
             )
+        }
+    }
+    if (displayOpen) {
+        YanamixModalSheet(onDismissRequest = { displayOpen = false }) {
+            MediaCardDisplayStyleSheet(
+                selected = displayStyle,
+                onSelect = {
+                    onDisplayStyleChange(it)
+                    displayOpen = false
+                },
+            )
+        }
+    }
+}
+
+/**
+ * 全部 / 收藏的四种展示样式：与根路径收藏页 [FavoritesResultList] 对齐
+ * （列表 / 媒体卡片 2:3 / 背景横版 16:9 / 横幅 4:1 + 图种回退 + 角标）。
+ */
+@Composable
+private fun StyledMediaItems(
+    items: List<MediaItem>,
+    displayStyle: MediaCardDisplayStyle,
+    emptyMessage: String,
+    bottomInset: androidx.compose.ui.unit.Dp,
+    onMediaClick: (MediaRef) -> Unit,
+) {
+    if (items.isEmpty()) {
+        EmptyState(message = emptyMessage)
+        return
+    }
+    when (displayStyle) {
+        MediaCardDisplayStyle.List -> YanamixList(
+            verticalArrangement = Arrangement.spacedBy(spacingS),
+            contentPadding = PaddingValues(bottom = bottomInset + spacingXXL),
+            modifier = Modifier.fillMaxSize(),
+        ) {
+            lazyListItems(items, key = { it.ref.mediaId.value }) { item ->
+                BrowserListRow(item = item, onClick = { onMediaClick(item.ref) })
+            }
+        }
+        // 海报网格：直接复用 [LibraryMediaPosterCard]（与收藏页一致）。
+        MediaCardDisplayStyle.PosterGrid -> MediaGrid(
+            items = items,
+            emptyMessage = emptyMessage,
+            bottomInset = bottomInset,
+            onMediaClick = onMediaClick,
+        )
+        MediaCardDisplayStyle.BackdropCards -> YanamixMediaGrid(
+            minCellWidth = 280.dp,
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(bottom = bottomInset + spacingXXL),
+            verticalArrangement = Arrangement.spacedBy(spacingM),
+            horizontalArrangement = Arrangement.spacedBy(spacingS),
+        ) {
+            items(items, key = { it.ref.mediaId.value }) { item ->
+                BrowserLandscapeCard(
+                    item = item,
+                    displayStyle = displayStyle,
+                    onClick = { onMediaClick(item.ref) },
+                )
+            }
+        }
+        MediaCardDisplayStyle.BannerCards -> YanamixMediaGrid(
+            minCellWidth = 360.dp,
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(bottom = bottomInset + spacingXXL),
+            verticalArrangement = Arrangement.spacedBy(spacingM),
+            horizontalArrangement = Arrangement.spacedBy(spacingS),
+        ) {
+            items(items, key = { it.ref.mediaId.value }) { item ->
+                BrowserLandscapeCard(
+                    item = item,
+                    displayStyle = displayStyle,
+                    onClick = { onMediaClick(item.ref) },
+                )
+            }
+        }
+    }
+}
+
+/** 列表行：与收藏 [FavoritesResultRow] 同构——surface 卡 + [MediaPoster] + 标题/副标题。 */
+@Composable
+private fun BrowserListRow(item: MediaItem, onClick: () -> Unit) {
+    YanamixHighlightableCard(
+        onClick = onClick,
+        modifier = Modifier.fillMaxWidth(),
+        contentDescription = item.title,
+        color = MaterialTheme.colorScheme.surface,
+        contentColor = MaterialTheme.colorScheme.onSurface,
+        contentPadding = PaddingValues(cardHighlightPadding),
+    ) {
+        val isHighlighted = LocalCardHighlighted.current
+        val imageScale by animateFloatAsState(
+            targetValue = if (isHighlighted) 1.06f else 1f,
+            animationSpec = spring(),
+            label = "browserListImageScale",
+        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(spacingM),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            MediaPoster(
+                title = item.title,
+                images = item.images,
+                imageScale = imageScale,
+                episodeCount = item.episodeCountIfSeriesOrSeason(),
+                communityRating = item.communityRating,
+            )
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = item.title,
+                    style = MaterialTheme.typography.titleMedium,
+                )
+                Text(
+                    text = item.libraryMediaCardSubtitle(),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+    }
+}
+
+/**
+ * 横版 / 横幅卡：与收藏 [FavoritesLandscapeCard] 同构——
+ * Backdrop 16:9（Backdrop→Thumb→Primary）/ Banner 4:1（Banner→Primary），
+ * surface 卡、悬停缩放、角标、居中标题+副标题。
+ */
+@Composable
+private fun BrowserLandscapeCard(
+    item: MediaItem,
+    displayStyle: MediaCardDisplayStyle,
+    onClick: () -> Unit,
+) {
+    val aspectRatio = if (displayStyle == MediaCardDisplayStyle.BannerCards) 4f else 16f / 9f
+    val imageUrl = when (displayStyle) {
+        MediaCardDisplayStyle.BannerCards -> item.imageUrl(MediaImageKind.Banner)
+            ?: item.imageUrl(MediaImageKind.Primary)
+        else -> item.imageUrl(MediaImageKind.Backdrop)
+            ?: item.imageUrl(MediaImageKind.Thumbnail)
+            ?: item.imageUrl(MediaImageKind.Primary)
+    }
+    YanamixHighlightableCard(
+        onClick = onClick,
+        modifier = Modifier.fillMaxWidth(),
+        contentDescription = item.title,
+        color = MaterialTheme.colorScheme.surface,
+        contentColor = MaterialTheme.colorScheme.onSurface,
+        contentPadding = PaddingValues(cardHighlightPadding),
+    ) {
+        val isHighlighted = LocalCardHighlighted.current
+        val imageScale by animateFloatAsState(
+            targetValue = if (isHighlighted) 1.06f else 1f,
+            animationSpec = spring(),
+            label = "browserLandscapeImageScale",
+        )
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .aspectRatio(aspectRatio)
+                    .graphicsLayer(scaleX = imageScale, scaleY = imageScale)
+                    .clip(RoundedCornerShape(cornerRadiusM))
+                    .background(MaterialTheme.colorScheme.surfaceVariant),
+                contentAlignment = Alignment.Center,
+            ) {
+                if (imageUrl != null) {
+                    AsyncMediaImage(
+                        url = imageUrl,
+                        contentDescription = item.title,
+                        modifier = Modifier.matchParentSize(),
+                        contentScale = ContentScale.Crop,
+                    )
+                }
+                MediaPosterBadges(
+                    episodeCount = item.episodeCountIfSeriesOrSeason(),
+                    communityRating = item.communityRating,
+                )
+            }
+            BrowserCaption(
+                title = item.title,
+                subtitle = item.libraryMediaCardSubtitle(),
+            )
+        }
+    }
+}
+
+@Composable
+private fun BrowserCaption(title: String, subtitle: String?) {
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        modifier = Modifier.fillMaxWidth().padding(top = spacingXS),
+    ) {
+        Text(
+            text = title,
+            style = MaterialTheme.typography.titleSmall,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            textAlign = TextAlign.Center,
+            modifier = Modifier.fillMaxWidth(),
+        )
+        if (subtitle != null) {
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
+    }
+}
+
+private fun MediaItem.imageUrl(kind: MediaImageKind): String? =
+    images.firstOrNull { it.kind == kind }?.url
+
+/** 集数角标：剧集/季（与收藏页 episodeCountIfSeriesOrSeason 一致）。 */
+private fun MediaItem.episodeCountIfSeriesOrSeason(): Int? =
+    if (type == MediaType.Series || type == MediaType.Season) episodeCount else null
+
+@Composable
+private fun ContinueWatchingGrid(
+    items: List<MediaItem>,
+    emptyMessage: String,
+    bottomInset: androidx.compose.ui.unit.Dp,
+    onWatchHistoryClick: (MediaRef, MediaRef?) -> Unit,
+) {
+    if (items.isEmpty()) {
+        EmptyState(message = emptyMessage)
+        return
+    }
+    YanamixMediaGrid(
+        minCellWidth = continueWatchingCardWidth,
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(bottom = bottomInset + spacingXXL),
+        verticalArrangement = Arrangement.spacedBy(spacingM),
+        horizontalArrangement = Arrangement.spacedBy(spacingM),
+    ) {
+        items(items, key = { it.ref.mediaId.value }) { media ->
+            val display = media.toWatchHistoryCardDisplay()
+            val navigation = media.toWatchHistoryNavigation()
+            Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
+                YanamixHighlightableCard(
+                    onClick = {
+                        onWatchHistoryClick(navigation.detailsRef, navigation.playbackTargetRef)
+                    },
+                    contentDescription = display.title,
+                    color = Color.Transparent,
+                    contentPadding = PaddingValues(cardHighlightPadding),
+                ) {
+                    ContinueWatchingCard(
+                        media = media,
+                        display = display,
+                        width = continueWatchingCardWidth,
+                        imageHeight = continueWatchingCardImageHeight,
+                    )
+                }
+            }
         }
     }
 }
 
 @Composable
 private fun MediaListContent(
-    title: String,
     items: List<MediaItem>,
+    displayStyle: MediaCardDisplayStyle,
+    filter: MediaItemFilterState,
     strings: LibraryBrowserStrings,
     onMediaClick: (MediaRef) -> Unit,
+    onDisplayStyleChange: (MediaCardDisplayStyle) -> Unit,
+    onFilterChange: (MediaItemFilterState) -> Unit,
     contentPadding: PaddingValues,
 ) {
     val layoutDirection = LocalLayoutDirection.current
@@ -174,37 +720,37 @@ private fun MediaListContent(
     val endInset = contentPadding.calculateEndPadding(layoutDirection)
     val topInset = contentPadding.calculateTopPadding()
     val bottomInset = contentPadding.calculateBottomPadding()
+    val filtered = items.applyBrowserFilter(filter)
     Column(
         modifier = Modifier
             .fillMaxSize()
             .padding(
                 start = startInset + spacingL,
-                top = topInset + 12.dp,
+                top = topInset + spacingS,
                 end = endInset + spacingL,
             ),
     ) {
-        PageTitle(title = title)
-        Spacer(modifier = Modifier.height(spacingM))
-        MediaGrid(
-            items = items,
+        // 工具栏：总数 + 筛选 / 样式按钮，直接复用库浏览「全部/收藏」同款 LibraryBrowserToolbar
+        // （其内部弹窗为 foundation 的 MediaItemFilterSheet / MediaCardDisplayStyleSheet 可复用组件）。
+        LibraryBrowserToolbar(
+            resultCount = filtered.size,
+            strings = strings,
+            filter = filter,
+            displayStyle = displayStyle,
+            sourceItems = items,
+            showPlaybackFilter = true,
+            onFilterChange = onFilterChange,
+            onDisplayStyleChange = onDisplayStyleChange,
+        )
+        // 内容：复用四种展示样式渲染（列表 / 海报 / 背景横版 / 横幅）。
+        StyledMediaItems(
+            items = filtered,
+            displayStyle = displayStyle,
             emptyMessage = strings.emptyMediaList,
             bottomInset = bottomInset,
             onMediaClick = onMediaClick,
         )
     }
-}
-
-@Composable
-private fun PageTitle(
-    title: String,
-) {
-    Text(
-        text = title,
-        style = MaterialTheme.typography.headlineMedium,
-        maxLines = 1,
-        overflow = TextOverflow.Ellipsis,
-        modifier = Modifier.fillMaxWidth(),
-    )
 }
 
 @Composable
@@ -218,7 +764,6 @@ private fun MediaGrid(
         EmptyState(message = emptyMessage)
         return
     }
-    // 直接复用媒体库页 [LibraryMediaPosterCard]，网格列宽下限用同一外包尺寸常量。
     YanamixMediaGrid(
         minCellWidth = LibraryMediaPosterCardMinCellWidth,
         modifier = Modifier.fillMaxSize(),
@@ -256,7 +801,6 @@ private fun GenreGrid(
         horizontalArrangement = Arrangement.spacedBy(spacingS),
     ) {
         items(genres, key = { genre -> genre.id.value }) { genre ->
-            // 类型卡：同一 [LibraryMediaPosterCard]，无副标题/角标数据则按需省略。
             BrowserPosterCardSlot {
                 LibraryMediaPosterCard(
                     title = genre.name,
@@ -267,6 +811,44 @@ private fun GenreGrid(
                                 serverId = genre.serverId,
                                 genreId = genre.id,
                                 name = genre.name,
+                            ),
+                        )
+                    },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun TagGrid(
+    tags: List<Tag>,
+    emptyMessage: String,
+    bottomInset: androidx.compose.ui.unit.Dp,
+    onTagClick: (TagRef) -> Unit,
+) {
+    if (tags.isEmpty()) {
+        EmptyState(message = emptyMessage)
+        return
+    }
+    YanamixMediaGrid(
+        minCellWidth = LibraryMediaPosterCardMinCellWidth,
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(bottom = bottomInset + spacingXXL),
+        verticalArrangement = Arrangement.spacedBy(spacingM),
+        horizontalArrangement = Arrangement.spacedBy(spacingS),
+    ) {
+        items(tags, key = { tag -> tag.id.value }) { tag ->
+            BrowserPosterCardSlot {
+                LibraryMediaPosterCard(
+                    title = tag.name,
+                    images = tag.images,
+                    onClick = {
+                        onTagClick(
+                            TagRef(
+                                serverId = tag.serverId,
+                                tagId = tag.id,
+                                name = tag.name,
                             ),
                         )
                     },
@@ -305,7 +887,6 @@ private fun FolderGrid(
     }
 }
 
-/** 网格单元格内居中放置与媒体库页完全相同的海报卡，不另套尺寸或样式。 */
 @Composable
 private fun BrowserPosterCardSlot(content: @Composable () -> Unit) {
     Box(
@@ -321,38 +902,77 @@ private fun libraryBrowserStrings(): LibraryBrowserStrings =
         AppDisplayLanguage.SimplifiedChinese -> LibraryBrowserStrings(
             loading = "正在加载媒体…",
             all = "全部",
+            continueWatching = "继续播放",
+            favorites = "收藏",
             genres = "类型",
+            tags = "标签",
+            boxSets = "合集",
             folders = "文件夹",
             emptyAll = "该媒体库暂无媒体",
+            emptyContinue = "暂无继续播放",
+            emptyFavorites = "该媒体库暂无收藏",
             emptyGenres = "该媒体库暂无类型",
+            emptyTags = "该媒体库暂无标签",
+            emptyBoxSets = "该媒体库暂无合集",
             emptyFolders = "暂无文件夹",
             emptyMediaList = "暂无媒体",
+            filter = "筛选",
+            display = "样式",
+            resultCountTemplate = "%d 项",
         )
         else -> LibraryBrowserStrings(
             loading = "Loading media...",
             all = "All",
+            continueWatching = "Continue watching",
+            favorites = "Favorites",
             genres = "Genres",
+            tags = "Tags",
+            boxSets = "Collections",
             folders = "Folders",
             emptyAll = "No media in this library",
+            emptyContinue = "Nothing to continue",
+            emptyFavorites = "No favorites in this library",
             emptyGenres = "No genres in this library",
+            emptyTags = "No tags in this library",
+            emptyBoxSets = "No collections in this library",
             emptyFolders = "No folders",
             emptyMediaList = "No media",
+            filter = "Filter",
+            display = "Display",
+            resultCountTemplate = "%d items",
         )
     }
 
 private data class LibraryBrowserStrings(
     val loading: String,
     val all: String,
+    val continueWatching: String,
+    val favorites: String,
     val genres: String,
+    val tags: String,
+    val boxSets: String,
     val folders: String,
     val emptyAll: String,
+    val emptyContinue: String,
+    val emptyFavorites: String,
     val emptyGenres: String,
+    val emptyTags: String,
+    val emptyBoxSets: String,
     val emptyFolders: String,
     val emptyMediaList: String,
+    val filter: String,
+    val display: String,
+    val resultCountTemplate: String,
 ) {
     fun tabLabel(tab: LibraryBrowserTab): String = when (tab) {
         LibraryBrowserTab.All -> all
+        LibraryBrowserTab.ContinueWatching -> continueWatching
+        LibraryBrowserTab.Favorites -> favorites
         LibraryBrowserTab.Genres -> genres
+        LibraryBrowserTab.Tags -> tags
+        LibraryBrowserTab.BoxSets -> boxSets
         LibraryBrowserTab.Folders -> folders
     }
+
+    fun resultCount(count: Int): String = resultCountTemplate.format(count)
 }

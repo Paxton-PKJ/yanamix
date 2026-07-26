@@ -3,10 +3,10 @@ package me.paxton.yanamix.ui.foundation.component
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.Dp
 import me.paxton.yanamix.domain.media.MediaImage
 import me.paxton.yanamix.domain.media.MediaItem
@@ -72,7 +72,8 @@ fun LibraryMediaPosterCard(
         onClick = onClick,
         modifier = modifier,
         contentDescription = title,
-        color = MaterialTheme.colorScheme.surface,
+        // 常态透明：仅悬停/焦点显示高亮底板，避免在媒体库毛玻璃背景上「常亮选中」。
+        color = Color.Transparent,
         contentPadding = PaddingValues(cardHighlightPadding),
     ) {
         val isHighlighted = LocalCardHighlighted.current

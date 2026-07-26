@@ -76,13 +76,7 @@ fun DiagnosticsRoute(
             .fillMaxSize()
             .verticalScroll(rememberScrollState()),
     ) {
-        // 标题与返回按钮之间的间隙缩小一半（本次需求④）：标题竖直内边距 12.dp 减半为 6.dp。
-        // 仅改子页自身标题内边距，不动共享的 pageBackAvoidanceTop（其影响所有 PageBackAction 页面）。
-        Text(
-            text = "诊断信息",
-            style = MaterialTheme.typography.headlineMedium,
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
-        )
+        // 页面标题已上移至 PageBackAction 顶栏与返回同行。
 
         Section("自适应布局") {
             InfoRow("窗口尺寸", windowSizeClass.name)

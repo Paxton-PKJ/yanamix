@@ -7,6 +7,13 @@ data class MediaQuery(
     val serverId: ServerId,
     val libraryId: LibraryId? = null,
     val genreId: GenreId? = null,
+    /**
+     * 按流派显示名过滤（Emby `Genres`）。详情页只有名称、无 Genre 实体 Id 时使用；
+     * 与 [genreId] 可并存（库浏览器已有 Id 时仍传名作补充）。
+     */
+    val genreName: String? = null,
+    /** 按标签 Id 过滤（Emby `TagIds`）。 */
+    val tagId: TagId? = null,
     val recursive: Boolean? = null,
     val mediaTypes: Set<MediaType> = emptySet(),
     val sort: MediaSort? = null,

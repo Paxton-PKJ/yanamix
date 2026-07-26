@@ -6,6 +6,8 @@ import me.paxton.yanamix.domain.id.PersonRef
 import me.paxton.yanamix.domain.id.ServerId
 import me.paxton.yanamix.domain.media.Genre
 import me.paxton.yanamix.domain.media.GenreQuery
+import me.paxton.yanamix.domain.media.Tag
+import me.paxton.yanamix.domain.media.TagQuery
 import me.paxton.yanamix.domain.media.LibraryQuery
 import me.paxton.yanamix.domain.media.LibrarySummary
 import me.paxton.yanamix.domain.media.MediaCollectionCounts
@@ -73,6 +75,9 @@ interface MediaDatasource {
     suspend fun browse(session: DatasourceAuthSession, query: MediaQuery): DatasourceResult<PagedResult<MediaItem>>
 
     suspend fun genres(session: DatasourceAuthSession, query: GenreQuery): DatasourceResult<List<Genre>>
+
+    suspend fun tags(session: DatasourceAuthSession, query: TagQuery): DatasourceResult<List<Tag>> =
+        DatasourceResult.Failure(DatasourceError.Unsupported("Tags listing is not supported by this datasource."))
 
     suspend fun search(session: DatasourceAuthSession, query: SearchQuery): DatasourceResult<PagedResult<MediaItem>>
 

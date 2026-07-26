@@ -66,7 +66,14 @@ fun LibraryRoute(
     onWatchHistoryClick: (MediaRef, MediaRef?) -> Unit,
     onLibraryClick: (LibrarySummary) -> Unit,
     dynamicThemeEnabled: Boolean,
+    /** 整页毛玻璃背景（外观设置）；false 时媒体库用纯色底。默认 true 与已落地体验一致。 */
+    frostedPageBackgroundEnabled: Boolean = true,
     onSceneSeedChange: (Color?) -> Unit,
+    /**
+     * 整页毛玻璃背景图源回传：开启毛玻璃时上报当前主导页背景图 URL，由 app-shell 在导航壳层级铺满整窗
+     * （含侧边栏区域）；关闭时上报 null。与 [onSceneSeedChange] 同思路（导航壳上提，ADR-0031 v1.6）。
+     */
+    onPageBackdropChange: (String?) -> Unit = {},
     contentPadding: PaddingValues = PaddingValues(0.dp),
 ) {
     val state by holder.state.collectAsState()
@@ -121,6 +128,8 @@ fun LibraryRoute(
         onCategorySheetOpen = { holder.onCategorySheetOpen() },
         onCategorySheetDismiss = { holder.onCategorySheetDismiss() },
         contentPadding = contentPadding,
+        frostedPageBackgroundEnabled = frostedPageBackgroundEnabled,
+        onPageBackdropChange = onPageBackdropChange,
         onCurrentIndexChanged = { currentIndex = it },
         onCurrentPagePrimaryLoaded = if (dynamicThemeEnabled) onCurrentPagePrimaryLoaded else null,
     )

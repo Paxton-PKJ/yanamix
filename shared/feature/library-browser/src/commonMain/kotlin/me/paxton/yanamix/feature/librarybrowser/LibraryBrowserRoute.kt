@@ -7,12 +7,15 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.unit.dp
 import me.paxton.yanamix.domain.id.MediaRef
 import me.paxton.yanamix.domain.media.GenreRef
+import me.paxton.yanamix.domain.media.TagRef
 
 @Composable
 fun LibraryBrowserRoute(
     holder: LibraryBrowserStateHolder,
     onMediaClick: (MediaRef) -> Unit,
+    onWatchHistoryClick: (MediaRef, MediaRef?) -> Unit,
     onGenreClick: (GenreRef) -> Unit,
+    onTagClick: (TagRef) -> Unit,
     onFolderClick: (MediaRef, String) -> Unit,
     contentPadding: PaddingValues = PaddingValues(0.dp),
 ) {
@@ -24,8 +27,12 @@ fun LibraryBrowserRoute(
         onRetry = { holder.retry() },
         onRefresh = { holder.forceRefresh() },
         onMediaClick = onMediaClick,
+        onWatchHistoryClick = onWatchHistoryClick,
         onGenreClick = onGenreClick,
+        onTagClick = onTagClick,
         onFolderClick = onFolderClick,
+        onDisplayStyleChange = holder::updateDisplayStyle,
+        onFilterChange = holder::updateFilter,
         contentPadding = contentPadding,
     )
 }
@@ -43,6 +50,8 @@ fun MediaListRoute(
         onRetry = { holder.retry() },
         onRefresh = { holder.forceRefresh() },
         onMediaClick = onMediaClick,
+        onDisplayStyleChange = holder::updateDisplayStyle,
+        onFilterChange = holder::updateFilter,
         contentPadding = contentPadding,
     )
 }

@@ -1,5 +1,6 @@
 package me.paxton.yanamix.feature.settings.appearance
 
+import kotlin.math.roundToInt
 import me.paxton.yanamix.domain.settings.AppDisplayLanguage
 import me.paxton.yanamix.domain.settings.ThemeMode
 import me.paxton.yanamix.domain.settings.ThemePalette
@@ -26,6 +27,15 @@ data class AppearanceStrings(
     val libraryDynamicSummary: String,
     val detailDynamicTitle: String,
     val detailDynamicSummary: String,
+    val pageBackgroundSection: String,
+    val frostedPageBackgroundTitle: String,
+    val frostedPageBackgroundSummary: String,
+    val frostedContentScrimTitle: String,
+    val frostedContentScrimSummary: String,
+    val frostedSidebarScrimTitle: String,
+    val frostedSidebarScrimSummary: String,
+    val frostedBlurTitle: String,
+    val frostedBlurSummary: String,
     val summarySeparator: String,
 )
 
@@ -50,6 +60,15 @@ fun appearanceStrings(language: AppDisplayLanguage): AppearanceStrings = when (l
         libraryDynamicSummary = "按媒体库顶部推荐图动态切换该页主题色",
         detailDynamicTitle = "详情页封面取色",
         detailDynamicSummary = "按详情页封面动态切换该页主题色",
+        pageBackgroundSection = "页面背景",
+        frostedPageBackgroundTitle = "毛玻璃页面背景",
+        frostedPageBackgroundSummary = "媒体库与详情页使用封面毛玻璃底；关闭后恢复纯色背景",
+        frostedContentScrimTitle = "主内容区遮罩强度",
+        frostedContentScrimSummary = "越低越通透、越高越实；仅毛玻璃背景开启时生效",
+        frostedSidebarScrimTitle = "侧边栏遮罩强度",
+        frostedSidebarScrimSummary = "侧边栏磨砂厚度，越高越实；仅毛玻璃背景开启时生效",
+        frostedBlurTitle = "背景模糊度",
+        frostedBlurSummary = "越低越清晰、越高越模糊；仅毛玻璃背景开启时生效",
         summarySeparator = " · ",
     )
     else -> AppearanceStrings(
@@ -72,6 +91,15 @@ fun appearanceStrings(language: AppDisplayLanguage): AppearanceStrings = when (l
         libraryDynamicSummary = "Theme the library page from its recommendation image",
         detailDynamicTitle = "Details cover color",
         detailDynamicSummary = "Theme the details page from its cover image",
+        pageBackgroundSection = "Page background",
+        frostedPageBackgroundTitle = "Frosted page background",
+        frostedPageBackgroundSummary = "Use frosted cover backdrops on library and details; off restores solid color",
+        frostedContentScrimTitle = "Main content scrim",
+        frostedContentScrimSummary = "Lower is more translucent, higher more opaque. Effective only with frosted background on",
+        frostedSidebarScrimTitle = "Sidebar scrim",
+        frostedSidebarScrimSummary = "Sidebar frost thickness; higher is more opaque. Effective only with frosted background on",
+        frostedBlurTitle = "Backdrop blur",
+        frostedBlurSummary = "Lower is sharper, higher is blurrier. Effective only with frosted background on",
         summarySeparator = " · ",
     )
 }
@@ -113,6 +141,24 @@ private fun resolvePaletteLabel(language: AppDisplayLanguage, palette: ThemePale
         }
     }
 
+// 遮罩强度百分比标签（0..1 → 整数百分比）。纯数字 + %，与语言无关，两分支同一实现。
+fun AppearanceStrings.percentLabel(fraction: Float): String {
+    val percent = (fraction * 100f).roundToInt()
+    return "$percent%"
+}
+
+// 归一化区间值 ↔ 百分比整数（0~100）互转，供毛玻璃各滑块以统一百分比展示与输入。
+// 遮罩为 [0,1] 直接 ×100；模糊度等非 [0,1] 区间按 (v-min)/(max-min) 归一化后 ×100。纯数值映射，与语言无关。
+fun scrimAlphaToPercent(alpha: Float): Int = (alpha * 100f).roundToInt()
+
+fun percentToScrimAlpha(percent: Int): Float = percent / 100f
+
+fun rangeValueToPercent(value: Float, min: Float, max: Float): Int =
+    (((value - min) / (max - min)) * 100f).roundToInt()
+
+fun percentToRangeValue(percent: Int, min: Float, max: Float): Float =
+    min + (percent / 100f) * (max - min)
+
 fun AppearanceStrings.modeLabel(mode: ThemeMode): String = when (mode) {
     ThemeMode.Light -> modeLight
     ThemeMode.Dark -> modeDark
@@ -132,10 +178,12 @@ fun AppearanceStrings.entrySummary(
     dynamicColor: Boolean,
     libraryDynamic: Boolean,
     detailDynamic: Boolean,
+    frostedPageBackground: Boolean = true,
 ): String = buildList {
     add(modeLabel(mode))
     add(if (dynamicColor) systemAccentTitle else paletteLabel(palette))
     if (amoled) add(amoledTitle)
     if (libraryDynamic) add(libraryDynamicTitle)
     if (detailDynamic) add(detailDynamicTitle)
+    if (frostedPageBackground) add(frostedPageBackgroundTitle)
 }.joinToString(summarySeparator)

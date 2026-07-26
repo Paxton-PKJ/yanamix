@@ -30,7 +30,11 @@ sealed interface AppRoute : NavKey {
     data class LibraryBrowse(val libraryId: LibraryId, val libraryName: String) : AppRoute
     data class MediaList(
         val serverId: ServerId,
-        val libraryId: LibraryId,
+        /**
+         * 所属媒体库。库浏览器下钻时非空；详情页流派链在 ParentId 缺失时可为 null，
+         * 列表查询不带 ParentId、按 filter（如流派名）在服务器可见范围内过滤。
+         */
+        val libraryId: LibraryId? = null,
         val title: String,
         val filter: MediaListFilter,
     ) : AppRoute
@@ -46,4 +50,7 @@ sealed interface AppRoute : NavKey {
     // 播放器设置（桌面播放后端选择）：仅桌面端从设置页进入（Android/TV 后端固定，不注册入口）。
     data object PlayerBackendSettings : AppRoute
     data object DanmakuSettings : AppRoute
+    data object About : AppRoute
+    // 开源许可：关于页内 Licenses 入口 push 进入的列表子页，点击条目跳转对应项目主页。
+    data object OpenSourceLicenses : AppRoute
 }

@@ -1,6 +1,7 @@
 package me.paxton.yanamix.feature.library
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.animate
@@ -44,11 +45,14 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ChevronLeft
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
@@ -68,7 +72,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
@@ -143,17 +149,18 @@ import me.paxton.yanamix.ui.adaptive.LocalInputMode
 import me.paxton.yanamix.ui.foundation.state.EmptyState
 import me.paxton.yanamix.ui.foundation.state.ErrorState
 import me.paxton.yanamix.ui.foundation.state.LoadingState
+import me.paxton.yanamix.ui.foundation.theme.SceneThemeTransitionMillis
+import me.paxton.yanamix.ui.foundation.theme.cardHighlightPadding
 import me.paxton.yanamix.ui.foundation.theme.continueWatchingCardImageHeight
 import me.paxton.yanamix.ui.foundation.theme.continueWatchingCardWidth
 import me.paxton.yanamix.ui.foundation.theme.cornerRadiusM
 import me.paxton.yanamix.ui.foundation.theme.posterHeight
 import me.paxton.yanamix.ui.foundation.theme.posterWidth
 import me.paxton.yanamix.ui.foundation.theme.spacingL
-import me.paxton.yanamix.ui.foundation.theme.spacingXXL
 import me.paxton.yanamix.ui.foundation.theme.spacingM
 import me.paxton.yanamix.ui.foundation.theme.spacingS
 import me.paxton.yanamix.ui.foundation.theme.spacingXS
-import me.paxton.yanamix.ui.foundation.theme.cardHighlightPadding
+import me.paxton.yanamix.ui.foundation.theme.spacingXXL
 
 @Composable
 fun LibraryScreen(
@@ -172,10 +179,25 @@ fun LibraryScreen(
     onCategorySheetOpen: () -> Unit = {},
     onCategorySheetDismiss: () -> Unit = {},
     contentPadding: PaddingValues = PaddingValues(0.dp),
+    /** 整页毛玻璃背景；false 时用纯色 background。 */
+    frostedPageBackgroundEnabled: Boolean = true,
+    /**
+     * 整页毛玻璃背景图源回传（ADR-0031 v1.6 导航壳上提同思路）：开启毛玻璃时上报当前主导页背景图 URL，
+     * 由 app-shell 在导航壳层级铺满整窗（含侧边栏区域）；关闭时上报 null。本页不再自绘整页毛玻璃底。
+     */
+    onPageBackdropChange: (String?) -> Unit = {},
     onCurrentIndexChanged: (Int) -> Unit = {},
     onCurrentPagePrimaryLoaded: ((Image) -> Unit)? = null,
 ) {
     var showCategorySheet by remember { mutableStateOf(false) }
+
+    // 非 Content 态（加载 / 错误 / 空）或关闭毛玻璃时无背景图可上报：上报 null，导航壳回退纯色底。
+    // Content 态由 LibraryContent 依主导页上报当前背景图 URL。
+    if (!frostedPageBackgroundEnabled || state !is LibraryUiState.Content) {
+        LaunchedEffect(frostedPageBackgroundEnabled, state::class) {
+            onPageBackdropChange(null)
+        }
+    }
 
     // 服务器标识悬浮定位：横向先避让左上角导航/返回按钮（topStartInset）再留边距；
     // 纵向竖屏（topAnchor > 0）对齐悬浮按钮顶部，横屏取 topInset + spacingS 避开标题栏。
@@ -200,7 +222,13 @@ fun LibraryScreen(
                     onMediaClick = onMediaClick,
                     onWatchHistoryClick = onWatchHistoryClick,
                     onLibraryClick = onLibraryClick,
+                    onManageCategories = {
+                        onCategorySheetOpen()
+                        showCategorySheet = true
+                    },
                     contentPadding = contentPadding,
+                    frostedPageBackgroundEnabled = frostedPageBackgroundEnabled,
+                    onPageBackdropChange = onPageBackdropChange,
                     onCurrentIndexChanged = onCurrentIndexChanged,
                     onCurrentPagePrimaryLoaded = onCurrentPagePrimaryLoaded,
                     isRefreshing = state.isRefreshing,
@@ -251,7 +279,11 @@ private fun LibraryContent(
     onMediaClick: (MediaRef) -> Unit,
     onWatchHistoryClick: (MediaRef, MediaRef?) -> Unit,
     onLibraryClick: (LibrarySummary) -> Unit,
+    // 「媒体库」分类 rail 标题（含 chevron）点击入口：打开分类管理弹窗，与服务器胶囊左分区同路径。
+    onManageCategories: () -> Unit,
     contentPadding: PaddingValues,
+    frostedPageBackgroundEnabled: Boolean,
+    onPageBackdropChange: (String?) -> Unit,
     onCurrentIndexChanged: (Int) -> Unit,
     onCurrentPagePrimaryLoaded: ((Image) -> Unit)?,
     isRefreshing: Boolean,
@@ -333,15 +365,86 @@ private fun LibraryContent(
         warmLedger = if (successful) warmLedger.markSuccess(requestKey) else warmLedger.markFailure(requestKey)
     }
 
+    // 整页毛玻璃图源索引：与主题色切换同一时机——视觉主导页（过渡过半 / 含拖动，ADR-0031 §4.3）。
+    var pageBackdropDominantIndex by remember { mutableIntStateOf(0) }
+    val pageBackdropUrl = remember(latestItems, pageBackdropDominantIndex) {
+        latestItems.getOrNull(pageBackdropDominantIndex)?.let(::recommendationPageBackdropUrl)
+    }
+    // 整页毛玻璃背景图源上报 app-shell（导航壳层级铺满整窗，含侧边栏区域）：开启毛玻璃时上报当前主导页
+    // 背景图 URL，随主导页切换更新；关闭毛玻璃时上报 null。本页不再自绘整页毛玻璃底（改由导航壳统一绘制）。
+    LaunchedEffect(pageBackdropUrl, frostedPageBackgroundEnabled) {
+        onPageBackdropChange(if (frostedPageBackgroundEnabled) pageBackdropUrl else null)
+    }
+
+    // 推荐页索引/mediaId 提升到 LazyColumn 外：滚走回收 item 再滚回时不重置到第 0 页。
+    // mediaId 用于 latestItems 过滤重组后重定位（与 ADR-0035 / Pager 内逻辑一致）。
+    var recommendationPageIndex by remember { mutableIntStateOf(0) }
+    var recommendationPageMediaId by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(latestItems) {
+        if (latestItems.isEmpty()) {
+            recommendationPageIndex = 0
+            recommendationPageMediaId = null
+            pageBackdropDominantIndex = 0
+            return@LaunchedEffect
+        }
+        val id = recommendationPageMediaId
+        val relocated = if (id != null) {
+            latestItems.indexOfFirst { it.ref.mediaId.value == id }
+        } else {
+            -1
+        }
+        val resolved = if (relocated >= 0) relocated else 0
+        recommendationPageIndex = resolved
+        recommendationPageMediaId = latestItems[resolved].ref.mediaId.value
+        // 列表重组时主导页索引同步钳位，避免毛玻璃指向越界项。
+        pageBackdropDominantIndex = pageBackdropDominantIndex.coerceIn(0, latestItems.lastIndex)
+    }
+
     // BoxWithConstraints outside LazyColumn to get the real viewport height
     // (inside a lazy item, maxHeight is unbounded).
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-        // Pager occupies 45% of the available content-area height.
-        val pagerHeight = maxHeight * 0.45f
+        // 顶停布局：推荐区加高，使「推荐 + 分类区版式预留」≈ 视口高度。
+        // 预留是常量估算，不测量 / 不绑定 CategoryRail；无分类 sections 时预留为 0，推荐铺满视口。
+        // 短窗触底下限后不再压扁推荐区，分类与更下方 rail 随缩放逐渐移出可视区。
+        val pagerHeight = libraryTopPinnedRecommendationHeight(
+            viewportHeight = maxHeight,
+            categoryReserve = if (sections.isNotEmpty()) {
+                LibraryCategoryViewportReserve
+            } else {
+                0.dp
+            },
+        )
         // 分区标题统一：黑色（onSurface）+ 更大字号；「媒体库」不再作页面标题，
         // 与继续观看 / 各库分区同级，仅作为分类 rail 的区块标题。
         val sectionTitleStyle = MaterialTheme.typography.titleLarge
         val sectionTitleColor = MaterialTheme.colorScheme.onSurface
+
+        // 推荐区纵向视差：hero 被滚过的像素（内容层位移）；背景层用 50% 做错位滚动。
+        val pagerHeightPx = with(density) { pagerHeight.roundToPx() }
+        val heroScrollPx by remember(verticalListState, pagerHeightPx) {
+            derivedStateOf {
+                recommendationHeroScrollPx(
+                    visibleItems = verticalListState.layoutInfo.visibleItemsInfo.map { item ->
+                        item.key to item.offset
+                    },
+                    firstVisibleItemIndex = verticalListState.firstVisibleItemIndex,
+                    recommendationKey = RECOMMENDATION_CONTAINER_KEY,
+                    pagerHeightPx = pagerHeightPx,
+                )
+            }
+        }
+
+        // 整页底：
+        // - 毛玻璃开启：不在本页自绘背景。整窗毛玻璃底（含侧边栏区域）由 app-shell 经导航壳统一绘制
+        //   （见 NavigationFrostedBackdrop），本页内容区透明，露出下方铺满整窗的模糊图 + 遮罩。
+        // - 毛玻璃关闭：本页铺纯色 background，恢复毛玻璃前行为。
+        if (!frostedPageBackgroundEnabled) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(MaterialTheme.colorScheme.background),
+            )
+        }
 
         LazyColumn(
             state = verticalListState,
@@ -353,6 +456,7 @@ private fun LibraryContent(
             // 推荐区恒存在（用户要求）：有推荐条目 → 渲染 RecommendationPager；无（端点无数据 + 本地合成也为空，
             // 即可见分区无可推荐 Movie/Series）→ 渲染空态占位卡。推荐列表的降级合成在状态持有方完成
             // （LibraryStateHolder.buildContentState），UI 只按 latestItems 是否为空分支呈现。
+            // 信息区 + 指示器与下方 rails 同滚动层级；背景层在 Pager 内按 50% 速度错位。
             item(key = RECOMMENDATION_CONTAINER_KEY) {
                 if (latestItems.isNotEmpty()) {
                     RecommendationPager(
@@ -361,7 +465,21 @@ private fun LibraryContent(
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(pagerHeight),
-                        onCurrentIndexChanged = onCurrentIndexChanged,
+                        // 从 LazyColumn 外恢复的页码：item 被回收再进入组合时不回到第 0 页。
+                        initialIndex = recommendationPageIndex.coerceIn(
+                            0,
+                            (latestItems.size - 1).coerceAtLeast(0),
+                        ),
+                        verticalParallaxScrollPx = heroScrollPx,
+                        frostedPageBackgroundEnabled = frostedPageBackgroundEnabled,
+                        onCurrentIndexChanged = { index ->
+                            recommendationPageIndex = index
+                            recommendationPageMediaId =
+                                latestItems.getOrNull(index)?.ref?.mediaId?.value
+                            onCurrentIndexChanged(index)
+                        },
+                        // 毛玻璃与主题色同拍：主导页过半即换图（含拖动跟手）。
+                        onDominantIndexChanged = { pageBackdropDominantIndex = it },
                         onCurrentPagePrimaryLoaded = onCurrentPagePrimaryLoaded,
                         onCurrentVisibleResourcesReadyChanged = { recommendationVisibleReady = it },
                     )
@@ -370,6 +488,8 @@ private fun LibraryContent(
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(pagerHeight),
+                        verticalParallaxScrollPx = heroScrollPx,
+                        frostedPageBackgroundEnabled = frostedPageBackgroundEnabled,
                     )
                 }
             }
@@ -378,10 +498,13 @@ private fun LibraryContent(
         if (sections.isNotEmpty()) {
             item(key = CATEGORY_RAIL_UNIT_KEY) {
                 Column {
+                    // 分类 rail 标题可点 + `>` chevron 提示：点击打开分类管理弹窗（与服务器胶囊左分区同路径）。
                     SectionHeader(
                         title = "媒体库",
                         titleStyle = sectionTitleStyle,
                         titleColor = sectionTitleColor,
+                        onTitleClick = onManageCategories,
+                        showChevron = true,
                         modifier = Modifier.padding(
                             start = startInset + spacingL,
                             top = 8.dp,
@@ -447,11 +570,13 @@ private fun LibraryContent(
             val section = sections[index]
             Column(modifier = Modifier.animateItem()) {
                 // 分区标题可点：进入对应库全览，与分类 rail 卡片 onLibraryClick 同路径；无 ripple/选中/悬浮动画。
+                // showChevron 在标题右侧渲染可点击进入的 `>` 提示，与标题同属点击区。
                 SectionHeader(
                     title = section.library.name,
                     titleStyle = sectionTitleStyle,
                     titleColor = sectionTitleColor,
                     onTitleClick = { onLibraryClick(section.library) },
+                    showChevron = true,
                     modifier = Modifier.padding(
                         start = startInset + spacingL,
                         top = 8.dp,
@@ -536,10 +661,16 @@ private fun ServerBadge(
                 .background(MaterialTheme.colorScheme.outlineVariant),
         )
         // 右分区：刷新按钮（与 F5 / 菜单键位、下拉刷新共用 onRefresh）。
-        YanamixRefreshButton(
-            isRefreshing = isRefreshing,
-            onRefresh = onRefresh,
-        )
+        // 图标默认取 LocalContentColor（本胶囊未被 Surface 设置，会固定为黑色，不随动态主题明暗切换）；
+        // 显式将内容色设为与胶囊文字一致的 onSurface，使刷新图标随主题明暗切换（与服务器名同步）。
+        CompositionLocalProvider(
+            LocalContentColor provides MaterialTheme.colorScheme.onSurface,
+        ) {
+            YanamixRefreshButton(
+                isRefreshing = isRefreshing,
+                onRefresh = onRefresh,
+            )
+        }
     }
 }
 
@@ -635,6 +766,18 @@ private const val RecommendationRevealExponent: Float = 2.2f
 // internal：供 recommendationImageTranslationPx 的纯函数单测直接引用同一常量校验视差幅度。
 internal const val RecommendationImageParallaxFraction: Float = 0.16f
 
+/**
+ * 页面纵向滚动时，推荐区**背景层**相对内容层的速度比（内容层 = 1）。
+ * 背景单独一层；信息区 / 指示器 / 下方 rails 同层正常滚动；背景按 50% 错位滚动。
+ */
+internal const val RecommendationVerticalParallaxFactor: Float = 0.5f
+
+/**
+ * 推荐区底部 alpha 淡出起点（占 hero 高度比例）。此高度以下逐渐透明，透出固定毛玻璃页背景，
+ * 避免实心渐变与下方通透区形成硬分界。纯呈现参数。
+ */
+internal const val RecommendationHeroBottomFadeStart: Float = 0.62f
+
 // 左下内容三层滑入/滑出的水平行程。跟随揭示边界的错峰滑动（§六）。纯呈现参数。
 private val RecommendationContentEnterTravel: Dp = 56.dp
 
@@ -715,25 +858,57 @@ internal data class RecommendationRevealBounds(
 )
 
 // 推荐区空态占位（用户要求：推荐区恒存在）。仅当端点无数据且本地合成也为空（可见分区无可推荐 Movie/Series）
-// 时出现：不造数据，渲染与推荐区同尺寸的占位卡 + 本地化文案。文案经 AppDisplayLanguage 分支（i18n），
-// 底色沿用推荐区不透明基色，避免透出下层。
+// 时出现：不造数据，渲染与推荐区同尺寸的占位卡 + 本地化文案。文案经 AppDisplayLanguage 分支（i18n）。
+// 背景层仍做纵向 50% 视差，文案与页面内容同滚动层级。
 @Composable
-private fun RecommendationEmptyPlaceholder(modifier: Modifier = Modifier) {
+private fun RecommendationEmptyPlaceholder(
+    modifier: Modifier = Modifier,
+    verticalParallaxScrollPx: Float = 0f,
+    frostedPageBackgroundEnabled: Boolean = true,
+) {
     val message = when (AppLanguageSettings.lockedDisplayLanguage) {
         AppDisplayLanguage.SimplifiedChinese -> "暂无可推荐的内容"
         else -> "No recommendations available"
     }
-    Box(
-        modifier = modifier.background(MaterialTheme.colorScheme.surfaceVariant),
-        contentAlignment = Alignment.Center,
-    ) {
-        Text(
-            text = message,
-            style = MaterialTheme.typography.bodyLarge,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            textAlign = TextAlign.Center,
-            modifier = Modifier.padding(horizontal = spacingL),
-        )
+    val bgTranslationY = recommendationBackgroundParallaxTranslationY(verticalParallaxScrollPx)
+    val gradientColor = MaterialTheme.colorScheme.background
+    Box(modifier = modifier.clip(RectangleShape)) {
+        // 仅背景淡出（毛玻璃模式）或实心渐变（纯色模式）；文案全不透明。
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .then(
+                    if (frostedPageBackgroundEnabled) {
+                        Modifier.recommendationHeroBottomFadeModifier()
+                    } else {
+                        Modifier
+                    },
+                ),
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer { translationY = bgTranslationY }
+                    .background(MaterialTheme.colorScheme.surfaceVariant),
+            )
+            RecommendationHeroEdgeGradient(
+                gradientColor = gradientColor,
+                frostedPageBackgroundEnabled = frostedPageBackgroundEnabled,
+                modifier = Modifier.fillMaxSize(),
+            )
+        }
+        Box(
+            modifier = Modifier.fillMaxSize(),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                text = message,
+                style = MaterialTheme.typography.bodyLarge,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.padding(horizontal = spacingL),
+            )
+        }
     }
 }
 
@@ -742,14 +917,31 @@ private fun RecommendationPager(
     items: List<MediaItem>,
     onMediaClick: (MediaRef) -> Unit,
     modifier: Modifier = Modifier,
+    /**
+     * 进入组合时的起始页。LazyColumn 滚走会 dispose 本组件，滚回时用外层保存的页码恢复，
+     * 避免重置到第 0 页。仅用于首次 remember 初始化，挂载期间由内部 state 驱动。
+     */
+    initialIndex: Int = 0,
+    /** 推荐 hero 已被列表滚过的像素（≥0）；背景层按 [RecommendationVerticalParallaxFactor] 错位。 */
+    verticalParallaxScrollPx: Float = 0f,
+    /** 与外观「毛玻璃页面背景」同步：影响 hero 底边淡出/实心渐变。 */
+    frostedPageBackgroundEnabled: Boolean = true,
     onCurrentIndexChanged: (Int) -> Unit = {},
+    /**
+     * 视觉主导页变化（[recommendationDominantIndex]：过渡 progress≥0.5 切目标页，含拖动）。
+     * 与动态主题取色同拍；整页毛玻璃背景图切换走此回调，勿用 [onCurrentIndexChanged]（仅最终提交页）。
+     */
+    onDominantIndexChanged: (Int) -> Unit = {},
     onCurrentPagePrimaryLoaded: ((Image) -> Unit)? = null,
     onCurrentVisibleResourcesReadyChanged: (Boolean) -> Unit = {},
 ) {
-    var currentIndex by remember { mutableIntStateOf(0) }
+    val safeInitial = initialIndex.coerceIn(0, (items.size - 1).coerceAtLeast(0))
+    var currentIndex by remember { mutableIntStateOf(safeInitial) }
     // 记录当前页 mediaId（随 currentIndex 稳定变化更新），供 items 按可见性过滤重组后重定位（ADR-0035）：
     // items 变化后不能再用旧 currentIndex 反查新列表（索引可能错位/越界），必须提前记住当前项标识。
-    var currentMediaId by remember { mutableStateOf<String?>(null) }
+    var currentMediaId by remember {
+        mutableStateOf(items.getOrNull(safeInitial)?.ref?.mediaId?.value)
+    }
     var pendingDelta by remember { mutableIntStateOf(0) }                              // 按钮请求累加的净翻页步数（§八 合并/排队）
     // Pointer 模式点击圆点：绝对页跳转目标；与 pendingDelta 互斥，优先消费。非相邻页单次过渡直达。
     var pendingJumpTo by remember { mutableStateOf<Int?>(null) }
@@ -827,9 +1019,11 @@ private fun RecommendationPager(
 
     // 取色时机（ADR-0031 §4.3 v1.10）：主导页变化时允许其加载并立即用已缓存 Image 取色，
     // 覆盖「先加载成功、后才成为主导页」的时序。
+    // 同时上报主导页索引：整页毛玻璃背景与主题色切换同拍（过半即换，含拖动）。
     LaunchedEffect(dominantIndex) {
         allowImageLoad(dominantIndex)
         loadedPrimaryByIndex[dominantIndex]?.let { onCurrentPagePrimaryLoaded?.invoke(it) }
+        onDominantIndexChanged(dominantIndex)
     }
 
     // 上报当前页索引给路由，并记录当前项 mediaId 供过滤重组重定位（仅按 currentIndex 为 key，理由见 ADR-0035）。
@@ -1006,9 +1200,12 @@ private fun RecommendationPager(
         }
     }
 
+    val bgParallaxY = recommendationBackgroundParallaxTranslationY(verticalParallaxScrollPx)
+    val currentMedia = items.getOrNull(currentIndex)
+
     Box(
         modifier = modifier
-            .background(Color.Black.copy(alpha = 0.85f))
+            .clip(RectangleShape)
             .hoverable(interactionSource)
             .onSizeChanged { pageWidthPx = it.width.toFloat() }
             .pointerInput(items.size) {
@@ -1032,29 +1229,78 @@ private fun RecommendationPager(
                 )
             },
     ) {
+        // ── 背景层（单独滚动层级）：横向两段速 + 纵向页面视差 50% ─────────────────
+        // 毛玻璃模式：底边 alpha 淡出溶入页底；纯色模式：实心渐变接到 background。信息前景不受影响。
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .clip(RectangleShape),
+                .clip(RectangleShape)
+                .then(
+                    if (frostedPageBackgroundEnabled) {
+                        Modifier.recommendationHeroBottomFadeModifier()
+                    } else {
+                        Modifier
+                    },
+                ),
         ) {
-            // 所有可见页来自同一 keyed sibling 集合：同一 pending media 在 from/to 间不 remount 重绘占位。
-            placements.forEach { placement ->
-                val media = items[placement.index]
-                key(media.ref) {
-                    RecommendationStageLayer(
-                        media = media,
-                        role = placement.role,
-                        direction = placement.direction,
-                        progress = placement.progress,
-                        pageWidthPx = pageWidthPx,
-                        loadImages = placement.index in imageLoadIndexes,
-                        onPrimaryImageTerminal = { markPrimaryTerminal(placement.index) },
-                        onLogoImageTerminal = { markLogoTerminal(placement.index) },
-                        onPrimaryImageLoaded = if (onCurrentPagePrimaryLoaded != null) {
-                            { image -> onPrimaryImageLoaded(placement.index, image) }
-                        } else null,
-                        onClick = { onMediaClick(media.ref) },
-                    )
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer { translationY = bgParallaxY },
+            ) {
+                placements.forEach { placement ->
+                    val media = items[placement.index]
+                    key(media.ref, "bg") {
+                        RecommendationStageBackgroundLayer(
+                            media = media,
+                            role = placement.role,
+                            direction = placement.direction,
+                            progress = placement.progress,
+                            pageWidthPx = pageWidthPx,
+                            loadImages = placement.index in imageLoadIndexes,
+                            onPrimaryImageTerminal = { markPrimaryTerminal(placement.index) },
+                            onPrimaryImageLoaded = if (onCurrentPagePrimaryLoaded != null) {
+                                { image -> onPrimaryImageLoaded(placement.index, image) }
+                            } else {
+                                null
+                            },
+                        )
+                    }
+                }
+            }
+            RecommendationHeroEdgeGradient(
+                gradientColor = MaterialTheme.colorScheme.background,
+                frostedPageBackgroundEnabled = frostedPageBackgroundEnabled,
+                modifier = Modifier.fillMaxSize(),
+            )
+        }
+
+        // ── 前景层（与下方 rails 同一滚动层级）：信息区 + 指示器 + 箭头 + 点击 ──
+        // 无 bottomFade：Logo/信息行/简介/指示器全程清晰。
+        if (currentMedia != null) {
+            YanamixActionSurface(
+                onClick = { onMediaClick(currentMedia.ref) },
+                contentDescription = currentMedia.title,
+                color = Color.Transparent,
+                shape = RectangleShape,
+                contentPadding = PaddingValues(0.dp),
+                interactionSource = remember { NoHoverInteractionSource() },
+                modifier = Modifier.fillMaxSize(),
+            ) {
+                Box(Modifier.fillMaxSize()) {
+                    placements.forEach { placement ->
+                        val media = items[placement.index]
+                        key(media.ref, "fg") {
+                            RecommendationStageContentLayer(
+                                media = media,
+                                role = placement.role,
+                                direction = placement.direction,
+                                progress = placement.progress,
+                                loadImages = placement.index in imageLoadIndexes,
+                                onLogoImageTerminal = { markLogoTerminal(placement.index) },
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -1094,7 +1340,7 @@ private fun RecommendationPager(
             )
         }
 
-        // Dot indicators — always visible when more than one item；Pointer 模式可点击跳页。
+        // Dot indicators — 与信息区同属内容滚动层；Pointer 模式可点击跳页。
         if (items.size > 1) {
             PagerIndicator(
                 total = items.size,
@@ -1113,10 +1359,9 @@ private fun RecommendationPager(
     }
 }
 
-// ── 舞台渲染层：把一页按其在舞台上的角色（当前/离场/入场）渲染为背景 + 左下内容 ────────────────
-// 背景：视差平移；入场页额外按揭示边界硬裁剪（§五 两段速的「缝」）。内容：三层错峰滑入/滑出（§六）。
+// ── 舞台背景层：横向两段速视差 + 揭示裁剪（§五）；纵向页面视差由外层 graphicsLayer 统一施加 ──
 @Composable
-private fun RecommendationStageLayer(
+private fun RecommendationStageBackgroundLayer(
     media: MediaItem,
     role: RecommendationStageRole,
     direction: Int,
@@ -1124,89 +1369,142 @@ private fun RecommendationStageLayer(
     pageWidthPx: Float,
     loadImages: Boolean,
     onPrimaryImageTerminal: () -> Unit,
-    onLogoImageTerminal: () -> Unit,
     onPrimaryImageLoaded: ((Image) -> Unit)? = null,
-    onClick: () -> Unit,
 ) {
-    val contentTravelPx = with(LocalDensity.current) { RecommendationContentEnterTravel.toPx() }
     val bgTranslationX = recommendationImageTranslationPx(role, direction, progress, pageWidthPx)
     val revealBounds = if (role == RecommendationStageRole.Incoming) {
         recommendationIncomingRevealBounds(direction, progress)
     } else {
         RecommendationRevealBounds(leftFraction = 0f, rightFraction = 1f)
     }
-
-    YanamixActionSurface(
-        onClick = onClick,
-        contentDescription = media.title,
-        color = Color.Transparent,
-        shape = RectangleShape,
-        contentPadding = PaddingValues(0.dp),
-        interactionSource = remember { NoHoverInteractionSource() },
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .graphicsLayer { translationX = bgTranslationX }
+            .then(
+                if (role == RecommendationStageRole.Incoming) {
+                    Modifier.drawWithContent {
+                        clipRect(
+                            left = revealBounds.leftFraction * size.width,
+                            top = 0f,
+                            right = revealBounds.rightFraction * size.width,
+                            bottom = size.height,
+                        ) { this@drawWithContent.drawContent() }
+                    }
+                } else {
+                    Modifier
+                },
+            ),
     ) {
-        BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-            val heroHeight = maxHeight
-            val heroWidth = maxWidth
-            val gradientColor = MaterialTheme.colorScheme.background
-            val useLightLogo = gradientColor.luminance() < 0.5f
-            val onHeroColor = if (useLightLogo) Color.White else Color.Black
-
-            // 背景层：视差平移；入场页按揭示边界硬裁剪出「扫过的缝」。裁剪/位移均不改变布局尺寸（§四 无跳变）。
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .graphicsLayer { translationX = bgTranslationX }
-                    .then(
-                        if (role == RecommendationStageRole.Incoming) {
-                            Modifier.drawWithContent {
-                                clipRect(
-                                    left = revealBounds.leftFraction * size.width,
-                                    top = 0f,
-                                    right = revealBounds.rightFraction * size.width,
-                                    bottom = size.height,
-                                ) { this@drawWithContent.drawContent() }
-                            }
-                        } else {
-                            Modifier
-                        },
-                    ),
-            ) {
-                RecommendationPageBackground(
-                    media = media,
-                    loadImages = loadImages,
-                    gradientColor = gradientColor,
-                    onPrimaryImageTerminal = onPrimaryImageTerminal,
-                    onPrimaryImageLoaded = onPrimaryImageLoaded,
-                )
-            }
-
-            // 左下三层内容：不被背景裁剪（避免切字），改由错峰位移 + 交叉淡入淡出跟随揭示边界（§六）。
-            RecommendationPageContent(
-                media = media,
-                role = role,
-                direction = direction,
-                progress = progress,
-                loadImages = loadImages,
-                heroWidth = heroWidth,
-                heroHeight = heroHeight,
-                useLightLogo = useLightLogo,
-                onHeroColor = onHeroColor,
-                contentTravelPx = contentTravelPx,
-                onLogoImageTerminal = onLogoImageTerminal,
-                modifier = Modifier.align(Alignment.BottomStart),
-            )
-        }
+        // 底边渐变不在此绘制：改由 hero 裁剪框上的 RecommendationHeroEdgeGradient 固定层承担，
+        // 避免随纵向视差被裁出下沿。
+        RecommendationPageBackground(
+            media = media,
+            loadImages = loadImages,
+            onPrimaryImageTerminal = onPrimaryImageTerminal,
+            onPrimaryImageLoaded = onPrimaryImageLoaded,
+        )
     }
 }
+
+// ── 舞台内容层：左下三层错峰滑入/滑出（§六）；与下方 rails 同一列表滚动速度 ──
+@Composable
+private fun RecommendationStageContentLayer(
+    media: MediaItem,
+    role: RecommendationStageRole,
+    direction: Int,
+    progress: Float,
+    loadImages: Boolean,
+    onLogoImageTerminal: () -> Unit,
+) {
+    val contentTravelPx = with(LocalDensity.current) { RecommendationContentEnterTravel.toPx() }
+    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+        val heroHeight = maxHeight
+        val heroWidth = maxWidth
+        val gradientColor = MaterialTheme.colorScheme.background
+        val useLightLogo = gradientColor.luminance() < 0.5f
+        val onHeroColor = if (useLightLogo) Color.White else Color.Black
+
+        RecommendationPageContent(
+            media = media,
+            role = role,
+            direction = direction,
+            progress = progress,
+            loadImages = loadImages,
+            heroWidth = heroWidth,
+            heroHeight = heroHeight,
+            useLightLogo = useLightLogo,
+            onHeroColor = onHeroColor,
+            contentTravelPx = contentTravelPx,
+            onLogoImageTerminal = onLogoImageTerminal,
+            modifier = Modifier.align(Alignment.BottomStart),
+        )
+    }
+}
+
+/**
+ * Hero 底边渐变：贴在裁剪框上，不随背景 50% 视差。
+ * - 毛玻璃模式：末端透明，配合 bottomFade 溶入页底。
+ * - 纯色模式：收到实心 [gradientColor]，与页面纯色底衔接（恢复毛玻璃前行为）。
+ */
+@Composable
+private fun RecommendationHeroEdgeGradient(
+    gradientColor: Color,
+    frostedPageBackgroundEnabled: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    Box(
+        modifier = modifier.drawWithCache {
+            val brush = if (frostedPageBackgroundEnabled) {
+                Brush.verticalGradient(
+                    colorStops = arrayOf(
+                        0.45f to Color.Transparent,
+                        0.72f to gradientColor.copy(alpha = 0.42f),
+                        1.0f to Color.Transparent,
+                    ),
+                )
+            } else {
+                Brush.verticalGradient(
+                    colors = listOf(Color.Transparent, gradientColor.copy(alpha = 0.6f), gradientColor),
+                    startY = size.height * 0.35f,
+                    endY = size.height,
+                )
+            }
+            onDrawBehind { drawRect(brush) }
+        },
+    )
+}
+
+/**
+ * 仅施加于**背景层**（图 + 底边 scrim）：下半 alpha 淡出溶入整页毛玻璃。
+ * 不得包在含 Logo/信息行/指示器的前景上——否则会冲淡推荐信息。
+ * Offscreen + DstIn 纵向 mask。
+ */
+private fun Modifier.recommendationHeroBottomFadeModifier(): Modifier =
+    this
+        .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+        .drawWithContent {
+            drawContent()
+            drawRect(
+                brush = Brush.verticalGradient(
+                    colorStops = arrayOf(
+                        0.0f to Color.White,
+                        RecommendationHeroBottomFadeStart to Color.White,
+                        1.0f to Color.Transparent,
+                    ),
+                ),
+                blendMode = BlendMode.DstIn,
+            )
+        }
 
 @Composable
 private fun RecommendationPageBackground(
     media: MediaItem,
     loadImages: Boolean,
-    gradientColor: Color,
     onPrimaryImageTerminal: () -> Unit,
     onPrimaryImageLoaded: ((Image) -> Unit)?,
 ) {
+    // 与整页毛玻璃 [recommendationPageBackdropUrl] 同源优先级；Primary 无 backdrop/thumb 时另走模糊+居中海报分支。
     val backdropUrl = media.images.firstOrNull { it.kind == MediaImageKind.Backdrop }?.url
     val thumbUrl = media.images.firstOrNull { it.kind == MediaImageKind.Thumbnail }?.url
     val primaryUrl = media.images.firstOrNull { it.kind == MediaImageKind.Primary }?.url
@@ -1216,6 +1514,7 @@ private fun RecommendationPageBackground(
     // 而透出下层旧页或翻页容器的半透明黑（Color.Black 0.85），并覆盖离场页视差左移在右侧露出的容器缝——
     // 使「reveal(p) ≥ imageShift(p) ⇒ 无穿帮」不变量在入场层图片未就绪时也成立（§四 无缝切换此前提原本依赖
     // 入场层不透明，旧实现未保证，故出现「上一页仍占大部分 + 右侧纯深色 + 闪现铺满」）。
+    // 底边渐变见 [RecommendationHeroEdgeGradient]（固定层，不随纵向视差位移）。
     Box(modifier = Modifier
         .fillMaxSize()
         .background(MaterialTheme.colorScheme.surfaceVariant)) {
@@ -1260,18 +1559,6 @@ private fun RecommendationPageBackground(
                 )
             }
         }
-
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .drawWithCache {
-                    val brush = Brush.verticalGradient(
-                        colors = listOf(Color.Transparent, gradientColor),
-                        startY = size.height * 0.5f,
-                    )
-                    onDrawBehind { drawRect(brush) }
-                },
-        )
     }
 }
 
@@ -1963,7 +2250,8 @@ private fun WatchHistoryRow(
                 YanamixHighlightableCard(
                     onClick = { onWatchHistoryClick(navigation.detailsRef, navigation.playbackTargetRef) },
                     contentDescription = display.title,
-                    color = MaterialTheme.colorScheme.surface,
+                    // 常态透明底板，仅悬停/焦点高亮（避免毛玻璃页上常亮选中态）。
+                    color = Color.Transparent,
                     contentPadding = PaddingValues(cardHighlightPadding),
                     // 行内单卡过渡（ADR-0035）：按可见性重组使继续观看增删单条时，LazyRow 据 key 识别，
                     // animateItem 驱动该卡淡入淡出 + 相邻卡位移，而非整行硬跳。
@@ -2080,7 +2368,8 @@ private fun CategoryRail(
                 YanamixHighlightableCard(
                     onClick = { onLibraryClick(library) },
                     contentDescription = library.name,
-                    color = MaterialTheme.colorScheme.surface,
+                    // 常态透明底板，仅悬停/焦点高亮（避免毛玻璃页上常亮选中态）。
+                    color = Color.Transparent,
                     contentPadding = PaddingValues(cardHighlightPadding),
                 ) {
                     val isHighlighted = LocalCardHighlighted.current
@@ -2144,6 +2433,154 @@ private fun CategoryRail(
 private const val RECOMMENDATION_CONTAINER_KEY = "library-recommendation"
 private const val CATEGORY_RAIL_UNIT_KEY = "library-categories"
 private const val WATCH_HISTORY_RAIL_UNIT_KEY = "watch-history"
+
+// ── 顶停推荐区高度：推荐 + 分类版式预留 ≈ 视口；短窗触底后下方 rail 移出 ──────────────
+
+/**
+ * 顶停时推荐区下方为「媒体库分类」预留的版式高度估算。
+ *
+ * **不** `onGloballyPositioned` 测量 CategoryRail，也**不**把推荐高度绑定到该行实际 measure：
+ * 仅用与当前分类 item 结构对齐的 token 量级，使常规窗口下分类行刚好落在视口下沿附近。
+ * 分类行仍按自身内容自然高度布局；预留只影响推荐区目标高度。
+ *
+ * 组成量级（与 LibraryContent 分类 item 对齐，非强制布局约束）：
+ * LazyColumn item 间距 + 标题区外/内边距 + titleLarge 单行 + Spacer + 分类卡（图 100 + 名 + highlight）。
+ */
+internal val LibraryCategoryViewportReserve: Dp =
+    spacingS + // LazyColumn spacedBy(recommendation → category)
+        8.dp + // SectionHeader 外层 top padding（LibraryContent）
+        spacingM + // SectionHeader 内部 top
+        28.dp + // titleLarge 单行约高
+        spacingXS + // SectionHeader 内部 bottom
+        spacingS + // 标题与 rail 间距
+        cardHighlightPadding * 2 + // YanamixHighlightableCard contentPadding
+        100.dp + // 分类卡图片高
+        spacingS + // 库名 top padding
+        20.dp // titleSmall 单行约高
+
+// ── 短窗触底：大窗 fill；到达最小窗前明显触底；最小高度时必触底 ──────────────
+
+/**
+ * 桌面最小窗口高度，与 `app/desktop` `DesktopMinimumWindowDpSize.height`（480.dp）对齐。
+ * **产品要求：到达该最小高度时推荐区必须已触底**（推荐粘住下限，分类/下方 rail 可被顶出）。
+ */
+internal val LibraryDesktopMinWindowHeight: Dp = 480.dp
+
+/**
+ * 桌面标题栏控件高度，与 `YanamixDesktopWindowControlHeight` /
+ * `DesktopWindowChromeContentTopPadding`（32.dp）对齐。
+ */
+internal val LibraryDesktopChromeTopPadding: Dp = 32.dp
+
+/**
+ * 桌面最小窗下媒体库内容区高度估计 = 最小窗高 − chrome 顶垫。
+ * 内容区可能等于或略小于窗高；触底判定对两者都要求在最小态必触底。
+ */
+internal val LibraryDesktopMinContentHeightEstimate: Dp =
+    LibraryDesktopMinWindowHeight - LibraryDesktopChromeTopPadding
+
+/**
+ * 触底提前量（相对桌面最小窗高）。越大则缩窗时越早进入触底区。
+ *
+ * 取 **≥ [LibraryCategoryViewportReserve]**：最小窗时
+ * `viewport − absoluteMin = reserve − headroom ≤ 0`，分类预留带在缩到最小前被**逐渐**顶完，
+ * 不会只剩半截 SectionHeader 标题挂在底部。
+ * 仍靠粘住 absoluteMin + 缩窗实现，**禁止**把推荐一次性改成铺满视口。
+ *
+ * 触底起始视口 ≈ minWindow + headroom（约 480+216=696.dp）。
+ */
+internal val LibraryRecommendationFloorHeadroom: Dp = LibraryCategoryViewportReserve
+
+/**
+ * 推荐区触底粘住高度（固定下限，**不**随视口同比缩小）。
+ *
+ * 公式：`minWindow − categoryReserve + headroom`
+ * - 大窗：`fill = viewport − reserve ≥ absoluteMin` → 用 fill（推荐+分类占满 Y）
+ * - 触底区：`fill < absoluteMin` → 推荐**粘住**本值；继续缩窗时视口变矮、粘住高度不变，
+ *   分类与下方 rail **逐渐**从底部移出
+ * - 最小窗：必触底；在 headroom ≥ reserve 时底部预留带被逐渐顶尽
+ *
+ * **禁止**用「推荐高度 = 视口」藏标题残片（会满屏跳变，违背逐渐触底）。
+ */
+internal val LibraryRecommendationAbsoluteMinHeight: Dp =
+    (LibraryDesktopMinWindowHeight - LibraryCategoryViewportReserve + LibraryRecommendationFloorHeadroom)
+        .coerceAtLeast(200.dp)
+
+/**
+ * 触底起始视口高度（内容区）。`viewport &lt; 此值` 时 [libraryRecommendationFloorActive] 为 true。
+ * = absoluteMin + categoryReserve = minWindow + headroom。
+ */
+internal val LibraryRecommendationFloorStartViewport: Dp =
+    LibraryRecommendationAbsoluteMinHeight + LibraryCategoryViewportReserve
+
+/**
+ * 媒体库顶停时推荐区目标高度。
+ *
+ * - **大窗**（未触底）：`viewport − categoryReserve`，推荐+分类版式占满 Y。
+ * - **触底区**（`fill &lt; absoluteMin`，含最小窗）：推荐粘住 [LibraryRecommendationAbsoluteMinHeight]
+ *   （再 `coerceAtMost(viewport)`）；缩窗过程中下方内容逐渐移出可视区。
+ * - 不在触底时把推荐设为铺满视口。
+ */
+internal fun libraryTopPinnedRecommendationHeight(
+    viewportHeight: Dp,
+    categoryReserve: Dp,
+    absoluteMin: Dp = LibraryRecommendationAbsoluteMinHeight,
+): Dp {
+    if (viewportHeight <= 0.dp) return absoluteMin
+    val fillToCategory = (viewportHeight - categoryReserve).coerceAtLeast(0.dp)
+    // 逐渐触底：fill 不足时粘住 absoluteMin；视口继续变矮时由 coerceAtMost 跟着封顶，
+    // 下方 rail 随窗口缩小逐渐移出（禁止改为 return viewportHeight 的满屏跳变）。
+    return maxOf(fillToCategory, absoluteMin).coerceAtMost(viewportHeight)
+}
+
+/**
+ * 短窗触底是否生效。供单测；UI 不直接分支。
+ * 桌面最小窗 / 最小内容区估计下必须为 true。
+ */
+internal fun libraryRecommendationFloorActive(
+    viewportHeight: Dp,
+    categoryReserve: Dp,
+    absoluteMin: Dp = LibraryRecommendationAbsoluteMinHeight,
+): Boolean =
+    viewportHeight > 0.dp &&
+        (viewportHeight - categoryReserve) < absoluteMin
+
+/**
+ * 推荐 hero 已被列表滚过的像素（内容层位移，≥0）。
+ * [visibleItems] 为 `(key, offset)`；offset 为 Lazy 项相对视口顶的偏移（滚出上方为负）。
+ */
+internal fun recommendationHeroScrollPx(
+    visibleItems: List<Pair<Any?, Int>>,
+    firstVisibleItemIndex: Int,
+    recommendationKey: String,
+    pagerHeightPx: Int,
+): Float {
+    val item = visibleItems.firstOrNull { it.first == recommendationKey }
+    return when {
+        item != null -> (-item.second).coerceAtLeast(0).toFloat()
+        firstVisibleItemIndex > 0 -> pagerHeightPx.toFloat().coerceAtLeast(0f)
+        else -> 0f
+    }
+}
+
+/**
+ * 背景层相对 hero 容器的纵向 translationY。
+ * 内容层随列表上移 [heroScrollPx]；背景再加本位移 → 净速度 = factor（默认 50%）。
+ */
+internal fun recommendationBackgroundParallaxTranslationY(
+    heroScrollPx: Float,
+    factor: Float = RecommendationVerticalParallaxFactor,
+): Float = heroScrollPx.coerceAtLeast(0f) * factor
+
+/**
+ * 推荐页 / 整页毛玻璃背景共用图源选择：Backdrop > Thumbnail > Primary。
+ * 与 [RecommendationPageBackground] 一致，保证整页背景与当前推荐页同图。
+ */
+internal fun recommendationPageBackdropUrl(media: MediaItem): String? =
+    media.images.firstOrNull { it.kind == MediaImageKind.Backdrop }?.url
+        ?: media.images.firstOrNull { it.kind == MediaImageKind.Thumbnail }?.url
+        ?: media.images.firstOrNull { it.kind == MediaImageKind.Primary }?.url
+
 
 private fun mediaRailUnitKey(libraryId: String): String = "library-media:$libraryId"
 private fun libraryWarmRequestKey(url: String): String = "constrained:$url"

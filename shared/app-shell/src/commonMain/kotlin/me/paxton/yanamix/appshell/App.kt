@@ -3,6 +3,7 @@ package me.paxton.yanamix.appshell
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.MutableTransitionState
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -106,10 +107,13 @@ import me.paxton.yanamix.feature.library.LibraryRoute
 import me.paxton.yanamix.feature.library.LibraryStateHolder
 import me.paxton.yanamix.feature.librarybrowser.LibraryBrowserRoute
 import me.paxton.yanamix.feature.librarybrowser.LibraryBrowserStateHolder
+import me.paxton.yanamix.feature.librarybrowser.LibraryBrowserUiState
 import me.paxton.yanamix.feature.librarybrowser.MediaListRoute
 import me.paxton.yanamix.feature.librarybrowser.MediaListStateHolder
+import me.paxton.yanamix.feature.librarybrowser.MediaListUiState
 import me.paxton.yanamix.feature.persondetails.PersonDetailsRoute
 import me.paxton.yanamix.feature.persondetails.PersonDetailsStateHolder
+import me.paxton.yanamix.feature.persondetails.PersonDetailsUiState
 import me.paxton.yanamix.feature.player.PlayerRoute
 import me.paxton.yanamix.feature.search.AggregateSearchRoute
 import me.paxton.yanamix.feature.search.AggregateSearchStateHolder
@@ -121,6 +125,9 @@ import me.paxton.yanamix.feature.servermanagement.ServerManagementRoute
 import me.paxton.yanamix.feature.servermanagement.ServerManagementStateHolder
 import me.paxton.yanamix.feature.settings.SettingsRoute
 import me.paxton.yanamix.feature.settings.SettingsStateHolder
+import me.paxton.yanamix.feature.settings.AboutInfo
+import me.paxton.yanamix.feature.settings.AboutRoute
+import me.paxton.yanamix.feature.settings.OpenSourceLicensesRoute
 import me.paxton.yanamix.feature.settings.AggregationSettingsRoute
 import me.paxton.yanamix.feature.settings.AggregationSettingsStateHolder
 import me.paxton.yanamix.feature.settings.appearance.AppearanceRoute
@@ -440,6 +447,13 @@ private fun AppShell(
     val systemAccentArgb by platformServices.systemAppearanceProvider.systemAccentColorArgb.collectAsState()
     val libraryDynamicThemeEnabled by settingsRepository.libraryDynamicThemeEnabled.collectAsState()
     val detailDynamicThemeEnabled by settingsRepository.detailDynamicThemeEnabled.collectAsState()
+    // 媒体库 / 详情整页毛玻璃背景（外观设置开关；关闭后两页用纯色底）。
+    val frostedPageBackgroundEnabled by settingsRepository.frostedPageBackgroundEnabled.collectAsState()
+    // 毛玻璃遮罩强度（外观设置，仅毛玻璃开启时生效）：主内容区与侧边栏两路独立不透明度，下发导航壳。
+    val frostedContentScrimAlpha by settingsRepository.frostedContentScrimAlpha.collectAsState()
+    val frostedSidebarScrimAlpha by settingsRepository.frostedSidebarScrimAlpha.collectAsState()
+    // 背景模糊半径（外观设置，仅毛玻璃开启时生效）：用户可调模糊强度，下发导航壳。
+    val frostedBackdropBlurDp by settingsRepository.frostedBackdropBlurDp.collectAsState()
     // 聚合模式全局开关（ADR-0042）：驱动聚合历史顶层入口显隐，及关闭时清空其独立回退栈。
     val aggregationEnabled by settingsRepository.aggregationEnabled.collectAsState()
     // 全局种子色（ADR-0031 §2.6 色源二选一）：与 ResolvedYanamixTheme 同算法，保持单一事实源逻辑一致。
@@ -480,6 +494,44 @@ private fun AppShell(
     val onSceneSeedChange: (Color?) -> Unit = { seed ->
         if (seed != null) sceneSeed = seed
     }
+
+    // 整页毛玻璃背景图源（媒体库 / 详情，全窗口，含侧边栏区域）：由当前场景页经 onPageBackdropChange 回传，
+    // 导航壳据此在侧边栏与内容区之下铺一张横跨整窗的模糊图 + 遮罩（见 NavigationFrostedBackdrop）。
+    // 生命周期与 sceneSeed 同构：加载中 / 未取到图（回传 null）时保留上一成功图源作底色，避免闪切；
+    // 仅当离开「毛玻璃场景上下文」（非场景路由 / 毛玻璃开关关闭）时清空、导航壳缓动回纯色底。
+    var pageBackdropUrl by remember { mutableStateOf<String?>(null) }
+    // 当前路由是否为「毛玻璃开启的场景页」（Library / Details 且整页毛玻璃开关开启）。
+    val currentSceneFrostedEnabled: Boolean = frostedPageBackgroundEnabled && when (currentRoute) {
+        is AppRoute.Library, is AppRoute.Details -> true
+        else -> false
+    }
+    LaunchedEffect(currentRoute, currentSceneFrostedEnabled) {
+        if (!currentSceneFrostedEnabled) pageBackdropUrl = null
+    }
+    // 图源回传：仅非空 URL 更新（加载中 / 无图回传 null 不清空，保留上一成功图源）；清空时机由上方效果统一控制。
+    val onPageBackdropChange: (String?) -> Unit = { url ->
+        if (url != null) pageBackdropUrl = url
+    }
+    // 外观设置预览用：保留最近一张背景图 URL（不受导航切换清空影响），供外观设置页拖动滑块时实时预览。
+    var lastKnownBackdropUrl by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(pageBackdropUrl) {
+        if (pageBackdropUrl != null) lastKnownBackdropUrl = pageBackdropUrl
+    }
+    // 外观设置页拖动毛玻璃滑块时进入预览态：把 lastKnownBackdropUrl 喂给真正的导航壳背景层，使整窗（含侧边栏）
+    // 呈现与详情页完全一致的毛玻璃预览；松手退出，导航壳背景层随 Crossfade 复原。设置页正文淡出仅留拖拽条。
+    var frostedPreviewActive by remember { mutableStateOf(false) }
+    // 预览态退出信号（计数器）：预览态收到返回 / Esc 时自增，经 AppearanceRoute 传入外观页触发退出预览
+    // （而非导航返回 / 退出页面）。满足「可通过返回按钮、esc 退出预览」。
+    var frostedPreviewExitSignal by remember { mutableStateOf(0) }
+    // 安全复位：离开外观设置页时强制退出预览态，避免松手回调偶发缺失导致预览态残留（非静默兜底，是显式的
+    // 生命周期边界复位——预览仅在外观设置页有意义）。
+    LaunchedEffect(currentRoute) {
+        if (currentRoute !is AppRoute.AppearanceSettings) frostedPreviewActive = false
+    }
+    // 导航壳实际使用的背景图源：预览态用 lastKnownBackdropUrl（覆盖当前 pageBackdropUrl——设置页本无背景），
+    // 否则用场景页回传的 pageBackdropUrl。预览态进出切换背景图源，导航壳内 Crossfade 负责淡入 / 复原过渡。
+    val effectiveFrostedBackdropUrl: String? =
+        if (frostedPreviewActive) lastKnownBackdropUrl else pageBackdropUrl
 
     // 全局 ColorScheme（与 ResolvedYanamixTheme 同算法）：场景 seed 为 null 时导航壳沿用此方案。
     val globalScheme: ColorScheme = resolveColorScheme(themeMode, systemInDark, globalSeed, amoledBlack)
@@ -953,6 +1005,15 @@ private fun AppShell(
                         settingsStore.writeBoolean(SideNavigationExpandedKey, expanded)
                     }
                 },
+                // 整页毛玻璃背景图源（媒体库 / 详情经 onPageBackdropChange 上报）：非空时导航壳在侧边栏
+                // 与内容区之下铺满整窗（含侧边栏区域）的模糊背景图 + 遮罩，形成连续整窗毛玻璃底；侧边栏
+                // 另叠更实遮罩（更厚磨砂玻璃）。为 null（关闭 / 非场景页 / 加载态离开上下文）走原纯色底。
+                frostedBackdropUrl = effectiveFrostedBackdropUrl,
+                // 毛玻璃遮罩强度（外观设置，用户可分别调节）：内容区较通透 / 侧边栏更实。
+                frostedContentScrimAlpha = frostedContentScrimAlpha,
+                frostedSidebarScrimAlpha = frostedSidebarScrimAlpha,
+                // 背景模糊半径（外观设置，用户可调）。
+                frostedBackdropBlurDp = frostedBackdropBlurDp,
                 sidebarServers = sidebarServers,
                 sidebarServersLoading = sidebarServersLoading,
                 sidebarServersError = sidebarServersError,
@@ -1102,7 +1163,9 @@ private fun AppShell(
                                 },
                                 onLibraryClick = { lib -> nav.navigateTo(AppRoute.LibraryBrowse(lib.id, lib.name)) },
                                 dynamicThemeEnabled = libraryDynamicThemeEnabled,
+                                frostedPageBackgroundEnabled = frostedPageBackgroundEnabled,
                                 onSceneSeedChange = onSceneSeedChange,
+                                onPageBackdropChange = onPageBackdropChange,
                                 contentPadding = padding,
                             )
                         }
@@ -1245,26 +1308,27 @@ private fun AppShell(
                             LaunchedEffect(currentRoute) {
                                 if (currentRoute == route) holder.onVisible()
                             }
-                            // 详情页刷新按钮与返回按钮同行（本次需求①）：经 PageBackAction 的 trailingAction
-                            // 摆放到右上角，与返回浮层同顶部避让口径。仅指针 / 遥控端渲染可见刷新按钮
-                            // （触控端走 PullToRefreshBox 下拉刷新，不叠加浮层，与既有 YanamixRefreshablePage 一致）。
+                            // 详情页无 chrome 标题;刷新与返回同行（指针/遥控）。触控端下拉刷新,不叠刷新图标。
                             val detailsInputMode = LocalInputMode.current
                             val detailsState by holder.state.collectAsState()
+                            var detailsUseLightButtons by remember { mutableStateOf<Boolean?>(null) }
                             PageBackAction(
                                 backLabel = route.backLabel(strings) ?: strings.back,
                                 onBack = { nav.goBack() },
                                 layout = navigationLayout,
                                 contentPadding = padding,
                                 contentTopInset = windowContentTopPadding,
+                                useLightButtons = detailsUseLightButtons,
                                 trailingAction = if (
                                     detailsInputMode != InputMode.Touch &&
                                     detailsState is DetailsUiState.Content
                                 ) {
-                                    {
+                                    { buttonTint ->
                                         val content = detailsState as DetailsUiState.Content
                                         YanamixRefreshButton(
                                             isRefreshing = content.isRefreshing,
                                             onRefresh = { holder.forceRefresh() },
+                                            tint = buttonTint,
                                         )
                                     }
                                 } else {
@@ -1285,9 +1349,22 @@ private fun AppShell(
                                     // 「其他服务器上的同一部」命中点击（ADR-0042 surface 4）：导航到对应服务器详情。
                                     // 当前服务器自身在卡片区不可点（onClick=null），不会走到这里。
                                     onCrossServerMatchClick = { matchRef -> nav.navigateTo(AppRoute.Details(matchRef)) },
+                                    onGenreClick = { libraryId, genreRef ->
+                                        nav.navigateTo(
+                                            AppRoute.MediaList(
+                                                serverId = genreRef.serverId,
+                                                libraryId = libraryId,
+                                                title = genreRef.name,
+                                                filter = MediaListFilter.Genre(genreRef),
+                                            ),
+                                        )
+                                    },
                                     onBack = { nav.goBack() },
                                     dynamicThemeEnabled = detailDynamicThemeEnabled,
+                                    frostedPageBackgroundEnabled = frostedPageBackgroundEnabled,
                                     onSceneSeedChange = onSceneSeedChange,
+                                    onPageBackdropChange = onPageBackdropChange,
+                                    onTopButtonThemeChange = { useLightButtons -> detailsUseLightButtons = useLightButtons },
                                     contentPadding = backAwarePadding,
                                 )
                             }
@@ -1314,17 +1391,38 @@ private fun AppShell(
                                     scope = scope,
                                 )
                             }
+                            // 人物名在 hero 内，非 chrome 标题；刷新与返回同行（指针/遥控）。
+                            val personInputMode = LocalInputMode.current
+                            val personState by holder.state.collectAsState()
+                            var personUseLightButtons by remember { mutableStateOf<Boolean?>(null) }
                             PageBackAction(
                                 backLabel = route.backLabel(strings) ?: strings.back,
                                 onBack = { nav.goBack() },
                                 layout = navigationLayout,
                                 contentPadding = padding,
                                 contentTopInset = windowContentTopPadding,
+                                useLightButtons = personUseLightButtons,
+                                trailingAction = if (
+                                    personInputMode != InputMode.Touch &&
+                                    personState is PersonDetailsUiState.Content
+                                ) {
+                                    { buttonTint ->
+                                        val content = personState as PersonDetailsUiState.Content
+                                        YanamixRefreshButton(
+                                            isRefreshing = content.isRefreshing,
+                                            onRefresh = { holder.forceRefresh() },
+                                            tint = buttonTint,
+                                        )
+                                    }
+                                } else {
+                                    null
+                                },
                             ) { backAwarePadding ->
                                 PersonDetailsRoute(
                                     holder = holder,
                                     onMediaClick = { ref -> nav.navigateTo(AppRoute.Details(ref)) },
                                     onBack = { nav.goBack() },
+                                    onTopButtonThemeChange = { useLightButtons -> personUseLightButtons = useLightButtons },
                                     contentPadding = backAwarePadding,
                                 )
                             }
@@ -1343,16 +1441,38 @@ private fun AppShell(
                             val holder = nav.entryHolder(route) { scope ->
                                 LibraryBrowserStateHolder(mediaRepo, server.id, route.libraryId, route.libraryName, scope)
                             }
+                            // 库名作顶栏标题与返回同行；刷新与返回同行（指针/遥控）。
+                            val browseInputMode = LocalInputMode.current
+                            val browseState by holder.state.collectAsState()
                             PageBackAction(
                                 backLabel = route.backLabel(strings) ?: strings.back,
                                 onBack = { nav.goBack() },
                                 layout = navigationLayout,
                                 contentPadding = padding,
                                 contentTopInset = windowContentTopPadding,
+                                title = route.libraryName,
+                                trailingAction = if (
+                                    browseInputMode != InputMode.Touch &&
+                                    browseState is LibraryBrowserUiState.Content
+                                ) {
+                                    { buttonTint ->
+                                        val content = (browseState as LibraryBrowserUiState.Content).content
+                                        YanamixRefreshButton(
+                                            isRefreshing = content.isRefreshing,
+                                            onRefresh = { holder.forceRefresh() },
+                                            tint = buttonTint,
+                                        )
+                                    }
+                                } else {
+                                    null
+                                },
                             ) { backAwarePadding ->
                                 LibraryBrowserRoute(
                                     holder = holder,
                                     onMediaClick = { ref -> nav.navigateTo(AppRoute.Details(ref)) },
+                                    onWatchHistoryClick = { detailsRef, playbackTargetRef ->
+                                        nav.navigateTo(AppRoute.Details(detailsRef, playbackTargetRef))
+                                    },
                                     onGenreClick = { genreRef ->
                                         nav.navigateTo(
                                             AppRoute.MediaList(
@@ -1360,6 +1480,16 @@ private fun AppShell(
                                                 libraryId = route.libraryId,
                                                 title = genreRef.name,
                                                 filter = MediaListFilter.Genre(genreRef),
+                                            ),
+                                        )
+                                    },
+                                    onTagClick = { tagRef ->
+                                        nav.navigateTo(
+                                            AppRoute.MediaList(
+                                                serverId = server.id,
+                                                libraryId = route.libraryId,
+                                                title = tagRef.name,
+                                                filter = MediaListFilter.Tag(tagRef),
                                             ),
                                         )
                                     },
@@ -1402,12 +1532,31 @@ private fun AppShell(
                                     scope,
                                 )
                             }
+                            // 列表标题（流派名/文件夹名）与返回同行；刷新与返回同行（指针/遥控）。
+                            val mediaListInputMode = LocalInputMode.current
+                            val mediaListState by holder.state.collectAsState()
                             PageBackAction(
                                 backLabel = route.backLabel(strings) ?: strings.back,
                                 onBack = { nav.goBack() },
                                 layout = navigationLayout,
                                 contentPadding = padding,
                                 contentTopInset = windowContentTopPadding,
+                                title = route.title,
+                                trailingAction = if (
+                                    mediaListInputMode != InputMode.Touch &&
+                                    mediaListState is MediaListUiState.Content
+                                ) {
+                                    { buttonTint ->
+                                        val content = mediaListState as MediaListUiState.Content
+                                        YanamixRefreshButton(
+                                            isRefreshing = content.isRefreshing,
+                                            onRefresh = { holder.forceRefresh() },
+                                            tint = buttonTint,
+                                        )
+                                    }
+                                } else {
+                                    null
+                                },
                             ) { backAwarePadding ->
                                 MediaListRoute(
                                     holder = holder,
@@ -1433,6 +1582,7 @@ private fun AppShell(
                                 } else {
                                     null
                                 },
+                                onNavigateToAbout = { nav.navigateTo(AppRoute.About) },
                             )
                         }
                     }
@@ -1440,18 +1590,32 @@ private fun AppShell(
                         val holder = nav.entryHolder(AppRoute.AppearanceSettings) { scope ->
                             AppearanceStateHolder(settingsRepository, scope)
                         }
+                        // 预览态（拖动毛玻璃滑块）时连同顶栏（返回 + 标题）一起淡出，只留被拖拽的拖拽条，
+                        // 露出整窗真实毛玻璃预览；退出预览缓动复原。与 AppearanceScreen 正文淡出同拍（220ms）。
+                        val appearanceChromeAlpha by animateFloatAsState(
+                            targetValue = if (frostedPreviewActive) 0f else 1f,
+                            animationSpec = tween(durationMillis = 220),
+                            label = "appearanceChromeAlpha",
+                        )
+                        // 预览态时系统返回（Android 返回手势 / 遥控返回）优先退出预览，而非退出页面。
+                        // 位置固定注册；enabled 仅预览态为 true，非预览态交回默认返回处理。
+                        systemBackHandler(frostedPreviewActive) { frostedPreviewExitSignal += 1 }
                         PageBackAction(
                             backLabel = AppRoute.AppearanceSettings.backLabel(strings) ?: strings.back,
-                            onBack = { nav.goBack() },
+                            // 预览态点返回箭头先退出预览，否则正常导航返回。满足「可通过返回按钮退出预览」。
+                            onBack = { if (frostedPreviewActive) frostedPreviewExitSignal += 1 else nav.goBack() },
                             layout = navigationLayout,
                             contentPadding = padding,
                             contentTopInset = windowContentTopPadding,
-                            compactTopAvoidance = true,
+                            title = subPageTitleAppearance(),
+                            chromeAlpha = appearanceChromeAlpha,
                         ) { backAwarePadding ->
                             Box(Modifier.fillMaxSize().padding(backAwarePadding)) {
                                 AppearanceRoute(
                                     holder = holder,
                                     systemAccentAvailable = systemAccentArgb != null,
+                                    onFrostedPreviewActiveChange = { active -> frostedPreviewActive = active },
+                                    exitPreviewSignal = frostedPreviewExitSignal,
                                 )
                             }
                         }
@@ -1466,7 +1630,7 @@ private fun AppShell(
                             layout = navigationLayout,
                             contentPadding = padding,
                             contentTopInset = windowContentTopPadding,
-                            compactTopAvoidance = true,
+                            title = subPageTitleAggregation(),
                         ) { backAwarePadding ->
                             Box(Modifier.fillMaxSize().padding(backAwarePadding)) {
                                 AggregationSettingsRoute(holder)
@@ -1480,7 +1644,7 @@ private fun AppShell(
                             layout = navigationLayout,
                             contentPadding = padding,
                             contentTopInset = windowContentTopPadding,
-                            compactTopAvoidance = true,
+                            title = subPageTitleDiagnostics(),
                         ) { backAwarePadding ->
                             Box(Modifier.fillMaxSize().padding(backAwarePadding)) {
                                 DiagnosticsRoute(
@@ -1500,6 +1664,45 @@ private fun AppShell(
                             }
                         }
                     }
+                    // 关于页：只读信息子页，从设置页进入。版本号来自构建期生成的 YanamixAppVersion，
+                    // 平台 / 播放器后端 / 数据源复用本次装配已有的诊断配置，不新增数据来源。
+                    entry<AppRoute.About> {
+                        PageBackAction(
+                            backLabel = AppRoute.About.backLabel(strings) ?: strings.back,
+                            onBack = { nav.goBack() },
+                            layout = navigationLayout,
+                            contentPadding = padding,
+                            contentTopInset = windowContentTopPadding,
+                            title = subPageTitleAbout(),
+                        ) { backAwarePadding ->
+                            Box(Modifier.fillMaxSize().padding(backAwarePadding)) {
+                                AboutRoute(
+                                    info = AboutInfo(
+                                        appVersion = YanamixAppVersion,
+                                        platformType = platformDiagnosticsConfig.platformType,
+                                        playerBackend = dataDiagnosticsConfig.playerBackend,
+                                        mediaDataSource = dataDiagnosticsConfig.mediaDataSource,
+                                    ),
+                                    onNavigateToLicenses = { nav.navigateTo(AppRoute.OpenSourceLicenses) },
+                                )
+                            }
+                        }
+                    }
+                    // 开源许可页：关于页 Licenses 入口 push 进入的静态列表子页，点击条目跳项目主页。
+                    entry<AppRoute.OpenSourceLicenses> {
+                        PageBackAction(
+                            backLabel = AppRoute.OpenSourceLicenses.backLabel(strings) ?: strings.back,
+                            onBack = { nav.goBack() },
+                            layout = navigationLayout,
+                            contentPadding = padding,
+                            contentTopInset = windowContentTopPadding,
+                            title = subPageTitleOpenSourceLicenses(),
+                        ) { backAwarePadding ->
+                            Box(Modifier.fillMaxSize().padding(backAwarePadding)) {
+                                OpenSourceLicensesRoute()
+                            }
+                        }
+                    }
                     entry<AppRoute.IconManagement> { route ->
                         val holder = nav.entryHolder(route) { scope ->
                             IconManagementStateHolder(iconPackRepo, route.mode, scope)
@@ -1510,7 +1713,7 @@ private fun AppShell(
                             layout = navigationLayout,
                             contentPadding = padding,
                             contentTopInset = windowContentTopPadding,
-                            compactTopAvoidance = true,
+                            title = subPageTitleIconManagement(route.mode),
                         ) { backAwarePadding ->
                             Box(Modifier.fillMaxSize().padding(backAwarePadding)) {
                                 IconManagementRoute(
@@ -1535,7 +1738,7 @@ private fun AppShell(
                             layout = navigationLayout,
                             contentPadding = padding,
                             contentTopInset = windowContentTopPadding,
-                            compactTopAvoidance = true,
+                            title = subPageTitlePlayerInteraction(),
                         ) { backAwarePadding ->
                             Box(Modifier.fillMaxSize().padding(backAwarePadding)) {
                                 PlayerInteractionSettingsRoute(
@@ -1577,7 +1780,7 @@ private fun AppShell(
                             layout = navigationLayout,
                             contentPadding = padding,
                             contentTopInset = windowContentTopPadding,
-                            compactTopAvoidance = true,
+                            title = subPageTitleDanmaku(),
                         ) { backAwarePadding ->
                             Box(Modifier.fillMaxSize().padding(backAwarePadding)) {
                                 DanmakuSettingsRoute(holder = holder)
@@ -2122,6 +2325,58 @@ private fun navigationLayoutFor(
     }
 }
 
+/** 设置/子页 chrome 标题（与返回同行）；文案与各 Screen 原 headline 对齐。 */
+private fun subPageTitleAppearance(): String = when (AppLanguageSettings.lockedDisplayLanguage) {
+    AppDisplayLanguage.SimplifiedChinese -> "外观"
+    else -> "Appearance"
+}
+
+private fun subPageTitleAggregation(): String = when (AppLanguageSettings.lockedDisplayLanguage) {
+    AppDisplayLanguage.SimplifiedChinese -> "聚合与优选"
+    else -> "Aggregation & preference"
+}
+
+private fun subPageTitleDiagnostics(): String = when (AppLanguageSettings.lockedDisplayLanguage) {
+    AppDisplayLanguage.SimplifiedChinese -> "诊断信息"
+    else -> "Diagnostics"
+}
+
+private fun subPageTitlePlayerInteraction(): String = when (AppLanguageSettings.lockedDisplayLanguage) {
+    AppDisplayLanguage.SimplifiedChinese -> "交互与界面选项"
+    else -> "Interaction & interface"
+}
+
+private fun subPageTitleDanmaku(): String = when (AppLanguageSettings.lockedDisplayLanguage) {
+    AppDisplayLanguage.SimplifiedChinese -> "弹幕"
+    else -> "Danmaku"
+}
+
+private fun subPageTitleAbout(): String = when (AppLanguageSettings.lockedDisplayLanguage) {
+    AppDisplayLanguage.SimplifiedChinese -> "关于"
+    else -> "About"
+}
+
+private fun subPageTitleOpenSourceLicenses(): String = when (AppLanguageSettings.lockedDisplayLanguage) {
+    AppDisplayLanguage.SimplifiedChinese -> "开源许可"
+    else -> "Open source licenses"
+}
+
+private fun backLabelToAbout(): String = when (AppLanguageSettings.lockedDisplayLanguage) {
+    AppDisplayLanguage.SimplifiedChinese -> "返回关于"
+    else -> "Back to About"
+}
+
+private fun subPageTitleIconManagement(mode: IconManagementMode): String = when (AppLanguageSettings.lockedDisplayLanguage) {
+    AppDisplayLanguage.SimplifiedChinese -> when (mode) {
+        IconManagementMode.ManageOnly -> "图标管理"
+        is IconManagementMode.PickForServer -> "选择服务器图标"
+    }
+    else -> when (mode) {
+        IconManagementMode.ManageOnly -> "Icon Management"
+        is IconManagementMode.PickForServer -> "Choose Server Icon"
+    }
+}
+
 private fun AppRoute.backLabel(strings: AppShellStrings): String? = when (this) {
     is AppRoute.Details -> "返回详情来源"
     is AppRoute.PersonDetails -> "返回"
@@ -2135,6 +2390,9 @@ private fun AppRoute.backLabel(strings: AppShellStrings): String? = when (this) 
     is AppRoute.PlayerInteractionSettings -> strings.backToSettings
     is AppRoute.PlayerBackendSettings -> strings.backToSettings
     is AppRoute.DanmakuSettings -> strings.backToSettings
+    is AppRoute.About -> strings.backToSettings
+    // 开源许可页从关于页进入，返回语义为「返回关于」。
+    is AppRoute.OpenSourceLicenses -> backLabelToAbout()
     AppRoute.Splash,
     AppRoute.ServerManagement,
     AppRoute.Library,

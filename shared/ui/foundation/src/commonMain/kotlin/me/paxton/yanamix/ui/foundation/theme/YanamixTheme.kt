@@ -6,11 +6,24 @@ import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 
 // 焦点/悬停高亮容器色：当前映射到 surfaceVariant（灰色调），比卡片 surface 背景稍亮。
-// 后续若新增专用主题 token，只需改这一个 getter，所有 YanamixHighlightableCard 高亮底板全局跟随。
+// 后续若新增专用主题 token，只需改这一个 getter，所有仍用实心高亮底板的场景全局跟随。
 val ColorScheme.focusHighlight: Color
     get() = surfaceVariant
+
+/**
+ * 卡片悬停/焦点半透明阴影色（[YanamixHighlightableCard]）。
+ * 浅色主题：半透明黑；深色主题：半透明白。直接切换、不做两色插值，避免闪烁。
+ * 明暗判定用 background 亮度（与推荐区 Logo 明暗选择一致）。
+ */
+val ColorScheme.cardHighlightShadow: Color
+    get() = if (background.luminance() < 0.5f) {
+        Color.White.copy(alpha = 0.16f)
+    } else {
+        Color.Black.copy(alpha = 0.14f)
+    }
 
 // v1.1: DarkColorScheme / LightColorScheme 作为基础方案，供 resolveColorScheme 消费。
 // 场景覆盖（播放页强制深色、详情页/媒体库动态主题）与全局主题都由 resolveColorScheme 派生。

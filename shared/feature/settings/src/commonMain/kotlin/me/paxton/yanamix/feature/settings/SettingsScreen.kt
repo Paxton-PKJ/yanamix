@@ -24,6 +24,7 @@ import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.SmartDisplay
 import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -62,6 +63,7 @@ fun SettingsScreen(
     onNavigateToAggregation: () -> Unit = {},
     // 播放器子页入口（桌面播放后端选择）。null=当前端不提供该子页（Android/TV 后端固定），入口整行隐藏。
     onNavigateToPlayerBackend: (() -> Unit)? = null,
+    onNavigateToAbout: () -> Unit = {},
     onClearCache: () -> Unit,
 ) {
     val content = state as? SettingsUiState.Content ?: return
@@ -96,13 +98,6 @@ fun SettingsScreen(
             )
         }
 
-        Text(
-            text = "当前为假数据",
-            style = MaterialTheme.typography.labelMedium,
-            color = MaterialTheme.colorScheme.error,
-            modifier = Modifier.padding(horizontal = 16.dp),
-        )
-
         Spacer(Modifier.height(16.dp))
 
         // 外观入口：进入外观设置子页面（主题模式 / AMOLED / 色源 / 场景动态主题）。见 ADR-0031 §2.5。
@@ -116,6 +111,7 @@ fun SettingsScreen(
                 content.dynamicColorEnabled,
                 content.libraryDynamicThemeEnabled,
                 content.detailDynamicThemeEnabled,
+                content.frostedPageBackgroundEnabled,
             ),
             onClick = onNavigateToAppearance,
         )
@@ -221,6 +217,19 @@ fun SettingsScreen(
             title = "诊断信息",
             summary = "查看当前运行状态与假数据来源",
             onClick = onNavigateToDiagnostics,
+        )
+
+        HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp))
+
+        // 关于入口：版本信息、技术构成与开源许可。放在最末，与诊断信息同属信息类子页。
+        SettingsHomeEntryRow(
+            entry = SettingsHomeEntry.About,
+            title = localizedAppText(simplifiedChinese = "关于", english = "About"),
+            summary = localizedAppText(
+                simplifiedChinese = "版本信息、技术构成与开源许可",
+                english = "Version, technologies, and open source licenses",
+            ),
+            onClick = onNavigateToAbout,
         )
 
     }
@@ -402,6 +411,7 @@ internal enum class SettingsHomeEntry {
     Danmaku,
     Aggregation,
     Diagnostics,
+    About,
 }
 
 internal fun settingsHomeEntryRowTestTag(entry: SettingsHomeEntry): String =
@@ -422,6 +432,7 @@ internal val SettingsHomeEntry.icon: ImageVector
         SettingsHomeEntry.Danmaku -> MingCuteIcons.DanmakuLine
         SettingsHomeEntry.Aggregation -> Icons.AutoMirrored.Filled.MergeType
         SettingsHomeEntry.Diagnostics -> Icons.Filled.BugReport
+        SettingsHomeEntry.About -> Icons.Outlined.Info
     }
 
 private fun aggregationSettingsSummary(content: SettingsUiState.Content): String {

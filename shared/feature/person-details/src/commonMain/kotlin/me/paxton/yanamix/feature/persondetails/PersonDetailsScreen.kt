@@ -19,9 +19,11 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -29,13 +31,17 @@ import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.UriHandler
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import coil3.Image
+import kotlinx.coroutines.launch
 import me.paxton.yanamix.domain.id.MediaRef
 import me.paxton.yanamix.domain.media.MediaImageKind
 import me.paxton.yanamix.domain.media.MediaItem
@@ -47,6 +53,7 @@ import me.paxton.yanamix.ui.foundation.component.YanamixButton
 import me.paxton.yanamix.ui.foundation.component.YanamixMediaRail
 import me.paxton.yanamix.ui.foundation.component.YanamixRefreshablePage
 import me.paxton.yanamix.ui.foundation.image.AsyncMediaImage
+import me.paxton.yanamix.ui.foundation.image.HeroImageLuminanceAnalyzer
 import me.paxton.yanamix.ui.foundation.state.ErrorState
 import me.paxton.yanamix.ui.foundation.state.LoadingState
 import me.paxton.yanamix.ui.foundation.theme.spacingL
@@ -61,18 +68,31 @@ fun PersonDetailsScreen(
     onMediaClick: (MediaRef) -> Unit,
     onBack: () -> Unit,
     contentPadding: PaddingValues = PaddingValues(0.dp),
+    /**
+     * 顶部按钮主题回传：根据 hero 图片亮度与滚动位置动态决定悬浮按钮（返回/刷新）应使用亮色还是暗色。
+     * true = 使用亮色按钮（暗色背景），false = 使用暗色按钮（亮色背景），null = 使用主题默认色。
+     */
+    onTopButtonThemeChange: (Boolean?) -> Unit = {},
 ) {
+    if (state !is PersonDetailsUiState.Content) {
+        LaunchedEffect(state) {
+            onTopButtonThemeChange(null)
+        }
+    }
     when (state) {
         is PersonDetailsUiState.Loading -> LoadingState(message = "正在加载人物详情…")
         is PersonDetailsUiState.Error -> ErrorState(message = state.message, onRetry = onRetry)
         is PersonDetailsUiState.Content -> YanamixRefreshablePage(
             isRefreshing = state.isRefreshing,
             onRefresh = onRefresh,
+            // 刷新与返回同行由 app-shell PageBackAction.trailingAction 承载，抑制默认右上角浮层。
+            showOverlayButton = false,
         ) {
             PersonDetailsContent(
                 detail = state.detail,
                 onMediaClick = onMediaClick,
                 contentPadding = contentPadding,
+                onTopButtonThemeChange = onTopButtonThemeChange,
             )
         }
     }
@@ -83,6 +103,7 @@ private fun PersonDetailsContent(
     detail: PersonDetail,
     onMediaClick: (MediaRef) -> Unit,
     contentPadding: PaddingValues,
+    onTopButtonThemeChange: (Boolean?) -> Unit,
 ) {
     val layoutDirection = LocalLayoutDirection.current
     val startInset = contentPadding.calculateStartPadding(layoutDirection)
@@ -91,18 +112,47 @@ private fun PersonDetailsContent(
     val horizontal = Modifier.padding(start = startInset + spacingL, end = endInset + spacingL)
     val railPadding = PaddingValues(start = startInset + spacingL, end = endInset + spacingL)
 
+    val scrollState = rememberScrollState()
+    // Hero 图片亮度分析：图片加载成功后分析顶部区域亮度，缓存结果供滚动判定使用。
+    var heroImageLuminance by remember { mutableStateOf<Float?>(null) }
+    val coroutineScope = rememberCoroutineScope()
+
+    val themeLuminance = MaterialTheme.colorScheme.background.luminance()
+
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         val heroHeight = maxHeight * 0.55f
+        val heroHeightPx = with(LocalDensity.current) { heroHeight.toPx() }
+        val buttonAreaHeightPx = with(LocalDensity.current) { 56.dp.toPx() }
+
+        // 顶部按钮主题判定：滚动稳定后（debounce 200ms）根据滚动位置与图片亮度决定按钮明暗。
+        LaunchedEffect(scrollState.value, heroImageLuminance) {
+            kotlinx.coroutines.delay(200)
+            val scrollPx = scrollState.value.toFloat()
+            val useLightButtons = if (scrollPx < heroHeightPx - buttonAreaHeightPx) {
+                // 按钮仍在 hero 图片上：根据图片亮度判定（亮度 < 0.5 为暗背景，需亮色按钮）
+                heroImageLuminance?.let { it < 0.5f }
+            } else {
+                // 按钮已滚出图片区域：根据主题明暗判定
+                themeLuminance < 0.5f
+            }
+            onTopButtonThemeChange(useLightButtons)
+        }
 
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .verticalScroll(rememberScrollState()),
+                .verticalScroll(scrollState),
         ) {
             PersonHero(
                 detail = detail,
                 heroHeight = heroHeight,
                 modifier = Modifier.fillMaxWidth().height(heroHeight),
+                onImageLoaded = { image ->
+                    // 图片加载成功后分析亮度（采样顶部 25% 区域）
+                    coroutineScope.launch {
+                        heroImageLuminance = HeroImageLuminanceAnalyzer.analyzeTopRegion(image)
+                    }
+                },
             )
 
             // 简介为空时隐藏简介区，不显示占位。
@@ -153,6 +203,7 @@ private fun PersonHero(
     detail: PersonDetail,
     heroHeight: Dp,
     modifier: Modifier = Modifier,
+    onImageLoaded: ((Image) -> Unit)? = null,
 ) {
     val photoUrl = detail.images.firstOrNull { it.kind == MediaImageKind.Primary }?.url
         ?: detail.images.firstOrNull()?.url
@@ -176,6 +227,9 @@ private fun PersonHero(
                     .fillMaxSize()
                     .padding(horizontal = spacingL),
                 contentScale = ContentScale.Fit,
+                onImageLoaded = { image ->
+                    onImageLoaded?.invoke(image)
+                },
             )
         }
 

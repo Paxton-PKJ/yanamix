@@ -103,6 +103,11 @@ class EmbyDatasourceDetailsTest {
             requestedUrl.contains("ExternalUrls"),
             "detailQueryParameters 的 Fields 必须请求 ExternalUrls：$requestedUrl",
         )
+        // Genres 同为 Fields 门控：详情 hero 流派行依赖 detail.genres；不请求则恒空、UI 整行不出现。
+        assertTrue(
+            requestedUrl.contains("Genres"),
+            "detailQueryParameters 的 Fields 必须请求 Genres：$requestedUrl",
+        )
     }
 
     @Test

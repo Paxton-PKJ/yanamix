@@ -30,6 +30,7 @@ class SettingsStateHolder(
             dynamicColorEnabled = settingsRepository.dynamicColorEnabled.value,
             libraryDynamicThemeEnabled = settingsRepository.libraryDynamicThemeEnabled.value,
             detailDynamicThemeEnabled = settingsRepository.detailDynamicThemeEnabled.value,
+            frostedPageBackgroundEnabled = settingsRepository.frostedPageBackgroundEnabled.value,
             diagnosticsAvailable = true,
             aggregationEnabled = settingsRepository.aggregationEnabled.value,
             crossServerRecommendationPreferences = settingsRepository.crossServerRecommendationPreferences.value,
@@ -95,6 +96,12 @@ class SettingsStateHolder(
             settingsRepository.detailDynamicThemeEnabled.collect { enabled ->
                 val current = _state.value as? SettingsUiState.Content ?: return@collect
                 _state.value = current.copy(detailDynamicThemeEnabled = enabled)
+            }
+        }
+        scope.launch {
+            settingsRepository.frostedPageBackgroundEnabled.collect { enabled ->
+                val current = _state.value as? SettingsUiState.Content ?: return@collect
+                _state.value = current.copy(frostedPageBackgroundEnabled = enabled)
             }
         }
         // 聚合模式总开关（ADR-0042）：随 SettingsRepository 变化实时反映到设置页开关。

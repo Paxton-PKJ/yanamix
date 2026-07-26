@@ -13,6 +13,7 @@ sealed interface SettingsUiState {
         val dynamicColorEnabled: Boolean,
         val libraryDynamicThemeEnabled: Boolean,
         val detailDynamicThemeEnabled: Boolean,
+        val frostedPageBackgroundEnabled: Boolean = true,
         val diagnosticsAvailable: Boolean,
         // 聚合模式总开关（ADR-0042）：app 级布尔，OFF 时四个聚合界面一律不启用。
         val aggregationEnabled: Boolean,

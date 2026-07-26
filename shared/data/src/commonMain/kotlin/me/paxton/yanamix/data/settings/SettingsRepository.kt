@@ -43,6 +43,25 @@ class SettingsRepository(
     private val _detailDynamicThemeEnabled = MutableStateFlow(false)
     val detailDynamicThemeEnabled: StateFlow<Boolean> = _detailDynamicThemeEnabled.asStateFlow()
 
+    // 媒体库 / 详情页整页毛玻璃背景（相对纯色 background）：默认 true 保持当前毛玻璃体验；
+    // 关闭后两页恢复纯色底，hero 底边改用实心渐变衔接。
+    private val _frostedPageBackgroundEnabled = MutableStateFlow(true)
+    val frostedPageBackgroundEnabled: StateFlow<Boolean> = _frostedPageBackgroundEnabled.asStateFlow()
+
+    // 毛玻璃背景「遮罩」强度（仅整页毛玻璃开启时生效）：主内容区与侧边栏两路独立不透明度，用户可分别调节。
+    // 主内容区遮罩越低越通透、越高越实；侧边栏遮罩是在主内容区遮罩之上再叠的一层，令侧边栏「更厚」。
+    // 存 SettingsStore 无 Float API，故按字符串持久化（与既有 JSON 偏好同策略）。默认值与既有呈现常量一致，
+    // 首次无键时不写盘，读侧回退默认。取值钳制到 [FrostedScrimAlphaMin, FrostedScrimAlphaMax]。
+    private val _frostedContentScrimAlpha = MutableStateFlow(DefaultFrostedContentScrimAlpha)
+    val frostedContentScrimAlpha: StateFlow<Float> = _frostedContentScrimAlpha.asStateFlow()
+
+    private val _frostedSidebarScrimAlpha = MutableStateFlow(DefaultFrostedSidebarScrimAlpha)
+    val frostedSidebarScrimAlpha: StateFlow<Float> = _frostedSidebarScrimAlpha.asStateFlow()
+
+    // 毛玻璃背景模糊半径（dp）：用户可调的模糊强度，越低越清晰、越高越模糊。
+    private val _frostedBackdropBlurDp = MutableStateFlow(DefaultFrostedBackdropBlurDp)
+    val frostedBackdropBlurDp: StateFlow<Float> = _frostedBackdropBlurDp.asStateFlow()
+
     // 聚合模式总开关（ADR-0042）：app 级布尔偏好，与每服务器「参与聚合」标记
     // （ServerProfile.participatesInAggregation）是两个独立概念。总开关 OFF 时聚合搜索 / 聚合收藏 /
     // 聚合历史顶层项 / 详情页「同一部」区块一律不启用。默认 false（聚合是显式选择）。
@@ -69,6 +88,11 @@ class SettingsRepository(
         _amoledBlack.value = store.readBoolean(KeyAmoledBlack) ?: false
         _libraryDynamicThemeEnabled.value = store.readBoolean(KeyLibraryDynamicThemeEnabled) ?: false
         _detailDynamicThemeEnabled.value = store.readBoolean(KeyDetailDynamicThemeEnabled) ?: false
+        // 缺省 true：与已落地的毛玻璃页默认一致；首次无键时不写盘，读侧默认开启。
+        _frostedPageBackgroundEnabled.value = store.readBoolean(KeyFrostedPageBackgroundEnabled) ?: true
+        _frostedContentScrimAlpha.value = readScrimAlpha(KeyFrostedContentScrimAlpha, DefaultFrostedContentScrimAlpha)
+        _frostedSidebarScrimAlpha.value = readScrimAlpha(KeyFrostedSidebarScrimAlpha, DefaultFrostedSidebarScrimAlpha)
+        _frostedBackdropBlurDp.value = readFloatSetting(KeyFrostedBackdropBlurDp, DefaultFrostedBackdropBlurDp, FrostedBackdropBlurMin, FrostedBackdropBlurMax)
         _aggregationEnabled.value = store.readBoolean(KeyAggregationEnabled) ?: false
         _crossServerRecommendationPreferences.value = readCrossServerRecommendationPreferences()
     }
@@ -137,6 +161,44 @@ class SettingsRepository(
         _detailDynamicThemeEnabled.value = enabled
     }
 
+    suspend fun setFrostedPageBackgroundEnabled(enabled: Boolean) = writeMutex.withLock {
+        store.writeBoolean(KeyFrostedPageBackgroundEnabled, enabled)
+        _frostedPageBackgroundEnabled.value = enabled
+    }
+
+    // 毛玻璃遮罩强度写入：钳制到合法区间后按字符串持久化再更新 flow（SettingsStore 无 Float API）。
+    suspend fun setFrostedContentScrimAlpha(alpha: Float) = writeMutex.withLock {
+        val clamped = alpha.coerceIn(FrostedScrimAlphaMin, FrostedScrimAlphaMax)
+        store.writeString(KeyFrostedContentScrimAlpha, clamped.toString())
+        _frostedContentScrimAlpha.value = clamped
+    }
+
+    suspend fun setFrostedSidebarScrimAlpha(alpha: Float) = writeMutex.withLock {
+        val clamped = alpha.coerceIn(FrostedScrimAlphaMin, FrostedScrimAlphaMax)
+        store.writeString(KeyFrostedSidebarScrimAlpha, clamped.toString())
+        _frostedSidebarScrimAlpha.value = clamped
+    }
+
+    suspend fun setFrostedBackdropBlurDp(dp: Float) = writeMutex.withLock {
+        val clamped = dp.coerceIn(FrostedBackdropBlurMin, FrostedBackdropBlurMax)
+        store.writeString(KeyFrostedBackdropBlurDp, clamped.toString())
+        _frostedBackdropBlurDp.value = clamped
+    }
+
+    // 读取并钳制毛玻璃遮罩强度：无键 / 非法值时回退默认（非静默兜底——缺省即首次使用，无既有用户选择）。
+    private suspend fun readScrimAlpha(key: String, default: Float): Float {
+        val raw = store.readString(key) ?: return default
+        val parsed = raw.toFloatOrNull() ?: return default
+        return parsed.coerceIn(FrostedScrimAlphaMin, FrostedScrimAlphaMax)
+    }
+
+    // 通用 Float 设置读取（指定 key、默认值与钳制区间）。
+    private suspend fun readFloatSetting(key: String, default: Float, min: Float, max: Float): Float {
+        val raw = store.readString(key) ?: return default
+        val parsed = raw.toFloatOrNull() ?: return default
+        return parsed.coerceIn(min, max)
+    }
+
     // 聚合模式总开关写入（ADR-0042）：先持久化再更新 flow，与其它偏好写入同构。
     suspend fun setAggregationEnabled(enabled: Boolean) = writeMutex.withLock {
         store.writeBoolean(KeyAggregationEnabled, enabled)
@@ -165,9 +227,26 @@ class SettingsRepository(
         const val KeyAmoledBlack = "amoled_black"
         const val KeyLibraryDynamicThemeEnabled = "library_dynamic_theme_enabled"
         const val KeyDetailDynamicThemeEnabled = "detail_dynamic_theme_enabled"
+        const val KeyFrostedPageBackgroundEnabled = "frosted_page_background_enabled"
+        const val KeyFrostedContentScrimAlpha = "frosted_content_scrim_alpha"
+        const val KeyFrostedSidebarScrimAlpha = "frosted_sidebar_scrim_alpha"
+        const val KeyFrostedBackdropBlurDp = "frosted_backdrop_blur_dp"
         const val KeyAggregationEnabled = "aggregation_enabled"
         const val KeyCrossServerRecommendationPreferences = "cross_server_recommendation_preferences"
         const val LegacyKeyDarkTheme = "dark_theme"
+
+        // 毛玻璃遮罩不透明度默认值与既有呈现常量一致（内容区 0.52 较通透 / 侧边栏额外叠加 0.55 更厚）。
+        // 首次无键时读侧回退这些默认，不写盘；改动这些默认即改动首次体验，与呈现层常量保持同值。
+        const val DefaultFrostedContentScrimAlpha = 0.52f
+        const val DefaultFrostedSidebarScrimAlpha = 0.55f
+        // 遮罩强度可调范围。设下限而非允许 0：整页毛玻璃底若无任何遮罩，封面强色会压过文案可读性；
+        // 设上限而非允许 1：全不透明会完全盖住背景图、退化成纯色，失去毛玻璃语义。范围为可调呈现参数。
+        const val FrostedScrimAlphaMin = 0.1f
+        const val FrostedScrimAlphaMax = 0.95f
+        // 背景模糊半径（dp）默认值与可调范围。默认 48dp 与既有呈现一致。
+        const val DefaultFrostedBackdropBlurDp = 48f
+        const val FrostedBackdropBlurMin = 8f
+        const val FrostedBackdropBlurMax = 96f
 
         private val json = Json {
             ignoreUnknownKeys = true

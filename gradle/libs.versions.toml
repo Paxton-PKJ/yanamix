@@ -1,4 +1,7 @@
 [versions]
+# 应用版本号单一事实源：Android versionName、desktop packageVersion 与「关于」页展示版本同出此处，
+# 避免三处各自硬编码后漂移。
+yanamix-app = "1.0.0"
 agp = "9.0.1"
 android-compileSdk = "36"
 android-minSdk = "24"

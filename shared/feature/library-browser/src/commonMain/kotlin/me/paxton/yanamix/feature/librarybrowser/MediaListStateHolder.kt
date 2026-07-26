@@ -12,11 +12,14 @@ import me.paxton.yanamix.domain.media.CachePolicy
 import me.paxton.yanamix.domain.media.MediaListFilter
 import me.paxton.yanamix.domain.media.MediaQuery
 import me.paxton.yanamix.domain.repository.MediaRepository
+import me.paxton.yanamix.ui.foundation.component.MediaCardDisplayStyle
+import me.paxton.yanamix.ui.foundation.component.MediaItemFilterState
 
 class MediaListStateHolder(
     private val mediaRepo: MediaRepository,
     private val serverId: ServerId,
-    private val libraryId: LibraryId,
+    /** 可空：详情流派链在无库归属时按流派名全范围过滤（不传 ParentId）。 */
+    private val libraryId: LibraryId?,
     private val title: String,
     private val filter: MediaListFilter,
     private val scope: CoroutineScope,
@@ -30,6 +33,18 @@ class MediaListStateHolder(
 
     fun retry() {
         scope.launch { load(CachePolicy.ForceRefresh) }
+    }
+
+    /** 展示样式切换（与库浏览 [LibraryBrowserStateHolder.updateDisplayStyle] 同构）。 */
+    fun updateDisplayStyle(style: MediaCardDisplayStyle) {
+        val current = _state.value as? MediaListUiState.Content ?: return
+        _state.value = current.copy(displayStyle = style)
+    }
+
+    /** 本地筛选更新（与库浏览 [LibraryBrowserStateHolder.updateFilter] 同构）。 */
+    fun updateFilter(filter: MediaItemFilterState) {
+        val current = _state.value as? MediaListUiState.Content ?: return
+        _state.value = current.copy(filter = filter)
     }
 
     /**
@@ -53,10 +68,24 @@ class MediaListStateHolder(
     private suspend fun load(cachePolicy: CachePolicy, preserveOnError: MediaListUiState.Content? = null) {
         if (preserveOnError == null) _state.value = MediaListUiState.Loading
         val query = when (filter) {
-            is MediaListFilter.Genre -> MediaQuery(
+            is MediaListFilter.Genre -> {
+                val ref = filter.genreRef
+                // 详情页以名称构造 GenreRef 时 genreId.value == name（占位 Id），勿传 GenreIds 以免空结果。
+                val idIsNamePlaceholder = ref.genreId.value == ref.name
+                MediaQuery(
+                    serverId = serverId,
+                    libraryId = libraryId,
+                    genreId = if (idIsNamePlaceholder) null else ref.genreId,
+                    genreName = ref.name,
+                    recursive = true,
+                    mediaTypes = mediaCardTypes,
+                    cachePolicy = cachePolicy,
+                )
+            }
+            is MediaListFilter.Tag -> MediaQuery(
                 serverId = serverId,
                 libraryId = libraryId,
-                genreId = filter.genreRef.genreId,
+                tagId = filter.tagRef.tagId,
                 recursive = true,
                 mediaTypes = mediaCardTypes,
                 cachePolicy = cachePolicy,
@@ -70,7 +99,16 @@ class MediaListStateHolder(
             )
         }
         _state.value = when (val result = mediaRepo.browse(query)) {
-            is DomainResult.Success -> MediaListUiState.Content(title = title, items = result.value)
+            is DomainResult.Success -> {
+                // 保留用户已选的展示样式与筛选（刷新/重试不重置本地视图偏好）。
+                val prior = _state.value as? MediaListUiState.Content
+                MediaListUiState.Content(
+                    title = title,
+                    items = result.value,
+                    displayStyle = prior?.displayStyle ?: MediaCardDisplayStyle.PosterGrid,
+                    filter = prior?.filter ?: MediaItemFilterState(),
+                )
+            }
             // 失败保留旧内容仅清 isRefreshing（ADR-0041 §4.5），首次加载 / retry 则进整页 Error。
             is DomainResult.Failure ->
                 preserveOnError?.copy(isRefreshing = false)

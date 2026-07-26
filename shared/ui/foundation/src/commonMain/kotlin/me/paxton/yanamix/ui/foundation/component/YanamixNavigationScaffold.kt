@@ -2,6 +2,8 @@ package me.paxton.yanamix.ui.foundation.component
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.Crossfade
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateDp
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
@@ -63,18 +65,33 @@ import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.blur
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.RoundRect
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Outline
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathOperation
+import androidx.compose.ui.graphics.RectangleShape
+import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
@@ -91,6 +108,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.LayoutDirection
@@ -99,6 +117,9 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.zIndex
 import me.paxton.yanamix.ui.foundation.i18n.localizedAppText
+import me.paxton.yanamix.ui.foundation.image.AsyncMediaImage
+import me.paxton.yanamix.ui.foundation.image.ImageTransitionPolicy
+import me.paxton.yanamix.ui.foundation.theme.SceneThemeTransitionMillis
 import me.paxton.yanamix.ui.foundation.theme.spacingL
 import me.paxton.yanamix.ui.foundation.theme.spacingM
 import me.paxton.yanamix.ui.foundation.theme.spacingS
@@ -157,6 +178,76 @@ private val NavigationContentCornerRadius = 24.dp
 // 同时让用户明确侧边栏处于展开态并可点击遮罩收起。
 private val PortraitNavigationScrimColor = Color.Black.copy(alpha = 0.2f)
 
+// 整页毛玻璃背景（媒体库 / 详情，全窗口，含侧边栏区域）呈现参数。纯 UI 呈现值、非功能限制。
+// 一张背景图铺满整窗，侧边栏与内容区共用同一张图、同一裁切位置，形成连续的整窗毛玻璃底。
+// - 主内容区：较强模糊 + 较低遮罩不透明度（较通透）。
+// - 侧边栏：共用同一张模糊图（模糊相近），但遮罩不透明度更高（更实、更厚磨砂玻璃）。
+private val NavigationFrostedBackdropBlur: Dp = 48.dp
+// 主内容区 / 侧边栏遮罩不透明度默认值：与外观设置的默认一致（内容区 0.52 较通透 / 侧边栏额外叠加 0.55 更厚）。
+// 实际生效值由外观设置经 [YanamixNavigationScaffold] 的 frostedContentScrimAlpha / frostedSidebarScrimAlpha 传入，
+// 缺省参数时回退这些常量（供预览 / 未接线调用点使用）。
+private const val DefaultNavigationFrostedContentScrimAlpha: Float = 0.52f
+private const val DefaultNavigationFrostedSidebarExtraScrimAlpha: Float = 0.55f
+// 毛玻璃侧边栏选中项的半透明容器不透明度（在整窗毛玻璃底上避免选中态过实、破坏磨砂观感）。
+private const val NavigationFrostedSelectedContainerAlpha: Float = 0.55f
+
+/**
+ * 整页毛玻璃模式下发给侧边栏 / 底部栏的呈现上下文。[alpha] 为整片毛玻璃可视区的缓动不透明度
+ * （0=完全非毛玻璃，1=完全毛玻璃；进出毛玻璃时在两者间过渡）：>0 时侧边栏走「透明 Surface + 更实遮罩」
+ * 样式、选中项用半透明容器，且遮罩 / 容器颜色按 [alpha] 与非毛玻璃态插值，使整区随背景一起淡入淡出，
+ * 避免遮住 app-shell 铺在全窗口的背景图（[YanamixNavigationScaffold] 提供）。
+ * [sidebarScrimAlpha] 为用户可调的侧边栏遮罩不透明度（在内容区遮罩之上再叠一层，令侧边栏更「厚」）。
+ * 用 CompositionLocal 下发，避免向侧边栏每一层组件透传参数。
+ */
+private data class NavigationFrostedContext(
+    val alpha: Float,
+    val sidebarScrimAlpha: Float,
+) {
+    val enabled: Boolean get() = alpha > 0f
+}
+
+private val LocalNavigationFrosted = staticCompositionLocalOf {
+    NavigationFrostedContext(alpha = 0f, sidebarScrimAlpha = DefaultNavigationFrostedSidebarExtraScrimAlpha)
+}
+
+/**
+ * 毛玻璃侧边栏裁切形状：「侧边栏矩形 − 内容面板圆角矩形」的差集。
+ *
+ * 内容面板向左伸入侧边栏 [overlap]，且左上 / 左下为半径 = [overlap] 的圆角（见 [YanamixNavigationScaffold]
+ * 横屏内容面板 layout + RoundedCornerShape）。本形状把侧边栏右侧被内容面板覆盖的区域（含圆角切口）挖空，
+ * 使侧边栏的更实遮罩与全部子内容（含选中 / 当前项高亮容器）都被裁到内容面板圆弧之外，边界与圆角精确吻合。
+ * [overlap]=0（竖屏抽屉）时切口宽为 0，形状退化为整块矩形。
+ */
+private class SidebarContentNotchShape(private val overlap: Dp) : Shape {
+    override fun createOutline(
+        size: Size,
+        layoutDirection: LayoutDirection,
+        density: Density,
+    ): Outline {
+        val overlapPx = with(density) { overlap.toPx() }
+        if (overlapPx <= 0f) {
+            return Outline.Rectangle(Rect(0f, 0f, size.width, size.height))
+        }
+        val fullPath = Path().apply { addRect(Rect(0f, 0f, size.width, size.height)) }
+        val notchPath = Path().apply {
+            addRoundRect(
+                RoundRect(
+                    left = size.width - overlapPx,
+                    top = 0f,
+                    right = size.width,
+                    bottom = size.height,
+                    topLeftCornerRadius = CornerRadius(overlapPx, overlapPx),
+                    topRightCornerRadius = CornerRadius.Zero,
+                    bottomRightCornerRadius = CornerRadius.Zero,
+                    bottomLeftCornerRadius = CornerRadius(overlapPx, overlapPx),
+                ),
+            )
+        }
+        val notchedPath = Path().apply { op(fullPath, notchPath, PathOperation.Difference) }
+        return Outline.Generic(notchedPath)
+    }
+}
+
 @Composable
 fun YanamixNavigationScaffold(
     layout: YanamixNavigationLayout,
@@ -177,6 +268,18 @@ fun YanamixNavigationScaffold(
     sideNavigationExpandedPreference: Boolean? = null,
     sideNavigationExpandedPreferenceReady: Boolean = false,
     onSideNavigationExpandedPreferenceChange: (Boolean) -> Unit = {},
+    // 整页毛玻璃背景图（媒体库 / 详情，全窗口）。非空时导航壳在侧边栏与内容区之下铺一张模糊背景图 +
+    // 半透明遮罩，形成横跨整窗（含侧边栏区域）的连续毛玻璃底；侧边栏另叠更实遮罩（更厚磨砂玻璃）。
+    // 为 null 时（外观开关关闭 / 非毛玻璃页）走原纯色 background，侧边栏为不透明 surface。
+    frostedBackdropUrl: String? = null,
+    // 用户可调的毛玻璃遮罩不透明度（仅 [frostedBackdropUrl] 非空时生效）：
+    // - [frostedContentScrimAlpha]：主内容区遮罩（越低越通透）。
+    // - [frostedSidebarScrimAlpha]：侧边栏在内容区遮罩之上再叠的一层（越高侧边栏越「厚」）。
+    // 缺省回退呈现默认常量，供预览 / 未接线调用点使用。
+    frostedContentScrimAlpha: Float = DefaultNavigationFrostedContentScrimAlpha,
+    frostedSidebarScrimAlpha: Float = DefaultNavigationFrostedSidebarExtraScrimAlpha,
+    // 毛玻璃背景模糊半径（dp），用户可调。
+    frostedBackdropBlurDp: Float = 48f,
     sidebarServers: List<YanamixNavigationServerItem> = emptyList(),
     sidebarServersLoading: Boolean = false,
     sidebarServersError: String? = null,
@@ -295,6 +398,42 @@ fun YanamixNavigationScaffold(
         }
     }
 
+    // 整页毛玻璃背景（外观开关开启且当前为媒体库 / 详情等提供背景图的页）：在侧边栏与内容区之下铺一张
+    // 横跨整窗（含侧边栏区域）的模糊背景图 + 半透明遮罩，形成连续的整窗毛玻璃底。侧边栏 / 底部栏经
+    // LocalNavigationFrosted 感知该状态，改走「透明容器 + 更实遮罩」样式（更厚磨砂玻璃），选中项用半透明容器。
+    val frostedActive = frostedBackdropUrl != null
+    // 整个毛玻璃可视区（背景模糊图 + 遮罩 + 侧边栏磨砂 + 内容面板透明度 + 选中项容器）随 frostedAlpha 缓动
+    // 进出，而非随 frosted 布尔瞬切——进入 / 退出毛玻璃（含外观预览进出）时整片区域一起淡入淡出（220ms）。
+    val frostedAlpha by animateFloatAsState(
+        targetValue = if (frostedActive) 1f else 0f,
+        animationSpec = tween(durationMillis = 220),
+        label = "navigationFrostedAlpha",
+    )
+    // 淡出期 frostedBackdropUrl 已转 null，保留最近一张图源续渲染，使退出毛玻璃时背景随 frostedAlpha 平滑淡出
+    // 而非瞬间消失。仅在有新非空图源时更新。
+    var lastFrostedUrl by remember { mutableStateOf(frostedBackdropUrl) }
+    LaunchedEffect(frostedBackdropUrl) {
+        if (frostedBackdropUrl != null) lastFrostedUrl = frostedBackdropUrl
+    }
+    val frostedVisible = frostedAlpha > 0f
+    // 内容容器 / 面板底色随 frostedAlpha 在「不透明 background」与「透明（露出背景层）」间过渡，
+    // 使进出毛玻璃时内容区底与侧边栏、背景层同拍淡变，而非瞬切。
+    val scaffoldContainerColor = MaterialTheme.colorScheme.background.copy(alpha = 1f - frostedAlpha)
+    Box(modifier = Modifier.fillMaxSize()) {
+        if (frostedVisible) {
+            NavigationFrostedBackdrop(
+                imageUrl = frostedBackdropUrl ?: lastFrostedUrl,
+                contentScrimAlpha = frostedContentScrimAlpha,
+                blurDp = frostedBackdropBlurDp,
+                modifier = Modifier.fillMaxSize().graphicsLayer { alpha = frostedAlpha },
+            )
+        }
+        CompositionLocalProvider(
+            LocalNavigationFrosted provides NavigationFrostedContext(
+                alpha = frostedAlpha,
+                sidebarScrimAlpha = frostedSidebarScrimAlpha,
+            ),
+        ) {
     when (layout) {
         YanamixNavigationLayout.Bottom -> Box(
             modifier = scaffoldModifier
@@ -303,6 +442,8 @@ fun YanamixNavigationScaffold(
         ) {
             Scaffold(
                 modifier = Modifier.fillMaxSize(),
+                // 毛玻璃模式下容器透明，露出下方铺满整窗的模糊背景图；否则用默认不透明 background。
+                containerColor = scaffoldContainerColor,
                 bottomBar = {
                     if (showNavigation) {
                         BottomNavigation(
@@ -481,6 +622,8 @@ fun YanamixNavigationScaffold(
         YanamixNavigationLayout.Side,
         -> Scaffold(
             modifier = scaffoldModifier,
+            // 毛玻璃模式下 Scaffold 容器透明，露出 app-shell 铺在全窗口的背景图；否则用默认 background。
+            containerColor = scaffoldContainerColor,
         ) { innerPadding ->
             Row(
                 modifier = Modifier
@@ -572,13 +715,75 @@ fun YanamixNavigationScaffold(
                             }
                             .then(exitSortingOnUnconsumedTapModifier),
                         shape = RoundedCornerShape(topStart = overlap, bottomStart = overlap),
-                        color = MaterialTheme.colorScheme.background,
+                        // 毛玻璃模式内容面板透明，透出 app-shell 铺在全窗口的模糊背景（较通透的主内容毛玻璃）；
+                        // 非毛玻璃模式仍用不透明 background 纯色底。
+                        color = scaffoldContainerColor,
                     ) {
                         content(PaddingValues(start = overlap, top = contentTop))
                     }
                 }
             }
         }
+    }
+        }
+    }
+}
+
+/**
+ * 整页毛玻璃背景（媒体库 / 详情，全窗口）：由 app-shell 传入的背景图源在侧边栏与内容区之下铺一张
+ * 横跨整窗（含侧边栏区域）的模糊图 + 半透明遮罩，形成连续的整窗毛玻璃底。图源随场景切换时用
+ * [Crossfade] 平滑过渡（时长对齐 [SceneThemeTransitionMillis]，与页面动态主题色同拍）；模糊 + 遮罩
+ * 保证上方内容可读。此层为主内容区的「较通透」磨砂底——侧边栏在其上另叠更实遮罩（更厚磨砂玻璃，
+ * 见 [SideNavigation]）。与既有 Library/Details 页内毛玻璃同思路（略放大再模糊，减轻裁边发硬）。
+ */
+@Composable
+private fun NavigationFrostedBackdrop(
+    imageUrl: String?,
+    contentScrimAlpha: Float,
+    blurDp: Float,
+    modifier: Modifier = Modifier,
+) {
+    val scrimColor = MaterialTheme.colorScheme.background
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .background(scrimColor)
+            .clip(RectangleShape),
+    ) {
+        Crossfade(
+            targetState = imageUrl,
+            animationSpec = tween(durationMillis = SceneThemeTransitionMillis),
+            label = "navigationFrostedBackdrop",
+            modifier = Modifier.fillMaxSize(),
+        ) { url ->
+            if (url != null) {
+                AsyncMediaImage(
+                    url = url,
+                    contentDescription = "",
+                    modifier = Modifier
+                        .fillMaxSize()
+                        // 略放大再模糊，减轻裁边发硬（与 Library/Details 页毛玻璃背景同思路）。
+                        .graphicsLayer {
+                            scaleX = 1.08f
+                            scaleY = 1.08f
+                        }
+                        .blur(blurDp.dp),
+                    contentScale = ContentScale.Crop,
+                    placeholderLabel = null,
+                    // 换图由外层 Crossfade 负责过渡；层内命中缓存时不额外播一遍加载动画。
+                    transitionPolicy = ImageTransitionPolicy.Preload,
+                    fullSize = true,
+                )
+            } else {
+                Box(Modifier.fillMaxSize().background(scrimColor))
+            }
+        }
+        // 主内容区遮罩：贴 background 的半透明雾面，保证上方内容可读，同时保持较通透。
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(scrimColor.copy(alpha = contentScrimAlpha)),
+        )
     }
 }
 
@@ -611,11 +816,13 @@ private fun PortraitNavigationAction(
 // 页面级返回浮层：下沉到各 NavDisplay 条目内部渲染（见 ADR-0022 修订注记），故随页面横向 push/pop
 // 一起滑动，Android 预测式返回手势也自动跟手，不再像旧壳层浮层那样在页面滑入时就地淡入造成错位。
 //
-// 呈现位置与 ADR-0022 约束完全一致（内容区左上角，横屏避开侧边栏、避开 ADR-0020 桌面标题拖拽带）：
-// - start：contentPadding.start + spacingS。横屏内容 Surface 左移 overlap、contentPadding.start=overlap
-//   正好补偿，按钮落在内容区左边 spacingS；竖屏 start≈0，落在 spacingS。横竖屏用同一式子。
-// - top：竖屏用 statusBarsPadding + spacingS；横屏用 contentTopInset(桌面=标题栏高)+ spacingS。
-// content 收到「已叠加返回避让」的 padding，避让数值沿用壳层旧值，保证页面标题不与浮层重合、位置零偏移。
+// 顶栏单行布局（返回 | 可选标题 | 可选尾部动作）：
+// - 有页面标题的子页：标题与返回按钮同行（不再落在返回避让区下方的第二行）。
+// - 有刷新等尾部动作：与返回按钮同行靠右（不再与标题分两行，也不再单独 TopEnd 浮层错位）。
+// 呈现位置与 ADR-0022 约束一致（内容区顶栏，横屏避开侧边栏与 ADR-0020 桌面标题拖拽带）：
+// - start/end：contentPadding + spacingS；横屏 start=overlap 时自然避开侧边栏。
+// - top：竖屏 statusBarsPadding + spacingS；横屏 contentTopInset + spacingS。
+// content 收到「已叠加返回避让」的 padding，正文从顶栏下缘开始，不与顶栏重叠。
 @Composable
 fun PageBackAction(
     backLabel: String,
@@ -624,55 +831,127 @@ fun PageBackAction(
     contentPadding: PaddingValues,
     contentTopInset: Dp = 0.dp,
     modifier: Modifier = Modifier,
-    trailingAction: (@Composable () -> Unit)? = null,
+    /** 页面标题；非空时与返回按钮同一行展示（headlineMedium，单行省略）。 */
+    title: String? = null,
+    trailingAction: (@Composable (buttonTint: Color) -> Unit)? = null,
     compactTopAvoidance: Boolean = false,
+    /** 顶栏（返回 / 标题 / 尾部动作）不透明度；<1 时淡出顶栏。用于外观设置毛玻璃预览态隐藏页面 chrome。 */
+    chromeAlpha: Float = 1f,
+    /**
+     * 顶部按钮主题：根据页面内容动态决定按钮颜色（亮色/暗色）。
+     * true = 使用亮色按钮（暗色背景），false = 使用暗色按钮（亮色背景），null = 使用主题默认色。
+     */
+    useLightButtons: Boolean? = null,
     content: @Composable (PaddingValues) -> Unit,
 ) {
     val backAvoidanceTop = pageBackAvoidanceTop(layout, contentTopInset, compact = compactTopAvoidance)
     Box(modifier = modifier.fillMaxSize()) {
         content(TopAddedPaddingValues(base = contentPadding, extraTop = backAvoidanceTop))
-        PageBackButton(
-            backLabel = backLabel,
-            onBack = onBack,
-            layout = layout,
-            contentPadding = contentPadding,
-            contentTopInset = contentTopInset,
-            modifier = Modifier.align(Alignment.TopStart),
-        )
-        // 尾部动作浮层（右上角），与返回浮层同顶部避让口径、左右对称落点：详情页刷新按钮由此渲染，
-        // 与返回按钮处于同一行（本次需求①）。start/end 对称：返回用 start=inset+spacingS，尾部用
-        // end=inset+spacingS；top 复用 PageBackButton 的竖屏 statusBar+spacingS / 横屏 contentTopInset+spacingS。
-        if (trailingAction != null) {
-            val isPortrait = layout == YanamixNavigationLayout.Bottom
-            val endInset = contentPadding.calculateEndPadding(LayoutDirection.Ltr)
-            val trailingModifier = if (isPortrait) {
-                Modifier
-                    .align(Alignment.TopEnd)
-                    .statusBarsPadding()
-                    .padding(end = endInset + spacingS, top = spacingS)
-                    .zIndex(1f)
-            } else {
-                Modifier
-                    .align(Alignment.TopEnd)
-                    .padding(end = endInset + spacingS, top = contentTopInset + spacingS)
-                    .zIndex(1f)
-            }
-            Box(modifier = trailingModifier) {
-                trailingAction()
-            }
+        // 顶栏经 alpha 淡出（预览态隐藏 chrome）；alpha=0 时不接收指针，避免透明顶栏拦截下方交互。
+        Box(modifier = Modifier.graphicsLayer { this.alpha = chromeAlpha }) {
+            PageBackTopBar(
+                backLabel = backLabel,
+                onBack = onBack,
+                layout = layout,
+                contentPadding = contentPadding,
+                contentTopInset = contentTopInset,
+                title = title,
+                trailingAction = trailingAction,
+                useLightButtons = useLightButtons,
+            )
         }
     }
 }
 
-// 返回避让顶部量（叠加到内容 padding，使页面正文下移到返回浮层下缘之外）。提取为公开函数，供
-// 需要「单一稳定内容 + 兄弟叠加返回按钮」的场景（如播放器覆盖层）与 PageBackAction 共用同一口径，
-// 避免两处避让数值漂移。
-// - 竖屏：有状态栏时 statusBar + spacingS + 按钮半高（沿用旧「允许内容进入按钮下半区」的留白）；
-//   无状态栏时 spacingS + 按钮全高。横屏：contentTopInset + spacingS + 按钮全高。
-// - compact=true（本次需求④，仅设置子页启用）：把「按钮高度」项再减半，令正文/标题相对返回按钮
-//   上移约半个按钮高，缩小标题与返回按钮之间的顶部空白。横屏由「全高」→「半高」，与竖屏既有口径
-//   一致；竖屏由「半高」→「四分之一高」。仅按钮高度项减半，状态栏/内容内嵌/spacingS 基线不变，
-//   保证标题不会被推到状态栏或桌面标题拖拽带之上。
+/**
+ * 子页顶栏：返回按钮 + 可选标题 + 可选尾部动作（如刷新），垂直居中同一行。
+ * 定位口径与历史 [PageBackButton] 一致，保证横竖屏避让不漂移。
+ */
+@Composable
+private fun PageBackTopBar(
+    backLabel: String,
+    onBack: () -> Unit,
+    layout: YanamixNavigationLayout,
+    contentPadding: PaddingValues,
+    contentTopInset: Dp,
+    title: String?,
+    trailingAction: (@Composable (buttonTint: Color) -> Unit)?,
+    useLightButtons: Boolean?,
+) {
+    val isPortrait = layout == YanamixNavigationLayout.Bottom
+    val startInset = contentPadding.calculateStartPadding(LayoutDirection.Ltr)
+    val endInset = contentPadding.calculateEndPadding(LayoutDirection.Ltr)
+    val barModifier = if (isPortrait) {
+        Modifier
+            .fillMaxWidth()
+            .statusBarsPadding()
+            .padding(start = startInset + spacingS, end = endInset + spacingS, top = spacingS)
+            .zIndex(1f)
+    } else {
+        Modifier
+            .fillMaxWidth()
+            .padding(start = startInset + spacingS, end = endInset + spacingS, top = contentTopInset + spacingS)
+            .zIndex(1f)
+    }
+
+    // 根据 useLightButtons 决定按钮颜色：true=白色（暗背景），false=纯黑（亮背景），null=主题默认
+    val buttonTintTarget = when (useLightButtons) {
+        true -> Color.White
+        false -> Color.Black
+        null -> MaterialTheme.colorScheme.onSurface
+    }
+    val buttonTint by animateColorAsState(
+        targetValue = buttonTintTarget,
+        animationSpec = tween(durationMillis = 300, easing = FastOutSlowInEasing),
+    )
+
+    Row(
+        modifier = barModifier.height(PortraitNavigationActionSize),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        YanamixIconButton(
+            onClick = onBack,
+            contentDescription = backLabel,
+            tint = buttonTint,
+        ) {
+            Icon(
+                imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                contentDescription = backLabel,
+            )
+        }
+        if (title != null) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.headlineMedium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                color = buttonTint,
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(start = spacingS, end = if (trailingAction != null) spacingS else 0.dp),
+            )
+        } else if (trailingAction != null) {
+            Spacer(modifier = Modifier.weight(1f))
+        }
+        if (trailingAction != null) {
+            trailingAction(buttonTint)
+        }
+    }
+}
+
+// 返回避让顶部量（作为 **extraTop** 叠加到已有 contentPadding 上，使正文下移到顶栏下缘之外）。
+// 提取为公开函数，供 PageBackAction 与播放器覆盖层共用，避免两处漂移。
+//
+// 重要：横屏/侧栏布局下，scaffold 已把 contentTopInset（桌面标题拖拽带高度）写入 contentPadding.top；
+// 顶栏自身再用 contentTopInset 做定位。本函数作为 extraTop **不得再加 contentTopInset**，否则
+// contentPadding.top + extraTop 会重复计入，顶栏下方出现约一整段标题栏高度的空白
+// （顶栏下缘到正文之间的大块空白，用户可见「顶栏下方空白过大」）。
+//
+// - 竖屏：有状态栏时 statusBar + spacingS + 按钮半高；无状态栏时 spacingS + 按钮全高。
+// - 横屏：仅 spacingS + 按钮全高（contentTopInset 已在 base padding，勿重复）。
+// - compact=true：按钮高度项再减半。
+//
+// [contentTopInset] 保留参数以兼容既有调用签名；横屏避让不再读取它（见上）。
 @Composable
 fun pageBackAvoidanceTop(
     layout: YanamixNavigationLayout,
@@ -691,7 +970,8 @@ fun pageBackAvoidanceTop(
             spacingS + buttonTerm
         }
     } else {
-        contentTopInset + spacingS + buttonTerm
+        // 不重复加 contentTopInset（已在 contentPadding.top）。
+        spacingS + buttonTerm
     }
 }
 
@@ -807,13 +1087,45 @@ private fun SideNavigation(
         Modifier
     }
     val currentWidth = if (animateWidth) animatedWidth.value else targetWidth
+    // 毛玻璃模式：侧边栏透明，仅在 app-shell 铺满整窗的模糊图 + 内容遮罩之上再叠一层更实的遮罩，
+    // 形成「更厚磨砂玻璃」（模糊与内容区相近，但遮罩更实）；非毛玻璃走原不透明 surface + tonalElevation。
+    val frostedContext = LocalNavigationFrosted.current
+    // 毛玻璃程度 alpha（0=纯色不透明侧边栏，1=完全磨砂透明）：随进出毛玻璃缓动，使侧边栏磨砂与
+    // 内容面板一起淡入淡出，而非布尔瞬切。> 0 即需裁切异形边界并叠磨砂遮罩。
+    val frostedAlpha = frostedContext.alpha
+    val frosted = frostedAlpha > 0f
+    // 毛玻璃侧边栏须整体避让「内容面板圆角切入侧边栏」形成的异形边界（横屏内容面板向左伸入侧边栏
+    // contentOverlap，且左上/左下为半径 = contentOverlap 的圆角，见下方内容面板 layout + RoundedCornerShape）。
+    // 内容面板此时透明、露出整窗较通透的内容遮罩；侧边栏若铺满整个矩形（更实遮罩与选中/当前项高亮容器），
+    // 会从透明内容面板下方透出，令「厚/薄」边界与高亮右缘塌成一条直线、丢掉圆角切口。
+    // 故把整个侧边栏 Surface 裁切为「侧边栏矩形 − 内容面板圆角矩形」的差集形状（[SidebarContentNotchShape]）：
+    // 更实遮罩与全部子内容（含选中项高亮）都被裁到切口之外，切口区保持内容区较通透遮罩，边界与圆角吻合。
+    // 这与毛玻璃前「不透明内容面板遮挡侧边栏右侧」的视觉一致（当时高亮也被面板挡在切口线处）。
+    // contentOverlap=0（竖屏抽屉）时切口宽为 0，差集即整块矩形，抽屉整体走更实遮罩（整覆盖、无圆角边界）。
+    // 侧边栏遮罩不透明度取用户可调值（经 LocalNavigationFrosted 下发），在内容区遮罩之上再叠一层令侧边栏更「厚」。
+    val sidebarFrostedShape = remember(contentOverlap) { SidebarContentNotchShape(contentOverlap) }
+    // 磨砂遮罩不透明度随 frostedAlpha 缓动（进出毛玻璃时侧边栏磨砂淡入淡出，非瞬切）。
+    val sidebarFrostedModifier = if (frosted) {
+        Modifier
+            .clip(sidebarFrostedShape)
+            .background(
+                MaterialTheme.colorScheme.background.copy(
+                    alpha = frostedContext.sidebarScrimAlpha * frostedAlpha,
+                ),
+            )
+    } else {
+        Modifier
+    }
+    // 侧边栏底色：非毛玻璃为不透明 surface，毛玻璃为透明；随 frostedAlpha 在两者间缓动，不透明度 = 1-alpha。
+    val sidebarSurfaceColor = MaterialTheme.colorScheme.surface.copy(alpha = 1f - frostedAlpha)
     Surface(
         modifier = modifier
             .width(currentWidth)
             .fillMaxHeight()
+            .then(sidebarFrostedModifier)
             .then(backgroundTapModifier),
-        color = MaterialTheme.colorScheme.surface,
-        tonalElevation = 1.dp,
+        color = sidebarSurfaceColor,
+        tonalElevation = 1.dp * (1f - frostedAlpha),
     ) {
         Column(
             modifier = Modifier
@@ -1004,6 +1316,13 @@ private fun SideNavigationActionSurface(
     val iconCenter = (SideNavigationCollapsedWidth - spacingS - spacingS - contentOverlap) / 2f
     val labelStart = SideNavigationIconSlotSize
     val labelWidth = (buttonWidth - labelStart - spacingS - endContentWidth).coerceAtLeast(0.dp)
+    // 毛玻璃模式：选中项在整窗毛玻璃底上再叠一层半透明 secondaryContainer 容器（避免选中态过实、
+    // 破坏磨砂观感）；非毛玻璃模式沿用不透明 secondaryContainer。未选中项两种模式均透明。
+    // 按 frostedAlpha 在「不透明」与「半透明」之间插值，随整片毛玻璃区同拍过渡，不瞬切。
+    val frostedAlpha = LocalNavigationFrosted.current.alpha
+    val selectedContainerColor = MaterialTheme.colorScheme.secondaryContainer.copy(
+        alpha = 1f - (1f - NavigationFrostedSelectedContainerAlpha) * frostedAlpha,
+    )
     Surface(
         onClick = onClick,
         enabled = enabled,
@@ -1016,7 +1335,7 @@ private fun SideNavigationActionSurface(
             },
         shape = MaterialTheme.shapes.large,
         color = if (selected) {
-            MaterialTheme.colorScheme.secondaryContainer
+            selectedContainerColor
         } else {
             Color.Transparent
         },

@@ -45,6 +45,8 @@ app 启动先显示 **Splash（启动动画 + logo）**，期间读取 fake `Ser
 | 媒体列表页 | `MediaListScreen` | `MediaListRoute` | `serverId: ServerId`, `libraryId: LibraryId`, `title: String`, `filter: MediaListFilter` | 按类型（`MediaListFilter.Genre(genreRef)`）或文件夹（`MediaListFilter.Folder(folderRef)`）过滤的媒体列表（单层下钻，不递归子文件夹） |
 | 图标管理页 | `IconManagementScreen` | `IconManagementRoute` | `mode: IconManagementMode`（管理模式或 `serverId` 选择模式） | 从服务器管理页管理图标包；从服务器卡片为指定服务器选择自定义图标 |
 | 外观设置页 | `AppearanceScreen` | `AppearanceSettingsRoute` | — | 从设置页顶部入口进入的外观设置子页面：主题模式 / 主题色（系统强调色 vs 调色板 双字段互斥）/ 动态主题（媒体库 + 详情页）/ AMOLED；见 ADR-0031 |
+| 关于子页 | `AboutScreen` | `About`（`AppRoute`） | — | 从设置页 push（主页最末入口）；只读展示应用标识、版本信息（版本号 / 运行平台 / 播放器后端 / 数据源，运行期由 app-shell 注入）、技术构成与「Licenses」开源许可入口。返回回到设置页；不含写操作与网络请求 |
+| 开源许可子页 | `OpenSourceLicensesScreen` | `OpenSourceLicenses`（`AppRoute`） | — | 从关于页「Licenses」入口 push；列表展示第三方开源组件（名称 + 许可证 + 项目主页 URL），点击条目经 `LocalUriHandler` 打开对应项目主页（失败显式报错）；含 libmpv/FFmpeg/libplacebo LGPL 动态链接声明。返回回到关于页 |
 | 缓存（预留） | `CacheScreen`（暂定） | **route 未接入（待定）** | 待定 | **预留顶层 slot**，当前阶段尚未接入正式 route。在导航栏与侧边栏中只能以**显式不可用占位**出现，点击不触发导航；接入为正式顶层目的地前，须先在本表登记 route 与参数并补必要 ADR（见 §4） |
 
 内容身份用 `MediaRef(serverId, mediaId)`，而非裸 `mediaId`：这样一条结果（包括聚合搜索里来自其他 server 的结果）能被唯一定位到「哪台 server 的哪个条目」，并据此取详情 / 播放。其余参数一律用 domain 类型，不传 DTO，也不传整个 model。
@@ -82,6 +84,11 @@ flowchart TD
 
     Set -->|聚合与优选| AggSettings[AggregationSettingsScreen]
     AggSettings -->|返回| Set
+
+    Set -->|关于| About[AboutScreen]
+    About -->|返回| Set
+    About -->|Licenses| Licenses[OpenSourceLicensesScreen]
+    Licenses -->|返回| About
 ```
 
 边表（精确版）：
@@ -123,6 +130,10 @@ flowchart TD
 | DanmakuSettings | 返回 | Settings | — | 返回 |
 | Settings | 聚合与优选 | AggregationSettings | — | push；迁入既有聚合总开关并提供服务器自动优选策略；见 ADR-0042 v1.6 |
 | AggregationSettings | 返回 | Settings | — | 返回；系统返回键 / 页面返回按钮均出栈 |
+| Settings | 关于 | About | — | push；只读信息子页（版本 / 技术构成 / Licenses 入口） |
+| About | 返回 | Settings | — | 返回；系统返回键 / 页面返回按钮均出栈 |
+| About | Licenses | OpenSourceLicenses | — | push；开源组件列表，点击条目打开对应项目主页（外部浏览器，非导航） |
+| OpenSourceLicenses | 返回 | About | — | 返回；系统返回键 / 页面返回按钮均出栈 |
 | Details | 其他服务器上的同一部 | Details | 目标 `mediaRef` | 聚合模式下详情页底部「同一部」卡片区，跨 server 判同后跳到另一 server 的同一部；当前服务器卡片打标记、点击不导航；见 ADR-0042 |
 | AggregateHistory | 选择继续观看 movie | Details | `mediaRef` | push；结果自带来源 serverId，进入该 server 的 Details；见 ADR-0042 |
 | AggregateHistory | 选择继续观看 episode | Details | `mediaRef=seriesRef`, `playbackTargetRef=episodeRef` | push；进入该 server 的剧集详情，播放目标为该集；见 ADR-0042 |
@@ -174,3 +185,5 @@ flowchart TD
 | 2026-07-09 | 落地 ADR-0041 §5「手动刷新」为三平台交互（**导航契约不变**：不新增 route / 目的地 / 参数 / 跳转）：新增共享包装 `YanamixRefreshablePage`，按 `LocalInputMode` 分发——Touch 用下拉刷新 `PullToRefreshBox`、Pointer 用 F5 键、Remote 用菜单键，Pointer/Remote 额外提供右上角刷新按钮；各内容页 holder 新增 `forceRefresh()`（区别于 `retry()`），Content 态置 `isRefreshing` 并保留旧内容重读、失败仅清 `isRefreshing` 不覆盖为 Error（沿用 ADR-0041 §4.5），非 Content 态退化为整页 `load()`。覆盖 Library / LibraryBrowser / MediaList / Details / PersonDetails / Search / AggregateSearch / Favorites / AggregateFavorites / AggregateHistory。见 ADR-0043 | 落地 ADR-0041 §5 手动刷新（此前仅规范未实现）；见 ADR-0043 |
 | 2026-07-10 | 明确显式钉选服务器的导航语义：已钉但未登录服务器点击后进入 `ServerManagementScreen` 并自动打开目标登录对话框；取消当前服务器钉选不改变当前身份／栈／播放器；当前服务器退出登录保留身份与栈并让绑定页面进入重新登录态；仅删除当前服务器才清身份、服务器相关栈和播放器，且不自动切服 | 对齐 ADR-0044 v2.0 的显式钉选、退出登录与删除语义 |
 | 2026-07-13 | 导航契约不变，仅校准 `DanmakuSettingsScreen` 页面描述：源区收敛为总开关 + 管理弹窗，过滤规则改为标签式直接管理，字体改为管理弹窗；D5 不再展示粗体 | 设置子页管理 UI 快捷修复；见 ADR-0039 v1.1 与弹幕 Stage Plan v1.19 |
+| 2026-07-26 | 登记 `AboutScreen` / `About`（`AppRoute`）「关于」子页与 Settings↔About push/back（在诊断信息之后、作为设置主页最末入口）；只读页，展示应用版本、运行平台、播放器后端、媒体数据源、技术构成与开源许可（含 libmpv LGPL 动态链接声明）；不新增顶层目的地、无数据契约与网络请求 | 用户要求为设置页新增关于子页；与 Diagnostics / Interaction / Danmaku 同款 push 子页模式 |
+| 2026-07-26 | 登记 `OpenSourceLicensesScreen` / `OpenSourceLicenses`（`AppRoute`）「开源许可」子页与 About↔OpenSourceLicenses push/back；关于页开源许可段从内嵌清单改为「Licenses」入口 row，清单移入该子页并升级为可点击列表（名称 + 许可证 + 项目主页 URL），点击经 `LocalUriHandler` 打开项目主页、失败显式报错 | 用户要求关于页开源许可改为 Licenses 独立页面，列表展示并点击跳转对应项目主页 |
