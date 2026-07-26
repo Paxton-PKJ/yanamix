@@ -6,7 +6,11 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ChevronRight
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -17,6 +21,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
 import me.paxton.yanamix.ui.foundation.theme.spacingM
 import me.paxton.yanamix.ui.foundation.theme.spacingS
 import me.paxton.yanamix.ui.foundation.theme.spacingXS
@@ -35,6 +40,11 @@ fun SectionHeader(
      * 用于媒体库分区标题进入对应库全览等「可点但不强调」场景。
      */
     onTitleClick: (() -> Unit)? = null,
+    /**
+     * 为 true 且 [onTitleClick] 非空时，在标题右侧展示一个可点击进入的 `>`（chevron）提示，
+     * 与标题同属点击区。用于「标题即入口」的可点 rail 标题（如媒体库分类 rail）。
+     */
+    showChevron: Boolean = false,
 ) {
     Row(
         modifier = modifier
@@ -43,25 +53,56 @@ fun SectionHeader(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         // 可点时 weight(fill=false)：占位上限仍是剩余行宽（长标题可 ellipsis），
-        // 实测宽度贴合文字，不把行内空白一并点进详情。
-        Text(
-            text = title,
-            style = titleStyle,
-            color = titleColor,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = if (onTitleClick != null) {
-                Modifier
+        // 实测宽度贴合文字，不把行内空白一并点进详情。标题 + chevron 同属一个点击区：
+        // chevron 存在时把二者包进同一 Row，一起触发 onTitleClick。
+        if (onTitleClick != null && showChevron) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
                     .weight(weight = 1f, fill = false)
                     .clickable(
                         interactionSource = remember { MutableInteractionSource() },
                         indication = null,
                         onClick = onTitleClick,
-                    )
-            } else {
-                Modifier.weight(1f)
-            },
-        )
+                    ),
+            ) {
+                Text(
+                    text = title,
+                    style = titleStyle,
+                    color = titleColor,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false),
+                )
+                Icon(
+                    imageVector = Icons.Filled.ChevronRight,
+                    contentDescription = null,
+                    tint = titleColor,
+                    modifier = Modifier
+                        .padding(start = spacingXS)
+                        .size(20.dp),
+                )
+            }
+        } else {
+            Text(
+                text = title,
+                style = titleStyle,
+                color = titleColor,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = if (onTitleClick != null) {
+                    Modifier
+                        .weight(weight = 1f, fill = false)
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            onClick = onTitleClick,
+                        )
+                } else {
+                    Modifier.weight(1f)
+                },
+            )
+        }
         if (actionLabel != null && onAction != null) {
             Spacer(modifier = Modifier.width(spacingS))
             TextButton(onClick = onAction) {

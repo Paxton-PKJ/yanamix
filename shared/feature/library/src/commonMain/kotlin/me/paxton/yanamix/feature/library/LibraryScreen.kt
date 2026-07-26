@@ -220,6 +220,10 @@ fun LibraryScreen(
                     onMediaClick = onMediaClick,
                     onWatchHistoryClick = onWatchHistoryClick,
                     onLibraryClick = onLibraryClick,
+                    onManageCategories = {
+                        onCategorySheetOpen()
+                        showCategorySheet = true
+                    },
                     contentPadding = contentPadding,
                     frostedPageBackgroundEnabled = frostedPageBackgroundEnabled,
                     onPageBackdropChange = onPageBackdropChange,
@@ -273,6 +277,8 @@ private fun LibraryContent(
     onMediaClick: (MediaRef) -> Unit,
     onWatchHistoryClick: (MediaRef, MediaRef?) -> Unit,
     onLibraryClick: (LibrarySummary) -> Unit,
+    // 「媒体库」分类 rail 标题（含 chevron）点击入口：打开分类管理弹窗，与服务器胶囊左分区同路径。
+    onManageCategories: () -> Unit,
     contentPadding: PaddingValues,
     frostedPageBackgroundEnabled: Boolean,
     onPageBackdropChange: (String?) -> Unit,
@@ -490,10 +496,13 @@ private fun LibraryContent(
         if (sections.isNotEmpty()) {
             item(key = CATEGORY_RAIL_UNIT_KEY) {
                 Column {
+                    // 分类 rail 标题可点 + `>` chevron 提示：点击打开分类管理弹窗（与服务器胶囊左分区同路径）。
                     SectionHeader(
                         title = "媒体库",
                         titleStyle = sectionTitleStyle,
                         titleColor = sectionTitleColor,
+                        onTitleClick = onManageCategories,
+                        showChevron = true,
                         modifier = Modifier.padding(
                             start = startInset + spacingL,
                             top = 8.dp,
@@ -559,11 +568,13 @@ private fun LibraryContent(
             val section = sections[index]
             Column(modifier = Modifier.animateItem()) {
                 // 分区标题可点：进入对应库全览，与分类 rail 卡片 onLibraryClick 同路径；无 ripple/选中/悬浮动画。
+                // showChevron 在标题右侧渲染可点击进入的 `>` 提示，与标题同属点击区。
                 SectionHeader(
                     title = section.library.name,
                     titleStyle = sectionTitleStyle,
                     titleColor = sectionTitleColor,
                     onTitleClick = { onLibraryClick(section.library) },
+                    showChevron = true,
                     modifier = Modifier.padding(
                         start = startInset + spacingL,
                         top = 8.dp,
