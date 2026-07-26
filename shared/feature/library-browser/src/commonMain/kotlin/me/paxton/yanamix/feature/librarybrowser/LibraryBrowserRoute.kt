@@ -50,6 +50,8 @@ fun MediaListRoute(
         onRetry = { holder.retry() },
         onRefresh = { holder.forceRefresh() },
         onMediaClick = onMediaClick,
+        onDisplayStyleChange = holder::updateDisplayStyle,
+        onFilterChange = holder::updateFilter,
         contentPadding = contentPadding,
     )
 }

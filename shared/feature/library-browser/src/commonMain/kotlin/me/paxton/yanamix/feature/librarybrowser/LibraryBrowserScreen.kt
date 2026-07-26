@@ -147,6 +147,8 @@ fun MediaListScreen(
     onRetry: () -> Unit,
     onRefresh: () -> Unit,
     onMediaClick: (MediaRef) -> Unit,
+    onDisplayStyleChange: (MediaCardDisplayStyle) -> Unit = {},
+    onFilterChange: (MediaItemFilterState) -> Unit = {},
     contentPadding: PaddingValues = PaddingValues(0.dp),
 ) {
     val strings = libraryBrowserStrings()
@@ -160,8 +162,12 @@ fun MediaListScreen(
         ) {
             MediaListContent(
                 items = state.items,
+                displayStyle = state.displayStyle,
+                filter = state.filter,
                 strings = strings,
                 onMediaClick = onMediaClick,
+                onDisplayStyleChange = onDisplayStyleChange,
+                onFilterChange = onFilterChange,
                 contentPadding = contentPadding,
             )
         }
@@ -701,8 +707,12 @@ private fun ContinueWatchingGrid(
 @Composable
 private fun MediaListContent(
     items: List<MediaItem>,
+    displayStyle: MediaCardDisplayStyle,
+    filter: MediaItemFilterState,
     strings: LibraryBrowserStrings,
     onMediaClick: (MediaRef) -> Unit,
+    onDisplayStyleChange: (MediaCardDisplayStyle) -> Unit,
+    onFilterChange: (MediaItemFilterState) -> Unit,
     contentPadding: PaddingValues,
 ) {
     val layoutDirection = LocalLayoutDirection.current
@@ -710,7 +720,8 @@ private fun MediaListContent(
     val endInset = contentPadding.calculateEndPadding(layoutDirection)
     val topInset = contentPadding.calculateTopPadding()
     val bottomInset = contentPadding.calculateBottomPadding()
-    Box(
+    val filtered = items.applyBrowserFilter(filter)
+    Column(
         modifier = Modifier
             .fillMaxSize()
             .padding(
@@ -719,8 +730,22 @@ private fun MediaListContent(
                 end = endInset + spacingL,
             ),
     ) {
-        MediaGrid(
-            items = items,
+        // 工具栏：总数 + 筛选 / 样式按钮，直接复用库浏览「全部/收藏」同款 LibraryBrowserToolbar
+        // （其内部弹窗为 foundation 的 MediaItemFilterSheet / MediaCardDisplayStyleSheet 可复用组件）。
+        LibraryBrowserToolbar(
+            resultCount = filtered.size,
+            strings = strings,
+            filter = filter,
+            displayStyle = displayStyle,
+            sourceItems = items,
+            showPlaybackFilter = true,
+            onFilterChange = onFilterChange,
+            onDisplayStyleChange = onDisplayStyleChange,
+        )
+        // 内容：复用四种展示样式渲染（列表 / 海报 / 背景横版 / 横幅）。
+        StyledMediaItems(
+            items = filtered,
+            displayStyle = displayStyle,
             emptyMessage = strings.emptyMediaList,
             bottomInset = bottomInset,
             onMediaClick = onMediaClick,

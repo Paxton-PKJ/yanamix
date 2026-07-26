@@ -12,6 +12,8 @@ import me.paxton.yanamix.domain.media.CachePolicy
 import me.paxton.yanamix.domain.media.MediaListFilter
 import me.paxton.yanamix.domain.media.MediaQuery
 import me.paxton.yanamix.domain.repository.MediaRepository
+import me.paxton.yanamix.ui.foundation.component.MediaCardDisplayStyle
+import me.paxton.yanamix.ui.foundation.component.MediaItemFilterState
 
 class MediaListStateHolder(
     private val mediaRepo: MediaRepository,
@@ -31,6 +33,18 @@ class MediaListStateHolder(
 
     fun retry() {
         scope.launch { load(CachePolicy.ForceRefresh) }
+    }
+
+    /** 展示样式切换（与库浏览 [LibraryBrowserStateHolder.updateDisplayStyle] 同构）。 */
+    fun updateDisplayStyle(style: MediaCardDisplayStyle) {
+        val current = _state.value as? MediaListUiState.Content ?: return
+        _state.value = current.copy(displayStyle = style)
+    }
+
+    /** 本地筛选更新（与库浏览 [LibraryBrowserStateHolder.updateFilter] 同构）。 */
+    fun updateFilter(filter: MediaItemFilterState) {
+        val current = _state.value as? MediaListUiState.Content ?: return
+        _state.value = current.copy(filter = filter)
     }
 
     /**
@@ -85,7 +99,16 @@ class MediaListStateHolder(
             )
         }
         _state.value = when (val result = mediaRepo.browse(query)) {
-            is DomainResult.Success -> MediaListUiState.Content(title = title, items = result.value)
+            is DomainResult.Success -> {
+                // 保留用户已选的展示样式与筛选（刷新/重试不重置本地视图偏好）。
+                val prior = _state.value as? MediaListUiState.Content
+                MediaListUiState.Content(
+                    title = title,
+                    items = result.value,
+                    displayStyle = prior?.displayStyle ?: MediaCardDisplayStyle.PosterGrid,
+                    filter = prior?.filter ?: MediaItemFilterState(),
+                )
+            }
             // 失败保留旧内容仅清 isRefreshing（ADR-0041 §4.5），首次加载 / retry 则进整页 Error。
             is DomainResult.Failure ->
                 preserveOnError?.copy(isRefreshing = false)

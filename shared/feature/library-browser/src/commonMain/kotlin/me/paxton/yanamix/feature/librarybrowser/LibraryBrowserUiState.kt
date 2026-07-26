@@ -44,6 +44,9 @@ sealed interface MediaListUiState {
         val title: String,
         val items: List<MediaItem>,
         val isRefreshing: Boolean = false,
+        // 与库浏览「全部/收藏」同构的本地筛选与展示样式（复用 foundation sheet 组件）。
+        val displayStyle: MediaCardDisplayStyle = MediaCardDisplayStyle.PosterGrid,
+        val filter: MediaItemFilterState = MediaItemFilterState(),
     ) : MediaListUiState
     data class Error(val message: String) : MediaListUiState
 }
