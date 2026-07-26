@@ -3,6 +3,31 @@ plugins {
     id("yanamix.compose.multiplatform")
 }
 
+// 应用版本号从 version catalog 的 `yanamix-app` 生成为 Kotlin 常量，供「关于」页在运行时展示。
+// 生成而非硬编码：Android versionName、desktop packageVersion 与本常量同出一处，避免三处漂移。
+val appVersion = libs.versions.yanamix.app.get()
+val generateBuildInfoDir = layout.buildDirectory.dir("generated/yanamixBuildInfo/kotlin")
+val generateYanamixBuildInfo by tasks.registering {
+    val version = appVersion
+    val outputDir = generateBuildInfoDir
+    inputs.property("version", version)
+    outputs.dir(outputDir)
+    doLast {
+        val packageDir = outputDir.get().asFile.resolve("me/paxton/yanamix/appshell")
+        packageDir.mkdirs()
+        packageDir.resolve("YanamixBuildInfo.kt").writeText(
+            """
+            |// 由 shared/app-shell/build.gradle.kts 的 generateYanamixBuildInfo 任务生成，请勿手工编辑。
+            |package me.paxton.yanamix.appshell
+            |
+            |/** 应用版本号，来源 gradle/libs.versions.toml 的 `yanamix-app`。 */
+            |internal const val YanamixAppVersion: String = "$version"
+            |
+            """.trimMargin(),
+        )
+    }
+}
+
 kotlin {
     androidLibrary {
         namespace = "me.paxton.yanamix.appshell"
@@ -11,6 +36,7 @@ kotlin {
     }
 
     sourceSets {
+        commonMain.configure { kotlin.srcDir(generateYanamixBuildInfo) }
         commonMain.dependencies {
             implementation(projects.shared.domain)
             implementation(projects.shared.data)

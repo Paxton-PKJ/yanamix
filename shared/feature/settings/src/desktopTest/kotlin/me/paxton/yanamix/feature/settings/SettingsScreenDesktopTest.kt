@@ -62,7 +62,7 @@ class SettingsScreenDesktopTest {
             ).getUnclippedBoundsInRoot()
         }
 
-        assertEquals(9, iconBounds.size)
+        assertEquals(10, iconBounds.size)
         iconBounds.forEach { bounds ->
             assertEquals(24.dp, bounds.right - bounds.left)
             assertEquals(24.dp, bounds.bottom - bounds.top)
@@ -102,6 +102,31 @@ class SettingsScreenDesktopTest {
     }
 
     @Test
+    fun aboutEntryIsLastAndNavigatesOnClick() {
+        var aboutClicks = 0
+        setSettingsContent(onNavigateToAbout = { aboutClicks += 1 })
+
+        val aboutRow = composeRule.onNodeWithTag(
+            settingsHomeEntryRowTestTag(SettingsHomeEntry.About),
+            useUnmergedTree = true,
+        )
+        aboutRow.performScrollTo()
+        val diagnosticsBounds = composeRule.onNodeWithTag(
+            settingsHomeEntryRowTestTag(SettingsHomeEntry.Diagnostics),
+            useUnmergedTree = true,
+        ).getUnclippedBoundsInRoot()
+        val aboutBounds = aboutRow.getUnclippedBoundsInRoot()
+
+        // 关于是设置主页最末一项：位于诊断信息之下且不重叠。
+        assertTrue(diagnosticsBounds.bottom <= aboutBounds.top)
+
+        aboutRow.assertIsDisplayed().performClick()
+        composeRule.runOnIdle {
+            assertEquals(1, aboutClicks)
+        }
+    }
+
+    @Test
     fun settingsHomeScreenshotsContainRenderedContent() {
         setSettingsContent()
 
@@ -114,7 +139,10 @@ class SettingsScreenDesktopTest {
         saveSettingsScreenshot("settings-home-bottom.png")
     }
 
-    private fun setSettingsContent(onNavigateToDiagnostics: () -> Unit = {}) {
+    private fun setSettingsContent(
+        onNavigateToDiagnostics: () -> Unit = {},
+        onNavigateToAbout: () -> Unit = {},
+    ) {
         composeRule.setContent {
             MaterialTheme {
                 Surface(modifier = Modifier.size(width = 360.dp, height = 320.dp)) {
@@ -127,6 +155,7 @@ class SettingsScreenDesktopTest {
                         onNavigateToInteraction = {},
                         onNavigateToDanmaku = {},
                         onNavigateToAggregation = {},
+                        onNavigateToAbout = onNavigateToAbout,
                         onClearCache = {},
                     )
                 }

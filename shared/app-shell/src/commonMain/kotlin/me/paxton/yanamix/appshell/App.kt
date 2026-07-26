@@ -122,6 +122,9 @@ import me.paxton.yanamix.feature.servermanagement.ServerManagementRoute
 import me.paxton.yanamix.feature.servermanagement.ServerManagementStateHolder
 import me.paxton.yanamix.feature.settings.SettingsRoute
 import me.paxton.yanamix.feature.settings.SettingsStateHolder
+import me.paxton.yanamix.feature.settings.AboutInfo
+import me.paxton.yanamix.feature.settings.AboutRoute
+import me.paxton.yanamix.feature.settings.OpenSourceLicensesRoute
 import me.paxton.yanamix.feature.settings.AggregationSettingsRoute
 import me.paxton.yanamix.feature.settings.AggregationSettingsStateHolder
 import me.paxton.yanamix.feature.settings.appearance.AppearanceRoute
@@ -1524,6 +1527,7 @@ private fun AppShell(
                                 onNavigateToInteraction = { nav.navigateTo(AppRoute.PlayerInteractionSettings) },
                                 onNavigateToDanmaku = { nav.navigateTo(AppRoute.DanmakuSettings) },
                                 onNavigateToAggregation = { nav.navigateTo(AppRoute.AggregationSettings) },
+                                onNavigateToAbout = { nav.navigateTo(AppRoute.About) },
                             )
                         }
                     }
@@ -1602,6 +1606,45 @@ private fun AppShell(
                                         networkState = networkState,
                                     ),
                                 )
+                            }
+                        }
+                    }
+                    // 关于页：只读信息子页，从设置页进入。版本号来自构建期生成的 YanamixAppVersion，
+                    // 平台 / 播放器后端 / 数据源复用本次装配已有的诊断配置，不新增数据来源。
+                    entry<AppRoute.About> {
+                        PageBackAction(
+                            backLabel = AppRoute.About.backLabel(strings) ?: strings.back,
+                            onBack = { nav.goBack() },
+                            layout = navigationLayout,
+                            contentPadding = padding,
+                            contentTopInset = windowContentTopPadding,
+                            title = subPageTitleAbout(),
+                        ) { backAwarePadding ->
+                            Box(Modifier.fillMaxSize().padding(backAwarePadding)) {
+                                AboutRoute(
+                                    info = AboutInfo(
+                                        appVersion = YanamixAppVersion,
+                                        platformType = platformDiagnosticsConfig.platformType,
+                                        playerBackend = dataDiagnosticsConfig.playerBackend,
+                                        mediaDataSource = dataDiagnosticsConfig.mediaDataSource,
+                                    ),
+                                    onNavigateToLicenses = { nav.navigateTo(AppRoute.OpenSourceLicenses) },
+                                )
+                            }
+                        }
+                    }
+                    // 开源许可页：关于页 Licenses 入口 push 进入的静态列表子页，点击条目跳项目主页。
+                    entry<AppRoute.OpenSourceLicenses> {
+                        PageBackAction(
+                            backLabel = AppRoute.OpenSourceLicenses.backLabel(strings) ?: strings.back,
+                            onBack = { nav.goBack() },
+                            layout = navigationLayout,
+                            contentPadding = padding,
+                            contentTopInset = windowContentTopPadding,
+                            title = subPageTitleOpenSourceLicenses(),
+                        ) { backAwarePadding ->
+                            Box(Modifier.fillMaxSize().padding(backAwarePadding)) {
+                                OpenSourceLicensesRoute()
                             }
                         }
                     }
@@ -2210,6 +2253,21 @@ private fun subPageTitleDanmaku(): String = when (AppLanguageSettings.lockedDisp
     else -> "Danmaku"
 }
 
+private fun subPageTitleAbout(): String = when (AppLanguageSettings.lockedDisplayLanguage) {
+    AppDisplayLanguage.SimplifiedChinese -> "关于"
+    else -> "About"
+}
+
+private fun subPageTitleOpenSourceLicenses(): String = when (AppLanguageSettings.lockedDisplayLanguage) {
+    AppDisplayLanguage.SimplifiedChinese -> "开源许可"
+    else -> "Open source licenses"
+}
+
+private fun backLabelToAbout(): String = when (AppLanguageSettings.lockedDisplayLanguage) {
+    AppDisplayLanguage.SimplifiedChinese -> "返回关于"
+    else -> "Back to About"
+}
+
 private fun subPageTitleIconManagement(mode: IconManagementMode): String = when (AppLanguageSettings.lockedDisplayLanguage) {
     AppDisplayLanguage.SimplifiedChinese -> when (mode) {
         IconManagementMode.ManageOnly -> "图标管理"
@@ -2233,6 +2291,9 @@ private fun AppRoute.backLabel(strings: AppShellStrings): String? = when (this) 
     is AppRoute.AggregationSettings -> strings.backToSettings
     is AppRoute.PlayerInteractionSettings -> strings.backToSettings
     is AppRoute.DanmakuSettings -> strings.backToSettings
+    is AppRoute.About -> strings.backToSettings
+    // 开源许可页从关于页进入，返回语义为「返回关于」。
+    is AppRoute.OpenSourceLicenses -> backLabelToAbout()
     AppRoute.Splash,
     AppRoute.ServerManagement,
     AppRoute.Library,

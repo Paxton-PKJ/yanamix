@@ -48,4 +48,7 @@ sealed interface AppRoute : NavKey {
     data object Diagnostics : AppRoute
     data object PlayerInteractionSettings : AppRoute
     data object DanmakuSettings : AppRoute
+    data object About : AppRoute
+    // 开源许可：关于页内 Licenses 入口 push 进入的列表子页，点击条目跳转对应项目主页。
+    data object OpenSourceLicenses : AppRoute
 }

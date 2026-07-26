@@ -12,6 +12,7 @@ fun SettingsRoute(
     onNavigateToInteraction: () -> Unit,
     onNavigateToDanmaku: () -> Unit,
     onNavigateToAggregation: () -> Unit,
+    onNavigateToAbout: () -> Unit,
 ) {
     val state by holder.state.collectAsState()
 
@@ -24,6 +25,7 @@ fun SettingsRoute(
         onNavigateToInteraction = onNavigateToInteraction,
         onNavigateToDanmaku = onNavigateToDanmaku,
         onNavigateToAggregation = onNavigateToAggregation,
+        onNavigateToAbout = onNavigateToAbout,
         onClearCache = holder::clearCache,
     )
 }
