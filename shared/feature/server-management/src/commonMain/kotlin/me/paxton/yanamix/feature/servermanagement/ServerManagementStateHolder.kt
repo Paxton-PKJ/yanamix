@@ -24,11 +24,14 @@ import me.paxton.yanamix.domain.settings.LibraryCategoryPreference
 import me.paxton.yanamix.domain.settings.reconcile
 import me.paxton.yanamix.domain.server.ServerConnectionLine
 import me.paxton.yanamix.domain.server.ServerProfile
+import kotlin.time.Clock
+import kotlin.time.Instant
 
 class ServerManagementStateHolder(
     private val serverRepo: ServerRepository,
     private val mediaRepo: MediaRepository,
     private val categoryPreferenceRepo: LibraryCategoryPreferenceRepository,
+    private val cacheStore: ServerCardDetailsCacheStore,
     private val scope: CoroutineScope,
     private val readIconPresentation: suspend () -> ServerIconPresentation,
     private val writeIconPresentation: suspend (ServerIconPresentation) -> Unit,
@@ -63,6 +66,22 @@ class ServerManagementStateHolder(
 
     fun refreshAfterExternalChange() {
         scope.launch { load() }
+    }
+
+    /**
+     * 刷新单个服务器的卡片信息（手动刷新）。
+     * 强制从网络获取最新信息并更新缓存。
+     */
+    fun refreshServer(serverId: ServerId) {
+        refreshServerCardDetails(serverId)
+    }
+
+    /**
+     * 刷新所有服务器的卡片信息（手动刷新）。
+     * 强制从网络获取最新信息并更新缓存。
+     */
+    fun refreshAllServers() {
+        refreshAllServerCardDetails()
     }
 
     fun clearDialogMessage() {
@@ -767,39 +786,124 @@ class ServerManagementStateHolder(
         ServerLastPlayedVisibilityState.Failure(lastPlayedVisibilityLoadFailedMessage(error))
     }
 
+    /**
+     * 刷新单个服务器的卡片详情（手动刷新）。
+     *
+     * 立即从网络拉取最新信息，更新缓存并刷新 UI。同时验证账号登录状态。
+     */
+    fun refreshServerCardDetails(serverId: ServerId) {
+        scope.launch {
+            val content = currentContent() ?: return@launch
+            val server = content.servers.firstOrNull { it.id == serverId } ?: return@launch
+            if (!server.loggedIn) return@launch
+
+            // 标记为刷新中
+            updateCardDetails(serverId) { it.copy(isRefreshing = true) }
+
+            // 并发请求所有信息
+            val currentUserResult = serverRepo.currentUser(serverId)
+            val lastPlayedResult = mediaRepo.lastPlayedDate(serverId)
+            val countsResult = mediaRepo.collectionCounts(serverId)
+
+            // 提取数据
+            val username = (currentUserResult as? DomainResult.Success)?.value?.profile?.displayName
+            val serverVersion = (currentUserResult as? DomainResult.Success)?.value?.server?.serverVersion
+            val lastPlayedDate = (lastPlayedResult as? DomainResult.Success)?.value
+            val counts = (countsResult as? DomainResult.Success)?.value
+            val now = kotlin.time.Clock.System.now()
+
+            // 保存缓存
+            val cache = ServerCardDetailsCache(
+                serverId = serverId.value,
+                username = username,
+                serverVersion = serverVersion,
+                movieCount = counts?.movieCount,
+                seriesCount = counts?.seriesCount,
+                lastPlayedDate = lastPlayedDate?.toEpochMilliseconds(),
+                cachedAt = now.toEpochMilliseconds(),
+            )
+            cacheStore.write(cache)
+
+            // 更新卡片详情状态
+            serverVersion?.let { updateServerVersion(serverId, it) }
+            updateCardDetails(serverId) {
+                it.copy(
+                    username = when (currentUserResult) {
+                        is DomainResult.Success -> ServerCardFieldState.Ready(username)
+                        is DomainResult.Failure -> ServerCardFieldState.Failure(currentUserResult)
+                    },
+                    lastPlayedDate = when (lastPlayedResult) {
+                        is DomainResult.Success -> ServerCardFieldState.Ready(lastPlayedDate)
+                        is DomainResult.Failure -> ServerCardFieldState.Failure(lastPlayedResult)
+                    },
+                    collectionCounts = when (countsResult) {
+                        is DomainResult.Success -> ServerCardFieldState.Ready(
+                            ServerCardCollectionCounts(
+                                movieCount = counts?.movieCount,
+                                seriesCount = counts?.seriesCount,
+                            ),
+                        )
+                        is DomainResult.Failure -> ServerCardFieldState.Failure(countsResult)
+                    },
+                    serverVersion = serverVersion,
+                    cachedAt = now,
+                    isRefreshing = false,
+                )
+            }
+        }
+    }
+
+    /**
+     * 刷新全部已登录服务器的卡片详情（手动刷新）。
+     */
+    fun refreshAllServerCardDetails() {
+        scope.launch {
+            val content = currentContent() ?: return@launch
+            val loggedInServers = content.servers.filter { it.loggedIn }
+            loggedInServers.forEach { server ->
+                refreshServerCardDetails(server.id)
+            }
+        }
+    }
+
     private fun loadCardDetails(servers: List<ServerProfile>) {
         servers.filter { it.loggedIn }.forEach { server ->
             scope.launch {
-                val currentUserResult = serverRepo.currentUser(server.id)
-                val usernameState = when (currentUserResult) {
-                    is DomainResult.Success -> ServerCardFieldState.Ready(currentUserResult.value?.profile?.displayName)
-                    is DomainResult.Failure -> ServerCardFieldState.Failure(currentUserResult)
-                }
-                if (currentUserResult is DomainResult.Success) {
-                    currentUserResult.value?.server?.serverVersion?.let { version ->
-                        updateServerVersion(server.id, version)
-                    }
-                }
-                updateCardDetails(server.id) { it.copy(username = usernameState) }
-            }
-            scope.launch {
-                val lastPlayedState = when (val result = mediaRepo.lastPlayedDate(server.id)) {
-                    is DomainResult.Success -> ServerCardFieldState.Ready(result.value)
-                    is DomainResult.Failure -> ServerCardFieldState.Failure(result)
-                }
-                updateCardDetails(server.id) { it.copy(lastPlayedDate = lastPlayedState) }
-            }
-            scope.launch {
-                val countsState = when (val result = mediaRepo.collectionCounts(server.id)) {
-                    is DomainResult.Success -> ServerCardFieldState.Ready(
-                        ServerCardCollectionCounts(
-                            movieCount = result.value.movieCount,
-                            seriesCount = result.value.seriesCount,
-                        ),
+                // 1. 先尝试读取缓存
+                val cache = cacheStore.read(server.id)
+                val now = kotlin.time.Clock.System.now()
+                val cacheExpired = cache?.let {
+                    ServerCardDetailsCache.isExpired(
+                        cachedAt = kotlin.time.Instant.fromEpochMilliseconds(it.cachedAt),
+                        now = now,
                     )
-                    is DomainResult.Failure -> ServerCardFieldState.Failure(result)
+                } ?: true
+
+                // 2. 如果缓存有效，立即显示缓存数据
+                if (cache != null && !cacheExpired) {
+                    val cachedAt = kotlin.time.Instant.fromEpochMilliseconds(cache.cachedAt)
+                    cache.serverVersion?.let { updateServerVersion(server.id, it) }
+                    updateCardDetails(server.id) {
+                        it.copy(
+                            username = ServerCardFieldState.Ready(cache.username),
+                            lastPlayedDate = ServerCardFieldState.Ready(
+                                cache.lastPlayedDate?.let { ms -> kotlin.time.Instant.fromEpochMilliseconds(ms) },
+                            ),
+                            collectionCounts = ServerCardFieldState.Ready(
+                                ServerCardCollectionCounts(
+                                    movieCount = cache.movieCount,
+                                    seriesCount = cache.seriesCount,
+                                ),
+                            ),
+                            serverVersion = cache.serverVersion,
+                            cachedAt = cachedAt,
+                        )
+                    }
+                    return@launch
                 }
-                updateCardDetails(server.id) { it.copy(collectionCounts = countsState) }
+
+                // 3. 缓存不存在或已过期，自动触发刷新
+                refreshServerCardDetails(server.id)
             }
         }
     }

@@ -123,6 +123,7 @@ import me.paxton.yanamix.feature.servermanagement.ServerDisplayMode
 import me.paxton.yanamix.feature.servermanagement.ServerIconPresentation
 import me.paxton.yanamix.feature.servermanagement.ServerManagementRoute
 import me.paxton.yanamix.feature.servermanagement.ServerManagementStateHolder
+import me.paxton.yanamix.feature.servermanagement.ServerCardDetailsCacheStoreImpl
 import me.paxton.yanamix.feature.settings.SettingsRoute
 import me.paxton.yanamix.feature.settings.SettingsStateHolder
 import me.paxton.yanamix.feature.settings.AboutInfo
@@ -643,6 +644,7 @@ private fun AppShell(
             serverRepo = serverRepo,
             mediaRepo = mediaRepo,
             categoryPreferenceRepo = libraryCategoryPreferenceRepo,
+            cacheStore = ServerCardDetailsCacheStoreImpl(settingsStore),
             scope = appScope,
             readIconPresentation = {
                 settingsStore.readBoolean(ServerIconPresentationBackgroundKey).toServerIconPresentation()
