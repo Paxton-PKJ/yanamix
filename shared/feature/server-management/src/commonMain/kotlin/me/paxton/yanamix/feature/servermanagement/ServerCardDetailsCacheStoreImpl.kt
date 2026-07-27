@@ -18,7 +18,7 @@ class ServerCardDetailsCacheStoreImpl(
         val key = cacheKey(serverId)
         val jsonString = settingsStore.readString(key) ?: return null
         return try {
-            json.decodeFromString<ServerCardDetailsCache>(jsonString)
+            json.decodeFromString(jsonString)
         } catch (e: Exception) {
             // 反序列化失败视为缓存无效，删除并返回 null
             settingsStore.writeString(key, null)

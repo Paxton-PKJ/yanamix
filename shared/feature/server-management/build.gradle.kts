@@ -1,6 +1,7 @@
 plugins {
     id("yanamix.kotlin.multiplatform")
     id("yanamix.compose.multiplatform")
+    id("yanamix.serialization")
 }
 
 kotlin {
