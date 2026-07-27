@@ -13,12 +13,16 @@ fun embyDatasourceModule(
 ) = module {
     single<MediaDatasource> {
         val platformServices = getOrNull<PlatformServices>()
-        EmbyDatasource(
-            clientProfile = EmbyClientProfile(
-                deviceId = deviceId,
-                version = version,
+        // 追踪装饰器：为每次数据源操作生成 traceId，使操作内触发的 HTTP 请求日志聚到同一操作下
+        // （日志查看器「操作 → 请求」两级展示）。EmbyDatasource 本体零改动。
+        TracingMediaDatasource(
+            EmbyDatasource(
+                clientProfile = EmbyClientProfile(
+                    deviceId = deviceId,
+                    version = version,
+                ),
+                logger = platformServices?.logger ?: getOrNull<AppLogger>(),
             ),
-            logger = platformServices?.logger ?: getOrNull<AppLogger>(),
         )
     } bind MediaDatasource::class
 }

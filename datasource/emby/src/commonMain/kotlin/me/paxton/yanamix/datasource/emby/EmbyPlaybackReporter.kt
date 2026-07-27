@@ -22,6 +22,7 @@ import me.paxton.yanamix.domain.playback.WatchStatus
 import me.paxton.yanamix.platform.api.logging.AppLogger
 import me.paxton.yanamix.platform.api.logging.LogContext
 import me.paxton.yanamix.platform.api.logging.LogLevel
+import me.paxton.yanamix.platform.api.logging.withNewTrace
 
 private const val embyLogTag = "EmbyPlaybackReporter"
 
@@ -30,8 +31,8 @@ internal class EmbyPlaybackReporter(
     private val client: EmbyHttpClient,
     private val logger: AppLogger?,
 ) : DatasourcePlaybackReporter {
-    override suspend fun reportStart(report: PlaybackStartReport): DatasourceResult<Unit> {
-        val context = authContext() ?: return missingTokenFailure()
+    override suspend fun reportStart(report: PlaybackStartReport): DatasourceResult<Unit> = withNewTrace {
+        val context = authContext() ?: return@withNewTrace missingTokenFailure()
         logger?.log(
             LogLevel.Info,
             tag = embyLogTag,
@@ -41,7 +42,7 @@ internal class EmbyPlaybackReporter(
                 operation = "上报播放开始",
             ),
         )
-        return client.sendUnit(
+        client.sendUnit(
             request = EmbyRequest.post(EmbyEndpoint.sessionsPlaying),
             body = EmbyPlaybackStartInfoDto(
                 itemId = report.mediaId.value,
@@ -53,8 +54,8 @@ internal class EmbyPlaybackReporter(
         )
     }
 
-    override suspend fun reportProgress(report: PlaybackProgressReport): DatasourceResult<Unit> {
-        val context = authContext() ?: return missingTokenFailure()
+    override suspend fun reportProgress(report: PlaybackProgressReport): DatasourceResult<Unit> = withNewTrace {
+        val context = authContext() ?: return@withNewTrace missingTokenFailure()
         logger?.log(
             LogLevel.Debug,
             tag = embyLogTag,
@@ -64,7 +65,7 @@ internal class EmbyPlaybackReporter(
                 operation = "上报播放进度",
             ),
         )
-        return client.sendUnit(
+        client.sendUnit(
             request = EmbyRequest.post(EmbyEndpoint.sessionsPlayingProgress),
             body = EmbyPlaybackProgressInfoDto(
                 itemId = report.mediaId.value,
@@ -78,8 +79,8 @@ internal class EmbyPlaybackReporter(
         )
     }
 
-    override suspend fun reportStop(report: PlaybackStopReport): DatasourceResult<Unit> {
-        val context = authContext() ?: return missingTokenFailure()
+    override suspend fun reportStop(report: PlaybackStopReport): DatasourceResult<Unit> = withNewTrace {
+        val context = authContext() ?: return@withNewTrace missingTokenFailure()
         logger?.log(
             LogLevel.Info,
             tag = embyLogTag,
@@ -89,7 +90,7 @@ internal class EmbyPlaybackReporter(
                 operation = "上报播放停止",
             ),
         )
-        return client.sendUnit(
+        client.sendUnit(
             request = EmbyRequest.post(EmbyEndpoint.sessionsPlayingStopped),
             body = EmbyPlaybackStopInfoDto(
                 itemId = report.mediaId.value,
@@ -102,8 +103,8 @@ internal class EmbyPlaybackReporter(
         )
     }
 
-    override suspend fun reportWatchState(report: WatchStateReport): DatasourceResult<Unit> {
-        val context = authContext() ?: return missingTokenFailure()
+    override suspend fun reportWatchState(report: WatchStateReport): DatasourceResult<Unit> = withNewTrace {
+        val context = authContext() ?: return@withNewTrace missingTokenFailure()
         logger?.log(
             LogLevel.Info,
             tag = embyLogTag,
@@ -114,7 +115,7 @@ internal class EmbyPlaybackReporter(
             ),
         )
         val endpoint = EmbyEndpoint.userPlayedItem(report.userId.value, report.mediaId.value)
-        return when (report.status) {
+        when (report.status) {
             WatchStatus.Watched -> client.sendUnit(
                 request = EmbyRequest.post(endpoint),
                 authContext = context,

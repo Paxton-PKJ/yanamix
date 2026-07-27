@@ -3,9 +3,9 @@ package me.paxton.yanamix.datasource.emby.http
 import io.ktor.client.HttpClient
 import io.ktor.client.call.body
 import io.ktor.client.plugins.HttpRedirect
+import io.ktor.client.plugins.HttpSend
 import io.ktor.client.plugins.contentnegotiation.ContentNegotiation
-import io.ktor.client.plugins.logging.Logger
-import io.ktor.client.plugins.logging.Logging
+import io.ktor.client.plugins.plugin
 import io.ktor.client.request.HttpRequestBuilder
 import io.ktor.client.request.headers
 import io.ktor.client.request.request
@@ -30,7 +30,7 @@ import me.paxton.yanamix.datasource.api.DatasourceResult
 import me.paxton.yanamix.platform.api.logging.AppLogger
 import me.paxton.yanamix.platform.api.logging.LogContext
 import me.paxton.yanamix.platform.api.logging.LogLevel
-import io.ktor.client.plugins.logging.LogLevel as KtorLogLevel
+import me.paxton.yanamix.platform.api.logging.withNewRequest
 
 internal class EmbyHttpClient(
     rawBaseUrl: String,
@@ -102,9 +102,12 @@ internal class EmbyHttpClient(
         authContext: EmbyAuthContext,
         configure: HttpRequestBuilder.() -> Unit = {},
         parse: suspend (HttpResponse) -> Response,
-    ): DatasourceResult<Response> {
+    ): DatasourceResult<Response> = withNewRequest {
+        // 整个逻辑请求（含 Ktor 自动跟随的 307/308 重定向）包在一个 requestId 内：重定向是在同一次
+        // execute 调用内跟随的，故这条链上所有 Ktor 日志回调天然共享同一 requestId，展示层据此把
+        // 重定向跳转与最终响应聚成同一个「请求」子节点。
         var responseStatus: HttpStatusCode? = null
-        return try {
+        try {
             val response = ktorClient.request {
                 method = request.method
                 url(buildUrl(request))
@@ -143,20 +146,33 @@ internal class EmbyHttpClient(
             install(HttpRedirect) {
                 checkHttpMethod = false
             }
-            install(Logging) {
-                level = KtorLogLevel.INFO
-                this.logger = object : Logger {
-                    override fun log(message: String) {
-                        logger?.log(
-                            LogLevel.Verbose,
-                            "EmbyHttpClient",
-                            message,
-                            context = LogContext(
-                                component = "EmbyHttpClient",
-                                operation = "HTTP请求",
-                            ),
-                        )
-                    }
+        }.also { client ->
+            // 用 HttpSend 拦截器替代 Ktor Logging 插件：Logging 把一次请求拆成不透明的
+            // "REQUEST:" / "RESPONSE:" 两条字符串，展示层无法结构化取用状态码。HttpSend 拦截器对
+            // HttpRedirect 跟随的「每一跳」都会各触发一次，execute(request) 返回后即可同步拿到该跳的
+            // call.response.status，故能为每一跳（含 307 重定向、最终 200）各输出一条
+            // 「METHOD url → status」结构化日志：状态码写入 message 便于展示层「HTTP请求」后直接显示，
+            // 同一逻辑请求的多跳共享同一 requestId（execute 已包 withNewRequest），在日志查看器聚成一个
+            // 请求子节点，重定向跳转可见。logger 为空时不装拦截器（测试/无日志场景）。
+            if (logger != null) {
+                client.plugin(HttpSend).intercept { requestBuilder ->
+                    val call = execute(requestBuilder)
+                    val method = call.request.method.value
+                    val url = call.request.url.toString()
+                    val status = call.response.status.value
+                    logger.log(
+                        LogLevel.Verbose,
+                        tag = "EmbyHttpClient",
+                        message = "$method $url → $status",
+                        context = LogContext(
+                            component = "EmbyHttpClient",
+                            operation = "HTTP请求",
+                            // 状态码同时写入 extras，供日志查看器渲染成独立标签（chip），
+                            // 无需从 message 文本解析。key 见 LogContext.EXTRA_HTTP_STATUS。
+                            extras = mapOf(LogContext.EXTRA_HTTP_STATUS to status.toString()),
+                        ),
+                    )
+                    call
                 }
             }
         }

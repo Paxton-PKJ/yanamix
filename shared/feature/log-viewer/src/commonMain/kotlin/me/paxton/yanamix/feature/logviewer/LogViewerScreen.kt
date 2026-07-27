@@ -14,27 +14,24 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Error
-import androidx.compose.material.icons.filled.FilterList
 import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Warning
-import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -45,6 +42,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import me.paxton.yanamix.platform.api.logging.LogContext
 import me.paxton.yanamix.platform.api.logging.LogEntry
 import me.paxton.yanamix.platform.api.logging.LogLevel
 import me.paxton.yanamix.ui.foundation.component.YanamixDialog
@@ -90,7 +88,7 @@ fun LogViewerScreen(
 
                 Spacer(Modifier.height(8.dp))
 
-                if (state.logs.isEmpty()) {
+                if (state.nodes.isEmpty()) {
                     Box(
                         modifier = Modifier.fillMaxSize(),
                         contentAlignment = Alignment.Center,
@@ -102,12 +100,38 @@ fun LogViewerScreen(
                         )
                     }
                 } else {
+                    // 展开态按稳定 id 记忆（traceId / requestId），跨重组与列表刷新保留。
+                    val expandedOperations = remember { mutableStateMapOf<String, Boolean>() }
+                    val expandedRequests = remember { mutableStateMapOf<String, Boolean>() }
+
                     LazyColumn(
                         modifier = Modifier.fillMaxSize(),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        itemsIndexed(state.logs, key = { index, log -> "log-$index-${log.timestamp}" }) { _, log ->
-                            LogEntryCard(log)
+                        items(
+                            items = state.nodes,
+                            key = { node ->
+                                when (node) {
+                                    is LogNode.Operation -> "op-${node.traceId}"
+                                    is LogNode.Standalone -> "sa-${node.entry.traceId}-${node.entry.requestId}-${node.entry.timestamp}-${node.entry.message.hashCode()}"
+                                }
+                            },
+                        ) { node ->
+                            when (node) {
+                                is LogNode.Operation -> OperationCard(
+                                    node = node,
+                                    expanded = expandedOperations[node.traceId] ?: false,
+                                    onToggle = {
+                                        expandedOperations[node.traceId] =
+                                            !(expandedOperations[node.traceId] ?: false)
+                                    },
+                                    isRequestExpanded = { expandedRequests[it] ?: false },
+                                    onToggleRequest = { rid ->
+                                        expandedRequests[rid] = !(expandedRequests[rid] ?: false)
+                                    },
+                                )
+                                is LogNode.Standalone -> LogEntryCard(node.entry)
+                            }
                         }
                     }
                 }
@@ -160,10 +184,169 @@ fun LogViewerScreen(
     }
 }
 
+/** 操作父节点卡片：可展开查看自身业务日志与其触发的 HTTP 请求（含重定向链）。 */
 @Composable
-private fun LogEntryCard(log: LogEntry) {
+private fun OperationCard(
+    node: LogNode.Operation,
+    expanded: Boolean,
+    onToggle: () -> Unit,
+    isRequestExpanded: (String) -> Boolean,
+    onToggleRequest: (String) -> Unit,
+) {
     Card(
         modifier = Modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+        ),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            // 操作头部：展开箭头 + 等级点 + 操作标题 + 请求/日志计数。
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable(onClick = onToggle),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Icon(
+                    imageVector = if (expanded) Icons.Default.KeyboardArrowDown else Icons.Default.KeyboardArrowRight,
+                    contentDescription = if (expanded) "收起" else "展开",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(20.dp),
+                )
+                Box(
+                    modifier = Modifier
+                        .size(10.dp)
+                        .background(node.maxLevel.color, CircleShape),
+                )
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = node.title,
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                    node.component?.let { component ->
+                        Text(
+                            text = component,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                    }
+                }
+                Text(
+                    text = "${node.entryCount} 条",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+
+            if (expanded) {
+                node.children.forEach { child ->
+                    when (child) {
+                        is OperationChild.Log -> LogEntryCard(
+                            log = child.entry,
+                            modifier = Modifier.padding(start = 12.dp),
+                        )
+                        is OperationChild.Request -> RequestGroupCard(
+                            group = child.group,
+                            expanded = isRequestExpanded(child.group.requestId),
+                            onToggle = { onToggleRequest(child.group.requestId) },
+                            modifier = Modifier.padding(start = 12.dp),
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** 请求子节点卡片：一次逻辑 HTTP 请求，可展开查看重定向跳转与最终响应（同一 requestId 的多条）。 */
+@Composable
+private fun RequestGroupCard(
+    group: RequestGroup,
+    expanded: Boolean,
+    onToggle: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Card(
+        modifier = modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.surfaceContainer,
+        ),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(10.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable(onClick = onToggle),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Icon(
+                    imageVector = if (expanded) Icons.Default.KeyboardArrowDown else Icons.Default.KeyboardArrowRight,
+                    contentDescription = if (expanded) "收起" else "展开",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(18.dp),
+                )
+                Box(
+                    modifier = Modifier
+                        .size(8.dp)
+                        .background(group.maxLevel.color, CircleShape),
+                )
+                Text(
+                    text = "请求",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.secondary,
+                    modifier = Modifier
+                        .background(
+                            color = MaterialTheme.colorScheme.secondaryContainer,
+                            shape = RoundedCornerShape(4.dp),
+                        )
+                        .padding(horizontal = 6.dp, vertical = 2.dp),
+                )
+                Text(
+                    text = group.summary,
+                    style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = if (expanded) Int.MAX_VALUE else 1,
+                    modifier = Modifier.weight(1f),
+                )
+                if (group.entries.size > 1) {
+                    Text(
+                        text = "${group.entries.size} 跳",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+
+            if (expanded) {
+                group.entries.forEach { entry ->
+                    LogEntryCard(
+                        log = entry,
+                        modifier = Modifier.padding(start = 10.dp),
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun LogEntryCard(log: LogEntry, modifier: Modifier = Modifier) {
+    Card(
+        modifier = modifier.fillMaxWidth(),
         colors = CardDefaults.cardColors(
             containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
         ),
@@ -242,6 +425,30 @@ private fun LogEntryCard(log: LogEntry) {
                         modifier = Modifier
                             .background(
                                 color = MaterialTheme.colorScheme.tertiaryContainer,
+                                shape = RoundedCornerShape(4.dp),
+                            )
+                            .padding(horizontal = 6.dp, vertical = 2.dp),
+                    )
+                }
+
+                // HTTP 状态码标签（chip）：由 HttpSend 拦截器写入 extras[EXTRA_HTTP_STATUS]，
+                // 与操作标签同层展示。按状态类别着色：2xx 成功、3xx 重定向、4xx/5xx 错误。
+                log.context?.extras?.get(LogContext.EXTRA_HTTP_STATUS)?.let { statusText ->
+                    val statusCode = statusText.toIntOrNull()
+                    val statusColor = when {
+                        statusCode == null -> MaterialTheme.colorScheme.onSurfaceVariant
+                        statusCode in 200..299 -> Color(0xFF2E7D32) // Green
+                        statusCode in 300..399 -> Color(0xFFFFA726) // Orange
+                        else -> MaterialTheme.colorScheme.error
+                    }
+                    Text(
+                        text = statusText,
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = statusColor,
+                        modifier = Modifier
+                            .background(
+                                color = statusColor.copy(alpha = 0.15f),
                                 shape = RoundedCornerShape(4.dp),
                             )
                             .padding(horizontal = 6.dp, vertical = 2.dp),

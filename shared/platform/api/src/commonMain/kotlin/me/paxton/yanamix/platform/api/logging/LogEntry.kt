@@ -7,6 +7,17 @@ data class LogEntry(
     val message: String,
     val throwableMessage: String? = null,
     val context: LogContext? = null,
+    /**
+     * 链路追踪 id：标识同一次业务操作（如「获取继续观看」）。由日志框架经协程上下文自动注入，
+     * 非调用方业务上下文，故放在 LogEntry 事件元数据层而非 LogContext。为空表示该日志未处于
+     * 追踪作用域内（如弹幕日志），日志查看器按无分组平铺展示，向后兼容。
+     */
+    val traceId: String? = null,
+    /**
+     * 请求 id：标识同一次逻辑网络请求，含其自动跟随的 307/308 重定向跳转（同一次请求的所有跳转
+     * 与最终响应共享同一 requestId）。日志查看器据此把重定向链聚为单个请求子节点。为空表示非请求日志。
+     */
+    val requestId: String? = null,
 )
 
 /**
@@ -20,4 +31,12 @@ data class LogContext(
     val component: String,
     val operation: String? = null,
     val extras: Map<String, String>? = null,
-)
+) {
+    companion object {
+        /**
+         * [extras] 键：HTTP 响应状态码（字符串形式的数字，如 "200"、"307"）。由网络层在记录每一跳
+         * 请求日志时写入，供日志查看器渲染成独立状态码标签（chip），无需从 message 文本解析。
+         */
+        const val EXTRA_HTTP_STATUS = "http.status"
+    }
+}

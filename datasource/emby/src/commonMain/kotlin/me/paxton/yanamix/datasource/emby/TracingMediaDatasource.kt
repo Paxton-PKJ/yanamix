@@ -1,0 +1,179 @@
+package me.paxton.yanamix.datasource.emby
+
+import me.paxton.yanamix.datasource.api.DatasourceAuthRequest
+import me.paxton.yanamix.datasource.api.DatasourceAuthSession
+import me.paxton.yanamix.datasource.api.DatasourceCapabilities
+import me.paxton.yanamix.datasource.api.DatasourceConnectionRequest
+import me.paxton.yanamix.datasource.api.DatasourceIdentity
+import me.paxton.yanamix.datasource.api.DatasourcePlayback
+import me.paxton.yanamix.datasource.api.DatasourcePlaybackRequest
+import me.paxton.yanamix.datasource.api.DatasourcePlaybackReporter
+import me.paxton.yanamix.datasource.api.DatasourceResult
+import me.paxton.yanamix.datasource.api.DatasourceServerInfo
+import me.paxton.yanamix.datasource.api.DatasourceServerNameRequest
+import me.paxton.yanamix.datasource.api.MediaDatasource
+import me.paxton.yanamix.datasource.api.PagedResult
+import me.paxton.yanamix.domain.id.LibraryId
+import me.paxton.yanamix.domain.id.MediaRef
+import me.paxton.yanamix.domain.id.PersonRef
+import me.paxton.yanamix.domain.media.ExternalIdSource
+import me.paxton.yanamix.domain.media.Genre
+import me.paxton.yanamix.domain.media.GenreQuery
+import me.paxton.yanamix.domain.media.LibraryQuery
+import me.paxton.yanamix.domain.media.LibrarySummary
+import me.paxton.yanamix.domain.media.MediaCollectionCounts
+import me.paxton.yanamix.domain.media.MediaDetail
+import me.paxton.yanamix.domain.media.MediaItem
+import me.paxton.yanamix.domain.media.MediaQuery
+import me.paxton.yanamix.domain.media.MediaType
+import me.paxton.yanamix.domain.media.PersonDetail
+import me.paxton.yanamix.domain.media.SearchFilterOptions
+import me.paxton.yanamix.domain.media.SearchFilterOptionsQuery
+import me.paxton.yanamix.domain.media.SearchQuery
+import me.paxton.yanamix.domain.media.SearchResult
+import me.paxton.yanamix.domain.media.SearchSuggestion
+import me.paxton.yanamix.domain.media.SearchSuggestionQuery
+import me.paxton.yanamix.domain.media.Tag
+import me.paxton.yanamix.domain.media.TagQuery
+import me.paxton.yanamix.platform.api.logging.withNewTrace
+
+/**
+ * 追踪装饰器：为每次数据源操作生成一个 traceId（[withNewTrace]），使该操作内触发的所有 HTTP 请求
+ * 日志（经 EmbyHttpClient 的 requestId + Ktor 日志回调）能在日志查看器里聚到「同一个操作」下。
+ *
+ * 为何用装饰器而非在 [EmbyDatasource] 每个方法内包裹：EmbyDatasource 方法普遍有
+ * `authContext(session) ?: return missingTokenFailure()` 这类提前 return，无法跨 withNewTrace 的
+ * suspend lambda 边界做非局部返回。装饰器每个方法体只是 `withNewTrace { delegate.xxx(...) }` 单表达式，
+ * lambda 内无提前 return，彻底规避该问题，且 EmbyDatasource 本体零改动。
+ *
+ * 说明：这是严格两级（操作 → 请求），不引入操作套操作的多级 span。嵌套调用（如 searchResults 内部
+ * 调 search）会在内层再开一个 traceId，但展示层按最外层操作分组即可；当前需求只需两级。
+ */
+internal class TracingMediaDatasource(
+    private val delegate: MediaDatasource,
+) : MediaDatasource {
+    override val identity: DatasourceIdentity get() = delegate.identity
+
+    override val capabilities: DatasourceCapabilities get() = delegate.capabilities
+
+    override suspend fun testConnection(request: DatasourceConnectionRequest): DatasourceResult<Unit> =
+        withNewTrace { delegate.testConnection(request) }
+
+    override suspend fun resolveServerName(request: DatasourceServerNameRequest): DatasourceResult<String?> =
+        withNewTrace { delegate.resolveServerName(request) }
+
+    override suspend fun resolveServerInfo(request: DatasourceServerNameRequest): DatasourceResult<DatasourceServerInfo?> =
+        withNewTrace { delegate.resolveServerInfo(request) }
+
+    override suspend fun authenticate(request: DatasourceAuthRequest): DatasourceResult<DatasourceAuthSession> =
+        withNewTrace { delegate.authenticate(request) }
+
+    override suspend fun restoreSession(session: DatasourceAuthSession): DatasourceResult<DatasourceAuthSession> =
+        withNewTrace { delegate.restoreSession(session) }
+
+    override suspend fun logout(session: DatasourceAuthSession): DatasourceResult<Unit> =
+        withNewTrace { delegate.logout(session) }
+
+    override suspend fun libraries(
+        session: DatasourceAuthSession,
+        query: LibraryQuery,
+    ): DatasourceResult<List<LibrarySummary>> =
+        withNewTrace { delegate.libraries(session, query) }
+
+    override suspend fun collectionCounts(session: DatasourceAuthSession): DatasourceResult<MediaCollectionCounts> =
+        withNewTrace { delegate.collectionCounts(session) }
+
+    override suspend fun lastPlayedDate(session: DatasourceAuthSession): DatasourceResult<kotlin.time.Instant?> =
+        withNewTrace { delegate.lastPlayedDate(session) }
+
+    override suspend fun latest(
+        session: DatasourceAuthSession,
+        query: MediaQuery,
+    ): DatasourceResult<PagedResult<MediaItem>> =
+        withNewTrace { delegate.latest(session, query) }
+
+    override suspend fun watchHistory(
+        session: DatasourceAuthSession,
+        query: MediaQuery,
+    ): DatasourceResult<PagedResult<MediaItem>> =
+        withNewTrace { delegate.watchHistory(session, query) }
+
+    override suspend fun browse(
+        session: DatasourceAuthSession,
+        query: MediaQuery,
+    ): DatasourceResult<PagedResult<MediaItem>> =
+        withNewTrace { delegate.browse(session, query) }
+
+    override suspend fun genres(session: DatasourceAuthSession, query: GenreQuery): DatasourceResult<List<Genre>> =
+        withNewTrace { delegate.genres(session, query) }
+
+    override suspend fun tags(session: DatasourceAuthSession, query: TagQuery): DatasourceResult<List<Tag>> =
+        withNewTrace { delegate.tags(session, query) }
+
+    override suspend fun search(
+        session: DatasourceAuthSession,
+        query: SearchQuery,
+    ): DatasourceResult<PagedResult<MediaItem>> =
+        withNewTrace { delegate.search(session, query) }
+
+    override suspend fun findByExternalIds(
+        session: DatasourceAuthSession,
+        externalIds: Map<ExternalIdSource, String>,
+        mediaTypes: Set<MediaType>,
+    ): DatasourceResult<PagedResult<MediaItem>> =
+        withNewTrace { delegate.findByExternalIds(session, externalIds, mediaTypes) }
+
+    override suspend fun searchResults(
+        session: DatasourceAuthSession,
+        query: SearchQuery,
+    ): DatasourceResult<PagedResult<SearchResult>> =
+        withNewTrace { delegate.searchResults(session, query) }
+
+    override suspend fun favorites(
+        session: DatasourceAuthSession,
+        query: MediaQuery,
+    ): DatasourceResult<PagedResult<SearchResult>> =
+        withNewTrace { delegate.favorites(session, query) }
+
+    override suspend fun searchSuggestions(
+        session: DatasourceAuthSession,
+        query: SearchSuggestionQuery,
+    ): DatasourceResult<List<SearchSuggestion>> =
+        withNewTrace { delegate.searchSuggestions(session, query) }
+
+    override suspend fun searchFilterOptions(
+        session: DatasourceAuthSession,
+        query: SearchFilterOptionsQuery,
+    ): DatasourceResult<SearchFilterOptions> =
+        withNewTrace { delegate.searchFilterOptions(session, query) }
+
+    override suspend fun resolveLibraryId(
+        session: DatasourceAuthSession,
+        ref: MediaRef,
+    ): DatasourceResult<LibraryId?> =
+        withNewTrace { delegate.resolveLibraryId(session, ref) }
+
+    override suspend fun details(session: DatasourceAuthSession, ref: MediaRef): DatasourceResult<MediaDetail> =
+        withNewTrace { delegate.details(session, ref) }
+
+    override suspend fun personDetails(session: DatasourceAuthSession, ref: PersonRef): DatasourceResult<PersonDetail> =
+        withNewTrace { delegate.personDetails(session, ref) }
+
+    override suspend fun setFavorite(
+        session: DatasourceAuthSession,
+        ref: MediaRef,
+        favorite: Boolean,
+    ): DatasourceResult<Unit> =
+        withNewTrace { delegate.setFavorite(session, ref, favorite) }
+
+    override suspend fun playback(
+        session: DatasourceAuthSession,
+        request: DatasourcePlaybackRequest,
+    ): DatasourceResult<DatasourcePlayback> =
+        withNewTrace { delegate.playback(session, request) }
+
+    // playbackReporter 非 suspend、只构造 reporter 不发请求；上报动作发生在 reporter 的 suspend 方法内，
+    // 那里由 EmbyPlaybackReporter 自身包裹 withNewTrace（见该类）。此处仅透传。
+    override fun playbackReporter(session: DatasourceAuthSession): DatasourcePlaybackReporter? =
+        delegate.playbackReporter(session)
+}
