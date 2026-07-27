@@ -598,7 +598,7 @@ internal class EmbyDatasource(
         logger?.log(
             LogLevel.Debug,
             tag = embyLogTag,
-            message = "浏览媒体内容: libraryId=${query.libraryId}, parentId=${query.parentId}, mediaTypes=${query.mediaTypes}",
+            message = "浏览媒体内容: libraryId=${query.libraryId}, mediaTypes=${query.mediaTypes}",
             context = LogContext(
                 component = "EmbyDatasource",
                 operation = "浏览媒体内容",
@@ -714,7 +714,7 @@ internal class EmbyDatasource(
         logger?.log(
             LogLevel.Debug,
             tag = embyLogTag,
-            message = "搜索媒体: searchTerm=${query.searchTerm}, mediaTypes=${query.mediaTypes}",
+            message = "搜索媒体: keyword=${query.keyword}, mediaTypes=${query.mediaTypes}",
             context = LogContext(
                 component = "EmbyDatasource",
                 operation = "搜索媒体",
@@ -796,7 +796,7 @@ internal class EmbyDatasource(
         logger?.log(
             LogLevel.Debug,
             tag = embyLogTag,
-            message = "搜索内容(含人物): searchTerm=${query.searchTerm}, includePeople=${query.includePeople}",
+            message = "搜索内容(含人物): keyword=${query.keyword}, includePeople=${query.includePeople}",
             context = LogContext(
                 component = "EmbyDatasource",
                 operation = "搜索内容",

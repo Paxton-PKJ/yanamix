@@ -23,6 +23,8 @@ import me.paxton.yanamix.platform.api.logging.AppLogger
 import me.paxton.yanamix.platform.api.logging.LogContext
 import me.paxton.yanamix.platform.api.logging.LogLevel
 
+private const val embyLogTag = "EmbyPlaybackReporter"
+
 internal class EmbyPlaybackReporter(
     private val session: DatasourceAuthSession,
     private val client: EmbyHttpClient,
