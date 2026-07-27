@@ -25,3 +25,4 @@ node_modules/
 .agents
 .trellis
 docs/external
+desktop-run.log

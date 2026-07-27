@@ -56,77 +56,18 @@ fun LogViewerScreen(
     state: LogViewerUiState,
     onFilterLevelSelected: (LogLevel?) -> Unit,
     onClearLogs: () -> Unit,
+    trailingActions: @Composable () -> Unit,
 ) {
-    var showFilterMenu by remember { mutableStateOf(false) }
     var showClearDialog by remember { mutableStateOf(false) }
+
+    // 渲染顶栏按钮
+    trailingActions()
 
     Column(
         modifier = Modifier
             .fillMaxSize()
             .padding(16.dp),
     ) {
-        // 顶部工具栏
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(
-                text = "日志查看器",
-                style = MaterialTheme.typography.headlineMedium,
-            )
-
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                // 筛选按钮
-                Box {
-                    IconButton(onClick = { showFilterMenu = true }) {
-                        Icon(
-                            imageVector = Icons.Default.FilterList,
-                            contentDescription = "筛选日志等级",
-                        )
-                    }
-
-                    DropdownMenu(
-                        expanded = showFilterMenu,
-                        onDismissRequest = { showFilterMenu = false },
-                    ) {
-                        DropdownMenuItem(
-                            text = { Text("全部") },
-                            onClick = {
-                                onFilterLevelSelected(null)
-                                showFilterMenu = false
-                            },
-                        )
-                        LogLevel.entries.forEach { level ->
-                            DropdownMenuItem(
-                                text = { Text(level.displayName) },
-                                leadingIcon = {
-                                    Icon(
-                                        imageVector = level.icon,
-                                        contentDescription = null,
-                                        tint = level.color,
-                                    )
-                                },
-                                onClick = {
-                                    onFilterLevelSelected(level)
-                                    showFilterMenu = false
-                                },
-                            )
-                        }
-                    }
-                }
-
-                // 清空按钮
-                IconButton(onClick = { showClearDialog = true }) {
-                    Icon(
-                        imageVector = Icons.Default.Delete,
-                        contentDescription = "清空日志",
-                    )
-                }
-            }
-        }
-
-        Spacer(Modifier.height(16.dp))
 
         // 内容区域
         when (state) {

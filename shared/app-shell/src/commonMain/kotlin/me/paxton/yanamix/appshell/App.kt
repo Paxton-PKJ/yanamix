@@ -137,6 +137,7 @@ import me.paxton.yanamix.feature.settings.PlayerBackendSettingsRoute
 import me.paxton.yanamix.feature.settings.DanmakuSettingsRoute
 import me.paxton.yanamix.feature.settings.DanmakuSettingsStateHolder
 import me.paxton.yanamix.feature.logviewer.LogViewerRoute
+import me.paxton.yanamix.feature.logviewer.LogViewerTrailingActions
 import me.paxton.yanamix.feature.logviewer.LogViewerStateHolder
 import me.paxton.yanamix.platform.api.PlatformServices
 import me.paxton.yanamix.platform.api.logging.AppLogger
@@ -1801,16 +1802,34 @@ private fun AppShell(
                                 )
                             } ?: throw IllegalStateException("LogStorage not available")
                         }
+                        val scope = rememberCoroutineScope()
                         PageBackAction(
-                            backLabel = "日志查看器",
+                            backLabel = "返回设置",
                             onBack = { nav.goBack() },
                             layout = navigationLayout,
                             contentPadding = padding,
                             contentTopInset = windowContentTopPadding,
                             title = "日志查看器",
+                            trailingAction = { buttonTint ->
+                                LogViewerTrailingActions(
+                                    onFilterLevelSelected = { level ->
+                                        scope.launch {
+                                            holder.filterByLevel(level)
+                                        }
+                                    },
+                                    onClearLogs = {
+                                        scope.launch {
+                                            holder.clearLogs()
+                                        }
+                                    },
+                                )
+                            },
                         ) { backAwarePadding ->
                             Box(Modifier.fillMaxSize().padding(backAwarePadding)) {
-                                LogViewerRoute(holder = holder)
+                                LogViewerRoute(
+                                    holder = holder,
+                                    trailingActions = {},
+                                )
                             }
                         }
                     }
