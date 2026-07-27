@@ -64,6 +64,7 @@ fun SettingsScreen(
     // 播放器子页入口（桌面播放后端选择）。null=当前端不提供该子页（Android/TV 后端固定），入口整行隐藏。
     onNavigateToPlayerBackend: (() -> Unit)? = null,
     onNavigateToAbout: () -> Unit = {},
+    onNavigateToLogViewer: () -> Unit = {},
     onClearCache: () -> Unit,
 ) {
     val content = state as? SettingsUiState.Content ?: return
@@ -207,6 +208,16 @@ fun SettingsScreen(
                 "${localizedAppText(simplifiedChinese = "缓存清理失败：", english = "Failed to clear cache: ")}$error"
             },
             onClick = { showClearCacheDialog = true },
+        )
+
+        HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp))
+
+        // 日志查看器入口：查看应用日志历史记录。放在诊断信息之前，同属开发调试类功能。
+        SettingsHomeEntryRow(
+            entry = SettingsHomeEntry.LogViewer,
+            title = "日志查看器",
+            summary = "查看应用日志历史记录",
+            onClick = onNavigateToLogViewer,
         )
 
         HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp))
@@ -410,6 +421,7 @@ internal enum class SettingsHomeEntry {
     Interaction,
     Danmaku,
     Aggregation,
+    LogViewer,
     Diagnostics,
     About,
 }
@@ -431,6 +443,7 @@ internal val SettingsHomeEntry.icon: ImageVector
         SettingsHomeEntry.Interaction -> Icons.Filled.Tune
         SettingsHomeEntry.Danmaku -> MingCuteIcons.DanmakuLine
         SettingsHomeEntry.Aggregation -> Icons.AutoMirrored.Filled.MergeType
+        SettingsHomeEntry.LogViewer -> MingCuteIcons.FileLine
         SettingsHomeEntry.Diagnostics -> Icons.Filled.BugReport
         SettingsHomeEntry.About -> Icons.Outlined.Info
     }

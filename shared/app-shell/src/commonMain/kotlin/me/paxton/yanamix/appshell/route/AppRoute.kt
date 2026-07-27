@@ -50,6 +50,8 @@ sealed interface AppRoute : NavKey {
     // 播放器设置（桌面播放后端选择）：仅桌面端从设置页进入（Android/TV 后端固定，不注册入口）。
     data object PlayerBackendSettings : AppRoute
     data object DanmakuSettings : AppRoute
+    // 日志查看器：从主设置页进入，查看应用日志历史记录。
+    data object LogViewer : AppRoute
     data object About : AppRoute
     // 开源许可：关于页内 Licenses 入口 push 进入的列表子页，点击条目跳转对应项目主页。
     data object OpenSourceLicenses : AppRoute

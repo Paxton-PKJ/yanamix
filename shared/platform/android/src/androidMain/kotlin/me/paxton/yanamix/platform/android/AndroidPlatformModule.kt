@@ -10,7 +10,9 @@ import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKeys
 import java.io.File
 import java.util.Locale
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -22,7 +24,11 @@ import me.paxton.yanamix.platform.api.file.AppFileSystem
 import me.paxton.yanamix.platform.api.file.FileRef
 import me.paxton.yanamix.platform.api.logging.AppLogger
 import me.paxton.yanamix.platform.api.logging.CrashReporter
+import me.paxton.yanamix.platform.api.logging.LogContext
 import me.paxton.yanamix.platform.api.logging.LogLevel
+import me.paxton.yanamix.platform.api.logging.LogStorage
+import me.paxton.yanamix.platform.api.logging.InMemoryLogStorage
+import me.paxton.yanamix.platform.api.logging.StorageBackedLogger
 import me.paxton.yanamix.platform.api.logging.NoopCrashReporter
 import me.paxton.yanamix.platform.api.network.NetworkMonitor
 import me.paxton.yanamix.platform.api.network.NetworkState
@@ -47,7 +53,14 @@ fun androidPlatformModule(context: Context): Module {
         single { AndroidSecureStorage(appContext) } bind SecureStorage::class
         single { AndroidNetworkMonitor(appContext) } bind NetworkMonitor::class
         single { AndroidAppFileSystem(appContext) } bind AppFileSystem::class
-        single { AndroidAppLogger } bind AppLogger::class
+        single { InMemoryLogStorage(maxCapacity = 2000) } bind LogStorage::class
+        single<AppLogger> {
+            StorageBackedLogger(
+                delegate = AndroidAppLogger,
+                storage = get(),
+                scope = CoroutineScope(SupervisorJob() + Dispatchers.Default),
+            )
+        }
         single { NoopCrashReporter } bind CrashReporter::class
         single {
             AndroidPlatformServices(
@@ -230,13 +243,35 @@ class AndroidAppFileSystem(context: Context) : AppFileSystem {
 }
 
 object AndroidAppLogger : AppLogger {
-    override fun log(level: LogLevel, tag: String, message: String, cause: Throwable?) {
+    override fun log(
+        level: LogLevel,
+        tag: String,
+        message: String,
+        cause: Throwable?,
+        context: LogContext?,
+    ) {
+        // 如果有 context,在 tag 中编码组件和操作信息
+        val enrichedTag = if (context != null) {
+            buildString {
+                append(tag)
+                append("[")
+                append(context.component)
+                if (context.operation != null) {
+                    append("/")
+                    append(context.operation)
+                }
+                append("]")
+            }
+        } else {
+            tag
+        }
+
         when (level) {
-            LogLevel.Verbose -> Log.v(tag, message, cause)
-            LogLevel.Debug -> Log.d(tag, message, cause)
-            LogLevel.Info -> Log.i(tag, message, cause)
-            LogLevel.Warning -> Log.w(tag, message, cause)
-            LogLevel.Error -> Log.e(tag, message, cause)
+            LogLevel.Verbose -> Log.v(enrichedTag, message, cause)
+            LogLevel.Debug -> Log.d(enrichedTag, message, cause)
+            LogLevel.Info -> Log.i(enrichedTag, message, cause)
+            LogLevel.Warning -> Log.w(enrichedTag, message, cause)
+            LogLevel.Error -> Log.e(enrichedTag, message, cause)
         }
     }
 }

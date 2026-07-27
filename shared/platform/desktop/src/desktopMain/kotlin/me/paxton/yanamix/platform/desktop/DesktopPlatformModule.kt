@@ -31,7 +31,11 @@ import me.paxton.yanamix.platform.api.file.AppFileSystem
 import me.paxton.yanamix.platform.api.file.FileRef
 import me.paxton.yanamix.platform.api.logging.AppLogger
 import me.paxton.yanamix.platform.api.logging.CrashReporter
+import me.paxton.yanamix.platform.api.logging.LogContext
 import me.paxton.yanamix.platform.api.logging.LogLevel
+import me.paxton.yanamix.platform.api.logging.LogStorage
+import me.paxton.yanamix.platform.api.logging.InMemoryLogStorage
+import me.paxton.yanamix.platform.api.logging.StorageBackedLogger
 import me.paxton.yanamix.platform.api.logging.NoopCrashReporter
 import me.paxton.yanamix.platform.api.network.NetworkMonitor
 import me.paxton.yanamix.platform.api.network.NetworkState
@@ -54,7 +58,14 @@ fun desktopPlatformModule(): Module = module {
 	single { DesktopSystemAppearanceProvider } bind SystemAppearanceProvider::class
 	single { DesktopNetworkMonitor } bind NetworkMonitor::class
 	single { DesktopAppFileSystem(get()) } bind AppFileSystem::class
-	single { DesktopAppLogger } bind AppLogger::class
+	single { InMemoryLogStorage(maxCapacity = 2000) } bind LogStorage::class
+	single<AppLogger> {
+		StorageBackedLogger(
+			delegate = DesktopAppLogger,
+			storage = get(),
+			scope = CoroutineScope(SupervisorJob() + Dispatchers.Default),
+		)
+	}
 	single { NoopCrashReporter } bind CrashReporter::class
 	single {
 		DesktopPlatformServices(
@@ -199,8 +210,30 @@ class DesktopAppFileSystem(paths: DesktopAppPaths) : AppFileSystem {
 }
 
 object DesktopAppLogger : AppLogger {
-	override fun log(level: LogLevel, tag: String, message: String, cause: Throwable?) {
-		val line = "${Instant.now()} ${level.name}/$tag: $message"
+	override fun log(
+		level: LogLevel,
+		tag: String,
+		message: String,
+		cause: Throwable?,
+		context: LogContext?,
+	) {
+		// 如果有 context,在 tag 中编码组件和操作信息
+		val enrichedTag = if (context != null) {
+			buildString {
+				append(tag)
+				append("[")
+				append(context.component)
+				if (context.operation != null) {
+					append("/")
+					append(context.operation)
+				}
+				append("]")
+			}
+		} else {
+			tag
+		}
+
+		val line = "${Instant.now()} ${level.name}/$enrichedTag: $message"
 		when (level) {
 			LogLevel.Warning,
 			LogLevel.Error -> System.err.println(line)

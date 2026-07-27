@@ -11,6 +11,7 @@ import me.paxton.yanamix.platform.api.file.AppFileSystem
 import me.paxton.yanamix.platform.api.file.FileRef
 import me.paxton.yanamix.platform.api.logging.AppLogger
 import me.paxton.yanamix.platform.api.logging.CrashReporter
+import me.paxton.yanamix.platform.api.logging.LogContext
 import me.paxton.yanamix.platform.api.logging.LogLevel
 import me.paxton.yanamix.platform.api.network.NetworkMonitor
 import me.paxton.yanamix.platform.api.network.NetworkState
@@ -83,7 +84,13 @@ class FakeAppFileSystem : AppFileSystem {
 }
 
 class FakeAppLogger : AppLogger {
-    override fun log(level: LogLevel, tag: String, message: String, cause: Throwable?) = Unit
+    override fun log(
+        level: LogLevel,
+        tag: String,
+        message: String,
+        cause: Throwable?,
+        context: LogContext?,
+    ) = Unit
 }
 
 class FakePlatformServices(

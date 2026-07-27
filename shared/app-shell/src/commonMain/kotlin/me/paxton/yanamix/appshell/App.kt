@@ -136,8 +136,11 @@ import me.paxton.yanamix.feature.settings.PlayerInteractionSettingsRoute
 import me.paxton.yanamix.feature.settings.PlayerBackendSettingsRoute
 import me.paxton.yanamix.feature.settings.DanmakuSettingsRoute
 import me.paxton.yanamix.feature.settings.DanmakuSettingsStateHolder
+import me.paxton.yanamix.feature.logviewer.LogViewerRoute
+import me.paxton.yanamix.feature.logviewer.LogViewerStateHolder
 import me.paxton.yanamix.platform.api.PlatformServices
 import me.paxton.yanamix.platform.api.logging.AppLogger
+import me.paxton.yanamix.platform.api.logging.LogStorage
 import me.paxton.yanamix.platform.api.network.NetworkState
 import me.paxton.yanamix.platform.api.storage.SettingsStore
 import me.paxton.yanamix.data.cache.CacheCleaner
@@ -423,6 +426,7 @@ private fun AppShell(
     val danmakuFontStore = koinInject<DanmakuFontStore>()
     val tokenStore = koinInject<TokenStore>()
     val appLogger = getKoin().getOrNull<AppLogger>()
+    val logStorage = getKoin().getOrNull<LogStorage>()
     val resolvePlaybackTargetUseCase = koinInject<ResolvePlaybackTargetUseCase>()
     val mediaUserDataUseCase = koinInject<MediaUserDataUseCase>()
     val dataChangeBus = koinInject<DataChangeBus>()
@@ -1583,6 +1587,7 @@ private fun AppShell(
                                     null
                                 },
                                 onNavigateToAbout = { nav.navigateTo(AppRoute.About) },
+                                onNavigateToLogViewer = { nav.navigateTo(AppRoute.LogViewer) },
                             )
                         }
                     }
@@ -1784,6 +1789,28 @@ private fun AppShell(
                         ) { backAwarePadding ->
                             Box(Modifier.fillMaxSize().padding(backAwarePadding)) {
                                 DanmakuSettingsRoute(holder = holder)
+                            }
+                        }
+                    }
+                    // 日志查看器：从主设置页进入,查看应用日志历史记录。
+                    entry<AppRoute.LogViewer> {
+                        val holder = nav.entryHolder(AppRoute.LogViewer) { scope ->
+                            logStorage?.let { storage ->
+                                LogViewerStateHolder(
+                                    logStorage = storage,
+                                )
+                            } ?: throw IllegalStateException("LogStorage not available")
+                        }
+                        PageBackAction(
+                            backLabel = "日志查看器",
+                            onBack = { nav.goBack() },
+                            layout = navigationLayout,
+                            contentPadding = padding,
+                            contentTopInset = windowContentTopPadding,
+                            title = "日志查看器",
+                        ) { backAwarePadding ->
+                            Box(Modifier.fillMaxSize().padding(backAwarePadding)) {
+                                LogViewerRoute(holder = holder)
                             }
                         }
                     }
@@ -2390,8 +2417,9 @@ private fun AppRoute.backLabel(strings: AppShellStrings): String? = when (this) 
     is AppRoute.PlayerInteractionSettings -> strings.backToSettings
     is AppRoute.PlayerBackendSettings -> strings.backToSettings
     is AppRoute.DanmakuSettings -> strings.backToSettings
+    is AppRoute.LogViewer -> strings.backToSettings
     is AppRoute.About -> strings.backToSettings
-    // 开源许可页从关于页进入，返回语义为「返回关于」。
+    // 开源许可页从关于页进入,返回语义为「返回关于」。
     is AppRoute.OpenSourceLicenses -> backLabelToAbout()
     AppRoute.Splash,
     AppRoute.ServerManagement,
