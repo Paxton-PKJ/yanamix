@@ -1757,7 +1757,7 @@ private fun AppShell(
                             layout = navigationLayout,
                             contentPadding = padding,
                             contentTopInset = windowContentTopPadding,
-                            compactTopAvoidance = true,
+                            title = subPageTitlePlayerBackend(),
                         ) { backAwarePadding ->
                             Box(Modifier.fillMaxSize().padding(backAwarePadding)) {
                                 PlayerBackendSettingsRoute(
@@ -2346,6 +2346,11 @@ private fun subPageTitleDiagnostics(): String = when (AppLanguageSettings.locked
 private fun subPageTitlePlayerInteraction(): String = when (AppLanguageSettings.lockedDisplayLanguage) {
     AppDisplayLanguage.SimplifiedChinese -> "交互与界面选项"
     else -> "Interaction & interface"
+}
+
+private fun subPageTitlePlayerBackend(): String = when (AppLanguageSettings.lockedDisplayLanguage) {
+    AppDisplayLanguage.SimplifiedChinese -> "播放器"
+    else -> "Player"
 }
 
 private fun subPageTitleDanmaku(): String = when (AppLanguageSettings.lockedDisplayLanguage) {
