@@ -119,19 +119,19 @@ class IconManagementStateHolder(
         }
     }
 
-    fun cacheVisibleIcons(pack: IconPack, iconNames: List<String>) {
+    fun cacheVisibleIcons(pack: IconPack, iconUrls: List<String>) {
         val currentPack = contentOrNull()?.packs?.find { it.id == pack.id } ?: pack
-        val uncachedIconNames = iconNames.distinct().filter { iconName ->
-            val key = cacheKey(currentPack.id, iconName)
-            currentPack.icons.any { it.name == iconName && it.localFilePath.isBlank() } && key !in cachingIconKeys
+        val uncachedIconUrls = iconUrls.distinct().filter { remoteUrl ->
+            val key = cacheKey(currentPack.id, remoteUrl)
+            currentPack.icons.any { it.remoteUrl == remoteUrl && it.localFilePath.isBlank() } && key !in cachingIconKeys
         }
-        if (uncachedIconNames.isEmpty()) return
-        uncachedIconNames.forEach { iconName -> cachingIconKeys += cacheKey(currentPack.id, iconName) }
+        if (uncachedIconUrls.isEmpty()) return
+        uncachedIconUrls.forEach { remoteUrl -> cachingIconKeys += cacheKey(currentPack.id, remoteUrl) }
         scope.launch {
-            when (val result = iconPackRepository.cacheIcons(currentPack.id, uncachedIconNames)) {
-                is DomainResult.Success -> replacePack(result.value, uncachedIconNames)
+            when (val result = iconPackRepository.cacheIcons(currentPack.id, uncachedIconUrls)) {
+                is DomainResult.Success -> replacePack(result.value, uncachedIconUrls)
                 is DomainResult.Failure -> {
-                    uncachedIconNames.forEach { iconName -> cachingIconKeys -= cacheKey(pack.id, iconName) }
+                    uncachedIconUrls.forEach { remoteUrl -> cachingIconKeys -= cacheKey(pack.id, remoteUrl) }
                     showError(contentOrNull(), result.error)
                 }
             }
@@ -142,11 +142,18 @@ class IconManagementStateHolder(
         val current = _state.value
         if (current !is IconManagementUiState.Content) return
         if (mode !is IconManagementMode.PickForServer) return
+        println("DEBUG pickIcon: 用户点击的图标 name=${icon.name}, packId=${icon.packId.value}, localFilePath=${icon.localFilePath}")
         scope.launch {
             setOperation(IconManagementOperation.Picking, current)
             when (val result = iconPackRepository.setServerIcon(mode.serverId, icon)) {
-                is DomainResult.Success -> onPicked()
-                is DomainResult.Failure -> showError(current, result.error)
+                is DomainResult.Success -> {
+                    println("DEBUG pickIcon: setServerIcon 成功")
+                    onPicked()
+                }
+                is DomainResult.Failure -> {
+                    println("DEBUG pickIcon: setServerIcon 失败 - ${result.error}")
+                    showError(current, result.error)
+                }
             }
         }
     }

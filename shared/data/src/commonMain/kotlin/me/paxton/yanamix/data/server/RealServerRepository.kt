@@ -456,13 +456,16 @@ class RealServerRepository(
 
     override suspend fun updateServerCustomIcon(serverId: ServerId, icon: ServerCustomIcon?): DomainResult<Unit> =
         withStorageErrorMapping {
+            println("DEBUG updateServerCustomIcon: serverId=${serverId.value}, icon=${icon?.let { "packId=${it.packId.value}, iconName=${it.iconName}, localFilePath=${it.localFilePath}" } ?: "null"}")
             sidebarStorageMutex.withLock {
                 val records = readRecords()
                 val record = records.find { it.id == serverId.value }
                     ?: return@withLock DomainResult.Failure(DomainError.NotFound("Server not found: ${serverId.value}"))
+                println("DEBUG updateServerCustomIcon: 找到服务器记录，准备更新")
                 writeRecords(records.map { item ->
                     if (item.id == record.id) item.copy(customIcon = icon?.toRecord()) else item
                 })
+                println("DEBUG updateServerCustomIcon: 更新成功")
                 DomainResult.Success(Unit)
             }
         }

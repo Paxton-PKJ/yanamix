@@ -588,7 +588,7 @@ class FakeIconPackRepository : me.paxton.yanamix.domain.repository.IconPackRepos
         return DomainResult.Success(packs.toList())
     }
 
-    override suspend fun cacheIcons(packId: IconPackId, iconNames: List<String>): DomainResult<IconPack> =
+    override suspend fun cacheIcons(packId: IconPackId, iconUrls: List<String>): DomainResult<IconPack> =
         packs.find { it.id == packId }?.let { DomainResult.Success(it) }
             ?: DomainResult.Failure(DomainError.NotFound("Icon pack not found: ${packId.value}"))
 

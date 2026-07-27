@@ -22,7 +22,7 @@ interface IconPackRepository {
      */
     suspend fun reorder(orderedIds: List<IconPackId>): DomainResult<List<IconPack>>
 
-    suspend fun cacheIcons(packId: IconPackId, iconNames: List<String>): DomainResult<IconPack>
+    suspend fun cacheIcons(packId: IconPackId, iconUrls: List<String>): DomainResult<IconPack>
 
     suspend fun deletePreview(packId: IconPackId): DomainResult<IconPackDeletePreview>
 
