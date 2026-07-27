@@ -10,6 +10,7 @@ import me.paxton.yanamix.danmaku.api.DanmakuSearchQuery
 import me.paxton.yanamix.domain.error.DomainError
 import me.paxton.yanamix.domain.error.DomainResult
 import me.paxton.yanamix.platform.api.logging.AppLogger
+import me.paxton.yanamix.platform.api.logging.LogContext
 import me.paxton.yanamix.platform.api.logging.LogLevel
 
 private const val TAG = "DanmakuUseCase"
@@ -35,6 +36,10 @@ class RealDanmakuUseCase(
                 TAG,
                 "无可用弹幕源。已注册 providers=${providers.map { it.id }}，" +
                     "可能原因：弹幕源未装配到 DI 或未在设置中启用。",
+                context = LogContext(
+                    component = "DanmakuUseCase",
+                    operation = "自动匹配弹幕",
+                ),
             )
             return DomainResult.Failure(DomainError.ExternalFailure("No enabled danmaku sources"))
         }
@@ -58,6 +63,10 @@ class RealDanmakuUseCase(
                             TAG,
                             "源=${entry.name} 最佳候选分数 ${"%.2f".format(bestScore)} 低于阈值 " +
                                 "$MATCH_ACCEPT_THRESHOLD，跳过该源。best='${best.title}'",
+                            context = LogContext(
+                                component = "DanmakuUseCase",
+                                operation = "自动匹配弹幕",
+                            ),
                         )
                         continue
                     }
@@ -66,8 +75,25 @@ class RealDanmakuUseCase(
                         TAG,
                         "源=${entry.name} 命中: '${best.title}' 分数=${"%.2f".format(bestScore)} " +
                             "(query.title='${query.title}', season=${query.season}, episode=${query.episode})",
+                        context = LogContext(
+                            component = "DanmakuUseCase",
+                            operation = "自动匹配弹幕",
+                        ),
                     )
-                    return fetchFromProvider(provider, best, entry.name)
+                    val outcome = fetchFromProvider(provider, best, entry.name)
+                    if (outcome is DomainResult.Success) {
+                        logger?.log(
+                            LogLevel.Info,
+                            TAG,
+                            "自动匹配成功: source='${entry.name}', anime='${best.animeTitle ?: best.title}', " +
+                                "episode=${query.episode}",
+                            context = LogContext(
+                                component = "DanmakuUseCase",
+                                operation = "自动匹配弹幕",
+                            ),
+                        )
+                    }
+                    return outcome
                 }
                 is DanmakuProviderResult.Error -> {
                     searchFailCount++
@@ -76,6 +102,10 @@ class RealDanmakuUseCase(
                         TAG,
                         "源=${entry.name}(${entry.providerId}) 搜索失败: ${result.message}",
                         result.cause,
+                        LogContext(
+                            component = "DanmakuUseCase",
+                            operation = "自动匹配弹幕",
+                        ),
                     )
                 }
             }
@@ -86,14 +116,34 @@ class RealDanmakuUseCase(
                 LogLevel.Warning,
                 TAG,
                 "启用的源均无对应已注册 provider。entries=${enabledEntries.map { it.providerId }}",
+                context = LogContext(
+                    component = "DanmakuUseCase",
+                    operation = "自动匹配弹幕",
+                ),
             )
             return DomainResult.Failure(DomainError.ExternalFailure("No enabled danmaku sources"))
         }
         if (searchFailCount == attemptedCount) {
-            logger?.log(LogLevel.Warning, TAG, "所有源搜索均失败，query=$query")
+            logger?.log(
+                LogLevel.Warning,
+                TAG,
+                "所有源搜索均失败，query=$query",
+                context = LogContext(
+                    component = "DanmakuUseCase",
+                    operation = "自动匹配弹幕",
+                ),
+            )
             return DomainResult.Failure(DomainError.ExternalFailure("All sources failed to search"))
         }
-        logger?.log(LogLevel.Info, TAG, "所有源均未匹配到合适的弹幕集，query=$query")
+        logger?.log(
+            LogLevel.Info,
+            TAG,
+            "所有源均未匹配到合适的弹幕集，query=$query",
+            context = LogContext(
+                component = "DanmakuUseCase",
+                operation = "自动匹配弹幕",
+            ),
+        )
         return DomainResult.Success(DanmakuResolveOutcome.Empty)
     }
 
@@ -112,11 +162,20 @@ class RealDanmakuUseCase(
             val provider = providers.find { it.id == entry.providerId } ?: continue
             when (val result = provider.search(query, entry.address)) {
                 is DanmakuProviderResult.Success -> {
-                    // 用综合打分（标题相似度 + 季号 + 集号），而非仅标题相似度：仅标题会让同一番剧的
-                    // 每一集都因 animeTitle 相同而得分恒为 100%，无法区分「哪一集更贴近当前播放集」。
-                    // query 的季/集来自当前播放媒体（手动搜索时经 controller 注入），据此让贴合集浮到前面。
+                    // 用综合打分(标题相似度 + 季号 + 集号),而非仅标题相似度:仅标题会让同一番剧的
+                    // 每一集都因 animeTitle 相同而得分恒为 100%,无法区分「哪一集更贴近当前播放集」。
+                    // query 的季/集来自当前播放媒体(手动搜索时经 controller 注入),据此让贴合集浮到前面。
                     val scored = result.data.map { it.copy(score = DanmakuMatcher.scoreMatch(query, it)) }
                         .sortedByDescending { it.score }
+                    logger?.log(
+                        LogLevel.Debug,
+                        TAG,
+                        "源=${entry.name} 搜索成功: 找到 ${scored.size} 个候选",
+                        context = LogContext(
+                            component = "DanmakuUseCase",
+                            operation = "手动搜索弹幕",
+                        ),
+                    )
                     results.add(
                         DanmakuSourceSearchResult(
                             providerId = entry.providerId,
@@ -140,6 +199,10 @@ class RealDanmakuUseCase(
                         TAG,
                         "源=${entry.name}(${entry.providerId}) 搜索失败: ${result.message}",
                         result.cause,
+                        LogContext(
+                            component = "DanmakuUseCase",
+                            operation = "手动搜索弹幕",
+                        ),
                     )
                 }
             }
@@ -198,6 +261,10 @@ class RealDanmakuUseCase(
                     TAG,
                     "弹幕加载成功: source='$sourceName', anime='${match.animeTitle ?: match.title}', " +
                         "合并=${result.data.size}, 过滤后=${filtered.size}",
+                    context = LogContext(
+                        component = "DanmakuUseCase",
+                        operation = "加载弹幕",
+                    ),
                 )
                 DomainResult.Success(
                     DanmakuResolveOutcome(
@@ -215,6 +282,10 @@ class RealDanmakuUseCase(
                     TAG,
                     "源=$sourceName 拉取弹幕失败(episodeId=${match.episodeId}): ${result.message}",
                     result.cause,
+                    LogContext(
+                        component = "DanmakuUseCase",
+                        operation = "加载弹幕",
+                    ),
                 )
                 DomainResult.Failure(DomainError.ExternalFailure(result.message))
             }

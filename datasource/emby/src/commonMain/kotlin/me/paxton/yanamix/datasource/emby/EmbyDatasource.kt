@@ -81,6 +81,7 @@ import me.paxton.yanamix.domain.media.SearchSuggestionQuery
 import me.paxton.yanamix.domain.media.EpisodeSummary
 import me.paxton.yanamix.domain.media.SeasonSummary
 import me.paxton.yanamix.platform.api.logging.AppLogger
+import me.paxton.yanamix.platform.api.logging.LogContext
 import me.paxton.yanamix.platform.api.logging.LogLevel
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.JsonArray
@@ -118,8 +119,28 @@ internal class EmbyDatasource(
 
     override suspend fun testConnection(request: DatasourceConnectionRequest): DatasourceResult<Unit> {
         val client = clientFactory(request.serverUrl, clientProfile, logger)
+        logger?.log(
+            LogLevel.Info,
+            tag = embyLogTag,
+            message = "测试连接: serverUrl=${request.serverUrl}",
+            context = LogContext(
+                component = "EmbyDatasource",
+                operation = "测试连接",
+            ),
+        )
         return when (val result = client.send<EmbyPublicSystemInfoDto>(EmbyRequest.get(EmbyEndpoint.publicSystemInfo))) {
-            is DatasourceResult.Success -> DatasourceResult.Success(Unit)
+            is DatasourceResult.Success -> {
+                logger?.log(
+                    LogLevel.Info,
+                    tag = embyLogTag,
+                    message = "连接成功: serverName=${result.value.serverName}",
+                    context = LogContext(
+                        component = "EmbyDatasource",
+                        operation = "测试连接",
+                    ),
+                )
+                DatasourceResult.Success(Unit)
+            }
             is DatasourceResult.Failure -> when (result.error) {
                 is DatasourceError.InvalidSession,
                 is DatasourceError.AuthenticationFailed -> DatasourceResult.Failure(
@@ -189,6 +210,16 @@ internal class EmbyDatasource(
 
     override suspend fun authenticate(request: DatasourceAuthRequest): DatasourceResult<DatasourceAuthSession> {
         val client = clientFactory(request.serverUrl, clientProfile, logger)
+        val maskedUsername = request.username.take(3) + "***"
+        logger?.log(
+            LogLevel.Info,
+            tag = embyLogTag,
+            message = "用户认证请求: username=${maskedUsername}, serverUrl=${request.serverUrl}",
+            context = LogContext(
+                component = "EmbyDatasource",
+                operation = "用户认证",
+            ),
+        )
         val result = client.send<EmbyAuthenticateByNameRequestDto, EmbyAuthenticationResultDto>(
             request = EmbyRequest.post(
                 endpoint = EmbyEndpoint.authenticateByName,
@@ -200,7 +231,18 @@ internal class EmbyDatasource(
             ),
         )
         return when (result) {
-            is DatasourceResult.Success -> result.value.toSession(request.serverId, request.serverUrl)
+            is DatasourceResult.Success -> {
+                logger?.log(
+                    LogLevel.Info,
+                    tag = embyLogTag,
+                    message = "认证成功: username=${maskedUsername}, userId=${result.value.user?.id}",
+                    context = LogContext(
+                        component = "EmbyDatasource",
+                        operation = "用户认证",
+                    ),
+                )
+                result.value.toSession(request.serverId, request.serverUrl)
+            }
             is DatasourceResult.Failure -> result
         }
     }
@@ -209,6 +251,15 @@ internal class EmbyDatasource(
         val token = session.accessToken
             ?: return DatasourceResult.Failure(DatasourceError.InvalidSession("Missing Emby access token."))
         val client = clientFactory(session.serverUrl, clientProfile, logger)
+        logger?.log(
+            LogLevel.Info,
+            tag = embyLogTag,
+            message = "恢复会话: userId=${session.user.id.value}, serverUrl=${session.serverUrl}",
+            context = LogContext(
+                component = "EmbyDatasource",
+                operation = "恢复会话",
+            ),
+        )
         val result = client.send<EmbySystemInfoDto>(
             request = EmbyRequest.get(EmbyEndpoint.systemInfo),
             authContext = EmbyAuthContext(
@@ -217,12 +268,23 @@ internal class EmbyDatasource(
             ),
         )
         return when (result) {
-            is DatasourceResult.Success -> DatasourceResult.Success(
-                session.copy(
-                    authState = DatasourceAuthState.Authenticated,
-                    serverInfo = result.value.toDatasourceServerInfo(),
-                ),
-            )
+            is DatasourceResult.Success -> {
+                logger?.log(
+                    LogLevel.Info,
+                    tag = embyLogTag,
+                    message = "会话恢复成功: serverName=${result.value.serverName}",
+                    context = LogContext(
+                        component = "EmbyDatasource",
+                        operation = "恢复会话",
+                    ),
+                )
+                DatasourceResult.Success(
+                    session.copy(
+                        authState = DatasourceAuthState.Authenticated,
+                        serverInfo = result.value.toDatasourceServerInfo(),
+                    ),
+                )
+            }
             is DatasourceResult.Failure -> result
         }
     }
@@ -231,6 +293,15 @@ internal class EmbyDatasource(
         val token = session.accessToken
             ?: return DatasourceResult.Success(Unit)
         val client = clientFactory(session.serverUrl, clientProfile, logger)
+        logger?.log(
+            LogLevel.Info,
+            tag = embyLogTag,
+            message = "用户登出: userId=${session.user.id.value}",
+            context = LogContext(
+                component = "EmbyDatasource",
+                operation = "用户登出",
+            ),
+        )
         return client.sendUnit(
             request = EmbyRequest.post(EmbyEndpoint.sessionsLogout),
             authContext = EmbyAuthContext(
@@ -246,6 +317,15 @@ internal class EmbyDatasource(
     ): DatasourceResult<List<LibrarySummary>> {
         val context = authContext(session) ?: return missingTokenFailure()
         val client = clientFactory(session.serverUrl, clientProfile, logger)
+        logger?.log(
+            LogLevel.Debug,
+            tag = embyLogTag,
+            message = "获取媒体库列表: mediaTypes=${query.mediaTypes}",
+            context = LogContext(
+                component = "EmbyDatasource",
+                operation = "获取媒体库列表",
+            ),
+        )
         val result = client.send<EmbyQueryResultDto<EmbyBaseItemDto>>(
             request = EmbyRequest.get(
                 endpoint = EmbyEndpoint.userViews(session.user.id.value),
@@ -349,6 +429,10 @@ internal class EmbyDatasource(
                     LogLevel.Warning,
                     tag = embyLogTag,
                     message = "latest(): Suggestions 请求失败，回退到 /Items/Latest 最新入库。error=${suggestionsResult.error}",
+                    context = LogContext(
+                        component = "EmbyDatasource",
+                        operation = "获取推荐内容",
+                    ),
                 )
                 return latestByRecentlyAdded(session = session, query = query, client = client, context = context)
             }
@@ -360,6 +444,10 @@ internal class EmbyDatasource(
                 LogLevel.Info,
                 tag = embyLogTag,
                 message = "latest(): Suggestions 成功但为空（raw=${rawSuggestions.size}），回退到 /Items/Latest 最新入库。",
+                context = LogContext(
+                    component = "EmbyDatasource",
+                    operation = "获取推荐内容",
+                ),
             )
             return latestByRecentlyAdded(session = session, query = query, client = client, context = context)
         }
@@ -378,6 +466,10 @@ internal class EmbyDatasource(
                 LogLevel.Info,
                 tag = embyLogTag,
                 message = "latest(): 命中个性化推荐 Suggestions（两步补全）。raw=${rawSuggestions.size} ids=${suggestionIds.size} kept=${hydratedItems.size}",
+                context = LogContext(
+                    component = "EmbyDatasource",
+                    operation = "获取推荐内容",
+                ),
             )
             return DatasourceResult.Success(PagedResult(items = hydratedItems))
         }
@@ -386,6 +478,10 @@ internal class EmbyDatasource(
             LogLevel.Info,
             tag = embyLogTag,
             message = "latest(): Suggestions 补全后可用条目为空（raw=${rawSuggestions.size}），回退到 /Items/Latest 最新入库。",
+            context = LogContext(
+                component = "EmbyDatasource",
+                operation = "获取推荐内容",
+            ),
         )
         return latestByRecentlyAdded(session = session, query = query, client = client, context = context)
     }
@@ -461,6 +557,15 @@ internal class EmbyDatasource(
     ): DatasourceResult<PagedResult<MediaItem>> {
         val context = authContext(session) ?: return missingTokenFailure()
         val client = clientFactory(session.serverUrl, clientProfile, logger)
+        logger?.log(
+            LogLevel.Debug,
+            tag = embyLogTag,
+            message = "获取继续观看: libraryId=${query.libraryId}, mediaTypes=${query.mediaTypes}",
+            context = LogContext(
+                component = "EmbyDatasource",
+                operation = "获取继续观看",
+            ),
+        )
         val result = client.send<EmbyQueryResultDto<EmbyBaseItemDto>>(
             request = EmbyRequest.get(
                 endpoint = EmbyEndpoint.userResumeItems(session.user.id.value),
@@ -490,6 +595,15 @@ internal class EmbyDatasource(
     ): DatasourceResult<PagedResult<MediaItem>> {
         val context = authContext(session) ?: return missingTokenFailure()
         val client = clientFactory(session.serverUrl, clientProfile, logger)
+        logger?.log(
+            LogLevel.Debug,
+            tag = embyLogTag,
+            message = "浏览媒体内容: libraryId=${query.libraryId}, parentId=${query.parentId}, mediaTypes=${query.mediaTypes}",
+            context = LogContext(
+                component = "EmbyDatasource",
+                operation = "浏览媒体内容",
+            ),
+        )
         val result = client.send<EmbyQueryResultDto<EmbyBaseItemDto>>(
             request = EmbyRequest.get(
                 endpoint = EmbyEndpoint.userItems(session.user.id.value),
@@ -519,6 +633,15 @@ internal class EmbyDatasource(
     ): DatasourceResult<List<Genre>> {
         val context = authContext(session) ?: return missingTokenFailure()
         val client = clientFactory(session.serverUrl, clientProfile, logger)
+        logger?.log(
+            LogLevel.Debug,
+            tag = embyLogTag,
+            message = "获取题材列表: libraryId=${query.libraryId.value}",
+            context = LogContext(
+                component = "EmbyDatasource",
+                operation = "获取题材列表",
+            ),
+        )
         val result = client.send<EmbyQueryResultDto<EmbyBaseItemDto>>(
             request = EmbyRequest.get(
                 endpoint = EmbyEndpoint.genres(),
@@ -549,6 +672,15 @@ internal class EmbyDatasource(
     ): DatasourceResult<List<me.paxton.yanamix.domain.media.Tag>> {
         val context = authContext(session) ?: return missingTokenFailure()
         val client = clientFactory(session.serverUrl, clientProfile, logger)
+        logger?.log(
+            LogLevel.Debug,
+            tag = embyLogTag,
+            message = "获取标签列表: libraryId=${query.libraryId.value}",
+            context = LogContext(
+                component = "EmbyDatasource",
+                operation = "获取标签列表",
+            ),
+        )
         val result = client.send<EmbyQueryResultDto<EmbyBaseItemDto>>(
             request = EmbyRequest.get(
                 endpoint = EmbyEndpoint.tags(),
@@ -579,6 +711,15 @@ internal class EmbyDatasource(
     ): DatasourceResult<PagedResult<MediaItem>> {
         val context = authContext(session) ?: return missingTokenFailure()
         val client = clientFactory(session.serverUrl, clientProfile, logger)
+        logger?.log(
+            LogLevel.Debug,
+            tag = embyLogTag,
+            message = "搜索媒体: searchTerm=${query.searchTerm}, mediaTypes=${query.mediaTypes}",
+            context = LogContext(
+                component = "EmbyDatasource",
+                operation = "搜索媒体",
+            ),
+        )
         val result = client.send<EmbyQueryResultDto<EmbyBaseItemDto>>(
             request = EmbyRequest.get(
                 endpoint = EmbyEndpoint.userItems(session.user.id.value),
@@ -614,6 +755,15 @@ internal class EmbyDatasource(
         val providerPairs = externalIds.toEmbyAnyProviderIdEquals()
         if (providerPairs.isEmpty()) return DatasourceResult.Success(PagedResult(emptyList()))
         val client = clientFactory(session.serverUrl, clientProfile, logger)
+        logger?.log(
+            LogLevel.Debug,
+            tag = embyLogTag,
+            message = "按外部ID查找媒体: externalIds=${externalIds.keys}, mediaTypes=$mediaTypes",
+            context = LogContext(
+                component = "EmbyDatasource",
+                operation = "按外部ID查找",
+            ),
+        )
         val result = client.send<EmbyQueryResultDto<EmbyBaseItemDto>>(
             request = EmbyRequest.get(
                 endpoint = EmbyEndpoint.userItems(session.user.id.value),
@@ -643,6 +793,15 @@ internal class EmbyDatasource(
     ): DatasourceResult<PagedResult<SearchResult>> {
         val context = authContext(session) ?: return missingTokenFailure()
         val client = clientFactory(session.serverUrl, clientProfile, logger)
+        logger?.log(
+            LogLevel.Debug,
+            tag = embyLogTag,
+            message = "搜索内容(含人物): searchTerm=${query.searchTerm}, includePeople=${query.includePeople}",
+            context = LogContext(
+                component = "EmbyDatasource",
+                operation = "搜索内容",
+            ),
+        )
         val results = mutableListOf<SearchResult>()
         if (query.mediaTypes.isNotEmpty()) {
             when (val mediaResult = search(session, query.copy(includePeople = false))) {
@@ -679,6 +838,15 @@ internal class EmbyDatasource(
     ): DatasourceResult<PagedResult<SearchResult>> {
         val context = authContext(session) ?: return missingTokenFailure()
         val client = clientFactory(session.serverUrl, clientProfile, logger)
+        logger?.log(
+            LogLevel.Debug,
+            tag = embyLogTag,
+            message = "获取收藏列表: favoritePeople=${query.favoritePeople}",
+            context = LogContext(
+                component = "EmbyDatasource",
+                operation = "获取收藏列表",
+            ),
+        )
         val result = client.send<EmbyQueryResultDto<EmbyBaseItemDto>>(
             request = EmbyRequest.get(
                 endpoint = EmbyEndpoint.userItems(session.user.id.value),
@@ -718,6 +886,15 @@ internal class EmbyDatasource(
     ): DatasourceResult<List<SearchSuggestion>> {
         val context = authContext(session) ?: return missingTokenFailure()
         val client = clientFactory(session.serverUrl, clientProfile, logger)
+        logger?.log(
+            LogLevel.Debug,
+            tag = embyLogTag,
+            message = "获取搜索建议",
+            context = LogContext(
+                component = "EmbyDatasource",
+                operation = "获取搜索建议",
+            ),
+        )
         val result = client.send<JsonElement>(
             request = EmbyRequest.get(
                 endpoint = EmbyEndpoint.searchHints(),
@@ -830,6 +1007,15 @@ internal class EmbyDatasource(
     ): DatasourceResult<SearchFilterOptions> {
         val context = authContext(session) ?: return missingTokenFailure()
         val client = clientFactory(session.serverUrl, clientProfile, logger)
+        logger?.log(
+            LogLevel.Debug,
+            tag = embyLogTag,
+            message = "获取搜索筛选选项",
+            context = LogContext(
+                component = "EmbyDatasource",
+                operation = "获取搜索筛选选项",
+            ),
+        )
         val mediaParameters = searchFilterOptionsMediaQueryParameters(session.user.id.value)
 
         val genres = when (val result = client.loadFilterOptions(EmbyEndpoint.genres(), mediaParameters, context)) {
@@ -864,6 +1050,15 @@ internal class EmbyDatasource(
     ): DatasourceResult<me.paxton.yanamix.domain.id.LibraryId?> {
         val context = authContext(session) ?: return missingTokenFailure()
         val client = clientFactory(session.serverUrl, clientProfile, logger)
+        logger?.log(
+            LogLevel.Debug,
+            tag = embyLogTag,
+            message = "解析媒体库ID: mediaId=${ref.mediaId.value}",
+            context = LogContext(
+                component = "EmbyDatasource",
+                operation = "解析媒体库ID",
+            ),
+        )
         // GET /Items/{Id}/Ancestors 返回从直接父级到根的完整祖先链（BaseItemDto[]）。
         // 顶层库节点带非空 CollectionType（movies/tvshows/...），据此选出其 id 作为剧集所属顶层库。
         // 必须带 UserId：与本数据源其余所有取数调用（/Views、/Resume、/Items 等）一致按用户上下文解析。
@@ -891,11 +1086,31 @@ internal class EmbyDatasource(
         }
     }
 
-    override suspend fun details(session: DatasourceAuthSession, ref: MediaRef): DatasourceResult<MediaDetail> =
-        loadDetails(session, ref)
+    override suspend fun details(session: DatasourceAuthSession, ref: MediaRef): DatasourceResult<MediaDetail> {
+        logger?.log(
+            LogLevel.Debug,
+            tag = embyLogTag,
+            message = "获取媒体详情: mediaId=${ref.mediaId.value}",
+            context = LogContext(
+                component = "EmbyDatasource",
+                operation = "获取媒体详情",
+            ),
+        )
+        return loadDetails(session, ref)
+    }
 
-    override suspend fun personDetails(session: DatasourceAuthSession, ref: PersonRef): DatasourceResult<PersonDetail> =
-        loadPersonDetails(session, ref)
+    override suspend fun personDetails(session: DatasourceAuthSession, ref: PersonRef): DatasourceResult<PersonDetail> {
+        logger?.log(
+            LogLevel.Debug,
+            tag = embyLogTag,
+            message = "获取人物详情: personId=${ref.personId.value}",
+            context = LogContext(
+                component = "EmbyDatasource",
+                operation = "获取人物详情",
+            ),
+        )
+        return loadPersonDetails(session, ref)
+    }
 
     override suspend fun setFavorite(
         session: DatasourceAuthSession,
@@ -904,6 +1119,15 @@ internal class EmbyDatasource(
     ): DatasourceResult<Unit> {
         val context = authContext(session) ?: return missingTokenFailure()
         val client = clientFactory(session.serverUrl, clientProfile, logger)
+        logger?.log(
+            LogLevel.Info,
+            tag = embyLogTag,
+            message = "设置收藏状态: mediaId=${ref.mediaId.value}, favorite=$favorite",
+            context = LogContext(
+                component = "EmbyDatasource",
+                operation = "设置收藏状态",
+            ),
+        )
         return if (favorite) {
             client.sendUnit(
                 request = EmbyRequest.post(
@@ -935,6 +1159,10 @@ internal class EmbyDatasource(
             LogLevel.Info,
             tag = embyLogTag,
             message = request.profile.playbackInfoRequestSummary(ref.mediaId.value),
+            context = LogContext(
+                component = "EmbyDatasource",
+                operation = "请求播放信息",
+            ),
         )
         val result = client.send<EmbyPlaybackInfoRequestDto, EmbyPlaybackInfoResponseDto>(
             request = EmbyRequest.post(
@@ -962,6 +1190,10 @@ internal class EmbyDatasource(
                     LogLevel.Info,
                     tag = embyLogTag,
                     message = result.value.playbackInfoResponseSummary(),
+                    context = LogContext(
+                        component = "EmbyDatasource",
+                        operation = "请求播放信息",
+                    ),
                 )
                 result.value.toDatasourcePlayback(
                     ref = ref,
@@ -975,6 +1207,7 @@ internal class EmbyDatasource(
     override fun playbackReporter(session: DatasourceAuthSession): DatasourcePlaybackReporter = EmbyPlaybackReporter(
         session = session,
         client = clientFactory(session.serverUrl, clientProfile, logger),
+        logger = logger,
     )
 
     private suspend fun loadDetails(

@@ -19,13 +19,26 @@ import me.paxton.yanamix.datasource.emby.http.delete
 import me.paxton.yanamix.datasource.emby.http.post
 import me.paxton.yanamix.datasource.emby.mapper.toEmbyTicks
 import me.paxton.yanamix.domain.playback.WatchStatus
+import me.paxton.yanamix.platform.api.logging.AppLogger
+import me.paxton.yanamix.platform.api.logging.LogContext
+import me.paxton.yanamix.platform.api.logging.LogLevel
 
 internal class EmbyPlaybackReporter(
     private val session: DatasourceAuthSession,
     private val client: EmbyHttpClient,
+    private val logger: AppLogger?,
 ) : DatasourcePlaybackReporter {
     override suspend fun reportStart(report: PlaybackStartReport): DatasourceResult<Unit> {
         val context = authContext() ?: return missingTokenFailure()
+        logger?.log(
+            LogLevel.Info,
+            tag = embyLogTag,
+            message = "上报播放开始: mediaId=${report.mediaId.value}, sessionId=${report.playSessionId}",
+            context = LogContext(
+                component = "EmbyPlaybackReporter",
+                operation = "上报播放开始",
+            ),
+        )
         return client.sendUnit(
             request = EmbyRequest.post(EmbyEndpoint.sessionsPlaying),
             body = EmbyPlaybackStartInfoDto(
@@ -40,6 +53,15 @@ internal class EmbyPlaybackReporter(
 
     override suspend fun reportProgress(report: PlaybackProgressReport): DatasourceResult<Unit> {
         val context = authContext() ?: return missingTokenFailure()
+        logger?.log(
+            LogLevel.Debug,
+            tag = embyLogTag,
+            message = "上报播放进度: mediaId=${report.mediaId.value}, position=${report.position.inWholeSeconds}s, paused=${report.isPaused}",
+            context = LogContext(
+                component = "EmbyPlaybackReporter",
+                operation = "上报播放进度",
+            ),
+        )
         return client.sendUnit(
             request = EmbyRequest.post(EmbyEndpoint.sessionsPlayingProgress),
             body = EmbyPlaybackProgressInfoDto(
@@ -56,6 +78,15 @@ internal class EmbyPlaybackReporter(
 
     override suspend fun reportStop(report: PlaybackStopReport): DatasourceResult<Unit> {
         val context = authContext() ?: return missingTokenFailure()
+        logger?.log(
+            LogLevel.Info,
+            tag = embyLogTag,
+            message = "上报播放停止: mediaId=${report.mediaId.value}, position=${report.position.inWholeSeconds}s",
+            context = LogContext(
+                component = "EmbyPlaybackReporter",
+                operation = "上报播放停止",
+            ),
+        )
         return client.sendUnit(
             request = EmbyRequest.post(EmbyEndpoint.sessionsPlayingStopped),
             body = EmbyPlaybackStopInfoDto(
@@ -71,6 +102,15 @@ internal class EmbyPlaybackReporter(
 
     override suspend fun reportWatchState(report: WatchStateReport): DatasourceResult<Unit> {
         val context = authContext() ?: return missingTokenFailure()
+        logger?.log(
+            LogLevel.Info,
+            tag = embyLogTag,
+            message = "上报观看状态: mediaId=${report.mediaId.value}, status=${report.status}",
+            context = LogContext(
+                component = "EmbyPlaybackReporter",
+                operation = "上报观看状态",
+            ),
+        )
         val endpoint = EmbyEndpoint.userPlayedItem(report.userId.value, report.mediaId.value)
         return when (report.status) {
             WatchStatus.Watched -> client.sendUnit(

@@ -28,6 +28,7 @@ import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.Json
 import me.paxton.yanamix.datasource.api.DatasourceResult
 import me.paxton.yanamix.platform.api.logging.AppLogger
+import me.paxton.yanamix.platform.api.logging.LogContext
 import me.paxton.yanamix.platform.api.logging.LogLevel
 import io.ktor.client.plugins.logging.LogLevel as KtorLogLevel
 
@@ -146,7 +147,15 @@ internal class EmbyHttpClient(
                 level = KtorLogLevel.INFO
                 this.logger = object : Logger {
                     override fun log(message: String) {
-                        logger?.log(LogLevel.Debug, "EmbyHttpClient", message)
+                        logger?.log(
+                            LogLevel.Verbose,
+                            "EmbyHttpClient",
+                            message,
+                            context = LogContext(
+                                component = "EmbyHttpClient",
+                                operation = "HTTP请求",
+                            ),
+                        )
                     }
                 }
             }
