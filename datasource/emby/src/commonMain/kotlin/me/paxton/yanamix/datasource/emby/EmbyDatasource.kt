@@ -164,6 +164,15 @@ internal class EmbyDatasource(
         request: me.paxton.yanamix.datasource.api.DatasourceServerNameRequest,
     ): DatasourceResult<me.paxton.yanamix.datasource.api.DatasourceServerInfo?> {
         val client = clientFactory(request.serverUrl, clientProfile, logger)
+        logger?.log(
+            LogLevel.Debug,
+            tag = embyLogTag,
+            message = "解析服务器信息: serverUrl=${request.serverUrl}",
+            context = LogContext(
+                component = "EmbyDatasource",
+                operation = "解析服务器信息",
+            ),
+        )
         val publicInfo = when (
             val publicResult = client.send<EmbyPublicSystemInfoDto>(EmbyRequest.get(EmbyEndpoint.publicSystemInfo))
         ) {
@@ -351,6 +360,15 @@ internal class EmbyDatasource(
     override suspend fun collectionCounts(session: DatasourceAuthSession): DatasourceResult<MediaCollectionCounts> {
         val context = authContext(session) ?: return missingTokenFailure()
         val client = clientFactory(session.serverUrl, clientProfile, logger)
+        logger?.log(
+            LogLevel.Debug,
+            tag = embyLogTag,
+            message = "获取媒体库计数: userId=${session.user.id.value}",
+            context = LogContext(
+                component = "EmbyDatasource",
+                operation = "获取媒体库计数",
+            ),
+        )
         return when (
             val result = client.send<EmbyItemCountsDto>(
                 request = EmbyRequest.get(
@@ -368,6 +386,15 @@ internal class EmbyDatasource(
     override suspend fun lastPlayedDate(session: DatasourceAuthSession): DatasourceResult<kotlin.time.Instant?> {
         val context = authContext(session) ?: return missingTokenFailure()
         val client = clientFactory(session.serverUrl, clientProfile, logger)
+        logger?.log(
+            LogLevel.Debug,
+            tag = embyLogTag,
+            message = "获取最近播放时间: userId=${session.user.id.value}",
+            context = LogContext(
+                component = "EmbyDatasource",
+                operation = "获取最近播放时间",
+            ),
+        )
         return when (val result = client.send<EmbyQueryResultDto<EmbyBaseItemDto>>(
             request = EmbyRequest.get(
                 endpoint = EmbyEndpoint.userItems(session.user.id.value),

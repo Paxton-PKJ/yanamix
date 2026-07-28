@@ -15,6 +15,7 @@ import kotlin.test.assertIs
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlinx.coroutines.test.runTest
+import me.paxton.yanamix.platform.api.logging.LogLevel
 import me.paxton.yanamix.datasource.api.DatasourceAuthSession
 import me.paxton.yanamix.datasource.api.DatasourceAuthState
 import me.paxton.yanamix.datasource.api.DatasourceResult
@@ -30,8 +31,10 @@ class EmbyDatasourceCollectionCountsTest {
     @Test
     fun collectionCountsUsesOneCurrentUserRequestAndPreservesMissingFields() = runTest {
         val requestedUrls = mutableListOf<String>()
+        val recorder = RecordingAppLogger()
         val datasource = EmbyDatasource(
             clientProfile = EmbyClientProfile(deviceId = "device-1", version = "0.1.0"),
+            logger = recorder,
             clientFactory = { baseUrl, clientProfile, _ ->
                 EmbyHttpClient(
                     rawBaseUrl = baseUrl,
@@ -63,13 +66,20 @@ class EmbyDatasourceCollectionCountsTest {
         assertEquals(1, requestedUrls.size)
         assertTrue(requestedUrls.single().contains("/Items/Counts"))
         assertTrue(requestedUrls.single().contains("UserId=user-1"))
+        // 应用层日志：collectionCounts 进入时记一条 Debug「获取媒体库计数」。
+        assertTrue(
+            recorder.records.any { it.level == LogLevel.Debug && it.operation == "获取媒体库计数" },
+            "应记录一条 Debug「获取媒体库计数」，实际：${recorder.records}",
+        )
     }
 
     @Test
     fun lastPlayedDateRequestsTheLastPlayedFieldWithoutExcludingResumableItems() = runTest {
         val requestedUrls = mutableListOf<String>()
+        val recorder = RecordingAppLogger()
         val datasource = EmbyDatasource(
             clientProfile = EmbyClientProfile(deviceId = "device-1", version = "0.1.0"),
+            logger = recorder,
             clientFactory = { baseUrl, clientProfile, _ ->
                 EmbyHttpClient(
                     rawBaseUrl = baseUrl,
@@ -99,6 +109,11 @@ class EmbyDatasourceCollectionCountsTest {
         assertTrue(url.contains("SortBy=DatePlayed"))
         assertTrue(url.contains("Fields=UserDataLastPlayedDate"))
         assertTrue(!url.contains("Filters=IsPlayed"))
+        // 应用层日志：lastPlayedDate 进入时记一条 Debug「获取最近播放时间」。
+        assertTrue(
+            recorder.records.any { it.level == LogLevel.Debug && it.operation == "获取最近播放时间" },
+            "应记录一条 Debug「获取最近播放时间」，实际：${recorder.records}",
+        )
     }
 
     private fun session(): DatasourceAuthSession = DatasourceAuthSession(
