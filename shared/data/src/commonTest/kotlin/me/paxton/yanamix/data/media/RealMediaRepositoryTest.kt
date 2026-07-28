@@ -88,6 +88,27 @@ class RealMediaRepositoryTest {
     }
 
     @Test
+    fun storedServerNameFlowsIntoDatasourceSessionServerInfo() = runTest {
+        val serverId = ServerId("server-1")
+        val settingsStore = MemorySettingsStore()
+        val tokenStore = MemoryTokenStore()
+        // 与线上 emby.servers 一致：顶层含 name/serverVersion（由 RealServerRepository 写入）。
+        settingsStore.writeString(
+            "emby.servers",
+            """
+            {"servers":[{"id":"server-1","name":"家庭影院","serverVersion":"4.8.11.0","baseUrl":"https://example.test","session":{"sessionId":"session-1","userId":"user-1","userName":"Demo"}}]}
+            """.trimIndent(),
+        )
+        tokenStore.write(RealServerRepository.tokenKey(serverId), "token-1")
+        val datasource = FakeLibraryDatasource()
+        val repository = RealMediaRepository(datasource, settingsStore, tokenStore)
+
+        repository.collectionCounts(serverId)
+
+        assertEquals("家庭影院", datasource.collectionCountsServerName)
+    }
+
+    @Test
     fun collectionCountsWithoutStoredSessionReturnsUnauthorized() = runTest {
         val repository = RealMediaRepository(FakeLibraryDatasource(), MemorySettingsStore(), MemoryTokenStore())
 
@@ -166,6 +187,8 @@ class RealMediaRepositoryTest {
     private open class FakeLibraryDatasource : MediaDatasource {
         var collectionCountsUserId: String? = null
             private set
+        var collectionCountsServerName: String? = null
+            private set
 
         override val identity = DatasourceIdentity(DatasourceId("emby"), DatasourceKind.MediaServer, "Emby")
         override val capabilities = DatasourceCapabilities()
@@ -181,6 +204,7 @@ class RealMediaRepositoryTest {
 
         override suspend fun collectionCounts(session: DatasourceAuthSession): DatasourceResult<MediaCollectionCounts> {
             collectionCountsUserId = session.user.id.value
+            collectionCountsServerName = session.serverInfo?.serverName
             return DatasourceResult.Success(
                 MediaCollectionCounts(
                     movieCount = 3,

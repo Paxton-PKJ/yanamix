@@ -14,6 +14,7 @@ import me.paxton.yanamix.data.cache.toDomain
 import me.paxton.yanamix.data.server.RealServerRepository
 import me.paxton.yanamix.data.toDomainError
 import me.paxton.yanamix.datasource.api.DatasourceAuthSession
+import me.paxton.yanamix.datasource.api.DatasourceServerInfo
 import me.paxton.yanamix.datasource.api.DatasourceAuthState
 import me.paxton.yanamix.datasource.api.DatasourceResult
 import me.paxton.yanamix.datasource.api.DatasourceUser
@@ -645,21 +646,7 @@ class CachingMediaRepository(
         readSession(serverId)?.let { session -> CacheScope(serverId, session.user.id) }
 
     private suspend fun readSession(serverId: ServerId): DatasourceAuthSession? {
-        val raw = settingsStore.readString(serversKey) ?: return null
-        val record = json.decodeFromString(ServerRecordsDto.serializer(), raw).servers.find { it.id == serverId.value } ?: return null
-        val session = record.session ?: return null
-        val token = tokenStore.read(RealServerRepository.tokenKey(serverId)) ?: return null
-        return DatasourceAuthSession(
-            sessionId = session.sessionId,
-            serverId = serverId,
-            serverUrl = record.baseUrl,
-            user = DatasourceUser(
-                id = UserId(session.userId),
-                displayName = session.userName,
-            ),
-            authState = DatasourceAuthState.Authenticated,
-            accessToken = token,
-        )
+        return readStoredSession(serverId, settingsStore, tokenStore)
     }
 
     private suspend inline fun <T> withStorageErrorMapping(block: suspend () -> DomainResult<T>): DomainResult<T> = try {

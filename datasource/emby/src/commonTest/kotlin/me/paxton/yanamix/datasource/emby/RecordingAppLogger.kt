@@ -11,7 +11,12 @@ internal class RecordingAppLogger : AppLogger {
         val tag: String,
         val message: String,
         val operation: String?,
-    )
+        val extras: Map<String, String>?,
+    ) {
+        /** 便捷访问：日志上下文写入的服务器名 extras（LogContext.EXTRA_SERVER_NAME）。 */
+        val serverName: String?
+            get() = extras?.get(LogContext.EXTRA_SERVER_NAME)
+    }
 
     val records = mutableListOf<Record>()
 
@@ -22,6 +27,6 @@ internal class RecordingAppLogger : AppLogger {
         cause: Throwable?,
         context: LogContext?,
     ) {
-        records += Record(level, tag, message, context?.operation)
+        records += Record(level, tag, message, context?.operation, context?.extras)
     }
 }

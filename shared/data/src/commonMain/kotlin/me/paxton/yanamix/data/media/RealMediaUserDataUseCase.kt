@@ -6,6 +6,7 @@ import kotlinx.serialization.json.Json
 import me.paxton.yanamix.data.server.RealServerRepository
 import me.paxton.yanamix.data.toDomainError
 import me.paxton.yanamix.datasource.api.DatasourceAuthSession
+import me.paxton.yanamix.datasource.api.DatasourceServerInfo
 import me.paxton.yanamix.datasource.api.DatasourceAuthState
 import me.paxton.yanamix.datasource.api.DatasourceError
 import me.paxton.yanamix.datasource.api.DatasourceResult
@@ -79,6 +80,12 @@ class RealMediaUserDataUseCase(
             ),
             authState = DatasourceAuthState.Authenticated,
             accessToken = token,
+            // 本地服务器记录的名称（含用户自定义名）与版本随 session 下传，供数据源层写入服务器名 extras
+            // （日志查看器操作节点折叠态展示）。与其它 readSession 副本保持同样填充。
+            serverInfo = DatasourceServerInfo(
+                serverName = record.name,
+                version = record.serverVersion,
+            ),
         )
     }
 
@@ -111,6 +118,8 @@ private data class UserDataServerRecordsDto(
 private data class UserDataServerRecordDto(
     @SerialName("id") val id: String,
     @SerialName("baseUrl") val baseUrl: String,
+    @SerialName("name") val name: String? = null,
+    @SerialName("serverVersion") val serverVersion: String? = null,
     @SerialName("session") val session: UserDataSessionRecordDto? = null,
 )
 

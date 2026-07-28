@@ -37,10 +37,7 @@ internal class EmbyPlaybackReporter(
             LogLevel.Info,
             tag = embyLogTag,
             message = "上报播放开始: mediaId=${report.mediaId.value}, sessionId=${report.playSessionId}",
-            context = LogContext(
-                component = "EmbyPlaybackReporter",
-                operation = "上报播放开始",
-            ),
+            context = reporterLogContext("上报播放开始"),
         )
         client.sendUnit(
             request = EmbyRequest.post(EmbyEndpoint.sessionsPlaying),
@@ -60,10 +57,7 @@ internal class EmbyPlaybackReporter(
             LogLevel.Debug,
             tag = embyLogTag,
             message = "上报播放进度: mediaId=${report.mediaId.value}, position=${report.position.inWholeSeconds}s, paused=${report.isPaused}",
-            context = LogContext(
-                component = "EmbyPlaybackReporter",
-                operation = "上报播放进度",
-            ),
+            context = reporterLogContext("上报播放进度"),
         )
         client.sendUnit(
             request = EmbyRequest.post(EmbyEndpoint.sessionsPlayingProgress),
@@ -85,10 +79,7 @@ internal class EmbyPlaybackReporter(
             LogLevel.Info,
             tag = embyLogTag,
             message = "上报播放停止: mediaId=${report.mediaId.value}, position=${report.position.inWholeSeconds}s",
-            context = LogContext(
-                component = "EmbyPlaybackReporter",
-                operation = "上报播放停止",
-            ),
+            context = reporterLogContext("上报播放停止"),
         )
         client.sendUnit(
             request = EmbyRequest.post(EmbyEndpoint.sessionsPlayingStopped),
@@ -109,10 +100,7 @@ internal class EmbyPlaybackReporter(
             LogLevel.Info,
             tag = embyLogTag,
             message = "上报观看状态: mediaId=${report.mediaId.value}, status=${report.status}",
-            context = LogContext(
-                component = "EmbyPlaybackReporter",
-                operation = "上报观看状态",
-            ),
+            context = reporterLogContext("上报观看状态"),
         )
         val endpoint = EmbyEndpoint.userPlayedItem(report.userId.value, report.mediaId.value)
         when (report.status) {
@@ -137,6 +125,17 @@ internal class EmbyPlaybackReporter(
             accessToken = token,
         )
     }
+
+    // 统一构造上报日志上下文：component 固定为 EmbyPlaybackReporter，operation 由调用方给出；
+    // session 携带服务器名（serverInfo.serverName，由 data 层 readSession 从本地服务器记录填充）时，
+    // 写入 EXTRA_SERVER_NAME extras，供日志查看器操作节点折叠态展示服务器名，与 EmbyDatasource 一致。
+    private fun reporterLogContext(operation: String): LogContext = LogContext(
+        component = "EmbyPlaybackReporter",
+        operation = operation,
+        extras = session.serverInfo?.serverName
+            ?.takeIf { it.isNotBlank() }
+            ?.let { mapOf(LogContext.EXTRA_SERVER_NAME to it) },
+    )
 
     private fun missingTokenFailure(): DatasourceResult<Unit> = DatasourceResult.Failure(
         DatasourceError.InvalidSession("Missing Emby access token."),

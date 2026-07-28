@@ -12,6 +12,10 @@ internal data class ServerRecordsDto(
 internal data class ServerRecordDto(
     @SerialName("id") val id: String,
     @SerialName("baseUrl") val baseUrl: String,
+    // name/serverVersion 由 RealServerRepository 写入同一份 emby.servers JSON；此处补充反序列化，
+    // 供 readSession 把本地服务器名（含用户自定义名）与版本填入 session.serverInfo。缺省 null 向后兼容旧数据。
+    @SerialName("name") val name: String? = null,
+    @SerialName("serverVersion") val serverVersion: String? = null,
     @SerialName("session") val session: SessionRecordDto? = null,
 )
 

@@ -3,6 +3,7 @@ package me.paxton.yanamix.feature.logviewer
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import me.paxton.yanamix.platform.api.logging.LogContext
 import me.paxton.yanamix.platform.api.logging.LogEntry
 import me.paxton.yanamix.platform.api.logging.LogLevel
 import me.paxton.yanamix.platform.api.logging.LogStorage
@@ -119,6 +120,18 @@ private fun buildOperationNode(traceId: String, entries: List<LogEntry>): LogNod
         }
     }.sortedBy { it.sortTimestamp } // 操作内按时间升序交织：业务日志与其触发的请求按发生先后排列。
 
+    // 服务器名：由数据源层写入业务日志的 extras[EXTRA_SERVER_NAME]（见 EmbyDatasource.embyLogContext）。
+    // 取首个非空即可——同一操作内所有业务日志的服务器名一致；连接/认证类操作无 session 故无此项。
+    val serverName = entries.firstNotNullOfOrNull {
+        it.context?.extras?.get(LogContext.EXTRA_SERVER_NAME)
+    }
+    // 最终状态码：取操作内「时间最晚」且带 EXTRA_HTTP_STATUS 的条目状态码，代表本次操作最终打到服务器的结果。
+    // 无网络请求（无任何带状态码的条目）时为 null，折叠态不显示 HTTP 标签。
+    val finalHttpStatus = entries
+        .filter { it.context?.extras?.get(LogContext.EXTRA_HTTP_STATUS) != null }
+        .maxByOrNull { it.timestamp }
+        ?.context?.extras?.get(LogContext.EXTRA_HTTP_STATUS)
+
     return LogNode.Operation(
         traceId = traceId,
         title = title,
@@ -128,6 +141,8 @@ private fun buildOperationNode(traceId: String, entries: List<LogEntry>): LogNod
         entryCount = entries.size,
         maxLevel = entries.maxOf { it.level },
         sortTimestamp = entries.maxOf { it.timestamp },
+        serverName = serverName,
+        finalHttpStatus = finalHttpStatus,
     )
 }
 
@@ -163,6 +178,10 @@ sealed interface LogNode {
         val entryCount: Int,
         val maxLevel: LogLevel,
         override val sortTimestamp: Long,
+        /** 服务器名（本地服务器记录名，含用户自定义），拿不到时为 null（如连接/认证类操作）。折叠态展示。 */
+        val serverName: String? = null,
+        /** 本次操作最终 HTTP 状态码；无网络请求时为 null。折叠态展示 HTTP 标签用。 */
+        val finalHttpStatus: String? = null,
     ) : LogNode
 
     /** 无 traceId 的独立日志（如弹幕源，本轮未接入 trace），平铺展示。 */

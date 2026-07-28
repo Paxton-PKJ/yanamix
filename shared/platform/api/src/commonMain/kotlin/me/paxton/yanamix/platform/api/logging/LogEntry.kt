@@ -38,5 +38,12 @@ data class LogContext(
          * 请求日志时写入，供日志查看器渲染成独立状态码标签（chip），无需从 message 文本解析。
          */
         const val EXTRA_HTTP_STATUS = "http.status"
+
+        /**
+         * [extras] 键：服务器显示名（如「家庭影院」）。由数据源层在记录业务操作日志时写入，来源为本地
+         * 服务器记录（[me.paxton.yanamix.datasource.api.DatasourceAuthSession.serverInfo]，含用户自定义名），
+         * 供日志查看器在操作节点折叠态渲染成服务器名标签。会话建立前的连接/认证类操作拿不到时不写入。
+         */
+        const val EXTRA_SERVER_NAME = "server.name"
     }
 }

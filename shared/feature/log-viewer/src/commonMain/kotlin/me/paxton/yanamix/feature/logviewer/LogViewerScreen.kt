@@ -205,32 +205,54 @@ private fun OperationCard(
                 .padding(12.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            // 操作头部：展开箭头 + 等级点 + 操作标题 + 请求/日志计数。
-            Row(
+            // 操作头部：两行。第一行 展开箭头 + 等级点 + 操作标题 + 时间（靠右）；
+            // 第二行（缩进对齐标题）component + HTTP 标签/状态码 + 服务器名 + 计数。
+            // 展开态不改变头部结构（本轮只优化折叠态可读性），展开内容仍在下方 if (expanded) 段。
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clickable(onClick = onToggle),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                Icon(
-                    imageVector = if (expanded) Icons.Default.KeyboardArrowDown else Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                    contentDescription = if (expanded) "收起" else "展开",
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(20.dp),
-                )
-                Box(
-                    modifier = Modifier
-                        .size(10.dp)
-                        .background(node.maxLevel.color, CircleShape),
-                )
-                Column(modifier = Modifier.weight(1f)) {
+                // 第一行：箭头 + 等级点 + 标题 + 时间
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Icon(
+                        imageVector = if (expanded) Icons.Default.KeyboardArrowDown else Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                        contentDescription = if (expanded) "收起" else "展开",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(20.dp),
+                    )
+                    Box(
+                        modifier = Modifier
+                            .size(10.dp)
+                            .background(node.maxLevel.color, CircleShape),
+                    )
                     Text(
                         text = node.title,
                         style = MaterialTheme.typography.labelLarge,
                         fontWeight = FontWeight.Bold,
                         color = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.weight(1f),
                     )
+                    Text(
+                        text = formatTimestamp(node.sortTimestamp),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+
+                // 第二行：缩进对齐标题（箭头 20dp + 间距 8dp + 等级点 10dp + 间距 8dp = 46dp）。
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 46.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
                     node.component?.let { component ->
                         Text(
                             text = component,
@@ -238,12 +260,53 @@ private fun OperationCard(
                             color = MaterialTheme.colorScheme.primary,
                         )
                     }
+
+                    // HTTP 标签 + 最终状态码：仅当操作含网络请求（finalHttpStatus 非空）时显示。
+                    // 状态码着色规则复用 LogEntryCard：2xx 绿、3xx 橙、4xx/5xx 错误色。
+                    node.finalHttpStatus?.let { statusText ->
+                        val statusCode = statusText.toIntOrNull()
+                        val statusColor = when {
+                            statusCode == null -> MaterialTheme.colorScheme.onSurfaceVariant
+                            statusCode in 200..299 -> Color(0xFF2E7D32) // Green
+                            statusCode in 300..399 -> Color(0xFFFFA726) // Orange
+                            else -> MaterialTheme.colorScheme.error
+                        }
+                        Text(
+                            text = "HTTP $statusText",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = statusColor,
+                            modifier = Modifier
+                                .background(
+                                    color = statusColor.copy(alpha = 0.15f),
+                                    shape = RoundedCornerShape(4.dp),
+                                )
+                                .padding(horizontal = 6.dp, vertical = 2.dp),
+                        )
+                    }
+
+                    // 服务器名：仅当拿得到（数据源层 session.serverInfo.serverName 非空）时显示。
+                    node.serverName?.let { serverName ->
+                        Text(
+                            text = serverName,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.secondary,
+                            modifier = Modifier
+                                .background(
+                                    color = MaterialTheme.colorScheme.secondaryContainer,
+                                    shape = RoundedCornerShape(4.dp),
+                                )
+                                .padding(horizontal = 6.dp, vertical = 2.dp),
+                        )
+                    }
+
+                    Spacer(Modifier.weight(1f))
+                    Text(
+                        text = "${node.entryCount} 条",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                 }
-                Text(
-                    text = "${node.entryCount} 条",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
             }
 
             if (expanded) {
