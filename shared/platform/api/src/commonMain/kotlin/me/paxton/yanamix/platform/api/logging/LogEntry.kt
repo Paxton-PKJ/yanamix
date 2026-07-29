@@ -67,5 +67,13 @@ data class LogContext(
 
         /** [EXTRA_CACHE_RESULT] 值：未命中缓存，本次回源联网（同一操作节点下可见其触发的 HTTP 请求）。 */
         const val CACHE_RESULT_MISS = "miss"
+
+        /**
+         * [EXTRA_CACHE_RESULT] 的 UI 派生值：陈旧命中后后台刷新已成功。
+         * 注意：此值不由缓存层写入 extras，而是由日志查看器在组装操作节点时，检测到
+         * [CACHE_RESULT_HIT_STALE] 且操作内存在 `refresh.status = success` 日志后合成，
+         * 用于把折叠态标签从「陈旧缓存·刷新中」切换为「缓存已刷新」。
+         */
+        const val CACHE_RESULT_REFRESHED = "refreshed"
     }
 }

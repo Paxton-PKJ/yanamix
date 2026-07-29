@@ -385,6 +385,9 @@ class CachingMediaRepository(
     // 使回源触发的 datasource → HTTP 日志并入同一操作节点（延迟追加，时间戳晚于操作返回时刻）。机制依赖 JVM
     // ThreadLocal.asContextElement()，当前支持 Android + Desktop；未来扩展 iOS/native 需引入 TraceIdElement 并调整
     // propagateTraceId（见 Q9-推荐）。parentTraceId 为 null 时后台刷新照常执行，日志自成独立节点（向后兼容无 trace 场景）。
+    //
+    // **刷新成功后记日志**：成功时记一条 Debug 级"后台刷新成功"日志，携带 extras["refresh.status"] = "success"，
+    // 供 UI 层识别并将该操作节点的陈旧标签从"刷新中"更新为"已刷新"（或移除标签）。
     private fun launchBackgroundRefresh(
         operation: String,
         serverId: ServerId,
@@ -397,22 +400,36 @@ class CachingMediaRepository(
             if (!shouldLaunch) return@launch
             try {
                 val result = refresh(cacheKey)
-                // 成功则静默写缓存；失败则记 Warning（陈旧数据已返回，但缓存持续陈旧影响后续请求，需告警）。
-                // 不记录 serverName（见 Q6-C）：该日志已归入父操作节点，展开后能从折叠态服务器名标签推断上下文。
-                if (result is DomainResult.Failure) {
-                    logger?.log(
-                        LogLevel.Warning,
-                        tag = cacheLogTag,
-                        message = "后台刷新失败，继续使用陈旧数据: $operation, ${result.error}",
-                        context = LogContext(
-                            component = cacheLogTag,
-                            operation = null, // 不影响父节点标题提取（见 Q8-C）
-                            extras = mapOf(
-                                "refresh.status" to "failed",
-                                "refresh.error" to result.error.toString()
+                when (result) {
+                    is DomainResult.Success -> {
+                        // 成功时记日志，标记 refresh.status = success，供 UI 层识别并更新陈旧标签为"已刷新"。
+                        logger?.log(
+                            LogLevel.Debug,
+                            tag = cacheLogTag,
+                            message = "后台刷新成功，缓存已更新: $operation",
+                            context = LogContext(
+                                component = cacheLogTag,
+                                operation = null, // 不影响父节点标题提取
+                                extras = mapOf("refresh.status" to "success")
                             )
                         )
-                    )
+                    }
+                    is DomainResult.Failure -> {
+                        // 失败则记 Warning（陈旧数据已返回，但缓存持续陈旧影响后续请求，需告警）。
+                        logger?.log(
+                            LogLevel.Warning,
+                            tag = cacheLogTag,
+                            message = "后台刷新失败，继续使用陈旧数据: $operation, ${result.error}",
+                            context = LogContext(
+                                component = cacheLogTag,
+                                operation = null, // 不影响父节点标题提取
+                                extras = mapOf(
+                                    "refresh.status" to "failed",
+                                    "refresh.error" to result.error.toString()
+                                )
+                            )
+                        )
+                    }
                 }
             } finally {
                 backgroundRefreshMutex.withLock { backgroundRefreshKeys.remove(cacheKey) }

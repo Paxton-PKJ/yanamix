@@ -296,6 +296,8 @@ private fun OperationCard(
                                 localizedAppText("命中缓存", "Cached") to MaterialTheme.colorScheme.tertiary
                             LogContext.CACHE_RESULT_HIT_STALE ->
                                 localizedAppText("陈旧缓存·刷新中", "Stale · refreshing") to MaterialTheme.colorScheme.tertiary
+                            LogContext.CACHE_RESULT_REFRESHED ->
+                                localizedAppText("缓存已刷新", "Refreshed") to MaterialTheme.colorScheme.tertiary
                             else ->
                                 localizedAppText("回源", "Network") to MaterialTheme.colorScheme.primary
                         }

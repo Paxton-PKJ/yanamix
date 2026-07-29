@@ -92,10 +92,72 @@ class BuildLogTreeTest {
         assertEquals(1, operation.children.count { it is OperationChild.Request })
     }
 
+    @Test
+    fun staleHitWithoutRefreshSuccessStaysStale() {
+        // 陈旧命中、后台刷新尚未成功：cacheResult 保持 HIT_STALE，折叠态显示「陈旧缓存·刷新中」。
+        val logs = listOf(
+            cacheResultLog(
+                timestamp = 1_000L,
+                operation = "获取继续观看",
+                cacheResult = LogContext.CACHE_RESULT_HIT_STALE,
+            ),
+        )
+
+        val operation = assertSingleOperation(buildLogTree(logs))
+
+        assertEquals(LogContext.CACHE_RESULT_HIT_STALE, operation.cacheResult)
+    }
+
+    @Test
+    fun staleHitWithRefreshSuccessBecomesRefreshed() {
+        // 陈旧命中 + 后台刷新成功（refresh.status=success）：cacheResult 合成为 REFRESHED，
+        // 折叠态标签从「陈旧缓存·刷新中」切换为「缓存已刷新」（而非直接消失）。
+        val logs = listOf(
+            LogEntry(
+                timestamp = 2_000L,
+                level = LogLevel.Debug,
+                tag = "CachingMediaRepository",
+                message = "后台刷新成功，缓存已更新: 获取继续观看",
+                context = LogContext(
+                    component = "CachingMediaRepository",
+                    operation = null,
+                    extras = mapOf("refresh.status" to "success"),
+                ),
+                traceId = "trace-1",
+            ),
+            cacheResultLog(
+                timestamp = 1_000L,
+                operation = "获取继续观看",
+                cacheResult = LogContext.CACHE_RESULT_HIT_STALE,
+            ),
+        )
+
+        val operation = assertSingleOperation(buildLogTree(logs))
+
+        assertEquals(LogContext.CACHE_RESULT_REFRESHED, operation.cacheResult)
+    }
+
     private fun assertSingleOperation(nodes: List<LogNode>): LogNode.Operation {
         assertEquals(1, nodes.size)
         return nodes.first() as LogNode.Operation
     }
+
+    private fun cacheResultLog(
+        timestamp: Long,
+        operation: String,
+        cacheResult: String,
+    ): LogEntry = LogEntry(
+        timestamp = timestamp,
+        level = LogLevel.Debug,
+        tag = "CachingMediaRepository",
+        message = "$operation：缓存结果 $cacheResult",
+        context = LogContext(
+            component = "CachingMediaRepository",
+            operation = operation,
+            extras = mapOf(LogContext.EXTRA_CACHE_RESULT to cacheResult),
+        ),
+        traceId = "trace-1",
+    )
 
     private fun businessLog(
         timestamp: Long,

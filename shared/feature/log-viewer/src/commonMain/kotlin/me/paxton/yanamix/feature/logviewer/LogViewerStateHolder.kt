@@ -134,8 +134,20 @@ private fun buildOperationNode(traceId: String, entries: List<LogEntry>): LogNod
 
     // 缓存结果：由缓存层（CachingMediaRepository）写入业务日志的 extras[EXTRA_CACHE_RESULT]。
     // 取首个非空即可——一次操作只记一条缓存结果日志（命中/回源）。不走缓存的操作无此项，折叠态不显示缓存标签。
+    // 特殊处理陈旧缓存：若操作内既有 CACHE_RESULT_HIT_STALE（陈旧命中），又有 refresh.status=success（后台刷新成功），
+    // 则合成 CACHE_RESULT_REFRESHED，使"陈旧缓存·刷新中"标签在刷新成功后切换为"缓存已刷新"。
     val cacheResult = entries.firstNotNullOfOrNull {
         it.context?.extras?.get(LogContext.EXTRA_CACHE_RESULT)
+    }.let { initialCacheResult ->
+        if (initialCacheResult == LogContext.CACHE_RESULT_HIT_STALE) {
+            // 检查操作内是否有刷新成功日志（extras["refresh.status"] == "success"）
+            val refreshSucceeded = entries.any {
+                it.context?.extras?.get("refresh.status") == "success"
+            }
+            if (refreshSucceeded) LogContext.CACHE_RESULT_REFRESHED else initialCacheResult
+        } else {
+            initialCacheResult
+        }
     }
 
     return LogNode.Operation(
