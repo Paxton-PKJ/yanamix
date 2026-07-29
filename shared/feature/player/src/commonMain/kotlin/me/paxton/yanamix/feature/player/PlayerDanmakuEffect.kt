@@ -22,7 +22,9 @@ import me.paxton.yanamix.data.danmaku.DanmakuUseCase
 import me.paxton.yanamix.domain.error.DomainResult
 import me.paxton.yanamix.domain.id.MediaRef
 import me.paxton.yanamix.platform.api.logging.AppLogger
+import me.paxton.yanamix.platform.api.logging.LogContext
 import me.paxton.yanamix.platform.api.logging.LogLevel
+import me.paxton.yanamix.platform.api.logging.withNewTrace
 import me.paxton.yanamix.ui.foundation.i18n.localizedAppText
 import me.paxton.yanamix.ui.foundation.text.rememberFontFamilyFromFile
 import me.paxton.yanamix.videoplayer.api.MediaPlayer
@@ -98,7 +100,16 @@ internal fun rememberPlayerDanmakuController(
                     danmakuState.repopulate(outcome.danmaku, lastKnownPositionMs, enterFromRightEdge = true)
                     showLoadedNotice(outcome.danmaku.size)
                     panelState.updateMatchInfo(outcome.sourceName, outcome.animeTitle, outcome.danmaku.size)
-                    logger?.log(LogLevel.Info, TAG, "弹幕已注入渲染层: count=${outcome.danmaku.size}, source=${outcome.sourceName}, anime=${outcome.animeTitle}")
+                    // 将「注入」日志包入独立 trace：该日志在 resolve() 返回后由 UI 层记录，本无 traceId 会平铺；
+                    // 包一层 withNewTrace 使其在日志查看器里成为独立「注入弹幕」操作节点。
+                    withNewTrace {
+                        logger?.log(
+                            LogLevel.Info,
+                            TAG,
+                            "弹幕已注入渲染层: count=${outcome.danmaku.size}, source=${outcome.sourceName}, anime=${outcome.animeTitle}",
+                            context = LogContext(component = TAG, operation = "注入弹幕"),
+                        )
+                    }
                 }
                 is DomainResult.Failure -> {
                     resolvedDanmaku = emptyList()

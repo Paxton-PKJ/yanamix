@@ -55,6 +55,43 @@ class BuildLogTreeTest {
         assertNull(operation.serverName)
     }
 
+    @Test
+    fun danmakuLogsWithTraceGroupIntoOperationWithRequestChild() {
+        // 弹幕接入 trace 后：一次弹幕操作的业务日志（同 traceId、无 requestId）与其 HTTP 日志
+        // （同 traceId + requestId）应聚为一个操作节点，HTTP 聚成一个请求子节点，不再平铺裸 HTTP。
+        val logs = listOf(
+            LogEntry(
+                timestamp = 2_000L,
+                level = LogLevel.Verbose,
+                tag = "DandanplayClient",
+                message = "GET https://api.dandanplay.net/api/v2/search/anime → 200",
+                context = LogContext(
+                    component = "DandanplayClient",
+                    operation = "HTTP请求",
+                    extras = mapOf(LogContext.EXTRA_HTTP_STATUS to "200"),
+                ),
+                traceId = "danmaku-trace-1",
+                requestId = "danmaku-req-1",
+            ),
+            LogEntry(
+                timestamp = 1_000L,
+                level = LogLevel.Info,
+                tag = "DanmakuUseCase",
+                message = "源=弹弹play 命中",
+                context = LogContext(component = "DanmakuUseCase", operation = "自动匹配弹幕"),
+                traceId = "danmaku-trace-1",
+            ),
+        )
+
+        val operation = assertSingleOperation(buildLogTree(logs))
+
+        assertEquals("200", operation.finalHttpStatus)
+        assertNull(operation.serverName)
+        // 一条业务日志 + 一个请求子节点。
+        assertEquals(2, operation.children.size)
+        assertEquals(1, operation.children.count { it is OperationChild.Request })
+    }
+
     private fun assertSingleOperation(nodes: List<LogNode>): LogNode.Operation {
         assertEquals(1, nodes.size)
         return nodes.first() as LogNode.Operation

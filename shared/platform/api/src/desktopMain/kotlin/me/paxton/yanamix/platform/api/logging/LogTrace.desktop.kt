@@ -27,3 +27,18 @@ actual suspend fun <T> withNewRequest(block: suspend () -> T): T {
 actual fun currentTraceId(): String? = traceIdThreadLocal.get()
 
 actual fun currentRequestId(): String? = requestIdThreadLocal.get()
+
+// 同步设入 traceId/requestId ThreadLocal 执行 block，结束后恢复原值（支持嵌套/复用）。
+// 不新建 id：用调用方从请求 attributes 显式取出的可靠值，修复 Ktor 拦截器读不到镜像的问题。
+actual fun <T> withTraceContext(traceId: String?, requestId: String?, block: () -> T): T {
+    val prevTrace = traceIdThreadLocal.get()
+    val prevRequest = requestIdThreadLocal.get()
+    traceIdThreadLocal.set(traceId)
+    requestIdThreadLocal.set(requestId)
+    try {
+        return block()
+    } finally {
+        traceIdThreadLocal.set(prevTrace)
+        requestIdThreadLocal.set(prevRequest)
+    }
+}

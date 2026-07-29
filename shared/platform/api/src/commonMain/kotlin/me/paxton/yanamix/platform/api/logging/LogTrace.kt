@@ -28,3 +28,14 @@ expect suspend fun <T> withNewRequest(block: suspend () -> T): T
 expect fun currentTraceId(): String?
 
 expect fun currentRequestId(): String?
+
+/**
+ * 在给定的 trace / request 上下文中同步执行 [block]（不新建 id，用传入值）。
+ * 用途：HTTP 日志在 Ktor HttpSend 拦截器里记录，而拦截器可能运行在脱离业务协程的作用域
+ * （如 launch(NonCancellable) 里的上报），导致 asContextElement 的 ThreadLocal 镜像失效、
+ * currentTraceId() 读到 null。改由调用方在能确定 id 的地方（execute 内经请求 attributes 传递）
+ * 显式取出 traceId/requestId，用本函数临时设入 ThreadLocal 后再调 logger.log()，
+ * 使 StorageBackedLogger 的同步捕获能拿到正确值。非 suspend：捕获在 log() 内同步完成。
+ */
+expect fun <T> withTraceContext(traceId: String?, requestId: String?, block: () -> T): T
+

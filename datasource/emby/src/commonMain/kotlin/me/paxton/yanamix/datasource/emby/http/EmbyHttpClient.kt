@@ -156,7 +156,28 @@ internal class EmbyHttpClient(
             // 请求子节点，重定向跳转可见。logger 为空时不装拦截器（测试/无日志场景）。
             if (logger != null) {
                 client.plugin(HttpSend).intercept { requestBuilder ->
-                    val call = execute(requestBuilder)
+                    // 传输层失败（连接超时/被拒、DNS 解析失败、TLS 握手失败、socket 超时等）会在 execute()
+                    // 内即抛异常。原实现把日志写在 execute() 之后，这类「请求已发起但未拿到响应」的失败便完全
+                    // 不写 HTTP 日志——外层 EmbyHttpClient.execute 又把异常 catch 成 Failure，操作照常走完，
+                    // 于是日志查看器里该操作节点看不到任何网络请求子节点（本次修复的根因）。这里在异常向上抛出
+                    // 前补记一条失败 HTTP 日志，使失败请求也能挂到操作节点下、失败原因显式可见（AGENTS：错误应
+                    // 显式暴露、区分网络失败/超时/状态码错误）。不吞异常、不改重定向/重试/超时逻辑；成功路径不变。
+                    // 失败无 HTTP 状态码，故不写 extras[EXTRA_HTTP_STATUS]（展示层不渲染状态码 chip，符合事实）。
+                    val call = try {
+                        execute(requestBuilder)
+                    } catch (error: Throwable) {
+                        logger.log(
+                            LogLevel.Warning,
+                            tag = "EmbyHttpClient",
+                            message = "${requestBuilder.method.value} ${requestBuilder.url.buildString()} → 请求失败: ${error.message ?: error::class.simpleName}",
+                            cause = error,
+                            context = LogContext(
+                                component = "EmbyHttpClient",
+                                operation = "HTTP请求",
+                            ),
+                        )
+                        throw error
+                    }
                     val method = call.request.method.value
                     val url = call.request.url.toString()
                     val status = call.response.status.value
