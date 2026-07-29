@@ -132,6 +132,12 @@ private fun buildOperationNode(traceId: String, entries: List<LogEntry>): LogNod
         .maxByOrNull { it.timestamp }
         ?.context?.extras?.get(LogContext.EXTRA_HTTP_STATUS)
 
+    // 缓存结果：由缓存层（CachingMediaRepository）写入业务日志的 extras[EXTRA_CACHE_RESULT]。
+    // 取首个非空即可——一次操作只记一条缓存结果日志（命中/回源）。不走缓存的操作无此项，折叠态不显示缓存标签。
+    val cacheResult = entries.firstNotNullOfOrNull {
+        it.context?.extras?.get(LogContext.EXTRA_CACHE_RESULT)
+    }
+
     return LogNode.Operation(
         traceId = traceId,
         title = title,
@@ -140,9 +146,10 @@ private fun buildOperationNode(traceId: String, entries: List<LogEntry>): LogNod
         children = children,
         entryCount = entries.size,
         maxLevel = entries.maxOf { it.level },
-        sortTimestamp = entries.maxOf { it.timestamp },
+        sortTimestamp = entries.minOf { it.timestamp },
         serverName = serverName,
         finalHttpStatus = finalHttpStatus,
+        cacheResult = cacheResult,
     )
 }
 
@@ -182,6 +189,7 @@ sealed interface LogNode {
         val serverName: String? = null,
         /** 本次操作最终 HTTP 状态码；无网络请求时为 null。折叠态展示 HTTP 标签用。 */
         val finalHttpStatus: String? = null,
+        val cacheResult: String? = null,
     ) : LogNode
 
     /** 无 traceId 的独立日志（如弹幕源，本轮未接入 trace），平铺展示。 */

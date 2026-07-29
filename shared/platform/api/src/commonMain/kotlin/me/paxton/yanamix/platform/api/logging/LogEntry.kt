@@ -45,5 +45,27 @@ data class LogContext(
          * 供日志查看器在操作节点折叠态渲染成服务器名标签。会话建立前的连接/认证类操作拿不到时不写入。
          */
         const val EXTRA_SERVER_NAME = "server.name"
+
+        /**
+         * [extras] 键：本次数据加载的缓存结果。由缓存层（CachingMediaRepository）在走缓存的方法里写入，
+         * 供日志查看器在操作节点折叠态渲染成缓存标签（chip），并据此区分「走缓存」与「回源联网」。
+         * 取值见 [CACHE_RESULT_HIT_FRESH] / [CACHE_RESULT_HIT_STALE] / [CACHE_RESULT_MISS]。
+         * 不走缓存的方法（如 collectionCounts/details/search）不写入，折叠态不显示缓存标签。
+         */
+        const val EXTRA_CACHE_RESULT = "cache.result"
+
+        /** [EXTRA_CACHE_RESULT] 值：命中缓存且数据新鲜（未过 TTL），本次未发起任何网络请求。 */
+        const val CACHE_RESULT_HIT_FRESH = "hit_fresh"
+
+        /**
+         * [EXTRA_CACHE_RESULT] 值：命中缓存但数据已过期，立即返回旧数据、同时后台独立刷新。
+         * 后台刷新协程携带本次操作的 traceId（通过 withTraceId 显式传播），故其触发的 datasource →
+         * HTTP 日志会并入本操作节点（延迟追加），而非另起独立节点——日志查看器展开时可见「陈旧缓存返回 +
+         * 后台回源请求」两类日志交织在同一操作节点内（回源请求时间戳晚于陈旧缓存日志，符合因果顺序）。
+         */
+        const val CACHE_RESULT_HIT_STALE = "hit_stale"
+
+        /** [EXTRA_CACHE_RESULT] 值：未命中缓存，本次回源联网（同一操作节点下可见其触发的 HTTP 请求）。 */
+        const val CACHE_RESULT_MISS = "miss"
     }
 }

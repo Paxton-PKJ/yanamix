@@ -47,6 +47,7 @@ import me.paxton.yanamix.platform.api.logging.LogEntry
 import me.paxton.yanamix.platform.api.logging.LogLevel
 import me.paxton.yanamix.ui.foundation.component.YanamixDialog
 import me.paxton.yanamix.ui.foundation.component.YanamixDialogActions
+import me.paxton.yanamix.ui.foundation.i18n.localizedAppText
 import me.paxton.yanamix.ui.foundation.icon.MingCuteIcons
 
 @Composable
@@ -279,6 +280,33 @@ private fun OperationCard(
                             modifier = Modifier
                                 .background(
                                     color = statusColor.copy(alpha = 0.15f),
+                                    shape = RoundedCornerShape(4.dp),
+                                )
+                                .padding(horizontal = 6.dp, vertical = 2.dp),
+                        )
+                    }
+
+                    // 缓存标签（chip）：由缓存层 CachingMediaRepository 写入 extras[EXTRA_CACHE_RESULT]，
+                    // 冒泡到操作节点。放在服务器名之前；折叠态即可见（本 Row 在 if (expanded) 之前），使用户
+                    // 无需展开就能区分「命中缓存（新鲜/陈旧）」与「回源联网」。命中用中性柔和色（tertiary），
+                    // 回源用强调色（primary）——回源不是错误，故不用错误色。不走缓存的操作 cacheResult 为 null，不显示。
+                    node.cacheResult?.let { cacheResult ->
+                        val (cacheLabel, cacheColor) = when (cacheResult) {
+                            LogContext.CACHE_RESULT_HIT_FRESH ->
+                                localizedAppText("命中缓存", "Cached") to MaterialTheme.colorScheme.tertiary
+                            LogContext.CACHE_RESULT_HIT_STALE ->
+                                localizedAppText("陈旧缓存·刷新中", "Stale · refreshing") to MaterialTheme.colorScheme.tertiary
+                            else ->
+                                localizedAppText("回源", "Network") to MaterialTheme.colorScheme.primary
+                        }
+                        Text(
+                            text = cacheLabel,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = cacheColor,
+                            modifier = Modifier
+                                .background(
+                                    color = cacheColor.copy(alpha = 0.15f),
                                     shape = RoundedCornerShape(4.dp),
                                 )
                                 .padding(horizontal = 6.dp, vertical = 2.dp),

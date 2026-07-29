@@ -134,4 +134,81 @@ class LogTracePropagationTest {
         }
         assertEquals(3, seen.map { it.traceId }.toSet().size, "三个并发操作应有三个不同 traceId")
     }
+
+    @Test
+    fun nestedWithNewTraceReusesOuterTraceId() = kotlinx.coroutines.test.runTest {
+        // 验证「有则复用」语义：CachingMediaRepository 先开 trace，下游 TracingMediaDatasource 再包一层
+        // withNewTrace，应复用外层 traceId（缓存日志与其触发的 HTTP 聚到同一操作节点）。
+        val seen = mutableListOf<Seen>()
+        val logger = CapturingLogger(seen)
+
+        var outerTraceId: String? = null
+        var innerTraceId: String? = null
+        withNewTrace {
+            outerTraceId = currentTraceId()
+            logger.log(LogLevel.Debug, "CachingMediaRepository", "获取推荐内容：未命中缓存，回源联网")
+            // 模拟下游 datasource 再包一层 withNewTrace
+            withNewTrace {
+                innerTraceId = currentTraceId()
+                logger.log(LogLevel.Debug, "EmbyDatasource", "获取推荐内容")
+            }
+        }
+
+        assertNotNull(outerTraceId)
+        assertEquals(outerTraceId, innerTraceId, "嵌套 withNewTrace 应复用外层 traceId")
+        assertEquals(2, seen.size)
+        assertTrue(seen.all { it.traceId == outerTraceId }, "所有日志应共享同一 traceId")
+    }
+
+    @Test
+    fun withTraceIdAdoptsGivenTraceId() = kotlinx.coroutines.test.runTest {
+        // 验证 withTraceId 无条件采用传入 traceId（用于把父 trace 显式传播进独立 scope.launch 协程）。
+        val seen = mutableListOf<Seen>()
+        val logger = CapturingLogger(seen)
+
+        val parentTraceId = "parent-trace-123"
+        withTraceId(parentTraceId) {
+            logger.log(LogLevel.Debug, "BackgroundRefresh", "后台刷新中")
+            assertEquals(parentTraceId, currentTraceId(), "withTraceId 内应读到传入的 traceId")
+        }
+
+        assertEquals(1, seen.size)
+        assertEquals(parentTraceId, seen.single().traceId, "日志应捕获到传入的 traceId")
+    }
+
+    @Test
+    fun withTraceIdNullMeansNoTraceContext() = kotlinx.coroutines.test.runTest {
+        // withTraceId(null) 等价于「无 trace 上下文」执行（向后兼容无 trace 场景）。
+        val seen = mutableListOf<Seen>()
+        val logger = CapturingLogger(seen)
+
+        withTraceId(null) {
+            logger.log(LogLevel.Debug, "BackgroundRefresh", "无 trace 后台刷新")
+            assertNull(currentTraceId(), "withTraceId(null) 内 currentTraceId() 应为 null")
+        }
+
+        assertEquals(1, seen.size)
+        assertNull(seen.single().traceId, "日志应捕获到 null traceId")
+    }
+
+    @Test
+    fun nestedWithNewTraceInsideWithTraceIdReusesGivenTraceId() = kotlinx.coroutines.test.runTest {
+        // 验证 withTraceId 与 withNewTrace「有则复用」组合：后台刷新协程先用 withTraceId 设入父 trace，
+        // 下游 datasource 的 withNewTrace 应复用它（使回源 HTTP 日志并入陈旧命中节点）。
+        val seen = mutableListOf<Seen>()
+        val logger = CapturingLogger(seen)
+
+        val parentTraceId = "stale-hit-trace-456"
+        withTraceId(parentTraceId) {
+            logger.log(LogLevel.Debug, "BackgroundRefresh", "后台刷新：开始回源")
+            // 模拟下游 datasource 包 withNewTrace
+            withNewTrace {
+                logger.log(LogLevel.Debug, "EmbyDatasource", "获取推荐内容")
+                assertEquals(parentTraceId, currentTraceId(), "嵌套 withNewTrace 应复用 withTraceId 传入的 traceId")
+            }
+        }
+
+        assertEquals(2, seen.size)
+        assertTrue(seen.all { it.traceId == parentTraceId }, "所有日志应共享 withTraceId 传入的 traceId")
+    }
 }

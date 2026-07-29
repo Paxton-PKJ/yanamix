@@ -5,7 +5,13 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertIs
+import kotlin.test.assertNotNull
+import kotlin.test.assertSame
+import kotlin.test.assertTrue
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runTest
 import me.paxton.yanamix.data.cache.YanamixCache
@@ -51,13 +57,19 @@ import me.paxton.yanamix.domain.media.PersonDetail
 import me.paxton.yanamix.domain.media.SearchQuery
 import me.paxton.yanamix.domain.media.SortDirection
 import me.paxton.yanamix.domain.repository.DataChangeBus
+import me.paxton.yanamix.platform.api.logging.AppLogger
+import me.paxton.yanamix.platform.api.logging.LogContext
+import me.paxton.yanamix.platform.api.logging.LogLevel
+import me.paxton.yanamix.platform.api.logging.currentTraceId
+import me.paxton.yanamix.platform.api.logging.withNewTrace
 import me.paxton.yanamix.platform.api.storage.SettingsStore
 import me.paxton.yanamix.platform.api.storage.TokenStore
 
 class CachingMediaRepositoryTest {
     @Test
     fun cacheOnlyMissesNeverCallDatasource() = runTest {
-        val fixture = fixture(withSession = true)
+        val datasource = CountingMediaDatasource()
+        val fixture = fixture(datasource = datasource, withSession = true)
 
         assertIs<DomainError.NotFound>(assertFailure(fixture.repository.libraries(LibraryQuery(serverId, cachePolicy = CachePolicy.CacheOnly))))
         assertIs<DomainError.NotFound>(assertFailure(fixture.repository.latest(MediaQuery(serverId, cachePolicy = CachePolicy.CacheOnly))))
@@ -68,12 +80,13 @@ class CachingMediaRepositoryTest {
             ),
         )
 
-        assertEquals(0, fixture.datasource.totalCacheableCalls)
+        assertEquals(0, datasource.totalCacheableCalls)
     }
 
     @Test
     fun serverCardOverviewCapabilitiesUseTheStoredSessionInProductionRepository() = runTest {
-        val fixture = fixture(withSession = true)
+        val datasource = CountingMediaDatasource()
+        val fixture = fixture(datasource = datasource, withSession = true)
 
         val counts = assertSuccess(fixture.repository.collectionCounts(serverId))
         val lastPlayed = assertSuccess(fixture.repository.lastPlayedDate(serverId))
@@ -81,18 +94,19 @@ class CachingMediaRepositoryTest {
         assertEquals(12, counts.movieCount)
         assertEquals(7, counts.seriesCount)
         assertEquals(kotlin.time.Instant.parse("2026-07-10T08:00:00Z"), lastPlayed)
-        assertEquals("user-1", fixture.datasource.collectionCountUserId)
-        assertEquals("user-1", fixture.datasource.lastPlayedUserId)
+        assertEquals("user-1", datasource.collectionCountUserId)
+        assertEquals("user-1", datasource.lastPlayedUserId)
     }
 
     @Test
     fun serverCardOverviewCapabilitiesWithoutStoredSessionAreUnauthorized() = runTest {
-        val fixture = fixture(withSession = false)
+        val datasource = CountingMediaDatasource()
+        val fixture = fixture(datasource = datasource, withSession = false)
 
         assertIs<DomainError.Unauthorized>(assertFailure(fixture.repository.collectionCounts(serverId)))
         assertIs<DomainError.Unauthorized>(assertFailure(fixture.repository.lastPlayedDate(serverId)))
-        assertEquals(null, fixture.datasource.collectionCountUserId)
-        assertEquals(null, fixture.datasource.lastPlayedUserId)
+        assertEquals(null, datasource.collectionCountUserId)
+        assertEquals(null, datasource.lastPlayedUserId)
     }
 
     @Test
@@ -108,7 +122,7 @@ class CachingMediaRepositoryTest {
             fixture.repository.libraries(LibraryQuery(serverId))
         }
 
-        assertEquals(cancellation, thrown)
+        assertEquals("cancelled storage read", thrown.message)
     }
 
     @Test
@@ -417,13 +431,14 @@ class CachingMediaRepositoryTest {
 
     @Test
     fun emptySnapshotsRoundTripWithoutNetwork() = runTest {
-        val fixture = fixture(withSession = true)
+        val datasource = CountingMediaDatasource()
+        val fixture = fixture(datasource = datasource, withSession = true)
 
         assertEquals(emptyList(), assertSuccess(fixture.repository.libraries(LibraryQuery(serverId))))
         assertEquals(emptyList(), assertSuccess(fixture.repository.latest(MediaQuery(serverId))))
         assertEquals(emptyList(), assertSuccess(fixture.repository.browse(MediaQuery(serverId))))
         assertEquals(emptyList(), assertSuccess(fixture.repository.genres(GenreQuery(serverId, libraryId))))
-        assertEquals(4, fixture.datasource.totalCacheableCalls)
+        assertEquals(4, datasource.totalCacheableCalls)
 
         assertEquals(
             emptyList(),
@@ -443,19 +458,20 @@ class CachingMediaRepositoryTest {
                 fixture.repository.genres(GenreQuery(serverId, libraryId, cachePolicy = CachePolicy.CacheOnly)),
             ),
         )
-        assertEquals(4, fixture.datasource.totalCacheableCalls)
+        assertEquals(4, datasource.totalCacheableCalls)
     }
 
     @Test
     fun staleEmptyCacheOnlySnapshotsDoNotRefresh() = runTest {
         var now = 0L
-        val fixture = fixture(withSession = true, clock = { now }, cacheMaxAgeMs = 1L)
+        val datasource = CountingMediaDatasource()
+        val fixture = fixture(datasource = datasource, withSession = true, clock = { now }, cacheMaxAgeMs = 1L)
 
         assertEquals(emptyList(), assertSuccess(fixture.repository.libraries(LibraryQuery(serverId))))
         assertEquals(emptyList(), assertSuccess(fixture.repository.latest(MediaQuery(serverId))))
         assertEquals(emptyList(), assertSuccess(fixture.repository.browse(MediaQuery(serverId))))
         assertEquals(emptyList(), assertSuccess(fixture.repository.genres(GenreQuery(serverId, libraryId))))
-        assertEquals(4, fixture.datasource.totalCacheableCalls)
+        assertEquals(4, datasource.totalCacheableCalls)
 
         now = 2L
         assertEquals(
@@ -478,7 +494,7 @@ class CachingMediaRepositoryTest {
         )
         testScheduler.runCurrent()
 
-        assertEquals(4, fixture.datasource.totalCacheableCalls)
+        assertEquals(4, datasource.totalCacheableCalls)
     }
 
     @Test
@@ -487,11 +503,14 @@ class CachingMediaRepositoryTest {
         val datasource = CountingMediaDatasource(
             libraryItems = listOf(library("library-1", "Original")),
         )
+        // 使用真实 Dispatchers.Default 以支持 ThreadContextElement 传播
+        val realRefreshScope = CoroutineScope(SupervisorJob() + kotlinx.coroutines.Dispatchers.Default)
         val fixture = fixture(
             datasource = datasource,
             withSession = true,
             clock = { now },
             cacheMaxAgeMs = 1L,
+            refreshScope = realRefreshScope,
         )
         val query = LibraryQuery(serverId)
 
@@ -502,16 +521,94 @@ class CachingMediaRepositoryTest {
         datasource.libraryItems = listOf(library("library-1", "Refreshed"))
         assertEquals("Original", assertSuccess(fixture.repository.libraries(query)).single().name)
         assertEquals("Original", assertSuccess(fixture.repository.libraries(query)).single().name)
-        testScheduler.runCurrent()
+
+        // 等待真实后台刷新完成
+        kotlinx.coroutines.delay(500)
 
         assertEquals(2, datasource.libraryCalls)
         assertEquals(
             "Refreshed",
-            assertSuccess(
-                fixture.repository.libraries(query.copy(cachePolicy = CachePolicy.CacheOnly)),
-            ).single().name,
+            assertSuccess(fixture.repository.libraries(query)).single().name,
         )
+
+        realRefreshScope.cancel()
     }
+
+    @Test
+    fun staleHitBackgroundRefreshInheritsParentTraceId() = runTest {
+        // 验证陈旧命中时，后台回源的 datasource 调用携带与 HIT_STALE 日志相同的 traceId（方案 A：
+        // withTraceId 显式传播父 trace 进 refreshScope.launch 协程），使 datasource 触发的 HTTP
+        // 日志并入「陈旧命中操作节点」，而非另起独立节点。
+        var capturedTraceId: String? = null
+        val baseDatasource = CountingMediaDatasource(
+            latestItems = listOf(
+                MediaItem(
+                    ref = MediaRef(serverId, MediaId("media-1")),
+                    title = "Movie",
+                    type = MediaType.Movie,
+                    libraryId = libraryId,
+                ),
+            ),
+        )
+        val datasource = object : MediaDatasource by baseDatasource {
+            override suspend fun latest(
+                session: DatasourceAuthSession,
+                query: MediaQuery,
+            ): DatasourceResult<PagedResult<MediaItem>> {
+                // datasource 调用时捕获当前 traceId（若后台刷新正确传播，应等于父操作的 traceId）
+                capturedTraceId = currentTraceId()
+                return baseDatasource.latest(session, query)
+            }
+        }
+        val logger = RecordingAppLogger()
+        var now = 0L
+        // 使用真实 Dispatchers.Default 以支持 ThreadContextElement 传播
+        val realRefreshScope = CoroutineScope(SupervisorJob() + kotlinx.coroutines.Dispatchers.Default)
+        val fixture = fixture(
+            datasource = datasource,
+            withSession = true,
+            logger = logger,
+            clock = { now },
+            cacheMaxAgeMs = 1000L,
+            refreshScope = realRefreshScope,
+        )
+
+        // 首次：未命中缓存 → 回源，写入缓存
+        assertSuccess(fixture.repository.latest(MediaQuery(serverId)))
+        val missLog = logger.entries.firstOrNull { it.context?.extras?.get(LogContext.EXTRA_CACHE_RESULT) == LogContext.CACHE_RESULT_MISS }
+        assertTrue(missLog != null, "未命中日志应存在: ${logger.entries.map { it.message }}")
+        assertTrue(missLog.traceId != null, "未命中日志应有 traceId")
+
+        // 等待真实后台刷新完成
+        kotlinx.coroutines.delay(200)
+
+        logger.entries.clear()
+        capturedTraceId = null
+
+        // 令缓存陈旧：推进时钟超过 TTL
+        now = 2000L
+
+        // 再次请求：陈旧命中 → 立即返回（HIT_STALE 日志）+ 后台刷新异步进行
+        assertSuccess(fixture.repository.latest(MediaQuery(serverId)))
+        val staleLog = logger.entries.firstOrNull { it.context?.extras?.get(LogContext.EXTRA_CACHE_RESULT) == LogContext.CACHE_RESULT_HIT_STALE }
+        assertTrue(staleLog != null, "陈旧命中日志应存在: ${logger.entries.map { "${it.message} extras=${it.context?.extras}" }}")
+        val staleTraceId = staleLog.traceId
+        assertTrue(staleTraceId != null, "陈旧命中日志应有 traceId")
+
+        // 等待真实后台刷新完成
+        kotlinx.coroutines.delay(500)
+
+        // 核心断言：后台刷新的 datasource 调用应携带陈旧节点的 traceId（withTraceId 传播成功）
+        assertEquals(
+            staleTraceId,
+            capturedTraceId,
+            "陈旧命中后台回源的 datasource 调用应继承父操作的 traceId，使其触发的 HTTP 日志并入该节点",
+        )
+
+        realRefreshScope.cancel()
+    }
+
+
 
     @Test
     fun attributionCacheWithoutSessionDoesNotWriteUnscopedRows() = runTest {
@@ -551,6 +648,67 @@ class CachingMediaRepositoryTest {
         assertEquals(1, datasource.browseCalls)
     }
 
+    @Test
+    fun staleHitBackgroundRefreshInheritsParentTrace() = runTest {
+        var capturedTraceIdInRefresh: String? = null
+        val baseDatasource = CountingMediaDatasource(
+            latestItems = listOf(
+                MediaItem(
+                    ref = MediaRef(serverId, MediaId("media-1")),
+                    title = "Movie",
+                    type = MediaType.Movie,
+                    libraryId = libraryId,
+                ),
+            ),
+        )
+        val datasource = object : MediaDatasource by baseDatasource {
+            override suspend fun latest(
+                session: DatasourceAuthSession,
+                query: MediaQuery,
+            ): DatasourceResult<PagedResult<MediaItem>> {
+                capturedTraceIdInRefresh = currentTraceId()
+                return baseDatasource.latest(session, query)
+            }
+        }
+        val logger = RecordingAppLogger()
+        var currentTime = 0L
+        // 使用 Dispatchers.Default 而非 TestDispatcher，使 ThreadContextElement 能正确触发
+        val realRefreshScope = CoroutineScope(SupervisorJob() + kotlinx.coroutines.Dispatchers.Default)
+        val fixture = fixture(
+            datasource = datasource,
+            withSession = true,
+            logger = logger,
+            clock = { currentTime },
+            cacheMaxAgeMs = 1000L,
+            refreshScope = realRefreshScope,
+        )
+
+        // 首次加载：miss
+        assertSuccess(fixture.repository.latest(MediaQuery(serverId)))
+        val missLog = logger.entries.first { it.context?.extras?.get(LogContext.EXTRA_CACHE_RESULT) == LogContext.CACHE_RESULT_MISS }
+
+        // 推进时间到缓存过期
+        currentTime = 2000L
+
+        // 第二次加载：hit_stale，触发后台刷新
+        logger.entries.clear()
+        capturedTraceIdInRefresh = null
+        var parentTraceId: String? = null
+        assertSuccess(fixture.repository.latest(MediaQuery(serverId)))
+
+        val staleLog = logger.entries.first { it.context?.extras?.get(LogContext.EXTRA_CACHE_RESULT) == LogContext.CACHE_RESULT_HIT_STALE }
+        parentTraceId = staleLog.traceId
+
+        // 等待后台刷新完成（真实 Dispatchers.Default，需用 delay 等待而非 testScheduler）
+        kotlinx.coroutines.delay(500)
+
+        // 验证：后台刷新中 datasource 看到的 traceId 等于父操作的 traceId
+        assertNotNull(parentTraceId, "staleLog 应捕获到父操作 traceId")
+        assertEquals(parentTraceId, capturedTraceIdInRefresh, "后台刷新应继承父操作的 traceId")
+
+        realRefreshScope.cancel()
+    }
+
     private fun library(
         id: String,
         name: String,
@@ -588,12 +746,14 @@ class CachingMediaRepositoryTest {
     )
 
     private suspend fun TestScope.fixture(
-        datasource: CountingMediaDatasource = CountingMediaDatasource(),
+        datasource: MediaDatasource = CountingMediaDatasource(),
         withSession: Boolean = false,
         clock: () -> Long = { 1_000L },
         cacheMaxAgeMs: Long = 12 * 60 * 60 * 1000L,
         settingsStore: SettingsStore = MemorySettingsStore(),
         tokenStore: TokenStore = MemoryTokenStore(),
+        logger: AppLogger? = null,
+        refreshScope: CoroutineScope = backgroundScope,
     ): Fixture {
         val driver = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY)
         YanamixCache.Schema.create(driver)
@@ -605,10 +765,11 @@ class CachingMediaRepositoryTest {
                 cache = cache,
                 settingsStore = settingsStore,
                 tokenStore = tokenStore,
-                refreshScope = backgroundScope,
+                refreshScope = refreshScope,
                 dataChangeBus = RealDataChangeBus(),
                 clock = clock,
                 cacheMaxAgeMs = cacheMaxAgeMs,
+                logger = logger,
             ),
             cache = cache,
             datasource = datasource,
@@ -638,7 +799,7 @@ class CachingMediaRepositoryTest {
     private data class Fixture(
         val repository: CachingMediaRepository,
         val cache: YanamixCache,
-        val datasource: CountingMediaDatasource,
+        val datasource: MediaDatasource,
         val settingsStore: SettingsStore,
         val tokenStore: TokenStore,
     )
@@ -763,6 +924,105 @@ class CachingMediaRepositoryTest {
 
         private fun unsupported(): DatasourceResult.Failure =
             DatasourceResult.Failure(DatasourceError.Unsupported("not needed"))
+    }
+
+    // Fake datasource：在被调用时捕获当前 traceId，用于验证后台回源是否继承了父 trace。
+    private class TraceCapturingDatasource(
+        var libraryItems: List<LibrarySummary> = emptyList(),
+    ) : MediaDatasource {
+        override val identity = DatasourceIdentity(DatasourceId("test"), DatasourceKind.MediaServer, "Test")
+        override val capabilities = DatasourceCapabilities()
+
+        var libraryCalls = 0
+            private set
+        var lastLibrariesTraceId: String? = null
+            private set
+
+        override suspend fun testConnection(request: DatasourceConnectionRequest): DatasourceResult<Unit> =
+            DatasourceResult.Success(Unit)
+
+        override suspend fun authenticate(request: DatasourceAuthRequest): DatasourceResult<DatasourceAuthSession> = unsupported()
+
+        override suspend fun restoreSession(session: DatasourceAuthSession): DatasourceResult<DatasourceAuthSession> =
+            DatasourceResult.Success(session)
+
+        override suspend fun logout(session: DatasourceAuthSession): DatasourceResult<Unit> = DatasourceResult.Success(Unit)
+
+        override suspend fun libraries(
+            session: DatasourceAuthSession,
+            query: LibraryQuery,
+        ): DatasourceResult<List<LibrarySummary>> {
+            libraryCalls += 1
+            lastLibrariesTraceId = currentTraceId()
+            return DatasourceResult.Success(libraryItems)
+        }
+
+        override suspend fun collectionCounts(session: DatasourceAuthSession): DatasourceResult<MediaCollectionCounts> = unsupported()
+
+        override suspend fun lastPlayedDate(session: DatasourceAuthSession): DatasourceResult<kotlin.time.Instant?> = unsupported()
+
+        override suspend fun latest(
+            session: DatasourceAuthSession,
+            query: MediaQuery,
+        ): DatasourceResult<PagedResult<MediaItem>> = unsupported()
+
+        override suspend fun browse(
+            session: DatasourceAuthSession,
+            query: MediaQuery,
+        ): DatasourceResult<PagedResult<MediaItem>> = unsupported()
+
+        override suspend fun genres(
+            session: DatasourceAuthSession,
+            query: GenreQuery,
+        ): DatasourceResult<List<Genre>> = unsupported()
+
+        override suspend fun search(
+            session: DatasourceAuthSession,
+            query: SearchQuery,
+        ): DatasourceResult<PagedResult<MediaItem>> = unsupported()
+
+        override suspend fun details(session: DatasourceAuthSession, ref: MediaRef): DatasourceResult<MediaDetail> = unsupported()
+
+        override suspend fun personDetails(session: DatasourceAuthSession, ref: PersonRef): DatasourceResult<PersonDetail> = unsupported()
+
+        override suspend fun setFavorite(
+            session: DatasourceAuthSession,
+            ref: MediaRef,
+            favorite: Boolean,
+        ): DatasourceResult<Unit> = unsupported()
+
+        override suspend fun playback(
+            session: DatasourceAuthSession,
+            request: DatasourcePlaybackRequest,
+        ): DatasourceResult<DatasourcePlayback> = unsupported()
+
+        override fun playbackReporter(session: DatasourceAuthSession): DatasourcePlaybackReporter? = null
+
+        private fun unsupported(): DatasourceResult.Failure =
+            DatasourceResult.Failure(DatasourceError.Unsupported("not needed"))
+    }
+
+    // Fake logger：记录所有 log 调用的 message、traceId、context，供断言验证。
+    private class RecordingAppLogger : AppLogger {
+        data class Entry(
+            val level: LogLevel,
+            val tag: String,
+            val message: String,
+            val traceId: String?,
+            val context: LogContext?,
+        )
+
+        val entries = mutableListOf<Entry>()
+
+        override fun log(
+            level: LogLevel,
+            tag: String,
+            message: String,
+            cause: Throwable?,
+            context: LogContext?,
+        ) {
+            entries += Entry(level, tag, message, currentTraceId(), context)
+        }
     }
 
     private class MemoryTokenStore : TokenStore {

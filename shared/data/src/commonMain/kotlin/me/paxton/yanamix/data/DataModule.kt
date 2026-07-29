@@ -156,6 +156,7 @@ val dataRealServerModule = module {
             tokenStore = get<TokenStore>(),
             refreshScope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
             dataChangeBus = get<DataChangeBus>(),
+            logger = getOrNull(),
         )
     } bind MediaRepository::class
     single {

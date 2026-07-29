@@ -46,8 +46,10 @@ import me.paxton.yanamix.platform.api.logging.withNewTrace
  * suspend lambda 边界做非局部返回。装饰器每个方法体只是 `withNewTrace { delegate.xxx(...) }` 单表达式，
  * lambda 内无提前 return，彻底规避该问题，且 EmbyDatasource 本体零改动。
  *
- * 说明：这是严格两级（操作 → 请求），不引入操作套操作的多级 span。嵌套调用（如 searchResults 内部
- * 调 search）会在内层再开一个 traceId，但展示层按最外层操作分组即可；当前需求只需两级。
+ * 说明：这是严格两级（操作 → 请求），不引入操作套操作的多级 span。装饰器只包裹 raw [EmbyDatasource]，
+ * 其内部的「操作套操作」调用（如 searchResults 内部调 search）走的是 raw delegate 自身方法、不经本装饰器，
+ * 故内层不会再开 traceId，整条链共享一个 traceId。此外 [withNewTrace] 语义为「有则复用、无则新建」：
+ * 若上游（如 CachingMediaRepository）已开 trace，本装饰器复用该 traceId，使缓存日志与回源 HTTP 归到同一操作节点。
  */
 internal class TracingMediaDatasource(
     private val delegate: MediaDatasource,

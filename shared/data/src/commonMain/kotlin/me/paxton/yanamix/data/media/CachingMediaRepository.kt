@@ -49,6 +49,12 @@ import me.paxton.yanamix.domain.media.SearchSuggestionQuery
 import me.paxton.yanamix.domain.repository.DataChangeBus
 import me.paxton.yanamix.domain.repository.DataChangeEvent
 import me.paxton.yanamix.domain.repository.MediaRepository
+import me.paxton.yanamix.platform.api.logging.AppLogger
+import me.paxton.yanamix.platform.api.logging.LogContext
+import me.paxton.yanamix.platform.api.logging.LogLevel
+import me.paxton.yanamix.platform.api.logging.currentTraceId
+import me.paxton.yanamix.platform.api.logging.withNewTrace
+import me.paxton.yanamix.platform.api.logging.traceIdContextElement
 import me.paxton.yanamix.platform.api.storage.SettingsStore
 import me.paxton.yanamix.platform.api.storage.TokenStore
 
@@ -61,24 +67,20 @@ class CachingMediaRepository(
     private val dataChangeBus: DataChangeBus,
     private val clock: () -> Long = { currentEpochMs() },
     private val cacheMaxAgeMs: Long = 12 * 60 * 60 * 1000L,
+    private val logger: AppLogger? = null,
 ) : MediaRepository {
     private val backgroundRefreshMutex = Mutex()
     private val backgroundRefreshKeys = mutableSetOf<String>()
 
     override suspend fun libraries(query: LibraryQuery): DomainResult<List<LibrarySummary>> = withStorageErrorMapping {
-        val scope = readCacheScope(query.serverId) ?: return@withStorageErrorMapping unauthorized(query.serverId)
-        val cacheKey = query.librariesCacheKey(scope)
-        if (query.cachePolicy == CachePolicy.ForceRefresh) {
-            return@withStorageErrorMapping refreshLibraries(query, cacheKey)
-        }
-        val cached = readCachedLibraries(scope, cacheKey)
-        if (cached != null) {
-            if (query.cachePolicy != CachePolicy.CacheOnly && isStale(scope, cacheKey)) {
-                launchBackgroundRefresh(cacheKey) { refreshLibraries(query, cacheKey) }
-            }
-            return@withStorageErrorMapping DomainResult.Success(cached)
-        }
-        if (query.cachePolicy == CachePolicy.CacheOnly) cacheOnlyMiss() else refreshLibraries(query, cacheKey)
+        cachedLoad(
+            operation = "获取媒体库列表",
+            serverId = query.serverId,
+            cachePolicy = query.cachePolicy,
+            cacheKey = { scope -> query.librariesCacheKey(scope) },
+            readCached = { scope, key -> readCachedLibraries(scope, key) },
+            refresh = { key -> refreshLibraries(query, key) },
+        )
     }
 
     override suspend fun collectionCounts(serverId: ServerId): DomainResult<MediaCollectionCounts> = withStorageErrorMapping {
@@ -114,19 +116,14 @@ class CachingMediaRepository(
         //       故递增使其失效。
         //   v7：ADR-0040 v1.3 评分新增 CriticRating fallback——latestDetail Fields 追加 CriticRating，且
         //       community_rating 存储值改为「CommunityRating ?: CriticRating/10」；v6 缓存行未应用 fallback，故递增使其失效。
-        val scope = readCacheScope(query.serverId) ?: return@withStorageErrorMapping unauthorized(query.serverId)
-        val cacheKey = query.latestCacheKey(scope)
-        if (query.cachePolicy == CachePolicy.ForceRefresh) {
-            return@withStorageErrorMapping refreshLatest(query, cacheKey)
-        }
-        val cached = readCachedItems(scope, cacheKey)
-        if (cached != null) {
-            if (query.cachePolicy != CachePolicy.CacheOnly && isStale(scope, cacheKey)) {
-                launchBackgroundRefresh(cacheKey) { refreshLatest(query, cacheKey) }
-            }
-            return@withStorageErrorMapping DomainResult.Success(cached)
-        }
-        if (query.cachePolicy == CachePolicy.CacheOnly) cacheOnlyMiss() else refreshLatest(query, cacheKey)
+        cachedLoad(
+            operation = "获取推荐内容",
+            serverId = query.serverId,
+            cachePolicy = query.cachePolicy,
+            cacheKey = { scope -> query.latestCacheKey(scope) },
+            readCached = { scope, key -> readCachedItems(scope, key) },
+            refresh = { key -> refreshLatest(query, key) },
+        )
     }
 
     override suspend fun watchHistory(query: MediaQuery): DomainResult<List<MediaItem>> = withStorageErrorMapping {
@@ -138,35 +135,25 @@ class CachingMediaRepository(
     }
 
     override suspend fun browse(query: MediaQuery): DomainResult<List<MediaItem>> = withStorageErrorMapping {
-        val scope = readCacheScope(query.serverId) ?: return@withStorageErrorMapping unauthorized(query.serverId)
-        val cacheKey = query.browseCacheKey(scope)
-        if (query.cachePolicy == CachePolicy.ForceRefresh) {
-            return@withStorageErrorMapping refreshBrowse(query, cacheKey)
-        }
-        val cached = readCachedItems(scope, cacheKey)
-        if (cached != null) {
-            if (query.cachePolicy != CachePolicy.CacheOnly && isStale(scope, cacheKey)) {
-                launchBackgroundRefresh(cacheKey) { refreshBrowse(query, cacheKey) }
-            }
-            return@withStorageErrorMapping DomainResult.Success(cached)
-        }
-        if (query.cachePolicy == CachePolicy.CacheOnly) cacheOnlyMiss() else refreshBrowse(query, cacheKey)
+        cachedLoad(
+            operation = "浏览媒体内容",
+            serverId = query.serverId,
+            cachePolicy = query.cachePolicy,
+            cacheKey = { scope -> query.browseCacheKey(scope) },
+            readCached = { scope, key -> readCachedItems(scope, key) },
+            refresh = { key -> refreshBrowse(query, key) },
+        )
     }
 
     override suspend fun genres(query: GenreQuery): DomainResult<List<Genre>> = withStorageErrorMapping {
-        val scope = readCacheScope(query.serverId) ?: return@withStorageErrorMapping unauthorized(query.serverId)
-        val cacheKey = query.genresCacheKey(scope)
-        if (query.cachePolicy == CachePolicy.ForceRefresh) {
-            return@withStorageErrorMapping refreshGenres(query, cacheKey)
-        }
-        val cached = readCachedGenres(scope, query, cacheKey)
-        if (cached != null) {
-            if (query.cachePolicy != CachePolicy.CacheOnly && isStale(scope, cacheKey)) {
-                launchBackgroundRefresh(cacheKey) { refreshGenres(query, cacheKey) }
-            }
-            return@withStorageErrorMapping DomainResult.Success(cached)
-        }
-        if (query.cachePolicy == CachePolicy.CacheOnly) cacheOnlyMiss() else refreshGenres(query, cacheKey)
+        cachedLoad(
+            operation = "获取题材列表",
+            serverId = query.serverId,
+            cachePolicy = query.cachePolicy,
+            cacheKey = { scope -> query.genresCacheKey(scope) },
+            readCached = { scope, key -> readCachedGenres(scope, query, key) },
+            refresh = { key -> refreshGenres(query, key) },
+        )
     }
 
     // 标签列表：当前不缓存（与 search 同理，库浏览页签按需拉取；后续若需可对齐 genres 缓存）。
@@ -318,15 +305,115 @@ class CachingMediaRepository(
         }
     }
 
-    private suspend fun launchBackgroundRefresh(
-        cacheKey: String,
-        refresh: suspend () -> Unit,
+    // 走缓存方法的统一编排：开一个 trace（「有则复用、无则新建」，故未命中回源时缓存日志与其触发的
+    // HTTP 日志聚到同一操作节点），按缓存策略走命中/陈旧命中/未命中三条路径，并各记一条缓存结果日志
+    // （extras[EXTRA_CACHE_RESULT]），供日志查看器折叠态渲染缓存标签、区分「走缓存」与「回源联网」。
+    // 命中/陈旧命中直接返回缓存数据、不调 datasource；未命中调 refresh（其内部走 datasource → HTTP）。
+    // 陈旧命中触发的后台刷新通过 withTraceId 显式传播父 traceId 进 refreshScope 协程，使后台回源的
+    // datasource → HTTP 日志并入本操作节点（延迟追加），而非另起独立节点——见 Q&A 方案 A 决策。
+    // ForceRefresh 视为一次显式回源，记为 miss。
+    private suspend fun <T> cachedLoad(
+        operation: String,
+        serverId: ServerId,
+        cachePolicy: CachePolicy,
+        cacheKey: (CacheScope) -> String,
+        readCached: (CacheScope, String) -> T?,
+        refresh: suspend (String) -> DomainResult<T>,
+    ): DomainResult<T> = withNewTrace {
+        val scope = readCacheScope(serverId) ?: return@withNewTrace unauthorized(serverId)
+        val key = cacheKey(scope)
+        if (cachePolicy == CachePolicy.ForceRefresh) {
+            logCacheResult(operation, serverId, LogContext.CACHE_RESULT_MISS, forceRefresh = true)
+            return@withNewTrace refresh(key)
+        }
+        val cached = readCached(scope, key)
+        if (cached != null) {
+            val stale = cachePolicy != CachePolicy.CacheOnly && isStale(scope, key)
+            if (stale) {
+                launchBackgroundRefresh(operation, serverId, key) { refresh(key) }
+            }
+            logCacheResult(
+                operation = operation,
+                serverId = serverId,
+                cacheResult = if (stale) LogContext.CACHE_RESULT_HIT_STALE else LogContext.CACHE_RESULT_HIT_FRESH,
+            )
+            return@withNewTrace DomainResult.Success(cached)
+        }
+        if (cachePolicy == CachePolicy.CacheOnly) {
+            cacheOnlyMiss()
+        } else {
+            logCacheResult(operation, serverId, LogContext.CACHE_RESULT_MISS)
+            refresh(key)
+        }
+    }
+
+    // 记一条缓存结果日志：level=Debug（缓存命中高频，避免刷屏 Info；与数据源业务日志同级）；
+    // operation 与下游 datasource 的业务操作同名，使未命中回源时二者在同一操作节点内标题自洽；
+    // 服务器名沿用会话记录写入 extras，与 EmbyDatasource.embyLogContext 一致，折叠态一并展示。
+    private suspend fun logCacheResult(
+        operation: String,
+        serverId: ServerId,
+        cacheResult: String,
+        forceRefresh: Boolean = false,
     ) {
-        val shouldLaunch = backgroundRefreshMutex.withLock { backgroundRefreshKeys.add(cacheKey) }
-        if (!shouldLaunch) return
-        refreshScope.launch {
+        val appLogger = logger ?: return
+        val serverName = readSession(serverId)?.serverInfo?.serverName?.takeIf { it.isNotBlank() }
+        val message = when (cacheResult) {
+            LogContext.CACHE_RESULT_HIT_FRESH -> "$operation：命中缓存（数据新鲜，未发起网络请求）"
+            LogContext.CACHE_RESULT_HIT_STALE -> "$operation：命中陈旧缓存（数据已过期，后台刷新中）"
+            else -> if (forceRefresh) "$operation：强制刷新，回源联网" else "$operation：未命中缓存，回源联网"
+        }
+        appLogger.log(
+            LogLevel.Debug,
+            tag = cacheLogTag,
+            message = message,
+            context = LogContext(
+                component = cacheLogTag,
+                operation = operation,
+                extras = buildMap {
+                    put(LogContext.EXTRA_CACHE_RESULT, cacheResult)
+                    serverName?.let { put(LogContext.EXTRA_SERVER_NAME, it) }
+                },
+            ),
+        )
+    }
+
+    // 后台刷新：陈旧命中立即返回旧数据，同时启动独立协程回源刷新。刷新成功则更新缓存（下次请求新鲜命中），
+    // 失败则记 Warning 日志但不影响已返回的陈旧数据。
+    //
+    // **trace 传播**（见 grilling Q2-C / Q4-B）：捕获父操作 traceId 并通过 withTraceId 传播进后台协程，
+    // 使回源触发的 datasource → HTTP 日志并入同一操作节点（延迟追加，时间戳晚于操作返回时刻）。机制依赖 JVM
+    // ThreadLocal.asContextElement()，当前支持 Android + Desktop；未来扩展 iOS/native 需引入 TraceIdElement 并调整
+    // propagateTraceId（见 Q9-推荐）。parentTraceId 为 null 时后台刷新照常执行，日志自成独立节点（向后兼容无 trace 场景）。
+    private fun launchBackgroundRefresh(
+        operation: String,
+        serverId: ServerId,
+        cacheKey: String,
+        refresh: suspend (String) -> DomainResult<*>,
+    ) {
+        val traceContext = traceIdContextElement(currentTraceId())
+        refreshScope.launch(traceContext) {
+            val shouldLaunch = backgroundRefreshMutex.withLock { backgroundRefreshKeys.add(cacheKey) }
+            if (!shouldLaunch) return@launch
             try {
-                refresh()
+                val result = refresh(cacheKey)
+                // 成功则静默写缓存；失败则记 Warning（陈旧数据已返回，但缓存持续陈旧影响后续请求，需告警）。
+                // 不记录 serverName（见 Q6-C）：该日志已归入父操作节点，展开后能从折叠态服务器名标签推断上下文。
+                if (result is DomainResult.Failure) {
+                    logger?.log(
+                        LogLevel.Warning,
+                        tag = cacheLogTag,
+                        message = "后台刷新失败，继续使用陈旧数据: $operation, ${result.error}",
+                        context = LogContext(
+                            component = cacheLogTag,
+                            operation = null, // 不影响父节点标题提取（见 Q8-C）
+                            extras = mapOf(
+                                "refresh.status" to "failed",
+                                "refresh.error" to result.error.toString()
+                            )
+                        )
+                    )
+                }
             } finally {
                 backgroundRefreshMutex.withLock { backgroundRefreshKeys.remove(cacheKey) }
             }
@@ -662,6 +749,9 @@ class CachingMediaRepository(
 
     private companion object {
         const val serversKey = "emby.servers"
+
+        // 缓存结果日志的 tag / component（component 固定此值，与 EmbyDatasource/EmbyPlaybackReporter 同范式）。
+        const val cacheLogTag = "CachingMediaRepository"
 
         val json = Json {
             ignoreUnknownKeys = true
