@@ -1799,8 +1799,15 @@ private fun AppShell(
                             logStorage?.let { storage ->
                                 LogViewerStateHolder(
                                     logStorage = storage,
+                                    scope = scope,
                                 )
                             } ?: throw IllegalStateException("LogStorage not available")
+                        }
+                        // 可见性边界门控（ADR-0041）：日志页为当前路由时置可见，离开时置不可见。
+                        // Holder 的自动刷新轮询由此门控——仅在"开启 且 可见"时循环，切走页面后台即停。
+                        // 修复"暂停点击后切走页面时未生效、仍在后台刷新"的问题（暂停状态与可见性正交）。
+                        LaunchedEffect(currentRoute) {
+                            holder.setVisible(currentRoute == AppRoute.LogViewer)
                         }
                         val scope = rememberCoroutineScope()
                         PageBackAction(
@@ -1811,7 +1818,10 @@ private fun AppShell(
                             contentTopInset = windowContentTopPadding,
                             title = "日志查看器",
                             trailingAction = { buttonTint ->
+                                val autoRefreshEnabled by holder.autoRefreshEnabled.collectAsState()
                                 LogViewerTrailingActions(
+                                    autoRefreshEnabled = autoRefreshEnabled,
+                                    onToggleAutoRefresh = { holder.toggleAutoRefresh() },
                                     onFilterLevelSelected = { level ->
                                         scope.launch {
                                             holder.filterByLevel(level)

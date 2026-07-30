@@ -1,18 +1,81 @@
 package me.paxton.yanamix.feature.logviewer
 
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.launch
 import me.paxton.yanamix.platform.api.logging.LogContext
 import me.paxton.yanamix.platform.api.logging.LogEntry
 import me.paxton.yanamix.platform.api.logging.LogLevel
 import me.paxton.yanamix.platform.api.logging.LogStorage
 
+/**
+ * 自动刷新轮询间隔（毫秒）。日志查看器可见且自动刷新开启期间，每隔该时长静默拉取一次最新日志。
+ *
+ * 此为**功能性节奏参数**而非防御性限制：自动刷新按定义需要一个周期，2 秒是"近实时可见新日志"
+ * 与"避免过度频繁读库"之间的平衡点。间隔仅决定刷新快慢，不会截断内容、不会让请求失败，
+ * 集中为具名常量便于后续按需调整。
+ */
+private const val AUTO_REFRESH_INTERVAL_MS = 2_000L
+
 class LogViewerStateHolder(
     private val logStorage: LogStorage,
+    scope: CoroutineScope,
 ) {
     private val _state = MutableStateFlow<LogViewerUiState>(LogViewerUiState.Loading)
     val state: StateFlow<LogViewerUiState> = _state.asStateFlow()
+
+    // 自动刷新开关：默认开启，进入页面即周期性静默刷新；用户可通过顶栏按钮暂停/恢复。
+    private val _autoRefreshEnabled = MutableStateFlow(true)
+    val autoRefreshEnabled: StateFlow<Boolean> = _autoRefreshEnabled.asStateFlow()
+
+    // 页面可见性：由壳层依 currentRoute 驱动（ADR-0041 可见性边界），而非绑定组合生命周期。
+    // 页面被切走标签 / 被其它页覆盖时 Holder 仍存活（entryHolder 随出栈才释放），故必须显式用
+    // "是否为当前路由"这一权威信号门控轮询，避免离开日志页后仍在后台读库刷新。
+    private val _visible = MutableStateFlow(false)
+
+    init {
+        // 首次加载：Holder 创建时加载一次初始日志，后续通过自动刷新或手动操作更新。
+        // 不在 UI 组合时加载（LogViewerRoute 的 LaunchedEffect），避免切换标签回到页面时
+        // 因组合重入而触发额外加载——暂停后切走再回来应保持静止画面，不应有任何加载闪烁。
+        scope.launch {
+            load()
+        }
+
+        // 轮询宿主：唯一常驻协程跑在 Holder 自己的作用域（entryHolder 提供，随条目出栈取消），
+        // 仅当"自动刷新开启 且 页面可见"时才进入循环。任一条件变化经 collectLatest 立即取消当前循环：
+        // - 用户点暂停 → autoRefreshEnabled=false → 循环即刻停（暂停权威生效，不依赖组合时序）。
+        // - 导航离开日志页 → visible=false → 循环即刻停（后台不再刷新）。
+        // 恢复开启且回到页面时再次进入循环。将轮询移入 Holder（而非 UI 组合）后，暂停在任何导航
+        // 状态下都可靠生效——修复"离开日志页后暂停未生效、后台仍刷新"的问题。
+        scope.launch {
+            combine(_autoRefreshEnabled, _visible) { enabled, visible -> enabled && visible }
+                .collectLatest { active ->
+                    if (!active) return@collectLatest
+                    while (true) {
+                        delay(AUTO_REFRESH_INTERVAL_MS)
+                        refreshSilently()
+                    }
+                }
+        }
+    }
+
+    fun setAutoRefreshEnabled(enabled: Boolean) {
+        _autoRefreshEnabled.value = enabled
+    }
+
+    fun toggleAutoRefresh() {
+        _autoRefreshEnabled.value = !_autoRefreshEnabled.value
+    }
+
+    /** 壳层依 currentRoute 调用：日志页成为当前路由时置 true，切走 / 被覆盖时置 false。门控自动刷新轮询。 */
+    fun setVisible(visible: Boolean) {
+        _visible.value = visible
+    }
 
     suspend fun load() {
         _state.value = LogViewerUiState.Loading
@@ -26,6 +89,25 @@ class LogViewerStateHolder(
             )
         } catch (e: Exception) {
             _state.value = LogViewerUiState.Error(e.message ?: "Unknown error")
+        }
+    }
+
+    /**
+     * 静默刷新：供自动刷新周期性调用。沿用当前筛选等级重新读取日志，**不**切到 Loading 态、
+     * 也不改变筛选值，故不会闪现全屏加载指示、不会打断用户查看。仅当前处于 Content 态时生效
+     * （Loading/Error 态由 load 负责，避免自动刷新覆盖首次加载或错误提示）。读取失败保持原内容
+     * 不动——自动刷新是后台增量行为，单次失败不应把用户已看到的日志替换成错误页。
+     */
+    suspend fun refreshSilently() {
+        val current = _state.value as? LogViewerUiState.Content ?: return
+        try {
+            val logs = logStorage.readRecentLogs(maxCount = 2000, minLevel = current.filterLevel)
+            val totalCount = logStorage.getLogCount()
+            // 再次确认仍为 Content（期间用户可能切了筛选/清空）：以最新 Content 为基准写回。
+            val latest = _state.value as? LogViewerUiState.Content ?: return
+            _state.value = latest.copy(nodes = buildLogTree(logs), totalCount = totalCount)
+        } catch (_: Exception) {
+            // 静默失败：保留当前内容不变，等待下一轮或用户手动操作。
         }
     }
 

@@ -6,6 +6,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.FilterList
 import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material.icons.filled.Error
 import androidx.compose.material3.DropdownMenu
@@ -14,7 +16,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -23,6 +24,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import kotlinx.coroutines.launch
 import me.paxton.yanamix.platform.api.logging.LogLevel
+import me.paxton.yanamix.ui.foundation.i18n.localizedAppText
 
 @Composable
 fun LogViewerRoute(
@@ -32,9 +34,8 @@ fun LogViewerRoute(
     val state by holder.state.collectAsState()
     val scope = rememberCoroutineScope()
 
-    LaunchedEffect(Unit) {
-        holder.load()
-    }
+    // 首次加载已移至 Holder init 块，避免切换标签回到页面时因组合重入触发额外加载。
+    // 暂停后切走再回来应保持静止画面，不应有任何加载闪烁。
 
     LogViewerScreen(
         state = state,
@@ -54,12 +55,26 @@ fun LogViewerRoute(
 
 @Composable
 fun LogViewerTrailingActions(
+    autoRefreshEnabled: Boolean,
+    onToggleAutoRefresh: () -> Unit,
     onFilterLevelSelected: (LogLevel?) -> Unit,
     onClearLogs: () -> Unit,
 ) {
     var showFilterMenu by remember { mutableStateOf(false) }
 
     Row {
+        // 自动刷新暂停/启动按钮：开启时显示暂停图标（点击暂停），暂停时显示播放图标（点击恢复）。
+        IconButton(onClick = onToggleAutoRefresh) {
+            Icon(
+                imageVector = if (autoRefreshEnabled) Icons.Default.Pause else Icons.Default.PlayArrow,
+                contentDescription = if (autoRefreshEnabled) {
+                    localizedAppText("暂停自动刷新", "Pause auto-refresh")
+                } else {
+                    localizedAppText("开启自动刷新", "Resume auto-refresh")
+                },
+            )
+        }
+
         // 筛选按钮
         Box {
             IconButton(onClick = { showFilterMenu = true }) {
