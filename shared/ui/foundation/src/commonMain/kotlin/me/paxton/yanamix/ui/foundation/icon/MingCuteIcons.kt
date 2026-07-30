@@ -67,6 +67,36 @@ object MingCuteIcons {
             pathFillType = PathFillType.EvenOdd,
         )
     }
+
+    /**
+     * MingCute `file_line`.
+     *
+     * Source revision:
+     * https://github.com/mingcute-design/mingcute-icons/blob/490ddfc916056b847d1b3b011de1a8efb7670adf/svg/file/file_line.svg
+     */
+    val FileLine: ImageVector by lazy {
+        mingCuteIcon(name = "MingCuteFileLine", pathData = FileLinePathData)
+    }
+
+    /**
+     * MingCute `information_line`.
+     *
+     * Source revision:
+     * https://github.com/mingcute-design/mingcute-icons/blob/490ddfc916056b847d1b3b011de1a8efb7670adf/svg/system/information_line.svg
+     */
+    val InformationLine: ImageVector by lazy {
+        mingCuteIcon(name = "MingCuteInformationLine", pathData = InformationLinePathData)
+    }
+
+    /**
+     * MingCute `bug_line`.
+     *
+     * Source revision:
+     * https://github.com/mingcute-design/mingcute-icons/blob/490ddfc916056b847d1b3b011de1a8efb7670adf/svg/development/bug_line.svg
+     */
+    val BugLine: ImageVector by lazy {
+        mingCuteIcon(name = "MingCuteBugLine", pathData = BugLinePathData)
+    }
 }
 
 private fun mingCuteIcon(
@@ -120,3 +150,17 @@ private val DanmakuOnFillPathData = """
     M7 7H5a1 1 0 0 0 0 2h2a1 1 0 0 0 0-2
     m12 0h-8a1 1 0 1 0 0 2h8a1 1 0 1 0 0-2
 """.trimIndent()
+
+private val FileLinePathData = """
+    M14.414 2a2 2 0 0 1 1.414.586l3.586 3.586A2 2 0 0 1 20 7.586V20a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2zM18 8h-4V4H6v16h12z
+""".trimIndent()
+
+private val InformationLinePathData = """
+    M12 2c5.523 0 10 4.477 10 10s-4.477 10-10 10S2 17.523 2 12 6.477 2 12 2m0 2a8 8 0 1 0 0 16 8 8 0 0 0 0-16m0 7a1 1 0 0 1 1 1v4a1 1 0 1 1-2 0v-4a1 1 0 0 1 1-1m0-4a1 1 0 1 1 0 2 1 1 0 0 1 0-2
+""".trimIndent()
+
+private val BugLinePathData = """
+    M17.562 5.354A7 7 0 0 1 19 10h2v2h-2.07a7.002 7.002 0 0 1-13.86 0H3v-2h2a7 7 0 0 1 1.438-4.646L5 4.415V1h2v2h2.535C10.17 2.385 11.049 2 12 2s1.83.385 2.465.999H17V1h2v3.415z
+    M7 10.001a5 5 0 0 0 10 0zm0 0h10m-1-2.001a5 5 0 0 0-8 0zm-4 8v4h2v-3.1a7 7 0 0 0 2 .1v3h2v-3.17a7 7 0 0 0 2-.34V20h2v-4.339a7.002 7.002 0 0 0 2-1.238V20h2v-7.171a7 7 0 0 0-1-1.828z
+""".trimIndent()
+

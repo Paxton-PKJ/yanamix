@@ -33,12 +33,7 @@ fun PlayerBackendSettingsScreen(
             .fillMaxSize()
             .verticalScroll(rememberScrollState()),
     ) {
-        // 标题内边距与 PlayerInteractionSettingsScreen 一致（12dp 减半为 6dp 的既有约定）。
-        Text(
-            text = localizedAppText(simplifiedChinese = "播放器", english = "Player"),
-            style = MaterialTheme.typography.headlineMedium,
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
-        )
+        // 页面标题已上移至 PageBackAction 顶栏与返回同行。
 
         SectionHeader(
             title = localizedAppText(simplifiedChinese = "播放后端", english = "Playback backend"),

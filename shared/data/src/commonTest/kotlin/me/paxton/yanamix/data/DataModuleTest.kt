@@ -43,6 +43,7 @@ import me.paxton.yanamix.platform.api.file.AppFileSystem
 import me.paxton.yanamix.platform.api.file.FileRef
 import me.paxton.yanamix.platform.api.logging.AppLogger
 import me.paxton.yanamix.platform.api.logging.CrashReporter
+import me.paxton.yanamix.platform.api.logging.LogContext
 import me.paxton.yanamix.platform.api.logging.LogLevel
 import me.paxton.yanamix.platform.api.logging.NoopCrashReporter
 import me.paxton.yanamix.platform.api.network.NetworkMonitor
@@ -196,7 +197,7 @@ class DataModuleTest {
     }
 
     private class TestLogger : AppLogger {
-        override fun log(level: LogLevel, tag: String, message: String, cause: Throwable?) = Unit
+        override fun log(level: LogLevel, tag: String, message: String, cause: Throwable?, context: LogContext?) = Unit
     }
 
     private class TestPlatformServices(

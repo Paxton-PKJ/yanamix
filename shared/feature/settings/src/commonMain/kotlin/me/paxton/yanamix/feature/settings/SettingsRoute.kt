@@ -15,6 +15,7 @@ fun SettingsRoute(
     // 播放器子页入口（桌面播放后端选择）。null=当前端不提供，主页整行隐藏。
     onNavigateToPlayerBackend: (() -> Unit)? = null,
     onNavigateToAbout: () -> Unit,
+    onNavigateToLogViewer: () -> Unit,
 ) {
     val state by holder.state.collectAsState()
 
@@ -29,6 +30,7 @@ fun SettingsRoute(
         onNavigateToAggregation = onNavigateToAggregation,
         onNavigateToPlayerBackend = onNavigateToPlayerBackend,
         onNavigateToAbout = onNavigateToAbout,
+        onNavigateToLogViewer = onNavigateToLogViewer,
         onClearCache = holder::clearCache,
     )
 }

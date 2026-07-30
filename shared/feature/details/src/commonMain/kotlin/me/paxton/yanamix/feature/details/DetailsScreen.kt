@@ -2147,7 +2147,13 @@ private fun crossServerStatusMessage(
     appDisplayLanguage: AppDisplayLanguage,
     strings: CrossServerStrings,
 ): String = when (cardState) {
-    CrossServerCardState.Match -> error("Match cards do not use a status message")
+    // 下面 Match / Loading-under-Degraded / items 落空三处，在「一致快照」里都不可能与 cardState 组合出现
+    // （crossServerCardState 的投影保证：status==Loading 必投 Loading，Degraded 仅来自 Degraded/Success）。
+    // 唯一触发路径是 AnimatedContent 正在淡出的**旧帧**：重试把 partition.status 翻回 Loading 后，淡出帧的
+    // displayedState 仍是上一态（Degraded/Match），却读到已更新的 live partition，二者瞬时不自洽。该帧马上被
+    // 新帧取代，只需给一个不崩溃、与 live 状态一致的过渡文案即可（原先在此 error()/requireNotNull 直接崩溃，
+    // 即本次 socket 超时重试崩溃的根因）。这不是伪造成功：真实的自洽 Degraded 错误仍走下方 status 分支显示。
+    CrossServerCardState.Match -> partition.crossServerTransitionMessage(strings)
     CrossServerCardState.Loading -> if (partition.status == PartitionStatus.Loading) {
         strings.loadingServer
     } else {
@@ -2157,17 +2163,23 @@ private fun crossServerStatusMessage(
     CrossServerCardState.NotFound -> strings.notFound
     CrossServerCardState.Degraded -> when (val status = partition.status) {
         is PartitionStatus.Degraded -> strings.partitionError(status.error.message)
-        PartitionStatus.Loading -> error("Loading partitions cannot render a degraded card")
+        // 重试进行中：live status 已回到 Loading，旧的 Degraded 帧回退到加载文案，不崩溃。
+        PartitionStatus.Loading -> partition.crossServerTransitionMessage(strings)
         PartitionStatus.Success -> when (evaluationState) {
             is CrossServerEpisodeEvaluationState.Failed -> strings.partitionError(evaluationState.message)
-            else -> requireNotNull(
-                partition.items.firstOrNull()?.let { match ->
-                    crossServerCardPresentation(match, evaluationState, appDisplayLanguage).status
-                },
-            )
+            else -> partition.items.firstOrNull()?.let { match ->
+                crossServerCardPresentation(match, evaluationState, appDisplayLanguage).status
+            }
+                // items 在动画中被清空（旧帧读到空 items）时回退，不 requireNotNull 崩溃。
+                ?: partition.crossServerTransitionMessage(strings)
         }
     }
 }
+
+// AnimatedContent 淡出旧帧与 live partition 状态瞬时不自洽时的过渡文案：按 live status 给「加载中/检测中」，
+// 该帧随即被新帧取代，故文案只需一致、不崩溃。
+private fun ServerPartition<MediaMatch>.crossServerTransitionMessage(strings: CrossServerStrings): String =
+    if (status == PartitionStatus.Loading) strings.loadingServer else strings.checkingServer
 
 @Composable
 private fun CrossServerMatchCard(

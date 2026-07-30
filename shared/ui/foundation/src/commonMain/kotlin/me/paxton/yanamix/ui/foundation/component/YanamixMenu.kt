@@ -33,6 +33,7 @@ fun YanamixDropdownMenuItem(
     subtitle: String? = null,
     enabled: Boolean = true,
     textColor: Color = MaterialTheme.colorScheme.onSurface,
+    leadingIcon: (@Composable () -> Unit)? = null,
     trailingContent: (@Composable () -> Unit)? = null,
 ) {
     DropdownMenuItem(
@@ -51,6 +52,7 @@ fun YanamixDropdownMenuItem(
         onClick = onClick,
         modifier = modifier,
         enabled = enabled,
+        leadingIcon = leadingIcon,
         trailingIcon = trailingContent,
     )
 }

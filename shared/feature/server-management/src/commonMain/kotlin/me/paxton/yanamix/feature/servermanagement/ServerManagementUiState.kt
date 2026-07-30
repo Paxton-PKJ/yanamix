@@ -62,6 +62,9 @@ data class ServerCardDetails(
     val username: ServerCardFieldState<String?> = ServerCardFieldState.NotRequested,
     val lastPlayedDate: ServerCardFieldState<kotlin.time.Instant?> = ServerCardFieldState.NotRequested,
     val collectionCounts: ServerCardFieldState<ServerCardCollectionCounts> = ServerCardFieldState.NotRequested,
+    val serverVersion: String? = null,
+    val cachedAt: kotlin.time.Instant? = null,
+    val isRefreshing: Boolean = false,
 )
 
 data class ServerCardCollectionCounts(

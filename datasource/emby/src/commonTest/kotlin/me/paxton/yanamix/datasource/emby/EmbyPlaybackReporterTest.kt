@@ -254,6 +254,7 @@ class EmbyPlaybackReporterTest {
                 }
             },
         ),
+        logger = null,
     )
 
     private fun session(accessToken: String? = "token-1"): DatasourceAuthSession = DatasourceAuthSession(

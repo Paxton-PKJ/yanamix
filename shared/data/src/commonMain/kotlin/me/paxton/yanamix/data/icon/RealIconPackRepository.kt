@@ -173,15 +173,16 @@ class RealIconPackRepository(
         DomainResult.Success(Unit)
     }
 
-    override suspend fun cacheIcons(packId: IconPackId, iconNames: List<String>): DomainResult<IconPack> =
+    override suspend fun cacheIcons(packId: IconPackId, iconUrls: List<String>): DomainResult<IconPack> =
         cacheMutationMutex.withLock {
-            cacheIconsTransaction(packId, iconNames)
+            cacheIconsTransaction(packId, iconUrls)
         }
 
     private suspend fun cacheIconsTransaction(
         packId: IconPackId,
-        iconNames: List<String>,
+        iconUrls: List<String>,
     ): DomainResult<IconPack> {
+        println("DEBUG cacheIconsTransaction: packId=${packId.value}, 请求缓存的图标=${iconUrls.joinToString()}")
         val strings = iconPackRepositoryStrings()
         val records = when (val result = readRecordsResult()) {
             is DomainResult.Success -> result.value
@@ -189,12 +190,22 @@ class RealIconPackRepository(
         }
         val previous = records.find { it.id == packId.value }
             ?: return DomainResult.Failure(DomainError.NotFound(strings.notFound(packId.value)))
+        println("DEBUG cacheIconsTransaction: previous 包含 ${previous.icons.size} 个图标")
         val previouslyOwnedPaths = previous.icons.mapNotNull { it.localFilePath.takeIf(String::isNotBlank) }.toSet()
         val stagedPaths = linkedSetOf<String>()
         var next = previous
-        iconNames.distinct().forEach { iconName ->
-            val icon = next.icons.find { it.name == iconName } ?: return@forEach
-            if (icon.localFilePath.isNotBlank()) return@forEach
+        iconUrls.distinct().forEach { remoteUrl ->
+            println("DEBUG cacheIconsTransaction: 处理图标 remoteUrl=$remoteUrl")
+            val icon = next.icons.find { it.remoteUrl == remoteUrl }
+            if (icon == null) {
+                println("DEBUG cacheIconsTransaction: 图标 remoteUrl=$remoteUrl 在 pack 中未找到，跳过")
+                return@forEach
+            }
+            println("DEBUG cacheIconsTransaction: 找到图标 name=${icon.name}, remoteUrl=${icon.remoteUrl}, localFilePath=${icon.localFilePath}")
+            if (icon.localFilePath.isNotBlank()) {
+                println("DEBUG cacheIconsTransaction: 图标 remoteUrl=$remoteUrl 已缓存，跳过")
+                return@forEach
+            }
             val cached = when (val result = cacheIcon(next, icon)) {
                 is DomainResult.Success -> result.value
                 is DomainResult.Failure -> return rollbackStagedFiles(
@@ -203,14 +214,26 @@ class RealIconPackRepository(
                     originalError = result.error,
                 )
             }
+            println("DEBUG cacheIconsTransaction: 图标 remoteUrl=$remoteUrl 缓存成功，localFilePath=${cached.localFilePath}")
             if (cached.localFilePath !in previouslyOwnedPaths) stagedPaths += cached.localFilePath
             next = next.copy(
-                icons = next.icons.map { existing -> if (existing.name == cached.name) cached else existing },
+                icons = next.icons.map { existing -> if (existing.remoteUrl == cached.remoteUrl) cached else existing },
             )
         }
-        if (stagedPaths.isEmpty()) return DomainResult.Success(next.toDomain())
+        println("DEBUG cacheIconsTransaction: stagedPaths.size=${stagedPaths.size}")
+        if (stagedPaths.isEmpty()) {
+            println("DEBUG cacheIconsTransaction: 没有新缓存的图标，返回 next")
+            println("DEBUG cacheIconsTransaction: next 包含 ${next.icons.size} 个图标：")
+            next.icons.forEachIndexed { index, icon ->
+                println("DEBUG cacheIconsTransaction:   [$index] name=${icon.name}, localFilePath=${icon.localFilePath}")
+            }
+            return DomainResult.Success(next.toDomain())
+        }
         return when (val persisted = replaceRecord(next)) {
-            is DomainResult.Success -> DomainResult.Success(next.toDomain())
+            is DomainResult.Success -> {
+                println("DEBUG cacheIconsTransaction: 持久化成功，返回 next")
+                DomainResult.Success(next.toDomain())
+            }
             is DomainResult.Failure -> rollbackStagedFiles(
                 stagedPaths = stagedPaths,
                 previouslyOwnedPaths = previouslyOwnedPaths,
@@ -220,15 +243,25 @@ class RealIconPackRepository(
     }
 
     override suspend fun setServerIcon(serverId: ServerId, icon: IconPackIcon): DomainResult<Unit> {
+        println("DEBUG setServerIcon: 选择的图标 name=${icon.name}, packId=${icon.packId.value}, remoteUrl=${icon.remoteUrl}, localFilePath=${icon.localFilePath}")
         val cachedIcon = if (icon.localFilePath.isBlank()) {
-            when (val result = cacheIcons(icon.packId, listOf(icon.name))) {
-                is DomainResult.Success -> result.value.icons.find { it.name == icon.name }
-                    ?: return DomainResult.Failure(DomainError.NotFound(iconPackRepositoryStrings().notFound(icon.name)))
+            when (val result = cacheIcons(icon.packId, listOf(icon.remoteUrl))) {
+                is DomainResult.Success -> {
+                    println("DEBUG setServerIcon: cacheIcons 返回的 IconPack 包含 ${result.value.icons.size} 个图标")
+                    result.value.icons.forEachIndexed { index, it ->
+                        println("DEBUG setServerIcon:   [$index] name=${it.name}, remoteUrl=${it.remoteUrl}, localFilePath=${it.localFilePath}")
+                    }
+                    val found = result.value.icons.find { it.remoteUrl == icon.remoteUrl }
+                    println("DEBUG setServerIcon: find 结果 = ${found?.name ?: "未找到"}")
+                    found ?: return DomainResult.Failure(DomainError.NotFound(iconPackRepositoryStrings().notFound(icon.remoteUrl)))
+                }
                 is DomainResult.Failure -> return DomainResult.Failure(result.error)
             }
         } else {
+            println("DEBUG setServerIcon: 图标已缓存，直接使用")
             icon
         }
+        println("DEBUG setServerIcon: 最终设置的图标 name=${cachedIcon.name}, remoteUrl=${cachedIcon.remoteUrl}, localFilePath=${cachedIcon.localFilePath}")
         return serverRepository.updateServerCustomIcon(
             serverId = serverId,
             icon = ServerCustomIcon(

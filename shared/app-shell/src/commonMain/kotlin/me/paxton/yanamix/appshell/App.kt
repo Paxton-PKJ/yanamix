@@ -123,6 +123,7 @@ import me.paxton.yanamix.feature.servermanagement.ServerDisplayMode
 import me.paxton.yanamix.feature.servermanagement.ServerIconPresentation
 import me.paxton.yanamix.feature.servermanagement.ServerManagementRoute
 import me.paxton.yanamix.feature.servermanagement.ServerManagementStateHolder
+import me.paxton.yanamix.feature.servermanagement.ServerCardDetailsCacheStoreImpl
 import me.paxton.yanamix.feature.settings.SettingsRoute
 import me.paxton.yanamix.feature.settings.SettingsStateHolder
 import me.paxton.yanamix.feature.settings.AboutInfo
@@ -136,8 +137,12 @@ import me.paxton.yanamix.feature.settings.PlayerInteractionSettingsRoute
 import me.paxton.yanamix.feature.settings.PlayerBackendSettingsRoute
 import me.paxton.yanamix.feature.settings.DanmakuSettingsRoute
 import me.paxton.yanamix.feature.settings.DanmakuSettingsStateHolder
+import me.paxton.yanamix.feature.logviewer.LogViewerRoute
+import me.paxton.yanamix.feature.logviewer.LogViewerTrailingActions
+import me.paxton.yanamix.feature.logviewer.LogViewerStateHolder
 import me.paxton.yanamix.platform.api.PlatformServices
 import me.paxton.yanamix.platform.api.logging.AppLogger
+import me.paxton.yanamix.platform.api.logging.LogStorage
 import me.paxton.yanamix.platform.api.network.NetworkState
 import me.paxton.yanamix.platform.api.storage.SettingsStore
 import me.paxton.yanamix.data.cache.CacheCleaner
@@ -423,6 +428,7 @@ private fun AppShell(
     val danmakuFontStore = koinInject<DanmakuFontStore>()
     val tokenStore = koinInject<TokenStore>()
     val appLogger = getKoin().getOrNull<AppLogger>()
+    val logStorage = getKoin().getOrNull<LogStorage>()
     val resolvePlaybackTargetUseCase = koinInject<ResolvePlaybackTargetUseCase>()
     val mediaUserDataUseCase = koinInject<MediaUserDataUseCase>()
     val dataChangeBus = koinInject<DataChangeBus>()
@@ -643,6 +649,7 @@ private fun AppShell(
             serverRepo = serverRepo,
             mediaRepo = mediaRepo,
             categoryPreferenceRepo = libraryCategoryPreferenceRepo,
+            cacheStore = ServerCardDetailsCacheStoreImpl(settingsStore),
             scope = appScope,
             readIconPresentation = {
                 settingsStore.readBoolean(ServerIconPresentationBackgroundKey).toServerIconPresentation()
@@ -1583,6 +1590,7 @@ private fun AppShell(
                                     null
                                 },
                                 onNavigateToAbout = { nav.navigateTo(AppRoute.About) },
+                                onNavigateToLogViewer = { nav.navigateTo(AppRoute.LogViewer) },
                             )
                         }
                     }
@@ -1755,7 +1763,7 @@ private fun AppShell(
                             layout = navigationLayout,
                             contentPadding = padding,
                             contentTopInset = windowContentTopPadding,
-                            compactTopAvoidance = true,
+                            title = subPageTitlePlayerBackend(),
                         ) { backAwarePadding ->
                             Box(Modifier.fillMaxSize().padding(backAwarePadding)) {
                                 PlayerBackendSettingsRoute(
@@ -1784,6 +1792,56 @@ private fun AppShell(
                         ) { backAwarePadding ->
                             Box(Modifier.fillMaxSize().padding(backAwarePadding)) {
                                 DanmakuSettingsRoute(holder = holder)
+                            }
+                        }
+                    }
+                    // 日志查看器：从主设置页进入,查看应用日志历史记录。
+                    entry<AppRoute.LogViewer> {
+                        val holder = nav.entryHolder(AppRoute.LogViewer) { scope ->
+                            logStorage?.let { storage ->
+                                LogViewerStateHolder(
+                                    logStorage = storage,
+                                    scope = scope,
+                                )
+                            } ?: throw IllegalStateException("LogStorage not available")
+                        }
+                        // 可见性边界门控（ADR-0041）：日志页为当前路由时置可见，离开时置不可见。
+                        // Holder 的自动刷新轮询由此门控——仅在"开启 且 可见"时循环，切走页面后台即停。
+                        // 修复"暂停点击后切走页面时未生效、仍在后台刷新"的问题（暂停状态与可见性正交）。
+                        LaunchedEffect(currentRoute) {
+                            holder.setVisible(currentRoute == AppRoute.LogViewer)
+                        }
+                        val scope = rememberCoroutineScope()
+                        PageBackAction(
+                            backLabel = "返回设置",
+                            onBack = { nav.goBack() },
+                            layout = navigationLayout,
+                            contentPadding = padding,
+                            contentTopInset = windowContentTopPadding,
+                            title = "日志查看器",
+                            trailingAction = { buttonTint ->
+                                val autoRefreshEnabled by holder.autoRefreshEnabled.collectAsState()
+                                LogViewerTrailingActions(
+                                    autoRefreshEnabled = autoRefreshEnabled,
+                                    onToggleAutoRefresh = { holder.toggleAutoRefresh() },
+                                    onFilterLevelSelected = { level ->
+                                        scope.launch {
+                                            holder.filterByLevel(level)
+                                        }
+                                    },
+                                    onClearLogs = {
+                                        scope.launch {
+                                            holder.clearLogs()
+                                        }
+                                    },
+                                )
+                            },
+                        ) { backAwarePadding ->
+                            Box(Modifier.fillMaxSize().padding(backAwarePadding)) {
+                                LogViewerRoute(
+                                    holder = holder,
+                                    trailingActions = {},
+                                )
                             }
                         }
                     }
@@ -2346,6 +2404,11 @@ private fun subPageTitlePlayerInteraction(): String = when (AppLanguageSettings.
     else -> "Interaction & interface"
 }
 
+private fun subPageTitlePlayerBackend(): String = when (AppLanguageSettings.lockedDisplayLanguage) {
+    AppDisplayLanguage.SimplifiedChinese -> "播放器"
+    else -> "Player"
+}
+
 private fun subPageTitleDanmaku(): String = when (AppLanguageSettings.lockedDisplayLanguage) {
     AppDisplayLanguage.SimplifiedChinese -> "弹幕"
     else -> "Danmaku"
@@ -2390,8 +2453,9 @@ private fun AppRoute.backLabel(strings: AppShellStrings): String? = when (this) 
     is AppRoute.PlayerInteractionSettings -> strings.backToSettings
     is AppRoute.PlayerBackendSettings -> strings.backToSettings
     is AppRoute.DanmakuSettings -> strings.backToSettings
+    is AppRoute.LogViewer -> strings.backToSettings
     is AppRoute.About -> strings.backToSettings
-    // 开源许可页从关于页进入，返回语义为「返回关于」。
+    // 开源许可页从关于页进入,返回语义为「返回关于」。
     is AppRoute.OpenSourceLicenses -> backLabelToAbout()
     AppRoute.Splash,
     AppRoute.ServerManagement,

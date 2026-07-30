@@ -232,11 +232,11 @@ private fun IconManagementContent(
                     LaunchedEffect(selectedPack.id, visibleIcons, gridState) {
                         snapshotFlow {
                             gridState.layoutInfo.visibleItemsInfo.mapNotNull { item ->
-                                visibleIcons.getOrNull(item.index)?.name
+                                visibleIcons.getOrNull(item.index)?.remoteUrl
                             }
-                        }.distinctUntilChanged().collect { visibleNames ->
-                            if (visibleNames.isNotEmpty()) {
-                                onVisibleIconsChanged(selectedPack, visibleNames)
+                        }.distinctUntilChanged().collect { visibleUrls ->
+                            if (visibleUrls.isNotEmpty()) {
+                                onVisibleIconsChanged(selectedPack, visibleUrls)
                             }
                         }
                     }
@@ -249,10 +249,13 @@ private fun IconManagementContent(
                         horizontalArrangement = Arrangement.spacedBy(spacingS),
                         modifier = Modifier.fillMaxSize(),
                     ) {
-                        itemsIndexed(visibleIcons, key = { index, icon -> icon.iconGridKey(index) }) { _, icon ->
+                        itemsIndexed(visibleIcons, key = { index, icon -> icon.iconGridKey(index) }) { index, icon ->
                             val iconClick: (() -> Unit)? = when (mode) {
                                 IconManagementMode.ManageOnly -> null
-                                is IconManagementMode.PickForServer -> ({ onPickIcon(icon) })
+                                is IconManagementMode.PickForServer -> ({
+                                    println("DEBUG UI: 用户点击图标 [$index] name=${icon.name}, packId=${icon.packId.value}, remoteUrl=${icon.remoteUrl}, localFilePath=${icon.localFilePath}")
+                                    onPickIcon(icon)
+                                })
                             }
                             YanamixCard(onClick = iconClick) {
                                 Column(

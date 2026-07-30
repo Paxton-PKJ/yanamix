@@ -1,12 +1,8 @@
 package me.paxton.yanamix.data.media
 
-import kotlinx.serialization.json.Json
-import me.paxton.yanamix.data.server.RealServerRepository
 import me.paxton.yanamix.data.toDomainError
 import me.paxton.yanamix.datasource.api.DatasourceAuthSession
-import me.paxton.yanamix.datasource.api.DatasourceAuthState
 import me.paxton.yanamix.datasource.api.DatasourceResult
-import me.paxton.yanamix.datasource.api.DatasourceUser
 import me.paxton.yanamix.datasource.api.MediaDatasource
 import me.paxton.yanamix.domain.error.DomainError
 import me.paxton.yanamix.domain.error.DomainResult
@@ -181,23 +177,9 @@ class RealMediaRepository(
         }
     }
 
-    private suspend fun readSession(serverId: ServerId): DatasourceAuthSession? {
-        val raw = settingsStore.readString(serversKey) ?: return null
-        val record = json.decodeFromString(ServerRecordsDto.serializer(), raw).servers.find { it.id == serverId.value } ?: return null
-        val session = record.session ?: return null
-        val token = tokenStore.read(RealServerRepository.tokenKey(serverId)) ?: return null
-        return DatasourceAuthSession(
-            sessionId = session.sessionId,
-            serverId = serverId,
-            serverUrl = record.baseUrl,
-            user = DatasourceUser(
-                id = UserId(session.userId),
-                displayName = session.userName,
-            ),
-            authState = DatasourceAuthState.Authenticated,
-            accessToken = token,
-        )
-    }
+    // 统一走 readStoredSession（含 serverInfo 服务器名填充），不再各自复制读取逻辑与 DTO。见 StoredSessionReader。
+    private suspend fun readSession(serverId: ServerId): DatasourceAuthSession? =
+        readStoredSession(serverId, settingsStore, tokenStore)
 
     private suspend inline fun <T> withStorageErrorMapping(block: suspend () -> DomainResult<T>): DomainResult<T> = try {
         block()
@@ -207,13 +189,4 @@ class RealMediaRepository(
 
     private fun <T> unauthorized(serverId: ServerId): DomainResult<T> =
         DomainResult.Failure(DomainError.Unauthorized("No active Emby session for server: ${serverId.value}"))
-
-    private companion object {
-        const val serversKey = "emby.servers"
-
-        val json = Json {
-            ignoreUnknownKeys = true
-            encodeDefaults = false
-        }
-    }
 }

@@ -75,6 +75,7 @@ include(
     ":shared:feature:icon-management",
     ":shared:feature:settings",
     ":shared:feature:diagnostics",
+    ":shared:feature:log-viewer",
 
     ":datasource:datasource-api",
     ":datasource:emby",

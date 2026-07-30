@@ -66,5 +66,7 @@ fun ServerManagementRoute(
         onServerParticipatesInAggregationChange = { serverId, participates ->
             holder.setServerParticipatesInAggregation(serverId, participates)
         },
+        onRefreshServer = { serverId -> holder.refreshServer(serverId) },
+        onRefreshAllServers = { holder.refreshAllServers() },
     )
 }

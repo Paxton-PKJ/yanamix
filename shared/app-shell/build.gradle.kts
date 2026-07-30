@@ -56,6 +56,7 @@ kotlin {
             implementation(projects.shared.feature.personDetails)
             implementation(projects.shared.feature.player)
             implementation(projects.shared.feature.settings)
+            implementation(projects.shared.feature.logViewer)
             implementation(projects.shared.feature.diagnostics)
             implementation(projects.shared.danmaku.danmakuSourceDandanplay)
             implementation(projects.shared.danmaku.danmakuSourceDandanplayCompatible)

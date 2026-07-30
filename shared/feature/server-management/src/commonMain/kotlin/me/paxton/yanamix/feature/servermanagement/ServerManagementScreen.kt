@@ -71,9 +71,22 @@ import androidx.compose.material3.Text
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.GridView
+import androidx.compose.material.icons.filled.Hub
+import androidx.compose.material.icons.filled.Image
+import androidx.compose.material.icons.filled.Label
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Movie
+import androidx.compose.material.icons.filled.PushPin
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Tv
+import androidx.compose.material.icons.filled.VideoLibrary
+import androidx.compose.material.icons.filled.ViewList
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.material.icons.filled.Wallpaper
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
@@ -240,6 +253,8 @@ fun ServerManagementScreen(
     onOpenAggregationManager: () -> Unit,
     onCloseAggregationManager: () -> Unit,
     onServerParticipatesInAggregationChange: (ServerId, Boolean) -> Unit,
+    onRefreshServer: (ServerId) -> Unit,
+    onRefreshAllServers: () -> Unit,
 ) {
     when (state) {
         is ServerManagementUiState.Loading -> LoadingState(
@@ -284,6 +299,8 @@ fun ServerManagementScreen(
                 onOpenCategoryManager = onOpenCategoryManager,
                 onOpenTagEditor = onOpenTagEditor,
                 onOpenAggregationManager = onOpenAggregationManager,
+                onRefreshServer = onRefreshServer,
+                onRefreshAllServers = onRefreshAllServers,
             )
             // 服务器选项「媒体库管理」弹窗（ADR-0034），随子状态出现/消失。
             state.categoryManager?.let { manager ->
@@ -350,6 +367,8 @@ private fun ServerListContent(
     onOpenCategoryManager: (ServerProfile) -> Unit,
     onOpenTagEditor: (ServerProfile) -> Unit,
     onOpenAggregationManager: () -> Unit,
+    onRefreshServer: (ServerId) -> Unit,
+    onRefreshAllServers: () -> Unit,
 ) {
     var editTarget by remember { mutableStateOf<ServerProfile?>(null) }
     var showAddDialog by remember { mutableStateOf(false) }
@@ -448,6 +467,7 @@ private fun ServerListContent(
                     onIconPresentationChanged = onIconPresentationChanged,
                     onManageIcons = onManageIcons,
                     onManageAggregation = onOpenAggregationManager,
+                    onRefreshAllServers = onRefreshAllServers,
                 )
             }
 
@@ -534,6 +554,7 @@ private fun ServerListContent(
                                                 onPickServerIcon = { onPickServerIcon(server) },
                                                 onManageCategories = { onOpenCategoryManager(server) },
                                                 onEditTags = { onOpenTagEditor(server) },
+                                                onRefresh = { onRefreshServer(server.id) },
                                                 pinnedToSidebar = server.pinnedToSidebar,
                                                 pinUpdateInProgress = server.id in sidebarPinUpdatesInProgress,
                                                 onPinnedToSidebarChanged = { pinned ->
@@ -641,6 +662,7 @@ private fun ServerListContent(
                                                 onPickServerIcon = { onPickServerIcon(server) },
                                                 onManageCategories = { onOpenCategoryManager(server) },
                                                 onEditTags = { onOpenTagEditor(server) },
+                                                onRefresh = { onRefreshServer(server.id) },
                                                 pinnedToSidebar = server.pinnedToSidebar,
                                                 pinUpdateInProgress = server.id in sidebarPinUpdatesInProgress,
                                                 onPinnedToSidebarChanged = { pinned ->
@@ -791,6 +813,7 @@ private fun ServerMenuButton(
     onIconPresentationChanged: (ServerIconPresentation) -> Unit,
     onManageIcons: () -> Unit,
     onManageAggregation: () -> Unit,
+    onRefreshAllServers: () -> Unit,
 ) {
     var expanded by remember { mutableStateOf(false) }
     val targetIconPresentation = when (iconPresentation) {
@@ -813,7 +836,26 @@ private fun ServerMenuButton(
             onDismissRequest = { expanded = false },
         ) {
             YanamixDropdownMenuItem(
+                text = "刷新全部服务器",
+                leadingIcon = {
+                    Icon(
+                        imageVector = Icons.Filled.Refresh,
+                        contentDescription = null,
+                    )
+                },
+                onClick = {
+                    expanded = false
+                    onRefreshAllServers()
+                },
+            )
+            YanamixDropdownMenuItem(
                 text = strings.iconManagement,
+                leadingIcon = {
+                    Icon(
+                        imageVector = Icons.Filled.Image,
+                        contentDescription = null,
+                    )
+                },
                 onClick = {
                     expanded = false
                     onManageIcons()
@@ -821,6 +863,12 @@ private fun ServerMenuButton(
             )
             YanamixDropdownMenuItem(
                 text = strings.aggregationManagement,
+                leadingIcon = {
+                    Icon(
+                        imageVector = Icons.Filled.Hub,
+                        contentDescription = null,
+                    )
+                },
                 onClick = {
                     expanded = false
                     onManageAggregation()
@@ -831,6 +879,15 @@ private fun ServerMenuButton(
                     ServerIconPresentation.Leading -> strings.switchToLeadingIconPresentation
                     ServerIconPresentation.Background -> strings.switchToBackgroundIconPresentation
                 },
+                leadingIcon = {
+                    Icon(
+                        imageVector = when (targetIconPresentation) {
+                            ServerIconPresentation.Leading -> Icons.Filled.ViewList
+                            ServerIconPresentation.Background -> Icons.Filled.Wallpaper
+                        },
+                        contentDescription = null,
+                    )
+                },
                 onClick = {
                     expanded = false
                     onIconPresentationChanged(targetIconPresentation)
@@ -840,6 +897,15 @@ private fun ServerMenuButton(
                 text = when (displayMode) {
                     ServerDisplayMode.List -> "切换为网格视图"
                     ServerDisplayMode.Grid -> "切换为列表视图"
+                },
+                leadingIcon = {
+                    Icon(
+                        imageVector = when (displayMode) {
+                            ServerDisplayMode.List -> Icons.Filled.GridView
+                            ServerDisplayMode.Grid -> Icons.Filled.ViewList
+                        },
+                        contentDescription = null,
+                    )
                 },
                 onClick = {
                     expanded = false
@@ -866,6 +932,7 @@ private fun ServerCardItem(
     onPickServerIcon: () -> Unit,
     onManageCategories: () -> Unit,
     onEditTags: () -> Unit,
+    onRefresh: () -> Unit,
     pinnedToSidebar: Boolean,
     pinUpdateInProgress: Boolean,
     onPinnedToSidebarChanged: (Boolean) -> Unit,
@@ -940,6 +1007,8 @@ private fun ServerCardItem(
                             onPickServerIcon = onPickServerIcon,
                             onManageCategories = onManageCategories,
                             onEditTags = onEditTags,
+                            onRefresh = onRefresh,
+                            isRefreshing = details.isRefreshing,
                             pinnedToSidebar = pinnedToSidebar,
                             pinUpdateInProgress = pinUpdateInProgress,
                             onPinnedToSidebarChanged = onPinnedToSidebarChanged,
@@ -1041,6 +1110,8 @@ private fun ServerCardItem(
                         onPickServerIcon = onPickServerIcon,
                         onManageCategories = onManageCategories,
                         onEditTags = onEditTags,
+                        onRefresh = onRefresh,
+                        isRefreshing = details.isRefreshing,
                         pinnedToSidebar = pinnedToSidebar,
                         pinUpdateInProgress = pinUpdateInProgress,
                         onPinnedToSidebarChanged = onPinnedToSidebarChanged,
@@ -1738,6 +1809,8 @@ private fun ServerCardOptionsButton(
     onPickServerIcon: () -> Unit,
     onManageCategories: () -> Unit,
     onEditTags: () -> Unit,
+    onRefresh: () -> Unit,
+    isRefreshing: Boolean,
     pinnedToSidebar: Boolean,
     pinUpdateInProgress: Boolean,
     onPinnedToSidebarChanged: (Boolean) -> Unit,
@@ -1771,10 +1844,32 @@ private fun ServerCardOptionsButton(
             onDismissRequest = { expanded = false },
         ) {
             YanamixDropdownMenuItem(
+                text = "刷新",
+                onClick = {
+                    expanded = false
+                    onRefresh()
+                },
+                enabled = !isRefreshing,
+                leadingIcon = {
+                    Icon(
+                        imageVector = Icons.Filled.Refresh,
+                        contentDescription = null,
+                        modifier = Modifier.size(20.dp),
+                    )
+                },
+            )
+            YanamixDropdownMenuItem(
                 text = strings.customIcon,
                 onClick = {
                     expanded = false
                     onPickServerIcon()
+                },
+                leadingIcon = {
+                    Icon(
+                        imageVector = Icons.Filled.Image,
+                        contentDescription = null,
+                        modifier = Modifier.size(20.dp),
+                    )
                 },
             )
             YanamixDropdownMenuItem(
@@ -1783,12 +1878,26 @@ private fun ServerCardOptionsButton(
                     expanded = false
                     onEditTags()
                 },
+                leadingIcon = {
+                    Icon(
+                        imageVector = Icons.Filled.Label,
+                        contentDescription = null,
+                        modifier = Modifier.size(20.dp),
+                    )
+                },
             )
             YanamixDropdownMenuItem(
                 text = strings.manageLibraries,
                 onClick = {
                     expanded = false
                     onManageCategories()
+                },
+                leadingIcon = {
+                    Icon(
+                        imageVector = Icons.Filled.VideoLibrary,
+                        contentDescription = null,
+                        modifier = Modifier.size(20.dp),
+                    )
                 },
             )
             YanamixDropdownMenuItem(
@@ -1798,6 +1907,13 @@ private fun ServerCardOptionsButton(
                     onPinnedToSidebarChanged(!pinnedToSidebar)
                 },
                 enabled = !pinUpdateInProgress,
+                leadingIcon = {
+                    Icon(
+                        imageVector = Icons.Filled.PushPin,
+                        contentDescription = null,
+                        modifier = Modifier.size(20.dp),
+                    )
+                },
                 trailingContent = {
                     Checkbox(
                         checked = pinnedToSidebar,
@@ -1814,6 +1930,13 @@ private fun ServerCardOptionsButton(
                     onUsernameVisibleChanged(!usernameVisible)
                 },
                 enabled = usernameVisibilityEnabled,
+                leadingIcon = {
+                    Icon(
+                        imageVector = if (usernameVisible) Icons.Filled.Visibility else Icons.Filled.VisibilityOff,
+                        contentDescription = null,
+                        modifier = Modifier.size(20.dp),
+                    )
+                },
                 trailingContent = {
                     Checkbox(
                         checked = usernameVisible,
@@ -1830,6 +1953,13 @@ private fun ServerCardOptionsButton(
                     onLastPlayedVisibleChanged(!lastPlayedVisible)
                 },
                 enabled = lastPlayedVisibilityEnabled,
+                leadingIcon = {
+                    Icon(
+                        imageVector = if (lastPlayedVisible) Icons.Filled.Visibility else Icons.Filled.VisibilityOff,
+                        contentDescription = null,
+                        modifier = Modifier.size(20.dp),
+                    )
+                },
                 trailingContent = {
                     Checkbox(
                         checked = lastPlayedVisible,
@@ -1845,6 +1975,13 @@ private fun ServerCardOptionsButton(
                     expanded = false
                     onEdit()
                 },
+                leadingIcon = {
+                    Icon(
+                        imageVector = Icons.Filled.Edit,
+                        contentDescription = null,
+                        modifier = Modifier.size(20.dp),
+                    )
+                },
             )
             YanamixDropdownMenuItem(
                 text = "删除",
@@ -1853,6 +1990,14 @@ private fun ServerCardOptionsButton(
                     onDeleteRequested()
                 },
                 textColor = MaterialTheme.colorScheme.error,
+                leadingIcon = {
+                    Icon(
+                        imageVector = Icons.Filled.Delete,
+                        contentDescription = null,
+                        modifier = Modifier.size(20.dp),
+                        tint = MaterialTheme.colorScheme.error,
+                    )
+                },
             )
         }
     }

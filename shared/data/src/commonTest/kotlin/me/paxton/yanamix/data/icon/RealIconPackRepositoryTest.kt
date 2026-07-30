@@ -62,7 +62,7 @@ class RealIconPackRepositoryTest {
         assertEquals(listOf("", ""), imported.icons.map { it.localFilePath })
         assertEquals(listOf(rawPackUrl), requests)
 
-        val cached = assertSuccess<IconPack>(repository.cacheIcons(imported.id, listOf("second", "first")))
+        val cached = assertSuccess<IconPack>(repository.cacheIcons(imported.id, listOf("https://cdn.example.test/second.png", "https://cdn.example.test/first.png")))
 
         assertEquals(
             listOf(
@@ -115,9 +115,9 @@ class RealIconPackRepositoryTest {
         )
         val imported = assertSuccess<IconPack>(repository.importOrUpdate(rawPackUrl))
 
-        val firstBatch = async { repository.cacheIcons(imported.id, listOf("first")) }
+        val firstBatch = async { repository.cacheIcons(imported.id, listOf(firstIconUrl)) }
         firstRequestStarted.await()
-        val secondBatch = async { repository.cacheIcons(imported.id, listOf("second")) }
+        val secondBatch = async { repository.cacheIcons(imported.id, listOf(secondIconUrl)) }
         runCurrent()
         releaseFirstRequest.complete(Unit)
         assertSuccess<IconPack>(firstBatch.await())
@@ -143,7 +143,7 @@ class RealIconPackRepositoryTest {
         val imported = assertSuccess<IconPack>(repository.importOrUpdate(rawPackUrl))
         settingsStore.failNextStringWrite = true
 
-        val result = repository.cacheIcons(imported.id, listOf("first"))
+        val result = repository.cacheIcons(imported.id, listOf(firstIconUrl))
 
         assertIs<DomainResult.Failure>(result)
         assertTrue(fileSystem.filePaths().isEmpty())
@@ -163,7 +163,7 @@ class RealIconPackRepositoryTest {
             ),
         )
         val imported = assertSuccess<IconPack>(repository.importOrUpdate(rawPackUrl))
-        val cached = assertSuccess<IconPack>(repository.cacheIcons(imported.id, listOf("first")))
+        val cached = assertSuccess<IconPack>(repository.cacheIcons(imported.id, listOf(firstIconUrl)))
         val packDirectory = cached.icons.single().localFilePath.substringBeforeLast('/').substringBeforeLast('/')
         val orphan = "$packDirectory/orphan-generation/orphan.png"
         fileSystem.createDirectories(FileRef(orphan.substringBeforeLast('/')))
@@ -190,7 +190,7 @@ class RealIconPackRepositoryTest {
             ),
         )
         val imported = assertSuccess<IconPack>(repository.importOrUpdate(rawPackUrl))
-        val cached = assertSuccess<IconPack>(repository.cacheIcons(imported.id, listOf("first")))
+        val cached = assertSuccess<IconPack>(repository.cacheIcons(imported.id, listOf(firstIconUrl)))
         val oldPath = cached.icons.single().localFilePath
         val oldGeneration = oldPath.substringBeforeLast('/')
         currentPackJson = packJson("replacement" to replacementIconUrl)
@@ -218,7 +218,7 @@ class RealIconPackRepositoryTest {
             ),
         )
         val imported = assertSuccess<IconPack>(repository.importOrUpdate(rawPackUrl))
-        val cached = assertSuccess<IconPack>(repository.cacheIcons(imported.id, listOf("first", "second")))
+        val cached = assertSuccess<IconPack>(repository.cacheIcons(imported.id, listOf(firstIconUrl, secondIconUrl)))
         val firstPath = cached.icons.single { it.name == "first" }.localFilePath
         val secondPath = cached.icons.single { it.name == "second" }.localFilePath
         currentPackJson = packJson("first" to firstIconUrl, "second" to replacementIconUrl)
