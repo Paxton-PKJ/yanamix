@@ -3,9 +3,9 @@ package me.paxton.yanamix.feature.settings
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.rememberScrollState
@@ -27,6 +27,9 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import me.paxton.yanamix.domain.settings.AppDisplayLanguage
 import me.paxton.yanamix.domain.settings.AppLanguageSettings
+import me.paxton.yanamix.ui.adaptive.FormContentHost
+import me.paxton.yanamix.ui.adaptive.formContentWidth
+import me.paxton.yanamix.ui.foundation.component.SettingsGroup
 import me.paxton.yanamix.ui.foundation.theme.spacingL
 import me.paxton.yanamix.ui.foundation.theme.spacingM
 import me.paxton.yanamix.ui.foundation.theme.spacingS
@@ -48,9 +51,11 @@ fun OpenSourceLicensesScreen() {
     val uriHandler = LocalUriHandler.current
     var linkError by remember { mutableStateOf<String?>(null) }
 
+    // 宽窗下限宽居中：超宽时设置行不再左右拉满；窄于 FormContentMaxWidth 时仍全宽。见 FormContentWidth。
+    FormContentHost {
     Column(
         modifier = Modifier
-            .fillMaxSize()
+            .formContentWidth()
             .verticalScroll(rememberScrollState())
             .testTag(OpenSourceLicensesScrollTestTag),
     ) {
@@ -72,11 +77,16 @@ fun OpenSourceLicensesScreen() {
             )
         }
 
-        OpenSourceLicenses.forEach { entry ->
-            OpenSourceLicenseRow(
-                entry = entry,
-                onClick = { linkError = openProjectPage(uriHandler, entry.url, strings) },
-            )
+        SettingsGroup {
+            OpenSourceLicenses.forEachIndexed { index, entry ->
+                entry { pad ->
+                    OpenSourceLicenseRow(
+                        entry = entry,
+                        onClick = { linkError = openProjectPage(uriHandler, entry.url, strings) },
+                        contentPadding = pad,
+                    )
+                }
+            }
         }
 
         // libmpv native 栈（libmpv / FFmpeg / libplacebo）共用的 LGPL 动态链接声明。
@@ -89,19 +99,21 @@ fun OpenSourceLicensesScreen() {
 
         Spacer(Modifier.height(spacingL))
     }
+    }
 }
 
 @Composable
 private fun OpenSourceLicenseRow(
     entry: OpenSourceLicense,
     onClick: () -> Unit,
+    contentPadding: PaddingValues = PaddingValues(horizontal = spacingM, vertical = spacingS),
 ) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .testTag(openSourceLicenseRowTestTag(entry))
             .clickable(onClick = onClick)
-            .padding(horizontal = spacingM, vertical = spacingS),
+            .padding(contentPadding),
         horizontalArrangement = Arrangement.spacedBy(spacingS),
         verticalAlignment = Alignment.CenterVertically,
     ) {

@@ -175,6 +175,7 @@ fun YanamixCheckboxRow(
     summary: String? = null,
     containerColor: Color = MaterialTheme.colorScheme.surface,
     contentColor: Color = MaterialTheme.colorScheme.onSurface,
+    contentPadding: PaddingValues = PaddingValues(horizontal = spacingL, vertical = spacingM),
 ) {
     YanamixActionSurface(
         onClick = { onCheckedChange(!checked) },
@@ -184,7 +185,7 @@ fun YanamixCheckboxRow(
         contentDescription = title,
         color = containerColor,
         contentColor = contentColor,
-        contentPadding = PaddingValues(horizontal = spacingL, vertical = spacingM),
+        contentPadding = contentPadding,
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Checkbox(checked = checked, onCheckedChange = null, enabled = enabled)
@@ -217,6 +218,7 @@ fun YanamixSelectionRow(
     summary: String? = null,
     containerColor: Color = MaterialTheme.colorScheme.surface,
     contentColor: Color = MaterialTheme.colorScheme.onSurface,
+    contentPadding: PaddingValues = PaddingValues(horizontal = spacingL, vertical = spacingM),
 ) {
     YanamixActionSurface(
         onClick = onClick,
@@ -226,7 +228,7 @@ fun YanamixSelectionRow(
         contentDescription = title,
         color = containerColor,
         contentColor = contentColor,
-        contentPadding = PaddingValues(horizontal = spacingL, vertical = spacingM),
+        contentPadding = contentPadding,
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             RadioButton(selected = selected, onClick = null, enabled = enabled)
@@ -290,6 +292,7 @@ fun YanamixSliderRow(
     chromeless: Boolean = false,
     containerColor: Color = MaterialTheme.colorScheme.surface,
     contentColor: Color = MaterialTheme.colorScheme.onSurface,
+    contentPadding: PaddingValues = PaddingValues(horizontal = spacingL, vertical = spacingM),
 ) {
     val editable = displayValue != null && displayToValue != null
     var dragging by remember { mutableStateOf(false) }
@@ -332,7 +335,7 @@ fun YanamixSliderRow(
         // 容器底随 chromeAlpha 在原色与透明间过渡，与标题淡入淡出同拍，避免进入 / 退出预览时瞬切。
         color = containerColor.copy(alpha = containerColor.alpha * chromeAlpha),
         contentColor = contentColor,
-        contentPadding = PaddingValues(horizontal = spacingL, vertical = spacingM),
+        contentPadding = contentPadding,
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
             Row(

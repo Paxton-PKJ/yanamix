@@ -8,7 +8,6 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -33,24 +32,29 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import me.paxton.yanamix.data.danmaku.BlocklistEntry
 import me.paxton.yanamix.data.danmaku.DanmakuFontEntry
 import me.paxton.yanamix.data.danmaku.DanmakuSourceEntry
 import me.paxton.yanamix.data.danmaku.RealDanmakuSettingsRepository
+import me.paxton.yanamix.ui.adaptive.FormContentHost
+import me.paxton.yanamix.ui.adaptive.formContentWidth
 import me.paxton.yanamix.ui.foundation.component.SectionHeader
+import me.paxton.yanamix.ui.foundation.component.SettingsGroup
 import me.paxton.yanamix.ui.foundation.component.YanamixDialog
 import me.paxton.yanamix.ui.foundation.component.YanamixDialogActions
 import me.paxton.yanamix.ui.foundation.component.YanamixDialogTitle
 import me.paxton.yanamix.ui.foundation.component.YanamixIconButton
 import me.paxton.yanamix.ui.foundation.component.YanamixListItem
 import me.paxton.yanamix.ui.foundation.component.YanamixSettingsRow
-import me.paxton.yanamix.ui.foundation.component.YanamixSurfaceContainer
 import me.paxton.yanamix.ui.foundation.component.YanamixSwitchRow
 import me.paxton.yanamix.ui.foundation.component.YanamixTextField
 import me.paxton.yanamix.ui.foundation.component.YanamixToggleTag
 import me.paxton.yanamix.ui.foundation.i18n.localizedAppText
 import me.paxton.yanamix.ui.foundation.text.rememberFontFilePicker
+import me.paxton.yanamix.ui.foundation.theme.spacingM
+import me.paxton.yanamix.ui.foundation.theme.spacingS
 
 /**
  * 「弹幕」设置子页（ADR-0039 v1.1）。页面只保留三类低频管理入口：弹幕源、弹幕过滤、弹幕字体。
@@ -80,44 +84,67 @@ fun DanmakuSettingsScreen(
         if (pick != null) onImportFont(pick.fileName, pick.bytes)
     }
 
+    // 宽窗下限宽居中：超宽时设置行不再左右拉满；窄于 FormContentMaxWidth 时仍全宽。见 FormContentWidth。
+    FormContentHost {
     Column(
         modifier = Modifier
-            .fillMaxSize()
+            .formContentWidth()
             .verticalScroll(rememberScrollState()),
     ) {
         // 页面标题已上移至 PageBackAction 顶栏与返回同行。
 
         SectionHeader(title = localizedAppText(simplifiedChinese = "弹幕源", english = "Danmaku sources"))
-        YanamixSwitchRow(
-            title = localizedAppText(simplifiedChinese = "启用弹幕", english = "Enable danmaku"),
-            summary = localizedAppText(
-                simplifiedChinese = "控制播放器中的弹幕整体显示",
-                english = "Control danmaku visibility in the player",
-            ),
-            checked = state.enabled,
-            onCheckedChange = onToggleEnabled,
-        )
-        YanamixSettingsRow(
-            title = localizedAppText(simplifiedChinese = "管理弹幕源", english = "Manage danmaku sources"),
-            summary = sourceSummary(state.sources),
-            onClick = { showSourceManager = true },
-        )
+        SettingsGroup {
+            entry { pad ->
+                YanamixSwitchRow(
+                    title = localizedAppText(simplifiedChinese = "启用弹幕", english = "Enable danmaku"),
+                    summary = localizedAppText(
+                        simplifiedChinese = "控制播放器中的弹幕整体显示",
+                        english = "Control danmaku visibility in the player",
+                    ),
+                    checked = state.enabled,
+                    onCheckedChange = onToggleEnabled,
+                    containerColor = Color.Transparent,
+                    contentPadding = pad,
+                )
+            }
+            entry { pad ->
+                YanamixSettingsRow(
+                    title = localizedAppText(simplifiedChinese = "管理弹幕源", english = "Manage danmaku sources"),
+                    summary = sourceSummary(state.sources),
+                    onClick = { showSourceManager = true },
+                    containerColor = Color.Transparent,
+                    contentPadding = pad,
+                )
+            }
+        }
 
         SectionHeader(title = localizedAppText(simplifiedChinese = "弹幕过滤", english = "Danmaku filtering"))
-        DanmakuFilterManager(
-            blocklist = state.blocklist,
-            onAdd = { showAddFilterDialog = true },
-            onToggle = { entry, enabled -> onToggleBlocklistEntry(entry.pattern, enabled) },
-            onDelete = { entry -> onRemoveBlocklistEntry(entry.pattern) },
-            modifier = Modifier.padding(horizontal = 16.dp),
-        )
+        // 弹幕过滤器管理：原生内容模式，不调用 entry{}，内容自管布局与间距，
+        // SettingsGroup 只提供统一的 surface 外观与外边距对齐。
+        SettingsGroup {
+            DanmakuFilterManager(
+                blocklist = state.blocklist,
+                onAdd = { showAddFilterDialog = true },
+                onToggle = { entry, enabled -> onToggleBlocklistEntry(entry.pattern, enabled) },
+                onDelete = { entry -> onRemoveBlocklistEntry(entry.pattern) },
+                modifier = Modifier.padding(16.dp),
+            )
+        }
 
         SectionHeader(title = localizedAppText(simplifiedChinese = "弹幕字体", english = "Danmaku font"))
-        YanamixSettingsRow(
-            title = localizedAppText(simplifiedChinese = "字体管理", english = "Font management"),
-            summary = selectedFontSummary(state.fonts, state.fontId),
-            onClick = { showFontManager = true },
-        )
+        SettingsGroup {
+            entry { pad ->
+                YanamixSettingsRow(
+                    title = localizedAppText(simplifiedChinese = "字体管理", english = "Font management"),
+                    summary = selectedFontSummary(state.fonts, state.fontId),
+                    onClick = { showFontManager = true },
+                    containerColor = Color.Transparent,
+                    contentPadding = pad,
+                )
+            }
+        }
+    }
     }
 
     if (showSourceManager) {
@@ -174,9 +201,8 @@ private fun DanmakuFilterManager(
     onDelete: (BlocklistEntry) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    YanamixSurfaceContainer(
+    Column(
         modifier = modifier.fillMaxWidth(),
-        contentPadding = PaddingValues(16.dp),
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),

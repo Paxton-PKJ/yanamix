@@ -2,13 +2,12 @@ package me.paxton.yanamix.feature.settings
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Switch
@@ -16,13 +15,18 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.unit.dp
 import kotlin.math.roundToInt
 import me.paxton.yanamix.data.player.PlayerInteractionConfig
 import me.paxton.yanamix.ui.adaptive.InputProfile
 import me.paxton.yanamix.ui.adaptive.LocalInputProfile
+import me.paxton.yanamix.ui.adaptive.FormContentHost
+import me.paxton.yanamix.ui.adaptive.formContentWidth
 import me.paxton.yanamix.ui.foundation.component.SectionHeader
+import me.paxton.yanamix.ui.foundation.component.SettingsGroup
 import me.paxton.yanamix.ui.foundation.i18n.localizedAppText
+import me.paxton.yanamix.ui.foundation.theme.spacingL
+import me.paxton.yanamix.ui.foundation.theme.spacingM
+import me.paxton.yanamix.ui.foundation.theme.spacingS
 
 /**
  * 「交互与界面选项」子页。三组：
@@ -40,122 +44,159 @@ fun PlayerInteractionSettingsScreen(
 ) {
     val isTouch = LocalInputProfile.current == InputProfile.Touch
 
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState()),
-    ) {
-        // 页面标题已上移至 PageBackAction 顶栏与返回同行。
+    // 宽窗下限宽居中：超宽时设置行不再左右拉满；窄于 FormContentMaxWidth 时仍全宽。见 FormContentWidth。
+    FormContentHost {
+        Column(
+            modifier = Modifier
+                .formContentWidth()
+                .verticalScroll(rememberScrollState()),
+        ) {
+            // 页面标题已上移至 PageBackAction 顶栏与返回同行。
 
-        // —— 第一组：滑动手势（触摸独占）——
-        if (isTouch) {
+            // —— 第一组:滑动手势(触摸独占)——
+            if (isTouch) {
+                SectionHeader(
+                    title = localizedAppText(simplifiedChinese = "滑动手势", english = "Swipe gestures"),
+                )
+                SettingsGroup {
+                    entry { pad ->
+                        InteractionToggleRow(
+                            title = localizedAppText(simplifiedChinese = "左侧亮度手势", english = "Left-side brightness swipe"),
+                            summary = localizedAppText(
+                                simplifiedChinese = "在画面左半区上下滑动调节亮度",
+                                english = "Swipe up/down on the left half to adjust brightness",
+                            ),
+                            checked = config.brightnessGestureEnabled,
+                            onCheckedChange = { onConfigChange(config.copy(brightnessGestureEnabled = it)) },
+                            contentPadding = pad,
+                        )
+                    }
+                    entry { pad ->
+                        InteractionToggleRow(
+                            title = localizedAppText(simplifiedChinese = "右侧音量手势", english = "Right-side volume swipe"),
+                            summary = localizedAppText(
+                                simplifiedChinese = "在画面右半区上下滑动调节音量",
+                                english = "Swipe up/down on the right half to adjust volume",
+                            ),
+                            checked = config.volumeGestureEnabled,
+                            onCheckedChange = { onConfigChange(config.copy(volumeGestureEnabled = it)) },
+                            contentPadding = pad,
+                        )
+                    }
+                    entry { pad ->
+                        InteractionToggleRow(
+                            title = localizedAppText(simplifiedChinese = "横向进度手势", english = "Horizontal seek swipe"),
+                            summary = localizedAppText(
+                                simplifiedChinese = "左右横向滑动快进 / 快退",
+                                english = "Swipe left/right to seek",
+                            ),
+                            checked = config.seekGestureEnabled,
+                            onCheckedChange = { onConfigChange(config.copy(seekGestureEnabled = it)) },
+                            contentPadding = pad,
+                        )
+                    }
+                }
+            }
+
+            // —— 第二组：overlay 顶栏显示项 ——
             SectionHeader(
-                title = localizedAppText(simplifiedChinese = "滑动手势", english = "Swipe gestures"),
+                title = localizedAppText(simplifiedChinese = "overlay 显示", english = "Overlay display"),
             )
-            InteractionToggleRow(
-                title = localizedAppText(simplifiedChinese = "左侧亮度手势", english = "Left-side brightness swipe"),
-                summary = localizedAppText(
-                    simplifiedChinese = "在画面左半区上下滑动调节亮度",
-                    english = "Swipe up/down on the left half to adjust brightness",
-                ),
-                checked = config.brightnessGestureEnabled,
-                onCheckedChange = { onConfigChange(config.copy(brightnessGestureEnabled = it)) },
-            )
-            InteractionToggleRow(
-                title = localizedAppText(simplifiedChinese = "右侧音量手势", english = "Right-side volume swipe"),
-                summary = localizedAppText(
-                    simplifiedChinese = "在画面右半区上下滑动调节音量",
-                    english = "Swipe up/down on the right half to adjust volume",
-                ),
-                checked = config.volumeGestureEnabled,
-                onCheckedChange = { onConfigChange(config.copy(volumeGestureEnabled = it)) },
-            )
-            InteractionToggleRow(
-                title = localizedAppText(simplifiedChinese = "横向进度手势", english = "Horizontal seek swipe"),
-                summary = localizedAppText(
-                    simplifiedChinese = "左右横向滑动快进 / 快退",
-                    english = "Swipe left/right to seek",
-                ),
-                checked = config.seekGestureEnabled,
-                onCheckedChange = { onConfigChange(config.copy(seekGestureEnabled = it)) },
-            )
-            HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp))
-        }
+            SettingsGroup {
+                entry { pad ->
+                    InteractionToggleRow(
+                        title = localizedAppText(simplifiedChinese = "缓冲速度", english = "Buffer speed"),
+                        summary = localizedAppText(
+                            simplifiedChinese = "在顶栏显示实时缓冲 / 下载速率",
+                            english = "Show live buffering/download rate in the top bar",
+                        ),
+                        checked = config.showBufferSpeed,
+                        onCheckedChange = { onConfigChange(config.copy(showBufferSpeed = it)) },
+                        contentPadding = pad,
+                    )
+                }
+                entry { pad ->
+                    InteractionToggleRow(
+                        title = localizedAppText(simplifiedChinese = "系统时间", english = "System time"),
+                        summary = localizedAppText(
+                            simplifiedChinese = "在顶栏显示当前时间",
+                            english = "Show the current time in the top bar",
+                        ),
+                        checked = config.showSystemTime,
+                        onCheckedChange = { onConfigChange(config.copy(showSystemTime = it)) },
+                        contentPadding = pad,
+                    )
+                }
+                if (isTouch) {
+                    entry { pad ->
+                        // 剩余电量为触摸独占：仅移动端有电量数据源，桌面/TV 不显示此项。
+                        InteractionToggleRow(
+                            title = localizedAppText(simplifiedChinese = "剩余电量", english = "Battery level"),
+                            summary = localizedAppText(
+                                simplifiedChinese = "在顶栏显示剩余电量百分比",
+                                english = "Show battery percentage in the top bar",
+                            ),
+                            checked = config.showBattery,
+                            onCheckedChange = { onConfigChange(config.copy(showBattery = it)) },
+                            contentPadding = pad,
+                        )
+                    }
+                }
+                entry { pad ->
+                    InteractionToggleRow(
+                        title = localizedAppText(simplifiedChinese = "节目 Logo", english = "Title logo"),
+                        summary = localizedAppText(
+                            simplifiedChinese = "在顶栏显示节目标志",
+                            english = "Show the title logo in the top bar",
+                        ),
+                        checked = config.showLogo,
+                        onCheckedChange = { onConfigChange(config.copy(showLogo = it)) },
+                        contentPadding = pad,
+                    )
+                }
+            }
 
-        // —— 第二组：overlay 顶栏显示项 ——
-        SectionHeader(
-            title = localizedAppText(simplifiedChinese = "overlay 显示", english = "Overlay display"),
-        )
-        InteractionToggleRow(
-            title = localizedAppText(simplifiedChinese = "缓冲速度", english = "Buffer speed"),
-            summary = localizedAppText(
-                simplifiedChinese = "在顶栏显示实时缓冲 / 下载速率",
-                english = "Show live buffering/download rate in the top bar",
-            ),
-            checked = config.showBufferSpeed,
-            onCheckedChange = { onConfigChange(config.copy(showBufferSpeed = it)) },
-        )
-        InteractionToggleRow(
-            title = localizedAppText(simplifiedChinese = "系统时间", english = "System time"),
-            summary = localizedAppText(
-                simplifiedChinese = "在顶栏显示当前时间",
-                english = "Show the current time in the top bar",
-            ),
-            checked = config.showSystemTime,
-            onCheckedChange = { onConfigChange(config.copy(showSystemTime = it)) },
-        )
-        if (isTouch) {
-            // 剩余电量为触摸独占：仅移动端有电量数据源，桌面/TV 不显示此项。
-            InteractionToggleRow(
-                title = localizedAppText(simplifiedChinese = "剩余电量", english = "Battery level"),
-                summary = localizedAppText(
-                    simplifiedChinese = "在顶栏显示剩余电量百分比",
-                    english = "Show battery percentage in the top bar",
-                ),
-                checked = config.showBattery,
-                onCheckedChange = { onConfigChange(config.copy(showBattery = it)) },
-            )
-        }
-        InteractionToggleRow(
-            title = localizedAppText(simplifiedChinese = "节目 Logo", english = "Title logo"),
-            summary = localizedAppText(
-                simplifiedChinese = "在顶栏显示节目标志",
-                english = "Show the title logo in the top bar",
-            ),
-            checked = config.showLogo,
-            onCheckedChange = { onConfigChange(config.copy(showLogo = it)) },
-        )
-
-        // —— 第三组：长按加速（触摸独占）——
-        if (isTouch) {
-            HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp))
-            SectionHeader(
-                title = localizedAppText(simplifiedChinese = "长按加速", english = "Long-press speed-up"),
-            )
-            InteractionToggleRow(
-                title = localizedAppText(simplifiedChinese = "长按加速", english = "Long-press to speed up"),
-                summary = localizedAppText(
-                    simplifiedChinese = "长按画面临时加速播放",
-                    english = "Press and hold to temporarily speed up playback",
-                ),
-                checked = config.longPressSpeedEnabled,
-                onCheckedChange = { onConfigChange(config.copy(longPressSpeedEnabled = it)) },
-            )
-            InteractionMultiplierRow(
-                multiplier = config.longPressSpeedMultiplier,
-                enabled = config.longPressSpeedEnabled,
-                onMultiplierChange = { onConfigChange(config.copy(longPressSpeedMultiplier = it)) },
-            )
-            InteractionToggleRow(
-                title = localizedAppText(simplifiedChinese = "长按滑动调速", english = "Slide to adjust rate"),
-                summary = localizedAppText(
-                    simplifiedChinese = "长按时左右滑动实时调整倍率",
-                    english = "Slide left/right while holding to adjust the rate",
-                ),
-                checked = config.longPressSlideAdjustEnabled,
-                onCheckedChange = { onConfigChange(config.copy(longPressSlideAdjustEnabled = it)) },
-                enabled = config.longPressSpeedEnabled,
-            )
+            // —— 第三组：长按加速（触摸独占）——
+            if (isTouch) {
+                SectionHeader(
+                    title = localizedAppText(simplifiedChinese = "长按加速", english = "Long-press speed-up"),
+                )
+                SettingsGroup {
+                    entry { pad ->
+                        InteractionToggleRow(
+                            title = localizedAppText(simplifiedChinese = "长按加速", english = "Long-press to speed up"),
+                            summary = localizedAppText(
+                                simplifiedChinese = "长按画面临时加速播放",
+                                english = "Press and hold to temporarily speed up playback",
+                            ),
+                            checked = config.longPressSpeedEnabled,
+                            onCheckedChange = { onConfigChange(config.copy(longPressSpeedEnabled = it)) },
+                            contentPadding = pad,
+                        )
+                    }
+                    entry { pad ->
+                        InteractionMultiplierRow(
+                            multiplier = config.longPressSpeedMultiplier,
+                            enabled = config.longPressSpeedEnabled,
+                            onMultiplierChange = { onConfigChange(config.copy(longPressSpeedMultiplier = it)) },
+                            contentPadding = pad,
+                        )
+                    }
+                    entry { pad ->
+                        InteractionToggleRow(
+                            title = localizedAppText(simplifiedChinese = "长按滑动调速", english = "Slide to adjust rate"),
+                            summary = localizedAppText(
+                                simplifiedChinese = "长按时左右滑动实时调整倍率",
+                                english = "Slide left/right while holding to adjust the rate",
+                            ),
+                            checked = config.longPressSlideAdjustEnabled,
+                            onCheckedChange = { onConfigChange(config.copy(longPressSlideAdjustEnabled = it)) },
+                            enabled = config.longPressSpeedEnabled,
+                            contentPadding = pad,
+                        )
+                    }
+                }
+            }
         }
     }
 }
@@ -167,6 +208,7 @@ private fun InteractionToggleRow(
     checked: Boolean,
     onCheckedChange: (Boolean) -> Unit,
     enabled: Boolean = true,
+    contentPadding: PaddingValues = PaddingValues(horizontal = spacingL, vertical = spacingM),
 ) {
     val titleColor = if (enabled) {
         MaterialTheme.colorScheme.onSurface
@@ -181,7 +223,7 @@ private fun InteractionToggleRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 12.dp),
+            .padding(contentPadding),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(modifier = Modifier.weight(1f)) {
@@ -197,6 +239,7 @@ private fun InteractionMultiplierRow(
     multiplier: Float,
     enabled: Boolean,
     onMultiplierChange: (Float) -> Unit,
+    contentPadding: PaddingValues = PaddingValues(horizontal = spacingL, vertical = spacingS),
 ) {
     val labelColor = if (enabled) {
         MaterialTheme.colorScheme.onSurface
@@ -211,7 +254,7 @@ private fun InteractionMultiplierRow(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 8.dp),
+            .padding(contentPadding),
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),

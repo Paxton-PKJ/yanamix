@@ -3,9 +3,9 @@ package me.paxton.yanamix.feature.settings
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -15,7 +15,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Movie
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -29,7 +28,10 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import me.paxton.yanamix.domain.settings.AppDisplayLanguage
 import me.paxton.yanamix.domain.settings.AppLanguageSettings
+import me.paxton.yanamix.ui.adaptive.FormContentHost
+import me.paxton.yanamix.ui.adaptive.formContentWidth
 import me.paxton.yanamix.ui.foundation.component.SectionHeader
+import me.paxton.yanamix.ui.foundation.component.SettingsGroup
 import me.paxton.yanamix.ui.foundation.theme.spacingL
 import me.paxton.yanamix.ui.foundation.theme.spacingM
 import me.paxton.yanamix.ui.foundation.theme.spacingS
@@ -52,9 +54,11 @@ fun AboutScreen(
 ) {
     val strings = remember { aboutStrings() }
 
+    // 宽窗下限宽居中：超宽时设置行不再左右拉满；窄于 FormContentMaxWidth 时仍全宽。见 FormContentWidth。
+    FormContentHost {
     Column(
         modifier = Modifier
-            .fillMaxSize()
+            .formContentWidth()
             .verticalScroll(rememberScrollState())
             .testTag(AboutScreenScrollTestTag),
     ) {
@@ -62,12 +66,20 @@ fun AboutScreen(
         AppIdentityHeader(appName = strings.appName, version = info.appVersion, tagline = strings.tagline)
 
         SectionHeader(title = strings.versionSection)
-        AboutInfoRow(label = strings.appVersion, value = info.appVersion)
-        AboutInfoRow(label = strings.platform, value = info.platformType)
-        AboutInfoRow(label = strings.playerBackend, value = info.playerBackend)
-        AboutInfoRow(label = strings.mediaDataSource, value = info.mediaDataSource)
-
-        HorizontalDivider(modifier = Modifier.padding(horizontal = spacingM, vertical = spacingS))
+        SettingsGroup {
+            entry(contentPadding = PaddingValues(horizontal = spacingM, vertical = spacingXS)) { pad ->
+                AboutInfoRow(label = strings.appVersion, value = info.appVersion, contentPadding = pad)
+            }
+            entry(contentPadding = PaddingValues(horizontal = spacingM, vertical = spacingXS)) { pad ->
+                AboutInfoRow(label = strings.platform, value = info.platformType, contentPadding = pad)
+            }
+            entry(contentPadding = PaddingValues(horizontal = spacingM, vertical = spacingXS)) { pad ->
+                AboutInfoRow(label = strings.playerBackend, value = info.playerBackend, contentPadding = pad)
+            }
+            entry(contentPadding = PaddingValues(horizontal = spacingM, vertical = spacingXS)) { pad ->
+                AboutInfoRow(label = strings.mediaDataSource, value = info.mediaDataSource, contentPadding = pad)
+            }
+        }
 
         SectionHeader(title = strings.techStackSection)
         Text(
@@ -77,35 +89,38 @@ fun AboutScreen(
             modifier = Modifier.padding(horizontal = spacingM, vertical = spacingXS),
         )
 
-        HorizontalDivider(modifier = Modifier.padding(horizontal = spacingM, vertical = spacingS))
-
         SectionHeader(title = strings.licenseSection)
         // Licenses 入口：开源许可清单移入独立子页（列表 + 点击跳项目主页），本页只留入口。
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .testTag(AboutLicensesEntryTestTag)
-                .clickable(onClick = onNavigateToLicenses)
-                .padding(horizontal = spacingM, vertical = spacingS),
-            horizontalArrangement = Arrangement.spacedBy(spacingM),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text(text = strings.licensesEntry, style = MaterialTheme.typography.bodyLarge)
-                Text(
-                    text = strings.licensesEntrySummary,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+        SettingsGroup {
+            entry { pad ->
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag(AboutLicensesEntryTestTag)
+                        .clickable(onClick = onNavigateToLicenses)
+                        .padding(pad),
+                    horizontalArrangement = Arrangement.spacedBy(spacingM),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(text = strings.licensesEntry, style = MaterialTheme.typography.bodyLarge)
+                        Text(
+                            text = strings.licensesEntrySummary,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Icon(
+                        imageVector = Icons.Filled.ChevronRight,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
             }
-            Icon(
-                imageVector = Icons.Filled.ChevronRight,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
         }
 
         Spacer(Modifier.height(spacingL))
+    }
     }
 }
 
@@ -166,11 +181,12 @@ private fun AppIdentityHeader(
 private fun AboutInfoRow(
     label: String,
     value: String,
+    contentPadding: PaddingValues = PaddingValues(horizontal = spacingM, vertical = spacingXS),
 ) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = spacingM, vertical = spacingXS),
+            .padding(contentPadding),
         horizontalArrangement = Arrangement.spacedBy(spacingM),
         verticalAlignment = Alignment.CenterVertically,
     ) {

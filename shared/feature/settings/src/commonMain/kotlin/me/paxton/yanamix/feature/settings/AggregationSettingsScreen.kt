@@ -7,7 +7,6 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -21,7 +20,6 @@ import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Restore
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Switch
@@ -48,8 +46,11 @@ import me.paxton.yanamix.domain.settings.CrossServerComparisonCriterion
 import me.paxton.yanamix.domain.settings.CrossServerHdrType
 import me.paxton.yanamix.domain.settings.CrossServerRecommendationMode
 import me.paxton.yanamix.domain.settings.CrossServerRecommendationPreset
+import me.paxton.yanamix.ui.adaptive.FormContentHost
+import me.paxton.yanamix.ui.adaptive.formContentWidth
 import me.paxton.yanamix.ui.foundation.component.YanamixIconButton
 import me.paxton.yanamix.ui.foundation.component.YanamixSegmentedControl
+import me.paxton.yanamix.ui.foundation.component.SettingsGroup
 import me.paxton.yanamix.ui.foundation.theme.spacingL
 import me.paxton.yanamix.ui.foundation.theme.spacingM
 import me.paxton.yanamix.ui.foundation.theme.spacingS
@@ -120,32 +121,41 @@ fun AggregationSettingsScreen(
 
     }
 
+    // 宽窗下限宽居中：超宽时设置行不再左右拉满；窄于 FormContentMaxWidth 时仍全宽。见 FormContentWidth。
+    FormContentHost {
     LazyColumn(
-        modifier = Modifier.fillMaxSize(),
+        modifier = Modifier
+            .formContentWidth(),
         state = listState,
         contentPadding = PaddingValues(bottom = spacingL),
     ) {
         // 页面标题已上移至 PageBackAction 顶栏与返回同行。
 
-        item("aggregation-toggle") {
-            AggregationSwitchRow(
-                title = strings.aggregationMode,
-                summary = strings.aggregationSummary,
-                checked = state.aggregationEnabled,
-                enabled = true,
-                onCheckedChange = onAggregationEnabledChange,
-            )
-            HorizontalDivider(Modifier.padding(horizontal = spacingM))
-        }
-
-        item("automatic-toggle") {
-            AggregationSwitchRow(
-                title = strings.automaticRecommendation,
-                summary = strings.automaticRecommendationSummary,
-                checked = state.preferences.automaticServerRecommendationEnabled,
-                enabled = state.automaticRecommendationControlEnabled,
-                onCheckedChange = onAutomaticRecommendationEnabledChange,
-            )
+        // 两个静态开关行归入同一分组容器（圆角 + 淡投影，使其与页面背景分层）。
+        // AggregationSwitchRow 本身无自带 surface，置于容器内不会产生双层 surface。
+        item("toggles-group") {
+            SettingsGroup {
+                entry { pad ->
+                    AggregationSwitchRow(
+                        title = strings.aggregationMode,
+                        summary = strings.aggregationSummary,
+                        checked = state.aggregationEnabled,
+                        enabled = true,
+                        onCheckedChange = onAggregationEnabledChange,
+                        contentPadding = pad,
+                    )
+                }
+                entry { pad ->
+                    AggregationSwitchRow(
+                        title = strings.automaticRecommendation,
+                        summary = strings.automaticRecommendationSummary,
+                        checked = state.preferences.automaticServerRecommendationEnabled,
+                        enabled = state.automaticRecommendationControlEnabled,
+                        onCheckedChange = onAutomaticRecommendationEnabledChange,
+                        contentPadding = pad,
+                    )
+                }
+            }
         }
 
         state.writeError?.let { error ->
@@ -270,6 +280,7 @@ fun AggregationSettingsScreen(
             }
         }
     }
+    }
 
     when (editingCriterion) {
         CrossServerComparisonCriterion.Hdr -> TypeOrderEditorDialog(
@@ -309,12 +320,13 @@ private fun AggregationSwitchRow(
     checked: Boolean,
     enabled: Boolean,
     onCheckedChange: (Boolean) -> Unit,
+    contentPadding: PaddingValues = PaddingValues(horizontal = spacingL, vertical = spacingM),
 ) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .clickable(enabled = enabled) { onCheckedChange(!checked) }
-            .padding(horizontal = spacingM, vertical = spacingS),
+            .padding(contentPadding),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(Modifier.weight(1f)) {

@@ -62,13 +62,16 @@ import me.paxton.yanamix.data.settings.SettingsRepository.Companion.FrostedBackd
 import me.paxton.yanamix.data.settings.SettingsRepository.Companion.FrostedBackdropBlurMin
 import me.paxton.yanamix.data.settings.SettingsRepository.Companion.FrostedScrimAlphaMax
 import me.paxton.yanamix.data.settings.SettingsRepository.Companion.FrostedScrimAlphaMin
+import me.paxton.yanamix.ui.adaptive.formContentWidth
 import me.paxton.yanamix.ui.foundation.component.SectionHeader
+import me.paxton.yanamix.ui.foundation.component.SettingsGroup
 import me.paxton.yanamix.ui.foundation.component.YanamixSliderRow
 import me.paxton.yanamix.ui.foundation.component.YanamixSwitchRow
 import me.paxton.yanamix.ui.foundation.theme.ThemeMode as FoundationThemeMode
 import kotlin.math.roundToInt
 import me.paxton.yanamix.ui.foundation.theme.resolveColorScheme
 import me.paxton.yanamix.ui.foundation.theme.seedColor
+import me.paxton.yanamix.ui.foundation.theme.spacingL
 import me.paxton.yanamix.ui.foundation.theme.spacingM
 import me.paxton.yanamix.ui.foundation.theme.spacingS
 import me.paxton.yanamix.ui.foundation.theme.spacingXS
@@ -151,6 +154,14 @@ fun AppearanceScreen(
         animationSpec = tween(durationMillis = 220),
         label = "sidebarScrimRowAlpha",
     )
+    // 毛玻璃滑块分组容器：预览态下整段正文淡出后，容器自身底色与投影也一并淡出至 0，
+    // 仅留当前交互滑块的拖拽条 + 标题 + 数值百分比可见（非交互滑块由 rowAlphaFor 单独淡出）。
+    // 与正文同拍 220ms 过渡，结构稳定不中断进行中的拖拽手势。
+    val sliderContainerAlpha by animateFloatAsState(
+        targetValue = if (previewing) 0f else 1f,
+        animationSpec = tween(durationMillis = 220),
+        label = "sliderContainerAlpha",
+    )
     fun rowAlphaFor(kind: FrostedSliderKind): Float = when (kind) {
         FrostedSliderKind.Blur -> blurRowAlpha
         FrostedSliderKind.ContentScrim -> contentScrimRowAlpha
@@ -167,6 +178,7 @@ fun AppearanceScreen(
     } else {
         Modifier
     }
+    // 宽窗下限宽居中：超宽时设置行不再左右拉满；窄于 FormContentMaxWidth 时仍全宽。见 FormContentWidth。
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -181,10 +193,11 @@ fun AppearanceScreen(
                 }
             }
             .then(exitOnUnconsumedTap),
+        contentAlignment = Alignment.TopCenter,
     ) {
         Column(
             modifier = Modifier
-                .fillMaxSize()
+                .formContentWidth()
                 .verticalScroll(rememberScrollState()),
         ) {
             // 页面标题已上移至 PageBackAction 顶栏与返回同行。
@@ -202,114 +215,160 @@ fun AppearanceScreen(
                 // 主题色 = Level 2 色源。ADR-0031 §2.6 双字段互斥：系统强调色与调色板二选一。
                 // 系统强调色开启后调色板保留当前回退选择，但整体禁用，不制造「开着仍可选色板」的歧义。
                 SectionHeader(title = strings.colorSourceSection)
-                YanamixSwitchRow(
-                    title = strings.systemAccentTitle,
-                    summary = strings.systemAccentSummary,
-                    checked = state.dynamicColorEnabled,
-                    onCheckedChange = onDynamicColorChanged,
-                    enabled = systemAccentAvailable,
-                )
-                Text(
-                    text = strings.paletteSectionLabel,
-                    style = MaterialTheme.typography.bodyLarge,
-                    modifier = Modifier.padding(horizontal = spacingM, vertical = spacingS),
-                )
-                PaletteGrid(
-                    selected = state.selectedPalette,
-                    label = strings::paletteLabel,
-                    onSelected = onPaletteSelected,
-                    enabled = !state.dynamicColorEnabled,
-                    modifier = Modifier.padding(horizontal = spacingM),
-                )
+                SettingsGroup {
+                    entry { pad ->
+                        YanamixSwitchRow(
+                            title = strings.systemAccentTitle,
+                            summary = strings.systemAccentSummary,
+                            checked = state.dynamicColorEnabled,
+                            onCheckedChange = onDynamicColorChanged,
+                            enabled = systemAccentAvailable,
+                            containerColor = Color.Transparent,
+                            contentPadding = pad,
+                        )
+                    }
+                    // 调色板网格：原生内容模式，自管布局，与开关在同一容器内形成「二选一色源」分组。
+                    Column(modifier = Modifier.padding(start = spacingM, end = spacingM, top = spacingM, bottom = spacingL)) {
+                        Text(
+                            text = strings.paletteSectionLabel,
+                            style = MaterialTheme.typography.bodyLarge,
+                            modifier = Modifier.padding(bottom = spacingS),
+                        )
+                        PaletteGrid(
+                            selected = state.selectedPalette,
+                            label = strings::paletteLabel,
+                            onSelected = onPaletteSelected,
+                            enabled = !state.dynamicColorEnabled,
+                        )
+                    }
+                }
 
                 SectionHeader(title = strings.darkModeSection)
-                YanamixSwitchRow(
-                    title = strings.amoledTitle,
-                    summary = strings.amoledSummary,
-                    checked = state.amoledBlack,
-                    onCheckedChange = onAmoledChanged,
-                )
+                SettingsGroup {
+                    entry { pad ->
+                        YanamixSwitchRow(
+                            title = strings.amoledTitle,
+                            summary = strings.amoledSummary,
+                            checked = state.amoledBlack,
+                            onCheckedChange = onAmoledChanged,
+                            containerColor = Color.Transparent,
+                            contentPadding = pad,
+                        )
+                    }
+                }
 
                 SectionHeader(title = strings.dynamicThemeSection)
-                YanamixSwitchRow(
-                    title = strings.libraryDynamicTitle,
-                    summary = strings.libraryDynamicSummary,
-                    checked = state.libraryDynamicThemeEnabled,
-                    onCheckedChange = onLibraryDynamicChanged,
-                )
-                YanamixSwitchRow(
-                    title = strings.detailDynamicTitle,
-                    summary = strings.detailDynamicSummary,
-                    checked = state.detailDynamicThemeEnabled,
-                    onCheckedChange = onDetailDynamicChanged,
-                )
+                SettingsGroup {
+                    entry { pad ->
+                        YanamixSwitchRow(
+                            title = strings.libraryDynamicTitle,
+                            summary = strings.libraryDynamicSummary,
+                            checked = state.libraryDynamicThemeEnabled,
+                            onCheckedChange = onLibraryDynamicChanged,
+                            containerColor = Color.Transparent,
+                            contentPadding = pad,
+                        )
+                    }
+                    entry { pad ->
+                        YanamixSwitchRow(
+                            title = strings.detailDynamicTitle,
+                            summary = strings.detailDynamicSummary,
+                            checked = state.detailDynamicThemeEnabled,
+                            onCheckedChange = onDetailDynamicChanged,
+                            containerColor = Color.Transparent,
+                            contentPadding = pad,
+                        )
+                    }
+                }
 
                 // 媒体库 / 详情整页底：毛玻璃（封面模糊）与纯色 background 二选一。
                 SectionHeader(title = strings.pageBackgroundSection)
-                YanamixSwitchRow(
-                    title = strings.frostedPageBackgroundTitle,
-                    summary = strings.frostedPageBackgroundSummary,
-                    checked = state.frostedPageBackgroundEnabled,
-                    onCheckedChange = onFrostedPageBackgroundChanged,
-                )
             }
 
-            // 三个毛玻璃滑块放在淡出正文之外：预览态下正文淡出、被拖拽的滑块仍 chromeless 可见。
-            // 仅毛玻璃背景开启时可调（关闭时不参与呈现）。拖动任一滑块 → app-shell 铺满整窗真实预览。
-            // 三个滑块均以百分比整数展示 + 可直接输入（displayValue/displayToValue 映射）；拖动时隔帧传播
-            // （halvePropagationRate=true）使预览刷新减半；数值框获得焦点→ focusedSlider 记录该项、保持预览态，
-            // 焦点移出→清除。onValueChangeFinished 仅清拖动态，若此时数值框仍有焦点则由 focusedSlider 续持预览。
-            YanamixSliderRow(
-                title = strings.frostedBlurTitle,
-                summary = strings.frostedBlurSummary,
-                value = state.frostedBackdropBlurDp,
-                onValueChange = { draggingSlider = FrostedSliderKind.Blur; onFrostedBlurChanged(it) },
-                onValueChangeFinished = { draggingSlider = null },
-                valueRange = FrostedBackdropBlurMin..FrostedBackdropBlurMax,
-                displayValue = { rangeValueToPercent(it, FrostedBackdropBlurMin, FrostedBackdropBlurMax) },
-                displayToValue = { percentToRangeValue(it, FrostedBackdropBlurMin, FrostedBackdropBlurMax) },
-                displaySuffix = "%",
-                halvePropagationRate = true,
-                onDragStateChange = { if (it) draggingSlider = FrostedSliderKind.Blur },
-                onEditFocusChange = { focusedSlider = if (it) FrostedSliderKind.Blur else null },
-                enabled = state.frostedPageBackgroundEnabled,
-                chromeless = previewing && activeSlider == FrostedSliderKind.Blur,
-                modifier = Modifier.alpha(rowAlphaFor(FrostedSliderKind.Blur)),
-            )
-            YanamixSliderRow(
-                title = strings.frostedContentScrimTitle,
-                summary = strings.frostedContentScrimSummary,
-                value = state.frostedContentScrimAlpha,
-                onValueChange = { draggingSlider = FrostedSliderKind.ContentScrim; onFrostedContentScrimChanged(it) },
-                onValueChangeFinished = { draggingSlider = null },
-                valueRange = FrostedScrimAlphaMin..FrostedScrimAlphaMax,
-                displayValue = { scrimAlphaToPercent(it) },
-                displayToValue = { percentToScrimAlpha(it) },
-                displaySuffix = "%",
-                halvePropagationRate = true,
-                onDragStateChange = { if (it) draggingSlider = FrostedSliderKind.ContentScrim },
-                onEditFocusChange = { focusedSlider = if (it) FrostedSliderKind.ContentScrim else null },
-                enabled = state.frostedPageBackgroundEnabled,
-                chromeless = previewing && activeSlider == FrostedSliderKind.ContentScrim,
-                modifier = Modifier.alpha(rowAlphaFor(FrostedSliderKind.ContentScrim)),
-            )
-            YanamixSliderRow(
-                title = strings.frostedSidebarScrimTitle,
-                summary = strings.frostedSidebarScrimSummary,
-                value = state.frostedSidebarScrimAlpha,
-                onValueChange = { draggingSlider = FrostedSliderKind.SidebarScrim; onFrostedSidebarScrimChanged(it) },
-                onValueChangeFinished = { draggingSlider = null },
-                valueRange = FrostedScrimAlphaMin..FrostedScrimAlphaMax,
-                displayValue = { scrimAlphaToPercent(it) },
-                displayToValue = { percentToScrimAlpha(it) },
-                displaySuffix = "%",
-                halvePropagationRate = true,
-                onDragStateChange = { if (it) draggingSlider = FrostedSliderKind.SidebarScrim },
-                onEditFocusChange = { focusedSlider = if (it) FrostedSliderKind.SidebarScrim else null },
-                enabled = state.frostedPageBackgroundEnabled,
-                chromeless = previewing && activeSlider == FrostedSliderKind.SidebarScrim,
-                modifier = Modifier.alpha(rowAlphaFor(FrostedSliderKind.SidebarScrim)),
-            )
+            // 毛玻璃页面背景开关 + 三个滑块归入同一分组容器（圆角 + 淡投影，与页面背景分层）。
+            // 滑块行自带 surface 被 containerColor=Transparent 抹平，由外层容器统一提供底色。
+            // 预览态下容器底色与投影随 sliderContainerAlpha 淡出至 0、行间分隔线同步淡出，
+            // 仅留当前交互滑块（chromeless）+ 标题 + 数值百分比可见，露出下方整窗真实毛玻璃预览。
+            // 结构稳定，进行中的拖拽手势不中断。开关行随正文一起通过 contentAlpha 淡出。
+            SettingsGroup(
+                color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = sliderContainerAlpha),
+                shadowElevation = sliderContainerAlpha,
+            ) {
+                entry { pad ->
+                    YanamixSwitchRow(
+                        title = strings.frostedPageBackgroundTitle,
+                        summary = strings.frostedPageBackgroundSummary,
+                        checked = state.frostedPageBackgroundEnabled,
+                        onCheckedChange = onFrostedPageBackgroundChanged,
+                        containerColor = Color.Transparent,
+                        contentPadding = pad,
+                        modifier = Modifier.alpha(contentAlpha),
+                    )
+                }
+                entry { pad ->
+                    YanamixSliderRow(
+                        title = strings.frostedBlurTitle,
+                        summary = strings.frostedBlurSummary,
+                        value = state.frostedBackdropBlurDp,
+                        onValueChange = { draggingSlider = FrostedSliderKind.Blur; onFrostedBlurChanged(it) },
+                        onValueChangeFinished = { draggingSlider = null },
+                        valueRange = FrostedBackdropBlurMin..FrostedBackdropBlurMax,
+                        displayValue = { rangeValueToPercent(it, FrostedBackdropBlurMin, FrostedBackdropBlurMax) },
+                        displayToValue = { percentToRangeValue(it, FrostedBackdropBlurMin, FrostedBackdropBlurMax) },
+                        displaySuffix = "%",
+                        halvePropagationRate = true,
+                        onDragStateChange = { if (it) draggingSlider = FrostedSliderKind.Blur },
+                        onEditFocusChange = { focusedSlider = if (it) FrostedSliderKind.Blur else null },
+                        enabled = state.frostedPageBackgroundEnabled,
+                        chromeless = previewing && activeSlider == FrostedSliderKind.Blur,
+                        containerColor = Color.Transparent,
+                        contentPadding = pad,
+                        modifier = Modifier.alpha(rowAlphaFor(FrostedSliderKind.Blur)),
+                    )
+                }
+                entry { pad ->
+                    YanamixSliderRow(
+                        title = strings.frostedContentScrimTitle,
+                        summary = strings.frostedContentScrimSummary,
+                        value = state.frostedContentScrimAlpha,
+                        onValueChange = { draggingSlider = FrostedSliderKind.ContentScrim; onFrostedContentScrimChanged(it) },
+                        onValueChangeFinished = { draggingSlider = null },
+                        valueRange = FrostedScrimAlphaMin..FrostedScrimAlphaMax,
+                        displayValue = { scrimAlphaToPercent(it) },
+                        displayToValue = { percentToScrimAlpha(it) },
+                        displaySuffix = "%",
+                        halvePropagationRate = true,
+                        onDragStateChange = { if (it) draggingSlider = FrostedSliderKind.ContentScrim },
+                        onEditFocusChange = { focusedSlider = if (it) FrostedSliderKind.ContentScrim else null },
+                        enabled = state.frostedPageBackgroundEnabled,
+                        chromeless = previewing && activeSlider == FrostedSliderKind.ContentScrim,
+                        containerColor = Color.Transparent,
+                        contentPadding = pad,
+                        modifier = Modifier.alpha(rowAlphaFor(FrostedSliderKind.ContentScrim)),
+                    )
+                }
+                entry { pad ->
+                    YanamixSliderRow(
+                        title = strings.frostedSidebarScrimTitle,
+                        summary = strings.frostedSidebarScrimSummary,
+                        value = state.frostedSidebarScrimAlpha,
+                        onValueChange = { draggingSlider = FrostedSliderKind.SidebarScrim; onFrostedSidebarScrimChanged(it) },
+                        onValueChangeFinished = { draggingSlider = null },
+                        valueRange = FrostedScrimAlphaMin..FrostedScrimAlphaMax,
+                        displayValue = { scrimAlphaToPercent(it) },
+                        displayToValue = { percentToScrimAlpha(it) },
+                        displaySuffix = "%",
+                        halvePropagationRate = true,
+                        onDragStateChange = { if (it) draggingSlider = FrostedSliderKind.SidebarScrim },
+                        onEditFocusChange = { focusedSlider = if (it) FrostedSliderKind.SidebarScrim else null },
+                        enabled = state.frostedPageBackgroundEnabled,
+                        chromeless = previewing && activeSlider == FrostedSliderKind.SidebarScrim,
+                        containerColor = Color.Transparent,
+                        contentPadding = pad,
+                        modifier = Modifier.alpha(rowAlphaFor(FrostedSliderKind.SidebarScrim)),
+                    )
+                }
+            }
         }
     }
 }

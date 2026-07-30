@@ -1,5 +1,6 @@
 package me.paxton.yanamix.ui.adaptive
 
+import androidx.compose.ui.unit.dp
 import kotlin.test.Test
 import kotlin.test.assertEquals
 
@@ -47,5 +48,11 @@ class AdaptiveProfileModelTest {
             OrientationUi.LandscapeUi,
             OrientationUi.fromWindowSizeClass(WindowSizeClass.Expanded),
         )
+    }
+
+    @Test
+    fun formContentMaxWidthMatchesReadableSettingsColumnToken() {
+        // 与 FormContentWidth.kt 注释中的桌面设置可读列宽上限保持一致，防止静默改数。
+        assertEquals(720.dp, FormContentMaxWidth)
     }
 }
