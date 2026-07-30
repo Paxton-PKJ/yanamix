@@ -187,7 +187,9 @@
 - **runtime 解码器裁剪**：MediaMP 官方 FFmpeg 构建为白名单裁剪版（`--disable-everything` 起点）。
   音频仅 aac/opus/mp3/flac，无 **ac3/eac3/dts**；视频无 mpeg2/vc1；容器无 avi/flv/asf。
   `mediampWindowsCapabilities()` 已如实申报 → Emby 对这些编码自动转码（实测 eac3 direct play
-  会「Failed to initialize a decoder for codec 'eac3'」无声，申报后由服务端转码规避）。
+  会「Failed to initialize a decoder for codec 'eac3'」无声，申报后由服务端转码规避）。根因、
+  自构建 runtime 方案、FFmpeg component 清单与验收矩阵见
+  [`research-report-windows-codec-container-capability.md`](research-report-windows-codec-container-capability.md)。
 - **Skiko Direct3D flush 崩溃（一次性观察）**：一次真机会话中长时间播放 + 连续窗口 resize 后出现
   `Direct3DContextHandler_flush` `EXCEPTION_ILLEGAL_INSTRUCTION`（Skiko 0.144.6 native 层，多显卡
   环境：NVIDIA + 3 个虚拟显示适配器）。后续会话未复现。若再现，排查方向：虚拟显卡（Zako/OrayIdd/
