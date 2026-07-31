@@ -86,6 +86,8 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.Outline
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathOperation
@@ -188,8 +190,10 @@ private val NavigationFrostedBackdropBlur: Dp = 48.dp
 // 缺省参数时回退这些常量（供预览 / 未接线调用点使用）。
 private const val DefaultNavigationFrostedContentScrimAlpha: Float = 0.52f
 private const val DefaultNavigationFrostedSidebarExtraScrimAlpha: Float = 0.55f
-// 毛玻璃侧边栏选中项的半透明容器不透明度（在整窗毛玻璃底上避免选中态过实、破坏磨砂观感）。
-private const val NavigationFrostedSelectedContainerAlpha: Float = 0.55f
+// 毛玻璃侧边栏选中项的半透明容器不透明度：仍保持半透明（<1），让下方侧边栏遮罩（sidebarScrimAlpha
+// 拖拽条）与模糊背景仍透过选中容器叠加显现；但深色毛玻璃态下 0.55 会让深色 secondaryContainer
+// 被稀释、对比塌陷、选中态不明显，故上调至 0.8——比原来更实、对比更强，同时保留磨砂通透感与拖拽条影响。
+private const val NavigationFrostedSelectedContainerAlpha: Float = 0.8f
 
 /**
  * 整页毛玻璃模式下发给侧边栏 / 底部栏的呈现上下文。[alpha] 为整片毛玻璃可视区的缓动不透明度
@@ -1326,11 +1330,26 @@ private fun SideNavigationActionSurface(
     val iconCenter = (SideNavigationCollapsedWidth - spacingS - spacingS - contentOverlap) / 2f
     val labelStart = SideNavigationIconSlotSize
     val labelWidth = (buttonWidth - labelStart - spacingS - endContentWidth).coerceAtLeast(0.dp)
-    // 毛玻璃模式：选中项在整窗毛玻璃底上再叠一层半透明 secondaryContainer 容器（避免选中态过实、
-    // 破坏磨砂观感）；非毛玻璃模式沿用不透明 secondaryContainer。未选中项两种模式均透明。
-    // 按 frostedAlpha 在「不透明」与「半透明」之间插值，随整片毛玻璃区同拍过渡，不瞬切。
+    // 选中项高亮容器按明暗分档取色：浅色态用饱和的 primary（够深，叠在浅色侧边栏 / 浅底毛玻璃上才明显），
+    // 深色态用较亮的 primaryContainer（够亮，叠在深色侧边栏 / 明度不定的模糊封面上才脱得出）。
+    // 原统一用 secondaryContainer（深色态暗蓝）在深色毛玻璃态对比塌陷；改统一用 primaryContainer 又让浅色态过淡——
+    // 二者需求相反（浅色要够深、深色要够亮），故按 background 明度分档，各取该模式下最明显的着色。
+    // 明暗不会同屏出现，用户不会对比两态色相差异。明度判定沿用项目既有范式（见 ColorScheme.cardHighlightShadow）。
+    // 毛玻璃态仍按 frostedAlpha 插值到半透明（保留磨砂通透 + 让下方侧边栏遮罩/模糊背景透过选中容器继续叠加，
+    // 侧边栏遮罩拖拽条对选中项区域仍有效）；非毛玻璃态不透明。未选中项两态均透明。
     val frostedAlpha = LocalNavigationFrosted.current.alpha
-    val selectedContainerColor = MaterialTheme.colorScheme.secondaryContainer.copy(
+    val isLightScheme = MaterialTheme.colorScheme.background.luminance() >= 0.5f
+    // 在 primary（饱和/亮）与 primaryContainer（浅/中）两 token 间插值微调，让两态各落在「明显但不过头」的中间档：
+    // - 浅色态：从饱和的 primary 往浅的 primaryContainer 挪 0.3，避免选中块过深。
+    // - 深色态：从中蓝 primaryContainer 往亮蓝 primary 挪 0.3，提高亮度/饱和度使其更醒目。
+    val selectedContainerBase = if (isLightScheme) {
+        lerp(MaterialTheme.colorScheme.primary, MaterialTheme.colorScheme.primaryContainer, 0.3f)
+    } else {
+        lerp(MaterialTheme.colorScheme.primaryContainer, MaterialTheme.colorScheme.primary, 0.3f)
+    }
+    val selectedContentColor =
+        if (isLightScheme) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onPrimaryContainer
+    val selectedContainerColor = selectedContainerBase.copy(
         alpha = 1f - (1f - NavigationFrostedSelectedContainerAlpha) * frostedAlpha,
     )
     Surface(
@@ -1350,7 +1369,7 @@ private fun SideNavigationActionSurface(
             Color.Transparent
         },
         contentColor = if (selected) {
-            MaterialTheme.colorScheme.onSecondaryContainer
+            selectedContentColor
         } else {
             MaterialTheme.colorScheme.onSurfaceVariant
         },
