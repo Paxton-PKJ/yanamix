@@ -63,13 +63,16 @@ val ColorOnTertiaryLight = Color(0xFFFFFFFF)
 val ColorTertiaryContainerLight = Color(0xFFB8E9FF)
 val ColorOnTertiaryContainerLight = Color(0xFF001E2A)
 
-val ColorSurfaceLight = Color(0xFFFDFBFF)
+// v1.2: 浅色背景与容器调整为三层明度阶梯（侧边栏 L*≈95 → 背景 L*≈97 → 容器 L*≈99）
+// surface 系（侧边栏层，L*≈95 极浅灰）：手工基础方案，seed != null 时由 resolveColorScheme 二次调整
+val ColorSurfaceLight = Color(0xFFF3F3F5)
 val ColorSurfaceVariantLight = Color(0xFFE1E2EC)
 val ColorSurfaceDimLight = Color(0xFFDCDAE0)
 val ColorOnSurfaceLight = Color(0xFF1B1B1F)
 val ColorOnSurfaceVariantLight = Color(0xFF44474F)
 
-val ColorBackgroundLight = Color(0xFFFDFBFF)
+// background（页面背景，L*≈97 极浅灰）：手工基础方案，seed != null 时由 resolveColorScheme 二次调整
+val ColorBackgroundLight = Color(0xFFF8F8FA)
 val ColorOnBackgroundLight = Color(0xFF1B1B1F)
 
 val ColorErrorLight = Color(0xFFBA1A1A)
