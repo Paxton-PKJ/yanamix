@@ -2,7 +2,6 @@ package me.paxton.yanamix.feature.diagnostics
 
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -15,6 +14,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import me.paxton.yanamix.ui.adaptive.AdaptiveLayoutSize
+import me.paxton.yanamix.ui.adaptive.FormContentHost
+import me.paxton.yanamix.ui.adaptive.formContentWidth
 import me.paxton.yanamix.ui.adaptive.InputProfile
 import me.paxton.yanamix.ui.adaptive.LayoutProfile
 import me.paxton.yanamix.ui.adaptive.OrientationUi
@@ -71,9 +72,11 @@ fun DiagnosticsRoute(
     orientationUi: OrientationUi = OrientationUi.fromWindowSizeClass(windowSizeClass),
     platformDiagnostics: PlatformDiagnosticsUiState = FakePlatformDiagnosticsUiState,
 ) {
+    // 宽窗下限宽居中：超宽时设置行不再左右拉满；窄于 FormContentMaxWidth 时仍全宽。见 FormContentWidth。
+    FormContentHost {
     Column(
         modifier = Modifier
-            .fillMaxSize()
+            .formContentWidth()
             .verticalScroll(rememberScrollState()),
     ) {
         // 页面标题已上移至 PageBackAction 顶栏与返回同行。
@@ -120,6 +123,7 @@ fun DiagnosticsRoute(
         }
 
         Spacer(Modifier.height(24.dp))
+    }
     }
 }
 

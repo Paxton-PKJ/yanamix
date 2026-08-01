@@ -3,9 +3,9 @@ package me.paxton.yanamix.feature.settings
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.rememberScrollState
@@ -27,6 +27,9 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import me.paxton.yanamix.domain.settings.AppDisplayLanguage
 import me.paxton.yanamix.domain.settings.AppLanguageSettings
+import me.paxton.yanamix.ui.adaptive.FormContentHost
+import me.paxton.yanamix.ui.adaptive.formContentWidth
+import me.paxton.yanamix.ui.foundation.component.SettingsGroup
 import me.paxton.yanamix.ui.foundation.theme.spacingL
 import me.paxton.yanamix.ui.foundation.theme.spacingM
 import me.paxton.yanamix.ui.foundation.theme.spacingS
@@ -48,9 +51,11 @@ fun OpenSourceLicensesScreen() {
     val uriHandler = LocalUriHandler.current
     var linkError by remember { mutableStateOf<String?>(null) }
 
+    // 宽窗下限宽居中：超宽时设置行不再左右拉满；窄于 FormContentMaxWidth 时仍全宽。见 FormContentWidth。
+    FormContentHost {
     Column(
         modifier = Modifier
-            .fillMaxSize()
+            .formContentWidth()
             .verticalScroll(rememberScrollState())
             .testTag(OpenSourceLicensesScrollTestTag),
     ) {
@@ -72,11 +77,16 @@ fun OpenSourceLicensesScreen() {
             )
         }
 
-        OpenSourceLicenses.forEach { entry ->
-            OpenSourceLicenseRow(
-                entry = entry,
-                onClick = { linkError = openProjectPage(uriHandler, entry.url, strings) },
-            )
+        SettingsGroup {
+            OpenSourceLicenses.forEachIndexed { index, entry ->
+                entry { pad ->
+                    OpenSourceLicenseRow(
+                        entry = entry,
+                        onClick = { linkError = openProjectPage(uriHandler, entry.url, strings) },
+                        contentPadding = pad,
+                    )
+                }
+            }
         }
 
         // libmpv native 栈（libmpv / FFmpeg / libplacebo）共用的 LGPL 动态链接声明。
@@ -89,19 +99,21 @@ fun OpenSourceLicensesScreen() {
 
         Spacer(Modifier.height(spacingL))
     }
+    }
 }
 
 @Composable
 private fun OpenSourceLicenseRow(
     entry: OpenSourceLicense,
     onClick: () -> Unit,
+    contentPadding: PaddingValues = PaddingValues(horizontal = spacingM, vertical = spacingS),
 ) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .testTag(openSourceLicenseRowTestTag(entry))
             .clickable(onClick = onClick)
-            .padding(horizontal = spacingM, vertical = spacingS),
+            .padding(contentPadding),
         horizontalArrangement = Arrangement.spacedBy(spacingS),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -151,6 +163,9 @@ internal data class OpenSourceLicense(
 )
 
 internal val OpenSourceLicenses: List<OpenSourceLicense> = listOf(
+    // 界面字体署名：MiSans 采用小米官方《MiSans 字体知识产权许可协议》，允许免费商用但要求注明字体，
+    // 故列为清单首条并在 intro 文案中显式点出（满足「使用该字体需在应用中注明」的许可要求）。
+    OpenSourceLicense("MiSans", "MiSans Font License", "https://hyperos.mi.com/font"),
     OpenSourceLicense("Kotlin / Kotlin Multiplatform", "Apache-2.0", "https://kotlinlang.org"),
     OpenSourceLicense("Compose Multiplatform", "Apache-2.0", "https://github.com/JetBrains/compose-multiplatform"),
     OpenSourceLicense("kotlinx.coroutines", "Apache-2.0", "https://github.com/Kotlin/kotlinx.coroutines"),
@@ -177,13 +192,14 @@ internal data class OpenSourceLicensesStrings(
 internal fun openSourceLicensesStrings(): OpenSourceLicensesStrings =
     when (AppLanguageSettings.lockedDisplayLanguage) {
         AppDisplayLanguage.SimplifiedChinese -> OpenSourceLicensesStrings(
-            intro = "本应用使用了以下开源组件，谨此致谢。点击条目可打开对应项目主页。",
+            intro = "本应用界面字体采用 MiSans（小米公司版权所有），并使用了以下开源组件，谨此致谢。" +
+                "点击条目可打开对应项目主页。",
             lgplNote = "libmpv、FFmpeg 与 libplacebo 以动态链接方式使用自构建 LGPL 产物，未修改其源码。",
             openFailed = "无法打开链接：",
         )
         else -> OpenSourceLicensesStrings(
-            intro = "This app uses the following open source components. Thanks to their authors. " +
-                "Tap an entry to open its project page.",
+            intro = "The UI font of this app is MiSans (© Xiaomi). This app also uses the following open " +
+                "source components. Thanks to their authors. Tap an entry to open its project page.",
             lgplNote = "libmpv, FFmpeg, and libplacebo are used as dynamically linked, self-built LGPL artifacts, " +
                 "without source modifications.",
             openFailed = "Failed to open link: ",

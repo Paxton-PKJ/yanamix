@@ -3,9 +3,9 @@ package me.paxton.yanamix.feature.settings
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -44,12 +44,18 @@ import me.paxton.yanamix.domain.settings.AppDisplayLanguage
 import me.paxton.yanamix.domain.settings.AppLanguageSettings
 import me.paxton.yanamix.feature.settings.appearance.appearanceStrings
 import me.paxton.yanamix.feature.settings.appearance.entrySummary
+import me.paxton.yanamix.ui.adaptive.FormContentHost
+import me.paxton.yanamix.ui.adaptive.formContentWidth
+import me.paxton.yanamix.ui.foundation.component.SettingsGroup
+import me.paxton.yanamix.ui.foundation.component.SettingsScrollShadowPadding
 import me.paxton.yanamix.ui.foundation.component.YanamixDialog
 import me.paxton.yanamix.ui.foundation.component.YanamixDialogActions
 import me.paxton.yanamix.ui.foundation.component.YanamixSelectionRow
 import me.paxton.yanamix.ui.foundation.i18n.localizedAppText
 import me.paxton.yanamix.ui.foundation.icon.MingCuteIcons
 import me.paxton.yanamix.ui.foundation.theme.buttonMinHeight
+import me.paxton.yanamix.ui.foundation.theme.spacingL
+import me.paxton.yanamix.ui.foundation.theme.spacingM
 
 @Composable
 fun SettingsScreen(
@@ -74,11 +80,15 @@ fun SettingsScreen(
         appearanceStrings(content.appDisplayLanguage)
     }
 
+    // 宽窗下设置项限宽居中，但标题不跟随居中：标题在 FormContentHost 外（全宽），
+    // 内容列在 FormContentHost 内 + formContentWidth()（限宽居中）。
     Column(
         modifier = Modifier
-            .fillMaxSize()
+            .fillMaxWidth()
             .verticalScroll(rememberScrollState())
-            .testTag(SettingsScreenScrollTestTag),
+            .testTag(SettingsScreenScrollTestTag)
+            // 底部预留 softShadow 外溢空间，避免末尾卡片阴影被 verticalScroll 裁切（见 SettingsScrollShadowPadding）。
+            .padding(bottom = SettingsScrollShadowPadding),
     ) {
         // 标题行与收藏 / 聚合历史等页保持一致的页面高度（本次需求⑤）：那些页标题包在
         // Column(padding v=12) 内的一行里，由同行 48dp 刷新按钮把内容行撑到 buttonMinHeight，
@@ -101,149 +111,164 @@ fun SettingsScreen(
 
         Spacer(Modifier.height(16.dp))
 
-        // 外观入口：进入外观设置子页面（主题模式 / AMOLED / 色源 / 场景动态主题）。见 ADR-0031 §2.5。
-        SettingsHomeEntryRow(
-            entry = SettingsHomeEntry.Appearance,
-            title = appearanceStrings.entryTitle,
-            summary = appearanceStrings.entrySummary(
-                content.themeMode,
-                content.selectedPalette,
-                content.amoledBlack,
-                content.dynamicColorEnabled,
-                content.libraryDynamicThemeEnabled,
-                content.detailDynamicThemeEnabled,
-                content.frostedPageBackgroundEnabled,
-            ),
-            onClick = onNavigateToAppearance,
-        )
+        // 宽窗下限宽居中容器：仅包裹设置项列，标题在外（全宽）。见 FormContentWidth。
+        FormContentHost {
+            Column(modifier = Modifier.formContentWidth()) {
 
-        HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp))
+        SettingsGroup {
+            entry { pad ->
+                SettingsHomeEntryRow(
+                    entry = SettingsHomeEntry.Appearance,
+                    title = appearanceStrings.entryTitle,
+                    summary = appearanceStrings.entrySummary(
+                        content.themeMode,
+                        content.selectedPalette,
+                        content.amoledBlack,
+                        content.dynamicColorEnabled,
+                        content.libraryDynamicThemeEnabled,
+                        content.detailDynamicThemeEnabled,
+                        content.frostedPageBackgroundEnabled,
+                    ),
+                    onClick = onNavigateToAppearance,
+                    contentPadding = pad,
+                )
+            }
 
-        SettingsHomeEntryRow(
-            entry = SettingsHomeEntry.AppLanguage,
-            title = "应用语言",
-            summary = appDisplayLanguageSummary(content.appDisplayLanguage),
-            onClick = { languageDialog = LanguageDialogTarget.AppDisplay },
-        )
+            entry { pad ->
+                SettingsHomeEntryRow(
+                    entry = SettingsHomeEntry.AppLanguage,
+                    title = "应用语言",
+                    summary = appDisplayLanguageSummary(content.appDisplayLanguage),
+                    onClick = { languageDialog = LanguageDialogTarget.AppDisplay },
+                    contentPadding = pad,
+                )
+            }
 
-        HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp))
+            entry { pad ->
+                SettingsHomeEntryRow(
+                    entry = SettingsHomeEntry.AudioLanguage,
+                    title = "默认音轨语言",
+                    summary = playbackLanguageSummary(content.preferredAudioLanguage),
+                    onClick = { languageDialog = LanguageDialogTarget.Audio },
+                    contentPadding = pad,
+                )
+            }
 
-        SettingsHomeEntryRow(
-            entry = SettingsHomeEntry.AudioLanguage,
-            title = "默认音轨语言",
-            summary = playbackLanguageSummary(content.preferredAudioLanguage),
-            onClick = { languageDialog = LanguageDialogTarget.Audio },
-        )
+            entry { pad ->
+                SettingsHomeEntryRow(
+                    entry = SettingsHomeEntry.SubtitleLanguage,
+                    title = "默认字幕语言",
+                    summary = playbackLanguageSummary(content.preferredSubtitleLanguage),
+                    onClick = { languageDialog = LanguageDialogTarget.Subtitle },
+                    contentPadding = pad,
+                )
+            }
 
-        HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp))
+            // 播放器入口（桌面独占）：播放后端选择子页。onNavigateToPlayerBackend 为 null（Android/TV
+            // 后端固定）时整行隐藏，镜像触摸独占设置项「无能力即不显示」的既有口径。
+            if (onNavigateToPlayerBackend != null) {
+                entry { pad ->
+                    SettingsHomeEntryRow(
+                        entry = SettingsHomeEntry.PlayerBackend,
+                        title = localizedAppText(simplifiedChinese = "播放器", english = "Player"),
+                        summary = localizedAppText(
+                            simplifiedChinese = "播放后端（MediaMP / mpv）",
+                            english = "Playback backend (MediaMP / mpv)",
+                        ),
+                        onClick = onNavigateToPlayerBackend,
+                        contentPadding = pad,
+                    )
+                }
+            }
 
-        SettingsHomeEntryRow(
-            entry = SettingsHomeEntry.SubtitleLanguage,
-            title = "默认字幕语言",
-            summary = playbackLanguageSummary(content.preferredSubtitleLanguage),
-            onClick = { languageDialog = LanguageDialogTarget.Subtitle },
-        )
+            entry { pad ->
+                SettingsHomeEntryRow(
+                    entry = SettingsHomeEntry.Interaction,
+                    title = localizedAppText(simplifiedChinese = "交互与界面选项", english = "Interaction & interface"),
+                    summary = localizedAppText(
+                        simplifiedChinese = "滑动手势、overlay 显示项与长按倍速",
+                        english = "Swipe gestures, overlay display, long-press speed",
+                    ),
+                    onClick = onNavigateToInteraction,
+                    contentPadding = pad,
+                )
+            }
 
-        HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp))
+            entry { pad ->
+                SettingsHomeEntryRow(
+                    entry = SettingsHomeEntry.Danmaku,
+                    title = localizedAppText(simplifiedChinese = "弹幕", english = "Danmaku"),
+                    summary = localizedAppText(
+                        simplifiedChinese = "弹幕源、弹幕过滤与弹幕字体",
+                        english = "Sources, danmaku filters, and danmaku fonts",
+                    ),
+                    onClick = onNavigateToDanmaku,
+                    contentPadding = pad,
+                )
+            }
 
-        // 播放器入口（桌面独占）：播放后端选择子页。onNavigateToPlayerBackend 为 null（Android/TV
-        // 后端固定）时整行隐藏，镜像触摸独占设置项「无能力即不显示」的既有口径。
-        if (onNavigateToPlayerBackend != null) {
-            SettingsHomeEntryRow(
-                entry = SettingsHomeEntry.PlayerBackend,
-                title = localizedAppText(simplifiedChinese = "播放器", english = "Player"),
-                summary = localizedAppText(
-                    simplifiedChinese = "播放后端（MediaMP / mpv）",
-                    english = "Playback backend (MediaMP / mpv)",
-                ),
-                onClick = onNavigateToPlayerBackend,
-            )
+            entry { pad ->
+                SettingsHomeEntryRow(
+                    entry = SettingsHomeEntry.Aggregation,
+                    title = localizedAppText(simplifiedChinese = "聚合与优选", english = "Aggregation & recommendation"),
+                    summary = aggregationSettingsSummary(content),
+                    onClick = onNavigateToAggregation,
+                    contentPadding = pad,
+                )
+            }
 
-            HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp))
+            entry { pad ->
+                SettingsHomeEntryRow(
+                    entry = SettingsHomeEntry.Cache,
+                    title = "清理缓存",
+                    summary = if (content.isClearingCache) "正在清理…"
+                    else "当前缓存：${formatSizeBytes(content.cacheSizeBytes)}",
+                    enabled = !content.isClearingCache,
+                    error = content.cacheClearError?.let { error ->
+                        "${localizedAppText(simplifiedChinese = "缓存清理失败：", english = "Failed to clear cache: ")}$error"
+                    },
+                    onClick = { showClearCacheDialog = true },
+                    contentPadding = pad,
+                )
+            }
+
+            entry { pad ->
+                SettingsHomeEntryRow(
+                    entry = SettingsHomeEntry.LogViewer,
+                    title = "日志查看器",
+                    summary = "查看应用日志历史记录",
+                    onClick = onNavigateToLogViewer,
+                    contentPadding = pad,
+                )
+            }
+
+            entry { pad ->
+                SettingsHomeEntryRow(
+                    entry = SettingsHomeEntry.Diagnostics,
+                    title = "诊断信息",
+                    summary = "查看当前运行状态与假数据来源",
+                    onClick = onNavigateToDiagnostics,
+                    contentPadding = pad,
+                )
+            }
+
+            entry { pad ->
+                SettingsHomeEntryRow(
+                    entry = SettingsHomeEntry.About,
+                    title = localizedAppText(simplifiedChinese = "关于", english = "About"),
+                    summary = localizedAppText(
+                        simplifiedChinese = "版本信息、技术构成与开源许可",
+                        english = "Version, technologies, and open source licenses",
+                    ),
+                    onClick = onNavigateToAbout,
+                    contentPadding = pad,
+                )
+            }
         }
 
-        // 交互与界面选项入口（子页：滑动手势 / overlay 显示项 / 长按倍速）。
-        SettingsHomeEntryRow(
-            entry = SettingsHomeEntry.Interaction,
-            title = localizedAppText(simplifiedChinese = "交互与界面选项", english = "Interaction & interface"),
-            summary = localizedAppText(
-                simplifiedChinese = "滑动手势、overlay 显示项与长按倍速",
-                english = "Swipe gestures, overlay display, long-press speed",
-            ),
-            onClick = onNavigateToInteraction,
-        )
-
-        HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp))
-
-        // 弹幕入口：进入弹幕设置子页面（弹幕源 / 弹幕过滤 / 弹幕字体）。见 ADR-0039 v1.1。
-        SettingsHomeEntryRow(
-            entry = SettingsHomeEntry.Danmaku,
-            title = localizedAppText(simplifiedChinese = "弹幕", english = "Danmaku"),
-            summary = localizedAppText(
-                simplifiedChinese = "弹幕源、弹幕过滤与弹幕字体",
-                english = "Sources, danmaku filters, and danmaku fonts",
-            ),
-            onClick = onNavigateToDanmaku,
-        )
-
-        HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp))
-
-        SettingsHomeEntryRow(
-            entry = SettingsHomeEntry.Aggregation,
-            title = localizedAppText(simplifiedChinese = "聚合与优选", english = "Aggregation & recommendation"),
-            summary = aggregationSettingsSummary(content),
-            onClick = onNavigateToAggregation,
-        )
-
-        HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp))
-
-        // Clear cache
-        SettingsHomeEntryRow(
-            entry = SettingsHomeEntry.Cache,
-            title = "清理缓存",
-            summary = if (content.isClearingCache) "正在清理…"
-            else "当前缓存：${formatSizeBytes(content.cacheSizeBytes)}",
-            enabled = !content.isClearingCache,
-            error = content.cacheClearError?.let { error ->
-                "${localizedAppText(simplifiedChinese = "缓存清理失败：", english = "Failed to clear cache: ")}$error"
-            },
-            onClick = { showClearCacheDialog = true },
-        )
-
-        HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp))
-
-        // 日志查看器入口：查看应用日志历史记录。放在诊断信息之前，同属开发调试类功能。
-        SettingsHomeEntryRow(
-            entry = SettingsHomeEntry.LogViewer,
-            title = "日志查看器",
-            summary = "查看应用日志历史记录",
-            onClick = onNavigateToLogViewer,
-        )
-
-        HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp))
-
-        // Diagnostics entry
-        SettingsHomeEntryRow(
-            entry = SettingsHomeEntry.Diagnostics,
-            title = "诊断信息",
-            summary = "查看当前运行状态与假数据来源",
-            onClick = onNavigateToDiagnostics,
-        )
-
-        HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp))
-
-        // 关于入口：版本信息、技术构成与开源许可。放在最末，与诊断信息同属信息类子页。
-        SettingsHomeEntryRow(
-            entry = SettingsHomeEntry.About,
-            title = localizedAppText(simplifiedChinese = "关于", english = "About"),
-            summary = localizedAppText(
-                simplifiedChinese = "版本信息、技术构成与开源许可",
-                english = "Version, technologies, and open source licenses",
-            ),
-            onClick = onNavigateToAbout,
-        )
-
-    }
+            }  // Column (formContentWidth)
+        }  // FormContentHost
+    }  // Column (外层滚动列)
 
     if (showClearCacheDialog) {
         YanamixDialog(
@@ -300,13 +325,14 @@ private fun SettingsHomeEntryRow(
     enabled: Boolean = true,
     error: String? = null,
     onClick: () -> Unit,
+    contentPadding: PaddingValues = PaddingValues(horizontal = spacingL, vertical = spacingM),
 ) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .testTag(settingsHomeEntryRowTestTag(entry))
             .clickable(enabled = enabled, onClick = onClick)
-            .padding(horizontal = 16.dp, vertical = 12.dp),
+            .padding(contentPadding),
         horizontalArrangement = Arrangement.spacedBy(16.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {

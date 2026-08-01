@@ -96,7 +96,7 @@ fun YanamixTheme(
 ) {
     MaterialTheme(
         colorScheme = colorScheme,
-        typography = YanamixTypography,
+        typography = rememberYanamixTypography(),
         shapes = YanamixShapes,
         content = content,
     )
