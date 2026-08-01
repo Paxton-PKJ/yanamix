@@ -9,6 +9,7 @@ import me.paxton.yanamix.domain.aggregation.MediaMatch
 import me.paxton.yanamix.domain.aggregation.PartitionStatus
 import me.paxton.yanamix.domain.aggregation.ServerPartition
 import me.paxton.yanamix.domain.aggregation.ServerPartitioned
+import me.paxton.yanamix.domain.id.MediaId
 import me.paxton.yanamix.domain.id.MediaRef
 import me.paxton.yanamix.domain.media.EpisodeSummary
 import me.paxton.yanamix.domain.media.ExternalLink
@@ -47,6 +48,13 @@ sealed interface DetailsUiState {
          */
         val localTargetWatchedOverride: Boolean? = null,
         /**
+         * 集级已看的本地乐观覆盖：key 为集 [MediaId]，value 为写回成功后的已看态。
+         * 与 [localTargetWatchedOverride] 同理——集卡片右上「已看」按钮切换成功后即时反映，
+         * 且不伪造 [me.paxton.yanamix.domain.playback.WatchedState]（其需要 userId，此处不可得）。
+         * 缺 key 时以该集自身 [me.paxton.yanamix.domain.media.EpisodeSummary.watchedState] 为准。
+         */
+        val episodeWatchedOverrides: Map<MediaId, Boolean> = emptyMap(),
+        /**
          * 跨服务器「同一部」匹配状态（ADR-0042 聚合模式 surface 4）。
          * 聚合模式关闭或参与聚合服务器不足时为 [CrossServerMatchState.Hidden]，卡片块整体不渲染。
          */
@@ -72,6 +80,15 @@ sealed interface DetailsUiState {
                 val status = episode?.watchedState?.status ?: detail.watchedState?.status
                 return status == WatchStatus.Watched
             }
+
+        /**
+         * 某一集是否已看：优先取 [episodeWatchedOverrides]（集卡片按钮切换成功后的乐观覆盖），
+         * 否则以该集自身 [EpisodeSummary.watchedState] 的状态为准。供集卡片右上「已看」按钮态使用。
+         */
+        fun episodeWatched(episode: EpisodeSummary): Boolean {
+            episodeWatchedOverrides[episode.id]?.let { return it }
+            return episode.watchedState?.status == WatchStatus.Watched
+        }
 
         /**
          * 当前播放目标（[playbackTargetRef]，回退到详情主对象）的入库时间：

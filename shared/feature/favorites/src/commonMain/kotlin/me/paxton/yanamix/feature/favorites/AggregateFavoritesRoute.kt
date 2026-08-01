@@ -651,7 +651,7 @@ private fun PosterRail(
 }
 
 /**
- * 收藏「集」横向 rail：集卡改用媒体库继续观看卡样式（16:9 图 + 进度条 + 剩余时长角标 + 高亮缩放，
+ * 收藏「集」横向 rail：集卡改用媒体库继续观看卡样式（16:9 图 + 悬浮进度条 + 两处时长文本 + 高亮缩放，
  * 复用 [ContinueWatchingCard]），但**主副标题内容不变**——仍取集卡自身的
  * [MediaItem.episodeMainTitle]（剧名回退集名）/ [MediaItem.episodeSubtitle]（SxEx · 集标题），
  * 通过对继续观看展示模型 `copy` 覆写 title/subtitle 实现（ADR-0030 / ADR-0042；见 stage-8 v1.139，
@@ -682,13 +682,10 @@ private fun EpisodeRail(
                 val item = (result as? SearchResult.Media)?.item
                 val episodeRef = item?.ref
                 val seriesRef = item?.seriesRef
-                // 复用继续观看展示模型的进度 / 图片逻辑，但覆写标题保持收藏「集」原文案；
-                // 收藏不显示时长文本（progressTimeLabel / remainingLabel 置空即仅保留进度条）。
+                // 复用继续观看展示模型的进度 / 图片 / 时长文本逻辑，但覆写标题保持收藏「集」原文案。
                 val display = item?.toWatchHistoryCardDisplay()?.copy(
                     title = item.episodeMainTitle(),
                     subtitle = item.episodeSubtitle(),
-                    progressTimeLabel = null,
-                    remainingLabel = null,
                 )
                 YanamixHighlightableCard(
                     onClick = {

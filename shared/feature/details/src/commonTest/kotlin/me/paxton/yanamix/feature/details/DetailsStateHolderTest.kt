@@ -358,6 +358,63 @@ class DetailsStateHolderTest {
     }
 
     @Test
+    fun toggleEpisodeWatchedMarksThatEpisodeIndependentlyOfPlaybackTarget() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val scope = TestScope(dispatcher)
+        val userData = RecordingMediaUserDataUseCase()
+        val detail = seriesDetail(
+            seasons = listOf(season(1)),
+            episodes = listOf(
+                episode("e1", 1, 1, WatchStatus.Unwatched),
+                episode("e2", 1, 2, WatchStatus.Unwatched),
+            ),
+        )
+        val holder = holder(
+            scope = scope,
+            detail = detail,
+            targetEpisodeId = "e1",
+            mediaUserDataUseCase = userData,
+        )
+        scope.advanceUntilIdle()
+
+        val e2Ref = MediaRef(serverId, MediaId("e2"))
+        val before = assertIs<DetailsUiState.Content>(holder.state.value)
+        assertEquals(false, before.episodeWatched(before.seasonEpisodes.first { it.id.value == "e2" }))
+
+        holder.toggleEpisodeWatched(e2Ref)
+        scope.advanceUntilIdle()
+
+        val after = assertIs<DetailsUiState.Content>(holder.state.value)
+        assertEquals(true, after.episodeWatched(after.seasonEpisodes.first { it.id.value == "e2" }))
+        // 集级切换作用于该集自身 ref，不动播放目标（e1）已看态。
+        assertEquals(e2Ref, userData.lastMarkedWatched)
+        assertEquals(false, after.currentTargetWatched)
+    }
+
+    @Test
+    fun toggleEpisodeFavoriteFlipsThatEpisodeFavoriteOptimistically() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val scope = TestScope(dispatcher)
+        val detail = seriesDetail(
+            seasons = listOf(season(1)),
+            episodes = listOf(episode("e1", 1, 1, WatchStatus.Unwatched)),
+        )
+        val holder = holder(scope = scope, detail = detail, targetEpisodeId = "e1")
+        scope.advanceUntilIdle()
+
+        val e1Ref = MediaRef(serverId, MediaId("e1"))
+        val before = assertIs<DetailsUiState.Content>(holder.state.value)
+        assertEquals(false, before.seasonEpisodes.first().isFavorite)
+
+        holder.toggleEpisodeFavorite(e1Ref)
+        scope.advanceUntilIdle()
+
+        val after = assertIs<DetailsUiState.Content>(holder.state.value)
+        assertEquals(true, after.seasonEpisodes.first().isFavorite)
+        assertEquals(true, after.detail.episodes.first().isFavorite)
+    }
+
+    @Test
     fun toggleWatchedUnmarksWhenAlreadyWatched() = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
         val scope = TestScope(dispatcher)

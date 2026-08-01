@@ -6,6 +6,7 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import me.paxton.yanamix.datasource.emby.dto.EmbyBaseItemDto
 import me.paxton.yanamix.datasource.emby.dto.EmbyChapterInfoDto
+import me.paxton.yanamix.datasource.emby.dto.EmbyUserItemDataDto
 import me.paxton.yanamix.domain.id.ServerId
 import me.paxton.yanamix.domain.id.UserId
 import me.paxton.yanamix.domain.media.MediaImageKind
@@ -75,6 +76,37 @@ class EmbyMediaMapperTest {
         assertEquals(1, episode.chapters.size)
         assertEquals("Cold Open", episode.chapters.single().title)
         assertEquals(30, episode.chapters.single().startPosition.inWholeSeconds)
+    }
+
+    @Test
+    fun mapsEpisodeFavoriteFromUserData() {
+        val chapterImageUrlFactory: (String, Int, String?) -> String = { _, _, _ -> "" }
+        val favorited = EmbyBaseItemDto(
+            id = "episode-1",
+            name = "Ep 1",
+            type = "Episode",
+            userData = EmbyUserItemDataDto(isFavorite = true),
+        )
+        val notFavorited = EmbyBaseItemDto(
+            id = "episode-2",
+            name = "Ep 2",
+            type = "Episode",
+            userData = EmbyUserItemDataDto(isFavorite = false),
+        )
+        val missingUserData = EmbyBaseItemDto(id = "episode-3", name = "Ep 3", type = "Episode")
+
+        assertTrue(
+            requireNotNull(favorited.toEpisodeSummary(ServerId("s"), UserId("u"), imageUrlFactory, chapterImageUrlFactory)).isFavorite,
+        )
+        assertEquals(
+            false,
+            requireNotNull(notFavorited.toEpisodeSummary(ServerId("s"), UserId("u"), imageUrlFactory, chapterImageUrlFactory)).isFavorite,
+        )
+        // 缺 UserData 时按未收藏处理（与 MediaDetail/MediaItem 同口径），不伪造 true。
+        assertEquals(
+            false,
+            requireNotNull(missingUserData.toEpisodeSummary(ServerId("s"), UserId("u"), imageUrlFactory, chapterImageUrlFactory)).isFavorite,
+        )
     }
 
     private companion object {

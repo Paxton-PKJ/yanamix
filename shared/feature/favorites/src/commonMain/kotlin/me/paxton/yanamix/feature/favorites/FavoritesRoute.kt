@@ -70,6 +70,7 @@ import me.paxton.yanamix.domain.repository.DataChangeEvent
 import me.paxton.yanamix.domain.repository.MediaRepository
 import me.paxton.yanamix.domain.settings.AppDisplayLanguage
 import me.paxton.yanamix.domain.settings.AppLanguageSettings
+import me.paxton.yanamix.ui.foundation.component.ContinueWatchingCard
 import me.paxton.yanamix.ui.foundation.component.LocalCardHighlighted
 import me.paxton.yanamix.ui.foundation.component.LibraryMediaPosterCard
 import me.paxton.yanamix.ui.foundation.component.LibraryMediaPosterCardMinCellWidth
@@ -90,6 +91,7 @@ import me.paxton.yanamix.ui.foundation.component.YanamixTextButton
 import me.paxton.yanamix.ui.foundation.component.YanamixRefreshButton
 import me.paxton.yanamix.ui.foundation.component.YanamixRefreshablePage
 import me.paxton.yanamix.ui.foundation.image.AsyncMediaImage
+import me.paxton.yanamix.ui.foundation.media.toWatchHistoryCardDisplay
 import me.paxton.yanamix.ui.foundation.state.ErrorState
 import me.paxton.yanamix.ui.foundation.state.LoadingState
 import me.paxton.yanamix.ui.foundation.theme.cardHighlightPadding
@@ -569,7 +571,6 @@ private fun FavoritesResultList(
             items(results, key = { it.stableKey() }) { result ->
                 FavoritesEpisodeCard(
                     result = result,
-                    strings = strings,
                     onEpisodeClick = onEpisodeClick,
                     onMediaClick = onMediaClick,
                 )
@@ -786,80 +787,37 @@ private fun FavoritesDisplaySheet(
 @Composable
 private fun FavoritesEpisodeCard(
     result: SearchResult,
-    strings: FavoritesStrings,
     onEpisodeClick: (MediaRef, MediaRef) -> Unit,
     onMediaClick: (MediaRef) -> Unit,
 ) {
     val item = result.mediaItem()
     val episodeRef = item?.ref
     val seriesRef = item?.seriesRef
-    YanamixHighlightableCard(
-        onClick = {
-            when {
-                episodeRef != null && seriesRef != null -> onEpisodeClick(seriesRef, episodeRef)
-                episodeRef != null -> onMediaClick(episodeRef)
-            }
-        },
-        enabled = episodeRef != null,
-        modifier = Modifier.fillMaxWidth(),
-        contentDescription = result.title(),
-        color = MaterialTheme.colorScheme.surface,
-        contentColor = MaterialTheme.colorScheme.onSurface,
-        contentPadding = PaddingValues(cardHighlightPadding),
-    ) {
-        val isHighlighted = LocalCardHighlighted.current
-        val imageScale by animateFloatAsState(
-            targetValue = if (isHighlighted) 1.06f else 1f,
-            animationSpec = spring(),
-            label = "favoriteEpisodeImageScale",
-        )
-        Column {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .aspectRatio(16f / 9f)
-                    .graphicsLayer(scaleX = imageScale, scaleY = imageScale)
-                    .clip(RoundedCornerShape(cornerRadiusM))
-                    .background(MaterialTheme.colorScheme.surfaceVariant),
-            ) {
-                val url = result.imageUrl(MediaImageKind.Primary)
-                    ?: result.imageUrl(MediaImageKind.Thumbnail)
-                    ?: result.imageUrl(MediaImageKind.Backdrop)
-                if (url != null) {
-                    AsyncMediaImage(
-                        url = url,
-                        contentDescription = result.title(),
-                        modifier = Modifier.matchParentSize(),
-                        contentScale = ContentScale.Crop,
-                    )
+    // 收藏「集」卡复用公共 [ContinueWatchingCard]（与聚合收藏页一致），但覆写主副标题保持收藏「集」原文案：
+    // 主标题=剧名回退集名，副标题=SxEx · 集标题。进度条与两处时长文本（已观看/总时长、剩余）跟随继续观看卡。
+    val display = item?.toWatchHistoryCardDisplay()?.copy(
+        title = item.episodeMainTitle(),
+        subtitle = item.episodeSubtitle(),
+    )
+    // 网格单元内居中固定宽度的继续观看卡（与库浏览网格同口径），卡片自身版式不随单元拉伸变形。
+    Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
+        YanamixHighlightableCard(
+            onClick = {
+                when {
+                    episodeRef != null && seriesRef != null -> onEpisodeClick(seriesRef, episodeRef)
+                    episodeRef != null -> onMediaClick(episodeRef)
                 }
-                if (item?.watchedState?.status == WatchStatus.Watched) {
-                    Text(
-                        text = strings.watched,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = Color.White,
-                        modifier = Modifier
-                            .align(Alignment.TopEnd)
-                            .padding(spacingXS)
-                            .background(Color.Black.copy(alpha = 0.5f), RoundedCornerShape(cornerRadiusM))
-                            .padding(horizontal = spacingXS),
-                    )
-                }
-            }
-            Text(
-                text = item?.episodeMainTitle() ?: result.title(),
-                style = MaterialTheme.typography.bodyMedium,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.padding(top = spacingXS),
-            )
-            item?.episodeSubtitle()?.let { subtitle ->
-                Text(
-                    text = subtitle,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
+            },
+            enabled = episodeRef != null,
+            contentDescription = result.title(),
+            color = MaterialTheme.colorScheme.surface,
+            contentColor = MaterialTheme.colorScheme.onSurface,
+            contentPadding = PaddingValues(cardHighlightPadding),
+        ) {
+            if (item != null && display != null) {
+                ContinueWatchingCard(
+                    media = item,
+                    display = display,
                 )
             }
         }

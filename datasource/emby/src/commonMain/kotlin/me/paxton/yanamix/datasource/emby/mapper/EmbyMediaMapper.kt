@@ -190,6 +190,7 @@ internal fun EmbyBaseItemDto.toEpisodeSummary(
         externalLinks = externalUrls.toExternalLinks(),
         images = primaryImageOnly(itemId, imageUrlFactory),
         watchedState = userData?.toWatchedState(serverId, userId, mediaId, runTimeTicks.toDuration()),
+        isFavorite = userData?.isFavorite ?: false,
         dateCreated = dateCreated.toInstantOrNull(),
         chapters = toMediaChapters(itemId, chapterImageUrlFactory),
     )
