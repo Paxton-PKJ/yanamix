@@ -30,8 +30,8 @@ import me.paxton.yanamix.domain.settings.AppDisplayLanguage
 import me.paxton.yanamix.domain.settings.AppLanguageSettings
 import me.paxton.yanamix.ui.adaptive.FormContentHost
 import me.paxton.yanamix.ui.adaptive.formContentWidth
-import me.paxton.yanamix.ui.foundation.component.SectionHeader
 import me.paxton.yanamix.ui.foundation.component.SettingsGroup
+import me.paxton.yanamix.ui.foundation.component.SettingsScrollShadowPadding
 import me.paxton.yanamix.ui.foundation.theme.spacingL
 import me.paxton.yanamix.ui.foundation.theme.spacingM
 import me.paxton.yanamix.ui.foundation.theme.spacingS
@@ -60,12 +60,14 @@ fun AboutScreen(
         modifier = Modifier
             .formContentWidth()
             .verticalScroll(rememberScrollState())
-            .testTag(AboutScreenScrollTestTag),
+            .testTag(AboutScreenScrollTestTag)
+            // 底部预留 softShadow 外溢空间，避免末尾卡片阴影被 verticalScroll 裁切（见 SettingsScrollShadowPadding）。
+            .padding(bottom = SettingsScrollShadowPadding),
     ) {
         // 页面标题已由 PageBackAction 顶栏与返回同行承载，此处只放应用标识块。
         AppIdentityHeader(appName = strings.appName, version = info.appVersion, tagline = strings.tagline)
 
-        SectionHeader(title = strings.versionSection)
+        SettingsSectionHeader(title = strings.versionSection)
         SettingsGroup {
             entry(contentPadding = PaddingValues(horizontal = spacingM, vertical = spacingXS)) { pad ->
                 AboutInfoRow(label = strings.appVersion, value = info.appVersion, contentPadding = pad)
@@ -81,7 +83,7 @@ fun AboutScreen(
             }
         }
 
-        SectionHeader(title = strings.techStackSection)
+        SettingsSectionHeader(title = strings.techStackSection)
         Text(
             text = strings.techStackBody,
             style = MaterialTheme.typography.bodyMedium,
@@ -89,7 +91,7 @@ fun AboutScreen(
             modifier = Modifier.padding(horizontal = spacingM, vertical = spacingXS),
         )
 
-        SectionHeader(title = strings.licenseSection)
+        SettingsSectionHeader(title = strings.licenseSection)
         // Licenses 入口：开源许可清单移入独立子页（列表 + 点击跳项目主页），本页只留入口。
         SettingsGroup {
             entry { pad ->

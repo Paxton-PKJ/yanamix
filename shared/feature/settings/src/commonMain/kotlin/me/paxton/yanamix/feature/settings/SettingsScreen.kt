@@ -47,6 +47,7 @@ import me.paxton.yanamix.feature.settings.appearance.entrySummary
 import me.paxton.yanamix.ui.adaptive.FormContentHost
 import me.paxton.yanamix.ui.adaptive.formContentWidth
 import me.paxton.yanamix.ui.foundation.component.SettingsGroup
+import me.paxton.yanamix.ui.foundation.component.SettingsScrollShadowPadding
 import me.paxton.yanamix.ui.foundation.component.YanamixDialog
 import me.paxton.yanamix.ui.foundation.component.YanamixDialogActions
 import me.paxton.yanamix.ui.foundation.component.YanamixSelectionRow
@@ -85,7 +86,9 @@ fun SettingsScreen(
         modifier = Modifier
             .fillMaxWidth()
             .verticalScroll(rememberScrollState())
-            .testTag(SettingsScreenScrollTestTag),
+            .testTag(SettingsScreenScrollTestTag)
+            // 底部预留 softShadow 外溢空间，避免末尾卡片阴影被 verticalScroll 裁切（见 SettingsScrollShadowPadding）。
+            .padding(bottom = SettingsScrollShadowPadding),
     ) {
         // 标题行与收藏 / 聚合历史等页保持一致的页面高度（本次需求⑤）：那些页标题包在
         // Column(padding v=12) 内的一行里，由同行 48dp 刷新按钮把内容行撑到 buttonMinHeight，

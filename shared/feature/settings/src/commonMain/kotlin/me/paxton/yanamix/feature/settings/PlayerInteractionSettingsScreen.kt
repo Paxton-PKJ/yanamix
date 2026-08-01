@@ -21,8 +21,8 @@ import me.paxton.yanamix.ui.adaptive.InputProfile
 import me.paxton.yanamix.ui.adaptive.LocalInputProfile
 import me.paxton.yanamix.ui.adaptive.FormContentHost
 import me.paxton.yanamix.ui.adaptive.formContentWidth
-import me.paxton.yanamix.ui.foundation.component.SectionHeader
 import me.paxton.yanamix.ui.foundation.component.SettingsGroup
+import me.paxton.yanamix.ui.foundation.component.SettingsScrollShadowPadding
 import me.paxton.yanamix.ui.foundation.i18n.localizedAppText
 import me.paxton.yanamix.ui.foundation.theme.spacingL
 import me.paxton.yanamix.ui.foundation.theme.spacingM
@@ -49,13 +49,15 @@ fun PlayerInteractionSettingsScreen(
         Column(
             modifier = Modifier
                 .formContentWidth()
-                .verticalScroll(rememberScrollState()),
+                .verticalScroll(rememberScrollState())
+                // 底部预留 softShadow 外溢空间，避免末尾卡片阴影被 verticalScroll 裁切（见 SettingsScrollShadowPadding）。
+                .padding(bottom = SettingsScrollShadowPadding),
         ) {
             // 页面标题已上移至 PageBackAction 顶栏与返回同行。
 
             // —— 第一组:滑动手势(触摸独占)——
             if (isTouch) {
-                SectionHeader(
+                SettingsSectionHeader(
                     title = localizedAppText(simplifiedChinese = "滑动手势", english = "Swipe gestures"),
                 )
                 SettingsGroup {
@@ -99,7 +101,7 @@ fun PlayerInteractionSettingsScreen(
             }
 
             // —— 第二组：overlay 顶栏显示项 ——
-            SectionHeader(
+            SettingsSectionHeader(
                 title = localizedAppText(simplifiedChinese = "overlay 显示", english = "Overlay display"),
             )
             SettingsGroup {
@@ -158,7 +160,7 @@ fun PlayerInteractionSettingsScreen(
 
             // —— 第三组：长按加速（触摸独占）——
             if (isTouch) {
-                SectionHeader(
+                SettingsSectionHeader(
                     title = localizedAppText(simplifiedChinese = "长按加速", english = "Long-press speed-up"),
                 )
                 SettingsGroup {

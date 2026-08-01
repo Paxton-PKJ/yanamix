@@ -14,8 +14,8 @@ import androidx.compose.ui.unit.dp
 import me.paxton.yanamix.data.player.PlayerBackendChoice
 import me.paxton.yanamix.ui.adaptive.FormContentHost
 import me.paxton.yanamix.ui.adaptive.formContentWidth
-import me.paxton.yanamix.ui.foundation.component.SectionHeader
 import me.paxton.yanamix.ui.foundation.component.SettingsGroup
+import me.paxton.yanamix.ui.foundation.component.SettingsScrollShadowPadding
 import me.paxton.yanamix.ui.foundation.component.YanamixSelectionRow
 import me.paxton.yanamix.ui.foundation.i18n.localizedAppText
 import me.paxton.yanamix.ui.foundation.theme.spacingM
@@ -37,11 +37,13 @@ fun PlayerBackendSettingsScreen(
         Column(
             modifier = Modifier
                 .formContentWidth()
-                .verticalScroll(rememberScrollState()),
+                .verticalScroll(rememberScrollState())
+                // 底部预留 softShadow 外溢空间，避免末尾卡片阴影被 verticalScroll 裁切（见 SettingsScrollShadowPadding）。
+                .padding(bottom = SettingsScrollShadowPadding),
         ) {
             // 页面标题已上移至 PageBackAction 顶栏与返回同行。
 
-            SectionHeader(
+            SettingsSectionHeader(
                 title = localizedAppText(simplifiedChinese = "播放后端", english = "Playback backend"),
             )
             Text(

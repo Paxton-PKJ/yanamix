@@ -62,9 +62,10 @@ import me.paxton.yanamix.data.settings.SettingsRepository.Companion.FrostedBackd
 import me.paxton.yanamix.data.settings.SettingsRepository.Companion.FrostedBackdropBlurMin
 import me.paxton.yanamix.data.settings.SettingsRepository.Companion.FrostedScrimAlphaMax
 import me.paxton.yanamix.data.settings.SettingsRepository.Companion.FrostedScrimAlphaMin
+import me.paxton.yanamix.feature.settings.SettingsSectionHeader
 import me.paxton.yanamix.ui.adaptive.formContentWidth
-import me.paxton.yanamix.ui.foundation.component.SectionHeader
 import me.paxton.yanamix.ui.foundation.component.SettingsGroup
+import me.paxton.yanamix.ui.foundation.component.SettingsScrollShadowPadding
 import me.paxton.yanamix.ui.foundation.component.YanamixSliderRow
 import me.paxton.yanamix.ui.foundation.component.YanamixSwitchRow
 import me.paxton.yanamix.ui.foundation.theme.ThemeMode as FoundationThemeMode
@@ -198,12 +199,14 @@ fun AppearanceScreen(
         Column(
             modifier = Modifier
                 .formContentWidth()
-                .verticalScroll(rememberScrollState()),
+                .verticalScroll(rememberScrollState())
+                // 底部预留 softShadow 外溢空间，避免末尾卡片阴影被 verticalScroll 裁切（见 SettingsScrollShadowPadding）。
+                .padding(bottom = SettingsScrollShadowPadding),
         ) {
             // 页面标题已上移至 PageBackAction 顶栏与返回同行。
             // 预览态：整段正文（含所有非拖拽项）淡出，露出下方由 app-shell 铺满整窗的真实毛玻璃预览。
             Column(modifier = Modifier.fillMaxWidth().graphicsLayer { alpha = contentAlpha }) {
-                SectionHeader(title = strings.themeModeSection)
+                SettingsSectionHeader(title = strings.themeModeSection)
                 ThemeModePicker(
                     selected = state.themeMode,
                     seedColor = state.selectedPalette.seedColor,
@@ -214,7 +217,7 @@ fun AppearanceScreen(
 
                 // 主题色 = Level 2 色源。ADR-0031 §2.6 双字段互斥：系统强调色与调色板二选一。
                 // 系统强调色开启后调色板保留当前回退选择，但整体禁用，不制造「开着仍可选色板」的歧义。
-                SectionHeader(title = strings.colorSourceSection)
+                SettingsSectionHeader(title = strings.colorSourceSection)
                 SettingsGroup {
                     entry { pad ->
                         YanamixSwitchRow(
@@ -243,7 +246,7 @@ fun AppearanceScreen(
                     }
                 }
 
-                SectionHeader(title = strings.darkModeSection)
+                SettingsSectionHeader(title = strings.darkModeSection)
                 SettingsGroup {
                     entry { pad ->
                         YanamixSwitchRow(
@@ -257,7 +260,7 @@ fun AppearanceScreen(
                     }
                 }
 
-                SectionHeader(title = strings.dynamicThemeSection)
+                SettingsSectionHeader(title = strings.dynamicThemeSection)
                 SettingsGroup {
                     entry { pad ->
                         YanamixSwitchRow(
@@ -282,7 +285,7 @@ fun AppearanceScreen(
                 }
 
                 // 媒体库 / 详情整页底：毛玻璃（封面模糊）与纯色 background 二选一。
-                SectionHeader(title = strings.pageBackgroundSection)
+                SettingsSectionHeader(title = strings.pageBackgroundSection)
             }
 
             // 毛玻璃页面背景开关 + 三个滑块归入同一分组容器（圆角 + 淡投影，与页面背景分层）。
@@ -292,7 +295,7 @@ fun AppearanceScreen(
             // 结构稳定，进行中的拖拽手势不中断。开关行随正文一起通过 contentAlpha 淡出。
             SettingsGroup(
                 color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = sliderContainerAlpha),
-                shadowElevation = sliderContainerAlpha,
+                shadowIntensity = sliderContainerAlpha,
             ) {
                 entry { pad ->
                     YanamixSwitchRow(

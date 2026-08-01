@@ -19,7 +19,7 @@ import me.paxton.yanamix.ui.foundation.theme.spacingS
  *
  * 视觉口径（全设置页统一）：
  * - 底色 `surfaceContainerHigh`：相对页面背景有明度差异，读作「抬升一层」。
- * - 圆角 `shapes.large`（12dp）+ `shadowElevation` 淡投影（默认 1dp）。
+ * - 圆角 `shapes.large`（12dp）+ [softShadow] 四向羽化柔光（替代原生 `shadowElevation`，见下方说明）。
  * - 水平外边距 [spacingM]（12dp）：使卡片左右边缘与 [SectionHeader] 文字起点对齐（标题也内缩 spacingM）。
  * - 竖直外边距 [spacingS]（8dp，上下对称）：与 SectionHeader 既有 `bottom=4` 叠加后，header→组 读作 12dp；
  *   组→下一 header 读作 8+12=20dp 的清晰分段。
@@ -34,31 +34,54 @@ import me.paxton.yanamix.ui.foundation.theme.spacingS
  * 2. 原生内容模式：[content] 内直接放任意 composable（不调用 [SettingsGroupScope.entry]），
  *    容器不代管内边距。用于 bespoke 面板（弹幕过滤器）与需要自管分隔线 / 动画的分组（外观毛玻璃滑块）。
  *
- * [color] 与 [shadowElevation] 暴露为参数：供外观页毛玻璃预览态把底色与投影动画到 0
+ * [color] 与 [shadowIntensity] 暴露为参数：供外观页毛玻璃预览态把底色与柔和阴影动画到 0
  * （露出下方整窗毛玻璃预览），其余场景用默认值即可。
+ *
+ * 阴影用 [softShadow]（平台原生真高斯柔光）替代原生 `shadowElevation`：`shadowElevation` 偏硬、偏下、扩散小，
+ * 与本卡「柔和悬浮」诉求不符；故 `Surface` 的 `shadowElevation` 归零，改在其 modifier 上挂 [softShadow]。
+ * 阴影基色取 `onSurface`（近黑中性、主题感知），存在感刻意偏弱（`peakAlpha = 0.12`，低于 softShadow
+ * 默认 0.18），读作「几乎无感的微浮」；整体强度再由 [shadowIntensity] 控制（默认满强度；毛玻璃分组接
+ * `sliderContainerAlpha` 一同淡出）。
  */
 @Composable
 fun SettingsGroup(
     modifier: Modifier = Modifier,
     color: Color = MaterialTheme.colorScheme.surfaceContainerHigh,
-    shadowElevation: Float = 1f,
+    shadowIntensity: Float = 1f,
     horizontalMargin: Dp = spacingM,
     verticalMargin: Dp = spacingS,
     entryPadding: PaddingValues = PaddingValues(horizontal = spacingL, vertical = spacingM),
     content: @Composable SettingsGroupScope.() -> Unit,
 ) {
+    val shape = MaterialTheme.shapes.large
+    // 阴影圆角须与卡片 shape 一致。shapes.large 为 RoundedCornerShape(12dp)，其四角为 CornerSize；
+    // 用固定 12dp（与主题 shapes.large 同源，见 YanamixShapes）传给 softShadow，保持轮廓吻合。
+    val cornerRadius = SettingsGroupCornerRadius
+    val shadowColor = MaterialTheme.colorScheme.onSurface
     Surface(
-        modifier = modifier.padding(horizontal = horizontalMargin, vertical = verticalMargin),
-        shape = MaterialTheme.shapes.large,
+        modifier = modifier
+            .padding(horizontal = horizontalMargin, vertical = verticalMargin)
+            .softShadow(
+                cornerRadius = cornerRadius,
+                color = shadowColor,
+                // 存在感刻意弱于 softShadow 默认 0.18：设置项容器求「几乎无感的微浮」，
+                // 过强的投影会与扁平设置行争夺注意力，故在调用点单独下调（不动原语默认值）。
+                peakAlpha = 0.12f,
+                intensity = shadowIntensity,
+            ),
+        shape = shape,
         color = color,
         tonalElevation = 0.dp,
-        shadowElevation = shadowElevation.dp,
+        shadowElevation = 0.dp,
     ) {
         Column {
             SettingsGroupScope(entryPadding).content()
         }
     }
 }
+
+// 卡片圆角（= 主题 shapes.large 的 12dp，见 YanamixShapes）。softShadow 圆角以此为准。
+private val SettingsGroupCornerRadius: Dp = 12.dp
 
 /**
  * [SettingsGroup] 内容作用域。[entryPadding] 为分组统一下发的行内边距（默认 16/12），

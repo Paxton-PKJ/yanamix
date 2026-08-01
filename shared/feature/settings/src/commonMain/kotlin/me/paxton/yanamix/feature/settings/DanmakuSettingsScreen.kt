@@ -40,7 +40,6 @@ import me.paxton.yanamix.data.danmaku.DanmakuSourceEntry
 import me.paxton.yanamix.data.danmaku.RealDanmakuSettingsRepository
 import me.paxton.yanamix.ui.adaptive.FormContentHost
 import me.paxton.yanamix.ui.adaptive.formContentWidth
-import me.paxton.yanamix.ui.foundation.component.SectionHeader
 import me.paxton.yanamix.ui.foundation.component.SettingsGroup
 import me.paxton.yanamix.ui.foundation.component.YanamixDialog
 import me.paxton.yanamix.ui.foundation.component.YanamixDialogActions
@@ -93,7 +92,7 @@ fun DanmakuSettingsScreen(
     ) {
         // 页面标题已上移至 PageBackAction 顶栏与返回同行。
 
-        SectionHeader(title = localizedAppText(simplifiedChinese = "弹幕源", english = "Danmaku sources"))
+        SettingsSectionHeader(title = localizedAppText(simplifiedChinese = "弹幕源", english = "Danmaku sources"))
         SettingsGroup {
             entry { pad ->
                 YanamixSwitchRow(
@@ -119,7 +118,7 @@ fun DanmakuSettingsScreen(
             }
         }
 
-        SectionHeader(title = localizedAppText(simplifiedChinese = "弹幕过滤", english = "Danmaku filtering"))
+        SettingsSectionHeader(title = localizedAppText(simplifiedChinese = "弹幕过滤", english = "Danmaku filtering"))
         // 弹幕过滤器管理：原生内容模式，不调用 entry{}，内容自管布局与间距，
         // SettingsGroup 只提供统一的 surface 外观与外边距对齐。
         SettingsGroup {
@@ -132,7 +131,7 @@ fun DanmakuSettingsScreen(
             )
         }
 
-        SectionHeader(title = localizedAppText(simplifiedChinese = "弹幕字体", english = "Danmaku font"))
+        SettingsSectionHeader(title = localizedAppText(simplifiedChinese = "弹幕字体", english = "Danmaku font"))
         SettingsGroup {
             entry { pad ->
                 YanamixSettingsRow(
