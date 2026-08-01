@@ -683,10 +683,11 @@ private fun EpisodeRail(
                 val episodeRef = item?.ref
                 val seriesRef = item?.seriesRef
                 // 复用继续观看展示模型的进度 / 图片逻辑，但覆写标题保持收藏「集」原文案；
-                // 收藏不显示剩余时间（remainingLabel 置空即隐藏角标，进度条仍保留）。
+                // 收藏不显示时长文本（progressTimeLabel / remainingLabel 置空即仅保留进度条）。
                 val display = item?.toWatchHistoryCardDisplay()?.copy(
                     title = item.episodeMainTitle(),
                     subtitle = item.episodeSubtitle(),
+                    progressTimeLabel = null,
                     remainingLabel = null,
                 )
                 YanamixHighlightableCard(

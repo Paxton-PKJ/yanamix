@@ -19,6 +19,9 @@ data class WatchHistoryCardDisplay(
     val title: String,
     val subtitle: String?,
     val progressFraction: Float?,
+    /** 进度条左上「已观看/总时长」文本（分:秒，如 `10:00 / 45:00`）；无播放位置时为 null。 */
+    val progressTimeLabel: String?,
+    /** 进度条右上「剩余」文本（分:秒，如 `35:00`）；无播放位置时为 null。 */
     val remainingLabel: String?,
 )
 
@@ -38,11 +41,18 @@ fun MediaItem.toWatchHistoryCardDisplay(
     val duration = playbackPosition?.duration ?: runtime
     val progressFraction = progressFraction(position, duration)
     val remaining = remainingDuration(position, duration)
+    // 时长文本纯为「分:秒」数字（无本地化词汇），故不随 language 分支；language 仅保留给标题/副标题回退语义与未来解锁。
+    val progressTimeLabel = if (position != null && duration != null && duration > Duration.ZERO) {
+        "${position.toMinuteSecondLabel()} / ${duration.toMinuteSecondLabel()}"
+    } else {
+        null
+    }
     return WatchHistoryCardDisplay(
         title = watchHistoryTitle(),
         subtitle = watchHistorySubtitle(),
         progressFraction = progressFraction,
-        remainingLabel = remaining?.let { language.remainingLabel(it) },
+        progressTimeLabel = progressTimeLabel,
+        remainingLabel = remaining?.toMinuteSecondLabel(),
     )
 }
 
@@ -106,32 +116,10 @@ private fun remainingDuration(position: Duration?, duration: Duration?): Duratio
     return (duration - position).coerceAtLeast(Duration.ZERO)
 }
 
-private fun AppDisplayLanguage.remainingLabel(duration: Duration): String = when (this) {
-    AppDisplayLanguage.SimplifiedChinese -> "剩余 ${duration.formatForDisplay(this)}"
-    AppDisplayLanguage.TraditionalChinese -> "剩餘 ${duration.formatForDisplay(this)}"
-    AppDisplayLanguage.English -> "${duration.formatForDisplay(this)} left"
-    AppDisplayLanguage.Japanese -> "残り ${duration.formatForDisplay(this)}"
-    AppDisplayLanguage.Korean -> "${duration.formatForDisplay(this)} 남음"
-    AppDisplayLanguage.French -> "${duration.formatForDisplay(this)} restantes"
-    AppDisplayLanguage.German -> "Noch ${duration.formatForDisplay(this)}"
-    AppDisplayLanguage.Spanish -> "Quedan ${duration.formatForDisplay(this)}"
-    AppDisplayLanguage.Portuguese -> "Restam ${duration.formatForDisplay(this)}"
-    AppDisplayLanguage.Russian -> "Осталось ${duration.formatForDisplay(this)}"
-    AppDisplayLanguage.Italian -> "${duration.formatForDisplay(this)} rimanenti"
-}
-
-private fun Duration.formatForDisplay(language: AppDisplayLanguage): String {
-    val totalMinutes = inWholeMinutes
-    val hours = totalMinutes / 60
-    val minutes = totalMinutes % 60
-    val isChinese = language == AppDisplayLanguage.SimplifiedChinese || language == AppDisplayLanguage.TraditionalChinese
-    return when {
-        totalMinutes <= 0L -> if (isChinese) "不足1分钟" else "<1 min"
-        isChinese && hours > 0L && minutes > 0L -> "${hours}小时${minutes}分钟"
-        isChinese && hours > 0L -> "${hours}小时"
-        isChinese -> "${minutes}分钟"
-        hours > 0L && minutes > 0L -> "${hours}h ${minutes}m"
-        hours > 0L -> "${hours}h"
-        else -> "${minutes}m"
-    }
+/** 时长格式化为「分:秒」（分、秒均零填充两位，如 35 分钟 → `35:00`，1 分 5 秒 → `01:05`）。纯数字，无本地化词汇。 */
+private fun Duration.toMinuteSecondLabel(): String {
+    val totalSeconds = inWholeSeconds.coerceAtLeast(0L)
+    val minutes = totalSeconds / 60
+    val seconds = totalSeconds % 60
+    return "${minutes.toString().padStart(2, '0')}:${seconds.toString().padStart(2, '0')}"
 }
