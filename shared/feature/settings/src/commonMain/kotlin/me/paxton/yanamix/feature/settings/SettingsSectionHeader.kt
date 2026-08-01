@@ -12,7 +12,7 @@ import me.paxton.yanamix.ui.foundation.component.SectionHeader
  *
  * 相对 [SectionHeader] 的默认样式（titleSmall 14sp / Medium）：设置页把子标题提到
  * 15sp / SemiBold（在主题 `titleMedium` 基础上把字号收到 15sp、字重加到 [FontWeight.SemiBold]，
- * 见 [me.paxton.yanamix.ui.foundation.theme.YanamixTypography]），让「版本信息 / 滑动手势」等
+ * 见 me.paxton.yanamix.ui.foundation.theme 的 rememberYanamixTypography），让「版本信息 / 滑动手势」等
  * 分组标题从下方卡片中更清晰地分离、层级更明确，又不过分抢眼。颜色沿用主题 `primary`。
  *
  * 刻意在设置模块内封装、而非改动 foundation 的 [SectionHeader] 默认值：该默认值同样被
