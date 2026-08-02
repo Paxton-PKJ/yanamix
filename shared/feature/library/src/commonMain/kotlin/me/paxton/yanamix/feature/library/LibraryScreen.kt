@@ -123,6 +123,7 @@ import me.paxton.yanamix.ui.foundation.component.ServerLogo
 import me.paxton.yanamix.ui.foundation.component.YanamixActionSurface
 import me.paxton.yanamix.ui.foundation.component.YanamixHighlightableCard
 import me.paxton.yanamix.ui.foundation.component.LocalCardHighlighted
+import me.paxton.yanamix.ui.foundation.component.navigationOverlaySurface
 import me.paxton.yanamix.ui.foundation.component.serverCardIconSource
 import me.paxton.yanamix.ui.foundation.component.YanamixIconButton
 import me.paxton.yanamix.ui.foundation.component.YanamixMediaRail
@@ -618,12 +619,14 @@ private fun ServerBadge(
     val strings = libraryCategoryEntryStrings()
     Row(
         verticalAlignment = Alignment.CenterVertically,
-        // 胶囊背景采用 surfaceContainerHigh（较页面背景 surface 更高一档色调抬升），
-        // 与页面背景形成区分（用户显式要求「胶囊背景色应当与页面背景色不同」）。
+        // 胶囊悬浮在推荐区 hero 封面大图 / 整窗毛玻璃背景之上，而非页面纯色背景之上。
+        // 背景跟随侧边栏呈现（navigationOverlaySurface，与侧边栏共用同一 frosted 上下文与 sidebarScrimAlpha）：
+        // - 非毛玻璃：不透明 surfaceContainerHigh（较页面背景抬升一档、可区分，守住「胶囊背景与页面背景不同」）。
+        // - 毛玻璃：底色淡出为透明 + 叠 background 磨砂遮罩，与侧边栏同一玻璃质感、随进出毛玻璃同拍缓动。
+        // 动态取色时基色随主题染色、随明暗自适应；四种开关组合下都与侧边栏保持一致，不各自漂移。
         modifier = modifier
             .widthIn(max = 280.dp)
-            .clip(CircleShape)
-            .background(MaterialTheme.colorScheme.surfaceContainerHigh),
+            .navigationOverlaySurface(shape = CircleShape),
     ) {
         // 左分区：logo + 服务器名，点击打开分类管理。weight(fill=false) 使其在触达胶囊上限时
         // 收缩并让服务器名省略，同时把右分区（分隔线 + 刷新按钮）留在固定宽度。
