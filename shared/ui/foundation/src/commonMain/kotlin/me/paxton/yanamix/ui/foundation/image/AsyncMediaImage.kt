@@ -87,6 +87,8 @@ fun AsyncMediaImage(
     val sourceResolver = LocalImageSourceIdentityResolver.current
     val identityRevision = LocalImageIdentityRevision.current
     val sourceResolutionCache = LocalImageSourceResolutionCache.current
+    // 日志归组用的页面标识：就地读取，故所有调用点无需传参（见 LocalImagePageScope）。
+    val logPageScope = LocalImagePageScope.current
     val initialResolution = initialImageSourceResolution(
         url = url,
         publicContentKey = publicContentKey,
@@ -183,13 +185,14 @@ fun AsyncMediaImage(
     var retryNonce by remember(identity) { mutableIntStateOf(0) }
     var errorTick by remember(identity) { mutableIntStateOf(0) }
 
-    val request = remember(identity, ready.httpHeaders, transitionPolicy, requestMode) {
+    val request = remember(identity, ready.httpHeaders, transitionPolicy, requestMode, logPageScope) {
         buildYanamixImageRequest(
             platformContext = platformContext,
             identity = identity,
             httpHeaders = ready.httpHeaders,
             transitionPolicy = transitionPolicy,
             requestMode = requestMode,
+            logPageScope = logPageScope,
         )
     }
 
@@ -267,8 +270,15 @@ internal fun buildYanamixImageRequest(
     requestMode: ImageRequestMode,
     widthPx: Int? = null,
     heightPx: Int? = null,
+    // 日志归组标签（页面 + 图片类型）：仅进程内经 Coil extras 传给 app-shell 的 Coil Interceptor，
+    // 不参与缓存 key、不发往服务器（extras 在 ktor3 桥接处被丢弃）。见 ImageLogScope。
+    logPageScope: String? = null,
 ): ImageRequest = ImageRequest.Builder(platformContext)
     .data(identity.url)
+    .apply {
+        extras[ImageLogScope.PageKey] = logPageScope
+        extras[ImageLogScope.KindKey] = imageLogKindOf(identity.url)
+    }
     .apply {
         if (httpHeaders.isNotEmpty()) {
             httpHeaders(

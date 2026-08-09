@@ -49,6 +49,7 @@ import androidx.compose.ui.unit.dp
 import androidx.navigation3.runtime.entryProvider
 import androidx.navigation3.ui.NavDisplay
 import me.paxton.yanamix.appshell.di.platformFakeModule
+import me.paxton.yanamix.appshell.image.ImageLoadLoggingInterceptor
 import me.paxton.yanamix.appshell.image.createImageHttpClient
 import me.paxton.yanamix.appshell.navigation.AppNavigationState
 import me.paxton.yanamix.appshell.navigation.NavTab
@@ -188,6 +189,7 @@ import me.paxton.yanamix.ui.foundation.image.ImageSourceResolution
 import me.paxton.yanamix.ui.foundation.image.ImageSourceResolutionCache
 import me.paxton.yanamix.ui.foundation.image.LocalFailedImageRegistry
 import me.paxton.yanamix.ui.foundation.image.LocalImageIdentityRevision
+import me.paxton.yanamix.ui.foundation.image.LocalImagePageScope
 import me.paxton.yanamix.ui.foundation.image.LocalImageLoader
 import me.paxton.yanamix.ui.foundation.image.LocalImageSourceIdentityResolver
 import me.paxton.yanamix.ui.foundation.image.LocalImageSourceResolutionCache
@@ -594,10 +596,13 @@ private fun AppShell(
     }
     val imagePlatformContext = coil3.compose.LocalPlatformContext.current
     val failedImageRegistry = remember { FailedImageRegistry() }
-    val imageLoader = remember(cacheDir, tokenResolver) {
-        val imageHttpClient = createImageHttpClient(tokenResolver)
+    val imageLoader = remember(cacheDir, tokenResolver, appLogger) {
+        val imageHttpClient = createImageHttpClient(tokenResolver, appLogger)
         ImageLoader.Builder(imagePlatformContext)
             .components {
+                // 图片加载日志主体：覆盖全部请求（含缓存命中）并按「页面 + 图片类型」归组。
+                // 必须在 fetcher 之前注册，才能拦到缓存命中的请求（Ktor 拦截器只见走网络的）。
+                if (appLogger != null) add(ImageLoadLoggingInterceptor(appLogger))
                 add(KtorNetworkFetcherFactory(httpClient = imageHttpClient))
             }
             .memoryCache {
@@ -977,12 +982,17 @@ private fun AppShell(
     // 注册——标签内返回交给各标签 NavDisplay 自身（栈空即交还系统），播放覆盖层返回在其覆盖层内单独注册。
     val tabSaveableStateHolder = rememberSaveableStateHolder()
 
+    // 图片日志归组用的页面标识：取当前路由的简单类名（如 Library / Details）。随导航变化 →
+    // 归组 trace 变化 → 离开页面即封口旧节点、新页面另起节点（见 LocalImagePageScope）。
+    val imagePageScope = currentRoute::class.simpleName ?: "UnknownRoute"
+
     CompositionLocalProvider(
         LocalImageLoader provides imageLoader,
         LocalFailedImageRegistry provides failedImageRegistry,
         LocalImageSourceIdentityResolver provides imageSourceIdentityResolver,
         LocalImageSourceResolutionCache provides imageSourceResolutionCache,
         LocalImageIdentityRevision provides sidebarServersRevision,
+        LocalImagePageScope provides imagePageScope,
     ) {
     Box(modifier = Modifier.fillMaxSize()) {
         YanamixTheme(colorScheme = effectiveScheme) {

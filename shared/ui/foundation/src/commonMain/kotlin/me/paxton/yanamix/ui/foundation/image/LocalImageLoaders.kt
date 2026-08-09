@@ -44,3 +44,15 @@ val LocalImageSourceResolutionCache: ProvidableCompositionLocal<ImageSourceResol
     staticCompositionLocalOf { DefaultImageSourceResolutionCache }
 
 private val DefaultImageSourceResolutionCache = ImageSourceResolutionCache()
+
+/**
+ * 当前页面标识注入点，用于日志归组：图片请求按「页面 + 图片类型」聚为一个操作节点，
+ * 使日志查看器里同一页同一类型的图片请求收在一处，而非每张图各占一个节点。
+ *
+ * 由 app-shell 顶层随当前路由 provide（离开页面即变化 → 新的归组节点，旧节点自然封口）。
+ * [AsyncMediaImage] 就地读取并写入 Coil `ImageRequest` 的 extras，故 27 处调用点无需改动、
+ * 也无需把内部 UI 状态经 HTTP header 泄漏到服务器（Coil extras 到 Ktor 层会被丢弃，仅供本地拦截器读取）。
+ *
+ * 未 provide 时为 null，日志按「未知页面」归组，不影响图片加载本身。
+ */
+val LocalImagePageScope: ProvidableCompositionLocal<String?> = staticCompositionLocalOf { null }

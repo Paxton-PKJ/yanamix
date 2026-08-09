@@ -83,6 +83,8 @@ fun rememberImagePreloadExecutor(
     val sourceResolver = LocalImageSourceIdentityResolver.current
     val identityRevision = LocalImageIdentityRevision.current
     val sourceResolutionCache = LocalImageSourceResolutionCache.current
+    // 预热请求归属到「发起预热的页面」（而非完成时的当前页），故在此就地读取并随请求携带。
+    val logPageScope = LocalImagePageScope.current
 
     return remember(
         platformContext,
@@ -92,6 +94,7 @@ fun rememberImagePreloadExecutor(
         identityRevision,
         sourceResolutionCache,
         eventSink,
+        logPageScope,
     ) {
         ImagePreloadExecutor { preload ->
             val resolution = resolveImageSource(
@@ -121,6 +124,7 @@ fun rememberImagePreloadExecutor(
                     requestMode = ImageRequestMode.Standard,
                     widthPx = preload.widthPx,
                     heightPx = preload.heightPx,
+                    logPageScope = logPageScope,
                 ),
             )) {
                 is SuccessResult -> {
