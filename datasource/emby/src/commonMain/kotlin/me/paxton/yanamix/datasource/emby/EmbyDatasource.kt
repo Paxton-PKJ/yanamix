@@ -83,6 +83,7 @@ import me.paxton.yanamix.domain.media.SeasonSummary
 import me.paxton.yanamix.platform.api.logging.AppLogger
 import me.paxton.yanamix.platform.api.logging.LogContext
 import me.paxton.yanamix.platform.api.logging.LogLevel
+import me.paxton.yanamix.domain.settings.ImageSizeTierProvider
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -95,11 +96,15 @@ internal class EmbyDatasource(
         version = "0.1.0",
     ),
     private val logger: AppLogger? = null,
+    // 媒体图片质量档位提供者：透传给 EmbyHttpClient，供 imageUrl 按档位派生服务端缩略图尺寸。
+    // 默认档位，供未注入的测试/preview 使用。
+    private val sizeTierProvider: ImageSizeTierProvider = ImageSizeTierProvider.Default,
     private val clientFactory: (String, EmbyClientProfile, AppLogger?) -> EmbyHttpClient = { baseUrl, profile, appLogger ->
         EmbyHttpClient(
             rawBaseUrl = baseUrl,
             clientProfile = profile,
             ktorClient = EmbyHttpClient.createDefaultKtorClient(appLogger),
+            sizeTierProvider = sizeTierProvider,
         )
     },
 ) : MediaDatasource {

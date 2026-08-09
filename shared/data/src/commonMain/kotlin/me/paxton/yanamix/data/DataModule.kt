@@ -34,6 +34,7 @@ import me.paxton.yanamix.data.playback.ResolvePlaybackTargetUseCase
 import me.paxton.yanamix.data.server.RealServerRepository
 import me.paxton.yanamix.data.settings.RealLibraryCategoryPreferenceRepository
 import me.paxton.yanamix.data.settings.SettingsRepository
+import me.paxton.yanamix.domain.settings.ImageSizeTierProvider
 import me.paxton.yanamix.domain.repository.DataChangeBus
 import me.paxton.yanamix.domain.repository.MediaRepository
 import me.paxton.yanamix.domain.repository.IconPackRepository
@@ -69,6 +70,12 @@ val dataFakeModule = module {
             store = get<SettingsStore>(),
             scope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
         )
+    }
+    // 图片档位提供者：把 SettingsRepository.mediaImageQuality 暴露为 domain 抽象供数据源层同步读取
+    // （datasource:emby 只依赖此抽象，不依赖 shared:data，见 ADR-0030 v1.10）。current() 读 StateFlow.value，无挂起。
+    single<ImageSizeTierProvider> {
+        val settings = get<SettingsRepository>()
+        ImageSizeTierProvider { settings.mediaImageQuality.value }
     }
     single {
         RealResolvePlaybackTargetUseCase(mediaRepository = get())
@@ -119,6 +126,12 @@ val dataRealServerModule = module {
             store = get<SettingsStore>(),
             scope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
         )
+    }
+    // 图片档位提供者：把 SettingsRepository.mediaImageQuality 暴露为 domain 抽象供数据源层同步读取
+    // （datasource:emby 只依赖此抽象，不依赖 shared:data，见 ADR-0030 v1.10）。current() 读 StateFlow.value，无挂起。
+    single<ImageSizeTierProvider> {
+        val settings = get<SettingsRepository>()
+        ImageSizeTierProvider { settings.mediaImageQuality.value }
     }
     single {
         val platformServices = get<me.paxton.yanamix.platform.api.PlatformServices>()

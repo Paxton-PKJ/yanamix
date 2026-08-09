@@ -23,6 +23,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
@@ -68,12 +69,20 @@ fun ContinueWatchingCard(
     Column(
         modifier = Modifier.width(width),
     ) {
+        val cardShape = MaterialTheme.shapes.medium
         Box(
+            // 悬浮缩放 + 圆角 clip 同 graphicsLayer + Offscreen 合成：圆角以带抗锯齿 alpha 蒙版合成，
+            // 消除缩放图层内圆角边缘锯齿（与 MediaPoster / 详情页 hero 一致）。
             modifier = Modifier
                 .fillMaxWidth()
                 .height(imageHeight)
-                .graphicsLayer(scaleX = imageScale, scaleY = imageScale)
-                .clip(MaterialTheme.shapes.medium)
+                .graphicsLayer {
+                    scaleX = imageScale
+                    scaleY = imageScale
+                    shape = cardShape
+                    clip = true
+                    compositingStrategy = CompositingStrategy.Offscreen
+                }
                 .background(MaterialTheme.colorScheme.surfaceVariant),
         ) {
             if (imageUrl != null) {

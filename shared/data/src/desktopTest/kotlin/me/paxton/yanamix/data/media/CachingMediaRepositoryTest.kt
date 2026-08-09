@@ -240,14 +240,14 @@ class CachingMediaRepositoryTest {
             id = "library-1",
             name = "Original",
             images = listOf(
-                MediaImage("primary-old", MediaImageKind.Primary),
-                MediaImage("backdrop-old", MediaImageKind.Backdrop),
+                MediaImage("primary-old", kind = MediaImageKind.Primary),
+                MediaImage("backdrop-old", kind = MediaImageKind.Backdrop),
             ),
         )
         val removed = library(
             id = "library-2",
             name = "Removed",
-            images = listOf(MediaImage("removed-primary", MediaImageKind.Primary)),
+            images = listOf(MediaImage("removed-primary", kind = MediaImageKind.Primary)),
         )
         val datasource = CountingMediaDatasource(libraryItems = listOf(original, removed))
         val fixture = fixture(datasource = datasource, withSession = true)
@@ -256,7 +256,7 @@ class CachingMediaRepositoryTest {
 
         val refreshed = original.copy(
             name = "Refreshed",
-            images = listOf(MediaImage("primary-new", MediaImageKind.Primary)),
+            images = listOf(MediaImage("primary-new", kind = MediaImageKind.Primary)),
         )
         datasource.libraryItems = listOf(refreshed)
         assertEquals(
@@ -284,8 +284,8 @@ class CachingMediaRepositoryTest {
             id = "media-1",
             title = "Original",
             images = listOf(
-                MediaImage("primary-old", MediaImageKind.Primary),
-                MediaImage("backdrop-old", MediaImageKind.Backdrop),
+                MediaImage("primary-old", kind = MediaImageKind.Primary),
+                MediaImage("backdrop-old", kind = MediaImageKind.Backdrop),
             ),
         )
         val datasource = CountingMediaDatasource(
@@ -298,7 +298,7 @@ class CachingMediaRepositoryTest {
 
         val refreshed = original.copy(
             title = "Refreshed",
-            images = listOf(MediaImage("primary-new", MediaImageKind.Primary)),
+            images = listOf(MediaImage("primary-new", kind = MediaImageKind.Primary)),
         )
         datasource.browseItems = listOf(refreshed)
         assertEquals(
@@ -316,17 +316,17 @@ class CachingMediaRepositoryTest {
         val shared = mediaItem(
             id = "shared",
             title = "Shared",
-            images = listOf(MediaImage("shared-primary", MediaImageKind.Primary)),
+            images = listOf(MediaImage("shared-primary", kind = MediaImageKind.Primary)),
         )
         val removed = mediaItem(
             id = "removed",
             title = "Removed",
-            images = listOf(MediaImage("removed-primary", MediaImageKind.Primary)),
+            images = listOf(MediaImage("removed-primary", kind = MediaImageKind.Primary)),
         )
         val current = mediaItem(
             id = "current",
             title = "Current",
-            images = listOf(MediaImage("current-primary", MediaImageKind.Primary)),
+            images = listOf(MediaImage("current-primary", kind = MediaImageKind.Primary)),
         )
         val datasource = CountingMediaDatasource(browseItems = listOf(shared))
         val fixture = fixture(datasource = datasource, withSession = true)
@@ -394,8 +394,8 @@ class CachingMediaRepositoryTest {
             id = "genre-1",
             name = "Original",
             images = listOf(
-                MediaImage("primary-old", MediaImageKind.Primary),
-                MediaImage("backdrop-old", MediaImageKind.Backdrop),
+                MediaImage("primary-old", kind = MediaImageKind.Primary),
+                MediaImage("backdrop-old", kind = MediaImageKind.Backdrop),
             ),
         )
         val datasource = CountingMediaDatasource(
@@ -404,7 +404,7 @@ class CachingMediaRepositoryTest {
                 genre(
                     id = "genre-2",
                     name = "Removed",
-                    images = listOf(MediaImage("removed-primary", MediaImageKind.Primary)),
+                    images = listOf(MediaImage("removed-primary", kind = MediaImageKind.Primary)),
                 ),
             ),
         )
@@ -415,7 +415,7 @@ class CachingMediaRepositoryTest {
 
         val refreshed = original.copy(
             name = "Refreshed",
-            images = listOf(MediaImage("primary-new", MediaImageKind.Primary)),
+            images = listOf(MediaImage("primary-new", kind = MediaImageKind.Primary)),
         )
         datasource.genreItems = listOf(refreshed)
         assertEquals(

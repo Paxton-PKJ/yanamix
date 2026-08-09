@@ -1,5 +1,6 @@
 package me.paxton.yanamix.datasource.emby.mapper
 
+import kotlin.math.roundToInt
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Instant
@@ -35,13 +36,14 @@ import me.paxton.yanamix.domain.media.MediaType
 import me.paxton.yanamix.domain.media.PersonDetail
 import me.paxton.yanamix.domain.media.PersonSearchItem
 import me.paxton.yanamix.domain.media.SeasonSummary
+import me.paxton.yanamix.domain.settings.MediaImageQuality
 import me.paxton.yanamix.domain.playback.PlaybackPosition
 import me.paxton.yanamix.domain.playback.WatchStatus
 import me.paxton.yanamix.domain.playback.WatchedState
 
 internal fun EmbyBaseItemDto.toLibrarySummary(
     serverId: ServerId,
-    imageUrlFactory: (String, MediaImageKind, String?) -> String,
+    imageUrlFactory: (String, MediaImageKind, String?) -> MediaImage,
 ): LibrarySummary? {
     val itemId = id?.takeIf { it.isNotBlank() } ?: return null
     return LibrarySummary(
@@ -56,7 +58,7 @@ internal fun EmbyBaseItemDto.toLibrarySummary(
 internal fun EmbyBaseItemDto.toGenre(
     serverId: ServerId,
     libraryId: LibraryId,
-    imageUrlFactory: (String, MediaImageKind, String?) -> String,
+    imageUrlFactory: (String, MediaImageKind, String?) -> MediaImage,
 ): Genre? {
     val itemId = id?.takeIf { it.isNotBlank() } ?: return null
     return Genre(
@@ -71,7 +73,7 @@ internal fun EmbyBaseItemDto.toGenre(
 internal fun EmbyBaseItemDto.toTag(
     serverId: ServerId,
     libraryId: LibraryId,
-    imageUrlFactory: (String, MediaImageKind, String?) -> String,
+    imageUrlFactory: (String, MediaImageKind, String?) -> MediaImage,
 ): me.paxton.yanamix.domain.media.Tag? {
     val itemId = id?.takeIf { it.isNotBlank() } ?: return null
     return me.paxton.yanamix.domain.media.Tag(
@@ -86,7 +88,7 @@ internal fun EmbyBaseItemDto.toTag(
 internal fun EmbyBaseItemDto.toMediaItem(
     serverId: ServerId,
     userId: UserId,
-    imageUrlFactory: (String, MediaImageKind, String?) -> String,
+    imageUrlFactory: (String, MediaImageKind, String?) -> MediaImage,
 ): MediaItem? {
     val itemId = id?.takeIf { it.isNotBlank() } ?: return null
     val mediaType = type.toMediaType()
@@ -123,7 +125,7 @@ internal fun EmbyBaseItemDto.toMediaItem(
 internal fun EmbyBaseItemDto.toMediaDetail(
     serverId: ServerId,
     userId: UserId,
-    imageUrlFactory: (String, MediaImageKind, String?) -> String,
+    imageUrlFactory: (String, MediaImageKind, String?) -> MediaImage,
     chapterImageUrlFactory: (String, Int, String?) -> String,
     seasons: List<SeasonSummary> = emptyList(),
     episodes: List<EpisodeSummary> = emptyList(),
@@ -157,7 +159,7 @@ internal fun EmbyBaseItemDto.toMediaDetail(
 }
 
 internal fun EmbyBaseItemDto.toSeasonSummary(
-    imageUrlFactory: (String, MediaImageKind, String?) -> String,
+    imageUrlFactory: (String, MediaImageKind, String?) -> MediaImage,
 ): SeasonSummary? {
     val itemId = id?.takeIf { it.isNotBlank() } ?: return null
     return SeasonSummary(
@@ -175,7 +177,7 @@ internal fun EmbyBaseItemDto.toSeasonSummary(
 internal fun EmbyBaseItemDto.toEpisodeSummary(
     serverId: ServerId,
     userId: UserId,
-    imageUrlFactory: (String, MediaImageKind, String?) -> String,
+    imageUrlFactory: (String, MediaImageKind, String?) -> MediaImage,
     chapterImageUrlFactory: (String, Int, String?) -> String,
 ): EpisodeSummary? {
     val itemId = id?.takeIf { it.isNotBlank() } ?: return null
@@ -198,7 +200,7 @@ internal fun EmbyBaseItemDto.toEpisodeSummary(
 
 private fun EmbyPersonDto.toMediaCredit(
     serverId: ServerId,
-    imageUrlFactory: (String, MediaImageKind, String?) -> String,
+    imageUrlFactory: (String, MediaImageKind, String?) -> MediaImage,
 ): MediaCredit? {
     val displayName = name?.takeIf { it.isNotBlank() } ?: return null
     val personId = id?.takeIf { it.isNotBlank() }
@@ -206,12 +208,7 @@ private fun EmbyPersonDto.toMediaCredit(
         name = displayName,
         role = role?.takeIf { it.isNotBlank() },
         category = type?.takeIf { it.isNotBlank() },
-        image = personId?.let {
-            MediaImage(
-                url = imageUrlFactory(it, MediaImageKind.Primary, primaryImageTag),
-                kind = MediaImageKind.Primary,
-            )
-        },
+        image = personId?.let { imageUrlFactory(it, MediaImageKind.Primary, primaryImageTag) },
         // 同时需要 personId 与 name 才能寻址人物详情与参演作品；缺任一只展示不可跳转。
         personRef = personId?.let { PersonRef(serverId, PersonId(it), displayName) },
     )
@@ -220,7 +217,7 @@ private fun EmbyPersonDto.toMediaCredit(
 // 人物详情：人物条目的 BaseItemDto + 参演作品列表（已按 Movie / Series 拆分）。
 internal fun EmbyBaseItemDto.toPersonDetail(
     ref: PersonRef,
-    imageUrlFactory: (String, MediaImageKind, String?) -> String,
+    imageUrlFactory: (String, MediaImageKind, String?) -> MediaImage,
     movies: List<MediaItem>,
     series: List<MediaItem>,
 ): PersonDetail {
@@ -238,7 +235,7 @@ internal fun EmbyBaseItemDto.toPersonDetail(
 
 internal fun EmbyBaseItemDto.toPersonSearchItem(
     serverId: ServerId,
-    imageUrlFactory: (String, MediaImageKind, String?) -> String,
+    imageUrlFactory: (String, MediaImageKind, String?) -> MediaImage,
 ): PersonSearchItem? {
     val itemId = id?.takeIf { it.isNotBlank() } ?: return null
     val displayName = name?.takeIf { it.isNotBlank() } ?: itemId
@@ -250,29 +247,95 @@ internal fun EmbyBaseItemDto.toPersonSearchItem(
     )
 }
 
+// 生成媒体图片的双 URL：
+// - fullSizeUrl：无尺寸参数的原图，供 hero/全幅大图（fullSize 消费点）使用。
+// - url：按图片类型附带服务端 MaxWidth/MaxHeight/Quality 的缩略图，供约束卡片/网格/rail 使用，
+//   让服务端做高质量 resize，避免客户端对原图低质量解码期降采样导致发糊（见 ADR-0030/0045）。
+// Logo/LogoLight 不限尺寸（url == fullSizeUrl）：logo 常用于 hero 大尺寸且为透明图，保留原图。
 internal fun EmbyHttpClient.imageUrl(
     itemId: String,
     kind: MediaImageKind,
     tag: String?,
-): String = buildUrl(
-    EmbyRequest.get(
-        endpoint = EmbyEndpoint.itemImage(itemId, kind.toEmbyImageType()),
-        queryParameters = listOfNotNull(tag?.let { EmbyQueryParameter("Tag", it) }),
-    ),
-).toString()
+): MediaImage {
+    val embyType = kind.toEmbyImageType()
+    val fullSizeUrl = buildUrl(
+        EmbyRequest.get(
+            endpoint = EmbyEndpoint.itemImage(itemId, embyType),
+            queryParameters = listOfNotNull(tag?.let { EmbyQueryParameter("Tag", it) }),
+        ),
+    ).toString()
+    // 按当前质量档位（High/Medium/Low）把基准显示框放大为服务端目标尺寸；档位在 URL 生成瞬间同步读取。
+    val maxSize = kind.constrainedMaxSize(sizeTierProvider.current())
+    val url = if (maxSize == null) {
+        fullSizeUrl
+    } else {
+        buildUrl(
+            EmbyRequest.get(
+                endpoint = EmbyEndpoint.itemImage(itemId, embyType),
+                queryParameters = listOfNotNull(
+                    tag?.let { EmbyQueryParameter("Tag", it) },
+                    EmbyQueryParameter("MaxWidth", maxSize.first.toString()),
+                    EmbyQueryParameter("MaxHeight", maxSize.second.toString()),
+                    EmbyQueryParameter("Quality", EmbyImageQuality.toString()),
+                ),
+            ),
+        ).toString()
+    }
+    return MediaImage(url = url, fullSizeUrl = fullSizeUrl, kind = kind)
+}
+
+// 约束卡片的服务端目标最大像素 = 该类型在 App 内最大约束显示框（基准 1×）× 质量档位倍率
+// （High 2× / Medium 1.5× / Low 1×，给高 DPI 与悬浮 1.06× 放大留余量，见 MediaImageQuality）。
+// null = 不限尺寸（Logo 类，走原图）。基准显示框依据见 docs/adr 图片尺寸档位记录。
+private fun MediaImageKind.constrainedMaxSize(quality: MediaImageQuality): Pair<Int, Int>? {
+    val base = constrainedBaseSize() ?: return null
+    val m = quality.sizeMultiplier
+    return (base.first * m).roundToInt() to (base.second * m).roundToInt()
+}
+
+private fun MediaImageKind.constrainedBaseSize(): Pair<Int, Int>? = when (this) {
+    // Primary 2:3：最大约束框 140×210dp
+    MediaImageKind.Primary -> 140 to 210
+    // Backdrop / Thumbnail 16:9：最大约束框约 280×158dp
+    MediaImageKind.Backdrop -> 280 to 158
+    MediaImageKind.Thumbnail -> 280 to 158
+    // Banner 4:1：最大约束框约 360×90dp
+    MediaImageKind.Banner -> 360 to 90
+    // Logo 常用于 hero 大尺寸、且透明图缩放损失明显，保留原图。
+    MediaImageKind.Logo -> null
+    MediaImageKind.LogoLight -> null
+}
+
+// 章节缩略图基准显示框（16:9，详情页 200×112dp 卡），与 Backdrop/Thumbnail 同档。
+private val ChapterImageBaseSize: Pair<Int, Int> = 280 to 158
+
+// Emby 图片 Quality 默认 90（0-100），官方文档称多数场景足够；此处对缩略图显式声明以固定行为。
+private const val EmbyImageQuality = 90
 
 // 章节缩略图走独立端点 Items/{id}/Images/Chapter/{index}，与标准 itemImage(type) 不同：
 // Emby 用章节序号而非图片类型寻址章节图。见 docs/external/emby-sdk Documentation: GET /Items/{Id}/Images/Chapter/{Index}。
+// 章节缩略图恒为约束显示（详情页 200×112dp 16:9 卡，无 hero 消费），故直接附带服务端尺寸参数取缩略图，
+// 与 Backdrop/Thumbnail 同档（560×316）。章节图无独立 fullSize 需求，返回单一 URL 即可。
 internal fun EmbyHttpClient.chapterImageUrl(
     itemId: String,
     index: Int,
     tag: String?,
-): String = buildUrl(
-    EmbyRequest.get(
-        endpoint = EmbyEndpoint.itemChapterImage(itemId, index),
-        queryParameters = listOfNotNull(tag?.let { EmbyQueryParameter("Tag", it) }),
-    ),
-).toString()
+): String {
+    val m = sizeTierProvider.current().sizeMultiplier
+    val maxWidth = (ChapterImageBaseSize.first * m).roundToInt()
+    val maxHeight = (ChapterImageBaseSize.second * m).roundToInt()
+    return buildUrl(
+        EmbyRequest.get(
+            endpoint = EmbyEndpoint.itemChapterImage(itemId, index),
+            queryParameters = listOfNotNull(
+                tag?.let { EmbyQueryParameter("Tag", it) },
+                EmbyQueryParameter("MaxWidth", maxWidth.toString()),
+                EmbyQueryParameter("MaxHeight", maxHeight.toString()),
+                EmbyQueryParameter("Quality", EmbyImageQuality.toString()),
+            ),
+        ),
+    ).toString()
+}
 
 internal fun Long?.toDuration(): Duration? = this?.let { (it / ticksPerMillisecond).milliseconds }
 
@@ -297,15 +360,12 @@ private fun collectionTypeToSupportedTypes(collectionType: String?): Set<MediaTy
 
 private fun EmbyBaseItemDto.toMediaImages(
     itemId: String,
-    imageUrlFactory: (String, MediaImageKind, String?) -> String,
+    imageUrlFactory: (String, MediaImageKind, String?) -> MediaImage,
 ): List<MediaImage> = listOfNotNull(
     imageTags.imageFor("Primary", MediaImageKind.Primary, itemId, imageUrlFactory),
     // Emby 把 Backdrop 标签放在独立的 BackdropImageTags 数组字段，不在 ImageTags 字典里。
     backdropImageTags.firstOrNull()?.let { tag ->
-        MediaImage(
-            url = imageUrlFactory(itemId, MediaImageKind.Backdrop, tag),
-            kind = MediaImageKind.Backdrop,
-        )
+        imageUrlFactory(itemId, MediaImageKind.Backdrop, tag)
     },
     // Prefer the item's own Logo; fall back to the parent (series) Logo so an episode shows the series
     // logo on the player overlay. Episodes have no own Logo, only ParentLogo* fields.
@@ -317,20 +377,17 @@ private fun EmbyBaseItemDto.toMediaImages(
 )
 
 private fun EmbyBaseItemDto.parentLogo(
-    imageUrlFactory: (String, MediaImageKind, String?) -> String,
+    imageUrlFactory: (String, MediaImageKind, String?) -> MediaImage,
 ): MediaImage? {
     val parentItemId = parentLogoItemId?.takeIf { it.isNotBlank() } ?: return null
     val tag = parentLogoImageTag?.takeIf { it.isNotBlank() } ?: return null
-    return MediaImage(
-        url = imageUrlFactory(parentItemId, MediaImageKind.Logo, tag),
-        kind = MediaImageKind.Logo,
-    )
+    return imageUrlFactory(parentItemId, MediaImageKind.Logo, tag)
 }
 
 // Season/episode 卡片只需要 Primary 海报/缩略图，缺失时返回空列表，不引入专用 image mapper。
 private fun EmbyBaseItemDto.primaryImageOnly(
     itemId: String,
-    imageUrlFactory: (String, MediaImageKind, String?) -> String,
+    imageUrlFactory: (String, MediaImageKind, String?) -> MediaImage,
 ): List<MediaImage> = listOfNotNull(
     imageTags.imageFor("Primary", MediaImageKind.Primary, itemId, imageUrlFactory),
 )
@@ -374,13 +431,10 @@ private fun Map<String, String>.imageFor(
     embyType: String,
     kind: MediaImageKind,
     itemId: String,
-    imageUrlFactory: (String, MediaImageKind, String?) -> String,
+    imageUrlFactory: (String, MediaImageKind, String?) -> MediaImage,
 ): MediaImage? {
     if (!containsKey(embyType)) return null
-    return MediaImage(
-        url = imageUrlFactory(itemId, kind, get(embyType)),
-        kind = kind,
-    )
+    return imageUrlFactory(itemId, kind, get(embyType))
 }
 
 private fun MediaImageKind.toEmbyImageType(): String = when (this) {

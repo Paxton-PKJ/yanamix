@@ -53,7 +53,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.layout
@@ -1209,8 +1209,13 @@ private fun SearchLandscapeCard(
                 modifier = Modifier
                     .fillMaxWidth()
                     .aspectRatio(aspectRatio)
-                    .graphicsLayer(scaleX = imageScale, scaleY = imageScale)
-                    .clip(RoundedCornerShape(cornerRadiusM))
+                    .graphicsLayer {
+                        scaleX = imageScale
+                        scaleY = imageScale
+                        shape = RoundedCornerShape(cornerRadiusM)
+                        clip = true
+                        compositingStrategy = CompositingStrategy.Offscreen
+                    }
                     .background(MaterialTheme.colorScheme.surfaceVariant),
                 contentAlignment = Alignment.Center,
             ) {

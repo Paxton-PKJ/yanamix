@@ -586,9 +586,9 @@ private fun DetailsContent(
 
 /** 详情 hero / 毛玻璃共用图源：Backdrop > Thumbnail > Primary。 */
 private fun detailsPageBackdropUrl(detail: MediaDetail): String? =
-    detail.images.firstOrNull { it.kind == MediaImageKind.Backdrop }?.url
-        ?: detail.images.firstOrNull { it.kind == MediaImageKind.Thumbnail }?.url
-        ?: detail.images.firstOrNull { it.kind == MediaImageKind.Primary }?.url
+    detail.images.firstOrNull { it.kind == MediaImageKind.Backdrop }?.fullSizeUrl
+        ?: detail.images.firstOrNull { it.kind == MediaImageKind.Thumbnail }?.fullSizeUrl
+        ?: detail.images.firstOrNull { it.kind == MediaImageKind.Primary }?.fullSizeUrl
 
 /**
  * Hero 底边渐变：钉在裁剪框上，不随背景 50% 视差。
@@ -1588,8 +1588,13 @@ private fun EpisodeCard(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(112.dp)
-                    .graphicsLayer(scaleX = imageScale, scaleY = imageScale)
-                    .clip(RoundedCornerShape(cornerRadiusM))
+                    .graphicsLayer {
+                        scaleX = imageScale
+                        scaleY = imageScale
+                        shape = RoundedCornerShape(cornerRadiusM)
+                        clip = true
+                        compositingStrategy = CompositingStrategy.Offscreen
+                    }
                     .background(MaterialTheme.colorScheme.surfaceVariant),
             ) {
                 if (thumbUrl != null) {
@@ -1804,8 +1809,13 @@ private fun ChapterCard(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(112.dp)
-                    .graphicsLayer(scaleX = imageScale, scaleY = imageScale)
-                    .clip(RoundedCornerShape(cornerRadiusM))
+                    .graphicsLayer {
+                        scaleX = imageScale
+                        scaleY = imageScale
+                        shape = RoundedCornerShape(cornerRadiusM)
+                        clip = true
+                        compositingStrategy = CompositingStrategy.Offscreen
+                    }
                     .background(MaterialTheme.colorScheme.surfaceVariant),
                 contentAlignment = Alignment.Center,
             ) {
@@ -1899,8 +1909,13 @@ private fun CreditCard(
                 modifier = Modifier
                     .width(120.dp)
                     .height(180.dp)
-                    .graphicsLayer(scaleX = imageScale, scaleY = imageScale)
-                    .clip(RoundedCornerShape(cornerRadiusM))
+                    .graphicsLayer {
+                        scaleX = imageScale
+                        scaleY = imageScale
+                        shape = RoundedCornerShape(cornerRadiusM)
+                        clip = true
+                        compositingStrategy = CompositingStrategy.Offscreen
+                    }
                     .background(MaterialTheme.colorScheme.surfaceVariant),
                 contentAlignment = Alignment.Center,
             ) {
@@ -2006,8 +2021,13 @@ private fun SeasonCard(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(180.dp)
-                    .graphicsLayer(scaleX = imageScale, scaleY = imageScale)
-                    .clip(RoundedCornerShape(cornerRadiusM))
+                    .graphicsLayer {
+                        scaleX = imageScale
+                        scaleY = imageScale
+                        shape = RoundedCornerShape(cornerRadiusM)
+                        clip = true
+                        compositingStrategy = CompositingStrategy.Offscreen
+                    }
                     .background(MaterialTheme.colorScheme.surfaceVariant),
             ) {
                 if (posterUrl != null) {

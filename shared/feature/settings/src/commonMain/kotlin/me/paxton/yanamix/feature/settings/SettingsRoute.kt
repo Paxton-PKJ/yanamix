@@ -12,6 +12,7 @@ fun SettingsRoute(
     onNavigateToInteraction: () -> Unit,
     onNavigateToDanmaku: () -> Unit,
     onNavigateToAggregation: () -> Unit,
+    onNavigateToMediaLibrary: () -> Unit,
     // 播放器子页入口（桌面播放后端选择）。null=当前端不提供，主页整行隐藏。
     onNavigateToPlayerBackend: (() -> Unit)? = null,
     onNavigateToAbout: () -> Unit,
@@ -28,6 +29,7 @@ fun SettingsRoute(
         onNavigateToInteraction = onNavigateToInteraction,
         onNavigateToDanmaku = onNavigateToDanmaku,
         onNavigateToAggregation = onNavigateToAggregation,
+        onNavigateToMediaLibrary = onNavigateToMediaLibrary,
         onNavigateToPlayerBackend = onNavigateToPlayerBackend,
         onNavigateToAbout = onNavigateToAbout,
         onNavigateToLogViewer = onNavigateToLogViewer,

@@ -9,6 +9,7 @@ internal fun SqlDriver.ensureCacheSchemaMaintenance() {
     ensureCachedMediaItemProductionEndYearColumn()
     ensureCachedMediaItemBadgeColumns()
     ensureCachedMediaItemMetaColumns()
+    ensureCachedMediaImageFullSizeUrlColumn()
     ensureItemLibraryAttributionTable()
 }
 
@@ -63,6 +64,13 @@ private fun SqlDriver.ensureCachedMediaItemMetaColumns() {
     if (!tableHasColumn("CachedMediaItem", "tags")) {
         executeSql("ALTER TABLE CachedMediaItem ADD COLUMN tags TEXT")
     }
+}
+
+// hero/全幅大图消费点需要原图 URL（无服务端尺寸参数）；旧缓存行只存约束缩略图 url，无此列时回退 url（会糊）。
+// 仅 ADD COLUMN，不删表；新写入行填 full_size_url，旧行读取时 CacheMappers 回退到 url。见 ADR-0030/0045。
+private fun SqlDriver.ensureCachedMediaImageFullSizeUrlColumn() {
+    if (tableHasColumn("CachedMediaImage", "full_size_url")) return
+    executeSql("ALTER TABLE CachedMediaImage ADD COLUMN full_size_url TEXT")
 }
 
 private fun SqlDriver.tableHasColumn(tableName: String, columnName: String): Boolean = executeQuery(

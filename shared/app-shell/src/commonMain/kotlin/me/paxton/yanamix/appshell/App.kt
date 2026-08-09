@@ -131,6 +131,8 @@ import me.paxton.yanamix.feature.settings.AboutRoute
 import me.paxton.yanamix.feature.settings.OpenSourceLicensesRoute
 import me.paxton.yanamix.feature.settings.AggregationSettingsRoute
 import me.paxton.yanamix.feature.settings.AggregationSettingsStateHolder
+import me.paxton.yanamix.feature.settings.MediaLibrarySettingsRoute
+import me.paxton.yanamix.feature.settings.MediaLibrarySettingsStateHolder
 import me.paxton.yanamix.feature.settings.appearance.AppearanceRoute
 import me.paxton.yanamix.feature.settings.appearance.AppearanceStateHolder
 import me.paxton.yanamix.feature.settings.PlayerInteractionSettingsRoute
@@ -154,6 +156,8 @@ import coil3.memory.MemoryCache
 import coil3.network.ktor3.KtorNetworkFetcherFactory
 import kotlin.time.TimeSource
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.launch
 import okio.FileSystem
 import okio.Path.Companion.toPath
@@ -634,6 +638,20 @@ private fun AppShell(
             clearImageDiskCache = { imageDiskCache.clear() },
             clearFailedImageState = { failedImageRegistry.clearAll() },
         )
+    }
+
+    // 图片质量档位切换 → URL 尺寸参数变化。已渲染的 domain model 里 URL 是拉数时算好的死字符串（ADR-0030 v1.10），
+    // 故切档后须清 SQL 媒体列表缓存 + 图片内存缓存，使下次进页按新档位重拉/重解码；不清则要等 12h TTL 才生效。
+    // 跳过首次发射（初始档位不触发清理）；仅在用户真正改档时清。图片磁盘缓存不清——URL 变化天然产生新 disk key，
+    // 旧字节由 Coil LRU 自然淘汰，无需主动删（避免重复下载已缓存的其它档位）。
+    LaunchedEffect(settingsRepository, sqlCacheLifecycle, imageLoader) {
+        settingsRepository.mediaImageQuality
+            .drop(1)
+            .distinctUntilChanged()
+            .collect {
+                sqlCacheLifecycle.clearAll()
+                imageLoader.memoryCache?.clear()
+            }
     }
 
     val windowSizeClass = LocalWindowSizeClass.current
@@ -1582,6 +1600,7 @@ private fun AppShell(
                                 onNavigateToInteraction = { nav.navigateTo(AppRoute.PlayerInteractionSettings) },
                                 onNavigateToDanmaku = { nav.navigateTo(AppRoute.DanmakuSettings) },
                                 onNavigateToAggregation = { nav.navigateTo(AppRoute.AggregationSettings) },
+                                onNavigateToMediaLibrary = { nav.navigateTo(AppRoute.MediaLibrarySettings) },
                                 // 播放器子页仅桌面提供（后端选择当前只在桌面装配了双后端；Android/TV
                                 // 后端固定 → 传 null，主页入口整行隐藏）。
                                 onNavigateToPlayerBackend = if (uiFormFactor == UiFormFactor.Desktop) {
@@ -1642,6 +1661,23 @@ private fun AppShell(
                         ) { backAwarePadding ->
                             Box(Modifier.fillMaxSize().padding(backAwarePadding)) {
                                 AggregationSettingsRoute(holder)
+                            }
+                        }
+                    }
+                    entry<AppRoute.MediaLibrarySettings> {
+                        val holder = nav.entryHolder(AppRoute.MediaLibrarySettings) { scope ->
+                            MediaLibrarySettingsStateHolder(settingsRepository, scope)
+                        }
+                        PageBackAction(
+                            backLabel = AppRoute.MediaLibrarySettings.backLabel(strings) ?: strings.back,
+                            onBack = { nav.goBack() },
+                            layout = navigationLayout,
+                            contentPadding = padding,
+                            contentTopInset = windowContentTopPadding,
+                            title = subPageTitleMediaLibrary(),
+                        ) { backAwarePadding ->
+                            Box(Modifier.fillMaxSize().padding(backAwarePadding)) {
+                                MediaLibrarySettingsRoute(holder)
                             }
                         }
                     }
@@ -2394,6 +2430,11 @@ private fun subPageTitleAggregation(): String = when (AppLanguageSettings.locked
     else -> "Aggregation & preference"
 }
 
+private fun subPageTitleMediaLibrary(): String = when (AppLanguageSettings.lockedDisplayLanguage) {
+    AppDisplayLanguage.SimplifiedChinese -> "媒体库"
+    else -> "Media library"
+}
+
 private fun subPageTitleDiagnostics(): String = when (AppLanguageSettings.lockedDisplayLanguage) {
     AppDisplayLanguage.SimplifiedChinese -> "诊断信息"
     else -> "Diagnostics"
@@ -2450,6 +2491,7 @@ private fun AppRoute.backLabel(strings: AppShellStrings): String? = when (this) 
     is AppRoute.Diagnostics -> "返回设置"
     is AppRoute.AppearanceSettings -> "返回设置"
     is AppRoute.AggregationSettings -> strings.backToSettings
+    is AppRoute.MediaLibrarySettings -> strings.backToSettings
     is AppRoute.PlayerInteractionSettings -> strings.backToSettings
     is AppRoute.PlayerBackendSettings -> strings.backToSettings
     is AppRoute.DanmakuSettings -> strings.backToSettings

@@ -42,6 +42,8 @@ internal fun CachedMediaItem.toDomain(images: List<CachedMediaImage>): MediaItem
 
 internal fun CachedMediaImage.toDomain(): MediaImage = MediaImage(
     url = url,
+    // 旧缓存行无 full_size_url（迁移前写入）时回退到 url，保持行为不崩；新行携带原图 URL 供 hero 使用。
+    fullSizeUrl = full_size_url ?: url,
     kind = runCatching { MediaImageKind.valueOf(kind) }.getOrDefault(MediaImageKind.Primary),
 )
 

@@ -14,7 +14,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.style.TextAlign
@@ -54,13 +54,21 @@ fun MediaPoster(
 
     Column(modifier = modifier.width(width)) {
         Box(
+            // 悬浮缩放（scaleX/Y=imageScale）与圆角 clip 放在同一 graphicsLayer 内，并启用
+            // CompositingStrategy.Offscreen：内容先渲染到离屏缓冲，圆角以带抗锯齿的 alpha 蒙版合成，
+            // 消除「缩放图层内圆角边缘抗锯齿丢失」导致的悬浮锯齿。与详情页 hero 既有做法一致。
             modifier = Modifier
                 .width(width)
                 .then(
                     if (height != Dp.Unspecified) Modifier.height(height) else Modifier
                 )
-                .graphicsLayer(scaleX = imageScale, scaleY = imageScale)
-                .clip(RoundedCornerShape(cornerRadiusM))
+                .graphicsLayer {
+                    scaleX = imageScale
+                    scaleY = imageScale
+                    shape = RoundedCornerShape(cornerRadiusM)
+                    clip = true
+                    compositingStrategy = CompositingStrategy.Offscreen
+                }
                 .background(MaterialTheme.colorScheme.surfaceVariant),
             contentAlignment = Alignment.Center,
         ) {

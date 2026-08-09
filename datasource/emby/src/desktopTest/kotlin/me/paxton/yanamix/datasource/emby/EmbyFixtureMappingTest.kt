@@ -29,6 +29,7 @@ import me.paxton.yanamix.domain.id.UserId
 import me.paxton.yanamix.domain.media.ExternalIdSource
 import me.paxton.yanamix.domain.media.ExternalLink
 import me.paxton.yanamix.domain.media.LibrarySummary
+import me.paxton.yanamix.domain.media.MediaImage
 import me.paxton.yanamix.domain.media.MediaImageKind
 import me.paxton.yanamix.domain.media.MediaItem
 import me.paxton.yanamix.domain.media.MediaType
@@ -37,8 +38,9 @@ import me.paxton.yanamix.domain.playback.WatchStatus
 class EmbyFixtureMappingTest {
     private val serverId = ServerId("server-1")
     private val userId = UserId("user-1")
-    private val imageUrlFactory: (String, MediaImageKind, String?) -> String = { itemId, kind, tag ->
-        "https://emby.example.test/Items/$itemId/Images/${kind.name}?Tag=$tag"
+    private val imageUrlFactory: (String, MediaImageKind, String?) -> MediaImage = { itemId, kind, tag ->
+        val url = "https://emby.example.test/Items/$itemId/Images/${kind.name}?Tag=$tag"
+        MediaImage(url = url, fullSizeUrl = url, kind = kind)
     }
     private val chapterImageUrlFactory: (String, Int, String?) -> String = { itemId, index, tag ->
         "https://emby.example.test/Items/$itemId/Images/Chapter/$index?Tag=$tag"

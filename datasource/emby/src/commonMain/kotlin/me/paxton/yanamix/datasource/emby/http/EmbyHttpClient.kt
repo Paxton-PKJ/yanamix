@@ -31,11 +31,15 @@ import me.paxton.yanamix.platform.api.logging.AppLogger
 import me.paxton.yanamix.platform.api.logging.LogContext
 import me.paxton.yanamix.platform.api.logging.LogLevel
 import me.paxton.yanamix.platform.api.logging.withNewRequest
+import me.paxton.yanamix.domain.settings.ImageSizeTierProvider
 
 internal class EmbyHttpClient(
     rawBaseUrl: String,
     private val clientProfile: EmbyClientProfile,
     private val ktorClient: HttpClient = createDefaultKtorClient(),
+    // 当前媒体图片质量档位提供者：约束图 URL 生成时按档位派生服务端缩略图尺寸（见 EmbyMediaMapper.imageUrl）。
+    // 默认档位，供未注入的测试/preview 使用。
+    val sizeTierProvider: ImageSizeTierProvider = ImageSizeTierProvider.Default,
 ) {
     private val baseUrl: Url = normalizeBaseUrl(rawBaseUrl)
     private val baseUrlString: String = baseUrl.toString().trimEnd('/')

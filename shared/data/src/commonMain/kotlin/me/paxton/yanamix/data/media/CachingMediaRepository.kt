@@ -570,6 +570,7 @@ class CachingMediaRepository(
                         user_id = scope.userId.value,
                         media_id = lib.id.value,
                         url = image.url,
+                        full_size_url = image.fullSizeUrl,
                         kind = image.kind.name,
                     )
                 }
@@ -621,6 +622,7 @@ class CachingMediaRepository(
                         user_id = scope.userId.value,
                         media_id = item.ref.mediaId.value,
                         url = image.url,
+                        full_size_url = image.fullSizeUrl,
                         kind = image.kind.name,
                     )
                 }
@@ -674,6 +676,7 @@ class CachingMediaRepository(
                         user_id = scope.userId.value,
                         media_id = genre.id.value,
                         url = image.url,
+                        full_size_url = image.fullSizeUrl,
                         kind = image.kind.name,
                     )
                 }
@@ -698,13 +701,17 @@ class CachingMediaRepository(
     }
 
     private fun LibraryQuery.librariesCacheKey(scope: CacheScope): String = buildString {
-        append("libraries:v2:").append(scope.serverId.value).append(":").append(scope.userId.value)
+        // v3：图片改双 URL（服务端缩略图 url + 原图 full_size_url，见 ADR-0030/0045）；v2 缓存行只存无尺寸
+        //   参数的原图 url，命中会让约束卡片继续拉原图客户端降采样发糊，故递增使旧行失效后按新策略重拉。
+        append("libraries:v3:").append(scope.serverId.value).append(":").append(scope.userId.value)
         append(":").append(mediaTypes.map { it.name }.sorted().joinToString(","))
     }
 
     private fun MediaQuery.latestCacheKey(scope: CacheScope): String = buildString {
         // v9：CachedMediaItem 新增 genres/content_rating/tags 列并参与读写；v8 行无流派/分级/标签，递增失效。
-        append("latest:v9:").append(scope.serverId.value).append(":").append(scope.userId.value)
+        // v10：图片改双 URL（服务端缩略图 url + 原图 full_size_url，见 ADR-0030/0045）；v9 行只存无尺寸原图 url，
+        //   命中会让约束卡片继续拉原图客户端降采样发糊，故递增使旧行失效后按新策略重拉。
+        append("latest:v10:").append(scope.serverId.value).append(":").append(scope.userId.value)
         append(":").append(libraryId?.value.orEmpty())
         append(":").append(genreId?.value.orEmpty())
         append(":").append(mediaTypes.map { it.name }.sorted().joinToString(","))
@@ -732,7 +739,9 @@ class CachingMediaRepository(
         // v5：保留历史 key（社区评分/集数角标稳定后的基线）。
         // v6：CachedMediaItem 新增 genres/content_rating/tags 列并参与读写；browse Fields 补 OfficialRating；
         //   v5 缓存行流派/分级/标签恒空（推荐信息行与亲和度推算依赖它们），故递增使其失效后重拉。
-        append("browse:v6:").append(scope.serverId.value).append(":").append(scope.userId.value)
+        // v7：图片改双 URL（服务端缩略图 url + 原图 full_size_url，见 ADR-0030/0045）；v6 行只存无尺寸原图 url，
+        //   命中会让约束卡片继续拉原图客户端降采样发糊，故递增使旧行失效后按新策略重拉。
+        append("browse:v7:").append(scope.serverId.value).append(":").append(scope.userId.value)
         append(":").append(libraryId?.value.orEmpty())
         append(":").append(genreId?.value.orEmpty())
         append(":").append(mediaTypes.map { it.name }.sorted().joinToString(","))

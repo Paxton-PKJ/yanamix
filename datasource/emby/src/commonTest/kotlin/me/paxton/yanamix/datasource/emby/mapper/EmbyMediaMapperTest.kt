@@ -9,6 +9,7 @@ import me.paxton.yanamix.datasource.emby.dto.EmbyChapterInfoDto
 import me.paxton.yanamix.datasource.emby.dto.EmbyUserItemDataDto
 import me.paxton.yanamix.domain.id.ServerId
 import me.paxton.yanamix.domain.id.UserId
+import me.paxton.yanamix.domain.media.MediaImage
 import me.paxton.yanamix.domain.media.MediaImageKind
 
 class EmbyMediaMapperTest {
@@ -110,8 +111,9 @@ class EmbyMediaMapperTest {
     }
 
     private companion object {
-        val imageUrlFactory: (String, MediaImageKind, String?) -> String = { itemId, kind, tag ->
-            "https://emby.example.test/Items/$itemId/Images/${kind.name}?Tag=$tag"
+        val imageUrlFactory: (String, MediaImageKind, String?) -> MediaImage = { itemId, kind, tag ->
+            val url = "https://emby.example.test/Items/$itemId/Images/${kind.name}?Tag=$tag"
+            MediaImage(url = url, fullSizeUrl = url, kind = kind)
         }
     }
 }
