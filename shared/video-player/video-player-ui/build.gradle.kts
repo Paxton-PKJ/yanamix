@@ -27,5 +27,15 @@ kotlin {
             implementation(libs.jna)
             implementation(libs.jna.platform)
         }
+        getByName("desktopTest") {
+            dependencies {
+                implementation(libs.kotlin.test)
+                // 离屏渲染真实像素，用于验证进度条缓冲段确实可见——曾出现「编译通过但被 Slider
+                // 的 inactive track 完全遮住」的情况，只有实测像素能证伪这类问题。
+                implementation(compose.desktop.currentOs)
+                @OptIn(org.jetbrains.compose.ExperimentalComposeLibrary::class)
+                implementation(compose.uiTest)
+            }
+        }
     }
 }

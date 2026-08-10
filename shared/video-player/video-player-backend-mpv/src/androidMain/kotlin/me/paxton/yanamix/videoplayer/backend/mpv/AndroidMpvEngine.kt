@@ -2,6 +2,8 @@ package me.paxton.yanamix.videoplayer.backend.mpv
 
 import android.util.Log
 import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.time.Duration
+import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -60,8 +62,10 @@ internal class AndroidMpvEngine(
     private var lastDurationSeconds: Double? = null
     // cache-speed 与 paused-for-cache 是两个独立的 mpv 属性事件，各自异步到达；
     // 分别缓存最新值，才能在任一事件触发时合成携带下载速率的完整缓冲状态。
+    // demuxer-cache-time（已缓冲末端时间戳）同理，用于进度条缓冲条。
     private var lastBufferingActive: Boolean = false
     private var lastCacheSpeedBytesPerSec: Long? = null
+    private var lastBufferedPosition: Duration? = null
 
     override val events: Flow<MpvEngineEvent> = eventFlow.asSharedFlow()
 
@@ -107,6 +111,8 @@ internal class AndroidMpvEngine(
         if (initialized is MpvEngineResult.Failure) return@withLock initialized
         currentLoad = request
         fileLoaded = false
+        // 上一集的缓冲末端不得泄漏进新一集的进度条（新文件的 demuxer-cache-time 会重新到达）。
+        lastBufferedPosition = null
         pendingSeek = null
         if (activeSurfaceRef == 0L) {
             pendingLoad = request
@@ -130,6 +136,7 @@ internal class AndroidMpvEngine(
     override suspend fun stop(): MpvEngineResult<Unit> = mutex.withLock {
         desiredPaused = true
         fileLoaded = false
+        lastBufferedPosition = null
         pendingLoad = null
         pendingSeek = null
         pendingExternalSubtitles = emptyList()
@@ -411,6 +418,7 @@ internal class AndroidMpvEngine(
                 MpvEngineEvent.Buffering(
                     PlayerBufferingState(
                         isBuffering = event.booleanValue,
+                        bufferedPosition = lastBufferedPosition,
                         downloadRateBytesPerSec = lastCacheSpeedBytesPerSec,
                     ),
                 )
@@ -422,6 +430,21 @@ internal class AndroidMpvEngine(
                 MpvEngineEvent.Buffering(
                     PlayerBufferingState(
                         isBuffering = lastBufferingActive,
+                        bufferedPosition = lastBufferedPosition,
+                        downloadRateBytesPerSec = lastCacheSpeedBytesPerSec,
+                    ),
+                )
+            }
+            "demuxer-cache-time" -> {
+                // 已缓冲末端的绝对时间戳（cache-end 语义），进度条缓冲条据此绘制。
+                // 本地文件无网络缓存时该属性不可用/非正，保持 null——UI 据此不画缓冲条，不臆造 0。
+                lastBufferedPosition = event.doubleValue
+                    .takeIf { it.isFinite() && it > 0.0 }
+                    ?.let { (it * 1000).toLong().milliseconds }
+                MpvEngineEvent.Buffering(
+                    PlayerBufferingState(
+                        isBuffering = lastBufferingActive,
+                        bufferedPosition = lastBufferedPosition,
                         downloadRateBytesPerSec = lastCacheSpeedBytesPerSec,
                     ),
                 )
@@ -723,6 +746,9 @@ internal class AndroidMpvEngine(
             ObservedProperty(4L, "paused-for-cache", AndroidMpvConstants.FormatFlag),
             ObservedProperty(5L, "cache-speed", AndroidMpvConstants.FormatInt64),
             ObservedProperty(6L, "speed", AndroidMpvConstants.FormatDouble),
+            // 已缓冲末端的绝对时间戳（等价于 cache 节点的 cache-end），进度条缓冲条据此绘制。
+            // 注意与 demuxer-cache-duration（前方剩余秒数）区分。
+            ObservedProperty(7L, "demuxer-cache-time", AndroidMpvConstants.FormatDouble),
         )
     }
 }

@@ -3,6 +3,8 @@ package me.paxton.yanamix.videoplayer.backend.mpv
 import com.sun.jna.Native
 import com.sun.jna.Pointer
 import java.awt.Component
+import kotlin.time.Duration
+import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -95,8 +97,10 @@ internal class WindowsMpvEngine(
     private var lastDurationSeconds: Double? = null
     // cache-speed 与 paused-for-cache 是两个独立的 mpv 属性事件，各自异步到达；
     // 保留彼此最新值，才能在任一变更时合成携带下载速率的完整缓冲状态。
+    // demuxer-cache-time（已缓冲末端时间戳）同理，用于进度条缓冲条。
     private var lastBufferingActive: Boolean = false
     private var lastCacheSpeedBytesPerSec: Long? = null
+    private var lastBufferedPosition: Duration? = null
 
     override val events: Flow<MpvEngineEvent> = eventFlow.asSharedFlow()
 
@@ -139,6 +143,8 @@ internal class WindowsMpvEngine(
         if (initialized is MpvEngineResult.Failure) return@withLock initialized
         currentLoad = request
         fileLoaded = false
+        // 上一集的缓冲末端不得泄漏进新一集的进度条（新文件的 demuxer-cache-time 会重新到达）。
+        lastBufferedPosition = null
         pendingSeek = null
         if (boundWindowId == null) {
             pendingLoad = request
@@ -162,6 +168,7 @@ internal class WindowsMpvEngine(
     override suspend fun stop(): MpvEngineResult<Unit> = mutex.withLock {
         desiredPaused = true
         fileLoaded = false
+        lastBufferedPosition = null
         pendingLoad = null
         pendingSeek = null
         pendingExternalSubtitles = emptyList()
@@ -464,6 +471,7 @@ internal class WindowsMpvEngine(
                 MpvEngineEvent.Buffering(
                     PlayerBufferingState(
                         isBuffering = buffering,
+                        bufferedPosition = lastBufferedPosition,
                         downloadRateBytesPerSec = lastCacheSpeedBytesPerSec,
                     ),
                 )
@@ -475,6 +483,22 @@ internal class WindowsMpvEngine(
                 MpvEngineEvent.Buffering(
                     PlayerBufferingState(
                         isBuffering = lastBufferingActive,
+                        bufferedPosition = lastBufferedPosition,
+                        downloadRateBytesPerSec = lastCacheSpeedBytesPerSec,
+                    ),
+                )
+            }
+            "demuxer-cache-time" -> {
+                // 已缓冲末端的绝对时间戳（cache-end 语义），直接作为缓冲条终点。
+                // 本地文件无网络缓存时该属性不可用/非正，保持 null——UI 据此不画缓冲条，不臆造 0。
+                val cacheEndSeconds = property.value as? Double
+                lastBufferedPosition = cacheEndSeconds
+                    ?.takeIf { it.isFinite() && it > 0.0 }
+                    ?.let { (it * 1000).toLong().milliseconds }
+                MpvEngineEvent.Buffering(
+                    PlayerBufferingState(
+                        isBuffering = lastBufferingActive,
+                        bufferedPosition = lastBufferedPosition,
                         downloadRateBytesPerSec = lastCacheSpeedBytesPerSec,
                     ),
                 )
@@ -841,6 +865,9 @@ internal class WindowsMpvEngine(
             ObservedProperty(4L, "paused-for-cache", WindowsMpvConstants.FormatFlag),
             ObservedProperty(5L, "cache-speed", WindowsMpvConstants.FormatInt64),
             ObservedProperty(6L, "speed", WindowsMpvConstants.FormatDouble),
+            // 已缓冲末端的绝对时间戳（等价于 cache 节点的 cache-end），进度条缓冲条据此绘制。
+            // 注意与 demuxer-cache-duration（前方剩余秒数）区分。
+            ObservedProperty(7L, "demuxer-cache-time", WindowsMpvConstants.FormatDouble),
         )
 
         val windowsMpvSnapshotProperties = listOf(
@@ -899,6 +926,13 @@ internal fun windowsMpvInitialOptions(): List<Pair<String, String>> = listOf(
     // Direct embedded PGS should keep its own bitmap canvas. Forcing video resolution was only
     // useful on the old server-transcoded 1080p path and misplaces direct 4K PGS subtitles.
     "image-subs-video-resolution" to "no",
+    // demuxer 缓存容量：桌面端放宽，使"已播放过的部分往回拖"命中后向缓存而不是重新拉流。
+    // mpv 上游默认的后向缓存偏小，网络流回退超出该范围即触发底层重新下载。这里显式声明容量，
+    // 不依赖上游默认值随版本漂移。后向 256 MiB 在 20 Mbps 下约可回退 1.7 分钟、10 Mbps 下约 3.4
+    // 分钟，覆盖"看漏一句往回拖"的实际用法；内存增量有上界，仅长时间播放后才逼近。
+    // 与 backend-mediamp 的 applyDesktopDemuxerCacheSizes 保持同一口径（两后端行为一致）。
+    "demuxer-max-bytes" to "${512L * 1024 * 1024}",
+    "demuxer-max-back-bytes" to "${256L * 1024 * 1024}",
     "pause" to "yes",
 )
 

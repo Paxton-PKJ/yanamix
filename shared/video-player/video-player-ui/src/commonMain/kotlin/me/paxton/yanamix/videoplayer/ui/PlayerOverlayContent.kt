@@ -22,6 +22,8 @@ import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -84,6 +86,8 @@ import androidx.compose.material3.MenuDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.PlainTooltip
 import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
+import androidx.compose.material3.SliderState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TooltipAnchorPosition
@@ -96,7 +100,6 @@ import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -110,7 +113,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
@@ -126,6 +131,7 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntRect
 import androidx.compose.ui.unit.IntSize
@@ -161,6 +167,8 @@ import me.paxton.yanamix.ui.foundation.theme.spacingS
 import me.paxton.yanamix.ui.foundation.theme.spacingXS
 import me.paxton.yanamix.ui.mediaselect.subtitleLanguageCodeSummary
 import me.paxton.yanamix.ui.mediaselect.trackLanguageCodeSummary
+import me.paxton.yanamix.ui.mediaselect.versionTags
+import me.paxton.yanamix.ui.mediaselect.versionTitle
 import me.paxton.yanamix.videoplayer.api.PlayerAudioTrack
 import me.paxton.yanamix.videoplayer.api.PlayerBufferingState
 import me.paxton.yanamix.videoplayer.api.PlayerEpisode
@@ -180,6 +188,12 @@ private val OverlayFadeDuration = 300.milliseconds
 private val PlayerIconButtonSize = 48.dp
 private val PlayerMenuMinWidth = 220.dp
 private val PlayerMenuVerticalPadding = 8.dp
+
+// 缓冲段透明度：需低于 slider 的 active track（已播放）、高于其 inactive track（未缓冲），
+// 形成「已播放 > 已缓冲 > 未缓冲」三段递减的观感。
+// 缓冲段的粗细与横向范围不在此硬编码——直接取 SliderDefaults.Track 的实测边界（见 TimelineControl），
+// 因此 M3 的 track 规格随版本变化时无需同步任何常量。
+private const val BufferedTrackAlpha = 0.38f
 
 // 倍速调节范围与步进（grilling Q2/Q3/Q4 共识）：范围 0.25×–4.0×；收起态 +/- 按钮 0.1× 步进；
 // 展开轮盘 0.25× 档位。全部以「百分之一倍」的整数存储，避免 Float 反复累加导致的档位漂移。
@@ -634,6 +648,7 @@ fun PlayerOverlayContent(
                 PlayerOverlayControls(
                     state = state,
                     position = position,
+                    bufferedPosition = buffering.bufferedPosition,
                     tracks = tracks,
                     selected = selected,
                     sources = sources,
@@ -1532,6 +1547,9 @@ private fun SeekPreviewHud(
 internal fun PlayerOverlayControls(
     state: PlayerState,
     position: PlayerPosition,
+    // 已缓冲末端（进度条缓冲段）。来自后端的 BufferingChanged 事件，与 position 是两条独立的
+    // 事件流——位置事件不携带缓冲信息，两者不可互相替代。
+    bufferedPosition: Duration?,
     tracks: PlayerTracks,
     selected: SelectedTrackState,
     sources: List<PlayerMediaSource>,
@@ -1576,6 +1594,7 @@ internal fun PlayerOverlayControls(
         }
         TimelineControl(
             position = position,
+            bufferedPosition = bufferedPosition,
             onSeek = onSeek,
             contentColor = contentColor,
         )
@@ -1738,38 +1757,92 @@ internal fun PlaybackStateBanner(
     }
 }
 
+/**
+ * 仅供测试使用的入口：离屏渲染进度条，验证缓冲段真实可见（见 desktopTest 的
+ * TimelineBufferedTrackRenderTest）。产品代码不应调用。
+ */
+@Composable
+internal fun TimelineControlForTest(
+    position: PlayerPosition,
+    bufferedPosition: Duration?,
+    contentColor: Color,
+) {
+    TimelineControl(
+        position = position,
+        bufferedPosition = bufferedPosition,
+        onSeek = {},
+        contentColor = contentColor,
+    )
+}
+
 @Composable
 private fun TimelineControl(
     position: PlayerPosition,
+    bufferedPosition: Duration?,
     onSeek: (Duration) -> Unit,
     contentColor: Color,
 ) {
     val duration = position.duration
     val positionMillis = position.position.inWholeMilliseconds
     val durationMillis = duration?.inWholeMilliseconds ?: 0L
-    // While the user drags, incoming position events must not snap the thumb back. `dragging` gates the
-    // sync so the thumb follows the finger; on release the latest dragged value is sent as one absolute
-    // exact seek (mpv natively cancels any in-flight seek and jumps to it). The slider stays enabled
-    // whenever a duration is known — buffering never disables it.
-    var dragging by remember { mutableStateOf(false) }
-    var sliderValue by remember { mutableFloatStateOf(positionMillis.toFloat()) }
-    if (!dragging) {
-        LaunchedEffect(positionMillis) { sliderValue = positionMillis.toFloat() }
+
+    // 缓冲进度：已缓冲末端占全片的比例。数据来自后端上报的 PlayerBufferingState.bufferedPosition
+    // （BufferingChanged 事件），不是 PlayerPosition——位置事件不携带缓冲信息。
+    // 后端未上报（本地文件 / 该端无此指标）即不画，不臆造 0（与缓冲速度同一「能力缺席即隐藏」口径）。
+    val bufferedFraction = bufferedPosition
+        ?.takeIf { durationMillis > 0 }
+        ?.inWholeMilliseconds
+        ?.coerceIn(0L, durationMillis)
+        ?.let { it.toFloat() / durationMillis.toFloat() }
+
+    // 已播放比例：缓冲段从这里起画，避免盖住进度条的已播放段。
+    val playedFraction = if (durationMillis > 0) {
+        (positionMillis.coerceIn(0L, durationMillis)).toFloat() / durationMillis.toFloat()
+    } else {
+        0f
     }
+
+    // SliderState 的 valueRange 是构造期固定的，时长确定后需重建一次；用 key 让它随时长变化重建。
+    val sliderState = remember(durationMillis) {
+        SliderState(value = positionMillis.toFloat(), valueRange = 0f..durationMillis.coerceAtLeast(1L).toFloat())
+    }
+    // 拖拽期间进来的位置事件不得把滑块拉回（拖动手感），松手后恢复跟随。
+    if (!sliderState.isDragging) {
+        LaunchedEffect(positionMillis) { sliderState.value = positionMillis.toFloat() }
+    }
+    // 松手即发一次绝对精确 seek（mpv 会取消在途 seek 并跳到该点）。
+    sliderState.onValueChangeFinished = { onSeek(sliderState.value.toLong().milliseconds) }
 
     Column {
         Slider(
-            value = sliderValue,
-            onValueChange = {
-                dragging = true
-                sliderValue = it
-            },
-            onValueChangeFinished = {
-                dragging = false
-                onSeek(sliderValue.toLong().milliseconds)
-            },
-            valueRange = 0f..durationMillis.coerceAtLeast(0L).toFloat(),
+            state = sliderState,
             enabled = durationMillis > 0,
+            // 缓冲段画在 track 插槽内：默认 track 的 inactive 段不透明，画在 Slider 之下会被完全
+            // 盖住（看不见）。这里先画默认 track（inactive + active），再叠加缓冲段。
+            //
+            // 两条几何纪律：
+            // 1. 粗细与进度条一致——Box 的尺寸由 SliderDefaults.Track 决定，matchParentSize 让
+            //    Canvas 拿到 track 的精确边界，因此直接用 size.height 作为缓冲段高度，不硬编码
+            //    dp（M3 的 track 厚度随版本变化，写死会与进度条粗细不符）。
+            // 2. 不覆盖已播放段——缓冲段只画「当前位置 → 已缓冲末端」这一区间，起点是播放头而非 0。
+            track = { state ->
+                Box {
+                    SliderDefaults.Track(sliderState = state, modifier = Modifier.fillMaxWidth())
+                    if (bufferedFraction != null && bufferedFraction > playedFraction) {
+                        Canvas(modifier = Modifier.matchParentSize()) {
+                            val start = size.width * playedFraction
+                            val end = size.width * bufferedFraction
+                            val radius = size.height / 2f
+                            drawRoundRect(
+                                color = contentColor.copy(alpha = BufferedTrackAlpha),
+                                topLeft = Offset(start, 0f),
+                                size = Size(end - start, size.height),
+                                cornerRadius = CornerRadius(radius, radius),
+                            )
+                        }
+                    }
+                }
+            },
         )
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -1880,7 +1953,10 @@ private fun PlayerControlRow(
                     overlayViewportSize = overlayViewportSize,
                 )
             }
-            if (tracks.video.isNotEmpty()) {
+            // 视频轨入口仅在**单个文件真的含多条视频轨**时出现。Emby 的一个「版本」（MediaSource）
+            // 通常只有一条视频轨，此时该菜单是只有一个选项的死入口——版本之间的画质差异由上面的
+            // 「版本」菜单表达，两者职责不同：版本＝换文件，视频轨＝同一文件内换流。
+            if (tracks.video.size > 1) {
                 VideoTrackMenu(
                     tracks = tracks.video,
                     selected = selected,
@@ -1979,8 +2055,8 @@ private fun SourceMenu(
         onExpandedChange = onExpandedChange,
     ) { closeMenu ->
         sources.forEach { source ->
-            PlayerMenuItem(
-                text = sourceDisplayLabel(source),
+            SourceMenuItem(
+                source = source,
                 selected = selected.sourceId == source.id,
                 onClick = {
                     closeMenu()
@@ -1989,6 +2065,60 @@ private fun SourceMenu(
             )
         }
     }
+}
+
+/**
+ * 版本条目：标题一行 + 规格标签一行（分辨率 / 容器 / 码率 / 编码 / HDR），与详情页版本选择器
+ * 同一展示口径（[versionTitle] / [versionTags] 共享于 shared:ui:mediaselect）。
+ * 版本之间的差异正体现在这些标签上，只显示容器名（原「清晰度」的做法）无法区分。
+ */
+@Composable
+private fun SourceMenuItem(
+    source: PlayerMediaSource,
+    selected: Boolean,
+    onClick: () -> Unit,
+) {
+    val tags = source.versionTags()
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .padding(horizontal = spacingM, vertical = spacingS),
+    ) {
+        Text(
+            text = source.versionTitle(),
+            style = MaterialTheme.typography.bodyMedium,
+            color = if (selected) {
+                MaterialTheme.colorScheme.primary
+            } else {
+                MaterialTheme.colorScheme.onSurface
+            },
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        if (tags.isNotEmpty()) {
+            Spacer(modifier = Modifier.height(spacingXS))
+            Row(horizontalArrangement = Arrangement.spacedBy(spacingXS)) {
+                tags.forEach { tag -> SourceSpecTag(tag) }
+            }
+        }
+    }
+}
+
+/** 版本规格标签：与详情页 SourceTag 同一视觉（surface 实心底 + outlineVariant 描边）。 */
+@Composable
+private fun SourceSpecTag(text: String) {
+    val shape = RoundedCornerShape(spacingXS)
+    Text(
+        text = text,
+        style = MaterialTheme.typography.labelSmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        maxLines = 1,
+        modifier = Modifier
+            .background(color = MaterialTheme.colorScheme.surface, shape = shape)
+            .border(width = 1.dp, color = MaterialTheme.colorScheme.outlineVariant, shape = shape)
+            .padding(horizontal = spacingS, vertical = 2.dp),
+    )
 }
 
 @Composable
@@ -2881,9 +3011,6 @@ private fun PlayerMenuItem(
     )
 }
 
-private fun sourceDisplayLabel(source: PlayerMediaSource): String =
-    source.container?.uppercase() ?: source.mimeType ?: source.id
-
 private fun videoTrackDisplayLabel(track: PlayerVideoTrack): String =
     track.displayName ?: track.title ?: track.resolutionLabel() ?: track.language ?: track.id
 
@@ -2938,7 +3065,7 @@ private fun playerOverlayStrings(): PlayerOverlayStrings = PlayerOverlayStrings(
     videoTrack = localizedAppText(simplifiedChinese = "视频轨", english = "Video track"),
     audioTrack = localizedAppText(simplifiedChinese = "音轨", english = "Audio track"),
     subtitleTrack = localizedAppText(simplifiedChinese = "字幕", english = "Subtitles"),
-    source = localizedAppText(simplifiedChinese = "清晰度", english = "Quality"),
+    source = localizedAppText(simplifiedChinese = "版本", english = "Version"),
     subtitlesOff = localizedAppText(simplifiedChinese = "关闭字幕", english = "Subtitles off"),
     statsOverlay = localizedAppText(simplifiedChinese = "播放统计数据", english = "Playback stats"),
     fullscreen = localizedAppText(simplifiedChinese = "全屏", english = "Fullscreen"),

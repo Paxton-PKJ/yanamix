@@ -19,6 +19,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlin.time.Duration
 import kotlin.time.Duration.Companion.milliseconds
 import me.paxton.yanamix.videoplayer.api.MediaPlayer
 import me.paxton.yanamix.videoplayer.api.PlayerBufferingState
@@ -563,6 +564,7 @@ internal class DesktopMediampMediaPlayer(
             PlayerEvent.BufferingChanged(
                 PlayerBufferingState(
                     isBuffering = isBuffering,
+                    bufferedPosition = readBufferedPosition(),
                     downloadRateBytesPerSec = readCacheSpeed(),
                 ),
             ),
@@ -575,6 +577,25 @@ internal class DesktopMediampMediaPlayer(
         handle.getPropertyDouble("cache-speed")
             .takeIf { it.isFinite() && it >= 0.0 }
             ?.toLong()
+
+    /**
+     * 已缓冲到的绝对位置，用于进度条的缓冲条。取 mpv `demuxer-cache-time`：
+     * 该属性本身就是**已缓冲数据末端的时间戳**（等价于 cache 节点里的 `cache-end`），
+     * 已是绝对播放时刻，无需再与当前位置相加；与之相对的 `demuxer-cache-duration` 才是
+     * 「前方还有多少秒」的时长。
+     *
+     * 不用 MediaMP `Buffering.bufferedPercentage`：后者对应 mpv 的 `cache-buffering-state`，
+     * 是**欠载重填进度**（正常播放时恒为 100），上游 KDoc 明确写了它不是整片已缓冲比例，
+     * 拿来画缓冲条会得到一条永远填满的假条。
+     *
+     * 无网络缓存的本地文件该属性不可用（mpv 返回 0/非有限值），返回 null → 共享 API 侧表示
+     * 「该指标不可用」，UI 不画缓冲条，不臆造 0（与 downloadRateBytesPerSec 同一口径）。
+     */
+    private fun readBufferedPosition(): Duration? {
+        val cacheEndSeconds = handle.getPropertyDouble("demuxer-cache-time")
+        if (!cacheEndSeconds.isFinite() || cacheEndSeconds <= 0.0) return null
+        return (cacheEndSeconds * 1000).toLong().milliseconds
+    }
 
 
     private fun applyExternalSubtitlesForCurrentSession() {

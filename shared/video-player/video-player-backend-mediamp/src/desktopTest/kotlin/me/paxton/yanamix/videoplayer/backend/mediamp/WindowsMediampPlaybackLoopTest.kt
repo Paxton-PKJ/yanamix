@@ -40,7 +40,9 @@ class WindowsMediampPlaybackLoopTest {
         runBlocking {
             val factory = windowsMediampTestFactory()
             val player = withTimeout(60_000) { factory.createPlayer() }
-            val collected = mutableListOf<PlayerEvent>()
+            // 收集器在 Dispatchers.Default 上追加，断言在测试线程上遍历——必须用并发安全容器，
+            // 否则遍历期间的追加会抛 ConcurrentModificationException（缓冲事件频率提高后必现）。
+            val collected = java.util.concurrent.CopyOnWriteArrayList<PlayerEvent>()
             val acceptSteadyRate = AtomicBoolean(false)
             val steadyRateObserved = CompletableDeferred<Long>()
             val collector = CoroutineScope(Dispatchers.Default).launch {
