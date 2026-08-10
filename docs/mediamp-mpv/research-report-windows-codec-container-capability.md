@@ -1,6 +1,23 @@
 # MediaMP Windows 编解码与容器能力缺口调研报告
 
+> **状态：核心结论已废弃 / Superseded（2026-08-10，MediaMP 0.3.0）。**
+>
+> 本报告调研的是 MediaMP **0.2.0** runtime 的解码白名单裁剪问题。MediaMP 0.3.0 的官方 runtime
+> 已升级到 FFmpeg 8（avcodec-62）并启用了 ac3 / eac3 / dca(DTS) / truehd / vorbis / alac 音频、
+> mpeg2video / vc1 视频与 avi / asf / rm 容器（**flv 仍未启用**），本报告认定的能力缺口不复存在。
+>
+> - **已废弃**：§1 调研目标、§2 结论摘要、§3.1、§3.2（白名单清单）、§5.3 / §5.4（自构建 runtime 与
+>   上游 PR 方案）、§6.1–§6.3（实施步骤）——它们的前提「runtime 缺少这些 decoder」已不成立。
+> - **继续有效**：**§3.3（能力放宽的次序约束：必须先有 runtime 支持、再放宽 capability，否则 Emby
+>   会 direct play 后静默解码失败）**、§4（FFmpeg component 名称映射，仍是查证参考）、§7（验收矩阵）、
+>   §8（许可证与专利说明）。
+> - 实际放宽结果与执行方式见 **ADR-0047** 与 `mediamp-integration.md` §10；申报与 runtime 实际能力的
+>   一致性现由 `MediampRuntimeDecoderMatrixTest`（读真实加载的 libmpv `decoder-list` /
+>   `demuxer-lavf-list`）自动守住，不再依赖文档同步。
+
 ## 1. 调研目标
+
+> 已废弃 / Superseded：本节描述的缺口在 MediaMP 0.3.0 已消失，见文首说明。
 
 本文调研 MediaMP 0.2.0 提供的 Windows mpv Render API runtime 为什么只支持以下有限格式，以及 Yanamix 应如何补齐能力：
 
@@ -13,6 +30,11 @@
 调研日期：2026-07-22。
 
 ## 2. 结论摘要
+
+> 已废弃 / Superseded：MediaMP 0.3.0 的 runtime 已自行补齐这些 decoder/demuxer，因此「短期保留窄能力
+> 声明 + 长期自建 runtime」的两层方案已无必要；Yanamix 直接按新 runtime 放宽申报即可（ADR-0047）。
+> 本节保留的仍然有效的判断是：**能力声明会经 `PlayerCapabilities -> DatasourcePlaybackProfile ->
+> Emby DeviceProfile` 链路直接影响 DirectPlay/Transcode 决策，因此不能先于 runtime 放宽。**
 
 能力缺口不是 mpv 上游不支持这些格式，而是 MediaMP 0.2.0 Windows runtime 使用从 `--disable-everything` 开始的裁剪 FFmpeg 构建，只显式启用了少量 decoder、demuxer 和 parser。
 

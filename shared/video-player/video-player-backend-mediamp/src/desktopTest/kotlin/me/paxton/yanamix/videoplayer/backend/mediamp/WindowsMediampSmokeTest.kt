@@ -29,7 +29,7 @@ class WindowsMediampSmokeTest {
     fun imageSubtitlesUseTheValidatedWindowsPgsProfile() {
         if (!isWindows) return
         runBlocking {
-            val player = withTimeout(60_000) { WindowsMediampMediaPlayerFactory().createPlayer() }
+            val player = withTimeout(60_000) { windowsMediampTestFactory().createPlayer() }
             try {
                 val adapter = assertIs<DesktopMediampMediaPlayer>(player)
                 val handle = assertIs<MPVHandle>(adapter.mediamp.impl)
@@ -57,7 +57,7 @@ class WindowsMediampSmokeTest {
     fun createBindReleaseLifecycle() {
         if (!isWindows) return
         runBlocking {
-            val factory = WindowsMediampMediaPlayerFactory()
+            val factory = windowsMediampTestFactory()
             assertTrue(factory.capabilities.supportsSurfaceBinding)
 
             val player = withTimeout(60_000) { factory.createPlayer() }
@@ -84,7 +84,7 @@ class WindowsMediampSmokeTest {
     fun surfaceBindingRejectsWrongSurfaceType() {
         if (!isWindows) return
         runBlocking {
-            val factory = WindowsMediampMediaPlayerFactory()
+            val factory = windowsMediampTestFactory()
             val player = withTimeout(60_000) { factory.createPlayer() }
             try {
                 val wrongSurface = object : me.paxton.yanamix.videoplayer.api.PlayerSurface {}
@@ -101,7 +101,7 @@ class WindowsMediampSmokeTest {
     fun bindEmitsSurfaceChangedEventForAutoplayChain() {
         if (!isWindows) return
         runBlocking {
-            val factory = WindowsMediampMediaPlayerFactory()
+            val factory = windowsMediampTestFactory()
             val player = withTimeout(60_000) { factory.createPlayer() }
             try {
                 player.bindSurface(PlayerSurfaceRequest(DesktopComposeCanvasPlayerSurface()))

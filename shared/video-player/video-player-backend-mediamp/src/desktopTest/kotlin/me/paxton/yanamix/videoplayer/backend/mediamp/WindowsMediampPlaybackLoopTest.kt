@@ -26,6 +26,9 @@ import kotlin.time.Duration.Companion.seconds
  * 真实 native runtime 播放回路测试：用 mpv 内建 lavfi 合成源（无网络/外部文件依赖）驱动完整
  * 适配器状态机——load→play→FirstFrameRendered/PositionChanged→pause→seek→stop。
  *
+ * MediaMP 0.3.0（state-v2）起播放命令受主调度器线程约束，适配器已在内部切换（onMachineThread），
+ * 因此测试仍可从 runBlocking 直接调用适配器方法。
+ *
  * 各 withTimeout 为**测试终止保障**（无 UI 的 CI/本地测试必须有限时退出），不属于产品路径限制。
  */
 class WindowsMediampPlaybackLoopTest {
@@ -35,14 +38,11 @@ class WindowsMediampPlaybackLoopTest {
     fun fullPlaybackLoopAgainstSyntheticSource() {
         if (!isWindows) return
         runBlocking {
-            val factory = WindowsMediampMediaPlayerFactory()
+            val factory = windowsMediampTestFactory()
             val player = withTimeout(60_000) { factory.createPlayer() }
             val collected = mutableListOf<PlayerEvent>()
             val acceptSteadyRate = AtomicBoolean(false)
             val steadyRateObserved = CompletableDeferred<Long>()
-            val acceptSeekBuffering = AtomicBoolean(false)
-            val seekBufferingStarted = CompletableDeferred<Unit>()
-            val seekBufferingFinished = CompletableDeferred<Unit>()
             val collector = CoroutineScope(Dispatchers.Default).launch {
                 player.events.collect { event ->
                     collected.add(event)
@@ -53,13 +53,6 @@ class WindowsMediampPlaybackLoopTest {
                             event.buffering.downloadRateBytesPerSec != null
                         ) {
                             steadyRateObserved.complete(event.buffering.downloadRateBytesPerSec!!)
-                        }
-                        if (acceptSeekBuffering.get()) {
-                            if (event.buffering.isBuffering) {
-                                seekBufferingStarted.complete(Unit)
-                            } else if (seekBufferingStarted.isCompleted) {
-                                seekBufferingFinished.complete(Unit)
-                            }
                         }
                     }
                 }
@@ -77,6 +70,7 @@ class WindowsMediampPlaybackLoopTest {
                 )
 
                 assertIs<PlayerResult.Success<Unit>>(player.load(media, null))
+                // v2 eager open：load 返回即媒体已打开；未表达播放意图时为 Ready（暂停）。
                 assertEquals(PlayerState.Ready, player.state.value)
 
                 assertIs<PlayerResult.Success<Unit>>(player.play())
@@ -93,10 +87,11 @@ class WindowsMediampPlaybackLoopTest {
                 assertIs<PlayerResult.Success<Unit>>(player.pause())
                 assertEquals(PlayerState.Paused, player.state.value)
 
-                acceptSeekBuffering.set(true)
+                // seek 完成现在由 MediaMP 的 PlaybackEvent.SeekCompleted 转发（不再轮询 mpv seeking）。
                 assertIs<PlayerResult.Success<Unit>>(player.seek(PlayerPosition(10.seconds, 30.seconds)))
-                withTimeout(10_000) { seekBufferingStarted.await() }
-                withTimeout(10_000) { seekBufferingFinished.await() }
+                withTimeout(10_000) {
+                    player.events.first { it is PlayerEvent.SeekCompleted }
+                }
 
                 assertIs<PlayerResult.Success<Unit>>(player.play())
                 assertEquals(PlayerState.Playing, player.state.value)
@@ -117,7 +112,7 @@ class WindowsMediampPlaybackLoopTest {
     fun inPlaceReloadResumesWhenPlaying() {
         if (!isWindows) return
         runBlocking {
-            val factory = WindowsMediampMediaPlayerFactory()
+            val factory = windowsMediampTestFactory()
             val player = withTimeout(60_000) { factory.createPlayer() }
             try {
                 fun media(id: String) = PlayerMedia(
@@ -135,27 +130,16 @@ class WindowsMediampPlaybackLoopTest {
                 withTimeout(30_000) { player.events.first { it is PlayerEvent.FirstFrameRendered } }
 
                 // 原地换集（ADR-0029 语义）：stop 旧集 → load 新集；播放意图延续，load 后自动续播。
+                // v2 起起播位置与播放意图都作为 setMediaData 的参数随 open 原生下发，因此 load
+                // 返回时已是 Playing（不再有 Ready→resume 的二段式）。
                 assertIs<PlayerResult.Success<Unit>>(player.stop())
                 assertIs<PlayerResult.Success<Unit>>(
                     player.load(media("ep2"), PlayerPosition(5.seconds, 30.seconds)),
                 )
-                withTimeout(30_000) {
-                    player.events.first { event ->
-                        event is PlayerEvent.StateChanged && event.to == PlayerState.Playing
-                    }
-                }
+                assertEquals(PlayerState.Playing, player.state.value)
                 withTimeout(10_000) {
                     player.events.first { it is PlayerEvent.PositionChanged }
                 }
-                // 起播位置折入 mpv `start` 选项（读回属性验证已生效地写入）。lavfi 合成源不可 seek，
-                // 无法端到端断言实际起播时刻——该行为已由真实媒体路径（Emby 流可 range-seek）承载。
-                val adapter = player as DesktopMediampMediaPlayer
-                val startOption = (adapter.mediamp.impl as org.openani.mediamp.mpv.MPVHandle)
-                    .getPropertyString("start")
-                assertTrue(
-                    startOption != null && startOption.startsWith("5"),
-                    "expected start option folded to 5s, got $startOption",
-                )
             } finally {
                 withContext(Dispatchers.IO) { player.release() }
             }

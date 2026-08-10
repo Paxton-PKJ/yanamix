@@ -4,12 +4,15 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import me.paxton.yanamix.videoplayer.api.PlayerAudioCodec
 import me.paxton.yanamix.videoplayer.api.PlayerMedia
+import me.paxton.yanamix.videoplayer.api.PlayerMediaContainer
 import me.paxton.yanamix.videoplayer.api.PlayerMediaSource
 import me.paxton.yanamix.videoplayer.api.PlayerRenderPath
 import me.paxton.yanamix.videoplayer.api.PlayerSubtitleTrack
 import me.paxton.yanamix.videoplayer.api.PlayerSurfaceHost
 import me.paxton.yanamix.videoplayer.api.PlayerTracks
+import me.paxton.yanamix.videoplayer.api.PlayerVideoDecoder
 import me.paxton.yanamix.videoplayer.api.SelectedTrackState
 
 class MediampLoadSessionTest {
@@ -60,6 +63,45 @@ class MediampLoadSessionTest {
         assertTrue(capabilities.supportsExternalSubtitles)
         assertTrue(capabilities.supportsStatsOverlay)
         assertTrue(capabilities.playbackProfile.network.supportsCustomHttpHeaders)
+    }
+
+    /**
+     * MediaMP 0.3.0 的 runtime（FFmpeg 8 / avcodec-62）放宽了 decoder 白名单。能力申报必须与
+     * runtime 实际启用的 decoder/demuxer 一致：多报会让 Emby direct play 后解码失败（0.2.0 时代
+     * eac3 无声即此类），少报则白白转码。
+     */
+    @Test
+    fun windowsCapabilitiesMatchThe030RuntimeWhitelist() {
+        val profile = mediampWindowsCapabilities().playbackProfile
+
+        // ac3/eac3/dca/truehd/vorbis/alac 在 0.3.0 起已启用。
+        assertTrue(
+            profile.audio.decoders.containsAll(
+                setOf(
+                    PlayerAudioCodec.Ac3,
+                    PlayerAudioCodec.Eac3,
+                    PlayerAudioCodec.Dts,
+                    PlayerAudioCodec.TrueHd,
+                    PlayerAudioCodec.Vorbis,
+                    PlayerAudioCodec.Alac,
+                ),
+            ),
+            "0.3.0 runtime enables ac3/eac3/dca/truehd/vorbis/alac; got ${profile.audio.decoders}",
+        )
+        // mpeg2video/vc1 同样已启用。
+        assertTrue(
+            profile.video.decoders.containsAll(setOf(PlayerVideoDecoder.Mpeg2, PlayerVideoDecoder.Vc1)),
+            "0.3.0 runtime enables mpeg2video/vc1; got ${profile.video.decoders}",
+        )
+        // avi/asf demuxer 已启用；flv 仍未启用，不得申报。
+        assertTrue(
+            profile.containers.containsAll(setOf(PlayerMediaContainer.Avi, PlayerMediaContainer.Asf)),
+            "0.3.0 runtime enables the avi/asf demuxers; got ${profile.containers}",
+        )
+        assertTrue(
+            PlayerMediaContainer.Flv !in profile.containers,
+            "the flv demuxer is still not enabled in the 0.3.0 runtime and must not be declared",
+        )
     }
 
     @Test

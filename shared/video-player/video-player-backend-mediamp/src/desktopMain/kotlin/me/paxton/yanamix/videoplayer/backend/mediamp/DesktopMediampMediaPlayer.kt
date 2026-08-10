@@ -1,12 +1,12 @@
 package me.paxton.yanamix.videoplayer.backend.mediamp
 
-import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -37,9 +37,9 @@ import me.paxton.yanamix.videoplayer.api.PlayerTracks
 import me.paxton.yanamix.videoplayer.api.PlaybackSpeed
 import me.paxton.yanamix.videoplayer.api.SelectedTrackState
 import me.paxton.yanamix.videoplayer.api.TrackChangeOrigin
-import org.openani.mediamp.ExperimentalMediampApi
-import org.openani.mediamp.PlaybackState
-import org.openani.mediamp.features.Buffering
+import org.openani.mediamp.MediaStatus
+import org.openani.mediamp.PlaybackEvent
+import org.openani.mediamp.PlaybackException
 import org.openani.mediamp.features.PlaybackSpeed as MediampPlaybackSpeed
 import org.openani.mediamp.mpv.MPVHandle
 import org.openani.mediamp.mpv.MpvMediampPlayer
@@ -50,28 +50,36 @@ import org.openani.mediamp.source.UriMediaData
  * Yanamix [MediaPlayer] 到 MediaMP [MpvMediampPlayer] 的适配器（Windows，libmpv Render API）。
  *
  * ## 职责划分
- * - 播放控制走 MediaMP 公开 API（setMediaData/resume/pause/stopPlayback/seekTo/close 与 features）。
- * - MediaMP 未建模的功能（起播位置、轨道预选、外挂字幕 sub-add、统计层 OSD、HTTP 头以外的 mpv
- *   属性）走 `impl` 暴露的公开 [MPVHandle]（option/setPropertyString/command）。这些调用不触碰
- *   播放状态机（MediaMP `impl` 文档允许的用法边界），loadfile/stop 一律经 MediaMP 方法执行。
+ * - 播放控制走 MediaMP 公开 API（setMediaData/play/pause/stopPlayback/seekTo/close 与 features）。
+ * - MediaMP 未建模的功能（轨道预选、外挂字幕 sub-add、统计层 OSD、HTTP 头以外的 mpv 属性）走
+ *   `impl` 暴露的公开 [MPVHandle]（option/setPropertyString/command）。这些调用不触碰播放状态机
+ *   （MediaMP `impl` 文档允许的用法边界），loadfile/stop 一律经 MediaMP 方法执行。
  *
- * ## 状态映射
- * CREATED→Idle，READY→Ready，PLAYING→Playing，PAUSED→Paused，PAUSED_BUFFERING→Buffering，
- * DESTROYED→Released；FINISHED 依据是否本地 stop 请求区分 Stopped / Completed(+PlaybackCompleted)，
- * 装载期间（Loading）出现的 FINISHED 为 setMediaData 内部换源产物，不外发。
+ * ## 状态映射（MediaMP state-v2，见 mediamp docs/playback-state-v2.md）
+ * MediaMP 的 [org.openani.mediamp.PlayerState] 是 mediaStatus × playWhenReady × isBuffering 三正交
+ * 轴的原子快照；Yanamix 的 [PlayerState] 是单枚举，因此按下述规则折叠：
+ * Idle→Idle（装载中保持 Loading，见 [loadInProgress]）、Opening→Loading、Ready 按 buffering/intent
+ * 分 Buffering/Playing/Paused、Ended→Completed(+PlaybackCompleted)、Error→Error、Released→Released。
+ * `stopPlayback()` 在 v2 中回到 Idle（v1 是 FINISHED），因此 Stopped 由命令路径直接给出，不再需要
+ * v1 时代的 stopRequested 标志来区分「停止」与「自然播完」——EOF 现在只经 [PlaybackEvent.MediaEnded]
+ * 与 [MediaStatus.Ended] 到达。
  *
  * ## 装载/续播语义（对齐 backend-mpv 与 ADR-0029）
- * MediaMP 的 setMediaData 只登记媒体（READY），真正 `loadfile` 发生在 resume()。适配器维护
- * [desiredPlaying]（play→true / pause→false；stop 不改变——换集流程 stop 后紧跟下一集 load，
- * 播放意图延续），load 完成后若 desiredPlaying 则立即 resume，实现「原地 load 后自动续播」；
- * 首次进入时 autoplay 仍由宿主的 SurfaceChanged→play() 链驱动。起播位置经 mpv `start` 选项在
- * loadfile 前注入（无帧 0 闪现），每次 load 都写确定值防止陈旧位置泄漏。
+ * v2 的 setMediaData 是 eager open：内部完成 loadfile 并挂起到 file-loaded，起播位置与播放意图都作为
+ * open 的一部分原生下发（无帧 0 闪现，也无需再手写 mpv `start` 选项）。打开失败直接抛
+ * [PlaybackException]，被新装载取代/被 stop 中止抛 MediaLoadCancellationException（CancellationException
+ * 子类，捕获后必须 ensureActive）。适配器维护 [desiredPlaying]（play→true / pause→false；stop 不改变
+ * ——换集流程 stop 后紧跟下一集 load，播放意图延续）并作为 `playWhenReady` 传入，实现「原地 load 后
+ * 自动续播」；首次进入时 autoplay 仍由宿主的 SurfaceChanged→play() 链驱动。
  *
  * ## 线程模型
- * 命令方法由宿主在主线程协程调用（MediaMP 桌面端不要求 UI 线程但要求单线程调用，满足）；
- * MediaMP 流的观察在 [scope]（Default 调度器）中进行，事件经 [SharedFlow][events] 分发给
- * 宿主的多个收集器（PlayerRoute 桥 / VideoPlayerUi / 弹幕），replay=32 与 backend-mpv 对齐，
- * 保证 load 早期事件不因收集器晚挂而丢失。
+ * MediaMP v2 强制命令线程约束：play/pause/stopPlayback/seekTo 与 PlaybackSpeed.set 必须在
+ * [MpvMediampPlayer.mainDispatcher] 的线程上调用，否则抛 IllegalStateException。宿主的调用点分布在
+ * 多个协程域（PlayerRoute 主线程、退出路径的 IO 域等），因此适配器在 [onMachineThread] 中统一切到
+ * 该调度器，宿主无需感知。setMediaData 与 close 本身允许任意线程，仍保持原有调用方式。
+ * MediaMP 流的观察在 [scope]（Default 调度器）中进行，事件经 [SharedFlow][events] 分发给宿主的多个
+ * 收集器（PlayerRoute 桥 / VideoPlayerUi / 弹幕），replay=32 与 backend-mpv 对齐，保证 load 早期事件
+ * 不因收集器晚挂而丢失。
  */
 internal class DesktopMediampMediaPlayer(
     internal val mediamp: MpvMediampPlayer,
@@ -95,36 +103,35 @@ internal class DesktopMediampMediaPlayer(
     @Volatile
     private var desiredPlaying = false
 
-    /** stop() 已发出、等待 FINISHED 映射为 Stopped 的标志。 */
+    /**
+     * 装载窗口标志：setMediaData 挂起期间，MediaMP 会先经 Idle 再进 Opening。若把那一瞬的 Idle
+     * 直译为 Yanamix 的 Idle，UI 会在换集时闪一次「未装载」。装载由命令路径主导，因此窗口内
+     * 屏蔽状态收集器的 Idle/Opening 直译，统一由命令路径给出 Loading→Ready。
+     */
     @Volatile
-    private var stopRequested = false
+    private var loadInProgress = false
 
-    /** 每次 load 自增；收集器据此丢弃上一集的残余信号并重置首帧/文件加载门。 */
-    private val loadEpoch = AtomicLong(0)
-
-    /** 当前 epoch 是否已发出 FirstFrameRendered。 */
+    /** 本次装载是否已发出 FirstFrameRendered。 */
     @Volatile
     private var firstFrameEmitted = false
-
-    /** 当前 epoch 的 resume() 是否已把 loadfile 交给 mpv（此后 time-pos 流即真实解码信号）。 */
-    @Volatile
-    private var loadfileIssuedEpoch = -1L
-
-    /** seek 期间 MediaMP 没有独立的 Yanamix 事件；合成到 BufferingChanged 供 UI 显示加载态。 */
-    @Volatile
-    private var seekInProgress = false
-
-    /** 取消上一项 seek 监视，避免旧集的完成信号清掉新集的缓冲态。 */
-    private val seekMonitorToken = AtomicLong(0)
 
     private var statsOverlayVisible = false
 
     init {
-        observePlaybackState()
+        observePlayerState()
+        observePlaybackEvents()
         observePosition()
         observeSpeed()
         observeBuffering()
     }
+
+    /**
+     * 在 MediaMP 状态机线程上执行命令。v2 对 play/pause/stopPlayback/seekTo/PlaybackSpeed.set
+     * 强制线程约束（违反即抛 IllegalStateException），而宿主的调用点并不都在该线程上。
+     */
+    private suspend fun <T> onMachineThread(block: () -> T): T =
+        withContext(mediamp.mainDispatcher) { block() }
+
 
     // ---------------------------------------------------------------- load
 
@@ -145,22 +152,13 @@ internal class DesktopMediampMediaPlayer(
     ): PlayerResult<Unit> {
         currentMedia = null
         session = null
-        // 新装载重置终态标志：上一集的 stop 请求不得影响本集的 FINISHED 语义（EOF→Completed）。
-        stopRequested = false
-        val epoch = loadEpoch.incrementAndGet()
-        seekMonitorToken.incrementAndGet()
-        seekInProgress = false
         firstFrameEmitted = false
+        loadInProgress = true
         transitionTo(PlayerState.Loading)
-
-        // mpv `start` 选项在 loadfile 前注入起播位置（续播/章节点播无帧 0 闪现）。每次 load 都写
-        // 确定值（秒数或 "none"），防止上一集的续播位置泄漏进后续换源（与 backend-mpv 同一纪律）。
-        val startSeconds = newSession.startPosition?.position?.inWholeMilliseconds?.div(1000.0)
-        handle.option("start", startSeconds?.toString() ?: "none")
 
         // 轨道预选以 mpv 属性形式先行写入（idle 态下 aid/vid/sid 属性对下一次 loadfile 生效）：
         // 显式选择写序数；未选择写回 "auto" 恢复 mpv 默认自动选择，防止上一集的显式选择残留。
-        // 外挂字幕无序数，待 file-loaded 后经 sub-add 注入（见 observeFileLoadedForExternalSubtitles）。
+        // 外挂字幕无序数，待首帧后经 sub-add 注入（见 observePosition）。
         // 预选失败不阻断装载（文件仍可按 mpv 默认轨道播放），但显式记录，不静默吞掉。
         val selected = newSession.selectedTracks
         applyPreloadTrackProperty("vid", selected.videoTrackId?.let(newSession::mpvVideoId) ?: "auto")
@@ -168,16 +166,38 @@ internal class DesktopMediampMediaPlayer(
         applyPreloadTrackProperty("sid", selected.subtitleTrackId?.let(newSession::mpvSubtitleId) ?: "auto")
 
         try {
+            // v2 eager open：loadfile 在本调用内完成并挂起到 file-loaded，起播位置与播放意图
+            // 作为 open 的一部分原生下发（无帧 0 闪现，无需再写 mpv `start` 选项）。
             mediamp.setMediaData(
                 UriMediaData(
                     uri = newSession.uri,
                     headers = newSession.httpHeaders,
                     extraFiles = MediaExtraFiles.EMPTY,
                 ),
+                playWhenReady = desiredPlaying,
+                startPositionMillis = newSession.startPosition?.position?.inWholeMilliseconds ?: 0L,
             )
         } catch (error: kotlinx.coroutines.CancellationException) {
-            throw error
+            // MediaLoadCancellationException（被新装载取代 / 被 stop 中止）也是 CancellationException：
+            // 若本协程仍活跃，说明是 MediaMP 侧的装载取消而非调用方取消，按装载失败处理。
+            currentCoroutineContext().ensureActive()
+            loadInProgress = false
+            return fail(
+                PlayerError.MediaLoadFailed(
+                    message = "MediaMP load of ${newSession.mediaId} was superseded or aborted.",
+                    cause = error.message ?: error::class.qualifiedName,
+                ),
+            )
+        } catch (error: PlaybackException) {
+            loadInProgress = false
+            return fail(
+                PlayerError.MediaLoadFailed(
+                    message = "MediaMP failed to open media ${newSession.mediaId}.",
+                    cause = "${error.code}: ${error.message}",
+                ),
+            )
         } catch (error: Exception) {
+            loadInProgress = false
             return fail(
                 PlayerError.MediaLoadFailed(
                     message = "MediaMP failed to open media ${newSession.mediaId}.",
@@ -188,22 +208,13 @@ internal class DesktopMediampMediaPlayer(
 
         currentMedia = media
         session = newSession
-        transitionTo(PlayerState.Ready)
+        loadInProgress = false
+        // setMediaData 返回即 Ready 已提交（媒体已打开、元数据可读）。播放意图已随 open 下发，
+        // 因此这里按意图直接给出终态，无需再补一次 resume（v1 的 loadfile-on-resume 已废除）。
+        transitionTo(if (desiredPlaying) PlayerState.Playing else PlayerState.Ready)
         emit(PlayerEvent.SourceChanged(newSession.sourceId))
         emitTracksChanged(newSession.tracks, newSession.selectedTracks, TrackChangeOrigin.System)
-
-        // 原地换集自动续播（ADR-0029）：播放意图延续时立即恢复播放（mediamp resume 从 READY 执行
-        // loadfile+pause=no）。首次进入 desiredPlaying=false，由宿主 SurfaceChanged→play() 驱动。
-        if (desiredPlaying) {
-            resumeFromReadyLocked(epoch)
-        }
         return PlayerResult.Success(Unit)
-    }
-
-    /** 从 READY 触发 mediamp resume（即 loadfile），并标记本 epoch 的解码信号观察窗口。 */
-    private fun resumeFromReadyLocked(epoch: Long) {
-        loadfileIssuedEpoch = epoch
-        mediamp.resume()
     }
 
     // ------------------------------------------------------- playback control
@@ -211,20 +222,18 @@ internal class DesktopMediampMediaPlayer(
     override suspend fun play(): PlayerResult<Unit> = commandMutex.withLock {
         if (isReleased()) return@withLock invalidReleased()
         desiredPlaying = true
-        when (mediamp.getCurrentPlaybackState()) {
-            PlaybackState.READY -> resumeFromReadyLocked(loadEpoch.get())
-            PlaybackState.PAUSED, PlaybackState.PAUSED_BUFFERING -> mediamp.resume()
-            // CREATED（尚未 load）：仅记录意图，load 完成后自动续播。其余状态由 mediamp 忽略。
-            else -> mediamp.resume()
+        // v2: 无媒体时 play() 是 no-op，意图仍被记住，下一次 load 以 playWhenReady=true 打开。
+        onMachineThread { mediamp.play() }
+        if (session != null) {
+            transitionTo(PlayerState.Playing)
         }
-        transitionTo(PlayerState.Playing)
         PlayerResult.Success(Unit)
     }
 
     override suspend fun pause(): PlayerResult<Unit> = commandMutex.withLock {
         if (isReleased()) return@withLock invalidReleased()
         desiredPlaying = false
-        mediamp.pause()
+        onMachineThread { mediamp.pause() }
         transitionTo(PlayerState.Paused)
         PlayerResult.Success(Unit)
     }
@@ -233,45 +242,25 @@ internal class DesktopMediampMediaPlayer(
         if (isReleased()) return@withLock invalidReleased()
         // stop 不清 desiredPlaying：唯一的调用方是换集流程（stop→load 下一集，播放意图延续）
         // 与保留的命令链（overlay 已移除 stop 按钮）。
-        seekMonitorToken.incrementAndGet()
-        seekInProgress = false
-        stopRequested = true
-        mediamp.stopPlayback()
+        onMachineThread { mediamp.stopPlayback() }
+        session = null
+        currentMedia = null
         transitionTo(PlayerState.Stopped)
         PlayerResult.Success(Unit)
     }
 
     override suspend fun seek(position: PlayerPosition): PlayerResult<Unit> = commandMutex.withLock {
         if (isReleased()) return@withLock invalidReleased()
-        val activeSession = session ?: return@withLock fail(
+        session ?: return@withLock fail(
             PlayerError.InvalidState("Cannot seek before media is loaded."),
         )
-        val performsNativeSeek = mediamp.getCurrentPlaybackState() != PlaybackState.READY
-        when (mediamp.getCurrentPlaybackState()) {
-            PlaybackState.READY -> {
-                // 尚未 loadfile：把目标折进 `start` 选项（与装载路径同一无闪帧机制），不发真 seek。
-                val seconds = position.position.inWholeMilliseconds / 1000.0
-                handle.option("start", seconds.toString())
-                session = activeSession.copy(startPosition = position)
-            }
-            else -> mediamp.seekTo(position.position.inWholeMilliseconds)
-        }
-        if (performsNativeSeek) {
-            seekInProgress = true
-            emitBufferingSnapshot(isBuffering = true)
-        }
+        onMachineThread { mediamp.seekTo(position.position.inWholeMilliseconds) }
         emit(PlayerEvent.PositionChanged(position))
-        if (performsNativeSeek) {
-            val token = seekMonitorToken.incrementAndGet()
-            val epoch = loadEpoch.get()
-            scope.launch {
-                monitorSeekCompletion(epoch, token, position)
-            }
-        } else {
-            emit(PlayerEvent.SeekCompleted(position))
-        }
+        // SeekCompleted 由 MediaMP 的 PlaybackEvent.SeekCompleted 转发（见 observePlaybackEvents），
+        // 不再轮询 mpv `seeking` 属性；缓冲态由 state 的 isBuffering 轴统一驱动。
         PlayerResult.Success(Unit)
     }
+
 
     // ---------------------------------------------------------- track select
 
@@ -368,7 +357,8 @@ internal class DesktopMediampMediaPlayer(
             ?: return@withLock fail(
                 PlayerError.UnsupportedOperation("Playback speed is not supported by this MediaMP runtime."),
             )
-        feature.set(speed.rate)
+        // v2: PlaybackSpeed.set 与其他命令同样受主调度器线程约束。
+        onMachineThread { feature.set(speed.rate) }
         PlayerResult.Success(Unit)
     }
 
@@ -432,10 +422,8 @@ internal class DesktopMediampMediaPlayer(
     override suspend fun release(): PlayerResult<Unit> {
         commandMutex.withLock {
             if (isReleased()) return@withLock
-            seekMonitorToken.incrementAndGet()
-            seekInProgress = false
-            // close() 内部执行 stop + mpv terminate_destroy（阻塞式 native 拆除），切到 IO 线程，
-            // 不卡宿主主线程；MediaMP mpv 桌面后端对 close 无 UI 线程要求。
+            // close() 内部提交 Released 后把 native 拆除交给自己的后台线程（v2 spec §4），
+            // 本身可在任意线程调用且幂等；仍切 IO 线程，避免宿主主线程承担任何同步部分。
             withContext(Dispatchers.IO) {
                 mediamp.close()
             }
@@ -450,42 +438,62 @@ internal class DesktopMediampMediaPlayer(
 
     // ------------------------------------------------------------- observers
 
-    private fun observePlaybackState() {
+    /**
+     * MediaMP state-v2 → Yanamix 单枚举状态。三正交轴按类注释的规则折叠；命令路径已给出的终态
+     * （Loading/Stopped）在装载窗口内不被后台快照覆盖。
+     */
+    private fun observePlayerState() {
         scope.launch {
-            mediamp.playbackState.collect { mediampState ->
-                when (mediampState) {
-                    PlaybackState.CREATED -> Unit // 初始态；Yanamix 侧以 Idle 起始，无需事件。
-                    PlaybackState.READY -> Unit // load() 命令路径已发 Ready；resume 前的 READY 无需重复。
-                    PlaybackState.PLAYING -> transitionTo(PlayerState.Playing)
-                    PlaybackState.PAUSED -> transitionTo(PlayerState.Paused)
-                    PlaybackState.PAUSED_BUFFERING -> transitionTo(PlayerState.Buffering)
-                    PlaybackState.FINISHED -> {
-                        when {
-                            stopRequested -> {
-                                stopRequested = false
-                                transitionTo(PlayerState.Stopped)
-                            }
-                            _state.value == PlayerState.Loading -> {
-                                // setMediaData 换源过程中对旧媒体的内部 FINISHED，不外发。
-                            }
-                            else -> {
-                                transitionTo(PlayerState.Completed)
-                                emit(PlayerEvent.PlaybackCompleted)
-                            }
-                        }
+            mediamp.state.collect { snapshot ->
+                when (val status = snapshot.mediaStatus) {
+                    // 装载窗口内的 Idle/Opening 是换源过程量，由命令路径统一给出 Loading。
+                    MediaStatus.Idle -> if (!loadInProgress && session != null) transitionTo(PlayerState.Idle)
+                    MediaStatus.Opening -> if (!loadInProgress) transitionTo(PlayerState.Loading)
+                    MediaStatus.Ready -> when {
+                        snapshot.isBuffering -> transitionTo(PlayerState.Buffering)
+                        snapshot.playWhenReady -> transitionTo(PlayerState.Playing)
+                        else -> transitionTo(PlayerState.Paused)
                     }
-                    PlaybackState.ERROR -> {
-                        transitionTo(PlayerState.Error)
+                    // Ended 只表示自然播完（stopPlayback 在 v2 回到 Idle，不再经此），
+                    // PlaybackCompleted 事件由 PlaybackEvent.MediaEnded 发出，此处只落状态。
+                    MediaStatus.Ended -> transitionTo(PlayerState.Completed)
+                    is MediaStatus.Error -> transitionTo(PlayerState.Error)
+                    MediaStatus.Released -> transitionTo(PlayerState.Released)
+                }
+            }
+        }
+    }
+
+    /**
+     * MediaMP 的边沿事实（events）。state 是 conflated 快照，会丢边沿；推进会话的信号（播完、
+     * seek 完成、外部意图变化）必须走 events（mediamp spec §5）。
+     */
+    private fun observePlaybackEvents() {
+        scope.launch {
+            mediamp.events.collect { event ->
+                when (event) {
+                    is PlaybackEvent.MediaEnded -> emit(PlayerEvent.PlaybackCompleted)
+                    is PlaybackEvent.SeekCompleted -> {
+                        val duration = mediamp.mediaProperties.value?.durationMillis
+                            ?.takeIf { it > 0 }?.milliseconds
+                            ?: currentMedia?.duration
                         emit(
-                            PlayerEvent.ErrorOccurred(
-                                PlayerError.PlaybackFailed(
-                                    message = "MediaMP playback ended with an error.",
-                                    cause = "mpv end-file error (see [Yanamix mediamp] log for detail)",
-                                ),
+                            PlayerEvent.SeekCompleted(
+                                PlayerPosition(event.positionMillis.milliseconds, duration),
                             ),
                         )
                     }
-                    PlaybackState.DESTROYED -> transitionTo(PlayerState.Released)
+                    is PlaybackEvent.ErrorOccurred -> emit(
+                        PlayerEvent.ErrorOccurred(
+                            PlayerError.PlaybackFailed(
+                                message = "MediaMP playback ended with an error.",
+                                cause = "${event.error.code}: ${event.error.message}",
+                            ),
+                        ),
+                    )
+                    // 平台侧（媒体键、音频焦点等）改变了播放意图：同步适配器意图，避免下一次
+                    // 原地换集按陈旧意图续播。
+                    is PlaybackEvent.ExternalPlayWhenReadyChanged -> desiredPlaying = event.value
                 }
             }
         }
@@ -495,10 +503,9 @@ internal class DesktopMediampMediaPlayer(
         scope.launch {
             // drop(1)：跳过 StateFlow 的当前值重放（构造时恒 0）。
             mediamp.currentPositionMillis.drop(1).collect { positionMillis ->
-                val epoch = loadEpoch.get()
-                // loadfile 交给 mpv 之前的位置更新是 setMediaData 的复位产物（归 0），不外发。
-                if (loadfileIssuedEpoch != epoch) return@collect
-                val duration = mediamp.getCurrentMediaProperties()?.durationMillis
+                // 装载期间的位置更新是换源复位产物（归 0），不外发。
+                if (loadInProgress || session == null) return@collect
+                val duration = mediamp.mediaProperties.value?.durationMillis
                     ?.takeIf { it > 0 }?.milliseconds
                     ?: currentMedia?.duration
                 emit(PlayerEvent.PositionChanged(PlayerPosition(positionMillis.milliseconds, duration)))
@@ -527,26 +534,25 @@ internal class DesktopMediampMediaPlayer(
         }
     }
 
-    @OptIn(ExperimentalMediampApi::class)
+    /**
+     * 缓冲态与缓冲速率。v2 起缓冲是 state 的正交轴（Buffering feature 的 isBuffering 已废弃并转发
+     * 到该轴），因此这里直接取 state.isBuffering，不再订阅该 feature。
+     */
     private fun observeBuffering() {
         scope.launch {
-            val feature = mediamp.features[Buffering.Key] ?: return@launch
-            val latestBuffering = MutableStateFlow(false)
-            // MediaMP exposes buffering as a state Flow but has no cache-speed observer. Keep the state
-            // collector independent from the rate sampler so a true emission cannot block the false edge,
-            // and keep the rate visible outside buffering whenever the setting is enabled in the overlay.
             launch {
-                feature.isBuffering.collect { buffering ->
-                    latestBuffering.value = buffering
-                    emitBufferingSnapshot(isBuffering = buffering)
+                mediamp.state.collect { snapshot ->
+                    emitBufferingSnapshot(isBuffering = snapshot.isBuffering)
                 }
             }
-            // The 1s cadence is MediaMP's existing cache-speed sampling granularity. It is a UI refresh
-            // cadence, not a timeout or retry limit; the loop ends only with the player scope.
+            // The 1s cadence is the cache-speed sampling granularity: mpv publishes no property-change
+            // event the adapter can subscribe to (MediaMP owns the single native listener slot), so the
+            // rate is polled. It is a UI refresh cadence, not a timeout or retry limit; the loop ends
+            // only with the player scope.
             while (currentCoroutineContext().isActive) {
                 delay(1_000)
                 if (session != null && !isReleased()) {
-                    emitBufferingSnapshot(isBuffering = latestBuffering.value)
+                    emitBufferingSnapshot(isBuffering = mediamp.state.value.isBuffering)
                 }
             }
         }
@@ -556,7 +562,7 @@ internal class DesktopMediampMediaPlayer(
         emit(
             PlayerEvent.BufferingChanged(
                 PlayerBufferingState(
-                    isBuffering = isBuffering || seekInProgress,
+                    isBuffering = isBuffering,
                     downloadRateBytesPerSec = readCacheSpeed(),
                 ),
             ),
@@ -570,30 +576,6 @@ internal class DesktopMediampMediaPlayer(
             .takeIf { it.isFinite() && it >= 0.0 }
             ?.toLong()
 
-    private suspend fun monitorSeekCompletion(epoch: Long, token: Long, position: PlayerPosition) {
-        // Let mpv process the queued seek before the first property read. One display-frame cadence is
-        // enough to distinguish an active seek; a faster seek is already complete by the first read.
-        delay(16)
-        while (
-            currentCoroutineContext().isActive &&
-            loadEpoch.get() == epoch &&
-            seekMonitorToken.get() == token &&
-            !isReleased()
-        ) {
-            val seeking = handle.getPropertyBoolean("seeking")
-            // There is no fixed failure timeout: an active seek is observed until MediaMP reports it
-            // finished or a newer seek/load/release invalidates this monitor token.
-            if (!seeking) {
-                seekInProgress = false
-                emitBufferingSnapshot(
-                    isBuffering = mediamp.getCurrentPlaybackState() == PlaybackState.PAUSED_BUFFERING,
-                )
-                emit(PlayerEvent.SeekCompleted(position))
-                return
-            }
-            delay(16)
-        }
-    }
 
     private fun applyExternalSubtitlesForCurrentSession() {
         val activeSession = session ?: return
