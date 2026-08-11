@@ -12,8 +12,10 @@ import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.runComposeUiTest
 import kotlin.test.Test
 import kotlin.test.assertTrue
+import kotlin.time.Duration
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.minutes
+import me.paxton.yanamix.videoplayer.api.CachedRange
 import me.paxton.yanamix.videoplayer.api.PlayerPosition
 
 /**
@@ -39,7 +41,7 @@ class TimelineSubPixelMotionTest {
                 Box(Modifier.background(Color.Black).width(widthDp.dp)) {
                     TimelineControlForTest(
                         position = PlayerPosition(posMillis.milliseconds, durationMinutes.minutes),
-                        bufferedPosition = 20.minutes,
+                        cachedRanges = listOf(CachedRange(Duration.ZERO, 20.minutes)),
                         contentColor = Color.White,
                     )
                 }

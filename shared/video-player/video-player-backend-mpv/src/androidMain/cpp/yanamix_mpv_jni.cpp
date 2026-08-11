@@ -278,6 +278,24 @@ Java_me_paxton_yanamix_videoplayer_backend_mpv_AndroidMpvNativeBridge_setPropert
     return mpv_set_property_string(handle_from(handle), name_value.c_str(), property_value.c_str());
 }
 
+extern "C" JNIEXPORT jstring JNICALL
+Java_me_paxton_yanamix_videoplayer_backend_mpv_AndroidMpvNativeBridge_getPropertyString(
+    JNIEnv* env,
+    jobject,
+    jlong handle,
+    jstring name
+) {
+    const std::string name_value = to_string(env, name);
+    // mpv_get_property_string 返回的缓冲区归调用方所有，必须经 mpv_free 释放，否则每次采样泄漏。
+    char* value = mpv_get_property_string(handle_from(handle), name_value.c_str());
+    if (value == nullptr) {
+        return nullptr;
+    }
+    jstring result = env->NewStringUTF(value);
+    mpv_free(value);
+    return result;
+}
+
 extern "C" JNIEXPORT jint JNICALL
 Java_me_paxton_yanamix_videoplayer_backend_mpv_AndroidMpvNativeBridge_command(
     JNIEnv* env,

@@ -174,6 +174,7 @@ import me.paxton.yanamix.ui.mediaselect.trackLanguageCodeSummary
 import me.paxton.yanamix.ui.mediaselect.versionTags
 import me.paxton.yanamix.ui.mediaselect.versionTitle
 import me.paxton.yanamix.videoplayer.api.PlayerAudioTrack
+import me.paxton.yanamix.videoplayer.api.CachedRange
 import me.paxton.yanamix.videoplayer.api.PlayerBufferingState
 import me.paxton.yanamix.videoplayer.api.PlayerEpisode
 import me.paxton.yanamix.videoplayer.api.PlayerEpisodeContext
@@ -664,7 +665,7 @@ fun PlayerOverlayContent(
                 PlayerOverlayControls(
                     state = state,
                     position = position,
-                    bufferedPosition = buffering.bufferedPosition,
+                    cachedRanges = buffering.cachedRanges,
                     tracks = tracks,
                     selected = selected,
                     sources = sources,
@@ -1563,9 +1564,9 @@ private fun SeekPreviewHud(
 internal fun PlayerOverlayControls(
     state: PlayerState,
     position: PlayerPosition,
-    // 已缓冲末端（进度条缓冲段）。来自后端的 BufferingChanged 事件，与 position 是两条独立的
-    // 事件流——位置事件不携带缓冲信息，两者不可互相替代。
-    bufferedPosition: Duration?,
+    // 本地可直接 Seek 的缓存区间（进度条缓存段）。来自后端的 BufferingChanged 事件，与 position
+    // 是两条独立的事件流——位置事件不携带缓存信息，两者不可互相替代。
+    cachedRanges: List<CachedRange>?,
     tracks: PlayerTracks,
     selected: SelectedTrackState,
     sources: List<PlayerMediaSource>,
@@ -1610,7 +1611,7 @@ internal fun PlayerOverlayControls(
         }
         TimelineControl(
             position = position,
-            bufferedPosition = bufferedPosition,
+            cachedRanges = cachedRanges,
             onSeek = onSeek,
             contentColor = contentColor,
         )
@@ -1783,13 +1784,13 @@ internal fun PlaybackStateBanner(
 @Composable
 internal fun TimelineControlForTest(
     position: PlayerPosition,
-    bufferedPosition: Duration?,
+    cachedRanges: List<CachedRange>?,
     contentColor: Color,
     dragFraction: Float? = null,
 ) {
     TimelineControl(
         position = position,
-        bufferedPosition = bufferedPosition,
+        cachedRanges = cachedRanges,
         onSeek = {},
         contentColor = contentColor,
         overrideBoundaryFraction = dragFraction,
@@ -1799,7 +1800,7 @@ internal fun TimelineControlForTest(
 @Composable
 private fun TimelineControl(
     position: PlayerPosition,
-    bufferedPosition: Duration?,
+    cachedRanges: List<CachedRange>?,
     onSeek: (Duration) -> Unit,
     contentColor: Color,
     overrideBoundaryFraction: Float? = null,
@@ -1808,14 +1809,21 @@ private fun TimelineControl(
     val positionMillis = position.position.inWholeMilliseconds
     val durationMillis = duration?.inWholeMilliseconds ?: 0L
 
-    // 缓冲进度：已缓冲末端占全片的比例。数据来自后端上报的 PlayerBufferingState.bufferedPosition
-    // （BufferingChanged 事件），不是 PlayerPosition——位置事件不携带缓冲信息。
-    // 后端未上报（本地文件 / 该端无此指标）即不画，不臆造 0（与缓冲速度同一「能力缺席即隐藏」口径）。
-    val bufferedFraction = bufferedPosition
+    // 已缓存区间归一化为 [0,1] 比例。数据来自后端上报的 PlayerBufferingState.cachedRanges
+    // （BufferingChanged 事件），不是 PlayerPosition——位置事件不携带缓存信息。
+    // 后端未上报（本地文件 / 该端无此指标）即不画，不臆造空列表——「没有缓存」与「不知道有没有
+    // 缓存」是两回事（与缓冲速度同一「能力缺席即隐藏」口径）。
+    val cachedFractions = cachedRanges
         ?.takeIf { durationMillis > 0 }
-        ?.inWholeMilliseconds
-        ?.coerceIn(0L, durationMillis)
-        ?.let { it.toFloat() / durationMillis.toFloat() }
+        ?.mapNotNull { range ->
+            val start = range.start.inWholeMilliseconds.coerceIn(0L, durationMillis)
+            val end = range.end.inWholeMilliseconds.coerceIn(0L, durationMillis)
+            if (end > start) {
+                (start.toFloat() / durationMillis)..(end.toFloat() / durationMillis)
+            } else {
+                null
+            }
+        }
 
     // SliderState 的 valueRange 是构造期固定的，时长确定后需重建一次；用 key 让它随时长变化重建。
     val sliderState = remember(durationMillis) {
@@ -1853,7 +1861,7 @@ private fun TimelineControl(
             track = {
                 TimelineTrack(
                     boundaryFraction = boundaryFraction,
-                    bufferedFraction = bufferedFraction,
+                    cachedFractions = cachedFractions,
                 )
             },
         )
@@ -1897,7 +1905,7 @@ private fun TimelineControl(
 @Composable
 private fun TimelineTrack(
     boundaryFraction: Float,
-    bufferedFraction: Float?,
+    cachedFractions: List<ClosedFloatingPointRange<Float>>?,
 ) {
     // 三段配色直接取自 M3 SliderColors，不自定义色值：这是「与 Material 3 保持一致」的落点，
     // 主题换色时三段一起跟随。已缓存段介于两者之间——用 active 色降透明度，从而在
@@ -1953,10 +1961,11 @@ private fun TimelineTrack(
                 .subtractGap(gapStart, gapEnd),
             inactiveColor,
         )
-        // 中层：播放头右侧的缓存段。
-        if (bufferedFraction != null) {
+        // 中层：播放头右侧的缓存段。可有多段不连续（跳着看留下的缓存孤岛），
+        // 每段各自被 thumb 间隙切割——这一步无需按段特判，见 subtractGap。
+        if (cachedFractions != null) {
             drawSegments(
-                cachedSegmentsAheadOfPlayhead(listOf(0f..bufferedFraction), boundaryFractionPx)
+                cachedSegmentsAheadOfPlayhead(cachedFractions, boundaryFractionPx)
                     .subtractGap(gapStart, gapEnd),
                 cachedColor,
             )

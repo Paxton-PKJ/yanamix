@@ -13,6 +13,7 @@ import androidx.compose.ui.test.onRoot
 import kotlin.test.Test
 import kotlin.test.assertTrue
 import kotlin.time.Duration.Companion.seconds
+import me.paxton.yanamix.videoplayer.api.CachedRange
 import me.paxton.yanamix.videoplayer.api.PlayerBufferingState
 import me.paxton.yanamix.videoplayer.api.PlayerPosition
 import me.paxton.yanamix.videoplayer.api.PlayerState
@@ -64,22 +65,53 @@ class PlayerOverlayBufferedTrackWiringTest {
     }
 
     @Test
-    fun bufferedPositionReportedByTheBackendReachesTheTimeline() {
-        val withBuffer = renderPixels(
-            PlayerBufferingState(isBuffering = false, bufferedPosition = 60.seconds),
+    fun cachedRangesReportedByTheBackendReachTheTimeline() {
+        val withCache = renderPixels(
+            PlayerBufferingState(
+                isBuffering = false,
+                cachedRanges = listOf(CachedRange(20.seconds, 60.seconds)),
+            ),
         )
-        val withoutBuffer = renderPixels(
-            PlayerBufferingState(isBuffering = false, bufferedPosition = null),
+        val withoutCache = renderPixels(
+            PlayerBufferingState(isBuffering = false, cachedRanges = null),
         )
 
-        require(withBuffer.size == withoutBuffer.size && withBuffer.isNotEmpty()) {
+        require(withCache.size == withoutCache.size && withCache.isNotEmpty()) {
             "overlay render produced no comparable pixels"
         }
-        val differing = withBuffer.indices.count { withBuffer[it] != withoutBuffer[it] }
+        val differing = withCache.indices.count { withCache[it] != withoutCache[it] }
         assertTrue(
             differing > 0,
-            "reporting bufferedPosition via PlayerBufferingState changed nothing on screen; " +
+            "reporting cachedRanges via PlayerBufferingState changed nothing on screen; " +
                 "some layer between the overlay and the timeline is dropping it",
+        )
+    }
+
+    @Test
+    fun multipleDiscontiguousRangesReachTheTimelineDistinctly() {
+        // 单段与多段必须渲染出不同结果，否则说明中间层把区间压成了「末端」这一个标量
+        // （旧实现即如此），多段能力在链路上被悄悄丢弃。
+        val single = renderPixels(
+            PlayerBufferingState(
+                isBuffering = false,
+                cachedRanges = listOf(CachedRange(20.seconds, 80.seconds)),
+            ),
+        )
+        val islands = renderPixels(
+            PlayerBufferingState(
+                isBuffering = false,
+                cachedRanges = listOf(
+                    CachedRange(20.seconds, 40.seconds),
+                    CachedRange(60.seconds, 80.seconds),
+                ),
+            ),
+        )
+
+        val differing = single.indices.count { single[it] != islands[it] }
+        assertTrue(
+            differing > 0,
+            "two discontiguous cached ranges rendered identically to one continuous range; " +
+                "the gap between islands was lost somewhere between the API and the track",
         )
     }
 }

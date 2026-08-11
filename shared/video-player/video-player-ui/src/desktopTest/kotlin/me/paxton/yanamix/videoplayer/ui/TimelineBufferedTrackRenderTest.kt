@@ -14,6 +14,7 @@ import kotlin.test.Test
 import kotlin.test.assertTrue
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.seconds
+import me.paxton.yanamix.videoplayer.api.CachedRange
 import me.paxton.yanamix.videoplayer.api.PlayerPosition
 
 /**
@@ -30,6 +31,9 @@ import me.paxton.yanamix.videoplayer.api.PlayerPosition
 @OptIn(ExperimentalTestApi::class)
 class TimelineBufferedTrackRenderTest {
     private val widthDp = 400
+
+    /** 缓存覆盖 0–70s；播放头在 30s，故缓存段的可见范围是 30%–70%。 */
+    private val cachedTo70s = listOf(CachedRange(Duration.ZERO, 70.seconds))
 
     private class Frame(val pixels: IntArray, val width: Int, val height: Int) {
         fun column(fraction: Float): List<Int> {
@@ -55,14 +59,14 @@ class TimelineBufferedTrackRenderTest {
             (0 until width).filter { paintedRowsAt(it) >= 30 }
     }
 
-    private fun render(bufferedPosition: Duration?, dragFraction: Float? = null): Frame {
+    private fun render(cachedRanges: List<CachedRange>?, dragFraction: Float? = null): Frame {
         var frame: Frame? = null
         runComposeUiTest {
             setContent {
                 Box(Modifier.background(Color.Black).width(widthDp.dp)) {
                     TimelineControlForTest(
                         position = PlayerPosition(position = 30.seconds, duration = 100.seconds),
-                        bufferedPosition = bufferedPosition,
+                        cachedRanges = cachedRanges,
                         contentColor = Color.White,
                         dragFraction = dragFraction,
                     )
@@ -85,7 +89,7 @@ class TimelineBufferedTrackRenderTest {
 
     @Test
     fun bufferedTrackIsVisibleBetweenPlayheadAndBufferedEnd() {
-        val withBuffer = render(70.seconds)
+        val withBuffer = render(cachedTo70s)
         val withoutBuffer = render(null)
 
         // 缓冲区间内（30%~70%）必须出现差异——否则缓冲段没画出来或被完全遮住。
@@ -100,7 +104,7 @@ class TimelineBufferedTrackRenderTest {
 
     @Test
     fun bufferedTrackDoesNotPaintOverThePlayedSegment() {
-        val withBuffer = render(70.seconds)
+        val withBuffer = render(cachedTo70s)
         val withoutBuffer = render(null)
 
         // 已播放区间（0%~30%）必须逐像素一致：缓冲段不得覆盖已播放段。
@@ -115,7 +119,7 @@ class TimelineBufferedTrackRenderTest {
 
     @Test
     fun bufferedTrackDoesNotExtendBeyondTheBufferedEnd() {
-        val withBuffer = render(70.seconds)
+        val withBuffer = render(cachedTo70s)
         val withoutBuffer = render(null)
 
         // 未缓冲区间（>70%）必须一致：缓冲段不得越过已缓冲末端。
@@ -129,7 +133,7 @@ class TimelineBufferedTrackRenderTest {
 
     @Test
     fun bufferedTrackMatchesTheProgressBarThicknessAndAlignment() {
-        val withBuffer = render(70.seconds)
+        val withBuffer = render(cachedTo70s)
         val withoutBuffer = render(null)
 
         // 缓冲段占据的行 = 该列上发生变化的行号集合（即缓冲段的垂直范围与厚度）。
@@ -167,7 +171,7 @@ class TimelineBufferedTrackRenderTest {
     fun trackLeavesAGapOnBothSidesOfTheThumb() {
         // 本次修复的核心缺陷：M3 的 track 在 thumb 两侧留 6dp 间隙，而缓冲段是叠加在其上的自绘
         // roundRect，会直接从空隙中穿过（用户可见为灰条穿过滑块）。自绘 track 后间隙必须真实存在。
-        val frame = render(70.seconds)
+        val frame = render(cachedTo70s)
 
         // 不按固定比例采样：thumb 的落位按 M3 语义内缩半个 thumb 宽，硬编码比例会随该映射漂移。
         // 直接从渲染结果里找 thumb（其列高 44dp 远高于轨道 16dp），再检查它两侧是否真有空列。
@@ -192,8 +196,8 @@ class TimelineBufferedTrackRenderTest {
     @Test
     fun draggingCoversTheCachedSegmentInRealTime() {
         // 拖动时分界跟随手指而非真实播放头：拖到缓存段中部，其左侧应实时变为已播放色。
-        val idle = render(70.seconds)
-        val dragged = render(70.seconds, dragFraction = 0.55f)
+        val idle = render(cachedTo70s)
+        val dragged = render(cachedTo70s, dragFraction = 0.55f)
 
         assertTrue(
             columnDiff(idle, dragged, 0.45f) > 0,
@@ -211,7 +215,7 @@ class TimelineBufferedTrackRenderTest {
     @Test
     fun theGapMovesWithTheBoundaryWhileDragging() {
         // 间隙属于分界（拖动时即手指位置），不得停在真实播放头。
-        val dragged = render(70.seconds, dragFraction = 0.55f)
+        val dragged = render(cachedTo70s, dragFraction = 0.55f)
         val thumb = dragged.thumbColumns()
         assertTrue(thumb.isNotEmpty(), "playhead not found while dragging")
 
