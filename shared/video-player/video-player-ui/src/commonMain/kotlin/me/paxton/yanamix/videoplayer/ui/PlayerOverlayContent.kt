@@ -115,9 +115,13 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -191,9 +195,21 @@ private val PlayerMenuVerticalPadding = 8.dp
 
 // 缓冲段透明度：需低于 slider 的 active track（已播放）、高于其 inactive track（未缓冲），
 // 形成「已播放 > 已缓冲 > 未缓冲」三段递减的观感。
-// 缓冲段的粗细与横向范围不在此硬编码——直接取 SliderDefaults.Track 的实测边界（见 TimelineControl），
-// 因此 M3 的 track 规格随版本变化时无需同步任何常量。
 private const val BufferedTrackAlpha = 0.38f
+
+// 进度条轨道几何：取自 M3 SliderTokens 的实测值（material3 1.11.0-alpha07，反编译静态初始化段读出）。
+// 为什么必须在此定义而不是复用 M3：这三个量在 androidx.compose.material3.SliderKt 中全部是 private
+// —— ThumbTrackGapSize 来自 SliderTokens.ActiveHandleLeadingSpace(6dp)，TrackInsideCornerSize 是
+// 字面量 2dp，TrackHeight 来自 SliderTokens.InactiveTrackHeight(16dp)，外部无法取得。
+// 而缓冲段必须与 thumb 让开同样的间隙才不会从空隙中穿过（这正是自绘 track 的原因，见 TimelineTrack）。
+// 这些值由 TimelineBufferedTrackRenderTest 的像素断言守住：M3 规格变化导致不符时测试失败。
+private val TimelineTrackHeight = 16.dp
+private val TimelineThumbTrackGap = 6.dp
+private val TimelineTrackInsideCorner = 2.dp
+// thumb 尺寸同样取自 SliderTokens（HandleWidth=4dp / HandleHeight=44dp）。thumb 由本文件自绘
+// （见 TimelineControl 的 thumb 插槽说明），故需要显式声明这两个量。
+private val TimelineThumbWidth = 4.dp
+private val TimelineThumbHeight = 44.dp
 
 // 倍速调节范围与步进（grilling Q2/Q3/Q4 共识）：范围 0.25×–4.0×；收起态 +/- 按钮 0.1× 步进；
 // 展开轮盘 0.25× 档位。全部以「百分之一倍」的整数存储，避免 Float 反复累加导致的档位漂移。
@@ -1760,18 +1776,23 @@ internal fun PlaybackStateBanner(
 /**
  * 仅供测试使用的入口：离屏渲染进度条，验证缓冲段真实可见（见 desktopTest 的
  * TimelineBufferedTrackRenderTest）。产品代码不应调用。
+ *
+ * @param dragFraction 非 null 时模拟「正在拖动到该比例」，用于验证拖动期间的实时遮盖行为
+ * （真实拖动依赖手势，离屏渲染无法产生）。
  */
 @Composable
 internal fun TimelineControlForTest(
     position: PlayerPosition,
     bufferedPosition: Duration?,
     contentColor: Color,
+    dragFraction: Float? = null,
 ) {
     TimelineControl(
         position = position,
         bufferedPosition = bufferedPosition,
         onSeek = {},
         contentColor = contentColor,
+        overrideBoundaryFraction = dragFraction,
     )
 }
 
@@ -1781,6 +1802,7 @@ private fun TimelineControl(
     bufferedPosition: Duration?,
     onSeek: (Duration) -> Unit,
     contentColor: Color,
+    overrideBoundaryFraction: Float? = null,
 ) {
     val duration = position.duration
     val positionMillis = position.position.inWholeMilliseconds
@@ -1795,55 +1817,47 @@ private fun TimelineControl(
         ?.coerceIn(0L, durationMillis)
         ?.let { it.toFloat() / durationMillis.toFloat() }
 
-    // 已播放比例：缓冲段从这里起画，避免盖住进度条的已播放段。
-    val playedFraction = if (durationMillis > 0) {
-        (positionMillis.coerceIn(0L, durationMillis)).toFloat() / durationMillis.toFloat()
-    } else {
-        0f
-    }
-
     // SliderState 的 valueRange 是构造期固定的，时长确定后需重建一次；用 key 让它随时长变化重建。
     val sliderState = remember(durationMillis) {
         SliderState(value = positionMillis.toFloat(), valueRange = 0f..durationMillis.coerceAtLeast(1L).toFloat())
     }
     // 拖拽期间进来的位置事件不得把滑块拉回（拖动手感），松手后恢复跟随。
-    if (!sliderState.isDragging) {
-        LaunchedEffect(positionMillis) { sliderState.value = positionMillis.toFloat() }
+    // 直接赋值而非在 LaunchedEffect 里赋值：LaunchedEffect 的 body 在 composition 之后才执行，
+    // 会让 thumb 比同一帧算出的分界慢一帧——表现为竖线先动、间隙隔一帧才跟上。
+    if (!sliderState.isDragging && sliderState.value != positionMillis.toFloat()) {
+        sliderState.value = positionMillis.toFloat()
     }
     // 松手即发一次绝对精确 seek（mpv 会取消在途 seek 并跳到该点）。
     sliderState.onValueChangeFinished = { onSeek(sliderState.value.toLong().milliseconds) }
+
+    // 已播放 / 未播放的分界。**必须与 thumb 取自同一个源**（sliderState.coercedValueAsFraction），
+    // 否则两者相差一帧：竖线先动、间隙随后跟上。拖动期间该值即手指位置，因此拖动会实时遮盖
+    // 缓存段；非拖动期间它等于上面刚同步进去的播放位置。
+    val boundaryFraction = overrideBoundaryFraction ?: sliderState.coercedValueAsFraction
 
     Column {
         Slider(
             state = sliderState,
             enabled = durationMillis > 0,
-            // 缓冲段画在 track 插槽内：默认 track 的 inactive 段不透明，画在 Slider 之下会被完全
-            // 盖住（看不见）。这里先画默认 track（inactive + active），再叠加缓冲段。
+            // thumb 交给 track 插槽内的 Canvas 一起画，这里给一个空 thumb。
             //
-            // 两条几何纪律：
-            // 1. 粗细与进度条一致——Box 的尺寸由 SliderDefaults.Track 决定，matchParentSize 让
-            //    Canvas 拿到 track 的精确边界，因此直接用 size.height 作为缓冲段高度，不硬编码
-            //    dp（M3 的 track 厚度随版本变化，写死会与进度条粗细不符）。
-            // 2. 不覆盖已播放段——缓冲段只画「当前位置 → 已缓冲末端」这一区间，起点是播放头而非 0。
-            track = { state ->
-                Box {
-                    SliderDefaults.Track(sliderState = state, modifier = Modifier.fillMaxWidth())
-                    if (bufferedFraction != null && bufferedFraction > playedFraction) {
-                        Canvas(modifier = Modifier.matchParentSize()) {
-                            val start = size.width * playedFraction
-                            val end = size.width * bufferedFraction
-                            val radius = size.height / 2f
-                            drawRoundRect(
-                                color = contentColor.copy(alpha = BufferedTrackAlpha),
-                                topLeft = Offset(start, 0f),
-                                size = Size(end - start, size.height),
-                                cornerRadius = CornerRadius(radius, radius),
-                            )
-                        }
-                    }
-                }
+            // 为什么不能用 M3 的默认 thumb：它是 Slider 布局的一个子组件，落位经整数像素取整——
+            // 实测其重心恒为 299.5 / 300.5 / 301.5，delta 只会是 0 或 1。25 分钟的片长配约 1500px
+            // 宽的进度条时，播放 1 秒 thumb 才移动约 1px，取整后就是「每秒跳一格」；而同一��刻自绘
+            // 轨道的抗锯齿已在做亚像素过渡（同样条件下 +200ms 就有 36 个像素在变）。
+            // 把 thumb 画进 Canvas 后，它与轨道共用一套浮点坐标，亚像素精度一致。
+            //
+            // 仍保留 Slider 的 thumb 插槽（给一个不可见的占位）：thumb 的尺寸参与 Slider 的布局与
+            // 手势命中区域计算，直接传空会让可拖动区域塌陷。
+            thumb = { Spacer(Modifier.size(TimelineThumbWidth, TimelineThumbHeight)) },
+            track = {
+                TimelineTrack(
+                    boundaryFraction = boundaryFraction,
+                    bufferedFraction = bufferedFraction,
+                )
             },
         )
+
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -1860,6 +1874,136 @@ private fun TimelineControl(
             )
         }
     }
+}
+
+/**
+ * 进度条轨道与 thumb：已播放 / 未播放已缓存 / 未播放三段，thumb 两侧留出与 M3 一致的间隙。
+ *
+ * 为什么完全自绘而不复用 [SliderDefaults.Track] 与默认 thumb，有两个各自独立的原因：
+ *
+ * 1. **间隙对齐**：M3 的 default track 在 thumb 两侧留 6dp 间隙并给内侧端点加 2dp 圆角，但这两个
+ *    量在 SliderKt 中均为 private，外部无法对齐——把缓冲段叠加在 default track 之上时，缓冲段
+ *    必然从 thumb 两侧的空隙中穿过。
+ * 2. **亚像素精度**：M3 的默认 thumb 是 Slider 布局的子组件，落位经整数像素取整（实测其重心恒为
+ *    299.5/300.5/301.5，delta 只有 0 或 1）。长片配窄进度条时，播放 1 秒 thumb 才移动约 1px，
+ *    取整后表现为「每秒跳一格」。把 thumb 画进本 Canvas 后，它与轨道共用同一套浮点坐标，
+ *    与轨道的抗锯齿亚像素过渡一致。
+ *
+ * 交互仍由 [Slider] + [SliderState] 负责，这里只画像素，不自造手势。
+ *
+ * 分段方式是一次区间差集而非逐段特判（见 [subtractGap]）：无论未来缓存是一段还是多段不连续区间，
+ * 落在间隙内的部分统一被减掉，跨越间隙的段自然裂开。
+ */
+@Composable
+private fun TimelineTrack(
+    boundaryFraction: Float,
+    bufferedFraction: Float?,
+) {
+    // 三段配色直接取自 M3 SliderColors，不自定义色值：这是「与 Material 3 保持一致」的落点，
+    // 主题换色时三段一起跟随。已缓存段介于两者之间——用 active 色降透明度，从而在
+    // active（实心）与 inactive（暗）之间形成「已播放 > 已缓存 > 未缓存」的递减层次。
+    val sliderColors = SliderDefaults.colors()
+    val activeColor = sliderColors.activeTrackColor
+    val inactiveColor = sliderColors.inactiveTrackColor
+    val cachedColor = activeColor.copy(alpha = BufferedTrackAlpha)
+    val thumbColor = sliderColors.thumbColor
+
+    Canvas(
+        // 高度取 thumb 高（44dp）而非轨道高（16dp）：thumb 与轨道画在同一个 Canvas 里，
+        // 画布必须容得下更高的那个，否则 thumb 会被裁切。轨道在其中垂直居中。
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(TimelineThumbHeight),
+    ) {
+        val trackHeight = TimelineTrackHeight.toPx()
+        val trackTop = (size.height - trackHeight) / 2f
+        val outerRadius = trackHeight / 2f
+        val innerRadius = TimelineTrackInsideCorner.toPx()
+        val thumbWidth = TimelineThumbWidth.toPx()
+        // 分界的**像素**位置：与 thumb 同一套映射（内缩半个 thumb 宽），否则两者在轨道两端会分离。
+        val boundary = boundaryFraction.coerceIn(0f, 1f)
+        val boundaryPx = thumbWidth / 2f + boundary * (size.width - thumbWidth)
+        // 间隙与分界均换算成归一化坐标供区间差集使用；间隙是固定物理尺寸（dp），不随时长缩放。
+        val boundaryFractionPx = if (size.width > 0f) boundaryPx / size.width else 0f
+        val gapHalf = if (size.width > 0f) TimelineThumbTrackGap.toPx() / size.width else 0f
+        val gapStart = (boundaryFractionPx - gapHalf).coerceIn(0f, 1f)
+        val gapEnd = (boundaryFractionPx + gapHalf).coerceIn(0f, 1f)
+
+        fun drawSegments(segments: List<TrackSegment>, color: Color) {
+            segments.forEach { segment ->
+                val left = segment.start * size.width
+                val right = segment.end * size.width
+                // 极短段撑到 1px：缓存了却因不足 1px 而看不见，会造成「没缓存」的错觉。
+                val width = maxOf(right - left, 1f)
+                drawTrackSegment(
+                    color = color,
+                    left = left,
+                    top = trackTop,
+                    width = width,
+                    height = trackHeight,
+                    startRadius = if (segment.startIsInner) innerRadius else outerRadius,
+                    endRadius = if (segment.endIsInner) innerRadius else outerRadius,
+                )
+            }
+        }
+
+        // 底层：整条未缓冲轨道，被上面两层逐段覆盖。
+        drawSegments(
+            listOf(TrackSegment(0f, 1f, startIsInner = false, endIsInner = false))
+                .subtractGap(gapStart, gapEnd),
+            inactiveColor,
+        )
+        // 中层：播放头右侧的缓存段。
+        if (bufferedFraction != null) {
+            drawSegments(
+                cachedSegmentsAheadOfPlayhead(listOf(0f..bufferedFraction), boundaryFractionPx)
+                    .subtractGap(gapStart, gapEnd),
+                cachedColor,
+            )
+        }
+        // 顶层：已播放段。
+        if (boundaryFractionPx > 0f) {
+            drawSegments(
+                listOf(TrackSegment(0f, boundaryFractionPx, startIsInner = false, endIsInner = true))
+                    .subtractGap(gapStart, gapEnd),
+                activeColor,
+            )
+        }
+
+        // thumb：与轨道同一套浮点坐标，落位不取整（这是「逐秒跳格」的修复点，见本函数 KDoc）。
+        val thumbHeight = TimelineThumbHeight.toPx()
+        val thumbRadius = thumbWidth / 2f
+        drawRoundRect(
+            color = thumbColor,
+            topLeft = Offset(boundaryPx - thumbRadius, (size.height - thumbHeight) / 2f),
+            size = Size(thumbWidth, thumbHeight),
+            cornerRadius = CornerRadius(thumbRadius, thumbRadius),
+        )
+    }
+}
+
+/** 画一段轨道，左右端可分别使用不同圆角（外端全圆、内端小圆角，与 M3 default track 一致）。 */
+private fun DrawScope.drawTrackSegment(
+    color: Color,
+    left: Float,
+    top: Float,
+    width: Float,
+    height: Float,
+    startRadius: Float,
+    endRadius: Float,
+) {
+    val path = Path().apply {
+        addRoundRect(
+            RoundRect(
+                rect = Rect(offset = Offset(left, top), size = Size(width, height)),
+                topLeft = CornerRadius(startRadius, startRadius),
+                bottomLeft = CornerRadius(startRadius, startRadius),
+                topRight = CornerRadius(endRadius, endRadius),
+                bottomRight = CornerRadius(endRadius, endRadius),
+            ),
+        )
+    }
+    drawPath(path, color)
 }
 
 @Composable
