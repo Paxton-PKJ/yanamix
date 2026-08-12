@@ -49,7 +49,7 @@ class PlayerCacheSettingsRepositoryTest {
         val config = PlayerCacheConfig(
             forward = MemoryCacheSize.Mib1024,
             backward = MemoryCacheSize.Mib512,
-            diskLimit = DiskCacheLimit.Gib8,
+            diskLimit = DiskCacheLimit.Mib256,
         )
 
         repository.setConfig(config)
@@ -69,14 +69,47 @@ class PlayerCacheSettingsRepositoryTest {
     }
 
     @Test
-    fun sizesOutsideThePlatformChoicesAreRejected() = runTest {
-        // 桌面档位不含 32 MiB；即便存储里有该值（例如从移动端配置迁移过来）也不该被接受，
-        // 否则设置页会显示为"未选中任何项"。
-        val store = FakeSettingsStore()
-        store.values["player.cache.forward"] = MemoryCacheSize.Mib32.name
-        val repository = RealPlayerCacheSettingsRepository(store, PlayerCacheOptions.Desktop)
+    fun everyDeclaredChoiceIsAcceptedOnBothPlatforms() = runTest {
+        // 可选档位两端一致（平台差异只落在默认值上），因此任一档位在任一平台都必须被接受——
+        // 早期版本按平台收窄可选范围，导致移动端存的 64 MiB 在桌面被判为非法而回退默认，
+        // 设置页会显示成"没选中任何项"。这条断言守住该口径不被重新收窄。
+        listOf(PlayerCacheOptions.Desktop, PlayerCacheOptions.Mobile).forEach { options ->
+            MemoryCacheSize.entries.forEach { size ->
+                val store = FakeSettingsStore()
+                store.values["player.cache.forward"] = size.name
+                store.values["player.cache.backward"] = size.name
+                val repository = RealPlayerCacheSettingsRepository(store, options)
 
-        assertEquals(PlayerCacheOptions.Desktop.defaults.forward, repository.getConfig().forward)
+                val config = repository.getConfig()
+                assertEquals(size, config.forward, "forward $size was rejected")
+                assertEquals(size, config.backward, "backward $size was rejected")
+            }
+            DiskCacheLimit.entries.forEach { limit ->
+                val store = FakeSettingsStore()
+                store.values["player.cache.diskLimit"] = limit.name
+                val repository = RealPlayerCacheSettingsRepository(store, options)
+
+                assertEquals(limit, repository.getConfig().diskLimit, "disk limit $limit was rejected")
+            }
+        }
+    }
+
+    @Test
+    fun memoryChoicesDoubleFrom64MibTo1Gib() {
+        // 档位阶梯是产品明确要求（64 MB 起逐档翻倍至 1 GB）；写死期望值以免后续随手增删档位。
+        assertEquals(
+            listOf(64L, 128L, 256L, 512L, 1024L).map { it * 1024 * 1024 },
+            MemoryCacheSize.entries.map { it.bytes },
+        )
+    }
+
+    @Test
+    fun diskChoicesDoubleFrom256MibTo4Gib() {
+        // Off 不参与阶梯（无字节预算），其余档位 256 MB 起逐档翻倍至 4 GB。
+        assertEquals(
+            listOf(256L, 512L, 1024L, 2048L, 4096L).map { it * 1024 * 1024 },
+            DiskCacheLimit.entries.mapNotNull { it.bytes },
+        )
     }
 
     @Test

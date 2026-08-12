@@ -25,9 +25,13 @@ import org.koin.dsl.module
  * 实测确认：运行时关闭后已落盘部分**仍可 seek**（ranges 不变、回退零重新下载），
  * 即"停止继续落盘，已缓存内容不失效"。
  */
+/**
+ * 内存缓冲档位：64 MiB 起，逐档翻倍至 1 GiB。前向与后向共用同一阶梯（两端也共用），
+ * 平台差异只体现在 [PlayerCacheOptions.defaults] 的默认档位上。
+ *
+ * 档位值本身即字节数，避免展示层与写入层各算一次导致漂移。
+ */
 enum class MemoryCacheSize(val bytes: Long) {
-    /** 档位值本身即字节数，避免展示层与写入层各算一次导致漂移。 */
-    Mib32(32L * 1024 * 1024),
     Mib64(64L * 1024 * 1024),
     Mib128(128L * 1024 * 1024),
     Mib256(256L * 1024 * 1024),
@@ -35,13 +39,17 @@ enum class MemoryCacheSize(val bytes: Long) {
     Mib1024(1024L * 1024 * 1024),
 }
 
-/** 磁盘缓存上限档位。[Off] 表示不启用磁盘缓存（仅用内存缓存）。 */
+/**
+ * 磁盘缓存上限档位：256 MiB 起，逐档翻倍至 4 GiB。
+ * [Off] 表示不启用磁盘缓存（仅用内存缓存），其 [bytes] 为 null。
+ */
 enum class DiskCacheLimit(val bytes: Long?) {
     Off(null),
+    Mib256(256L * 1024 * 1024),
+    Mib512(512L * 1024 * 1024),
     Gib1(1L * 1024 * 1024 * 1024),
     Gib2(2L * 1024 * 1024 * 1024),
     Gib4(4L * 1024 * 1024 * 1024),
-    Gib8(8L * 1024 * 1024 * 1024),
 }
 
 data class PlayerCacheConfig(
@@ -51,21 +59,19 @@ data class PlayerCacheConfig(
 )
 
 /**
- * 各平台的默认档位与可选档位。
+ * 各平台的默认档位。
  *
- * 分平台不是无依据的特殊处理：Android 应用堆有硬上限，桌面没有——同一个 512 MiB 在桌面无感，
- * 在移动端可能直接 OOM。桌面默认沿用既有的 512/256 MiB（见 DesktopMediampPlatform 的说明），
+ * 可选档位两端一致（见 [MemoryCacheSize] / [DiskCacheLimit]），平台差异只落在**默认值**上：
+ * Android 应用堆有硬上限，桌面没有——同一个 512 MiB 在桌面无感，在移动端可能直接 OOM，
+ * 故移动端给更保守的默认值，但不限制用户上调（限制可选范围会挡住高配设备的合理需求）。
+ * 桌面默认沿用既有的 512/256 MiB（见 DesktopMediampPlatform 的说明），
  * Android 默认沿用 MediaMP 上游的移动端口径 128/64 MiB。
  */
 data class PlayerCacheOptions(
-    val forwardChoices: List<MemoryCacheSize>,
-    val backwardChoices: List<MemoryCacheSize>,
     val defaults: PlayerCacheConfig,
 ) {
     companion object {
         val Desktop = PlayerCacheOptions(
-            forwardChoices = listOf(MemoryCacheSize.Mib256, MemoryCacheSize.Mib512, MemoryCacheSize.Mib1024),
-            backwardChoices = listOf(MemoryCacheSize.Mib128, MemoryCacheSize.Mib256, MemoryCacheSize.Mib512),
             defaults = PlayerCacheConfig(
                 forward = MemoryCacheSize.Mib512,
                 backward = MemoryCacheSize.Mib256,
@@ -74,8 +80,6 @@ data class PlayerCacheOptions(
         )
 
         val Mobile = PlayerCacheOptions(
-            forwardChoices = listOf(MemoryCacheSize.Mib64, MemoryCacheSize.Mib128, MemoryCacheSize.Mib256),
-            backwardChoices = listOf(MemoryCacheSize.Mib32, MemoryCacheSize.Mib64, MemoryCacheSize.Mib128),
             defaults = PlayerCacheConfig(
                 forward = MemoryCacheSize.Mib128,
                 backward = MemoryCacheSize.Mib64,
@@ -98,7 +102,8 @@ interface PlayerCacheSettingsRepository {
  * 每项一个字符串键存于 [SettingsStore]；未知/损坏值回退平台默认（不伪造成功，仅在无效数据下
  * 取默认）；写入后经 SharedFlow 驱动 [observeConfig] 重新读取并发射。
  *
- * @param options 平台档位表。默认档位随平台不同（Android 内存约束更紧），由装配层下发。
+ * @param options 平台默认档位表。可选档位两端一致，仅默认值随平台不同（Android 内存约束更紧），
+ * 由装配层下发。
  */
 class RealPlayerCacheSettingsRepository(
     private val settingsStore: SettingsStore,
@@ -109,10 +114,10 @@ class RealPlayerCacheSettingsRepository(
 
     override suspend fun getConfig(): PlayerCacheConfig = PlayerCacheConfig(
         forward = settingsStore.readString(KEY_FORWARD)
-            ?.let { name -> options.forwardChoices.firstOrNull { it.name == name } }
+            ?.let { name -> MemoryCacheSize.entries.firstOrNull { it.name == name } }
             ?: options.defaults.forward,
         backward = settingsStore.readString(KEY_BACKWARD)
-            ?.let { name -> options.backwardChoices.firstOrNull { it.name == name } }
+            ?.let { name -> MemoryCacheSize.entries.firstOrNull { it.name == name } }
             ?: options.defaults.backward,
         diskLimit = settingsStore.readString(KEY_DISK_LIMIT)
             ?.let { name -> DiskCacheLimit.entries.firstOrNull { it.name == name } }
@@ -140,10 +145,10 @@ class RealPlayerCacheSettingsRepository(
 }
 
 /**
- * @param options 由应用入口按平台下发（桌面 / 移动端档位与默认值不同）。
+ * @param options 由应用入口按平台下发（桌面 / 移动端默认值不同）。
  */
 fun playerCacheSettingsModule(options: PlayerCacheOptions) = module {
-    // 档位表本身也注入：设置页要用它渲染可选项，与仓库读写用的是同一份，避免两处各写一份而漂移。
+    // 默认档位表本身也注入：设置页要用它渲染「默认值」标注，与仓库回退用的是同一份，避免两处漂移。
     single { options }
     single {
         RealPlayerCacheSettingsRepository(settingsStore = get<SettingsStore>(), options = options)
