@@ -64,7 +64,10 @@ import me.paxton.yanamix.data.danmaku.DanmakuUseCase
 import me.paxton.yanamix.platform.api.storage.TokenStore
 import me.paxton.yanamix.data.danmaku.danmakuModule
 import me.paxton.yanamix.data.player.PlayerBackendSettingsRepository
+import me.paxton.yanamix.data.player.PlayerCacheOptions
+import me.paxton.yanamix.data.player.PlayerCacheSettingsRepository
 import me.paxton.yanamix.data.player.playerBackendSettingsModule
+import me.paxton.yanamix.data.player.playerCacheSettingsModule
 import me.paxton.yanamix.data.player.PlayerInteractionSettingsRepository
 import me.paxton.yanamix.data.player.playerInteractionModule
 import me.paxton.yanamix.danmaku.source.dandanplay.dandanplayModule as dandanplayProviderModule
@@ -134,7 +137,7 @@ import me.paxton.yanamix.feature.settings.AggregationSettingsStateHolder
 import me.paxton.yanamix.feature.settings.appearance.AppearanceRoute
 import me.paxton.yanamix.feature.settings.appearance.AppearanceStateHolder
 import me.paxton.yanamix.feature.settings.PlayerInteractionSettingsRoute
-import me.paxton.yanamix.feature.settings.PlayerBackendSettingsRoute
+import me.paxton.yanamix.feature.settings.PlayerSettingsRoute
 import me.paxton.yanamix.feature.settings.DanmakuSettingsRoute
 import me.paxton.yanamix.feature.settings.DanmakuSettingsStateHolder
 import me.paxton.yanamix.feature.logviewer.LogViewerRoute
@@ -204,6 +207,9 @@ import org.koin.compose.getKoin
 import org.koin.compose.koinInject
 import org.koin.core.module.Module
 import org.koin.dsl.bind
+import me.paxton.yanamix.platform.api.file.AppFileSystem
+import me.paxton.yanamix.videoplayer.api.PlayerCacheSettings
+import me.paxton.yanamix.videoplayer.api.PlayerCacheSettingsProvider
 import org.koin.dsl.module
 
 val fakePlayerBackendModule: Module = mediaPlayerBackendModule { FakeMediaPlayerFactory() }
@@ -247,6 +253,30 @@ fun YanamixApp(
         danmakuModule,
         playerInteractionModule,
         playerBackendSettingsModule,
+        // 播放缓存档位按平台不同：Android 应用堆有硬上限，桌面没有——同一个 512 MiB 在桌面无感，
+        // 在移动端可能直接 OOM。这是有客观依据的平台差异，不是无依据的特殊处理。
+        playerCacheSettingsModule(
+            if (uiFormFactor == UiFormFactor.Desktop) PlayerCacheOptions.Desktop else PlayerCacheOptions.Mobile,
+        ),
+        // 把缓存设置以 api 层契约暴露给后端（后端模块不依赖 data 层）。用 provider 而非固定值：
+        // 缓存容量在播放器实例创建时写入 mpv，装配时取一次会让设置永远停留在启动时的值。
+        // 目录取平台应用缓存目录（Android 即应用私有目录），必须显式给——留空时 mpv 会记录
+        // `Failed to create file cache` 并静默退回内存缓存。
+        module {
+            single<PlayerCacheSettingsProvider> {
+                val cacheSettingsRepository = get<PlayerCacheSettingsRepository>()
+                val cacheRoot = get<AppFileSystem>().directories.cache.value
+                PlayerCacheSettingsProvider {
+                    val config = cacheSettingsRepository.getConfig()
+                    PlayerCacheSettings(
+                        forwardBytes = config.forward.bytes,
+                        backwardBytes = config.backward.bytes,
+                        diskLimitBytes = config.diskLimit.bytes,
+                        diskCacheDir = "$cacheRoot/yanamix-player-cache",
+                    )
+                }
+            }
+        },
         dandanplayProviderModule,
         dandanplayCompatibleModule,
     )
@@ -425,6 +455,9 @@ private fun AppShell(
     val danmakuSettingsRepository = koinInject<DanmakuSettingsRepository>()
     val playerInteractionSettingsRepository = koinInject<PlayerInteractionSettingsRepository>()
     val playerBackendSettingsRepository = koinInject<PlayerBackendSettingsRepository>()
+    val playerCacheSettingsRepository = koinInject<PlayerCacheSettingsRepository>()
+    // 平台档位表由应用入口按平台注册：Android 的内存档位与默认值低于桌面（移动端堆有硬上限）。
+    val playerCacheOptions = koinInject<PlayerCacheOptions>()
     val danmakuFontStore = koinInject<DanmakuFontStore>()
     val tokenStore = koinInject<TokenStore>()
     val appLogger = getKoin().getOrNull<AppLogger>()
@@ -1582,13 +1615,9 @@ private fun AppShell(
                                 onNavigateToInteraction = { nav.navigateTo(AppRoute.PlayerInteractionSettings) },
                                 onNavigateToDanmaku = { nav.navigateTo(AppRoute.DanmakuSettings) },
                                 onNavigateToAggregation = { nav.navigateTo(AppRoute.AggregationSettings) },
-                                // 播放器子页仅桌面提供（后端选择当前只在桌面装配了双后端；Android/TV
-                                // 后端固定 → 传 null，主页入口整行隐藏）。
-                                onNavigateToPlayerBackend = if (uiFormFactor == UiFormFactor.Desktop) {
-                                    { nav.navigateTo(AppRoute.PlayerBackendSettings) }
-                                } else {
-                                    null
-                                },
+                                // 播放器子页双端提供：播放缓存设置对两端都有意义；页内的「播放后端」
+                                // 分组仍仅桌面渲染（Android/TV 后端固定，见该 entry 的装配）。
+                                onNavigateToPlayerBackend = { nav.navigateTo(AppRoute.PlayerBackendSettings) },
                                 onNavigateToAbout = { nav.navigateTo(AppRoute.About) },
                                 onNavigateToLogViewer = { nav.navigateTo(AppRoute.LogViewer) },
                             )
@@ -1755,7 +1784,7 @@ private fun AppShell(
                             }
                         }
                     }
-                    // 播放器设置（桌面播放后端选择）：作为可入栈子页登记，从设置页进入（仅桌面注册入口）。
+                    // 播放器设置：后端选择（桌面独占分组）+ 播放缓存（双端）。可入栈子页，从设置页进入。
                     entry<AppRoute.PlayerBackendSettings> {
                         PageBackAction(
                             backLabel = AppRoute.PlayerBackendSettings.backLabel(strings) ?: strings.back,
@@ -1766,8 +1795,12 @@ private fun AppShell(
                             title = subPageTitlePlayerBackend(),
                         ) { backAwarePadding ->
                             Box(Modifier.fillMaxSize().padding(backAwarePadding)) {
-                                PlayerBackendSettingsRoute(
-                                    repository = playerBackendSettingsRepository,
+                                PlayerSettingsRoute(
+                                    // 后端分组仅桌面：Android/TV 后端固定，传 null 则整组不渲染。
+                                    backendRepository = playerBackendSettingsRepository
+                                        .takeIf { uiFormFactor == UiFormFactor.Desktop },
+                                    cacheRepository = playerCacheSettingsRepository,
+                                    cacheOptions = playerCacheOptions,
                                 )
                             }
                         }

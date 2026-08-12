@@ -4,8 +4,11 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 import me.paxton.yanamix.data.player.PlayerBackendChoice
 import me.paxton.yanamix.data.player.PlayerBackendSettingsRepository
+import me.paxton.yanamix.data.player.PlayerCacheOptions
+import me.paxton.yanamix.data.player.PlayerCacheSettingsRepository
 import me.paxton.yanamix.videoplayer.api.MediaPlayer
 import me.paxton.yanamix.videoplayer.api.MediaPlayerFactory
+import me.paxton.yanamix.videoplayer.api.PlayerCacheSettings
 import me.paxton.yanamix.videoplayer.api.PlayerCapabilities
 
 /**
@@ -24,10 +27,15 @@ import me.paxton.yanamix.videoplayer.api.PlayerCapabilities
  *   权威协商始终发生在 createPlayer 之后的 prepare()，最终播放不受影响。
  *
  * [overrideChoice] 为 `-Dyanamix.player.backend` 调试逃生口：显式设置时优先于应用内设置。
+ *
+ * [mediampFactoryFor] 每次创建时按当前缓存设置构造 MediaMP 工厂：缓存容量在 mpv 实例创建时写入，
+ * 因此与后端切换同为「下次进入播放页生效」。若在此处固定一个工厂实例，设置将永远停留在启动时的值。
  */
 class SettingsDrivenMediaPlayerFactory(
     private val repository: PlayerBackendSettingsRepository,
-    private val mediampFactory: MediaPlayerFactory,
+    private val cacheRepository: PlayerCacheSettingsRepository,
+    private val diskCacheDir: String,
+    private val mediampFactoryFor: (PlayerCacheSettings) -> MediaPlayerFactory,
     private val mpvFactory: MediaPlayerFactory,
     private val overrideChoice: PlayerBackendChoice?,
     private val onBackendActivated: (PlayerBackendChoice) -> Unit,
@@ -51,18 +59,40 @@ class SettingsDrivenMediaPlayerFactory(
     }
 
     override val capabilities: PlayerCapabilities
-        get() = factoryFor(choiceForCapabilities).capabilities
+        // capabilities 与缓存配置无关（前者是编解码/事件能力），故这里用默认缓存设置构造即可。
+        get() = factoryFor(choiceForCapabilities, defaultCacheSettings()).capabilities
 
     override suspend fun createPlayer(): MediaPlayer {
         val choice = overrideChoice ?: repository.getBackend()
         playerCreated = true
         choiceForCapabilities = choice
         onBackendActivated(choice)
-        return factoryFor(choice).createPlayer()
+        return factoryFor(choice, currentCacheSettings()).createPlayer()
     }
 
-    private fun factoryFor(choice: PlayerBackendChoice): MediaPlayerFactory = when (choice) {
-        PlayerBackendChoice.Mediamp -> mediampFactory
+    private suspend fun currentCacheSettings(): PlayerCacheSettings {
+        val config = cacheRepository.getConfig()
+        return PlayerCacheSettings(
+            forwardBytes = config.forward.bytes,
+            backwardBytes = config.backward.bytes,
+            diskLimitBytes = config.diskLimit.bytes,
+            // 目录必须显式给：留空时 mpv 记录 `Failed to create file cache` 并静默退回内存缓存。
+            diskCacheDir = diskCacheDir,
+        )
+    }
+
+    private fun defaultCacheSettings(): PlayerCacheSettings = PlayerCacheSettings(
+        forwardBytes = PlayerCacheOptions.Desktop.defaults.forward.bytes,
+        backwardBytes = PlayerCacheOptions.Desktop.defaults.backward.bytes,
+        diskLimitBytes = PlayerCacheOptions.Desktop.defaults.diskLimit.bytes,
+        diskCacheDir = diskCacheDir,
+    )
+
+    private fun factoryFor(
+        choice: PlayerBackendChoice,
+        cacheSettings: PlayerCacheSettings,
+    ): MediaPlayerFactory = when (choice) {
+        PlayerBackendChoice.Mediamp -> mediampFactoryFor(cacheSettings)
         PlayerBackendChoice.Mpv -> mpvFactory
     }
 }

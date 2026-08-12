@@ -6,14 +6,19 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import me.paxton.yanamix.videoplayer.api.MediaPlayer
 import me.paxton.yanamix.videoplayer.api.MediaPlayerFactory
+import me.paxton.yanamix.videoplayer.api.PlayerCacheSettings
 import org.openani.mediamp.mpv.MPVHandle
 import org.openani.mediamp.mpv.MPVLog
 import org.openani.mediamp.mpv.MpvMediampPlayer
 
-internal actual fun platformMediampMediaPlayerFactory(): MediaPlayerFactory {
+internal actual fun platformMediampMediaPlayerFactory(
+    cacheSettings: PlayerCacheSettings?,
+): MediaPlayerFactory {
     val osName = System.getProperty("os.name").orEmpty()
     return if ("windows" in osName.lowercase()) {
-        WindowsMediampMediaPlayerFactory()
+        WindowsMediampMediaPlayerFactory(
+            cacheSettings = cacheSettings ?: desktopDefaultCacheSettings(),
+        )
     } else {
         // 本阶段仅接入 Windows（任务范围）；MediaMP 自身具备 macOS/Linux 后端，未来平台接入时
         // 在此分支补充对应实现与 runtime 依赖即可，公共架构不变。
@@ -32,6 +37,7 @@ internal actual fun platformMediampMediaPlayerFactory(): MediaPlayerFactory {
  */
 internal class WindowsMediampMediaPlayerFactory(
     private val mainDispatcher: CoroutineDispatcher = Dispatchers.Main,
+    private val cacheSettings: PlayerCacheSettings = desktopDefaultCacheSettings(),
 ) : MediaPlayerFactory {
     override val capabilities = mediampWindowsCapabilities()
 
@@ -54,47 +60,59 @@ internal class WindowsMediampMediaPlayerFactory(
                     player.close()
                     error("MediaMP runtime rejected blend-subtitles=video.")
                 }
-                applyDesktopDemuxerCacheSizes(handle)
+                applyCacheSettings(handle, cacheSettings)
             }
         }
         return DesktopMediampMediaPlayer(
             mediamp = mediampPlayer,
             capabilities = capabilities,
+            diskCacheLimitBytes = cacheSettings.diskLimitBytes,
         )
     }
 }
 
 /**
- * 桌面端 demuxer 缓存容量覆盖。
+ * 桌面端缓存配置的默认值。仅在未经装配层下发设置时使用（测试、直接构造工厂）。
  *
- * MediaMP 对所有平台统一把前后向 demuxer 缓存压到 64 MiB，其源码注释写明动机是
- * 「defaults are too high for mobile devices」——该取舍面向移动端内存约束，对桌面端过紧：
- * 64 MiB 后向缓存在 20 Mbps 码率下只有约 26 秒，40 Mbps（4K）下约 13 秒，往回拖动超出该范围
- * 就会触发底层重新拉流（表现为"已经播过的部分往回拉要重新加载"）。
- *
- * 这里在桌面端放宽为前向 512 MiB / 后向 256 MiB。**这不是无依据的兜底或保护逻辑，而是修正一个
- * 面向其他平台的上游默认值**：mpv 自身的默认前向缓存本就远高于 64 MiB，`cache=auto` 与
- * `demuxer-seekable-cache=auto` 已启用（实测读回确认），缓存内回退本应无需重新下载。
- *
- * 容量取舍：后向 256 MiB 在 20 Mbps 下约可回退 1.7 分钟、10 Mbps 下约 3.4 分钟，覆盖"看漏一句
- * 往回拖"的实际用法；内存增量有上界且仅在长时间播放后才逼近，桌面端可接受。
- *
- * 仅桌面端应用：Android 走 backend-mpv，不经过本工厂，移动端的原始约束不受影响。
+ * 前后向容量为何要显式声明：MediaMP 对所有平台统一把前后向 demuxer 缓存压到 64 MiB，其源码
+ * 注释写明动机是「defaults are too high for mobile devices」——该取舍面向移动端内存约束，对
+ * 桌面端过紧：64 MiB 后向缓存在 20 Mbps 码率下只有约 26 秒，40 Mbps（4K）下约 13 秒，往回拖动
+ * 超出该范围就会触发底层重新拉流。**这不是无依据的兜底，而是修正一个面向其他平台的上游默认值**。
  */
-private fun applyDesktopDemuxerCacheSizes(handle: MPVHandle) {
+internal fun desktopDefaultCacheSettings(): PlayerCacheSettings = PlayerCacheSettings(
+    forwardBytes = 512L * 1024 * 1024,
+    backwardBytes = 256L * 1024 * 1024,
+    diskLimitBytes = null,
+    diskCacheDir = null,
+)
+
+/**
+ * 把缓存配置写进 mpv。
+ *
+ * 磁盘缓存（`cache-on-disk`）把包数据写临时文件而非内存，此后 `demuxer-max-bytes` 按 mpv 文档
+ * 只约束元数据（约 50 MB/小时媒体），因此"看过的内容不重新下载"的范围从内存容量放大到整片。
+ * 实测确认：开启后 seekable-ranges 与缓存内 seek 命中均不受影响，内存占用显著下降。
+ *
+ * `demuxer-cache-dir` 必须显式给：留空时 mpv 会记录 `[lavf] Failed to create file cache` 并
+ * 静默退回内存缓存（实测确认），是个不报错的坑。
+ */
+internal fun applyCacheSettings(handle: MPVHandle, settings: PlayerCacheSettings) {
     // 写失败不阻断播放（只是回退体验退回上游默认），但显式记录，不静默吞掉。
-    listOf(
-        "demuxer-max-bytes" to DESKTOP_DEMUXER_FORWARD_BYTES,
-        "demuxer-max-back-bytes" to DESKTOP_DEMUXER_BACK_BYTES,
-    ).forEach { (name, value) ->
-        if (!handle.setPropertyString(name, value.toString())) {
-            System.err.println("[Yanamix mediamp][warn] mpv rejected $name=$value; backward seek may re-buffer")
+    val properties = buildList {
+        add("demuxer-max-bytes" to settings.forwardBytes.toString())
+        add("demuxer-max-back-bytes" to settings.backwardBytes.toString())
+        val dir = settings.diskCacheDir
+        if (settings.diskLimitBytes != null && dir != null) {
+            add("demuxer-cache-dir" to dir)
+            add("cache-on-disk" to "yes")
+        }
+    }
+    properties.forEach { (name, value) ->
+        if (!handle.setPropertyString(name, value)) {
+            System.err.println("[Yanamix mediamp][warn] mpv rejected $name=$value; cache behaviour falls back to upstream defaults")
         }
     }
 }
-
-private const val DESKTOP_DEMUXER_FORWARD_BYTES = 512L * 1024 * 1024
-private const val DESKTOP_DEMUXER_BACK_BYTES = 256L * 1024 * 1024
 
 private val logBridgeInstalled = java.util.concurrent.atomic.AtomicBoolean(false)
 

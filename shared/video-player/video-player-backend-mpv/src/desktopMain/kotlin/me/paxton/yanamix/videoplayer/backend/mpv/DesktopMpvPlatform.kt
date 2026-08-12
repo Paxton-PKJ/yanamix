@@ -1,6 +1,8 @@
 package me.paxton.yanamix.videoplayer.backend.mpv
 
-internal actual fun platformMpvEngineFactory(): MpvEngineFactory {
+internal actual fun platformMpvEngineFactory(
+    @Suppress("UNUSED_PARAMETER") cacheSettings: me.paxton.yanamix.videoplayer.api.PlayerCacheSettings?,
+): MpvEngineFactory {
     val profile = desktopMpvRuntimeProfile(System.getProperty("os.name"))
     return when (profile.platform) {
         MpvRuntimePlatform.Windows -> WindowsMpvEngineFactory()

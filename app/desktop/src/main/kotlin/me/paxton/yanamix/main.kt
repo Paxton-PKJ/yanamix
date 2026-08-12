@@ -25,6 +25,7 @@ import me.paxton.yanamix.appshell.PlayerBackendDiagnosticsConfig
 import me.paxton.yanamix.appshell.YanamixApp
 import me.paxton.yanamix.data.player.PlayerBackendChoice
 import me.paxton.yanamix.data.player.PlayerBackendSettingsRepository
+import me.paxton.yanamix.data.player.PlayerCacheSettingsRepository
 import me.paxton.yanamix.datasource.emby.embyDatasourceModule
 import me.paxton.yanamix.platform.desktop.desktopPlatformModule
 import me.paxton.yanamix.player.SettingsDrivenMediaPlayerFactory
@@ -82,6 +83,20 @@ private fun resolveDesktopBackendOverride(): PlayerBackendChoice? {
     )
     return override
 }
+
+/**
+ * 播放器磁盘缓存目录。
+ *
+ * 必须显式提供：`demuxer-cache-dir` 留空时 mpv 会记录 `[lavf] Failed to create file cache` 并
+ * **静默**退回内存缓存（实测确认），磁盘缓存看似开启实则未生效。
+ *
+ * 放在系统临时目录下的固定子目录：缓存文件由 mpv 在媒体关闭时自行删除（`demuxer-cache-unlink-files`
+ * 默认 immediate，创建后即 unlink，进程崩溃也不会残留），无需应用侧清理。
+ */
+private fun desktopDiskCacheDir(): String =
+    java.nio.file.Path.of(System.getProperty("java.io.tmpdir"), "yanamix-player-cache")
+        .also { java.nio.file.Files.createDirectories(it) }
+        .toString()
 
 fun main() {
     // Java 18+ 起 stdout.encoding 与 file.encoding 解耦：Windows 上标准输出/错误流默认仍按控制台代码页
@@ -173,7 +188,9 @@ private fun launchDesktopApp() = application {
                 single<MediaPlayerFactory> {
                     SettingsDrivenMediaPlayerFactory(
                         repository = get<PlayerBackendSettingsRepository>(),
-                        mediampFactory = mediampMediaPlayerFactory(),
+                        cacheRepository = get<PlayerCacheSettingsRepository>(),
+                        diskCacheDir = desktopDiskCacheDir(),
+                        mediampFactoryFor = { settings -> mediampMediaPlayerFactory(settings) },
                         mpvFactory = MpvMediaPlayerFactory(),
                         overrideChoice = backendOverride,
                         onBackendActivated = { activeBackend = it },
