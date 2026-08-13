@@ -47,6 +47,11 @@
 - `null` = 该指标不可用（UI 不画）；**空列表 = 确实没有可 seek 的缓存**。两者语义不同，不可合并
 - 不新增 `supportsCachedRanges` 能力位：三端同为 mpv 且都能读该属性，恒 true 的标志属无依据抽象
 
+**多段支持不是预留而是刚需**（2026-08-12 实测补充）：跳跃访问 6 处后 `seekable-ranges` 实测累积
+到 **6 段并全部保留**，回访已缓存位置命中缓存、不重新下载，该岛就地向后延伸。区间列表按最近访问
+排序（当前所在岛恒在首位）。若沿用单端点 `bufferedPosition` 模型，这 6 段只能塌成 1 个数字。
+详见 `docs/spikes/memory-cache-pruning-and-seekable-ranges.md`。
+
 ### 2. 手写最小解析器，置于 `video-player-api`
 
 - 不引入 kotlinx.serialization：两个后端模块依赖极简（koin + coroutines + jna），为两个字段

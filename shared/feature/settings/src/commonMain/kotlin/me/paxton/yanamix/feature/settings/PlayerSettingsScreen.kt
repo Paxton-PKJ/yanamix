@@ -107,14 +107,16 @@ fun PlayerSettingsScreen(
             SettingsSectionHeader(
                 title = localizedAppText(simplifiedChinese = "播放缓存", english = "Playback cache"),
             )
+            SectionHint(
+                localizedAppText(
+                    simplifiedChinese = "切换后于下次进入播放页时生效，不影响正在进行的播放。",
+                    english = "Takes effect the next time you open the player; ongoing playback is not interrupted.",
+                ),
+            )
             // 本地化文案在此处取一次再传进纯 lambda：label / optionSummary 不是 @Composable，
             // 不能在其内部调用 localizedAppText。
             val offLabel = localizedAppText(simplifiedChinese = "不启用", english = "Off")
             val defaultLabel = localizedAppText(simplifiedChinese = "默认", english = "Default")
-            val takesEffectNextTime = localizedAppText(
-                simplifiedChinese = "下次进入播放页生效。",
-                english = "Takes effect next time you open the player.",
-            )
             val defaults = cacheOptions.defaults
             SettingsGroup {
                 entry { pad ->
@@ -123,7 +125,7 @@ fun PlayerSettingsScreen(
                         summary = localizedAppText(
                             simplifiedChinese = "尚未播放内容的预读量。",
                             english = "How much unplayed content to read ahead. ",
-                        ) + takesEffectNextTime,
+                        ),
                         options = MemoryCacheSize.entries,
                         selected = cacheConfig.forward,
                         label = { it.displayLabel() },
@@ -139,7 +141,7 @@ fun PlayerSettingsScreen(
                         summary = localizedAppText(
                             simplifiedChinese = "已播放内容的内存保留量。",
                             english = "How much already-played data stays in memory. ",
-                        ) + takesEffectNextTime,
+                        ),
                         options = MemoryCacheSize.entries,
                         selected = cacheConfig.backward,
                         label = { it.displayLabel() },
@@ -154,9 +156,9 @@ fun PlayerSettingsScreen(
                         title = localizedAppText(simplifiedChinese = "磁盘缓存上限", english = "Disk cache limit"),
                         summary = localizedAppText(
                             simplifiedChinese = "看过的部分写入临时文件，超出上限即停止写入，" +
-                                "已缓存内容仍有效。退出播放即销毁，",
+                                "已缓存内容仍有效。退出播放即销毁。",
                             english = "Temporarily caches watched parts up to the limit. Cache is cleared when playback ends. ",
-                        ) + takesEffectNextTime,
+                        ),
                         options = DiskCacheLimit.entries,
                         selected = cacheConfig.diskLimit,
                         label = { it.displayLabel(offLabel) },
