@@ -4,6 +4,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 import me.paxton.yanamix.data.player.PlayerBackendChoice
 import me.paxton.yanamix.data.player.PlayerBackendSettingsRepository
+import me.paxton.yanamix.data.player.PlayerCacheConfig
 import me.paxton.yanamix.data.player.PlayerCacheOptions
 import me.paxton.yanamix.data.player.PlayerCacheSettingsRepository
 import me.paxton.yanamix.videoplayer.api.MediaPlayer
@@ -70,21 +71,18 @@ class SettingsDrivenMediaPlayerFactory(
         return factoryFor(choice, currentCacheSettings()).createPlayer()
     }
 
-    private suspend fun currentCacheSettings(): PlayerCacheSettings {
-        val config = cacheRepository.getConfig()
-        return PlayerCacheSettings(
-            forwardBytes = config.forward.bytes,
-            backwardBytes = config.backward.bytes,
-            diskLimitBytes = config.diskLimit.bytes,
-            // 目录必须显式给：留空时 mpv 记录 `Failed to create file cache` 并静默退回内存缓存。
-            diskCacheDir = diskCacheDir,
-        )
-    }
+    private suspend fun currentCacheSettings(): PlayerCacheSettings =
+        cacheSettingsFrom(cacheRepository.getConfig())
 
-    private fun defaultCacheSettings(): PlayerCacheSettings = PlayerCacheSettings(
-        forwardBytes = PlayerCacheOptions.Desktop.defaults.forward.bytes,
-        backwardBytes = PlayerCacheOptions.Desktop.defaults.backward.bytes,
-        diskLimitBytes = PlayerCacheOptions.Desktop.defaults.diskLimit.bytes,
+    private fun defaultCacheSettings(): PlayerCacheSettings =
+        cacheSettingsFrom(PlayerCacheOptions.Desktop.defaults)
+
+    private fun cacheSettingsFrom(config: PlayerCacheConfig): PlayerCacheSettings = PlayerCacheSettings(
+        forwardDuration = config.forwardDuration.duration,
+        forwardCapacityBytes = config.forwardCapacity.bytes,
+        backwardCapacityBytes = config.backwardCapacity.bytes,
+        diskCacheEnabled = config.diskCacheEnabled,
+        // 目录必须显式给：留空时 mpv 记录 `Failed to create file cache` 并静默退回内存缓存。
         diskCacheDir = diskCacheDir,
     )
 
@@ -93,6 +91,7 @@ class SettingsDrivenMediaPlayerFactory(
         cacheSettings: PlayerCacheSettings,
     ): MediaPlayerFactory = when (choice) {
         PlayerBackendChoice.Mediamp -> mediampFactoryFor(cacheSettings)
+        // mpv（经典）后端与播放缓存设置脱钩，沿用其内置行为（ADR-0048 v2.0）。
         PlayerBackendChoice.Mpv -> mpvFactory
     }
 }

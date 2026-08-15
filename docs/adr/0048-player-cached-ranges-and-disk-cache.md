@@ -10,6 +10,7 @@
 |---|---|---|---|
 | 2026-08-12 | v1.0 | 初版 | 见下文 |
 | 2026-08-12 | v1.1 | 档位改为两端统一阶梯（内存 64 MB→1 GB、磁盘 256 MB→4 GB 逐档翻倍），三项交互由平铺 RadioButton 改为折叠下拉，并合并到「播放缓存」单一子标题下；说明文案由分组级小字拆进各行 summary | 产品要求；平台保护从"限制可选范围"改为"保守默认值"，详见「设置项」一节 |
+| 2026-08-15 | v2.0 | **按 mpv 原生 demuxer cache 模型重建缓存设置**：前向拆为「时长 `cache-secs`」＋「容量 `demuxer-max-bytes`」两个并列约束；新增 `demuxer-donate-buffer=no` 使前后向预算独立；磁盘缓存删除容量档位改为纯开关（`DiskCacheLimiter` / `parseFileCacheBytes` / `MediampDiskCacheLimitTest` 一并删除）；不再按码率折算任何参数、不实现任何应用侧缓存淘汰；缓存设置**仅对接 MediaMP 后端**，自构建 mpv 后端脱钩 | v1.x 把缓存建模成"前向/后向/磁盘三个独立池"，与 mpv 实际工作方式不符，多条假设经实测推翻。详见「v2.0：按 mpv 原生缓存模型重建」 |
 
 ## Context
 
@@ -37,6 +38,7 @@
 | 磁盘缓存**不损失** seekability | 开/关磁盘缓存对照：`seekable-ranges` 与 `debug-byte-level-seeks` 均一致，内存占用从 1154560 B 降至 83648 B |
 | 运行时禁用 `cache-on-disk` 后，**已落盘部分仍可 seek** | 禁用后连续三次前后向 seek，`low=0 byte=0`，ranges 不变 |
 | mpv **没有任何**限制磁盘缓存文件大小的选项 | 穷举手册全部 cache 相关选项：`cache` / `cache-on-disk` / `cache-pause{,-initial,-wait}` / `cache-secs` / `demuxer-cache-{dir,unlink-files,wait}` / `demuxer-seekable-cache`（其余 4 个为 gpu-shader/icc 无关项） |
+| mpv 的秒级缓冲选项**只作用于预读方向**，后向没有 | 秒级仅 `cache-secs` / `demuxer-readahead-secs` / `demuxer-hysteresis-secs`；后向唯一选项是 `demuxer-max-back-bytes`，不存在 `*-back-secs`。故前向可按时长、后向只能按容量（v2.0 保留该结论） |
 | `--demuxer-max-bytes` 在 `cache-on-disk=yes` 下只约束**元数据** | mpv 文档：元数据超限只裁元数据、**不裁缓存文件**；缓存文件 append-only，唯一回收时机是媒体关闭 |
 
 ## Decision
@@ -65,75 +67,193 @@
 `demuxer-cache-state` 无法 observe（NODE 属性）。MediaMP 侧复用既有 1s 轮询；裸 mpv 两端借
 `cache-speed` 的秒级属性通知作为采样点。均不新增轮询循环。
 
-### 4. 磁盘缓存 + 应用侧容量上限
+### 4. 磁盘缓存 ~~+ 应用侧容量上限~~（v2.0 修订）
 
 - 启用 `cache-on-disk` 并**显式**提供 `demuxer-cache-dir`（Android 用应用私有缓存目录）
-- 上限由应用侧实现（mpv 无此能力）：监控 `demuxer-cache-state/file-cache-bytes`，触达即
-  `cache-on-disk=no`
+- ~~上限由应用侧实现（mpv 无此能力）：监控 `demuxer-cache-state/file-cache-bytes`，触达即
+  `cache-on-disk=no`~~ **（已由 v2.0 废弃，理由见下文）**
 
-## 新增限制的完整说明（AGENTS.md 要求）
+## ~~新增限制的完整说明（AGENTS.md 要求）~~（v1.0–v1.1，已由 v2.0 移除）
 
-**限制**：磁盘缓存容量上限，默认 4 GB，可在设置中选择 256 MB / 512 MB / 1 / 2 / 4 GB 或关闭。
+> **已废弃（Superseded by v2.0）**。该方案基于两条后被推翻的认识：一是把 `file-cache-bytes`
+> （磁盘文件的**物理大小**）当作"有效缓存范围"的度量，二是把 `cache-on-disk` 当成一个有独立
+> 容量预算的二级缓存。实际上文件里仍有数据 ≠ 该位置仍可 seek——对应的 demuxer metadata 被 mpv
+> prune 后即失效；`cache-on-disk` 也只是改变 packet payload 的存储介质，缓存范围仍由同一个
+> demuxer cache 按前后向预算管理。原文保留于 git 历史，此处不再展开。
+> 取而代之的是「磁盘缓存只做开关」，见下文 v2.0 决策 4。
 
-**为什么必须有**：mpv 没有任何限制该文件大小的选项（见上表），缓存文件 append-only、只增不减，
-唯一回收时机是媒体关闭。不加这层判定，一集 4K 长片可无声写满用户磁盘。这不是"看起来更稳"的
-防御，而是补上底层缺失的必要边界。
+## v2.0：按 mpv 原生缓存模型重建
 
-**触发条件**：`file-cache-bytes >= 用户设定上限`。
+### 事实：mpv 只有一个 demuxer cache
 
-**动作与影响范围**：仅关闭 `cache-on-disk`，停止**新增**落盘。不中断播放、不清空已有缓存、
-不改变正常成功路径。已落盘部分仍可 seek（实测确认），内存缓存继续按前后向上限工作，进度条缓存段
-照常显示。
+v1.x 把缓存建模成"前向内存池 + 后向内存池 + 独立磁盘池"三套机制，这与 mpv 实际工作方式不符。
+真实结构是：
 
-**恢复时机**：下次 load 新媒体时重新启用——mpv 关闭媒体即删缓存文件，每集是全新预算。不按
-"文件缩小到阈值以下"恢复：append-only 决定了它不会缩小，那样等于永不恢复。
+```
+             mpv demuxer cache（唯一）
+                       │
+         ┌─────────────┴─────────────┐
+     metadata                  packet payload
+         │                            │
+        RAM              cache-on-disk=no  → RAM
+                         cache-on-disk=yes → 临时缓存文件
+```
 
-**可观测性**：触发时输出一条 info 日志，含实际用量与上限值。按产品决定不在 UI 打扰用户。
+`cache-on-disk` **只改变 packet payload 的存储介质**，元数据始终在内存，缓存范围仍由同一个
+demuxer cache 按下述预算管理。它不是独立的二级缓存，也没有独立容量语义。
 
-**可配置 / 可测试**：上限是构造参数而非硬编码常量，因此真实容量下的验证无需下载数 GB——
-`MediampDiskCacheLimitTest` 注入 512 KiB 阈值即可对真实 libmpv 验证触发与「触发后仍可 seek」。
-判定逻辑本身是纯函数 `DiskCacheLimiter`，边界由单测覆盖。
+### 参数映射（v2.0 最终口径）
 
-**风险**：上限判定挂在每秒一次的缓冲采样上，因此实际落盘量最多超出上限约「一秒的下载量」。
-考虑到上限档位以 GB 计，该误差可忽略；换取的是不新增任何轮询。
+| 设置项 | mpv 参数 | 语义 |
+|---|---|---|
+| 前向预读时长 | `cache-secs` | 当前播放位置之后最多预读多久 |
+| 前向缓存容量上限 | `demuxer-max-bytes` | 前向预读最多占用多少 packet cache |
+| 回退缓存容量 | `demuxer-max-back-bytes` | 已播放/历史数据的保留容量 |
+| 磁盘缓存 | `cache-on-disk`（+ 必填 `demuxer-cache-dir`） | 是否使用 mpv 原生 disk-backed cache |
+| —（固定下发） | `demuxer-donate-buffer=no` | 前后向预算相互独立 |
+
+**前向两项是并列约束、取先触达者**，mpv 文档明确 demuxer「stop reading additional packets as
+soon as **one of the limits** is reached」。因此：
+
+- `cache-secs` 本身已能限制低码率媒体的前向预读时长，**不需要**按媒体码率 × 时长去算
+  `demuxer-max-bytes`（v1.x 曾如此，已删除）。
+- `demuxer-max-bytes` 是**独立的内存资源保护上限**（默认 128 MiB），不是"为了保证一定缓存满
+  指定时长"而派生的值，也**不是整个 packet cache 的总预算**——它只约束前向。
+
+**为什么必须 `demuxer-donate-buffer=no`**：该选项默认 `yes`，此时后向可借用前向暂时空闲的预算
+（mpv 文档：「the back buffer may use memory up to the **sum** of the forward and back buffer
+options, minus the active size of the forward buffer」）。默认值下用户设的"回退 64 MB"实际会
+占到 64 + 128 MB，两个设置项互相串味、页面上的数字与实际占用对不上。置 `no` 后严格独立。
+
+### 被推翻的假设（均经实测）
+
+| 曾经的假设 | 实际情况 |
+|---|---|
+| 磁盘缓存是独立的二级缓存，有自己的容量预算 | 同一个 demuxer cache 换存储介质而已 |
+| `demuxer-max-bytes` 可作磁盘文件的容量上限 | 该模式下它约束的是内存中的元数据，与文件大小无关 |
+| 已写入磁盘的数据在本次播放内始终可 seek | 文件 append-only 增长，但 metadata 被 prune 后该段即不可 seek |
+| `demuxer-max-bytes` 是整个 packet cache 的总预算 | 它只约束**前向**；后向另有 `demuxer-max-back-bytes` |
+| 前向容量应按码率 × 时长折算，以保证缓存满指定时长 | 两者是并列约束取先触达者；折算属自造抽象，且码率随片源浮动 |
+| 后向 64 MB 就只占 64 MB | `donate-buffer` 默认 yes 时可占到前后向之和；须显式置 no |
+
+### 决策
+
+1. **不实现任何应用侧的缓存淘汰算法**。区间的创建 / 合并 / 淘汰、前后向空间调度一律交给 mpv。
+   应用侧只做三件事：下发参数、读取 `demuxer-cache-state`、如实显示。
+2. **不按码率折算任何参数**。`cache-secs` 与 `demuxer-max-bytes` 各自独立下发。
+3. **`demuxer-donate-buffer=no` 固定下发**，使两个方向的预算严格独立。
+4. **磁盘缓存只做开关，删除容量档位**。mpv 无任何限制该文件大小的选项，提供容量档位等于向用户
+   承诺 mpv 保证不了的行为。`DiskCacheLimiter` 及其单测、`MediampDiskCacheLimitTest` 一并删除。
+5. **进度条缓存段完全以 `seekable-ranges` 为准**。某段被 mpv 淘汰即从上报中消失，UI 同步取消显示；
+   **不**用磁盘文件物理大小、下载历史或客户端记录的 seek 历史推断。`parseFileCacheBytes` 已删除，
+   从源头杜绝该误用。
+6. **本阶段仅对接 MediaMP 后端**。自构建 mpv 后端（Android + 桌面经典）完全脱钩，沿用其自身内置
+   行为（桌面经典在 `windowsMpvInitialOptions` 显式声明 512/256 MiB；Android 不声明任何 demuxer
+   缓存选项、用 mpv 上游默认值），待 MediaMP 提供全平台 mpv 内核后统一接入——避免同一套设置在两个
+   后端上表现不一致。随之删除 `PlayerCacheSettingsProvider`（其唯一消费者即 backend-mpv）与
+   `androidMpvCacheOptions`。
+
+### 实测验证（2026-08-15）
+
+环境：真实 libmpv（Windows MediaMP runtime）＋本地 range server（必须走 HTTP：mpv 认为本地文件
+本就能瞬时 seek，**完全不维护 seekable 缓存**）。样片 600 秒 / 381 MB / 5.08 Mbps，
+产品默认档位（前向 2 分钟 + 128 MB / 回退 64 MB / 磁盘关闭）。
+
+**参数确实到达 native**（回读 mpv 属性）：`cache-secs=120`、`demuxer-max-bytes=134217728`、
+`demuxer-max-back-bytes=67108864`、`demuxer-donate-buffer=no`、`cache-on-disk=no`。
+
+线性播放稳定态——**时长档位先触达**（120 秒 × 5 Mbps ≈ 77 MiB < 128 MiB 容量上限）：
+
+```
+[play+2s]  fw=77.1 MiB  total=79.1 MiB  back=2.0 MiB   ranges=[0..121.97]
+[play+12s] fw=77.3 MiB  total=85.6 MiB  back=8.3 MiB   ranges=[0..131.97]
+[play+24s] fw=77.4 MiB  total=93.3 MiB  back=15.9 MiB  ranges=[0..143.97]
+```
+
+`fw-bytes` 恒定在 77 MiB（＝2 分钟的量）、区间末端始终领先播放位置 120 秒，二者互相印证。
+
+**后向预算独立生效**：`total - fw` 从 2.0 MiB 单调增长到 63.5 MiB 后**停在该值不再增长**，
+与 `demuxer-max-back-bytes=64 MiB` 吻合。若 `donate-buffer` 仍为默认 `yes`，此处会继续涨到
+前后向之和——这条数据即该选项生效的直接证据。
+
+**反复 seek 后旧缓存由 mpv 正常 prune**（跨 10 个位置来回跳转）：
+
+```
+[seek0@60s]  ranges(n=1)=[0..183.97]                          ← 与起始区间连成一段
+[seek1@180s] ranges(n=1)=[84..303.97]      total=141 MiB      ← 起点前移，旧数据被裁
+[seek3@420s] ranges(n=1)=[324..541.97]     total=141 MiB      ← 同上
+[seek5@120s] ranges(n=2)=[120..241.97], [504..599.98]         ← 两个孤岛共存
+[seek9@30s]  ranges(n=2)=[30..153.97], [504..599.98]
+```
+
+`total-bytes` 在整个 seek 序列中稳定在约 141 MiB（≈ 前向 77 + 后向 63）**不再增长**，区间起点
+随播放位置前移、超出预算的旧段被丢弃，段数在 1~2 之间波动而非无限累积——即 mpv 在预算压力下
+正常 prune。range server 侧全程仅 5 次 Range 请求，跳回已缓存位置未产生新请求。
+
+> 复现配方：`ffmpeg -f lavfi -i testsrc2=size=1280x720:rate=30 -t 600 -b:v 5M -g 60` 生成样片，
+> 配自实现 206 + `Content-Range` 的本地 range server（Python `SimpleHTTPRequestHandler`
+> **不支持** Range 请求，seek 会直接坏掉）。详见
+> `docs/spikes/memory-cache-pruning-and-seekable-ranges.md`。
+
+### 若将来仍需"磁盘容量上限"
+
+必须作为**独立功能**实现，不与 `cache-on-disk` 共用设置项或概念：由客户端自建稀疏临时文件、
+自行限容、自行管理生命周期（HTTP → 客户端缓存文件 → mpv）。只有这样才能保证"写满即停、
+此前写入内容始终有效、退出时统一删除"。届时新增独立设置项（如「临时播放缓存上限」）。
 
 ## 设置项
 
-「设置 → 播放器」由桌面独占页改为**双端共享页**，页内分组：
+「设置 → 播放器」页内分组：
 
 | 分组 | 可见性 | 内容 |
 |---|---|---|
 | 播放后端 | 仅桌面 | MediaMP / mpv（Android 后端固定，整组不渲染） |
-| 播放缓存 | 双端 | 内存前向 / 内存后向 / 磁盘上限，三行折叠下拉 |
+| 播放缓存 | 仅当**当前端的后端消费该设置**时 | 前向时长 / 前向容量 / 回退容量（折叠下拉）+ 磁盘缓存（开关） |
 
-**为什么三项合并在一个子标题下（v1.1）**：三者同属"缓存预算"这一件事，且生效时机完全一致
-（都在播放器实例创建时写入 mpv）。此前拆成「内存缓冲」+「磁盘缓存」两个子标题，读者需要
-在两处对照才能理解总预算。
+**可见性口径（v2.0）**：两个分组都按「当前端有没有后端消费它」渲染，缺席即整组隐藏——镜像项目
+既有的「能力缺席即隐藏」口径。缓存设置当前只由 MediaMP 后端消费，而 MediaMP 仅装配在桌面；
+Android/TV 走自构建 mpv 后端、沿用其内置缓存行为，此时渲染该分组等于给用户一组改了不生效的开关。
+实现上由装配层传 `cacheRepository = null` 控制（与既有的 `backendRepository` 同一模式），
+**UI 层本身完全平台无关**：待 MediaMP 提供全平台 mpv 内核、自构建后端下线后，装配处改传非 null
+即全端显示，UI 与状态层零改动。`PlayerSettingsScreenDesktopTest.cacheGroupIsAbsentWhenNoBackendConsumesIt`
+守住该口径。
 
-**为什么用折叠下拉而非平铺 RadioButton（v1.1）**：档位共 5+5+6＝16 项，平铺会把一页撑成
-16 行且当前值需要逐行扫描才能找到。折叠后每项一行、当前值常驻右侧。复用
-`YanamixDropdownSelectRow`（新增于 `ui/foundation`，基于既有 `YanamixDropdownMenu`）。
-少量档位且各项需要 summary 说明的场景（如播放后端）仍用 `YanamixSelectionRow`。
+**为什么四项合并在一个子标题下**：四者是同一个 demuxer cache 的不同约束维度（不是四个独立
+缓存池），且生效时机完全一致（都在播放器实例创建时写入 mpv）。
 
-**档位阶梯（v1.1）**：内存前后向 64 / 128 / 256 / 512 MB / 1 GB（64 MB 起逐档翻倍）；
-磁盘上限 256 / 512 MB / 1 / 2 / 4 GB（256 MB 起逐档翻倍）+「不启用」。
+**为什么用折叠下拉而非平铺 RadioButton（v1.1）**：前三项档位共 5+5+4＝14 项，平铺会把一组撑成
+14 行且当前值需要逐行扫描才能找到。折叠后每项一行、当前值常驻右侧。复用
+`YanamixDropdownSelectRow`。磁盘缓存只有开 / 关，用 `YanamixSwitchRow`；少量档位且各项需要
+summary 说明的场景（如播放后端）仍用 `YanamixSelectionRow`。
 
-**说明文案落在行上，不用分组级小字（v1.1）**：此前三项的说明是分组上方一整段，读者需自己把
-「前向 / 后向 / 磁盘」对应到下面哪一行。现拆进各行 `summary`，每行自解释。生效时机（本 ADR
-要求"页面文案明示"）三行都带——它对三项都成立，只写一行等于让另两行的用户去猜。
-`PlayerSettingsScreenDesktopTest` 守住"三行各有说明且都含生效时机"。
+**档位阶梯（v2.0）**：前向时长 30 秒 / 1 / 2 / 4 / 8 分钟；前向容量 64 / 128 / 256 / 512 MB /
+1 GB；回退容量 64 / 128 / 256 / 512 MB（均 64 MB 起逐档翻倍）；磁盘缓存**只有开 / 关**
+（~~v1.x 的 256 MB / 512 MB / 1 / 2 / 4 GB 容量档位已删除~~，理由见 v2.0 决策 4）。
 
-**前向 / 后向按 mpv 官方语义**：前向 = 尚未播放的预读（`demuxer-max-bytes`）；后向 = 已播放且
-仍保留在内存中的数据（`demuxer-max-back-bytes`，mpv 文档 "how much **past data** the demuxer is
-allowed to preserve"）。
+**产品默认值（v2.0）**：前向预读 2 分钟 / 前向容量 128 MB / 回退容量 64 MB / 磁盘缓存关闭。
+`PlayerCacheSettingsRepositoryTest.productDefaultsMatchTheAgreedCacheProfile` 写死该组合。
+
+**存储键随模型一并更新（v2.0）**：新键为 `player.cache.forwardSecs` / `forwardCapacity` /
+`backwardCapacity` / `diskEnabled`。旧键（`player.cache.forward` / `backward` / `diskLimit`）
+的值域是"前向字节容量 / 磁盘容量档位"，与新语义**不可换算**（前向现在是时长、磁盘现在是开关），
+沿用旧键会把旧值误读成新档位。旧键不再被读取，等同首次使用取平台默认——缓存设置无用户数据价值，
+不做迁移。`legacyKeysFromTheOldCacheModelAreIgnored` 守住该行为。
+
+**说明文案落在行上，不用分组级小字（v1.1）**：各项「控制什么」拆进各行 `summary`，每行自解释；
+「何时生效」是四项共有语义，放在分组级说一次。
+
+**文案不得承诺 mpv 保证不了的行为（v2.0）**：前向容量行必须写明"与预读时长取先触达者"——否则
+用户会把时长档位当硬保证；磁盘缓存行写"缓存范围仍由播放器管理"且**不得出现任何容量档位文案**。
+`PlayerSettingsScreenDesktopTest.cacheCopyDoesNotPromiseGuaranteesMpvCannotMake` 守住这两处。
 
 **平台差异从「收窄可选范围」改为「保守默认值」（v1.1）**：客观依据不变——Android 应用堆有硬上限，
-桌面没有，同一个 512 MiB 在桌面无感、在移动端可能直接 OOM。故桌面默认仍为 512/256 MiB（沿用既有值），
-移动端默认仍为 128/64 MiB（沿用 MediaMP 上游的移动端口径）。**改变的是可选范围**：v1.0 按平台裁剪
-可选档位（移动端最高 256 MiB），v1.1 两端提供同一份完整阶梯。理由是"移动端一律不给大档位"这条
-硬限制没有区分设备档次的依据——高配设备的合理需求被一并挡住；保守默认值已经覆盖了"用户不动设置
-就不会 OOM"这个真实风险，而上调是用户的显式选择。`PlayerCacheSettingsRepositoryTest`
-的 `everyDeclaredChoiceIsAcceptedOnBothPlatforms` 守住该口径。
+桌面没有。v2.0 下该差异落在**前向容量**上（移动端 64 MB / 桌面 128 MB）：容量才是内存占用的实际
+约束；前向**时长**两端同为 2 分钟，因为时长本身不决定内存占用，占用由容量兜住。可选档位两端一致，
+`PlayerCacheSettingsRepositoryTest.everyDeclaredChoiceIsAcceptedOnBothPlatforms` 守住该口径。
+
+**前向 / 后向按 mpv 官方语义**：前向 = 尚未播放的预读（`cache-secs` + `demuxer-max-bytes`）；
+后向 = 已播放且仍保留的数据（`demuxer-max-back-bytes`，mpv 文档 "how much **past data** the
+demuxer is allowed to preserve"）。
 
 **生效时机**：所有这些值在播放器实例创建时写入 mpv，因此与后端切换同为「**下次进入播放页生效**」。
 不做运行时热改：那会让"当前实例用的是哪个值"变得不可预期。页面文案明示该语义。
@@ -142,8 +262,12 @@ allowed to preserve"）。
 
 - 进度条缓存段现在表达的是「拖过去真的不会重新下载」，不再是猜测值
 - 支持多段不连续区间，跳着看留下的缓存孤岛可见
-- 同一集内看过的内容反复拖动不重新下载，范围从内存容量（约 1.7 分钟）放大到磁盘上限（默认 4 GB）
+- 设置项语义与 mpv 原生模型一一对应：用户看到的数字就是 mpv 收到的参数，无中间折算层
+- 应用侧不再有任何缓存淘汰 / 容量判定代码（v1.x 的 `DiskCacheLimiter` 链路整体删除），
+  该职责回到 mpv
 - 缓存文件在该集关闭时由 mpv 删除，**不跨集、不跨启动**。跨集持久缓存需要自建下载/缓存层
   （mpv 文档明确其缓存文件 "by design" 不可复用），属独立特性，不在本次范围
+- 自构建 mpv 后端与本设置系统脱钩，两个后端各自行为稳定、不再互相牵制；代价是 Android 端暂时
+  没有可调缓存设置，待 MediaMP 全平台内核接入后统一恢复
 - Android JNI 层新增 `getPropertyString`（此前只有 set 通道，读不到任何属性），native 侧按 mpv
   契约以 `mpv_free` 释放返回缓冲区

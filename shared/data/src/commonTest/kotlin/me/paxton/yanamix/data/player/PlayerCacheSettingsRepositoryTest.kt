@@ -2,6 +2,8 @@ package me.paxton.yanamix.data.player
 
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.time.Duration.Companion.minutes
+import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.test.runTest
 import me.paxton.yanamix.platform.api.storage.SettingsStore
 
@@ -35,11 +37,29 @@ class PlayerCacheSettingsRepositoryTest {
     }
 
     @Test
-    fun mobileDefaultsAreSmallerThanDesktop() {
-        // Android 应用堆有硬上限，桌面没有——同一个 512 MiB 在桌面无感、在移动端可能直接 OOM。
-        // 这条断言守住该平台差异不被后续改动抹平。
-        assertEquals(true, PlayerCacheOptions.Mobile.defaults.forward.bytes < PlayerCacheOptions.Desktop.defaults.forward.bytes)
-        assertEquals(true, PlayerCacheOptions.Mobile.defaults.backward.bytes < PlayerCacheOptions.Desktop.defaults.backward.bytes)
+    fun productDefaultsMatchTheAgreedCacheProfile() {
+        // 产品明确要求的默认档位：前向 2 分钟 / 前向容量 128 MB / 回退 64 MB / 磁盘缓存关闭。
+        // 写死期望值，避免后续随手改默认值而无人察觉。
+        val defaults = PlayerCacheOptions.Desktop.defaults
+        assertEquals(2.minutes, defaults.forwardDuration.duration)
+        assertEquals(128L * 1024 * 1024, defaults.forwardCapacity.bytes)
+        assertEquals(64L * 1024 * 1024, defaults.backwardCapacity.bytes)
+        assertEquals(false, defaults.diskCacheEnabled)
+    }
+
+    @Test
+    fun mobileForwardCapacityIsSmallerThanDesktop() {
+        // Android 应用堆有硬上限，桌面没有。前向**容量**是内存占用的实际约束，故移动端更保守；
+        // 前向**时长**两端一致（时长本身不决定内存占用，占用由容量兜住）。
+        assertEquals(
+            true,
+            PlayerCacheOptions.Mobile.defaults.forwardCapacity.bytes <
+                PlayerCacheOptions.Desktop.defaults.forwardCapacity.bytes,
+        )
+        assertEquals(
+            PlayerCacheOptions.Desktop.defaults.forwardDuration,
+            PlayerCacheOptions.Mobile.defaults.forwardDuration,
+        )
     }
 
     @Test
@@ -47,9 +67,10 @@ class PlayerCacheSettingsRepositoryTest {
         val store = FakeSettingsStore()
         val repository = RealPlayerCacheSettingsRepository(store, PlayerCacheOptions.Desktop)
         val config = PlayerCacheConfig(
-            forward = MemoryCacheSize.Mib1024,
-            backward = MemoryCacheSize.Mib512,
-            diskLimit = DiskCacheLimit.Mib256,
+            forwardDuration = ForwardCacheDuration.Min8,
+            forwardCapacity = ForwardCacheCapacity.Mib1024,
+            backwardCapacity = BackwardCacheCapacity.Mib512,
+            diskCacheEnabled = true,
         )
 
         repository.setConfig(config)
@@ -60,9 +81,23 @@ class PlayerCacheSettingsRepositoryTest {
     @Test
     fun unknownStoredValuesFallBackToDefaults() = runTest {
         val store = FakeSettingsStore()
-        store.values["player.cache.forward"] = "Mib99999"
-        store.values["player.cache.backward"] = ""
-        store.values["player.cache.diskLimit"] = "Gib999"
+        store.values["player.cache.forwardSecs"] = "Min99999"
+        store.values["player.cache.forwardCapacity"] = ""
+        store.values["player.cache.backwardCapacity"] = "Gib999"
+        store.values["player.cache.diskEnabled"] = "not-a-boolean"
+        val repository = RealPlayerCacheSettingsRepository(store, PlayerCacheOptions.Desktop)
+
+        assertEquals(PlayerCacheOptions.Desktop.defaults, repository.getConfig())
+    }
+
+    @Test
+    fun legacyKeysFromTheOldCacheModelAreIgnored() = runTest {
+        // v1.x 的键存的是"前向字节容量 / 磁盘容量档位"，与新语义不可换算（前向现在是时长，
+        // 磁盘现在是开关）。沿用旧键会把旧值误读成新档位，故新键名独立、旧键一律不读。
+        val store = FakeSettingsStore()
+        store.values["player.cache.forward"] = "Mib1024"
+        store.values["player.cache.backward"] = "Mib512"
+        store.values["player.cache.diskLimit"] = "Gib4"
         val repository = RealPlayerCacheSettingsRepository(store, PlayerCacheOptions.Desktop)
 
         assertEquals(PlayerCacheOptions.Desktop.defaults, repository.getConfig())
@@ -71,53 +106,49 @@ class PlayerCacheSettingsRepositoryTest {
     @Test
     fun everyDeclaredChoiceIsAcceptedOnBothPlatforms() = runTest {
         // 可选档位两端一致（平台差异只落在默认值上），因此任一档位在任一平台都必须被接受——
-        // 早期版本按平台收窄可选范围，导致移动端存的 64 MiB 在桌面被判为非法而回退默认，
+        // 早期版本按平台收窄可选范围，导致移动端存的值在桌面被判为非法而回退默认，
         // 设置页会显示成"没选中任何项"。这条断言守住该口径不被重新收窄。
         listOf(PlayerCacheOptions.Desktop, PlayerCacheOptions.Mobile).forEach { options ->
-            MemoryCacheSize.entries.forEach { size ->
+            ForwardCacheDuration.entries.forEach { duration ->
                 val store = FakeSettingsStore()
-                store.values["player.cache.forward"] = size.name
-                store.values["player.cache.backward"] = size.name
+                store.values["player.cache.forwardSecs"] = duration.name
                 val repository = RealPlayerCacheSettingsRepository(store, options)
-
-                val config = repository.getConfig()
-                assertEquals(size, config.forward, "forward $size was rejected")
-                assertEquals(size, config.backward, "backward $size was rejected")
+                assertEquals(duration, repository.getConfig().forwardDuration, "forward duration $duration was rejected")
             }
-            DiskCacheLimit.entries.forEach { limit ->
+            ForwardCacheCapacity.entries.forEach { capacity ->
                 val store = FakeSettingsStore()
-                store.values["player.cache.diskLimit"] = limit.name
+                store.values["player.cache.forwardCapacity"] = capacity.name
                 val repository = RealPlayerCacheSettingsRepository(store, options)
-
-                assertEquals(limit, repository.getConfig().diskLimit, "disk limit $limit was rejected")
+                assertEquals(capacity, repository.getConfig().forwardCapacity, "forward capacity $capacity was rejected")
+            }
+            BackwardCacheCapacity.entries.forEach { capacity ->
+                val store = FakeSettingsStore()
+                store.values["player.cache.backwardCapacity"] = capacity.name
+                val repository = RealPlayerCacheSettingsRepository(store, options)
+                assertEquals(capacity, repository.getConfig().backwardCapacity, "backward capacity $capacity was rejected")
             }
         }
     }
 
     @Test
-    fun memoryChoicesDoubleFrom64MibTo1Gib() {
-        // 档位阶梯是产品明确要求（64 MB 起逐档翻倍至 1 GB）；写死期望值以免后续随手增删档位。
+    fun forwardDurationLaddersFrom30SecondsTo8Minutes() {
+        assertEquals(
+            listOf(30.seconds, 1.minutes, 2.minutes, 4.minutes, 8.minutes),
+            ForwardCacheDuration.entries.map { it.duration },
+        )
+    }
+
+    @Test
+    fun capacityChoicesDoubleFrom64Mib() {
+        // 档位阶梯是产品要求（64 MB 起逐档翻倍）；写死期望值以免后续随手增删档位。
         assertEquals(
             listOf(64L, 128L, 256L, 512L, 1024L).map { it * 1024 * 1024 },
-            MemoryCacheSize.entries.map { it.bytes },
+            ForwardCacheCapacity.entries.map { it.bytes },
         )
-    }
-
-    @Test
-    fun diskChoicesDoubleFrom256MibTo4Gib() {
-        // Off 不参与阶梯（无字节预算），其余档位 256 MB 起逐档翻倍至 4 GB。
+        // 回退方向到 512 MB 为止：它保留的是历史数据，再大的档位没有实际使用场景。
         assertEquals(
-            listOf(256L, 512L, 1024L, 2048L, 4096L).map { it * 1024 * 1024 },
-            DiskCacheLimit.entries.mapNotNull { it.bytes },
+            listOf(64L, 128L, 256L, 512L).map { it * 1024 * 1024 },
+            BackwardCacheCapacity.entries.map { it.bytes },
         )
-    }
-
-    @Test
-    fun diskLimitOffMeansNoDiskCache() = runTest {
-        val store = FakeSettingsStore()
-        val repository = RealPlayerCacheSettingsRepository(store, PlayerCacheOptions.Desktop)
-        repository.setConfig(PlayerCacheOptions.Desktop.defaults.copy(diskLimit = DiskCacheLimit.Off))
-
-        assertEquals(null, repository.getConfig().diskLimit.bytes, "Off must carry no byte budget")
     }
 }

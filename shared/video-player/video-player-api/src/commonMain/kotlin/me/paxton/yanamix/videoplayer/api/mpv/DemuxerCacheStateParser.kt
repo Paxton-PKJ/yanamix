@@ -8,8 +8,13 @@ import me.paxton.yanamix.videoplayer.api.CachedRange
  *
  * 为什么手写而不引入序列化框架：该属性是 NODE 类型，**子路径不可读**——实测
  * `demuxer-cache-state/seekable-ranges`、`.../0/start` 等全部返回 null，只有整体读为字符串
- * 才拿得到内容（三端的 native 封装都只有字符串接口）。而这里只需要其中两个字段，为此给两个
+ * 才拿得到内容（三端的 native 封装都只有字符串接口）。而这里只需要其中一个字段，为此给两个
  * 后端模块各加一份序列化插件与依赖不成比例；本解析器只认自己要的键，mpv 增删其它字段不受影响。
+ *
+ * **只解析 `seekable-ranges`**：缓存显示完全以它为准（mpv 文档：「the buffered data that can
+ * actually be used for cached seeking」）。曾经存在的 `file-cache-bytes` 解析已删除——它是磁盘
+ * 缓存文件的**物理大小**，与"哪些位置仍可 seek"无关（文件里仍有数据 ≠ 该位置可 seek，对应的
+ * demuxer metadata 被 mpv prune 后即失效），保留它只会诱使调用方拿它推断缓存范围。
  *
  * 为什么必须按结构定位而不能全文搜键名：`demuxer-cache-state` 的 `ts-per-stream` 数组里
  * **含有与顶层同名的 `cache-end` / `reader-pts` 字段**（实测确认），全文正则会误匹配。
@@ -57,14 +62,6 @@ object DemuxerCacheStateParser {
         }
         return ranges
     }
-
-    /** 磁盘缓存文件已写入的字节数；未启用 `cache-on-disk` 时 mpv 不输出该键，返回 null。 */
-    fun parseFileCacheBytes(json: String?): Long? =
-        topLevelValueOf(json ?: return null, "file-cache-bytes")
-            ?.trim()
-            ?.toDoubleOrNull()
-            ?.takeIf { it.isFinite() && it >= 0.0 }
-            ?.toLong()
 
     /**
      * 取**顶层**某个键的值文本。只在嵌套深度 1（顶层对象的直接子键）上匹配键名，

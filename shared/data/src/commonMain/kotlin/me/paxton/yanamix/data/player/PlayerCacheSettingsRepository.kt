@@ -1,5 +1,8 @@
 package me.paxton.yanamix.data.player
 
+import kotlin.time.Duration
+import kotlin.time.Duration.Companion.minutes
+import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.flow
@@ -10,28 +13,39 @@ import org.koin.dsl.bind
 import org.koin.dsl.module
 
 /**
- * 播放缓存设置。
+ * 播放缓存设置。四项严格对应 mpv 原生 demuxer cache 的四个参数，**不是四个独立缓存池**：
  *
- * 三个量的语义按 mpv 官方口径，不要按直觉理解：
- * - **前向**（`demuxer-max-bytes`）＝尚未播放的预读缓冲，mpv 文档「how much the demuxer is
- *   allowed to buffer **ahead**」。
- * - **后向**（`demuxer-max-back-bytes`）＝已播放过、仍保留在内存里的数据，mpv 文档「how much
- *   **past data** the demuxer is allowed to preserve」；决定"往回拖多远还能秒开"。
- * - **磁盘缓存上限**＝`cache-on-disk` 写入的临时文件的容量上界。
+ * | 设置项 | mpv 参数 | 含义 |
+ * |---|---|---|
+ * | [ForwardCacheDuration] | `cache-secs` | 播放位置之后最多预读多久 |
+ * | [ForwardCacheCapacity] | `demuxer-max-bytes` | 前向预读最多占用多少 packet cache |
+ * | [BackwardCacheCapacity] | `demuxer-max-back-bytes` | 已播放的历史数据保留多少 |
+ * | `diskCacheEnabled` | `cache-on-disk` | packet payload 写临时文件而非内存 |
  *
- * 关于磁盘上限：mpv **没有任何**限制该文件大小的选项（已穷举其全部 14 个 cache 相关选项），
- * 缓存文件 append-only、只增不减，唯一回收时机是媒体关闭。因此上限只能由应用侧监控
- * `demuxer-cache-state/file-cache-bytes` 并在触达时关闭 `cache-on-disk` 来实现。
- * 实测确认：运行时关闭后已落盘部分**仍可 seek**（ranges 不变、回退零重新下载），
- * 即"停止继续落盘，已缓存内容不失效"。
+ * 前向的**时长与容量是并列约束**，取先触达者（mpv 文档：demuxer「stop reading additional packets
+ * as soon as one of the limits is reached」）——容量不是"为了保证缓存满指定时长"而按码率折算的
+ * 派生值，而是独立的内存资源保护上限。磁盘缓存只是换存储介质，无独立容量语义。
  */
+
 /**
- * 内存缓冲档位：64 MiB 起，逐档翻倍至 1 GiB。前向与后向共用同一阶梯（两端也共用），
- * 平台差异只体现在 [PlayerCacheOptions.defaults] 的默认档位上。
+ * 前向预读时长档位（`cache-secs`）。
  *
- * 档位值本身即字节数，避免展示层与写入层各算一次导致漂移。
+ * 30 秒起逐档翻倍到 8 分钟，另给 2 分钟这一档作为默认值（产品要求的默认前向预读时长）。
+ * 档位值即秒数，避免展示层与写入层各算一次导致漂移。
  */
-enum class MemoryCacheSize(val bytes: Long) {
+enum class ForwardCacheDuration(val duration: Duration) {
+    Sec30(30.seconds),
+    Min1(1.minutes),
+    Min2(2.minutes),
+    Min4(4.minutes),
+    Min8(8.minutes),
+}
+
+/**
+ * 前向缓存容量上限档位（`demuxer-max-bytes`）：64 MiB 起逐档翻倍至 1 GiB。
+ * 档位值本身即字节数。
+ */
+enum class ForwardCacheCapacity(val bytes: Long) {
     Mib64(64L * 1024 * 1024),
     Mib128(128L * 1024 * 1024),
     Mib256(256L * 1024 * 1024),
@@ -40,32 +54,31 @@ enum class MemoryCacheSize(val bytes: Long) {
 }
 
 /**
- * 磁盘缓存上限档位：256 MiB 起，逐档翻倍至 4 GiB。
- * [Off] 表示不启用磁盘缓存（仅用内存缓存），其 [bytes] 为 null。
+ * 回退缓存容量档位（`demuxer-max-back-bytes`）：64 MiB 起逐档翻倍至 512 MiB。
+ * 档位值本身即字节数。
  */
-enum class DiskCacheLimit(val bytes: Long?) {
-    Off(null),
+enum class BackwardCacheCapacity(val bytes: Long) {
+    Mib64(64L * 1024 * 1024),
+    Mib128(128L * 1024 * 1024),
     Mib256(256L * 1024 * 1024),
     Mib512(512L * 1024 * 1024),
-    Gib1(1L * 1024 * 1024 * 1024),
-    Gib2(2L * 1024 * 1024 * 1024),
-    Gib4(4L * 1024 * 1024 * 1024),
 }
 
 data class PlayerCacheConfig(
-    val forward: MemoryCacheSize,
-    val backward: MemoryCacheSize,
-    val diskLimit: DiskCacheLimit,
+    val forwardDuration: ForwardCacheDuration,
+    val forwardCapacity: ForwardCacheCapacity,
+    val backwardCapacity: BackwardCacheCapacity,
+    /** `cache-on-disk` 开关。mpv 无任何限制该临时文件大小的选项，故这里只有开 / 关，无容量语义。 */
+    val diskCacheEnabled: Boolean,
 )
 
 /**
  * 各平台的默认档位。
  *
- * 可选档位两端一致（见 [MemoryCacheSize] / [DiskCacheLimit]），平台差异只落在**默认值**上：
- * Android 应用堆有硬上限，桌面没有——同一个 512 MiB 在桌面无感，在移动端可能直接 OOM，
- * 故移动端给更保守的默认值，但不限制用户上调（限制可选范围会挡住高配设备的合理需求）。
- * 桌面默认沿用既有的 512/256 MiB（见 DesktopMediampPlatform 的说明），
- * Android 默认沿用 MediaMP 上游的移动端口径 128/64 MiB。
+ * 可选档位两端一致，平台差异只落在**默认值**上：Android 应用堆有硬上限、桌面没有，同一个
+ * 512 MiB 前向容量在桌面无感、在移动端可能直接 OOM，故移动端给更保守的容量默认值，但不限制
+ * 用户上调（收窄可选范围会挡住高配设备的合理需求）。
+ * 前向**时长**两端同为 2 分钟：时长本身不决定内存占用，占用由容量上限兜住。
  */
 data class PlayerCacheOptions(
     val defaults: PlayerCacheConfig,
@@ -73,17 +86,19 @@ data class PlayerCacheOptions(
     companion object {
         val Desktop = PlayerCacheOptions(
             defaults = PlayerCacheConfig(
-                forward = MemoryCacheSize.Mib512,
-                backward = MemoryCacheSize.Mib256,
-                diskLimit = DiskCacheLimit.Gib4,
+                forwardDuration = ForwardCacheDuration.Min2,
+                forwardCapacity = ForwardCacheCapacity.Mib128,
+                backwardCapacity = BackwardCacheCapacity.Mib64,
+                diskCacheEnabled = false,
             ),
         )
 
         val Mobile = PlayerCacheOptions(
             defaults = PlayerCacheConfig(
-                forward = MemoryCacheSize.Mib128,
-                backward = MemoryCacheSize.Mib64,
-                diskLimit = DiskCacheLimit.Gib4,
+                forwardDuration = ForwardCacheDuration.Min2,
+                forwardCapacity = ForwardCacheCapacity.Mib64,
+                backwardCapacity = BackwardCacheCapacity.Mib64,
+                diskCacheEnabled = false,
             ),
         )
     }
@@ -102,8 +117,11 @@ interface PlayerCacheSettingsRepository {
  * 每项一个字符串键存于 [SettingsStore]；未知/损坏值回退平台默认（不伪造成功，仅在无效数据下
  * 取默认）；写入后经 SharedFlow 驱动 [observeConfig] 重新读取并发射。
  *
- * @param options 平台默认档位表。可选档位两端一致，仅默认值随平台不同（Android 内存约束更紧），
- * 由装配层下发。
+ * 存储键随本次缓存模型重建一并更新（`player.cache.forwardSecs` 等）：旧键的值域是"前向字节容量 /
+ * 磁盘容量档位"，与新语义不可换算，沿用旧键会让旧值被误读成新档位。旧键不再被读取，等同于
+ * 首次使用取平台默认——缓存设置无用户数据价值，不做迁移。
+ *
+ * @param options 平台默认档位表，由装配层下发。
  */
 class RealPlayerCacheSettingsRepository(
     private val settingsStore: SettingsStore,
@@ -113,21 +131,24 @@ class RealPlayerCacheSettingsRepository(
     private val writes = MutableSharedFlow<Unit>(extraBufferCapacity = 64)
 
     override suspend fun getConfig(): PlayerCacheConfig = PlayerCacheConfig(
-        forward = settingsStore.readString(KEY_FORWARD)
-            ?.let { name -> MemoryCacheSize.entries.firstOrNull { it.name == name } }
-            ?: options.defaults.forward,
-        backward = settingsStore.readString(KEY_BACKWARD)
-            ?.let { name -> MemoryCacheSize.entries.firstOrNull { it.name == name } }
-            ?: options.defaults.backward,
-        diskLimit = settingsStore.readString(KEY_DISK_LIMIT)
-            ?.let { name -> DiskCacheLimit.entries.firstOrNull { it.name == name } }
-            ?: options.defaults.diskLimit,
+        forwardDuration = settingsStore.readString(KEY_FORWARD_DURATION)
+            ?.let { name -> ForwardCacheDuration.entries.firstOrNull { it.name == name } }
+            ?: options.defaults.forwardDuration,
+        forwardCapacity = settingsStore.readString(KEY_FORWARD_CAPACITY)
+            ?.let { name -> ForwardCacheCapacity.entries.firstOrNull { it.name == name } }
+            ?: options.defaults.forwardCapacity,
+        backwardCapacity = settingsStore.readString(KEY_BACKWARD_CAPACITY)
+            ?.let { name -> BackwardCacheCapacity.entries.firstOrNull { it.name == name } }
+            ?: options.defaults.backwardCapacity,
+        diskCacheEnabled = settingsStore.readBoolean(KEY_DISK_CACHE_ENABLED)
+            ?: options.defaults.diskCacheEnabled,
     )
 
     override suspend fun setConfig(config: PlayerCacheConfig) {
-        settingsStore.writeString(KEY_FORWARD, config.forward.name)
-        settingsStore.writeString(KEY_BACKWARD, config.backward.name)
-        settingsStore.writeString(KEY_DISK_LIMIT, config.diskLimit.name)
+        settingsStore.writeString(KEY_FORWARD_DURATION, config.forwardDuration.name)
+        settingsStore.writeString(KEY_FORWARD_CAPACITY, config.forwardCapacity.name)
+        settingsStore.writeString(KEY_BACKWARD_CAPACITY, config.backwardCapacity.name)
+        settingsStore.writeBoolean(KEY_DISK_CACHE_ENABLED, config.diskCacheEnabled)
         writes.tryEmit(Unit)
     }
 
@@ -138,9 +159,10 @@ class RealPlayerCacheSettingsRepository(
     }
 
     private companion object {
-        const val KEY_FORWARD = "player.cache.forward"
-        const val KEY_BACKWARD = "player.cache.backward"
-        const val KEY_DISK_LIMIT = "player.cache.diskLimit"
+        const val KEY_FORWARD_DURATION = "player.cache.forwardSecs"
+        const val KEY_FORWARD_CAPACITY = "player.cache.forwardCapacity"
+        const val KEY_BACKWARD_CAPACITY = "player.cache.backwardCapacity"
+        const val KEY_DISK_CACHE_ENABLED = "player.cache.diskEnabled"
     }
 }
 

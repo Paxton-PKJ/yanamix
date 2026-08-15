@@ -28,26 +28,20 @@ import me.paxton.yanamix.videoplayer.api.PlayerState
 import me.paxton.yanamix.videoplayer.api.PlayerSurfaceHandle
 import me.paxton.yanamix.videoplayer.api.PlayerSurfaceRequest
 import me.paxton.yanamix.videoplayer.api.PlaybackSpeed
-import me.paxton.yanamix.videoplayer.api.PlayerCacheSettings
 import me.paxton.yanamix.videoplayer.api.mpv.DemuxerCacheStateParser
-import me.paxton.yanamix.videoplayer.api.mpv.DiskCacheLimiter
 
 internal class AndroidMpvEngineFactory(
     private val nativeApiProvider: AndroidMpvNativeApiProvider = JniAndroidMpvNativeApiProvider(),
-    private val cacheSettings: PlayerCacheSettings? = null,
 ) : MpvEngineFactory {
     override val runtimeProfile: MpvRuntimeProfile = androidMpvRuntimeProfile()
 
-    override fun createEngine(): MpvEngine =
-        AndroidMpvEngine(nativeApiProvider = nativeApiProvider, cacheSettings = cacheSettings)
+    override fun createEngine(): MpvEngine = AndroidMpvEngine(nativeApiProvider = nativeApiProvider)
 }
 
 internal class AndroidMpvEngine(
     private val nativeApiProvider: AndroidMpvNativeApiProvider = JniAndroidMpvNativeApiProvider(),
     private val logSink: AndroidMpvLogSink = AndroidMpvLogSink.androidLog,
     private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
-    // 播放缓存配置（来自「设置 → 播放器」）。null＝用 mpv/上游默认值。
-    private val cacheSettings: PlayerCacheSettings? = null,
 ) : MpvEngine {
     private val eventFlow = MutableSharedFlow<MpvEngineEvent>()
     private val mutex = Mutex()
@@ -73,9 +67,6 @@ internal class AndroidMpvEngine(
     // 缓存区间（seekable-ranges）不在此保留：它是 NODE 属性，无法 observe，每次合成缓冲状态时
     // 现读现解析（见 readCachedRanges）。
     private var lastBufferingActive: Boolean = false
-    // 本次媒体是否已因超限关闭过磁盘落盘。mpv 关闭媒体即删除缓存文件，故每次 load 重置：
-    // 每集是全新预算。不按「文件缩小到阈值以下」恢复——缓存文件 append-only 不会缩小。
-    private var diskCacheDisabled: Boolean = false
     private var lastCacheSpeedBytesPerSec: Long? = null
 
     override val events: Flow<MpvEngineEvent> = eventFlow.asSharedFlow()
@@ -107,7 +98,7 @@ internal class AndroidMpvEngine(
 
         nativeApi = api
         handle = createdHandle
-        for ((name, value) in androidMpvInitialOptions() + androidMpvCacheOptions(cacheSettings)) {
+        for ((name, value) in androidMpvInitialOptions()) {
             val result = setOptionStringLocked(MpvEngineOperation.Initialize, name, value)
             if (result is MpvEngineResult.Failure) {
                 destroyFailedInitializationLocked(api, createdHandle)
@@ -122,11 +113,6 @@ internal class AndroidMpvEngine(
         if (initialized is MpvEngineResult.Failure) return@withLock initialized
         currentLoad = request
         fileLoaded = false
-        // 新媒体＝全新的磁盘缓存预算：mpv 在媒体关闭时删除缓存文件，上一集的用量不该拖累下一集。
-        if (diskCacheDisabled) {
-            diskCacheDisabled = false
-            nativeApi?.let { api -> api.setPropertyString(handle, "cache-on-disk", "yes") }
-        }
         pendingSeek = null
         if (activeSurfaceRef == 0L) {
             pendingLoad = request
@@ -480,36 +466,9 @@ internal class AndroidMpvEngine(
     private fun readCachedRanges(): List<CachedRange>? {
         val api = nativeApi ?: return null
         if (handle == 0L) return null
-        val cacheState = api.getPropertyString(handle, "demuxer-cache-state")
-        enforceDiskCacheLimit(api, cacheState)
-        return DemuxerCacheStateParser.parseSeekableRanges(cacheState)
-    }
-
-    /**
-     * 磁盘缓存上限：达到用户设定容量即停止继续落盘。判定与影响范围见 [DiskCacheLimiter]。
-     *
-     * 只关闭 `cache-on-disk`，不清缓存、不中断播放：已落盘部分仍可 seek（实测确认），
-     * 内存缓存继续按前后向上限工作，缓存段照常显示。仅日志留痕，不打扰用户。
-     * 恢复时机为下次 load 新媒体（mpv 关闭媒体即删缓存文件，每集是全新预算）。
-     */
-    private fun enforceDiskCacheLimit(api: AndroidMpvNativeApi, cacheState: String?) {
-        val used = DemuxerCacheStateParser.parseFileCacheBytes(cacheState)
-        if (!DiskCacheLimiter.shouldDisable(cacheSettings?.diskLimitBytes, used, diskCacheDisabled)) return
-        diskCacheDisabled = true
-        val result = api.setPropertyString(handle, "cache-on-disk", "no")
-        if (result == 0) {
-            Log.i(
-                "Yanamix mpv",
-                "disk cache limit reached ($used B >= ${cacheSettings?.diskLimitBytes} B); stopped writing " +
-                    "new data to disk. Already-cached content stays seekable and memory caching continues; " +
-                    "the limit resets on the next media load.",
-            )
-        } else {
-            Log.w(
-                "Yanamix mpv",
-                "disk cache limit reached but mpv rejected cache-on-disk=no; the cache file will keep growing",
-            )
-        }
+        return DemuxerCacheStateParser.parseSeekableRanges(
+            api.getPropertyString(handle, "demuxer-cache-state"),
+        )
     }
 
     private fun endFileEvent(event: AndroidMpvNativeEvent): MpvEngineEvent {
@@ -829,26 +788,6 @@ internal fun androidMpvInitialOptions(): List<Pair<String, String>> = buildList 
 }
 
 private data class AndroidLibassFont(val dir: String, val family: String)
-
-/**
- * 播放缓存选项。未下发配置（null）时返回空列表，保持 mpv/上游默认行为不变。
- *
- * 磁盘缓存必须同时给目录：`demuxer-cache-dir` 留空时 mpv 记录
- * `[lavf] Failed to create file cache` 并**静默**退回内存缓存（实测确认）。
- * Android 须传应用私有缓存目录（由装配层提供）。
- */
-internal fun androidMpvCacheOptions(settings: PlayerCacheSettings?): List<Pair<String, String>> {
-    if (settings == null) return emptyList()
-    return buildList {
-        add("demuxer-max-bytes" to settings.forwardBytes.toString())
-        add("demuxer-max-back-bytes" to settings.backwardBytes.toString())
-        val dir = settings.diskCacheDir
-        if (settings.diskLimitBytes != null && dir != null) {
-            add("demuxer-cache-dir" to dir)
-            add("cache-on-disk" to "yes")
-        }
-    }
-}
 
 // First readable Android system font, paired with the family name embedded in that file so libass can
 // select it once the directory is loaded as embedded memory fonts. Returns null when none are present,

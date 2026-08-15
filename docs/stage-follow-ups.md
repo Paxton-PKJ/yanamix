@@ -94,14 +94,40 @@
 
 ## 待分配阶段
 
-- [ ] 在待分配阶段补充：磁盘缓存设为「不启用」时，进度条缓存段在片子下完前不显示。原因：mpv
-  `demuxer-seekable-cache` 默认 `auto`，实测在 HTTP 直连片源上不维护可 seek 缓存，`seekable-ranges`
-  恒为 `[]`，直到整片下完（`eof-cached=true`）才报告区间。产品默认开启 4 GB 磁盘缓存，此时缓存段
-  实时可见且能表达多段孤岛（实测跳跃 6 处得 6 段），故不阻塞已交付的 ADR-0048；但用户手动关掉
-  磁盘缓存后缓存段会消失。候选解法：磁盘缓存关闭时显式下发 `demuxer-seekable-cache=yes`（实测
-  强制开启后 ranges 出现，但该配置下未观察到多段累积，需先查清是否与磁盘缓存组行为一致）。
-  落地前另需评估强制开启对内存占用的影响。证据见
+- [x] ~~在待分配阶段补充：磁盘缓存设为「不启用」时，进度条缓存段在片子下完前不显示~~。
+  **结论已更正（2026-08-15 实测）**：该现象与磁盘缓存开关无关，根因是 `seekable-ranges` 的末端
+  只能落在**已缓存的关键帧**上——当时的样片 10 秒只有 2 个关键帧（GOP 8.33 秒），故缓存到第二个
+  关键帧之前 ranges 恒为 `[]`。用 GOP 2 秒的样片复测：磁盘缓存**关闭**时 ranges 从第 2 秒起即
+  实时可见并持续更新，反复 seek 后也正常呈现多段孤岛。候选解法「强制 `demuxer-seekable-cache=yes`」
+  经实测**无效**（ranges 反而更晚出现），已废弃。见 ADR-0048 v2.0 与
   `docs/spikes/memory-cache-pruning-and-seekable-ranges.md`。
+- [ ] 在待分配阶段补充：MediaMP 提供全平台 mpv 内核后，把「设置 → 播放器 → 播放缓存」接入全部
+  平台并下线自构建 mpv 后端。原因：ADR-0048 v2.0 按 mpv 原生 demuxer cache 模型重建了该缓存
+  系统，本阶段仅对接 MediaMP 后端；自构建后端与设置项完全脱钩，各自沿用内置行为（桌面经典在
+  `windowsMpvInitialOptions` 显式声明 512/256 MiB；**Android 不声明任何 demuxer 缓存选项，用
+  mpv 上游默认值**），避免同一套设置在两个后端上表现不一致。接入时：装配处把
+  `PlayerSettingsRoute(cacheRepository = ...)` 改传非 null 即全端显示该分组（UI 与状态层平台
+  无关、零改动），并按 v2.0 口径下发 `cache-secs` / `demuxer-max-bytes` /
+  `demuxer-max-back-bytes` / `demuxer-donate-buffer=no` / `cache-on-disk`，**不要**重新引入
+  任何应用侧的缓存淘汰或容量上限逻辑。
+- [ ] 在待分配阶段评估：是否实现独立的 Session Disk Cache（客户端稀疏临时文件 + 自定义容量上限）。
+  原因：ADR-0048 v2.0 已确认 mpv `cache-on-disk` **无法**提供"写满即停、此前内容始终有效"的语义
+  （mpv 无任何限制该文件大小的选项；且文件里仍有数据 ≠ 该位置仍可 seek，metadata 被 prune 后即
+  失效），故磁盘缓存设置已改为纯开关。若产品仍需严格限容，须作为独立功能自建缓存层（HTTP →
+  客户端稀疏文件 → mpv），并使用独立的设置项（如「临时播放缓存上限」），**不得**与
+  `cache-on-disk` 共用概念。
+- [ ] 在待分配阶段验证：ADR-0048 v2.0 缓存重构的真机播放验收。验证：真实 Emby 流下前向预读时长
+  档位（30 秒~8 分钟）切换后进度条缓冲段的推进范围随之变化；高码率片源上前向容量档位先触达时
+  预读时长确实小于档位值且播放不卡；回退容量档位决定"往回拖多远仍不重新下载"；磁盘缓存开关
+  开启后内存占用显著下降而 seekable-ranges 不变；四项均在**下次进入播放页**时生效、不影响当前
+  播放。原因：本轮已用真实 libmpv + 本地 range server 完成参数映射回读与缓存行为实测（见
+  ADR-0048 v2.0「实测验证」），但真实 Emby 流的网络波动、真实码率与长时间播放的内存曲线需真机确认。
+- [ ] 在待分配阶段补充：修复 `SettingsScreenDesktopTest.everySettingsHomeEntryDisplaysAUniformLeadingIcon`
+  的陈旧断言。该用例硬编码 `assertEquals(10, iconBounds.size)`，而 `SettingsHomeEntry` 现有 12 项
+  （新增 LogViewer / Aggregation 等时未同步）。**属既有失败，非 ADR-0048 v2.0 缓存重构引入**——
+  已切回干净 HEAD 单跑复现（同样 `expected:<10> but was:<12>`）。修复方向：断言
+  `SettingsHomeEntry.entries.size` 本身，或去掉数量断言只保留"每个入口图标均为 24dp"的原始意图
+  （数量由枚举定义即可，再写死一遍等于每加一项都要改测试）。
 - [ ] 在待分配阶段补充：恢复 Linux libmpv native runtime sourcing、surface binding 决策、packaging 与真实播放验证。原因：Stage 6 当前按 ADR-0018 暂不提供 Linux runtime，也不做 Linux 测试，但 Linux 仍是长期目标平台。
 - [ ] 在待分配阶段补充：实现 Emby 服务器备选线路的手动切换 / 自动故障切换和诊断展示。原因：Stage 8 当前只完成添加服务器弹窗、登录请求和持久化契约，媒体读取与播放链路仍使用主线路；线路切换需要单独定义 data/datasource 网络策略、错误分类和可观测信息。
 - [ ] 在待分配阶段复查：进出播放器视频区一帧白闪（Compose Desktop heavyweight interop 洞清屏色）。原因：进入切入 / 退出切走的瞬间，SwingPanel（mpv `--wid` heavyweight Canvas）的 interop hole 在 peer 挂载/卸载的单帧露出 Skiko GPU 合成清屏白。已用视觉诊断逐层证伪：Canvas peer 背景（红诊断不变红）、SwingPanel interop background（绿诊断中间仍白）、SkiaLayer AWT 背景（设黑无效）、顶层 Window 背景（页面边缘为黑、白只在洞矩形内）、Compose 层背景（都填不进洞）。白锁定在 Skiko GPU 层 interop 洞清屏，所有应用层（AWT/Compose）入口都够不着；无进出动画。继续深挖 Skiko 内部反射改清屏色风险高、跨版本极脆弱、回报低（仅消除一帧、不影响功能），暂记为已知限制。待 Compose Multiplatform 升级（当前 1.11.1）后复查是否提供 interop 洞背景/清屏色公开 API，或改为 SwingPanel 常驻复用（不随页面进出创建/销毁）规避切换帧挖洞。见 `docs/fix-reports/stage-6-fullscreen-enter-no-flash-no-white.md`。注：该问题仅存在于 mpv `--wid` 后端路径；MediaMP Compose 画布后端（feature/windows-mediamp-mpv 起为桌面默认）视频在 Compose 树内、无 interop 洞，天然无此白闪。

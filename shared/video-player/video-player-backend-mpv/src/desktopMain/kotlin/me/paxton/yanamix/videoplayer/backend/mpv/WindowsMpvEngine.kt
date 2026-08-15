@@ -938,7 +938,9 @@ internal fun windowsMpvInitialOptions(): List<Pair<String, String>> = listOf(
     // mpv 上游默认的后向缓存偏小，网络流回退超出该范围即触发底层重新下载。这里显式声明容量，
     // 不依赖上游默认值随版本漂移。后向 256 MiB 在 20 Mbps 下约可回退 1.7 分钟、10 Mbps 下约 3.4
     // 分钟，覆盖"看漏一句往回拖"的实际用法；内存增量有上界，仅长时间播放后才逼近。
-    // 与 backend-mediamp 的 applyDesktopDemuxerCacheSizes 保持同一口径（两后端行为一致）。
+    //
+    // **本后端不接受「设置 → 播放器 → 播放缓存」下发**（ADR-0048 v2.0）：那套设置只对接 MediaMP
+    // 后端。这里的值是本后端自己的内置行为，早于该设置系统存在，不随设置变化。
     "demuxer-max-bytes" to "${512L * 1024 * 1024}",
     "demuxer-max-back-bytes" to "${256L * 1024 * 1024}",
     "pause" to "yes",

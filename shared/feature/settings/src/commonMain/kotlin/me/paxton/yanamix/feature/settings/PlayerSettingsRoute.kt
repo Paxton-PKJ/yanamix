@@ -7,19 +7,22 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import me.paxton.yanamix.data.player.PlayerBackendChoice
 import me.paxton.yanamix.data.player.PlayerBackendSettingsRepository
+import me.paxton.yanamix.data.player.PlayerCacheConfig
 import me.paxton.yanamix.data.player.PlayerCacheOptions
 import me.paxton.yanamix.data.player.PlayerCacheSettingsRepository
 
 /**
- * 「播放器」子页装配。
+ * 「播放器」子页装配。两个分组各自按「当前端有没有后端消费它」决定是否渲染，缺席即整组隐藏
+ * （镜像既有的「能力缺席即隐藏」口径），不渲染改了不生效的控件。
  *
- * @param backendRepository null＝该平台未装配多后端（Android/TV 后端固定），此时不显示后端分组。
- * @param cacheOptions 平台档位表：Android 的内存档位与默认值低于桌面（移动端堆有硬上限）。
+ * @param backendRepository null＝该平台未装配多后端（Android/TV 后端固定），不显示后端分组。
+ * @param cacheRepository null＝该平台的后端不消费播放缓存设置（自构建 mpv 后端沿用其内置行为，
+ * 见 ADR-0048 v2.0），不显示缓存分组。待 MediaMP 提供全平台 mpv 内核后两端都传非 null。
  */
 @Composable
 fun PlayerSettingsRoute(
     backendRepository: PlayerBackendSettingsRepository?,
-    cacheRepository: PlayerCacheSettingsRepository,
+    cacheRepository: PlayerCacheSettingsRepository?,
     cacheOptions: PlayerCacheOptions,
 ) {
     val scope = rememberCoroutineScope()
@@ -27,9 +30,9 @@ fun PlayerSettingsRoute(
         backendRepository?.let { PlayerBackendSettingsStateHolder(it, scope) }
     }
     val cacheHolder = remember(cacheRepository, cacheOptions) {
-        PlayerCacheSettingsStateHolder(cacheRepository, cacheOptions, scope)
+        cacheRepository?.let { PlayerCacheSettingsStateHolder(it, cacheOptions, scope) }
     }
-    val cacheConfig by cacheHolder.config.collectAsState()
+    val cacheConfig: PlayerCacheConfig? = cacheHolder?.config?.collectAsState()?.value
     val backend: PlayerBackendChoice? = backendHolder?.backend?.collectAsState()?.value
 
     PlayerSettingsScreen(
@@ -37,8 +40,9 @@ fun PlayerSettingsRoute(
         onBackendSelected = { choice -> backendHolder?.select(choice) },
         cacheConfig = cacheConfig,
         cacheOptions = cacheOptions,
-        onForwardSelected = cacheHolder::selectForward,
-        onBackwardSelected = cacheHolder::selectBackward,
-        onDiskLimitSelected = cacheHolder::selectDiskLimit,
+        onForwardDurationSelected = { cacheHolder?.selectForwardDuration(it) },
+        onForwardCapacitySelected = { cacheHolder?.selectForwardCapacity(it) },
+        onBackwardCapacitySelected = { cacheHolder?.selectBackwardCapacity(it) },
+        onDiskCacheEnabledChange = { cacheHolder?.setDiskCacheEnabled(it) },
     )
 }

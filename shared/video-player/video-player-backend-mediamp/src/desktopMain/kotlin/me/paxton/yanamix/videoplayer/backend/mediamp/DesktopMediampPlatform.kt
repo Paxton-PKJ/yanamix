@@ -1,6 +1,8 @@
 package me.paxton.yanamix.videoplayer.backend.mediamp
 
 import kotlin.coroutines.EmptyCoroutineContext
+import kotlin.time.DurationUnit
+import kotlin.time.Duration.Companion.minutes
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -66,7 +68,6 @@ internal class WindowsMediampMediaPlayerFactory(
         return DesktopMediampMediaPlayer(
             mediamp = mediampPlayer,
             capabilities = capabilities,
-            diskCacheLimitBytes = cacheSettings.diskLimitBytes,
         )
     }
 }
@@ -74,24 +75,37 @@ internal class WindowsMediampMediaPlayerFactory(
 /**
  * 桌面端缓存配置的默认值。仅在未经装配层下发设置时使用（测试、直接构造工厂）。
  *
- * 前后向容量为何要显式声明：MediaMP 对所有平台统一把前后向 demuxer 缓存压到 64 MiB，其源码
- * 注释写明动机是「defaults are too high for mobile devices」——该取舍面向移动端内存约束，对
- * 桌面端过紧：64 MiB 后向缓存在 20 Mbps 码率下只有约 26 秒，40 Mbps（4K）下约 13 秒，往回拖动
- * 超出该范围就会触发底层重新拉流。**这不是无依据的兜底，而是修正一个面向其他平台的上游默认值**。
+ * 为何要显式声明而不是沿用 MediaMP 内置值：MediaMP 对所有平台统一把前后向 demuxer 缓存压到
+ * 64 MiB，其源码注释写明动机是「defaults are too high for mobile devices」——该取舍面向移动端
+ * 内存约束。这里与「设置 → 播放器 → 播放缓存」的平台默认档位保持同一口径。
  */
 internal fun desktopDefaultCacheSettings(): PlayerCacheSettings = PlayerCacheSettings(
-    forwardBytes = 512L * 1024 * 1024,
-    backwardBytes = 256L * 1024 * 1024,
-    diskLimitBytes = null,
+    forwardDuration = 2.minutes,
+    forwardCapacityBytes = 128L * 1024 * 1024,
+    backwardCapacityBytes = 64L * 1024 * 1024,
+    diskCacheEnabled = false,
     diskCacheDir = null,
 )
 
 /**
- * 把缓存配置写进 mpv。
+ * 把缓存配置写进 mpv。四个设置项一一映射到 mpv 原生 demuxer cache 参数，应用侧不做任何折算、
+ * 淘汰或容量判定——区间的创建 / 合并 / 淘汰全部交给 mpv。
  *
- * 磁盘缓存（`cache-on-disk`）把包数据写临时文件而非内存，此后 `demuxer-max-bytes` 按 mpv 文档
- * 只约束元数据（约 50 MB/小时媒体），因此"看过的内容不重新下载"的范围从内存容量放大到整片。
- * 实测确认：开启后 seekable-ranges 与缓存内 seek 命中均不受影响，内存占用显著下降。
+ * | 设置项 | mpv 属性 |
+ * |---|---|
+ * | 前向预读时长 | `cache-secs` |
+ * | 前向缓存容量上限 | `demuxer-max-bytes` |
+ * | 回退缓存容量 | `demuxer-max-back-bytes` |
+ * | 磁盘缓存 | `cache-on-disk`（+ 必填的 `demuxer-cache-dir`） |
+ *
+ * `demuxer-max-bytes` 是**前向**预读的容量上限，与 `cache-secs` 并列约束、取先触达者
+ * （mpv 文档：demuxer「stop reading additional packets as soon as one of the limits is
+ * reached」）。它不是"整个 packet cache 的总预算"，也不按码率折算以保证缓存满指定时长。
+ *
+ * `demuxer-donate-buffer=no` 是本映射成立的前提：该选项默认 `yes`，此时后向可借用前向暂时空闲
+ * 的预算（mpv 文档：「the back buffer may use memory up to the **sum** of the forward and back
+ * buffer options」），用户设定的"回退缓存 64 MB"实际会占到 64 + 128 MB，两个设置项互相串味。
+ * 置 `no` 后两个预算严格独立，设置页上的数字才与实际占用对得上。
  *
  * `demuxer-cache-dir` 必须显式给：留空时 mpv 会记录 `[lavf] Failed to create file cache` 并
  * 静默退回内存缓存（实测确认），是个不报错的坑。
@@ -99,10 +113,12 @@ internal fun desktopDefaultCacheSettings(): PlayerCacheSettings = PlayerCacheSet
 internal fun applyCacheSettings(handle: MPVHandle, settings: PlayerCacheSettings) {
     // 写失败不阻断播放（只是回退体验退回上游默认），但显式记录，不静默吞掉。
     val properties = buildList {
-        add("demuxer-max-bytes" to settings.forwardBytes.toString())
-        add("demuxer-max-back-bytes" to settings.backwardBytes.toString())
+        add("cache-secs" to settings.forwardDuration.toDouble(DurationUnit.SECONDS).toString())
+        add("demuxer-max-bytes" to settings.forwardCapacityBytes.toString())
+        add("demuxer-max-back-bytes" to settings.backwardCapacityBytes.toString())
+        add("demuxer-donate-buffer" to "no")
         val dir = settings.diskCacheDir
-        if (settings.diskLimitBytes != null && dir != null) {
+        if (settings.diskCacheEnabled && dir != null) {
             add("demuxer-cache-dir" to dir)
             add("cache-on-disk" to "yes")
         }

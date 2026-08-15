@@ -16,6 +16,6 @@ class DesktopMpvPlatformTest {
     fun platformFactoryUsesWindowsNativeEngineOnWindows() {
         if (!System.getProperty("os.name").contains("windows", ignoreCase = true)) return
 
-        assertIs<WindowsMpvEngineFactory>(platformMpvEngineFactory(null))
+        assertIs<WindowsMpvEngineFactory>(platformMpvEngineFactory())
     }
 }

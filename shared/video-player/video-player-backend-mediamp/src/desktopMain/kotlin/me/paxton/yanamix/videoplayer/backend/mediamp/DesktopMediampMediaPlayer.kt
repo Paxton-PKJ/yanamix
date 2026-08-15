@@ -40,7 +40,6 @@ import me.paxton.yanamix.videoplayer.api.PlaybackSpeed
 import me.paxton.yanamix.videoplayer.api.SelectedTrackState
 import me.paxton.yanamix.videoplayer.api.TrackChangeOrigin
 import me.paxton.yanamix.videoplayer.api.mpv.DemuxerCacheStateParser
-import me.paxton.yanamix.videoplayer.api.mpv.DiskCacheLimiter
 import org.openani.mediamp.MediaStatus
 import org.openani.mediamp.PlaybackEvent
 import org.openani.mediamp.PlaybackException
@@ -88,16 +87,10 @@ import org.openani.mediamp.source.UriMediaData
 internal class DesktopMediampMediaPlayer(
     internal val mediamp: MpvMediampPlayer,
     override val capabilities: PlayerCapabilities,
-    // 磁盘缓存上限（字节）；null＝未启用磁盘缓存，无需判定。见 DiskCacheLimiter 的完整说明。
-    private val diskCacheLimitBytes: Long? = null,
 ) : MediaPlayer {
     private val handle: MPVHandle = mediamp.impl as MPVHandle
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val commandMutex = Mutex()
-
-    // 本次媒体是否已因超限关闭过磁盘落盘。mpv 关闭媒体即删除缓存文件，故每次 load 重置：
-    // 每集是全新预算。不按「文件缩小到阈值以下」恢复——缓存文件 append-only 不会缩小。
-    private var diskCacheDisabled = false
 
     private val _state = MutableStateFlow(PlayerState.Idle)
     override val state: StateFlow<PlayerState> = _state.asStateFlow()
@@ -164,14 +157,6 @@ internal class DesktopMediampMediaPlayer(
         session = null
         firstFrameEmitted = false
         loadInProgress = true
-        // 新媒体＝全新的磁盘缓存预算：mpv 在媒体关闭时删除缓存文件，上一集的用量不该拖累下一集。
-        // 若上一集触顶关闭过落盘，这里需重新开启，否则整个会话只有第一集能用磁盘缓存。
-        if (diskCacheDisabled) {
-            diskCacheDisabled = false
-            if (!handle.setPropertyString("cache-on-disk", "yes")) {
-                System.err.println("[Yanamix mediamp][warn] failed to re-enable cache-on-disk for the new media")
-            }
-        }
         transitionTo(PlayerState.Loading)
 
         // 轨道预选以 mpv 属性形式先行写入（idle 态下 aid/vid/sid 属性对下一次 loadfile 生效）：
@@ -577,44 +562,17 @@ internal class DesktopMediampMediaPlayer(
     }
 
     private suspend fun emitBufferingSnapshot(isBuffering: Boolean) {
-        // 一次属性读同时供「缓存区间」与「磁盘上限判定」使用：两者都出自 demuxer-cache-state，
-        // 分开读会多一次 JNI 调用且两值可能来自不同时刻。
-        val cacheState = handle.getPropertyString("demuxer-cache-state")
-        enforceDiskCacheLimit(cacheState)
         emit(
             PlayerEvent.BufferingChanged(
                 PlayerBufferingState(
                     isBuffering = isBuffering,
-                    cachedRanges = DemuxerCacheStateParser.parseSeekableRanges(cacheState),
+                    cachedRanges = DemuxerCacheStateParser.parseSeekableRanges(
+                        handle.getPropertyString("demuxer-cache-state"),
+                    ),
                     downloadRateBytesPerSec = readCacheSpeed(),
                 ),
             ),
         )
-    }
-
-    /**
-     * 磁盘缓存上限：达到用户设定容量即停止继续落盘。判定与影响范围见 [DiskCacheLimiter]。
-     *
-     * 只关闭 `cache-on-disk`，不清缓存、不中断播放：实测确认关闭后已落盘部分仍可 seek
-     * （seekable-ranges 不变、前后向 seek 均零重新下载），内存缓存继续按前后向上限工作，
-     * 缓存段照常显示。仅日志留痕，不打扰用户。
-     */
-    private fun enforceDiskCacheLimit(cacheState: String?) {
-        val used = DemuxerCacheStateParser.parseFileCacheBytes(cacheState)
-        if (!DiskCacheLimiter.shouldDisable(diskCacheLimitBytes, used, diskCacheDisabled)) return
-        diskCacheDisabled = true
-        if (handle.setPropertyString("cache-on-disk", "no")) {
-            System.err.println(
-                "[Yanamix mediamp][info] disk cache limit reached (${used} B >= ${diskCacheLimitBytes} B); " +
-                    "stopped writing new data to disk. Already-cached content stays seekable and " +
-                    "memory caching continues; the limit resets on the next media load.",
-            )
-        } else {
-            System.err.println(
-                "[Yanamix mediamp][warn] disk cache limit reached but mpv rejected cache-on-disk=no; " +
-                    "the cache file will keep growing",
-            )
-        }
     }
 
     // MediaMP's Windows runtime exposes mpv's cache-speed property. Zero is a real idle rate, while a

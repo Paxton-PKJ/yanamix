@@ -5,8 +5,9 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
-import me.paxton.yanamix.data.player.DiskCacheLimit
-import me.paxton.yanamix.data.player.MemoryCacheSize
+import me.paxton.yanamix.data.player.BackwardCacheCapacity
+import me.paxton.yanamix.data.player.ForwardCacheCapacity
+import me.paxton.yanamix.data.player.ForwardCacheDuration
 import me.paxton.yanamix.data.player.PlayerCacheConfig
 import me.paxton.yanamix.data.player.PlayerCacheOptions
 import me.paxton.yanamix.data.player.PlayerCacheSettingsRepository
@@ -30,11 +31,13 @@ class PlayerCacheSettingsStateHolder(
         scope.launch { _config.value = repository.getConfig() }
     }
 
-    fun selectForward(size: MemoryCacheSize) = update { it.copy(forward = size) }
+    fun selectForwardDuration(duration: ForwardCacheDuration) = update { it.copy(forwardDuration = duration) }
 
-    fun selectBackward(size: MemoryCacheSize) = update { it.copy(backward = size) }
+    fun selectForwardCapacity(capacity: ForwardCacheCapacity) = update { it.copy(forwardCapacity = capacity) }
 
-    fun selectDiskLimit(limit: DiskCacheLimit) = update { it.copy(diskLimit = limit) }
+    fun selectBackwardCapacity(capacity: BackwardCacheCapacity) = update { it.copy(backwardCapacity = capacity) }
+
+    fun setDiskCacheEnabled(enabled: Boolean) = update { it.copy(diskCacheEnabled = enabled) }
 
     private fun update(transform: (PlayerCacheConfig) -> PlayerCacheConfig) {
         val next = transform(_config.value)

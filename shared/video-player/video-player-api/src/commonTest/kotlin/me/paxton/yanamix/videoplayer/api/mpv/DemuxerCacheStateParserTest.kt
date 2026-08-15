@@ -91,16 +91,4 @@ class DemuxerCacheStateParserTest {
         assertEquals(1, ranges.size, "only the well-formed, positive-width range should survive")
         assertEquals(2.0.seconds, ranges.single().start)
     }
-
-    @Test
-    fun parsesFileCacheBytesWhenDiskCacheIsEnabled() {
-        assertEquals(990711L, DemuxerCacheStateParser.parseFileCacheBytes(playingJson))
-    }
-
-    @Test
-    fun fileCacheBytesIsAbsentWhenDiskCacheIsOff() {
-        // mpv 只在 cache-on-disk=yes 时输出该键；缺席表示未启用，不是 0。
-        assertNull(DemuxerCacheStateParser.parseFileCacheBytes(emptyRangesJson))
-        assertNull(DemuxerCacheStateParser.parseFileCacheBytes(null))
-    }
 }

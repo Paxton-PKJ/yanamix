@@ -2,18 +2,17 @@ package me.paxton.yanamix.videoplayer.backend.mpv
 
 import me.paxton.yanamix.videoplayer.api.MediaPlayer
 import me.paxton.yanamix.videoplayer.api.MediaPlayerFactory
-import me.paxton.yanamix.videoplayer.api.PlayerCacheSettings
 import me.paxton.yanamix.videoplayer.api.PlayerCapabilities
 
+/**
+ * 自构建 mpv 后端的工厂。缓存行为沿用各平台引擎的内置选项，不接受应用设置下发
+ * （见 [mpvPlayerBackendModule] 的说明）。
+ */
 class MpvMediaPlayerFactory private constructor(
-    private val engineFactory: MpvEngineFactory = platformMpvEngineFactory(null),
+    private val engineFactory: MpvEngineFactory,
     override val capabilities: PlayerCapabilities = mpvPlayerCapabilities(engineFactory.runtimeProfile),
 ) : MediaPlayerFactory {
-    /**
-     * @param cacheSettings 播放缓存配置（来自「设置 → 播放器」）。null＝用 mpv/上游默认值。
-     * 缓存容量在引擎初始化时写入，故与后端切换同为「下次进入播放页生效」。
-     */
-    constructor(cacheSettings: PlayerCacheSettings? = null) : this(platformMpvEngineFactory(cacheSettings))
+    constructor() : this(platformMpvEngineFactory())
 
     internal constructor(engineFactory: MpvEngineFactory) : this(
         engineFactory = engineFactory,
