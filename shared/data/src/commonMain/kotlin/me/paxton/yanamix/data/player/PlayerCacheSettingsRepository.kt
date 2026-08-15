@@ -64,12 +64,48 @@ enum class BackwardCacheCapacity(val bytes: Long) {
     Mib512(512L * 1024 * 1024),
 }
 
+/**
+ * 媒体 packet 数据的存放介质（`cache-on-disk`）。
+ *
+ * [Memory]＝存内存，此时 [PlayerCacheConfig] 的两个容量档位即"媒体数据最多占多少内存"。
+ * [TempFile]＝写临时文件，此时那两个档位**不再表示媒体数据容量**（mpv 转而用它们约束内存中的
+ * packet metadata），故设置页在该模式下不展示它们，后端也改用内部常量。见 ADR-0048 v2.1。
+ */
+enum class PlayerCacheStorageChoice {
+    Memory,
+    TempFile,
+}
+
+/**
+ * 临时文件缓存上限档位：1 GB 起逐档翻倍至 8 GB。
+ *
+ * 语义是「**本次播放**允许临时缓存文件增长到的最大体量」，**不是可循环复用的磁盘缓存池**——
+ * mpv 的缓存文件只增不减、媒体关闭即删除，不跨集也不跨启动。
+ * 达到上限即停止继续落盘，已写入部分保留到会话结束。见 `DiskCacheCutoff`。
+ */
+enum class TempFileCacheLimit(val bytes: Long) {
+    Gib1(1L * 1024 * 1024 * 1024),
+    Gib2(2L * 1024 * 1024 * 1024),
+    Gib4(4L * 1024 * 1024 * 1024),
+    Gib8(8L * 1024 * 1024 * 1024),
+}
+
+/**
+ * 播放缓存配置。
+ *
+ * [forwardCapacity] / [backwardCapacity] **仅在 [storage] 为
+ * [PlayerCacheStorageChoice.Memory] 时生效**——它们的语义是"媒体数据最多占多少内存"，
+ * 而磁盘模式下媒体数据根本不在内存里。[tempFileLimit] 反之只在
+ * [PlayerCacheStorageChoice.TempFile] 时生效。三者仍然平铺保留（而非做成 sealed 分支）：
+ * 用户在两种模式间来回切换时，各模式下选过的档位应当被记住，不能因为切走一趟就丢失。
+ * 数据层是"用户选过什么"的存档，语义收敛发生在下发给后端的那一步（见 `PlayerCacheSettings`）。
+ */
 data class PlayerCacheConfig(
     val forwardDuration: ForwardCacheDuration,
     val forwardCapacity: ForwardCacheCapacity,
     val backwardCapacity: BackwardCacheCapacity,
-    /** `cache-on-disk` 开关。mpv 无任何限制该临时文件大小的选项，故这里只有开 / 关，无容量语义。 */
-    val diskCacheEnabled: Boolean,
+    val storage: PlayerCacheStorageChoice,
+    val tempFileLimit: TempFileCacheLimit,
 )
 
 /**
@@ -89,7 +125,8 @@ data class PlayerCacheOptions(
                 forwardDuration = ForwardCacheDuration.Min2,
                 forwardCapacity = ForwardCacheCapacity.Mib128,
                 backwardCapacity = BackwardCacheCapacity.Mib64,
-                diskCacheEnabled = false,
+                storage = PlayerCacheStorageChoice.Memory,
+                tempFileLimit = TempFileCacheLimit.Gib4,
             ),
         )
 
@@ -98,7 +135,9 @@ data class PlayerCacheOptions(
                 forwardDuration = ForwardCacheDuration.Min2,
                 forwardCapacity = ForwardCacheCapacity.Mib64,
                 backwardCapacity = BackwardCacheCapacity.Mib64,
-                diskCacheEnabled = false,
+                storage = PlayerCacheStorageChoice.Memory,
+                // 移动端存储通常更紧张，默认给较小的临时文件上限；可选档位与桌面一致。
+                tempFileLimit = TempFileCacheLimit.Gib2,
             ),
         )
     }
@@ -140,15 +179,20 @@ class RealPlayerCacheSettingsRepository(
         backwardCapacity = settingsStore.readString(KEY_BACKWARD_CAPACITY)
             ?.let { name -> BackwardCacheCapacity.entries.firstOrNull { it.name == name } }
             ?: options.defaults.backwardCapacity,
-        diskCacheEnabled = settingsStore.readBoolean(KEY_DISK_CACHE_ENABLED)
-            ?: options.defaults.diskCacheEnabled,
+        storage = settingsStore.readString(KEY_STORAGE)
+            ?.let { name -> PlayerCacheStorageChoice.entries.firstOrNull { it.name == name } }
+            ?: options.defaults.storage,
+        tempFileLimit = settingsStore.readString(KEY_TEMP_FILE_LIMIT)
+            ?.let { name -> TempFileCacheLimit.entries.firstOrNull { it.name == name } }
+            ?: options.defaults.tempFileLimit,
     )
 
     override suspend fun setConfig(config: PlayerCacheConfig) {
         settingsStore.writeString(KEY_FORWARD_DURATION, config.forwardDuration.name)
         settingsStore.writeString(KEY_FORWARD_CAPACITY, config.forwardCapacity.name)
         settingsStore.writeString(KEY_BACKWARD_CAPACITY, config.backwardCapacity.name)
-        settingsStore.writeBoolean(KEY_DISK_CACHE_ENABLED, config.diskCacheEnabled)
+        settingsStore.writeString(KEY_STORAGE, config.storage.name)
+        settingsStore.writeString(KEY_TEMP_FILE_LIMIT, config.tempFileLimit.name)
         writes.tryEmit(Unit)
     }
 
@@ -162,7 +206,10 @@ class RealPlayerCacheSettingsRepository(
         const val KEY_FORWARD_DURATION = "player.cache.forwardSecs"
         const val KEY_FORWARD_CAPACITY = "player.cache.forwardCapacity"
         const val KEY_BACKWARD_CAPACITY = "player.cache.backwardCapacity"
-        const val KEY_DISK_CACHE_ENABLED = "player.cache.diskEnabled"
+        // v2.1 起存介质选择而非布尔开关：布尔键 `player.cache.diskEnabled` 未曾随版本发布，
+        // 直接换键，未知/缺失一律回退平台默认。
+        const val KEY_STORAGE = "player.cache.storage"
+        const val KEY_TEMP_FILE_LIMIT = "player.cache.tempFileLimit"
     }
 }
 

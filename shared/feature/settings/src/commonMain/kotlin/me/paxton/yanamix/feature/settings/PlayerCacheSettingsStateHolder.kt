@@ -11,6 +11,8 @@ import me.paxton.yanamix.data.player.ForwardCacheDuration
 import me.paxton.yanamix.data.player.PlayerCacheConfig
 import me.paxton.yanamix.data.player.PlayerCacheOptions
 import me.paxton.yanamix.data.player.PlayerCacheSettingsRepository
+import me.paxton.yanamix.data.player.PlayerCacheStorageChoice
+import me.paxton.yanamix.data.player.TempFileCacheLimit
 
 /**
  * 「播放缓存」分组的状态持有者。镜像 [PlayerBackendSettingsStateHolder] 的既有约定：
@@ -37,7 +39,14 @@ class PlayerCacheSettingsStateHolder(
 
     fun selectBackwardCapacity(capacity: BackwardCacheCapacity) = update { it.copy(backwardCapacity = capacity) }
 
-    fun setDiskCacheEnabled(enabled: Boolean) = update { it.copy(diskCacheEnabled = enabled) }
+    /**
+     * 切换存储介质。各模式下的档位**不清空**：另一模式的档位只是不生效（也不展示），
+     * 切回来时用户此前选过的值应当还在。
+     */
+    fun selectStorage(storage: PlayerCacheStorageChoice) = update { it.copy(storage = storage) }
+
+    fun selectTempFileLimit(limit: TempFileCacheLimit) = update { it.copy(tempFileLimit = limit) }
+
 
     private fun update(transform: (PlayerCacheConfig) -> PlayerCacheConfig) {
         val next = transform(_config.value)

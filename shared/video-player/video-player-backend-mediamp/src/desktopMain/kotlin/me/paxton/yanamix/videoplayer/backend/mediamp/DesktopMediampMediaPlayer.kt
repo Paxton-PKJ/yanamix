@@ -40,6 +40,7 @@ import me.paxton.yanamix.videoplayer.api.PlaybackSpeed
 import me.paxton.yanamix.videoplayer.api.SelectedTrackState
 import me.paxton.yanamix.videoplayer.api.TrackChangeOrigin
 import me.paxton.yanamix.videoplayer.api.mpv.DemuxerCacheStateParser
+import me.paxton.yanamix.videoplayer.api.mpv.DiskCacheCutoff
 import org.openani.mediamp.MediaStatus
 import org.openani.mediamp.PlaybackEvent
 import org.openani.mediamp.PlaybackException
@@ -87,10 +88,23 @@ import org.openani.mediamp.source.UriMediaData
 internal class DesktopMediampMediaPlayer(
     internal val mediamp: MpvMediampPlayer,
     override val capabilities: PlayerCapabilities,
+    /** 临时文件缓存上限（字节）；null＝未启用磁盘缓存，无需判定。见 [DiskCacheCutoff]。 */
+    private val diskCacheFileSizeLimitBytes: Long? = null,
+    /** 缓存目录，用于查询该文件系统的剩余空间；null＝未指定（mpv 自选），不做剩余空间判定。 */
+    private val diskCacheDir: String? = null,
 ) : MediaPlayer {
     private val handle: MPVHandle = mediamp.impl as MPVHandle
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val commandMutex = Mutex()
+
+    /**
+     * 本次会话是否已因触达上限 / 剩余空间下限而停止落盘。
+     *
+     * **一旦置位就不再自动恢复**（见 [DiskCacheCutoff] 的「恢复时机」）：文件只增不减，按
+     * "降到阈值以下就恢复"会立刻反复横跳。每次 load 新媒体时重置——mpv 关闭媒体即删除缓存文件，
+     * 每次播放是全新预算。
+     */
+    private var diskCacheCutOff = false
 
     private val _state = MutableStateFlow(PlayerState.Idle)
     override val state: StateFlow<PlayerState> = _state.asStateFlow()
@@ -157,6 +171,14 @@ internal class DesktopMediampMediaPlayer(
         session = null
         firstFrameEmitted = false
         loadInProgress = true
+        // 新媒体＝全新的临时文件预算：mpv 在媒体关闭时删除缓存文件，上一集的用量不该拖累下一集。
+        // 若上一集触达上限关闭过落盘，这里需重新开启，否则整个会话只有第一集能用磁盘缓存。
+        if (diskCacheCutOff) {
+            diskCacheCutOff = false
+            if (diskCacheFileSizeLimitBytes != null && !handle.setPropertyString("cache-on-disk", "yes")) {
+                System.err.println("[Yanamix mediamp][warn] failed to re-enable cache-on-disk for the new media")
+            }
+        }
         transitionTo(PlayerState.Loading)
 
         // 轨道预选以 mpv 属性形式先行写入（idle 态下 aid/vid/sid 属性对下一次 loadfile 生效）：
@@ -562,17 +584,63 @@ internal class DesktopMediampMediaPlayer(
     }
 
     private suspend fun emitBufferingSnapshot(isBuffering: Boolean) {
+        // 一次属性读同时供「缓存区间」与「临时文件上限判定」使用：两者都出自 demuxer-cache-state，
+        // 分开读会多一次 JNI 调用且两值可能来自不同时刻。**两个字段用途严格分离**——
+        // seekable-ranges 决定显示什么，file-cache-bytes 只用于限制磁盘占用。
+        val cacheState = handle.getPropertyString("demuxer-cache-state")
+        enforceDiskCacheCutoff(cacheState)
         emit(
             PlayerEvent.BufferingChanged(
                 PlayerBufferingState(
                     isBuffering = isBuffering,
-                    cachedRanges = DemuxerCacheStateParser.parseSeekableRanges(
-                        handle.getPropertyString("demuxer-cache-state"),
-                    ),
+                    cachedRanges = DemuxerCacheStateParser.parseSeekableRanges(cacheState),
                     downloadRateBytesPerSec = readCacheSpeed(),
                 ),
             ),
         )
+    }
+
+    /**
+     * 临时文件缓存上限与最低剩余磁盘空间保护。判定依据与完整理由见 [DiskCacheCutoff]。
+     *
+     * 只把 `cache-on-disk` 置 `no`，不删除 / 不 truncate / 不移动 mpv 正在使用的缓存文件。
+     * 经真实 libmpv 验证：播放不中断、file-cache-bytes 立即停止增长、已落盘部分仍可 seek 且
+     * 回跳零重新下载、后续缓存转入内存、seekable-ranges 正常。仅日志留痕，不打扰用户。
+     */
+    private fun enforceDiskCacheCutoff(cacheState: String?) {
+        val limit = diskCacheFileSizeLimitBytes ?: return
+        val used = DemuxerCacheStateParser.parseFileCacheBytes(cacheState)
+        val usable = usableSpaceBytes()
+        if (!DiskCacheCutoff.shouldStopWritingToDisk(limit, used, usable, diskCacheCutOff)) return
+        diskCacheCutOff = true
+        if (handle.setPropertyString("cache-on-disk", "no")) {
+            System.err.println(
+                "[Yanamix mediamp][info] stopped writing new data to the temporary cache file " +
+                    "(file=${used} B, limit=${limit} B, usable disk space=${usable} B, " +
+                    "floor=${DiskCacheCutoff.MIN_FREE_SPACE_BYTES} B). Playback continues, " +
+                    "already-cached content stays seekable, further caching goes to memory.",
+            )
+        } else {
+            System.err.println(
+                "[Yanamix mediamp][warn] temporary cache limit reached but mpv rejected " +
+                    "cache-on-disk=no; the cache file will keep growing",
+            )
+        }
+    }
+
+    /**
+     * 缓存目录所在文件系统的可用空间；取不到时返回 null（**不因此触发关闭**：取不到不等于
+     * 空间不足）。目录为 null 时同样返回 null——mpv 自选临时目录，应用侧无从确定查哪个卷。
+     */
+    private fun usableSpaceBytes(): Long? {
+        val dir = diskCacheDir ?: return null
+        return try {
+            java.io.File(dir).usableSpace.takeIf { it > 0L }
+        } catch (error: SecurityException) {
+            // 安全管理器拒绝访问：如实返回"未知"，不猜测。
+            System.err.println("[Yanamix mediamp][warn] cannot read free space of $dir: ${error.message}")
+            null
+        }
     }
 
     // MediaMP's Windows runtime exposes mpv's cache-speed property. Zero is a real idle rate, while a

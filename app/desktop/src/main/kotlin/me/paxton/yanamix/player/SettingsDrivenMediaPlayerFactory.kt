@@ -7,9 +7,11 @@ import me.paxton.yanamix.data.player.PlayerBackendSettingsRepository
 import me.paxton.yanamix.data.player.PlayerCacheConfig
 import me.paxton.yanamix.data.player.PlayerCacheOptions
 import me.paxton.yanamix.data.player.PlayerCacheSettingsRepository
+import me.paxton.yanamix.data.player.PlayerCacheStorageChoice
 import me.paxton.yanamix.videoplayer.api.MediaPlayer
 import me.paxton.yanamix.videoplayer.api.MediaPlayerFactory
 import me.paxton.yanamix.videoplayer.api.PlayerCacheSettings
+import me.paxton.yanamix.videoplayer.api.PlayerCacheStorage
 import me.paxton.yanamix.videoplayer.api.PlayerCapabilities
 
 /**
@@ -77,12 +79,22 @@ class SettingsDrivenMediaPlayerFactory(
     private fun defaultCacheSettings(): PlayerCacheSettings =
         cacheSettingsFrom(PlayerCacheOptions.Desktop.defaults)
 
+    /**
+     * 设置 → 后端契约的转换点，也是"容量档位只在内存模式下有意义"这条规则的收敛处：
+     * 磁盘模式下两个容量档位不参与构造（[PlayerCacheStorage.TempFile] 根本没有这两个字段），
+     * 由后端使用内部 metadata 预算常量。见 `PlayerCacheStorage` 的说明。
+     */
     private fun cacheSettingsFrom(config: PlayerCacheConfig): PlayerCacheSettings = PlayerCacheSettings(
         forwardDuration = config.forwardDuration.duration,
-        forwardCapacityBytes = config.forwardCapacity.bytes,
-        backwardCapacityBytes = config.backwardCapacity.bytes,
-        diskCacheEnabled = config.diskCacheEnabled,
-        // 目录必须显式给：留空时 mpv 记录 `Failed to create file cache` 并静默退回内存缓存。
+        storage = when (config.storage) {
+            PlayerCacheStorageChoice.Memory -> PlayerCacheStorage.Memory(
+                forwardCapacityBytes = config.forwardCapacity.bytes,
+                backwardCapacityBytes = config.backwardCapacity.bytes,
+            )
+            PlayerCacheStorageChoice.TempFile ->
+                PlayerCacheStorage.TempFile(fileSizeLimitBytes = config.tempFileLimit.bytes)
+        },
+        // 显式给目录是项目选择（统一临时文件位置、便于排查），不是 mpv 的必填项。
         diskCacheDir = diskCacheDir,
     )
 

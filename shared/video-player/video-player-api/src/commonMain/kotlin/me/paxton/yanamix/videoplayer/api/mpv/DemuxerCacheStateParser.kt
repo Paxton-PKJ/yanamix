@@ -8,13 +8,13 @@ import me.paxton.yanamix.videoplayer.api.CachedRange
  *
  * 为什么手写而不引入序列化框架：该属性是 NODE 类型，**子路径不可读**——实测
  * `demuxer-cache-state/seekable-ranges`、`.../0/start` 等全部返回 null，只有整体读为字符串
- * 才拿得到内容（三端的 native 封装都只有字符串接口）。而这里只需要其中一个字段，为此给两个
+ * 才拿得到内容（三端的 native 封装都只有字符串接口）。而这里只需要其中两个字段，为此给两个
  * 后端模块各加一份序列化插件与依赖不成比例；本解析器只认自己要的键，mpv 增删其它字段不受影响。
  *
- * **只解析 `seekable-ranges`**：缓存显示完全以它为准（mpv 文档：「the buffered data that can
- * actually be used for cached seeking」）。曾经存在的 `file-cache-bytes` 解析已删除——它是磁盘
- * 缓存文件的**物理大小**，与"哪些位置仍可 seek"无关（文件里仍有数据 ≠ 该位置可 seek，对应的
- * demuxer metadata 被 mpv prune 后即失效），保留它只会诱使调用方拿它推断缓存范围。
+ * **两个字段的用途严格分离，不可混用**：
+ * - [parseSeekableRanges]＝**有效缓存范围**，进度条与"拖过去不会重新下载"一律以它为准。
+ * - [parseFileCacheBytes]＝临时文件的**物理大小**，**只用于限制磁盘占用**
+ *   （[DiskCacheCutoff]），不可拿来推断缓存范围——文件里仍有数据 ≠ 该位置可 seek。
  *
  * 为什么必须按结构定位而不能全文搜键名：`demuxer-cache-state` 的 `ts-per-stream` 数组里
  * **含有与顶层同名的 `cache-end` / `reader-pts` 字段**（实测确认），全文正则会误匹配。
@@ -62,6 +62,22 @@ object DemuxerCacheStateParser {
         }
         return ranges
     }
+
+    /**
+     * 临时缓存文件已写入的字节数。**只可用于限制磁盘占用**（见 [DiskCacheCutoff]），
+     * **不可**用于判断有效缓存范围——它是文件的**物理大小**，与"哪些位置仍可 seek"无关：
+     * 实测文件涨到 32.5 MiB 时 `seekable-ranges` 起点已从 0 前移到 26 秒，那 26 秒的字节
+     * 仍在文件里，但对应的 demuxer metadata 已被 prune，跳过去仍要重新拉流。
+     * 有效缓存范围一律看 [parseSeekableRanges]。
+     *
+     * 未启用 `cache-on-disk`（或文件尚未创建）时 mpv 不输出该键，返回 null。
+     */
+    fun parseFileCacheBytes(json: String?): Long? =
+        topLevelValueOf(json ?: return null, "file-cache-bytes")
+            ?.trim()
+            ?.toDoubleOrNull()
+            ?.takeIf { it.isFinite() && it >= 0.0 }
+            ?.toLong()
 
     /**
      * 取**顶层**某个键的值文本。只在嵌套深度 1（顶层对象的直接子键）上匹配键名，

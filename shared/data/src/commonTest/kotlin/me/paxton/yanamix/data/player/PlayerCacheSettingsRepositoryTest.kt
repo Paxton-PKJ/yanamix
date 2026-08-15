@@ -38,13 +38,15 @@ class PlayerCacheSettingsRepositoryTest {
 
     @Test
     fun productDefaultsMatchTheAgreedCacheProfile() {
-        // 产品明确要求的默认档位：前向 2 分钟 / 前向容量 128 MB / 回退 64 MB / 磁盘缓存关闭。
+        // 产品明确要求的默认档位：前向 2 分钟 / 前向容量 128 MB / 回退 64 MB / 存内存。
         // 写死期望值，避免后续随手改默认值而无人察觉。
         val defaults = PlayerCacheOptions.Desktop.defaults
         assertEquals(2.minutes, defaults.forwardDuration.duration)
         assertEquals(128L * 1024 * 1024, defaults.forwardCapacity.bytes)
         assertEquals(64L * 1024 * 1024, defaults.backwardCapacity.bytes)
-        assertEquals(false, defaults.diskCacheEnabled)
+        assertEquals(PlayerCacheStorageChoice.Memory, defaults.storage)
+        // 临时文件上限默认 4 GB（仅磁盘模式生效）。
+        assertEquals(4L * 1024 * 1024 * 1024, defaults.tempFileLimit.bytes)
     }
 
     @Test
@@ -70,7 +72,8 @@ class PlayerCacheSettingsRepositoryTest {
             forwardDuration = ForwardCacheDuration.Min8,
             forwardCapacity = ForwardCacheCapacity.Mib1024,
             backwardCapacity = BackwardCacheCapacity.Mib512,
-            diskCacheEnabled = true,
+            storage = PlayerCacheStorageChoice.TempFile,
+            tempFileLimit = TempFileCacheLimit.Gib8,
         )
 
         repository.setConfig(config)
@@ -79,12 +82,34 @@ class PlayerCacheSettingsRepositoryTest {
     }
 
     @Test
+    fun capacityChoicesSurviveARoundTripThroughDiskStorage() = runTest {
+        // 各模式的档位在切走后**必须保留**：用户切去另一模式再切回来，此前选过的值应当还在，
+        // 不能被清成默认值。内存容量与临时文件上限都适用。
+        val store = FakeSettingsStore()
+        val repository = RealPlayerCacheSettingsRepository(store, PlayerCacheOptions.Desktop)
+        val memory = PlayerCacheConfig(
+            forwardDuration = ForwardCacheDuration.Min4,
+            forwardCapacity = ForwardCacheCapacity.Mib512,
+            backwardCapacity = BackwardCacheCapacity.Mib256,
+            storage = PlayerCacheStorageChoice.Memory,
+            tempFileLimit = TempFileCacheLimit.Gib8,
+        )
+        repository.setConfig(memory)
+
+        repository.setConfig(memory.copy(storage = PlayerCacheStorageChoice.TempFile))
+        repository.setConfig(memory.copy(storage = PlayerCacheStorageChoice.Memory))
+
+        assertEquals(memory, repository.getConfig())
+    }
+
+    @Test
     fun unknownStoredValuesFallBackToDefaults() = runTest {
         val store = FakeSettingsStore()
         store.values["player.cache.forwardSecs"] = "Min99999"
         store.values["player.cache.forwardCapacity"] = ""
         store.values["player.cache.backwardCapacity"] = "Gib999"
-        store.values["player.cache.diskEnabled"] = "not-a-boolean"
+        store.values["player.cache.storage"] = "Floppy"
+        store.values["player.cache.tempFileLimit"] = "Tib1"
         val repository = RealPlayerCacheSettingsRepository(store, PlayerCacheOptions.Desktop)
 
         assertEquals(PlayerCacheOptions.Desktop.defaults, repository.getConfig())
@@ -93,11 +118,13 @@ class PlayerCacheSettingsRepositoryTest {
     @Test
     fun legacyKeysFromTheOldCacheModelAreIgnored() = runTest {
         // v1.x 的键存的是"前向字节容量 / 磁盘容量档位"，与新语义不可换算（前向现在是时长，
-        // 磁盘现在是开关）。沿用旧键会把旧值误读成新档位，故新键名独立、旧键一律不读。
+        // 磁盘现在是存储介质选择）。沿用旧键会把旧值误读成新档位，故新键名独立、旧键一律不读。
         val store = FakeSettingsStore()
         store.values["player.cache.forward"] = "Mib1024"
         store.values["player.cache.backward"] = "Mib512"
         store.values["player.cache.diskLimit"] = "Gib4"
+        // v2.0 的布尔开关键同样不再读取（v2.1 换成存储介质枚举）。
+        store.values["player.cache.diskEnabled"] = "true"
         val repository = RealPlayerCacheSettingsRepository(store, PlayerCacheOptions.Desktop)
 
         assertEquals(PlayerCacheOptions.Desktop.defaults, repository.getConfig())
@@ -127,7 +154,28 @@ class PlayerCacheSettingsRepositoryTest {
                 val repository = RealPlayerCacheSettingsRepository(store, options)
                 assertEquals(capacity, repository.getConfig().backwardCapacity, "backward capacity $capacity was rejected")
             }
+            PlayerCacheStorageChoice.entries.forEach { storage ->
+                val store = FakeSettingsStore()
+                store.values["player.cache.storage"] = storage.name
+                val repository = RealPlayerCacheSettingsRepository(store, options)
+                assertEquals(storage, repository.getConfig().storage, "storage $storage was rejected")
+            }
+            TempFileCacheLimit.entries.forEach { limit ->
+                val store = FakeSettingsStore()
+                store.values["player.cache.tempFileLimit"] = limit.name
+                val repository = RealPlayerCacheSettingsRepository(store, options)
+                assertEquals(limit, repository.getConfig().tempFileLimit, "temp file limit $limit was rejected")
+            }
         }
+    }
+
+    @Test
+    fun tempFileLimitLaddersFrom1GibTo8Gib() {
+        // 产品要求的档位（1 / 2 / 4 / 8 GB）；写死期望值以免后续随手增删。
+        assertEquals(
+            listOf(1L, 2L, 4L, 8L).map { it * 1024 * 1024 * 1024 },
+            TempFileCacheLimit.entries.map { it.bytes },
+        )
     }
 
     @Test

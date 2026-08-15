@@ -85,10 +85,10 @@ private fun resolveDesktopBackendOverride(): PlayerBackendChoice? {
 }
 
 /**
- * 播放器磁盘缓存目录。
+ * 播放器磁盘缓存目录（`demuxer-cache-dir`）。
  *
- * 必须显式提供：`demuxer-cache-dir` 留空时 mpv 会记录 `[lavf] Failed to create file cache` 并
- * **静默**退回内存缓存（实测确认），磁盘缓存看似开启实则未生效。
+ * **这是项目选择而非 mpv 的必填项**（mpv 文档标注为 Optional，留空时它自行选择系统临时目录）：
+ * 显式指定是为了把临时文件集中在一处，便于排查与手动清理。
  *
  * 放在系统临时目录下的固定子目录：缓存文件由 mpv 在媒体关闭时自行删除（`demuxer-cache-unlink-files`
  * 默认 immediate，创建后即 unlink，进程崩溃也不会残留），无需应用侧清理。

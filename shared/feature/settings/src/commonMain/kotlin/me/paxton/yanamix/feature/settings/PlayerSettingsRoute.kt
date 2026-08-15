@@ -43,6 +43,7 @@ fun PlayerSettingsRoute(
         onForwardDurationSelected = { cacheHolder?.selectForwardDuration(it) },
         onForwardCapacitySelected = { cacheHolder?.selectForwardCapacity(it) },
         onBackwardCapacitySelected = { cacheHolder?.selectBackwardCapacity(it) },
-        onDiskCacheEnabledChange = { cacheHolder?.setDiskCacheEnabled(it) },
+        onStorageSelected = { cacheHolder?.selectStorage(it) },
+        onTempFileLimitSelected = { cacheHolder?.selectTempFileLimit(it) },
     )
 }

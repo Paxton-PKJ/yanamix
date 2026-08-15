@@ -10,28 +10,59 @@ import kotlin.time.Duration
  *
  * ## 语义严格对齐 mpv 原生 demuxer cache 模型
  *
- * mpv 只有**一个** demuxer cache，不存在"前向池 / 后向池 / 磁盘池"三套独立缓存。各字段是这同一个
- * cache 的不同约束维度：
+ * mpv 只有**一个** demuxer cache，不存在"前向池 / 后向池 / 磁盘池"三套独立缓存。
  *
- * - [forwardDuration] → `cache-secs`：当前播放位置**之后**最多预读多久。
- * - [forwardCapacityBytes] → `demuxer-max-bytes`：前向预读最多占用多少 packet cache。与
- *   [forwardDuration] 是**并列**约束，mpv 文档明确 demuxer「stop reading additional packets as soon
- *   as **one of the limits** is reached」——两者取先触达者，不是"必须缓存满指定时长"的保证。
- * - [backwardCapacityBytes] → `demuxer-max-back-bytes`：已播放过的历史数据保留多少
- *   （mpv 文档 "how much **past data** the demuxer is allowed to preserve"）。
- * - [diskCacheEnabled] → `cache-on-disk`：packet payload 写临时文件而非内存。**只改变存储介质**，
- *   缓存范围仍由同一个 demuxer cache 按上述预算管理，不是独立的二级缓存、也没有独立容量语义。
+ * - [forwardDuration] → `cache-secs`：当前播放位置**之后**最多预读多久。两种存储介质下含义一致。
+ * - [storage] → 媒体 packet 数据存放在内存还是临时文件（`cache-on-disk`）。
+ *   **容量预算只存在于 [PlayerCacheStorage.Memory] 分支**，理由见该类型的说明。
  *
  * 区间的创建 / 合并 / 淘汰完全由 mpv 负责，应用侧不实现任何缓存淘汰或容量判定逻辑。
  */
 data class PlayerCacheSettings(
     val forwardDuration: Duration,
-    val forwardCapacityBytes: Long,
-    val backwardCapacityBytes: Long,
-    val diskCacheEnabled: Boolean,
+    val storage: PlayerCacheStorage,
     /**
-     * 磁盘缓存目录。[diskCacheEnabled] 为 true 时**必须显式提供**：留空时 mpv 会记录
-     * `[lavf] Failed to create file cache` 并静默退回内存缓存（实测确认）。
+     * 磁盘缓存目录（`demuxer-cache-dir`）。仅 [PlayerCacheStorage.TempFile] 下有意义；
+     * null＝不指定，由 mpv 自行选择系统临时目录。
+     *
+     * **这是项目的选择而非 mpv 的必填项**：显式给目录是为了统一管理临时文件位置、便于排查，
+     * 也是「剩余磁盘空间保护」能确定该查哪个文件系统的前提（见 [DiskCacheCutoff]）。
      */
     val diskCacheDir: String?,
 )
+
+/**
+ * 媒体 packet 数据的存放介质。
+ *
+ * **为什么容量预算是 [Memory] 分支的成员而不是 [PlayerCacheSettings] 的平铺字段**：
+ * `demuxer-max-bytes` / `demuxer-max-back-bytes` 只在内存模式下等价于"媒体数据最多占多少"。
+ * 开启 `cache-on-disk` 后 packet payload 写入临时文件，这两个参数转而主要约束**内存中的 packet
+ * metadata**，与磁盘上的媒体数据体积无关（mpv 文档："packet data is written to a temporary file
+ * rather than stored in memory ... metadata remains in memory"）。
+ *
+ * 若把两个容量做成平铺字段，调用方在磁盘模式下仍能把用户设的 128 MB 传进来，而那个数字在该模式
+ * 下并不表示用户以为的含义。做成分支后**类型上就传不进来**，不依赖调用方记得这条规则。
+ */
+sealed interface PlayerCacheStorage {
+    /**
+     * 媒体 packet 数据保存在内存中。两个容量即"媒体数据最多占多少内存"，直接对应用户设置。
+     */
+    data class Memory(
+        val forwardCapacityBytes: Long,
+        val backwardCapacityBytes: Long,
+    ) : PlayerCacheStorage
+
+    /**
+     * 媒体 packet 数据写入临时文件（`cache-on-disk=yes`）。
+     *
+     * 此模式下的 **metadata 内存预算**由后端用内部常量决定，不经用户设置——`demuxer-max-bytes` /
+     * `demuxer-max-back-bytes` 在该模式下约束的是 metadata 而非媒体数据体积，用户无从合理决策。
+     *
+     * @param fileSizeLimitBytes 本次播放允许临时缓存文件增长到的最大体量（见 [DiskCacheCutoff]）。
+     * **不是可循环复用的"磁盘缓存池"**：文件只增不减，达到上限即停止继续落盘，已写入部分保留到
+     * 会话结束。有效缓存范围仍只看 `seekable-ranges`，与本上限无关。
+     */
+    data class TempFile(
+        val fileSizeLimitBytes: Long,
+    ) : PlayerCacheStorage
+}

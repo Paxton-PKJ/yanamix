@@ -138,4 +138,57 @@ t=8s pos=7.70 ranges=[8.33..9.97]  byteSeeks=0
 | 障碍 | 现象 | 解法 |
 |---|---|---|
 | **端口上残留旧 range server** | 上一轮会话的 server 仍在监听同一端口并服务**另一个**样片，探针数据全部对应错误的片源（ranges 末端 659.97s 而样片只有 600s） | 起服前 `netstat -ano \| grep <port>` 确认无残留；发现 `total-bytes` / ranges 与样片时长对不上时优先怀疑此项 |
+| **metadata 预算压得不够小** | 想观察 magnetic prune，把 `demuxer-max-bytes` 压到 2 MiB 仍全程不触发 | 整片 metadata 仅约 12 MiB（600s/381MB 样片），要压到 **512 KiB** 量级才会 prune |
+
+## 磁盘模式实测（2026-08-15，ADR-0048 v2.1）
+
+同一环境与样片，改为 `cache-on-disk=yes` + 项目指定 `demuxer-cache-dir`。
+
+### 5. 磁盘模式下内存里只剩 metadata，量级差约 32 倍
+
+```
+                fw-bytes    total-bytes   file-cache-bytes
+内存模式 play+2s  77.1 MiB    79.1 MiB      —（键不存在）
+磁盘模式 play+2s   2.4 MiB     2.4 MiB      74.3 MiB
+```
+
+同样 2 分钟预读，内存模式的 `fw-bytes` 是**媒体数据**（77 MiB＝120s×5Mbps），磁盘模式的
+`fw-bytes` 只是 **metadata**（2.4 MiB）——媒体数据全在临时文件里。**这就是 v2.1 要消除的语义
+偏差**：同一个 `demuxer-max-bytes=128 MiB` 在两种模式下限制的根本不是同一种东西。
+
+`file-cache-bytes` 随播放与 seek 单调增长到整片大小，而内存占用几乎不变：
+
+```
+[play+20s]   fw=2.4 MiB   total=2.8 MiB    file=85.2 MiB
+[seek3@420s] fw=2.4 MiB   total=10.8 MiB   file=328.7 MiB
+[seek9@30s]  fw=11.3 MiB  total=12.0 MiB   file=363.6 MiB   ranges=[0..599.98]
+```
+
+整片 metadata 终值仅约 **12 MiB**——故 128/64 MiB 的内部 metadata 预算对本片源绰绰有余，
+全程未触顶，ranges 最终覆盖全片。
+
+### 6. 磁盘上有字节 ≠ 该位置可 seek（直接证据）
+
+把 metadata 预算压到 512 KiB / 64 KiB 强制触发 prune：
+
+```
+[prune+2s]  file=16.8 MiB  ranges=[ 0.00..25.97]
+[prune+14s] file=24.1 MiB  ranges=[12.00..37.97]
+[prune+28s] file=32.5 MiB  ranges=[26.00..51.97]
+```
+
+`file-cache-bytes` 从 16.8 单调涨到 32.5 MiB——0–52 秒的媒体数据**全都还在磁盘文件里**——
+但 ranges 起点同步从 0 前移到 26 秒。被 prune 的段其 metadata 已失效，mpv 不再报告它可 seek。
+
+**这条证据同时否定了两件事**：一是"已落盘即始终可 seek"，二是"监控 `file-cache-bytes` 做容量
+限制"的旧方案（v1.x 的 `DiskCacheLimiter`，已删除）——它度量的是文件物理大小，与"哪些位置还能
+秒开"无关。进度条只画 `seekable-ranges`，故被 prune 的段会同步从 UI 消失，不会谎称仍可秒开。
+
+### 7. `demuxer-cache-dir` 不是必填项（更正）
+
+本页早期与 ADR v1.x 记载"留空会静默退回内存缓存"。mpv 文档把该选项标注为 **Optional**
+（留空时自行选择系统临时目录），当时的现象另有原因（很可能是该环境临时目录不可写），
+不能外推成强制条件。项目仍显式指定，但那是**项目选择**（统一临时文件位置、便于排查），
+不是启用磁盘缓存的前提。另实测确认 `demuxer-cache-unlink-files` 默认即 `immediate`：
+文件创建后即 unlink，进程崩溃也不残留，无需应用侧清理。
 

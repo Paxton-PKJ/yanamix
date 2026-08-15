@@ -9,6 +9,7 @@ import kotlinx.coroutines.withContext
 import me.paxton.yanamix.videoplayer.api.MediaPlayer
 import me.paxton.yanamix.videoplayer.api.MediaPlayerFactory
 import me.paxton.yanamix.videoplayer.api.PlayerCacheSettings
+import me.paxton.yanamix.videoplayer.api.PlayerCacheStorage
 import org.openani.mediamp.mpv.MPVHandle
 import org.openani.mediamp.mpv.MPVLog
 import org.openani.mediamp.mpv.MpvMediampPlayer
@@ -68,6 +69,10 @@ internal class WindowsMediampMediaPlayerFactory(
         return DesktopMediampMediaPlayer(
             mediamp = mediampPlayer,
             capabilities = capabilities,
+            // 上限判定只在磁盘模式下存在；内存模式传 null 即整条判定短路。
+            diskCacheFileSizeLimitBytes =
+                (cacheSettings.storage as? PlayerCacheStorage.TempFile)?.fileSizeLimitBytes,
+            diskCacheDir = cacheSettings.diskCacheDir,
         )
     }
 }
@@ -81,47 +86,86 @@ internal class WindowsMediampMediaPlayerFactory(
  */
 internal fun desktopDefaultCacheSettings(): PlayerCacheSettings = PlayerCacheSettings(
     forwardDuration = 2.minutes,
-    forwardCapacityBytes = 128L * 1024 * 1024,
-    backwardCapacityBytes = 64L * 1024 * 1024,
-    diskCacheEnabled = false,
+    storage = PlayerCacheStorage.Memory(
+        forwardCapacityBytes = 128L * 1024 * 1024,
+        backwardCapacityBytes = 64L * 1024 * 1024,
+    ),
     diskCacheDir = null,
 )
 
 /**
- * 把缓存配置写进 mpv。四个设置项一一映射到 mpv 原生 demuxer cache 参数，应用侧不做任何折算、
- * 淘汰或容量判定——区间的创建 / 合并 / 淘汰全部交给 mpv。
+ * `cache-on-disk=yes` 时 `demuxer-max-bytes` / `demuxer-max-back-bytes` 的内部取值。
+ *
+ * **该模式下这两个参数主要限制 packet metadata，不能解释为磁盘媒体 payload 的容量上限**
+ * （mpv 文档：packet data 写入临时文件、metadata 仍在内存）。因此它们不取用户设置的媒体容量档位
+ * ——那个数字在此模式下并不表示用户以为的含义，见 [PlayerCacheStorage]。
+ *
+ * 取值依据：metadata 的体量远小于 payload（每个 packet 只是索引与时间戳等），故给一个宽松到
+ * 不会成为瓶颈、又不至于无界增长的保守常量即可。这里沿用内存模式的同一数量级
+ * （前向 128 MiB / 后向 64 MiB），理由是它已被本项目实测验证过不影响正常播放，无需另造一套
+ * 数量级。**不做动态计算**：metadata 体量与片源码率、packet 密度相关，按当前证据无法可靠估算，
+ * 拍一个公式属无依据的自造抽象。
+ *
+ * 若未来观察到 `packet queue overflow` 告警（mpv 在 metadata 触顶时会记录），再据实调高。
+ */
+private const val DISK_MODE_FORWARD_METADATA_BYTES = 128L * 1024 * 1024
+private const val DISK_MODE_BACKWARD_METADATA_BYTES = 64L * 1024 * 1024
+
+/**
+ * 把缓存配置写进 mpv。应用侧不做任何折算、淘汰或容量判定——区间的创建 / 合并 / 淘汰全部交给 mpv。
+ *
+ * ## 内存模式（`storage = Memory`）
  *
  * | 设置项 | mpv 属性 |
  * |---|---|
  * | 前向预读时长 | `cache-secs` |
  * | 前向缓存容量上限 | `demuxer-max-bytes` |
  * | 回退缓存容量 | `demuxer-max-back-bytes` |
- * | 磁盘缓存 | `cache-on-disk`（+ 必填的 `demuxer-cache-dir`） |
  *
  * `demuxer-max-bytes` 是**前向**预读的容量上限，与 `cache-secs` 并列约束、取先触达者
  * （mpv 文档：demuxer「stop reading additional packets as soon as one of the limits is
  * reached」）。它不是"整个 packet cache 的总预算"，也不按码率折算以保证缓存满指定时长。
  *
- * `demuxer-donate-buffer=no` 是本映射成立的前提：该选项默认 `yes`，此时后向可借用前向暂时空闲
- * 的预算（mpv 文档：「the back buffer may use memory up to the **sum** of the forward and back
- * buffer options」），用户设定的"回退缓存 64 MB"实际会占到 64 + 128 MB，两个设置项互相串味。
- * 置 `no` 后两个预算严格独立，设置页上的数字才与实际占用对得上。
+ * ## 磁盘模式（`storage = TempFile`）
  *
- * `demuxer-cache-dir` 必须显式给：留空时 mpv 会记录 `[lavf] Failed to create file cache` 并
- * 静默退回内存缓存（实测确认），是个不报错的坑。
+ * 只有 `cache-secs` 仍来自用户设置。写 `cache-on-disk=yes` 后 packet payload 落临时文件，
+ * **`demuxer-max-bytes` / `demuxer-max-back-bytes` 主要限制 packet metadata，不能解释为磁盘
+ * 媒体 payload 的容量上限**，故改用内部常量（见 [DISK_MODE_FORWARD_METADATA_BYTES]）而非用户
+ * 设置的媒体容量档位。
+ *
+ * 临时文件本身的体量由**运行期**判定控制（用户设的「临时文件缓存上限」+ 最低剩余磁盘空间保护），
+ * 不是初始化选项——mpv 没有该能力。见 `DesktopMediampMediaPlayer.enforceDiskCacheCutoff`
+ * 与 `DiskCacheCutoff`。此处仍不实现任何缓存**淘汰**算法。
+ *
+ * ## 两种模式共同
+ *
+ * `demuxer-donate-buffer=no`：该选项默认 `yes`，此时后向可借用前向暂时空闲的预算（mpv 文档：
+ * 「the back buffer may use memory up to the **sum** of the forward and back buffer options」），
+ * 用户设定的"回退缓存 64 MB"实际会占到 64 + 128 MB，两个设置项互相串味。置 `no` 后严格独立。
+ *
+ * `demuxer-cache-dir` 按需下发：**这是项目选择而非 mpv 的必填项**（mpv 文档标注为 Optional，
+ * 留空时它自行选择系统临时目录）。显式给目录是为了统一管理临时文件位置、便于排查。
  */
 internal fun applyCacheSettings(handle: MPVHandle, settings: PlayerCacheSettings) {
     // 写失败不阻断播放（只是回退体验退回上游默认），但显式记录，不静默吞掉。
     val properties = buildList {
         add("cache-secs" to settings.forwardDuration.toDouble(DurationUnit.SECONDS).toString())
-        add("demuxer-max-bytes" to settings.forwardCapacityBytes.toString())
-        add("demuxer-max-back-bytes" to settings.backwardCapacityBytes.toString())
-        add("demuxer-donate-buffer" to "no")
-        val dir = settings.diskCacheDir
-        if (settings.diskCacheEnabled && dir != null) {
-            add("demuxer-cache-dir" to dir)
-            add("cache-on-disk" to "yes")
+        when (val storage = settings.storage) {
+            is PlayerCacheStorage.Memory -> {
+                add("demuxer-max-bytes" to storage.forwardCapacityBytes.toString())
+                add("demuxer-max-back-bytes" to storage.backwardCapacityBytes.toString())
+            }
+            is PlayerCacheStorage.TempFile -> {
+                // cache-on-disk=yes 时，这两个参数主要限制 packet metadata，
+                // 不能解释为磁盘媒体 payload 的容量上限。故用内部常量，不取用户的媒体容量档位。
+                // 临时文件本身的体量由运行期 DiskCacheCutoff 判定控制（mpv 无对应选项）。
+                add("demuxer-max-bytes" to DISK_MODE_FORWARD_METADATA_BYTES.toString())
+                add("demuxer-max-back-bytes" to DISK_MODE_BACKWARD_METADATA_BYTES.toString())
+                settings.diskCacheDir?.let { add("demuxer-cache-dir" to it) }
+                add("cache-on-disk" to "yes")
+            }
         }
+        add("demuxer-donate-buffer" to "no")
     }
     properties.forEach { (name, value) ->
         if (!handle.setPropertyString(name, value)) {

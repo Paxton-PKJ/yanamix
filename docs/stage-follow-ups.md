@@ -128,6 +128,11 @@
   已切回干净 HEAD 单跑复现（同样 `expected:<10> but was:<12>`）。修复方向：断言
   `SettingsHomeEntry.entries.size` 本身，或去掉数量断言只保留"每个入口图标均为 24dp"的原始意图
   （数量由枚举定义即可，再写死一遍等于每加一项都要改测试）。
+- [ ] 在待分配阶段验证：临时文件缓存上限的「最低剩余磁盘空间 5 GiB」保护真机触发（ADR-0048 v2.2 /
+  fix-report `player-temp-file-cache-limit.md`）。验证：在剩余空间 < 5 GiB 的真实卷上开启临时文件
+  缓存模式播放，确认 `cache-on-disk` 被置 no、播放不中断、日志含四个实测值（用量/上限/剩余/保护线）。
+  原因：判定逻辑已由 `DiskCacheCutoffTest` 覆盖；**「到量停止写入 + 自动转内存」已真机验收通过**
+  （2026-08-15），但按**剩余空间**这一条件触发需要特意构造一块低空间卷，尚未实测。
 - [ ] 在待分配阶段补充：恢复 Linux libmpv native runtime sourcing、surface binding 决策、packaging 与真实播放验证。原因：Stage 6 当前按 ADR-0018 暂不提供 Linux runtime，也不做 Linux 测试，但 Linux 仍是长期目标平台。
 - [ ] 在待分配阶段补充：实现 Emby 服务器备选线路的手动切换 / 自动故障切换和诊断展示。原因：Stage 8 当前只完成添加服务器弹窗、登录请求和持久化契约，媒体读取与播放链路仍使用主线路；线路切换需要单独定义 data/datasource 网络策略、错误分类和可观测信息。
 - [ ] 在待分配阶段复查：进出播放器视频区一帧白闪（Compose Desktop heavyweight interop 洞清屏色）。原因：进入切入 / 退出切走的瞬间，SwingPanel（mpv `--wid` heavyweight Canvas）的 interop hole 在 peer 挂载/卸载的单帧露出 Skiko GPU 合成清屏白。已用视觉诊断逐层证伪：Canvas peer 背景（红诊断不变红）、SwingPanel interop background（绿诊断中间仍白）、SkiaLayer AWT 背景（设黑无效）、顶层 Window 背景（页面边缘为黑、白只在洞矩形内）、Compose 层背景（都填不进洞）。白锁定在 Skiko GPU 层 interop 洞清屏，所有应用层（AWT/Compose）入口都够不着；无进出动画。继续深挖 Skiko 内部反射改清屏色风险高、跨版本极脆弱、回报低（仅消除一帧、不影响功能），暂记为已知限制。待 Compose Multiplatform 升级（当前 1.11.1）后复查是否提供 interop 洞背景/清屏色公开 API，或改为 SwingPanel 常驻复用（不随页面进出创建/销毁）规避切换帧挖洞。见 `docs/fix-reports/stage-6-fullscreen-enter-no-flash-no-white.md`。注：该问题仅存在于 mpv `--wid` 后端路径；MediaMP Compose 画布后端（feature/windows-mediamp-mpv 起为桌面默认）视频在 Compose 树内、无 interop 洞，天然无此白闪。

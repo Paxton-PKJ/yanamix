@@ -11,31 +11,34 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.unit.dp
 import kotlin.test.assertTrue
 import me.paxton.yanamix.data.player.PlayerCacheOptions
+import me.paxton.yanamix.data.player.PlayerCacheStorageChoice
 import org.junit.Rule
 import org.junit.Test
 
 /**
  * 「播放器」子页缓存分组的呈现与文案落点。
  *
- * 缓存四项对应 mpv 原生 demuxer cache 的四个参数，文案必须与该模型一致——写成"三个独立缓存池"
- * 或承诺 mpv 保证不了的行为（如"保证缓存满指定时长"、"固定容量的磁盘缓存"）会让用户按错误的
- * 心智模型调参。本测试守住：
+ * 缓存项对应 mpv 原生 demuxer cache 参数，文案与**可见性**都必须与该模型一致。核心是
+ * ADR-0048 v2.1 要消除的语义偏差：`demuxer-max-bytes` / `demuxer-max-back-bytes` 只在内存模式下
+ * 等价于"媒体数据最多占多少"，开启 `cache-on-disk` 后它们转而约束 packet metadata——同一个
+ * 「128 MB」会悄然变成另一种含义。本测试守住：
  *
- * 1. 四行都在，各自有专属说明。
- * 2. 前向容量行说明"取先触达者"——这是 mpv 的实际行为，缺了它用户会以为时长档位是硬保证。
- * 3. 磁盘缓存行**不出现任何容量档位文案**：mpv 无限制该文件大小的选项（ADR-0048 v2.0）。
- * 4. 生效时机在页面上至少出现一次（ADR-0048 要求"页面文案明示"）。
- * 5. 缓存分组在 cacheConfig 为 null 时整组不渲染——后端不消费该设置时不给假开关。
+ * 1. 内存模式：时长 + 存储 + 两个容量四行都在，各自有专属说明。
+ * 2. **磁盘模式：两个容量行整体消失**，改为显示「临时文件缓存上限」（v2.2）。
+ * 3. 前向容量行说明"取先触达者"——这是 mpv 的实际行为，缺了它用户会以为时长档位是硬保证。
+ * 4. 临时文件上限文案必须写明「本次播放」——它不是可循环复用的磁盘缓存池。
+ * 5. 生效时机在页面上至少出现一次（ADR-0048 要求"页面文案明示"）。
+ * 6. 缓存分组在 cacheConfig 为 null 时整组不渲染——后端不消费该设置时不给假开关。
  */
 class PlayerSettingsScreenDesktopTest {
     @get:Rule
     val composeRule = createComposeRule()
 
     @Test
-    fun cacheGroupShowsFourRowsAndStatesWhenChangesTakeEffect() {
-        setContent()
+    fun memoryStorageShowsDurationAndBothCapacitiesAndStatesWhenChangesTakeEffect() {
+        setContent(PlayerCacheStorageChoice.Memory)
 
-        listOf("前向预读时长", "前向缓存容量上限", "回退缓存容量", "磁盘缓存").forEach { title ->
+        listOf("前向预读时长", "缓存存储", "前向缓存容量上限", "回退缓存容量").forEach { title ->
             composeRule.onNodeWithText(title).assertIsDisplayed()
         }
 
@@ -47,20 +50,53 @@ class PlayerSettingsScreenDesktopTest {
     }
 
     @Test
-    fun eachCacheRowExplainsWhatItControls() {
-        setContent()
+    fun eachMemoryModeRowExplainsWhatItControls() {
+        setContent(PlayerCacheStorageChoice.Memory)
 
         // 各行的专属说明。断言用**各行独有**的短语，不能用"预读"这类跨行共有的词——前向两行
         // 本就都在讲同一段预读（时长与容量是它的两个并列约束），共有词会匹配到多个节点。
-        // 用关键短语而非整句断言，允许润色措辞，但不允许某行退化成"没说自己控制什么"。
-        listOf("最多预读多久", "占用内存的上限", "已播放", "临时文件").forEach { phrase ->
+        listOf("最多预读多久", "占用内存的上限", "已播放内容的内存保留量").forEach { phrase ->
             composeRule.onNodeWithText(phrase, substring = true).assertIsDisplayed()
         }
     }
 
     @Test
+    fun tempFileStorageHidesTheMemoryCapacityRowsAndShowsTheFileLimit() {
+        setContent(PlayerCacheStorageChoice.TempFile)
+
+        // 磁盘模式下这两个 mpv 参数约束的是 packet metadata，不再是"媒体数据最多占多少"。
+        // 继续展示用户设的 128 MB / 64 MB 即误导，故整行不渲染（ADR-0048 v2.1）。
+        listOf("前向缓存容量上限", "回退缓存容量").forEach { title ->
+            assertTrue(
+                composeRule.onAllNodesWithText(title).fetchSemanticsNodes().isEmpty(),
+                "\"$title\" must not render in temp-file mode: it no longer means media data size",
+            )
+        }
+
+        // 前向预读时长在两种模式下含义一致（cache-secs），必须保留。
+        composeRule.onNodeWithText("前向预读时长").assertIsDisplayed()
+        // 临时文件上限只在本模式出现（ADR-0048 v2.2）。
+        composeRule.onNodeWithText("临时文件缓存上限").assertIsDisplayed()
+    }
+
+    @Test
+    fun tempFileLimitIsScopedToASinglePlaybackNotAReusablePool() {
+        setContent(PlayerCacheStorageChoice.TempFile)
+
+        // 文案必须写明「本次播放」：mpv 的缓存文件只增不减、媒体关闭即删除，不跨集也不跨启动。
+        // 少了这个限定，用户会以为那是一块可循环复用的磁盘缓存池。
+        composeRule.onNodeWithText("本次播放", substring = true).assertIsDisplayed()
+        // 存储行与上限行都必须说明达到上限 / 空间不足后会停止写入，否则用户不知道缓存为何
+        // 不再增长。两行都出现是合理的（各自从自己的角度讲同一件事），故断言"至少一处"。
+        assertTrue(
+            composeRule.onAllNodesWithText("停止继续写入", substring = true).fetchSemanticsNodes().isNotEmpty(),
+            "temp-file mode must state that writing stops at the limit / when space runs low",
+        )
+    }
+
+    @Test
     fun cacheCopyDoesNotPromiseGuaranteesMpvCannotMake() {
-        setContent()
+        setContent(PlayerCacheStorageChoice.Memory)
 
         // 前向时长与容量是并列约束、取先触达者（mpv: "stop reading additional packets as soon as
         // one of the limits is reached"）。页面必须说明这一点，否则用户会把时长档位当硬保证。
@@ -68,14 +104,17 @@ class PlayerSettingsScreenDesktopTest {
             composeRule.onAllNodesWithText("先触达", substring = true).fetchSemanticsNodes().isNotEmpty(),
             "forward capacity must be described as a co-equal limit, not a derived value",
         )
+    }
 
-        // 磁盘缓存只是换存储介质，mpv 无任何限制该文件大小的选项，故页面上不得出现容量档位。
-        listOf("256 MB", "512 MB", "1 GB", "2 GB", "4 GB").forEach { size ->
-            assertTrue(
-                composeRule.onAllNodesWithText("磁盘缓存 $size", substring = true).fetchSemanticsNodes().isEmpty(),
-                "disk cache must be a plain toggle with no capacity semantics (ADR-0048 v2.0); found $size",
-            )
-        }
+    @Test
+    fun memoryStorageNeverMentionsTheTempFileLimit() {
+        setContent(PlayerCacheStorageChoice.Memory)
+
+        // 临时文件上限只约束磁盘模式；内存模式下展示它属于无意义的旋钮。
+        assertTrue(
+            composeRule.onAllNodesWithText("临时文件缓存上限").fetchSemanticsNodes().isEmpty(),
+            "the temp-file limit must not render in memory mode",
+        )
     }
 
     @Test
@@ -92,14 +131,15 @@ class PlayerSettingsScreenDesktopTest {
                         onForwardDurationSelected = {},
                         onForwardCapacitySelected = {},
                         onBackwardCapacitySelected = {},
-                        onDiskCacheEnabledChange = {},
+                        onStorageSelected = {},
+                        onTempFileLimitSelected = {},
                     )
                 }
             }
         }
         composeRule.waitForIdle()
 
-        listOf("播放缓存", "前向预读时长", "磁盘缓存").forEach { title ->
+        listOf("播放缓存", "前向预读时长", "缓存存储").forEach { title ->
             assertTrue(
                 composeRule.onAllNodesWithText(title).fetchSemanticsNodes().isEmpty(),
                 "the cache group must not render when no backend consumes it; found \"$title\"",
@@ -107,20 +147,21 @@ class PlayerSettingsScreenDesktopTest {
         }
     }
 
-    private fun setContent() {
+    private fun setContent(storage: PlayerCacheStorageChoice) {
         composeRule.setContent {
             MaterialTheme {
                 Surface(Modifier.size(width = 480.dp, height = 900.dp)) {
                     PlayerSettingsScreen(
-                        // 后端分组不渲染，页面只剩缓存四行，断言不被后端分组的文案干扰。
+                        // 后端分组不渲染，页面只剩缓存行，断言不被后端分组的文案干扰。
                         backend = null,
                         onBackendSelected = {},
-                        cacheConfig = PlayerCacheOptions.Desktop.defaults,
+                        cacheConfig = PlayerCacheOptions.Desktop.defaults.copy(storage = storage),
                         cacheOptions = PlayerCacheOptions.Desktop,
                         onForwardDurationSelected = {},
                         onForwardCapacitySelected = {},
                         onBackwardCapacitySelected = {},
-                        onDiskCacheEnabledChange = {},
+                        onStorageSelected = {},
+                        onTempFileLimitSelected = {},
                     )
                 }
             }

@@ -9,45 +9,39 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import me.paxton.yanamix.videoplayer.api.PlayerCacheSettings
+import me.paxton.yanamix.videoplayer.api.PlayerCacheStorage
 import org.openani.mediamp.mpv.MPVHandle
 
 /**
- * 缓存设置 → mpv 参数映射的真实 runtime 验证。
+ * 缓存设置 → mpv 参数映射的真实 runtime 验证，覆盖内存与磁盘两种存储模式。
  *
  * 属性写失败只会打印告警、不会让播放失败，因此必须由测试守住"设置真的进了 native 层"。
- * 本测试对真实 libmpv 逐项回读，验证 ADR-0048 v2.0 的四项映射：
  *
- * | 设置项 | mpv 属性 |
- * |---|---|
- * | 前向预读时长 | `cache-secs` |
- * | 前向缓存容量上限 | `demuxer-max-bytes` |
- * | 回退缓存容量 | `demuxer-max-back-bytes` |
- * | 磁盘缓存 | `cache-on-disk` |
+ * | 设置项 | 内存模式 | 磁盘模式 |
+ * |---|---|---|
+ * | 前向预读时长 | `cache-secs` | `cache-secs`（同左，含义一致） |
+ * | 前向缓存容量上限 | `demuxer-max-bytes`＝用户档位 | `demuxer-max-bytes`＝内部 metadata 预算 |
+ * | 回退缓存容量 | `demuxer-max-back-bytes`＝用户档位 | `demuxer-max-back-bytes`＝内部 metadata 预算 |
+ * | 存储介质 | `cache-on-disk=no` | `cache-on-disk=yes` + `demuxer-cache-dir` |
+ * | —（固定下发） | `demuxer-donate-buffer=no` | 同左 |
  */
 class MediampDemuxerCacheOverrideTest {
     private val isWindows = "windows" in System.getProperty("os.name").orEmpty().lowercase()
 
     @Test
-    fun cacheSettingsMapOntoNativeMpvProperties() {
+    fun memoryStorageMapsUserCapacitiesOntoNativeMpvProperties() {
         if (!isWindows) return
         runBlocking {
             // 用与平台默认值不同的取值，确保读回的是本次下发的值而不是恰好相同的内置默认。
             val settings = PlayerCacheSettings(
                 forwardDuration = 4.minutes,
-                forwardCapacityBytes = 256L * 1024 * 1024,
-                backwardCapacityBytes = 128L * 1024 * 1024,
-                diskCacheEnabled = false,
+                storage = PlayerCacheStorage.Memory(
+                    forwardCapacityBytes = 256L * 1024 * 1024,
+                    backwardCapacityBytes = 128L * 1024 * 1024,
+                ),
                 diskCacheDir = null,
             )
-            val player = withTimeout(60_000) {
-                WindowsMediampMediaPlayerFactory(
-                    mainDispatcher = mediampTestMachineDispatcher(),
-                    cacheSettings = settings,
-                ).createPlayer()
-            }
-            try {
-                val handle = (player as DesktopMediampMediaPlayer).mediamp.impl as MPVHandle
-
+            withPlayer(settings) { handle ->
                 assertEquals(
                     240.0,
                     handle.getPropertyString("cache-secs")?.toDoubleOrNull(),
@@ -63,10 +57,15 @@ class MediampDemuxerCacheOverrideTest {
                     handle.getPropertyString("demuxer-max-back-bytes")?.toLongOrNull(),
                     "backward capacity did not reach demuxer-max-back-bytes",
                 )
+                assertEquals(
+                    "no",
+                    handle.getPropertyString("cache-on-disk"),
+                    "memory storage must not enable cache-on-disk",
+                )
 
                 // donate-buffer 必须为 no：默认 yes 时后向可借用前向预算（mpv 文档「the back buffer
                 // may use memory up to the sum of the forward and back buffer options」），
-                // 设置页上的"回退 64 MB"实际会占到 64+128 MB，两个设置项互相串味。
+                // 设置页上的"回退 128 MB"实际会占到 128+256 MB，两个设置项互相串味。
                 assertEquals(
                     "no",
                     handle.getPropertyString("demuxer-donate-buffer"),
@@ -83,28 +82,86 @@ class MediampDemuxerCacheOverrideTest {
                     handle.getPropertyString("demuxer-seekable-cache") in setOf("auto", "yes"),
                     "seekable cache must be enabled; got ${handle.getPropertyString("demuxer-seekable-cache")}",
                 )
-            } finally {
-                withContext(Dispatchers.IO) { player.release() }
             }
         }
     }
 
     @Test
-    fun diskCacheIsOffUnlessEnabledWithAnExplicitDirectory() {
+    fun tempFileStorageEnablesDiskCacheAndKeepsDurationAndDonateBuffer() {
         if (!isWindows) return
         runBlocking {
-            val player = withTimeout(60_000) { windowsMediampTestFactory().createPlayer() }
-            try {
-                val handle = (player as DesktopMediampMediaPlayer).mediamp.impl as MPVHandle
-                // 产品默认关闭磁盘缓存；关闭时不得写 cache-on-disk。
+            val dir = System.getProperty("java.io.tmpdir") + "yanamix-cache-test"
+            val settings = PlayerCacheSettings(
+                forwardDuration = 4.minutes,
+                storage = PlayerCacheStorage.TempFile(fileSizeLimitBytes = 4L * 1024 * 1024 * 1024),
+                diskCacheDir = dir,
+            )
+            withPlayer(settings) { handle ->
+                assertEquals(
+                    "yes",
+                    handle.getPropertyString("cache-on-disk"),
+                    "temp-file storage must enable cache-on-disk",
+                )
+                // 前向预读时长在两种模式下含义一致，必须同样生效。
+                assertEquals(
+                    240.0,
+                    handle.getPropertyString("cache-secs")?.toDoubleOrNull(),
+                    "read-ahead duration must apply in temp-file mode too",
+                )
                 assertEquals(
                     "no",
-                    handle.getPropertyString("cache-on-disk"),
-                    "disk cache must stay off when the setting is disabled",
+                    handle.getPropertyString("demuxer-donate-buffer"),
+                    "donate-buffer must stay no in temp-file mode",
                 )
-            } finally {
-                withContext(Dispatchers.IO) { player.release() }
+                // 目录是项目选择（统一临时文件位置），非 mpv 必填项；给了就必须真的写进去。
+                assertEquals(
+                    dir,
+                    handle.getPropertyString("demuxer-cache-dir"),
+                    "the project-chosen cache directory did not reach mpv",
+                )
             }
+        }
+    }
+
+    @Test
+    fun tempFileStorageUsesInternalMetadataBudgetNotUserMediaCapacities() {
+        if (!isWindows) return
+        runBlocking {
+            // cache-on-disk=yes 时 demuxer-max-bytes / demuxer-max-back-bytes 主要限制 packet
+            // metadata，不能解释为磁盘媒体 payload 的容量上限。故该模式下 PlayerCacheStorage.TempFile
+            // 根本不携带容量字段（类型上就传不进用户档位），后端改用内部常量。
+            // 这里断言运行时确实是那两个常量，确认既没回退成 mpv 内置默认、也没被误接成别的值。
+            val settings = PlayerCacheSettings(
+                forwardDuration = 2.minutes,
+                storage = PlayerCacheStorage.TempFile(fileSizeLimitBytes = 4L * 1024 * 1024 * 1024),
+                diskCacheDir = null,
+            )
+            withPlayer(settings) { handle ->
+                assertEquals(
+                    128L * 1024 * 1024,
+                    handle.getPropertyString("demuxer-max-bytes")?.toLongOrNull(),
+                    "temp-file mode must use the internal metadata budget for demuxer-max-bytes",
+                )
+                assertEquals(
+                    64L * 1024 * 1024,
+                    handle.getPropertyString("demuxer-max-back-bytes")?.toLongOrNull(),
+                    "temp-file mode must use the internal metadata budget for demuxer-max-back-bytes",
+                )
+            }
+        }
+    }
+
+    private suspend fun withPlayer(settings: PlayerCacheSettings, block: (MPVHandle) -> Unit) {
+        val player = withTimeout(60_000) {
+            WindowsMediampMediaPlayerFactory(
+                mainDispatcher = mediampTestMachineDispatcher(),
+                cacheSettings = settings,
+            ).createPlayer()
+        }
+        try {
+            block((player as DesktopMediampMediaPlayer).mediamp.impl as MPVHandle)
+        } finally {
+            withContext(Dispatchers.IO) { player.release() }
         }
     }
 }
