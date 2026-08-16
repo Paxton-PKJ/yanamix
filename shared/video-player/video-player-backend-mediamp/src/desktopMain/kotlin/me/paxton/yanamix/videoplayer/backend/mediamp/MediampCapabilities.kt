@@ -23,10 +23,12 @@ import me.paxton.yanamix.videoplayer.api.PlayerVideoDecoder
  * Windows MediaMP（libmpv Render API）后端能力描述。
  *
  * 播放能力集依据 MediaMP 官方 runtime 的实际 FFmpeg 构建口径（mediamp buildSrc
- * `FfmpegTargets.kt` 的 `--enable-decoder/--enable-demuxer` 白名单，`--disable-everything` 起点）：
- * 该构建为裁剪版，能力**窄于** Paxton-PKJ 全功能 LGPL 构建——尤其无 ac3/eac3/dts 音频解码器
- * （真机实测 eac3 direct play 失败「Failed to initialize a decoder for codec 'eac3'」）。
- * 因此 profile 必须如实申报，让 Emby 端协商为不支持的编码转码/换流，而不是 direct play 后静默无声。
+ * `FfmpegTargets.kt` 的 `--enable-decoder/--enable-demuxer` 白名单，`--disable-everything` 起点）。
+ * MediaMP 0.3.0 起该白名单大幅放宽（FFmpeg 8 / avcodec-62）：ac3/eac3/dca(DTS)/truehd/vorbis/alac
+ * 音频、mpeg2video/vc1 视频、avi/asf/rm 容器均已启用，0.2.0 时代「eac3 direct play 无声、须靠
+ * 服务端转码规避」的限制不复存在。口径以已发布 runtime 制品为准（`avcodec-62.dll` 内嵌的 configure
+ * 命令行可直接读出），不以本地 mediamp 源码树（可能领先于已发布版本）为准。
+ * **flv demuxer 仍未启用**，因此 Flv 不申报。
  * 渲染路径：DesktopComposeCanvas / ComposeCanvas（视频帧经共享 GPU 纹理进入 Compose 合成树）。
  */
 internal fun mediampWindowsCapabilities(): PlayerCapabilities = PlayerCapabilities(
@@ -57,8 +59,9 @@ internal fun mediampWindowsCapabilities(): PlayerCapabilities = PlayerCapabiliti
 )
 
 private fun mediampWindowsPlaybackProfile(): PlayerPlaybackProfile = PlayerPlaybackProfile(
-    // 与 runtime 启用的 demuxer 对应：matroska（mkv/mka/webm）、mov（mp4/m4v/mov）、mpegts（ts/m2ts）。
-    // avi/flv/asf demuxer 未启用，不申报。
+    // 与 runtime 启用的 demuxer 对应：matroska（mkv/mka/webm）、mov（mp4/m4v/mov）、mpegts（ts/m2ts）、
+    // avi、asf（wmv/wma）。rm/rmvb 已启用但 Yanamix 能力枚举无对应项，暂不申报。
+    // flv demuxer 未启用，不申报。
     containers = setOf(
         PlayerMediaContainer.Mkv,
         PlayerMediaContainer.Mka,
@@ -68,9 +71,12 @@ private fun mediampWindowsPlaybackProfile(): PlayerPlaybackProfile = PlayerPlayb
         PlayerMediaContainer.MpegTs,
         PlayerMediaContainer.M2ts,
         PlayerMediaContainer.WebM,
+        PlayerMediaContainer.Avi,
+        PlayerMediaContainer.Asf,
     ),
     video = PlayerVideoCapabilities(
-        // 启用的视频 decoder：h264/hevc/av1/vp9/mpeg4(ASP)。mpeg2video/vc1 未启用。
+        // 启用的视频 decoder：h264/hevc/av1(libdav1d)/vp9/mpeg4(ASP)/mpeg2video/vc1
+        // （另有 wmv1-3、rv30/rv40，无对应能力枚举项）。
         decoders = setOf(
             PlayerVideoDecoder.H264,
             PlayerVideoDecoder.Hevc8Bit,
@@ -78,17 +84,26 @@ private fun mediampWindowsPlaybackProfile(): PlayerPlaybackProfile = PlayerPlayb
             PlayerVideoDecoder.Vp9,
             PlayerVideoDecoder.Av1,
             PlayerVideoDecoder.Mpeg4Asp,
+            PlayerVideoDecoder.Mpeg2,
+            PlayerVideoDecoder.Vc1,
         ),
         hardwareAcceleration = setOf(PlayerHardwareAcceleration.WindowsD3d11va),
     ),
     audio = PlayerAudioCapabilities(
-        // 启用的音频 decoder 仅 aac/opus/mp3/flac；ac3/eac3/dts/vorbis/alac/truehd 一律未启用，
-        // 申报后 Emby 会为这些编码转码（否则 direct play 无声）。
+        // 启用的音频 decoder：aac(+aac_latm)/mp3/mp2/opus/flac/ac3/eac3/dca(DTS 含 DTS-HD MA)/
+        // truehd/vorbis/alac（另有 wmav1-2/wmapro、cook/sipr/atrac3、pcm/adpcm 系列）。
+        // passthrough 保持空集：当前走软解 + wasapi 混音，未接入位流直通。
         decoders = setOf(
             PlayerAudioCodec.Aac,
             PlayerAudioCodec.Mp3,
             PlayerAudioCodec.Opus,
             PlayerAudioCodec.Flac,
+            PlayerAudioCodec.Ac3,
+            PlayerAudioCodec.Eac3,
+            PlayerAudioCodec.Dts,
+            PlayerAudioCodec.TrueHd,
+            PlayerAudioCodec.Vorbis,
+            PlayerAudioCodec.Alac,
         ),
         passthrough = emptySet(),
     ),

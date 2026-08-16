@@ -9,6 +9,12 @@ internal interface AndroidMpvNativeApi {
     fun setOptionString(handle: Long, name: String, value: String): Int
     fun setOptionInt64(handle: Long, name: String, value: Long): Int
     fun setPropertyString(handle: Long, name: String, value: String): Int
+
+    /**
+     * 读属性的字符串表示。缓存区间（`demuxer-cache-state`）是 NODE 属性、无法 observe，
+     * 只能整体读为字符串再解析，故需要该通道。
+     */
+    fun getPropertyString(handle: Long, name: String): String?
     fun command(handle: Long, args: Array<String>): Int
     fun commandAsync(handle: Long, replyUserdata: Long, args: Array<String>): Int
     fun observeProperty(handle: Long, replyUserdata: Long, name: String, format: Int): Int
@@ -48,6 +54,7 @@ internal object AndroidMpvNativeBridge : AndroidMpvNativeApi {
     external override fun setOptionString(handle: Long, name: String, value: String): Int
     external override fun setOptionInt64(handle: Long, name: String, value: Long): Int
     external override fun setPropertyString(handle: Long, name: String, value: String): Int
+    external override fun getPropertyString(handle: Long, name: String): String?
     external override fun command(handle: Long, args: Array<String>): Int
     external override fun commandAsync(handle: Long, replyUserdata: Long, args: Array<String>): Int
     external override fun observeProperty(handle: Long, replyUserdata: Long, name: String, format: Int): Int

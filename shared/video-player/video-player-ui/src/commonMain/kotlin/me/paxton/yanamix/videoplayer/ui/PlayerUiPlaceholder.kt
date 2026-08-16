@@ -71,6 +71,8 @@ internal expect fun PlatformPlayerSurfaceContent(
     danmakuPanelContent: (@Composable () -> Unit)?,
     danmakuIconState: PlayerDanmakuIconState,
     interactionOptions: PlayerOverlayInteractionOptions,
+    // 进度条悬停预览取图入口（宿主下发）；null=无该能力，悬停只显示时间。
+    seekPreviewImageUrl: (suspend (Duration) -> String?)?,
     speedBoost: PlayerSpeedBoostController?,
     batteryPercent: Int?,
     currentSpeed: PlaybackSpeed,
@@ -98,6 +100,9 @@ fun VideoPlayerUi(
     danmakuPanelContent: (@Composable () -> Unit)? = null,
     danmakuIconState: PlayerDanmakuIconState = PlayerDanmakuIconState.EnabledUnmatched,
     interactionOptions: PlayerOverlayInteractionOptions = PlayerOverlayInteractionOptions(),
+    // 进度条悬停预览取图入口。由 feature:player 从 SeekPreviewProvider 适配下发；
+    // null=宿主未提供（假数据装配 / 无会话）→ 悬停只显示时间。
+    seekPreviewImageUrl: (suspend (Duration) -> String?)? = null,
     // 后端注入的视频画布（见 PlatformPlayerSurfaceContent.videoSurface）。由应用入口按所选后端下发，
     // 经 PlayerRoute 原样透传；默认 null 保持既有平台 surface 行为（零回归）。
     videoSurface: (@Composable (MediaPlayer, Modifier) -> Unit)? = null,
@@ -298,6 +303,7 @@ fun VideoPlayerUi(
                 danmakuPanelContent = danmakuPanelContent,
                 danmakuIconState = danmakuIconState,
                 interactionOptions = interactionOptions,
+                seekPreviewImageUrl = seekPreviewImageUrl,
                 speedBoost = speedBoost,
                 batteryPercent = batteryPercent,
                 currentSpeed = currentSpeed,

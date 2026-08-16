@@ -39,15 +39,15 @@ fun MediaSelectSheet(
     modifier: Modifier = Modifier,
 ) {
     Column(modifier = modifier.padding(horizontal = spacingM)) {
-        // -- Video tracks --
-        if (tracks.video.isNotEmpty()) {
+        // 视频轨：仅当单个文件真的含多条视频轨时才出现。Emby 的一个版本（MediaSource）通常只有
+        // 一条视频轨，此时该分组是只有一个选项的死入口——版本间的画质差异由下方「版本」分组表达。
+        if (tracks.video.size > 1) {
             TrackSectionHeader(title = "视频轨")
             tracks.video.forEach { track ->
                 TrackRow(
                     label = videoTrackDisplayLabel(track),
                     subtitle = null,
-                    selected = selected.videoTrackId == track.id ||
-                        (selected.videoTrackId == null && tracks.video.size == 1),
+                    selected = selected.videoTrackId == track.id,
                     onClick = { onVideoSelected(track) },
                 )
             }
@@ -56,7 +56,7 @@ fun MediaSelectSheet(
 
         // -- Audio tracks --
         if (tracks.audio.isNotEmpty()) {
-            if (tracks.video.isNotEmpty()) {
+            if (tracks.video.size > 1) {
                 HorizontalDivider()
                 Spacer(modifier = Modifier.height(spacingS))
             }
@@ -94,16 +94,15 @@ fun MediaSelectSheet(
             Spacer(modifier = Modifier.height(spacingM))
         }
 
-        // -- Video quality / sources --
+        // -- Versions (Emby MediaSource：同一集的不同文件) --
         if (sources.size > 1) {
             HorizontalDivider()
             Spacer(modifier = Modifier.height(spacingS))
-            TrackSectionHeader(title = "清晰度")
+            TrackSectionHeader(title = "版本")
             sources.forEach { source ->
-                val qualityLabel = source.container ?: source.mimeType ?: source.id
                 TrackRow(
-                    label = qualityLabel,
-                    subtitle = null,
+                    label = source.versionTitle(),
+                    subtitle = source.versionTags().takeIf { it.isNotEmpty() }?.joinToString(" · "),
                     selected = selected.sourceId == source.id,
                     onClick = { onSourceSelected(source) },
                 )

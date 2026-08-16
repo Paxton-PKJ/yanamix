@@ -109,6 +109,16 @@
 - [x] 〔S8〕详情演职人员：为读取 `People`，详情实现使用 `GET /Users/{UserId}/Items?Ids={Id}&Fields=Overview,PrimaryImageAspectRatio,ProviderIds,ImageTags,People&EnableUserData=true&EnableImages=true&EnableImageTypes=...` 获取单条 `BaseItemDto`，再映射 `People[].Name / Role / Type / PrimaryImageTag` 到 domain `MediaCredit`。
 - [x] 〔S4〕外部 ID：domain `MediaDetail.externalIds` ↔ Emby `ProviderIds`，注意 key 映射（Tmdb / Tvdb / Imdb），保持通用键、**不**用 datasource 专有字段名。
 - [x] 〔S4〕图片 URL：`/Items/{Id}/Images/{Type}` 与 `/Items/{Id}/Images/{Type}/{Index}`；可带 `Tag`、`MaxWidth`、`MaxHeight`、`Width`、`Height`、`Quality` 等参数。
+- [x] 〔S6 / v1.24〕**进度条悬停预览缩略图（BifService，已实测）**：索引 `GET /Items/{Id}/ThumbnailSet?Width={int}`（`Width` 为**必填** query），返回 `RokuMetadata.Api.ThumbnailSetInfo` = `{ AspectRatio: double?, Thumbnails: [{ PositionTicks: int64, ImageTag: string }] }`；取单帧 `GET /Items/{Id}/Images/Thumbnail/{index}?Tag={ImageTag}&MaxWidth=...`，`index` 为 `Thumbnails` 数组下标（官方 `ThumbnailInfo` 不含序号字段，对比 `ChapterInfo` 明确带 `ChapterIndex`）。
+  - ⚠️ **不是** Jellyfin 的 Trickplay：SDK 4.9.5.0 全库检索 `trickplay` 0 命中。
+  - ⚠️ `ImageType.Thumbnail` 与 `Thumb` 是**不同**枚举值：`Thumb` 是单张横版海报，`Thumbnail` 挂在 ThumbnailSet 子系统上。SDK 对 `Thumbnail` 的描述为空，该归属由实测错误文案确证（见下）。
+  - `Tag` 只是强缓存标识、**不是选择器**（官方 `doc/restapi/Images.html`），缺失时省略仍可取图；token 不进 URL（沿用 ADR-0030，由图片加载层以 header 注入）。
+  - **支持性判定（实测口径）**：未生成预览时 `/ThumbnailSet` 返回 **200 + `Thumbnails: []` + `AspectRatio: null`**（不是 404），故只能按列表长度判断；`/Images/Thumbnail/{i}` 未生成时返回 `404 "Thumbnail set not found."`，区别于 `Thumb`/`Screenshot` 的 `404 "does not have an image of type X"` 与非法类型的 `400`。
+  - `Width` 语义是「挑选服务端已生成的哪个宽度档」，不是请求缩放：帧集在扫描期按库设置离线生成（`LibraryOptions.SaveLocalThumbnailSets` / `ThumbnailImagesIntervalSeconds`，plugin API `Video.GetThumbnailSetInfos(..., maxWidth, enableStrictWidthRequirement)`）。
+  - `GET /Videos/{Id}/index.bif?Width={int}` 为 Roku BIF 打包形态（同源帧集），实测返回真实 BIF：magic `89 42 49 46 0d 0a 1a 0a`，header 含 `imageCount`(offset 12) 与 `timestampMultiplier` ms(offset 16)，索引以 `0xFFFFFFFF` 结束；无帧时仅 72 字节、`imageCount=0`。当前实现走 ThumbnailSet + 逐帧取图，不解析 BIF（无需自研二进制解析，且逐帧取图天然复用既有图片缓存层）。
+  - **章节图不能替代**：实测某 102.9min 影片 `Chapters` 48 条但 `ImageTag` 0/48，且间隔 min 0.1s / max 613s / avg 131s——章节是稀疏场景标记，不是等距采样帧，无法用于"任意位置画面预览"。
+  - 实测环境：10 台真实服务器（4.8.0.0 / 4.8.0.62 / 4.9.3.0 / 4.9.5.0），端点均返回 200，但**均未生成**预览帧 → 客户端必须把"无缩略图"当常态优雅降级（只显示时间）。
+  - 来源：`docs/external/emby-sdk/Resources/OpenApi/openapi_v3.json` 的 `/Items/{Id}/ThumbnailSet`、`/Videos/{Id}/index.bif`、`RokuMetadata.Api.ThumbnailSetInfo`；`SampleCode/RestApi/TypeScript/api.ts:19703` `getItemsByIdThumbnailset`；`Documentation/reference/pluginapi/MediaBrowser.Controller.Entities.ThumbnailSetInfo.html`。
 - [ ] 〔S8+〕相似 / 推荐（候选：`/Items/{Id}/Similar`）→ 可选。
 
 ### E. 用户数据与状态
@@ -220,6 +230,7 @@ bash
 
 | Date | Version | Change | Reason |
 |---|---|---|---|
+| 2026-08-16 | v1.24 | 勾选 §D「进度条悬停预览缩略图」，记录 `/Items/{Id}/ThumbnailSet` + `/Items/{Id}/Images/Thumbnail/{index}` 契约、`Width` 挑档语义、BIF header 结构，以及「200+空列表」与 `404 "Thumbnail set not found."` 两种不支持信号 | 实现播放器进度条悬停预览；SDK 对 `ImageType.Thumbnail` 描述为空、无 client 样例，故对 10 台真实服务器实测确证归属与判定口径；同时排除 Trickplay（非 Emby）与章节图（稀疏、无 ImageTag）两条错误路径 |
 | 2026-06-27 | v1.23 | 修订媒体库和搜索年份字段策略：Browse/Search 请求 `PremiereDate,EndDate`，开始年份按 `ProductionYear ?: PremiereDate.year` 映射，Latest/Resume 不为副标题规则请求日期字段 | 用户反馈部分媒体卡片缺年份、搜索结果也要显示年份跨度，且推荐轮播/继续观看不需要请求日期信息 |
 | 2026-06-27 | v1.22 | 记录媒体库分类内容行 Series 卡片缺少 `EndDate` 时显示 `开始年份-至今` | 用户确认 Series 结束年份仍使用 `EndDate`，但 `EndDate` 不存在时应填充“至今”；见 ADR-0029 修订 |
 | 2026-06-26 | v1.21 | 记录媒体库分类内容行卡片跨年份展示使用 `BaseItemDto.ProductionYear` 与 `EndDate`，并要求列表请求 `Fields` 包含 `EndDate` | 用户要求 Library 页面分类内容行媒体卡片副标题显示类型与年份，跨年份按跨年份显示；见 ADR-0029 |

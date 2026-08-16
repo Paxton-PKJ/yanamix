@@ -172,8 +172,8 @@ fun SettingsScreen(
                         entry = SettingsHomeEntry.PlayerBackend,
                         title = localizedAppText(simplifiedChinese = "播放器", english = "Player"),
                         summary = localizedAppText(
-                            simplifiedChinese = "播放后端（MediaMP / mpv）",
-                            english = "Playback backend (MediaMP / mpv)",
+                            simplifiedChinese = "播放后端与播放缓冲",
+                            english = "Playback backend and buffer",
                         ),
                         onClick = onNavigateToPlayerBackend,
                         contentPadding = pad,

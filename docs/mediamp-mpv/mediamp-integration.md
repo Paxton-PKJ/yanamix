@@ -6,11 +6,11 @@
 ## 1. 依赖接入方式
 
 - **来源**：Maven Central 官方发布物（不使用 composite build，不复制 MediaMP 源码）。
-- **版本**：`0.2.0`，集中管理于 `gradle/libs.versions.toml`：
+- **版本**：`0.3.0`，集中管理于 `gradle/libs.versions.toml`：
 
   ```toml
   [versions]
-  mediamp = "0.2.0"
+  mediamp = "0.3.0"
 
   [libraries]
   mediamp-api = { module = "org.openani.mediamp:mediamp-api", version.ref = "mediamp" }
@@ -22,21 +22,23 @@
   `video-player-backend-mediamp` 模块）：
   - `shared/video-player/video-player-backend-mediamp`：`desktopMain` 依赖 `mediamp-api` + `mediamp-mpv`。
   - `app/desktop`：`runtimeOnly(mediamp-mpv-runtime-windows-x64)`（native DLL 运行时 jar）。
-- **对照校验**：发布 sources jar 与本地参考源码 `D:\code\mediamp`（`version.name=0.1.13-local-2` 过渡
-  worktree）经逐文件 diff **完全一致**，故直接采用官方发布物；MediaMP 源码零修改（`mediamp-required-changes.md`
-  无需创建）。
 - **许可**：`mediamp-api`/`mediamp-mpv`/runtime jar 的 POM 声明均为 **GPLv3**（源码文件头为 Apache-2.0，
   以 POM 分发声明为准）。runtime jar 含 GPL 全量 FFmpeg/libmpv 构建产物。分发 Yanamix 时需按 GPLv3
   合规处理（当前阶段为本机开发运行，不阻塞）。
 
 ## 2. MediaMP 版本 / 提交
 
-- Maven Central `org.openani.mediamp:*:0.2.0`（2026-04 后发布，含 Windows D3D11 surface-ring 渲染路径）。
-- 本地参考 checkout：`D:\code\mediamp`（无 .git，内容与 0.2.0 sources 逐字节一致）。
+- Maven Central `org.openani.mediamp:*:0.3.0`（2026-08-09 发布）。0.3.0 相对 0.2.0 是**破坏性**升级：
+  播放状态模型重构（上游 playback-state v2）+ 官方 runtime 解码白名单大幅放宽，详见 ADR-0047。
+- 本地参考 checkout：`D:\code\mediamp`。**注意该 checkout 的 `version.name` 为 `0.3.1-dev`，领先于
+  已发布的 0.3.0**；判断「已发布版本实际支持什么」时以制品为准，不以该源码树为准（runtime 的完整
+  FFmpeg configure 命令行内嵌在 `avcodec-*.dll` 中，可直接读出）。
 - 构建基线：Kotlin 2.3.10 / CMP 1.10.1 / coroutines 1.10.2 / JNA 5.13。Yanamix 侧为 Kotlin 2.3.21 /
   CMP 1.11.1（Skiko 0.144.6）/ coroutines 1.11.0 / JNA 5.15，向上兼容；已验证 Skiko 0.144.6 中
   MediaMP 反射依赖的 `Direct3DRedrawer.device`、`contextHandler`、`ContextHandler.context` 字段与
   native `DirectXDevice` 9 槽结构布局全部保持不变。
+- 0.3.0 起 `mediamp-mpv-desktop` 的 POM 直接依赖 `kotlinx-coroutines-swing`，因此 `Dispatchers.Main`
+  在桌面 JVM 上解析为 Swing EDT——这是 v2 状态机的默认确认线程（见 §5）。
 
 ## 3. 初始化流程
 
@@ -82,46 +84,63 @@
 ## 5. 生命周期管理
 
 - **创建**：`PlayerRoute` 的 `LaunchedEffect(Unit)` 调 `playerFactory.createPlayer()`（一次）。
-- **换集**：原地 `load()`（ADR-0029），player/surface/全屏状态不重建。适配器把
-  `startPosition` 折入 mpv `start` 选项（loadfile 前写入，无帧 0 闪现），装载后按 `desiredPlaying`
-  意图自动续播。
+- **换集**：原地 `load()`（ADR-0029），player/surface/全屏状态不重建。0.3.0 起起播位置与播放意图
+  都作为 `setMediaData(playWhenReady, startPositionMillis)` 的参数随 open 原生下发（无帧 0 闪现），
+  适配器不再手写 mpv `start` 选项、也不再在 load 后补一次 resume。
 - **进出播放页**：`DesktopComposeCanvasPlayerContent` 卸载时 `BindPlayerSurfaceRequest` 的
   `onDispose` unbind surface；`MpvMediampPlayerSurface` 的 `DisposableEffect` 释放 surface ring
   （native 渲染线程降为 drain 模式）。再次进入重新 bind——多次进出无泄漏。
-- **释放**：`PlayerRoute` dispose 时 `release()` → 适配器在 `Dispatchers.IO` 调 `mediamp.close()`
-  （`stop` + `mpv_terminate_destroy` + native handle 释放，AtomicLong claim 保证只释放一次），
-  随后取消适配器协程域。释放后任何操作显式失败（InvalidState），不静默成功。
+- **释放**：`PlayerRoute` dispose 时 `release()` → 适配器在 `Dispatchers.IO` 调 `mediamp.close()`。
+  0.3.0 起 `close()` 提交 Released 后把 native 拆除交给自己的后台线程（上游 spec §4，避免 mpv 事件
+  线程 join 卡住 UI 线程），且可从任意线程调用、幂等。释放后任何操作显式失败（InvalidState），不静默成功。
 - **退出响应与详情刷新**：退出操作先清 route、立即启动 Compose 滑出动画；session close 与 player release
   仍在 `NonCancellable finally` 完成，不让服务端 stop/report IO 阻塞 UI。下层详情 Holder 收到播放进度 dirty
   后保留现有 Content 做后台重读，不再闪回整页 Loading。见 ADR-0003 / 对应 fix report。
-- **线程模型**：命令走宿主主线程协程（MediaMP 桌面端要求单线程调用，满足）；`release` 的阻塞
-  native 拆除切 IO 线程；MediaMP 流观察在适配器 `Default` 域，UI 经 SharedFlow（replay=32）收敛。
-  Native mpv 事件线程只回调 MediaMP 内部监听器，不进入 Yanamix 代码。
+- **线程模型**：MediaMP 0.3.0 起把状态机固定在构造时给定的 `mainDispatcher`（桌面默认
+  `Dispatchers.Main` = Swing EDT）并**强制校验**：`play/pause/stopPlayback/seekTo` 与
+  `PlaybackSpeed.set` 必须在该线程调用，否则抛 `IllegalStateException`；`setMediaData` 与 `close`
+  允许任意线程。适配器用 `onMachineThread { }` 统一把宿主命令切过去，因此该约束**不外泄到
+  `video-player-api` 与宿主**。`release` 的阻塞 native 拆除仍切 IO 线程；MediaMP 流观察在适配器
+  `Default` 域，UI 经 SharedFlow（replay=32）收敛。Native mpv 事件线程只回调 MediaMP 内部监听器，
+  不进入 Yanamix 代码。
+  - **测试环境例外**：无窗口进程中 AWT 会在事件队列空闲时终止 EventDispatchThread、下次派发再新建，
+    线程身份改变会让上述校验失败。因此 desktopTest 经 `windowsMediampTestFactory()` 传入独占单线程
+    调度器（MediaMP spec §4 明确支持该构造参数覆盖），生产路径仍用默认 `Dispatchers.Main`。
 
 ## 6. 播放器 UI 状态与 MediaMP 状态的映射关系
 
-| MediaMP `PlaybackState` | Yanamix `PlayerState` | 说明 |
+MediaMP 0.3.0（playback-state v2）的状态是 `PlayerState(mediaStatus, playWhenReady, isBuffering)`
+三正交轴的原子快照，Yanamix 的 `PlayerState` 是单枚举，映射如下：
+
+| MediaMP `mediaStatus`（+ 轴） | Yanamix `PlayerState` | 说明 |
 |---|---|---|
-| `CREATED` | `Idle` | 初始态 |
-| （`setMediaData` 完成） | `Loading` → `Ready` | 适配器命令路径主动发出 |
-| `PLAYING` | `Playing` | |
-| `PAUSED` | `Paused` | |
-| `PAUSED_BUFFERING` | `Buffering` | `Buffering` feature 同步发 `BufferingChanged` |
-| `FINISHED`（stop 请求中） | `Stopped` | 适配器 `stopRequested` 标志区分 |
-| `FINISHED`（自然 EOF） | `Completed` + `PlaybackCompleted` 事件 | |
-| `FINISHED`（装载中） | 不外发 | `setMediaData` 内部换源产物 |
-| `ERROR` | `Error` + `ErrorOccurred` | |
-| `DESTROYED` | `Released` | |
+| `Idle` | `Idle` | 装载窗口内不直译（见下方注） |
+| `Opening` | `Loading` | `setMediaData` 进行中 |
+| `Ready` + `isBuffering` | `Buffering` | 缓冲是正交轴，暂停时也可表达 |
+| `Ready` + `playWhenReady` | `Playing` | |
+| `Ready` + 非上述 | `Paused` | |
+| `Ended` | `Completed` + `PlaybackCompleted` 事件 | 仅自然播完；事件来自 `PlaybackEvent.MediaEnded` |
+| `Error` | `Error` + `ErrorOccurred` | 错误原因来自 `PlaybackException.code/message` |
+| `Released` | `Released` | |
+| （`stopPlayback()` 命令路径） | `Stopped` | v2 的 stop 回到 `Idle`，Stopped 由命令路径直接给出 |
+
+> 装载窗口注：v2 换集会先经 `Idle` 再进 `Opening`，直译会让 UI 在换集瞬间闪一次「未装载」。适配器用
+> `loadInProgress` 标志在装载期间屏蔽这两个状态的直译，统一由命令路径给出 `Loading` → 终态。
 
 事件映射：
-- `currentPositionMillis` → `PositionChanged`（本次 load 的 loadfile 已下发后才转发；duration 取
-  `mediaProperties`，未定型时回退 `PlayerMedia.duration`）。
-- 本 epoch 首个位置事件 → `FirstFrameRendered`（MediaMP 占用 native 事件监听/渲染回调两个单槽，
+- `currentPositionMillis` → `PositionChanged`（装载期间不外发；duration 取 `mediaProperties.value`，
+  **0.3.0 起 `durationMillis` 为 `Long?`**，未定型时回退 `PlayerMedia.duration`）。
+- 本次装载的首个位置事件 → `FirstFrameRendered`（MediaMP 占用 native 事件监听/渲染回调两个单槽，
   playback-restart 不可直接订阅；time-pos 只在真实解码后推送，最多晚一帧）+ 外挂字幕 `sub-add`
   注入锚点（per-file 命令须在 file-loaded 后执行）。
-- `PlaybackSpeed.valueFlow` → `SpeedChanged`；`Buffering.isBuffering` 与 mpv `seeking` → `BufferingChanged`。
+- `PlaybackEvent.SeekCompleted` → `SeekCompleted`（0.3.0 起由上游原生事件转发，**不再轮询 mpv
+  `seeking` 属性**）。
+- `PlaybackEvent.MediaEnded` → `PlaybackCompleted`；`PlaybackEvent.ErrorOccurred` → `ErrorOccurred`；
+  `PlaybackEvent.ExternalPlayWhenReadyChanged` → 同步适配器的播放意图（避免下次原地换集按陈旧意图续播）。
+- `PlaybackSpeed.valueFlow` → `SpeedChanged`；`state.isBuffering` → `BufferingChanged`
+  （0.3.0 起 `Buffering.isBuffering` feature 已废弃并转发到该轴，适配器直接消费 state）。
   `cache-speed` 以 1s 周期持续采样（MediaMP 占用事件监听单槽，属性变更事件无法送达适配器），因此启用
-  缓冲速度显示时在非缓冲态也保留常驻速率；seek 监视没有固定失败超时，按 generation 随新 seek/load/release 失效。
+  缓冲速度显示时在非缓冲态也保留常驻速率。
 - 轨道/清晰度：沿用 datasource id 纪律（ADR-0023）——UI/事件边界全程 datasource id，mpv 序数仅在
   `aid/vid/sid` 写入点换算（数字 id 按流索引排序得 1-based 序数）。轨道快照来自 Emby 的
   `PlayerMedia`（与 backend-mpv 相同的信息源），不读 MediaMP 的 `MediaMetadata`（其 track 列表
@@ -175,21 +194,33 @@
 ## 9. 升级 MediaMP 版本的步骤
 
 1. 改 `gradle/libs.versions.toml` 的 `mediamp` 版本号。
-2. 核对 Yanamix 当前 CMP 对应的 Skiko 版本与新 MediaMP 的反射/布局兼容性（重点：
+2. **确认是否为破坏性升级**：读上游 `docs/playback-state-v2.md` 一类的 normative 规范与已发布制品，
+   不要只看能否编译——上游会保留 deprecated API，**语义变化可以在编译通过的情况下静默生效**
+   （0.2.0→0.3.0 即如此：`stopPlayback` 的派生状态由 FINISHED 变为 CREATED）。
+3. 核对 Yanamix 当前 CMP 对应的 Skiko 版本与新 MediaMP 的反射/布局兼容性（重点：
    `Direct3DRedrawer.device`/`contextHandler` 字段、native `DirectXDevice` 结构——MediaMP 侧有
    双槽一致 + QueryInterface 校验，不匹配时视频黑屏并落日志，不崩溃）。
-3. 跑 `:shared:video-player:video-player-backend-mediamp:desktopTest`（含真实 native 冒烟 +
-   lavfi 合成源播放回路）。
-4. 真机验证一次进出播放页 / 换集 / 全屏 / resize。
+4. **核对 runtime 解码能力是否变化**：以已发布制品为准（`avcodec-*.dll` 内嵌完整 FFmpeg configure
+   命令行，`strings` 可读；`avformat-*.dll` 可查 demuxer long name），据此同步
+   `mediampWindowsCapabilities()`。`MediampRuntimeDecoderMatrixTest` 会用真实加载的 libmpv
+   （`decoder-list` / `demuxer-lavf-list`）核对申报与实际一致——**能力放宽必须先有 runtime 支持**，
+   否则 Emby 会 direct play 后静默解码失败。
+5. 跑 `:shared:video-player:video-player-backend-mediamp:allTests`（含真实 native 冒烟 +
+   lavfi 合成源播放回路 + runtime 解码矩阵）与 `:datasource:emby:allTests`（能力→DeviceProfile 链）。
+6. 真机验证一次进出播放页 / 换集 / 全屏 / resize；若能力申报有变，另需验证对应编码的 direct play。
 
 ## 10. 已知兼容性问题与限制
 
-- **runtime 解码器裁剪**：MediaMP 官方 FFmpeg 构建为白名单裁剪版（`--disable-everything` 起点）。
-  音频仅 aac/opus/mp3/flac，无 **ac3/eac3/dts**；视频无 mpeg2/vc1；容器无 avi/flv/asf。
-  `mediampWindowsCapabilities()` 已如实申报 → Emby 对这些编码自动转码（实测 eac3 direct play
-  会「Failed to initialize a decoder for codec 'eac3'」无声，申报后由服务端转码规避）。根因、
-  自构建 runtime 方案、FFmpeg component 清单与验收矩阵见
-  [`research-report-windows-codec-container-capability.md`](research-report-windows-codec-container-capability.md)。
+- **~~runtime 解码器裁剪~~（已废弃 / Superseded，MediaMP 0.3.0 起不再成立）**：0.2.0 的官方 FFmpeg
+  构建为白名单裁剪版，音频仅 aac/opus/mp3/flac，无 ac3/eac3/dts，实测 eac3 direct play
+  「Failed to initialize a decoder for codec 'eac3'」无声，只能靠如实申报让服务端转码规避。
+  **0.3.0 起该限制解除**：runtime 升级到 FFmpeg 8（avcodec-62），已启用 ac3/eac3/dca(DTS)/truehd/
+  vorbis/alac 音频、mpeg2video/vc1 视频与 avi/asf/rm 容器，`mediampWindowsCapabilities()` 已相应放宽
+  （见 ADR-0047）。**真机已验证 E-AC-3 音轨正常播放（2026-08-10）**，即原先无声的那一项；其余新增
+  申报编码的 direct play 逐项验收见 `docs/stage-follow-ups.md`。**flv demuxer 仍未启用**，故不申报
+  Flv；RM/RMVB 虽被 runtime 支持，但 Yanamix 能力枚举暂无对应项。原根因分析与验收矩阵见
+  [`research-report-windows-codec-container-capability.md`](research-report-windows-codec-container-capability.md)
+  （其 §3.3 能力放宽次序约束与 §7 验收矩阵继续有效，结论性章节已随 0.3.0 失效）。
 - **Skiko Direct3D flush 崩溃（一次性观察）**：一次真机会话中长时间播放 + 连续窗口 resize 后出现
   `Direct3DContextHandler_flush` `EXCEPTION_ILLEGAL_INSTRUCTION`（Skiko 0.144.6 native 层，多显卡
   环境：NVIDIA + 3 个虚拟显示适配器）。后续会话未复现。若再现，排查方向：虚拟显卡（Zako/OrayIdd/
@@ -200,7 +231,6 @@
   `fix-report-fullscreen-window-and-resize.md`。
 - **弹幕/首帧门控信号**：`FirstFrameRendered` 以本次装载首个 time-pos 近似（见 §6），比真实首帧
   最多晚一帧，对弹幕时钟与 UI 门控无可感知影响。
-- **`seek` 在 READY 态**（尚未 loadfile）折入 `start` 选项而非真 seek——与装载路径同一无闪帧机制。
 
 ## 11. 相关文件
 

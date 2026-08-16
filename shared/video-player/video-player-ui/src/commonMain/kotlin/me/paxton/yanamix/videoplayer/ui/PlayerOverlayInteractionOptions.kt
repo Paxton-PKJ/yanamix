@@ -11,6 +11,8 @@ package me.paxton.yanamix.videoplayer.ui
  *   [brightnessGestureEnabled] 左侧亮度、[volumeGestureEnabled] 右侧音量、[seekGestureEnabled] 横向进度。
  * - 顶栏显示项：[showBufferSpeed] 缓冲速率、[showSystemTime] 系统时间、[showBattery] 剩余电量（触摸独占）、
  *   [showLogo] 节目 Logo。
+ * - 进度条悬停预览：[showSeekPreviewThumbnails] 是否在悬停时间提示上方显示该位置的画面缩略图。
+ *   只控制缩略图；**悬停时间提示恒显示**，与该开关无关。
  * - 长按加速（触摸独占）：[longPressSpeedEnabled] 总开关、[longPressSpeedMultiplier] 倍率、
  *   [longPressSlideAdjustEnabled] 长按滑动调速。
  *
@@ -24,6 +26,7 @@ data class PlayerOverlayInteractionOptions(
     val showSystemTime: Boolean = false,
     val showBattery: Boolean = false,
     val showLogo: Boolean = true,
+    val showSeekPreviewThumbnails: Boolean = true,
     val longPressSpeedEnabled: Boolean = true,
     val longPressSpeedMultiplier: Float = 2.0f,
     val longPressSlideAdjustEnabled: Boolean = false,

@@ -177,6 +177,8 @@ import me.paxton.yanamix.ui.foundation.theme.spacingXS
 import me.paxton.yanamix.platform.api.system.formatLocalDateTime
 import me.paxton.yanamix.videoplayer.api.PlayerMediaSource
 import me.paxton.yanamix.ui.mediaselect.subtitleLanguageCodeSummary
+import me.paxton.yanamix.ui.mediaselect.versionTags
+import me.paxton.yanamix.ui.mediaselect.versionTitle
 
 private val DetailsPlayButtonWidth = 144.dp
 
@@ -1202,7 +1204,7 @@ private fun TrackSegmentedPicker(
             add {
                 TrackSegmentButton(
                     label = "版本",
-                    selectedLabel = selectedSource.sourceTitle(),
+                    selectedLabel = selectedSource.versionTitle(),
                     modifier = if (fillWidth) Modifier.weight(1f) else Modifier,
                 ) { onDismiss ->
                     sources.forEach { source ->
@@ -1362,7 +1364,7 @@ private fun SourceDropdownItem(
     source: PlayerMediaSource,
     onClick: () -> Unit,
 ) {
-    val tags = source.buildTags()
+    val tags = source.versionTags()
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -1370,7 +1372,7 @@ private fun SourceDropdownItem(
             .padding(horizontal = spacingL, vertical = spacingS),
     ) {
         Text(
-            text = source.sourceTitle(),
+            text = source.versionTitle(),
             style = MaterialTheme.typography.bodyMedium,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
@@ -1391,7 +1393,7 @@ private fun SourceDropdownItem(
  */
 @Composable
 private fun ReservedSourceTagRow(source: PlayerMediaSource?) {
-    val tags = source?.buildTags().orEmpty()
+    val tags = source?.versionTags().orEmpty()
     Row(
         modifier = Modifier
             .horizontalScroll(rememberScrollState())
@@ -1427,22 +1429,6 @@ private fun SourceTag(text: String) {
             )
             .padding(horizontal = spacingS, vertical = 2.dp),
     )
-}
-
-private fun PlayerMediaSource.sourceTitle(): String {
-    val video = tracks.video.firstOrNull()
-    return video?.title ?: video?.displayName ?: id
-}
-
-private fun PlayerMediaSource.buildTags(): List<String> = buildList {
-    val video = tracks.video.firstOrNull()
-    video?.let { v ->
-        if (v.width != null && v.height != null) add("${v.width}x${v.height}")
-    }
-    container?.let { add(it) }
-    video?.bitrate?.let { add("${it / 1000} kbps") }
-    video?.codec?.let { add(it) }
-    video?.videoRange?.let { add(it) }
 }
 
 private fun String.toCreditCategoryLabel(appDisplayLanguage: AppDisplayLanguage): String = when (appDisplayLanguage) {

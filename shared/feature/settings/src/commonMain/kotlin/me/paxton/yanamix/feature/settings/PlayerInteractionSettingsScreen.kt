@@ -156,6 +156,26 @@ fun PlayerInteractionSettingsScreen(
                         contentPadding = pad,
                     )
                 }
+                if (!isTouch) {
+                    entry { pad ->
+                        // 悬停预览为指针独占：触摸端没有「悬停」这一交互态（按下即拖动），
+                        // 故该项只对有指针的端显示。时间提示不受此开关控制，恒显示。
+                        InteractionToggleRow(
+                            title = localizedAppText(
+                                simplifiedChinese = "显示进度缩略图",
+                                english = "Show seek preview thumbnails",
+                            ),
+                            summary = localizedAppText(
+                                simplifiedChinese = "鼠标悬停进度条时，在时间上方显示该位置的画面预览（需服务器已生成预览图）",
+                                english = "While hovering the progress bar, show a frame preview above the time " +
+                                    "(requires server-generated previews)",
+                            ),
+                            checked = config.showSeekPreviewThumbnails,
+                            onCheckedChange = { onConfigChange(config.copy(showSeekPreviewThumbnails = it)) },
+                            contentPadding = pad,
+                        )
+                    }
+                }
             }
 
             // —— 第三组：长按加速（触摸独占）——

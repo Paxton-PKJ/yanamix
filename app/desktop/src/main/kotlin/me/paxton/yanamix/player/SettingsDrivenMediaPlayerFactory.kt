@@ -4,8 +4,14 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 import me.paxton.yanamix.data.player.PlayerBackendChoice
 import me.paxton.yanamix.data.player.PlayerBackendSettingsRepository
+import me.paxton.yanamix.data.player.PlayerCacheConfig
+import me.paxton.yanamix.data.player.PlayerCacheOptions
+import me.paxton.yanamix.data.player.PlayerCacheSettingsRepository
+import me.paxton.yanamix.data.player.PlayerCacheStorageChoice
 import me.paxton.yanamix.videoplayer.api.MediaPlayer
 import me.paxton.yanamix.videoplayer.api.MediaPlayerFactory
+import me.paxton.yanamix.videoplayer.api.PlayerCacheSettings
+import me.paxton.yanamix.videoplayer.api.PlayerCacheStorage
 import me.paxton.yanamix.videoplayer.api.PlayerCapabilities
 
 /**
@@ -24,10 +30,15 @@ import me.paxton.yanamix.videoplayer.api.PlayerCapabilities
  *   权威协商始终发生在 createPlayer 之后的 prepare()，最终播放不受影响。
  *
  * [overrideChoice] 为 `-Dyanamix.player.backend` 调试逃生口：显式设置时优先于应用内设置。
+ *
+ * [mediampFactoryFor] 每次创建时按当前缓存设置构造 MediaMP 工厂：缓存容量在 mpv 实例创建时写入，
+ * 因此与后端切换同为「下次进入播放页生效」。若在此处固定一个工厂实例，设置将永远停留在启动时的值。
  */
 class SettingsDrivenMediaPlayerFactory(
     private val repository: PlayerBackendSettingsRepository,
-    private val mediampFactory: MediaPlayerFactory,
+    private val cacheRepository: PlayerCacheSettingsRepository,
+    private val diskCacheDir: String,
+    private val mediampFactoryFor: (PlayerCacheSettings) -> MediaPlayerFactory,
     private val mpvFactory: MediaPlayerFactory,
     private val overrideChoice: PlayerBackendChoice?,
     private val onBackendActivated: (PlayerBackendChoice) -> Unit,
@@ -51,18 +62,48 @@ class SettingsDrivenMediaPlayerFactory(
     }
 
     override val capabilities: PlayerCapabilities
-        get() = factoryFor(choiceForCapabilities).capabilities
+        // capabilities 与缓存配置无关（前者是编解码/事件能力），故这里用默认缓存设置构造即可。
+        get() = factoryFor(choiceForCapabilities, defaultCacheSettings()).capabilities
 
     override suspend fun createPlayer(): MediaPlayer {
         val choice = overrideChoice ?: repository.getBackend()
         playerCreated = true
         choiceForCapabilities = choice
         onBackendActivated(choice)
-        return factoryFor(choice).createPlayer()
+        return factoryFor(choice, currentCacheSettings()).createPlayer()
     }
 
-    private fun factoryFor(choice: PlayerBackendChoice): MediaPlayerFactory = when (choice) {
-        PlayerBackendChoice.Mediamp -> mediampFactory
+    private suspend fun currentCacheSettings(): PlayerCacheSettings =
+        cacheSettingsFrom(cacheRepository.getConfig())
+
+    private fun defaultCacheSettings(): PlayerCacheSettings =
+        cacheSettingsFrom(PlayerCacheOptions.Desktop.defaults)
+
+    /**
+     * 设置 → 后端契约的转换点，也是"容量档位只在内存模式下有意义"这条规则的收敛处：
+     * 磁盘模式下两个容量档位不参与构造（[PlayerCacheStorage.TempFile] 根本没有这两个字段），
+     * 由后端使用内部 metadata 预算常量。见 `PlayerCacheStorage` 的说明。
+     */
+    private fun cacheSettingsFrom(config: PlayerCacheConfig): PlayerCacheSettings = PlayerCacheSettings(
+        forwardDuration = config.forwardDuration.duration,
+        storage = when (config.storage) {
+            PlayerCacheStorageChoice.Memory -> PlayerCacheStorage.Memory(
+                forwardCapacityBytes = config.forwardCapacity.bytes,
+                backwardCapacityBytes = config.backwardCapacity.bytes,
+            )
+            PlayerCacheStorageChoice.TempFile ->
+                PlayerCacheStorage.TempFile(fileSizeLimitBytes = config.tempFileLimit.bytes)
+        },
+        // 显式给目录是项目选择（统一临时文件位置、便于排查），不是 mpv 的必填项。
+        diskCacheDir = diskCacheDir,
+    )
+
+    private fun factoryFor(
+        choice: PlayerBackendChoice,
+        cacheSettings: PlayerCacheSettings,
+    ): MediaPlayerFactory = when (choice) {
+        PlayerBackendChoice.Mediamp -> mediampFactoryFor(cacheSettings)
+        // mpv（经典）后端与播放缓存设置脱钩，沿用其内置行为（ADR-0048 v2.0）。
         PlayerBackendChoice.Mpv -> mpvFactory
     }
 }

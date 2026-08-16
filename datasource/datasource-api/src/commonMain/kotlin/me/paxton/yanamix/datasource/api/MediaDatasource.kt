@@ -161,5 +161,35 @@ interface MediaDatasource {
         request: DatasourcePlaybackRequest,
     ): DatasourceResult<DatasourcePlayback>
 
+    /**
+     * 读取某条媒体的进度条悬停预览帧索引（服务端离线生成的等距采样帧）。
+     *
+     * 这是**只读元数据**查询：不建立播放会话、不产生 PlaySessionId、不影响同播计数。
+     *
+     * 返回 `Success` 且 `frames` 为空表示「该媒体没有生成预览帧」；数据源整体无此能力时返回
+     * `Unsupported`。两者语义不同：上层据此区分「这条片子没有」与「这个服务器不支持」，
+     * 二者最终都只表现为「不显示缩略图」，但不得互相冒充（AGENTS.md 错误处理原则）。
+     * 默认实现返回 Unsupported，便于其它数据源与测试桩沿用。
+     */
+    suspend fun seekPreviewIndex(
+        session: DatasourceAuthSession,
+        ref: MediaRef,
+    ): DatasourceResult<DatasourceSeekPreviewIndex> =
+        DatasourceResult.Failure(
+            DatasourceError.Unsupported("Seek preview thumbnails are not supported by this datasource."),
+        )
+
+    /**
+     * 构造某一预览帧的图片 URL，供图片加载层按既有鉴权方式（header 携带 token）请求。
+     *
+     * 只做 URL 拼装、不发请求——与既有媒体图片 URL 同一口径：token 不进 URL，
+     * 以免污染图片缓存 key（ADR-0030）。不支持该能力时返回 null。
+     */
+    fun seekPreviewImageUrl(
+        session: DatasourceAuthSession,
+        ref: MediaRef,
+        request: DatasourceSeekPreviewImageRequest,
+    ): String? = null
+
     fun playbackReporter(session: DatasourceAuthSession): DatasourcePlaybackReporter?
 }

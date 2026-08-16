@@ -58,6 +58,17 @@ internal data class EmbyEndpoint(
         fun itemChapterImage(itemId: String, index: Int): EmbyEndpoint =
             path("Items", itemId, "Images", "Chapter", index.toString())
 
+        // 进度预览帧索引（Emby BifService）：GET /Items/{Id}/ThumbnailSet?Width=...
+        // 返回服务端在扫描期离线生成的等距采样帧清单（PositionTicks + ImageTag）；Width 为必填 query。
+        fun itemThumbnailSet(itemId: String): EmbyEndpoint = path("Items", itemId, "ThumbnailSet")
+
+        // 单个预览帧取图：GET /Items/{Id}/Images/Thumbnail/{index}
+        // 注意 ImageType.Thumbnail 与 Thumb 是**不同**枚举值：Thumb 是单张横版海报，
+        // Thumbnail 挂在 ThumbnailSet 子系统上——实测未生成时返回 404 "Thumbnail set not found."，
+        // 区别于 Thumb / Screenshot 的 "does not have an image of type X"。
+        fun itemThumbnailImage(itemId: String, index: Int): EmbyEndpoint =
+            path("Items", itemId, "Images", "Thumbnail", index.toString())
+
         fun itemPlaybackInfo(itemId: String): EmbyEndpoint = path("Items", itemId, "PlaybackInfo")
 
         fun itemAncestors(itemId: String): EmbyEndpoint = path("Items", itemId, "Ancestors")

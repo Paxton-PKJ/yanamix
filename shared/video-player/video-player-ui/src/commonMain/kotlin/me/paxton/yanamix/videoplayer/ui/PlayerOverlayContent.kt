@@ -22,6 +22,8 @@ import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -43,6 +45,7 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
@@ -84,6 +87,8 @@ import androidx.compose.material3.MenuDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.PlainTooltip
 import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
+import androidx.compose.material3.SliderState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TooltipAnchorPosition
@@ -96,7 +101,6 @@ import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -110,9 +114,15 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.RoundRect
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -126,6 +136,7 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntRect
 import androidx.compose.ui.unit.IntSize
@@ -161,7 +172,10 @@ import me.paxton.yanamix.ui.foundation.theme.spacingS
 import me.paxton.yanamix.ui.foundation.theme.spacingXS
 import me.paxton.yanamix.ui.mediaselect.subtitleLanguageCodeSummary
 import me.paxton.yanamix.ui.mediaselect.trackLanguageCodeSummary
+import me.paxton.yanamix.ui.mediaselect.versionTags
+import me.paxton.yanamix.ui.mediaselect.versionTitle
 import me.paxton.yanamix.videoplayer.api.PlayerAudioTrack
+import me.paxton.yanamix.videoplayer.api.CachedRange
 import me.paxton.yanamix.videoplayer.api.PlayerBufferingState
 import me.paxton.yanamix.videoplayer.api.PlayerEpisode
 import me.paxton.yanamix.videoplayer.api.PlayerEpisodeContext
@@ -180,6 +194,40 @@ private val OverlayFadeDuration = 300.milliseconds
 private val PlayerIconButtonSize = 48.dp
 private val PlayerMenuMinWidth = 220.dp
 private val PlayerMenuVerticalPadding = 8.dp
+
+// 缓冲段透明度：需低于 slider 的 active track（已播放）、高于其 inactive track（未缓冲），
+// 形成「已播放 > 已缓冲 > 未缓冲」三段递减的观感。
+private const val BufferedTrackAlpha = 0.38f
+
+// 进度条轨道几何：取自 M3 SliderTokens 的实测值（material3 1.11.0-alpha07，反编译静态初始化段读出）。
+// 为什么必须在此定义而不是复用 M3：这三个量在 androidx.compose.material3.SliderKt 中全部是 private
+// —— ThumbTrackGapSize 来自 SliderTokens.ActiveHandleLeadingSpace(6dp)，TrackInsideCornerSize 是
+// 字面量 2dp，TrackHeight 来自 SliderTokens.InactiveTrackHeight(16dp)，外部无法取得。
+// 而缓冲段必须与 thumb 让开同样的间隙才不会从空隙中穿过（这正是自绘 track 的原因，见 TimelineTrack）。
+// 这些值由 TimelineBufferedTrackRenderTest 的像素断言守住：M3 规格变化导致不符时测试失败。
+private val TimelineTrackHeight = 16.dp
+private val TimelineThumbTrackGap = 6.dp
+private val TimelineTrackInsideCorner = 2.dp
+// thumb 尺寸同样取自 SliderTokens（HandleWidth=4dp / HandleHeight=44dp）。thumb 由本文件自绘
+// （见 TimelineControl 的 thumb 插槽说明），故需要显式声明这两个量。
+private val TimelineThumbWidth = 4.dp
+private val TimelineThumbHeight = 44.dp
+
+// 进度条悬停预览卡：缩略图宽 160dp（16:9 下高约 90dp，够看清画面又不遮挡视频主体）。
+// Lift 是元素底边与其下方参照物之间的间距：时间抬离轨道用一份，缩略图叠在时间之上再用一份。
+// 取 10dp —— thumb 高 44dp、以轨道中线为基准向上伸出 22dp，故需大于 22dp 才不压住 thumb 顶端；
+// 但悬停元素的 y 偏移基准是 Slider 容器顶边而非中线，容器顶边已在 thumb 顶端之上，10dp 即足够。
+private val SeekPreviewCardWidth = 160.dp
+private val SeekPreviewCardLift = 10.dp
+private val SeekPreviewCornerRadius = 6.dp
+private const val SeekPreviewAspectRatio = 16f / 9f
+private const val SeekPreviewTimeBackgroundAlpha = 0.72f
+
+// 缩略图取图的 debounce。依据：鼠标移动事件频率极高（实测 mpv 位置上报约 13ms 一次，
+// 指针事件同量级），逐事件发请求会产生请求风暴——这是用户明确要求避免的。
+// 只作用于**缩略图**：悬停时间提示是纯计算、立即更新，不经过这里。
+// 取 120ms —— 低于人对「图跟手」的感知阈值，又足以让快速扫动途经的位置全部被取消。
+private val SeekPreviewDebounce = 120.milliseconds
 
 // 倍速调节范围与步进（grilling Q2/Q3/Q4 共识）：范围 0.25×–4.0×；收起态 +/- 按钮 0.1× 步进；
 // 展开轮盘 0.25× 档位。全部以「百分之一倍」的整数存储，避免 Float 反复累加导致的档位漂移。
@@ -383,6 +431,10 @@ fun PlayerOverlayContent(
     // overlay 交互 / 显示配置（宿主 feature:player 下发）：门控滑动手势、顶栏显示项与长按加速。
     // 默认值镜像 PlayerInteractionConfig 默认，未接线时行为与历史保持一致。
     interactionOptions: PlayerOverlayInteractionOptions = PlayerOverlayInteractionOptions(),
+    // 进度条悬停预览缩略图的取图入口（宿主 feature:player 下发）：给定悬停位置返回图片 URL，
+    // 不可用时返回 null。null 表示宿主未提供该能力 → 悬停只显示时间。
+    // 用函数类型而非具体类型：本模块不依赖 shared:data，也不理解 Emby 的预览帧协议细节。
+    seekPreviewImageUrl: (suspend (Duration) -> String?)? = null,
     // 长按加速回调holder（仅 Touch 档位、引擎支持变速时非空）。null → 长按加速手势整体关闭。
     speedBoost: PlayerSpeedBoostController? = null,
     // 常驻倍速控件（overlay 左中部三段列）当前倍率与选择回调。onSpeedSelected 为 null 表示引擎不支持
@@ -634,10 +686,13 @@ fun PlayerOverlayContent(
                 PlayerOverlayControls(
                     state = state,
                     position = position,
+                    cachedRanges = buffering.cachedRanges,
                     tracks = tracks,
                     selected = selected,
                     sources = sources,
                     commandError = commandError,
+                    seekPreviewImageUrl = seekPreviewImageUrl,
+                    showSeekPreviewThumbnails = interactionOptions.showSeekPreviewThumbnails,
                     onPlayPause = {
                         onUserInteraction()
                         onPlayPause()
@@ -1532,6 +1587,9 @@ private fun SeekPreviewHud(
 internal fun PlayerOverlayControls(
     state: PlayerState,
     position: PlayerPosition,
+    // 本地可直接 Seek 的缓存区间（进度条缓存段）。来自后端的 BufferingChanged 事件，与 position
+    // 是两条独立的事件流——位置事件不携带缓存信息，两者不可互相替代。
+    cachedRanges: List<CachedRange>?,
     tracks: PlayerTracks,
     selected: SelectedTrackState,
     sources: List<PlayerMediaSource>,
@@ -1560,6 +1618,9 @@ internal fun PlayerOverlayControls(
     onPlayEpisode: ((String) -> Unit)? = null,
     danmakuPanelContent: (@Composable () -> Unit)? = null,
     danmakuIconState: PlayerDanmakuIconState = PlayerDanmakuIconState.EnabledUnmatched,
+    // 进度条悬停预览：取图入口 + 缩略图开关。时间提示不受该开关控制、恒显示。
+    seekPreviewImageUrl: (suspend (Duration) -> String?)? = null,
+    showSeekPreviewThumbnails: Boolean = false,
 ) {
     val inputProfile = LocalInputProfile.current
 
@@ -1576,8 +1637,11 @@ internal fun PlayerOverlayControls(
         }
         TimelineControl(
             position = position,
+            cachedRanges = cachedRanges,
             onSeek = onSeek,
             contentColor = contentColor,
+            seekPreviewImageUrl = seekPreviewImageUrl,
+            showSeekPreviewThumbnails = showSeekPreviewThumbnails,
         )
         if (commandError != null) {
             Spacer(modifier = Modifier.height(spacingS))
@@ -1738,39 +1802,137 @@ internal fun PlaybackStateBanner(
     }
 }
 
+/**
+ * 仅供测试使用的入口：离屏渲染进度条，验证缓冲段真实可见（见 desktopTest 的
+ * TimelineBufferedTrackRenderTest）。产品代码不应调用。
+ *
+ * @param dragFraction 非 null 时模拟「正在拖动到该比例」，用于验证拖动期间的实时遮盖行为
+ * （真实拖动依赖手势，离屏渲染无法产生）。
+ */
+@Composable
+internal fun TimelineControlForTest(
+    position: PlayerPosition,
+    cachedRanges: List<CachedRange>?,
+    contentColor: Color,
+    dragFraction: Float? = null,
+) {
+    TimelineControl(
+        position = position,
+        cachedRanges = cachedRanges,
+        onSeek = {},
+        contentColor = contentColor,
+        overrideBoundaryFraction = dragFraction,
+    )
+}
+
 @Composable
 private fun TimelineControl(
     position: PlayerPosition,
+    cachedRanges: List<CachedRange>?,
     onSeek: (Duration) -> Unit,
     contentColor: Color,
+    overrideBoundaryFraction: Float? = null,
+    // 悬停预览缩略图取图入口：给定悬停位置返回图片 URL，不可用时返回 null。
+    // 用函数类型而非具体类型：video-player-ui 不依赖 shared:data，也不理解 ThumbnailSet / ImageTag。
+    seekPreviewImageUrl: (suspend (Duration) -> String?)? = null,
+    showSeekPreviewThumbnails: Boolean = false,
 ) {
     val duration = position.duration
     val positionMillis = position.position.inWholeMilliseconds
     val durationMillis = duration?.inWholeMilliseconds ?: 0L
-    // While the user drags, incoming position events must not snap the thumb back. `dragging` gates the
-    // sync so the thumb follows the finger; on release the latest dragged value is sent as one absolute
-    // exact seek (mpv natively cancels any in-flight seek and jumps to it). The slider stays enabled
-    // whenever a duration is known — buffering never disables it.
-    var dragging by remember { mutableStateOf(false) }
-    var sliderValue by remember { mutableFloatStateOf(positionMillis.toFloat()) }
-    if (!dragging) {
-        LaunchedEffect(positionMillis) { sliderValue = positionMillis.toFloat() }
+
+    // 已缓存区间归一化为 [0,1] 比例。数据来自后端上报的 PlayerBufferingState.cachedRanges
+    // （BufferingChanged 事件），不是 PlayerPosition——位置事件不携带缓存信息。
+    // 后端未上报（本地文件 / 该端无此指标）即不画，不臆造空列表——「没有缓存」与「不知道有没有
+    // 缓存」是两回事（与缓冲速度同一「能力缺席即隐藏」口径）。
+    val cachedFractions = cachedRanges
+        ?.takeIf { durationMillis > 0 }
+        ?.mapNotNull { range ->
+            val start = range.start.inWholeMilliseconds.coerceIn(0L, durationMillis)
+            val end = range.end.inWholeMilliseconds.coerceIn(0L, durationMillis)
+            if (end > start) {
+                (start.toFloat() / durationMillis)..(end.toFloat() / durationMillis)
+            } else {
+                null
+            }
+        }
+
+    // SliderState 的 valueRange 是构造期固定的，时长确定后需重建一次；用 key 让它随时长变化重建。
+    val sliderState = remember(durationMillis) {
+        SliderState(value = positionMillis.toFloat(), valueRange = 0f..durationMillis.coerceAtLeast(1L).toFloat())
     }
+    // 拖拽期间进来的位置事件不得把滑块拉回（拖动手感），松手后恢复跟随。
+    // 直接赋值而非在 LaunchedEffect 里赋值：LaunchedEffect 的 body 在 composition 之后才执行，
+    // 会让 thumb 比同一帧算出的分界慢一帧——表现为竖线先动、间隙隔一帧才跟上。
+    if (!sliderState.isDragging && sliderState.value != positionMillis.toFloat()) {
+        sliderState.value = positionMillis.toFloat()
+    }
+    // 松手即发一次绝对精确 seek（mpv 会取消在途 seek 并跳到该点）。
+    sliderState.onValueChangeFinished = { onSeek(sliderState.value.toLong().milliseconds) }
+
+    // 已播放 / 未播放的分界。**必须与 thumb 取自同一个源**（sliderState.coercedValueAsFraction），
+    // 否则两者相差一帧：竖线先动、间隙随后跟上。拖动期间该值即手指位置，因此拖动会实时遮盖
+    // 缓存段；非拖动期间它等于上面刚同步进去的播放位置。
+    val boundaryFraction = overrideBoundaryFraction ?: sliderState.coercedValueAsFraction
+
+    // —— 悬停预览状态 ——
+    // hoverFraction 非 null 即「指针正悬停在进度条上」。仅指针环境有意义：触摸端没有悬停态
+    // （按下即拖动），下面的 onPointerEvent 也只在指针环境挂载。
+    var hoverFraction by remember { mutableStateOf<Float?>(null) }
+    var trackWidthPx by remember { mutableStateOf(0f) }
+    val inputProfile = LocalInputProfile.current
+    val hoverEnabled = inputProfile == InputProfile.Pointer && durationMillis > 0
+    // 时间提示立即跟随，不做任何 debounce：它只是一次纯计算，没有 IO。
+    val hoverPosition = hoverFraction
+        ?.takeIf { durationMillis > 0 }
+        ?.let { fraction -> (durationMillis * fraction.toDouble()).toLong().milliseconds }
 
     Column {
-        Slider(
-            value = sliderValue,
-            onValueChange = {
-                dragging = true
-                sliderValue = it
-            },
-            onValueChangeFinished = {
-                dragging = false
-                onSeek(sliderValue.toLong().milliseconds)
-            },
-            valueRange = 0f..durationMillis.coerceAtLeast(0L).toFloat(),
-            enabled = durationMillis > 0,
-        )
+        Box {
+            Slider(
+                state = sliderState,
+                enabled = durationMillis > 0,
+                modifier = Modifier
+                    .onSizeChanged { trackWidthPx = it.width.toFloat() }
+                    .then(
+                        if (hoverEnabled) {
+                            Modifier.timelineHoverTracking(
+                                thumbWidthPx = with(LocalDensity.current) { TimelineThumbWidth.toPx() },
+                                trackWidthPx = { trackWidthPx },
+                                onHoverFractionChange = { hoverFraction = it },
+                            )
+                        } else {
+                            Modifier
+                        },
+                    ),
+                // thumb 交给 track 插槽内的 Canvas 一起画，这里给一个空 thumb。
+                //
+                // 为什么不能用 M3 的默认 thumb：它是 Slider 布局的一个子组件，落位经整数像素取整——
+                // 实测其重心恒为 299.5 / 300.5 / 301.5，delta 只会是 0 或 1。25 分钟的片长配约 1500px
+                // 宽的进度条时，播放 1 秒 thumb 才移动约 1px，取整后就是「每秒跳一格」；而同一时刻自绘
+                // 轨道的抗锯齿已在做亚像素过渡（同样条件下 +200ms 就有 36 个像素在变）。
+                // 把 thumb 画进 Canvas 后，它与轨道共用一套浮点坐标，亚像素精度一致。
+                //
+                // 仍保留 Slider 的 thumb 插槽（给一个不可见的占位）：thumb 的尺寸参与 Slider 的布局与
+                // 手势命中区域计算，直接传空会让可拖动区域塌陷。
+                thumb = { Spacer(Modifier.size(TimelineThumbWidth, TimelineThumbHeight)) },
+                track = {
+                    TimelineTrack(
+                        boundaryFraction = boundaryFraction,
+                        cachedFractions = cachedFractions,
+                    )
+                },
+            )
+            if (hoverPosition != null) {
+                SeekPreviewHoverCard(
+                    position = hoverPosition,
+                    hoverFraction = hoverFraction ?: 0f,
+                    trackWidthPx = trackWidthPx,
+                    seekPreviewImageUrl = seekPreviewImageUrl.takeIf { showSeekPreviewThumbnails },
+                )
+            }
+        }
+
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -1787,6 +1949,298 @@ private fun TimelineControl(
             )
         }
     }
+}
+
+/**
+ * 悬停跟踪：指针在进度条上移动即上报归一化位置，离开即上报 null。
+ *
+ * 不消费任何事件——Slider 的拖动手势、以及 overlay 根层「移动即唤醒控件」的监听都必须继续收到
+ * 同一批指针事件，因此这里只读不吞。
+ *
+ * 为什么不用 `Modifier.onPointerEvent`：那是 desktop-only API，本文件在 commonMain。
+ * `pointerInput` + `awaitPointerEventScope` 是同等能力的跨端写法（与 overlay 根层唤醒逻辑同一范式）。
+ *
+ * 按下期间继续跟随：用户按住拖动时预览卡应跟着走（与拖动 seek 的目标位置一致），
+ * 因此 Move 与 Press 都更新，只在 Exit / 取消时清空。
+ */
+private fun Modifier.timelineHoverTracking(
+    thumbWidthPx: Float,
+    trackWidthPx: () -> Float,
+    onHoverFractionChange: (Float?) -> Unit,
+): Modifier = pointerInput(thumbWidthPx) {
+    awaitPointerEventScope {
+        while (true) {
+            val event = awaitPointerEvent()
+            when (event.type) {
+                PointerEventType.Move,
+                PointerEventType.Enter,
+                PointerEventType.Press,
+                -> {
+                    val x = event.changes.lastOrNull()?.position?.x
+                    val width = trackWidthPx()
+                    if (x != null && width > 0f) {
+                        onHoverFractionChange(trackFractionAtX(x, width, thumbWidthPx))
+                    }
+                }
+                // 指针离开进度条：时间与缩略图一起隐藏。
+                PointerEventType.Exit -> onHoverFractionChange(null)
+                else -> Unit
+            }
+        }
+    }
+}
+
+/**
+ * 悬停预览卡：缩略图在上、时间在下，整体位于进度条**上方**，以指针横向位置为锚点。
+ *
+ * 三条布局约束，以及为什么两个元素**各自独立落位**而不是塞进一个 Column：
+ *
+ * 1. **贴边 clamp 必须按各自宽度算**。时间胶囊只有几十 dp，缩略图有 160dp。若把两者当成一个
+ *    160dp 宽的整体去 clamp，时间就会在距轨道两端约半个卡片宽（80dp）处提前"卡住"不再跟随指针
+ *    ——实测表现为 21:38 的片子在约 1:10 / 20:30 处时间停止移动（80dp / 轨道宽 × 总时长）。
+ *    因此这里让时间按自身宽度 clamp，缩略图按自身宽度 clamp：时间能一路走到轨道最左最右，
+ *    缩略图仍不出界。两者都用 [alignmentLineOffset] 式的自测宽逻辑（onSizeChanged）。
+ *
+ * 2. **必须真正位于进度条之上**。Column 是向下生长的，`TopStart` + 负 y 偏移只会把顶边抬起、
+ *    内容仍压在轨道上。故改为按**底边**对齐：每个元素测得自身高度后再上移
+ *    `自身高度 + 间距`，使其底边落在轨道上沿之上。
+ *
+ * 3. **时间立即显示、不等图，且图到达后时间不位移**。时间的纵向落位只与轨道有关、与图无关，
+ *    因此缩略图异步出现时时间纹丝不动；缩略图叠在时间之上（再上移一个时间行的高度），
+ *    表现为卡片向上生长。加载中 / 失败都不占位、不显示空白框。
+ */
+@Composable
+private fun BoxScope.SeekPreviewHoverCard(
+    position: Duration,
+    hoverFraction: Float,
+    trackWidthPx: Float,
+    seekPreviewImageUrl: (suspend (Duration) -> String?)?,
+) {
+    val density = LocalDensity.current
+    val thumbWidthPx = with(density) { TimelineThumbWidth.toPx() }
+    val liftPx = with(density) { SeekPreviewCardLift.toPx() }
+
+    // 指针在轨道上的实际像素位置（与 thumb 落位同一套映射）。
+    val anchorPx = thumbWidthPx / 2f + hoverFraction * (trackWidthPx - thumbWidthPx)
+
+    // 各元素自测尺寸：clamp 与上移量都依赖自身宽高，测到之后才能算。
+    var timeSize by remember { mutableStateOf(IntSize.Zero) }
+    var imageHeightPx by remember { mutableStateOf(0) }
+
+    val imageUrl = rememberSeekPreviewImageUrl(position, seekPreviewImageUrl)
+
+    // 缩略图：宽度固定，按自身宽度 clamp；上移到时间行之上。
+    if (imageUrl != null) {
+        val imageWidthPx = with(density) { SeekPreviewCardWidth.toPx() }
+        Box(
+            modifier = Modifier
+                .align(Alignment.TopStart)
+                .offset {
+                    IntOffset(
+                        x = centeredOffsetX(anchorPx, imageWidthPx, trackWidthPx).roundToInt(),
+                        // 上移：自身高度 + 时间行高度 + 两段间距，使其落在时间之上、轨道之外。
+                        y = -(imageHeightPx + timeSize.height + liftPx * 2f).roundToInt(),
+                    )
+                }
+                .width(SeekPreviewCardWidth)
+                .onSizeChanged { imageHeightPx = it.height },
+        ) {
+            AsyncMediaImage(
+                url = imageUrl,
+                contentDescription = localizedAppText(
+                    simplifiedChinese = "进度预览画面",
+                    english = "Seek preview frame",
+                ),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .aspectRatio(SeekPreviewAspectRatio)
+                    .clip(RoundedCornerShape(SeekPreviewCornerRadius)),
+                // 预览帧是「该位置的画面」，加载中 / 失败都不占位、不显示空白框（按需求）。
+                loadingContent = {},
+                errorContent = {},
+            )
+        }
+    }
+
+    // 时间：按自身（较窄的）宽度 clamp，故可一路跟随指针到轨道最左 / 最右端。
+    Text(
+        text = position.formatClock(),
+        style = MaterialTheme.typography.labelLarge,
+        color = Color.White,
+        modifier = Modifier
+            .align(Alignment.TopStart)
+            .offset {
+                IntOffset(
+                    x = centeredOffsetX(anchorPx, timeSize.width.toFloat(), trackWidthPx).roundToInt(),
+                    // 上移自身高度 + 间距：底边落在轨道上沿之上，不与进度条重叠。
+                    y = -(timeSize.height + liftPx).roundToInt(),
+                )
+            }
+            .onSizeChanged { timeSize = it }
+            .background(
+                color = Color.Black.copy(alpha = SeekPreviewTimeBackgroundAlpha),
+                shape = RoundedCornerShape(SeekPreviewCornerRadius),
+            )
+            .padding(horizontal = spacingS, vertical = spacingXS),
+    )
+}
+
+/**
+ * 按悬停位置异步取预览图 URL，并保证**只显示最新目标的结果**。
+ *
+ * 乱序与风暴的处理都落在这一个 [LaunchedEffect] 上：
+ * - `key = position` 让位置一变就取消上一个协程，因此在途的旧请求不会再写回状态——
+ *   这就是乱序保护（旧响应即便先到也已被取消，不存在覆盖新目标的可能）。
+ * - 进入 body 先 `delay` 再取图，即 debounce：快速扫动时每个中间位置的协程都会在 delay 期间被
+ *   下一次位置变更取消，只有指针停下（或明显放慢）的那个位置真正发出请求。
+ * - 时间提示不经过本函数，故不受 debounce 影响。
+ *
+ * 保留上一张图直到新图 URL 就绪（`url` 不在位置变化时立刻清空），避免扫动过程中卡片反复闪空。
+ */
+@Composable
+private fun rememberSeekPreviewImageUrl(
+    position: Duration,
+    seekPreviewImageUrl: (suspend (Duration) -> String?)?,
+): String? {
+    if (seekPreviewImageUrl == null) return null
+    var url by remember(seekPreviewImageUrl) { mutableStateOf<String?>(null) }
+    LaunchedEffect(position, seekPreviewImageUrl) {
+        delay(SeekPreviewDebounce)
+        // 同一采样帧会返回同一个 URL，图片层据此命中缓存、不重复下载。
+        url = seekPreviewImageUrl(position)
+    }
+    return url
+}
+
+/**
+ * 进度条轨道与 thumb：已播放 / 未播放已缓存 / 未播放三段，thumb 两侧留出与 M3 一致的间隙。
+ *
+ * 为什么完全自绘而不复用 [SliderDefaults.Track] 与默认 thumb，有两个各自独立的原因：
+ *
+ * 1. **间隙对齐**：M3 的 default track 在 thumb 两侧留 6dp 间隙并给内侧端点加 2dp 圆角，但这两个
+ *    量在 SliderKt 中均为 private，外部无法对齐——把缓冲段叠加在 default track 之上时，缓冲段
+ *    必然从 thumb 两侧的空隙中穿过。
+ * 2. **亚像素精度**：M3 的默认 thumb 是 Slider 布局的子组件，落位经整数像素取整（实测其重心恒为
+ *    299.5/300.5/301.5，delta 只有 0 或 1）。长片配窄进度条时，播放 1 秒 thumb 才移动约 1px，
+ *    取整后表现为「每秒跳一格」。把 thumb 画进本 Canvas 后，它与轨道共用同一套浮点坐标，
+ *    与轨道的抗锯齿亚像素过渡一致。
+ *
+ * 交互仍由 [Slider] + [SliderState] 负责，这里只画像素，不自造手势。
+ *
+ * 分段方式是一次区间差集而非逐段特判（见 [subtractGap]）：无论未来缓存是一段还是多段不连续区间，
+ * 落在间隙内的部分统一被减掉，跨越间隙的段自然裂开。
+ */
+@Composable
+private fun TimelineTrack(
+    boundaryFraction: Float,
+    cachedFractions: List<ClosedFloatingPointRange<Float>>?,
+) {
+    // 三段配色直接取自 M3 SliderColors，不自定义色值：这是「与 Material 3 保持一致」的落点，
+    // 主题换色时三段一起跟随。已缓存段介于两者之间——用 active 色降透明度，从而在
+    // active（实心）与 inactive（暗）之间形成「已播放 > 已缓存 > 未缓存」的递减层次。
+    val sliderColors = SliderDefaults.colors()
+    val activeColor = sliderColors.activeTrackColor
+    val inactiveColor = sliderColors.inactiveTrackColor
+    val cachedColor = activeColor.copy(alpha = BufferedTrackAlpha)
+    val thumbColor = sliderColors.thumbColor
+
+    Canvas(
+        // 高度取 thumb 高（44dp）而非轨道高（16dp）：thumb 与轨道画在同一个 Canvas 里，
+        // 画布必须容得下更高的那个，否则 thumb 会被裁切。轨道在其中垂直居中。
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(TimelineThumbHeight),
+    ) {
+        val trackHeight = TimelineTrackHeight.toPx()
+        val trackTop = (size.height - trackHeight) / 2f
+        val outerRadius = trackHeight / 2f
+        val innerRadius = TimelineTrackInsideCorner.toPx()
+        val thumbWidth = TimelineThumbWidth.toPx()
+        // 分界的**像素**位置：与 thumb 同一套映射（内缩半个 thumb 宽），否则两者在轨道两端会分离。
+        val boundary = boundaryFraction.coerceIn(0f, 1f)
+        val boundaryPx = thumbWidth / 2f + boundary * (size.width - thumbWidth)
+        // 间隙与分界均换算成归一化坐标供区间差集使用；间隙是固定物理尺寸（dp），不随时长缩放。
+        val boundaryFractionPx = if (size.width > 0f) boundaryPx / size.width else 0f
+        val gapHalf = if (size.width > 0f) TimelineThumbTrackGap.toPx() / size.width else 0f
+        val gapStart = (boundaryFractionPx - gapHalf).coerceIn(0f, 1f)
+        val gapEnd = (boundaryFractionPx + gapHalf).coerceIn(0f, 1f)
+
+        fun drawSegments(segments: List<TrackSegment>, color: Color) {
+            segments.forEach { segment ->
+                val left = segment.start * size.width
+                val right = segment.end * size.width
+                // 极短段撑到 1px：缓存了却因不足 1px 而看不见，会造成「没缓存」的错觉。
+                val width = maxOf(right - left, 1f)
+                drawTrackSegment(
+                    color = color,
+                    left = left,
+                    top = trackTop,
+                    width = width,
+                    height = trackHeight,
+                    startRadius = if (segment.startIsInner) innerRadius else outerRadius,
+                    endRadius = if (segment.endIsInner) innerRadius else outerRadius,
+                )
+            }
+        }
+
+        // 底层：整条未缓冲轨道，被上面两层逐段覆盖。
+        drawSegments(
+            listOf(TrackSegment(0f, 1f, startIsInner = false, endIsInner = false))
+                .subtractGap(gapStart, gapEnd),
+            inactiveColor,
+        )
+        // 中层：播放头右侧的缓存段。可有多段不连续（跳着看留下的缓存孤岛），
+        // 每段各自被 thumb 间隙切割——这一步无需按段特判，见 subtractGap。
+        if (cachedFractions != null) {
+            drawSegments(
+                cachedSegmentsAheadOfPlayhead(cachedFractions, boundaryFractionPx)
+                    .subtractGap(gapStart, gapEnd),
+                cachedColor,
+            )
+        }
+        // 顶层：已播放段。
+        if (boundaryFractionPx > 0f) {
+            drawSegments(
+                listOf(TrackSegment(0f, boundaryFractionPx, startIsInner = false, endIsInner = true))
+                    .subtractGap(gapStart, gapEnd),
+                activeColor,
+            )
+        }
+
+        // thumb：与轨道同一套浮点坐标，落位不取整（这是「逐秒跳格」的修复点，见本函数 KDoc）。
+        val thumbHeight = TimelineThumbHeight.toPx()
+        val thumbRadius = thumbWidth / 2f
+        drawRoundRect(
+            color = thumbColor,
+            topLeft = Offset(boundaryPx - thumbRadius, (size.height - thumbHeight) / 2f),
+            size = Size(thumbWidth, thumbHeight),
+            cornerRadius = CornerRadius(thumbRadius, thumbRadius),
+        )
+    }
+}
+
+/** 画一段轨道，左右端可分别使用不同圆角（外端全圆、内端小圆角，与 M3 default track 一致）。 */
+private fun DrawScope.drawTrackSegment(
+    color: Color,
+    left: Float,
+    top: Float,
+    width: Float,
+    height: Float,
+    startRadius: Float,
+    endRadius: Float,
+) {
+    val path = Path().apply {
+        addRoundRect(
+            RoundRect(
+                rect = Rect(offset = Offset(left, top), size = Size(width, height)),
+                topLeft = CornerRadius(startRadius, startRadius),
+                bottomLeft = CornerRadius(startRadius, startRadius),
+                topRight = CornerRadius(endRadius, endRadius),
+                bottomRight = CornerRadius(endRadius, endRadius),
+            ),
+        )
+    }
+    drawPath(path, color)
 }
 
 @Composable
@@ -1880,7 +2334,10 @@ private fun PlayerControlRow(
                     overlayViewportSize = overlayViewportSize,
                 )
             }
-            if (tracks.video.isNotEmpty()) {
+            // 视频轨入口仅在**单个文件真的含多条视频轨**时出现。Emby 的一个「版本」（MediaSource）
+            // 通常只有一条视频轨，此时该菜单是只有一个选项的死入口——版本之间的画质差异由上面的
+            // 「版本」菜单表达，两者职责不同：版本＝换文件，视频轨＝同一文件内换流。
+            if (tracks.video.size > 1) {
                 VideoTrackMenu(
                     tracks = tracks.video,
                     selected = selected,
@@ -1979,8 +2436,8 @@ private fun SourceMenu(
         onExpandedChange = onExpandedChange,
     ) { closeMenu ->
         sources.forEach { source ->
-            PlayerMenuItem(
-                text = sourceDisplayLabel(source),
+            SourceMenuItem(
+                source = source,
                 selected = selected.sourceId == source.id,
                 onClick = {
                     closeMenu()
@@ -1989,6 +2446,60 @@ private fun SourceMenu(
             )
         }
     }
+}
+
+/**
+ * 版本条目：标题一行 + 规格标签一行（分辨率 / 容器 / 码率 / 编码 / HDR），与详情页版本选择器
+ * 同一展示口径（[versionTitle] / [versionTags] 共享于 shared:ui:mediaselect）。
+ * 版本之间的差异正体现在这些标签上，只显示容器名（原「清晰度」的做法）无法区分。
+ */
+@Composable
+private fun SourceMenuItem(
+    source: PlayerMediaSource,
+    selected: Boolean,
+    onClick: () -> Unit,
+) {
+    val tags = source.versionTags()
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .padding(horizontal = spacingM, vertical = spacingS),
+    ) {
+        Text(
+            text = source.versionTitle(),
+            style = MaterialTheme.typography.bodyMedium,
+            color = if (selected) {
+                MaterialTheme.colorScheme.primary
+            } else {
+                MaterialTheme.colorScheme.onSurface
+            },
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        if (tags.isNotEmpty()) {
+            Spacer(modifier = Modifier.height(spacingXS))
+            Row(horizontalArrangement = Arrangement.spacedBy(spacingXS)) {
+                tags.forEach { tag -> SourceSpecTag(tag) }
+            }
+        }
+    }
+}
+
+/** 版本规格标签：与详情页 SourceTag 同一视觉（surface 实心底 + outlineVariant 描边）。 */
+@Composable
+private fun SourceSpecTag(text: String) {
+    val shape = RoundedCornerShape(spacingXS)
+    Text(
+        text = text,
+        style = MaterialTheme.typography.labelSmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        maxLines = 1,
+        modifier = Modifier
+            .background(color = MaterialTheme.colorScheme.surface, shape = shape)
+            .border(width = 1.dp, color = MaterialTheme.colorScheme.outlineVariant, shape = shape)
+            .padding(horizontal = spacingS, vertical = 2.dp),
+    )
 }
 
 @Composable
@@ -2881,9 +3392,6 @@ private fun PlayerMenuItem(
     )
 }
 
-private fun sourceDisplayLabel(source: PlayerMediaSource): String =
-    source.container?.uppercase() ?: source.mimeType ?: source.id
-
 private fun videoTrackDisplayLabel(track: PlayerVideoTrack): String =
     track.displayName ?: track.title ?: track.resolutionLabel() ?: track.language ?: track.id
 
@@ -2938,7 +3446,7 @@ private fun playerOverlayStrings(): PlayerOverlayStrings = PlayerOverlayStrings(
     videoTrack = localizedAppText(simplifiedChinese = "视频轨", english = "Video track"),
     audioTrack = localizedAppText(simplifiedChinese = "音轨", english = "Audio track"),
     subtitleTrack = localizedAppText(simplifiedChinese = "字幕", english = "Subtitles"),
-    source = localizedAppText(simplifiedChinese = "清晰度", english = "Quality"),
+    source = localizedAppText(simplifiedChinese = "版本", english = "Version"),
     subtitlesOff = localizedAppText(simplifiedChinese = "关闭字幕", english = "Subtitles off"),
     statsOverlay = localizedAppText(simplifiedChinese = "播放统计数据", english = "Playback stats"),
     fullscreen = localizedAppText(simplifiedChinese = "全屏", english = "Fullscreen"),

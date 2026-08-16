@@ -4,6 +4,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertIs
 import kotlin.test.assertTrue
+import kotlin.time.Duration
 import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
@@ -15,6 +16,7 @@ import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runTest
+import me.paxton.yanamix.videoplayer.api.CachedRange
 import me.paxton.yanamix.videoplayer.api.PlayerBufferingState
 import me.paxton.yanamix.videoplayer.api.PlayerError
 import me.paxton.yanamix.videoplayer.api.PlayerEvent
@@ -59,7 +61,7 @@ class MpvEventAdapterTest {
         upstream.emit(MpvEngineEvent.State(PlayerState.Playing))
         upstream.emit(MpvEngineEvent.Position(PlayerPosition(10.seconds, duration = 600.seconds)))
         upstream.emit(MpvEngineEvent.State(PlayerState.Paused))
-        upstream.emit(MpvEngineEvent.Buffering(PlayerBufferingState(isBuffering = true, bufferedPosition = 30.seconds)))
+        upstream.emit(MpvEngineEvent.Buffering(PlayerBufferingState(isBuffering = true, cachedRanges = listOf(CachedRange(Duration.ZERO, 30.seconds)))))
         upstream.emit(MpvEngineEvent.Tracks(tracks, selected))
         upstream.emit(MpvEngineEvent.SeekCompleted(seekPosition))
         upstream.emit(MpvEngineEvent.EndFile(MpvEndFileReason.Completed, completedPosition))
@@ -69,7 +71,7 @@ class MpvEventAdapterTest {
         assertEquals(PlayerEvent.StateChanged(PlayerState.Idle, PlayerState.Playing), mapped[0])
         assertIs<PlayerEvent.PositionChanged>(mapped[1])
         assertEquals(PlayerEvent.StateChanged(PlayerState.Playing, PlayerState.Paused), mapped[2])
-        assertEquals(PlayerEvent.BufferingChanged(PlayerBufferingState(true, 30.seconds)), mapped[3])
+        assertEquals(PlayerEvent.BufferingChanged(PlayerBufferingState(true, listOf(CachedRange(Duration.ZERO, 30.seconds)))), mapped[3])
         assertEquals(PlayerEvent.TracksChanged(tracks, selected), mapped[4])
         assertEquals(PlayerEvent.PositionChanged(seekPosition), mapped[5])
         assertEquals(PlayerEvent.SeekCompleted(seekPosition), mapped[6])

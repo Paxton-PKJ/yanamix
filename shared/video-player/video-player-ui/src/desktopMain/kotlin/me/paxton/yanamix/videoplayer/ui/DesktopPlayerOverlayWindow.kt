@@ -1,5 +1,6 @@
 package me.paxton.yanamix.videoplayer.ui
 
+import kotlin.time.Duration
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
@@ -118,6 +119,7 @@ internal fun DesktopPlayerOverlayWindow(
     danmakuPanelContent: (@Composable () -> Unit)? = null,
     danmakuIconState: PlayerDanmakuIconState = PlayerDanmakuIconState.EnabledUnmatched,
     interactionOptions: PlayerOverlayInteractionOptions = PlayerOverlayInteractionOptions(),
+    seekPreviewImageUrl: (suspend (Duration) -> String?)? = null,
     currentSpeed: PlaybackSpeed = PlaybackSpeed.Normal,
     onSpeedSelected: ((Float) -> Unit)? = null,
     overlayHandlesRef: OverlayWindowHandlesRef? = null,
@@ -231,6 +233,7 @@ internal fun DesktopPlayerOverlayWindow(
                     danmakuPanelContent = danmakuPanelContent,
                     danmakuIconState = danmakuIconState,
                     interactionOptions = interactionOptions,
+                    seekPreviewImageUrl = seekPreviewImageUrl,
                     currentSpeed = currentSpeed,
                     onSpeedSelected = onSpeedSelected,
                 )

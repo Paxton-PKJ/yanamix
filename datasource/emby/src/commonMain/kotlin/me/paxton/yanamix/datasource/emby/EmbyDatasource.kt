@@ -13,6 +13,8 @@ import me.paxton.yanamix.datasource.api.DatasourcePlayback
 import me.paxton.yanamix.datasource.api.DatasourcePlaybackRequest
 import me.paxton.yanamix.datasource.api.DatasourcePlaybackReporter
 import me.paxton.yanamix.datasource.api.DatasourceResult
+import me.paxton.yanamix.datasource.api.DatasourceSeekPreviewImageRequest
+import me.paxton.yanamix.datasource.api.DatasourceSeekPreviewIndex
 import me.paxton.yanamix.datasource.api.DatasourceUser
 import me.paxton.yanamix.datasource.emby.dto.EmbyAuthenticateByNameRequestDto
 import me.paxton.yanamix.datasource.emby.dto.EmbyAuthenticationResultDto
@@ -24,6 +26,7 @@ import me.paxton.yanamix.datasource.emby.dto.EmbyPlaybackInfoResponseDto
 import me.paxton.yanamix.datasource.emby.dto.EmbyPublicSystemInfoDto
 import me.paxton.yanamix.datasource.emby.dto.EmbyQueryResultDto
 import me.paxton.yanamix.datasource.emby.dto.EmbySearchHintDto
+import me.paxton.yanamix.datasource.emby.dto.EmbyThumbnailSetDto
 import me.paxton.yanamix.datasource.emby.dto.EmbySearchHintResultDto
 import me.paxton.yanamix.datasource.emby.dto.EmbySystemInfoDto
 import me.paxton.yanamix.datasource.emby.http.EmbyAuthContext
@@ -39,6 +42,8 @@ import me.paxton.yanamix.datasource.emby.http.embyJson
 import me.paxton.yanamix.datasource.emby.http.post
 import me.paxton.yanamix.datasource.emby.mapper.chapterImageUrl
 import me.paxton.yanamix.datasource.emby.mapper.imageUrl
+import me.paxton.yanamix.datasource.emby.mapper.seekPreviewImageUrl
+import me.paxton.yanamix.datasource.emby.mapper.toDatasourceSeekPreviewIndex
 import me.paxton.yanamix.datasource.emby.mapper.toLibrarySummary
 import me.paxton.yanamix.datasource.emby.mapper.toEpisodeSummary
 import me.paxton.yanamix.datasource.emby.mapper.toDatasourcePlayback
@@ -1138,6 +1143,43 @@ internal class EmbyDatasource(
         }
     }
 
+    override suspend fun seekPreviewIndex(
+        session: DatasourceAuthSession,
+        ref: MediaRef,
+    ): DatasourceResult<DatasourceSeekPreviewIndex> {
+        val context = authContext(session) ?: return missingTokenFailure()
+        val client = clientFactory(session.serverUrl, clientProfile, logger)
+        // Width 是该端点的必填 query，语义为「挑选服务端已生成的哪个宽度档」而非请求缩放：
+        // 服务端按库设置在扫描期离线生成固定宽度的帧集，非严格匹配时回落到已有档位。
+        val result = client.send<EmbyThumbnailSetDto>(
+            request = EmbyRequest.get(
+                endpoint = EmbyEndpoint.itemThumbnailSet(ref.mediaId.value),
+                queryParameters = listOf(EmbyQueryParameter("Width", seekPreviewRequestWidth.toString())),
+            ),
+            authContext = context,
+        )
+        return when (result) {
+            is DatasourceResult.Success -> {
+                val index = result.value.toDatasourceSeekPreviewIndex()
+                logger?.log(
+                    LogLevel.Info,
+                    tag = embyLogTag,
+                    message = "预览帧索引 item=${ref.mediaId.value} 帧数=${index.frames.size}",
+                    context = embyLogContext("请求进度预览缩略图", session),
+                )
+                DatasourceResult.Success(index)
+            }
+            is DatasourceResult.Failure -> result
+        }
+    }
+
+    override fun seekPreviewImageUrl(
+        session: DatasourceAuthSession,
+        ref: MediaRef,
+        request: DatasourceSeekPreviewImageRequest,
+    ): String = clientFactory(session.serverUrl, clientProfile, logger)
+        .seekPreviewImageUrl(itemId = ref.mediaId.value, request = request)
+
     override fun playbackReporter(session: DatasourceAuthSession): DatasourcePlaybackReporter = EmbyPlaybackReporter(
         session = session,
         client = clientFactory(session.serverUrl, clientProfile, logger),
@@ -1680,6 +1722,12 @@ private const val disableServerSideSubtitleSelection = -1
 // with no subtitle track. Long.MAX_VALUE tells Emby that Yanamix/mpv is not imposing a client bitrate ceiling,
 // so direct/direct-stream sources are not rejected by an omitted client capability.
 private const val playbackInfoMaxStreamingBitrate = Long.MAX_VALUE
+
+// `GET /Items/{Id}/ThumbnailSet` 的 Width 是**必填** query（SDK 4.9.5.0：required，无默认值），
+// 语义是「挑选服务端已生成的哪个宽度档」，不是请求服务端缩放：帧集在扫描期按库设置离线生成，
+// 非严格匹配时服务端回落到已有档位。这里取 320 —— 进度条悬停卡片的实际显示宽度量级，
+// 既够清晰又不会拉取原图。该值只影响索引查询挑档，不限制取图时的 MaxWidth。
+private const val seekPreviewRequestWidth = 320
 private const val embyLogTag = "EmbyDatasource"
 private const val embyImageTypes = "Primary,Backdrop,Logo,Thumb,Banner"
 private val productionYearOptionRegex = Regex("\\d{4}")

@@ -3,6 +3,8 @@ package me.paxton.yanamix.videoplayer.backend.mpv
 import com.sun.jna.Native
 import com.sun.jna.Pointer
 import java.awt.Component
+import kotlin.time.Duration
+import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -18,6 +20,7 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import me.paxton.yanamix.videoplayer.api.CachedRange
 import me.paxton.yanamix.videoplayer.api.DesktopChildWindowPlayerSurface
 import me.paxton.yanamix.videoplayer.api.PlayerBufferingState
 import me.paxton.yanamix.videoplayer.api.PlayerEvent
@@ -26,6 +29,7 @@ import me.paxton.yanamix.videoplayer.api.PlayerState
 import me.paxton.yanamix.videoplayer.api.PlayerSurfaceHandle
 import me.paxton.yanamix.videoplayer.api.PlayerSurfaceRequest
 import me.paxton.yanamix.videoplayer.api.PlaybackSpeed
+import me.paxton.yanamix.videoplayer.api.mpv.DemuxerCacheStateParser
 
 internal class WindowsMpvEngineFactory(
     private val nativeApiProvider: WindowsMpvNativeApiProvider = JnaWindowsMpvNativeApiProvider(),
@@ -95,6 +99,8 @@ internal class WindowsMpvEngine(
     private var lastDurationSeconds: Double? = null
     // cache-speed 与 paused-for-cache 是两个独立的 mpv 属性事件，各自异步到达；
     // 保留彼此最新值，才能在任一变更时合成携带下载速率的完整缓冲状态。
+    // 缓存区间（seekable-ranges）不在此保留：它是 NODE 属性，无法 observe，每次合成缓冲状态时
+    // 现读现解析（见 readCachedRanges）。
     private var lastBufferingActive: Boolean = false
     private var lastCacheSpeedBytesPerSec: Long? = null
 
@@ -464,6 +470,7 @@ internal class WindowsMpvEngine(
                 MpvEngineEvent.Buffering(
                     PlayerBufferingState(
                         isBuffering = buffering,
+                        cachedRanges = readCachedRanges(),
                         downloadRateBytesPerSec = lastCacheSpeedBytesPerSec,
                     ),
                 )
@@ -475,6 +482,10 @@ internal class WindowsMpvEngine(
                 MpvEngineEvent.Buffering(
                     PlayerBufferingState(
                         isBuffering = lastBufferingActive,
+                        // 缓存区间随 cache-speed 的每秒一次通知一并刷新：seekable-ranges 是 NODE
+                        // 属性，只能整体读取解析（子路径不可读），且它每秒变化多次——借这个既有的
+                        // 秒级心跳采样即可，无需为它再开一条轮询。
+                        cachedRanges = readCachedRanges(),
                         downloadRateBytesPerSec = lastCacheSpeedBytesPerSec,
                     ),
                 )
@@ -490,6 +501,27 @@ internal class WindowsMpvEngine(
             }
             else -> null
         }
+    }
+
+    /**
+     * 本地可直接 Seek 的缓存区间，用于进度条的缓存段。取 mpv `demuxer-cache-state` 的
+     * `seekable-ranges`：mpv 文档明确它是「the buffered data that can actually be used for
+     * cached seeking」，即拖到区间内不会重新下载；可有多段且不连续。
+     *
+     * 不用 `demuxer-cache-time`：mpv 文档称其为 "guessed buffering amount"（猜测值），且明说
+     * seek range 的末端**通常小于**它——拿它画缓存段会承诺一段实际拖过去仍要重新拉流的区间。
+     *
+     * 只能整体读为字符串再解析：该属性是 NODE 类型，实测其所有子路径经字符串接口一律返回 null，
+     * 也因此无法用 observeProperty 订阅，只能在合成缓冲状态时现读。
+     *
+     * 属性不可用时返回 null → UI 不画缓存段，不臆造空列表（能力缺席即隐藏）。
+     */
+    private fun readCachedRanges(): List<CachedRange>? {
+        val api = nativeApi ?: return null
+        val currentHandle = handle ?: return null
+        return DemuxerCacheStateParser.parseSeekableRanges(
+            api.getPropertyString(currentHandle, "demuxer-cache-state"),
+        )
     }
 
     private fun endFileEvent(event: WindowsMpvNativeEvent): MpvEngineEvent {
@@ -841,6 +873,9 @@ internal class WindowsMpvEngine(
             ObservedProperty(4L, "paused-for-cache", WindowsMpvConstants.FormatFlag),
             ObservedProperty(5L, "cache-speed", WindowsMpvConstants.FormatInt64),
             ObservedProperty(6L, "speed", WindowsMpvConstants.FormatDouble),
+            // 缓存区间不在此 observe：demuxer-cache-state 是 NODE 属性，本层只有字符串通道，
+            // 其子路径实测一律返回 null。改为在合成缓冲状态时整体读取并解析（readCachedRanges），
+            // 借 cache-speed 的秒级通知作为采样心跳。
         )
 
         val windowsMpvSnapshotProperties = listOf(
@@ -899,6 +934,15 @@ internal fun windowsMpvInitialOptions(): List<Pair<String, String>> = listOf(
     // Direct embedded PGS should keep its own bitmap canvas. Forcing video resolution was only
     // useful on the old server-transcoded 1080p path and misplaces direct 4K PGS subtitles.
     "image-subs-video-resolution" to "no",
+    // demuxer 缓存容量：桌面端放宽，使"已播放过的部分往回拖"命中后向缓存而不是重新拉流。
+    // mpv 上游默认的后向缓存偏小，网络流回退超出该范围即触发底层重新下载。这里显式声明容量，
+    // 不依赖上游默认值随版本漂移。后向 256 MiB 在 20 Mbps 下约可回退 1.7 分钟、10 Mbps 下约 3.4
+    // 分钟，覆盖"看漏一句往回拖"的实际用法；内存增量有上界，仅长时间播放后才逼近。
+    //
+    // **本后端不接受「设置 → 播放器 → 播放缓存」下发**（ADR-0048 v2.0）：那套设置只对接 MediaMP
+    // 后端。这里的值是本后端自己的内置行为，早于该设置系统存在，不随设置变化。
+    "demuxer-max-bytes" to "${512L * 1024 * 1024}",
+    "demuxer-max-back-bytes" to "${256L * 1024 * 1024}",
     "pause" to "yes",
 )
 

@@ -64,12 +64,16 @@ import me.paxton.yanamix.data.danmaku.DanmakuUseCase
 import me.paxton.yanamix.platform.api.storage.TokenStore
 import me.paxton.yanamix.data.danmaku.danmakuModule
 import me.paxton.yanamix.data.player.PlayerBackendSettingsRepository
+import me.paxton.yanamix.data.player.PlayerCacheOptions
+import me.paxton.yanamix.data.player.PlayerCacheSettingsRepository
 import me.paxton.yanamix.data.player.playerBackendSettingsModule
+import me.paxton.yanamix.data.player.playerCacheSettingsModule
 import me.paxton.yanamix.data.player.PlayerInteractionSettingsRepository
 import me.paxton.yanamix.data.player.playerInteractionModule
 import me.paxton.yanamix.danmaku.source.dandanplay.dandanplayModule as dandanplayProviderModule
 import me.paxton.yanamix.danmaku.source.dandanplaycompatible.dandanplayCompatibleModule
 import me.paxton.yanamix.data.playback.PlaybackUseCase
+import me.paxton.yanamix.data.playback.SeekPreviewProvider
 import me.paxton.yanamix.data.playback.ResolvePlaybackTargetUseCase
 import me.paxton.yanamix.data.settings.SettingsRepository
 import me.paxton.yanamix.domain.repository.DataChangeBus
@@ -134,7 +138,7 @@ import me.paxton.yanamix.feature.settings.AggregationSettingsStateHolder
 import me.paxton.yanamix.feature.settings.appearance.AppearanceRoute
 import me.paxton.yanamix.feature.settings.appearance.AppearanceStateHolder
 import me.paxton.yanamix.feature.settings.PlayerInteractionSettingsRoute
-import me.paxton.yanamix.feature.settings.PlayerBackendSettingsRoute
+import me.paxton.yanamix.feature.settings.PlayerSettingsRoute
 import me.paxton.yanamix.feature.settings.DanmakuSettingsRoute
 import me.paxton.yanamix.feature.settings.DanmakuSettingsStateHolder
 import me.paxton.yanamix.feature.logviewer.LogViewerRoute
@@ -204,6 +208,7 @@ import org.koin.compose.getKoin
 import org.koin.compose.koinInject
 import org.koin.core.module.Module
 import org.koin.dsl.bind
+import me.paxton.yanamix.platform.api.file.AppFileSystem
 import org.koin.dsl.module
 
 val fakePlayerBackendModule: Module = mediaPlayerBackendModule { FakeMediaPlayerFactory() }
@@ -247,6 +252,13 @@ fun YanamixApp(
         danmakuModule,
         playerInteractionModule,
         playerBackendSettingsModule,
+        // 播放缓存档位按平台不同：Android 应用堆有硬上限，桌面没有——同一个 512 MiB 在桌面无感，
+        // 在移动端可能直接 OOM。这是有客观依据的平台差异，不是无依据的特殊处理。
+        // 该设置目前只由 MediaMP 后端消费（ADR-0048 v2.0），但仓库两端都注册：设置页的可见性由
+        // 装配层按"当前端是否有后端消费它"决定，仓库本身与平台无关。
+        playerCacheSettingsModule(
+            if (uiFormFactor == UiFormFactor.Desktop) PlayerCacheOptions.Desktop else PlayerCacheOptions.Mobile,
+        ),
         dandanplayProviderModule,
         dandanplayCompatibleModule,
     )
@@ -424,7 +436,11 @@ private fun AppShell(
     val danmakuUseCase = koinInject<DanmakuUseCase>()
     val danmakuSettingsRepository = koinInject<DanmakuSettingsRepository>()
     val playerInteractionSettingsRepository = koinInject<PlayerInteractionSettingsRepository>()
+    val seekPreviewProvider = koinInject<SeekPreviewProvider>()
     val playerBackendSettingsRepository = koinInject<PlayerBackendSettingsRepository>()
+    val playerCacheSettingsRepository = koinInject<PlayerCacheSettingsRepository>()
+    // 平台档位表由应用入口按平台注册：Android 的内存档位与默认值低于桌面（移动端堆有硬上限）。
+    val playerCacheOptions = koinInject<PlayerCacheOptions>()
     val danmakuFontStore = koinInject<DanmakuFontStore>()
     val tokenStore = koinInject<TokenStore>()
     val appLogger = getKoin().getOrNull<AppLogger>()
@@ -1582,13 +1598,11 @@ private fun AppShell(
                                 onNavigateToInteraction = { nav.navigateTo(AppRoute.PlayerInteractionSettings) },
                                 onNavigateToDanmaku = { nav.navigateTo(AppRoute.DanmakuSettings) },
                                 onNavigateToAggregation = { nav.navigateTo(AppRoute.AggregationSettings) },
-                                // 播放器子页仅桌面提供（后端选择当前只在桌面装配了双后端；Android/TV
-                                // 后端固定 → 传 null，主页入口整行隐藏）。
-                                onNavigateToPlayerBackend = if (uiFormFactor == UiFormFactor.Desktop) {
-                                    { nav.navigateTo(AppRoute.PlayerBackendSettings) }
-                                } else {
-                                    null
-                                },
+                                // 播放器子页当前仅桌面提供：页内两个分组（播放后端、播放缓存）
+                                // 都只对桌面的 MediaMP 后端有意义，Android/TV 上会是一个空页。
+                                // 待 MediaMP 全平台 mpv 内核接入后改为双端提供。
+                                onNavigateToPlayerBackend = { nav.navigateTo(AppRoute.PlayerBackendSettings) }
+                                    .takeIf { uiFormFactor == UiFormFactor.Desktop },
                                 onNavigateToAbout = { nav.navigateTo(AppRoute.About) },
                                 onNavigateToLogViewer = { nav.navigateTo(AppRoute.LogViewer) },
                             )
@@ -1755,7 +1769,7 @@ private fun AppShell(
                             }
                         }
                     }
-                    // 播放器设置（桌面播放后端选择）：作为可入栈子页登记，从设置页进入（仅桌面注册入口）。
+                    // 播放器设置：后端选择（桌面独占分组）+ 播放缓存（双端）。可入栈子页，从设置页进入。
                     entry<AppRoute.PlayerBackendSettings> {
                         PageBackAction(
                             backLabel = AppRoute.PlayerBackendSettings.backLabel(strings) ?: strings.back,
@@ -1766,8 +1780,18 @@ private fun AppShell(
                             title = subPageTitlePlayerBackend(),
                         ) { backAwarePadding ->
                             Box(Modifier.fillMaxSize().padding(backAwarePadding)) {
-                                PlayerBackendSettingsRoute(
-                                    repository = playerBackendSettingsRepository,
+                                PlayerSettingsRoute(
+                                    // 后端分组仅桌面：Android/TV 后端固定，传 null 则整组不渲染。
+                                    backendRepository = playerBackendSettingsRepository
+                                        .takeIf { uiFormFactor == UiFormFactor.Desktop },
+                                    // 播放缓存分组同理按「有无后端消费它」渲染：当前只有 MediaMP
+                                    // 后端消费这套设置（ADR-0048 v2.0），而 MediaMP 仅装配在桌面；
+                                    // Android/TV 走自构建 mpv 后端、沿用其内置缓存行为，此时渲染
+                                    // 该分组等于给用户一组改了不生效的开关。待 MediaMP 提供全平台
+                                    // mpv 内核、两端统一后端后，此处传非 null 即全端显示。
+                                    cacheRepository = playerCacheSettingsRepository
+                                        .takeIf { uiFormFactor == UiFormFactor.Desktop },
+                                    cacheOptions = playerCacheOptions,
                                 )
                             }
                         }
@@ -1965,6 +1989,7 @@ private fun AppShell(
                                         nav.replaceCurrent(AppRoute.Player(episodeRef, resume = true))
                                     },
                                     videoSurface = playerVideoSurface,
+                                    seekPreviewProvider = seekPreviewProvider,
                                 )
                             }
                         }

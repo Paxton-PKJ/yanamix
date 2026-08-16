@@ -2,6 +2,8 @@ package me.paxton.yanamix.videoplayer.backend.mpv
 
 import android.util.Log
 import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.time.Duration
+import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -19,12 +21,14 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import me.paxton.yanamix.videoplayer.api.AndroidPlayerSurface
+import me.paxton.yanamix.videoplayer.api.CachedRange
 import me.paxton.yanamix.videoplayer.api.PlayerBufferingState
 import me.paxton.yanamix.videoplayer.api.PlayerPosition
 import me.paxton.yanamix.videoplayer.api.PlayerState
 import me.paxton.yanamix.videoplayer.api.PlayerSurfaceHandle
 import me.paxton.yanamix.videoplayer.api.PlayerSurfaceRequest
 import me.paxton.yanamix.videoplayer.api.PlaybackSpeed
+import me.paxton.yanamix.videoplayer.api.mpv.DemuxerCacheStateParser
 
 internal class AndroidMpvEngineFactory(
     private val nativeApiProvider: AndroidMpvNativeApiProvider = JniAndroidMpvNativeApiProvider(),
@@ -60,6 +64,8 @@ internal class AndroidMpvEngine(
     private var lastDurationSeconds: Double? = null
     // cache-speed 与 paused-for-cache 是两个独立的 mpv 属性事件，各自异步到达；
     // 分别缓存最新值，才能在任一事件触发时合成携带下载速率的完整缓冲状态。
+    // 缓存区间（seekable-ranges）不在此保留：它是 NODE 属性，无法 observe，每次合成缓冲状态时
+    // 现读现解析（见 readCachedRanges）。
     private var lastBufferingActive: Boolean = false
     private var lastCacheSpeedBytesPerSec: Long? = null
 
@@ -411,6 +417,7 @@ internal class AndroidMpvEngine(
                 MpvEngineEvent.Buffering(
                     PlayerBufferingState(
                         isBuffering = event.booleanValue,
+                        cachedRanges = readCachedRanges(),
                         downloadRateBytesPerSec = lastCacheSpeedBytesPerSec,
                     ),
                 )
@@ -422,6 +429,10 @@ internal class AndroidMpvEngine(
                 MpvEngineEvent.Buffering(
                     PlayerBufferingState(
                         isBuffering = lastBufferingActive,
+                        // 缓存区间随 cache-speed 的每秒一次通知一并刷新：seekable-ranges 是 NODE
+                        // 属性，只能整体读取解析（子路径不可读、无法 observe），借这个既有的秒级
+                        // 心跳采样即可，无需为它再开一条轮询。
+                        cachedRanges = readCachedRanges(),
                         downloadRateBytesPerSec = lastCacheSpeedBytesPerSec,
                     ),
                 )
@@ -437,6 +448,27 @@ internal class AndroidMpvEngine(
             }
             else -> null
         }
+    }
+
+    /**
+     * 本地可直接 Seek 的缓存区间，用于进度条的缓存段。取 mpv `demuxer-cache-state` 的
+     * `seekable-ranges`：mpv 文档明确它是「the buffered data that can actually be used for
+     * cached seeking」，即拖到区间内不会重新下载；可有多段且不连续。
+     *
+     * 不用 `demuxer-cache-time`：mpv 文档称其为 "guessed buffering amount"（猜测值），且明说
+     * seek range 的末端**通常小于**它——拿它画缓存段会承诺一段实际拖过去仍要重新拉流的区间。
+     *
+     * 只能整体读为字符串再解析：该属性是 NODE 类型，其子路径经字符串接口一律返回 null，
+     * 也因此无法用 observeProperty 订阅，只能在合成缓冲状态时现读。
+     *
+     * 属性不可用时返回 null → UI 不画缓存段，不臆造空列表（能力缺席即隐藏）。
+     */
+    private fun readCachedRanges(): List<CachedRange>? {
+        val api = nativeApi ?: return null
+        if (handle == 0L) return null
+        return DemuxerCacheStateParser.parseSeekableRanges(
+            api.getPropertyString(handle, "demuxer-cache-state"),
+        )
     }
 
     private fun endFileEvent(event: AndroidMpvNativeEvent): MpvEngineEvent {
@@ -723,6 +755,9 @@ internal class AndroidMpvEngine(
             ObservedProperty(4L, "paused-for-cache", AndroidMpvConstants.FormatFlag),
             ObservedProperty(5L, "cache-speed", AndroidMpvConstants.FormatInt64),
             ObservedProperty(6L, "speed", AndroidMpvConstants.FormatDouble),
+            // 缓存区间不在此 observe：demuxer-cache-state 是 NODE 属性，本层只有字符串通道，
+            // 其子路径实测一律返回 null。改为在合成缓冲状态时整体读取并解析（readCachedRanges），
+            // 借 cache-speed 的秒级通知作为采样心跳。
         )
     }
 }
