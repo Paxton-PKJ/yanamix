@@ -4,6 +4,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -19,6 +20,7 @@ import me.paxton.yanamix.data.danmaku.DanmakuSettingsRepository
 import me.paxton.yanamix.data.danmaku.DanmakuUseCase
 import me.paxton.yanamix.data.playback.PlaybackPrepareRequest
 import me.paxton.yanamix.data.playback.PlaybackUseCase
+import me.paxton.yanamix.data.playback.SeekPreviewProvider
 import me.paxton.yanamix.data.player.PlayerInteractionConfig
 import me.paxton.yanamix.data.player.PlayerInteractionSettingsRepository
 import me.paxton.yanamix.domain.error.DomainResult
@@ -54,6 +56,8 @@ fun PlayerRoute(
     danmakuSettingsRepository: DanmakuSettingsRepository,
     danmakuFontStore: DanmakuFontStore,
     playerInteractionSettingsRepository: PlayerInteractionSettingsRepository,
+    // 进度条悬停预览缩略图来源。null=宿主未装配该能力 → 悬停只显示时间（零回归）。
+    seekPreviewProvider: SeekPreviewProvider? = null,
     appLogger: AppLogger? = null,
     onExit: () -> Unit,
     // startPosition：非空时从该位置起播（章节点播），优先于服务端续播位置；null 时沿用原续播逻辑。
@@ -94,6 +98,20 @@ fun PlayerRoute(
     // observeConfig() first-emits the current config, so the overlay never renders with stale defaults.
     val interactionConfig by playerInteractionSettingsRepository.observeConfig()
         .collectAsState(initial = PlayerInteractionConfig())
+
+    // 悬停预览取图入口：把 provider 绑定到**当前** mediaRef，overlay 只看到 (位置) -> URL?。
+    // 绑定在 mediaRef 上是媒体切换隔离的关键：换集后 mediaRef 变化 → 重建 lambda → 旧集的在途
+    // 请求即使返回也写不进新集的状态（它捕获的是旧 ref，且 overlay 侧的 LaunchedEffect 已随之重启）。
+    val seekPreviewImageUrl: (suspend (kotlin.time.Duration) -> String?)? =
+        remember(seekPreviewProvider, mediaRef) {
+            seekPreviewProvider?.let { provider ->
+                { position -> provider.previewImageUrl(mediaRef, position) }
+            }
+        }
+    // 离开该集（换集 / 退出播放器）时释放其帧索引与不可用闩，避免跨媒体串味与状态泄漏。
+    DisposableEffect(seekPreviewProvider, mediaRef) {
+        onDispose { seekPreviewProvider?.forget(mediaRef) }
+    }
 
     // Player lifecycle: created once, released on dispose. A single long-lived collector forwards every
     // event to the currently-active session bridge (swapped on each episode switch).
@@ -247,6 +265,7 @@ fun PlayerRoute(
                             )
                         } ?: PlayerDanmakuIconState.Disabled,
                         interactionOptions = interactionConfig.toOverlayOptions(),
+                        seekPreviewImageUrl = seekPreviewImageUrl,
                         videoSurface = videoSurface,
                     )
                 }
@@ -301,6 +320,7 @@ private fun PlayerInteractionConfig.toOverlayOptions(): PlayerOverlayInteraction
         showSystemTime = showSystemTime,
         showBattery = showBattery,
         showLogo = showLogo,
+        showSeekPreviewThumbnails = showSeekPreviewThumbnails,
         longPressSpeedEnabled = longPressSpeedEnabled,
         longPressSpeedMultiplier = longPressSpeedMultiplier,
         longPressSlideAdjustEnabled = longPressSlideAdjustEnabled,

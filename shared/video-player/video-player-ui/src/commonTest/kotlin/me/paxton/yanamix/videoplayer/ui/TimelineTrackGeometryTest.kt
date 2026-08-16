@@ -128,4 +128,85 @@ class TimelineTrackGeometryTest {
 
         assertTrue(result.startIsInner && result.endIsInner)
     }
+
+    // —— 悬停位置映射（trackFractionAtX）——
+    // 这些断言把「指针像素 → 比例」钉成 thumb 落位映射的逆运算：thumb 中心画在
+    // thumbWidth/2 + fraction * (trackWidth - thumbWidth)，若悬停另走一套映射，
+    // 鼠标指着的画面与算出的时间会相差最多半个 thumb。
+
+    @Test
+    fun hoverFractionIsTheInverseOfThumbPlacement() {
+        val trackWidth = 1000f
+        val thumbWidth = 8f
+        for (fraction in listOf(0f, 0.25f, 0.5f, 0.75f, 1f)) {
+            // 正向映射与 TimelineTrack 的 boundaryPx 公式一致。
+            val x = thumbWidth / 2f + fraction * (trackWidth - thumbWidth)
+            assertEquals(
+                fraction,
+                trackFractionAtX(x, trackWidth, thumbWidth),
+                absoluteTolerance = 1e-4f,
+                message = "hover mapping must invert thumb placement at fraction=$fraction",
+            )
+        }
+    }
+
+    @Test
+    fun hoverFractionClampsOutsideTheThumbInsetArea() {
+        // 指针可落在两端半个 thumb 的内缩区之外；此时归到端点，不得给出负数或超过 1 的比例
+        // （否则会算出负时间或超过总时长的时间）。
+        assertEquals(0f, trackFractionAtX(x = 0f, trackWidth = 1000f, thumbWidth = 8f))
+        assertEquals(0f, trackFractionAtX(x = -50f, trackWidth = 1000f, thumbWidth = 8f))
+        assertEquals(1f, trackFractionAtX(x = 1000f, trackWidth = 1000f, thumbWidth = 8f))
+        assertEquals(1f, trackFractionAtX(x = 1200f, trackWidth = 1000f, thumbWidth = 8f))
+    }
+
+    @Test
+    fun hoverFractionIsZeroWhenTrackIsNarrowerThanThumb() {
+        // 尚未布局（宽 0）或极端窄窗口：没有可用映射区间，返回 0 而不是除零得到 NaN / Infinity。
+        assertEquals(0f, trackFractionAtX(x = 5f, trackWidth = 0f, thumbWidth = 8f))
+        assertEquals(0f, trackFractionAtX(x = 5f, trackWidth = 8f, thumbWidth = 8f))
+    }
+
+    // —— 悬停元素横向落位（centeredOffsetX）——
+
+    @Test
+    fun narrowElementKeepsFollowingThePointerAllTheWayToBothEnds() {
+        // 回归：曾把时间胶囊与 160dp 缩略图当成一个整体 clamp，时间在距两端半个卡片宽处就卡住
+        // （21:38 的片子实测停在约 1:10 / 20:30，且随窗口宽度变化）。按自身宽度 clamp 后，
+        // 窄元素必须能一路贴到两端。
+        val trackWidth = 1500f
+        val timeWidth = 60f
+
+        // 最左端：元素左边缘贴 0，而不是停在 (160-60)/2 这类偏移上。
+        assertEquals(0f, centeredOffsetX(anchorX = 0f, elementWidth = timeWidth, trackWidth = trackWidth))
+        // 最右端：元素右边缘贴轨道右沿。
+        assertEquals(
+            trackWidth - timeWidth,
+            centeredOffsetX(anchorX = trackWidth, elementWidth = timeWidth, trackWidth = trackWidth),
+        )
+        // 曾经卡住的位置（距端点 80f，即半个缩略图宽）必须仍在跟随：偏移严格随锚点变化。
+        assertTrue(
+            centeredOffsetX(80f, timeWidth, trackWidth) > centeredOffsetX(60f, timeWidth, trackWidth),
+            "narrow element must still track the pointer near the ends",
+        )
+    }
+
+    @Test
+    fun elementIsCentredOnTheAnchorInTheMiddleOfTheTrack() {
+        // 轨道中段不受 clamp 影响：元素中心正对锚点。
+        assertEquals(500f - 80f, centeredOffsetX(anchorX = 500f, elementWidth = 160f, trackWidth = 1500f))
+    }
+
+    @Test
+    fun wideElementIsClampedInsideTheTrack() {
+        // 缩略图按自身宽度 clamp，两端都不出界。
+        assertEquals(0f, centeredOffsetX(anchorX = 0f, elementWidth = 160f, trackWidth = 1500f))
+        assertEquals(1500f - 160f, centeredOffsetX(anchorX = 1500f, elementWidth = 160f, trackWidth = 1500f))
+    }
+
+    @Test
+    fun elementWiderThanTrackDegradesToZeroInsteadOfThrowing() {
+        // 极端窄窗口：上界会变负，必须退化为 0，否则 coerceIn 收到非法区间会抛异常。
+        assertEquals(0f, centeredOffsetX(anchorX = 50f, elementWidth = 200f, trackWidth = 100f))
+    }
 }

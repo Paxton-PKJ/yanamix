@@ -75,6 +75,7 @@ internal actual fun PlatformPlayerSurfaceContent(
     danmakuPanelContent: (@Composable () -> Unit)?,
     danmakuIconState: PlayerDanmakuIconState,
     interactionOptions: PlayerOverlayInteractionOptions,
+    seekPreviewImageUrl: (suspend (Duration) -> String?)?,
     // 长按加速控制器：桌面无触摸手势（长按加速仅 Touch 档位），故接收即忽略，不向 overlay 转发。
     @Suppress("UNUSED_PARAMETER") speedBoost: PlayerSpeedBoostController?,
     // 电量百分比：桌面端未接入电量能力（其 actual 恒为 null），故接收即忽略，不向 overlay 转发。
@@ -119,6 +120,7 @@ internal actual fun PlatformPlayerSurfaceContent(
             danmakuPanelContent = danmakuPanelContent,
             danmakuIconState = danmakuIconState,
             interactionOptions = interactionOptions,
+            seekPreviewImageUrl = seekPreviewImageUrl,
             currentSpeed = currentSpeed,
             onSpeedSelected = onSpeedSelected,
             videoSurface = videoSurface,
@@ -157,6 +159,7 @@ internal actual fun PlatformPlayerSurfaceContent(
             danmakuPanelContent = danmakuPanelContent,
             danmakuIconState = danmakuIconState,
             interactionOptions = interactionOptions,
+            seekPreviewImageUrl = seekPreviewImageUrl,
             currentSpeed = currentSpeed,
             onSpeedSelected = onSpeedSelected,
         )
@@ -205,6 +208,7 @@ private fun DesktopComposeCanvasPlayerContent(
     danmakuPanelContent: (@Composable () -> Unit)?,
     danmakuIconState: PlayerDanmakuIconState,
     interactionOptions: PlayerOverlayInteractionOptions,
+    seekPreviewImageUrl: (suspend (Duration) -> String?)?,
     currentSpeed: PlaybackSpeed,
     onSpeedSelected: ((Float) -> Unit)?,
     videoSurface: @Composable (MediaPlayer, Modifier) -> Unit,
@@ -273,6 +277,7 @@ private fun DesktopComposeCanvasPlayerContent(
             danmakuPanelContent = danmakuPanelContent,
             danmakuIconState = danmakuIconState,
             interactionOptions = interactionOptions,
+            seekPreviewImageUrl = seekPreviewImageUrl,
             currentSpeed = currentSpeed,
             onSpeedSelected = onSpeedSelected,
             modifier = Modifier.fillMaxSize(),
@@ -328,6 +333,7 @@ private fun DesktopChildWindowPlayerContent(
     danmakuPanelContent: (@Composable () -> Unit)?,
     danmakuIconState: PlayerDanmakuIconState,
     interactionOptions: PlayerOverlayInteractionOptions,
+    seekPreviewImageUrl: (suspend (Duration) -> String?)?,
     currentSpeed: PlaybackSpeed,
     onSpeedSelected: ((Float) -> Unit)?,
 ) {
@@ -455,6 +461,7 @@ private fun DesktopChildWindowPlayerContent(
                 danmakuPanelContent = danmakuPanelContent,
                 danmakuIconState = danmakuIconState,
                 interactionOptions = interactionOptions,
+                seekPreviewImageUrl = seekPreviewImageUrl,
                 currentSpeed = currentSpeed,
                 onSpeedSelected = onSpeedSelected,
                 overlayHandlesRef = overlayHandlesRef,

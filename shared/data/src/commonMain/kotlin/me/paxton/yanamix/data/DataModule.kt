@@ -26,11 +26,14 @@ import me.paxton.yanamix.data.media.MediaUserDataUseCase
 import me.paxton.yanamix.data.media.RealDataChangeBus
 import me.paxton.yanamix.data.media.RealMediaUserDataUseCase
 import me.paxton.yanamix.data.playback.FakePlaybackUseCase
+import me.paxton.yanamix.data.playback.NoopSeekPreviewProvider
 import me.paxton.yanamix.data.playback.PlaybackUseCase
 import me.paxton.yanamix.data.playback.RealPlaybackUseCase
 import me.paxton.yanamix.data.playback.RealResolvePlaybackTargetUseCase
+import me.paxton.yanamix.data.playback.RealSeekPreviewProvider
 import me.paxton.yanamix.data.playback.RealTrackSelectionRepository
 import me.paxton.yanamix.data.playback.ResolvePlaybackTargetUseCase
+import me.paxton.yanamix.data.playback.SeekPreviewProvider
 import me.paxton.yanamix.data.server.RealServerRepository
 import me.paxton.yanamix.data.settings.RealLibraryCategoryPreferenceRepository
 import me.paxton.yanamix.data.settings.SettingsRepository
@@ -78,6 +81,8 @@ val dataFakeModule = module {
         FakePlaybackUseCase(onHistoryUpsert = { historyRepo.upsert(it) })
     } bind PlaybackUseCase::class
     single { FakePlaybackHistoryRepository() } bind PlaybackHistoryRepository::class
+    // 假数据装配没有真实服务器会话，预览缩略图恒不可用（只显示悬停时间）。
+    single { NoopSeekPreviewProvider } bind SeekPreviewProvider::class
     // 聚合用例（ADR-0042）：Real 实现纯组合 MediaRepository + ServerRepository，对 fake 仓库同样适用，
     // 无需单独的 fake 用例。fake 服务器默认不参与聚合，故聚合结果默认为空分区，符合空态预期。
     single {
@@ -211,4 +216,12 @@ val dataRealServerModule = module {
         )
     } bind PlaybackUseCase::class
     single { FakePlaybackHistoryRepository() } bind PlaybackHistoryRepository::class
+    // 进度条悬停预览缩略图（只读元数据 + 图片 URL，不建播放会话）。
+    single {
+        RealSeekPreviewProvider(
+            datasource = get(),
+            settingsStore = get<SettingsStore>(),
+            tokenStore = get<TokenStore>(),
+        )
+    } bind SeekPreviewProvider::class
 }

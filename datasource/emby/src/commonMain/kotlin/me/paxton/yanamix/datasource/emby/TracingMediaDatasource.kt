@@ -9,6 +9,8 @@ import me.paxton.yanamix.datasource.api.DatasourcePlayback
 import me.paxton.yanamix.datasource.api.DatasourcePlaybackRequest
 import me.paxton.yanamix.datasource.api.DatasourcePlaybackReporter
 import me.paxton.yanamix.datasource.api.DatasourceResult
+import me.paxton.yanamix.datasource.api.DatasourceSeekPreviewImageRequest
+import me.paxton.yanamix.datasource.api.DatasourceSeekPreviewIndex
 import me.paxton.yanamix.datasource.api.DatasourceServerInfo
 import me.paxton.yanamix.datasource.api.DatasourceServerNameRequest
 import me.paxton.yanamix.datasource.api.MediaDatasource
@@ -173,6 +175,19 @@ internal class TracingMediaDatasource(
         request: DatasourcePlaybackRequest,
     ): DatasourceResult<DatasourcePlayback> =
         withNewTrace { delegate.playback(session, request) }
+
+    override suspend fun seekPreviewIndex(
+        session: DatasourceAuthSession,
+        ref: MediaRef,
+    ): DatasourceResult<DatasourceSeekPreviewIndex> =
+        withNewTrace { delegate.seekPreviewIndex(session, ref) }
+
+    // 只拼 URL、不发请求，故无需 trace（与 playbackReporter 同理）。
+    override fun seekPreviewImageUrl(
+        session: DatasourceAuthSession,
+        ref: MediaRef,
+        request: DatasourceSeekPreviewImageRequest,
+    ): String? = delegate.seekPreviewImageUrl(session, ref, request)
 
     // playbackReporter 非 suspend、只构造 reporter 不发请求；上报动作发生在 reporter 的 suspend 方法内，
     // 那里由 EmbyPlaybackReporter 自身包裹 withNewTrace（见该类）。此处仅透传。

@@ -76,3 +76,36 @@ internal fun cachedSegmentsAheadOfPlayhead(
         if (end > start) TrackSegment(start, end, startIsInner = true, endIsInner = true) else null
     }
     .sortedBy { it.start }
+
+/**
+ * 轨道横坐标 → 归一化比例，是 thumb 落位映射的**逆运算**。
+ *
+ * thumb 中心画在 `thumbWidth / 2 + fraction * (trackWidth - thumbWidth)`（见 TimelineTrack），
+ * 即 M3 的「两端各内缩半个 thumb」模型。悬停取位置必须走同一套映射的逆运算，否则鼠标指着的
+ * 像素与算出的时间会有最多半个 thumb 的偏移——进度条越窄、片长越长，偏差越明显。
+ *
+ * 轨道宽度不足一个 thumb（尚未布局 / 极端窄）时无可用映射区间，返回 0 而不是除零。
+ * 结果 clamp 到 [0,1]：指针可能落在 thumb 内缩区之外（轨道两端），此时归到端点。
+ */
+internal fun trackFractionAtX(x: Float, trackWidth: Float, thumbWidth: Float): Float {
+    val usable = trackWidth - thumbWidth
+    if (usable <= 0f) return 0f
+    return ((x - thumbWidth / 2f) / usable).coerceIn(0f, 1f)
+}
+
+/**
+ * 把宽为 [elementWidth] 的悬停元素**居中**对齐到 [anchorX]，clamp 在 `[0, trackWidth]` 内，
+ * 返回其左边缘的横向偏移。
+ *
+ * 关键：clamp 依据的是**该元素自身的宽度**，不是整张悬停卡片的宽度。曾经把时间胶囊与缩略图当成
+ * 一个 160dp 宽的整体去 clamp，结果时间在距轨道两端约 80dp（半个卡片宽）处就停止跟随指针——
+ * 21:38 的片子实测卡在约 1:10 / 20:30，且该位置随窗口宽度变化。时间胶囊只有几十 dp，按自身宽度
+ * clamp 后可一路跟随到轨道最左 / 最右端；缩略图仍按自己的 160dp clamp，因此不会出界。
+ *
+ * 元素比轨道还宽时（极端窄窗口）上界会变负，退化为 0，避免 `coerceIn` 收到非法区间而抛异常。
+ */
+internal fun centeredOffsetX(anchorX: Float, elementWidth: Float, trackWidth: Float): Float {
+    val maxOffset = (trackWidth - elementWidth).coerceAtLeast(0f)
+    return (anchorX - elementWidth / 2f).coerceIn(0f, maxOffset)
+}
+

@@ -73,6 +73,7 @@ import me.paxton.yanamix.data.player.playerInteractionModule
 import me.paxton.yanamix.danmaku.source.dandanplay.dandanplayModule as dandanplayProviderModule
 import me.paxton.yanamix.danmaku.source.dandanplaycompatible.dandanplayCompatibleModule
 import me.paxton.yanamix.data.playback.PlaybackUseCase
+import me.paxton.yanamix.data.playback.SeekPreviewProvider
 import me.paxton.yanamix.data.playback.ResolvePlaybackTargetUseCase
 import me.paxton.yanamix.data.settings.SettingsRepository
 import me.paxton.yanamix.domain.repository.DataChangeBus
@@ -435,6 +436,7 @@ private fun AppShell(
     val danmakuUseCase = koinInject<DanmakuUseCase>()
     val danmakuSettingsRepository = koinInject<DanmakuSettingsRepository>()
     val playerInteractionSettingsRepository = koinInject<PlayerInteractionSettingsRepository>()
+    val seekPreviewProvider = koinInject<SeekPreviewProvider>()
     val playerBackendSettingsRepository = koinInject<PlayerBackendSettingsRepository>()
     val playerCacheSettingsRepository = koinInject<PlayerCacheSettingsRepository>()
     // 平台档位表由应用入口按平台注册：Android 的内存档位与默认值低于桌面（移动端堆有硬上限）。
@@ -1987,6 +1989,7 @@ private fun AppShell(
                                         nav.replaceCurrent(AppRoute.Player(episodeRef, resume = true))
                                     },
                                     videoSurface = playerVideoSurface,
+                                    seekPreviewProvider = seekPreviewProvider,
                                 )
                             }
                         }
