@@ -8,6 +8,9 @@ import me.paxton.yanamix.danmaku.testing.danmakuFixture
 import me.paxton.yanamix.danmaku.testing.rollingDanmakuList
 import me.paxton.yanamix.domain.error.DomainError
 import me.paxton.yanamix.domain.error.DomainResult
+import me.paxton.yanamix.platform.api.logging.AppLogger
+import me.paxton.yanamix.platform.api.logging.LogContext
+import me.paxton.yanamix.platform.api.logging.LogLevel
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertIs
@@ -20,12 +23,14 @@ class DanmakuUseCaseTest {
         vararg providers: FakeDanmakuProvider,
         sources: List<DanmakuSourceEntry> = providers.map { defaultSource(it.id) },
         blocklist: List<BlocklistEntry> = emptyList(),
+        logger: AppLogger? = null,
     ): RealDanmakuUseCase = RealDanmakuUseCase(
         providers = providers.toList(),
         settingsRepository = FakeDanmakuSettingsRepository(
             initialSources = sources,
             initialBlocklist = blocklist,
         ),
+        logger = logger,
     )
 
     private fun defaultSource(providerId: String) = DanmakuSourceEntry(
@@ -258,5 +263,69 @@ class DanmakuUseCaseTest {
 
         assertIs<DomainResult.Failure>(result)
         assertIs<DomainError.NotFound>(result.error)
+    }
+
+    // ---- 日志标签（ADR-0048）：手动路径的操作名必须由用例层提供 ----
+    //
+    // 手动选集/数量查询原先在用例层一条日志都不写，节点标题只能取到弹幕源 client 写的「获取弹幕」——
+    // 多条并发时全部同名、无法区分，也看不到条数与源名。且 client 与用例层都写 operation 时，节点标题
+    // 取「组内首个非空」，谁先写入不确定，标题会在两者间漂移。故约定：**client 一律不写 operation，
+    // 操作名唯一来源是用例层**。以下三例锁定这一约定。
+
+    @Test
+    fun manualFetch_logsLoadOperationForNodeTitle() = runTest {
+        val recorder = RecordingLogger()
+        val provider = FakeDanmakuProvider(id = "dandanplay")
+        provider.givenFetchResults("ep-200", rollingDanmakuList(count = 8))
+        val useCase = createUseCase(provider, logger = recorder)
+
+        useCase.manualFetch(providerId = "dandanplay", episodeId = "ep-200")
+
+        assertTrue(
+            recorder.operations().contains("加载弹幕"),
+            "手动选集成功须写「加载弹幕」操作名（与自动匹配同名），实际：${recorder.operations()}",
+        )
+    }
+
+    @Test
+    fun countDanmaku_logsCountOperationDistinctFromLoad() = runTest {
+        val recorder = RecordingLogger()
+        val provider = FakeDanmakuProvider(id = "dandanplay")
+        provider.givenFetchResults("ep-300", rollingDanmakuList(count = 3))
+        val useCase = createUseCase(provider, logger = recorder)
+
+        useCase.countDanmaku(providerId = "dandanplay", episodeId = "ep-300")
+
+        // 与「加载弹幕」分列：切到某源 Tab 会对全部条目并发触发数量查询，同名会与用户真正选中的
+        // 那一集混作一片同名节点。
+        assertEquals(listOf("查询弹幕数量"), recorder.operations())
+    }
+
+    @Test
+    fun manualFetch_unknownProvider_stillLogsWithOperation() = runTest {
+        val recorder = RecordingLogger()
+        val useCase = createUseCase(FakeDanmakuProvider(id = "dandanplay"), logger = recorder)
+
+        useCase.manualFetch(providerId = "nonexistent", episodeId = "ep-1")
+
+        // 早退分支也须带操作名，否则该失败在查看器里成为无标签素行、看不出属于哪次操作。
+        assertEquals(listOf("加载弹幕"), recorder.operations())
+    }
+
+    private class RecordingLogger : AppLogger {
+        private val entries = mutableListOf<LogContext?>()
+
+        override fun log(
+            level: LogLevel,
+            tag: String,
+            message: String,
+            cause: Throwable?,
+            context: LogContext?,
+        ) {
+            entries += context
+        }
+
+        /** 本次记录到的全部非空 operation，按记录顺序。 */
+        fun operations(): List<String> = entries.mapNotNull { it?.operation }
     }
 }

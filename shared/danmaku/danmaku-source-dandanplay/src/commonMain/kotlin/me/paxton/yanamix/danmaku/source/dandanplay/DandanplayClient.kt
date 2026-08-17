@@ -82,10 +82,12 @@ internal class DandanplayClient(
         return execute("/api/v2/comment/$episodeId?chConvert=0&withRelated=true")
     }
 
-    // withNewRequest：为这次逻辑请求生成 requestId，使 HttpSend 拦截器输出的 HTTP 日志与本方法的业务
-    // 日志（获取弹幕成功/失败）聚到日志查看器同一「请求」子节点下，与 EmbyHttpClient.execute 一致。
-    private suspend inline fun <reified T> execute(path: String): DanmakuProviderResult<T> = withNewRequest {
-        try {
+    // 本类的业务日志一律 operation = null，由调用链上层（RealDanmakuUseCase 的自动匹配 / 手动搜索 /
+    // 加载弹幕 / 查询弹幕数量）提供操作名。理由：execute 是通用取数入口，服务搜索/拉取多种目的，它
+    // 无从知道本次的业务意图；此前统一写「获取弹幕」，与上层的操作名在同一 trace 内并存，而节点标题
+    // 取组内首个非空 operation，导致标题在两者之间漂移（同 ADR-0048 决策 4 对传输层的处理）。
+    private suspend inline fun <reified T> execute(path: String): DanmakuProviderResult<T> {
+        return try {
             val appId = tokenStore.read(TOKEN_KEY_APP_ID) ?: ""
             val appSecret = tokenStore.read(TOKEN_KEY_APP_SECRET) ?: ""
             val timestamp = currentTimeSeconds()
@@ -95,19 +97,23 @@ internal class DandanplayClient(
                     AppLogLevel.Warning,
                     TAG,
                     "弹弹play AppId 未配置，请求将不带签名；弹弹play API 通常需要签名才能搜索/拉取弹幕。",
-                    context = LogContext(
-                        domain = LogDomain.Danmaku,
-                        operation = "获取弹幕",
-                    ),
+                    context = LogContext(domain = LogDomain.Danmaku),
                 )
             }
 
-            val response = ktorClient.get("$baseUrl$path") {
-                headers {
-                    if (appId.isNotEmpty()) {
-                        append("X-AppId", appId)
-                        append("X-Timestamp", timestamp.toString())
-                        append("X-Signature", DandanplaySignature.sign(appId, appSecret, timestamp, path.substringBefore("?")))
+            // 只把网络调用包进 withNewRequest（对齐 DandanplayCompatibleClient）：HttpSend 拦截器在
+            // get() 内触发，其 HTTP 日志据此拿到 requestId、聚成一个请求子节点。此前整个 try 块都在
+            // withNewRequest 内，业务日志因而也带上 requestId，被 deriveLayer 误判为「传输」层，并让
+            // 「N 跳」把业务日志算成网络跳数（一次成功 fetch 显示「2 跳」，实际只跳一次——与 ADR-0048
+            // 决策 10 修掉的图片假跳数同一类）。
+            val response = withNewRequest {
+                ktorClient.get("$baseUrl$path") {
+                    headers {
+                        if (appId.isNotEmpty()) {
+                            append("X-AppId", appId)
+                            append("X-Timestamp", timestamp.toString())
+                            append("X-Signature", DandanplaySignature.sign(appId, appSecret, timestamp, path.substringBefore("?")))
+                        }
                     }
                 }
             }
@@ -117,10 +123,7 @@ internal class DandanplayClient(
                     AppLogLevel.Warning,
                     TAG,
                     "请求失败: $path -> HTTP ${response.status.value}",
-                    context = LogContext(
-                        domain = LogDomain.Danmaku,
-                        operation = "获取弹幕",
-                    ),
+                    context = LogContext(domain = LogDomain.Danmaku),
                 )
                 DanmakuProviderResult.Error("HTTP ${response.status.value}")
             } else {
@@ -129,10 +132,7 @@ internal class DandanplayClient(
                     AppLogLevel.Debug,
                     TAG,
                     "获取弹幕成功: $path",
-                    context = LogContext(
-                        domain = LogDomain.Danmaku,
-                        operation = "获取弹幕",
-                    ),
+                    context = LogContext(domain = LogDomain.Danmaku),
                 )
                 DanmakuProviderResult.Success(result)
             }
@@ -144,10 +144,7 @@ internal class DandanplayClient(
                 TAG,
                 "请求异常: $path",
                 e,
-                LogContext(
-                    domain = LogDomain.Danmaku,
-                    operation = "获取弹幕",
-                ),
+                LogContext(domain = LogDomain.Danmaku),
             )
             DanmakuProviderResult.Error(e.message ?: "Unknown error", e)
         }

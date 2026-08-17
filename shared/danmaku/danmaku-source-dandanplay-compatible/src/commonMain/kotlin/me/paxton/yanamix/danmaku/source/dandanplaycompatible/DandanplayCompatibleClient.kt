@@ -97,6 +97,10 @@ internal class DandanplayCompatibleClient(
         }
     }
 
+    // 本类的业务日志一律 operation = null，由调用链上层（RealDanmakuUseCase）提供操作名——execute 是
+    // 通用取数入口，服务 search/bangumi/comment 多种目的，无从知道本次业务意图；此前统一写「获取弹幕」，
+    // 与上层操作名在同一 trace 内并存，而节点标题取组内首个非空 operation，标题遂在两者间漂移
+    // （同 ADR-0048 决策 4 对传输层的处理）。
     private suspend inline fun <reified T> execute(
         baseUrl: String,
         path: String,
@@ -119,10 +123,7 @@ internal class DandanplayCompatibleClient(
                     AppLogLevel.Warning,
                     TAG,
                     "请求失败: $normalizedBaseUrl$path -> HTTP ${response.status.value}",
-                    context = LogContext(
-                        domain = LogDomain.Danmaku,
-                        operation = "获取弹幕",
-                    ),
+                    context = LogContext(domain = LogDomain.Danmaku),
                 )
                 DanmakuProviderResult.Error("HTTP ${response.status.value}")
             } else {
@@ -131,10 +132,7 @@ internal class DandanplayCompatibleClient(
                     AppLogLevel.Debug,
                     TAG,
                     "获取弹幕成功: $normalizedBaseUrl$path",
-                    context = LogContext(
-                        domain = LogDomain.Danmaku,
-                        operation = "获取弹幕",
-                    ),
+                    context = LogContext(domain = LogDomain.Danmaku),
                 )
                 DanmakuProviderResult.Success(result)
             }
@@ -146,10 +144,7 @@ internal class DandanplayCompatibleClient(
                 TAG,
                 "请求异常: $baseUrl$path",
                 e,
-                LogContext(
-                    domain = LogDomain.Danmaku,
-                    operation = "获取弹幕",
-                ),
+                LogContext(domain = LogDomain.Danmaku),
             )
             DanmakuProviderResult.Error(e.message ?: "Unknown error", e)
         }

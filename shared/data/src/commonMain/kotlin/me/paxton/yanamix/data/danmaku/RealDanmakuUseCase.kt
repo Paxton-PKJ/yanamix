@@ -43,7 +43,7 @@ class RealDanmakuUseCase(
                     "可能原因：弹幕源未装配到 DI 或未在设置中启用。",
                 context = LogContext(
                     domain = LogDomain.Danmaku,
-                    operation = "自动匹配弹幕",
+                    operation = OPERATION_AUTO_MATCH,
                 ),
             )
             return DomainResult.Failure(DomainError.ExternalFailure("No enabled danmaku sources"))
@@ -70,7 +70,7 @@ class RealDanmakuUseCase(
                                 "$MATCH_ACCEPT_THRESHOLD，跳过该源。best='${best.title}'",
                             context = LogContext(
                                 domain = LogDomain.Danmaku,
-                                operation = "自动匹配弹幕",
+                                operation = OPERATION_AUTO_MATCH,
                             ),
                         )
                         continue
@@ -82,7 +82,7 @@ class RealDanmakuUseCase(
                             "(query.title='${query.title}', season=${query.season}, episode=${query.episode})",
                         context = LogContext(
                             domain = LogDomain.Danmaku,
-                            operation = "自动匹配弹幕",
+                            operation = OPERATION_AUTO_MATCH,
                         ),
                     )
                     val outcome = fetchFromProvider(provider, best, entry.name)
@@ -94,7 +94,7 @@ class RealDanmakuUseCase(
                                 "episode=${query.episode}",
                             context = LogContext(
                                 domain = LogDomain.Danmaku,
-                                operation = "自动匹配弹幕",
+                                operation = OPERATION_AUTO_MATCH,
                             ),
                         )
                     }
@@ -109,7 +109,7 @@ class RealDanmakuUseCase(
                         result.cause,
                         LogContext(
                             domain = LogDomain.Danmaku,
-                            operation = "自动匹配弹幕",
+                            operation = OPERATION_AUTO_MATCH,
                         ),
                     )
                 }
@@ -123,7 +123,7 @@ class RealDanmakuUseCase(
                 "启用的源均无对应已注册 provider。entries=${enabledEntries.map { it.providerId }}",
                 context = LogContext(
                     domain = LogDomain.Danmaku,
-                    operation = "自动匹配弹幕",
+                    operation = OPERATION_AUTO_MATCH,
                 ),
             )
             return DomainResult.Failure(DomainError.ExternalFailure("No enabled danmaku sources"))
@@ -135,7 +135,7 @@ class RealDanmakuUseCase(
                 "所有源搜索均失败，query=$query",
                 context = LogContext(
                     domain = LogDomain.Danmaku,
-                    operation = "自动匹配弹幕",
+                    operation = OPERATION_AUTO_MATCH,
                 ),
             )
             return DomainResult.Failure(DomainError.ExternalFailure("All sources failed to search"))
@@ -146,7 +146,7 @@ class RealDanmakuUseCase(
             "所有源均未匹配到合适的弹幕集，query=$query",
             context = LogContext(
                 domain = LogDomain.Danmaku,
-                operation = "自动匹配弹幕",
+                operation = OPERATION_AUTO_MATCH,
             ),
         )
         return DomainResult.Success(DanmakuResolveOutcome.Empty)
@@ -181,7 +181,7 @@ class RealDanmakuUseCase(
                         "源=${entry.name} 搜索成功: 找到 ${scored.size} 个候选",
                         context = LogContext(
                             domain = LogDomain.Danmaku,
-                            operation = "手动搜索弹幕",
+                            operation = OPERATION_MANUAL_SEARCH,
                         ),
                     )
                     results.add(
@@ -209,7 +209,7 @@ class RealDanmakuUseCase(
                         result.cause,
                         LogContext(
                             domain = LogDomain.Danmaku,
-                            operation = "手动搜索弹幕",
+                            operation = OPERATION_MANUAL_SEARCH,
                         ),
                     )
                 }
@@ -227,12 +227,32 @@ class RealDanmakuUseCase(
 
     private suspend fun manualFetchInner(providerId: String, episodeId: String): DomainResult<DanmakuResolveOutcome> {
         val provider = providers.find { it.id == providerId }
-            ?: return DomainResult.Failure(DomainError.NotFound("Provider '$providerId' not found"))
+            ?: run {
+                logger?.log(
+                    LogLevel.Warning,
+                    TAG,
+                    "手动选集拉取失败：providerId='$providerId' 无对应已注册 provider。" +
+                        "已注册=${providers.map { it.id }}",
+                    context = LogContext(domain = LogDomain.Danmaku, operation = OPERATION_LOAD),
+                )
+                return DomainResult.Failure(DomainError.NotFound("Provider '$providerId' not found"))
+            }
         val sourceName = settingsRepository.getSources().find { it.providerId == providerId }?.name ?: providerId
 
         return when (val result = provider.fetch(episodeId)) {
             is DanmakuProviderResult.Success -> {
                 val filtered = applyFilters(result.data)
+                // 与自动匹配路径（fetchFromProvider）同操作名「加载弹幕」：对用户是同一件事——把某一集的
+                // 弹幕装上，差别只在怎么选中的；节点上已有「播放器」页面标签，无需再靠标题区分入口。
+                // 此前手动路径在用例层一条日志都不写，节点标题只能取到 client 的「获取弹幕」，多条并发
+                // 时全部同名、无法区分，也看不到条数与源名。
+                logger?.log(
+                    LogLevel.Info,
+                    TAG,
+                    "手动选集弹幕加载成功: source='$sourceName', episodeId=$episodeId, " +
+                        "合并=${result.data.size}, 过滤后=${filtered.size}",
+                    context = LogContext(domain = LogDomain.Danmaku, operation = OPERATION_LOAD),
+                )
                 DomainResult.Success(
                     DanmakuResolveOutcome(
                         danmaku = filtered,
@@ -242,6 +262,13 @@ class RealDanmakuUseCase(
                 )
             }
             is DanmakuProviderResult.Error -> {
+                logger?.log(
+                    LogLevel.Warning,
+                    TAG,
+                    "手动选集弹幕加载失败: source='$sourceName', episodeId=$episodeId, ${result.message}",
+                    result.cause,
+                    LogContext(domain = LogDomain.Danmaku, operation = OPERATION_LOAD),
+                )
                 DomainResult.Failure(DomainError.ExternalFailure(result.message))
             }
         }
@@ -255,10 +282,39 @@ class RealDanmakuUseCase(
 
     private suspend fun countDanmakuInner(providerId: String, episodeId: String): DomainResult<Int> {
         val provider = providers.find { it.id == providerId }
-            ?: return DomainResult.Failure(DomainError.NotFound("Provider '$providerId' not found"))
+            ?: run {
+                logger?.log(
+                    LogLevel.Warning,
+                    TAG,
+                    "查询弹幕数量失败：providerId='$providerId' 无对应已注册 provider。" +
+                        "已注册=${providers.map { it.id }}",
+                    context = LogContext(domain = LogDomain.Danmaku, operation = OPERATION_COUNT),
+                )
+                return DomainResult.Failure(DomainError.NotFound("Provider '$providerId' not found"))
+            }
         return when (val result = provider.fetch(episodeId)) {
-            is DanmakuProviderResult.Success -> DomainResult.Success(applyFilters(result.data).size)
-            is DanmakuProviderResult.Error -> DomainResult.Failure(DomainError.ExternalFailure(result.message))
+            is DanmakuProviderResult.Success -> {
+                val count = applyFilters(result.data).size
+                // 数量查询与真正加载分列不同操作名：切到某源 Tab 会对该源全部条目并发触发，若与「加载弹幕」
+                // 同名，会在查看器里与用户真正选中的那一集混作一片同名节点。
+                logger?.log(
+                    LogLevel.Debug,
+                    TAG,
+                    "查询弹幕数量成功: episodeId=$episodeId, 过滤后=$count",
+                    context = LogContext(domain = LogDomain.Danmaku, operation = OPERATION_COUNT),
+                )
+                DomainResult.Success(count)
+            }
+            is DanmakuProviderResult.Error -> {
+                logger?.log(
+                    LogLevel.Warning,
+                    TAG,
+                    "查询弹幕数量失败: episodeId=$episodeId, ${result.message}",
+                    result.cause,
+                    LogContext(domain = LogDomain.Danmaku, operation = OPERATION_COUNT),
+                )
+                DomainResult.Failure(DomainError.ExternalFailure(result.message))
+            }
         }
     }
 
@@ -277,7 +333,7 @@ class RealDanmakuUseCase(
                         "合并=${result.data.size}, 过滤后=${filtered.size}",
                     context = LogContext(
                         domain = LogDomain.Danmaku,
-                        operation = "加载弹幕",
+                        operation = OPERATION_LOAD,
                     ),
                 )
                 DomainResult.Success(
@@ -298,7 +354,7 @@ class RealDanmakuUseCase(
                     result.cause,
                     LogContext(
                         domain = LogDomain.Danmaku,
-                        operation = "加载弹幕",
+                        operation = OPERATION_LOAD,
                     ),
                 )
                 DomainResult.Failure(DomainError.ExternalFailure(result.message))
@@ -353,6 +409,14 @@ class RealDanmakuUseCase(
     }
 
     private companion object {
+        // 弹幕业务操作名（日志查看器的操作节点标题）。集中此处而非散在各调用点：同一条链路上的多条日志
+        // 必须写同一个名字才能聚成一个节点、标题才稳定；散字面量下改一处漏一处会让节点标题漂移。
+        // 弹幕源 client 一律不写 operation，操作名的唯一来源就是这里（见两个 Dandanplay*Client 的说明）。
+        const val OPERATION_AUTO_MATCH = "自动匹配弹幕"
+        const val OPERATION_MANUAL_SEARCH = "手动搜索弹幕"
+        const val OPERATION_LOAD = "加载弹幕"
+        const val OPERATION_COUNT = "查询弹幕数量"
+
         // 自动匹配接受阈值：综合分（标题0.45 + 季0.2 + 集0.2 + 年份0.15，见 ADR-0033 §13）需达到此值
         // 才认为该源命中。依据：标题完全相同但季/集/年份均未知时综合分 = 0.45+0.2*0.5+0.2*0.5+0.15*0.5
         // = 0.725；标题高度相似且季或集确证则更高。取 0.5 可纳入「标题强相似、季集年份信息缺失」的

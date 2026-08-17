@@ -319,6 +319,57 @@ class BuildLogTreeTest {
         assertNull(operation.pageScope)
     }
 
+    @Test
+    fun danmakuBusinessLogOutsideRequestScopeIsBusinessLayerAndNotAHop() {
+        // 回归（弹幕日志样式对齐）：弹幕源 client 原先把整个 try 块都包进 withNewRequest，业务日志因而
+        // 带上 requestId，被 deriveLayer 误判为「传输」层，并让「N 跳」把业务日志算成网络跳数——一次成功
+        // fetch 显示「2 跳」，实际只跳一次（与决策 10 修掉的图片假跳数同一类）。
+        //
+        // 修复后只有 ktorClient.get() 在 withNewRequest 内，故业务日志无 requestId：判为业务层、成为操作
+        // 节点的自身日志，而请求子节点内只剩真正的传输日志、跳数为 1。
+        val httpEntry = LogEntry(
+            timestamp = 2_000L,
+            level = LogLevel.Verbose,
+            tag = "DandanplayClient",
+            message = "GET https://api.dandanplay.net/api/v2/comment/1 → 200",
+            context = LogContext(extras = mapOf(LogContext.EXTRA_HTTP_STATUS to "200")),
+            traceId = "danmaku-trace-1",
+            requestId = "danmaku-req-1",
+        )
+        val businessEntry = LogEntry(
+            timestamp = 2_100L,
+            level = LogLevel.Debug,
+            tag = "DandanplayClient",
+            message = "获取弹幕成功: /api/v2/comment/1",
+            // client 不写 operation——操作名由用例层提供，否则会与之竞争节点标题。
+            context = LogContext(domain = LogDomain.Danmaku),
+            traceId = "danmaku-trace-1",
+            pageScope = "Player",
+        )
+        val useCaseEntry = LogEntry(
+            timestamp = 2_200L,
+            level = LogLevel.Info,
+            tag = "DanmakuUseCase",
+            message = "手动选集弹幕加载成功: source='弹弹play', episodeId=1, 合并=120, 过滤后=118",
+            context = LogContext(domain = LogDomain.Danmaku, operation = "加载弹幕"),
+            traceId = "danmaku-trace-1",
+            pageScope = "Player",
+        )
+
+        assertEquals(LogLayer.Business, businessEntry.deriveLayer())
+
+        val operation = assertSingleOperation(buildLogTree(listOf(useCaseEntry, businessEntry, httpEntry)))
+
+        // 标题取用例层的业务目的（client 不写 operation，故不参与竞争）。
+        assertEquals("加载弹幕", operation.title)
+        assertEquals("Player", operation.pageScope)
+        // 两条业务日志为操作自身日志，HTTP 单独成一个请求子节点。
+        assertEquals(2, operation.children.count { it is OperationChild.Log })
+        val group = operation.children.filterIsInstance<OperationChild.Request>().single().group
+        // 只数传输层：1 跳（未重定向），故不显示跳数标签。此前会因业务日志同在组内而误报 2 跳。
+        assertEquals(1, group.transportCount)
+    }
+
     private fun assertSingleOperation(nodes: List<LogNode>): LogNode.Operation {
         assertEquals(1, nodes.size)
         return nodes.first() as LogNode.Operation

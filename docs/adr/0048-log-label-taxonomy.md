@@ -268,6 +268,32 @@ val request = remember(identity, ready.httpHeaders, transitionPolicy, requestMod
 
 `LogDomain` 的兜底职责由此消失，可整体删除；本轮未删（待用户确认），follow-up 已记。
 
+### 19. 弹幕链路对齐标签契约（`operation` 单一来源 + `withNewRequest` 边界 + 散行补页面标签）
+
+实测反馈「手动加载弹幕日志和现有日志系统样式不匹配」。追查后发现不是单一样式问题，而是**弹幕链路整体没跟上决策 1/4 的契约**，共 5 处：
+
+| # | 问题 | 根因 |
+|---|---|---|
+| 1 | 手动加载完成后是无标签素行 | `PlayerDanmakuEffect` 9 条 UI 层日志有 8 条既无 `context` 也无 traceId → 归 `Standalone` |
+| 2 | 业务日志被标成「传输」 | `DandanplayClient.execute` 把**整个 try 块**包进 `withNewRequest`，业务日志因而带 requestId |
+| 3 | 假「N 跳」 | 承 2：一次成功 fetch 的 requestId 组里有 2 条（HTTP + 业务），显示「2 跳」而实际单跳 |
+| 4 | 手动路径无业务日志 | `manualFetchInner` / `countDanmakuInner` 一条不写，标题只能取 client 的「获取弹幕」 |
+| 5 | 节点标题漂移 | client 写 `获取弹幕`、用例层写 `手动搜索弹幕`，标题取「组内首个非空」，多源 fan-out 时谁先谁后不定 |
+
+两个源 client 的写法本身也不一致：`DandanplayCompatibleClient` 只把 `ktorClient.get()` 包进 `withNewRequest`（正确），官方源包了整块（错误）。
+
+**决策 19a：`operation` 的写入方收敛为「只有业务层」。** 决策 4 只说了「传输层不写」，但没覆盖「客户端取数入口」这一层——`Dandanplay*Client.execute` 是通用入口，服务搜索/拉取/bangumi 多种目的，与传输层同理无从知道本次业务意图。契约收紧为：业务层（用例/datasource/缓存层）是操作名的**唯一**来源；client、传输层、UI 层结果日志一律不写。这同时修掉 4 与 5。
+
+**决策 19b：`withNewRequest` 只包网络调用。** 它的语义是「一次逻辑取数尝试」，业务日志不属于其中。包进去会同时触发两个错误：层误判（决策 3 的规则按 requestId 判传输）与假跳数（决策 10 的 `transportCount`）。已让官方源对齐兼容源写法。
+
+**决策 19c：UI 层日志包进业务操作的 trace。** `withNewTrace` 的「有则复用、无则新建」语义使得在 UI 侧包一层即可让内层用例复用同一 traceId——于是「取数 + 注入」聚成一个操作节点，而非此前「用例节点 + 独立的『注入弹幕』节点 + 一堆素行」三处割裂。原「注入弹幕」这个单独操作名随之取消（它是「加载弹幕」的最后一步，不是独立操作）。
+
+并发的独立取数（逐条数量查询）各自开 trace，不共用：共用会把几十条混进一个节点、各自的请求子节点无从对应到条目。
+
+**决策 19d：散日志素行补回首位 chip。** 决策 8 把 `Standalone` 降为素行是为了区分「一组操作 vs 一条散日志」，但连带把页面归属与域一并剥掉了——于是散日志成了唯一看不出「哪个页面、什么功能」的一类，而它恰恰最需要（没有父节点可供冒泡）。现补回带底 chip，取值口径与操作节点一致（`pageScope` → 域兜底），仅字号内距沿用素行风格。视觉重量的区分靠「无卡片」本身，不靠剥夺信息。
+
+回归测试：`danmakuBusinessLogOutsideRequestScopeIsBusinessLayerAndNotAHop`（层判定 + 跳数 + 标题不被 client 污染）、`DanmakuUseCaseTest` 三例锁定手动路径操作名（含早退分支）。已实证 `countDanmaku_logsCountOperationDistinctFromLoad` 能捕获回归——把操作名改回与「加载弹幕」同名后该测试失败。
+
 ## 未纳入本轮
 
 - `LogStorage.readLogsByTag` 无调用方，未清理。

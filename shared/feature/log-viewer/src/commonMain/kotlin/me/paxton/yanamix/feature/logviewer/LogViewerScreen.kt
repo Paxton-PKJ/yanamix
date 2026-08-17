@@ -418,6 +418,10 @@ private fun RequestGroupCard(
  * 为什么不复用 [LogEntryCard]：顶层列表里「一组操作」与「一条散日志」语义完全不同，原先两者同为
  * surfaceContainerHigh 卡片、视觉重量相等，扫读时无法区分。降为素行后层级差异一眼可辨，且不再暗示
  * 它「可以展开」（它没有子项）。
+ *
+ * 但「降低视觉重量」不等于「丢掉分类信息」：初版只留等级/时间/tag，把页面归属与域一并剥掉了，于是散
+ * 日志成了唯一看不出「哪个页面、什么功能」的一类——而它恰恰是最需要这些信息的一类（没有父节点可供
+ * 冒泡）。现补回首位带底 chip，取值口径与操作节点一致（页面优先、域兜底），仅字号与内距沿用素行风格。
  */
 @Composable
 private fun StandaloneLogRow(log: LogEntry, modifier: Modifier = Modifier) {
@@ -437,6 +441,12 @@ private fun StandaloneLogRow(log: LogEntry, modifier: Modifier = Modifier) {
                     .size(8.dp)
                     .background(log.level.color, CircleShape),
             )
+            // 首位 chip 与操作节点同口径：页面归属优先，域兜底（见 OperationCard 处说明）。
+            // 散日志无父节点可冒泡，故只能取本条自身携带的值；两者皆无（如启动期日志）时不显示。
+            val scopeChipText = log.pageScope?.let { logPageLabel(it) } ?: log.context?.domain?.label
+            scopeChipText?.let { chipText ->
+                TintedChip(text = chipText, color = MaterialTheme.colorScheme.primary)
+            }
             SubtleLabel(log.level.displayName)
             SubtleLabel(formatTimestamp(log.timestamp))
             Spacer(Modifier.weight(1f))
