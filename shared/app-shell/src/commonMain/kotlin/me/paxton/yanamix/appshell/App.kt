@@ -46,6 +46,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.navigation3.runtime.NavEntry
 import androidx.navigation3.runtime.entryProvider
 import androidx.navigation3.ui.NavDisplay
 import me.paxton.yanamix.appshell.di.platformFakeModule
@@ -144,6 +145,7 @@ import me.paxton.yanamix.feature.logviewer.LogViewerStateHolder
 import me.paxton.yanamix.platform.api.PlatformServices
 import me.paxton.yanamix.platform.api.logging.AppLogger
 import me.paxton.yanamix.platform.api.logging.LogStorage
+import me.paxton.yanamix.platform.api.logging.pageScopeContextElement
 import me.paxton.yanamix.platform.api.network.NetworkState
 import me.paxton.yanamix.platform.api.storage.SettingsStore
 import me.paxton.yanamix.data.cache.CacheCleaner
@@ -155,6 +157,7 @@ import coil3.memory.MemoryCache
 import coil3.network.ktor3.KtorNetworkFetcherFactory
 import kotlin.time.TimeSource
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 import okio.FileSystem
 import okio.Path.Companion.toPath
@@ -183,6 +186,7 @@ import me.paxton.yanamix.ui.foundation.component.YanamixRefreshButton
 import me.paxton.yanamix.ui.foundation.component.pageBackAvoidanceTop
 import me.paxton.yanamix.ui.foundation.component.PortraitNavigationActionSize
 import me.paxton.yanamix.ui.foundation.image.FailedImageRegistry
+import me.paxton.yanamix.ui.foundation.image.ImageLogScope
 import me.paxton.yanamix.ui.foundation.image.ImageSourceIdentity
 import me.paxton.yanamix.ui.foundation.image.ImageSourceIdentityResolver
 import me.paxton.yanamix.ui.foundation.image.ImageSourceResolution
@@ -412,6 +416,42 @@ private fun AppShell(
     retainPlayerContentOnExit: Boolean,
 ) {
     val appScope = rememberCoroutineScope()
+    // 根页 Holder 的作用域：在 appScope 之上并入固定页面归属，使该页 Holder 内一切协程发出的日志自动
+    // 带上「哪个页面发起的」（ADR-0048 决策 15）。
+    //
+    // 为什么根页要单独处理：push 子页的 Holder 由 nav.entryHolder 创建、那里已按路由键注入页面归属；
+    // 而根页 Holder 直接用跨导航存活的 appScope（切标签不销毁），拿不到那条路径。它们的页面在代码位置
+    // 上是固定的，故按名给定即可——语义仍是「发起页」而非「当前页」，后台刷新/离屏完成的请求因此
+    // 不会被记成用户当时碰巧所在的页面。
+    //
+    // 直接派生子作用域而不新建 Job：这些 Holder 原本就活在 appScope 上、随之取消，此处只加上下文元素，
+    // 不改变生命周期。
+    val serverManagementPageScope = remember(appScope) {
+        CoroutineScope(appScope.coroutineContext + pageScopeContextElement("ServerManagement"))
+    }
+    val libraryPageScope = remember(appScope) {
+        CoroutineScope(appScope.coroutineContext + pageScopeContextElement("Library"))
+    }
+    val searchPageScope = remember(appScope) {
+        CoroutineScope(appScope.coroutineContext + pageScopeContextElement("Search"))
+    }
+    val favoritesPageScope = remember(appScope) {
+        CoroutineScope(appScope.coroutineContext + pageScopeContextElement("Favorites"))
+    }
+    val aggregateHistoryPageScope = remember(appScope) {
+        CoroutineScope(appScope.coroutineContext + pageScopeContextElement("AggregateHistory"))
+    }
+    // 聚合搜索 / 聚合收藏共用「搜索」「收藏」两个顶层入口（聚合模式开启时替换同名入口，ADR-0042），
+    // 故沿用同名页面标识，使用户在同一入口下看到一致的页面标签。
+    val aggregateSearchPageScope = remember(appScope) {
+        CoroutineScope(appScope.coroutineContext + pageScopeContextElement("Search"))
+    }
+    val aggregateFavoritesPageScope = remember(appScope) {
+        CoroutineScope(appScope.coroutineContext + pageScopeContextElement("Favorites"))
+    }
+    val settingsPageScope = remember(appScope) {
+        CoroutineScope(appScope.coroutineContext + pageScopeContextElement("Settings"))
+    }
     val nav = remember(appScope) { AppNavigationState(holderScope = appScope) }
     val currentRoute by nav.currentRoute.collectAsState()
     val activeTab by nav.activeTab.collectAsState()
@@ -655,7 +695,7 @@ private fun AppShell(
             mediaRepo = mediaRepo,
             categoryPreferenceRepo = libraryCategoryPreferenceRepo,
             cacheStore = ServerCardDetailsCacheStoreImpl(settingsStore),
-            scope = appScope,
+            scope = serverManagementPageScope,
             readIconPresentation = {
                 settingsStore.readBoolean(ServerIconPresentationBackgroundKey).toServerIconPresentation()
             },
@@ -699,7 +739,7 @@ private fun AppShell(
         activeServer?.loggedIn,
     ) {
         activeServer?.takeIf { it.loggedIn }?.let { server ->
-            LibraryStateHolder(mediaRepo, libraryCategoryPreferenceRepo, server.id, appScope, dataChangeBus)
+            LibraryStateHolder(mediaRepo, libraryCategoryPreferenceRepo, server.id, libraryPageScope, dataChangeBus)
         }
     }
     val searchHolder = remember(
@@ -714,7 +754,7 @@ private fun AppShell(
                 mediaRepo = mediaRepo,
                 categoryPreferenceRepo = libraryCategoryPreferenceRepo,
                 serverId = server.id,
-                scope = appScope,
+                scope = searchPageScope,
                 readSetting = settingsStore::readString,
                 writeSetting = settingsStore::writeString,
             )
@@ -734,7 +774,7 @@ private fun AppShell(
             FavoritesStateHolder(
                 mediaRepo = mediaRepo,
                 serverId = server.id,
-                scope = appScope,
+                scope = favoritesPageScope,
                 dataChangeBus = dataChangeBus,
                 readSetting = settingsStore::readString,
                 writeSetting = settingsStore::writeString,
@@ -748,7 +788,7 @@ private fun AppShell(
         if (aggregationEnabled) {
             AggregateHistoryStateHolder(
                 aggregateContentUseCase = aggregateContentUseCase,
-                scope = appScope,
+                scope = aggregateHistoryPageScope,
                 dataChangeBus = dataChangeBus,
             )
         } else {
@@ -762,7 +802,7 @@ private fun AppShell(
         if (aggregationEnabled) {
             AggregateSearchStateHolder(
                 aggregateContentUseCase = aggregateContentUseCase,
-                scope = appScope,
+                scope = aggregateSearchPageScope,
             )
         } else {
             null
@@ -776,7 +816,7 @@ private fun AppShell(
         if (aggregationEnabled) {
             AggregateFavoritesStateHolder(
                 aggregateContentUseCase = aggregateContentUseCase,
-                scope = appScope,
+                scope = aggregateFavoritesPageScope,
                 dataChangeBus = dataChangeBus,
             )
         } else {
@@ -794,7 +834,7 @@ private fun AppShell(
             settingsStore = settingsStore,
             settingsRepository = settingsRepository,
             cacheMaintenance = cacheCleaner,
-            scope = appScope,
+            scope = settingsPageScope,
         )
     }
 
@@ -982,9 +1022,14 @@ private fun AppShell(
     // 注册——标签内返回交给各标签 NavDisplay 自身（栈空即交还系统），播放覆盖层返回在其覆盖层内单独注册。
     val tabSaveableStateHolder = rememberSaveableStateHolder()
 
-    // 图片日志归组用的页面标识：取当前路由的简单类名（如 Library / Details）。随导航变化 →
-    // 归组 trace 变化 → 离开页面即封口旧节点、新页面另起节点（见 LocalImagePageScope）。
-    val imagePageScope = currentRoute::class.simpleName ?: "UnknownRoute"
+    // 图片日志页面标识的**壳层兜底值**：只覆盖不在标签栈内渲染的图片（如侧边栏服务器图标、
+    // 播放覆盖层）。标签栈内的页面各自由 NavDisplay 的 entryProvider 按条目自身路由覆盖此值
+    // （见下方 entryProvider），故这里取全局 currentRoute 不会造成错标。
+    //
+    // 为何不能只靠这个全局值：它随导航变化，而播放覆盖层盖在标签内容之上、底层页面并未卸载，
+    // 底层卡片刷新 identity 时会读到「当前」路由，日志遂错标成播放器（ADR-0048 决策 17）。
+    // 存内部标识而非文案：日志查看器经 logPageLabel 映射成本地化页面名后再展示。
+    val imagePageScope = currentRoute::class.simpleName ?: ImageLogScope.UnknownPage
 
     CompositionLocalProvider(
         LocalImageLoader provides imageLoader,
@@ -1874,7 +1919,34 @@ private fun AppShell(
                             NavDisplay(
                                 backStack = nav.backStackFor(tab),
                                 onBack = { nav.goBack() },
-                                entryProvider = appEntryProvider,
+                                // 按**条目自身路由**提供图片日志页面标识，而不是读全局 currentRoute。
+                                //
+                                // 为什么必须如此：currentRoute 是全局单值，进播放器后即变为 Player；而播放
+                                // 覆盖层盖在标签内容之上、底层页面**并未卸载**（仍在组合）。底层卡片一旦因
+                                // 滚动复用 / 服务器切换 / identityRevision 变化而刷新 identity，就会重新读取
+                                // 该值并捕获到 Player——日志遂出现「播放器 · Images/Primary」这种不可能的组合
+                                //（播放器只有一张 logo，且那些 URL 来自多台不同服务器的列表卡片）。
+                                //
+                                // 改按组合树位置提供后，页面归属由「这段 UI 属于哪个路由」决定，与时间无关，
+                                // 故任何时刻重新捕获都拿到同一个值，窗口期彻底消失（ADR-0048 决策 17）。
+                                entryProvider = { key ->
+                                    val delegate: NavEntry<AppRoute> = appEntryProvider(key)
+                                    val pageScope = key::class.simpleName ?: ImageLogScope.UnknownPage
+                                    // NavEntry 的「包装」构造器（entry, content）专为此设计：沿用原 entry 的
+                                    // key / contentKey / metadata（NavDisplay 依赖它们做动画与状态保存），
+                                    // 只替换内容。显式标注类型参数以消除与 4 参构造器的重载歧义。
+                                    //
+                                    // 不用 NavDisplay 的 entryDecorators：那需要连默认装饰器列表一并复现
+                                    // （含 rememberSaveableStateHolderNavEntryDecorator 等状态保存装饰器），
+                                    // 漏一个就静默丢掉既有行为；包装 entry 只加一层 Provider，风险最小。
+                                    NavEntry<AppRoute>(delegate) {
+                                        CompositionLocalProvider(
+                                            LocalImagePageScope provides pageScope,
+                                        ) {
+                                            delegate.Content()
+                                        }
+                                    }
+                                },
                                 transitionSpec = {
                                     slideInHorizontally(initialOffsetX = { it }) togetherWith
                                         slideOutHorizontally(targetOffsetX = { -it })

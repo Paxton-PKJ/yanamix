@@ -83,7 +83,11 @@ fun rememberImagePreloadExecutor(
     val sourceResolver = LocalImageSourceIdentityResolver.current
     val identityRevision = LocalImageIdentityRevision.current
     val sourceResolutionCache = LocalImageSourceResolutionCache.current
-    // 预热请求归属到「发起预热的页面」（而非完成时的当前页），故在此就地读取并随请求携带。
+    // 预热请求归属到「发起预热的页面」。
+    //
+    // 由所在路由条目提供（壳层在 entryProvider 里按条目自身路由注入），故随**组合树位置**固定、
+    // 不随导航变化——无需再 remember 捕获来规避「读到当时的全局当前路由」（该值早期由全局
+    // currentRoute 派生，捕获只能缩小窗口、不能消除，见 ADR-0048 决策 17）。
     val logPageScope = LocalImagePageScope.current
 
     return remember(
@@ -94,7 +98,6 @@ fun rememberImagePreloadExecutor(
         identityRevision,
         sourceResolutionCache,
         eventSink,
-        logPageScope,
     ) {
         ImagePreloadExecutor { preload ->
             val resolution = resolveImageSource(

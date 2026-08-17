@@ -40,4 +40,20 @@ class ImageLogScopeTest {
         assertEquals(posterA, posterB)
         assertEquals("Images/Backdrop", backdrop)
     }
+
+    @Test
+    fun pageLabelMapsRouteIdentifierToLocalizedName() {
+        // 页面标识存的是路由类简单名（内部标识），展示前须映射为本地化页面名——日志查看器的图片节点
+        // 用它取代「图片」域名（标题已是「加载图片」，域名纯属重复）。
+        assertEquals("媒体库", logPageLabel("Library"))
+        assertEquals("媒体详情", logPageLabel("Details"))
+        assertEquals("未知页面", logPageLabel(ImageLogScope.UnknownPage))
+    }
+
+    @Test
+    fun pageLabelReturnsUnmappedIdentifierAsIs() {
+        // 未映射的标识按原样返回，不吞成「未知页面」：新增路由若忘记补映射，露出内部名能被一眼发现，
+        // 吞掉则会静默混作一团。
+        assertEquals("SomeFutureRoute", logPageLabel("SomeFutureRoute"))
+    }
 }

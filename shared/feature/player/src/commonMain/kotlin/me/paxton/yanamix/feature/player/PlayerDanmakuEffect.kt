@@ -9,6 +9,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 import me.paxton.yanamix.danmaku.api.Danmaku
 import me.paxton.yanamix.danmaku.api.DanmakuConfig
@@ -23,7 +24,9 @@ import me.paxton.yanamix.domain.error.DomainResult
 import me.paxton.yanamix.domain.id.MediaRef
 import me.paxton.yanamix.platform.api.logging.AppLogger
 import me.paxton.yanamix.platform.api.logging.LogContext
+import me.paxton.yanamix.platform.api.logging.LogDomain
 import me.paxton.yanamix.platform.api.logging.LogLevel
+import me.paxton.yanamix.platform.api.logging.pageScopeContextElement
 import me.paxton.yanamix.platform.api.logging.withNewTrace
 import me.paxton.yanamix.ui.foundation.i18n.localizedAppText
 import me.paxton.yanamix.ui.foundation.text.rememberFontFamilyFromFile
@@ -33,6 +36,12 @@ import me.paxton.yanamix.videoplayer.api.PlayerMedia
 import me.paxton.yanamix.videoplayer.api.PlayerState
 
 private const val TAG = "PlayerDanmakuEffect"
+
+/**
+ * 播放器的日志页面标识。须与 `AppRoute.Player` 的类简单名一致——`logPageLabel` 按该名映射为「播放器」。
+ * 播放器是覆盖层、不入标签栈，故拿不到壳层 entryHolder 的自动注入，需在此显式声明。
+ */
+internal const val PlayerPageScope = "Player"
 
 /**
  * 播放器弹幕编排控制器：聚合弹幕渲染内容、控制面板内容与交互回调。
@@ -74,7 +83,15 @@ internal fun rememberPlayerDanmakuController(
     // 立即被判定滚出屏幕而清除、首条弹幕也不再从右侧滑入。故 repopulate 用此真实位置：提示与首条弹幕都相对
     // 当前位置从右边缘入场。由 PositionChanged/SeekCompleted 更新，切集（Loading）重置为 0。
     var lastKnownPositionMs by remember { mutableLongStateOf(0L) }
-    val coroutineScope = rememberCoroutineScope()
+    // 弹幕全程发生在播放器内，故把播放器页面归属绑进本控制器的作用域，使弹幕链路（用例 → 弹幕源
+    // client → HTTP）的日志自动带上「播放器」（ADR-0048 决策 15）。
+    //
+    // 为什么要在此单独绑定：播放器是覆盖层、不入标签栈，其协程来自 rememberCoroutineScope() 而非
+    // 壳层 entryHolder 作用域，拿不到那条自动注入路径。
+    val playerPageScope = rememberCoroutineScope()
+    val coroutineScope = remember(playerPageScope) {
+        CoroutineScope(playerPageScope.coroutineContext + pageScopeContextElement(PlayerPageScope))
+    }
 
     // 匹配成功后、在加载第一条弹幕前，在 overlay 顶部渲染一条「已装载 N 条弹幕」特殊样式提示横幅（需求）。
     // 文案在此按 AppDisplayLanguage 本地化后注入 danmaku-ui（danmaku-ui 不依赖 i18n，同 fontFamily 注入范式）。
@@ -107,7 +124,7 @@ internal fun rememberPlayerDanmakuController(
                             LogLevel.Info,
                             TAG,
                             "弹幕已注入渲染层: count=${outcome.danmaku.size}, source=${outcome.sourceName}, anime=${outcome.animeTitle}",
-                            context = LogContext(component = TAG, operation = "注入弹幕"),
+                            context = LogContext(LogDomain.Danmaku, "注入弹幕"),
                         )
                     }
                 }

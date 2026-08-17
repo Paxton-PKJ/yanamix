@@ -38,6 +38,8 @@ fun createImageHttpClient(
             request.headers.append("X-Emby-Token", token)
         }
         if (logger == null) return@intercept execute(request)
+        // 传输层不写 domain / operation（ADR-0048）：域由所在图片操作节点（ImageLoadLoggingInterceptor
+        // 开的 trace，domain = Image）冒泡得出，层次由 requestId 非空派生为「传输」。
         // 传输层失败（连接被拒/超时/TLS/DNS）在 execute 内即抛异常，此时无状态码可记；补一条
         // Warning 后原样抛出，不吞异常、不改变 Coil 的失败与重试行为（与 EmbyHttpClient 同策略）。
         val call = try {
@@ -48,7 +50,7 @@ fun createImageHttpClient(
                 tag = imageHttpLogTag,
                 message = "${request.method.value} $url → 请求失败: ${error.message ?: error::class.simpleName}",
                 cause = error,
-                context = LogContext(component = imageHttpLogTag, operation = transportLogOperation),
+                context = LogContext(),
             )
             throw error
         }
@@ -57,8 +59,6 @@ fun createImageHttpClient(
             tag = imageHttpLogTag,
             message = "${call.request.method.value} ${call.request.url} → ${call.response.status.value}",
             context = LogContext(
-                component = imageHttpLogTag,
-                operation = transportLogOperation,
                 extras = mapOf(LogContext.EXTRA_HTTP_STATUS to call.response.status.value.toString()),
             ),
         )
@@ -67,9 +67,6 @@ fun createImageHttpClient(
 }
 
 private const val imageHttpLogTag = "ImageHttpClient"
-
-// 传输层日志沿用与 EmbyHttpClient 一致的 operation，使请求子节点在查看器里呈现方式统一。
-private const val transportLogOperation = "HTTP请求"
 
 
 internal suspend fun resolveEmbyTokenToAppend(

@@ -11,6 +11,7 @@ import me.paxton.yanamix.domain.error.DomainError
 import me.paxton.yanamix.domain.error.DomainResult
 import me.paxton.yanamix.platform.api.logging.AppLogger
 import me.paxton.yanamix.platform.api.logging.LogContext
+import me.paxton.yanamix.platform.api.logging.LogDomain
 import me.paxton.yanamix.platform.api.logging.LogLevel
 import me.paxton.yanamix.platform.api.logging.withNewTrace
 
@@ -41,7 +42,7 @@ class RealDanmakuUseCase(
                 "无可用弹幕源。已注册 providers=${providers.map { it.id }}，" +
                     "可能原因：弹幕源未装配到 DI 或未在设置中启用。",
                 context = LogContext(
-                    component = "DanmakuUseCase",
+                    domain = LogDomain.Danmaku,
                     operation = "自动匹配弹幕",
                 ),
             )
@@ -68,7 +69,7 @@ class RealDanmakuUseCase(
                             "源=${entry.name} 最佳候选分数 ${"%.2f".format(bestScore)} 低于阈值 " +
                                 "$MATCH_ACCEPT_THRESHOLD，跳过该源。best='${best.title}'",
                             context = LogContext(
-                                component = "DanmakuUseCase",
+                                domain = LogDomain.Danmaku,
                                 operation = "自动匹配弹幕",
                             ),
                         )
@@ -80,7 +81,7 @@ class RealDanmakuUseCase(
                         "源=${entry.name} 命中: '${best.title}' 分数=${"%.2f".format(bestScore)} " +
                             "(query.title='${query.title}', season=${query.season}, episode=${query.episode})",
                         context = LogContext(
-                            component = "DanmakuUseCase",
+                            domain = LogDomain.Danmaku,
                             operation = "自动匹配弹幕",
                         ),
                     )
@@ -92,7 +93,7 @@ class RealDanmakuUseCase(
                             "自动匹配成功: source='${entry.name}', anime='${best.animeTitle ?: best.title}', " +
                                 "episode=${query.episode}",
                             context = LogContext(
-                                component = "DanmakuUseCase",
+                                domain = LogDomain.Danmaku,
                                 operation = "自动匹配弹幕",
                             ),
                         )
@@ -107,7 +108,7 @@ class RealDanmakuUseCase(
                         "源=${entry.name}(${entry.providerId}) 搜索失败: ${result.message}",
                         result.cause,
                         LogContext(
-                            component = "DanmakuUseCase",
+                            domain = LogDomain.Danmaku,
                             operation = "自动匹配弹幕",
                         ),
                     )
@@ -121,7 +122,7 @@ class RealDanmakuUseCase(
                 TAG,
                 "启用的源均无对应已注册 provider。entries=${enabledEntries.map { it.providerId }}",
                 context = LogContext(
-                    component = "DanmakuUseCase",
+                    domain = LogDomain.Danmaku,
                     operation = "自动匹配弹幕",
                 ),
             )
@@ -133,7 +134,7 @@ class RealDanmakuUseCase(
                 TAG,
                 "所有源搜索均失败，query=$query",
                 context = LogContext(
-                    component = "DanmakuUseCase",
+                    domain = LogDomain.Danmaku,
                     operation = "自动匹配弹幕",
                 ),
             )
@@ -144,7 +145,7 @@ class RealDanmakuUseCase(
             TAG,
             "所有源均未匹配到合适的弹幕集，query=$query",
             context = LogContext(
-                component = "DanmakuUseCase",
+                domain = LogDomain.Danmaku,
                 operation = "自动匹配弹幕",
             ),
         )
@@ -179,7 +180,7 @@ class RealDanmakuUseCase(
                         TAG,
                         "源=${entry.name} 搜索成功: 找到 ${scored.size} 个候选",
                         context = LogContext(
-                            component = "DanmakuUseCase",
+                            domain = LogDomain.Danmaku,
                             operation = "手动搜索弹幕",
                         ),
                     )
@@ -207,7 +208,7 @@ class RealDanmakuUseCase(
                         "源=${entry.name}(${entry.providerId}) 搜索失败: ${result.message}",
                         result.cause,
                         LogContext(
-                            component = "DanmakuUseCase",
+                            domain = LogDomain.Danmaku,
                             operation = "手动搜索弹幕",
                         ),
                     )
@@ -275,7 +276,7 @@ class RealDanmakuUseCase(
                     "弹幕加载成功: source='$sourceName', anime='${match.animeTitle ?: match.title}', " +
                         "合并=${result.data.size}, 过滤后=${filtered.size}",
                     context = LogContext(
-                        component = "DanmakuUseCase",
+                        domain = LogDomain.Danmaku,
                         operation = "加载弹幕",
                     ),
                 )
@@ -296,7 +297,7 @@ class RealDanmakuUseCase(
                     "源=$sourceName 拉取弹幕失败(episodeId=${match.episodeId}): ${result.message}",
                     result.cause,
                     LogContext(
-                        component = "DanmakuUseCase",
+                        domain = LogDomain.Danmaku,
                         operation = "加载弹幕",
                     ),
                 )

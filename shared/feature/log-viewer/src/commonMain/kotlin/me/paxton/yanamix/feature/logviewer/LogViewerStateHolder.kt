@@ -9,6 +9,7 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
 import me.paxton.yanamix.platform.api.logging.LogContext
+import me.paxton.yanamix.platform.api.logging.LogDomain
 import me.paxton.yanamix.platform.api.logging.LogEntry
 import me.paxton.yanamix.platform.api.logging.LogLevel
 import me.paxton.yanamix.platform.api.logging.LogStorage
@@ -134,6 +135,56 @@ class LogViewerStateHolder(
 }
 
 /**
+ * 一条日志所处的**架构层**：日志标签体系的第二维（ADR-0048），与 [LogDomain]（业务域）正交。
+ *
+ * 全部由既有信号派生、不需调用方声明——见 [deriveLayer]。展开日志行以此渲染单个 chip，取代原先
+ * 同时挂 component + operation 两个 chip 的做法（前者已由父节点的域标签表达，后者就是父节点标题）。
+ */
+enum class LogLayer {
+    /** 业务层：表达业务意图的日志（如「获取继续观看」「加载图片: Images/Primary」）。 */
+    Business,
+
+    /** 缓存层：回答「数据从哪来」的日志（缓存命中/回源、图片 dataSource）。 */
+    Cache,
+
+    /** 传输层：一次 HTTP 跳转的收发日志。 */
+    Transport,
+}
+
+/**
+ * 从既有信号派生日志所处层次（ADR-0048），调用方无需声明。
+ *
+ * 判定顺序有意把缓存信号排在 requestId 之前：图片结果日志（`kind → MEMORY_CACHE`）由
+ * Coil 拦截器写在 `withNewRequest {}` **内部**，故同时带 requestId 与
+ * [LogContext.EXTRA_IMAGE_SOURCE]。它实际回答的是「数据从哪来」而非「网络收发了什么」——
+ * 缓存命中时根本没走网络，判成传输层会与内容自相矛盾。故缓存信号优先。
+ */
+internal fun LogEntry.deriveLayer(): LogLayer {
+    val extras = context?.extras
+    return when {
+        extras != null &&
+            (extras.containsKey(LogContext.EXTRA_CACHE_RESULT) ||
+                extras.containsKey(LogContext.EXTRA_IMAGE_SOURCE)) -> LogLayer.Cache
+        requestId != null -> LogLayer.Transport
+        else -> LogLayer.Business
+    }
+}
+
+/**
+ * 图片操作节点的数据来源汇总：把节点内全部 [LogContext.EXTRA_IMAGE_SOURCE] 按「缓存系 vs 网络」
+ * 两档计数，供折叠态渲染成「缓存 N · 网络 M」标签。
+ *
+ * 为什么需要：图片节点标题恒为「加载图片」，且同页同类型的请求会持续并入同一节点（稳定 traceId），
+ * 折叠态若不给汇总，「这页图是否真在重下」必须逐条展开才能判断——而这正是图片日志接入的初衷。
+ */
+data class ImageSourceSummary(
+    /** 来自内存/磁盘缓存的张数（Coil DataSource 的 MEMORY_CACHE / MEMORY / DISK）。 */
+    val cachedCount: Int,
+    /** 真正走网络下载的张数（Coil DataSource 的 NETWORK）。 */
+    val networkCount: Int,
+)
+
+/**
  * 把扁平日志列表组装成「操作 → 请求」两级树（阶段 3）。
  *
  * 分组规则（依赖阶段 1/2 注入的 traceId / requestId）：
@@ -141,10 +192,13 @@ class LogViewerStateHolder(
  * - 操作内：有 requestId 的日志按 requestId 聚为一个 [RequestGroup]（一次逻辑 HTTP 请求；该请求内
  *   Ktor 自动跟随的 307/308 重定向共享同一 requestId，故重定向跳转与最终响应自然聚在一个子节点）。
  * - 操作内无 requestId 的日志（业务层日志，如「获取继续观看: ...」）作为操作自身日志。
- * - 无 traceId 的日志（如弹幕源，本轮未接入 trace）平铺为顶层 [LogNode.Standalone]，向后兼容。
+ * - 无 traceId 的日志平铺为顶层 [LogNode.Standalone]，向后兼容。
  *
  * 排序：输入为最新在前；顶层节点按各自最新条目时间倒序（最新操作在上），操作内子节点按时间升序
  * （请求内 REQUEST→重定向→RESPONSE 的先后关系得以保留）。
+ *
+ * 标签派生（ADR-0048）：域冒泡、层派生、图片来源汇总三条规则均在此完成并存入节点模型，
+ * 使其可被 BuildLogTreeTest 单测覆盖；展示层只做「枚举 → 文案/颜色」映射。
  */
 internal fun buildLogTree(logs: List<LogEntry>): List<LogNode> {
     // LinkedHashMap 保留插入顺序（= 遇见顺序 = 最新在前），每个 traceId 锚定在其最新一条的位置。
@@ -182,18 +236,19 @@ private fun buildOperationNode(traceId: String, entries: List<LogEntry>): LogNod
         }
     }
 
-    // 操作标题：必须优先取「操作自身业务日志」（ownLogs，requestId == null），而非传输层 HTTP 请求日志
-    // （requestId != null，其 operation 恒为 "HTTP请求"）。原先按 entries 顺序取首个带 operation 的条目，
-    // 当业务日志发生在 HTTP 请求「之前」（如「获取继续观看」先记业务日志再发请求），最新在前排序会把
-    // HTTP 请求日志排到最前，导致标题误取成 "HTTP请求"。改为在 ownLogs 内选取，从根上规避该问题；
-    // ownLogs 为空（理论上罕见）才回退到全部 entries。
-    val titleCandidates = ownLogs.ifEmpty { entries }
-    val labelSource = titleCandidates.firstOrNull { it.context?.operation != null }
-        ?: titleCandidates.firstOrNull { it.context?.component != null }
-        ?: titleCandidates.first()
-    val component = labelSource.context?.component
-    val operation = labelSource.context?.operation
-    val title = operation ?: component ?: labelSource.tag
+    // 操作标题：直接取组内首个非空 operation。原先必须「先在 ownLogs 里找、再回退 entries」来绕开
+    // 传输层日志——那时 HTTP 日志的 operation 恒为 "HTTP请求"，而最新在前排序会把它排到业务日志之前，
+    // 导致标题误取成 "HTTP请求"。ADR-0048 把 operation 收敛为「只表业务目的」、传输层不再写它之后，
+    // 该冲突从根上消失，无需再分两批候选。全组都无 operation（理论上罕见）时回退到 tag。
+    val operation = entries.firstNotNullOfOrNull { it.context?.operation }
+    val title = operation ?: entries.first().tag
+
+    // 业务域：取组内首个非空（传输层不写 domain，由此自然冒泡到操作节点），与 serverName 同路径。
+    val domain = entries.firstNotNullOfOrNull { it.context?.domain }
+
+    // 页面归属：由日志框架经协程上下文自动注入（见 LogEntry.pageScope），取组内首个非空。
+    // 同一操作的全部日志共享发起页面，故取首个即可；无页面上下文（启动期/纯后台任务）时为 null。
+    val pageScope = entries.firstNotNullOfOrNull { it.pageScope }
 
     val children = buildList {
         ownLogs.forEach { add(OperationChild.Log(it)) }
@@ -222,9 +277,9 @@ private fun buildOperationNode(traceId: String, entries: List<LogEntry>): LogNod
         it.context?.extras?.get(LogContext.EXTRA_CACHE_RESULT)
     }.let { initialCacheResult ->
         if (initialCacheResult == LogContext.CACHE_RESULT_HIT_STALE) {
-            // 检查操作内是否有刷新成功日志（extras["refresh.status"] == "success"）
             val refreshSucceeded = entries.any {
-                it.context?.extras?.get("refresh.status") == "success"
+                it.context?.extras?.get(LogContext.EXTRA_REFRESH_STATUS) ==
+                    LogContext.REFRESH_STATUS_SUCCESS
             }
             if (refreshSucceeded) LogContext.CACHE_RESULT_REFRESHED else initialCacheResult
         } else {
@@ -232,10 +287,33 @@ private fun buildOperationNode(traceId: String, entries: List<LogEntry>): LogNod
         }
     }
 
+    // 图片页面 / 类型：由 Coil 拦截器写入 extras，取首个非空——同一节点的 traceId 正是由这两者派生，
+    // 故组内取值必然一致。非图片操作无此项，折叠态不显示对应标签。
+    val imagePage = entries.firstNotNullOfOrNull {
+        it.context?.extras?.get(LogContext.EXTRA_IMAGE_PAGE)
+    }
+    val imageKind = entries.firstNotNullOfOrNull {
+        it.context?.extras?.get(LogContext.EXTRA_IMAGE_KIND)
+    }
+
+    // 图片来源汇总：统计节点内全部结果日志的 dataSource，按「网络 vs 缓存系」两档计数。
+    // 一个节点可能累积上百张图（同页同类型持续并入），故这是折叠态判断「是否真在重下」的唯一依据。
+    val imageSources = entries.mapNotNull { it.context?.extras?.get(LogContext.EXTRA_IMAGE_SOURCE) }
+    val imageSourceSummary = imageSources
+        .takeIf { it.isNotEmpty() }
+        ?.let { sources ->
+            val networkCount = sources.count { it == LogContext.IMAGE_SOURCE_NETWORK }
+            ImageSourceSummary(
+                cachedCount = sources.size - networkCount,
+                networkCount = networkCount,
+            )
+        }
+
     return LogNode.Operation(
         traceId = traceId,
         title = title,
-        component = component,
+        domain = domain,
+        pageScope = pageScope,
         operation = operation,
         children = children,
         entryCount = entries.size,
@@ -244,6 +322,9 @@ private fun buildOperationNode(traceId: String, entries: List<LogEntry>): LogNod
         serverName = serverName,
         finalHttpStatus = finalHttpStatus,
         cacheResult = cacheResult,
+        imagePage = imagePage,
+        imageKind = imageKind,
+        imageSourceSummary = imageSourceSummary,
     )
 }
 
@@ -251,6 +332,9 @@ private fun buildRequestGroup(requestId: String, entries: List<LogEntry>): Reque
     // 请求内按时间升序：首跳 → (307 → 下一跳)* → 最终响应，保留重定向跳转顺序。
     // 每条 message 现为 HttpSend 拦截器输出的单行结构化格式 "METHOD url → status"（阶段：请求-结果合并）。
     val ordered = entries.sortedBy { it.timestamp }
+    // 传输层条目数 = 真实网络跳数。图片请求子节点内除 HTTP 日志外还有一条 ImageLoader 结果日志（缓存层），
+    // 故不能用 entries.size 当跳数——缓存命中时它为 1（仅结果日志、零次网络），走网络时为 2。
+    val transportCount = ordered.count { it.deriveLayer() == LogLayer.Transport }
     // 折叠态摘要取「首跳的方法+URL（请求身份）+ 末跳的状态码（最终结果）」：折叠时一眼看到请求去向与最终结果，
     // 展开后逐跳（含中间 307）仍可见。首跳 message 通常形如 "GET https://origin/... → 307"，取 "→" 前作请求身份。
     val firstMessage = ordered.firstOrNull()?.message?.trim().orEmpty()
@@ -262,6 +346,7 @@ private fun buildRequestGroup(requestId: String, entries: List<LogEntry>): Reque
         entries = ordered,
         maxLevel = ordered.maxOf { it.level },
         summary = summary,
+        transportCount = transportCount,
     )
 }
 
@@ -273,7 +358,13 @@ sealed interface LogNode {
     data class Operation(
         val traceId: String,
         val title: String,
-        val component: String?,
+        /** 业务域（组内首个非空冒泡而来）。全组都无（如仅传输层日志）时为 null，折叠态不显示域标签。 */
+        val domain: LogDomain?,
+        /**
+         * 发起本次操作的页面标识（路由类简单名）。由日志框架自动注入，取组内首个非空。
+         * 折叠态首位 chip 显示其本地化页面名。无页面上下文时为 null。
+         */
+        val pageScope: String?,
         val operation: String?,
         val children: List<OperationChild>,
         val entryCount: Int,
@@ -284,6 +375,12 @@ sealed interface LogNode {
         /** 本次操作最终 HTTP 状态码；无网络请求时为 null。折叠态展示 HTTP 标签用。 */
         val finalHttpStatus: String? = null,
         val cacheResult: String? = null,
+        /** 发起图片请求的页面标识；非图片操作为 null。 */
+        val imagePage: String? = null,
+        /** 图片类型（如 `Images/Primary`）；非图片操作为 null。 */
+        val imageKind: String? = null,
+        /** 图片来源汇总（缓存 N · 网络 M）；无图片结果日志时为 null。 */
+        val imageSourceSummary: ImageSourceSummary? = null,
     ) : LogNode
 
     /** 无 traceId 的独立日志（如弹幕源，本轮未接入 trace），平铺展示。 */
@@ -311,6 +408,8 @@ data class RequestGroup(
     val entries: List<LogEntry>,
     val maxLevel: LogLevel,
     val summary: String,
+    /** 传输层条目数 = 真实网络跳数（>1 即发生了重定向）。不等于 [entries] 大小，见 buildRequestGroup。 */
+    val transportCount: Int = 0,
 )
 
 sealed interface LogViewerUiState {

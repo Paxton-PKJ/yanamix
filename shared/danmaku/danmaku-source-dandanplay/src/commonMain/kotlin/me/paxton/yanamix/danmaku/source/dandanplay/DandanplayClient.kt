@@ -13,6 +13,7 @@ import kotlinx.serialization.json.Json
 import me.paxton.yanamix.danmaku.api.DanmakuProviderResult
 import me.paxton.yanamix.platform.api.logging.AppLogger
 import me.paxton.yanamix.platform.api.logging.LogContext
+import me.paxton.yanamix.platform.api.logging.LogDomain
 import me.paxton.yanamix.platform.api.logging.LogLevel as AppLogLevel
 import me.paxton.yanamix.platform.api.logging.withNewRequest
 import me.paxton.yanamix.platform.api.storage.TokenStore
@@ -55,10 +56,7 @@ internal class DandanplayClient(
                         TAG,
                         message = "${requestBuilder.method.value} ${requestBuilder.url.buildString()} → 请求失败: ${error.message ?: error::class.simpleName}",
                         cause = error,
-                        context = LogContext(
-                            component = "DandanplayClient",
-                            operation = "HTTP请求",
-                        ),
+                        context = LogContext(),
                     )
                     throw error
                 }
@@ -68,8 +66,6 @@ internal class DandanplayClient(
                     TAG,
                     message = "${call.request.method.value} ${call.request.url} → $status",
                     context = LogContext(
-                        component = "DandanplayClient",
-                        operation = "HTTP请求",
                         extras = mapOf(LogContext.EXTRA_HTTP_STATUS to status.toString()),
                     ),
                 )
@@ -100,7 +96,7 @@ internal class DandanplayClient(
                     TAG,
                     "弹弹play AppId 未配置，请求将不带签名；弹弹play API 通常需要签名才能搜索/拉取弹幕。",
                     context = LogContext(
-                        component = "DandanplayClient",
+                        domain = LogDomain.Danmaku,
                         operation = "获取弹幕",
                     ),
                 )
@@ -122,7 +118,7 @@ internal class DandanplayClient(
                     TAG,
                     "请求失败: $path -> HTTP ${response.status.value}",
                     context = LogContext(
-                        component = "DandanplayClient",
+                        domain = LogDomain.Danmaku,
                         operation = "获取弹幕",
                     ),
                 )
@@ -134,7 +130,7 @@ internal class DandanplayClient(
                     TAG,
                     "获取弹幕成功: $path",
                     context = LogContext(
-                        component = "DandanplayClient",
+                        domain = LogDomain.Danmaku,
                         operation = "获取弹幕",
                     ),
                 )
@@ -149,7 +145,7 @@ internal class DandanplayClient(
                 "请求异常: $path",
                 e,
                 LogContext(
-                    component = "DandanplayClient",
+                    domain = LogDomain.Danmaku,
                     operation = "获取弹幕",
                 ),
             )

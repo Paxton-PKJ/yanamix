@@ -185,7 +185,20 @@ fun AsyncMediaImage(
     var retryNonce by remember(identity) { mutableIntStateOf(0) }
     var errorTick by remember(identity) { mutableIntStateOf(0) }
 
-    val request = remember(identity, ready.httpHeaders, transitionPolicy, requestMode, logPageScope) {
+    // 页面归属：由所在路由条目提供（壳层在 entryProvider 里按条目自身路由注入 LocalImagePageScope），
+    // 故它随**组合树位置**固定、不随导航变化，读到的恒是「这段 UI 属于哪个页面」。
+    //
+    // 历史坑（两次）：该值曾由全局 currentRoute 派生。
+    // 1. 放进 remember key → 导航即重建请求、Coil 重跑一轮，且日志错标成新页面。
+    // 2. 改为 remember(identity) 捕获后仍不够：identity 因滚动复用 / 服务器切换 / identityRevision
+    //    变化而刷新时会**重新捕获**，那一刻读到的仍是当时的全局路由。播放覆盖层盖在标签内容之上、
+    //    底层页面并未卸载，于是进播放器后底层卡片刷新 identity 就会被记成「播放器」——日志出现
+    //    「播放器 · Images/Primary」（播放器只有一张 logo，那些 URL 来自多台服务器的列表卡片）。
+    // 根因是「全局单值 + 按时间捕获」，改为按组合树位置提供后彻底消失（ADR-0048 决策 17）。
+    //
+    // 该字段只进 Coil extras 供日志归组、不参与缓存 key，故不列入下面 request 的 remember key——
+    // 否则页面标识变化会白白重建请求（坑 1）。logPageScope 在本函数顶部就地读取。
+    val request = remember(identity, ready.httpHeaders, transitionPolicy, requestMode) {
         buildYanamixImageRequest(
             platformContext = platformContext,
             identity = identity,

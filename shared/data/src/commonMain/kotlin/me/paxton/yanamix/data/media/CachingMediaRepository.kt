@@ -51,8 +51,11 @@ import me.paxton.yanamix.domain.repository.DataChangeEvent
 import me.paxton.yanamix.domain.repository.MediaRepository
 import me.paxton.yanamix.platform.api.logging.AppLogger
 import me.paxton.yanamix.platform.api.logging.LogContext
+import me.paxton.yanamix.platform.api.logging.LogDomain
 import me.paxton.yanamix.platform.api.logging.LogLevel
+import me.paxton.yanamix.platform.api.logging.currentPageScope
 import me.paxton.yanamix.platform.api.logging.currentTraceId
+import me.paxton.yanamix.platform.api.logging.pageScopeContextElement
 import me.paxton.yanamix.platform.api.logging.withNewTrace
 import me.paxton.yanamix.platform.api.logging.traceIdContextElement
 import me.paxton.yanamix.platform.api.storage.SettingsStore
@@ -367,8 +370,11 @@ class CachingMediaRepository(
             LogLevel.Debug,
             tag = cacheLogTag,
             message = message,
+            // domain 为 Library：本仓库缓存的全是媒体库内容读取（见 ADR-0048 词表）。发出方类名不再进
+            // context，它已在 LogEntry.tag（cacheLogTag）里。日志查看器按 EXTRA_CACHE_RESULT 存在
+            // 派生出「缓存」层标签，故此处无需另标层次。
             context = LogContext(
-                component = cacheLogTag,
+                domain = LogDomain.Library,
                 operation = operation,
                 extras = buildMap {
                     put(LogContext.EXTRA_CACHE_RESULT, cacheResult)
@@ -394,8 +400,12 @@ class CachingMediaRepository(
         cacheKey: String,
         refresh: suspend (String) -> DomainResult<*>,
     ) {
+        // 同时捕获 traceId 与页面归属：refreshScope 是独立作用域、不继承发起协程的上下文，两者都需显式
+        // 传播。页面归属传播后，后台回源的日志仍记在「发起这次加载的页面」名下，而非无页面（ADR-0048
+        // 决策 15）——这正是「发起页」语义的要求：用户可能早已离开该页，但这轮请求确实是它发起的。
         val traceContext = traceIdContextElement(currentTraceId())
-        refreshScope.launch(traceContext) {
+        val pageContext = pageScopeContextElement(currentPageScope())
+        refreshScope.launch(traceContext + pageContext) {
             val shouldLaunch = backgroundRefreshMutex.withLock { backgroundRefreshKeys.add(cacheKey) }
             if (!shouldLaunch) return@launch
             try {
@@ -408,9 +418,11 @@ class CachingMediaRepository(
                             tag = cacheLogTag,
                             message = "后台刷新成功，缓存已更新: $operation",
                             context = LogContext(
-                                component = cacheLogTag,
+                                domain = LogDomain.Library,
                                 operation = null, // 不影响父节点标题提取
-                                extras = mapOf("refresh.status" to "success")
+                                extras = mapOf(
+                                    LogContext.EXTRA_REFRESH_STATUS to LogContext.REFRESH_STATUS_SUCCESS,
+                                ),
                             )
                         )
                     }
@@ -421,12 +433,12 @@ class CachingMediaRepository(
                             tag = cacheLogTag,
                             message = "后台刷新失败，继续使用陈旧数据: $operation, ${result.error}",
                             context = LogContext(
-                                component = cacheLogTag,
+                                domain = LogDomain.Library,
                                 operation = null, // 不影响父节点标题提取
                                 extras = mapOf(
-                                    "refresh.status" to "failed",
-                                    "refresh.error" to result.error.toString()
-                                )
+                                    LogContext.EXTRA_REFRESH_STATUS to LogContext.REFRESH_STATUS_FAILED,
+                                    LogContext.EXTRA_REFRESH_ERROR to result.error.toString(),
+                                ),
                             )
                         )
                     }

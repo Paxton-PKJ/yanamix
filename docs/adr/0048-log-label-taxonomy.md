@@ -1,0 +1,288 @@
+# ADR-0048：日志标签体系规整（域 / 层 / 身份三分）
+
+- 状态：已接受
+- 日期：2026-08-09
+- 关联：ADR-0045（缓存与图片加载身份生命周期）、`.trellis/spec/backend/logging-guidelines.md`
+
+## 背景
+
+日志查看器已具备「操作 → 请求 → 日志行」三级树，但各级挂载的标签缺少统一契约，逐步累积出以下问题：
+
+1. **同一信息跨层换形态**：`component` 在操作节点是无底纯文本（primary），在日志行却是 primaryContainer 有底 chip；HTTP 状态码在操作节点渲染为 `HTTP 307`，在日志行是裸 `307`。
+2. **跨层冗余**：操作节点标题已取自 `operation`，其下每条子日志又把同一个 `operation` 重复渲染成 chip。
+3. **撞色**：请求子节点的「请求」chip 与操作节点的服务器名 chip 同为 secondaryContainer，语义完全无关却不可区分。
+4. **色板语义耗尽**：primary / tertiary / secondary 同时被「标签种类」和「日志等级」争用（Debug=primary、Info=tertiary），颜色不再承载稳定含义。
+5. **`component` 词表口径混乱**：实际取值十种，混着「实现类名」（`EmbyDatasource`、`CachingMediaRepository`）、「架构层」、「业务概念」（`ImageLoader`）三种口径。
+6. **`operation` 词表混层**：既有业务目的（`获取继续观看`），也有传输层名词（`HTTP请求`），也有动作（`加载图片`）。
+7. **extras 渲染不全**：`http.status` 有 chip，而 `image.page` / `image.kind` / `image.dataSource` / `refresh.status` 全不展示——导致一屏几十个同名「加载图片」节点无法区分，且看不到 `MEMORY_CACHE`/`NETWORK` 这个最关键的判断依据。
+
+根因诊断：`component` 一个字段同时在扛两件正交的事——「这是哪个子系统的操作」（操作节点需要）与「这条日志是哪一层发的」（日志行需要）。
+
+## 决策
+
+### 1. `component: String` → `domain: LogDomain?` + 派生的 `LogLayer`
+
+把原先挤在一个字段里的两个正交维度显式拆开：
+
+- **域（`LogDomain`，枚举）**：`Server` / `Library` / `Search` / `Favorites` / `Playback` / `Danmaku` / `Image`。按「用户能指认的功能面」划分，不按代码模块或实现相似度划分；连接与认证归 `Server`。（初版为六值、收藏归入 `Library`，后经实测修正为七值，见决策 13。）
+- **层（`LogLayer`，枚举，三值）**：`Business` / `Cache` / `Transport`。**全部由既有信号派生**，调用方无需声明。
+
+选枚举而非字符串的理由有两条，缺一不可：
+- 域标签是用户可见文本，须走 `localizedAppText`，故数据层只能存稳定 key、由展示层映射文案（AGENTS 全局 i18n 前提）。
+- 枚举使词表在编译期收敛。原先 `component: String` 正是因为无约束才漂移出十种混合口径；换枚举后新增取值必须显式扩充枚举与展示层的 exhaustive `when`，拼写漂移不可能发生。
+
+### 2. `domain` 可空，传输层不写
+
+传输层无从知道自己服务于哪个域——同一个 `EmbyHttpClient` 实例同时服务连接、媒体库、搜索、播放上报，填任何单一值都会与实际所属操作矛盾。故传输层留空，由日志查看器取所在操作节点内**首个非空 domain 冒泡**得出。这与既有的 `EXTRA_SERVER_NAME` / `EXTRA_CACHE_RESULT` 冒泡路径完全一致，不引入新机制。
+
+前置条件已核实：`TracingMediaDatasource` 覆盖 `MediaDatasource` 全部方法，故每条 HTTP 日志必然位于某个操作节点内，冒泡总能拿到域。
+
+### 3. 层派生规则（缓存信号优先于 requestId）
+
+```
+1. extras 带 cache.result 或 image.dataSource  → Cache
+2. requestId != null                          → Transport
+3. 其余                                        → Business
+```
+
+顺序有意把缓存信号排在 `requestId` 之前。图片结果日志（`kind → MEMORY_CACHE`）由 Coil 拦截器写在 `withNewRequest {}` **内部**，故同时满足两个条件。它实际回答的是「数据从哪来」而非「网络收发了什么」——缓存命中时根本没走网络，判成传输层会与日志内容自相矛盾。
+
+### 4. `operation` 收敛为「只表业务目的」，传输层置 `null`
+
+传输层不再写 `operation = "HTTP请求"`（层次信息已由 `LogLayer` 表达）。
+
+连带收益：`buildOperationNode` 中「先在 ownLogs 里找标题、再回退 entries」那段绕弯可**直接删除**。该绕弯原本是为规避「HTTP 日志时间戳晚于业务日志时，最新在前排序会把标题误取成 `HTTP请求`」；根因消失后，标题回归为 `entries.firstNotNullOfOrNull { it.context?.operation }` 一行。已加回归测试 `operationTitleNoLongerMistakenForTransportLog` 锁定。
+
+### 5. `tag` 保留实现类名，降为弱化次位
+
+`tag` 是唯一还携带「去哪个文件看代码」信息的字段，对排查有价值，故保留不动（零改动）。但它此前只在 `log.context == null` 的兜底分支渲染，而实际几乎所有日志都带 context，等于**永不可见**。改为在日志行右侧始终以无底弱化小字显示。
+
+（附带事实：`LogStorage.readLogsByTag` 除接口与实现外无任何调用方，本轮不动，留待后续按需清理。）
+
+### 6. extras 键全部上提到 `LogContext.Companion`
+
+`image.page` / `image.kind` / `image.dataSource` 原为 `shared/app-shell` 的 `internal const`，`log-viewer` 跨模块读不到；`refresh.status` / `refresh.error` 则是散在两处的裸字符串字面量。全部上提为 `LogContext.Companion` 常量，使 extras 键契约收敛到单一定义处，避免「写入端与读取端各持一份字面量、改一边另一边静默失效」。
+
+被否决的替代方案：
+- 在 log-viewer 内硬写字面量副本 —— 双份常量，改一边另一边静默失效，典型埋雷。
+- 把 app-shell 常量改 public 并让 log-viewer 依赖它 —— 要求 feature 模块反向依赖 app-shell（壳层），与现有模块分层相反。
+
+### 7. 派生逻辑下沉到 `buildLogTree`
+
+域冒泡、层派生、图片来源汇总三条规则均在 `buildLogTree` 内完成并存入节点模型，`LogViewerScreen` 只做「枚举 → 文案/颜色」映射。理由：`buildLogTree` 是纯函数且已有单测覆盖，规则写在 Composable 里则无法单测，且自动刷新每 2 秒一次会对全部条目重算。
+
+### 8. 视觉分级：带底 chip 只给「分类主轴 + 结果判读」
+
+| 位置 | 带底 chip（有色） | 弱化文字（无底） |
+|---|---|---|
+| 操作节点折叠态 | 域、缓存态、`HTTP <码>`、图片来源汇总 | 服务器名、图片页面、图片类型、`N 条` |
+| 请求子节点 | （无） | `N 跳` |
+| 日志行 | 层、状态码 | 等级名、时间、`tag` 类名 |
+
+状态码按类别着色（2xx 绿 / 3xx 橙 / 4xx-5xx 错误色），常态码也带底；异常靠颜色本身跳出，并与左侧等级点（`maxLevel` 因 Warning/Error 变色）形成双重提示。
+
+请求子节点的「请求」chip 直接删除：展开箭头 + 等宽的 `METHOD url → status` 已充分自证身份，该 chip 不携带新信息，且正是撞色问题的来源。
+
+`Standalone`（无 trace 单条日志）从完整 Card 降为**无卡片素行**。顶层列表里「一组操作」与「一条散日志」语义不同，原先两者同为 `surfaceContainerHigh` 卡片、视觉重量相等，扫读时无法区分；降级后层级差异一眼可辨，且不再暗示它可展开（它没有子项）。
+
+## 影响
+
+契约变更（`LogContext.component` 移除）导致全部写入点编译失败——这是**有意的**，编译器逐个指出待迁移位置，避免漏改。实际迁移点集中在 `embyLogContext` / `reporterLogContext` 等工厂函数。
+
+涉及文件：
+
+- `shared/platform/api/.../logging/LogEntry.kt`：新增 `LogDomain`；`LogContext.component` → `domain`；extras 键上提
+- `shared/feature/log-viewer/.../LogViewerStateHolder.kt`：新增 `LogLayer` / `deriveLayer` / `ImageSourceSummary`；节点模型新增 `domain` / `imagePage` / `imageKind` / `imageSourceSummary`；删除 ownLogs 绕弯
+- `shared/feature/log-viewer/.../LogViewerScreen.kt`：新增 `TintedChip` / `SubtleLabel` / `StandaloneLogRow` 与枚举→文案映射；三级标签重排
+- `datasource/emby/.../EmbyDatasource.kt`（31 个调用点）、`EmbyPlaybackReporter.kt`、`http/EmbyHttpClient.kt`
+- `shared/data/.../CachingMediaRepository.kt`、`.../RealDanmakuUseCase.kt`
+- `shared/app-shell/.../image/ImageLoadLoggingInterceptor.kt`、`.../EmbyImageInterceptor.kt`
+- `shared/danmaku/danmaku-source-dandanplay{,-compatible}/.../Dandanplay*Client.kt`
+- `shared/feature/player/.../PlayerDanmakuEffect.kt`
+
+### 9. 图片日志合并为「每张图一条」，取消不再记录
+
+原实现每张图记两条日志，且分居 `withNewRequest` 两侧：
+
+```kotlin
+withTraceId(groupTraceId(page, kind)) {
+    logger.log(..., "加载图片: $kind", ...)   // 意图：在 withNewRequest 外 → 无 requestId
+    withNewRequest {
+        val result = chain.proceed()
+        logResult(kind, result)                // 结果：在内 → 有 requestId
+    }
+}
+```
+
+后果是同一张图的「意图」与「结果」被拆到树的**两个层级**——意图无 `requestId` 故归为操作节点的自身日志，结果则自成一个请求子节点。一屏几十张图在同一帧并发时，所有意图日志先扎堆写完、`chain.proceed()` 挂起后结果才扎第二堆，两批按时间戳交织后配对关系彻底不可恢复：只能看到一堆 `加载图片: Images/Primary`，再看到一堆 `Images/Primary → MEMORY_CACHE`，无从知道哪条对哪条。
+
+决策：**删除意图日志**，把 `image.page` / `image.kind` 挪到结果日志的 extras，每张图只记一条、写在 `withNewRequest` 内。请求子节点折叠态摘要即 `Images/Primary → MEMORY_CACHE`，一行就是完整故事；走网络时 Ktor 那条 `GET url → 200` 共享同一 `requestId`，展开即见完整链路。
+
+被否决的替代方案：把意图日志**移进** `withNewRequest`（而非删除）。它同样能修复配对，但意图日志随之带上 `requestId`，会被层派生规则误判为传输层，必须给 `deriveLayer` 增加「带 `image.kind` 且无 `image.dataSource` → 业务」的第四条特例。三条干净规则塞进一条特例不值得——`component` 字段当初正是被这类特例累积搞烂的。删除方案零特例。
+
+代价：被 Coil 取消的请求（滚动时离屏图片，`chain.proceed()` 抛 `CancellationException`）不再留下任何日志，「发起 N 次、完成 M 次」的 churn 量不可见。评估后接受：取消是高频噪声（滚动一次数十条），会挤占 2000 条环形缓冲并淹没业务日志；而「保留在导出日志中、不在查看器显示」这一分层方案的前提尚不成立——当前**没有任何日志导出/落盘实现**，`LogStorage` 唯一实现是 `InMemoryLogStorage`，桌面版 stdout 在打包运行时用户根本拿不到。需要该信号时再连同导出功能一并设计。
+
+### 10. 连带修复：「N 跳」标签只数传输层条目
+
+`RequestGroup` 新增 `transportCount`，「N 跳」改用它而非 `entries.size`。
+
+原逻辑 `entries.size > 1` 在图片请求子节点上会误报：缓存命中时有 1 条（仅 ImageLoader 结果日志、零次网络），走网络时有 2 条（+1 条 Ktor 日志），后者会被显示成「2 跳」——而它一次都没跳。改为只数 `deriveLayer() == Transport` 的条目后四种情形均正确：Emby 重定向 `[307, 200]` → 2 跳；无重定向 → 隐藏；图片缓存命中 → 隐藏；图片走网络单跳 → 隐藏。
+
+### 11. 图片节点的首位 chip 显示**页面名**而非域名
+
+图片操作节点的标题恒为「加载图片」，其下再挂一个「图片」域标签是纯冗余——与决策 8 消除的「操作节点标题已是 operation、子日志又重复 operation chip」是同一类跨层重复。
+
+改为：图片节点首位 chip 显示页面名（`媒体库` / `媒体详情` / `搜索`…），非图片节点仍显示域名。页面名原先是弱化次位文字，升为带底 chip 后从次位移除，不重复出现。
+
+页面名是严格增信息：同页同类型是图片节点唯一的区分维度（traceId 正由这两者派生），而域名对每个图片节点都相同、零区分度。
+
+实现约束与落点：`image.page` 存的是路由类简单名（`Library`/`Details`），是内部标识而非文案，故映射必须在展示侧（AGENTS 全局 i18n 前提：数据层只存 key）。映射函数 `imageLogPageLabel` 放在 `shared/ui/foundation/image/ImageLogScope.kt`——图片日志词表（`imageLogKindOf`）本就在此，且 log-viewer 已依赖 `ui/foundation`；放 app-shell 会要求 feature 反向依赖壳层。
+
+未映射的标识**按原样返回**，不吞成「未知页面」：新增路由若忘记补映射，露出内部名能被一眼发现，静默吞掉则会让多个页面混作一团。
+
+连带修掉一处不一致：未知页面的兜底值原先两处不同（`App.kt` 写 `"UnknownRoute"`、拦截器写 `"未知页面"`），现统一为 `ImageLogScope.UnknownPage` 常量。原状态下若 `App.kt` 侧兜底生效，查看器会把内部标识 `UnknownRoute` 直接显示给用户。
+
+### 12. 页面归属在请求创建时捕获一次（修复错标 + 无谓重复加载）
+
+决策 11 落地后暴露出一个更早就存在的缺陷：日志里出现「设置 · Images/Primary → DISK」——设置页根本没有海报图。
+
+根因不在标签映射，而在数据本身写错。`AsyncMediaImage` 原先把 `logPageScope` 放进构建 `ImageRequest` 的 remember key：
+
+```kotlin
+val request = remember(identity, ready.httpHeaders, transitionPolicy, requestMode, logPageScope) { ... }
+```
+
+`LocalImagePageScope` 由 `currentRoute` 派生、是**全局单值**，导航到任何页面都会变；而离屏标签子树仍保持组合（`tabSaveableStateHolder` + `AnimatedContent` 保留离屏标签，ADR-0033 D2）。于是它一变，那些存活图片全部重建 `ImageRequest` 并让 Coil 重新执行，日志遂被记成导航后的当前页。
+
+错标只是症状。**更实质的代价是每次导航都白跑一轮图片请求**——多数命中内存/磁盘缓存，但解码与调度开销仍在。而这个字段本就不该影响请求身份：它只进 Coil extras 供日志归组，不参与缓存 key（`buildYanamixImageRequest` 的既有注释已写明这一点，但 remember key 的写法与之矛盾）。
+
+决策：页面归属**在请求创建时捕获一次**（`remember(identity) { logPageScope }`），此后随导航变化也不重建。语义上也应当如此——页面归属指「哪个页面发起了这次加载」，而非「加载完成时用户在哪一页」；这与 `ImagePreloadExecutor` 的既有意图一致（其注释原就写着「预热请求归属到发起预热的页面，而非完成时的当前页」，但实现同样把它放进了 remember key，本轮一并修正）。
+
+`identity` 仍作为捕获 key：换一张图时应捕获其所在页面，否则新页面的图片会被全部错记到旧页面上。测试 `newImageOnNewPageCapturesThatPage` 锁定这一侧。
+
+验证方式：`ImagePageScopeCaptureTest` 直接验证捕获行为（出问题的正是这一层，无需拉起真实 Coil）。已实证该测试能捕获此 bug——把写法改回 `remember(identity, current)` 后 `pageScopeStaysAtOriginPageAfterNavigatingAway` 失败，改回修复版则通过。
+
+### 13. 收藏从 `Library` 独立为 `Favorites` 域
+
+实测发现：在收藏页 / 聚合收藏页请求时，日志显示域为「媒体库」，与用户所在位置不符。
+
+原因是决策 1 的粒度划分犯了错——当时把收藏归入 `Library`，理由是「本质仍是条目查询/写回」。但这是**按实现相似度归类，而非按用户视角**，与域词表自身的划分依据（「用户能指认的功能面」）矛盾。收藏有专属顶层入口（`Favorites` / 聚合收藏路由）、独立页面，用户不会认为自己在「媒体库」里。
+
+决策：`LogDomain` 新增 `Favorites`，`获取收藏列表` / `设置收藏状态` 两个操作改归该域。域词表由六值扩为七值。
+
+核查过的边界：缓存层 `CachingMediaRepository.logCacheResult` 硬编码 `LogDomain.Library`，但其 `cachedLoad` 仅覆盖「获取媒体库列表 / 获取推荐内容 / 浏览媒体内容 / 获取题材列表」四项，收藏不走缓存（该文件既有注释：「收藏列表不缓存，与 search / searchResults 一样直接读取当前 datasource（ADR-0037）」），故无需改动、也不存在同类错标。
+
+此条一并修正了词表的划分原则表述：判据是用户能指认的功能面，**不是代码模块、也不是实现相似度**。后者正是本次错误的来源。
+
+### 14. 全量复核域归属：服务器卡片概览改归 `Server`
+
+决策 13 暴露的是一类系统性错误（按实现相似度而非用户功能面归类），故对全部 60 处 `domain` 赋值点做了一次全量复核，方法是**追踪每个操作的实际调用方**。
+
+又查出 2 处同类错误：`获取媒体库计数` 与 `获取最近播放时间` 标为 `Library`，但唯一调用方是服务器管理页的服务器卡片（`ServerManagementStateHolder` 中与 `currentUser` 一批并发请求，用于填充「电影 N · 剧集 M · 最近播放」）。用户站在服务器管理页却看到「媒体库」标签。两者改归 `Server`。
+
+复核后**判定正确、不改**的几处，理由一并记录以免后续反复：
+
+| 操作 | 域 | 不改的理由 |
+|---|---|---|
+| `获取媒体库列表` | `Library` | 被媒体库页 / 服务器管理页 / 搜索页 / 聚合用例四处共用，无单一归属页面 |
+| `获取媒体详情` | `Library` | 详情页 / 播放目标解析 / 跨服判同共用，同上 |
+| `获取继续观看` | `Library` | 媒体库页与聚合历史页共用 |
+| `按外部ID查找` | `Search` | 实为跨服判同的内部机制（服务于详情页「其他服务器上的同一部」），非用户搜索；但它无专属顶层入口，改归 `Library` 或新增域都不比现状更准确，而 `Search` 准确描述了「按标识检索」这个动作 |
+
+由此提炼出可操作的判断方法，已写入 spec：**看调用方**——只服务于某个专属页面的，归该页面对应的域；被多个页面共用、无单一归属的，才按内容本质归 `Library`。原先「按用户能指认的功能面划分」这句话方向正确但不可操作，正是它让收藏与服务器卡片两次都归错。
+
+### 15. 页面归属改为自动注入，域退居兜底
+
+决策 13、14 各修一处归类错误后，第三处又暴露出来（`按外部ID查找` 归 `Search`，实为跨服判同的内部机制）。三次同类错误说明**问题不在个别取值，而在「人工声明归属」这个机制本身**：写日志的人在数据层，判断依据在 UI 层，隔着几层调用没法可靠对上。
+
+决策：新增**页面归属**（`LogEntry.pageScope`），由日志框架经协程上下文自动注入，取代人工声明的域作为首位标签。
+
+前置约束：业务日志发生在 StateHolder / repository / datasource 这些**非 Compose** 环境，而页面标识原先只是 CompositionLocal，只在组合内可读。故新增一条与 traceId 同机制（ThreadLocal + `asContextElement`）的传播通道，`StorageBackedLogger` 在同步段捕获后写入每条日志。
+
+注入点（均为「页面创建时绑定一次」，其下所有协程自动继承，业务代码零改动）：
+
+| 类别 | 注入位置 | 覆盖 |
+|---|---|---|
+| push 子页 | `AppNavigationState.entryHolder` 建条目作用域时并入（按路由键） | 详情/人物详情/媒体库浏览等 10 个子页，一处覆盖 |
+| 根页 | 8 个 Holder 各绑定固定页面标识 | 服务器管理/媒体库/搜索/收藏/聚合历史/聚合搜索/聚合收藏/设置 |
+| 后台刷新 | `refreshScope.launch` 显式传播（同 traceId 既有做法） | 缓存陈旧回源 |
+
+聚合搜索 / 聚合收藏沿用「搜索」「收藏」标识——聚合模式下它们替换同名顶层入口（ADR-0042），用户在同一入口下应看到一致的页面名。
+
+语义是「**发起页**」而非「写日志时的当前页」：归属绑定在页面自身作用域上，故后台刷新、预热、离屏完成的请求都仍归属发起它的页面（与决策 12 同一原则）。
+
+`LogPageScopePropagationTest` 锁定六项：无上下文为 null、跨挂起/切线程不丢、作用域绑定被下属协程继承、**并发页面互不串味**、独立作用域显式传播后仍归属发起页、不传播则为 null（而非错记）。
+
+### 16. `LogDomain` 暂留作兜底，待「功能标签」维度落地后退场
+
+原计划连同决策 15 一并删除 `LogDomain`（66 处赋值点），但核查发现三类日志**拿不到页面归属**：
+
+| 日志 | 发起处 | 原因 |
+|---|---|---|
+| 弹幕 | `rememberCoroutineScope()` | 组合作用域，非页面 Holder 作用域 |
+| 图片 | Coil 内部 dispatcher | 不经应用协程作用域 |
+| 播放上报 | datasource 创建的 reporter | 同上 |
+
+这三类恰是**跨页功能组件**。此时删除域会让它们的首位 chip 变空白（图片尚有 `image.page` extras 兜底，弹幕与播放上报会彻底无标签）——是信息倒退而非前进。
+
+决策：域暂留，仅在拿不到页面归属时兜底；首位 chip 优先级为 `pageScope → imagePage → domain`。待用户规划中的「功能标签」维度落地（专门承载弹幕/图片/播放上报这类跨页能力）后，域整体退场。届时功能标签应**重新设计取值**而非复用现有七值——现有值混着页面概念（收藏、搜索、服务器）与功能概念（弹幕、图片），只有后者属于功能标签。
+
+因此决策 13、14 的归类修正**仍然有效**（它们决定兜底显示什么），但其判断依据已不再是主路径。
+
+### 附带：`imageLogPageLabel` 更名为 `logPageLabel`
+
+页面名映射现服务于全部日志而非仅图片，函数名随之更正。
+
+### 17. 图片页面归属改由「所在路由条目」提供（错标第三修，根因终结）
+
+决策 12 之后又实测到错标：播放视频时出现「播放器 · Images/Primary → DISK」共 13 条，而播放器只有一张 logo，且日志里的 URL 来自 `mwgy.stieff.uk` 与 `gy.meowfly.de` **两台不同服务器**的条目海报——播放器不会请求多台服务器的 `Items/{id}/Images/Primary`。
+
+根因是决策 12 的修复**只做了一半**。当时把 `logPageScope` 从 remember key 改为 `remember(identity) { logPageScope }`，以为「捕获一次」即可；但 `identity` 变化时仍会**重新捕获**，而那一刻读到的仍是全局 `currentRoute`。具体路径：
+
+1. 用户在媒体库/详情页，海报卡持续组合——播放覆盖层渲染在标签内容**之上**，底层页面并未卸载；
+2. 进入播放器 → 全局 `imagePageScope` 变为 `Player`；
+3. 底层某张卡因滚动复用 / 服务器切换 / `identityRevision` 变化而刷新 `identity`；
+4. → 重新捕获，拿到 `Player`。
+
+更本质的问题：**页面标识本身是全局单值**（`App.kt` 取 `currentRoute::class.simpleName`），任何读它的地方只能拿到「当前」路由。捕获时机怎么调都只是缩小窗口，消不掉——这是决策 12 修不彻底的原因。
+
+决策：页面归属改由**所在路由条目**提供，即随组合树位置固定、与时间无关。壳层在 `NavDisplay` 的 `entryProvider` 处按**条目自身路由**注入 `LocalImagePageScope`，一处覆盖全部 20 个已登记路由。`AsyncMediaImage` / `ImagePreloadExecutor` 随之去掉时间捕获（`remember`），改为就地读取——位置固定后重复读取恒得同值。
+
+实现选择：用 `NavEntry(entry, content)` 这个「包装」构造器（沿用原 entry 的 key / contentKey / metadata，只替换内容），而非 `NavDisplay` 的 `entryDecorators` 参数。后者需要连默认装饰器列表一并复现（含 `rememberSaveableStateHolderNavEntryDecorator` 等状态保存装饰器），漏一个就静默丢掉既有行为。
+
+`App.kt` 的全局值保留为**壳层兜底**，仅覆盖不在标签栈内渲染的图片（侧边栏服务器图标、播放覆盖层内的 logo）——这类 UI 没有所属路由条目，取当前路由是正确的。
+
+`ImagePageScopeCaptureTest` 改写为锁定新语义：底层页面归属不随导航变化、并存条目各报自身路由、壳层外的图片跟随当前路由。
+
+### 18. 三类跨页组件接入页面归属，`LogDomain` 兜底职责随之消失
+
+决策 16 保留 `LogDomain` 的唯一理由是弹幕/图片/播放上报拿不到页面归属。经核查三者都能接入：
+
+| 组件 | 接入方式 |
+|---|---|
+| 图片 | `ImageLoadLoggingInterceptor.intercept` 本就是 suspend 且已包 `withTraceId`，加一层 `withPageScope(page)` 即可。**额外收益**：Ktor 传输层那条 `GET url → 200` 在另一模块的拦截器里发出、读不到 Coil 的 extras，此前无页面归属，现经协程上下文自动继承 |
+| 弹幕 | 控制器的 `coroutineScope` 绑定 `Player`；7 处 `danmakuUseCase` 调用已逐个核对均在其内，无遗漏在裸 `LaunchedEffect` 中的 |
+| 播放上报 | 包在 `PlayerPlaybackEventBridge` 的两个公开入口（`onEvent` / `close`）——所有上报的唯一必经之处，一处覆盖全部路径且调用方零改动 |
+
+播放器是覆盖层、不入标签栈，故拿不到 `entryHolder` 的自动注入，需显式绑定；页面标识用 `PlayerPageScope = "Player"` 常量，与 `AppRoute.Player` 类简单名一致以便 `logPageLabel` 映射。
+
+`LogDomain` 的兜底职责由此消失，可整体删除；本轮未删（待用户确认），follow-up 已记。
+
+## 未纳入本轮
+
+- `LogStorage.readLogsByTag` 无调用方，未清理。
+- 按域/层筛选日志（当前只能按等级筛选）。数据侧枚举已就位，UI 侧留待后续。
+- 日志导出/落盘功能（决策 9 的前提）。有了它之后可重新考虑「取消日志记入导出、不在查看器显示」的分层。
+
+## 附带修复：`CachingMediaRepositoryTest` 既有 flaky
+
+验证过程中发现 `CachingMediaRepositoryTest` 的陈旧刷新类测试存在既有竞态，与本次改动无关（已用 `git stash` 在原始 HEAD 上复现确认）：
+
+| 代码状态 | 单测隔离跑 | 全套 `:shared:data:desktopTest` 上下文 |
+|---|---|---|
+| 原始 HEAD | 10/12 通过 | **0/6 通过** |
+| 本次改动后 | 12/12 通过 | 5/6 通过 |
+
+根因：`RecordingLogger.entries` 是普通 `mutableListOf`，而这些测试用**真实** `refreshScope`（`Dispatchers.Default`），后台刷新协程会在测试体迭代 `entries` 的同时追加日志，抛 `ConcurrentModificationException`。已改为 `CopyOnWriteArrayList`（写少读多，迭代器基于快照）。
+
+该修复缓解但未根除：剩余失败源于测试用 `delay(500)` 赌真实后台协程的完成时机（`staleConsumersShareOneBackgroundRefreshPerCacheKey` 期望 2 次回源、实测偶发 3 次），属测试设计问题，不在本轮标签规整范围内。已记入 `docs/stage-follow-ups.md`。

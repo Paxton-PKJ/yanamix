@@ -1012,7 +1012,11 @@ class CachingMediaRepositoryTest {
             val context: LogContext?,
         )
 
-        val entries = mutableListOf<Entry>()
+        // CopyOnWriteArrayList 而非 mutableListOf：陈旧命中类测试用**真实** refreshScope，后台刷新协程
+        // 会在测试体读取 entries 的同时追加日志，普通 ArrayList 在此并发下会抛 ConcurrentModificationException
+        // （既有 flaky，实测原始代码 12 次中复现 2 次）。写少读多，COW 语义正合适：迭代器基于快照，
+        // 不会与并发追加冲突。
+        val entries = java.util.concurrent.CopyOnWriteArrayList<Entry>()
 
         override fun log(
             level: LogLevel,

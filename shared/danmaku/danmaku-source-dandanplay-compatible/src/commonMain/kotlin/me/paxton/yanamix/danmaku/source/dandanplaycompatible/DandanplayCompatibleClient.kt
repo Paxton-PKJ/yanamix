@@ -15,6 +15,7 @@ import kotlinx.serialization.json.Json
 import me.paxton.yanamix.danmaku.api.DanmakuProviderResult
 import me.paxton.yanamix.platform.api.logging.AppLogger
 import me.paxton.yanamix.platform.api.logging.LogContext
+import me.paxton.yanamix.platform.api.logging.LogDomain
 import me.paxton.yanamix.platform.api.logging.LogLevel as AppLogLevel
 import me.paxton.yanamix.platform.api.logging.withNewRequest
 import kotlin.coroutines.cancellation.CancellationException
@@ -59,10 +60,7 @@ internal class DandanplayCompatibleClient(
                         TAG,
                         message = "${requestBuilder.method.value} ${requestBuilder.url.buildString()} → 请求失败: ${error.message ?: error::class.simpleName}",
                         cause = error,
-                        context = LogContext(
-                            component = "DandanplayCompatibleClient",
-                            operation = "HTTP请求",
-                        ),
+                        context = LogContext(),
                     )
                     throw error
                 }
@@ -72,8 +70,6 @@ internal class DandanplayCompatibleClient(
                     TAG,
                     message = "${call.request.method.value} ${call.request.url} → $status",
                     context = LogContext(
-                        component = "DandanplayCompatibleClient",
-                        operation = "HTTP请求",
                         extras = mapOf(LogContext.EXTRA_HTTP_STATUS to status.toString()),
                     ),
                 )
@@ -124,7 +120,7 @@ internal class DandanplayCompatibleClient(
                     TAG,
                     "请求失败: $normalizedBaseUrl$path -> HTTP ${response.status.value}",
                     context = LogContext(
-                        component = "DandanplayCompatibleClient",
+                        domain = LogDomain.Danmaku,
                         operation = "获取弹幕",
                     ),
                 )
@@ -136,7 +132,7 @@ internal class DandanplayCompatibleClient(
                     TAG,
                     "获取弹幕成功: $normalizedBaseUrl$path",
                     context = LogContext(
-                        component = "DandanplayCompatibleClient",
+                        domain = LogDomain.Danmaku,
                         operation = "获取弹幕",
                     ),
                 )
@@ -151,7 +147,7 @@ internal class DandanplayCompatibleClient(
                 "请求异常: $baseUrl$path",
                 e,
                 LogContext(
-                    component = "DandanplayCompatibleClient",
+                    domain = LogDomain.Danmaku,
                     operation = "获取弹幕",
                 ),
             )

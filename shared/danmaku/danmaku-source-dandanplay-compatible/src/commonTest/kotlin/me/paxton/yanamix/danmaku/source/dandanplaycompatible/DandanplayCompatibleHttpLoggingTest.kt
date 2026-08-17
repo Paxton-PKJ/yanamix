@@ -62,10 +62,12 @@ class DandanplayCompatibleHttpLoggingTest {
 
         assertTrue(result is DanmakuProviderResult.Success, "搜索应成功")
         // HttpSend 拦截器：一条「GET url → 200」+ extras 状态码。
+        // 传输层日志的识别改用 extras 状态码而非 operation：ADR-0048 起传输层不再写 operation
+        // （层次由日志查看器按 requestId 派生），原先按 operation == "HTTP请求" 筛会永远筛不到。
         val httpLog = recorder.records.firstOrNull {
-            it.context?.operation == "HTTP请求" && it.message.contains("→")
+            it.context?.extras?.containsKey(LogContext.EXTRA_HTTP_STATUS) == true && it.message.contains("→")
         }
-        assertNotNull(httpLog, "应有一条 HTTP请求 结构化日志，实际：${recorder.records.map { it.message }}")
+        assertNotNull(httpLog, "应有一条 HTTP 结构化日志，实际：${recorder.records.map { it.message }}")
         assertTrue(httpLog.message.trimEnd().endsWith("→ 200"), "HTTP 日志应以 → 200 结尾：${httpLog.message}")
         assertEquals("200", httpLog.context?.extras?.get(LogContext.EXTRA_HTTP_STATUS))
     }

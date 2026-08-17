@@ -217,20 +217,15 @@ object DesktopAppLogger : AppLogger {
 		cause: Throwable?,
 		context: LogContext?,
 	) {
-		// 如果有 context,在 tag 中编码组件和操作信息
-		val enrichedTag = if (context != null) {
-			buildString {
-				append(tag)
-				append("[")
-				append(context.component)
-				if (context.operation != null) {
-					append("/")
-					append(context.operation)
-				}
-				append("]")
-			}
-		} else {
+		// 在 tag 中编码域与操作，形如 `EmbyDatasource[Library/获取继续观看]`。
+		// domain 用枚举 name（`Library`）而非本地化文案：控制台输出面向开发者、须跨语言稳定；
+		// 本地化只发生在应用内日志查看器（见 ADR-0048）。
+		// 两者现均可空（传输层都不写），全空时不追加空方括号。
+		val contextParts = listOfNotNull(context?.domain?.name, context?.operation)
+		val enrichedTag = if (contextParts.isEmpty()) {
 			tag
+		} else {
+			"$tag[${contextParts.joinToString("/")}]"
 		}
 
 		val line = "${Instant.now()} ${level.name}/$enrichedTag: $message"

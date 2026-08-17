@@ -21,6 +21,7 @@ import me.paxton.yanamix.datasource.emby.mapper.toEmbyTicks
 import me.paxton.yanamix.domain.playback.WatchStatus
 import me.paxton.yanamix.platform.api.logging.AppLogger
 import me.paxton.yanamix.platform.api.logging.LogContext
+import me.paxton.yanamix.platform.api.logging.LogDomain
 import me.paxton.yanamix.platform.api.logging.LogLevel
 import me.paxton.yanamix.platform.api.logging.withNewTrace
 
@@ -126,11 +127,12 @@ internal class EmbyPlaybackReporter(
         )
     }
 
-    // 统一构造上报日志上下文：component 固定为 EmbyPlaybackReporter，operation 由调用方给出；
-    // session 携带服务器名（serverInfo.serverName，由 data 层 readSession 从本地服务器记录填充）时，
-    // 写入 EXTRA_SERVER_NAME extras，供日志查看器操作节点折叠态展示服务器名，与 EmbyDatasource 一致。
+    // 统一构造上报日志上下文：domain 恒为 Playback（本类只做播放状态上报），operation 由调用方给出；
+    // 发出方类名不再进 context——它已在 LogEntry.tag（embyLogTag）里。session 携带服务器名
+    // （serverInfo.serverName，由 data 层 readSession 从本地服务器记录填充）时，写入 EXTRA_SERVER_NAME
+    // extras，供日志查看器操作节点折叠态展示服务器名，与 EmbyDatasource 一致。
     private fun reporterLogContext(operation: String): LogContext = LogContext(
-        component = "EmbyPlaybackReporter",
+        domain = LogDomain.Playback,
         operation = operation,
         extras = session.serverInfo?.serverName
             ?.takeIf { it.isNotBlank() }

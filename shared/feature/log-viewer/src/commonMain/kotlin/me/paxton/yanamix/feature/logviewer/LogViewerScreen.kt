@@ -5,6 +5,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -43,12 +45,14 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import me.paxton.yanamix.platform.api.logging.LogContext
+import me.paxton.yanamix.platform.api.logging.LogDomain
 import me.paxton.yanamix.platform.api.logging.LogEntry
 import me.paxton.yanamix.platform.api.logging.LogLevel
 import me.paxton.yanamix.ui.foundation.component.YanamixDialog
 import me.paxton.yanamix.ui.foundation.component.YanamixDialogActions
 import me.paxton.yanamix.ui.foundation.i18n.localizedAppText
 import me.paxton.yanamix.ui.foundation.icon.MingCuteIcons
+import me.paxton.yanamix.ui.foundation.image.logPageLabel
 
 @Composable
 fun LogViewerScreen(
@@ -131,7 +135,7 @@ fun LogViewerScreen(
                                         expandedRequests[rid] = !(expandedRequests[rid] ?: false)
                                     },
                                 )
-                                is LogNode.Standalone -> LogEntryCard(node.entry)
+                                is LogNode.Standalone -> StandaloneLogRow(node.entry)
                             }
                         }
                     }
@@ -186,6 +190,7 @@ fun LogViewerScreen(
 }
 
 /** 操作父节点卡片：可展开查看自身业务日志与其触发的 HTTP 请求（含重定向链）。 */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun OperationCard(
     node: LogNode.Operation,
@@ -247,95 +252,73 @@ private fun OperationCard(
                 }
 
                 // 第二行：缩进对齐标题（箭头 20dp + 间距 8dp + 等级点 10dp + 间距 8dp = 46dp）。
-                Row(
+                // 排列顺序固定为「带底 chip（域 → 缓存 → 状态码 → 图片来源）→ 弱化文字（服务器名 /
+                // 图片页面·类型）→ 条数」，使不同操作节点之间同类信息落在同一水平位置，可纵向扫读。
+                //
+                // 用 FlowRow 而非 Row：本行最多可并排 5 个标签（图片节点为 域+来源汇总+页面+类型+条数），
+                // 手机窄屏扣掉 46dp 缩进后放不下，Row 会把尾部的条数直接裁掉且无省略号提示。
+                // FlowRow 自动折行，任何标签都不会因屏宽而丢失（项目既有做法，见 DanmakuSettingsScreen）。
+                FlowRow(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(start = 46.dp),
-                    verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
-                    node.component?.let { component ->
-                        Text(
-                            text = component,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.primary,
-                        )
+                    // 首位带底 chip：**发起本次操作的页面**（ADR-0048 决策 15）。
+                    //
+                    // 页面归属由日志框架经协程上下文自动注入，不需人工声明——这消除了「按实现相似度
+                    // 归类」这一错误来源（曾连错三次：收藏归媒体库、服务器卡片概览归媒体库、按外部ID
+                    // 查找归搜索）。页面标识存路由类名，经 logPageLabel 映射为本地化页面名。
+                    //
+                    // 回退到业务域的情形：弹幕 / 图片 / 播放上报这三类**跨页功能组件**不走页面 Holder
+                    // 作用域（分别在组合作用域、Coil 内部 dispatcher、datasource 创建的 reporter 中发起），
+                    // 拿不到页面归属。它们保留域标签直到「功能标签」维度落地；届时域可整体退场。
+                    // 图片另有 image.page extras 这条独立通道，故优先级为 pageScope → imagePage → 域。
+                    val primaryChipText = (node.pageScope ?: node.imagePage)?.let { logPageLabel(it) }
+                        ?: node.domain?.label
+                    primaryChipText?.let { chipText ->
+                        TintedChip(text = chipText, color = MaterialTheme.colorScheme.primary)
                     }
 
-                    // HTTP 标签 + 最终状态码：仅当操作含网络请求（finalHttpStatus 非空）时显示。
-                    // 状态码着色规则复用 LogEntryCard：2xx 绿、3xx 橙、4xx/5xx 错误色。
-                    node.finalHttpStatus?.let { statusText ->
-                        val statusCode = statusText.toIntOrNull()
-                        val statusColor = when {
-                            statusCode == null -> MaterialTheme.colorScheme.onSurfaceVariant
-                            statusCode in 200..299 -> Color(0xFF2E7D32) // Green
-                            statusCode in 300..399 -> Color(0xFFFFA726) // Orange
-                            else -> MaterialTheme.colorScheme.error
-                        }
-                        Text(
-                            text = "HTTP $statusText",
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = FontWeight.Bold,
-                            color = statusColor,
-                            modifier = Modifier
-                                .background(
-                                    color = statusColor.copy(alpha = 0.15f),
-                                    shape = RoundedCornerShape(4.dp),
-                                )
-                                .padding(horizontal = 6.dp, vertical = 2.dp),
-                        )
-                    }
-
-                    // 缓存标签（chip）：由缓存层 CachingMediaRepository 写入 extras[EXTRA_CACHE_RESULT]，
-                    // 冒泡到操作节点。放在服务器名之前；折叠态即可见（本 Row 在 if (expanded) 之前），使用户
-                    // 无需展开就能区分「命中缓存（新鲜/陈旧）」与「回源联网」。命中用中性柔和色（tertiary），
-                    // 回源用强调色（primary）——回源不是错误，故不用错误色。不走缓存的操作 cacheResult 为 null，不显示。
+                    // 缓存标签：由缓存层写入 extras[EXTRA_CACHE_RESULT] 冒泡而来。折叠态即可见，
+                    // 使用户无需展开就能区分「命中缓存（新鲜/陈旧）」与「回源联网」。
                     node.cacheResult?.let { cacheResult ->
-                        val (cacheLabel, cacheColor) = when (cacheResult) {
-                            LogContext.CACHE_RESULT_HIT_FRESH ->
-                                localizedAppText("命中缓存", "Cached") to MaterialTheme.colorScheme.tertiary
-                            LogContext.CACHE_RESULT_HIT_STALE ->
-                                localizedAppText("陈旧缓存·刷新中", "Stale · refreshing") to MaterialTheme.colorScheme.tertiary
-                            LogContext.CACHE_RESULT_REFRESHED ->
-                                localizedAppText("缓存已刷新", "Refreshed") to MaterialTheme.colorScheme.tertiary
-                            else ->
-                                localizedAppText("回源", "Network") to MaterialTheme.colorScheme.primary
-                        }
-                        Text(
-                            text = cacheLabel,
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = FontWeight.Bold,
-                            color = cacheColor,
-                            modifier = Modifier
-                                .background(
-                                    color = cacheColor.copy(alpha = 0.15f),
-                                    shape = RoundedCornerShape(4.dp),
-                                )
-                                .padding(horizontal = 6.dp, vertical = 2.dp),
+                        val (cacheLabel, cacheColor) = cacheChipLabelAndColor(cacheResult)
+                        TintedChip(text = cacheLabel, color = cacheColor)
+                    }
+
+                    // 最终状态码：仅当操作含网络请求时显示。带「HTTP」前缀以区别于其他数字标签。
+                    node.finalHttpStatus?.let { statusText ->
+                        TintedChip(text = "HTTP $statusText", color = httpStatusColor(statusText))
+                    }
+
+                    // 图片来源汇总：仅图片节点有。一个图片节点可累积上百张图（同页同类型持续并入），
+                    // 折叠态给出「缓存 N · 网络 M」是判断「这页图是否真在重下」的唯一依据。
+                    // 全部命中缓存属正常态，用中性柔和色；有网络回源用强调色，但不是错误色。
+                    node.imageSourceSummary?.let { summary ->
+                        val summaryText = localizedAppText(
+                            "缓存 ${summary.cachedCount} · 网络 ${summary.networkCount}",
+                            "cache ${summary.cachedCount} · net ${summary.networkCount}",
+                        )
+                        TintedChip(
+                            text = summaryText,
+                            color = if (summary.networkCount > 0) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.tertiary
+                            },
                         )
                     }
 
-                    // 服务器名：仅当拿得到（数据源层 session.serverInfo.serverName 非空）时显示。
-                    node.serverName?.let { serverName ->
-                        Text(
-                            text = serverName,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.secondary,
-                            modifier = Modifier
-                                .background(
-                                    color = MaterialTheme.colorScheme.secondaryContainer,
-                                    shape = RoundedCornerShape(4.dp),
-                                )
-                                .padding(horizontal = 6.dp, vertical = 2.dp),
-                        )
-                    }
+                    // 以下为弱化次位文字（不带底）：身份类信息，用于区分同名节点，不参与结果判读。
+                    // imagePage 不在此重复——它已升为首位带底 chip。
+                    node.serverName?.let { SubtleLabel(it) }
+                    node.imageKind?.let { SubtleLabel(it) }
 
-                    Spacer(Modifier.weight(1f))
-                    Text(
-                        text = "${node.entryCount} 条",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
+                    // 条数紧跟在末尾流式排布，不用 weight 顶到行尾——FlowRow 折行后 weight 会让占位符
+                    // 吃掉整行剩余宽度，把条数挤到独占一行。
+                    SubtleLabel(localizedAppText("${node.entryCount} 条", "${node.entryCount} logs"))
                 }
             }
 
@@ -397,17 +380,9 @@ private fun RequestGroupCard(
                         .size(8.dp)
                         .background(group.maxLevel.color, CircleShape),
                 )
-                Text(
-                    text = "请求",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.secondary,
-                    modifier = Modifier
-                        .background(
-                            color = MaterialTheme.colorScheme.secondaryContainer,
-                            shape = RoundedCornerShape(4.dp),
-                        )
-                        .padding(horizontal = 6.dp, vertical = 2.dp),
-                )
+                // 不再挂「请求」chip（ADR-0048）：它不携带新信息（展开箭头 + 等宽的 `METHOD url → status`
+                // 已充分表明这是一次请求），且原先与服务器名 chip 同为 secondaryContainer，语义无关却
+                // 不可区分——正是本次要消除的撞色。
                 Text(
                     text = group.summary,
                     style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
@@ -415,11 +390,12 @@ private fun RequestGroupCard(
                     maxLines = if (expanded) Int.MAX_VALUE else 1,
                     modifier = Modifier.weight(1f),
                 )
-                if (group.entries.size > 1) {
-                    Text(
-                        text = "${group.entries.size} 跳",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                // 「N 跳」只数**传输层**条目，不数请求组的全部条目：图片请求子节点里除 HTTP 日志外还有
+                // 一条 ImageLoader 结果日志（缓存层），按总条数会把「缓存命中、零次网络」误报成「2 跳」。
+                // 只有真正发生重定向（同一 requestId 内多条传输日志）时才显示。
+                if (group.transportCount > 1) {
+                    SubtleLabel(
+                        localizedAppText("${group.transportCount} 跳", "${group.transportCount} hops"),
                     )
                 }
             }
@@ -432,6 +408,51 @@ private fun RequestGroupCard(
                     )
                 }
             }
+        }
+    }
+}
+
+/**
+ * 顶层的无 trace 单条日志（ADR-0048）：渲染为**无卡片**素行。
+ *
+ * 为什么不复用 [LogEntryCard]：顶层列表里「一组操作」与「一条散日志」语义完全不同，原先两者同为
+ * surfaceContainerHigh 卡片、视觉重量相等，扫读时无法区分。降为素行后层级差异一眼可辨，且不再暗示
+ * 它「可以展开」（它没有子项）。
+ */
+@Composable
+private fun StandaloneLogRow(log: LogEntry, modifier: Modifier = Modifier) {
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 4.dp),
+        verticalArrangement = Arrangement.spacedBy(2.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(8.dp)
+                    .background(log.level.color, CircleShape),
+            )
+            SubtleLabel(log.level.displayName)
+            SubtleLabel(formatTimestamp(log.timestamp))
+            Spacer(Modifier.weight(1f))
+            SubtleLabel(log.tag)
+        }
+        Text(
+            text = log.message,
+            style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+            color = MaterialTheme.colorScheme.onSurface,
+        )
+        log.throwableMessage?.let { throwable ->
+            Text(
+                text = throwable,
+                style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                color = MaterialTheme.colorScheme.error,
+            )
         }
     }
 }
@@ -489,79 +510,36 @@ private fun LogEntryCard(log: LogEntry, modifier: Modifier = Modifier) {
                 )
             }
 
-            // 第二行：所属模块 + 操作目的
+            // 第二行：层标签 + 状态码 + 发出方类名（ADR-0048）。
+            //
+            // 原先此处并排 component / operation / 裸状态码三个 chip，其中前两者是跨层重复——component
+            // 已由父操作节点的域标签表达，operation 就是父节点标题本身。改为只留一个由 requestId /
+            // 缓存信号派生的「层」chip，回答这条日志在架构里的位置（业务/缓存/传输），这是同一操作节点
+            // 内不同子日志之间真正需要区分的维度。类名降为右侧弱化文字，供排查时定位源文件。
             Row(
+                modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                // 所属模块
-                log.context?.component?.let { component ->
-                    Text(
-                        text = component,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier
-                            .background(
-                                color = MaterialTheme.colorScheme.primaryContainer,
-                                shape = RoundedCornerShape(4.dp),
-                            )
-                            .padding(horizontal = 6.dp, vertical = 2.dp),
-                    )
-                }
+                val layer = log.deriveLayer()
+                TintedChip(
+                    text = layer.label,
+                    color = when (layer) {
+                        LogLayer.Business -> MaterialTheme.colorScheme.primary
+                        LogLayer.Cache -> MaterialTheme.colorScheme.tertiary
+                        LogLayer.Transport -> MaterialTheme.colorScheme.secondary
+                    },
+                )
 
-                // 操作目的
-                log.context?.operation?.let { operation ->
-                    Text(
-                        text = operation,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.tertiary,
-                        modifier = Modifier
-                            .background(
-                                color = MaterialTheme.colorScheme.tertiaryContainer,
-                                shape = RoundedCornerShape(4.dp),
-                            )
-                            .padding(horizontal = 6.dp, vertical = 2.dp),
-                    )
-                }
-
-                // HTTP 状态码标签（chip）：由 HttpSend 拦截器写入 extras[EXTRA_HTTP_STATUS]，
-                // 与操作标签同层展示。按状态类别着色：2xx 成功、3xx 重定向、4xx/5xx 错误。
+                // 状态码：带底并按类别着色，与操作节点折叠态一致（原先此处是无底裸数字，跨层形态不一）。
                 log.context?.extras?.get(LogContext.EXTRA_HTTP_STATUS)?.let { statusText ->
-                    val statusCode = statusText.toIntOrNull()
-                    val statusColor = when {
-                        statusCode == null -> MaterialTheme.colorScheme.onSurfaceVariant
-                        statusCode in 200..299 -> Color(0xFF2E7D32) // Green
-                        statusCode in 300..399 -> Color(0xFFFFA726) // Orange
-                        else -> MaterialTheme.colorScheme.error
-                    }
-                    Text(
-                        text = statusText,
-                        style = MaterialTheme.typography.labelSmall,
-                        fontWeight = FontWeight.Bold,
-                        color = statusColor,
-                        modifier = Modifier
-                            .background(
-                                color = statusColor.copy(alpha = 0.15f),
-                                shape = RoundedCornerShape(4.dp),
-                            )
-                            .padding(horizontal = 6.dp, vertical = 2.dp),
-                    )
+                    TintedChip(text = statusText, color = httpStatusColor(statusText))
                 }
 
-                // Tag (兜底显示,如果没有 context)
-                if (log.context == null) {
-                    Text(
-                        text = log.tag,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier
-                            .background(
-                                color = MaterialTheme.colorScheme.surfaceVariant,
-                                shape = RoundedCornerShape(4.dp),
-                            )
-                            .padding(horizontal = 6.dp, vertical = 2.dp),
-                    )
-                }
+                Spacer(Modifier.weight(1f))
+                // 发出方类名：始终显示（原先仅在 context == null 的兜底分支出现，而实际几乎所有日志都带
+                // context，等于永不可见）。弱化为无底小字，不抢视觉重心。
+                SubtleLabel(log.tag)
             }
 
             // 第三行：消息内容
@@ -591,6 +569,88 @@ private val LogLevel.displayName: String
         LogLevel.Warning -> "警告"
         LogLevel.Error -> "错误"
     }
+
+// ---- 标签体系（ADR-0048）：域 / 层 / 状态码 / 缓存 四类带底 chip + 弱化次位文字 ----
+//
+// 分级规则：只有「分类主轴」与「结果判读」带底色——域、缓存态、HTTP 状态码；身份类信息（服务器名、
+// 图片页面/类型、发出方类名）降为无底弱化文字。避免一行并排五六个彩色方块，使颜色仍具信号价值。
+
+/** 域标签文案：数据层只存 [LogDomain] 枚举 key，文案在此唯一映射（AGENTS：新增文本须走 i18n）。 */
+private val LogDomain.label: String
+    get() = when (this) {
+        LogDomain.Server -> localizedAppText("服务器", "Server")
+        LogDomain.Library -> localizedAppText("媒体库", "Library")
+        LogDomain.Search -> localizedAppText("搜索", "Search")
+        LogDomain.Favorites -> localizedAppText("收藏", "Favorites")
+        LogDomain.Playback -> localizedAppText("播放", "Playback")
+        LogDomain.Danmaku -> localizedAppText("弹幕", "Danmaku")
+        LogDomain.Image -> localizedAppText("图片", "Image")
+    }
+
+/** 层标签文案：由 [deriveLayer] 派生，非调用方声明。 */
+private val LogLayer.label: String
+    get() = when (this) {
+        LogLayer.Business -> localizedAppText("业务", "Business")
+        LogLayer.Cache -> localizedAppText("缓存", "Cache")
+        LogLayer.Transport -> localizedAppText("传输", "Transport")
+    }
+
+/**
+ * HTTP 状态码着色：2xx 绿、3xx 橙、4xx/5xx 错误色。
+ * 常态码也带底（用户选择），异常靠颜色本身跳出，并与左侧等级点（maxLevel 因 Warning/Error 变色）双重提示。
+ */
+@Composable
+private fun httpStatusColor(statusText: String): Color {
+    val statusCode = statusText.toIntOrNull()
+    return when {
+        statusCode == null -> MaterialTheme.colorScheme.onSurfaceVariant
+        statusCode in 200..299 -> Color(0xFF2E7D32) // Green
+        statusCode in 300..399 -> Color(0xFFFFA726) // Orange
+        else -> MaterialTheme.colorScheme.error
+    }
+}
+
+/** 带底色标签：域 / 层 / 缓存 / 状态码共用同一形状与内距，使跨层级形态一致（原先各处自行拼装）。 */
+@Composable
+private fun TintedChip(
+    text: String,
+    color: Color,
+    modifier: Modifier = Modifier,
+) {
+    Text(
+        text = text,
+        style = MaterialTheme.typography.labelSmall,
+        fontWeight = FontWeight.Bold,
+        color = color,
+        modifier = modifier
+            .background(color = color.copy(alpha = 0.15f), shape = RoundedCornerShape(4.dp))
+            .padding(horizontal = 6.dp, vertical = 2.dp),
+    )
+}
+
+/** 弱化次位文字：服务器名、图片页面/类型、发出方类名等身份信息，不带底、不抢视觉重心。 */
+@Composable
+private fun SubtleLabel(text: String, modifier: Modifier = Modifier) {
+    Text(
+        text = text,
+        style = MaterialTheme.typography.labelSmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = modifier,
+    )
+}
+
+/** 缓存标签文案与配色：命中用中性柔和色（tertiary），回源用强调色（primary）——回源不是错误。 */
+@Composable
+private fun cacheChipLabelAndColor(cacheResult: String): Pair<String, Color> = when (cacheResult) {
+    LogContext.CACHE_RESULT_HIT_FRESH ->
+        localizedAppText("命中缓存", "Cached") to MaterialTheme.colorScheme.tertiary
+    LogContext.CACHE_RESULT_HIT_STALE ->
+        localizedAppText("陈旧缓存·刷新中", "Stale · refreshing") to MaterialTheme.colorScheme.tertiary
+    LogContext.CACHE_RESULT_REFRESHED ->
+        localizedAppText("缓存已刷新", "Refreshed") to MaterialTheme.colorScheme.tertiary
+    else ->
+        localizedAppText("回源", "Network") to MaterialTheme.colorScheme.primary
+}
 
 private val LogLevel.icon: ImageVector
     get() = when (this) {
