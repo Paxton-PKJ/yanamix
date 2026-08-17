@@ -76,11 +76,11 @@ internal class DandanplayClient(
     }
 
     suspend fun searchAnime(keyword: String): DanmakuProviderResult<DandanplaySearchResponse> {
-        return execute("/api/v2/search/anime?keyword=$keyword")
+        return execute("/api/v2/search/anime?keyword=$keyword", LogContext.REQUEST_KIND_DANMAKU_SEARCH)
     }
 
     suspend fun fetchComments(episodeId: String): DanmakuProviderResult<DandanplayCommentResponse> {
-        return execute("/api/v2/comment/$episodeId?chConvert=0&withRelated=true")
+        return execute("/api/v2/comment/$episodeId?chConvert=0&withRelated=true", LogContext.REQUEST_KIND_DANMAKU_COMMENT)
     }
 
     // 本类的业务日志一律 operation = null，由调用链上层（RealDanmakuUseCase 的自动匹配 / 手动搜索 /
@@ -91,8 +91,11 @@ internal class DandanplayClient(
     // 拆成 inline 壳 + 非 inline 实体（沿用 EmbyHttpClient.send/execute 的既有范式）：body<T>() 需要
     // reified T，而 withNewRequest 的 lambda 非 inline，直接在其内调用会报「Cannot use 'T' as reified
     // type parameter」。把解析动作作为 parse lambda 传入即可绕开。
-    private suspend inline fun <reified T> execute(path: String): DanmakuProviderResult<T> =
-        executeLogged(path) { response -> response.body<T>() }
+    private suspend inline fun <reified T> execute(
+        path: String,
+        requestKind: String,
+    ): DanmakuProviderResult<T> =
+        executeLogged(path, requestKind) { response -> response.body<T>() }
 
     // 整体包在 withNewRequest 内（含业务日志与解析）：使「HTTP 收发 + 本次取数结果」同属一个请求子节点，
     // 折叠态一行即完整故事。此前只包 ktorClient.get()，业务日志落在操作节点层、HTTP 落在子节点层，并发时
@@ -101,8 +104,12 @@ internal class DandanplayClient(
     @PublishedApi
     internal suspend fun <T> executeLogged(
         path: String,
+        requestKind: String,
         parse: suspend (HttpResponse) -> T,
     ): DanmakuProviderResult<T> = withNewRequest {
+        // requestKind 写进业务日志的 extras：查看器据此把折叠态摘要渲染成「搜索番剧 · host → 状态码」
+        // 而非一整条裸 URL（决策 21）。
+        val kindExtras = mapOf(LogContext.EXTRA_REQUEST_KIND to requestKind)
         try {
             val appId = tokenStore.read(TOKEN_KEY_APP_ID) ?: ""
             val appSecret = tokenStore.read(TOKEN_KEY_APP_SECRET) ?: ""
@@ -113,7 +120,7 @@ internal class DandanplayClient(
                     AppLogLevel.Warning,
                     TAG,
                     "弹弹play AppId 未配置，请求将不带签名；弹弹play API 通常需要签名才能搜索/拉取弹幕。",
-                    context = LogContext(domain = LogDomain.Danmaku),
+                    context = LogContext(domain = LogDomain.Danmaku, extras = kindExtras),
                 )
             }
 
@@ -132,7 +139,7 @@ internal class DandanplayClient(
                     AppLogLevel.Warning,
                     TAG,
                     "请求失败: $path -> HTTP ${response.status.value}",
-                    context = LogContext(domain = LogDomain.Danmaku),
+                    context = LogContext(domain = LogDomain.Danmaku, extras = kindExtras),
                 )
                 DanmakuProviderResult.Error("HTTP ${response.status.value}")
             } else {
@@ -141,7 +148,7 @@ internal class DandanplayClient(
                     AppLogLevel.Debug,
                     TAG,
                     "获取弹幕成功: $path",
-                    context = LogContext(domain = LogDomain.Danmaku),
+                    context = LogContext(domain = LogDomain.Danmaku, extras = kindExtras),
                 )
                 DanmakuProviderResult.Success(result)
             }
@@ -153,7 +160,7 @@ internal class DandanplayClient(
                 TAG,
                 "请求异常: $path",
                 e,
-                LogContext(domain = LogDomain.Danmaku),
+                LogContext(domain = LogDomain.Danmaku, extras = kindExtras),
             )
             DanmakuProviderResult.Error(e.message ?: "Unknown error", e)
         }

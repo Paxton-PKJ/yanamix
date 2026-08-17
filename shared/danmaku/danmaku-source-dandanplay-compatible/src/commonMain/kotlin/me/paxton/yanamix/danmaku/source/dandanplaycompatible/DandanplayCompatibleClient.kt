@@ -81,19 +81,19 @@ internal class DandanplayCompatibleClient(
 
     suspend fun searchAnime(baseUrl: String, keyword: String): DanmakuProviderResult<DandanplayCompatibleSearchResponse> {
         // 用 parameter() 让 Ktor 自动 URL 编码 keyword（中文等非 ASCII），避免拼字符串导致非法 URL。
-        return execute(baseUrl, "/api/v2/search/anime") {
+        return execute(baseUrl, "/api/v2/search/anime", LogContext.REQUEST_KIND_DANMAKU_SEARCH) {
             parameter("keyword", keyword)
         }
     }
 
     // danmu_api 的 search/anime 不返回 episodes，需对每个 animeId 调 bangumi 端点拿 episode 列表。
     suspend fun fetchBangumi(baseUrl: String, animeId: Int): DanmakuProviderResult<DandanplayCompatibleBangumiResponse> {
-        return execute(baseUrl, "/api/v2/bangumi/$animeId")
+        return execute(baseUrl, "/api/v2/bangumi/$animeId", LogContext.REQUEST_KIND_DANMAKU_BANGUMI)
     }
 
     // danmu_api 用 format=json（非官方的 chConvert/withRelated）；响应兼容 {count, comments:[{cid,p,m}]}。
     suspend fun fetchComments(baseUrl: String, episodeId: String): DanmakuProviderResult<DandanplayCompatibleCommentResponse> {
-        return execute(baseUrl, "/api/v2/comment/$episodeId") {
+        return execute(baseUrl, "/api/v2/comment/$episodeId", LogContext.REQUEST_KIND_DANMAKU_COMMENT) {
             parameter("format", "json")
         }
     }
@@ -109,10 +109,12 @@ internal class DandanplayCompatibleClient(
     private suspend inline fun <reified T> execute(
         baseUrl: String,
         path: String,
+        requestKind: String,
         crossinline requestConfig: HttpRequestBuilder.() -> Unit = {},
     ): DanmakuProviderResult<T> = executeLogged(
         baseUrl = baseUrl,
         path = path,
+        requestKind = requestKind,
         configure = { requestConfig() },
         parse = { response -> response.body<T>() },
     )
@@ -121,10 +123,14 @@ internal class DandanplayCompatibleClient(
     // 折叠态一行即完整故事。此前只包 ktorClient.get()，业务日志落在操作节点层、HTTP 落在子节点层，多源
     // fan-out 并发时两批各自扎堆、按时间戳交织后无从配对（用户实测「网络请求和应用操作日志对不上」）。
     // 这与 ADR-0048 决策 9 合并图片双条日志是同一取向：让单个子节点自解释。
+    //
+    // requestKind 写进两条日志的 extras：查看器据此把折叠态摘要渲染成「搜索番剧 · host → 401」而非一整条
+    // 裸 URL——配对成立后仍需「一眼看出这条在做什么」，否则十余条并发请求观感上依然像对不上（决策 21）。
     @PublishedApi
     internal suspend fun <T> executeLogged(
         baseUrl: String,
         path: String,
+        requestKind: String,
         configure: HttpRequestBuilder.() -> Unit,
         parse: suspend (HttpResponse) -> T,
     ): DanmakuProviderResult<T> = withNewRequest {
@@ -137,7 +143,10 @@ internal class DandanplayCompatibleClient(
                     AppLogLevel.Warning,
                     TAG,
                     "请求失败: $normalizedBaseUrl$path -> HTTP ${response.status.value}",
-                    context = LogContext(domain = LogDomain.Danmaku),
+                    context = LogContext(
+                        domain = LogDomain.Danmaku,
+                        extras = mapOf(LogContext.EXTRA_REQUEST_KIND to requestKind),
+                    ),
                 )
                 DanmakuProviderResult.Error("HTTP ${response.status.value}")
             } else {
@@ -146,7 +155,10 @@ internal class DandanplayCompatibleClient(
                     AppLogLevel.Debug,
                     TAG,
                     "获取弹幕成功: $normalizedBaseUrl$path",
-                    context = LogContext(domain = LogDomain.Danmaku),
+                    context = LogContext(
+                        domain = LogDomain.Danmaku,
+                        extras = mapOf(LogContext.EXTRA_REQUEST_KIND to requestKind),
+                    ),
                 )
                 DanmakuProviderResult.Success(result)
             }
@@ -158,7 +170,10 @@ internal class DandanplayCompatibleClient(
                 TAG,
                 "请求异常: $baseUrl$path",
                 e,
-                LogContext(domain = LogDomain.Danmaku),
+                LogContext(
+                    domain = LogDomain.Danmaku,
+                    extras = mapOf(LogContext.EXTRA_REQUEST_KIND to requestKind),
+                ),
             )
             DanmakuProviderResult.Error(e.message ?: "Unknown error", e)
         }

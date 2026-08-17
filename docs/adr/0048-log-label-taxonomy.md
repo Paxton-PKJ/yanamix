@@ -351,6 +351,24 @@ thumbnailUrl = episode.images.firstOrNull { it.kind == MediaImageKind.Thumbnail 
 
 `formatTimestamp` 原用纯算术 `timestamp / 3600 % 24`，**等价于恒按 UTC**——UTC+8 用户看到的时刻比系统时钟早 8 小时，与播放器时钟等界面对不上，排查时易误判事件先后。项目本就有 `Instant.formatLocalDateTime()`（`platform/api/system`，JVM `ZoneId.systemDefault()`），只是没被用上；新增同机制的 `formatLocalTimeOfDay(epochMillis)` 供日志时间列使用，保持 `HH:mm:ss.SSS` 格式不变（日志只存 2000 条、跨日极少，不加日期以免加宽时间列）。换算失败回退裸 epoch 数值，不伪造一个看似正常却错误的时刻。
 
+### 21. 请求子节点折叠态改显「用途 · 主机 → 状态码」（配对≠可读）
+
+用户在决策 20d 落地后仍报「弹幕日志网络请求没有对应」，指向截图最顶那条孤立的 401。
+
+复核发现**配对已经成立**：新增 `DandanplayCompatibleRequestGroupingTest` 直接断言 401 路径的 HTTP 日志与业务日志共享同一 `requestId`（RecordingLogger 在 `log()` 内同步读 `currentRequestId()`，与 `StorageBackedLogger` 同一取法，故覆盖真实注入路径），三例全绿；用截图场景跑 `buildLogTree` 打印树形，两条确实同属一个请求子节点。截图时间显示为 `00:27`（本地）而非 UTC，也印证运行的是含决策 20 的构建。
+
+真正的问题在**渲染**：与 401 配对的业务日志在**折叠的**子节点内，界面上看不见；而折叠态摘要是 `GET <完整URL> → 401`，长 URL 撑满整行，「哪个源、在做什么」只能从域名与 `/api/v2/bangumi/7038678` 这类路径里辨认。一次自动匹配并发十余条请求，逐条展开才能分辨谁是谁——于是**配对成立、观感依旧「对不上」**。
+
+这是决策 20d 的取舍留下的：当时让摘要只取传输层条目（避免被业务日志文本顶掉），代价是丢掉了业务日志携带的语义。两者本可并存。
+
+决策：新增 `EXTRA_REQUEST_KIND`（稳定 key，非文案），由发起请求的客户端写入业务日志的 extras；`buildRequestGroup` 取组内首个非空得到它（**这一步正依赖 20d 的配对**——传输层日志在另一模块发出、读不到调用方的用途），并从传输日志 URL 解析 `host`。折叠态摘要遂渲染为「搜索番剧 · dm.wodenas.xin → 401」，展开态仍显示完整 URL（排查需要）。
+
+取 key 而非直接写文案：用途是用户可见文本，须走 `localizedAppText`（AGENTS 全局 i18n 前提），故数据层只存 key、文案在展示侧解析（同 `EXTRA_IMAGE_KIND` / 页面标识范式）。未知 key 按原样返回而非吞成空，与 `logPageLabel` 同一取舍。
+
+弹幕三个端点各给一个 key（`danmaku.search` / `danmaku.bangumi` / `danmaku.comment`）。未接入的调用方（Emby 等）`requestKind` 为 null，折叠态退回完整 URL 摘要，**行为零变化**——这也是把它做成可选 extras 而非必填字段的理由。
+
+**方法论记录**：本轮用户的报告与代码事实不符（配对已成立），若按报告字面去"修配对"会白改一轮。先写测试断言 requestId 一致、再用真实场景打印树形，才定位到问题在渲染层。**表象是「对不上」，成因可以是配对断裂，也可以是配对成立但不可读**——两者的修法完全不同。
+
 ## 未纳入本轮
 
 - `LogStorage.readLogsByTag` 无调用方，未清理。

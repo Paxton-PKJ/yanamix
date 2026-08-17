@@ -185,5 +185,28 @@ data class LogContext(
 
         /** [EXTRA_IMAGE_SOURCE] 值：真正走了网络下载；其余取值均属缓存系。 */
         const val IMAGE_SOURCE_NETWORK = "NETWORK"
+
+        /**
+         * [extras] 键：本次请求的**用途标识**（稳定 key，非文案），由发起该请求的客户端写入，供日志
+         * 查看器把请求子节点的折叠态摘要渲染成「用途 · 主机 → 状态码」而非一整条裸 URL。
+         *
+         * 为什么需要：折叠态原先只显示 `GET <完整URL> → <码>`，长 URL 撑满整行，而「这条请求在做什么」
+         * 只能从路径里辨认（`/api/v2/bangumi/7038678` 之类几乎不可读）。一次弹幕自动匹配会并发十余条
+         * 请求，逐条展开才能判断谁是谁——请求与其业务结果虽已配对在同一子节点内，观感上仍像「对不上」。
+         *
+         * 取稳定 key 而非直接写文案：用途是用户可见文本，须走 localizedAppText（AGENTS 全局 i18n 前提），
+         * 故数据层只存 key、文案在展示侧解析（与 [EXTRA_IMAGE_KIND] / 页面标识同一范式）。
+         * 未写入时查看器回退到原 URL 摘要，故对既有调用点零影响。
+         */
+        const val EXTRA_REQUEST_KIND = "request.kind"
+
+        /** [EXTRA_REQUEST_KIND] 值：按关键词搜索番剧。 */
+        const val REQUEST_KIND_DANMAKU_SEARCH = "danmaku.search"
+
+        /** [EXTRA_REQUEST_KIND] 值：拉取番剧的分集列表。 */
+        const val REQUEST_KIND_DANMAKU_BANGUMI = "danmaku.bangumi"
+
+        /** [EXTRA_REQUEST_KIND] 值：拉取某一集的弹幕内容。 */
+        const val REQUEST_KIND_DANMAKU_COMMENT = "danmaku.comment"
     }
 }

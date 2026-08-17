@@ -355,13 +355,35 @@ private fun buildRequestGroup(requestId: String, entries: List<LogEntry>): Reque
     val requestIdentity = firstMessage.substringBeforeLast(" → ", firstMessage)
     val finalStatus = summarySource.lastOrNull()?.message?.trim()?.substringAfterLast(" → ", "")?.takeIf { it.isNotBlank() }
     val summary = if (finalStatus != null) "$requestIdentity → $finalStatus" else firstMessage
+    // 请求用途（稳定 key）：由发起方写在业务日志的 extras 上，传输层日志读不到它（在另一处发出），
+    // 故取组内首个非空——业务与 HTTP 配对进同组（决策 20d）之后这一步才可行。展示层据此把摘要渲染成
+    // 「搜索番剧 · host → 401」，取代难以辨认的裸 URL（决策 21）。未写入时为 null，摘要保持原样。
+    val requestKind = ordered.firstNotNullOfOrNull {
+        it.context?.extras?.get(LogContext.EXTRA_REQUEST_KIND)
+    }
     return RequestGroup(
         requestId = requestId,
         entries = ordered,
         maxLevel = ordered.maxOf { it.level },
         summary = summary,
         transportCount = transportCount,
+        requestKind = requestKind,
+        host = summarySource.firstOrNull()?.message?.let(::extractHost),
+        finalStatus = finalStatus,
     )
+}
+
+/**
+ * 从 `METHOD https://host/path?query → status` 形态的 message 中取出主机名。
+ *
+ * 用于折叠态摘要的「用途 · 主机」渲染：主机是区分「哪个弹幕源」的现成信息（一次自动匹配会并发访问
+ * 多个源），而完整 URL 太长、路径里的数字 ID 不可读。取不出时返回 null，展示层退回完整 message。
+ */
+private fun extractHost(message: String): String? {
+    val schemeIndex = message.indexOf("://")
+    if (schemeIndex < 0) return null
+    val afterScheme = message.substring(schemeIndex + 3)
+    return afterScheme.takeWhile { it != '/' && it != ' ' && it != '?' }.takeIf { it.isNotBlank() }
 }
 
 /** 顶层节点：一次业务操作，或一条无 trace 的独立日志。 */
@@ -424,6 +446,15 @@ data class RequestGroup(
     val summary: String,
     /** 传输层条目数 = 真实网络跳数（>1 即发生了重定向）。不等于 [entries] 大小，见 buildRequestGroup。 */
     val transportCount: Int = 0,
+    /**
+     * 请求用途的稳定 key（如 [LogContext.REQUEST_KIND_DANMAKU_SEARCH]），由发起方写入 extras。
+     * 展示层映射为本地化文案后与 [host] 组成折叠态摘要；为 null 时退回 [summary]（完整 URL）。
+     */
+    val requestKind: String? = null,
+    /** 请求目标主机（从传输日志的 URL 解析），用于在摘要里区分「哪个源/服务器」。 */
+    val host: String? = null,
+    /** 本请求的最终状态码文本；无传输日志（如图片缓存命中）或解析不出时为 null。 */
+    val finalStatus: String? = null,
 )
 
 sealed interface LogViewerUiState {

@@ -3,6 +3,7 @@ package me.paxton.yanamix.feature.logviewer
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNull
+import kotlin.test.assertTrue
 import me.paxton.yanamix.platform.api.logging.LogContext
 import me.paxton.yanamix.platform.api.logging.LogDomain
 import me.paxton.yanamix.platform.api.logging.LogEntry
@@ -404,6 +405,61 @@ class BuildLogTreeTest {
         assertEquals(0, operation.imageSourceSummary?.networkCount)
         // 取消条目带 domain 且无 HTTP 状态码/来源，故判为业务层而非传输层（它并未收发网络）。
         assertEquals(LogLayer.Business, cancelled.deriveLayer())
+    }
+
+    @Test
+    fun requestGroupCarriesKindAndHostForReadableCollapsedSummary() {
+        // 决策 21：配对成立后仍需「一眼看出这条请求在做什么」。一次弹幕自动匹配并发十余条请求，折叠态
+        // 若都是撑满整行的裸 URL，用途只能从 `/api/v2/bangumi/7038678` 这类路径辨认，观感上仍像「对不上」。
+        // 故请求组暴露 requestKind（发起方写在业务日志 extras）+ host（从传输日志 URL 解析）+ finalStatus，
+        // 由展示层拼成「搜索番剧 · dm.wodenas.xin → 401」。
+        val httpEntry = LogEntry(
+            timestamp = 1_000L,
+            level = LogLevel.Warning,
+            tag = "DandanplayCompatibleClient",
+            message = "GET https://dm.wodenas.xin/xiatianembydm/api/v2/search/anime?keyword=%E5%89%91 → 401",
+            context = LogContext(extras = mapOf(LogContext.EXTRA_HTTP_STATUS to "401")),
+            traceId = "auto-match",
+            requestId = "req-a",
+        )
+        val businessEntry = LogEntry(
+            timestamp = 1_001L,
+            level = LogLevel.Warning,
+            tag = "DandanplayCompatibleClient",
+            message = "请求失败: https://dm.wodenas.xin/xiatianembydm/api/v2/search/anime -> HTTP 401",
+            context = LogContext(
+                domain = LogDomain.Danmaku,
+                extras = mapOf(LogContext.EXTRA_REQUEST_KIND to LogContext.REQUEST_KIND_DANMAKU_SEARCH),
+            ),
+            traceId = "auto-match",
+            requestId = "req-a",
+        )
+
+        val group = assertSingleOperation(buildLogTree(listOf(httpEntry, businessEntry)))
+            .children.filterIsInstance<OperationChild.Request>().single().group
+
+        // 用途 key 从业务日志冒泡（传输日志读不到它——在另一处发出）。
+        assertEquals(LogContext.REQUEST_KIND_DANMAKU_SEARCH, group.requestKind)
+        // 主机名从传输日志的 URL 解析，用于区分「哪个弹幕源」。
+        assertEquals("dm.wodenas.xin", group.host)
+        assertEquals("401", group.finalStatus)
+        // 完整 URL 摘要仍保留，供展开态显示（排查需要完整地址）。
+        assertTrue(group.summary.contains("dm.wodenas.xin/xiatianembydm/api/v2/search/anime"), group.summary)
+    }
+
+    @Test
+    fun requestGroupWithoutKindKeepsUrlSummary() {
+        // 未接入用途标识的请求（Emby 等）：requestKind 为 null，展示层退回完整 URL 摘要，行为不变。
+        val logs = listOf(
+            httpLog(timestamp = 1_000L, status = "200"),
+            businessLog(timestamp = 900L, operation = "浏览媒体内容", serverName = null),
+        )
+
+        val group = assertSingleOperation(buildLogTree(logs))
+            .children.filterIsInstance<OperationChild.Request>().single().group
+
+        assertNull(group.requestKind)
+        assertEquals("example.test", group.host)
     }
 
     private fun assertSingleOperation(nodes: List<LogNode>): LogNode.Operation {

@@ -384,8 +384,24 @@ private fun RequestGroupCard(
                 // 不再挂「请求」chip（ADR-0048）：它不携带新信息（展开箭头 + 等宽的 `METHOD url → status`
                 // 已充分表明这是一次请求），且原先与服务器名 chip 同为 secondaryContainer，语义无关却
                 // 不可区分——正是本次要消除的撞色。
+                //
+                // 折叠态优先显示「用途 · 主机 → 状态码」（决策 21）：一次弹幕自动匹配会并发十余条请求，
+                // 原先各行都是撑满整行的裸 URL，「这条在做什么」只能从 `/api/v2/bangumi/7038678` 这类
+                // 路径里辨认——即便请求与其业务结果已配对在同一子节点内，观感上仍像「对不上」。
+                // 展开后仍显示完整 URL（排查需要）。无用途标识的请求（Emby 等未接入方）折叠态也退回
+                // 完整 URL，行为不变。
+                val kindLabel = group.requestKind?.let { requestKindLabel(it) }
+                val collapsedSummary = if (kindLabel != null) {
+                    buildString {
+                        append(kindLabel)
+                        group.host?.let { append(" · ").append(it) }
+                        group.finalStatus?.let { append(" → ").append(it) }
+                    }
+                } else {
+                    group.summary
+                }
                 Text(
-                    text = group.summary,
+                    text = if (expanded) group.summary else collapsedSummary,
                     style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
                     color = MaterialTheme.colorScheme.onSurface,
                     maxLines = if (expanded) Int.MAX_VALUE else 1,
@@ -605,6 +621,20 @@ private val LogLayer.label: String
         LogLayer.Cache -> localizedAppText("缓存", "Cache")
         LogLayer.Transport -> localizedAppText("传输", "Transport")
     }
+
+/**
+ * 请求用途文案：数据层只存稳定 key（[LogContext.EXTRA_REQUEST_KIND]），文案在此唯一映射
+ * （AGENTS：新增用户可见文本须走 i18n）。
+ *
+ * 未知 key 按原样返回而非吞成空——与 `logPageLabel` 同一取舍：新增用途若忘记补映射，露出内部 key
+ * 能被一眼发现，吞掉则会静默混作一团。
+ */
+private fun requestKindLabel(kind: String): String = when (kind) {
+    LogContext.REQUEST_KIND_DANMAKU_SEARCH -> localizedAppText("搜索番剧", "Search anime")
+    LogContext.REQUEST_KIND_DANMAKU_BANGUMI -> localizedAppText("取分集列表", "Fetch episodes")
+    LogContext.REQUEST_KIND_DANMAKU_COMMENT -> localizedAppText("取弹幕内容", "Fetch danmaku")
+    else -> kind
+}
 
 /**
  * HTTP 状态码着色：2xx 绿、3xx 橙、4xx/5xx 错误色。
