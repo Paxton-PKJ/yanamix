@@ -7,6 +7,7 @@ import io.ktor.client.plugins.contentnegotiation.ContentNegotiation
 import io.ktor.client.plugins.plugin
 import io.ktor.client.request.get
 import io.ktor.client.request.headers
+import io.ktor.client.statement.HttpResponse
 import io.ktor.http.isSuccess
 import io.ktor.serialization.kotlinx.json.json
 import kotlinx.serialization.json.Json
@@ -86,8 +87,23 @@ internal class DandanplayClient(
     // 加载弹幕 / 查询弹幕数量）提供操作名。理由：execute 是通用取数入口，服务搜索/拉取多种目的，它
     // 无从知道本次的业务意图；此前统一写「获取弹幕」，与上层的操作名在同一 trace 内并存，而节点标题
     // 取组内首个非空 operation，导致标题在两者之间漂移（同 ADR-0048 决策 4 对传输层的处理）。
-    private suspend inline fun <reified T> execute(path: String): DanmakuProviderResult<T> {
-        return try {
+    //
+    // 拆成 inline 壳 + 非 inline 实体（沿用 EmbyHttpClient.send/execute 的既有范式）：body<T>() 需要
+    // reified T，而 withNewRequest 的 lambda 非 inline，直接在其内调用会报「Cannot use 'T' as reified
+    // type parameter」。把解析动作作为 parse lambda 传入即可绕开。
+    private suspend inline fun <reified T> execute(path: String): DanmakuProviderResult<T> =
+        executeLogged(path) { response -> response.body<T>() }
+
+    // 整体包在 withNewRequest 内（含业务日志与解析）：使「HTTP 收发 + 本次取数结果」同属一个请求子节点，
+    // 折叠态一行即完整故事。此前只包 ktorClient.get()，业务日志落在操作节点层、HTTP 落在子节点层，并发时
+    // 两批各自扎堆、按时间戳交织后无从配对（用户实测「网络请求和应用操作日志对不上」）。业务日志带
+    // domain 故不会被 deriveLayer 误判为传输层（见 LogViewerStateHolder.deriveLayer）。
+    @PublishedApi
+    internal suspend fun <T> executeLogged(
+        path: String,
+        parse: suspend (HttpResponse) -> T,
+    ): DanmakuProviderResult<T> = withNewRequest {
+        try {
             val appId = tokenStore.read(TOKEN_KEY_APP_ID) ?: ""
             val appSecret = tokenStore.read(TOKEN_KEY_APP_SECRET) ?: ""
             val timestamp = currentTimeSeconds()
@@ -101,19 +117,12 @@ internal class DandanplayClient(
                 )
             }
 
-            // 只把网络调用包进 withNewRequest（对齐 DandanplayCompatibleClient）：HttpSend 拦截器在
-            // get() 内触发，其 HTTP 日志据此拿到 requestId、聚成一个请求子节点。此前整个 try 块都在
-            // withNewRequest 内，业务日志因而也带上 requestId，被 deriveLayer 误判为「传输」层，并让
-            // 「N 跳」把业务日志算成网络跳数（一次成功 fetch 显示「2 跳」，实际只跳一次——与 ADR-0048
-            // 决策 10 修掉的图片假跳数同一类）。
-            val response = withNewRequest {
-                ktorClient.get("$baseUrl$path") {
-                    headers {
-                        if (appId.isNotEmpty()) {
-                            append("X-AppId", appId)
-                            append("X-Timestamp", timestamp.toString())
-                            append("X-Signature", DandanplaySignature.sign(appId, appSecret, timestamp, path.substringBefore("?")))
-                        }
+            val response = ktorClient.get("$baseUrl$path") {
+                headers {
+                    if (appId.isNotEmpty()) {
+                        append("X-AppId", appId)
+                        append("X-Timestamp", timestamp.toString())
+                        append("X-Signature", DandanplaySignature.sign(appId, appSecret, timestamp, path.substringBefore("?")))
                     }
                 }
             }
@@ -127,7 +136,7 @@ internal class DandanplayClient(
                 )
                 DanmakuProviderResult.Error("HTTP ${response.status.value}")
             } else {
-                val result = response.body<T>()
+                val result = parse(response)
                 logger?.log(
                     AppLogLevel.Debug,
                     TAG,

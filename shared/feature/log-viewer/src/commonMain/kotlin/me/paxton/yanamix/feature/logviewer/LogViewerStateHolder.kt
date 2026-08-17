@@ -158,6 +158,11 @@ enum class LogLayer {
  * Coil 拦截器写在 `withNewRequest {}` **内部**，故同时带 requestId 与
  * [LogContext.EXTRA_IMAGE_SOURCE]。它实际回答的是「数据从哪来」而非「网络收发了什么」——
  * 缓存命中时根本没走网络，判成传输层会与内容自相矛盾。故缓存信号优先。
+ *
+ * `domain` 非空同样优先于 requestId：**传输层从不写 domain**（ADR-0048 决策 2——同一 HTTP 客户端服务
+ * 多个域，填任何单一值都会矛盾），故「带 domain」是「这是业务日志」的确定信号。此判据使业务日志可以
+ * 安全地写在 `withNewRequest` 内——弹幕客户端正是如此（把取数结果与其 HTTP 收发聚成一个自解释的请求
+ * 子节点，见决策 19e），若仅按 requestId 判定，它们会被误标为「传输」。
  */
 internal fun LogEntry.deriveLayer(): LogLayer {
     val extras = context?.extras
@@ -165,6 +170,10 @@ internal fun LogEntry.deriveLayer(): LogLayer {
         extras != null &&
             (extras.containsKey(LogContext.EXTRA_CACHE_RESULT) ||
                 extras.containsKey(LogContext.EXTRA_IMAGE_SOURCE)) -> LogLayer.Cache
+        // 带 HTTP 状态码即传输层自身的收发日志，须先于 domain 判定——图片传输日志无 domain，
+        // 但其他传输日志将来若带上 domain 也不应被误判为业务。
+        extras?.containsKey(LogContext.EXTRA_HTTP_STATUS) == true -> LogLayer.Transport
+        context?.domain != null -> LogLayer.Business
         requestId != null -> LogLayer.Transport
         else -> LogLayer.Business
     }
@@ -334,12 +343,17 @@ private fun buildRequestGroup(requestId: String, entries: List<LogEntry>): Reque
     val ordered = entries.sortedBy { it.timestamp }
     // 传输层条目数 = 真实网络跳数。图片请求子节点内除 HTTP 日志外还有一条 ImageLoader 结果日志（缓存层），
     // 故不能用 entries.size 当跳数——缓存命中时它为 1（仅结果日志、零次网络），走网络时为 2。
-    val transportCount = ordered.count { it.deriveLayer() == LogLayer.Transport }
-    // 折叠态摘要取「首跳的方法+URL（请求身份）+ 末跳的状态码（最终结果）」：折叠时一眼看到请求去向与最终结果，
-    // 展开后逐跳（含中间 307）仍可见。首跳 message 通常形如 "GET https://origin/... → 307"，取 "→" 前作请求身份。
-    val firstMessage = ordered.firstOrNull()?.message?.trim().orEmpty()
+    val transportLogs = ordered.filter { it.deriveLayer() == LogLayer.Transport }
+    val transportCount = transportLogs.size
+    // 折叠态摘要只取**传输层**条目：请求组内现在可能同时含业务日志（弹幕客户端把取数结果写在
+    // withNewRequest 内，使「HTTP 收发 + 结果」聚成一个自解释子节点，见 ADR-0048 决策 19e）。若按
+    // 全部条目取首末，摘要会变成业务日志的文本（如「获取弹幕成功: /api/...」），丢掉请求去向与状态码。
+    // 无传输条目时（图片缓存命中，零次网络）回退到首条业务/缓存日志，其 message 本身已自解释
+    // （形如 `Images/Primary → MEMORY_CACHE`）。
+    val summarySource = transportLogs.ifEmpty { ordered }
+    val firstMessage = summarySource.firstOrNull()?.message?.trim().orEmpty()
     val requestIdentity = firstMessage.substringBeforeLast(" → ", firstMessage)
-    val finalStatus = ordered.lastOrNull()?.message?.trim()?.substringAfterLast(" → ", "")?.takeIf { it.isNotBlank() }
+    val finalStatus = summarySource.lastOrNull()?.message?.trim()?.substringAfterLast(" → ", "")?.takeIf { it.isNotBlank() }
     val summary = if (finalStatus != null) "$requestIdentity → $finalStatus" else firstMessage
     return RequestGroup(
         requestId = requestId,

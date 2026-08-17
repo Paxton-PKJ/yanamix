@@ -4,6 +4,7 @@ import coil3.intercept.Interceptor
 import coil3.request.ErrorResult
 import coil3.request.ImageResult
 import coil3.request.SuccessResult
+import kotlin.coroutines.cancellation.CancellationException
 import me.paxton.yanamix.platform.api.logging.AppLogger
 import me.paxton.yanamix.platform.api.logging.LogContext
 import me.paxton.yanamix.platform.api.logging.LogDomain
@@ -39,9 +40,10 @@ import me.paxton.yanamix.ui.foundation.image.imageLogPage
  * 彻底不可恢复（只见一堆「加载图片」再一堆「→ MEMORY_CACHE」，无从知道哪条对哪条）。合并为一条后，
  * 请求子节点折叠态摘要即 `Images/Primary → MEMORY_CACHE`，一行就是完整故事。
  *
- * 取舍：被 Coil 取消的请求（滚动时离屏图片，`chain.proceed()` 抛 CancellationException）不再留下任何
- * 日志，「发起 N 次、完成 M 次」的 churn 量因此不可见。这是有意的——取消是高频噪声（滚动一次数十条），
- * 会挤占 2000 条环形缓冲并淹没业务日志，而当前尚无日志导出通道可供其分流。需要该信号时再单独设计。
+ * 取消也记录（每张图仍只一条）：Coil 在滚动离屏 / 关闭选集抽屉 / 切集时取消在途请求，属正常应用行为，
+ * 不因「是噪声」而丢弃——丢弃会让「发起 N 次、完成 M 次」的 churn 量彻底不可见。级别用 Verbose 以便按
+ * 级别过滤；不写 [LogContext.EXTRA_IMAGE_SOURCE]（取消无数据来源，计入来源汇总会虚增分母）。
+ * 此处修正 ADR-0048 决策 9 原先「取消不记录」的取舍。
  *
  * 标签（ADR-0048）：域为 [LogDomain.Image]；层由日志查看器派生——成功日志带
  * [LogContext.EXTRA_IMAGE_SOURCE] 故判为缓存层（它回答「数据从哪来」），失败日志无来源可言、按
@@ -64,12 +66,40 @@ internal class ImageLoadLoggingInterceptor(
         return withPageScope(page) {
             withTraceId(groupTraceId(page, kind)) {
                 withNewRequest {
-                    val result = chain.proceed()
+                    // 取消照常记录（用户明确要求）：Coil 在滚动离屏 / 关闭选集抽屉 / 切集时取消在途请求，
+                    // 属正常应用行为，不应因「是噪声」而丢弃——丢弃会让「发起 N 次、完成 M 次」的 churn
+                    // 量彻底不可见。此处修正 ADR-0048 决策 9「取消不记录」的取舍。
+                    //
+                    // 级别用 Verbose 且不写 EXTRA_IMAGE_SOURCE：取消没有数据来源，故不计入「缓存 N ·
+                    // 网络 M」汇总（计入会虚增分母）。取消量大，须能按级别过滤而不淹没业务日志。
+                    val result = try {
+                        chain.proceed()
+                    } catch (cancellation: CancellationException) {
+                        logCancelled(page, kind)
+                        throw cancellation
+                    }
                     logResult(page, kind, result)
                     result
                 }
             }
         }
+    }
+
+    // 取消日志：与结果日志同为「每张图一条」，携带页面/类型以落进正确的图片节点。
+    private fun logCancelled(page: String, kind: String) {
+        logger.log(
+            LogLevel.Verbose,
+            tag = imageLoadLogTag,
+            message = "$kind → 已取消",
+            context = LogContext(
+                domain = LogDomain.Image,
+                operation = imageLoadLogOperation,
+                extras = mapOf(
+                    LogContext.EXTRA_IMAGE_PAGE to page,
+                    LogContext.EXTRA_IMAGE_KIND to kind,
+                ),
+            ),
+        )
     }
 
     // 页面与类型写在**结果**日志上：合并为单条后它是这张图唯一的日志，归组所需的 extras 必须由它携带

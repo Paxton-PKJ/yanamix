@@ -48,6 +48,7 @@ import me.paxton.yanamix.platform.api.logging.LogContext
 import me.paxton.yanamix.platform.api.logging.LogDomain
 import me.paxton.yanamix.platform.api.logging.LogEntry
 import me.paxton.yanamix.platform.api.logging.LogLevel
+import me.paxton.yanamix.platform.api.system.formatLocalTimeOfDay
 import me.paxton.yanamix.ui.foundation.component.YanamixDialog
 import me.paxton.yanamix.ui.foundation.component.YanamixDialogActions
 import me.paxton.yanamix.ui.foundation.i18n.localizedAppText
@@ -680,12 +681,15 @@ private val LogLevel.color: Color
         LogLevel.Error -> MaterialTheme.colorScheme.error
     }
 
-private fun formatTimestamp(timestamp: Long): String {
-    // 使用简单的时间格式化，避免依赖 Java 平台特定 API
-    val seconds = timestamp / 1000
-    val millis = timestamp % 1000
-    val hours = (seconds / 3600) % 24
-    val minutes = (seconds / 60) % 60
-    val secs = seconds % 60
-    return String.format("%02d:%02d:%02d.%03d", hours, minutes, secs, millis)
-}
+/**
+ * 日志时间列：按**系统时区**显示「时:分:秒.毫秒」。
+ *
+ * 原实现用纯算术 `timestamp / 3600 % 24` 取模，等价于恒按 UTC 显示——用户在 UTC+8 看到的时间比系统
+ * 时钟早 8 小时，与播放器时钟等其它界面对不上，也容易在排查时误判事件先后。改用平台时区换算
+ * （[formatLocalTimeOfDay]，JVM `ZoneId.systemDefault()`）。
+ *
+ * 平台换算失败时回退到原始 epoch 毫秒数值：宁可显示一个明显异常的裸数字，也不伪造一个看似正常
+ * 却错误的时刻。
+ */
+private fun formatTimestamp(timestamp: Long): String =
+    formatLocalTimeOfDay(timestamp) ?: timestamp.toString()

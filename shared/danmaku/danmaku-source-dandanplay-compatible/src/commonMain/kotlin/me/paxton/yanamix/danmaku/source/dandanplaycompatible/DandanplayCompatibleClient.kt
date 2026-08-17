@@ -9,6 +9,7 @@ import io.ktor.client.plugins.plugin
 import io.ktor.client.request.HttpRequestBuilder
 import io.ktor.client.request.get
 import io.ktor.client.request.parameter
+import io.ktor.client.statement.HttpResponse
 import io.ktor.http.isSuccess
 import io.ktor.serialization.kotlinx.json.json
 import kotlinx.serialization.json.Json
@@ -101,23 +102,36 @@ internal class DandanplayCompatibleClient(
     // 通用取数入口，服务 search/bangumi/comment 多种目的，无从知道本次业务意图；此前统一写「获取弹幕」，
     // 与上层操作名在同一 trace 内并存，而节点标题取组内首个非空 operation，标题遂在两者间漂移
     // （同 ADR-0048 决策 4 对传输层的处理）。
+    //
+    // 拆成 inline 壳 + 非 inline 实体（沿用 EmbyHttpClient.send/execute 的既有范式）：body<T>() 需要
+    // reified T，而 withNewRequest 的 lambda 非 inline，直接在其内调用会报「Cannot use 'T' as reified
+    // type parameter」。把解析动作作为 parse lambda 传入即可绕开——lambda 在调用点被 inline，T 此时是具体类型。
     private suspend inline fun <reified T> execute(
         baseUrl: String,
         path: String,
         crossinline requestConfig: HttpRequestBuilder.() -> Unit = {},
-    ): DanmakuProviderResult<T> {
-        return try {
-            // 仅去尾斜杠规范化（ADR-0032）：不智能剥离用户多填的路径，填错由日志暴露真实原因。
-            val normalizedBaseUrl = baseUrl.trimEnd('/')
-            // 仅把网络调用包进 withNewRequest：HttpSend 拦截器在 get() 内触发，其 HTTP 日志据此拿到
-            // requestId 聚成一个请求子节点。body<T>() 用到 reified T，不能放进 withNewRequest 的非 inline
-            // lambda（会报 "Cannot use 'T' as reified type parameter"），故解析与业务日志留在外层——它们
-            // 仍带 traceId 归到操作节点，与 Emby 业务日志为操作级 ownLogs 的处理一致。
-            val response = withNewRequest {
-                ktorClient.get("$normalizedBaseUrl$path") {
-                    requestConfig()
-                }
-            }
+    ): DanmakuProviderResult<T> = executeLogged(
+        baseUrl = baseUrl,
+        path = path,
+        configure = { requestConfig() },
+        parse = { response -> response.body<T>() },
+    )
+
+    // 整体包在 withNewRequest 内（含业务日志与解析）：使「HTTP 收发 + 本次取数结果」同属一个请求子节点，
+    // 折叠态一行即完整故事。此前只包 ktorClient.get()，业务日志落在操作节点层、HTTP 落在子节点层，多源
+    // fan-out 并发时两批各自扎堆、按时间戳交织后无从配对（用户实测「网络请求和应用操作日志对不上」）。
+    // 这与 ADR-0048 决策 9 合并图片双条日志是同一取向：让单个子节点自解释。
+    @PublishedApi
+    internal suspend fun <T> executeLogged(
+        baseUrl: String,
+        path: String,
+        configure: HttpRequestBuilder.() -> Unit,
+        parse: suspend (HttpResponse) -> T,
+    ): DanmakuProviderResult<T> = withNewRequest {
+        // 仅去尾斜杠规范化（ADR-0032）：不智能剥离用户多填的路径，填错由日志暴露真实原因。
+        val normalizedBaseUrl = baseUrl.trimEnd('/')
+        try {
+            val response = ktorClient.get("$normalizedBaseUrl$path") { configure() }
             if (!response.status.isSuccess()) {
                 logger?.log(
                     AppLogLevel.Warning,
@@ -127,7 +141,7 @@ internal class DandanplayCompatibleClient(
                 )
                 DanmakuProviderResult.Error("HTTP ${response.status.value}")
             } else {
-                val result = response.body<T>()
+                val result = parse(response)
                 logger?.log(
                     AppLogLevel.Debug,
                     TAG,

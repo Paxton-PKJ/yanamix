@@ -3,6 +3,7 @@ package me.paxton.yanamix.appshell.image
 import io.ktor.client.HttpClient
 import io.ktor.client.plugins.HttpSend
 import io.ktor.client.plugins.plugin
+import kotlin.coroutines.cancellation.CancellationException
 import me.paxton.yanamix.data.image.ServerTokenResolver
 import me.paxton.yanamix.platform.api.logging.AppLogger
 import me.paxton.yanamix.platform.api.logging.LogContext
@@ -44,6 +45,19 @@ fun createImageHttpClient(
         // Warning 后原样抛出，不吞异常、不改变 Coil 的失败与重试行为（与 EmbyHttpClient 同策略）。
         val call = try {
             execute(request)
+        } catch (cancellation: CancellationException) {
+            // 取消**必须与失败分开**：Coil 在关闭选集抽屉 / 切集 / 滚动离屏时会取消在途请求，这是正常
+            // 应用行为。此前与失败共用一个 catch(Throwable)，于是取消被记成
+            // 「请求失败: rememberCoroutineScope left the composition」——把正常行为报成错误，且违反
+            // AGENTS「区分用户取消 / 网络失败」。级别用 Verbose：取消量大（滚动一次数十条），须能按
+            // 级别过滤掉而不淹没真实失败；文案明确写「已取消」。原样抛出，不改 Coil 行为。
+            logger.log(
+                LogLevel.Verbose,
+                tag = imageHttpLogTag,
+                message = "${request.method.value} $url → 已取消",
+                context = LogContext(),
+            )
+            throw cancellation
         } catch (error: Throwable) {
             logger.log(
                 LogLevel.Warning,

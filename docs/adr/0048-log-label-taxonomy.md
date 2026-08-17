@@ -294,6 +294,63 @@ val request = remember(identity, ready.httpHeaders, transitionPolicy, requestMod
 
 回归测试：`danmakuBusinessLogOutsideRequestScopeIsBusinessLayerAndNotAHop`（层判定 + 跳数 + 标题不被 client 污染）、`DanmakuUseCaseTest` 三例锁定手动路径操作名（含早退分支）。已实证 `countDanmaku_logsCountOperationDistinctFromLoad` 能捕获回归——把操作名改回与「加载弹幕」同名后该测试失败。
 
+### 20. 实机复核四修：页面归属补 prepare 路径、取消照常记录、业务日志并入请求子节点、时间按系统时区
+
+用户在详情页/播放器之间实跑，报四个问题。其中两个的表象与实际成因不同，记录以免后续重复误判。
+
+**20a：「播放器 · Images/Primary」是正确的，上一轮的判断错了。**
+
+上轮我据「播放器只有一张 logo」断定这是错标。实际 `RealPlaybackUseCase.kt:175` 有回退：
+```kotlin
+thumbnailUrl = episode.images.firstOrNull { it.kind == MediaImageKind.Thumbnail }?.url
+    ?: episode.images.firstOrNull { it.kind == MediaImageKind.Primary }?.url
+```
+播放器的**选集抽屉**为每集渲染缩略图，无 Thumb 图的集回退 Primary。20 条、同一台服务器（正在播的那台）完全符合。用户注意到「服务器都对得上」正是它与决策 17 那次真错标的判别点——那次的 URL 来自两台不同服务器。
+
+教训：判断图片日志是否错标，须先查该页面**实际会加载哪些图**（含回退路径），不能凭对页面的印象推断。
+
+**20b：取消不再记为失败，且改为照常记录（推翻决策 9 的取舍）。**
+
+实机日志里出现 8 条 `请求失败: rememberCoroutineScope left the composition`——这是关闭选集抽屉时 Coil 取消在途请求，属正常行为，却被 `EmbyImageInterceptor` 的 `catch (Throwable)` 记成 Warning「请求失败」。这违反 AGENTS「区分用户取消 / 网络失败」，且是决策 19 那轮引入传输层失败日志时留下的缺口。
+
+两处修改：
+- 传输层（`EmbyImageInterceptor`）：`CancellationException` 单独 catch，记 Verbose「已取消」后原样抛出。
+- Coil 层（`ImageLoadLoggingInterceptor`）：`chain.proceed()` 的取消也记一条 Verbose「已取消」。
+
+**决策 9 原先「取消不记录」的取舍被推翻**——用户判定取消属正常应用行为、不应丢弃，否则「发起 N 次、完成 M 次」的 churn 量不可见。取消日志**不写** `EXTRA_IMAGE_SOURCE`：它没有数据来源，计入「缓存 N · 网络 M」会虚增分母。级别用 Verbose 以便按级别过滤。
+
+**20c：页面归属漏了 `prepare()` 这条取数路径。**
+
+用户只在详情页/播放器之间切换，却出现「获取媒体详情 · 媒体库」节点。`details()` 全项目仅 `DetailsStateHolder` 与 `RealPlaybackUseCase` 调用，故这条来自后者——即 `PlayerRoute` 的 `LaunchedEffect`。它用的是**组合作用域**，不是决策 18 给弹幕控制器绑的那个 scope，故 `pageScope` 为空、展示层回退到 `domain = Library`。
+
+决策 18 声称「播放上报一处覆盖全部路径」只对**上报**成立，漏了取数。现给 `PlayerRoute` 的两个 `LaunchedEffect`（player lifecycle / media lifecycle）各包一层 `withPageScope(PlayerPageScope)`。
+
+由此得出一条通则：**凡在 Composable 里直接调用用例的 `LaunchedEffect`，都需显式绑页面归属**——`entryHolder` 只覆盖经 Holder 作用域发起的调用，覆盖层页面（播放器）连 Holder 都没有。
+
+**20d：业务日志并入请求子节点，层派生改用 `domain` 认业务。**
+
+决策 19b 把弹幕客户端的 `withNewRequest` 收窄到只包网络调用，业务日志因而留在操作节点层、HTTP 在子节点层。实机显示二者「对不上」：多源 fan-out 并发时两批各自扎堆，按时间戳交织后无从配对——与决策 9 修图片双条日志时的症状同类，只是层级换了位置。
+
+改为把业务日志与解析**一并**放进 `withNewRequest`，使「HTTP 收发 + 取数结果」聚成一个自解释的请求子节点。这要求层派生不能再只看 `requestId`，否则业务日志会被误标为「传输」（正是 19b 当初收窄的原因）。新增判据：
+
+```
+1. extras 带 cache.result / image.dataSource → 缓存
+2. extras 带 http.status                     → 传输（传输层自身的收发日志）
+3. context.domain != null                    → 业务（传输层从不写 domain，决策 2）
+4. requestId != null                         → 传输
+5. 其余                                       → 业务
+```
+
+「带 domain 即业务」成立的前提正是决策 2：传输层必须留空 domain。两条规则由此互为支撑。
+
+连带修正 `buildRequestGroup` 的折叠态摘要——改为只取传输层条目，否则摘要会被业务日志的文本顶掉（显示「获取弹幕成功: /api/...」而丢掉请求去向与状态码）；无传输条目时（图片缓存命中）回退到首条日志，其 message 本身已自解释。
+
+`reified T` 与非 inline lambda 的冲突用 `EmbyHttpClient` 既有范式解决：inline 壳 + 非 inline 实体，解析动作作 `parse` lambda 传入。
+
+**20e：日志时间按系统时区显示。**
+
+`formatTimestamp` 原用纯算术 `timestamp / 3600 % 24`，**等价于恒按 UTC**——UTC+8 用户看到的时刻比系统时钟早 8 小时，与播放器时钟等界面对不上，排查时易误判事件先后。项目本就有 `Instant.formatLocalDateTime()`（`platform/api/system`，JVM `ZoneId.systemDefault()`），只是没被用上；新增同机制的 `formatLocalTimeOfDay(epochMillis)` 供日志时间列使用，保持 `HH:mm:ss.SSS` 格式不变（日志只存 2000 条、跨日极少，不加日期以免加宽时间列）。换算失败回退裸 epoch 数值，不伪造一个看似正常却错误的时刻。
+
 ## 未纳入本轮
 
 - `LogStorage.readLogsByTag` 无调用方，未清理。

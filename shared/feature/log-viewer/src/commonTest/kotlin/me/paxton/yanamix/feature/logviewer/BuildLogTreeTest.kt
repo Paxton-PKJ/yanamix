@@ -320,13 +320,13 @@ class BuildLogTreeTest {
     }
 
     @Test
-    fun danmakuBusinessLogOutsideRequestScopeIsBusinessLayerAndNotAHop() {
-        // 回归（弹幕日志样式对齐）：弹幕源 client 原先把整个 try 块都包进 withNewRequest，业务日志因而
-        // 带上 requestId，被 deriveLayer 误判为「传输」层，并让「N 跳」把业务日志算成网络跳数——一次成功
-        // fetch 显示「2 跳」，实际只跳一次（与决策 10 修掉的图片假跳数同一类）。
+    fun danmakuBusinessLogInsideRequestScopeStaysBusinessLayerAndNotAHop() {
+        // 回归（弹幕日志错位第二修）：弹幕客户端现把业务日志**写在 withNewRequest 内**，使「HTTP 收发 +
+        // 取数结果」聚成一个自解释的请求子节点——此前二者分居操作节点层与子节点层，多源并发时各自扎堆、
+        // 按时间戳交织后无从配对（用户实测「网络请求和应用操作日志对不上」）。
         //
-        // 修复后只有 ktorClient.get() 在 withNewRequest 内，故业务日志无 requestId：判为业务层、成为操作
-        // 节点的自身日志，而请求子节点内只剩真正的传输日志、跳数为 1。
+        // 因此层派生必须靠 domain 而非 requestId 来认业务日志：传输层从不写 domain（决策 2），故「带
+        // domain」是确定信号。若仍只按 requestId 判定，这条会被误标为「传输」并虚增跳数。
         val httpEntry = LogEntry(
             timestamp = 2_000L,
             level = LogLevel.Verbose,
@@ -341,9 +341,10 @@ class BuildLogTreeTest {
             level = LogLevel.Debug,
             tag = "DandanplayClient",
             message = "获取弹幕成功: /api/v2/comment/1",
-            // client 不写 operation——操作名由用例层提供，否则会与之竞争节点标题。
+            // client 不写 operation（操作名由用例层提供），但**写 domain**——正是它使本条判为业务层。
             context = LogContext(domain = LogDomain.Danmaku),
             traceId = "danmaku-trace-1",
+            requestId = "danmaku-req-1", // ← 现在与 HTTP 同 requestId（同一请求子节点）
             pageScope = "Player",
         )
         val useCaseEntry = LogEntry(
@@ -357,17 +358,52 @@ class BuildLogTreeTest {
         )
 
         assertEquals(LogLayer.Business, businessEntry.deriveLayer())
+        assertEquals(LogLayer.Transport, httpEntry.deriveLayer())
 
         val operation = assertSingleOperation(buildLogTree(listOf(useCaseEntry, businessEntry, httpEntry)))
 
         // 标题取用例层的业务目的（client 不写 operation，故不参与竞争）。
         assertEquals("加载弹幕", operation.title)
         assertEquals("Player", operation.pageScope)
-        // 两条业务日志为操作自身日志，HTTP 单独成一个请求子节点。
-        assertEquals(2, operation.children.count { it is OperationChild.Log })
+        // 用例层日志留在操作节点层；client 业务日志与 HTTP 同属一个请求子节点。
+        assertEquals(1, operation.children.count { it is OperationChild.Log })
         val group = operation.children.filterIsInstance<OperationChild.Request>().single().group
-        // 只数传输层：1 跳（未重定向），故不显示跳数标签。此前会因业务日志同在组内而误报 2 跳。
+        assertEquals(2, group.entries.size)
+        // 只数传输层：1 跳（未重定向），不显示跳数标签。业务日志不再被算成一跳。
         assertEquals(1, group.transportCount)
+        // 摘要只取传输条目，不被业务日志的文本顶掉（否则会显示「获取弹幕成功: /api/...」、丢掉去向与状态码）。
+        assertEquals("GET https://api.dandanplay.net/api/v2/comment/1 → 200", group.summary)
+    }
+
+    @Test
+    fun cancelledImageLogIsNotCountedAsNetworkOrCacheSource() {
+        // 取消照常记录（用户要求：属正常应用行为，丢弃会让 churn 量不可见），但**不写 image.dataSource**：
+        // 取消没有数据来源，计入「缓存 N · 网络 M」会虚增分母、让「这页图是否真在重下」的判断失真。
+        val cancelled = LogEntry(
+            timestamp = 1_000L,
+            level = LogLevel.Verbose,
+            tag = "ImageLoader",
+            message = "Images/Primary → 已取消",
+            context = LogContext(
+                domain = LogDomain.Image,
+                operation = "加载图片",
+                extras = mapOf(
+                    LogContext.EXTRA_IMAGE_PAGE to "Player",
+                    LogContext.EXTRA_IMAGE_KIND to "Images/Primary",
+                ),
+            ),
+            traceId = "image-load:Player:Images/Primary",
+            requestId = "image-req-cancel",
+        )
+        val succeeded = imageLog(timestamp = 2_000L, dataSource = "DISK", page = "Player")
+
+        val operation = assertSingleOperation(buildLogTree(listOf(succeeded, cancelled)))
+
+        // 汇总只统计有来源的那一条：缓存 1 · 网络 0（取消条目不入分母）。
+        assertEquals(1, operation.imageSourceSummary?.cachedCount)
+        assertEquals(0, operation.imageSourceSummary?.networkCount)
+        // 取消条目带 domain 且无 HTTP 状态码/来源，故判为业务层而非传输层（它并未收发网络）。
+        assertEquals(LogLayer.Business, cancelled.deriveLayer())
     }
 
     private fun assertSingleOperation(nodes: List<LogNode>): LogNode.Operation {
