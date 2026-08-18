@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -32,15 +33,18 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -110,18 +114,45 @@ fun LogViewerScreen(
                     val expandedOperations = remember { mutableStateMapOf<String, Boolean>() }
                     val expandedRequests = remember { mutableStateMapOf<String, Boolean>() }
 
+                    val listState = rememberLazyListState()
+                    // 贴顶跟随：列表处于顶端时，新日志到达应让视口继续贴顶（跟着最新一条走）。
+                    //
+                    // 为什么必须显式做：新日志追加到列表**头部**（buildLogTree 按时间倒序，最新在前），而
+                    // LazyColumn 以 key 锚定「当前首个可见项」——插到它前面的内容把它往下推，视口相对那条旧项
+                    // 不动，结果是列表自己往下滚、新日志被顶到视口上方（实测压根不进入组合，完全看不见），
+                    // 与「实时追加」的语义完全相反。
+                    //
+                    // followTop 只在**用户滚动停下时**重新判定，不能直接用当前的 firstVisibleItemIndex：
+                    // 插入头部会先把该索引从 0 顶到 1（锚定旧项），等 effect 跑到时已读不出「原本贴顶」这个事实。
+                    // 以「滚动结束时是否停在顶端」为准，则插入引起的索引位移（非用户滚动）不会误清该标志。
+                    var followTop by remember { mutableStateOf(true) }
+                    LaunchedEffect(listState) {
+                        snapshotFlow { listState.isScrollInProgress }.collect { scrolling ->
+                            // 用户手动向下翻看历史时不打断他（这也是日志/聊天类列表的通行行为）；
+                            // 滑回顶端后重新开始跟随。
+                            if (!scrolling) {
+                                followTop = listState.firstVisibleItemIndex == 0 &&
+                                    listState.firstVisibleItemScrollOffset == 0
+                            }
+                        }
+                    }
+                    val topNodeKey = state.nodes.firstOrNull()?.let(::logNodeKey)
+                    LaunchedEffect(topNodeKey) {
+                        // 顶端节点换人（有更新的操作/日志插到最前）且此前正贴顶 → 继续贴顶。
+                        // 用 scrollToItem 而非 animateScrollToItem：日志可能密集到达，逐次动画会持续抖动。
+                        if (followTop) {
+                            listState.scrollToItem(0)
+                        }
+                    }
+
                     LazyColumn(
-                        modifier = Modifier.fillMaxSize(),
+                        state = listState,
+                        modifier = Modifier.fillMaxSize().testTag(LogViewerListTestTag),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         items(
                             items = state.nodes,
-                            key = { node ->
-                                when (node) {
-                                    is LogNode.Operation -> "op-${node.traceId}"
-                                    is LogNode.Standalone -> "sa-${node.entry.traceId}-${node.entry.requestId}-${node.entry.timestamp}-${node.entry.message.hashCode()}"
-                                }
-                            },
+                            key = ::logNodeKey,
                         ) { node ->
                             when (node) {
                                 is LogNode.Operation -> OperationCard(
@@ -188,6 +219,23 @@ fun LogViewerScreen(
             Text("确定要清空所有日志吗？此操作不可撤销。")
         }
     }
+}
+
+/**
+ * 日志列表的测试标签，供「贴顶跟随」相关 UI 测试驱动滚动。
+ */
+internal const val LogViewerListTestTag = "log-viewer-list"
+
+/**
+ * 列表项的稳定 key。
+ *
+ * 提取为顶层函数（原先内联在 `items(key = ...)` 里）是因为「贴顶跟随」也要用它判断顶端节点是否换了人，
+ * 两处必须同一口径——若判定用的 key 与列表用的 key 不一致，会出现「列表换了顶但不滚」或反之。
+ */
+private fun logNodeKey(node: LogNode): String = when (node) {
+    is LogNode.Operation -> "op-${node.traceId}"
+    is LogNode.Standalone ->
+        "sa-${node.entry.traceId}-${node.entry.requestId}-${node.entry.timestamp}-${node.entry.message.hashCode()}"
 }
 
 /** 操作父节点卡片：可展开查看自身业务日志与其触发的 HTTP 请求（含重定向链）。 */

@@ -1,6 +1,7 @@
 package me.paxton.yanamix.feature.logviewer
 
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -8,6 +9,8 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlin.coroutines.CoroutineContext
 import me.paxton.yanamix.platform.api.logging.LogContext
 import me.paxton.yanamix.platform.api.logging.LogDomain
 import me.paxton.yanamix.platform.api.logging.LogEntry
@@ -15,51 +18,77 @@ import me.paxton.yanamix.platform.api.logging.LogLevel
 import me.paxton.yanamix.platform.api.logging.LogStorage
 
 /**
- * 自动刷新轮询间隔（毫秒）。日志查看器可见且自动刷新开启期间，每隔该时长静默拉取一次最新日志。
+ * 连续刷新之间的最小间隔（毫秒）。日志查看器改为订阅 [LogStorage.changes] 实时追加后，用它把密集写入
+ * 合并成一次重建。
  *
- * 此为**功能性节奏参数**而非防御性限制：自动刷新按定义需要一个周期，2 秒是"近实时可见新日志"
- * 与"避免过度频繁读库"之间的平衡点。间隔仅决定刷新快慢，不会截断内容、不会让请求失败，
- * 集中为具名常量便于后续按需调整。
+ * 此为**功能性节奏参数**而非防御性限制，取代原先 2 秒轮询间隔（`AUTO_REFRESH_INTERVAL_MS`）：
+ * - 有客观依据：一条日志的到达可能改变整棵树（并入既有操作节点、改其状态码/来源汇总），故每次刷新都是
+ *   「重读全量 + `buildLogTree` 全量重建」。一次页面加载会并发数十个图片请求 → 上百条日志在数百毫秒内
+ *   涌入，逐条重建纯属浪费。
+ * - 不改变正常路径：不丢日志、不截断内容、不让任何操作失败。落在窗口内的变更信号由
+ *   `MutableSharedFlow(extraBufferCapacity = 1, DROP_OLDEST)` 合并为一条，窗口结束立即处理，
+ *   故新日志最迟在该间隔后可见。
+ * - 相对旧行为是**放宽**而非收紧：延迟上限从 2000ms 降到本值。
  */
-private const val AUTO_REFRESH_INTERVAL_MS = 2_000L
+private const val REFRESH_COALESCE_WINDOW_MS = 150L
 
 class LogViewerStateHolder(
     private val logStorage: LogStorage,
     scope: CoroutineScope,
+    /**
+     * 「读取 + 建树」这段 CPU 工作跑在哪个 dispatcher 上。默认 [Dispatchers.Default]，见 [readContent]。
+     * 可注入以便测试用 `runTest` 的调度器控制其完成时机（否则 `advanceUntilIdle` 管不到它）。
+     */
+    private val workDispatcher: CoroutineContext = Dispatchers.Default,
 ) {
     private val _state = MutableStateFlow<LogViewerUiState>(LogViewerUiState.Loading)
     val state: StateFlow<LogViewerUiState> = _state.asStateFlow()
 
-    // 自动刷新开关：默认开启，进入页面即周期性静默刷新；用户可通过顶栏按钮暂停/恢复。
+    // 实时追加开关：默认开启，进入页面即随日志写入实时刷新；用户可通过顶栏按钮暂停/恢复，
+    // 暂停后画面静止便于阅读当前内容（恢复时先补一次全量追上暂停期间的日志）。
     private val _autoRefreshEnabled = MutableStateFlow(true)
     val autoRefreshEnabled: StateFlow<Boolean> = _autoRefreshEnabled.asStateFlow()
 
     // 页面可见性：由壳层依 currentRoute 驱动（ADR-0041 可见性边界），而非绑定组合生命周期。
     // 页面被切走标签 / 被其它页覆盖时 Holder 仍存活（entryHolder 随出栈才释放），故必须显式用
-    // "是否为当前路由"这一权威信号门控轮询，避免离开日志页后仍在后台读库刷新。
+    // "是否为当前路由"这一权威信号门控订阅，避免离开日志页后仍在后台读库刷新。
+    // 独立日志窗口自建 Holder（窗口开启即置可见），故此信号不需要多订阅者计数。
     private val _visible = MutableStateFlow(false)
 
     init {
-        // 首次加载：Holder 创建时加载一次初始日志，后续通过自动刷新或手动操作更新。
+        // 首次加载：Holder 创建时加载一次初始日志，后续通过实时订阅或手动操作更新。
         // 不在 UI 组合时加载（LogViewerRoute 的 LaunchedEffect），避免切换标签回到页面时
         // 因组合重入而触发额外加载——暂停后切走再回来应保持静止画面，不应有任何加载闪烁。
         scope.launch {
             load()
         }
 
-        // 轮询宿主：唯一常驻协程跑在 Holder 自己的作用域（entryHolder 提供，随条目出栈取消），
-        // 仅当"自动刷新开启 且 页面可见"时才进入循环。任一条件变化经 collectLatest 立即取消当前循环：
-        // - 用户点暂停 → autoRefreshEnabled=false → 循环即刻停（暂停权威生效，不依赖组合时序）。
-        // - 导航离开日志页 → visible=false → 循环即刻停（后台不再刷新）。
-        // 恢复开启且回到页面时再次进入循环。将轮询移入 Holder（而非 UI 组合）后，暂停在任何导航
-        // 状态下都可靠生效——修复"离开日志页后暂停未生效、后台仍刷新"的问题。
+        // 订阅宿主：唯一常驻协程跑在 Holder 自己的作用域（entryHolder / 窗口提供，随条目出栈或窗口关闭
+        // 取消），仅当"实时追加开启 且 页面可见"时才订阅。任一条件变化经 collectLatest 立即取消当前订阅：
+        // - 用户点暂停 → autoRefreshEnabled=false → 订阅即刻断（暂停权威生效，不依赖组合时序）。
+        // - 导航离开日志页 / 关闭独立窗口 → visible=false → 订阅即刻断（后台不再刷新）。
+        // 恢复开启且回到页面时重新订阅，并先补一次全量。
         scope.launch {
             combine(_autoRefreshEnabled, _visible) { enabled, visible -> enabled && visible }
                 .collectLatest { active ->
                     if (!active) return@collectLatest
-                    while (true) {
-                        delay(AUTO_REFRESH_INTERVAL_MS)
-                        refreshSilently()
+                    // 订阅即得一次（[LogStorage.changes] 契约的一部分）：首条信号就是「补上订阅之前已有内容」
+                    // 的全量读取，此后每次变更各一条。
+                    //
+                    // 关键是不能在这里自己先调 refreshSilently() 再 collect：那样在「读完」与「订阅上」之间存在
+                    // 窗口，期间 append 发出的信号会丢（本流对新订阅者只补发最近一条，不补发窗口期内的全部），
+                    // 该条日志遂要等下一条无关日志到来才显现——空闲应用上可能就是永远不显现。
+                    logStorage.changes.collect {
+                        // 状态非 Content 时（首次加载失败留下的 Error，或仍在 Loading）走 load()：
+                        // refreshSilently 会在非 Content 态直接 return，若只调它，一次早期失败会把
+                        // 查看器永久钉在错误页上——独立窗口复用长生命周期 Holder，用户连关窗重开都救不回来。
+                        if (_state.value is LogViewerUiState.Content) {
+                            refreshSilently()
+                        } else {
+                            load()
+                        }
+                        // 合并窗口：期间的变更信号由 SharedFlow 合并成一条，醒来后立即处理。
+                        delay(REFRESH_COALESCE_WINDOW_MS)
                     }
                 }
         }
@@ -73,7 +102,10 @@ class LogViewerStateHolder(
         _autoRefreshEnabled.value = !_autoRefreshEnabled.value
     }
 
-    /** 壳层依 currentRoute 调用：日志页成为当前路由时置 true，切走 / 被覆盖时置 false。门控自动刷新轮询。 */
+    /**
+     * 可见性门控：日志页成为当前路由 / 独立日志窗口开启时置 true，切走、被覆盖或窗口关闭时置 false。
+     * 门控实时刷新订阅。
+     */
     fun setVisible(visible: Boolean) {
         _visible.value = visible
     }
@@ -81,53 +113,84 @@ class LogViewerStateHolder(
     suspend fun load() {
         _state.value = LogViewerUiState.Loading
         try {
-            val logs = logStorage.readRecentLogs(maxCount = 2000, minLevel = null)
-            val totalCount = logStorage.getLogCount()
-            _state.value = LogViewerUiState.Content(
-                nodes = buildLogTree(logs),
-                totalCount = totalCount,
-                filterLevel = null,
-            )
+            _state.value = readContent(filterLevel = null)
         } catch (e: Exception) {
             _state.value = LogViewerUiState.Error(e.message ?: "Unknown error")
         }
     }
 
     /**
-     * 静默刷新：供自动刷新周期性调用。沿用当前筛选等级重新读取日志，**不**切到 Loading 态、
-     * 也不改变筛选值，故不会闪现全屏加载指示、不会打断用户查看。仅当前处于 Content 态时生效
-     * （Loading/Error 态由 load 负责，避免自动刷新覆盖首次加载或错误提示）。读取失败保持原内容
-     * 不动——自动刷新是后台增量行为，单次失败不应把用户已看到的日志替换成错误页。
+     * 静默刷新：供实时订阅在收到 [LogStorage.changes] 信号后调用。沿用当前筛选等级重新读取日志，**不**切到
+     * Loading 态、也不改变筛选值，故不会闪现全屏加载指示、不会打断用户查看。仅当前处于 Content 态时生效
+     * （Loading/Error 态由 load 负责，避免刷新覆盖首次加载或错误提示）。读取失败保持原内容
+     * 不动——实时刷新是后台增量行为，单次失败不应把用户已看到的日志替换成错误页。
      */
     suspend fun refreshSilently() {
         val current = _state.value as? LogViewerUiState.Content ?: return
         try {
-            val logs = logStorage.readRecentLogs(maxCount = 2000, minLevel = current.filterLevel)
-            val totalCount = logStorage.getLogCount()
+            val fresh = readContent(filterLevel = current.filterLevel)
             // 再次确认仍为 Content（期间用户可能切了筛选/清空）：以最新 Content 为基准写回。
             val latest = _state.value as? LogViewerUiState.Content ?: return
-            _state.value = latest.copy(nodes = buildLogTree(logs), totalCount = totalCount)
+            _state.value = latest.copy(nodes = fresh.nodes, totalCount = fresh.totalCount)
         } catch (_: Exception) {
             // 静默失败：保留当前内容不变，等待下一轮或用户手动操作。
         }
     }
+
+    /**
+     * 读取 + 建树的唯一实现，**在 [Dispatchers.Default] 上执行**。
+     *
+     * 为什么必须切线程：Holder 的作用域派生自壳层 `rememberCoroutineScope()`，其 dispatcher 是 Compose 的
+     * apply dispatcher（桌面即 AWT EDT）。而每次刷新都要拷贝 2000 条、两级分组、逐节点排序聚合并重建整个
+     * [LogNode] 图；改为实时追加后这件事最快每 150ms 一次（旧轮询是 2 秒一次），若留在 UI 线程会直接把
+     * 「置顶看日志 + 操作主窗口」这个核心场景做成主窗口掉帧——而主窗口操作本身正是日志的来源。
+     * 同时 `readRecentLogs` 与 `append` 争同一把 mutex，持锁遍历也不应发生在 UI 线程上。
+     * 只有最终的 state 赋值留在调用方线程。
+     */
+    private suspend fun readContent(filterLevel: LogLevel?): LogViewerUiState.Content =
+        withContext(workDispatcher) {
+            val logs = logStorage.readRecentLogs(maxCount = 2000, minLevel = filterLevel)
+            val totalCount = logStorage.getLogCount()
+            LogViewerUiState.Content(
+                nodes = buildLogTree(logs),
+                totalCount = totalCount,
+                filterLevel = filterLevel,
+            )
+        }
 
     suspend fun filterByLevel(level: LogLevel?) {
         val currentState = _state.value as? LogViewerUiState.Content ?: return
         _state.value = currentState.copy(filterLevel = level)
 
         try {
-            val logs = logStorage.readRecentLogs(maxCount = 2000, minLevel = level)
-            _state.value = (_state.value as LogViewerUiState.Content).copy(nodes = buildLogTree(logs))
+            val fresh = readContent(filterLevel = level)
+            // 用 `as?` 而非 `as`：readContent 会挂起（切到 workDispatcher），期间状态可能已被清空
+            // 等操作改成非 Content。硬转会抛 ClassCastException，被下面的 catch 变成一个把
+            // 「class ...Loading cannot be cast to ...Content」摊给用户的错误页——那不是错误，
+            // 只是本次筛选结果已过期，丢弃即可（与 refreshSilently 同口径）。
+            val latest = _state.value as? LogViewerUiState.Content ?: return
+            _state.value = latest.copy(nodes = fresh.nodes)
         } catch (e: Exception) {
             _state.value = LogViewerUiState.Error(e.message ?: "Unknown error")
         }
     }
 
+    /**
+     * 清空日志。
+     *
+     * 不调 [load]（它会先切 Loading 态）：`clearAllLogs` 本身现在会发出变更信号，实时订阅随即刷新，
+     * 故这里只需直接写回空内容——否则用户点清空会先闪一下全屏加载指示，再加上订阅那一轮，等于两次全量
+     * 重建换一个必然为空的结果。沿用当前筛选值，与刷新路径口径一致。
+     */
     suspend fun clearLogs() {
         try {
             logStorage.clearAllLogs()
-            load()
+            val filterLevel = (_state.value as? LogViewerUiState.Content)?.filterLevel
+            _state.value = LogViewerUiState.Content(
+                nodes = emptyList(),
+                totalCount = 0L,
+                filterLevel = filterLevel,
+            )
         } catch (e: Exception) {
             _state.value = LogViewerUiState.Error("Failed to clear logs: ${e.message}")
         }

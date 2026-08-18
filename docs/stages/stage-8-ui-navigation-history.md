@@ -2,6 +2,29 @@
 
 本文件承载 `docs/stages/stage-8-ui-navigation-plan.md` 中迁移出的稳定执行留痕与详细修订说明。Stage 8 主计划只保留当前计划、版本号和修改日期索引。
 
+## v1.228：日志查看器弹出独立窗口 + 日志实时追加（2026-08-18）
+
+状态：**实现完成；Stage 8 中变更（新增窗口承载 + 触及 `LogStorage` 契约）；见 ADR-0049。**
+
+用户要求：桌面端日志查看器可弹出独立窗口，使应用运行时能实时查看日志；点击后页面变为新窗口，之后在设置页点日志查看器时若未收回则把焦点转移到该窗口，而不是再开一个；仅桌面支持弹出，移动设备与 TV 不显示该功能。窗口行为：默认置顶（窗口内可开关）、记住尺寸与位置、随主窗口关闭一同关闭、单实例重复点击聚焦已有窗口。
+
+实现要点：
+
+- **数据侧**：`LogStorage` 新增 `changes: Flow<Unit>` 变更信号；`InMemoryLogStorage` 用 `replay=1`（构造时预置一条，使**订阅即得一次**，消除「先读后订阅」的丢信号窗口）+ `DROP_OLDEST` + `tryEmit`（写日志路径永不阻塞、不丢条目）。`LogViewerStateHolder` 的 2 秒轮询（原 `AUTO_REFRESH_INTERVAL_MS`）改为订阅该信号 + 150ms 合并窗口（`REFRESH_COALESCE_WINDOW_MS`）——延迟上限由 2000ms 降到 150ms，并消除「无新日志也每 2 秒重读 2000 条 + 重建整棵树」的常态开销。配套把「读取 + 建树」经新增私有 `readContent()` 统一挪到 `Dispatchers.Default`（可注入以便测试）：重建频率上限被抬高约 13 倍，留在 EDT 会把「置顶看日志 + 操作主窗口」做成主窗口掉帧。非 Content 态改走 `load()`，避免一次早期加载失败把长生命周期 Holder 永久钉在错误页。
+- **贴顶跟随**：新日志插入列表**头部**，而 `LazyColumn` 以 key 锚定「当前首个可见项」，插入会把它往下推、视口相对旧项不动 → 列表自己往下滚、新日志被顶到视口上方（实测压根不进入组合、完全看不见），与「实时追加」正相反。改为 `rememberLazyListState()` + 顶端节点 key 变化时按 `followTop` 决定是否 `scrollToItem(0)`。`followTop` **只在用户滚动停下时**判定（`isScrollInProgress` 转 false 的时刻），不能直接读当前 `firstVisibleItemIndex`——插入会先把它从 0 顶到 1，effect 跑到时已读不出「原本贴顶」（这正是第一版实现的失败原因，被测试抓出）。用户向下翻历史时不打断他；列表项 key 提取为顶层 `logNodeKey` 使贴顶判定与列表同口径。
+- **契约**：`shared/app-shell/.../DetachedLogWindow.kt` 新增 `DetachedWindowRenderer` / `DetachedWindowSpec`。状态（是否弹出、置顶、聚焦请求计数）留在 app-shell、平台侧为纯渲染器 → 单实例天然成立，平台无需维护窗口注册表。`DetachedWindowSpec` 为 `data class` 且调用点 `remember`，否则渲染器永不可跳过、第二窗口整棵树跟着主题动画每帧重建。
+- **平台**：`app/desktop/.../window/DesktopDetachedWindow.kt` 承载第二个 `Window`（用 Compose `alwaysOnTop` 参数，无需 JNA；保留系统标题栏，工具窗口无须接管 WindowProc）。`DesktopWindowGeometryStore` 泛化为按 key 前缀分区（主窗口沿用无前缀历史键名保持配置兼容），日志窗口另存位置；尺寸+位置合并为单次 `saveGeometry`/`loadGeometry`，落盘走独立进程级 `Dispatchers.IO` + `NonCancellable`（不占 EDT、不随关窗被取消），并补 `DisposableEffect.onDispose` 落盘——`exitApplication` 与「收回」都不经过 `onCloseRequest`。
+- **页面**：`shared/feature/log-viewer/.../DetachedLogViewerContent.kt` 复用同一 `LogViewerScreen` + `LogViewerTrailingActions`，外壳换为标题行 + 置顶图钉。feature 层不接触任何 desktop window API（ADR-0020）。
+- **交互**：主窗口日志页顶栏首位新增「弹出为独立窗口」按钮（`onDetachToWindow` 为 null 时整体隐藏 → 移动/TV 不显示）；弹出时先 `holder.setVisible(false)` 再 `nav.goBack()`（否则那个 `LaunchedEffect(currentRoute)` 随条目出栈被取消、`_visible` 留在 true，与 `disposeEntry` 的 400ms 延迟叠加成两个 Holder 同时订阅刷新）；已弹出时设置页入口自增 `focusRequest` 置前该窗口；关窗即收回。
+- **独立 Holder**：弹出后主窗口条目已出栈，故独立窗口自建 Holder，**惰性创建**（仅真正弹出过才建，其 init 即读 2000 条建树 + 起常驻协程）且作用域自带 `SupervisorJob(parent)`（直接复用 appScope 的 Job 会让局部失败取消全部页面 Holder，变成「界面正常但点什么都不加载」的僵尸应用）。可见性由窗口存在与否决定，与主窗口 `currentRoute` 解耦——否则主窗口离开日志页会连带停掉独立窗口的实时刷新，恰好破坏「边操作边看」。
+- 独立窗口自补 `YanamixTheme(globalScheme)` 与 `AdaptiveScaffold`（adaptive local 按承载它的窗口宽度算出，不自补会沿用主窗口值）；调用点置于图片 `CompositionLocalProvider` 之内，使后续放入独立窗口的页面不会拿到默认 `LocalImageLoader=null` / 未认证 resolver。
+
+验证：新增 12 项单测全部通过——`InMemoryLogStorageChangesTest`（5）、`LogViewerLiveTailTest`（5）与 `LogViewerTopStickDesktopTest`（2，Compose UI 测试：贴顶时新日志出现在顶端 / 翻历史时不被拽回顶端）。**这批测试是被变异测试逼出来的**：初版存储测试是空测，把 `append`/`clearAllLogs` 两处 `notifyChanged()` 全删掉仍全绿（`replay=1` 让 `changes.first()` 从缓存立即返回、在 append 之前就完成）；clear 用例同样不可判别（注入同一调度器使 `withContext` 走快路径，Loading 窗口内订阅者没机会唤醒）。已分别改为「先消掉 replay 那条再断言增量」与「断言 clearLogs 自身零次读取」，并逐个变异复验确认会红。贴顶跟随的两个用例互为约束，同样经变异确认：去掉 `if (followTop)` 改无条件滚动，第一个仍过、第二个变红。既有单测无回归（`BuildLogTreeTest` 22 + platform:api 18）；desktop + Android 两目标编译通过；`:app:desktop:run` 四轮实机运行均无异常，评审前一轮 `window-geometry.properties` 记录到 `logViewer.*` 尺寸与位置（副屏 x=2830）证明窗口确已开启、被拖动缩放并持久化几何。`ui:foundation` 的 `ResolveColorSchemeTest` 4 项失败为**既有失败**（已 stash 本次改动后复跑确认同样 4 失败，与本次无关）。置顶遮挡表现、与播放全屏的 z-order、解除最小化+取焦稳定性、关主窗口时同步落盘是否赶在 `System.exit` 前、最大化后关窗几何是否未被污染、高频日志观感等需人工目视的细项未核对，已记入 follow-ups。
+
+评审修正（两轮 code review 共 16 项 + 用户报告的贴顶问题，全部已修）：除上述测试空测外，还包括——`remember` 键误用无 `equals` 的 `ColorScheme` 导致记忆永不命中（改用派生它的稳定输入）、几何文件多写入方无锁互相截断（读写共用 `synchronized`）、`onDispose` 异步写盘输给 `System.exit`（改同步，实测异步 6/6 失败）、最大化时存下负坐标污染下次摆位（只记浮动态）、`toFront()` 对最小化窗口无效致日志窗口从 UI 无法找回（先解除最小化）、内容区 `fillMaxSize()` 使列表底部溢出窗口约 65dp（改 `weight(1f)`）、`onCloseRequest` 与 `onDispose` 双写造成每次关窗自造并发（只留 `onDispose`）、`clearLogs` 多余重读并闪 Loading、`filterByLevel` 硬转 `as` 可把 `ClassCastException` 摊成错误页、以及删除零调用方且缺 `isSpecified` 守卫的 `savePosition`/`loadPosition`。
+
+同步更新：`docs/architecture/01-navigation-map.md`（补登记此前漏登的 `LogViewer` 子页 + 弹出交互）、`docs/adr/0049-log-viewer-detached-window-and-live-tail.md`、`docs/stage-follow-ups.md`。
+
 ## v1.227：推荐区背景与内容分轨滚动 + 50% 纵向视差（2026-07-22）
 
 状态：**实现完成；Stage 8 小变更。**

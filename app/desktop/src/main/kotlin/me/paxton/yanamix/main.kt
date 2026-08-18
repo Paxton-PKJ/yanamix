@@ -36,6 +36,7 @@ import me.paxton.yanamix.videoplayer.backend.mediamp.MediampVideoSurface
 import me.paxton.yanamix.videoplayer.backend.mediamp.mediampMediaPlayerFactory
 import me.paxton.yanamix.videoplayer.backend.mpv.MpvMediaPlayerFactory
 import me.paxton.yanamix.window.CaptionRect
+import me.paxton.yanamix.window.DesktopDetachedWindow
 import me.paxton.yanamix.window.DesktopWindowGeometryStore
 import me.paxton.yanamix.window.WindowsCaptionHitState
 import me.paxton.yanamix.window.WindowsComposeFullscreenController
@@ -230,6 +231,9 @@ private fun launchDesktopApp() = application {
             onPlayerFullscreenChanged = onPlayerFullscreenChanged,
             playerVideoSurface = playerVideoSurface,
             retainPlayerContentOnExit = activeBackend == PlayerBackendChoice.Mediamp,
+            // 独立窗口能力（ADR-0049）：桌面提供第二个原生窗口的承载，日志查看器据此可弹出独立窗口，
+            // 使应用运行时能边操作边实时看日志。Android / TV 不传此参数，弹出入口整体不显示。
+            detachedWindowRenderer = { spec -> DesktopDetachedWindow(spec) },
             windowOverlay = {
                 DesktopWindowChromeOverlay(
                     isMaximized = windowState.placement == WindowPlacement.Maximized,
