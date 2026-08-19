@@ -206,7 +206,10 @@ val dataRealServerModule = module {
         RealTrackSelectionRepository(settingsStore = get<SettingsStore>())
     } bind TrackSelectionRepository::class
     single {
-        RealLibraryCategoryPreferenceRepository(settingsStore = get<SettingsStore>())
+        RealLibraryCategoryPreferenceRepository(
+            settingsStore = get<SettingsStore>(),
+            dataChangeBus = get<DataChangeBus>(),
+        )
     } bind LibraryCategoryPreferenceRepository::class
     single {
         RealResolvePlaybackTargetUseCase(mediaRepository = get())

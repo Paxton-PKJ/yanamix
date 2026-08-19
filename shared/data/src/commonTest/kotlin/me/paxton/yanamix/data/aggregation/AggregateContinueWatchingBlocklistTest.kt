@@ -2,6 +2,7 @@ package me.paxton.yanamix.data.aggregation
 
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertIs
 import kotlin.test.assertTrue
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.toList
@@ -11,12 +12,17 @@ import me.paxton.yanamix.domain.error.DomainResult
 import me.paxton.yanamix.domain.id.LibraryId
 import me.paxton.yanamix.domain.id.MediaId
 import me.paxton.yanamix.domain.id.MediaRef
+import me.paxton.yanamix.domain.id.PersonId
+import me.paxton.yanamix.domain.id.PersonRef
 import me.paxton.yanamix.domain.id.ServerId
+import me.paxton.yanamix.domain.aggregation.PartitionStatus
 import me.paxton.yanamix.domain.media.LibraryQuery
 import me.paxton.yanamix.domain.media.LibrarySummary
 import me.paxton.yanamix.domain.media.MediaItem
 import me.paxton.yanamix.domain.media.MediaQuery
 import me.paxton.yanamix.domain.media.MediaType
+import me.paxton.yanamix.domain.media.PersonSearchItem
+import me.paxton.yanamix.domain.media.SearchResult
 import me.paxton.yanamix.domain.repository.LibraryCategoryPreferenceRepository
 import me.paxton.yanamix.domain.repository.MediaRepository
 import me.paxton.yanamix.domain.repository.ServerRepository
@@ -145,6 +151,168 @@ class AggregateContinueWatchingBlocklistTest {
         assertTrue(orphanEpisode.ref in items.map { it.ref })
     }
 
+    @Test
+    fun favoritesInitialFanOutHidesBlockedMediaAndKeepsPeople() = runTest {
+        val person = SearchResult.Person(
+            PersonSearchItem(
+                ref = PersonRef(serverId, PersonId("person-1"), "Visible Person"),
+                name = "Visible Person",
+            ),
+        )
+        val repo = FakeMediaRepo(
+            libraries = librarySummaries(),
+            favorites = listOf(
+                SearchResult.Media(movieVisible),
+                SearchResult.Media(movieHidden),
+                person,
+            ),
+        )
+        val useCase = useCase(repo, hiddenSeriesPreference())
+
+        val items = collectFavoriteItems(useCase)
+
+        assertEquals(listOf(SearchResult.Media(movieVisible), person), items)
+    }
+
+    @Test
+    fun favoritesPartitionUsesSeriesRefForEpisodesAndResolvesDuplicateRefOnce() = runTest {
+        val seriesRef = MediaRef(serverId, MediaId("series-hidden"))
+        val episodes = listOf("ep-1", "ep-2").map { id ->
+            SearchResult.Media(
+                MediaItem(
+                    ref = MediaRef(serverId, MediaId(id)),
+                    title = id,
+                    type = MediaType.Episode,
+                    // Episode 的直接 libraryId 不能覆盖 seriesRef 的顶层归属。
+                    libraryId = libMovies,
+                    seriesRef = seriesRef,
+                ),
+            )
+        }
+        val repo = FakeMediaRepo(
+            libraries = librarySummaries(),
+            favorites = episodes,
+            attribution = mapOf(seriesRef.mediaId to libSeries),
+        )
+        val useCase = useCase(repo, hiddenSeriesPreference())
+
+        val partition = useCase.favoritesPartition(server, setOf(MediaType.Episode), favoritePeople = false)
+
+        assertEquals(emptyList(), partition.items)
+        assertEquals(listOf(seriesRef), repo.attributionRequests)
+    }
+
+    @Test
+    fun favoritesPartitionKeepsUnresolvedAttribution() = runTest {
+        val orphan = SearchResult.Media(
+            MediaItem(
+                ref = MediaRef(serverId, MediaId("orphan")),
+                title = "Orphan",
+                type = MediaType.Movie,
+            ),
+        )
+        val repo = FakeMediaRepo(
+            libraries = librarySummaries(),
+            favorites = listOf(orphan),
+        )
+        val useCase = useCase(repo, hiddenSeriesPreference())
+
+        val partition = useCase.favoritesPartition(server, setOf(MediaType.Movie), favoritePeople = false)
+
+        assertEquals(listOf(orphan), partition.items)
+        assertEquals(PartitionStatus.Success, partition.status)
+    }
+
+    @Test
+    fun favoritesPartitionDegradesWhenAttributionFails() = runTest {
+        val ref = MediaRef(serverId, MediaId("unattributed"))
+        val repo = FakeMediaRepo(
+            libraries = librarySummaries(),
+            favorites = listOf(
+                SearchResult.Media(MediaItem(ref, "Unattributed", MediaType.Movie)),
+            ),
+            attributionFailures = setOf(ref.mediaId),
+        )
+        val useCase = useCase(repo, hiddenSeriesPreference())
+
+        val partition = useCase.favoritesPartition(server, setOf(MediaType.Movie), favoritePeople = false)
+
+        assertTrue(partition.items.isEmpty())
+        assertIs<PartitionStatus.Degraded>(partition.status)
+    }
+
+    @Test
+    fun favoritesWithNoHiddenLibrariesPreservesOrderAndSkipsAttribution() = runTest {
+        val first = SearchResult.Media(movieVisible.copy(libraryId = null))
+        val second = SearchResult.Media(movieHidden.copy(libraryId = null))
+        val repo = FakeMediaRepo(
+            libraries = librarySummaries(),
+            favorites = listOf(first, second),
+        )
+        val useCase = useCase(repo, LibraryCategoryPreference.Empty)
+
+        val partition = useCase.favoritesPartition(server, setOf(MediaType.Movie), favoritePeople = false)
+
+        assertEquals(listOf(first, second), partition.items)
+        assertTrue(repo.attributionRequests.isEmpty())
+    }
+
+    @Test
+    fun aggregateSearchUsesTheSameHiddenLibraryFilter() = runTest {
+        val repo = FakeMediaRepo(
+            libraries = librarySummaries(),
+            searchResults = listOf(SearchResult.Media(movieVisible), SearchResult.Media(movieHidden)),
+        )
+        val useCase = useCase(repo, hiddenSeriesPreference())
+
+        val partition = useCase.searchPartition(
+            server = server,
+            keyword = "movie",
+            mediaTypes = setOf(MediaType.Movie),
+            includePeople = false,
+        )
+
+        assertEquals(listOf(SearchResult.Media(movieVisible)), partition.items)
+    }
+
+    @Test
+    fun favoritesPartitionDegradesWhenPreferenceReadFails() = runTest {
+        val useCase = RealAggregateContentUseCase(
+            mediaRepository = FakeMediaRepo(
+                libraries = librarySummaries(),
+                favorites = listOf(SearchResult.Media(movieVisible)),
+            ),
+            serverRepository = FakeServerRepo(listOf(server)),
+            categoryPreferenceRepo = FailingPrefRepo(),
+        )
+
+        val partition = useCase.favoritesPartition(server, setOf(MediaType.Movie), favoritePeople = false)
+
+        assertTrue(partition.items.isEmpty())
+        assertIs<PartitionStatus.Degraded>(partition.status)
+    }
+
+    private fun useCase(
+        mediaRepo: FakeMediaRepo,
+        preference: LibraryCategoryPreference,
+    ) = RealAggregateContentUseCase(
+        mediaRepository = mediaRepo,
+        serverRepository = FakeServerRepo(listOf(server)),
+        categoryPreferenceRepo = FakePrefRepo(preference),
+    )
+
+    private fun librarySummaries(): List<LibrarySummary> = listOf(
+        LibrarySummary(libMovies, serverId, "Movies", setOf(MediaType.Movie)),
+        LibrarySummary(libSeries, serverId, "Series", setOf(MediaType.Series)),
+    )
+
+    private fun hiddenSeriesPreference() = LibraryCategoryPreference(
+        entries = listOf(
+            LibraryCategoryVisibility(libMovies, visible = true),
+            LibraryCategoryVisibility(libSeries, visible = false),
+        ),
+    )
+
     private suspend fun collectContinueWatchingItems(
         useCase: RealAggregateContentUseCase,
     ): List<MediaItem> {
@@ -165,11 +333,38 @@ class AggregateContinueWatchingBlocklistTest {
         return partitions.flatMap { it.items }
     }
 
+    private suspend fun collectFavoriteItems(
+        useCase: RealAggregateContentUseCase,
+    ): List<SearchResult> {
+        val updates = useCase.favorites(
+            mediaTypes = setOf(MediaType.Movie),
+            favoritePeople = true,
+        ).toList()
+        var partitions = updates.mapNotNull { result ->
+            (result as? DomainResult.Success)?.value
+        }.filterIsInstance<ServerPartitionUpdate.Initialized<SearchResult>>()
+            .first().value.partitions
+        for (result in updates) {
+            val update = (result as? DomainResult.Success)?.value
+            if (update is ServerPartitionUpdate.Updated<SearchResult>) {
+                partitions = partitions.map {
+                    if (it.server.id == update.partition.server.id) update.partition else it
+                }
+            }
+        }
+        return partitions.flatMap { it.items }
+    }
+
     private class FakeMediaRepo(
-        private val watchHistory: List<MediaItem>,
+        private val watchHistory: List<MediaItem> = emptyList(),
         private val libraries: List<LibrarySummary>,
-        private val attribution: Map<MediaId, LibraryId>,
+        private val attribution: Map<MediaId, LibraryId> = emptyMap(),
+        private val favorites: List<SearchResult> = emptyList(),
+        private val searchResults: List<SearchResult> = emptyList(),
+        private val attributionFailures: Set<MediaId> = emptySet(),
     ) : MediaRepository {
+        val attributionRequests = mutableListOf<MediaRef>()
+
         override suspend fun libraries(query: LibraryQuery): DomainResult<List<LibrarySummary>> =
             DomainResult.Success(libraries)
 
@@ -183,6 +378,13 @@ class AggregateContinueWatchingBlocklistTest {
 
         override suspend fun browse(query: MediaQuery): DomainResult<List<MediaItem>> =
             DomainResult.Success(emptyList())
+
+        override suspend fun favorites(query: MediaQuery): DomainResult<List<SearchResult>> =
+            DomainResult.Success(favorites)
+
+        override suspend fun searchResults(
+            query: me.paxton.yanamix.domain.media.SearchQuery,
+        ): DomainResult<List<SearchResult>> = DomainResult.Success(searchResults)
 
         override suspend fun genres(query: me.paxton.yanamix.domain.media.GenreQuery) =
             DomainResult.Success(emptyList<me.paxton.yanamix.domain.media.Genre>())
@@ -199,8 +401,14 @@ class AggregateContinueWatchingBlocklistTest {
         override suspend fun setFavorite(ref: MediaRef, favorite: Boolean) =
             DomainResult.Success(Unit)
 
-        override suspend fun resolveItemLibraryId(ref: MediaRef): DomainResult<LibraryId?> =
-            DomainResult.Success(attribution[ref.mediaId])
+        override suspend fun resolveItemLibraryId(ref: MediaRef): DomainResult<LibraryId?> {
+            attributionRequests += ref
+            return if (ref.mediaId in attributionFailures) {
+                DomainResult.Failure(DomainError.ExternalFailure("attribution failed"))
+            } else {
+                DomainResult.Success(attribution[ref.mediaId])
+            }
+        }
     }
 
     private class FakeServerRepo(
@@ -238,5 +446,15 @@ class AggregateContinueWatchingBlocklistTest {
             DomainResult.Success(preference)
         override suspend fun set(serverId: ServerId, preference: LibraryCategoryPreference): DomainResult<Unit> =
             DomainResult.Success(Unit)
+    }
+
+    private class FailingPrefRepo : LibraryCategoryPreferenceRepository {
+        override suspend fun get(serverId: ServerId): DomainResult<LibraryCategoryPreference> =
+            DomainResult.Failure(DomainError.ExternalFailure("preference failed"))
+
+        override suspend fun set(
+            serverId: ServerId,
+            preference: LibraryCategoryPreference,
+        ): DomainResult<Unit> = DomainResult.Success(Unit)
     }
 }

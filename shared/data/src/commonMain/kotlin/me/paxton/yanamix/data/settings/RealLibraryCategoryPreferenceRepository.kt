@@ -7,6 +7,8 @@ import me.paxton.yanamix.domain.error.DomainError
 import me.paxton.yanamix.domain.error.DomainResult
 import me.paxton.yanamix.domain.id.LibraryId
 import me.paxton.yanamix.domain.id.ServerId
+import me.paxton.yanamix.domain.repository.DataChangeBus
+import me.paxton.yanamix.domain.repository.DataChangeEvent
 import me.paxton.yanamix.domain.repository.LibraryCategoryPreferenceRepository
 import me.paxton.yanamix.domain.settings.LibraryCategoryPreference
 import me.paxton.yanamix.domain.settings.LibraryCategoryVisibility
@@ -22,6 +24,7 @@ import me.paxton.yanamix.platform.api.storage.SettingsStore
  */
 class RealLibraryCategoryPreferenceRepository(
     private val settingsStore: SettingsStore,
+    private val dataChangeBus: DataChangeBus,
 ) : LibraryCategoryPreferenceRepository {
     override suspend fun get(serverId: ServerId): DomainResult<LibraryCategoryPreference> =
         withStorageErrorMapping {
@@ -34,12 +37,18 @@ class RealLibraryCategoryPreferenceRepository(
     override suspend fun set(
         serverId: ServerId,
         preference: LibraryCategoryPreference,
-    ): DomainResult<Unit> = withStorageErrorMapping {
-        settingsStore.writeString(
-            preferenceKey(serverId),
-            json.encodeToString(LibraryCategoryPreferenceDto.serializer(), preference.toDto()),
-        )
-        DomainResult.Success(Unit)
+    ): DomainResult<Unit> {
+        val result = withStorageErrorMapping {
+            settingsStore.writeString(
+                preferenceKey(serverId),
+                json.encodeToString(LibraryCategoryPreferenceDto.serializer(), preference.toDto()),
+            )
+            DomainResult.Success(Unit)
+        }
+        if (result is DomainResult.Success) {
+            dataChangeBus.emit(DataChangeEvent.LibraryCategoryPreferenceChanged(serverId))
+        }
+        return result
     }
 
     private fun preferenceKey(serverId: ServerId): String =

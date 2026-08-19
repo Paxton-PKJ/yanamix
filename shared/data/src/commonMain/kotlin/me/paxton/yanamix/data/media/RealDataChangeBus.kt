@@ -17,7 +17,7 @@ import me.paxton.yanamix.domain.repository.DataChangeEvent
  * subscriber must accumulate — a later event for the same ref subsumes an earlier dropped one.
  *
  * A single app-scoped instance is shared by every writer and reader (see DataModule); there is no
- * per-server keying because [DataChangeEvent.ref] already carries the serverId.
+ * per-server keying because every [DataChangeEvent] carries its [DataChangeEvent.serverId].
  */
 class RealDataChangeBus : DataChangeBus {
     private val _events = MutableSharedFlow<DataChangeEvent>(

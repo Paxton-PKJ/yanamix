@@ -108,9 +108,10 @@ class LibraryStateHolder(
                     is DataChangeEvent.WatchedChanged,
                     is DataChangeEvent.PlaybackProgressChanged,
                     -> {
-                        if (event.ref.serverId == serverId) dirtyWatchHistory = true
+                        if (event.serverId == serverId) dirtyWatchHistory = true
                     }
                     is DataChangeEvent.FavoriteChanged -> Unit // 收藏不影响媒体库任何行
+                    is DataChangeEvent.LibraryCategoryPreferenceChanged -> Unit
                 }
             }
         }

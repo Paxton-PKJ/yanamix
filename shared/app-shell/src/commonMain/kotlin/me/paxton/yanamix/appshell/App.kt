@@ -734,10 +734,11 @@ private fun AppShell(
         }
     }
     // 收藏页 Holder：与 searchHolder 同策略（根标签 Holder 上提壳层 appScope，切标签不销毁），
-    // 依赖活动服务器；服务器切换时 activeServer?.id 变化触发重建（ADR-0037）。收藏页无分类偏好依赖，
-    // 故不注入 categoryPreferenceRepo。展示样式经 settingsStore 读写持久化。
+    // 依赖活动服务器；服务器切换时 activeServer?.id 变化触发重建（ADR-0037）。收藏结果需按媒体库分类偏好过滤，
+    // 与 SearchStateHolder 一致注入 categoryPreferenceRepo；展示样式经 settingsStore 读写持久化。
     val favoritesHolder = remember(
         mediaRepo,
+        libraryCategoryPreferenceRepo,
         settingsStore,
         dataChangeBus,
         activeServer?.id,
@@ -749,6 +750,7 @@ private fun AppShell(
                 serverId = server.id,
                 scope = appScope,
                 dataChangeBus = dataChangeBus,
+                categoryPreferenceRepo = libraryCategoryPreferenceRepo,
                 readSetting = settingsStore::readString,
                 writeSetting = settingsStore::writeString,
             )

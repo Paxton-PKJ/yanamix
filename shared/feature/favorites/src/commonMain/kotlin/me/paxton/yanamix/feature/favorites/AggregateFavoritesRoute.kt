@@ -105,7 +105,8 @@ fun AggregateFavoritesRoute(
  * - 每个标签经 [AggregateContentUseCase.favorites] 向各参与聚合服务器扇出，按服务器分区返回。
  * - 分区数即参与聚合服务器数：0 → 空态提示去「聚合服务器管理」标记服务器；1 → 单服务器回退提示
  *   （[UiState.Content.singleServerFallback]，显式暴露、非静默降级，ADR-0042 §3）；≥2 → 正常聚合。
- * - 订阅 [DataChangeBus]：收藏 / 已看变更都会改变收藏集合成员或已看角标，命中即标记所有已加载标签为脏，
+ * - 订阅 [DataChangeBus]：收藏 / 已看 / 媒体库分类偏好变更会影响集合成员、已看角标或可见性，
+ *   命中即标记所有已加载标签为脏，
  *   当前可见标签在 [onVisible] 时重读，其余标签在下次 [selectTab] 切换时重读（对齐单服务器收藏页 ADR-0041）。
  *   播放进度变更不改变收藏集合成员，也不改变已看布尔，不标脏。
  */
@@ -212,6 +213,7 @@ class AggregateFavoritesStateHolder(
                 val relevant = when (event) {
                     is DataChangeEvent.FavoriteChanged,
                     is DataChangeEvent.WatchedChanged,
+                    is DataChangeEvent.LibraryCategoryPreferenceChanged,
                     -> true
                     // 播放进度变更不改变收藏集合成员，也不改变已看布尔，聚合收藏无需重读。
                     is DataChangeEvent.PlaybackProgressChanged -> false

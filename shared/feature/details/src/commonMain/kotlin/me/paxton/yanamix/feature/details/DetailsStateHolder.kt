@@ -106,13 +106,13 @@ class DetailsStateHolder(
     private fun observeDataChanges() {
         scope.launch {
             dataChangeBus.events.collect { event ->
-                if (event.ref.serverId != ref.serverId) return@collect
+                if (event.serverId != ref.serverId) return@collect
                 val targetRef = (_state.value as? DetailsUiState.Content)?.playbackTargetRef
                 val relevant = when (event) {
                     is DataChangeEvent.FavoriteChanged -> event.ref == ref
-                    is DataChangeEvent.WatchedChanged,
-                    is DataChangeEvent.PlaybackProgressChanged,
-                    -> event.ref == ref || event.ref == targetRef
+                    is DataChangeEvent.WatchedChanged -> event.ref == ref || event.ref == targetRef
+                    is DataChangeEvent.PlaybackProgressChanged -> event.ref == ref || event.ref == targetRef
+                    is DataChangeEvent.LibraryCategoryPreferenceChanged -> false
                 }
                 if (relevant) dirty = true
             }

@@ -55,9 +55,11 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import me.paxton.yanamix.domain.error.DomainResult
+import me.paxton.yanamix.domain.id.LibraryId
 import me.paxton.yanamix.domain.id.MediaRef
 import me.paxton.yanamix.domain.id.PersonRef
 import me.paxton.yanamix.domain.id.ServerId
+import me.paxton.yanamix.domain.media.LibraryQuery
 import me.paxton.yanamix.domain.media.MediaImage
 import me.paxton.yanamix.domain.media.MediaImageKind
 import me.paxton.yanamix.domain.media.MediaItem
@@ -67,9 +69,11 @@ import me.paxton.yanamix.domain.media.SearchResult
 import me.paxton.yanamix.domain.playback.WatchStatus
 import me.paxton.yanamix.domain.repository.DataChangeBus
 import me.paxton.yanamix.domain.repository.DataChangeEvent
+import me.paxton.yanamix.domain.repository.LibraryCategoryPreferenceRepository
 import me.paxton.yanamix.domain.repository.MediaRepository
 import me.paxton.yanamix.domain.settings.AppDisplayLanguage
 import me.paxton.yanamix.domain.settings.AppLanguageSettings
+import me.paxton.yanamix.domain.settings.reconcile
 import me.paxton.yanamix.ui.foundation.component.ContinueWatchingCard
 import me.paxton.yanamix.ui.foundation.component.LocalCardHighlighted
 import me.paxton.yanamix.ui.foundation.component.LibraryMediaPosterCard
@@ -136,6 +140,7 @@ class FavoritesStateHolder(
     private val serverId: ServerId,
     private val scope: CoroutineScope,
     private val dataChangeBus: DataChangeBus,
+    private val categoryPreferenceRepo: LibraryCategoryPreferenceRepository,
     private val readSetting: suspend (String) -> String? = { null },
     private val writeSetting: suspend (String, String?) -> Unit = { _, _ -> },
 ) {
@@ -143,8 +148,8 @@ class FavoritesStateHolder(
     val state: StateFlow<FavoritesUiState> = _state.asStateFlow()
 
     // 本次访问内已被数据变更标记为“需重读”的标签集合（ADR-0041）。
-    // 收藏/已看状态变更均可能改变收藏列表内容（增删项）或已看角标/播放筛选，故命中即整体标脏；
-    // 事件仅携带 ref 不含媒体类型，无法判定归属哪个标签，因此标记所有已加载标签，
+    // 收藏/已看状态或媒体库分类偏好变更可能改变收藏内容、角标、播放筛选或可见性，故命中即整体标脏；
+    // 事件不携带媒体类型，无法判定归属哪个标签，因此标记所有已加载标签，
     // 当前可见标签在 onVisible 时重读，其余标签在下次 selectTab 切换时重读。
     private val dirtyTabs = mutableSetOf<FavoritesTab>()
 
@@ -194,7 +199,8 @@ class FavoritesStateHolder(
                 val relevant = when (event) {
                     is DataChangeEvent.FavoriteChanged,
                     is DataChangeEvent.WatchedChanged,
-                    -> event.ref.serverId == serverId
+                    is DataChangeEvent.LibraryCategoryPreferenceChanged,
+                    -> event.serverId == serverId
                     // 播放进度变更不改变收藏集合成员，也不改变已看布尔，收藏页无需重读。
                     is DataChangeEvent.PlaybackProgressChanged -> false
                 }
@@ -216,7 +222,7 @@ class FavoritesStateHolder(
             mediaTypes = tab.mediaTypes,
             favoritePeople = tab.favoritePeople,
         )
-        when (val result = mediaRepo.favorites(query)) {
+        when (val result = loadVisibleFavorites(query)) {
             is DomainResult.Success -> {
                 _state.value = _state.value.withTabState(
                     tab,
@@ -278,7 +284,7 @@ class FavoritesStateHolder(
             mediaTypes = tab.mediaTypes,
             favoritePeople = tab.favoritePeople,
         )
-        val nextState = when (val result = mediaRepo.favorites(query)) {
+        val nextState = when (val result = loadVisibleFavorites(query)) {
             is DomainResult.Success -> FavoritesTabState.Content(
                 rawResults = result.value,
                 filterOptions = result.value.availableFilters(),
@@ -286,6 +292,92 @@ class FavoritesStateHolder(
             is DomainResult.Failure -> FavoritesTabState.Error(result.error.message)
         }
         _state.value = _state.value.withTabState(tab, nextState)
+    }
+
+    private suspend fun loadVisibleFavorites(query: MediaQuery): DomainResult<List<SearchResult>> {
+        val result = mediaRepo.favorites(query)
+        if (result is DomainResult.Failure) return result
+        return filterByVisibleCategories((result as DomainResult.Success).value)
+    }
+
+    /**
+     * 人物不参与媒体库分类过滤；媒体按可靠顶层库归属过滤。无法解析归属（Success(null)）时保留，
+     * 偏好、库清单或归属解析失败则显式透传给首次加载/刷新各自的既有错误语义。
+     */
+    private suspend fun filterByVisibleCategories(
+        results: List<SearchResult>,
+    ): DomainResult<List<SearchResult>> {
+        if (results.none { it is SearchResult.Media }) return DomainResult.Success(results)
+        val hiddenContext = when (val result = loadHiddenLibraryContext()) {
+            is DomainResult.Success -> result.value
+            is DomainResult.Failure -> return result
+        }
+        if (hiddenContext.hiddenIds.isEmpty()) return DomainResult.Success(results)
+
+        val resolutionCache = mutableMapOf<MediaRef, DomainResult<LibraryId?>>()
+        val visible = mutableListOf<SearchResult>()
+        for (result in results) {
+            val item = (result as? SearchResult.Media)?.item
+            if (item == null) {
+                visible += result
+                continue
+            }
+            when (
+                val resolved = resolveTopLevelLibraryId(
+                    item = item,
+                    knownLibraryIds = hiddenContext.knownLibraryIds,
+                    resolutionCache = resolutionCache,
+                )
+            ) {
+                is DomainResult.Success -> {
+                    if (resolved.value == null || resolved.value !in hiddenContext.hiddenIds) visible += result
+                }
+                is DomainResult.Failure -> return resolved
+            }
+        }
+        return DomainResult.Success(visible)
+    }
+
+    private data class HiddenLibraryContext(
+        val hiddenIds: Set<LibraryId>,
+        val knownLibraryIds: Set<LibraryId>,
+    )
+
+    private suspend fun loadHiddenLibraryContext(): DomainResult<HiddenLibraryContext> {
+        val preference = when (val result = categoryPreferenceRepo.get(serverId)) {
+            is DomainResult.Success -> result.value
+            is DomainResult.Failure -> return result
+        }
+        val libraries = when (val result = mediaRepo.libraries(LibraryQuery(serverId))) {
+            is DomainResult.Success -> result.value
+            is DomainResult.Failure -> return result
+        }
+        val reconciled = preference.reconcile(libraries)
+        return DomainResult.Success(
+            HiddenLibraryContext(
+                hiddenIds = reconciled.preference.entries
+                    .filterNot { it.visible }
+                    .mapTo(mutableSetOf()) { it.libraryId },
+                knownLibraryIds = libraries.mapTo(mutableSetOf()) { it.id },
+            ),
+        )
+    }
+
+    private suspend fun resolveTopLevelLibraryId(
+        item: MediaItem,
+        knownLibraryIds: Set<LibraryId>,
+        resolutionCache: MutableMap<MediaRef, DomainResult<LibraryId?>>,
+    ): DomainResult<LibraryId?> {
+        val own = item.libraryId
+        if (item.type != MediaType.Episode && own != null && own in knownLibraryIds) {
+            return DomainResult.Success(own)
+        }
+        val refToResolve = when (item.type) {
+            MediaType.Episode -> item.seriesRef ?: return DomainResult.Success(null)
+            else -> item.ref
+        }
+        resolutionCache[refToResolve]?.let { return it }
+        return mediaRepo.resolveItemLibraryId(refToResolve).also { resolutionCache[refToResolve] = it }
     }
 }
 

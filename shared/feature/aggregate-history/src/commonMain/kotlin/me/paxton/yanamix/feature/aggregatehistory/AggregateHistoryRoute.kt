@@ -173,6 +173,7 @@ class AggregateHistoryStateHolder(
                 when (event) {
                     is DataChangeEvent.WatchedChanged,
                     is DataChangeEvent.PlaybackProgressChanged,
+                    is DataChangeEvent.LibraryCategoryPreferenceChanged,
                     -> dirty = true
                     is DataChangeEvent.FavoriteChanged -> Unit
                 }
