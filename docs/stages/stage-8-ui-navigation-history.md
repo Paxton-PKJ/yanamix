@@ -2,6 +2,107 @@
 
 本文件承载 `docs/stages/stage-8-ui-navigation-plan.md` 中迁移出的稳定执行留痕与详细修订说明。Stage 8 主计划只保留当前计划、版本号和修改日期索引。
 
+## v1.233：本地图标类型改由调用点给稳定 key，一批图标归为一棵日志树（2026-08-19）
+
+状态：**实现完成并实机验证；Stage 8 小变更（新增可选参数 + 三处调用点 + 展示层映射）；见 ADR-0048 决策 26。**
+
+用户看截图提问：那几条没有服务器归属的日志是不是 logo 加载，如果是，为什么类型是一串无意义字符。
+
+答：是侧边栏**服务器图标**。图标包落盘文件名就是 `stableHash(remoteUrl)` 的十六进制（`RealIconPackRepository.kt:286`，无扩展名无图标名），而 `imageLogKindOf` 对本地文件回退「取末段路径」，于是类型成了 `773a40051c2639c2`。连带两个问题：类型逐文件不同 → 8 个图标裂成 8 棵各含 1 条的树（决策 9 消灭的「一屏同名节点」的镜像版：不同名但都无意义）；走 `Public` 故无 serverId、没有服务器 chip。
+
+用户裁定：**图标不需要服务器归属，但同一批图标必须归为同一棵树。** 故本轮只解决类型与归组，不给 `Public` 补服务器维度（follow-up 里那条随之取消）。
+
+实现：`AsyncMediaImage` 新增可选 `logKind`（稳定 key），`buildYanamixImageRequest` 用 `logKind ?: imageLogKindOf(url)`——其余 27 处调用点零改动、Emby 图片行为不变。取值 `ImageLogScope.KindServerIcon = "icon.server"`（`ServerLogo` + 服务器管理页卡片背景图）与 `KindIconPack = "icon.pack"`（图标管理页网格），两者分开因用途不同。不在 `imageLogKindOf` 里认路径：那要求它识别 `icon-pack-<hash>/<generation>/<filehash>` 这种内部布局，把类型推断耦合到图标缓存目录结构上，而调用点手里本来就有确切语义。稳定 key 而非直接写文案：文案由新增 `imageLogKindLabel` 在展示侧解析（AGENTS i18n 前提），未知 key 原样返回，`Images/Primary` 不做映射。
+
+实机验证（插桩运行，图标日志 190 条）：`image-load:Library::icon.server::b1` ×8（侧边栏，**8 棵树 → 1 棵**）、`image-load:IconManagement::icon.pack:IconManagement#8:b10` ×180（此前会是 180 棵树）、`image-load:ServerManagement::icon.server:ServerManagement#5:b9` ×2。**含 16 位哈希类型的图片日志归零。** 插桩按备份逐字节还原（`diff` 确认）。
+
+测试：`ImageLogScopeTest` 11 项通过，新增 4 项（URL 派生确实逐文件不同——把被修缺陷本身钉成断言、两个 key 互不相同、有本地化文案、Emby 类型与未知 key 原样透传）。变异确认：删掉 `imageLogKindLabel` 两条映射 → `iconKindKeysAreLocalizedForDisplay` 变红，恢复后 11/11。desktop 与 Android 编译通过。既有失败：`ResolveColorSchemeTest` 4 项、`AppNavigationStateTest` 1 项（均已在原始 HEAD 复现确认）；`CachingMediaRepositoryTest.staleConsumersShareOneBackgroundRefreshPerCacheKey` 全套上下文失败一次、单独复跑通过——正是 ADR-0048「附带修复」小节点名记录的那个时机型 flaky。
+
+**本轮刻意未动**：侧边栏图标的页面归属仍是壳层兜底（`currentRoute`），故上表显示为 `Library`（当时正在媒体库页），切到搜索页会标成 `Search`。侧边栏不属于任何页面，取当前路由本就不准确；用户未要求，已记 follow-ups。
+
+## v1.232：修根因——服务器 URL 归属判定改按归一化 origin 比较（2026-08-19）
+
+状态：**实现完成并实机验证；Stage 8 中变更（修 `ServerTokenResolver` 既有缺陷，连带恢复图片认证与缓存身份）；见 ADR-0048 决策 25。**
+
+用户第二次驳回：「图片加载仍然没有按最开始的需求显示服务器 chip」。
+
+**方法论错误先记下**：前两轮我都在推理链路是否接通、没看真实数据。本轮改为实机插桩（临时给桌面控制台加 extras 与 traceId 输出，并在 `App.kt` 解析器三分支各打探针），一次运行即定性：`PROBE-AUTH: 0` / `PROBE-PUBLIC: 269`，9620 条图片日志含 `server.name` 的为 0。链路没问题，**输入一直是 null**。
+
+根因：服务器记录的 baseUrl 是用户输入原样（`normalizeServerUrl` 只 trim + 去尾斜杠），实测该用户 10 台全部存成 `https://host:443`；而请求 URL 经 Ktor `URLBuilder` 序列化省略默认端口。`belongsTo` 是纯字符串前缀匹配，故每台都匹配失败、一律判为公开内容。
+
+这个既有缺陷远不止影响日志，三处同时静默失效：①图片请求从不带 `X-Emby-Token`（`tokenForUrl` 同一匹配，只因这些 Emby 图片端点不要求认证才没暴露）；②图片缓存身份退化为公开形态，ADR-0045 的按服务器+用户隔离从未生效；③图片日志拿不到服务器名。
+
+修法（用户在三方案中选定「修根因」）：新增 `urlOwnershipPrefix(raw)`，用 Ktor `Url` 解析后取 `scheme://host[:非默认端口][/path]`（小写 scheme/host、去 query/fragment、去尾斜杠），`belongsTo` 比较归一化结果；最长匹配也改按归一化长度比（用原始串长度会让「多写默认端口」的记录凭空胜出，在同主机不同子路径部署时判错归属）。无 scheme 返回 null 不猜——猜错会把 token 交给错误的服务器。非默认端口仍参与区分。
+
+被否决：①只在日志链路另做端口宽容匹配（chip 能出来但认证与缓存缺陷原样保留，且多一套平行匹配逻辑）；②改写入端归一化 baseUrl（需数据迁移，且服务器 id 由 URL 派生，影响面更大）。
+
+**用户已知悉并接受的代价**：图片缓存 key 从公开形态变为认证形态，图片重下一次（实机已观察到修复后首轮 `image.dataSource=NETWORK`）。
+
+实机验证：修复后同样插桩运行，226 条图片日志中 **200 条带 `server.name=nyamedia`**，traceId 为 `image-load:Library:nyamedia:Images/Primary:Library#1:b11`——页面/服务器/类型/访问令牌/批次五项全到位。剩 26 条无服务器名的是本地图标（`Public` 源，决策 23 已记录的不覆盖范围）。两次插桩均按备份逐字节还原（`diff` 确认）。
+
+测试：`ServerTokenResolverTest` 11 项全通过，新增 5 项（存储端带显式默认端口仍认领无端口请求——直接复刻实机缺陷、请求端带端口仍匹配、http 的 80 同样归一、非默认端口仍区分、相似主机名不被认领）。变异确认：`belongsTo` 退回字符串前缀匹配 → 前三项变红（11 tests, 3 failed），恢复后 11/11。desktop 与 Android 编译通过；app-shell 17 项图片日志测试、log-viewer 31 项无回归。既有失败仍为 `ResolveColorSchemeTest` 4 项与 `AppNavigationStateTest` 1 项（均已在原始 HEAD 复现确认）。
+
+## v1.231：图片日志树的新建时机——访问令牌 + 在途计数与空闲间隔（2026-08-19）
+
+状态：**实现完成；Stage 8 中变更（新增 CompositionLocal 契约 + 拦截器新增有状态批次跟踪 + 新增时间阈值）；见 ADR-0048 决策 24。**
+
+用户驳回 v1.230：「你的修改将导致后续所有的同类图片请求全部放到一个日志树中，且仍然没有按照服务器+图片类型增加新日志树，同时还没有考虑到新建日志树的时机」。
+
+复核确认三句话是同一个根因：**分组键是纯身份函数、不含时间成分**。`(页面, 服务器, 类型)` 在整个运行期内是同一字符串，离开页面再回来生成的键完全相同 → 新一批图片追加进上次那个节点。v1.230 只是把一个永久节点切成 N 个永久节点。后果比「混在一起」严重：`buildOperationNode` 用 `entries.minOf { timestamp }` 排序、顶层按时间倒序，故图片节点被永久钉在首次出现的时刻、不断下沉，新请求进了一个沉到列表底部的旧节点——在 v1.228 的实时追加视图里等于看不见。顺带纠正一处从未成立的注释：拦截器与 `LocalImagePageScope` 都写着「离开页面即产生新 traceId，旧节点自然封口」，键里没有任何随离开而变的东西；v1.230 沿用了它却没验证。
+
+实现要点（用户从三方案中选定「两者结合」）：
+
+- **访问令牌 = 硬边界**：新增 `LocalImagePageVisit` + `nextImagePageVisitToken(pageScope)`（如 `Library#7`），由 app-shell 在 `entryProvider` 里按条目 `remember` 一次，随条目重建而变 → 离开后立刻回来也开新树，不必等间隔。与 `LocalImagePageScope` 分开而非合并：后者是展示用值（经 `logPageLabel` 映射）也是 `LogEntry.pageScope` 取值，混入访问序号会让展示层看到 `Library#7` 这种内部标识。用递增序号而非 identity hash，排查时能看出「第几次进这一页」。
+- **在途计数 + 空闲间隔 = 软边界**：新增 `ImageLogBatchTracker`。只要该组有请求在途就绝不开新批；全部完成后静默超过间隔则下一个请求开新批。traceId = `image-load:<分组身份>:b<批次号>`。**在途计数是主力**——单看时间戳做不到的是：一张大图可能下载数秒（远超间隔），只按「距上次活动多久」判断会把它完成后紧接着的请求误判为新一波，同一次加载被拦腰切成两棵树。
+- **批次号全局单调**，不是每组各自计数：使「清掉已空闲的组」完全安全（每组从 0 计数会在清理后与自己早先的 0 号批次撞键、合回一棵树），也因此 `states` 不需要任何人为条数上限。
+- **`endRequest` 放在 `finally`**：取消在图片链路上高频，不释放在途计数会让该组计数永远回不到 0、此后再也不开新批，精确退化回原缺陷。另有 `if (inFlight > 0)` 守卫防止多余释放把计数压成负数。
+
+**新增阈值 `DefaultIdleGapMs = 1_000L`**：触发条件为某分组全部完成后静默超 1 秒。依据一——一波加载是亚秒级并发涌入（ADR-0049 已实测记录「上百条日志在数百毫秒内涌入」）；依据二——本阈值只管「全部完成后再等多久算新一波」，波内切分已由在途计数挡住，故取值不敏感。影响范围仅日志分组粒度：不丢日志、不截断、不让任何请求失败、不改变图片加载行为。做成构造参数（测试注入固定时钟与自定义间隔），非埋在函数体里的字面量。
+
+已知取舍：长驻页面内持续滚动，若中间有超 1 秒的全空闲间隙就会切批——这是所选方案的预期行为，好处是每批排序时间贴近实际发生时刻、新批会浮到顶部看得见；traceId 键形变更使已展开状态复位一次；侧边栏图标与服务器管理页卡片无路由条目、无访问令牌，只靠空闲间隔分批。
+
+验证：app-shell 新增 17 项全部通过（`ImageLogGroupingTest` 9 + `ImageLogBatchTrackerTest` 8）。**四次变异各恰好命中一个用例**：traceId 去掉批次号 → `traceIdSeparatesBatchesOfTheSameGroup` 红；`isIdle` 去掉 `inFlight == 0` → `longRunningRequestDoesNotFalselySplitTheBatch` 红；分组键去掉访问令牌 → `differentVisitsToTheSamePageSplitIntoDifferentGroups` 红；`endRequest` 去掉 `inFlight > 0` 守卫 → `unbalancedReleaseDoesNotDriveInFlightNegative` 红；四处均已恢复复跑通过。desktop 与 Android 目标编译通过；log-viewer 31/31。**既有失败**：`AppNavigationStateTest.entryHolderScopeCancelledOnPopAndRecreatedFresh`（已 stash 到原始 HEAD 复跑确认，同样 17 tests / 1 failed）。**新观察到一例 flaky**：`CachingMediaRepositoryTest.staleHitBackgroundRefreshInheritsParentTrace` 在全套上下文中失败一次、单独复跑通过，且本会话早前同一套改动下 `shared:data` 曾 192/0——属 ADR-0048「附带修复」小节已记录的那一族（真实 `refreshScope` + `delay(500)` 赌时机），非本次引入。实机聚合页与「离开再回来是否确实新开一棵树」的目视核对未做。
+
+## v1.230：图片日志按服务器拆分日志树（2026-08-19）
+
+状态：**实现完成；Stage 8 中变更（跨 3 模块的日志归组维度变更 + `ImageSourceResolution.Ready` 契约新增字段）；见 ADR-0048 决策 23。**
+
+用户报告：「目前图片请求是按请求的图片类型拆分日志树显示的，没有办法继续区分服务器拆分日志树吗，调研」。
+
+调研结论：能做，且日志查看器零改动。图片节点 traceId 原为 `"image-load:$page:$kind"`，Coil extras 也只写页面与类型——服务器身份完全没进日志通道。聚合历史/搜索/收藏是单个 `LazyColumn` 内按服务器分段渲染，详情页跨服横幅亦然，故 N 台服务器的同类型海报塌进同一个 `Images/Primary` 节点，其「缓存 N · 网络 M」是混合值，答不了「哪台在重下」。
+
+实现要点（方案 A，用户从三个方案中选定）：
+
+- **服务器进分组键**：`imageLogGroupTraceId(page, serverName, kind)`。**必须与写标签同时做**——`buildOperationNode` 取服务器名用「组内首个非空」，只写 extras 不归组会让混服节点随机挑一台的名字挂上去，那是个看起来精确、实际错误的标签，比不显示更糟。空服务器段保留分隔符，否则「无服务器 + 类型 X」会与「服务器名为 X + 空类型」撞键。
+- **显示名零新增 I/O**：名字本就在 `ServerTokenResolver` 每次都要完整解析的 `emby.servers` JSON 里，只是私有 `ServerRecordDto` 未声明 `name`、被 `ignoreUnknownKeys` 丢掉。补字段即可。否决了复用业务日志的 `readStoredSession`（单次 2 次 IO 调度 + 互斥锁 + 全量 JSON 解析 + 一次 OS 凭据库调用，Windows 上是 JNA `CredReadW` 且无记忆化，一屏几百张图不可行），也否决了「只传 serverId、展示层映射」（log-viewer 拿不到服务器仓库）。
+- **名字挂 `ImageSourceResolution.Ready` 而非 `ImageSourceIdentity.Authenticated`**：后者是 `remember(identity)` / `key(identity)` 的 key，塞进去会让改名重建全部在途请求——决策 12 记过的坑。`Ready` 本身不进 remember key（只有 `ready.httpHeaders` 进）。该字段不进缓存 key、不发往网络。
+- **查看器零改动**：图片日志写业务日志同一个键 `EXTRA_SERVER_NAME`，服务器名自动冒泡，v1.229 刚加的 `secondary` chip 直接对图片节点生效。
+
+改动文件：`ServerTokenResolver.kt`（DTO 补 `name`、`ServerImageAuth` 补 `serverName`）、`ImageRequestIdentity.kt`（`Ready.logServerName`）、`ImageLogScope.kt`（`ServerNameKey` + 读取函数）、`AsyncMediaImage.kt`（`buildYanamixImageRequest` 新参 + 调用点）、`ImagePreloadExecutor.kt`（调用点）、`App.kt`（resolver 填名）、`ImageLoadLoggingInterceptor.kt`（归组 + extras）。
+
+不覆盖的范围（如实记录）：侧边栏服务器图标与服务器管理页卡片走 `ImageSourceIdentity.Public`（本地图标/内置矢量），从来没有 serverId，仍是一个不带服务器的节点；未登录服务器无名字（取名依赖 token 存在）；节点数变为 page × kind × server（非聚合页不变）；traceId 键形变更使已展开状态复位一次。
+
+验证：新增 9 项测试全部通过——`ImageLogGroupingTest`（6）、`ServerTokenResolverTest` 新增 2、`ImageLogScopeTest` 新增 1（三个 `Extras.Key` 实例互不相同：Coil 按 Key 实例身份取值，误用同一实例会让归组静默塌成两维而编译运行都不报错）。**变异确认**：分组键改回不含服务器 → 2 项变红；`displayName()` 恒返回 null → 1 项变红；两处均已恢复复跑通过。`imageLogGroupTraceId` / `imageLogGroupingExtras` 由私有 companion 提升为顶层 `internal` 作测试缝（沿用 `resolveEmbyTokenToAppend` 既有做法）——构造整套 Coil `Interceptor.Chain` 假件才能间接触达，代价与脆性都远高。四个受影响模块 `--rerun-tasks` 编译通过。**既有失败**（已 stash 到原始 HEAD 复跑逐一确认与本次无关）：`ResolveColorSchemeTest` 4 项、`AppNavigationStateTest.entryHolderScopeCancelledOnPopAndRecreatedFresh` 1 项。实机聚合页目视核对未做。
+
+附带：ADR-0048 修正上一轮编辑误删的 `## 未纳入本轮` 小节标题（其三条内容曾被并入决策 22 正文）。
+
+## v1.229：日志的服务器名改为 chip 标签，并补给散日志行（2026-08-18）
+
+状态：**实现完成；Stage 8 小变更（仅日志查看器渲染层）；修订 ADR-0048 决策 8，见该 ADR 决策 22。**
+
+用户要求：「将日志对应的服务器作为一个 chip 标签」。
+
+实现要点：
+
+- **操作节点折叠态**：服务器名从无底弱化文字（`SubtleLabel`）升为带底 chip（`TintedChip`），色位取 `secondary`——本行唯一未被占用的主色位（`primary` 归页面/域与缓存回源，`tertiary` 归缓存命中与图片全命中，状态码用自有绿/橙/error）。不与页面 chip 同用 `primary`：两个相邻同色 chip 会糊成一片、看不出是两类信息，那等于没做这次修改。ADR-0048 背景第 3 条记录过一次撞色事故（请求 chip 与服务器名同为 `secondaryContainer`），故色位分配已在 ADR 决策 22 列表明确记下。
+- **排列顺序**：调整为「归属类 chip（页面 → 服务器）→ 结果判读类 chip（缓存 → 状态码 → 图片来源）→ 弱化文字（图片类型）→ 条数」，一行读下来即「谁在哪台服务器上做什么、结果如何」。`FlowRow` 不变（非图片节点现最多 5 个标签，窄屏仍需折行）。
+- **散日志素行补上服务器名 chip**（本轮唯一的行为新增）：决策 19d 给散日志补回首位归属 chip 时漏了服务器名，它此前只在操作节点渲染。同一契约在两级节点不一致会让「同一条日志在树里有服务器名、平铺时没有」看起来像丢数据。散日志无父节点可冒泡，取本条自身 `extras[EXTRA_SERVER_NAME]`；实际命中率低（带服务器名的业务日志几乎都经 `TracingMediaDatasource` 包裹、有 traceId），但契约一致性不按命中率打折。
+- **无服务器名时不显示占位**：连接/认证类操作在会话建立前本就没有服务器名（两处写入点均为 `session.serverInfo?.serverName` 可空取值），编一个「未知服务器」会让用户以为存在这么一台服务器。
+
+数据侧零改动——`serverName` 早已由 `buildOperationNode` 从 `extras[EXTRA_SERVER_NAME]` 冒泡进节点模型，本轮只改渲染。
+
+验证：新增 `LogViewerServerChipDesktopTest`（2 项）通过，只覆盖散日志那一侧——那是唯一在语义树上可观察的新增行为；操作节点侧是「无底文字 → 带底 chip」，文本不变、语义节点无差异，为它写文本断言会是新旧实现都通过的空测，故不写（这一判断本身沿用 v1.228 那轮变异测试的教训）。已变异确认新增测试能判别：注掉散日志的 chip 渲染后 `standaloneRowShowsServerName` 失败（2 tests completed, 1 failed），恢复后 2/2 通过。`:shared:feature:log-viewer:desktopTest` 全套 31/31（`BuildLogTreeTest` 22 + `LogViewerLiveTailTest` 5 + `LogViewerTopStickDesktopTest` 2 + 本轮 2），`--rerun-tasks`。配色对比与窄屏折行观感需人工目视，未核对。
+
 ## v1.228：日志查看器弹出独立窗口 + 日志实时追加（2026-08-18）
 
 状态：**实现完成；Stage 8 中变更（新增窗口承载 + 触及 `LogStorage` 契约）；见 ADR-0049。**

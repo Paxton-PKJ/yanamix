@@ -80,6 +80,11 @@ fun AsyncMediaImage(
     transitionPolicy: ImageTransitionPolicy = ImageTransitionPolicy.Standard,
     requestMode: ImageRequestMode = ImageRequestMode.Standard,
     onImageLoaded: (Image) -> Unit = {},
+    /**
+     * 日志类型标识（稳定 key）。本地图标类调用点必须给出，否则其内容哈希文件名会被当成类型，
+     * 使同一批图标裂成一图一棵日志树（见 [ImageLogScope.KindServerIcon]）。
+     */
+    logKind: String? = null,
 ) {
     val platformContext = LocalPlatformContext.current
     val imageLoader = LocalImageLoader.current ?: remember(platformContext) { ImageLoader(platformContext) }
@@ -89,6 +94,8 @@ fun AsyncMediaImage(
     val sourceResolutionCache = LocalImageSourceResolutionCache.current
     // 日志归组用的页面标识：就地读取，故所有调用点无需传参（见 LocalImagePageScope）。
     val logPageScope = LocalImagePageScope.current
+    // 本次页面访问令牌：图片日志树的硬边界，同样就地读取（见 LocalImagePageVisit）。
+    val logPageVisit = LocalImagePageVisit.current
     val initialResolution = initialImageSourceResolution(
         url = url,
         publicContentKey = publicContentKey,
@@ -198,6 +205,8 @@ fun AsyncMediaImage(
     //
     // 该字段只进 Coil extras 供日志归组、不参与缓存 key，故不列入下面 request 的 remember key——
     // 否则页面标识变化会白白重建请求（坑 1）。logPageScope 在本函数顶部就地读取。
+    // 服务器显示名（logServerName）与本次访问令牌（logPageVisit）同理不列入 key：都只进 extras 供日志
+    // 归组，改名或换访问令牌都不应重建请求。
     val request = remember(identity, ready.httpHeaders, transitionPolicy, requestMode) {
         buildYanamixImageRequest(
             platformContext = platformContext,
@@ -206,6 +215,9 @@ fun AsyncMediaImage(
             transitionPolicy = transitionPolicy,
             requestMode = requestMode,
             logPageScope = logPageScope,
+            logServerName = ready.logServerName,
+            logPageVisit = logPageVisit,
+            logKind = logKind,
         )
     }
 
@@ -283,14 +295,25 @@ internal fun buildYanamixImageRequest(
     requestMode: ImageRequestMode,
     widthPx: Int? = null,
     heightPx: Int? = null,
-    // 日志归组标签（页面 + 图片类型）：仅进程内经 Coil extras 传给 app-shell 的 Coil Interceptor，
-    // 不参与缓存 key、不发往服务器（extras 在 ktor3 桥接处被丢弃）。见 ImageLogScope。
+    // 日志归组标签（页面 + 服务器 + 图片类型 + 本次访问）：仅进程内经 Coil extras 传给 app-shell 的
+    // Coil Interceptor，不参与缓存 key、不发往服务器（extras 在 ktor3 桥接处被丢弃）。见 ImageLogScope。
     logPageScope: String? = null,
+    logServerName: String? = null,
+    logPageVisit: String? = null,
+    /**
+     * 显式图片类型（稳定 key，见 [ImageLogScope.KindServerIcon]）。为 null 时由 URL 派生。
+     *
+     * 本地图标必须显式给出：其文件名是内容哈希，URL 派生会得到每张图各不相同的无意义标识，日志遂裂成
+     * 一图一树（见 [ImageLogScope.KindServerIcon] 的说明）。
+     */
+    logKind: String? = null,
 ): ImageRequest = ImageRequest.Builder(platformContext)
     .data(identity.url)
     .apply {
         extras[ImageLogScope.PageKey] = logPageScope
-        extras[ImageLogScope.KindKey] = imageLogKindOf(identity.url)
+        extras[ImageLogScope.KindKey] = logKind ?: imageLogKindOf(identity.url)
+        extras[ImageLogScope.ServerNameKey] = logServerName
+        extras[ImageLogScope.PageVisitKey] = logPageVisit
     }
     .apply {
         if (httpHeaders.isNotEmpty()) {

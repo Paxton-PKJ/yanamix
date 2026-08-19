@@ -19,6 +19,7 @@ import me.paxton.yanamix.domain.icon.ServerCustomIcon
 import me.paxton.yanamix.domain.server.ServerProfile
 import me.paxton.yanamix.domain.server.ServerType
 import me.paxton.yanamix.ui.foundation.image.AsyncMediaImage
+import me.paxton.yanamix.ui.foundation.image.ImageLogScope
 
 enum class ServerDefaultIconKind {
     Emby,
@@ -67,6 +68,9 @@ fun ServerLogo(
             // 同一 Logo 会在图标管理、卡片前导图和背景图等不同尺寸复用。若使用 constrained
             // memory key，先出现的小尺寸解码会在较大调用点被放大；本地 Logo 因此固定从原图解码。
             fullSize = serverLogoUsesFullSizeDecode(icon),
+            // 显式类型：本地图标文件名是内容哈希，若让日志从 URL 派生类型，每张图标会各成一个类型、
+            // 一批图标裂成一图一棵日志树（ADR-0048 决策 26）。
+            logKind = ImageLogScope.KindServerIcon,
         )
         is ServerCardIconSource.Default -> ServerDefaultIcon(
             kind = icon.kind,

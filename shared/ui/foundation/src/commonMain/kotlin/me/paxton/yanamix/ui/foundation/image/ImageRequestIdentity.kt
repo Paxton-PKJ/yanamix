@@ -29,6 +29,17 @@ sealed interface ImageSourceResolution {
     data class Ready(
         val source: ImageSourceIdentity,
         val httpHeaders: Map<String, String> = emptyMap(),
+        /**
+         * 服务器显示名，**仅供图片日志归组与展示**（ADR-0048 决策 23）。
+         *
+         * 刻意放在解析结果上而非 [ImageSourceIdentity.Authenticated] 里：后者是
+         * `remember(identity)` 与 `key(identity)` 的 key，把显示名塞进去会让「改个服务器名」
+         * 重建全部在途请求——那正是 ADR-0048 决策 12 记录过的坑（无关字段进 remember key
+         * 导致白跑一轮图片请求）。本字段不进任何 remember key、不进缓存 key、不发往网络。
+         *
+         * 公共图片（本地图标包等）与未登录服务器为 null，此时不显示服务器标签、也不按服务器分组。
+         */
+        val logServerName: String? = null,
     ) : ImageSourceResolution
 
     data class Unavailable(val cause: Throwable? = null) : ImageSourceResolution

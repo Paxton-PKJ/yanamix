@@ -198,9 +198,11 @@ import me.paxton.yanamix.ui.foundation.image.ImageSourceResolutionCache
 import me.paxton.yanamix.ui.foundation.image.LocalFailedImageRegistry
 import me.paxton.yanamix.ui.foundation.image.LocalImageIdentityRevision
 import me.paxton.yanamix.ui.foundation.image.LocalImagePageScope
+import me.paxton.yanamix.ui.foundation.image.LocalImagePageVisit
 import me.paxton.yanamix.ui.foundation.image.LocalImageLoader
 import me.paxton.yanamix.ui.foundation.image.LocalImageSourceIdentityResolver
 import me.paxton.yanamix.ui.foundation.image.LocalImageSourceResolutionCache
+import me.paxton.yanamix.ui.foundation.image.nextImagePageVisitToken
 import me.paxton.yanamix.ui.foundation.state.EmptyState
 import me.paxton.yanamix.ui.foundation.theme.YanamixTheme
 import me.paxton.yanamix.ui.foundation.theme.animateColorSchemeAsState
@@ -668,6 +670,9 @@ private fun AppShell(
                             userId = auth.userId.value,
                         ),
                         httpHeaders = mapOf("X-Emby-Token" to auth.token),
+                        // 服务器显示名只走这条日志通道，不进 source（后者是 remember/key 的 key，
+                        // 见 ImageSourceResolution.Ready.logServerName 的说明）。
+                        logServerName = auth.serverName,
                     )
                 }
                 ServerImageRequestResolution.Public -> ImageSourceResolution.Ready(
@@ -2018,8 +2023,14 @@ private fun AppShell(
                                     // （含 rememberSaveableStateHolderNavEntryDecorator 等状态保存装饰器），
                                     // 漏一个就静默丢掉既有行为；包装 entry 只加一层 Provider，风险最小。
                                     NavEntry<AppRoute>(delegate) {
+                                        // 本次访问令牌：图片日志树的硬边界（ADR-0048 决策 24）。
+                                        // remember 无 key，故它随本条目的组合实例存活；条目出栈再入栈
+                                        // 会重新组合 → 新令牌 → 新一批图片另开一棵日志树，而不是追加进
+                                        // 上次那棵（那棵的排序时间钉在首次出现的时刻、早已沉到列表底部）。
+                                        val pageVisit = remember { nextImagePageVisitToken(pageScope) }
                                         CompositionLocalProvider(
                                             LocalImagePageScope provides pageScope,
+                                            LocalImagePageVisit provides pageVisit,
                                         ) {
                                             delegate.Content()
                                         }

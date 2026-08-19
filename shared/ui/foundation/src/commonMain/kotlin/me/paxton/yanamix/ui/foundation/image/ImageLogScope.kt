@@ -21,6 +21,46 @@ object ImageLogScope {
     val KindKey: Extras.Key<String?> = Extras.Key(default = null)
 
     /**
+     * [KindKey] 值：服务器图标（侧边栏图标、服务器卡片的前导图与背景图）。
+     *
+     * 为什么必须由调用方显式给出、不能靠 [imageLogKindOf] 从路径推：图标包落盘的文件名就是
+     * `stableHash(remoteUrl)` 的十六进制（见 `RealIconPackRepository`），既无扩展名也无图标名。
+     * [imageLogKindOf] 对本地文件回退「取末段路径」，于是类型变成 `773a40051c2639c2` 这种内容哈希——
+     * 对人毫无意义，且**每张图各不相同**，导致 8 个服务器图标裂成 8 棵各含 1 条的日志树。
+     *
+     * 取稳定 key 而非直接写文案：类型是用户可见文本，须走 [localizedAppText]（AGENTS 全局 i18n 前提），
+     * 故数据层只存 key、文案由 [imageLogKindLabel] 在展示侧解析（同页面标识与请求用途的既有范式）。
+     */
+    const val KindServerIcon: String = "icon.server"
+
+    /** [KindKey] 值：图标管理页浏览图标包时的图标网格（与 [KindServerIcon] 分开：不是某台服务器的图标）。 */
+    const val KindIconPack: String = "icon.pack"
+
+    /**
+     * 发起该图片请求的**服务器显示名**（含用户自定义名），与页面、类型共同决定归组粒度
+     * （ADR-0048 决策 23）。
+     *
+     * 为什么必须是归组维度而非单纯的展示字段：聚合历史/搜索/收藏与详情页的跨服横幅会在**同一页**
+     * 渲染多台服务器的海报，而日志查看器取服务器名用的是「组内首个非空」。若只写标签不参与归组，
+     * 混服节点会随机挑一台的名字挂上去——一个看起来精确、实际错误的标签，比不显示更糟。
+     *
+     * 公共图片（本地图标包等）与未登录的服务器为 null：前者本就无服务器归属，后者取名依赖 token 存在。
+     */
+    val ServerNameKey: Extras.Key<String?> = Extras.Key(default = null)
+
+    /**
+     * **本次页面访问**的令牌（如 `Library#7`），是图片日志树的硬边界（ADR-0048 决策 24）。
+     *
+     * 页面标识本身不含「第几次访问」，故离开页面再回来会生成完全相同的分组键、新一批图片被追加进上次
+     * 那个节点——而该节点的排序时间被钉在首次出现的时刻、早已沉到列表底部，于是新请求等于看不见。
+     * 令牌随路由条目的组合实例存活、随条目重建而变，从而使「再次进入」必然另开一棵树。
+     *
+     * 不在标签栈内渲染的图片（侧边栏服务器图标、播放覆盖层 logo）为 null，其批次边界仅由拦截器侧的
+     * 「在途计数 + 空闲间隔」决定。
+     */
+    val PageVisitKey: Extras.Key<String?> = Extras.Key(default = null)
+
+    /**
      * 未能取得页面标识时写入的占位值。定为常量而非各处字面量：写入方（Coil 拦截器）与读取方
      * （日志查看器 [logPageLabel]）必须用同一个值，否则占位值会漏出内部标识给用户看。
      */
@@ -32,6 +72,12 @@ fun ImageRequest.imageLogPage(): String? = extras[ImageLogScope.PageKey]
 
 /** 读取请求上的图片类型标识；缺省返回 null。 */
 fun ImageRequest.imageLogKind(): String? = extras[ImageLogScope.KindKey]
+
+/** 读取请求上的服务器显示名；公共图片与未登录服务器返回 null。 */
+fun ImageRequest.imageLogServerName(): String? = extras[ImageLogScope.ServerNameKey]
+
+/** 读取请求上的本次页面访问令牌；不在标签栈内渲染的图片返回 null。 */
+fun ImageRequest.imageLogPageVisit(): String? = extras[ImageLogScope.PageVisitKey]
 
 /**
  * 把页面标识（路由类简单名）映射为用户可读的页面名，供日志查看器展示。
@@ -91,3 +137,19 @@ fun imageLogKindOf(url: String): String {
         segments.lastOrNull() ?: url
     }
 }
+
+/**
+ * 把图片类型标识映射为用户可读文案，供日志查看器展示。
+ *
+ * 只有**稳定 key**（[ImageLogScope.KindServerIcon] 等）需要映射；由 [imageLogKindOf] 从 URL 派生的
+ * Emby 类型（`Images/Primary`、`Images/Chapter/3`）本身就是可读的技术标识，按原样返回。
+ *
+ * 未知值按原样返回而非吞成「未知类型」：与 [logPageLabel] 同一取舍——新增类型若忘记补映射，露出内部 key
+ * 能被一眼发现，吞掉则会静默混作一团。
+ */
+fun imageLogKindLabel(kind: String): String = when (kind) {
+    ImageLogScope.KindServerIcon -> localizedAppText("服务器图标", "Server icon")
+    ImageLogScope.KindIconPack -> localizedAppText("图标包", "Icon pack")
+    else -> kind
+}
+

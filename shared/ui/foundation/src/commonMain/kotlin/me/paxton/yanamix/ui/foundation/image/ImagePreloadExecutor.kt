@@ -89,6 +89,8 @@ fun rememberImagePreloadExecutor(
     // 不随导航变化——无需再 remember 捕获来规避「读到当时的全局当前路由」（该值早期由全局
     // currentRoute 派生，捕获只能缩小窗口、不能消除，见 ADR-0048 决策 17）。
     val logPageScope = LocalImagePageScope.current
+    // 本次页面访问令牌：与 AsyncMediaImage 同口径，使预热请求与该页正常加载落进同一批日志树。
+    val logPageVisit = LocalImagePageVisit.current
 
     return remember(
         platformContext,
@@ -128,6 +130,8 @@ fun rememberImagePreloadExecutor(
                     widthPx = preload.widthPx,
                     heightPx = preload.heightPx,
                     logPageScope = logPageScope,
+                    logServerName = ready.logServerName,
+                    logPageVisit = logPageVisit,
                 ),
             )) {
                 is SuccessResult -> {

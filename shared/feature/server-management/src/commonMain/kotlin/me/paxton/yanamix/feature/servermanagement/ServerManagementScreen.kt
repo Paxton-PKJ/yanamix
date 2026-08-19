@@ -159,6 +159,7 @@ import me.paxton.yanamix.ui.foundation.component.YanamixTextField
 import me.paxton.yanamix.ui.foundation.component.serverCardIconSource
 import me.paxton.yanamix.ui.foundation.component.toLocalImageModel
 import me.paxton.yanamix.ui.foundation.image.AsyncMediaImage
+import me.paxton.yanamix.ui.foundation.image.ImageLogScope
 import me.paxton.yanamix.ui.foundation.state.EmptyState
 import me.paxton.yanamix.ui.foundation.state.ErrorState
 import me.paxton.yanamix.ui.foundation.state.LoadingState
@@ -1793,6 +1794,8 @@ private fun BoxScope.ServerCardBackgroundIcon(icon: ServerCardIconSource) {
             // 背景与前导模式共享同一本地 Logo；始终原图解码，避免较小调用点的缓存位图被放大。
             fullSize = true,
             publicContentKey = icon.icon.localFilePath,
+            // 与 ServerLogo 同一稳定类型：本地图标文件名是内容哈希，否则一批图标会裂成一图一棵日志树。
+            logKind = ImageLogScope.KindServerIcon,
         )
         is ServerCardIconSource.Default -> ServerDefaultIcon(
             kind = icon.kind,

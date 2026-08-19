@@ -73,9 +73,11 @@
 
 ### 8. 视觉分级：带底 chip 只给「分类主轴 + 结果判读」
 
+> 本节的分级表已被**决策 22** 局部修订：服务器名从「弱化文字」升为带底 chip（`secondary` 色位）。下表保留原始判据以记录变更痕迹，当前有效分配见决策 22。
+
 | 位置 | 带底 chip（有色） | 弱化文字（无底） |
 |---|---|---|
-| 操作节点折叠态 | 域、缓存态、`HTTP <码>`、图片来源汇总 | 服务器名、图片页面、图片类型、`N 条` |
+| 操作节点折叠态 | 域、缓存态、`HTTP <码>`、图片来源汇总 | ~~服务器名~~（见决策 22）、图片页面、图片类型、`N 条` |
 | 请求子节点 | （无） | `N 跳` |
 | 日志行 | 层、状态码 | 等级名、时间、`tag` 类名 |
 
@@ -369,11 +371,204 @@ thumbnailUrl = episode.images.firstOrNull { it.kind == MediaImageKind.Thumbnail 
 
 **方法论记录**：本轮用户的报告与代码事实不符（配对已成立），若按报告字面去"修配对"会白改一轮。先写测试断言 requestId 一致、再用真实场景打印树形，才定位到问题在渲染层。**表象是「对不上」，成因可以是配对断裂，也可以是配对成立但不可读**——两者的修法完全不同。
 
+### 22. 服务器名升为 chip，并补给散日志行（修订决策 8 的分级）
+
+用户要求「将日志对应的服务器作为一个 chip 标签」。
+
+决策 8 当初把服务器名归入「弱化文字」，判据是「身份类信息，用于区分同名节点，不参与结果判读」。该判据对**单服务器**使用者成立，但对多服务器并用者不成立——排查「哪台服务器慢 / 返回 401」时，「这条打到哪台」与页面归属同属**定位维度**，是首要筛选依据，而非可略读的附注。混在一串无底小字里需要逐行辨认，与页面归属升为 chip（决策 11）要解决的问题完全同类。
+
+**22a：操作节点折叠态的服务器名改为带底 chip，色位取 `secondary`。**
+
+色位分配（本行当前全貌，明确记下以免重演背景第 3 条那次撞色）：
+
+| chip | 色位 |
+|---|---|
+| 页面 / 域（归属） | `primary` |
+| 服务器名（归属） | `secondary` |
+| 缓存命中 / 图片全命中 | `tertiary` |
+| 缓存回源 | `primary` |
+| HTTP 状态码 | 自有 2xx 绿 / 3xx 橙 / 4xx-5xx `error` |
+
+`secondary` 是本行唯一未被占用的主色位。不能与页面 chip 同用 `primary`——两个相邻同色 chip 会糊成一片，看不出是两类信息，那就等于没做这次修改。
+
+排列顺序随之调整为「归属类（页面 → 服务器）→ 结果判读类（缓存 → 状态码 → 图片来源）→ 弱化文字 → 条数」，一行读下来即「谁在哪台服务器上做什么、结果如何」。
+
+**22b：散日志素行补上服务器名 chip（真正的行为新增）。**
+
+决策 19d 给散日志补回了首位归属 chip（页面/域），但漏了服务器名——它此前**只在操作节点渲染**。同一契约在两级节点不一致，会让「同一条日志在树里有服务器名、平铺时没有」看起来像丢数据。散日志无父节点可冒泡，故取本条自身 `extras[EXTRA_SERVER_NAME]`。
+
+实际命中率低（绝大多数带服务器名的业务日志都经 `TracingMediaDatasource` 包裹、有 traceId，不会归为散日志），但契约一致性不按命中率打折。
+
+**拿不到服务器名时不显示任何占位**：连接/认证类操作在会话建立前本就没有服务器名（`EmbyPlaybackReporter.reporterLogContext` / `EmbyDatasource.embyLogContext` 均为 `session.serverInfo?.serverName` 可空取值），编一个「未知服务器」会让用户以为存在一台叫那个名字的服务器。
+
+**22c：展开后的子日志行不加服务器名（明确不做）。** 操作节点内的每条子日志（`LogEntryCard`）与请求子节点都不显示服务器名——父节点已显示，逐条重复正是决策 8 消除的那类跨层冗余（「操作节点标题已是 operation、子日志又重复 operation chip」）。请求子节点折叠态已有 `host`（决策 21），信息不缺。
+
+**测试与变异验证**：新增 `LogViewerServerChipDesktopTest`（2 项）只覆盖 22b——那是唯一在语义树上可观察的新增行为；22a 是「无底文字 → 带底 chip」，文本不变、语义节点无差异，为它写文本断言会是空测（新旧实现都通过），故不写。已变异确认：注掉 22b 的 chip 渲染后 `standaloneRowShowsServerName` 失败（2 tests completed, 1 failed），恢复后 2/2 通过。
+
+### 23. 图片日志按「页面 + 服务器 + 类型」归组（服务器成为第三个分组维度）
+
+用户报告：「图片请求是按图片类型拆分日志树显示的，没有办法继续区分服务器拆分日志树吗」。
+
+现状：图片节点的 traceId 是 `"image-load:$page:$kind"`，只有两维；Coil 请求 extras 也只写页面与类型，**服务器身份根本没进日志通道**。后果在聚合模式下很实在——聚合历史/搜索/收藏都是单个 `LazyColumn` 内按服务器分段渲染（`AggregateHistoryRoute` 的 `partitions.forEach { ServerPartitionSection(...) }`），详情页的「其他服务器上的同一部」横幅也跨服拉海报，于是 **N 台服务器的同类型海报全部塌进同一个 `Images/Primary` 节点**，该节点的「缓存 N · 网络 M」是几台服务器的混合值，无法回答「哪台在重下」。ADR-0042 明确不设服务器条数上限，故 N 无界。
+
+**23a：服务器必须进分组键，不能只当标签。** 这是本决策最要紧的约束。`buildOperationNode` 取服务器名用的是 `entries.firstNotNullOfOrNull { extras[EXTRA_SERVER_NAME] }`——只写 extras 不参与归组，混服节点会**随机挑其中一台的名字**挂上去，得到一个看起来精确、实际错误的标签，比不显示更糟。两件事必须一起做。反过来，一旦服务器进了 traceId，节点内取值必然一致，与 `imagePage` / `imageKind` 的既有契约（「同一节点的 traceId 正是由这两者派生」）完全同构。
+
+**空服务器段必须保留分隔符**（`"image-load:$page:${serverName ?: ""}:$kind"`）：省略分隔符会让「无服务器 + 类型 X」与「服务器名为 X + 空类型」这类键形塌到一起。已由 `missingServerDoesNotCollideWithAnyNamedServer` 锁定。
+
+**23b：显示名顺路取，零新增读取。** 名字本就在 `ServerTokenResolver` 每次都要完整解析的那份 `emby.servers` JSON 里（`RealServerRepository` 写入时带 `name`），此前只是该类的私有 `ServerRecordDto` 未声明该字段、被 `ignoreUnknownKeys` 静默丢掉。补一个 `name` 字段即可。
+
+被否决的替代方案：**复用业务日志那条取名路径**（`readStoredSession`）。其单次成本为 2 次 IO 调度 + 互斥锁 + 全量 JSON 解析 + 一次操作系统凭据库调用（Windows 上是 JNA `CredReadW`，无记忆化）。一屏几百张图，不可行。
+
+另一个被否决的方案：**只传 serverId、在展示层映射为名字**。log-viewer 是 feature 模块、拿不到服务器仓库，要么给它加仓库依赖，要么显示不透明 id。而写服务器名可直接复用业务日志的键。
+
+**23c：显示名挂在 `ImageSourceResolution.Ready` 上，不挂在 `ImageSourceIdentity.Authenticated` 上。** 后者是 `remember(identity)` 与 `key(identity)` 的 key，把显示名塞进去会让「改个服务器名」重建全部在途请求——正是决策 12 记录过的坑（无关字段进 remember key 导致白跑一轮图片请求）。`Ready` 本身不进 remember key（只有 `ready.httpHeaders` 进），故挂那里零风险。该字段也不进缓存 key（`ImageRequestIdentity.cacheKey()` 显式列举字段）、不发往网络（extras 在 Coil 的 ktor3 桥接处被丢弃）。
+
+**23d：日志查看器零改动。** 图片日志写的是**业务日志同一个键** `EXTRA_SERVER_NAME`，故服务器名自动冒泡进节点模型，决策 22 刚加的 `secondary` chip 直接对图片节点生效。
+
+**已知不覆盖的范围**（如实记录，不做假想兜底）：
+
+- **侧边栏服务器图标与服务器管理页卡片拿不到服务器维度**。它们走 `ImageSourceIdentity.Public`（本地图标文件 / 内置矢量，见 `ServerLogo.kt`），从来没有 serverId。屏幕上明明列着多台服务器，日志里仍是一个不带服务器的节点。要覆盖须给 `Public` 也引入服务器归属，那是另一件事。
+- **未登录的服务器没有名字**：取名依赖 token 存在（`StoredSessionReader` 无 token 即返回 null），按既有规则不显示占位。
+- **节点数变为 page × kind × server**。非聚合页不变（单服务器）；聚合页乘以参与聚合的服务器数——这正是目的。日志条数不变，2000 条环形缓冲不受影响。
+- 改动 traceId 键形会让**已展开状态复位一次**（`expandedOperations` 按 traceId 记忆），一次性、无害。
+
+**测试与变异验证**：
+
+- `ImageLogGroupingTest`（app-shell，6 项）：同页同服同类型共用一键、**两台服务器分成两个节点**、无服务器不与任何具名服务器撞键、页面维度未被削弱、extras 用业务日志同一个键、无名时不写空串占位。
+- `ServerTokenResolverTest` 新增 2 项：解析结果携带显示名、缺名/空白名一律 null。
+- `ImageLogScopeTest` 新增 1 项：三个 `Extras.Key` 实例互不相同——Coil 按 Key 实例身份取值，误用同一实例会让写入互相覆盖、归组静默塌成两维，而编译与运行都不报错。
+- 变异确认：分组键改回不含服务器 → `differentServersOnTheSamePageSplitIntoDifferentGroups` 与 `missingServerDoesNotCollideWithAnyNamedServer` 双双变红（6 tests, 2 failed）；`displayName()` 改为恒返回 null → `resolvedServerCarriesItsDisplayName` 变红（6 tests, 1 failed）。两处均已恢复并复跑通过。
+- `imageLogGroupTraceId` / `imageLogGroupingExtras` 由私有 companion 提升为模块内顶层 `internal`：分组键是本决策的核心契约，只有直接断言它才测得到；构造一整套 Coil `Interceptor.Chain` 假件才能间接触达同一逻辑，代价与脆性都远高于开一个测试缝（沿用同目录 `resolveEmbyTokenToAppend` 的既有做法）。
+
+### 24. 图片日志树的**新建时机**：访问令牌（硬边界）+ 在途计数与空闲间隔（软边界）
+
+用户指出决策 23 没解决问题：「你的修改将导致后续所有的同类图片请求全部放到一个日志树中，且仍然没有按照服务器+图片类型增加新日志树，同时还没有考虑到新建日志树的时机」。
+
+复核确认这是对的，而且三句话是同一个根因：**分组键是纯身份函数，不含任何时间成分**。`(页面, 服务器, 类型)` 在整个应用运行期内是同一个字符串，离开页面再回来生成的键完全相同 → 新一批图片被追加进上次那个节点。决策 23 只是把**一个永久节点切成 N 个永久节点**，没让任何节点封口。
+
+**后果比「混在一起」严重得多。** `buildOperationNode` 用 `entries.minOf { it.timestamp }` 作节点排序时间，顶层又 `sortedByDescending`。于是图片节点被永久钉在**首次出现**的时刻、随新日志到来不断下沉；此后所有新图片请求都进了一个已经沉到列表底部的旧节点——在实时追加视图（ADR-0049）里**等于看不见**。
+
+**顺带纠正一处错误注释**：拦截器与 `LocalImagePageScope` 原先都写着「页面变化（离开页面）即产生新 traceId，旧节点自然封口」。键里没有任何随离开而变的东西，这句话从来不成立；我在决策 23 里沿用了它却没验证。
+
+批次边界由两个机制叠加（用户从三个方案中选定「两者结合」）：
+
+**24a：访问令牌 = 硬边界。** 新增 `LocalImagePageVisit`，由 app-shell 在 `NavDisplay` 的 `entryProvider` 里按条目 `remember` 一次（`nextImagePageVisitToken(pageScope)` → 如 `Library#7`）。它随条目的组合实例存活、随条目重建而变，故「离开后立刻回来」也开新树，不必等任何间隔。
+
+与 `LocalImagePageScope` 分开而非合并：页面标识是展示用的（经 `logPageLabel` 映射成本地化页面名），也是 `LogEntry.pageScope` 的取值；把访问序号混进去会让展示层看到 `Library#7` 这种内部标识。
+
+不在标签栈内渲染的图片（侧边栏服务器图标、播放覆盖层 logo）没有路由条目，令牌为 null，其批次边界仅由 24b 决定。
+
+用递增序号而非对象 identity hash：日志里出现的是可读且严格递增的序号，排查时能一眼看出「这是第几次进这一页」。计数器只在组合期间（UI 单线程）自增，无需原子量。
+
+**24b：在途计数 + 空闲间隔 = 软边界。** 新增 `ImageLogBatchTracker`：只要该组还有请求在途就绝不开新批；全部完成后若静默超过间隔，下一个请求开新批。最终 traceId = `image-load:<分组身份>:b<批次号>`。
+
+**在途计数是主力，不是补充。** 它解决了单看时间戳做不到的事：一张大图可能下载数秒（远超间隔），若只按「距上次活动多久」判断，它完成后紧接着的下一个请求会被误判为新一波，同一次页面加载被拦腰切成两棵树。已由 `longRunningRequestDoesNotFalselySplitTheBatch` 锁定。
+
+**批次号全局单调，不是每组各自计数。** 这使「清掉已空闲的组」完全安全——若每组从 0 计数，清理后该组的下一批会重新从 0 开始、与它自己早先那个 0 号批次撞键，日志被合回同一棵树，正是本决策要消除的缺陷。也因此 `states` 不需要任何人为条数上限：只保留最近一个空闲窗口内活跃过的组，规模自然有界。
+
+**`endRequest` 必须在 `finally` 里。** 取消在图片链路上是高频的（滚动离屏、关选集抽屉、切集）。取消若不释放在途计数，该组计数永远回不到 0，此后**再也不会开新批**，精确退化回本决策要修的原始缺陷。跟踪器侧另有 `if (inFlight > 0)` 守卫，防止多余的释放把计数压成负数（负数同样使 `inFlight == 0` 永不成立）。
+
+**新增阈值 `DefaultIdleGapMs = 1_000L`**（按 AGENTS「新增超时/上限」要求单独说明）：
+
+- 触发条件：某分组全部请求完成后，静默超过 1 秒，则下一个请求开新批。
+- 依据一：一波图片加载是**亚秒级**并发涌入。ADR-0049 已实测记录「一次页面加载会并发数十个图片请求 → 上百条日志在数百毫秒内涌入」（那是 150ms 刷新合并窗口的依据）。1 秒静默远大于波内间隔。
+- 依据二：本阈值只在「全部完成后再等多久才算新一波」这一点起作用——波内切分已由在途计数挡住，故取值不敏感。
+- 影响范围：**只决定日志分组粒度**。不丢日志、不截断内容、不让任何请求失败、不改变图片加载行为。取值偏小只是分得更细，偏大只是合得更粗，两端都不产生错误信息。
+- 可调整：构造参数（`ImageLogBatchTracker(idleGapMs, nowMs)`），测试注入固定时钟与自定义间隔，非埋在函数体里的字面量。
+
+**已知取舍**：
+
+- 长驻页面内的持续滚动加载，只要中间有超过 1 秒的全空闲间隙就会切批。这是「两者结合」方案的预期行为（用户明确选它），而非缺陷；好处是每批的排序时间贴近实际发生时刻，故新批会浮到列表顶部、看得见。
+- traceId 键形变了，故已展开状态复位一次（`expandedOperations` 按 traceId 记忆），一次性、无害。
+- 侧边栏图标与服务器管理页卡片仍无访问令牌（无路由条目），只靠空闲间隔分批。
+
+**测试与变异验证**（app-shell，共 17 项，全部通过）：
+
+- `ImageLogGroupingTest`（9 项）：同身份共用一键；两台服务器分开；**同页两次访问分开**；类型与页面维度未被削弱；空段不跨字段撞键；同组不同批次 traceId 不同；extras 用业务日志同一个键；无名时不写空串占位。
+- `ImageLogBatchTrackerTest`（8 项）：一波并发同批；全完成 + 静默超间隔开新批；静默未超不切批；**长下载不被误切**；不同组批次独立；**清理后批次号不复用**；取消释放后下一波能开新批；多余释放不把计数压成负数。
+- 变异确认（四次，各恰好命中一个用例）：traceId 去掉批次号 → `traceIdSeparatesBatchesOfTheSameGroup` 红；`isIdle` 去掉 `inFlight == 0` → `longRunningRequestDoesNotFalselySplitTheBatch` 红；分组键去掉访问令牌 → `differentVisitsToTheSamePageSplitIntoDifferentGroups` 红；`endRequest` 去掉 `inFlight > 0` 守卫 → `unbalancedReleaseDoesNotDriveInFlightNegative` 红。四处均已恢复并复跑通过。
+
+### 25. 真正的根因：`ServerTokenResolver` 的 URL 归属判定按字符串前缀匹配，默认端口写法不一致即全盘失效
+
+用户第二次驳回：「图片加载仍然没有按最开始的需求显示服务器 chip」。
+
+前两轮我都在**推理链路是否接通**，没有去看真实数据——这是本轮最该记下的方法论错误。这次改为实机插桩（临时给桌面控制台输出加上 extras 与 traceId，并在 `App.kt` 的解析器三个分支各打一条探针），一次运行就定性了：
+
+| 探针 | 结果 |
+|---|---|
+| `PROBE-AUTH`（解析为认证图片） | **0** |
+| `PROBE-PUBLIC`（解析为公开图片） | **269** |
+| 9620 条图片日志中含 `server.name` | **0** |
+
+链路本身没问题，**输入一直是 null**：`ImageSourceIdentity.Authenticated` 从未产生过。
+
+**根因**：服务器记录里的 baseUrl 是用户输入的原样（`RealServerRepository.normalizeServerUrl` 只做 `trim` + 去尾斜杠），实测该用户 10 台服务器**全部**存成 `https://host:443`；而请求 URL 经 Ktor `URLBuilder` 序列化时会**省略默认端口**，形如 `https://host/Items/…`。而 `belongsTo` 是纯字符串前缀匹配：
+
+```kotlin
+this == baseUrl || startsWith("$baseUrl/") || startsWith("$baseUrl?")
+```
+
+`"https://host/Items/…"` 不以 `"https://host:443/"` 开头 → 每台服务器都匹配失败 → 一律判为「公开内容」。
+
+**这个既有缺陷远不止影响日志**，三处同时静默失效：
+
+1. **图片请求从不携带 `X-Emby-Token`**（`tokenForUrl` 走同一匹配）。之所以一直没暴露，是因为这些 Emby 服务器的图片端点不要求认证。
+2. **图片缓存身份退化为公开形态**（`cacheKey()` 走 `Public` 分支，`contentKey = url`），ADR-0045 的「按服务器 + 用户隔离图片缓存」实际从未生效。
+3. 图片日志拿不到服务器名，故决策 23 的服务器 chip 永不出现。
+
+**决策：修根因，不在日志链路旁做第二套匹配。** 新增 `urlOwnershipPrefix(raw)`：用 Ktor 的 `Url` 解析，取 `scheme://host[:非默认端口][/path]`，小写 scheme 与 host、去 query/fragment、去尾斜杠；`belongsTo` 改为比较归一化结果。
+
+- 用 Ktor `Url` 而非手写字符串处理：默认端口表、大小写、IPv6 字面量都由它负责，手写只会再引入一批同类边界错误。
+- **无 scheme 时返回 null、不猜**（不默认成 http）：猜错会把请求判给错误的服务器，连 token 一起交出去。
+- **非默认端口仍参与区分**：归一化只消除「默认端口写与不写」的差异，不能把端口一并忽略，否则同主机不同端口的两台服务器会互认对方的请求。已由 `nonDefaultPortsStillDistinguishServers` 锁定。
+- **最长匹配改按归一化后的长度比**：用原始串长度会让「多写了默认端口」的记录凭空胜出，在同主机不同子路径部署（`https://h` 与 `https://h/emby`）时会判错归属。
+- 被否决的替代方案：①只在日志链路另做一次端口宽容匹配——chip 能出来，但认证与缓存身份两处缺陷原封不动，且多一套平行的 URL→服务器匹配逻辑；②改写入端归一化 baseUrl——需数据迁移，且服务器 id 由 URL 派生，影响面更大。
+
+**用户已知悉并接受的代价**：图片缓存 key 从公开形态变为认证形态，**图片会重下一次**。实机已观察到（修复后首轮运行 `image.dataSource=NETWORK`）。
+
+**实机验证**（这次是真的看了数据）：修复后同样插桩运行，226 条图片日志中 **200 条带 `server.name=nyamedia`**，traceId 形如
+`image-load:Library:nyamedia:Images/Primary:Library#1:b11`——页面、服务器、类型、访问令牌、批次五项全部到位。剩余 26 条无服务器名的是本地图标（`ImageSourceIdentity.Public`，属决策 23 已记录的不覆盖范围）。两次插桩均已按备份逐字节还原。
+
+**测试与变异验证**（`ServerTokenResolverTest`，共 11 项）：新增 5 项——存储端带显式默认端口仍认领无端口请求（**这条直接复刻实机缺陷**）、请求端带显式默认端口仍匹配无端口记录、http 的 80 同样归一、非默认端口仍区分服务器、相似主机名（`host.evil.tld`）不被认领。变异确认：把 `belongsTo` 退回原字符串前缀匹配 → 前三项变红（11 tests, 3 failed），已恢复复跑 11/11。
+
+### 26. 本地图标的类型改由调用点给出稳定 key（一批图标归为一棵树，且不带服务器归属）
+
+用户看截图提问：那几条没有服务器归属的日志是不是 logo 加载，如果是，为什么类型是一串无意义字符。
+
+是侧边栏的**服务器图标**。三项都能从代码解释：
+
+- **类型是内容哈希**：图标包落盘的文件名就是 `stableHash(icon.remoteUrl)` 的十六进制（`RealIconPackRepository.kt:286`），无扩展名、无图标名。`imageLogKindOf` 对本地文件的回退是「取末段路径」，于是类型变成 `773a40051c2639c2`。该回退分支的原注释写着「本地图标包等回退末段路径」——写的时候设想末段是 `logo.png` 这类可读名，实际是哈希。
+- **每张图各占一棵树**：类型逐文件不同 → 分组键逐文件不同 → 8 个图标 8 棵各含 1 条的树。这是决策 9 消灭的「一屏几十个同名节点无法区分」的镜像版：现在是几十个**不同名但都无意义**的节点。
+- **没有服务器 chip**：它们走 `ServerLogo` → `AsyncMediaImage(publicContentKey = …)` → `ImageSourceIdentity.Public`，从来没有 serverId。
+
+**用户裁定：图标不需要服务器归属，但同一批图标必须归为同一棵日志树。** 故本决策只解决类型与归组，不给 `Public` 补服务器维度（follow-up 里那条「给 Public 引入服务器归属」随之取消，改记为已由本决策否决）。
+
+决策：`AsyncMediaImage` 新增可选 `logKind`（稳定 key），本地图标类调用点显式给出；`buildYanamixImageRequest` 用 `logKind ?: imageLogKindOf(url)`，故其余 27 处调用点零改动、Emby 图片行为不变。
+
+- 取值：`ImageLogScope.KindServerIcon = "icon.server"`（`ServerLogo` 与服务器管理页卡片背景图）、`KindIconPack = "icon.pack"`（图标管理页的图标网格）。两者分开：前者是某台服务器的图标，后者是浏览图标包，用途不同不该合成一棵树。
+- **为什么必须由调用点给出、不能在 `imageLogKindOf` 里认路径**：那要求它识别 `icon-pack-<hash>/<generation>/<filehash>` 这种内部布局，把展示层的类型推断耦合到图标缓存的目录结构上；调用点手里本来就有确切语义，直接给出即可。
+- 稳定 key 而非直接写文案：类型是用户可见文本，须走 `localizedAppText`，故数据层只存 key、文案由新增的 `imageLogKindLabel` 在展示侧解析（同页面标识、请求用途的既有范式）。未知 key 按原样返回；`Images/Primary` 这类 Emby 类型本身可读，不做映射。
+
+**实机验证**（插桩运行，图标日志 190 条）：
+
+| traceId | 条数 |
+|---|---|
+| `image-load:Library::icon.server::b1` | **8** |
+| `image-load:IconManagement::icon.pack:IconManagement#8:b10` | **180** |
+| `image-load:ServerManagement::icon.server:ServerManagement#5:b9` | **2** |
+
+侧边栏 8 个图标从 8 棵树合为 1 棵；图标管理页 180 个图标此前会是 180 棵树，现同为 1 棵。**含 16 位哈希类型的图片日志归零。** 插桩已按备份逐字节还原（`diff` 确认）。
+
+**测试与变异验证**（`ImageLogScopeTest`，共 11 项）：新增 4 项——本地图标文件名经 URL 派生确实逐文件不同（**把被修的缺陷本身钉成断言**）、两个稳定 key 互不相同、稳定 key 有本地化文案、Emby 类型与未知 key 原样透传。变异确认：删掉 `imageLogKindLabel` 的两条映射 → `iconKindKeysAreLocalizedForDisplay` 变红（11 tests, 1 failed），已恢复复跑通过。
+
+**未解决、且本轮刻意不动的一点**：侧边栏图标的页面归属仍是壳层兜底（`currentRoute`），故上表里它显示为 `Library`——你当时正好在媒体库页；切到搜索页再加载会标成 `Search`。侧边栏不属于任何页面，取当前路由本就不准确。这与决策 17 修掉的那次错标是同一机制（那次修的是标签栈内的图片，壳层兜底路径被明确保留）。用户本轮未要求，已记入 follow-ups。
+
 ## 未纳入本轮
 
 - `LogStorage.readLogsByTag` 无调用方，未清理。
 - 按域/层筛选日志（当前只能按等级筛选）。数据侧枚举已就位，UI 侧留待后续。
 - 日志导出/落盘功能（决策 9 的前提）。有了它之后可重新考虑「取消日志记入导出、不在查看器显示」的分层。
+- `ServerTokenResolver.serverIdForUrl` 与 `resolveAll` 全项目零调用方（决策 23 走的是 `resolveRequest` 这条既有路径），未清理。
 
 ## 附带修复：`CachingMediaRepositoryTest` 既有 flaky
 

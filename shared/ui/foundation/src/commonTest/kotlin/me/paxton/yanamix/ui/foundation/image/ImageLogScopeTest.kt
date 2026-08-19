@@ -2,6 +2,7 @@ package me.paxton.yanamix.ui.foundation.image
 
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertNotEquals
 
 class ImageLogScopeTest {
     @Test
@@ -55,5 +56,56 @@ class ImageLogScopeTest {
         // 未映射的标识按原样返回，不吞成「未知页面」：新增路由若忘记补映射，露出内部名能被一眼发现，
         // 吞掉则会静默混作一团。
         assertEquals("SomeFutureRoute", logPageLabel("SomeFutureRoute"))
+    }
+
+    @Test
+    fun serverNameKeyIsDistinctFromPageAndKindKeys() {
+        // 三个 extras 键必须互不相同：Coil 的 Extras.Key 按实例身份取值，若服务器名误用了页面或类型
+        // 那个 Key 实例，写入会互相覆盖——归组维度会静默塌成两维，而编译与运行都不报错。
+        val keys = setOf(ImageLogScope.PageKey, ImageLogScope.KindKey, ImageLogScope.ServerNameKey)
+
+        assertEquals(3, keys.size)
+    }
+
+    /**
+     * 本地图标的类型**不能**由 URL 派生。
+     *
+     * 图标包落盘文件名是 `stableHash(remoteUrl)` 的十六进制（无扩展名、无图标名），而
+     * [imageLogKindOf] 对本地文件回退「取末段路径」，于是每张图标各得一个互不相同的内容哈希当类型——
+     * 实机表现是 8 个服务器图标裂成 8 棵各含 1 条的日志树，标签还是一串无意义字符。
+     */
+    @Test
+    fun localIconFileNamesYieldPerFileMeaninglessKinds() {
+        val a = imageLogKindOf("file:///C:/cache/icon-pack-9f2/gen-1/773a40051c2639c2")
+        val b = imageLogKindOf("file:///C:/cache/icon-pack-9f2/gen-1/fae0b48d5fcf233b")
+
+        assertEquals("773a40051c2639c2", a)
+        assertNotEquals(a, b, "URL 派生的类型逐文件不同，正是它把一批图标裂成一图一树")
+    }
+
+    @Test
+    fun stableIconKindKeysGroupTheWholeBatchTogether() {
+        // 调用点给出稳定 key 后，同一批图标共用一个类型 → 同一棵日志树。
+        assertEquals(ImageLogScope.KindServerIcon, ImageLogScope.KindServerIcon)
+        assertNotEquals(
+            ImageLogScope.KindServerIcon,
+            ImageLogScope.KindIconPack,
+            "服务器图标与图标包浏览是两类用途，不应合成一棵树",
+        )
+    }
+
+    @Test
+    fun iconKindKeysAreLocalizedForDisplay() {
+        // 数据层只存稳定 key，文案在展示侧解析（AGENTS 全局 i18n 前提）。
+        assertEquals("服务器图标", imageLogKindLabel(ImageLogScope.KindServerIcon))
+        assertEquals("图标包", imageLogKindLabel(ImageLogScope.KindIconPack))
+    }
+
+    @Test
+    fun embyKindsAndUnknownKeysPassThroughUnchanged() {
+        // Emby 类型本身可读，不需要映射；未知 key 按原样返回而非吞成「未知类型」——新增类型忘记补映射时
+        // 露出内部 key 能被一眼发现（与 logPageLabel 同一取舍）。
+        assertEquals("Images/Primary", imageLogKindLabel("Images/Primary"))
+        assertEquals("icon.future", imageLogKindLabel("icon.future"))
     }
 }

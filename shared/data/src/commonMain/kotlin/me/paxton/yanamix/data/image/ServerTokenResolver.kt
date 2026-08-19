@@ -1,5 +1,6 @@
 package me.paxton.yanamix.data.image
 
+import io.ktor.http.Url
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
@@ -14,6 +15,14 @@ data class ServerImageAuth(
     val userId: UserId,
     val baseUrl: String,
     val token: String,
+    /**
+     * 服务器显示名（含用户自定义名），仅供图片日志按服务器归组与展示（ADR-0048 决策 23）。
+     *
+     * 从本就要解析的服务器记录里顺带取出，**不引入任何新增读取**——`readRecords()` 已把整份
+     * `emby.servers` JSON 解析过一遍，此前只是私有 DTO 没声明 `name` 字段、被 `ignoreUnknownKeys`
+     * 静默丢掉。记录缺名（历史数据）时为 null，按既有规则不显示占位。
+     */
+    val serverName: String?,
 )
 
 sealed interface ServerImageRequestResolution {
@@ -43,6 +52,7 @@ class ServerTokenResolver(
                 userId = UserId(userId),
                 baseUrl = record.normalizedBaseUrl(),
                 token = token,
+                serverName = record.displayName(),
             )
         }
     }
@@ -50,7 +60,10 @@ class ServerTokenResolver(
     suspend fun resolveRequest(url: String): ServerImageRequestResolution {
         val record = readRecords()
             .filter { url.belongsTo(it.normalizedBaseUrl()) }
-            .maxByOrNull { it.normalizedBaseUrl().length }
+            // 最长匹配按**归一化后**的长度比：同一台服务器写成 `https://h:443` 与 `https://h` 归一后等长，
+            // 用原始串长度会让「多写了默认端口」的记录凭空胜出，把请求判给错误的服务器（同主机不同子路径
+            // 部署时，如 `https://h` 与 `https://h/emby`，这个差别是实质的）。
+            .maxByOrNull { urlOwnershipPrefix(it.normalizedBaseUrl())?.length ?: 0 }
             ?: return ServerImageRequestResolution.Public
         val serverId = ServerId(record.id)
         val userId = record.session?.userId?.takeIf(String::isNotBlank)?.let(::UserId)
@@ -67,6 +80,7 @@ class ServerTokenResolver(
                 userId = userId,
                 baseUrl = record.normalizedBaseUrl(),
                 token = token,
+                serverName = record.displayName(),
             ),
         )
     }
@@ -87,12 +101,49 @@ class ServerTokenResolver(
 
     private fun ServerRecordDto.normalizedBaseUrl(): String = baseUrl.trimEnd('/')
 
+    /** 显示名：空白视同缺失，避免图片日志挂上一个空白 chip。 */
+    private fun ServerRecordDto.displayName(): String? = name?.takeIf { it.isNotBlank() }
+
     private fun String.belongsTo(baseUrl: String): Boolean =
-        this == baseUrl || startsWith("$baseUrl/") || startsWith("$baseUrl?")
+        urlOwnershipPrefix(this)?.let { candidate ->
+            urlOwnershipPrefix(baseUrl)?.let { owner ->
+                candidate == owner || candidate.startsWith("$owner/")
+            }
+        } ?: false
 
     private companion object {
         const val SERVERS_KEY = "emby.servers"
     }
+}
+
+/**
+ * 把 URL 归一为「归属判定用前缀」：`scheme://host[:非默认端口][/path]`，小写 scheme 与 host、去掉默认端口、
+ * 去掉 query 与 fragment、去掉尾部斜杠。
+ *
+ * 为什么必须归一而不能直接比字符串前缀（这是一个实机抓到的真实缺陷）：服务器记录里的 baseUrl 是用户
+ * **输入的原样**（`normalizeServerUrl` 只做 trim + 去尾斜杠），而请求 URL 经 Ktor 的 `URLBuilder` 序列化时会
+ * **省略默认端口**。于是用户填了 `https://emby.example.test:443` 的服务器，其图片 URL 是
+ * `https://emby.example.test/Items/...`，纯前缀匹配一律失败 → 所有图片被判为「公开内容」。
+ *
+ * 实机后果（三处同时静默失效，均由本函数修复）：
+ * 1. 图片请求从不携带 `X-Emby-Token`（`tokenForUrl` 走同一匹配）——只因这些 Emby 的图片端点不要求认证才没暴露；
+ * 2. 图片缓存身份退化为公开形态（`ImageSourceIdentity.Authenticated` 从未产生），ADR-0045 的「按服务器 +
+ *    用户隔离图片缓存」实际未生效；
+ * 3. 图片日志拿不到服务器名（ADR-0048 决策 23 的服务器 chip 因而永不出现）。
+ *
+ * 用 Ktor 的 [Url] 而非手写字符串处理：默认端口表、大小写、IPv6 字面量这些都由它负责，手写一版只会再引入
+ * 一批同类的边界错误。解析失败返回 null（调用方按「不属于任何服务器」处理），不猜、不做部分匹配。
+ */
+internal fun urlOwnershipPrefix(raw: String): String? {
+    val trimmed = raw.trim().ifBlank { return null }
+    val parsed = runCatching { Url(trimmed) }.getOrNull() ?: return null
+    // 无 scheme 时不猜（不默认成 http）：猜错会把请求判给错误的服务器、连 token 一起交出去。
+    val protocol = parsed.protocolOrNull ?: return null
+    // Url.port 的语义是「显式端口，未写则取协议默认端口」，故 `https://h:443` 与 `https://h` 在此都得 443，
+    // 与 defaultPort 相等即省略——这正是本函数要消除的那处不一致。非默认端口保留，仍参与区分。
+    val portSuffix = if (parsed.port == protocol.defaultPort) "" else ":${parsed.port}"
+    val path = parsed.encodedPath.trimEnd('/')
+    return "${protocol.name.lowercase()}://${parsed.host.lowercase()}$portSuffix$path"
 }
 
 @Serializable
@@ -103,6 +154,9 @@ private data class ServerRecordsDto(
 @Serializable
 private data class ServerRecordDto(
     @SerialName("id") val id: String,
+    // 显示名：与 RealServerRepository 写入的键名一致（见该类的 ServerRecordDto.name）。此前本 DTO 未声明
+    // 该字段，故被 ignoreUnknownKeys 静默丢弃；补上后图片日志可按服务器归组，且不增加任何读取。
+    @SerialName("name") val name: String? = null,
     @SerialName("baseUrl") val baseUrl: String,
     @SerialName("session") val session: SessionDto? = null,
 )

@@ -58,6 +58,7 @@ import me.paxton.yanamix.ui.foundation.component.YanamixDialogActions
 import me.paxton.yanamix.ui.foundation.i18n.localizedAppText
 import me.paxton.yanamix.ui.foundation.icon.MingCuteIcons
 import me.paxton.yanamix.ui.foundation.image.logPageLabel
+import me.paxton.yanamix.ui.foundation.image.imageLogKindLabel
 
 @Composable
 fun LogViewerScreen(
@@ -301,11 +302,13 @@ private fun OperationCard(
                 }
 
                 // 第二行：缩进对齐标题（箭头 20dp + 间距 8dp + 等级点 10dp + 间距 8dp = 46dp）。
-                // 排列顺序固定为「带底 chip（域 → 缓存 → 状态码 → 图片来源）→ 弱化文字（服务器名 /
-                // 图片页面·类型）→ 条数」，使不同操作节点之间同类信息落在同一水平位置，可纵向扫读。
+                // 排列顺序固定为「归属类 chip（页面/域 → 服务器）→ 结果判读类 chip（缓存 → 状态码 →
+                // 图片来源）→ 弱化文字（图片类型）→ 条数」，使不同操作节点之间同类信息落在同一水平位置，
+                // 可纵向扫读。归属在前、结果在后，一行读下来即「谁在哪台服务器上做什么、结果如何」。
                 //
-                // 用 FlowRow 而非 Row：本行最多可并排 5 个标签（图片节点为 域+来源汇总+页面+类型+条数），
-                // 手机窄屏扣掉 46dp 缩进后放不下，Row 会把尾部的条数直接裁掉且无省略号提示。
+                // 用 FlowRow 而非 Row：本行最多可并排 5 个标签（非图片节点为 页面+服务器+缓存+状态码+条数，
+                // 图片节点为 页面+来源汇总+状态码+类型+条数），手机窄屏扣掉 46dp 缩进后放不下，Row 会把
+                // 尾部的条数直接裁掉且无省略号提示。
                 // FlowRow 自动折行，任何标签都不会因屏宽而丢失（项目既有做法，见 DanmakuSettingsScreen）。
                 FlowRow(
                     modifier = Modifier
@@ -328,6 +331,20 @@ private fun OperationCard(
                         ?: node.domain?.label
                     primaryChipText?.let { chipText ->
                         TintedChip(text = chipText, color = MaterialTheme.colorScheme.primary)
+                    }
+
+                    // 服务器名 chip：紧随页面 chip，构成「哪个页面 · 哪台服务器」这对归属信息。
+                    //
+                    // 原先是无底弱化文字（ADR-0048 决策 8 把它归为「身份类信息」）。改为带底 chip 的理由：
+                    // 多服务器并用时，「这条请求打到哪台」与页面归属同属定位维度，而非可略读的附注——
+                    // 排查「某台服务器慢/返回 401」时它是首要筛选依据，混在无底小字里需要逐行辨认。
+                    //
+                    // 用 secondary 而非 primary：与页面 chip 同色会让两个 chip 糊成一片、看不出是两类信息；
+                    // secondary 是本行唯一未被占用的主色位（primary 归页面/域与回源，tertiary 归缓存与
+                    // 全命中来源，状态码用自有绿/橙/error）。ADR-0048 背景第 3 条记录过一次撞色事故
+                    // （请求 chip 与服务器名同为 secondaryContainer），故这里明确记下当前色位分配。
+                    node.serverName?.let { serverName ->
+                        TintedChip(text = serverName, color = MaterialTheme.colorScheme.secondary)
                     }
 
                     // 缓存标签：由缓存层写入 extras[EXTRA_CACHE_RESULT] 冒泡而来。折叠态即可见，
@@ -361,9 +378,10 @@ private fun OperationCard(
                     }
 
                     // 以下为弱化次位文字（不带底）：身份类信息，用于区分同名节点，不参与结果判读。
-                    // imagePage 不在此重复——它已升为首位带底 chip。
-                    node.serverName?.let { SubtleLabel(it) }
-                    node.imageKind?.let { SubtleLabel(it) }
+                    // imagePage 不在此重复——它已升为首位带底 chip；serverName 同理已升为 secondary chip。
+                    // 类型经 imageLogKindLabel 映射：本地图标类用稳定 key（`icon.server` 等），须转成
+                    // 本地化文案；Emby 的 `Images/Primary` 本身可读，按原样返回。
+                    node.imageKind?.let { SubtleLabel(imageLogKindLabel(it)) }
 
                     // 条数紧跟在末尾流式排布，不用 weight 顶到行尾——FlowRow 折行后 weight 会让占位符
                     // 吃掉整行剩余宽度，把条数挤到独占一行。
@@ -511,6 +529,12 @@ private fun StandaloneLogRow(log: LogEntry, modifier: Modifier = Modifier) {
             val scopeChipText = log.pageScope?.let { logPageLabel(it) } ?: log.context?.domain?.label
             scopeChipText?.let { chipText ->
                 TintedChip(text = chipText, color = MaterialTheme.colorScheme.primary)
+            }
+            // 服务器名 chip：与操作节点同口径同色位（secondary）。散日志同样无父节点可冒泡，只取自身 extras；
+            // 绝大多数带服务器名的业务日志都在 trace 内（datasource 经 TracingMediaDatasource 包裹），故此处
+            // 通常为空——但两处必须同一契约，否则「同一条日志在树里有服务器名、平铺时没有」会显得像丢数据。
+            log.context?.extras?.get(LogContext.EXTRA_SERVER_NAME)?.let { serverName ->
+                TintedChip(text = serverName, color = MaterialTheme.colorScheme.secondary)
             }
             SubtleLabel(log.level.displayName)
             SubtleLabel(formatTimestamp(log.timestamp))
