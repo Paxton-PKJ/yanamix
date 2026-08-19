@@ -5,6 +5,7 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.MutableTransitionState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.updateTransition
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
@@ -53,6 +54,8 @@ import me.paxton.yanamix.appshell.image.createImageHttpClient
 import me.paxton.yanamix.appshell.navigation.AppNavigationState
 import me.paxton.yanamix.appshell.navigation.NavTab
 import me.paxton.yanamix.appshell.route.AppRoute
+import me.paxton.yanamix.appshell.theme.SceneThemeTarget
+import me.paxton.yanamix.appshell.theme.TabTransitionThemeTargetCoordinator
 import me.paxton.yanamix.data.dataFakeModule
 import me.paxton.yanamix.data.dataRealServerModule
 import me.paxton.yanamix.data.image.ServerImageRequestResolution
@@ -417,6 +420,12 @@ private fun AppShell(
     val nav = remember(appScope) { AppNavigationState(holderScope = appScope) }
     val currentRoute by nav.currentRoute.collectAsState()
     val activeTab by nav.activeTab.collectAsState()
+    // 顶层 tab fade 的单一 Transition 权威（ADR-0033 v1.6）：同一实例既驱动后方 AnimatedContent，
+    // 也为场景主题目标协调提供真实 running/idle 状态。currentState != targetState 覆盖 target 已改变、
+    // child animation 尚在本次 composition 后段注册的边界；不使用 delay、超时或轮询推测动画结束。
+    val tabTransition = updateTransition(targetState = activeTab, label = "tab-switch")
+    val tabTransitionRunning = tabTransition.isRunning ||
+        tabTransition.currentState != tabTransition.targetState
     val activeServer by nav.activeServer.collectAsState()
     val serverRepo = koinInject<ServerRepository>()
     val mediaRepo = koinInject<MediaRepository>()
@@ -543,16 +552,33 @@ private fun AppShell(
     val effectiveFrostedBackdropUrl: String? =
         if (frostedPreviewActive) lastKnownBackdropUrl else pageBackdropUrl
 
-    // 全局 ColorScheme（与 ResolvedYanamixTheme 同算法）：场景 seed 为 null 时导航壳沿用此方案。
-    val globalScheme: ColorScheme = resolveColorScheme(themeMode, systemInDark, globalSeed, amoledBlack)
-    // 场景目标方案：场景 seed 非空时按同参数派生；为空则与 globalScheme 一致。
-    val sceneTarget: ColorScheme = sceneSeed?.let { resolveColorScheme(themeMode, systemInDark, it, amoledBlack) }
-        ?: globalScheme
+    // 场景主题解析目标使用结构稳定的输入值，而非每次重组新建的 ColorScheme 实例。顶层 tab transition
+    // running 时协调器保持切换开始前已提交目标；真正 idle 后直接提交本次重组看到的 latest target，
+    // 因而快速连续切 tab 或期间 seed 再变化都只落最终值、不补播中间主题动画（ADR-0031 v1.12）。
+    val latestSceneThemeTarget = SceneThemeTarget(
+        themeMode = themeMode,
+        systemInDark = systemInDark,
+        seed = sceneSeed ?: globalSeed,
+        amoledBlack = amoledBlack,
+    )
+    val sceneThemeTargetCoordinator = remember {
+        TabTransitionThemeTargetCoordinator(initialTarget = latestSceneThemeTarget)
+    }
+    val committedSceneThemeTarget = sceneThemeTargetCoordinator.targetFor(
+        latestTarget = latestSceneThemeTarget,
+        transitionRunning = tabTransitionRunning,
+    )
+    val sceneTarget: ColorScheme = resolveColorScheme(
+        mode = committedSceneThemeTarget.themeMode,
+        systemInDark = committedSceneThemeTarget.systemInDark,
+        seed = committedSceneThemeTarget.seed,
+        amoled = committedSceneThemeTarget.amoledBlack,
+    )
     // 全色板缓动过渡（时长 = SceneThemeTransitionMillis = 480ms，已与图片 crossfade 解耦，非新增硬编码超时）：
     // 用户要求「减缓全局主题色切换时的过渡速度」，故从旧 300ms 上调；场景页翻页 / 场景页间切换 / 进出场景页 /
     // 取色成功时整棵导航壳颜色平滑过渡，避免侧边栏与内容区不同步跳变。无条件调用（Composable hooks 规则）；
     // 目标与当前各字段结构相等时无实际动画。
-    // v1.7：始终用缓动方案——离开场景页时也由 animateColorSchemeAsState 从场景色平滑过渡到 globalScheme，
+    // v1.7：始终用缓动方案——离开场景页时也由 animateColorSchemeAsState 从场景色平滑过渡到全局目标，
     // 不再用 sceneSeed!=null 条件切换（条件切换会在 null 边界闪切，违反「过渡而非闪切」）。
     val effectiveScheme: ColorScheme = animateColorSchemeAsState(sceneTarget)
 
@@ -1889,11 +1915,9 @@ private fun AppShell(
                 // NavDisplay 自身横向滑动动画驱动。活动标签为 null = Splash 前置态。tabSaveableStateHolder 按标签
                 // 保存离屏子树 rememberSaveable（含 NavDisplay 内建 SaveableStateHolder 持有的条目滚动/翻页位置），
                 // 叠加 appScope/entryHolder 存活的数据 Holder = 切走再切回「数据 + 界面位置」全保留（ADR-0033 D2）。
-                AnimatedContent(
-                    targetState = activeTab,
+                tabTransition.AnimatedContent(
                     transitionSpec = { fadeIn(tween()) togetherWith fadeOut(tween()) },
                     modifier = Modifier.fillMaxSize(),
-                    label = "tab-switch",
                 ) { tab ->
                     if (tab == null) {
                         SplashContent()
