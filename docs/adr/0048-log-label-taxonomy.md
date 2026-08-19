@@ -563,12 +563,54 @@ this == baseUrl || startsWith("$baseUrl/") || startsWith("$baseUrl?")
 
 **未解决、且本轮刻意不动的一点**：侧边栏图标的页面归属仍是壳层兜底（`currentRoute`），故上表里它显示为 `Library`——你当时正好在媒体库页；切到搜索页再加载会标成 `Search`。侧边栏不属于任何页面，取当前路由本就不准确。这与决策 17 修掉的那次错标是同一机制（那次修的是标签栈内的图片，壳层兜底路径被明确保留）。用户本轮未要求，已记入 follow-ups。
 
+### 27. 播放器轨道切换接入应用日志：观测经回调插槽下发，后端裸日志明确不并入
+
+用户报告「播放器中进行轨道切换似乎在日志查看器中没有日志记录」。
+
+**这次不是标签、分组或渲染问题**（前 26 条决策几乎都是），而是**日志压根没写**，且写不了：
+
+| 事实 | 证据 |
+|---|---|
+| 选轨链路每一跳零日志 | `shared/video-player` 全树对 `AppLogger` / `LogDomain` / `logger` 的引用数为 **0** |
+| 而且架构上写不了 | 该树 5 个模块**全都不依赖** `projects.shared.platform.api`，拿不到日志门面 |
+| 播放器域此前只有 Emby 侧日志 | `LogDomain.Playback` 仅 3 个写入点（`EmbyDatasource` 请求播放信息 / 进度预览缩略图、`EmbyPlaybackReporter` 上报），播放器自身的控制动作一个都没有 |
+
+链路上没有 state holder / 用例，overlay 直接调 `MediaPlayer`：`PlayerOverlayContent` 菜单 onClick → `VideoPlayerUi` 的 `runCommand` → `MediaPlayer.select*Track` → mpv/mediamp 引擎。`PlayerCommand.SelectAudioTrack` 虽存在但不在实际路径上（仅被自身文件与契约测试引用）。
+
+**27a：观测经回调插槽下发，`video-player` 树不新增 `platform:api` 依赖。** `VideoPlayerUi` 新增 `onTrackSwitched: (suspend (PlayerTrackSwitch) -> Unit)? = null`，由 `feature:player`（唯一持有 `AppLogger` 的近播放器模块）注入。
+
+被否决的替代方案：
+- **给 `video-player-ui` 加 `platform:api` 依赖**。最直接，但把应用侧日志门面引入播放器模块树；该树至今与 app 层解耦（依赖只有 `videoPlayerApi` + `ui/*`），为一处观测点破这个边界不值当。插槽范式本模块已有两例（`seekPreviewImageUrl` / `videoSurface`），零新增机制。
+- **只在 `PlayerPlaybackEventBridge.persistUserTrackSelection` 记**。改动最小且已包 `withPageScope`，但它由 `TracksChanged(origin == User)` 驱动——**只看得到成功的切换**。引擎拒绝选轨时压根不发该事件，于是最需要日志的失败场景恰好留不下痕迹。
+
+**27b：上报在结果时刻、成功与失败各一条。** 新增 `runTrackCommand` 与 `runCommand` 并存：错误态处理完全相同，额外在拿到 `PlayerResult` 之后回调一次。不在点击时刻预先上报，故不产生「意图 + 结果」两条需要配对的日志（决策 9 踩过的坑）。
+
+失败分支是**实质新增能力**：`runCommand` 原本只把 `PlayerError` 塞进 `commandError` 给 UI 显示，选轨被引擎拒绝（如 ADR-0028 修的那类 id 空间问题复发）在应用日志里一个字都不留。级别用 `Warning` 而非 `Error`——切换被拒时播放沿用原轨、仍可继续，属「降级但可继续」，与 `PlayerRoute` 既有的播放器命令失败日志同级。
+
+**27c：插槽必须是 `suspend`。** 宿主要用 `withPageScope(PlayerPageScope)` 绑页面归属：播放器是覆盖层、连 Holder 都没有，且回调运行在 `rememberCoroutineScope()` 的组合作用域里，拿不到壳层 `entryHolder` 的自动注入。不绑则首位 chip 回退成域标签——决策 20c 正是漏绑取数路径导致播放器日志显示成「媒体库」。
+
+**27d：不包 `withNewTrace`，记为散日志素行。** 一次选轨只产生这一条日志、不发起任何 HTTP 请求；包 trace 只会生成一个仅含单条子项的可展开操作节点。散日志素行本就是「一条独立日志」的正确形态（决策 8），且决策 19d 已给它补回首位归属 chip。相应地 `operation` **不写**（UI 层结果日志按契约不写，操作名只由业务层写），域沿用 `PlayerDanmakuEffect` 的 UI 层写法填 `LogDomain.Playback` 仅作兜底。
+
+**27e：文案复用菜单同一函数。** `videoTrackDisplayLabel` / `audioTrackDisplayLabel` / `subtitleTrackDisplayLabel` 由 `private` 提升为 `internal`，使日志里的轨道名与用户实际点到的那一行**逐字一致**。不另写一份「`displayName ?: id`」的等价推导——那是决策 6 消除的「双份定义改一边另一边静默漂移」。字幕「关闭」项没有 track（id 与文案同时为 null），据此记成「关闭字幕」而非「切换字幕轨」。
+
+**27f：mpv / mediamp 后端裸日志明确不并入应用日志（用户裁定）。** 后端现有输出走各自的 `System.err` / `android.util.Log`（`WindowsMpvEngine` `:904/:955`、`AndroidMpvEngine`、`DesktopMediampPlatform:195` 等），只进桌面 stdout / logcat，**不经 `StorageBackedLogger`、永不进 `InMemoryLogStorage`**。这正是「播放器里弹幕有日志、轨道切换没有」这一观感的成因。
+
+用户裁定：后端日志量级与用途都与应用操作日志不同，后续在日志查看器里做**单独的「后端日志」切换选项**分开查看，而非混入现有应用日志。故本轮不迁移，`onSourceSelected` / 播放 / 暂停 / seek / 倍速等其余播放器命令也一并不接（范围严格限于轨道切换）。已记入 follow-ups。
+
+**测试与变异验证**（`PlayerTrackSwitchLoggingTest`，6 项，desktop 6/6 通过）：成功态含文案与 datasource id、成功 `Info` / 失败 `Warning`、失败携带引擎原因（**把被修的缺陷本身钉成断言**）、字幕关闭不被表述成切轨、字幕关闭失败仍报原因且不编造目标、三类选轨在文案上互相可分。
+
+变异确认两次，各恰好命中对应用例：`playerTrackSwitchLogLevel` 失败分支改回 `Info` → `successIsInfoAndFailureIsWarningBecausePlaybackContinuesOnTheOldTrack` 变红（6 tests, 1 failed）；字幕动作词去掉关闭分支 → `subtitleOffIsWordedAsTurningSubtitlesOffNotAsSwitchingToATrack` 与 `subtitleOffFailureStillReportsTheReasonWithoutInventingATarget` 双双变红（6 tests, 2 failed）。两处均已恢复，`--rerun` 复跑 6/6 通过，Android 侧 `compileAndroidMain` 亦通过。
+
+**踩坑记录**：Kotlin **块注释可嵌套**——KDoc 正文里写 `shared/video-player/*` 会开启一个嵌套注释，随后的 `*/` 只关掉内层，外层未闭合，报 `Syntax error: Unclosed comment`。路径通配符不要写进块注释。
+
 ## 未纳入本轮
 
 - `LogStorage.readLogsByTag` 无调用方，未清理。
 - 按域/层筛选日志（当前只能按等级筛选）。数据侧枚举已就位，UI 侧留待后续。
 - 日志导出/落盘功能（决策 9 的前提）。有了它之后可重新考虑「取消日志记入导出、不在查看器显示」的分层。
 - `ServerTokenResolver.serverIdForUrl` 与 `resolveAll` 全项目零调用方（决策 23 走的是 `resolveRequest` 这条既有路径），未清理。
+- mpv / mediamp 后端裸日志（`System.err` / logcat）未迁入 `AppLogger`；日志查看器的「后端日志」切换选项未做（决策 27f，用户已裁定为后续单独一项）。
+- 轨道切换之外的播放器命令（`onSourceSelected` / 播放 / 暂停 / seek / 停止 / 倍速 / 统计浮层）未接入观测插槽（本轮范围严格限于轨道切换）。
 
 ## 附带修复：`CachingMediaRepositoryTest` 既有 flaky
 

@@ -281,6 +281,7 @@ fun PlayerRoute(
                         interactionOptions = interactionConfig.toOverlayOptions(),
                         seekPreviewImageUrl = seekPreviewImageUrl,
                         videoSurface = videoSurface,
+                        onTrackSwitched = { switch -> logPlayerTrackSwitch(appLogger, switch) },
                     )
                 }
                 else -> LoadingState(message = playerLoadingMessage())

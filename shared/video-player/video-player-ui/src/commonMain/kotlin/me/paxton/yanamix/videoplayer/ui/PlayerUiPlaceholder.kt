@@ -106,6 +106,11 @@ fun VideoPlayerUi(
     // 后端注入的视频画布（见 PlatformPlayerSurfaceContent.videoSurface）。由应用入口按所选后端下发，
     // 经 PlayerRoute 原样透传；默认 null 保持既有平台 surface 行为（零回归）。
     videoSurface: (@Composable (MediaPlayer, Modifier) -> Unit)? = null,
+    // 用户选轨结果的观测插槽。由 feature:player 下发（该模块持有 AppLogger），在拿到 PlayerResult 之后回调
+    // 一次，成功与失败都上报。suspend 是必需的：宿主要用 withPageScope 绑页面归属，而本回调运行在
+    // rememberCoroutineScope() 的组合作用域里，拿不到 entryHolder 的自动注入。
+    // null=宿主未提供（假数据装配 / 预览）→ 不上报，行为与既有实现完全一致。
+    onTrackSwitched: (suspend (PlayerTrackSwitch) -> Unit)? = null,
 ) {
     val playerState by player.state.collectAsState()
     val coroutineScope = rememberCoroutineScope()
@@ -205,6 +210,33 @@ fun VideoPlayerUi(
         }
     }
 
+    // 选轨专用：错误态处理与 runCommand 完全相同，额外在**结果时刻**上报一次 onTrackSwitched。
+    // 上报放在结果之后而非点击时刻，故成功与失败各一条、不产生「意图 + 结果」两条需要配对的日志。
+    // 失败分支尤其重要：runCommand 原本只把 PlayerError 塞进 commandError 给 UI 显示，选轨被引擎拒绝
+    // （如 ADR-0028 那类 id 空间问题）在应用日志里完全不留痕。
+    fun runTrackCommand(
+        kind: PlayerTrackKind,
+        trackId: String?,
+        trackLabel: String?,
+        command: suspend MediaPlayer.() -> PlayerResult<Unit>,
+    ) {
+        coroutineScope.launch {
+            val result = player.command()
+            when (result) {
+                is PlayerResult.Success -> commandError = null
+                is PlayerResult.Failure -> commandError = result.error
+            }
+            onTrackSwitched?.invoke(
+                PlayerTrackSwitch(
+                    kind = kind,
+                    trackId = trackId,
+                    trackLabel = trackLabel,
+                    error = (result as? PlayerResult.Failure)?.error,
+                ),
+            )
+        }
+    }
+
     // 长按加速的按下前基准：松手时原样还原倍率与播放态。onStart 记录、onEnd 消费，同一手势内跨回调保持。
     val speedBoostBaseSpeed = remember { mutableStateOf(PlaybackSpeed.Normal) }
     val speedBoostWasPaused = remember { mutableStateOf(false) }
@@ -277,9 +309,26 @@ fun VideoPlayerUi(
                     runCommand { seek(PlayerPosition(seekPosition, position.duration)) }
                 },
                 onStop = { runCommand { stop() } },
-                onVideoSelected = { track -> runCommand { selectVideoTrack(track.id) } },
-                onAudioSelected = { track -> runCommand { selectAudioTrack(track.id) } },
-                onSubtitleSelected = { track -> runCommand { selectSubtitleTrack(track?.id) } },
+                onVideoSelected = { track ->
+                    runTrackCommand(PlayerTrackKind.Video, track.id, videoTrackDisplayLabel(track)) {
+                        selectVideoTrack(track.id)
+                    }
+                },
+                onAudioSelected = { track ->
+                    runTrackCommand(PlayerTrackKind.Audio, track.id, audioTrackDisplayLabel(track)) {
+                        selectAudioTrack(track.id)
+                    }
+                },
+                onSubtitleSelected = { track ->
+                    // 字幕「关闭」项没有 track：id 与文案同时为 null，宿主据此记成「关闭字幕」而非「切换字幕轨」。
+                    runTrackCommand(
+                        PlayerTrackKind.Subtitle,
+                        track?.id,
+                        track?.let { subtitleTrackDisplayLabel(it) },
+                    ) {
+                        selectSubtitleTrack(track?.id)
+                    }
+                },
                 onSourceSelected = { source -> runCommand { selectSource(source.id) } },
                 onToggleStats = if (player.capabilities.supportsStatsOverlay) {
                     { runCommand { toggleStatsOverlay() } }
