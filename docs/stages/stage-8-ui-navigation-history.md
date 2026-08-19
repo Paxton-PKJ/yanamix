@@ -2,6 +2,22 @@
 
 本文件承载 `docs/stages/stage-8-ui-navigation-plan.md` 中迁移出的稳定执行留痕与详细修订说明。Stage 8 主计划只保留当前计划、版本号和修改日期索引。
 
+## v1.228：顶层 tab fade 与全色板动画错峰（2026-08-19）
+
+状态：**实现、自动化/真实窗口复测与用户真实 Desktop 体验验收完成；Stage 8 中变更。Android 仅编译通过，不外推性能结论。**
+
+Windows Desktop 归档性能调查通过两轮真实窗口四组合、两轮单变量探针与 JFR 确认：480ms 全 `ColorScheme` 逐帧 CompositionLocal 更新与 300ms 顶层 tab fade 的来源页/目标页双 live 树形成稳定乘法成本；单独把 48dp blur 改为 0 的改善较小且不稳定。
+
+当前计划：
+
+- app-shell 显式持有同一个 `Transition<NavTab?>`，同时驱动顶层 `AnimatedContent` 与主题目标门控。
+- transition running 时冻结已提交主题解析目标；真正 idle、来源页退出后，只提交当时最新 scene target，中间目标不补播。
+- `animateColorSchemeAsState` 保持无条件调用；300ms fade、480ms 全字段主题动画、毛玻璃和功能开关不变。
+- 门控只覆盖平级 tab fade；同 tab 推荐图/详情封面换色、NavDisplay push/pop、sceneSeed 加载态/失败保留规则不变。
+- 按 test-first 覆盖离开、切回、快速连续 tab、运行期目标再次变化、同 tab 更新和最终目标不丢失；修复后复建真实窗口四组合，仅用跨独立进程相对排序验收。
+
+文档决策：ADR-0033 §5 旧“过渡期立即采用目标页 seed”规则标记 Superseded，替换为 v1.6 的真实 Transition idle 提交策略；ADR-0031 v1.12 明确 sceneSeed 生命周期不变，仅延迟全色板动画目标提交。导航 route、参数、目的地与 backstack 未改变，故无需修改导航地图。
+
 ## v1.227：推荐区背景与内容分轨滚动 + 50% 纵向视差（2026-07-22）
 
 状态：**实现完成；Stage 8 小变更。**
@@ -3605,6 +3621,7 @@ $env:PATH = "${env:JAVA_HOME}\bin;$env:PATH"
 
 | Date | Version | Change | Reason |
 |---|---|---|---|
+| 2026-08-19 | v1.228 | 顶层 tab fade 与全色板动画错峰（中变更）：同一个 Transition 驱动 AnimatedContent 与主题门控，running 冻结已提交目标，idle 后只提交最新 scene target；保留同 tab 换色、300ms/480ms、毛玻璃与 seed 生命周期 | Windows Desktop 四组合、单变量与 JFR 证明全色板逐帧 CompositionLocal 更新和双 live 页面树 fade 形成乘法成本；见 ADR-0031 v1.12、ADR-0033 v1.6 与归档调查 findings |
 | 2026-07-22 | v1.227 | 推荐区背景与内容分轨：背景单独层纵向视差 50%；信息区+指示器与下方 rails 同 LazyColumn 正常滚动。`LibraryRecommendationParallaxTest`。 | 用户要求推荐信息/指示器与页面内容同滚动层级，背景图单独层 50% 错位滚动 |
 | 2026-07-22 | v1.226 | 媒体库顶停推荐区加高（小变更）：fill=`viewport−reserve`；触底 `absoluteMin=minWindow−reserve+headroom`，自 min+headroom 起粘推荐，桌面最小 480 必触底。单测锁定逐渐触底。 | 用户要求顶停推荐+分类占满 Y；到达最小高度前触底要明显；最小高度时必触底 |
 | 2026-07-20 | v1.225 | 重构推荐列表生成（中变更；见 Stage Change Proposal `docs/stages/changes/stage-8-recommendation-local-synthesis-from-watch-history.md`）。`LibraryStateHolder` 移除 `allLatest` 与 `MediaRepository.latest()` 调用，新增真加载时一次性定稿的 `recommendationDraft`：有继续观看时完全由继续观看所属媒体库分类 + 命中 genres/tags 按亲和度推算；无继续观看时确定性伪随机精选；屏蔽库时只从定稿池按 `isItemVisible` 剔除并补满 10，不重算、不重抽。ADR-0036 标 Superseded；ADR-0035 v1.2 补述「定稿池 + 过滤剔除」。 | 用户要求：无观看记录时本地未屏蔽库随机精选、有观看记录时完全由继续观看推算、均填满 10 且不含被屏蔽库内容、加载完成后屏蔽立即从定稿池剔除、下次加载才生成新列表。 |
