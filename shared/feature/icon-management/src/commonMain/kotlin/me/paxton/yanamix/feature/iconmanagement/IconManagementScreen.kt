@@ -63,6 +63,7 @@ import me.paxton.yanamix.ui.foundation.component.YanamixDropdownMenuItem
 import me.paxton.yanamix.ui.foundation.component.YanamixIconButton
 import me.paxton.yanamix.ui.foundation.component.YanamixTextField
 import me.paxton.yanamix.ui.foundation.image.AsyncMediaImage
+import me.paxton.yanamix.ui.foundation.image.ImageLogScope
 import me.paxton.yanamix.ui.foundation.state.ErrorState
 import me.paxton.yanamix.ui.foundation.state.LoadingState
 import me.paxton.yanamix.ui.foundation.theme.spacingL
@@ -274,6 +275,8 @@ private fun IconManagementContent(
                                             contentDescription = icon.name,
                                             contentScale = ContentScale.Fit,
                                             publicContentKey = icon.localFilePath.ifBlank { icon.remoteUrl },
+                                            // 稳定类型：图标文件名是内容哈希，否则整个网格会裂成一图一棵日志树。
+                                            logKind = ImageLogScope.KindIconPack,
                                             modifier = Modifier
                                                 .fillMaxSize()
                                                 .clip(RoundedCornerShape(6.dp)),

@@ -171,10 +171,10 @@ internal class EmbyHttpClient(
                             tag = "EmbyHttpClient",
                             message = "${requestBuilder.method.value} ${requestBuilder.url.buildString()} → 请求失败: ${error.message ?: error::class.simpleName}",
                             cause = error,
-                            context = LogContext(
-                                component = "EmbyHttpClient",
-                                operation = "HTTP请求",
-                            ),
+                            // 传输层不写 domain / operation（ADR-0048）：同一 client 实例同时服务连接、
+                            // 媒体库、搜索、播放上报，无从判断本次请求属于哪个域。日志查看器按所在操作
+                            // 节点冒泡得出域，并按 requestId 非空派生「传输」层标签。
+                            context = LogContext(),
                         )
                         throw error
                     }
@@ -186,10 +186,8 @@ internal class EmbyHttpClient(
                         tag = "EmbyHttpClient",
                         message = "$method $url → $status",
                         context = LogContext(
-                            component = "EmbyHttpClient",
-                            operation = "HTTP请求",
-                            // 状态码同时写入 extras，供日志查看器渲染成独立标签（chip），
-                            // 无需从 message 文本解析。key 见 LogContext.EXTRA_HTTP_STATUS。
+                            // 同上：传输层不写 domain / operation。状态码写入 extras，供日志查看器
+                            // 渲染成独立标签（chip），无需从 message 文本解析。
                             extras = mapOf(LogContext.EXTRA_HTTP_STATUS to status.toString()),
                         ),
                     )

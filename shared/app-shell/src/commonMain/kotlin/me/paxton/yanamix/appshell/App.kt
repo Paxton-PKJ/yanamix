@@ -46,9 +46,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.navigation3.runtime.NavEntry
 import androidx.navigation3.runtime.entryProvider
 import androidx.navigation3.ui.NavDisplay
 import me.paxton.yanamix.appshell.di.platformFakeModule
+import me.paxton.yanamix.appshell.image.ImageLoadLoggingInterceptor
 import me.paxton.yanamix.appshell.image.createImageHttpClient
 import me.paxton.yanamix.appshell.navigation.AppNavigationState
 import me.paxton.yanamix.appshell.navigation.NavTab
@@ -141,12 +143,14 @@ import me.paxton.yanamix.feature.settings.PlayerInteractionSettingsRoute
 import me.paxton.yanamix.feature.settings.PlayerSettingsRoute
 import me.paxton.yanamix.feature.settings.DanmakuSettingsRoute
 import me.paxton.yanamix.feature.settings.DanmakuSettingsStateHolder
+import me.paxton.yanamix.feature.logviewer.DetachedLogViewerContent
 import me.paxton.yanamix.feature.logviewer.LogViewerRoute
 import me.paxton.yanamix.feature.logviewer.LogViewerTrailingActions
 import me.paxton.yanamix.feature.logviewer.LogViewerStateHolder
 import me.paxton.yanamix.platform.api.PlatformServices
 import me.paxton.yanamix.platform.api.logging.AppLogger
 import me.paxton.yanamix.platform.api.logging.LogStorage
+import me.paxton.yanamix.platform.api.logging.pageScopeContextElement
 import me.paxton.yanamix.platform.api.network.NetworkState
 import me.paxton.yanamix.platform.api.storage.SettingsStore
 import me.paxton.yanamix.data.cache.CacheCleaner
@@ -158,6 +162,9 @@ import coil3.memory.MemoryCache
 import coil3.network.ktor3.KtorNetworkFetcherFactory
 import kotlin.time.TimeSource
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import okio.FileSystem
 import okio.Path.Companion.toPath
@@ -185,16 +192,21 @@ import me.paxton.yanamix.ui.foundation.component.PageBackButton
 import me.paxton.yanamix.ui.foundation.component.YanamixRefreshButton
 import me.paxton.yanamix.ui.foundation.component.pageBackAvoidanceTop
 import me.paxton.yanamix.ui.foundation.component.PortraitNavigationActionSize
+import me.paxton.yanamix.ui.foundation.i18n.localizedAppText
 import me.paxton.yanamix.ui.foundation.image.FailedImageRegistry
+import me.paxton.yanamix.ui.foundation.image.ImageLogScope
 import me.paxton.yanamix.ui.foundation.image.ImageSourceIdentity
 import me.paxton.yanamix.ui.foundation.image.ImageSourceIdentityResolver
 import me.paxton.yanamix.ui.foundation.image.ImageSourceResolution
 import me.paxton.yanamix.ui.foundation.image.ImageSourceResolutionCache
 import me.paxton.yanamix.ui.foundation.image.LocalFailedImageRegistry
 import me.paxton.yanamix.ui.foundation.image.LocalImageIdentityRevision
+import me.paxton.yanamix.ui.foundation.image.LocalImagePageScope
+import me.paxton.yanamix.ui.foundation.image.LocalImagePageVisit
 import me.paxton.yanamix.ui.foundation.image.LocalImageLoader
 import me.paxton.yanamix.ui.foundation.image.LocalImageSourceIdentityResolver
 import me.paxton.yanamix.ui.foundation.image.LocalImageSourceResolutionCache
+import me.paxton.yanamix.ui.foundation.image.nextImagePageVisitToken
 import me.paxton.yanamix.ui.foundation.state.EmptyState
 import me.paxton.yanamix.ui.foundation.theme.YanamixTheme
 import me.paxton.yanamix.ui.foundation.theme.animateColorSchemeAsState
@@ -237,6 +249,9 @@ fun YanamixApp(
     playerVideoSurface: (@Composable (me.paxton.yanamix.videoplayer.api.MediaPlayer, androidx.compose.ui.Modifier) -> Unit)? = null,
     // ComposeCanvas 随 Compose 退出动画一起移动，可以保留播放器内容；native HWND 路径保持 false。
     retainPlayerContentOnExit: Boolean = false,
+    // 独立窗口渲染器（ADR-0049）：平台把内容承载到第二个原生窗口。null=当前端无此能力
+    // （Android / TV），日志查看器的「弹出独立窗口」入口整行不显示。
+    detachedWindowRenderer: DetachedWindowRenderer? = null,
 ) {
     val dataDiagnosticsConfig = if (datasourceModule != null) {
         DataDiagnosticsConfig.emby(playerBackendDiagnosticsConfig)
@@ -278,6 +293,7 @@ fun YanamixApp(
                     onPlayerFullscreenChanged = onPlayerFullscreenChanged,
                     playerVideoSurface = playerVideoSurface,
                     retainPlayerContentOnExit = retainPlayerContentOnExit,
+                    detachedWindowRenderer = detachedWindowRenderer,
                 )
             }
         }
@@ -420,8 +436,45 @@ private fun AppShell(
     onPlayerFullscreenChanged: (Boolean) -> Unit,
     playerVideoSurface: (@Composable (me.paxton.yanamix.videoplayer.api.MediaPlayer, androidx.compose.ui.Modifier) -> Unit)?,
     retainPlayerContentOnExit: Boolean,
+    detachedWindowRenderer: DetachedWindowRenderer?,
 ) {
     val appScope = rememberCoroutineScope()
+    // 根页 Holder 的作用域：在 appScope 之上并入固定页面归属，使该页 Holder 内一切协程发出的日志自动
+    // 带上「哪个页面发起的」（ADR-0048 决策 15）。
+    //
+    // 为什么根页要单独处理：push 子页的 Holder 由 nav.entryHolder 创建、那里已按路由键注入页面归属；
+    // 而根页 Holder 直接用跨导航存活的 appScope（切标签不销毁），拿不到那条路径。它们的页面在代码位置
+    // 上是固定的，故按名给定即可——语义仍是「发起页」而非「当前页」，后台刷新/离屏完成的请求因此
+    // 不会被记成用户当时碰巧所在的页面。
+    //
+    // 直接派生子作用域而不新建 Job：这些 Holder 原本就活在 appScope 上、随之取消，此处只加上下文元素，
+    // 不改变生命周期。
+    val serverManagementPageScope = remember(appScope) {
+        CoroutineScope(appScope.coroutineContext + pageScopeContextElement("ServerManagement"))
+    }
+    val libraryPageScope = remember(appScope) {
+        CoroutineScope(appScope.coroutineContext + pageScopeContextElement("Library"))
+    }
+    val searchPageScope = remember(appScope) {
+        CoroutineScope(appScope.coroutineContext + pageScopeContextElement("Search"))
+    }
+    val favoritesPageScope = remember(appScope) {
+        CoroutineScope(appScope.coroutineContext + pageScopeContextElement("Favorites"))
+    }
+    val aggregateHistoryPageScope = remember(appScope) {
+        CoroutineScope(appScope.coroutineContext + pageScopeContextElement("AggregateHistory"))
+    }
+    // 聚合搜索 / 聚合收藏共用「搜索」「收藏」两个顶层入口（聚合模式开启时替换同名入口，ADR-0042），
+    // 故沿用同名页面标识，使用户在同一入口下看到一致的页面标签。
+    val aggregateSearchPageScope = remember(appScope) {
+        CoroutineScope(appScope.coroutineContext + pageScopeContextElement("Search"))
+    }
+    val aggregateFavoritesPageScope = remember(appScope) {
+        CoroutineScope(appScope.coroutineContext + pageScopeContextElement("Favorites"))
+    }
+    val settingsPageScope = remember(appScope) {
+        CoroutineScope(appScope.coroutineContext + pageScopeContextElement("Settings"))
+    }
     val nav = remember(appScope) { AppNavigationState(holderScope = appScope) }
     val currentRoute by nav.currentRoute.collectAsState()
     val activeTab by nav.activeTab.collectAsState()
@@ -445,6 +498,48 @@ private fun AppShell(
     val tokenStore = koinInject<TokenStore>()
     val appLogger = getKoin().getOrNull<AppLogger>()
     val logStorage = getKoin().getOrNull<LogStorage>()
+
+    // 日志查看器「弹出为独立窗口」状态（ADR-0049）。仅在平台提供 detachedWindowRenderer 时可进入。
+    //
+    // 状态留在壳层而非平台层：壳层最多渲染一个独立日志窗口，故「单实例」由此天然成立，平台侧无需维护
+    // 窗口注册表，也不会出现两处状态不一致。
+    // - detached=true 时日志页不在主窗口栈内（弹出时已 goBack 回设置页），设置页入口改为「聚焦已有窗口」。
+    // - 用户关闭独立窗口 = 收回：detached 置回 false，下次从设置进入又是主窗口内页面。
+    var logViewerDetached by remember { mutableStateOf(false) }
+    // 聚焦请求计数：设置页在已弹出时点日志查看器 → 自增 → 平台侧置前取焦（一次性动作，故用计数不用布尔）。
+    var logViewerFocusRequest by remember { mutableStateOf(0) }
+    // 独立日志窗口置顶开关（窗口内可切换）。默认置顶——弹出独立窗口的核心诉求是「边操作应用边看日志」，
+    // 不置顶会被主窗口盖住，等于没弹出。
+    var logViewerAlwaysOnTop by remember { mutableStateOf(true) }
+    // 独立窗口内日志查看器的 Holder：独立于 nav.entryHolder（弹出时主窗口条目已出栈、其 Holder 被释放），
+    // 故挂在 appScope 的子作用域上并显式并入页面归属，与 entryHolder 对其它页的处理一致（ADR-0048 决策 15）。
+    //
+    // 惰性创建：仅在**真正弹出过**窗口后才建。Holder 的 init 会立刻 load()（读 2000 条 + 建整棵树）并启动
+    // 常驻订阅协程；无条件创建会让从未打开日志窗口的用户（以及根本没有该能力的 Android / TV）白付这份代价。
+    // 一旦创建就保留（不随收回销毁），使反复弹出/收回不重复加载。
+    //
+    // SupervisorJob 而非直接复用 appScope 的 Job：与 entryHolder 同口径。若不隔离，此 Holder 内任一协程
+    // 失败会顺着 appScope 取消**所有**页面 Holder，把局部故障放大成整个应用无响应。
+    val detachedLogViewerHolder = remember(logStorage) {
+        if (logStorage == null || detachedWindowRenderer == null) {
+            null
+        } else {
+            val scope = CoroutineScope(
+                appScope.coroutineContext +
+                    SupervisorJob(appScope.coroutineContext[Job]) +
+                    pageScopeContextElement("LogViewer"),
+            )
+            lazy { LogViewerStateHolder(logStorage = logStorage, scope = scope) }
+        }
+    }
+    // 独立窗口存在期间即为可见（窗口自身就是它的可见性边界），与主窗口 currentRoute 无关——
+    // 这样主窗口离开日志页不会连带停掉独立窗口的实时刷新。
+    // 只在已弹出过（lazy 已初始化）时触碰，避免这个 effect 反倒把惰性创建变成饥饿创建。
+    LaunchedEffect(logViewerDetached, detachedLogViewerHolder) {
+        if (logViewerDetached || detachedLogViewerHolder?.isInitialized() == true) {
+            detachedLogViewerHolder?.value?.setVisible(logViewerDetached)
+        }
+    }
     val resolvePlaybackTargetUseCase = koinInject<ResolvePlaybackTargetUseCase>()
     val mediaUserDataUseCase = koinInject<MediaUserDataUseCase>()
     val dataChangeBus = koinInject<DataChangeBus>()
@@ -591,6 +686,9 @@ private fun AppShell(
                             userId = auth.userId.value,
                         ),
                         httpHeaders = mapOf("X-Emby-Token" to auth.token),
+                        // 服务器显示名只走这条日志通道，不进 source（后者是 remember/key 的 key，
+                        // 见 ImageSourceResolution.Ready.logServerName 的说明）。
+                        logServerName = auth.serverName,
                     )
                 }
                 ServerImageRequestResolution.Public -> ImageSourceResolution.Ready(
@@ -610,10 +708,13 @@ private fun AppShell(
     }
     val imagePlatformContext = coil3.compose.LocalPlatformContext.current
     val failedImageRegistry = remember { FailedImageRegistry() }
-    val imageLoader = remember(cacheDir, tokenResolver) {
-        val imageHttpClient = createImageHttpClient(tokenResolver)
+    val imageLoader = remember(cacheDir, tokenResolver, appLogger) {
+        val imageHttpClient = createImageHttpClient(tokenResolver, appLogger)
         ImageLoader.Builder(imagePlatformContext)
             .components {
+                // 图片加载日志主体：覆盖全部请求（含缓存命中）并按「页面 + 图片类型」归组。
+                // 必须在 fetcher 之前注册，才能拦到缓存命中的请求（Ktor 拦截器只见走网络的）。
+                if (appLogger != null) add(ImageLoadLoggingInterceptor(appLogger))
                 add(KtorNetworkFetcherFactory(httpClient = imageHttpClient))
             }
             .memoryCache {
@@ -666,7 +767,7 @@ private fun AppShell(
             mediaRepo = mediaRepo,
             categoryPreferenceRepo = libraryCategoryPreferenceRepo,
             cacheStore = ServerCardDetailsCacheStoreImpl(settingsStore),
-            scope = appScope,
+            scope = serverManagementPageScope,
             readIconPresentation = {
                 settingsStore.readBoolean(ServerIconPresentationBackgroundKey).toServerIconPresentation()
             },
@@ -710,7 +811,7 @@ private fun AppShell(
         activeServer?.loggedIn,
     ) {
         activeServer?.takeIf { it.loggedIn }?.let { server ->
-            LibraryStateHolder(mediaRepo, libraryCategoryPreferenceRepo, server.id, appScope, dataChangeBus)
+            LibraryStateHolder(mediaRepo, libraryCategoryPreferenceRepo, server.id, libraryPageScope, dataChangeBus)
         }
     }
     val searchHolder = remember(
@@ -725,7 +826,7 @@ private fun AppShell(
                 mediaRepo = mediaRepo,
                 categoryPreferenceRepo = libraryCategoryPreferenceRepo,
                 serverId = server.id,
-                scope = appScope,
+                scope = searchPageScope,
                 readSetting = settingsStore::readString,
                 writeSetting = settingsStore::writeString,
             )
@@ -745,7 +846,7 @@ private fun AppShell(
             FavoritesStateHolder(
                 mediaRepo = mediaRepo,
                 serverId = server.id,
-                scope = appScope,
+                scope = favoritesPageScope,
                 dataChangeBus = dataChangeBus,
                 readSetting = settingsStore::readString,
                 writeSetting = settingsStore::writeString,
@@ -759,7 +860,7 @@ private fun AppShell(
         if (aggregationEnabled) {
             AggregateHistoryStateHolder(
                 aggregateContentUseCase = aggregateContentUseCase,
-                scope = appScope,
+                scope = aggregateHistoryPageScope,
                 dataChangeBus = dataChangeBus,
             )
         } else {
@@ -773,7 +874,7 @@ private fun AppShell(
         if (aggregationEnabled) {
             AggregateSearchStateHolder(
                 aggregateContentUseCase = aggregateContentUseCase,
-                scope = appScope,
+                scope = aggregateSearchPageScope,
             )
         } else {
             null
@@ -787,7 +888,7 @@ private fun AppShell(
         if (aggregationEnabled) {
             AggregateFavoritesStateHolder(
                 aggregateContentUseCase = aggregateContentUseCase,
-                scope = appScope,
+                scope = aggregateFavoritesPageScope,
                 dataChangeBus = dataChangeBus,
             )
         } else {
@@ -805,7 +906,7 @@ private fun AppShell(
             settingsStore = settingsStore,
             settingsRepository = settingsRepository,
             cacheMaintenance = cacheCleaner,
-            scope = appScope,
+            scope = settingsPageScope,
         )
     }
 
@@ -993,12 +1094,22 @@ private fun AppShell(
     // 注册——标签内返回交给各标签 NavDisplay 自身（栈空即交还系统），播放覆盖层返回在其覆盖层内单独注册。
     val tabSaveableStateHolder = rememberSaveableStateHolder()
 
+    // 图片日志页面标识的**壳层兜底值**：只覆盖不在标签栈内渲染的图片（如侧边栏服务器图标、
+    // 播放覆盖层）。标签栈内的页面各自由 NavDisplay 的 entryProvider 按条目自身路由覆盖此值
+    // （见下方 entryProvider），故这里取全局 currentRoute 不会造成错标。
+    //
+    // 为何不能只靠这个全局值：它随导航变化，而播放覆盖层盖在标签内容之上、底层页面并未卸载，
+    // 底层卡片刷新 identity 时会读到「当前」路由，日志遂错标成播放器（ADR-0048 决策 17）。
+    // 存内部标识而非文案：日志查看器经 logPageLabel 映射成本地化页面名后再展示。
+    val imagePageScope = currentRoute::class.simpleName ?: ImageLogScope.UnknownPage
+
     CompositionLocalProvider(
         LocalImageLoader provides imageLoader,
         LocalFailedImageRegistry provides failedImageRegistry,
         LocalImageSourceIdentityResolver provides imageSourceIdentityResolver,
         LocalImageSourceResolutionCache provides imageSourceResolutionCache,
         LocalImageIdentityRevision provides sidebarServersRevision,
+        LocalImagePageScope provides imagePageScope,
     ) {
     Box(modifier = Modifier.fillMaxSize()) {
         YanamixTheme(colorScheme = effectiveScheme) {
@@ -1604,7 +1715,15 @@ private fun AppShell(
                                 onNavigateToPlayerBackend = { nav.navigateTo(AppRoute.PlayerBackendSettings) }
                                     .takeIf { uiFormFactor == UiFormFactor.Desktop },
                                 onNavigateToAbout = { nav.navigateTo(AppRoute.About) },
-                                onNavigateToLogViewer = { nav.navigateTo(AppRoute.LogViewer) },
+                                // 日志已弹出为独立窗口时不再开页面，改为把那个窗口提到前台（ADR-0049）。
+                                // 用户「没有把日志窗口收回」时的期望是回到它，而不是在主窗口再开一个副本。
+                                onNavigateToLogViewer = {
+                                    if (logViewerDetached) {
+                                        logViewerFocusRequest += 1
+                                    } else {
+                                        nav.navigateTo(AppRoute.LogViewer)
+                                    }
+                                },
                             )
                         }
                     }
@@ -1830,12 +1949,30 @@ private fun AppShell(
                             } ?: throw IllegalStateException("LogStorage not available")
                         }
                         // 可见性边界门控（ADR-0041）：日志页为当前路由时置可见，离开时置不可见。
-                        // Holder 的自动刷新轮询由此门控——仅在"开启 且 可见"时循环，切走页面后台即停。
+                        // Holder 的实时刷新订阅由此门控——仅在"开启 且 可见"时订阅，切走页面后台即停。
                         // 修复"暂停点击后切走页面时未生效、仍在后台刷新"的问题（暂停状态与可见性正交）。
                         LaunchedEffect(currentRoute) {
                             holder.setVisible(currentRoute == AppRoute.LogViewer)
                         }
                         val scope = rememberCoroutineScope()
+                        // 弹出为独立窗口（ADR-0049）：仅平台提供渲染器时可用（桌面）。弹出后主窗口退回设置页
+                        // ——同一份日志同时在两处渲染没有意义，且页面留在栈里会让「再点设置入口」的语义变含混。
+                        val onDetachToWindow: (() -> Unit)? = if (detachedWindowRenderer != null) {
+                            {
+                                // 先显式停掉本页 Holder 的订阅，再弹出 + 出栈。
+                                //
+                                // 不能只靠上面的 LaunchedEffect(currentRoute)：goBack() 会把本条目弹出，
+                                // 那个 effect 就在被弹出的组合内、随之取消而不会以新路由重跑，故 _visible 会
+                                // 留在 true；而 disposeEntry 为了保住 pop 动画又延迟 400ms 才取消其作用域。
+                                // 期间两个 Holder 各持一份 changes 订阅、各自重读 2000 条重建整棵树——正是
+                                // 上面注释声称已修掉的那类「离开日志页后仍在后台刷新」。
+                                holder.setVisible(false)
+                                logViewerDetached = true
+                                nav.goBack()
+                            }
+                        } else {
+                            null
+                        }
                         PageBackAction(
                             backLabel = "返回设置",
                             onBack = { nav.goBack() },
@@ -1858,6 +1995,7 @@ private fun AppShell(
                                             holder.clearLogs()
                                         }
                                     },
+                                    onDetachToWindow = onDetachToWindow,
                                 )
                             },
                         ) { backAwarePadding ->
@@ -1888,7 +2026,40 @@ private fun AppShell(
                             NavDisplay(
                                 backStack = nav.backStackFor(tab),
                                 onBack = { nav.goBack() },
-                                entryProvider = appEntryProvider,
+                                // 按**条目自身路由**提供图片日志页面标识，而不是读全局 currentRoute。
+                                //
+                                // 为什么必须如此：currentRoute 是全局单值，进播放器后即变为 Player；而播放
+                                // 覆盖层盖在标签内容之上、底层页面**并未卸载**（仍在组合）。底层卡片一旦因
+                                // 滚动复用 / 服务器切换 / identityRevision 变化而刷新 identity，就会重新读取
+                                // 该值并捕获到 Player——日志遂出现「播放器 · Images/Primary」这种不可能的组合
+                                //（播放器只有一张 logo，且那些 URL 来自多台不同服务器的列表卡片）。
+                                //
+                                // 改按组合树位置提供后，页面归属由「这段 UI 属于哪个路由」决定，与时间无关，
+                                // 故任何时刻重新捕获都拿到同一个值，窗口期彻底消失（ADR-0048 决策 17）。
+                                entryProvider = { key ->
+                                    val delegate: NavEntry<AppRoute> = appEntryProvider(key)
+                                    val pageScope = key::class.simpleName ?: ImageLogScope.UnknownPage
+                                    // NavEntry 的「包装」构造器（entry, content）专为此设计：沿用原 entry 的
+                                    // key / contentKey / metadata（NavDisplay 依赖它们做动画与状态保存），
+                                    // 只替换内容。显式标注类型参数以消除与 4 参构造器的重载歧义。
+                                    //
+                                    // 不用 NavDisplay 的 entryDecorators：那需要连默认装饰器列表一并复现
+                                    // （含 rememberSaveableStateHolderNavEntryDecorator 等状态保存装饰器），
+                                    // 漏一个就静默丢掉既有行为；包装 entry 只加一层 Provider，风险最小。
+                                    NavEntry<AppRoute>(delegate) {
+                                        // 本次访问令牌：图片日志树的硬边界（ADR-0048 决策 24）。
+                                        // remember 无 key，故它随本条目的组合实例存活；条目出栈再入栈
+                                        // 会重新组合 → 新令牌 → 新一批图片另开一棵日志树，而不是追加进
+                                        // 上次那棵（那棵的排序时间钉在首次出现的时刻、早已沉到列表底部）。
+                                        val pageVisit = remember { nextImagePageVisitToken(pageScope) }
+                                        CompositionLocalProvider(
+                                            LocalImagePageScope provides pageScope,
+                                            LocalImagePageVisit provides pageVisit,
+                                        ) {
+                                            delegate.Content()
+                                        }
+                                    }
+                                },
                                 transitionSpec = {
                                     slideInHorizontally(initialOffsetX = { it }) togetherWith
                                         slideOutHorizontally(targetOffsetX = { -it })
@@ -2019,6 +2190,58 @@ private fun AppShell(
         if (!fullscreenActive) {
             windowOverlay?.invoke()
         }
+    }
+
+    // 独立日志窗口（ADR-0049）：在主窗口组合树内 compose 第二个原生窗口，故其内容继承同一 Koin 容器。
+    // 位置刻意放在图片 CompositionLocalProvider **之内**（Box 之外）：日志查看器今天不渲染图片，但该契约是
+    // 通用的，下一个放进独立窗口的页面若拿到默认 LocalImageLoader=null / 未认证的 identity resolver，会静默
+    // 降级成图片不显示或 401，且其请求日志丢失页面归属。放在 Provider 内则与主窗口内页面同源。
+    // 主题与 adaptive local 仍须自补（见 DetachedWindowSpec KDoc）：前者由具体 YanamixTheme 调用提供，
+    // 后者按承载窗口宽度算出，沿用主窗口的值会得到错误尺寸类。
+    if (logViewerDetached && detachedWindowRenderer != null && detachedLogViewerHolder != null) {
+        val detachedHolder = detachedLogViewerHolder.value
+        val detachedTitle = localizedAppText(simplifiedChinese = "日志查看器", english = "Log viewer")
+        // remember 住 spec：DetachedWindowSpec 是 data class，同一份状态下重组产生相等实例即可让平台渲染器
+        // 跳过重组。主题过渡期间 AppShell 会按帧重组，若不跳过，第二个窗口整棵内容树跟着每帧重建。
+        //
+        // 关键：key 用**派生 globalScheme 的那几个输入**，不能直接用 globalScheme 本身。
+        // `ColorScheme` 未声明 equals（identity 比较），而 globalScheme 是每次重组重新调 resolveColorScheme
+        // 得到的新实例，拿它当 key 会让这个 remember 永不命中、退化成「每帧重建」——正是它要防的那件事。
+        // 这几个输入都是稳定值（枚举 / 布尔 / Color value class），故同一主题状态下 key 集恒定。
+        val detachedSpec = remember(
+            detachedTitle,
+            logViewerAlwaysOnTop,
+            logViewerFocusRequest,
+            detachedHolder,
+            themeMode,
+            systemInDark,
+            globalSeed,
+            amoledBlack,
+            uiFormFactor,
+        ) {
+            DetachedWindowSpec(
+                title = detachedTitle,
+                alwaysOnTop = logViewerAlwaysOnTop,
+                focusRequest = logViewerFocusRequest,
+                // 关闭独立窗口 = 收回。不自动跳回日志页：用户关窗的意图是「看完了」，
+                // 而非「把它放回主窗口继续看」；下次从设置进入仍是主窗口内页面。
+                onCloseRequest = { logViewerDetached = false },
+            ) {
+                YanamixTheme(colorScheme = globalScheme) {
+                    AdaptiveScaffold(
+                        inputMode = LocalInputMode.current,
+                        uiFormFactor = uiFormFactor,
+                    ) {
+                        DetachedLogViewerContent(
+                            holder = detachedHolder,
+                            alwaysOnTop = logViewerAlwaysOnTop,
+                            onToggleAlwaysOnTop = { logViewerAlwaysOnTop = !logViewerAlwaysOnTop },
+                        )
+                    }
+                }
+            }
+        }
+        detachedWindowRenderer(detachedSpec)
     }
     }
 }

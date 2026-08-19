@@ -4,7 +4,7 @@ import kotlinx.coroutines.asContextElement
 import kotlinx.coroutines.withContext
 import java.util.UUID
 
-// JVM ThreadLocal + asContextElement()：把 traceId / requestId 镜像到协程恢复所在线程，
+// JVM ThreadLocal + asContextElement()：把 traceId / requestId / pageScope 镜像到协程恢复所在线程，
 // 供 Ktor 非 suspend 日志回调同步读取（见 LogTrace.kt 顶部说明与 spike 验证结论）。
 // android / desktop actual 实现完全一致（均为 JVM），如需改动请两处同步。
 private val traceIdThreadLocal = ThreadLocal<String?>()
@@ -41,6 +41,18 @@ actual suspend fun <T> withNewRequest(block: suspend () -> T): T {
         block()
     }
 }
+
+private val pageScopeThreadLocal = ThreadLocal<String?>()
+
+actual fun currentPageScope(): String? = pageScopeThreadLocal.get()
+
+actual fun pageScopeContextElement(pageScope: String?): kotlin.coroutines.CoroutineContext.Element =
+    pageScopeThreadLocal.asContextElement(pageScope)
+
+actual suspend fun <T> withPageScope(pageScope: String?, block: suspend () -> T): T =
+    withContext(pageScopeThreadLocal.asContextElement(pageScope)) {
+        block()
+    }
 
 actual fun currentTraceId(): String? = traceIdThreadLocal.get()
 

@@ -13,3 +13,13 @@ actual fun Instant.formatLocalDateTime(): String? = runCatching {
     "${zoned.year}-${zoned.monthValue.toString().padStart(2, '0')}-${zoned.dayOfMonth.toString().padStart(2, '0')} " +
         "${zoned.hour.toString().padStart(2, '0')}:${zoned.minute.toString().padStart(2, '0')}:${zoned.second.toString().padStart(2, '0')}"
 }.getOrNull()
+
+/**
+ * Android 平台实现：epoch 毫秒 → `ZoneId.systemDefault()` → 「时:分:秒.毫秒」（24 小时制）。
+ * 与 desktop actual 完全一致（同为 JVM），如需改动请两处同步。
+ */
+actual fun formatLocalTimeOfDay(epochMillis: Long): String? = runCatching {
+    val zoned = java.time.Instant.ofEpochMilli(epochMillis).atZone(java.time.ZoneId.systemDefault())
+    "${zoned.hour.toString().padStart(2, '0')}:${zoned.minute.toString().padStart(2, '0')}:" +
+        "${zoned.second.toString().padStart(2, '0')}.${(zoned.nano / 1_000_000).toString().padStart(3, '0')}"
+}.getOrNull()

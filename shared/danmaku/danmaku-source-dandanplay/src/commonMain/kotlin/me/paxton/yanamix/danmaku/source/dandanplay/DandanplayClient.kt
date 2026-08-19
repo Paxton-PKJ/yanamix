@@ -7,12 +7,14 @@ import io.ktor.client.plugins.contentnegotiation.ContentNegotiation
 import io.ktor.client.plugins.plugin
 import io.ktor.client.request.get
 import io.ktor.client.request.headers
+import io.ktor.client.statement.HttpResponse
 import io.ktor.http.isSuccess
 import io.ktor.serialization.kotlinx.json.json
 import kotlinx.serialization.json.Json
 import me.paxton.yanamix.danmaku.api.DanmakuProviderResult
 import me.paxton.yanamix.platform.api.logging.AppLogger
 import me.paxton.yanamix.platform.api.logging.LogContext
+import me.paxton.yanamix.platform.api.logging.LogDomain
 import me.paxton.yanamix.platform.api.logging.LogLevel as AppLogLevel
 import me.paxton.yanamix.platform.api.logging.withNewRequest
 import me.paxton.yanamix.platform.api.storage.TokenStore
@@ -55,10 +57,7 @@ internal class DandanplayClient(
                         TAG,
                         message = "${requestBuilder.method.value} ${requestBuilder.url.buildString()} → 请求失败: ${error.message ?: error::class.simpleName}",
                         cause = error,
-                        context = LogContext(
-                            component = "DandanplayClient",
-                            operation = "HTTP请求",
-                        ),
+                        context = LogContext(),
                     )
                     throw error
                 }
@@ -68,8 +67,6 @@ internal class DandanplayClient(
                     TAG,
                     message = "${call.request.method.value} ${call.request.url} → $status",
                     context = LogContext(
-                        component = "DandanplayClient",
-                        operation = "HTTP请求",
                         extras = mapOf(LogContext.EXTRA_HTTP_STATUS to status.toString()),
                     ),
                 )
@@ -79,16 +76,40 @@ internal class DandanplayClient(
     }
 
     suspend fun searchAnime(keyword: String): DanmakuProviderResult<DandanplaySearchResponse> {
-        return execute("/api/v2/search/anime?keyword=$keyword")
+        return execute("/api/v2/search/anime?keyword=$keyword", LogContext.REQUEST_KIND_DANMAKU_SEARCH)
     }
 
     suspend fun fetchComments(episodeId: String): DanmakuProviderResult<DandanplayCommentResponse> {
-        return execute("/api/v2/comment/$episodeId?chConvert=0&withRelated=true")
+        return execute("/api/v2/comment/$episodeId?chConvert=0&withRelated=true", LogContext.REQUEST_KIND_DANMAKU_COMMENT)
     }
 
-    // withNewRequest：为这次逻辑请求生成 requestId，使 HttpSend 拦截器输出的 HTTP 日志与本方法的业务
-    // 日志（获取弹幕成功/失败）聚到日志查看器同一「请求」子节点下，与 EmbyHttpClient.execute 一致。
-    private suspend inline fun <reified T> execute(path: String): DanmakuProviderResult<T> = withNewRequest {
+    // 本类的业务日志一律 operation = null，由调用链上层（RealDanmakuUseCase 的自动匹配 / 手动搜索 /
+    // 加载弹幕 / 查询弹幕数量）提供操作名。理由：execute 是通用取数入口，服务搜索/拉取多种目的，它
+    // 无从知道本次的业务意图；此前统一写「获取弹幕」，与上层的操作名在同一 trace 内并存，而节点标题
+    // 取组内首个非空 operation，导致标题在两者之间漂移（同 ADR-0048 决策 4 对传输层的处理）。
+    //
+    // 拆成 inline 壳 + 非 inline 实体（沿用 EmbyHttpClient.send/execute 的既有范式）：body<T>() 需要
+    // reified T，而 withNewRequest 的 lambda 非 inline，直接在其内调用会报「Cannot use 'T' as reified
+    // type parameter」。把解析动作作为 parse lambda 传入即可绕开。
+    private suspend inline fun <reified T> execute(
+        path: String,
+        requestKind: String,
+    ): DanmakuProviderResult<T> =
+        executeLogged(path, requestKind) { response -> response.body<T>() }
+
+    // 整体包在 withNewRequest 内（含业务日志与解析）：使「HTTP 收发 + 本次取数结果」同属一个请求子节点，
+    // 折叠态一行即完整故事。此前只包 ktorClient.get()，业务日志落在操作节点层、HTTP 落在子节点层，并发时
+    // 两批各自扎堆、按时间戳交织后无从配对（用户实测「网络请求和应用操作日志对不上」）。业务日志带
+    // domain 故不会被 deriveLayer 误判为传输层（见 LogViewerStateHolder.deriveLayer）。
+    @PublishedApi
+    internal suspend fun <T> executeLogged(
+        path: String,
+        requestKind: String,
+        parse: suspend (HttpResponse) -> T,
+    ): DanmakuProviderResult<T> = withNewRequest {
+        // requestKind 写进业务日志的 extras：查看器据此把折叠态摘要渲染成「搜索番剧 · host → 状态码」
+        // 而非一整条裸 URL（决策 21）。
+        val kindExtras = mapOf(LogContext.EXTRA_REQUEST_KIND to requestKind)
         try {
             val appId = tokenStore.read(TOKEN_KEY_APP_ID) ?: ""
             val appSecret = tokenStore.read(TOKEN_KEY_APP_SECRET) ?: ""
@@ -99,10 +120,7 @@ internal class DandanplayClient(
                     AppLogLevel.Warning,
                     TAG,
                     "弹弹play AppId 未配置，请求将不带签名；弹弹play API 通常需要签名才能搜索/拉取弹幕。",
-                    context = LogContext(
-                        component = "DandanplayClient",
-                        operation = "获取弹幕",
-                    ),
+                    context = LogContext(domain = LogDomain.Danmaku, extras = kindExtras),
                 )
             }
 
@@ -121,22 +139,16 @@ internal class DandanplayClient(
                     AppLogLevel.Warning,
                     TAG,
                     "请求失败: $path -> HTTP ${response.status.value}",
-                    context = LogContext(
-                        component = "DandanplayClient",
-                        operation = "获取弹幕",
-                    ),
+                    context = LogContext(domain = LogDomain.Danmaku, extras = kindExtras),
                 )
                 DanmakuProviderResult.Error("HTTP ${response.status.value}")
             } else {
-                val result = response.body<T>()
+                val result = parse(response)
                 logger?.log(
                     AppLogLevel.Debug,
                     TAG,
                     "获取弹幕成功: $path",
-                    context = LogContext(
-                        component = "DandanplayClient",
-                        operation = "获取弹幕",
-                    ),
+                    context = LogContext(domain = LogDomain.Danmaku, extras = kindExtras),
                 )
                 DanmakuProviderResult.Success(result)
             }
@@ -148,10 +160,7 @@ internal class DandanplayClient(
                 TAG,
                 "请求异常: $path",
                 e,
-                LogContext(
-                    component = "DandanplayClient",
-                    operation = "获取弹幕",
-                ),
+                LogContext(domain = LogDomain.Danmaku, extras = kindExtras),
             )
             DanmakuProviderResult.Error(e.message ?: "Unknown error", e)
         }

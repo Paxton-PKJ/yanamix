@@ -22,5 +22,12 @@ kotlin {
             implementation(libs.compose.material.icons.extended)
             implementation(libs.kotlinx.coroutines.core)
         }
+        commonTest.dependencies {
+            implementation(libs.kotlinx.coroutines.test)
+        }
+        desktopTest.dependencies {
+            implementation(compose.desktop.currentOs)
+            implementation("org.jetbrains.compose.ui:ui-test-junit4:${libs.versions.composeMultiplatform.get()}")
+        }
     }
 }

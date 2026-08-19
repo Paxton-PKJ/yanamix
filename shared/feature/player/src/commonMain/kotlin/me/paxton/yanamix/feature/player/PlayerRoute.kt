@@ -29,6 +29,7 @@ import me.paxton.yanamix.domain.id.MediaRef
 import me.paxton.yanamix.domain.repository.TrackSelectionRepository
 import me.paxton.yanamix.platform.api.logging.AppLogger
 import me.paxton.yanamix.platform.api.logging.LogLevel
+import me.paxton.yanamix.platform.api.logging.withPageScope
 import me.paxton.yanamix.ui.foundation.i18n.localizedAppText
 import me.paxton.yanamix.ui.foundation.state.ErrorState
 import me.paxton.yanamix.ui.foundation.state.LoadingState
@@ -115,34 +116,38 @@ fun PlayerRoute(
 
     // Player lifecycle: created once, released on dispose. A single long-lived collector forwards every
     // event to the currently-active session bridge (swapped on each episode switch).
+    //
+    // 同 media lifecycle：包 withPageScope 使会话关闭/实例释放的告警日志归属「播放器」而非无页面。
     LaunchedEffect(Unit) {
-        val activePlayer = playerFactory.createPlayer()
-        player = activePlayer
-        try {
-            activePlayer.events.collect { event ->
-                val bridge = eventBridge ?: return@collect
-                when (val result = bridge.onEvent(event)) {
-                    is DomainResult.Success -> Unit
-                    is DomainResult.Failure -> error = result.error.message
+        withPageScope(PlayerPageScope) {
+            val activePlayer = playerFactory.createPlayer()
+            player = activePlayer
+            try {
+                activePlayer.events.collect { event ->
+                    val bridge = eventBridge ?: return@collect
+                    when (val result = bridge.onEvent(event)) {
+                        is DomainResult.Success -> Unit
+                        is DomainResult.Failure -> error = result.error.message
+                    }
                 }
-            }
-        } finally {
-            withContext(NonCancellable) {
-                when (val closeResult = eventBridge?.close()) {
-                    is DomainResult.Failure -> appLogger?.log(
-                        LogLevel.Warning,
-                        PlayerRouteLogTag,
-                        "播放器会话关闭失败: ${closeResult.error.message}",
-                    )
-                    else -> Unit
-                }
-                when (val releaseResult = activePlayer.release()) {
-                    is PlayerResult.Failure -> appLogger?.log(
-                        LogLevel.Warning,
-                        PlayerRouteLogTag,
-                        "播放器实例释放失败: ${releaseResult.error.message}",
-                    )
-                    is PlayerResult.Success -> Unit
+            } finally {
+                withContext(NonCancellable) {
+                    when (val closeResult = eventBridge?.close()) {
+                        is DomainResult.Failure -> appLogger?.log(
+                            LogLevel.Warning,
+                            PlayerRouteLogTag,
+                            "播放器会话关闭失败: ${closeResult.error.message}",
+                        )
+                        else -> Unit
+                    }
+                    when (val releaseResult = activePlayer.release()) {
+                        is PlayerResult.Failure -> appLogger?.log(
+                            LogLevel.Warning,
+                            PlayerRouteLogTag,
+                            "播放器实例释放失败: ${releaseResult.error.message}",
+                        )
+                        is PlayerResult.Success -> Unit
+                    }
                 }
             }
         }
@@ -151,57 +156,66 @@ fun PlayerRoute(
     // Media lifecycle: on first entry and on every episode switch, close the previous session bridge,
     // prepare the next episode, and re-load() it on the existing player. The previous mpv file is
     // replaced in place (loadfile ... replace); no surface rebind, no fullscreen reset.
+    //
+    // 整体包 withPageScope(PlayerPageScope)：本效果里的 prepare() 会走 datasource.details()（取剧集/季/集
+    // 列表），而 LaunchedEffect 用的是**组合作用域**、不是弹幕控制器那个已绑定页面归属的 scope，故这些日志
+    // 原先 pageScope 为空、在查看器里回退显示成域标签「媒体库」——用户只在详情页与播放器之间切换却看到
+    // 「媒体库」的操作节点，正是此因（ADR-0048 决策 18 声称「播放上报一处覆盖全部路径」时漏了 prepare
+    // 这条**取数**路径：决策 18 只包了 PlayerPlaybackEventBridge 的上报入口）。
     LaunchedEffect(mediaRef, resume, startPosition, player, isExiting) {
         val activePlayer = player ?: return@LaunchedEffect
         if (isExiting) return@LaunchedEffect
-        error = null
-        // On an episode switch the previous episode is already loaded: stop it immediately so it does
-        // not keep playing through the prepare() network window, and raise the switching flag so the
-        // overlay shows the buffering spinner the whole time. The first entry (no media yet) skips this.
-        val isSwitch = media != null
-        if (isSwitch) {
-            switching = true
-            activePlayer.stop()
-        }
-        // Closing the bridge reports the outgoing episode's stop and clears the active session, so the
-        // upcoming prepare() starts a fresh session without double-reporting.
-        eventBridge?.close()
-        eventBridge = null
-        when (val result = playbackUseCase.prepare(PlaybackPrepareRequest(mediaRef, resume))) {
-            is DomainResult.Success -> {
-                val pb = result.value
-                // Publish the new episode's media and session bridge BEFORE load(). The UI keeps a
-                // rememberUpdatedState(media); publishing first ensures that snapshot already holds the
-                // new episode when the collector resets per-episode state on StateChanged→Loading (which
-                // load() emits). The bridge is set first too, so load's start events report to the new
-                // session.
-                eventBridge = PlayerPlaybackEventBridge(
-                    playbackUseCase = playbackUseCase,
-                    session = pb.session,
-                    ref = mediaRef,
-                    trackSelectionRepository = trackSelectionRepository,
-                    initialPosition = pb.resumePosition?.position ?: kotlin.time.Duration.ZERO,
-                )
-                media = pb.media
-                // Fold the start position into load() (mpv start= option) instead of a post-load seek,
-                // so playback begins at the target position with no frame-0 flash — on both first
-                // entry and an in-place switch. 章节点播：startPosition 参数非空时优先，覆盖服务端续播位置；
-                // null 时沿用 prepare 返回的 resumePosition（原续播逻辑）。
-                val loadStartPosition = (startPosition ?: pb.resumePosition?.position)
-                    ?.let { PlayerPosition(it, pb.media.duration) }
-                when (val loadResult = activePlayer.load(pb.media, loadStartPosition)) {
-                    is PlayerResult.Success -> Unit
-                    is PlayerResult.Failure -> {
-                        eventBridge?.close()
-                        eventBridge = null
-                        error = loadResult.error.displayMessage()
-                    }
-                }
-                switching = false
+        // 早退分支不记日志，故放在 withPageScope 之外——避免为两个 return 把整段包进嵌套 lambda。
+        withPageScope(PlayerPageScope) {
+            error = null
+            // On an episode switch the previous episode is already loaded: stop it immediately so it does
+            // not keep playing through the prepare() network window, and raise the switching flag so the
+            // overlay shows the buffering spinner the whole time. The first entry (no media yet) skips this.
+            val isSwitch = media != null
+            if (isSwitch) {
+                switching = true
+                activePlayer.stop()
             }
-            is DomainResult.Failure -> {
-                switching = false
-                error = result.error.message
+            // Closing the bridge reports the outgoing episode's stop and clears the active session, so the
+            // upcoming prepare() starts a fresh session without double-reporting.
+            eventBridge?.close()
+            eventBridge = null
+            when (val result = playbackUseCase.prepare(PlaybackPrepareRequest(mediaRef, resume))) {
+                is DomainResult.Success -> {
+                    val pb = result.value
+                    // Publish the new episode's media and session bridge BEFORE load(). The UI keeps a
+                    // rememberUpdatedState(media); publishing first ensures that snapshot already holds the
+                    // new episode when the collector resets per-episode state on StateChanged→Loading (which
+                    // load() emits). The bridge is set first too, so load's start events report to the new
+                    // session.
+                    eventBridge = PlayerPlaybackEventBridge(
+                        playbackUseCase = playbackUseCase,
+                        session = pb.session,
+                        ref = mediaRef,
+                        trackSelectionRepository = trackSelectionRepository,
+                        initialPosition = pb.resumePosition?.position ?: kotlin.time.Duration.ZERO,
+                    )
+                    media = pb.media
+                    // Fold the start position into load() (mpv start= option) instead of a post-load seek,
+                    // so playback begins at the target position with no frame-0 flash — on both first
+                    // entry and an in-place switch. 章节点播：startPosition 参数非空时优先，覆盖服务端续播位置；
+                    // null 时沿用 prepare 返回的 resumePosition（原续播逻辑）。
+                    val loadStartPosition = (startPosition ?: pb.resumePosition?.position)
+                        ?.let { PlayerPosition(it, pb.media.duration) }
+                    when (val loadResult = activePlayer.load(pb.media, loadStartPosition)) {
+                        is PlayerResult.Success -> Unit
+                        is PlayerResult.Failure -> {
+                            eventBridge?.close()
+                            eventBridge = null
+                            error = loadResult.error.displayMessage()
+                        }
+                    }
+                    switching = false
+                }
+                is DomainResult.Failure -> {
+                    switching = false
+                    error = result.error.message
+                }
             }
         }
     }

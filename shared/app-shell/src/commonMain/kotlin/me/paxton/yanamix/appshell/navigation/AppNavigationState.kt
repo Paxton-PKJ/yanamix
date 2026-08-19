@@ -12,6 +12,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import me.paxton.yanamix.appshell.route.AppRoute
+import me.paxton.yanamix.platform.api.logging.pageScopeContextElement
 import me.paxton.yanamix.domain.server.ServerProfile
 
 /**
@@ -117,13 +118,21 @@ class AppNavigationState(
      * 每个条目分配 [holderScope] 的**独立子作用域**（[SupervisorJob] 挂到 app 级 Job 下），出栈只取消该条目
      * 作用域、不波及其它条目；app 级 [holderScope] 取消时随之全部取消。返回既有 Holder 时不重跑 [factory]，
      * 因此返回父页不触发 Holder `init` 重新加载。
+     *
+     * 该作用域同时并入**页面归属**（[pageScopeContextElement]，取 [key] 的路由类简单名），使这个 Holder
+     * 内一切协程发出的日志自动带上「哪个页面发起的」，业务代码无需感知页面概念（ADR-0048 决策 15）。
+     * 绑定在条目作用域上而非读全局当前路由，故后台刷新、离屏完成的请求也仍归属发起页面。
      */
     fun <T : Any> entryHolder(key: AppRoute, factory: (CoroutineScope) -> T): T {
         entryHolders[key]?.let {
             @Suppress("UNCHECKED_CAST")
             return it.value as T
         }
-        val scope = CoroutineScope(holderScope.coroutineContext + SupervisorJob(holderScope.coroutineContext[Job]))
+        val scope = CoroutineScope(
+            holderScope.coroutineContext +
+                SupervisorJob(holderScope.coroutineContext[Job]) +
+                pageScopeContextElement(key::class.simpleName),
+        )
         val created = factory(scope)
         entryHolders[key] = EntryHolder(created, scope)
         return created

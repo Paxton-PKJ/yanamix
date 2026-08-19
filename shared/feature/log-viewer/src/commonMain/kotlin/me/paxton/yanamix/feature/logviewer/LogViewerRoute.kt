@@ -3,6 +3,7 @@ package me.paxton.yanamix.feature.logviewer
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Box
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.FilterList
 import androidx.compose.material.icons.filled.Info
@@ -59,10 +60,26 @@ fun LogViewerTrailingActions(
     onToggleAutoRefresh: () -> Unit,
     onFilterLevelSelected: (LogLevel?) -> Unit,
     onClearLogs: () -> Unit,
+    // 弹出为独立窗口（桌面独占）。null=当前端无此能力（Android / TV），按钮整体不显示，
+    // 镜像「播放器后端子页」按能力显隐的既有口径。
+    onDetachToWindow: (() -> Unit)? = null,
 ) {
     var showFilterMenu by remember { mutableStateOf(false) }
 
     Row {
+        // 弹出独立窗口：置于首位，与「暂停 / 筛选 / 清空」这些页内操作区分开。
+        if (onDetachToWindow != null) {
+            IconButton(onClick = onDetachToWindow) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Filled.OpenInNew,
+                    contentDescription = localizedAppText(
+                        simplifiedChinese = "弹出为独立窗口",
+                        english = "Open in separate window",
+                    ),
+                )
+            }
+        }
+
         // 自动刷新暂停/启动按钮：开启时显示暂停图标（点击暂停），暂停时显示播放图标（点击恢复）。
         IconButton(onClick = onToggleAutoRefresh) {
             Icon(

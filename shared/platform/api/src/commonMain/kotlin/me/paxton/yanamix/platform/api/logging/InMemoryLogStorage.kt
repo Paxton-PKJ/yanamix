@@ -1,5 +1,9 @@
 package me.paxton.yanamix.platform.api.logging
 
+import kotlinx.coroutines.channels.BufferOverflow
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
@@ -15,13 +19,32 @@ class InMemoryLogStorage(
     private val mutex = Mutex()
 
     /**
+     * 变更信号载体。`replay = 1` 使**订阅者一订阅就立刻收到一条**（初始由 [MutableSharedFlow.tryEmit] 预置，
+     * 之后是最近一次变更），从而满足 [LogStorage.changes] 的「订阅即得一次」契约——消费方无需在订阅前自己
+     * 先读一次，也就没有「读完与订阅上之间丢信号」的窗口。
+     *
+     * [BufferOverflow.DROP_OLDEST] 使 [tryEmit] 恒成功且永不挂起——写日志路径不能因为「没有订阅者消费得够
+     * 快」而阻塞或丢失日志本身（条目已在 buffer 里，这里丢掉的只是重复的「该刷新了」提示，合并成一次即可）。
+     */
+    private val _changes = MutableSharedFlow<Unit>(
+        replay = 1,
+        onBufferOverflow = BufferOverflow.DROP_OLDEST,
+    ).apply { tryEmit(Unit) }
+    override val changes: Flow<Unit> = _changes.asSharedFlow()
+
+    /**
      * 添加一条日志到缓冲区。当容量超过限制时，自动移除最旧的条目。
      */
-    suspend fun append(entry: LogEntry) = mutex.withLock {
-        if (buffer.size >= maxCapacity) {
-            buffer.removeFirst()
+    suspend fun append(entry: LogEntry) {
+        mutex.withLock {
+            if (buffer.size >= maxCapacity) {
+                buffer.removeFirst()
+            }
+            buffer.addLast(entry)
         }
-        buffer.addLast(entry)
+        // 在锁外发射：订阅者收到信号会立刻回来 readRecentLogs（同一把锁），锁内发射对
+        // MutableSharedFlow 而言虽不会重入死锁，但会把消费方的读取延后到本次写入之外，语义更干净。
+        notifyChanged()
     }
 
     override suspend fun readRecentLogs(maxCount: Int, minLevel: LogLevel?): List<LogEntry> = mutex.withLock {
@@ -41,11 +64,18 @@ class InMemoryLogStorage(
             .toList()
     }
 
-    override suspend fun clearAllLogs() = mutex.withLock {
-        buffer.clear()
+    override suspend fun clearAllLogs() {
+        mutex.withLock {
+            buffer.clear()
+        }
+        notifyChanged()
     }
 
     override suspend fun getLogCount(): Long = mutex.withLock {
         buffer.size.toLong()
+    }
+
+    private fun notifyChanged() {
+        _changes.tryEmit(Unit)
     }
 }

@@ -3,9 +3,30 @@ package me.paxton.yanamix.appshell.image
 import io.ktor.client.HttpClient
 import io.ktor.client.plugins.HttpSend
 import io.ktor.client.plugins.plugin
+import kotlin.coroutines.cancellation.CancellationException
 import me.paxton.yanamix.data.image.ServerTokenResolver
+import me.paxton.yanamix.platform.api.logging.AppLogger
+import me.paxton.yanamix.platform.api.logging.LogContext
+import me.paxton.yanamix.platform.api.logging.LogLevel
 
-fun createImageHttpClient(tokenResolver: ServerTokenResolver): HttpClient = HttpClient {
+/**
+ * 图片下载专用 Ktor 客户端（供 Coil 的 KtorNetworkFetcher 使用），与 API 客户端
+ * [me.paxton.yanamix.datasource.emby.http.EmbyHttpClient] 是两个独立实例。
+ *
+ * [logger] 非空时记**传输层**日志，作为图片加载的补充细节：完整 URL（含服务端尺寸参数，是核验图片
+ * 质量档位是否生效的依据）、HTTP 状态码、传输失败原因。message/extras 沿用 EmbyHttpClient 格式
+ * （`METHOD url → status` + extras[EXTRA_HTTP_STATUS]），故状态码 chip 与按状态码筛选均可复用。
+ *
+ * 归组由 [ImageLoadLoggingInterceptor]（Coil Interceptor）负责：它覆盖全部图片请求（含缓存命中）
+ * 并按「页面 + 图片类型」开 trace，本处日志经该 trace 上下文自然成为其操作节点下的请求子节点。
+ * 故此处**不再自行开 trace**——只有真正走网络时才会执行到这里（缓存命中根本不触发本拦截器）。
+ *
+ * 级别用 Verbose（图片请求量大，便于按级别过滤，不淹没业务日志）；传输层失败用 Warning 并附因由。
+ */
+fun createImageHttpClient(
+    tokenResolver: ServerTokenResolver,
+    logger: AppLogger? = null,
+): HttpClient = HttpClient {
     expectSuccess = false
 }.also { client ->
     client.plugin(HttpSend).intercept { request ->
@@ -17,9 +38,49 @@ fun createImageHttpClient(tokenResolver: ServerTokenResolver): HttpClient = Http
         )?.let { token ->
             request.headers.append("X-Emby-Token", token)
         }
-        execute(request)
+        if (logger == null) return@intercept execute(request)
+        // 传输层不写 domain / operation（ADR-0048）：域由所在图片操作节点（ImageLoadLoggingInterceptor
+        // 开的 trace，domain = Image）冒泡得出，层次由 requestId 非空派生为「传输」。
+        // 传输层失败（连接被拒/超时/TLS/DNS）在 execute 内即抛异常，此时无状态码可记；补一条
+        // Warning 后原样抛出，不吞异常、不改变 Coil 的失败与重试行为（与 EmbyHttpClient 同策略）。
+        val call = try {
+            execute(request)
+        } catch (cancellation: CancellationException) {
+            // 取消**必须与失败分开**：Coil 在关闭选集抽屉 / 切集 / 滚动离屏时会取消在途请求，这是正常
+            // 应用行为。此前与失败共用一个 catch(Throwable)，于是取消被记成
+            // 「请求失败: rememberCoroutineScope left the composition」——把正常行为报成错误，且违反
+            // AGENTS「区分用户取消 / 网络失败」。级别用 Verbose：取消量大（滚动一次数十条），须能按
+            // 级别过滤掉而不淹没真实失败；文案明确写「已取消」。原样抛出，不改 Coil 行为。
+            logger.log(
+                LogLevel.Verbose,
+                tag = imageHttpLogTag,
+                message = "${request.method.value} $url → 已取消",
+                context = LogContext(),
+            )
+            throw cancellation
+        } catch (error: Throwable) {
+            logger.log(
+                LogLevel.Warning,
+                tag = imageHttpLogTag,
+                message = "${request.method.value} $url → 请求失败: ${error.message ?: error::class.simpleName}",
+                cause = error,
+                context = LogContext(),
+            )
+            throw error
+        }
+        logger.log(
+            LogLevel.Verbose,
+            tag = imageHttpLogTag,
+            message = "${call.request.method.value} ${call.request.url} → ${call.response.status.value}",
+            context = LogContext(
+                extras = mapOf(LogContext.EXTRA_HTTP_STATUS to call.response.status.value.toString()),
+            ),
+        )
+        call
     }
 }
+
+private const val imageHttpLogTag = "ImageHttpClient"
 
 
 internal suspend fun resolveEmbyTokenToAppend(

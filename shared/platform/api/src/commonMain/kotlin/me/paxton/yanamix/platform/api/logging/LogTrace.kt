@@ -19,7 +19,10 @@ package me.paxton.yanamix.platform.api.logging
  * - [withNewRequest]：单次 HTTP 逻辑请求入口（如 EmbyHttpClient.execute）包裹一次，生成新的
  *   requestId；该请求内部 Ktor 自动跟随的 307/308 重定向天然共享同一 requestId，故重定向链的
  *   所有日志会聚成同一个「请求」子节点。
- * - [currentTraceId] / [currentRequestId]：同步读取，供 StorageBackedLogger 在 log() 同步段捕获。
+ * - [pageScopeContextElement] / [withPageScope]：页面归属。由页面作用域创建时绑定一次，其下所有
+ *   协程自动继承，故业务代码（StateHolder / repository / datasource）无需感知页面概念。
+ * - [currentTraceId] / [currentRequestId] / [currentPageScope]：同步读取，供 StorageBackedLogger
+ *   在 log() 同步段捕获。
  *
  * 平台约束：actual 依赖 JVM ThreadLocal，仅在 androidMain / desktopMain 提供。当前两个目标平台
  * 均为 JVM，覆盖完整。无 trace 上下文时（如未包裹的调用、弹幕源）返回 null，日志照常平铺展示。
@@ -45,6 +48,37 @@ expect suspend fun <T> withNewRequest(block: suspend () -> T): T
 expect fun currentTraceId(): String?
 
 expect fun currentRequestId(): String?
+
+/**
+ * 当前协程上下文所属的**页面标识**（路由类简单名，如 `Library`）。同步读取，供 [StorageBackedLogger]
+ * 在 log() 同步段捕获后写入 [LogEntry.pageScope]。
+ *
+ * 语义是「**发起**这次操作的页面」，不是「日志写入时用户所在的页面」。故由页面自身的作用域携带
+ * （见 [pageScopeContextElement]），而不是读某个随导航变化的全局当前路由——后者会让后台刷新、
+ * 预热、离屏完成的请求全部记成用户当时碰巧所在的页面（图片日志曾犯此错，见 ADR-0048 决策 12）。
+ *
+ * 无页面上下文时返回 null（如应用启动期、纯后台任务），日志查看器不显示页面标签。
+ */
+expect fun currentPageScope(): String?
+
+/**
+ * 返回携带 [pageScope] 的 CoroutineContext.Element，用于把页面归属绑定到某个作用域。
+ *
+ * 两个注入点（均为「页面创建时绑定一次」，故其下所有协程自动继承，无需逐调用点传参）：
+ * - push 子页：`AppNavigationState.entryHolder` 为每个路由条目新建作用域时并入本元素。
+ * - 根页：Holder 构造时传入固定页面标识，由壳层并入其作用域。
+ *
+ * 返回值为 ThreadContextElement，故协程挂起/切线程后 ThreadLocal 镜像仍随恢复正确重建。
+ */
+expect fun pageScopeContextElement(pageScope: String?): kotlin.coroutines.CoroutineContext.Element
+
+/**
+ * 在指定 [pageScope] 上下文中执行 suspend [block]。
+ *
+ * 用于**不继承父协程上下文**的独立作用域（如缓存层后台刷新的 refreshScope.launch），使其日志仍归属
+ * 发起页面而非无页面。与 [withTraceId] 同一用途、同一机制。
+ */
+expect suspend fun <T> withPageScope(pageScope: String?, block: suspend () -> T): T
 
 /**
  * 在给定的 trace / request 上下文中同步执行 [block]（不新建 id，用传入值）。

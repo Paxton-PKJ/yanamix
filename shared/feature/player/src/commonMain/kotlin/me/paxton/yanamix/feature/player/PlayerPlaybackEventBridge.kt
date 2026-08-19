@@ -8,6 +8,7 @@ import me.paxton.yanamix.domain.id.MediaRef
 import me.paxton.yanamix.domain.playback.PlaybackSessionRef
 import me.paxton.yanamix.domain.playback.UserTrackSelection
 import me.paxton.yanamix.domain.repository.TrackSelectionRepository
+import me.paxton.yanamix.platform.api.logging.withPageScope
 import me.paxton.yanamix.videoplayer.api.PlayerEvent
 import me.paxton.yanamix.videoplayer.api.PlayerState
 import me.paxton.yanamix.videoplayer.api.TrackChangeOrigin
@@ -23,7 +24,18 @@ class PlayerPlaybackEventBridge(
     private var started: Boolean = false
     private var terminalReported: Boolean = false
 
-    suspend fun onEvent(event: PlayerEvent): DomainResult<Unit> = when (event) {
+    // 播放上报全程发生在播放器内，故在本桥的两个公开入口（onEvent / close）统一绑定播放器页面归属，
+    // 使上报链路（PlaybackUseCase → EmbyPlaybackReporter → HTTP）的日志自动带上「播放器」
+    // （ADR-0048 决策 15）。
+    //
+    // 为什么绑在方法入口而非某个作用域：播放器是覆盖层、不入标签栈，事件流由 PlayerRoute 的
+    // LaunchedEffect（组合作用域）驱动，拿不到壳层 entryHolder 的自动注入路径；而这两个方法是所有
+    // 上报的唯一必经之处，在此包裹即可全覆盖，且不必改动调用方。
+    suspend fun onEvent(event: PlayerEvent): DomainResult<Unit> = withPageScope(PlayerPageScope) {
+        dispatchEvent(event)
+    }
+
+    private suspend fun dispatchEvent(event: PlayerEvent): DomainResult<Unit> = when (event) {
         is PlayerEvent.PositionChanged -> {
             currentPosition = event.position.position
             if (started && !terminalReported) {
@@ -56,7 +68,11 @@ class PlayerPlaybackEventBridge(
         -> DomainResult.Success(Unit)
     }
 
-    suspend fun close(): DomainResult<Unit> {
+    suspend fun close(): DomainResult<Unit> = withPageScope(PlayerPageScope) {
+        closeInner()
+    }
+
+    private suspend fun closeInner(): DomainResult<Unit> {
         if (terminalReported) return DomainResult.Success(Unit)
         terminalReported = true
         return playbackUseCase.close(session)

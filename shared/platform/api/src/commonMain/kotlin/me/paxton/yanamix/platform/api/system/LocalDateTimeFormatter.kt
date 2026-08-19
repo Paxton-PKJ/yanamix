@@ -12,3 +12,17 @@ import kotlin.time.Instant
  * 失败（无法解析）返回 null，不伪造时间——调用方按缺失处理。
  */
 expect fun Instant.formatLocalDateTime(): String?
+
+/**
+ * 把 epoch 毫秒按**当前系统时区**格式化为「时:分:秒.毫秒」（24 小时制，如 `14:30:44.653`）。
+ *
+ * 专供日志查看器的时间列：日志行只需时刻、不需日期（环形缓冲仅存 2000 条，跨日极少见），故与
+ * [formatLocalDateTime] 分开而非复用后再切串。
+ *
+ * 为何必须是平台实现：`LogEntry.timestamp` 是 epoch 毫秒（UTC 基准），换算到本地时区需要时区库。
+ * 原实现用纯算术 `timestamp / 3600 % 24` 直接取模，**等价于恒按 UTC 显示**——用户在 UTC+8 会看到比
+ * 手机/系统时钟早 8 小时的时间，与其它界面（播放器时钟等）对不上，排查时也容易误判事件先后。
+ *
+ * 失败（时区库异常）返回 null，由调用方决定回退，不伪造时间。
+ */
+expect fun formatLocalTimeOfDay(epochMillis: Long): String?

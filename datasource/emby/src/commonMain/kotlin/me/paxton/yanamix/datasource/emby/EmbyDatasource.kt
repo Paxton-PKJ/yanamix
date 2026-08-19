@@ -87,6 +87,7 @@ import me.paxton.yanamix.domain.media.EpisodeSummary
 import me.paxton.yanamix.domain.media.SeasonSummary
 import me.paxton.yanamix.platform.api.logging.AppLogger
 import me.paxton.yanamix.platform.api.logging.LogContext
+import me.paxton.yanamix.platform.api.logging.LogDomain
 import me.paxton.yanamix.platform.api.logging.LogLevel
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.JsonArray
@@ -128,7 +129,7 @@ internal class EmbyDatasource(
             LogLevel.Info,
             tag = embyLogTag,
             message = "测试连接: serverUrl=${request.serverUrl}",
-            context = embyLogContext("测试连接", null),
+            context = embyLogContext(LogDomain.Server, "测试连接", null),
         )
         return when (val result = client.send<EmbyPublicSystemInfoDto>(EmbyRequest.get(EmbyEndpoint.publicSystemInfo))) {
             is DatasourceResult.Success -> {
@@ -136,7 +137,7 @@ internal class EmbyDatasource(
                     LogLevel.Info,
                     tag = embyLogTag,
                     message = "连接成功: serverName=${result.value.serverName}",
-                    context = embyLogContext("测试连接", null),
+                    context = embyLogContext(LogDomain.Server, "测试连接", null),
                 )
                 DatasourceResult.Success(Unit)
             }
@@ -167,7 +168,7 @@ internal class EmbyDatasource(
             LogLevel.Debug,
             tag = embyLogTag,
             message = "解析服务器信息: serverUrl=${request.serverUrl}",
-            context = embyLogContext("解析服务器信息", null),
+            context = embyLogContext(LogDomain.Server, "解析服务器信息", null),
         )
         val publicInfo = when (
             val publicResult = client.send<EmbyPublicSystemInfoDto>(EmbyRequest.get(EmbyEndpoint.publicSystemInfo))
@@ -220,7 +221,7 @@ internal class EmbyDatasource(
             LogLevel.Info,
             tag = embyLogTag,
             message = "用户认证请求: username=${maskedUsername}, serverUrl=${request.serverUrl}",
-            context = embyLogContext("用户认证", null),
+            context = embyLogContext(LogDomain.Server, "用户认证", null),
         )
         val result = client.send<EmbyAuthenticateByNameRequestDto, EmbyAuthenticationResultDto>(
             request = EmbyRequest.post(
@@ -238,7 +239,7 @@ internal class EmbyDatasource(
                     LogLevel.Info,
                     tag = embyLogTag,
                     message = "认证成功: username=${maskedUsername}, userId=${result.value.user?.id}",
-                    context = embyLogContext("用户认证", null),
+                    context = embyLogContext(LogDomain.Server, "用户认证", null),
                 )
                 result.value.toSession(request.serverId, request.serverUrl)
             }
@@ -254,7 +255,7 @@ internal class EmbyDatasource(
             LogLevel.Info,
             tag = embyLogTag,
             message = "恢复会话: userId=${session.user.id.value}, serverUrl=${session.serverUrl}",
-            context = embyLogContext("恢复会话", session),
+            context = embyLogContext(LogDomain.Server, "恢复会话", session),
         )
         val result = client.send<EmbySystemInfoDto>(
             request = EmbyRequest.get(EmbyEndpoint.systemInfo),
@@ -269,7 +270,7 @@ internal class EmbyDatasource(
                     LogLevel.Info,
                     tag = embyLogTag,
                     message = "会话恢复成功: serverName=${result.value.serverName}",
-                    context = embyLogContext("恢复会话", session),
+                    context = embyLogContext(LogDomain.Server, "恢复会话", session),
                 )
                 DatasourceResult.Success(
                     session.copy(
@@ -290,7 +291,7 @@ internal class EmbyDatasource(
             LogLevel.Info,
             tag = embyLogTag,
             message = "用户登出: userId=${session.user.id.value}",
-            context = embyLogContext("用户登出", session),
+            context = embyLogContext(LogDomain.Server, "用户登出", session),
         )
         return client.sendUnit(
             request = EmbyRequest.post(EmbyEndpoint.sessionsLogout),
@@ -311,7 +312,7 @@ internal class EmbyDatasource(
             LogLevel.Debug,
             tag = embyLogTag,
             message = "获取媒体库列表: mediaTypes=${query.mediaTypes}",
-            context = embyLogContext("获取媒体库列表", session),
+            context = embyLogContext(LogDomain.Library, "获取媒体库列表", session),
         )
         val result = client.send<EmbyQueryResultDto<EmbyBaseItemDto>>(
             request = EmbyRequest.get(
@@ -342,7 +343,7 @@ internal class EmbyDatasource(
             LogLevel.Debug,
             tag = embyLogTag,
             message = "获取媒体库计数: userId=${session.user.id.value}",
-            context = embyLogContext("获取媒体库计数", session),
+            context = embyLogContext(LogDomain.Server, "获取媒体库计数", session),
         )
         return when (
             val result = client.send<EmbyItemCountsDto>(
@@ -365,7 +366,7 @@ internal class EmbyDatasource(
             LogLevel.Debug,
             tag = embyLogTag,
             message = "获取最近播放时间: userId=${session.user.id.value}",
-            context = embyLogContext("获取最近播放时间", session),
+            context = embyLogContext(LogDomain.Server, "获取最近播放时间", session),
         )
         return when (val result = client.send<EmbyQueryResultDto<EmbyBaseItemDto>>(
             request = EmbyRequest.get(
@@ -428,7 +429,7 @@ internal class EmbyDatasource(
                     LogLevel.Warning,
                     tag = embyLogTag,
                     message = "latest(): Suggestions 请求失败，回退到 /Items/Latest 最新入库。error=${suggestionsResult.error}",
-                    context = embyLogContext("获取推荐内容", session),
+                    context = embyLogContext(LogDomain.Library, "获取推荐内容", session),
                 )
                 return latestByRecentlyAdded(session = session, query = query, client = client, context = context)
             }
@@ -440,7 +441,7 @@ internal class EmbyDatasource(
                 LogLevel.Info,
                 tag = embyLogTag,
                 message = "latest(): Suggestions 成功但为空（raw=${rawSuggestions.size}），回退到 /Items/Latest 最新入库。",
-                context = embyLogContext("获取推荐内容", session),
+                context = embyLogContext(LogDomain.Library, "获取推荐内容", session),
             )
             return latestByRecentlyAdded(session = session, query = query, client = client, context = context)
         }
@@ -459,7 +460,7 @@ internal class EmbyDatasource(
                 LogLevel.Info,
                 tag = embyLogTag,
                 message = "latest(): 命中个性化推荐 Suggestions（两步补全）。raw=${rawSuggestions.size} ids=${suggestionIds.size} kept=${hydratedItems.size}",
-                context = embyLogContext("获取推荐内容", session),
+                context = embyLogContext(LogDomain.Library, "获取推荐内容", session),
             )
             return DatasourceResult.Success(PagedResult(items = hydratedItems))
         }
@@ -468,7 +469,7 @@ internal class EmbyDatasource(
             LogLevel.Info,
             tag = embyLogTag,
             message = "latest(): Suggestions 补全后可用条目为空（raw=${rawSuggestions.size}），回退到 /Items/Latest 最新入库。",
-            context = embyLogContext("获取推荐内容", session),
+            context = embyLogContext(LogDomain.Library, "获取推荐内容", session),
         )
         return latestByRecentlyAdded(session = session, query = query, client = client, context = context)
     }
@@ -548,7 +549,7 @@ internal class EmbyDatasource(
             LogLevel.Debug,
             tag = embyLogTag,
             message = "获取继续观看: libraryId=${query.libraryId}, mediaTypes=${query.mediaTypes}",
-            context = embyLogContext("获取继续观看", session),
+            context = embyLogContext(LogDomain.Library, "获取继续观看", session),
         )
         val result = client.send<EmbyQueryResultDto<EmbyBaseItemDto>>(
             request = EmbyRequest.get(
@@ -583,7 +584,7 @@ internal class EmbyDatasource(
             LogLevel.Debug,
             tag = embyLogTag,
             message = "浏览媒体内容: libraryId=${query.libraryId}, mediaTypes=${query.mediaTypes}",
-            context = embyLogContext("浏览媒体内容", session),
+            context = embyLogContext(LogDomain.Library, "浏览媒体内容", session),
         )
         val result = client.send<EmbyQueryResultDto<EmbyBaseItemDto>>(
             request = EmbyRequest.get(
@@ -618,7 +619,7 @@ internal class EmbyDatasource(
             LogLevel.Debug,
             tag = embyLogTag,
             message = "获取题材列表: libraryId=${query.libraryId.value}",
-            context = embyLogContext("获取题材列表", session),
+            context = embyLogContext(LogDomain.Library, "获取题材列表", session),
         )
         val result = client.send<EmbyQueryResultDto<EmbyBaseItemDto>>(
             request = EmbyRequest.get(
@@ -654,7 +655,7 @@ internal class EmbyDatasource(
             LogLevel.Debug,
             tag = embyLogTag,
             message = "获取标签列表: libraryId=${query.libraryId.value}",
-            context = embyLogContext("获取标签列表", session),
+            context = embyLogContext(LogDomain.Library, "获取标签列表", session),
         )
         val result = client.send<EmbyQueryResultDto<EmbyBaseItemDto>>(
             request = EmbyRequest.get(
@@ -690,7 +691,7 @@ internal class EmbyDatasource(
             LogLevel.Debug,
             tag = embyLogTag,
             message = "搜索媒体: keyword=${query.keyword}, mediaTypes=${query.mediaTypes}",
-            context = embyLogContext("搜索媒体", session),
+            context = embyLogContext(LogDomain.Search, "搜索媒体", session),
         )
         val result = client.send<EmbyQueryResultDto<EmbyBaseItemDto>>(
             request = EmbyRequest.get(
@@ -731,7 +732,7 @@ internal class EmbyDatasource(
             LogLevel.Debug,
             tag = embyLogTag,
             message = "按外部ID查找媒体: externalIds=${externalIds.keys}, mediaTypes=$mediaTypes",
-            context = embyLogContext("按外部ID查找", session),
+            context = embyLogContext(LogDomain.Search, "按外部ID查找", session),
         )
         val result = client.send<EmbyQueryResultDto<EmbyBaseItemDto>>(
             request = EmbyRequest.get(
@@ -766,7 +767,7 @@ internal class EmbyDatasource(
             LogLevel.Debug,
             tag = embyLogTag,
             message = "搜索内容(含人物): keyword=${query.keyword}, includePeople=${query.includePeople}",
-            context = embyLogContext("搜索内容", session),
+            context = embyLogContext(LogDomain.Search, "搜索内容", session),
         )
         val results = mutableListOf<SearchResult>()
         if (query.mediaTypes.isNotEmpty()) {
@@ -808,7 +809,7 @@ internal class EmbyDatasource(
             LogLevel.Debug,
             tag = embyLogTag,
             message = "获取收藏列表: favoritePeople=${query.favoritePeople}",
-            context = embyLogContext("获取收藏列表", session),
+            context = embyLogContext(LogDomain.Favorites, "获取收藏列表", session),
         )
         val result = client.send<EmbyQueryResultDto<EmbyBaseItemDto>>(
             request = EmbyRequest.get(
@@ -853,7 +854,7 @@ internal class EmbyDatasource(
             LogLevel.Debug,
             tag = embyLogTag,
             message = "获取搜索建议",
-            context = embyLogContext("获取搜索建议", session),
+            context = embyLogContext(LogDomain.Search, "获取搜索建议", session),
         )
         val result = client.send<JsonElement>(
             request = EmbyRequest.get(
@@ -971,7 +972,7 @@ internal class EmbyDatasource(
             LogLevel.Debug,
             tag = embyLogTag,
             message = "获取搜索筛选选项",
-            context = embyLogContext("获取搜索筛选选项", session),
+            context = embyLogContext(LogDomain.Search, "获取搜索筛选选项", session),
         )
         val mediaParameters = searchFilterOptionsMediaQueryParameters(session.user.id.value)
 
@@ -1011,7 +1012,7 @@ internal class EmbyDatasource(
             LogLevel.Debug,
             tag = embyLogTag,
             message = "解析媒体库ID: mediaId=${ref.mediaId.value}",
-            context = embyLogContext("解析媒体库ID", session),
+            context = embyLogContext(LogDomain.Library, "解析媒体库ID", session),
         )
         // GET /Items/{Id}/Ancestors 返回从直接父级到根的完整祖先链（BaseItemDto[]）。
         // 顶层库节点带非空 CollectionType（movies/tvshows/...），据此选出其 id 作为剧集所属顶层库。
@@ -1045,7 +1046,7 @@ internal class EmbyDatasource(
             LogLevel.Debug,
             tag = embyLogTag,
             message = "获取媒体详情: mediaId=${ref.mediaId.value}",
-            context = embyLogContext("获取媒体详情", session),
+            context = embyLogContext(LogDomain.Library, "获取媒体详情", session),
         )
         return loadDetails(session, ref)
     }
@@ -1055,7 +1056,7 @@ internal class EmbyDatasource(
             LogLevel.Debug,
             tag = embyLogTag,
             message = "获取人物详情: personId=${ref.personId.value}",
-            context = embyLogContext("获取人物详情", session),
+            context = embyLogContext(LogDomain.Library, "获取人物详情", session),
         )
         return loadPersonDetails(session, ref)
     }
@@ -1071,7 +1072,7 @@ internal class EmbyDatasource(
             LogLevel.Info,
             tag = embyLogTag,
             message = "设置收藏状态: mediaId=${ref.mediaId.value}, favorite=$favorite",
-            context = embyLogContext("设置收藏状态", session),
+            context = embyLogContext(LogDomain.Favorites, "设置收藏状态", session),
         )
         return if (favorite) {
             client.sendUnit(
@@ -1104,7 +1105,7 @@ internal class EmbyDatasource(
             LogLevel.Info,
             tag = embyLogTag,
             message = request.profile.playbackInfoRequestSummary(ref.mediaId.value),
-            context = embyLogContext("请求播放信息", session),
+            context = embyLogContext(LogDomain.Playback, "请求播放信息", session),
         )
         val result = client.send<EmbyPlaybackInfoRequestDto, EmbyPlaybackInfoResponseDto>(
             request = EmbyRequest.post(
@@ -1132,7 +1133,7 @@ internal class EmbyDatasource(
                     LogLevel.Info,
                     tag = embyLogTag,
                     message = result.value.playbackInfoResponseSummary(),
-                    context = embyLogContext("请求播放信息", session),
+                    context = embyLogContext(LogDomain.Playback, "请求播放信息", session),
                 )
                 result.value.toDatasourcePlayback(
                     ref = ref,
@@ -1165,7 +1166,7 @@ internal class EmbyDatasource(
                     LogLevel.Info,
                     tag = embyLogTag,
                     message = "预览帧索引 item=${ref.mediaId.value} 帧数=${index.frames.size}",
-                    context = embyLogContext("请求进度预览缩略图", session),
+                    context = embyLogContext(LogDomain.Playback, "请求进度预览缩略图", session),
                 )
                 DatasourceResult.Success(index)
             }
@@ -1316,16 +1317,18 @@ internal class EmbyDatasource(
     private fun <T> missingTokenFailure(): DatasourceResult<T> =
         DatasourceResult.Failure(DatasourceError.InvalidSession("Missing Emby access token."))
 
-    // 统一构造业务日志上下文：component 恒为 "EmbyDatasource"，并在 session 携带服务器名时写入
-    // EXTRA_SERVER_NAME extras（日志查看器操作节点折叠态展示服务器名）。服务器名来自本地服务器记录
-    // （RealMediaRepository.readSession 填入 session.serverInfo），比服务器自报名更稳定、更早可得。
-    // 连接/认证类操作发生在 session 建立之前，此时无服务器名可取，传 session=null → extras 省略，
-    // 折叠态不显示服务器名（与「拿不到就不显示」一致，不引入占位兜底）。
+    // 统一构造业务日志上下文：domain 由调用方按操作性质给出（服务器/媒体库/搜索/播放，见 ADR-0048），
+    // 发出方类名不再进 context——它已在 LogEntry.tag（embyLogTag）里，日志查看器以弱化次位展示。
+    // session 携带服务器名时写入 EXTRA_SERVER_NAME extras（日志查看器操作节点折叠态展示服务器名）。
+    // 服务器名来自本地服务器记录（RealMediaRepository.readSession 填入 session.serverInfo），比服务器
+    // 自报名更稳定、更早可得。连接/认证类操作发生在 session 建立之前，此时无服务器名可取，
+    // 传 session=null → extras 省略，折叠态不显示服务器名（与「拿不到就不显示」一致，不引入占位兜底）。
     private fun embyLogContext(
+        domain: LogDomain,
         operation: String,
         session: DatasourceAuthSession? = null,
     ): LogContext = LogContext(
-        component = "EmbyDatasource",
+        domain = domain,
         operation = operation,
         extras = session?.serverInfo?.serverName
             ?.takeIf { it.isNotBlank() }
