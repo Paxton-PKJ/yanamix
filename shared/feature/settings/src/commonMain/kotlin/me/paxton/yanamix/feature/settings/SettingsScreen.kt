@@ -19,6 +19,7 @@ import androidx.compose.material.icons.automirrored.filled.MergeType
 import androidx.compose.material.icons.filled.BugReport
 import androidx.compose.material.icons.filled.ClosedCaption
 import androidx.compose.material.icons.filled.DeleteSweep
+import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.Palette
@@ -67,6 +68,7 @@ fun SettingsScreen(
     onNavigateToInteraction: () -> Unit = {},
     onNavigateToDanmaku: () -> Unit = {},
     onNavigateToAggregation: () -> Unit = {},
+    onNavigateToMediaLibrary: () -> Unit = {},
     // 播放器子页入口（桌面播放后端选择）。null=当前端不提供该子页（Android/TV 后端固定），入口整行隐藏。
     onNavigateToPlayerBackend: (() -> Unit)? = null,
     onNavigateToAbout: () -> Unit = {},
@@ -213,6 +215,19 @@ fun SettingsScreen(
                     title = localizedAppText(simplifiedChinese = "聚合与优选", english = "Aggregation & recommendation"),
                     summary = aggregationSettingsSummary(content),
                     onClick = onNavigateToAggregation,
+                    contentPadding = pad,
+                )
+            }
+
+            entry { pad ->
+                SettingsHomeEntryRow(
+                    entry = SettingsHomeEntry.MediaLibrary,
+                    title = localizedAppText(simplifiedChinese = "媒体库", english = "Media library"),
+                    summary = localizedAppText(
+                        simplifiedChinese = "媒体图片质量",
+                        english = "Media image quality",
+                    ),
+                    onClick = onNavigateToMediaLibrary,
                     contentPadding = pad,
                 )
             }
@@ -447,6 +462,7 @@ internal enum class SettingsHomeEntry {
     Interaction,
     Danmaku,
     Aggregation,
+    MediaLibrary,
     LogViewer,
     Diagnostics,
     About,
@@ -469,6 +485,7 @@ internal val SettingsHomeEntry.icon: ImageVector
         SettingsHomeEntry.Interaction -> Icons.Filled.Tune
         SettingsHomeEntry.Danmaku -> MingCuteIcons.DanmakuLine
         SettingsHomeEntry.Aggregation -> Icons.AutoMirrored.Filled.MergeType
+        SettingsHomeEntry.MediaLibrary -> Icons.Filled.Image
         SettingsHomeEntry.LogViewer -> MingCuteIcons.FileLine
         SettingsHomeEntry.Diagnostics -> Icons.Filled.BugReport
         SettingsHomeEntry.About -> Icons.Outlined.Info

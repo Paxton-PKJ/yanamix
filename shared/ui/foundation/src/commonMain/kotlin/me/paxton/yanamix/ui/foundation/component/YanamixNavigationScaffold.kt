@@ -215,6 +215,34 @@ private val LocalNavigationFrosted = staticCompositionLocalOf {
 }
 
 /**
+ * 悬浮在导航内容区之上的浮层（如媒体库左上角服务器胶囊）跟随**侧边栏**的毛玻璃 / 纯色呈现：
+ * 给 [Modifier] 叠加与侧边栏同一套「非毛玻璃不透明底 → 毛玻璃磨砂遮罩」背景，随进出毛玻璃
+ * （[LocalNavigationFrosted] 的 `alpha`）缓动，与侧边栏同一驱动、同拍淡入淡出。
+ *
+ * - 非毛玻璃（frostedAlpha=0）：不透明 [baseColor]（默认 surfaceContainerHigh，较页面背景抬升一档、可区分）。
+ * - 毛玻璃（frostedAlpha=1）：[baseColor] 淡出为透明 + 叠一层 background 半透明遮罩
+ *   （alpha = 侧边栏可调的 `sidebarScrimAlpha`），与侧边栏磨砂玻璃同一遮罩强度，透出下方整窗模糊背景。
+ *
+ * 复用侧边栏的 frosted 上下文与 sidebarScrimAlpha，浮层与侧边栏因此始终保持同一玻璃质感、不会各自漂移。
+ */
+@Composable
+fun Modifier.navigationOverlaySurface(
+    shape: Shape,
+    baseColor: Color = MaterialTheme.colorScheme.surfaceContainerHigh,
+): Modifier {
+    val frosted = LocalNavigationFrosted.current
+    val frostedAlpha = frosted.alpha
+    return this
+        .clip(shape)
+        .background(baseColor.copy(alpha = 1f - frostedAlpha))
+        .background(
+            MaterialTheme.colorScheme.background.copy(
+                alpha = frosted.sidebarScrimAlpha * frostedAlpha,
+            ),
+        )
+}
+
+/**
  * 毛玻璃侧边栏裁切形状：「侧边栏矩形 − 内容面板圆角矩形」的差集。
  *
  * 内容面板向左伸入侧边栏 [overlap]，且左上 / 左下为半径 = [overlap] 的圆角（见 [YanamixNavigationScaffold]

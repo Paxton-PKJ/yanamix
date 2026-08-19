@@ -35,9 +35,9 @@ class CrossServerCardPresentationTest {
         val match = match(
             id = "poster",
             images = listOf(
-                MediaImage("https://example.invalid/backdrop", MediaImageKind.Backdrop),
-                MediaImage("https://example.invalid/primary", MediaImageKind.Primary),
-                MediaImage("https://example.invalid/thumbnail", MediaImageKind.Thumbnail),
+                MediaImage("https://example.invalid/backdrop", kind = MediaImageKind.Backdrop),
+                MediaImage("https://example.invalid/primary", kind = MediaImageKind.Primary),
+                MediaImage("https://example.invalid/thumbnail", kind = MediaImageKind.Thumbnail),
             ),
         )
 
@@ -49,8 +49,8 @@ class CrossServerCardPresentationTest {
         val match = match(
             id = "no-primary",
             images = listOf(
-                MediaImage("https://example.invalid/backdrop", MediaImageKind.Backdrop),
-                MediaImage("https://example.invalid/thumbnail", MediaImageKind.Thumbnail),
+                MediaImage("https://example.invalid/backdrop", kind = MediaImageKind.Backdrop),
+                MediaImage("https://example.invalid/thumbnail", kind = MediaImageKind.Thumbnail),
             ),
         )
 

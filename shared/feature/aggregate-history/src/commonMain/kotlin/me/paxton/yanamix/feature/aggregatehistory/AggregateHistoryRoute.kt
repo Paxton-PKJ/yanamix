@@ -17,6 +17,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.style.TextOverflow
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
@@ -172,6 +173,7 @@ class AggregateHistoryStateHolder(
                 when (event) {
                     is DataChangeEvent.WatchedChanged,
                     is DataChangeEvent.PlaybackProgressChanged,
+                    is DataChangeEvent.LibraryCategoryPreferenceChanged,
                     -> dirty = true
                     is DataChangeEvent.FavoriteChanged -> Unit
                 }
@@ -530,7 +532,8 @@ private fun ContinueWatchingRail(
                         else onMediaClick(navigation.detailsRef)
                     },
                     contentDescription = display.title,
-                    color = MaterialTheme.colorScheme.surface,
+                    // 常态透明底板，仅悬停/焦点高亮：与媒体库继续观看卡一致（避免毛玻璃页上常亮选中态）。
+                    color = Color.Transparent,
                     contentPadding = PaddingValues(cardHighlightPadding),
                 ) {
                     ContinueWatchingCard(

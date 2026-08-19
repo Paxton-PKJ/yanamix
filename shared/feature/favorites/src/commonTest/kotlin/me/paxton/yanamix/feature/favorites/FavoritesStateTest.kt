@@ -19,6 +19,7 @@ import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runTest
 import me.paxton.yanamix.domain.error.DomainError
 import me.paxton.yanamix.domain.error.DomainResult
+import me.paxton.yanamix.domain.id.LibraryId
 import me.paxton.yanamix.domain.id.MediaId
 import me.paxton.yanamix.domain.id.MediaRef
 import me.paxton.yanamix.domain.id.PersonId
@@ -42,7 +43,10 @@ import me.paxton.yanamix.domain.playback.WatchStatus
 import me.paxton.yanamix.domain.playback.WatchedState
 import me.paxton.yanamix.domain.repository.DataChangeBus
 import me.paxton.yanamix.domain.repository.DataChangeEvent
+import me.paxton.yanamix.domain.repository.LibraryCategoryPreferenceRepository
 import me.paxton.yanamix.domain.repository.MediaRepository
+import me.paxton.yanamix.domain.settings.LibraryCategoryPreference
+import me.paxton.yanamix.domain.settings.LibraryCategoryVisibility
 
 class FavoritesStateTest {
     private val serverId = ServerId("server-1")
@@ -108,6 +112,7 @@ class FavoritesStateTest {
             serverId = serverId,
             scope = CoroutineScope(Dispatchers.Unconfined),
             dataChangeBus = TestDataChangeBus(),
+            categoryPreferenceRepo = RecordingCategoryPreferenceRepository(),
         )
 
         val state = holder.state.value
@@ -124,6 +129,7 @@ class FavoritesStateTest {
             serverId = serverId,
             scope = CoroutineScope(Dispatchers.Unconfined),
             dataChangeBus = TestDataChangeBus(),
+            categoryPreferenceRepo = RecordingCategoryPreferenceRepository(),
         )
 
         // 初始化加载电影标签一次。
@@ -148,6 +154,7 @@ class FavoritesStateTest {
             serverId = serverId,
             scope = CoroutineScope(Dispatchers.Unconfined),
             dataChangeBus = TestDataChangeBus(),
+            categoryPreferenceRepo = RecordingCategoryPreferenceRepository(),
         )
 
         val error = assertIs<FavoritesTabState.Error>(holder.state.value.currentTabState)
@@ -166,6 +173,7 @@ class FavoritesStateTest {
             serverId = serverId,
             scope = scope,
             dataChangeBus = TestDataChangeBus(),
+            categoryPreferenceRepo = RecordingCategoryPreferenceRepository(),
         )
         advanceUntilIdle()
         assertIs<FavoritesTabState.Content>(holder.state.value.currentTabState)
@@ -198,6 +206,7 @@ class FavoritesStateTest {
             serverId = serverId,
             scope = scope,
             dataChangeBus = TestDataChangeBus(),
+            categoryPreferenceRepo = RecordingCategoryPreferenceRepository(),
         )
         advanceUntilIdle()
         val before = assertIs<FavoritesTabState.Content>(holder.state.value.currentTabState)
@@ -223,6 +232,7 @@ class FavoritesStateTest {
             serverId = serverId,
             scope = scope,
             dataChangeBus = TestDataChangeBus(),
+            categoryPreferenceRepo = RecordingCategoryPreferenceRepository(),
         )
         advanceUntilIdle()
         assertIs<FavoritesTabState.Error>(holder.state.value.currentTabState)
@@ -233,6 +243,154 @@ class FavoritesStateTest {
         advanceUntilIdle()
 
         assertIs<FavoritesTabState.Content>(holder.state.value.currentTabState)
+    }
+
+    @Test
+    fun holderFiltersHiddenLibraryMediaAndKeepsPeople() {
+        val visibleLibrary = LibraryId("visible-library")
+        val hiddenLibrary = LibraryId("hidden-library")
+        val visible = SearchResult.Media(
+            MediaItem(MediaRef(serverId, MediaId("visible")), "Visible", MediaType.Movie, libraryId = visibleLibrary),
+        )
+        val hidden = SearchResult.Media(
+            MediaItem(MediaRef(serverId, MediaId("hidden")), "Hidden", MediaType.Movie, libraryId = hiddenLibrary),
+        )
+        val person = SearchResult.Person(
+            PersonSearchItem(
+                PersonRef(serverId, PersonId("person"), "Person"),
+                name = "Person",
+            ),
+        )
+        val holder = FavoritesStateHolder(
+            mediaRepo = VisibilityFavoritesRepository(
+                results = listOf(visible, hidden, person),
+                libraries = listOf(
+                    LibrarySummary(visibleLibrary, serverId, "Visible", setOf(MediaType.Movie)),
+                    LibrarySummary(hiddenLibrary, serverId, "Hidden", setOf(MediaType.Movie)),
+                ),
+            ),
+            serverId = serverId,
+            scope = CoroutineScope(Dispatchers.Unconfined),
+            dataChangeBus = TestDataChangeBus(),
+            categoryPreferenceRepo = RecordingCategoryPreferenceRepository(
+                LibraryCategoryPreference(
+                    listOf(
+                        LibraryCategoryVisibility(visibleLibrary, visible = true),
+                        LibraryCategoryVisibility(hiddenLibrary, visible = false),
+                    ),
+                ),
+            ),
+        )
+
+        val content = assertIs<FavoritesTabState.Content>(holder.state.value.currentTabState)
+        assertEquals(listOf(visible, person), content.rawResults)
+    }
+
+    @Test
+    fun holderExposesCategoryPreferenceFailureOnInitialLoad() {
+        val preferences = RecordingCategoryPreferenceRepository().apply { failNext = true }
+
+        val holder = FavoritesStateHolder(
+            mediaRepo = RecordingFavoritesRepository(sampleMediaResults()),
+            serverId = serverId,
+            scope = CoroutineScope(Dispatchers.Unconfined),
+            dataChangeBus = TestDataChangeBus(),
+            categoryPreferenceRepo = preferences,
+        )
+
+        assertIs<FavoritesTabState.Error>(holder.state.value.currentTabState)
+    }
+
+    @Test
+    fun holderUsesSeriesRefForEpisodesAndResolvesDuplicateRefOnce() {
+        val visibleLibrary = LibraryId("visible-library")
+        val hiddenLibrary = LibraryId("hidden-library")
+        val seriesRef = MediaRef(serverId, MediaId("hidden-series"))
+        val repo = VisibilityFavoritesRepository(
+            results = listOf("episode-1", "episode-2").map { id ->
+                SearchResult.Media(
+                    MediaItem(
+                        ref = MediaRef(serverId, MediaId(id)),
+                        title = id,
+                        type = MediaType.Episode,
+                        libraryId = visibleLibrary,
+                        seriesRef = seriesRef,
+                    ),
+                )
+            },
+            libraries = listOf(
+                LibrarySummary(visibleLibrary, serverId, "Visible", setOf(MediaType.Movie)),
+                LibrarySummary(hiddenLibrary, serverId, "Hidden", setOf(MediaType.Series)),
+            ),
+            attribution = mapOf(seriesRef.mediaId to hiddenLibrary),
+        )
+        val holder = FavoritesStateHolder(
+            mediaRepo = repo,
+            serverId = serverId,
+            scope = CoroutineScope(Dispatchers.Unconfined),
+            dataChangeBus = TestDataChangeBus(),
+            categoryPreferenceRepo = RecordingCategoryPreferenceRepository(
+                LibraryCategoryPreference(
+                    listOf(
+                        LibraryCategoryVisibility(visibleLibrary, visible = true),
+                        LibraryCategoryVisibility(hiddenLibrary, visible = false),
+                    ),
+                ),
+            ),
+        )
+
+        val content = assertIs<FavoritesTabState.Content>(holder.state.value.currentTabState)
+        assertTrue(content.rawResults.isEmpty())
+        assertEquals(listOf(seriesRef), repo.attributionRequests)
+    }
+
+    @Test
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun categoryPreferenceChangeReloadsOnlyAtVisibleBoundary() = runTest {
+        val scope = TestScope(StandardTestDispatcher(testScheduler))
+        val repo = RecordingFavoritesRepository(sampleMediaResults())
+        val bus = TestDataChangeBus()
+        val holder = FavoritesStateHolder(
+            mediaRepo = repo,
+            serverId = serverId,
+            scope = scope,
+            dataChangeBus = bus,
+            categoryPreferenceRepo = RecordingCategoryPreferenceRepository(),
+        )
+        advanceUntilIdle()
+        val callsBefore = repo.favoriteQueries.size
+
+        bus.emit(DataChangeEvent.LibraryCategoryPreferenceChanged(serverId))
+        advanceUntilIdle()
+        assertEquals(callsBefore, repo.favoriteQueries.size)
+
+        holder.onVisible()
+        advanceUntilIdle()
+        assertEquals(callsBefore + 1, repo.favoriteQueries.size)
+    }
+
+    @Test
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun categoryPreferenceRefreshFailureKeepsOldContent() = runTest {
+        val scope = TestScope(StandardTestDispatcher(testScheduler))
+        val preferences = RecordingCategoryPreferenceRepository()
+        val holder = FavoritesStateHolder(
+            mediaRepo = RecordingFavoritesRepository(sampleMediaResults()),
+            serverId = serverId,
+            scope = scope,
+            dataChangeBus = TestDataChangeBus(),
+            categoryPreferenceRepo = preferences,
+        )
+        advanceUntilIdle()
+        val before = assertIs<FavoritesTabState.Content>(holder.state.value.currentTabState)
+
+        preferences.failNext = true
+        holder.forceRefresh()
+        advanceUntilIdle()
+
+        assertFalse(holder.state.value.isRefreshing)
+        val after = assertIs<FavoritesTabState.Content>(holder.state.value.currentTabState)
+        assertEquals(before.rawResults, after.rawResults)
     }
 
     // endregion
@@ -360,8 +518,46 @@ class FavoritesStateTest {
         }
     }
 
+    private class VisibilityFavoritesRepository(
+        private val results: List<SearchResult>,
+        private val libraries: List<LibrarySummary>,
+        private val attribution: Map<MediaId, LibraryId> = emptyMap(),
+    ) : StubMediaRepository() {
+        val attributionRequests = mutableListOf<MediaRef>()
+
+        override suspend fun favorites(query: MediaQuery): DomainResult<List<SearchResult>> =
+            DomainResult.Success(results)
+
+        override suspend fun libraries(query: LibraryQuery): DomainResult<List<LibrarySummary>> =
+            DomainResult.Success(libraries)
+
+        override suspend fun resolveItemLibraryId(ref: MediaRef): DomainResult<LibraryId?> {
+            attributionRequests += ref
+            return DomainResult.Success(attribution[ref.mediaId])
+        }
+    }
+
+    private class RecordingCategoryPreferenceRepository(
+        private val preference: LibraryCategoryPreference = LibraryCategoryPreference.Empty,
+    ) : LibraryCategoryPreferenceRepository {
+        var failNext = false
+
+        override suspend fun get(serverId: ServerId): DomainResult<LibraryCategoryPreference> =
+            if (failNext) {
+                failNext = false
+                DomainResult.Failure(DomainError.ExternalFailure("preference failed"))
+            } else {
+                DomainResult.Success(preference)
+            }
+
+        override suspend fun set(
+            serverId: ServerId,
+            preference: LibraryCategoryPreference,
+        ): DomainResult<Unit> = DomainResult.Success(Unit)
+    }
+
     private class TestDataChangeBus : DataChangeBus {
-        private val _events = MutableSharedFlow<DataChangeEvent>()
+        private val _events = MutableSharedFlow<DataChangeEvent>(extraBufferCapacity = 1)
         override val events: SharedFlow<DataChangeEvent> = _events
         override fun emit(event: DataChangeEvent) {
             _events.tryEmit(event)

@@ -24,6 +24,7 @@ import me.paxton.yanamix.domain.aggregation.ServerPartition
 import me.paxton.yanamix.domain.aggregation.ServerPartitioned
 import me.paxton.yanamix.domain.aggregation.replacePartition
 import me.paxton.yanamix.domain.id.MediaRef
+import me.paxton.yanamix.domain.media.EpisodeSummary
 import me.paxton.yanamix.domain.media.MediaDetail
 import me.paxton.yanamix.domain.media.MediaType
 import me.paxton.yanamix.domain.playback.UserTrackSelection
@@ -105,13 +106,13 @@ class DetailsStateHolder(
     private fun observeDataChanges() {
         scope.launch {
             dataChangeBus.events.collect { event ->
-                if (event.ref.serverId != ref.serverId) return@collect
+                if (event.serverId != ref.serverId) return@collect
                 val targetRef = (_state.value as? DetailsUiState.Content)?.playbackTargetRef
                 val relevant = when (event) {
                     is DataChangeEvent.FavoriteChanged -> event.ref == ref
-                    is DataChangeEvent.WatchedChanged,
-                    is DataChangeEvent.PlaybackProgressChanged,
-                    -> event.ref == ref || event.ref == targetRef
+                    is DataChangeEvent.WatchedChanged -> event.ref == ref || event.ref == targetRef
+                    is DataChangeEvent.PlaybackProgressChanged -> event.ref == ref || event.ref == targetRef
+                    is DataChangeEvent.LibraryCategoryPreferenceChanged -> false
                 }
                 if (relevant) dirty = true
             }
@@ -357,6 +358,59 @@ class DetailsStateHolder(
         val current = _state.value
         if (current is DetailsUiState.Content && current.watchedError != null) {
             _state.value = current.copy(watchedError = null)
+        }
+    }
+
+    /**
+     * 切换某一集的收藏态（集卡片左上角按钮）。作用对象是该集自身 [episodeRef]，与详情主对象收藏
+     * （[toggleFavorite] 作用于 [ref]）相互独立。乐观本地更新该集 [EpisodeSummary.isFavorite]，
+     * 写回失败暴露到 [DetailsUiState.Content.favoriteError]，不伪造成功。
+     */
+    fun toggleEpisodeFavorite(episodeRef: MediaRef) {
+        val current = _state.value as? DetailsUiState.Content ?: return
+        val episode = current.detail.episodes.firstOrNull { it.id == episodeRef.mediaId } ?: return
+        val newFavorite = !episode.isFavorite
+        scope.launch {
+            when (val result = mediaRepo.setFavorite(episodeRef, newFavorite)) {
+                is DomainResult.Success ->
+                    _state.value = current.updateEpisode(episodeRef.mediaId) { it.copy(isFavorite = newFavorite) }
+                is DomainResult.Failure ->
+                    _state.value = current.copy(favoriteError = result.error.message)
+            }
+        }
+    }
+
+    /** 集卡片当前已看态：优先取乐观覆盖 [DetailsUiState.Content.episodeWatchedOverrides]，否则以该集 watchedState 为准。 */
+    fun isEpisodeWatched(episode: EpisodeSummary): Boolean {
+        val current = _state.value as? DetailsUiState.Content ?: return false
+        return current.episodeWatched(episode)
+    }
+
+    /**
+     * 切换某一集的已看态（集卡片右上角按钮）。作用对象是该集自身 [episodeRef]，与详情播放目标已看
+     * （[toggleWatched] 作用于 [playbackTargetRef]）相互独立。乐观本地更新该集 [EpisodeSummary.watchedState]
+     * 的 [WatchStatus]，写回失败暴露到 [DetailsUiState.Content.watchedError]，不伪造成功。
+     */
+    fun toggleEpisodeWatched(episodeRef: MediaRef) {
+        val current = _state.value as? DetailsUiState.Content ?: return
+        val episode = current.detail.episodes.firstOrNull { it.id == episodeRef.mediaId } ?: return
+        val currentlyWatched = current.episodeWatched(episode)
+        scope.launch {
+            val result = if (currentlyWatched) {
+                mediaUserDataUseCase.markUnwatched(episodeRef)
+            } else {
+                mediaUserDataUseCase.markWatched(episodeRef)
+            }
+            when (result) {
+                is DomainResult.Success ->
+                    // 乐观覆盖该集已看态；不伪造 WatchedState（缺 userId），与 localTargetWatchedOverride 同思路，
+                    // 下次重新加载由服务器真实数据驱动。
+                    _state.value = current.copy(
+                        episodeWatchedOverrides = current.episodeWatchedOverrides + (episodeRef.mediaId to !currentlyWatched),
+                    )
+                is DomainResult.Failure ->
+                    _state.value = current.copy(watchedError = result.error.message)
+            }
         }
     }
 
@@ -777,6 +831,22 @@ class DetailsStateHolder(
      */
     private fun DetailsUiState.Content.withTargetWatched(watched: Boolean): DetailsUiState.Content {
         return copy(localTargetWatchedOverride = watched)
+    }
+
+    /**
+     * 乐观更新某一集（[mediaId]）的字段，同步 `detail.episodes` 与 `seasonEpisodes` 两处副本，
+     * 保证集卡片（读 seasonEpisodes）与后续季切换（读 detail.episodes）看到一致的即时态。
+     */
+    private fun DetailsUiState.Content.updateEpisode(
+        mediaId: me.paxton.yanamix.domain.id.MediaId,
+        transform: (EpisodeSummary) -> EpisodeSummary,
+    ): DetailsUiState.Content {
+        return copy(
+            detail = detail.copy(
+                episodes = detail.episodes.map { if (it.id == mediaId) transform(it) else it },
+            ),
+            seasonEpisodes = seasonEpisodes.map { if (it.id == mediaId) transform(it) else it },
+        )
     }
 
     private data class InitialPlaybackTarget(

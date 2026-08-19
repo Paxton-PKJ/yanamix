@@ -52,7 +52,9 @@ ADR-0032 在**不引入导航库**的前提下，自研扩展了 `shared/app-she
 
 ### 5. 动态主题场景 seed（衔接 ADR-0031 / ADR-0032 §4）
 
-- 过渡期两条目同时在场时，场景 seed 以**过渡目标页**为准（取活动栈顶路由的场景 seed），避免中途回抖。
+> **v1.6（2026-08-19）顶层标签过渡与主题动画错峰（中变更）**：以下旧规则“过渡期直接采用目标页 seed”已废弃 / Superseded。Windows Desktop 真实窗口四组合、单变量探针与 JFR 已证明：480ms 全 `ColorScheme` 逐帧动画若在 300ms 顶层 tab fade 期间启动，会让来源页与目标页两棵 live 页面树同时消费每帧更新的 `MaterialTheme.colorScheme`，形成稳定乘法成本。当前规则改为：app-shell 显式持有顶层标签切换的同一个 `Transition<NavTab?>`，由它同时驱动 `AnimatedContent` 和主题目标门控；`transition.isRunning || currentState != targetState` 为 true 时保持切换开始前已提交主题目标，只有 transition 真正 idle、来源页退出后，才把当时**最新**场景目标提交给现有 480ms `animateColorSchemeAsState`。运行期中间目标不排队、不补播。该规则只作用于平级顶层 tab fade；同一 tab 内推荐图/封面 seed 变化及 NavDisplay 栈内 push/pop 仍沿用原语义。`sceneSeed` 仍可在过渡期按目标页上报并保持 latest-wins，ADR-0031 的加载态/失败保留规则不变；延迟的只是全色板动画目标提交。300ms fade、480ms 主题节奏、毛玻璃与功能开关均不变，不使用 delay、超时、轮询或静默降级。证据见归档 Trellis 调查 `08-19-glass-dynamic-theme-navigation-jank/research/findings.md`。
+
+- **已废弃 / Superseded by v1.6**：过渡期两条目同时在场时，场景 seed 以**过渡目标页**为准（取活动栈顶路由的场景 seed），避免中途回抖。
 
 ### 6. 非标签路由例外（沿用 ADR-0032 §5）
 
@@ -103,6 +105,7 @@ ADR-0032 在**不引入导航库**的前提下，自研扩展了 `shared/app-she
 
 | Date | Version | Change | Reason |
 |---|---|---|---|
+| 2026-08-19 | v1.6 | 顶层标签过渡与全色板动画错峰（中变更）：显式持有同一个 `Transition<NavTab?>` 驱动 tab `AnimatedContent` 与主题目标门控；running 时冻结已提交目标，真正 idle 后只提交最新场景目标。旧“过渡期直接采用目标页 seed”规则标记 Superseded；同 tab sceneSeed、NavDisplay push/pop、300ms/480ms 节奏与毛玻璃语义不变 | Windows Desktop 两轮四组合、两轮单变量与 JFR 证明全色板逐帧 CompositionLocal 更新和双 live 页面树 fade 形成乘法成本；按归档调查建议用真实 transition 状态错峰，保留全部视觉功能且不引入固定等待 |
 | 2026-07-04 | v1.0 | 初版：Stage 8 导航实现改用多平台 Navigation 3，承载 ADR-0032 既定 per-tab 多栈 / 状态保留 / 切换动画 UX | 见「背景」「决策」 |
 | 2026-07-04 | v1.1 | 实现细节校正（小变更，落地时经一手证据发现）：①§1 依赖——JetBrains 端口无同组 `navigation3-runtime`，`runtime.*` 类型由 `navigation3-ui` 以 `api` 传递引入 Google 组 `androidx.navigation3:navigation3-runtime:1.0.0-rc01`，只声明 ui 一项；`entry<T>` 为 `EntryProviderScope` 成员不可 import。②§2/§3/§4 宿主结构——由「单个 `NavDisplay` + 切活动栈指针」改为「`AnimatedContent(activeTab)` 内每标签各自 `NavDisplay` + 按标签 `SaveableStateHolder`」，且根页 Holder 上提壳层 `appScope`、子页 Holder 走 `entryHolder` 条目作用域 | 单一 `NavDisplay` 切标签会重置内建 `SaveableStateHolder`，离屏标签界面位置无法保留；伪 runtime 坐标 alpha05 解析 404。经 `:shared:app-shell` Desktop 编译 + `desktopTest` 全绿验证 |
 | 2026-07-07 | v1.2 | §6 `Player` 例外校正（中变更）：播放器渲染位置由「根层全屏覆盖层（scaffold 之上、盖住侧边栏）」改回「内容区内覆盖层（scaffold 内容槽内、侧边栏可见）」，并还原「进播放器收起侧边栏」与「竖屏进播放器回调」。`playerOverlay` 状态语义与换集原地换源不变，仅改壳层 `App.kt` 渲染位置，`AppNavigationState` / 导航测试不动。全屏返回键保持合并版「直接退出播放器」，未还原 try 的「先退全屏」层（对 try 的有意偏离，经用户确认） | 合并 try-mpv-overlay 时误取 new-ui 的「scaffold 之上覆盖层」渲染，导致进播放器盖住侧边栏 / 返回入口，与 try 合并前「嵌入式播放器、侧边栏可见」预期不符。以 try 合并前（`6d64bfd`）行为为准还原。经 `:shared:app-shell` `compileCommonMainKotlinMetadata` + `allTests` 全绿验证 |

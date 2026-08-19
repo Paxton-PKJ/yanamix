@@ -96,6 +96,10 @@ import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Shadow
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -159,6 +163,7 @@ import me.paxton.yanamix.ui.foundation.component.YanamixRefreshablePage
 import me.paxton.yanamix.ui.foundation.image.AsyncMediaImage
 import me.paxton.yanamix.ui.foundation.image.HeroImageLuminanceAnalyzer
 import me.paxton.yanamix.ui.foundation.image.ImageTransitionPolicy
+import me.paxton.yanamix.ui.foundation.media.toMinuteSecondLabel
 import me.paxton.yanamix.ui.foundation.state.ErrorState
 import me.paxton.yanamix.ui.foundation.state.LoadingState
 import me.paxton.yanamix.ui.foundation.theme.SceneThemeTransitionMillis
@@ -206,6 +211,8 @@ fun DetailsScreen(
     onClearFavoriteError: () -> Unit,
     onToggleWatched: () -> Unit,
     onClearWatchedError: () -> Unit,
+    onToggleEpisodeFavorite: (MediaRef) -> Unit = {},
+    onToggleEpisodeWatched: (MediaRef) -> Unit = {},
     onBack: () -> Unit,
     onCrossServerMatchClick: (MediaRef) -> Unit = {},
     onCrossServerPartitionRetry: (ServerProfile) -> Unit = {},
@@ -259,6 +266,8 @@ fun DetailsScreen(
                 onSelectSource = onSelectSource,
                 onToggleFavorite = onToggleFavorite,
                 onToggleWatched = onToggleWatched,
+                onToggleEpisodeFavorite = onToggleEpisodeFavorite,
+                onToggleEpisodeWatched = onToggleEpisodeWatched,
                 onCrossServerMatchClick = onCrossServerMatchClick,
                 onCrossServerPartitionRetry = onCrossServerPartitionRetry,
                 contentPadding = contentPadding,
@@ -285,6 +294,8 @@ private fun DetailsContent(
     onSelectSource: (String?) -> Unit,
     onToggleFavorite: () -> Unit,
     onToggleWatched: () -> Unit,
+    onToggleEpisodeFavorite: (MediaRef) -> Unit,
+    onToggleEpisodeWatched: (MediaRef) -> Unit,
     onCrossServerMatchClick: (MediaRef) -> Unit,
     onCrossServerPartitionRetry: (ServerProfile) -> Unit,
     contentPadding: PaddingValues,
@@ -410,8 +421,10 @@ private fun DetailsContent(
                         Spacer(Modifier.height(spacingM))
                         Text(
                             text = overview,
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            // 简介与元信息行统一：走中性黑白（不吃封面动态染色）+ 主题自适应阴影，
+                            // 毛玻璃模式浮在模糊封面上、非毛玻璃模式坐在页面背景上，两种模式颜色都稳定。
+                            style = MaterialTheme.typography.bodyMedium.copy(shadow = rememberDetailsOverlayTextShadow()),
+                            color = rememberDetailsHeroContentColor(emphasized = false),
                             maxLines = 4,
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.widthIn(max = 600.dp).clickable { showOverviewSheet = true },
@@ -459,6 +472,14 @@ private fun DetailsContent(
                             onSelectEpisode(episodeRef)
                         }
                     },
+                    episodeWatched = { episode -> state.episodeWatched(episode) },
+                    onToggleEpisodeFavorite = { episodeId ->
+                        onToggleEpisodeFavorite(MediaRef(detail.ref.serverId, episodeId))
+                    },
+                    onToggleEpisodeWatched = { episodeId ->
+                        onToggleEpisodeWatched(MediaRef(detail.ref.serverId, episodeId))
+                    },
+                    appDisplayLanguage = appDisplayLanguage,
                     contentPadding = PaddingValues(start = startInset + spacingL, end = endInset + spacingL),
                 )
             }
@@ -567,9 +588,9 @@ private fun DetailsContent(
 
 /** 详情 hero / 毛玻璃共用图源：Backdrop > Thumbnail > Primary。 */
 private fun detailsPageBackdropUrl(detail: MediaDetail): String? =
-    detail.images.firstOrNull { it.kind == MediaImageKind.Backdrop }?.url
-        ?: detail.images.firstOrNull { it.kind == MediaImageKind.Thumbnail }?.url
-        ?: detail.images.firstOrNull { it.kind == MediaImageKind.Primary }?.url
+    detail.images.firstOrNull { it.kind == MediaImageKind.Backdrop }?.fullSizeUrl
+        ?: detail.images.firstOrNull { it.kind == MediaImageKind.Thumbnail }?.fullSizeUrl
+        ?: detail.images.firstOrNull { it.kind == MediaImageKind.Primary }?.fullSizeUrl
 
 /**
  * Hero 底边渐变：钉在裁剪框上，不随背景 50% 视差。
@@ -751,6 +772,35 @@ private fun DetailsLogoText(title: String) {
 }
 
 /**
+ * 详情页覆盖在封面 hero / 毛玻璃背景上的次要文本阴影：随主题取反向 halo
+ * （深色主题浅字→暗色阴影，浅色主题深字→亮色阴影），保证文本在任意封面亮度下都可辨。
+ * 复用页面内既有的「亮度 < 0.5 判深色」约定（见 [DetailsLogoText]）。
+ */
+@Composable
+private fun rememberDetailsOverlayTextShadow(): Shadow {
+    val isDarkTheme = MaterialTheme.colorScheme.background.luminance() < 0.5f
+    return Shadow(
+        color = if (isDarkTheme) Color.Black.copy(alpha = 0.85f) else Color.White.copy(alpha = 0.9f),
+        offset = Offset(0f, 1f),
+        blurRadius = 6f,
+    )
+}
+
+/**
+ * 详情页 hero 区及其下方跟随内容（元信息 / 流派 / 简介）用的中性前景色：
+ * 暗色主题白、亮色主题黑（与 [DetailsLogoText] 同口径）。
+ * 不沿用封面动态取色派生的 onSurfaceVariant——那是带封面主色染色的低强调色，会随封面漂移、显脏。
+ * 此处走固定黑白，配合 [rememberDetailsOverlayTextShadow] 保证在封面图 / 模糊背景 / 纯色背景上都可辨。
+ * [emphasized] 为 false 时降到 0.85 alpha 作次要信息，仍保持中性不染色。
+ */
+@Composable
+private fun rememberDetailsHeroContentColor(emphasized: Boolean): Color {
+    val isDarkTheme = MaterialTheme.colorScheme.background.luminance() < 0.5f
+    val base = if (isDarkTheme) Color.White else Color.Black
+    return if (emphasized) base else base.copy(alpha = 0.85f)
+}
+
+/**
  * logo 下方元信息行：评分 · 年份 · 时长 · 分级，居中一行。
  * 各项缺失自动跳过，全部缺失则整行不渲染（不占位）。评分保留 ★ 前缀；
  * 时长走精简格式（[formatRuntimeCompact]，有小时省秒），与媒体信息栏的完整时长口径区分。
@@ -767,8 +817,9 @@ private fun DetailsMetaLine(detail: MediaDetail, appDisplayLanguage: AppDisplayL
     Spacer(Modifier.height(spacingS))
     Text(
         text = metaParts.joinToString("  ·  "),
-        style = MaterialTheme.typography.bodyMedium,
-        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        // 覆盖在封面 hero 上：走中性黑白（不吃封面动态染色）+ 主题自适应阴影，避免随封面漂移/糊在亮部。
+        style = MaterialTheme.typography.bodyMedium.copy(shadow = rememberDetailsOverlayTextShadow()),
+        color = rememberDetailsHeroContentColor(emphasized = false),
     )
 }
 
@@ -850,8 +901,8 @@ private fun DetailsGenreRow(
 }
 
 /**
- * 流派文字链：字号/默认色对齐 [DetailsMetaLine]（bodyMedium + onSurfaceVariant），
- * 无填充、无描边；悬停/焦点/按压时加亮字色并加下划线，保证在封面 hero 上可辨。
+ * 流派文字链：字号对齐 [DetailsMetaLine]（bodyMedium），中性黑白配色（脱离封面动态染色），
+ * 无填充、无描边；悬停/焦点/按压时提至全不透明并加下划线，保证在封面 hero 上可辨。
  */
 @Composable
 private fun DetailsGenreLabel(
@@ -863,15 +914,11 @@ private fun DetailsGenreLabel(
     val isFocused by interactionSource.collectIsFocusedAsState()
     val isPressed by interactionSource.collectIsPressedAsState()
     val highlighted = isHovered || isFocused || isPressed
-    val contentColor = if (highlighted) {
-        MaterialTheme.colorScheme.onSurface
-    } else {
-        MaterialTheme.colorScheme.onSurfaceVariant
-    }
+    val contentColor = rememberDetailsHeroContentColor(emphasized = highlighted)
     Text(
         text = name,
-        // 与上方信息行 DetailsMetaLine 同字号。
-        style = MaterialTheme.typography.bodyMedium,
+        // 与上方信息行 DetailsMetaLine 同字号 + 同款覆盖阴影（封面 hero 上可辨）。
+        style = MaterialTheme.typography.bodyMedium.copy(shadow = rememberDetailsOverlayTextShadow()),
         color = contentColor,
         textDecoration = if (highlighted) TextDecoration.Underline else TextDecoration.None,
         maxLines = 1,
@@ -1470,6 +1517,10 @@ private fun EpisodeRail(
     episodes: List<EpisodeSummary>,
     selectedEpisodeRef: MediaRef?,
     onEpisodeClick: (me.paxton.yanamix.domain.id.MediaId) -> Unit,
+    episodeWatched: (EpisodeSummary) -> Boolean,
+    onToggleEpisodeFavorite: (me.paxton.yanamix.domain.id.MediaId) -> Unit,
+    onToggleEpisodeWatched: (me.paxton.yanamix.domain.id.MediaId) -> Unit,
+    appDisplayLanguage: AppDisplayLanguage,
     contentPadding: PaddingValues,
 ) {
     LazyRow(
@@ -1481,7 +1532,11 @@ private fun EpisodeRail(
             EpisodeCard(
                 episode = episode,
                 selected = selectedEpisodeRef?.mediaId == episode.id,
+                watched = episodeWatched(episode),
                 onClick = { onEpisodeClick(episode.id) },
+                onToggleFavorite = { onToggleEpisodeFavorite(episode.id) },
+                onToggleWatched = { onToggleEpisodeWatched(episode.id) },
+                appDisplayLanguage = appDisplayLanguage,
             )
         }
     }
@@ -1491,7 +1546,11 @@ private fun EpisodeRail(
 private fun EpisodeCard(
     episode: EpisodeSummary,
     selected: Boolean,
+    watched: Boolean,
     onClick: () -> Unit,
+    onToggleFavorite: () -> Unit,
+    onToggleWatched: () -> Unit,
+    appDisplayLanguage: AppDisplayLanguage,
 ) {
     val thumbUrl = episode.images.firstOrNull { it.kind == MediaImageKind.Primary }?.url
     YanamixHighlightableCard(
@@ -1515,8 +1574,13 @@ private fun EpisodeCard(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(112.dp)
-                    .graphicsLayer(scaleX = imageScale, scaleY = imageScale)
-                    .clip(RoundedCornerShape(cornerRadiusM))
+                    .graphicsLayer {
+                        scaleX = imageScale
+                        scaleY = imageScale
+                        shape = RoundedCornerShape(cornerRadiusM)
+                        clip = true
+                        compositingStrategy = CompositingStrategy.Offscreen
+                    }
                     .background(MaterialTheme.colorScheme.surfaceVariant),
             ) {
                 if (thumbUrl != null) {
@@ -1527,27 +1591,52 @@ private fun EpisodeCard(
                         contentScale = ContentScale.Crop,
                     )
                 }
-                // InProgress：进度条 + 剩余时间。
+                // 左上角：集收藏按钮；右上角：集已看按钮。半透明圆形底衬保证在任意缩略图上可辨识。
+                EpisodeCornerButton(
+                    onClick = onToggleFavorite,
+                    contentDescription = if (episode.isFavorite) {
+                        episodeCardLabel(appDisplayLanguage, EpisodeCardKey.Favorited)
+                    } else {
+                        episodeCardLabel(appDisplayLanguage, EpisodeCardKey.Favorite)
+                    },
+                    icon = if (episode.isFavorite) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder,
+                    tint = if (episode.isFavorite) Color(0xFFE53935) else Color.White,
+                    modifier = Modifier.align(Alignment.TopStart),
+                )
+                EpisodeCornerButton(
+                    onClick = onToggleWatched,
+                    contentDescription = if (watched) {
+                        episodeCardLabel(appDisplayLanguage, EpisodeCardKey.Watched)
+                    } else {
+                        episodeCardLabel(appDisplayLanguage, EpisodeCardKey.MarkWatched)
+                    },
+                    icon = if (watched) Icons.Filled.CheckCircle else Icons.Outlined.CheckCircle,
+                    tint = if (watched) MaterialTheme.colorScheme.primary else Color.White,
+                    modifier = Modifier.align(Alignment.TopEnd),
+                )
+                // InProgress：底部悬浮进度条（不贴左右/底边）+ 上排「已观看/总时长」「剩余」时长文本。
+                // 与继续观看卡同观感：文本纯白带阴影、分:秒；进度条焦点态起波、未观看部分不波浪（LinearWavyProgressIndicator）。
                 val state = episode.watchedState
                 if (state?.status == WatchStatus.InProgress) {
                     state.progressFraction()?.let { fraction ->
-                        EpisodeProgressIndicator(
+                        val position = state.position?.position
+                        val duration = state.position?.duration ?: episode.runtime
+                        EpisodeProgressOverlay(
                             progress = fraction,
                             selected = selected,
-                            modifier = Modifier.align(Alignment.BottomStart),
+                            positionLabel = if (position != null && duration != null) {
+                                "${position.toMinuteSecondLabel()} / ${duration.toMinuteSecondLabel()}"
+                            } else {
+                                null
+                            },
+                            remainingLabel = if (position != null && duration != null) {
+                                (duration - position).coerceAtLeast(Duration.ZERO).toMinuteSecondLabel()
+                            } else {
+                                null
+                            },
+                            modifier = Modifier.align(Alignment.BottomCenter),
                         )
                     }
-                } else if (state?.status == WatchStatus.Watched) {
-                    Text(
-                        text = "已播放",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = Color.White,
-                        modifier = Modifier
-                            .align(Alignment.TopEnd)
-                            .padding(spacingXS)
-                            .background(Color.Black.copy(alpha = 0.5f), RoundedCornerShape(cornerRadiusM))
-                            .padding(horizontal = spacingXS),
-                    )
                 }
             }
             Text(
@@ -1567,6 +1656,89 @@ private fun EpisodeCard(
                 )
             }
         }
+    }
+}
+
+/** 集卡片图片角标按钮：半透明圆形底衬 + 图标，供左上收藏 / 右上已看复用，保证任意缩略图上都可辨识。 */
+@Composable
+private fun EpisodeCornerButton(
+    onClick: () -> Unit,
+    contentDescription: String,
+    icon: ImageVector,
+    tint: Color,
+    modifier: Modifier = Modifier,
+) {
+    Box(
+        modifier = modifier
+            .padding(spacingXS)
+            .size(28.dp)
+            .clip(CircleShape)
+            .background(Color.Black.copy(alpha = 0.4f))
+            .clickable(onClick = onClick)
+            .semantics { this.contentDescription = contentDescription },
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = tint,
+            modifier = Modifier.size(iconSizeSmall),
+        )
+    }
+}
+
+/**
+ * 集卡片底部悬浮进度区（与继续观看卡同观感）：上排左「已观看/总时长」、右「剩余」纯白带阴影文本（分:秒），
+ * 下方为焦点态起波、未观看部分不波浪的进度条。四周留白不贴边（左/右/下 spacingS）。
+ */
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+private fun EpisodeProgressOverlay(
+    progress: Float,
+    selected: Boolean,
+    positionLabel: String?,
+    remainingLabel: String?,
+    modifier: Modifier = Modifier,
+) {
+    val labelShadow = Shadow(color = Color.Black.copy(alpha = 0.85f), offset = Offset(0f, 2f), blurRadius = 6f)
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = spacingS, vertical = spacingS),
+    ) {
+        if (positionLabel != null || remainingLabel != null) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text(
+                    text = positionLabel ?: "",
+                    style = MaterialTheme.typography.labelMedium.copy(shadow = labelShadow),
+                    color = Color.White,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = remainingLabel ?: "",
+                    style = MaterialTheme.typography.labelMedium.copy(shadow = labelShadow),
+                    color = Color.White,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            Spacer(modifier = Modifier.height(spacingXS))
+        }
+        // 静态/波浪统一交给 LinearWavyProgressIndicator：振幅只依赖 selected 的阶跃回调，由组件内部平滑起波/落回。
+        // 未观看部分（track）恒为直线不波浪，只有已观看的进度段在 selected 时起波（组件天然行为）。
+        LinearWavyProgressIndicator(
+            progress = { progress },
+            modifier = Modifier.fillMaxWidth().height(WavyProgressContainerHeight),
+            color = MaterialTheme.colorScheme.primary,
+            trackColor = Color.White.copy(alpha = 0.32f),
+            gapSize = 0.dp,
+            stopSize = 0.dp,
+            amplitude = { if (selected) SelectedEpisodeProgressAmplitude else 0f },
+        )
     }
 }
 
@@ -1623,8 +1795,13 @@ private fun ChapterCard(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(112.dp)
-                    .graphicsLayer(scaleX = imageScale, scaleY = imageScale)
-                    .clip(RoundedCornerShape(cornerRadiusM))
+                    .graphicsLayer {
+                        scaleX = imageScale
+                        scaleY = imageScale
+                        shape = RoundedCornerShape(cornerRadiusM)
+                        clip = true
+                        compositingStrategy = CompositingStrategy.Offscreen
+                    }
                     .background(MaterialTheme.colorScheme.surfaceVariant),
                 contentAlignment = Alignment.Center,
             ) {
@@ -1663,29 +1840,6 @@ private fun ChapterCard(
             )
         }
     }
-}
-
-@OptIn(ExperimentalMaterial3ExpressiveApi::class)
-@Composable
-private fun EpisodeProgressIndicator(
-    progress: Float,
-    selected: Boolean,
-    modifier: Modifier = Modifier,
-) {
-    val color = MaterialTheme.colorScheme.primary
-    // 静态/波浪统一交给 LinearWavyProgressIndicator：振幅只依赖 selected 的阶跃回调，
-    // 由组件内部的 Increasing/Decreasing 规格平滑起波（0→0.75）与落回静态（0.75→0）。
-    // 不要在外层再套 animateFloatAsState——那会让 amplitude lambda 引用保持不变，
-    // 组件只在挂载那一帧采样一次振幅，切换后的卡片就会卡在 0 变成平线。
-    LinearWavyProgressIndicator(
-        progress = { progress },
-        modifier = modifier.fillMaxWidth().height(WavyProgressContainerHeight),
-        color = color,
-        trackColor = Color.Transparent,
-        gapSize = 0.dp,
-        stopSize = 0.dp,
-        amplitude = { if (selected) SelectedEpisodeProgressAmplitude else 0f },
-    )
 }
 
 private const val SelectedEpisodeProgressAmplitude = 0.75f
@@ -1741,8 +1895,13 @@ private fun CreditCard(
                 modifier = Modifier
                     .width(120.dp)
                     .height(180.dp)
-                    .graphicsLayer(scaleX = imageScale, scaleY = imageScale)
-                    .clip(RoundedCornerShape(cornerRadiusM))
+                    .graphicsLayer {
+                        scaleX = imageScale
+                        scaleY = imageScale
+                        shape = RoundedCornerShape(cornerRadiusM)
+                        clip = true
+                        compositingStrategy = CompositingStrategy.Offscreen
+                    }
                     .background(MaterialTheme.colorScheme.surfaceVariant),
                 contentAlignment = Alignment.Center,
             ) {
@@ -1848,8 +2007,13 @@ private fun SeasonCard(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(180.dp)
-                    .graphicsLayer(scaleX = imageScale, scaleY = imageScale)
-                    .clip(RoundedCornerShape(cornerRadiusM))
+                    .graphicsLayer {
+                        scaleX = imageScale
+                        scaleY = imageScale
+                        shape = RoundedCornerShape(cornerRadiusM)
+                        clip = true
+                        compositingStrategy = CompositingStrategy.Offscreen
+                    }
                     .background(MaterialTheme.colorScheme.surfaceVariant),
             ) {
                 if (posterUrl != null) {
@@ -2782,6 +2946,26 @@ private fun externalLinksLabel(appDisplayLanguage: AppDisplayLanguage, key: Exte
         else -> when (key) {
             ExternalLinksKey.SectionTitle -> "External Links"
             ExternalLinksKey.Empty -> "No external links"
+        }
+    }
+
+private enum class EpisodeCardKey { Favorite, Favorited, MarkWatched, Watched }
+
+// 集卡片角标按钮的无障碍文案：走 AppDisplayLanguage 分支（当前锁定简中，其余回退英文），
+// 为后续多语言解锁预留唯一入口——与 externalLinksLabel / watchedToggleContentDescription 同构。
+private fun episodeCardLabel(appDisplayLanguage: AppDisplayLanguage, key: EpisodeCardKey): String =
+    when (appDisplayLanguage) {
+        AppDisplayLanguage.SimplifiedChinese -> when (key) {
+            EpisodeCardKey.Favorite -> "收藏本集"
+            EpisodeCardKey.Favorited -> "已收藏本集，点击取消"
+            EpisodeCardKey.MarkWatched -> "标记本集已看"
+            EpisodeCardKey.Watched -> "本集已看，点击取消"
+        }
+        else -> when (key) {
+            EpisodeCardKey.Favorite -> "Favorite this episode"
+            EpisodeCardKey.Favorited -> "Favorited — tap to clear"
+            EpisodeCardKey.MarkWatched -> "Mark episode as watched"
+            EpisodeCardKey.Watched -> "Watched — tap to clear"
         }
     }
 

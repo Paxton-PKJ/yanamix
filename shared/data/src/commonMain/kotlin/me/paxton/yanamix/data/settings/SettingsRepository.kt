@@ -15,6 +15,7 @@ import me.paxton.yanamix.domain.settings.CrossServerHdrType
 import me.paxton.yanamix.domain.settings.CrossServerRecommendationMode
 import me.paxton.yanamix.domain.settings.CrossServerRecommendationPreferences
 import me.paxton.yanamix.domain.settings.CrossServerRecommendationPreset
+import me.paxton.yanamix.domain.settings.MediaImageQuality
 import me.paxton.yanamix.domain.settings.ThemeMode
 import me.paxton.yanamix.domain.settings.ThemePalette
 import me.paxton.yanamix.platform.api.storage.SettingsStore
@@ -72,6 +73,10 @@ class SettingsRepository(
     val crossServerRecommendationPreferences: StateFlow<CrossServerRecommendationPreferences> =
         _crossServerRecommendationPreferences.asStateFlow()
 
+    // 媒体图片质量档位（约束卡片/网格向服务端请求缩略图的尺寸倍率，见 ADR-0030 v1.10）。默认 Medium。
+    private val _mediaImageQuality = MutableStateFlow(MediaImageQuality.Default)
+    val mediaImageQuality: StateFlow<MediaImageQuality> = _mediaImageQuality.asStateFlow()
+
     private val writeMutex = Mutex()
 
     init {
@@ -95,6 +100,7 @@ class SettingsRepository(
         _frostedBackdropBlurDp.value = readFloatSetting(KeyFrostedBackdropBlurDp, DefaultFrostedBackdropBlurDp, FrostedBackdropBlurMin, FrostedBackdropBlurMax)
         _aggregationEnabled.value = store.readBoolean(KeyAggregationEnabled) ?: false
         _crossServerRecommendationPreferences.value = readCrossServerRecommendationPreferences()
+        _mediaImageQuality.value = readMediaImageQuality()
     }
 
     private suspend fun readThemeMode(): ThemeMode {
@@ -111,6 +117,9 @@ class SettingsRepository(
         val name = store.readString(KeySelectedPalette) ?: return ThemePalette.Blue
         return ThemePalette.entries.firstOrNull { it.name == name } ?: ThemePalette.Blue
     }
+
+    private suspend fun readMediaImageQuality(): MediaImageQuality =
+        MediaImageQuality.fromName(store.readString(KeyMediaImageQuality))
 
     // 一次性迁移：旧 dark_theme(Boolean) → theme_mode(String)。
     // 首次升级（theme_mode 不存在且 dark_theme 存在）：true→dark / false→light。
@@ -135,6 +144,11 @@ class SettingsRepository(
     suspend fun setSelectedPalette(palette: ThemePalette) = writeMutex.withLock {
         store.writeString(KeySelectedPalette, palette.name)
         _selectedPalette.value = palette
+    }
+
+    suspend fun setMediaImageQuality(quality: MediaImageQuality) = writeMutex.withLock {
+        store.writeString(KeyMediaImageQuality, quality.name)
+        _mediaImageQuality.value = quality
     }
 
     // Q6-b 互斥语义：点某个调色板 → 自动关掉动态色彩开关并写入选中项。
@@ -233,6 +247,7 @@ class SettingsRepository(
         const val KeyFrostedBackdropBlurDp = "frosted_backdrop_blur_dp"
         const val KeyAggregationEnabled = "aggregation_enabled"
         const val KeyCrossServerRecommendationPreferences = "cross_server_recommendation_preferences"
+        const val KeyMediaImageQuality = "media_image_quality"
         const val LegacyKeyDarkTheme = "dark_theme"
 
         // 毛玻璃遮罩不透明度默认值与既有呈现常量一致（内容区 0.52 较通透 / 侧边栏额外叠加 0.55 更厚）。

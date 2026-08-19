@@ -14,6 +14,7 @@ data class EpisodeSummary(
     val overview: String? = null,
     val images: List<MediaImage> = emptyList(),
     val watchedState: WatchedState? = null,
+    val isFavorite: Boolean = false,
     val dateCreated: Instant? = null,
     /** Emby ExternalUrls 原样透传（名称 + URL）。缺失时为空列表，不自造 URL 模板。 */
     val externalLinks: List<ExternalLink> = emptyList(),

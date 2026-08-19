@@ -7,6 +7,7 @@ import me.paxton.yanamix.domain.aggregation.ServerPartition
 import me.paxton.yanamix.domain.aggregation.ServerPartitioned
 import me.paxton.yanamix.domain.error.DomainResult
 import me.paxton.yanamix.domain.id.LibraryId
+import me.paxton.yanamix.domain.id.MediaRef
 import me.paxton.yanamix.domain.media.LibraryQuery
 import me.paxton.yanamix.domain.media.MediaItem
 import me.paxton.yanamix.domain.media.MediaQuery
@@ -27,8 +28,8 @@ import me.paxton.yanamix.domain.settings.reconcile
  * 领域契约不变（ADR-0042 决策）。参与聚合的服务器 = [ServerProfile.participatesInAggregation] 为真者，
  * 顺序沿用 [ServerRepository.servers] 返回顺序（即服务器管理页顺序）。
  *
- * 继续观看按每服务器「被屏蔽媒体库分类」过滤（ADR-0034/0035）：与单服务器媒体库页（`LibraryStateHolder`）、
- * 搜索页（`SearchStateHolder`）一致——被本地屏蔽媒体库的继续观看条目不进聚合历史。归属判定沿用同一分层规则
+ * 搜索、收藏与继续观看都按每服务器「被屏蔽媒体库分类」过滤（ADR-0034/0035）：与单服务器媒体库页
+ * （`LibraryStateHolder`）、搜索页（`SearchStateHolder`）一致。归属判定沿用同一分层规则
  * （自身 libraryId 命中已知顶层库直接采信，否则经 [MediaRepository.resolveItemLibraryId] 缓存 + 祖先链解析；
  * 仍无法解析归属者保留，不误伤）。
  */
@@ -89,26 +90,36 @@ class RealAggregateContentUseCase(
         keyword: String,
         mediaTypes: Set<MediaType>,
         includePeople: Boolean,
-    ): DomainResult<List<SearchResult>> = mediaRepository.searchResults(
-        SearchQuery(
-            serverId = server.id,
-            keyword = keyword,
-            mediaTypes = mediaTypes,
-            includePeople = includePeople,
-        ),
-    )
+    ): DomainResult<List<SearchResult>> {
+        val result = mediaRepository.searchResults(
+            SearchQuery(
+                serverId = server.id,
+                keyword = keyword,
+                mediaTypes = mediaTypes,
+                includePeople = includePeople,
+            ),
+        )
+        return filterSuccessfulResult(server, result) { searchResult ->
+            (searchResult as? SearchResult.Media)?.item
+        }
+    }
 
     private suspend fun favoritesOnServer(
         server: ServerProfile,
         mediaTypes: Set<MediaType>,
         favoritePeople: Boolean,
-    ): DomainResult<List<SearchResult>> = mediaRepository.favorites(
-        MediaQuery(
-            serverId = server.id,
-            mediaTypes = mediaTypes,
-            favoritePeople = favoritePeople,
-        ),
-    )
+    ): DomainResult<List<SearchResult>> {
+        val result = mediaRepository.favorites(
+            MediaQuery(
+                serverId = server.id,
+                mediaTypes = mediaTypes,
+                favoritePeople = favoritePeople,
+            ),
+        )
+        return filterSuccessfulResult(server, result) { searchResult ->
+            (searchResult as? SearchResult.Media)?.item
+        }
+    }
 
     /**
      * 单服务器继续观看：取原始观看历史后，按该服务器「被屏蔽媒体库分类」偏好过滤（ADR-0034/0035）。
@@ -123,30 +134,54 @@ class RealAggregateContentUseCase(
                 mediaTypes = setOf(MediaType.Movie, MediaType.Episode),
             ),
         )
-        return when (result) {
-            is DomainResult.Success -> DomainResult.Success(filterByVisibleCategories(server, result.value))
-            is DomainResult.Failure -> result
-        }
+        return filterSuccessfulResult(server, result) { it }
     }
 
     /**
      * 按本服务器「可见分类」偏好过滤继续观看条目（与 `SearchStateHolder.filterByVisibleCategories` 同一规则，
      * ADR-0034 + ADR-0035 顶层库归属）：
-     * - 媒体按**顶层库**归属判定：自身 libraryId 命中已知顶层库集合则直接采信，否则走
-     *   [MediaRepository.resolveItemLibraryId]（缓存 + 祖先链）；解析到已隐藏库则剔除。
+     * - 非 Episode 媒体的自身 libraryId 命中已知顶层库集合时直接采信，否则走
+     *   [MediaRepository.resolveItemLibraryId]（缓存 + 祖先链）；Episode 始终按 seriesRef 解析。
      * - 仍无法解析归属者保留（不误伤）。
-     * - 偏好读取失败、库列表失败、或无任何隐藏分类时，不做过滤（显式退回原始列表，不吞错、不伪造）。
+     * - 偏好读取、库列表或归属解析失败时透传 Failure，由当前服务器分区显式降级。
+     * - 无任何隐藏分类时原样返回，不触发归属解析。
      */
-    private suspend fun filterByVisibleCategories(
+    private suspend fun <T> filterSuccessfulResult(
         server: ServerProfile,
-        items: List<MediaItem>,
-    ): List<MediaItem> {
-        val hiddenContext = loadHiddenLibraryContext(server) ?: return items
-        if (hiddenContext.hiddenIds.isEmpty()) return items
-        return items.filter { item ->
-            val resolved = resolveTopLevelLibraryId(server, item, hiddenContext.knownLibraryIds)
-            resolved == null || resolved !in hiddenContext.hiddenIds
+        result: DomainResult<List<T>>,
+        mediaItemOf: (T) -> MediaItem?,
+    ): DomainResult<List<T>> {
+        if (result is DomainResult.Failure) return result
+        val items = (result as DomainResult.Success).value
+        if (items.none { mediaItemOf(it) != null }) return DomainResult.Success(items)
+        val hiddenContext = when (val context = loadHiddenLibraryContext(server)) {
+            is DomainResult.Success -> context.value
+            is DomainResult.Failure -> return context
         }
+        if (hiddenContext.hiddenIds.isEmpty()) return DomainResult.Success(items)
+
+        val resolutionCache = mutableMapOf<MediaRef, DomainResult<LibraryId?>>()
+        val visible = mutableListOf<T>()
+        for (value in items) {
+            val item = mediaItemOf(value)
+            if (item == null) {
+                visible += value
+                continue
+            }
+            when (
+                val resolved = resolveTopLevelLibraryId(
+                    item = item,
+                    knownLibraryIds = hiddenContext.knownLibraryIds,
+                    resolutionCache = resolutionCache,
+                )
+            ) {
+                is DomainResult.Success -> {
+                    if (resolved.value == null || resolved.value !in hiddenContext.hiddenIds) visible += value
+                }
+                is DomainResult.Failure -> return resolved
+            }
+        }
+        return DomainResult.Success(visible)
     }
 
     private data class HiddenLibraryContext(
@@ -154,38 +189,38 @@ class RealAggregateContentUseCase(
         val knownLibraryIds: Set<LibraryId>,
     )
 
-    private suspend fun loadHiddenLibraryContext(server: ServerProfile): HiddenLibraryContext? {
+    private suspend fun loadHiddenLibraryContext(server: ServerProfile): DomainResult<HiddenLibraryContext> {
         val preference = when (val result = categoryPreferenceRepo.get(server.id)) {
             is DomainResult.Success -> result.value
-            is DomainResult.Failure -> return null
+            is DomainResult.Failure -> return result
         }
         val libraries = when (val result = mediaRepository.libraries(LibraryQuery(server.id))) {
             is DomainResult.Success -> result.value
-            is DomainResult.Failure -> return null
+            is DomainResult.Failure -> return result
         }
         val reconciled = preference.reconcile(libraries)
         val hiddenIds = reconciled.preference.entries
             .filterNot { it.visible }
             .mapTo(mutableSetOf()) { it.libraryId }
         val knownLibraryIds = libraries.mapTo(mutableSetOf()) { it.id }
-        return HiddenLibraryContext(hiddenIds = hiddenIds, knownLibraryIds = knownLibraryIds)
+        return DomainResult.Success(HiddenLibraryContext(hiddenIds = hiddenIds, knownLibraryIds = knownLibraryIds))
     }
 
     private suspend fun resolveTopLevelLibraryId(
-        server: ServerProfile,
         item: MediaItem,
         knownLibraryIds: Set<LibraryId>,
-    ): LibraryId? {
+        resolutionCache: MutableMap<MediaRef, DomainResult<LibraryId?>>,
+    ): DomainResult<LibraryId?> {
         val own = item.libraryId
-        if (own != null && own in knownLibraryIds) return own
+        if (item.type != MediaType.Episode && own != null && own in knownLibraryIds) {
+            return DomainResult.Success(own)
+        }
         val refToResolve = when (item.type) {
-            MediaType.Episode -> item.seriesRef ?: return null
+            MediaType.Episode -> item.seriesRef ?: return DomainResult.Success(null)
             else -> item.ref
         }
-        return when (val result = mediaRepository.resolveItemLibraryId(refToResolve)) {
-            is DomainResult.Success -> result.value
-            is DomainResult.Failure -> null
-        }
+        resolutionCache[refToResolve]?.let { return it }
+        return mediaRepository.resolveItemLibraryId(refToResolve).also { resolutionCache[refToResolve] = it }
     }
 
     /**

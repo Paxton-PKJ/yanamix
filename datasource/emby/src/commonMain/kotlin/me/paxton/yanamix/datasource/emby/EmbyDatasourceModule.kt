@@ -2,6 +2,7 @@ package me.paxton.yanamix.datasource.emby
 
 import me.paxton.yanamix.datasource.api.MediaDatasource
 import me.paxton.yanamix.datasource.emby.http.EmbyClientProfile
+import me.paxton.yanamix.domain.settings.ImageSizeTierProvider
 import me.paxton.yanamix.platform.api.PlatformServices
 import me.paxton.yanamix.platform.api.logging.AppLogger
 import org.koin.dsl.bind
@@ -13,6 +14,9 @@ fun embyDatasourceModule(
 ) = module {
     single<MediaDatasource> {
         val platformServices = getOrNull<PlatformServices>()
+        // 媒体图片质量档位提供者：由 app 组装层用 SettingsRepository 实现后注入 Koin（datasource 模块
+        // 不依赖 shared:data，只依赖 domain 抽象 ImageSizeTierProvider）。未注入时回退默认档。
+        val sizeTierProvider = getOrNull<ImageSizeTierProvider>() ?: ImageSizeTierProvider.Default
         // 追踪装饰器：为每次数据源操作生成 traceId，使操作内触发的 HTTP 请求日志聚到同一操作下
         // （日志查看器「操作 → 请求」两级展示）。EmbyDatasource 本体零改动。
         TracingMediaDatasource(
@@ -22,6 +26,7 @@ fun embyDatasourceModule(
                     version = version,
                 ),
                 logger = platformServices?.logger ?: getOrNull<AppLogger>(),
+                sizeTierProvider = sizeTierProvider,
             ),
         )
     } bind MediaDatasource::class

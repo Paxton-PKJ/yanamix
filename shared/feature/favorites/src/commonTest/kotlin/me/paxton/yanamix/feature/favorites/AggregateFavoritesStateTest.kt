@@ -138,6 +138,24 @@ class AggregateFavoritesStateTest {
         )
     }
 
+    @Test
+    fun categoryPreferenceChangeReloadsOnlyAtVisibleBoundary() = runTest {
+        val scope = TestScope(StandardTestDispatcher(testScheduler))
+        val useCase = MutableAggregateContentUseCase(partitioned())
+        val bus = TestDataChangeBus()
+        val holder = AggregateFavoritesStateHolder(useCase, scope, bus)
+        scope.advanceUntilIdle()
+        val callsBefore = useCase.favoritesCount
+
+        bus.emit(DataChangeEvent.LibraryCategoryPreferenceChanged(serverA.id))
+        scope.advanceUntilIdle()
+        assertEquals(callsBefore, useCase.favoritesCount)
+
+        holder.onVisible()
+        scope.advanceUntilIdle()
+        assertEquals(callsBefore + 1, useCase.favoritesCount)
+    }
+
     private fun partitioned(): ServerPartitioned<SearchResult> = ServerPartitioned(
         partitions = listOf(
             ServerPartition(
@@ -285,7 +303,7 @@ class AggregateFavoritesStateTest {
 
     /** 测试用数据变更总线：本套用例不发事件，仅满足 Holder 构造依赖。 */
     private class TestDataChangeBus : DataChangeBus {
-        private val _events = MutableSharedFlow<DataChangeEvent>()
+        private val _events = MutableSharedFlow<DataChangeEvent>(extraBufferCapacity = 1)
         override val events: SharedFlow<DataChangeEvent> = _events
         override fun emit(event: DataChangeEvent) {
             _events.tryEmit(event)

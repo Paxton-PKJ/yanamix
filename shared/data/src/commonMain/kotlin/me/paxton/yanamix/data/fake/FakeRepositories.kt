@@ -147,7 +147,7 @@ fun fakePersonDetail(ref: PersonRef): PersonDetail? {
         ref = ref,
         name = seed.name,
         overview = seed.overview,
-        images = listOf(MediaImage(personPhotoUrl, MediaImageKind.Primary)),
+        images = listOf(MediaImage(personPhotoUrl, kind = MediaImageKind.Primary)),
         externalIds = seed.externalIds,
         movies = allFakeItems().filter { it.ref.serverId == ref.serverId && it.type == MediaType.Movie },
         series = allFakeItems().filter { it.ref.serverId == ref.serverId && it.type == MediaType.Series },
@@ -167,7 +167,7 @@ fun fakeSearchPeople(serverId: ServerId, keyword: String): List<PersonSearchItem
             ref = PersonRef(serverId, personId, seed.name),
             name = seed.name,
             overview = seed.overview,
-            images = listOf(MediaImage(personPhotoUrl, MediaImageKind.Primary)),
+            images = listOf(MediaImage(personPhotoUrl, kind = MediaImageKind.Primary)),
         )
     }
 
@@ -266,8 +266,8 @@ private val fakePersonSeeds: Map<PersonId, FakePersonSeed> = mapOf(
 )
 
 private fun poster() = listOf(
-    MediaImage(posterUrl, MediaImageKind.Primary),
-    MediaImage(backdropUrl, MediaImageKind.Backdrop),
+    MediaImage(posterUrl, kind = MediaImageKind.Primary),
+    MediaImage(backdropUrl, kind = MediaImageKind.Backdrop),
 )
 
 private fun fakeCredits(serverId: ServerId): List<MediaCredit> = listOf(

@@ -42,8 +42,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.style.TextAlign
@@ -55,9 +55,11 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import me.paxton.yanamix.domain.error.DomainResult
+import me.paxton.yanamix.domain.id.LibraryId
 import me.paxton.yanamix.domain.id.MediaRef
 import me.paxton.yanamix.domain.id.PersonRef
 import me.paxton.yanamix.domain.id.ServerId
+import me.paxton.yanamix.domain.media.LibraryQuery
 import me.paxton.yanamix.domain.media.MediaImage
 import me.paxton.yanamix.domain.media.MediaImageKind
 import me.paxton.yanamix.domain.media.MediaItem
@@ -67,9 +69,12 @@ import me.paxton.yanamix.domain.media.SearchResult
 import me.paxton.yanamix.domain.playback.WatchStatus
 import me.paxton.yanamix.domain.repository.DataChangeBus
 import me.paxton.yanamix.domain.repository.DataChangeEvent
+import me.paxton.yanamix.domain.repository.LibraryCategoryPreferenceRepository
 import me.paxton.yanamix.domain.repository.MediaRepository
 import me.paxton.yanamix.domain.settings.AppDisplayLanguage
 import me.paxton.yanamix.domain.settings.AppLanguageSettings
+import me.paxton.yanamix.domain.settings.reconcile
+import me.paxton.yanamix.ui.foundation.component.ContinueWatchingCard
 import me.paxton.yanamix.ui.foundation.component.LocalCardHighlighted
 import me.paxton.yanamix.ui.foundation.component.LibraryMediaPosterCard
 import me.paxton.yanamix.ui.foundation.component.LibraryMediaPosterCardMinCellWidth
@@ -90,6 +95,7 @@ import me.paxton.yanamix.ui.foundation.component.YanamixTextButton
 import me.paxton.yanamix.ui.foundation.component.YanamixRefreshButton
 import me.paxton.yanamix.ui.foundation.component.YanamixRefreshablePage
 import me.paxton.yanamix.ui.foundation.image.AsyncMediaImage
+import me.paxton.yanamix.ui.foundation.media.toWatchHistoryCardDisplay
 import me.paxton.yanamix.ui.foundation.state.ErrorState
 import me.paxton.yanamix.ui.foundation.state.LoadingState
 import me.paxton.yanamix.ui.foundation.theme.cardHighlightPadding
@@ -134,6 +140,7 @@ class FavoritesStateHolder(
     private val serverId: ServerId,
     private val scope: CoroutineScope,
     private val dataChangeBus: DataChangeBus,
+    private val categoryPreferenceRepo: LibraryCategoryPreferenceRepository,
     private val readSetting: suspend (String) -> String? = { null },
     private val writeSetting: suspend (String, String?) -> Unit = { _, _ -> },
 ) {
@@ -141,8 +148,8 @@ class FavoritesStateHolder(
     val state: StateFlow<FavoritesUiState> = _state.asStateFlow()
 
     // 本次访问内已被数据变更标记为“需重读”的标签集合（ADR-0041）。
-    // 收藏/已看状态变更均可能改变收藏列表内容（增删项）或已看角标/播放筛选，故命中即整体标脏；
-    // 事件仅携带 ref 不含媒体类型，无法判定归属哪个标签，因此标记所有已加载标签，
+    // 收藏/已看状态或媒体库分类偏好变更可能改变收藏内容、角标、播放筛选或可见性，故命中即整体标脏；
+    // 事件不携带媒体类型，无法判定归属哪个标签，因此标记所有已加载标签，
     // 当前可见标签在 onVisible 时重读，其余标签在下次 selectTab 切换时重读。
     private val dirtyTabs = mutableSetOf<FavoritesTab>()
 
@@ -192,7 +199,8 @@ class FavoritesStateHolder(
                 val relevant = when (event) {
                     is DataChangeEvent.FavoriteChanged,
                     is DataChangeEvent.WatchedChanged,
-                    -> event.ref.serverId == serverId
+                    is DataChangeEvent.LibraryCategoryPreferenceChanged,
+                    -> event.serverId == serverId
                     // 播放进度变更不改变收藏集合成员，也不改变已看布尔，收藏页无需重读。
                     is DataChangeEvent.PlaybackProgressChanged -> false
                 }
@@ -214,7 +222,7 @@ class FavoritesStateHolder(
             mediaTypes = tab.mediaTypes,
             favoritePeople = tab.favoritePeople,
         )
-        when (val result = mediaRepo.favorites(query)) {
+        when (val result = loadVisibleFavorites(query)) {
             is DomainResult.Success -> {
                 _state.value = _state.value.withTabState(
                     tab,
@@ -276,7 +284,7 @@ class FavoritesStateHolder(
             mediaTypes = tab.mediaTypes,
             favoritePeople = tab.favoritePeople,
         )
-        val nextState = when (val result = mediaRepo.favorites(query)) {
+        val nextState = when (val result = loadVisibleFavorites(query)) {
             is DomainResult.Success -> FavoritesTabState.Content(
                 rawResults = result.value,
                 filterOptions = result.value.availableFilters(),
@@ -284,6 +292,92 @@ class FavoritesStateHolder(
             is DomainResult.Failure -> FavoritesTabState.Error(result.error.message)
         }
         _state.value = _state.value.withTabState(tab, nextState)
+    }
+
+    private suspend fun loadVisibleFavorites(query: MediaQuery): DomainResult<List<SearchResult>> {
+        val result = mediaRepo.favorites(query)
+        if (result is DomainResult.Failure) return result
+        return filterByVisibleCategories((result as DomainResult.Success).value)
+    }
+
+    /**
+     * 人物不参与媒体库分类过滤；媒体按可靠顶层库归属过滤。无法解析归属（Success(null)）时保留，
+     * 偏好、库清单或归属解析失败则显式透传给首次加载/刷新各自的既有错误语义。
+     */
+    private suspend fun filterByVisibleCategories(
+        results: List<SearchResult>,
+    ): DomainResult<List<SearchResult>> {
+        if (results.none { it is SearchResult.Media }) return DomainResult.Success(results)
+        val hiddenContext = when (val result = loadHiddenLibraryContext()) {
+            is DomainResult.Success -> result.value
+            is DomainResult.Failure -> return result
+        }
+        if (hiddenContext.hiddenIds.isEmpty()) return DomainResult.Success(results)
+
+        val resolutionCache = mutableMapOf<MediaRef, DomainResult<LibraryId?>>()
+        val visible = mutableListOf<SearchResult>()
+        for (result in results) {
+            val item = (result as? SearchResult.Media)?.item
+            if (item == null) {
+                visible += result
+                continue
+            }
+            when (
+                val resolved = resolveTopLevelLibraryId(
+                    item = item,
+                    knownLibraryIds = hiddenContext.knownLibraryIds,
+                    resolutionCache = resolutionCache,
+                )
+            ) {
+                is DomainResult.Success -> {
+                    if (resolved.value == null || resolved.value !in hiddenContext.hiddenIds) visible += result
+                }
+                is DomainResult.Failure -> return resolved
+            }
+        }
+        return DomainResult.Success(visible)
+    }
+
+    private data class HiddenLibraryContext(
+        val hiddenIds: Set<LibraryId>,
+        val knownLibraryIds: Set<LibraryId>,
+    )
+
+    private suspend fun loadHiddenLibraryContext(): DomainResult<HiddenLibraryContext> {
+        val preference = when (val result = categoryPreferenceRepo.get(serverId)) {
+            is DomainResult.Success -> result.value
+            is DomainResult.Failure -> return result
+        }
+        val libraries = when (val result = mediaRepo.libraries(LibraryQuery(serverId))) {
+            is DomainResult.Success -> result.value
+            is DomainResult.Failure -> return result
+        }
+        val reconciled = preference.reconcile(libraries)
+        return DomainResult.Success(
+            HiddenLibraryContext(
+                hiddenIds = reconciled.preference.entries
+                    .filterNot { it.visible }
+                    .mapTo(mutableSetOf()) { it.libraryId },
+                knownLibraryIds = libraries.mapTo(mutableSetOf()) { it.id },
+            ),
+        )
+    }
+
+    private suspend fun resolveTopLevelLibraryId(
+        item: MediaItem,
+        knownLibraryIds: Set<LibraryId>,
+        resolutionCache: MutableMap<MediaRef, DomainResult<LibraryId?>>,
+    ): DomainResult<LibraryId?> {
+        val own = item.libraryId
+        if (item.type != MediaType.Episode && own != null && own in knownLibraryIds) {
+            return DomainResult.Success(own)
+        }
+        val refToResolve = when (item.type) {
+            MediaType.Episode -> item.seriesRef ?: return DomainResult.Success(null)
+            else -> item.ref
+        }
+        resolutionCache[refToResolve]?.let { return it }
+        return mediaRepo.resolveItemLibraryId(refToResolve).also { resolutionCache[refToResolve] = it }
     }
 }
 
@@ -569,7 +663,6 @@ private fun FavoritesResultList(
             items(results, key = { it.stableKey() }) { result ->
                 FavoritesEpisodeCard(
                     result = result,
-                    strings = strings,
                     onEpisodeClick = onEpisodeClick,
                     onMediaClick = onMediaClick,
                 )
@@ -739,8 +832,13 @@ private fun FavoritesLandscapeCard(
                 modifier = Modifier
                     .fillMaxWidth()
                     .aspectRatio(aspectRatio)
-                    .graphicsLayer(scaleX = imageScale, scaleY = imageScale)
-                    .clip(RoundedCornerShape(cornerRadiusM))
+                    .graphicsLayer {
+                        scaleX = imageScale
+                        scaleY = imageScale
+                        shape = RoundedCornerShape(cornerRadiusM)
+                        clip = true
+                        compositingStrategy = CompositingStrategy.Offscreen
+                    }
                     .background(MaterialTheme.colorScheme.surfaceVariant),
                 contentAlignment = Alignment.Center,
             ) {
@@ -786,80 +884,37 @@ private fun FavoritesDisplaySheet(
 @Composable
 private fun FavoritesEpisodeCard(
     result: SearchResult,
-    strings: FavoritesStrings,
     onEpisodeClick: (MediaRef, MediaRef) -> Unit,
     onMediaClick: (MediaRef) -> Unit,
 ) {
     val item = result.mediaItem()
     val episodeRef = item?.ref
     val seriesRef = item?.seriesRef
-    YanamixHighlightableCard(
-        onClick = {
-            when {
-                episodeRef != null && seriesRef != null -> onEpisodeClick(seriesRef, episodeRef)
-                episodeRef != null -> onMediaClick(episodeRef)
-            }
-        },
-        enabled = episodeRef != null,
-        modifier = Modifier.fillMaxWidth(),
-        contentDescription = result.title(),
-        color = MaterialTheme.colorScheme.surface,
-        contentColor = MaterialTheme.colorScheme.onSurface,
-        contentPadding = PaddingValues(cardHighlightPadding),
-    ) {
-        val isHighlighted = LocalCardHighlighted.current
-        val imageScale by animateFloatAsState(
-            targetValue = if (isHighlighted) 1.06f else 1f,
-            animationSpec = spring(),
-            label = "favoriteEpisodeImageScale",
-        )
-        Column {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .aspectRatio(16f / 9f)
-                    .graphicsLayer(scaleX = imageScale, scaleY = imageScale)
-                    .clip(RoundedCornerShape(cornerRadiusM))
-                    .background(MaterialTheme.colorScheme.surfaceVariant),
-            ) {
-                val url = result.imageUrl(MediaImageKind.Primary)
-                    ?: result.imageUrl(MediaImageKind.Thumbnail)
-                    ?: result.imageUrl(MediaImageKind.Backdrop)
-                if (url != null) {
-                    AsyncMediaImage(
-                        url = url,
-                        contentDescription = result.title(),
-                        modifier = Modifier.matchParentSize(),
-                        contentScale = ContentScale.Crop,
-                    )
+    // 收藏「集」卡复用公共 [ContinueWatchingCard]（与聚合收藏页一致），但覆写主副标题保持收藏「集」原文案：
+    // 主标题=剧名回退集名，副标题=SxEx · 集标题。进度条与两处时长文本（已观看/总时长、剩余）跟随继续观看卡。
+    val display = item?.toWatchHistoryCardDisplay()?.copy(
+        title = item.episodeMainTitle(),
+        subtitle = item.episodeSubtitle(),
+    )
+    // 网格单元内居中固定宽度的继续观看卡（与库浏览网格同口径），卡片自身版式不随单元拉伸变形。
+    Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
+        YanamixHighlightableCard(
+            onClick = {
+                when {
+                    episodeRef != null && seriesRef != null -> onEpisodeClick(seriesRef, episodeRef)
+                    episodeRef != null -> onMediaClick(episodeRef)
                 }
-                if (item?.watchedState?.status == WatchStatus.Watched) {
-                    Text(
-                        text = strings.watched,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = Color.White,
-                        modifier = Modifier
-                            .align(Alignment.TopEnd)
-                            .padding(spacingXS)
-                            .background(Color.Black.copy(alpha = 0.5f), RoundedCornerShape(cornerRadiusM))
-                            .padding(horizontal = spacingXS),
-                    )
-                }
-            }
-            Text(
-                text = item?.episodeMainTitle() ?: result.title(),
-                style = MaterialTheme.typography.bodyMedium,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.padding(top = spacingXS),
-            )
-            item?.episodeSubtitle()?.let { subtitle ->
-                Text(
-                    text = subtitle,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
+            },
+            enabled = episodeRef != null,
+            contentDescription = result.title(),
+            color = MaterialTheme.colorScheme.surface,
+            contentColor = MaterialTheme.colorScheme.onSurface,
+            contentPadding = PaddingValues(cardHighlightPadding),
+        ) {
+            if (item != null && display != null) {
+                ContinueWatchingCard(
+                    media = item,
+                    display = display,
                 )
             }
         }

@@ -5,6 +5,7 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.MutableTransitionState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.updateTransition
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
@@ -55,6 +56,8 @@ import me.paxton.yanamix.appshell.image.createImageHttpClient
 import me.paxton.yanamix.appshell.navigation.AppNavigationState
 import me.paxton.yanamix.appshell.navigation.NavTab
 import me.paxton.yanamix.appshell.route.AppRoute
+import me.paxton.yanamix.appshell.theme.SceneThemeTarget
+import me.paxton.yanamix.appshell.theme.TabTransitionThemeTargetCoordinator
 import me.paxton.yanamix.data.dataFakeModule
 import me.paxton.yanamix.data.dataRealServerModule
 import me.paxton.yanamix.data.image.ServerImageRequestResolution
@@ -137,6 +140,8 @@ import me.paxton.yanamix.feature.settings.AboutRoute
 import me.paxton.yanamix.feature.settings.OpenSourceLicensesRoute
 import me.paxton.yanamix.feature.settings.AggregationSettingsRoute
 import me.paxton.yanamix.feature.settings.AggregationSettingsStateHolder
+import me.paxton.yanamix.feature.settings.MediaLibrarySettingsRoute
+import me.paxton.yanamix.feature.settings.MediaLibrarySettingsStateHolder
 import me.paxton.yanamix.feature.settings.appearance.AppearanceRoute
 import me.paxton.yanamix.feature.settings.appearance.AppearanceStateHolder
 import me.paxton.yanamix.feature.settings.PlayerInteractionSettingsRoute
@@ -165,6 +170,8 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.launch
 import okio.FileSystem
 import okio.Path.Companion.toPath
@@ -478,6 +485,12 @@ private fun AppShell(
     val nav = remember(appScope) { AppNavigationState(holderScope = appScope) }
     val currentRoute by nav.currentRoute.collectAsState()
     val activeTab by nav.activeTab.collectAsState()
+    // 顶层 tab fade 的单一 Transition 权威（ADR-0033 v1.6）：同一实例既驱动后方 AnimatedContent，
+    // 也为场景主题目标协调提供真实 running/idle 状态。currentState != targetState 覆盖 target 已改变、
+    // child animation 尚在本次 composition 后段注册的边界；不使用 delay、超时或轮询推测动画结束。
+    val tabTransition = updateTransition(targetState = activeTab, label = "tab-switch")
+    val tabTransitionRunning = tabTransition.isRunning ||
+        tabTransition.currentState != tabTransition.targetState
     val activeServer by nav.activeServer.collectAsState()
     val serverRepo = koinInject<ServerRepository>()
     val mediaRepo = koinInject<MediaRepository>()
@@ -650,16 +663,37 @@ private fun AppShell(
     val effectiveFrostedBackdropUrl: String? =
         if (frostedPreviewActive) lastKnownBackdropUrl else pageBackdropUrl
 
-    // 全局 ColorScheme（与 ResolvedYanamixTheme 同算法）：场景 seed 为 null 时导航壳沿用此方案。
+    // 独立日志窗口不属于主导航壳的场景动态主题子树，始终使用全局色源；保留单独 globalScheme
+    // 供 DetachedWindowRenderer 下发，避免媒体库/详情 seed 扩散到第二窗口（ADR-0049）。
     val globalScheme: ColorScheme = resolveColorScheme(themeMode, systemInDark, globalSeed, amoledBlack)
-    // 场景目标方案：场景 seed 非空时按同参数派生；为空则与 globalScheme 一致。
-    val sceneTarget: ColorScheme = sceneSeed?.let { resolveColorScheme(themeMode, systemInDark, it, amoledBlack) }
-        ?: globalScheme
+
+    // 场景主题解析目标使用结构稳定的输入值，而非每次重组新建的 ColorScheme 实例。顶层 tab transition
+    // running 时协调器保持切换开始前已提交目标；真正 idle 后直接提交本次重组看到的 latest target，
+    // 因而快速连续切 tab 或期间 seed 再变化都只落最终值、不补播中间主题动画（ADR-0031 v1.12）。
+    val latestSceneThemeTarget = SceneThemeTarget(
+        themeMode = themeMode,
+        systemInDark = systemInDark,
+        seed = sceneSeed ?: globalSeed,
+        amoledBlack = amoledBlack,
+    )
+    val sceneThemeTargetCoordinator = remember {
+        TabTransitionThemeTargetCoordinator(initialTarget = latestSceneThemeTarget)
+    }
+    val committedSceneThemeTarget = sceneThemeTargetCoordinator.targetFor(
+        latestTarget = latestSceneThemeTarget,
+        transitionRunning = tabTransitionRunning,
+    )
+    val sceneTarget: ColorScheme = resolveColorScheme(
+        mode = committedSceneThemeTarget.themeMode,
+        systemInDark = committedSceneThemeTarget.systemInDark,
+        seed = committedSceneThemeTarget.seed,
+        amoled = committedSceneThemeTarget.amoledBlack,
+    )
     // 全色板缓动过渡（时长 = SceneThemeTransitionMillis = 480ms，已与图片 crossfade 解耦，非新增硬编码超时）：
     // 用户要求「减缓全局主题色切换时的过渡速度」，故从旧 300ms 上调；场景页翻页 / 场景页间切换 / 进出场景页 /
     // 取色成功时整棵导航壳颜色平滑过渡，避免侧边栏与内容区不同步跳变。无条件调用（Composable hooks 规则）；
     // 目标与当前各字段结构相等时无实际动画。
-    // v1.7：始终用缓动方案——离开场景页时也由 animateColorSchemeAsState 从场景色平滑过渡到 globalScheme，
+    // v1.7：始终用缓动方案——离开场景页时也由 animateColorSchemeAsState 从场景色平滑过渡到全局目标，
     // 不再用 sceneSeed!=null 条件切换（条件切换会在 null 边界闪切，违反「过渡而非闪切」）。
     val effectiveScheme: ColorScheme = animateColorSchemeAsState(sceneTarget)
 
@@ -753,6 +787,20 @@ private fun AppShell(
         )
     }
 
+    // 图片质量档位切换 → URL 尺寸参数变化。已渲染的 domain model 里 URL 是拉数时算好的死字符串（ADR-0030 v1.10），
+    // 故切档后须清 SQL 媒体列表缓存 + 图片内存缓存，使下次进页按新档位重拉/重解码；不清则要等 12h TTL 才生效。
+    // 跳过首次发射（初始档位不触发清理）；仅在用户真正改档时清。图片磁盘缓存不清——URL 变化天然产生新 disk key，
+    // 旧字节由 Coil LRU 自然淘汰，无需主动删（避免重复下载已缓存的其它档位）。
+    LaunchedEffect(settingsRepository, sqlCacheLifecycle, imageLoader) {
+        settingsRepository.mediaImageQuality
+            .drop(1)
+            .distinctUntilChanged()
+            .collect {
+                sqlCacheLifecycle.clearAll()
+                imageLoader.memoryCache?.clear()
+            }
+    }
+
     val windowSizeClass = LocalWindowSizeClass.current
     val layoutProfile = LocalLayoutProfile.current
     val inputProfile = LocalInputProfile.current
@@ -833,10 +881,11 @@ private fun AppShell(
         }
     }
     // 收藏页 Holder：与 searchHolder 同策略（根标签 Holder 上提壳层 appScope，切标签不销毁），
-    // 依赖活动服务器；服务器切换时 activeServer?.id 变化触发重建（ADR-0037）。收藏页无分类偏好依赖，
-    // 故不注入 categoryPreferenceRepo。展示样式经 settingsStore 读写持久化。
+    // 依赖活动服务器；服务器切换时 activeServer?.id 变化触发重建（ADR-0037）。收藏结果需按媒体库分类偏好过滤，
+    // 与 SearchStateHolder 一致注入 categoryPreferenceRepo；展示样式经 settingsStore 读写持久化。
     val favoritesHolder = remember(
         mediaRepo,
+        libraryCategoryPreferenceRepo,
         settingsStore,
         dataChangeBus,
         activeServer?.id,
@@ -848,6 +897,7 @@ private fun AppShell(
                 serverId = server.id,
                 scope = favoritesPageScope,
                 dataChangeBus = dataChangeBus,
+                categoryPreferenceRepo = libraryCategoryPreferenceRepo,
                 readSetting = settingsStore::readString,
                 writeSetting = settingsStore::writeString,
             )
@@ -1709,6 +1759,7 @@ private fun AppShell(
                                 onNavigateToInteraction = { nav.navigateTo(AppRoute.PlayerInteractionSettings) },
                                 onNavigateToDanmaku = { nav.navigateTo(AppRoute.DanmakuSettings) },
                                 onNavigateToAggregation = { nav.navigateTo(AppRoute.AggregationSettings) },
+                                onNavigateToMediaLibrary = { nav.navigateTo(AppRoute.MediaLibrarySettings) },
                                 // 播放器子页当前仅桌面提供：页内两个分组（播放后端、播放缓存）
                                 // 都只对桌面的 MediaMP 后端有意义，Android/TV 上会是一个空页。
                                 // 待 MediaMP 全平台 mpv 内核接入后改为双端提供。
@@ -1775,6 +1826,23 @@ private fun AppShell(
                         ) { backAwarePadding ->
                             Box(Modifier.fillMaxSize().padding(backAwarePadding)) {
                                 AggregationSettingsRoute(holder)
+                            }
+                        }
+                    }
+                    entry<AppRoute.MediaLibrarySettings> {
+                        val holder = nav.entryHolder(AppRoute.MediaLibrarySettings) { scope ->
+                            MediaLibrarySettingsStateHolder(settingsRepository, scope)
+                        }
+                        PageBackAction(
+                            backLabel = AppRoute.MediaLibrarySettings.backLabel(strings) ?: strings.back,
+                            onBack = { nav.goBack() },
+                            layout = navigationLayout,
+                            contentPadding = padding,
+                            contentTopInset = windowContentTopPadding,
+                            title = subPageTitleMediaLibrary(),
+                        ) { backAwarePadding ->
+                            Box(Modifier.fillMaxSize().padding(backAwarePadding)) {
+                                MediaLibrarySettingsRoute(holder)
                             }
                         }
                     }
@@ -2013,11 +2081,9 @@ private fun AppShell(
                 // NavDisplay 自身横向滑动动画驱动。活动标签为 null = Splash 前置态。tabSaveableStateHolder 按标签
                 // 保存离屏子树 rememberSaveable（含 NavDisplay 内建 SaveableStateHolder 持有的条目滚动/翻页位置），
                 // 叠加 appScope/entryHolder 存活的数据 Holder = 切走再切回「数据 + 界面位置」全保留（ADR-0033 D2）。
-                AnimatedContent(
-                    targetState = activeTab,
+                tabTransition.AnimatedContent(
                     transitionSpec = { fadeIn(tween()) togetherWith fadeOut(tween()) },
                     modifier = Modifier.fillMaxSize(),
-                    label = "tab-switch",
                 ) { tab ->
                     if (tab == null) {
                         SplashContent()
@@ -2642,6 +2708,11 @@ private fun subPageTitleAggregation(): String = when (AppLanguageSettings.locked
     else -> "Aggregation & preference"
 }
 
+private fun subPageTitleMediaLibrary(): String = when (AppLanguageSettings.lockedDisplayLanguage) {
+    AppDisplayLanguage.SimplifiedChinese -> "媒体库"
+    else -> "Media library"
+}
+
 private fun subPageTitleDiagnostics(): String = when (AppLanguageSettings.lockedDisplayLanguage) {
     AppDisplayLanguage.SimplifiedChinese -> "诊断信息"
     else -> "Diagnostics"
@@ -2698,6 +2769,7 @@ private fun AppRoute.backLabel(strings: AppShellStrings): String? = when (this) 
     is AppRoute.Diagnostics -> "返回设置"
     is AppRoute.AppearanceSettings -> "返回设置"
     is AppRoute.AggregationSettings -> strings.backToSettings
+    is AppRoute.MediaLibrarySettings -> strings.backToSettings
     is AppRoute.PlayerInteractionSettings -> strings.backToSettings
     is AppRoute.PlayerBackendSettings -> strings.backToSettings
     is AppRoute.DanmakuSettings -> strings.backToSettings

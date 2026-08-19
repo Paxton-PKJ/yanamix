@@ -10,6 +10,7 @@ import me.paxton.yanamix.domain.settings.CrossServerHdrType
 import me.paxton.yanamix.domain.settings.CrossServerRecommendationMode
 import me.paxton.yanamix.domain.settings.CrossServerRecommendationPreferences
 import me.paxton.yanamix.domain.settings.CrossServerRecommendationPreset
+import me.paxton.yanamix.domain.settings.MediaImageQuality
 import me.paxton.yanamix.domain.settings.ThemeMode
 import me.paxton.yanamix.domain.settings.ThemePalette
 import me.paxton.yanamix.platform.api.storage.SettingsStore
@@ -100,6 +101,26 @@ class SettingsRepositoryTest {
 
         assertEquals(true, repository.amoledBlack.value)
         assertEquals(true, store.readBoolean(SettingsRepository.KeyAmoledBlack))
+    }
+
+    @Test
+    fun mediaImageQualityDefaultsToMediumWhenNoKey() = runTest {
+        val store = MemorySettingsStore()
+        val repository = SettingsRepository(store, CoroutineScope(UnconfinedTestDispatcher(testScheduler)))
+
+        assertEquals(MediaImageQuality.Medium, repository.mediaImageQuality.value)
+        assertNull(store.readString(SettingsRepository.KeyMediaImageQuality))
+    }
+
+    @Test
+    fun setMediaImageQualityPersistsAndUpdatesFlow() = runTest {
+        val store = MemorySettingsStore()
+        val repository = SettingsRepository(store, CoroutineScope(UnconfinedTestDispatcher(testScheduler)))
+
+        repository.setMediaImageQuality(MediaImageQuality.High)
+
+        assertEquals(MediaImageQuality.High, repository.mediaImageQuality.value)
+        assertEquals("High", store.readString(SettingsRepository.KeyMediaImageQuality))
     }
 
     @Test

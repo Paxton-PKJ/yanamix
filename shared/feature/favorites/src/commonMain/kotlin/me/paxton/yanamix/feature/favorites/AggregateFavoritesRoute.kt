@@ -105,7 +105,8 @@ fun AggregateFavoritesRoute(
  * - 每个标签经 [AggregateContentUseCase.favorites] 向各参与聚合服务器扇出，按服务器分区返回。
  * - 分区数即参与聚合服务器数：0 → 空态提示去「聚合服务器管理」标记服务器；1 → 单服务器回退提示
  *   （[UiState.Content.singleServerFallback]，显式暴露、非静默降级，ADR-0042 §3）；≥2 → 正常聚合。
- * - 订阅 [DataChangeBus]：收藏 / 已看变更都会改变收藏集合成员或已看角标，命中即标记所有已加载标签为脏，
+ * - 订阅 [DataChangeBus]：收藏 / 已看 / 媒体库分类偏好变更会影响集合成员、已看角标或可见性，
+ *   命中即标记所有已加载标签为脏，
  *   当前可见标签在 [onVisible] 时重读，其余标签在下次 [selectTab] 切换时重读（对齐单服务器收藏页 ADR-0041）。
  *   播放进度变更不改变收藏集合成员，也不改变已看布尔，不标脏。
  */
@@ -212,6 +213,7 @@ class AggregateFavoritesStateHolder(
                 val relevant = when (event) {
                     is DataChangeEvent.FavoriteChanged,
                     is DataChangeEvent.WatchedChanged,
+                    is DataChangeEvent.LibraryCategoryPreferenceChanged,
                     -> true
                     // 播放进度变更不改变收藏集合成员，也不改变已看布尔，聚合收藏无需重读。
                     is DataChangeEvent.PlaybackProgressChanged -> false
@@ -651,7 +653,7 @@ private fun PosterRail(
 }
 
 /**
- * 收藏「集」横向 rail：集卡改用媒体库继续观看卡样式（16:9 图 + 进度条 + 剩余时长角标 + 高亮缩放，
+ * 收藏「集」横向 rail：集卡改用媒体库继续观看卡样式（16:9 图 + 悬浮进度条 + 两处时长文本 + 高亮缩放，
  * 复用 [ContinueWatchingCard]），但**主副标题内容不变**——仍取集卡自身的
  * [MediaItem.episodeMainTitle]（剧名回退集名）/ [MediaItem.episodeSubtitle]（SxEx · 集标题），
  * 通过对继续观看展示模型 `copy` 覆写 title/subtitle 实现（ADR-0030 / ADR-0042；见 stage-8 v1.139，
@@ -682,12 +684,10 @@ private fun EpisodeRail(
                 val item = (result as? SearchResult.Media)?.item
                 val episodeRef = item?.ref
                 val seriesRef = item?.seriesRef
-                // 复用继续观看展示模型的进度 / 图片逻辑，但覆写标题保持收藏「集」原文案；
-                // 收藏不显示剩余时间（remainingLabel 置空即隐藏角标，进度条仍保留）。
+                // 复用继续观看展示模型的进度 / 图片 / 时长文本逻辑，但覆写标题保持收藏「集」原文案。
                 val display = item?.toWatchHistoryCardDisplay()?.copy(
                     title = item.episodeMainTitle(),
                     subtitle = item.episodeSubtitle(),
-                    remainingLabel = null,
                 )
                 YanamixHighlightableCard(
                     onClick = {

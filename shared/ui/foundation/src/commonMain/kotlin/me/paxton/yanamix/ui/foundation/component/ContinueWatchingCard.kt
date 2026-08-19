@@ -3,8 +3,11 @@ package me.paxton.yanamix.ui.foundation.component
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -18,6 +21,10 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.style.TextAlign
@@ -30,7 +37,7 @@ import me.paxton.yanamix.ui.foundation.media.WatchHistoryCardDisplay
 import me.paxton.yanamix.ui.foundation.media.watchHistoryImageUrl
 import me.paxton.yanamix.ui.foundation.theme.continueWatchingCardImageHeight
 import me.paxton.yanamix.ui.foundation.theme.continueWatchingCardWidth
-import me.paxton.yanamix.ui.foundation.theme.cornerRadiusM
+import me.paxton.yanamix.ui.foundation.theme.spacingS
 import me.paxton.yanamix.ui.foundation.theme.spacingXS
 
 /**
@@ -62,12 +69,20 @@ fun ContinueWatchingCard(
     Column(
         modifier = Modifier.width(width),
     ) {
+        val cardShape = MaterialTheme.shapes.medium
         Box(
+            // 悬浮缩放 + 圆角 clip 同 graphicsLayer + Offscreen 合成：圆角以带抗锯齿 alpha 蒙版合成，
+            // 消除缩放图层内圆角边缘锯齿（与 MediaPoster / 详情页 hero 一致）。
             modifier = Modifier
                 .fillMaxWidth()
                 .height(imageHeight)
-                .graphicsLayer(scaleX = imageScale, scaleY = imageScale)
-                .clip(MaterialTheme.shapes.medium)
+                .graphicsLayer {
+                    scaleX = imageScale
+                    scaleY = imageScale
+                    shape = cardShape
+                    clip = true
+                    compositingStrategy = CompositingStrategy.Offscreen
+                }
                 .background(MaterialTheme.colorScheme.surfaceVariant),
         ) {
             if (imageUrl != null) {
@@ -86,31 +101,59 @@ fun ContinueWatchingCard(
                     onImageSuccess()
                 }
             }
-            display.remainingLabel?.let { label ->
-                Text(
-                    text = label,
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.inverseOnSurface,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier
-                        .align(Alignment.BottomEnd)
-                        .padding(end = spacingXS, bottom = spacingXS + 3.dp)
-                        .background(
-                            color = MaterialTheme.colorScheme.inverseSurface.copy(alpha = 0.86f),
-                            shape = RoundedCornerShape(cornerRadiusM),
-                        )
-                        .padding(horizontal = spacingXS, vertical = 1.dp),
-                )
-            }
+            // 底部悬浮进度区（左/右/下留白不贴边）：上排左「已观看/总时长」、右「剩余」纯文本（时:分，无背景），
+            // 下方为四角圆润的悬浮进度条。仅在有播放进度时出现；收藏页覆写标签为 null 后仅剩进度条。
             display.progressFraction?.let { fraction ->
-                Box(
+                Column(
                     modifier = Modifier
-                        .align(Alignment.BottomStart)
-                        .fillMaxWidth(fraction)
-                        .height(3.dp)
-                        .background(MaterialTheme.colorScheme.primary),
-                )
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .padding(horizontal = spacingS, vertical = spacingS),
+                ) {
+                    if (display.progressTimeLabel != null || display.remainingLabel != null) {
+                        // 时长文本浮于图片之上、无背景：加较明显字体阴影提升在浅色/杂乱图片上的可读性。
+                        val timeLabelShadow = Shadow(
+                            color = Color.Black.copy(alpha = 0.85f),
+                            offset = Offset(0f, 2f),
+                            blurRadius = 6f,
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Text(
+                                text = display.progressTimeLabel ?: "",
+                                style = MaterialTheme.typography.labelMedium.copy(shadow = timeLabelShadow),
+                                color = Color.White,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                text = display.remainingLabel ?: "",
+                                style = MaterialTheme.typography.labelMedium.copy(shadow = timeLabelShadow),
+                                color = Color.White,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        Spacer(modifier = Modifier.height(spacingXS))
+                    }
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(4.dp)
+                            .clip(RoundedCornerShape(percent = 50))
+                            .background(Color.White.copy(alpha = 0.32f)),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth(fraction)
+                                .height(4.dp)
+                                .clip(RoundedCornerShape(percent = 50))
+                                .background(MaterialTheme.colorScheme.primary),
+                        )
+                    }
+                }
             }
         }
         Text(
@@ -121,16 +164,16 @@ fun ContinueWatchingCard(
             textAlign = TextAlign.Center,
             modifier = Modifier.padding(top = spacingXS).fillMaxWidth(),
         )
-        display.subtitle?.let { subtitle ->
-            Text(
-                text = subtitle,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                textAlign = TextAlign.Center,
-                modifier = Modifier.fillMaxWidth(),
-            )
-        }
+        // 副标题行始终占位（以「有副标题」为准）：无副标题时渲染等高空行，
+        // 使卡片与外层高亮底板在有/无副标题时高度一致，避免同一 rail 内电影卡与剧集卡底板范围不齐。
+        Text(
+            text = display.subtitle ?: " ",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            textAlign = TextAlign.Center,
+            modifier = Modifier.fillMaxWidth(),
+        )
     }
 }

@@ -3,6 +3,7 @@ package me.paxton.yanamix.ui.foundation.media
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.time.Duration.Companion.minutes
+import kotlin.time.Duration.Companion.seconds
 import me.paxton.yanamix.domain.id.MediaId
 import me.paxton.yanamix.domain.id.MediaRef
 import me.paxton.yanamix.domain.id.ServerId
@@ -37,7 +38,8 @@ class WatchHistoryCardDisplayTest {
         assertEquals("Example Series", display.title)
         assertEquals("S01 · E02 Pilot", display.subtitle)
         assertEquals(10f / 45f, display.progressFraction)
-        assertEquals("剩余 35分钟", display.remainingLabel)
+        assertEquals("10:00 / 45:00", display.progressTimeLabel)
+        assertEquals("35:00", display.remainingLabel)
     }
 
     @Test
@@ -72,7 +74,25 @@ class WatchHistoryCardDisplayTest {
         assertEquals("Example Movie", display.title)
         assertEquals(null, display.subtitle)
         assertEquals(0.75f, display.progressFraction)
-        assertEquals("剩余 25分钟", display.remainingLabel)
+        assertEquals("75:00 / 100:00", display.progressTimeLabel)
+        assertEquals("25:00", display.remainingLabel)
+    }
+
+    @Test
+    fun minuteSecondLabelsPadBothMinutesAndSeconds() {
+        val item = MediaItem(
+            ref = MediaRef(serverId, MediaId("movie-2")),
+            title = "Short Clip",
+            type = MediaType.Movie,
+            runtime = 5.minutes,
+            watchedState = watchedState("movie-2", 65.seconds, 5.minutes),
+        )
+
+        val display = item.toWatchHistoryCardDisplay(AppDisplayLanguage.SimplifiedChinese)
+
+        // 位置 65s = 01:05，总时长 5min = 05:00，剩余 235s = 03:55；分、秒均补两位。
+        assertEquals("01:05 / 05:00", display.progressTimeLabel)
+        assertEquals("03:55", display.remainingLabel)
     }
 
     private fun watchedState(

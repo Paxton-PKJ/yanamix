@@ -48,6 +48,8 @@ library list、entity image kinds、query membership 和 metadata 在 transactio
 
 `0.dp` preload、constrained 画质复用、`Size.ORIGINAL` hero、512MiB/25% capacity 与 loader dispose 先取得 Android/Desktop 测试或运行证据；只有确认问题后才修改，并优先使用真实 destination/platform API 约束。
 
+> **更新（2026-08-02，见 ADR-0030 v1.10）**：其中 **constrained 画质复用** 一项已取得真实 Desktop 运行证据并据此修改——约束图请求原图后 Coil 解码期低质量降采样导致常态发糊。现改为「服务端缩略图 URL（`MaxWidth/MaxHeight/Quality`，按图片类型固定 2× 显示框）+ 绘制期 `Size.ORIGINAL` 解码 + `FilterQuality.Medium` 高质量缩小」，并让约束/预热路径统一 ORIGINAL 解码以产出同尺寸位图（配合本 ADR 第 5 条的 decodeClass，缓解「尺寸无关 memory key + 先解码者定尺寸」的跨尺寸复用问题）。`MediaImage` 新增 `fullSizeUrl` 供 hero 取原图，`CachedMediaImage` 新增 `full_size_url` 列（`ALTER TABLE` 迁移，符合本 ADR 第 4 条安全迁移）。详见 ADR-0030 v1.10。`0.dp` preload、`Size.ORIGINAL` hero residency、512MiB/25% capacity 仍维持原门禁。
+
 ### 6. app composition 统一拥有 image cache operations
 
 现有 app-owned ImageLoader 边界统一提供 memory clear、disk clear、failure reset、必要的 scoped invalidation、可解释 size components，以及 Coil API 明确要求时的 dispose。无生产引用且名不副实的 `PerServerDiskCacheManager`/`ImageCacheManager` 在最小方案中删除、重命名或替换，不新增全局 scheduler。
@@ -77,5 +79,5 @@ Implemented on `refactor/cache-image-loading-audit`（2026-07-11）。SQL cache 
 - **Passed — icon tests**：metadata failure rollback、完整 pack tree 删除、unreferenced/mixed generation cleanup、路径越界拒绝、HTTP cancellation。
 - **Passed — automated platform gate**：affected Desktop tests、Android main compile、Desktop main compile。
 - **Passed — SQLDelight Gradle migration verification**：Gradle process-isolation worker 的 `java.library.path` 不继承调用 shell 的 PATH/JVM temp options，sqlite-jdbc 首次向 `C:\WINDOWS` 提取 native DLL 会记录 `AccessDeniedException`。从实际 `sqlite-jdbc-3.45.2.0.jar` 提取同版本 `Windows/x86_64/sqlitejdbc.dll` 到 worker 工作目录 `%USERPROFILE%\.gradle\workers` 后，xerial 的 `System.loadLibrary` fallback 加载同版本 DLL，`:shared:data:verifySqlDelightMigration --rerun-tasks --no-configuration-cache` 完成 schema comparison 并 `BUILD SUCCESSFUL`。
-- **Unavailable — real runtime matrix / H-01–H-04**：本会话没有真实 Android/Desktop app runtime，因此 cold/memory/disk hit、滚动、hero、切用户、断网恢复、clear/reload、`0.dp` preload、constrained quality、`Size.ORIGINAL` residency 与 512 MiB/25% 实际行为均未执行。
+- **Unavailable — real runtime matrix / H-01–H-04**：本会话没有真实 Android/Desktop app runtime，因此 cold/memory/disk hit、滚动、hero、切用户、断网恢复、clear/reload、`0.dp` preload、`Size.ORIGINAL` residency 与 512 MiB/25% 实际行为均未执行。**（2026-08-02 更新：`constrained quality` 一项此后已在真实 Desktop 运行验证——发糊复现、服务端缩略图 + 绘制期高质量缩小修复有效、hero 未回退；见 ADR-0030 v1.10。其余项仍未执行。）**
 - 文档：Stage 8 v1.147、fix report、Stage 8 follow-up 与 backend code-spec 已同步。

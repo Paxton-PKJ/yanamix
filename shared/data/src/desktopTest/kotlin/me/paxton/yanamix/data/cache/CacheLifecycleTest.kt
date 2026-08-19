@@ -106,7 +106,7 @@ class CacheLifecycleTest {
             serverId, userId, "media-$suffix", "Title", "Movie", "library-$suffix", null,
             null, null, null, null, null, null, null, null, 1L,
         )
-        cache.cachedMediaImageQueries.insertOrReplace(serverId, userId, "media-$suffix", "https://example.test/$suffix", "Primary")
+        cache.cachedMediaImageQueries.insertOrReplace(serverId, userId, "media-$suffix", "https://example.test/$suffix", "https://example.test/$suffix", "Primary")
         cache.cachedQueryResultQueries.insertOrReplace("query:$suffix", "media-$suffix", serverId, userId, 0L)
         cache.cacheMetadataQueries.upsert("query:$suffix", serverId, userId, 1L)
         cache.itemLibraryAttributionQueries.insertOrReplace(serverId, userId, "media-$suffix", "library-$suffix", 1L)

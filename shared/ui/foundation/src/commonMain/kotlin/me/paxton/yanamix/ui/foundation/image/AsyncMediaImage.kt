@@ -23,6 +23,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.DefaultAlpha
+import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.style.TextAlign
 import coil3.Image
@@ -155,7 +156,9 @@ fun AsyncMediaImage(
     if (cached != null) {
         if (!preload) {
             val painter = remember(cached.image, platformContext) {
-                cached.image.asPainter(platformContext)
+                // 服务端缩略图/原图统一按 Size.ORIGINAL 解码，绘制期由 Skia 以 Medium 滤波高质量缩小到
+                // 显示框（复刻 hero 锐利配方，避免解码期低质量降采样发糊）。见 ADR-0030/0045。
+                cached.image.asPainter(platformContext, filterQuality = FilterQuality.Medium)
             }
             Image(
                 painter = painter,
@@ -237,6 +240,9 @@ fun AsyncMediaImage(
             modifier = modifier,
             contentScale = contentScale,
             alignment = alignment,
+            // 高质量绘制期缩放：约束图源现为服务端 ~2× 缩略图，按 ORIGINAL 解码后由 Skia 在绘制期缩小到
+            // 显示框。Medium（三线性/mipmap）在真实 2×→1× 缩小时比默认 Low 更平滑锐利（见 ADR-0030/0045）。
+            filterQuality = FilterQuality.Medium,
             onSuccess = {
                 failedRegistry.markSuccess(failureKey)
                 onSuccess()
@@ -332,10 +338,12 @@ internal fun buildYanamixImageRequest(
         }
     }
     .apply {
-        when {
-            identity.decodeClass == ImageDecodeClass.Full -> size(Size.ORIGINAL)
-            widthPx != null && heightPx != null -> size(widthPx, heightPx)
-        }
+        // 统一按 Size.ORIGINAL 解码：约束图的 url 已是服务端按类型限尺寸的缩略图（~2× 显示框，见
+        // EmbyMediaMapper.imageUrl），体积小；按原生尺寸解码后交给绘制期 GPU 高质量缩小（FilterQuality.Medium），
+        // 复刻 hero 的锐利路径，避免 Coil 解码期低质量降采样导致发糊。这也让预热与在屏路径产出同尺寸位图，
+        // 消除「尺寸无关缓存 key + 先解码者定尺寸」的旧污染问题（见 ADR-0030/0045）。widthPx/heightPx 保留
+        // 兼容签名，但不再驱动解码尺寸。
+        size(Size.ORIGINAL)
     }
     .apply {
         if (transitionPolicy == ImageTransitionPolicy.Standard) {

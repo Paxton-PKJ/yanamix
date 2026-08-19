@@ -62,7 +62,8 @@ class SettingsScreenDesktopTest {
             ).getUnclippedBoundsInRoot()
         }
 
-        assertEquals(10, iconBounds.size)
+        // 13：SettingsHomeEntry 全部入口数（含本次新增的 MediaLibrary，见 ADR-0030 v1.10 图片质量档位）。
+        assertEquals(SettingsHomeEntry.entries.size, iconBounds.size)
         iconBounds.forEach { bounds ->
             assertEquals(24.dp, bounds.right - bounds.left)
             assertEquals(24.dp, bounds.bottom - bounds.top)

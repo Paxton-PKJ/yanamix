@@ -123,6 +123,7 @@ import me.paxton.yanamix.ui.foundation.component.ServerLogo
 import me.paxton.yanamix.ui.foundation.component.YanamixActionSurface
 import me.paxton.yanamix.ui.foundation.component.YanamixHighlightableCard
 import me.paxton.yanamix.ui.foundation.component.LocalCardHighlighted
+import me.paxton.yanamix.ui.foundation.component.navigationOverlaySurface
 import me.paxton.yanamix.ui.foundation.component.serverCardIconSource
 import me.paxton.yanamix.ui.foundation.component.YanamixIconButton
 import me.paxton.yanamix.ui.foundation.component.YanamixMediaRail
@@ -618,12 +619,14 @@ private fun ServerBadge(
     val strings = libraryCategoryEntryStrings()
     Row(
         verticalAlignment = Alignment.CenterVertically,
-        // 胶囊背景采用 surfaceContainerHigh（较页面背景 surface 更高一档色调抬升），
-        // 与页面背景形成区分（用户显式要求「胶囊背景色应当与页面背景色不同」）。
+        // 胶囊悬浮在推荐区 hero 封面大图 / 整窗毛玻璃背景之上，而非页面纯色背景之上。
+        // 背景跟随侧边栏呈现（navigationOverlaySurface，与侧边栏共用同一 frosted 上下文与 sidebarScrimAlpha）：
+        // - 非毛玻璃：不透明 surfaceContainerHigh（较页面背景抬升一档、可区分，守住「胶囊背景与页面背景不同」）。
+        // - 毛玻璃：底色淡出为透明 + 叠 background 磨砂遮罩，与侧边栏同一玻璃质感、随进出毛玻璃同拍缓动。
+        // 动态取色时基色随主题染色、随明暗自适应；四种开关组合下都与侧边栏保持一致，不各自漂移。
         modifier = modifier
             .widthIn(max = 280.dp)
-            .clip(CircleShape)
-            .background(MaterialTheme.colorScheme.surfaceContainerHigh),
+            .navigationOverlaySurface(shape = CircleShape),
     ) {
         // 左分区：logo + 服务器名，点击打开分类管理。weight(fill=false) 使其在触达胶囊上限时
         // 收缩并让服务器名省略，同时把右分区（分隔线 + 刷新按钮）留在固定宽度。
@@ -1505,9 +1508,10 @@ private fun RecommendationPageBackground(
     onPrimaryImageLoaded: ((Image) -> Unit)?,
 ) {
     // 与整页毛玻璃 [recommendationPageBackdropUrl] 同源优先级；Primary 无 backdrop/thumb 时另走模糊+居中海报分支。
-    val backdropUrl = media.images.firstOrNull { it.kind == MediaImageKind.Backdrop }?.url
-    val thumbUrl = media.images.firstOrNull { it.kind == MediaImageKind.Thumbnail }?.url
-    val primaryUrl = media.images.firstOrNull { it.kind == MediaImageKind.Primary }?.url
+    // hero 全幅大图用 fullSizeUrl（原图），由 AsyncMediaImage fullSize=true 走 ORIGINAL 解码 + 绘制期高质量缩小。
+    val backdropUrl = media.images.firstOrNull { it.kind == MediaImageKind.Backdrop }?.fullSizeUrl
+    val thumbUrl = media.images.firstOrNull { it.kind == MediaImageKind.Thumbnail }?.fullSizeUrl
+    val primaryUrl = media.images.firstOrNull { it.kind == MediaImageKind.Primary }?.fullSizeUrl
 
     // 不透明占位底：页背景恒为不透明 surfaceVariant（与 AsyncMediaImage 内部 ImagePlaceholder 同色），
     // 亮色模式下即「浅色占位」。图片未加载 / 未允许加载 / 成功后 alpha 由 0 淡入期间，避免入场层半透明
@@ -1602,8 +1606,8 @@ private fun RecommendationPageContent(
     onLogoImageTerminal: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val logoUrl = media.images.firstOrNull { it.kind == MediaImageKind.Logo }?.url
-    val lightLogoUrl = media.images.firstOrNull { it.kind == MediaImageKind.LogoLight }?.url
+    val logoUrl = media.images.firstOrNull { it.kind == MediaImageKind.Logo }?.fullSizeUrl
+    val lightLogoUrl = media.images.firstOrNull { it.kind == MediaImageKind.LogoLight }?.fullSizeUrl
     val resolvedLogoUrl = if (useLightLogo) (lightLogoUrl ?: logoUrl) else (logoUrl ?: lightLogoUrl)
     val logoBounds = recommendationLogoBounds(heroWidth = heroWidth, heroHeight = heroHeight)
     val metaText = recommendationMetaLine(media, AppLanguageSettings.lockedDisplayLanguage)
@@ -1825,12 +1829,13 @@ private fun recommendationSlotUrl(
     preferLightLogo: Boolean,
 ): String? = when (role) {
     RecommendationPreloadImageRole.Background ->
-        media.images.firstOrNull { it.kind == MediaImageKind.Backdrop }?.url
-            ?: media.images.firstOrNull { it.kind == MediaImageKind.Thumbnail }?.url
-            ?: media.images.firstOrNull { it.kind == MediaImageKind.Primary }?.url
+        // 与 hero 渲染同为 fullSize（原图）消费，用 fullSizeUrl 保证预热与 hero 命中同一缓存键。
+        media.images.firstOrNull { it.kind == MediaImageKind.Backdrop }?.fullSizeUrl
+            ?: media.images.firstOrNull { it.kind == MediaImageKind.Thumbnail }?.fullSizeUrl
+            ?: media.images.firstOrNull { it.kind == MediaImageKind.Primary }?.fullSizeUrl
     RecommendationPreloadImageRole.Logo -> {
-        val logo = media.images.firstOrNull { it.kind == MediaImageKind.Logo }?.url
-        val light = media.images.firstOrNull { it.kind == MediaImageKind.LogoLight }?.url
+        val logo = media.images.firstOrNull { it.kind == MediaImageKind.Logo }?.fullSizeUrl
+        val light = media.images.firstOrNull { it.kind == MediaImageKind.LogoLight }?.fullSizeUrl
         if (preferLightLogo) (light ?: logo) else (logo ?: light)
     }
 }
@@ -2577,9 +2582,9 @@ internal fun recommendationBackgroundParallaxTranslationY(
  * 与 [RecommendationPageBackground] 一致，保证整页背景与当前推荐页同图。
  */
 internal fun recommendationPageBackdropUrl(media: MediaItem): String? =
-    media.images.firstOrNull { it.kind == MediaImageKind.Backdrop }?.url
-        ?: media.images.firstOrNull { it.kind == MediaImageKind.Thumbnail }?.url
-        ?: media.images.firstOrNull { it.kind == MediaImageKind.Primary }?.url
+    media.images.firstOrNull { it.kind == MediaImageKind.Backdrop }?.fullSizeUrl
+        ?: media.images.firstOrNull { it.kind == MediaImageKind.Thumbnail }?.fullSizeUrl
+        ?: media.images.firstOrNull { it.kind == MediaImageKind.Primary }?.fullSizeUrl
 
 
 private fun mediaRailUnitKey(libraryId: String): String = "library-media:$libraryId"

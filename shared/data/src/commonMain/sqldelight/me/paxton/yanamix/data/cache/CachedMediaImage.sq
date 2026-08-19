@@ -3,6 +3,9 @@ CREATE TABLE CachedMediaImage (
     user_id TEXT NOT NULL,
     media_id TEXT NOT NULL,
     url TEXT NOT NULL,
+    -- 原图 URL（无服务端 MaxWidth/MaxHeight 尺寸参数）：hero/全幅大图消费点用此列取原图，
+    -- 约束卡片用 url（服务端缩略图）。可空以兼容旧行迁移；为空时读取回退到 url（见 CacheMappers.toDomain）。
+    full_size_url TEXT,
     kind TEXT NOT NULL,
     PRIMARY KEY (server_id, user_id, media_id, kind)
 );
@@ -11,8 +14,8 @@ selectByMediaIds:
 SELECT * FROM CachedMediaImage WHERE server_id = ? AND user_id = ? AND media_id IN ?;
 
 insertOrReplace:
-INSERT OR REPLACE INTO CachedMediaImage (server_id, user_id, media_id, url, kind)
-VALUES (?, ?, ?, ?, ?);
+INSERT OR REPLACE INTO CachedMediaImage (server_id, user_id, media_id, url, full_size_url, kind)
+VALUES (?, ?, ?, ?, ?, ?);
 
 deleteByMediaIds:
 DELETE FROM CachedMediaImage WHERE server_id = ? AND user_id = ? AND media_id IN ?;

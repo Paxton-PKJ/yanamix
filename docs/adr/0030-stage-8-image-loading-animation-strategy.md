@@ -127,6 +127,34 @@ v1.7 中“仅准备方向相邻的一条 MediaRow 首屏、后续 Rail 排除�
 - speculative failure 显式结束本轮单元且不阻塞后续工作、不消耗 visible failure budget；不得伪造成 ready/success。
 - 推荐页继续保留 v1.5 cache-only probe、顺序 network miss、v1.6 keyed sibling 与 `PendingWhenVisible` 行为。
 
+### v1.10 服务端缩略图 + 绘制期高质量缩小（约束图清晰度修复）
+
+v1.0–v1.9 只解决「是否播动画/是否反复进加载态」，未处理**约束图清晰度**。真机（Desktop/Skia）证据显示：媒体库网格海报等约束卡片常态发糊，而 hero 大图（`fullSize=true` → `Size.ORIGINAL`）清晰。
+
+根因（运行时诊断确证，非推测）：
+
+- 约束图此前请求**原图**（`imageUrl` 只拼 `Tag`，无尺寸参数），Coil 在**解码期**把原图降采样到显示框像素。Desktop/Skia 解码期降采样质量低，产出的位图本身就软；之后 1:1 绘制无补救机会。
+- 对照 hero：`Size.ORIGINAL` 全分辨率解码 → 交给 Skia 在**绘制期** GPU 高质量缩小 → 锐利。差别在「降采样发生在解码期（软）还是绘制期（锐）」，不在缩放比。
+- 诊断数据：网格 `Constrained bitmap=140×210 = box scale=1.0` 却糊；hero `Full bitmap=3840×2160 box=1352×933 scale=2.84` 却锐利。
+- 曾试 `fullSize=true` 于网格：既未变锐利又极卡——对每张小卡解码整张原图（内存/CPU 爆炸），且一步大比例缩小仍走低质量绘制滤波。证明瓶颈是「解码期低质量降采样」，非位图分辨率不足。
+
+对应参考应用（其它 Emby 客户端）清晰的原因：它们请求**服务端缩略图**（Emby 官方 API 支持 `MaxWidth/MaxHeight/Quality`，见本地 `docs/external/emby-sdk/.../openapi_v2_noversion.json` 的 `GET /Items/{Id}/Images/{Type}`），而非拉原图客户端降采样。
+
+决策：
+
+- **图片双 URL**：`MediaImage` 新增 `fullSizeUrl`（原图，无尺寸参数）。`url` 改为服务端按图片类型限尺寸的缩略图（`MaxWidth/MaxHeight` + `Quality=90`），供约束卡片使用；`fullSizeUrl` 供 hero/全幅大图/离屏预热使用。二者互不干扰，从源头消除「同一 kind 同一 URL 被 Full 与 Constrained 共用」的冲突。
+- **服务端尺寸档位（数据源层注入）**：`EmbyMediaMapper.imageUrl` 按 `MediaImageKind` 固定 2× 最大约束显示框（给高 DPI / 悬浮 1.06× 放大留余量）：Primary 280×420、Backdrop/Thumbnail 560×316、Banner 720×180、Logo/LogoLight 不限（原图）；章节图 560×316。数值依据见各处代码注释。
+- **绘制期高质量缩小**：`buildYanamixImageRequest` 约束图统一按 `Size.ORIGINAL` 解码（源已是服务端小缩略图，开销低），`AsyncMediaImage` 两条渲染路径（内存命中 `asPainter` / `SubcomposeAsyncImage`）均设 `FilterQuality.Medium`，复刻 hero 锐利配方。统一 ORIGINAL 解码也让预热与在屏路径产出同尺寸位图，消除「尺寸无关 memory key + 先解码者定尺寸」的旧污染（见 ADR-0045）。
+- **hero 消费点改用 `fullSizeUrl`**：详情页/库首页 hero backdrop/primary、hero logo、整页毛玻璃背景、推荐离屏预热共 7 处，改读 `fullSizeUrl` 取原图，保证 hero 不被缩略图尺寸上限限制。
+- **持久化双 URL**：`CachedMediaImage` 表新增 `full_size_url` 列（`ALTER TABLE ADD COLUMN` 迁移，旧行读取回退 `url`），避免重启后从磁盘缓存恢复时 hero 退化成缩略图。
+- **缓存失效**：`libraries`/`latest`/`browse` 列表缓存 key 版本递增（v3/v10/v7），使旧的无尺寸 URL 行立即失效重拉，升级后首次进库即带新双 URL，而非等 12h TTL。
+
+约束图悬浮锯齿（独立小问题）：悬浮 `graphicsLayer(scaleX/Y=1.06)` 缩放整卡时，圆角 `clip` 若在缩放图层内会丢失边缘抗锯齿。统一改为把缩放 + 圆角 clip 合并进同一 `graphicsLayer{}` 并启用 `CompositingStrategy.Offscreen`（圆角以带抗锯齿 alpha 蒙版合成），与详情页 hero 既有做法一致；仅悬浮态一次离屏合成开销，常态不受影响。覆盖 `MediaPoster`/`ContinueWatchingCard`/详情页季集演员章节卡/收藏·浏览·搜索横版卡。
+
+范围约束：`Logo/LogoLight` 与所有 `fullSize=true` 消费点仍取原图，不受服务端限尺寸影响。本修订不改变动画判定、预热调度、失败退避等既有策略。
+
+**用户可选质量档位（v1.11）**：尺寸档位已做成用户设置「媒体图片质量（高/中/低）」，见 domain `MediaImageQuality`（High 2× / Medium 1.5× / Low 1×，相对各图片类型的基准显示框）。设置页新增「媒体库」子页承载三档单选选择器；`SettingsRepository.mediaImageQuality` 持久化（key `media_image_quality`，默认 Medium）。数据源层经 domain 抽象 `ImageSizeTierProvider`（app 组装层用 `SettingsRepository` 实现后注入 Koin，datasource 只依赖抽象、不依赖 shared:data）在 URL 生成瞬间同步读取档位，按 `基准显示框 × 档位倍率` 生成服务端 `MaxWidth/MaxHeight`。切换档位时清 SQL 媒体列表缓存 + 图片内存缓存（App 顶层观察 `mediaImageQuality` 变更，跳过首帧），使新档位即时生效而非等 12h TTL；图片磁盘缓存不清（URL 变化天然产生新 disk key，旧字节由 Coil LRU 自然淘汰）。Phase A 的固定值等价于 High 档。
+
 ## Consequences
 
 - 已加载图片内存缓存命中时直接渲染、无 loading 子组合闪烁、无动画，满足「已加载过不反复进加载态」。
@@ -151,6 +179,8 @@ v1.7 中“仅准备方向相邻的一条 MediaRow 首屏、后续 Rail 排除�
 
 | Date | Version | Change | Reason |
 |---|---|---|---|
+| 2026-08-02 | v1.11 | 尺寸档位做成用户设置「媒体图片质量（高/中/低）」：domain MediaImageQuality（2×/1.5×/1×）+ SettingsRepository 持久化 + 设置页「媒体库」子页三档选择器 + 数据源经 ImageSizeTierProvider 抽象读档位 + 切档清 SQL 媒体缓存/图片内存缓存即时生效 | 让用户按带宽/内存偏好自选清晰度档位；数据源依赖 domain 抽象而非 shared:data，保持分层 |
+| 2026-08-02 | v1.10 | 约束图改为「服务端缩略图 URL（MaxWidth/MaxHeight/Quality，按图片类型 2× 显示框）+ 绘制期 Size.ORIGINAL 解码 + FilterQuality.Medium 高质量缩小」；MediaImage 新增 fullSizeUrl 供 hero 取原图；CachedMediaImage 加 full_size_url 列 + 迁移；列表缓存 key 递增；悬浮锯齿改 CompositingStrategy.Offscreen | 真机证据：约束图请求原图后 Coil 解码期低质量降采样导致常态发糊（hero 因 Size.ORIGINAL + 绘制期缩小而锐利）。对齐其它 Emby 客户端的服务端缩略图做法（Emby API 支持尺寸/质量参数），从源头消除解码期降采样；见 ADR-0045 缓存身份 |
 | 2026-07-12 | v1.9 | 记录 v1.8 实现与验证状态：整页 Rail 调度、terminal-visible 门控和推荐 primary+Logo 门控已自动化通过；multi-owner handle 与真实运行仍开放 | 防止把 Compose effect + Coil 当前行为误报为已完成显式 promotion-without-restart 契约 |
 | 2026-07-12 | v1.8 | 将 v1.7 单相邻 MediaRow tracer 范围标记为 Superseded，改为媒体库当前可见优先后的整页逐 Rail 链式预热 | 用户明确最终目标是页面实际渲染的全部图片在后台完成预热，而不是轮到活动窗口才请求；保留 Rail-local ownership，不扩张为跨页面全局 scheduler |
 | 2026-07-11 | v1.7 | MediaRow 采用 Rail-local PrefetchPlan、显式 handle、方向感知相邻 Rail 首屏准备 | 成熟体验要求纵向进入前首屏 ready，同时保持滚动即时、请求可取消可观测 |

@@ -2,10 +2,11 @@ package me.paxton.yanamix.domain.repository
 
 import kotlinx.coroutines.flow.SharedFlow
 import me.paxton.yanamix.domain.id.MediaRef
+import me.paxton.yanamix.domain.id.ServerId
 
 /**
- * A change to server-side user data made on one page that other, currently off-screen pages must
- * reflect the next time they become visible.
+ * A change to server or local preference data made on one page that other, currently off-screen
+ * pages must reflect the next time they become visible.
  *
  * Only the identity of what changed is carried, not the new full value: a subscriber that cares
  * about the change re-reads its own data through its own repository (the same "event notification +
@@ -13,10 +14,12 @@ import me.paxton.yanamix.domain.id.MediaRef
  * page's view model shape.
  */
 sealed interface DataChangeEvent {
-    val ref: MediaRef
+    val serverId: ServerId
 
     /** Favorite state of [ref] was toggled to [favorite]. */
-    data class FavoriteChanged(override val ref: MediaRef, val favorite: Boolean) : DataChangeEvent
+    data class FavoriteChanged(val ref: MediaRef, val favorite: Boolean) : DataChangeEvent {
+        override val serverId: ServerId get() = ref.serverId
+    }
 
     /**
      * Watched state of [ref] was set to [watched] from a source that knows the concrete value:
@@ -24,7 +27,9 @@ sealed interface DataChangeEvent {
      * Never fabricated — a mid-playback stop, whose watched state the client cannot determine, uses
      * [PlaybackProgressChanged] instead.
      */
-    data class WatchedChanged(override val ref: MediaRef, val watched: Boolean) : DataChangeEvent
+    data class WatchedChanged(val ref: MediaRef, val watched: Boolean) : DataChangeEvent {
+        override val serverId: ServerId get() = ref.serverId
+    }
 
     /**
      * Playback of [ref] ended without a determinable watched state (a mid-playback stop or close):
@@ -32,17 +37,22 @@ sealed interface DataChangeEvent {
      * whether the item counts as watched — the server decides. Subscribers re-read rather than
      * inferring a boolean, so this event carries no watched flag (see ADR-0041 amendment).
      */
-    data class PlaybackProgressChanged(override val ref: MediaRef) : DataChangeEvent
+    data class PlaybackProgressChanged(val ref: MediaRef) : DataChangeEvent {
+        override val serverId: ServerId get() = ref.serverId
+    }
+
+    /** [serverId] 的媒体库分类显隐或顺序偏好已成功保存。 */
+    data class LibraryCategoryPreferenceChanged(override val serverId: ServerId) : DataChangeEvent
 }
 
 /**
  * App-scoped notification channel for user-data mutations that cross page boundaries.
  *
- * The writer (details page, player) calls [emit] right after a successful repository write; readers
- * (library / favorites / details holders) collect [events], mark themselves dirty for the matching
- * refs, and re-read only when they next become visible. The bus does not persist or replay: a page
- * that is not composed at emit time has its holder rebuilt on next entry and reads fresh data
- * anyway, so replay would be redundant.
+ * The writer (details page, player, settings repository) calls [emit] right after a successful write;
+ * readers (library / favorites / details holders) collect [events], mark themselves dirty for the
+ * matching identity, and re-read only when they next become visible. The bus does not persist or
+ * replay: a page that is not composed at emit time has its holder rebuilt on next entry and reads
+ * fresh data anyway, so replay would be redundant.
  */
 interface DataChangeBus {
     /**
