@@ -17,9 +17,14 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
@@ -29,22 +34,41 @@ import me.paxton.yanamix.ui.foundation.i18n.localizedAppText
 /**
  * 独立日志窗口的页面内容（ADR-0049）。
  *
- * 与主窗口内的 [LogViewerRoute] 共用同一个 [LogViewerScreen] 与 [LogViewerTrailingActions]，差异只在窗口
- * 语义的外壳：这里没有「返回设置」（独立窗口无导航栈），改为自带标题行 + 置顶开关；窗口关闭由平台侧的
- * 原生关闭按钮处理，不在内容里放关闭按钮。
+ * 与主窗口内的 [LogViewerRoute] 共用同一份页面主体（含日志源切换器）与 [LogViewerTrailingActions]，
+ * 差异只在窗口语义的外壳：这里没有「返回设置」（独立窗口无导航栈），改为自带标题行 + 置顶开关；
+ * 窗口关闭由平台侧的原生关闭按钮处理，不在内容里放关闭按钮。
  *
- * 该窗口用的是**独立** Holder（弹出时主窗口的日志页条目已出栈、其 Holder 已释放），故暂停/筛选状态与
- * 主窗口内页面互不影响。
+ * 该窗口用的是**独立** Holder（弹出时主窗口的日志页条目已出栈、其 Holder 已释放），故暂停/筛选/源选择
+ * 均与主窗口内页面互不影响。
  */
 @Composable
 fun DetachedLogViewerContent(
     holder: LogViewerStateHolder,
     alwaysOnTop: Boolean,
     onToggleAlwaysOnTop: () -> Unit,
+    // null＝当前端无 mpv 日志源，窗口内不显示源切换器（与主窗口内页面同一口径）。
+    mpvHolder: MpvLogViewerStateHolder? = null,
 ) {
-    val state by holder.state.collectAsState()
     val autoRefreshEnabled by holder.autoRefreshEnabled.collectAsState()
+    val mpvAutoRefreshEnabled by (mpvHolder?.autoRefreshEnabled ?: holder.autoRefreshEnabled)
+        .collectAsState()
     val scope = rememberCoroutineScope()
+    // 独立窗口自己记住源选择：它与主窗口内页面是两个 Holder、两套状态（见类注释），源选择同理不共享。
+    var source by remember { mutableStateOf(LogViewerSource.App) }
+
+    // 按源门控可见性：未选中的源停止重建视图（采集不受影响，始终在采）。
+    // 窗口整体的开/关由壳层驱动；这里只在窗口存活期间按源细分，并在窗口关闭（内容离开组合）时兜底置否，
+    // 否则被切走的那个源会保持 visible=true，在窗口关闭后继续跟着日志重建。
+    LaunchedEffect(source, mpvHolder) {
+        holder.setVisible(source == LogViewerSource.App)
+        mpvHolder?.setVisible(source == LogViewerSource.Mpv)
+    }
+    DisposableEffect(mpvHolder) {
+        onDispose {
+            holder.setVisible(false)
+            mpvHolder?.setVisible(false)
+        }
+    }
 
     Surface(modifier = Modifier.fillMaxSize()) {
         Column(modifier = Modifier.fillMaxSize()) {
@@ -76,15 +100,22 @@ fun DetachedLogViewerContent(
                             },
                         )
                     }
+                    // 顶栏操作按当前源分发：暂停/清空作用于正在看的那一路日志。
+                    val mpvSelected = source == LogViewerSource.Mpv && mpvHolder != null
                     LogViewerTrailingActions(
-                        autoRefreshEnabled = autoRefreshEnabled,
-                        onToggleAutoRefresh = { holder.toggleAutoRefresh() },
+                        autoRefreshEnabled = if (mpvSelected) mpvAutoRefreshEnabled else autoRefreshEnabled,
+                        onToggleAutoRefresh = {
+                            if (mpvSelected) mpvHolder!!.toggleAutoRefresh() else holder.toggleAutoRefresh()
+                        },
                         onFilterLevelSelected = { level ->
                             scope.launch { holder.filterByLevel(level) }
                         },
                         onClearLogs = {
-                            scope.launch { holder.clearLogs() }
+                            scope.launch {
+                                if (mpvSelected) mpvHolder!!.clearLogs() else holder.clearLogs()
+                            }
                         },
+                        showLevelFilter = !mpvSelected,
                     )
                 }
             }
@@ -95,15 +126,12 @@ fun DetachedLogViewerContent(
             // 用 fillMaxSize() 会让这个 Box 索要整窗高度，而它起始于标题行 + 分隔线之下（约 65dp），
             // 于是列表底部被顶到窗口之外——最后几行看不到也滚不出来，窗口越矮（下限 320dp）占比越大。
             Box(modifier = Modifier.fillMaxWidth().weight(1f)) {
-                LogViewerScreen(
-                    state = state,
-                    onFilterLevelSelected = { level ->
-                        scope.launch { holder.filterByLevel(level) }
-                    },
-                    onClearLogs = {
-                        scope.launch { holder.clearLogs() }
-                    },
+                LogViewerRoute(
+                    holder = holder,
                     trailingActions = {},
+                    mpvHolder = mpvHolder,
+                    source = source,
+                    onSourceSelected = { source = it },
                 )
             }
         }

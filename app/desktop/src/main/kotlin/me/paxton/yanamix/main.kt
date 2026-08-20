@@ -23,6 +23,7 @@ import me.paxton.yanamix.appshell.DesktopWindowChromeOverlay
 import me.paxton.yanamix.appshell.PlatformDiagnosticsConfig
 import me.paxton.yanamix.appshell.PlayerBackendDiagnosticsConfig
 import me.paxton.yanamix.appshell.YanamixApp
+import me.paxton.yanamix.videoplayer.api.diagnostics.MpvLogStore
 import me.paxton.yanamix.data.player.PlayerBackendChoice
 import me.paxton.yanamix.data.player.PlayerBackendSettingsRepository
 import me.paxton.yanamix.data.player.PlayerCacheSettingsRepository
@@ -184,6 +185,11 @@ private fun launchDesktopApp() = application {
         // 后端选择改由应用内「设置 → 播放器」驱动：装配唯一的委托工厂，两后端实例都持有，
         // createPlayer 时按持久化设置（或调试覆盖）委托对应后端，并回写 activeBackend 供全屏/诊断分流。
         // repository 由 YanamixApp 内 playerBackendSettingsModule 提供，与本模块同一 Koin 容器，故可 get()。
+        // mpv 后端日志的进程内缓冲（唯一实例）：既交给 MediaMP 工厂作采集去向，又交给 YanamixApp 供日志
+        // 查看器展示。二者必须是同一个实例，故在此创建而不是各自 new——mpv 的日志 handler 本身是进程级
+        // 单槽，实例唯一性也只有在这里能保证。
+        // 挂在 appScope 上：其消费协程随应用存活，与采集端（全局 handler）同生命周期。
+        val mpvLogStore = remember { MpvLogStore(scope = appScope) }
         val playerBackendModule = remember {
             module {
                 single<MediaPlayerFactory> {
@@ -191,7 +197,7 @@ private fun launchDesktopApp() = application {
                         repository = get<PlayerBackendSettingsRepository>(),
                         cacheRepository = get<PlayerCacheSettingsRepository>(),
                         diskCacheDir = desktopDiskCacheDir(),
-                        mediampFactoryFor = { settings -> mediampMediaPlayerFactory(settings) },
+                        mediampFactoryFor = { settings -> mediampMediaPlayerFactory(settings, logSink = mpvLogStore) },
                         mpvFactory = MpvMediaPlayerFactory(),
                         overrideChoice = backendOverride,
                         onBackendActivated = { activeBackend = it },
@@ -251,6 +257,8 @@ private fun launchDesktopApp() = application {
             // 独立窗口能力（ADR-0049）：桌面提供第二个原生窗口的承载，日志查看器据此可弹出独立窗口，
             // 使应用运行时能边操作边实时看日志。Android / TV 不传此参数，弹出入口整体不显示。
             detachedWindowRenderer = { spec -> DesktopDetachedWindow(spec) },
+            // 日志查看器的第二个数据源：mpv 后端日志（与应用日志分开查看，不混入同一时间线）。
+            mpvLogStore = mpvLogStore,
             windowOverlay = {
                 DesktopWindowChromeOverlay(
                     isMaximized = windowState.placement == WindowPlacement.Maximized,
