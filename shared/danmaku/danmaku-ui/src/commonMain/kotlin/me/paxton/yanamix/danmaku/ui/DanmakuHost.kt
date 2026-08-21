@@ -178,7 +178,7 @@ private fun DrawScope.drawDanmaku(
     density: Float,
 ) {
     val config = state.config
-    val currentMs = state.estimatedPositionFractionalMs
+    val currentMs = state.estimatedPositionMs
     // hostWidth/designHeight 来自状态机的设计坐标系（设计 dp），displayHeightPx 亦为设计 dp。
     val hostWidth = state.hostWidth
     val displayHeight = state.displayHeightPx()
@@ -206,7 +206,7 @@ private fun DrawScope.drawDanmaku(
         val y: Float
         when (danmaku.location) {
             DanmakuLocation.ROLLING -> {
-                val elapsedMs = (currentMs - active.entryTimeMs.toDouble()).toFloat()
+                val elapsedMs = currentMs - active.entryTimeMs
                 if (elapsedMs < 0) return@forEachVisibleDanmaku // 偏移把入场推到未来：本帧尚未该出现
                 val travelled = pxPerSec * elapsedMs / 1000f
                 x = hostWidth - travelled
@@ -281,7 +281,7 @@ private fun DrawScope.drawNotice(
     if (state.hostWidth <= 0f) return
 
     // 尚未到入场时间（弹幕时钟未追上领先后的入场点）：本帧不出现，避免 pop-in。
-    val elapsedMs = (state.estimatedPositionFractionalMs - state.noticeEntryTimeMs.toDouble()).toFloat()
+    val elapsedMs = state.estimatedPositionMs - state.noticeEntryTimeMs
     if (elapsedMs < 0) return
 
     // 提示字号略大于基准弹幕（见 NOTICE_FONT_SCALE），使其在一众滚动弹幕中更醒目；仍用设计 .sp（自带 ×density），
