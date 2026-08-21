@@ -2,6 +2,87 @@
 
 本文件承载 `docs/stages/stage-8-ui-navigation-plan.md` 中迁移出的稳定执行留痕与详细修订说明。Stage 8 主计划只保留当前计划、版本号和修改日期索引。
 
+## v1.235：毛玻璃页面文本按对比度自适应（2026-08-21）
+
+状态：**实现与自动化测试完成（`FrostedPageBackgroundTest` 13 用例，desktop 全绿）；Android / desktop 编译通过。真机 / 真实窗口目视验收未做，见下方遗留。Stage 8 中变更，见 ADR-0050。**
+
+根因：媒体库 / 详情页在毛玻璃开启时不自绘页面底色（`LibraryScreen.kt` / `DetailsScreen.kt` 只在关闭时铺 `background`），
+内容区背景由导航壳分层合成 —— 模糊背景图 + `background @ frostedContentScrimAlpha`（用户可调 0.1..0.95，默认 0.52）。
+而两页全部可读性判定都写作 `MaterialTheme.colorScheme.background.luminance() < 0.5f`（详情页 11 处）或直接取 `onSurface`，
+**从不看真正落在文本下方的那张模糊图**。于是亮色模式 + 暗背景图 + 低遮罩时，判定仍认为背景是亮的、继续用近黑字。
+这是判定输入错误，不是缺少兜底。
+
+当前计划：
+
+- `ui/foundation` 新增 `theme/FrostedPageBackground.kt`：`FrostedPageBackground`（导航壳提供的合成上下文）+
+  纯函数 `contrastRatio` / `readableColorOnBackground` / `frostedContentBackground` / `frostedOverlayBackground` +
+  三个消费入口 `readableOnPageBackground` / `readableOnOverlayBackground` / `isPageBackgroundDark`。
+- `ui/foundation` 新增 `image/FrostedBackdropSampler.kt`（expect + android/desktop actual）：背景图 **平均色** 采样，
+  缩放到最长边 256px，与 `HeroImageLuminanceAnalyzer` 同口径。取平均色而非平均亮度——合成须逐通道在 sRGB 空间做。
+- `YanamixNavigationScaffold` 在 `NavigationFrostedBackdrop` 内经 `onImageLoaded` 上报（url, image），采样后按导航壳
+  真实绘制顺序逐层 `compositeOver` 得到内容区 / 浮层实际背景色，经 `LocalFrostedPageBackground` 下发。
+- 变色规则：对比度达 WCAG 2.1 AA（4.5:1）不变色；未达则换纯黑 / 纯白中对比更高者，保留原 alpha。
+- `YanamixHighlightableCard` 在 `color` 完全透明时对 `contentColor` 做同样校正，一处覆盖所有透明卡的继承色文本；
+  底板不透明的卡（跨服务器海报卡等）不校正。`MediaPoster` / `ContinueWatchingCard` 的显式副标题色单独校正。
+- 排除项：`surfaceVariant` / `surface` 实底容器内的文本、`primary` 类按钮与角标、弹窗 / 菜单 / BottomSheet、
+  侧边栏与底部导航栏（已有自己的分档机制，且用户诉求限定「页面文本」）。
+
+性能约束：`FrostedPageBackground` 以 `State` 持有两个动画量（背景图平均色 480ms、`frostedAlpha` 220ms），
+三个消费入口一律经 `derivedStateOf` 求**阶跃**结果，逐帧只重算不通知；CompositionLocal 用 `compositionLocalOf`
+（动态）而非 `staticCompositionLocalOf`。目的：不让「换背景图」变成整页逐帧重组——那正是 ADR-0033 v1.6 /
+ADR-0031 v1.12 归档调查确认的乘法成本模式。
+
+测试阶段修正：初版给变色规则加了一道「仅当替代色更优才替换」的守卫，依据是「默认 0.52 遮罩 + 纯黑图时主题近黑字
+4.41 优于白字 3.90」。新增用例 `flipsEvenWhenNeitherPolarityReachesAaBecauseBlackAndWhiteBracketAnyPreferredColor`
+抓出该守卫错误：那种情形的真正对手是**纯黑**（4.58）而非白字，仍优于近黑主题色。纯黑 / 纯白是相对亮度端点，
+`max(白, 黑) >= preferred` 是可证不变式，故该守卫是不可达分支且会让「未达 AA 却不改进」成为可能，已删除。
+
+详情页顶部按钮（追加评估两轮，ADR-0050 v1.1 → v1.2）：
+
+第一轮（v1.1）结论「不并入」**只对 hero 原图上的分支成立**，已被第二轮部分推翻 / Superseded。
+第二轮（v1.2）由用户指出「hero 滚走后按钮与页面文本同处一个背景，理应同色」——复核确认 v1.1 只统一了
+判定**输入**（都看真实背景）、没统一判定**规则**：按钮走 `luminance() < 0.5f`、页面文本走 WCAG 对比度门控。
+两套阈值在中间调必然分歧：亮色主题 + 默认 0.52 遮罩 + 暗背景图，合成亮度 ≈0.22 → 亮度阈值判「深背景 → 白按钮」
+（白字 3.9），对比度判据正确保持黑字（5.4），于是同背景上按钮白、分区标题黑，且白的更难读。
+
+修法是把规则收敛成一套并删掉另一套：新增 `neutralForegroundIsLight(themePrefersLight, background)`
+（与 `readableColorOnBackground` 共用判据的二值版）+ `isNeutralPageForegroundLight()`，
+**删除** `isPageBackgroundDark()`（不留着不用——两个语义近似入口只是等下一次挑错那个）。
+统一改用该规则的点：顶部按钮滚出 hero 后的分支、明 / 暗 logo 素材变体（含媒体库预热侧，两侧不同判据会导致
+预热的不是渲染要用的那张）、推荐区指示器圆点与 `onHeroColor`、文本阴影 halo（取前景反色，若各判一次会出现
+「白字配白 halo」互相抵消）、深 / 浅成对错误红。`detailsNeutralForeground` 改为直接由布尔驱动，
+不再外套 `readableOnPageBackground`——否则主文本与 0.85 alpha 的次要文本各判一次，可能落到相反极性。
+
+仅保留 hero 原图上的局部采样判据（`HeroImageLuminanceAnalyzer.analyzeTopRegion`）：按钮压在 hero 原图顶部区域，
+hero 画在内容区遮罩**之上**、底边淡出只影响底部，故该位置既无遮罩也无模糊，整页合成模型不成立；
+hero 与背景层虽同 URL，但顶部 25% 局部采样严格优于整张图平均（整体偏暗而顶部有亮天空的横图，
+整页平均会判暗、给白按钮、白图标压亮天空不可读）。
+
+不变式由测试锁定：`FrostedPageBackgroundTest.neutralForegroundIsLightAgreesWithReadableColor` 遍历
+遮罩全区间 × 7 种背景图 × 明暗主题，断言二值版与颜色版结论恒等；
+`DetailsTopButtonThemeTest.pageForegroundBranchMirrorsPageTextExactly` 断言滚出 hero 后按钮结论 == 页面文本结论。
+
+另修：hero 原图判不出来时（非内容态、图未就绪）原一律回退主题默认 `onSurface`，而此时 hero 区透出的正是
+毛玻璃合成背景（app-shell 的 `onPageBackdropChange` 忽略 null，加载中保留上一图源），改为毛玻璃生效时按真实背景、
+否则保留 `null`；顺带更正 `DetailsScreen` 一处与该 null 处理不符的旧注释。判据抽为纯函数
+`detailsTopButtonUseLightButtons`，`DetailsTopButtonThemeTest` 共 7 用例。
+
+（以下为第一轮原始记录，保留备查）：**不并入**本机制。按钮压在 hero 原图顶部区域，
+那里既无内容区遮罩（hero 画在遮罩之上）也无模糊（模糊只在导航壳背景层），本机制的「整页模糊平均色 + 遮罩」
+合成模型在该位置不成立；hero 与背景层虽用同一 URL，但「顶部区域局部采样」严格优于「整张图平均」——
+整体偏暗而顶部有亮天空的横图，整页平均会判暗、给白按钮、白图标压亮天空不可读。
+但评估暴露并修掉两处同属本轮缺陷类的判定输入错误：①按钮滚出 hero 区后原取主题 `background`，改 `isPageBackgroundDark()`；
+②hero 原图判不出来时（非内容态、图未加载完）原一律回退主题默认 `onSurface`，而此时 hero 区透出的正是毛玻璃合成背景
+（app-shell 的 `onPageBackdropChange` 忽略 null，加载中保留上一图源），改为毛玻璃生效时按真实背景、否则保留 `null`。
+顺带更正了 `DetailsScreen` 一处与该 null 处理不符的旧注释。判据抽为纯函数 `detailsTopButtonUseLightButtons`，
+新增 `DetailsTopButtonThemeTest` 6 用例。
+
+遗留（未纳入本轮）：侧边栏 / 底部导航栏 / 竖屏抽屉的同类判定、整页单一平均色的分区近似复查，均已记入
+`docs/stage-follow-ups.md` 待分配阶段。真机 / 真实窗口目视验收（四种主题 × 遮罩上下限 × 亮暗背景图）未做。
+
+文档决策：新增 ADR-0050；ADR-0031 追加 v1.13 记录可读性判定输入的收窄。导航 route、参数、目的地与 backstack
+未改变，故未修改导航地图。
+
 ## v1.234：顶层 tab fade 与全色板动画错峰（2026-08-19）
 
 状态：**实现、自动化/真实窗口复测与用户真实 Desktop 体验验收完成；Stage 8 中变更。Android 仅编译通过，不外推性能结论。**

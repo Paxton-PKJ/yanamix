@@ -37,6 +37,7 @@ import me.paxton.yanamix.ui.foundation.media.WatchHistoryCardDisplay
 import me.paxton.yanamix.ui.foundation.media.watchHistoryImageUrl
 import me.paxton.yanamix.ui.foundation.theme.continueWatchingCardImageHeight
 import me.paxton.yanamix.ui.foundation.theme.continueWatchingCardWidth
+import me.paxton.yanamix.ui.foundation.theme.readableOnPageBackground
 import me.paxton.yanamix.ui.foundation.theme.spacingS
 import me.paxton.yanamix.ui.foundation.theme.spacingXS
 
@@ -169,7 +170,8 @@ fun ContinueWatchingCard(
         Text(
             text = display.subtitle ?: " ",
             style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            // 与 MediaPoster 副标题同口径：显式低强调色需按真实页面背景自适应（ADR-0050）。
+            color = readableOnPageBackground(MaterialTheme.colorScheme.onSurfaceVariant),
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
             textAlign = TextAlign.Center,

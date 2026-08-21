@@ -118,10 +118,15 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.zIndex
+import coil3.Image
 import me.paxton.yanamix.ui.foundation.i18n.localizedAppText
 import me.paxton.yanamix.ui.foundation.image.AsyncMediaImage
+import me.paxton.yanamix.ui.foundation.image.FrostedBackdropSampler
 import me.paxton.yanamix.ui.foundation.image.ImageTransitionPolicy
+import me.paxton.yanamix.ui.foundation.theme.FrostedPageBackground
+import me.paxton.yanamix.ui.foundation.theme.LocalFrostedPageBackground
 import me.paxton.yanamix.ui.foundation.theme.SceneThemeTransitionMillis
+import me.paxton.yanamix.ui.foundation.theme.rememberAnimatedBackdropColor
 import me.paxton.yanamix.ui.foundation.theme.spacingL
 import me.paxton.yanamix.ui.foundation.theme.spacingM
 import me.paxton.yanamix.ui.foundation.theme.spacingS
@@ -436,11 +441,12 @@ fun YanamixNavigationScaffold(
     val frostedActive = frostedBackdropUrl != null
     // 整个毛玻璃可视区（背景模糊图 + 遮罩 + 侧边栏磨砂 + 内容面板透明度 + 选中项容器）随 frostedAlpha 缓动
     // 进出，而非随 frosted 布尔瞬切——进入 / 退出毛玻璃（含外观预览进出）时整片区域一起淡入淡出（220ms）。
-    val frostedAlpha by animateFloatAsState(
+    val frostedAlphaState = animateFloatAsState(
         targetValue = if (frostedActive) 1f else 0f,
         animationSpec = tween(durationMillis = 220),
         label = "navigationFrostedAlpha",
     )
+    val frostedAlpha by frostedAlphaState
     // 淡出期 frostedBackdropUrl 已转 null，保留最近一张图源续渲染，使退出毛玻璃时背景随 frostedAlpha 平滑淡出
     // 而非瞬间消失。仅在有新非空图源时更新。
     var lastFrostedUrl by remember { mutableStateOf(frostedBackdropUrl) }
@@ -461,11 +467,38 @@ fun YanamixNavigationScaffold(
     val frostedContentPanelColor = MaterialTheme.colorScheme.background.copy(
         alpha = 1f - (1f - frostedContentScrimAlpha) * frostedAlpha,
     )
+    // 毛玻璃背景图平均色采样（ADR-0050）：页面文本要按「真正落在它下方的那层背景」判可读性，而不是按主题
+    // background——毛玻璃开启时内容区背景是「模糊图 + 用户可调遮罩」的合成结果，可以与主题极性相反，
+    // 这正是亮色模式出现黑背景 / 暗色模式出现亮背景导致文本不可见的根因。
+    // 采样连同该层捕获的 url 一起上报，使淡入中的新图样本覆盖旧图样本（latest-wins，与 ADR-0031 v1.7
+    // 场景种子上报同构）；采样失败保留上一次成功样本，不清空。
+    var backdropSample by remember { mutableStateOf<Pair<String, Image>?>(null) }
+    var sampledBackdropColor by remember { mutableStateOf<Color?>(null) }
+    LaunchedEffect(backdropSample) {
+        val (_, image) = backdropSample ?: return@LaunchedEffect
+        FrostedBackdropSampler.averageColor(image)?.let { sampledBackdropColor = it }
+    }
+    // 与背景层 Crossfade 同拍缓动（SceneThemeTransitionMillis），翻页换图时背景与文本判定同步过渡。
+    // 持有 State 而非裸 Color：逐帧动画值若进入 FrostedPageBackground 的 equals，会让所有读该
+    // CompositionLocal 的文本节点每帧重组；消费入口一律经 derivedStateOf 求阶跃结果（见 ADR-0050 决策 4）。
+    val animatedBackdropColor = rememberAnimatedBackdropColor(
+        sampled = sampledBackdropColor,
+        themeBackground = MaterialTheme.colorScheme.background,
+    )
+    val frostedPageBackground = FrostedPageBackground(
+        active = sampledBackdropColor != null && frostedVisible,
+        backdropColor = animatedBackdropColor,
+        frostedAlpha = frostedAlphaState,
+        contentScrimAlpha = frostedContentScrimAlpha,
+        sidebarScrimAlpha = frostedSidebarScrimAlpha,
+        themeBackground = MaterialTheme.colorScheme.background,
+    )
     Box(modifier = Modifier.fillMaxSize()) {
         if (frostedVisible) {
             NavigationFrostedBackdrop(
                 imageUrl = frostedBackdropUrl ?: lastFrostedUrl,
                 blurDp = frostedBackdropBlurDp,
+                onBackdropSampled = { url, image -> backdropSample = url to image },
                 modifier = Modifier.fillMaxSize().graphicsLayer { alpha = frostedAlpha },
             )
         }
@@ -474,6 +507,7 @@ fun YanamixNavigationScaffold(
                 alpha = frostedAlpha,
                 sidebarScrimAlpha = frostedSidebarScrimAlpha,
             ),
+            LocalFrostedPageBackground provides frostedPageBackground,
         ) {
     when (layout) {
         YanamixNavigationLayout.Bottom -> Box(
@@ -789,6 +823,7 @@ fun YanamixNavigationScaffold(
 private fun NavigationFrostedBackdrop(
     imageUrl: String?,
     blurDp: Float,
+    onBackdropSampled: (String, Image) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val scrimColor = MaterialTheme.colorScheme.background
@@ -821,6 +856,9 @@ private fun NavigationFrostedBackdrop(
                     // 换图由外层 Crossfade 负责过渡；层内命中缓存时不额外播一遍加载动画。
                     transitionPolicy = ImageTransitionPolicy.Preload,
                     fullSize = true,
+                    // 上报本层捕获的 url + 原图，供导航壳采样平均色判文本可读性（ADR-0050）。
+                    // 采样用原图而非模糊后画面：平均色与模糊无关，且模糊只发生在渲染层、取不到位图。
+                    onImageLoaded = { image -> onBackdropSampled(url, image) },
                 )
             } else {
                 Box(Modifier.fillMaxSize().background(scrimColor))

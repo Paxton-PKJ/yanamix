@@ -78,7 +78,6 @@ import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
-import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
@@ -155,8 +154,11 @@ import me.paxton.yanamix.ui.foundation.theme.cardHighlightPadding
 import me.paxton.yanamix.ui.foundation.theme.continueWatchingCardImageHeight
 import me.paxton.yanamix.ui.foundation.theme.continueWatchingCardWidth
 import me.paxton.yanamix.ui.foundation.theme.cornerRadiusM
+import me.paxton.yanamix.ui.foundation.theme.isNeutralPageForegroundLight
 import me.paxton.yanamix.ui.foundation.theme.posterHeight
 import me.paxton.yanamix.ui.foundation.theme.posterWidth
+import me.paxton.yanamix.ui.foundation.theme.readableOnOverlayBackground
+import me.paxton.yanamix.ui.foundation.theme.readableOnPageBackground
 import me.paxton.yanamix.ui.foundation.theme.spacingL
 import me.paxton.yanamix.ui.foundation.theme.spacingM
 import me.paxton.yanamix.ui.foundation.theme.spacingS
@@ -417,8 +419,10 @@ private fun LibraryContent(
         )
         // 分区标题统一：黑色（onSurface）+ 更大字号；「媒体库」不再作页面标题，
         // 与继续观看 / 各库分区同级，仅作为分类 rail 的区块标题。
+        // 毛玻璃开启时标题直接坐在「模糊图 + 用户可调遮罩」的合成背景上，故按真实背景对比度自适应
+        // （ADR-0050）；毛玻璃关闭时原样返回 onSurface。
         val sectionTitleStyle = MaterialTheme.typography.titleLarge
-        val sectionTitleColor = MaterialTheme.colorScheme.onSurface
+        val sectionTitleColor = readableOnPageBackground(MaterialTheme.colorScheme.onSurface)
 
         // 推荐区纵向视差：hero 被滚过的像素（内容层位移）；背景层用 50% 做错位滚动。
         val pagerHeightPx = with(density) { pagerHeight.roundToPx() }
@@ -617,6 +621,9 @@ private fun ServerBadge(
 ) {
     val iconSource = serverCardIconSource(server)
     val strings = libraryCategoryEntryStrings()
+    // 胶囊内容色：胶囊底在毛玻璃态会淡出为透明 + 叠磨砂遮罩，文字实际压在「内容区合成背景 + 胶囊底 +
+    // 侧边栏遮罩」之上，故用浮层版判定（ADR-0050）；非毛玻璃态原样返回 onSurface（不透明胶囊底）。
+    val pillContentColor = readableOnOverlayBackground(MaterialTheme.colorScheme.onSurface)
     Row(
         verticalAlignment = Alignment.CenterVertically,
         // 胶囊悬浮在推荐区 hero 封面大图 / 整窗毛玻璃背景之上，而非页面纯色背景之上。
@@ -650,7 +657,7 @@ private fun ServerBadge(
             Text(
                 text = server.name,
                 style = MaterialTheme.typography.titleSmall,
-                color = MaterialTheme.colorScheme.onSurface,
+                color = pillContentColor,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f, fill = false),
@@ -665,9 +672,9 @@ private fun ServerBadge(
         )
         // 右分区：刷新按钮（与 F5 / 菜单键位、下拉刷新共用 onRefresh）。
         // 图标默认取 LocalContentColor（本胶囊未被 Surface 设置，会固定为黑色，不随动态主题明暗切换）；
-        // 显式将内容色设为与胶囊文字一致的 onSurface，使刷新图标随主题明暗切换（与服务器名同步）。
+        // 显式将内容色设为与胶囊文字一致的色值，使刷新图标随主题明暗切换（与服务器名同步）。
         CompositionLocalProvider(
-            LocalContentColor provides MaterialTheme.colorScheme.onSurface,
+            LocalContentColor provides pillContentColor,
         ) {
             YanamixRefreshButton(
                 isRefreshing = isRefreshing,
@@ -1424,8 +1431,9 @@ private fun RecommendationStageContentLayer(
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         val heroHeight = maxHeight
         val heroWidth = maxWidth
-        val gradientColor = MaterialTheme.colorScheme.background
-        val useLightLogo = gradientColor.luminance() < 0.5f
+        // hero 底边在毛玻璃态会淡出溶入整页毛玻璃底（见 recommendationHeroBottomFadeModifier），
+        // 而 logo / 信息行正落在该淡出带内，故明暗判定走「真实页面背景」而非主题 background（ADR-0050）。
+        val useLightLogo = isNeutralPageForegroundLight()
         val onHeroColor = if (useLightLogo) Color.White else Color.Black
 
         RecommendationPageContent(
@@ -1752,8 +1760,9 @@ private fun RecommendationBackgroundFirstPreloader(
     onSlotTerminal: (RecommendationPreloadSlot) -> Unit,
 ) {
     if (items.size <= 1) return
-    // 预热的 Logo 变体与渲染侧一致（同 useLightLogo 判据），保证预热命中的正是渲染将用的那张。
-    val preferLightLogo = MaterialTheme.colorScheme.background.luminance() < 0.5f
+    // 预热的 Logo 变体必须与渲染侧同判据（isNeutralPageForegroundLight，ADR-0050），
+    // 否则预热的是另一张、渲染时反而不命中缓存；毛玻璃关闭时等价于改动前行为。
+    val preferLightLogo = isNeutralPageForegroundLight()
     val queue = remember(items, currentIndex) { recommendationPreloadQueue(items.size, currentIndex) }
     val activeSlots = recommendationPreloadActiveSlots(
         queue = queue,
@@ -2089,9 +2098,9 @@ private fun PagerIndicator(
     /** 非空时圆点可点跳页并启用悬浮选中动画（Pointer 模式）；Touch 传 null 避免误触。静止态尺寸/间距不变。 */
     onDotClick: ((Int) -> Unit)? = null,
 ) {
-    // 指示器落在 hero 底部渐变到 colorScheme.background 的区域：
-    // 暗色主题用白点；亮色主题若仍用白点会几乎不可见，改为黑点并略提高未选中对比。
-    val isDarkChrome = MaterialTheme.colorScheme.background.luminance() < 0.5f
+    // 指示器落在 hero 底部渐变到页面背景的区域，与该处文本共用同一明暗结论（ADR-0050）：
+    // 需要白点时用白，否则黑点并略提高未选中对比。
+    val isDarkChrome = isNeutralPageForegroundLight()
     val activeColor = if (isDarkChrome) Color.White else Color.Black
     val inactiveAlpha = if (isDarkChrome) 0.4f else 0.42f
     val pageLabelPrefix = when (AppLanguageSettings.lockedDisplayLanguage) {
@@ -2293,7 +2302,8 @@ private fun MediaRow(
         Text(
             text = "此媒体库中没有内容",
             style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            // 空态文案直接坐在页面背景上，按真实背景对比度自适应（ADR-0050）。
+            color = readableOnPageBackground(MaterialTheme.colorScheme.onSurfaceVariant),
             modifier = Modifier.padding(contentPadding).padding(vertical = 8.dp),
         )
         return

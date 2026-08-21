@@ -173,8 +173,11 @@ import me.paxton.yanamix.ui.foundation.theme.cornerRadiusM
 import me.paxton.yanamix.ui.foundation.theme.focusHighlight
 import me.paxton.yanamix.ui.foundation.theme.iconSizeLarge
 import me.paxton.yanamix.ui.foundation.theme.iconSizeSmall
+import me.paxton.yanamix.ui.foundation.theme.isFrostedPageBackgroundActive
+import me.paxton.yanamix.ui.foundation.theme.isNeutralPageForegroundLight
 import me.paxton.yanamix.ui.foundation.theme.posterHeight
 import me.paxton.yanamix.ui.foundation.theme.posterWidth
+import me.paxton.yanamix.ui.foundation.theme.readableOnPageBackground
 import me.paxton.yanamix.ui.foundation.theme.spacingL
 import me.paxton.yanamix.ui.foundation.theme.spacingM
 import me.paxton.yanamix.ui.foundation.theme.spacingS
@@ -237,12 +240,16 @@ fun DetailsScreen(
     onGenreClick: (LibraryId?, GenreRef) -> Unit = { _, _ -> },
     onCoverImageLoaded: ((Image) -> Unit)? = null,
 ) {
-    // 非内容态（加载 / 错误）无背景图可上报：上报 null，导航壳回退纯色底（含侧边栏不透明 surface）。
+    // 非内容态（加载 / 错误）无本页背景图可上报。注意 app-shell 的 onPageBackdropChange **忽略 null**
+    // （加载中保留上一成功图源，ADR-0031 v1.7），故此期间毛玻璃通常仍在生效、按钮仍压在合成背景上；
+    // 因此顶部按钮不能一律回退主题默认色，需按真实页面背景判定（ADR-0050）。毛玻璃未生效时仍回退 null。
     // 内容态由 DetailsContent 内按 frostedPageBackgroundEnabled 与实际图源上报。
+    val nonContentForegroundLight = isNeutralPageForegroundLight()
+    val nonContentFrostedActive = isFrostedPageBackgroundActive()
     if (state !is DetailsUiState.Content) {
-        LaunchedEffect(state) {
+        LaunchedEffect(state, nonContentForegroundLight, nonContentFrostedActive) {
             onPageBackdropChange(null)
-            onTopButtonThemeChange(null)
+            onTopButtonThemeChange(nonContentForegroundLight.takeIf { nonContentFrostedActive })
         }
     }
     when (state) {
@@ -334,19 +341,22 @@ private fun DetailsContent(
         // 页面滚动像素 → hero 背景 50% 视差（与媒体库推荐区同公式）。
         val heroParallaxScrollPx = scrollState.value.toFloat().coerceAtLeast(0f)
 
-        // 顶部按钮主题判定：滚动稳定后（debounce 200ms）根据滚动位置与图片亮度决定按钮明暗。
-        val colorScheme = MaterialTheme.colorScheme
-        LaunchedEffect(scrollState.value, heroImageLuminance) {
+        // 顶部按钮主题判定：滚动稳定后（debounce 200ms）按按钮当前压在什么上面决定明暗，判定拆到
+        // 纯函数 [detailsTopButtonUseLightButtons]（ADR-0050 §5 顶部按钮小节）。
+        val pageForegroundLight = isNeutralPageForegroundLight()
+        val frostedActive = isFrostedPageBackgroundActive()
+        LaunchedEffect(scrollState.value, heroImageLuminance, pageForegroundLight, frostedActive) {
             kotlinx.coroutines.delay(200)
-            val scrollPx = scrollState.value.toFloat()
-            val useLightButtons = if (scrollPx < heroHeightPx - buttonAreaHeightPx) {
-                // 按钮仍在 hero 图片上：根据图片亮度判定（亮度 < 0.5 为暗背景，需亮色按钮）
-                heroImageLuminance?.let { it < 0.5f }
-            } else {
-                // 按钮已滚出图片区域：根据主题明暗判定
-                colorScheme.background.luminance() < 0.5f
-            }
-            onTopButtonThemeChange(useLightButtons)
+            onTopButtonThemeChange(
+                detailsTopButtonUseLightButtons(
+                    scrollPx = scrollState.value.toFloat(),
+                    heroHeightPx = heroHeightPx,
+                    buttonAreaHeightPx = buttonAreaHeightPx,
+                    heroImageLuminance = heroImageLuminance,
+                    pageForegroundLight = pageForegroundLight,
+                    frostedPageBackgroundActive = frostedActive,
+                ),
+            )
         }
 
         // 整页底：
@@ -435,8 +445,9 @@ private fun DetailsContent(
 
             state.favoriteError?.let { message ->
                 Spacer(Modifier.height(spacingS))
-                val isDarkTheme = MaterialTheme.colorScheme.background.luminance() < 0.5f
-                val errorColor = if (isDarkTheme) Color(0xFFFFB4AB) else Color(0xFFB3261E)
+                // 深 / 浅成对错误色：与同背景上的页面文本共用同一明暗结论（ADR-0050），
+                // #FFB4AB 是配深背景的浅变体、#B3261E 是配浅背景的深变体。
+                val errorColor = if (isNeutralPageForegroundLight()) Color(0xFFFFB4AB) else Color(0xFFB3261E)
                 Text(
                     text = message,
                     style = MaterialTheme.typography.bodySmall,
@@ -447,8 +458,9 @@ private fun DetailsContent(
 
             state.watchedError?.let { message ->
                 Spacer(Modifier.height(spacingS))
-                val isDarkTheme = MaterialTheme.colorScheme.background.luminance() < 0.5f
-                val errorColor = if (isDarkTheme) Color(0xFFFFB4AB) else Color(0xFFB3261E)
+                // 深 / 浅成对错误色：与同背景上的页面文本共用同一明暗结论（ADR-0050），
+                // #FFB4AB 是配深背景的浅变体、#B3261E 是配浅背景的深变体。
+                val errorColor = if (isNeutralPageForegroundLight()) Color(0xFFFFB4AB) else Color(0xFFB3261E)
                 Text(
                     text = watchedErrorLabel(appDisplayLanguage, message),
                     style = MaterialTheme.typography.bodySmall,
@@ -716,7 +728,10 @@ private fun DetailsHeroBackdrop(
                 .padding(horizontal = spacingL, vertical = spacingL),
             contentAlignment = Alignment.Center,
         ) {
-            val useLightLogo = gradientColor.luminance() < 0.5f
+            // Logo 变体（明/暗两版素材）与其文字回退 [DetailsLogoText] 同判据：hero 底边在毛玻璃态会淡出
+            // 溶入整页毛玻璃底，logo 正落在该淡出带内，故按真实页面背景判定（ADR-0050）。
+            // 注意 gradientColor 仍是主题 background——它给的是渐变**画的颜色**，与「logo 压在什么颜色上」是两件事。
+            val useLightLogo = isNeutralPageForegroundLight()
             val resolvedLogoUrl = if (useLightLogo) (lightLogoUrl ?: logoUrl) else (logoUrl ?: lightLogoUrl)
             val logoMaxHeight = heroHeight * 0.22f
             val logoMaxWidth = maxWidth * 0.62f
@@ -761,8 +776,7 @@ private fun DetailsHeroBackdrop(
 
 @Composable
 private fun DetailsLogoText(title: String) {
-    val isDarkTheme = MaterialTheme.colorScheme.background.luminance() < 0.5f
-    val textColor = if (isDarkTheme) Color.White else Color.Black
+    val textColor = detailsNeutralForeground()
     Text(
         text = title,
         style = MaterialTheme.typography.headlineMedium,
@@ -778,9 +792,15 @@ private fun DetailsLogoText(title: String) {
  */
 @Composable
 private fun rememberDetailsOverlayTextShadow(): Shadow {
-    val isDarkTheme = MaterialTheme.colorScheme.background.luminance() < 0.5f
+    // 深 / 浅成对 halo 不适用反黑白，只把明暗判定输入换成真实页面背景（ADR-0050）。
     return Shadow(
-        color = if (isDarkTheme) Color.Black.copy(alpha = 0.85f) else Color.White.copy(alpha = 0.9f),
+        // halo 取前景的反色，故必须与前景共用同一明暗结论——若各用一套阈值，中间调下会出现
+        // 「白字配白 halo」这类互相抵消的组合（ADR-0050 v1.2）。
+        color = if (isNeutralPageForegroundLight()) {
+            Color.Black.copy(alpha = 0.85f)
+        } else {
+            Color.White.copy(alpha = 0.9f)
+        },
         offset = Offset(0f, 1f),
         blurRadius = 6f,
     )
@@ -795,10 +815,59 @@ private fun rememberDetailsOverlayTextShadow(): Shadow {
  */
 @Composable
 private fun rememberDetailsHeroContentColor(emphasized: Boolean): Color {
-    val isDarkTheme = MaterialTheme.colorScheme.background.luminance() < 0.5f
-    val base = if (isDarkTheme) Color.White else Color.Black
+    // 极性由 detailsNeutralForeground 统一决定（与分区标题、顶部按钮等同一结论），
+    // 次要层级只在其上降 alpha，不单独再判一次——否则同一页的主/次文本可能落到相反极性。
+    val base = detailsNeutralForeground()
     return if (emphasized) base else base.copy(alpha = 0.85f)
 }
+
+/** hero 图片顶部区域亮度低于此值视为暗背景（需亮色按钮）。沿用项目既有 0.5 明暗分界。 */
+private const val DetailsHeroDarkLuminanceThreshold = 0.5f
+
+/**
+ * 详情页顶部悬浮按钮（返回 / 刷新 / 页面标题）的明暗判定（ADR-0050 §5 顶部按钮小节）。
+ *
+ * 返回 `true` = 亮色按钮（暗背景）、`false` = 暗色按钮（亮背景）、`null` = 用主题默认色。
+ *
+ * **刻意不与页面文本共用一套判据。** 按钮位于页面顶端，压在 hero 原图的**顶部区域**上——那里既没有
+ * 内容区遮罩（hero 画在遮罩之上），图也没有模糊（模糊只发生在导航壳背景层）。因此
+ * [heroImageLuminance]（[HeroImageLuminanceAnalyzer] 采样顶部 25%）是比「整页模糊平均色 + 遮罩」
+ * 更贴按钮位置的判据：一张整体偏暗但顶部有亮天空的横图，整页平均会判「暗」而给出白色按钮，
+ * 白图标压在亮天空上恰好不可读。故只在下面两种「hero 原图判不出来」的情况才回退到页面背景：
+ *
+ * - [heroImageLuminance] 为 null（图未加载完 / 无 backdrop）：此时 hero 区透出的正是毛玻璃合成背景。
+ * - 按钮已滚出 hero 区（[scrollPx] 越过 `heroHeightPx - buttonAreaHeightPx`）：按钮此后一直压在页面背景上。
+ *
+ * 回退用的 [pageForegroundLight] 必须来自 `isNeutralPageForegroundLight()`，即与同背景上的分区标题、
+ * 简介等**完全同一个结论**——按钮与页面文本共处一个背景时同色是硬要求。曾因这里另用
+ * `background.luminance() < 0.5f` 而在中间调出现「按钮白、分区标题黑」（ADR-0050 v1.2）。
+ *
+ * 回退时若毛玻璃未生效（[frostedPageBackgroundActive] 为 false），保留原有的 `null`（主题默认色）语义，
+ * 不把非毛玻璃页的按钮改成纯黑 / 纯白。
+ */
+internal fun detailsTopButtonUseLightButtons(
+    scrollPx: Float,
+    heroHeightPx: Float,
+    buttonAreaHeightPx: Float,
+    heroImageLuminance: Float?,
+    pageForegroundLight: Boolean,
+    frostedPageBackgroundActive: Boolean,
+): Boolean? = if (scrollPx < heroHeightPx - buttonAreaHeightPx) {
+    heroImageLuminance?.let { it < DetailsHeroDarkLuminanceThreshold }
+        ?: pageForegroundLight.takeIf { frostedPageBackgroundActive }
+} else {
+    pageForegroundLight
+}
+
+/**
+ * 按当前主题明暗给出的中性前景基色（暗色主题白、亮色主题黑）。
+ *
+ * 这是**未经对比度校正**的偏好色；毛玻璃下的实际取值由 [readableOnPageBackground] 按真实页面背景决定
+ * （ADR-0050）。毛玻璃关闭时二者等价，即本页改动前的行为。
+ */
+@Composable
+private fun detailsNeutralForeground(): Color =
+    if (isNeutralPageForegroundLight()) Color.White else Color.Black
 
 /**
  * logo 下方元信息行：评分 · 年份 · 时长 · 分级，居中一行。
@@ -1128,7 +1197,12 @@ private fun FavoriteButton(
         Icon(
             imageVector = if (isFavorite) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder,
             contentDescription = null,
-            tint = if (isFavorite) Color(0xFFE53935) else MaterialTheme.colorScheme.onSurface,
+            // 收藏红是品牌语义色，不参与对比度校正；未收藏态的中性色按真实背景自适应（ADR-0050）。
+            tint = if (isFavorite) {
+                Color(0xFFE53935)
+            } else {
+                readableOnPageBackground(MaterialTheme.colorScheme.onSurface)
+            },
         )
     }
 }
@@ -1150,7 +1224,12 @@ private fun MarkWatchedButton(
         Icon(
             imageVector = if (isWatched) Icons.Filled.CheckCircle else Icons.Outlined.CheckCircle,
             contentDescription = null,
-            tint = if (isWatched) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+            // 已看态用主题强调色（语义色，不校正）；未标记态的中性色按真实背景自适应（ADR-0050）。
+            tint = if (isWatched) {
+                MaterialTheme.colorScheme.primary
+            } else {
+                readableOnPageBackground(MaterialTheme.colorScheme.onSurface)
+            },
         )
     }
 }
@@ -1650,7 +1729,8 @@ private fun EpisodeCard(
                 Text(
                     text = overview,
                     style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    // 直接压在 hero 图 / 毛玻璃页面背景上，按真实背景对比度自适应（ADR-0050）。
+                    color = readableOnPageBackground(MaterialTheme.colorScheme.onSurfaceVariant),
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -1834,7 +1914,8 @@ private fun ChapterCard(
             Text(
                 text = formatChapterTimestamp(chapter.startPosition),
                 style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                // 直接压在 hero 图 / 毛玻璃页面背景上，按真实背景对比度自适应（ADR-0050）。
+                color = readableOnPageBackground(MaterialTheme.colorScheme.onSurfaceVariant),
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
@@ -1933,7 +2014,8 @@ private fun CreditCard(
                 Text(
                     text = role,
                     style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    // 直接压在 hero 图 / 毛玻璃页面背景上，按真实背景对比度自适应（ADR-0050）。
+                    color = readableOnPageBackground(MaterialTheme.colorScheme.onSurfaceVariant),
                     textAlign = TextAlign.Center,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -1944,7 +2026,8 @@ private fun CreditCard(
                 Text(
                     text = label,
                     style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    // 直接压在 hero 图 / 毛玻璃页面背景上，按真实背景对比度自适应（ADR-0050）。
+                    color = readableOnPageBackground(MaterialTheme.colorScheme.onSurfaceVariant),
                     textAlign = TextAlign.Center,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -1984,8 +2067,7 @@ private fun SeasonCard(
     onClick: () -> Unit,
 ) {
     val posterUrl = season.images.firstOrNull { it.kind == MediaImageKind.Primary }?.url
-    val isDarkTheme = MaterialTheme.colorScheme.background.luminance() < 0.5f
-    val defaultTextColor = if (isDarkTheme) Color.White else Color.Black
+    val defaultTextColor = detailsNeutralForeground()
     YanamixHighlightableCard(
         onClick = onClick,
         contentDescription = season.title,
@@ -2045,8 +2127,7 @@ private fun SeasonCard(
 
 @Composable
 private fun SectionTitle(text: String, modifier: Modifier = Modifier) {
-    val isDarkTheme = MaterialTheme.colorScheme.background.luminance() < 0.5f
-    val textColor = if (isDarkTheme) Color.White else Color.Black
+    val textColor = detailsNeutralForeground()
     Text(
         text = text,
         style = MaterialTheme.typography.titleMedium,
@@ -2082,8 +2163,8 @@ private fun CrossServerSection(
         CrossServerMatchState.Hidden -> Unit
         CrossServerMatchState.Loading -> LoadingState(message = strings.loading)
         is CrossServerMatchState.Error -> {
-            val isDarkTheme = MaterialTheme.colorScheme.background.luminance() < 0.5f
-            val errorColor = if (isDarkTheme) Color(0xFFFFB4AB) else Color(0xFFB3261E)
+            // 深 / 浅成对错误色不适用反黑白，只把明暗判定输入换成真实页面背景（ADR-0050）。
+            val errorColor = if (isNeutralPageForegroundLight()) Color(0xFFFFB4AB) else Color(0xFFB3261E)
             Text(
                 text = strings.error(state.message),
                 style = MaterialTheme.typography.bodySmall,
@@ -2096,7 +2177,8 @@ private fun CrossServerSection(
                 Text(
                     text = strings.singleServerFallback,
                     style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    // 直接压在 hero 图 / 毛玻璃页面背景上，按真实背景对比度自适应（ADR-0050）。
+                    color = readableOnPageBackground(MaterialTheme.colorScheme.onSurfaceVariant),
                     modifier = titleModifier,
                 )
                 Spacer(Modifier.height(spacingS))
@@ -2747,7 +2829,8 @@ private fun ExternalLinksSection(
         Text(
             text = externalLinksLabel(appDisplayLanguage, ExternalLinksKey.Empty),
             style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            // 直接压在 hero 图 / 毛玻璃页面背景上，按真实背景对比度自适应（ADR-0050）。
+            color = readableOnPageBackground(MaterialTheme.colorScheme.onSurfaceVariant),
             modifier = modifier,
         )
         return
@@ -2852,7 +2935,8 @@ private fun ExternalLinkButton(link: ExternalLink, onClick: (String) -> Unit) {
         Text(
             text = link.name,
             style = MaterialTheme.typography.labelLarge,
-            color = MaterialTheme.colorScheme.onSurface,
+            // 胶囊只有描边、无实底，文字直接压在页面背景上（ADR-0050）。
+            color = readableOnPageBackground(MaterialTheme.colorScheme.onSurface),
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
@@ -2869,7 +2953,8 @@ private fun ExternalLinkLogo(logo: DrawableResource?) {
         Icon(
             imageVector = Icons.Filled.Public,
             contentDescription = null,
-            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            // 直接压在 hero 图 / 毛玻璃页面背景上，按真实背景对比度自适应（ADR-0050）。
+            tint = readableOnPageBackground(MaterialTheme.colorScheme.onSurfaceVariant),
             modifier = Modifier.size(iconSizeSmall),
         )
         return
@@ -3017,8 +3102,7 @@ private fun MediaInfoSection(
         runtime?.let { add(mediaInfoLabel(appDisplayLanguage, MediaInfoKey.Duration) to formatRuntime(it, appDisplayLanguage)) }
     }
     if (textRows.isNotEmpty()) {
-        val isDarkTheme = MaterialTheme.colorScheme.background.luminance() < 0.5f
-        val valueTextColor = if (isDarkTheme) Color.White else Color.Black
+        val valueTextColor = detailsNeutralForeground()
         Column(
             modifier = titleModifier.padding(top = spacingXS),
             verticalArrangement = Arrangement.spacedBy(spacingXS),
@@ -3028,7 +3112,8 @@ private fun MediaInfoSection(
                     Text(
                         text = "$label：",
                         style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        // 直接压在 hero 图 / 毛玻璃页面背景上，按真实背景对比度自适应（ADR-0050）。
+                        color = readableOnPageBackground(MaterialTheme.colorScheme.onSurfaceVariant),
                     )
                     Text(
                         text = value,
@@ -3195,6 +3280,8 @@ private fun TrackInfoCard(card: TrackInfoCard, cardWidth: Dp) {
         label = "trackCardScale",
     )
     val shape = RoundedCornerShape(cornerRadiusM)
+    // 本卡有不透明 surfaceVariant 实底（见下方 background），文字并不压在毛玻璃背景上，
+    // 故**刻意**保留主题极性判定，不接 isNeutralPageForegroundLight（ADR-0050 §5 排除项）。
     val isDarkTheme = MaterialTheme.colorScheme.background.luminance() < 0.5f
     val headerTextColor = if (isDarkTheme) Color.White else Color.Black
     val valueTextColor = if (isDarkTheme) Color.White else Color.Black

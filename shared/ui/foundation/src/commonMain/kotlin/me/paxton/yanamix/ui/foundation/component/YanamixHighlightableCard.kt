@@ -28,6 +28,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import me.paxton.yanamix.ui.foundation.theme.cardHighlightShadow
+import me.paxton.yanamix.ui.foundation.theme.readableOnPageBackground
 import me.paxton.yanamix.ui.foundation.theme.spacingS
 
 // 透传当前卡片是否处于高亮态（悬停/焦点/按压），供内容里的图片读取后驱动缩放动画。
@@ -64,6 +65,17 @@ fun YanamixHighlightableCard(
         color
     }
 
+    // 透明底板卡（常态无底板）的内容直接坐在页面背景上；开启毛玻璃后那层背景是「模糊图 + 用户可调遮罩」
+    // 的合成结果，可与主题极性相反，故 [contentColor] 按真实背景对比度自适应（ADR-0050）。
+    // 仅在 [color] 完全透明时生效：底板不透明的卡（如跨服务器海报卡的 surfaceVariant 实底）由底板自身
+    // 保证对比度，反色只会把文字压进底板同色。毛玻璃未开启时 readableOnPageBackground 原样返回。
+    // 高亮态的 cardHighlightShadow（alpha 0.14~0.16）不参与判定——该幅度不足以改变极性。
+    val resolvedContentColor = if (color.alpha == 0f) {
+        readableOnPageBackground(contentColor)
+    } else {
+        contentColor
+    }
+
     Box(
         modifier = modifier
             .clip(shape)
@@ -89,7 +101,7 @@ fun YanamixHighlightableCard(
             modifier = Modifier.padding(contentPadding),
         ) {
             CompositionLocalProvider(
-                LocalContentColor provides contentColor,
+                LocalContentColor provides resolvedContentColor,
                 LocalCardHighlighted provides isHighlighted,
             ) {
                 content()
