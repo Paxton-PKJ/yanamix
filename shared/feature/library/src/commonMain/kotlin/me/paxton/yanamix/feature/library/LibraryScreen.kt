@@ -155,6 +155,7 @@ import me.paxton.yanamix.ui.foundation.theme.continueWatchingCardImageHeight
 import me.paxton.yanamix.ui.foundation.theme.continueWatchingCardWidth
 import me.paxton.yanamix.ui.foundation.theme.cornerRadiusM
 import me.paxton.yanamix.ui.foundation.theme.isNeutralPageForegroundLight
+import me.paxton.yanamix.ui.foundation.theme.neutralPageForegroundColor
 import me.paxton.yanamix.ui.foundation.theme.posterHeight
 import me.paxton.yanamix.ui.foundation.theme.posterWidth
 import me.paxton.yanamix.ui.foundation.theme.readableOnOverlayBackground
@@ -1433,8 +1434,10 @@ private fun RecommendationStageContentLayer(
         val heroWidth = maxWidth
         // hero 底边在毛玻璃态会淡出溶入整页毛玻璃底（见 recommendationHeroBottomFadeModifier），
         // 而 logo / 信息行正落在该淡出带内，故明暗判定走「真实页面背景」而非主题 background（ADR-0050）。
+        // logo 素材变体是「换一张图」，只能阶跃（且必须与预热侧同判据），故用原始布尔；
+        // hero 前景文字色可缓动，走与顶部按钮同节奏的 neutralPageForegroundColor（ADR-0050 v1.3）。
         val useLightLogo = isNeutralPageForegroundLight()
-        val onHeroColor = if (useLightLogo) Color.White else Color.Black
+        val onHeroColor = neutralPageForegroundColor()
 
         RecommendationPageContent(
             media = media,
@@ -2101,7 +2104,7 @@ private fun PagerIndicator(
     // 指示器落在 hero 底部渐变到页面背景的区域，与该处文本共用同一明暗结论（ADR-0050）：
     // 需要白点时用白，否则黑点并略提高未选中对比。
     val isDarkChrome = isNeutralPageForegroundLight()
-    val activeColor = if (isDarkChrome) Color.White else Color.Black
+    val activeColor = neutralPageForegroundColor()
     val inactiveAlpha = if (isDarkChrome) 0.4f else 0.42f
     val pageLabelPrefix = when (AppLanguageSettings.lockedDisplayLanguage) {
         AppDisplayLanguage.SimplifiedChinese -> "跳到第"

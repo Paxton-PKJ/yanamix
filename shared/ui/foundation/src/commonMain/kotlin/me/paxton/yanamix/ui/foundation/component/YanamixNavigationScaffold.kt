@@ -125,6 +125,7 @@ import me.paxton.yanamix.ui.foundation.image.FrostedBackdropSampler
 import me.paxton.yanamix.ui.foundation.image.ImageTransitionPolicy
 import me.paxton.yanamix.ui.foundation.theme.FrostedPageBackground
 import me.paxton.yanamix.ui.foundation.theme.LocalFrostedPageBackground
+import me.paxton.yanamix.ui.foundation.theme.PageForegroundTransitionMillis
 import me.paxton.yanamix.ui.foundation.theme.SceneThemeTransitionMillis
 import me.paxton.yanamix.ui.foundation.theme.rememberAnimatedBackdropColor
 import me.paxton.yanamix.ui.foundation.theme.spacingL
@@ -980,9 +981,14 @@ private fun PageBackTopBar(
         false -> Color.Black
         null -> MaterialTheme.colorScheme.onSurface
     }
+    // 时长与 easing 取自 PageForegroundTransitionMillis：同一页上的文本变色复用同一常量，
+    // 使「按钮与页面文本同一变色节奏」由代码保证而非靠注释约定（ADR-0050 v1.3）。
     val buttonTint by animateColorAsState(
         targetValue = buttonTintTarget,
-        animationSpec = tween(durationMillis = 300, easing = FastOutSlowInEasing),
+        animationSpec = tween(
+            durationMillis = PageForegroundTransitionMillis,
+            easing = FastOutSlowInEasing,
+        ),
     )
 
     Row(

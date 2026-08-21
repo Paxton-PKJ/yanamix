@@ -175,6 +175,8 @@ import me.paxton.yanamix.ui.foundation.theme.iconSizeLarge
 import me.paxton.yanamix.ui.foundation.theme.iconSizeSmall
 import me.paxton.yanamix.ui.foundation.theme.isFrostedPageBackgroundActive
 import me.paxton.yanamix.ui.foundation.theme.isNeutralPageForegroundLight
+import me.paxton.yanamix.ui.foundation.theme.neutralPageForegroundColor
+import me.paxton.yanamix.ui.foundation.theme.pageForegroundPairColor
 import me.paxton.yanamix.ui.foundation.theme.posterHeight
 import me.paxton.yanamix.ui.foundation.theme.posterWidth
 import me.paxton.yanamix.ui.foundation.theme.readableOnPageBackground
@@ -445,9 +447,12 @@ private fun DetailsContent(
 
             state.favoriteError?.let { message ->
                 Spacer(Modifier.height(spacingS))
-                // 深 / 浅成对错误色：与同背景上的页面文本共用同一明暗结论（ADR-0050），
+                // 深 / 浅成对错误色：与同背景上的页面文本共用同一明暗结论与同一缓动（ADR-0050）。
                 // #FFB4AB 是配深背景的浅变体、#B3261E 是配浅背景的深变体。
-                val errorColor = if (isNeutralPageForegroundLight()) Color(0xFFFFB4AB) else Color(0xFFB3261E)
+                val errorColor = pageForegroundPairColor(
+                    whenForegroundLight = Color(0xFFFFB4AB),
+                    whenForegroundDark = Color(0xFFB3261E),
+                )
                 Text(
                     text = message,
                     style = MaterialTheme.typography.bodySmall,
@@ -458,9 +463,12 @@ private fun DetailsContent(
 
             state.watchedError?.let { message ->
                 Spacer(Modifier.height(spacingS))
-                // 深 / 浅成对错误色：与同背景上的页面文本共用同一明暗结论（ADR-0050），
+                // 深 / 浅成对错误色：与同背景上的页面文本共用同一明暗结论与同一缓动（ADR-0050）。
                 // #FFB4AB 是配深背景的浅变体、#B3261E 是配浅背景的深变体。
-                val errorColor = if (isNeutralPageForegroundLight()) Color(0xFFFFB4AB) else Color(0xFFB3261E)
+                val errorColor = pageForegroundPairColor(
+                    whenForegroundLight = Color(0xFFFFB4AB),
+                    whenForegroundDark = Color(0xFFB3261E),
+                )
                 Text(
                     text = watchedErrorLabel(appDisplayLanguage, message),
                     style = MaterialTheme.typography.bodySmall,
@@ -794,13 +802,12 @@ private fun DetailsLogoText(title: String) {
 private fun rememberDetailsOverlayTextShadow(): Shadow {
     // 深 / 浅成对 halo 不适用反黑白，只把明暗判定输入换成真实页面背景（ADR-0050）。
     return Shadow(
-        // halo 取前景的反色，故必须与前景共用同一明暗结论——若各用一套阈值，中间调下会出现
-        // 「白字配白 halo」这类互相抵消的组合（ADR-0050 v1.2）。
-        color = if (isNeutralPageForegroundLight()) {
-            Color.Black.copy(alpha = 0.85f)
-        } else {
-            Color.White.copy(alpha = 0.9f)
-        },
+        // halo 取前景的反色，故必须与前景共用同一明暗结论与同一缓动——若各用一套阈值，
+        // 中间调下会出现「白字配白 halo」这类互相抵消的组合（ADR-0050 v1.2 / v1.3）。
+        color = pageForegroundPairColor(
+            whenForegroundLight = Color.Black.copy(alpha = 0.85f),
+            whenForegroundDark = Color.White.copy(alpha = 0.9f),
+        ),
         offset = Offset(0f, 1f),
         blurRadius = 6f,
     )
@@ -866,8 +873,7 @@ internal fun detailsTopButtonUseLightButtons(
  * （ADR-0050）。毛玻璃关闭时二者等价，即本页改动前的行为。
  */
 @Composable
-private fun detailsNeutralForeground(): Color =
-    if (isNeutralPageForegroundLight()) Color.White else Color.Black
+private fun detailsNeutralForeground(): Color = neutralPageForegroundColor()
 
 /**
  * logo 下方元信息行：评分 · 年份 · 时长 · 分级，居中一行。
@@ -2164,7 +2170,10 @@ private fun CrossServerSection(
         CrossServerMatchState.Loading -> LoadingState(message = strings.loading)
         is CrossServerMatchState.Error -> {
             // 深 / 浅成对错误色不适用反黑白，只把明暗判定输入换成真实页面背景（ADR-0050）。
-            val errorColor = if (isNeutralPageForegroundLight()) Color(0xFFFFB4AB) else Color(0xFFB3261E)
+            val errorColor = pageForegroundPairColor(
+                whenForegroundLight = Color(0xFFFFB4AB),
+                whenForegroundDark = Color(0xFFB3261E),
+            )
             Text(
                 text = strings.error(state.message),
                 style = MaterialTheme.typography.bodySmall,

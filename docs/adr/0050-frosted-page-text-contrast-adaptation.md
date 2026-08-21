@@ -111,15 +111,43 @@ fun readableColorOnBackground(preferred: Color, background: Color): Color {
 
 **极性成对色**（错误提示红、文本阴影 halo）不适用反黑白，改为按 `contentBackground().luminance() < 0.5f` 选既有的深 / 浅变体，即只把判定输入换成真实背景，保留原有配色语义。
 
-### 4. 缓动：只动一处
+### 4. 缓动：背景色缓动 + 前景色缓动（与顶部按钮同节奏）
 
-`backdropColor` 在导航壳侧经 `animateColorAsState(tween(SceneThemeTransitionMillis))` 缓动，**目标为 `sampledColor ?: themeBackground`**：
+`backdropColor` 在导航壳侧经 `animateColorAsState(tween(SceneThemeTransitionMillis))` 缓动，
+**目标为 `sampled ?: themeBackground`**：
 
-- 首次采样前目标即主题背景 → 合成式恒等于主题背景，行为与改动前完全一致；首样本到达时从主题背景缓动到样本色，恰好对应背景层「`background` 底 → 图淡入」的真实过程。
+- 首次采样前目标即主题背景 → 合成式恒等于主题背景，行为与改动前完全一致；首样本到达时从主题背景缓动到样本色，
+  恰好对应背景层「`background` 底 → 图淡入」的真实过程。
 - 与 `NavigationFrostedBackdrop` 的 `Crossfade(SceneThemeTransitionMillis)` 同拍，翻页换图时背景与判定同步过渡。
-- 文本色由缓动后的合成背景**阶跃**导出（黑↔白不做插值）：插值会让文字在过渡中途穿过中灰，而中途背景恰好也在中灰 → 那一刻对比度最低。阶跃发生在背景真正越过判定点的同一帧，是当前配置下最不可见的时刻。
 
-全链路只新增这一处 `animateColorAsState`；不新增 delay、超时、轮询、重试或静默回退。
+> **v1.3（2026-08-21）前景色也缓动（小变更）**：以下 v1.0 的「文本色阶跃、不插值」已废弃 / Superseded。
+>
+> **旧决策（Superseded）**：文本色由缓动后的合成背景**阶跃**导出（黑↔白不插值），理由是插值会让文字在过渡中途
+> 穿过中灰，而中途背景恰好也在中灰 → 那一刻对比度最低。
+>
+> **推翻依据**：用户实际观感反馈「过于生硬」，并明确要求参考详情页顶部返回 / 刷新按钮的变色过渡。
+> 而那套按钮 tint 早就是 `animateColorAsState(tween(300, FastOutSlowInEasing))` 的插值方案且观感可接受——
+> 即「穿过中灰」这一顾虑在真实节奏下的代价，小于阶跃变色的突兀感。原顾虑属未经观感验证的理论推断。
+>
+> **当前方案**：新增 `PageForegroundTransitionMillis = 300`，**由文本侧与按钮侧共用**
+> （`PageBackTopBar` 的 `buttonTint` 改读该常量），使「同一页上按钮与文本同一变色节奏」由代码而非注释保证。
+>
+> 分两类缓动，避免引入新的滞后问题：
+>
+> 1. **中性黑白前景与成对色**（`neutralPageForegroundColor` / `pageForegroundPairColor`）：两端都是常量，
+>    直接对结果色 `animateColorAsState`。
+> 2. **主题色前景**（`readableOnPageBackground` / `readableOnOverlayBackground`）：只对「校正引入的差量」缓动。
+>    `preferred` 通常是 `onSurface` 之类的主题色，会随场景动态主题的 480ms 全色板动画逐帧变化；若在其外整体套
+>    一层 300ms 跟随动画，文本色会明显**滞后于同页其它元素**。故改用 0→1 进度在 `preferred` 与校正色之间插值
+>    （`animateForegroundCorrection`）：稳态返回精确端点（进度 0 时就是 `preferred` 本身，主题动画直通），
+>    只有判定翻转的那 300ms 才走插值。
+>
+> **不缓动的两处**（刻意）：明 / 暗 logo **素材变体**选择与媒体库推荐图的**预热侧**判据。前者是「换一张图」、
+> 无法插值；后者必须与渲染侧结论逐帧一致，否则预热的不是渲染要用的那张。二者继续用原始布尔
+> `isNeutralPageForegroundLight()`。详情页顶部按钮的 `useLightButtons: Boolean?` 协议同理保持二值，
+> 缓动由其下游 `buttonTint` 承担（本来就有）。
+>
+> 未改动画时长 / easing 之外的任何参数，不新增 delay、超时、轮询、重试或静默回退。
 
 ### 5. 生效范围
 
@@ -204,6 +232,7 @@ backdrop——整页平均判「暗」→ 白按钮 → 白图标压在亮天空
 
 | Date | Version | Change | Reason |
 |---|---|---|---|
+| 2026-08-21 | v1.3 | 前景色由阶跃改为缓动（小变更）：v1.0 的「文本色阶跃、不插值」标记 Superseded；新增 `PageForegroundTransitionMillis = 300`（FastOutSlowIn）并**由文本侧与详情页顶部按钮 tint 共用**；中性黑白前景与成对色直接对结果色缓动（`neutralPageForegroundColor` / `pageForegroundPairColor`），主题色前景只对校正差量缓动（`animateForegroundCorrection`，避免 480ms 全色板动画被 300ms 跟随动画拖出滞后）；logo 素材变体与媒体库预热侧判据刻意保持阶跃 | 用户反馈变色「过于生硬」并要求参考顶部返回 / 刷新按钮的过渡动画。原「阶跃以免穿过中灰致对比度最低」是未经观感验证的理论推断，而按钮那套 300ms 插值早已在用且观感可接受，说明该代价小于阶跃的突兀感 |
 | 2026-08-21 | v1.2 | 收敛为**单一**明暗规则（中变更）：新增 `neutralForegroundIsLight` / `isNeutralPageForegroundLight`（与 `readableColorOnBackground` 共用判据的二值版，测试锁定恒等），**删除** v1.0 引入的 `isPageBackgroundDark()`；顶部按钮滚出 hero 后的分支、logo 素材变体（含媒体库预热侧）、指示器圆点、文本阴影 halo、错误红成对色全部改用该单一规则；`detailsNeutralForeground` 直接由布尔驱动，不再外套 `readableOnPageBackground`（避免主 / 次文本各判一次而落到相反极性）。改写 §5b | 用户指出：hero 滚走后按钮与页面文本同处一个背景，理应同色。复核确认 v1.1 只统一了判定**输入**、未统一判定**规则**——按钮走 `luminance() < 0.5`、文本走 WCAG 对比度门控，在中间调（如亮色主题 + 0.52 遮罩 + 暗背景图，合成亮度 ≈0.22）给出相反答案：按钮白（3.9）、分区标题黑（5.4），且白的更难读。两套阈值共存本身就是缺陷源，故删掉其中一套 |
 | 2026-08-21 | v1.1 | **已部分废弃 / Superseded（见 v1.2）**——「不并入」只对 hero 原图上的分支成立，滚出 hero 后的分支必须并入。追加 §5b：详情页顶部返回 / 刷新按钮**不并入**本机制（其顶部区域局部采样严格更准，并入会把「整体偏暗但顶部亮」的横图做坏），但修掉其中两处同属本轮缺陷类的判定输入错误（滚出 hero 区后的分支、hero 原图判不出来时的 `null` 回退）；判据抽为纯函数并补 `DetailsTopButtonThemeTest` | 用户提出「顶部按钮用了另一套动态变色机制，统一是否合适」。评估确认按钮物理位置下方无遮罩、无模糊，本机制的合成模型在该位置不成立，故不统一；但评估同时暴露了两处真实的判定输入错误 |
 | 2026-08-21 | v1.0 | 初版：毛玻璃页面文本按 WCAG AA 对比度自适应变色 | 用户反馈亮色模式黑背景 / 暗色模式亮背景导致页面文本不可见；根因为可读性判定只看主题 `background`、不看真正落在文本下方的模糊图 + 用户可调遮罩 |

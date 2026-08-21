@@ -1,6 +1,8 @@
 package me.paxton.yanamix.ui.foundation.theme
 
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
@@ -13,6 +15,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.compositeOver
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
 
 /**
@@ -22,6 +25,13 @@ import androidx.compose.ui.graphics.luminance
  * [readableColorOnBackground] 是否**启动**变色，不截断内容、不改变任何正常成功路径。
  */
 const val MinReadableContrastRatio: Float = 4.5f
+
+/**
+ * 前景色明暗切换的过渡时长。与详情页顶部返回 / 刷新按钮 tint 共用本常量
+ * （`PageBackTopBar` 的 `buttonTint`），使同一页上文本与按钮的变色节奏完全一致——
+ * 用户反馈纯阶跃变色「过于生硬」，而按钮那套 300ms 缓动观感可接受（ADR-0050 v1.3）。
+ */
+const val PageForegroundTransitionMillis: Int = 300
 
 /** 主题明暗分界：仅用于「当前主题偏好白字还是黑字」这一起点，与项目既有约定同口径。 */
 private const val DarkBackgroundLuminanceThreshold: Float = 0.5f
@@ -182,7 +192,7 @@ fun readableOnPageBackground(preferred: Color): Color {
     val readable by remember(frosted, preferred) {
         derivedStateOf { readableColorOnBackground(preferred, frosted.contentBackground()) }
     }
-    return readable
+    return animateForegroundCorrection(preferred = preferred, corrected = readable)
 }
 
 /** [readableOnPageBackground] 的内容区浮层版本（`Modifier.navigationOverlaySurface` 之上的文本）。 */
@@ -196,7 +206,33 @@ fun readableOnOverlayBackground(
     val readable by remember(frosted, preferred, baseColor) {
         derivedStateOf { readableColorOnBackground(preferred, frosted.overlayBackground(baseColor)) }
     }
-    return readable
+    return animateForegroundCorrection(preferred = preferred, corrected = readable)
+}
+
+/**
+ * 只对「对比度校正引入的差量」做缓动，**不**对 [preferred] 自身做缓动。
+ *
+ * [preferred] 通常是 `MaterialTheme.colorScheme.onSurface` 之类的主题色，会随场景动态主题的 480ms
+ * 全色板动画逐帧变化；若在其外整体套一层 300ms 跟随动画，文本色就会明显滞后于同页其它元素。
+ * 而校正本身是阶跃量（黑↔白），正是需要缓动的部分。故用一个 0→1 进度在两端之间插值：
+ * 稳态返回精确端点（`progress` 为 0 时就是 [preferred] 本身，主题动画照常直通），
+ * 只有判定翻转的那 [PageForegroundTransitionMillis] 内才走插值。
+ */
+@Composable
+private fun animateForegroundCorrection(preferred: Color, corrected: Color): Color {
+    val progress by animateFloatAsState(
+        targetValue = if (corrected == preferred) 0f else 1f,
+        animationSpec = tween(
+            durationMillis = PageForegroundTransitionMillis,
+            easing = FastOutSlowInEasing,
+        ),
+        label = "pageForegroundCorrection",
+    )
+    return when (progress) {
+        0f -> preferred
+        1f -> corrected
+        else -> lerp(preferred, corrected, progress)
+    }
 }
 
 /**
@@ -236,6 +272,47 @@ fun isNeutralPageForegroundLight(): Boolean {
         derivedStateOf { neutralForegroundIsLight(themePrefersLight, frosted.contentBackground()) }
     }
     return isLight
+}
+
+/**
+ * 中性黑白前景色：极性由 [isNeutralPageForegroundLight] 决定，切换时按
+ * [PageForegroundTransitionMillis] 缓动（与详情页顶部按钮同节奏）。
+ *
+ * 供详情页分区标题 / logo 文本 / 元信息 / 简介、媒体库 hero 前景等「纯黑白中性前景」使用。
+ * 两端都是常量（[Color.White] / [Color.Black]），不存在 [animateForegroundCorrection] 要规避的
+ * 「主题色逐帧变化被跟随动画拖慢」问题，故直接对结果色缓动。
+ */
+@Composable
+fun neutralPageForegroundColor(): Color =
+    animatePageForegroundColor(if (isNeutralPageForegroundLight()) Color.White else Color.Black)
+
+/**
+ * 深 / 浅成对色在当前页面背景下的取值，切换时同 [neutralPageForegroundColor] 缓动。
+ *
+ * 用于不能反成黑白、但需要跟随同一明暗结论的成对色：错误提示红的浅 / 深变体、
+ * 文本阴影 halo（取前景**反色**，故 [whenForegroundLight] 传的是深色 halo）。
+ *
+ * @param whenForegroundLight 前景判定为「用白」时取的颜色
+ * @param whenForegroundDark 前景判定为「用黑」时取的颜色
+ */
+@Composable
+fun pageForegroundPairColor(whenForegroundLight: Color, whenForegroundDark: Color): Color =
+    animatePageForegroundColor(
+        if (isNeutralPageForegroundLight()) whenForegroundLight else whenForegroundDark,
+    )
+
+/** 前景色缓动：与详情页顶部按钮 tint 同一 spec（[PageForegroundTransitionMillis] + FastOutSlowIn）。 */
+@Composable
+private fun animatePageForegroundColor(target: Color): Color {
+    val animated by animateColorAsState(
+        targetValue = target,
+        animationSpec = tween(
+            durationMillis = PageForegroundTransitionMillis,
+            easing = FastOutSlowInEasing,
+        ),
+        label = "pageForegroundColor",
+    )
+    return animated
 }
 
 /**

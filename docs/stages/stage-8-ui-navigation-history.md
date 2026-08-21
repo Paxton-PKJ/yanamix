@@ -37,6 +37,21 @@ ADR-0031 v1.12 归档调查确认的乘法成本模式。
 抓出该守卫错误：那种情形的真正对手是**纯黑**（4.58）而非白字，仍优于近黑主题色。纯黑 / 纯白是相对亮度端点，
 `max(白, 黑) >= preferred` 是可证不变式，故该守卫是不可达分支且会让「未达 AA 却不改进」成为可能，已删除。
 
+前景变色缓动（第三轮追加，ADR-0050 v1.3）：用户反馈纯阶跃变色「过于生硬」，要求参考详情页顶部返回 / 刷新
+按钮的过渡动画。该按钮 tint 早就是 `animateColorAsState(tween(300, FastOutSlowInEasing))`，说明 v1.0 里
+「阶跃以免文字穿过中灰、那一刻对比度最低」的顾虑是未经观感验证的理论推断，其代价小于阶跃的突兀感，故推翻。
+
+落法：新增 `PageForegroundTransitionMillis = 300`，`PageBackTopBar` 的 `buttonTint` 改读该常量——
+「按钮与页面文本同一变色节奏」由代码保证而非注释约定。缓动分两类以免引入新滞后：
+中性黑白前景与深 / 浅成对色两端都是常量，直接对结果色 `animateColorAsState`
+（`neutralPageForegroundColor` / `pageForegroundPairColor`）；而 `readableOnPageBackground` 的 `preferred`
+是随场景动态主题 480ms 全色板动画逐帧变化的主题色，整体套一层 300ms 跟随动画会让文本明显滞后于同页其它元素，
+故只对「校正引入的差量」用 0→1 进度插值（`animateForegroundCorrection`），稳态返回精确端点、主题动画直通。
+
+刻意不缓动：明 / 暗 logo **素材变体**（换图无法插值）与媒体库推荐图**预热侧**判据（必须与渲染侧逐帧一致，
+否则预热的不是渲染要用的那张），二者继续用原始布尔；顶部按钮的 `useLightButtons: Boolean?` 协议同理保持二值，
+缓动由其下游 `buttonTint` 承担。
+
 详情页顶部按钮（追加评估两轮，ADR-0050 v1.1 → v1.2）：
 
 第一轮（v1.1）结论「不并入」**只对 hero 原图上的分支成立**，已被第二轮部分推翻 / Superseded。
