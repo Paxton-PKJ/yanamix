@@ -176,6 +176,7 @@ import me.paxton.yanamix.ui.foundation.theme.iconSizeSmall
 import me.paxton.yanamix.ui.foundation.theme.isFrostedPageBackgroundActive
 import me.paxton.yanamix.ui.foundation.theme.isNeutralPageForegroundLight
 import me.paxton.yanamix.ui.foundation.theme.neutralPageForegroundColor
+import me.paxton.yanamix.ui.foundation.theme.pageOverlayTextShadow
 import me.paxton.yanamix.ui.foundation.theme.pageForegroundPairColor
 import me.paxton.yanamix.ui.foundation.theme.posterHeight
 import me.paxton.yanamix.ui.foundation.theme.posterWidth
@@ -435,7 +436,7 @@ private fun DetailsContent(
                             text = overview,
                             // 简介与元信息行统一：走中性黑白（不吃封面动态染色）+ 主题自适应阴影，
                             // 毛玻璃模式浮在模糊封面上、非毛玻璃模式坐在页面背景上，两种模式颜色都稳定。
-                            style = MaterialTheme.typography.bodyMedium.copy(shadow = rememberDetailsOverlayTextShadow()),
+                            style = MaterialTheme.typography.bodyMedium.copy(shadow = pageOverlayTextShadow()),
                             color = rememberDetailsHeroContentColor(emphasized = false),
                             maxLines = 4,
                             overflow = TextOverflow.Ellipsis,
@@ -794,30 +795,10 @@ private fun DetailsLogoText(title: String) {
 }
 
 /**
- * 详情页覆盖在封面 hero / 毛玻璃背景上的次要文本阴影：随主题取反向 halo
- * （深色主题浅字→暗色阴影，浅色主题深字→亮色阴影），保证文本在任意封面亮度下都可辨。
- * 复用页面内既有的「亮度 < 0.5 判深色」约定（见 [DetailsLogoText]）。
- */
-@Composable
-private fun rememberDetailsOverlayTextShadow(): Shadow {
-    // 深 / 浅成对 halo 不适用反黑白，只把明暗判定输入换成真实页面背景（ADR-0050）。
-    return Shadow(
-        // halo 取前景的反色，故必须与前景共用同一明暗结论与同一缓动——若各用一套阈值，
-        // 中间调下会出现「白字配白 halo」这类互相抵消的组合（ADR-0050 v1.2 / v1.3）。
-        color = pageForegroundPairColor(
-            whenForegroundLight = Color.Black.copy(alpha = 0.85f),
-            whenForegroundDark = Color.White.copy(alpha = 0.9f),
-        ),
-        offset = Offset(0f, 1f),
-        blurRadius = 6f,
-    )
-}
-
-/**
  * 详情页 hero 区及其下方跟随内容（元信息 / 流派 / 简介）用的中性前景色：
  * 暗色主题白、亮色主题黑（与 [DetailsLogoText] 同口径）。
  * 不沿用封面动态取色派生的 onSurfaceVariant——那是带封面主色染色的低强调色，会随封面漂移、显脏。
- * 此处走固定黑白，配合 [rememberDetailsOverlayTextShadow] 保证在封面图 / 模糊背景 / 纯色背景上都可辨。
+ * 此处走固定黑白，配合 [pageOverlayTextShadow] 保证在封面图 / 模糊背景 / 纯色背景上都可辨。
  * [emphasized] 为 false 时降到 0.85 alpha 作次要信息，仍保持中性不染色。
  */
 @Composable
@@ -893,7 +874,7 @@ private fun DetailsMetaLine(detail: MediaDetail, appDisplayLanguage: AppDisplayL
     Text(
         text = metaParts.joinToString("  ·  "),
         // 覆盖在封面 hero 上：走中性黑白（不吃封面动态染色）+ 主题自适应阴影，避免随封面漂移/糊在亮部。
-        style = MaterialTheme.typography.bodyMedium.copy(shadow = rememberDetailsOverlayTextShadow()),
+        style = MaterialTheme.typography.bodyMedium.copy(shadow = pageOverlayTextShadow()),
         color = rememberDetailsHeroContentColor(emphasized = false),
     )
 }
@@ -993,7 +974,7 @@ private fun DetailsGenreLabel(
     Text(
         text = name,
         // 与上方信息行 DetailsMetaLine 同字号 + 同款覆盖阴影（封面 hero 上可辨）。
-        style = MaterialTheme.typography.bodyMedium.copy(shadow = rememberDetailsOverlayTextShadow()),
+        style = MaterialTheme.typography.bodyMedium.copy(shadow = pageOverlayTextShadow()),
         color = contentColor,
         textDecoration = if (highlighted) TextDecoration.Underline else TextDecoration.None,
         maxLines = 1,

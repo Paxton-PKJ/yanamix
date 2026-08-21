@@ -151,6 +151,8 @@ fun readableColorOnBackground(preferred: Color, background: Color): Color {
 
 ### 5. 生效范围
 
+顶部大图上的文本（详情页 hero 元信息 / 流派 / 简介，媒体库推荐区信息行 / 简介行）统一为 `bodyMedium` + `pageOverlayTextShadow()`（v1.4）——它们压在明度不定的封面上，除颜色自适应外还需要 halo 提供轮廓；halo 取前景反色且与前景共用同一判定与缓动，故不会出现「白字配白 halo」。
+
 **纳入**：媒体库页与详情页中落在毛玻璃背景上的文本 / 随文图标——分区标题、hero logo 文本与元信息 / 流派 / 简介、透明卡（集 / 章节 / 演职人员 / 季 / 跨服务器）的标题与副标题、媒体信息栏、外部链接栏、错误提示、空态文案、内容区浮层（服务器胶囊）。
 
 **排除**（自带不透明容器，其文本对比度由容器自身保证，反色反而会压坏）：
@@ -232,6 +234,7 @@ backdrop——整页平均判「暗」→ 白按钮 → 白图标压在亮天空
 
 | Date | Version | Change | Reason |
 |---|---|---|---|
+| 2026-08-21 | v1.4 | hero 文本阴影上提为共享实现（小变更）：详情页私有的 `rememberDetailsOverlayTextShadow` 移入 `ui/foundation` 为 `pageOverlayTextShadow()`（halo 色继续经 `pageForegroundPairColor` 得出，故与前景共用同一明暗结论与缓动），详情页三处调用点改用共享实现、私有副本删除；媒体库推荐区信息行与简介行字号 `bodySmall`→`bodyMedium` 并接入同一 halo | 用户要求「媒体库顶部推荐的信息行和简介行加大字号并加入文本阴影，阴影实现参考媒体详情页」。两页顶部大图文本本属同一类元素，此前媒体库用 12sp 且无 halo，压在明度不定的封面上偏小偏糊。上提而非复制：offset / blurRadius 一旦分叉，两页观感就会漂移 |
 | 2026-08-21 | v1.3 | 前景色由阶跃改为缓动（小变更）：v1.0 的「文本色阶跃、不插值」标记 Superseded；新增 `PageForegroundTransitionMillis = 300`（FastOutSlowIn）并**由文本侧与详情页顶部按钮 tint 共用**；中性黑白前景与成对色直接对结果色缓动（`neutralPageForegroundColor` / `pageForegroundPairColor`），主题色前景只对校正差量缓动（`animateForegroundCorrection`，避免 480ms 全色板动画被 300ms 跟随动画拖出滞后）；logo 素材变体与媒体库预热侧判据刻意保持阶跃 | 用户反馈变色「过于生硬」并要求参考顶部返回 / 刷新按钮的过渡动画。原「阶跃以免穿过中灰致对比度最低」是未经观感验证的理论推断，而按钮那套 300ms 插值早已在用且观感可接受，说明该代价小于阶跃的突兀感 |
 | 2026-08-21 | v1.2 | 收敛为**单一**明暗规则（中变更）：新增 `neutralForegroundIsLight` / `isNeutralPageForegroundLight`（与 `readableColorOnBackground` 共用判据的二值版，测试锁定恒等），**删除** v1.0 引入的 `isPageBackgroundDark()`；顶部按钮滚出 hero 后的分支、logo 素材变体（含媒体库预热侧）、指示器圆点、文本阴影 halo、错误红成对色全部改用该单一规则；`detailsNeutralForeground` 直接由布尔驱动，不再外套 `readableOnPageBackground`（避免主 / 次文本各判一次而落到相反极性）。改写 §5b | 用户指出：hero 滚走后按钮与页面文本同处一个背景，理应同色。复核确认 v1.1 只统一了判定**输入**、未统一判定**规则**——按钮走 `luminance() < 0.5`、文本走 WCAG 对比度门控，在中间调（如亮色主题 + 0.52 遮罩 + 暗背景图，合成亮度 ≈0.22）给出相反答案：按钮白（3.9）、分区标题黑（5.4），且白的更难读。两套阈值共存本身就是缺陷源，故删掉其中一套 |
 | 2026-08-21 | v1.1 | **已部分废弃 / Superseded（见 v1.2）**——「不并入」只对 hero 原图上的分支成立，滚出 hero 后的分支必须并入。追加 §5b：详情页顶部返回 / 刷新按钮**不并入**本机制（其顶部区域局部采样严格更准，并入会把「整体偏暗但顶部亮」的横图做坏），但修掉其中两处同属本轮缺陷类的判定输入错误（滚出 hero 区后的分支、hero 原图判不出来时的 `null` 回退）；判据抽为纯函数并补 `DetailsTopButtonThemeTest` | 用户提出「顶部按钮用了另一套动态变色机制，统一是否合适」。评估确认按钮物理位置下方无遮罩、无模糊，本机制的合成模型在该位置不成立，故不统一；但评估同时暴露了两处真实的判定输入错误 |

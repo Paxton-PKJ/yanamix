@@ -156,6 +156,7 @@ import me.paxton.yanamix.ui.foundation.theme.continueWatchingCardWidth
 import me.paxton.yanamix.ui.foundation.theme.cornerRadiusM
 import me.paxton.yanamix.ui.foundation.theme.isNeutralPageForegroundLight
 import me.paxton.yanamix.ui.foundation.theme.neutralPageForegroundColor
+import me.paxton.yanamix.ui.foundation.theme.pageOverlayTextShadow
 import me.paxton.yanamix.ui.foundation.theme.posterHeight
 import me.paxton.yanamix.ui.foundation.theme.posterWidth
 import me.paxton.yanamix.ui.foundation.theme.readableOnOverlayBackground
@@ -1660,7 +1661,10 @@ private fun RecommendationPageContent(
             ) {
                 Text(
                     text = metaText,
-                    style = MaterialTheme.typography.bodySmall,
+                    // 字号与阴影与详情页 hero 文本同口径（bodyMedium + pageOverlayTextShadow）：
+                    // 两页的顶部大图文本本是同一类元素，此前媒体库用 bodySmall 且无 halo，压在明度不定的
+                    // 封面上偏小偏糊。halo 色与 onHeroColor 共用同一明暗结论与缓动，不会互相抵消。
+                    style = MaterialTheme.typography.bodyMedium.copy(shadow = pageOverlayTextShadow()),
                     color = onHeroColor.copy(alpha = 0.8f),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -1679,7 +1683,10 @@ private fun RecommendationPageContent(
         ) {
             Text(
                 text = overviewText,
-                style = MaterialTheme.typography.bodySmall,
+                // 同信息行：bodyMedium + 与详情页共享的 halo。lineHeight 16sp→20sp 使本行三行槽位
+                // 由 48dp 增至 60dp，整个内容列在推荐区底部对齐、向上生长；推荐区高度下限 480dp
+                // （LibraryRecommendationAbsoluteMinHeight）下内容列约 318dp，仍有余量，故不加高度守卫。
+                style = MaterialTheme.typography.bodyMedium.copy(shadow = pageOverlayTextShadow()),
                 color = onHeroColor.copy(alpha = 0.7f),
                 minLines = RecommendationOverviewLines,
                 maxLines = RecommendationOverviewLines,

@@ -14,6 +14,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
@@ -300,6 +302,25 @@ fun pageForegroundPairColor(whenForegroundLight: Color, whenForegroundDark: Colo
     animatePageForegroundColor(
         if (isNeutralPageForegroundLight()) whenForegroundLight else whenForegroundDark,
     )
+
+/**
+ * 压在 hero 大图 / 毛玻璃背景上的文本阴影：取**前景反色**的 halo，使文字在任意封面亮度下都有轮廓。
+ *
+ * halo 色经 [pageForegroundPairColor] 得出，因此与同页前景色共用同一明暗结论与同一缓动——
+ * 二者若各判一次，中间调下会出现「白字配白 halo」这类互相抵消的组合。
+ *
+ * 媒体库推荐区信息行 / 简介行与详情页 hero 文本共用本实现，不各自复制一份参数
+ * （offset / blurRadius 一旦分叉，两页观感就会漂移）。
+ */
+@Composable
+fun pageOverlayTextShadow(): Shadow = Shadow(
+    color = pageForegroundPairColor(
+        whenForegroundLight = Color.Black.copy(alpha = 0.85f),
+        whenForegroundDark = Color.White.copy(alpha = 0.9f),
+    ),
+    offset = Offset(0f, 1f),
+    blurRadius = 6f,
+)
 
 /** 前景色缓动：与详情页顶部按钮 tint 同一 spec（[PageForegroundTransitionMillis] + FastOutSlowIn）。 */
 @Composable

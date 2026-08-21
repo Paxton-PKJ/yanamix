@@ -37,6 +37,20 @@ ADR-0031 v1.12 归档调查确认的乘法成本模式。
 抓出该守卫错误：那种情形的真正对手是**纯黑**（4.58）而非白字，仍优于近黑主题色。纯黑 / 纯白是相对亮度端点，
 `max(白, 黑) >= preferred` 是可证不变式，故该守卫是不可达分支且会让「未达 AA 却不改进」成为可能，已删除。
 
+媒体库推荐文本加大 + hero 阴影共享（第四轮追加，ADR-0050 v1.4）：用户要求媒体库顶部推荐的信息行与简介行
+加大字号并加文本阴影、阴影实现参考详情页。做法是把详情页私有的 `rememberDetailsOverlayTextShadow`
+上提到 `ui/foundation` 为 `pageOverlayTextShadow()`（而非复制一份——offset 0,1 / blurRadius 6 一旦分叉，
+两页观感就会漂移），详情页三处调用点改用共享实现、私有副本删除；媒体库信息行与简介行
+`bodySmall`(12sp/16sp) → `bodyMedium`(14sp/20sp) 并接入同一 halo。
+
+halo 色继续经 `pageForegroundPairColor` 得出，因此与 `onHeroColor` 共用同一明暗结论与同一 300ms 缓动，
+不会出现「白字配白 halo」互相抵消。
+
+版面核算（未加高度守卫的依据）：简介固定三行，lineHeight 16sp→20sp 使该槽位由 48dp 增至 60dp，
+内容列合计约 318dp；推荐区高度下限 `LibraryRecommendationAbsoluteMinHeight` 实为 480dp
+（= 最小窗 480 − reserve + headroom，headroom = reserve 故相消），余量充足，且内容列在推荐区底部对齐、
+向上生长，不会顶到 logo 槽位（logo 上限为 heroHeight 的 38%）。
+
 前景变色缓动（第三轮追加，ADR-0050 v1.3）：用户反馈纯阶跃变色「过于生硬」，要求参考详情页顶部返回 / 刷新
 按钮的过渡动画。该按钮 tint 早就是 `animateColorAsState(tween(300, FastOutSlowInEasing))`，说明 v1.0 里
 「阶跃以免文字穿过中灰、那一刻对比度最低」的顾虑是未经观感验证的理论推断，其代价小于阶跃的突兀感，故推翻。

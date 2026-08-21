@@ -668,6 +668,7 @@ Stage 8 统一图片加载体验，作为 v1.76 媒体库图片可见顺序加�
 > **v1.236（2026-08-21，已部分废弃 / Superseded）**：详情页顶部返回 / 刷新按钮经评估**不并入**上述文本机制。
 > **v1.237（2026-08-21）一页只保留一套明暗规则（中变更，见 ADR-0050 §5b / v1.2）**：v1.236 只统一了判定**输入**、未统一判定**规则**——按钮走 `luminance() < 0.5`、页面文本走 WCAG 对比度门控，中间调下会出现「按钮白、分区标题黑」。现新增 `neutralForegroundIsLight` / `isNeutralPageForegroundLight`（与 `readableColorOnBackground` 共用判据的二值版，测试锁定恒等），并**删除** `isPageBackgroundDark()`；顶部按钮滚出 hero 后的分支、明 / 暗 logo 素材变体（含媒体库预热侧）、指示器圆点、文本阴影 halo、错误红成对色统一走该规则。仅 hero 原图上的按钮仍用 `analyzeTopRegion` 局部采样（该处无遮罩无模糊，局部采样严格更准）。
 > **v1.238（2026-08-21）前景变色改为缓动（小变更，见 ADR-0050 §4 / v1.3）**：ADR-0050 v1.0 的「文本色阶跃不插值」已废弃 / Superseded。新增 `PageForegroundTransitionMillis = 300`（FastOutSlowIn）并由页面文本与详情页顶部按钮 tint **共用同一常量**；中性黑白前景与深 / 浅成对色直接对结果色缓动，主题色前景只对「校正差量」缓动以免滞后于 480ms 全色板动画；logo 素材变体与媒体库预热侧判据刻意保持阶跃。
+> **v1.239（2026-08-21）hero 文本阴影上提共享 + 媒体库推荐文本加大（小变更，见 ADR-0050 v1.4）**：详情页私有 `rememberDetailsOverlayTextShadow` 上提为 `ui/foundation` 的 `pageOverlayTextShadow()`，详情页三处调用点改用共享实现、私有副本删除；媒体库推荐区信息行与简介行 `bodySmall`→`bodyMedium` 并接入同一 halo。简介三行槽位由 48dp 增至 60dp，推荐区高度下限 480dp 下内容列约 318dp 仍有余量，故不加高度守卫。
 
 #### 5.8.1 范围与目标
 
@@ -801,6 +802,7 @@ $env:PATH = "${env:JAVA_HOME}\bin;$env:PATH"
 
 | Date | Version |
 |---|---|
+| 2026-08-21 | v1.239 |
 | 2026-08-21 | v1.238 |
 | 2026-08-21 | v1.237 |
 | 2026-08-21 | v1.236 |
