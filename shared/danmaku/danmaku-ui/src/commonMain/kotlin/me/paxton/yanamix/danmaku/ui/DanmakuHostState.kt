@@ -31,6 +31,10 @@ class DanmakuHostState {
     internal var estimatedPositionMs by mutableLongStateOf(0L)
         private set
 
+    // Render geometry keeps fractional milliseconds; the integer field above remains the public/event-compatible clock.
+    internal var estimatedPositionFractionalMs: Double = 0.0
+        private set
+
     /** 当前弹幕时钟位置，供异步弹幕加载完成时按同一个时间权威重排。 */
     val currentPositionMs: Long
         get() = estimatedPositionMs
@@ -53,6 +57,7 @@ class DanmakuHostState {
     private var nextIndex = 0
 
     private var anchorPositionMs = 0L
+    private var anchorPositionFractionalMs = 0.0
     private var anchorWallNanos = 0L
     private var speed = 1.0f
     private var paused = true
@@ -83,10 +88,12 @@ class DanmakuHostState {
 
     fun setAnchor(positionMs: Long, wallNanos: Long, speed: Float) {
         this.anchorPositionMs = positionMs
+        this.anchorPositionFractionalMs = positionMs.toDouble()
         this.anchorWallNanos = wallNanos
         this.speed = speed
         this.needsAnchorReset = false
         estimatedPositionMs = positionMs
+        estimatedPositionFractionalMs = positionMs.toDouble()
     }
 
     /**
@@ -131,7 +138,7 @@ class DanmakuHostState {
     // 非暂停时调用 → 暂停/加载期间冻结不回收（与普通弹幕同步）。尚未入场（elapsed<0）时不回收。
     private fun expireNotice() {
         val text = notice ?: return
-        val elapsed = estimatedPositionMs - noticeEntryTimeMs
+        val elapsed = estimatedPositionFractionalMs - noticeEntryTimeMs.toDouble()
         if (elapsed < 0) return
         val travelled = rollingPxPerSec() * elapsed / 1000f
         val x = hostWidth - travelled
@@ -144,6 +151,7 @@ class DanmakuHostState {
         if (this.paused == paused) return
         if (!paused) {
             anchorPositionMs = estimatedPositionMs
+            anchorPositionFractionalMs = estimatedPositionFractionalMs
             needsAnchorReset = true
         }
         this.paused = paused
@@ -164,7 +172,9 @@ class DanmakuHostState {
         visibleDanmaku.clear()
         trackAllocator.reset()
         estimatedPositionMs = currentPositionMs
+        estimatedPositionFractionalMs = currentPositionMs.toDouble()
         anchorPositionMs = currentPositionMs
+        anchorPositionFractionalMs = currentPositionMs.toDouble()
         needsAnchorReset = true
         resetNextIndex(currentPositionMs, enterFromRightEdge)
         // 清除上一集/上一次匹配残留的提示横幅：切集（Loading→repopulate 空）与 seek 都经此清空，
@@ -180,13 +190,16 @@ class DanmakuHostState {
         // 暂停/加载/缓冲期间帧时钟不推进，此时采样可安全更新冻结位置，恢复时再从该位置建立新 wall anchor。
         if (paused) {
             anchorPositionMs = positionMs
+            anchorPositionFractionalMs = positionMs.toDouble()
             estimatedPositionMs = positionMs
+            estimatedPositionFractionalMs = positionMs.toDouble()
             needsAnchorReset = true
         }
     }
 
     fun updateSpeed(rate: Float) {
         anchorPositionMs = estimatedPositionMs
+        anchorPositionFractionalMs = estimatedPositionFractionalMs
         needsAnchorReset = true
         speed = rate
     }
@@ -285,8 +298,9 @@ class DanmakuHostState {
         }
 
         val elapsedNanos = frameTimeNanos - anchorWallNanos
-        val elapsedMs = (elapsedNanos / 1_000_000L * speed).toLong()
-        estimatedPositionMs = anchorPositionMs + elapsedMs
+        val elapsedMs = fractionalElapsedMillis(elapsedNanos, speed)
+        estimatedPositionFractionalMs = anchorPositionFractionalMs + elapsedMs
+        estimatedPositionMs = estimatedPositionFractionalMs.toLong()
 
         emitNewDanmaku()
         expireOldDanmaku()
@@ -418,18 +432,18 @@ class DanmakuHostState {
 
     private fun expireOldDanmaku() {
         if (visibleDanmaku.isEmpty()) return
-        val pos = estimatedPositionMs
+        val pos = estimatedPositionFractionalMs
         visibleDanmaku.removeAll { active ->
             when (active.danmaku.location) {
                 DanmakuLocation.ROLLING -> {
                     // 仅当整条真正滚出左边缘才回收（x + 实测宽 < 0），不再用偏小估算提前裁掉尾巴。
-                    val elapsed = pos - active.entryTimeMs
+                    val elapsed = pos - active.entryTimeMs.toDouble()
                     val travelled = rollingPxPerSec() * elapsed / 1000f
                     val x = hostWidth - travelled
                     x + measuredWidth(active) < 0f
                 }
                 DanmakuLocation.TOP, DanmakuLocation.BOTTOM -> {
-                    pos - active.entryTimeMs > fixedDwellMs()
+                    pos - active.entryTimeMs.toDouble() > fixedDwellMs()
                 }
             }
         }
@@ -504,3 +518,6 @@ class DanmakuHostState {
         const val NOTICE_FONT_SCALE = 1.15f
     }
 }
+
+internal fun fractionalElapsedMillis(elapsedNanos: Long, speed: Float): Double =
+    elapsedNanos.toDouble() / 1_000_000.0 * speed.toDouble()
