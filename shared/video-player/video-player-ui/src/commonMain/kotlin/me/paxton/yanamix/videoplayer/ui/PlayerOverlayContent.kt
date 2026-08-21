@@ -3392,13 +3392,15 @@ private fun PlayerMenuItem(
     )
 }
 
-private fun videoTrackDisplayLabel(track: PlayerVideoTrack): String =
+// internal 而非 private：选轨日志的文案必须与菜单上用户实际点到的那一行**逐字一致**，故 PlayerUiPlaceholder
+// 的上报处复用同一函数，而不是另写一份「displayName ?: id」的等价推导（双份推导改一边另一边静默漂移）。
+internal fun videoTrackDisplayLabel(track: PlayerVideoTrack): String =
     track.displayName ?: track.title ?: track.resolutionLabel() ?: track.language ?: track.id
 
-private fun audioTrackDisplayLabel(track: PlayerAudioTrack): String =
+internal fun audioTrackDisplayLabel(track: PlayerAudioTrack): String =
     track.displayName ?: track.id
 
-private fun subtitleTrackDisplayLabel(track: PlayerSubtitleTrack): String =
+internal fun subtitleTrackDisplayLabel(track: PlayerSubtitleTrack): String =
     track.displayName ?: track.title ?: track.language ?: track.id
 
 private fun PlayerVideoTrack.resolutionLabel(): String? = when {

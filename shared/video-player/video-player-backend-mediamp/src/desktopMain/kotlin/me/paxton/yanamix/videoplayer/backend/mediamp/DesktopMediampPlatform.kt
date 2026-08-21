@@ -10,17 +10,20 @@ import me.paxton.yanamix.videoplayer.api.MediaPlayer
 import me.paxton.yanamix.videoplayer.api.MediaPlayerFactory
 import me.paxton.yanamix.videoplayer.api.PlayerCacheSettings
 import me.paxton.yanamix.videoplayer.api.PlayerCacheStorage
+import me.paxton.yanamix.videoplayer.api.diagnostics.MpvLogSink
 import org.openani.mediamp.mpv.MPVHandle
 import org.openani.mediamp.mpv.MPVLog
 import org.openani.mediamp.mpv.MpvMediampPlayer
 
 internal actual fun platformMediampMediaPlayerFactory(
     cacheSettings: PlayerCacheSettings?,
+    logSink: MpvLogSink,
 ): MediaPlayerFactory {
     val osName = System.getProperty("os.name").orEmpty()
     return if ("windows" in osName.lowercase()) {
         WindowsMediampMediaPlayerFactory(
             cacheSettings = cacheSettings ?: desktopDefaultCacheSettings(),
+            logSink = logSink,
         )
     } else {
         // 本阶段仅接入 Windows（任务范围）；MediaMP 自身具备 macOS/Linux 后端，未来平台接入时
@@ -41,11 +44,12 @@ internal actual fun platformMediampMediaPlayerFactory(
 internal class WindowsMediampMediaPlayerFactory(
     private val mainDispatcher: CoroutineDispatcher = Dispatchers.Main,
     private val cacheSettings: PlayerCacheSettings = desktopDefaultCacheSettings(),
+    private val logSink: MpvLogSink = MpvLogSink.Noop,
 ) : MediaPlayerFactory {
     override val capabilities = mediampWindowsCapabilities()
 
     override suspend fun createPlayer(): MediaPlayer {
-        installMediampLogBridge()
+        installMediampLogBridge(logSink)
         // MpvMediampPlayer 构造会加载 native runtime（零配置路径：首个实例创建时从 classpath 的
         // mediamp-mpv-runtime-windows-x64 jar 解包 DLL）并执行 mpv_create/initialize，
         // 属阻塞型初始化工作，切到 IO 线程避免卡住 Compose 主线程。
@@ -73,6 +77,7 @@ internal class WindowsMediampMediaPlayerFactory(
             diskCacheFileSizeLimitBytes =
                 (cacheSettings.storage as? PlayerCacheStorage.TempFile)?.fileSizeLimitBytes,
             diskCacheDir = cacheSettings.diskCacheDir,
+            logSink = logSink,
         )
     }
 }
@@ -177,13 +182,38 @@ internal fun applyCacheSettings(handle: MPVHandle, settings: PlayerCacheSettings
 private val logBridgeInstalled = java.util.concurrent.atomic.AtomicBoolean(false)
 
 /**
- * 把 MediaMP 后端（mpv 本体 / JNI 层 / mediamp Kotlin 层）的日志统一桥接到 System.err，
- * 与现有 WindowsMpvLogSink 的落点一致，便于排查。仅安装一次（MPVLog 为全局单槽 handler）。
+ * 当前的 mpv 日志采集去向。
  *
- * V/DEBUG/TRACE 级别不输出：这是日志冗长度过滤（mpv verbose 级别每帧多条），不改变任何
- * 播放行为，错误与告警全部保留。
+ * 用可重定向的引用而不是让 handler 闭包捕获 sink：`MPVLog` 的 handler 是**进程级单槽**且本桥只安装一次
+ * （CAS 保护），若闭包捕获，则只有**第一个**被创建的工厂所带的 sink 永久生效，此后宿主换了 sink（或先用
+ * 无 sink 的默认工厂创建过一次播放器）都会静默失效——典型的"看起来接上了、实际没数据"。
  */
-private fun installMediampLogBridge() {
+private val activeLogSink = java.util.concurrent.atomic.AtomicReference(MpvLogSink.Noop)
+
+/**
+ * 把 MediaMP 后端（mpv 本体 / JNI 层 / mediamp Kotlin 层）的日志同时送往两处：
+ * 既有的 System.err（便于开发期在控制台看），以及应用内的 [MpvLogSink]（驱动日志查看器的「mpv 日志」源）。
+ *
+ * 仅安装一次（MPVLog 为全局单槽 handler），但采集去向可经 [activeLogSink] 重定向。
+ *
+ * ## 两处的级别口径有意不同
+ *
+ * - **System.err 仍只输出 V 以上（`level <= INFO`）**：这是控制台冗长度过滤，行为与本次改动前完全一致。
+ * - **sink 收全部到达的级别**（含 `V`）：查看器自带等级筛选与环形缓冲，而 `V` 恰是排查解码/VO/demux 问题
+ *   最有价值的一档；在采集端就丢掉它，等于让查看器永远看不到。MediaMP 的 native 层固定执行
+ *   `mpv_request_log_messages(ctx, "terminal-default")` + `msg-level=all=v`，故实际到达的最细一档就是 `V`，
+ *   `DEBUG`/`TRACE` 根本不会来——收全并不会引入无界的量级。
+ *
+ * ## 线程约束（必须遵守）
+ *
+ * 本回调运行在 **mpv 的事件循环线程**上，就在 `mpv_wait_event` 的同一轮迭代内（另有 Compose 绘制线程与
+ * 渲染线程的少量调用点，故实现还必须线程安全）。阻塞它会停止排空 libmpv 的客户端事件队列，导致
+ * `MPV_EVENT_QUEUE_OVERFLOW` 并**静默丢弃排队事件**——其中包括 MediaMP 状态机赖以工作的 property-change
+ * 通知，表现为播放状态/进度失准。故此处只允许做廉价、非阻塞的动作；[MpvLogSink] 的契约与
+ * `MpvLogStore` 的实现（单次无锁入队）正是为此而定。
+ */
+private fun installMediampLogBridge(logSink: MpvLogSink) {
+    activeLogSink.set(logSink)
     if (!logBridgeInstalled.compareAndSet(false, true)) return
     MPVHandle.setLogHandler { message ->
         if (message.level <= MPVLog.INFO) {
@@ -194,5 +224,11 @@ private fun installMediampLogBridge() {
             }
             System.err.println("[Yanamix mediamp][$severity][${message.prefix}] ${message.line}")
         }
+        activeLogSink.get().write(
+            rawLevel = message.level,
+            prefix = message.prefix,
+            line = message.line,
+            instanceHandle = message.instanceHandle,
+        )
     }
 }

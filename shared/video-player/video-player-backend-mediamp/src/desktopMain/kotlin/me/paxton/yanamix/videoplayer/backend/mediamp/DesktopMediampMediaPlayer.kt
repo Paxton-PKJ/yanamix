@@ -39,6 +39,7 @@ import me.paxton.yanamix.videoplayer.api.PlayerTracks
 import me.paxton.yanamix.videoplayer.api.PlaybackSpeed
 import me.paxton.yanamix.videoplayer.api.SelectedTrackState
 import me.paxton.yanamix.videoplayer.api.TrackChangeOrigin
+import me.paxton.yanamix.videoplayer.api.diagnostics.MpvLogSink
 import me.paxton.yanamix.videoplayer.api.mpv.DemuxerCacheStateParser
 import me.paxton.yanamix.videoplayer.api.mpv.DiskCacheCutoff
 import org.openani.mediamp.MediaStatus
@@ -92,6 +93,15 @@ internal class DesktopMediampMediaPlayer(
     private val diskCacheFileSizeLimitBytes: Long? = null,
     /** 缓存目录，用于查询该文件系统的剩余空间；null＝未指定（mpv 自选），不做剩余空间判定。 */
     private val diskCacheDir: String? = null,
+    /**
+     * mpv 日志采集去向。这里只用于在每次 load 时打出会话边界——日志行本身由全局 handler
+     * （见 `installMediampLogBridge`）直接送达，不经本类。
+     *
+     * 为什么会话边界必须由适配器给出：mpv 的日志流首尾相连，换集是在**同一个** mpv 实例上重新
+     * loadfile（见类注释的实例复用说明），日志里没有任何「第几次播放」的标记；而 `instanceHandle`
+     * 只区分播放器实例、跨集不变。故只有这里知道「一次新的播放开始了」。
+     */
+    private val logSink: MpvLogSink = MpvLogSink.Noop,
 ) : MediaPlayer {
     private val handle: MPVHandle = mediamp.impl as MPVHandle
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -167,6 +177,10 @@ internal class DesktopMediampMediaPlayer(
         media: PlayerMedia,
         newSession: MediampLoadSession,
     ): PlayerResult<Unit> {
+        // 会话边界：首载 / 换集 / 换清晰度都经本路径，故这一处即覆盖全部「新一次播放」。
+        // 放在最前面（transitionTo(Loading) 之前）：mpv 在 loadfile 早期就会发解析类日志，晚打点会把
+        // 它们记到上一次会话里。
+        logSink.beginSession(media.title ?: media.id)
         currentMedia = null
         session = null
         firstFrameEmitted = false

@@ -1,7 +1,10 @@
 package me.paxton.yanamix.feature.logviewer
 
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.Column
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.Delete
@@ -15,6 +18,8 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.PrimaryTabRow
+import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
@@ -23,37 +28,120 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
 import kotlinx.coroutines.launch
 import me.paxton.yanamix.platform.api.logging.LogLevel
 import me.paxton.yanamix.ui.foundation.i18n.localizedAppText
 
+/**
+ * 日志查看器页面主体。
+ *
+ * 两个数据源（应用日志 / mpv 后端日志）在同一页面内切换，而不是各开一个页面——它们是同一件事
+ * （「看日志」）的两个视角，共用顶栏的暂停/清空/弹出窗口，分成两页会让这些操作重复三份。
+ *
+ * @param mpvHolder mpv 日志视图的状态持有者。**null＝当前端没有 mpv 后端日志源**（Android / TV，或宿主未
+ * 接入采集），此时整个切换器不显示、页面行为与接入前完全一致。
+ * @param source 当前选中的源。由调用方持有：顶栏（在本组件之外渲染）也要按它决定操作打向哪个 Holder。
+ */
 @Composable
 fun LogViewerRoute(
+    holder: LogViewerStateHolder,
+    trailingActions: @Composable () -> Unit,
+    mpvHolder: MpvLogViewerStateHolder? = null,
+    source: LogViewerSource = LogViewerSource.App,
+    onSourceSelected: (LogViewerSource) -> Unit = {},
+) {
+    // 首次加载已移至 Holder init 块，避免切换标签回到页面时因组合重入触发额外加载。
+    // 暂停后切走再回来应保持静止画面，不应有任何加载闪烁。
+
+    Column(modifier = Modifier.fillMaxSize()) {
+        if (mpvHolder != null) {
+            LogViewerSourceTabs(source = source, onSourceSelected = onSourceSelected)
+        }
+        // weight(1f) 而非 fillMaxSize()：Column 对非加权子项按**传入的**最大高度测量，用 fillMaxSize()
+        // 会让内容索要整页高度而它起始于切换器之下，底部被顶到可视区外（DetachedLogViewerContent 里
+        // 记录过同一个坑）。
+        Box(modifier = Modifier.fillMaxWidth().weight(1f)) {
+            when (source) {
+                LogViewerSource.App -> AppLogViewerBody(holder = holder, trailingActions = trailingActions)
+                LogViewerSource.Mpv -> if (mpvHolder != null) {
+                    MpvLogViewerBody(holder = mpvHolder)
+                } else {
+                    // 理论不可达（无 mpvHolder 时切换器不显示，选中态无从变成 Mpv），但仍回落到应用日志
+                    // 而不是抛异常或留空白页：日志查看器是排查工具，它自己先崩掉最没有价值。
+                    AppLogViewerBody(holder = holder, trailingActions = trailingActions)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AppLogViewerBody(
     holder: LogViewerStateHolder,
     trailingActions: @Composable () -> Unit,
 ) {
     val state by holder.state.collectAsState()
     val scope = rememberCoroutineScope()
-
-    // 首次加载已移至 Holder init 块，避免切换标签回到页面时因组合重入触发额外加载。
-    // 暂停后切走再回来应保持静止画面，不应有任何加载闪烁。
-
     LogViewerScreen(
         state = state,
-        onFilterLevelSelected = { level ->
-            scope.launch {
-                holder.filterByLevel(level)
-            }
-        },
-        onClearLogs = {
-            scope.launch {
-                holder.clearLogs()
-            }
-        },
+        onFilterLevelSelected = { level -> scope.launch { holder.filterByLevel(level) } },
+        onClearLogs = { scope.launch { holder.clearLogs() } },
         trailingActions = trailingActions,
     )
 }
 
+@Composable
+private fun MpvLogViewerBody(holder: MpvLogViewerStateHolder) {
+    val state by holder.state.collectAsState()
+    val scope = rememberCoroutineScope()
+    MpvLogViewerScreen(
+        state = state,
+        onQueryChange = { query -> scope.launch { holder.setQuery(query) } },
+        onMinLevelSelected = { level -> scope.launch { holder.setMinLevel(level) } },
+        onToggleModule = { prefix -> scope.launch { holder.toggleModule(prefix) } },
+        onClearModuleSelection = { scope.launch { holder.clearModuleSelection() } },
+    )
+}
+
+/**
+ * 日志源切换器。
+ *
+ * 用 [PrimaryTabRow] 而非 chip 或分段按钮：这是「同一屏的两个平级视图」，与项目里 `LibraryBrowserTabRow`、
+ * 弹幕面板的用法同构；而 chip 在本页已被用作**筛选**语汇（mpv 侧的等级/模块 chip），源切换若也用 chip
+ * 会与筛选混作一谈。用 `PrimaryTabRow` 而非已废弃的 `TabRow`（后者会产生弃用告警）。
+ */
+@Composable
+private fun LogViewerSourceTabs(
+    source: LogViewerSource,
+    onSourceSelected: (LogViewerSource) -> Unit,
+) {
+    PrimaryTabRow(selectedTabIndex = LogViewerSource.entries.indexOf(source)) {
+        LogViewerSource.entries.forEach { candidate ->
+            Tab(
+                selected = candidate == source,
+                onClick = { onSourceSelected(candidate) },
+                text = { Text(candidate.label) },
+            )
+        }
+    }
+}
+
+private val LogViewerSource.label: String
+    @Composable get() = when (this) {
+        LogViewerSource.App -> localizedAppText(simplifiedChinese = "应用日志", english = "App")
+        // 不叫「后端日志」：当前项目里「后端」一词已被「播放器后端选择（mpv / MediaMP）」占用，
+        // 直接写 mpv 才能一眼看出这里是哪一路日志。
+        LogViewerSource.Mpv -> localizedAppText(simplifiedChinese = "mpv 日志", english = "mpv")
+    }
+
+/**
+ * 顶栏操作。四个控件按当前源分发到对应 Holder（由调用方绑定），故切换源后暂停/清空作用的都是当前视图。
+ *
+ * @param showLevelFilter 是否显示等级筛选下拉。mpv 源传 false——它的等级筛选与模块筛选同为页内 chip
+ * （mpv 只有 5 档实际会到达，一行放得下，比"点开下拉再选"少一次交互），顶栏再放一个下拉会出现两个
+ * 语义相同、值却各自独立的入口。
+ */
 @Composable
 fun LogViewerTrailingActions(
     autoRefreshEnabled: Boolean,
@@ -63,6 +151,7 @@ fun LogViewerTrailingActions(
     // 弹出为独立窗口（桌面独占）。null=当前端无此能力（Android / TV），按钮整体不显示，
     // 镜像「播放器后端子页」按能力显隐的既有口径。
     onDetachToWindow: (() -> Unit)? = null,
+    showLevelFilter: Boolean = true,
 ) {
     var showFilterMenu by remember { mutableStateOf(false) }
 
@@ -93,40 +182,42 @@ fun LogViewerTrailingActions(
         }
 
         // 筛选按钮
-        Box {
-            IconButton(onClick = { showFilterMenu = true }) {
-                Icon(
-                    imageVector = Icons.Default.FilterList,
-                    contentDescription = "筛选日志等级",
-                )
-            }
+        if (showLevelFilter) {
+            Box {
+                IconButton(onClick = { showFilterMenu = true }) {
+                    Icon(
+                        imageVector = Icons.Default.FilterList,
+                        contentDescription = "筛选日志等级",
+                    )
+                }
 
-            DropdownMenu(
-                expanded = showFilterMenu,
-                onDismissRequest = { showFilterMenu = false },
-            ) {
-                DropdownMenuItem(
-                    text = { Text("全部") },
-                    onClick = {
-                        onFilterLevelSelected(null)
-                        showFilterMenu = false
-                    },
-                )
-                LogLevel.entries.forEach { level ->
+                DropdownMenu(
+                    expanded = showFilterMenu,
+                    onDismissRequest = { showFilterMenu = false },
+                ) {
                     DropdownMenuItem(
-                        text = { Text(level.displayName) },
-                        leadingIcon = {
-                            Icon(
-                                imageVector = level.icon,
-                                contentDescription = null,
-                                tint = level.color,
-                            )
-                        },
+                        text = { Text("全部") },
                         onClick = {
-                            onFilterLevelSelected(level)
+                            onFilterLevelSelected(null)
                             showFilterMenu = false
                         },
                     )
+                    LogLevel.entries.forEach { level ->
+                        DropdownMenuItem(
+                            text = { Text(level.displayName) },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = level.icon,
+                                    contentDescription = null,
+                                    tint = level.color,
+                                )
+                            },
+                            onClick = {
+                                onFilterLevelSelected(level)
+                                showFilterMenu = false
+                            },
+                        )
+                    }
                 }
             }
         }

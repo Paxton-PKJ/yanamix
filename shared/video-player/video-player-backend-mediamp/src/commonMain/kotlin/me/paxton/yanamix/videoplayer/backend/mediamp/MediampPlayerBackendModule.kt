@@ -2,6 +2,7 @@ package me.paxton.yanamix.videoplayer.backend.mediamp
 
 import me.paxton.yanamix.videoplayer.api.MediaPlayerFactory
 import me.paxton.yanamix.videoplayer.api.PlayerCacheSettings
+import me.paxton.yanamix.videoplayer.api.diagnostics.MpvLogSink
 import org.koin.core.module.Module
 import org.koin.dsl.bind
 import org.koin.dsl.module
@@ -14,7 +15,9 @@ import org.koin.dsl.module
  * 未来平台接入只需替换对应 actual。
  */
 fun mediampPlayerBackendModule(): Module = module {
-    single { platformMediampMediaPlayerFactory(cacheSettings = null) } bind MediaPlayerFactory::class
+    single {
+        platformMediampMediaPlayerFactory(cacheSettings = null, logSink = MpvLogSink.Noop)
+    } bind MediaPlayerFactory::class
 }
 
 /**
@@ -24,10 +27,16 @@ fun mediampPlayerBackendModule(): Module = module {
  * @param cacheSettings 播放缓存配置（来自「设置 → 播放器」）。null＝用平台默认值。
  * 由宿主在**创建播放器前**读取并传入：这些值在 mpv 实例创建时写入，运行时热改会让
  * 「当前实例用的是哪个值」变得不可预期，故与后端切换同为「下次进入播放页生效」。
+ * @param logSink mpv 日志采集入口。默认 [MpvLogSink.Noop]＝宿主未接入日志查看（测试、无日志窗口的端），
+ * 后端仍照常运行、只是不上报。这是平台无关的接口：新增平台后端时只需把该平台的 mpv 日志回调接到它，
+ * 查看器与数据模型无需改动。
  */
-fun mediampMediaPlayerFactory(cacheSettings: PlayerCacheSettings? = null): MediaPlayerFactory =
-    platformMediampMediaPlayerFactory(cacheSettings)
+fun mediampMediaPlayerFactory(
+    cacheSettings: PlayerCacheSettings? = null,
+    logSink: MpvLogSink = MpvLogSink.Noop,
+): MediaPlayerFactory = platformMediampMediaPlayerFactory(cacheSettings, logSink)
 
 internal expect fun platformMediampMediaPlayerFactory(
     cacheSettings: PlayerCacheSettings?,
+    logSink: MpvLogSink,
 ): MediaPlayerFactory

@@ -148,10 +148,13 @@ import me.paxton.yanamix.feature.settings.PlayerInteractionSettingsRoute
 import me.paxton.yanamix.feature.settings.PlayerSettingsRoute
 import me.paxton.yanamix.feature.settings.DanmakuSettingsRoute
 import me.paxton.yanamix.feature.settings.DanmakuSettingsStateHolder
+import me.paxton.yanamix.videoplayer.api.diagnostics.MpvLogStore
 import me.paxton.yanamix.feature.logviewer.DetachedLogViewerContent
 import me.paxton.yanamix.feature.logviewer.LogViewerRoute
 import me.paxton.yanamix.feature.logviewer.LogViewerTrailingActions
+import me.paxton.yanamix.feature.logviewer.LogViewerSource
 import me.paxton.yanamix.feature.logviewer.LogViewerStateHolder
+import me.paxton.yanamix.feature.logviewer.MpvLogViewerStateHolder
 import me.paxton.yanamix.platform.api.PlatformServices
 import me.paxton.yanamix.platform.api.logging.AppLogger
 import me.paxton.yanamix.platform.api.logging.LogStorage
@@ -259,6 +262,14 @@ fun YanamixApp(
     // 独立窗口渲染器（ADR-0049）：平台把内容承载到第二个原生窗口。null=当前端无此能力
     // （Android / TV），日志查看器的「弹出独立窗口」入口整行不显示。
     detachedWindowRenderer: DetachedWindowRenderer? = null,
+    // mpv 后端日志的进程内缓冲。由应用入口创建并**同时**交给 MediaMP 工厂（采集端）与此处（展示端），
+    // 保证两端是同一个实例。null=当前端没有 mpv 后端日志源（Android / TV，或该端未接入），日志查看器
+    // 不显示源切换器，行为与接入前一致。
+    //
+    // 走形参而不是 Koin：采集端在应用入口（`main.kt` 装配 MediaMP 工厂处），展示端在壳层，两处都在
+    // Koin 容器**之外**或之上；而 mpv 的日志 handler 本身就是进程级单槽，实例唯一性由此天然成立。
+    // 这也沿用了本函数既有的插槽范式（`detachedWindowRenderer` / `playerVideoSurface`）。
+    mpvLogStore: MpvLogStore? = null,
 ) {
     val dataDiagnosticsConfig = if (datasourceModule != null) {
         DataDiagnosticsConfig.emby(playerBackendDiagnosticsConfig)
@@ -301,6 +312,7 @@ fun YanamixApp(
                     playerVideoSurface = playerVideoSurface,
                     retainPlayerContentOnExit = retainPlayerContentOnExit,
                     detachedWindowRenderer = detachedWindowRenderer,
+                    mpvLogStore = mpvLogStore,
                 )
             }
         }
@@ -444,6 +456,7 @@ private fun AppShell(
     playerVideoSurface: (@Composable (me.paxton.yanamix.videoplayer.api.MediaPlayer, androidx.compose.ui.Modifier) -> Unit)?,
     retainPlayerContentOnExit: Boolean,
     detachedWindowRenderer: DetachedWindowRenderer?,
+    mpvLogStore: MpvLogStore?,
 ) {
     val appScope = rememberCoroutineScope()
     // 根页 Holder 的作用域：在 appScope 之上并入固定页面归属，使该页 Holder 内一切协程发出的日志自动
@@ -533,7 +546,7 @@ private fun AppShell(
     //
     // SupervisorJob 而非直接复用 appScope 的 Job：与 entryHolder 同口径。若不隔离，此 Holder 内任一协程
     // 失败会顺着 appScope 取消**所有**页面 Holder，把局部故障放大成整个应用无响应。
-    val detachedLogViewerHolder = remember(logStorage) {
+    val detachedLogViewerHolder = remember(logStorage, mpvLogStore) {
         if (logStorage == null || detachedWindowRenderer == null) {
             null
         } else {
@@ -542,15 +555,28 @@ private fun AppShell(
                     SupervisorJob(appScope.coroutineContext[Job]) +
                     pageScopeContextElement("LogViewer"),
             )
-            lazy { LogViewerStateHolder(logStorage = logStorage, scope = scope) }
+            lazy {
+                LogViewerHolders(
+                    app = LogViewerStateHolder(logStorage = logStorage, scope = scope),
+                    mpv = mpvLogStore?.let { store ->
+                        MpvLogViewerStateHolder(store = store, scope = scope)
+                    },
+                )
+            }
         }
     }
     // 独立窗口存在期间即为可见（窗口自身就是它的可见性边界），与主窗口 currentRoute 无关——
     // 这样主窗口离开日志页不会连带停掉独立窗口的实时刷新。
     // 只在已弹出过（lazy 已初始化）时触碰，避免这个 effect 反倒把惰性创建变成饥饿创建。
+    //
+    // 窗口内的**按源**细分由 DetachedLogViewerContent 自己负责（源选择是它的内部状态）：这里只管
+    // 「窗口开着没有」这一层，关窗时把两路都置否兜底。
     LaunchedEffect(logViewerDetached, detachedLogViewerHolder) {
         if (logViewerDetached || detachedLogViewerHolder?.isInitialized() == true) {
-            detachedLogViewerHolder?.value?.setVisible(logViewerDetached)
+            detachedLogViewerHolder?.value?.app?.setVisible(logViewerDetached)
+            if (!logViewerDetached) {
+                detachedLogViewerHolder?.value?.mpv?.setVisible(false)
+            }
         }
     }
     val resolvePlaybackTargetUseCase = koinInject<ResolvePlaybackTargetUseCase>()
@@ -2006,21 +2032,41 @@ private fun AppShell(
                             }
                         }
                     }
-                    // 日志查看器：从主设置页进入,查看应用日志历史记录。
+                    // 日志查看器：从主设置页进入,查看应用日志历史记录，以及 mpv 后端日志（若该端有）。
                     entry<AppRoute.LogViewer> {
-                        val holder = nav.entryHolder(AppRoute.LogViewer) { scope ->
+                        // 两个数据源的 Holder 共用同一条目作用域：entryHolder 按路由键唯一，且两者本就同
+                        // 生命周期（随本页出栈一并释放），没有理由拆成两个条目。
+                        val holders = nav.entryHolder(AppRoute.LogViewer) { scope ->
                             logStorage?.let { storage ->
-                                LogViewerStateHolder(
-                                    logStorage = storage,
-                                    scope = scope,
+                                LogViewerHolders(
+                                    app = LogViewerStateHolder(
+                                        logStorage = storage,
+                                        scope = scope,
+                                    ),
+                                    // mpvLogStore 为 null（Android / TV，或宿主未接入采集）时为 null，页面
+                                    // 退化为纯应用日志视图、不显示源切换器——即"不支持 mpv 的端不受影响"。
+                                    mpv = mpvLogStore?.let { store ->
+                                        MpvLogViewerStateHolder(store = store, scope = scope)
+                                    },
                                 )
                             } ?: throw IllegalStateException("LogStorage not available")
                         }
+                        val holder = holders.app
+                        val mpvHolder = holders.mpv
+                        // 当前查看的日志源。留在本层而不是塞进某个 Holder：顶栏（在页面主体之外渲染）也要按
+                        // 它决定暂停/清空打向哪个 Holder，两处必须读同一个值。
+                        var logSource by remember { mutableStateOf(LogViewerSource.App) }
+                        val mpvSelected = mpvHolder != null && logSource == LogViewerSource.Mpv
                         // 可见性边界门控（ADR-0041）：日志页为当前路由时置可见，离开时置不可见。
                         // Holder 的实时刷新订阅由此门控——仅在"开启 且 可见"时订阅，切走页面后台即停。
                         // 修复"暂停点击后切走页面时未生效、仍在后台刷新"的问题（暂停状态与可见性正交）。
-                        LaunchedEffect(currentRoute) {
-                            holder.setVisible(currentRoute == AppRoute.LogViewer)
+                        //
+                        // 再按源细分：未选中的那一路停止重建视图（采集不停，见 MpvLogViewerStateHolder 类注释）。
+                        // 否则切到 mpv 后应用日志侧仍在每 150ms 重读 2000 条并重建整棵树，白付一份代价。
+                        LaunchedEffect(currentRoute, logSource, mpvHolder) {
+                            val onLogPage = currentRoute == AppRoute.LogViewer
+                            holder.setVisible(onLogPage && logSource == LogViewerSource.App)
+                            mpvHolder?.setVisible(onLogPage && logSource == LogViewerSource.Mpv)
                         }
                         val scope = rememberCoroutineScope()
                         // 弹出为独立窗口（ADR-0049）：仅平台提供渲染器时可用（桌面）。弹出后主窗口退回设置页
@@ -2035,6 +2081,7 @@ private fun AppShell(
                                 // 期间两个 Holder 各持一份 changes 订阅、各自重读 2000 条重建整棵树——正是
                                 // 上面注释声称已修掉的那类「离开日志页后仍在后台刷新」。
                                 holder.setVisible(false)
+                                mpvHolder?.setVisible(false)
                                 logViewerDetached = true
                                 nav.goBack()
                             }
@@ -2050,9 +2097,22 @@ private fun AppShell(
                             title = "日志查看器",
                             trailingAction = { buttonTint ->
                                 val autoRefreshEnabled by holder.autoRefreshEnabled.collectAsState()
+                                val mpvAutoRefreshEnabled by
+                                    (mpvHolder?.autoRefreshEnabled ?: holder.autoRefreshEnabled)
+                                        .collectAsState()
                                 LogViewerTrailingActions(
-                                    autoRefreshEnabled = autoRefreshEnabled,
-                                    onToggleAutoRefresh = { holder.toggleAutoRefresh() },
+                                    autoRefreshEnabled = if (mpvSelected) {
+                                        mpvAutoRefreshEnabled
+                                    } else {
+                                        autoRefreshEnabled
+                                    },
+                                    onToggleAutoRefresh = {
+                                        if (mpvSelected) {
+                                            mpvHolder?.toggleAutoRefresh()
+                                        } else {
+                                            holder.toggleAutoRefresh()
+                                        }
+                                    },
                                     onFilterLevelSelected = { level ->
                                         scope.launch {
                                             holder.filterByLevel(level)
@@ -2060,10 +2120,12 @@ private fun AppShell(
                                     },
                                     onClearLogs = {
                                         scope.launch {
-                                            holder.clearLogs()
+                                            if (mpvSelected) mpvHolder?.clearLogs() else holder.clearLogs()
                                         }
                                     },
                                     onDetachToWindow = onDetachToWindow,
+                                    // mpv 的等级筛选是页内 chip（与模块筛选同形态），顶栏不再重复给一个下拉。
+                                    showLevelFilter = !mpvSelected,
                                 )
                             },
                         ) { backAwarePadding ->
@@ -2071,6 +2133,9 @@ private fun AppShell(
                                 LogViewerRoute(
                                     holder = holder,
                                     trailingActions = {},
+                                    mpvHolder = mpvHolder,
+                                    source = logSource,
+                                    onSourceSelected = { logSource = it },
                                 )
                             }
                         }
@@ -2299,9 +2364,10 @@ private fun AppShell(
                         uiFormFactor = uiFormFactor,
                     ) {
                         DetachedLogViewerContent(
-                            holder = detachedHolder,
+                            holder = detachedHolder.app,
                             alwaysOnTop = logViewerAlwaysOnTop,
                             onToggleAlwaysOnTop = { logViewerAlwaysOnTop = !logViewerAlwaysOnTop },
+                            mpvHolder = detachedHolder.mpv,
                         )
                     }
                 }
@@ -2312,8 +2378,20 @@ private fun AppShell(
     }
 }
 
-internal class PlayerExitPresentationState {
-    private var exitingRoute by mutableStateOf<AppRoute.Player?>(null)
+/**
+ * 日志查看器一处入口所需的两个数据源 Holder。
+ *
+ * 打包成一个对象是因为 `entryHolder` 按路由键唯一（一个条目只能存一个 Holder），而这两者本就同生命周期
+ * ——同一条目作用域创建、随本页出栈一并释放。独立日志窗口沿用同一形态。
+ *
+ * [mpv] 为 null＝当前端没有 mpv 日志源（Android / TV，或宿主未接入采集），页面退化为纯应用日志视图。
+ */
+internal class LogViewerHolders(
+    val app: LogViewerStateHolder,
+    val mpv: MpvLogViewerStateHolder?,
+)
+
+internal class PlayerExitPresentationState {    private var exitingRoute by mutableStateOf<AppRoute.Player?>(null)
 
     val isRetainingRoute: Boolean
         get() = exitingRoute != null

@@ -13,6 +13,10 @@ kotlin {
     sourceSets {
         commonMain.dependencies {
             implementation(projects.shared.platform.api)
+            // mpv 后端日志源的数据契约（MpvLogStore / MpvLogEntry / MpvLogSink）。
+            // 依赖的是播放器的**诊断契约**模块（叶子模块，仅依赖 coroutines），不是任何平台后端实现——
+            // 故本模块不会因新增平台 mpv 后端而改动。
+            implementation(projects.shared.videoPlayer.videoPlayerApi)
             implementation(projects.shared.ui.foundation)
             implementation(libs.compose.runtime)
             implementation(libs.compose.foundation)

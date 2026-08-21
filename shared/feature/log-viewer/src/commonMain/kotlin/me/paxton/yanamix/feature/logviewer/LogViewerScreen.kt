@@ -725,7 +725,7 @@ private fun httpStatusColor(statusText: String): Color {
 
 /** 带底色标签：域 / 层 / 缓存 / 状态码共用同一形状与内距，使跨层级形态一致（原先各处自行拼装）。 */
 @Composable
-private fun TintedChip(
+internal fun TintedChip(
     text: String,
     color: Color,
     modifier: Modifier = Modifier,
@@ -743,7 +743,7 @@ private fun TintedChip(
 
 /** 弱化次位文字：服务器名、图片页面/类型、发出方类名等身份信息，不带底、不抢视觉重心。 */
 @Composable
-private fun SubtleLabel(text: String, modifier: Modifier = Modifier) {
+internal fun SubtleLabel(text: String, modifier: Modifier = Modifier) {
     Text(
         text = text,
         style = MaterialTheme.typography.labelSmall,
@@ -793,5 +793,5 @@ private val LogLevel.color: Color
  * 平台换算失败时回退到原始 epoch 毫秒数值：宁可显示一个明显异常的裸数字，也不伪造一个看似正常
  * 却错误的时刻。
  */
-private fun formatTimestamp(timestamp: Long): String =
+internal fun formatTimestamp(timestamp: Long): String =
     formatLocalTimeOfDay(timestamp) ?: timestamp.toString()

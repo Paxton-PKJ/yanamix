@@ -1,0 +1,190 @@
+package me.paxton.yanamix.videoplayer.api.diagnostics
+
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertNotNull
+import kotlin.test.assertTrue
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withTimeoutOrNull
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class MpvLogStoreTest {
+
+    @Test
+    fun writtenLineIsStoredWithNormalizedLevelAndRawLevelPreserved() = storeTest { store ->
+        store.write(rawLevel = MpvLogLevels.WARN, prefix = "vo/gpu-next", line = "boom", instanceHandle = 7L)
+
+        val entry = store.snapshot().entries.single()
+        assertEquals(MpvLogLevel.Warn, entry.level)
+        // 原始数值必须原样保留：排查时要能与 mpv 文档/终端输出直接对照。
+        assertEquals(MpvLogLevels.WARN, entry.rawLevel)
+        assertEquals("vo/gpu-next", entry.prefix)
+        assertEquals("boom", entry.line)
+        assertEquals(7L, entry.instanceHandle)
+    }
+
+    @Test
+    fun levelNormalizationCoversEveryMpvLevelAndUnknownHigherValuesDegradeToTrace() {
+        assertEquals(MpvLogLevel.Fatal, MpvLogLevels.normalize(MpvLogLevels.FATAL))
+        assertEquals(MpvLogLevel.Error, MpvLogLevels.normalize(MpvLogLevels.ERROR))
+        assertEquals(MpvLogLevel.Warn, MpvLogLevels.normalize(MpvLogLevels.WARN))
+        assertEquals(MpvLogLevel.Info, MpvLogLevels.normalize(MpvLogLevels.INFO))
+        assertEquals(MpvLogLevel.Verbose, MpvLogLevels.normalize(MpvLogLevels.VERBOSE))
+        assertEquals(MpvLogLevel.Debug, MpvLogLevels.normalize(MpvLogLevels.DEBUG))
+        assertEquals(MpvLogLevel.Trace, MpvLogLevels.normalize(MpvLogLevels.TRACE))
+        // 区间判定：留空档里的取值归入相邻的已知级别，不掉进"未知"分支被丢掉。
+        assertEquals(MpvLogLevel.Error, MpvLogLevels.normalize(15))
+        assertEquals(MpvLogLevel.Trace, MpvLogLevels.normalize(999))
+    }
+
+    @Test
+    fun severityOrderMatchesAppLogLevelDirectionSoMinLevelFilteringWorks() {
+        // 方向必须是"升序严重度"，与应用日志 LogLevel 同构——查看器的 `>= minLevel` 与 `maxOf` 都依赖它。
+        // mpv 自己的数值方向相反（越小越严重），这条把换算方向钉住。
+        assertTrue(MpvLogLevel.Fatal > MpvLogLevel.Error)
+        assertTrue(MpvLogLevel.Error > MpvLogLevel.Warn)
+        assertTrue(MpvLogLevel.Warn > MpvLogLevel.Info)
+        assertTrue(MpvLogLevel.Info > MpvLogLevel.Verbose)
+        assertTrue(MpvLogLevel.Verbose > MpvLogLevel.Debug)
+        assertTrue(MpvLogLevel.Debug > MpvLogLevel.Trace)
+        assertTrue(MpvLogLevels.FATAL < MpvLogLevels.TRACE)
+    }
+
+    @Test
+    fun logsBeforeAnySessionBelongToSessionZeroAndEachBeginSessionOpensANewOne() = storeTest { store ->
+        store.write(MpvLogLevels.INFO, "cplayer", "runtime init", 1L)
+        store.beginSession("Episode 1")
+        store.write(MpvLogLevels.INFO, "cplayer", "playing ep1", 1L)
+        store.beginSession("Episode 2")
+        store.write(MpvLogLevels.INFO, "cplayer", "playing ep2", 1L)
+
+        val snapshot = store.snapshot()
+        // snapshot 新的在前。
+        assertEquals(listOf(2L, 1L, 0L), snapshot.entries.map { it.sessionId })
+        assertEquals(listOf("Episode 1", "Episode 2"), snapshot.sessions.map { it.label })
+    }
+
+    @Test
+    fun ringBufferEvictsOldestBeyondCapacity() = storeTest(maxEntries = 3) { store ->
+        repeat(5) { index -> store.write(MpvLogLevels.INFO, "cplayer", "line$index", 1L) }
+
+        val snapshot = store.snapshot()
+        assertEquals(3, snapshot.totalCount)
+        assertEquals(listOf("line4", "line3", "line2"), snapshot.entries.map { it.line })
+    }
+
+    @Test
+    fun sessionRecordIsDroppedOnceAllOfItsEntriesHaveBeenEvicted() = storeTest(maxEntries = 2) { store ->
+        store.beginSession("old")
+        store.write(MpvLogLevels.INFO, "cplayer", "old-1", 1L)
+        store.beginSession("new")
+        store.write(MpvLogLevels.INFO, "cplayer", "new-1", 1L)
+        store.write(MpvLogLevels.INFO, "cplayer", "new-2", 1L)
+
+        // 会话 "old" 的唯一条目已被淘汰：留着它的会话记录会在查看器里显示一个永远空着的节点。
+        val snapshot = store.snapshot()
+        assertEquals(listOf("new"), snapshot.sessions.map { it.label })
+        assertTrue(snapshot.entries.none { it.line == "old-1" })
+    }
+
+    @Test
+    fun pruningKeepsTheSessionThatStillOwnsTheNewestEntry() = storeTest(maxEntries = 1) { store ->
+        store.beginSession("first")
+        store.write(MpvLogLevels.INFO, "cplayer", "a", 1L)
+        store.beginSession("second")
+        // 缓冲只放 1 条：这一条把 "a" 挤掉，于是 "first" 再无条目、应被剪掉；而 "second" 拥有仅存的
+        // 那一条，必须留下——否则节点标题（媒体名）就丢了，查看器只能显示裸的会话号。
+        store.write(MpvLogLevels.INFO, "cplayer", "b", 1L)
+
+        val snapshot = store.snapshot()
+        assertEquals(listOf("second"), snapshot.sessions.map { it.label })
+        assertEquals("second", snapshot.sessions.single().label)
+        assertEquals(1, snapshot.totalCount)
+    }
+
+    @Test
+    fun sequenceIsMonotonicSoSameMillisecondLinesKeepTheirRealOrder() = storeTest { store ->
+        repeat(4) { index -> store.write(MpvLogLevels.INFO, "cplayer", "line$index", 1L) }
+
+        // entries 是新在前，故 sequence 应递减且严格单调。mpv 一帧可发多条，时间戳会撞。
+        val sequences = store.snapshot().entries.map { it.sequence }
+        assertEquals(sequences.sortedDescending(), sequences)
+        assertEquals(4, sequences.distinct().size)
+    }
+
+    @Test
+    fun clearEmptiesEntriesAndSessionsButDoesNotReuseSessionNumbers() = storeTest { store ->
+        store.beginSession("before clear")
+        store.write(MpvLogLevels.INFO, "cplayer", "a", 1L)
+        val firstSessionId = store.snapshot().entries.single().sessionId
+
+        store.clear()
+        assertEquals(0, store.snapshot().totalCount)
+        assertTrue(store.snapshot().sessions.isEmpty())
+
+        store.beginSession("after clear")
+        store.write(MpvLogLevels.INFO, "cplayer", "b", 1L)
+
+        // 会话号全局单调：清空后复用会让新一批日志与被清掉的那批撞号（ADR-0048 决策 24 的同类取舍）。
+        assertTrue(store.snapshot().entries.single().sessionId > firstSessionId)
+    }
+
+    @Test
+    fun changesEmitsOnceOnSubscriptionSoConsumersNeedNoSeparateCatchUpRead() = storeTest { store ->
+        // 「订阅即得一次」是契约的一部分：消费方若要自己先读一次再订阅，两步之间的写入信号会丢
+        // （空闲应用上可能就是永远不显现）。日志查看器的实时追加正是靠这一条只写一处 collect。
+        assertNotNull(withTimeoutOrNull(1_000) { store.changes.first() })
+    }
+
+    @Test
+    fun writeReturnsWithoutWaitingForTheConsumerSoTheMpvCallbackThreadIsNeverBlocked() = runTest {
+        // 消费协程挂在一个**从不推进**的调度器上，故它一条都处理不了。write 仍必须立即返回。
+        // 这条把「不得阻塞 mpv 事件循环线程」钉成断言——阻塞会让 libmpv 客户端事件队列溢出、
+        // 静默丢弃 property-change 事件，直接表现为播放状态/进度失准。
+        val stalled = CoroutineScope(StandardTestDispatcher(testScheduler))
+        val store = MpvLogStore(scope = stalled, maxEntries = 2)
+        try {
+            repeat(1000) { index -> store.write(MpvLogLevels.VERBOSE, "cplayer", "line$index", 1L) }
+            store.beginSession("never consumed")
+            // 走到这里即证明 1000 次写入全部没有挂起，尽管消费方一步都没跑。
+            assertEquals(0, store.snapshot().totalCount)
+        } finally {
+            stalled.cancel()
+        }
+    }
+
+    @Test
+    fun burstIsDrainedWithoutLosingTheNewestEntries() = storeTest(maxEntries = 2) { store ->
+        // 无界队列 + 事后淘汰：爆发段不在入队处静默丢弃，最终保留的是**最新**的两条。
+        repeat(1000) { index -> store.write(MpvLogLevels.VERBOSE, "cplayer", "line$index", 1L) }
+
+        assertEquals(listOf("line999", "line998"), store.snapshot().entries.map { it.line })
+    }
+
+    /**
+     * 用 [UnconfinedTestDispatcher] 承载 store 的消费协程：`write` 是非挂起的 `trySend`，入队后
+     * 消费方在 Unconfined 下就地续跑并排空，故断言前不需要任何 `advanceUntilIdle`。
+     *
+     * 不用 `backgroundScope`（默认 [StandardTestDispatcher]）：那样必须显式推进虚拟时间，而消费协程是
+     * 「for 循环 + 挂起接收」的常驻结构，`advanceUntilIdle` 实测驱动不到它，全部功能断言都会读到空缓冲。
+     */
+    private fun storeTest(
+        maxEntries: Int = 5000,
+        body: suspend TestScope.(MpvLogStore) -> Unit,
+    ) = runTest {
+        val scope = CoroutineScope(UnconfinedTestDispatcher(testScheduler))
+        val store = MpvLogStore(scope = scope, maxEntries = maxEntries)
+        try {
+            body(store)
+        } finally {
+            scope.cancel()
+        }
+    }
+}
