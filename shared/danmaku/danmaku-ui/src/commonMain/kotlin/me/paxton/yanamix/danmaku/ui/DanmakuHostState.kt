@@ -31,6 +31,10 @@ class DanmakuHostState {
     internal var estimatedPositionMs by mutableLongStateOf(0L)
         private set
 
+    /** 当前弹幕时钟位置，供异步弹幕加载完成时按同一个时间权威重排。 */
+    val currentPositionMs: Long
+        get() = estimatedPositionMs
+
     internal val visibleDanmaku = mutableStateListOf<ActiveDanmaku>()
 
     // 匹配成功提示横幅（特殊样式提示弹幕，需求：匹配到弹幕后提示「已装载 N 条弹幕」）。null = 不显示。
@@ -170,10 +174,15 @@ class DanmakuHostState {
     }
 
     fun syncPosition(positionMs: Long, speed: Float) {
-        this.anchorPositionMs = positionMs
         this.speed = speed
-        this.needsAnchorReset = true
-        estimatedPositionMs = positionMs
+        // PositionChanged 不携带采样时对应的单调 wall time，经后端协程/StateFlow 到达时可能已迟到；播放中用它
+        // 硬重锚会让下一帧冻结或前后跳。连续运动只由 withFrameNanos 驱动；seek/切集通过 repopulate 精确校正。
+        // 暂停/加载/缓冲期间帧时钟不推进，此时采样可安全更新冻结位置，恢复时再从该位置建立新 wall anchor。
+        if (paused) {
+            anchorPositionMs = positionMs
+            estimatedPositionMs = positionMs
+            needsAnchorReset = true
+        }
     }
 
     fun updateSpeed(rate: Float) {

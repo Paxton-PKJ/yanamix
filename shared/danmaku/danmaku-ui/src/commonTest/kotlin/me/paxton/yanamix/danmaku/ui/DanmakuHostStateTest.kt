@@ -115,6 +115,70 @@ class DanmakuHostStateTest {
     }
 
     @Test
+    fun positionSyncKeepsNextFrameMoving() {
+        val state = createState()
+        state.setPaused(false)
+
+        val t0 = 1_000_000_000L
+        state.tick(t0)
+        state.tick(t0 + 16_000_000L)
+        assertEquals(16L, state.estimatedPositionMs)
+
+        // PositionChanged 到达的值与当前帧估计一致；下一帧仍应继续推进，而不是因重新设 wall anchor 而冻结一帧。
+        state.syncPosition(positionMs = 16L, speed = 1.0f)
+        state.tick(t0 + 32_000_000L)
+
+        assertEquals(32L, state.estimatedPositionMs)
+    }
+
+    @Test
+    fun laggingPositionSampleDoesNotMoveRollingDanmakuBackward() {
+        val state = createState()
+        state.setPaused(false)
+
+        val t0 = 1_000_000_000L
+        state.tick(t0)
+        state.tick(t0 + 16_000_000L)
+
+        state.syncPosition(positionMs = 10L, speed = 1.0f)
+        assertEquals(16L, state.estimatedPositionMs)
+        state.tick(t0 + 32_000_000L)
+
+        assertEquals(32L, state.estimatedPositionMs)
+    }
+
+    @Test
+    fun leadingPositionSampleDoesNotDisturbActiveFrameClock() {
+        val state = createState()
+        state.setPaused(false)
+
+        val t0 = 1_000_000_000L
+        state.tick(t0)
+        state.tick(t0 + 16_000_000L)
+
+        state.syncPosition(positionMs = 20L, speed = 1.0f)
+        assertEquals(16L, state.estimatedPositionMs)
+        state.tick(t0 + 32_000_000L)
+
+        assertEquals(32L, state.estimatedPositionMs)
+    }
+
+    @Test
+    fun positionSyncUpdatesFrozenClockBeforePlaybackResumes() {
+        val state = createState()
+
+        state.syncPosition(positionMs = 5000L, speed = 1.0f)
+        assertEquals(5000L, state.estimatedPositionMs)
+
+        state.setPaused(false)
+        val t0 = 1_000_000_000L
+        state.tick(t0)
+        state.tick(t0 + 16_000_000L)
+
+        assertEquals(5016L, state.estimatedPositionMs)
+    }
+
+    @Test
     fun repopulate_resets_visible_and_index() {
         val state = createState()
         state.setPaused(false)
