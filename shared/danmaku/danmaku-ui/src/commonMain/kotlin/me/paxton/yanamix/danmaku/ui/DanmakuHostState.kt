@@ -9,6 +9,7 @@ import androidx.compose.runtime.setValue
 import me.paxton.yanamix.danmaku.api.Danmaku
 import me.paxton.yanamix.danmaku.api.DanmakuConfig
 import me.paxton.yanamix.danmaku.api.DanmakuLocation
+import me.paxton.yanamix.danmaku.api.TraditionalToSimplified
 
 /**
  * 弹幕渲染状态机。位置插值用「锚点 + 帧时钟」；几何完全由每条弹幕自身的 [Danmaku.playTimeMs] 推导
@@ -120,7 +121,7 @@ class DanmakuHostState {
     // 提示横幅当前实测宽度（设计 dp）：与普通弹幕同口径实测（注入的 widthMeasurer），再乘提示专属放大系数。
     // 用于过期判定「整条滚出左边缘」，与渲染层 drawNotice 的宽度算法保持一致。
     private fun noticeMeasuredWidth(text: String): Float =
-        baseWidth(text) * NOTICE_FONT_SCALE * config.fontScale
+        baseWidth(text) * NOTICE_FONT_SCALE
 
     // 提示横幅过期回收：与滚动弹幕一致，仅当整条真正滚出左边缘（x + 实测宽 < 0）才清除。由 [tick] 在
     // 非暂停时调用 → 暂停/加载期间冻结不回收（与普通弹幕同步）。尚未入场（elapsed<0）时不回收。
@@ -236,7 +237,7 @@ class DanmakuHostState {
                 active.danmaku.location,
                 active.track,
                 active.entryTimeMs,
-                blockingDurationMs(active.danmaku),
+                blockingDurationMs(active.danmaku.location, measuredWidth(active)),
             )
         }
         if (toRemove.isNotEmpty()) visibleDanmaku.removeAll(toRemove)
@@ -312,8 +313,8 @@ class DanmakuHostState {
     internal fun displayHeightPx(): Float = hostHeight * config.displayAreaRatio
 
     // 一条弹幕当前实测宽度（随 fontScale 线性缩放）。文本与渲染同口径（含繁转简），保证几何与绘制一致。
-    internal fun measuredWidth(danmaku: Danmaku): Float =
-        baseWidth(danmaku.displayText(config.convertToSimplified)) * config.fontScale
+    internal fun measuredWidth(active: ActiveDanmaku): Float =
+        baseWidth(active.displayText(config.convertToSimplified)) * config.fontScale
 
     private fun baseWidth(text: String): Float {
         baseWidthCache[text]?.let { return it }
@@ -381,7 +382,14 @@ class DanmakuHostState {
             }
 
             val entryTimeMs = effectiveBase + offset
-            val track = trackAllocator.allocate(d.location, entryTimeMs, blockingDurationMs(d))
+            val rawDisplayText = d.displayText()
+            val simplifiedDisplayText = if (config.convertToSimplified) {
+                TraditionalToSimplified.convert(rawDisplayText)
+            } else {
+                null
+            }
+            val measuredWidth = baseWidth(simplifiedDisplayText ?: rawDisplayText) * config.fontScale
+            val track = trackAllocator.allocate(d.location, entryTimeMs, blockingDurationMs(d.location, measuredWidth))
             if (track < 0) { // 无空轨（密度过高），按依据丢弃该条，继续后续
                 nextIndex++
                 continue
@@ -391,6 +399,8 @@ class DanmakuHostState {
                     danmaku = d,
                     track = track,
                     entryTimeMs = entryTimeMs,
+                    rawDisplayText = rawDisplayText,
+                    simplifiedDisplayText = simplifiedDisplayText,
                 )
             )
             nextIndex++
@@ -407,7 +417,7 @@ class DanmakuHostState {
                     val elapsed = pos - active.entryTimeMs
                     val travelled = rollingPxPerSec() * elapsed / 1000f
                     val x = hostWidth - travelled
-                    x + measuredWidth(active.danmaku) < 0f
+                    x + measuredWidth(active) < 0f
                 }
                 DanmakuLocation.TOP, DanmakuLocation.BOTTOM -> {
                     pos - active.entryTimeMs > fixedDwellMs()
@@ -418,10 +428,10 @@ class DanmakuHostState {
 
     // 轨道在「下一条入场」前的占用时长：滚动弹幕＝前一条尾部清空右边界所需时间（入场净空）+ 间隙；
     // 固定弹幕＝停留时长。同速下入场净空满足即全程不重叠。TRACK_HORIZONTAL_GAP ×density 与字宽同口径。
-    private fun blockingDurationMs(danmaku: Danmaku): Long = when (danmaku.location) {
+    private fun blockingDurationMs(location: DanmakuLocation, measuredWidth: Float): Long = when (location) {
         DanmakuLocation.ROLLING -> {
             val pxPerSec = rollingPxPerSec().coerceAtLeast(1f)
-            val clearMs = (measuredWidth(danmaku) + TRACK_HORIZONTAL_GAP * density) / pxPerSec * 1000f
+            val clearMs = (measuredWidth + TRACK_HORIZONTAL_GAP * density) / pxPerSec * 1000f
             clearMs.toLong()
         }
         DanmakuLocation.TOP, DanmakuLocation.BOTTOM -> fixedDwellMs()

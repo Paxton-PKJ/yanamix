@@ -47,10 +47,11 @@ fun DanmakuHost(
     // 屏蔽词谓词由上层（feature/player）经 LaunchedEffect(blocklist) → state.setBlockPredicate(...) 直接注入到
     // state（不走本 composable 参数）：setBlockPredicate 是普通函数、非 composable，可在 LaunchedEffect 内调用；
     // 且 blocklist 是 collectAsState，在父组合作用域直接读取订阅更可靠（见 ADR-0036 §2 修订）。
-    // 渲染缓存随播放会话存活（remember），跨帧复用 displayText 与 TextLayoutResult，避免每帧每条弹幕重算
-    // （弹幕多时的掉帧主因，见 ADR-0033 §12）。key 已编码 fontSize/convert/font，故调字号/繁简/字体不需清缓存
-    // （旧值仍复用），仅靠容量上限兜底内存。
-    val renderCache = remember { DanmakuRenderCache() }
+    // 渲染缓存随播放会话存活（remember），跨帧复用 TextLayoutResult。ActiveDanmaku 自身缓存规范化
+    // displayText；layout 使用结构化 style + 稳定文本两级 key，缓存命中路径不再为每条弹幕拼接临时 String key。
+    // TextMeasurer 封装了 density、font resolver 与 layout direction；任一环境变化都必须开启新的布局缓存世代，
+    // 否则绘制会复用旧像素布局，而状态机宽度测量已按新 measurer 清缓存，造成运动几何与字形边界不一致。
+    val renderCache = remember(textMeasurer, fontFamily, bold) { DanmakuRenderCache() }
 
     // 注入「按 BASE_FONT_SIZE 实测、不换行、带选中字体与粗体」的宽度测量器，供状态机推导几何与过期边界。
     // key 含 fontFamily/bold：字体或粗体变更时重建测量器闭包，使后续 baseWidth 重测用新字形。
@@ -97,53 +98,65 @@ fun DanmakuHost(
                 // 「已装载 N 条弹幕」提示横幅：与弹幕同一 scale(s) 设计坐标系绘制，随窗口等比缩放。
                 // 特殊样式（半透明圆角底 + 高亮描边文本，非普通弹幕样式），随弹幕时钟从右边缘滑入、领先最早弹幕、
                 // 不占轨道、不受屏蔽/密度影响。
-                drawNotice(state, textMeasurer, fontFamily, bold, densityValue)
+                drawNotice(state, textMeasurer, renderCache, fontFamily, bold, densityValue)
             }
         },
     )
 }
 
-// 弹幕渲染缓存（ADR-0033 §12）：跨帧复用 displayText 与 TextLayoutResult。
-// - displayText 缓存：key = "convert 标志 + 原始文本身份"，值 = 展开+（可选）繁转简后的字符串。
-// - layout 缓存：key = "fontSize + displayText"，值 = TextLayoutResult（含字形坐标，构建最贵）。
-// key 已编码 fontSize/convert，故调字号/繁简只是产生新 key、旧值仍可复用（切回不重算），无需主动清缓存。
+// 弹幕渲染缓存（ADR-0033 §12）：ActiveDanmaku 跨帧复用规范化 displayText，结构化 style + 文本 key
+// 跨帧复用 TextLayoutResult。字号/字体/粗体变化自然进入新 style，繁简变化使用 ActiveDanmaku 的另一份文本缓存。
 // 容量上限仅为长时间播放/高弹幕量下防内存无界增长（AGENTS：新增上限需有依据+可观测）：超限整体 clear 一次
 // 并打日志。整体 clear 而非 LRU——LRU 每次访问要维护顺序、增热路径开销；整体 clear 是 O(1) 罕见事件，热路径
 // 零成本，代价仅是那一帧重建可见弹幕的 layout（等价一次「全部弹幕首帧」，极罕见触发）。
 // 上限 20000：单个 TextLayoutResult 约 5KB，20000 条 ≈ 100MB 上界；覆盖绝大多数单集已显示文本×字号组合。
-internal class DanmakuRenderCache {
-    private val displayTextCache = HashMap<String, String>()
-    private val layoutCache = HashMap<String, TextLayoutResult>()
+internal data class DanmakuLayoutStyle(
+    val fontSizeBits: Int,
+    val fontId: String?,
+    val bold: Boolean,
+)
 
-    fun displayText(danmaku: Danmaku, convert: Boolean): String {
-        val key = if (convert) "1 ${danmaku.text}" else "0 ${danmaku.text}"
-        displayTextCache[key]?.let { return it }
-        if (displayTextCache.size >= MAX_ENTRIES) {
-            displayTextCache.clear()
-            logCacheCleared("displayText")
+internal class DanmakuLayoutCache<T>(
+    private val maxEntries: Int,
+    private val onCleared: () -> Unit = {},
+) {
+    private val entriesByStyle = HashMap<DanmakuLayoutStyle, HashMap<String, T>>()
+    private var entryCount = 0
+
+    fun getOrPut(style: DanmakuLayoutStyle, text: String, loader: () -> T): T {
+        entriesByStyle[style]?.get(text)?.let { return it }
+        if (entryCount >= maxEntries) {
+            entriesByStyle.clear()
+            entryCount = 0
+            onCleared()
         }
-        val value = danmaku.displayText(convert)
-        displayTextCache[key] = value
+        val value = loader()
+        entriesByStyle.getOrPut(style) { HashMap() }[text] = value
+        entryCount++
         return value
+    }
+}
+
+internal class DanmakuRenderCache {
+    private val layoutCache = DanmakuLayoutCache<TextLayoutResult>(MAX_ENTRIES) {
+        logCacheCleared("layout")
     }
 
     fun layout(
         measurer: TextMeasurer,
         displayText: String,
-        fontSizePx: Float,
+        style: DanmakuLayoutStyle,
         fontFamily: FontFamily?,
-        bold: Boolean,
-        fontKey: String,
     ): TextLayoutResult {
-        val key = "${fontSizePx.toRawBits()} $fontKey $displayText"
-        layoutCache[key]?.let { return it }
-        if (layoutCache.size >= MAX_ENTRIES) {
-            layoutCache.clear()
-            logCacheCleared("layout")
+        return layoutCache.getOrPut(style, displayText) {
+            measureSingleLine(
+                measurer = measurer,
+                text = displayText,
+                fontSizePx = Float.fromBits(style.fontSizeBits),
+                fontFamily = fontFamily,
+                bold = style.bold,
+            )
         }
-        val value = measureSingleLine(measurer, displayText, fontSizePx, fontFamily, bold)
-        layoutCache[key] = value
-        return value
     }
 
     private fun logCacheCleared(which: String) {
@@ -175,21 +188,26 @@ private fun DrawScope.drawDanmaku(
     val textHeightP = DanmakuHostState.BASE_FONT_SIZE * config.fontScale * density
     // 传给 layout 缓存的字号仍是设计 .sp 值（BASE×fontScale），drawText 自带 ×density、不在此处预乘。
     val designFontSize = DanmakuHostState.BASE_FONT_SIZE * config.fontScale
+    val layoutStyle = DanmakuLayoutStyle(
+        fontSizeBits = designFontSize.toRawBits(),
+        fontId = config.fontId,
+        bold = bold,
+    )
     val trackHeight = state.trackHeightPx()
     val pxPerSec = state.rollingPxPerSec()
 
-    // 快照避免迭代中并发修改（tick 在另一回调里增删 visibleDanmaku）。
-    val snapshot = state.visibleDanmaku.toList()
-    for (active in snapshot) {
+    // tick 与 draw 由同一帧时钟/快照线程串行执行，draw 内不修改列表；直接按索引读取，避免每帧复制全部引用。
+    state.forEachVisibleDanmaku { active ->
         val danmaku = active.danmaku
-        val measuredWidth = state.measuredWidth(danmaku)
+        val displayText = active.displayText(config.convertToSimplified)
+        val measuredWidth = state.measuredWidth(active)
 
         val x: Float
         val y: Float
         when (danmaku.location) {
             DanmakuLocation.ROLLING -> {
                 val elapsedMs = currentMs - active.entryTimeMs
-                if (elapsedMs < 0) continue // 偏移把入场推到未来：本帧尚未该出现
+                if (elapsedMs < 0) return@forEachVisibleDanmaku // 偏移把入场推到未来：本帧尚未该出现
                 val travelled = pxPerSec * elapsedMs / 1000f
                 x = hostWidth - travelled
                 y = active.track * trackHeight
@@ -205,8 +223,8 @@ private fun DrawScope.drawDanmaku(
         }
 
         // 横向裁剪只跳过完全离屏的；不再因偏小估算提前裁掉尾巴。
-        if (x > hostWidth || x + measuredWidth < 0f) continue
-        if (y < 0f || y + textHeightP > displayHeight) continue
+        if (x > hostWidth || x + measuredWidth < 0f) return@forEachVisibleDanmaku
+        if (y < 0f || y + textHeightP > displayHeight) return@forEachVisibleDanmaku
 
         val textColor = if (config.enableColor) {
             Color(danmaku.color or 0xFF000000.toInt())
@@ -216,13 +234,9 @@ private fun DrawScope.drawDanmaku(
 
         val layout = cache.layout(
             textMeasurer,
-            cache.displayText(danmaku, config.convertToSimplified),
-            designFontSize,
+            displayText,
+            layoutStyle,
             fontFamily,
-            bold,
-            // fontKey 编码 fontId + bold：粗体（含合成伪粗）改变字形宽度，必须与非常粗体区分缓存条目，
-            // 否则切换粗体时会复用旧 layout、宽度不一致。key 不含 scale → 纯 resize 不重测（jank 零）。
-            fontKey = (config.fontId ?: DEFAULT_FONT_KEY) + if (config.bold) "|b" else "",
         )
         val topLeft = Offset(x, y)
 
@@ -244,6 +258,12 @@ private fun DrawScope.drawDanmaku(
     }
 }
 
+internal inline fun DanmakuHostState.forEachVisibleDanmaku(block: (ActiveDanmaku) -> Unit) {
+    for (index in 0 until visibleDanmaku.size) {
+        block(visibleDanmaku[index])
+    }
+}
+
 // 「已装载 N 条弹幕」提示横幅：匹配成功后显示的特殊样式提示弹幕（需求）。
 // 载入/滚动时机与普通弹幕一致（受弹幕时钟 estimatedPositionMs 驱动、暂停/加载时冻结），但入场时间明显领先
 // 于最早一条弹幕（见 DanmakuHostState.showNotice），并同样从右边缘滑入、恒定像素速度左移。
@@ -252,6 +272,7 @@ private fun DrawScope.drawDanmaku(
 private fun DrawScope.drawNotice(
     state: DanmakuHostState,
     textMeasurer: TextMeasurer,
+    cache: DanmakuRenderCache,
     fontFamily: FontFamily?,
     bold: Boolean,
     density: Float,
@@ -266,7 +287,16 @@ private fun DrawScope.drawNotice(
     // 提示字号略大于基准弹幕（见 NOTICE_FONT_SCALE），使其在一众滚动弹幕中更醒目；仍用设计 .sp（自带 ×density），
     // 在 scale(s) 内随窗口缩放，与弹幕同口径。字号系数与状态机过期判定 noticeMeasuredWidth 共用同一常量。
     val designFontSize = DanmakuHostState.BASE_FONT_SIZE * DanmakuHostState.NOTICE_FONT_SCALE
-    val layout = measureSingleLine(textMeasurer, text, designFontSize, fontFamily, bold)
+    val layout = cache.layout(
+        measurer = textMeasurer,
+        displayText = text,
+        style = DanmakuLayoutStyle(
+            fontSizeBits = designFontSize.toRawBits(),
+            fontId = state.config.fontId,
+            bold = bold,
+        ),
+        fontFamily = fontFamily,
+    )
     val textWidth = layout.size.width.toFloat()
     val textHeight = layout.size.height.toFloat()
 
@@ -340,9 +370,6 @@ private fun measureSingleLine(
         maxLines = 1,
         constraints = Constraints(maxWidth = Int.MAX_VALUE, maxHeight = Int.MAX_VALUE),
     )
-
-// 渲染缓存 fontKey 在 fontId 为 null（平台默认）时的占位，使默认字体的缓存条目与导入字体区分。
-private const val DEFAULT_FONT_KEY = "default"
 
 // 设计参考高度（dp）：scale = hostHeightDp / 此值。1080dp 窗口 → s=1 → density=1 时与历史完全一致；
 // 窗口更小弹幕按比例更小、更大更大。状态机几何跑在此设计高度坐标系，onDraw 用 scale 映射回物理 px。

@@ -187,13 +187,13 @@ class DanmakuHostStateTest {
 
     @Test
     fun rolling_danmaku_entersOnDifferentTracks() {
-        // 两条相近时间的滚动弹幕应分到不同轨道（不重叠堆叠）。用相同 playTime + 内容仅差异使错峰不同，
-        // 并 tick 到远超错峰窗口（playTime+1s）确保两条都已发射。
+        // 两条有效入场间隔小于前一条清空右边界所需时间的滚动弹幕必须分轨。
+        // 使用相同文本得到相同确定性错峰，使有效入场间隔严格等于原始 playTime 差，避免测试依赖 hash 偏移。
         val state = createState()
         state.setPaused(false)
         val list = listOf(
-            danmaku(id = "a", playTimeMs = 5000L, text = "aaaaaaaa"),
-            danmaku(id = "b", playTimeMs = 5000L, text = "bbbbbbbb"),
+            danmaku(id = "a", playTimeMs = 5000L, text = "same-text"),
+            danmaku(id = "b", playTimeMs = 5100L, text = "same-text"),
         )
         state.repopulate(list, currentPositionMs = 3990L)
         val t0 = 1_000_000_000L
@@ -293,6 +293,38 @@ class DanmakuHostStateTest {
     }
 
     @Test
+    fun highDensityProductionIterationRemainsStableAcrossEmitAndExpiryFrames() {
+        val state = createState()
+        state.updateConfig(DanmakuConfig(densityLimit = 0))
+        state.setPaused(false)
+        val list = (0 until 120).map { index ->
+            danmaku(
+                id = "d$index",
+                playTimeMs = 1000L + index * 20L,
+                text = "dense-$index",
+                location = if (index % 3 == 0) DanmakuLocation.TOP else DanmakuLocation.ROLLING,
+            )
+        }
+        state.repopulate(list, currentPositionMs = 990L)
+
+        val t0 = 1_000_000_000L
+        state.tick(t0)
+        state.tick(t0 + 3_500_000_000L)
+        val firstFrameIds = mutableSetOf<String>()
+        state.forEachVisibleDanmaku { firstFrameIds += it.danmaku.id }
+        assertTrue(firstFrameIds.isNotEmpty())
+        assertEquals(state.visibleDanmaku.size, firstFrameIds.size)
+        val repeatedFrameIds = mutableSetOf<String>()
+        state.forEachVisibleDanmaku { repeatedFrameIds += it.danmaku.id }
+        assertEquals(firstFrameIds, repeatedFrameIds)
+
+        state.tick(t0 + 12_000_000_000L)
+        val afterExpiryIds = mutableSetOf<String>()
+        state.forEachVisibleDanmaku { afterExpiryIds += it.danmaku.id }
+        assertEquals(state.visibleDanmaku.size, afterExpiryIds.size)
+    }
+
+    @Test
     fun location_filter_respects_config() {
         val state = createState()
         state.updateConfig(DanmakuConfig(allowTop = false))
@@ -382,6 +414,23 @@ class DanmakuHostStateTest {
 
         // 前进 9s：travelled=2160，x=-240，x+69<0，整条滚出左边缘 → 回收。
         state.tick(t0 + 9_000_000_000L)
+        assertEquals(null, state.notice)
+    }
+
+    @Test
+    fun notice_expiryMatchesItsFixedNoticeFontSize_whenDanmakuFontScaleChanges() {
+        // Notice 绘制字号不跟随 config.fontScale；过期宽度必须使用相同口径，否则大字号配置会让已离屏 notice 延迟回收。
+        val state = createState()
+        state.updateConfig(DanmakuConfig(fontScale = 2f))
+        state.setPaused(false)
+        state.repopulate(emptyList(), currentPositionMs = 0L)
+        state.showNotice("hello")
+
+        val t0 = 1_000_000_000L
+        state.tick(t0)
+        // pxPerSec=240；8.4s 后 x=-96。Notice 实际宽约 69px，已经完整离屏；若错误乘 fontScale 则宽约 138px、不会回收。
+        state.tick(t0 + 8_400_000_000L)
+
         assertEquals(null, state.notice)
     }
 
