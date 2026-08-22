@@ -191,6 +191,8 @@ class ServerDragAutoScrollDesktopTest {
                             onOpenAggregationManager = {},
                             onCloseAggregationManager = {},
                             onServerParticipatesInAggregationChange = { _, _ -> },
+                            onRefreshServer = {},
+                            onRefreshAllServers = {},
                         )
                     }
                 }

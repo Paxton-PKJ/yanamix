@@ -415,6 +415,8 @@ class ServerListCountsAlignmentDesktopTest {
                         onOpenAggregationManager = {},
                         onCloseAggregationManager = {},
                         onServerParticipatesInAggregationChange = { _, _ -> },
+                        onRefreshServer = {},
+                        onRefreshAllServers = {},
                     )
                 }
             }
@@ -490,6 +492,8 @@ class ServerListCountsAlignmentDesktopTest {
                         onOpenAggregationManager = {},
                         onCloseAggregationManager = {},
                         onServerParticipatesInAggregationChange = { _, _ -> },
+                        onRefreshServer = {},
+                        onRefreshAllServers = {},
                     )
                 }
             }
