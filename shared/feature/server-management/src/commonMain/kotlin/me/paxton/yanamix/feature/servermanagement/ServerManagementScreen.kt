@@ -3048,6 +3048,9 @@ private fun ServerEndpointFields(
                 touched = addressTouched,
                 onBlur = onAddressBlur,
                 submitAttempted = submitAttempted,
+                // 默认端口提示复用地址框恒定保留的 supporting text 槽位（见 RequiredServerTextField 注释），
+                // 因此识别到 http / https 时提示只是在既有间隙里出现 / 消失，不会新增一行把弹窗撑高。
+                supportingHint = defaultPort?.let { "默认 $it，可覆盖" },
                 modifier = Modifier.weight(1f),
             )
             RequiredServerTextField(
@@ -3059,14 +3062,6 @@ private fun ServerEndpointFields(
                 placeholder = defaultPort,
                 submitAttempted = submitAttempted,
                 modifier = Modifier.width(104.dp),
-            )
-        }
-        defaultPort?.let { port ->
-            Text(
-                text = "默认 $port，可覆盖",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.fillMaxWidth(),
             )
         }
         YanamixTextField(
@@ -3097,6 +3092,7 @@ private fun RequiredServerTextField(
     submitAttempted: Boolean,
     modifier: Modifier = Modifier,
     placeholder: String? = null,
+    supportingHint: String? = null,
     visualTransformation: VisualTransformation = VisualTransformation.None,
 ) {
     var hasFocused by remember { mutableStateOf(false) }
@@ -3118,9 +3114,14 @@ private fun RequiredServerTextField(
             .lockGrownHeight(),
         placeholder = placeholder,
         // 必填错误文本出现 / 消失会改变 OutlinedTextField 高度，导致聚焦切换时弹窗抖动、报错时弹窗被撑高。
-        // 这里无论是否报错都恒定保留一行 supporting text 高度（报错显示“必填”，否则占位空行），
-        // 使弹窗高度不随报错切换或字段失焦变化；尺寸变化只来自显式增删备选线路。
-        supportingText = if (showError) "必填" else " ",
+        // 这里无论是否报错都恒定保留一行 supporting text 高度（报错显示“必填”，其次显示调用方传入的
+        // supportingHint，两者都没有时用占位空行顶住），使弹窗高度不随报错切换、失焦或提示出现 / 消失变化；
+        // 尺寸变化只来自显式增删备选线路。
+        supportingText = when {
+            showError -> "必填"
+            !supportingHint.isNullOrBlank() -> supportingHint
+            else -> " "
+        },
         isError = showError,
         visualTransformation = visualTransformation,
     )
@@ -3219,16 +3220,27 @@ private data class BaseAndPath(
     val path: String,
 )
 
-private fun defaultPortForAddress(address: String): String? {
+// 按地址里的协议给出默认端口。地址是逐字符输入的，所以除了写完的 "https://host" 之外，
+// 还要认「正在敲的 scheme 中间态」：从 "http" 敲到 "http://" 的每一步（"http:"、"http:/"…）
+// 都应稳定给出同一个默认端口，否则提示与端口会在中间态闪一下再回来。
+// 只从第 4 个字符（凑齐 "http"）起才判定，避免刚敲下 "h" 就把 "home.lan" 这类主机名误判成协议。
+internal fun defaultPortForAddress(address: String): String? {
     val normalized = address.trim().lowercase()
     return when {
-        normalized == "http" || normalized == "http:" || normalized.startsWith("http://") -> "80"
-        normalized == "https" || normalized == "https:" || normalized.startsWith("https://") -> "443"
+        normalized.startsWith("https://") -> "443"
+        normalized.startsWith("http://") -> "80"
+        // "http" / "http:" / "http:/" 归 80；"https" / "https:" / "https:/" 归 443。
+        // http 分支在前，保证只敲到 "http" 时与改动前一致给 80；继续敲出 "s" 会自动切到 443。
+        normalized.isSchemePrefixOf("http://") -> "80"
+        normalized.isSchemePrefixOf("https://") -> "443"
         else -> null
     }
 }
 
-private fun defaultPortForAddressChange(
+private fun String.isSchemePrefixOf(scheme: String): Boolean =
+    length >= "http".length && scheme.startsWith(this)
+
+internal fun defaultPortForAddressChange(
     currentPort: String,
     address: String,
 ): String {
