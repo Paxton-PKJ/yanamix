@@ -61,6 +61,7 @@ import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.snapshots.Snapshot
@@ -371,7 +372,8 @@ private fun LibraryContent(
     }
 
     // 整页毛玻璃图源索引：与主题色切换同一时机——视觉主导页（过渡过半 / 含拖动，ADR-0031 §4.3）。
-    var pageBackdropDominantIndex by remember { mutableIntStateOf(0) }
+    // 与页码同用 rememberSaveable：返回本页时首帧即指向恢复页的背景图，不闪一帧第 0 页的毛玻璃底。
+    var pageBackdropDominantIndex by rememberSaveable { mutableIntStateOf(0) }
     val pageBackdropUrl = remember(latestItems, pageBackdropDominantIndex) {
         latestItems.getOrNull(pageBackdropDominantIndex)?.let(::recommendationPageBackdropUrl)
     }
@@ -383,8 +385,14 @@ private fun LibraryContent(
 
     // 推荐页索引/mediaId 提升到 LazyColumn 外：滚走回收 item 再滚回时不重置到第 0 页。
     // mediaId 用于 latestItems 过滤重组后重定位（与 ADR-0035 / Pager 内逻辑一致）。
-    var recommendationPageIndex by remember { mutableIntStateOf(0) }
-    var recommendationPageMediaId by remember { mutableStateOf<String?>(null) }
+    //
+    // 用 rememberSaveable 而非 remember：进子页（详情 / 分区浏览）或切顶层标签时，本页所在 NavEntry
+    // 会离开组合，普通 remember 随之丢弃、回来必然重置到第 0 页。壳层已为此备好状态保存通道——
+    // NavDisplay 内建 SaveableStateHolder 保存栈内条目、App 侧 tabSaveableStateHolder 按标签保存离屏
+    // 子树（ADR-0033 D2）——界面位置只要走 rememberSaveable 就能被保存并在返回时恢复，与同页
+    // LazyColumn 滚动位置（rememberLazyListState 本身即 saveable）同一机制。
+    var recommendationPageIndex by rememberSaveable { mutableIntStateOf(0) }
+    var recommendationPageMediaId by rememberSaveable { mutableStateOf<String?>(null) }
     LaunchedEffect(latestItems) {
         if (latestItems.isEmpty()) {
             recommendationPageIndex = 0
@@ -930,8 +938,9 @@ private fun RecommendationPager(
     onMediaClick: (MediaRef) -> Unit,
     modifier: Modifier = Modifier,
     /**
-     * 进入组合时的起始页。LazyColumn 滚走会 dispose 本组件，滚回时用外层保存的页码恢复，
-     * 避免重置到第 0 页。仅用于首次 remember 初始化，挂载期间由内部 state 驱动。
+     * 进入组合时的起始页。LazyColumn 滚走会 dispose 本组件，滚回时用外层保存的页码恢复；
+     * 进子页 / 切标签使整个 NavEntry 离开组合时，外层页码经 `rememberSaveable` 保存并在返回时恢复。
+     * 两种情形都避免重置到第 0 页。仅用于首次 remember 初始化，挂载期间由内部 state 驱动。
      */
     initialIndex: Int = 0,
     /** 推荐 hero 已被列表滚过的像素（≥0）；背景层按 [RecommendationVerticalParallaxFactor] 错位。 */
