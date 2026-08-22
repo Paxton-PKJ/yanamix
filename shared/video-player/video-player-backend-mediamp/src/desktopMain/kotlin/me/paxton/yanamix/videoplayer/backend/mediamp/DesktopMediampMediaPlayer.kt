@@ -603,12 +603,12 @@ internal class DesktopMediampMediaPlayer(
                 // mpv 在文件加载、真正开始解码后才推送 time-pos：本 epoch 的首个位置事件即
                 // 「文件已加载 + 首帧已呈现」的最接近可观测信号（MediaMP 占用了 native 事件监听与
                 // 渲染回调两个单槽，无法直接订阅 playback-restart；此信号最多晚一帧）。
-                // 弹幕时钟与首帧门控依赖 FirstFrameRendered；外挂字幕注入也锚定此刻
-                // （sub-add 是 per-file 命令，必须在 file-loaded 之后执行，与 backend-mpv 同序）。
+                // 先发 FirstFrameRendered，让 UI 在视频帧已呈现时立即解除遮罩；外挂字幕的 sub-add
+                // 可能触发远程 URL 请求，不能阻塞首帧门控。它仍在 file-loaded 后执行，与 backend-mpv 同序。
                 if (!firstFrameEmitted) {
                     firstFrameEmitted = true
-                    applyExternalSubtitlesForCurrentSession()
                     emit(PlayerEvent.FirstFrameRendered)
+                    applyExternalSubtitlesForCurrentSession()
                 }
             }
         }
