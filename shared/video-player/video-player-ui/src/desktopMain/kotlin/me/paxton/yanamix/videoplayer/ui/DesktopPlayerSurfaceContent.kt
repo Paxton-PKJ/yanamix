@@ -213,6 +213,14 @@ private fun DesktopComposeCanvasPlayerContent(
     onSpeedSelected: ((Float) -> Unit)?,
     videoSurface: @Composable (MediaPlayer, Modifier) -> Unit,
 ) {
+    androidx.compose.foundation.layout.BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+        val width = constraints.maxWidth
+        val height = constraints.maxHeight
+        androidx.compose.runtime.LaunchedEffect(player, width, height) {
+            (player as? me.paxton.yanamix.videoplayer.api.VideoEnhancementSupport)
+                ?.setVideoEnhancementViewport(width, height)
+        }
+    }
     // 标记 surface：进入组合即绑定（宿主 autoplay 链依赖 SurfaceChanged），离开组合解绑。
     val surfaceRequest = remember(player) {
         me.paxton.yanamix.videoplayer.api.PlayerSurfaceRequest(

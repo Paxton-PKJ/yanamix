@@ -12,6 +12,8 @@ import kotlinx.coroutines.withTimeout
 import me.paxton.yanamix.videoplayer.api.PlayerEvent
 import me.paxton.yanamix.videoplayer.api.PlayerResult
 import me.paxton.yanamix.videoplayer.api.PlayerState
+import me.paxton.yanamix.videoplayer.api.VideoEnhancementMode
+import me.paxton.yanamix.videoplayer.api.VideoEnhancementSupport
 import me.paxton.yanamix.videoplayer.api.DesktopComposeCanvasPlayerSurface
 import me.paxton.yanamix.videoplayer.api.PlayerSurfaceRequest
 import org.openani.mediamp.mpv.MPVHandle
@@ -24,6 +26,35 @@ import org.openani.mediamp.mpv.MPVHandle
  */
 class WindowsMediampSmokeTest {
     private val isWindows = "windows" in System.getProperty("os.name").orEmpty().lowercase()
+
+    @Test
+    fun anime4kPerformanceModeChangesMpvShaderList() {
+        if (!isWindows) return
+        runBlocking {
+            val player = withTimeout(60_000) { windowsMediampTestFactory().createPlayer() }
+            try {
+                val adapter = assertIs<DesktopMediampMediaPlayer>(player)
+                val support = assertIs<VideoEnhancementSupport>(adapter)
+                val handle = assertIs<MPVHandle>(adapter.mediamp.impl)
+                support.setVideoEnhancementVideoSize(640, 360)
+                support.setVideoEnhancementViewport(1920, 1080)
+                support.setVideoEnhancementMode(VideoEnhancementMode.Performance)
+                withTimeout(60_000) {
+                    while (!handle.getPropertyString("glsl-shaders").orEmpty().contains("Anime4K_Restore_CNN_S.glsl")) {
+                        kotlinx.coroutines.yield()
+                    }
+                }
+                support.setVideoEnhancementMode(VideoEnhancementMode.Off)
+                withTimeout(60_000) {
+                    while (handle.getPropertyString("glsl-shaders").orEmpty().contains("Anime4K_Restore_CNN_S.glsl")) {
+                        kotlinx.coroutines.yield()
+                    }
+                }
+            } finally {
+                withContext(Dispatchers.IO) { player.release() }
+            }
+        }
+    }
 
     @Test
     fun imageSubtitlesUseTheValidatedWindowsPgsProfile() {

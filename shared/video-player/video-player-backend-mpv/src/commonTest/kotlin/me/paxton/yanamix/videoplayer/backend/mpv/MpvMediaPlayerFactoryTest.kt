@@ -166,7 +166,7 @@ class MpvMediaPlayerFactoryTest {
     ) : MpvEngineFactory {
         val engine = RecordingMpvEngine()
 
-        override fun createEngine(): MpvEngine = engine
+        override fun createEngine(settings: me.paxton.yanamix.videoplayer.api.PlayerEngineSettings): MpvEngine = engine
     }
 
     private class RecordingMpvEngine : MpvEngine {

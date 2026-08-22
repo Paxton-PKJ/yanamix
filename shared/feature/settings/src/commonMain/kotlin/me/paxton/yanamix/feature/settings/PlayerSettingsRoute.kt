@@ -10,6 +10,7 @@ import me.paxton.yanamix.data.player.PlayerBackendSettingsRepository
 import me.paxton.yanamix.data.player.PlayerCacheConfig
 import me.paxton.yanamix.data.player.PlayerCacheOptions
 import me.paxton.yanamix.data.player.PlayerCacheSettingsRepository
+import me.paxton.yanamix.data.player.PlayerEngineSettingsRepository
 
 /**
  * 「播放器」子页装配。两个分组各自按「当前端有没有后端消费它」决定是否渲染，缺席即整组隐藏
@@ -24,6 +25,9 @@ fun PlayerSettingsRoute(
     backendRepository: PlayerBackendSettingsRepository?,
     cacheRepository: PlayerCacheSettingsRepository?,
     cacheOptions: PlayerCacheOptions,
+    engineSettingsRepository: PlayerEngineSettingsRepository? = null,
+    showVideoEnhancement: Boolean = true,
+    onMpvOptionsClick: () -> Unit = {},
 ) {
     val scope = rememberCoroutineScope()
     val backendHolder = remember(backendRepository) {
@@ -34,6 +38,10 @@ fun PlayerSettingsRoute(
     }
     val cacheConfig: PlayerCacheConfig? = cacheHolder?.config?.collectAsState()?.value
     val backend: PlayerBackendChoice? = backendHolder?.backend?.collectAsState()?.value
+    val engineHolder = remember(engineSettingsRepository) {
+        engineSettingsRepository?.let { PlayerEngineSettingsStateHolder(it, scope) }
+    }
+    val engineSettings = engineHolder?.settings?.collectAsState()?.value
 
     PlayerSettingsScreen(
         backend = backend,
@@ -45,5 +53,9 @@ fun PlayerSettingsRoute(
         onBackwardCapacitySelected = { cacheHolder?.selectBackwardCapacity(it) },
         onStorageSelected = { cacheHolder?.selectStorage(it) },
         onTempFileLimitSelected = { cacheHolder?.selectTempFileLimit(it) },
+        engineSettings = engineSettings,
+        showVideoEnhancement = showVideoEnhancement,
+        onEnhancementSelected = { engineHolder?.setEnhancementMode(it) },
+        onMpvOptionsClick = onMpvOptionsClick,
     )
 }

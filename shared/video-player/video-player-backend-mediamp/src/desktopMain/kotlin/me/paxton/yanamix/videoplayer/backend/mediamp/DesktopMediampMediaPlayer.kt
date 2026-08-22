@@ -8,6 +8,7 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -39,7 +40,10 @@ import me.paxton.yanamix.videoplayer.api.PlayerTracks
 import me.paxton.yanamix.videoplayer.api.PlaybackSpeed
 import me.paxton.yanamix.videoplayer.api.SelectedTrackState
 import me.paxton.yanamix.videoplayer.api.TrackChangeOrigin
+import me.paxton.yanamix.videoplayer.api.VideoEnhancementSupport
+import me.paxton.yanamix.videoplayer.api.VideoEnhancementMode
 import me.paxton.yanamix.videoplayer.api.diagnostics.MpvLogSink
+import me.paxton.yanamix.videoplayer.api.diagnostics.MpvLogLevels
 import me.paxton.yanamix.videoplayer.api.mpv.DemuxerCacheStateParser
 import me.paxton.yanamix.videoplayer.api.mpv.DiskCacheCutoff
 import org.openani.mediamp.MediaStatus
@@ -89,6 +93,8 @@ import org.openani.mediamp.source.UriMediaData
 internal class DesktopMediampMediaPlayer(
     internal val mediamp: MpvMediampPlayer,
     override val capabilities: PlayerCapabilities,
+    private val enhancementMode: VideoEnhancementMode = VideoEnhancementMode.Off,
+    private val enhancementSettings: Flow<me.paxton.yanamix.videoplayer.api.PlayerEngineSettings> = kotlinx.coroutines.flow.emptyFlow(),
     /** 临时文件缓存上限（字节）；null＝未启用磁盘缓存，无需判定。见 [DiskCacheCutoff]。 */
     private val diskCacheFileSizeLimitBytes: Long? = null,
     /** 缓存目录，用于查询该文件系统的剩余空间；null＝未指定（mpv 自选），不做剩余空间判定。 */
@@ -102,8 +108,20 @@ internal class DesktopMediampMediaPlayer(
      * 只区分播放器实例、跨集不变。故只有这里知道「一次新的播放开始了」。
      */
     private val logSink: MpvLogSink = MpvLogSink.Noop,
-) : MediaPlayer {
+) : MediaPlayer, VideoEnhancementSupport {
     private val handle: MPVHandle = mediamp.impl as MPVHandle
+    private val enhancementController = MpvVideoEnhancementController(handle) { line ->
+        logSink.write(
+            rawLevel = MpvLogLevels.INFO,
+            prefix = "yanamix/anime4k",
+            line = line,
+            instanceHandle = 0L,
+        )
+    }
+    private val enhancementCommandScope = CoroutineScope(SupervisorJob() + mediamp.mainDispatcher)
+
+    override val videoEnhancementMode: VideoEnhancementMode
+        get() = enhancementController.mode
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val commandMutex = Mutex()
 
@@ -144,7 +162,35 @@ internal class DesktopMediampMediaPlayer(
 
     private var statsOverlayVisible = false
 
+    override fun setVideoEnhancementViewport(width: Int, height: Int) {
+        enhancementCommandScope.launch { enhancementController.setViewport(width, height) }
+    }
+
+    override fun setVideoEnhancementVideoSize(width: Int?, height: Int?) {
+        enhancementCommandScope.launch { enhancementController.setVideoSize(width, height) }
+    }
+
+    override fun setVideoEnhancementMode(mode: VideoEnhancementMode) {
+        enhancementCommandScope.launch { enhancementController.setMode(mode) }
+    }
+
     init {
+        enhancementCommandScope.launch { enhancementController.setMode(enhancementMode) }
+        scope.launch {
+            enhancementSettings.collectLatest { settings ->
+                setVideoEnhancementMode(settings.videoEnhancementMode)
+            }
+        }
+        scope.launch {
+            mediamp.mediaProperties.collectLatest { properties ->
+                val width = handle.getPropertyString("video-params/w")?.toIntOrNull()
+                val height = handle.getPropertyString("video-params/h")?.toIntOrNull()
+                setVideoEnhancementVideoSize(width, height)
+                System.err.println(
+                    "[Yanamix anime4k] mediamp-properties=${properties != null} video=${width}x${height}",
+                )
+            }
+        }
         observePlayerState()
         observePlaybackEvents()
         observePosition()
@@ -167,6 +213,10 @@ internal class DesktopMediampMediaPlayer(
             if (isReleased()) return@withLock invalidReleased()
             val source = media.sources.firstOrNull()
                 ?: return@withLock fail(PlayerError.MediaLoadFailed("Media ${media.id} has no playable sources."))
+            setVideoEnhancementVideoSize(
+                media.tracks.video.firstOrNull()?.width,
+                media.tracks.video.firstOrNull()?.height,
+            )
             executeLoadLocked(media, buildMediampLoadSession(media, source, startPosition))
         }
 
@@ -469,9 +519,11 @@ internal class DesktopMediampMediaPlayer(
             activeSurfaceHandle = null
             currentMedia = null
             session = null
+            withContext(mediamp.mainDispatcher) { enhancementController.restore() }
             transitionTo(PlayerState.Released)
         }
         scope.cancel()
+        enhancementCommandScope.cancel()
         return PlayerResult.Success(Unit)
     }
 

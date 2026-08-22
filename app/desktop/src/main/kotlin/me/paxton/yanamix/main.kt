@@ -27,6 +27,7 @@ import me.paxton.yanamix.videoplayer.api.diagnostics.MpvLogStore
 import me.paxton.yanamix.data.player.PlayerBackendChoice
 import me.paxton.yanamix.data.player.PlayerBackendSettingsRepository
 import me.paxton.yanamix.data.player.PlayerCacheSettingsRepository
+import me.paxton.yanamix.data.player.PlayerEngineSettingsRepository
 import me.paxton.yanamix.datasource.emby.embyDatasourceModule
 import me.paxton.yanamix.platform.desktop.desktopPlatformModule
 import me.paxton.yanamix.player.SettingsDrivenMediaPlayerFactory
@@ -196,9 +197,12 @@ private fun launchDesktopApp() = application {
                     SettingsDrivenMediaPlayerFactory(
                         repository = get<PlayerBackendSettingsRepository>(),
                         cacheRepository = get<PlayerCacheSettingsRepository>(),
+                        engineSettingsRepository = get<PlayerEngineSettingsRepository>(),
                         diskCacheDir = desktopDiskCacheDir(),
-                        mediampFactoryFor = { settings -> mediampMediaPlayerFactory(settings, logSink = mpvLogStore) },
-                        mpvFactory = MpvMediaPlayerFactory(),
+                        mediampFactoryFor = { settings, engineSettings, settingsFlow ->
+                            mediampMediaPlayerFactory(settings, engineSettings, settingsFlow, logSink = mpvLogStore)
+                        },
+                        mpvFactory = { settings -> MpvMediaPlayerFactory(settings) },
                         overrideChoice = backendOverride,
                         onBackendActivated = { activeBackend = it },
                         observeScope = appScope,

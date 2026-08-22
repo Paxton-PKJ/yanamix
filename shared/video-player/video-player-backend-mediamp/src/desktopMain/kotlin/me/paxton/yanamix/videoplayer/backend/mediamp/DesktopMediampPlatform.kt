@@ -10,6 +10,10 @@ import me.paxton.yanamix.videoplayer.api.MediaPlayer
 import me.paxton.yanamix.videoplayer.api.MediaPlayerFactory
 import me.paxton.yanamix.videoplayer.api.PlayerCacheSettings
 import me.paxton.yanamix.videoplayer.api.PlayerCacheStorage
+import me.paxton.yanamix.videoplayer.api.PlayerEngineSettings
+import me.paxton.yanamix.videoplayer.api.MpvOption
+import me.paxton.yanamix.videoplayer.api.extractMpvOptionsForBackend
+import kotlinx.coroutines.flow.Flow
 import me.paxton.yanamix.videoplayer.api.diagnostics.MpvLogSink
 import org.openani.mediamp.mpv.MPVHandle
 import org.openani.mediamp.mpv.MPVLog
@@ -17,12 +21,16 @@ import org.openani.mediamp.mpv.MpvMediampPlayer
 
 internal actual fun platformMediampMediaPlayerFactory(
     cacheSettings: PlayerCacheSettings?,
+    engineSettings: PlayerEngineSettings,
+    engineSettingsFlow: Flow<PlayerEngineSettings>,
     logSink: MpvLogSink,
 ): MediaPlayerFactory {
     val osName = System.getProperty("os.name").orEmpty()
     return if ("windows" in osName.lowercase()) {
         WindowsMediampMediaPlayerFactory(
             cacheSettings = cacheSettings ?: desktopDefaultCacheSettings(),
+            engineSettings = engineSettings,
+            engineSettingsFlow = engineSettingsFlow,
             logSink = logSink,
         )
     } else {
@@ -44,6 +52,8 @@ internal actual fun platformMediampMediaPlayerFactory(
 internal class WindowsMediampMediaPlayerFactory(
     private val mainDispatcher: CoroutineDispatcher = Dispatchers.Main,
     private val cacheSettings: PlayerCacheSettings = desktopDefaultCacheSettings(),
+    private val engineSettings: PlayerEngineSettings = PlayerEngineSettings(),
+    private val engineSettingsFlow: Flow<PlayerEngineSettings> = kotlinx.coroutines.flow.emptyFlow(),
     private val logSink: MpvLogSink = MpvLogSink.Noop,
 ) : MediaPlayerFactory {
     override val capabilities = mediampWindowsCapabilities()
@@ -61,6 +71,11 @@ internal class WindowsMediampMediaPlayerFactory(
                 mainDispatcher = mainDispatcher,
             ).also { player ->
                 val handle = player.impl as MPVHandle
+                mediampRequiredColorOptions().forEach { (name, value) ->
+                    require(handle.setPropertyString(name, value)) {
+                        "MediaMP runtime rejected $name=$value."
+                    }
+                }
                 // MediaMP 其余 PGS profile 已与已验证的 Windows mpv 路径一致，只有
                 // blend-subtitles 默认为 no；video 会在视频坐标/色彩路径中合成图形字幕。
                 if (!handle.setPropertyString("blend-subtitles", "video")) {
@@ -68,11 +83,14 @@ internal class WindowsMediampMediaPlayerFactory(
                     error("MediaMP runtime rejected blend-subtitles=video.")
                 }
                 applyCacheSettings(handle, cacheSettings)
+                applyCustomMpvOptions(handle, extractMpvOptionsForBackend(engineSettings.mpvOptionsText))
             }
         }
         return DesktopMediampMediaPlayer(
             mediamp = mediampPlayer,
             capabilities = capabilities,
+            enhancementMode = engineSettings.videoEnhancementMode,
+            enhancementSettings = engineSettingsFlow,
             // 上限判定只在磁盘模式下存在；内存模式传 null 即整条判定短路。
             diskCacheFileSizeLimitBytes =
                 (cacheSettings.storage as? PlayerCacheStorage.TempFile)?.fileSizeLimitBytes,
@@ -81,6 +99,18 @@ internal class WindowsMediampMediaPlayerFactory(
         )
     }
 }
+
+internal fun applyCustomMpvOptions(handle: MPVHandle, options: List<MpvOption>) {
+    options.forEach { option ->
+        if (!handle.option(option.name, option.value)) {
+            System.err.println("[Yanamix mediamp][warn] mpv rejected custom option ${option.name}=${option.value}; the option may require initialization-time configuration")
+        }
+    }
+}
+
+internal fun mediampRequiredColorOptions(): List<Pair<String, String>> = listOf(
+    "gpu-dumb-mode" to "no",
+)
 
 /**
  * 桌面端缓存配置的默认值。仅在未经装配层下发设置时使用（测试、直接构造工厂）。

@@ -2,17 +2,20 @@ package me.paxton.yanamix.player
 
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.Flow
 import me.paxton.yanamix.data.player.PlayerBackendChoice
 import me.paxton.yanamix.data.player.PlayerBackendSettingsRepository
 import me.paxton.yanamix.data.player.PlayerCacheConfig
 import me.paxton.yanamix.data.player.PlayerCacheOptions
 import me.paxton.yanamix.data.player.PlayerCacheSettingsRepository
+import me.paxton.yanamix.data.player.PlayerEngineSettingsRepository
 import me.paxton.yanamix.data.player.PlayerCacheStorageChoice
 import me.paxton.yanamix.videoplayer.api.MediaPlayer
 import me.paxton.yanamix.videoplayer.api.MediaPlayerFactory
 import me.paxton.yanamix.videoplayer.api.PlayerCacheSettings
 import me.paxton.yanamix.videoplayer.api.PlayerCacheStorage
 import me.paxton.yanamix.videoplayer.api.PlayerCapabilities
+import me.paxton.yanamix.videoplayer.api.PlayerEngineSettings
 
 /**
  * 桌面播放器后端的运行期委托工厂：每次 [createPlayer]（即每次进入播放页）从
@@ -37,9 +40,10 @@ import me.paxton.yanamix.videoplayer.api.PlayerCapabilities
 class SettingsDrivenMediaPlayerFactory(
     private val repository: PlayerBackendSettingsRepository,
     private val cacheRepository: PlayerCacheSettingsRepository,
+    private val engineSettingsRepository: PlayerEngineSettingsRepository,
     private val diskCacheDir: String,
-    private val mediampFactoryFor: (PlayerCacheSettings) -> MediaPlayerFactory,
-    private val mpvFactory: MediaPlayerFactory,
+    private val mediampFactoryFor: (PlayerCacheSettings, PlayerEngineSettings, Flow<PlayerEngineSettings>) -> MediaPlayerFactory,
+    private val mpvFactory: (PlayerEngineSettings) -> MediaPlayerFactory,
     private val overrideChoice: PlayerBackendChoice?,
     private val onBackendActivated: (PlayerBackendChoice) -> Unit,
     observeScope: CoroutineScope,
@@ -70,11 +74,13 @@ class SettingsDrivenMediaPlayerFactory(
         playerCreated = true
         choiceForCapabilities = choice
         onBackendActivated(choice)
-        return factoryFor(choice, currentCacheSettings()).createPlayer()
+        return factoryFor(choice, currentCacheSettings(), currentEngineSettings()).createPlayer()
     }
 
     private suspend fun currentCacheSettings(): PlayerCacheSettings =
         cacheSettingsFrom(cacheRepository.getConfig())
+
+    private suspend fun currentEngineSettings(): PlayerEngineSettings = engineSettingsRepository.getSettings()
 
     private fun defaultCacheSettings(): PlayerCacheSettings =
         cacheSettingsFrom(PlayerCacheOptions.Desktop.defaults)
@@ -101,9 +107,10 @@ class SettingsDrivenMediaPlayerFactory(
     private fun factoryFor(
         choice: PlayerBackendChoice,
         cacheSettings: PlayerCacheSettings,
+        engineSettings: PlayerEngineSettings = PlayerEngineSettings(),
     ): MediaPlayerFactory = when (choice) {
-        PlayerBackendChoice.Mediamp -> mediampFactoryFor(cacheSettings)
+        PlayerBackendChoice.Mediamp -> mediampFactoryFor(cacheSettings, engineSettings, engineSettingsRepository.observeSettings())
         // mpv（经典）后端与播放缓存设置脱钩，沿用其内置行为（ADR-0048 v2.0）。
-        PlayerBackendChoice.Mpv -> mpvFactory
+        PlayerBackendChoice.Mpv -> mpvFactory(engineSettings)
     }
 }

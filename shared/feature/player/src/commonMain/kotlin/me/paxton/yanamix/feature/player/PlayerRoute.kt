@@ -11,6 +11,8 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import kotlinx.coroutines.launch
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import kotlinx.coroutines.NonCancellable
@@ -23,6 +25,7 @@ import me.paxton.yanamix.data.playback.PlaybackUseCase
 import me.paxton.yanamix.data.playback.SeekPreviewProvider
 import me.paxton.yanamix.data.player.PlayerInteractionConfig
 import me.paxton.yanamix.data.player.PlayerInteractionSettingsRepository
+import me.paxton.yanamix.data.player.PlayerEngineSettingsRepository
 import me.paxton.yanamix.domain.error.DomainResult
 import me.paxton.yanamix.domain.id.MediaId
 import me.paxton.yanamix.domain.id.MediaRef
@@ -57,6 +60,7 @@ fun PlayerRoute(
     danmakuSettingsRepository: DanmakuSettingsRepository,
     danmakuFontStore: DanmakuFontStore,
     playerInteractionSettingsRepository: PlayerInteractionSettingsRepository,
+    playerEngineSettingsRepository: PlayerEngineSettingsRepository? = null,
     // 进度条悬停预览缩略图来源。null=宿主未装配该能力 → 悬停只显示时间（零回归）。
     seekPreviewProvider: SeekPreviewProvider? = null,
     appLogger: AppLogger? = null,
@@ -81,6 +85,7 @@ fun PlayerRoute(
     // true only while a ComposeCanvas exit animation retains this route; pause preserves the last frame.
     isExiting: Boolean = false,
 ) {
+    val routeScope = rememberCoroutineScope()
     // The active media shown by the player UI. Created once and re-load()ed on episode switch, so the
     // surface binding and desktop native fullscreen controller survive the switch (a route teardown
     // would drop native fullscreen while app-shell still believed it was fullscreen, and reloading the
@@ -282,6 +287,19 @@ fun PlayerRoute(
                         seekPreviewImageUrl = seekPreviewImageUrl,
                         videoSurface = videoSurface,
                         onTrackSwitched = { switch -> logPlayerTrackSwitch(appLogger, switch) },
+                        onVideoEnhancementModeChanged = { mode ->
+                            playerEngineSettingsRepository?.let { repository ->
+                                routeScope.launch {
+                                    try {
+                                        val current = repository.getSettings()
+                                        repository.setSettings(current.copy(videoEnhancementMode = mode))
+                                        logVideoEnhancementChange(appLogger, mode)
+                                    } catch (error: Throwable) {
+                                        logVideoEnhancementChange(appLogger, mode, error)
+                                    }
+                                }
+                            }
+                        },
                     )
                 }
                 else -> LoadingState(message = playerLoadingMessage())

@@ -153,12 +153,7 @@ internal fun rememberPlayerDanmakuController(
             return@LaunchedEffect
         }
         if (!config.enabled) {
-            logger?.log(
-                LogLevel.Info,
-                TAG,
-                "弹幕总开关已关闭，不加载弹幕。",
-                context = danmakuUiLogContext(),
-            )
+            logDanmakuAutoLoadSkipped(logger)
             return@LaunchedEffect
         }
         // 优先使用手动绑定（用户已手动选过的集）。绑定编码为 "providerId|episodeId"，解析后路由 fetch。
@@ -301,9 +296,22 @@ internal fun rememberPlayerDanmakuController(
 
     // 配置即时下发 + 持久化
     val onConfigChange: (DanmakuConfig) -> Unit = { newConfig ->
+        val enabledChanged = panelState.config.enabled != newConfig.enabled
         panelState.updateConfig(newConfig)
         danmakuState.updateConfig(newConfig)
-        coroutineScope.launch { settingsRepository.setConfig(newConfig) }
+        if (enabledChanged) {
+            coroutineScope.launch {
+                try {
+                    settingsRepository.setConfig(newConfig)
+                    logDanmakuToggle(logger, newConfig.enabled)
+                } catch (error: Throwable) {
+                    logDanmakuToggle(logger, newConfig.enabled, error)
+                    throw error
+                }
+            }
+        } else {
+            coroutineScope.launch { settingsRepository.setConfig(newConfig) }
+        }
     }
 
     // 屏蔽词增删改：均写回同一持久化源（observeBlocklist 会驱动 blocklist 重组 → 谓词重编译 → 即时生效），

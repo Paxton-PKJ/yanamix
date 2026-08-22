@@ -22,9 +22,12 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.material3.ColorScheme
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Dns
 import androidx.compose.material.icons.filled.Favorite
@@ -45,6 +48,9 @@ import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.width
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.navigation3.runtime.NavEntry
@@ -73,6 +79,8 @@ import me.paxton.yanamix.data.player.PlayerCacheOptions
 import me.paxton.yanamix.data.player.PlayerCacheSettingsRepository
 import me.paxton.yanamix.data.player.playerBackendSettingsModule
 import me.paxton.yanamix.data.player.playerCacheSettingsModule
+import me.paxton.yanamix.data.player.PlayerEngineSettingsRepository
+import me.paxton.yanamix.data.player.playerEngineSettingsModule
 import me.paxton.yanamix.data.player.PlayerInteractionSettingsRepository
 import me.paxton.yanamix.data.player.playerInteractionModule
 import me.paxton.yanamix.danmaku.source.dandanplay.dandanplayModule as dandanplayProviderModule
@@ -146,6 +154,7 @@ import me.paxton.yanamix.feature.settings.appearance.AppearanceRoute
 import me.paxton.yanamix.feature.settings.appearance.AppearanceStateHolder
 import me.paxton.yanamix.feature.settings.PlayerInteractionSettingsRoute
 import me.paxton.yanamix.feature.settings.PlayerSettingsRoute
+import me.paxton.yanamix.feature.settings.MpvOptionsEditorScreen
 import me.paxton.yanamix.feature.settings.DanmakuSettingsRoute
 import me.paxton.yanamix.feature.settings.DanmakuSettingsStateHolder
 import me.paxton.yanamix.videoplayer.api.diagnostics.MpvLogStore
@@ -200,9 +209,12 @@ import me.paxton.yanamix.ui.foundation.component.serverCardIconSource
 import me.paxton.yanamix.ui.foundation.component.PageBackAction
 import me.paxton.yanamix.ui.foundation.component.PageBackButton
 import me.paxton.yanamix.ui.foundation.component.YanamixRefreshButton
+import me.paxton.yanamix.ui.foundation.component.YanamixDialog
+import me.paxton.yanamix.ui.foundation.component.YanamixDialogActions
 import me.paxton.yanamix.ui.foundation.component.pageBackAvoidanceTop
 import me.paxton.yanamix.ui.foundation.component.PortraitNavigationActionSize
 import me.paxton.yanamix.ui.foundation.i18n.localizedAppText
+import me.paxton.yanamix.videoplayer.api.PlayerEngineSettings
 import me.paxton.yanamix.ui.foundation.image.FailedImageRegistry
 import me.paxton.yanamix.ui.foundation.image.ImageLogScope
 import me.paxton.yanamix.ui.foundation.image.ImageSourceIdentity
@@ -285,6 +297,7 @@ fun YanamixApp(
         danmakuModule,
         playerInteractionModule,
         playerBackendSettingsModule,
+        playerEngineSettingsModule,
         // 播放缓存档位按平台不同：Android 应用堆有硬上限，桌面没有——同一个 512 MiB 在桌面无感，
         // 在移动端可能直接 OOM。这是有客观依据的平台差异，不是无依据的特殊处理。
         // 该设置目前只由 MediaMP 后端消费（ADR-0048 v2.0），但仓库两端都注册：设置页的可见性由
@@ -517,6 +530,7 @@ private fun AppShell(
     val playerInteractionSettingsRepository = koinInject<PlayerInteractionSettingsRepository>()
     val seekPreviewProvider = koinInject<SeekPreviewProvider>()
     val playerBackendSettingsRepository = koinInject<PlayerBackendSettingsRepository>()
+    val playerEngineSettingsRepository = koinInject<PlayerEngineSettingsRepository>()
     val playerCacheSettingsRepository = koinInject<PlayerCacheSettingsRepository>()
     // 平台档位表由应用入口按平台注册：Android 的内存档位与默认值低于桌面（移动端堆有硬上限）。
     val playerCacheOptions = koinInject<PlayerCacheOptions>()
@@ -2005,7 +2019,85 @@ private fun AppShell(
                                     cacheRepository = playerCacheSettingsRepository
                                         .takeIf { uiFormFactor == UiFormFactor.Desktop },
                                     cacheOptions = playerCacheOptions,
+                                    engineSettingsRepository = playerEngineSettingsRepository
+                                        .takeIf { uiFormFactor == UiFormFactor.Desktop },
+                                    showVideoEnhancement = uiFormFactor == UiFormFactor.Desktop,
+                                    onMpvOptionsClick = { nav.navigateTo(AppRoute.MpvOptionsSettings) },
                                 )
+                            }
+                        }
+                    }
+                    entry<AppRoute.MpvOptionsSettings> {
+                        var engineState by remember { mutableStateOf(PlayerEngineSettings()) }
+                        LaunchedEffect(Unit) { engineState = playerEngineSettingsRepository.getSettings() }
+                        var draft by remember { mutableStateOf("") }
+                        var baseline by remember { mutableStateOf("") }
+                        LaunchedEffect(engineState) {
+                            val text = engineState.mpvOptionsText
+                            if (baseline.isEmpty() && text.isNotEmpty()) {
+                                baseline = text
+                                draft = text
+                            }
+                        }
+                        var showDiscardDialog by remember { mutableStateOf(false) }
+                        val dirty = draft != baseline
+                        fun requestBack() {
+                            if (dirty) showDiscardDialog = true else nav.goBack()
+                        }
+                        PageBackAction(
+                            backLabel = strings.backToSettings,
+                            onBack = ::requestBack,
+                            layout = navigationLayout,
+                            contentPadding = padding,
+                            contentTopInset = windowContentTopPadding,
+                            title = localizedAppText("自定义 mpv 参数", "Custom mpv options"),
+                            trailingAction = { tint ->
+                                Button(
+                                    onClick = {
+                                        appScope.launch {
+                                            playerEngineSettingsRepository.setSettings(engineState.copy(mpvOptionsText = draft))
+                                            nav.goBack()
+                                        }
+                                    },
+                                    enabled = dirty,
+                                    shape = CircleShape,
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = MaterialTheme.colorScheme.primary,
+                                        contentColor = MaterialTheme.colorScheme.onPrimary,
+                                        disabledContainerColor = Color.Gray,
+                                        disabledContentColor = Color.DarkGray,
+                                    ),
+                                ) {
+                                    androidx.compose.material3.Icon(Icons.Filled.Save, contentDescription = localizedAppText("保存", "Save"))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(localizedAppText("保存", "Save"))
+                                }
+                            },
+                        ) { backAwarePadding ->
+                            Box(Modifier.fillMaxSize().padding(backAwarePadding)) {
+                                MpvOptionsEditorScreen(
+                                    text = draft,
+                                    onTextChanged = { draft = it },
+                                )
+                            }
+                        }
+                        if (showDiscardDialog) {
+                            YanamixDialog(
+                                onDismissRequest = { showDiscardDialog = false },
+                                title = localizedAppText("放弃未保存的修改？", "Discard unsaved changes?"),
+                                confirmButton = {
+                                    YanamixDialogActions(
+                                        primaryText = localizedAppText("放弃", "Discard"),
+                                        onPrimaryClick = { showDiscardDialog = false; nav.goBack() },
+                                        dismissText = localizedAppText("继续编辑", "Keep editing"),
+                                        onDismissClick = { showDiscardDialog = false },
+                                    )
+                                },
+                            ) {
+                                Text(localizedAppText(
+                                    "编辑器按纯文本保存，不校验参数格式；参数是否存在、值是否有效以及是否能在当前阶段设置，由播放器 backend 调用 mpv 时决定。",
+                                    "The editor saves plain text without validating it. Whether an option exists, its value is valid, or it can be set at the current stage is decided when the backend calls mpv.",
+                                ))
                             }
                         }
                     }
@@ -2276,6 +2368,7 @@ private fun AppShell(
                                     danmakuSettingsRepository = danmakuSettingsRepository,
                                     danmakuFontStore = danmakuFontStore,
                                     playerInteractionSettingsRepository = playerInteractionSettingsRepository,
+                                    playerEngineSettingsRepository = playerEngineSettingsRepository,
                                     appLogger = appLogger,
                                     onExit = { activePlayerRoute?.let(requestPlayerExit) },
                                     isExiting = playerExitInProgress,
@@ -2850,6 +2943,7 @@ private fun AppRoute.backLabel(strings: AppShellStrings): String? = when (this) 
     is AppRoute.MediaLibrarySettings -> strings.backToSettings
     is AppRoute.PlayerInteractionSettings -> strings.backToSettings
     is AppRoute.PlayerBackendSettings -> strings.backToSettings
+    is AppRoute.MpvOptionsSettings -> strings.backToSettings
     is AppRoute.DanmakuSettings -> strings.backToSettings
     is AppRoute.LogViewer -> strings.backToSettings
     is AppRoute.About -> strings.backToSettings
