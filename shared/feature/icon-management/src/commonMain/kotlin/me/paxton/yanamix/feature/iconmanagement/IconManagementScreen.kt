@@ -1,6 +1,8 @@
 package me.paxton.yanamix.feature.iconmanagement
 
-import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.aspectRatio
@@ -40,10 +42,13 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import me.paxton.yanamix.domain.icon.IconPack
@@ -69,15 +74,15 @@ import me.paxton.yanamix.ui.foundation.state.LoadingState
 import me.paxton.yanamix.ui.foundation.theme.spacingL
 import me.paxton.yanamix.ui.foundation.theme.spacingS
 
+// 「添加图标包 / 更新所有图标包」这两项页级操作已移到顶栏（IconManagementTopBarActions），
+// 故本组件不再接收 onImportPack / onUpdateAll。
 @Composable
 fun IconManagementScreen(
     mode: IconManagementMode,
     state: IconManagementUiState,
     onRetry: () -> Unit,
     onBack: () -> Unit,
-    onImportPack: (String) -> Unit,
     onUpdatePack: (IconPack) -> Unit,
-    onUpdateAll: () -> Unit,
     onDeleteSelectedPack: (Boolean) -> Unit,
     onSelectPack: (IconPack) -> Unit,
     onReorderPacks: (List<IconPackId>) -> Unit,
@@ -95,9 +100,7 @@ fun IconManagementScreen(
             state = state,
             strings = strings,
             onBack = onBack,
-            onImportPack = onImportPack,
             onUpdatePack = onUpdatePack,
-            onUpdateAll = onUpdateAll,
             onDeleteSelectedPack = onDeleteSelectedPack,
             onSelectPack = onSelectPack,
             onReorderPacks = onReorderPacks,
@@ -108,15 +111,73 @@ fun IconManagementScreen(
     }
 }
 
+/**
+ * 图标管理页级菜单（添加图标包 / 更新所有图标包）。
+ *
+ * 由 app-shell 经 PageBackAction.trailingAction 摆放到返回按钮与页面标题同一行，
+ * 因此菜单展开态与「导入图标包」弹窗都由本组件自持，正文顶部不再单独占一行放这颗按钮。
+ */
+@Composable
+fun IconManagementTopBarActions(
+    state: IconManagementUiState,
+    onImportPack: (String) -> Unit,
+    onUpdateAll: () -> Unit,
+    tint: Color,
+) {
+    val strings = iconManagementStrings()
+    var expanded by remember { mutableStateOf(false) }
+    var showImportDialog by remember { mutableStateOf(false) }
+    val hasPacks = (state as? IconManagementUiState.Content)?.packs?.isNotEmpty() == true
+
+    Box {
+        YanamixIconButton(
+            onClick = { expanded = true },
+            contentDescription = strings.pageOptions,
+            tint = tint,
+        ) {
+            Icon(Icons.Filled.MoreVert, contentDescription = strings.pageOptions)
+        }
+        YanamixDropdownMenu(
+            expanded = expanded,
+            onDismissRequest = { expanded = false },
+        ) {
+            YanamixDropdownMenuItem(
+                text = strings.addPack,
+                onClick = {
+                    expanded = false
+                    showImportDialog = true
+                },
+            )
+            YanamixDropdownMenuItem(
+                text = strings.updateAllPacks,
+                onClick = {
+                    expanded = false
+                    onUpdateAll()
+                },
+                enabled = hasPacks,
+            )
+        }
+    }
+
+    if (showImportDialog) {
+        ImportIconPackDialog(
+            strings = strings,
+            onDismiss = { showImportDialog = false },
+            onConfirm = { sourceUrl ->
+                showImportDialog = false
+                onImportPack(sourceUrl)
+            },
+        )
+    }
+}
+
 @Composable
 private fun IconManagementContent(
     mode: IconManagementMode,
     state: IconManagementUiState.Content,
     strings: IconManagementStrings,
     onBack: () -> Unit,
-    onImportPack: (String) -> Unit,
     onUpdatePack: (IconPack) -> Unit,
-    onUpdateAll: () -> Unit,
     onDeleteSelectedPack: (Boolean) -> Unit,
     onSelectPack: (IconPack) -> Unit,
     onReorderPacks: (List<IconPackId>) -> Unit,
@@ -124,9 +185,7 @@ private fun IconManagementContent(
     onPickIcon: (IconPackIcon) -> Unit,
     onVisibleIconsChanged: (IconPack, List<String>) -> Unit,
 ) {
-    var showImportDialog by remember { mutableStateOf(false) }
     var pendingDeletePack by remember { mutableStateOf<IconPack?>(null) }
-    var pageMenuExpanded by remember { mutableStateOf(false) }
     val selectedPack = state.packs.firstOrNull { it.id.value == state.selectedPackId }
         ?: state.packs.firstOrNull()
     val visibleIcons = selectedPack?.icons?.filter { icon ->
@@ -134,42 +193,8 @@ private fun IconManagementContent(
     }.orEmpty()
 
     Column(modifier = Modifier.fillMaxSize().padding(horizontal = spacingL, vertical = spacingS)) {
-        // 页面标题已上移至 PageBackAction 顶栏与返回同行；页级菜单仍在正文顶行靠右。
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.End,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Box {
-                YanamixIconButton(
-                    onClick = { pageMenuExpanded = true },
-                    contentDescription = strings.pageOptions,
-                ) {
-                    Icon(Icons.Filled.MoreVert, contentDescription = strings.pageOptions)
-                }
-                YanamixDropdownMenu(
-                    expanded = pageMenuExpanded,
-                    onDismissRequest = { pageMenuExpanded = false },
-                ) {
-                    YanamixDropdownMenuItem(
-                        text = strings.addPack,
-                        onClick = {
-                            pageMenuExpanded = false
-                            showImportDialog = true
-                        },
-                    )
-                    YanamixDropdownMenuItem(
-                        text = strings.updateAllPacks,
-                        onClick = {
-                            pageMenuExpanded = false
-                            onUpdateAll()
-                        },
-                        enabled = state.packs.isNotEmpty(),
-                    )
-                }
-            }
-        }
-
+        // 页面标题与页级选项菜单都在 PageBackAction 顶栏与返回同行（见 IconManagementTopBarActions），
+        // 故正文直接从搜索框开始，不再为那颗按钮单独占一行。
         YanamixTextField(
             value = state.query,
             onValueChange = onQueryChange,
@@ -322,17 +347,6 @@ private fun IconManagementContent(
         }
     }
 
-    if (showImportDialog) {
-        ImportIconPackDialog(
-            strings = strings,
-            onDismiss = { showImportDialog = false },
-            onConfirm = { sourceUrl ->
-                showImportDialog = false
-                onImportPack(sourceUrl)
-            },
-        )
-    }
-
     pendingDeletePack?.let { pack ->
         YanamixDialog(
             title = strings.deletePackTitle,
@@ -370,6 +384,43 @@ internal data class IconPackIconGridKey(
     val index: Int,
 )
 
+// 图标包标签的测试标签：标签底色与「当前包」指示条都是纯绘制结果，只能按节点区域取像素校验，
+// 故给标签本身一个可定位的 tag。
+internal fun iconPackTabTestTag(packId: String): String = "icon-pack-tab-$packId"
+
+internal const val IconPackTabStripTestTag = "icon-pack-tab-strip"
+
+private val IconPackTabHeight = 58.dp
+
+// 抬升阴影在标签条内部需要的绘制余量。取 8dp 的依据是实测：离光源最远的最左标签阴影最宽，
+// 距标签边缘 1px 处与白底差 41/255，到 8px 处已衰减到 1/255，8dp 足以容纳可见部分；
+// 拖拽中的 8dp 抬升属瞬时状态，其阴影仍可能擦到边界，不为此长期占用 16dp 高度。
+private val IconPackTabShadowRoom = 8.dp
+
+// 指示条伸缩的速度曲线：匀速伸缩读起来发死，这里用 Material 3 的 emphasized 缓动，
+// 让「消失」与「出现」两段各自有明显的加减速。
+// - 出现：emphasized decelerate（cubic-bezier(0.05, 0.7, 0.1, 1.0)，400ms）—— 起步极快、末段滑入到位；
+// - 消失：emphasized accelerate（cubic-bezier(0.3, 0.0, 0.8, 0.15)，200ms）—— 起步慢、后段被抽走。
+// 两条曲线一进一出叠在一起，横条读作被牵引着弹过去，而不是等速拉长/缩短。
+// 曲线取值与时长取自 M3 motion 规范的 emphasized 组，不是随手调的数。
+private val IconPackIndicatorEnterSpec = tween<Float>(
+    durationMillis = 400,
+    easing = CubicBezierEasing(0.05f, 0.7f, 0.1f, 1f),
+)
+private val IconPackIndicatorExitSpec = tween<Float>(
+    durationMillis = 200,
+    easing = CubicBezierEasing(0.3f, 0f, 0.8f, 0.15f),
+)
+
+/**
+ * 底部指示条伸缩的锚点（0f = 左端不动，1f = 右端不动）。
+ *
+ * 向左切换时：旧标签的横条锚住左端向左压缩消失（右端往左走），新标签的横条锚住右端向左伸长出现
+ * （左端往左走），两段合起来读作一次向左的连续位移。向右切换镜像。
+ */
+internal fun iconPackIndicatorPivotX(selected: Boolean, switchingLeft: Boolean): Float =
+    if (selected == switchingLeft) 1f else 0f
+
 private fun String.toImageModel(): String = when {
     startsWith("http://") || startsWith("https://") || startsWith("file://") -> this
     startsWith('/') -> "file://$this"
@@ -402,14 +453,30 @@ private fun IconPackTabStrip(
             orderedPacks = packs
         }
     }
-    Column(
-        modifier = modifier
-            .fillMaxWidth()
-            .background(MaterialTheme.colorScheme.surface),
-    ) {
+    // 切换方向决定底部指示条从哪一端伸缩（见 iconPackIndicatorPivotX）。方向在效应里更新即可：
+    // 动画起止两端（scaleX = 1 与 0）的几何与锚点无关，故方向晚一帧生效也看不出差别。
+    val selectedIndex = orderedPacks.indexOfFirst { it.id == selectedPack.id }
+    var lastSelectedIndex by remember { mutableStateOf(selectedIndex) }
+    var switchingLeft by remember { mutableStateOf(false) }
+    LaunchedEffect(selectedIndex) {
+        if (selectedIndex >= 0 && selectedIndex != lastSelectedIndex) {
+            switchingLeft = selectedIndex < lastSelectedIndex
+            lastSelectedIndex = selectedIndex
+        }
+    }
+    // 标签条自身不铺底色：未选中标签与标签条一起透出页面背景（毛玻璃 / 动态主题都不再被盖一层 surface），
+    // 只保留底部 1dp 分隔线作为标签条与内容区的边界。
+    Column(modifier = modifier.fillMaxWidth().testTag(IconPackTabStripTestTag)) {
         LazyRow(
-            modifier = Modifier.fillMaxWidth().height(58.dp),
+            modifier = Modifier.fillMaxWidth().height(IconPackTabHeight + IconPackTabShadowRoom),
             state = lazyListState,
+            // LazyRow 会裁掉超出自身边界的绘制。标签若紧贴标签条边界，首/末标签的抬升阴影就会被裁掉，
+            // 故左右与上方各留出阴影余量；底部不留：标签本就贴着标签条底边与内容区相接，不应向下投影。
+            contentPadding = PaddingValues(
+                start = IconPackTabShadowRoom,
+                end = IconPackTabShadowRoom,
+                top = IconPackTabShadowRoom,
+            ),
             horizontalArrangement = Arrangement.spacedBy(0.dp),
             verticalAlignment = Alignment.Bottom,
         ) {
@@ -419,6 +486,7 @@ private fun IconPackTabStrip(
                     IconPackTab(
                         pack = pack,
                         selected = selected,
+                        switchingLeft = switchingLeft,
                         isDragging = isDragging,
                         updating = updatingPackId == pack.id.value,
                         strings = strings,
@@ -454,6 +522,7 @@ private fun <T> List<T>.moved(fromIndex: Int, toIndex: Int): List<T> =
 private fun IconPackTab(
     pack: IconPack,
     selected: Boolean,
+    switchingLeft: Boolean,
     isDragging: Boolean,
     updating: Boolean,
     strings: IconManagementStrings,
@@ -469,63 +538,95 @@ private fun IconPackTab(
     // 拖拽中的标签额外抬升给出「被拾起」反馈。
     val elevated = selected || hovered
     val tabShape = if (elevated) RoundedCornerShape(topStart = 12.dp, topEnd = 12.dp) else RoundedCornerShape(0.dp)
-    val shadowElevation by animateDpAsState(
-        targetValue = when {
-            isDragging -> 8.dp
-            elevated -> 4.dp
-            else -> 0.dp
-        },
-        label = "icon-pack-tab-elevation",
+    // 未选中且未悬停时完全不铺底色，直接透出页面背景；抬升态才铺不透明底色 ——
+    // 阴影必须落在不透明底色上，否则会透过标签在标签内部显出一团灰影。
+    val tabColor = if (elevated) MaterialTheme.colorScheme.surfaceContainerHigh else Color.Transparent
+    // 抬升高度不做补间：形状是瞬时切换（抬升态才有上圆角）的，阴影若继续淡出，
+    // 淡出的就是一个与标签形状不符的矩形阴影。故与形状同步瞬时变化。
+    //
+    // 已实测确认、不要再当 bug 修：Compose 的 elevation 阴影是点光源模型，光源在窗口中央上方，
+    // 阴影朝背离光源方向偏移，所以靠边的标签阴影明显偏一侧 —— 距标签边缘 1px 处与白底的差值实测为
+    // 最左标签 左41/右11、中间标签 左31/右18、最右标签 左21/右26（偏向随位置翻转）。
+    // 这与应用内卡片、弹窗共用同一套光照，已确认保留；若要左右对称就只能不用 shadowElevation。
+    val shadowElevation = when {
+        isDragging -> 8.dp
+        elevated -> 4.dp
+        else -> 0.dp
+    }
+    val indicatorScale by animateFloatAsState(
+        targetValue = if (selected) 1f else 0f,
+        animationSpec = if (selected) IconPackIndicatorEnterSpec else IconPackIndicatorExitSpec,
+        label = "icon-pack-tab-indicator",
     )
-    Column(modifier = dragHandleModifier.width(220.dp).height(58.dp)) {
+    Box(
+        modifier = dragHandleModifier
+            .testTag(iconPackTabTestTag(pack.id.value))
+            .width(220.dp)
+            .height(IconPackTabHeight),
+    ) {
         YanamixActionSurface(
             onClick = onSelectPack,
-            modifier = Modifier.fillMaxWidth().weight(1f),
+            modifier = Modifier.fillMaxSize(),
             shape = tabShape,
-            color = if (selected) MaterialTheme.colorScheme.surfaceContainerHigh else MaterialTheme.colorScheme.surface,
+            color = tabColor,
             contentColor = contentColor,
             shadowElevation = shadowElevation,
             interactionSource = interactionSource,
             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
         ) {
-            Row(
-                modifier = Modifier.fillMaxSize(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                Text(
-                    text = pack.name,
-                    style = MaterialTheme.typography.titleMedium,
-                    color = contentColor,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f),
-                )
-                if (updating) {
-                    // 单标签更新：仅在该标签内以小圈指示（不全页覆盖，也不切换选中焦点）。
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(18.dp),
-                        strokeWidth = 2.dp,
+            Box(modifier = Modifier.fillMaxSize()) {
+                Row(
+                    modifier = Modifier.fillMaxSize(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Text(
+                        text = pack.name,
+                        style = MaterialTheme.typography.titleMedium,
                         color = contentColor,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
                     )
-                } else {
-                    PackActionsMenu(
-                        strings = strings,
-                        onUpdate = onUpdatePack,
-                        onDelete = onDeletePack,
-                        contentColor = contentColor,
+                    if (updating) {
+                        // 单标签更新：仅在该标签内以小圈指示（不全页覆盖，也不切换选中焦点）。
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(18.dp),
+                            strokeWidth = 2.dp,
+                            color = contentColor,
+                        )
+                    } else {
+                        PackActionsMenu(
+                            strings = strings,
+                            onUpdate = onUpdatePack,
+                            onDelete = onDeletePack,
+                            contentColor = contentColor,
+                        )
+                    }
+                }
+                if (indicatorScale > 0f) {
+                    // 当前图标包指示条画在标签内部的底部：左右由标签内容内边距（12dp）留出空隙，
+                    // 底部再留 6dp，因此它是标签的一部分，而不是贴在标签条底边的一条独立横线。
+                    // 切换时按方向做 scaleX 伸缩（只影响绘制、不逐帧重排），锚点见 iconPackIndicatorPivotX。
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .fillMaxWidth()
+                            .padding(bottom = 6.dp)
+                            .height(3.dp)
+                            .graphicsLayer {
+                                scaleX = indicatorScale
+                                transformOrigin = TransformOrigin(
+                                    pivotFractionX = iconPackIndicatorPivotX(selected, switchingLeft),
+                                    pivotFractionY = 0.5f,
+                                )
+                            }
+                            .clip(RoundedCornerShape(percent = 50))
+                            .background(MaterialTheme.colorScheme.primary),
                     )
                 }
             }
         }
-        Box(
-            modifier = Modifier
-                .padding(horizontal = 4.dp)
-                .fillMaxWidth()
-                .height(4.dp)
-                .clip(RoundedCornerShape(topStart = 4.dp, topEnd = 4.dp))
-                .background(if (selected) MaterialTheme.colorScheme.primary else Color.Transparent),
-        )
     }
 }
 

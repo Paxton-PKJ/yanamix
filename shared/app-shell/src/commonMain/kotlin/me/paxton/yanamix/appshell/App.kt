@@ -102,6 +102,7 @@ import me.paxton.yanamix.feature.diagnostics.DiagnosticsRoute
 import me.paxton.yanamix.feature.iconmanagement.IconManagementMode
 import me.paxton.yanamix.feature.iconmanagement.IconManagementRoute
 import me.paxton.yanamix.feature.iconmanagement.IconManagementStateHolder
+import me.paxton.yanamix.feature.iconmanagement.IconManagementTopBarActions
 import me.paxton.yanamix.feature.diagnostics.PlatformDiagnosticsUiState
 import me.paxton.yanamix.data.aggregation.AggregateContentUseCase
 import me.paxton.yanamix.data.aggregation.EvaluateCrossServerEpisodeCopiesUseCase
@@ -1916,6 +1917,9 @@ private fun AppShell(
                         val holder = nav.entryHolder(route) { scope ->
                             IconManagementStateHolder(iconPackRepo, route.mode, scope)
                         }
+                        // 页级菜单（添加图标包 / 更新所有图标包）与返回、标题同一行，由顶栏尾部动作承载，
+                        // 不再在正文顶部单独占一行。
+                        val iconManagementState by holder.state.collectAsState()
                         PageBackAction(
                             backLabel = route.backLabel(strings) ?: strings.back,
                             onBack = { nav.goBack() },
@@ -1923,6 +1927,14 @@ private fun AppShell(
                             contentPadding = padding,
                             contentTopInset = windowContentTopPadding,
                             title = subPageTitleIconManagement(route.mode),
+                            trailingAction = { buttonTint ->
+                                IconManagementTopBarActions(
+                                    state = iconManagementState,
+                                    onImportPack = holder::importPack,
+                                    onUpdateAll = holder::updateAll,
+                                    tint = buttonTint,
+                                )
+                            },
                         ) { backAwarePadding ->
                             Box(Modifier.fillMaxSize().padding(backAwarePadding)) {
                                 IconManagementRoute(

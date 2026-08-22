@@ -23,5 +23,10 @@ kotlin {
             implementation(libs.compose.material.icons.extended)
             implementation(libs.reorderable)
         }
+
+        desktopTest.dependencies {
+            implementation(compose.desktop.currentOs)
+            implementation("org.jetbrains.compose.ui:ui-test-junit4:${libs.versions.composeMultiplatform.get()}")
+        }
     }
 }
