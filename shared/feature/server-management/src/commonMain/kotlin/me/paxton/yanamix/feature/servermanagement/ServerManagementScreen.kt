@@ -1906,7 +1906,6 @@ private fun ServerCardOptionsButton(
             YanamixDropdownMenuItem(
                 text = sidebarPinStrings.pinToSidebar,
                 onClick = {
-                    expanded = false
                     onPinnedToSidebarChanged(!pinnedToSidebar)
                 },
                 enabled = !pinUpdateInProgress,
@@ -1929,7 +1928,6 @@ private fun ServerCardOptionsButton(
             YanamixDropdownMenuItem(
                 text = showUsernameText,
                 onClick = {
-                    expanded = false
                     onUsernameVisibleChanged(!usernameVisible)
                 },
                 enabled = usernameVisibilityEnabled,
@@ -1952,7 +1950,6 @@ private fun ServerCardOptionsButton(
             YanamixDropdownMenuItem(
                 text = showLastPlayedText,
                 onClick = {
-                    expanded = false
                     onLastPlayedVisibleChanged(!lastPlayedVisible)
                 },
                 enabled = lastPlayedVisibilityEnabled,
