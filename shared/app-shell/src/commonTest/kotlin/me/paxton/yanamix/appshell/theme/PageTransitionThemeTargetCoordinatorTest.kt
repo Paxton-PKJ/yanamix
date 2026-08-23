@@ -3,11 +3,11 @@ package me.paxton.yanamix.appshell.theme
 import kotlin.test.Test
 import kotlin.test.assertEquals
 
-class TabTransitionThemeTargetCoordinatorTest {
+class PageTransitionThemeTargetCoordinatorTest {
 
     @Test
     fun runningKeepsCommittedTargetUntilIdleThenCommitsLatest() {
-        val coordinator = TabTransitionThemeTargetCoordinator(initialTarget = "library-scene")
+        val coordinator = PageTransitionThemeTargetCoordinator(initialTarget = "library-scene")
 
         assertEquals(
             expected = "library-scene",
@@ -27,7 +27,7 @@ class TabTransitionThemeTargetCoordinatorTest {
 
     @Test
     fun returningToDynamicSceneKeepsGlobalTargetUntilTransitionIsIdle() {
-        val coordinator = TabTransitionThemeTargetCoordinator(initialTarget = "settings-global")
+        val coordinator = PageTransitionThemeTargetCoordinator(initialTarget = "settings-global")
 
         assertEquals(
             expected = "settings-global",
@@ -47,7 +47,7 @@ class TabTransitionThemeTargetCoordinatorTest {
 
     @Test
     fun rapidTabChangesCommitOnlyLatestTargetWhenTransitionBecomesIdle() {
-        val coordinator = TabTransitionThemeTargetCoordinator(initialTarget = "library-scene")
+        val coordinator = PageTransitionThemeTargetCoordinator(initialTarget = "library-scene")
 
         val targetsWhileRunning = listOf(
             coordinator.targetFor(latestTarget = "search-global", transitionRunning = true),
@@ -70,7 +70,7 @@ class TabTransitionThemeTargetCoordinatorTest {
 
     @Test
     fun sameTabTargetChangesCommitImmediatelyWhileTransitionIsIdle() {
-        val coordinator = TabTransitionThemeTargetCoordinator(initialTarget = "library-scene-a")
+        val coordinator = PageTransitionThemeTargetCoordinator(initialTarget = "library-scene-a")
 
         assertEquals(
             expected = "library-scene-b",

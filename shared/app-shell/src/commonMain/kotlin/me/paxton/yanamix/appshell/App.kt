@@ -58,7 +58,7 @@ import me.paxton.yanamix.appshell.navigation.AppNavigationState
 import me.paxton.yanamix.appshell.navigation.NavTab
 import me.paxton.yanamix.appshell.route.AppRoute
 import me.paxton.yanamix.appshell.theme.SceneThemeTarget
-import me.paxton.yanamix.appshell.theme.TabTransitionThemeTargetCoordinator
+import me.paxton.yanamix.appshell.theme.PageTransitionThemeTargetCoordinator
 import me.paxton.yanamix.data.dataFakeModule
 import me.paxton.yanamix.data.dataRealServerModule
 import me.paxton.yanamix.data.image.ServerImageRequestResolution
@@ -688,11 +688,19 @@ private fun AppShell(
         amoledBlack = amoledBlack,
     )
     val sceneThemeTargetCoordinator = remember {
-        TabTransitionThemeTargetCoordinator(initialTarget = latestSceneThemeTarget)
+        PageTransitionThemeTargetCoordinator(initialTarget = latestSceneThemeTarget)
     }
     val committedSceneThemeTarget = sceneThemeTargetCoordinator.targetFor(
         latestTarget = latestSceneThemeTarget,
-        transitionRunning = tabTransitionRunning,
+        // ADR-0033 v1.7：门控从「仅顶层标签 fade」扩展到「一切页面过渡」，含 NavDisplay 栈内 push/pop
+        // 横向滑动（媒体库→详情 / →分区浏览）。归档调查（08-19）测到的乘法成本对两类过渡同样成立——
+        // 栈内滑动期同样保留来源页与目标页两棵树，而 v1.6 明确把栈内 push/pop 排除在外。
+        //
+        // 仍显式或上 tabTransitionRunning，而不是只读 registry：registry 经 DisposableEffect 登记，
+        // 比组合晚一帧；标签互切时目标色与切换同帧变化（activeTab 一变，currentSceneDynamicEnabled 随之
+        // 变化并清 sceneSeed），差这一帧就会先提交新目标、动画照跑，门控失效。栈内滑动无此风险
+        // （新页要等数据 + 取色才上报 seed，早已过了首帧），故只靠 registry 即可。
+        transitionRunning = tabTransitionRunning || pageTransitions.running,
     )
     val sceneTarget: ColorScheme = resolveColorScheme(
         mode = committedSceneThemeTarget.themeMode,
