@@ -11,6 +11,7 @@ import me.paxton.yanamix.platform.api.logging.AppLogger
 import me.paxton.yanamix.platform.api.logging.LogContext
 import me.paxton.yanamix.platform.api.logging.LogLevel
 import me.paxton.yanamix.ui.foundation.experiment.BlurExperiment
+import me.paxton.yanamix.ui.foundation.experiment.ContentExperiment
 import me.paxton.yanamix.ui.foundation.transition.PageTransitionRegistry
 
 /**
@@ -58,7 +59,9 @@ internal fun PageTransitionFrameProbe(
     appLogger: AppLogger?,
     routeLabel: String,
 ) {
-    if (!BlurExperiment.active) return
+    // 任一实验开启即采样。必须包含 `solidContent`：第 3 步的跑法是「blur 保持生产值 + 换纯色内容」，
+    // 若只看 BlurExperiment.active，那一轮探针不会启动。
+    if (!BlurExperiment.active && !ContentExperiment.enabled) return
     val running = pageTransitions.running
     val label = rememberUpdatedState(routeLabel)
     // 「上一个稳定路由」：只在没有过渡在跑时更新，故过渡期间它恒为**来源页**。
@@ -136,7 +139,8 @@ private fun report(
     if (intervals.size < MinSamplesToReport) return
     val sorted = intervals.sorted()
     val message = buildString {
-        append("blur=").append(BlurExperiment.overrideDp?.let { "${it}dp" } ?: "生产默认")
+        append("blur[").append(BlurExperiment.describe()).append("]")
+        if (ContentExperiment.enabled) append(" 纯色内容=").append(ContentExperiment.describe())
         append(" 路由=").append(fromRoute).append("->").append(toRoute)
         append(" 窗口=").append(windowWidth).append("x").append(windowHeight)
         // 启动前长帧（缺陷 C）与动画期帧间隔（缺陷 B）分开列，避免再次互相解释。

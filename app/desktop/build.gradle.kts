@@ -62,15 +62,20 @@ tasks.withType<JavaExec>().configureEach {
     // 临时性能实验透传（缺陷 ④ blur 单变量 A/B/C）：
     // `gradlew :app:desktop:run -Pyanamix.experiment.blurDp=0`。不传即完全不覆盖生产取值。
     // 与上面 backend 同一写法（配置缓存友好，执行期求值）。实验结束后连同 BlurExperiment 一起删除。
-    val blurExperimentProperty = providers.gradleProperty("yanamix.experiment.blurDp")
-    val solidContentExperimentProperty = providers.gradleProperty("yanamix.experiment.solidContent")
+    // 逐站点 blur 覆盖：名字与 BlurExperiment.BlurSite.propertySuffix 一一对应。
+    val experimentProperties = listOf(
+        "yanamix.experiment.blurDp",
+        "yanamix.experiment.blurDp.shell",
+        "yanamix.experiment.blurDp.libraryHero",
+        "yanamix.experiment.blurDp.personPhoto",
+        "yanamix.experiment.solidContent",
+    ).map { name -> name to providers.gradleProperty(name) }
     jvmArgumentProviders.add(
         CommandLineArgumentProvider {
             buildList {
                 backendProperty.orNull?.let { add("-Dyanamix.player.backend=$it") }
-                blurExperimentProperty.orNull?.let { add("-Dyanamix.experiment.blurDp=$it") }
-                solidContentExperimentProperty.orNull?.let {
-                    add("-Dyanamix.experiment.solidContent=$it")
+                experimentProperties.forEach { (name, provider) ->
+                    provider.orNull?.let { add("-D$name=$it") }
                 }
             }
         },

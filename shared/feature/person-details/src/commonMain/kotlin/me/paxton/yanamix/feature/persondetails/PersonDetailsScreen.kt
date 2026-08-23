@@ -27,6 +27,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import me.paxton.yanamix.ui.foundation.experiment.BlurExperiment
 import me.paxton.yanamix.ui.foundation.experiment.BlurExperiment.experimentalBlur
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.graphics.Brush
@@ -222,7 +223,7 @@ private fun PersonHero(
                     // 离屏 layer（人物头区）：BlurEffect。实验期经 BlurExperiment 覆盖半径，
                     // 未设覆盖时等价于原 `.blur(48.dp)`。本页不在本轮 A/B/C 路径上，
                     // 仅为保持三处 blur 统一可控（否则就不是单变量）。
-                    .experimentalBlur(PersonDetailsPhotoBlurDp),
+                    .experimentalBlur(BlurExperiment.BlurSite.PersonPhoto, PersonDetailsPhotoBlurDp),
                 contentScale = ContentScale.Crop,
             )
             // 前景层：头像完整显示、不裁切。

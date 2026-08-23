@@ -2172,12 +2172,12 @@ private fun AppShell(
                                             LocalImagePageScope provides pageScope,
                                             LocalImagePageVisit provides pageVisit,
                                         ) {
-                                            // 临时性能实验（缺陷 ④ 第 3 步，仅 blur=0 仍卡时才用）：
-                                            // 用**等尺寸纯色**替换真实页面内容，Scene / transition / alpha /
-                                            // clip / 布局尺寸全部不变，只把页面 raster 成本清零。
-                                            // 借此区分「整页 layer / compositor 成本」与「页面 raster 成本」。
+                                            // 临时性能实验（缺陷 ④ 第 3 步）：把**指定路由**的内容换成等尺寸纯色，
+                                            // Scene / transition / alpha / clip / 布局尺寸全部不变，只把该页自身的绘制成本清零。
+                                            // 按路由而不是一把全换：全换后整个应用只剩纯色块、点不进任何页面，
+                                            // 这一档根本无法操作（已实测确认）。故只换目标页，来源页保持真实可点。
                                             // 未设 -Pyanamix.experiment.solidContent 时走真实内容，零影响。
-                                            if (ContentExperiment.solidContent) {
+                                            if (ContentExperiment.isSolid(pageScope)) {
                                                 Box(
                                                     Modifier
                                                         .fillMaxSize()

@@ -113,6 +113,7 @@ import me.paxton.yanamix.domain.media.MediaType
 import me.paxton.yanamix.domain.server.ServerProfile
 import me.paxton.yanamix.domain.settings.AppDisplayLanguage
 import me.paxton.yanamix.domain.settings.AppLanguageSettings
+import me.paxton.yanamix.ui.foundation.experiment.BlurExperiment
 import me.paxton.yanamix.ui.foundation.experiment.BlurExperiment.experimentalBlur
 import me.paxton.yanamix.ui.foundation.experiment.BlurExperiment.reportLayerSize
 import me.paxton.yanamix.ui.foundation.component.ContinueWatchingCard
@@ -1651,7 +1652,7 @@ private fun RecommendationBackdropImage(
             // 离屏 layer #2（整个内容面板：hero 高度 = maxHeight）：BlurEffect。
             // 实验期经 BlurExperiment 覆盖半径，未设覆盖时等价于原 `Modifier.blur(32.dp)`。
             .reportLayerSize("library-hero-blur")
-            .then(if (blurred) Modifier.experimentalBlur(RecommendationBackdropBlurDp) else Modifier),
+            .then(if (blurred) Modifier.experimentalBlur(BlurExperiment.BlurSite.LibraryHero, RecommendationBackdropBlurDp) else Modifier),
         contentScale = ContentScale.Crop,
         placeholderLabel = null,
         loadingContent = imageSlot,
