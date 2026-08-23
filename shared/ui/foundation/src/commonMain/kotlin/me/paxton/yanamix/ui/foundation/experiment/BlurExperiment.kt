@@ -124,6 +124,26 @@ object BlurExperiment {
             "${it.key}=${it.value.width}x${it.value.height}"
         }
 
+    // ── 通用状态注记（只在实验开启时工作）──
+
+    private val notes = LinkedHashMap<String, String>()
+
+    /**
+     * 登记一条「当时走的是哪条分支」的事实，供过渡结束时一并打印。
+     *
+     * 为何必需：有些优化只在特定数据形态下才生效（如海报兜底分支只在条目缺
+     * Backdrop 且缺 Thumbnail 时出现）。若不把分支事实记进样本，就无法判断一轮真机数据
+     * 到底是「优化无效」还是「优化根本没被触发」——本轮 P1 验证就卡在这里。
+     */
+    fun reportNote(key: String, value: String) {
+        if (!active) return
+        notes[key] = value
+    }
+
+    /** 已登记注记的快照。 */
+    fun noteSummary(): String =
+        if (notes.isEmpty()) "（无）" else notes.entries.joinToString(" ") { "${it.key}=${it.value}" }
+
     /** 给被登记的 layer 挂尺寸上报；实验关闭时返回原 [Modifier]，不引入任何节点。 */
     fun Modifier.reportLayerSize(name: String): Modifier =
         if (active) this.onSizeChanged { reportLayer(name, it) } else this

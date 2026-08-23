@@ -152,6 +152,7 @@ private fun report(
         append(" worst=").append(sorted.last().ms())
         append(" 逐帧=").append(intervals.map { it.ms() })
         append(" 离屏layer=").append(BlurExperiment.layerSizeSummary())
+        append(" 分支=").append(BlurExperiment.noteSummary())
     }
     appLogger?.log(
         level = LogLevel.Info,

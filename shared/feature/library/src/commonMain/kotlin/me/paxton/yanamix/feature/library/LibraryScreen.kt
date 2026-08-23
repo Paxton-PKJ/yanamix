@@ -1583,9 +1583,19 @@ private fun RecommendationPageBackground(
             // 无任何背景图 URL：仍把 primary 标记为终态，避免可见资源就绪门控永远挂起（§二 安全降级 / §八）。
             LaunchedEffect(media.ref) { onPrimaryImageTerminal() }
         }
+        BlurExperiment.reportNote(
+            key = "hero图源",
+            value = when {
+                backdropUrl != null -> "Backdrop"
+                thumbUrl != null -> "Thumbnail"
+                primaryUrl != null -> "Primary兜底"
+                else -> "无图"
+            },
+        )
         when {
             !loadImages -> Unit
             backdropUrl != null -> RecommendationBackdropImage(
+                // 有横版剧照：hero 本就不模糊，P1 与本页无关。实验期记录以免误读数据。
                 url = backdropUrl,
                 contentDescription = media.title,
                 blurred = false,
@@ -1616,6 +1626,11 @@ private fun RecommendationPageBackground(
                 // （要盖住下方离场页及其视差左移露出的容器缝），绝不能因本优化而破。
                 // 共用同一个判据也保证两处决定不会各自漂移。
                 val drawBlurredPosterWash = opaquePlaceholder
+                // 实验期上报分支事实：否则无法区分「优化无效」与「优化未被触发」。实验关闭时为空操作。
+                BlurExperiment.reportNote(
+                    key = "hero海报兜底",
+                    value = if (drawBlurredPosterWash) "自绘模糊" else "已跳过",
+                )
                 if (drawBlurredPosterWash) {
                     RecommendationBackdropImage(
                         url = primaryUrl,
