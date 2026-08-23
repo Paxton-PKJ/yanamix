@@ -1,5 +1,8 @@
 # Stage 8 调查：过渡期离屏缓冲枚举与 blur 单变量实验（缺陷 ④）
 
+> **总账入口**：本轮「页面切换掉帧治理」的现状台账与全部未完成项见
+> [`stage-8-page-transition-jank-ledger.md`](stage-8-page-transition-jank-ledger.md)。
+
 - 日期：2026-08-23
 - 分支：`ui-quickfixes`
 - 状态：**调查中，未做任何正式优化**。本轮只加实验开关与探针，不改 blur 视觉、不改 Nav3、不重开 C。
@@ -255,6 +258,65 @@ composition / measure / draw 计数为 0（见 `stage-8-transition-frame-work.md
 该档无法按计划操作（实测确认）。已改为**按路由指定**（逗号分隔的 `AppRoute` 子类 `simpleName`，
 或 `all`），只换目标页、来源页保持真实可点。上表 F 档的数据来自首版那次被中断的运行——
 虽然操作不成，却意外给出了最有价值的那条「导航机制地板」。
+
+## 六之二、两层整页模糊是**意外叠加**，不是设计（2026-08-23 追加）
+
+§六 结论 2 指出 47.55ms 来自「两个整页级 blur 层在一帧内共存」。进一步核查代码与提交历史后确认：
+**这两层从来没有被设计成叠加，是两个独立特性先后落地后意外重合的结果。**
+
+### hero 那层 32dp 模糊的真实用途：竖版海报兜底铺底
+
+`RecommendationPageBackground` 按 Backdrop > Thumbnail > Primary 取图，而 `blurred = true`
+**只出现在最后那个 Primary 兜底分支**：
+
+```kotlin
+backdropUrl != null -> RecommendationBackdropImage(blurred = false, …)   // 有横版剧照
+thumbUrl    != null -> RecommendationBackdropImage(blurred = false, …)   // 有缩略图
+primaryUrl  != null -> {
+    RecommendationBackdropImage(blurred = true, …)            // ← 仅此一处
+    AsyncMediaImage(… fillMaxSize(0.4f), ContentScale.Fit)    // 清晰海报居中 40% 叠上
+}
+```
+
+即：**只有当该条目既无 Backdrop 也无 Thumbnail 时**，才把竖版海报拉满 hero、模糊成底色，
+再把清晰海报按 40% 居中叠上。这是「竖图填横框」的标准兜底做法，与毛玻璃无关。
+
+### 两处模糊的是同一张图
+
+两处图源优先级完全相同（`RecommendationPageBackground` 的注释自己也写明「与整页毛玻璃
+`recommendationPageBackdropUrl` 同源优先级」），且都取 `fullSizeUrl`：
+
+| | 图源 | 半径 | 尺寸（2560×1392 窗口实测） |
+|---|---|---|---|
+| 导航壳整窗 | `Primary.fullSizeUrl` | 48dp（用户设置） | 2560×1392 |
+| 媒体库 hero | **同一个** `Primary.fullSizeUrl` | 32dp（硬编码） | 2504×1176 |
+
+**同一张图、同一个 URL、被模糊两遍**，两个不同半径、两个不同尺寸、上下叠着。
+hero 那层在上且不透明，把下方壳层对同一张图的模糊几乎完全盖住；只有 hero 底边淡出那一带
+才透出下面那层——视觉上是「32dp 模糊的海报渐变进 48dp 模糊的同一张海报」。
+
+### 提交历史证明是意外叠加
+
+| 日期 | 提交 | 事件 |
+|---|---|---|
+| 2026-06-19 | `1e98f1df` | hero 的 32dp 兜底模糊已存在 |
+| 2026-07-23 | `467a60d0` | **整窗毛玻璃背景**才引入（相隔 189 个提交） |
+
+hero 模糊比整窗毛玻璃早一个多月，且整窗毛玻璃是后加的**可开关**用户设置。
+引入它时没有回头处理「hero 已在模糊同一张图」，两层就此叠上。
+
+### 推论：47.55ms 是**数据相关、间歇性**的
+
+它只在**当前显示的推荐条目缺 Backdrop 且缺 Thumbnail** 时出现。换一页推荐，或该条目有横版剧照，
+就只剩一层模糊、完全不卡。这解释了此问题此前难以稳定复现与归因——取决于停在哪一页推荐上。
+（反证：D/E 两档能测出差异，说明那几轮跑时 hero 模糊确实开着，即当时正处海报兜底态。）
+
+### 修复方向（未实施，需 ADR + 视觉决策）
+
+**不要删掉 hero 兜底模糊**：毛玻璃关闭时它是唯一的 hero 铺底，那时是必需的。
+真正的冗余是「毛玻璃开启 + 走海报兜底分支」时整窗那层已在模糊同一张图。最小修复是让两者互斥。
+但毛玻璃态下海报兜底页的 hero 该如何呈现（透出整窗那层 / 保留一层去掉另一层）属**视觉取舍**，
+需用户决定；且改动页面呈现职责与既有 ADR 记述，按 AGENTS.md 属**中变更**，须先写 ADR。
 
 ## 七、注意事项
 

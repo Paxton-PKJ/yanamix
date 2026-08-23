@@ -1,5 +1,8 @@
 # Stage 8 修复报告：页面过渡动画开始后的持续帧内工作
 
+> **总账入口**：本轮「页面切换掉帧治理」的现状台账与全部未完成项见
+> [`stage-8-page-transition-jank-ledger.md`](stage-8-page-transition-jank-ledger.md)。
+
 - 日期：2026-08-23
 - 分支：`ui-quickfixes`
 - 相关 ADR：ADR-0033 v1.7（栈内过渡的主题门控）、ADR-0050（毛玻璃背景可读性）、ADR-0030 v1.12（图片渲染承载）

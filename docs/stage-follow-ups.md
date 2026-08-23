@@ -83,6 +83,16 @@
 
 - [ ] 在 Stage 8 补充：在真实 Android 与 TV/遥控器环境验证聚合搜索、收藏、历史的分区标题行在窄屏、长服务器名和 DPAD 焦点下仍按“页面刷新按钮 → 服务器名称”显示，所有终态重试图标均可聚焦，Loading/终态切换不推动标题且动画观感自然，4.dp 视觉间距不过密，Degraded 错误文本保持在标题下方。原因：本轮已由真实生产 Screen 的 Desktop Compose bounds/截图与手动时钟测试覆盖 Loading、Degraded、Success、过渡中间帧和间距，但未执行移动端窄屏和 TV 遥控器运行时视觉/焦点复验。
 
+- [ ] 在 Stage 8 补充：治理「两个整页级 blur 层在一帧内共存」导致的媒体库↔分区浏览过渡掉帧（P1）。真机实测：动画 p50 **47.55ms**、掉帧率 100%、300ms 动画只跑出 10 帧（预算 6.06ms/165Hz）；关掉任意一层即回收几乎全部收益（9.57 / 10.71 / 10.31ms），**非叠加**，属阈值/交互效应。两层是意外叠加而非设计——hero 的 32dp 模糊只在「无 Backdrop 且无 Thumbnail、走 Primary 兜底」时开启（竖版海报铺底用途），比整窗毛玻璃早一个多月落地（`1e98f1df` 2026-06-19 vs `467a60d0` 2026-07-23），且两者模糊的是**同一张图、同一个 URL**。故该掉帧是**数据相关、间歇性**的。修复方向：不删 hero 兜底模糊（毛玻璃关闭时它是唯一铺底），只让两者在毛玻璃开启时互斥；但毛玻璃态下海报兜底页 hero 如何呈现属**视觉取舍需用户决定**，且改动页面呈现职责属**中变更须先写 ADR**。原因：本轮（2026-08-23）已完成定位与单变量实证，按用户约定「不做任何正式优化」，故只固化调查结论。台账见 `docs/fix-reports/stage-8-page-transition-jank-ledger.md`。
+
+- [ ] 在 Stage 8 补充：治理分区浏览页自身绘制成本（P2）。真机实测：blur 全关后媒体库→分区浏览仍 10.31ms（掉帧率 82%）、分区浏览→媒体库 11.79ms（82%）；把该页换成等尺寸纯色后降到 6.09ms/6% 与 7.51ms/20%，贴住 6.04ms 地板 ⇒ 残留 4–6ms 是该页自身绘制。头号嫌疑是卡片级 `CompositingStrategy.Offscreen`（共 9 处：`MediaPoster`、`ContinueWatchingCard`、`DetailsScreen`×4、`LibraryBrowserScreen`、`SearchRoute`、`FavoritesRoute`，用途均为「圆角以带抗锯齿 alpha 蒙版合成」，数量随窗口面积增长）。**下一步应先加单变量验证**（卡片圆角从 `Offscreen` 改为 `clip` 再测一轮）确认后再动。原因：同上，本轮只做调查不做优化。
+
+- [ ] 在 Stage 8 补充：决定是否重开缺陷 C（过渡启动前的单次长帧）。真机实测：真实内容下 24–68ms（4–11 帧一次性丢掉），纯色地板 2.3ms ⇒ 约九成是目标页首次组合/布局/首绘；在五个 blur 档位间无方向性趋势 ⇒ blur 优化对 C 无效。**媒体库↔详情路径的动画期本就贴地板（6.33 vs 6.04），该路径可感知停顿全部来自 C**，是这条路上唯一剩下的可感知缺陷。附带发现：目标页已换纯色时启动前长帧仍有 26.3ms ⇒ 该帧成本并非只来自目标页，来源页首次被光栅化进其动画图层也占一部分。原因：用户曾圈定「1–3 完成后才重开 C」，1–3 已完成，是否重开待用户决定。
+
+- [ ] 在 Stage 8 补充：**删除临时性能实验装置**。清单：`shared/ui/foundation/.../experiment/BlurExperiment.kt`、`.../experiment/ContentExperiment.kt`、`shared/app-shell/.../navigation/PageTransitionFrameProbe.kt`、`app/desktop/build.gradle.kts` 里 5 条 `-P` 透传、`App.kt` 内的纯色占位分支（含「整面点击即返回」），并决定 `RecommendationBackdropBlurDp` / `PersonDetailsPhotoBlurDp` 两个提取常量是保留还是还原为调用点内联。原因：这些是缺陷 ④ 单变量实验的临时装置（缺省全部不生效、生产行为不变），但 P1/P2 修复仍需用它们验证效果，故在 P1/P2 定稿后一并清理。
+
+- [ ] 在 Stage 8 补充：修掉两处 hero 底部渐变在 `drawWithContent` 内分配 `Brush`（`LibraryScreen.recommendationHeroBottomFadeModifier` / `DetailsScreen.detailsHeroBottomFadeModifier`）。原因：本轮审计发现，属逐帧分配，但未实测其帧内占比，不在缺陷 B/④ 的已证路径上，故未纳入本轮修复。
+
 ## Stage 9
 
 ## Stage 10
