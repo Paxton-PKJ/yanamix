@@ -1614,33 +1614,20 @@ private fun RecommendationPageBackground(
             primaryUrl != null -> {
                 // 竖版海报兜底（无 Backdrop 也无 Thumbnail）：拉满 hero 作模糊铺底 + 清晰海报居中。
                 //
-                // 毛玻璃态下**不再自绘这层模糊**，直接透出导航壳钺在整窗的模糊底：
-                // 两者本就按同一优先级取图（见 recommendationPageBackdropUrl），在本分支里就是
-                // **同一张图、同一个 URL 被模糊两遍**。而一帧内同时存在两个整页级 RenderEffect 层
-                // 会跨过一个阈值：真机实测媒体库→分区浏览过渡的动画帧间隔 p50 达 47.55ms
-                // （165Hz 预算 6.06ms，100% 掉帧），而关掉**任意一层**即降到 ~10ms。
-                // 详见 docs/fix-reports/stage-8-page-transition-jank-ledger.md 与 ADR-0050 v1.1。
-                //
-                // 为何沿用 [opaquePlaceholder] 而不新增参数：它已精确编码了「何时必需不透明背景」
-                // —— `!frosted || role == Incoming`。入场层的不透明是 §四 无缝切换不变量的前提
-                // （要盖住下方离场页及其视差左移露出的容器缝），绝不能因本优化而破。
-                // 共用同一个判据也保证两处决定不会各自漂移。
-                val drawBlurredPosterWash = opaquePlaceholder
-                // 实验期上报分支事实：否则无法区分「优化无效」与「优化未被触发」。实验关闭时为空操作。
-                BlurExperiment.reportNote(
-                    key = "hero海报兜底",
-                    value = if (drawBlurredPosterWash) "自绘模糊" else "已跳过",
+                // 曾尝试「毛玻璃态下跳过这层模糊、直接透出整窗那层」以避开「一帧内两个整页级
+                // RenderEffect 层共存」，**已回退**（ADR-0050 v1.5 → v1.6 Superseded）：它引入了 UI 缺陷，
+                // 且真机实测收益不足以让那条路径进入帧预算（p50 47.55 → 16.31ms，仍 89% 掉帧），
+                // 也完全不改善用户主诉的媒体库↔详情路径（那条路的动画期本就贴地板，停顿属缺陷 C）。
+                // 不要重新引入该改动；如需重接这个方向，先读
+                // docs/fix-reports/stage-8-page-transition-jank-ledger.md 的 P1 小节。
+                RecommendationBackdropImage(
+                    url = primaryUrl,
+                    contentDescription = "",
+                    blurred = true,
+                    imageSlot = imageSlot,
+                    onPrimaryImageTerminal = onPrimaryImageTerminal,
+                    onPrimaryImageLoaded = onPrimaryImageLoaded,
                 )
-                if (drawBlurredPosterWash) {
-                    RecommendationBackdropImage(
-                        url = primaryUrl,
-                        contentDescription = "",
-                        blurred = true,
-                        imageSlot = imageSlot,
-                        onPrimaryImageTerminal = onPrimaryImageTerminal,
-                        onPrimaryImageLoaded = onPrimaryImageLoaded,
-                    )
-                }
                 AsyncMediaImage(
                     url = primaryUrl,
                     contentDescription = media.title,
@@ -1653,12 +1640,6 @@ private fun RecommendationPageBackground(
                     errorContent = imageSlot,
                     transitionPolicy = ImageTransitionPolicy.PendingWhenVisible,
                     fullSize = true,
-                    // 不画模糊铺底时，资源就绪门控（§二/§八）与主题取色上报必须改由本层承担，
-                    // 否则门控永不放行、场景色永不上报。两层 url 与 fullSize 完全相同，故
-                    // ImageRequestIdentity 也相同：共用同一内存缓存条目，不多发请求、取到的也是同一张位图。
-                    onSuccess = if (drawBlurredPosterWash) ({}) else onPrimaryImageTerminal,
-                    onTerminalError = if (drawBlurredPosterWash) ({}) else onPrimaryImageTerminal,
-                    onImageLoaded = if (drawBlurredPosterWash) ({}) else (onPrimaryImageLoaded ?: {}),
                 )
             }
         }
