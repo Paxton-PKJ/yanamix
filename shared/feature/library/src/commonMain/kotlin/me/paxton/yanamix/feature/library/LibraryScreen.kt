@@ -113,6 +113,8 @@ import me.paxton.yanamix.domain.media.MediaType
 import me.paxton.yanamix.domain.server.ServerProfile
 import me.paxton.yanamix.domain.settings.AppDisplayLanguage
 import me.paxton.yanamix.domain.settings.AppLanguageSettings
+import me.paxton.yanamix.ui.foundation.experiment.BlurExperiment.experimentalBlur
+import me.paxton.yanamix.ui.foundation.experiment.BlurExperiment.reportLayerSize
 import me.paxton.yanamix.ui.foundation.component.ContinueWatchingCard
 import me.paxton.yanamix.ui.foundation.component.LibraryCategoryManager
 import me.paxton.yanamix.ui.foundation.component.LibraryCategoryManagerItem
@@ -817,6 +819,9 @@ internal const val RecommendationPreloadConcurrency: Int = 3
 // 简介固定行数：超出 ellipsis，缺失以 minLines 保留等高空行，翻页信息不跳动。纯呈现参数。
 internal const val RecommendationOverviewLines: Int = 3
 
+/** 推荐区 hero 背景模糊半径（dp）。原为调用点内联字面量 32dp，提为常量以便单变量实验引用。 */
+internal const val RecommendationBackdropBlurDp: Float = 32f
+
 // Logo 显示预算（占 hero 宽/高比例）。
 // - maxHeight 给竖条/方形贴高放大（旧 0.22 竖条过小）。
 // - maxWidth 专收横条：过宽会使横条在 Fit 后视觉过大；竖条/方通常先触高度上限，收宽不伤它们。
@@ -1520,6 +1525,8 @@ private fun RecommendationHeroEdgeGradient(
  */
 private fun Modifier.recommendationHeroBottomFadeModifier(): Modifier =
     this
+        // 离屏 layer（整个内容面板）：显式 Offscreen，与上方 blur 层叠加。仅实验期上报尺寸。
+        .reportLayerSize("library-hero-bottom-fade")
         .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
         .drawWithContent {
             drawContent()
@@ -1641,7 +1648,10 @@ private fun RecommendationBackdropImage(
         contentDescription = contentDescription,
         modifier = Modifier
             .fillMaxSize()
-            .then(if (blurred) Modifier.blur(32.dp) else Modifier),
+            // 离屏 layer #2（整个内容面板：hero 高度 = maxHeight）：BlurEffect。
+            // 实验期经 BlurExperiment 覆盖半径，未设覆盖时等价于原 `Modifier.blur(32.dp)`。
+            .reportLayerSize("library-hero-blur")
+            .then(if (blurred) Modifier.experimentalBlur(RecommendationBackdropBlurDp) else Modifier),
         contentScale = ContentScale.Crop,
         placeholderLabel = null,
         loadingContent = imageSlot,

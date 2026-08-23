@@ -56,6 +56,7 @@ import me.paxton.yanamix.appshell.image.ImageLoadLoggingInterceptor
 import me.paxton.yanamix.appshell.image.createImageHttpClient
 import me.paxton.yanamix.appshell.navigation.AppNavigationState
 import me.paxton.yanamix.appshell.navigation.NavTab
+import me.paxton.yanamix.appshell.navigation.PageTransitionFrameProbe
 import me.paxton.yanamix.appshell.route.AppRoute
 import me.paxton.yanamix.appshell.theme.SceneThemeTarget
 import me.paxton.yanamix.appshell.theme.PageTransitionThemeTargetCoordinator
@@ -222,6 +223,7 @@ import me.paxton.yanamix.ui.foundation.theme.animateColorSchemeAsState
 import me.paxton.yanamix.ui.foundation.theme.resolveColorScheme
 import me.paxton.yanamix.ui.foundation.theme.seedColor
 import me.paxton.yanamix.ui.foundation.theme.spacingS
+import me.paxton.yanamix.ui.foundation.experiment.ContentExperiment
 import me.paxton.yanamix.ui.foundation.transition.PageTransitionRegistry
 import me.paxton.yanamix.ui.foundation.transition.Register
 import me.paxton.yanamix.videoplayer.api.MediaPlayerFactory
@@ -701,6 +703,12 @@ private fun AppShell(
         // 变化并清 sceneSeed），差这一帧就会先提交新目标、动画照跑，门控失效。栈内滑动无此风险
         // （新页要等数据 + 取色才上报 seed，早已过了首帧），故只靠 registry 即可。
         transitionRunning = tabTransitionRunning || pageTransitions.running,
+    )
+    // 临时性能实验探针（缺陷 ④ 单变量 A/B/C），未设 -Dyanamix.experiment.blurDp 时完全不启动。用完必须删除。
+    PageTransitionFrameProbe(
+        pageTransitions = pageTransitions,
+        appLogger = appLogger,
+        routeLabel = currentRoute::class.simpleName ?: "unknown",
     )
     val sceneTarget: ColorScheme = resolveColorScheme(
         mode = committedSceneThemeTarget.themeMode,
@@ -2164,7 +2172,20 @@ private fun AppShell(
                                             LocalImagePageScope provides pageScope,
                                             LocalImagePageVisit provides pageVisit,
                                         ) {
-                                            delegate.Content()
+                                            // 临时性能实验（缺陷 ④ 第 3 步，仅 blur=0 仍卡时才用）：
+                                            // 用**等尺寸纯色**替换真实页面内容，Scene / transition / alpha /
+                                            // clip / 布局尺寸全部不变，只把页面 raster 成本清零。
+                                            // 借此区分「整页 layer / compositor 成本」与「页面 raster 成本」。
+                                            // 未设 -Pyanamix.experiment.solidContent 时走真实内容，零影响。
+                                            if (ContentExperiment.solidContent) {
+                                                Box(
+                                                    Modifier
+                                                        .fillMaxSize()
+                                                        .background(MaterialTheme.colorScheme.surfaceVariant),
+                                                )
+                                            } else {
+                                                delegate.Content()
+                                            }
                                         }
                                     }
                                 },

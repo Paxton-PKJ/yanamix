@@ -123,6 +123,8 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.zIndex
 import coil3.Image
+import me.paxton.yanamix.ui.foundation.experiment.BlurExperiment.experimentalBlur
+import me.paxton.yanamix.ui.foundation.experiment.BlurExperiment.reportLayerSize
 import me.paxton.yanamix.ui.foundation.i18n.localizedAppText
 import me.paxton.yanamix.ui.foundation.image.AsyncMediaImage
 import me.paxton.yanamix.ui.foundation.image.FrostedBackdropSampler
@@ -932,7 +934,10 @@ private fun NavigationFrostedBackdrop(
                             scaleX = 1.08f
                             scaleY = 1.08f
                         }
-                        .blur(blurDp.dp),
+                        // 离屏 layer #1（整窗）：BlurEffect ⇒ 每次合成都要重跑卷积。
+                        // 实验期经 BlurExperiment 覆盖半径，未设覆盖时等价于原 `.blur(blurDp.dp)`。
+                        .reportLayerSize("shell-backdrop-blur")
+                        .experimentalBlur(blurDp),
                     contentScale = ContentScale.Crop,
                     placeholderLabel = null,
                     // 换图由外层 Crossfade 负责过渡；层内命中缓存时不额外播一遍加载动画。

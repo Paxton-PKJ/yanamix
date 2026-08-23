@@ -27,7 +27,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.blur
+import me.paxton.yanamix.ui.foundation.experiment.BlurExperiment.experimentalBlur
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -59,6 +59,9 @@ import me.paxton.yanamix.ui.foundation.state.LoadingState
 import me.paxton.yanamix.ui.foundation.theme.spacingL
 import me.paxton.yanamix.ui.foundation.theme.spacingM
 import me.paxton.yanamix.ui.foundation.theme.spacingS
+
+/** 人物页头区背景模糊半径（dp）。原为调用点内联字面量 48dp，提为常量以便单变量实验引用。 */
+private const val PersonDetailsPhotoBlurDp: Float = 48f
 
 @Composable
 fun PersonDetailsScreen(
@@ -216,7 +219,10 @@ private fun PersonHero(
                 contentDescription = "",
                 modifier = Modifier
                     .fillMaxSize()
-                    .blur(48.dp),
+                    // 离屏 layer（人物头区）：BlurEffect。实验期经 BlurExperiment 覆盖半径，
+                    // 未设覆盖时等价于原 `.blur(48.dp)`。本页不在本轮 A/B/C 路径上，
+                    // 仅为保持三处 blur 统一可控（否则就不是单变量）。
+                    .experimentalBlur(PersonDetailsPhotoBlurDp),
                 contentScale = ContentScale.Crop,
             )
             // 前景层：头像完整显示、不裁切。

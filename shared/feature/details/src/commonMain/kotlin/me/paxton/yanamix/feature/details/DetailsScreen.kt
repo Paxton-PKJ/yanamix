@@ -96,6 +96,7 @@ import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
+import me.paxton.yanamix.ui.foundation.experiment.BlurExperiment.reportLayerSize
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.semantics.contentDescription
@@ -654,6 +655,8 @@ private fun DetailsHeroEdgeGradient(
 /** 仅用于背景层：底边 alpha 淡出溶入整页毛玻璃；不得包住 Logo/信息前景。 */
 private fun Modifier.detailsHeroBottomFadeModifier(): Modifier =
     this
+        // 离屏 layer（hero = 内容面板高度 × 0.55）：显式 Offscreen。仅实验期上报尺寸。
+        .reportLayerSize("details-hero-bottom-fade")
         .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
         .drawWithContent {
             drawContent()
