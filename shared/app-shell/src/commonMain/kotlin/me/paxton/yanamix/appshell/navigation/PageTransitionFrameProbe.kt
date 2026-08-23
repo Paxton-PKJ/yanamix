@@ -30,8 +30,11 @@ import me.paxton.yanamix.ui.foundation.transition.PageTransitionRegistry
  *
  * - 采样源是 [withFrameNanos]：拿到的是**实际送达的帧时间戳**，相邻差值即真实帧间隔，
  *   掉帧会直接表现为某个间隔是刷新周期的整数倍。这与「合成/绘制耗时」不同，正是「掉帧」本身。
- * - 采样窗口严格等于 [PageTransitionRegistry.running] 为真的区间——即 transition
- *   `[fraction > 0, settled]`，正是缺陷 B/④ 关心的区间，**不含**点击到动画启动那一次长帧（那属 C）。
+ * - **两个指标分开量，不再互相解释**：
+ *   - 缺陷 B（动画期持续掉帧）：采样窗口严格等于 [PageTransitionRegistry.running] 为真的区间，
+ *     即 transition `[fraction > 0, settled]`。
+ *   - 缺陷 C（启动前单次 latency）：另起一个不依赖 registry 的量，见下方
+ *     `preAnimationFrameNanos` 处的说明——量的是「承担了目标页冷组合的那一帧」的时长。
  * - 汇总放在 `finally`：过渡结束时 `LaunchedEffect` 的协程被取消，`finally` 里的非挂起工作仍会执行，
  *   故不需要第二个 effect、也没有取消竞态。
  * - 只在实验开启（[BlurExperiment.active]）时采样：未设系统属性时本探针**完全不启动协程**，
@@ -63,14 +66,40 @@ internal fun PageTransitionFrameProbe(
     // 为什么必须有：`currentRoute` 在 backStack 变更那一刻就已指向目标页，早于动画启动。
     // 只记目标页的话，「从详情返回媒体库」与「从分区浏览返回媒体库」会被并进同一个 `Library` 桶，
     // 无法归因（首轮 A 档实测就吃了这个亏）。
-    val previousRoute = remember { mutableStateOf(routeLabel) }
-    if (!running) previousRoute.value = routeLabel
+    // 不能写成「running 为假时记下当前路由」：`PageTransitionRegistry` 经 `DisposableEffect` 登记，
+    // 比组合**晚一帧**，所以路由已经变成目标页的那一帧 running 仍是假，来源页会被当场覆盖掉
+    // （首轮实测因此打出 `Details->Details` 这种目标页重复两次的标签）。
+    // 改为在 `LaunchedEffect(routeLabel)` 里换位：该 effect 只在路由真的变了时才跑，此刻数组里存的还是旧值。
+    // 用普通数组而非快照状态：它只服务日志，不该参与重组。
+    val routePair = remember { arrayOf(routeLabel, routeLabel) }
     // 窗口像素尺寸：判定「成本是否随面积增长」的自变量，必须逐样本记录而不是靠离屏 layer 尺寸反推
     // （后者只在毛玻璃真正组合出来时才有值）。
     val windowSize = LocalWindowInfo.current.containerSize
+
+    // ── 动画启动前那一次长帧（缺陷 C 的症状本身）──
+    //
+    // 为什么要量两次 withFrameNanos 之间、而不是「路由变更 → 下一帧」：
+    // Compose 的帧回调（withFrameNanos）在**一帧的开头**触发，早于该帧的重组 / 测量 / 布局 / 绘制。
+    // 按 Nav3 字节码，路由变更的当帧（N）只构造 NavEntry、目标页不组合；目标页在帧 N+1 才首次组合，
+    // 而 animateTo 挂起在 waitForCompositionAfterTargetStateChange() 等它完成，动画首帧随后才跑。
+    // 所以「帧 N+1 起点 → 帧 N+2 起点」这一段的时长，正好等于**承担了目标页冷组合的那一帧**的耗时。
+    // 若只量到帧 N+1 起点，测到的是调度延迟，恰好把要测的开销漏在后面。
+    //
+    // 本量与下面的动画期采样相互独立：它不依赖 PageTransitionRegistry（后者经 DisposableEffect 登记、
+    // 比组合晚一帧，用来定位启动前那一帧会系统性偏移）。
+    val preAnimationFrameNanos = remember { mutableStateOf<Long?>(null) }
+    LaunchedEffect(routeLabel) {
+        routePair[0] = routePair[1]
+        routePair[1] = routeLabel
+        withFrameNanos { }
+        val frameStart = System.nanoTime()
+        withFrameNanos { }
+        preAnimationFrameNanos.value = System.nanoTime() - frameStart
+    }
+
     LaunchedEffect(running) {
         if (!running) return@LaunchedEffect
-        val from = previousRoute.value
+        val from = routePair[0]
         val intervals = mutableListOf<Long>()
         try {
             var previous = withFrameNanos { it }
@@ -89,6 +118,7 @@ internal fun PageTransitionFrameProbe(
                 toRoute = label.value,
                 windowWidth = windowSize.width,
                 windowHeight = windowSize.height,
+                preAnimationFrameNanos = preAnimationFrameNanos.value,
             )
         }
     }
@@ -101,6 +131,7 @@ private fun report(
     toRoute: String,
     windowWidth: Int,
     windowHeight: Int,
+    preAnimationFrameNanos: Long?,
 ) {
     if (intervals.size < MinSamplesToReport) return
     val sorted = intervals.sorted()
@@ -108,7 +139,9 @@ private fun report(
         append("blur=").append(BlurExperiment.overrideDp?.let { "${it}dp" } ?: "生产默认")
         append(" 路由=").append(fromRoute).append("->").append(toRoute)
         append(" 窗口=").append(windowWidth).append("x").append(windowHeight)
-        append(" 帧数=").append(intervals.size)
+        // 启动前长帧（缺陷 C）与动画期帧间隔（缺陷 B）分开列，避免再次互相解释。
+        append(" 启动前长帧ms=").append(preAnimationFrameNanos?.ms() ?: "n/a")
+        append(" 动画期帧数=").append(intervals.size)
         append(" 间隔ms p50=").append(sorted.percentileMs(50))
         append(" p95=").append(sorted.percentileMs(95))
         append(" p99=").append(sorted.percentileMs(99))
