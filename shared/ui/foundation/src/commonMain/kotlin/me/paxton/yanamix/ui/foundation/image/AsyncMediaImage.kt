@@ -31,10 +31,8 @@ import coil3.ImageLoader
 import coil3.PlatformContext
 import coil3.compose.LocalPlatformContext
 import coil3.compose.AsyncImagePainter
-import coil3.compose.SubcomposeAsyncImage
-import coil3.compose.SubcomposeAsyncImageContent
-import coil3.compose.SubcomposeAsyncImageScope
 import coil3.compose.asPainter
+import coil3.compose.rememberAsyncImagePainter
 import coil3.decode.DataSource
 import coil3.memory.MemoryCache
 import coil3.network.NetworkHeaders
@@ -45,6 +43,7 @@ import coil3.request.crossfade
 import coil3.size.Size
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
+import androidx.compose.runtime.collectAsState
 import me.paxton.yanamix.ui.foundation.theme.cornerRadiusS
 
 /**
@@ -233,44 +232,62 @@ fun AsyncMediaImage(
     }
 
     key(identity, retryNonce) {
-        SubcomposeAsyncImage(
+        // 不用 `SubcomposeAsyncImage`：它为了「按布局约束解析请求尺寸」而引入一层 `SubcomposeLayout`，
+        // 而本项目所有请求都固定 `size(Size.ORIGINAL)`（见 buildYanamixImageRequest 的说明），
+        // 那层子组合的唯一理由并不成立——却让每张图都多一次子组合 + 独立的测量/布局通道。
+        // 改为 `rememberAsyncImagePainter` + 就地按状态分支，语义等价、少一层子组合。
+        //
+        // loading/error 分支仍包一层带 [modifier] 的 Box：`SubcomposeAsyncImage` 的占位内容原本落在
+        // 承载 modifier 的外层盒子里，若直接裸调占位，靠 modifier 定尺寸的调用点会塌成 0 尺寸。
+        val painter = rememberAsyncImagePainter(
             model = request,
-            contentDescription = contentDescription,
             imageLoader = imageLoader,
-            modifier = modifier,
             contentScale = contentScale,
-            alignment = alignment,
             // 高质量绘制期缩放：约束图源现为服务端 ~2× 缩略图，按 ORIGINAL 解码后由 Skia 在绘制期缩小到
             // 显示框。Medium（三线性/mipmap）在真实 2×→1× 缩小时比默认 Low 更平滑锐利（见 ADR-0030/0045）。
             filterQuality = FilterQuality.Medium,
-            onSuccess = {
-                failedRegistry.markSuccess(failureKey)
-                onSuccess()
-                val loaded = imageLoader.memoryCache?.get(MemoryCache.Key(memoryCacheKey))?.image
-                if (loaded != null) onImageLoaded(loaded)
-            },
-            onError = {
-                val failureCount = if (requestMode == ImageRequestMode.Standard) {
-                    failedRegistry.increment(failureKey).also { errorTick++ }
-                } else {
-                    0
-                }
-                if (imageFailureIsTerminal(requestMode, failureCount)) reportTerminalError()
-                onError()
-            },
-            success = { state ->
-                DataSourceAwareImageContent(
-                    state = state,
-                    transitionPolicy = transitionPolicy,
-                )
-            },
-            loading = {
-                loadingContent?.invoke() ?: ImagePlaceholder(placeholderLabel)
-            },
-            error = {
-                errorContent?.invoke() ?: ImagePlaceholder(placeholderLabel)
-            },
         )
+        val state by painter.state.collectAsState()
+        // 成功 / 失败回调改由状态驱动。用 LaunchedEffect 而非 onState 回调：onState 在绘制/加载线程语义下
+        // 会在组合期外触发，而这些回调会写快照状态（failedRegistry / errorTick / onImageLoaded）。
+        LaunchedEffect(state) {
+            when (val current = state) {
+                is AsyncImagePainter.State.Success -> {
+                    failedRegistry.markSuccess(failureKey)
+                    onSuccess()
+                    val loaded = imageLoader.memoryCache?.get(MemoryCache.Key(memoryCacheKey))?.image
+                        ?: (current.result.image)
+                    onImageLoaded(loaded)
+                }
+                is AsyncImagePainter.State.Error -> {
+                    val failureCount = if (requestMode == ImageRequestMode.Standard) {
+                        failedRegistry.increment(failureKey).also { errorTick++ }
+                    } else {
+                        0
+                    }
+                    if (imageFailureIsTerminal(requestMode, failureCount)) reportTerminalError()
+                    onError()
+                }
+                else -> Unit
+            }
+        }
+        when (val current = state) {
+            is AsyncImagePainter.State.Success -> DataSourceAwareImageContent(
+                painter = painter,
+                state = current,
+                contentDescription = contentDescription,
+                modifier = modifier,
+                alignment = alignment,
+                contentScale = contentScale,
+                transitionPolicy = transitionPolicy,
+            )
+            is AsyncImagePainter.State.Error -> Box(modifier) {
+                errorContent?.invoke() ?: ImagePlaceholder(placeholderLabel)
+            }
+            else -> Box(modifier) {
+                loadingContent?.invoke() ?: ImagePlaceholder(placeholderLabel)
+            }
+        }
     }
 }
 
@@ -357,9 +374,21 @@ internal fun imageFailureIsTerminal(
     failureCount: Int,
 ): Boolean = requestMode != ImageRequestMode.Standard || failureCount >= ImageRetrySpec.maxRetries
 
+/**
+ * 图片成功态内容：按数据来源决定是否播放淡入。
+ *
+ * 迁出 `SubcomposeAsyncImage` 后不再有 `SubcomposeAsyncImageScope`，改为直接 [Image]。
+ * `SubcomposeAsyncImageContent` 的语义就是「用同一个 painter + 同一套 alignment/contentScale 绘制」，
+ * 此处等价复现，同时把 [modifier] 挂到 [Image] 上（原先挂在被移除的外层子组合盒子上）。
+ */
 @Composable
-private fun SubcomposeAsyncImageScope.DataSourceAwareImageContent(
+private fun DataSourceAwareImageContent(
+    painter: AsyncImagePainter,
     state: AsyncImagePainter.State.Success,
+    contentDescription: String,
+    modifier: Modifier,
+    alignment: Alignment,
+    contentScale: ContentScale,
     transitionPolicy: ImageTransitionPolicy,
 ) {
     val animatePendingResult = shouldAnimateImageTransition(
@@ -377,7 +406,15 @@ private fun SubcomposeAsyncImageScope.DataSourceAwareImageContent(
             )
         }
     }
-    SubcomposeAsyncImageContent(alpha = alpha.value)
+    Image(
+        painter = painter,
+        contentDescription = contentDescription,
+        modifier = modifier,
+        alignment = alignment,
+        contentScale = contentScale,
+        alpha = alpha.value,
+        colorFilter = null,
+    )
 }
 
 /**

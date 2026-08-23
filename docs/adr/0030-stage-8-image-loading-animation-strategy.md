@@ -43,6 +43,15 @@ Coil 内存缓存为唯一位图权威（保留现有 25% 上限，不另建自�
 | 是（秒开） | `AsyncImagePainter` + `Image(painter)` 直接渲染，绕过 `SubcomposeAsyncImage` loading 子组合 | 否 |
 | 否（首次或磁盘解码） | `SubcomposeAsyncImage` + crossfade(300ms) + 退避重试 | 是（v1.3：推荐轮播的 DISK/local 例外为直显） |
 
+> **v1.12 修订**：上表「未命中」分支的 `SubcomposeAsyncImage` 已替换为
+> `rememberAsyncImagePainter` + 就地按 `painter.state` 分支 + `Image(painter)`。
+> 决策语义（何时播动画、何时直显、退避重试、占位）**全部不变**，变的只是承载组件：
+> `SubcomposeAsyncImage` 的子组合唯一职责是「按布局约束解析请求尺寸」，而本项目 v1.10 起
+> 所有请求都固定 `Size.ORIGINAL`，该职责不成立，那层 `SubcomposeLayout` 纯属每张图额外的
+> 子组合与独立测量通道。两条渲染分支由此收敛为同一种承载（都是 `Image(painter)`），
+> 原先「命中走 Image、未命中走子组合」的分支差异（含 clipToBounds 差异）随之消失。
+> 实测见 `docs/fix-reports/stage-8-transition-frame-work.md`。
+
 「内存缓存命中直接渲染」用 `AsyncImagePainter` + `Image(painter)`（Coil3 推荐的同步渲染方式），这是消除第三层子组合闪烁的技术关键。每次重组实查 `memoryCache.get(url)`、不 `remember` 结果（HashMap O(1)，保证反映最新缓存状态）。
 
 分支切换不套 `AnimatedContent`：未命中分支 `SubcomposeAsyncImage` 自身 crossfade 完成淡入后，下次重组查到内存命中切到 `Image(painter)` 渲染同一张位图，视觉无变化。
@@ -69,6 +78,14 @@ Coil 内存缓存为唯一位图权威（保留现有 25% 上限，不另建自�
 2. 内存未命中分支才受 `loadImage` 约束（阻止发起新的网络/磁盘加载）：`loadImage=false` → 显示占位、不发请求。
 3. 查 `FailedImageRegistry[url]`：已放弃（≥3 次）→ 显示错误占位，不发请求、不退避。
 4. `loadImage=true` 且未放弃：`key(retryNonce) { SubcomposeAsyncImage(crossfade=true) }`；`onSuccess` → 调用方 `onSuccess` + 移除失败计数；`error` slot → 调用方 `onError` + 退避协程。
+
+> **v1.12 修订**：步骤 4 的承载改为
+> `key(retryNonce) { rememberAsyncImagePainter(request) }` + 按 `painter.state` 分支
+> （`Success` → `Image(painter, alpha)`；`Error` / 其余 → `Box(modifier) { 占位 }`）。
+> 成功 / 失败副作用改由 `LaunchedEffect(state)` 驱动（原先是 `SubcomposeAsyncImage` 的
+> `onSuccess`/`onError` 回调），语义与触发时机等价；`crossfade(300ms)` 仍由请求本身携带。
+> loading/error 占位仍包一层带 `modifier` 的 `Box`——原先占位落在承载 `modifier` 的外层子组合盒子里，
+> 直接裸调会让靠 `modifier` 定尺寸的调用点塌成 0 尺寸。
 
 ### 数据结构改造
 
@@ -179,6 +196,7 @@ v1.0–v1.9 只解决「是否播动画/是否反复进加载态」，未处理*
 
 | Date | Version | Change | Reason |
 |---|---|---|---|
+| 2026-08-23 | v1.12 | `AsyncMediaImage` 未命中分支从 `SubcomposeAsyncImage` 迁到 `rememberAsyncImagePainter` + `Image(painter)`，副作用改由 `LaunchedEffect(painter.state)` 驱动；loading/error 占位包一层带 modifier 的 Box 以保尺寸 | 那层 `SubcomposeLayout` 的唯一职责是按布局约束解析请求尺寸，而 v1.10 起所有请求固定 `Size.ORIGINAL`，职责不成立；实测栈内 push 每帧壁钟 p50 12.28→7.62ms、worst 64.82→44.48ms，动画期计数不变（属降本非去失效）。见 `docs/fix-reports/stage-8-transition-frame-work.md` |
 | 2026-08-02 | v1.11 | 尺寸档位做成用户设置「媒体图片质量（高/中/低）」：domain MediaImageQuality（2×/1.5×/1×）+ SettingsRepository 持久化 + 设置页「媒体库」子页三档选择器 + 数据源经 ImageSizeTierProvider 抽象读档位 + 切档清 SQL 媒体缓存/图片内存缓存即时生效 | 让用户按带宽/内存偏好自选清晰度档位；数据源依赖 domain 抽象而非 shared:data，保持分层 |
 | 2026-08-02 | v1.10 | 约束图改为「服务端缩略图 URL（MaxWidth/MaxHeight/Quality，按图片类型 2× 显示框）+ 绘制期 Size.ORIGINAL 解码 + FilterQuality.Medium 高质量缩小」；MediaImage 新增 fullSizeUrl 供 hero 取原图；CachedMediaImage 加 full_size_url 列 + 迁移；列表缓存 key 递增；悬浮锯齿改 CompositingStrategy.Offscreen | 真机证据：约束图请求原图后 Coil 解码期低质量降采样导致常态发糊（hero 因 Size.ORIGINAL + 绘制期缩小而锐利）。对齐其它 Emby 客户端的服务端缩略图做法（Emby API 支持尺寸/质量参数），从源头消除解码期降采样；见 ADR-0045 缓存身份 |
 | 2026-07-12 | v1.9 | 记录 v1.8 实现与验证状态：整页 Rail 调度、terminal-visible 门控和推荐 primary+Logo 门控已自动化通过；multi-owner handle 与真实运行仍开放 | 防止把 Compose effect + Coil 当前行为误报为已完成显式 promotion-without-restart 契约 |

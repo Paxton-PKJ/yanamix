@@ -48,6 +48,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
@@ -67,6 +68,8 @@ import androidx.compose.material.icons.filled.Menu
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -80,6 +83,7 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Rect
@@ -213,16 +217,26 @@ private const val NavigationFrostedSelectedContainerAlpha: Float = 0.8f
  * 避免遮住 app-shell 铺在全窗口的背景图（[YanamixNavigationScaffold] 提供）。
  * [sidebarScrimAlpha] 为用户可调的侧边栏遮罩不透明度（在内容区遮罩之上再叠一层，令侧边栏更「厚」）。
  * 用 CompositionLocal 下发，避免向侧边栏每一层组件透传参数。
+ *
+ * **动画量以 [State] 而非裸 `Float` 持有**，且本对象必须跨帧保持同一实例（调用方 `remember` 住）。
+ * 原因：本上下文经 [staticCompositionLocalOf] 下发，静态语义在值变化时会**无条件重组整棵子树**、
+ * 绕过一切 skip 判定——包括整个页面内容树。而 [alpha] 在进出毛玻璃的 220ms 内逐帧变化，
+ * 裸值持有等于「整页每帧重组一次」，与页面切换滑动叠加即掉帧（与 [LocalFrostedPageBackground]
+ * 的 ADR-0050 决策 4 同一结论）。改为 [State] 后只有真正读 [alpha] 的节点才逐帧失效。
  */
-private data class NavigationFrostedContext(
-    val alpha: Float,
+private class NavigationFrostedContext(
+    val alphaState: State<Float>,
     val sidebarScrimAlpha: Float,
 ) {
-    val enabled: Boolean get() = alpha > 0f
+    /** 读取即订阅逐帧动画值：组合期读会让调用方每帧重组，能放到绘制期就放到绘制期（见类文档）。 */
+    val alpha: Float get() = alphaState.value
 }
 
 private val LocalNavigationFrosted = staticCompositionLocalOf {
-    NavigationFrostedContext(alpha = 0f, sidebarScrimAlpha = DefaultNavigationFrostedSidebarExtraScrimAlpha)
+    NavigationFrostedContext(
+        alphaState = mutableStateOf(0f),
+        sidebarScrimAlpha = DefaultNavigationFrostedSidebarExtraScrimAlpha,
+    )
 }
 
 /**
@@ -242,15 +256,16 @@ fun Modifier.navigationOverlaySurface(
     baseColor: Color = MaterialTheme.colorScheme.surfaceContainerHigh,
 ): Modifier {
     val frosted = LocalNavigationFrosted.current
-    val frostedAlpha = frosted.alpha
+    val scrimColor = MaterialTheme.colorScheme.background
     return this
         .clip(shape)
-        .background(baseColor.copy(alpha = 1f - frostedAlpha))
-        .background(
-            MaterialTheme.colorScheme.background.copy(
-                alpha = frosted.sidebarScrimAlpha * frostedAlpha,
-            ),
-        )
+        // 逐帧的毛玻璃 alpha 在**绘制期**读取：调用方的组合因此不订阅该动画值，进出毛玻璃的 220ms 内
+        // 只重绘这一层，不把承载浮层的页面拖进逐帧重组（见 NavigationFrostedContext 类文档）。
+        .drawBehind {
+            val frostedAlpha = frosted.alpha
+            drawRect(baseColor.copy(alpha = 1f - frostedAlpha))
+            drawRect(scrimColor.copy(alpha = frosted.sidebarScrimAlpha * frostedAlpha))
+        }
 }
 
 /**
@@ -458,27 +473,44 @@ fun YanamixNavigationScaffold(
         animationSpec = tween(durationMillis = 220),
         label = "navigationFrostedAlpha",
     )
-    val frostedAlpha by frostedAlphaState
     // 淡出期 frostedBackdropUrl 已转 null，保留最近一张图源续渲染，使退出毛玻璃时背景随 frostedAlpha 平滑淡出
     // 而非瞬间消失。仅在有新非空图源时更新。
     var lastFrostedUrl by remember { mutableStateOf(frostedBackdropUrl) }
     LaunchedEffect(frostedBackdropUrl) {
         if (frostedBackdropUrl != null) lastFrostedUrl = frostedBackdropUrl
     }
-    val frostedVisible = frostedAlpha > 0f
-    // 内容容器 / 面板底色随 frostedAlpha 在「不透明 background」与「透明（露出背景层）」间过渡，
-    // 使进出毛玻璃时内容区底与侧边栏、背景层同拍淡变，而非瞬切。
-    // 此透明容器用于两个 Scaffold 的 containerColor：毛玻璃态透明，露出下方铺满整窗的模糊图（含侧边栏区域）。
-    val scaffoldContainerColor = MaterialTheme.colorScheme.background.copy(alpha = 1f - frostedAlpha)
+    // ⚠️ frostedAlpha 是逐帧动画值，**导航壳的组合期一律不读它**。
+    // 一旦在此函数体内裸读，整个导航壳（Scaffold / Row / BoxWithConstraints 子组合 / 内容面板 Surface）
+    // 就会在进出毛玻璃的 220ms 内每帧重组一次，而这 220ms 恰好压在页面切换滑动上。
+    // 规则：阶跃判定经 derivedStateOf（逐帧只重算不通知），连续量一律带着 State 进绘制期（drawBehind）。
+    val frostedVisible by remember(frostedAlphaState) {
+        derivedStateOf { frostedAlphaState.value > 0f }
+    }
+    val themeBackground = MaterialTheme.colorScheme.background
+    // 两个 Scaffold 的容器底色：毛玻璃态透明，露出下方铺满整窗的模糊图（含侧边栏区域）；
+    // 非毛玻璃态为不透明 background。原先经 containerColor 传入，现改为绘制期取值。
+    val scaffoldContainerBackground = Modifier.drawBehind {
+        drawRect(themeBackground.copy(alpha = 1f - frostedAlphaState.value))
+    }
     // 内容区底色（=内容区毛玻璃遮罩）：从完全不透明 background 缓动到「background @ frostedContentScrimAlpha」半透明，
     // 露出下方模糊背景的同时保证内容可读。这是原「整窗内容遮罩」（曾画在 NavigationFrostedBackdrop 里、铺满含
     // 侧边栏的整窗）的等价替代，但**只铺在内容区**（Bottom 的内容 Box / Side 的内容面板 Surface），不再覆盖侧边栏。
     // 目的：消除侧边栏区域「内容遮罩 + 侧边栏遮罩」的双重叠加——该双重叠加会把毛玻璃态侧边栏选中高亮压暗。
     // 侧边栏此后仅受自身单层 sidebarScrimAlpha 遮罩控制。alpha = 1-(1-scrim)*frostedAlpha：
     // frostedAlpha=0 → 1（不透明），frostedAlpha=1 → frostedContentScrimAlpha（半透明）。
-    val frostedContentPanelColor = MaterialTheme.colorScheme.background.copy(
-        alpha = 1f - (1f - frostedContentScrimAlpha) * frostedAlpha,
-    )
+    val frostedContentPanelBackground = Modifier.drawBehind {
+        drawRect(
+            themeBackground.copy(
+                alpha = 1f - (1f - frostedContentScrimAlpha) * frostedAlphaState.value,
+            ),
+        )
+    }
+    // 容器底色改走绘制期后，Material3 默认的 `contentColorFor(containerColor)` 拿不到原来的输入，
+    // 故在此显式复现其逐态结果，保证内容色不变：非毛玻璃态 containerColor 恰为 colorScheme.background
+    // → onBackground；毛玻璃态带 alpha、色板无匹配项 → contentColorFor 回退 LocalContentColor。
+    val localContentColor = LocalContentColor.current
+    val onThemeBackground = MaterialTheme.colorScheme.onBackground
+    val scaffoldContentColor = if (frostedVisible) localContentColor else onThemeBackground
     // 毛玻璃背景图平均色采样（ADR-0050）：页面文本要按「真正落在它下方的那层背景」判可读性，而不是按主题
     // background——毛玻璃开启时内容区背景是「模糊图 + 用户可调遮罩」的合成结果，可以与主题极性相反，
     // 这正是亮色模式出现黑背景 / 暗色模式出现亮背景导致文本不可见的根因。
@@ -505,6 +537,14 @@ fun YanamixNavigationScaffold(
         sidebarScrimAlpha = frostedSidebarScrimAlpha,
         themeBackground = MaterialTheme.colorScheme.background,
     )
+    // 静态 CompositionLocal 的值必须跨帧保持同一实例，否则整棵子树（含整页内容）无条件逐帧重组。
+    // 故 remember 住，只在用户可调的侧边栏遮罩值变化时重建；逐帧 alpha 以 State 藏在对象内部。
+    val frostedContext = remember(frostedAlphaState, frostedSidebarScrimAlpha) {
+        NavigationFrostedContext(
+            alphaState = frostedAlphaState,
+            sidebarScrimAlpha = frostedSidebarScrimAlpha,
+        )
+    }
     Box(modifier = Modifier.fillMaxSize()) {
         if (frostedVisible) {
             NavigationFrostedBackdrop(
@@ -512,14 +552,12 @@ fun YanamixNavigationScaffold(
                 blurDp = frostedBackdropBlurDp,
                 pageTransitions = pageTransitions,
                 onBackdropSampled = { url, image -> backdropSample = url to image },
-                modifier = Modifier.fillMaxSize().graphicsLayer { alpha = frostedAlpha },
+                // graphicsLayer 的 block 在绘制期执行，读 State 只触发重绘、不触发重组。
+                modifier = Modifier.fillMaxSize().graphicsLayer { alpha = frostedAlphaState.value },
             )
         }
         CompositionLocalProvider(
-            LocalNavigationFrosted provides NavigationFrostedContext(
-                alpha = frostedAlpha,
-                sidebarScrimAlpha = frostedSidebarScrimAlpha,
-            ),
+            LocalNavigationFrosted provides frostedContext,
             LocalFrostedPageBackground provides frostedPageBackground,
         ) {
     when (layout) {
@@ -529,9 +567,11 @@ fun YanamixNavigationScaffold(
                 .then(exitSortingOnUnconsumedTapModifier),
         ) {
             Scaffold(
-                modifier = Modifier.fillMaxSize(),
-                // 毛玻璃模式下容器透明，露出下方铺满整窗的模糊背景图；否则用默认不透明 background。
-                containerColor = scaffoldContainerColor,
+                // 毛玻璃模式下容器透明，露出下方铺满整窗的模糊背景图；否则不透明 background。
+                // 容器底色改由 scaffoldContainerBackground 在绘制期画（覆盖同一区域，含底部导航栏之下）。
+                modifier = Modifier.fillMaxSize().then(scaffoldContainerBackground),
+                containerColor = Color.Transparent,
+                contentColor = scaffoldContentColor,
                 bottomBar = {
                     if (showNavigation) {
                         BottomNavigation(
@@ -567,7 +607,7 @@ fun YanamixNavigationScaffold(
                     Box(
                         // 内容区毛玻璃遮罩：只铺在内容区（非底部导航栏），承接原「整窗内容遮罩」的职责。
                         // 非毛玻璃态为完全不透明 background；毛玻璃态缓动到半透明，露出下方模糊图。
-                        modifier = Modifier.fillMaxSize().background(frostedContentPanelColor),
+                        modifier = Modifier.fillMaxSize().then(frostedContentPanelBackground),
                     ) {
                         content(portraitContentPadding)
                     }
@@ -711,9 +751,11 @@ fun YanamixNavigationScaffold(
         YanamixNavigationLayout.Rail,
         YanamixNavigationLayout.Side,
         -> Scaffold(
-            modifier = scaffoldModifier,
-            // 毛玻璃模式下 Scaffold 容器透明，露出 app-shell 铺在全窗口的背景图；否则用默认 background。
-            containerColor = scaffoldContainerColor,
+            // 毛玻璃模式下 Scaffold 容器透明，露出 app-shell 铺在全窗口的背景图；否则不透明 background。
+            // 容器底色改由 scaffoldContainerBackground 在绘制期画（覆盖同一整块 Scaffold 区域）。
+            modifier = scaffoldModifier.then(scaffoldContainerBackground),
+            containerColor = Color.Transparent,
+            contentColor = scaffoldContentColor,
         ) { innerPadding ->
             Row(
                 modifier = Modifier
@@ -809,9 +851,15 @@ fun YanamixNavigationScaffold(
                         // 透出 app-shell 铺在全窗口的模糊背景形成较通透的主内容毛玻璃；非毛玻璃模式为不透明
                         // background 纯色底。此遮罩只铺在内容面板（含圆角切口精确贴合），不再覆盖侧边栏区域——
                         // 侧边栏遮罩由 SideNavigation 单独承担，消除原「整窗内容遮罩 + 侧边栏遮罩」双重叠加。
-                        color = frostedContentPanelColor,
+                        //
+                        // 底色改走绘制期（见 frostedContentPanelBackground）后必须画在 Surface **内部**：
+                        // Surface 的 `.clip(shape)` 只作用于其内容，画在外层 modifier 上会漏出方角、盖掉侧边栏圆角切口。
+                        color = Color.Transparent,
+                        contentColor = scaffoldContentColor,
                     ) {
-                        content(PaddingValues(start = overlap, top = contentTop))
+                        Box(modifier = Modifier.fillMaxSize().then(frostedContentPanelBackground)) {
+                            content(PaddingValues(start = overlap, top = contentTop))
+                        }
                     }
                 }
             }
@@ -1211,8 +1259,10 @@ private fun SideNavigation(
     val frostedContext = LocalNavigationFrosted.current
     // 毛玻璃程度 alpha（0=纯色不透明侧边栏，1=完全磨砂透明）：随进出毛玻璃缓动，使侧边栏磨砂与
     // 内容面板一起淡入淡出，而非布尔瞬切。> 0 即需裁切异形边界并叠磨砂遮罩。
-    val frostedAlpha = frostedContext.alpha
-    val frosted = frostedAlpha > 0f
+    // 组合期只读**阶跃**结果（是否 >0）；连续值一律带进绘制期，否则侧边栏在这 220ms 内每帧重组。
+    val frosted by remember(frostedContext) {
+        derivedStateOf { frostedContext.alpha > 0f }
+    }
     // 毛玻璃侧边栏须整体避让「内容面板圆角切入侧边栏」形成的异形边界（横屏内容面板向左伸入侧边栏
     // contentOverlap，且左上/左下为半径 = contentOverlap 的圆角，见下方内容面板 layout + RoundedCornerShape）。
     // 内容面板此时透明、露出整窗较通透的内容遮罩；侧边栏若铺满整个矩形（更实遮罩与选中/当前项高亮容器），
@@ -1223,28 +1273,46 @@ private fun SideNavigation(
     // contentOverlap=0（竖屏抽屉）时切口宽为 0，差集即整块矩形，抽屉整体走更实遮罩（整覆盖、无圆角边界）。
     // 侧边栏遮罩不透明度取用户可调值（经 LocalNavigationFrosted 下发），在内容区遮罩之上再叠一层令侧边栏更「厚」。
     val sidebarFrostedShape = remember(contentOverlap) { SidebarContentNotchShape(contentOverlap) }
-    // 磨砂遮罩不透明度随 frostedAlpha 缓动（进出毛玻璃时侧边栏磨砂淡入淡出，非瞬切）。
+    // 磨砂遮罩不透明度随 frostedAlpha 缓动（进出毛玻璃时侧边栏磨砂淡入淡出，非瞬切），在绘制期取值。
+    val sidebarScrimBase = MaterialTheme.colorScheme.background
     val sidebarFrostedModifier = if (frosted) {
         Modifier
             .clip(sidebarFrostedShape)
-            .background(
-                MaterialTheme.colorScheme.background.copy(
-                    alpha = frostedContext.sidebarScrimAlpha * frostedAlpha,
-                ),
-            )
+            .drawBehind {
+                drawRect(
+                    sidebarScrimBase.copy(
+                        alpha = frostedContext.sidebarScrimAlpha * frostedContext.alpha,
+                    ),
+                )
+            }
     } else {
         Modifier
     }
     // 侧边栏底色：非毛玻璃为不透明 surface，毛玻璃为透明；随 frostedAlpha 在两者间缓动，不透明度 = 1-alpha。
-    val sidebarSurfaceColor = MaterialTheme.colorScheme.surface.copy(alpha = 1f - frostedAlpha)
+    // 同样走绘制期：Surface 自身的 `color` 若吃逐帧值，整条侧边栏每帧重组。
+    // 必须排在 sidebarFrostedModifier **之后**，才能同时满足原有两条视觉约束：
+    // ① 落在 `.clip(sidebarFrostedShape)` 内部（否则底色会盖掉内容面板的圆角切口）；
+    // ② 画在磨砂遮罩之上（原实现中 caller modifier 的遮罩在 Surface 自身底色之下）。
+    // tonalElevation 同步固定：原式 `1.dp*(1-a)` 在 a>0 时本就不生效——Material3 仅当 `color == colorScheme.surface`
+    // 时才套用抬升色，而带 alpha 的底色不等于色板项。故 a==0 保留 1.dp、a>0 取 0.dp，与原行为逐态等价。
+    val sidebarSurfaceBase = MaterialTheme.colorScheme.surface
+    val sidebarSurfaceBackground = if (frosted) {
+        Modifier.drawBehind { drawRect(sidebarSurfaceBase.copy(alpha = 1f - frostedContext.alpha)) }
+    } else {
+        Modifier
+    }
     Surface(
         modifier = modifier
             .width(currentWidth)
             .fillMaxHeight()
             .then(sidebarFrostedModifier)
+            .then(sidebarSurfaceBackground)
             .then(backgroundTapModifier),
-        color = sidebarSurfaceColor,
-        tonalElevation = 1.dp * (1f - frostedAlpha),
+        color = if (frosted) Color.Transparent else sidebarSurfaceBase,
+        // 底色改走绘制期后显式复现 `contentColorFor(原底色)`：a==0 命中色板 surface → onSurface；
+        // a>0 时原底色带 alpha、色板无匹配项 → 回退 LocalContentColor。
+        contentColor = if (frosted) LocalContentColor.current else MaterialTheme.colorScheme.onSurface,
+        tonalElevation = if (frosted) 0.dp else 1.dp,
     ) {
         Column(
             modifier = Modifier
@@ -1442,7 +1510,7 @@ private fun SideNavigationActionSurface(
     // 明暗不会同屏出现，用户不会对比两态色相差异。明度判定沿用项目既有范式（见 ColorScheme.cardHighlightShadow）。
     // 毛玻璃态仍按 frostedAlpha 插值到半透明（保留磨砂通透 + 让下方侧边栏遮罩/模糊背景透过选中容器继续叠加，
     // 侧边栏遮罩拖拽条对选中项区域仍有效）；非毛玻璃态不透明。未选中项两态均透明。
-    val frostedAlpha = LocalNavigationFrosted.current.alpha
+    val frostedContext = LocalNavigationFrosted.current
     val isLightScheme = MaterialTheme.colorScheme.background.luminance() >= 0.5f
     // 在 primary（饱和/亮）与 primaryContainer（浅/中）两 token 间插值微调，让两态各落在「明显但不过头」的中间档：
     // - 浅色态：从饱和的 primary 往浅的 primaryContainer 挪 0.3，避免选中块过深。
@@ -1454,9 +1522,19 @@ private fun SideNavigationActionSurface(
     }
     val selectedContentColor =
         if (isLightScheme) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onPrimaryContainer
-    val selectedContainerColor = selectedContainerBase.copy(
-        alpha = 1f - (1f - NavigationFrostedSelectedContainerAlpha) * frostedAlpha,
-    )
+    // 逐帧的 frostedAlpha 在绘制期读取，且画在 Surface **内部**（受其 `.clip(shapes.large)` 约束，
+    // 与原 `color =` 的圆角一致）。若在组合期读，每个选中项都会在进出毛玻璃的 220ms 内每帧重组。
+    val selectedContainerBackground = if (selected) {
+        Modifier.drawBehind {
+            drawRect(
+                selectedContainerBase.copy(
+                    alpha = 1f - (1f - NavigationFrostedSelectedContainerAlpha) * frostedContext.alpha,
+                ),
+            )
+        }
+    } else {
+        Modifier
+    }
     Surface(
         onClick = onClick,
         enabled = enabled,
@@ -1468,11 +1546,7 @@ private fun SideNavigationActionSurface(
                 this.contentDescription = contentDescription
             },
         shape = MaterialTheme.shapes.large,
-        color = if (selected) {
-            selectedContainerColor
-        } else {
-            Color.Transparent
-        },
+        color = Color.Transparent,
         contentColor = if (selected) {
             selectedContentColor
         } else {
@@ -1480,7 +1554,7 @@ private fun SideNavigationActionSurface(
         },
     ) {
         Box(
-            modifier = Modifier.fillMaxSize(),
+            modifier = Modifier.fillMaxSize().then(selectedContainerBackground),
         ) {
             Box(
                 modifier = Modifier
@@ -1943,6 +2017,14 @@ private fun NavigationSingleLineText(
 private fun Modifier.navigationDisabledSemantics(item: YanamixNavigationItem): Modifier =
     if (item.enabled) this else semantics { disabled() }
 
+/**
+ * 在 [base] 之上叠加顶部内边距。
+ *
+ * **必须实现 `equals`/`hashCode`**：本对象作为实参传给页面内容的 composable lambda（`content(padding)`）。
+ * `PaddingValues` 被标注 `@Stable`，Compose 因此用 `equals` 判定「参数是否变化」来决定能否 skip；
+ * 若沿用默认的引用相等，每次重建都判为「变了」，页面内容树就**永远无法 skip**——导航壳 / 顶栏的任何
+ * 一次重组都会连带整页重组，与页面切换动画叠加即掉帧。
+ */
 private class TopAddedPaddingValues(
     private val base: PaddingValues,
     private val extraTop: Dp,
@@ -1958,6 +2040,11 @@ private class TopAddedPaddingValues(
 
     override fun calculateBottomPadding(): Dp =
         base.calculateBottomPadding()
+
+    override fun equals(other: Any?): Boolean =
+        other is TopAddedPaddingValues && other.base == base && other.extraTop == extraTop
+
+    override fun hashCode(): Int = 31 * base.hashCode() + extraTop.hashCode()
 }
 
 private fun YanamixNavigationItem.navigationContentDescription(): String =
