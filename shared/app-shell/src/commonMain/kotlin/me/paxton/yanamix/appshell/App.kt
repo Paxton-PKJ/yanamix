@@ -13,6 +13,8 @@ import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -2178,10 +2180,17 @@ private fun AppShell(
                                             // 这一档根本无法操作（已实测确认）。故只换目标页，来源页保持真实可点。
                                             // 未设 -Pyanamix.experiment.solidContent 时走真实内容，零影响。
                                             if (ContentExperiment.isSolid(pageScope)) {
+                                                // 整面可点即返回。必需：页面返回按钮（PageBackAction）本身就在页面内容里（ADR-0022），
+                                                // 内容一换成纯色就跟着消失；而点侧边栅同一标签只切指针、**不清栈**
+                                                // （见 AppNavigationState.navigateTo），于是栈顶这一页无路可退。
+                                                // 用整面点击而不是画个按钮：不引入额外 raster，不破坏「等尺寸纯色」。
                                                 Box(
                                                     Modifier
                                                         .fillMaxSize()
-                                                        .background(MaterialTheme.colorScheme.surfaceVariant),
+                                                        .background(MaterialTheme.colorScheme.surfaceVariant)
+                                                        .pointerInput(Unit) {
+                                                            detectTapGestures { nav.goBack() }
+                                                        },
                                                 )
                                             } else {
                                                 delegate.Content()
