@@ -614,6 +614,12 @@ private fun detailsPageBackdropUrl(detail: MediaDetail): String? =
         ?: detail.images.firstOrNull { it.kind == MediaImageKind.Primary }?.fullSizeUrl
 
 /**
+ * 透明占位槽：交给 [AsyncMediaImage] 的 loading / error 内容，使其在图片未就绪时**什么都不画**。
+ * 默认占位是不透明 `surfaceVariant`，在整窗毛玻璃态下会盖住毛玻璃底、进页时闪成一块纯色。
+ */
+private val TransparentImageSlot: @Composable () -> Unit = {}
+
+/**
  * Hero 底边渐变：钉在裁剪框上，不随背景 50% 视差。
  * 毛玻璃模式末端透明；纯色模式收到实心 background。
  */
@@ -684,6 +690,9 @@ private fun DetailsHeroBackdrop(
     val lightLogoUrl = detail.images.firstOrNull { it.kind == MediaImageKind.LogoLight }?.url
     val bgParallaxY = verticalParallaxScrollPx.coerceAtLeast(0f) * DetailsHeroVerticalParallaxFactor
     val gradientColor = MaterialTheme.colorScheme.background
+    // 毛玻璃态：hero 图未就绪时什么都不画，透出下方整窗毛玻璃底；纯色态保留默认不透明占位。
+    val heroPlaceholderSlot: (@Composable () -> Unit)? =
+        if (frostedPageBackgroundEnabled) TransparentImageSlot else null
 
     Box(modifier = modifier.clip(RectangleShape)) {
         // ── 背景层：封面 + 底边；50% 视差；毛玻璃时底边淡出 ──
@@ -710,11 +719,21 @@ private fun DetailsHeroBackdrop(
                         modifier = Modifier.fillMaxSize(),
                         contentScale = ContentScale.Crop,
                         placeholderLabel = null,
+                        // 毛玻璃态图片未就绪时不画任何底（见下方 else 分支的说明）。
+                        // AsyncMediaImage 的默认加载 / 错误占位是不透明 surfaceVariant，故必须显式换成空槽。
+                        loadingContent = heroPlaceholderSlot,
+                        errorContent = heroPlaceholderSlot,
                         // 详情页顶部大图：按源图原始分辨率解码，避免 resize 放大后 upscale 模糊。
                         fullSize = true,
                         onImageLoaded = onCoverImageLoaded ?: {},
                     )
-                } else {
+                } else if (!frostedPageBackgroundEnabled) {
+                    // 无背景图 URL 时铺不透明 surfaceVariant，与纯色页底衔接（恢复毛玻璃前行为）。
+                    //
+                    // 毛玻璃态下则整层不画：hero 之下就是导航壳铺满整窗的毛玻璃底，铺不透明底会把它盖住——
+                    // 进入详情页时观感即「上一页的毛玻璃底 → 突然一块纯色 → 图到了才换成本片背景」。
+                    // 与媒体库推荐区 hero 同一处理（见 LibraryScreen 的 opaquePlaceholder）；差别在于详情页
+                    // hero 没有翻页舞台、不存在需要被入场层遮挡的离场页，故无条件透明即可。
                     Box(
                         Modifier
                             .fillMaxSize()

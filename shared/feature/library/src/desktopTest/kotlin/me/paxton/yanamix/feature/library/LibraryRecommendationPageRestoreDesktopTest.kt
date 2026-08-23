@@ -102,7 +102,10 @@ class LibraryRecommendationPageRestoreDesktopTest {
         assertEquals(listOf(0), reportedIndexes, "首次进入应停在第 1 页")
 
         onNode(hasClickLabel("跳到第2页")).performClick()
-        waitUntil { reportedIndexes.last() == 1 }
+        // waitUntil 的超时是**真实时间**，而翻页过渡（420ms 虚拟时钟）要靠它推进时钟。
+        // 默认 1s 在多模块测试并发跑、机器负载高时会偶发超时（已实测），故显式放宽；
+        // 这只是测试等待上限，不是生产逻辑里的超时。
+        waitUntil(timeoutMillis = 30_000) { reportedIndexes.last() == 1 }
         onNodeWithContentDescription(items[1].title).assertExists()
 
         runOnIdle { libraryVisible = false }

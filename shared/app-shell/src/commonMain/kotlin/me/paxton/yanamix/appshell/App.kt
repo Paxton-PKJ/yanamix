@@ -49,6 +49,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.navigation3.runtime.NavEntry
 import androidx.navigation3.runtime.entryProvider
+import androidx.navigation3.ui.LocalNavAnimatedContentScope
 import androidx.navigation3.ui.NavDisplay
 import me.paxton.yanamix.appshell.di.platformFakeModule
 import me.paxton.yanamix.appshell.image.ImageLoadLoggingInterceptor
@@ -221,6 +222,8 @@ import me.paxton.yanamix.ui.foundation.theme.animateColorSchemeAsState
 import me.paxton.yanamix.ui.foundation.theme.resolveColorScheme
 import me.paxton.yanamix.ui.foundation.theme.seedColor
 import me.paxton.yanamix.ui.foundation.theme.spacingS
+import me.paxton.yanamix.ui.foundation.transition.PageTransitionRegistry
+import me.paxton.yanamix.ui.foundation.transition.Register
 import me.paxton.yanamix.videoplayer.api.MediaPlayerFactory
 import me.paxton.yanamix.videoplayer.backend.fake.FakeMediaPlayerFactory
 import org.koin.compose.KoinApplication
@@ -492,6 +495,13 @@ private fun AppShell(
     val tabTransition = updateTransition(targetState = activeTab, label = "tab-switch")
     val tabTransitionRunning = tabTransition.isRunning ||
         tabTransition.currentState != tabTransition.targetState
+    // 页面过渡动画登记表：整窗毛玻璃背景据此把换图推迟到过渡结束（两张全窗模糊图的 crossfade 与页面
+    // 滑动 / 淡入淡出同时跑会掉帧）。此处登记顶层标签淡入淡出；栈内横向滑动由各条目在 entryProvider 里
+    // 就地登记自身 enter/exit Transition（壳层拿不到 NavDisplay 内部那个 Transition）。
+    // 本函数体不读 registry.running——读它就会让整棵 App 每次过渡起止各重组一次，与要解决的问题自相矛盾；
+    // 只有真正需要它的背景层读。
+    val pageTransitions = remember { PageTransitionRegistry() }
+    pageTransitions.Register(tabTransitionRunning)
     val activeServer by nav.activeServer.collectAsState()
     val serverRepo = koinInject<ServerRepository>()
     val mediaRepo = koinInject<MediaRepository>()
@@ -1199,6 +1209,8 @@ private fun AppShell(
                 frostedSidebarScrimAlpha = frostedSidebarScrimAlpha,
                 // 背景模糊半径（外观设置，用户可调）。
                 frostedBackdropBlurDp = frostedBackdropBlurDp,
+                // 页面过渡动画进行中时背景层推迟换图（性能）：见 PageTransitionRegistry。
+                pageTransitions = pageTransitions,
                 sidebarServers = sidebarServers,
                 sidebarServersLoading = sidebarServersLoading,
                 sidebarServersError = sidebarServersError,
@@ -2125,6 +2137,16 @@ private fun AppShell(
                                     // （含 rememberSaveableStateHolderNavEntryDecorator 等状态保存装饰器），
                                     // 漏一个就静默丢掉既有行为；包装 entry 只加一层 Provider，风险最小。
                                     NavEntry<AppRoute>(delegate) {
+                                        // 本条目的栈内 enter/exit 过渡是否在跑，就地登记进壳层的页面过渡表：
+                                        // 整窗毛玻璃背景据此把换图推迟到滑动结束。Nav3 在每个条目内容外层
+                                        // 提供 LocalNavAnimatedContentScope，故这里读到的正是驱动本条目滑动的
+                                        // 那个 Transition——与顶层 tabTransition 同口径直接问真实动画状态，
+                                        // 不用 delay / 超时 / 轮询推测动画结束。
+                                        val entryTransition = LocalNavAnimatedContentScope.current.transition
+                                        pageTransitions.Register(
+                                            entryTransition.isRunning ||
+                                                entryTransition.currentState != entryTransition.targetState,
+                                        )
                                         // 本次访问令牌：图片日志树的硬边界（ADR-0048 决策 24）。
                                         // remember 无 key，故它随本条目的组合实例存活；条目出栈再入栈
                                         // 会重新组合 → 新令牌 → 新一批图片另开一棵日志树，而不是追加进

@@ -14,6 +14,13 @@ enum class ImagePreloadRole {
     HorizontalSpeculative,
     VerticalSpeculative,
     RecommendationSpeculative,
+
+    /**
+     * 场景背景图交接：不是投机预热，而是「换图前必须先就绪」的前置条件
+     * （见 [me.paxton.yanamix.ui.foundation.image.rememberSettledImageSource] 的调用点）。
+     * 请求本身与其他角色同路径，角色只用于日志归因。
+     */
+    SceneBackdropHandoff,
 }
 
 data class ImagePreloadRequest(

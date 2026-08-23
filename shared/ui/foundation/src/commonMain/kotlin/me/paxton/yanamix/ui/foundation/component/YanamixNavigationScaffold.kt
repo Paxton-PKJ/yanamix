@@ -122,7 +122,11 @@ import coil3.Image
 import me.paxton.yanamix.ui.foundation.i18n.localizedAppText
 import me.paxton.yanamix.ui.foundation.image.AsyncMediaImage
 import me.paxton.yanamix.ui.foundation.image.FrostedBackdropSampler
+import me.paxton.yanamix.ui.foundation.image.ImagePreloadRequest
+import me.paxton.yanamix.ui.foundation.image.ImagePreloadRole
 import me.paxton.yanamix.ui.foundation.image.ImageTransitionPolicy
+import me.paxton.yanamix.ui.foundation.image.rememberImagePreloadExecutor
+import me.paxton.yanamix.ui.foundation.image.rememberSettledImageSource
 import me.paxton.yanamix.ui.foundation.theme.FrostedPageBackground
 import me.paxton.yanamix.ui.foundation.theme.LocalFrostedPageBackground
 import me.paxton.yanamix.ui.foundation.theme.PageForegroundTransitionMillis
@@ -131,6 +135,7 @@ import me.paxton.yanamix.ui.foundation.theme.rememberAnimatedBackdropColor
 import me.paxton.yanamix.ui.foundation.theme.spacingL
 import me.paxton.yanamix.ui.foundation.theme.spacingM
 import me.paxton.yanamix.ui.foundation.theme.spacingS
+import me.paxton.yanamix.ui.foundation.transition.PageTransitionRegistry
 import sh.calvin.reorderable.ReorderableItem
 import sh.calvin.reorderable.rememberReorderableLazyListState
 import kotlin.math.roundToInt
@@ -318,6 +323,12 @@ fun YanamixNavigationScaffold(
     frostedSidebarScrimAlpha: Float = DefaultNavigationFrostedSidebarExtraScrimAlpha,
     // 毛玻璃背景模糊半径（dp），用户可调。
     frostedBackdropBlurDp: Float = 48f,
+    /**
+     * 页面过渡动画登记表。非空时整窗毛玻璃背景把换图推迟到页面过渡动画结束——两张全窗模糊图的 crossfade
+     * 与页面滑动 / 淡入淡出同时跑会掉帧。仅背景层读取该状态（读它就会重组，故不上提到本函数体）。
+     * 为 null（预览 / 未接线调用点）时不做该推迟，行为与接线前一致。
+     */
+    pageTransitions: PageTransitionRegistry? = null,
     sidebarServers: List<YanamixNavigationServerItem> = emptyList(),
     sidebarServersLoading: Boolean = false,
     sidebarServersError: String? = null,
@@ -499,6 +510,7 @@ fun YanamixNavigationScaffold(
             NavigationFrostedBackdrop(
                 imageUrl = frostedBackdropUrl ?: lastFrostedUrl,
                 blurDp = frostedBackdropBlurDp,
+                pageTransitions = pageTransitions,
                 onBackdropSampled = { url, image -> backdropSample = url to image },
                 modifier = Modifier.fillMaxSize().graphicsLayer { alpha = frostedAlpha },
             )
@@ -824,10 +836,31 @@ fun YanamixNavigationScaffold(
 private fun NavigationFrostedBackdrop(
     imageUrl: String?,
     blurDp: Float,
+    pageTransitions: PageTransitionRegistry?,
     onBackdropSampled: (String, Image) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val scrimColor = MaterialTheme.colorScheme.background
+    // 换图前先把新图源热到内存缓存，且等页面过渡动画结束，再推进 Crossfade 目标（见 rememberSettledImageSource）。
+    // 不预热时：Crossfade 按时间推进，旧图立即开始淡出，而新层还没有像素、画的是不透明占位，
+    // 于是媒体库↔详情、跨服务器媒体库互切时中段退化成纯色，等图到了才跳成新背景——即用户报的
+    // 「先变实色背景再换成对应页面的毛玻璃背景」。热好再切，两个槽位都能立刻出像素，是真正的图对图过渡。
+    // 不等过渡结束时：这段两张全窗模糊图的 crossfade 会与页面滑动 / 淡入淡出同时跑，掉帧。
+    // 只在本层读 pageTransitions.running：读它就会重组，放在导航壳顶部会让整棵壳每次过渡起止各重组一次。
+    // fullSize = true 与下方显示层同口径，故预热命中的正是显示层要用的那条内存缓存键。
+    val preloadExecutor = rememberImagePreloadExecutor()
+    val settledImageUrl = rememberSettledImageSource(
+        url = imageUrl,
+        deferAdvance = pageTransitions?.running == true,
+    ) { url ->
+        preloadExecutor.execute(
+            ImagePreloadRequest(
+                url = url,
+                fullSize = true,
+                role = ImagePreloadRole.SceneBackdropHandoff,
+            ),
+        )
+    }
     Box(
         modifier = modifier
             .fillMaxSize()
@@ -835,7 +868,7 @@ private fun NavigationFrostedBackdrop(
             .clip(RectangleShape),
     ) {
         Crossfade(
-            targetState = imageUrl,
+            targetState = settledImageUrl,
             animationSpec = tween(durationMillis = SceneThemeTransitionMillis),
             label = "navigationFrostedBackdrop",
             modifier = Modifier.fillMaxSize(),

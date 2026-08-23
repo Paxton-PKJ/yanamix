@@ -1279,6 +1279,7 @@ private fun RecommendationPager(
                             progress = placement.progress,
                             pageWidthPx = pageWidthPx,
                             loadImages = placement.index in imageLoadIndexes,
+                            frostedPageBackgroundEnabled = frostedPageBackgroundEnabled,
                             onPrimaryImageTerminal = { markPrimaryTerminal(placement.index) },
                             onPrimaryImageLoaded = if (onCurrentPagePrimaryLoaded != null) {
                                 { image -> onPrimaryImageLoaded(placement.index, image) }
@@ -1389,6 +1390,7 @@ private fun RecommendationStageBackgroundLayer(
     progress: Float,
     pageWidthPx: Float,
     loadImages: Boolean,
+    frostedPageBackgroundEnabled: Boolean,
     onPrimaryImageTerminal: () -> Unit,
     onPrimaryImageLoaded: ((Image) -> Unit)? = null,
 ) {
@@ -1398,6 +1400,17 @@ private fun RecommendationStageBackgroundLayer(
     } else {
         RecommendationRevealBounds(leftFraction = 0f, rightFraction = 1f)
     }
+    // 图片未就绪时占位底是否必须不透明。
+    //
+    // 只有**入场层**需要：它要盖住下层离场页，以及离场页视差左移在右侧露出的容器缝——这正是 §四
+    // 「reveal(p) ≥ imageShift(p) ⇒ 无穿帮」不变量的前提（入场层透明会退回旧实现那种「上一页仍占大部分
+    // + 右侧露缝 + 闪现铺满」）。静止页与离场层下方没有需要遮挡的东西。
+    //
+    // 故毛玻璃开启时，静止页与离场层改用透明占位：其下方就是导航壳铺满整窗的毛玻璃底，图片未就绪时
+    // 直接透出，切库 / 切服务器不再闪一块纯色 surfaceVariant。毛玻璃关闭时页面自绘纯色 background，
+    // 占位与之同色本就不突兀，保持原行为不变。
+    val opaquePlaceholder =
+        !frostedPageBackgroundEnabled || role == RecommendationStageRole.Incoming
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -1422,6 +1435,7 @@ private fun RecommendationStageBackgroundLayer(
         RecommendationPageBackground(
             media = media,
             loadImages = loadImages,
+            opaquePlaceholder = opaquePlaceholder,
             onPrimaryImageTerminal = onPrimaryImageTerminal,
             onPrimaryImageLoaded = onPrimaryImageLoaded,
         )
@@ -1525,6 +1539,8 @@ private fun Modifier.recommendationHeroBottomFadeModifier(): Modifier =
 private fun RecommendationPageBackground(
     media: MediaItem,
     loadImages: Boolean,
+    /** 见 [RecommendationStageBackgroundLayer] 内的同名说明：仅入场层与纯色页需要不透明占位底。 */
+    opaquePlaceholder: Boolean,
     onPrimaryImageTerminal: () -> Unit,
     onPrimaryImageLoaded: ((Image) -> Unit)?,
 ) {
@@ -1534,15 +1550,27 @@ private fun RecommendationPageBackground(
     val thumbUrl = media.images.firstOrNull { it.kind == MediaImageKind.Thumbnail }?.fullSizeUrl
     val primaryUrl = media.images.firstOrNull { it.kind == MediaImageKind.Primary }?.fullSizeUrl
 
-    // 不透明占位底：页背景恒为不透明 surfaceVariant（与 AsyncMediaImage 内部 ImagePlaceholder 同色），
-    // 亮色模式下即「浅色占位」。图片未加载 / 未允许加载 / 成功后 alpha 由 0 淡入期间，避免入场层半透明
-    // 而透出下层旧页或翻页容器的半透明黑（Color.Black 0.85），并覆盖离场页视差左移在右侧露出的容器缝——
-    // 使「reveal(p) ≥ imageShift(p) ⇒ 无穿帮」不变量在入场层图片未就绪时也成立（§四 无缝切换此前提原本依赖
+    // 不透明占位底（[opaquePlaceholder] 为真时）：页背景铺不透明 surfaceVariant（与 AsyncMediaImage 内部
+    // ImagePlaceholder 同色），亮色模式下即「浅色占位」。图片未加载 / 未允许加载 / 成功后 alpha 由 0 淡入
+    // 期间，避免入场层半透明而透出下层旧页，并覆盖离场页视差左移在右侧露出的容器缝——使
+    // 「reveal(p) ≥ imageShift(p) ⇒ 无穿帮」不变量在入场层图片未就绪时也成立（§四 无缝切换此前提原本依赖
     // 入场层不透明，旧实现未保证，故出现「上一页仍占大部分 + 右侧纯深色 + 闪现铺满」）。
+    //
+    // 为假时（毛玻璃态的静止页 / 离场层）整层不画底：外层不铺 surfaceVariant，内层图片的加载 / 错误占位
+    // 也换成空槽——AsyncMediaImage 默认占位同样是不透明 surfaceVariant，只改外层会被它盖住，等于没改。
     // 底边渐变见 [RecommendationHeroEdgeGradient]（固定层，不随纵向视差位移）。
-    Box(modifier = Modifier
-        .fillMaxSize()
-        .background(MaterialTheme.colorScheme.surfaceVariant)) {
+    val imageSlot: (@Composable () -> Unit)? = if (opaquePlaceholder) null else TransparentImageSlot
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .then(
+                if (opaquePlaceholder) {
+                    Modifier.background(MaterialTheme.colorScheme.surfaceVariant)
+                } else {
+                    Modifier
+                },
+            ),
+    ) {
         if (loadImages && backdropUrl == null && thumbUrl == null && primaryUrl == null) {
             // 无任何背景图 URL：仍把 primary 标记为终态，避免可见资源就绪门控永远挂起（§二 安全降级 / §八）。
             LaunchedEffect(media.ref) { onPrimaryImageTerminal() }
@@ -1553,6 +1581,7 @@ private fun RecommendationPageBackground(
                 url = backdropUrl,
                 contentDescription = media.title,
                 blurred = false,
+                imageSlot = imageSlot,
                 onPrimaryImageTerminal = onPrimaryImageTerminal,
                 onPrimaryImageLoaded = onPrimaryImageLoaded,
             )
@@ -1560,6 +1589,7 @@ private fun RecommendationPageBackground(
                 url = thumbUrl,
                 contentDescription = media.title,
                 blurred = false,
+                imageSlot = imageSlot,
                 onPrimaryImageTerminal = onPrimaryImageTerminal,
                 onPrimaryImageLoaded = onPrimaryImageLoaded,
             )
@@ -1568,6 +1598,7 @@ private fun RecommendationPageBackground(
                     url = primaryUrl,
                     contentDescription = "",
                     blurred = true,
+                    imageSlot = imageSlot,
                     onPrimaryImageTerminal = onPrimaryImageTerminal,
                     onPrimaryImageLoaded = onPrimaryImageLoaded,
                 )
@@ -1579,6 +1610,8 @@ private fun RecommendationPageBackground(
                         .fillMaxSize(0.4f),
                     contentScale = ContentScale.Fit,
                     placeholderLabel = null,
+                    loadingContent = imageSlot,
+                    errorContent = imageSlot,
                     transitionPolicy = ImageTransitionPolicy.PendingWhenVisible,
                     fullSize = true,
                 )
@@ -1587,11 +1620,19 @@ private fun RecommendationPageBackground(
     }
 }
 
+/**
+ * 透明占位槽：交给 [AsyncMediaImage] 的 loading / error 内容，使其在图片未就绪时**什么都不画**。
+ * 默认占位是不透明 `surfaceVariant`，在整窗毛玻璃态下会盖住毛玻璃底、切库时闪成一块纯色。
+ */
+private val TransparentImageSlot: @Composable () -> Unit = {}
+
 @Composable
 private fun RecommendationBackdropImage(
     url: String,
     contentDescription: String,
     blurred: Boolean,
+    /** 非空时替换 [AsyncMediaImage] 的默认不透明占位；为 null 保留默认占位。 */
+    imageSlot: (@Composable () -> Unit)?,
     onPrimaryImageTerminal: () -> Unit,
     onPrimaryImageLoaded: ((Image) -> Unit)?,
 ) {
@@ -1603,6 +1644,8 @@ private fun RecommendationBackdropImage(
             .then(if (blurred) Modifier.blur(32.dp) else Modifier),
         contentScale = ContentScale.Crop,
         placeholderLabel = null,
+        loadingContent = imageSlot,
+        errorContent = imageSlot,
         transitionPolicy = ImageTransitionPolicy.PendingWhenVisible,
         fullSize = true,
         // 仅在真正成功或重试彻底失败时标终态；瞬时错误交由 FailedImageRegistry 重试，不提前放行门控（§三/§八）。
