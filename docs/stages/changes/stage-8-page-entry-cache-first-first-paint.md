@@ -194,7 +194,8 @@ Option 3 追加 `app-shell/navigation/AppNavigationState.kt` + `AppNavigationSta
 - [x] 三处进页面 spinner 加 `visibilityDelay = 150ms`（沿用 `ServerManagementScreen` 既有约定与同一数值）
 - [ ] 更新 Stage Plan（`docs/stages/stage-8-ui-navigation-plan.md`）Revision History
 - [ ] 更新 `docs/current-status.md`
-- [ ] **真机验收**：进入媒体库 / 分区浏览时缓存命中不再闪转圈；陈旧数据在后台刷新完成后就地更新
+- [x] **真机验收（2026-08-24，用户确认通过）**：进入媒体库 / 分区浏览时缓存命中不再闪转圈；
+      陈旧数据在后台刷新完成后就地更新（不闪、不转圈）。⇒ **主诉那句话的两半在这两个页面上都成立了。**
 - [ ] ③ 折入项**尚未做**：媒体库页 `load()` 的 `watchHistory` 仍在首屏关键路径首位，
       且任一步失败仍整页 `Error`（丢掉已命中缓存的分区）。见下方「已知未覆盖」
 - [ ] 单独登记选项 (b)「条目仓库 + 客户端排序/截取」，勿与本提案混做
@@ -235,7 +236,9 @@ Option 3 追加 `app-shell/navigation/AppNavigationState.kt` + `AppNavigationSta
   使任何依赖投递的测试假绿）。
 - **既有失败** — `AppNavigationStateTest.entryHolderScopeCancelledOnPopAndRecreatedFresh`
   （编码 `db313377` 之前的旧契约），本轮未碰 `AppNavigationState`。
-- **未做** — 真机验收（见 Follow-up）。
+- **✅ Passed — 真机验收（2026-08-24，用户确认）**：缓存命中进页面不再闪转圈；
+  停留在页面上时陈旧数据在后台刷新完成后就地更新。这两条正是主诉「先显示本地已有内容，
+  再在刷新完成后更新页面」的两半，在媒体库页与分区浏览页上均已成立。
 
 ### 已知未覆盖（本轮**没有**解决的部分）
 
