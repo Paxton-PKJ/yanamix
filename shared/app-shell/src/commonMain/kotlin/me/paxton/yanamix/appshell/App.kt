@@ -502,8 +502,9 @@ private fun AppShell(
     // 页面过渡动画登记表：整窗毛玻璃背景据此把换图推迟到过渡结束（两张全窗模糊图的 crossfade 与页面
     // 滑动 / 淡入淡出同时跑会掉帧）。此处登记顶层标签淡入淡出；栈内横向滑动由各条目在 entryProvider 里
     // 就地登记自身 enter/exit Transition（壳层拿不到 NavDisplay 内部那个 Transition）。
-    // 本函数体不读 registry.running——读它就会让整棵 App 每次过渡起止各重组一次，与要解决的问题自相矛盾；
-    // 只有真正需要它的背景层读。
+    // 本函数体只在主题目标门控一处读 registry（running + registrationEpoch，见下方 targetFor 调用）：
+    // 读它会让整棵 App 在每次过渡起止各重组一次，这笔开销只为门控值得——换掉的是整段滑动里
+    // 每帧 47 个色板字段 × 两棵 live 页面树的重组。其余消费方（背景层）一律就近自己读，不上提到此处。
     val pageTransitions = remember { PageTransitionRegistry() }
     pageTransitions.Register(tabTransitionRunning)
     val activeServer by nav.activeServer.collectAsState()
@@ -702,8 +703,16 @@ private fun AppShell(
         //
         // 仍显式或上 tabTransitionRunning，而不是只读 registry：registry 经 DisposableEffect 登记，
         // 比组合晚一帧；标签互切时目标色与切换同帧变化（activeTab 一变，currentSceneDynamicEnabled 随之
-        // 变化并清 sceneSeed），差这一帧就会先提交新目标、动画照跑，门控失效。栈内滑动无此风险
-        // （新页要等数据 + 取色才上报 seed，早已过了首帧），故只靠 registry 即可。
+        // 变化并清 sceneSeed），差这一帧就会先提交新目标、动画照跑，门控失效。
+        //
+        // ADR-0033 v1.8：栈内滑动同样有这一帧空档，此前误判为「无此风险」。理由曾是「新页要等数据 +
+        // 取色才上报 seed，早已过了首帧」——但那只覆盖「新种子到来」这一种目标变化，漏掉了另一种：
+        // 上方 LaunchedEffect(currentRoute, currentSceneDynamicEnabled) 离开场景页时清空 sceneSeed，
+        // 它不等任何数据，就落在这一帧空档里。真机实测该漏洞使「媒体库 → 分区浏览」100% 掉帧
+        // （见 docs/fix-reports/stage-8-page-transition-jank-ledger.md）。故补传 route + registrationEpoch，
+        // 由协调器判定 running 是否已权威。
+        route = currentRoute,
+        registrationEpoch = pageTransitions.registrationEpoch,
         transitionRunning = tabTransitionRunning || pageTransitions.running,
     )
     // 临时性能实验探针（缺陷 ④ 单变量 A/B/C），未设 -Dyanamix.experiment.blurDp 时完全不启动。用完必须删除。
