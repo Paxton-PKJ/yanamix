@@ -70,6 +70,15 @@ internal fun PageTransitionFrameProbe(
     frostedPageBackgroundEnabled: Boolean,
     libraryCoverColorEnabled: Boolean,
     detailCoverColorEnabled: Boolean,
+    /**
+     * 媒体图片尺寸档位（`MediaImageQuality`，2× / 1.5× / 1× 显示框，ADR-0030 v1.11）。
+     *
+     * 为什么也必须记：它直接决定每张图的纹理面积，而纹理面积是 C2 的成因之一。
+     * 2026-08-24 的档位对照轮里因为没记它，只能从「中途去了媒体库设置页」的路由痕迹推断分界，
+     * 却无法知道用户切到了哪一档——而结论强度恰好取决于是 2×→1× 还是 2×→1.5×。
+     * **这是同一类疏漏的第三次**（前两次是三个外观开关、hero 图源分支），故一并补上。
+     */
+    mediaImageQualityLabel: String,
 ) {
     // 任一实验开启即采样。必须列全所有实验开关：某一档只传它自己的属性时，若这里漏了它，
     // 那一轮探针根本不启动（`solidContent` 曾因此需要额外传一个假 blur 覆盖）。
@@ -77,6 +86,7 @@ internal fun PageTransitionFrameProbe(
     BlurExperiment.reportNote("毛玻璃", if (frostedPageBackgroundEnabled) "开" else "关")
     BlurExperiment.reportNote("媒体库取色", if (libraryCoverColorEnabled) "开" else "关")
     BlurExperiment.reportNote("详情取色", if (detailCoverColorEnabled) "开" else "关")
+    BlurExperiment.reportNote("图片档位", mediaImageQualityLabel)
     val running = pageTransitions.running
     val label = rememberUpdatedState(routeLabel)
     // 「上一个稳定路由」：只在没有过渡在跑时更新，故过渡期间它恒为**来源页**。

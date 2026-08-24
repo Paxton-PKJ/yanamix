@@ -600,6 +600,9 @@ private fun AppShell(
     val frostedSidebarScrimAlpha by settingsRepository.frostedSidebarScrimAlpha.collectAsState()
     // 背景模糊半径（外观设置，仅毛玻璃开启时生效）：用户可调模糊强度，下发导航壳。
     val frostedBackdropBlurDp by settingsRepository.frostedBackdropBlurDp.collectAsState()
+    // 媒体图片尺寸档位：仅供临时性能探针标注样本（决定每张图的纹理面积，是 C2 成因之一）。
+    // 该档位的生效路径在下方 LaunchedEffect（切档清缓存），本处只读不改行为。用完随探针一起删除。
+    val mediaImageQuality by settingsRepository.mediaImageQuality.collectAsState()
     // 聚合模式全局开关（ADR-0042）：驱动聚合历史顶层入口显隐，及关闭时清空其独立回退栈。
     val aggregationEnabled by settingsRepository.aggregationEnabled.collectAsState()
     // 全局种子色（ADR-0031 §2.6 色源二选一）：与 ResolvedYanamixTheme 同算法，保持单一事实源逻辑一致。
@@ -724,6 +727,8 @@ private fun AppShell(
         frostedPageBackgroundEnabled = frostedPageBackgroundEnabled,
         libraryCoverColorEnabled = libraryDynamicThemeEnabled,
         detailCoverColorEnabled = detailDynamicThemeEnabled,
+        // 图片尺寸档位同理：它决定每张图的纹理面积，是 C2 的成因之一（见探针该参数的说明）。
+        mediaImageQualityLabel = mediaImageQuality.name,
     )
     val sceneTarget: ColorScheme = resolveColorScheme(
         mode = committedSceneThemeTarget.themeMode,
