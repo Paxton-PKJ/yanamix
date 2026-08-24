@@ -58,10 +58,24 @@ internal fun PageTransitionFrameProbe(
     pageTransitions: PageTransitionRegistry,
     appLogger: AppLogger?,
     routeLabel: String,
+    /**
+     * 外观设置里三个影响过渡成本的开关，逐条记进样本。
+     *
+     * 为什么必需：这三个开关任一被切换后，同一台机器同一条路径的数据会落在完全不同的量级上，
+     * 而日志里此前只有 blur 档位。2026-08-24 那轮真机数据正因此**无法归因**——两批样本之间
+     * 边界清楚（中途去了外观设置页），但没有任何字段能说明哪一批开着取色。
+     * 与 `hero图源` 分支注记同一个理由：**只在特定数据/配置下才成立的结论，必须让样本自带标注**。
+     */
+    frostedPageBackgroundEnabled: Boolean,
+    libraryCoverColorEnabled: Boolean,
+    detailCoverColorEnabled: Boolean,
 ) {
     // 任一实验开启即采样。必须包含 `solidContent`：第 3 步的跑法是「blur 保持生产值 + 换纯色内容」，
     // 若只看 BlurExperiment.active，那一轮探针不会启动。
     if (!BlurExperiment.active && !ContentExperiment.enabled) return
+    BlurExperiment.reportNote("毛玻璃", if (frostedPageBackgroundEnabled) "开" else "关")
+    BlurExperiment.reportNote("媒体库取色", if (libraryCoverColorEnabled) "开" else "关")
+    BlurExperiment.reportNote("详情取色", if (detailCoverColorEnabled) "开" else "关")
     val running = pageTransitions.running
     val label = rememberUpdatedState(routeLabel)
     // 「上一个稳定路由」：只在没有过渡在跑时更新，故过渡期间它恒为**来源页**。
@@ -100,6 +114,12 @@ internal fun PageTransitionFrameProbe(
         preAnimationFrameNanos.value = System.nanoTime() - frameStart
     }
 
+    // 同一条路径「第几次」走：首次进入某页要付冷数据 + 网络 + 首次解码 + 首次组合的代价，与热态完全
+    // 不是一个量级（2026-08-24 实测：首次进入分区浏览 47.44ms/5 帧，随后各次 7.8–13.2ms/29–48 帧）。
+    // 归档的七档 blur 实验没有区分这两者，各档拿到多少次冷进入不受控，档间比较因此可疑。
+    // 记进样本后，分析时可直接按次序剔除冷样本。
+    val visitCounts = remember { mutableMapOf<String, Int>() }
+
     LaunchedEffect(running) {
         if (!running) return@LaunchedEffect
         val from = routePair[0]
@@ -114,6 +134,9 @@ internal fun PageTransitionFrameProbe(
                 previous = now
             }
         } finally {
+            val pair = "$from->${label.value}"
+            val visit = (visitCounts[pair] ?: 0) + 1
+            visitCounts[pair] = visit
             report(
                 intervals = intervals,
                 appLogger = appLogger,
@@ -122,6 +145,7 @@ internal fun PageTransitionFrameProbe(
                 windowWidth = windowSize.width,
                 windowHeight = windowSize.height,
                 preAnimationFrameNanos = preAnimationFrameNanos.value,
+                visit = visit,
             )
         }
     }
@@ -135,6 +159,7 @@ private fun report(
     windowWidth: Int,
     windowHeight: Int,
     preAnimationFrameNanos: Long?,
+    visit: Int,
 ) {
     if (intervals.size < MinSamplesToReport) return
     val sorted = intervals.sorted()
@@ -142,6 +167,7 @@ private fun report(
         append("blur[").append(BlurExperiment.describe()).append("]")
         if (ContentExperiment.enabled) append(" 纯色内容=").append(ContentExperiment.describe())
         append(" 路由=").append(fromRoute).append("->").append(toRoute)
+        append(" 第").append(visit).append("次")
         append(" 窗口=").append(windowWidth).append("x").append(windowHeight)
         // 启动前长帧（缺陷 C）与动画期帧间隔（缺陷 B）分开列，避免再次互相解释。
         append(" 启动前长帧ms=").append(preAnimationFrameNanos?.ms() ?: "n/a")

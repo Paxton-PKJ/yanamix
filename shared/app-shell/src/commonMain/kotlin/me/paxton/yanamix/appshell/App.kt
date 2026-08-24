@@ -720,6 +720,10 @@ private fun AppShell(
         pageTransitions = pageTransitions,
         appLogger = appLogger,
         routeLabel = currentRoute::class.simpleName ?: "unknown",
+        // 三个开关逐条记进样本：否则中途改设置后两批数据无法归因（2026-08-24 那轮正因此作废）。
+        frostedPageBackgroundEnabled = frostedPageBackgroundEnabled,
+        libraryCoverColorEnabled = libraryDynamicThemeEnabled,
+        detailCoverColorEnabled = detailDynamicThemeEnabled,
     )
     val sceneTarget: ColorScheme = resolveColorScheme(
         mode = committedSceneThemeTarget.themeMode,
