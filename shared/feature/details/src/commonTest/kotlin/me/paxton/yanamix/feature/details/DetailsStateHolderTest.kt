@@ -58,6 +58,29 @@ class DetailsStateHolderTest {
     private val seriesRef = MediaRef(serverId, MediaId("series-1"))
 
     @Test
+    fun seriesFirstLoadResolvesResumeTargetFromTheDetailItAlreadyHas() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val scope = TestScope(dispatcher)
+        val detail = seriesDetail(
+            seasons = listOf(season(1)),
+            episodes = listOf(
+                episode("e1", 1, 1, WatchStatus.Watched),
+                episode("e2", 1, 2, WatchStatus.InProgress, lastPlayed = "2026-03-01T00:00:00Z"),
+            ),
+        )
+        val resolveTarget = FakeResolvePlaybackTargetUseCase("e2", detail.ref)
+        val holder = holder(scope, detail, targetEpisodeId = "e2", resolveTargetUseCase = resolveTarget)
+
+        scope.advanceUntilIdle()
+
+        val content = assertIs<DetailsUiState.Content>(holder.state.value)
+        assertEquals(MediaRef(serverId, MediaId("e2")), content.playbackTargetRef)
+        // 首屏必须用手里那份 detail 算续播目标。走 fetching 重载即意味着又整拉了一份详情——
+        // details 是实时端点、无缓存，剧集一次 3 个串行 HTTP，首屏延迟直接翻倍。
+        assertEquals(0, resolveTarget.fetchingResolveCount)
+    }
+
+    @Test
     fun defaultSeasonIsTheSeasonOfTheResumeTarget() = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
         val scope = TestScope(dispatcher)
@@ -591,10 +614,12 @@ class DetailsStateHolderTest {
         requestedPlaybackTargetRef: MediaRef? = null,
         trackRepo: TrackSelectionRepository = RecordingTrackSelectionRepository(),
         mediaUserDataUseCase: MediaUserDataUseCase = RecordingMediaUserDataUseCase(),
+        resolveTargetUseCase: FakeResolvePlaybackTargetUseCase =
+            FakeResolvePlaybackTargetUseCase(targetEpisodeId, detail.ref),
     ): DetailsStateHolder = DetailsStateHolder(
         mediaRepo = FakeMediaRepository(detail),
         playbackUseCase = playbackUseCase,
-        resolvePlaybackTargetUseCase = FakeResolvePlaybackTargetUseCase(targetEpisodeId, detail.ref),
+        resolvePlaybackTargetUseCase = resolveTargetUseCase,
         trackSelectionRepository = trackRepo,
         mediaUserDataUseCase = mediaUserDataUseCase,
         dataChangeBus = TestDataChangeBus(),
@@ -659,9 +684,18 @@ class DetailsStateHolderTest {
         private val targetEpisodeId: String?,
         private val selfRef: MediaRef,
     ) : ResolvePlaybackTargetUseCase {
-        override suspend fun resolve(ref: MediaRef): DomainResult<MediaRef> = DomainResult.Success(
-            targetEpisodeId?.let { MediaRef(ref.serverId, MediaId(it)) } ?: selfRef,
-        )
+        /** 详情页现在只走纯函数重载；此计数用于钉住「首屏不再为算续播目标重拉详情」。 */
+        var fetchingResolveCount: Int = 0
+
+        override suspend fun resolve(ref: MediaRef): DomainResult<MediaRef> {
+            fetchingResolveCount++
+            return DomainResult.Success(target(ref))
+        }
+
+        override fun resolve(detail: MediaDetail, seriesRef: MediaRef): MediaRef = target(seriesRef)
+
+        private fun target(ref: MediaRef): MediaRef =
+            targetEpisodeId?.let { MediaRef(ref.serverId, MediaId(it)) } ?: selfRef
     }
 
     private class FakePlaybackUseCase(

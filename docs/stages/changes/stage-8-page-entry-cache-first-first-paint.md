@@ -1,0 +1,196 @@
+# Stage Change Proposal: 首屏 cache-first ——「先显示本地已有内容，刷新完成后更新」
+
+- 日期：2026-08-24
+- 分支：`perf/page-transition-jank`
+- 变更等级：**大变更**（跨 4+ feature 模块的 UiState 模型 + 仓储返回契约）
+- 调查依据：`docs/fix-reports/stage-8-page-entry-loading-state-investigation.md`（五层根因、行号证据）
+- 状态：**待用户确认 Decision 一节的选项，确认前不动码**
+
+---
+
+## Problem
+
+用户主诉（2026-08-24）：
+
+> 为什么即使本地已经存在页面资源的缓存内容了进入页面还是需要显示加载态，比如媒体库页面 /
+> 媒体库详情页面 / 媒体详情页面，即使需要回源，也应该是先显示本地已有内容，再在刷新完成后更新页面吧
+
+这个预期**本来就是既定决策**（ADR-0043 §2「重读期间保留旧内容不闪 Loading」、ADR-0041 §4.5、
+`.trellis/spec/backend/network-retry-cache-governance.md` §4「Default stale snapshot → Return stale
+value and launch one background refresh」）。但该契约只接到了**手动刷新**与**可见性重读**两条路径，
+从未接到**首次进入**路径。有三处结构性障碍使它在今天无法表达：
+
+1. **类型层表达不了「有内容 + 正在加载」。** 四个页面的 `Loading` 都是不带载荷的 `data object`
+   （`LibraryUiState.kt:19-29`、`LibraryBrowserUiState.kt:36`、`DetailsUiState.kt:24-26`、
+   `LibraryBrowserUiState.kt:41-52`），缓存内容无处安放。唯一通道 `Content.isRefreshing` 只由
+   `forceRefresh()` 点亮，而首次加载时手里没有 `Content` 可 `copy`。
+   UI 侧也只看标记不看数据（`LibraryBrowserScreen.kt:254-257`）。
+
+2. **仓储层拿不到 freshness，且后台刷新结果永不回传。** `MediaRepository` 全是
+   `suspend fun → DomainResult<T>`、零 `Flow`；`cachedLoad`（`CachingMediaRepository.kt:318-351`）
+   单值返回，`launchBackgroundRefresh`（`:397-450`）的结果只写 SQLite。
+   ⇒ **主诉后半句「刷新完成后更新页面」目前根本不存在**：页面会一直显示陈旧数据直到下次重进。
+   ADR-0045 §2 曾明文要求 `Miss` / `Hit(value, freshness)` / `Corrupt(reason)`
+   （`docs/adr/0045-...md:31`），**从未落地**——`readCached` 至今返回裸 `T?`，
+   `null` 同时表示 miss 与 corrupt。**故本项是补既有 ADR 的欠账，不是新增架构。**
+
+3. **子页 Holder 出栈即销毁 ⇒ 每次进入都是「首次加载」。** `disposeEntry` 在 pop 后 400ms 执行
+   （`AppNavigationState.kt:262-265`）。该处注释已自陈团队撞过这个坑：
+   「立即释放会导致正在滑出的页面 Holder 被销毁，状态变回 Loading，用户看到"正在加载详情..."」
+   ——当时只治了 pop 方向的症状。
+
+## Why It Matters
+
+- 这是**用户主诉里唯一还没被解决的部分**。同轮已落地的 ADR-0051（存储离开主线程）
+  只缩短加载态**时长**，不消除加载态**本身**；已落地的详情页去冗余请求只减半详情页首屏延迟。
+- 磁盘缓存能力其实已经建好了（SQLite、`CacheScope(serverId, userId)`、完整 query identity、
+  12h TTL + SWR、原子快照替换），**只差把 freshness 暴露给上层，以及让 UiState 能承载它**。
+- `CachePolicy.CacheOnly` 已存在且语义正好是「命中即返回、保证零网络」
+  （`CachingMediaRepository.kt:334`、`:345-346`），但**全仓生产代码零调用**（只有测试在用）。
+  即最难的那半已经写好且有测试，缺的是接线与状态建模。
+
+## 已在本轮落地的相邻项（本提案不重复覆盖）
+
+| 项 | 内容 | 落点 |
+|---|---|---|
+| ① | 详情页 `resolveInitialTarget` 复用手里的 `detail`，去掉冗余的第二次 `details()`（剧集首屏 6 个串行 HTTP → 3 个） | `ResolvePlaybackTargetUseCase` 新增纯函数重载；红→绿回归测试 `DetailsStateHolderTest.seriesFirstLoadResolvesResumeTargetFromTheDetailItAlreadyHas` |
+| ② | 仓储读写离开 Compose 主线程 | **ADR-0051**；`CachingMediaRepository.storageContext` |
+
+## ③ 的范围更正（**重要：原拟定的一半是错的**）
+
+原先拟定 ③ 为「媒体库页解串 + **分区页缓存键对齐**」。核对两处 `browse` 调用点后，
+**「缓存键对齐」这一半不成立，特此作废**：
+
+| 调用方 | 参数 | 产品用途 |
+|---|---|---|
+| 根媒体库页 `LibraryStateHolder.kt:256-266` | 每库一次，`sort = CreatedAt/Desc`，`page = PageRequest(limit = 15)`，`recursive` 未传 | 首页每库一条 rail，只要**最新 15 条** |
+| 分区浏览页 `LibraryBrowserStateHolder.kt:216-225` | `recursive = true`，`sort = null`，`limit = null` | 整库网格，要**全部条目** |
+
+两个查询**在产品语义上就该不同**，把键改成一样必然改变某一页显示的内容。
+调研报告 §4.1 的**事实认定仍然成立**（`browseCacheKey` 把 `recursive` / `sort` / `page.limit`
+全编进键 ⇒ 首次进入任何库分区必然 MISS + 真联网），但**结论指向的手段是错的**。
+真正的选项只有两条，都不便宜：
+
+- **(a) 根页加载后预取分区页那条查询**：等于为用户可能永远不打开的页面拉整个媒体库，
+  违反 AGENTS.md「禁止无依据的保护/预备逻辑」，且放大网络与 DB 写入；**不建议**。
+- **(b) 改成「条目仓库 + 客户端排序/截取」**：让整库快照成为唯一事实源，首页 rail 从它派生。
+  这才是根治，但它推翻 ADR-0045 §1「canonical endpoint key 由 endpoint semantic version、scope
+  和 repository 接受的全部 query/filter/sort/pagination 参数组成」的现行快照模型，属独立大变更。
+
+⇒ 本提案**只保留 ③ 中真正成立的那一半**（媒体库页的串行与失败语义），并把它归入下面的 Phase 2，
+因为它需要与 Phase 1 同一套「部分内容」状态建模，单独做会把 UiState 改两遍。
+
+`(b)` 另行登记，不在本提案范围。
+
+## Options
+
+### Option 1 —— 只做「陈旧命中即渲染」（最小可用）
+
+仓储返回值携带 freshness；各 Holder 首次加载在**缓存命中**时直接进 `Content`，
+并在 stale 时置 `isRefreshing = true`；后台刷新完成后**通过一个可观察出口**把新值推给 Holder。
+
+- 覆盖：媒体库页（libraries / browse 部分）、分区浏览页（全部 / 类型页签）。
+- 不覆盖：媒体详情页（`details` 是实时端点、**无缓存可显示**）、继续播放 / 收藏 / 标签页签。
+- 改动面：`MediaRepository` 4 个缓存方法的返回类型 + `CachingMediaRepository` 的 `readCached`
+  + 3 个 UiState + 3 个 Holder 的首次加载分支。
+- 风险：后台刷新的「可观察出口」是新机制，需定清所有权（谁订阅、何时取消、与
+  `DataChangeBus` 的关系）。
+
+### Option 2 —— Option 1 + 媒体详情页的「摘要先渲染」
+
+在 Option 1 之上，让详情页首屏先用**列表页已有的摘要**画出 hero，再用真详情替换。
+两条现成路径：
+
+- **(a) 路由多带一个可空 `MediaItem`**。`AppRoute` 刻意不加 `@Serializable`
+  （ADR-0033:28，内存 `SnapshotStateList`、无进程死亡恢复需求）⇒ 无序列化障碍。
+  但 15 处调用点都要传（`App.kt:1393…1796`），且 `entryHolders` 以路由**值**为键
+  ⇒ 摘要进入 key 会改变 holder 复用语义（**必须让摘要不参与 equals/hashCode，否则同一条目
+  从不同来源进入会变成两个 holder**）。
+- **(b) 给仓储加 `cachedItem(ref): MediaItem?` 直读 `CachedMediaItem` + `CachedMediaImage`**。
+  表和 PK `(server_id, user_id, media_id)` 都已就位（`CachedMediaItem.sq:1-23`），只缺一条
+  `selectById` 与一个接口方法。但该表语义上是**列表快照的附属表**，
+  `deleteUnreferencedByScope`（`:32-39`，调用于 `CachingMediaRepository.kt:707`）会删掉不被任何
+  查询快照引用的行 ⇒ 需先决定它是否升格为独立条目缓存（**这会动 ADR-0045 §3 的
+  reference-safe cleanup 决策**）。
+
+覆盖面最广（三个主诉页面全覆盖），但引入的决策点也最多。
+
+### Option 3 —— Option 1 + 让子页 Holder 跨 pop 存活
+
+在 Option 1 之上改 `entryHolder` 的释放策略，使「返回后再次进入同一路由」复用已有内容。
+
+- 顺带能修掉 §三 记的 400ms 竞态（pop 后 400ms 内重新 push 同一路由值会拿到正排队等 cancel 的旧
+  holder）。
+- 但要定「什么时候才真的释放」——不设条数上限/超时是 ADR-0033 §45 的明确决策
+  （「入栈保留、出栈释放，不设人为条数上限 / 超时」），改成常驻就必须给出新的回收依据，
+  否则就是新的内存增长埋雷。
+- 且会撞上既有失败测试 `AppNavigationStateTest.entryHolderScopeCancelledOnPopAndRecreatedFresh`
+  （`AppNavigationStateTest.kt:308-325`，它编码的是 `db313377` 之前的旧契约）——那个测试**必须
+  在本项中一并更正**，不能继续挂着。
+
+## Decision
+
+**已由用户确认（2026-08-24）。**
+
+1. **取 Option 1**：先做媒体库页与分区浏览页两个列表页。
+   **媒体详情页的加载态待后续单独解决**——它是实时端点、本地无缓存，Option 2 的两条路径
+   （路由带摘要 / `CachedMediaItem` 升格）各自都要动既有决策，不并入本轮。
+2. **freshness 走 sealed `CacheRead`**：落地 ADR-0045 §2 原文
+   `CacheRead { Miss; Hit(value, freshness); Corrupt(reason) }`，替掉 `readCached` 现在的裸 `T?`
+   （`null` 同时表示 miss 与 corrupt）。
+3. **后台刷新结果复用 `DataChangeBus` 回传**：刷新成功后发一类「缓存已刷新」事件，
+   订阅方按 cache 身份匹配后重读。**不**给缓存端点加 `Flow`——避免 `MediaRepository`
+   出现 suspend / Flow 两套读法，也不必改全部 fake。多一次 DB 读的代价由 ADR-0051
+   （读已离开主线程）抵掉。
+
+## Impact
+
+> **⚠️ 落地时的范围收窄（2026-08-24，实施中发现，比本节原估计**小**）**：
+> 原估计要改 `MediaRepository` 4 个缓存方法的返回类型以携带 freshness。核对调用面后作废——
+> 那 4 个方法有 **12 处生产调用点、跨 6 个模块**（`RealAggregateContentUseCase` / `FavoritesRoute` /
+> `SearchRoute` / `ServerManagementStateHolder` / 两个 library holder / `MediaListStateHolder`），
+> 其中四处根本不关心 freshness。而**改签名并非必需**：
+> - 「命中即刻拿到内容」`cachedLoad` **本来就做到了**（`:346-357` 命中直接 `return Success(cached)`），
+>   页面之所以还转圈，是因为 Holder `_state` 初值是 `Loading` 且 `load()` 是协程；
+> - 「这次是不是缓存命中」调用方用**已存在的** `CachePolicy.CacheOnly` 即可判定
+>   （命中 `Success` / 未命中 `Failure(NotFound)`）；
+> - 「刷新完成了」由 Decision 3 的 `DataChangeBus` 送达，不需要返回值携带。
+>
+> ⇒ **公开签名不变，12 处调用点与全部 fake 均不受影响。** `CacheRead` 按 Decision 2 落在
+> **data 层内部**（`shared/data/.../cache/CacheRead.kt`），修掉 `readCached` 返回裸 `T?`、
+> `null` 同时表示 miss 与 corrupt 的隐患。
+>
+> 与 ADR-0045 §2 原文的一处偏离已记在 `CacheRead.kt` 的 KDoc：`Hit` **不带** freshness，
+> 因为 freshness 要再查一次 `CacheMetadata`，而 `cachedLoad` 本就按 `CachePolicy` 决定要不要查
+> （`CacheOnly` 从不判陈旧），塞进 `Hit` 会无条件多查一次、改变既有查询次数。
+
+**受影响 Stage / 文档**：Stage 8；ADR-0045（§2 落地、可能动 §3）、ADR-0041（若走 `DataChangeBus`
+回传则需 Amendment）、ADR-0043（`forceRefresh` 与新首屏路径的关系）、ADR-0033（若取 Option 3）。
+
+**受影响模块 / 文件**（按 Option 1 计）：
+
+| 层 | 文件 |
+|---|---|
+| domain | `repository/MediaRepository.kt`（4 个缓存方法返回类型）、可能新增 `media/CacheRead.kt` |
+| data | `media/CachingMediaRepository.kt`（`cachedLoad` / `readCached*` / `launchBackgroundRefresh`） |
+| feature | `library/LibraryUiState.kt` + `LibraryStateHolder.kt`；`library-browser/LibraryBrowserUiState.kt` + `LibraryBrowserStateHolder.kt` + `MediaListStateHolder.kt` |
+| ui | `library/LibraryScreen.kt`、`library-browser/LibraryBrowserScreen.kt` 的加载分支 |
+
+Option 2 追加 `app-shell/route/AppRoute.kt` + `App.kt` 15 处调用点（或 domain/data 的
+`cachedItem`）+ `feature/details/*`。
+Option 3 追加 `app-shell/navigation/AppNavigationState.kt` + `AppNavigationStateTest.kt`。
+
+**契约影响**：`MediaRepository` 是 domain 层接口，改返回类型会波及全部 fake
+（`data/fake/FakeRepositories.kt` 以及各 feature 测试里的内联 fake，至少 6 处）。
+
+## Follow-up Tasks
+
+- [ ] 用户确认 Decision 三项
+- [ ] 更新 Stage Plan（`docs/stages/stage-8-ui-navigation-plan.md`）Revision History
+- [ ] 更新 `docs/current-status.md`
+- [ ] 落地 ADR-0045 §2 的 `CacheRead`（或记录为何改用更轻方案）
+- [ ] 若走 `DataChangeBus` 回传：给 ADR-0041 补 Amendment
+- [ ] 若取 Option 3：更正 `AppNavigationStateTest.entryHolderScopeCancelledOnPopAndRecreatedFresh`
+      （它编码旧契约、当前为红），并给出新的 Holder 回收依据
+- [ ] 更新 `docs/fix-reports/stage-8-page-entry-loading-state-investigation.md` §八 的状态列
+- [ ] 单独登记选项 (b)「条目仓库 + 客户端排序/截取」，勿与本提案混做

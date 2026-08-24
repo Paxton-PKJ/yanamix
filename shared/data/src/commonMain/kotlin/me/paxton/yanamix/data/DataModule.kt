@@ -3,6 +3,8 @@ package me.paxton.yanamix.data
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlin.coroutines.EmptyCoroutineContext
+import me.paxton.yanamix.data.experiment.StorageDispatcherExperiment
 import me.paxton.yanamix.data.aggregation.AggregateContentUseCase
 import me.paxton.yanamix.data.aggregation.EvaluateCrossServerEpisodeCopiesUseCase
 import me.paxton.yanamix.data.aggregation.FindSameMediaAcrossServersUseCase
@@ -175,6 +177,13 @@ val dataRealServerModule = module {
             refreshScope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
             dataChangeBus = get<DataChangeBus>(),
             logger = getOrNull(),
+            // 生产值为 Dispatchers.IO（ADR-0051）。StorageDispatcherExperiment 是临时 A/B 装置，
+            // 缺省不生效；用完随其它实验装置一并删除（见 docs/stage-follow-ups.md）。
+            storageContext = if (StorageDispatcherExperiment.forceCallerThread) {
+                EmptyCoroutineContext
+            } else {
+                Dispatchers.IO
+            },
         )
     } bind MediaRepository::class
     single {

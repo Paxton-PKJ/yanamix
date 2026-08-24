@@ -3,6 +3,14 @@
 本文件是这一轮「页面切换动画掉帧」治理的**唯一入口与现状台账**。目的：即使对话上下文丢失，
 也能从此处恢复全部口径、已证结论、已排除项与未完成项，不必重新推导。
 
+> **本文件只管「帧耗时」这一面。** 2026-08-24 用户提出同一主题的另一面——
+> **过渡结束后目标页显示的是加载态还是内容**（「本地已有缓存为何仍显示加载态」）。
+> 那一面另有台账：**`stage-8-page-entry-loading-state-investigation.md`**（五层根因、成因×页面对照表、
+> 四个已定项与变更等级、已排除项）。两份文档正交，勿混谈：本文件度量毫秒与掉帧率，那份度量
+> 「有无转圈 / 首屏可见内容」。两者唯一的技术接点是 **`shared/data` 全树零 `withContext`、
+> 缓存 SQLite 读跑在 Compose 主线程**（见那份 §六）——它可能是本文件 C1/C2 里一个**未列出的分项**，
+> 但**尚未实测**，验证方法记在那份 §六末。
+
 - 分支：`perf/page-transition-jank`（2026-08-24 从 `ui-quickfixes` 分出，分界点 `9593f984`（含）；`ui-quickfixes` 已重置到 `ba80d9d4`。理由：本轮已远超 quickfix 范围，且树内仍有不可发布的临时实验装置，而分界点之前那 5 个真正的 quickfix 现在就能独立合入）
 - 相关提交：`ba80d9d4` `9593f984` `dd6525b5` `80c45b19` `9acfa1da` `e7d1cde1` `7bc3d3a2` `7c1da496`
 - 明细报告：
@@ -114,6 +122,25 @@ B 结案后，用户主观判定仍是「**动画启动卡顿，启动后没有�
   ⇒ 旧登记的「P2 分区浏览页自绘约 10ms」也是同一来源（目标页内容），**不是卡片级结构问题**。
 
 ⇒ **整个 90–140ms 停顿里最大的单项是分区浏览页的首次绘制，约 78ms。**
+
+> **⚠️ 2026-08-24 补记的一条口径缺口**：本节把「目标页真实内容」整体记作组合 / 布局 / 首绘，
+> 但纯色档（`solidContent=LibraryBrowse`）替掉页面内容时，**该页 holder 很可能也没被创建**，
+> 于是一并抹掉了一项从未单列的成本：**缓存 SQLite 读 + DTO→domain 映射跑在 Compose 主线程**
+> （`shared/data` 全树零 `withContext`，所有 holder 作用域派生自 `App.kt:456` 的
+> `rememberCoroutineScope()`；分区浏览还是**整库无 `limit`**）。
+> 即这项成本现在藏在「目标页真实内容」那个桶里，**§一之四 的 A/B 两档也无法把它分出来**
+> （两档都保留 holder）。详见 `stage-8-page-entry-loading-state-investigation.md` §六。
+>
+> **✅ 该缺口已于同日实测确认并修复（ADR-0051）**：同一次坐下的单变量 A/B（临时开关
+> `StorageDispatcherExperiment`，两轮 `毛玻璃=开 媒体库取色=开 图片档位=Low` 完全一致）测出
+> **C1 由 mean 39.59 / median 39.44 降到 30.46 / 28.57（−9～−11ms，−23%～−28%）**，
+> 末 6 样本 38.24 → 26.23（−12ms）；**C2 不变**（只比高峰簇 55.49 vs 57.58，差 2ms 即噪声）；
+> 稳态 p50 两轮均贴地板、无回归。原始证据 `build/probe-run9a-mainthread.log` /
+> `build/probe-run9b-io.log`，明细见 ADR-0051 Verification。
+>
+> ⇒ **C1 的分摊表须加一项**：主线程存储读约 **9–12ms**。原「来源页 21 + 目标页 32 + 机制 2」中，
+> 目标页那 32ms 里有约 9–12ms 其实是这项、而非组合/布局本身。修复后 C1 落到 26–30ms。
+> **C2 的分摊表不受影响**（DB 读不在绘制路径上，实测证实）。
 
 **已排除的解释**：
 
@@ -531,6 +558,7 @@ P1（16.31ms）反而不如实验档位 D/E（~10ms），推测 D/E 保留的不
 | `shared/ui/foundation/.../experiment/BlurExperiment.kt` | 按站点覆盖三处 blur 半径（`shell` / `libraryHero` / `personPhoto`）；半径 0 时**完全不挂** `Modifier.blur`；登记离屏 layer 实测像素尺寸 |
 | `shared/ui/foundation/.../experiment/ContentExperiment.kt` | 按路由把页面内容换成等尺寸纯色 |
 | `shared/ui/foundation/.../experiment/CardRenderExperiment.kt` | 现存两个变量：按路由停掉图片像素（`noImages`）+ 覆盖采样质量（`imageFilter`）。调用点只剩 `AsyncMediaImage` 两处。**变量 `posterOffscreen` 已转正并从 9 处产品调用点摘除**（ADR-0030 v1.13/v1.14）——否则删本装置时还要再动那 9 个文件 |
+| `shared/data/.../experiment/StorageDispatcherExperiment.kt` | ADR-0051 的 A/B：`storageMainThread=1` 把仓储读写复原到调用方（主线程）调度器。调用点只有 `DataModule.kt` 一处 + 探针注记一处。**已用完（run9 已给出结论），可随本批一并删** |
 | `shared/app-shell/.../navigation/PageTransitionFrameProbe.kt` | 真机帧间隔 + 启动前长帧 + 窗口尺寸 + 离屏 layer 尺寸，打日志与 stdout |
 | `app/desktop/build.gradle.kts` | 5 条 `-P` → 系统属性透传 |
 | `LibraryScreen.RecommendationBackdropBlurDp` / `PersonDetailsScreen.PersonDetailsPhotoBlurDp` | 原调用点内联字面量，为实验提取为常量；清理时决定保留或还原 |
@@ -577,6 +605,20 @@ P1（16.31ms）反而不如实验档位 D/E（~10ms），推测 D/E 保留的不
    两批样本边界清楚（中途去了外观设置页）却没有任何字段说明哪批开着取色，整批数据因此无法归因、
    只能重跑。现已记录 `毛玻璃 / 媒体库取色 / 详情取色` 三个开关与 `第N次`。
    这是与 `hero图源` 分支注记**同一个教训的第二次复现**：**只在特定配置下成立的结论，样本必须自带标注。**
+6. **`*>` 重定向写出的是 UTF-16LE，不是 UTF-8**（2026-08-24 run9 踩到）。坑 4 里那句
+   `[Console]::OutputEncoding=[Text.Encoding]::UTF8` 只管**控制台**编码，管不了**文件**重定向；
+   PowerShell 的 `*> file` 一律按 UTF-16LE 写（首两字节 BOM `FF FE`，每个 ASCII 字符后跟一个 `\0`）。
+   后果：`grep "TransitionFrameProbe" log` **命中 0 行**，看起来像「探针没启动」，其实数据都在。
+   判定：`head -c 64 log | od -c`，看到 `377 376` 与密集 `\0` 即是。
+   分析前先转码：`iconv -f UTF-16LE -t UTF-8 log > log.utf8`。
+   （若要一开始就得到 UTF-8，用 `| Out-File -Encoding utf8 log` 而非 `*> log`。）
+7. **探针还缺一栏：进的是哪个库 / 该库条目数**（同一教训第**四**次）。run9 的 C2 两轮都呈双峰
+   （A 12 个里 4 个落在 7.6–20.8，B 15 个里 2 个落在 7.1–9.7），低峰是条目很少的那个库，
+   于是**两轮 C2 的均值不可直接比较**（41.68 vs 48.93 看着是退化，只比高峰簇则是 55.49 vs 57.58 = 噪声）。
+   C1 不受影响（单峰、两轮尾部不重叠）。下次动 C2 前应把 `库=` / `条目数=` 加进注记。
+8. **`:app:desktop` 不是 KMP 模块**，没有 `compileKotlinDesktop` 任务（会报
+   `task 'compileKotlinDesktop' not found in project ':app:desktop'`）。探针相关代码在
+   `shared/app-shell`，编译检查用 `:shared:app-shell:compileKotlinDesktop`；跑应用仍是 `:app:desktop:run`。
 
 ## 八、既有失败测试（与本轮无关，已逐一 stash 复跑确认）
 

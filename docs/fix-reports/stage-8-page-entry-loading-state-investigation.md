@@ -1,0 +1,483 @@
+# Stage 8 调研：进入页面为何在本地已有缓存时仍显示加载态（2026-08-24）
+
+本文件是「页面进入加载态」这一问题类的**唯一入口与现状台账**。它与
+`stage-8-page-transition-jank-ledger.md` 是同一主题（页面切换体验）的两个正交面：
+
+| 台账 | 关心什么 | 度量 |
+|---|---|---|
+| `stage-8-page-transition-jank-ledger.md` | 过渡动画的**帧耗时**（B 动画期掉帧 / C1·C2 启动长帧） | 毫秒 / 掉帧率 |
+| **本文件** | 过渡结束后目标页**显示的是加载态还是内容** | 有无转圈 / 首屏可见内容 |
+
+- 分支：`perf/page-transition-jank`
+- 用户主诉原文（2026-08-24）：
+
+  > 为什么即使本地已经存在页面资源的缓存内容了进入页面还是需要显示加载态，比如媒体库页面 /
+  > 媒体库详情页面 / 媒体详情页面，即使需要回源，也应该是先显示本地已有内容，再在刷新完成后更新页面吧
+
+- 归入本分支的理由（用户明确指定）：**切换到新页面后看到的加载态也是页面切换体验的一部分**。
+  另有一条技术接点见 §六——数据层读路径跑在 Compose 主线程，与台账 C1/C2 的时间窗重合。
+- 相关 ADR：ADR-0041（数据变更总线 + SWR）、ADR-0043（三平台手动刷新 + holder `forceRefresh` 契约）、
+  ADR-0045（缓存身份与快照语义）、ADR-0033（Nav3 与 holder 生命周期）
+- 相关 spec：`.trellis/spec/backend/network-retry-cache-governance.md`、
+  `.trellis/spec/frontend/request-ownership.md`
+
+---
+
+## 〇、先读这一节：用户要的东西**本来就是既定设计**
+
+ADR-0043 §2 已经写明 holder `forceRefresh()` 的契约：
+
+> 当前为 **Content 态**：置 `isRefreshing = true`，以 `preserveOnError = current` 重读；
+> **重读期间保留旧内容不闪 Loading**。
+
+ADR-0041 §4.5 同样规定重读失败「保留旧数据 + 保留脏标记」。`.trellis/spec/backend/network-retry-cache-governance.md`
+§4 的错误矩阵里也有「Default stale snapshot → Return stale value and launch one background refresh」。
+
+⇒ **「先显示本地已有内容」不是新需求，是已接受的决策。** 问题在于：
+
+> **这套契约只接到了「刷新」与「可见性重读」两条路径，从未接到「首次进入」路径。**
+
+原因很直接——首次进入时 holder 是新建的，`_state` 是 `Loading`，**手里没有可 `preserve` 的旧内容**。
+`ADR-0043` 的第 2 条自己就写了这个退化分支：「当前为**非 Content 态**（Loading / Error）：
+退化为整页 `load()`」。
+
+而「刷新完成后更新页面」这后半句**目前根本不存在**（§二）。
+
+---
+
+## 一、根因一 · 类型层：「有缓存内容 + 正在刷新」无处安放
+
+四个受影响页面的 UiState 全是互斥 sealed，`Loading` 都是**不带载荷的 `data object`**：
+
+| 页面 | 路由 | `_state` 初值 | `Loading` 定义 |
+|---|---|---|---|
+| 媒体库 | `AppRoute.Library` | `LibraryStateHolder.kt:55` | `LibraryUiState.kt:19-29` |
+| 分区浏览（用户口中的「媒体库详情」） | `AppRoute.LibraryBrowse` | `LibraryBrowserStateHolder.kt:32` | `LibraryBrowserUiState.kt:36` |
+| 媒体详情 | `AppRoute.Details` | `DetailsStateHolder.kt:61` | `DetailsUiState.kt:24-26` |
+| 下钻列表 | `AppRoute.MediaList` | `MediaListStateHolder.kt:27` | `LibraryBrowserUiState.kt:41-52` |
+
+`Loading` 态下**没有数据槽位**，缓存内容即使已经拿到也无处可放。唯一的「有内容 + 在加载」通道是
+`Content.isRefreshing`（`LibraryUiState.kt:25`），而它只由 `forceRefresh()` 点亮
+（`LibraryStateHolder.kt:174-186`、`MediaListStateHolder.kt:56-66`、
+`LibraryBrowserStateHolder.kt:61-71`、`DetailsStateHolder.kt:255-263`）。
+
+渲染侧同样是「**标记为真就转圈**」，不是「无数据才转圈」：
+
+- `LibraryScreen.kt:217-246`：对 state 类型的互斥 `when`，`Loading` → 整页 `LoadingState`
+- `LibraryBrowserScreen.kt:121`：整页 `LoadingState`
+- `LibraryBrowserScreen.kt:254-257`：内容区第二段 `LoadingState`，判据只有
+  `content.loadingTab == selectedTab`，**完全不看 `content.allItems` 是否已有值**
+- `DetailsScreen.kt:259-261`：整页 `LoadingState`
+
+补充事实：
+
+- 全仓**无骨架屏、无 shimmer**（生产代码 `fun *Shimmer|*Skeleton` 零命中）。
+  `LoadingState` = 居中 48dp `CircularProgressIndicator` + 文案（`LoadingState.kt:48-67`）。
+- `LoadingState` **有** `visibilityDelay` 抑制短闪（`LoadingState.kt:29-43`），
+  但全仓只有 `ServerManagementScreen.kt:181,263` 用了；上述四个页面全是默认 `Duration.ZERO`，
+  **第一帧就画转圈**。
+- Loading 态下连页头都没有：`LibraryScreen.kt:251-266` 的 `ServerBadge`（含刷新按钮）
+  只在 `Content || Empty` 时渲染 ⇒ 媒体库 Loading 期整屏只有一个转圈。
+
+---
+
+## 二、根因二 · 仓库层：SWR 的「revalidate」结果永不回传调用方
+
+`MediaRepository` 全部是 `suspend fun → DomainResult<T>`，**零 `Flow`**
+（`MediaRepository.kt:30-117`）。生产实现只绑定 `CachingMediaRepository`（`DataModule.kt:170-179`，`single`）。
+
+编排核心 `cachedLoad`（`CachingMediaRepository.kt:318-351`）：
+
+```
+ForceRefresh          → refresh(key)，等网络                    (:328-331)
+cached != null        → 立刻 return Success(cached)              (:332-344)
+    其中若 isStale    → launchBackgroundRefresh(...)，不 await   (:334-337)
+cached == null        → refresh(key)，等网络                     (:345-350)
+```
+
+- **物理上不可能两段式发射**：函数体只有 `return`。
+- **过期也返回旧值**（`:343`），这是标准 SWR，语义正确。
+- **但后台刷新的结果没有任何回传通道**：`launchBackgroundRefresh`（`:397-450`）在独立
+  `refreshScope`（`DataModule.kt:175`，`Dispatchers.IO`）里跑，结果只写 SQLite + 记一条 Debug 日志
+  （`:414-427`）。
+
+⇒ **「刷新完成后更新页面」这后半句今天不存在。** 页面会一直显示陈旧数据，直到下次重新
+`load()` 才看到新值。这是用户主诉的**镜像缺陷**：一边是「有缓存却不显示」，另一边是
+「显示了缓存却永不更新」。
+
+### 欠账：ADR-0045 §2 要求过 `Hit(value, freshness)`，从未落地
+
+ADR-0045 §2（`docs/adr/0045-...md:31`）原文要求「内部 read result 区分 `Miss`、`Hit(value, freshness)`、
+`Corrupt(reason)`」。代码现状：
+
+- `readCached` 返回**裸 `T?`**（`CachingMediaRepository.kt:324` 签名、`:469-482` 实现），
+  `null` 同时表示 miss 与 corrupt，**无法区分**
+- 「合法空快照」靠一个补丁区分：行为空但 metadata 存在 → 返回 `emptyList()`（`:505-506`
+  `emptyListIfSnapshotExists`）
+- freshness 只以私有 `isStale()`（`:454-458`）存在，**不出仓库边界**
+- 命中/陈旧/未命中只以日志 extras 暴露（`CACHE_RESULT_HIT_FRESH` / `HIT_STALE` / `MISS`，`:338-342`、`:356-385`）
+
+⇒ 上层**拿不到**「这份数据是缓存的 / 陈旧的 / 正在后台刷新」。
+故补齐它**不是新增架构，是既有 ADR 的欠账**。
+
+TTL：`cacheMaxAgeMs = 12 * 60 * 60 * 1000L`（`:72`），DI 未覆盖 ⇒ 生产值即 12h。
+metadata 缺失即视为 stale（`:456`）。后台刷新按 cacheKey 用 `Mutex` + `MutableSet` 去重
+（`:75-76`、`:409-410`、`:447`；单测 `CachingMediaRepositoryTest.kt:501`）。
+
+---
+
+## 三、根因三 · 生命周期：子页每次进入都是「首次加载」
+
+`entryHolder` 按**路由值**（`AppRoute` 是 data class，结构相等）缓存 holder
+（`AppNavigationState.kt:126-139`），命中即复用、不重跑 factory（注释 `:120`）。
+
+| 操作 | 代码 | 对 holder 的影响 |
+|---|---|---|
+| push 子页 | `:181-186` | 只 `stack.add`，**不动 entryHolders**，被覆盖页 holder 全部存活 |
+| **栈内 pop** | `:257` + `:262-265` | `holderScope.launch { delay(400); disposeEntry(popped) }` ⇒ **销毁，延后 400ms** |
+| `replaceCurrent` | `:229` | **立即**销毁 |
+| `clearToRoot`（换服务器 `:276-278`） | `:313-318` | **立即**销毁 |
+| 切标签 | `:162-180` | **不销毁** |
+| `navigateToInTab` | `:204-210` | **不销毁** |
+
+⇒ 从分区浏览/详情 pop 回去，400ms 后其 holder 被销毁；**再次进入同一路由值 = 全新 holder =
+`_state = Loading` + `init` 重跑 `load()`**（`LibraryBrowserStateHolder.kt:35-37`、
+`DetailsStateHolder.kt:89-95`）。
+
+### 团队已经撞过这个坑，只治了症状
+
+`AppNavigationState.kt:260-261` 注释原文：
+
+> 延迟释放该条目的 feature Holder，等待 pop 动画完成（典型动画时长 300ms，预留 400ms）。
+> **立即释放会导致正在滑出的页面 Holder 被销毁，状态变回 Loading，用户看到"正在加载详情..."。**
+
+来源 commit `db313377`「fix(app-shell): 延迟释放 Holder 避免返回动画期间页面闪现加载态」（2026-07-27）。
+⇒ **治了 pop 方向的症状（滑出页闪 Loading），没治 push 方向的病因（进入页必 Loading）。**
+
+### 根标签页不同：holder 常驻
+
+根标签 holder 在 `AppShell` 函数体内 `remember`（在 `AnimatedContent` 之上），不走 `entryHolder`：
+`libraryHolder` 在 `App.kt:901-911`，`remember` key 含 `activeServer?.id` / `activeServer?.loggedIn`。
+
+⇒ **媒体库页普通标签往返不会重载、不闪 Loading。** 它的 Loading 只出现在
+**冷启动首次进入**与**切服务器 / 重登之后**。切服那条已单独登记在
+`docs/stage-follow-ups.md`（ADR-0044 v1.1 §5.3 Option B：现用 `AnimatedContent` 淡化，
+根因仍是 holder 被 keyed-remember 重建回 Loading）。
+
+### 未登记的竞态（推断，未实测）
+
+`AppRoute.Details` 等是 data class，`entryHolders` 以值相等为键。若在 pop 后 400ms 内**再次 push
+同一路由值**，`entryHolder`（`:127-130`）会返回那个**正排队等 cancel 的旧 holder**，随后
+`delay(400)` 到期把它的 scope 取消 ⇒ 屏上的新条目持着已死作用域。`disposeEntry`（`:142-144`）
+没有「该键是否已被重新占用」的校验。
+
+同类问题已在别处被绕过：ADR-0049（`docs/adr/0049-...md:110`）记「`disposeEntry` 为保住 pop 动画
+又延迟 400ms 才取消其作用域。期间两个 Holder 各持一份订阅、各自重读 2000 条重建整棵树」。
+
+⚠️ 既有失败测试 `AppNavigationStateTest.entryHolderScopeCancelledOnPopAndRecreatedFresh`
+（`AppNavigationStateTest.kt:308-325`，失败点 `:318`）编码的正是 `db313377` **之前**的旧契约
+（pop 即刻释放）。`db313377` 只改 main 源、未更新测试。**任何改动 pop 释放时机的工作都会撞到它**，
+且不可把它当作当前行为的说明。它是台账 §八登记的既有失败之一。
+
+---
+
+## 四、根因四 · 缓存覆盖面：只有 4 个端点有缓存，且键还错配
+
+`.trellis/spec/backend/network-retry-cache-governance.md` §3 原文：
+「only libraries/latest/browse/genres currently use the 12-hour TTL + SWR policy」。核对代码一致：
+
+| 走 `cachedLoad` | 行号 |
+|---|---|
+| `libraries` | `CachingMediaRepository.kt:78` |
+| `latest` | `:105` |
+| `browse` | `:140` |
+| `genres` | `:151` |
+
+| **每次调用必发网络**（ADR-0041:13 称「实时端点」） | 行号 |
+|---|---|
+| `collectionCounts` | `:89-95` |
+| `lastPlayedDate` | `:97-103` |
+| **`watchHistory`** | `:132-138` |
+| `tags` | `:163-170`（`:162` 注释自陈「当前不缓存」） |
+| `search` / `searchResults` / `searchSuggestions` / `searchFilterOptions` | `:172` / `:194` / `:211` / `:219` |
+| `findByExternalIds` | `:182-192` |
+| **`favorites`** | `:203-209`（ADR-0037 明确不缓存） |
+| **`details`** | `:227-233` |
+| `personDetails` | `:236-242` |
+
+⇒ **媒体详情页压根没有本地缓存可显示。** 这是有意决策（ADR-0041:13、`stage-8-ui-navigation-history.md:2371`
+「列表/目录读缓存 12h SWR，单条详情不缓存」），不是漏做。
+
+### 4.1 分区浏览页用不上根页刚预热的数据（缓存键错配）
+
+`browseCacheKey`（`:741-766`）把 `recursive` / `sort.field` / `sort.direction` / `page.offset` /
+`page.limit` 全编进键：
+
+| 调用方 | 参数 | 键 |
+|---|---|---|
+| 根媒体库页 `LibraryStateHolder.kt:256-275` | `sort=CreatedAt/Desc`, `limit=15`, `recursive` 未传 | `browse:v7:{srv}:{usr}:{lib}::Movie,Series::CreatedAt:Descending:0:15:false` |
+| 分区浏览页 `LibraryBrowserStateHolder.kt:216-225` | `recursive=true`, `sort=null`, `limit=null` | `browse:v7:{srv}:{usr}:{lib}::Movie,Series:true:::0::false` |
+
+⇒ **两键必然不同，首次进入任何库分区都是 cache MISS + 真联网**，哪怕根页刚把该库前 15 条缓存好。
+
+### 4.2 分区浏览页各页签的缓存能力不同
+
+| 页签 | 方法 | 有缓存？ |
+|---|---|---|
+| 全部 / 合集 / 文件夹 | `browse()` | ✅ 12h SWR |
+| 类型 | `genres()` | ✅ 12h SWR |
+| 继续播放 | `watchHistory()` | ❌ |
+| 收藏 | `favorites()` | ❌ |
+| 标签 | `tags()` | ❌ |
+
+### 4.3 缓存介质与生命周期（这部分是好的）
+
+- **磁盘 SQLite** `yanamix_cache.db`（`desktopMain/CacheDriverFactory.kt:8-18`、
+  `androidMain/CacheDriverFactory.kt:9-17`），**跨进程重启、跨页面销毁都在**
+- `CacheScope(serverId, userId)` + 完整 query identity 入键（ADR-0045 §1，已落地）
+- 只在删服务器 / 设置页 clear-all 时清（`SqlCacheLifecycle.kt:9-31`），登出不清
+- **无 Paging3**（全仓无 `androidx.paging` 依赖）；分页只是 `PageRequest(offset, limit)` 参数入键，
+  每个组合是一条独立整页快照，写入 `deleteByCacheKey` + 全量重插（`:603`、`:641-647`）
+
+---
+
+## 五、根因五 · 串行编排：最快能画的东西在等最慢的一环
+
+### 5.1 媒体库页：第一个 await 就是不缓存的端点
+
+`LibraryStateHolder.load()`（`:193-288`）顺序 await：
+
+```
+1. watchHistory(...)          ← 不缓存，必联网          :206-219
+2. libraries(...)             ← 走缓存                  :221
+3. categoryPreferenceRepo.get()                         :237
+4. N × browse(...)            ← 走缓存，每库一次、串行   :256-275
+5. resolveAttribution(...)    ← 逐条目串行，可能联网     :280 / :513-532
+6. _state.value = buildContentState()   ← 唯一一次内容发射  :287
+```
+
+⇒ **即使 2 和 4 全部命中缓存，整页也必须等第 1 步一次网络 RTT。**
+且 `fail()`（`:201-204`）在首次加载路径下直接整页 `Error`（`:216-218`、`:224-227`、`:269-272`）
+⇒ **任一步失败，缓存里明明有的分区数据一条都不显示。**
+
+### 5.2 分区浏览页：整库一次拉完，无分页
+
+`loadAllItems()`（`LibraryBrowserStateHolder.kt:216-225`）不传 `page` ⇒
+`PageRequest` 默认 `offset=0, limit=null` ⇒ 无上限。
+
+另有一层 holder 内进程内缓存 `loadTabCached()`（`:180-206`），判据是
+`cached(next) != null` 即当前 holder `_state` 里的字段。新建 holder 时全字段默认 `null`
+（`LibraryBrowserUiState.kt:22-28`）⇒ **进入时这条捷径 100% 不命中**，它只服务于同一 holder
+存活期内的页签来回切。
+
+### 5.3 媒体详情页：路由丢弃摘要 + 剧集串行 6 个 HTTP
+
+**（a）导航参数只带 ref。** `AppRoute.kt:29`：
+
+```kotlin
+data class Details(val mediaRef: MediaRef, val playbackTargetRef: MediaRef? = null) : AppRoute
+```
+
+15 处调用点无一例外只传 ref（`App.kt:1393,1395,1412,1431,1447,1450,1467,1470,1485,1487,1584,1656,1705,1707,1796`）。
+
+而上一页手里的 `MediaItem`（`MediaItem.kt:8-29`）已含 `title` / `images` / `productionYear` /
+`productionEndYear` / `communityRating` / `contentRating` / `genres` / `tags` / `watchedState` /
+`episodeCount` / `overview` / `runtime`。对照 hero 区实际需要的字段
+（`DetailsScreen.kt:383-424` → `DetailsHeroBackdrop:681` / `DetailsLogoText:809` /
+`DetailsMetaLine:887` / `DetailsGenreRow:950`）：**足够立刻把 hero 背景图 + 标题 + 元信息行 +
+流派链全部画出来**。`MediaDetail`（`MediaDetail.kt:10-39`）相对 `MediaItem` 只多出
+`seriesId / externalIds / externalLinks / credits / seasons / episodes / chapters / dateCreated`，
+都是首屏下方或次要区块。
+
+`AppRoute` 刻意不加 `@Serializable`（ADR-0033:28，内存 `SnapshotStateList`、无进程死亡恢复需求）
+⇒ 往路由里塞一个可空摘要**没有序列化障碍**。
+
+**（b）磁盘上其实已有按 id 索引的摘要表，但上层读不到。**
+`CachedMediaItem.sq:1-23` 的 PK 是 `(server_id, user_id, media_id)`，含 title/type/overview/
+runtime_ms/production_year/episode_count/community_rating/genres/content_rating/tags，配套
+`CachedMediaImage.sq` 存海报 URL。但 `selectByIds` 的唯一生产调用点是
+`CachingMediaRepository.kt:473`（`readCachedItems`），**必须先经某个列表查询快照
+`CachedQueryResult.selectByKey` 拿 id 列表**，没有「给我 mediaId=X 那一行」的入口。
+且 `deleteUnreferencedByScope`（`CachedMediaItem.sq:32-39`，调用于 `:707`）会删掉不被任何查询
+快照引用的行 ⇒ 语义上它是列表快照的附属表，不是独立条目缓存。
+
+**（c）已验证缺陷：剧集的 `details()` 被打两遍。**
+
+`DetailsStateHolder.resolveInitialTarget(detail)`（`:697-721`）**手里已经握着 `detail`**
+（`:701`、`:716`、`:719` 都在读 `detail.episodes`），却在 `:708` 调
+`resolvePlaybackTargetUseCase.resolve(ref)`；后者：
+
+```kotlin
+// RealResolvePlaybackTargetUseCase.kt:14-18
+override suspend fun resolve(ref: MediaRef): DomainResult<MediaRef> =
+    when (val result = mediaRepository.details(ref)) {          // ← 同一 ref，第二次全量拉
+        is DomainResult.Success -> DomainResult.Success(result.value.resolveTargetRef(ref))
+```
+
+`resolveTargetRef`（同文件 `:20-28`）是**纯函数**，只在 `episodes` 上按
+`watchedState.lastPlayedDate` 挑最大者、否则取季/集序最小者。而 `details` 无缓存
+⇒ 这是真真切切的第二轮 3 个 HTTP（`EmbyDatasource.loadDetails` 串行发
+条目本体 `:1201` / Seasons `:1217` / Episodes `:1233`）。
+
+⇒ **进一部剧集详情页要串行 6 个 HTTP 才出首屏，后 3 个完全冗余，且在首屏关键路径上。**
+
+**（d）首屏 await 链**（`DetailsStateHolder.kt:440-477`）：
+
+| 步 | 行 | 代价 |
+|---|---|---|
+| ① `mediaRepo.details(ref)` | `:442` | 电影 1 个 HTTP；剧集 3 个串行 |
+| ② `detail.withResolvedLibraryId()` | `:452`（实现 `:812-818`） | libraryId 空时 → `resolveItemLibraryId`，本地 `ItemLibraryAttribution` 未命中则走祖先链，0 或 1+ HTTP |
+| ③ `resolveInitialTarget(detail)` | `:454` | Series 时 = 又 3 个 HTTP（见 c） |
+| ④ `_state.value = Content(...)` | `:462-473` | 首屏在此才出现 |
+
+**（e）分片切在了错的位置。** 次要数据已各自独立 loading 且做得很好——
+选轨 `resolveTracksFor` `:475`/`:723-783`（`TrackPreviewState`，独立 Job + `RetrySpec` 退避）、
+跨服「同一部」`resolveCrossServerMatches` `:476`/`:488-530`（按服务器分区各自 Loading/降级/重试）、
+单集跨服评估 `:622-689`。**而主数据（hero 要的那几个字段）却和「季 + 集 + 库归属解析 +
+冗余的续播解析」捆在同一个 await 里** ⇒ 最快能画的东西在等最慢的一环。
+
+**（f）详情页没有「相似推荐」区块**（`DetailsContent` 全文无此段）；章节与演职人员随条目本体返回、
+无独立请求。
+
+---
+
+## 六、与台账的技术接点：数据层读路径跑在 Compose 主线程
+
+**代码事实：**
+
+- `shared/data/src` **全树零 `withContext`**（Grep 全量核过，0 命中）。
+  `withStorageErrorMapping`（`CachingMediaRepository.kt:777`）只是 try/catch，不换调度器。
+- 所有 holder 作用域派生自 `appScope = rememberCoroutineScope()`（`App.kt:456`）
+  = **Compose 主线程调度器**：
+  - 根标签 holder：`App.kt:467-492` 的 `pageScopeContextElement` 子作用域，直接用
+    `appScope.coroutineContext`（`:465-466` 注释明说不新建 Job）
+  - 子页 holder：`AppNavigationState(holderScope = appScope)`（`App.kt:493`）→
+    `entryHolder` 的 `holderScope.coroutineContext + SupervisorJob(...)`（`AppNavigationState.kt:131-135`）
+- `LogTrace` 的 `withNewTrace` 只是 `withContext(asContextElement(...))`，**不换调度器**
+  （`desktopMain/LogTrace.desktop.kt:13`、`androidMain/LogTrace.android.kt:13`）
+- 唯一的 IO 切换在 `AndroidPlatformModule.kt:104` 的 `readString`，`withContext` 返回后即回主线程
+
+⇒ **SQLDelight `executeAsList()` + DTO→domain 映射跑在 UI 线程**，且分区浏览是**整库无 limit**。
+每次 repository 调用还额外走两遍 `readStoredSession`（`cachedLoad` 的 `:326` 与 `:363` 各一次），
+每遍 = `settingsStore.readString` + **全部服务器记录 JSON 反序列化** + `tokenStore.read`
+（`StoredSessionReader.kt:22-33`）。
+
+### ✅ 主线程存储读是 C1 的一个分项（2026-08-24 已实测，原为推断）
+
+推断依据：holder 的 `load()` 在主调度器上 `launch`，会占用页面推入前后那几帧；而台账的纯色档
+（`solidContent=LibraryBrowse`）很可能连 holder 一起替掉、未被创建，故那个 2.3ms 地板
+把这项成本一起排除了 ⇒ 它当时藏在「目标页真实内容」那个桶里。
+
+> **✅ 2026-08-24 已实测证实（本节推断成立）**：同一次坐下的单变量 A/B（`StorageDispatcherExperiment`）
+> 测出 **C1 mean 39.59 → 30.46、median 39.44 → 28.57、末 6 样本 38.24 → 26.23（−12ms）**；
+> **C2 不变**（DB 读不在绘制路径上，与预期一致；两轮 C2 呈双峰、被库构成污染，
+> 只比高峰簇为 55.49 vs 57.58 = 噪声）；稳态 p50 无回归。
+> ⇒ **主线程存储读约 9–12ms，是 C1 里一个从未单列的分项。** 台账 §一之三 的分摊表已补项。
+> 明细见 ADR-0051 Verification；原始证据 `build/probe-run9a-mainthread.log` /
+> `build/probe-run9b-io.log`（UTF-16LE，见台账 §七 坑 6）。
+
+这也是全部候选项里**唯一同时改善了「加载态」与「启动长帧」的一项**。
+
+---
+
+## 七、成因 → 页面 对照表
+
+| 成因 | 媒体库 | 分区浏览 | 媒体详情 |
+|---|---|---|---|
+| 一 · `Loading` 无载荷、UI 只看标记 | ✅ | ✅（两段 Loading） | ✅ |
+| 二 · 后台刷新结果不回传 | ✅ | ✅ | —（无缓存） |
+| 三 · pop 后 holder 销毁 ⇒ 每次进入即首次 | ❌（根标签常驻） | ✅ | ✅ |
+| 四 · 端点无缓存 | 部分（watchHistory） | 部分（继续播放/收藏/标签） | ✅ **全部** |
+| 四.1 · 缓存键与根页错配 | — | ✅ | — |
+| 五 · 串行编排 / 冗余请求 | ✅（watchHistory 打头 + 失败整页 Error） | ✅（整库无 limit） | ✅（剧集 6 个 HTTP，后 3 个冗余） |
+| 六 · 主线程 DB 读 | ✅ | ✅（最重） | ✅ |
+
+**媒体库页的 Loading 只在冷启动 / 切服务器 / 重登时出现**（根标签 holder 常驻，见 §三）。
+若实测普通标签往返也出现，需追查 `activeServer` 的 `id` / `loggedIn` 是否被上游重发导致
+`App.kt:901-911` 的 `remember` 重建。
+
+---
+
+## 八、四个可独立落地的项与变更等级
+
+| 项 | 内容 | 等级 | 状态 |
+|---|---|---|---|
+| ① | 详情页 `resolveInitialTarget` 复用手里的 `detail`，去掉冗余的第二次 `details()` | 小变更 | **✅ 已落地**（见 §八之二） |
+| ② | 数据层缓存读路径切 `Dispatchers.IO` | 中变更（跨层线程契约） | **✅ 已落地，ADR-0051**；真机 A/B **已实测确认 C1 −9～−12ms** |
+| ③ | ~~媒体库页 `load()` 解串 + 分区页 browse 参数与根页对齐~~ | 中变更 | **⚠️ 范围已更正**：「缓存键对齐」这一半**作废**（见 §八之三）；成立的那一半并入 ④ Phase 2 |
+| ④ | **首屏 cache-first**：落地 ADR-0045 §2 欠账的 `Hit(value, freshness)`，让 UiState 表达「有缓存内容 + 后台刷新中」 | **大变更**（跨 4+ feature 模块的 UiState 模型 + 仓库返回契约） | **提案已出，待用户拍板**：`docs/stages/changes/stage-8-page-entry-cache-first-first-paint.md` |
+
+**④ 是唯一真正解决主诉那句「先显示本地已有内容，刷新完成后更新页面」的一项**；①② 已独立落地。
+
+### 八之二、①② 的落地记录（2026-08-24）
+
+**① 详情页去掉冗余的第二次 `details()`**
+
+- 根因见 §5.3(c)：`resolveInitialTarget(detail)` 已握着 `detail`，却调
+  `resolvePlaybackTargetUseCase.resolve(ref)` 重新全量拉一遍，只为在 `episodes` 上跑一个纯函数。
+- 修法：`ResolvePlaybackTargetUseCase` 新增**纯函数重载**
+  `fun resolve(detail: MediaDetail, seriesRef: MediaRef): MediaRef`；
+  `RealResolvePlaybackTargetUseCase.resolve(ref)` 改为「拉一次 + 委派给该重载」。
+  **规则 owner 仍是该 use case**（ADR-0023），判定没有复制到 feature 层。
+  `DetailsStateHolder.resolveInitialTarget` 因此不再需要 `suspend`。
+- 效果：**剧集详情页首屏由串行 6 个 HTTP 降到 3 个**（条目本体 / Seasons / Episodes 各一次）。
+- 回归测试：`DetailsStateHolderTest.seriesFirstLoadResolvesResumeTargetFromTheDetailItAlreadyHas`
+  ——fake use case 记 `fetchingResolveCount`，断言首屏为 0。
+  **已按房规先跑红再转绿**：stash 掉 main 源改动后该例 FAILED（33 例中 1 例失败），
+  恢复后 `:shared:feature:details:desktopTest` 63 例全绿。
+
+**② 仓储读写离开主线程** —— 见 **ADR-0051**。`:shared:data:desktopTest` 全绿
+（`CachingMediaRepositoryTest` 20/20，含新增 `storageWorkLeavesTheCallerThread`）。
+附带确认：此前被多份 fix report 登记为 flaky 的
+`staleConsumersShareOneBackgroundRefreshPerCacheKey` 隔离重跑通过、全套上下文下失败
+⇒ **它确实是 flaky，与本轮改动无关**。
+
+**真机 A/B 已完成（2026-08-24）**：C1 mean **39.59 → 30.46（−23%）**、median **39.44 → 28.57（−28%）**、
+末 6 样本 **38.24 → 26.23（−12ms）**；**C2 不变**（双峰污染，只比高峰簇为 55.49 vs 57.58 = 噪声）；
+稳态 p50 无回归。⇒ §六 那条推断**成立**：主线程存储读确实是 C1 里一个从未单列的分项，约 9–12ms。
+台账 §一之三 的 C1 分摊表已据此补项。明细见 ADR-0051 Verification。
+
+
+### 八之三、③ 的范围更正：「缓存键对齐」不成立（2026-08-24）
+
+原拟定 ③ 含「分区页 browse 参数与根页对齐以命中同一缓存键」。核对两处调用点后**作废这一半**：
+
+| 调用方 | 参数 | 产品用途 |
+|---|---|---|
+| 根媒体库页 `LibraryStateHolder.kt:256-266` | 每库一次，`sort = CreatedAt/Desc`，`page = PageRequest(limit = 15)`，`recursive` 未传 | 首页每库一条 rail，只要**最新 15 条** |
+| 分区浏览页 `LibraryBrowserStateHolder.kt:216-225` | `recursive = true`，`sort = null`，`limit = null` | 整库网格，要**全部条目** |
+
+两个查询**在产品语义上就该不同**，把键改成一样必然改变某一页显示的内容。
+⇒ §4.1 的**事实认定仍成立**（首次进入任何库分区必然 MISS + 真联网），
+但**据此推出的手段是错的**。
+
+真正的选项只有两条，都不便宜，均**不在本轮范围**：
+
+- **(a) 根页加载后预取分区页那条查询**：等于为用户可能永远不打开的页面拉整个媒体库，
+  违反 AGENTS.md「禁止无依据的保护/预备逻辑」，且放大网络与 DB 写入；**不建议**。
+- **(b) 改成「条目仓库 + 客户端排序/截取」**：整库快照作唯一事实源、首页 rail 从它派生。
+  这是根治，但推翻 ADR-0045 §1「完整 query 参数入键」的快照模型，属独立大变更。
+
+③ 中真正成立的那一半——**媒体库页 `load()` 的串行与失败语义**（§5.1：第一个 await 就是不缓存的
+`watchHistory`；任一步失败整页 `Error`、丢掉已命中缓存的分区）——**并入 ④ 的 Phase 2**。
+理由：让缓存内容在 `watchHistory` 回来之前先画出来，需要「部分内容」这一状态形态，
+而那正是 ④ 要引入的；单独做会把同一批 UiState 改两遍。
+
+
+## 九、已排除 / 不适用（勿再回头查）
+
+| 假设 | 排除依据 |
+|---|---|
+| Paging3 的 `LoadState.Refresh` 清空条目 | 全仓无 `androidx.paging` 依赖，无 `PagingSource` / `RemoteMediator` / `cachedIn` |
+| `shareIn` / `stateIn(WhileSubscribed)` 的 `SharingStarted` 参数选错导致缓存被丢 | 全仓仅 **1 个** `stateIn`（`AppearanceStateHolder.kt:83-98`，`Eagerly`，纯设置项投影），**0 个** `shareIn`、0 个 `WhileSubscribed`。媒体数据完全不走热流 ⇒ 这不是可用杠杆 |
+| 靠 `rememberSaveable` 保住列表数据 | 全仓 `rememberSaveable` 仅 3 处，全是 `Int`/`String?` 界面位置量（`LibraryScreen.kt:379,397,398`）；`listSaver`/`mapSaver`/`Saver<`/`@Parcelize` 零命中；domain model 无 `@Serializable`。要做会是本仓第一例，且桌面端 `StateRestorationTester.emulateSaveAndRestore()` 在 CMP 1.11.1 skiko 是 `TODO()`（`stage-8-library-recommendation-page-restore.md:52-54`） |
+| 缓存是内存 Map、页面销毁即丢 | 磁盘 SQLite，跨进程重启都在（§4.3） |
+| repository 每次新建导致缓存失效 | 全仓 Koin 定义 `factory {` / `scoped {` / `scope<>` 命中数 = 0，全部 `single` |
+| 共享元素过渡（shared element）延续了海报所以问题只是错觉 | 全仓 `sharedElement|sharedBounds|LookaheadScope|SharedTransitionLayout` 只命中 `ServerManagementScreen.kt`（9/491/589/697）。页面过渡是纯整页横滑（`App.kt:2219-2230`）。视觉连续性只做在**背景层**（场景种子色 `DetailsRoute.kt:103-105` 与毛玻璃底图 `DetailsScreen.kt:247-249` 都「忽略 null、保留上一成功值」），**前景内容层完全断裂** |
+
+## 十、未做的验证
+
+- §六 的「主线程 DB 读构成 C1/C2 一部分」尚未实测（验证方法见 §六末）。
+- 用户主诉里「媒体库页面」具体出现在哪种场景（冷启动 / 切服务器 / 普通往返）未与用户确认；
+  §三 推断普通往返不会 Loading。
+- §三 的 400ms 竞态未实测复现。

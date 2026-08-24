@@ -114,6 +114,14 @@
 
 ## 待分配阶段
 
+- [x] 在 Stage 8 补充：**真机实测 ADR-0051（仓储读写离开主线程）对 C1/C2 的影响**。已于 2026-08-24 用同一次坐下的单变量 A/B 完成（临时开关 `StorageDispatcherExperiment`，两轮 `毛玻璃=开 媒体库取色=开 图片档位=Low` 一致）：**C1 mean 39.59 → 30.46（−23%）、median 39.44 → 28.57（−28%）、末 6 样本 −12ms；C2 不变（只比高峰簇 55.49 vs 57.58 = 噪声）；稳态 p50 无回归**。证据 `build/probe-run9a-mainthread.log` / `build/probe-run9b-io.log`，明细见 ADR-0051 Verification 与台账 §一之三 补记。
+- [ ] 在 Stage 8 补充：给 `PageTransitionFrameProbe` 注记加 **`库=` / `条目数=`** 两栏。原因：run9 的 C2 两轮都呈双峰（低峰是条目很少的库），导致两轮 C2 均值不可直接比较——这是「样本必须自带标注」同一教训的**第四次**（前三次：三个外观开关、hero 图源分支、图片档位）。C1 不受影响（单峰）。下次要动 C2 之前必须先补这两栏。
+
+- [ ] 在 Stage 8 补充：评估「**条目仓库 + 客户端排序/截取**」以让首页 rail 与分区浏览页共用同一份整库快照。原因：`stage-8-page-entry-loading-state-investigation.md` §八之三 已证明两处 `browse` 的查询参数在产品语义上就该不同（首页每库最新 15 条 vs 整库全部），**缓存键无法对齐**，故「首次进入任何库分区必然 MISS + 真联网」这一事实用改键的办法解决不了。真正的根治是让整库快照成为唯一事实源、首页 rail 从它派生，但这推翻 ADR-0045 §1「canonical endpoint key 由 endpoint semantic version、scope 和 repository 接受的全部 query/filter/sort/pagination 参数组成」的现行快照模型，属独立大变更，须单独立项。**不要用「根页预取分区页那条查询」代替**——那等于为用户可能永不打开的页面拉整个媒体库，违反 AGENTS.md「禁止无依据的保护/预备逻辑」。
+- [ ] 在 Stage 8 补充：`AppNavigationState` 的 **400ms 释放竞态**。原因：`AppRoute` 是 data class、`entryHolders` 以值相等为键；pop 后 400ms 内再次 push 同一路由值时，`entryHolder`（`AppNavigationState.kt:127-130`）会返回那个正排队等 cancel 的旧 Holder，随后 `delay(400)` 到期把它的作用域取消 ⇒ 屏上的新条目持着已死作用域。`disposeEntry`（`:142-144`）没有「该键是否已被重新占用」的校验。同类问题已在 ADR-0049（`:110`）被另一种办法绕过。未实测复现。修它须一并更正既有失败测试 `AppNavigationStateTest.entryHolderScopeCancelledOnPopAndRecreatedFresh`（它编码的是 `db313377` 之前的旧契约）。
+- [ ] 在 Stage 8 补充：`LibraryStateHolder` 缺 `loadGeneration` / `loadJob` 请求归属。原因：`.trellis/spec/frontend/request-ownership.md` §2 要求每个按 query/target/可见性/刷新加载的 Holder 自持请求身份，但 `LibraryStateHolder` 全文无 generation 或 job 取消（grep 零命中），切服务器/重登时依赖 `remember` key 重建而非世代号收敛。不阻塞当前目标，单独评估。
+
+
 - [ ] 在待分配阶段补充：**在一台真正生成了 Emby 预览帧的服务器上验收进度条悬停缩略图**。
   当前已实测的 10 台服务器（4.8.0.0 / 4.8.0.62 / 4.9.3.0 / 4.9.5.0）`/Items/{Id}/ThumbnailSet`
   全部返回 `200 + Thumbnails: []`（未生成），因此"图片确实出现且画面与悬停位置对应"这一条无法在

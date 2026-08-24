@@ -11,9 +11,13 @@ import kotlin.test.assertTrue
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runTest
+import java.util.concurrent.Executors
+import kotlin.coroutines.CoroutineContext
+import kotlin.coroutines.EmptyCoroutineContext
 import me.paxton.yanamix.data.cache.YanamixCache
 import me.paxton.yanamix.data.server.RealServerRepository
 import me.paxton.yanamix.datasource.api.DatasourceAuthRequest
@@ -66,6 +70,35 @@ import me.paxton.yanamix.platform.api.storage.SettingsStore
 import me.paxton.yanamix.platform.api.storage.TokenStore
 
 class CachingMediaRepositoryTest {
+    @Test
+    fun storageWorkLeavesTheCallerThread() = runTest {
+        // 页面 Holder 的作用域派生自 Compose 主线程调度器，而 SQLDelight 查询 + DTO→domain 映射是阻塞调用。
+        // 本仓储此前全树没有一处 withContext，缓存读因此跑在 UI 线程上、落在页面推入动画那几帧内。
+        // 这里用一个具名单线程调度器代替生产的 Dispatchers.IO，断言工作确实换了线程。
+        val executor = Executors.newSingleThreadExecutor { runnable ->
+            Thread(runnable, "yanamix-storage-probe")
+        }
+        try {
+            val observedThreads = mutableSetOf<String>()
+            val fixture = fixture(
+                withSession = true,
+                // clock() 在 withStorageErrorMapping 内部被调用（isStale / 快照写入），可当线程探针用。
+                clock = {
+                    observedThreads += Thread.currentThread().name
+                    1_000L
+                },
+                storageContext = executor.asCoroutineDispatcher(),
+            )
+
+            assertSuccess(fixture.repository.libraries(LibraryQuery(serverId)))
+
+            assertEquals(setOf("yanamix-storage-probe"), observedThreads)
+            assertTrue(Thread.currentThread().name != "yanamix-storage-probe")
+        } finally {
+            executor.shutdown()
+        }
+    }
+
     @Test
     fun cacheOnlyMissesNeverCallDatasource() = runTest {
         val datasource = CountingMediaDatasource()
@@ -754,6 +787,10 @@ class CachingMediaRepositoryTest {
         tokenStore: TokenStore = MemoryTokenStore(),
         logger: AppLogger? = null,
         refreshScope: CoroutineScope = backgroundScope,
+        // 默认 EmptyCoroutineContext = 停留在调用方调度器，与「本参数不存在」严格等价，
+        // 从而保住 runTest 虚拟时间与既有 ThreadContextElement trace 断言。
+        // 生产值是 Dispatchers.IO，由 storageWorkLeavesTheCallerThread 单独钉住。
+        storageContext: CoroutineContext = EmptyCoroutineContext,
     ): Fixture {
         val driver = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY)
         YanamixCache.Schema.create(driver)
@@ -770,6 +807,7 @@ class CachingMediaRepositoryTest {
                 clock = clock,
                 cacheMaxAgeMs = cacheMaxAgeMs,
                 logger = logger,
+                storageContext = storageContext,
             ),
             cache = cache,
             datasource = datasource,

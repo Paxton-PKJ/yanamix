@@ -2,10 +2,14 @@ package me.paxton.yanamix.data.media
 
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import kotlin.coroutines.CoroutineContext
 import kotlinx.serialization.json.Json
+import me.paxton.yanamix.data.cache.CacheRead
 import me.paxton.yanamix.data.cache.CacheScope
 import me.paxton.yanamix.data.cache.YanamixCache
 import me.paxton.yanamix.data.cache.currentEpochMs
@@ -71,6 +75,17 @@ class CachingMediaRepository(
     private val clock: () -> Long = { currentEpochMs() },
     private val cacheMaxAgeMs: Long = 12 * 60 * 60 * 1000L,
     private val logger: AppLogger? = null,
+    /**
+     * 本仓储全部读写所在的调度器。**必须离开调用方线程**：SQLDelight 查询与 DTO→domain 映射是阻塞调用，
+     * 而所有页面 Holder 的作用域都派生自 `App.kt` 的 `rememberCoroutineScope()`（Compose 主线程调度器），
+     * 此前这里没有任何 `withContext`，于是缓存读（分区浏览是整库、无 `limit`）直接跑在 UI 线程上，
+     * 落在页面推入动画那几帧内。见 `docs/fix-reports/stage-8-page-entry-loading-state-investigation.md` §六。
+     *
+     * 做成可注入而非硬编码 `Dispatchers.IO`：既有测试依赖 `runTest` 的虚拟时间与 ThreadContextElement
+     * trace 断言，硬编码会让二者失效。类型取 [CoroutineContext] 而非 `CoroutineDispatcher`，
+     * 使测试可传 [EmptyCoroutineContext] 停留在调用方调度器上——那与「本参数不存在」严格等价。
+     */
+    private val storageContext: CoroutineContext = Dispatchers.IO,
 ) : MediaRepository {
     private val backgroundRefreshMutex = Mutex()
     private val backgroundRefreshKeys = mutableSetOf<String>()
@@ -320,7 +335,7 @@ class CachingMediaRepository(
         serverId: ServerId,
         cachePolicy: CachePolicy,
         cacheKey: (CacheScope) -> String,
-        readCached: (CacheScope, String) -> T?,
+        readCached: (CacheScope, String) -> CacheRead<T>,
         refresh: suspend (String) -> DomainResult<T>,
     ): DomainResult<T> = withNewTrace {
         val scope = readCacheScope(serverId) ?: return@withNewTrace unauthorized(serverId)
@@ -329,24 +344,37 @@ class CachingMediaRepository(
             logCacheResult(operation, serverId, LogContext.CACHE_RESULT_MISS, forceRefresh = true)
             return@withNewTrace refresh(key)
         }
-        val cached = readCached(scope, key)
-        if (cached != null) {
-            val stale = cachePolicy != CachePolicy.CacheOnly && isStale(scope, key)
-            if (stale) {
-                launchBackgroundRefresh(operation, serverId, key) { refresh(key) }
+        when (val read = readCached(scope, key)) {
+            is CacheRead.Hit -> {
+                val stale = cachePolicy != CachePolicy.CacheOnly && isStale(scope, key)
+                if (stale) {
+                    launchBackgroundRefresh(operation, serverId, key) { refresh(key) }
+                }
+                logCacheResult(
+                    operation = operation,
+                    serverId = serverId,
+                    cacheResult = if (stale) LogContext.CACHE_RESULT_HIT_STALE else LogContext.CACHE_RESULT_HIT_FRESH,
+                )
+                DomainResult.Success(read.value)
             }
-            logCacheResult(
-                operation = operation,
-                serverId = serverId,
-                cacheResult = if (stale) LogContext.CACHE_RESULT_HIT_STALE else LogContext.CACHE_RESULT_HIT_FRESH,
-            )
-            return@withNewTrace DomainResult.Success(cached)
-        }
-        if (cachePolicy == CachePolicy.CacheOnly) {
-            cacheOnlyMiss()
-        } else {
-            logCacheResult(operation, serverId, LogContext.CACHE_RESULT_MISS)
-            refresh(key)
+            // 损坏与未命中对 CacheOnly 是同一个显式失败（零网络，见 spec §4 矩阵）；
+            // 对 Default 都走回源重建快照。差别只在日志能说清是哪一种。
+            is CacheRead.Corrupt -> {
+                if (cachePolicy == CachePolicy.CacheOnly) {
+                    cacheOnlyMiss()
+                } else {
+                    logCacheResult(operation, serverId, LogContext.CACHE_RESULT_MISS, corruptReason = read.reason)
+                    refresh(key)
+                }
+            }
+            CacheRead.Miss -> {
+                if (cachePolicy == CachePolicy.CacheOnly) {
+                    cacheOnlyMiss()
+                } else {
+                    logCacheResult(operation, serverId, LogContext.CACHE_RESULT_MISS)
+                    refresh(key)
+                }
+            }
         }
     }
 
@@ -358,13 +386,19 @@ class CachingMediaRepository(
         serverId: ServerId,
         cacheResult: String,
         forceRefresh: Boolean = false,
+        // 非空表示这次「未命中」其实是「快照损坏、按未命中处理」。只进日志，不改控制流。
+        corruptReason: String? = null,
     ) {
         val appLogger = logger ?: return
         val serverName = readSession(serverId)?.serverInfo?.serverName?.takeIf { it.isNotBlank() }
         val message = when (cacheResult) {
             LogContext.CACHE_RESULT_HIT_FRESH -> "$operation：命中缓存（数据新鲜，未发起网络请求）"
             LogContext.CACHE_RESULT_HIT_STALE -> "$operation：命中陈旧缓存（数据已过期，后台刷新中）"
-            else -> if (forceRefresh) "$operation：强制刷新，回源联网" else "$operation：未命中缓存，回源联网"
+            else -> when {
+                forceRefresh -> "$operation：强制刷新，回源联网"
+                corruptReason != null -> "$operation：缓存快照损坏，丢弃并回源联网（$corruptReason）"
+                else -> "$operation：未命中缓存，回源联网"
+            }
         }
         appLogger.log(
             LogLevel.Debug,
@@ -457,31 +491,38 @@ class CachingMediaRepository(
         return (clock() - metadata.last_refresh_epoch_ms) > cacheMaxAgeMs
     }
 
-    private fun readCachedLibraries(scope: CacheScope, cacheKey: String): List<LibrarySummary>? {
+    private fun readCachedLibraries(scope: CacheScope, cacheKey: String): CacheRead<List<LibrarySummary>> {
         val rows = cache.cachedLibraryQueries.selectByKey(cacheKey, scope.serverId.value, scope.userId.value).executeAsList()
         if (rows.isEmpty()) return emptyListIfSnapshotExists(scope, cacheKey)
         val libraryIds = rows.map { it.library_id }
         val allImages = cache.cachedMediaImageQueries.selectByMediaIds(scope.serverId.value, scope.userId.value, libraryIds).executeAsList()
         val imagesByLibrary = allImages.groupBy { it.media_id }
-        return rows.map { it.toDomain(imagesByLibrary[it.library_id].orEmpty()) }
+        return CacheRead.Hit(rows.map { it.toDomain(imagesByLibrary[it.library_id].orEmpty()) })
     }
 
-    private fun readCachedItems(scope: CacheScope, cacheKey: String): List<MediaItem>? {
+    private fun readCachedItems(scope: CacheScope, cacheKey: String): CacheRead<List<MediaItem>> {
         val refs = cache.cachedQueryResultQueries.selectByKey(cacheKey, scope.serverId.value, scope.userId.value).executeAsList()
         if (refs.isEmpty()) return emptyListIfSnapshotExists(scope, cacheKey)
         val mediaIds = refs.map { it.media_id }
         val items = cache.cachedMediaItemQueries.selectByIds(scope.serverId.value, scope.userId.value, mediaIds).executeAsList()
-        if (items.size != mediaIds.distinct().size) return null
+        if (items.size != mediaIds.distinct().size) {
+            // 成员表缺行：快照不自洽。不得只丢缺失的那几条冒充部分成功。
+            return CacheRead.Corrupt(
+                "Query snapshot references ${mediaIds.distinct().size} items but only ${items.size} rows exist.",
+            )
+        }
         val allImages = cache.cachedMediaImageQueries.selectByMediaIds(scope.serverId.value, scope.userId.value, mediaIds).executeAsList()
         val imagesByMedia = allImages.groupBy { it.media_id }
         val itemsById = items.associateBy { it.media_id }
-        return refs.map { ref ->
-            val item = itemsById.getValue(ref.media_id)
-            item.toDomain(imagesByMedia[ref.media_id].orEmpty())
-        }
+        return CacheRead.Hit(
+            refs.map { ref ->
+                val item = itemsById.getValue(ref.media_id)
+                item.toDomain(imagesByMedia[ref.media_id].orEmpty())
+            },
+        )
     }
 
-    private fun readCachedGenres(scope: CacheScope, query: GenreQuery, cacheKey: String): List<Genre>? {
+    private fun readCachedGenres(scope: CacheScope, query: GenreQuery, cacheKey: String): CacheRead<List<Genre>> {
         val rows = cache.cachedGenreQueries.selectByLibrary(
             server_id = scope.serverId.value,
             user_id = scope.userId.value,
@@ -491,19 +532,26 @@ class CachingMediaRepository(
         val genreIds = rows.map { it.genre_id }
         val allImages = cache.cachedMediaImageQueries.selectByMediaIds(scope.serverId.value, scope.userId.value, genreIds).executeAsList()
         val imagesByGenre = allImages.groupBy { it.media_id }
-        return rows.map { row ->
-            Genre(
-                id = GenreId(row.genre_id),
-                serverId = ServerId(row.server_id),
-                libraryId = me.paxton.yanamix.domain.id.LibraryId(row.library_id),
-                name = row.name,
-                images = imagesByGenre[row.genre_id].orEmpty().map { it.toDomain() },
-            )
-        }
+        return CacheRead.Hit(
+            rows.map { row ->
+                Genre(
+                    id = GenreId(row.genre_id),
+                    serverId = ServerId(row.server_id),
+                    libraryId = me.paxton.yanamix.domain.id.LibraryId(row.library_id),
+                    name = row.name,
+                    images = imagesByGenre[row.genre_id].orEmpty().map { it.toDomain() },
+                )
+            },
+        )
     }
 
-    private fun <T> emptyListIfSnapshotExists(scope: CacheScope, cacheKey: String): List<T>? =
-        if (cache.cacheMetadataQueries.selectByKey(cacheKey, scope.serverId.value, scope.userId.value).executeAsOneOrNull() != null) emptyList() else null
+    /** 成员行为空时区分「合法空快照」（metadata 在）与「没有快照」（metadata 也不在）。 */
+    private fun <T> emptyListIfSnapshotExists(scope: CacheScope, cacheKey: String): CacheRead<List<T>> =
+        if (cache.cacheMetadataQueries.selectByKey(cacheKey, scope.serverId.value, scope.userId.value).executeAsOneOrNull() != null) {
+            CacheRead.Hit(emptyList())
+        } else {
+            CacheRead.Miss
+        }
 
     private fun <T> cacheOnlyMiss(): DomainResult<T> =
         DomainResult.Failure(DomainError.NotFound("Not found"))
@@ -774,13 +822,21 @@ class CachingMediaRepository(
         return readStoredSession(serverId, settingsStore, tokenStore)
     }
 
-    private suspend inline fun <T> withStorageErrorMapping(block: suspend () -> DomainResult<T>): DomainResult<T> = try {
-        block()
-    } catch (error: CancellationException) {
-        throw error
-    } catch (error: Throwable) {
-        DomainResult.Failure(DomainError.ExternalFailure("Media repository storage failure.", error.message))
-    }
+    /**
+     * 每个对外方法的唯一出入口：既做存储错误映射，也把整段工作搬到 [storageDispatcher]。
+     * 两件事合并在这里是因为它恰好是本类所有方法的单一收口点；`CancellationException` 仍先重抛
+     * （`.trellis/spec/backend/network-retry-cache-governance.md` §3），`withContext` 不改变这一语义。
+     */
+    private suspend fun <T> withStorageErrorMapping(block: suspend () -> DomainResult<T>): DomainResult<T> =
+        withContext(storageContext) {
+            try {
+                block()
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Throwable) {
+                DomainResult.Failure(DomainError.ExternalFailure("Media repository storage failure.", error.message))
+            }
+        }
 
     private fun <T> unauthorized(serverId: ServerId): DomainResult<T> =
         DomainResult.Failure(DomainError.Unauthorized("No active Emby session for server: ${serverId.value}"))

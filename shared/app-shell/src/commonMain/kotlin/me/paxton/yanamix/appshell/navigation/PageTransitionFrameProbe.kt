@@ -7,6 +7,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.platform.LocalWindowInfo
+import me.paxton.yanamix.data.experiment.StorageDispatcherExperiment
 import me.paxton.yanamix.platform.api.logging.AppLogger
 import me.paxton.yanamix.platform.api.logging.LogContext
 import me.paxton.yanamix.platform.api.logging.LogLevel
@@ -87,6 +88,10 @@ internal fun PageTransitionFrameProbe(
     BlurExperiment.reportNote("媒体库取色", if (libraryCoverColorEnabled) "开" else "关")
     BlurExperiment.reportNote("详情取色", if (detailCoverColorEnabled) "开" else "关")
     BlurExperiment.reportNote("图片档位", mediaImageQualityLabel)
+    // ADR-0051 的 A/B：仓储读写在 IO 还是留在调用方（主线程）。两档必须分两次启动进程
+    // （storageContext 是构造参数），故样本必须自带这一栏，否则两轮 log 混在一起无法归因——
+    // 这正是「图片档位」那次疏漏的教训。
+    BlurExperiment.reportNote("存储调度器", StorageDispatcherExperiment.describe())
     val running = pageTransitions.running
     val label = rememberUpdatedState(routeLabel)
     // 「上一个稳定路由」：只在没有过渡在跑时更新，故过渡期间它恒为**来源页**。

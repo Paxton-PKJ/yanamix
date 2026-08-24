@@ -673,6 +673,7 @@ class CrossServerDetailsStateHolderTest {
 
     private class ResolveTarget(private val target: MediaRef) : ResolvePlaybackTargetUseCase {
         override suspend fun resolve(ref: MediaRef) = DomainResult.Success(target)
+        override fun resolve(detail: MediaDetail, seriesRef: MediaRef) = target
     }
 
     private class FakeMediaRepository(private val detail: MediaDetail) : MediaRepository {

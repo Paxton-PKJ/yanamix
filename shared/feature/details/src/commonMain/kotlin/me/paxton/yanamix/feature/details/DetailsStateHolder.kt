@@ -694,7 +694,7 @@ class DetailsStateHolder(
         else -> null
     }
 
-    private suspend fun resolveInitialTarget(detail: MediaDetail): InitialPlaybackTarget {
+    private fun resolveInitialTarget(detail: MediaDetail): InitialPlaybackTarget {
         if (detail.type == MediaType.Series) {
             requestedPlaybackTargetRef
                 ?.takeIf { requested ->
@@ -705,10 +705,10 @@ class DetailsStateHolder(
 
         val targetRef = when (detail.type) {
             MediaType.Movie, MediaType.Episode -> ref
-            MediaType.Series -> when (val result = resolvePlaybackTargetUseCase.resolve(ref)) {
-                is DomainResult.Success -> result.value
-                is DomainResult.Failure -> null
-            }
+            // 复用手上这份 detail 跑同一条续播规则。此处原先调 `resolvePlaybackTargetUseCase.resolve(ref)`，
+            // 而那个重载会把整份详情重拉一遍（details 无缓存、剧集 3 个串行 HTTP），使首屏延迟翻倍——
+            // 而规则只需要 detail.episodes，本函数已经在用它（见上方 requested 校验与下方 validTargetRef）。
+            MediaType.Series -> resolvePlaybackTargetUseCase.resolve(detail, ref)
             else -> null
         }
 
