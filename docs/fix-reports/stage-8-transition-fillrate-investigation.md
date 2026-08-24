@@ -4,7 +4,7 @@
 > [`stage-8-page-transition-jank-ledger.md`](stage-8-page-transition-jank-ledger.md)。
 
 - 日期：2026-08-23
-- 分支：`ui-quickfixes`
+- 分支：`perf/page-transition-jank`（2026-08-24 从 `ui-quickfixes` 分出，分界点 `9593f984`（含）；`ui-quickfixes` 已重置到 `ba80d9d4`。理由：本轮已远超 quickfix 范围，且树内仍有不可发布的临时实验装置，而分界点之前那 5 个真正的 quickfix 现在就能独立合入）
 - 状态：**调查中，未做任何正式优化**。本轮只加实验开关与探针，不改 blur 视觉、不改 Nav3、不重开 C。
 
 ## 一、为什么转向填充率

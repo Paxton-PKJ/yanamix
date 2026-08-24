@@ -3,7 +3,7 @@
 本文件是这一轮「页面切换动画掉帧」治理的**唯一入口与现状台账**。目的：即使对话上下文丢失，
 也能从此处恢复全部口径、已证结论、已排除项与未完成项，不必重新推导。
 
-- 分支：`ui-quickfixes`
+- 分支：`perf/page-transition-jank`（2026-08-24 从 `ui-quickfixes` 分出，分界点 `9593f984`（含）；`ui-quickfixes` 已重置到 `ba80d9d4`。理由：本轮已远超 quickfix 范围，且树内仍有不可发布的临时实验装置，而分界点之前那 5 个真正的 quickfix 现在就能独立合入）
 - 相关提交：`ba80d9d4` `9593f984` `dd6525b5` `80c45b19` `9acfa1da` `e7d1cde1` `7bc3d3a2` `7c1da496`
 - 明细报告：
   - `stage-8-transition-frame-work.md` —— 缺陷 A 修复 + 缺陷 B 判定 + 图片去子组合
