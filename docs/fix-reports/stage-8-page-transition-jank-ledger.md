@@ -347,11 +347,15 @@ A 用 `Auto` 而非删掉整个 `graphicsLayer`：`Auto` 下纯 clip **不**离�
 
 | 优先级 | 问题 | 量级 | 状态与手段 |
 |---|---|---|---|
-| ~~1~~ | ~~B 动画期持续掉帧~~ | ~~47.55ms / 100%~~ | **✅ 已结案**（ADR-0033 v1.8 + 用户真机验收）。稳态 p50 6.08–6.18ms 即地板，每段满帧 |
-| **1** | **C2 目标页首绘** | **86ms** | 无单一主因：离屏层 28ms + 图片像素 38ms 大致相加（§一之四）。候选改法见下 |
-| **2** | **C1 启动前帧** | **55ms** | 来源页 21 + 目标页 32 + 机制 2（§一之三）。**两页都要付**，无单点手段 |
-| 3 | ~~分区浏览页自身绘制（旧 P2）~~ | ~~10.31ms / 82%~~ | **已合并进 C2**：档 A/B 证明它就是目标页内容成本，不是卡片级结构问题。动画期已贴地板 |
+| ~~1~~ | ~~B 动画期持续掉帧~~ | ~~47.55ms / 100%~~ | **✅ 已结案**（ADR-0033 v1.8 + 用户真机验收）。稳态 p50 6.08–6.26ms 即地板，每段满帧 |
+| ~~2~~ | ~~C2 目标页首绘~~ | ~~86ms~~ | **✅ 已收尾（用户 2026-08-24 决定收在此处）**。ADR-0030 v1.13/v1.14 拿走 28ms ⇒ 现 38–47ms（视图片档位）。剩余各项均 8–10ms 量级，无大杠杆 |
+| **1** | **C1 启动前帧** | **28–35ms** | 来源页 21 + 目标页 32 + 机制 2（§一之三）。**两页都要付**，无单点手段。未开工 |
+| 2 | C2 的剩余项 | 各 8–10ms | 像素 ~9–16（已是用户设置）、mipmap ~8（`Low` 有反向代价，不建议）、卡片底盘+文字+角标 ~20（要动即改页面构成） |
+| 3 | ~~分区浏览页自身绘制（旧 P2）~~ | ~~10.31ms / 82%~~ | **已合并进 C2**：档 A/B 证明它就是目标页内容成本。动画期已贴地板 |
 | ~~4~~ | ~~P1 两层 blur 共存~~ | ~~47.55ms~~ | **已降为非问题**：其量级主体来自 B-2 的乘数。暂不重启（见下） |
+
+**主诉路径最终账**：动画期 47.55ms/100% 掉帧/一段 10.5 帧 → **6.1–6.3ms（地板）/ 跑满帧**；
+启动停顿 C1+C2 **141.3 → 66–80ms**（视图片档位）。
 
 **C2 的候选改法（用户 2026-08-24 已定：先收结论，再做这一项）**：`MediaPoster` 与 `LibraryBrowserScreen` 改为 `compositingStrategy = if (imageScale != 1f) Offscreen else Auto`。
 依据是那处注释自陈的存在理由——「消除**缩放**图层内圆角边缘抗锯齿丢失」——只在缩放态成立，
@@ -526,7 +530,7 @@ P1（16.31ms）反而不如实验档位 D/E（~10ms），推测 D/E 保留的不
 |---|---|
 | `shared/ui/foundation/.../experiment/BlurExperiment.kt` | 按站点覆盖三处 blur 半径（`shell` / `libraryHero` / `personPhoto`）；半径 0 时**完全不挂** `Modifier.blur`；登记离屏 layer 实测像素尺寸 |
 | `shared/ui/foundation/.../experiment/ContentExperiment.kt` | 按路由把页面内容换成等尺寸纯色 |
-| `shared/ui/foundation/.../experiment/CardRenderExperiment.kt` | 卡片级离屏合成开关（`posterOffscreen`）+ 按路由停掉图片像素（`noImages`）；调用点在 `MediaPoster` / `LibraryBrowserScreen` / `AsyncMediaImage` 各一处 |
+| `shared/ui/foundation/.../experiment/CardRenderExperiment.kt` | 现存两个变量：按路由停掉图片像素（`noImages`）+ 覆盖采样质量（`imageFilter`）。调用点只剩 `AsyncMediaImage` 两处。**变量 `posterOffscreen` 已转正并从 9 处产品调用点摘除**（ADR-0030 v1.13/v1.14）——否则删本装置时还要再动那 9 个文件 |
 | `shared/app-shell/.../navigation/PageTransitionFrameProbe.kt` | 真机帧间隔 + 启动前长帧 + 窗口尺寸 + 离屏 layer 尺寸，打日志与 stdout |
 | `app/desktop/build.gradle.kts` | 5 条 `-P` → 系统属性透传 |
 | `LibraryScreen.RecommendationBackdropBlurDp` / `PersonDetailsScreen.PersonDetailsPhotoBlurDp` | 原调用点内联字面量，为实验提取为常量；清理时决定保留或还原 |

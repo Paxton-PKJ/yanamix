@@ -20,7 +20,6 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
-import me.paxton.yanamix.ui.foundation.experiment.CardRenderExperiment
 import me.paxton.yanamix.domain.media.MediaImage
 import me.paxton.yanamix.domain.media.MediaImageKind
 import me.paxton.yanamix.ui.foundation.image.AsyncMediaImage
@@ -74,9 +73,7 @@ fun MediaPoster(
                     scaleY = imageScale
                     shape = RoundedCornerShape(cornerRadiusM)
                     clip = true
-                    // CardRenderExperiment.posterOffscreen 为临时实验开关（`=0` 时连缩放态也不离屏），
-                    // 缺省为 true，即上面描述的生产行为。
-                    compositingStrategy = if (imageScale != 1f && CardRenderExperiment.posterOffscreen) {
+                    compositingStrategy = if (imageScale != 1f) {
                         CompositingStrategy.Offscreen
                     } else {
                         CompositingStrategy.Auto

@@ -99,7 +99,7 @@
 
 - [x] 在 Stage 8 补充：**目视确认**「卡片级离屏合成仅缩放态」后静止态圆角无可见劣化。**已于 2026-08-24 由用户真机确认正常**。收益：启动停顿 141.3 → 88.7ms（−37%）。
 
-- [ ] 在 Stage 8 补充：**删除临时性能实验装置**。清单：`shared/ui/foundation/.../experiment/BlurExperiment.kt`、`.../experiment/ContentExperiment.kt`、`.../experiment/CardRenderExperiment.kt`（含其三处调用点分支：`MediaPoster.kt` 与 `LibraryBrowserScreen.kt` 的 `compositingStrategy` 条件、`AsyncMediaImage.kt` 的 `imagesDisabled` 早返回）、`shared/app-shell/.../navigation/PageTransitionFrameProbe.kt`、`app/desktop/build.gradle.kts` 里 7 条 `-P` 透传、`App.kt` 内的纯色占位分支（含「整面点击即返回」），并决定 `RecommendationBackdropBlurDp` / `PersonDetailsPhotoBlurDp` 两个提取常量是保留还是还原为调用点内联。原因：这些是缺陷 ④ 单变量实验的临时装置（缺省全部不生效、生产行为不变），但 P1/P2 修复仍需用它们验证效果，故在 P1/P2 定稿后一并清理。
+- [ ] 在 Stage 8 补充：**删除临时性能实验装置**。清单：`shared/ui/foundation/.../experiment/BlurExperiment.kt`、`.../experiment/ContentExperiment.kt`、`.../experiment/CardRenderExperiment.kt`（调用点只剩 `AsyncMediaImage.kt` 两处：`imagesDisabled` 早返回与 `filterQuality` 覆盖——变量 `posterOffscreen` 已转正并从 9 处产品调用点摘除，见 ADR-0030 v1.13/v1.14）、`shared/app-shell/.../navigation/PageTransitionFrameProbe.kt`（含 `App.kt` 为其新增的 `mediaImageQuality` 的 `collectAsState`）、`app/desktop/build.gradle.kts` 里 7 条 `-P` 透传、`App.kt` 内的纯色占位分支（含「整面点击即返回」），并决定 `RecommendationBackdropBlurDp` / `PersonDetailsPhotoBlurDp` 两个提取常量是保留还是还原为调用点内联。原因：这些是缺陷 ④ / C2 单变量实验的临时装置（缺省全部不生效、生产行为不变）。用户 2026-08-24 明确「临时实验装置待完整解决后删」，而 C1 仍未开工、C2 剩余项仍可能重开，故暂留。
 
 - [ ] 在 Stage 8 补充：修掉两处 hero 底部渐变在 `drawWithContent` 内分配 `Brush`（`LibraryScreen.recommendationHeroBottomFadeModifier` / `DetailsScreen.detailsHeroBottomFadeModifier`）。原因：本轮审计发现，属逐帧分配，但未实测其帧内占比，不在缺陷 B/④ 的已证路径上，故未纳入本轮修复。
 

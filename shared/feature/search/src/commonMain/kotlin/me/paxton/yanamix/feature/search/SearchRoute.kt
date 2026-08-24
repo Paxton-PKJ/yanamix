@@ -70,7 +70,6 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
-import me.paxton.yanamix.ui.foundation.experiment.CardRenderExperiment
 import me.paxton.yanamix.domain.error.DomainResult
 import me.paxton.yanamix.domain.id.LibraryId
 import me.paxton.yanamix.domain.id.MediaRef
@@ -1216,7 +1215,7 @@ private fun SearchLandscapeCard(
                         shape = RoundedCornerShape(cornerRadiusM)
                         clip = true
                         // 离屏合成只在缩放态挂，见 MediaPoster 同处说明与 ADR-0030 v1.13。
-                        compositingStrategy = if (imageScale != 1f && CardRenderExperiment.posterOffscreen) {
+                        compositingStrategy = if (imageScale != 1f) {
                             CompositingStrategy.Offscreen
                         } else {
                             CompositingStrategy.Auto

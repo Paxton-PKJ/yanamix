@@ -56,7 +56,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import me.paxton.yanamix.ui.foundation.experiment.CardRenderExperiment
 import me.paxton.yanamix.domain.id.MediaRef
 import me.paxton.yanamix.domain.media.Genre
 import me.paxton.yanamix.domain.media.GenreRef
@@ -609,7 +608,7 @@ private fun BrowserLandscapeCard(
                         shape = RoundedCornerShape(cornerRadiusM)
                         clip = true
                         // 离屏合成只在缩放态挂，见 MediaPoster 同处说明与 ADR-0030 v1.13。
-                        compositingStrategy = if (imageScale != 1f && CardRenderExperiment.posterOffscreen) {
+                        compositingStrategy = if (imageScale != 1f) {
                             CompositingStrategy.Offscreen
                         } else {
                             CompositingStrategy.Auto

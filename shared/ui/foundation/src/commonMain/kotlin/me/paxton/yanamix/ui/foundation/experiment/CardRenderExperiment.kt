@@ -9,27 +9,29 @@ import androidx.compose.ui.graphics.FilterQuality
  * 进入分区浏览时动画第 1 帧 ≈ 86ms，其中目标页自身贡献约 78ms；换成等尺寸纯色后只剩 7.8ms。
  * 但「纯色」同时抹掉了卡片、离屏层和图片像素三样东西，无法分辨是哪一样。
  *
- * 本文件提供三个互相独立的变量，各自只改一样：
+ * 本文件曾提供三个互相独立的变量。变量 A 已**结论成立并转正**（ADR-0030 v1.13/v1.14：卡片级离屏
+ * 合成改为仅缩放态），其开关已从产品代码摘除——否则将来删本装置时还要再动那 9 个调用点。
+ * 现存两个：
  *
  * | 变量 | 属性 | 改什么 | 保留什么 |
  * |---|---|---|---|
- * | A | `posterOffscreen=0` | 卡片级 `CompositingStrategy.Offscreen`（改为纯 clip） | 布局、图片像素 |
+ * | ~~A~~ | ~~`posterOffscreen=0`~~ | **已转正，开关已移除**（实测常态离屏开销约 28ms） | — |
  * | B | `noImages=<路由名>` | 该路由内所有图片像素 | 布局、卡片、离屏层 |
  * | C | `imageFilter=low\|medium\|high\|none` | `AsyncMediaImage` 的采样质量 | 解码、缓存键、内存占用 |
  *
- * 判定：
- * - A 让 C2 塌 ⇒ 成本在**每卡一个离屏缓冲**的分配与合成（数量随同屏卡片数、窗口面积增长，
- *   与「小窗口流畅」吻合）。**已证成立并已转正**（ADR-0030 v1.13/v1.14）。
- * - B 让 C2 塌 ⇒ 成本在**纹理上传/采样**。已证部分成立（约 38ms）。
- * - C（`low`）让 C2 塌 ⇒ B 的那部分成本主要是 **mipmap 生成**而非纹理上传本身，
- *   修法可只改采样质量，无需偏离 `Size.ORIGINAL` 解码决策。
- * - 都不塌 ⇒ 成本在别处，需回到台账 §三 重新看机制。
+ * 已得结论（详见台账 §一之四 / §一之五）：
+ * - A：常态每卡一个离屏缓冲约 **28ms** ⇒ 已转正，C2 86.1 → 53.3ms。
+ * - B（`noImages`）：约 **38ms**，但**不全是像素**——该实现在 `AsyncMediaImage` 顶部早返回，
+ *   一并抹掉了每张图的 Compose / painter 开销。像素本身经档位对照测得只约 9–16ms。
+ * - C（`low`）：mipmap 生成只占约 **8ms**，且有反向代价（其后每帧双线性采样全分辨率纹理，
+ *   稳态 p50 从贴地板变成多段超预算）⇒ **不建议单独采用**。
+ * - ⇒ C2 已无大杠杆，剩余各项均在 8–10ms 量级。用户 2026-08-24 决定收在此处。
  *
- * 为什么 A 用 `CompositingStrategy.Auto` 而不是删掉整个 `graphicsLayer`：`Auto` 下仅
+ * 变量 A 当初为什么用 `CompositingStrategy.Auto` 而不是删掉整个 `graphicsLayer`：`Auto` 下仅
  * alpha<1 / RenderEffect / colorFilter 才走离屏（台账 §三 7），纯 clip **不**离屏。
  * 于是图层、缩放、圆角裁剪全部保留，只有离屏缓冲那一项被去掉——这才是单变量。
- * 代价是缩放态圆角边缘会丢抗锯齿（正是当初引入 `Offscreen` 要解决的问题），故仅供实验，
- * 不可当作产品改法直接采用。
+ * 该实验档会连缩放态也丢圆角抗锯齿，故不能原样当产品改法；转正时改成了**按 `imageScale` 门控**，
+ * 只在静止态用 `Auto`，缩放态仍走 `Offscreen`。
  *
  * 全部缺省时行为与本文件不存在时完全一致。
  *
@@ -37,20 +39,12 @@ import androidx.compose.ui.graphics.FilterQuality
  */
 object CardRenderExperiment {
 
-    private const val OffscreenProperty = "yanamix.experiment.posterOffscreen"
     private const val NoImagesProperty = "yanamix.experiment.noImages"
     private const val ImageFilterProperty = "yanamix.experiment.imageFilter"
 
     private fun property(name: String): String? = runCatching {
         System.getProperty(name)?.trim()?.takeIf { it.isNotEmpty() }
     }.getOrNull()
-
-    /**
-     * 卡片级离屏合成是否保留。仅当显式传 `0` 时关闭。
-     *
-     * 只读一次：实验期不需要热切换，且逐帧读系统属性本身就是噪声。
-     */
-    val posterOffscreen: Boolean = property(OffscreenProperty) != "0"
 
     /** 需要停掉图片像素的路由名集合（`AppRoute` 子类 `simpleName`，与 `LocalImagePageScope` 同源）。 */
     private val noImageRoutes: Set<String> =
@@ -63,7 +57,7 @@ object CardRenderExperiment {
 
     /** 任一变量开启。探针据此决定要不要采样，注记据此决定要不要记录。 */
     val enabled: Boolean
-        get() = !posterOffscreen || noImageRoutes.isNotEmpty() || imageFilterOverride != null
+        get() = noImageRoutes.isNotEmpty() || imageFilterOverride != null
 
     // ── 变量 C：图片采样质量 ──
 
@@ -100,8 +94,7 @@ object CardRenderExperiment {
 
     /** 打进实验日志的配置摘要，使每条样本自带单变量标注。 */
     fun describe(): String = buildString {
-        append("卡片离屏=").append(if (posterOffscreen) "生产值" else "关")
-        append(" 停图路由=").append(if (noImageRoutes.isEmpty()) "无" else noImageRoutes.joinToString(","))
+        append("停图路由=").append(if (noImageRoutes.isEmpty()) "无" else noImageRoutes.joinToString(","))
         append(" 采样=").append(imageFilterOverride?.toString() ?: "生产值")
     }
 }
