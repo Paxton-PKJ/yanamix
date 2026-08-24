@@ -162,17 +162,27 @@ private fun report(
     visit: Int,
 ) {
     if (intervals.size < MinSamplesToReport) return
-    val sorted = intervals.sorted()
+    // C1 / C2 / B 三段分开列，禁止互相掩盖（台账 §一之二）。
+    //
+    // 为什么必须把动画第 1 帧单独摘出来：它承担目标页的**首次绘制**（组合/布局在启动前那一帧，见
+    // 台账 §三 2），实测 52–86ms，而其后各帧贴预算。作为 ~35 个样本里的一个离群值，它让中位数
+    // 几乎不动、掉帧率只 +1/35 —— 于是「动画期指标看起来快达标、用户却仍觉得启动卡」持续了两轮。
+    // 分布统计从此只统计第 2 帧起，第 1 帧以 `首绘帧ms` 单列。
+    val firstFrame = intervals.first()
+    val steady = intervals.drop(1)
+    val sorted = steady.sorted()
     val message = buildString {
         append("blur[").append(BlurExperiment.describe()).append("]")
         if (ContentExperiment.enabled) append(" 纯色内容=").append(ContentExperiment.describe())
         append(" 路由=").append(fromRoute).append("->").append(toRoute)
         append(" 第").append(visit).append("次")
         append(" 窗口=").append(windowWidth).append("x").append(windowHeight)
-        // 启动前长帧（缺陷 C）与动画期帧间隔（缺陷 B）分开列，避免再次互相解释。
-        append(" 启动前长帧ms=").append(preAnimationFrameNanos?.ms() ?: "n/a")
+        // C1：目标页首次组合/布局。C2：目标页首次绘制。两者相加才是用户感知到的那一下停顿。
+        append(" C1启动前ms=").append(preAnimationFrameNanos?.ms() ?: "n/a")
+        append(" C2首绘帧ms=").append(firstFrame.ms())
+        append(" C1+C2ms=").append(((preAnimationFrameNanos ?: 0L) + firstFrame).ms())
         append(" 动画期帧数=").append(intervals.size)
-        append(" 间隔ms p50=").append(sorted.percentileMs(50))
+        append(" 第2帧起 p50=").append(sorted.percentileMs(50))
         append(" p95=").append(sorted.percentileMs(95))
         append(" p99=").append(sorted.percentileMs(99))
         append(" worst=").append(sorted.last().ms())
