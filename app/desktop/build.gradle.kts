@@ -69,6 +69,9 @@ tasks.withType<JavaExec>().configureEach {
         "yanamix.experiment.blurDp.libraryHero",
         "yanamix.experiment.blurDp.personPhoto",
         "yanamix.experiment.solidContent",
+        // 缺陷 C2 归因（CardRenderExperiment）：卡片级离屏合成开关 + 按路由停图。
+        "yanamix.experiment.posterOffscreen",
+        "yanamix.experiment.noImages",
     ).map { name -> name to providers.gradleProperty(name) }
     jvmArgumentProviders.add(
         CommandLineArgumentProvider {

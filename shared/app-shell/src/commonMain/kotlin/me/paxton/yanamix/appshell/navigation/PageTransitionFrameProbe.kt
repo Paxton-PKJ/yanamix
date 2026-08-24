@@ -11,6 +11,7 @@ import me.paxton.yanamix.platform.api.logging.AppLogger
 import me.paxton.yanamix.platform.api.logging.LogContext
 import me.paxton.yanamix.platform.api.logging.LogLevel
 import me.paxton.yanamix.ui.foundation.experiment.BlurExperiment
+import me.paxton.yanamix.ui.foundation.experiment.CardRenderExperiment
 import me.paxton.yanamix.ui.foundation.experiment.ContentExperiment
 import me.paxton.yanamix.ui.foundation.transition.PageTransitionRegistry
 
@@ -70,9 +71,9 @@ internal fun PageTransitionFrameProbe(
     libraryCoverColorEnabled: Boolean,
     detailCoverColorEnabled: Boolean,
 ) {
-    // 任一实验开启即采样。必须包含 `solidContent`：第 3 步的跑法是「blur 保持生产值 + 换纯色内容」，
-    // 若只看 BlurExperiment.active，那一轮探针不会启动。
-    if (!BlurExperiment.active && !ContentExperiment.enabled) return
+    // 任一实验开启即采样。必须列全所有实验开关：某一档只传它自己的属性时，若这里漏了它，
+    // 那一轮探针根本不启动（`solidContent` 曾因此需要额外传一个假 blur 覆盖）。
+    if (!BlurExperiment.active && !ContentExperiment.enabled && !CardRenderExperiment.enabled) return
     BlurExperiment.reportNote("毛玻璃", if (frostedPageBackgroundEnabled) "开" else "关")
     BlurExperiment.reportNote("媒体库取色", if (libraryCoverColorEnabled) "开" else "关")
     BlurExperiment.reportNote("详情取色", if (detailCoverColorEnabled) "开" else "关")
@@ -174,6 +175,7 @@ private fun report(
     val message = buildString {
         append("blur[").append(BlurExperiment.describe()).append("]")
         if (ContentExperiment.enabled) append(" 纯色内容=").append(ContentExperiment.describe())
+        if (CardRenderExperiment.enabled) append(" 卡片[").append(CardRenderExperiment.describe()).append("]")
         append(" 路由=").append(fromRoute).append("->").append(toRoute)
         append(" 第").append(visit).append("次")
         append(" 窗口=").append(windowWidth).append("x").append(windowHeight)

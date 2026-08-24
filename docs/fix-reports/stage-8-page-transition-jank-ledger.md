@@ -128,6 +128,52 @@ B 结案后，用户主观判定仍是「**动画启动卡顿，启动后没有�
 应在同一跑内切换——受限于 `solidContent` 是 JVM 启动属性，做不到。
 run 3 内部的同跑对照（进入方向目标页纯色 C2=7.8 vs 返回方向目标页真实 C2=9.0）与上表一致。
 
+### 一之四、C2 那 78ms 的再分解（2026-08-24，`CardRenderExperiment`）
+
+纯色档同时抹掉了**卡片、每卡离屏层、图片像素**三样，分不出是哪一样。故新增两个互相独立的变量
+（`shared/ui/foundation/.../experiment/CardRenderExperiment.kt`，用完必须删）：
+
+| 变量 | 属性 | 抹掉 | 保留 |
+|---|---|---|---|
+| A | `posterOffscreen=0` | 卡片级 `CompositingStrategy.Offscreen`（改 `Auto` 纯 clip） | 布局、图层、缩放、圆角、图片 |
+| B | `noImages=<路由>` | 该路由内全部图片像素 | 布局、卡片、离屏层、角标、文字 |
+
+A 用 `Auto` 而非删掉整个 `graphicsLayer`：`Auto` 下纯 clip **不**离屏（§三 7），于是只有离屏缓冲
+这一项被去掉，才构成单变量。代价是缩放态圆角丢抗锯齿（正是当初引入 `Offscreen` 要解决的问题），
+**仅供归因，不可直接当产品改法**。
+
+进入方向（媒体库 → 分区浏览），剔除第 1 次冷样本：
+
+| 档 | n | C1 | C2 |
+|---|---|---|---|
+| 真实内容（run 2 档③） | 5 | 55.2 | **86.1** |
+| **A 关卡片离屏**（图片正常，run 5） | 9 | 32.5 | **57.8** |
+| **B 停图**（离屏层保留，run 4） | 9 | 30.3 | **48.3** |
+| 纯色（两样都没了，run 3） | 12 | 22.9 | **7.8** |
+
+⇒ **C2 没有单一主因，两个因子大致相加且各自独立**：A 拿走 28.3ms、B 拿走 37.8ms，
+合计 66.1ms 占可去掉总量 78.3ms 的 84%。**故不存在便宜的单点修复**——
+它是「整窗铺满图片卡片」这件事的总成本。C1 同样近似对半分（55 → 32/30 → 23）。
+
+**该分解需打折扣**：两档的 C2 都有下降趋势（A 104→40、B 66→45 量级），且各有一个约 6ms 的
+离群样本（推测进了条目很少的库）。取各档末段样本 A ≈ 44 / B ≈ 48，量级不变。
+说明其中含一次性成本（JIT / 布局缓存）。
+
+**一并确认：动画期已无问题。** 两档稳态 p50 均为 6.08–6.18ms（地板 6.06），每段跑满 61–69 帧
+（满帧约 49–79）。剩余可感知成本**全部**集中在 C1 + C2 两帧。
+
+**由此得到的候选改法（待用户拍板）**：`MediaPoster` 的离屏合成注释明确其存在理由是
+「消除**缩放**图层内圆角边缘抗锯齿丢失」⇒ 它只在 `imageScale != 1f`（悬浮/聚焦）时必需，
+而整窗网格里同时只有一张卡片处于缩放态。故可改为
+`compositingStrategy = if (imageScale != 1f) Offscreen else Auto`：静止态不再逐卡分配离屏缓冲，
+悬浮态抗锯齿照旧。前置：① 目视确认静止态圆角在纯 clip 下无可见劣化；② 该改动动了已记录的
+渲染决策，需按中变更走 ADR。图片那 38ms 的选项都不便宜（偏离 `Size.ORIGINAL` 锐利度决策，
+或把图片绘制推迟到过渡结束），建议离屏这一半落地后再单独议。
+
+**注**：本次一并把 `reportNote` / `reportLayerSize` 的开关从 `BlurExperiment.active` 改为
+「任一实验开启」（`recordingActive`）。此前只传 `solidContent` 那一档必须额外传一个「等于生产值」
+的假 blur 覆盖才能把注记打开（§七 坑 5），现已不需要。
+
 ## 二、测量口径（复现实验必须照此）
 
 - **显示器 165Hz ⇒ 帧预算 6.06ms**。判据：纯色地板的帧间隔直方图，282 帧中 172 帧精确落在 6.0ms。
@@ -375,6 +421,7 @@ P1（16.31ms）反而不如实验档位 D/E（~10ms），推测 D/E 保留的不
 |---|---|
 | `shared/ui/foundation/.../experiment/BlurExperiment.kt` | 按站点覆盖三处 blur 半径（`shell` / `libraryHero` / `personPhoto`）；半径 0 时**完全不挂** `Modifier.blur`；登记离屏 layer 实测像素尺寸 |
 | `shared/ui/foundation/.../experiment/ContentExperiment.kt` | 按路由把页面内容换成等尺寸纯色 |
+| `shared/ui/foundation/.../experiment/CardRenderExperiment.kt` | 卡片级离屏合成开关（`posterOffscreen`）+ 按路由停掉图片像素（`noImages`）；调用点在 `MediaPoster` / `LibraryBrowserScreen` / `AsyncMediaImage` 各一处 |
 | `shared/app-shell/.../navigation/PageTransitionFrameProbe.kt` | 真机帧间隔 + 启动前长帧 + 窗口尺寸 + 离屏 layer 尺寸，打日志与 stdout |
 | `app/desktop/build.gradle.kts` | 5 条 `-P` → 系统属性透传 |
 | `LibraryScreen.RecommendationBackdropBlurDp` / `PersonDetailsScreen.PersonDetailsPhotoBlurDp` | 原调用点内联字面量，为实验提取为常量；清理时决定保留或还原 |
@@ -390,6 +437,8 @@ P1（16.31ms）反而不如实验档位 D/E（~10ms），推测 D/E 保留的不
 .\gradlew.bat :app:desktop:run "-Pyanamix.experiment.blurDp.shell=0"
 .\gradlew.bat :app:desktop:run "-Pyanamix.experiment.blurDp.libraryHero=0"
 .\gradlew.bat :app:desktop:run "-Pyanamix.experiment.solidContent=LibraryBrowse"
+.\gradlew.bat :app:desktop:run "-Pyanamix.experiment.noImages=LibraryBrowse"
+.\gradlew.bat :app:desktop:run "-Pyanamix.experiment.posterOffscreen=0"
 ```
 
 ### 三个已踩过的坑（勿重犯）

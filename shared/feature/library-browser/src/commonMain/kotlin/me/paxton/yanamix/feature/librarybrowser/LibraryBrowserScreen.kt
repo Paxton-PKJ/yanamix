@@ -56,6 +56,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import me.paxton.yanamix.ui.foundation.experiment.CardRenderExperiment
 import me.paxton.yanamix.domain.id.MediaRef
 import me.paxton.yanamix.domain.media.Genre
 import me.paxton.yanamix.domain.media.GenreRef
@@ -607,7 +608,12 @@ private fun BrowserLandscapeCard(
                         scaleY = imageScale
                         shape = RoundedCornerShape(cornerRadiusM)
                         clip = true
-                        compositingStrategy = CompositingStrategy.Offscreen
+                        // 临时实验（CardRenderExperiment）：见 MediaPoster 同处说明。
+                        compositingStrategy = if (CardRenderExperiment.posterOffscreen) {
+                            CompositingStrategy.Offscreen
+                        } else {
+                            CompositingStrategy.Auto
+                        }
                     }
                     .background(MaterialTheme.colorScheme.surfaceVariant),
                 contentAlignment = Alignment.Center,

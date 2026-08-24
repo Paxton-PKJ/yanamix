@@ -95,7 +95,7 @@
 
 - [ ] 在 Stage 8 补充：决定是否重开缺陷 C（过渡启动前的单次长帧）。真机实测：真实内容下 24–68ms（4–11 帧一次性丢掉），纯色地板 2.3ms ⇒ 约九成是目标页首次组合/布局/首绘；在五个 blur 档位间无方向性趋势 ⇒ blur 优化对 C 无效。**媒体库↔详情路径的动画期本就贴地板（6.33 vs 6.04），该路径可感知停顿全部来自 C**，是这条路上唯一剩下的可感知缺陷。附带发现：目标页已换纯色时启动前长帧仍有 26.3ms ⇒ 该帧成本并非只来自目标页，来源页首次被光栅化进其动画图层也占一部分。原因：用户曾圈定「1–3 完成后才重开 C」，1–3 已完成，是否重开待用户决定。
 
-- [ ] 在 Stage 8 补充：**删除临时性能实验装置**。清单：`shared/ui/foundation/.../experiment/BlurExperiment.kt`、`.../experiment/ContentExperiment.kt`、`shared/app-shell/.../navigation/PageTransitionFrameProbe.kt`、`app/desktop/build.gradle.kts` 里 5 条 `-P` 透传、`App.kt` 内的纯色占位分支（含「整面点击即返回」），并决定 `RecommendationBackdropBlurDp` / `PersonDetailsPhotoBlurDp` 两个提取常量是保留还是还原为调用点内联。原因：这些是缺陷 ④ 单变量实验的临时装置（缺省全部不生效、生产行为不变），但 P1/P2 修复仍需用它们验证效果，故在 P1/P2 定稿后一并清理。
+- [ ] 在 Stage 8 补充：**删除临时性能实验装置**。清单：`shared/ui/foundation/.../experiment/BlurExperiment.kt`、`.../experiment/ContentExperiment.kt`、`.../experiment/CardRenderExperiment.kt`（含其三处调用点分支：`MediaPoster.kt` 与 `LibraryBrowserScreen.kt` 的 `compositingStrategy` 条件、`AsyncMediaImage.kt` 的 `imagesDisabled` 早返回）、`shared/app-shell/.../navigation/PageTransitionFrameProbe.kt`、`app/desktop/build.gradle.kts` 里 7 条 `-P` 透传、`App.kt` 内的纯色占位分支（含「整面点击即返回」），并决定 `RecommendationBackdropBlurDp` / `PersonDetailsPhotoBlurDp` 两个提取常量是保留还是还原为调用点内联。原因：这些是缺陷 ④ 单变量实验的临时装置（缺省全部不生效、生产行为不变），但 P1/P2 修复仍需用它们验证效果，故在 P1/P2 定稿后一并清理。
 
 - [ ] 在 Stage 8 补充：修掉两处 hero 底部渐变在 `drawWithContent` 内分配 `Brush`（`LibraryScreen.recommendationHeroBottomFadeModifier` / `DetailsScreen.detailsHeroBottomFadeModifier`）。原因：本轮审计发现，属逐帧分配，但未实测其帧内占比，不在缺陷 B/④ 的已证路径上，故未纳入本轮修复。
 

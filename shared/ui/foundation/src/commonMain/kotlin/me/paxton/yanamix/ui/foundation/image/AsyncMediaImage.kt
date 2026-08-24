@@ -44,6 +44,7 @@ import coil3.size.Size
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import androidx.compose.runtime.collectAsState
+import me.paxton.yanamix.ui.foundation.experiment.CardRenderExperiment
 import me.paxton.yanamix.ui.foundation.theme.cornerRadiusS
 
 /**
@@ -96,6 +97,13 @@ fun AsyncMediaImage(
     val logPageScope = LocalImagePageScope.current
     // 本次页面访问令牌：图片日志树的硬边界，同样就地读取（见 LocalImagePageVisit）。
     val logPageVisit = LocalImagePageVisit.current
+    // 临时实验（CardRenderExperiment）：`-Pyanamix.experiment.noImages=<路由>` 时停掉该路由的图片像素，
+    // 布局、卡片与离屏层全部保留，用于把「目标页首绘成本」在纹理上传与每卡离屏层之间分开。
+    // 必须放在内存缓存命中分支**之前**：那条分支不看 loadImage，命中即直接绘制。
+    if (CardRenderExperiment.imagesDisabled(logPageScope)) {
+        loadingContent?.invoke() ?: ImagePlaceholder(placeholderLabel)
+        return
+    }
     val initialResolution = initialImageSourceResolution(
         url = url,
         publicContentKey = publicContentKey,

@@ -20,6 +20,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import me.paxton.yanamix.ui.foundation.experiment.CardRenderExperiment
 import me.paxton.yanamix.domain.media.MediaImage
 import me.paxton.yanamix.domain.media.MediaImageKind
 import me.paxton.yanamix.ui.foundation.image.AsyncMediaImage
@@ -68,7 +69,13 @@ fun MediaPoster(
                     scaleY = imageScale
                     shape = RoundedCornerShape(cornerRadiusM)
                     clip = true
-                    compositingStrategy = CompositingStrategy.Offscreen
+                    // 临时实验（CardRenderExperiment）：`-Pyanamix.experiment.posterOffscreen=0` 时改为
+                    // Auto。Auto 下纯 clip 不离屏（缩放态圆角会丢抗锯齿），故仅供归因、不可当产品改法。
+                    compositingStrategy = if (CardRenderExperiment.posterOffscreen) {
+                        CompositingStrategy.Offscreen
+                    } else {
+                        CompositingStrategy.Auto
+                    }
                 }
                 .background(MaterialTheme.colorScheme.surfaceVariant),
             contentAlignment = Alignment.Center,

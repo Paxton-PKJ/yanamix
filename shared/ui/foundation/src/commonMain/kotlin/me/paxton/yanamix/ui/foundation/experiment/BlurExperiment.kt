@@ -81,6 +81,17 @@ object BlurExperiment {
     /** 任一覆盖生效即为真。用于让探针只在实验期工作，并在日志里标注本次运行的配置。 */
     val active: Boolean get() = overrideDp != null || siteOverrides.isNotEmpty()
 
+    /**
+     * **任一**实验开启即记录注记与 layer 尺寸，而不是只看 [active]。
+     *
+     * 为什么：注记（开关状态、数据分支）对每一档实验都必需，但它此前只挂在 blur 的 [active] 上。
+     * 于是只传 `-Pyanamix.experiment.solidContent=...` 那一档虽然探针会启动，注记与 layer 尺寸却
+     * 全部为空——2026-08-24 那轮只好额外传一个「等于生产值」的假 blur 覆盖来把注记打开。
+     * 改为看全部实验开关后不再需要这种绕法。
+     */
+    private val recordingActive: Boolean
+        get() = active || ContentExperiment.enabled || CardRenderExperiment.enabled
+
     /** 本次运行的 blur 配置摘要，打进实验日志使每条样本自带单变量标注。 */
     fun describe(): String = BlurSite.entries.joinToString(" ") { site ->
         val value = siteOverrides[site]?.let { "${it}dp" }
@@ -114,7 +125,7 @@ object BlurExperiment {
      * 只在 [active] 时收集；关闭时 [Modifier.reportLayerSize] 不挂 `onSizeChanged`，零成本。
      */
     fun reportLayer(name: String, size: IntSize) {
-        if (!active) return
+        if (!recordingActive) return
         layerSizes[name] = size
     }
 
@@ -136,7 +147,7 @@ object BlurExperiment {
      * 到底是「优化无效」还是「优化根本没被触发」——本轮 P1 验证就卡在这里。
      */
     fun reportNote(key: String, value: String) {
-        if (!active) return
+        if (!recordingActive) return
         notes[key] = value
     }
 
@@ -146,5 +157,5 @@ object BlurExperiment {
 
     /** 给被登记的 layer 挂尺寸上报；实验关闭时返回原 [Modifier]，不引入任何节点。 */
     fun Modifier.reportLayerSize(name: String): Modifier =
-        if (active) this.onSizeChanged { reportLayer(name, it) } else this
+        if (recordingActive) this.onSizeChanged { reportLayer(name, it) } else this
 }
