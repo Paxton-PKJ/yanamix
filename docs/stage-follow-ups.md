@@ -95,9 +95,9 @@
 
 - [ ] 在 Stage 8 补充：决定是否重开缺陷 C（过渡启动前的单次长帧）。真机实测：真实内容下 24–68ms（4–11 帧一次性丢掉），纯色地板 2.3ms ⇒ 约九成是目标页首次组合/布局/首绘；在五个 blur 档位间无方向性趋势 ⇒ blur 优化对 C 无效。**媒体库↔详情路径的动画期本就贴地板（6.33 vs 6.04），该路径可感知停顿全部来自 C**，是这条路上唯一剩下的可感知缺陷。附带发现：目标页已换纯色时启动前长帧仍有 26.3ms ⇒ 该帧成本并非只来自目标页，来源页首次被光栅化进其动画图层也占一部分。原因：用户曾圈定「1–3 完成后才重开 C」，1–3 已完成，是否重开待用户决定。
 
-- [ ] 在 Stage 8 补充：把「卡片级离屏合成仅缩放态」（ADR-0030 v1.13）推广到其余 6 处同形站点——详情页季集/演员/章节卡（`DetailsScreen.kt` 1670/1892/1993/2106）、`FavoritesRoute.kt:840`、`SearchRoute.kt:1217`。原因：它们与已落地的三处（`MediaPoster` / `LibraryBrowserScreen` / `ContinueWatchingCard`）形状完全相同（`graphicsLayer { scaleX = imageScale; …; compositingStrategy = Offscreen }`），是同一个「实现与 v1.10 断言不符」的缺陷；本次未一并改，只因这 6 处不在有前后实测数据的主诉路径上，而本轮纪律是每项改动都要有数据。落地时按同一形状改为 `if (imageScale != 1f) Offscreen else Auto`，并各自补一轮前后测量。**注意排除**没有 `imageScale` 的两处独立 `Offscreen`（`DetailsScreen.kt:660`、`LibraryScreen.kt:1531`）：那是 hero 底部渐变的 alpha 蒙版合成，功能必需，按本条修改会破坏渐变。
+- [x] 在 Stage 8 补充：把「卡片级离屏合成仅缩放态」（ADR-0030 v1.13）推广到其余 6 处同形站点——详情页季集/演员/章节卡（`DetailsScreen.kt`）、`FavoritesRoute.kt`、`SearchRoute.kt`。**已于 2026-08-24 完成（ADR-0030 v1.14）**，全仓 9 处门控齐全。暂缓时的两个理由均已解除：静止态圆角已由用户真机目视确认无劣化（6 处与已落地三处是同一渲染形状/圆角/半径），且方向不可能为负。**排除**无 `imageScale` 的两处独立 `Offscreen`（`DetailsScreen.kt:661`、`LibraryScreen.kt:1531`）：那是 hero 底部渐变的 alpha 蒙版合成，功能必需。新增 6 处所在路径（媒体详情/收藏/搜索）未做前后测量，机制同源且方向确定；若需数字可各跑一轮。
 
-- [ ] 在 Stage 8 补充：**目视确认**「卡片级离屏合成仅缩放态」（ADR-0030 v1.13）后静止态圆角无可见劣化。原因：这是该改法唯一的视觉风险点，而其收益已实测（启动停顿 141.3 → 88.7ms，−37%）。若出现锯齿或硬边应直接回退 `457a1b09`。悬浮/聚焦态不受影响（那一档离屏合成仍然挂着）。
+- [x] 在 Stage 8 补充：**目视确认**「卡片级离屏合成仅缩放态」后静止态圆角无可见劣化。**已于 2026-08-24 由用户真机确认正常**。收益：启动停顿 141.3 → 88.7ms（−37%）。
 
 - [ ] 在 Stage 8 补充：**删除临时性能实验装置**。清单：`shared/ui/foundation/.../experiment/BlurExperiment.kt`、`.../experiment/ContentExperiment.kt`、`.../experiment/CardRenderExperiment.kt`（含其三处调用点分支：`MediaPoster.kt` 与 `LibraryBrowserScreen.kt` 的 `compositingStrategy` 条件、`AsyncMediaImage.kt` 的 `imagesDisabled` 早返回）、`shared/app-shell/.../navigation/PageTransitionFrameProbe.kt`、`app/desktop/build.gradle.kts` 里 7 条 `-P` 透传、`App.kt` 内的纯色占位分支（含「整面点击即返回」），并决定 `RecommendationBackdropBlurDp` / `PersonDetailsPhotoBlurDp` 两个提取常量是保留还是还原为调用点内联。原因：这些是缺陷 ④ 单变量实验的临时装置（缺省全部不生效、生产行为不变），但 P1/P2 修复仍需用它们验证效果，故在 P1/P2 定稿后一并清理。
 

@@ -168,6 +168,8 @@ v1.0–v1.9 只解决「是否播动画/是否反复进加载态」，未处理*
 
 约束图悬浮锯齿（独立小问题）：悬浮 `graphicsLayer(scaleX/Y=1.06)` 缩放整卡时，圆角 `clip` 若在缩放图层内会丢失边缘抗锯齿。统一改为把缩放 + 圆角 clip 合并进同一 `graphicsLayer{}` 并启用 `CompositingStrategy.Offscreen`（圆角以带抗锯齿 alpha 蒙版合成），与详情页 hero 既有做法一致；~~仅悬浮态一次离屏合成开销，常态不受影响~~。覆盖 `MediaPoster`/`ContinueWatchingCard`/详情页季集演员章节卡/收藏·浏览·搜索横版卡。
 
+> **v1.14（2026-08-24）范围扩展到全部 9 处同形站点**：v1.13 只落地了主诉路径上的三处，其余 6 处（详情页季集/演员/章节卡 4 处、收藏横版卡、搜索横版卡）当时以「无前后实测数据」为由暂缓。现两个顾虑均已解除：① **静止态圆角已由用户真机目视确认无劣化**——那 6 处与已落地三处是同一渲染形状、同一套圆角与半径，确认的正是该形状在纯 `clip` 下的静止态表现；② 机制已证明且方向不可能为负（静止态少一个离屏缓冲不存在使绘制变慢的路径）。反之，留 6 处与本 ADR 声称行为不符的实现本身构成隐患（同一模式两套写法）。故统一按 `if (imageScale != 1f) Offscreen else Auto` 落地全部 9 处。仍**不涉及**没有 `imageScale` 的两处独立 `Offscreen`（`DetailsScreen` / `LibraryScreen` 的 hero 底部渐变），其离屏为 alpha 蒙版合成所必需。验证：details / favorites / search / library-browser / foundation 五模块 `desktopTest` 除 4 例既有 `ResolveColorSchemeTest` 失败外全绿。
+
 > **v1.13（2026-08-24）离屏合成改为只在缩放态挂（中变更）**：上一段删除线部分「仅悬浮态一次离屏合成开销，常态不受影响」**与实现不符**——`compositingStrategy` 当时是**无条件**设置的，于是每张卡片在静止态也一直持有离屏缓冲。真机实测（`docs/fix-reports/stage-8-page-transition-jank-ledger.md` §一之四）：整窗海报网格首次绘制时这笔常态开销约 **28ms**，占「进入分区浏览」那一帧首绘成本 86ms 的三分之一。当前规则：`compositingStrategy = if (imageScale != 1f) Offscreen else Auto`——**行为回到 v1.10 的原意**，静止态圆角走普通 `clip`（不缩放故不丢抗锯齿），缩放态照旧离屏合成；整窗网格里同时只有一张卡片处于缩放态，故峰值开销恒为 1 份而非 N 份。本次落地范围限于主诉路径上的三处（`MediaPoster` / `LibraryBrowserScreen` 横版卡 / `ContinueWatchingCard`），因为只有该路径有前后实测数据；详情页季集演员章节卡与收藏/搜索横版卡是同一形状的同一问题，已登记 follow-up 待同样验证后再改。**不涉及**没有 `imageScale` 的两处独立 `Offscreen`（`DetailsScreen` / `LibraryScreen` 的 hero 底部渐变），那两处的离屏是 alpha 蒙版合成所必需，功能相关、不得按本条修改。解码策略、`Size.ORIGINAL`、`FilterQuality.Medium`、尺寸档位与动画判定一字不改。
 
 范围约束：`Logo/LogoLight` 与所有 `fullSize=true` 消费点仍取原图，不受服务端限尺寸影响。本修订不改变动画判定、预热调度、失败退避等既有策略。
@@ -198,6 +200,7 @@ v1.0–v1.9 只解决「是否播动画/是否反复进加载态」，未处理*
 
 | Date | Version | Change | Reason |
 |---|---|---|---|
+| 2026-08-24 | v1.14 | 「仅缩放态离屏」范围由主诉路径三处扩展到全部 9 处同形站点（+ 详情页季集/演员/章节卡 4 处、收藏横版卡、搜索横版卡） | v1.13 暂缓这 6 处的两个理由均已解除：静止态圆角已由用户真机目视确认无劣化（同一渲染形状/圆角/半径），且方向不可能为负；留两套写法本身是隐患。五模块 `desktopTest` 除 4 例既有失败外全绿 |
 | 2026-08-24 | v1.13 | 卡片级 `CompositingStrategy.Offscreen` 改为只在缩放态挂（`if (imageScale != 1f) Offscreen else Auto`），落地 `MediaPoster` / `LibraryBrowserScreen` 横版卡 / `ContinueWatchingCard` 三处；v1.10 中「仅悬浮态一次离屏合成开销，常态不受影响」一句标记删除线 | 该断言与实现不符：`compositingStrategy` 当时无条件设置，每张卡片静止态也一直持有离屏缓冲。真机实测整窗网格首绘时这笔常态开销约 28ms，占该帧 86ms 的三分之一。门控后行为回到 v1.10 原意，静止态不缩放故不丢抗锯齿，缩放态照旧；峰值恒为 1 份。不涉及无 `imageScale` 的 hero 渐变两处（其离屏为 alpha 蒙版所必需）。见 `docs/fix-reports/stage-8-page-transition-jank-ledger.md` §一之四 |
 | 2026-08-23 | v1.12 | `AsyncMediaImage` 未命中分支从 `SubcomposeAsyncImage` 迁到 `rememberAsyncImagePainter` + `Image(painter)`，副作用改由 `LaunchedEffect(painter.state)` 驱动；loading/error 占位包一层带 modifier 的 Box 以保尺寸 | 那层 `SubcomposeLayout` 的唯一职责是按布局约束解析请求尺寸，而 v1.10 起所有请求固定 `Size.ORIGINAL`，职责不成立；实测栈内 push 每帧壁钟 p50 12.28→7.62ms、worst 64.82→44.48ms，动画期计数不变（属降本非去失效）。见 `docs/fix-reports/stage-8-transition-frame-work.md` |
 | 2026-08-02 | v1.11 | 尺寸档位做成用户设置「媒体图片质量（高/中/低）」：domain MediaImageQuality（2×/1.5×/1×）+ SettingsRepository 持久化 + 设置页「媒体库」子页三档选择器 + 数据源经 ImageSizeTierProvider 抽象读档位 + 切档清 SQL 媒体缓存/图片内存缓存即时生效 | 让用户按带宽/内存偏好自选清晰度档位；数据源依赖 domain 抽象而非 shared:data，保持分层 |

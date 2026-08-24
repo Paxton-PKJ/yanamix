@@ -96,6 +96,7 @@ import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
+import me.paxton.yanamix.ui.foundation.experiment.CardRenderExperiment
 import me.paxton.yanamix.ui.foundation.experiment.BlurExperiment.reportLayerSize
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Shadow
@@ -1667,7 +1668,12 @@ private fun EpisodeCard(
                         scaleY = imageScale
                         shape = RoundedCornerShape(cornerRadiusM)
                         clip = true
-                        compositingStrategy = CompositingStrategy.Offscreen
+                        // 离屏合成只在缩放态挂，见 MediaPoster 同处说明与 ADR-0030 v1.13。
+                        compositingStrategy = if (imageScale != 1f && CardRenderExperiment.posterOffscreen) {
+                            CompositingStrategy.Offscreen
+                        } else {
+                            CompositingStrategy.Auto
+                        }
                     }
                     .background(MaterialTheme.colorScheme.surfaceVariant),
             ) {
@@ -1889,7 +1895,12 @@ private fun ChapterCard(
                         scaleY = imageScale
                         shape = RoundedCornerShape(cornerRadiusM)
                         clip = true
-                        compositingStrategy = CompositingStrategy.Offscreen
+                        // 离屏合成只在缩放态挂，见 MediaPoster 同处说明与 ADR-0030 v1.13。
+                        compositingStrategy = if (imageScale != 1f && CardRenderExperiment.posterOffscreen) {
+                            CompositingStrategy.Offscreen
+                        } else {
+                            CompositingStrategy.Auto
+                        }
                     }
                     .background(MaterialTheme.colorScheme.surfaceVariant),
                 contentAlignment = Alignment.Center,
@@ -1990,7 +2001,12 @@ private fun CreditCard(
                         scaleY = imageScale
                         shape = RoundedCornerShape(cornerRadiusM)
                         clip = true
-                        compositingStrategy = CompositingStrategy.Offscreen
+                        // 离屏合成只在缩放态挂，见 MediaPoster 同处说明与 ADR-0030 v1.13。
+                        compositingStrategy = if (imageScale != 1f && CardRenderExperiment.posterOffscreen) {
+                            CompositingStrategy.Offscreen
+                        } else {
+                            CompositingStrategy.Auto
+                        }
                     }
                     .background(MaterialTheme.colorScheme.surfaceVariant),
                 contentAlignment = Alignment.Center,
@@ -2103,7 +2119,12 @@ private fun SeasonCard(
                         scaleY = imageScale
                         shape = RoundedCornerShape(cornerRadiusM)
                         clip = true
-                        compositingStrategy = CompositingStrategy.Offscreen
+                        // 离屏合成只在缩放态挂，见 MediaPoster 同处说明与 ADR-0030 v1.13。
+                        compositingStrategy = if (imageScale != 1f && CardRenderExperiment.posterOffscreen) {
+                            CompositingStrategy.Offscreen
+                        } else {
+                            CompositingStrategy.Auto
+                        }
                     }
                     .background(MaterialTheme.colorScheme.surfaceVariant),
             ) {
