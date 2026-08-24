@@ -72,6 +72,7 @@ tasks.withType<JavaExec>().configureEach {
         // 缺陷 C2 归因（CardRenderExperiment）：卡片级离屏合成开关 + 按路由停图。
         "yanamix.experiment.posterOffscreen",
         "yanamix.experiment.noImages",
+        "yanamix.experiment.imageFilter",
     ).map { name -> name to providers.gradleProperty(name) }
     jvmArgumentProviders.add(
         CommandLineArgumentProvider {

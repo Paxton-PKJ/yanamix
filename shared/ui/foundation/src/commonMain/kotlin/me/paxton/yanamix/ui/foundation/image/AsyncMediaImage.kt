@@ -165,7 +165,7 @@ fun AsyncMediaImage(
             val painter = remember(cached.image, platformContext) {
                 // 服务端缩略图/原图统一按 Size.ORIGINAL 解码，绘制期由 Skia 以 Medium 滤波高质量缩小到
                 // 显示框（复刻 hero 锐利配方，避免解码期低质量降采样发糊）。见 ADR-0030/0045。
-                cached.image.asPainter(platformContext, filterQuality = FilterQuality.Medium)
+                cached.image.asPainter(platformContext, filterQuality = CardRenderExperiment.filterQuality(FilterQuality.Medium))
             }
             Image(
                 painter = painter,
@@ -253,7 +253,7 @@ fun AsyncMediaImage(
             contentScale = contentScale,
             // 高质量绘制期缩放：约束图源现为服务端 ~2× 缩略图，按 ORIGINAL 解码后由 Skia 在绘制期缩小到
             // 显示框。Medium（三线性/mipmap）在真实 2×→1× 缩小时比默认 Low 更平滑锐利（见 ADR-0030/0045）。
-            filterQuality = FilterQuality.Medium,
+            filterQuality = CardRenderExperiment.filterQuality(FilterQuality.Medium),
         )
         val state by painter.state.collectAsState()
         // 成功 / 失败回调改由状态驱动。用 LaunchedEffect 而非 onState 回调：onState 在绘制/加载线程语义下
