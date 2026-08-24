@@ -608,8 +608,8 @@ private fun BrowserLandscapeCard(
                         scaleY = imageScale
                         shape = RoundedCornerShape(cornerRadiusM)
                         clip = true
-                        // 临时实验（CardRenderExperiment）：见 MediaPoster 同处说明。
-                        compositingStrategy = if (CardRenderExperiment.posterOffscreen) {
+                        // 离屏合成只在缩放态挂，见 MediaPoster 同处说明与 ADR-0030 v1.13。
+                        compositingStrategy = if (imageScale != 1f && CardRenderExperiment.posterOffscreen) {
                             CompositingStrategy.Offscreen
                         } else {
                             CompositingStrategy.Auto

@@ -31,6 +31,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import me.paxton.yanamix.ui.foundation.experiment.CardRenderExperiment
 import me.paxton.yanamix.domain.media.MediaItem
 import me.paxton.yanamix.ui.foundation.image.AsyncMediaImage
 import me.paxton.yanamix.ui.foundation.media.WatchHistoryCardDisplay
@@ -72,8 +73,8 @@ fun ContinueWatchingCard(
     ) {
         val cardShape = MaterialTheme.shapes.medium
         Box(
-            // 悬浮缩放 + 圆角 clip 同 graphicsLayer + Offscreen 合成：圆角以带抗锯齿 alpha 蒙版合成，
-            // 消除缩放图层内圆角边缘锯齿（与 MediaPoster / 详情页 hero 一致）。
+            // 悬浮缩放 + 圆角 clip 同 graphicsLayer；离屏合成只在缩放态挂（ADR-0030 v1.13），
+            // 静止态圆角走普通 clip（与 MediaPoster 一致）。
             modifier = Modifier
                 .fillMaxWidth()
                 .height(imageHeight)
@@ -82,7 +83,12 @@ fun ContinueWatchingCard(
                     scaleY = imageScale
                     shape = cardShape
                     clip = true
-                    compositingStrategy = CompositingStrategy.Offscreen
+                    // 离屏合成只在缩放态挂，见 MediaPoster 同处说明与 ADR-0030 v1.13。
+                    compositingStrategy = if (imageScale != 1f && CardRenderExperiment.posterOffscreen) {
+                        CompositingStrategy.Offscreen
+                    } else {
+                        CompositingStrategy.Auto
+                    }
                 }
                 .background(MaterialTheme.colorScheme.surfaceVariant),
         ) {
