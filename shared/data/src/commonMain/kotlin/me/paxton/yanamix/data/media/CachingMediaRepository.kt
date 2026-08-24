@@ -50,6 +50,7 @@ import me.paxton.yanamix.domain.media.SearchFilterOptionsQuery
 import me.paxton.yanamix.domain.media.SearchResult
 import me.paxton.yanamix.domain.media.SearchSuggestion
 import me.paxton.yanamix.domain.media.SearchSuggestionQuery
+import me.paxton.yanamix.domain.repository.CachedContentKind
 import me.paxton.yanamix.domain.repository.DataChangeBus
 import me.paxton.yanamix.domain.repository.DataChangeEvent
 import me.paxton.yanamix.domain.repository.MediaRepository
@@ -93,6 +94,7 @@ class CachingMediaRepository(
     override suspend fun libraries(query: LibraryQuery): DomainResult<List<LibrarySummary>> = withStorageErrorMapping {
         cachedLoad(
             operation = "获取媒体库列表",
+            kind = CachedContentKind.Libraries,
             serverId = query.serverId,
             cachePolicy = query.cachePolicy,
             cacheKey = { scope -> query.librariesCacheKey(scope) },
@@ -136,6 +138,7 @@ class CachingMediaRepository(
         //       community_rating 存储值改为「CommunityRating ?: CriticRating/10」；v6 缓存行未应用 fallback，故递增使其失效。
         cachedLoad(
             operation = "获取推荐内容",
+            kind = CachedContentKind.Latest,
             serverId = query.serverId,
             cachePolicy = query.cachePolicy,
             cacheKey = { scope -> query.latestCacheKey(scope) },
@@ -155,6 +158,7 @@ class CachingMediaRepository(
     override suspend fun browse(query: MediaQuery): DomainResult<List<MediaItem>> = withStorageErrorMapping {
         cachedLoad(
             operation = "浏览媒体内容",
+            kind = CachedContentKind.Browse,
             serverId = query.serverId,
             cachePolicy = query.cachePolicy,
             cacheKey = { scope -> query.browseCacheKey(scope) },
@@ -166,6 +170,7 @@ class CachingMediaRepository(
     override suspend fun genres(query: GenreQuery): DomainResult<List<Genre>> = withStorageErrorMapping {
         cachedLoad(
             operation = "获取题材列表",
+            kind = CachedContentKind.Genres,
             serverId = query.serverId,
             cachePolicy = query.cachePolicy,
             cacheKey = { scope -> query.genresCacheKey(scope) },
@@ -332,6 +337,7 @@ class CachingMediaRepository(
     // ForceRefresh 视为一次显式回源，记为 miss。
     private suspend fun <T> cachedLoad(
         operation: String,
+        kind: CachedContentKind,
         serverId: ServerId,
         cachePolicy: CachePolicy,
         cacheKey: (CacheScope) -> String,
@@ -348,7 +354,7 @@ class CachingMediaRepository(
             is CacheRead.Hit -> {
                 val stale = cachePolicy != CachePolicy.CacheOnly && isStale(scope, key)
                 if (stale) {
-                    launchBackgroundRefresh(operation, serverId, key) { refresh(key) }
+                    launchBackgroundRefresh(operation, kind, serverId, key) { refresh(key) }
                 }
                 logCacheResult(
                     operation = operation,
@@ -430,6 +436,7 @@ class CachingMediaRepository(
     // 供 UI 层识别并将该操作节点的陈旧标签从"刷新中"更新为"已刷新"（或移除标签）。
     private fun launchBackgroundRefresh(
         operation: String,
+        kind: CachedContentKind,
         serverId: ServerId,
         cacheKey: String,
         refresh: suspend (String) -> DomainResult<*>,
@@ -446,6 +453,10 @@ class CachingMediaRepository(
                 val result = refresh(cacheKey)
                 when (result) {
                     is DomainResult.Success -> {
+                        // 新快照已落库。**必须在此通知**：调用方此前拿到的是陈旧数据，而后台刷新的结果
+                        // 原先没有任何回传通道（只写 SQLite），于是 SWR 的后半句「刷新完成后更新页面」
+                        // 对用户不可见。订阅方收到后按 kind 重读自己那条查询（CacheOnly，零网络）。
+                        dataChangeBus.emit(DataChangeEvent.CachedContentRefreshed(serverId, kind))
                         // 成功时记日志，标记 refresh.status = success，供 UI 层识别并更新陈旧标签为"已刷新"。
                         logger?.log(
                             LogLevel.Debug,

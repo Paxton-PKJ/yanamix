@@ -103,6 +103,42 @@ interface DataChangeBus {
 3. **轮询 / 定时刷新**：无变更依据的固定间隔轮询违反 AGENTS.md“禁止无依据的时间阈值”，且实时性差；放弃。
 4. **在 app-shell 用回调显式刷新（如 `handleServerIconSelectionDone` 那种一次性回调）**：只适合单点、已知目标的场景，无法覆盖任意页面对任意 ref 写操作的传播；作为通用机制不可扩展，放弃。
 
+## Amendment 2026-08-24：新增第四类事件 `CachedContentRefreshed`（缓存刷新回传）
+
+本 ADR §Context 记载「`CachingMediaRepository` 采用 stale-while-revalidate……只在『读取时』触发后台刷新」。
+落地调查（`docs/fix-reports/stage-8-page-entry-loading-state-investigation.md` §二）发现该机制**只做了前半句**：
+`launchBackgroundRefresh` 的结果只写进 SQLite，**没有任何回传通道**，调用方拿到的仍是那份陈旧数据，
+直到下次重新加载才看得到新值。即「先给旧数据、后台再刷新」对用户表现为「显示旧数据且一直不更新」。
+
+据此新增第四类事件（用户 2026-08-24 拍板，见
+`docs/stages/changes/stage-8-page-entry-cache-first-first-paint.md` Decision 3）：
+
+```kotlin
+data class CachedContentRefreshed(override val serverId: ServerId, val kind: CachedContentKind) : DataChangeEvent
+enum class CachedContentKind { Libraries, Latest, Browse, Genres }
+```
+
+与前三类的语义差异，须注意：
+
+1. **只带粗粒度 `kind`，不带 cacheKey**。缓存键是 data 层内部概念（含端点语义版本、`CacheScope`
+   与仓储接受的全部 query/filter/sort/pagination 参数），泄给 feature 层会让页面依赖仓储的键构造。
+   沿用本 ADR「事件通知 + 订阅方重读」模型。
+2. **不走「置脏 + 可见性重读」，而是就地重读**。这是对本 ADR §4.2 的**有意例外**：该路径以
+   `CachePolicy.CacheOnly` 读本地快照，**零网络**（且经 ADR-0051 已离开主线程），
+   而它要解决的正是「陈旧数据显示出来后一直不更新」——推迟到下次可见就完全失去意义。
+   §4 那条「不立即重读」的理由是「避免离屏页被频繁唤醒**发网络请求**」，在零网络路径上不成立。
+3. **静默**：不进 Loading、不置 `isRefreshing`。这不是用户发起的操作，不该出现进度指示，
+   更不能把已显示的内容换回转圈。读失败保留旧内容，沿用 §4.5。
+4. **收敛靠 in-flight 守卫**：每个 holder 一个 `cacheReloadJob`，「已在重读中就不再启动」。
+   一次 `load()` 会触发 N 条同类查询各自的后台刷新、于是来 N 个事件，靠这个自然收敛。
+   不引入时间阈值、次数上限或节流。
+5. **订阅方**：媒体库（libraries/latest/browse）、分区浏览（按当前页签的 `cachedContentKind()`）、
+   下钻列表（browse）。收藏 / 聚合收藏 / 聚合历史 / 详情**均不订阅**——它们读的是实时端点，
+   与 SQL 缓存无关（各自 `when` 里已补显式 false/Unit 分支说明理由）。
+
+变更类型：中变更范围内的机制扩展（未改顶层目的地 / route / 模块边界；仍在本 ADR 定义的
+「数据变更总线 + 订阅方重读」框架内，只是把「重读时机」从可见性边界放宽到零网络路径可即时重读）。
+
 ## Amendment 2026-07-08：事件模型三类化 + 修正播放端接线路径
 
 落地时对照代码现状，对本 ADR 初稿做两处修正：

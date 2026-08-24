@@ -31,6 +31,7 @@ import me.paxton.yanamix.domain.media.SearchQuery
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
+import me.paxton.yanamix.domain.repository.CachedContentKind
 import me.paxton.yanamix.domain.repository.DataChangeBus
 import me.paxton.yanamix.domain.repository.DataChangeEvent
 import me.paxton.yanamix.domain.repository.LibraryCategoryPreferenceRepository
@@ -52,6 +53,36 @@ import me.paxton.yanamix.domain.settings.LibraryCategoryPreference
  */
 class LibraryStateHolderTest {
     private val serverId = ServerId("s1")
+
+    @Test
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun cachedContentRefreshedSilentlyReplacesRailsWithoutLoadingOrNetwork() = runTest {
+        val scope = TestScope(StandardTestDispatcher(testScheduler))
+        val bus = TestDataChangeBus()
+        val repo = FakeMediaRepository(
+            libraries = listOf(lib("lib-a", "电影")),
+            sectionsByLibrary = mapOf(LibraryId("lib-a") to listOf(movie("m-old", "lib-a"))),
+        )
+        val holder = LibraryStateHolder(repo, MemoryCategoryPreferenceRepository(), serverId, scope, bus)
+        scope.advanceUntilIdle()
+
+        val before = assertIs<LibraryUiState.Content>(holder.state.value)
+        assertEquals(listOf("m-old"), before.sections.single().items.map { it.ref.mediaId.value })
+        val watchHistoryCallsBefore = repo.watchHistoryCallCount
+
+        // 后台 SWR 刷新把新快照写进了本地缓存，并广播事件。
+        repo.sectionsOverride = mapOf(LibraryId("lib-a") to listOf(movie("m-new", "lib-a")))
+        bus.emit(DataChangeEvent.CachedContentRefreshed(serverId, CachedContentKind.Browse))
+        scope.advanceUntilIdle()
+
+        // 内容换成了新快照，且全程停在 Content——没有回到 Loading、没有置 isRefreshing。
+        val after = assertIs<LibraryUiState.Content>(holder.state.value)
+        assertEquals(listOf("m-new"), after.sections.single().items.map { it.ref.mediaId.value })
+        assertEquals(false, after.isRefreshing)
+        // 零网络：重读走 CacheOnly，且完全没碰实时端点 watchHistory（它忽略 cachePolicy、必发网络）。
+        assertEquals(CachePolicy.CacheOnly, repo.lastBrowseCachePolicy)
+        assertEquals(watchHistoryCallsBefore, repo.watchHistoryCallCount)
+    }
 
     @Test
     @OptIn(ExperimentalCoroutinesApi::class)
@@ -612,6 +643,13 @@ class LibraryStateHolderTest {
         var browseCallCount: Int = 0
             private set
 
+        // 模拟「后台 SWR 刷新已把新快照写进本地缓存」：置上它，后续 browse 就返回新内容。
+        var sectionsOverride: Map<LibraryId, List<MediaItem>>? = null
+        var lastBrowseCachePolicy: CachePolicy? = null
+            private set
+        var watchHistoryCallCount: Int = 0
+            private set
+
         // forceRefresh 手动刷新用（ADR-0043）：
         // - gate 非空时 libraries() 挂起等待，暴露刷新进行中的中间态（isRefreshing==true）。
         // - failNext 为真时下一次 libraries() 返回失败，验证「保留旧内容、仅清刷新态」（ADR-0041 §4.5）。
@@ -634,12 +672,16 @@ class LibraryStateHolderTest {
         override suspend fun latest(query: MediaQuery): DomainResult<List<MediaItem>> =
             DomainResult.Success(latest)
 
-        override suspend fun watchHistory(query: MediaQuery): DomainResult<List<MediaItem>> =
-            DomainResult.Success(watchHistory)
+        override suspend fun watchHistory(query: MediaQuery): DomainResult<List<MediaItem>> {
+            watchHistoryCallCount++
+            return DomainResult.Success(watchHistory)
+        }
 
         override suspend fun browse(query: MediaQuery): DomainResult<List<MediaItem>> {
             browseCallCount++
-            return DomainResult.Success(sectionsByLibrary[query.libraryId].orEmpty())
+            lastBrowseCachePolicy = query.cachePolicy
+            val source = sectionsOverride ?: sectionsByLibrary
+            return DomainResult.Success(source[query.libraryId].orEmpty())
         }
 
         override suspend fun resolveItemLibraryId(ref: MediaRef): DomainResult<LibraryId?> =
@@ -688,7 +730,9 @@ class LibraryStateHolderTest {
 
     /** 测试用数据变更总线：本套用例不发事件，仅满足 Holder 构造依赖。 */
     private class TestDataChangeBus : DataChangeBus {
-        private val _events = MutableSharedFlow<DataChangeEvent>()
+        // extraBufferCapacity 与生产 RealDataChangeBus 一致（ADR-0041 §2）：0 缓冲时 tryEmit 会静默丢事件，
+        // 订阅方永远收不到，测试会假绿。
+        private val _events = MutableSharedFlow<DataChangeEvent>(extraBufferCapacity = 64)
         override val events: SharedFlow<DataChangeEvent> = _events
         override fun emit(event: DataChangeEvent) {
             _events.tryEmit(event)

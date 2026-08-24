@@ -43,6 +43,34 @@ sealed interface DataChangeEvent {
 
     /** [serverId] 的媒体库分类显隐或顺序偏好已成功保存。 */
     data class LibraryCategoryPreferenceChanged(override val serverId: ServerId) : DataChangeEvent
+
+    /**
+     * [serverId] 上某类缓存端点的后台 stale-while-revalidate 刷新已**成功写入新快照**。
+     *
+     * 为什么需要它：缓存仓储的后台刷新此前**没有任何回传通道**——结果只写进 SQLite，调用方拿到的
+     * 仍是那份陈旧数据，直到下次重新加载才看得到新值。于是「先给陈旧数据、后台再刷新」这套
+     * stale-while-revalidate 只做了前半句，后半句「刷新完成后更新页面」对用户是不可见的。
+     *
+     * 为什么只带粗粒度 [kind] 而不带 cacheKey：缓存键是 data 层内部概念（含端点语义版本、
+     * `CacheScope` 与仓储接受的全部 query/filter/sort/pagination 参数），把它泄给 feature 层会让页面
+     * 依赖仓储的键构造方式。沿用本总线既有模型——事件只说「什么变了」，订阅方按自己关心的身份
+     * 重读自己那条查询（对缓存端点即 `CachePolicy.CacheOnly`，零网络）。
+     *
+     * 代价是同类不同参数的刷新会一并唤醒订阅方（例如媒体库页 N 条 `browse` 里任一条刷新完，
+     * 该页都会重读）。订阅方以「已在重读中就不重复启动」收敛，不引入时间阈值或次数上限。
+     */
+    data class CachedContentRefreshed(
+        override val serverId: ServerId,
+        val kind: CachedContentKind,
+    ) : DataChangeEvent
+}
+
+/** 走 12h TTL + SWR 的四类缓存端点（见 `.trellis/spec/backend/network-retry-cache-governance.md` §3）。 */
+enum class CachedContentKind {
+    Libraries,
+    Latest,
+    Browse,
+    Genres,
 }
 
 /**

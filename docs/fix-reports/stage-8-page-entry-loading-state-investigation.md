@@ -405,7 +405,7 @@ override suspend fun resolve(ref: MediaRef): DomainResult<MediaRef> =
 | ① | 详情页 `resolveInitialTarget` 复用手里的 `detail`，去掉冗余的第二次 `details()` | 小变更 | **✅ 已落地**（见 §八之二） |
 | ② | 数据层缓存读路径切 `Dispatchers.IO` | 中变更（跨层线程契约） | **✅ 已落地，ADR-0051**；真机 A/B **已实测确认 C1 −9～−12ms** |
 | ③ | ~~媒体库页 `load()` 解串 + 分区页 browse 参数与根页对齐~~ | 中变更 | **⚠️ 范围已更正**：「缓存键对齐」这一半**作废**（见 §八之三）；成立的那一半并入 ④ Phase 2 |
-| ④ | **首屏 cache-first**：落地 ADR-0045 §2 欠账的 `Hit(value, freshness)`，让 UiState 表达「有缓存内容 + 后台刷新中」 | **大变更**（跨 4+ feature 模块的 UiState 模型 + 仓库返回契约） | **提案已出，待用户拍板**：`docs/stages/changes/stage-8-page-entry-cache-first-first-paint.md` |
+| ④ | **首屏 cache-first**：落地 ADR-0045 §2 欠账的 `Hit(value, freshness)`，让 UiState 表达「有缓存内容 + 后台刷新中」 | **大变更**（跨 4+ feature 模块的 UiState 模型 + 仓库返回契约） | **Option 1 已落地**（两个列表页 + 下钻列表）：`CacheRead` + `CachedContentRefreshed` 回传 + 三个 holder 静默重读 + spinner 抑制。见提案「落地记录」与 ADR-0041 Amendment 2026-08-24。**媒体详情页与 ③ 折入项未做** |
 
 **④ 是唯一真正解决主诉那句「先显示本地已有内容，刷新完成后更新页面」的一项**；①② 已独立落地。
 

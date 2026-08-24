@@ -203,6 +203,8 @@ class FavoritesStateHolder(
                     -> event.serverId == serverId
                     // 播放进度变更不改变收藏集合成员，也不改变已看布尔，收藏页无需重读。
                     is DataChangeEvent.PlaybackProgressChanged -> false
+                    // 收藏（favorites）是实时端点、不进 SQL 缓存（ADR-0037），缓存刷新与本页无关。
+                    is DataChangeEvent.CachedContentRefreshed -> false
                 }
                 if (relevant) {
                     dirtyTabs += _state.value.tabStates.keys

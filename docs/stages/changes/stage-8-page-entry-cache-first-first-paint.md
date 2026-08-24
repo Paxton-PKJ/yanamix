@@ -185,12 +185,63 @@ Option 3 追加 `app-shell/navigation/AppNavigationState.kt` + `AppNavigationSta
 
 ## Follow-up Tasks
 
-- [ ] 用户确认 Decision 三项
+- [x] 用户确认 Decision 三项（2026-08-24）
+- [x] 落地 Decision 2：data 层内部 `CacheRead{Miss|Hit|Corrupt}`
+- [x] 落地 Decision 3：`DataChangeEvent.CachedContentRefreshed(serverId, kind)` +
+      `launchBackgroundRefresh` 成功后 emit
+- [x] 三个 holder 接线（`LibraryStateHolder` / `LibraryBrowserStateHolder` / `MediaListStateHolder`）：
+      收到事件后以 `CacheOnly` 静默重读（零网络），不进 Loading、不置 `isRefreshing`
+- [x] 三处进页面 spinner 加 `visibilityDelay = 150ms`（沿用 `ServerManagementScreen` 既有约定与同一数值）
 - [ ] 更新 Stage Plan（`docs/stages/stage-8-ui-navigation-plan.md`）Revision History
 - [ ] 更新 `docs/current-status.md`
-- [ ] 落地 ADR-0045 §2 的 `CacheRead`（或记录为何改用更轻方案）
-- [ ] 若走 `DataChangeBus` 回传：给 ADR-0041 补 Amendment
-- [ ] 若取 Option 3：更正 `AppNavigationStateTest.entryHolderScopeCancelledOnPopAndRecreatedFresh`
-      （它编码旧契约、当前为红），并给出新的 Holder 回收依据
-- [ ] 更新 `docs/fix-reports/stage-8-page-entry-loading-state-investigation.md` §八 的状态列
+- [ ] **真机验收**：进入媒体库 / 分区浏览时缓存命中不再闪转圈；陈旧数据在后台刷新完成后就地更新
+- [ ] ③ 折入项**尚未做**：媒体库页 `load()` 的 `watchHistory` 仍在首屏关键路径首位，
+      且任一步失败仍整页 `Error`（丢掉已命中缓存的分区）。见下方「已知未覆盖」
 - [ ] 单独登记选项 (b)「条目仓库 + 客户端排序/截取」，勿与本提案混做
+
+## 落地记录（2026-08-24）
+
+| 项 | 落点 |
+|---|---|
+| `CacheRead` | `shared/data/.../cache/CacheRead.kt`；三个 `readCached*` + `cachedLoad` 改为消费三态 |
+| 事件 | `DataChangeEvent.CachedContentRefreshed` + `CachedContentKind{Libraries,Latest,Browse,Genres}`（domain 层） |
+| emit | `CachingMediaRepository.launchBackgroundRefresh` 成功分支 |
+| 媒体库页 | `LibraryStateHolder.observeDataChanges` 新增分支 + `reloadFromCacheSilently()` + 抽出 `sectionQuery()` |
+| 分区浏览页 | `LibraryBrowserStateHolder` 注入 bus + `reloadSelectedTabFromCacheSilently()` + `LibraryBrowserTab.cachedContentKind()` |
+| 下钻列表页 | `MediaListStateHolder` 注入 bus + 抽出 `buildQuery()` + `reloadFromCacheSilently()` |
+| spinner | `LibraryScreen`（1 处）+ `LibraryBrowserScreen`（3 处），常量 `PageEntryLoadingIndicatorDelay` |
+| 其余四处 `when` | `DetailsStateHolder` / `FavoritesRoute` / `AggregateFavoritesRoute` / `AggregateHistoryRoute` 补显式 `false`/`Unit` 分支——它们读的都是实时端点，与缓存刷新无关 |
+
+**收敛方式**：每个 holder 一个 `cacheReloadJob`，「已在重读中就不再启动」。
+一次 `load()` 会触发 N 条同类查询各自的后台刷新、于是来 N 个事件，靠这个自然收敛。
+**未引入任何时间阈值、次数上限或节流**（AGENTS.md 禁止）。
+
+**三处刻意的收窄（媒体库页）**：① 静默路径完全不碰 `watchHistory`——它是实时端点且**忽略
+`cachePolicy`**，走它就会发网络请求；② 不重读 `libraries`、不重跑 `reconcile`——后者在 `changed` 时
+会**回写偏好**，静默路径不该带写副作用；③ 任一库读不到缓存就整体放弃，不做部分替换，
+避免某几个 rail 换新、其余留旧的错位。
+
+### 验证
+
+- **Passed** — `:shared:data` 227、`:shared:feature:library` 81、`details` 63、`favorites` 22 全绿；
+  `:shared:app-shell:compileKotlinDesktop`、`:shared:data:compileAndroidMain`、
+  `:shared:feature:library-browser:compileAndroidMain` 通过。
+- **Passed（含变异验证）** — 新增
+  `LibraryStateHolderTest.cachedContentRefreshedSilentlyReplacesRailsWithoutLoadingOrNetwork`：
+  断言事件到达后 rail 换成新快照、状态**始终停在 Content**（不回 Loading、`isRefreshing` 仍为 false）、
+  `browse` 走的是 `CacheOnly`、且 `watchHistory` 调用次数**未增加**。
+  把 `CacheOnly` 改成 `Default` 该例即失败 ⇒ 它确实钉住了「零网络」这条语义。
+  一并修正 `TestDataChangeBus` 的 `extraBufferCapacity`（原为 0，`tryEmit` 会静默丢事件、
+  使任何依赖投递的测试假绿）。
+- **既有失败** — `AppNavigationStateTest.entryHolderScopeCancelledOnPopAndRecreatedFresh`
+  （编码 `db313377` 之前的旧契约），本轮未碰 `AppNavigationState`。
+- **未做** — 真机验收（见 Follow-up）。
+
+### 已知未覆盖（本轮**没有**解决的部分）
+
+1. **媒体库页首屏仍等 `watchHistory`**（③ 折入项）。`load()` 的第一个 await 依旧是这个不缓存的
+   实时端点，因此**冷启动 / 切服务器时该页仍会显示加载态**，即使 libraries 与全部 browse 都命中缓存；
+   且任一步失败仍整页 `Error`、丢掉缓存里已有的分区。要修它需要「部分内容」这一状态形态。
+2. **媒体详情页完全未动**（Decision 1 明确排除）：`details` 是实时端点、本地无任何缓存。
+3. **首次进入某个库分区仍必然 MISS + 真联网**（§八之三 的缓存键错配，手段另议）。
+

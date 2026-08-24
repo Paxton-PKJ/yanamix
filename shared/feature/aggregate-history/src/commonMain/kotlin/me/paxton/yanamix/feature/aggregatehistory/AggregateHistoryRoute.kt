@@ -176,6 +176,8 @@ class AggregateHistoryStateHolder(
                     is DataChangeEvent.LibraryCategoryPreferenceChanged,
                     -> dirty = true
                     is DataChangeEvent.FavoriteChanged -> Unit
+                    // 观看历史（watchHistory）是实时端点、不进 SQL 缓存，缓存刷新与本页无关。
+                    is DataChangeEvent.CachedContentRefreshed -> Unit
                 }
             }
         }

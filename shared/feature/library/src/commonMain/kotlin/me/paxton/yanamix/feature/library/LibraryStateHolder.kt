@@ -1,6 +1,7 @@
 package me.paxton.yanamix.feature.library
 
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -19,6 +20,7 @@ import me.paxton.yanamix.domain.media.PageRequest
 import me.paxton.yanamix.domain.media.SortDirection
 import me.paxton.yanamix.domain.id.LibraryId
 import me.paxton.yanamix.domain.repository.DataChangeBus
+import me.paxton.yanamix.domain.repository.CachedContentKind
 import me.paxton.yanamix.domain.repository.DataChangeEvent
 import me.paxton.yanamix.domain.repository.LibraryCategoryPreferenceRepository
 import me.paxton.yanamix.domain.repository.MediaRepository
@@ -94,6 +96,9 @@ class LibraryStateHolder(
     // 待页面下次可见（Route 层调 onVisible）时才重读继续观看，成功后清位；重读失败保留旧数据并保留脏位。
     private var dirtyWatchHistory: Boolean = false
 
+    // 后台 SWR 刷新落库后的静默重读任务。用它做「已在重读中就不重复启动」的收敛。
+    private var cacheReloadJob: Job? = null
+
     init {
         scope.launch { load(CachePolicy.Default) }
         observeDataChanges()
@@ -101,6 +106,10 @@ class LibraryStateHolder(
 
     // ADR-0041：媒体库只关心影响「继续观看」行的变更——显式 mark watched/unwatched 与播放结束。
     // 只置脏、不在此重读（本页多处于离屏），把重读推迟到可见边界，避免离屏页被频繁唤醒发网络请求。
+    //
+    // 「缺陷：缓存已刷新」是例外，它必须就地处理而非等可见边界：这条路径**零网络**
+    // （CacheOnly 读本地快照，且已离开主线程，见 ADR-0051），而它要解决的正是
+    // 「陈旧数据显示出来后一直不更新」——推迟到下次可见就完全失去意义了。
     private fun observeDataChanges() {
         scope.launch {
             dataChangeBus.events.collect { event ->
@@ -112,9 +121,48 @@ class LibraryStateHolder(
                     }
                     is DataChangeEvent.FavoriteChanged -> Unit // 收藏不影响媒体库任何行
                     is DataChangeEvent.LibraryCategoryPreferenceChanged -> Unit
+                    is DataChangeEvent.CachedContentRefreshed -> {
+                        if (event.serverId != serverId) return@collect
+                        // 本页读三类缓存端点：libraries（分区骨架）、browse（每库 rail）、latest（推荐）。
+                        val relevant = event.kind != CachedContentKind.Genres
+                        if (!relevant) return@collect
+                        // 一次 load() 会发 N 条 browse，它们各自刷新完都会来一个事件。
+                        // 「已在重读中就不再启动」是自然收敛，不是节流阈值、也不设次数上限。
+                        if (cacheReloadJob?.isActive == true) return@collect
+                        cacheReloadJob = scope.launch { reloadFromCacheSilently() }
+                    }
                 }
             }
         }
+    }
+
+    /**
+     * 后台 SWR 刷新落库后的静默重读：以 [CachePolicy.CacheOnly] 重读每库 rail（零网络），只换内容。
+     * **不进 Loading、不置 isRefreshing**——这不是用户发起的操作，不该出现进度指示，
+     * 更不能把已显示的媒体库换回转圈。
+     *
+     * 三处刻意的收窄：
+     * 1. **完全不碰 `watchHistory`**——它是实时端点且**忽略 cachePolicy**（`CachingMediaRepository`
+     *    直连 datasource），走它就会发网络请求，与「零网络的静默更新」冲突。继续观看行沿用现有数据，
+     *    它自有 `dirtyWatchHistory` + [onVisible] 那条路径负责。
+     * 2. **不重读 `libraries`、不重跑 `reconcile`**：后者在 `changed` 时会**回写偏好**
+     *    （`categoryPreferenceRepo.set`），静默路径上不该带写副作用；且分区骨架极少变化。
+     * 3. 任一库读不到缓存就整体放弃，不做部分替换——避免把某几个 rail 换新、其余留旧的错位状态。
+     *
+     * 读失败（含 CacheOnly 未命中）保留旧内容、不覆盖为 Error，沿用 ADR-0041 §4.5 的重读失败语义。
+     */
+    private suspend fun reloadFromCacheSilently() {
+        if (_state.value !is LibraryUiState.Content) return
+        val sections = cachedLibraries.map { lib ->
+            val result = mediaRepo.browse(sectionQuery(lib.id, CachePolicy.CacheOnly))
+            val items = (result as? DomainResult.Success)?.value ?: return
+            LibrarySection(library = lib, items = items)
+        }
+        // 期间用户可能已离开 Content（切服务器 / 重登导致 holder 重建除外，那是新实例）。
+        if (_state.value !is LibraryUiState.Content) return
+        allSections = sections
+        recommendationDraft = buildRecommendationDraft()
+        _state.value = buildContentState()
     }
 
     /**
@@ -190,6 +238,20 @@ class LibraryStateHolder(
      *   保留旧数据，不以 Error 覆盖整页（ADR-0041 §4.5：失败保留旧数据，不伪造成功、不静默清脏）。
      *   为空则为初次加载 / 错误重试：失败走整页 Error（既有语义）。
      */
+    /**
+     * 每库 rail 的查询：只要该库**最新 15 条**。抽出来是因为静默重读（[reloadFromCacheSilently]）
+     * 必须用与 [load] 完全一致的参数——`browse` 的缓存键把 `recursive` / `sort` / `page.limit` 全编进去，
+     * 参数差一个字就是另一份快照、必然 CacheOnly 未命中。
+     */
+    private fun sectionQuery(libraryId: me.paxton.yanamix.domain.id.LibraryId, cachePolicy: CachePolicy) = MediaQuery(
+        serverId = serverId,
+        libraryId = libraryId,
+        mediaTypes = setOf(MediaType.Movie, MediaType.Series),
+        sort = MediaSort(MediaSortField.CreatedAt, SortDirection.Descending),
+        page = PageRequest(limit = 15),
+        cachePolicy = cachePolicy,
+    )
+
     private suspend fun load(
         cachePolicy: CachePolicy,
         preserveOnError: LibraryUiState.Content? = null,
@@ -254,16 +316,7 @@ class LibraryStateHolder(
         // ADR-0035：加载「全部分类」（含隐藏）的分区，构成完整数据集，使退出弹窗后的显隐/排序变化纯本地重组。
         // 单库分区 browse 走缓存（CachingMediaRepository），首次之后为缓存命中；不是每次翻动都请求全部库。
         val sections = reconciled.orderedLibraries.map { lib ->
-            val itemsResult = mediaRepo.browse(
-                MediaQuery(
-                    serverId = serverId,
-                    libraryId = lib.id,
-                    mediaTypes = setOf(MediaType.Movie, MediaType.Series),
-                    sort = MediaSort(MediaSortField.CreatedAt, SortDirection.Descending),
-                    page = PageRequest(limit = 15),
-                    cachePolicy = cachePolicy,
-                ),
-            )
+            val itemsResult = mediaRepo.browse(sectionQuery(lib.id, cachePolicy))
             val items = when (itemsResult) {
                 is DomainResult.Success -> itemsResult.value
                 is DomainResult.Failure -> {

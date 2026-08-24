@@ -113,6 +113,8 @@ class DetailsStateHolder(
                     is DataChangeEvent.WatchedChanged -> event.ref == ref || event.ref == targetRef
                     is DataChangeEvent.PlaybackProgressChanged -> event.ref == ref || event.ref == targetRef
                     is DataChangeEvent.LibraryCategoryPreferenceChanged -> false
+                    // 详情（details）是实时端点、不进 SQL 缓存（ADR-0041），缓存刷新与本页无关。
+                    is DataChangeEvent.CachedContentRefreshed -> false
                 }
                 if (relevant) dirty = true
             }

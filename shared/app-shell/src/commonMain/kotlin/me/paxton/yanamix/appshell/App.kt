@@ -1672,7 +1672,7 @@ private fun AppShell(
                             onRelogin = ::requestServerLogin,
                         ) { server, _ ->
                             val holder = nav.entryHolder(route) { scope ->
-                                LibraryBrowserStateHolder(mediaRepo, server.id, route.libraryId, route.libraryName, scope)
+                                LibraryBrowserStateHolder(mediaRepo, server.id, route.libraryId, route.libraryName, scope, dataChangeBus)
                             }
                             // 库名作顶栏标题与返回同行；刷新与返回同行（指针/遥控）。
                             val browseInputMode = LocalInputMode.current
@@ -1763,6 +1763,7 @@ private fun AppShell(
                                     route.title,
                                     route.filter,
                                     scope,
+                                    dataChangeBus,
                                 )
                             }
                             // 列表标题（流派名/文件夹名）与返回同行；刷新与返回同行（指针/遥控）。

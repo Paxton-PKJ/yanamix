@@ -170,6 +170,13 @@ import me.paxton.yanamix.ui.foundation.theme.spacingM
 import me.paxton.yanamix.ui.foundation.theme.spacingS
 import me.paxton.yanamix.ui.foundation.theme.spacingXS
 import me.paxton.yanamix.ui.foundation.theme.spacingXXL
+import kotlin.time.Duration.Companion.milliseconds
+
+// 进页面时缓存命中的加载态抑制：Holder `_state` 初值是 Loading 且 load() 是协程，于是即便数据全部
+// 命中本地缓存（SQLite，零网络），首帧仍会渲染一次转圈。150ms 内完成的加载不该闪指示器。
+// 沿用 ServerManagementScreen 已有的同类约定与同一数值（见 ServerManagementLoadingIndicatorDelay）——
+// 这不是新造阈值。**只延迟视觉指示器**：数据加载、错误与超时语义完全不变，慢加载照常显示转圈。
+private val PageEntryLoadingIndicatorDelay = 150.milliseconds
 
 @Composable
 fun LibraryScreen(
@@ -215,7 +222,10 @@ fun LibraryScreen(
 
     Box(modifier = Modifier.fillMaxSize()) {
         when (state) {
-            is LibraryUiState.Loading -> LoadingState(message = "正在加载媒体库…")
+            is LibraryUiState.Loading -> LoadingState(
+                message = "正在加载媒体库…",
+                visibilityDelay = PageEntryLoadingIndicatorDelay,
+            )
             is LibraryUiState.Error -> ErrorState(message = state.message, onRetry = onRetry)
             is LibraryUiState.Empty -> EmptyState(message = "媒体库为空")
             is LibraryUiState.Content -> YanamixRefreshablePage(
