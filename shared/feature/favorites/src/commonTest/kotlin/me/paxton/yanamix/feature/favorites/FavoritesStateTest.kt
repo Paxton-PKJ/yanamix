@@ -11,12 +11,14 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withContext
 import me.paxton.yanamix.domain.error.DomainError
 import me.paxton.yanamix.domain.error.DomainResult
 import me.paxton.yanamix.domain.id.LibraryId
@@ -26,6 +28,7 @@ import me.paxton.yanamix.domain.id.PersonId
 import me.paxton.yanamix.domain.id.PersonRef
 import me.paxton.yanamix.domain.id.ServerId
 import me.paxton.yanamix.domain.id.UserId
+import me.paxton.yanamix.domain.media.CachePolicy
 import me.paxton.yanamix.domain.media.Genre
 import me.paxton.yanamix.domain.media.GenreQuery
 import me.paxton.yanamix.domain.media.LibraryQuery
@@ -41,6 +44,7 @@ import me.paxton.yanamix.domain.media.SearchResult
 import me.paxton.yanamix.domain.playback.PlaybackPosition
 import me.paxton.yanamix.domain.playback.WatchStatus
 import me.paxton.yanamix.domain.playback.WatchedState
+import me.paxton.yanamix.domain.repository.CachedContentKind
 import me.paxton.yanamix.domain.repository.DataChangeBus
 import me.paxton.yanamix.domain.repository.DataChangeEvent
 import me.paxton.yanamix.domain.repository.LibraryCategoryPreferenceRepository
@@ -395,6 +399,186 @@ class FavoritesStateTest {
 
     // endregion
 
+    // region ADR-0054 收藏入缓存后的首屏 / 静默重读 / 刷新语义
+
+    @Test
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun cachedContentRefreshedSilentlyReplacesResultsWithoutLoadingOrNetwork() = runTest {
+        // ADR-0054 Decision 3：媒体收藏成为「缓存 + 永远重新校验」端点后，后台刷新落库会广播
+        // CachedContentRefreshed(Favorites)。本页收到即以 CacheOnly 静默重读——这正是主诉后半句
+        // 「刷新完成后更新页面」。断言四点：① 结果换成新快照；② 状态**始终停在 Content**
+        // （不回 Loading、isRefreshing 仍为 false）；③ 重读走的是 CacheOnly（零网络）；
+        // ④ 用户当前的筛选选择被保留。
+        val scope = TestScope(StandardTestDispatcher(testScheduler))
+        val repo = SwappableFavoritesRepository(sampleMediaResults())
+        val bus = TestDataChangeBus()
+        val holder = FavoritesStateHolder(
+            mediaRepo = repo,
+            serverId = serverId,
+            scope = scope,
+            dataChangeBus = bus,
+            categoryPreferenceRepo = RecordingCategoryPreferenceRepository(),
+        )
+        scope.advanceUntilIdle()
+        val filter = FavoritesFilterState(playback = FavoritesPlaybackFilter.Watched)
+        holder.updateFilter(filter)
+        scope.advanceUntilIdle()
+
+        repo.results = listOf(
+            SearchResult.Media(
+                MediaItem(
+                    ref = MediaRef(serverId, MediaId("refreshed")),
+                    title = "Refreshed Favorite",
+                    type = MediaType.Movie,
+                ),
+            ),
+        )
+        bus.emit(DataChangeEvent.CachedContentRefreshed(serverId, CachedContentKind.Favorites))
+        scope.advanceUntilIdle()
+
+        val content = assertIs<FavoritesTabState.Content>(holder.state.value.currentTabState)
+        assertEquals(listOf("Refreshed Favorite"), content.rawResults.mapTitle())
+        assertFalse(holder.state.value.isRefreshing, "静默重读不得点亮刷新指示")
+        assertEquals(filter, content.filter, "静默重读必须保留用户当前的筛选选择")
+        assertEquals<CachePolicy>(CachePolicy.CacheOnly, repo.favoriteQueries.last().cachePolicy, "静默重读必须零网络")
+    }
+
+    @Test
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun actorsTabIgnoresCacheRefreshEventsBecauseItIsNotCached() = runTest {
+        // ADR-0054「已知未覆盖」1：演员收藏走 Person 路径、不进缓存，CacheOnly 读必然 NotFound。
+        // 若不跳过，每来一个刷新事件就会白白读一次并拿到失败，纯属噪音。
+        val scope = TestScope(StandardTestDispatcher(testScheduler))
+        val repo = SwappableFavoritesRepository(sampleMediaResults())
+        val bus = TestDataChangeBus()
+        val holder = FavoritesStateHolder(
+            mediaRepo = repo,
+            serverId = serverId,
+            scope = scope,
+            dataChangeBus = bus,
+            categoryPreferenceRepo = RecordingCategoryPreferenceRepository(),
+        )
+        scope.advanceUntilIdle()
+        holder.selectTab(FavoritesTab.Actors)
+        scope.advanceUntilIdle()
+        val callsBefore = repo.favoriteQueries.size
+
+        bus.emit(DataChangeEvent.CachedContentRefreshed(serverId, CachedContentKind.Favorites))
+        scope.advanceUntilIdle()
+
+        assertEquals(callsBefore, repo.favoriteQueries.size, "演员标签不该响应缓存刷新事件")
+    }
+
+    @Test
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun otherCachedKindsDoNotTriggerAFavoritesReread() = runTest {
+        // kind 判定必须精确：媒体库页那几类（browse/latest/watchHistory）的刷新与收藏页无关。
+        val scope = TestScope(StandardTestDispatcher(testScheduler))
+        val repo = SwappableFavoritesRepository(sampleMediaResults())
+        val bus = TestDataChangeBus()
+        FavoritesStateHolder(
+            mediaRepo = repo,
+            serverId = serverId,
+            scope = scope,
+            dataChangeBus = bus,
+            categoryPreferenceRepo = RecordingCategoryPreferenceRepository(),
+        )
+        scope.advanceUntilIdle()
+        val callsBefore = repo.favoriteQueries.size
+
+        bus.emit(DataChangeEvent.CachedContentRefreshed(serverId, CachedContentKind.Browse))
+        bus.emit(DataChangeEvent.CachedContentRefreshed(ServerId("other-server"), CachedContentKind.Favorites))
+        scope.advanceUntilIdle()
+
+        assertEquals(callsBefore, repo.favoriteQueries.size)
+    }
+
+    @Test
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun firstLoadReadsCacheFirstWhileManualRefreshAndDirtyRereadDemandServerTruth() = runTest {
+        // ADR-0054：三条路径的 CachePolicy 必须不同，否则语义会互相污染——
+        // ① 首屏 Default（cache-first，先画本地快照）；
+        // ② 手动刷新 ForceRefresh（否则立刻回填同一份快照，等于拿缓存冒充刷新成功，违反 ADR-0043）；
+        // ③ 脏标记重读 ForceRefresh（脏位的契约是「只有取得服务器真值才清」，拿缓存清脏就破了它）。
+        val scope = TestScope(StandardTestDispatcher(testScheduler))
+        val repo = SwappableFavoritesRepository(sampleMediaResults())
+        val bus = TestDataChangeBus()
+        val holder = FavoritesStateHolder(
+            mediaRepo = repo,
+            serverId = serverId,
+            scope = scope,
+            dataChangeBus = bus,
+            categoryPreferenceRepo = RecordingCategoryPreferenceRepository(),
+        )
+        scope.advanceUntilIdle()
+        assertEquals<CachePolicy>(CachePolicy.Default, repo.favoriteQueries.single().cachePolicy, "首屏必须 cache-first")
+
+        holder.forceRefresh()
+        scope.advanceUntilIdle()
+        assertEquals<CachePolicy>(CachePolicy.ForceRefresh, repo.favoriteQueries.last().cachePolicy)
+        assertFalse(holder.state.value.isRefreshing)
+
+        bus.emit(DataChangeEvent.FavoriteChanged(MediaRef(serverId, MediaId("m-1")), favorite = false))
+        scope.advanceUntilIdle()
+        holder.onVisible()
+        scope.advanceUntilIdle()
+        assertEquals<CachePolicy>(CachePolicy.ForceRefresh, repo.favoriteQueries.last().cachePolicy)
+    }
+
+    @Test
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun supersededSilentRereadDoesNotOverwriteANewerIntent() = runTest {
+        // request-ownership.md §3（本轮为 FavoritesStateHolder 补齐）：静默重读不是新意图，
+        // 若期间手动刷新接管，它拿的是网络新值，本次静默结果就是旧的、不得覆盖。
+        // 装置：让静默重读的那次读挂在闸门上，期间 forceRefresh 提交新内容，再放闸。
+        val scope = TestScope(StandardTestDispatcher(testScheduler))
+        val repo = SwappableFavoritesRepository(sampleMediaResults())
+        val bus = TestDataChangeBus()
+        val holder = FavoritesStateHolder(
+            mediaRepo = repo,
+            serverId = serverId,
+            scope = scope,
+            dataChangeBus = bus,
+            categoryPreferenceRepo = RecordingCategoryPreferenceRepository(),
+        )
+        scope.advanceUntilIdle()
+
+        val gate = CompletableDeferred<Unit>()
+        repo.gateFor = CachePolicy.CacheOnly
+        repo.gate = gate
+        repo.results = listOf(named("stale-from-cache"))
+        bus.emit(DataChangeEvent.CachedContentRefreshed(serverId, CachedContentKind.Favorites))
+        scope.advanceUntilIdle()
+
+        repo.gateFor = null
+        repo.results = listOf(named("fresh-from-network"))
+        holder.forceRefresh()
+        scope.advanceUntilIdle()
+        assertEquals(
+            listOf("fresh-from-network"),
+            assertIs<FavoritesTabState.Content>(holder.state.value.currentTabState).rawResults.mapTitle(),
+        )
+
+        gate.complete(Unit)
+        scope.advanceUntilIdle()
+
+        assertEquals(
+            listOf("fresh-from-network"),
+            assertIs<FavoritesTabState.Content>(holder.state.value.currentTabState).rawResults.mapTitle(),
+            "被取代的静默重读不得把页面推回旧内容",
+        )
+    }
+
+    // endregion
+
+    private fun named(title: String): SearchResult = SearchResult.Media(
+        MediaItem(
+            ref = MediaRef(serverId, MediaId(title)),
+            title = title,
+            type = MediaType.Movie,
+        ),
+    )
+
     private fun sampleMediaResults(): List<SearchResult> = listOf(
         SearchResult.Media(
             MediaItem(
@@ -491,6 +675,45 @@ class FavoritesStateTest {
     private class FailingFavoritesRepository : StubMediaRepository() {
         override suspend fun favorites(query: MediaQuery): DomainResult<List<SearchResult>> =
             DomainResult.Failure(DomainError.ExternalFailure("boom"))
+    }
+
+    /**
+     * 可换结果、可按 CachePolicy 门闩的收藏仓库（ADR-0054）。
+     *
+     * - [results] 可在测试中途替换，用来区分「静默重读拿到的新快照」与「旧内容」。
+     * - [gateFor] 非空时，只有该策略的读会挂在 [gate] 上——这样能让静默重读（CacheOnly）停住，
+     *   而手动刷新（ForceRefresh）照常完成，从而制造出「旧请求晚于新请求返回」的竞态。
+     * - [favoriteQueries] 记录每次读的完整查询，供断言 CachePolicy。
+     */
+    private class SwappableFavoritesRepository(
+        var results: List<SearchResult>,
+    ) : StubMediaRepository() {
+        val favoriteQueries = mutableListOf<MediaQuery>()
+        var gate: CompletableDeferred<Unit>? = null
+        var gateFor: CachePolicy? = null
+
+        override suspend fun favorites(query: MediaQuery): DomainResult<List<SearchResult>> {
+            favoriteQueries += query
+            val snapshot = results
+            if (gateFor == query.cachePolicy) {
+                // request-ownership.md §6：替身须抗取消，否则被取消的旧请求会死在 await 上、
+                // 永远走不到代号校验，使本用例即使删掉那道校验也假绿。
+                gate?.let { pending -> withContext(NonCancellable) { pending.await() } }
+            }
+            if (query.favoritePeople) {
+                return DomainResult.Success(
+                    listOf(
+                        SearchResult.Person(
+                            PersonSearchItem(
+                                ref = PersonRef(query.serverId, PersonId("person-1"), "Bryan Cranston"),
+                                name = "Bryan Cranston",
+                            ),
+                        ),
+                    ),
+                )
+            }
+            return DomainResult.Success(snapshot)
+        }
     }
 
     /**

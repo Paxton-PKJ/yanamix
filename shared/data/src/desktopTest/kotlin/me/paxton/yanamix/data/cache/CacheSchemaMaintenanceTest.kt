@@ -96,8 +96,11 @@ class CacheSchemaMaintenanceTest {
         watchedColumns.forEach { column ->
             assertTrue(driver.hasColumn("CachedMediaItem", column), "$column must be added in place")
         }
-        // v7 fixture 同样缺 is_favorite（ADR-0053）：一次维护要把两批列都补齐。
+        // v7 fixture 同样缺 is_favorite（ADR-0053）与集归属四列（ADR-0054）：一次维护要把三批列都补齐。
         assertTrue(driver.hasColumn("CachedMediaItem", favoriteColumn), "$favoriteColumn must be added in place")
+        episodeColumns.forEach { column ->
+            assertTrue(driver.hasColumn("CachedMediaItem", column), "$column must be added in place")
+        }
         // 关键：仅 ADD COLUMN，旧行必须原样保留（ADR-0052 Decision 1「不删表、不迁移业务值」）。
         assertEquals(1L, driver.rowCount("CachedMediaItem"), "补列不得丢弃已缓存的行")
         assertEquals("Kept Movie", driver.singleString("SELECT title FROM CachedMediaItem"))
@@ -122,6 +125,9 @@ class CacheSchemaMaintenanceTest {
             assertTrue(driver.hasColumn("CachedMediaItem", column))
         }
         assertTrue(driver.hasColumn("CachedMediaItem", favoriteColumn))
+        episodeColumns.forEach { column ->
+            assertTrue(driver.hasColumn("CachedMediaItem", column))
+        }
     }
 
     /**
@@ -188,6 +194,76 @@ class CacheSchemaMaintenanceTest {
         )
     }
 
+    /**
+     * ADR-0054 Decision 1：v9 时期（已有观看态 + is_favorite）安装的库缺集归属四列，必须就地补列且不丢行。
+     *
+     * 为什么必须单独钉住：与前两批同理，这种库走不到整体重建分支。补出的列对旧行为 NULL——
+     * 这里 NULL **是合法值**（非集条目本来就没有集归属），故不判该行损坏；旧的 Episode 行靠
+     * `watchHistory` 缓存键递增到 v2 使其失效后重拉，而不是靠映射层拒收。
+     */
+    @Test
+    fun userScopedCacheMissingEpisodeColumnsIsMigratedInPlaceWithoutLosingRows() {
+        val driver = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY)
+        // 先建全套表（留全其余表，避免走进整体重建分支），再把 CachedMediaItem 换成
+        // 「有观看态四列 + is_favorite、缺集归属四列」的 v9 版本。
+        YanamixCache.Schema.create(driver)
+        driver.executeSql("DROP TABLE CachedMediaItem")
+        driver.executeSql(
+            """
+                CREATE TABLE CachedMediaItem (
+                    server_id TEXT NOT NULL,
+                    user_id TEXT NOT NULL,
+                    media_id TEXT NOT NULL,
+                    title TEXT NOT NULL,
+                    type TEXT NOT NULL,
+                    library_id TEXT,
+                    overview TEXT,
+                    runtime_ms INTEGER,
+                    production_year INTEGER,
+                    production_end_year INTEGER,
+                    episode_count INTEGER,
+                    community_rating REAL,
+                    genres TEXT,
+                    content_rating TEXT,
+                    tags TEXT,
+                    watched_status TEXT,
+                    playback_position_ms INTEGER,
+                    playback_duration_ms INTEGER,
+                    last_played_epoch_ms INTEGER,
+                    is_favorite INTEGER,
+                    cached_at_epoch_ms INTEGER NOT NULL,
+                    PRIMARY KEY (server_id, user_id, media_id)
+                )
+            """.trimIndent(),
+        )
+        driver.executeSql(
+            "INSERT INTO CachedMediaItem (server_id, user_id, media_id, title, type, is_favorite, cached_at_epoch_ms) " +
+                "VALUES ('server-1', 'user-1', 'episode-1', 'Kept Episode', 'Episode', 1, 1)",
+        )
+        assertTrue(driver.hasColumn("CachedMediaItem", favoriteColumn), "前置条件：v9 schema 应已有 $favoriteColumn")
+        episodeColumns.forEach { column ->
+            assertFalse(driver.hasColumn("CachedMediaItem", column), "前置条件：v9 schema 不该有 $column")
+        }
+
+        driver.ensureCacheSchemaMaintenance()
+
+        episodeColumns.forEach { column ->
+            assertTrue(driver.hasColumn("CachedMediaItem", column), "$column must be added in place")
+        }
+        assertEquals(1L, driver.rowCount("CachedMediaItem"), "补列不得丢弃已缓存的行")
+        assertEquals("Kept Episode", driver.singleString("SELECT title FROM CachedMediaItem"))
+        assertEquals(
+            1L,
+            driver.rowCount("CachedMediaItem WHERE is_favorite = 1"),
+            "既有列的值必须原样保留",
+        )
+        assertEquals(
+            1L,
+            driver.rowCount("CachedMediaItem WHERE series_id IS NULL AND season_number IS NULL"),
+            "补出的集归属列对旧行必须是 NULL（合法值，非损坏）",
+        )
+    }
+
     private fun SqlDriver.singleString(sql: String): String? = executeQuery(
         identifier = null,
         sql = sql,
@@ -249,5 +325,13 @@ class CacheSchemaMaintenanceTest {
 
         /** ADR-0053 Decision 1 补的一列。 */
         const val favoriteColumn = "is_favorite"
+
+        /** ADR-0054 Decision 1 补的四列（集归属）。 */
+        val episodeColumns = listOf(
+            "series_id",
+            "series_title",
+            "season_number",
+            "episode_number",
+        )
     }
 }

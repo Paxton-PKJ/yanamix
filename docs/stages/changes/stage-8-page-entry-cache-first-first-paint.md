@@ -265,4 +265,11 @@ Option 3 追加 `app-shell/navigation/AppNavigationState.kt` + `AppNavigationSta
    `details()` 到达后原子替换；并顺带把 `is_favorite` 补进缓存（此前被静默丢弃）。
    走的是本文件 Option 2 的候选 (b)，否决 (a) 的理由见 ADR-0053 §Alternatives 1。
 3. **首次进入某个库分区仍必然 MISS + 真联网**（§八之三 的缓存键错配，手段另议）。
+4. ~~**收藏 / 聚合收藏 / 聚合历史三页未动**~~ — **已由 ADR-0054 解决**（2026-08-25，用户追加点名）。
+   `favorites` 的**媒体路径**转为「缓存 + 永远重新校验」（演员路径仍不缓存，Person 无表可存）；
+   聚合历史页本来就有缓存（ADR-0052），缺的只是 `CachedContentRefreshed` 接线与 `CachePolicy` 通道。
+   顺带修掉 ADR-0052 引入的两处在架缺陷：缓存丢集归属使继续观看卡说错标题、点进「集型详情页」；
+   聚合链路无 `CachePolicy` 通道使手动刷新拿缓存冒充成功。**未做的只剩搜索一线。**
+5. **搜索页 / 聚合搜索页仍未动**：关键词维度无限，缓存命中率低且需要先定关键词快照的淘汰策略。
+   已登记 follow-up。
 

@@ -233,10 +233,50 @@ class CachingMediaRepository(
         }
     }
 
-    // 收藏列表不缓存，与 search / searchResults 一样直接读取当前 datasource（ADR-0037）。
+    /**
+     * 收藏列表（ADR-0054）。**媒体收藏走缓存 + 永远重新校验**（`maxAgeMs = 0`，与
+     * [watchHistory] 同口径）：命中即返回本地快照、同时无条件后台刷新，刷新成功经
+     * `CachedContentRefreshed(serverId, Favorites)` 把服务器真值送回收藏页 / 聚合收藏页。
+     *
+     * **演员收藏（`favoritePeople = true`）仍直连**：它返回的是 [SearchResult.Person]，
+     * 而缓存表只能表达 [MediaItem]（没有 CachedPerson 表）。这不是降级兜底——本地确实没有可显示的
+     * 人物快照，那一页签照旧走加载态。见 ADR-0054「已知未覆盖」。
+     *
+     * 内部按 [MediaItem] 缓存、对外再包回 [SearchResult.Media]：媒体路径的 datasource 映射
+     * （`EmbyDatasource.favorites`）本就是 `toMediaItem(...).map { SearchResult.Media(it) }`，
+     * 故包装是无损的。
+     */
     override suspend fun favorites(query: MediaQuery): DomainResult<List<SearchResult>> = withStorageErrorMapping {
-        val session = readSession(query.serverId) ?: return@withStorageErrorMapping unauthorized(query.serverId)
-        when (val result = datasource.favorites(session, query)) {
+        if (query.favoritePeople) return@withStorageErrorMapping favoritePeopleFromDatasource(query)
+        when (
+            val result = cachedLoad(
+                operation = "获取收藏列表",
+                kind = CachedContentKind.Favorites,
+                serverId = query.serverId,
+                cachePolicy = query.cachePolicy,
+                cacheKey = { scope -> query.favoritesCacheKey(scope) },
+                readCached = { scope, key -> readCachedItems(scope, key) },
+                refresh = { key -> refreshFavorites(query, key) },
+                maxAgeMs = 0L,
+            )
+        ) {
+            is DomainResult.Success -> DomainResult.Success(result.value.map { SearchResult.Media(it) })
+            is DomainResult.Failure -> result
+        }
+    }
+
+    /**
+     * 演员收藏：无缓存可读，直连当前 datasource。
+     *
+     * **`CacheOnly` 仍必须零网络**（`.trellis/spec/backend/network-retry-cache-governance.md` §4 矩阵）：
+     * 该策略的契约是「命中即返回、保证不联网」，一个不缓存的端点唯一诚实的答复就是显式
+     * `NotFound`——本地确实没有人物快照。若在这里照常联网，「零网络」这条保证就变成了
+     * 「取决于调用方知不知道这条路不缓存」，那是留给后来人的雷。
+     */
+    private suspend fun favoritePeopleFromDatasource(query: MediaQuery): DomainResult<List<SearchResult>> {
+        if (query.cachePolicy == CachePolicy.CacheOnly) return cacheOnlyMiss()
+        val session = readSession(query.serverId) ?: return unauthorized(query.serverId)
+        return when (val result = datasource.favorites(session, query)) {
             is DatasourceResult.Success -> DomainResult.Success(result.value.items)
             is DatasourceResult.Failure -> DomainResult.Failure(result.error.toDomainError())
         }
@@ -707,8 +747,32 @@ class CachingMediaRepository(
         }
     }
 
-    private suspend fun refreshGenres(query: GenreQuery, cacheKey: String): DomainResult<List<Genre>> {
+    /**
+     * 收藏列表回源（ADR-0054）。只在媒体路径被调用（演员路径不进这里，见 [favorites]），
+     * 故这里把 [SearchResult] 拆回 [MediaItem] 是安全的：拆不出来的元素说明 datasource 在媒体路径上
+     * 返回了非媒体条目，那是协议违背而不是可容忍的空缺，直接失败而不是静默丢弃（AGENTS.md 错误处理原则）。
+     */
+    private suspend fun refreshFavorites(query: MediaQuery, cacheKey: String): DomainResult<List<MediaItem>> {
         val session = readSession(query.serverId) ?: return unauthorized(query.serverId)
+        return when (val result = datasource.favorites(session, query)) {
+            is DatasourceResult.Success -> {
+                val items = result.value.items.map { searchResult ->
+                    (searchResult as? SearchResult.Media)?.item
+                        ?: return DomainResult.Failure(
+                            DomainError.ExternalFailure(
+                                "Favorites media path returned a non-media result.",
+                                searchResult::class.simpleName,
+                            ),
+                        )
+                }
+                writeCachedItems(CacheScope(query.serverId, session.user.id), cacheKey, items)
+                DomainResult.Success(items)
+            }
+            is DatasourceResult.Failure -> DomainResult.Failure(result.error.toDomainError())
+        }
+    }
+
+    private suspend fun refreshGenres(query: GenreQuery, cacheKey: String): DomainResult<List<Genre>> {        val session = readSession(query.serverId) ?: return unauthorized(query.serverId)
         return when (val result = datasource.genres(session, query)) {
             is DatasourceResult.Success -> {
                 writeCachedGenres(CacheScope(query.serverId, session.user.id), query.libraryId, cacheKey, result.value)
@@ -798,6 +862,12 @@ class CachingMediaRepository(
                     // 收藏态（ADR-0053）：始终写 0/1，从不写 NULL。读回时 NULL 表示「本行早于该列」，
                     // 按损坏处理并回源重建（见 CacheMappers.toDomain）。
                     is_favorite = if (item.isFavorite) 1L else 0L,
+                    // 集归属（ADR-0054）：非集条目这四列为 NULL 且合法。缺了它们，继续观看卡与收藏「集」卡
+                    // 会拿集标题当主标题、并把点击目标错指到集自身而非「剧集页 + 续播定位」。
+                    series_id = item.seriesRef?.mediaId?.value,
+                    series_title = item.seriesTitle,
+                    season_number = item.seasonNumber?.toLong(),
+                    episode_number = item.episodeNumber?.toLong(),
                     cached_at_epoch_ms = now,
                 )
                 item.images.forEach { image ->
@@ -914,14 +984,35 @@ class CachingMediaRepository(
      * 继续观看的快照键（ADR-0052）。维度取该端点实际接受的全部查询参数，与 browse 同口径：
      * 媒体库页传 `mediaTypes={Movie,Episode}` 无 libraryId；分区浏览页传 libraryId + recursive。
      * v1 为首版。
+     * v2：ADR-0054 缓存表补齐集归属四列（series_id / series_title / season_number / episode_number）。
+     *   v1 行读回时这四个字段恒为 null，于是继续观看卡把**集标题当主标题**、副标题退化成同一串，
+     *   且 `toWatchHistoryNavigation()` 因 seriesRef 为 null 把点击目标指向集自身而不是
+     *   「剧集页 + 续播定位」。这是本端点唯一靠这四列渲染的消费者，故递增使旧行失效后重拉。
      */
     private fun MediaQuery.watchHistoryCacheKey(scope: CacheScope): String = buildString {
-        append("watchHistory:v1:").append(scope.serverId.value).append(":").append(scope.userId.value)
+        append("watchHistory:v2:").append(scope.serverId.value).append(":").append(scope.userId.value)
         append(":").append(libraryId?.value.orEmpty())
         append(":").append(mediaTypes.map { it.name }.sorted().joinToString(","))
         append(":").append(recursive?.toString().orEmpty())
         append(":").append(page.offset)
         append(":").append(page.limit?.toString().orEmpty())
+    }
+
+    /**
+     * 收藏列表的快照键（ADR-0054）。维度取 `toEmbyFavoritesQueryParameters` 实际发出的全部参数：
+     * `IncludeItemTypes`（由 mediaTypes 派生，即页签）+ StartIndex + Limit。
+     *
+     * `favoritePeople` 也编进键：它虽然决定了**走不走缓存**（true 直连、根本到不了这里），
+     * 但「一个键唯一对应一次查询身份」这条不变量不该依赖调用点的分流仍然成立
+     * （`.trellis/spec/backend/network-retry-cache-governance.md` §2）。
+     * v1 为首版；表已含集归属四列（本轮同时落地），故无历史行需要失效。
+     */
+    private fun MediaQuery.favoritesCacheKey(scope: CacheScope): String = buildString {
+        append("favorites:v1:").append(scope.serverId.value).append(":").append(scope.userId.value)
+        append(":").append(mediaTypes.map { it.name }.sorted().joinToString(","))
+        append(":").append(page.offset)
+        append(":").append(page.limit?.toString().orEmpty())
+        append(":").append(favoritePeople)
     }
 
     private fun MediaQuery.browseCacheKey(scope: CacheScope): String = buildString {

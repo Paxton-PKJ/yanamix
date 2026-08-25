@@ -109,6 +109,9 @@ class CacheLifecycleTest {
             null, null, null, null,
             // is_favorite（ADR-0053）：本用例只验生命周期，写 0 即「未收藏」，不写 NULL（NULL 表示行损坏）。
             0L,
+            // series_id, series_title, season_number, episode_number（ADR-0054）：本用例的条目是电影，
+            // 四列为 NULL 即「无集归属」，这是合法值而非损坏。
+            null, null, null, null,
             1L,
         )
         cache.cachedMediaImageQueries.insertOrReplace(serverId, userId, "media-$suffix", "https://example.test/$suffix", "https://example.test/$suffix", "Primary")

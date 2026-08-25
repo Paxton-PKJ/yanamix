@@ -8,6 +8,7 @@ import me.paxton.yanamix.domain.aggregation.ServerPartitioned
 import me.paxton.yanamix.domain.error.DomainResult
 import me.paxton.yanamix.domain.id.LibraryId
 import me.paxton.yanamix.domain.id.MediaRef
+import me.paxton.yanamix.domain.media.CachePolicy
 import me.paxton.yanamix.domain.media.LibraryQuery
 import me.paxton.yanamix.domain.media.MediaItem
 import me.paxton.yanamix.domain.media.MediaQuery
@@ -61,9 +62,10 @@ class RealAggregateContentUseCase(
     override fun favorites(
         mediaTypes: Set<MediaType>,
         favoritePeople: Boolean,
+        cachePolicy: CachePolicy,
     ): Flow<DomainResult<ServerPartitionUpdate<SearchResult>>> = withParticipatingServers { servers ->
         fanOutByServer(servers) { server ->
-            favoritesOnServer(server, mediaTypes, favoritePeople)
+            favoritesOnServer(server, mediaTypes, favoritePeople, cachePolicy)
         }
     }
 
@@ -71,19 +73,25 @@ class RealAggregateContentUseCase(
         server: ServerProfile,
         mediaTypes: Set<MediaType>,
         favoritePeople: Boolean,
+        cachePolicy: CachePolicy,
     ): ServerPartition<SearchResult> = loadServerPartition(server) {
-        favoritesOnServer(it, mediaTypes, favoritePeople)
+        favoritesOnServer(it, mediaTypes, favoritePeople, cachePolicy)
     }
 
-    override fun continueWatching(): Flow<DomainResult<ServerPartitionUpdate<MediaItem>>> =
+    override fun continueWatching(
+        cachePolicy: CachePolicy,
+    ): Flow<DomainResult<ServerPartitionUpdate<MediaItem>>> =
         withParticipatingServers { servers ->
             fanOutByServer(servers) { server ->
-                continueWatchingOnServer(server)
+                continueWatchingOnServer(server, cachePolicy)
             }
         }
 
-    override suspend fun continueWatchingPartition(server: ServerProfile): ServerPartition<MediaItem> =
-        loadServerPartition(server) { continueWatchingOnServer(it) }
+    override suspend fun continueWatchingPartition(
+        server: ServerProfile,
+        cachePolicy: CachePolicy,
+    ): ServerPartition<MediaItem> =
+        loadServerPartition(server) { continueWatchingOnServer(it, cachePolicy) }
 
     private suspend fun searchOnServer(
         server: ServerProfile,
@@ -99,7 +107,7 @@ class RealAggregateContentUseCase(
                 includePeople = includePeople,
             ),
         )
-        return filterSuccessfulResult(server, result) { searchResult ->
+        return filterSuccessfulResult(server, result, CachePolicy.Default) { searchResult ->
             (searchResult as? SearchResult.Media)?.item
         }
     }
@@ -108,15 +116,17 @@ class RealAggregateContentUseCase(
         server: ServerProfile,
         mediaTypes: Set<MediaType>,
         favoritePeople: Boolean,
+        cachePolicy: CachePolicy,
     ): DomainResult<List<SearchResult>> {
         val result = mediaRepository.favorites(
             MediaQuery(
                 serverId = server.id,
                 mediaTypes = mediaTypes,
                 favoritePeople = favoritePeople,
+                cachePolicy = cachePolicy,
             ),
         )
-        return filterSuccessfulResult(server, result) { searchResult ->
+        return filterSuccessfulResult(server, result, cachePolicy) { searchResult ->
             (searchResult as? SearchResult.Media)?.item
         }
     }
@@ -127,14 +137,16 @@ class RealAggregateContentUseCase(
      */
     private suspend fun continueWatchingOnServer(
         server: ServerProfile,
+        cachePolicy: CachePolicy,
     ): DomainResult<List<MediaItem>> {
         val result = mediaRepository.watchHistory(
             MediaQuery(
                 serverId = server.id,
                 mediaTypes = setOf(MediaType.Movie, MediaType.Episode),
+                cachePolicy = cachePolicy,
             ),
         )
-        return filterSuccessfulResult(server, result) { it }
+        return filterSuccessfulResult(server, result, cachePolicy) { it }
     }
 
     /**
@@ -145,16 +157,23 @@ class RealAggregateContentUseCase(
      * - 仍无法解析归属者保留（不误伤）。
      * - 偏好读取、库列表或归属解析失败时透传 Failure，由当前服务器分区显式降级。
      * - 无任何隐藏分类时原样返回，不触发归属解析。
+     *
+     * @param cachePolicy 同时透传给 [MediaRepository.libraries]（ADR-0054）：静默重读要求零网络，
+     *   若这里仍按 `Default` 读库列表，一次陈旧命中就会偷偷发起后台刷新。
+     *   `resolveItemLibraryId` 仍可能走祖先链联网——那只发生在「有隐藏分类且条目自身 libraryId 不指向
+     *   已知顶层库」时，与 `LibraryStateHolder.reloadFromCacheSilently` 接受的是同一处权衡：
+     *   为过滤正确性付这一小部分网络，而不是让隐藏的库漏出来。
      */
     private suspend fun <T> filterSuccessfulResult(
         server: ServerProfile,
         result: DomainResult<List<T>>,
+        cachePolicy: CachePolicy,
         mediaItemOf: (T) -> MediaItem?,
     ): DomainResult<List<T>> {
         if (result is DomainResult.Failure) return result
         val items = (result as DomainResult.Success).value
         if (items.none { mediaItemOf(it) != null }) return DomainResult.Success(items)
-        val hiddenContext = when (val context = loadHiddenLibraryContext(server)) {
+        val hiddenContext = when (val context = loadHiddenLibraryContext(server, cachePolicy)) {
             is DomainResult.Success -> context.value
             is DomainResult.Failure -> return context
         }
@@ -189,12 +208,15 @@ class RealAggregateContentUseCase(
         val knownLibraryIds: Set<LibraryId>,
     )
 
-    private suspend fun loadHiddenLibraryContext(server: ServerProfile): DomainResult<HiddenLibraryContext> {
+    private suspend fun loadHiddenLibraryContext(
+        server: ServerProfile,
+        cachePolicy: CachePolicy,
+    ): DomainResult<HiddenLibraryContext> {
         val preference = when (val result = categoryPreferenceRepo.get(server.id)) {
             is DomainResult.Success -> result.value
             is DomainResult.Failure -> return result
         }
-        val libraries = when (val result = mediaRepository.libraries(LibraryQuery(server.id))) {
+        val libraries = when (val result = mediaRepository.libraries(LibraryQuery(server.id, cachePolicy = cachePolicy))) {
             is DomainResult.Success -> result.value
             is DomainResult.Failure -> return result
         }

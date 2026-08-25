@@ -2,6 +2,114 @@
 
 本文件承载 `docs/stages/stage-8-ui-navigation-plan.md` 中迁移出的稳定执行留痕与详细修订说明。Stage 8 主计划只保留当前计划、版本号和修改日期索引。
 
+## v1.242：收藏 / 聚合收藏 / 聚合历史三页 cache-first + 缓存补齐集归属（2026-08-25）
+
+状态：**实现与自动化测试完成，真机验收待用户人工测试**（`:shared:feature:favorites` 32 例、
+`:shared:feature:aggregate-history` 12 例、`:shared:feature:search` 20 例、`:shared:feature:library` 85 例、
+`:shared:feature:details` 74 例全绿；`:shared:data` 247 例仅剩既有 flaky
+`staleConsumersShareOneBackgroundRefreshPerCacheKey`（隔离跑通过）；
+`:shared:data:verifySqlDelightMigration` 通过；`:shared:data` / `favorites` /
+`aggregate-history` / `app-shell` 四个 `compileAndroidMain` 通过）。Stage 8 中变更，见 **ADR-0054**。
+
+### 起点：三页的缺口各不相同
+
+用户 2026-08-25 追加点名收藏页 / 聚合收藏页 / 聚合历史页。调研先厘清三者起点：
+
+| 页面 | 首屏「先显示本地已有内容」 | 「刷新完成后更新页面」 |
+|---|---|---|
+| 收藏页 | ❌ 端点无缓存（ADR-0037 §2 直连透传） | ❌ |
+| 聚合收藏页 | ❌ 同上 | ❌ |
+| 聚合历史页 | ✅ **ADR-0052 已间接给到**（`watchHistory` 已是缓存端点） | ❌ 事件分支被显式忽略，注释还写着「实时端点」 |
+
+### ⚠️ 调研中发现两处 ADR-0052（`42fa108b`）引入的在架缺陷，本轮一并修掉
+
+两处都只在**第二次进入**（缓存已写）才显现——首次进入是 MISS 走网络，数据正确——
+所以上一轮真机验收没抓到。
+
+**缺陷 A：缓存丢掉集归属，继续观看卡说错标题、点错页。**
+`CachedMediaItem` 缺 `series_id` / `series_title` / `season_number` / `episode_number`，
+`CacheMappers.toDomain()` 让这四个字段落回 `null`。ADR-0052 之前无害（Episode 从不经缓存往返），之后：
+
+- `watchHistoryTitle()`（`WatchHistoryCardDisplay.kt:93`）取 `seriesTitle` ⇒ 主标题显示**集标题**而非剧名
+- `watchHistorySubtitle()`（`:97-98`）取季/集号 ⇒ 副标题退化成与主标题相同的一串
+- `toWatchHistoryNavigation()`（`:76-78`）靠 `seriesRef` 决定跳转 ⇒ 点击目标指向**集自身**、
+  `playbackTargetRef` 为 null，进的是「集型详情页」而不是「剧集页 + 续播定位」——正是用户说
+  「按我的设计本身不存在」的那种页面
+
+受影响三处渲染点：`LibraryScreen.kt:2363`、`LibraryBrowserScreen.kt:702`、`AggregateHistoryRoute.kt:528`。
+
+**缺陷 B：聚合链路没有 `CachePolicy` 通道，刷新按钮刷不到东西。**
+`AggregateContentUseCase` 的 `continueWatching()` / `continueWatchingPartition(server)` 都不接
+`CachePolicy`，内部一律用默认 `Default`。`watchHistory` 变成 TTL=0 缓存端点后，`Default` 命中即
+**立刻返回本地快照** ⇒ 聚合历史页的页级手动刷新（ADR-0043）、每分区刷新按钮
+（`AggregateHistoryRoute.kt:448`，常态即可见）、脏标记重读三条路径全都拿缓存冒充刷新成功，
+且脏位被无真值地清掉。`LibraryStateHolder` 当时**做对了**（`reloadWatchHistory` 显式传
+`ForceRefresh` 并写明理由），只是聚合链路没有可传参的地方。
+
+### 放行信号：收藏与 browse 的 Emby Fields 逐字相同
+
+`CachedMediaItem` 的行按 `(server_id, user_id, media_id)` 在所有快照间共享，「谁最后写谁说话」。
+核对后 `favorites`（`EmbyDatasource.kt:1484`）与 `browse`（`:1455`）的 Fields **逐字相同**
+⇒ 收藏快照写行不会把 browse 填好的评分 / 分级 / 集数抹成 null。`isFavorite` 亦安全：它来自
+`UserData.IsFavorite`，两端点都走用户作用域的 `/Users/{uid}/Items`，`UserData` 不是 Fields 门控字段。
+
+### 改动
+
+| 层 | 改动 |
+|---|---|
+| schema | `CachedMediaItem` 补集归属四列。与 `is_favorite`（ADR-0053）**相反**，这里 **NULL 是合法值**（非集条目本就没有），不判损坏；旧行靠 `watchHistory` 键 v1→**v2** 失效后重拉 |
+| mapper | `toDomain` 补 `seriesRef` / `seriesTitle` / `seasonNumber` / `episodeNumber`，四者不参与损坏判定 |
+| 仓储 | `favorites` 媒体路径接 `cachedLoad(kind = Favorites, maxAgeMs = **0**)`（与 watchHistory 同口径）；**演员路径仍直连**，但**必须尊重 `CacheOnly` 的零网络保证**（返回显式 `NotFound`） |
+| domain | 新增 `CachedContentKind.Favorites` |
+| use case | `AggregateContentUseCase` 四方法透传 `CachePolicy`，**无默认值**；一路传到 `libraries`（可见分类过滤的输入） |
+| feature | 三个 Holder 接**四条路径四种策略**（下表）；`FavoritesStateHolder` 同批补请求归属 |
+| UI | 三处进页面 spinner 加 `visibilityDelay = 150ms`（沿用 `LibraryBrowserScreen` 同名常量与同一数值，非新造阈值） |
+
+**四条路径四种策略**：
+
+| 路径 | 策略 | 理由 |
+|---|---|---|
+| 首屏 / 首次切页签 / 错误重试 | `Default` | cache-first，主诉前半句 |
+| 手动刷新 / 分区刷新按钮 / 分区自动重试 | `ForceRefresh` | 否则拿缓存冒充刷新成功（违反 ADR-0043） |
+| 脏标记重读（`onVisible` / 切到脏页签） | `ForceRefresh` | 脏位契约是「只有取得服务器真值才清」 |
+| `CachedContentRefreshed` 静默重读 | `CacheOnly` | 零网络、不进 Loading、不置 `isRefreshing` |
+
+**静默重读的四条收窄**：① 只重读当前可见页签 / 事件所属那一个分区；② 演员页签整条跳过；
+③ 读失败或分区带 `Degraded` 即不提交、保留旧内容（ADR-0041 §4.5）；④ 保留用户当前的筛选选择。
+收敛靠每（页签, 服务器）一个在途 job 的「已在重读中就不再启动」，
+**不引入时间阈值 / 次数上限 / 节流**（AGENTS.md 禁止）。
+
+### 为什么 TTL 取 0 而不是 12h
+
+收藏集合的成员由用户在任意客户端增删。现有 SWR **在新鲜命中时根本不刷新**，12h TTL 会让
+「刚在手机上取消收藏」在这一端最长半天不更正——那正是 ADR-0041 当初把收藏列为实时端点所要避免的。
+**0 不是阈值**，是「不设新鲜窗口」，不引入任何可调时间常数。
+
+### 同批补齐的欠账
+
+`FavoritesStateHolder` 此前 5 个加载入口各自裸 `scope.launch { load() }`、**无请求归属**
+（`.trellis/spec/frontend/request-ownership.md`）。本轮统一经 `startLoad()` / `startReload()`
+自增 `loadGeneration` 并取消上一个 `loadJob`——与 ADR-0052 给 `LibraryStateHolder`、
+ADR-0053 给 `DetailsStateHolder` 补的是同一范式。
+
+另修正 `AggregateHistoryStateTest.TestDataChangeBus` 的 `extraBufferCapacity`（原为 0，
+`tryEmit` 会在订阅者未就绪时静默丢事件，使任何依赖投递的用例假绿）——与 ADR-0052 轮次在
+`LibraryStateHolderTest` 修的是同一处。
+
+### 验证
+
+见 ADR-0054 §Verification。三处红检确认被钉住：`seriesRef` 映射、`loadGeneration` 校验、
+`Degraded` 不提交。另有一处**自捉**：`favoritePeoplePathStaysUncachedBecauseThereIsNoPersonTable`
+写完先红了一次，暴露出「演员路径原本会无视 `CacheOnly` 照常联网」，随后修掉。
+
+### 已知未覆盖
+
+① 演员页签仍必转圈（`SearchResult.Person` 缓存表无表达）；② 首次进某台聚合服务器仍 MISS；
+③ 搜索页 / 聚合搜索页未动；④ `watchHistory` 的 Fields 比 browse 少，会把共享行的评分 / 分级 / 集数
+抹成 null（当前不构成假状态）；⑤ 三页的失败语义未动。均已登记 `docs/stage-follow-ups.md`。
+
+⇒ 至此六个内容页都做到了「先显示本地已有内容，再在刷新完成后更新页面」，**未做的只剩搜索一线**。
+
 ## v1.241：媒体详情页首屏先画本地缓存摘要 + 条目级收藏标记入缓存（2026-08-25）
 
 状态：**实现、自动化测试与真机验收均完成**（`:shared:data` 与 `:shared:feature:details`

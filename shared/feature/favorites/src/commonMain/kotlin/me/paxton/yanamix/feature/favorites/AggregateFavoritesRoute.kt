@@ -38,11 +38,14 @@ import me.paxton.yanamix.domain.error.DomainError
 import me.paxton.yanamix.domain.error.DomainResult
 import me.paxton.yanamix.domain.id.MediaRef
 import me.paxton.yanamix.domain.id.PersonRef
+import me.paxton.yanamix.domain.id.ServerId
+import me.paxton.yanamix.domain.media.CachePolicy
 import me.paxton.yanamix.domain.media.MediaImage
 import me.paxton.yanamix.domain.media.MediaImageKind
 import me.paxton.yanamix.domain.media.MediaItem
 import me.paxton.yanamix.domain.media.MediaType
 import me.paxton.yanamix.domain.media.SearchResult
+import me.paxton.yanamix.domain.repository.CachedContentKind
 import me.paxton.yanamix.domain.repository.DataChangeBus
 import me.paxton.yanamix.domain.repository.DataChangeEvent
 import me.paxton.yanamix.domain.settings.AppDisplayLanguage
@@ -108,7 +111,10 @@ fun AggregateFavoritesRoute(
  * - 订阅 [DataChangeBus]：收藏 / 已看 / 媒体库分类偏好变更会影响集合成员、已看角标或可见性，
  *   命中即标记所有已加载标签为脏，
  *   当前可见标签在 [onVisible] 时重读，其余标签在下次 [selectTab] 切换时重读（对齐单服务器收藏页 ADR-0041）。
- *   播放进度变更不改变收藏集合成员，也不改变已看布尔，不标脏。
+ *   播放进度变更不影响继续观看以外的内容，不标脏。
+ * - 媒体收藏自 ADR-0054 起是「缓存 + 永远重新校验」端点，故本页首屏即可由本地快照画出；
+ *   后台刷新落库后经 `CachedContentRefreshed(serverId, Favorites)` 静默重读该服务器分区
+ *   （零网络、不进 Loading）。**演员页签除外**——它走 Person 路径、不进缓存。
  */
 class AggregateFavoritesStateHolder(
     private val aggregateContentUseCase: AggregateContentUseCase,
@@ -127,6 +133,10 @@ class AggregateFavoritesStateHolder(
     private var partitionRetrySequence = 0L
     private val partitionRetryTokens = mutableMapOf<PartitionRetryKey, Long>()
 
+    // 后台缓存刷新落库后的静默重读（ADR-0054）：每（标签, 服务器）一个在途 job。
+    // 「已在重读中就不再启动」是自然收敛，不是节流阈值、也不设次数上限（ADR-0041 Amendment §4）。
+    private val cacheReloadJobs = mutableMapOf<PartitionRetryKey, Job>()
+
     init {
         startLoad(_state.value.selectedTab)
         observeDataChanges()
@@ -139,7 +149,9 @@ class AggregateFavoritesStateHolder(
         // 目标标签被标脏则重读；否则本次访问内已加载过就复用缓存，不重复请求。
         if (tab in dirtyTabs) {
             dirtyTabs.remove(tab)
-            startLoad(tab)
+            // 脏位的前提是「已知别处改过收藏 / 已看」，要的是服务器真值；拿缓存就清脏会破坏
+            // 「只有成功取得真值才清脏」这条契约（ADR-0054）。
+            startLoad(tab, cachePolicy = CachePolicy.ForceRefresh)
         } else if (_state.value.tabStates[tab] == null) {
             startLoad(tab)
         }
@@ -147,13 +159,13 @@ class AggregateFavoritesStateHolder(
 
     /**
      * 可见性边界回调（ADR-0041）：从其它页面返回时由 Route 层调用。
-     * 当前可见标签若被标脏则静默重读；未标脏则不产生任何请求。
+     * 当前可见标签若被标脏则重读；未标脏则不产生任何请求。走 `ForceRefresh`，理由同 [selectTab]。
      */
     fun onVisible() {
         val tab = _state.value.selectedTab
         if (tab !in dirtyTabs) return
         dirtyTabs.remove(tab)
-        startLoad(tab)
+        startLoad(tab, cachePolicy = CachePolicy.ForceRefresh)
     }
 
     fun retry() {
@@ -161,23 +173,27 @@ class AggregateFavoritesStateHolder(
     }
 
     /**
-     * ADR-0041 §5 / ADR-0043：手动刷新（触控下拉 / 桌面 F5 / TV 菜单键）。无条件重扇出当前标签（实时端点），
+     * ADR-0041 §5 / ADR-0043：手动刷新（触控下拉 / 桌面 F5 / TV 菜单键）。无条件重扇出当前标签，
      * 绕过本次访问内缓存与脏标记。当前标签已在 Content 态时保留旧分区、只置页级 `isRefreshing` 叠加态
      * （不闪整页 Loading）；重读失败保留旧数据（不以 Error 覆盖）、仅清 `isRefreshing`。
      * 语义独立于 [retry]（错误态整页重载）与 [onVisible]（脏标记重读）。
+     *
+     * **必须走 `ForceRefresh`**（ADR-0054）：媒体收藏已是缓存端点，`Default` 会立刻回填同一份本地快照
+     * ⇒ 用户点了刷新却看不出任何变化，等于拿缓存冒充一次刷新成功。
      */
     fun forceRefresh() {
         if (_state.value.isRefreshing) return
         val tab = _state.value.selectedTab
         val current = _state.value.currentTabState
         if (current !is AggregateFavoritesTabState.Content) {
-            startLoad(tab)
+            startLoad(tab, cachePolicy = CachePolicy.ForceRefresh)
             return
         }
         _state.value = _state.value.copy(isRefreshing = true)
-        startLoad(tab, preserveContent = current)
+        startLoad(tab, cachePolicy = CachePolicy.ForceRefresh, preserveContent = current)
     }
 
+    /** 单分区刷新 / 重试：与页级手动刷新同理走 `ForceRefresh`，否则这个按钮什么都刷不到（ADR-0054）。 */
     fun retryPartition(server: ServerProfile) {
         val tab = _state.value.selectedTab
         val current = _state.value.currentTabState as? AggregateFavoritesTabState.Content ?: return
@@ -196,7 +212,12 @@ class AggregateFavoritesStateHolder(
                 initialFailureCount = 0,
                 isRetryableFailure = { it.hasRetryableContentFailure() },
             ) {
-                aggregateContentUseCase.favoritesPartition(server, tab.mediaTypes, tab.favoritePeople)
+                aggregateContentUseCase.favoritesPartition(
+                    server,
+                    tab.mediaTypes,
+                    tab.favoritePeople,
+                    CachePolicy.ForceRefresh,
+                )
             }
             if (isCurrentPartitionRetry(key, retryToken)) {
                 replacePartitionIfCurrent(generation, tab, result)
@@ -217,8 +238,15 @@ class AggregateFavoritesStateHolder(
                     -> true
                     // 播放进度变更不改变收藏集合成员，也不改变已看布尔，聚合收藏无需重读。
                     is DataChangeEvent.PlaybackProgressChanged -> false
-                    // 收藏（favorites）是实时端点、不进 SQL 缓存（ADR-0037），缓存刷新与本页无关。
-                    is DataChangeEvent.CachedContentRefreshed -> false
+                    // 媒体收藏自 ADR-0054 起是缓存端点（TTL=0，每次读后都会来一次本事件）。
+                    // 收到即以 CacheOnly 静默重读该服务器分区，让「刷新完成后更新页面」这后半句
+                    // 对本页也成立（此前这里是 false，注释还写着「实时端点」，已过时）。
+                    is DataChangeEvent.CachedContentRefreshed -> {
+                        if (event.kind == CachedContentKind.Favorites) {
+                            reloadPartitionFromCacheSilently(event.serverId)
+                        }
+                        false
+                    }
                 }
                 if (relevant) {
                     dirtyTabs += _state.value.tabStates.keys
@@ -227,8 +255,41 @@ class AggregateFavoritesStateHolder(
         }
     }
 
+    /**
+     * 后台 SWR 刷新落库后的静默重读（ADR-0054 / ADR-0041 Amendment）：以 [CachePolicy.CacheOnly]
+     * 重读**当前标签在该服务器上的那一个分区**（零网络），只换内容。
+     *
+     * - **不进 Loading、不置 isRefreshing**：这不是用户发起的操作。
+     * - 演员标签直接跳过：它走 Person 路径、不进缓存，`CacheOnly` 读必然失败。
+     * - 分区带 `Degraded` 回来（含 `CacheOnly` 未命中）⇒ **不提交**、保留旧内容（ADR-0041 §4.5）。
+     * - 只重读当前可见标签：其它标签的内容用户看不到，等它下次被选中时自然会重新加载。
+     */
+    private fun reloadPartitionFromCacheSilently(serverId: ServerId) {
+        val tab = _state.value.selectedTab
+        if (tab.favoritePeople) return
+        if (_state.value.currentTabState !is AggregateFavoritesTabState.Content) return
+        val key = PartitionRetryKey(tab, serverId.value)
+        if (cacheReloadJobs[key]?.isActive == true) return
+        // 本路径不是新意图、不自增代号，只记下启动时的代号：若期间 forceRefresh/retry/切标签接管，
+        // 本次静默重读的结果就是旧的，不得覆盖（request-ownership.md §3）。
+        val generation = loadGeneration
+        cacheReloadJobs[key] = scope.launch {
+            val server = (_state.value.tabStates[tab] as? AggregateFavoritesTabState.Content)
+                ?.partitions?.firstOrNull { it.server.id == serverId }?.server ?: return@launch
+            val partition = aggregateContentUseCase.favoritesPartition(
+                server,
+                tab.mediaTypes,
+                tab.favoritePeople,
+                CachePolicy.CacheOnly,
+            )
+            if (partition.status is PartitionStatus.Degraded) return@launch
+            replacePartitionIfCurrent(generation, tab, partition)
+        }
+    }
+
     private fun startLoad(
         tab: FavoritesTab,
+        cachePolicy: CachePolicy = CachePolicy.Default,
         preserveContent: AggregateFavoritesTabState.Content? = null,
     ) {
         val generation = invalidateActiveRequests()
@@ -239,6 +300,7 @@ class AggregateFavoritesStateHolder(
             aggregateContentUseCase.favorites(
                 mediaTypes = tab.mediaTypes,
                 favoritePeople = tab.favoritePeople,
+                cachePolicy = cachePolicy,
             ).collect { result ->
                 if (!isCurrentRequest(generation, tab)) return@collect
                 when (result) {
@@ -296,7 +358,13 @@ class AggregateFavoritesStateHolder(
                 initialFailureCount = 1,
                 isRetryableFailure = { it.hasRetryableContentFailure() },
             ) {
-                aggregateContentUseCase.favoritesPartition(server, tab.mediaTypes, tab.favoritePeople)
+                // 自动重试同样走 ForceRefresh：本分区刚失败过，要的是服务器真值而不是本地快照（ADR-0054）。
+                aggregateContentUseCase.favoritesPartition(
+                    server,
+                    tab.mediaTypes,
+                    tab.favoritePeople,
+                    CachePolicy.ForceRefresh,
+                )
             }
             if (isCurrentPartitionRetry(key, retryToken)) {
                 replacePartitionIfCurrent(generation, tab, result)
@@ -328,6 +396,9 @@ class AggregateFavoritesStateHolder(
         partitionRetryJobs.values.forEach(Job::cancel)
         partitionRetryJobs.clear()
         partitionRetryTokens.clear()
+        // 静默重读也一并作废：新意图会带回更新的内容，旧代号的静默结果不得再提交（ADR-0054）。
+        cacheReloadJobs.values.forEach(Job::cancel)
+        cacheReloadJobs.clear()
         return loadGeneration
     }
 
@@ -422,7 +493,10 @@ internal fun AggregateFavoritesScreen(
             onTabSelected = onTabSelected,
         )
         when (val tabState = state.currentTabState) {
-            AggregateFavoritesTabState.Loading -> LoadingState(message = favoritesStrings.loading)
+            AggregateFavoritesTabState.Loading -> LoadingState(
+                message = favoritesStrings.loading,
+                visibilityDelay = PageEntryLoadingIndicatorDelay,
+            )
             is AggregateFavoritesTabState.Error -> ErrorState(message = tabState.message, onRetry = onRetry)
             AggregateFavoritesTabState.Empty -> CenteredNotice(message = strings.noParticipatingServers)
             is AggregateFavoritesTabState.Content -> YanamixRefreshablePage(

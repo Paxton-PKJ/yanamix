@@ -77,6 +77,15 @@ enum class CachedContentKind {
      * 命中即返回本地快照、同时无条件后台刷新，故这一类事件在每次读取后都会到来一次。
      */
     WatchHistory,
+
+    /**
+     * 收藏列表（ADR-0054）。与 [WatchHistory] 同为「缓存 + 永远重新校验」（`maxAgeMs = 0`），
+     * 理由相同：收藏集合的成员由用户在任意客户端增删，12h 新鲜窗口会让它最长半天不更正。
+     *
+     * 只覆盖**媒体**收藏（电影 / 剧集 / 集 / 季）。演员收藏走 `favoritePeople = true` 的 Person
+     * 路径、不进 SQL 缓存（缓存表只能表达 `MediaItem`），故那一页签不会收到本类事件。
+     */
+    Favorites,
 }
 
 /**

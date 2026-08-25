@@ -501,7 +501,8 @@ override suspend fun resolve(ref: MediaRef): DomainResult<MediaRef> =
 | 媒体详情页 | **已修**，见 §八之六（ADR-0053）。剩下两处窄场景：无缓存条目（搜索/收藏点进）仍走 Loading；集型详情页 hero logo 换一次图 |
 | 分区浏览页 · 首次进入某个库 | **仍必然 MISS + 真联网**（§八之三 缓存键错配，手段另议） |
 | 分区浏览页 · 收藏 / 标签页签 | 仍每次联网（实时端点，§4.2）。**继续播放页签已改**为缓存端点，见 §八之五 |
-| 收藏页 / 搜索页自身 | **未动**（`FavoritesRoute.kt:483` 进页面必转圈）。要修需推翻 ADR-0037 不缓存决策，已登记 follow-up |
+| 收藏页 / 聚合收藏页 / 聚合历史页 | **已修**，见 §八之七（ADR-0054）。剩演员页签（Person 不可缓存） |
+| 搜索页 / 聚合搜索页 | **未动**（关键词维度无限，缓存命中率低），已登记 follow-up |
 
 ### 八之五、① 媒体库页冷启动 cache-first 落地（2026-08-25，ADR-0052）
 
@@ -609,6 +610,82 @@ override suspend fun resolve(ref: MediaRef): DomainResult<MediaRef> =
 
 ⇒ **本调研报告的主诉至此全部结案**：用户点名的三个页面（媒体库页 / 媒体库详情页 / 媒体详情页）
 都已做到「先显示本地已有内容，再在刷新完成后更新页面」。
+
+### 八之七、③ 收藏页 / 聚合收藏页 / 聚合历史页 cache-first 落地（2026-08-25，ADR-0054）
+
+**决策依据**：`docs/adr/0054-favorites-cache-first-and-episode-attribution-columns.md`。
+用户 2026-08-25 追加点名这三页。它推翻 ADR-0037 §2「favorites 直接透传、不缓存」中**关于媒体收藏**
+的部分（演员收藏仍不缓存），并推翻 ADR-0041 §5 Amendment 里「收藏 / 聚合收藏 / 聚合历史均不订阅
+`CachedContentRefreshed`」一句。
+
+**三页的起点各不相同**（调研先厘清了这一点）：
+
+| 页面 | 首屏「先显示本地已有内容」 | 「刷新完成后更新页面」 |
+|---|---|---|
+| 收藏页 | ❌ 端点无缓存 | ❌ |
+| 聚合收藏页 | ❌ 端点无缓存 | ❌ |
+| 聚合历史页 | ✅ **ADR-0052 已间接给到**（`watchHistory` 已是缓存端点） | ❌ 事件分支被显式忽略，注释还写着「实时端点」 |
+
+**⚠️ 调研中发现两处 ADR-0052（`42fa108b`）引入的在架缺陷，本轮一并修掉**——它们都只在
+**第二次进入**（缓存已写）才显现，首次进入是 MISS 走网络，所以上一轮真机验收没抓到：
+
+**缺陷 A：缓存丢掉集归属，继续观看卡说错标题、点错页。**
+`CachedMediaItem` 没有 `series_id` / `series_title` / `season_number` / `episode_number`，
+`toDomain()` 让这四个字段落回 `null`。ADR-0052 之前无害（Episode 从不经缓存往返），之后：
+
+| 消费点 | 依赖 | 缺列后的表现 |
+|---|---|---|
+| `watchHistoryTitle()`（`WatchHistoryCardDisplay.kt:93`） | `seriesTitle` | 主标题显示**集标题**而非剧名 |
+| `watchHistorySubtitle()`（`:97-98`） | `seasonNumber` / `episodeNumber` | 副标题退化成与主标题相同 |
+| `toWatchHistoryNavigation()`（`:76-78`） | `seriesRef` | 点击目标指向**集自身**、丢掉续播定位 ⇒ 进的是「集型详情页」，正是用户说「按我的设计本身不存在」的那种页面 |
+
+受影响三处渲染点：`LibraryScreen.kt:2363`（媒体库页）、`LibraryBrowserScreen.kt:702`（分区浏览页）、
+`AggregateHistoryRoute.kt:528`（聚合历史页）。
+
+**缺陷 B：聚合链路没有 `CachePolicy` 通道，刷新按钮刷不到东西。**
+`AggregateContentUseCase` 的 `continueWatching()` / `continueWatchingPartition(server)` 都不接
+`CachePolicy`，内部一律用默认 `Default`。`watchHistory` 变成 TTL=0 缓存端点后，`Default` 命中即
+**立刻返回本地快照** ⇒ 聚合历史页的页级手动刷新（ADR-0043）、每分区刷新按钮
+（`AggregateHistoryRoute.kt:448`，常态即可见）、脏标记重读三条路径全都拿缓存冒充刷新成功，
+且脏位被无真值地清掉。`LibraryStateHolder` 当时**做对了**（显式传 `ForceRefresh` 并写明理由），
+只是聚合链路没有传参的地方。
+
+**放行信号：收藏与 browse 的 Fields 逐字相同**（`EmbyDatasource.kt:1455` vs `:1484`）
+⇒ 收藏快照写共享行不会把 browse 填好的评分 / 分级 / 集数抹成 null。`isFavorite` 亦安全
+（来自 `UserData`，非 Fields 门控）。
+
+**改动**：
+
+| 层 | 改动 |
+|---|---|
+| schema | `CachedMediaItem` 补集归属四列。与 `is_favorite` **相反**，这里 **NULL 是合法值**（非集条目本就没有），不判损坏；旧行靠 `watchHistory` 键 v1→**v2** 失效后重拉 |
+| 仓储 | `favorites` 媒体路径接 `cachedLoad`，`maxAgeMs = **0**`（与 watchHistory 同口径）；新增 `CachedContentKind.Favorites`。**演员路径仍直连**，但**必须尊重 `CacheOnly` 的零网络保证**（返回显式 `NotFound`），否则「零网络」就变成「取决于调用方知不知道这条不缓存」 |
+| use case | `AggregateContentUseCase` 四方法透传 `CachePolicy`，**无默认值**——默认值会让「这里该传哪个」变成可以不想的问题，而缺陷 B 正是那个问题没被想过的后果。一路传到 `libraries`（可见分类过滤的输入） |
+| feature | 三个 Holder 接**四条路径四种策略**：首屏 `Default` / 手动刷新与分区刷新与自动重试 `ForceRefresh` / 脏标记重读 `ForceRefresh` / `CachedContentRefreshed` 静默重读 `CacheOnly` |
+| UI | 三处进页面 spinner 加 `visibilityDelay = 150ms`（沿用 `LibraryBrowserScreen` 同名常量与同一数值，非新造阈值） |
+
+**静默重读的四条收窄**：① 只重读当前可见页签 / 事件所属那一个分区；② 演员页签整条跳过
+（不进缓存，读一次纯属噪音）；③ 读失败或分区回来带 `Degraded` 即**不提交**、保留旧内容
+（用户什么都没做却看到一行红字是错的，ADR-0041 §4.5）；④ 保留用户当前的筛选选择。
+收敛靠每（页签, 服务器）一个在途 job 的「已在重读中就不再启动」，**不引入时间阈值 / 次数上限 / 节流**。
+
+**同批补齐的欠账**：`FavoritesStateHolder` 此前 5 个加载入口各自裸 `scope.launch { load() }`、
+**无请求归属**。本轮统一经 `startLoad()` / `startReload()` 自增 `loadGeneration` 并取消上一个 `loadJob`——
+与 ADR-0052 给 `LibraryStateHolder`、ADR-0053 给 `DetailsStateHolder` 补的是同一范式。
+
+**验证**：见 ADR-0054 §Verification（数据层 6 例 + 迁移 1 例 + 收藏页 holder 5 例 + 两个聚合页各 5 例；
+`seriesRef` 映射、`loadGeneration` 校验、`Degraded` 不提交三处均经红检确认被钉住；
+一并修正 `AggregateHistoryStateTest.TestDataChangeBus` 的 `extraBufferCapacity`——原为 0，
+`tryEmit` 会静默丢事件使依赖投递的用例假绿）。**真机验收待用户人工测试。**
+
+**已知未覆盖**：① 演员页签仍必转圈（`SearchResult.Person` 缓存表无表达，要新建 `CachedPerson` 表）；
+② 首次进某台聚合服务器仍 MISS（正常缓存行为）；③ 搜索页 / 聚合搜索页未动；
+④ `watchHistory` 的 Fields 比 browse 少，会把共享行的评分 / 分级 / 集数抹成 null（这三项在继续观看卡上
+不显示、详情摘要态缺了随后补上，不构成假状态）；⑤ 收藏页 / 聚合页的失败语义未动（仍整页 / 整分区
+`Error`）。均已登记 `docs/stage-follow-ups.md`。
+
+⇒ 至此六个内容页（媒体库 / 分区浏览 / 下钻列表 / 媒体详情 / 收藏 / 聚合收藏 / 聚合历史）
+都做到了「先显示本地已有内容，再在刷新完成后更新页面」。**未做的只剩搜索一线**。
 
 
 ## 九、已排除 / 不适用（勿再回头查）

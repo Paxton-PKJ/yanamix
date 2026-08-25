@@ -43,6 +43,7 @@ import me.paxton.yanamix.domain.error.DomainResult
 import me.paxton.yanamix.domain.id.LibraryId
 import me.paxton.yanamix.domain.id.MediaId
 import me.paxton.yanamix.domain.id.MediaRef
+import me.paxton.yanamix.domain.id.PersonId
 import me.paxton.yanamix.domain.id.PersonRef
 import me.paxton.yanamix.domain.id.ServerId
 import me.paxton.yanamix.domain.id.UserId
@@ -63,7 +64,9 @@ import me.paxton.yanamix.domain.media.MediaSortField
 import me.paxton.yanamix.domain.media.MediaType
 import me.paxton.yanamix.domain.media.PageRequest
 import me.paxton.yanamix.domain.media.PersonDetail
+import me.paxton.yanamix.domain.media.PersonSearchItem
 import me.paxton.yanamix.domain.media.SearchQuery
+import me.paxton.yanamix.domain.media.SearchResult
 import me.paxton.yanamix.domain.media.SortDirection
 import me.paxton.yanamix.domain.playback.PlaybackPosition
 import me.paxton.yanamix.domain.playback.WatchStatus
@@ -756,6 +759,152 @@ class CachingMediaRepositoryTest {
 
     // endregion
 
+    // region ADR-0054 收藏入缓存 + 集归属四列
+
+    @Test
+    fun favoritesMediaTabRoundTripsThroughTheCacheWithZeroNetwork() = runTest {
+        // ADR-0054 Decision 2：媒体收藏（电影 / 剧集 / 集 / 季）成为缓存端点，收藏页首屏因此可以
+        // 直接画本地快照。此前 favorites 是直连透传（ADR-0037 §2），进页面必等一次网络往返。
+        val movie = mediaItem("media-1", "Favorite Movie").copy(isFavorite = true)
+        val datasource = CountingMediaDatasource(favoriteResults = listOf(SearchResult.Media(movie)))
+        val fixture = fixture(datasource = datasource, withSession = true)
+        val query = MediaQuery(serverId, mediaTypes = setOf(MediaType.Movie))
+
+        assertEquals(1, assertSuccess(fixture.repository.favorites(query)).size)
+        assertEquals(1, datasource.favoritesCalls)
+
+        val cached = assertSuccess(
+            fixture.repository.favorites(query.copy(cachePolicy = CachePolicy.CacheOnly)),
+        )
+        assertEquals(1, datasource.favoritesCalls, "CacheOnly 不得回源")
+        val cachedItem = assertIs<SearchResult.Media>(cached.single()).item
+        assertEquals("Favorite Movie", cachedItem.title)
+        assertEquals(true, cachedItem.isFavorite)
+    }
+
+    @Test
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun favoritesAlwaysRevalidatesAndAnnouncesItsOwnKindOnTheBus() = runTest {
+        // ADR-0054 Decision 2：maxAgeMs = 0（与 watchHistory 同口径），不是 12h TTL——收藏集合由用户
+        // 在任意客户端增删，半天不更正是不可接受的。语义 = 命中即返回本地快照 + 无条件后台刷新，
+        // 刷新成功经 CachedContentRefreshed(kind = Favorites) 回传。kind 必须是 Favorites 而非
+        // Browse/WatchHistory，订阅方才能只重读收藏那一部分。
+        val bus = RecordingDataChangeBus()
+        val datasource = CountingMediaDatasource(
+            favoriteResults = listOf(SearchResult.Media(mediaItem("media-old", "Old Favorite"))),
+        )
+        val fixture = fixture(
+            datasource = datasource,
+            withSession = true,
+            // 时钟钉死不动，证明「同一毫秒内重复读也当作陈旧」——0 不是时间阈值而是不设新鲜窗口。
+            clock = { 1_000L },
+            refreshScope = CoroutineScope(UnconfinedTestDispatcher(testScheduler)),
+            dataChangeBus = bus,
+        )
+        val query = MediaQuery(serverId, mediaTypes = setOf(MediaType.Movie))
+
+        assertEquals(1, assertSuccess(fixture.repository.favorites(query)).size)
+        assertEquals(1, datasource.favoritesCalls)
+
+        datasource.favoriteResults = listOf(SearchResult.Media(mediaItem("media-new", "New Favorite")))
+        val stale = assertIs<SearchResult.Media>(assertSuccess(fixture.repository.favorites(query)).single()).item
+        assertEquals("Old Favorite", stale.title, "命中即刻返回旧快照，不等这次网络往返")
+        assertEquals(2, datasource.favoritesCalls, "时钟未推进也必须回源：maxAgeMs=0 即永远重新校验")
+
+        assertEquals(
+            listOf(CachedContentKind.Favorites),
+            bus.recorded.filterIsInstance<DataChangeEvent.CachedContentRefreshed>().map { it.kind },
+        )
+        // 后台刷新已落库：此后 CacheOnly（零网络）即读到新值——「刷新完成后更新页面」的数据前提。
+        val refreshed = assertIs<SearchResult.Media>(
+            assertSuccess(fixture.repository.favorites(query.copy(cachePolicy = CachePolicy.CacheOnly))).single(),
+        ).item
+        assertEquals("New Favorite", refreshed.title)
+        assertEquals(2, datasource.favoritesCalls)
+    }
+
+    @Test
+    fun favoritePeoplePathStaysUncachedBecauseThereIsNoPersonTable() = runTest {
+        // ADR-0054「已知未覆盖」1：演员收藏返回 SearchResult.Person，缓存表只能表达 MediaItem。
+        // 这不是降级兜底——本地确实没有人物快照，那一页签照旧走加载态。断言两点：
+        // ① 每次读都真的联网（不会命中某份误写的快照）；② CacheOnly 是显式 NotFound、零网络。
+        val person = PersonSearchItem(
+            ref = PersonRef(serverId, PersonId("person-1"), "Favorite Actor"),
+            name = "Favorite Actor",
+        )
+        val datasource = CountingMediaDatasource(favoriteResults = listOf(SearchResult.Person(person)))
+        val fixture = fixture(datasource = datasource, withSession = true)
+        val query = MediaQuery(serverId, favoritePeople = true)
+
+        assertEquals(1, assertSuccess(fixture.repository.favorites(query)).size)
+        assertEquals(1, assertSuccess(fixture.repository.favorites(query)).size)
+        assertEquals(2, datasource.favoritesCalls, "演员路径不进缓存，每次读都必须联网")
+
+        val error = assertFailure(
+            fixture.repository.favorites(query.copy(cachePolicy = CachePolicy.CacheOnly)),
+        )
+        assertIs<DomainError.NotFound>(error)
+        assertEquals(2, datasource.favoritesCalls, "CacheOnly 不得回源，即使本端点不缓存")
+    }
+
+    @Test
+    fun episodeAttributionSurvivesTheCacheRoundTrip() = runTest {
+        // ADR-0054 Decision 1：补 series_id / series_title / season_number / episode_number 四列。
+        // 这四列修的是 ADR-0052 引入的在架缺陷——watchHistory 变成缓存端点后，命中路径读回的 Episode
+        // 缺集归属，于是继续观看卡把**集标题当主标题**、副标题退化成同一串，且
+        // toWatchHistoryNavigation() 因 seriesRef 为 null 把点击目标指向集自身而不是「剧集页 + 续播定位」。
+        // 首次进入是 MISS 走网络所以正常，第二次起才退化。
+        val episode = MediaItem(
+            ref = MediaRef(serverId, MediaId("episode-1")),
+            title = "The One With The Cache",
+            type = MediaType.Episode,
+            libraryId = libraryId,
+            seriesRef = MediaRef(serverId, MediaId("series-9")),
+            seriesTitle = "Some Series",
+            seasonNumber = 2,
+            episodeNumber = 7,
+        )
+        val datasource = CountingMediaDatasource(watchHistoryItems = listOf(episode))
+        val fixture = fixture(datasource = datasource, withSession = true)
+        val query = MediaQuery(serverId, mediaTypes = setOf(MediaType.Movie, MediaType.Episode))
+
+        assertEquals(1, assertSuccess(fixture.repository.watchHistory(query)).size)
+
+        val cached = assertSuccess(
+            fixture.repository.watchHistory(query.copy(cachePolicy = CachePolicy.CacheOnly)),
+        ).single()
+        assertEquals(MediaRef(serverId, MediaId("series-9")), cached.seriesRef)
+        assertEquals("Some Series", cached.seriesTitle)
+        assertEquals(2, cached.seasonNumber)
+        assertEquals(7, cached.episodeNumber)
+
+        // 条目级读（ADR-0053）走的是另一条路径（按主键直取、绕过快照），同样必须带回集归属，
+        // 否则详情页摘要态的 seriesId 会是空的。
+        val summary = assertSuccess(fixture.repository.cachedSummary(MediaRef(serverId, MediaId("episode-1"))))
+        assertEquals(MediaRef(serverId, MediaId("series-9")), summary.seriesRef)
+        assertEquals("Some Series", summary.seriesTitle)
+    }
+
+    @Test
+    fun nonEpisodeRowsKeepNullAttributionWithoutBeingTreatedAsCorrupt() = runTest {
+        // 与 is_favorite 相反：集归属四列的 NULL 是**合法值**（电影本来就没有集归属），
+        // 不得像 is_favorite 那样判该行损坏、把整份快照作废。
+        val datasource = CountingMediaDatasource(browseItems = listOf(mediaItem("media-1", "Plain Movie")))
+        val fixture = fixture(datasource = datasource, withSession = true)
+        assertEquals(1, assertSuccess(fixture.repository.browse(MediaQuery(serverId))).size)
+
+        val cached = assertSuccess(
+            fixture.repository.browse(MediaQuery(serverId, cachePolicy = CachePolicy.CacheOnly)),
+        ).single()
+        assertEquals(null, cached.seriesRef)
+        assertEquals(null, cached.seriesTitle)
+        assertEquals(null, cached.seasonNumber)
+        assertEquals(null, cached.episodeNumber)
+        assertEquals(1, datasource.browseCalls, "NULL 集归属不是损坏，不得触发回源")
+    }
+
+    // endregion
+
     @Test
     fun genreRefreshReplacesMembershipAndImageKinds() = runTest {
         val original = genre(
@@ -1202,6 +1351,7 @@ class CachingMediaRepositoryTest {
         var browseItems: List<MediaItem> = emptyList(),
         var genreItems: List<Genre> = emptyList(),
         var watchHistoryItems: List<MediaItem> = emptyList(),
+        var favoriteResults: List<SearchResult> = emptyList(),
     ) : MediaDatasource {
         override val identity = DatasourceIdentity(DatasourceId("test"), DatasourceKind.MediaServer, "Test")
         override val capabilities = DatasourceCapabilities()
@@ -1218,6 +1368,9 @@ class CachingMediaRepositoryTest {
             private set
         // 条目级摘要读（ADR-0053）必须零网络。数它是为了钉住「摘要读不会顺手把 details 也拉一遍」。
         var detailsCalls = 0
+            private set
+        // 收藏列表（ADR-0054）：媒体路径走缓存、演员路径不走，两者都靠这个计数区分。
+        var favoritesCalls = 0
             private set
         var collectionCountUserId: String? = null
             private set
@@ -1304,6 +1457,14 @@ class CachingMediaRepositoryTest {
         ): DatasourceResult<List<Genre>> {
             genreCalls += 1
             return DatasourceResult.Success(genreItems)
+        }
+
+        override suspend fun favorites(
+            session: DatasourceAuthSession,
+            query: MediaQuery,
+        ): DatasourceResult<PagedResult<SearchResult>> {
+            favoritesCalls += 1
+            return DatasourceResult.Success(PagedResult(favoriteResults))
         }
 
         override suspend fun search(

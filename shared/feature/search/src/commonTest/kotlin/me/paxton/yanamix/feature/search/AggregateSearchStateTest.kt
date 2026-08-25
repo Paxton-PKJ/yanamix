@@ -24,6 +24,7 @@ import me.paxton.yanamix.domain.error.DomainResult
 import me.paxton.yanamix.domain.id.MediaId
 import me.paxton.yanamix.domain.id.MediaRef
 import me.paxton.yanamix.domain.id.ServerId
+import me.paxton.yanamix.domain.media.CachePolicy
 import me.paxton.yanamix.domain.media.MediaItem
 import me.paxton.yanamix.domain.media.MediaType
 import me.paxton.yanamix.domain.media.SearchResult
@@ -227,6 +228,7 @@ class AggregateSearchStateTest {
         override fun favorites(
             mediaTypes: Set<MediaType>,
             favoritePeople: Boolean,
+            cachePolicy: CachePolicy,
         ): Flow<DomainResult<ServerPartitionUpdate<SearchResult>>> = flow {
             emit(DomainResult.Success(ServerPartitionUpdate.Initialized(result)))
         }
@@ -235,13 +237,14 @@ class AggregateSearchStateTest {
             server: ServerProfile,
             mediaTypes: Set<MediaType>,
             favoritePeople: Boolean,
+            cachePolicy: CachePolicy,
         ): ServerPartition<SearchResult> = result.partitions.first { it.server.id == server.id }
 
-        override fun continueWatching(): Flow<DomainResult<ServerPartitionUpdate<MediaItem>>> = flow {
+        override fun continueWatching(cachePolicy: CachePolicy): Flow<DomainResult<ServerPartitionUpdate<MediaItem>>> = flow {
             emit(DomainResult.Success(ServerPartitionUpdate.Initialized(ServerPartitioned(emptyList()))))
         }
 
-        override suspend fun continueWatchingPartition(server: ServerProfile): ServerPartition<MediaItem> =
+        override suspend fun continueWatchingPartition(server: ServerProfile, cachePolicy: CachePolicy): ServerPartition<MediaItem> =
             error("Not used")
     }
 }

@@ -12,6 +12,7 @@ internal fun SqlDriver.ensureCacheSchemaMaintenance() {
     ensureCachedMediaImageFullSizeUrlColumn()
     ensureCachedMediaItemWatchedColumns()
     ensureCachedMediaItemFavoriteColumn()
+    ensureCachedMediaItemEpisodeColumns()
     ensureItemLibraryAttributionTable()
 }
 
@@ -103,6 +104,26 @@ private fun SqlDriver.ensureCachedMediaItemFavoriteColumn() {
     executeSql("ALTER TABLE CachedMediaItem ADD COLUMN is_favorite INTEGER")
 }
 
+// 集归属（ADR-0054）：旧缓存行无这四列。ADR-0052 把 watchHistory 变成缓存端点后，命中路径读回的
+// Episode 行缺集归属，于是继续观看卡把**集标题当作主标题**、副标题退化成同一串、且
+// toWatchHistoryNavigation() 因 seriesRef 为 null 把点击目标指向集自身而不是「剧集页 + 续播定位」。
+// 首次进入是 MISS 走网络所以正常，第二次起才退化——这是本轮修掉的在架缺陷。
+// 仅 ADD COLUMN，不删表、不迁移业务值；配合 watchHistory cacheKey 递增到 v2 使旧行失效后重拉。
+private fun SqlDriver.ensureCachedMediaItemEpisodeColumns() {
+    if (!tableHasColumn("CachedMediaItem", "series_id")) {
+        executeSql("ALTER TABLE CachedMediaItem ADD COLUMN series_id TEXT")
+    }
+    if (!tableHasColumn("CachedMediaItem", "series_title")) {
+        executeSql("ALTER TABLE CachedMediaItem ADD COLUMN series_title TEXT")
+    }
+    if (!tableHasColumn("CachedMediaItem", "season_number")) {
+        executeSql("ALTER TABLE CachedMediaItem ADD COLUMN season_number INTEGER")
+    }
+    if (!tableHasColumn("CachedMediaItem", "episode_number")) {
+        executeSql("ALTER TABLE CachedMediaItem ADD COLUMN episode_number INTEGER")
+    }
+}
+
 private fun SqlDriver.tableHasColumn(tableName: String, columnName: String): Boolean = executeQuery(
     identifier = null,
     sql = "PRAGMA table_info($tableName)",
@@ -184,6 +205,10 @@ private val userScopedCacheCreateStatements = listOf(
             playback_duration_ms INTEGER,
             last_played_epoch_ms INTEGER,
             is_favorite INTEGER,
+            series_id TEXT,
+            series_title TEXT,
+            season_number INTEGER,
+            episode_number INTEGER,
             cached_at_epoch_ms INTEGER NOT NULL,
             PRIMARY KEY (server_id, user_id, media_id)
         )

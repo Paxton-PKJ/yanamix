@@ -26,6 +26,15 @@ CREATE TABLE CachedMediaItem (
     -- 不能只靠递增缓存键使旧行失效：条目级读（cachedMediaSummary）按 media_id 直取、绕过查询快照，
     -- 键递增管不到那种行。
     is_favorite INTEGER,
+    -- 集归属（ADR-0054）：仅 Episode 行有值。继续观看卡与收藏「集」卡的**主标题、副标题和点击目标**
+    -- 全靠这四列——`watchHistoryTitle()` 取 series_title、`watchHistorySubtitle()` 取季/集号、
+    -- `toWatchHistoryNavigation()` 靠 series_id 决定「进剧集页并定位该集」而不是「进集自身」。
+    -- 与 is_favorite 相反，这里 **NULL 是合法值**（电影 / 剧集 / 季本来就没有集归属），故不判该行损坏；
+    -- 旧行（写于本列存在之前）由 watchHistory 缓存键递增到 v2 使其失效后重拉。
+    series_id TEXT,
+    series_title TEXT,
+    season_number INTEGER,
+    episode_number INTEGER,
     cached_at_epoch_ms INTEGER NOT NULL,
     PRIMARY KEY (server_id, user_id, media_id)
 );
@@ -40,8 +49,9 @@ INSERT OR REPLACE INTO CachedMediaItem (
     genres, content_rating, tags,
     watched_status, playback_position_ms, playback_duration_ms, last_played_epoch_ms,
     is_favorite,
+    series_id, series_title, season_number, episode_number,
     cached_at_epoch_ms
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
 
 deleteUnreferencedByScope:
 -- IDs are NOT NULL. Materializing the scope's owner set avoids a correlated full scan per candidate row.

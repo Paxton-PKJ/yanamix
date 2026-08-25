@@ -74,6 +74,12 @@ internal fun CachedMediaItem.toDomain(images: List<CachedMediaImage>): MediaItem
         episodeCount = episode_count?.toInt(),
         communityRating = community_rating,
         isFavorite = favorite != 0L,
+        // 集归属（ADR-0054）：四列皆可空且 NULL 合法（非集条目本来就没有），不参与损坏判定。
+        // 缺了它们，继续观看卡会拿集标题当主标题、并把点击目标错指到集自身而非剧集页（见该列注释）。
+        seriesRef = series_id?.let { MediaRef(ServerId(server_id), MediaId(it)) },
+        seriesTitle = series_title,
+        seasonNumber = season_number?.toInt(),
+        episodeNumber = episode_number?.toInt(),
     )
 }
 

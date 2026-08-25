@@ -18,6 +18,7 @@ import me.paxton.yanamix.domain.id.ServerId
 import me.paxton.yanamix.domain.aggregation.PartitionStatus
 import me.paxton.yanamix.domain.media.LibraryQuery
 import me.paxton.yanamix.domain.media.LibrarySummary
+import me.paxton.yanamix.domain.media.CachePolicy
 import me.paxton.yanamix.domain.media.MediaItem
 import me.paxton.yanamix.domain.media.MediaQuery
 import me.paxton.yanamix.domain.media.MediaType
@@ -196,7 +197,7 @@ class AggregateContinueWatchingBlocklistTest {
         )
         val useCase = useCase(repo, hiddenSeriesPreference())
 
-        val partition = useCase.favoritesPartition(server, setOf(MediaType.Episode), favoritePeople = false)
+        val partition = useCase.favoritesPartition(server, setOf(MediaType.Episode), favoritePeople = false, cachePolicy = CachePolicy.Default)
 
         assertEquals(emptyList(), partition.items)
         assertEquals(listOf(seriesRef), repo.attributionRequests)
@@ -217,7 +218,7 @@ class AggregateContinueWatchingBlocklistTest {
         )
         val useCase = useCase(repo, hiddenSeriesPreference())
 
-        val partition = useCase.favoritesPartition(server, setOf(MediaType.Movie), favoritePeople = false)
+        val partition = useCase.favoritesPartition(server, setOf(MediaType.Movie), favoritePeople = false, cachePolicy = CachePolicy.Default)
 
         assertEquals(listOf(orphan), partition.items)
         assertEquals(PartitionStatus.Success, partition.status)
@@ -235,7 +236,7 @@ class AggregateContinueWatchingBlocklistTest {
         )
         val useCase = useCase(repo, hiddenSeriesPreference())
 
-        val partition = useCase.favoritesPartition(server, setOf(MediaType.Movie), favoritePeople = false)
+        val partition = useCase.favoritesPartition(server, setOf(MediaType.Movie), favoritePeople = false, cachePolicy = CachePolicy.Default)
 
         assertTrue(partition.items.isEmpty())
         assertIs<PartitionStatus.Degraded>(partition.status)
@@ -251,7 +252,7 @@ class AggregateContinueWatchingBlocklistTest {
         )
         val useCase = useCase(repo, LibraryCategoryPreference.Empty)
 
-        val partition = useCase.favoritesPartition(server, setOf(MediaType.Movie), favoritePeople = false)
+        val partition = useCase.favoritesPartition(server, setOf(MediaType.Movie), favoritePeople = false, cachePolicy = CachePolicy.Default)
 
         assertEquals(listOf(first, second), partition.items)
         assertTrue(repo.attributionRequests.isEmpty())
@@ -286,7 +287,7 @@ class AggregateContinueWatchingBlocklistTest {
             categoryPreferenceRepo = FailingPrefRepo(),
         )
 
-        val partition = useCase.favoritesPartition(server, setOf(MediaType.Movie), favoritePeople = false)
+        val partition = useCase.favoritesPartition(server, setOf(MediaType.Movie), favoritePeople = false, cachePolicy = CachePolicy.Default)
 
         assertTrue(partition.items.isEmpty())
         assertIs<PartitionStatus.Degraded>(partition.status)
@@ -316,7 +317,7 @@ class AggregateContinueWatchingBlocklistTest {
     private suspend fun collectContinueWatchingItems(
         useCase: RealAggregateContentUseCase,
     ): List<MediaItem> {
-        val updates = useCase.continueWatching().toList()
+        val updates = useCase.continueWatching(CachePolicy.Default).toList()
         // 收敛所有分区更新到最终快照：先取骨架，再套用每个 Updated。
         var partitions = updates.mapNotNull { result ->
             (result as? DomainResult.Success)?.value
@@ -339,6 +340,7 @@ class AggregateContinueWatchingBlocklistTest {
         val updates = useCase.favorites(
             mediaTypes = setOf(MediaType.Movie),
             favoritePeople = true,
+            cachePolicy = CachePolicy.Default,
         ).toList()
         var partitions = updates.mapNotNull { result ->
             (result as? DomainResult.Success)?.value
