@@ -192,12 +192,15 @@ Option 3 追加 `app-shell/navigation/AppNavigationState.kt` + `AppNavigationSta
 - [x] 三个 holder 接线（`LibraryStateHolder` / `LibraryBrowserStateHolder` / `MediaListStateHolder`）：
       收到事件后以 `CacheOnly` 静默重读（零网络），不进 Loading、不置 `isRefreshing`
 - [x] 三处进页面 spinner 加 `visibilityDelay = 150ms`（沿用 `ServerManagementScreen` 既有约定与同一数值）
-- [ ] 更新 Stage Plan（`docs/stages/stage-8-ui-navigation-plan.md`）Revision History
-- [ ] 更新 `docs/current-status.md`
+- [x] 更新 Stage Plan（`docs/stages/stage-8-ui-navigation-plan.md`）Revision History（v1.240，
+      详细留痕见 `stage-8-ui-navigation-history.md`）
+- [x] ~~更新 `docs/current-status.md`~~ — 本仓无此文件，状态留痕统一走 `stage-8-ui-navigation-history.md`
 - [x] **真机验收（2026-08-24，用户确认通过）**：进入媒体库 / 分区浏览时缓存命中不再闪转圈；
       陈旧数据在后台刷新完成后就地更新（不闪、不转圈）。⇒ **主诉那句话的两半在这两个页面上都成立了。**
-- [ ] ③ 折入项**尚未做**：媒体库页 `load()` 的 `watchHistory` 仍在首屏关键路径首位，
-      且任一步失败仍整页 `Error`（丢掉已命中缓存的分区）。见下方「已知未覆盖」
+- [x] ③ 折入项的**首屏时机那一半已做**（2026-08-25，ADR-0052）：`watchHistory` 转为「缓存 + TTL=0」，
+      媒体库页冷启动/切服务器不再整页转圈。**失败语义那一半仍未做**（见下方「已知未覆盖」第 1 条）
+- [x] `LibraryStateHolder` 补 `loadJob` / `loadGeneration`（`.trellis/spec/frontend/request-ownership.md`，
+      与 ADR-0052 同轮落地）
 - [ ] 单独登记选项 (b)「条目仓库 + 客户端排序/截取」，勿与本提案混做
 
 ## 落地记录（2026-08-24）
@@ -222,6 +225,11 @@ Option 3 追加 `app-shell/navigation/AppNavigationState.kt` + `AppNavigationSta
 会**回写偏好**，静默路径不该带写副作用；③ 任一库读不到缓存就整体放弃，不做部分替换，
 避免某几个 rail 换新、其余留旧的错位。
 
+> **2026-08-25 更正（ADR-0052）**：上面的收窄 ① **已作废**。`watchHistory` 转为缓存端点后，
+> `CacheOnly` 读它同样零网络，故静默路径改为**把每库 rail 与继续观看当作同一份快照一起读回、一起提交**。
+> 必须一起提交而非只换 rail：继续观看是推荐定稿池的输入（`推荐 → hero → coverSeed → 场景主题`），
+> 两者不同步会让推荐轮播跳变、进而触发 480ms 全色板动画（缺陷 B-2 一族）。收窄 ②③ 不变。
+
 ### 验证
 
 - **Passed** — `:shared:data` 227、`:shared:feature:library` 81、`details` 63、`favorites` 22 全绿；
@@ -242,9 +250,10 @@ Option 3 追加 `app-shell/navigation/AppNavigationState.kt` + `AppNavigationSta
 
 ### 已知未覆盖（本轮**没有**解决的部分）
 
-1. **媒体库页首屏仍等 `watchHistory`**（③ 折入项）。`load()` 的第一个 await 依旧是这个不缓存的
-   实时端点，因此**冷启动 / 切服务器时该页仍会显示加载态**，即使 libraries 与全部 browse 都命中缓存；
-   且任一步失败仍整页 `Error`、丢掉缓存里已有的分区。要修它需要「部分内容」这一状态形态。
+1. ~~**媒体库页首屏仍等 `watchHistory`**（③ 折入项）~~ — **首屏时机那一半已由 ADR-0052 解决**
+   （2026-08-25）：`watchHistory` 转为「缓存 + TTL=0」，冷启动/切服务器可从磁盘立刻取得整条依赖链的输入。
+   **仍未解决的是失败语义**：`load()` 任一步失败依旧整页 `Error`、丢掉缓存里已有的分区——
+   要修它需要「部分内容」这一状态形态，与首屏时机是两件事。
 2. **媒体详情页完全未动**（Decision 1 明确排除）：`details` 是实时端点、本地无任何缓存。
 3. **首次进入某个库分区仍必然 MISS + 真联网**（§八之三 的缓存键错配，手段另议）。
 

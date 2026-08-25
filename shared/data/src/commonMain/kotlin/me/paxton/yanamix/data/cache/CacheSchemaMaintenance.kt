@@ -10,6 +10,7 @@ internal fun SqlDriver.ensureCacheSchemaMaintenance() {
     ensureCachedMediaItemBadgeColumns()
     ensureCachedMediaItemMetaColumns()
     ensureCachedMediaImageFullSizeUrlColumn()
+    ensureCachedMediaItemWatchedColumns()
     ensureItemLibraryAttributionTable()
 }
 
@@ -68,6 +69,24 @@ private fun SqlDriver.ensureCachedMediaItemMetaColumns() {
 
 // hero/全幅大图消费点需要原图 URL（无服务端尺寸参数）；旧缓存行只存约束缩略图 url，无此列时回退 url（会糊）。
 // 仅 ADD COLUMN，不删表；新写入行填 full_size_url，旧行读取时 CacheMappers 回退到 url。见 ADR-0030/0045。
+// 观看态（ADR-0052）：旧缓存行无这四列，命中后 watchedState 恒为 null，使「播放状态」筛选把所有条目
+// 判为未观看，且 watchHistory 缓存命中时继续观看卡的进度条会整条消失。
+// 仅 ADD COLUMN，不删表、不迁移业务值；配合 browse/latest cacheKey 递增到 v8 使旧行失效后重拉。
+private fun SqlDriver.ensureCachedMediaItemWatchedColumns() {
+    if (!tableHasColumn("CachedMediaItem", "watched_status")) {
+        executeSql("ALTER TABLE CachedMediaItem ADD COLUMN watched_status TEXT")
+    }
+    if (!tableHasColumn("CachedMediaItem", "playback_position_ms")) {
+        executeSql("ALTER TABLE CachedMediaItem ADD COLUMN playback_position_ms INTEGER")
+    }
+    if (!tableHasColumn("CachedMediaItem", "playback_duration_ms")) {
+        executeSql("ALTER TABLE CachedMediaItem ADD COLUMN playback_duration_ms INTEGER")
+    }
+    if (!tableHasColumn("CachedMediaItem", "last_played_epoch_ms")) {
+        executeSql("ALTER TABLE CachedMediaItem ADD COLUMN last_played_epoch_ms INTEGER")
+    }
+}
+
 private fun SqlDriver.ensureCachedMediaImageFullSizeUrlColumn() {
     if (tableHasColumn("CachedMediaImage", "full_size_url")) return
     executeSql("ALTER TABLE CachedMediaImage ADD COLUMN full_size_url TEXT")
@@ -149,6 +168,10 @@ private val userScopedCacheCreateStatements = listOf(
             genres TEXT,
             content_rating TEXT,
             tags TEXT,
+            watched_status TEXT,
+            playback_position_ms INTEGER,
+            playback_duration_ms INTEGER,
+            last_played_epoch_ms INTEGER,
             cached_at_epoch_ms INTEGER NOT NULL,
             PRIMARY KEY (server_id, user_id, media_id)
         )

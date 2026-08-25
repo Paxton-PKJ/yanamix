@@ -52,8 +52,8 @@ class LibraryBrowserStateHolder(
      * ——于是 SWR 的后半句「刷新完成后更新页面」对用户不可见。收到事件即以
      * [CachePolicy.CacheOnly] 静默重读当前页签（零网络，且已离开主线程），只换该页签的数据。
      *
-     * 只处理缓存端点页签（见 [LibraryBrowserTab.isCachedEndpoint]）；继续播放 / 收藏 / 标签是实时端点，
-     * 与缓存刷新无关。
+     * 只处理缓存端点页签（见 [cachedContentKind]）：全部 / 合集 / 文件夹（browse）、题材（genres）、
+     * 继续播放（watchHistory，ADR-0052 起）。收藏与标签是实时端点，与缓存刷新无关。
      */
     private fun observeCacheRefresh() {
         scope.launch {
@@ -88,7 +88,9 @@ class LibraryBrowserStateHolder(
             LibraryBrowserTab.Genres ->
                 (mediaRepo.genres(GenreQuery(serverId, libraryId, policy)) as? DomainResult.Success)
                     ?.let { current.copy(genres = it.value) }
-            LibraryBrowserTab.ContinueWatching, LibraryBrowserTab.Favorites, LibraryBrowserTab.Tags -> null
+            LibraryBrowserTab.ContinueWatching ->
+                (loadContinueWatching(policy) as? DomainResult.Success)?.let { current.copy(continueWatching = it.value) }
+            LibraryBrowserTab.Favorites, LibraryBrowserTab.Tags -> null
         } ?: return
         // 期间用户可能已切走页签：只在目标页签仍是当次那一个时提交。
         val latest = (_state.value as? LibraryBrowserUiState.Content)?.content ?: return
@@ -354,7 +356,9 @@ internal val mediaCardTypes = setOf(MediaType.Movie, MediaType.Series)
 internal fun LibraryBrowserTab.cachedContentKind(): CachedContentKind? = when (this) {
     LibraryBrowserTab.All, LibraryBrowserTab.BoxSets, LibraryBrowserTab.Folders -> CachedContentKind.Browse
     LibraryBrowserTab.Genres -> CachedContentKind.Genres
-    LibraryBrowserTab.ContinueWatching, LibraryBrowserTab.Favorites, LibraryBrowserTab.Tags -> null
+    // 继续播放自 ADR-0052 起也是缓存端点（TTL=0，永远重新校验）。
+    LibraryBrowserTab.ContinueWatching -> CachedContentKind.WatchHistory
+    LibraryBrowserTab.Favorites, LibraryBrowserTab.Tags -> null
 }
 
 /** 全部 / 收藏本地筛选：复用 foundation [applyMediaItemFilter]。 */

@@ -15,6 +15,12 @@ CREATE TABLE CachedMediaItem (
     genres TEXT,
     content_rating TEXT,
     tags TEXT,
+    -- 观看态（ADR-0052）：四列全为 NULL 即 watchedState == null，藉此区分「无观看记录」与
+    -- 「有记录但 status=Unwatched」——MediaBrowseSheets 的「播放状态」筛选依赖这个区分。
+    watched_status TEXT,
+    playback_position_ms INTEGER,
+    playback_duration_ms INTEGER,
+    last_played_epoch_ms INTEGER,
     cached_at_epoch_ms INTEGER NOT NULL,
     PRIMARY KEY (server_id, user_id, media_id)
 );
@@ -26,8 +32,10 @@ insertOrReplace:
 INSERT OR REPLACE INTO CachedMediaItem (
     server_id, user_id, media_id, title, type, library_id, overview,
     runtime_ms, production_year, production_end_year, episode_count, community_rating,
-    genres, content_rating, tags, cached_at_epoch_ms
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+    genres, content_rating, tags,
+    watched_status, playback_position_ms, playback_duration_ms, last_played_epoch_ms,
+    cached_at_epoch_ms
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
 
 deleteUnreferencedByScope:
 -- IDs are NOT NULL. Materializing the scope's owner set avoids a correlated full scan per candidate row.

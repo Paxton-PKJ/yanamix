@@ -5,6 +5,7 @@ import app.cash.sqldelight.db.SqlDriver
 import app.cash.sqldelight.driver.jdbc.sqlite.JdbcSqliteDriver
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 class CacheSchemaMaintenanceTest {
@@ -42,6 +43,94 @@ class CacheSchemaMaintenanceTest {
             cache.cachedLibraryQueries.selectByKey("libraries:v2:server-1:user-1:", "server-1", "user-1").executeAsOne().name,
         )
     }
+
+    /**
+     * ADR-0052 迁移：已是用户作用域（不触发 legacy 重建）但缺观看态四列的旧 schema，
+     * 必须靠 `ALTER TABLE ADD COLUMN` 就地补列，且**不得丢已缓存的业务值**。
+     *
+     * 为什么必须单独钉住：`ensureUserScopedCacheTables` 只在缺 user_id / cache_key 时整体重建表；
+     * 一个 v7 时期安装过的库已有 user_id，走不到重建分支，只能靠探列补列这条路。
+     * 若这条路漏了，旧行会缺列 → 读取时 SQLDelight 取列失败或恒 null → 「播放状态」筛选静默错判。
+     */
+    @Test
+    fun userScopedCacheMissingWatchedColumnsIsMigratedInPlaceWithoutLosingRows() {
+        val driver = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY)
+        // 先按当前 schema 建全套表，再把 CachedMediaItem 换成**缺观看态四列**的旧版本。
+        // 必须留全其余表：ensureUserScopedCacheTables 只要发现任一表缺 user_id/cache_key 就整体重建
+        // （连带清空 CachedMediaItem），那样验的就是重建分支而不是补列分支了。
+        YanamixCache.Schema.create(driver)
+        driver.executeSql("DROP TABLE CachedMediaItem")
+        driver.executeSql(
+            """
+                CREATE TABLE CachedMediaItem (
+                    server_id TEXT NOT NULL,
+                    user_id TEXT NOT NULL,
+                    media_id TEXT NOT NULL,
+                    title TEXT NOT NULL,
+                    type TEXT NOT NULL,
+                    library_id TEXT,
+                    overview TEXT,
+                    runtime_ms INTEGER,
+                    production_year INTEGER,
+                    production_end_year INTEGER,
+                    episode_count INTEGER,
+                    community_rating REAL,
+                    genres TEXT,
+                    content_rating TEXT,
+                    tags TEXT,
+                    cached_at_epoch_ms INTEGER NOT NULL,
+                    PRIMARY KEY (server_id, user_id, media_id)
+                )
+            """.trimIndent(),
+        )
+        driver.executeSql(
+            "INSERT INTO CachedMediaItem (server_id, user_id, media_id, title, type, cached_at_epoch_ms) " +
+                "VALUES ('server-1', 'user-1', 'media-1', 'Kept Movie', 'Movie', 1)",
+        )
+        watchedColumns.forEach { column ->
+            assertFalse(driver.hasColumn("CachedMediaItem", column), "前置条件：旧 schema 不该有 $column")
+        }
+
+        driver.ensureCacheSchemaMaintenance()
+
+        watchedColumns.forEach { column ->
+            assertTrue(driver.hasColumn("CachedMediaItem", column), "$column must be added in place")
+        }
+        // 关键：仅 ADD COLUMN，旧行必须原样保留（ADR-0052 Decision 1「不删表、不迁移业务值」）。
+        assertEquals(1L, driver.rowCount("CachedMediaItem"), "补列不得丢弃已缓存的行")
+        assertEquals("Kept Movie", driver.singleString("SELECT title FROM CachedMediaItem"))
+        // 补出来的列对旧行必须是 NULL —— 四列全 null ⇔ watchedState == null，而不是被填成 Unwatched。
+        assertEquals(
+            1L,
+            driver.rowCount("CachedMediaItem WHERE watched_status IS NULL AND playback_position_ms IS NULL"),
+            "旧行的观看态必须是 null（无记录），不得被默认成 Unwatched",
+        )
+    }
+
+    @Test
+    fun schemaMaintenanceIsIdempotent() {
+        // 每次 app 启动都会跑一遍：重复执行不得因列已存在而抛错。
+        val driver = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY)
+        YanamixCache.Schema.create(driver)
+
+        driver.ensureCacheSchemaMaintenance()
+        driver.ensureCacheSchemaMaintenance()
+
+        watchedColumns.forEach { column ->
+            assertTrue(driver.hasColumn("CachedMediaItem", column))
+        }
+    }
+
+    private fun SqlDriver.singleString(sql: String): String? = executeQuery(
+        identifier = null,
+        sql = sql,
+        mapper = { cursor ->
+            cursor.next().value
+            QueryResult.Value(cursor.getString(0))
+        },
+        parameters = 0,
+        binders = null,
+    ).value
 
     private fun SqlDriver.hasColumn(table: String, column: String): Boolean = executeQuery(
         identifier = null,
@@ -81,6 +170,14 @@ class CacheSchemaMaintenanceTest {
             "CachedQueryResult",
             "CacheMetadata",
             "ItemLibraryAttribution",
+        )
+
+        /** ADR-0052 Decision 1 补的四列。 */
+        val watchedColumns = listOf(
+            "watched_status",
+            "playback_position_ms",
+            "playback_duration_ms",
+            "last_played_epoch_ms",
         )
     }
 }

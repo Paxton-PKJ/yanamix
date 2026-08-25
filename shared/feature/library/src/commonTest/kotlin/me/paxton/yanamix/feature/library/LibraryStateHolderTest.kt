@@ -7,10 +7,12 @@ import kotlin.test.assertIs
 import kotlin.test.assertTrue
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withContext
 import me.paxton.yanamix.domain.error.DomainResult
 import me.paxton.yanamix.domain.id.LibraryId
 import me.paxton.yanamix.domain.id.MediaId
@@ -68,7 +70,6 @@ class LibraryStateHolderTest {
 
         val before = assertIs<LibraryUiState.Content>(holder.state.value)
         assertEquals(listOf("m-old"), before.sections.single().items.map { it.ref.mediaId.value })
-        val watchHistoryCallsBefore = repo.watchHistoryCallCount
 
         // 后台 SWR 刷新把新快照写进了本地缓存，并广播事件。
         repo.sectionsOverride = mapOf(LibraryId("lib-a") to listOf(movie("m-new", "lib-a")))
@@ -79,10 +80,168 @@ class LibraryStateHolderTest {
         val after = assertIs<LibraryUiState.Content>(holder.state.value)
         assertEquals(listOf("m-new"), after.sections.single().items.map { it.ref.mediaId.value })
         assertEquals(false, after.isRefreshing)
-        // 零网络：重读走 CacheOnly，且完全没碰实时端点 watchHistory（它忽略 cachePolicy、必发网络）。
+        // 零网络：rail 与继续观看都走 CacheOnly。ADR-0052 起 watchHistory 也是缓存端点，
+        // 故它同样被读回（而非跳过），但携带的是 CacheOnly ⇒ 仓储只读本地快照、不回源。
         assertEquals(CachePolicy.CacheOnly, repo.lastBrowseCachePolicy)
-        assertEquals(watchHistoryCallsBefore, repo.watchHistoryCallCount)
+        assertEquals(CachePolicy.CacheOnly, repo.lastWatchHistoryCachePolicy)
     }
+
+    // region request ownership（.trellis/spec/frontend/request-ownership.md）
+
+    @Test
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun supersededLoadCannotOverwriteNewerIntent() = runTest {
+        // §6：用「抗取消」的 fake 让旧请求在新请求之后才完成，断言旧结果无法覆盖新意图。
+        // 门闩把首次加载挂在 libraries() 上；随后 forceRefresh 取代它并以新数据完成；
+        // 最后才放开旧门闩——旧加载的迟到结果必须被 loadGeneration 拦掉。
+        val scope = TestScope(StandardTestDispatcher(testScheduler))
+        val repo = FakeMediaRepository(
+            libraries = listOf(lib("lib-a", "电影")),
+            sectionsByLibrary = mapOf(LibraryId("lib-a") to listOf(movie("m-stale", "lib-a"))),
+        )
+        val staleGate = CompletableDeferred<Unit>()
+        repo.gate = staleGate
+        val holder = LibraryStateHolder(repo, MemoryCategoryPreferenceRepository(), serverId, scope, TestDataChangeBus())
+        scope.advanceUntilIdle()
+        // 首次加载仍挂在门闩上：还没有内容。
+        assertIs<LibraryUiState.Loading>(holder.state.value)
+
+        // 新意图：forceRefresh 取代首次加载，并以新数据完成。
+        repo.gate = null
+        repo.sectionsOverride = mapOf(LibraryId("lib-a") to listOf(movie("m-fresh", "lib-a")))
+        holder.forceRefresh()
+        scope.advanceUntilIdle()
+        assertEquals(
+            listOf("m-fresh"),
+            assertIs<LibraryUiState.Content>(holder.state.value).sections.single().items.map { it.ref.mediaId.value },
+        )
+
+        // 放开旧门闩：旧加载即使忽略取消也不得提交（它读到的 sectionsOverride 虽同为 m-fresh，
+        // 但 browse 调用次数是可观测的证据——旧代不应再发任何请求）。
+        val browseCallsAfterFresh = repo.browseCallCount
+        staleGate.complete(Unit)
+        scope.advanceUntilIdle()
+
+        assertEquals(
+            listOf("m-fresh"),
+            assertIs<LibraryUiState.Content>(holder.state.value).sections.single().items.map { it.ref.mediaId.value },
+            "旧代加载的迟到结果不得覆盖新意图",
+        )
+        assertEquals(browseCallsAfterFresh, repo.browseCallCount, "旧代加载被取代后不应继续拉取分区")
+    }
+
+    @Test
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun supersededLoadFailureCannotOverwriteNewerContentWithError() = runTest {
+        // 旧代加载失败时同样不得提交：否则「旧请求的失败」会把新意图已呈现的内容打成 Error。
+        val scope = TestScope(StandardTestDispatcher(testScheduler))
+        val repo = FakeMediaRepository(
+            libraries = listOf(lib("lib-a", "电影")),
+            sectionsByLibrary = mapOf(LibraryId("lib-a") to listOf(movie("m-a", "lib-a"))),
+        )
+        val staleGate = CompletableDeferred<Unit>()
+        repo.gate = staleGate
+        repo.failNext = true
+        val holder = LibraryStateHolder(repo, MemoryCategoryPreferenceRepository(), serverId, scope, TestDataChangeBus())
+        scope.advanceUntilIdle()
+        assertIs<LibraryUiState.Loading>(holder.state.value)
+
+        // 新意图成功并呈现内容。
+        repo.gate = null
+        repo.failNext = false
+        holder.forceRefresh()
+        scope.advanceUntilIdle()
+        assertIs<LibraryUiState.Content>(holder.state.value)
+
+        // 旧代的失败迟到：必须被拦掉，不得覆盖为 Error。
+        staleGate.complete(Unit)
+        scope.advanceUntilIdle()
+        assertIs<LibraryUiState.Content>(holder.state.value)
+    }
+
+    @Test
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun supersededSilentCacheReloadCannotOverwriteForceRefreshResult() = runTest {
+        // 静默缓存重读不是新意图、不自增代号：若期间 forceRefresh 接管，它的迟到提交必须被拦掉，
+        // 否则「后台刷新回传」会把用户手动刷新拿到的新值换回旧快照。
+        val scope = TestScope(StandardTestDispatcher(testScheduler))
+        val repo = FakeMediaRepository(
+            libraries = listOf(lib("lib-a", "电影")),
+            sectionsByLibrary = mapOf(LibraryId("lib-a") to listOf(movie("m-old", "lib-a"))),
+        )
+        val bus = TestDataChangeBus()
+        val holder = LibraryStateHolder(repo, MemoryCategoryPreferenceRepository(), serverId, scope, bus)
+        scope.advanceUntilIdle()
+        assertIs<LibraryUiState.Content>(holder.state.value)
+
+        // 静默重读挂在 browse 上（CacheOnly 读到的是旧快照 m-old）。
+        val silentGate = CompletableDeferred<Unit>()
+        repo.browseGate = silentGate
+        bus.emit(DataChangeEvent.CachedContentRefreshed(serverId, CachedContentKind.Browse))
+        scope.advanceUntilIdle()
+
+        // forceRefresh 取代：拿到新值 m-fresh 并提交。
+        repo.browseGate = null
+        repo.sectionsOverride = mapOf(LibraryId("lib-a") to listOf(movie("m-fresh", "lib-a")))
+        holder.forceRefresh()
+        scope.advanceUntilIdle()
+        assertEquals(
+            listOf("m-fresh"),
+            assertIs<LibraryUiState.Content>(holder.state.value).sections.single().items.map { it.ref.mediaId.value },
+        )
+
+        // 放开静默重读的门闩：它读到的是被 override 前捕获的旧结果，绝不能覆盖 m-fresh。
+        silentGate.complete(Unit)
+        scope.advanceUntilIdle()
+        assertEquals(
+            listOf("m-fresh"),
+            assertIs<LibraryUiState.Content>(holder.state.value).sections.single().items.map { it.ref.mediaId.value },
+            "被取代的静默缓存重读不得覆盖 forceRefresh 的结果",
+        )
+    }
+
+    @Test
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun supersededDirtyWatchHistoryReloadKeepsDirtyFlagInsteadOfCommitting() = runTest {
+        // 脏标记重读被主加载取代时：不提交、且**不清脏**（脏契约是「只有成功取得真值才清」）。
+        // 证法——取代后放开旧门闩，再次 onVisible 必须仍会发起一次重读（说明脏位没被静默清掉）。
+        val scope = TestScope(StandardTestDispatcher(testScheduler))
+        val repo = FakeMediaRepository(
+            libraries = listOf(lib("lib-a", "电影")),
+            sectionsByLibrary = mapOf(LibraryId("lib-a") to listOf(movie("m-a", "lib-a"))),
+        )
+        val bus = TestDataChangeBus()
+        val holder = LibraryStateHolder(repo, MemoryCategoryPreferenceRepository(), serverId, scope, bus)
+        scope.advanceUntilIdle()
+        assertIs<LibraryUiState.Content>(holder.state.value)
+
+        // 别处改了观看状态 → 置脏；onVisible 发起重读并把它挂在门闩上。
+        bus.emit(DataChangeEvent.WatchedChanged(MediaRef(serverId, MediaId("m-a")), watched = true))
+        scope.advanceUntilIdle()
+        val watchGate = CompletableDeferred<Unit>()
+        repo.watchHistoryGate = watchGate
+        holder.onVisible()
+        scope.advanceUntilIdle()
+
+        // 主加载取代它。
+        repo.watchHistoryGate = null
+        holder.forceRefresh()
+        scope.advanceUntilIdle()
+
+        // 放开旧门闩：迟到的脏重读不提交、不清脏。
+        watchGate.complete(Unit)
+        scope.advanceUntilIdle()
+
+        val callsBeforeSecondVisible = repo.watchHistoryCallCount
+        holder.onVisible()
+        scope.advanceUntilIdle()
+        assertTrue(
+            repo.watchHistoryCallCount > callsBeforeSecondVisible,
+            "被取代的脏重读不得清脏：下次可见仍应重试",
+        )
+    }
+
+    // endregion
 
     @Test
     @OptIn(ExperimentalCoroutinesApi::class)
@@ -649,6 +808,8 @@ class LibraryStateHolderTest {
             private set
         var watchHistoryCallCount: Int = 0
             private set
+        var lastWatchHistoryCachePolicy: CachePolicy? = null
+            private set
 
         // forceRefresh 手动刷新用（ADR-0043）：
         // - gate 非空时 libraries() 挂起等待，暴露刷新进行中的中间态（isRefreshing==true）。
@@ -659,30 +820,54 @@ class LibraryStateHolderTest {
         var lastLibrariesCachePolicy: CachePolicy? = null
             private set
 
-        override suspend fun libraries(query: LibraryQuery): DomainResult<List<LibrarySummary>> {
-            lastLibrariesCachePolicy = query.cachePolicy
-            gate?.await()
-            return if (failNext) {
-                DomainResult.Failure(me.paxton.yanamix.domain.error.DomainError.ExternalFailure("refresh failed"))
-            } else {
-                DomainResult.Success(libraries)
+        // request-ownership 门闩：browse()/watchHistory()/libraries() 各自可被挂起，
+        // 让「旧请求在新请求之后才完成」这一竞态可确定性复现。返回值在**进入时**读取，
+        // 期间 sectionsOverride 被改写不影响已挂起的调用（模拟旧请求拿到的是旧快照）。
+        var browseGate: CompletableDeferred<Unit>? = null
+        var watchHistoryGate: CompletableDeferred<Unit>? = null
+
+        /**
+         * spec §6 要求 fake「抗取消」：旧请求必须能在新请求之后完成。
+         * 若 fake 响应取消，被 [LibraryStateHolder] cancel 掉的旧加载会在下一个悬挂点直接抛
+         * CancellationException 而停下——那样即使删掉 loadGeneration 校验，测试也会假绿。
+         * 用 NonCancellable 让旧加载一路跑到提交点，把「谁能提交」完全交给代号校验裁决。
+         */
+        private suspend fun <T> resistingCancellation(block: suspend () -> T): T =
+            withContext(NonCancellable) { block() }
+
+        override suspend fun libraries(query: LibraryQuery): DomainResult<List<LibrarySummary>> =
+            resistingCancellation {
+                lastLibrariesCachePolicy = query.cachePolicy
+                // failNext 在**进入时**捕获：被门闩挂住的旧请求应保留它启动那一刻的成败意图。
+                // 否则「旧请求失败、新请求成功」这个竞态在同一个 fake 上无法表达。
+                val shouldFail = failNext
+                gate?.await()
+                if (shouldFail) {
+                    DomainResult.Failure(me.paxton.yanamix.domain.error.DomainError.ExternalFailure("refresh failed"))
+                } else {
+                    DomainResult.Success(libraries)
+                }
             }
-        }
 
         override suspend fun latest(query: MediaQuery): DomainResult<List<MediaItem>> =
             DomainResult.Success(latest)
 
-        override suspend fun watchHistory(query: MediaQuery): DomainResult<List<MediaItem>> {
-            watchHistoryCallCount++
-            return DomainResult.Success(watchHistory)
-        }
+        override suspend fun watchHistory(query: MediaQuery): DomainResult<List<MediaItem>> =
+            resistingCancellation {
+                watchHistoryCallCount++
+                lastWatchHistoryCachePolicy = query.cachePolicy
+                watchHistoryGate?.await()
+                DomainResult.Success(watchHistory)
+            }
 
-        override suspend fun browse(query: MediaQuery): DomainResult<List<MediaItem>> {
-            browseCallCount++
-            lastBrowseCachePolicy = query.cachePolicy
-            val source = sectionsOverride ?: sectionsByLibrary
-            return DomainResult.Success(source[query.libraryId].orEmpty())
-        }
+        override suspend fun browse(query: MediaQuery): DomainResult<List<MediaItem>> =
+            resistingCancellation {
+                browseCallCount++
+                lastBrowseCachePolicy = query.cachePolicy
+                val source = sectionsOverride ?: sectionsByLibrary
+                browseGate?.await()
+                DomainResult.Success(source[query.libraryId].orEmpty())
+            }
 
         override suspend fun resolveItemLibraryId(ref: MediaRef): DomainResult<LibraryId?> =
             DomainResult.Success(itemLibrary[ref.mediaId])

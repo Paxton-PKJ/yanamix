@@ -2,6 +2,60 @@
 
 本文件承载 `docs/stages/stage-8-ui-navigation-plan.md` 中迁移出的稳定执行留痕与详细修订说明。Stage 8 主计划只保留当前计划、版本号和修改日期索引。
 
+## v1.240：进页面加载态治理收尾——观看历史入缓存 + 媒体库页请求归属（2026-08-25）
+
+状态：**实现、自动化测试与真机验收均完成**（`:shared:data` 235 例、`:shared:feature:library` 85 例、
+`ui/foundation` 新增 `MediaPlaybackFilterTest` 2 例，desktop 全绿；`:shared:data:verifySqlDelightMigration`
+通过；Android / desktop 编译通过；**2026-08-25 用户人工测试确认通过**）。Stage 8 中变更，见 **ADR-0052**。
+
+调研台账：`docs/fix-reports/stage-8-page-entry-loading-state-investigation.md` §八之五。
+提案：`docs/stages/changes/stage-8-page-entry-cache-first-first-paint.md`。
+
+根因（承接 ④ Option 1 未覆盖的最后一条）：`LibraryStateHolder.load()` 的**第一个 await 是不缓存的
+`watchHistory`**。因此即使 `libraries` 与全部 `browse` 分区都命中本地缓存，整页仍必须等一次网络往返
+才离开 `Loading`。这是 cache-first 落地后**唯一还会让用户看到整页转圈**的路径。
+
+为什么不能只挪继续观看行：`watchHistory` 下游挂着
+`resolveAttribution → buildRecommendationDraft → 推荐轮播/hero → coverSeed → 场景主题种子`，
+而推荐池的构成**取决于有没有继续观看数据**。先按「无继续观看」算一遍再重算 ⇒ 轮播跳变 ⇒ hero 换图 ⇒
+`coverSeed` 变 ⇒ **480ms 全色板动画起跑**，正是本分支耗时最久才结案的缺陷 B-2 一族（ADR-0033 v1.8）。
+⇒ 放弃「分片渲染」，改为让整条链的输入**同时可得**。
+
+当前计划（已实现）：
+
+- `CachedMediaItem` 补 4 个可空列承载 `WatchedState`（`watched_status` / `playback_position_ms` /
+  `playback_duration_ms` / `last_played_epoch_ms`）。迁移沿用本仓既有手写维护
+  （`PRAGMA table_info` 探列 + `ALTER TABLE ADD COLUMN`），**仅补列、不删表、不迁移业务值**。
+  不变式：**四列全 null ⇔ `watchedState == null`**，保住「无观看记录」与「有记录但 Unwatched」的区分。
+- `CacheMappers.toDomain` 改为**可空返回**：`watched_status` 非空但无法解析 ⇒ `CacheRead.Corrupt`，
+  **不得默认成 `Unwatched`**（`network-retry-cache-governance.md` §3 明禁 default-to-false）。
+- `watchHistory` 接 `cachedLoad`，`maxAgeMs = **0**`（永远重新校验）。0 不是阈值，是「不设新鲜窗口」——
+  不引入任何可调时间常数。语义 = 命中即刻返回本地快照 + **无条件**后台刷新 + 成功后经
+  `CachedContentRefreshed(WatchHistory)` 回传。
+- `browse` cacheKey v7→**v8**、`latest` v10→**v11**（旧行无观看态数据，命中会让筛选继续错判）。
+- `LibraryStateHolder` 静默重读改为把**每库 rail 与继续观看当作同一份快照一起读回、一起提交**
+  （原「静默路径不碰 watchHistory」的收窄随之作废）；`LibraryBrowserStateHolder` 的「继续播放」页签
+  映射到 `CachedContentKind.WatchHistory`。
+- `LibraryStateHolder` 补 `loadJob` / `loadGeneration`（`.trellis/spec/frontend/request-ownership.md`）：
+  该页此前有 4 个各自 `scope.launch` 的加载入口而**无请求归属**。新意图自增代号并取消上一个主加载 job，
+  `load` 把代号透传到每个提交点；静默缓存重读与脏观看历史重读**不自增代号但校验代号**，
+  被取代时不提交、且**不清脏**。
+
+顺带修掉一个现存缺陷：`CacheMappers` 此前无条件写 `watchedState = null`，导致分区浏览页
+「播放状态」筛选**只有首次（走网络）正确**，此后 12h 内命中缓存则所有条目都判为未观看
+（筛「已观看」空列表、筛「未观看」全都在），静默错误、不抛异常。
+
+文档决策：新增 **ADR-0052**（supersedes ADR-0041 §Context 中**仅关于观看历史**的「属实时端点」那一句；
+收藏 / 详情 / 搜索不变）。导航 route、参数、目的地与 backstack 均未改动。
+
+遗留：① **缓存未命中的那一步**若网络也失败，仍整页 `Error`、把已从缓存读到的其它分区一起丢掉
+（命中缓存时后台刷新失败走 `launchBackgroundRefresh`、不触发 `fail()`，故本项范围已收窄为
+「首次安装 / 缓存键升级失效 / 新增库」等无缓存场景；需「部分内容」状态形态，④ Phase 2）；
+② 媒体详情页加载态仍未解决（实时端点、本地无缓存）；
+③ `CacheMappers` 的 `type` / `kind` 两处仍在用 spec §7 明列为 Wrong 的
+`runCatching{...}.getOrDefault(默认值)`，改它们会改变既有降级行为，需独立论证。
+以上三条均已登记 `docs/stage-follow-ups.md`。
+
 ## v1.235：毛玻璃页面文本按对比度自适应（2026-08-21）
 
 状态：**实现与自动化测试完成（`FrostedPageBackgroundTest` 13 用例，desktop 全绿）；Android / desktop 编译通过。真机 / 真实窗口目视验收未做，见下方遗留。Stage 8 中变更，见 ADR-0050。**

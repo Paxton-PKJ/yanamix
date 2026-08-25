@@ -52,6 +52,11 @@
 
 ## Stage 8
 
+- [ ] 在 Stage 8 补充：媒体库页 `load()` 失败语义——**缓存未命中的那一步**若网络也失败，仍整页 `Error`、把已从缓存读到的其它分区一起丢掉。原因：ADR-0052 已修掉「冷启动首屏等 `watchHistory`」（转缓存端点后命中即从磁盘返回，后台刷新失败走 `launchBackgroundRefresh`、不触发 `fail()`），故本项**范围已收窄**为「首次安装 / 缓存键升级失效 / 新增库」等无缓存场景，日常使用碰不到。要修它需要 UiState 表达「部分内容」形态（cache-first ④ Phase 2），与首屏时机是两件事。验证：清缓存后让某一库的 browse 回源失败，页面应保留其余已命中分区而非整页 Error。
+- [ ] 在 Stage 8 补充：媒体详情页进入加载态。原因：ADR-0052 Decision 1 明确排除——`details` 是实时端点、本地无任何缓存，Option 1 的 cache-first 两条路径都不适用；需要单独的缓存或占位策略。用户本轮同意「媒体详情页如何让其不显示加载态待后续解决」。
+- [ ] 在 Stage 8 补充：`CacheMappers.toDomain` 的 `type` / `kind` 两处仍用 spec §7 明列为 Wrong 的 `runCatching{ X.valueOf(it) }.getOrDefault(默认值)`（分别默认 `Unknown` / `Primary`）。原因：ADR-0052 只把**观看态**改成「非空无法解析即 Corrupt」，改 type/kind 会改变既有降级行为，需独立论证，不在该 ADR 范围。验证：改后需确认损坏 type/kind 落 `CacheRead.Corrupt` 而非静默降级。
+- [ ] 在 Stage 8 补充：分区浏览页首次进入某个库仍必然缓存 MISS + 真联网。原因：根媒体库页 rail 的 `browse`（`sort=CreatedAt/Desc, limit=15`）与分区页的 `browse`（无 sort、全量）语义不同，缓存键天然不同、无法「对齐」（调研报告 §八之三）。真正的修法是「条目仓库 + 客户端排序/截取」（提案选项 b），需单独立项，勿与 cache-first 混做。
+
 - [ ] 在 Stage 8 补充：在真实 Android 与 TV/遥控器环境复验详情页跨服务器海报背景卡。验证：`140.dp × 210.dp` 卡片在触控窄屏横向 rail 中不被压缩；Primary 海报加载/失败时文字保持可读；Checking、失败、当前/优选右上角主题圆标与三段真实质量信息不溢出；TV 焦点使整卡在预留阴影空间内放大并显示阴影，rail 不重排且阴影不被卡片覆盖；当前服务器卡不可点击、其他服务器卡正确导航。原因：本轮已有 Desktop 800×600 真实运行基础，但没有 Android 真机或 TV 遥控器环境，不能以编译代替触控和 DPAD 视觉证据。
 
 - [ ] 在 Stage 8 补充：人工 Desktop 与 TV/遥控器复验“聚合与优选”详细顺序交互。验证：Desktop 指针拖动八项手柄可跨行重排、拖拽结束只持久化一次、写失败恢复最后成功顺序；TV/DPAD 可聚焦每项上移/下移按钮，首项上移与末项下移禁用，返回后顺序保持。原因：本轮 Desktop 已验证八项展示、上下按钮、恢复默认、两级禁用与三预设，代码复用现有 `LibraryCategoryManager` reorderable 范式；Computer Use 通用 drag 未触发 Compose reorder，不能以手柄存在或自动化坐标拖拽代替人工/遥控器验收。

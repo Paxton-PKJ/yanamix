@@ -99,9 +99,29 @@ class LibraryStateHolder(
     // 后台 SWR 刷新落库后的静默重读任务。用它做「已在重读中就不重复启动」的收敛。
     private var cacheReloadJob: Job? = null
 
+    // request-ownership.md：主加载的请求归属。新意图（初次加载 / forceRefresh / retry）经 [startLoad]
+    // 自增 [loadGeneration] 并取消上一个 [loadJob]；[load] 把这一代号透传到每个提交点，旧代的迟到结果
+    // 一律丢弃——既不写共享缓存（allSections 等）也不提交状态，杜绝旧请求覆盖新意图（§2/§3/§4）。
+    private var loadJob: Job? = null
+    private var loadGeneration: Long = 0L
+
     init {
-        scope.launch { load(CachePolicy.Default) }
+        startLoad(CachePolicy.Default)
         observeDataChanges()
+    }
+
+    /**
+     * 启动一次「主加载」（request-ownership.md §2）：自增代号、取消上一个主加载 job，再以新代号启动 [load]。
+     * 同步执行（不额外包 launch），使代号自增与 job 取消在调用点即刻生效，符合 §3「取代即刻清旧、不依赖
+     * 被取消协程的尾语句」。
+     */
+    private fun startLoad(
+        cachePolicy: CachePolicy,
+        preserveOnError: LibraryUiState.Content? = null,
+    ) {
+        val generation = ++loadGeneration
+        loadJob?.cancel()
+        loadJob = scope.launch { load(cachePolicy, generation, preserveOnError) }
     }
 
     // ADR-0041：媒体库只关心影响「继续观看」行的变更——显式 mark watched/unwatched 与播放结束。
@@ -123,9 +143,9 @@ class LibraryStateHolder(
                     is DataChangeEvent.LibraryCategoryPreferenceChanged -> Unit
                     is DataChangeEvent.CachedContentRefreshed -> {
                         if (event.serverId != serverId) return@collect
-                        // 本页读三类缓存端点：libraries（分区骨架）、browse（每库 rail）、latest（推荐）。
-                        val relevant = event.kind != CachedContentKind.Genres
-                        if (!relevant) return@collect
+                        // 本页读四类缓存端点：libraries（分区骨架）、browse（每库 rail）、
+                        // latest（推荐）、watchHistory（继续观看，ADR-0052）。题材与本页无关。
+                        if (event.kind == CachedContentKind.Genres) return@collect
                         // 一次 load() 会发 N 条 browse，它们各自刷新完都会来一个事件。
                         // 「已在重读中就不再启动」是自然收敛，不是节流阈值、也不设次数上限。
                         if (cacheReloadJob?.isActive == true) return@collect
@@ -137,14 +157,15 @@ class LibraryStateHolder(
     }
 
     /**
-     * 后台 SWR 刷新落库后的静默重读：以 [CachePolicy.CacheOnly] 重读每库 rail（零网络），只换内容。
+     * 后台 SWR 刷新落库后的静默重读：以 [CachePolicy.CacheOnly] 重读每库 rail 与继续观看（零网络），只换内容。
      * **不进 Loading、不置 isRefreshing**——这不是用户发起的操作，不该出现进度指示，
      * 更不能把已显示的媒体库换回转圈。
      *
      * 三处刻意的收窄：
-     * 1. **完全不碰 `watchHistory`**——它是实时端点且**忽略 cachePolicy**（`CachingMediaRepository`
-     *    直连 datasource），走它就会发网络请求，与「零网络的静默更新」冲突。继续观看行沿用现有数据，
-     *    它自有 `dirtyWatchHistory` + [onVisible] 那条路径负责。
+     * 1. **rail 与继续观看必须同一次读回、一起提交**。ADR-0052 起 `watchHistory` 也是缓存端点，
+     *    故 `CacheOnly` 读它同样零网络。之所以不能只换 rail、让继续观看沿用旧值：
+     *    继续观看是推荐定稿池的输入（`推荐 → hero → coverSeed → 场景主题`），两者不同步就会让推荐轮播跳变、
+     *    进而触发 480ms 全色板动画（缺陷 B-2 一族）。
      * 2. **不重读 `libraries`、不重跑 `reconcile`**：后者在 `changed` 时会**回写偏好**
      *    （`categoryPreferenceRepo.set`），静默路径上不该带写副作用；且分区骨架极少变化。
      * 3. 任一库读不到缓存就整体放弃，不做部分替换——避免把某几个 rail 换新、其余留旧的错位状态。
@@ -152,17 +173,33 @@ class LibraryStateHolder(
      * 读失败（含 CacheOnly 未命中）保留旧内容、不覆盖为 Error，沿用 ADR-0041 §4.5 的重读失败语义。
      */
     private suspend fun reloadFromCacheSilently() {
+        // 本路径不是新意图、不自增代号，只记下启动时的代号：若期间 forceRefresh/retry 接管，
+        // 它拿的是网络新值，本次静默重读的结果就是旧的，不得覆盖（request-ownership.md §3）。
+        val generation = loadGeneration
         if (_state.value !is LibraryUiState.Content) return
         val sections = cachedLibraries.map { lib ->
             val result = mediaRepo.browse(sectionQuery(lib.id, CachePolicy.CacheOnly))
             val items = (result as? DomainResult.Success)?.value ?: return
             LibrarySection(library = lib, items = items)
         }
-        // 期间用户可能已离开 Content（切服务器 / 重登导致 holder 重建除外，那是新实例）。
+        // 继续观看也已是缓存端点（ADR-0052），故一并 CacheOnly 读回，让整条依赖链
+        // （继续观看 → 推荐定稿池 → hero → coverSeed → 场景主题）**用同一份快照一次算定**。
+        // 这正是 ADR-0052 选「整链同时可得」而不是「分片渲染」的理由：分两次算会让推荐轮播跳变、
+        // 进而触发 480ms 全色板动画（缺陷 B-2 一族）。
+        val history = (mediaRepo.watchHistory(watchHistoryQuery(CachePolicy.CacheOnly)) as? DomainResult.Success)
+            ?.value ?: return
+        // 归属解析：与 load / reloadWatchHistory 两条既有路径一致，否则新出现的条目会被错误过滤。
+        // 绝大多数条目命中本地 ItemLibraryAttribution 表；仅「新出现且自身 libraryId 不指向已知顶层库」
+        // 的条目会走祖先链，那一小部分不是零网络——这是为了过滤正确性接受的代价。
+        resolveAttribution(history)
+        // 期间用户可能已离开 Content（切服务器 / 重登会重建 holder，那是新实例，不走这里）。
         if (_state.value !is LibraryUiState.Content) return
+        if (generation != loadGeneration) return
         allSections = sections
+        allWatchHistory = history
         recommendationDraft = buildRecommendationDraft()
-        _state.value = buildContentState()
+        // buildContentState 在无可见分区时返回 Empty；静默路径不把已显示的页面降级成空态。
+        (buildContentState() as? LibraryUiState.Content)?.let { _state.value = it }
     }
 
     /**
@@ -175,19 +212,21 @@ class LibraryStateHolder(
     }
 
     private suspend fun reloadWatchHistory() {
+        // 与 reloadFromCacheSilently 同理：本路径不是新意图、不自增代号，只记下启动时的代号。
+        val generation = loadGeneration
         // 只有已进入 Content 态才做局部重读；Loading/Error/Empty 态由既有 load/retry 负责，不在此干预。
         val current = _state.value as? LibraryUiState.Content ?: return
-        val result = mediaRepo.watchHistory(
-            MediaQuery(
-                serverId = serverId,
-                mediaTypes = setOf(MediaType.Movie, MediaType.Episode),
-                cachePolicy = CachePolicy.Default,
-            ),
-        )
+        // ForceRefresh 而非 Default：ADR-0052 把 watchHistory 变成「缓存 + TTL=0」端点后，Default 会
+        // **先返回本地快照**。而本路径的前提是「已知别处改过观看状态」，要的就是服务器真值——
+        // 若拿缓存就清脏（`dirtyWatchHistory = false`），脏标记的契约「只有成功取得真值才清」就破了。
+        val result = mediaRepo.watchHistory(watchHistoryQuery(CachePolicy.ForceRefresh))
         when (result) {
             is DomainResult.Success -> {
                 // 归属解析后按可见性过滤，与 load 路径一致；成功才清脏。
                 resolveAttribution(result.value)
+                // 期间被 forceRefresh/retry 接管：主加载会带回同样的服务器真值并自行提交，
+                // 本次不提交也不清脏——脏位由那条路径下次可见时再处理，不静默清脏（ADR-0041）。
+                if (generation != loadGeneration) return
                 allWatchHistory = result.value
                 // 继续观看变化即口味信号变化：重生推荐定稿池（本提案）。
                 recommendationDraft = buildRecommendationDraft()
@@ -220,24 +259,29 @@ class LibraryStateHolder(
      * `retry()`（错误态重试）复用同一路径。
      */
     fun forceRefresh() {
-        scope.launch {
-            val current = _state.value
-            if (current is LibraryUiState.Content) {
-                _state.value = current.copy(isRefreshing = true)
-                // 内容态手动刷新失败时保留旧内容（ADR-0041 §4.5 / ADR-0043 决策）：把刷新前内容传入 load，
-                // 失败分支恢复该内容并清 isRefreshing，而非以 Error 覆盖整页。
-                load(CachePolicy.ForceRefresh, preserveOnError = current)
-            } else {
-                load(CachePolicy.ForceRefresh)
-            }
+        val current = _state.value
+        if (current is LibraryUiState.Content) {
+            // 立即置刷新叠加态，再交给 startLoad 取代旧主加载（request-ownership.md §3：
+            // 取代方即刻写标志，不依赖被取消协程的尾语句去清旧标志）。
+            _state.value = current.copy(isRefreshing = true)
+            // 内容态手动刷新失败时保留旧内容（ADR-0041 §4.5 / ADR-0043 决策）：把刷新前内容传入 load，
+            // 失败分支恢复该内容并清 isRefreshing，而非以 Error 覆盖整页。
+            startLoad(CachePolicy.ForceRefresh, preserveOnError = current)
+        } else {
+            startLoad(CachePolicy.ForceRefresh)
         }
     }
 
     /**
-     * @param preserveOnError 非空表示本次为「内容态手动刷新」：任一数据源失败时恢复该内容（清 isRefreshing）、
-     *   保留旧数据，不以 Error 覆盖整页（ADR-0041 §4.5：失败保留旧数据，不伪造成功、不静默清脏）。
-     *   为空则为初次加载 / 错误重试：失败走整页 Error（既有语义）。
+     * 继续观看的查询。与 [sectionQuery] 同理必须三处共用：`watchHistory` 已是缓存端点（ADR-0052），
+     * 参数差一个字就是另一份快照、必然 CacheOnly 未命中。
      */
+    private fun watchHistoryQuery(cachePolicy: CachePolicy) = MediaQuery(
+        serverId = serverId,
+        mediaTypes = setOf(MediaType.Movie, MediaType.Episode),
+        cachePolicy = cachePolicy,
+    )
+
     /**
      * 每库 rail 的查询：只要该库**最新 15 条**。抽出来是因为静默重读（[reloadFromCacheSilently]）
      * 必须用与 [load] 完全一致的参数——`browse` 的缓存键把 `recursive` / `sort` / `page.limit` 全编进去，
@@ -252,26 +296,33 @@ class LibraryStateHolder(
         cachePolicy = cachePolicy,
     )
 
+    /**
+     * @param generation 本次主加载的代号（见 [startLoad]）。每个提交点都先校验它仍等于 [loadGeneration]，
+     *   否则说明已被更新的意图取代：直接返回，既不写共享缓存也不提交状态（request-ownership.md §3）。
+     * @param preserveOnError 非空表示本次为「内容态手动刷新」：任一数据源失败时恢复该内容（清 isRefreshing）、
+     *   保留旧数据，不以 Error 覆盖整页（ADR-0041 §4.5：失败保留旧数据，不伪造成功、不静默清脏）。
+     *   为空则为初次加载 / 错误重试：失败走整页 Error（既有语义）。
+     */
     private suspend fun load(
         cachePolicy: CachePolicy,
+        generation: Long,
         preserveOnError: LibraryUiState.Content? = null,
     ) {
+        // 仅当前代可提交。旧代被取代时无需在此清 isRefreshing——取代方 forceRefresh 已即刻重置该标志。
+        fun isCurrent(): Boolean = generation == loadGeneration
+        if (!isCurrent()) return
         if (_state.value !is LibraryUiState.Content) {
             _state.value = LibraryUiState.Loading
         }
         // 失败落地：内容态刷新→恢复旧内容（清 isRefreshing）；否则整页 Error。
         fun fail(message: String) {
+            if (!isCurrent()) return
             _state.value = preserveOnError?.copy(isRefreshing = false)
                 ?: LibraryUiState.Error(message)
         }
 
-        val watchHistoryResult = mediaRepo.watchHistory(
-            MediaQuery(
-                serverId = serverId,
-                mediaTypes = setOf(MediaType.Movie, MediaType.Episode),
-                cachePolicy = cachePolicy,
-            ),
-        )
+        val watchHistoryResult = mediaRepo.watchHistory(watchHistoryQuery(cachePolicy))
+        if (!isCurrent()) return
         val watchHistoryItems = when (watchHistoryResult) {
             is DomainResult.Success -> watchHistoryResult.value
             is DomainResult.Failure -> {
@@ -281,6 +332,7 @@ class LibraryStateHolder(
         }
 
         val libsResult = mediaRepo.libraries(LibraryQuery(serverId, cachePolicy = cachePolicy))
+        if (!isCurrent()) return
         val libraries = when (libsResult) {
             is DomainResult.Success -> libsResult.value
             is DomainResult.Failure -> {
@@ -297,6 +349,7 @@ class LibraryStateHolder(
         // 读取本服务器的分类显隐 + 排序偏好，与真实分类列表对齐（ADR-0034）。
         // 读取失败不阻断媒体库展示：退回空偏好，reconcile 时全部默认可见。
         val preferenceResult = categoryPreferenceRepo.get(serverId)
+        if (!isCurrent()) return
         val preference = when (preferenceResult) {
             is DomainResult.Success -> preferenceResult.value
             is DomainResult.Failure -> LibraryCategoryPreference.Empty
@@ -317,6 +370,8 @@ class LibraryStateHolder(
         // 单库分区 browse 走缓存（CachingMediaRepository），首次之后为缓存命中；不是每次翻动都请求全部库。
         val sections = reconciled.orderedLibraries.map { lib ->
             val itemsResult = mediaRepo.browse(sectionQuery(lib.id, cachePolicy))
+            // 逐库拉取期间可能被取代：立刻停止，不继续拉剩余库、也不提交。
+            if (!isCurrent()) return
             val items = when (itemsResult) {
                 is DomainResult.Success -> itemsResult.value
                 is DomainResult.Failure -> {
@@ -331,6 +386,8 @@ class LibraryStateHolder(
         // 先本地归属缓存、未命中走祖先链兜底。剧集按 seriesId 解析；parentId 缺失/指向子文件夹的电影按自身 id 解析。
         // 平库条目（libraryId 已是已知顶层库）直接采信，不发请求。
         resolveAttribution(watchHistoryItems)
+        // 归属解析含网络往返，是本次加载最后一个悬挂点：此后才写共享缓存并提交。
+        if (!isCurrent()) return
 
         allWatchHistory = watchHistoryItems
         allSections = sections

@@ -10,14 +10,18 @@ import kotlin.test.assertSame
 import kotlin.test.assertTrue
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.runTest
 import java.util.concurrent.Executors
 import kotlin.coroutines.CoroutineContext
 import kotlin.coroutines.EmptyCoroutineContext
+import kotlin.time.Duration.Companion.seconds
 import me.paxton.yanamix.data.cache.YanamixCache
 import me.paxton.yanamix.data.server.RealServerRepository
 import me.paxton.yanamix.datasource.api.DatasourceAuthRequest
@@ -41,6 +45,7 @@ import me.paxton.yanamix.domain.id.MediaId
 import me.paxton.yanamix.domain.id.MediaRef
 import me.paxton.yanamix.domain.id.PersonRef
 import me.paxton.yanamix.domain.id.ServerId
+import me.paxton.yanamix.domain.id.UserId
 import me.paxton.yanamix.domain.media.CachePolicy
 import me.paxton.yanamix.domain.media.Genre
 import me.paxton.yanamix.domain.media.GenreId
@@ -60,7 +65,12 @@ import me.paxton.yanamix.domain.media.PageRequest
 import me.paxton.yanamix.domain.media.PersonDetail
 import me.paxton.yanamix.domain.media.SearchQuery
 import me.paxton.yanamix.domain.media.SortDirection
+import me.paxton.yanamix.domain.playback.PlaybackPosition
+import me.paxton.yanamix.domain.playback.WatchStatus
+import me.paxton.yanamix.domain.playback.WatchedState
+import me.paxton.yanamix.domain.repository.CachedContentKind
 import me.paxton.yanamix.domain.repository.DataChangeBus
+import me.paxton.yanamix.domain.repository.DataChangeEvent
 import me.paxton.yanamix.platform.api.logging.AppLogger
 import me.paxton.yanamix.platform.api.logging.LogContext
 import me.paxton.yanamix.platform.api.logging.LogLevel
@@ -420,6 +430,216 @@ class CachingMediaRepositoryTest {
         assertEquals(listOf("space", "future"), restored.tags)
         assertEquals(8.5, restored.communityRating)
     }
+
+    // region ADR-0052 观看态入缓存
+
+    @Test
+    fun browseCacheRoundTripKeepsWatchedState() = runTest {
+        // ADR-0052 Context 3：`toDomain` 此前无条件写 watchedState = null，且表里一列都不涉及观看态。
+        // 后果是缓存命中时「播放状态」筛选把所有条目判为未观看、继续观看卡的进度条整条消失。
+        val watched = WatchedState(
+            serverId = serverId,
+            userId = UserId("user-1"),
+            mediaId = MediaId("media-watched"),
+            status = WatchStatus.InProgress,
+            position = PlaybackPosition(position = 90.seconds, duration = 600.seconds),
+            lastPlayedDate = kotlin.time.Instant.parse("2026-08-01T12:00:00Z"),
+        )
+        val item = MediaItem(
+            ref = MediaRef(serverId, MediaId("media-watched")),
+            title = "Half Watched",
+            type = MediaType.Movie,
+            libraryId = libraryId,
+            watchedState = watched,
+        )
+        val datasource = CountingMediaDatasource(browseItems = listOf(item))
+        val fixture = fixture(datasource = datasource, withSession = true)
+        val query = MediaQuery(serverId)
+
+        assertEquals(listOf(item), assertSuccess(fixture.repository.browse(query)))
+        assertEquals(1, datasource.browseCalls)
+
+        val cached = assertSuccess(fixture.repository.browse(query.copy(cachePolicy = CachePolicy.CacheOnly)))
+        assertEquals(1, datasource.browseCalls, "CacheOnly 不得再打网络")
+        val restored = assertNotNull(cached.single().watchedState, "缓存命中必须带回观看态")
+        assertEquals(WatchStatus.InProgress, restored.status)
+        assertEquals(90.seconds, restored.position?.position)
+        assertEquals(600.seconds, restored.position?.duration)
+        assertEquals(kotlin.time.Instant.parse("2026-08-01T12:00:00Z"), restored.lastPlayedDate)
+        // WatchedState 的三个身份字段不另存（就是本表主键），须由 scope 正确还原。
+        assertEquals(serverId, restored.serverId)
+        assertEquals(UserId("user-1"), restored.userId)
+        assertEquals(MediaId("media-watched"), restored.mediaId)
+    }
+
+    @Test
+    fun cacheKeepsNoWatchRecordDistinctFromExplicitlyUnwatched() = runTest {
+        // ADR-0052 Decision 1 的核心不变式：四列全为 null ⇔ watchedState == null。
+        // 「无观看记录（null）」与「有记录但 status=Unwatched」必须可区分——MediaBrowseSheets.kt:257
+        // 的「播放状态」筛选正依赖这个区分；若把 null 折叠成 Unwatched，筛选就会静默给出错误结果。
+        val noRecord = MediaItem(
+            ref = MediaRef(serverId, MediaId("media-no-record")),
+            title = "No Record",
+            type = MediaType.Movie,
+            libraryId = libraryId,
+            watchedState = null,
+        )
+        val explicitlyUnwatched = MediaItem(
+            ref = MediaRef(serverId, MediaId("media-unwatched")),
+            title = "Explicitly Unwatched",
+            type = MediaType.Movie,
+            libraryId = libraryId,
+            watchedState = WatchedState(
+                serverId = serverId,
+                userId = UserId("user-1"),
+                mediaId = MediaId("media-unwatched"),
+                status = WatchStatus.Unwatched,
+            ),
+        )
+        val datasource = CountingMediaDatasource(browseItems = listOf(noRecord, explicitlyUnwatched))
+        val fixture = fixture(datasource = datasource, withSession = true)
+        val query = MediaQuery(serverId)
+
+        assertSuccess(fixture.repository.browse(query))
+        val cached = assertSuccess(fixture.repository.browse(query.copy(cachePolicy = CachePolicy.CacheOnly)))
+
+        assertEquals(null, cached[0].watchedState, "无观看记录必须还原成 null，不得折叠成 Unwatched")
+        assertEquals(
+            WatchStatus.Unwatched,
+            assertNotNull(cached[1].watchedState, "显式 Unwatched 记录必须保留").status,
+        )
+    }
+
+    @Test
+    fun corruptWatchedStatusFailsSnapshotInsteadOfDefaultingToUnwatched() = runTest {
+        // ADR-0052 Decision 2：非空但无法解析的 watched_status ⇒ 整份快照 Corrupt。
+        // 明禁 default-to-false（`.trellis/spec/backend/network-retry-cache-governance.md` §3）——
+        // 静默降级成 Unwatched 会让筛选与角标给出错误结果且不抛异常，是最难排查的一类缺陷。
+        val item = MediaItem(
+            ref = MediaRef(serverId, MediaId("media-1")),
+            title = "Movie",
+            type = MediaType.Movie,
+            libraryId = libraryId,
+            watchedState = WatchedState(
+                serverId = serverId,
+                userId = UserId("user-1"),
+                mediaId = MediaId("media-1"),
+                status = WatchStatus.Watched,
+            ),
+        )
+        val datasource = CountingMediaDatasource(browseItems = listOf(item))
+        val fixture = fixture(datasource = datasource, withSession = true)
+
+        assertEquals(1, assertSuccess(fixture.repository.browse(MediaQuery(serverId))).size)
+        assertEquals(1, datasource.browseCalls)
+
+        // 把该行的 watched_status 改成枚举里不存在的值，模拟降级安装 / 手工改库导致的损坏。
+        fixture.driver.execute(
+            null,
+            "UPDATE CachedMediaItem SET watched_status = 'NotAWatchStatus'",
+            0,
+            null,
+        )
+
+        val error = assertFailure(
+            fixture.repository.browse(MediaQuery(serverId, cachePolicy = CachePolicy.CacheOnly)),
+        )
+
+        assertIs<DomainError.NotFound>(error)
+        assertEquals(1, datasource.browseCalls, "CacheOnly 下损坏快照不得静默回源")
+    }
+
+    @Test
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun watchHistoryReturnsCachedSnapshotImmediatelyAndAlwaysRevalidates() = runTest {
+        // ADR-0052 Decision 4：watchHistory 的 maxAgeMs = 0（永远重新校验），不是 12h TTL。
+        // 语义 = 命中即刻返回本地快照（首屏不再等网络）+ 无条件后台刷新。
+        // 这里把时钟钉死不动，证明「同一毫秒内重复读也当作陈旧」——即 0 真的不是一个时间阈值。
+        val datasource = CountingMediaDatasource(
+            watchHistoryItems = listOf(mediaItem("media-old", "Old Progress")),
+        )
+        // 后台刷新走 UnconfinedTestDispatcher 而非真实 Dispatchers.Default：
+        // runTest 的 delay 是虚拟时间，配真实线程池等不到写库完成——而 writeCachedItems 是
+        // 「先删旧快照再插新行」，中途读到的就是空列表（本测最初就这样红过）。
+        // Unconfined 让 refreshScope.launch 就地跑到完成，刷新时序完全确定。
+        val fixture = fixture(
+            datasource = datasource,
+            withSession = true,
+            clock = { 1_000L },
+            refreshScope = CoroutineScope(UnconfinedTestDispatcher(testScheduler)),
+        )
+        val query = MediaQuery(serverId)
+
+        // 首读：未命中 → 回源写缓存。
+        assertEquals("Old Progress", assertSuccess(fixture.repository.watchHistory(query)).single().title)
+        assertEquals(1, datasource.watchHistoryCalls)
+
+        // 服务器侧进度已变；再读应**立刻**拿到旧快照（cachedLoad 在发起刷新前已物化 read.value），
+        // 同时无条件后台回源——时钟一动不动也必须回源，这正是「0 不是阈值而是不设新鲜窗口」的含义。
+        datasource.watchHistoryItems = listOf(mediaItem("media-new", "New Progress"))
+        assertEquals("Old Progress", assertSuccess(fixture.repository.watchHistory(query)).single().title)
+        assertEquals(2, datasource.watchHistoryCalls, "时钟未推进也必须回源：maxAgeMs=0 即永远重新校验")
+
+        // 后台刷新已落库：此后 CacheOnly（零网络）就能读到新值——即「刷新完成后更新页面」的数据前提。
+        assertEquals(
+            "New Progress",
+            assertSuccess(
+                fixture.repository.watchHistory(query.copy(cachePolicy = CachePolicy.CacheOnly)),
+            ).single().title,
+        )
+        assertEquals(2, datasource.watchHistoryCalls)
+    }
+
+    @Test
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun watchHistoryBackgroundRefreshAnnouncesItsKindOnTheBus() = runTest {
+        // ADR-0052 Decision 5 + ADR-0041 Amendment：后台刷新成功后必须经总线回传，否则 SWR 只做了前半句
+        // 「先给陈旧数据」，后半句「刷新完成后更新页面」对用户不可见。kind 必须是 WatchHistory
+        // （而非 Browse/Latest），订阅方才能只重读继续观看那一部分。
+        val datasource = CountingMediaDatasource(
+            watchHistoryItems = listOf(mediaItem("media-old", "Old Progress")),
+        )
+        val bus = RecordingDataChangeBus()
+        val fixture = fixture(
+            datasource = datasource,
+            withSession = true,
+            clock = { 1_000L },
+            refreshScope = CoroutineScope(UnconfinedTestDispatcher(testScheduler)),
+            dataChangeBus = bus,
+        )
+        val query = MediaQuery(serverId)
+
+        // 首读是未命中→同步回源，不走 launchBackgroundRefresh，故不该有事件。
+        assertSuccess(fixture.repository.watchHistory(query))
+        assertTrue(bus.recorded.isEmpty(), "未命中的同步回源不该广播刷新事件")
+
+        // 陈旧命中（maxAgeMs=0 ⇒ 恒陈旧）→ 后台刷新 → 成功后广播。
+        assertSuccess(fixture.repository.watchHistory(query))
+
+        val refreshed = bus.recorded.filterIsInstance<DataChangeEvent.CachedContentRefreshed>()
+        assertTrue(
+            refreshed.any { it.serverId == serverId && it.kind == CachedContentKind.WatchHistory },
+            "后台刷新成功应广播 CachedContentRefreshed(WatchHistory)，实际: $refreshed",
+        )
+    }
+
+    @Test
+    fun watchHistoryCacheOnlyMissNeverCallsDatasource() = runTest {
+        // watchHistory 成为缓存端点后，CacheOnly 必须与其余四类一致：未命中即 NotFound、零网络。
+        val datasource = CountingMediaDatasource(
+            watchHistoryItems = listOf(mediaItem("media-1", "Movie")),
+        )
+        val fixture = fixture(datasource = datasource, withSession = true)
+
+        assertIs<DomainError.NotFound>(
+            assertFailure(
+                fixture.repository.watchHistory(MediaQuery(serverId, cachePolicy = CachePolicy.CacheOnly)),
+            ),
+        )
+        assertEquals(0, datasource.watchHistoryCalls)
+    }
+
+    // endregion
 
     @Test
     fun genreRefreshReplacesMembershipAndImageKinds() = runTest {
@@ -791,6 +1011,7 @@ class CachingMediaRepositoryTest {
         // 从而保住 runTest 虚拟时间与既有 ThreadContextElement trace 断言。
         // 生产值是 Dispatchers.IO，由 storageWorkLeavesTheCallerThread 单独钉住。
         storageContext: CoroutineContext = EmptyCoroutineContext,
+        dataChangeBus: DataChangeBus = RealDataChangeBus(),
     ): Fixture {
         val driver = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY)
         YanamixCache.Schema.create(driver)
@@ -803,13 +1024,14 @@ class CachingMediaRepositoryTest {
                 settingsStore = settingsStore,
                 tokenStore = tokenStore,
                 refreshScope = refreshScope,
-                dataChangeBus = RealDataChangeBus(),
+                dataChangeBus = dataChangeBus,
                 clock = clock,
                 cacheMaxAgeMs = cacheMaxAgeMs,
                 logger = logger,
                 storageContext = storageContext,
             ),
             cache = cache,
+            driver = driver,
             datasource = datasource,
             settingsStore = settingsStore,
             tokenStore = tokenStore,
@@ -837,16 +1059,34 @@ class CachingMediaRepositoryTest {
     private data class Fixture(
         val repository: CachingMediaRepository,
         val cache: YanamixCache,
+        // 直接持有 driver：损坏快照测试需要绕过 SQLDelight 类型化 API 写入非法枚举值。
+        val driver: JdbcSqliteDriver,
         val datasource: MediaDatasource,
         val settingsStore: SettingsStore,
         val tokenStore: TokenStore,
     )
+
+    /** 记录总线事件，用于验证后台刷新的回传（ADR-0041 Amendment / ADR-0052 Decision 5）。 */
+    private class RecordingDataChangeBus : DataChangeBus {
+        private val delegate = RealDataChangeBus()
+
+        // 后台刷新协程在真实 Dispatchers.Default 上追加事件，测试体同时读取：用 COW 避免并发修改异常。
+        val recorded = java.util.concurrent.CopyOnWriteArrayList<DataChangeEvent>()
+
+        override val events: SharedFlow<DataChangeEvent> get() = delegate.events
+
+        override fun emit(event: DataChangeEvent) {
+            recorded += event
+            delegate.emit(event)
+        }
+    }
 
     private class CountingMediaDatasource(
         var libraryItems: List<LibrarySummary> = emptyList(),
         var latestItems: List<MediaItem> = emptyList(),
         var browseItems: List<MediaItem> = emptyList(),
         var genreItems: List<Genre> = emptyList(),
+        var watchHistoryItems: List<MediaItem> = emptyList(),
     ) : MediaDatasource {
         override val identity = DatasourceIdentity(DatasourceId("test"), DatasourceKind.MediaServer, "Test")
         override val capabilities = DatasourceCapabilities()
@@ -858,6 +1098,8 @@ class CachingMediaRepositoryTest {
         var browseCalls = 0
             private set
         var genreCalls = 0
+            private set
+        var watchHistoryCalls = 0
             private set
         var collectionCountUserId: String? = null
             private set
@@ -928,6 +1170,14 @@ class CachingMediaRepositoryTest {
         ): DatasourceResult<PagedResult<MediaItem>> {
             browseCalls += 1
             return DatasourceResult.Success(PagedResult(browseItems))
+        }
+
+        override suspend fun watchHistory(
+            session: DatasourceAuthSession,
+            query: MediaQuery,
+        ): DatasourceResult<PagedResult<MediaItem>> {
+            watchHistoryCalls += 1
+            return DatasourceResult.Success(PagedResult(watchHistoryItems))
         }
 
         override suspend fun genres(

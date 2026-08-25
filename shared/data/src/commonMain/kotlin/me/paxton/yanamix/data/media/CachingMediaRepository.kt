@@ -147,12 +147,25 @@ class CachingMediaRepository(
         )
     }
 
+    /**
+     * 继续观看（ADR-0052）。**缓存 + 永远重新校验**：`maxAgeMs = 0` 使命中即返回本地快照、
+     * 同时无条件启动后台刷新，刷新成功经 `CachedContentRefreshed` 把服务器真值送回 UI。
+     *
+     * 为什么不用 12h TTL：现有 SWR 在**新鲜命中时根本不刷新**，那会让「已在别处看过」的进度
+     * 最长 12 小时不更正——正是 ADR-0041 当初把本端点列为实时端点所要避免的。
+     * TTL=0 把陈旧窗口压到一次网络往返，且**不引入任何可调时间常数**。
+     */
     override suspend fun watchHistory(query: MediaQuery): DomainResult<List<MediaItem>> = withStorageErrorMapping {
-        val session = readSession(query.serverId) ?: return@withStorageErrorMapping unauthorized(query.serverId)
-        when (val result = datasource.watchHistory(session, query)) {
-            is DatasourceResult.Success -> DomainResult.Success(result.value.items)
-            is DatasourceResult.Failure -> DomainResult.Failure(result.error.toDomainError())
-        }
+        cachedLoad(
+            operation = "获取继续观看",
+            kind = CachedContentKind.WatchHistory,
+            serverId = query.serverId,
+            cachePolicy = query.cachePolicy,
+            cacheKey = { scope -> query.watchHistoryCacheKey(scope) },
+            readCached = { scope, key -> readCachedItems(scope, key) },
+            refresh = { key -> refreshWatchHistory(query, key) },
+            maxAgeMs = 0L,
+        )
     }
 
     override suspend fun browse(query: MediaQuery): DomainResult<List<MediaItem>> = withStorageErrorMapping {
@@ -343,6 +356,13 @@ class CachingMediaRepository(
         cacheKey: (CacheScope) -> String,
         readCached: (CacheScope, String) -> CacheRead<T>,
         refresh: suspend (String) -> DomainResult<T>,
+        /**
+         * 该端点的新鲜窗口。缺省沿用类级 [cacheMaxAgeMs]（12h）。
+         * 观看历史传 **0**：见 ADR-0052 §4——它不是阈值，而是「不设新鲜窗口」，
+         * 使 [isStale] 恒为真 ⇒ 立刻返回缓存 + **无条件**后台刷新 + 刷新成功经
+         * `CachedContentRefreshed` 回传，即「先显示本地已有内容，刷新完成后更新页面」。
+         */
+        maxAgeMs: Long = cacheMaxAgeMs,
     ): DomainResult<T> = withNewTrace {
         val scope = readCacheScope(serverId) ?: return@withNewTrace unauthorized(serverId)
         val key = cacheKey(scope)
@@ -352,7 +372,7 @@ class CachingMediaRepository(
         }
         when (val read = readCached(scope, key)) {
             is CacheRead.Hit -> {
-                val stale = cachePolicy != CachePolicy.CacheOnly && isStale(scope, key)
+                val stale = cachePolicy != CachePolicy.CacheOnly && isStale(scope, key, maxAgeMs)
                 if (stale) {
                     launchBackgroundRefresh(operation, kind, serverId, key) { refresh(key) }
                 }
@@ -496,10 +516,11 @@ class CachingMediaRepository(
 
     // --- Cache read helpers ---
 
-    private fun isStale(scope: CacheScope, cacheKey: String): Boolean {
+    private fun isStale(scope: CacheScope, cacheKey: String, maxAgeMs: Long): Boolean {
         val metadata = cache.cacheMetadataQueries.selectByKey(cacheKey, scope.serverId.value, scope.userId.value).executeAsOneOrNull()
             ?: return true
-        return (clock() - metadata.last_refresh_epoch_ms) > cacheMaxAgeMs
+        // maxAgeMs == 0 时恒为真（同一毫秒内重复读也当作陈旧），即「永远重新校验」。
+        return (clock() - metadata.last_refresh_epoch_ms) >= maxAgeMs || maxAgeMs == 0L
     }
 
     private fun readCachedLibraries(scope: CacheScope, cacheKey: String): CacheRead<List<LibrarySummary>> {
@@ -525,12 +546,14 @@ class CachingMediaRepository(
         val allImages = cache.cachedMediaImageQueries.selectByMediaIds(scope.serverId.value, scope.userId.value, mediaIds).executeAsList()
         val imagesByMedia = allImages.groupBy { it.media_id }
         val itemsById = items.associateBy { it.media_id }
-        return CacheRead.Hit(
-            refs.map { ref ->
-                val item = itemsById.getValue(ref.media_id)
-                item.toDomain(imagesByMedia[ref.media_id].orEmpty())
-            },
-        )
+        val mapped = refs.map { ref ->
+            val item = itemsById.getValue(ref.media_id)
+            // null = 该行 watched_status 非空却无法解析（ADR-0052 §2）。整份快照作废，
+            // 不返回部分成功、也不把损坏值默认成 Unwatched。
+            item.toDomain(imagesByMedia[ref.media_id].orEmpty())
+                ?: return CacheRead.Corrupt("Cached item ${ref.media_id} has an unparseable watched_status.")
+        }
+        return CacheRead.Hit(mapped)
     }
 
     private fun readCachedGenres(scope: CacheScope, query: GenreQuery, cacheKey: String): CacheRead<List<Genre>> {
@@ -594,6 +617,17 @@ class CachingMediaRepository(
     private suspend fun refreshBrowse(query: MediaQuery, cacheKey: String): DomainResult<List<MediaItem>> {
         val session = readSession(query.serverId) ?: return unauthorized(query.serverId)
         return when (val result = datasource.browse(session, query)) {
+            is DatasourceResult.Success -> {
+                writeCachedItems(CacheScope(query.serverId, session.user.id), cacheKey, result.value.items)
+                DomainResult.Success(result.value.items)
+            }
+            is DatasourceResult.Failure -> DomainResult.Failure(result.error.toDomainError())
+        }
+    }
+
+    private suspend fun refreshWatchHistory(query: MediaQuery, cacheKey: String): DomainResult<List<MediaItem>> {
+        val session = readSession(query.serverId) ?: return unauthorized(query.serverId)
+        return when (val result = datasource.watchHistory(session, query)) {
             is DatasourceResult.Success -> {
                 writeCachedItems(CacheScope(query.serverId, session.user.id), cacheKey, result.value.items)
                 DomainResult.Success(result.value.items)
@@ -685,6 +719,11 @@ class CachingMediaRepository(
                     genres = encodeCachedStringList(item.genres),
                     content_rating = item.contentRating?.takeIf { it.isNotBlank() },
                     tags = encodeCachedStringList(item.tags),
+                    // 观看态（ADR-0052）：四列同时为 null 即「无观看记录」，读回时据此还原 watchedState == null。
+                    watched_status = item.watchedState?.status?.name,
+                    playback_position_ms = item.watchedState?.position?.position?.inWholeMilliseconds,
+                    playback_duration_ms = item.watchedState?.position?.duration?.inWholeMilliseconds,
+                    last_played_epoch_ms = item.watchedState?.lastPlayedDate?.toEpochMilliseconds(),
                     cached_at_epoch_ms = now,
                 )
                 item.images.forEach { image ->
@@ -782,7 +821,7 @@ class CachingMediaRepository(
         // v9：CachedMediaItem 新增 genres/content_rating/tags 列并参与读写；v8 行无流派/分级/标签，递增失效。
         // v10：图片改双 URL（服务端缩略图 url + 原图 full_size_url，见 ADR-0030/0045）；v9 行只存无尺寸原图 url，
         //   命中会让约束卡片继续拉原图客户端降采样发糊，故递增使旧行失效后按新策略重拉。
-        append("latest:v10:").append(scope.serverId.value).append(":").append(scope.userId.value)
+        append("latest:v11:").append(scope.serverId.value).append(":").append(scope.userId.value)
         append(":").append(libraryId?.value.orEmpty())
         append(":").append(genreId?.value.orEmpty())
         append(":").append(mediaTypes.map { it.name }.sorted().joinToString(","))
@@ -797,6 +836,20 @@ class CachingMediaRepository(
     private fun GenreQuery.genresCacheKey(scope: CacheScope): String =
         "genres:v2:${scope.serverId.value}:${scope.userId.value}:${libraryId.value}"
 
+    /**
+     * 继续观看的快照键（ADR-0052）。维度取该端点实际接受的全部查询参数，与 browse 同口径：
+     * 媒体库页传 `mediaTypes={Movie,Episode}` 无 libraryId；分区浏览页传 libraryId + recursive。
+     * v1 为首版。
+     */
+    private fun MediaQuery.watchHistoryCacheKey(scope: CacheScope): String = buildString {
+        append("watchHistory:v1:").append(scope.serverId.value).append(":").append(scope.userId.value)
+        append(":").append(libraryId?.value.orEmpty())
+        append(":").append(mediaTypes.map { it.name }.sorted().joinToString(","))
+        append(":").append(recursive?.toString().orEmpty())
+        append(":").append(page.offset)
+        append(":").append(page.limit?.toString().orEmpty())
+    }
+
     private fun MediaQuery.browseCacheKey(scope: CacheScope): String = buildString {
         // v2：ADR-0040 v1.1 缓存表新增 episode_count / community_rating 列，且 browse Fields 在
         //   ADR-0040 v1.0 已补 CommunityRating；v1 缓存行既无该列数据、表中也无新列，递增使其失效，
@@ -810,9 +863,12 @@ class CachingMediaRepository(
         // v5：保留历史 key（社区评分/集数角标稳定后的基线）。
         // v6：CachedMediaItem 新增 genres/content_rating/tags 列并参与读写；browse Fields 补 OfficialRating；
         //   v5 缓存行流派/分级/标签恒空（推荐信息行与亲和度推算依赖它们），故递增使其失效后重拉。
+        // v8：ADR-0052 缓存条目补齐观看态四列（watched_status / playback_position_ms /
+        //   playback_duration_ms / last_played_epoch_ms）；v7 行读回时 watchedState 恒为 null，
+        //   使「播放状态」筛选把所有条目判为未观看，故递增使其失效后重拉。
         // v7：图片改双 URL（服务端缩略图 url + 原图 full_size_url，见 ADR-0030/0045）；v6 行只存无尺寸原图 url，
         //   命中会让约束卡片继续拉原图客户端降采样发糊，故递增使旧行失效后按新策略重拉。
-        append("browse:v7:").append(scope.serverId.value).append(":").append(scope.userId.value)
+        append("browse:v8:").append(scope.serverId.value).append(":").append(scope.userId.value)
         append(":").append(libraryId?.value.orEmpty())
         append(":").append(genreId?.value.orEmpty())
         append(":").append(mediaTypes.map { it.name }.sorted().joinToString(","))

@@ -65,12 +65,18 @@ sealed interface DataChangeEvent {
     ) : DataChangeEvent
 }
 
-/** 走 12h TTL + SWR 的四类缓存端点（见 `.trellis/spec/backend/network-retry-cache-governance.md` §3）。 */
+/** 走 SWR 的缓存端点分类（见 `.trellis/spec/backend/network-retry-cache-governance.md` §3）。 */
 enum class CachedContentKind {
     Libraries,
     Latest,
     Browse,
     Genres,
+
+    /**
+     * 继续观看（ADR-0052）。与其余四类不同，它的新鲜窗口是 **0**（永远重新校验）——
+     * 命中即返回本地快照、同时无条件后台刷新，故这一类事件在每次读取后都会到来一次。
+     */
+    WatchHistory,
 }
 
 /**

@@ -226,7 +226,7 @@ metadata 缺失即视为 stale（`:456`）。后台刷新按 cacheKey 用 `Mutex
 |---|---|---|
 | 全部 / 合集 / 文件夹 | `browse()` | ✅ 12h SWR |
 | 类型 | `genres()` | ✅ 12h SWR |
-| 继续播放 | `watchHistory()` | ❌ |
+| 继续播放 | `watchHistory()` | ✅ **自 ADR-0052 起**：缓存 + TTL=0（永远重新校验）。本表原值 ❌ 已过时，见 §八之五 |
 | 收藏 | `favorites()` | ❌ |
 | 标签 | `tags()` | ❌ |
 
@@ -405,7 +405,7 @@ override suspend fun resolve(ref: MediaRef): DomainResult<MediaRef> =
 | ① | 详情页 `resolveInitialTarget` 复用手里的 `detail`，去掉冗余的第二次 `details()` | 小变更 | **✅ 已落地**（见 §八之二） |
 | ② | 数据层缓存读路径切 `Dispatchers.IO` | 中变更（跨层线程契约） | **✅ 已落地，ADR-0051**；真机 A/B **已实测确认 C1 −9～−12ms** |
 | ③ | ~~媒体库页 `load()` 解串 + 分区页 browse 参数与根页对齐~~ | 中变更 | **⚠️ 范围已更正**：「缓存键对齐」这一半**作废**（见 §八之三）；成立的那一半并入 ④ Phase 2 |
-| ④ | **首屏 cache-first**：落地 ADR-0045 §2 欠账的 `Hit(value, freshness)`，让 UiState 表达「有缓存内容 + 后台刷新中」 | **大变更**（跨 4+ feature 模块的 UiState 模型 + 仓库返回契约） | **Option 1 已落地并经用户真机验收通过**（媒体库页 + 分区浏览页 + 下钻列表）。见 §八之四 |
+| ④ | **首屏 cache-first**：落地 ADR-0045 §2 欠账的 `Hit(value, freshness)`，让 UiState 表达「有缓存内容 + 后台刷新中」 | **大变更**（跨 4+ feature 模块的 UiState 模型 + 仓库返回契约） | **Option 1 已落地并经用户真机验收通过**（媒体库页 + 分区浏览页 + 下钻列表）。见 §八之四。**媒体库页冷启动**这条尾巴由 ADR-0052 补完，见 §八之五 |
 
 **④ 是唯一真正解决主诉那句「先显示本地已有内容，刷新完成后更新页面」的一项**；①② 已独立落地。
 
@@ -487,11 +487,54 @@ override suspend fun resolve(ref: MediaRef): DomainResult<MediaRef> =
 
 | 页面 / 场景 | 状态 |
 |---|---|
-| 媒体库页 · 冷启动 / 切服务器 / 重登 | **仍显加载态**——`load()` 第一个 await 仍是不缓存的 `watchHistory`（③ 折入项，未做） |
-| 媒体库页 · 任一步失败 | **仍整页 `Error`**、丢掉已命中缓存的分区（同上） |
+| 媒体库页 · 冷启动 / 切服务器 / 重登 | **已修**，见 §八之五（ADR-0052） |
+| 媒体库页 · 任一步失败 | **范围已收窄**：命中缓存时后台刷新失败走 `launchBackgroundRefresh`、**不触发 `fail()`**；仅「缓存未命中的那一步 + 网络也失败」才整页 `Error` 并丢掉已读到的其它分区 ⇒ 只在首次安装 / 缓存键升级失效 / 新增库等无缓存场景出现。要修需 UiState 表达「部分内容」形态（④ Phase 2） |
 | 媒体详情页 | **完全未动**（Decision 1 明确排除：`details` 是实时端点、本地无缓存） |
 | 分区浏览页 · 首次进入某个库 | **仍必然 MISS + 真联网**（§八之三 缓存键错配，手段另议） |
-| 分区浏览页 · 继续播放 / 收藏 / 标签页签 | 仍每次联网（实时端点，§4.2） |
+| 分区浏览页 · 收藏 / 标签页签 | 仍每次联网（实时端点，§4.2）。**继续播放页签已改**为缓存端点，见 §八之五 |
+
+### 八之五、① 媒体库页冷启动 cache-first 落地（2026-08-25，ADR-0052）
+
+**决策依据**：`docs/adr/0052-watch-history-cache-and-watched-state-columns.md`。
+它推翻了 ADR-0041「观看历史属实时端点」中**仅关于观看历史**的那一句（收藏 / 详情 / 搜索不变）。
+
+**为什么不能只挪继续观看行**：`watchHistory` 下游挂着一条链——
+`watchHistory → resolveAttribution → buildRecommendationDraft → 推荐轮播/hero → coverSeed → 场景主题种子`。
+推荐池的构成**取决于有没有继续观看数据**，先按「无继续观看」算一遍再重算 ⇒ 轮播跳变 ⇒ hero 换图 ⇒
+`coverSeed` 变 ⇒ **480ms 全色板动画起跑**，正是本分支耗时最久才结案的缺陷 B-2 一族。
+⇒ 放弃「分片渲染」，改为**让整条链的输入同时可得**。
+
+**改动**：
+
+| 层 | 改动 |
+|---|---|
+| schema | `CachedMediaItem` 补 4 个可空列承载 `WatchedState`；沿用既有手写维护（`PRAGMA table_info` 探列 + `ALTER TABLE ADD COLUMN`），仅补列不删表 |
+| mapper | `toDomain` 改为**可空返回**：`watched_status` 非空但无法解析 ⇒ `CacheRead.Corrupt`，**不得默认成 `Unwatched`** |
+| 缓存键 | `browse` v7→**v8**、`latest` v10→**v11**（旧行无观看态数据，命中会让筛选继续错判） |
+| 仓储 | `watchHistory` 接 `cachedLoad`，`maxAgeMs = **0**`（永远重新校验，不是 12h TTL）；新增 `CachedContentKind.WatchHistory` |
+| feature | 媒体库页 / 分区浏览页继续播放页签订阅该 kind，收到即 `CacheOnly` 静默重读 |
+
+**顺带修掉一个现存缺陷**：`CacheMappers` 此前无条件写 `watchedState = null`，导致分区浏览页
+「播放状态」筛选**只有首次（走网络）正确**，此后 12h 内命中缓存则所有条目都判为未观看
+（筛「已观看」空列表、筛「未观看」全都在），静默错误、不抛异常。
+
+**为什么 TTL 取 0 而不是 12h**：现有 SWR 在**新鲜命中时根本不发起刷新**。给 watchHistory 配 12h TTL
+会让「在别的设备上看了十分钟」在这一端最长 12 小时不更正且完全不回源——那正是 ADR-0041 当初把它
+列为实时端点所要避免的。**0 不是阈值**，是「不设新鲜窗口」，不引入任何可调时间常数
+（AGENTS.md「禁止无依据的时间阈值」）。
+
+**同批补齐的欠账**：`LibraryStateHolder` 此前有 4 个各自 `scope.launch` 的加载入口而**无请求归属**
+（`.trellis/spec/frontend/request-ownership.md` §2 要求的 `loadJob` / `loadGeneration` 零命中）。
+本轮补上：新意图自增代号并取消上一个主加载 job，`load` 把代号透传到每个提交点；
+静默缓存重读与脏观看历史重读**不自增代号但校验代号**，被取代时不提交、且**不清脏**。
+
+**验证**：见 ADR-0052 §Verification（8 项数据/迁移测试 + 筛选回归 2 例 + 请求归属 4 例，
+每处 generation 校验均经红检确认被钉住；`verifySqlDelightMigration` 与 Android/Desktop 编译通过）。
+**真机验收已通过（2026-08-25，用户人工测试确认）**。
+
+⇒ **本调研报告的主诉至此结案**：「先显示本地已有内容，再在刷新完成后更新页面」在媒体库页 /
+分区浏览页 / 下钻列表页三处均已成立。剩余项（媒体库页失败语义、媒体详情页、首次进库必 MISS）
+均已登记 `docs/stage-follow-ups.md`，不属本轮范围。
 
 
 ## 九、已排除 / 不适用（勿再回头查）
