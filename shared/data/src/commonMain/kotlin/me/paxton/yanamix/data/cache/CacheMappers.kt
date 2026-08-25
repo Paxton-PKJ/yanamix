@@ -28,10 +28,16 @@ internal fun CachedLibrary.toDomain(images: List<CachedMediaImage>): LibrarySumm
 )
 
 /**
- * 缓存行 → 领域条目。**返回可空**：`watched_status` 非空但无法解析时返回 `null`，由调用方
- * （`readCachedItems`）把整份快照判为 [CacheRead.Corrupt]。不得默认成 `Unwatched`——
- * 那会让「播放状态」筛选与继续观看进度静默给出错误结果
- * （`.trellis/spec/backend/network-retry-cache-governance.md` §3 明禁 default-to-false）。
+ * 缓存行 → 领域条目。**返回可空**，两种情况判该行损坏，由调用方
+ * （`readCachedItems` / `readCachedMediaSummary`）把整份读判为 [CacheRead.Corrupt]：
+ *
+ * 1. `watched_status` 非空但无法解析。不得默认成 `Unwatched`——那会让「播放状态」筛选与继续观看
+ *    进度静默给出错误结果（`.trellis/spec/backend/network-retry-cache-governance.md` §3 明禁
+ *    default-to-false）。
+ * 2. `is_favorite` 为 NULL（ADR-0053）。收藏是 Boolean、没有「无记录」态，所以 NULL 只能表示
+ *    「本行写于该列存在之前」。默认成 false 会让详情页摘要态的收藏按钮直接显示一个错值，
+ *    且这一位是**条目级读**（按 media_id 直取、绕过查询快照）唯一能拿到的收藏来源，
+ *    递增缓存键管不到那种行 ⇒ 防线必须落在这里。
  */
 internal fun CachedMediaItem.toDomain(images: List<CachedMediaImage>): MediaItem? {
     // 四列全为 null ⇔ 无观看记录。只要 watched_status 有值就必须解析成功，否则该行损坏。
@@ -50,6 +56,7 @@ internal fun CachedMediaItem.toDomain(images: List<CachedMediaImage>): MediaItem
             lastPlayedDate = last_played_epoch_ms?.let { Instant.fromEpochMilliseconds(it) },
         )
     }
+    val favorite = is_favorite ?: return null
     return MediaItem(
         ref = MediaRef(ServerId(server_id), MediaId(media_id)),
         title = title,
@@ -66,6 +73,7 @@ internal fun CachedMediaItem.toDomain(images: List<CachedMediaImage>): MediaItem
         tags = decodeCachedStringList(tags),
         episodeCount = episode_count?.toInt(),
         communityRating = community_rating,
+        isFavorite = favorite != 0L,
     )
 }
 

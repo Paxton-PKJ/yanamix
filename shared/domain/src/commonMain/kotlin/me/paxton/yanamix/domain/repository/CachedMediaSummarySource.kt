@@ -1,0 +1,25 @@
+package me.paxton.yanamix.domain.repository
+
+import me.paxton.yanamix.domain.error.DomainResult
+import me.paxton.yanamix.domain.id.MediaRef
+import me.paxton.yanamix.domain.media.MediaItem
+
+/**
+ * 条目级本地缓存读（ADR-0053）。按 [MediaRef] 直取单条已缓存摘要，**零网络**：
+ * 命中返回缓存里的 [MediaItem]；无缓存或该行损坏返回
+ * [me.paxton.yanamix.domain.error.DomainError.NotFound]，不回源、不伪造。
+ *
+ * 与 [MediaRepository] 的列表端点不同，这里**不经查询快照键**，而是按
+ * `(serverId, userId, mediaId)` 主键直取。因此它能服务「上一页刚看过这个条目、现在要进它的详情页」
+ * 这一场景：条目行是列表快照写下的，命中率随用户已浏览过的内容而来。
+ *
+ * 行的生命周期仍由列表快照拥有（ADR-0045 §3 的 reference-safe cleanup 不变）——不再被任何查询快照
+ * 引用的行会被清掉，此时本接口返回 NotFound，调用方照原样退回自己的加载态。**这不是兜底降级，
+ * 而是「本地确实没有」的真实答复。**
+ *
+ * 单独成窄接口而不加进 [MediaRepository]：只有带 SQL 缓存的实现才有可返回的东西，
+ * 逼非缓存实现各写一个 NotFound 只会制造噪音。
+ */
+interface CachedMediaSummarySource {
+    suspend fun cachedSummary(ref: MediaRef): DomainResult<MediaItem>
+}

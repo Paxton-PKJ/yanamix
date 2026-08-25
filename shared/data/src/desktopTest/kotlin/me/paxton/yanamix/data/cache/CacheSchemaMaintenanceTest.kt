@@ -96,6 +96,8 @@ class CacheSchemaMaintenanceTest {
         watchedColumns.forEach { column ->
             assertTrue(driver.hasColumn("CachedMediaItem", column), "$column must be added in place")
         }
+        // v7 fixture 同样缺 is_favorite（ADR-0053）：一次维护要把两批列都补齐。
+        assertTrue(driver.hasColumn("CachedMediaItem", favoriteColumn), "$favoriteColumn must be added in place")
         // 关键：仅 ADD COLUMN，旧行必须原样保留（ADR-0052 Decision 1「不删表、不迁移业务值」）。
         assertEquals(1L, driver.rowCount("CachedMediaItem"), "补列不得丢弃已缓存的行")
         assertEquals("Kept Movie", driver.singleString("SELECT title FROM CachedMediaItem"))
@@ -119,6 +121,71 @@ class CacheSchemaMaintenanceTest {
         watchedColumns.forEach { column ->
             assertTrue(driver.hasColumn("CachedMediaItem", column))
         }
+        assertTrue(driver.hasColumn("CachedMediaItem", favoriteColumn))
+    }
+
+    /**
+     * ADR-0053 Decision 1：v8 时期（已有观看态四列）安装的库缺 `is_favorite`，必须就地补列且不丢行。
+     *
+     * 为什么必须单独钉住：`ensureUserScopedCacheTables` 只在缺 user_id / cache_key 时整体重建表，
+     * 这种库走不到重建分支；而**递增缓存键也管不到它**——条目级读（cachedSummary）按 media_id 直取、
+     * 绕过查询快照。补出的列对旧行必须是 NULL，因为 NULL 就是「本行早于该列」的唯一标记，
+     * CacheMappers 据此判该行损坏并回源重建，而不是把收藏态默认成 false 在按钮上显示错值。
+     */
+    @Test
+    fun userScopedCacheMissingFavoriteColumnIsMigratedInPlaceWithoutLosingRows() {
+        val driver = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY)
+        // 先建全套表（留全其余表，避免走进整体重建分支），再把 CachedMediaItem 换成
+        // 「有观看态四列、缺 is_favorite」的 v8 版本。
+        YanamixCache.Schema.create(driver)
+        driver.executeSql("DROP TABLE CachedMediaItem")
+        driver.executeSql(
+            """
+                CREATE TABLE CachedMediaItem (
+                    server_id TEXT NOT NULL,
+                    user_id TEXT NOT NULL,
+                    media_id TEXT NOT NULL,
+                    title TEXT NOT NULL,
+                    type TEXT NOT NULL,
+                    library_id TEXT,
+                    overview TEXT,
+                    runtime_ms INTEGER,
+                    production_year INTEGER,
+                    production_end_year INTEGER,
+                    episode_count INTEGER,
+                    community_rating REAL,
+                    genres TEXT,
+                    content_rating TEXT,
+                    tags TEXT,
+                    watched_status TEXT,
+                    playback_position_ms INTEGER,
+                    playback_duration_ms INTEGER,
+                    last_played_epoch_ms INTEGER,
+                    cached_at_epoch_ms INTEGER NOT NULL,
+                    PRIMARY KEY (server_id, user_id, media_id)
+                )
+            """.trimIndent(),
+        )
+        driver.executeSql(
+            "INSERT INTO CachedMediaItem (server_id, user_id, media_id, title, type, watched_status, cached_at_epoch_ms) " +
+                "VALUES ('server-1', 'user-1', 'media-1', 'Kept Movie', 'Movie', 'Watched', 1)",
+        )
+        watchedColumns.forEach { column ->
+            assertTrue(driver.hasColumn("CachedMediaItem", column), "前置条件：v8 schema 应已有 $column")
+        }
+        assertFalse(driver.hasColumn("CachedMediaItem", favoriteColumn), "前置条件：v8 schema 不该有 $favoriteColumn")
+
+        driver.ensureCacheSchemaMaintenance()
+
+        assertTrue(driver.hasColumn("CachedMediaItem", favoriteColumn), "$favoriteColumn must be added in place")
+        assertEquals(1L, driver.rowCount("CachedMediaItem"), "补列不得丢弃已缓存的行")
+        assertEquals("Kept Movie", driver.singleString("SELECT title FROM CachedMediaItem"))
+        assertEquals("Watched", driver.singleString("SELECT watched_status FROM CachedMediaItem"), "既有列的值必须原样保留")
+        assertEquals(
+            1L,
+            driver.rowCount("CachedMediaItem WHERE is_favorite IS NULL"),
+            "旧行的 is_favorite 必须是 NULL（即「本行早于该列」），不得被默认成 0",
+        )
     }
 
     private fun SqlDriver.singleString(sql: String): String? = executeQuery(
@@ -179,5 +246,8 @@ class CacheSchemaMaintenanceTest {
             "playback_duration_ms",
             "last_played_epoch_ms",
         )
+
+        /** ADR-0053 Decision 1 补的一列。 */
+        const val favoriteColumn = "is_favorite"
     }
 }

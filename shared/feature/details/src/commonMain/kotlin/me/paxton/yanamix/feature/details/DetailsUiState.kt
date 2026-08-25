@@ -64,6 +64,12 @@ sealed interface DetailsUiState {
          * 刷新完成（成功替换内容或失败保留旧内容）后回落为 false。
          */
         val isRefreshing: Boolean = false,
+        /**
+         * 本条内容的来源（ADR-0053）。[DetailProvenance.CachedSummary] = 首屏由本地缓存的条目摘要
+         * 画出，季 / 集 / 演职人员 / 章节 / 外部链接为空**只表示尚未可得**，UI 不得据此渲染「暂无 XX」；
+         * 服务器详情到达后原子替换为 [DetailProvenance.Server]。
+         */
+        val provenance: DetailProvenance = DetailProvenance.Server,
     ) : DetailsUiState {
         val seasons: List<SeasonSummary> get() = detail.seasons
 
@@ -148,6 +154,12 @@ data class PlaybackButtonState(
     val text: String = "播放",
     val progressFraction: Float? = null,
     val enabled: Boolean = false,
+    /**
+     * 播放目标仍在解析中（ADR-0053）。摘要态的剧集页只有条目自身、还没有集列表，无从得知续播哪一集。
+     * 此时按钮渲染进行中指示而**不渲染 [text]**——把它显示成「暂无可播放剧集」是一句假话，
+     * 而借用「播放」又会让用户点到一个还没有目标的按钮。
+     */
+    val resolving: Boolean = false,
 )
 
 enum class TrackPreviewState {

@@ -21,6 +21,11 @@ CREATE TABLE CachedMediaItem (
     playback_position_ms INTEGER,
     playback_duration_ms INTEGER,
     last_played_epoch_ms INTEGER,
+    -- 收藏态（ADR-0053）：0/1。可空**只表示「本行写于该列存在之前」**——收藏是 Boolean，没有
+    -- 「无记录」这一态，所以 NULL 不是合法业务值，读到即判该行损坏（CacheMappers.toDomain 返回 null）。
+    -- 不能只靠递增缓存键使旧行失效：条目级读（cachedMediaSummary）按 media_id 直取、绕过查询快照，
+    -- 键递增管不到那种行。
+    is_favorite INTEGER,
     cached_at_epoch_ms INTEGER NOT NULL,
     PRIMARY KEY (server_id, user_id, media_id)
 );
@@ -34,8 +39,9 @@ INSERT OR REPLACE INTO CachedMediaItem (
     runtime_ms, production_year, production_end_year, episode_count, community_rating,
     genres, content_rating, tags,
     watched_status, playback_position_ms, playback_duration_ms, last_played_epoch_ms,
+    is_favorite,
     cached_at_epoch_ms
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
 
 deleteUnreferencedByScope:
 -- IDs are NOT NULL. Materializing the scope's owner set avoids a correlated full scan per candidate row.

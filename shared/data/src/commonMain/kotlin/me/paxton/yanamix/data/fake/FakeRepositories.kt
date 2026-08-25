@@ -50,6 +50,7 @@ import me.paxton.yanamix.domain.playback.PlaybackPosition
 import me.paxton.yanamix.domain.playback.UserTrackSelection
 import me.paxton.yanamix.domain.playback.WatchStatus
 import me.paxton.yanamix.domain.playback.WatchedState
+import me.paxton.yanamix.domain.repository.CachedMediaSummarySource
 import me.paxton.yanamix.domain.repository.LibraryCategoryPreferenceRepository
 import me.paxton.yanamix.domain.repository.MediaRepository
 import me.paxton.yanamix.domain.repository.PlaybackHistoryRepository
@@ -604,7 +605,14 @@ class FakeIconPackRepository : me.paxton.yanamix.domain.repository.IconPackRepos
 
 class FakeMediaRepository(
     var scenario: FakeDataScenario = FakeDataScenario.Normal,
-) : MediaRepository {
+) : MediaRepository, CachedMediaSummarySource {
+
+    /**
+     * fake 环境背后没有 SQL 缓存，故条目级摘要读永远「本地没有」（ADR-0053）。
+     * 这不是降级兜底——它是真实答复，详情页据此照旧走自己的加载态。
+     */
+    override suspend fun cachedSummary(ref: MediaRef): DomainResult<MediaItem> =
+        DomainResult.Failure(DomainError.NotFound("Fake repository has no local item cache"))
 
     override suspend fun libraries(query: LibraryQuery): DomainResult<List<LibrarySummary>> =
         when (scenario) {

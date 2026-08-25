@@ -51,6 +51,7 @@ import me.paxton.yanamix.domain.media.SearchResult
 import me.paxton.yanamix.domain.media.SearchSuggestion
 import me.paxton.yanamix.domain.media.SearchSuggestionQuery
 import me.paxton.yanamix.domain.repository.CachedContentKind
+import me.paxton.yanamix.domain.repository.CachedMediaSummarySource
 import me.paxton.yanamix.domain.repository.DataChangeBus
 import me.paxton.yanamix.domain.repository.DataChangeEvent
 import me.paxton.yanamix.domain.repository.MediaRepository
@@ -87,7 +88,7 @@ class CachingMediaRepository(
      * 使测试可传 [EmptyCoroutineContext] 停留在调用方调度器上——那与「本参数不存在」严格等价。
      */
     private val storageContext: CoroutineContext = Dispatchers.IO,
-) : MediaRepository {
+) : MediaRepository, CachedMediaSummarySource {
     private val backgroundRefreshMutex = Mutex()
     private val backgroundRefreshKeys = mutableSetOf<String>()
 
@@ -262,6 +263,52 @@ class CachingMediaRepository(
         when (val result = datasource.details(session, ref)) {
             is DatasourceResult.Success -> DomainResult.Success(result.value)
             is DatasourceResult.Failure -> DomainResult.Failure(result.error.toDomainError())
+        }
+    }
+
+    /**
+     * 条目级零网络缓存读（ADR-0053）。详情页首屏用它先画本地已有内容，随后 [details] 的服务器
+     * 真值到达后原子替换。
+     *
+     * 与列表端点的三点不同：
+     * - **不经查询快照键**：按 `(serverId, userId, mediaId)` 主键直取，故命中率来自「用户已浏览过的
+     *   内容」而不是「这个查询是否缓存过」。
+     * - **不回源、不后台刷新**：刷新由调用方自己的 [details] 承担，此处不需要第二条网络路径。
+     * - **行损坏即 NotFound**：不返回部分字段（`.trellis/spec/backend/network-retry-cache-governance.md`
+     *   §4 的 CacheOnly 行）。
+     */
+    override suspend fun cachedSummary(ref: MediaRef): DomainResult<MediaItem> = withStorageErrorMapping {
+        withNewTrace {
+            val scope = readCacheScope(ref.serverId)
+                ?: return@withNewTrace unauthorized<MediaItem>(ref.serverId)
+            when (val read = readCachedMediaSummary(scope, ref)) {
+                is CacheRead.Hit -> {
+                    logCacheResult(
+                        operation = cachedSummaryOperation,
+                        serverId = ref.serverId,
+                        cacheResult = LogContext.CACHE_RESULT_HIT_FRESH,
+                    )
+                    DomainResult.Success(read.value)
+                }
+                // 未命中与损坏对调用方是同一个显式失败（零网络）；差别只在日志能说清是哪一种。
+                is CacheRead.Corrupt -> {
+                    logCacheResult(
+                        operation = cachedSummaryOperation,
+                        serverId = ref.serverId,
+                        cacheResult = LogContext.CACHE_RESULT_MISS,
+                        corruptReason = read.reason,
+                    )
+                    cacheOnlyMiss()
+                }
+                CacheRead.Miss -> {
+                    logCacheResult(
+                        operation = cachedSummaryOperation,
+                        serverId = ref.serverId,
+                        cacheResult = LogContext.CACHE_RESULT_MISS,
+                    )
+                    cacheOnlyMiss()
+                }
+            }
         }
     }
 
@@ -548,12 +595,36 @@ class CachingMediaRepository(
         val itemsById = items.associateBy { it.media_id }
         val mapped = refs.map { ref ->
             val item = itemsById.getValue(ref.media_id)
-            // null = 该行 watched_status 非空却无法解析（ADR-0052 §2）。整份快照作废，
-            // 不返回部分成功、也不把损坏值默认成 Unwatched。
+            // null = 该行有不可接受的值：watched_status 非空却无法解析（ADR-0052 §2），或 is_favorite
+            // 为 NULL（ADR-0053，即本行写于该列存在之前）。整份快照作废，不返回部分成功、
+            // 也不把损坏值默认成 Unwatched / false。
             item.toDomain(imagesByMedia[ref.media_id].orEmpty())
-                ?: return CacheRead.Corrupt("Cached item ${ref.media_id} has an unparseable watched_status.")
+                ?: return CacheRead.Corrupt(
+                    "Cached item ${ref.media_id} has an unparseable watched_status or a pre-migration null is_favorite.",
+                )
         }
         return CacheRead.Hit(mapped)
+    }
+
+    /**
+     * 按主键直取单条缓存摘要（ADR-0053）。行不存在 ⇒ [CacheRead.Miss]；行存在但值不可接受
+     * （见 [me.paxton.yanamix.data.cache.toDomain]）⇒ [CacheRead.Corrupt]。
+     * 图片按同一 `media_id` 取全部 kind，故 hero 的 Backdrop/Thumbnail/Primary 选择与真详情同源。
+     */
+    private fun readCachedMediaSummary(scope: CacheScope, ref: MediaRef): CacheRead<MediaItem> {
+        val mediaId = ref.mediaId.value
+        val row = cache.cachedMediaItemQueries
+            .selectByIds(scope.serverId.value, scope.userId.value, listOf(mediaId))
+            .executeAsOneOrNull()
+            ?: return CacheRead.Miss
+        val images = cache.cachedMediaImageQueries
+            .selectByMediaIds(scope.serverId.value, scope.userId.value, listOf(mediaId))
+            .executeAsList()
+        val item = row.toDomain(images)
+            ?: return CacheRead.Corrupt(
+                "Cached item $mediaId has an unparseable watched_status or a pre-migration null is_favorite.",
+            )
+        return CacheRead.Hit(item)
     }
 
     private fun readCachedGenres(scope: CacheScope, query: GenreQuery, cacheKey: String): CacheRead<List<Genre>> {
@@ -724,6 +795,9 @@ class CachingMediaRepository(
                     playback_position_ms = item.watchedState?.position?.position?.inWholeMilliseconds,
                     playback_duration_ms = item.watchedState?.position?.duration?.inWholeMilliseconds,
                     last_played_epoch_ms = item.watchedState?.lastPlayedDate?.toEpochMilliseconds(),
+                    // 收藏态（ADR-0053）：始终写 0/1，从不写 NULL。读回时 NULL 表示「本行早于该列」，
+                    // 按损坏处理并回源重建（见 CacheMappers.toDomain）。
+                    is_favorite = if (item.isFavorite) 1L else 0L,
                     cached_at_epoch_ms = now,
                 )
                 item.images.forEach { image ->
@@ -913,6 +987,10 @@ class CachingMediaRepository(
 
         // 缓存结果日志的 tag / component（component 固定此值，与 EmbyDatasource/EmbyPlaybackReporter 同范式）。
         const val cacheLogTag = "CachingMediaRepository"
+
+        // 条目级摘要读的操作名（ADR-0053）。与列表端点的操作名并列出现在日志查看器里，
+        // 使「详情页首屏用的是本地缓存」这件事可直接读出来。
+        const val cachedSummaryOperation = "读取条目摘要缓存"
 
         val json = Json {
             ignoreUnknownKeys = true

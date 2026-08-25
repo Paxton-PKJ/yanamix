@@ -9,6 +9,7 @@ import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Instant
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -21,6 +22,7 @@ import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withContext
 import me.paxton.yanamix.data.media.MediaUserDataUseCase
 import me.paxton.yanamix.data.playback.PlaybackPrepareRequest
 import me.paxton.yanamix.data.playback.PlaybackProgressReason
@@ -35,6 +37,7 @@ import me.paxton.yanamix.domain.id.ServerId
 import me.paxton.yanamix.domain.id.UserId
 import me.paxton.yanamix.domain.media.EpisodeSummary
 import me.paxton.yanamix.domain.media.MediaDetail
+import me.paxton.yanamix.domain.media.MediaItem
 import me.paxton.yanamix.domain.media.MediaType
 import me.paxton.yanamix.domain.media.SeasonSummary
 import me.paxton.yanamix.domain.playback.PlaybackPosition
@@ -42,6 +45,7 @@ import me.paxton.yanamix.domain.playback.PlaybackSessionRef
 import me.paxton.yanamix.domain.playback.UserTrackSelection
 import me.paxton.yanamix.domain.playback.WatchStatus
 import me.paxton.yanamix.domain.playback.WatchedState
+import me.paxton.yanamix.domain.repository.CachedMediaSummarySource
 import me.paxton.yanamix.domain.repository.DataChangeBus
 import me.paxton.yanamix.domain.repository.DataChangeEvent
 import me.paxton.yanamix.domain.repository.MediaRepository
@@ -563,10 +567,165 @@ class DetailsStateHolderTest {
         assertEquals(false, updated.isRefreshing)
     }
 
+    // region ADR-0053 首屏先画本地缓存摘要
+
+    @Test
+    fun cachedSummaryPaintsFirstFrameBeforeDetailsReturnsAndIsThenReplaced() = runTest {
+        // 主诉：「先显示本地已有内容，再在刷新完成后更新页面」。这里把 details() 用闸门卡住，
+        // 断言页面在网络还没回来时就已经是 Content（而不是 Loading），且内容来自缓存摘要。
+        val scope = TestScope(StandardTestDispatcher(testScheduler))
+        val detail = seriesDetail(seasons = listOf(season(1)), episodes = listOf(episode("e1", 1, 1, WatchStatus.Unwatched)))
+        val repo = MutableMediaRepository(detail)
+        val gate = CompletableDeferred<Unit>()
+        repo.gate = gate
+        val holder = holderWith(
+            scope = scope,
+            repo = repo,
+            cachedSummarySource = StubCachedMediaSummarySource(summaryItem(seriesRef, MediaType.Series)),
+        )
+
+        scope.advanceUntilIdle()
+
+        val summaryState = assertIs<DetailsUiState.Content>(holder.state.value)
+        assertEquals(DetailProvenance.CachedSummary, summaryState.provenance)
+        assertEquals("Cached Series", summaryState.detail.title)
+        assertEquals("Cached overview", summaryState.overview)
+        assertTrue(summaryState.detail.isFavorite, "收藏态已入缓存（ADR-0053），摘要态必须是真值")
+        // 摘要没有集/季/演职人员/章节：为空只表示尚未可得，provenance 就是这层区分的依据。
+        assertTrue(summaryState.detail.episodes.isEmpty())
+        assertTrue(summaryState.detail.seasons.isEmpty())
+
+        gate.complete(Unit)
+        scope.advanceUntilIdle()
+
+        val serverState = assertIs<DetailsUiState.Content>(holder.state.value)
+        assertEquals(DetailProvenance.Server, serverState.provenance)
+        assertEquals("Series", serverState.detail.title)
+        assertEquals(1, serverState.detail.episodes.size)
+    }
+
+    @Test
+    fun seriesSummaryPlayButtonReportsResolvingInsteadOfClaimingNoPlayableEpisode() = runTest {
+        // 摘要没有集列表 ⇒ 无从得知续播哪一集。此时 playbackButtonState(null) 会返回
+        // 「暂无可播放剧集」，那对一部有集的剧集是一句假话。必须是 resolving。
+        val scope = TestScope(StandardTestDispatcher(testScheduler))
+        val detail = seriesDetail(seasons = listOf(season(1)), episodes = listOf(episode("e1", 1, 1, WatchStatus.Unwatched)))
+        val repo = MutableMediaRepository(detail)
+        repo.gate = CompletableDeferred()
+        val holder = holderWith(
+            scope = scope,
+            repo = repo,
+            cachedSummarySource = StubCachedMediaSummarySource(summaryItem(seriesRef, MediaType.Series)),
+        )
+
+        scope.advanceUntilIdle()
+
+        val state = assertIs<DetailsUiState.Content>(holder.state.value)
+        assertTrue(state.playbackButton.resolving, "剧集摘要态的播放目标未定，必须显式表达为解析中")
+        assertEquals(false, state.playbackButton.enabled)
+        assertNull(state.playbackTargetRef)
+        // 对照：同一份摘要走既有判定会说「暂无可播放剧集」——那正是本用例要挡住的假话。
+        assertEquals("暂无可播放剧集", state.detail.playbackButtonState(null).text)
+    }
+
+    @Test
+    fun movieSummaryPlayButtonIsImmediatelyPlayableFromCachedWatchedState() = runTest {
+        // 影片的播放目标就是条目自身，而按钮文案/进度只需要 watchedState（已入缓存）
+        // ⇒ 摘要态就给真值，用户不必等网络就能点播。
+        val scope = TestScope(StandardTestDispatcher(testScheduler))
+        val movieRef = MediaRef(serverId, MediaId("movie-1"))
+        val repo = MutableMediaRepository(movieDetail())
+        repo.gate = CompletableDeferred()
+        val summary = summaryItem(movieRef, MediaType.Movie).copy(
+            watchedState = WatchedState(
+                serverId = serverId,
+                userId = UserId("user-1"),
+                mediaId = movieRef.mediaId,
+                status = WatchStatus.InProgress,
+                position = PlaybackPosition(position = 30.minutes, duration = 60.minutes),
+            ),
+        )
+        val holder = holderWith(scope = scope, repo = repo, cachedSummarySource = StubCachedMediaSummarySource(summary))
+
+        scope.advanceUntilIdle()
+
+        val state = assertIs<DetailsUiState.Content>(holder.state.value)
+        assertEquals(false, state.playbackButton.resolving)
+        assertTrue(state.playbackButton.enabled)
+        assertEquals("继续", state.playbackButton.text)
+        assertEquals(0.5f, state.playbackButton.progressFraction)
+        assertEquals(movieRef, state.playbackTargetRef)
+    }
+
+    @Test
+    fun cacheMissLeavesTheLoadingStateExactlyAsBefore() = runTest {
+        // 未命中不得伪造内容：页面停在 Loading，与本轮改动前逐字一致。
+        val scope = TestScope(StandardTestDispatcher(testScheduler))
+        val repo = MutableMediaRepository(movieDetail())
+        repo.gate = CompletableDeferred()
+        val holder = holderWith(scope = scope, repo = repo, cachedSummarySource = StubCachedMediaSummarySource(null))
+
+        scope.advanceUntilIdle()
+
+        assertIs<DetailsUiState.Loading>(holder.state.value)
+    }
+
+    @Test
+    fun cachedSummarySurvivesADetailsFailureInsteadOfBeingReplacedByAFullPageError() = runTest {
+        // 已经画出来的 hero 不该因为回源失败而被换成整页错误——那会让用户看到的内容变少。
+        val scope = TestScope(StandardTestDispatcher(testScheduler))
+        val repo = MutableMediaRepository(movieDetail(), failFirstLoad = true)
+        val holder = holderWith(
+            scope = scope,
+            repo = repo,
+            cachedSummarySource = StubCachedMediaSummarySource(summaryItem(MediaRef(serverId, MediaId("movie-1")), MediaType.Movie)),
+        )
+
+        scope.advanceUntilIdle()
+
+        val state = assertIs<DetailsUiState.Content>(holder.state.value)
+        assertEquals(DetailProvenance.CachedSummary, state.provenance)
+        assertEquals(false, state.isRefreshing)
+    }
+
+    @Test
+    fun supersededSummaryDoesNotOverwriteANewerLoadIntent() = runTest {
+        // request-ownership.md §3：旧代加载的摘要提交必须被代号校验挡住。
+        //
+        // 装置要点：让**第二**次读未命中，页面因此仍停在 Loading；随后放旧代那次读回来。
+        // 这样「代号校验」是唯一挡得住它的东西——若只靠 commitCachedSummary 里
+        // 「state 不是 Loading 就不提交」那道判断，本例会漏过去（state 确实还是 Loading）。
+        val scope = TestScope(StandardTestDispatcher(testScheduler))
+        val repo = MutableMediaRepository(movieDetail())
+        repo.gate = CompletableDeferred()
+        val summarySource = StubCachedMediaSummarySource(
+            summaryItem(MediaRef(serverId, MediaId("movie-1")), MediaType.Movie).copy(title = "Stale Summary"),
+            // 第二次读未命中 ⇒ 新意图不提交内容，页面留在 Loading。
+            secondResult = DomainResult.Failure(DomainError.NotFound("no cached row")),
+        )
+        val summaryGate = CompletableDeferred<Unit>()
+        summarySource.firstCallGate = summaryGate
+        val holder = holderWith(scope = scope, repo = repo, cachedSummarySource = summarySource)
+
+        scope.advanceUntilIdle()
+        // 新意图：自增代号并取消上一个 loadJob。
+        holder.retry()
+        scope.advanceUntilIdle()
+        // 旧代那次缓存读现在才返回——它不得提交。
+        summaryGate.complete(Unit)
+        scope.advanceUntilIdle()
+
+        assertIs<DetailsUiState.Loading>(holder.state.value)
+        assertEquals(2, summarySource.calls, "两个意图各读一次缓存")
+    }
+
+    // endregion
+
     private fun holderWith(
         scope: TestScope,
         repo: MutableMediaRepository,
         dataChangeBus: DataChangeBus = TestDataChangeBus(),
+        cachedSummarySource: CachedMediaSummarySource? = null,
     ): DetailsStateHolder =
         DetailsStateHolder(
             mediaRepo = repo,
@@ -578,7 +737,43 @@ class DetailsStateHolderTest {
             ref = repo.detail.ref,
             requestedPlaybackTargetRef = null,
             scope = scope,
+            cachedMediaSummarySource = cachedSummarySource,
         )
+
+    private fun summaryItem(ref: MediaRef, type: MediaType): MediaItem = MediaItem(
+        ref = ref,
+        title = if (type == MediaType.Series) "Cached Series" else "Cached Movie",
+        type = type,
+        overview = "Cached overview",
+        isFavorite = true,
+    )
+
+    /**
+     * 条目级缓存读的替身。构造参数为**第一次**读的结果（null = 未命中，即显式 NotFound、零网络），
+     * [secondResult] 为第二次及之后的结果（缺省同为未命中）。
+     */
+    private class StubCachedMediaSummarySource(
+        private val item: MediaItem?,
+        private val secondResult: DomainResult<MediaItem> = DomainResult.Failure(DomainError.NotFound("no cached row")),
+    ) : CachedMediaSummarySource {
+        /** 只挡住第一次读，用来把旧代的缓存结果推到新意图之后才返回。 */
+        var firstCallGate: CompletableDeferred<Unit>? = null
+        var calls: Int = 0
+            private set
+
+        override suspend fun cachedSummary(ref: MediaRef): DomainResult<MediaItem> {
+            val index = calls++
+            if (index == 0) {
+                // request-ownership.md §6 要求 fake「抗取消」：旧请求必须能在新请求之后完成。
+                // 否则被 cancel 掉的旧加载会在 await 处直接抛 CancellationException 停下——
+                // 那样即使删掉 loadGeneration 校验，superseded 测试也会假绿。
+                firstCallGate?.let { gate -> withContext(NonCancellable) { gate.await() } }
+                return item?.let { DomainResult.Success(it) }
+                    ?: DomainResult.Failure(DomainError.NotFound("no cached row"))
+            }
+            return secondResult
+        }
+    }
 
     private class MutableMediaRepository(
         var detail: MediaDetail,

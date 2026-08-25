@@ -93,6 +93,7 @@ import me.paxton.yanamix.domain.error.DomainResult
 import me.paxton.yanamix.domain.id.ServerId
 import me.paxton.yanamix.domain.server.ServerProfile
 import me.paxton.yanamix.domain.media.MediaListFilter
+import me.paxton.yanamix.domain.repository.CachedMediaSummarySource
 import me.paxton.yanamix.domain.repository.MediaRepository
 import me.paxton.yanamix.domain.repository.ServerRepository
 import me.paxton.yanamix.domain.repository.TrackSelectionRepository
@@ -510,6 +511,9 @@ private fun AppShell(
     val activeServer by nav.activeServer.collectAsState()
     val serverRepo = koinInject<ServerRepository>()
     val mediaRepo = koinInject<MediaRepository>()
+    // 条目级本地缓存读（ADR-0053）：详情页首屏先画本地摘要。两个 data module 都绑定了它
+    // （真实实现即 CachingMediaRepository 自身，fake 分支恒返回 NotFound）。
+    val cachedMediaSummarySource = koinInject<CachedMediaSummarySource>()
     val libraryCategoryPreferenceRepo = koinInject<LibraryCategoryPreferenceRepository>()
     val iconPackRepo = koinInject<IconPackRepository>()
     val playbackUseCase = koinInject<PlaybackUseCase>()
@@ -1522,6 +1526,9 @@ private fun AppShell(
                                     ref = route.mediaRef,
                                     requestedPlaybackTargetRef = route.playbackTargetRef,
                                     scope = scope,
+                                    // 首屏 cache-first（ADR-0053）：命中本地条目摘要就先画出来，
+                                    // 随后 details() 的服务器真值原子替换；未命中照旧从 Loading 开始。
+                                    cachedMediaSummarySource = cachedMediaSummarySource,
                                     // 聚合模式（ADR-0042 surface 4）：开关开启时注入判同用例与服务器清单，
                                     // 详情页渲染「其他服务器上的同一部」卡片块；关闭时 crossServer 恒为 Hidden。
                                     // holder 随条目存活，同时订阅下方 aggregationEnabledState：从设置页切换后

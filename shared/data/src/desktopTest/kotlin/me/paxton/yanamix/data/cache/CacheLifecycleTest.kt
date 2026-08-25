@@ -107,6 +107,8 @@ class CacheLifecycleTest {
             null, null, null, null, null, null, null, null,
             // watched_status, playback_position_ms, playback_duration_ms, last_played_epoch_ms（ADR-0052）
             null, null, null, null,
+            // is_favorite（ADR-0053）：本用例只验生命周期，写 0 即「未收藏」，不写 NULL（NULL 表示行损坏）。
+            0L,
             1L,
         )
         cache.cachedMediaImageQueries.insertOrReplace(serverId, userId, "media-$suffix", "https://example.test/$suffix", "https://example.test/$suffix", "Primary")

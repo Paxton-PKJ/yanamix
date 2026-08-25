@@ -641,6 +641,121 @@ class CachingMediaRepositoryTest {
 
     // endregion
 
+    // region ADR-0053 收藏态入缓存 + 条目级零网络读
+
+    @Test
+    fun browseCacheRoundTripKeepsFavoriteFlag() = runTest {
+        // ADR-0053 Decision 1：is_favorite 入缓存。此前该字段被静默丢弃（缓存表没有这一列），
+        // 命中缓存后恒为 false——详情页摘要态的收藏按钮直接依赖它，丢了就会在按钮上显示错值。
+        val favorite = mediaItem("media-fav", "Favorited").copy(isFavorite = true)
+        val plain = mediaItem("media-plain", "Not Favorited")
+        val datasource = CountingMediaDatasource(browseItems = listOf(favorite, plain))
+        val fixture = fixture(datasource = datasource, withSession = true)
+        val query = MediaQuery(serverId)
+
+        assertEquals(2, assertSuccess(fixture.repository.browse(query)).size)
+        assertEquals(1, datasource.browseCalls)
+
+        val cached = assertSuccess(
+            fixture.repository.browse(MediaQuery(serverId, cachePolicy = CachePolicy.CacheOnly)),
+        )
+        assertEquals(1, datasource.browseCalls, "CacheOnly 不得回源")
+        assertEquals(true, cached.single { it.ref.mediaId.value == "media-fav" }.isFavorite)
+        assertEquals(false, cached.single { it.ref.mediaId.value == "media-plain" }.isFavorite)
+    }
+
+    @Test
+    fun nullIsFavoriteFailsSnapshotInsteadOfDefaultingToNotFavorited() = runTest {
+        // ADR-0053 Decision 1：收藏是 Boolean、没有「无记录」态，故 NULL 只能表示「本行写于该列
+        // 存在之前」。默认成 false 会在收藏按钮上显示一个错值，且条目级读绕过查询快照、递增缓存键
+        // 管不到那种旧行 ⇒ 防线必须落在映射层。
+        val datasource = CountingMediaDatasource(browseItems = listOf(mediaItem("media-1", "Movie")))
+        val fixture = fixture(datasource = datasource, withSession = true)
+
+        assertEquals(1, assertSuccess(fixture.repository.browse(MediaQuery(serverId))).size)
+        assertEquals(1, datasource.browseCalls)
+
+        // 模拟旧 schema 遗留行：该列存在但值为 NULL。
+        fixture.driver.execute(null, "UPDATE CachedMediaItem SET is_favorite = NULL", 0, null)
+
+        val error = assertFailure(
+            fixture.repository.browse(MediaQuery(serverId, cachePolicy = CachePolicy.CacheOnly)),
+        )
+        assertIs<DomainError.NotFound>(error)
+        assertEquals(1, datasource.browseCalls, "CacheOnly 下损坏快照不得静默回源")
+    }
+
+    @Test
+    fun cachedSummaryReturnsListWrittenRowWithoutAnyNetworkCall() = runTest {
+        // ADR-0053 Decision 2：条目级读不经查询快照键，按 (serverId, userId, mediaId) 主键直取。
+        // 这正是「上一页刚看过这个条目、现在进它的详情页」能命中的原因——行是列表快照写下的。
+        val images = listOf(
+            MediaImage("https://example.test/p?MaxWidth=140", "https://example.test/p", MediaImageKind.Primary),
+            MediaImage("https://example.test/b?MaxWidth=280", "https://example.test/b", MediaImageKind.Backdrop),
+        )
+        val item = mediaItem("media-1", "Cached Movie", images = images).copy(
+            isFavorite = true,
+            overview = "Overview",
+            watchedState = WatchedState(
+                serverId = serverId,
+                userId = UserId("user-1"),
+                mediaId = MediaId("media-1"),
+                status = WatchStatus.InProgress,
+                position = PlaybackPosition(position = 61.seconds, duration = 120.seconds),
+            ),
+        )
+        val datasource = CountingMediaDatasource(browseItems = listOf(item))
+        val fixture = fixture(datasource = datasource, withSession = true)
+
+        assertEquals(1, assertSuccess(fixture.repository.browse(MediaQuery(serverId))).size)
+        val callsAfterSeeding = datasource.browseCalls
+
+        val summary = assertSuccess(fixture.repository.cachedSummary(MediaRef(serverId, MediaId("media-1"))))
+
+        assertEquals("Cached Movie", summary.title)
+        assertEquals("Overview", summary.overview)
+        assertEquals(true, summary.isFavorite)
+        assertEquals(WatchStatus.InProgress, summary.watchedState?.status)
+        assertEquals(61.seconds, summary.watchedState?.position?.position)
+        // hero 主视觉要的 Backdrop 原图 URL 必须原样还原——它与真详情算出的 URL 相同，
+        // 才不会在服务器详情到达时二次换图、重跑整窗毛玻璃。
+        assertEquals(
+            "https://example.test/b",
+            summary.images.single { it.kind == MediaImageKind.Backdrop }.fullSizeUrl,
+        )
+        assertEquals(callsAfterSeeding, datasource.browseCalls, "条目级读必须零网络")
+        assertEquals(0, datasource.detailsCalls, "条目级读不得触发 details 回源")
+    }
+
+    @Test
+    fun cachedSummaryMissIsAnExplicitNotFoundWithZeroNetwork() = runTest {
+        val datasource = CountingMediaDatasource()
+        val fixture = fixture(datasource = datasource, withSession = true)
+
+        val error = assertFailure(fixture.repository.cachedSummary(MediaRef(serverId, MediaId("never-cached"))))
+
+        assertIs<DomainError.NotFound>(error)
+        assertEquals(0, datasource.browseCalls)
+        assertEquals(0, datasource.detailsCalls)
+    }
+
+    @Test
+    fun cachedSummaryTreatsCorruptRowAsNotFoundInsteadOfReturningPartialFields() = runTest {
+        // 行存在但值不可接受时不得返回「除了这一位以外都对」的半成品
+        // （spec §4 CacheOnly 行：显式 NotFound、零网络）。
+        val datasource = CountingMediaDatasource(browseItems = listOf(mediaItem("media-1", "Movie")))
+        val fixture = fixture(datasource = datasource, withSession = true)
+        assertEquals(1, assertSuccess(fixture.repository.browse(MediaQuery(serverId))).size)
+
+        fixture.driver.execute(null, "UPDATE CachedMediaItem SET watched_status = 'NotAWatchStatus'", 0, null)
+
+        val error = assertFailure(fixture.repository.cachedSummary(MediaRef(serverId, MediaId("media-1"))))
+        assertIs<DomainError.NotFound>(error)
+        assertEquals(0, datasource.detailsCalls)
+    }
+
+    // endregion
+
     @Test
     fun genreRefreshReplacesMembershipAndImageKinds() = runTest {
         val original = genre(
@@ -1101,6 +1216,9 @@ class CachingMediaRepositoryTest {
             private set
         var watchHistoryCalls = 0
             private set
+        // 条目级摘要读（ADR-0053）必须零网络。数它是为了钉住「摘要读不会顺手把 details 也拉一遍」。
+        var detailsCalls = 0
+            private set
         var collectionCountUserId: String? = null
             private set
         var lastPlayedUserId: String? = null
@@ -1193,7 +1311,10 @@ class CachingMediaRepositoryTest {
             query: SearchQuery,
         ): DatasourceResult<PagedResult<MediaItem>> = unsupported()
 
-        override suspend fun details(session: DatasourceAuthSession, ref: MediaRef): DatasourceResult<MediaDetail> = unsupported()
+        override suspend fun details(session: DatasourceAuthSession, ref: MediaRef): DatasourceResult<MediaDetail> {
+            detailsCalls++
+            return unsupported()
+        }
 
         override suspend fun personDetails(session: DatasourceAuthSession, ref: PersonRef): DatasourceResult<PersonDetail> = unsupported()
 

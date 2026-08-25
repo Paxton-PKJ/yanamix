@@ -563,12 +563,16 @@ private fun DetailsContent(
 
             // 外部链接：当前目标（电影/选中集/选中季，跟随简介的层级选择）的 Emby ExternalUrls。
             // 位于演职人员 rail 下方；无链接时展示标题 + 空态文字（不整栏隐藏）。
-            Spacer(Modifier.height(spacingL))
-            ExternalLinksSection(
-                links = state.currentTargetExternalLinks,
-                appDisplayLanguage = appDisplayLanguage,
-                modifier = horizontal,
-            )
+            // 摘要态（ADR-0053）不渲染本栏：摘要里根本没有外部链接，此时那句空态文字会变成
+            // 「已确认没有链接」的假陈述。本栏在页面下部，晚一拍出现不顶动上方内容。
+            if (state.provenance == DetailProvenance.Server) {
+                Spacer(Modifier.height(spacingL))
+                ExternalLinksSection(
+                    links = state.currentTargetExternalLinks,
+                    appDisplayLanguage = appDisplayLanguage,
+                    modifier = horizontal,
+                )
+            }
 
             // 媒体信息：当前选中集/源的文件信息与逐轨元数据。仅在选轨器就绪（sources 已解析）时整栏渲染，
             // 未就绪不占位——本栏在页面最底部，缺失时下方无内容被顶动，无需保留行高。
@@ -1273,18 +1277,28 @@ private fun PlayButton(
             )
         }
         // 文案变化（切集导致「播放/继续观看」等文案切换）段内 crossfade，不硬切。
+        // resolving（摘要态剧集，播放目标未定）时渲染进行中指示而非文案：与选轨胶囊的
+        // Loading 相位同一处理方式，避免显示「暂无可播放剧集」这句在摘要态并不成立的话。
         AnimatedContent(
-            targetState = button.text,
+            targetState = if (button.resolving) null else button.text,
             transitionSpec = { fadeIn() togetherWith fadeOut() },
             label = "playButtonText",
         ) { text ->
-            Text(
-                text = text,
-                style = MaterialTheme.typography.labelLarge,
-                color = MaterialTheme.colorScheme.onPrimary,
-                maxLines = 1,
-                modifier = Modifier.padding(horizontal = spacingL),
-            )
+            if (text == null) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(18.dp),
+                    strokeWidth = 2.dp,
+                    color = MaterialTheme.colorScheme.onPrimary,
+                )
+            } else {
+                Text(
+                    text = text,
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.onPrimary,
+                    maxLines = 1,
+                    modifier = Modifier.padding(horizontal = spacingL),
+                )
+            }
         }
     }
 }

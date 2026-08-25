@@ -208,6 +208,10 @@ metadata 缺失即视为 stale（`:456`）。后台刷新按 cacheKey 用 `Mutex
 ⇒ **媒体详情页压根没有本地缓存可显示。** 这是有意决策（ADR-0041:13、`stage-8-ui-navigation-history.md:2371`
 「列表/目录读缓存 12h SWR，单条详情不缓存」），不是漏做。
 
+> **本节结论已部分作废 / Superseded（2026-08-25，ADR-0053）**：`details` 端点确实仍不缓存，这句仍成立；
+> 但「没有本地缓存可显示」不成立——`CachedMediaItem` 里就有这个条目的**摘要行**（列表快照写下的），
+> 缺的只是读入口。本轮加了条目级读并让首屏先画摘要，见 §八之六。
+
 ### 4.1 分区浏览页用不上根页刚预热的数据（缓存键错配）
 
 `browseCacheKey`（`:741-766`）把 `recursive` / `sort.field` / `sort.direction` / `page.offset` /
@@ -300,6 +304,11 @@ runtime_ms/production_year/episode_count/community_rating/genres/content_rating/
 `CachedQueryResult.selectByKey` 拿 id 列表**，没有「给我 mediaId=X 那一行」的入口。
 且 `deleteUnreferencedByScope`（`CachedMediaItem.sq:32-39`，调用于 `:707`）会删掉不被任何查询
 快照引用的行 ⇒ 语义上它是列表快照的附属表，不是独立条目缓存。
+
+> **已落地（2026-08-25，ADR-0053）**：本节指出的「缺一个按 mediaId 直取的入口」就是本轮补的东西——
+> 新增窄接口 `CachedMediaSummarySource.cachedSummary(ref)`。**行的生命周期仍由列表快照拥有**
+> （ADR-0045 §3 的 reference-safe cleanup 一字未改）：行被清掉时接口返回 `NotFound`，
+> 详情页退回自己的加载态。所以「它是列表快照的附属表」这句判断依然正确，只是不妨碍读它。
 
 **（c）已验证缺陷：剧集的 `details()` 被打两遍。**
 
@@ -489,9 +498,10 @@ override suspend fun resolve(ref: MediaRef): DomainResult<MediaRef> =
 |---|---|
 | 媒体库页 · 冷启动 / 切服务器 / 重登 | **已修**，见 §八之五（ADR-0052） |
 | 媒体库页 · 任一步失败 | **范围已收窄**：命中缓存时后台刷新失败走 `launchBackgroundRefresh`、**不触发 `fail()`**；仅「缓存未命中的那一步 + 网络也失败」才整页 `Error` 并丢掉已读到的其它分区 ⇒ 只在首次安装 / 缓存键升级失效 / 新增库等无缓存场景出现。要修需 UiState 表达「部分内容」形态（④ Phase 2） |
-| 媒体详情页 | **完全未动**（Decision 1 明确排除：`details` 是实时端点、本地无缓存） |
+| 媒体详情页 | **已修**，见 §八之六（ADR-0053）。剩下两处窄场景：无缓存条目（搜索/收藏点进）仍走 Loading；集型详情页 hero logo 换一次图 |
 | 分区浏览页 · 首次进入某个库 | **仍必然 MISS + 真联网**（§八之三 缓存键错配，手段另议） |
 | 分区浏览页 · 收藏 / 标签页签 | 仍每次联网（实时端点，§4.2）。**继续播放页签已改**为缓存端点，见 §八之五 |
+| 收藏页 / 搜索页自身 | **未动**（`FavoritesRoute.kt:483` 进页面必转圈）。要修需推翻 ADR-0037 不缓存决策，已登记 follow-up |
 
 ### 八之五、① 媒体库页冷启动 cache-first 落地（2026-08-25，ADR-0052）
 
@@ -532,9 +542,73 @@ override suspend fun resolve(ref: MediaRef): DomainResult<MediaRef> =
 每处 generation 校验均经红检确认被钉住；`verifySqlDelightMigration` 与 Android/Desktop 编译通过）。
 **真机验收已通过（2026-08-25，用户人工测试确认）**。
 
-⇒ **本调研报告的主诉至此结案**：「先显示本地已有内容，再在刷新完成后更新页面」在媒体库页 /
-分区浏览页 / 下钻列表页三处均已成立。剩余项（媒体库页失败语义、媒体详情页、首次进库必 MISS）
-均已登记 `docs/stage-follow-ups.md`，不属本轮范围。
+⇒ 媒体库页一线至此收口：「先显示本地已有内容，再在刷新完成后更新页面」在媒体库页 /
+分区浏览页 / 下钻列表页三处均已成立。**媒体详情页见下一节 §八之六。**
+
+### 八之六、② 媒体详情页首屏 cache-first 落地（2026-08-25，ADR-0053）
+
+**决策依据**：`docs/adr/0053-details-page-cache-first-summary-and-favorite-column.md`。
+`details` 端点**仍是实时端点、仍不进 SQL 缓存**——本轮不缓存 `MediaDetail`，只是让详情页在等它的
+同时先画一份**已经躺在磁盘上**的条目摘要。
+
+**关键放行信号（推翻了 §5.3 当初的悲观判断）**：ADR-0052 Context 2 记过「先画一部分、后补齐会让
+`coverSeed` 变化并触发 480ms 全色板动画」。这个陷阱**在详情页不成立**，两条独立理由：
+
+1. 详情页的场景种子来自**图片本身**（`DetailsRoute.kt` 的 `onCoverImageLoaded` → `CoverColorExtractor`），
+   不是数据；加载期间 `coverSeed` 为 null 时 app-shell **保留**上一场景色作底（ADR-0031 v1.7），
+   取色只在图片加载完成时发生一次。
+2. 列表映射与详情映射**共用同一个** `toMediaImages`（`EmbyMediaMapper.kt:361`，调用点 `:104` 列表 /
+   `:151` 详情），6 种图同条件、同顺序；`fullSizeUrl` 不带尺寸参数。而 hero 与整窗毛玻璃都走
+   `detailsPageBackdropUrl` = `Backdrop.fullSizeUrl ?: Thumbnail ?: Primary`（`DetailsScreen.kt:611-615`）。
+   ⇒ 同一条目，摘要算出的 URL 与真详情**逐字节相同**，不换图、不重跑整窗 blur、不二次取色。
+
+**为什么走「读缓存」而不是「路由带摘要」**（§5.3(a) 曾并列的两条路，`stage-follow-ups.md:125` 登记的 (a)/(b)）：
+① App.kt 里 15 处调用点全是 `onMediaClick = { ref -> … }`，(a) 要改 8 个 feature 模块的公开回调签名；
+② 摘要一旦进 `AppRoute.Details` 的 data class 就参与 `equals`/`hashCode`，同一条目从不同入口进入会
+裂成两个回退栈条目与两个 holder。而两者换来的信息量相同（都只有摘要字段）。
+
+**改动**：
+
+| 层 | 改动 |
+|---|---|
+| schema | `CachedMediaItem` 补 `is_favorite INTEGER`；沿用既有手写维护，仅补列不删表 |
+| mapper | `is_favorite` 为 NULL ⇒ 判该行损坏。收藏是 Boolean、**没有「无记录」态**，NULL 只能表示「本行早于该列」；且条目级读按 media_id 直取、绕过快照，**递增缓存键管不到那种行**，防线必须落在映射层 |
+| 缓存键 | **不递增**。旧行第一次被读到即判损坏 → 回源 → 同主键改写并带上 0/1，一次性自愈 |
+| domain | 新增窄接口 `CachedMediaSummarySource.cachedSummary(ref)`：按主键直取、**零网络**、未命中或损坏返回 `NotFound` |
+| 仓储 | `CachingMediaRepository` 实现该接口（它已拥有 cache / 作用域解析 / 缓存日志 / `cacheOnlyMiss()`）；Koin 两个 module 各 `binds` 双接口 |
+| feature | `load()` 在 `details()` 之前先 `commitCachedSummary()`；`DetailsUiState.Content` 加 `provenance`（`CachedSummary` / `Server`） |
+| UI | 两处不得说假话的地方显式建模（见下表）；其余区块本来就「非空才渲染」或自带 Loading 相位，无需改动 |
+
+**两处必须显式建模、否则会说假话**：
+
+| 位置 | 摘要态的事实 | 处理 |
+|---|---|---|
+| 播放按钮（剧集） | 续播目标要从 `episodes` 里挑，摘要没有集列表 | `PlaybackButtonState.resolving = true`，`PlayButton` 渲染进行中指示。**不得复用 `playbackButtonState(null)`**——它返回「暂无可播放剧集」，对一部有集的剧集是假话 |
+| 外部链接栏 | 摘要里没有外部链接 | 摘要态整栏不渲染。该栏 `links.isEmpty()` 时显示「暂无外部链接」（`DetailsScreen.kt:2860`），在摘要态是「已确认没有」的假陈述 |
+
+播放按钮（影片/单集）反而给**真值**：目标就是条目自身，文案与进度只需要 `watchedState`（ADR-0052 已入缓存）
+⇒ 摘要态即可点播。收藏与已看两个按钮同理，两位都在缓存里（收藏位本轮补上）。
+
+**顺带修掉一个潜在缺口**：`CachedMediaItem` 此前没有收藏位，`MediaItem.isFavorite` 经缓存后恒为 false。
+当前尚无受害消费者（唯一读点 `SearchRoute.kt:1764` 的 `favoriteOnly` 筛选走不缓存的搜索），
+但详情页 hero 的收藏按钮直接读它 ⇒ 不补列就会在一个可点击的写控件上显示错值。
+
+**同批补齐的欠账**：`DetailsStateHolder` 此前有 4 个各自裸 `scope.launch { load() }` 的加载入口
+（init / retry / forceRefresh / onVisible 携脏重读）而**无请求归属**。本轮统一经 `startLoad()`
+自增 `loadGeneration` 并取消上一个 `loadJob`，代号透传到每个提交点——与 ADR-0052 v1.1 给
+`LibraryStateHolder` 补的是同一范式。
+
+**验证**：见 ADR-0053 §Verification（数据层 5 例 + 迁移 3 例 + holder 6 例 + 投影 5 例；
+`loadGeneration` 校验与「NULL is_favorite 判损坏」两处均经红检确认被钉住；
+`verifySqlDelightMigration` 与 Android/Desktop 编译通过）。**真机验收已通过（2026-08-25，用户人工测试确认）。**
+
+**已知未覆盖**：① 无缓存条目（搜索结果 / 收藏页点进，两者都是实时端点）仍走 Loading——真实情况，不伪造；
+② 集型详情页 hero logo 会换一次图（详情请求带 `ParentLogoImageTag`、九处列表请求都不带），
+不动取色也不动毛玻璃，按用户判断记为已知项；③ 收藏页/搜索页自身的进页面加载态未动；
+④ 详情页失败语义只覆盖到「有摘要可保留」的情形。均已登记 `docs/stage-follow-ups.md`。
+
+⇒ **本调研报告的主诉至此全部结案**：用户点名的三个页面（媒体库页 / 媒体库详情页 / 媒体详情页）
+都已做到「先显示本地已有内容，再在刷新完成后更新页面」。
 
 
 ## 九、已排除 / 不适用（勿再回头查）

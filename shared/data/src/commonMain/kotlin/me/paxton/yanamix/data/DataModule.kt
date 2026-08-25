@@ -41,6 +41,7 @@ import me.paxton.yanamix.data.settings.RealLibraryCategoryPreferenceRepository
 import me.paxton.yanamix.data.settings.SettingsRepository
 import me.paxton.yanamix.domain.settings.ImageSizeTierProvider
 import me.paxton.yanamix.domain.repository.DataChangeBus
+import me.paxton.yanamix.domain.repository.CachedMediaSummarySource
 import me.paxton.yanamix.domain.repository.MediaRepository
 import me.paxton.yanamix.domain.repository.IconPackRepository
 import me.paxton.yanamix.domain.repository.LibraryCategoryPreferenceRepository
@@ -56,6 +57,7 @@ import me.paxton.yanamix.platform.api.storage.TokenStore
 import me.paxton.yanamix.platform.api.system.SystemLanguageProvider
 import me.paxton.yanamix.videoplayer.api.MediaPlayerFactory
 import org.koin.dsl.bind
+import org.koin.dsl.binds
 import org.koin.dsl.module
 
 val dataFakeModule = module {
@@ -64,7 +66,7 @@ val dataFakeModule = module {
     single { RealDataChangeBus() } bind DataChangeBus::class
     single { FakeServerRepository() } bind ServerRepository::class
     single { FakeIconPackRepository() } bind IconPackRepository::class
-    single { FakeMediaRepository() } bind MediaRepository::class
+    single { FakeMediaRepository() } binds arrayOf(MediaRepository::class, CachedMediaSummarySource::class)
     single { FakeMediaUserDataUseCase() } bind MediaUserDataUseCase::class
     single { FakeTrackSelectionRepository() } bind TrackSelectionRepository::class
     single {
@@ -185,7 +187,7 @@ val dataRealServerModule = module {
                 Dispatchers.IO
             },
         )
-    } bind MediaRepository::class
+    } binds arrayOf(MediaRepository::class, CachedMediaSummarySource::class)
     single {
         RealMediaUserDataUseCase(
             datasource = get(),

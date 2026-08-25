@@ -135,6 +135,10 @@ value and launch one background refresh」）。但该契约只接到了**手动
 1. **取 Option 1**：先做媒体库页与分区浏览页两个列表页。
    **媒体详情页的加载态待后续单独解决**——它是实时端点、本地无缓存，Option 2 的两条路径
    （路由带摘要 / `CachedMediaItem` 升格）各自都要动既有决策，不并入本轮。
+   > **后续已完成（2026-08-25，ADR-0053）**：走 Option 2 的候选 (b)。补记两点当时的判断偏差——
+   > ① 「本地无缓存」不准确：`details` 端点不缓存，但条目的**摘要行**一直在 `CachedMediaItem` 里；
+   > ② 「`CachedMediaItem` 升格要动既有决策」没有发生：只加了读路径，ADR-0045 §3 的
+   > reference-safe cleanup 一字未改，行被清掉时接口返回 `NotFound`、页面退回加载态。
 2. **freshness 走 sealed `CacheRead`**：落地 ADR-0045 §2 原文
    `CacheRead { Miss; Hit(value, freshness); Corrupt(reason) }`，替掉 `readCached` 现在的裸 `T?`
    （`null` 同时表示 miss 与 corrupt）。
@@ -254,6 +258,11 @@ Option 3 追加 `app-shell/navigation/AppNavigationState.kt` + `AppNavigationSta
    （2026-08-25）：`watchHistory` 转为「缓存 + TTL=0」，冷启动/切服务器可从磁盘立刻取得整条依赖链的输入。
    **仍未解决的是失败语义**：`load()` 任一步失败依旧整页 `Error`、丢掉缓存里已有的分区——
    要修它需要「部分内容」这一状态形态，与首屏时机是两件事。
-2. **媒体详情页完全未动**（Decision 1 明确排除）：`details` 是实时端点、本地无任何缓存。
+2. ~~**媒体详情页完全未动**（Decision 1 明确排除）：`details` 是实时端点、本地无任何缓存。~~
+   — **已由 ADR-0053 解决**（2026-08-25）。本条的理由**只有前半句成立**：`details` 端点确实仍不缓存，
+   但「本地无任何缓存」不成立——`CachedMediaItem`（主键含 media_id）里一直有该条目的**摘要行**，
+   缺的只是读入口。ADR-0053 加了条目级零网络读 `CachedMediaSummarySource`，首屏先画摘要态、
+   `details()` 到达后原子替换；并顺带把 `is_favorite` 补进缓存（此前被静默丢弃）。
+   走的是本文件 Option 2 的候选 (b)，否决 (a) 的理由见 ADR-0053 §Alternatives 1。
 3. **首次进入某个库分区仍必然 MISS + 真联网**（§八之三 的缓存键错配，手段另议）。
 

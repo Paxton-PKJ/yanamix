@@ -28,6 +28,7 @@ import me.paxton.yanamix.domain.media.EpisodeSummary
 import me.paxton.yanamix.domain.media.MediaDetail
 import me.paxton.yanamix.domain.media.MediaType
 import me.paxton.yanamix.domain.playback.UserTrackSelection
+import me.paxton.yanamix.domain.repository.CachedMediaSummarySource
 import me.paxton.yanamix.domain.repository.DataChangeBus
 import me.paxton.yanamix.domain.repository.DataChangeEvent
 import me.paxton.yanamix.domain.repository.MediaRepository
@@ -49,6 +50,12 @@ class DetailsStateHolder(
     private val ref: MediaRef,
     private val requestedPlaybackTargetRef: MediaRef? = null,
     private val scope: CoroutineScope,
+    /**
+     * 条目级本地缓存读（ADR-0053）。非空时首屏先画本地摘要，随后被服务器详情原子替换。
+     * null = 本环境没有本地条目缓存（fake 仓库 / 未注入的测试），首屏照旧从 Loading 开始——
+     * 这是真实情况，不是降级兜底。
+     */
+    private val cachedMediaSummarySource: CachedMediaSummarySource? = null,
     // 聚合模式相关（ADR-0042 surface 4）。初值由 aggregationEnabled 提供；真实 app 额外传入
     // aggregationEnabledState，使存活在 Settings 标签栈下方的详情条目也能实时响应总开关。
     private val aggregationEnabled: Boolean = false,
@@ -86,12 +93,25 @@ class DetailsStateHolder(
     // the item itself otherwise). The reverse-sync subscription follows it as the season changes.
     private val activeTargetRef = MutableStateFlow<MediaRef?>(null)
 
+    // request-ownership.md：主加载的请求归属。四个加载意图（init / retry / forceRefresh / onVisible 携脏重读）
+    // 统一经 [startLoad] 自增 [loadGeneration] 并取消上一个 [loadJob]；[load] 把代号透传到每个提交点，
+    // 旧代的迟到结果一律丢弃，杜绝旧请求覆盖新意图（§2/§3/§4）。本轮新增的「摘要态首屏」又多一个提交点，
+    // 没有归属的话，一次慢的旧加载能在新意图已经画好之后把页面推回旧内容。
+    private var loadJob: Job? = null
+    private var loadGeneration: Long = 0L
+
     init {
-        scope.launch { load() }
+        startLoad()
         scope.launch { observeExternalSelectionChanges() }
         scope.launch { observeRecommendationPreferences() }
         scope.launch { observeAggregationEnabled() }
         observeDataChanges()
+    }
+
+    private fun startLoad(preserveOnError: DetailsUiState.Content? = null) {
+        val generation = ++loadGeneration
+        loadJob?.cancel()
+        loadJob = scope.launch { load(generation, preserveOnError) }
     }
 
     /**
@@ -113,7 +133,9 @@ class DetailsStateHolder(
                     is DataChangeEvent.WatchedChanged -> event.ref == ref || event.ref == targetRef
                     is DataChangeEvent.PlaybackProgressChanged -> event.ref == ref || event.ref == targetRef
                     is DataChangeEvent.LibraryCategoryPreferenceChanged -> false
-                    // 详情（details）是实时端点、不进 SQL 缓存（ADR-0041），缓存刷新与本页无关。
+                    // 详情主体（details）仍是实时端点、不进 SQL 缓存（ADR-0041）。本页首屏虽会先用
+                    // 条目级缓存摘要垫一帧（ADR-0053），但紧随其后的 details() 一定会把它整份换掉，
+                    // 所以列表快照的刷新完成与本页无关，不必据此重读。
                     is DataChangeEvent.CachedContentRefreshed -> false
                 }
                 if (relevant) dirty = true
@@ -131,7 +153,7 @@ class DetailsStateHolder(
         val current = _state.value as? DetailsUiState.Content
         if (current?.isRefreshing == true) return
         if (current == null) {
-            scope.launch { load() }
+            startLoad()
             return
         }
 
@@ -140,7 +162,7 @@ class DetailsStateHolder(
         // 沿用 forceRefresh 的 preserveOnError 契约：保留现有详情、显式显示 refreshing，成功后原子替换。
         val refreshing = current.copy(isRefreshing = true)
         _state.value = refreshing
-        scope.launch { load(preserveOnError = refreshing) }
+        startLoad(preserveOnError = refreshing)
     }
 
     // Reflects a selection made elsewhere (the player overlay writes the same repository) back into
@@ -216,7 +238,7 @@ class DetailsStateHolder(
     }
 
     fun retry() {
-        scope.launch { load() }
+        startLoad()
     }
 
     fun retryCrossServerPartition(server: me.paxton.yanamix.domain.server.ServerProfile) {
@@ -255,15 +277,13 @@ class DetailsStateHolder(
      * 非 Content 态（Loading/Error）退化为整页 [load]。
      */
     fun forceRefresh() {
-        scope.launch {
-            val current = _state.value
-            if (current is DetailsUiState.Content) {
-                if (current.isRefreshing) return@launch
-                _state.value = current.copy(isRefreshing = true)
-                load(preserveOnError = current)
-            } else {
-                load()
-            }
+        val current = _state.value
+        if (current is DetailsUiState.Content) {
+            if (current.isRefreshing) return
+            _state.value = current.copy(isRefreshing = true)
+            startLoad(preserveOnError = current)
+        } else {
+            startLoad()
         }
     }
 
@@ -436,22 +456,38 @@ class DetailsStateHolder(
     }
 
     /**
-     * @param preserveOnError 手动刷新（forceRefresh）传入当前 Content：重读失败时保留旧内容仅清
-     *   isRefreshing（ADR-0041 §4.5），而非覆盖为整页 Error。为 null（首次加载 / retry）时失败即 Error。
+     * @param generation 本次加载意图的代号（见 [startLoad]）。每个提交点前先核对，旧代不提交。
+     * @param preserveOnError 手动刷新（forceRefresh）/ 携脏重读传入当前 Content：重读失败时保留旧内容
+     *   仅清 isRefreshing（ADR-0041 §4.5），而非覆盖为整页 Error。为 null（首次加载 / retry）时失败即 Error。
      */
-    private suspend fun load(preserveOnError: DetailsUiState.Content? = null) {
-        if (preserveOnError == null) _state.value = DetailsUiState.Loading
+    private suspend fun load(generation: Long, preserveOnError: DetailsUiState.Content? = null) {
+        fun isCurrent(): Boolean = generation == loadGeneration
+
+        if (preserveOnError == null) {
+            _state.value = DetailsUiState.Loading
+            // cache-first 首屏（ADR-0053）：先零网络读本地条目摘要，命中就立刻画出 hero / 元信息 /
+            // 流派 / 收藏与已看按钮，用户不再对着转圈等一次网络往返。未命中就照旧停在 Loading，
+            // 不伪造内容。仅首次加载走这一步——preserveOnError 非空时页面已有内容，摘要只会让它退化。
+            commitCachedSummary(generation)
+        }
         val rawDetail = when (val result = mediaRepo.details(ref)) {
             is DomainResult.Success -> result.value
             is DomainResult.Failure -> {
-                _state.value = preserveOnError?.copy(isRefreshing = false)
+                if (!isCurrent()) return
+                // 摘要态也算「已有内容」：回源失败时保留它、只是没有下半页，比把已经画出来的
+                // hero 换成整页错误更接近事实（错误经 retry 重来）。
+                val fallback = preserveOnError ?: (_state.value as? DetailsUiState.Content)
+                    ?.takeIf { it.provenance == DetailProvenance.CachedSummary }
+                _state.value = fallback?.copy(isRefreshing = false)
                     ?: DetailsUiState.Error(result.error.message)
                 return
             }
         }
+        if (!isCurrent()) return
         // 流派点击导航需要 libraryId。Emby ParentId 可能缺失或只是子文件夹（ADR-0035）；
         // 缺失时走 resolveItemLibraryId（缓存 + 祖先链）补顶层库，供 hero 流派链构造 MediaList。
         val detail = rawDetail.withResolvedLibraryId()
+        if (!isCurrent()) return
 
         val initialTarget = resolveInitialTarget(detail)
         val selectedSeason = initialTarget.playbackTargetRef?.let { detail.seasonNumberOf(it) }
@@ -476,6 +512,40 @@ class DetailsStateHolder(
 
         resolveTracksFor(targetRef)
         if (aggregationActive) resolveCrossServerMatches()
+    }
+
+    /**
+     * 用本地缓存的条目摘要提交摘要态首屏（ADR-0053）。零网络：无缓存源、未命中、行损坏都直接返回，
+     * 页面停在 [DetailsUiState.Loading]，与本轮改动前完全一致。
+     *
+     * 这里**不启动**任何下游异步任务（选轨、跨服判同）：
+     * - 选轨要的 `playbackUseCase.resolvePlayback` 是网络请求，等真详情到达后由既有逻辑统一发起；
+     *   摘要态只把选轨器置 Loading，使胶囊从首帧就在原位显示加载相位、不做「凭空出现」的弹入。
+     * - 跨服判同要 `externalIds`，摘要没有 ⇒ 提前跑只会得出更差的匹配。置 Loading 等真详情。
+     */
+    private suspend fun commitCachedSummary(generation: Long) {
+        val source = cachedMediaSummarySource ?: return
+        val summary = when (val result = source.cachedSummary(ref)) {
+            is DomainResult.Success -> result.value
+            // 未命中 / 行损坏 = 本地确实没有可信内容，不是需要暴露的错误：真详情马上就来。
+            is DomainResult.Failure -> return
+        }
+        if (generation != loadGeneration) return
+        // 只在页面还是 Loading 时提交。真详情已经抢先到达（缓存读慢于网络）时不得倒退。
+        if (_state.value !is DetailsUiState.Loading) return
+        val detail = summary.toSummaryDetail()
+        _state.value = DetailsUiState.Content(
+            detail = detail,
+            overview = detail.overview,
+            // 摘要没有集列表：影片/单集的播放目标就是自身，剧集则未知（见 summaryPlaybackButtonState）。
+            playbackTargetRef = detail.ref.takeIf {
+                detail.type == MediaType.Movie || detail.type == MediaType.Episode
+            },
+            playbackButton = detail.summaryPlaybackButtonState(),
+            trackPreviewState = TrackPreviewState.Loading,
+            crossServer = if (aggregationActive) CrossServerMatchState.Loading else CrossServerMatchState.Hidden,
+            provenance = DetailProvenance.CachedSummary,
+        )
     }
 
     /**

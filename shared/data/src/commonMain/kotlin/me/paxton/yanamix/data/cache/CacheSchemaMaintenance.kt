@@ -11,6 +11,7 @@ internal fun SqlDriver.ensureCacheSchemaMaintenance() {
     ensureCachedMediaItemMetaColumns()
     ensureCachedMediaImageFullSizeUrlColumn()
     ensureCachedMediaItemWatchedColumns()
+    ensureCachedMediaItemFavoriteColumn()
     ensureItemLibraryAttributionTable()
 }
 
@@ -90,6 +91,16 @@ private fun SqlDriver.ensureCachedMediaItemWatchedColumns() {
 private fun SqlDriver.ensureCachedMediaImageFullSizeUrlColumn() {
     if (tableHasColumn("CachedMediaImage", "full_size_url")) return
     executeSql("ALTER TABLE CachedMediaImage ADD COLUMN full_size_url TEXT")
+}
+
+// 收藏态（ADR-0053）：旧缓存行无此列。详情页首屏改为先画本地缓存摘要（cachedMediaSummary 按 media_id
+// 直取，绕过查询快照），hero 上的收藏按钮直接读这一位；缺列时读到 NULL，CacheMappers 判该行损坏并让
+// 调用方回源重建，而不是把收藏态默认成 false 在按钮上显示一个错值。
+// 仅 ADD COLUMN，不删表、不迁移业务值。此处**不**递增缓存键：条目级读绕过快照，键递增管不到那种旧行，
+// 真正的防线是映射层的「NULL 即损坏」（见 CachedMediaItem.sq 的 is_favorite 注释）。
+private fun SqlDriver.ensureCachedMediaItemFavoriteColumn() {
+    if (tableHasColumn("CachedMediaItem", "is_favorite")) return
+    executeSql("ALTER TABLE CachedMediaItem ADD COLUMN is_favorite INTEGER")
 }
 
 private fun SqlDriver.tableHasColumn(tableName: String, columnName: String): Boolean = executeQuery(
@@ -172,6 +183,7 @@ private val userScopedCacheCreateStatements = listOf(
             playback_position_ms INTEGER,
             playback_duration_ms INTEGER,
             last_played_epoch_ms INTEGER,
+            is_favorite INTEGER,
             cached_at_epoch_ms INTEGER NOT NULL,
             PRIMARY KEY (server_id, user_id, media_id)
         )
