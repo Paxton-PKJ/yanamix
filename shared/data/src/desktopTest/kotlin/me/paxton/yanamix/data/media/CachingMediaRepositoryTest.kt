@@ -605,6 +605,46 @@ class CachingMediaRepositoryTest {
     }
 
     @Test
+    fun differentMediaCacheKeysKeepTheirOwnCompleteImageSets() = runTest {
+        val browse = mediaItem(
+            id = "shared-image-media",
+            title = "Browse",
+            images = listOf(
+                MediaImage("browse-primary", kind = MediaImageKind.Primary),
+                MediaImage("browse-backdrop", kind = MediaImageKind.Backdrop),
+            ),
+        )
+        val latest = browse.copy(
+            title = "Latest",
+            images = listOf(MediaImage("latest-primary", kind = MediaImageKind.Primary)),
+        )
+        val datasource = CountingMediaDatasource(browseItems = listOf(browse), latestItems = listOf(latest))
+        val fixture = fixture(datasource = datasource, withSession = true)
+        val browseQuery = MediaQuery(serverId, cachePolicy = CachePolicy.ForceRefresh)
+        val latestQuery = MediaQuery(serverId, cachePolicy = CachePolicy.ForceRefresh)
+
+        assertSuccess(fixture.repository.browse(browseQuery))
+        assertSuccess(fixture.repository.latest(latestQuery))
+
+        assertEquals(
+            browse.images.toSet(),
+            assertSuccess(fixture.repository.browse(browseQuery.copy(cachePolicy = CachePolicy.CacheOnly))).single().images.toSet(),
+        )
+        assertEquals(
+            latest.images.toSet(),
+            assertSuccess(fixture.repository.latest(latestQuery.copy(cachePolicy = CachePolicy.CacheOnly))).single().images.toSet(),
+        )
+
+        datasource.latestItems = emptyList()
+        assertEquals(emptyList(), assertSuccess(fixture.repository.latest(latestQuery)))
+        assertEquals(
+            browse.images.toSet(),
+            assertSuccess(fixture.repository.browse(browseQuery.copy(cachePolicy = CachePolicy.CacheOnly))).single().images.toSet(),
+            "清空 Latest 自身贡献不得删除 Browse 的完整图片集合",
+        )
+    }
+
+    @Test
     fun sparseWatchHistoryUpdatePreservesCanonicalMediaFieldsAndImages() = runTest {
         val canonical = MediaItem(
             ref = MediaRef(serverId, MediaId("shared-media")),
@@ -741,7 +781,16 @@ class CachingMediaRepositoryTest {
         assertEquals(2026, final.productionYear)
         assertEquals(listOf("Updated Genre"), final.genres)
         assertEquals("Updated Series", final.seriesTitle)
-        assertEquals(listOf(MediaImage("updated-primary", kind = MediaImageKind.Primary)), final.images)
+        assertEquals(
+            full.images,
+            final.images,
+            "Browse CacheOnly 必须读取 Browse 自己的完整图片贡献，不受 Latest 更新影响",
+        )
+        assertEquals(
+            updated.images,
+            assertSuccess(fixture.repository.latest(latestQuery.copy(cachePolicy = CachePolicy.CacheOnly))).single().images,
+            "Latest CacheOnly 必须读取 Latest 自己的完整图片贡献",
+        )
         assertEquals(true, final.isFavorite, "非 Favorites 来源更新资料时不得覆盖已建立的收藏真值")
     }
 

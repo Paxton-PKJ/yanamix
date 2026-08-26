@@ -27,6 +27,8 @@ class CacheSchemaMaintenanceTest {
         }
         assertTrue(driver.hasColumn("CachedMediaImage", "owner_kind"))
         assertTrue(driver.hasColumn("CachedMediaImage", "owner_id"))
+        assertTrue(driver.hasColumn("CachedMediaImage", "source_key"))
+        assertTrue(driver.hasColumn("CachedMediaImage", "source_kind"))
         assertTrue(driver.hasColumn("CachedLibrary", "cache_key"), "CachedLibrary must be snapshot scoped")
         assertEquals(1L, driver.rowCount("Sentinel"))
 
@@ -180,13 +182,16 @@ class CacheSchemaMaintenanceTest {
         YanamixCache.Schema.create(driver)
         val cache = YanamixCache(driver)
         cache.cachedMediaImageQueries.insertOrReplace(
-            "server-1", "user-1", "Media", "same-id", "media-url", "media-full", "Primary",
+            "server-1", "user-1", "Media", "same-id", "media:key", "Browse",
+            "media-url", "media-full", "Primary", 1L,
         )
         cache.cachedMediaImageQueries.insertOrReplace(
-            "server-1", "user-1", "Library", "same-id", "library-url", "library-full", "Primary",
+            "server-1", "user-1", "Library", "same-id", "library:key", "Libraries",
+            "library-url", "library-full", "Primary", 1L,
         )
         cache.cachedMediaImageQueries.insertOrReplace(
-            "server-1", "user-1", "Genre", "same-id", "genre-url", "genre-full", "Primary",
+            "server-1", "user-1", "Genre", "same-id", "genre:key", "Genres",
+            "genre-url", "genre-full", "Primary", 1L,
         )
 
         assertEquals(

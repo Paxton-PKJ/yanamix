@@ -137,7 +137,7 @@ class CacheLifecycleTest {
         )
         cache.cachedMediaImageQueries.insertOrReplace(
             serverId, userId, "Media", "media-$suffix",
-            "https://example.test/$suffix", "https://example.test/$suffix", "Primary",
+            "query:$suffix", "Browse", "https://example.test/$suffix", "https://example.test/$suffix", "Primary", 1L,
         )
         cache.cachedQueryResultQueries.insertOrReplace("query:$suffix", "media-$suffix", serverId, userId, 0L)
         cache.cacheMetadataQueries.upsert("query:$suffix", serverId, userId, null, 1L)

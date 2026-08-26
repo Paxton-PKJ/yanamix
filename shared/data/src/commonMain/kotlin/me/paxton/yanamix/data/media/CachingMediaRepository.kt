@@ -765,8 +765,8 @@ class CachingMediaRepository internal constructor(
         val rows = cache.cachedLibraryQueries.selectByKey(cacheKey, scope.serverId.value, scope.userId.value).executeAsList()
         if (rows.isEmpty()) return emptyListIfSnapshotExists(scope, cacheKey)
         val libraryIds = rows.map { it.library_id }
-        val allImages = cache.cachedMediaImageQueries.selectByOwnerIds(
-            scope.serverId.value, scope.userId.value, CachedImageOwnerKind.Library.name, libraryIds,
+        val allImages = cache.cachedMediaImageQueries.selectBySourceOwnerIds(
+            scope.serverId.value, scope.userId.value, CachedImageOwnerKind.Library.name, cacheKey, libraryIds,
         ).executeAsList()
         val imagesByLibrary = allImages.groupBy { it.owner_id }
         return CacheRead.Hit(rows.map { it.toDomain(imagesByLibrary[it.library_id].orEmpty()) })
@@ -783,8 +783,8 @@ class CachingMediaRepository internal constructor(
                 "Query snapshot references ${mediaIds.distinct().size} items but only ${items.size} rows exist.",
             )
         }
-        val allImages = cache.cachedMediaImageQueries.selectByOwnerIds(
-            scope.serverId.value, scope.userId.value, CachedImageOwnerKind.Media.name, mediaIds,
+        val allImages = cache.cachedMediaImageQueries.selectBySourceOwnerIds(
+            scope.serverId.value, scope.userId.value, CachedImageOwnerKind.Media.name, cacheKey, mediaIds,
         ).executeAsList()
         val userStates = cache.cachedMediaUserStateQueries
             .selectByMediaIds(scope.serverId.value, scope.userId.value, mediaIds)
@@ -824,7 +824,7 @@ class CachingMediaRepository internal constructor(
         val userState = cache.cachedMediaUserStateQueries
             .selectByMediaIds(scope.serverId.value, scope.userId.value, listOf(mediaId))
             .executeAsOneOrNull()
-        val item = row.toDomain(images, userState)
+        val item = row.toDomain(selectCanonicalImageRows(images)[mediaId].orEmpty(), userState)
             ?: return CacheRead.Corrupt(
                 "Cached item $mediaId has an unparseable watched_status or no known favorite value.",
             )
@@ -1034,8 +1034,8 @@ class CachingMediaRepository internal constructor(
         ).executeAsList()
         if (rows.isEmpty()) return emptyListIfSnapshotExists(scope, cacheKey)
         val genreIds = rows.map { it.genre_id }
-        val allImages = cache.cachedMediaImageQueries.selectByOwnerIds(
-            scope.serverId.value, scope.userId.value, CachedImageOwnerKind.Genre.name, genreIds,
+        val allImages = cache.cachedMediaImageQueries.selectBySourceOwnerIds(
+            scope.serverId.value, scope.userId.value, CachedImageOwnerKind.Genre.name, cacheKey, genreIds,
         ).executeAsList()
         val imagesByGenre = allImages.groupBy { it.owner_id }
         return CacheRead.Hit(
@@ -1062,6 +1062,21 @@ class CachingMediaRepository internal constructor(
     private fun <T> cacheOnlyMiss(): DomainResult<T> =
         DomainResult.Failure(DomainError.NotFound("Not found"))
 
+    private fun selectCanonicalImageRows(rows: List<me.paxton.yanamix.data.cache.CachedMediaImage>) =
+        rows.groupBy { it.owner_id }.mapValues { (_, ownerRows) ->
+            val sourceGroups = ownerRows.groupBy { it.source_key }
+            val preferredGroups = sourceGroups.values.filter { sourceRows ->
+                sourceRows.firstOrNull()?.source_kind != ItemCacheSource.WatchHistory.name
+            }
+            val candidates = preferredGroups.ifEmpty { sourceGroups.values.toList() }
+            candidates.maxWithOrNull(
+                compareBy<List<me.paxton.yanamix.data.cache.CachedMediaImage>>(
+                    { sourceRows -> sourceRows.maxOf { it.cached_at_epoch_ms } },
+                    { sourceRows -> sourceRows.firstOrNull()?.source_key.orEmpty() },
+                ),
+            ).orEmpty()
+        }
+
     private fun cacheFamilyKey(cacheKey: String): String {
         val parts = cacheKey.split(':')
         return if (parts.size >= 2 && parts[1].startsWith("v") && parts[1].drop(1).all(Char::isDigit)) {
@@ -1081,6 +1096,7 @@ class CachingMediaRepository internal constructor(
         cache.cachedLibraryQueries.deleteByCacheKeys(scope.serverId.value, scope.userId.value, retired)
         cache.cachedGenreQueries.deleteByCacheKeys(scope.serverId.value, scope.userId.value, retired)
         cache.cachedPersonListQueries.deleteByCacheKeys(scope.serverId.value, scope.userId.value, retired)
+        cache.cachedMediaImageQueries.deleteBySourceKeys(scope.serverId.value, scope.userId.value, retired)
         cache.cacheMetadataQueries.deleteRetiredByFamily(scope.serverId.value, scope.userId.value, family, cacheKey)
     }
 
@@ -1223,15 +1239,10 @@ class CachingMediaRepository internal constructor(
     private fun writeCachedLibraries(scope: CacheScope, cacheKey: String, libraries: List<LibrarySummary>) {
         val now = clock()
         cache.transaction {
+            cache.cachedMediaImageQueries.deleteBySourceKey(
+                scope.serverId.value, scope.userId.value, CachedImageOwnerKind.Library.name, cacheKey,
+            )
             val libraryIds = libraries.map { it.id.value }
-            if (libraryIds.isNotEmpty()) {
-                cache.cachedMediaImageQueries.deleteByOwnerIds(
-                    scope.serverId.value,
-                    scope.userId.value,
-                    CachedImageOwnerKind.Library.name,
-                    libraryIds,
-                )
-            }
             cache.cachedLibraryQueries.deleteByCacheKey(cacheKey, scope.serverId.value, scope.userId.value)
             libraries.forEach { lib ->
                 cache.cachedLibraryQueries.insertOrReplace(
@@ -1249,9 +1260,12 @@ class CachingMediaRepository internal constructor(
                         user_id = scope.userId.value,
                         owner_kind = CachedImageOwnerKind.Library.name,
                         owner_id = lib.id.value,
+                        source_key = cacheKey,
+                        source_kind = CachedImageSourceKind.Libraries.name,
                         url = image.url,
                         full_size_url = image.fullSizeUrl,
                         kind = image.kind.name,
+                        cached_at_epoch_ms = now,
                     )
                 }
             }
@@ -1275,10 +1289,9 @@ class CachingMediaRepository internal constructor(
     ) {
         val now = clock()
         cache.transaction {
-            val previousQueryMediaIds = cache.cachedQueryResultQueries
-                .selectByKey(cacheKey, scope.serverId.value, scope.userId.value)
-                .executeAsList()
-                .mapTo(mutableSetOf()) { it.media_id }
+            cache.cachedMediaImageQueries.deleteBySourceKey(
+                scope.serverId.value, scope.userId.value, CachedImageOwnerKind.Media.name, cacheKey,
+            )
             cache.cachedQueryResultQueries.deleteByCacheKey(cacheKey, scope.serverId.value, scope.userId.value)
             val mediaIds = items.map { it.ref.mediaId.value }
             items.forEachIndexed { index, item ->
@@ -1341,14 +1354,6 @@ class CachingMediaRepository internal constructor(
                     seasonNumber = item.seasonNumber ?: existing?.season_number?.toInt(),
                     episodeNumber = item.episodeNumber ?: existing?.episode_number?.toInt(),
                 )
-                if (source != ItemCacheSource.WatchHistory && item.ref.mediaId.value in previousQueryMediaIds) {
-                    cache.cachedMediaImageQueries.deleteByOwnerIds(
-                        scope.serverId.value,
-                        scope.userId.value,
-                        CachedImageOwnerKind.Media.name,
-                        listOf(item.ref.mediaId.value),
-                    )
-                }
                 cache.cachedMediaItemQueries.insertOrReplace(
                     server_id = scope.serverId.value,
                     user_id = scope.userId.value,
@@ -1392,15 +1397,18 @@ class CachingMediaRepository internal constructor(
                     is_favorite = userStateFavorite,
                     cached_at_epoch_ms = now,
                 )
-                if (!preserveCanonical) item.images.forEach { image ->
+                item.images.forEach { image ->
                     cache.cachedMediaImageQueries.insertOrReplace(
                         scope.serverId.value,
                         scope.userId.value,
                         CachedImageOwnerKind.Media.name,
                         item.ref.mediaId.value,
+                        cacheKey,
+                        source.name,
                         image.url,
                         image.fullSizeUrl,
                         image.kind.name,
+                        now,
                     )
                 }
                 cache.cachedQueryResultQueries.insertOrReplace(
@@ -1431,16 +1439,10 @@ class CachingMediaRepository internal constructor(
     ) {
         val now = clock()
         cache.transaction {
+            cache.cachedMediaImageQueries.deleteBySourceKey(
+                scope.serverId.value, scope.userId.value, CachedImageOwnerKind.Genre.name, cacheKey,
+            )
             cache.cachedGenreQueries.deleteByLibrary(cacheKey, scope.serverId.value, scope.userId.value, libraryId.value)
-            val genreIds = genres.map { it.id.value }
-            if (genreIds.isNotEmpty()) {
-                cache.cachedMediaImageQueries.deleteByOwnerIds(
-                    scope.serverId.value,
-                    scope.userId.value,
-                    CachedImageOwnerKind.Genre.name,
-                    genreIds,
-                )
-            }
             genres.forEach { genre ->
                 cache.cachedGenreQueries.insertOrReplace(
                     cache_key = cacheKey,
@@ -1457,9 +1459,12 @@ class CachingMediaRepository internal constructor(
                         user_id = scope.userId.value,
                         owner_kind = CachedImageOwnerKind.Genre.name,
                         owner_id = genre.id.value,
+                        source_key = cacheKey,
+                        source_kind = CachedImageSourceKind.Genres.name,
                         url = image.url,
                         full_size_url = image.fullSizeUrl,
                         kind = image.kind.name,
+                        cached_at_epoch_ms = now,
                     )
                 }
             }
@@ -1627,6 +1632,11 @@ class CachingMediaRepository internal constructor(
         Media,
         Library,
         Genre,
+    }
+
+    private enum class CachedImageSourceKind {
+        Libraries,
+        Genres,
     }
 
     /**
