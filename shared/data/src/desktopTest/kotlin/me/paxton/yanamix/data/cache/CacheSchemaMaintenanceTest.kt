@@ -130,6 +130,48 @@ class CacheSchemaMaintenanceTest {
         }
     }
 
+    @Test
+    fun userStateFavoriteConstraintIsMigratedToNullableWithoutLosingRows() {
+        val driver = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY)
+        YanamixCache.Schema.create(driver)
+        driver.executeSql("DROP TABLE CachedMediaUserState")
+        driver.executeSql(
+            """
+                CREATE TABLE CachedMediaUserState (
+                    server_id TEXT NOT NULL,
+                    user_id TEXT NOT NULL,
+                    media_id TEXT NOT NULL,
+                    watched_status TEXT,
+                    playback_position_ms INTEGER,
+                    playback_duration_ms INTEGER,
+                    last_played_epoch_ms INTEGER,
+                    is_favorite INTEGER NOT NULL,
+                    cached_at_epoch_ms INTEGER NOT NULL,
+                    PRIMARY KEY (server_id, user_id, media_id)
+                )
+            """.trimIndent(),
+        )
+        driver.executeSql(
+            "INSERT INTO CachedMediaUserState (server_id, user_id, media_id, is_favorite, cached_at_epoch_ms) " +
+                "VALUES ('server-1', 'user-1', 'media-1', 1, 1)",
+        )
+
+        assertTrue(driver.columnIsNotNull("CachedMediaUserState", "is_favorite"))
+
+        driver.ensureCacheSchemaMaintenance()
+
+        assertFalse(driver.columnIsNotNull("CachedMediaUserState", "is_favorite"))
+        assertEquals(1L, driver.rowCount("CachedMediaUserState"), "重建 nullable 用户状态表不得丢行")
+        assertEquals(1L, driver.singleLong("SELECT is_favorite FROM CachedMediaUserState"))
+
+        driver.executeSql("UPDATE CachedMediaUserState SET is_favorite = NULL")
+        assertEquals(1L, driver.rowCount("CachedMediaUserState WHERE is_favorite IS NULL"))
+
+        driver.ensureCacheSchemaMaintenance()
+        assertFalse(driver.columnIsNotNull("CachedMediaUserState", "is_favorite"))
+        assertEquals(1L, driver.rowCount("CachedMediaUserState WHERE is_favorite IS NULL"))
+    }
+
     /**
      * ADR-0053 Decision 1：v8 时期（已有观看态四列）安装的库缺 `is_favorite`，必须就地补列且不丢行。
      *
@@ -275,6 +317,17 @@ class CacheSchemaMaintenanceTest {
         binders = null,
     ).value
 
+    private fun SqlDriver.singleLong(sql: String): Long? = executeQuery(
+        identifier = null,
+        sql = sql,
+        mapper = { cursor ->
+            cursor.next().value
+            QueryResult.Value(cursor.getLong(0))
+        },
+        parameters = 0,
+        binders = null,
+    ).value
+
     private fun SqlDriver.hasColumn(table: String, column: String): Boolean = executeQuery(
         identifier = null,
         sql = "PRAGMA table_info($table)",
@@ -284,6 +337,20 @@ class CacheSchemaMaintenanceTest {
                 if (cursor.getString(1) == column) found = true
             }
             QueryResult.Value(found)
+        },
+        parameters = 0,
+        binders = null,
+    ).value
+
+    private fun SqlDriver.columnIsNotNull(table: String, column: String): Boolean = executeQuery(
+        identifier = null,
+        sql = "PRAGMA table_info($table)",
+        mapper = { cursor ->
+            var notNull = false
+            while (cursor.next().value) {
+                if (cursor.getString(1) == column) notNull = cursor.getLong(3) == 1L
+            }
+            QueryResult.Value(notNull)
         },
         parameters = 0,
         binders = null,

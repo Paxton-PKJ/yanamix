@@ -6,7 +6,8 @@ CREATE TABLE CachedMediaUserState (
     playback_position_ms INTEGER,
     playback_duration_ms INTEGER,
     last_played_epoch_ms INTEGER,
-    is_favorite INTEGER NOT NULL,
+    -- NULL means this source has not established an authoritative favorite value yet.
+    is_favorite INTEGER,
     cached_at_epoch_ms INTEGER NOT NULL,
     PRIMARY KEY (server_id, user_id, media_id)
 );

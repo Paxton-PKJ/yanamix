@@ -1,5 +1,6 @@
 package me.paxton.yanamix.data.media
 
+import app.cash.sqldelight.db.QueryResult
 import app.cash.sqldelight.driver.jdbc.sqlite.JdbcSqliteDriver
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -891,6 +892,79 @@ class CachingMediaRepositoryTest {
     }
 
     @Test
+    fun nonFavoriteSourceLeavesIndependentFavoriteStateUnknownWhenNoAuthoritativeValueExists() = runTest {
+        val datasource = CountingMediaDatasource(browseItems = listOf(mediaItem("media-unknown", "Unknown Favorite")))
+        val fixture = fixture(datasource = datasource, withSession = true)
+
+        assertEquals(1, assertSuccess(fixture.repository.browse(MediaQuery(serverId))).size)
+
+        assertEquals(
+            null,
+            fixture.driver.singleLong(
+                "SELECT is_favorite FROM CachedMediaUserState WHERE server_id = 'server-1' AND user_id = 'user-1' AND media_id = 'media-unknown'",
+            ),
+            "非收藏资料来源不得把默认 false 固化为独立用户状态真值",
+        )
+        assertEquals(
+            false,
+            assertSuccess(fixture.repository.browse(MediaQuery(serverId, cachePolicy = CachePolicy.CacheOnly))).single().isFavorite,
+            "legacy 列仍可为旧条目级读提供兼容回退",
+        )
+    }
+
+    @Test
+    fun unknownIndependentFavoriteStateFallsBackToLegacyFavoriteValue() = runTest {
+        val datasource = CountingMediaDatasource(
+            browseItems = listOf(mediaItem("media-legacy", "Legacy Favorite").copy(isFavorite = true)),
+        )
+        val fixture = fixture(datasource = datasource, withSession = true)
+
+        assertEquals(1, assertSuccess(fixture.repository.browse(MediaQuery(serverId))).size)
+        fixture.driver.execute(
+            null,
+            "UPDATE CachedMediaUserState SET is_favorite = NULL WHERE media_id = 'media-legacy'",
+            0,
+            null,
+        )
+
+        val cached = assertSuccess(fixture.repository.browse(MediaQuery(serverId, cachePolicy = CachePolicy.CacheOnly))).single()
+        assertEquals(true, cached.isFavorite, "独立状态未知时应回退 legacy 收藏值")
+    }
+
+    @Test
+    fun knownIndependentFavoriteStateOverridesLegacyValue() = runTest {
+        val datasource = CountingMediaDatasource(
+            browseItems = listOf(mediaItem("media-conflict", "Conflicting Favorite").copy(isFavorite = true)),
+        )
+        val fixture = fixture(datasource = datasource, withSession = true)
+
+        assertEquals(1, assertSuccess(fixture.repository.browse(MediaQuery(serverId))).size)
+        // legacy=true，独立状态先改成 false：读取必须以独立用户状态为准。
+        fixture.driver.execute(
+            null,
+            "UPDATE CachedMediaUserState SET is_favorite = 0 WHERE media_id = 'media-conflict'",
+            0,
+            null,
+        )
+        assertEquals(
+            false,
+            assertSuccess(fixture.repository.browse(MediaQuery(serverId, cachePolicy = CachePolicy.CacheOnly))).single().isFavorite,
+        )
+
+        // 反向再验证一次，避免实现只对 false/true 单向生效。
+        fixture.driver.execute(
+            null,
+            "UPDATE CachedMediaUserState SET is_favorite = 1 WHERE media_id = 'media-conflict'",
+            0,
+            null,
+        )
+        assertEquals(
+            true,
+            assertSuccess(fixture.repository.browse(MediaQuery(serverId, cachePolicy = CachePolicy.CacheOnly))).single().isFavorite,
+        )
+    }
+
+    @Test
     fun nullIsFavoriteFailsSnapshotInsteadOfDefaultingToNotFavorited() = runTest {
         // ADR-0053 Decision 1：收藏是 Boolean、没有「无记录」态，故 NULL 只能表示「本行写于该列
         // 存在之前」。默认成 false 会在收藏按钮上显示一个错值，且条目级读绕过查询快照、递增缓存键
@@ -901,7 +975,7 @@ class CachingMediaRepositoryTest {
         assertEquals(1, assertSuccess(fixture.repository.browse(MediaQuery(serverId))).size)
         assertEquals(1, datasource.browseCalls)
 
-        // 删除新用户状态行，模拟升级前只能回退读取 legacy CachedMediaItem 的场景，再把旧列置 NULL。
+        // 删除独立用户状态行，模拟只能回退读取 legacy CachedMediaItem 的场景，再把两处来源都置 NULL。
         fixture.driver.execute(null, "DELETE FROM CachedMediaUserState", 0, null)
         fixture.driver.execute(null, "UPDATE CachedMediaItem SET is_favorite = NULL", 0, null)
 
@@ -1982,6 +2056,17 @@ class CachingMediaRepositoryTest {
     private fun <T> assertSuccess(result: DomainResult<T>): T = assertIs<DomainResult.Success<T>>(result).value
 
     private fun assertFailure(result: DomainResult<*>): DomainError = assertIs<DomainResult.Failure>(result).error
+
+    private fun JdbcSqliteDriver.singleLong(sql: String): Long? = executeQuery(
+        identifier = null,
+        sql = sql,
+        mapper = { cursor ->
+            cursor.next().value
+            QueryResult.Value(cursor.getLong(0))
+        },
+        parameters = 0,
+        binders = null,
+    ).value
 
     private data class Fixture(
         val repository: CachingMediaRepository,

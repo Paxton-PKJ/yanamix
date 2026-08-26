@@ -34,10 +34,9 @@ internal fun CachedLibrary.toDomain(images: List<CachedMediaImage>): LibrarySumm
  * 1. `watched_status` 非空但无法解析。不得默认成 `Unwatched`——那会让「播放状态」筛选与继续观看
  *    进度静默给出错误结果（`.trellis/spec/backend/network-retry-cache-governance.md` §3 明禁
  *    default-to-false）。
- * 2. `is_favorite` 为 NULL（ADR-0053）。收藏是 Boolean、没有「无记录」态，所以 NULL 只能表示
- *    「本行写于该列存在之前」。默认成 false 会让详情页摘要态的收藏按钮直接显示一个错值，
- *    且这一位是**条目级读**（按 media_id 直取、绕过查询快照）唯一能拿到的收藏来源，
- *    递增缓存键管不到那种行 ⇒ 防线必须落在这里。
+ * 2. 独立用户状态与 legacy `CachedMediaItem.is_favorite` 均为 NULL。独立用户状态的 NULL
+ *    表示该来源尚未建立权威收藏值；legacy 列仍作为旧缓存兼容回退。两处都未知时才判定损坏，
+ *    不得默认成 false，否则详情页摘要态的收藏按钮会显示一个错值。
  */
 internal fun CachedMediaItem.toDomain(
     images: List<CachedMediaImage>,

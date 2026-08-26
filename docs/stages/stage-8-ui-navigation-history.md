@@ -1,5 +1,11 @@
 # Stage 8 UI Navigation History
 
+## v1.253：用户状态收藏未知态与旧表约束迁移（2026-08-27）
+
+状态：实现与自动化测试完成。`CachedMediaUserState.is_favorite` 改为可空：`NULL` 表示该来源尚未建立权威收藏值；Favorites 与显式 `setFavorite` 仍写入明确 0/1，普通资料来源保留既有用户状态，否则写入 NULL。`CacheMappers` 在独立状态未知时回退 legacy `CachedMediaItem.is_favorite`，两处均未知仍判 `CacheRead.Corrupt`。旧版本 `NOT NULL` 表通过事务重建为 nullable，保留既有行和值并保证幂等。
+
+证据：`CacheSchemaMaintenanceTest.userStateFavoriteConstraintIsMigratedToNullableWithoutLosingRows`、`CachingMediaRepositoryTest.nonFavoriteSourceLeavesIndependentFavoriteStateUnknownWhenNoAuthoritativeValueExists`、`CachingMediaRepositoryTest.unknownIndependentFavoriteStateFallsBackToLegacyFavoriteValue`；`:shared:data:allTests`、`:shared:data:verifySqlDelightMigration` 与 Android compile 通过。
+
 ## v1.249：缓存用户级生命周期与刷新事件身份隔离（2026-08-27）
 
 状态：实现与自动化测试完成。SQL cache 新增 `invalidateUser(serverId, userId)`，单事务清理 11 张缓存表；`CachedContentRefreshed` 生产事件携带真实 user identity，兼容旧测试事件的 null 默认值。endpoint family/version 退休、GC 指标和运行时观测仍未完成。

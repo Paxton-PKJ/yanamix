@@ -792,7 +792,7 @@ class CachingMediaRepository internal constructor(
             // 也不把损坏值默认成 Unwatched / false。
             item.toDomain(imagesByMedia[ref.media_id].orEmpty(), userStates[ref.media_id])
                 ?: return CacheRead.Corrupt(
-                    "Cached item ${ref.media_id} has an unparseable watched_status or a pre-migration null is_favorite.",
+                    "Cached item ${ref.media_id} has an unparseable watched_status or no known favorite value.",
                 )
         }
         return CacheRead.Hit(mapped)
@@ -817,7 +817,7 @@ class CachingMediaRepository internal constructor(
             .executeAsOneOrNull()
         val item = row.toDomain(images, userState)
             ?: return CacheRead.Corrupt(
-                "Cached item $mediaId has an unparseable watched_status or a pre-migration null is_favorite.",
+                "Cached item $mediaId has an unparseable watched_status or no known favorite value.",
             )
         return CacheRead.Hit(item)
     }
@@ -1302,6 +1302,11 @@ class CachingMediaRepository internal constructor(
                 } else {
                     item.isFavorite
                 }
+                val userStateFavorite = if (source == ItemCacheSource.Favorites) {
+                    if (item.isFavorite) 1L else 0L
+                } else {
+                    existingUserState?.is_favorite
+                }
                 val preserveCanonical = source == ItemCacheSource.WatchHistory && existing != null
                 val canonical = existing.takeIf { preserveCanonical }
                 val merged = item.copy(
@@ -1351,8 +1356,8 @@ class CachingMediaRepository internal constructor(
                     playback_position_ms = watchedPosition,
                     playback_duration_ms = watchedDuration,
                     last_played_epoch_ms = watchedLastPlayed,
-                    // 收藏态（ADR-0053）：始终写 0/1，从不写 NULL。读回时 NULL 表示「本行早于该列」，
-                    // 按损坏处理并回源重建（见 CacheMappers.toDomain）。
+                    // 收藏态：legacy 列保持 0/1 以兼容旧条目级读取；独立用户状态只有 Favorites
+                    // 或显式 setFavorite 才建立权威值，其他资料来源没有既有值时保留 NULL。
                     is_favorite = if (merged.isFavorite) 1L else 0L,
                     // 集归属（ADR-0054）：非集条目这四列为 NULL 且合法。缺了它们，继续观看卡与收藏「集」卡
                     // 会拿集标题当主标题、并把点击目标错指到集自身而非「剧集页 + 续播定位」。
@@ -1370,7 +1375,7 @@ class CachingMediaRepository internal constructor(
                     playback_position_ms = watchedPosition,
                     playback_duration_ms = watchedDuration,
                     last_played_epoch_ms = watchedLastPlayed,
-                    is_favorite = if (merged.isFavorite) 1L else 0L,
+                    is_favorite = userStateFavorite,
                     cached_at_epoch_ms = now,
                 )
                 if (!preserveCanonical) item.images.forEach { image ->
