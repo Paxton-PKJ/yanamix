@@ -22,5 +22,8 @@ DELETE FROM CachedQueryResult WHERE cache_key = ? AND server_id = ? AND user_id 
 deleteByServer:
 DELETE FROM CachedQueryResult WHERE server_id = ?;
 
+deleteByUser:
+DELETE FROM CachedQueryResult WHERE server_id = ? AND user_id = ?;
+
 deleteAll:
 DELETE FROM CachedQueryResult;

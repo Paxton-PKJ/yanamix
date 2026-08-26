@@ -36,6 +36,9 @@ INSERT OR REPLACE INTO CachedPlaybackTracks (
 deleteByServer:
 DELETE FROM CachedPlaybackTracks WHERE server_id = ?;
 
+deleteByUser:
+DELETE FROM CachedPlaybackTracks WHERE server_id = ? AND user_id = ?;
+
 deleteAll:
 DELETE FROM CachedPlaybackTracks;
 

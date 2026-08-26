@@ -3,6 +3,7 @@ package me.paxton.yanamix.domain.repository
 import kotlinx.coroutines.flow.SharedFlow
 import me.paxton.yanamix.domain.id.MediaRef
 import me.paxton.yanamix.domain.id.ServerId
+import me.paxton.yanamix.domain.id.UserId
 
 /**
  * A change to server or local preference data made on one page that other, currently off-screen
@@ -62,6 +63,8 @@ sealed interface DataChangeEvent {
     data class CachedContentRefreshed(
         override val serverId: ServerId,
         val kind: CachedContentKind,
+        /** 生产缓存仓储始终提供；null 只用于不具备 session 的测试/兼容事件。 */
+        val userId: UserId? = null,
     ) : DataChangeEvent
 }
 

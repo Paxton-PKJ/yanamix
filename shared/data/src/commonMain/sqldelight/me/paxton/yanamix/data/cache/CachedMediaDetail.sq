@@ -40,6 +40,9 @@ DELETE FROM CachedMediaDetail WHERE server_id = ? AND user_id = ? AND media_id =
 deleteByServer:
 DELETE FROM CachedMediaDetail WHERE server_id = ?;
 
+deleteByUser:
+DELETE FROM CachedMediaDetail WHERE server_id = ? AND user_id = ?;
+
 deleteAll:
 DELETE FROM CachedMediaDetail;
 

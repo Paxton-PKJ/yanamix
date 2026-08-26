@@ -1,6 +1,7 @@
 package me.paxton.yanamix.data.cache
 
 import me.paxton.yanamix.domain.id.ServerId
+import me.paxton.yanamix.domain.id.UserId
 
 /** Owns SQLDelight cache-table lifecycle without touching account, token, server, or settings data. */
 class SqlCacheLifecycle(
@@ -25,6 +26,22 @@ class SqlCacheLifecycle(
             // 头像 URL 留在磁盘上。
             sqlCache.cachedPersonDetailQueries.deleteByServer(serverId.value)
             sqlCache.cachedPersonListQueries.deleteByServer(serverId.value)
+        }
+    }
+
+    fun invalidateUser(serverId: ServerId, userId: UserId) {
+        sqlCache.transaction {
+            sqlCache.cachedLibraryQueries.deleteByUser(serverId.value, userId.value)
+            sqlCache.cachedGenreQueries.deleteByUser(serverId.value, userId.value)
+            sqlCache.cachedMediaItemQueries.deleteByUser(serverId.value, userId.value)
+            sqlCache.cachedMediaImageQueries.deleteByUser(serverId.value, userId.value)
+            sqlCache.cachedQueryResultQueries.deleteByUser(serverId.value, userId.value)
+            sqlCache.cacheMetadataQueries.deleteByUser(serverId.value, userId.value)
+            sqlCache.itemLibraryAttributionQueries.deleteByUser(serverId.value, userId.value)
+            sqlCache.cachedMediaDetailQueries.deleteByUser(serverId.value, userId.value)
+            sqlCache.cachedPlaybackTracksQueries.deleteByUser(serverId.value, userId.value)
+            sqlCache.cachedPersonDetailQueries.deleteByUser(serverId.value, userId.value)
+            sqlCache.cachedPersonListQueries.deleteByUser(serverId.value, userId.value)
         }
     }
 

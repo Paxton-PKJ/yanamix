@@ -43,6 +43,9 @@ SELECT url FROM CachedMediaImage WHERE server_id = ?;
 deleteByServer:
 DELETE FROM CachedMediaImage WHERE server_id = ?;
 
+deleteByUser:
+DELETE FROM CachedMediaImage WHERE server_id = ? AND user_id = ?;
+
 deleteAll:
 DELETE FROM CachedMediaImage;
 

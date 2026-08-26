@@ -1039,6 +1039,7 @@ class CachingMediaRepository internal constructor(
                 DataChangeEvent.CachedContentRefreshed(
                     serverId = context.snapshot.scope.serverId,
                     kind = context.kind,
+                    userId = context.snapshot.scope.userId,
                 ),
             )
         }

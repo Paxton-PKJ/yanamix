@@ -24,6 +24,10 @@ ForceRefresh 优先于旧 MISS/SWR，但同一前台 ForceRefresh 会合流；�
 - `:shared:data:compileAndroidMain`：通过。
 - `git diff --check`：通过。
 
+## 生命周期切片
+
+新增 `SqlCacheLifecycle.invalidateUser`，覆盖当前 11 张缓存表且不触碰服务器、账号、token、设置数据；`CacheLifecycleTest` 验证同一服务器的 sibling user 与其他服务器数据保持不变。刷新事件增加 user identity，生产事件始终携带真实 `UserId`，旧兼容构造保留 null 默认值。
+
 ## 后续切片校准
 
 媒体资料合并的首版来源 rank 方案经审计发现会把低权威响应的非空字段继续覆盖高权威资料，且旧行默认 rank 无法证明来源；该方案已撤回。当前后续切片仅保留“缺失字段不清空、WatchHistory 不清除普通资料/图片、同查询图片替换不回退”的可验证行为，完整来源 ownership 留待独立 schema 变更。

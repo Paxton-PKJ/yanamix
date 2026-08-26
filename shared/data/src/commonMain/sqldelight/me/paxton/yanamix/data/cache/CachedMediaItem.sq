@@ -65,6 +65,9 @@ AND media_id NOT IN (
 deleteByServer:
 DELETE FROM CachedMediaItem WHERE server_id = ?;
 
+deleteByUser:
+DELETE FROM CachedMediaItem WHERE server_id = ? AND user_id = ?;
+
 deleteAll:
 DELETE FROM CachedMediaItem;
 

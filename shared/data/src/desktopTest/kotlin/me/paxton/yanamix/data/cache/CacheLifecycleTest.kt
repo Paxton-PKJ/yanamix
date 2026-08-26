@@ -8,6 +8,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertTrue
 import me.paxton.yanamix.domain.id.ServerId
+import me.paxton.yanamix.domain.id.UserId
 
 class CacheLifecycleTest {
     @Test
@@ -23,6 +24,23 @@ class CacheLifecycleTest {
         cacheTables.forEach { table ->
             assertEquals(0L, driver.rowCount(table, "server-1"), "$table retained deleted-server cache")
             assertTrue(driver.rowCount(table, "server-2") > 0L, "$table removed unrelated server cache")
+        }
+    }
+
+    @Test
+    fun invalidateUserRemovesOnlyTargetUserWithinTheServer() {
+        val driver = newDriver()
+        val cache = YanamixCache(driver)
+        seedEveryTable(cache, "server-1", "user-1")
+        seedEveryTable(cache, "server-1", "user-2")
+        seedEveryTable(cache, "server-2", "user-1")
+
+        SqlCacheLifecycle(cache).invalidateUser(ServerId("server-1"), UserId("user-1"))
+
+        cacheTables.forEach { table ->
+            assertEquals(0L, driver.rowCount(table, "server-1", "user-1"), "$table retained target user cache")
+            assertTrue(driver.rowCount(table, "server-1", "user-2") > 0L, "$table removed sibling user cache")
+            assertTrue(driver.rowCount(table, "server-2", "user-1") > 0L, "$table removed other server cache")
         }
     }
 
@@ -140,6 +158,20 @@ class CacheLifecycleTest {
             binders = serverId?.let { value -> { bindString(0, value) } },
         ).value
     }
+
+    private fun SqlDriver.rowCount(table: String, serverId: String, userId: String): Long = executeQuery(
+        identifier = null,
+        sql = "SELECT COUNT(*) FROM $table WHERE server_id = ? AND user_id = ?",
+        mapper = { cursor ->
+            cursor.next().value
+            QueryResult.Value(cursor.getLong(0) ?: 0L)
+        },
+        parameters = 2,
+        binders = {
+            bindString(0, serverId)
+            bindString(1, userId)
+        },
+    ).value
 
     private companion object {
         val cacheTables = listOf(

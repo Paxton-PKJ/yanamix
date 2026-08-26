@@ -36,6 +36,9 @@ INSERT OR REPLACE INTO CachedPersonList (
 deleteByServer:
 DELETE FROM CachedPersonList WHERE server_id = ?;
 
+deleteByUser:
+DELETE FROM CachedPersonList WHERE server_id = ? AND user_id = ?;
+
 deleteAll:
 DELETE FROM CachedPersonList;
 

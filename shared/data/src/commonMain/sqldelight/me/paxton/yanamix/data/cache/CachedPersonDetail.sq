@@ -40,6 +40,9 @@ DELETE FROM CachedPersonDetail WHERE server_id = ? AND user_id = ? AND person_id
 deleteByServer:
 DELETE FROM CachedPersonDetail WHERE server_id = ?;
 
+deleteByUser:
+DELETE FROM CachedPersonDetail WHERE server_id = ? AND user_id = ?;
+
 deleteAll:
 DELETE FROM CachedPersonDetail;
 

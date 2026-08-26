@@ -17,6 +17,8 @@ Accepted（2026-08-27）
 - 提交前重读 session fingerprint；fingerprint 包含 session id、user id、token、server URL 和 auth state。发生切换时结果显式失败，不写库、不广播、不记录“缓存已更新”。
 - logout/delete server 主动 invalidate 该 server 的 in-flight generation。logout 保留磁盘缓存；delete 继续执行 SQL cache invalidation。
 - registry 只在无 producer 且无参与调用者时确定性移除，不引入时间、容量或条数阈值。
+- `SqlCacheLifecycle.invalidateUser(serverId, userId)` 提供用户级全表清理，和 server/global 清理一样使用单事务；logout 是否调用它仍由产品 retention 策略决定。
+- `CachedContentRefreshed` 增加可选 `userId`。生产缓存仓储始终填写真实用户，旧测试/兼容事件可为 null；消费者可在具备用户上下文时执行精确过滤。
 
 ## Consequences
 

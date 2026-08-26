@@ -1,5 +1,11 @@
 # Stage 8 UI Navigation History
 
+## v1.249：缓存用户级生命周期与刷新事件身份隔离（2026-08-27）
+
+状态：实现与自动化测试完成。SQL cache 新增 `invalidateUser(serverId, userId)`，单事务清理 11 张缓存表；`CachedContentRefreshed` 生产事件携带真实 user identity，兼容旧测试事件的 null 默认值。endpoint family/version 退休、GC 指标和运行时观测仍未完成。
+
+证据：`CacheLifecycleTest.invalidateUserRemovesOnlyTargetUserWithinTheServer`；`:shared:data:desktopTest` 相关测试与 Android compile 通过。
+
 ## v1.248：媒体缓存首个聚合切片——稀疏响应非破坏性合并（2026-08-27）
 
 状态：首个切片实现与自动化测试完成。`WatchHistory` 等稀疏响应不再用空字段清除已有媒体资料；同一查询快照的图片替换语义保持不变。曾尝试的来源 rank 与跨来源图片整集合替换方案因旧行来源不可证明、低 rank 非空冲突和图片 ownership 不完整而撤回。完整媒体聚合根、来源优先级、图片/轨道子资源和迁移另行推进。

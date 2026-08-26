@@ -825,7 +825,11 @@ class CachingMediaRepositoryTest {
 
         val refreshed = bus.recorded.filterIsInstance<DataChangeEvent.CachedContentRefreshed>()
         assertTrue(
-            refreshed.any { it.serverId == serverId && it.kind == CachedContentKind.WatchHistory },
+            refreshed.any {
+                it.serverId == serverId &&
+                    it.userId == UserId("user-1") &&
+                    it.kind == CachedContentKind.WatchHistory
+            },
             "后台刷新成功应广播 CachedContentRefreshed(WatchHistory)，实际: $refreshed",
         )
     }
