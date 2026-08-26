@@ -4,7 +4,8 @@
 - 分支：`perf/page-transition-jank`
 - 变更等级：**大变更**（跨 4+ feature 模块的 UiState 模型 + 仓储返回契约）
 - 调查依据：`docs/fix-reports/stage-8-page-entry-loading-state-investigation.md`（五层根因、行号证据）
-- 状态：**待用户确认 Decision 一节的选项，确认前不动码**
+- 状态：**Decision 三项已由用户确认（2026-08-24），Option 1 已落地并通过真机验收**（`a0c672c2` / `287c2dc1`）。
+  后续由 ADR-0052 / 0053 / 0054 / 0055 / 0056 / 0057 / 0058 逐页扩展，最新进展见下方「已知未覆盖」。
 
 ---
 
@@ -205,7 +206,8 @@ Option 3 追加 `app-shell/navigation/AppNavigationState.kt` + `AppNavigationSta
       媒体库页冷启动/切服务器不再整页转圈。**失败语义那一半仍未做**（见下方「已知未覆盖」第 1 条）
 - [x] `LibraryStateHolder` 补 `loadJob` / `loadGeneration`（`.trellis/spec/frontend/request-ownership.md`，
       与 ADR-0052 同轮落地）
-- [ ] 单独登记选项 (b)「条目仓库 + 客户端排序/截取」，勿与本提案混做
+- [x] 单独登记选项 (b)「条目仓库 + 客户端排序/截取」，勿与本提案混做 —— 已登记于
+      `docs/stage-follow-ups.md`「待分配阶段」，条目原文含「须单独立项」与「不要用『根页预取分区页那条查询』代替」两条边界
 
 ## 落地记录（2026-08-24）
 
@@ -272,4 +274,32 @@ Option 3 追加 `app-shell/navigation/AppNavigationState.kt` + `AppNavigationSta
    聚合链路无 `CachePolicy` 通道使手动刷新拿缓存冒充成功。**未做的只剩搜索一线。**
 5. **搜索页 / 聚合搜索页仍未动**：关键词维度无限，缓存命中率低且需要先定关键词快照的淘汰策略。
    已登记 follow-up。
+
+### 后续增补（2026-08-26，ADR-0055 / 0056 / 0057 / 0058）
+
+本提案 Option 1 只覆盖两个列表页的**首屏**。详情页的**下半页**（季 / 集 rail / 演职人员 / 章节 /
+外部链接 / 选轨胶囊 / 媒体信息栏 / 跨服判同）在 ADR-0053 之后仍必等一次完整往返，
+已由这一轮四份 ADR 收口。它们不改本提案的 Decision，仅扩大覆盖面，登记于此以免本文件继续滞后：
+
+| ADR | 收的是哪一项 | 手段 |
+|---|---|---|
+| 0055 | 跨服判同栏进页面即转圈 + 扇出 N 条搜索 | 新增 `CrossServerMatchState.Idle`，改**用户点按钮才查**。该项**结构上不可缓存**（问的是别台服务器的当前状态），故不是缓存问题而是「不该默认发生」 |
+| 0056 | 详情页下半页（`details` 独有的字段）等一次往返；剧集等 3 个串行 HTTP | 新表 `CachedMediaDetail` 存整份 `MediaDetail` JSON；季/集子请求改并发（3→2 往返） |
+| 0057 | 选轨胶囊三段 + 媒体信息栏等一次 `PlaybackInfo` | 新表 `CachedPlaybackTracks` 只存**文件固有属性**；新增 `CapsulePhase.CachedPreview`，缓存态可看不可点 |
+| 0058 | （修在架缺陷）加载轴每次提交都把选轨轴七个字段重建为默认值 | 选轨字段归选轨轴所有、加载轴按 `playbackTargetRef` 继承；`shouldResolveTracks` 改读入参而非 `_state` |
+
+**三条口径不得写歪**（回写其他文档时同样适用）：
+
+1. **「`details` 进缓存」不等于「`details` 变成 cache-first 端点」。** ADR-0056 §4 / ADR-0057 §8 均明确：
+   `details()` 与 `resolvePlayback()` **仍每次回源**，不接 `cachedLoad`、不设新鲜窗口、不做 SWR、
+   不发 `CachedContentRefreshed`。两张新表的角色只是**首帧填充**，陈旧窗口就是一次往返。
+   ⇒ 本文 Decision 2/3 的机制（`CacheRead` 三态、`DataChangeBus` 回传）对这两张表**不适用**。
+2. **两张新表都不参与 ADR-0045 §3 的 reference-safe cleanup**（与 `CachedMediaItem` 不同），
+   只因**退出服务器 / 清空缓存**而消失，两条路径已接 `SqlCacheLifecycle`。
+3. **`Hit` 仍不带 freshness** 这条偏离未变（见上方 Impact 的引用块），两张新表用的是各自的
+   `payload_version` 版本闸：版本不等按 `CacheRead.Miss` 处理（**不是** `Corrupt`）。
+
+这一轮遗留（均已登记 `docs/stage-follow-ups.md`）：四份 ADR 的**真机验收**（0055 待人工测试，
+0056/0057/0058 未做）、ADR-0057 缺 holder 级与 UI 级测试、「清空选轨轴」收敛成具名函数、
+电影/单集在摘要态提前发起选轨、ADR-0055 两条明确不做项（不加「总是自动查找」开关、不做「查过就记住」）。
 

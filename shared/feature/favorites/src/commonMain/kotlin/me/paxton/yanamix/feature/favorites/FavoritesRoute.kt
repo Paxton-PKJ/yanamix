@@ -146,7 +146,8 @@ fun FavoritesRoute(
  * - 不做排序，不提供「仅收藏」开关（收藏页本身即收藏集合）。
  * - 媒体收藏自 ADR-0054 起是「缓存 + 永远重新校验」端点：首屏由本地快照画出（零网络），
  *   后台刷新落库后经 `CachedContentRefreshed(serverId, Favorites)` 静默重读（不进 Loading）。
- *   **演员标签除外**——它走 Person 路径、不进缓存，仍必走一次网络。
+ *   **演员标签自 ADR-0059 起同样如此**，只是事件 kind 是 `FavoritePeople`、快照落在
+ *   `CachedPersonList`（整份 blob）而非 `CachedMediaItem` + `CachedQueryResult`。
  */
 class FavoritesStateHolder(
     private val mediaRepo: MediaRepository,
@@ -229,11 +230,14 @@ class FavoritesStateHolder(
                     -> event.serverId == serverId
                     // 播放进度变更不改变收藏集合成员，也不改变已看布尔，收藏页无需重读。
                     is DataChangeEvent.PlaybackProgressChanged -> false
-                    // 媒体收藏自 ADR-0054 起是缓存端点（TTL=0，每次读后都会来一次本事件）。
-                    // 收到即以 CacheOnly 静默重读当前标签，让「刷新完成后更新页面」这后半句
-                    // 对本页也成立（此前这里是 false，注释还写着「实时端点」，已过时）。
+                    // 媒体收藏自 ADR-0054 起是缓存端点、演员收藏自 ADR-0059 起也是（两者 TTL=0，
+                    // 每次读后都会来一次本事件）。收到即以 CacheOnly 静默重读当前标签，让
+                    // 「刷新完成后更新页面」这后半句对本页也成立。
+                    // 按**当前标签**的 kind 匹配：媒体与演员是两个不同的缓存身份（不同键、不同表），
+                    // 不匹配就重读等于读另一张表，白读一次。
                     is DataChangeEvent.CachedContentRefreshed -> {
-                        if (event.serverId == serverId && event.kind == CachedContentKind.Favorites) {
+                        val expectedKind = _state.value.selectedTab.cachedContentKind()
+                        if (event.serverId == serverId && event.kind == expectedKind) {
                             reloadCurrentTabFromCacheSilently()
                         }
                         false
@@ -252,14 +256,13 @@ class FavoritesStateHolder(
      *
      * - **不进 Loading、不置 isRefreshing**：这不是用户发起的操作，不该出现进度指示，
      *   更不能把已显示的收藏换回转圈。
-     * - 演员标签直接跳过：它走 Person 路径、不进缓存，`CacheOnly` 读必然失败。
+     * - 演员标签**不再跳过**（ADR-0059）：它现在也有缓存，`CacheOnly` 读能命中。
      * - 读失败（含 `CacheOnly` 未命中）保留旧内容、不覆盖为 Error，也**不标脏**——
      *   本次没拿到新值不代表数据变了（沿用 ADR-0041 §4.5）。
      * - 只在 Content 态生效；Loading/Error 由既有 [load] 负责。
      */
     private fun reloadCurrentTabFromCacheSilently() {
         val tab = _state.value.selectedTab
-        if (tab.favoritePeople) return
         val current = _state.value.tabStates[tab] as? FavoritesTabState.Content ?: return
         if (cacheReloadJob?.isActive == true) return
         // 本路径不是新意图、不自增代号，只记下启动时的代号：若期间 forceRefresh/retry/切标签接管，
@@ -507,6 +510,16 @@ enum class FavoritesTab(
 
     val displayStyleKey: String get() = "favorites.$storageKey.displayStyle"
 }
+
+/**
+ * 该标签对应的缓存身份（ADR-0059）。演员标签落 `CachedPersonList`、发
+ * [CachedContentKind.FavoritePeople]；其余标签落 `CachedMediaItem` + `CachedQueryResult`、
+ * 发 [CachedContentKind.Favorites]。
+ *
+ * 与 `LibraryBrowserTab.cachedContentKind()` 同范式。返回非空：收藏页每个标签都有缓存。
+ */
+internal fun FavoritesTab.cachedContentKind(): CachedContentKind =
+    if (favoritePeople) CachedContentKind.FavoritePeople else CachedContentKind.Favorites
 
 // 展示样式与搜索页 SearchDisplayStyle 对齐（除「集」标签固定 16:9 集卡片，不参与切换，ADR-0037 Amendment 2026-07-06）。
 // storageValue 与搜索页保持一致，便于共享同一套认知；持久化仍按标签独立键存储。

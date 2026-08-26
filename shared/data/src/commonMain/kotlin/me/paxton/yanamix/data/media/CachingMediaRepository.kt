@@ -12,12 +12,15 @@ import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.Json
 import me.paxton.yanamix.data.cache.CacheRead
 import me.paxton.yanamix.data.cache.CachedMediaDetailPayload
+import me.paxton.yanamix.data.cache.CachedPersonDetailPayload
+import me.paxton.yanamix.data.cache.CachedPersonListPayload
 import me.paxton.yanamix.data.cache.CacheScope
 import me.paxton.yanamix.data.cache.YanamixCache
 import me.paxton.yanamix.data.cache.currentEpochMs
 import me.paxton.yanamix.data.cache.encodeCachedStringList
 import me.paxton.yanamix.data.cache.toDomain
 import me.paxton.yanamix.data.cache.toPayload
+import me.paxton.yanamix.data.cache.toPersonListPayload
 import me.paxton.yanamix.data.server.RealServerRepository
 import me.paxton.yanamix.data.toDomainError
 import me.paxton.yanamix.datasource.api.DatasourceAuthSession
@@ -47,6 +50,7 @@ import me.paxton.yanamix.domain.media.MediaDetail
 import me.paxton.yanamix.domain.media.MediaItem
 import me.paxton.yanamix.domain.media.MediaQuery
 import me.paxton.yanamix.domain.media.PersonDetail
+import me.paxton.yanamix.domain.media.PersonSearchItem
 import me.paxton.yanamix.domain.media.SearchQuery
 import me.paxton.yanamix.domain.media.SearchFilterOptions
 import me.paxton.yanamix.domain.media.SearchFilterOptionsQuery
@@ -237,20 +241,21 @@ class CachingMediaRepository(
     }
 
     /**
-     * 收藏列表（ADR-0054）。**媒体收藏走缓存 + 永远重新校验**（`maxAgeMs = 0`，与
-     * [watchHistory] 同口径）：命中即返回本地快照、同时无条件后台刷新，刷新成功经
-     * `CachedContentRefreshed(serverId, Favorites)` 把服务器真值送回收藏页 / 聚合收藏页。
+     * 收藏列表（ADR-0054 媒体路径 / ADR-0059 演员路径）。两条路径都走**缓存 + 永远重新校验**
+     * （`maxAgeMs = 0`，与 [watchHistory] 同口径）：命中即返回本地快照、同时无条件后台刷新，
+     * 刷新成功经 `CachedContentRefreshed` 把服务器真值送回收藏页 / 聚合收藏页。
      *
-     * **演员收藏（`favoritePeople = true`）仍直连**：它返回的是 [SearchResult.Person]，
-     * 而缓存表只能表达 [MediaItem]（没有 CachedPerson 表）。这不是降级兜底——本地确实没有可显示的
-     * 人物快照，那一页签照旧走加载态。见 ADR-0054「已知未覆盖」。
+     * 两条路径**存在不同的表、发不同的事件 kind**：媒体路径落
+     * `CachedMediaItem` + `CachedQueryResult`（发 `Favorites`），演员路径落 `CachedPersonList`
+     * 整份 blob（发 `FavoritePeople`）。键沿用同一个 `favoritesCacheKey`——它本就把
+     * `favoritePeople` 编进了键，故两者天然是不同快照。
      *
-     * 内部按 [MediaItem] 缓存、对外再包回 [SearchResult.Media]：媒体路径的 datasource 映射
+     * 媒体路径内部按 [MediaItem] 缓存、对外再包回 [SearchResult.Media]：datasource 映射
      * （`EmbyDatasource.favorites`）本就是 `toMediaItem(...).map { SearchResult.Media(it) }`，
-     * 故包装是无损的。
+     * 故包装是无损的。演员路径同理按 [PersonSearchItem] 缓存、对外包回 [SearchResult.Person]。
      */
     override suspend fun favorites(query: MediaQuery): DomainResult<List<SearchResult>> = withStorageErrorMapping {
-        if (query.favoritePeople) return@withStorageErrorMapping favoritePeopleFromDatasource(query)
+        if (query.favoritePeople) return@withStorageErrorMapping favoritePeople(query)
         when (
             val result = cachedLoad(
                 operation = "获取收藏列表",
@@ -269,21 +274,29 @@ class CachingMediaRepository(
     }
 
     /**
-     * 演员收藏：无缓存可读，直连当前 datasource。
+     * 演员收藏（ADR-0059）。与媒体路径同为「缓存 + 永远重新校验」。
      *
-     * **`CacheOnly` 仍必须零网络**（`.trellis/spec/backend/network-retry-cache-governance.md` §4 矩阵）：
-     * 该策略的契约是「命中即返回、保证不联网」，一个不缓存的端点唯一诚实的答复就是显式
-     * `NotFound`——本地确实没有人物快照。若在这里照常联网，「零网络」这条保证就变成了
-     * 「取决于调用方知不知道这条路不缓存」，那是留给后来人的雷。
+     * **此前这里有一句 `if (cachePolicy == CacheOnly) return cacheOnlyMiss()`，本轮删除。**
+     * 它当初存在的理由是「一个不缓存的端点唯一诚实的答复就是显式 NotFound」——现在这条路有缓存了，
+     * 那个理由随之消失。留着它会让 `CacheOnly` 在**有缓存**的情况下也返回 NotFound，
+     * 即把「零网络保证」变成「零结果」，那才是新的雷。零网络现在由 [cachedLoad] 本身保证。
      */
-    private suspend fun favoritePeopleFromDatasource(query: MediaQuery): DomainResult<List<SearchResult>> {
-        if (query.cachePolicy == CachePolicy.CacheOnly) return cacheOnlyMiss()
-        val session = readSession(query.serverId) ?: return unauthorized(query.serverId)
-        return when (val result = datasource.favorites(session, query)) {
-            is DatasourceResult.Success -> DomainResult.Success(result.value.items)
-            is DatasourceResult.Failure -> DomainResult.Failure(result.error.toDomainError())
+    private suspend fun favoritePeople(query: MediaQuery): DomainResult<List<SearchResult>> =
+        when (
+            val result = cachedLoad(
+                operation = "获取演员收藏",
+                kind = CachedContentKind.FavoritePeople,
+                serverId = query.serverId,
+                cachePolicy = query.cachePolicy,
+                cacheKey = { scope -> query.favoritesCacheKey(scope) },
+                readCached = { scope, key -> readCachedPersonList(scope, key) },
+                refresh = { key -> refreshFavoritePeople(query, key) },
+                maxAgeMs = 0L,
+            )
+        ) {
+            is DomainResult.Success -> DomainResult.Success(result.value.map { SearchResult.Person(it) })
+            is DomainResult.Failure -> result
         }
-    }
 
     override suspend fun searchSuggestions(query: SearchSuggestionQuery): DomainResult<List<SearchSuggestion>> = withStorageErrorMapping {
         val session = readSession(query.serverId) ?: return@withStorageErrorMapping unauthorized(query.serverId)
@@ -407,12 +420,62 @@ class CachingMediaRepository(
         }
     }
 
-    // 本阶段不缓存人物详情，与 details 一样直接读取当前 datasource（见 PLAN.md / ADR-0024）。
+    /**
+     * 人物详情仍是**每次进入都回源**的端点（ADR-0059 §3 沿用 ADR-0056 §4 / ADR-0041 的实时语义，
+     * 不接 [cachedLoad]、不设新鲜窗口、不做 SWR、不发 `CachedContentRefreshed`）。
+     * 本轮新增的只是「成功后把整份人物详情写进缓存」这一步，供下次进入时 [cachedPersonDetail] 垫首屏。
+     *
+     * 写失败不影响本次返回：详情已经拿到了，缓存写不进去只是下次少一次首屏加速。
+     * 但**不静默吞掉**——记一条 Warning（AGENTS.md 错误处理原则）。
+     */
     override suspend fun personDetails(ref: PersonRef): DomainResult<PersonDetail> = withStorageErrorMapping {
         val session = readSession(ref.serverId) ?: return@withStorageErrorMapping unauthorized(ref.serverId)
         when (val result = datasource.personDetails(session, ref)) {
-            is DatasourceResult.Success -> DomainResult.Success(result.value)
+            is DatasourceResult.Success -> {
+                writeCachedPersonDetail(CacheScope(ref.serverId, session.user.id), ref, result.value)
+                DomainResult.Success(result.value)
+            }
             is DatasourceResult.Failure -> DomainResult.Failure(result.error.toDomainError())
+        }
+    }
+
+    /**
+     * 人物级完整详情缓存读（ADR-0059）。零网络、按主键直取，与 [cachedDetail] 同构。
+     *
+     * 三种「本地没有可信内容」一律返回 `NotFound`，差别只在日志：行不存在（这个人物没被打开过）、
+     * `payload_version` 与当前 [CachedPersonDetailPayload.VERSION] 不等、反序列化失败。
+     */
+    override suspend fun cachedPersonDetail(ref: PersonRef): DomainResult<PersonDetail> = withStorageErrorMapping {
+        withNewTrace {
+            val scope = readCacheScope(ref.serverId)
+                ?: return@withNewTrace unauthorized<PersonDetail>(ref.serverId)
+            when (val read = readCachedPersonDetail(scope, ref)) {
+                is CacheRead.Hit -> {
+                    logCacheResult(
+                        operation = cachedPersonDetailOperation,
+                        serverId = ref.serverId,
+                        cacheResult = LogContext.CACHE_RESULT_HIT_FRESH,
+                    )
+                    DomainResult.Success(read.value)
+                }
+                is CacheRead.Corrupt -> {
+                    logCacheResult(
+                        operation = cachedPersonDetailOperation,
+                        serverId = ref.serverId,
+                        cacheResult = LogContext.CACHE_RESULT_MISS,
+                        corruptReason = read.reason,
+                    )
+                    cacheOnlyMiss()
+                }
+                CacheRead.Miss -> {
+                    logCacheResult(
+                        operation = cachedPersonDetailOperation,
+                        serverId = ref.serverId,
+                        cacheResult = LogContext.CACHE_RESULT_MISS,
+                    )
+                    cacheOnlyMiss()
+                }
+            }
         }
     }
 
@@ -774,6 +837,142 @@ class CachingMediaRepository(
                 tag = cacheLogTag,
                 message = "详情缓存写入失败，本次详情不受影响、下次进入不会有首屏加速: ${error.message}",
                 context = LogContext(domain = LogDomain.Library, operation = cachedDetailOperation),
+            )
+        }
+    }
+
+    /**
+     * 按主键直取整份人物详情快照（ADR-0059）。与 [readCachedDetail] 逐条同构：
+     * `payload_version` 不等按 [CacheRead.Miss] 处理而非 [CacheRead.Corrupt]——旧版本写下的行本身没错，
+     * 只是结构已经不认了。真正的 Corrupt 只留给「版本对得上、却解不出来」。
+     */
+    private fun readCachedPersonDetail(scope: CacheScope, ref: PersonRef): CacheRead<PersonDetail> {
+        val row = cache.cachedPersonDetailQueries
+            .selectById(scope.serverId.value, scope.userId.value, ref.personId.value)
+            .executeAsOneOrNull()
+            ?: return CacheRead.Miss
+        if (row.payload_version != CachedPersonDetailPayload.VERSION) return CacheRead.Miss
+        val payload = try {
+            json.decodeFromString<CachedPersonDetailPayload>(row.payload)
+        } catch (error: SerializationException) {
+            return CacheRead.Corrupt(
+                "Cached person ${ref.personId.value} payload failed to decode: ${error.message}",
+            )
+        } catch (error: IllegalArgumentException) {
+            return CacheRead.Corrupt(
+                "Cached person ${ref.personId.value} payload is not valid: ${error.message}",
+            )
+        }
+        // null = payload 里有不认识的枚举名。整份作废回源，不猜默认值——猜 MediaType.Unknown 会让
+        // 参演 rail 上的卡片按错类型渲染、点进去落到错的详情形态。
+        val detail = payload.toDomain(scope, ref.personId)
+            ?: return CacheRead.Corrupt(
+                "Cached person ${ref.personId.value} carries an enum name this build no longer knows.",
+            )
+        return CacheRead.Hit(detail)
+    }
+
+    /**
+     * 写入整份人物详情快照（ADR-0059）。失败记 Warning 但不改变 [personDetails] 的返回。
+     */
+    private suspend fun writeCachedPersonDetail(scope: CacheScope, ref: PersonRef, detail: PersonDetail) {
+        try {
+            val payload = json.encodeToString(detail.toPayload())
+            cache.cachedPersonDetailQueries.insertOrReplace(
+                server_id = scope.serverId.value,
+                user_id = scope.userId.value,
+                person_id = ref.personId.value,
+                payload = payload,
+                payload_version = CachedPersonDetailPayload.VERSION,
+                cached_at_epoch_ms = clock(),
+            )
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: Throwable) {
+            logger?.log(
+                LogLevel.Warning,
+                tag = cacheLogTag,
+                message = "人物详情缓存写入失败，本次详情不受影响、下次进入不会有首屏加速: ${error.message}",
+                context = LogContext(domain = LogDomain.Library, operation = cachedPersonDetailOperation),
+            )
+        }
+    }
+
+    /**
+     * 按查询身份直取演员收藏列表快照（ADR-0059）。版本闸与损坏判据同 [readCachedPersonDetail]。
+     *
+     * **空列表是合法命中**（用户没收藏任何演员）：行存在即 [CacheRead.Hit]，
+     * 与 [emptyListIfSnapshotExists] 对行集表的处理同义——只是这里「快照存在」直接由行本身表达，
+     * 不需要另查 metadata。
+     */
+    private fun readCachedPersonList(scope: CacheScope, cacheKey: String): CacheRead<List<PersonSearchItem>> {
+        val row = cache.cachedPersonListQueries
+            .selectByKey(scope.serverId.value, scope.userId.value, cacheKey)
+            .executeAsOneOrNull()
+            ?: return CacheRead.Miss
+        if (row.payload_version != CachedPersonListPayload.VERSION) return CacheRead.Miss
+        val payload = try {
+            json.decodeFromString<CachedPersonListPayload>(row.payload)
+        } catch (error: SerializationException) {
+            return CacheRead.Corrupt("Cached person list $cacheKey failed to decode: ${error.message}")
+        } catch (error: IllegalArgumentException) {
+            return CacheRead.Corrupt("Cached person list $cacheKey is not valid: ${error.message}")
+        }
+        val people = payload.toDomain(scope)
+            ?: return CacheRead.Corrupt("Cached person list $cacheKey carries an unusable member.")
+        return CacheRead.Hit(people)
+    }
+
+    /**
+     * 演员收藏回源 + 写快照（ADR-0059）。与 [refreshFavorites] 同形：拆不出预期类型即
+     * `ExternalFailure` 而不是静默丢掉那一条——那会让「收藏了 10 个演员却只显示 8 个」无从发现。
+     */
+    private suspend fun refreshFavoritePeople(
+        query: MediaQuery,
+        cacheKey: String,
+    ): DomainResult<List<PersonSearchItem>> {
+        val session = readSession(query.serverId) ?: return unauthorized(query.serverId)
+        return when (val result = datasource.favorites(session, query)) {
+            is DatasourceResult.Success -> {
+                val people = result.value.items.map { searchResult ->
+                    (searchResult as? SearchResult.Person)?.person
+                        ?: return DomainResult.Failure(
+                            DomainError.ExternalFailure(
+                                "Favorites people path returned a non-person result.",
+                                searchResult::class.simpleName,
+                            ),
+                        )
+                }
+                writeCachedPersonList(CacheScope(query.serverId, session.user.id), cacheKey, people)
+                DomainResult.Success(people)
+            }
+            is DatasourceResult.Failure -> DomainResult.Failure(result.error.toDomainError())
+        }
+    }
+
+    /**
+     * 写入演员收藏列表快照 + 更新 metadata（ADR-0059）。
+     *
+     * **metadata 必须一起写**：`cachedLoad` 的 [isStale] 读的是 `CacheMetadata`，
+     * 不写它就等于「永远没刷新过」，后台刷新会在每次读取时重复启动。
+     * 与行集表不同，这里不需要 `deleteUnreferenced*`——成员在 blob 里，`INSERT OR REPLACE` 整份替换。
+     */
+    private fun writeCachedPersonList(scope: CacheScope, cacheKey: String, people: List<PersonSearchItem>) {
+        val now = clock()
+        cache.transaction {
+            cache.cachedPersonListQueries.insertOrReplace(
+                server_id = scope.serverId.value,
+                user_id = scope.userId.value,
+                cache_key = cacheKey,
+                payload = json.encodeToString(people.toPersonListPayload()),
+                payload_version = CachedPersonListPayload.VERSION,
+                cached_at_epoch_ms = now,
+            )
+            cache.cacheMetadataQueries.upsert(
+                cache_key = cacheKey,
+                server_id = scope.serverId.value,
+                user_id = scope.userId.value,
+                last_refresh_epoch_ms = now,
             )
         }
     }
@@ -1197,6 +1396,10 @@ class CachingMediaRepository(
         // 条目级完整详情读的操作名（ADR-0056）。与摘要读分开命名，使日志能区分「垫了摘要」
         // 与「整份详情都来自本地」——两者的首屏完整度差着季 / 集 / 演职人员几栏。
         const val cachedDetailOperation = "读取条目详情缓存"
+
+        // 人物级完整详情读的操作名（ADR-0059）。与条目侧分开命名，理由相同：
+        // 日志要能区分这次首屏垫的是条目还是人物。
+        const val cachedPersonDetailOperation = "读取人物详情缓存"
 
         val json = Json {
             ignoreUnknownKeys = true

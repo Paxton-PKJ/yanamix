@@ -20,6 +20,11 @@ class SqlCacheLifecycle(
             sqlCache.cachedMediaDetailQueries.deleteByServer(serverId.value)
             // 播放信息文件固有部分（ADR-0057）。同为「不被查询快照引用」的表，必须在此显式清。
             sqlCache.cachedPlaybackTracksQueries.deleteByServer(serverId.value)
+            // 人物详情与人物列表快照（ADR-0059）。同类：人物列表的成员在 blob 里、不进
+            // CachedQueryResult，故两张表都不参与引用清理，漏了就是退出服务器后人物简介 /
+            // 头像 URL 留在磁盘上。
+            sqlCache.cachedPersonDetailQueries.deleteByServer(serverId.value)
+            sqlCache.cachedPersonListQueries.deleteByServer(serverId.value)
         }
     }
 
@@ -35,6 +40,9 @@ class SqlCacheLifecycle(
             // 详情快照（ADR-0056）。同 invalidateServer：不参与引用清理，必须在此显式清空。
             sqlCache.cachedMediaDetailQueries.deleteAll()
             sqlCache.cachedPlaybackTracksQueries.deleteAll()
+            // 人物详情与人物列表快照（ADR-0059）。同上。
+            sqlCache.cachedPersonDetailQueries.deleteAll()
+            sqlCache.cachedPersonListQueries.deleteAll()
         }
     }
 }

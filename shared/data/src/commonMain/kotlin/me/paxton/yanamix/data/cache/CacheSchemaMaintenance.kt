@@ -16,6 +16,8 @@ internal fun SqlDriver.ensureCacheSchemaMaintenance() {
     ensureItemLibraryAttributionTable()
     ensureCachedMediaDetailTable()
     ensureCachedPlaybackTracksTable()
+    ensureCachedPersonDetailTable()
+    ensureCachedPersonListTable()
 }
 
 /**
@@ -59,6 +61,22 @@ internal fun SqlDriver.ensureCachedMediaDetailTable() {
  */
 internal fun SqlDriver.ensureCachedPlaybackTracksTable() {
     executeSql(cachedPlaybackTracksCreateStatement)
+}
+
+/**
+ * 人物详情缓存表（ADR-0059）。与 [ensureCachedMediaDetailTable] 同理：整张表新增，
+ * 只需 `CREATE TABLE IF NOT EXISTS`，结构演进走 `CachedPersonDetailPayload.VERSION` 而非 ALTER TABLE。
+ */
+internal fun SqlDriver.ensureCachedPersonDetailTable() {
+    executeSql(cachedPersonDetailCreateStatement)
+}
+
+/**
+ * 人物列表快照表（ADR-0059），承载收藏演员页签。同上：整张表新增，结构演进走
+ * `CachedPersonListPayload.VERSION`。
+ */
+internal fun SqlDriver.ensureCachedPersonListTable() {
+    executeSql(cachedPersonListCreateStatement)
 }
 
 internal fun SqlDriver.ensureGenreCacheTable() {
@@ -302,5 +320,33 @@ private val cachedMediaDetailCreateStatement = """
         payload_version INTEGER NOT NULL,
         cached_at_epoch_ms INTEGER NOT NULL,
         PRIMARY KEY (server_id, user_id, media_id)
+    )
+""".trimIndent()
+
+// 人物详情缓存（ADR-0059）。与 CachedPersonDetail.sq 的 CREATE 必须逐字一致。
+// 主键含 person_id 而**不含 name**：name 不作为唯一身份（见 PersonRef 的 KDoc），它存在 payload 里。
+private val cachedPersonDetailCreateStatement = """
+    CREATE TABLE IF NOT EXISTS CachedPersonDetail (
+        server_id TEXT NOT NULL,
+        user_id TEXT NOT NULL,
+        person_id TEXT NOT NULL,
+        payload TEXT NOT NULL,
+        payload_version INTEGER NOT NULL,
+        cached_at_epoch_ms INTEGER NOT NULL,
+        PRIMARY KEY (server_id, user_id, person_id)
+    )
+""".trimIndent()
+
+// 人物列表快照（ADR-0059）。与 CachedPersonList.sq 的 CREATE 必须逐字一致。
+// 主键第三列是 cache_key（不是 person_id）：本表按查询身份整份存一个列表。
+private val cachedPersonListCreateStatement = """
+    CREATE TABLE IF NOT EXISTS CachedPersonList (
+        server_id TEXT NOT NULL,
+        user_id TEXT NOT NULL,
+        cache_key TEXT NOT NULL,
+        payload TEXT NOT NULL,
+        payload_version INTEGER NOT NULL,
+        cached_at_epoch_ms INTEGER NOT NULL,
+        PRIMARY KEY (server_id, user_id, cache_key)
     )
 """.trimIndent()

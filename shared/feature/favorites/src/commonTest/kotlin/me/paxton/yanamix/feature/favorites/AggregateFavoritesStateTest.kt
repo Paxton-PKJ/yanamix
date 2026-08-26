@@ -249,8 +249,10 @@ class AggregateFavoritesStateTest {
     }
 
     @Test
-    fun actorsTabIgnoresCacheRefreshEventsBecauseItIsNotCached() = runTest {
-        // ADR-0054「已知未覆盖」1：演员收藏走 Person 路径、不进缓存，CacheOnly 读必然 NotFound。
+    fun actorsTabIgnoresMediaFavoritesEventsBecauseTheyAreADifferentCacheIdentity() = runTest {
+        // ADR-0059：演员收藏现在也有缓存，但与媒体收藏是两个不同的缓存身份（不同键、不同表），
+        // 故 Favorites 事件到达时演员页签仍不该重读——那会去读另一张表。
+        // 本例取代旧的 actorsTabIgnoresCacheRefreshEventsBecauseItIsNotCached：行为相同、理由已变。
         val scope = TestScope(StandardTestDispatcher(testScheduler))
         val useCase = MutableAggregateContentUseCase(partitioned())
         val bus = TestDataChangeBus()
@@ -262,7 +264,29 @@ class AggregateFavoritesStateTest {
         bus.emit(DataChangeEvent.CachedContentRefreshed(serverA.id, CachedContentKind.Favorites))
         scope.advanceUntilIdle()
 
-        assertTrue(useCase.partitionPolicies.isEmpty(), "演员标签不该响应缓存刷新事件")
+        assertTrue(useCase.partitionPolicies.isEmpty(), "演员页签不该响应媒体收藏的刷新事件")
+    }
+
+    @Test
+    fun actorsTabSilentlyRereadsOnFavoritePeopleRefreshBecauseItIsNowCached() = runTest {
+        // ADR-0059 §5：演员收藏入缓存后广播 CachedContentRefreshed(FavoritePeople)，
+        // 聚合收藏页收到即以 CacheOnly 静默重读该服务器分区。
+        val scope = TestScope(StandardTestDispatcher(testScheduler))
+        val useCase = MutableAggregateContentUseCase(partitioned())
+        val bus = TestDataChangeBus()
+        val holder = AggregateFavoritesStateHolder(useCase, scope, bus)
+        scope.advanceUntilIdle()
+        holder.selectTab(FavoritesTab.Actors)
+        scope.advanceUntilIdle()
+
+        bus.emit(DataChangeEvent.CachedContentRefreshed(serverA.id, CachedContentKind.FavoritePeople))
+        scope.advanceUntilIdle()
+
+        assertEquals<List<Pair<ServerId, CachePolicy>>>(
+            listOf(serverA.id to CachePolicy.CacheOnly),
+            useCase.partitionPolicies,
+            "演员页签必须响应 FavoritePeople 事件，且静默重读必须零网络",
+        )
     }
 
     // endregion

@@ -1634,6 +1634,8 @@ private fun AppShell(
                             val holder = nav.entryHolder(route) { scope ->
                                 PersonDetailsStateHolder(
                                     mediaRepo = mediaRepo,
+                                    // 人物详情首屏的零网络本地读（ADR-0059）。
+                                    cachedPersonSource = cachedMediaSummarySource,
                                     ref = route.personRef,
                                     scope = scope,
                                 )

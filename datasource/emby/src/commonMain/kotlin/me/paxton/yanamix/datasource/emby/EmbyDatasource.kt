@@ -1277,26 +1277,37 @@ internal class EmbyDatasource(
     ): DatasourceResult<PersonDetail> {
         val context = authContext(session) ?: return missingTokenFailure()
         val client = clientFactory(session.serverUrl, clientProfile, logger)
-        // 人物详情：GET /Persons/{Name}?UserId=...，按返回的 BaseItemDto 映射 Overview / ProviderIds / ImageTags。
-        val personResult = client.send<EmbyBaseItemDto>(
-            request = EmbyRequest.get(
-                endpoint = EmbyEndpoint.person(ref.name),
-                queryParameters = personQueryParameters(session.user.id.value),
-            ),
-            authContext = context,
-        )
+        // 人物详情与参演作品**并发**取（ADR-0059 §8）。与 ADR-0056 对剧集季/集做的是同一件事，
+        // 但这里更简单：参演作品的参数只用 ref.personId（入参），**完全不依赖**人物详情的响应，
+        // 所以没有「本体必须先返回」那层约束，两个请求可以直接并发。冷路径由 2 个往返压到 1 个。
+        // 失败语义不变：任一失败即整份失败（缺人物或缺作品都会把「还没到」显示成「没有」）。
+        val (personResult, worksResult) = coroutineScope {
+            // 人物详情：GET /Persons/{Name}?UserId=...，按返回的 BaseItemDto 映射 Overview / ProviderIds / ImageTags。
+            val personDeferred = async {
+                client.send<EmbyBaseItemDto>(
+                    request = EmbyRequest.get(
+                        endpoint = EmbyEndpoint.person(ref.name),
+                        queryParameters = personQueryParameters(session.user.id.value),
+                    ),
+                    authContext = context,
+                )
+            }
+            // 参演作品：GET /Users/{UserId}/Items?Recursive=true&PersonIds={personId}&IncludeItemTypes=Movie,Series。
+            val worksDeferred = async {
+                client.send<EmbyQueryResultDto<EmbyBaseItemDto>>(
+                    request = EmbyRequest.get(
+                        endpoint = EmbyEndpoint.userItems(session.user.id.value),
+                        queryParameters = personWorksQueryParameters(ref.personId.value),
+                    ),
+                    authContext = context,
+                )
+            }
+            personDeferred.await() to worksDeferred.await()
+        }
         val personItem = when (personResult) {
             is DatasourceResult.Success -> personResult.value
             is DatasourceResult.Failure -> return personResult
         }
-        // 参演作品：GET /Users/{UserId}/Items?Recursive=true&PersonIds={personId}&IncludeItemTypes=Movie,Series。
-        val worksResult = client.send<EmbyQueryResultDto<EmbyBaseItemDto>>(
-            request = EmbyRequest.get(
-                endpoint = EmbyEndpoint.userItems(session.user.id.value),
-                queryParameters = personWorksQueryParameters(ref.personId.value),
-            ),
-            authContext = context,
-        )
         val works = when (worksResult) {
             is DatasourceResult.Success -> worksResult.value.items.mapNotNull { item ->
                 item.toMediaItem(

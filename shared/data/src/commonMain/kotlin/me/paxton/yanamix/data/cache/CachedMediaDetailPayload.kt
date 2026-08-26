@@ -172,7 +172,9 @@ internal fun MediaDetail.toPayload(): CachedMediaDetailPayload = CachedMediaDeta
 
 private fun ExternalLink.toPayload() = LinkPayload(name = name, url = url)
 
-private fun MediaImage.toPayload() = ImagePayload(url = url, fullSizeUrl = fullSizeUrl, kind = kind.name)
+// internal（非 private）：人物缓存（ADR-0059）复用同一份映射。MediaImage / WatchedState 是同一个
+// domain 类型，各写一份镜像映射必然分叉——分叉后两张表存出结构不同的同名字段，且没有编译期约束。
+internal fun MediaImage.toPayload() = ImagePayload(url = url, fullSizeUrl = fullSizeUrl, kind = kind.name)
 
 private fun MediaCredit.toPayload() = CreditPayload(
     name = name,
@@ -183,7 +185,8 @@ private fun MediaCredit.toPayload() = CreditPayload(
     personName = personRef?.name,
 )
 
-private fun WatchedState.toPayload() = WatchedStatePayload(
+// internal：同 MediaImage.toPayload，人物缓存（ADR-0059）的参演作品复用这一份。
+internal fun WatchedState.toPayload() = WatchedStatePayload(
     mediaId = mediaId.value,
     status = status.name,
     positionMs = position?.position?.inWholeMilliseconds,
@@ -269,7 +272,7 @@ internal fun CachedMediaDetailPayload.toDomain(scope: CacheScope, mediaId: Media
 
 private fun LinkPayload.toDomain() = ExternalLink(name = name, url = url)
 
-private fun ImagePayload.toDomain(): MediaImage? {
+internal fun ImagePayload.toDomain(): MediaImage? {
     val imageKind = MediaImageKind.entries.firstOrNull { it.name == kind } ?: return null
     return MediaImage(url = url, fullSizeUrl = fullSizeUrl, kind = imageKind)
 }
@@ -291,7 +294,8 @@ private fun CreditPayload.toDomain(scope: CacheScope): MediaCredit? {
     )
 }
 
-private fun WatchedStatePayload.toDomain(scope: CacheScope): WatchedState? {
+// internal：同 MediaImage.toDomain，人物缓存（ADR-0059）的参演作品复用这一份。
+internal fun WatchedStatePayload.toDomain(scope: CacheScope): WatchedState? {
     val watchStatus = WatchStatus.entries.firstOrNull { it.name == status } ?: return null
     return WatchedState(
         serverId = scope.serverId,

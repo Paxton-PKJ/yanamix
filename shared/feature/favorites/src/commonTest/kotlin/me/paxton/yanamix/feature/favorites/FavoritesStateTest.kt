@@ -445,9 +445,12 @@ class FavoritesStateTest {
 
     @Test
     @OptIn(ExperimentalCoroutinesApi::class)
-    fun actorsTabIgnoresCacheRefreshEventsBecauseItIsNotCached() = runTest {
-        // ADR-0054「已知未覆盖」1：演员收藏走 Person 路径、不进缓存，CacheOnly 读必然 NotFound。
-        // 若不跳过，每来一个刷新事件就会白白读一次并拿到失败，纯属噪音。
+    fun actorsTabIgnoresMediaFavoritesEventsBecauseTheyAreADifferentCacheIdentity() = runTest {
+        // ADR-0059：演员收藏现在也有缓存，但它与媒体收藏是**两个不同的缓存身份**——不同的键
+        // （favoritesCacheKey 编了 favoritePeople）、不同的表（CachedPersonList vs
+        // CachedMediaItem + CachedQueryResult）。所以 Favorites 事件到达时演员标签仍不该重读：
+        // 那会去读另一张表，白读一次。
+        // 本例取代旧的 actorsTabIgnoresCacheRefreshEventsBecauseItIsNotCached——行为相同、理由已变。
         val scope = TestScope(StandardTestDispatcher(testScheduler))
         val repo = SwappableFavoritesRepository(sampleMediaResults())
         val bus = TestDataChangeBus()
@@ -466,7 +469,37 @@ class FavoritesStateTest {
         bus.emit(DataChangeEvent.CachedContentRefreshed(serverId, CachedContentKind.Favorites))
         scope.advanceUntilIdle()
 
-        assertEquals(callsBefore, repo.favoriteQueries.size, "演员标签不该响应缓存刷新事件")
+        assertEquals(callsBefore, repo.favoriteQueries.size, "演员标签不该响应媒体收藏的刷新事件")
+    }
+
+    @Test
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun actorsTabSilentlyRereadsOnFavoritePeopleRefreshBecauseItIsNowCached() = runTest {
+        // ADR-0059 §5：演员收藏入缓存后，它的后台刷新广播 CachedContentRefreshed(FavoritePeople)。
+        // 演员标签收到即以 CacheOnly 静默重读——「加载后更新」这后半句对该页签也成立。
+        // 断言三点：① 真的重读了；② 走的是 CacheOnly（零网络）；③ 查询仍带 favoritePeople。
+        val scope = TestScope(StandardTestDispatcher(testScheduler))
+        val repo = SwappableFavoritesRepository(sampleMediaResults())
+        val bus = TestDataChangeBus()
+        val holder = FavoritesStateHolder(
+            mediaRepo = repo,
+            serverId = serverId,
+            scope = scope,
+            dataChangeBus = bus,
+            categoryPreferenceRepo = RecordingCategoryPreferenceRepository(),
+        )
+        scope.advanceUntilIdle()
+        holder.selectTab(FavoritesTab.Actors)
+        scope.advanceUntilIdle()
+        val callsBefore = repo.favoriteQueries.size
+
+        bus.emit(DataChangeEvent.CachedContentRefreshed(serverId, CachedContentKind.FavoritePeople))
+        scope.advanceUntilIdle()
+
+        assertTrue(repo.favoriteQueries.size > callsBefore, "演员标签必须响应 FavoritePeople 刷新事件")
+        val lastQuery = repo.favoriteQueries.last()
+        assertEquals<CachePolicy>(CachePolicy.CacheOnly, lastQuery.cachePolicy, "静默重读必须零网络")
+        assertTrue(lastQuery.favoritePeople, "重读的必须还是演员路径")
     }
 
     @Test

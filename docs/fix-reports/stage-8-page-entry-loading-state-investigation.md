@@ -201,9 +201,17 @@ metadata 缺失即视为 stale（`:456`）。后台刷新按 cacheKey 用 `Mutex
 | `tags` | `:163-170`（`:162` 注释自陈「当前不缓存」） |
 | `search` / `searchResults` / `searchSuggestions` / `searchFilterOptions` | `:172` / `:194` / `:211` / `:219` |
 | `findByExternalIds` | `:182-192` |
-| **`favorites`** | `:203-209`（ADR-0037 明确不缓存） |
-| **`details`** | `:227-233` |
-| `personDetails` | `:236-242` |
+| **`favorites`** | `:203-209`（ADR-0037 明确不缓存）——**媒体路径已于 ADR-0054、演员路径已于 ADR-0059 转为「缓存 + TTL=0」，本行已完全过时** |
+| **`details`** | `:227-233`——**端点语义仍每次回源（ADR-0056 §4 明文不接 `cachedLoad`），但成功后写入 `CachedMediaDetail`，供下次进入填首帧** |
+| `personDetails` | `:236-242`——**同 `details`：语义仍每次回源（ADR-0059 §3），但成功后写入 `CachedPersonDetail`** |
+
+> **补记（2026-08-26，ADR-0056 / ADR-0057）**：本节表格描述的是**端点是否走 `cachedLoad`**，
+> 这个口径下 `details` / `resolvePlayback` 至今都是「每次回源」，上表无需改判。但**「有没有本地数据可画首帧」
+> 是另一件事**，两者已经分离：`CachedMediaDetail`（整份 `MediaDetail` JSON）与 `CachedPlaybackTracks`
+> （`MediaSources[].MediaStreams` 的文件固有属性）在写侧落盘、由 `CachedMediaSummarySource.cachedDetail()`
+> 与 `CachedPlaybackTracksSource.cachedPlaybackTracks()` 零网络读出。两表都**不参与** ADR-0045 §3 的
+> reference-safe cleanup，只因退出服务器 / 清空缓存而消失。⇒ 读本节时不要把「不走 `cachedLoad`」
+> 读成「本地没有东西可画」。
 
 ⇒ **媒体详情页压根没有本地缓存可显示。** 这是有意决策（ADR-0041:13、`stage-8-ui-navigation-history.md:2371`
 「列表/目录读缓存 12h SWR，单条详情不缓存」），不是漏做。
@@ -231,7 +239,7 @@ metadata 缺失即视为 stale（`:456`）。后台刷新按 cacheKey 用 `Mutex
 | 全部 / 合集 / 文件夹 | `browse()` | ✅ 12h SWR |
 | 类型 | `genres()` | ✅ 12h SWR |
 | 继续播放 | `watchHistory()` | ✅ **自 ADR-0052 起**：缓存 + TTL=0（永远重新校验）。本表原值 ❌ 已过时，见 §八之五 |
-| 收藏 | `favorites()` | ❌ |
+| 收藏 | `favorites()` | ✅ **自 ADR-0054 起**：媒体路径缓存 + TTL=0（演员路径仍不缓存）。本表原值 ❌ 已过时，见 §八之七 |
 | 标签 | `tags()` | ❌ |
 
 ### 4.3 缓存介质与生命周期（这部分是好的）
@@ -391,6 +399,13 @@ override suspend fun resolve(ref: MediaRef): DomainResult<MediaRef> =
 
 ## 七、成因 → 页面 对照表
 
+> **本表是 2026-08-24 的原始诊断，逐格状态已被 §八之二～之八 推翻多处。**
+> 保留原值以留痕成因判断本身（哪一层在哪一页成立），**不要拿它当今天的欠账清单**——
+> 今天还欠什么见 §八之八 末尾的收口段与 `docs/stage-follow-ups.md`。
+> 变化最大的是「媒体详情」列：四·端点无缓存那格原判「✅ **全部**」已不成立
+> （ADR-0053 摘要 / ADR-0056 详情 / ADR-0057 选轨三级缓存），二·后台刷新那格的「—（无缓存）」
+> 同理作废（详情线不走 SWR 而是「每次回源 + 缓存只填首帧」，见 §四 表下的注）。
+
 | 成因 | 媒体库 | 分区浏览 | 媒体详情 |
 |---|---|---|---|
 | 一 · `Loading` 无载荷、UI 只看标记 | ✅ | ✅（两段 Loading） | ✅ |
@@ -414,7 +429,7 @@ override suspend fun resolve(ref: MediaRef): DomainResult<MediaRef> =
 | ① | 详情页 `resolveInitialTarget` 复用手里的 `detail`，去掉冗余的第二次 `details()` | 小变更 | **✅ 已落地**（见 §八之二） |
 | ② | 数据层缓存读路径切 `Dispatchers.IO` | 中变更（跨层线程契约） | **✅ 已落地，ADR-0051**；真机 A/B **已实测确认 C1 −9～−12ms** |
 | ③ | ~~媒体库页 `load()` 解串 + 分区页 browse 参数与根页对齐~~ | 中变更 | **⚠️ 范围已更正**：「缓存键对齐」这一半**作废**（见 §八之三）；成立的那一半并入 ④ Phase 2 |
-| ④ | **首屏 cache-first**：落地 ADR-0045 §2 欠账的 `Hit(value, freshness)`，让 UiState 表达「有缓存内容 + 后台刷新中」 | **大变更**（跨 4+ feature 模块的 UiState 模型 + 仓库返回契约） | **Option 1 已落地并经用户真机验收通过**（媒体库页 + 分区浏览页 + 下钻列表）。见 §八之四。**媒体库页冷启动**这条尾巴由 ADR-0052 补完，见 §八之五 |
+| ④ | **首屏 cache-first**：落地 ADR-0045 §2 欠账的 `Hit(value, freshness)`，让 UiState 表达「有缓存内容 + 后台刷新中」 | **大变更**（跨 4+ feature 模块的 UiState 模型 + 仓库返回契约） | **Option 1 已落地并经用户真机验收通过**（媒体库页 + 分区浏览页 + 下钻列表）。见 §八之四。此后按页逐条推进：**媒体库页冷启动**（ADR-0052，§八之五）→ **详情页首屏摘要**（ADR-0053，§八之六）→ **收藏 / 聚合收藏 / 聚合历史**（ADR-0054，§八之七）→ **详情页下半页与选轨胶囊**（ADR-0055/0056/0057/0058，§八之八）。**Phase 2「部分内容」状态形态仍未开工** |
 
 **④ 是唯一真正解决主诉那句「先显示本地已有内容，刷新完成后更新页面」的一项**；①② 已独立落地。
 
@@ -676,7 +691,7 @@ override suspend fun resolve(ref: MediaRef): DomainResult<MediaRef> =
 **验证**：见 ADR-0054 §Verification（数据层 6 例 + 迁移 1 例 + 收藏页 holder 5 例 + 两个聚合页各 5 例；
 `seriesRef` 映射、`loadGeneration` 校验、`Degraded` 不提交三处均经红检确认被钉住；
 一并修正 `AggregateHistoryStateTest.TestDataChangeBus` 的 `extraBufferCapacity`——原为 0，
-`tryEmit` 会静默丢事件使依赖投递的用例假绿）。**真机验收待用户人工测试。**
+`tryEmit` 会静默丢事件使依赖投递的用例假绿）。**真机验收已完成**（2026-08-26 用户确认，见 §十）。
 
 **已知未覆盖**：① 演员页签仍必转圈（`SearchResult.Person` 缓存表无表达，要新建 `CachedPerson` 表）；
 ② 首次进某台聚合服务器仍 MISS（正常缓存行为）；③ 搜索页 / 聚合搜索页未动；
@@ -686,6 +701,66 @@ override suspend fun resolve(ref: MediaRef): DomainResult<MediaRef> =
 
 ⇒ 至此六个内容页（媒体库 / 分区浏览 / 下钻列表 / 媒体详情 / 收藏 / 聚合收藏 / 聚合历史）
 都做到了「先显示本地已有内容，再在刷新完成后更新页面」。**未做的只剩搜索一线**。
+
+> **2026-08-26 更正**：「搜索一线」已由用户决定**不做缓存**、主动收口（见 §十一）。
+> 此后真正剩下的是**人物路径**（收藏页演员页签 + 人物详情页），它不在本节的六个内容页里，
+> 因为当时没有可存人物的表。**该项已于同日完成（ADR-0059，见 §十一之二）。**
+
+### 八之八、④ 详情页首屏四项收口（2026-08-25/26，ADR-0055 / 0056 / 0057 / 0058）
+
+§八之六 只让详情页**上半页**（hero / 元信息 / 简介 / 收藏 / 已看）有了缓存可画。剩下四类内容仍必等网络。
+用户逐条讨论后按「能缓存的缓存掉、不能缓存的不要默认发生」分成四项，一轮落完：
+
+| 内容 | 原先为何等网络 | 处置 | ADR |
+|---|---|---|---|
+| 季 / 集 rail / 演职人员 / 章节 / 外部链接 / 外部 id / 入库时间 | **只有 `details` 端点才有**，而 `details` 从未进过 SQL 缓存（§四原判断） | 新表 `CachedMediaDetail` 存整份 `MediaDetail` JSON；剧集季/集子请求由串行改并发（3 → 2 个往返） | **0056** |
+| 选轨胶囊三段 + 媒体信息栏 | 等一次 `POST /Items/{id}/PlaybackInfo` | 新表 `CachedPlaybackTracks` 只存**文件固有属性**；新增 `CapsulePhase.CachedPreview`（有真文案但 `enabled = false`） | **0057** |
+| 跨服判同栏「其他服务器上的同一部」 | 聚合开启时初始态就是 `Loading`，进页面即扇出 N 台搜索 | **结构上不可缓存**（问的是别人的实时状态）⇒ 改为**用户点按钮才查**，新增 `CrossServerMatchState.Idle`，进页面**零请求** | **0055** |
+| 图片像素 | 需解码 | **不动**（用户已认可） | — |
+
+**两张新表的共同口径（引用时勿写错）**：
+
+- **进的是「写入 + 首帧读」，不是 serve-from-cache。** `details()` / `resolvePlayback()` 的实时语义
+  **一字未改**——不接 `cachedLoad`、不设新鲜窗口、不做 SWR、不发 `CachedContentRefreshed`
+  （ADR-0056 §4 / ADR-0057 §8）。缓存只负责首帧填充，陈旧窗口就是一次往返。
+  故 §四 那张表里 `details` 仍在「每次调用必发网络」列是**正确**的。
+- 键都是 `CacheScope(serverId, userId)` + `media_id`，外加一个非键的 `payload_version` 版本闸
+  （不等即按 `CacheRead.Miss` 处理，不判损坏）。
+- **都不参与 ADR-0045 §3 的 reference-safe cleanup**（与 `CachedMediaItem` 分工不同：它是列表快照的附属表）。
+  只因**退出服务器 / 清空缓存**而消失，两条路径都已接进 `SqlCacheLifecycle`。
+- ADR-0057 **没有** DeviceProfile 指纹列，且这是结论不是妥协：`delivery` / `SupportsDirectPlay` /
+  `TranscodingReasons` 本就不是文件属性，直接不存 ⇒ 键里结构上不需要指纹。
+  这**推翻**了 ADR-0056 已知未覆盖 1 当时列的约束 ①。六项 session / 协商字段
+  （`uri` / `requiredHttpHeaders` / `PlaySessionId` / `delivery` / 字幕 `url` / `selectedTracks`）
+  在**写入侧**就没有对应字段，磁盘上从不存在。
+
+**同轮修出的在架缺陷（ADR-0058）**：用户报「进详情页选轨胶囊有时二次加载，即使内容没有更新」。
+根因是 `load()` 在真详情到达后 `_state.value = projectContent(detail, Server)`，而 `projectContent`
+**从默认值重建** `Content` ⇒ 选轨轴那七个字段被抹平、`trackPreviewState` 被显式置回 `Loading`，
+**与详情内容有没有变化无关**。而 ADR-0056 §6.1 加的那道防重复门 `shouldResolveTracks` 被放在
+`projectContent` **之后**调用，读的是「已被抹平后」的 state ⇒ 最后一行判据恒真。
+台账判词值得记住：**一道门读的是它自己刚刚被破坏过的状态，这道门就等于不存在。**
+修法是把请求归属纪律从「请求」推广到「**状态字段**」：一条异步轴算出来的字段只能由那条轴写，
+`projectContent` 新增 `inheritTracksFrom` 按 `playbackTargetRef` 一致性**继承而非重建**。
+⇒ **胶囊在同一个播放目标上永不倒退**；「从播放器返回详情页」这条路径请求数 1 → **0**。
+
+**这一项对本文件的意义**：它不新增缓存覆盖面，而是**保住** 0056/0057 已经拿到的首帧收益。
+且触发路径不止首次进入——`onVisible()` 携脏重读（从播放器返回）与 `forceRefresh()` 都走同一个
+`projectContent`，比首次进入更容易被察觉，因为此时胶囊已经稳定显示了很久。
+
+**已知未覆盖**：① 跨服判同**不提供「总是自动查找」设置项**、也不做「查过就记住下次自动查」（ADR-0055，
+两条都是刻意不做，理由见该 ADR）；② ADR-0057 **只有 store 级测试**（8 例），holder 级「缓存命中 ⇒
+首帧就有胶囊内容」与 UI 级「缓存态不可点」无测试，是本轮测试缺口；③ 情形 A 的空转窗口未消除
+（`commitCachedTracks` 只在 job 启动时跑一次，缓存未命中而协商很慢时胶囊仍长时间停在 `Loading`）；
+④ 「清空选轨轴」在 `selectSeason` / `selectEpisode` 仍是手写七字段；⑤ 电影 / 单集在**摘要态**
+（详情缓存未命中）仍不提前发起选轨；⑥ 图片像素仍要解码；⑦ 集的父级 logo 换图沿用 §八之六 已知项。
+均已登记 `docs/stage-follow-ups.md`。
+
+**真机验收：四份均已完成**（2026-08-26 用户确认——本分支每次提交的修改都做过真机验收）。
+各 ADR 正文里「未做（落地于无人值守时段）」「待用户人工测试」的措辞只反映写 ADR 当时的状态。
+自动化侧全绿：`:shared:data` 261 例、`:shared:feature:details` 88 例
+（`DetailsStateHolderTest` 新增 4 例、三次红检）、`:datasource:emby` 86 例、
+`verifySqlDelightMigration` 通过。**仍存在的是测试缺口而非验收缺口**：ADR-0057 只有 store 级测试。
 
 
 ## 九、已排除 / 不适用（勿再回头查）
@@ -701,7 +776,75 @@ override suspend fun resolve(ref: MediaRef): DomainResult<MediaRef> =
 
 ## 十、未做的验证
 
-- §六 的「主线程 DB 读构成 C1/C2 一部分」尚未实测（验证方法见 §六末）。
+- ~~§六 的「主线程 DB 读构成 C1/C2 一部分」尚未实测~~ — **已于 2026-08-24 实测证实**（ADR-0051
+  单变量 A/B，C1 mean 39.59 → 30.46；见 §六 内联标注）。本条曾与 §六 自相矛盾，2026-08-26 更正。
 - 用户主诉里「媒体库页面」具体出现在哪种场景（冷启动 / 切服务器 / 普通往返）未与用户确认；
   §三 推断普通往返不会 Loading。
 - §三 的 400ms 竞态未实测复现。
+- ~~ADR-0054 / 0055 / 0056 / 0057 / 0058 的真机验收~~ — **已全部完成（2026-08-26，用户确认）**。
+  用户说明：本分支每次提交的修改都做过真机验收。各 ADR 正文里「未做（落地于无人值守时段）」
+  「待用户人工测试」的措辞只反映写 ADR 当时的状态，**不代表最终未验**。
+- **ADR-0057 缺 holder 级与 UI 级测试**：「缓存命中 ⇒ 首帧就有胶囊内容」与「缓存态不可点」
+  只有 store 级 8 例覆盖，其余靠编译期类型与人工核对（该 ADR 已知未覆盖 1）。这是测试缺口，
+  与真机验收是两件事。
+
+---
+
+## 十一、搜索一线的收口（2026-08-26，用户决策）
+
+**搜索页与聚合搜索页不做缓存**，本调查报告在这一线**主动收口**，不再列为欠账。
+
+理由：`searchResults` 的查询身份含任意关键词 ⇒ 缓存命中率天然低；用户对搜索结果的新鲜度预期
+强于列表页；且要缓存它必须先另建一套「按关键词的快照淘汰策略」——现有
+`deleteUnreferencedByScope` 只按引用清理，关键词快照会无限增长。代价与收益不成比例。
+
+⇒ 「先显示本地已有内容，再在刷新完成后更新页面」这个主诉的覆盖边界至此确定：
+**所有列表页与详情页覆盖，搜索不覆盖。** 剩下的两类欠账都不是「哪个页面还没接缓存」：
+① 三处同源的**失败语义**（媒体库 / 详情 / 收藏与聚合，需要「部分内容」状态形态，见 ④ Phase 2）；
+② **人物路径**尚无缓存表（收藏页演员页签 + 人物详情页），已按用户 2026-08-26 指示开工。
+
+> **2026-08-26 更新**：②**已完成**（ADR-0059，见 §八之九）。至此欠账只剩**一类**：
+> 四处同源的失败语义（媒体库 / 详情 / 收藏与聚合 / 人物详情），全部需要「部分内容」状态形态。
+> **不要再把它们当四件事排期**——分开做会把同一批 UiState 改四遍。
+
+### 十一之二、人物路径入缓存（2026-08-26，ADR-0059）
+
+§十一 收口时剩下的最后一项。两个入口都因为「缓存表只能表达 `MediaItem`、没有人物表」而一直转圈：
+收藏页 / 聚合收藏页的**演员页签**（ADR-0054 已知未覆盖 1），以及**人物详情页**——后者更明显，
+它的 `LoadingState` 连 `visibilityDelay` 都没传，是全仓少数几个**必然闪一次转圈**的页面。
+
+**为什么能直接照搬**：`PersonDetail` 是 `PersonSearchItem` 的**严格超集**（前四个字段逐字段同名同型），
+与 `MediaDetail` ⊃ `MediaItem` 完全同构 ⇒ 媒体侧「摘要 + 详情」的两级分工可逐字映射，不需要新机制。
+
+| 表 | 键 | 存什么 | 服务谁 |
+|---|---|---|---|
+| `CachedPersonDetail` | `(server_id, user_id, person_id)` | 整份 `PersonDetail`，**含参演电影 / 剧集** | 人物详情页首帧 |
+| `CachedPersonList` | `(server_id, user_id, cache_key)` | 整份 `List<PersonSearchItem>` | 收藏 / 聚合收藏的演员页签 |
+
+**三条口径**（与 §八之八 的两张 blob 表一致，勿写歪）：
+① `personDetails()` 仍**每次回源**，缓存只填首帧，陈旧窗口就是一次往返——这正是「加载后更新」；
+② 两张表都**不参与** ADR-0045 §3 的 reference-safe cleanup，只因退出服务器 / 清空缓存而消失；
+③ `payload_version` 不等按 `CacheRead.Miss` 处理（不是 `Corrupt`）。
+
+**演员收藏改走 `cachedLoad(maxAgeMs = 0)`**，并**删掉**那句
+`if (cachePolicy == CacheOnly) return cacheOnlyMiss()`——它当初的理由是「不缓存的端点唯一诚实的答复
+就是 NotFound」，现在这条路有缓存了，留着它等于把「零网络保证」变成「零结果」。
+新增 `CachedContentKind.FavoritePeople`，**刻意不复用 `Favorites`**：两者键不同、表不同，
+共用一个 kind 会让一次媒体收藏刷新去触发演员页签读另一张表，白读一次。
+
+**同批补的两笔账**：① `PersonDetailsStateHolder` 此前三个入口都是裸 `scope.launch { load() }`、
+**无请求归属**，本轮加了缓存读使提交点从一个变两个，不补 `loadJob` / `loadGeneration` 就会重演
+ADR-0058 那类「两条轴互相覆盖」；② 人物详情的两个 HTTP 此前串行，而参演作品的参数只用入参
+`ref.personId`、**完全不依赖**人物详情的响应 ⇒ 改并发，冷路径由 2 个往返压到 1 个。
+
+**顺手补的既有缺口**：`CacheLifecycleTest` 的表清单此前**漏了 ADR-0056/0057 的两张表**，
+那两张表「退出服务器要清」这条从未被测试钉住。本轮四张表一并补进去。
+
+**已知未覆盖**：人物详情页的**失败语义**（缓存未命中 + 网络失败仍整页 `Error`，与另三处同源）、
+图片像素仍要解码、搜索结果里的人物不缓存（搜索一线整体不做）、
+`PersonSearchItem.name` 与 `ref.name` 的冗余未收敛。均已登记 `docs/stage-follow-ups.md`。
+
+**验证**：见 ADR-0059 §Verification（数据层 267 例 / 人物页 13 例 / 收藏 34 例 / 详情 88 例全绿；
+`verifySqlDelightMigration` 通过；Android 与 desktop 双端编译通过；
+**红检**：把 `commitCachedDetail` 改成无条件返回 null，人物页由 13/0 变 13/2，
+失败的正是两条 cache-first 用例）。**真机验收已通过**（2026-08-26，用户确认）。

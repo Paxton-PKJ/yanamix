@@ -114,7 +114,7 @@ fun AggregateFavoritesRoute(
  *   播放进度变更不影响继续观看以外的内容，不标脏。
  * - 媒体收藏自 ADR-0054 起是「缓存 + 永远重新校验」端点，故本页首屏即可由本地快照画出；
  *   后台刷新落库后经 `CachedContentRefreshed(serverId, Favorites)` 静默重读该服务器分区
- *   （零网络、不进 Loading）。**演员页签除外**——它走 Person 路径、不进缓存。
+ *   （零网络、不进 Loading）。**演员页签自 ADR-0059 起同样如此**，事件 kind 为 `FavoritePeople`。
  */
 class AggregateFavoritesStateHolder(
     private val aggregateContentUseCase: AggregateContentUseCase,
@@ -238,11 +238,11 @@ class AggregateFavoritesStateHolder(
                     -> true
                     // 播放进度变更不改变收藏集合成员，也不改变已看布尔，聚合收藏无需重读。
                     is DataChangeEvent.PlaybackProgressChanged -> false
-                    // 媒体收藏自 ADR-0054 起是缓存端点（TTL=0，每次读后都会来一次本事件）。
-                    // 收到即以 CacheOnly 静默重读该服务器分区，让「刷新完成后更新页面」这后半句
-                    // 对本页也成立（此前这里是 false，注释还写着「实时端点」，已过时）。
+                    // 媒体收藏自 ADR-0054 起是缓存端点、演员收藏自 ADR-0059 起也是（两者 TTL=0）。
+                    // 收到即以 CacheOnly 静默重读该服务器分区。按**当前标签**的 kind 匹配：
+                    // 媒体与演员是两个不同的缓存身份（不同键、不同表），不匹配就重读等于读另一张表。
                     is DataChangeEvent.CachedContentRefreshed -> {
-                        if (event.kind == CachedContentKind.Favorites) {
+                        if (event.kind == _state.value.selectedTab.cachedContentKind()) {
                             reloadPartitionFromCacheSilently(event.serverId)
                         }
                         false
@@ -260,13 +260,12 @@ class AggregateFavoritesStateHolder(
      * 重读**当前标签在该服务器上的那一个分区**（零网络），只换内容。
      *
      * - **不进 Loading、不置 isRefreshing**：这不是用户发起的操作。
-     * - 演员标签直接跳过：它走 Person 路径、不进缓存，`CacheOnly` 读必然失败。
+     * - 演员标签**不再跳过**（ADR-0059）：它现在也有缓存，`CacheOnly` 读能命中。
      * - 分区带 `Degraded` 回来（含 `CacheOnly` 未命中）⇒ **不提交**、保留旧内容（ADR-0041 §4.5）。
      * - 只重读当前可见标签：其它标签的内容用户看不到，等它下次被选中时自然会重新加载。
      */
     private fun reloadPartitionFromCacheSilently(serverId: ServerId) {
         val tab = _state.value.selectedTab
-        if (tab.favoritePeople) return
         if (_state.value.currentTabState !is AggregateFavoritesTabState.Content) return
         val key = PartitionRetryKey(tab, serverId.value)
         if (cacheReloadJobs[key]?.isActive == true) return

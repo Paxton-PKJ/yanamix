@@ -118,6 +118,13 @@ class CacheLifecycleTest {
         cache.cachedQueryResultQueries.insertOrReplace("query:$suffix", "media-$suffix", serverId, userId, 0L)
         cache.cacheMetadataQueries.upsert("query:$suffix", serverId, userId, 1L)
         cache.itemLibraryAttributionQueries.insertOrReplace(serverId, userId, "media-$suffix", "library-$suffix", 1L)
+        // 以下四张表**不参与** ADR-0045 §3 的 reference-safe cleanup，只能由 SqlCacheLifecycle 显式清。
+        // 它们此前不在本用例里（ADR-0056/0057 落地时漏了），于是「退出服务器要清它们」这条从未被钉住。
+        // ADR-0059 补齐：payload 内容与本用例无关（只验生命周期），给一份能解码的最小 JSON 即可。
+        cache.cachedMediaDetailQueries.insertOrReplace(serverId, userId, "media-$suffix", "{}", 1L, 1L)
+        cache.cachedPlaybackTracksQueries.insertOrReplace(serverId, userId, "media-$suffix", "{}", 1L, 1L)
+        cache.cachedPersonDetailQueries.insertOrReplace(serverId, userId, "person-$suffix", "{}", 1L, 1L)
+        cache.cachedPersonListQueries.insertOrReplace(serverId, userId, "people:$suffix", "{}", 1L, 1L)
     }
 
     private fun SqlDriver.rowCount(table: String, serverId: String? = null): Long {
@@ -138,6 +145,9 @@ class CacheLifecycleTest {
         val cacheTables = listOf(
             "CachedLibrary", "CachedGenre", "CachedMediaItem", "CachedMediaImage",
             "CachedQueryResult", "CacheMetadata", "ItemLibraryAttribution",
+            // 不参与引用清理、只能显式清的四张表（ADR-0056 / 0057 / 0059）。
+            // 漏掉任一张，「退出服务器 / 清空缓存要清它」这条就没有测试守着。
+            "CachedMediaDetail", "CachedPlaybackTracks", "CachedPersonDetail", "CachedPersonList",
         )
     }
 }

@@ -24,6 +24,7 @@ import kotlin.coroutines.EmptyCoroutineContext
 import kotlin.time.Duration.Companion.seconds
 import kotlin.time.Instant
 import me.paxton.yanamix.data.cache.CachedMediaDetailPayload
+import me.paxton.yanamix.data.cache.CachedPersonDetailPayload
 import me.paxton.yanamix.data.cache.SqlCacheLifecycle
 import me.paxton.yanamix.data.cache.YanamixCache
 import me.paxton.yanamix.data.server.RealServerRepository
@@ -833,27 +834,43 @@ class CachingMediaRepositoryTest {
     }
 
     @Test
-    fun favoritePeoplePathStaysUncachedBecauseThereIsNoPersonTable() = runTest {
-        // ADR-0054「已知未覆盖」1：演员收藏返回 SearchResult.Person，缓存表只能表达 MediaItem。
-        // 这不是降级兜底——本地确实没有人物快照，那一页签照旧走加载态。断言两点：
-        // ① 每次读都真的联网（不会命中某份误写的快照）；② CacheOnly 是显式 NotFound、零网络。
+    fun favoritePeopleRoundTripsThroughTheCacheAndCacheOnlyStaysOffTheNetwork() = runTest {
+        // ADR-0059：演员收藏改走 cachedLoad(maxAgeMs = 0)，落 CachedPersonList 整份 blob。
+        // 本例取代旧的 favoritePeoplePathStaysUncachedBecauseThereIsNoPersonTable——那条钉的是
+        // ADR-0054「已知未覆盖」1，本轮把那张表建出来了，故它的契约整个反过来。
+        //
+        // 断言三点：① 逐字段回环（收藏演员卡渲染的就是这几个字段）；
+        // ② CacheOnly 命中即返回且**零网络**（此前它是显式 NotFound——那是「本地确实没有」的诚实答复，
+        //    现在本地有了，再返回 NotFound 就等于把「零网络保证」变成「零结果」）；
+        // ③ maxAgeMs = 0 ⇒ Default 读命中也无条件后台刷新（与媒体收藏、继续观看同口径）。
         val person = PersonSearchItem(
             ref = PersonRef(serverId, PersonId("person-1"), "Favorite Actor"),
             name = "Favorite Actor",
+            overview = "Plays the one who caches things.",
+            images = listOf(
+                MediaImage(
+                    url = "https://example.test/person-1/primary",
+                    fullSizeUrl = "https://example.test/person-1/primary/full",
+                    kind = MediaImageKind.Primary,
+                ),
+            ),
         )
         val datasource = CountingMediaDatasource(favoriteResults = listOf(SearchResult.Person(person)))
         val fixture = fixture(datasource = datasource, withSession = true)
         val query = MediaQuery(serverId, favoritePeople = true)
 
         assertEquals(1, assertSuccess(fixture.repository.favorites(query)).size)
-        assertEquals(1, assertSuccess(fixture.repository.favorites(query)).size)
-        assertEquals(2, datasource.favoritesCalls, "演员路径不进缓存，每次读都必须联网")
 
-        val error = assertFailure(
-            fixture.repository.favorites(query.copy(cachePolicy = CachePolicy.CacheOnly)),
-        )
-        assertIs<DomainError.NotFound>(error)
-        assertEquals(2, datasource.favoritesCalls, "CacheOnly 不得回源，即使本端点不缓存")
+        // CacheOnly 必须命中且不联网。这是本例最重要的一条：它同时证明快照真的写进去了。
+        val callsBeforeCacheOnly = datasource.favoritesCalls
+        val cached = assertSuccess(fixture.repository.favorites(query.copy(cachePolicy = CachePolicy.CacheOnly)))
+        assertEquals(callsBeforeCacheOnly, datasource.favoritesCalls, "CacheOnly 不得回源")
+
+        val cachedPerson = assertIs<SearchResult.Person>(cached.single()).person
+        assertEquals(person.ref, cachedPerson.ref, "PersonRef 三个字段都要还原（serverId 由 scope 补回）")
+        assertEquals(person.name, cachedPerson.name)
+        assertEquals(person.overview, cachedPerson.overview)
+        assertEquals(person.images, cachedPerson.images)
     }
 
     @Test
@@ -1048,6 +1065,118 @@ class CachingMediaRepositoryTest {
         SqlCacheLifecycle(fixture.cache).invalidateServer(serverId)
 
         assertIs<DomainError.NotFound>(assertFailure(fixture.repository.cachedDetail(ref)))
+    }
+
+    // endregion
+
+    // region ADR-0059 人物详情缓存
+
+    @Test
+    fun personDetailRoundTripsThroughTheCacheWithWorksIntact() = runTest {
+        // ADR-0059 §1 的全部意义：参演电影 / 剧集两条 rail 占人物详情页的绝大部分版面，
+        // 它们能原样回来，整页才可能首帧就画出来。
+        val person = fullPersonDetail()
+        val datasource = CountingMediaDatasource(personDetailResult = person)
+        val fixture = fixture(datasource = datasource, withSession = true)
+
+        assertSuccess(fixture.repository.personDetails(person.ref))
+        assertEquals(1, datasource.personDetailsCalls)
+
+        val cached = assertSuccess(fixture.repository.cachedPersonDetail(person.ref))
+        assertEquals(1, datasource.personDetailsCalls, "缓存读必须零网络")
+        assertEquals(person.ref, cached.ref, "PersonRef 三个字段都要还原（serverId 由 scope 补回）")
+        assertEquals(person.name, cached.name)
+        assertEquals(person.overview, cached.overview)
+        assertEquals(person.images, cached.images)
+        assertEquals(person.externalIds, cached.externalIds)
+        assertEquals(person.movies, cached.movies, "参演电影必须逐字段回环")
+        assertEquals(person.series, cached.series, "参演剧集必须逐字段回环")
+    }
+
+    @Test
+    fun personDetailsStillHitsTheNetworkEveryTimeBecauseItIsNotAServeFromCacheEndpoint() = runTest {
+        // ADR-0059 §3：personDetails 的实时语义一字未改——不接 cachedLoad、不设新鲜窗口、不做 SWR。
+        // 缓存只负责首帧填充，陈旧窗口就是一次往返。
+        val person = fullPersonDetail()
+        val datasource = CountingMediaDatasource(personDetailResult = person)
+        val fixture = fixture(datasource = datasource, withSession = true)
+
+        assertSuccess(fixture.repository.personDetails(person.ref))
+        assertSuccess(fixture.repository.personDetails(person.ref))
+        assertSuccess(fixture.repository.personDetails(person.ref))
+
+        assertEquals(3, datasource.personDetailsCalls, "人物详情仍是实时端点，每次进入都必须回源")
+    }
+
+    @Test
+    fun personCacheMissIsAnExplicitNotFoundWithZeroNetwork() = runTest {
+        // 没被打开过的人物：本地确实没有，返回显式 NotFound 而不是回源——回源是调用方
+        // 自己的 personDetails 的事，不需要第二条网络路径。
+        val datasource = CountingMediaDatasource(personDetailResult = fullPersonDetail())
+        val fixture = fixture(datasource = datasource, withSession = true)
+        val neverOpened = PersonRef(serverId, PersonId("person-never-opened"), "Nobody")
+
+        assertIs<DomainError.NotFound>(assertFailure(fixture.repository.cachedPersonDetail(neverOpened)))
+        assertEquals(0, datasource.personDetailsCalls, "缓存读不得回源")
+    }
+
+    @Test
+    fun personPayloadVersionMismatchIsTreatedAsMissRatherThanCorruption() = runTest {
+        // 旧版本写下的行**本身没错**，只是结构已经不认了。判损坏会把一次正常的版本演进说成数据损坏。
+        // 关键写法：只改版本号、payload 保持合法——换成非法 JSON 会被解码失败那条路挡住，测不到版本这一关。
+        val person = fullPersonDetail()
+        val datasource = CountingMediaDatasource(personDetailResult = person)
+        val fixture = fixture(datasource = datasource, withSession = true)
+        assertSuccess(fixture.repository.personDetails(person.ref))
+        val original = fixture.cache.cachedPersonDetailQueries
+            .selectById(serverId.value, userId.value, person.ref.personId.value)
+            .executeAsOne()
+
+        fixture.cache.cachedPersonDetailQueries.insertOrReplace(
+            server_id = serverId.value,
+            user_id = userId.value,
+            person_id = person.ref.personId.value,
+            payload = original.payload,
+            payload_version = CachedPersonDetailPayload.VERSION + 1,
+            cached_at_epoch_ms = original.cached_at_epoch_ms,
+        )
+
+        assertIs<DomainError.NotFound>(assertFailure(fixture.repository.cachedPersonDetail(person.ref)))
+    }
+
+    @Test
+    fun personPayloadThatFailsToDecodeIsNotFoundInsteadOfHalfAPerson() = runTest {
+        // 不得返回部分成功（spec §3）：半个人物比没有人物更糟——页面会把「解不出来的部分」显示成「没有」。
+        val person = fullPersonDetail()
+        val datasource = CountingMediaDatasource(personDetailResult = person)
+        val fixture = fixture(datasource = datasource, withSession = true)
+        assertSuccess(fixture.repository.personDetails(person.ref))
+
+        fixture.cache.cachedPersonDetailQueries.insertOrReplace(
+            server_id = serverId.value,
+            user_id = userId.value,
+            person_id = person.ref.personId.value,
+            payload = "{ this is not json",
+            payload_version = CachedPersonDetailPayload.VERSION,
+            cached_at_epoch_ms = 1L,
+        )
+
+        assertIs<DomainError.NotFound>(assertFailure(fixture.repository.cachedPersonDetail(person.ref)))
+    }
+
+    @Test
+    fun personCacheIsClearedWithTheServerBecauseItIsNotReferenceCounted() = runTest {
+        // 本表不被任何查询快照引用 ⇒ 不参与 ADR-0045 §3 的 reference-safe cleanup，
+        // 只能由 SqlCacheLifecycle 显式清。漏了就是退出服务器后人物简介 / 头像 URL 留在磁盘上。
+        val person = fullPersonDetail()
+        val datasource = CountingMediaDatasource(personDetailResult = person)
+        val fixture = fixture(datasource = datasource, withSession = true)
+        assertSuccess(fixture.repository.personDetails(person.ref))
+        assertSuccess(fixture.repository.cachedPersonDetail(person.ref))
+
+        SqlCacheLifecycle(fixture.cache).invalidateServer(serverId)
+
+        assertIs<DomainError.NotFound>(assertFailure(fixture.repository.cachedPersonDetail(person.ref)))
     }
 
     // endregion
@@ -1398,6 +1527,63 @@ class CachingMediaRepositoryTest {
     )
 
     /**
+     * 一份**每个字段都非空**的人物详情（ADR-0059）。
+     *
+     * 刻意填满，理由同 [fullDetail]：本轮的价值就在于这些能否原样存取。参演作品尤其要填够字段——
+     * 它是 `List<MediaItem>`，卡片上要显示年份 / 评分 / 观看态 / 集归属，任一没测到就是那一块假绿。
+     */
+    private fun fullPersonDetail(): PersonDetail = PersonDetail(
+        ref = PersonRef(serverId, PersonId("person-1"), "Cached Actor"),
+        name = "Cached Actor",
+        overview = "Plays the one who caches things.",
+        images = listOf(
+            MediaImage(
+                url = "https://example.test/person-1/primary",
+                fullSizeUrl = "https://example.test/person-1/primary/full",
+                kind = MediaImageKind.Primary,
+            ),
+        ),
+        externalIds = mapOf(ExternalIdSource.TMDB to "tmdb-person-1"),
+        movies = listOf(
+            MediaItem(
+                ref = MediaRef(serverId, MediaId("movie-1")),
+                title = "Cached Movie",
+                type = MediaType.Movie,
+                libraryId = libraryId,
+                overview = "Movie overview",
+                runtime = 90.seconds,
+                productionYear = 2023,
+                images = listOf(MediaImage("movie-primary", kind = MediaImageKind.Primary)),
+                watchedState = WatchedState(
+                    serverId = serverId,
+                    userId = userId,
+                    mediaId = MediaId("movie-1"),
+                    status = WatchStatus.InProgress,
+                    position = PlaybackPosition(30.seconds, 90.seconds),
+                    lastPlayedDate = Instant.fromEpochMilliseconds(1_700_000_000_000L),
+                ),
+                contentRating = "PG-13",
+                genres = listOf("Drama"),
+                tags = listOf("tag-1"),
+                isFavorite = true,
+                communityRating = 7.5,
+            ),
+        ),
+        series = listOf(
+            MediaItem(
+                ref = MediaRef(serverId, MediaId("series-9")),
+                title = "Cached Show",
+                type = MediaType.Series,
+                libraryId = libraryId,
+                productionYear = 2020,
+                productionEndYear = 2024,
+                episodeCount = 30,
+                communityRating = 9.1,
+            ),
+        ),
+    )
+
+    /**
      * 一份**每个「详情独有」块都非空**的剧集详情（ADR-0056）。
      *
      * 刻意填满：本轮的整个价值就在于这些块能否原样存取——季 / 集 / 演职人员 / 章节 / 外部链接 /
@@ -1590,6 +1776,8 @@ class CachingMediaRepositoryTest {
         // 详情缓存（ADR-0056）：非空时 details() 返回它，供「回源一次 → 之后零网络读回」的用例使用。
         // 为 null 时保持原行为（unsupported），既有用例只数 detailsCalls、不关心返回值。
         var detailResult: MediaDetail? = null,
+        // 人物详情缓存（ADR-0059）：同 [detailResult]，非空时 personDetails() 返回它。
+        var personDetailResult: PersonDetail? = null,
     ) : MediaDatasource {
         override val identity = DatasourceIdentity(DatasourceId("test"), DatasourceKind.MediaServer, "Test")
         override val capabilities = DatasourceCapabilities()
@@ -1607,7 +1795,10 @@ class CachingMediaRepositoryTest {
         // 条目级摘要读（ADR-0053）必须零网络。数它是为了钉住「摘要读不会顺手把 details 也拉一遍」。
         var detailsCalls = 0
             private set
-        // 收藏列表（ADR-0054）：媒体路径走缓存、演员路径不走，两者都靠这个计数区分。
+        // 人物详情（ADR-0059）：与 detailsCalls 同用途——钉住「仍然每次回源」。
+        var personDetailsCalls = 0
+            private set
+        // 收藏列表（ADR-0054）：媒体路径与演员路径都走缓存（后者自 ADR-0059 起），两者都靠这个计数区分。
         var favoritesCalls = 0
             private set
         var collectionCountUserId: String? = null
@@ -1715,7 +1906,10 @@ class CachingMediaRepositoryTest {
             return detailResult?.let { DatasourceResult.Success(it) } ?: unsupported()
         }
 
-        override suspend fun personDetails(session: DatasourceAuthSession, ref: PersonRef): DatasourceResult<PersonDetail> = unsupported()
+        override suspend fun personDetails(session: DatasourceAuthSession, ref: PersonRef): DatasourceResult<PersonDetail> {
+            personDetailsCalls++
+            return personDetailResult?.let { DatasourceResult.Success(it) } ?: unsupported()
+        }
 
         override suspend fun setFavorite(
             session: DatasourceAuthSession,

@@ -61,8 +61,16 @@ import me.paxton.yanamix.ui.foundation.theme.spacingL
 import me.paxton.yanamix.ui.foundation.theme.spacingM
 import me.paxton.yanamix.ui.foundation.theme.spacingS
 
+import kotlin.time.Duration.Companion.milliseconds
+
 /** 人物页头区背景模糊半径（dp）。原为调用点内联字面量 48dp，提为常量以便单变量实验引用。 */
 private const val PersonDetailsPhotoBlurDp: Float = 48f
+
+/**
+ * 进页面加载指示器的显示延迟（ADR-0059 §7）。沿用 `LibraryBrowserScreen` / `FavoritesRoute` 的
+ * 既有约定与**同一数值**，非新造阈值。**只延迟视觉指示器**：数据加载与错误语义完全不变。
+ */
+private val PageEntryLoadingIndicatorDelay = 150.milliseconds
 
 @Composable
 fun PersonDetailsScreen(
@@ -84,7 +92,10 @@ fun PersonDetailsScreen(
         }
     }
     when (state) {
-        is PersonDetailsUiState.Loading -> LoadingState(message = "正在加载人物详情…")
+        is PersonDetailsUiState.Loading -> LoadingState(
+            message = "正在加载人物详情…",
+            visibilityDelay = PageEntryLoadingIndicatorDelay,
+        )
         is PersonDetailsUiState.Error -> ErrorState(message = state.message, onRetry = onRetry)
         is PersonDetailsUiState.Content -> YanamixRefreshablePage(
             isRefreshing = state.isRefreshing,

@@ -1103,6 +1103,13 @@ class DetailsStateHolderTest {
             return secondDetailResult
         }
 
+        // 人物详情缓存（ADR-0059）与媒体详情页无关：本替身服务的是 DetailsStateHolder，
+        // 它从不读人物缓存。给 error 而不是 NotFound——若哪天它真被调用了，应当直接失败暴露出来，
+        // 而不是返回一个看起来合理的「本地没有」。
+        override suspend fun cachedPersonDetail(
+            ref: me.paxton.yanamix.domain.id.PersonRef,
+        ): DomainResult<me.paxton.yanamix.domain.media.PersonDetail> = error("not needed")
+
         override suspend fun cachedSummary(ref: MediaRef): DomainResult<MediaItem> {
             val index = calls++
             if (index == 0) {

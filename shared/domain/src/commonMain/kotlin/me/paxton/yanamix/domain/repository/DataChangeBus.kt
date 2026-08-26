@@ -82,10 +82,19 @@ enum class CachedContentKind {
      * 收藏列表（ADR-0054）。与 [WatchHistory] 同为「缓存 + 永远重新校验」（`maxAgeMs = 0`），
      * 理由相同：收藏集合的成员由用户在任意客户端增删，12h 新鲜窗口会让它最长半天不更正。
      *
-     * 只覆盖**媒体**收藏（电影 / 剧集 / 集 / 季）。演员收藏走 `favoritePeople = true` 的 Person
-     * 路径、不进 SQL 缓存（缓存表只能表达 `MediaItem`），故那一页签不会收到本类事件。
+     * 只覆盖**媒体**收藏（电影 / 剧集 / 集 / 季）。演员收藏是独立一类，见 [FavoritePeople]。
      */
     Favorites,
+
+    /**
+     * 演员收藏（ADR-0059）。同为「缓存 + 永远重新校验」（`maxAgeMs = 0`）。
+     *
+     * **刻意与 [Favorites] 分开而不复用它**：两者是不同的缓存身份——键不同
+     * （`favoritesCacheKey` 把 `favoritePeople` 编进了键）、表也不同（`CachedPersonList`
+     * vs `CachedMediaItem` + `CachedQueryResult`）。共用一个 kind 会让一次媒体收藏刷新
+     * 去触发演员页签的静默重读，而它读的是另一张表 ⇒ 白读一次。
+     */
+    FavoritePeople,
 }
 
 /**

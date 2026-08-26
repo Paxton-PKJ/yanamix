@@ -2,8 +2,10 @@ package me.paxton.yanamix.domain.repository
 
 import me.paxton.yanamix.domain.error.DomainResult
 import me.paxton.yanamix.domain.id.MediaRef
+import me.paxton.yanamix.domain.id.PersonRef
 import me.paxton.yanamix.domain.media.MediaDetail
 import me.paxton.yanamix.domain.media.MediaItem
+import me.paxton.yanamix.domain.media.PersonDetail
 
 /**
  * 条目级本地缓存读（ADR-0053）。按 [MediaRef] 直取单条已缓存摘要，**零网络**：
@@ -38,4 +40,19 @@ interface CachedMediaSummarySource {
      * 它只在“这个条目被打开过”时存在，也只因整库清理 / 退出服务器而消失。
      */
     suspend fun cachedDetail(ref: MediaRef): DomainResult<MediaDetail>
+
+    /**
+     * 人物级**完整详情**的本地缓存读（ADR-0059）。与 [cachedDetail] 同构：零网络、按主键
+     * `(serverId, userId, personId)` 直取，命中时人物详情页的头像 / 姓名 / 简介 / 外链 /
+     * 参演电影与剧集两条 rail 能在首帧就画出来，而不是等两次网络往返。
+     *
+     * 未命中 / payload 版本不匹 / 反序列化失败 ⇒
+     * [me.paxton.yanamix.domain.error.DomainError.NotFound]，**不回源、不后台刷新**——
+     * 刷新由调用方自己的 [MediaRepository.personDetails] 承担。
+     *
+     * 与 [cachedDetail] 一样，行由 [MediaRepository.personDetails] 自己写入、不被任何查询快照引用，
+     * 故**不参与** ADR-0045 §3 的 reference-safe cleanup：只在「这个人物被打开过」时存在，
+     * 也只因整库清理 / 退出服务器而消失。
+     */
+    suspend fun cachedPersonDetail(ref: PersonRef): DomainResult<PersonDetail>
 }

@@ -45,8 +45,8 @@ interface AggregateContentUseCase {
      *   与其内部的可见分类过滤（ADR-0054）。媒体收藏自本轮起是「缓存 + 永远重新校验」端点，故这个参数
      *   **不是可选装饰**：`Default` 才是「先给本地快照、再后台刷新」；手动刷新与脏标记重读必须传
      *   `ForceRefresh`，否则会拿本地缓存冒充一次刷新成功（ADR-0043 手动刷新契约）；
-     *   后台刷新落库后的静默重读传 `CacheOnly` 以保证零网络。演员页签（`favoritePeople = true`）
-     *   不进缓存，该参数对它无效。
+     *   后台刷新落库后的静默重读传 `CacheOnly` 以保证零网络。**演员页签（`favoritePeople = true`）
+     *   自 ADR-0059 起同样是缓存端点**，本参数对它同等有效（本条此前写「不进缓存、该参数对它无效」，已过时）。
      */
     fun favorites(
         mediaTypes: Set<MediaType>,

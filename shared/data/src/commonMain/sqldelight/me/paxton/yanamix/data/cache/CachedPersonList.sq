@@ -1,0 +1,43 @@
+-- 人物列表快照（ADR-0059）。当前的唯一产出方是「收藏 → 演员」页签
+-- （`favorites(query)` 且 `query.favoritePeople == true`）。
+--
+-- 与 CachedPersonDetail 的分工见那张表的表头。本表按 **cache_key** 整份存一个
+-- `List<PersonSearchItem>`，键沿用既有的 `favoritesCacheKey`——它本就把 favoritePeople 编进了键，
+-- 故演员页签与各媒体页签天然是不同快照，无需改造键。
+--
+-- 为什么不照媒体侧建「CachedPerson 摘要表 + CachedQueryResult 快照」：见 ADR-0059 §2。
+-- 那个形状的收益是「多个查询共享同一批条目行 + reference-safe cleanup 自动回收」，
+-- 而人物侧目前只有一个查询会产出人物列表 ⇒ 拿不到收益，只搬来复杂度。
+-- 另有一处语义污染：CachedQueryResult 的成员列名就叫 media_id。
+--
+-- 本表走完整的 cachedLoad：CacheMetadata 的 SWR / isStale / launchBackgroundRefresh /
+-- CachedContentRefreshed 回传全部复用，只是 readCached 与 refresh 两个回调读写 blob 而非行集。
+CREATE TABLE CachedPersonList (
+    server_id TEXT NOT NULL,
+    user_id TEXT NOT NULL,
+    -- 查询身份（ADR-0045 §1）。与 CacheMetadata 用的是同一个键，故新鲜度判定天然对齐。
+    cache_key TEXT NOT NULL,
+    -- 整份 List<PersonSearchItem> 的 JSON 编码（见 CachedPersonListPayload）。
+    payload TEXT NOT NULL,
+    -- 结构版本，语义同 CachedPersonDetail.payload_version：不等即当作未命中。
+    payload_version INTEGER NOT NULL,
+    cached_at_epoch_ms INTEGER NOT NULL,
+    PRIMARY KEY (server_id, user_id, cache_key)
+);
+
+selectByKey:
+SELECT * FROM CachedPersonList WHERE server_id = ? AND user_id = ? AND cache_key = ?;
+
+insertOrReplace:
+INSERT OR REPLACE INTO CachedPersonList (
+    server_id, user_id, cache_key, payload, payload_version, cached_at_epoch_ms
+) VALUES (?, ?, ?, ?, ?, ?);
+
+deleteByServer:
+DELETE FROM CachedPersonList WHERE server_id = ?;
+
+deleteAll:
+DELETE FROM CachedPersonList;
+
+countAll:
+SELECT COUNT(*) FROM CachedPersonList;
