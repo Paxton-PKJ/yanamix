@@ -241,7 +241,8 @@ private val requiredCacheTableColumns = mapOf(
     "CachedLibrary" to setOf("cache_key", "user_id"),
     "CachedGenre" to setOf("user_id", "cache_key"),
     "CachedMediaItem" to setOf("user_id"),
-    "CachedMediaImage" to setOf("user_id"),
+    // 旧表只有裸 media_id，无法证明它属于 Media/Library/Genre；缺 owner 列时整批失效可丢弃缓存。
+    "CachedMediaImage" to setOf("user_id", "owner_kind", "owner_id"),
     "CachedQueryResult" to setOf("user_id"),
     "CacheMetadata" to setOf("user_id"),
     "ItemLibraryAttribution" to setOf("user_id"),
@@ -308,10 +309,11 @@ private val userScopedCacheCreateStatements = listOf(
         CREATE TABLE IF NOT EXISTS CachedMediaImage (
             server_id TEXT NOT NULL,
             user_id TEXT NOT NULL,
-            media_id TEXT NOT NULL,
+            owner_kind TEXT NOT NULL,
+            owner_id TEXT NOT NULL,
             url TEXT NOT NULL,
             kind TEXT NOT NULL,
-            PRIMARY KEY (server_id, user_id, media_id, kind)
+            PRIMARY KEY (server_id, user_id, owner_kind, owner_id, kind)
         )
     """.trimIndent(),
     """

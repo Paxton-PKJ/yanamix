@@ -25,6 +25,8 @@ class CacheSchemaMaintenanceTest {
             assertTrue(driver.hasColumn(table, "user_id"), "$table must be user scoped")
             assertEquals(0L, driver.rowCount(table), "$table legacy rows must be invalidated")
         }
+        assertTrue(driver.hasColumn("CachedMediaImage", "owner_kind"))
+        assertTrue(driver.hasColumn("CachedMediaImage", "owner_id"))
         assertTrue(driver.hasColumn("CachedLibrary", "cache_key"), "CachedLibrary must be snapshot scoped")
         assertEquals(1L, driver.rowCount("Sentinel"))
 
@@ -170,6 +172,41 @@ class CacheSchemaMaintenanceTest {
         driver.ensureCacheSchemaMaintenance()
         assertFalse(driver.columnIsNotNull("CachedMediaUserState", "is_favorite"))
         assertEquals(1L, driver.rowCount("CachedMediaUserState WHERE is_favorite IS NULL"))
+    }
+
+    @Test
+    fun imageOwnerKindSeparatesSameRawIdAcrossMediaLibraryAndGenre() {
+        val driver = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY)
+        YanamixCache.Schema.create(driver)
+        val cache = YanamixCache(driver)
+        cache.cachedMediaImageQueries.insertOrReplace(
+            "server-1", "user-1", "Media", "same-id", "media-url", "media-full", "Primary",
+        )
+        cache.cachedMediaImageQueries.insertOrReplace(
+            "server-1", "user-1", "Library", "same-id", "library-url", "library-full", "Primary",
+        )
+        cache.cachedMediaImageQueries.insertOrReplace(
+            "server-1", "user-1", "Genre", "same-id", "genre-url", "genre-full", "Primary",
+        )
+
+        assertEquals(
+            "media-url",
+            cache.cachedMediaImageQueries
+                .selectByOwnerIds("server-1", "user-1", "Media", listOf("same-id"))
+                .executeAsOne().url,
+        )
+        assertEquals(
+            "library-url",
+            cache.cachedMediaImageQueries
+                .selectByOwnerIds("server-1", "user-1", "Library", listOf("same-id"))
+                .executeAsOne().url,
+        )
+        assertEquals(
+            "genre-url",
+            cache.cachedMediaImageQueries
+                .selectByOwnerIds("server-1", "user-1", "Genre", listOf("same-id"))
+                .executeAsOne().url,
+        )
     }
 
     /**

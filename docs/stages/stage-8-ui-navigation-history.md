@@ -1,5 +1,11 @@
 # Stage 8 UI Navigation History
 
+## v1.255：图片实体类型 ownership 与旧表定向失效（2026-08-27）
+
+状态：实现与自动化测试完成。`CachedMediaImage` 主键从裸 `media_id` 改为 `owner_kind + owner_id`，Media、Library、Genre 即使使用相同字符串 ID 也不会互相覆盖、读取或 GC。三类仓储读写都显式传 owner kind；引用安全清理按 owner kind 查询对应实体表。旧图片行没有实体类型，无法安全推导来源，因此 schema maintenance 触发可丢弃缓存表定向重建，不将旧行猜成任一类型。
+
+证据：`CacheSchemaMaintenanceTest.imageOwnerKindSeparatesSameRawIdAcrossMediaLibraryAndGenre`、legacy rebuild 与 `CacheLifecycleTest`；`:shared:data:allTests` 通过。同一 Media 在不同 cacheKey 下的图片贡献 ownership 与完整集合删除仍未完成。
+
 ## v1.254：普通媒体资料空值非破坏性合并（2026-08-27）
 
 状态：实现与自动化测试完成。`CachedMediaItem` 的普通资料合并对 `title`、`overview`、`contentRating`、`seriesTitle` 采用非空白值优先；Latest/Browse/Favorites 的稀疏响应不会以空字符串覆盖已有 canonical 值，后续非空响应仍可更新字段。未引入 source-rank，也未改变图片整集合替换边界；图片/轨道 ownership 仍待后续独立切片。

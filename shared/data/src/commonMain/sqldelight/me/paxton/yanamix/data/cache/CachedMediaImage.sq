@@ -1,40 +1,44 @@
 CREATE TABLE CachedMediaImage (
     server_id TEXT NOT NULL,
     user_id TEXT NOT NULL,
-    media_id TEXT NOT NULL,
+    owner_kind TEXT NOT NULL,
+    owner_id TEXT NOT NULL,
     url TEXT NOT NULL,
     -- 原图 URL（无服务端 MaxWidth/MaxHeight 尺寸参数）：hero/全幅大图消费点用此列取原图，
     -- 约束卡片用 url（服务端缩略图）。可空以兼容旧行迁移；为空时读取回退到 url（见 CacheMappers.toDomain）。
     full_size_url TEXT,
     kind TEXT NOT NULL,
-    PRIMARY KEY (server_id, user_id, media_id, kind)
+    PRIMARY KEY (server_id, user_id, owner_kind, owner_id, kind)
 );
 
-selectByMediaIds:
-SELECT * FROM CachedMediaImage WHERE server_id = ? AND user_id = ? AND media_id IN ?;
+selectByOwnerIds:
+SELECT * FROM CachedMediaImage WHERE server_id = ? AND user_id = ? AND owner_kind = ? AND owner_id IN ?;
 
 insertOrReplace:
-INSERT OR REPLACE INTO CachedMediaImage (server_id, user_id, media_id, url, full_size_url, kind)
-VALUES (?, ?, ?, ?, ?, ?);
+INSERT OR REPLACE INTO CachedMediaImage (server_id, user_id, owner_kind, owner_id, url, full_size_url, kind)
+VALUES (?, ?, ?, ?, ?, ?, ?);
 
-deleteByMediaIds:
-DELETE FROM CachedMediaImage WHERE server_id = ? AND user_id = ? AND media_id IN ?;
+deleteByOwnerIds:
+DELETE FROM CachedMediaImage WHERE server_id = ? AND user_id = ? AND owner_kind = ? AND owner_id IN ?;
 
 deleteUnreferencedByScope:
 -- IDs are NOT NULL. Each owner set is evaluated once for the scope instead of as a correlated scan per image.
 DELETE FROM CachedMediaImage
 WHERE server_id = :serverId AND user_id = :userId
-AND media_id NOT IN (
-    SELECT media_id FROM CachedMediaItem
-    WHERE server_id = :serverId AND user_id = :userId
-)
-AND media_id NOT IN (
-    SELECT library_id FROM CachedLibrary
-    WHERE server_id = :serverId AND user_id = :userId
-)
-AND media_id NOT IN (
-    SELECT genre_id FROM CachedGenre
-    WHERE server_id = :serverId AND user_id = :userId
+AND (
+    (owner_kind = 'Media' AND owner_id NOT IN (
+        SELECT media_id FROM CachedMediaItem
+        WHERE server_id = :serverId AND user_id = :userId
+    ))
+    OR (owner_kind = 'Library' AND owner_id NOT IN (
+        SELECT library_id FROM CachedLibrary
+        WHERE server_id = :serverId AND user_id = :userId
+    ))
+    OR (owner_kind = 'Genre' AND owner_id NOT IN (
+        SELECT genre_id FROM CachedGenre
+        WHERE server_id = :serverId AND user_id = :userId
+    ))
+    OR owner_kind NOT IN ('Media', 'Library', 'Genre')
 );
 
 selectUrlsByServer:
