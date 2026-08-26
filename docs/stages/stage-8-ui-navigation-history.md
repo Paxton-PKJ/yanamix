@@ -1,5 +1,11 @@
 # Stage 8 UI Navigation History
 
+## v1.246：首屏失败语义收敛——媒体库 Partial 与聚合分区保留（2026-08-26）
+
+状态：实现与自动化测试完成。媒体库多库加载在部分 `browse` 失败时进入 `LibraryUiState.Partial`，保留已成功 rail 并显式展示错误；全部分区失败仍为整页 `Error`。聚合收藏与聚合历史在分区进入 `Loading` / `Degraded` 且更新结果为空时沿用既有 items，避免缓存命中内容被失败结果清空。详情页和人物详情的无缓存全失败仍保持整页 `Error`；详情的主体成功而季/集子请求失败属于 datasource 全有/全无契约，另行立项。
+
+证据：`LibraryStateHolderTest.failedLibrarySectionKeepsSuccessfulSectionsAndExposesPartialState`、`AggregateFavoritesStateTest.degradedPartitionRetainsCachedItemsWhileExposingFailure`、`AggregateHistoryStateTest.degradedPartitionRetainsCachedItemsWhileExposingFailure`；Windows Desktop 相关模块 `allTests` 全绿。
+
 本文件承载 `docs/stages/stage-8-ui-navigation-plan.md` 中迁移出的稳定执行留痕与详细修订说明。Stage 8 主计划只保留当前计划、版本号和修改日期索引。
 
 ## v1.245：修 v1.244/v1.243 引入的在架缺陷——选轨字段归选轨轴所有（2026-08-26）

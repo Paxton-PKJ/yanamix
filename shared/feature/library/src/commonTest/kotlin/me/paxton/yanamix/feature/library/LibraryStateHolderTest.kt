@@ -86,6 +86,57 @@ class LibraryStateHolderTest {
         assertEquals(CachePolicy.CacheOnly, repo.lastWatchHistoryCachePolicy)
     }
 
+    @Test
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun failedLibrarySectionKeepsSuccessfulSectionsAndExposesPartialState() = runTest {
+        val scope = TestScope(StandardTestDispatcher(testScheduler))
+        val first = lib("lib-a", "电影")
+        val second = lib("lib-b", "剧集")
+        val repo = FakeMediaRepository(
+            libraries = listOf(first, second),
+            sectionsByLibrary = mapOf(
+                first.id to listOf(movie("m-a", first.id.value)),
+                second.id to listOf(movie("m-b", second.id.value)),
+            ),
+            failBrowseFor = second.id,
+        )
+        val holder = LibraryStateHolder(repo, MemoryCategoryPreferenceRepository(), serverId, scope, TestDataChangeBus())
+
+        scope.advanceUntilIdle()
+
+        val partial = assertIs<LibraryUiState.Partial>(holder.state.value)
+        assertEquals(listOf(first.id), partial.sections.map { it.library.id })
+        assertEquals(listOf("m-a"), partial.sections.single().items.map { it.ref.mediaId.value })
+        assertEquals(1, partial.errors.size)
+        assertEquals(LibraryLoadFailureSource.LibrarySection, partial.errors.single().source)
+        assertEquals("剧集", partial.errors.single().libraryName)
+
+        holder.forceRefresh()
+        scope.advanceUntilIdle()
+        val afterRefresh = assertIs<LibraryUiState.Partial>(holder.state.value)
+        assertEquals(listOf(first.id), afterRefresh.sections.map { it.library.id })
+        assertFalse(afterRefresh.isRefreshing)
+    }
+
+    @Test
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun failedWatchHistoryKeepsLibrarySectionsAndExposesPartialState() = runTest {
+        val scope = TestScope(StandardTestDispatcher(testScheduler))
+        val library = lib("lib-a", "电影")
+        val repo = FakeMediaRepository(
+            libraries = listOf(library),
+            sectionsByLibrary = mapOf(library.id to listOf(movie("m-a", library.id.value))),
+            failWatchHistory = true,
+        )
+        val holder = LibraryStateHolder(repo, MemoryCategoryPreferenceRepository(), serverId, scope, TestDataChangeBus())
+
+        scope.advanceUntilIdle()
+
+        val partial = assertIs<LibraryUiState.Partial>(holder.state.value)
+        assertEquals(listOf("m-a"), partial.sections.single().items.map { it.ref.mediaId.value })
+        assertEquals(LibraryLoadFailureSource.WatchHistory, partial.errors.single().source)
+    }
+
     // region request ownership（.trellis/spec/frontend/request-ownership.md）
 
     @Test
@@ -798,6 +849,8 @@ class LibraryStateHolderTest {
         private val watchHistory: List<MediaItem> = emptyList(),
         private val sectionsByLibrary: Map<LibraryId, List<MediaItem>> = emptyMap(),
         private val itemLibrary: Map<MediaId, LibraryId> = emptyMap(),
+        private val failBrowseFor: LibraryId? = null,
+        private val failWatchHistory: Boolean = false,
     ) : MediaRepository {
         var browseCallCount: Int = 0
             private set
@@ -857,13 +910,22 @@ class LibraryStateHolderTest {
                 watchHistoryCallCount++
                 lastWatchHistoryCachePolicy = query.cachePolicy
                 watchHistoryGate?.await()
-                DomainResult.Success(watchHistory)
+                if (failWatchHistory) {
+                    DomainResult.Failure(me.paxton.yanamix.domain.error.DomainError.ExternalFailure("watch history failed"))
+                } else {
+                    DomainResult.Success(watchHistory)
+                }
             }
 
         override suspend fun browse(query: MediaQuery): DomainResult<List<MediaItem>> =
             resistingCancellation {
                 browseCallCount++
                 lastBrowseCachePolicy = query.cachePolicy
+                if (query.libraryId == failBrowseFor) {
+                    return@resistingCancellation DomainResult.Failure(
+                        me.paxton.yanamix.domain.error.DomainError.ExternalFailure("browse failed"),
+                    )
+                }
                 val source = sectionsOverride ?: sectionsByLibrary
                 browseGate?.await()
                 DomainResult.Success(source[query.libraryId].orEmpty())

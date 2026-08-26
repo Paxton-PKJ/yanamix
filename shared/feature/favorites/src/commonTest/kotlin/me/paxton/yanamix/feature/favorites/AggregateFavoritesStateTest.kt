@@ -95,6 +95,20 @@ class AggregateFavoritesStateTest {
     }
 
     @Test
+    fun degradedPartitionRetainsCachedItemsWhileExposingFailure() = runTest {
+        val scope = TestScope(StandardTestDispatcher(testScheduler))
+        val cached = partitioned()
+        val useCase = DegradedAfterInitializedFavoritesUseCase(cached)
+        val holder = AggregateFavoritesStateHolder(useCase, scope, TestDataChangeBus())
+        scope.advanceUntilIdle()
+
+        val state = assertIs<AggregateFavoritesTabState.Content>(holder.state.value.currentTabState)
+        val degraded = state.partitions.first { it.server.id == serverB.id }
+        assertIs<PartitionStatus.Degraded>(degraded.status)
+        assertEquals(1, degraded.items.size)
+    }
+
+    @Test
     fun forceRefreshFromErrorStateFallsBackToFullLoad() = runTest {
         val scope = TestScope(StandardTestDispatcher(testScheduler))
         val useCase = MutableAggregateContentUseCase(partitioned(), failFirstLoad = true)
@@ -326,7 +340,7 @@ class AggregateFavoritesStateTest {
      * - [failNext] 为真时下一次 favorites 返回失败，验证「保留旧结果、仅清刷新态」（ADR-0041 §4.5）。
      * - [favoritesCount] 记录重读实际发生的次数。
      */
-    private class MutableAggregateContentUseCase(
+    private open class MutableAggregateContentUseCase(
         private val result: ServerPartitioned<SearchResult>,
         failFirstLoad: Boolean = false,
     ) : AggregateContentUseCase {
@@ -401,6 +415,28 @@ class AggregateFavoritesStateTest {
 
         override suspend fun continueWatchingPartition(server: ServerProfile, cachePolicy: CachePolicy): ServerPartition<MediaItem> =
             error("Not used")
+    }
+
+    private class DegradedAfterInitializedFavoritesUseCase(
+        private val result: ServerPartitioned<SearchResult>,
+    ) : MutableAggregateContentUseCase(result) {
+        override fun favorites(
+            mediaTypes: Set<MediaType>,
+            favoritePeople: Boolean,
+            cachePolicy: CachePolicy,
+        ): Flow<DomainResult<ServerPartitionUpdate<SearchResult>>> = flow {
+            emit(DomainResult.Success(ServerPartitionUpdate.Initialized(result)))
+            emit(
+                DomainResult.Success(
+                    ServerPartitionUpdate.Updated(
+                        result.partitions.last().copy(
+                            items = emptyList(),
+                            status = PartitionStatus.Degraded(DomainError.NotFound("offline")),
+                        ),
+                    ),
+                ),
+            )
+        }
     }
 
     private class TabRaceAggregateContentUseCase(

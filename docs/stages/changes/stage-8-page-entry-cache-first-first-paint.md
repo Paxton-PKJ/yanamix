@@ -258,8 +258,9 @@ Option 3 追加 `app-shell/navigation/AppNavigationState.kt` + `AppNavigationSta
 
 1. ~~**媒体库页首屏仍等 `watchHistory`**（③ 折入项）~~ — **首屏时机那一半已由 ADR-0052 解决**
    （2026-08-25）：`watchHistory` 转为「缓存 + TTL=0」，冷启动/切服务器可从磁盘立刻取得整条依赖链的输入。
-   **仍未解决的是失败语义**：`load()` 任一步失败依旧整页 `Error`、丢掉缓存里已有的分区——
-   要修它需要「部分内容」这一状态形态，与首屏时机是两件事。
+   ~~**仍未解决的是失败语义**：`load()` 任一步失败依旧整页 `Error`、丢掉缓存里已有的分区——
+   要修它需要「部分内容」这一状态形态，与首屏时机是两件事。~~ **已于 2026-08-26 解决**：
+   多库加载时成功分区进入 `LibraryUiState.Partial` 并保留，失败分区错误显式展示；全部分区失败仍为整页 `Error`。
 2. ~~**媒体详情页完全未动**（Decision 1 明确排除）：`details` 是实时端点、本地无任何缓存。~~
    — **已由 ADR-0053 解决**（2026-08-25）。本条的理由**只有前半句成立**：`details` 端点确实仍不缓存，
    但「本地无任何缓存」不成立——`CachedMediaItem`（主键含 media_id）里一直有该条目的**摘要行**，
@@ -272,6 +273,7 @@ Option 3 追加 `app-shell/navigation/AppNavigationState.kt` + `AppNavigationSta
    聚合历史页本来就有缓存（ADR-0052），缺的只是 `CachedContentRefreshed` 接线与 `CachePolicy` 通道。
    顺带修掉 ADR-0052 引入的两处在架缺陷：缓存丢集归属使继续观看卡说错标题、点进「集型详情页」；
    聚合链路无 `CachePolicy` 通道使手动刷新拿缓存冒充成功。**未做的只剩搜索一线。**
+   2026-08-26 另修复聚合收藏/聚合历史分区在 Loading/Degraded 空结果时清空既有 items 的问题；单服务器收藏的隐藏上下文失败仍需独立设计。
 5. **搜索页 / 聚合搜索页仍未动**：关键词维度无限，缓存命中率低且需要先定关键词快照的淘汰策略。
    已登记 follow-up。
 
@@ -302,4 +304,3 @@ Option 3 追加 `app-shell/navigation/AppNavigationState.kt` + `AppNavigationSta
 这一轮遗留（均已登记 `docs/stage-follow-ups.md`）：四份 ADR 的**真机验收**（0055 待人工测试，
 0056/0057/0058 未做）、ADR-0057 缺 holder 级与 UI 级测试、「清空选轨轴」收敛成具名函数、
 电影/单集在摘要态提前发起选轨、ADR-0055 两条明确不做项（不加「总是自动查找」开关、不做「查过就记住」）。
-

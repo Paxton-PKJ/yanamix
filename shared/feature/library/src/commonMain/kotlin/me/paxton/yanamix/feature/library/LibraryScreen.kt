@@ -209,7 +209,7 @@ fun LibraryScreen(
 
     // 非 Content 态（加载 / 错误 / 空）或关闭毛玻璃时无背景图可上报：上报 null，导航壳回退纯色底。
     // Content 态由 LibraryContent 依主导页上报当前背景图 URL。
-    if (!frostedPageBackgroundEnabled || state !is LibraryUiState.Content) {
+    if (!frostedPageBackgroundEnabled || (state !is LibraryUiState.Content && state !is LibraryUiState.Partial)) {
         LaunchedEffect(frostedPageBackgroundEnabled, state::class) {
             onPageBackdropChange(null)
         }
@@ -253,16 +253,55 @@ fun LibraryScreen(
                     isRefreshing = state.isRefreshing,
                 )
             }
+            is LibraryUiState.Partial -> YanamixRefreshablePage(
+                isRefreshing = state.isRefreshing,
+                onRefresh = onRefresh,
+                showOverlayButton = false,
+            ) {
+                Column(modifier = Modifier.fillMaxSize()) {
+                    if (state.errors.isNotEmpty()) {
+                        Text(
+                            text = state.errors.joinToString("; ") { it.displayText() },
+                            color = MaterialTheme.colorScheme.error,
+                            style = MaterialTheme.typography.bodySmall,
+                            modifier = Modifier.padding(horizontal = spacingL, vertical = spacingS),
+                        )
+                    }
+                    LibraryContent(
+                        modifier = Modifier.weight(1f),
+                        latestItems = state.latestItems,
+                        watchHistoryItems = state.watchHistoryItems,
+                        sections = state.sections,
+                        onMediaClick = onMediaClick,
+                        onWatchHistoryClick = onWatchHistoryClick,
+                        onLibraryClick = onLibraryClick,
+                        onManageCategories = {
+                            onCategorySheetOpen()
+                            showCategorySheet = true
+                        },
+                        contentPadding = contentPadding,
+                        frostedPageBackgroundEnabled = frostedPageBackgroundEnabled,
+                        onPageBackdropChange = onPageBackdropChange,
+                        onCurrentIndexChanged = onCurrentIndexChanged,
+                        onCurrentPagePrimaryLoaded = onCurrentPagePrimaryLoaded,
+                        isRefreshing = state.isRefreshing,
+                    )
+                }
+            }
         }
 
         // 胶囊悬浮在内容区左上角，点击打开分类管理弹窗。
         // Content 与 Empty 两态都展示：即使用户隐藏了全部分类使页面落到 Empty，
         // 仍能通过胶囊重新打开管理器勾选恢复分类（避免无出口的死角）。
-        if (state is LibraryUiState.Content || state is LibraryUiState.Empty) {
+        if (state is LibraryUiState.Content || state is LibraryUiState.Partial || state is LibraryUiState.Empty) {
             ServerBadge(
                 server = server,
                 // 刷新态仅 Content 携带；Empty 态无内容可刷新叠加，取 false（刷新入口仍可用）。
-                isRefreshing = (state as? LibraryUiState.Content)?.isRefreshing == true,
+                isRefreshing = when (state) {
+                    is LibraryUiState.Content -> state.isRefreshing
+                    is LibraryUiState.Partial -> state.isRefreshing
+                    else -> false
+                },
                 onManageClick = {
                     onCategorySheetOpen()
                     showCategorySheet = true
@@ -290,8 +329,21 @@ fun LibraryScreen(
     }
 }
 
+private fun LibraryLoadFailure.displayText(): String =
+    when (AppLanguageSettings.lockedDisplayLanguage) {
+        AppDisplayLanguage.SimplifiedChinese -> when (source) {
+            LibraryLoadFailureSource.WatchHistory -> "继续观看加载失败：$message"
+            LibraryLoadFailureSource.LibrarySection -> "${libraryName.orEmpty()}加载失败：$message"
+        }
+        else -> when (source) {
+            LibraryLoadFailureSource.WatchHistory -> "Failed to load continue watching: $message"
+            LibraryLoadFailureSource.LibrarySection -> "Failed to load ${libraryName.orEmpty()}: $message"
+        }
+    }
+
 @Composable
 private fun LibraryContent(
+    modifier: Modifier = Modifier,
     latestItems: List<MediaItem>,
     watchHistoryItems: List<MediaItem>,
     sections: List<LibrarySection>,
@@ -428,7 +480,7 @@ private fun LibraryContent(
 
     // BoxWithConstraints outside LazyColumn to get the real viewport height
     // (inside a lazy item, maxHeight is unbounded).
-    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+    BoxWithConstraints(modifier = modifier.fillMaxSize()) {
         // 顶停布局：推荐区加高，使「推荐 + 分类区版式预留」≈ 视口高度。
         // 预留是常量估算，不测量 / 不绑定 CategoryRail；无分类 sections 时预留为 0，推荐铺满视口。
         // 短窗触底下限后不再压扁推荐区，分类与更下方 rail 随缩放逐渐移出可视区。

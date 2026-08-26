@@ -381,7 +381,15 @@ class AggregateFavoritesStateHolder(
     ) {
         if (!isCurrentRequest(generation, tab)) return
         val current = _state.value.tabStates[tab] as? AggregateFavoritesTabState.Content ?: return
-        val snapshot = ServerPartitioned(current.partitions).replacePartition(partition)
+        val previous = current.partitions.firstOrNull { it.server.id == partition.server.id }
+        val retained = if (previous != null && partition.items.isEmpty() &&
+            (partition.status is PartitionStatus.Loading || partition.status is PartitionStatus.Degraded)
+        ) {
+            partition.copy(items = previous.items)
+        } else {
+            partition
+        }
+        val snapshot = ServerPartitioned(current.partitions).replacePartition(retained)
         _state.value = _state.value.withTabState(tab, snapshot.toTabState()).copy(isRefreshing = false)
     }
 

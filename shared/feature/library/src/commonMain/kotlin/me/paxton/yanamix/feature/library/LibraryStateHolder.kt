@@ -117,7 +117,7 @@ class LibraryStateHolder(
      */
     private fun startLoad(
         cachePolicy: CachePolicy,
-        preserveOnError: LibraryUiState.Content? = null,
+        preserveOnError: LibraryUiState? = null,
     ) {
         val generation = ++loadGeneration
         loadJob?.cancel()
@@ -176,7 +176,7 @@ class LibraryStateHolder(
         // 本路径不是新意图、不自增代号，只记下启动时的代号：若期间 forceRefresh/retry 接管，
         // 它拿的是网络新值，本次静默重读的结果就是旧的，不得覆盖（request-ownership.md §3）。
         val generation = loadGeneration
-        if (_state.value !is LibraryUiState.Content) return
+        if (_state.value !is LibraryUiState.Content && _state.value !is LibraryUiState.Partial) return
         val sections = cachedLibraries.map { lib ->
             val result = mediaRepo.browse(sectionQuery(lib.id, CachePolicy.CacheOnly))
             val items = (result as? DomainResult.Success)?.value ?: return
@@ -193,13 +193,21 @@ class LibraryStateHolder(
         // 的条目会走祖先链，那一小部分不是零网络——这是为了过滤正确性接受的代价。
         resolveAttribution(history)
         // 期间用户可能已离开 Content（切服务器 / 重登会重建 holder，那是新实例，不走这里）。
-        if (_state.value !is LibraryUiState.Content) return
+        if (_state.value !is LibraryUiState.Content && _state.value !is LibraryUiState.Partial) return
         if (generation != loadGeneration) return
         allSections = sections
         allWatchHistory = history
         recommendationDraft = buildRecommendationDraft()
         // buildContentState 在无可见分区时返回 Empty；静默路径不把已显示的页面降级成空态。
-        (buildContentState() as? LibraryUiState.Content)?.let { _state.value = it }
+        val rebuilt = buildContentState()
+        _state.value = when (val current = _state.value) {
+            is LibraryUiState.Partial if rebuilt is LibraryUiState.Content -> current.copy(
+                latestItems = rebuilt.latestItems,
+                watchHistoryItems = rebuilt.watchHistoryItems,
+                sections = rebuilt.sections,
+            )
+            else -> rebuilt
+        }
     }
 
     /**
@@ -215,7 +223,8 @@ class LibraryStateHolder(
         // 与 reloadFromCacheSilently 同理：本路径不是新意图、不自增代号，只记下启动时的代号。
         val generation = loadGeneration
         // 只有已进入 Content 态才做局部重读；Loading/Error/Empty 态由既有 load/retry 负责，不在此干预。
-        val current = _state.value as? LibraryUiState.Content ?: return
+        val current = _state.value
+        if (current !is LibraryUiState.Content && current !is LibraryUiState.Partial) return
         // ForceRefresh 而非 Default：ADR-0052 把 watchHistory 变成「缓存 + TTL=0」端点后，Default 会
         // **先返回本地快照**。而本路径的前提是「已知别处改过观看状态」，要的就是服务器真值——
         // 若拿缓存就清脏（`dirtyWatchHistory = false`），脏标记的契约「只有成功取得真值才清」就破了。
@@ -232,13 +241,16 @@ class LibraryStateHolder(
                 recommendationDraft = buildRecommendationDraft()
                 _state.value = buildContentState().let { rebuilt ->
                     // buildContentState 在无可见分区时返回 Empty；此处刷新继续观看 + 推荐（定稿池已因口味信号重生）。
-                    if (rebuilt is LibraryUiState.Content) {
-                        current.copy(
+                    when {
+                        current is LibraryUiState.Content && rebuilt is LibraryUiState.Content -> current.copy(
                             watchHistoryItems = rebuilt.watchHistoryItems,
                             latestItems = rebuilt.latestItems,
                         )
-                    } else {
-                        current
+                        current is LibraryUiState.Partial && rebuilt is LibraryUiState.Content -> current.copy(
+                            watchHistoryItems = rebuilt.watchHistoryItems,
+                            latestItems = rebuilt.latestItems,
+                        )
+                        else -> current
                     }
                 }
                 dirtyWatchHistory = false
@@ -260,10 +272,13 @@ class LibraryStateHolder(
      */
     fun forceRefresh() {
         val current = _state.value
-        if (current is LibraryUiState.Content) {
+        if (current is LibraryUiState.Content || current is LibraryUiState.Partial) {
             // 立即置刷新叠加态，再交给 startLoad 取代旧主加载（request-ownership.md §3：
             // 取代方即刻写标志，不依赖被取消协程的尾语句去清旧标志）。
-            _state.value = current.copy(isRefreshing = true)
+            _state.value = when (current) {
+                is LibraryUiState.Content -> current.copy(isRefreshing = true)
+                is LibraryUiState.Partial -> current.copy(isRefreshing = true)
+            }
             // 内容态手动刷新失败时保留旧内容（ADR-0041 §4.5 / ADR-0043 决策）：把刷新前内容传入 load，
             // 失败分支恢复该内容并清 isRefreshing，而非以 Error 覆盖整页。
             startLoad(CachePolicy.ForceRefresh, preserveOnError = current)
@@ -306,28 +321,37 @@ class LibraryStateHolder(
     private suspend fun load(
         cachePolicy: CachePolicy,
         generation: Long,
-        preserveOnError: LibraryUiState.Content? = null,
+        preserveOnError: LibraryUiState? = null,
     ) {
         // 仅当前代可提交。旧代被取代时无需在此清 isRefreshing——取代方 forceRefresh 已即刻重置该标志。
         fun isCurrent(): Boolean = generation == loadGeneration
         if (!isCurrent()) return
-        if (_state.value !is LibraryUiState.Content) {
+        if (_state.value !is LibraryUiState.Content && _state.value !is LibraryUiState.Partial) {
             _state.value = LibraryUiState.Loading
         }
         // 失败落地：内容态刷新→恢复旧内容（清 isRefreshing）；否则整页 Error。
         fun fail(message: String) {
             if (!isCurrent()) return
-            _state.value = preserveOnError?.copy(isRefreshing = false)
-                ?: LibraryUiState.Error(message)
+            _state.value = when (val preserved = preserveOnError) {
+                is LibraryUiState.Content -> preserved.copy(isRefreshing = false)
+                is LibraryUiState.Partial -> preserved.copy(isRefreshing = false)
+                else -> LibraryUiState.Error(message)
+            }
         }
 
+        val watchHistoryErrors = mutableListOf<LibraryLoadFailure>()
         val watchHistoryResult = mediaRepo.watchHistory(watchHistoryQuery(cachePolicy))
         if (!isCurrent()) return
         val watchHistoryItems = when (watchHistoryResult) {
             is DomainResult.Success -> watchHistoryResult.value
             is DomainResult.Failure -> {
-                fail(watchHistoryResult.error.message)
-                return
+                // 观看历史与媒体库分区是独立数据源。历史失败不应丢掉随后成功取得的 rail；
+                // 只有最终没有任何可展示分区时才落到整页 Error。
+                watchHistoryErrors += LibraryLoadFailure(
+                    source = LibraryLoadFailureSource.WatchHistory,
+                    message = watchHistoryResult.error.message,
+                )
+                emptyList()
             }
         }
 
@@ -368,18 +392,30 @@ class LibraryStateHolder(
 
         // ADR-0035：加载「全部分类」（含隐藏）的分区，构成完整数据集，使退出弹窗后的显隐/排序变化纯本地重组。
         // 单库分区 browse 走缓存（CachingMediaRepository），首次之后为缓存命中；不是每次翻动都请求全部库。
-        val sections = reconciled.orderedLibraries.map { lib ->
+        val sections = mutableListOf<LibrarySection>()
+        val sectionErrors = mutableListOf<LibraryLoadFailure>()
+        reconciled.orderedLibraries.forEach { lib ->
             val itemsResult = mediaRepo.browse(sectionQuery(lib.id, cachePolicy))
             // 逐库拉取期间可能被取代：立刻停止，不继续拉剩余库、也不提交。
             if (!isCurrent()) return
             val items = when (itemsResult) {
                 is DomainResult.Success -> itemsResult.value
                 is DomainResult.Failure -> {
-                    fail(itemsResult.error.message)
-                    return
+                    sectionErrors += LibraryLoadFailure(
+                        source = LibraryLoadFailureSource.LibrarySection,
+                        libraryName = lib.name,
+                        message = itemsResult.error.message,
+                    )
+                    return@forEach
                 }
             }
-            LibrarySection(library = lib, items = items)
+            sections += LibrarySection(library = lib, items = items)
+        }
+
+        if (sections.isEmpty()) {
+            // 所有分区都失败时没有可展示内容，沿用整页 Error；这里必有至少一条分区错误。
+            fail((watchHistoryErrors + sectionErrors).first().message)
+            return
         }
 
         // 继续观看中「自身 libraryId 不指向已知顶层库」的条目：解析其顶层库归属（ADR-0035），
@@ -394,7 +430,19 @@ class LibraryStateHolder(
         // 真加载路径：生成一次推荐定稿池（本提案），后续屏蔽切换只从该池过滤、不重算。
         recommendationDraft = buildRecommendationDraft()
 
-        _state.value = buildContentState()
+        _state.value = buildContentState().let { state ->
+            val errors = watchHistoryErrors + sectionErrors
+            if (errors.isEmpty()) state
+            else when (state) {
+                is LibraryUiState.Content -> LibraryUiState.Partial(
+                    latestItems = state.latestItems,
+                    watchHistoryItems = state.watchHistoryItems,
+                    sections = state.sections,
+                    errors = errors,
+                )
+                else -> state
+            }
+        }
     }
 
     /**
@@ -673,7 +721,16 @@ class LibraryStateHolder(
             categoryPreferenceRepo.set(serverId, applied)
         }
         // 本地重组：由完整数据集按新偏好过滤 + 排序，单次状态切换驱动 LazyColumn 重排动画。
-        _state.value = buildContentState()
+        _state.value = when (val current = _state.value) {
+            is LibraryUiState.Partial -> (buildContentState() as? LibraryUiState.Content)?.let {
+                current.copy(
+                    latestItems = it.latestItems,
+                    watchHistoryItems = it.watchHistoryItems,
+                    sections = it.sections,
+                )
+            } ?: current
+            else -> buildContentState()
+        }
     }
 
     /**

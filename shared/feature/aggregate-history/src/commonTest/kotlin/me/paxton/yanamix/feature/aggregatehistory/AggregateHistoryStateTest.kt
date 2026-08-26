@@ -98,6 +98,20 @@ class AggregateHistoryStateTest {
     }
 
     @Test
+    fun degradedPartitionRetainsCachedItemsWhileExposingFailure() = runTest {
+        val scope = TestScope(StandardTestDispatcher(testScheduler))
+        val cached = partitioned()
+        val useCase = DegradedAfterInitializedHistoryUseCase(cached)
+        val holder = AggregateHistoryStateHolder(useCase, scope, TestDataChangeBus())
+        scope.advanceUntilIdle()
+
+        val state = assertIs<AggregateHistoryUiState.Content>(holder.state.value)
+        val degraded = state.partitions.first { it.server.id == serverB.id }
+        assertIs<PartitionStatus.Degraded>(degraded.status)
+        assertEquals(1, degraded.items.size)
+    }
+
+    @Test
     fun forceRefreshFromErrorStateFallsBackToFullLoad() = runTest {
         val scope = TestScope(StandardTestDispatcher(testScheduler))
         val useCase = MutableAggregateContentUseCase(partitioned(), failFirstLoad = true)
@@ -317,7 +331,7 @@ class AggregateHistoryStateTest {
      * - [failNext] 为真时下一次 continueWatching 返回失败，验证「保留旧结果、仅清刷新态」（ADR-0041 §4.5）。
      * - [continueWatchingCount] 记录重读实际发生的次数。
      */
-    private class MutableAggregateContentUseCase(
+    private open class MutableAggregateContentUseCase(
         private val result: ServerPartitioned<MediaItem>,
         failFirstLoad: Boolean = false,
     ) : AggregateContentUseCase {
@@ -391,6 +405,24 @@ class AggregateHistoryStateTest {
             favoritePeople: Boolean,
             cachePolicy: CachePolicy,
         ): ServerPartition<SearchResult> = error("Not used")
+    }
+
+    private class DegradedAfterInitializedHistoryUseCase(
+        private val result: ServerPartitioned<MediaItem>,
+    ) : MutableAggregateContentUseCase(result) {
+        override fun continueWatching(cachePolicy: CachePolicy): Flow<DomainResult<ServerPartitionUpdate<MediaItem>>> = flow {
+            emit(DomainResult.Success(ServerPartitionUpdate.Initialized(result)))
+            emit(
+                DomainResult.Success(
+                    ServerPartitionUpdate.Updated(
+                        result.partitions.last().copy(
+                            items = emptyList(),
+                            status = PartitionStatus.Degraded(DomainError.NotFound("offline")),
+                        ),
+                    ),
+                ),
+            )
+        }
     }
 
     private class RetryingHistoryUseCase(

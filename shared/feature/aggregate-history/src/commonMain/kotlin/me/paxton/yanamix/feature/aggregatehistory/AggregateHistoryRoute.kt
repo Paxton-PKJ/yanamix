@@ -313,7 +313,15 @@ class AggregateHistoryStateHolder(
     ) {
         if (generation != loadGeneration) return
         val current = _state.value as? AggregateHistoryUiState.Content ?: return
-        val snapshot = ServerPartitioned(current.partitions).replacePartition(partition)
+        val previous = current.partitions.firstOrNull { it.server.id == partition.server.id }
+        val retained = if (previous != null && partition.items.isEmpty() &&
+            (partition.status is PartitionStatus.Loading || partition.status is PartitionStatus.Degraded)
+        ) {
+            partition.copy(items = previous.items)
+        } else {
+            partition
+        }
+        val snapshot = ServerPartitioned(current.partitions).replacePartition(retained)
         _state.value = snapshot.toContentState()
     }
 
