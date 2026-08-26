@@ -6,6 +6,12 @@
 
 证据：`CacheLifecycleTest.invalidateUserRemovesOnlyTargetUserWithinTheServer`；`:shared:data:desktopTest` 相关测试与 Android compile 通过。
 
+## v1.250：媒体用户状态拆分（2026-08-27）
+
+状态：实现与自动化测试完成。新增 `CachedMediaUserState` 独立保存 watched/resume/favorite，媒体资料端点不再覆盖已有用户状态；读取优先新表、旧列仅作兼容回退，显式收藏写入同步更新新表。媒体图片/关系/轨道来源 ownership 与完整迁移仍未完成。
+
+证据：`:shared:data:allTests`、`:shared:data:verifySqlDelightMigration`；`CachingMediaRepositoryTest` 损坏 legacy fallback 用例通过。
+
 ## v1.248：媒体缓存首个聚合切片——稀疏响应非破坏性合并（2026-08-27）
 
 状态：首个切片实现与自动化测试完成。`WatchHistory` 等稀疏响应不再用空字段清除已有媒体资料；同一查询快照的图片替换语义保持不变。曾尝试的来源 rank 与跨来源图片整集合替换方案因旧行来源不可证明、低 rank 非空冲突和图片 ownership 不完整而撤回。完整媒体聚合根、来源优先级、图片/轨道子资源和迁移另行推进。

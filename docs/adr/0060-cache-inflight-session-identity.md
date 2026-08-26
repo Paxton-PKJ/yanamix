@@ -31,6 +31,8 @@ Accepted（2026-08-27）
 
 媒体聚合根首个切片只采用可证明的非破坏性合并：缺失的普通资料沿用已有值，`WatchHistory` 不清除已缓存的普通资料和图片；同一查询快照的图片替换语义保持不变。来源优先级、图片来源隔离和完整集合删除需要独立 schema/ownership 设计，不能用未经验证的 rank 默认值代替。
 
+后续切片已将 watched/resume/favorite 移入 `CachedMediaUserState`（按 server/user/media 主键），媒体资料行只作为 legacy fallback。资料读取优先独立用户状态，资料端点不会再覆盖用户状态；旧列暂保留以兼容历史行，首次写入新表后逐步自愈。
+
 ## Verification
 
 - 协调器覆盖并发 MISS、ForceRefresh supersede、producer 取消后 waiter 接管、全部调用取消不重启、不同 identity 并行、server invalidate。

@@ -482,6 +482,20 @@ class CachingMediaRepository internal constructor(
         val session = readSession(ref.serverId) ?: return@withStorageErrorMapping unauthorized(ref.serverId)
         when (val result = datasource.setFavorite(session, ref, favorite)) {
             is DatasourceResult.Success -> {
+                val existing = cache.cachedMediaUserStateQueries
+                    .selectByMediaIds(session.serverId.value, session.user.id.value, listOf(ref.mediaId.value))
+                    .executeAsOneOrNull()
+                cache.cachedMediaUserStateQueries.insertOrReplace(
+                    server_id = session.serverId.value,
+                    user_id = session.user.id.value,
+                    media_id = ref.mediaId.value,
+                    watched_status = existing?.watched_status,
+                    playback_position_ms = existing?.playback_position_ms,
+                    playback_duration_ms = existing?.playback_duration_ms,
+                    last_played_epoch_ms = existing?.last_played_epoch_ms,
+                    is_favorite = if (favorite) 1L else 0L,
+                    cached_at_epoch_ms = clock(),
+                )
                 // 收藏写成功后广播，供当前未在栈顶的收藏页 / 详情页在下次可见时重读（见 ADR-0041）。
                 dataChangeBus.emit(DataChangeEvent.FavoriteChanged(ref, favorite))
                 DomainResult.Success(Unit)
@@ -765,6 +779,10 @@ class CachingMediaRepository internal constructor(
             )
         }
         val allImages = cache.cachedMediaImageQueries.selectByMediaIds(scope.serverId.value, scope.userId.value, mediaIds).executeAsList()
+        val userStates = cache.cachedMediaUserStateQueries
+            .selectByMediaIds(scope.serverId.value, scope.userId.value, mediaIds)
+            .executeAsList()
+            .associateBy { it.media_id }
         val imagesByMedia = allImages.groupBy { it.media_id }
         val itemsById = items.associateBy { it.media_id }
         val mapped = refs.map { ref ->
@@ -772,7 +790,7 @@ class CachingMediaRepository internal constructor(
             // null = 该行有不可接受的值：watched_status 非空却无法解析（ADR-0052 §2），或 is_favorite
             // 为 NULL（ADR-0053，即本行写于该列存在之前）。整份快照作废，不返回部分成功、
             // 也不把损坏值默认成 Unwatched / false。
-            item.toDomain(imagesByMedia[ref.media_id].orEmpty())
+            item.toDomain(imagesByMedia[ref.media_id].orEmpty(), userStates[ref.media_id])
                 ?: return CacheRead.Corrupt(
                     "Cached item ${ref.media_id} has an unparseable watched_status or a pre-migration null is_favorite.",
                 )
@@ -794,7 +812,10 @@ class CachingMediaRepository internal constructor(
         val images = cache.cachedMediaImageQueries
             .selectByMediaIds(scope.serverId.value, scope.userId.value, listOf(mediaId))
             .executeAsList()
-        val item = row.toDomain(images)
+        val userState = cache.cachedMediaUserStateQueries
+            .selectByMediaIds(scope.serverId.value, scope.userId.value, listOf(mediaId))
+            .executeAsOneOrNull()
+        val item = row.toDomain(images, userState)
             ?: return CacheRead.Corrupt(
                 "Cached item $mediaId has an unparseable watched_status or a pre-migration null is_favorite.",
             )
@@ -1228,25 +1249,32 @@ class CachingMediaRepository internal constructor(
                 val existing = cache.cachedMediaItemQueries
                     .selectByIds(scope.serverId.value, scope.userId.value, listOf(item.ref.mediaId.value))
                     .executeAsOneOrNull()
-                val replaceWatched = source != ItemCacheSource.WatchHistory || item.watchedState != null
-                val watchedStatus = if (replaceWatched) item.watchedState?.status?.name else existing?.watched_status
+                val existingUserState = cache.cachedMediaUserStateQueries
+                    .selectByMediaIds(scope.serverId.value, scope.userId.value, listOf(item.ref.mediaId.value))
+                    .executeAsOneOrNull()
+                val replaceWatched = item.watchedState != null || existingUserState == null
+                val watchedStatus = if (replaceWatched) {
+                    item.watchedState?.status?.name ?: existingUserState?.watched_status ?: existing?.watched_status
+                } else {
+                    existingUserState?.watched_status ?: existing?.watched_status
+                }
                 val watchedPosition = if (replaceWatched) {
                     item.watchedState?.position?.position?.inWholeMilliseconds
                 } else {
-                    existing?.playback_position_ms
+                    existingUserState?.playback_position_ms ?: existing?.playback_position_ms
                 }
                 val watchedDuration = if (replaceWatched) {
                     item.watchedState?.position?.duration?.inWholeMilliseconds
                 } else {
-                    existing?.playback_duration_ms
+                    existingUserState?.playback_duration_ms ?: existing?.playback_duration_ms
                 }
                 val watchedLastPlayed = if (replaceWatched) {
                     item.watchedState?.lastPlayedDate?.toEpochMilliseconds()
                 } else {
-                    existing?.last_played_epoch_ms
+                    existingUserState?.last_played_epoch_ms ?: existing?.last_played_epoch_ms
                 }
-                val favorite = if (source == ItemCacheSource.WatchHistory && existing != null) {
-                    existing.is_favorite == 1L
+                val favorite = if (source != ItemCacheSource.Favorites) {
+                    existingUserState?.is_favorite?.let { it == 1L } ?: existing?.is_favorite?.let { it == 1L } ?: item.isFavorite
                 } else {
                     item.isFavorite
                 }
@@ -1270,7 +1298,7 @@ class CachingMediaRepository internal constructor(
                     seasonNumber = item.seasonNumber ?: existing?.season_number?.toInt(),
                     episodeNumber = item.episodeNumber ?: existing?.episode_number?.toInt(),
                 )
-                if (item.ref.mediaId.value in previousQueryMediaIds) {
+                if (source != ItemCacheSource.WatchHistory && item.ref.mediaId.value in previousQueryMediaIds) {
                     cache.cachedMediaImageQueries.deleteByMediaIds(
                         scope.serverId.value,
                         scope.userId.value,
@@ -1307,6 +1335,17 @@ class CachingMediaRepository internal constructor(
                     series_title = merged.seriesTitle,
                     season_number = merged.seasonNumber?.toLong(),
                     episode_number = merged.episodeNumber?.toLong(),
+                    cached_at_epoch_ms = now,
+                )
+                cache.cachedMediaUserStateQueries.insertOrReplace(
+                    server_id = scope.serverId.value,
+                    user_id = scope.userId.value,
+                    media_id = item.ref.mediaId.value,
+                    watched_status = watchedStatus,
+                    playback_position_ms = watchedPosition,
+                    playback_duration_ms = watchedDuration,
+                    last_played_epoch_ms = watchedLastPlayed,
+                    is_favorite = if (merged.isFavorite) 1L else 0L,
                     cached_at_epoch_ms = now,
                 )
                 if (!preserveCanonical) item.images.forEach { image ->
@@ -1390,6 +1429,7 @@ class CachingMediaRepository internal constructor(
 
     private fun deleteUnreferencedMediaItemsAndImages(scope: CacheScope) {
         cache.cachedMediaItemQueries.deleteUnreferencedByScope(scope.serverId.value, scope.userId.value)
+        cache.cachedMediaUserStateQueries.deleteUnreferencedByScope(scope.serverId.value, scope.userId.value)
         deleteUnreferencedImages(scope)
     }
 

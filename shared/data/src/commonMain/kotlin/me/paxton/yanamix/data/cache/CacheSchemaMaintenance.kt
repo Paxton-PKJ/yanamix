@@ -14,6 +14,7 @@ internal fun SqlDriver.ensureCacheSchemaMaintenance() {
     ensureCachedMediaItemWatchedColumns()
     ensureCachedMediaItemFavoriteColumn()
     ensureCachedMediaItemEpisodeColumns()
+    ensureCachedMediaUserStateTable()
     ensureItemLibraryAttributionTable()
     ensureCachedMediaDetailTable()
     ensureCachedPlaybackTracksTable()
@@ -145,6 +146,10 @@ private fun SqlDriver.ensureCachedMediaImageFullSizeUrlColumn() {
 private fun SqlDriver.ensureCachedMediaItemFavoriteColumn() {
     if (tableHasColumn("CachedMediaItem", "is_favorite")) return
     executeSql("ALTER TABLE CachedMediaItem ADD COLUMN is_favorite INTEGER")
+}
+
+private fun SqlDriver.ensureCachedMediaUserStateTable() {
+    executeSql(cachedMediaUserStateCreateStatement)
 }
 
 private fun SqlDriver.ensureCacheMetadataFamilyKeyColumn() {
@@ -312,6 +317,21 @@ private val cachedPlaybackTracksCreateStatement = """
         media_id TEXT NOT NULL,
         payload TEXT NOT NULL,
         payload_version INTEGER NOT NULL,
+        cached_at_epoch_ms INTEGER NOT NULL,
+        PRIMARY KEY (server_id, user_id, media_id)
+    )
+""".trimIndent()
+
+private val cachedMediaUserStateCreateStatement = """
+    CREATE TABLE IF NOT EXISTS CachedMediaUserState (
+        server_id TEXT NOT NULL,
+        user_id TEXT NOT NULL,
+        media_id TEXT NOT NULL,
+        watched_status TEXT,
+        playback_position_ms INTEGER,
+        playback_duration_ms INTEGER,
+        last_played_epoch_ms INTEGER,
+        is_favorite INTEGER NOT NULL,
         cached_at_epoch_ms INTEGER NOT NULL,
         PRIMARY KEY (server_id, user_id, media_id)
     )

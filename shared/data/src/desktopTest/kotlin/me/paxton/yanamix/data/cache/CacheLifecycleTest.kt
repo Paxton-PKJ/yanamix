@@ -132,6 +132,9 @@ class CacheLifecycleTest {
             null, null, null, null,
             1L,
         )
+        cache.cachedMediaUserStateQueries.insertOrReplace(
+            serverId, userId, "media-$suffix", null, null, null, null, 0L, 1L,
+        )
         cache.cachedMediaImageQueries.insertOrReplace(serverId, userId, "media-$suffix", "https://example.test/$suffix", "https://example.test/$suffix", "Primary")
         cache.cachedQueryResultQueries.insertOrReplace("query:$suffix", "media-$suffix", serverId, userId, 0L)
         cache.cacheMetadataQueries.upsert("query:$suffix", serverId, userId, null, 1L)
@@ -176,6 +179,7 @@ class CacheLifecycleTest {
     private companion object {
         val cacheTables = listOf(
             "CachedLibrary", "CachedGenre", "CachedMediaItem", "CachedMediaImage",
+            "CachedMediaUserState",
             "CachedQueryResult", "CacheMetadata", "ItemLibraryAttribution",
             // 不参与引用清理、只能显式清的四张表（ADR-0056 / 0057 / 0059）。
             // 漏掉任一张，「退出服务器 / 清空缓存要清它」这条就没有测试守着。

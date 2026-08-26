@@ -54,6 +54,7 @@
 
 - [x] 在 Stage 8 补充：缓存 MISS/SWR/ForceRefresh 统一同 identity single-flight，并以 generation + SessionSnapshot 阻止乱序与跨账号提交。见 ADR-0060、Stage Plan v1.247。
 - [ ] 在 Stage 8 补充：继续把共享 `CachedMediaItem` 整行覆盖重构为媒体聚合根、媒体子资源和独立用户状态。当前 v1.248 仅完成稀疏 `WatchHistory` 非破坏性合并；来源优先级、图片/轨道 ownership、完整集合删除和旧行迁移仍未完成。见 cache redesign change proposal。
+- [x] 在 Stage 8 补充：将 watched/resume/favorite 从媒体资料行拆至 `CachedMediaUserState`。见 Stage Plan v1.250；图片/关系/轨道来源 ownership 仍未完成。
 - [ ] 在 Stage 8 补充：完成 endpoint family/version 生命周期、用户级刷新事件隔离和缓存并发观测。原因：旧 key 退休、同服务器多用户事件隔离和提交拒绝指标需在媒体聚合根 schema 稳定后落地。
 - [x] 在 Stage 8 补充：提供 user-scope 缓存清理并让生产刷新事件携带 user identity。见 Stage Plan v1.249；endpoint family/version 退休与完整观测仍未完成。
 

@@ -39,24 +39,31 @@ internal fun CachedLibrary.toDomain(images: List<CachedMediaImage>): LibrarySumm
  *    且这一位是**条目级读**（按 media_id 直取、绕过查询快照）唯一能拿到的收藏来源，
  *    递增缓存键管不到那种行 ⇒ 防线必须落在这里。
  */
-internal fun CachedMediaItem.toDomain(images: List<CachedMediaImage>): MediaItem? {
+internal fun CachedMediaItem.toDomain(
+    images: List<CachedMediaImage>,
+    userState: CachedMediaUserState? = null,
+): MediaItem? {
+    val rawWatchedStatus = userState?.watched_status ?: watched_status
+    val rawPositionMs = userState?.playback_position_ms ?: playback_position_ms
+    val rawDurationMs = userState?.playback_duration_ms ?: playback_duration_ms
+    val rawLastPlayedMs = userState?.last_played_epoch_ms ?: last_played_epoch_ms
     // 四列全为 null ⇔ 无观看记录。只要 watched_status 有值就必须解析成功，否则该行损坏。
-    val watched = if (watched_status == null) {
+    val watched = if (rawWatchedStatus == null) {
         null
     } else {
-        val status = WatchStatus.entries.firstOrNull { it.name == watched_status } ?: return null
+        val status = WatchStatus.entries.firstOrNull { it.name == rawWatchedStatus } ?: return null
         WatchedState(
             serverId = ServerId(server_id),
             userId = UserId(user_id),
             mediaId = MediaId(media_id),
             status = status,
-            position = playback_position_ms?.let {
-                PlaybackPosition(position = it.milliseconds, duration = playback_duration_ms?.milliseconds)
+            position = rawPositionMs?.let {
+                PlaybackPosition(position = it.milliseconds, duration = rawDurationMs?.milliseconds)
             },
-            lastPlayedDate = last_played_epoch_ms?.let { Instant.fromEpochMilliseconds(it) },
+            lastPlayedDate = rawLastPlayedMs?.let { Instant.fromEpochMilliseconds(it) },
         )
     }
-    val favorite = is_favorite ?: return null
+    val favorite = userState?.is_favorite ?: is_favorite ?: return null
     return MediaItem(
         ref = MediaRef(ServerId(server_id), MediaId(media_id)),
         title = title,

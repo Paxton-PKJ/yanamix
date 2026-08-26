@@ -743,7 +743,7 @@ class CachingMediaRepositoryTest {
         // 把该行的 watched_status 改成枚举里不存在的值，模拟降级安装 / 手工改库导致的损坏。
         fixture.driver.execute(
             null,
-            "UPDATE CachedMediaItem SET watched_status = 'NotAWatchStatus'",
+            "UPDATE CachedMediaUserState SET watched_status = 'NotAWatchStatus'",
             0,
             null,
         )
@@ -886,7 +886,8 @@ class CachingMediaRepositoryTest {
         assertEquals(1, assertSuccess(fixture.repository.browse(MediaQuery(serverId))).size)
         assertEquals(1, datasource.browseCalls)
 
-        // 模拟旧 schema 遗留行：该列存在但值为 NULL。
+        // 删除新用户状态行，模拟升级前只能回退读取 legacy CachedMediaItem 的场景，再把旧列置 NULL。
+        fixture.driver.execute(null, "DELETE FROM CachedMediaUserState", 0, null)
         fixture.driver.execute(null, "UPDATE CachedMediaItem SET is_favorite = NULL", 0, null)
 
         val error = assertFailure(
