@@ -1,5 +1,11 @@
 # Stage 8 UI Navigation History
 
+## v1.248：媒体缓存首个聚合切片——稀疏响应非破坏性合并（2026-08-27）
+
+状态：首个切片实现与自动化测试完成。`WatchHistory` 等稀疏响应不再用空字段清除已有媒体资料；同一查询快照的图片替换语义保持不变。曾尝试的来源 rank 与跨来源图片整集合替换方案因旧行来源不可证明、低 rank 非空冲突和图片 ownership 不完整而撤回。完整媒体聚合根、来源优先级、图片/轨道子资源和迁移另行推进。
+
+证据：`CachingMediaRepositoryTest.sparseWatchHistoryUpdatePreservesCanonicalMediaFieldsAndImages`；`:shared:data:allTests` 通过。
+
 ## v1.247：缓存同身份并发协调与会话提交守卫（2026-08-27）
 
 状态：实现与自动化验证完成。MISS、SWR、ForceRefresh 统一按完整 cache identity single-flight；ForceRefresh 取得新 generation 后旧请求不能提交。回源使用单次 SessionSnapshot，账号/服务器变化、登出或删除会撤销旧提交权。被拒绝结果显式失败，不广播 `CachedContentRefreshed`，也不记录“缓存已更新”。媒体聚合根与生命周期观测仍按 change proposal 分两个子任务继续。

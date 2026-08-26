@@ -588,6 +588,56 @@ class CachingMediaRepositoryTest {
         assertEquals(8.5, restored.communityRating)
     }
 
+    @Test
+    fun sparseWatchHistoryUpdatePreservesCanonicalMediaFieldsAndImages() = runTest {
+        val canonical = MediaItem(
+            ref = MediaRef(serverId, MediaId("shared-media")),
+            title = "Canonical Movie",
+            type = MediaType.Movie,
+            libraryId = libraryId,
+            overview = "Long overview",
+            productionYear = 2024,
+            images = listOf(MediaImage("primary-url", kind = MediaImageKind.Primary)),
+            genres = listOf("Drama"),
+            contentRating = "PG-13",
+        )
+        val watch = MediaItem(
+            ref = canonical.ref,
+            title = canonical.title,
+            type = canonical.type,
+            overview = "Sparse response overview",
+            productionYear = 1999,
+            images = listOf(MediaImage("sparse-primary", kind = MediaImageKind.Primary)),
+            genres = listOf("Sparse"),
+            watchedState = WatchedState(
+                serverId = serverId,
+                userId = UserId("user-1"),
+                mediaId = canonical.ref.mediaId,
+                status = WatchStatus.InProgress,
+                position = PlaybackPosition(30.seconds, 120.seconds),
+            ),
+        )
+        val datasource = CountingMediaDatasource(
+            browseItems = listOf(canonical),
+            watchHistoryItems = listOf(watch),
+        )
+        val fixture = fixture(datasource = datasource, withSession = true)
+
+        assertSuccess(fixture.repository.browse(MediaQuery(serverId, cachePolicy = CachePolicy.ForceRefresh)))
+        assertSuccess(fixture.repository.watchHistory(MediaQuery(serverId, cachePolicy = CachePolicy.ForceRefresh)))
+
+        val restored = assertSuccess(
+            fixture.repository.browse(MediaQuery(serverId, cachePolicy = CachePolicy.CacheOnly)),
+        ).single()
+        assertEquals("Long overview", restored.overview)
+        assertEquals(2024, restored.productionYear)
+        assertEquals(listOf("Drama"), restored.genres)
+        assertEquals("PG-13", restored.contentRating)
+        assertEquals(listOf(MediaImage("primary-url", kind = MediaImageKind.Primary)), restored.images)
+        assertEquals(WatchStatus.InProgress, restored.watchedState?.status)
+        assertEquals(30.seconds, restored.watchedState?.position?.position)
+    }
+
     // region ADR-0052 观看态入缓存
 
     @Test

@@ -6,6 +6,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlin.coroutines.CoroutineContext
+import kotlin.time.Duration.Companion.milliseconds
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.Json
 import me.paxton.yanamix.data.cache.CacheRead
@@ -15,6 +16,7 @@ import me.paxton.yanamix.data.cache.CachedPersonListPayload
 import me.paxton.yanamix.data.cache.CacheScope
 import me.paxton.yanamix.data.cache.YanamixCache
 import me.paxton.yanamix.data.cache.currentEpochMs
+import me.paxton.yanamix.data.cache.decodeCachedStringList
 import me.paxton.yanamix.data.cache.encodeCachedStringList
 import me.paxton.yanamix.data.cache.toDomain
 import me.paxton.yanamix.data.cache.toPayload
@@ -1074,7 +1076,7 @@ class CachingMediaRepository internal constructor(
         return when (val result = datasource.latest(context.snapshot.session, query)) {
             is DatasourceResult.Success -> {
                 commitOrReject(context, result.value.items) {
-                    writeCachedItems(context.snapshot.scope, context.cacheKey, result.value.items)
+                    writeCachedItems(context.snapshot.scope, context.cacheKey, result.value.items, ItemCacheSource.Latest)
                 }
             }
             is DatasourceResult.Failure -> DomainResult.Failure(result.error.toDomainError())
@@ -1085,7 +1087,7 @@ class CachingMediaRepository internal constructor(
         return when (val result = datasource.browse(context.snapshot.session, query)) {
             is DatasourceResult.Success -> {
                 commitOrReject(context, result.value.items) {
-                    writeCachedItems(context.snapshot.scope, context.cacheKey, result.value.items)
+                    writeCachedItems(context.snapshot.scope, context.cacheKey, result.value.items, ItemCacheSource.Browse)
                 }
             }
             is DatasourceResult.Failure -> DomainResult.Failure(result.error.toDomainError())
@@ -1096,7 +1098,7 @@ class CachingMediaRepository internal constructor(
         return when (val result = datasource.watchHistory(context.snapshot.session, query)) {
             is DatasourceResult.Success -> {
                 commitOrReject(context, result.value.items) {
-                    writeCachedItems(context.snapshot.scope, context.cacheKey, result.value.items)
+                    writeCachedItems(context.snapshot.scope, context.cacheKey, result.value.items, ItemCacheSource.WatchHistory)
                 }
             }
             is DatasourceResult.Failure -> DomainResult.Failure(result.error.toDomainError())
@@ -1121,7 +1123,7 @@ class CachingMediaRepository internal constructor(
                         )
                 }
                 commitOrReject(context, items) {
-                    writeCachedItems(context.snapshot.scope, context.cacheKey, items)
+                    writeCachedItems(context.snapshot.scope, context.cacheKey, items, ItemCacheSource.Favorites)
                 }
             }
             is DatasourceResult.Failure -> DomainResult.Failure(result.error.toDomainError())
@@ -1182,59 +1184,113 @@ class CachingMediaRepository internal constructor(
         }
     }
 
-    private fun writeCachedItems(scope: CacheScope, cacheKey: String, items: List<MediaItem>) {
+    private fun writeCachedItems(
+        scope: CacheScope,
+        cacheKey: String,
+        items: List<MediaItem>,
+        source: ItemCacheSource,
+    ) {
         val now = clock()
         cache.transaction {
+            val previousQueryMediaIds = cache.cachedQueryResultQueries
+                .selectByKey(cacheKey, scope.serverId.value, scope.userId.value)
+                .executeAsList()
+                .mapTo(mutableSetOf()) { it.media_id }
             cache.cachedQueryResultQueries.deleteByCacheKey(cacheKey, scope.serverId.value, scope.userId.value)
             val mediaIds = items.map { it.ref.mediaId.value }
-            if (mediaIds.isNotEmpty()) {
-                cache.cachedMediaImageQueries.deleteByMediaIds(
-                    scope.serverId.value,
-                    scope.userId.value,
-                    mediaIds,
-                )
-            }
             items.forEachIndexed { index, item ->
+                val existing = cache.cachedMediaItemQueries
+                    .selectByIds(scope.serverId.value, scope.userId.value, listOf(item.ref.mediaId.value))
+                    .executeAsOneOrNull()
+                val replaceWatched = source != ItemCacheSource.WatchHistory || item.watchedState != null
+                val watchedStatus = if (replaceWatched) item.watchedState?.status?.name else existing?.watched_status
+                val watchedPosition = if (replaceWatched) {
+                    item.watchedState?.position?.position?.inWholeMilliseconds
+                } else {
+                    existing?.playback_position_ms
+                }
+                val watchedDuration = if (replaceWatched) {
+                    item.watchedState?.position?.duration?.inWholeMilliseconds
+                } else {
+                    existing?.playback_duration_ms
+                }
+                val watchedLastPlayed = if (replaceWatched) {
+                    item.watchedState?.lastPlayedDate?.toEpochMilliseconds()
+                } else {
+                    existing?.last_played_epoch_ms
+                }
+                val favorite = if (source == ItemCacheSource.WatchHistory && existing != null) {
+                    existing.is_favorite == 1L
+                } else {
+                    item.isFavorite
+                }
+                val preserveCanonical = source == ItemCacheSource.WatchHistory && existing != null
+                val merged = item.copy(
+                    title = if (preserveCanonical) existing!!.title else item.title,
+                    type = if (preserveCanonical) MediaType.entries.firstOrNull { it.name == existing!!.type } ?: item.type else item.type,
+                    overview = if (preserveCanonical) existing!!.overview else item.overview ?: existing?.overview,
+                    runtime = if (preserveCanonical) existing!!.runtime_ms?.milliseconds else item.runtime ?: existing?.runtime_ms?.milliseconds,
+                    productionYear = if (preserveCanonical) existing!!.production_year?.toInt() else item.productionYear ?: existing?.production_year?.toInt(),
+                    productionEndYear = if (preserveCanonical) existing!!.production_end_year?.toInt() else item.productionEndYear ?: existing?.production_end_year?.toInt(),
+                    episodeCount = if (preserveCanonical) existing!!.episode_count?.toInt() else item.episodeCount ?: existing?.episode_count?.toInt(),
+                    communityRating = if (preserveCanonical) existing!!.community_rating else item.communityRating ?: existing?.community_rating,
+                    contentRating = if (preserveCanonical) existing!!.content_rating else item.contentRating ?: existing?.content_rating,
+                    genres = if (preserveCanonical) decodeCachedStringList(existing!!.genres) else item.genres.ifEmpty { decodeCachedStringList(existing?.genres) },
+                    tags = if (preserveCanonical) decodeCachedStringList(existing!!.tags) else item.tags.ifEmpty { decodeCachedStringList(existing?.tags) },
+                    isFavorite = favorite,
+                    libraryId = if (preserveCanonical) existing!!.library_id?.let { LibraryId(it) } else item.libraryId ?: existing?.library_id?.let { LibraryId(it) },
+                    seriesRef = item.seriesRef ?: existing?.series_id?.let { MediaRef(scope.serverId, MediaId(it)) },
+                    seriesTitle = item.seriesTitle ?: existing?.series_title,
+                    seasonNumber = item.seasonNumber ?: existing?.season_number?.toInt(),
+                    episodeNumber = item.episodeNumber ?: existing?.episode_number?.toInt(),
+                )
+                if (item.ref.mediaId.value in previousQueryMediaIds) {
+                    cache.cachedMediaImageQueries.deleteByMediaIds(
+                        scope.serverId.value,
+                        scope.userId.value,
+                        listOf(item.ref.mediaId.value),
+                    )
+                }
                 cache.cachedMediaItemQueries.insertOrReplace(
                     server_id = scope.serverId.value,
                     user_id = scope.userId.value,
                     media_id = item.ref.mediaId.value,
-                    title = item.title,
-                    type = item.type.name,
-                    library_id = item.libraryId?.value,
-                    overview = item.overview,
-                    runtime_ms = item.runtime?.inWholeMilliseconds,
-                    production_year = item.productionYear?.toLong(),
-                    production_end_year = item.productionEndYear?.toLong(),
-                    episode_count = item.episodeCount?.toLong(),
-                    community_rating = item.communityRating,
-                    genres = encodeCachedStringList(item.genres),
-                    content_rating = item.contentRating?.takeIf { it.isNotBlank() },
-                    tags = encodeCachedStringList(item.tags),
+                    title = merged.title,
+                    type = merged.type.name,
+                    library_id = merged.libraryId?.value,
+                    overview = merged.overview,
+                    runtime_ms = merged.runtime?.inWholeMilliseconds,
+                    production_year = merged.productionYear?.toLong(),
+                    production_end_year = merged.productionEndYear?.toLong(),
+                    episode_count = merged.episodeCount?.toLong(),
+                    community_rating = merged.communityRating,
+                    genres = encodeCachedStringList(merged.genres),
+                    content_rating = merged.contentRating?.takeIf { it.isNotBlank() },
+                    tags = encodeCachedStringList(merged.tags),
                     // 观看态（ADR-0052）：四列同时为 null 即「无观看记录」，读回时据此还原 watchedState == null。
-                    watched_status = item.watchedState?.status?.name,
-                    playback_position_ms = item.watchedState?.position?.position?.inWholeMilliseconds,
-                    playback_duration_ms = item.watchedState?.position?.duration?.inWholeMilliseconds,
-                    last_played_epoch_ms = item.watchedState?.lastPlayedDate?.toEpochMilliseconds(),
+                    watched_status = watchedStatus,
+                    playback_position_ms = watchedPosition,
+                    playback_duration_ms = watchedDuration,
+                    last_played_epoch_ms = watchedLastPlayed,
                     // 收藏态（ADR-0053）：始终写 0/1，从不写 NULL。读回时 NULL 表示「本行早于该列」，
                     // 按损坏处理并回源重建（见 CacheMappers.toDomain）。
-                    is_favorite = if (item.isFavorite) 1L else 0L,
+                    is_favorite = if (merged.isFavorite) 1L else 0L,
                     // 集归属（ADR-0054）：非集条目这四列为 NULL 且合法。缺了它们，继续观看卡与收藏「集」卡
                     // 会拿集标题当主标题、并把点击目标错指到集自身而非「剧集页 + 续播定位」。
-                    series_id = item.seriesRef?.mediaId?.value,
-                    series_title = item.seriesTitle,
-                    season_number = item.seasonNumber?.toLong(),
-                    episode_number = item.episodeNumber?.toLong(),
+                    series_id = merged.seriesRef?.mediaId?.value,
+                    series_title = merged.seriesTitle,
+                    season_number = merged.seasonNumber?.toLong(),
+                    episode_number = merged.episodeNumber?.toLong(),
                     cached_at_epoch_ms = now,
                 )
-                item.images.forEach { image ->
+                if (!preserveCanonical) item.images.forEach { image ->
                     cache.cachedMediaImageQueries.insertOrReplace(
-                        server_id = scope.serverId.value,
-                        user_id = scope.userId.value,
-                        media_id = item.ref.mediaId.value,
-                        url = image.url,
-                        full_size_url = image.fullSizeUrl,
-                        kind = image.kind.name,
+                        scope.serverId.value,
+                        scope.userId.value,
+                        item.ref.mediaId.value,
+                        image.url,
+                        image.fullSizeUrl,
+                        image.kind.name,
                     )
                 }
                 cache.cachedQueryResultQueries.insertOrReplace(
@@ -1440,6 +1496,14 @@ class CachingMediaRepository internal constructor(
         val notifyOnCommit: Boolean,
         val kind: CachedContentKind,
     )
+
+    private enum class ItemCacheSource(
+    ) {
+        Latest,
+        Browse,
+        WatchHistory,
+        Favorites,
+    }
 
     /**
      * 每个对外方法的唯一出入口：既做存储错误映射，也把整段工作搬到 [storageDispatcher]。
