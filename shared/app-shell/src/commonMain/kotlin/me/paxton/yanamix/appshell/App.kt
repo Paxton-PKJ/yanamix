@@ -81,6 +81,7 @@ import me.paxton.yanamix.data.player.PlayerInteractionSettingsRepository
 import me.paxton.yanamix.data.player.playerInteractionModule
 import me.paxton.yanamix.danmaku.source.dandanplay.dandanplayModule as dandanplayProviderModule
 import me.paxton.yanamix.danmaku.source.dandanplaycompatible.dandanplayCompatibleModule
+import me.paxton.yanamix.data.playback.CachedPlaybackTracksSource
 import me.paxton.yanamix.data.playback.PlaybackUseCase
 import me.paxton.yanamix.data.playback.SeekPreviewProvider
 import me.paxton.yanamix.data.playback.ResolvePlaybackTargetUseCase
@@ -514,6 +515,9 @@ private fun AppShell(
     // 条目级本地缓存读（ADR-0053）：详情页首屏先画本地摘要。两个 data module 都绑定了它
     // （真实实现即 CachingMediaRepository 自身，fake 分支恒返回 NotFound）。
     val cachedMediaSummarySource = koinInject<CachedMediaSummarySource>()
+    // 播放信息文件固有部分的本地缓存读（ADR-0057）：详情页选轨胶囊 / 媒体信息栏首帧就位。
+    // 两个 data module 都绑定了它（真实实现即 RealPlaybackUseCase 自身，fake 分支恒返回 NotFound）。
+    val cachedPlaybackTracksSource = koinInject<CachedPlaybackTracksSource>()
     val libraryCategoryPreferenceRepo = koinInject<LibraryCategoryPreferenceRepository>()
     val iconPackRepo = koinInject<IconPackRepository>()
     val playbackUseCase = koinInject<PlaybackUseCase>()
@@ -1529,6 +1533,9 @@ private fun AppShell(
                                     // 首屏 cache-first（ADR-0053）：命中本地条目摘要就先画出来，
                                     // 随后 details() 的服务器真值原子替换；未命中照旧从 Loading 开始。
                                     cachedMediaSummarySource = cachedMediaSummarySource,
+                                    // 选轨胶囊 / 媒体信息栏的 cache-first（ADR-0057）：命中本地缓存的
+                                    // 文件固有信息就先画标签（只可看不可选），真协商到达后原子替换。
+                                    cachedPlaybackTracksSource = cachedPlaybackTracksSource,
                                     // 聚合模式（ADR-0042 surface 4）：开关开启时注入判同用例与服务器清单，
                                     // 详情页渲染「其他服务器上的同一部」卡片块；关闭时 crossServer 恒为 Hidden。
                                     // holder 随条目存活，同时订阅下方 aggregationEnabledState：从设置页切换后

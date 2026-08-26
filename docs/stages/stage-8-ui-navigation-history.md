@@ -2,6 +2,197 @@
 
 本文件承载 `docs/stages/stage-8-ui-navigation-plan.md` 中迁移出的稳定执行留痕与详细修订说明。Stage 8 主计划只保留当前计划、版本号和修改日期索引。
 
+## v1.245：修 v1.244/v1.243 引入的在架缺陷——选轨字段归选轨轴所有（2026-08-26）
+
+状态：**实现与自动化测试完成，真机验收待用户人工测试**（`:shared:feature:details` 88 例全绿，
+含 4 例新增；desktop 与 `compileAndroidMain` 均通过）。Stage 8 中变更，见 **ADR-0058**。
+
+### 起点：用户报「进详情页时选轨胶囊有时会二次加载，即使内容没更新」
+
+这是我在 v1.243（ADR-0056）/ v1.244（ADR-0057）里自己引入的缺陷，两个症状同源。
+
+`load()` 在真详情到达后调 `projectContent()` **从默认值重建** `Content`，而选轨轴的七个字段
+（`tracks` / `sources` / `cachedSources` / `trackPreviewState` / `tracksError` / `selectedTracks` /
+`persistedTrackSelection`）也在那份构造里 ⇒ 每次详情提交都把选轨轴已经算出来的结果抹平一次，
+**即使详情内容逐字节相同**。
+
+「有时候」取决于 `resolvePlayback()` 与 `details()` 谁先返回：
+
+| 到达顺序 | 症状 | 多余请求 |
+|---|---|---|
+| 详情先到 | 胶囊从真值退回三段占位，空转到协商回来 | 0（纯视觉倒退） |
+| 协商先回 | 同上，且 `shouldResolveTracks` 读到被抹平的 `tracks == null` ⇒ 真的再发一次 | **1** |
+
+### ⚠️ 一道我自己加的门，被放在错误的位置上
+
+ADR-0056 §6.1 的 `shouldResolveTracks` 本来就是为防重复协商而加的，但它被调用在**抹平之后**、
+且读 `_state`。于是最后一行 `tracks == null` 恒真，整道门只剩「job 还活着」一条实际有效——
+那恰好就是上表两行的分水岭。**加了门却没关上**，因为判据读的是已经被自己污染的状态。
+
+### 一处比首次进入更常被撞到的路径
+
+不止首屏。`onVisible()` 携脏重读（从播放器返回）与 `forceRefresh()` 都跳过 cache-first 首屏块，
+但照样走到那次提交 ⇒ 看完一集返回详情页，必然命中「协商先回」那一行，重新协商一次并转圈。
+用户更容易察觉，因为此前胶囊已经稳定显示很久。
+
+### 落地：所有权分离 + 手动刷新按用户选定的 A 口径
+
+`projectContent` 增 `inheritTracksFrom`，**目标一致**（`playbackTargetRef` 相等）才继承那七个字段；
+目标变了（切季切集、缓存陈旧导致续播集不同、变成 null）照旧清空重解析——继承一份属于别的集的
+轨道比多转一圈严重得多。`shouldResolveTracks` 改收即将提交的 `content` 而非读 `_state`。
+
+手动刷新用户明确选了 **A**：`renegotiateTracks = true` 显式重协商，但期间保持当前真值可见可点。
+理由是胶囊停在 `Unavailable` 时，B 口径会让刷新按钮对那一栏毫无作用——而那正是用户最想靠刷新
+救回来的东西。四个加载意图里只有它为 true。
+
+### 三次红检，一次把我自己的测试判为不合格
+
+- 断继承（`inherited = null`）⇒ 3 例转红，正是三条「不得倒退」断言。
+- 撤 `renegotiateTracks` ⇒ 只有手动刷新那一例转红。
+- **把继承改成无条件（不校验目标）⇒ 全绿**。我的反向门用例当时只断言 `resolveCount == 2`，
+  而目标变更这条路早已被 `activeTargetRef != targetRef` 挡住、两种实现都会重协商 ⇒ 断言分不出。
+  改为断言**继承窗口内的字段**（`sources` 不得是前一集那份、`tracks` 必须清空）后才真正钉住。
+
+### 本轮未做
+
+1. **真机验收未做**：本修复改的是可见节奏（胶囊不再倒退、少一次请求），需人工确认。
+2. `selectSeason` / `selectEpisode` 仍在自己的 `copy` 里手写那七个字段的清空。它们目标确实变了、
+   语义正确，但与 `projectContent` 各写一遍同一套规则，属重复知识点，已登记 follow-up。
+
+## v1.244：选轨胶囊 / 媒体信息栏的文件固有属性入缓存（2026-08-26）
+
+状态：**实现与自动化测试完成，真机验收待用户人工测试**（`:shared:data` 261 例、
+`:shared:feature:details` 84 例、`:datasource:emby` 86 例、`:shared:playback:playback-resolver`
+8 例全绿；`:shared:data:verifySqlDelightMigration` 通过；六个模块 `compileAndroidMain` 通过）。
+Stage 8 中变更，见 **ADR-0057**。
+
+### 起点：v1.243 自己记下的那笔欠账
+
+v1.243 把选轨胶囊 / 媒体信息栏列为「未做」，理由是 `PlaybackInfo` 每次会话协商。同一条里已经
+更正过一次口径：页面消费的字段（codec / 语言 / 声道 / 分辨率 / 容器 / 文件大小）全部来自
+`MediaSources[].MediaStreams`，是**文件固有属性**，故可缓存。本轮就是把这条落地。
+
+### 用户在设计岔路上定的方向
+
+v1.243 记的落地约束里有一条「缓存键必须带 DeviceProfile 指纹」。摊开两个选项后用户选了 **1**：
+
+- **选项 1（采纳）**：只缓存文件固有字段，`delivery`（直放 / 转码）不入库，读回即为 null = 未知，
+  等本次真协商到达后补上。**因此本表不需要 profile 指纹列**——存的东西与 profile 无关。
+- 选项 2（否决）：把 DeviceProfile 指纹编进缓存键，连 delivery 一起缓存。profile 随播放器构建变化
+  ⇒ 每次构建变更全表失效，且要为「指纹怎么算」再立一套契约。
+
+这一选择把 v1.243 记的那条约束**消解**掉了，而不是实现它。
+
+### 落地
+
+新表 `CachedPlaybackTracks`（blob + `payload_version`，与 `CachedMediaDetail` 同一范式）。
+`resolvePlayback()` 成功后写入，语义不变、仍每次真协商。读走新接口 `CachedPlaybackTracksSource`
+（放在 **data** 层而非 domain：domain 看不见播放器类型）。
+
+关键的一处类型设计：新增 `MediaSourceInfo` 接口，`PlayerMediaSource`（可播）与
+`CachedPlaybackSource`（只可展示、无 uri）都实现它，展示侧统一面向接口。理由是
+`PlayerMediaSource.uri` **非空** ⇒ 把缓存塞回那个类型就得编一个空串，造出「看着能播、一播就错」
+的对象，正是 AGENTS.md 禁止的埋雷式默认值。
+
+会话字段（`uri` / `requiredHttpHeaders` / `PlaySessionId` / `delivery` / 字幕 `url` /
+`selectedTracks`）在**写入侧**就丢掉，让它们在磁盘上根本不存在，而不是靠注释约定。
+`neverPersistsSessionBoundFieldsBecauseTheyExpireWithTheSession` 断言的是**磁盘上的原始 JSON**，
+故日后有人给 `CachedPlaybackSource` 加回 `uri` 字段这条测试仍然成立。
+
+缓存态的三段文案是**真值但不可点**（`trackSelectionEnabled`）：一次选择会写 `preferredSourceId`
+并影响真实播放，而缓存里的 source id 可能已不在服务器上（换过文件 / 转码档变了）。
+可点就等于允许用户对陈旧数据下决定。
+
+`sources` 与 `cachedSources` 刻意保持两个字段而不合并：`EvaluateCrossServerEpisodeCopiesUseCase`
+读的是真实 `delivery`，而缓存里那一项恒为未知。
+
+### 一次红检
+
+`payloadVersionMismatchReadsAsMissRatherThanCorruption`——删掉 `PlaybackTracksCacheStore.read()`
+里的版本闸后，8 例中**恰好**该例转红；闸恢复后确认全文只此一处、无残留标记。
+
+### 本轮**未做**的部分
+
+1. **holder / UI 层无测试**：只有 `PlaybackTracksCacheStoreTest`（8 例）覆盖存储读写。
+   `commitCachedTracks` 的提交时机、`CapsulePhase.CachedPreview` 的相位推导、
+   「真协商到达后清空 `cachedSources`」这三处靠编译期类型与人工核对，无自动化钉子。
+2. **真机验收未做**：本轮改的是详情页可见内容（选轨胶囊与媒体信息栏首帧就有文案）。
+3. **v1.243 的另一条 follow-up 仍未做**：详情缓存**未命中**时，电影 / 单集的选轨依然等 `details()`
+   ——`commitCachedSummary` 其实已经知道它们的播放目标就是自身。
+
+## v1.243：详情页剩余等待项——跨服判同改手动、详情整份入缓存、剧集季/集并发（2026-08-26）
+
+状态：**实现与自动化测试完成，真机验收待用户人工测试**（`:shared:feature:details` 84 例、
+`:datasource:emby` 61 例全绿；`:shared:data` 253 例仅剩既有 flaky
+`staleConsumersShareOneBackgroundRefreshPerCacheKey`（隔离跑通过）；
+`:shared:data:verifySqlDelightMigration` 通过）。Stage 8 中变更，见 **ADR-0055**、**ADR-0056**。
+
+### 起点：用户追问「详情页还有什么在等」
+
+ADR-0053 让详情页首屏不再必然转圈（摘要垫上半页），但下半页仍在等。逐项核对后**三类**是
+「本地真的没有」、两项是「本来就能提前」：
+
+| 还在等什么 | 为什么 | 本轮 |
+|---|---|---|
+| 季 / 集 rail / 演职人员 / 章节 / 外部链接 | `details` 端点从未入缓存 | ✅ ADR-0056 |
+| 选轨胶囊 / 媒体信息栏 | `PlaybackInfo` 每次会话协商 | ⏸ 见下方「未做」 |
+| 跨服务器同一部 | 每台服务器各一次搜索 | ✅ ADR-0055 改手动 |
+| 图片像素 | URL ≠ 位图，仍需解码 | 用户认可，不动 |
+
+### ⚠️ 一处被我引用后才发现站不住的旧理由
+
+ADR-0053 Alternatives 2 用「**帮不到首次进入**」否决了缓存 `MediaDetail`。用户直接指出这条双标：
+cache-first 这一整条线（ADR-0052 / 0053 / 0054）做的都是「后续进入」。该理由本轮作废。
+
+另一半理由「`shared/domain` 全树零 `@Serializable`」也不成立——**不需要**给 domain 加注解，
+在 data 层写镜像 DTO 即可，而 `shared/data` 早已挂 `yanamix.serialization` 插件。
+
+### 我说错、被用户当场纠正的一处
+
+我最初把选轨胶囊整体判为「过期即废、不可缓存」。逐字段核对后**不成立**：详情页消费的只有
+`media.tracks` 与 `state.sources`，全部来自 `MediaSources[].MediaStreams`，是**文件固有属性**；
+会话性的 `PlaySessionId` / `TranscodingUrl` / `RequiredHttpHeaders` 由播放器经 `prepare()` 消费，
+details 模块 grep 零命中。故它**可缓存**，只是键要带 DeviceProfile 指纹（`SupportsDirectPlay` /
+`TranscodingReasons` 确实取决于请求里带的 profile）。已登记 follow-up，本轮未做。
+
+### 三项落地
+
+**① 跨服判同改手动（ADR-0055）**：新增 `CrossServerMatchState.Idle` + `crossServerLookupRequested`。
+新 `Content` 的初始状态统一由 `initialCrossServerState()` 给出——聚合关 ⇒ `Hidden`（唯一隐藏入口不变）、
+没点过 ⇒ `Idle`（零请求）、点过 ⇒ `Loading` 并重新扇出。最后一条是关键：不记这一位，
+一次 `forceRefresh()` 就会把用户显式要来的结果打回一个按钮。
+
+**② 详情整份入缓存（ADR-0056）**：新表 `CachedMediaDetail`（blob + `payload_version`），
+`details()` 成功即写、`cachedDetail()` 零网络读。首屏变两级：详情缓存 → 摘要缓存 → Loading。
+详情是摘要的严格超集，故顺序不能反。`DetailProvenance` 加 `CachedDetail`，并把散落的
+`== Server` / `== CachedSummary` 判断收敛成 `isFromCache` / `hasFullDetailFields` 两个语义谓词。
+
+**③ 剧集季 / 集并发（ADR-0056 §5）**：`loadDetails` 里两个子请求改 `async` 并发，剧集详情
+3 个串行往返 → 2 个。本体请求仍必须先返回（`isSeries` 只有它能回答，否则电影白发两次）。
+
+### 四次红检，两次把我自己的测试判为不合格
+
+- **`manualRefreshKeeps...`（ADR-0055）**：删掉 `crossServerLookupRequested -> Loading` 分支后
+  **测试仍全绿**。根因：`FindMatches` 用 `flowOf` 同一轮就提交 `Ready`，中间状态不可观察。
+  新增 `GateFindMatches`（每次扇出各自一道闸）后该分支才真正被钉住。
+- **`detailPayloadVersionMismatch...`（ADR-0056）**：删掉版本门后**仍全绿**。根因：装置写的
+  `payload = "{}"` 两条路径都解不出来，`Miss` 与 `Corrupt` 无从区分。改成「**有效** payload +
+  版本号 +1」后才成立。
+- 另两次（缓存两级顺序、季/集并发）一次到位：前者反转顺序即红，后者退回串行即红。
+
+并发那一例的装置刻意做成**互相等待**而非计时：串行实现会直接挂死超时，不存在「快慢阈值」。
+（首版还踩了 `runTest` 虚拟时钟——测试调度器空闲即把虚拟时间推到超时点，连并发实现也判超时；
+改为 `withContext(Dispatchers.Default)` 走真实时间。）
+
+### 本轮**未做**的部分
+
+1. **选轨 / 媒体信息栏仍等一次 `PlaybackInfo`**：文件固有属性可缓存（见上），但缓存键要带
+   DeviceProfile 指纹，且 `EpisodeQualitySummary` 里 `delivery` 一项确实随 profile 变。已登记 follow-up。
+2. **电影 / 单集的选轨没提前**：详情缓存命中时播放目标首帧即定、选轨随之提前一个往返；
+   但**未命中**时仍等 `details()`。`commitCachedSummary` 明明已经知道电影/单集的目标就是自身
+   （ADR-0053 的「摘要没有集列表」只对剧集成立）。已登记 follow-up。
+3. **真机验收未做**：三项都改了详情页可见行为（尤其 ① 是用户可见的交互变更）。
+
 ## v1.242：收藏 / 聚合收藏 / 聚合历史三页 cache-first + 缓存补齐集归属（2026-08-25）
 
 状态：**实现与自动化测试完成，真机验收待用户人工测试**（`:shared:feature:favorites` 32 例、

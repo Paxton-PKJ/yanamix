@@ -614,6 +614,10 @@ class FakeMediaRepository(
     override suspend fun cachedSummary(ref: MediaRef): DomainResult<MediaItem> =
         DomainResult.Failure(DomainError.NotFound("Fake repository has no local item cache"))
 
+    /** 同 [cachedSummary]：fake 背后没有 SQL 缓存，详情缓存读也永远「本地没有」（ADR-0056）。 */
+    override suspend fun cachedDetail(ref: MediaRef): DomainResult<MediaDetail> =
+        DomainResult.Failure(DomainError.NotFound("Fake repository has no local detail cache"))
+
     override suspend fun libraries(query: LibraryQuery): DomainResult<List<LibrarySummary>> =
         when (scenario) {
             FakeDataScenario.Normal -> DomainResult.Success(fakeLibraries(query.serverId))

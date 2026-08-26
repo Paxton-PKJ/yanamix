@@ -14,6 +14,8 @@ internal fun SqlDriver.ensureCacheSchemaMaintenance() {
     ensureCachedMediaItemFavoriteColumn()
     ensureCachedMediaItemEpisodeColumns()
     ensureItemLibraryAttributionTable()
+    ensureCachedMediaDetailTable()
+    ensureCachedPlaybackTracksTable()
 }
 
 /**
@@ -35,6 +37,28 @@ internal fun SqlDriver.ensureUserScopedCacheTables() {
 
 internal fun SqlDriver.ensureItemLibraryAttributionTable() {
     executeSql(userScopedCacheCreateStatements.last())
+}
+
+/**
+ * 详情缓存表（ADR-0056）。整张表是新增的，故只需 `CREATE TABLE IF NOT EXISTS`——没有旧行要迁移，
+ * 也没有列要补。payload 结构演进走 `CachedMediaDetailPayload.VERSION`（读取端版本不等即当作未命中回源），
+ * 不走 ALTER TABLE：本表只有一个 blob 业务列，没有可 ALTER 的东西。
+ *
+ * 刻意**不**放进 [userScopedCacheCreateStatements]：那个清单同时被
+ * [ensureUserScopedCacheTables] 的「缺 user_id 列就整批 DROP 重建」逻辑使用，
+ * 把新表放进去会让它参与那条重建路径，而本表从第一天起就带 user_id、永远不需要被那条路径重建。
+ */
+internal fun SqlDriver.ensureCachedMediaDetailTable() {
+    executeSql(cachedMediaDetailCreateStatement)
+}
+
+/**
+ * 播放信息文件固有部分的缓存表（ADR-0057）。与 [ensureCachedMediaDetailTable] 同理：
+ * 整张表新增，只需 `CREATE TABLE IF NOT EXISTS`，结构演进走
+ * `CachedPlaybackTracksPayload.VERSION` 而非 ALTER TABLE。
+ */
+internal fun SqlDriver.ensureCachedPlaybackTracksTable() {
+    executeSql(cachedPlaybackTracksCreateStatement)
 }
 
 internal fun SqlDriver.ensureGenreCacheTable() {
@@ -253,3 +277,30 @@ private val userScopedCacheCreateStatements = listOf(
         )
     """.trimIndent(),
 )
+
+// 播放信息文件固有部分（ADR-0057）。与 CachedPlaybackTracks.sq 的 CREATE 必须逐字一致。
+// 注意**没有** profile 指纹列：本表只存与 DeviceProfile 无关的文件属性（delivery 不入库）。
+private val cachedPlaybackTracksCreateStatement = """
+    CREATE TABLE IF NOT EXISTS CachedPlaybackTracks (
+        server_id TEXT NOT NULL,
+        user_id TEXT NOT NULL,
+        media_id TEXT NOT NULL,
+        payload TEXT NOT NULL,
+        payload_version INTEGER NOT NULL,
+        cached_at_epoch_ms INTEGER NOT NULL,
+        PRIMARY KEY (server_id, user_id, media_id)
+    )
+""".trimIndent()
+
+// 详情缓存（ADR-0056）。与 CachedMediaDetail.sq 的 CREATE 必须逐字一致。
+private val cachedMediaDetailCreateStatement = """
+    CREATE TABLE IF NOT EXISTS CachedMediaDetail (
+        server_id TEXT NOT NULL,
+        user_id TEXT NOT NULL,
+        media_id TEXT NOT NULL,
+        payload TEXT NOT NULL,
+        payload_version INTEGER NOT NULL,
+        cached_at_epoch_ms INTEGER NOT NULL,
+        PRIMARY KEY (server_id, user_id, media_id)
+    )
+""".trimIndent()

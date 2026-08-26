@@ -7,6 +7,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertIs
 import kotlin.test.assertNull
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -149,6 +150,9 @@ class CrossServerDetailsStateHolderTest {
             evaluateCrossServerEpisodeCopiesUseCase = evaluator,
         )
         scope.runCurrent()
+        // 查找自 ADR-0055 起只由用户点击触发。
+        holder.findSameMediaAcrossServers()
+        scope.runCurrent()
 
         val checking = assertIs<DetailsUiState.Content>(holder.state.value)
         assertEquals(movieRef, evaluator.requestedRefs.single())
@@ -181,7 +185,7 @@ class CrossServerDetailsStateHolderTest {
         val scope = TestScope(StandardTestDispatcher(testScheduler))
         val evaluator = GateEvaluator()
         val playback = GatePlaybackUseCase()
-        DetailsStateHolder(
+        val holder = DetailsStateHolder(
             mediaRepo = FakeMediaRepository(seriesDetail()),
             playbackUseCase = playback,
             resolvePlaybackTargetUseCase = ResolveTarget(episodeOneRef),
@@ -194,6 +198,10 @@ class CrossServerDetailsStateHolderTest {
             findSameMediaAcrossServersUseCase = FindMatches(matches),
             evaluateCrossServerEpisodeCopiesUseCase = evaluator,
         )
+        scope.runCurrent()
+        // 查找自 ADR-0055 起只由用户点击触发；本例考察的是「匹配已就位、但选轨未到终态时评估不得开跑」，
+        // 故必须先把 Ready 建起来，否则 Idle 本身就会让评估不发生、断言变成假绿。
+        holder.findSameMediaAcrossServers()
         scope.runCurrent()
 
         assertEquals(emptyList(), evaluator.requestedRefs)
@@ -241,6 +249,10 @@ class CrossServerDetailsStateHolderTest {
             aggregationEnabled = true,
             findSameMediaAcrossServersUseCase = retryingMatches,
         )
+        scope.runCurrent()
+        // 查找自 ADR-0055 起只由用户点击触发。单服务器失败后的自动退避重试**不受影响**：
+        // 它是「已发起的这一趟查找」内部的事，本例正是钉这一点。
+        holder.findSameMediaAcrossServers()
         scope.runCurrent()
 
         val loadingReady = assertIs<CrossServerMatchState.Ready>(
@@ -319,6 +331,129 @@ class CrossServerDetailsStateHolderTest {
             evaluator.receivedSeriesMatchServerIds.last(),
         )
     }
+
+    // region ADR-0055：跨服判同改手动触发
+
+    @Test
+    fun crossServerLookupIsIdleOnEntryAndFansOutNothing() = runTest {
+        val scope = TestScope(StandardTestDispatcher(testScheduler))
+        val evaluator = GateEvaluator()
+        val finder = CountingFindMatches(matches)
+        // 刻意不走 holder(...) 辅助函数——它替调用方点了那一下（见其 KDoc）。本例正是要看「没人点」时的样子。
+        val holder = DetailsStateHolder(
+            mediaRepo = FakeMediaRepository(seriesDetail()),
+            playbackUseCase = ReadOnlyPlaybackUseCase(),
+            resolvePlaybackTargetUseCase = ResolveTarget(episodeOneRef),
+            trackSelectionRepository = EmptyTrackSelectionRepository(),
+            mediaUserDataUseCase = NoOpMediaUserDataUseCase(),
+            dataChangeBus = EmptyDataChangeBus(),
+            ref = seriesRef,
+            scope = scope,
+            aggregationEnabled = true,
+            findSameMediaAcrossServersUseCase = finder,
+            evaluateCrossServerEpisodeCopiesUseCase = evaluator,
+        )
+        scope.advanceUntilIdle()
+
+        val content = assertIs<DetailsUiState.Content>(holder.state.value)
+        // Idle 而非 Loading：页面已经画完，卡片区只是一个按钮。
+        assertEquals(CrossServerMatchState.Idle, content.crossServer)
+        // 零扇出：这才是本 ADR 的全部目的。
+        assertEquals(0, finder.findCalls)
+        assertEquals(emptyList(), evaluator.requestedRefs)
+    }
+
+    @Test
+    fun explicitLookupFansOutExactlyOnceEvenWhenClickedRepeatedly() = runTest {
+        val scope = TestScope(StandardTestDispatcher(testScheduler))
+        val evaluator = GateEvaluator()
+        val finder = CountingFindMatches(matches)
+        val holder = holderWithoutLookup(scope, evaluator, finder)
+        scope.advanceUntilIdle()
+        assertEquals(0, finder.findCalls)
+
+        holder.findSameMediaAcrossServers()
+        scope.runCurrent()
+        assertIs<CrossServerMatchState.Ready>(
+            assertIs<DetailsUiState.Content>(holder.state.value).crossServer,
+        )
+        assertEquals(1, finder.findCalls)
+
+        // 连点：Loading / Ready 都提前返回，不得重复扇出（每次扇出都是「每台服务器各一次搜索」）。
+        holder.findSameMediaAcrossServers()
+        holder.findSameMediaAcrossServers()
+        scope.advanceUntilIdle()
+        assertEquals(1, finder.findCalls)
+    }
+
+    @Test
+    fun manualRefreshKeepsTheLookupTheUserAlreadyAskedForInsteadOfFallingBackToTheButton() = runTest {
+        val scope = TestScope(StandardTestDispatcher(testScheduler))
+        val evaluator = GateEvaluator()
+        // 必须用带闸的装置：CountingFindMatches 同一轮就提交 Ready，刷新后那段中间状态不可观察，
+        // 于是本例断言不到 `crossServerLookupRequested -> Loading` 那条分支（删掉它测试仍全绿，已实测）。
+        val finder = GateFindMatches(matches)
+        val holder = holderWithoutLookup(scope, evaluator, finder)
+        scope.advanceUntilIdle()
+        holder.findSameMediaAcrossServers()
+        scope.advanceUntilIdle()
+        assertEquals(1, finder.findCalls)
+        finder.openLatest()
+        scope.advanceUntilIdle()
+        assertIs<CrossServerMatchState.Ready>(
+            assertIs<DetailsUiState.Content>(holder.state.value).crossServer,
+        )
+
+        // 手动刷新整份替换 Content。结果还没回来的这一刻是本例的观察点：
+        // 必须是 Loading（「还在查」），而不是 Idle（把用户已经要来的东西打回一个按钮）。
+        holder.forceRefresh()
+        scope.advanceUntilIdle()
+        assertEquals(
+            CrossServerMatchState.Loading,
+            assertIs<DetailsUiState.Content>(holder.state.value).crossServer,
+        )
+        // 且确实重新扇出了一次（结果跟着新详情走），而不是停在原地等用户再点。
+        assertEquals(2, finder.findCalls)
+
+        finder.openLatest()
+        scope.advanceUntilIdle()
+        assertIs<CrossServerMatchState.Ready>(
+            assertIs<DetailsUiState.Content>(holder.state.value).crossServer,
+        )
+    }
+
+    @Test
+    fun aggregationOffStillHidesTheWholeSectionWithoutOfferingTheButton() = runTest {
+        val scope = TestScope(StandardTestDispatcher(testScheduler))
+        val evaluator = GateEvaluator()
+        val finder = CountingFindMatches(matches)
+        val holder = DetailsStateHolder(
+            mediaRepo = FakeMediaRepository(seriesDetail()),
+            playbackUseCase = ReadOnlyPlaybackUseCase(),
+            resolvePlaybackTargetUseCase = ResolveTarget(episodeOneRef),
+            trackSelectionRepository = EmptyTrackSelectionRepository(),
+            mediaUserDataUseCase = NoOpMediaUserDataUseCase(),
+            dataChangeBus = EmptyDataChangeBus(),
+            ref = seriesRef,
+            scope = scope,
+            aggregationEnabled = false,
+            findSameMediaAcrossServersUseCase = finder,
+            evaluateCrossServerEpisodeCopiesUseCase = evaluator,
+        )
+        scope.advanceUntilIdle()
+
+        // Hidden 仍是唯一的隐藏入口（ADR-0042 §7 未改）：聚合关就整栏不存在，不是「有个按钮但点不动」。
+        assertEquals(
+            CrossServerMatchState.Hidden,
+            assertIs<DetailsUiState.Content>(holder.state.value).crossServer,
+        )
+        // 且此时点也不发请求（UI 根本不渲染按钮，这里守的是 holder 自身的门）。
+        holder.findSameMediaAcrossServers()
+        scope.advanceUntilIdle()
+        assertEquals(0, finder.findCalls)
+    }
+
+    // endregion
 
     @Test
     fun crossServerPartitionsGroupNonMatchesByStateWhilePreservingServerOrder() {
@@ -447,6 +582,12 @@ class CrossServerDetailsStateHolderTest {
         )
     }
 
+    /**
+     * 本类绝大多数用例考察的是「查找已发起之后」的分区 / 评估行为，故这里替调用方走完 ADR-0055 的
+     * 显式触发：先 [TestScope.runCurrent] 让 `load()` 提交 `Content`（此时卡片区是
+     * [CrossServerMatchState.Idle]、零请求），再调 [DetailsStateHolder.findSameMediaAcrossServers]。
+     * 「进页面不自动扇出」本身由 `crossServerLookupIsIdleOnEntryAndFansOutNothing` 单独钉住。
+     */
     private fun holder(
         scope: TestScope,
         evaluator: EvaluateCrossServerEpisodeCopiesUseCase,
@@ -465,6 +606,30 @@ class CrossServerDetailsStateHolderTest {
         findSameMediaAcrossServersUseCase = finder,
         evaluateCrossServerEpisodeCopiesUseCase = evaluator,
         recommendationPreferences = preferences,
+    ).also { holder ->
+        scope.runCurrent()
+        holder.findSameMediaAcrossServers()
+    }
+
+    /**
+     * 同 [holder] 但**不**替调用方点那一下，供 ADR-0055 一组用例自己控制触发时机。
+     */
+    private fun holderWithoutLookup(
+        scope: TestScope,
+        evaluator: EvaluateCrossServerEpisodeCopiesUseCase,
+        finder: FindSameMediaAcrossServersUseCase,
+    ) = DetailsStateHolder(
+        mediaRepo = FakeMediaRepository(seriesDetail()),
+        playbackUseCase = ReadOnlyPlaybackUseCase(),
+        resolvePlaybackTargetUseCase = ResolveTarget(episodeOneRef),
+        trackSelectionRepository = EmptyTrackSelectionRepository(),
+        mediaUserDataUseCase = NoOpMediaUserDataUseCase(),
+        dataChangeBus = EmptyDataChangeBus(),
+        ref = seriesRef,
+        scope = scope,
+        aggregationEnabled = true,
+        findSameMediaAcrossServersUseCase = finder,
+        evaluateCrossServerEpisodeCopiesUseCase = evaluator,
     )
 
     private fun seriesDetail() = MediaDetail(
@@ -631,6 +796,70 @@ class CrossServerDetailsStateHolderTest {
             currentDetail: MediaDetail,
             server: ServerProfile,
         ): ServerPartition<MediaMatch> = partitioned.partitions.first { it.server.id == server.id }
+    }
+
+    /**
+     * 与 [FindMatches] 行为一致，额外数一下**扇出次数**（ADR-0055）。计数放在 `findSameMedia` 函数体里
+     * 而非 flow 内部：这里要答的是「holder 有没有去要一次跨服查找」，而不是「flow 被收集了几次」。
+     */
+    private class CountingFindMatches(matches: List<MediaMatch>) : FindSameMediaAcrossServersUseCase {
+        private val partitioned = ServerPartitioned(
+            matches.map { match -> ServerPartition(match.server, listOf(match), PartitionStatus.Success) },
+        )
+
+        var findCalls = 0
+            private set
+
+        override fun findSameMedia(currentDetail: MediaDetail): Flow<DomainResult<ServerPartitionUpdate<MediaMatch>>> {
+            findCalls++
+            return flowOf(DomainResult.Success(ServerPartitionUpdate.Initialized(partitioned)))
+        }
+
+        override suspend fun findSameMediaPartition(
+            currentDetail: MediaDetail,
+            server: ServerProfile,
+        ): ServerPartition<MediaMatch> = partitioned.partitions.first { it.server.id == server.id }
+    }
+
+    /**
+     * 扇出后**挂在那里不出结果**，直到 [openLatest] 被调用（ADR-0055）。
+     *
+     * 为什么需要它：[CountingFindMatches] 用 `flowOf` 同一轮就把 `Ready` 提交了，于是「提交 Content 那一刻
+     * 卡片区是什么」根本不可观察——`initialCrossServerState()` 里那条 `crossServerLookupRequested -> Loading`
+     * 分支删掉后测试依然全绿（已实测）。有了这个装置，刷新后到结果回来之前的那段状态才看得见，
+     * 也才钉得住「刷新不把用户已经要来的结果打回一个按钮」。
+     */
+    private class GateFindMatches(matches: List<MediaMatch>) : FindSameMediaAcrossServersUseCase {
+        private val partitioned = ServerPartitioned(
+            matches.map { match -> ServerPartition(match.server, listOf(match), PartitionStatus.Success) },
+        )
+
+        // 每次扇出各自一道闸：本装置要服务「查一次 → 刷新 → 再查一次」这种多趟场景，共用一道闸的话
+        // 第一趟开闸后第二趟就直接放行，刷新后那段中间状态又变回不可观察。
+        private val gates = mutableListOf<CompletableDeferred<Unit>>()
+
+        var findCalls = 0
+            private set
+
+        override fun findSameMedia(currentDetail: MediaDetail): Flow<DomainResult<ServerPartitionUpdate<MediaMatch>>> {
+            findCalls++
+            val gate = CompletableDeferred<Unit>()
+            gates += gate
+            return flow {
+                gate.await()
+                emit(DomainResult.Success(ServerPartitionUpdate.Initialized(partitioned)))
+            }
+        }
+
+        override suspend fun findSameMediaPartition(
+            currentDetail: MediaDetail,
+            server: ServerProfile,
+        ): ServerPartition<MediaMatch> = partitioned.partitions.first { it.server.id == server.id }
+
+        /** 放行最近一次扇出。 */
+        fun openLatest() {
+            gates.last().complete(Unit)
+        }
     }
 
     private class RetryingFindMatches(private val matches: List<MediaMatch>) : FindSameMediaAcrossServersUseCase {

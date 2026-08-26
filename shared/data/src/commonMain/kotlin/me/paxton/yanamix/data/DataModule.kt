@@ -27,8 +27,10 @@ import me.paxton.yanamix.data.media.FakeMediaUserDataUseCase
 import me.paxton.yanamix.data.media.MediaUserDataUseCase
 import me.paxton.yanamix.data.media.RealDataChangeBus
 import me.paxton.yanamix.data.media.RealMediaUserDataUseCase
+import me.paxton.yanamix.data.playback.CachedPlaybackTracksSource
 import me.paxton.yanamix.data.playback.FakePlaybackUseCase
 import me.paxton.yanamix.data.playback.NoopSeekPreviewProvider
+import me.paxton.yanamix.data.playback.PlaybackTracksCacheStore
 import me.paxton.yanamix.data.playback.PlaybackUseCase
 import me.paxton.yanamix.data.playback.RealPlaybackUseCase
 import me.paxton.yanamix.data.playback.RealResolvePlaybackTargetUseCase
@@ -52,6 +54,7 @@ import me.paxton.yanamix.playback.resolver.DefaultPlaybackResolver
 import me.paxton.yanamix.playback.resolver.PlaybackResolver
 import me.paxton.yanamix.playback.session.DefaultPlaybackSessionManager
 import me.paxton.yanamix.playback.session.PlaybackSessionManager
+import me.paxton.yanamix.platform.api.logging.AppLogger
 import me.paxton.yanamix.platform.api.storage.SettingsStore
 import me.paxton.yanamix.platform.api.storage.TokenStore
 import me.paxton.yanamix.platform.api.system.SystemLanguageProvider
@@ -90,7 +93,9 @@ val dataFakeModule = module {
     single {
         val historyRepo: FakePlaybackHistoryRepository = get()
         FakePlaybackUseCase(onHistoryUpsert = { historyRepo.upsert(it) })
-    } bind PlaybackUseCase::class
+        // 与生产装配同时绑两个接口（ADR-0057）：详情页注入的是 CachedPlaybackTracksSource，
+        // fake 分支若不绑，fake 环境下该注入点会直接找不到实现。
+    } binds arrayOf(PlaybackUseCase::class, CachedPlaybackTracksSource::class)
     single { FakePlaybackHistoryRepository() } bind PlaybackHistoryRepository::class
     // 假数据装配没有真实服务器会话，预览缩略图恒不可用（只显示悬停时间）。
     single { NoopSeekPreviewProvider } bind SeekPreviewProvider::class
@@ -240,8 +245,14 @@ val dataRealServerModule = module {
             sessionManager = get<PlaybackSessionManager>(),
             playerFactory = get<MediaPlayerFactory>(),
             trackSelectionRepository = get<TrackSelectionRepository>(),
+            // 播放信息文件固有部分的缓存（ADR-0057）。真实 app 走 SQL；fake 分支不注入（见下方 fake module），
+            // 那里返回 NotFound 是真实答复而非降级。
+            playbackTracksCache = PlaybackTracksCacheStore(
+                cache = get<YanamixCache>(),
+                logger = getOrNull<AppLogger>(),
+            ),
         )
-    } bind PlaybackUseCase::class
+    } binds arrayOf(PlaybackUseCase::class, CachedPlaybackTracksSource::class)
     single { FakePlaybackHistoryRepository() } bind PlaybackHistoryRepository::class
     // 进度条悬停预览缩略图（只读元数据 + 图片 URL，不建播放会话）。
     single {

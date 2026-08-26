@@ -721,16 +721,332 @@ class DetailsStateHolderTest {
 
     // endregion
 
+    // region ADR-0056 首屏先画本地缓存的整份详情
+
+    @Test
+    fun cachedDetailPaintsTheWholePageIncludingSeasonsAndEpisodesBeforeTheNetworkReturns() = runTest {
+        // ADR-0056 相对 ADR-0053 的增量：摘要只有上半页，整份详情缓存还带着季 / 集 / 演职人员 /
+        // 章节 / 外部链接。本例把 details() 卡住，断言这几块在网络还没回来时就已经在状态里。
+        val scope = TestScope(StandardTestDispatcher(testScheduler))
+        val serverDetail = seriesDetail(
+            seasons = listOf(season(1)),
+            episodes = listOf(episode("e1", 1, 1, WatchStatus.Unwatched)),
+        )
+        val cachedDetail = seriesDetail(
+            seasons = listOf(season(1), season(2)),
+            episodes = listOf(
+                episode("e1", 1, 1, WatchStatus.Watched),
+                episode("e2", 1, 2, WatchStatus.Unwatched),
+            ),
+        ).copy(title = "Cached Series From Detail Cache")
+        val repo = MutableMediaRepository(serverDetail)
+        repo.gate = CompletableDeferred()
+        val source = StubCachedMediaSummarySource(item = null, detail = cachedDetail)
+        val holder = holderWith(scope = scope, repo = repo, cachedSummarySource = source)
+
+        scope.advanceUntilIdle()
+
+        val cachedState = assertIs<DetailsUiState.Content>(holder.state.value)
+        assertEquals(DetailProvenance.CachedDetail, cachedState.provenance)
+        assertEquals("Cached Series From Detail Cache", cachedState.detail.title)
+        // 这四块是摘要拿不到的，也正是「下半页还要等」的原因（ADR-0056 §1）。
+        assertEquals(listOf(1, 2), cachedState.detail.seasons.map { it.seasonNumber })
+        assertEquals(listOf("Episode e1", "Episode e2"), cachedState.detail.episodes.map { it.title })
+        // 集列表已在手 ⇒ 剧集的播放目标此刻就能定下来，不像摘要态只能置 resolving。
+        assertEquals(false, cachedState.playbackButton.resolving)
+
+        repo.gate?.complete(Unit)
+        scope.advanceUntilIdle()
+
+        val serverState = assertIs<DetailsUiState.Content>(holder.state.value)
+        assertEquals(DetailProvenance.Server, serverState.provenance)
+        assertEquals("Series", serverState.detail.title, "服务器详情到达后必须整份替换缓存内容")
+        assertEquals(listOf(1), serverState.detail.seasons.map { it.seasonNumber })
+    }
+
+    @Test
+    fun cachedDetailWinsOverTheSummaryBecauseItIsAStrictSuperset() = runTest {
+        // 两级缓存都命中时必须走详情那一级：先画摘要再画详情等于白渲染一帧，且下半页多闪一次。
+        // 断言方式是「摘要那一级根本没被读」——顺序错了这个计数就不是 0。
+        val scope = TestScope(StandardTestDispatcher(testScheduler))
+        val repo = MutableMediaRepository(seriesDetail(seasons = emptyList(), episodes = emptyList()))
+        repo.gate = CompletableDeferred()
+        val source = StubCachedMediaSummarySource(
+            item = summaryItem(seriesRef, MediaType.Series),
+            detail = seriesDetail(seasons = listOf(season(1)), episodes = emptyList()),
+        )
+        val holder = holderWith(scope = scope, repo = repo, cachedSummarySource = source)
+
+        scope.advanceUntilIdle()
+
+        assertEquals(DetailProvenance.CachedDetail, assertIs<DetailsUiState.Content>(holder.state.value).provenance)
+        assertEquals(1, source.detailCalls)
+        assertEquals(0, source.calls, "详情缓存命中时不该再读摘要——它是严格子集")
+    }
+
+    @Test
+    fun detailCacheMissFallsBackToTheSummaryLevel() = runTest {
+        // 详情缓存未命中（这一条从没打开过）但摘要在（刚从列表点进来）⇒ 退到摘要那一级，
+        // 仍然比整页转圈好。这是「第一次进入某个条目」的正常路径。
+        val scope = TestScope(StandardTestDispatcher(testScheduler))
+        val repo = MutableMediaRepository(seriesDetail(seasons = emptyList(), episodes = emptyList()))
+        repo.gate = CompletableDeferred()
+        val source = StubCachedMediaSummarySource(item = summaryItem(seriesRef, MediaType.Series), detail = null)
+        val holder = holderWith(scope = scope, repo = repo, cachedSummarySource = source)
+
+        scope.advanceUntilIdle()
+
+        val state = assertIs<DetailsUiState.Content>(holder.state.value)
+        assertEquals(DetailProvenance.CachedSummary, state.provenance)
+        assertEquals(1, source.detailCalls, "先试详情那一级")
+        assertEquals(1, source.calls, "未命中才退到摘要那一级")
+    }
+
+    @Test
+    fun bothCacheLevelsMissingLeavesTheLoadingStateExactlyAsBefore() = runTest {
+        // 两级都没有 ⇒ 停在 Loading，不伪造内容。与本轮改动前完全一致。
+        val scope = TestScope(StandardTestDispatcher(testScheduler))
+        val repo = MutableMediaRepository(seriesDetail(seasons = emptyList(), episodes = emptyList()))
+        repo.gate = CompletableDeferred()
+        val source = StubCachedMediaSummarySource(item = null, detail = null)
+        val holder = holderWith(scope = scope, repo = repo, cachedSummarySource = source)
+
+        scope.advanceUntilIdle()
+
+        assertIs<DetailsUiState.Loading>(holder.state.value)
+    }
+
+    @Test
+    fun cachedDetailSurvivesADetailsFailureInsteadOfBeingReplacedByAFullPageError() = runTest {
+        // 与摘要态同一契约（ADR-0041 §4.5）：已经画出来的内容不该因为回源失败被换成整页错误。
+        // 这条靠 DetailProvenance.isFromCache 覆盖两种缓存态——只判 CachedSummary 会漏掉详情缓存态。
+        val scope = TestScope(StandardTestDispatcher(testScheduler))
+        val repo = MutableMediaRepository(seriesDetail(seasons = emptyList(), episodes = emptyList()))
+        repo.failNext = true
+        val cachedDetail = seriesDetail(seasons = listOf(season(1)), episodes = emptyList())
+            .copy(title = "Cached Still Here")
+        val holder = holderWith(
+            scope = scope,
+            repo = repo,
+            cachedSummarySource = StubCachedMediaSummarySource(item = null, detail = cachedDetail),
+        )
+
+        scope.advanceUntilIdle()
+
+        val state = assertIs<DetailsUiState.Content>(holder.state.value)
+        assertEquals("Cached Still Here", state.detail.title)
+        assertEquals(DetailProvenance.CachedDetail, state.provenance)
+        assertEquals(false, state.isRefreshing)
+    }
+
+    @Test
+    fun supersededCachedDetailDoesNotOverwriteANewerLoadIntent() = runTest {
+        // request-ownership.md：详情缓存又多一个提交点，同样必须校验代号。
+        // 装置刻意让第二次详情读未命中（页面留在 Loading），使「代号校验」是唯一挡得住旧代提交的东西——
+        // 否则 commitCachedDetail 里那道「state 不是 Loading 就不提交」会替它挡住、测试变成假绿。
+        val scope = TestScope(StandardTestDispatcher(testScheduler))
+        val repo = MutableMediaRepository(seriesDetail(seasons = emptyList(), episodes = emptyList()))
+        repo.gate = CompletableDeferred()
+        val source = StubCachedMediaSummarySource(
+            item = null,
+            detail = seriesDetail(seasons = listOf(season(1)), episodes = emptyList()).copy(title = "Stale Detail"),
+            secondDetailResult = DomainResult.Failure(DomainError.NotFound("no cached detail")),
+        )
+        val detailGate = CompletableDeferred<Unit>()
+        source.firstDetailCallGate = detailGate
+        val holder = holderWith(scope = scope, repo = repo, cachedSummarySource = source)
+
+        scope.advanceUntilIdle()
+        holder.retry()
+        scope.advanceUntilIdle()
+        // 旧代那次详情缓存读现在才返回——它不得提交。
+        detailGate.complete(Unit)
+        scope.advanceUntilIdle()
+
+        assertIs<DetailsUiState.Loading>(holder.state.value)
+        assertEquals(2, source.detailCalls, "两个意图各读一次详情缓存")
+    }
+
+    // endregion
+
+    // region ADR-0058 选轨字段归选轨轴所有，加载轴不得抹平
+
+    @Test
+    fun detailsArrivalNeitherPushesTheCapsuleBackToPlaceholderNorRenegotiates() = runTest {
+        // 改动前的两个症状同源，故一个用例同时钉住：详情缓存命中让选轨提前发起，若 resolvePlayback
+        // 先于 details() 返回，`projectContent` 会把 tracks/sources/trackPreviewState 抹回默认
+        // ⇒ 胶囊从真值退回三段占位，且 shouldResolveTracks 读到被抹平的 `tracks == null` 后
+        // 白发第二次 PlaybackInfo。
+        val scope = TestScope(StandardTestDispatcher(testScheduler))
+        val detail = seriesDetail(
+            seasons = listOf(season(1)),
+            episodes = listOf(episode("e1", 1, 1, WatchStatus.Unwatched)),
+        )
+        val repo = MutableMediaRepository(detail)
+        val detailsGate = CompletableDeferred<Unit>()
+        repo.gate = detailsGate
+        val playback = FakePlaybackUseCase()
+        val holder = holderWith(
+            scope = scope,
+            repo = repo,
+            cachedSummarySource = StubCachedMediaSummarySource(item = null, detail = detail),
+            playbackUseCase = playback,
+            resolveTargetUseCase = FakeResolvePlaybackTargetUseCase("e1", seriesRef),
+        )
+
+        // details() 仍被闸住，但缓存路径已经把选轨跑完。
+        scope.advanceUntilIdle()
+        val cached = assertIs<DetailsUiState.Content>(holder.state.value)
+        assertEquals(DetailProvenance.CachedDetail, cached.provenance)
+        assertEquals(TrackPreviewState.Ready, cached.trackPreviewState)
+        assertTrue(cached.sources.isNotEmpty())
+        assertEquals(1, playback.resolveCount)
+
+        detailsGate.complete(Unit)
+        scope.advanceUntilIdle()
+
+        val server = assertIs<DetailsUiState.Content>(holder.state.value)
+        assertEquals(DetailProvenance.Server, server.provenance, "详情已换成服务器真值")
+        // ↓ 本用例的全部要点：内容轴换了，选轨轴一动不动。
+        assertEquals(TrackPreviewState.Ready, server.trackPreviewState, "胶囊不得从真值退回占位")
+        assertEquals(cached.tracks, server.tracks)
+        assertEquals(cached.sources, server.sources)
+        assertTrue(server.trackSelectionEnabled, "已协商完就该可点，不得退回只读")
+        assertEquals(1, playback.resolveCount, "同一个播放目标不得重新协商")
+    }
+
+    @Test
+    fun dirtyRereadOnReturnFromPlayerDoesNotRenegotiateTracks() = runTest {
+        // 从播放器返回走 onVisible 携脏重读。它不是冲着胶囊来的手势，选轨结果必须原样保留，
+        // 且不得产生第二次 PlaybackInfo（改动前必然产生：抹平后 tracks == null）。
+        val scope = TestScope(StandardTestDispatcher(testScheduler))
+        val repo = MutableMediaRepository(movieDetail())
+        val changeBus = TestDataChangeBus()
+        val playback = FakePlaybackUseCase()
+        val holder = holderWith(scope, repo, changeBus, playbackUseCase = playback)
+
+        scope.advanceUntilIdle()
+        val before = assertIs<DetailsUiState.Content>(holder.state.value)
+        assertEquals(TrackPreviewState.Ready, before.trackPreviewState)
+        assertEquals(1, playback.resolveCount)
+
+        changeBus.emit(DataChangeEvent.PlaybackProgressChanged(repo.detail.ref))
+        scope.runCurrent()
+        holder.onVisible()
+        scope.advanceUntilIdle()
+
+        val after = assertIs<DetailsUiState.Content>(holder.state.value)
+        assertEquals(TrackPreviewState.Ready, after.trackPreviewState)
+        assertEquals(before.sources, after.sources)
+        assertEquals(1, playback.resolveCount, "携脏重读不得重新协商选轨")
+    }
+
+    @Test
+    fun manualRefreshRenegotiatesButKeepsTheCurrentTracksVisibleMeanwhile() = runTest {
+        // 手动刷新是选项 A：显式重新协商（「刷新」这个手势承诺重读一遍，否则胶囊停在 Unavailable 时
+        // 那个按钮对它毫无作用），但**协商期间保持当前真值可见可点**，拿到新结果再原子替换。
+        val scope = TestScope(StandardTestDispatcher(testScheduler))
+        val repo = MutableMediaRepository(movieDetail())
+        val playback = FakePlaybackUseCase()
+        val holder = holderWith(scope = scope, repo = repo, playbackUseCase = playback)
+
+        scope.advanceUntilIdle()
+        val before = assertIs<DetailsUiState.Content>(holder.state.value)
+        assertEquals(1, playback.resolveCount)
+
+        // 把第二次协商闸住，好观察「协商在途」这一刻页面是什么样。
+        val playbackGate = CompletableDeferred<Unit>()
+        playback.gate = playbackGate
+        holder.forceRefresh()
+        scope.advanceUntilIdle()
+
+        val during = assertIs<DetailsUiState.Content>(holder.state.value)
+        assertEquals(TrackPreviewState.Ready, during.trackPreviewState, "刷新期间胶囊不得倒退")
+        assertEquals(before.sources, during.sources)
+        assertTrue(during.trackSelectionEnabled)
+
+        playbackGate.complete(Unit)
+        scope.advanceUntilIdle()
+
+        assertEquals(2, playback.resolveCount, "手动刷新必须真的重新协商一次")
+        val after = assertIs<DetailsUiState.Content>(holder.state.value)
+        assertEquals(TrackPreviewState.Ready, after.trackPreviewState)
+    }
+
+    @Test
+    fun aChangedPlaybackTargetStillRenegotiatesInsteadOfInheritingAnotherEpisodesTracks() = runTest {
+        // 反向门：继承的前提是目标没变。这里让缓存陈旧（只有 e1）而服务器详情含 e2 且续播目标是 e2
+        // ⇒ 目标 e1→e2，必须清空并重新协商。继承一份属于别的集的轨道比多转一圈严重得多。
+        val scope = TestScope(StandardTestDispatcher(testScheduler))
+        val staleCached = seriesDetail(
+            seasons = listOf(season(1)),
+            episodes = listOf(episode("e1", 1, 1, WatchStatus.Unwatched)),
+        )
+        val fresh = seriesDetail(
+            seasons = listOf(season(1)),
+            episodes = listOf(
+                episode("e1", 1, 1, WatchStatus.Watched),
+                episode("e2", 1, 2, WatchStatus.Unwatched),
+            ),
+        )
+        val repo = MutableMediaRepository(fresh)
+        val detailsGate = CompletableDeferred<Unit>()
+        repo.gate = detailsGate
+        val playback = FakePlaybackUseCase()
+        val holder = holderWith(
+            scope = scope,
+            repo = repo,
+            // 缓存里没有 e2 ⇒ resolveInitialTarget 判定该目标无效，回落到 e1。
+            cachedSummarySource = StubCachedMediaSummarySource(item = null, detail = staleCached),
+            playbackUseCase = playback,
+            resolveTargetUseCase = FakeResolvePlaybackTargetUseCase("e2", seriesRef),
+        )
+
+        scope.advanceUntilIdle()
+        val cached = assertIs<DetailsUiState.Content>(holder.state.value)
+        assertEquals(MediaRef(serverId, MediaId("e1")), cached.playbackTargetRef)
+        assertEquals(1, playback.resolveCount)
+        assertTrue(cached.sources.isNotEmpty(), "e1 的轨道此刻已在状态里，正是不该被继承给 e2 的那份")
+
+        // 把 e2 的协商闸住，好观察「目标刚变、新协商还没回来」这一刻页面是什么样——
+        // 本用例的要点全在这个窗口里。
+        val secondResolve = CompletableDeferred<Unit>()
+        playback.gate = secondResolve
+        detailsGate.complete(Unit)
+        scope.advanceUntilIdle()
+
+        val server = assertIs<DetailsUiState.Content>(holder.state.value)
+        assertEquals(MediaRef(serverId, MediaId("e2")), server.playbackTargetRef, "续播目标已变")
+        // ↓ 目标变了就必须清空。继承一份属于 e1 的轨道，会让胶囊拿别的集的编码/语言/文件大小
+        // 冒充当前目标的属性——那比多转一圈严重得多，且用户无从察觉。
+        assertNull(server.tracks, "目标已变，不得继承 e1 的轨道")
+        assertTrue(server.sources.isEmpty(), "目标已变，不得继承 e1 的版本列表")
+        assertEquals(TrackPreviewState.Loading, server.trackPreviewState, "新目标的协商在途，相位回到加载中")
+        assertEquals(false, server.trackSelectionEnabled, "没有当前目标的真值就不许选")
+
+        secondResolve.complete(Unit)
+        scope.advanceUntilIdle()
+
+        assertEquals(2, playback.resolveCount, "目标变了必须重新协商")
+        assertEquals(MediaRef(serverId, MediaId("e2")), playback.lastResolvedRef)
+        assertEquals(TrackPreviewState.Ready, assertIs<DetailsUiState.Content>(holder.state.value).trackPreviewState)
+    }
+
+    // endregion
+
     private fun holderWith(
         scope: TestScope,
         repo: MutableMediaRepository,
         dataChangeBus: DataChangeBus = TestDataChangeBus(),
         cachedSummarySource: CachedMediaSummarySource? = null,
+        playbackUseCase: FakePlaybackUseCase = FakePlaybackUseCase(),
+        resolveTargetUseCase: FakeResolvePlaybackTargetUseCase =
+            FakeResolvePlaybackTargetUseCase(null, repo.detail.ref),
     ): DetailsStateHolder =
         DetailsStateHolder(
             mediaRepo = repo,
-            playbackUseCase = FakePlaybackUseCase(),
-            resolvePlaybackTargetUseCase = FakeResolvePlaybackTargetUseCase(null, repo.detail.ref),
+            playbackUseCase = playbackUseCase,
+            resolvePlaybackTargetUseCase = resolveTargetUseCase,
             trackSelectionRepository = RecordingTrackSelectionRepository(),
             mediaUserDataUseCase = RecordingMediaUserDataUseCase(),
             dataChangeBus = dataChangeBus,
@@ -755,11 +1071,37 @@ class DetailsStateHolderTest {
     private class StubCachedMediaSummarySource(
         private val item: MediaItem?,
         private val secondResult: DomainResult<MediaItem> = DomainResult.Failure(DomainError.NotFound("no cached row")),
+        /**
+         * 整份详情缓存（ADR-0056）。**缺省 null = 未命中**，故既有的摘要用例照旧走摘要那一级——
+         * 详情缓存命中时会抢先提交并跳过摘要（见 `DetailsStateHolder.load`），若这里缺省命中，
+         * 那些用例考察的路径就被悄悄换掉了。
+         */
+        private val detail: MediaDetail? = null,
+        /** 详情缓存第二次及之后的结果（缺省同为未命中）。与 [secondResult] 对称。 */
+        private val secondDetailResult: DomainResult<MediaDetail> =
+            DomainResult.Failure(DomainError.NotFound("no cached detail")),
     ) : CachedMediaSummarySource {
         /** 只挡住第一次读，用来把旧代的缓存结果推到新意图之后才返回。 */
         var firstCallGate: CompletableDeferred<Unit>? = null
+
+        /** 同 [firstCallGate]，但挡的是详情那一级（ADR-0056 的提交点）。 */
+        var firstDetailCallGate: CompletableDeferred<Unit>? = null
         var calls: Int = 0
             private set
+        var detailCalls: Int = 0
+            private set
+
+        override suspend fun cachedDetail(ref: MediaRef): DomainResult<MediaDetail> {
+            val index = detailCalls++
+            if (index == 0) {
+                // 与 cachedSummary 同理，fake 必须「抗取消」：旧请求要能在新请求之后完成，
+                // 否则被 cancel 的旧加载会在 await 处直接抛停，代号校验的红检就成了假绿。
+                firstDetailCallGate?.let { gate -> withContext(NonCancellable) { gate.await() } }
+                return detail?.let { DomainResult.Success(it) }
+                    ?: DomainResult.Failure(DomainError.NotFound("no cached detail"))
+            }
+            return secondDetailResult
+        }
 
         override suspend fun cachedSummary(ref: MediaRef): DomainResult<MediaItem> {
             val index = calls++
@@ -900,9 +1242,24 @@ class DetailsStateHolderTest {
         var lastResolvedRef: MediaRef? = null
         var resolveCount: Int = 0
 
+        /**
+         * 挡住**下一次**协商，用来控制「details() 与 resolvePlayback() 谁先返回」这场赛跑（ADR-0058）。
+         * 与 [MutableMediaRepository.gate] 配合即可分别构造两种到达顺序。
+         *
+         * 语义是「下一次」而非「第一次」：手动刷新那一例要观察的是**第二次**协商在途时页面什么样，
+         * 只能挡第一次的话那一刻根本构造不出来。消费即清空，后续调用不受影响。
+         */
+        var gate: CompletableDeferred<Unit>? = null
+
         override suspend fun prepare(request: PlaybackPrepareRequest): DomainResult<PreparedPlayback> = error("not needed")
         override suspend fun resolvePlayback(ref: MediaRef): DomainResult<PlayerMedia> {
             lastResolvedRef = ref
+            // 抗取消：旧请求要能在新请求之后完成，否则被 cancel 的那次会在 await 处直接抛停，
+            // 让「不得重复协商」这类断言变成假绿（与 StubCachedMediaSummarySource 同一纪律）。
+            gate?.let { pending ->
+                gate = null
+                withContext(NonCancellable) { pending.await() }
+            }
             resolveCount++
             if (resolveCount <= failuresBeforeSuccess) return DomainResult.Failure(DomainError.ExternalFailure("resolve failed"))
             val tracks = PlayerTracks(

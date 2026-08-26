@@ -2,6 +2,7 @@ package me.paxton.yanamix.domain.repository
 
 import me.paxton.yanamix.domain.error.DomainResult
 import me.paxton.yanamix.domain.id.MediaRef
+import me.paxton.yanamix.domain.media.MediaDetail
 import me.paxton.yanamix.domain.media.MediaItem
 
 /**
@@ -22,4 +23,19 @@ import me.paxton.yanamix.domain.media.MediaItem
  */
 interface CachedMediaSummarySource {
     suspend fun cachedSummary(ref: MediaRef): DomainResult<MediaItem>
+
+    /**
+     * 条目级**完整详情**的本地缓存读（ADR-0056）。与 [cachedSummary] 同为零网络、同按主键直取，
+     * 差别在于它还带着摘要里根本没有的那几块：季 / 集 / 演职人员 / 章节 / 外部链接 /
+     * 外部 id / 入库时间。命中时详情页的下半页能在首帧就画出来，而不是等一次（剧集是三次）网络往返。
+     *
+     * 未命中 / payload 版本不匹 / 反序列化失败 ⇒
+     * [me.paxton.yanamix.domain.error.DomainError.NotFound]，**不回源、不后台刷新**——
+     * 刷新由调用方自己的 [MediaRepository.details] 承担，不需要第二条网络路径。
+     *
+     * 与 [cachedSummary] 的一处关键不同：本缓存的行由 [MediaRepository.details] 自己写入、
+     * 不被任何查询快照引用，故**不参与** ADR-0045 §3 的 reference-safe cleanup——
+     * 它只在“这个条目被打开过”时存在，也只因整库清理 / 退出服务器而消失。
+     */
+    suspend fun cachedDetail(ref: MediaRef): DomainResult<MediaDetail>
 }

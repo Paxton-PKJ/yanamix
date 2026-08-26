@@ -13,6 +13,7 @@ import me.paxton.yanamix.domain.playback.PlaybackHistory
 import me.paxton.yanamix.domain.playback.PlaybackPosition
 import me.paxton.yanamix.domain.playback.PlaybackSessionRef
 import me.paxton.yanamix.domain.playback.WatchStatus
+import me.paxton.yanamix.videoplayer.api.CachedPlaybackSource
 import me.paxton.yanamix.videoplayer.api.PlayerAudioTrack
 import me.paxton.yanamix.videoplayer.api.PlayerMedia
 import me.paxton.yanamix.videoplayer.api.PlayerMediaSource
@@ -22,9 +23,17 @@ import me.paxton.yanamix.videoplayer.api.PlayerVideoTrack
 
 class FakePlaybackUseCase(
     private val onHistoryUpsert: (PlaybackHistory) -> Unit = {},
-) : PlaybackUseCase {
+) : PlaybackUseCase, CachedPlaybackTracksSource {
 
     private val sessions = mutableMapOf<PlaybackSessionId, PlaybackPrepareRequest>()
+
+    /**
+     * fake 环境背后没有 SQL 缓存，故文件固有部分的读永远「本地没有」（ADR-0057）。
+     * 与 [me.paxton.yanamix.data.fake.FakeMediaRepository.cachedSummary] 同理：这不是降级兜底，
+     * 而是真实答复——详情页据此照旧等真协商（在 fake 环境里那也是立刻返回的）。
+     */
+    override suspend fun cachedPlaybackTracks(ref: MediaRef): DomainResult<List<CachedPlaybackSource>> =
+        DomainResult.Failure(DomainError.NotFound("Fake playback use case has no local track cache"))
 
     override suspend fun prepare(request: PlaybackPrepareRequest): DomainResult<PreparedPlayback> {
         val detail = fakeMediaDetail(request.ref)

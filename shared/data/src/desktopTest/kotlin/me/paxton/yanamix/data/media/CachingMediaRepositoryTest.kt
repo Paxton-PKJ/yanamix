@@ -22,6 +22,9 @@ import java.util.concurrent.Executors
 import kotlin.coroutines.CoroutineContext
 import kotlin.coroutines.EmptyCoroutineContext
 import kotlin.time.Duration.Companion.seconds
+import kotlin.time.Instant
+import me.paxton.yanamix.data.cache.CachedMediaDetailPayload
+import me.paxton.yanamix.data.cache.SqlCacheLifecycle
 import me.paxton.yanamix.data.cache.YanamixCache
 import me.paxton.yanamix.data.server.RealServerRepository
 import me.paxton.yanamix.datasource.api.DatasourceAuthRequest
@@ -48,8 +51,14 @@ import me.paxton.yanamix.domain.id.PersonRef
 import me.paxton.yanamix.domain.id.ServerId
 import me.paxton.yanamix.domain.id.UserId
 import me.paxton.yanamix.domain.media.CachePolicy
+import me.paxton.yanamix.domain.media.EpisodeSummary
+import me.paxton.yanamix.domain.media.ExternalIdSource
+import me.paxton.yanamix.domain.media.ExternalLink
 import me.paxton.yanamix.domain.media.Genre
 import me.paxton.yanamix.domain.media.GenreId
+import me.paxton.yanamix.domain.media.MediaChapter
+import me.paxton.yanamix.domain.media.MediaCredit
+import me.paxton.yanamix.domain.media.SeasonSummary
 import me.paxton.yanamix.domain.media.GenreQuery
 import me.paxton.yanamix.domain.media.LibraryQuery
 import me.paxton.yanamix.domain.media.LibrarySummary
@@ -905,6 +914,144 @@ class CachingMediaRepositoryTest {
 
     // endregion
 
+    // region ADR-0056 详情整份入缓存
+
+    @Test
+    fun detailRoundTripsThroughTheCacheWithEveryDetailOnlyBlockIntact() = runTest {
+        // ADR-0056 的全部意义：季 / 集 / 演职人员 / 章节 / 外部链接 / 外部 id / 入库时间这几块
+        // **只有 details 端点才有**，摘要里根本没有。它们能原样回来，详情页下半页才可能首帧就画出来。
+        val datasource = CountingMediaDatasource(detailResult = fullDetail())
+        val fixture = fixture(datasource = datasource, withSession = true)
+        val ref = MediaRef(serverId, MediaId("series-1"))
+
+        assertSuccess(fixture.repository.details(ref))
+        assertEquals(1, datasource.detailsCalls)
+
+        val cached = assertSuccess(fixture.repository.cachedDetail(ref))
+        assertEquals(1, datasource.detailsCalls, "条目级详情读必须零网络")
+        assertEquals("Cached Series", cached.title)
+        assertEquals(MediaType.Series, cached.type)
+        // 详情独有的几块
+        assertEquals(listOf(1), cached.seasons.map { it.seasonNumber })
+        assertEquals(listOf("Episode 1", "Episode 2"), cached.episodes.map { it.title })
+        assertEquals(listOf("Lead Actor"), cached.credits.map { it.name })
+        assertEquals(listOf("Opening"), cached.chapters.map { it.title })
+        assertEquals(listOf("IMDb"), cached.externalLinks.map { it.name })
+        assertEquals(mapOf(ExternalIdSource.IMDB to "tt123"), cached.externalIds)
+        assertEquals(fullDetail().dateCreated, cached.dateCreated)
+        // 用户态与图片
+        assertEquals(true, cached.isFavorite)
+        assertEquals(WatchStatus.InProgress, assertNotNull(cached.watchedState).status)
+        // hero 不二次换图的前提：fullSizeUrl 原样还原（与 ADR-0053 同一理由）
+        assertEquals(
+            "backdrop-full",
+            cached.images.first { it.kind == MediaImageKind.Backdrop }.fullSizeUrl,
+        )
+        // 集自带的嵌套块（每集各自的 watchedState / chapters / externalLinks）也必须回来
+        val firstEpisode = cached.episodes.first()
+        assertEquals(WatchStatus.Watched, assertNotNull(firstEpisode.watchedState).status)
+        assertEquals(listOf("Ep Chapter"), firstEpisode.chapters.map { it.title })
+        assertEquals(true, firstEpisode.isFavorite)
+    }
+
+    @Test
+    fun detailCacheMissIsAnExplicitNotFoundWithZeroNetwork() = runTest {
+        // 没打开过的条目：本地确实没有。必须是显式 NotFound + 零网络，不得顺手回源
+        // （回源是调用方自己 details() 的事，不需要第二条网络路径）。
+        val datasource = CountingMediaDatasource(detailResult = fullDetail())
+        val fixture = fixture(datasource = datasource, withSession = true)
+
+        val error = assertFailure(fixture.repository.cachedDetail(MediaRef(serverId, MediaId("never-opened"))))
+
+        assertIs<DomainError.NotFound>(error)
+        assertEquals(0, datasource.detailsCalls, "未命中不得回源")
+    }
+
+    @Test
+    fun detailPayloadVersionMismatchIsTreatedAsMissRatherThanCorruption() = runTest {
+        // payload_version 不等 ⇒ 旧版本写下的行**本身没错**，只是结构已经不认了。
+        // 按未命中处理（回源重建），而不是判损坏——判损坏会把一次正常的结构演进在日志里说成数据损坏。
+        val datasource = CountingMediaDatasource(detailResult = fullDetail())
+        val fixture = fixture(datasource = datasource, withSession = true)
+        val ref = MediaRef(serverId, MediaId("series-1"))
+        assertSuccess(fixture.repository.details(ref))
+        assertSuccess(fixture.repository.cachedDetail(ref))
+
+        // 只改版本号、**保留原样可解的 payload**，模拟「以后改了 payload 结构」。
+        //
+        // 这里刻意不写 `payload = "{}"`：那种 payload 无论有没有版本闸都会解码失败，于是两条路径都到
+        // NotFound，本例就分辨不出「版本闸生效」还是「解码失败兜住了」——红检实测确认过它会假绿。
+        // 用原样 payload 时，版本闸一旦被删就会解码成功、返回 Hit，本例随即转红。
+        val stored = assertNotNull(
+            fixture.cache.cachedMediaDetailQueries
+                .selectById(serverId.value, userId.value, "series-1")
+                .executeAsOneOrNull(),
+        )
+        fixture.cache.cachedMediaDetailQueries.insertOrReplace(
+            server_id = serverId.value,
+            user_id = userId.value,
+            media_id = "series-1",
+            payload = stored.payload,
+            payload_version = CachedMediaDetailPayload.VERSION + 1,
+            cached_at_epoch_ms = 0L,
+        )
+
+        assertIs<DomainError.NotFound>(assertFailure(fixture.repository.cachedDetail(ref)))
+    }
+
+    @Test
+    fun detailPayloadThatFailsToDecodeIsNotFoundInsteadOfPartialFields() = runTest {
+        // 版本对得上、却解不出来 = 行确实坏了。仍然只能给 NotFound：绝不返回半份详情
+        // （spec §3：不得返回部分成功）。
+        val datasource = CountingMediaDatasource(detailResult = fullDetail())
+        val fixture = fixture(datasource = datasource, withSession = true)
+        val ref = MediaRef(serverId, MediaId("series-1"))
+        assertSuccess(fixture.repository.details(ref))
+
+        fixture.cache.cachedMediaDetailQueries.insertOrReplace(
+            server_id = serverId.value,
+            user_id = userId.value,
+            media_id = "series-1",
+            payload = "{ this is not json",
+            payload_version = CachedMediaDetailPayload.VERSION,
+            cached_at_epoch_ms = 0L,
+        )
+
+        assertIs<DomainError.NotFound>(assertFailure(fixture.repository.cachedDetail(ref)))
+    }
+
+    @Test
+    fun detailsStillHitsTheNetworkEveryTimeBecauseItIsNotAServeFromCacheEndpoint() = runTest {
+        // ADR-0056 只加「写缓存」，**不改** details 的实时语义：它不是 cachedLoad 端点，
+        // 每次调用都回源。缓存只服务下一次进入的首屏，不替这次调用作答。
+        val datasource = CountingMediaDatasource(detailResult = fullDetail())
+        val fixture = fixture(datasource = datasource, withSession = true)
+        val ref = MediaRef(serverId, MediaId("series-1"))
+
+        assertSuccess(fixture.repository.details(ref))
+        assertSuccess(fixture.repository.details(ref))
+        assertSuccess(fixture.repository.details(ref))
+
+        assertEquals(3, datasource.detailsCalls, "details 仍是实时端点，不得被缓存挡掉")
+    }
+
+    @Test
+    fun detailCacheIsScopedPerServerAndClearedWithThatServer() = runTest {
+        // 详情 payload 里含该用户的观看进度与收藏态，故退出服务器必须一并清掉——
+        // 否则换账号登录同一台服务器会读到上一个用户的观看态。
+        val datasource = CountingMediaDatasource(detailResult = fullDetail())
+        val fixture = fixture(datasource = datasource, withSession = true)
+        val ref = MediaRef(serverId, MediaId("series-1"))
+        assertSuccess(fixture.repository.details(ref))
+        assertSuccess(fixture.repository.cachedDetail(ref))
+
+        SqlCacheLifecycle(fixture.cache).invalidateServer(serverId)
+
+        assertIs<DomainError.NotFound>(assertFailure(fixture.repository.cachedDetail(ref)))
+    }
+
+    // endregion
+
     @Test
     fun genreRefreshReplacesMembershipAndImageKinds() = runTest {
         val original = genre(
@@ -1250,6 +1397,94 @@ class CachingMediaRepositoryTest {
         images = images,
     )
 
+    /**
+     * 一份**每个「详情独有」块都非空**的剧集详情（ADR-0056）。
+     *
+     * 刻意填满：本轮的整个价值就在于这些块能否原样存取——季 / 集 / 演职人员 / 章节 / 外部链接 /
+     * 外部 id / 入库时间，加上集自身嵌套的 watchedState / chapters / externalLinks。
+     * 任何一块留空，round-trip 用例就会在那一块上变成假绿。
+     */
+    private fun fullDetail(): MediaDetail = MediaDetail(
+        ref = MediaRef(serverId, MediaId("series-1")),
+        title = "Cached Series",
+        type = MediaType.Series,
+        libraryId = libraryId,
+        overview = "Overview",
+        runtime = 45.seconds,
+        dateCreated = Instant.fromEpochMilliseconds(1_700_000_000_000L),
+        productionYear = 2024,
+        productionEndYear = 2025,
+        contentRating = "TV-14",
+        communityRating = 8.5,
+        genres = listOf("Drama"),
+        externalIds = mapOf(ExternalIdSource.IMDB to "tt123"),
+        externalLinks = listOf(ExternalLink("IMDb", "https://imdb.example/tt123")),
+        images = listOf(
+            MediaImage(url = "backdrop-thumb", fullSizeUrl = "backdrop-full", kind = MediaImageKind.Backdrop),
+            MediaImage(url = "primary-thumb", fullSizeUrl = "primary-full", kind = MediaImageKind.Primary),
+        ),
+        credits = listOf(
+            MediaCredit(
+                name = "Lead Actor",
+                role = "Someone",
+                category = "Actor",
+                image = MediaImage(url = "actor-thumb", fullSizeUrl = "actor-full"),
+                personRef = PersonRef(serverId, PersonId("person-1"), "Lead Actor"),
+            ),
+        ),
+        watchedState = WatchedState(
+            serverId = serverId,
+            userId = userId,
+            mediaId = MediaId("series-1"),
+            status = WatchStatus.InProgress,
+            position = PlaybackPosition(30.seconds, 45.seconds),
+            lastPlayedDate = Instant.fromEpochMilliseconds(1_700_000_500_000L),
+        ),
+        isFavorite = true,
+        seasons = listOf(
+            SeasonSummary(
+                id = MediaId("season-1"),
+                title = "Season 1",
+                seasonNumber = 1,
+                episodeCount = 2,
+                communityRating = 8.0,
+                overview = "Season overview",
+                images = listOf(MediaImage(url = "season-thumb", fullSizeUrl = "season-full")),
+                externalLinks = listOf(ExternalLink("TheMovieDb", "https://tmdb.example/s1")),
+            ),
+        ),
+        episodes = listOf(
+            EpisodeSummary(
+                id = MediaId("episode-1"),
+                title = "Episode 1",
+                seasonNumber = 1,
+                episodeNumber = 1,
+                runtime = 20.seconds,
+                overview = "Ep overview",
+                images = listOf(MediaImage(url = "ep-thumb", fullSizeUrl = "ep-full")),
+                watchedState = WatchedState(
+                    serverId = serverId,
+                    userId = userId,
+                    mediaId = MediaId("episode-1"),
+                    status = WatchStatus.Watched,
+                ),
+                isFavorite = true,
+                dateCreated = Instant.fromEpochMilliseconds(1_699_000_000_000L),
+                externalLinks = listOf(ExternalLink("Trakt", "https://trakt.example/e1")),
+                chapters = listOf(MediaChapter(title = "Ep Chapter", startPosition = 5.seconds)),
+            ),
+            EpisodeSummary(
+                id = MediaId("episode-2"),
+                title = "Episode 2",
+                seasonNumber = 1,
+                episodeNumber = 2,
+            ),
+        ),
+        chapters = listOf(
+            MediaChapter(title = "Opening", startPosition = 0.seconds, imageUrl = "chapter-0"),
+        ),
+    )
+
     private fun genre(
         id: String,
         name: String,
@@ -1352,6 +1587,9 @@ class CachingMediaRepositoryTest {
         var genreItems: List<Genre> = emptyList(),
         var watchHistoryItems: List<MediaItem> = emptyList(),
         var favoriteResults: List<SearchResult> = emptyList(),
+        // 详情缓存（ADR-0056）：非空时 details() 返回它，供「回源一次 → 之后零网络读回」的用例使用。
+        // 为 null 时保持原行为（unsupported），既有用例只数 detailsCalls、不关心返回值。
+        var detailResult: MediaDetail? = null,
     ) : MediaDatasource {
         override val identity = DatasourceIdentity(DatasourceId("test"), DatasourceKind.MediaServer, "Test")
         override val capabilities = DatasourceCapabilities()
@@ -1474,7 +1712,7 @@ class CachingMediaRepositoryTest {
 
         override suspend fun details(session: DatasourceAuthSession, ref: MediaRef): DatasourceResult<MediaDetail> {
             detailsCalls++
-            return unsupported()
+            return detailResult?.let { DatasourceResult.Success(it) } ?: unsupported()
         }
 
         override suspend fun personDetails(session: DatasourceAuthSession, ref: PersonRef): DatasourceResult<PersonDetail> = unsupported()
@@ -1629,5 +1867,9 @@ class CachingMediaRepositoryTest {
     private companion object {
         val serverId = ServerId("server-1")
         val libraryId = LibraryId("library-1")
+
+        // 会话里的用户 id（fixture(withSession = true) 写入的就是这一个）。此前各处内联 UserId("user-1")，
+        // 而 ADR-0056 的用例要按 (server, user, media) 主键直接改缓存行，需要一个具名引用。
+        val userId = UserId("user-1")
     }
 }

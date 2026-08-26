@@ -1,0 +1,47 @@
+-- 媒体详情整份快照（ADR-0056）。
+--
+-- 与 CachedMediaItem 的分工：那张表存**列表摘要**（每行一个条目，列与列表卡片所需字段一一对应），
+-- 由列表查询快照（CachedQueryResult）拥有生命周期；本表存的是 `details` 端点返回的**整份 MediaDetail**，
+-- 含季 / 集 / 演职人员 / 章节 / 外部链接 / 外部 id——这些**只有详情端点才有**，摘要里根本没有。
+--
+-- 为什么用 blob 而不是关系化成四五张表（CachedSeason / CachedEpisode / CachedCredit / CachedChapter…）：
+-- 见 ADR-0056 §2。要点是 MediaDetail 的嵌套结构（集自带 watchedState / chapters / externalLinks）
+-- 关系化后需要四五张表 + 各自的外键与清理规则，而本表的**唯一消费者**是详情页首屏，
+-- 它每次都是「按 media_id 整份取出、整份交给 UI」，从不按季/集/演员做 SQL 查询或聚合。
+-- 既然没有任何按内部字段查询的需求，关系化只会换来 schema 复杂度而不换来任何查询能力。
+--
+-- payload 的编码由 data 层的镜像 DTO 负责（CachedMediaDetailPayload），**不给 domain 类型加
+-- @Serializable**：domain 全树保持零序列化注解（ADR-0056 §2 的明确取舍）。
+CREATE TABLE CachedMediaDetail (
+    server_id TEXT NOT NULL,
+    user_id TEXT NOT NULL,
+    media_id TEXT NOT NULL,
+    -- 整份 MediaDetail 的 JSON 编码（data 层镜像 DTO，见 CachedMediaDetailPayload）。
+    payload TEXT NOT NULL,
+    -- payload 的结构版本。读取时与当前 CachedMediaDetailPayload.VERSION 比较：
+    -- **不等即当作未命中**（不是损坏——旧版本写的行本身没错，只是结构已经不认了），回源重建。
+    -- 这样改 payload 结构时只需递增该常量，无需 ALTER TABLE、无需迁移业务值。
+    payload_version INTEGER NOT NULL,
+    cached_at_epoch_ms INTEGER NOT NULL,
+    PRIMARY KEY (server_id, user_id, media_id)
+);
+
+selectById:
+SELECT * FROM CachedMediaDetail WHERE server_id = ? AND user_id = ? AND media_id = ?;
+
+insertOrReplace:
+INSERT OR REPLACE INTO CachedMediaDetail (
+    server_id, user_id, media_id, payload, payload_version, cached_at_epoch_ms
+) VALUES (?, ?, ?, ?, ?, ?);
+
+deleteById:
+DELETE FROM CachedMediaDetail WHERE server_id = ? AND user_id = ? AND media_id = ?;
+
+deleteByServer:
+DELETE FROM CachedMediaDetail WHERE server_id = ?;
+
+deleteAll:
+DELETE FROM CachedMediaDetail;
+
+countAll:
+SELECT COUNT(*) FROM CachedMediaDetail;

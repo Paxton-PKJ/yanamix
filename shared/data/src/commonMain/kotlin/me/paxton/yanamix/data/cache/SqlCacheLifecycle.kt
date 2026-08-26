@@ -15,6 +15,11 @@ class SqlCacheLifecycle(
             sqlCache.cachedQueryResultQueries.deleteByServer(serverId.value)
             sqlCache.cacheMetadataQueries.deleteByServer(serverId.value)
             sqlCache.itemLibraryAttributionQueries.deleteByServer(serverId.value)
+            // 详情快照（ADR-0056）。**必须在此清**：它不被任何查询快照引用，故不参与 ADR-0045 §3 的
+            // reference-safe cleanup；漏掉这一行，退出服务器后 payload 里的观看进度 / 收藏态会留在磁盘上。
+            sqlCache.cachedMediaDetailQueries.deleteByServer(serverId.value)
+            // 播放信息文件固有部分（ADR-0057）。同为「不被查询快照引用」的表，必须在此显式清。
+            sqlCache.cachedPlaybackTracksQueries.deleteByServer(serverId.value)
         }
     }
 
@@ -27,6 +32,9 @@ class SqlCacheLifecycle(
             sqlCache.cachedQueryResultQueries.deleteAll()
             sqlCache.cacheMetadataQueries.deleteAll()
             sqlCache.itemLibraryAttributionQueries.deleteAll()
+            // 详情快照（ADR-0056）。同 invalidateServer：不参与引用清理，必须在此显式清空。
+            sqlCache.cachedMediaDetailQueries.deleteAll()
+            sqlCache.cachedPlaybackTracksQueries.deleteAll()
         }
     }
 }

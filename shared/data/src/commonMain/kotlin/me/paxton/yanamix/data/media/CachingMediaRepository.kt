@@ -8,13 +8,16 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlin.coroutines.CoroutineContext
+import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.Json
 import me.paxton.yanamix.data.cache.CacheRead
+import me.paxton.yanamix.data.cache.CachedMediaDetailPayload
 import me.paxton.yanamix.data.cache.CacheScope
 import me.paxton.yanamix.data.cache.YanamixCache
 import me.paxton.yanamix.data.cache.currentEpochMs
 import me.paxton.yanamix.data.cache.encodeCachedStringList
 import me.paxton.yanamix.data.cache.toDomain
+import me.paxton.yanamix.data.cache.toPayload
 import me.paxton.yanamix.data.server.RealServerRepository
 import me.paxton.yanamix.data.toDomainError
 import me.paxton.yanamix.datasource.api.DatasourceAuthSession
@@ -298,11 +301,63 @@ class CachingMediaRepository(
         }
     }
 
+    /**
+     * 详情仍是**每次进入都回源**的端点（ADR-0056 沿用 ADR-0041 的实时语义，不设新鲜窗口、不做 SWR）。
+     * 本轮新增的只是「成功后把整份详情写进缓存」这一步，供下次进入时 [cachedDetail] 垫首屏。
+     *
+     * 写失败不影响本次返回：详情已经拿到了，缓存写不进去只是下次少一次首屏加速。
+     * 但**不静默吞掉**——记一条 Warning，否则「缓存一直没生效」将无从排查（AGENTS.md 错误处理原则）。
+     */
     override suspend fun details(ref: MediaRef): DomainResult<MediaDetail> = withStorageErrorMapping {
         val session = readSession(ref.serverId) ?: return@withStorageErrorMapping unauthorized(ref.serverId)
         when (val result = datasource.details(session, ref)) {
-            is DatasourceResult.Success -> DomainResult.Success(result.value)
+            is DatasourceResult.Success -> {
+                writeCachedDetail(CacheScope(ref.serverId, session.user.id), ref, result.value)
+                DomainResult.Success(result.value)
+            }
             is DatasourceResult.Failure -> DomainResult.Failure(result.error.toDomainError())
+        }
+    }
+
+    /**
+     * 条目级完整详情缓存读（ADR-0056）。零网络、按主键直取，与 [cachedSummary] 同构。
+     *
+     * 三种「本地没有可信内容」一律返回 `NotFound`，差别只在日志：
+     * - 行不存在（这个条目没被打开过）
+     * - `payload_version` 与当前 [CachedMediaDetailPayload.VERSION] 不等（结构已经不认了）
+     * - 反序列化失败（行确实坏了）
+     */
+    override suspend fun cachedDetail(ref: MediaRef): DomainResult<MediaDetail> = withStorageErrorMapping {
+        withNewTrace {
+            val scope = readCacheScope(ref.serverId)
+                ?: return@withNewTrace unauthorized<MediaDetail>(ref.serverId)
+            when (val read = readCachedDetail(scope, ref)) {
+                is CacheRead.Hit -> {
+                    logCacheResult(
+                        operation = cachedDetailOperation,
+                        serverId = ref.serverId,
+                        cacheResult = LogContext.CACHE_RESULT_HIT_FRESH,
+                    )
+                    DomainResult.Success(read.value)
+                }
+                is CacheRead.Corrupt -> {
+                    logCacheResult(
+                        operation = cachedDetailOperation,
+                        serverId = ref.serverId,
+                        cacheResult = LogContext.CACHE_RESULT_MISS,
+                        corruptReason = read.reason,
+                    )
+                    cacheOnlyMiss()
+                }
+                CacheRead.Miss -> {
+                    logCacheResult(
+                        operation = cachedDetailOperation,
+                        serverId = ref.serverId,
+                        cacheResult = LogContext.CACHE_RESULT_MISS,
+                    )
+                    cacheOnlyMiss()
+                }
+            }
         }
     }
 
@@ -665,6 +720,62 @@ class CachingMediaRepository(
                 "Cached item $mediaId has an unparseable watched_status or a pre-migration null is_favorite.",
             )
         return CacheRead.Hit(item)
+    }
+
+    /**
+     * 按主键直取整份详情快照（ADR-0056）。
+     *
+     * `payload_version` 不等按 [CacheRead.Miss] 处理而非 [CacheRead.Corrupt]：旧版本写下的行**本身没错**，
+     * 只是结构已经不认了。判损坏会在日志里把一次正常的版本演进说成数据损坏。
+     * 真正的 Corrupt 只留给「版本对得上、却解不出来」——那才是行确实坏了。
+     */
+    private fun readCachedDetail(scope: CacheScope, ref: MediaRef): CacheRead<MediaDetail> {
+        val row = cache.cachedMediaDetailQueries
+            .selectById(scope.serverId.value, scope.userId.value, ref.mediaId.value)
+            .executeAsOneOrNull()
+            ?: return CacheRead.Miss
+        if (row.payload_version != CachedMediaDetailPayload.VERSION) return CacheRead.Miss
+        val payload = try {
+            json.decodeFromString<CachedMediaDetailPayload>(row.payload)
+        } catch (error: SerializationException) {
+            return CacheRead.Corrupt("Cached detail ${ref.mediaId.value} payload failed to decode: ${error.message}")
+        } catch (error: IllegalArgumentException) {
+            return CacheRead.Corrupt("Cached detail ${ref.mediaId.value} payload is not valid: ${error.message}")
+        }
+        // null = payload 里有不认识的枚举名（删过/改过名的成员）。整份作废回源，不猜默认值——
+        // 猜 MediaType.Unknown 会让季/集栏不渲染，猜 WatchStatus.Unwatched 会让「已看」按钮显示错值。
+        val detail = payload.toDomain(scope, ref.mediaId)
+            ?: return CacheRead.Corrupt(
+                "Cached detail ${ref.mediaId.value} carries an enum name this build no longer knows.",
+            )
+        return CacheRead.Hit(detail)
+    }
+
+    /**
+     * 写入整份详情快照（ADR-0056）。失败记 Warning 但不改变 [details] 的返回：详情已经拿到了。
+     * 不静默吞异常——否则「缓存从来没生效」无从排查。
+     */
+    private suspend fun writeCachedDetail(scope: CacheScope, ref: MediaRef, detail: MediaDetail) {
+        try {
+            val payload = json.encodeToString(detail.toPayload())
+            cache.cachedMediaDetailQueries.insertOrReplace(
+                server_id = scope.serverId.value,
+                user_id = scope.userId.value,
+                media_id = ref.mediaId.value,
+                payload = payload,
+                payload_version = CachedMediaDetailPayload.VERSION,
+                cached_at_epoch_ms = clock(),
+            )
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: Throwable) {
+            logger?.log(
+                LogLevel.Warning,
+                tag = cacheLogTag,
+                message = "详情缓存写入失败，本次详情不受影响、下次进入不会有首屏加速: ${error.message}",
+                context = LogContext(domain = LogDomain.Library, operation = cachedDetailOperation),
+            )
+        }
     }
 
     private fun readCachedGenres(scope: CacheScope, query: GenreQuery, cacheKey: String): CacheRead<List<Genre>> {
@@ -1082,6 +1193,10 @@ class CachingMediaRepository(
         // 条目级摘要读的操作名（ADR-0053）。与列表端点的操作名并列出现在日志查看器里，
         // 使「详情页首屏用的是本地缓存」这件事可直接读出来。
         const val cachedSummaryOperation = "读取条目摘要缓存"
+
+        // 条目级完整详情读的操作名（ADR-0056）。与摘要读分开命名，使日志能区分「垫了摘要」
+        // 与「整份详情都来自本地」——两者的首屏完整度差着季 / 集 / 演职人员几栏。
+        const val cachedDetailOperation = "读取条目详情缓存"
 
         val json = Json {
             ignoreUnknownKeys = true

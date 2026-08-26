@@ -1,0 +1,43 @@
+-- 播放信息里**文件固有**的那部分（ADR-0057）。
+--
+-- 只存文件本身的属性：容器 / 路径 / 大小 / 逐轨元数据（codec、语言、声道、分辨率、HDR、帧率…）。
+-- 这些来自 Emby `MediaSources[].MediaStreams`，不随会话变化，故可缓存。
+--
+-- **刻意不存**的三类，全都不是文件属性：
+-- 1. `uri` / `TranscodingUrl` / `DirectStreamUrl`——含 api_key 与 PlaySessionId，是**凭据**。
+--    落盘等于把凭据写进磁盘；且它们随会话失效，存了也只能是一份过期的谎。
+-- 2. `RequiredHttpHeaders`——同上，含鉴权头。
+-- 3. `delivery`（直放 / 转码）与 `SupportsDirectPlay` / `TranscodingReasons`——这三项是
+--    **本机 DeviceProfile 与服务器协商的结果**，不是文件属性。缓存它们就得把 profile 指纹编进键，
+--    而 profile 随播放器构建变化。故本表不存，读回时 delivery 为 null（= 未知，诚实值），
+--    等本次 `resolvePlayback` 的真值到达后就地补上。见 ADR-0057 决策 1。
+--
+-- 因此本表**没有** profile 指纹列：存的全是与 profile 无关的东西。这正是选项 1 的全部意义。
+CREATE TABLE CachedPlaybackTracks (
+    server_id TEXT NOT NULL,
+    user_id TEXT NOT NULL,
+    media_id TEXT NOT NULL,
+    -- 文件固有部分的 JSON 编码（见 CachedPlaybackTracksPayload）。
+    payload TEXT NOT NULL,
+    -- 结构版本；不等即按未命中处理（与 CachedMediaDetail.payload_version 同一纪律）。
+    payload_version INTEGER NOT NULL,
+    cached_at_epoch_ms INTEGER NOT NULL,
+    PRIMARY KEY (server_id, user_id, media_id)
+);
+
+selectById:
+SELECT * FROM CachedPlaybackTracks WHERE server_id = ? AND user_id = ? AND media_id = ?;
+
+insertOrReplace:
+INSERT OR REPLACE INTO CachedPlaybackTracks (
+    server_id, user_id, media_id, payload, payload_version, cached_at_epoch_ms
+) VALUES (?, ?, ?, ?, ?, ?);
+
+deleteByServer:
+DELETE FROM CachedPlaybackTracks WHERE server_id = ?;
+
+deleteAll:
+DELETE FROM CachedPlaybackTracks;
+
+countAll:
+SELECT COUNT(*) FROM CachedPlaybackTracks;

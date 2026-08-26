@@ -15,6 +15,7 @@ import me.paxton.yanamix.data.aggregation.ServerPartitionUpdate
 import me.paxton.yanamix.data.aggregation.EvaluateCrossServerEpisodeCopiesUseCase
 import me.paxton.yanamix.data.aggregation.FindSameMediaAcrossServersUseCase
 import me.paxton.yanamix.data.media.MediaUserDataUseCase
+import me.paxton.yanamix.data.playback.CachedPlaybackTracksSource
 import me.paxton.yanamix.data.playback.PlaybackUseCase
 import me.paxton.yanamix.data.playback.ResolvePlaybackTargetUseCase
 import me.paxton.yanamix.domain.error.DomainResult
@@ -56,6 +57,13 @@ class DetailsStateHolder(
      * 这是真实情况，不是降级兜底。
      */
     private val cachedMediaSummarySource: CachedMediaSummarySource? = null,
+    /**
+     * 播放信息文件固有部分的本地缓存读（ADR-0057）。非空且命中时，选轨胶囊与媒体信息栏在首帧就有内容，
+     * 比真协商（`resolvePlayback`，一次网络往返）早整整一拍。
+     *
+     * null = 本环境没有该缓存（fake / 未注入的测试），行为与本轮改动前完全一致：胶囊照旧先转圈。
+     */
+    private val cachedPlaybackTracksSource: CachedPlaybackTracksSource? = null,
     // 聚合模式相关（ADR-0042 surface 4）。初值由 aggregationEnabled 提供；真实 app 额外传入
     // aggregationEnabledState，使存活在 Settings 标签栈下方的详情条目也能实时响应总开关。
     private val aggregationEnabled: Boolean = false,
@@ -80,6 +88,17 @@ class DetailsStateHolder(
     private var crossServerEpisodeEvaluationJob: Job? = null
     private var crossServerMatchesJob: Job? = null
     private var crossServerMatchesGeneration: Long = 0L
+
+    /**
+     * 本次页面访问内用户是否已显式要求过跨服查找（ADR-0055）。
+     *
+     * 存在的唯一理由是**手动刷新不该丢掉用户已经要过的结果**：`load()` 会整份重建 `Content`，
+     * 若不记这一位，一次 `forceRefresh()` / 携脏重读就会把已经查出来的卡片区打回 [CrossServerMatchState.Idle]，
+     * 逼用户再点一次。置位后 `load()` 会连同详情一起重新查找，与改动前的刷新语义一致。
+     *
+     * 聚合总开关关掉时清零：关掉再打开属于新的一轮，不应凭上一轮的点击自动扇出。
+     */
+    private var crossServerLookupRequested: Boolean = false
     private val crossServerPartitionRetryJobs = mutableMapOf<String, Job>()
     private var crossServerPartitionRetrySequence = 0L
     private val crossServerPartitionRetryTokens = mutableMapOf<String, Long>()
@@ -108,10 +127,19 @@ class DetailsStateHolder(
         observeDataChanges()
     }
 
-    private fun startLoad(preserveOnError: DetailsUiState.Content? = null) {
+    /**
+     * @param renegotiateTracks 本次加载是否**显式要求**重新协商选轨（ADR-0058 §3）。只有手动刷新为 true：
+     *   「刷新」这个手势承诺重读一遍，若胶囊停在 `Unavailable` 而刷新对它毫无作用，那个按钮就是骗人的。
+     *   其余三个加载意图（init / retry / onVisible 携脏重读）为 false——它们不是冲着胶囊来的，
+     *   选轨结果按 [projectContent] 的所有权规则原样继承。
+     */
+    private fun startLoad(
+        preserveOnError: DetailsUiState.Content? = null,
+        renegotiateTracks: Boolean = false,
+    ) {
         val generation = ++loadGeneration
         loadJob?.cancel()
-        loadJob = scope.launch { load(generation, preserveOnError) }
+        loadJob = scope.launch { load(generation, preserveOnError, renegotiateTracks) }
     }
 
     /**
@@ -231,14 +259,49 @@ class DetailsStateHolder(
                 crossServerMatchesGeneration++
                 _state.value = current.copy(crossServer = CrossServerMatchState.Hidden)
             } else {
-                _state.value = current.copy(crossServer = CrossServerMatchState.Loading)
-                resolveCrossServerMatches()
+                // 总开关重新打开：回到 Idle 等用户点按钮（ADR-0055），除非本次访问已经要过一次查找——
+                // 那种情况下直接续上，不让用户为同一份结果点第二次。
+                _state.value = current.copy(crossServer = initialCrossServerState())
+                if (crossServerLookupRequested) resolveCrossServerMatches()
             }
         }
     }
 
     fun retry() {
         startLoad()
+    }
+
+    /**
+     * 提交一份新 `Content` 时卡片区的初始状态（ADR-0055）。
+     *
+     * 聚合关 ⇒ [CrossServerMatchState.Hidden]（整栏不渲染，唯一隐藏入口，不变）。
+     * 聚合开但用户本次访问还没要过 ⇒ [CrossServerMatchState.Idle]，渲染查找按钮、**不发任何请求**。
+     * 已经要过（[crossServerLookupRequested]）⇒ [CrossServerMatchState.Loading]，由调用方紧接着发起查找，
+     * 使手动刷新不丢结果。
+     */
+    private fun initialCrossServerState(): CrossServerMatchState = when {
+        !aggregationActive -> CrossServerMatchState.Hidden
+        crossServerLookupRequested -> CrossServerMatchState.Loading
+        else -> CrossServerMatchState.Idle
+    }
+
+    /**
+     * 用户点击「在其他服务器上查找」（ADR-0055）。这是卡片区扇出的**唯一**自动触发替代入口：
+     * 一次点击要 `externalIds` + 每台参与聚合服务器各一次搜索，改为显式触发后进详情页不再为它等待。
+     *
+     * 幂等：已在查找中（[CrossServerMatchState.Loading]）或已有结果（[CrossServerMatchState.Ready]）时
+     * 直接返回，避免连点重复扇出。[CrossServerMatchState.Error] 允许再点一次即重试。
+     */
+    fun findSameMediaAcrossServers() {
+        val current = _state.value as? DetailsUiState.Content ?: return
+        if (!aggregationActive) return
+        when (current.crossServer) {
+            CrossServerMatchState.Idle, is CrossServerMatchState.Error -> Unit
+            CrossServerMatchState.Hidden, CrossServerMatchState.Loading, is CrossServerMatchState.Ready -> return
+        }
+        crossServerLookupRequested = true
+        _state.value = current.copy(crossServer = CrossServerMatchState.Loading)
+        resolveCrossServerMatches()
     }
 
     fun retryCrossServerPartition(server: me.paxton.yanamix.domain.server.ServerProfile) {
@@ -275,15 +338,20 @@ class DetailsStateHolder(
      * Content 态下先置 [DetailsUiState.Content.isRefreshing]，重读期间保留当前内容不闪 Loading；
      * 失败保留旧内容仅清 isRefreshing（沿用 ADR-0041 §4.5，不覆盖 Error、不伪造成功）。
      * 非 Content 态（Loading/Error）退化为整页 [load]。
+     *
+     * 选轨也一并重新协商（`renegotiateTracks = true`，ADR-0058 §3）：这是四个加载意图里唯一显式要求
+     * 「重读一遍」的手势。不接这一位的话，胶囊停在 `Unavailable` 时刷新按钮对它毫无作用——而那一栏
+     * 恰恰是用户最想靠刷新救回来的东西。重协商期间**不清空**当前真值：`preserveOnError` 与
+     * [projectContent] 的继承规则共同保证胶囊保持可见可点，拿到新结果后由 [applyResolvedTracks] 原子替换。
      */
     fun forceRefresh() {
         val current = _state.value
         if (current is DetailsUiState.Content) {
             if (current.isRefreshing) return
             _state.value = current.copy(isRefreshing = true)
-            startLoad(preserveOnError = current)
+            startLoad(preserveOnError = current, renegotiateTracks = true)
         } else {
-            startLoad()
+            startLoad(renegotiateTracks = true)
         }
     }
 
@@ -460,24 +528,36 @@ class DetailsStateHolder(
      * @param preserveOnError 手动刷新（forceRefresh）/ 携脏重读传入当前 Content：重读失败时保留旧内容
      *   仅清 isRefreshing（ADR-0041 §4.5），而非覆盖为整页 Error。为 null（首次加载 / retry）时失败即 Error。
      */
-    private suspend fun load(generation: Long, preserveOnError: DetailsUiState.Content? = null) {
+    private suspend fun load(
+        generation: Long,
+        preserveOnError: DetailsUiState.Content? = null,
+        renegotiateTracks: Boolean = false,
+    ) {
         fun isCurrent(): Boolean = generation == loadGeneration
 
         if (preserveOnError == null) {
             _state.value = DetailsUiState.Loading
-            // cache-first 首屏（ADR-0053）：先零网络读本地条目摘要，命中就立刻画出 hero / 元信息 /
-            // 流派 / 收藏与已看按钮，用户不再对着转圈等一次网络往返。未命中就照旧停在 Loading，
-            // 不伪造内容。仅首次加载走这一步——preserveOnError 非空时页面已有内容，摘要只会让它退化。
-            commitCachedSummary(generation)
+            // cache-first 首屏，两级：
+            // 1. 整份详情缓存（ADR-0056）——命中则**整页**（含季 / 集 rail / 演职人员 / 章节 /
+            //    外部链接）首帧即可见，这是「第二次及以后进入」的正常路径。
+            // 2. 条目摘要缓存（ADR-0053）——只有上半页。详情缓存未命中时的退路：条目摘要来自列表快照，
+            //    所以「刚在列表里点进来但从没打开过这一条」也能垫出 hero + 元信息。
+            // 两级都未命中就照旧停在 Loading，不伪造内容。
+            // 顺序不能反：详情是摘要的严格超集，先画摘要再画详情等于白渲染一帧、且让下半页多闪一次。
+            if (!commitCachedDetail(generation)) {
+                commitCachedSummary(generation)
+            }
         }
         val rawDetail = when (val result = mediaRepo.details(ref)) {
             is DomainResult.Success -> result.value
             is DomainResult.Failure -> {
                 if (!isCurrent()) return
-                // 摘要态也算「已有内容」：回源失败时保留它、只是没有下半页，比把已经画出来的
-                // hero 换成整页错误更接近事实（错误经 retry 重来）。
+                // 缓存态（摘要或整份详情）都算「已有内容」：回源失败时保留它，比把已经画出来的
+                // 页面换成整页错误更接近事实（错误经 retry 重来）。
+                // **必须同时放行 CachedDetail**（ADR-0056）：它比摘要完整，若只认 CachedSummary，
+                // 断网时反而是「整页缓存」被丢掉、「半页缓存」被留下，越好的缓存越吃亏。
                 val fallback = preserveOnError ?: (_state.value as? DetailsUiState.Content)
-                    ?.takeIf { it.provenance == DetailProvenance.CachedSummary }
+                    ?.takeIf { it.provenance.isFromCache }
                 _state.value = fallback?.copy(isRefreshing = false)
                     ?: DetailsUiState.Error(result.error.message)
                 return
@@ -489,15 +569,50 @@ class DetailsStateHolder(
         val detail = rawDetail.withResolvedLibraryId()
         if (!isCurrent()) return
 
+        // 选轨轴的七个字段由 [projectContent] 从当前 Content 继承（ADR-0058）：详情刷新不得把
+        // 胶囊已经算出来的真值抹回占位。目标真的变了才由它清空。
+        val previous = _state.value as? DetailsUiState.Content
+        val content = projectContent(detail, DetailProvenance.Server, inheritTracksFrom = previous)
+        _state.value = content
+
+        // 选轨：目标未变且已在解析 / 已解析完时不重来。详情缓存命中的路径（ADR-0056）已经用同一个
+        // 目标发起过一次，若此处无条件重启，那次会被 cancel 掉、白等一轮——而它本是该路径的收益之一。
+        // 判据必须读**继承后**的 content 而非抹平后的 state（ADR-0058）：读抹平后的值会让
+        // `tracks == null` 恒成立，这道门只剩「job 还活着」一条实际有效，于是 resolvePlayback 先返回时
+        // 白发第二次请求。
+        if (renegotiateTracks || shouldResolveTracks(content)) resolveTracksFor(content.playbackTargetRef)
+        if (crossServerLookupRequested && aggregationActive) resolveCrossServerMatches()
+    }
+
+    /**
+     * 把一份完整 [MediaDetail] 投影成 `Content`。[load] 与 [commitCachedDetail] 共用，
+     * 保证「缓存画出来的页」与「服务器画出来的页」逐字段同构——两处各写一遍必然渐渐走偏。
+     *
+     * @param inheritTracksFrom 非 null 时，从这份 `Content` 继承**选轨轴**的七个字段（ADR-0058）。
+     *   选轨轴（[resolveTracksFor] / [commitCachedTracks] / [applyResolvedTracks]）是与加载轴并行的
+     *   独立生命周期，那七个字段归它所有。加载轴每次提交都从默认值重建，等于把选轨已经算出来的结果
+     *   抹平一次——即使详情内容逐字节相同，胶囊也会从真值退回三段占位。
+     *
+     *   继承的前提是**播放目标没变**：`playbackTargetRef` 一致才谈得上「同一次协商的结果仍然有效」。
+     *   目标变了（切季切集、缓存陈旧导致续播集不同、变成 null）则照旧清空并由调用方重新解析——
+     *   继承一份属于别的集的轨道，比多转一圈严重得多。
+     */
+    private fun projectContent(
+        detail: MediaDetail,
+        provenance: DetailProvenance,
+        inheritTracksFrom: DetailsUiState.Content? = null,
+    ): DetailsUiState.Content {
         val initialTarget = resolveInitialTarget(detail)
         val selectedSeason = initialTarget.playbackTargetRef?.let { detail.seasonNumberOf(it) }
             ?: detail.defaultSeasonNumber()
         val episodes = detail.episodesForSeason(selectedSeason)
-        val targetRef = initialTarget.playbackTargetRef ?: episodes.firstPlayableEpisode()?.let { MediaRef(ref.serverId, it.id) }
+        val targetRef = initialTarget.playbackTargetRef
+            ?: episodes.firstPlayableEpisode()?.let { MediaRef(ref.serverId, it.id) }
         val overview = initialTarget.selectedEpisodeRef?.let { detail.overviewForEpisode(it) }
             ?: detail.overviewForSeason(selectedSeason)
-
-        _state.value = DetailsUiState.Content(
+        // 只有目标一致才继承。null 目标不参与：那种情况下选轨轴本就无事可做（Idle）。
+        val inherited = inheritTracksFrom?.takeIf { targetRef != null && it.playbackTargetRef == targetRef }
+        return DetailsUiState.Content(
             detail = detail,
             selectedSeasonNumber = selectedSeason,
             seasonEpisodes = episodes,
@@ -505,13 +620,67 @@ class DetailsStateHolder(
             playbackTargetRef = targetRef,
             selectedEpisodeRef = initialTarget.selectedEpisodeRef,
             playbackButton = detail.playbackButtonState(targetRef),
-            trackPreviewState = if (targetRef == null) TrackPreviewState.Idle else TrackPreviewState.Loading,
-            // 聚合模式关闭时卡片块整体不渲染（Hidden）；开启则先置 Loading，随后异步填充匹配结果。
-            crossServer = if (aggregationActive) CrossServerMatchState.Loading else CrossServerMatchState.Hidden,
+            // ↓ 选轨轴的七个字段。inherited 为 null 时全部落回默认（= 本次要重新解析）。
+            tracks = inherited?.tracks,
+            sources = inherited?.sources ?: emptyList(),
+            cachedSources = inherited?.cachedSources ?: emptyList(),
+            selectedTracks = inherited?.selectedTracks ?: UserTrackSelection(),
+            persistedTrackSelection = inherited?.persistedTrackSelection,
+            tracksError = inherited?.tracksError,
+            // 继承相位而不是一律置 Loading：已经 Ready 就保持 Ready（胶囊不倒退），
+            // 已经 Unavailable 也保持 Unavailable（一次详情刷新不该把真实失败洗成「还在努力」）。
+            trackPreviewState = inherited?.trackPreviewState
+                ?: if (targetRef == null) TrackPreviewState.Idle else TrackPreviewState.Loading,
+            // 卡片区不再随进页面自动扇出（ADR-0055）：聚合关 ⇒ Hidden；聚合开且本次访问还没点过查找
+            // ⇒ Idle（渲染按钮、零请求）；已点过 ⇒ Loading 并由调用方重新发起，使手动刷新不丢已有结果。
+            crossServer = initialCrossServerState(),
+            provenance = provenance,
         )
+    }
 
-        resolveTracksFor(targetRef)
-        if (aggregationActive) resolveCrossServerMatches()
+    /**
+     * 该不该为 [content] 的播放目标发起选轨。已经在为**同一个**目标解析（或已解析出结果）时答 false。
+     *
+     * 这道门只为详情缓存路径而存在（ADR-0056）：那条路径在首屏就用缓存里的集列表定下了播放目标并发起
+     * 选轨，随后真详情到达时若无条件重启，[resolveTracksFor] 会 cancel 掉那次在途请求，
+     * 于是「选轨提前一个往返」这个收益被自己抹掉。目标变了（例如缓存陈旧、续播集已经不同）则照常重来。
+     *
+     * **参数取即将提交的 [content] 而不是读 `_state`**（ADR-0058）：调用点在加载轴提交之后，
+     * 若在这里读 `_state`，读到的是那次提交的结果。改动前 `projectContent` 会把 `tracks` 抹成 null，
+     * 于是最后一行恒真、整道门只剩「job 还活着」一条实际有效——`resolvePlayback` 先于 `details()`
+     * 返回时白发第二次请求。现在 `content` 已继承选轨字段，判据回到它本该表达的意思。
+     */
+    private fun shouldResolveTracks(content: DetailsUiState.Content): Boolean {
+        val targetRef = content.playbackTargetRef ?: return true
+        if (activeTargetRef.value != targetRef) return true
+        if (resolveTracksJob?.isActive == true) return false
+        return content.tracks == null
+    }
+
+    /**
+     * 用整份详情缓存提交首屏（ADR-0056）。返回 true = 已提交，调用方据此跳过摘要那一级。
+     *
+     * 与 [commitCachedSummary] 的差别不只是字段多：这里拿到的是**完整**详情，所以
+     * 季 / 集 rail / 演职人员 / 章节 / 外部链接首帧即可见，且播放目标此刻就能定下来
+     * （摘要没有集列表，剧集的续播目标只能等真详情）。因此这里**会**发起选轨——它比
+     * `details()` 早整整一个往返（剧集是三个串行请求），选轨胶囊与媒体信息栏随之提前就位。
+     *
+     * 跨服判同仍不在此发起：自 ADR-0055 起它只由用户点击触发。
+     */
+    private suspend fun commitCachedDetail(generation: Long): Boolean {
+        val source = cachedMediaSummarySource ?: return false
+        val detail = when (val result = source.cachedDetail(ref)) {
+            is DomainResult.Success -> result.value
+            // 未命中 / payload 版本不认 / 解不出来 = 本地没有可信内容，不是要暴露的错误：真详情马上就来。
+            is DomainResult.Failure -> return false
+        }
+        if (generation != loadGeneration) return false
+        // 只在页面还是 Loading 时提交。真详情已经抢先到达（缓存读慢于网络）时不得倒退。
+        if (_state.value !is DetailsUiState.Loading) return false
+        val content = projectContent(detail, DetailProvenance.CachedDetail)
+        _state.value = content
+        resolveTracksFor(content.playbackTargetRef)
+        return true
     }
 
     /**
@@ -521,7 +690,9 @@ class DetailsStateHolder(
      * 这里**不启动**任何下游异步任务（选轨、跨服判同）：
      * - 选轨要的 `playbackUseCase.resolvePlayback` 是网络请求，等真详情到达后由既有逻辑统一发起；
      *   摘要态只把选轨器置 Loading，使胶囊从首帧就在原位显示加载相位、不做「凭空出现」的弹入。
-     * - 跨服判同要 `externalIds`，摘要没有 ⇒ 提前跑只会得出更差的匹配。置 Loading 等真详情。
+     * - 跨服判同自 ADR-0055 起只由用户点击触发，摘要态照 [initialCrossServerState] 落 `Idle`。
+     *   摘要没有 `externalIds`，所以即便用户在摘要态就点了按钮，也得等真详情——那一步由
+     *   [findSameMediaAcrossServers] 记下 [crossServerLookupRequested]、由 [load] 在真详情到达后接上。
      */
     private suspend fun commitCachedSummary(generation: Long) {
         val source = cachedMediaSummarySource ?: return
@@ -543,7 +714,7 @@ class DetailsStateHolder(
             },
             playbackButton = detail.summaryPlaybackButtonState(),
             trackPreviewState = TrackPreviewState.Loading,
-            crossServer = if (aggregationActive) CrossServerMatchState.Loading else CrossServerMatchState.Hidden,
+            crossServer = initialCrossServerState(),
             provenance = DetailProvenance.CachedSummary,
         )
     }
@@ -799,6 +970,10 @@ class DetailsStateHolder(
         resolveTracksJob?.cancel()
         if (targetRef == null) return
         resolveTracksJob = scope.launch {
+            // 先零网络读文件固有部分（ADR-0057）：命中即让选轨胶囊与媒体信息栏首帧有内容，
+            // 比下面那次 resolvePlayback 早整整一个网络往返。缓存态只可看不可选
+            // （见 DetailsUiState.Content.trackSelectionEnabled）。
+            commitCachedTracks(targetRef)
             var failureCount = 0
             while (true) {
                 val persistedSelection = when (val result = trackSelectionRepository.get(targetRef)) {
@@ -854,6 +1029,31 @@ class DetailsStateHolder(
         }
     }
 
+    /**
+     * 用本地缓存的文件固有信息垫上选轨胶囊与媒体信息栏（ADR-0057）。零网络。
+     *
+     * 提交的是 [DetailsUiState.Content.cachedSources]（**不是** `sources`）：缓存里没有 `uri`、
+     * 没有 delivery，混进 `sources` 会让跨服务器质量评估拿不存在的 delivery 去比较。
+     *
+     * `trackPreviewState` 仍留在 `Loading`：胶囊此刻显示的是真实标签但**不可点**，
+     * 因为一次选择会写 `preferredSourceId` 并影响真实播放，而缓存里的 source id 可能已经不在服务器上。
+     * 待 [applyResolvedTracks] 用真协商结果替换后才可交互。
+     */
+    private suspend fun commitCachedTracks(targetRef: MediaRef) {
+        val source = cachedPlaybackTracksSource ?: return
+        val cached = when (val result = source.cachedPlaybackTracks(targetRef)) {
+            is DomainResult.Success -> result.value
+            // 未命中 = 本地确实没有，照旧等真协商。不是需要暴露的错误。
+            is DomainResult.Failure -> return
+        }
+        if (cached.isEmpty()) return
+        val current = _state.value as? DetailsUiState.Content ?: return
+        // 目标已经变了（用户在缓存读期间切了集/季），或真协商已经抢先到达，都不得倒退。
+        if (current.playbackTargetRef != targetRef) return
+        if (current.sources.isNotEmpty()) return
+        _state.value = current.copy(cachedSources = cached)
+    }
+
     private fun applyResolvedTracks(targetRef: MediaRef, media: PlayerMedia) {
         val current = _state.value as? DetailsUiState.Content ?: return
         if (current.playbackTargetRef != targetRef) return
@@ -861,6 +1061,9 @@ class DetailsStateHolder(
         _state.value = current.copy(
             tracks = media.tracks,
             sources = media.sources,
+            // 真协商已到达，缓存态清空：留着它只会让 displaySources 的回退分支变成死代码，
+            // 也让「现在显示的是缓存还是真值」这件事变得不可判断。
+            cachedSources = emptyList(),
             tracksError = null,
             trackPreviewState = TrackPreviewState.Ready,
             selectedTracks = UserTrackSelection(
