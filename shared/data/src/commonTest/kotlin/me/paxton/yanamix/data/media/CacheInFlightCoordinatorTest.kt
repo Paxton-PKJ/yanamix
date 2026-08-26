@@ -12,7 +12,8 @@ import kotlinx.coroutines.test.runTest
 class CacheInFlightCoordinatorTest {
     @Test
     fun concurrentMissesShareOneProducer() = runTest {
-        val coordinator = CacheInFlightCoordinator()
+        val events = mutableListOf<CacheCoordinationEvent>()
+        val coordinator = CacheInFlightCoordinator(events::add)
         val gate = CompletableDeferred<Unit>()
         var calls = 0
         val identity = CacheIdentity("server", "user", "browse", "browse:v1")
@@ -47,11 +48,14 @@ class CacheInFlightCoordinatorTest {
         assertEquals("value", first.await())
         assertEquals("value", second.await())
         assertEquals(1, calls)
+        assertEquals(listOf("producer", "joined"), events.map { it.coordination })
+        assertEquals(1, events.map { it.generation }.distinct().size)
     }
 
     @Test
     fun forceRefreshSupersedesAnOlderProducerAndOldResultCannotWin() = runTest {
-        val coordinator = CacheInFlightCoordinator()
+        val events = mutableListOf<CacheCoordinationEvent>()
+        val coordinator = CacheInFlightCoordinator(events::add)
         val oldGate = CompletableDeferred<Unit>()
         val newGate = CompletableDeferred<Unit>()
         val identity = CacheIdentity("server", "user", "browse", "browse:v1")
@@ -94,6 +98,8 @@ class CacheInFlightCoordinatorTest {
         oldGate.complete(Unit)
         assertEquals("old", old.await())
         assertEquals(listOf("new"), commits)
+        assertTrue(events.any { it.coordination == "superseded" })
+        assertTrue(events.any { it.coordination == "commit_rejected" && it.rejection == "generation_changed" })
     }
 
     @Test

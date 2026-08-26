@@ -24,6 +24,7 @@ import me.paxton.yanamix.data.icon.RealIconPackRepository
 import me.paxton.yanamix.data.image.ServerTokenResolver
 import me.paxton.yanamix.data.media.CachingMediaRepository
 import me.paxton.yanamix.data.media.CacheInFlightCoordinator
+import me.paxton.yanamix.data.media.stableLogId
 import me.paxton.yanamix.data.media.FakeMediaUserDataUseCase
 import me.paxton.yanamix.data.media.MediaUserDataUseCase
 import me.paxton.yanamix.data.media.RealDataChangeBus
@@ -155,7 +156,30 @@ val dataRealServerModule = module {
         YanamixCache(driver)
     }
     single { SqlCacheLifecycle(get<YanamixCache>()) }
-    single { CacheInFlightCoordinator() }
+    single {
+        val logger = getOrNull<me.paxton.yanamix.platform.api.logging.AppLogger>()
+        CacheInFlightCoordinator { event ->
+            logger?.log(
+                level = me.paxton.yanamix.platform.api.logging.LogLevel.Debug,
+                tag = "CacheInFlightCoordinator",
+                message = "缓存请求协调: ${event.coordination}",
+                context = me.paxton.yanamix.platform.api.logging.LogContext(
+                    domain = me.paxton.yanamix.platform.api.logging.LogDomain.Library,
+                    extras = buildMap {
+                        put(me.paxton.yanamix.platform.api.logging.LogContext.EXTRA_CACHE_IDENTITY, event.identity.stableLogId())
+                        put(me.paxton.yanamix.platform.api.logging.LogContext.EXTRA_CACHE_KIND, event.identity.kind)
+                        put(me.paxton.yanamix.platform.api.logging.LogContext.EXTRA_CACHE_INTENT, event.intent.name)
+                        put(me.paxton.yanamix.platform.api.logging.LogContext.EXTRA_CACHE_GENERATION, event.generation.toString())
+                        put(me.paxton.yanamix.platform.api.logging.LogContext.EXTRA_CACHE_COORDINATION, event.coordination)
+                        event.rejection?.let {
+                            put(me.paxton.yanamix.platform.api.logging.LogContext.EXTRA_CACHE_COMMIT, "rejected")
+                            put(me.paxton.yanamix.platform.api.logging.LogContext.EXTRA_CACHE_COMMIT_REJECTION, it)
+                        }
+                    },
+                ),
+            )
+        }
+    }
     single {
         ServerTokenResolver(
             settingsStore = get<SettingsStore>(),
