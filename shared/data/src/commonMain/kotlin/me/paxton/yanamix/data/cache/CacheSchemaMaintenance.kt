@@ -6,6 +6,7 @@ import app.cash.sqldelight.db.SqlDriver
 internal fun SqlDriver.ensureCacheSchemaMaintenance() {
     ensureUserScopedCacheTables()
     ensureGenreCacheTable()
+    ensureCacheMetadataFamilyKeyColumn()
     ensureCachedMediaItemProductionEndYearColumn()
     ensureCachedMediaItemBadgeColumns()
     ensureCachedMediaItemMetaColumns()
@@ -146,6 +147,11 @@ private fun SqlDriver.ensureCachedMediaItemFavoriteColumn() {
     executeSql("ALTER TABLE CachedMediaItem ADD COLUMN is_favorite INTEGER")
 }
 
+private fun SqlDriver.ensureCacheMetadataFamilyKeyColumn() {
+    if (tableHasColumn("CacheMetadata", "family_key")) return
+    executeSql("ALTER TABLE CacheMetadata ADD COLUMN family_key TEXT")
+}
+
 // 集归属（ADR-0054）：旧缓存行无这四列。ADR-0052 把 watchHistory 变成缓存端点后，命中路径读回的
 // Episode 行缺集归属，于是继续观看卡把**集标题当作主标题**、副标题退化成同一串、且
 // toWatchHistoryNavigation() 因 seriesRef 为 null 把点击目标指向集自身而不是「剧集页 + 续播定位」。
@@ -280,6 +286,7 @@ private val userScopedCacheCreateStatements = listOf(
             cache_key TEXT NOT NULL,
             server_id TEXT NOT NULL,
             user_id TEXT NOT NULL,
+            family_key TEXT,
             last_refresh_epoch_ms INTEGER NOT NULL,
             PRIMARY KEY (cache_key, server_id, user_id)
         )

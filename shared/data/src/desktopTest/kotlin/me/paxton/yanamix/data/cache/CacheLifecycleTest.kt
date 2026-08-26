@@ -134,7 +134,7 @@ class CacheLifecycleTest {
         )
         cache.cachedMediaImageQueries.insertOrReplace(serverId, userId, "media-$suffix", "https://example.test/$suffix", "https://example.test/$suffix", "Primary")
         cache.cachedQueryResultQueries.insertOrReplace("query:$suffix", "media-$suffix", serverId, userId, 0L)
-        cache.cacheMetadataQueries.upsert("query:$suffix", serverId, userId, 1L)
+        cache.cacheMetadataQueries.upsert("query:$suffix", serverId, userId, null, 1L)
         cache.itemLibraryAttributionQueries.insertOrReplace(serverId, userId, "media-$suffix", "library-$suffix", 1L)
         // 以下四张表**不参与** ADR-0045 §3 的 reference-safe cleanup，只能由 SqlCacheLifecycle 显式清。
         // 它们此前不在本用例里（ADR-0056/0057 落地时漏了），于是「退出服务器要清它们」这条从未被钉住。

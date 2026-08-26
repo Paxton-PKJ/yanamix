@@ -39,6 +39,9 @@ DELETE FROM CachedPersonList WHERE server_id = ?;
 deleteByUser:
 DELETE FROM CachedPersonList WHERE server_id = ? AND user_id = ?;
 
+deleteByCacheKeys:
+DELETE FROM CachedPersonList WHERE server_id = ? AND user_id = ? AND cache_key IN ?;
+
 deleteAll:
 DELETE FROM CachedPersonList;
 

@@ -19,6 +19,9 @@ VALUES (?, ?, ?, ?, ?);
 deleteByCacheKey:
 DELETE FROM CachedQueryResult WHERE cache_key = ? AND server_id = ? AND user_id = ?;
 
+deleteByCacheKeys:
+DELETE FROM CachedQueryResult WHERE server_id = ? AND user_id = ? AND cache_key IN ?;
+
 deleteByServer:
 DELETE FROM CachedQueryResult WHERE server_id = ?;
 

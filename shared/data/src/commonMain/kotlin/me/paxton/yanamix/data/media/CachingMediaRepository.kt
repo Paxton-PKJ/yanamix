@@ -988,8 +988,10 @@ class CachingMediaRepository internal constructor(
                 cache_key = cacheKey,
                 server_id = scope.serverId.value,
                 user_id = scope.userId.value,
+                family_key = cacheFamilyKey(cacheKey),
                 last_refresh_epoch_ms = now,
             )
+            retireOlderQueryVersions(scope, cacheKey)
         }
     }
 
@@ -1026,6 +1028,27 @@ class CachingMediaRepository internal constructor(
 
     private fun <T> cacheOnlyMiss(): DomainResult<T> =
         DomainResult.Failure(DomainError.NotFound("Not found"))
+
+    private fun cacheFamilyKey(cacheKey: String): String {
+        val parts = cacheKey.split(':')
+        return if (parts.size >= 2 && parts[1].startsWith("v") && parts[1].drop(1).all(Char::isDigit)) {
+            (listOf(parts.first()) + parts.drop(2)).joinToString(":")
+        } else {
+            cacheKey
+        }
+    }
+
+    private fun retireOlderQueryVersions(scope: CacheScope, cacheKey: String) {
+        val family = cacheFamilyKey(cacheKey)
+        val retired = cache.cacheMetadataQueries
+            .selectRetiredKeysByFamily(scope.serverId.value, scope.userId.value, family, cacheKey)
+            .executeAsList()
+        if (retired.isEmpty()) return
+        cache.cachedQueryResultQueries.deleteByCacheKeys(scope.serverId.value, scope.userId.value, retired)
+        cache.cachedLibraryQueries.deleteByCacheKeys(scope.serverId.value, scope.userId.value, retired)
+        cache.cachedPersonListQueries.deleteByCacheKeys(scope.serverId.value, scope.userId.value, retired)
+        cache.cacheMetadataQueries.deleteRetiredByFamily(scope.serverId.value, scope.userId.value, family, cacheKey)
+    }
 
     private suspend fun commitRefresh(
         context: CacheRefreshContext,
@@ -1180,8 +1203,10 @@ class CachingMediaRepository internal constructor(
                 cache_key = cacheKey,
                 server_id = scope.serverId.value,
                 user_id = scope.userId.value,
+                family_key = cacheFamilyKey(cacheKey),
                 last_refresh_epoch_ms = now,
             )
+            retireOlderQueryVersions(scope, cacheKey)
         }
     }
 
@@ -1302,11 +1327,13 @@ class CachingMediaRepository internal constructor(
                     position = index.toLong(),
                 )
             }
+            retireOlderQueryVersions(scope, cacheKey)
             deleteUnreferencedMediaItemsAndImages(scope)
             cache.cacheMetadataQueries.upsert(
                 cache_key = cacheKey,
                 server_id = scope.serverId.value,
                 user_id = scope.userId.value,
+                family_key = cacheFamilyKey(cacheKey),
                 last_refresh_epoch_ms = now,
             )
         }
@@ -1354,8 +1381,10 @@ class CachingMediaRepository internal constructor(
                 cache_key = cacheKey,
                 server_id = scope.serverId.value,
                 user_id = scope.userId.value,
+                family_key = cacheFamilyKey(cacheKey),
                 last_refresh_epoch_ms = now,
             )
+            retireOlderQueryVersions(scope, cacheKey)
         }
     }
 
