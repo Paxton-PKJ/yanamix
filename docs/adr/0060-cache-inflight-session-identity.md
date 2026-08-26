@@ -1,0 +1,34 @@
+# ADR-0060：缓存同身份并发协调与会话提交权
+
+## Status
+
+Accepted（2026-08-27）
+
+## Context
+
+`CachingMediaRepository` 此前仅用 `backgroundRefreshKeys` 合流 stale 后台刷新。冷 MISS、ForceRefresh 和 SWR 可以同时访问同一 cache key；所有成功响应均立即写库，较早发起但较晚完成的请求可能覆盖更新结果。`cachedLoad` 与 `refresh*` 分别读取 session，账号切换时请求、key 与写入 scope 也可能不一致。
+
+## Decision
+
+- 以 `CacheIdentity(serverId, userId, kind, cacheKey)` 为并发单位，不同 identity 保持并行。
+- `CacheInFlightCoordinator` 统一协调 MISS、SWR 和 ForceRefresh；普通请求共享 producer，ForceRefresh 只取代非 ForceRefresh producer，同一前台刷新合流。
+- 每次回源捕获一个不可变 `SessionSnapshot`，datasource 请求、cache key、写入 scope 均使用它。
+- generation 与同 identity Mutex 共同提供原子 `commitIfCurrent`；取消仅用于唤醒等待者，正确性不依赖底层请求响应取消。
+- 提交前重读 session fingerprint；fingerprint 包含 session id、user id、token、server URL 和 auth state。发生切换时结果显式失败，不写库、不广播、不记录“缓存已更新”。
+- logout/delete server 主动 invalidate 该 server 的 in-flight generation。logout 保留磁盘缓存；delete 继续执行 SQL cache invalidation。
+- registry 只在无 producer 且无参与调用者时确定性移除，不引入时间、容量或条数阈值。
+
+## Consequences
+
+- 同一冷 MISS 不再重复回源，用户主动刷新不会被旧 SWR 回滚。
+- 服务器/账号切换会拒绝旧结果；旧调用方得到显式 `ExternalFailure`，而不是带未提交数据的伪成功。
+- 同 identity 的短 SQL transaction 在 identity Mutex 内提交，不同 identity 不互相串行。
+- 本 ADR 只解决请求/提交所有权；共享媒体整行覆盖由后续媒体聚合根子任务处理。
+
+## Verification
+
+- 协调器覆盖并发 MISS、ForceRefresh supersede、producer 取消后 waiter 接管、全部调用取消不重启、不同 identity 并行、server invalidate。
+- 仓储覆盖冷 MISS 合流、session 变化拒绝提交、ForceRefresh 压过旧 SWR、旧 SWR 不记录成功。
+- `:shared:data:allTests` 275 项通过。
+- `:shared:data:verifySqlDelightMigration --no-configuration-cache` 通过。
+- `:shared:data:compileAndroidMain` 通过。

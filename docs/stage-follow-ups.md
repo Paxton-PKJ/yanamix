@@ -52,6 +52,10 @@
 
 ## Stage 8
 
+- [x] 在 Stage 8 补充：缓存 MISS/SWR/ForceRefresh 统一同 identity single-flight，并以 generation + SessionSnapshot 阻止乱序与跨账号提交。见 ADR-0060、Stage Plan v1.247。
+- [ ] 在 Stage 8 补充：把共享 `CachedMediaItem` 整行覆盖重构为媒体聚合根、媒体子资源和独立用户状态。原因：browse/latest/watchHistory/favorites 当前仍可用字段贫乏响应覆盖同一媒体资料；见 cache redesign change proposal。
+- [ ] 在 Stage 8 补充：完成 endpoint family/version 生命周期、用户级刷新事件隔离和缓存并发观测。原因：旧 key 退休、同服务器多用户事件隔离和提交拒绝指标需在媒体聚合根 schema 稳定后落地。
+
 - [ ] 在 Stage 8 补充：媒体库页 `load()` 失败语义——**缓存未命中的那一步**若网络也失败，仍整页 `Error`、把已从缓存读到的其它分区一起丢掉。原因：ADR-0052 已修掉「冷启动首屏等 `watchHistory`」（转缓存端点后命中即从磁盘返回，后台刷新失败走 `launchBackgroundRefresh`、不触发 `fail()`），故本项**范围已收窄**为「首次安装 / 缓存键升级失效 / 新增库」等无缓存场景，日常使用碰不到。要修它需要 UiState 表达「部分内容」形态（cache-first ④ Phase 2），与首屏时机是两件事。验证：清缓存后让某一库的 browse 回源失败，页面应保留其余已命中分区而非整页 Error。
 - [x] 在 Stage 8 补充：媒体详情页进入加载态。**已于 2026-08-25 完成（ADR-0053）**：走候选路径 (b)，新增窄接口 `CachedMediaSummarySource` 按 media_id 直取条目摘要，首屏先画摘要态、`details()` 到达后原子替换。原判断「本地无任何缓存」不成立——摘要行一直在 `CachedMediaItem` 里，缺的只是读入口。
 - [ ] 在 Stage 8 补充：`CacheMappers.toDomain` 的 `type` / `kind` 两处仍用 spec §7 明列为 Wrong 的 `runCatching{ X.valueOf(it) }.getOrDefault(默认值)`（分别默认 `Unknown` / `Primary`）。原因：ADR-0052 只把**观看态**改成「非空无法解析即 Corrupt」，改 type/kind 会改变既有降级行为，需独立论证，不在该 ADR 范围。验证：改后需确认损坏 type/kind 落 `CacheRead.Corrupt` 而非静默降级。

@@ -16,6 +16,9 @@ Stage 8 当前有效计划是：在 `docs/architecture/01-navigation-map.md` 已
 <!-- v1.234: 顶层 tab fade 与全色板动画错峰（中变更，见 ADR-0031 v1.12 / ADR-0033 v1.6）：旧“顶层过渡期立即使用目标页 seed 启动主题动画”规则已废弃 / Superseded。合并 dev 时因 v1.228-v1.233 已占用而顺延编号，不改变功能语义。 -->
 顶层标签切换当前由 app-shell 显式持有的同一个 `Transition<NavTab?>` 同时驱动 300ms `AnimatedContent` fade 与场景主题目标门控：transition running 时保持切换开始前已提交主题目标，不让 480ms 全 `ColorScheme` 逐帧动画同时作用于来源页/目标页两棵 live 页面树；只有 transition 真正 idle、来源页退出后，才把当时最新的 scene target 提交给现有 `animateColorSchemeAsState`。运行期中间目标不排队、不补播。该门控仅作用于平级顶层 tab fade；同一 tab 内媒体库推荐图/详情封面 seed 变化、NavDisplay 栈内 push/pop、sceneSeed 加载态与取色失败保留规则均不变。保留 300ms/480ms 视觉节奏、毛玻璃、动态主题和全部设置，不使用 delay、超时、轮询或静默回退。
 
+<!-- v1.247: 缓存并发、媒体聚合根与生命周期全面优化大变更，见 change proposal 与 ADR-0060；第一子任务并发协调已完成。 -->
+Stage 8 缓存优化当前按三个有序子任务执行：① MISS/SWR/ForceRefresh 统一按 `serverId + userId + kind + cacheKey` 协调，单次 SessionSnapshot 贯穿请求与写入，generation/session guard 决定唯一提交权；② 将共享 `CachedMediaItem` 的整行覆盖重构为媒体聚合根、媒体子资源和独立用户状态；③ 治理 endpoint family/version、user/server/global 生命周期、刷新事件隔离和可观测性。第一项已完成；后两项不得用无依据 TTL、容量或静默合并替代。详见 `docs/stages/changes/stage-8-cache-entity-concurrency-redesign.md`。
+
 <!-- v1.145: 侧边栏排序态交互增量修订：页面/侧边栏空白单击退出、服务器单击退出并切换、共享抖动相位、拖拽仅放大无阴影、首个/最后一个钉选服务器直接淡入淡出；v1.144 中“普通页面区域单击不退出”的表述已废弃 / Superseded。 -->
 <!-- v1.144: 侧边栏服务器策略改为显式钉选与手动排序；v1.142/v1.143 的运行时频率算法、仅已登录过滤和前 6 截断已废弃 / Superseded，见 ADR-0044 v2.0。 -->
 <!-- v1.223: List/Grid 同卡片共享边界变形（小变更）：v1.222 的整页 fade-through 已废弃 / Superseded；按稳定 server id 插值卡片位置与尺寸，页面容器不做整体透明度切换。 -->
@@ -802,6 +805,7 @@ $env:PATH = "${env:JAVA_HOME}\bin;$env:PATH"
 
 | Date | Version |
 |---|---|
+| 2026-08-27 | v1.247 |
 | 2026-08-26 | v1.246 |
 | 2026-08-26 | v1.245 |
 | 2026-08-26 | v1.244 |

@@ -1,0 +1,254 @@
+package me.paxton.yanamix.data.media
+
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertTrue
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.async
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.test.runTest
+
+class CacheInFlightCoordinatorTest {
+    @Test
+    fun concurrentMissesShareOneProducer() = runTest {
+        val coordinator = CacheInFlightCoordinator()
+        val gate = CompletableDeferred<Unit>()
+        var calls = 0
+        val identity = CacheIdentity("server", "user", "browse", "browse:v1")
+
+        val first = async {
+            coordinator.execute(
+                identity = identity,
+                intent = CacheRefreshIntent.DefaultMiss,
+                produce = {
+                    _ ->
+                    calls += 1
+                    gate.await()
+                    "value"
+                },
+            )
+        }
+        val second = async {
+            coordinator.execute(
+                identity = identity,
+                intent = CacheRefreshIntent.DefaultMiss,
+                produce = {
+                    _ ->
+                    calls += 1
+                    "wrong"
+                },
+            )
+        }
+
+        testScheduler.runCurrent()
+        assertEquals(1, calls)
+        gate.complete(Unit)
+        assertEquals("value", first.await())
+        assertEquals("value", second.await())
+        assertEquals(1, calls)
+    }
+
+    @Test
+    fun forceRefreshSupersedesAnOlderProducerAndOldResultCannotWin() = runTest {
+        val coordinator = CacheInFlightCoordinator()
+        val oldGate = CompletableDeferred<Unit>()
+        val newGate = CompletableDeferred<Unit>()
+        val identity = CacheIdentity("server", "user", "browse", "browse:v1")
+
+        val commits = mutableListOf<String>()
+        val old = async {
+            coordinator.execute(
+                identity = identity,
+                intent = CacheRefreshIntent.StaleRevalidate,
+                produce = {
+                    oldGate.await()
+                    it {
+                        commits += "old"
+                        true
+                    }
+                    "old"
+                },
+            )
+        }
+        testScheduler.runCurrent()
+
+        val foreground = async {
+            coordinator.execute(
+                identity = identity,
+                intent = CacheRefreshIntent.ForceRefresh,
+                produce = {
+                    newGate.await()
+                    it {
+                        commits += "new"
+                        true
+                    }
+                    "new"
+                },
+            )
+        }
+        testScheduler.runCurrent()
+        newGate.complete(Unit)
+
+        assertEquals("new", foreground.await())
+        oldGate.complete(Unit)
+        assertEquals("old", old.await())
+        assertEquals(listOf("new"), commits)
+    }
+
+    @Test
+    fun cancelledProducerLetsOneActiveWaiterReacquireProduction() = runTest {
+        val coordinator = CacheInFlightCoordinator()
+        val producerGate = CompletableDeferred<Unit>()
+        val waiterGate = CompletableDeferred<Unit>()
+        val identity = CacheIdentity("server", "user", "browse", "browse:v1")
+        var waiterProductions = 0
+
+        val producer = async {
+            coordinator.execute(
+                identity = identity,
+                intent = CacheRefreshIntent.DefaultMiss,
+                produce = {
+                    producerGate.await()
+                    "producer"
+                },
+            )
+        }
+        testScheduler.runCurrent()
+        val firstWaiter = async {
+            coordinator.execute(
+                identity = identity,
+                intent = CacheRefreshIntent.DefaultMiss,
+                produce = {
+                    waiterProductions += 1
+                    waiterGate.await()
+                    "replacement"
+                },
+            )
+        }
+        val secondWaiter = async {
+            coordinator.execute(
+                identity = identity,
+                intent = CacheRefreshIntent.DefaultMiss,
+                produce = {
+                    waiterProductions += 1
+                    "duplicate"
+                },
+            )
+        }
+        testScheduler.runCurrent()
+
+        producer.cancelAndJoin()
+        testScheduler.runCurrent()
+        assertEquals(1, waiterProductions)
+        waiterGate.complete(Unit)
+        assertEquals("replacement", firstWaiter.await())
+        assertEquals("replacement", secondWaiter.await())
+    }
+
+    @Test
+    fun cancellingAllCallersDoesNotRestartProduction() = runTest {
+        val coordinator = CacheInFlightCoordinator()
+        val gate = CompletableDeferred<Unit>()
+        val identity = CacheIdentity("server", "user", "browse", "browse:v1")
+        var calls = 0
+
+        val first = async {
+            coordinator.execute(
+                identity = identity,
+                intent = CacheRefreshIntent.DefaultMiss,
+                produce = {
+                    calls += 1
+                    gate.await()
+                    "value"
+                },
+            )
+        }
+        val second = async {
+            coordinator.execute(
+                identity = identity,
+                intent = CacheRefreshIntent.DefaultMiss,
+                produce = {
+                    calls += 1
+                    "replacement"
+                },
+            )
+        }
+        testScheduler.runCurrent()
+
+        first.cancel()
+        second.cancel()
+        first.join()
+        second.join()
+        testScheduler.runCurrent()
+        assertEquals(1, calls)
+    }
+
+    @Test
+    fun differentIdentitiesProduceInParallel() = runTest {
+        val coordinator = CacheInFlightCoordinator()
+        val firstEntered = CompletableDeferred<Unit>()
+        val secondEntered = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+
+        val first = async {
+            coordinator.execute(
+                CacheIdentity("server", "user", "browse", "browse:a"),
+                CacheRefreshIntent.DefaultMiss,
+                produce = {
+                    firstEntered.complete(Unit)
+                    release.await()
+                    "first"
+                },
+            )
+        }
+        val second = async {
+            coordinator.execute(
+                CacheIdentity("server", "user", "browse", "browse:b"),
+                CacheRefreshIntent.DefaultMiss,
+                produce = {
+                    secondEntered.complete(Unit)
+                    release.await()
+                    "second"
+                },
+            )
+        }
+
+        testScheduler.runCurrent()
+        assertTrue(firstEntered.isCompleted)
+        assertTrue(secondEntered.isCompleted)
+        release.complete(Unit)
+        assertEquals("first", first.await())
+        assertEquals("second", second.await())
+    }
+
+    @Test
+    fun invalidatingServerRevokesAnInFlightCommit() = runTest {
+        val coordinator = CacheInFlightCoordinator()
+        val entered = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        var committed = false
+        val identity = CacheIdentity("server", "user", "browse", "browse:v1")
+
+        val request = async {
+            coordinator.execute(
+                identity = identity,
+                intent = CacheRefreshIntent.DefaultMiss,
+                produce = { commitIfCurrent ->
+                    entered.complete(Unit)
+                    release.await()
+                    commitIfCurrent {
+                        committed = true
+                        true
+                    }
+                },
+            )
+        }
+        entered.await()
+        coordinator.invalidateServer("server")
+        release.complete(Unit)
+
+        assertEquals(false, request.await())
+        assertEquals(false, committed)
+    }
+}

@@ -23,6 +23,7 @@ import me.paxton.yanamix.data.fake.FakeTrackSelectionRepository
 import me.paxton.yanamix.data.icon.RealIconPackRepository
 import me.paxton.yanamix.data.image.ServerTokenResolver
 import me.paxton.yanamix.data.media.CachingMediaRepository
+import me.paxton.yanamix.data.media.CacheInFlightCoordinator
 import me.paxton.yanamix.data.media.FakeMediaUserDataUseCase
 import me.paxton.yanamix.data.media.MediaUserDataUseCase
 import me.paxton.yanamix.data.media.RealDataChangeBus
@@ -154,6 +155,7 @@ val dataRealServerModule = module {
         YanamixCache(driver)
     }
     single { SqlCacheLifecycle(get<YanamixCache>()) }
+    single { CacheInFlightCoordinator() }
     single {
         ServerTokenResolver(
             settingsStore = get<SettingsStore>(),
@@ -173,6 +175,9 @@ val dataRealServerModule = module {
             settingsStore = get<SettingsStore>(),
             tokenStore = get<TokenStore>(),
             invalidateServerCache = get<SqlCacheLifecycle>()::invalidateServer,
+            invalidateInFlightCache = { serverId ->
+                get<CacheInFlightCoordinator>().invalidateServer(serverId.value)
+            },
         )
     } bind ServerRepository::class
     single {
@@ -183,6 +188,7 @@ val dataRealServerModule = module {
             tokenStore = get<TokenStore>(),
             refreshScope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
             dataChangeBus = get<DataChangeBus>(),
+            inFlightCoordinator = get<CacheInFlightCoordinator>(),
             logger = getOrNull(),
             // 生产值为 Dispatchers.IO（ADR-0051）。StorageDispatcherExperiment 是临时 A/B 装置，
             // 缺省不生效；用完随其它实验装置一并删除（见 docs/stage-follow-ups.md）。

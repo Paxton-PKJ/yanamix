@@ -1,5 +1,11 @@
 # Stage 8 UI Navigation History
 
+## v1.247：缓存同身份并发协调与会话提交守卫（2026-08-27）
+
+状态：实现与自动化验证完成。MISS、SWR、ForceRefresh 统一按完整 cache identity single-flight；ForceRefresh 取得新 generation 后旧请求不能提交。回源使用单次 SessionSnapshot，账号/服务器变化、登出或删除会撤销旧提交权。被拒绝结果显式失败，不广播 `CachedContentRefreshed`，也不记录“缓存已更新”。媒体聚合根与生命周期观测仍按 change proposal 分两个子任务继续。
+
+证据：ADR-0060、fix report `stage-8-cache-inflight-session-identity.md`；`:shared:data:allTests` 275 项、migration verification 与 Android compile 通过。
+
 ## v1.246：首屏失败语义收敛——媒体库 Partial 与聚合分区保留（2026-08-26）
 
 状态：实现与自动化测试完成。媒体库多库加载在部分 `browse` 失败时进入 `LibraryUiState.Partial`，保留已成功 rail 并显式展示错误；全部分区失败仍为整页 `Error`。聚合收藏与聚合历史在分区进入 `Loading` / `Degraded` 且更新结果为空时沿用既有 items，避免缓存命中内容被失败结果清空。详情页和人物详情的无缓存全失败仍保持整页 `Error`；详情的主体成功而季/集子请求失败属于 datasource 全有/全无契约，另行立项。

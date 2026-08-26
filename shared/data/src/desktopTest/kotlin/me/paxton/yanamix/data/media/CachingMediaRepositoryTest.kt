@@ -9,10 +9,12 @@ import kotlin.test.assertNotNull
 import kotlin.test.assertSame
 import kotlin.test.assertTrue
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.test.TestScope
@@ -225,6 +227,148 @@ class CachingMediaRepositoryTest {
             ),
         )
         assertEquals(2, datasource.libraryCalls)
+    }
+
+    @Test
+    fun concurrentColdMissesShareOneDatasourceRequest() = runTest {
+        val entered = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        var calls = 0
+        val expected = listOf(library("library-1", "Shared"))
+        val base = CountingMediaDatasource()
+        val datasource = object : MediaDatasource by base {
+            override suspend fun libraries(
+                session: DatasourceAuthSession,
+                query: LibraryQuery,
+            ): DatasourceResult<List<LibrarySummary>> {
+                calls += 1
+                entered.complete(Unit)
+                release.await()
+                return DatasourceResult.Success(expected)
+            }
+        }
+        val fixture = fixture(datasource = datasource, withSession = true)
+
+        val first = async { fixture.repository.libraries(LibraryQuery(serverId)) }
+        entered.await()
+        val second = async { fixture.repository.libraries(LibraryQuery(serverId)) }
+        testScheduler.runCurrent()
+
+        assertEquals(1, calls)
+        release.complete(Unit)
+        assertEquals(expected, assertSuccess(first.await()))
+        assertEquals(expected, assertSuccess(second.await()))
+        assertEquals(1, calls)
+    }
+
+    @Test
+    fun sessionChangeDuringRequestPreventsOldSessionSnapshotFromBeingCommitted() = runTest {
+        val entered = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        var requestUserId: String? = null
+        val expected = listOf(library("library-1", "User One"))
+        val base = CountingMediaDatasource()
+        val datasource = object : MediaDatasource by base {
+            override suspend fun libraries(
+                session: DatasourceAuthSession,
+                query: LibraryQuery,
+            ): DatasourceResult<List<LibrarySummary>> {
+                requestUserId = session.user.id.value
+                entered.complete(Unit)
+                release.await()
+                return DatasourceResult.Success(expected)
+            }
+        }
+        val fixture = fixture(datasource = datasource, withSession = true)
+
+        val request = async { fixture.repository.libraries(LibraryQuery(serverId)) }
+        entered.await()
+        writeStoredSession(fixture.settingsStore, fixture.tokenStore, userId = "user-2")
+        release.complete(Unit)
+
+        assertIs<DomainError.ExternalFailure>(assertFailure(request.await()))
+        assertEquals("user-1", requestUserId)
+        assertIs<DomainError.NotFound>(
+            assertFailure(
+                fixture.repository.libraries(
+                    LibraryQuery(serverId, cachePolicy = CachePolicy.CacheOnly),
+                ),
+            ),
+        )
+        writeStoredSession(fixture.settingsStore, fixture.tokenStore, userId = "user-1")
+        assertIs<DomainError.NotFound>(
+            assertFailure(
+                fixture.repository.libraries(
+                    LibraryQuery(serverId, cachePolicy = CachePolicy.CacheOnly),
+                ),
+            ),
+        )
+    }
+
+    @Test
+    fun forceRefreshPreventsOlderStaleRefreshFromOverwritingItsSnapshot() = runTest {
+        var now = 0L
+        var calls = 0
+        val staleEntered = CompletableDeferred<Unit>()
+        val staleRelease = CompletableDeferred<Unit>()
+        val forceEntered = CompletableDeferred<Unit>()
+        val forceRelease = CompletableDeferred<Unit>()
+        val base = CountingMediaDatasource()
+        val logger = RecordingAppLogger()
+        val datasource = object : MediaDatasource by base {
+            override suspend fun libraries(
+                session: DatasourceAuthSession,
+                query: LibraryQuery,
+            ): DatasourceResult<List<LibrarySummary>> = when (++calls) {
+                1 -> DatasourceResult.Success(listOf(library("library-1", "Initial")))
+                2 -> {
+                    staleEntered.complete(Unit)
+                    staleRelease.await()
+                    DatasourceResult.Success(listOf(library("library-1", "Old background")))
+                }
+                else -> {
+                    forceEntered.complete(Unit)
+                    forceRelease.await()
+                    DatasourceResult.Success(listOf(library("library-1", "Foreground")))
+                }
+            }
+        }
+        val fixture = fixture(
+            datasource = datasource,
+            withSession = true,
+            clock = { now },
+            cacheMaxAgeMs = 1L,
+            logger = logger,
+        )
+        val query = LibraryQuery(serverId)
+
+        assertEquals("Initial", assertSuccess(fixture.repository.libraries(query)).single().name)
+        now = 2L
+        assertEquals("Initial", assertSuccess(fixture.repository.libraries(query)).single().name)
+        staleEntered.await()
+
+        val foreground = async {
+            fixture.repository.libraries(query.copy(cachePolicy = CachePolicy.ForceRefresh))
+        }
+        forceEntered.await()
+        forceRelease.complete(Unit)
+        assertEquals("Foreground", assertSuccess(foreground.await()).single().name)
+
+        staleRelease.complete(Unit)
+        testScheduler.runCurrent()
+        assertTrue(
+            logger.entries.none {
+                it.message.startsWith("后台刷新成功") &&
+                    it.context?.extras?.get(LogContext.EXTRA_REFRESH_STATUS) == LogContext.REFRESH_STATUS_SUCCESS
+            },
+        )
+        assertEquals(
+            "Foreground",
+            assertSuccess(
+                fixture.repository.libraries(query.copy(cachePolicy = CachePolicy.CacheOnly)),
+            ).single().name,
+        )
+        assertEquals(3, calls)
     }
 
     @Test
@@ -1293,9 +1437,36 @@ class CachingMediaRepositoryTest {
     @Test
     fun staleConsumersShareOneBackgroundRefreshPerCacheKey() = runTest {
         var now = 0L
-        val datasource = CountingMediaDatasource(
+        var calls = 0
+        val refreshEntered = CompletableDeferred<Unit>()
+        val refreshRelease = CompletableDeferred<Unit>()
+        val refreshCommitted = CompletableDeferred<Unit>()
+        val dataChangeBus = object : DataChangeBus {
+            private val delegate = RealDataChangeBus()
+            override val events: SharedFlow<DataChangeEvent> get() = delegate.events
+
+            override fun emit(event: DataChangeEvent) {
+                if (event is DataChangeEvent.CachedContentRefreshed) refreshCommitted.complete(Unit)
+                delegate.emit(event)
+            }
+        }
+        val base = CountingMediaDatasource(
             libraryItems = listOf(library("library-1", "Original")),
         )
+        val datasource = object : MediaDatasource by base {
+            override suspend fun libraries(
+                session: DatasourceAuthSession,
+                query: LibraryQuery,
+            ): DatasourceResult<List<LibrarySummary>> {
+                calls += 1
+                val result = base.libraries(session, query)
+                if (calls == 2) {
+                    refreshEntered.complete(Unit)
+                    refreshRelease.await()
+                }
+                return result
+            }
+        }
         // 使用真实 Dispatchers.Default 以支持 ThreadContextElement 传播
         val realRefreshScope = CoroutineScope(SupervisorJob() + kotlinx.coroutines.Dispatchers.Default)
         val fixture = fixture(
@@ -1304,21 +1475,22 @@ class CachingMediaRepositoryTest {
             clock = { now },
             cacheMaxAgeMs = 1L,
             refreshScope = realRefreshScope,
+            dataChangeBus = dataChangeBus,
         )
         val query = LibraryQuery(serverId)
 
         assertEquals("Original", assertSuccess(fixture.repository.libraries(query)).single().name)
-        assertEquals(1, datasource.libraryCalls)
+        assertEquals(1, calls)
 
         now = 2L
-        datasource.libraryItems = listOf(library("library-1", "Refreshed"))
+        base.libraryItems = listOf(library("library-1", "Refreshed"))
         assertEquals("Original", assertSuccess(fixture.repository.libraries(query)).single().name)
+        refreshEntered.await()
         assertEquals("Original", assertSuccess(fixture.repository.libraries(query)).single().name)
+        refreshRelease.complete(Unit)
+        refreshCommitted.await()
 
-        // 等待真实后台刷新完成
-        kotlinx.coroutines.delay(500)
-
-        assertEquals(2, datasource.libraryCalls)
+        assertEquals(2, calls)
         assertEquals(
             "Refreshed",
             assertSuccess(fixture.repository.libraries(query)).single().name,

@@ -4,8 +4,6 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlin.coroutines.CoroutineContext
 import kotlinx.serialization.SerializationException
@@ -74,7 +72,7 @@ import me.paxton.yanamix.platform.api.logging.traceIdContextElement
 import me.paxton.yanamix.platform.api.storage.SettingsStore
 import me.paxton.yanamix.platform.api.storage.TokenStore
 
-class CachingMediaRepository(
+class CachingMediaRepository internal constructor(
     private val datasource: MediaDatasource,
     private val cache: YanamixCache,
     private val settingsStore: SettingsStore,
@@ -84,6 +82,7 @@ class CachingMediaRepository(
     private val clock: () -> Long = { currentEpochMs() },
     private val cacheMaxAgeMs: Long = 12 * 60 * 60 * 1000L,
     private val logger: AppLogger? = null,
+    private val inFlightCoordinator: CacheInFlightCoordinator = CacheInFlightCoordinator(),
     /**
      * 本仓储全部读写所在的调度器。**必须离开调用方线程**：SQLDelight 查询与 DTO→domain 映射是阻塞调用，
      * 而所有页面 Holder 的作用域都派生自 `App.kt` 的 `rememberCoroutineScope()`（Compose 主线程调度器），
@@ -96,8 +95,6 @@ class CachingMediaRepository(
      */
     private val storageContext: CoroutineContext = Dispatchers.IO,
 ) : MediaRepository, CachedMediaSummarySource {
-    private val backgroundRefreshMutex = Mutex()
-    private val backgroundRefreshKeys = mutableSetOf<String>()
 
     override suspend fun libraries(query: LibraryQuery): DomainResult<List<LibrarySummary>> = withStorageErrorMapping {
         cachedLoad(
@@ -107,7 +104,7 @@ class CachingMediaRepository(
             cachePolicy = query.cachePolicy,
             cacheKey = { scope -> query.librariesCacheKey(scope) },
             readCached = { scope, key -> readCachedLibraries(scope, key) },
-            refresh = { key -> refreshLibraries(query, key) },
+            refresh = { context -> refreshLibraries(query, context) },
         )
     }
 
@@ -151,7 +148,7 @@ class CachingMediaRepository(
             cachePolicy = query.cachePolicy,
             cacheKey = { scope -> query.latestCacheKey(scope) },
             readCached = { scope, key -> readCachedItems(scope, key) },
-            refresh = { key -> refreshLatest(query, key) },
+            refresh = { context -> refreshLatest(query, context) },
         )
     }
 
@@ -171,7 +168,7 @@ class CachingMediaRepository(
             cachePolicy = query.cachePolicy,
             cacheKey = { scope -> query.watchHistoryCacheKey(scope) },
             readCached = { scope, key -> readCachedItems(scope, key) },
-            refresh = { key -> refreshWatchHistory(query, key) },
+            refresh = { context -> refreshWatchHistory(query, context) },
             maxAgeMs = 0L,
         )
     }
@@ -184,7 +181,7 @@ class CachingMediaRepository(
             cachePolicy = query.cachePolicy,
             cacheKey = { scope -> query.browseCacheKey(scope) },
             readCached = { scope, key -> readCachedItems(scope, key) },
-            refresh = { key -> refreshBrowse(query, key) },
+            refresh = { context -> refreshBrowse(query, context) },
         )
     }
 
@@ -196,7 +193,7 @@ class CachingMediaRepository(
             cachePolicy = query.cachePolicy,
             cacheKey = { scope -> query.genresCacheKey(scope) },
             readCached = { scope, key -> readCachedGenres(scope, query, key) },
-            refresh = { key -> refreshGenres(query, key) },
+            refresh = { context -> refreshGenres(query, context) },
         )
     }
 
@@ -264,7 +261,7 @@ class CachingMediaRepository(
                 cachePolicy = query.cachePolicy,
                 cacheKey = { scope -> query.favoritesCacheKey(scope) },
                 readCached = { scope, key -> readCachedItems(scope, key) },
-                refresh = { key -> refreshFavorites(query, key) },
+                refresh = { context -> refreshFavorites(query, context) },
                 maxAgeMs = 0L,
             )
         ) {
@@ -290,7 +287,7 @@ class CachingMediaRepository(
                 cachePolicy = query.cachePolicy,
                 cacheKey = { scope -> query.favoritesCacheKey(scope) },
                 readCached = { scope, key -> readCachedPersonList(scope, key) },
-                refresh = { key -> refreshFavoritePeople(query, key) },
+                refresh = { context -> refreshFavoritePeople(query, context) },
                 maxAgeMs = 0L,
             )
         ) {
@@ -560,7 +557,7 @@ class CachingMediaRepository(
         cachePolicy: CachePolicy,
         cacheKey: (CacheScope) -> String,
         readCached: (CacheScope, String) -> CacheRead<T>,
-        refresh: suspend (String) -> DomainResult<T>,
+        refresh: suspend (CacheRefreshContext) -> DomainResult<T>,
         /**
          * 该端点的新鲜窗口。缺省沿用类级 [cacheMaxAgeMs]（12h）。
          * 观看历史传 **0**：见 ADR-0052 §4——它不是阈值，而是「不设新鲜窗口」，
@@ -569,17 +566,42 @@ class CachingMediaRepository(
          */
         maxAgeMs: Long = cacheMaxAgeMs,
     ): DomainResult<T> = withNewTrace {
-        val scope = readCacheScope(serverId) ?: return@withNewTrace unauthorized(serverId)
-        val key = cacheKey(scope)
+        val session = readSession(serverId) ?: return@withNewTrace unauthorized(serverId)
+        val snapshot = SessionSnapshot(
+            session = session,
+            scope = CacheScope(serverId, session.user.id),
+            fingerprint = session.fingerprint(),
+        )
+        val key = cacheKey(snapshot.scope)
+        val identity = CacheIdentity(
+            serverId = serverId.value,
+            userId = snapshot.scope.userId.value,
+            kind = kind.name,
+            cacheKey = key,
+        )
+        suspend fun coordinatedRefresh(intent: CacheRefreshIntent, notifyOnCommit: Boolean): DomainResult<T> =
+            inFlightCoordinator.execute(identity, intent) { commitIfCurrent ->
+                refresh(
+                    CacheRefreshContext(
+                        snapshot = snapshot,
+                        cacheKey = key,
+                        commitIfCurrent = commitIfCurrent,
+                        notifyOnCommit = notifyOnCommit,
+                        kind = kind,
+                    ),
+                )
+            }
         if (cachePolicy == CachePolicy.ForceRefresh) {
             logCacheResult(operation, serverId, LogContext.CACHE_RESULT_MISS, forceRefresh = true)
-            return@withNewTrace refresh(key)
+            return@withNewTrace coordinatedRefresh(CacheRefreshIntent.ForceRefresh, notifyOnCommit = false)
         }
-        when (val read = readCached(scope, key)) {
+        when (val read = readCached(snapshot.scope, key)) {
             is CacheRead.Hit -> {
-                val stale = cachePolicy != CachePolicy.CacheOnly && isStale(scope, key, maxAgeMs)
+                val stale = cachePolicy != CachePolicy.CacheOnly && isStale(snapshot.scope, key, maxAgeMs)
                 if (stale) {
-                    launchBackgroundRefresh(operation, kind, serverId, key) { refresh(key) }
+                    launchBackgroundRefresh(operation, serverId) {
+                        coordinatedRefresh(CacheRefreshIntent.StaleRevalidate, notifyOnCommit = true)
+                    }
                 }
                 logCacheResult(
                     operation = operation,
@@ -595,7 +617,7 @@ class CachingMediaRepository(
                     cacheOnlyMiss()
                 } else {
                     logCacheResult(operation, serverId, LogContext.CACHE_RESULT_MISS, corruptReason = read.reason)
-                    refresh(key)
+                    coordinatedRefresh(CacheRefreshIntent.DefaultMiss, notifyOnCommit = false)
                 }
             }
             CacheRead.Miss -> {
@@ -603,7 +625,7 @@ class CachingMediaRepository(
                     cacheOnlyMiss()
                 } else {
                     logCacheResult(operation, serverId, LogContext.CACHE_RESULT_MISS)
-                    refresh(key)
+                    coordinatedRefresh(CacheRefreshIntent.DefaultMiss, notifyOnCommit = false)
                 }
             }
         }
@@ -661,10 +683,8 @@ class CachingMediaRepository(
     // 供 UI 层识别并将该操作节点的陈旧标签从"刷新中"更新为"已刷新"（或移除标签）。
     private fun launchBackgroundRefresh(
         operation: String,
-        kind: CachedContentKind,
         serverId: ServerId,
-        cacheKey: String,
-        refresh: suspend (String) -> DomainResult<*>,
+        refresh: suspend () -> DomainResult<*>,
     ) {
         // 同时捕获 traceId 与页面归属：refreshScope 是独立作用域、不继承发起协程的上下文，两者都需显式
         // 传播。页面归属传播后，后台回源的日志仍记在「发起这次加载的页面」名下，而非无页面（ADR-0048
@@ -672,16 +692,10 @@ class CachingMediaRepository(
         val traceContext = traceIdContextElement(currentTraceId())
         val pageContext = pageScopeContextElement(currentPageScope())
         refreshScope.launch(traceContext + pageContext) {
-            val shouldLaunch = backgroundRefreshMutex.withLock { backgroundRefreshKeys.add(cacheKey) }
-            if (!shouldLaunch) return@launch
             try {
-                val result = refresh(cacheKey)
+                val result = refresh()
                 when (result) {
                     is DomainResult.Success -> {
-                        // 新快照已落库。**必须在此通知**：调用方此前拿到的是陈旧数据，而后台刷新的结果
-                        // 原先没有任何回传通道（只写 SQLite），于是 SWR 的后半句「刷新完成后更新页面」
-                        // 对用户不可见。订阅方收到后按 kind 重读自己那条查询（CacheOnly，零网络）。
-                        dataChangeBus.emit(DataChangeEvent.CachedContentRefreshed(serverId, kind))
                         // 成功时记日志，标记 refresh.status = success，供 UI 层识别并更新陈旧标签为"已刷新"。
                         logger?.log(
                             LogLevel.Debug,
@@ -713,8 +727,8 @@ class CachingMediaRepository(
                         )
                     }
                 }
-            } finally {
-                backgroundRefreshMutex.withLock { backgroundRefreshKeys.remove(cacheKey) }
+            } catch (error: CancellationException) {
+                throw error
             }
         }
     }
@@ -929,10 +943,9 @@ class CachingMediaRepository(
      */
     private suspend fun refreshFavoritePeople(
         query: MediaQuery,
-        cacheKey: String,
+        context: CacheRefreshContext,
     ): DomainResult<List<PersonSearchItem>> {
-        val session = readSession(query.serverId) ?: return unauthorized(query.serverId)
-        return when (val result = datasource.favorites(session, query)) {
+        return when (val result = datasource.favorites(context.snapshot.session, query)) {
             is DatasourceResult.Success -> {
                 val people = result.value.items.map { searchResult ->
                     (searchResult as? SearchResult.Person)?.person
@@ -943,8 +956,9 @@ class CachingMediaRepository(
                             ),
                         )
                 }
-                writeCachedPersonList(CacheScope(query.serverId, session.user.id), cacheKey, people)
-                DomainResult.Success(people)
+                commitOrReject(context, people) {
+                    writeCachedPersonList(context.snapshot.scope, context.cacheKey, people)
+                }
             }
             is DatasourceResult.Failure -> DomainResult.Failure(result.error.toDomainError())
         }
@@ -1011,47 +1025,79 @@ class CachingMediaRepository(
     private fun <T> cacheOnlyMiss(): DomainResult<T> =
         DomainResult.Failure(DomainError.NotFound("Not found"))
 
+    private suspend fun commitRefresh(
+        context: CacheRefreshContext,
+        write: suspend () -> Unit,
+    ): Boolean = context.commitIfCurrent {
+        val current = readSession(context.snapshot.scope.serverId)
+        if (current?.fingerprint() != context.snapshot.fingerprint) return@commitIfCurrent false
+        write()
+        if (context.notifyOnCommit) {
+            dataChangeBus.emit(
+                DataChangeEvent.CachedContentRefreshed(
+                    serverId = context.snapshot.scope.serverId,
+                    kind = context.kind,
+                ),
+            )
+        }
+        true
+    }
+
+    private suspend fun <T> commitOrReject(
+        context: CacheRefreshContext,
+        value: T,
+        write: suspend () -> Unit,
+    ): DomainResult<T> = if (commitRefresh(context, write)) {
+        DomainResult.Success(value)
+    } else {
+        DomainResult.Failure(
+            DomainError.ExternalFailure(
+                "Cache refresh result was superseded before commit.",
+            ),
+        )
+    }
+
     // --- Cache write + network refresh ---
 
-    private suspend fun refreshLibraries(query: LibraryQuery, cacheKey: String): DomainResult<List<LibrarySummary>> {
-        val session = readSession(query.serverId) ?: return unauthorized(query.serverId)
-        return when (val result = datasource.libraries(session, query)) {
+    private suspend fun refreshLibraries(query: LibraryQuery, context: CacheRefreshContext): DomainResult<List<LibrarySummary>> {
+        return when (val result = datasource.libraries(context.snapshot.session, query)) {
             is DatasourceResult.Success -> {
-                writeCachedLibraries(CacheScope(query.serverId, session.user.id), cacheKey, result.value)
-                DomainResult.Success(result.value)
+                commitOrReject(context, result.value) {
+                    writeCachedLibraries(context.snapshot.scope, context.cacheKey, result.value)
+                }
             }
             is DatasourceResult.Failure -> DomainResult.Failure(result.error.toDomainError())
         }
     }
 
-    private suspend fun refreshLatest(query: MediaQuery, cacheKey: String): DomainResult<List<MediaItem>> {
-        val session = readSession(query.serverId) ?: return unauthorized(query.serverId)
-        return when (val result = datasource.latest(session, query)) {
+    private suspend fun refreshLatest(query: MediaQuery, context: CacheRefreshContext): DomainResult<List<MediaItem>> {
+        return when (val result = datasource.latest(context.snapshot.session, query)) {
             is DatasourceResult.Success -> {
-                writeCachedItems(CacheScope(query.serverId, session.user.id), cacheKey, result.value.items)
-                DomainResult.Success(result.value.items)
+                commitOrReject(context, result.value.items) {
+                    writeCachedItems(context.snapshot.scope, context.cacheKey, result.value.items)
+                }
             }
             is DatasourceResult.Failure -> DomainResult.Failure(result.error.toDomainError())
         }
     }
 
-    private suspend fun refreshBrowse(query: MediaQuery, cacheKey: String): DomainResult<List<MediaItem>> {
-        val session = readSession(query.serverId) ?: return unauthorized(query.serverId)
-        return when (val result = datasource.browse(session, query)) {
+    private suspend fun refreshBrowse(query: MediaQuery, context: CacheRefreshContext): DomainResult<List<MediaItem>> {
+        return when (val result = datasource.browse(context.snapshot.session, query)) {
             is DatasourceResult.Success -> {
-                writeCachedItems(CacheScope(query.serverId, session.user.id), cacheKey, result.value.items)
-                DomainResult.Success(result.value.items)
+                commitOrReject(context, result.value.items) {
+                    writeCachedItems(context.snapshot.scope, context.cacheKey, result.value.items)
+                }
             }
             is DatasourceResult.Failure -> DomainResult.Failure(result.error.toDomainError())
         }
     }
 
-    private suspend fun refreshWatchHistory(query: MediaQuery, cacheKey: String): DomainResult<List<MediaItem>> {
-        val session = readSession(query.serverId) ?: return unauthorized(query.serverId)
-        return when (val result = datasource.watchHistory(session, query)) {
+    private suspend fun refreshWatchHistory(query: MediaQuery, context: CacheRefreshContext): DomainResult<List<MediaItem>> {
+        return when (val result = datasource.watchHistory(context.snapshot.session, query)) {
             is DatasourceResult.Success -> {
-                writeCachedItems(CacheScope(query.serverId, session.user.id), cacheKey, result.value.items)
-                DomainResult.Success(result.value.items)
+                commitOrReject(context, result.value.items) {
+                    writeCachedItems(context.snapshot.scope, context.cacheKey, result.value.items)
+                }
             }
             is DatasourceResult.Failure -> DomainResult.Failure(result.error.toDomainError())
         }
@@ -1062,9 +1108,8 @@ class CachingMediaRepository(
      * 故这里把 [SearchResult] 拆回 [MediaItem] 是安全的：拆不出来的元素说明 datasource 在媒体路径上
      * 返回了非媒体条目，那是协议违背而不是可容忍的空缺，直接失败而不是静默丢弃（AGENTS.md 错误处理原则）。
      */
-    private suspend fun refreshFavorites(query: MediaQuery, cacheKey: String): DomainResult<List<MediaItem>> {
-        val session = readSession(query.serverId) ?: return unauthorized(query.serverId)
-        return when (val result = datasource.favorites(session, query)) {
+    private suspend fun refreshFavorites(query: MediaQuery, context: CacheRefreshContext): DomainResult<List<MediaItem>> {
+        return when (val result = datasource.favorites(context.snapshot.session, query)) {
             is DatasourceResult.Success -> {
                 val items = result.value.items.map { searchResult ->
                     (searchResult as? SearchResult.Media)?.item
@@ -1075,18 +1120,20 @@ class CachingMediaRepository(
                             ),
                         )
                 }
-                writeCachedItems(CacheScope(query.serverId, session.user.id), cacheKey, items)
-                DomainResult.Success(items)
+                commitOrReject(context, items) {
+                    writeCachedItems(context.snapshot.scope, context.cacheKey, items)
+                }
             }
             is DatasourceResult.Failure -> DomainResult.Failure(result.error.toDomainError())
         }
     }
 
-    private suspend fun refreshGenres(query: GenreQuery, cacheKey: String): DomainResult<List<Genre>> {        val session = readSession(query.serverId) ?: return unauthorized(query.serverId)
-        return when (val result = datasource.genres(session, query)) {
+    private suspend fun refreshGenres(query: GenreQuery, context: CacheRefreshContext): DomainResult<List<Genre>> {
+        return when (val result = datasource.genres(context.snapshot.session, query)) {
             is DatasourceResult.Success -> {
-                writeCachedGenres(CacheScope(query.serverId, session.user.id), query.libraryId, cacheKey, result.value)
-                DomainResult.Success(result.value)
+                commitOrReject(context, result.value) {
+                    writeCachedGenres(context.snapshot.scope, query.libraryId, context.cacheKey, result.value)
+                }
             }
             is DatasourceResult.Failure -> DomainResult.Failure(result.error.toDomainError())
         }
@@ -1363,6 +1410,36 @@ class CachingMediaRepository(
     private suspend fun readSession(serverId: ServerId): DatasourceAuthSession? {
         return readStoredSession(serverId, settingsStore, tokenStore)
     }
+
+    private fun DatasourceAuthSession.fingerprint(): SessionFingerprint = SessionFingerprint(
+        sessionId = sessionId,
+        userId = user.id.value,
+        accessToken = accessToken,
+        serverUrl = serverUrl,
+        authState = authState,
+    )
+
+    private data class SessionSnapshot(
+        val session: DatasourceAuthSession,
+        val scope: CacheScope,
+        val fingerprint: SessionFingerprint,
+    )
+
+    private data class SessionFingerprint(
+        val sessionId: String,
+        val userId: String,
+        val accessToken: String?,
+        val serverUrl: String,
+        val authState: DatasourceAuthState,
+    )
+
+    private data class CacheRefreshContext(
+        val snapshot: SessionSnapshot,
+        val cacheKey: String,
+        val commitIfCurrent: CacheCommitIfCurrent,
+        val notifyOnCommit: Boolean,
+        val kind: CachedContentKind,
+    )
 
     /**
      * 每个对外方法的唯一出入口：既做存储错误映射，也把整段工作搬到 [storageDispatcher]。
