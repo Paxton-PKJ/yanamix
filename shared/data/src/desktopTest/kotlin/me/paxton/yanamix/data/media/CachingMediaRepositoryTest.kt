@@ -654,6 +654,97 @@ class CachingMediaRepositoryTest {
         assertEquals(30.seconds, restored.watchedState?.position?.position)
     }
 
+    @Test
+    fun sparseLatestAndFavoritesPreserveCanonicalFieldsWhileNewValuesStillReplaceThem() = runTest {
+        val ref = MediaRef(serverId, MediaId("shared-rich-media"))
+        val seriesRef = MediaRef(serverId, MediaId("series-1"))
+        val full = MediaItem(
+            ref = ref,
+            title = "Canonical Title",
+            type = MediaType.Episode,
+            libraryId = libraryId,
+            overview = "Canonical overview",
+            runtime = 45.seconds,
+            productionYear = 2024,
+            productionEndYear = 2025,
+            images = listOf(MediaImage("canonical-primary", kind = MediaImageKind.Primary)),
+            contentRating = "TV-14",
+            genres = listOf("Drama"),
+            tags = listOf("canonical-tag"),
+            episodeCount = 12,
+            communityRating = 8.4,
+            seriesRef = seriesRef,
+            seriesTitle = "Canonical Series",
+            seasonNumber = 1,
+            episodeNumber = 2,
+        )
+        val sparseLatest = full.copy(
+            title = "Latest Sparse",
+            libraryId = null,
+            overview = " ",
+            runtime = null,
+            productionYear = null,
+            productionEndYear = null,
+            images = emptyList(),
+            contentRating = "",
+            genres = emptyList(),
+            tags = emptyList(),
+            episodeCount = null,
+            communityRating = null,
+            seriesRef = null,
+            seriesTitle = " ",
+            seasonNumber = null,
+            episodeNumber = null,
+            isFavorite = false,
+        )
+        val datasource = CountingMediaDatasource(browseItems = listOf(full), latestItems = listOf(sparseLatest))
+        val fixture = fixture(datasource = datasource, withSession = true)
+        val browseQuery = MediaQuery(serverId, cachePolicy = CachePolicy.ForceRefresh)
+        val latestQuery = MediaQuery(serverId, cachePolicy = CachePolicy.ForceRefresh)
+        val favoritesQuery = MediaQuery(
+            serverId,
+            mediaTypes = setOf(MediaType.Episode),
+            cachePolicy = CachePolicy.ForceRefresh,
+        )
+
+        assertSuccess(fixture.repository.browse(browseQuery))
+        assertSuccess(fixture.repository.latest(latestQuery))
+        val afterLatest = assertSuccess(
+            fixture.repository.browse(browseQuery.copy(cachePolicy = CachePolicy.CacheOnly)),
+        ).single()
+        assertEquals(full.copy(title = "Latest Sparse"), afterLatest)
+
+        datasource.favoriteResults = listOf(
+            SearchResult.Media(sparseLatest.copy(title = "Favorite Sparse", isFavorite = true)),
+        )
+        assertSuccess(fixture.repository.favorites(favoritesQuery))
+        val afterFavorites = assertSuccess(
+            fixture.repository.browse(browseQuery.copy(cachePolicy = CachePolicy.CacheOnly)),
+        ).single()
+        assertEquals(full.copy(title = "Favorite Sparse", isFavorite = true), afterFavorites)
+
+        val updated = sparseLatest.copy(
+            title = "Latest Updated",
+            overview = "Updated overview",
+            productionYear = 2026,
+            images = listOf(MediaImage("updated-primary", kind = MediaImageKind.Primary)),
+            genres = listOf("Updated Genre"),
+            seriesTitle = "Updated Series",
+        )
+        datasource.latestItems = listOf(updated)
+        assertSuccess(fixture.repository.latest(latestQuery))
+        val final = assertSuccess(
+            fixture.repository.browse(browseQuery.copy(cachePolicy = CachePolicy.CacheOnly)),
+        ).single()
+        assertEquals("Latest Updated", final.title)
+        assertEquals("Updated overview", final.overview)
+        assertEquals(2026, final.productionYear)
+        assertEquals(listOf("Updated Genre"), final.genres)
+        assertEquals("Updated Series", final.seriesTitle)
+        assertEquals(listOf(MediaImage("updated-primary", kind = MediaImageKind.Primary)), final.images)
+        assertEquals(true, final.isFavorite, "非 Favorites 来源更新资料时不得覆盖已建立的收藏真值")
+    }
+
     // region ADR-0052 观看态入缓存
 
     @Test

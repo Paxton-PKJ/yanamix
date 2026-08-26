@@ -74,6 +74,9 @@ import me.paxton.yanamix.platform.api.logging.traceIdContextElement
 import me.paxton.yanamix.platform.api.storage.SettingsStore
 import me.paxton.yanamix.platform.api.storage.TokenStore
 
+private fun String?.nonBlankOr(existing: String?): String? =
+    takeUnless { it.isNullOrBlank() } ?: existing
+
 class CachingMediaRepository internal constructor(
     private val datasource: MediaDatasource,
     private val cache: YanamixCache,
@@ -1310,21 +1313,21 @@ class CachingMediaRepository internal constructor(
                 val preserveCanonical = source == ItemCacheSource.WatchHistory && existing != null
                 val canonical = existing.takeIf { preserveCanonical }
                 val merged = item.copy(
-                    title = canonical?.title ?: item.title,
+                    title = canonical?.title ?: item.title.nonBlankOr(existing?.title) ?: item.title,
                     type = canonical?.let { row -> MediaType.entries.firstOrNull { it.name == row.type } } ?: item.type,
-                    overview = canonical?.overview ?: item.overview ?: existing?.overview,
+                    overview = canonical?.overview ?: item.overview.nonBlankOr(existing?.overview),
                     runtime = canonical?.runtime_ms?.milliseconds ?: item.runtime ?: existing?.runtime_ms?.milliseconds,
                     productionYear = canonical?.production_year?.toInt() ?: item.productionYear ?: existing?.production_year?.toInt(),
                     productionEndYear = canonical?.production_end_year?.toInt() ?: item.productionEndYear ?: existing?.production_end_year?.toInt(),
                     episodeCount = canonical?.episode_count?.toInt() ?: item.episodeCount ?: existing?.episode_count?.toInt(),
                     communityRating = canonical?.community_rating ?: item.communityRating ?: existing?.community_rating,
-                    contentRating = canonical?.content_rating ?: item.contentRating ?: existing?.content_rating,
+                    contentRating = canonical?.content_rating ?: item.contentRating.nonBlankOr(existing?.content_rating),
                     genres = canonical?.let { decodeCachedStringList(it.genres) } ?: item.genres.ifEmpty { decodeCachedStringList(existing?.genres) },
                     tags = canonical?.let { decodeCachedStringList(it.tags) } ?: item.tags.ifEmpty { decodeCachedStringList(existing?.tags) },
                     isFavorite = favorite,
                     libraryId = canonical?.library_id?.let { LibraryId(it) } ?: item.libraryId ?: existing?.library_id?.let { LibraryId(it) },
                     seriesRef = item.seriesRef ?: existing?.series_id?.let { MediaRef(scope.serverId, MediaId(it)) },
-                    seriesTitle = item.seriesTitle ?: existing?.series_title,
+                    seriesTitle = item.seriesTitle.nonBlankOr(existing?.series_title),
                     seasonNumber = item.seasonNumber ?: existing?.season_number?.toInt(),
                     episodeNumber = item.episodeNumber ?: existing?.episode_number?.toInt(),
                 )

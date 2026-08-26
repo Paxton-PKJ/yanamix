@@ -1,5 +1,11 @@
 # Stage 8 UI Navigation History
 
+## v1.254：普通媒体资料空值非破坏性合并（2026-08-27）
+
+状态：实现与自动化测试完成。`CachedMediaItem` 的普通资料合并对 `title`、`overview`、`contentRating`、`seriesTitle` 采用非空白值优先；Latest/Browse/Favorites 的稀疏响应不会以空字符串覆盖已有 canonical 值，后续非空响应仍可更新字段。未引入 source-rank，也未改变图片整集合替换边界；图片/轨道 ownership 仍待后续独立切片。
+
+证据：`CachingMediaRepositoryTest.sparseLatestAndFavoritesPreserveCanonicalFieldsWhileNewValuesStillReplaceThem`、`CachingMediaRepositoryTest.sparseWatchHistoryUpdatePreservesCanonicalMediaFieldsAndImages`；`:shared:data:desktopTest` 定向测试通过。
+
 ## v1.253：用户状态收藏未知态与旧表约束迁移（2026-08-27）
 
 状态：实现与自动化测试完成。`CachedMediaUserState.is_favorite` 改为可空：`NULL` 表示该来源尚未建立权威收藏值；Favorites 与显式 `setFavorite` 仍写入明确 0/1，普通资料来源保留既有用户状态，否则写入 NULL。`CacheMappers` 在独立状态未知时回退 legacy `CachedMediaItem.is_favorite`，两处均未知仍判 `CacheRead.Corrupt`。旧版本 `NOT NULL` 表通过事务重建为 nullable，保留既有行和值并保证幂等。
