@@ -27,6 +27,8 @@ Stage 8 缓存优化当前按三个有序子任务执行：① MISS/SWR/ForceRef
 
 <!-- v1.251: CachedGenre 绑定精确 cache_key，纳入版本退休，修复旧题材快照绕过 metadata 的问题。 -->
 
+<!-- v1.252: 缓存协调结构化观测：记录 identity 摘要、intent、generation、producer/join/supersede 与提交拒绝；不伪造 SharedFlow overflow 计数。 -->
+
 <!-- v1.145: 侧边栏排序态交互增量修订：页面/侧边栏空白单击退出、服务器单击退出并切换、共享抖动相位、拖拽仅放大无阴影、首个/最后一个钉选服务器直接淡入淡出；v1.144 中“普通页面区域单击不退出”的表述已废弃 / Superseded。 -->
 <!-- v1.144: 侧边栏服务器策略改为显式钉选与手动排序；v1.142/v1.143 的运行时频率算法、仅已登录过滤和前 6 截断已废弃 / Superseded，见 ADR-0044 v2.0。 -->
 <!-- v1.223: List/Grid 同卡片共享边界变形（小变更）：v1.222 的整页 fade-through 已废弃 / Superseded；按稳定 server id 插值卡片位置与尺寸，页面容器不做整体透明度切换。 -->
@@ -813,6 +815,7 @@ $env:PATH = "${env:JAVA_HOME}\bin;$env:PATH"
 
 | Date | Version |
 |---|---|
+| 2026-08-27 | v1.252 |
 | 2026-08-27 | v1.251 |
 | 2026-08-27 | v1.250 |
 | 2026-08-27 | v1.249 |

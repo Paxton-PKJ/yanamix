@@ -35,3 +35,5 @@ ForceRefresh 优先于旧 MISS/SWR，但同一前台 ForceRefresh 会合流；�
 用户状态拆分：新增 `CachedMediaUserState`，观看/收藏读取优先该表，资料端点只在缺少独立状态时兼容回退 legacy 列；显式 `setFavorite` 同步写入新表。server/user/global 清理覆盖新表，旧 schema migration 与 278 项 data tests 通过。
 
 题材缓存修复：`CachedGenre` 增加 `cache_key`，`genres` 读取与写入按精确快照 key，旧版本退休可删除题材 membership；新增 exact-key round-trip 测试。
+
+结构化观测：`CacheInFlightCoordinator` observer 记录不可逆 identity 摘要、intent、generation、producer/join/supersede 与 generation rejection；session rejection 由 repository 单独记录。`MutableSharedFlow(DROP_OLDEST)` 无法准确报告丢弃数量，因此未添加伪指标。

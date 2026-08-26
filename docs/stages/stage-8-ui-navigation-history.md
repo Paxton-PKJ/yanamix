@@ -18,6 +18,12 @@
 
 证据：`CachingMediaRepositoryTest.genreSnapshotsAreBoundToTheirExactCacheKey`；`:shared:data:allTests` 与 migration verification 通过。
 
+## v1.252：缓存协调与提交拒绝结构化观测（2026-08-27）
+
+状态：实现与自动化测试完成。`CacheInFlightCoordinator` 通过 observer 上报 producer/join/superseded、generation 和 commit rejection；日志使用不可逆 identity 摘要、intent、kind 与拒绝原因，不记录完整 cache key、token 或用户原始标识。无法由 `MutableSharedFlow(DROP_OLDEST)` 准确推导 dropped_count，故不伪造该指标。
+
+证据：`CacheInFlightCoordinatorTest` producer/join/generation/rejection 断言；`:shared:data:allTests`、Android compile 与 migration verification 通过。
+
 ## v1.248：媒体缓存首个聚合切片——稀疏响应非破坏性合并（2026-08-27）
 
 状态：首个切片实现与自动化测试完成。`WatchHistory` 等稀疏响应不再用空字段清除已有媒体资料；同一查询快照的图片替换语义保持不变。曾尝试的来源 rank 与跨来源图片整集合替换方案因旧行来源不可证明、低 rank 非空冲突和图片 ownership 不完整而撤回。完整媒体聚合根、来源优先级、图片/轨道子资源和迁移另行推进。

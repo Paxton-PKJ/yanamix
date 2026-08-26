@@ -1078,7 +1078,28 @@ class CachingMediaRepository internal constructor(
         write: suspend () -> Unit,
     ): Boolean = context.commitIfCurrent {
         val current = readSession(context.snapshot.scope.serverId)
-        if (current?.fingerprint() != context.snapshot.fingerprint) return@commitIfCurrent false
+        if (current?.fingerprint() != context.snapshot.fingerprint) {
+            logger?.log(
+                LogLevel.Warning,
+                tag = cacheLogTag,
+                message = "缓存刷新提交被拒绝：会话身份已变化",
+                context = LogContext(
+                    domain = LogDomain.Library,
+                    extras = mapOf(
+                        LogContext.EXTRA_CACHE_IDENTITY to CacheIdentity(
+                            context.snapshot.scope.serverId.value,
+                            context.snapshot.scope.userId.value,
+                            context.kind.name,
+                            context.cacheKey,
+                        ).stableLogId(),
+                        LogContext.EXTRA_CACHE_KIND to context.kind.name,
+                        LogContext.EXTRA_CACHE_COMMIT to "rejected",
+                        LogContext.EXTRA_CACHE_COMMIT_REJECTION to "session_changed",
+                    ),
+                ),
+            )
+            return@commitIfCurrent false
+        }
         write()
         if (context.notifyOnCommit) {
             dataChangeBus.emit(
@@ -1255,25 +1276,26 @@ class CachingMediaRepository internal constructor(
                     .selectByMediaIds(scope.serverId.value, scope.userId.value, listOf(item.ref.mediaId.value))
                     .executeAsOneOrNull()
                 val replaceWatched = item.watchedState != null || existingUserState == null
+                val retainedUserState = if (replaceWatched) null else existingUserState
                 val watchedStatus = if (replaceWatched) {
                     item.watchedState?.status?.name ?: existingUserState?.watched_status ?: existing?.watched_status
                 } else {
-                    existingUserState?.watched_status ?: existing?.watched_status
+                    retainedUserState?.watched_status ?: existing?.watched_status
                 }
                 val watchedPosition = if (replaceWatched) {
                     item.watchedState?.position?.position?.inWholeMilliseconds
                 } else {
-                    existingUserState?.playback_position_ms ?: existing?.playback_position_ms
+                    retainedUserState?.playback_position_ms ?: existing?.playback_position_ms
                 }
                 val watchedDuration = if (replaceWatched) {
                     item.watchedState?.position?.duration?.inWholeMilliseconds
                 } else {
-                    existingUserState?.playback_duration_ms ?: existing?.playback_duration_ms
+                    retainedUserState?.playback_duration_ms ?: existing?.playback_duration_ms
                 }
                 val watchedLastPlayed = if (replaceWatched) {
                     item.watchedState?.lastPlayedDate?.toEpochMilliseconds()
                 } else {
-                    existingUserState?.last_played_epoch_ms ?: existing?.last_played_epoch_ms
+                    retainedUserState?.last_played_epoch_ms ?: existing?.last_played_epoch_ms
                 }
                 val favorite = if (source != ItemCacheSource.Favorites) {
                     existingUserState?.is_favorite?.let { it == 1L } ?: existing?.is_favorite?.let { it == 1L } ?: item.isFavorite
@@ -1281,20 +1303,21 @@ class CachingMediaRepository internal constructor(
                     item.isFavorite
                 }
                 val preserveCanonical = source == ItemCacheSource.WatchHistory && existing != null
+                val canonical = existing.takeIf { preserveCanonical }
                 val merged = item.copy(
-                    title = if (preserveCanonical) existing!!.title else item.title,
-                    type = if (preserveCanonical) MediaType.entries.firstOrNull { it.name == existing!!.type } ?: item.type else item.type,
-                    overview = if (preserveCanonical) existing!!.overview else item.overview ?: existing?.overview,
-                    runtime = if (preserveCanonical) existing!!.runtime_ms?.milliseconds else item.runtime ?: existing?.runtime_ms?.milliseconds,
-                    productionYear = if (preserveCanonical) existing!!.production_year?.toInt() else item.productionYear ?: existing?.production_year?.toInt(),
-                    productionEndYear = if (preserveCanonical) existing!!.production_end_year?.toInt() else item.productionEndYear ?: existing?.production_end_year?.toInt(),
-                    episodeCount = if (preserveCanonical) existing!!.episode_count?.toInt() else item.episodeCount ?: existing?.episode_count?.toInt(),
-                    communityRating = if (preserveCanonical) existing!!.community_rating else item.communityRating ?: existing?.community_rating,
-                    contentRating = if (preserveCanonical) existing!!.content_rating else item.contentRating ?: existing?.content_rating,
-                    genres = if (preserveCanonical) decodeCachedStringList(existing!!.genres) else item.genres.ifEmpty { decodeCachedStringList(existing?.genres) },
-                    tags = if (preserveCanonical) decodeCachedStringList(existing!!.tags) else item.tags.ifEmpty { decodeCachedStringList(existing?.tags) },
+                    title = canonical?.title ?: item.title,
+                    type = canonical?.let { row -> MediaType.entries.firstOrNull { it.name == row.type } } ?: item.type,
+                    overview = canonical?.overview ?: item.overview ?: existing?.overview,
+                    runtime = canonical?.runtime_ms?.milliseconds ?: item.runtime ?: existing?.runtime_ms?.milliseconds,
+                    productionYear = canonical?.production_year?.toInt() ?: item.productionYear ?: existing?.production_year?.toInt(),
+                    productionEndYear = canonical?.production_end_year?.toInt() ?: item.productionEndYear ?: existing?.production_end_year?.toInt(),
+                    episodeCount = canonical?.episode_count?.toInt() ?: item.episodeCount ?: existing?.episode_count?.toInt(),
+                    communityRating = canonical?.community_rating ?: item.communityRating ?: existing?.community_rating,
+                    contentRating = canonical?.content_rating ?: item.contentRating ?: existing?.content_rating,
+                    genres = canonical?.let { decodeCachedStringList(it.genres) } ?: item.genres.ifEmpty { decodeCachedStringList(existing?.genres) },
+                    tags = canonical?.let { decodeCachedStringList(it.tags) } ?: item.tags.ifEmpty { decodeCachedStringList(existing?.tags) },
                     isFavorite = favorite,
-                    libraryId = if (preserveCanonical) existing!!.library_id?.let { LibraryId(it) } else item.libraryId ?: existing?.library_id?.let { LibraryId(it) },
+                    libraryId = canonical?.library_id?.let { LibraryId(it) } ?: item.libraryId ?: existing?.library_id?.let { LibraryId(it) },
                     seriesRef = item.seriesRef ?: existing?.series_id?.let { MediaRef(scope.serverId, MediaId(it)) },
                     seriesTitle = item.seriesTitle ?: existing?.series_title,
                     seasonNumber = item.seasonNumber ?: existing?.season_number?.toInt(),

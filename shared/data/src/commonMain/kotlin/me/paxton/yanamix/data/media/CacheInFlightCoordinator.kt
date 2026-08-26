@@ -13,7 +13,9 @@ import kotlinx.coroutines.sync.withLock
  * 协调器不持有网络或数据库锁：Mutex 只保护 registry，真正的 operation 在锁外执行。
  * 生产者取消时，仍活跃的等待者会重新竞争生产；所有等待者都取消时不会凭空重启工作。
  */
-internal class CacheInFlightCoordinator {
+internal class CacheInFlightCoordinator(
+    private val observer: (CacheCoordinationEvent) -> Unit = {},
+) {
     private val registryMutex = Mutex()
     private val states = mutableMapOf<CacheIdentity, IdentityState>()
 
@@ -38,14 +40,17 @@ internal class CacheInFlightCoordinator {
                         current.intent != CacheRefreshIntent.ForceRefresh
                     ) {
                         current.result.cancel(CancellationException("Superseded by force refresh"))
+                        observer(CacheCoordinationEvent(identity, requestedIntent, current.generation, "superseded"))
                         val replacement = Entry(++state.generation, requestedIntent)
                         state.current = replacement
                         replacement to true
                     } else if (current != null) {
+                        observer(CacheCoordinationEvent(identity, requestedIntent, current.generation, "joined"))
                         current to false
                     } else {
                         val created = Entry(++state.generation, requestedIntent)
                         state.current = created
+                        observer(CacheCoordinationEvent(identity, requestedIntent, created.generation, "producer"))
                         created to true
                     }
                 }
@@ -56,6 +61,7 @@ internal class CacheInFlightCoordinator {
                         val value = produce { commitAction ->
                             state.mutex.withLock {
                                 if (state.current !== entry || state.generation != entry.generation) {
+                                    observer(CacheCoordinationEvent(identity, entry.intent, entry.generation, "commit_rejected", "generation_changed"))
                                     false
                                 } else {
                                     commitAction()
@@ -108,6 +114,7 @@ internal class CacheInFlightCoordinator {
                 if (identity.serverId == serverId) {
                     state.mutex.withLock {
                         state.generation += 1
+                        observer(CacheCoordinationEvent(identity, state.current?.intent ?: CacheRefreshIntent.DefaultMiss, state.generation, "invalidated"))
                         state.current?.result?.cancel(CancellationException("Cache scope invalidated"))
                         state.current = null
                     }
@@ -140,8 +147,19 @@ internal data class CacheIdentity(
     val cacheKey: String,
 )
 
+internal fun CacheIdentity.stableLogId(): String =
+    listOf(serverId, userId, kind, cacheKey).joinToString("\u001F").hashCode().toUInt().toString(16)
+
 internal enum class CacheRefreshIntent {
     DefaultMiss,
     StaleRevalidate,
     ForceRefresh,
 }
+
+internal data class CacheCoordinationEvent(
+    val identity: CacheIdentity,
+    val intent: CacheRefreshIntent,
+    val generation: Long,
+    val coordination: String,
+    val rejection: String? = null,
+)

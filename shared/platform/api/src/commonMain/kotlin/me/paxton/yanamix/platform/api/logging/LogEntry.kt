@@ -166,6 +166,14 @@ data class LogContext(
         /** [extras] 键：后台刷新失败的错误描述，与 [REFRESH_STATUS_FAILED] 同时写入。 */
         const val EXTRA_REFRESH_ERROR = "refresh.error"
 
+        const val EXTRA_CACHE_IDENTITY = "cache.identity"
+        const val EXTRA_CACHE_KIND = "cache.kind"
+        const val EXTRA_CACHE_INTENT = "cache.intent"
+        const val EXTRA_CACHE_GENERATION = "cache.generation"
+        const val EXTRA_CACHE_COORDINATION = "cache.coordination"
+        const val EXTRA_CACHE_COMMIT = "cache.commit"
+        const val EXTRA_CACHE_COMMIT_REJECTION = "cache.commit_rejection"
+
         /**
          * [extras] 键：发起图片请求的页面标识（当前路由简单名，如 `Library`）。由 Coil 拦截器写入，
          * 供日志查看器在图片操作节点折叠态区分「哪个页面在加载图」——图片节点标题恒为「加载图片」，
