@@ -119,7 +119,7 @@ class CacheLifecycleTest {
     private fun seedEveryTable(cache: YanamixCache, serverId: String, userId: String) {
         val suffix = "$serverId-$userId"
         cache.cachedLibraryQueries.insertOrReplace("libraries:$suffix", serverId, userId, "library-$suffix", "Library", "Movie", 1L)
-        cache.cachedGenreQueries.insertOrReplace(serverId, userId, "library-$suffix", "genre-$suffix", "Genre", 1L)
+        cache.cachedGenreQueries.insertOrReplace("genres:$suffix", serverId, userId, "library-$suffix", "genre-$suffix", "Genre", 1L)
         cache.cachedMediaItemQueries.insertOrReplace(
             serverId, userId, "media-$suffix", "Title", "Movie", "library-$suffix", null,
             null, null, null, null, null, null, null, null,

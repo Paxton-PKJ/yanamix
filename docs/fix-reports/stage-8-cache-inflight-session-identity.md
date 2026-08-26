@@ -33,3 +33,5 @@ ForceRefresh 优先于旧 MISS/SWR，但同一前台 ForceRefresh 会合流；�
 媒体资料合并的首版来源 rank 方案经审计发现会把低权威响应的非空字段继续覆盖高权威资料，且旧行默认 rank 无法证明来源；该方案已撤回。当前后续切片仅保留“缺失字段不清空、WatchHistory 不清除普通资料/图片、同查询图片替换不回退”的可验证行为，完整来源 ownership 留待独立 schema 变更。
 
 用户状态拆分：新增 `CachedMediaUserState`，观看/收藏读取优先该表，资料端点只在缺少独立状态时兼容回退 legacy 列；显式 `setFavorite` 同步写入新表。server/user/global 清理覆盖新表，旧 schema migration 与 278 项 data tests 通过。
+
+题材缓存修复：`CachedGenre` 增加 `cache_key`，`genres` 读取与写入按精确快照 key，旧版本退休可删除题材 membership；新增 exact-key round-trip 测试。

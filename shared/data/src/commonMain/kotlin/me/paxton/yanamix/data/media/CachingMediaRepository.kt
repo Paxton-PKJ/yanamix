@@ -1018,6 +1018,7 @@ class CachingMediaRepository internal constructor(
 
     private fun readCachedGenres(scope: CacheScope, query: GenreQuery, cacheKey: String): CacheRead<List<Genre>> {
         val rows = cache.cachedGenreQueries.selectByLibrary(
+            cache_key = cacheKey,
             server_id = scope.serverId.value,
             user_id = scope.userId.value,
             library_id = query.libraryId.value,
@@ -1067,6 +1068,7 @@ class CachingMediaRepository internal constructor(
         if (retired.isEmpty()) return
         cache.cachedQueryResultQueries.deleteByCacheKeys(scope.serverId.value, scope.userId.value, retired)
         cache.cachedLibraryQueries.deleteByCacheKeys(scope.serverId.value, scope.userId.value, retired)
+        cache.cachedGenreQueries.deleteByCacheKeys(scope.serverId.value, scope.userId.value, retired)
         cache.cachedPersonListQueries.deleteByCacheKeys(scope.serverId.value, scope.userId.value, retired)
         cache.cacheMetadataQueries.deleteRetiredByFamily(scope.serverId.value, scope.userId.value, family, cacheKey)
     }
@@ -1386,7 +1388,7 @@ class CachingMediaRepository internal constructor(
     ) {
         val now = clock()
         cache.transaction {
-            cache.cachedGenreQueries.deleteByLibrary(scope.serverId.value, scope.userId.value, libraryId.value)
+            cache.cachedGenreQueries.deleteByLibrary(cacheKey, scope.serverId.value, scope.userId.value, libraryId.value)
             val genreIds = genres.map { it.id.value }
             if (genreIds.isNotEmpty()) {
                 cache.cachedMediaImageQueries.deleteByMediaIds(
@@ -1397,6 +1399,7 @@ class CachingMediaRepository internal constructor(
             }
             genres.forEach { genre ->
                 cache.cachedGenreQueries.insertOrReplace(
+                    cache_key = cacheKey,
                     server_id = scope.serverId.value,
                     user_id = scope.userId.value,
                     library_id = libraryId.value,

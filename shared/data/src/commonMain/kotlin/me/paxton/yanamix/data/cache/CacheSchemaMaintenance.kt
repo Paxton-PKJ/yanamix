@@ -202,7 +202,7 @@ private fun SqlDriver.executeSql(sql: String) {
 
 private val requiredCacheTableColumns = mapOf(
     "CachedLibrary" to setOf("cache_key", "user_id"),
-    "CachedGenre" to setOf("user_id"),
+    "CachedGenre" to setOf("user_id", "cache_key"),
     "CachedMediaItem" to setOf("user_id"),
     "CachedMediaImage" to setOf("user_id"),
     "CachedQueryResult" to setOf("user_id"),
@@ -227,13 +227,14 @@ private val userScopedCacheCreateStatements = listOf(
     """.trimIndent(),
     """
         CREATE TABLE IF NOT EXISTS CachedGenre (
+            cache_key TEXT NOT NULL,
             server_id TEXT NOT NULL,
             user_id TEXT NOT NULL,
             library_id TEXT NOT NULL,
             genre_id TEXT NOT NULL,
             name TEXT NOT NULL,
             cached_at_epoch_ms INTEGER NOT NULL,
-            PRIMARY KEY (server_id, user_id, library_id, genre_id)
+            PRIMARY KEY (cache_key, server_id, user_id, library_id, genre_id)
         )
     """.trimIndent(),
     """

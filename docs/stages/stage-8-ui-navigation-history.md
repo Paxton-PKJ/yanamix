@@ -12,6 +12,12 @@
 
 证据：`:shared:data:allTests`、`:shared:data:verifySqlDelightMigration`；`CachingMediaRepositoryTest` 损坏 legacy fallback 用例通过。
 
+## v1.251：题材快照绑定精确缓存身份（2026-08-27）
+
+状态：实现与自动化测试完成。`CachedGenre` 增加 `cache_key`，题材读取、替换、版本退休和 user/server/global 清理均与完整 query identity 对齐，旧 `genres:vN` 不再绕过 metadata 直读。
+
+证据：`CachingMediaRepositoryTest.genreSnapshotsAreBoundToTheirExactCacheKey`；`:shared:data:allTests` 与 migration verification 通过。
+
 ## v1.248：媒体缓存首个聚合切片——稀疏响应非破坏性合并（2026-08-27）
 
 状态：首个切片实现与自动化测试完成。`WatchHistory` 等稀疏响应不再用空字段清除已有媒体资料；同一查询快照的图片替换语义保持不变。曾尝试的来源 rank 与跨来源图片整集合替换方案因旧行来源不可证明、低 rank 非空冲突和图片 ownership 不完整而撤回。完整媒体聚合根、来源优先级、图片/轨道子资源和迁移另行推进。

@@ -230,6 +230,21 @@ class CachingMediaRepositoryTest {
     }
 
     @Test
+    fun genreSnapshotsAreBoundToTheirExactCacheKey() = runTest {
+        val first = genre("genre-1", "Action")
+        val second = genre("genre-2", "Drama")
+        val datasource = CountingMediaDatasource(genreItems = listOf(first))
+        val fixture = fixture(datasource = datasource, withSession = true)
+        val query = GenreQuery(serverId, libraryId)
+
+        assertEquals(listOf(first), assertSuccess(fixture.repository.genres(query)))
+        datasource.genreItems = listOf(second)
+        assertEquals(listOf(second), assertSuccess(fixture.repository.genres(query.copy(cachePolicy = CachePolicy.ForceRefresh))))
+        assertEquals(listOf(second), assertSuccess(fixture.repository.genres(query.copy(cachePolicy = CachePolicy.CacheOnly))))
+        assertEquals(2, datasource.genreCalls)
+    }
+
+    @Test
     fun concurrentColdMissesShareOneDatasourceRequest() = runTest {
         val entered = CompletableDeferred<Unit>()
         val release = CompletableDeferred<Unit>()

@@ -33,6 +33,8 @@ Accepted（2026-08-27）
 
 后续切片已将 watched/resume/favorite 移入 `CachedMediaUserState`（按 server/user/media 主键），媒体资料行只作为 legacy fallback。资料读取优先独立用户状态，资料端点不会再覆盖用户状态；旧列暂保留以兼容历史行，首次写入新表后逐步自愈。
 
+题材快照随后补齐 `cache_key` 归属，读取、替换和版本退休均按精确 query identity 执行，避免仅按 library_id 读取旧版本题材。
+
 ## Verification
 
 - 协调器覆盖并发 MISS、ForceRefresh supersede、producer 取消后 waiter 接管、全部调用取消不重启、不同 identity 并行、server invalidate。
