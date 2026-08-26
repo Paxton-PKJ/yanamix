@@ -695,6 +695,43 @@ class CachingMediaRepositoryTest {
     }
 
     @Test
+    fun repeatedSparseWatchHistoryRefreshKeepsItsExistingImageContribution() = runTest {
+        val first = mediaItem(
+            "watch-image-media",
+            "Watched",
+            images = listOf(MediaImage("watch-primary", kind = MediaImageKind.Primary)),
+        )
+        val sparse = first.copy(images = emptyList(), watchedState = WatchedState(
+            serverId = serverId,
+            userId = userId,
+            mediaId = first.ref.mediaId,
+            status = WatchStatus.InProgress,
+        ))
+        val datasource = CountingMediaDatasource(
+            browseItems = listOf(first),
+            watchHistoryItems = listOf(first),
+        )
+        val fixture = fixture(datasource = datasource, withSession = true)
+        val browseQuery = MediaQuery(serverId, cachePolicy = CachePolicy.ForceRefresh)
+        val query = MediaQuery(
+            serverId,
+            mediaTypes = setOf(MediaType.Movie),
+            cachePolicy = CachePolicy.ForceRefresh,
+        )
+
+        assertSuccess(fixture.repository.browse(browseQuery))
+        assertSuccess(fixture.repository.watchHistory(query))
+        datasource.watchHistoryItems = listOf(sparse)
+        assertSuccess(fixture.repository.watchHistory(query))
+
+        val cached = assertSuccess(
+            fixture.repository.browse(browseQuery.copy(cachePolicy = CachePolicy.CacheOnly)),
+        ).single()
+        assertEquals(first.images, cached.images)
+        assertEquals(WatchStatus.InProgress, cached.watchedState?.status)
+    }
+
+    @Test
     fun sparseLatestAndFavoritesPreserveCanonicalFieldsWhileNewValuesStillReplaceThem() = runTest {
         val ref = MediaRef(serverId, MediaId("shared-rich-media"))
         val seriesRef = MediaRef(serverId, MediaId("series-1"))

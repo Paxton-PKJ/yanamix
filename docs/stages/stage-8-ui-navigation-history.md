@@ -1,5 +1,11 @@
 # Stage 8 UI Navigation History
 
+## v1.257：WatchHistory 稀疏图片贡献语义修复（2026-08-27）
+
+状态：实现与自动化测试完成。修正图片 contribution 写入：WatchHistory 是稀疏观看态端点，不拥有图片完整集合，因此刷新时不删除或写入 Media sourceKey contribution；已有 Browse/Latest/Favorites 图片贡献保持不变。新增重复稀疏 WatchHistory 刷新测试，验证观看态更新与图片保留同时成立。
+
+证据：`CachingMediaRepositoryTest.repeatedSparseWatchHistoryRefreshKeepsItsExistingImageContribution`、`CachingMediaRepositoryTest.sparseWatchHistoryUpdatePreservesCanonicalMediaFieldsAndImages`、`:shared:data:desktopTest` 定向测试通过。
+
 ## v1.256：图片 query contribution ownership 与来源级完整集合替换（2026-08-27）
 
 状态：实现与自动化测试完成。`CachedMediaImage` 新增 `source_key/source_kind/cached_at_epoch_ms`，主键包含精确 cacheKey；Library、Media、Genre 每次刷新只删除并重建自身 sourceKey 的完整图片集合。query CacheOnly 读取绑定精确 sourceKey，同一媒体的 Browse/Latest/Favorites/WatchHistory 图片贡献可并存，清空或退休一个来源不会删除其他来源。`cachedSummary(ref)` 没有 query identity，因此从仍存活贡献中选择一个完整集合：存在非 WatchHistory 来源时不让稀疏 WatchHistory 抢占，否则按成功写入时间与 cacheKey 确定性选择；不按 kind 拼接多个来源，也未引入 source-rank。

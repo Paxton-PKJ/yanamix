@@ -1289,9 +1289,11 @@ class CachingMediaRepository internal constructor(
     ) {
         val now = clock()
         cache.transaction {
-            cache.cachedMediaImageQueries.deleteBySourceKey(
-                scope.serverId.value, scope.userId.value, CachedImageOwnerKind.Media.name, cacheKey,
-            )
+            if (source != ItemCacheSource.WatchHistory) {
+                cache.cachedMediaImageQueries.deleteBySourceKey(
+                    scope.serverId.value, scope.userId.value, CachedImageOwnerKind.Media.name, cacheKey,
+                )
+            }
             cache.cachedQueryResultQueries.deleteByCacheKey(cacheKey, scope.serverId.value, scope.userId.value)
             val mediaIds = items.map { it.ref.mediaId.value }
             items.forEachIndexed { index, item ->
@@ -1397,7 +1399,7 @@ class CachingMediaRepository internal constructor(
                     is_favorite = userStateFavorite,
                     cached_at_epoch_ms = now,
                 )
-                item.images.forEach { image ->
+                if (source != ItemCacheSource.WatchHistory) item.images.forEach { image ->
                     cache.cachedMediaImageQueries.insertOrReplace(
                         scope.serverId.value,
                         scope.userId.value,
