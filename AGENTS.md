@@ -340,71 +340,6 @@ docs/stage-follow-ups.md
 - 无理由修改阶段外模块
 - 无理由新增抽象层
 
-## Java / Gradle 构建规则
-
-当前 Agent 可能运行在 WSL、PowerShell 或 Windows cmd 环境中，但本项目的 Gradle 构建必须使用 **Windows 侧的 Java 和 Gradle Wrapper**。
-
-Windows Java 路径：
-
-```text
-C:\Program Files\Android\Android Studio\jbr
-```
-
-禁止使用：
-
-- `./gradlew`
-- `bash gradlew`
-- `JAVA_HOME=/mnt/c/... ./gradlew`
-- 直接把 `/mnt/c/.../java.exe` 当 Linux Java 用
-- `/tmp/.../bin/java` 这类临时 Java shim
-- WSL Bash Gradle + Windows java.exe 的混合方式
-
-所有 Gradle 命令必须通过 Windows `gradlew.bat` 执行。
-
-### 如果当前在 Windows / PowerShell 中
-
-使用 PowerShell 语法执行：
-
-```powershell
-$env:JAVA_HOME = "C:\Program Files\Android\Android Studio\jbr"
-$env:PATH = "$env:JAVA_HOME\bin;$env:PATH"
-.\gradlew.bat <tasks>
-```
-
-示例：
-
-```powershell
-$env:JAVA_HOME = "C:\Program Files\Android\Android Studio\jbr"
-$env:PATH = "$env:JAVA_HOME\bin;$env:PATH"
-.\gradlew.bat --version
-```
-
-### 如果当前在 WSL / Bash 中
-
-不要运行 `./gradlew`。
-
-必须先把当前 WSL 路径转换成 Windows 路径：
-
-```bash
-WIN_PWD=$(wslpath -w "$PWD")
-```
-
-然后通过 `cmd.exe` 调用 Windows `gradlew.bat`：
-
-```bash
-cmd.exe /S /C "cd /d \"$WIN_PWD\" && set \"JAVA_HOME=C:\Program Files\Android\Android Studio\jbr\" && set \"PATH=%JAVA_HOME%\bin;%PATH%\" && gradlew.bat <tasks>"
-```
-
-示例：
-
-```bash
-WIN_PWD=$(wslpath -w "$PWD")
-cmd.exe /S /C "cd /d \"$WIN_PWD\" && set \"JAVA_HOME=C:\Program Files\Android\Android Studio\jbr\" && set \"PATH=%JAVA_HOME%\bin;%PATH%\" && gradlew.bat --version"
-```
-
-如果 Gradle 命令失败，不要改用 Linux `./gradlew`。应修正 Windows `cmd.exe` / `gradlew.bat` 调用。
-
-
 ## 终端与构建规则
 
 ### 终端命令调用指南
@@ -474,35 +409,56 @@ $env:PATH = "${env:JAVA_HOME}\bin;$env:PATH"
 
 #### WSL / Bash 下执行 Gradle
 
-即使当前运行在 WSL / Bash 中，也必须通过 **`cmd.exe + gradlew.bat + Windows JAVA_HOME`** 执行 Gradle。
+即使当前运行在 WSL / Bash 中，也必须走 **Windows 侧的 `gradlew.bat` + Windows JAVA_HOME**。
+调用外壳统一用 `powershell.exe -Command`，外层单引号包裹，确保 `$env:` 不被 bash 展开。
 
-推荐命令格式：
-
-```bash
-cmd.exe /D /C 'cd /d D:\code\Yanamix.worktrees\attempt-fix-stageplan && set "JAVA_HOME=C:\Program Files\Android\Android Studio\jbr" && set "PATH=C:\Program Files\Android\Android Studio\jbr\bin;%PATH%" && call gradlew.bat <tasks>'
-```
-
-版本检查示例：
+强制命令格式（同时满足「真实执行」与「实时进度」两个要求）：
 
 ```bash
-cmd.exe /D /C 'cd /d D:\code\Yanamix.worktrees\attempt-fix-stageplan && set "JAVA_HOME=C:\Program Files\Android\Android Studio\jbr" && set "PATH=C:\Program Files\Android\Android Studio\jbr\bin;%PATH%" && call gradlew.bat --version'
+powershell.exe -Command '$env:JAVA_HOME="C:\Program Files\Android\Android Studio\jbr"; $env:PATH="$env:JAVA_HOME\bin;$env:PATH"; Set-Location "<worktree 的 Windows 路径>"; .\gradlew.bat <tasks> *> build.log; Write-Output "GRADLE_EXIT=$LASTEXITCODE"'
 ```
 
-测试示例：
+要点：
+
+- `*>` 是 **PowerShell 内部**重定向，逐步落盘，`build.log` 在构建进行中即可读（2026-08-27 实测：真实 Gradle 任务下 3s/6s/15s 分别为 1180 / 7412 / 7632 字节）。
+- 结尾必须回显 `GRADLE_EXIT=$LASTEXITCODE`。它是唯一可靠的成败判据，能把「真失败」与「被中断」区分开。
+- 长任务配 `run_in_background: true`，再按需读 `build.log` 尾部看进度。
+
+**`cmd.exe` 形态：必须带 MSYS 前缀，否则假绿。** 从 Git Bash 调用 `cmd.exe` 时，
+MSYS 会把命令里的 `/d`、`/C` 等参数和 `D:\...` 路径当成 POSIX 路径去转换，`&&` 链因此被拆坏、
+被 cmd 当成交互输入 —— 结果只打印 Windows 版本横幅和一个交互提示符 `D:\...>` 就挂住，
+gradle 从未启动，既不刷新 build 产物也不写日志。据此判「通过」会得到**假绿**，且进程需手动 kill。
 
 ```bash
-cmd.exe /D /C 'cd /d D:\code\Yanamix.worktrees\attempt-fix-stageplan && set "JAVA_HOME=C:\Program Files\Android\Android Studio\jbr" && set "PATH=C:\Program Files\Android\Android Studio\jbr\bin;%PATH%" && call gradlew.bat :shared:video-player:video-player-backend-mediamp:allTests :shared:playback:playback-resolver:allTests --rerun-tasks'
+# 反例：无 MSYS 前缀，30s 后日志仅 127 字节，停在交互提示符，gradle 未执行
+cmd.exe /D /C 'cd /d D:\... && set "JAVA_HOME=..." && call gradlew.bat --version'
+
+# 正确：加 MSYS 前缀后正常执行
+MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*' cmd.exe /D /C 'cd /d D:\... && set "JAVA_HOME=C:\Program Files\Android\Android Studio\jbr" && call .\gradlew.bat --version'
 ```
 
-注意事项：
+2026-08-27 单变量实测：两条命令仅差前缀，无前缀 127 字节挂死，有前缀正常输出 Gradle 9.1.0。
+本节推荐的 `powershell.exe` 形态不受此影响（不经 cmd 参数转换），且能直接给出实时进度与
+`GRADLE_EXIT`，故仍以 PowerShell 为首选；若沿用仓库历史记录里的 cmd 形态，**前缀不可省**。
 
-- 使用 `cmd.exe /D /C`，不要优先使用复杂的 `/S /C` 引号格式。
-- 调用时使用 `call gradlew.bat`。
-- 直接写完整 Java bin 路径 `C:\Program Files\Android\Android Studio\jbr\bin`，**不要**在同一条 `cmd /C` 命令里写 `set "PATH=%JAVA_HOME%\bin;%PATH%"`（同条命令内变量展开不可靠）。
+其它禁止项：
+
 - 不要使用 `./gradlew`。
 - 不要使用 `JAVA_HOME=/mnt/c/... ./gradlew`。
 - 不要创建 `/tmp/.../bin/java` shim。
-- 如需动态获取当前目录对应的 Windows 路径，可用 `wslpath -w "$PWD"` 替换上面命令中的硬编码路径。
+- 如需动态获取当前目录对应的 Windows 路径，可用 `wslpath -w "$PWD"`。
+
+#### 观察构建进度
+
+- **不要用「日志 0 字节」判断构建卡死。** 若在 bash 侧接了 `| tail -N`，`tail` 按语义必须等到流结束才能确定「最后 N 行」，因此**全程 0 字节属于正常现象**，与构建是否卡死无关。要实时进度就用上面的 `*>` 形态，不要接 `tail`。
+- 日志确实不动时，看累计 CPU 秒判进度，涨即在编译：
+
+```bash
+powershell.exe -Command 'Get-Process java | Select-Object Id,@{n="CPU_s";e={[int]$_.CPU}}'
+```
+
+- **多 worktree 并行构建会共用同一个 Gradle daemon 与 `~/.gradle`**，被阻塞的一侧可能长时间静默。此时**禁止** `gradlew --stop`、`gradle gc`、`git worktree prune` —— 会掐掉其它 worktree 里正在进行的构建。
+- 构建被中断不等于失败。重跑看目标任务是否 `UP-TO-DATE` 即可判断上次是否已编完。
 
 ### Git Worktree 注意事项
 
