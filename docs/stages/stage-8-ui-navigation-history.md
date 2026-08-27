@@ -1,5 +1,11 @@
 # Stage 8 UI Navigation History
 
+## v1.266：媒体库首次进入结构化并发加载与 attribution 计划校准（2026-08-27）
+
+状态：实现与自动化验证完成。`LibraryStateHolder.load()` 的 `watchHistory` 与完整 `libraries → preference/reconcile → browse` 链已改为同一 `loadJob` 内结构化并发；慢 history 不阻塞 browse 启动。各库 `browse` 同时启动，并按 `reconciled.orderedLibraries` 的输入顺序归约，网络完成顺序不进入 sections、错误或推荐顺序。library 分支在汇合前只返回局部快照；attribution 同样先返回局部映射，generation 校验通过后才合并共享归属 map。测试 fake 增加独立 start signal / gate，并覆盖双入口并发、完整链推进、三库乱序完成、错误顺序、旧 generation fan-out 与 attribution 迟到写入隔离。
+
+原计划 Phase 2“当前无隐藏分类时跳过 attribution”已废弃 / Superseded。变异验证发现分类弹窗允许在同一次加载后纯本地隐藏分类；若首载跳过未知归属解析，电影子文件夹归属和剧集 `seriesId` 归属无法在退出弹窗时过滤。联合测试中快速路径测试通过，但两条既有过滤测试失败，因此 attribution 继续留在最终原子提交前。详见 `docs/stages/changes/stage-8-library-first-entry-loading-optimization.md` v1.2。
+
 ## v1.265：继续观看图片缓存往返与横版选图修复（2026-08-27）
 
 状态：实现与定向回归测试完成。WatchHistory 返回非空图片时按条目保存自身图片贡献，缓存读取可在无其他来源时恢复图片；稀疏空图片刷新保留既有贡献。继续观看 16:9 卡片按类型选择：Movie 优先 `Backdrop → Thumbnail → Primary`，避免把 2:3 海报当横图裁切；Episode 保持本集 `Primary` 优先，避免误用整部剧背景。架构修订见 ADR-0061。

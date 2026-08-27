@@ -11,6 +11,7 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withContext
 import me.paxton.yanamix.domain.error.DomainResult
@@ -56,6 +57,254 @@ import me.paxton.yanamix.domain.settings.LibraryCategoryPreference
  */
 class LibraryStateHolderTest {
     private val serverId = ServerId("s1")
+
+    @Test
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun initialLoadStartsWatchHistoryAndLibrariesConcurrently() = runTest {
+        val scope = TestScope(StandardTestDispatcher(testScheduler))
+        val repo = FakeMediaRepository(
+            libraries = listOf(lib("lib-a", "电影")),
+            sectionsByLibrary = mapOf(LibraryId("lib-a") to listOf(movie("m-a", "lib-a"))),
+        )
+        val watchGate = CompletableDeferred<Unit>()
+        val librariesGate = CompletableDeferred<Unit>()
+        repo.watchHistoryGate = watchGate
+        repo.gate = librariesGate
+
+        val holder = LibraryStateHolder(repo, MemoryCategoryPreferenceRepository(), serverId, scope, TestDataChangeBus())
+        runCurrent()
+
+        assertTrue(repo.watchHistoryStarted.isCompleted)
+        assertTrue(repo.librariesStarted.isCompleted)
+
+        watchGate.complete(Unit)
+        librariesGate.complete(Unit)
+        scope.advanceUntilIdle()
+        assertIs<LibraryUiState.Content>(holder.state.value)
+    }
+
+    @Test
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun libraryChainReachesBrowseWhileWatchHistoryIsStillPending() = runTest {
+        val scope = TestScope(StandardTestDispatcher(testScheduler))
+        val library = lib("lib-a", "电影")
+        val repo = FakeMediaRepository(
+            libraries = listOf(library),
+            sectionsByLibrary = mapOf(library.id to listOf(movie("m-a", library.id.value))),
+        )
+        val watchGate = CompletableDeferred<Unit>()
+        repo.watchHistoryGate = watchGate
+
+        val holder = LibraryStateHolder(repo, MemoryCategoryPreferenceRepository(), serverId, scope, TestDataChangeBus())
+        runCurrent()
+
+        assertTrue(repo.browseStarted(library.id).isCompleted)
+        assertIs<LibraryUiState.Loading>(holder.state.value)
+
+        watchGate.complete(Unit)
+        scope.advanceUntilIdle()
+        assertIs<LibraryUiState.Content>(holder.state.value)
+    }
+
+    @Test
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun initialLoadStartsAllLibraryBrowsesConcurrentlyAndKeepsLibraryOrder() = runTest {
+        val scope = TestScope(StandardTestDispatcher(testScheduler))
+        val libraries = listOf(
+            lib("lib-a", "电影"),
+            lib("lib-b", "剧集"),
+            lib("lib-c", "纪录片"),
+        )
+        val repo = FakeMediaRepository(
+            libraries = libraries,
+            sectionsByLibrary = libraries.associate { library ->
+                library.id to listOf(movie("m-${library.id.value}", library.id.value))
+            },
+        )
+        val gates = libraries.associate { it.id to repo.gateBrowse(it.id) }
+        val holder = LibraryStateHolder(repo, MemoryCategoryPreferenceRepository(), serverId, scope, TestDataChangeBus())
+
+        runCurrent()
+
+        libraries.forEach { library ->
+            assertTrue(repo.browseStarted(library.id).isCompleted, "${library.id.value} browse 应已启动")
+        }
+
+        gates.getValue(LibraryId("lib-c")).complete(Unit)
+        runCurrent()
+        gates.getValue(LibraryId("lib-a")).complete(Unit)
+        runCurrent()
+        gates.getValue(LibraryId("lib-b")).complete(Unit)
+        scope.advanceUntilIdle()
+
+        assertEquals(
+            libraries.map { it.id },
+            assertIs<LibraryUiState.Content>(holder.state.value).sections.map { it.library.id },
+        )
+        val recommendationsAfterReverseCompletion =
+            assertIs<LibraryUiState.Content>(holder.state.value).latestItems.map { it.ref.mediaId }
+
+        repo.clearBrowseGates()
+        holder.forceRefresh()
+        scope.advanceUntilIdle()
+        assertEquals(
+            recommendationsAfterReverseCompletion,
+            assertIs<LibraryUiState.Content>(holder.state.value).latestItems.map { it.ref.mediaId },
+            "browse 完成顺序不得改变推荐定稿顺序",
+        )
+    }
+
+    @Test
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun concurrentBrowseFailuresKeepLibraryOrderInPartialErrors() = runTest {
+        val scope = TestScope(StandardTestDispatcher(testScheduler))
+        val libraries = listOf(
+            lib("lib-a", "电影"),
+            lib("lib-b", "剧集"),
+            lib("lib-c", "纪录片"),
+        )
+        val repo = FakeMediaRepository(
+            libraries = libraries,
+            sectionsByLibrary = mapOf(
+                libraries[1].id to listOf(movie("m-b", libraries[1].id.value)),
+            ),
+            failBrowseForLibraries = setOf(libraries[0].id, libraries[2].id),
+        )
+        val gates = libraries.associate { it.id to repo.gateBrowse(it.id) }
+        val holder = LibraryStateHolder(repo, MemoryCategoryPreferenceRepository(), serverId, scope, TestDataChangeBus())
+        runCurrent()
+
+        gates.getValue(libraries[2].id).complete(Unit)
+        gates.getValue(libraries[1].id).complete(Unit)
+        gates.getValue(libraries[0].id).complete(Unit)
+        scope.advanceUntilIdle()
+
+        val partial = assertIs<LibraryUiState.Partial>(holder.state.value)
+        assertEquals(listOf(libraries[1].id), partial.sections.map { it.library.id })
+        assertEquals(listOf("电影", "纪录片"), partial.errors.map { it.libraryName })
+    }
+
+    @Test
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun supersededBrowseFanOutCannotCommitOrContinueIntoAttribution() = runTest {
+        val scope = TestScope(StandardTestDispatcher(testScheduler))
+        val libraries = listOf(lib("lib-a", "电影"), lib("lib-b", "剧集"))
+        val repo = FakeMediaRepository(
+            libraries = libraries,
+            watchHistory = listOf(episode("ep-stale", seriesId = "series-stale")),
+            sectionsByLibrary = libraries.associate { library ->
+                library.id to listOf(movie("old-${library.id.value}", library.id.value))
+            },
+            itemLibrary = mapOf(MediaId("series-stale") to LibraryId("lib-b")),
+        )
+        val staleGates = libraries.associate { it.id to repo.gateBrowse(it.id) }
+        val holder = LibraryStateHolder(repo, MemoryCategoryPreferenceRepository(), serverId, scope, TestDataChangeBus())
+        runCurrent()
+        libraries.forEach { assertTrue(repo.browseStarted(it.id).isCompleted) }
+
+        repo.clearBrowseGates()
+        repo.watchHistoryOverride = listOf(movie("m-fresh", "lib-a"))
+        repo.sectionsOverride = libraries.associate { library ->
+            library.id to listOf(movie("fresh-${library.id.value}", library.id.value))
+        }
+        holder.forceRefresh()
+        scope.advanceUntilIdle()
+
+        val fresh = assertIs<LibraryUiState.Content>(holder.state.value)
+        assertEquals(listOf("fresh-lib-a", "fresh-lib-b"), fresh.sections.flatMap { it.items }.map { it.ref.mediaId.value })
+        assertEquals(0, repo.resolveItemLibraryIdCallCount)
+
+        staleGates.values.forEach { it.complete(Unit) }
+        scope.advanceUntilIdle()
+
+        assertEquals(
+            listOf("fresh-lib-a", "fresh-lib-b"),
+            assertIs<LibraryUiState.Content>(holder.state.value).sections.flatMap { it.items }.map { it.ref.mediaId.value },
+        )
+        assertEquals(0, repo.resolveItemLibraryIdCallCount, "旧代 fan-out 完成后不得继续启动 attribution")
+    }
+
+    @Test
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun supersededAttributionCannotPopulateSharedOwnershipMap() = runTest {
+        val scope = TestScope(StandardTestDispatcher(testScheduler))
+        val libraries = listOf(lib("lib-a", "电影"), lib("lib-b", "剧集"))
+        val episode = episode("ep-stale", seriesId = "series-shared")
+        val repo = FakeMediaRepository(
+            libraries = libraries,
+            watchHistory = listOf(episode),
+            sectionsByLibrary = libraries.associate { library ->
+                library.id to listOf(movie("m-${library.id.value}", library.id.value))
+            },
+            itemLibrary = mapOf(MediaId("series-shared") to libraries[1].id),
+        )
+        val staleAttributionGate = CompletableDeferred<Unit>()
+        repo.attributionGate = staleAttributionGate
+        val holder = LibraryStateHolder(repo, MemoryCategoryPreferenceRepository(), serverId, scope, TestDataChangeBus())
+        runCurrent()
+        assertEquals(1, repo.resolveItemLibraryIdCallCount)
+
+        repo.attributionGate = null
+        repo.watchHistoryOverride = listOf(movie("fresh-history", libraries[0].id.value))
+        holder.forceRefresh()
+        scope.advanceUntilIdle()
+        assertIs<LibraryUiState.Content>(holder.state.value)
+
+        staleAttributionGate.complete(Unit)
+        scope.advanceUntilIdle()
+        assertEquals(1, repo.resolveItemLibraryIdCallCount)
+
+        repo.itemLibraryOverride = mapOf(MediaId("series-shared") to libraries[0].id)
+        repo.watchHistoryOverride = listOf(episode)
+        holder.forceRefresh()
+        scope.advanceUntilIdle()
+
+        assertEquals(2, repo.resolveItemLibraryIdCallCount, "旧代迟到归属不得写入共享 map 并阻止新代重新解析")
+    }
+
+    @Test
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun supersededAttributionCannotReplaceCategorySnapshotBeforeContentCommit() = runTest {
+        val scope = TestScope(StandardTestDispatcher(testScheduler))
+        val libraryA = lib("lib-a", "电影")
+        val libraryB = lib("lib-b", "剧集")
+        val repo = FakeMediaRepository(
+            libraries = listOf(libraryA),
+            sectionsByLibrary = mapOf(libraryA.id to listOf(movie("m-a", libraryA.id.value))),
+            itemLibrary = mapOf(MediaId("series-b") to libraryB.id),
+        )
+        val holder = LibraryStateHolder(repo, MemoryCategoryPreferenceRepository(), serverId, scope, TestDataChangeBus())
+        scope.advanceUntilIdle()
+        assertEquals(listOf(libraryA.id), holder.categories.value.map { it.library.id })
+
+        val staleAttributionGate = CompletableDeferred<Unit>()
+        repo.librariesOverride = listOf(libraryB)
+        repo.sectionsOverride = mapOf(libraryB.id to listOf(series("series-b", libraryB.id.value)))
+        repo.watchHistoryOverride = listOf(episode("ep-b", seriesId = "series-b"))
+        repo.attributionGate = staleAttributionGate
+        holder.forceRefresh()
+        runCurrent()
+
+        assertEquals(
+            listOf(libraryA.id),
+            holder.categories.value.map { it.library.id },
+            "尚未提交内容的旧代不得提前替换分类快照",
+        )
+
+        repo.attributionGate = null
+        repo.failNext = true
+        holder.forceRefresh()
+        scope.advanceUntilIdle()
+        assertEquals(listOf(libraryA.id), holder.categories.value.map { it.library.id })
+
+        staleAttributionGate.complete(Unit)
+        scope.advanceUntilIdle()
+        assertEquals(listOf(libraryA.id), holder.categories.value.map { it.library.id })
+        assertEquals(
+            listOf(libraryA.id),
+            assertIs<LibraryUiState.Content>(holder.state.value).sections.map { it.library.id },
+        )
+    }
 
     @Test
     @OptIn(ExperimentalCoroutinesApi::class)
@@ -881,6 +1130,7 @@ class LibraryStateHolderTest {
         private val sectionsByLibrary: Map<LibraryId, List<MediaItem>> = emptyMap(),
         private val itemLibrary: Map<MediaId, LibraryId> = emptyMap(),
         private val failBrowseFor: LibraryId? = null,
+        private val failBrowseForLibraries: Set<LibraryId> = emptySet(),
         private val failWatchHistory: Boolean = false,
     ) : MediaRepository {
         var browseCallCount: Int = 0
@@ -888,6 +1138,9 @@ class LibraryStateHolderTest {
 
         // 模拟「后台 SWR 刷新已把新快照写进本地缓存」：置上它，后续 browse 就返回新内容。
         var sectionsOverride: Map<LibraryId, List<MediaItem>>? = null
+        var librariesOverride: List<LibrarySummary>? = null
+        var watchHistoryOverride: List<MediaItem>? = null
+        var itemLibraryOverride: Map<MediaId, LibraryId>? = null
         var lastBrowseCachePolicy: CachePolicy? = null
             private set
         var watchHistoryCallCount: Int = 0
@@ -903,12 +1156,29 @@ class LibraryStateHolderTest {
         var failNext: Boolean = false
         var lastLibrariesCachePolicy: CachePolicy? = null
             private set
+        val librariesStarted = CompletableDeferred<Unit>()
+        val watchHistoryStarted = CompletableDeferred<Unit>()
 
         // request-ownership 门闩：browse()/watchHistory()/libraries() 各自可被挂起，
         // 让「旧请求在新请求之后才完成」这一竞态可确定性复现。返回值在**进入时**读取，
         // 期间 sectionsOverride 被改写不影响已挂起的调用（模拟旧请求拿到的是旧快照）。
         var browseGate: CompletableDeferred<Unit>? = null
         var watchHistoryGate: CompletableDeferred<Unit>? = null
+        private val browseGatesByLibrary = mutableMapOf<LibraryId, CompletableDeferred<Unit>>()
+        private val browseStartedByLibrary = mutableMapOf<LibraryId, CompletableDeferred<Unit>>()
+        var resolveItemLibraryIdCallCount: Int = 0
+            private set
+        var attributionGate: CompletableDeferred<Unit>? = null
+
+        fun gateBrowse(libraryId: LibraryId): CompletableDeferred<Unit> =
+            CompletableDeferred<Unit>().also { browseGatesByLibrary[libraryId] = it }
+
+        fun browseStarted(libraryId: LibraryId): CompletableDeferred<Unit> =
+            browseStartedByLibrary.getOrPut(libraryId) { CompletableDeferred() }
+
+        fun clearBrowseGates() {
+            browseGatesByLibrary.clear()
+        }
 
         /**
          * spec §6 要求 fake「抗取消」：旧请求必须能在新请求之后完成。
@@ -921,15 +1191,17 @@ class LibraryStateHolderTest {
 
         override suspend fun libraries(query: LibraryQuery): DomainResult<List<LibrarySummary>> =
             resistingCancellation {
+                librariesStarted.complete(Unit)
                 lastLibrariesCachePolicy = query.cachePolicy
                 // failNext 在**进入时**捕获：被门闩挂住的旧请求应保留它启动那一刻的成败意图。
                 // 否则「旧请求失败、新请求成功」这个竞态在同一个 fake 上无法表达。
                 val shouldFail = failNext
+                val source = librariesOverride ?: libraries
                 gate?.await()
                 if (shouldFail) {
                     DomainResult.Failure(me.paxton.yanamix.domain.error.DomainError.ExternalFailure("refresh failed"))
                 } else {
-                    DomainResult.Success(libraries)
+                    DomainResult.Success(source)
                 }
             }
 
@@ -938,13 +1210,15 @@ class LibraryStateHolderTest {
 
         override suspend fun watchHistory(query: MediaQuery): DomainResult<List<MediaItem>> =
             resistingCancellation {
+                watchHistoryStarted.complete(Unit)
                 watchHistoryCallCount++
                 lastWatchHistoryCachePolicy = query.cachePolicy
+                val source = watchHistoryOverride ?: watchHistory
                 watchHistoryGate?.await()
                 if (failWatchHistory) {
                     DomainResult.Failure(me.paxton.yanamix.domain.error.DomainError.ExternalFailure("watch history failed"))
                 } else {
-                    DomainResult.Success(watchHistory)
+                    DomainResult.Success(source)
                 }
             }
 
@@ -952,18 +1226,26 @@ class LibraryStateHolderTest {
             resistingCancellation {
                 browseCallCount++
                 lastBrowseCachePolicy = query.cachePolicy
-                if (query.libraryId == failBrowseFor) {
+                query.libraryId?.let { browseStarted(it).complete(Unit) }
+                query.libraryId?.let { browseGatesByLibrary[it]?.await() }
+                browseGate?.await()
+                if (query.libraryId == failBrowseFor || query.libraryId in failBrowseForLibraries) {
                     return@resistingCancellation DomainResult.Failure(
                         me.paxton.yanamix.domain.error.DomainError.ExternalFailure("browse failed"),
                     )
                 }
                 val source = sectionsOverride ?: sectionsByLibrary
-                browseGate?.await()
                 DomainResult.Success(source[query.libraryId].orEmpty())
             }
 
         override suspend fun resolveItemLibraryId(ref: MediaRef): DomainResult<LibraryId?> =
-            DomainResult.Success(itemLibrary[ref.mediaId])
+            resistingCancellation {
+                resolveItemLibraryIdCallCount++
+                val source = itemLibraryOverride ?: itemLibrary
+                val gate = attributionGate
+                gate?.await()
+                DomainResult.Success(source[ref.mediaId])
+            }
 
         override suspend fun genres(query: GenreQuery): DomainResult<List<Genre>> = unsupported()
         override suspend fun search(query: SearchQuery): DomainResult<List<MediaItem>> = unsupported()

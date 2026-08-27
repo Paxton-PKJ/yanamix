@@ -2,6 +2,8 @@ package me.paxton.yanamix.feature.library
 
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -11,6 +13,7 @@ import me.paxton.yanamix.domain.id.MediaId
 import me.paxton.yanamix.domain.id.ServerId
 import me.paxton.yanamix.domain.media.CachePolicy
 import me.paxton.yanamix.domain.media.LibraryQuery
+import me.paxton.yanamix.domain.media.LibrarySummary
 import me.paxton.yanamix.domain.media.MediaItem
 import me.paxton.yanamix.domain.media.MediaQuery
 import me.paxton.yanamix.domain.media.MediaSort
@@ -46,6 +49,18 @@ private data class RecommendationDraftEntry(
     val item: MediaItem,
     val sourceLibraryId: LibraryId,
 )
+
+private sealed interface LibraryLoadBranchResult {
+    data class Failure(val message: String) : LibraryLoadBranchResult
+    data object Empty : LibraryLoadBranchResult
+    data class Loaded(
+        val orderedLibraries: List<LibrarySummary>,
+        val preference: LibraryCategoryPreference,
+        val preferenceChanged: Boolean,
+        val sectionResults: List<Pair<LibrarySummary, DomainResult<List<MediaItem>>>>,
+    ) : LibraryLoadBranchResult
+    data object Superseded : LibraryLoadBranchResult
+}
 
 class LibraryStateHolder(
     private val mediaRepo: MediaRepository,
@@ -193,10 +208,11 @@ class LibraryStateHolder(
         // 归属解析：与 load / reloadWatchHistory 两条既有路径一致，否则新出现的条目会被错误过滤。
         // 绝大多数条目命中本地 ItemLibraryAttribution 表；仅「新出现且自身 libraryId 不指向已知顶层库」
         // 的条目会走祖先链，那一小部分不是零网络——这是为了过滤正确性接受的代价。
-        resolveAttribution(history)
+        val resolvedAttribution = resolveAttribution(history)
         // 期间用户可能已离开 Content（切服务器 / 重登会重建 holder，那是新实例，不走这里）。
         if (_state.value !is LibraryUiState.Content && _state.value !is LibraryUiState.Partial) return
         if (generation != loadGeneration) return
+        itemLibraryById.putAll(resolvedAttribution)
         allSections = sections
         allWatchHistory = history
         recommendationDraft = buildRecommendationDraft()
@@ -234,10 +250,11 @@ class LibraryStateHolder(
         when (result) {
             is DomainResult.Success -> {
                 // 归属解析后按可见性过滤，与 load 路径一致；成功才清脏。
-                resolveAttribution(result.value)
+                val resolvedAttribution = resolveAttribution(result.value)
                 // 期间被 forceRefresh/retry 接管：主加载会带回同样的服务器真值并自行提交，
                 // 本次不提交也不清脏——脏位由那条路径下次可见时再处理，不静默清脏（ADR-0041）。
                 if (generation != loadGeneration) return
+                itemLibraryById.putAll(resolvedAttribution)
                 allWatchHistory = result.value
                 // 继续观看变化即口味信号变化：重生推荐定稿池（本提案）。
                 recommendationDraft = buildRecommendationDraft()
@@ -341,8 +358,56 @@ class LibraryStateHolder(
             }
         }
 
+        val (watchHistoryResult, libraryBranchResult) = coroutineScope {
+            val watchHistory = async { mediaRepo.watchHistory(watchHistoryQuery(cachePolicy)) }
+            val libraryBranch = async {
+                val libsResult = mediaRepo.libraries(LibraryQuery(serverId, cachePolicy = cachePolicy))
+                if (!isCurrent()) return@async LibraryLoadBranchResult.Superseded
+                val libraries = when (libsResult) {
+                    is DomainResult.Success -> libsResult.value
+                    is DomainResult.Failure -> return@async LibraryLoadBranchResult.Failure(libsResult.error.message)
+                }
+                if (libraries.isEmpty()) return@async LibraryLoadBranchResult.Empty
+
+                val preferenceResult = categoryPreferenceRepo.get(serverId)
+                if (!isCurrent()) return@async LibraryLoadBranchResult.Superseded
+                val preference = when (preferenceResult) {
+                    is DomainResult.Success -> preferenceResult.value
+                    is DomainResult.Failure -> LibraryCategoryPreference.Empty
+                }
+                val reconciled = preference.reconcile(libraries)
+                val sectionResults = coroutineScope {
+                    reconciled.orderedLibraries.map { lib ->
+                        async { lib to mediaRepo.browse(sectionQuery(lib.id, cachePolicy)) }
+                    }.map { it.await() }
+                }
+                if (!isCurrent()) return@async LibraryLoadBranchResult.Superseded
+                LibraryLoadBranchResult.Loaded(
+                    orderedLibraries = reconciled.orderedLibraries,
+                    preference = reconciled.preference,
+                    preferenceChanged = reconciled.changed,
+                    sectionResults = sectionResults,
+                )
+            }
+            watchHistory.await() to libraryBranch.await()
+        }
+
+        if (!isCurrent() || libraryBranchResult is LibraryLoadBranchResult.Superseded) return
+
+        val librarySnapshot = when (libraryBranchResult) {
+            is LibraryLoadBranchResult.Failure -> {
+                fail(libraryBranchResult.message)
+                return
+            }
+            LibraryLoadBranchResult.Empty -> {
+                _state.value = LibraryUiState.Empty
+                return
+            }
+            is LibraryLoadBranchResult.Loaded -> libraryBranchResult
+            LibraryLoadBranchResult.Superseded -> return
+        }
+
         val watchHistoryErrors = mutableListOf<LibraryLoadFailure>()
-        val watchHistoryResult = mediaRepo.watchHistory(watchHistoryQuery(cachePolicy))
         if (!isCurrent()) return
         val watchHistoryItems = when (watchHistoryResult) {
             is DomainResult.Success -> watchHistoryResult.value
@@ -357,48 +422,20 @@ class LibraryStateHolder(
             }
         }
 
-        val libsResult = mediaRepo.libraries(LibraryQuery(serverId, cachePolicy = cachePolicy))
-        if (!isCurrent()) return
-        val libraries = when (libsResult) {
-            is DomainResult.Success -> libsResult.value
-            is DomainResult.Failure -> {
-                fail(libsResult.error.message)
-                return
-            }
-        }
-
-        if (libraries.isEmpty()) {
-            _state.value = LibraryUiState.Empty
-            return
-        }
-
-        // 读取本服务器的分类显隐 + 排序偏好，与真实分类列表对齐（ADR-0034）。
-        // 读取失败不阻断媒体库展示：退回空偏好，reconcile 时全部默认可见。
-        val preferenceResult = categoryPreferenceRepo.get(serverId)
-        if (!isCurrent()) return
-        val preference = when (preferenceResult) {
-            is DomainResult.Success -> preferenceResult.value
-            is DomainResult.Failure -> LibraryCategoryPreference.Empty
-        }
-        val reconciled = preference.reconcile(libraries)
         // 对齐后若与存储不一致（剔除失效分类 / 落地新分类默认可见），回写清理后的偏好。
-        if (reconciled.changed) {
-            categoryPreferenceRepo.set(serverId, reconciled.preference)
+        if (librarySnapshot.preferenceChanged) {
+            categoryPreferenceRepo.set(serverId, librarySnapshot.preference)
+            if (!isCurrent()) return
         }
-        // 缓存对齐后的分类列表与偏好，供分类管理弹窗即时勾选 / 排序。
-        cachedLibraries = reconciled.orderedLibraries
-        cachedPreference = reconciled.preference
         // 全部顶层库 id（含隐藏），用于归属解析时判断条目自身 libraryId 是否可信（ADR-0035）。
-        knownLibraryIds = reconciled.orderedLibraries.mapTo(mutableSetOf()) { it.id }
-        _categories.value = buildCategories()
+        val resolvedKnownLibraryIds = librarySnapshot.orderedLibraries.mapTo(mutableSetOf()) { it.id }
 
         // ADR-0035：加载「全部分类」（含隐藏）的分区，构成完整数据集，使退出弹窗后的显隐/排序变化纯本地重组。
         // 单库分区 browse 走缓存（CachingMediaRepository），首次之后为缓存命中；不是每次翻动都请求全部库。
         val sections = mutableListOf<LibrarySection>()
         val sectionErrors = mutableListOf<LibraryLoadFailure>()
-        reconciled.orderedLibraries.forEach { lib ->
-            val itemsResult = mediaRepo.browse(sectionQuery(lib.id, cachePolicy))
-            // 逐库拉取期间可能被取代：立刻停止，不继续拉剩余库、也不提交。
+        librarySnapshot.sectionResults.forEach { (lib, itemsResult) ->
+            // 并发读取期间可能被取代：全部子任务仍受 loadJob 结构化取消，迟到结果不得进入归约或提交。
             if (!isCurrent()) return
             val items = when (itemsResult) {
                 is DomainResult.Success -> itemsResult.value
@@ -423,9 +460,17 @@ class LibraryStateHolder(
         // 继续观看中「自身 libraryId 不指向已知顶层库」的条目：解析其顶层库归属（ADR-0035），
         // 先本地归属缓存、未命中走祖先链兜底。剧集按 seriesId 解析；parentId 缺失/指向子文件夹的电影按自身 id 解析。
         // 平库条目（libraryId 已是已知顶层库）直接采信，不发请求。
-        resolveAttribution(watchHistoryItems)
+        val resolvedAttribution = resolveAttribution(watchHistoryItems, resolvedKnownLibraryIds)
         // 归属解析含网络往返，是本次加载最后一个悬挂点：此后才写共享缓存并提交。
         if (!isCurrent()) return
+
+        // attribution 之后进入无挂起提交区：只有当前代能一次性替换分类快照、归属映射与内容快照，
+        // 避免旧代在 attribution 挂起期间提前污染分类弹窗或后续本地重组输入。
+        cachedLibraries = librarySnapshot.orderedLibraries
+        cachedPreference = librarySnapshot.preference
+        knownLibraryIds = resolvedKnownLibraryIds
+        _categories.value = buildCategories()
+        itemLibraryById.putAll(resolvedAttribution)
 
         allWatchHistory = watchHistoryItems
         allSections = sections
@@ -667,10 +712,14 @@ class LibraryStateHolder(
      * 解析继续观看 / 推荐中「自身 libraryId 不指向已知顶层库」的条目归属（ADR-0035）。
      * 逐个去重解析：命中本地归属缓存则零请求；未命中走数据源祖先链兜底并回写缓存。
      * - 剧集按 seriesId 解析，归属映射键为 seriesId。
-     * - 其他条目自身 libraryId 已是已知顶层库者跳过（平库可信）；否则按自身 id 解析，键为自身 id。
+     * - 其他条目自身 libraryId 已在 [topLevelLibraryIds] 中者跳过（平库可信）；否则按自身 id 解析，键为自身 id。
      * 解析失败或无归属者不入表 -> 过滤时保留该条目（不误伤）。
      */
-    private suspend fun resolveAttribution(items: List<MediaItem>) {
+    private suspend fun resolveAttribution(
+        items: List<MediaItem>,
+        topLevelLibraryIds: Set<LibraryId> = knownLibraryIds,
+    ): Map<MediaId, LibraryId> {
+        val resolved = mutableMapOf<MediaId, LibraryId>()
         for (item in items) {
             val (refToResolve, key) = when (item.type) {
                 MediaType.Episode -> {
@@ -679,16 +728,17 @@ class LibraryStateHolder(
                 }
                 else -> {
                     val own = item.libraryId
-                    if (own != null && own in knownLibraryIds) continue
+                    if (own != null && own in topLevelLibraryIds) continue
                     item.ref to item.ref.mediaId
                 }
             }
-            if (itemLibraryById.containsKey(key)) continue
+            if (itemLibraryById.containsKey(key) || resolved.containsKey(key)) continue
             when (val result = mediaRepo.resolveItemLibraryId(refToResolve)) {
-                is DomainResult.Success -> result.value?.let { itemLibraryById[key] = it }
+                is DomainResult.Success -> result.value?.let { resolved[key] = it }
                 is DomainResult.Failure -> Unit // 解析失败不入表 -> 保留该条目
             }
         }
+        return resolved
     }
 
     /**

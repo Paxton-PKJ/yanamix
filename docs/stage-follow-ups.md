@@ -52,6 +52,8 @@
 
 ## Stage 8
 
+- [x] 在 Stage 8 补充：媒体库首次进入已完成结构化并发读取并保持最终原子提交；原“无隐藏分类跳过 attribution”经变异验证会破坏本地隐藏过滤，已标记 Superseded。见 `docs/stages/changes/stage-8-library-first-entry-loading-optimization.md` v1.2；若仍需“首帧立即有内容”，另立首屏状态模型大变更。
+
 - [x] 在 Stage 8 补充：缓存 MISS/SWR/ForceRefresh 统一同 identity single-flight，并以 generation + SessionSnapshot 阻止乱序与跨账号提交。见 ADR-0060、Stage Plan v1.247。
 - [x] 在 Stage 8 补充：完成媒体聚合根、媒体子资源和独立用户状态重构。v1.263 已完成普通资料 source contribution/canonical 投影、来源退休回退与旧共享根定向失效；v1.255-v1.261 已完成用户状态、图片、播放轨道 ownership。季集/演员/章节继续由 `CachedMediaDetail` 整体快照拥有，独立生命周期另立需求。见 ADR-0057、ADR-0061、cache redesign change proposal。
 - [x] 在 Stage 8 补充：将 watched/resume/favorite 从媒体资料行拆至 `CachedMediaUserState`。见 Stage Plan v1.250；图片、播放轨道与普通资料 ownership 已在 v1.255-v1.263 完成。
@@ -59,7 +61,7 @@
 - [x] 在 Stage 8 补充：提供 user-scope 缓存清理并让生产刷新事件携带 user identity。endpoint family/version 退休与完整可证明观测已在 v1.264 补齐。
 - [x] 在 Stage 8 补充：将 `CachedGenre` 绑定精确 `cache_key`，纳入版本退休和快照完整性。见 Stage Plan v1.251。
 
-- [ ] 在 Stage 8 补充：媒体库页 `load()` 失败语义——**缓存未命中的那一步**若网络也失败，仍整页 `Error`、把已从缓存读到的其它分区一起丢掉。原因：ADR-0052 已修掉「冷启动首屏等 `watchHistory`」（转缓存端点后命中即从磁盘返回，后台刷新失败走 `launchBackgroundRefresh`、不触发 `fail()`），故本项**范围已收窄**为「首次安装 / 缓存键升级失效 / 新增库」等无缓存场景，日常使用碰不到。要修它需要 UiState 表达「部分内容」形态（cache-first ④ Phase 2），与首屏时机是两件事。验证：清缓存后让某一库的 browse 回源失败，页面应保留其余已命中分区而非整页 Error。
+- [x] 在 Stage 8 补充：媒体库页 `load()` 失败语义已于 2026-08-26 完成；成功分区保留为 `LibraryUiState.Partial`，全部分区失败仍为整页 `Error`。见本文件待分配阶段完成记录与 cache-first change proposal。
 - [x] 在 Stage 8 补充：媒体详情页进入加载态。**已于 2026-08-25 完成（ADR-0053）**：走候选路径 (b)，新增窄接口 `CachedMediaSummarySource` 按 media_id 直取条目摘要，首屏先画摘要态、`details()` 到达后原子替换。原判断「本地无任何缓存」不成立——摘要行一直在 `CachedMediaItem` 里，缺的只是读入口。
 - [x] 在 Stage 8 补充：`CacheMappers.toDomain` 的损坏 `type` / `kind` 不再默认 `Unknown` / `Primary`，媒体、媒体库、题材完整快照统一判 `Corrupt`。见 Stage Plan v1.262、ADR-0061。
 - [ ] 在 Stage 8 补充：分区浏览页首次进入某个库仍必然缓存 MISS + 真联网。原因：根媒体库页 rail 的 `browse`（`sort=CreatedAt/Desc, limit=15`）与分区页的 `browse`（无 sort、全量）语义不同，缓存键天然不同、无法「对齐」（调研报告 §八之三）。真正的修法是「条目仓库 + 客户端排序/截取」（提案选项 b），需单独立项，勿与 cache-first 混做。
