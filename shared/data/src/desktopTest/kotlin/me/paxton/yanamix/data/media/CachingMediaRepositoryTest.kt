@@ -831,6 +831,42 @@ class CachingMediaRepositoryTest {
         assertEquals(true, final.isFavorite, "非 Favorites 来源更新资料时不得覆盖已建立的收藏真值")
     }
 
+    @Test
+    fun retiringAProfileContributionReprojectsFromTheRemainingSource() = runTest {
+        val ref = MediaRef(serverId, MediaId("profile-fallback"))
+        val browse = MediaItem(
+            ref = ref,
+            title = "Browse Title",
+            type = MediaType.Movie,
+            libraryId = libraryId,
+            overview = "Browse overview",
+            productionYear = 2024,
+        )
+        val latest = browse.copy(title = "Latest Title", overview = "Latest overview", productionYear = 2025)
+        val datasource = CountingMediaDatasource(browseItems = listOf(browse), latestItems = listOf(latest))
+        val fixture = fixture(datasource = datasource, withSession = true)
+        val browseQuery = MediaQuery(serverId, cachePolicy = CachePolicy.ForceRefresh)
+        val latestQuery = MediaQuery(serverId, cachePolicy = CachePolicy.ForceRefresh)
+
+        assertSuccess(fixture.repository.browse(browseQuery))
+        assertSuccess(fixture.repository.latest(latestQuery))
+        assertEquals(
+            "Latest Title",
+            assertSuccess(fixture.repository.browse(browseQuery.copy(cachePolicy = CachePolicy.CacheOnly))).single().title,
+        )
+
+        datasource.latestItems = emptyList()
+        assertSuccess(fixture.repository.latest(latestQuery))
+
+        val restored = assertSuccess(
+            fixture.repository.browse(browseQuery.copy(cachePolicy = CachePolicy.CacheOnly)),
+        ).single()
+        assertEquals("Browse Title", restored.title)
+        assertEquals("Browse overview", restored.overview)
+        assertEquals(2024, restored.productionYear)
+        assertEquals(1L, fixture.cache.cachedMediaItemContributionQueries.countAll().executeAsOne())
+    }
+
     // region ADR-0052 观看态入缓存
 
     @Test
@@ -983,6 +1019,20 @@ class CachingMediaRepositoryTest {
             assertFailure(fixture.repository.browse(MediaQuery(serverId, cachePolicy = CachePolicy.CacheOnly))),
         )
         assertEquals(1, datasource.browseCalls, "CacheOnly 下损坏图片 kind 不得默认 Primary 或静默回源")
+    }
+
+    @Test
+    fun staleAggregateProjectionVersionFailsSnapshotInsteadOfReturningUnverifiedRoot() = runTest {
+        val datasource = CountingMediaDatasource(browseItems = listOf(mediaItem("media-version", "Movie")))
+        val fixture = fixture(datasource = datasource, withSession = true)
+        assertSuccess(fixture.repository.browse(MediaQuery(serverId)))
+
+        fixture.driver.execute(null, "UPDATE CachedMediaItem SET aggregate_version = 0", 0, null)
+
+        assertIs<DomainError.NotFound>(
+            assertFailure(fixture.repository.browse(MediaQuery(serverId, cachePolicy = CachePolicy.CacheOnly))),
+        )
+        assertEquals(1, datasource.browseCalls)
     }
 
     @Test

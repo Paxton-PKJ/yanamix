@@ -10,12 +10,13 @@ Accepted（2026-08-27）
 
 ## 决策
 
-- 普通媒体资料对空白字符串采用非破坏性合并；非空新值仍可更新，未恢复未经证明的 source-rank。
+- 普通媒体资料按 `source_key` 保存 `CachedMediaItemContribution`；每个 query 刷新只替换自身完整 contribution 集合。canonical `CachedMediaItem` 逐字段选择最近成功提交的非空普通来源值，缺口才回退 WatchHistory；来源退休后从仍存活 contribution 重投影。commit 序号表达真实数据库提交顺序，不是静态 source-rank。
 - watched/resume/favorite 使用 `CachedMediaUserState` 独立保存；收藏未知由 `NULL` 表示，独立状态未知时兼容回退 legacy 收藏列，两处均未知才判损坏。
 - 图片身份由 `owner_kind + owner_id + source_key + kind` 构成。`owner_kind` 隔离 Media、Library、Genre 命名空间；`source_key` 是完整 query cache key，不表示优先级。
 - 完整图片集合替换只删除当前 owner/source 的贡献，并与成员、metadata、清理处于同一事务。WatchHistory 是稀疏端点，不拥有图片完整集合。
 - query 读取使用精确 source key；没有 query identity 的 `cachedSummary` 从仍存活贡献中选择一个完整集合，不跨来源按 kind 拼接。
 - 旧图片表缺少 owner/source 身份，不能猜测迁移；缺列时按可丢弃缓存重建并等待真实回源。
+- 旧 `CachedMediaItem` 共享行没有 source identity，新增 aggregate/version 列缺失时只定向重建 canonical root，不把历史值猜成任一 contribution；查询快照在 Default 路径显式回源自愈，CacheOnly 返回 `NotFound`。
 - `CachedContentRefreshed.userId` 的消费按 Server→User 身份快照过滤：单服务器 Holder 使用活动用户快照，聚合 Holder 使用每服务器映射；事件回调只做同步比较，不发起 suspend 查询。旧 `userId=null` 事件保持兼容。
 - 播放轨道以 datasource 提供的 `mediaSourceId` 作为文件 `source_key`，而不是 `PlayerMediaSource.id` 的 direct/transcoded 协商变体。完整 PlaybackInfo 响应原子替换该 media 的 source set；同一文件的多个播放变体只保留一份固有轨道。旧表无法证明 source identity，定向失效，不解析历史后缀。
 - `resolvePlayback()` 的 PlaybackInfo + resolver 生产按 `(server,user,media)` 共用 `CacheInFlightCoordinator`；同 identity 并发调用共享一个生产者，缓存提交前同时通过 generation 与 session fingerprint 守卫。不同媒体、服务器和用户仍可并行。
@@ -26,7 +27,7 @@ Accepted（2026-08-27）
 ## 后果
 
 - 不同查询、实体类型和用户作用域的图片贡献不会互相删除或读取串扰。
-- 仍未表达普通资料字段的细粒度来源优先级；未来需要 provenance 时必须基于可证明来源新增模型，不能恢复默认 rank。
+- 普通资料 provenance 已落在 source contribution；来源冲突延续既有“最近成功非空值更新”语义，WatchHistory 仅作缺口 fallback，不设端点静态 rank。
 - 季集/演员/章节关系当前继续由 `CachedMediaDetail` 整体详情快照拥有；若未来需要独立查询或生命周期，再另立关系 ownership 设计。播放轨道文件 ownership 已完成。
 - 聚合页用户身份快照由 app-shell 异步预热；若某服务器没有已确认用户身份，则拒绝该服务器的非空用户事件，避免跨账号唤醒。
 
@@ -36,4 +37,5 @@ Accepted（2026-08-27）
 - `CachedMediaImage` Media/Library/Genre 同 ID 隔离、不同 cacheKey 完整集合及 WatchHistory 稀疏刷新测试通过。
 - 播放轨道 direct/transcoded 同文件归并、不同文件共存、完整集合删除、旧 schema 定向失效、同 identity 并发合流、切换账号/登出拒绝旧提交测试通过。
 - 损坏媒体 type 与图片 kind 的 CacheOnly 测试通过：显式 `NotFound`、零网络，不返回伪造枚举值。
+- 普通资料 Browse/Latest/Favorites/WatchHistory 交错写入、来源清空后回退、旧共享根定向失效、aggregate version 拒绝及 contribution 生命周期测试通过。
 - `:shared:data:allTests`、`:shared:data:compileAndroidMain`、`:shared:data:verifySqlDelightMigration` 通过；migration 期间保留已知 SQLite worker DLL lock 日志。

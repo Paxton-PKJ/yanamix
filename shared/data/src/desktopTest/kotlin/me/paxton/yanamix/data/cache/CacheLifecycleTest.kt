@@ -120,7 +120,7 @@ class CacheLifecycleTest {
         val suffix = "$serverId-$userId"
         cache.cachedLibraryQueries.insertOrReplace("libraries:$suffix", serverId, userId, "library-$suffix", "Library", "Movie", 1L)
         cache.cachedGenreQueries.insertOrReplace("genres:$suffix", serverId, userId, "library-$suffix", "genre-$suffix", "Genre", 1L)
-        cache.cachedMediaItemQueries.insertOrReplace(
+        cache.cachedMediaItemQueries.insertOrIgnore(
             serverId, userId, "media-$suffix", "Title", "Movie", "library-$suffix", null,
             null, null, null, null, null, null, null, null,
             // watched_status, playback_position_ms, playback_duration_ms, last_played_epoch_ms（ADR-0052）
@@ -130,7 +130,15 @@ class CacheLifecycleTest {
             // series_id, series_title, season_number, episode_number（ADR-0054）：本用例的条目是电影，
             // 四列为 NULL 即「无集归属」，这是合法值而非损坏。
             null, null, null, null,
+            1L, 1L,
             1L,
+        )
+        cache.cachedMediaItemContributionQueries.insertCommit()
+        val commitId = cache.cachedMediaItemContributionQueries.selectLastCommitId().executeAsOne()
+        cache.cachedMediaItemContributionQueries.insertOrReplace(
+            serverId, userId, "media-$suffix", "query:$suffix", "Browse", commitId,
+            "Title", "Movie", "library-$suffix", null, null, null, null, null, null,
+            null, null, null, 0L, null, null, null, null, 1L,
         )
         cache.cachedMediaUserStateQueries.insertOrReplace(
             serverId, userId, "media-$suffix", null, null, null, null, null, 1L,
@@ -181,7 +189,7 @@ class CacheLifecycleTest {
 
     private companion object {
         val cacheTables = listOf(
-            "CachedLibrary", "CachedGenre", "CachedMediaItem", "CachedMediaImage",
+            "CachedLibrary", "CachedGenre", "CachedMediaItem", "CachedMediaItemContribution", "CachedMediaImage",
             "CachedMediaUserState",
             "CachedQueryResult", "CacheMetadata", "ItemLibraryAttribution",
             // 不参与引用清理、只能显式清的四张表（ADR-0056 / 0057 / 0059）。

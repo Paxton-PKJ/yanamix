@@ -82,14 +82,16 @@ class CacheSchemaMaintenanceTest {
                     genres TEXT,
                     content_rating TEXT,
                     tags TEXT,
+                    aggregate_version INTEGER NOT NULL,
+                    projected_commit_id INTEGER NOT NULL,
                     cached_at_epoch_ms INTEGER NOT NULL,
                     PRIMARY KEY (server_id, user_id, media_id)
                 )
             """.trimIndent(),
         )
         driver.executeSql(
-            "INSERT INTO CachedMediaItem (server_id, user_id, media_id, title, type, cached_at_epoch_ms) " +
-                "VALUES ('server-1', 'user-1', 'media-1', 'Kept Movie', 'Movie', 1)",
+            "INSERT INTO CachedMediaItem (server_id, user_id, media_id, title, type, aggregate_version, projected_commit_id, cached_at_epoch_ms) " +
+                "VALUES ('server-1', 'user-1', 'media-1', 'Kept Movie', 'Movie', 1, 1, 1)",
         )
         watchedColumns.forEach { column ->
             assertFalse(driver.hasColumn("CachedMediaItem", column), "前置条件：旧 schema 不该有 $column")
@@ -132,6 +134,37 @@ class CacheSchemaMaintenanceTest {
         episodeColumns.forEach { column ->
             assertTrue(driver.hasColumn("CachedMediaItem", column))
         }
+    }
+
+    @Test
+    fun legacySharedMediaRootIsInvalidatedWithoutGuessingContributionSource() {
+        val driver = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY)
+        YanamixCache.Schema.create(driver)
+        driver.executeSql("DROP TABLE CachedMediaItem")
+        driver.executeSql(
+            """
+                CREATE TABLE CachedMediaItem (
+                    server_id TEXT NOT NULL,
+                    user_id TEXT NOT NULL,
+                    media_id TEXT NOT NULL,
+                    title TEXT NOT NULL,
+                    type TEXT NOT NULL,
+                    cached_at_epoch_ms INTEGER NOT NULL,
+                    PRIMARY KEY (server_id, user_id, media_id)
+                )
+            """.trimIndent(),
+        )
+        driver.executeSql("INSERT INTO CachedMediaItem VALUES ('server-1','user-1','media-1','Legacy','Movie',1)")
+        driver.executeSql("CREATE TABLE AggregateRootSentinel (value TEXT NOT NULL)")
+        driver.executeSql("INSERT INTO AggregateRootSentinel VALUES ('keep')")
+
+        driver.ensureCacheSchemaMaintenance()
+
+        assertTrue(driver.hasColumn("CachedMediaItem", "aggregate_version"))
+        assertTrue(driver.hasColumn("CachedMediaItem", "projected_commit_id"))
+        assertEquals(0L, driver.rowCount("CachedMediaItem"), "旧共享资料行没有 source identity，必须定向失效")
+        assertEquals(0L, driver.rowCount("CachedMediaItemContribution"))
+        assertEquals(1L, driver.rowCount("AggregateRootSentinel"), "不得触碰非缓存业务表")
     }
 
     @Test
@@ -286,14 +319,16 @@ class CacheSchemaMaintenanceTest {
                     playback_position_ms INTEGER,
                     playback_duration_ms INTEGER,
                     last_played_epoch_ms INTEGER,
+                    aggregate_version INTEGER NOT NULL,
+                    projected_commit_id INTEGER NOT NULL,
                     cached_at_epoch_ms INTEGER NOT NULL,
                     PRIMARY KEY (server_id, user_id, media_id)
                 )
             """.trimIndent(),
         )
         driver.executeSql(
-            "INSERT INTO CachedMediaItem (server_id, user_id, media_id, title, type, watched_status, cached_at_epoch_ms) " +
-                "VALUES ('server-1', 'user-1', 'media-1', 'Kept Movie', 'Movie', 'Watched', 1)",
+            "INSERT INTO CachedMediaItem (server_id, user_id, media_id, title, type, watched_status, aggregate_version, projected_commit_id, cached_at_epoch_ms) " +
+                "VALUES ('server-1', 'user-1', 'media-1', 'Kept Movie', 'Movie', 'Watched', 1, 1, 1)",
         )
         watchedColumns.forEach { column ->
             assertTrue(driver.hasColumn("CachedMediaItem", column), "前置条件：v8 schema 应已有 $column")
@@ -350,14 +385,16 @@ class CacheSchemaMaintenanceTest {
                     playback_duration_ms INTEGER,
                     last_played_epoch_ms INTEGER,
                     is_favorite INTEGER,
+                    aggregate_version INTEGER NOT NULL,
+                    projected_commit_id INTEGER NOT NULL,
                     cached_at_epoch_ms INTEGER NOT NULL,
                     PRIMARY KEY (server_id, user_id, media_id)
                 )
             """.trimIndent(),
         )
         driver.executeSql(
-            "INSERT INTO CachedMediaItem (server_id, user_id, media_id, title, type, is_favorite, cached_at_epoch_ms) " +
-                "VALUES ('server-1', 'user-1', 'episode-1', 'Kept Episode', 'Episode', 1, 1)",
+            "INSERT INTO CachedMediaItem (server_id, user_id, media_id, title, type, is_favorite, aggregate_version, projected_commit_id, cached_at_epoch_ms) " +
+                "VALUES ('server-1', 'user-1', 'episode-1', 'Kept Episode', 'Episode', 1, 1, 1, 1)",
         )
         assertTrue(driver.hasColumn("CachedMediaItem", favoriteColumn), "前置条件：v9 schema 应已有 $favoriteColumn")
         episodeColumns.forEach { column ->

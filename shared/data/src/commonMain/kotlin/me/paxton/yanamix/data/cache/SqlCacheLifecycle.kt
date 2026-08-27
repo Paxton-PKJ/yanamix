@@ -12,6 +12,7 @@ class SqlCacheLifecycle(
             sqlCache.cachedLibraryQueries.deleteByServer(serverId.value)
             sqlCache.cachedGenreQueries.deleteByServer(serverId.value)
             sqlCache.cachedMediaItemQueries.deleteByServer(serverId.value)
+            sqlCache.cachedMediaItemContributionQueries.deleteByServer(serverId.value)
             sqlCache.cachedMediaUserStateQueries.deleteByServer(serverId.value)
             sqlCache.cachedMediaImageQueries.deleteByServer(serverId.value)
             sqlCache.cachedQueryResultQueries.deleteByServer(serverId.value)
@@ -27,6 +28,7 @@ class SqlCacheLifecycle(
             // 头像 URL 留在磁盘上。
             sqlCache.cachedPersonDetailQueries.deleteByServer(serverId.value)
             sqlCache.cachedPersonListQueries.deleteByServer(serverId.value)
+            sqlCache.cachedMediaItemContributionQueries.deleteUnreferencedCommits()
         }
     }
 
@@ -35,6 +37,7 @@ class SqlCacheLifecycle(
             sqlCache.cachedLibraryQueries.deleteByUser(serverId.value, userId.value)
             sqlCache.cachedGenreQueries.deleteByUser(serverId.value, userId.value)
             sqlCache.cachedMediaItemQueries.deleteByUser(serverId.value, userId.value)
+            sqlCache.cachedMediaItemContributionQueries.deleteByUser(serverId.value, userId.value)
             sqlCache.cachedMediaUserStateQueries.deleteByUser(serverId.value, userId.value)
             sqlCache.cachedMediaImageQueries.deleteByUser(serverId.value, userId.value)
             sqlCache.cachedQueryResultQueries.deleteByUser(serverId.value, userId.value)
@@ -44,6 +47,7 @@ class SqlCacheLifecycle(
             sqlCache.cachedPlaybackTracksQueries.deleteByUser(serverId.value, userId.value)
             sqlCache.cachedPersonDetailQueries.deleteByUser(serverId.value, userId.value)
             sqlCache.cachedPersonListQueries.deleteByUser(serverId.value, userId.value)
+            sqlCache.cachedMediaItemContributionQueries.deleteUnreferencedCommits()
         }
     }
 
@@ -52,6 +56,7 @@ class SqlCacheLifecycle(
             sqlCache.cachedLibraryQueries.deleteAll()
             sqlCache.cachedGenreQueries.deleteAll()
             sqlCache.cachedMediaItemQueries.deleteAll()
+            sqlCache.cachedMediaItemContributionQueries.deleteAll()
             sqlCache.cachedMediaUserStateQueries.deleteAll()
             sqlCache.cachedMediaImageQueries.deleteAll()
             sqlCache.cachedQueryResultQueries.deleteAll()
@@ -63,6 +68,7 @@ class SqlCacheLifecycle(
             // 人物详情与人物列表快照（ADR-0059）。同上。
             sqlCache.cachedPersonDetailQueries.deleteAll()
             sqlCache.cachedPersonListQueries.deleteAll()
+            sqlCache.cachedMediaItemContributionQueries.deleteAllCommits()
         }
     }
 }

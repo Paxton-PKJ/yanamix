@@ -1,5 +1,13 @@
 # Stage 8 UI Navigation History
 
+## v1.263：媒体资料 source contribution 与 canonical 聚合根（2026-08-27）
+
+状态：实现与自动化测试完成。新增 `CachedMediaItemContribution` 与数据库 commit sequence：Browse/Latest/Favorites/WatchHistory 各 query 按完整 `cacheKey` 保存自身资料 patch，刷新、空集合和版本退休只删除自身 contribution。`CachedMediaItem` 改为版本化 canonical root，逐字段选择最近成功提交的非空普通来源值，缺口才回退 WatchHistory；来源撤销后从仍存活 contribution 重投影。未引入静态 source-rank，也未让写入时间表达端点权威等级。
+
+旧共享 `CachedMediaItem` 无法证明来源，启动维护发现缺 `aggregate_version/projected_commit_id` 时只重建 canonical root，不猜测迁移；新 root 使用 `INSERT OR IGNORE + UPDATE` 兼容 SQLDelight SQLite 3.18 方言，彻底移除跨端点 `INSERT OR REPLACE`。server/user/global 生命周期、版本退休与引用安全 GC 同步覆盖 contribution/commit 表。
+
+证据：`retiringAProfileContributionReprojectsFromTheRemainingSource`、既有 sparse WatchHistory/Latest/Favorites 交错写入测试、`legacySharedMediaRootIsInvalidatedWithoutGuessingContributionSource`、`staleAggregateProjectionVersionFailsSnapshotInsteadOfReturningUnverifiedRoot`、`CacheLifecycleTest`；定向 repository/schema/lifecycle 测试通过。见 ADR-0061。
+
 ## v1.262：缓存媒体类型与图片类型损坏显式失败（2026-08-27）
 
 状态：实现与自动化测试完成。`CachedMediaItem.type` 与 `CachedMediaImage.kind` 非空但不属于当前枚举时，不再分别默认成 `MediaType.Unknown` / `MediaImageKind.Primary`。媒体、媒体库、题材任一图片行损坏都会使对应完整快照判 `CacheRead.Corrupt`；CacheOnly 显式返回 `NotFound` 且零网络，不使用 `mapNotNull` 丢弃坏成员，不返回部分成功。

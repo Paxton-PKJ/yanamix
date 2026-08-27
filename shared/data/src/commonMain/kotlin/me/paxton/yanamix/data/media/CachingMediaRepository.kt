@@ -11,6 +11,8 @@ import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.Json
 import me.paxton.yanamix.data.cache.CacheRead
 import me.paxton.yanamix.data.cache.CachedMediaDetailPayload
+import me.paxton.yanamix.data.cache.CachedMediaAggregateVersion
+import me.paxton.yanamix.data.cache.CachedMediaItemContribution
 import me.paxton.yanamix.data.cache.CachedPersonDetailPayload
 import me.paxton.yanamix.data.cache.CachedPersonListPayload
 import me.paxton.yanamix.data.cache.CacheScope
@@ -1098,11 +1100,17 @@ class CachingMediaRepository internal constructor(
             .selectRetiredKeysByFamily(scope.serverId.value, scope.userId.value, family, cacheKey)
             .executeAsList()
         if (retired.isEmpty()) return
+        val affectedMediaIds = cache.cachedMediaItemContributionQueries
+            .selectMediaIdsBySources(scope.serverId.value, scope.userId.value, retired)
+            .executeAsList()
         cache.cachedQueryResultQueries.deleteByCacheKeys(scope.serverId.value, scope.userId.value, retired)
         cache.cachedLibraryQueries.deleteByCacheKeys(scope.serverId.value, scope.userId.value, retired)
         cache.cachedGenreQueries.deleteByCacheKeys(scope.serverId.value, scope.userId.value, retired)
         cache.cachedPersonListQueries.deleteByCacheKeys(scope.serverId.value, scope.userId.value, retired)
         cache.cachedMediaImageQueries.deleteBySourceKeys(scope.serverId.value, scope.userId.value, retired)
+        cache.cachedMediaItemContributionQueries.deleteBySources(scope.serverId.value, scope.userId.value, retired)
+        affectedMediaIds.forEach { reprojectMediaRoot(scope, it, clock()) }
+        cache.cachedMediaItemContributionQueries.deleteUnreferencedCommits()
         cache.cacheMetadataQueries.deleteRetiredByFamily(scope.serverId.value, scope.userId.value, family, cacheKey)
     }
 
@@ -1295,6 +1303,10 @@ class CachingMediaRepository internal constructor(
     ) {
         val now = clock()
         cache.transaction {
+            val previousMediaIds = cache.cachedMediaItemContributionQueries
+                .selectMediaIdsBySource(scope.serverId.value, scope.userId.value, cacheKey)
+                .executeAsList()
+            cache.cachedMediaItemContributionQueries.deleteBySource(scope.serverId.value, scope.userId.value, cacheKey)
             if (source != ItemCacheSource.WatchHistory) {
                 cache.cachedMediaImageQueries.deleteBySourceKey(
                     scope.serverId.value, scope.userId.value, CachedImageOwnerKind.Media.name, cacheKey,
@@ -1302,96 +1314,67 @@ class CachingMediaRepository internal constructor(
             }
             cache.cachedQueryResultQueries.deleteByCacheKey(cacheKey, scope.serverId.value, scope.userId.value)
             val mediaIds = items.map { it.ref.mediaId.value }
+            val commitId = if (items.isNotEmpty()) {
+                cache.cachedMediaItemContributionQueries.insertCommit()
+                cache.cachedMediaItemContributionQueries.selectLastCommitId().executeAsOne()
+            } else {
+                null
+            }
             items.forEachIndexed { index, item ->
-                val existing = cache.cachedMediaItemQueries
-                    .selectByIds(scope.serverId.value, scope.userId.value, listOf(item.ref.mediaId.value))
-                    .executeAsOneOrNull()
                 val existingUserState = cache.cachedMediaUserStateQueries
                     .selectByMediaIds(scope.serverId.value, scope.userId.value, listOf(item.ref.mediaId.value))
                     .executeAsOneOrNull()
                 val replaceWatched = item.watchedState != null || existingUserState == null
                 val retainedUserState = if (replaceWatched) null else existingUserState
                 val watchedStatus = if (replaceWatched) {
-                    item.watchedState?.status?.name ?: existingUserState?.watched_status ?: existing?.watched_status
+                    item.watchedState?.status?.name ?: existingUserState?.watched_status
                 } else {
-                    retainedUserState?.watched_status ?: existing?.watched_status
+                    retainedUserState?.watched_status
                 }
                 val watchedPosition = if (replaceWatched) {
                     item.watchedState?.position?.position?.inWholeMilliseconds
                 } else {
-                    retainedUserState?.playback_position_ms ?: existing?.playback_position_ms
+                    retainedUserState?.playback_position_ms
                 }
                 val watchedDuration = if (replaceWatched) {
                     item.watchedState?.position?.duration?.inWholeMilliseconds
                 } else {
-                    retainedUserState?.playback_duration_ms ?: existing?.playback_duration_ms
+                    retainedUserState?.playback_duration_ms
                 }
                 val watchedLastPlayed = if (replaceWatched) {
                     item.watchedState?.lastPlayedDate?.toEpochMilliseconds()
                 } else {
-                    retainedUserState?.last_played_epoch_ms ?: existing?.last_played_epoch_ms
-                }
-                val favorite = if (source != ItemCacheSource.Favorites) {
-                    existingUserState?.is_favorite?.let { it == 1L } ?: existing?.is_favorite?.let { it == 1L } ?: item.isFavorite
-                } else {
-                    item.isFavorite
+                    retainedUserState?.last_played_epoch_ms
                 }
                 val userStateFavorite = if (source == ItemCacheSource.Favorites) {
                     if (item.isFavorite) 1L else 0L
                 } else {
                     existingUserState?.is_favorite
                 }
-                val preserveCanonical = source == ItemCacheSource.WatchHistory && existing != null
-                val canonical = existing.takeIf { preserveCanonical }
-                val merged = item.copy(
-                    title = canonical?.title ?: item.title.nonBlankOr(existing?.title) ?: item.title,
-                    type = canonical?.let { row -> MediaType.entries.firstOrNull { it.name == row.type } } ?: item.type,
-                    overview = canonical?.overview ?: item.overview.nonBlankOr(existing?.overview),
-                    runtime = canonical?.runtime_ms?.milliseconds ?: item.runtime ?: existing?.runtime_ms?.milliseconds,
-                    productionYear = canonical?.production_year?.toInt() ?: item.productionYear ?: existing?.production_year?.toInt(),
-                    productionEndYear = canonical?.production_end_year?.toInt() ?: item.productionEndYear ?: existing?.production_end_year?.toInt(),
-                    episodeCount = canonical?.episode_count?.toInt() ?: item.episodeCount ?: existing?.episode_count?.toInt(),
-                    communityRating = canonical?.community_rating ?: item.communityRating ?: existing?.community_rating,
-                    contentRating = canonical?.content_rating ?: item.contentRating.nonBlankOr(existing?.content_rating),
-                    genres = canonical?.let { decodeCachedStringList(it.genres) } ?: item.genres.ifEmpty { decodeCachedStringList(existing?.genres) },
-                    tags = canonical?.let { decodeCachedStringList(it.tags) } ?: item.tags.ifEmpty { decodeCachedStringList(existing?.tags) },
-                    isFavorite = favorite,
-                    libraryId = canonical?.library_id?.let { LibraryId(it) } ?: item.libraryId ?: existing?.library_id?.let { LibraryId(it) },
-                    seriesRef = item.seriesRef ?: existing?.series_id?.let { MediaRef(scope.serverId, MediaId(it)) },
-                    seriesTitle = item.seriesTitle.nonBlankOr(existing?.series_title),
-                    seasonNumber = item.seasonNumber ?: existing?.season_number?.toInt(),
-                    episodeNumber = item.episodeNumber ?: existing?.episode_number?.toInt(),
-                )
-                cache.cachedMediaItemQueries.insertOrReplace(
+                cache.cachedMediaItemContributionQueries.insertOrReplace(
                     server_id = scope.serverId.value,
                     user_id = scope.userId.value,
                     media_id = item.ref.mediaId.value,
-                    title = merged.title,
-                    type = merged.type.name,
-                    library_id = merged.libraryId?.value,
-                    overview = merged.overview,
-                    runtime_ms = merged.runtime?.inWholeMilliseconds,
-                    production_year = merged.productionYear?.toLong(),
-                    production_end_year = merged.productionEndYear?.toLong(),
-                    episode_count = merged.episodeCount?.toLong(),
-                    community_rating = merged.communityRating,
-                    genres = encodeCachedStringList(merged.genres),
-                    content_rating = merged.contentRating?.takeIf { it.isNotBlank() },
-                    tags = encodeCachedStringList(merged.tags),
-                    // 观看态（ADR-0052）：四列同时为 null 即「无观看记录」，读回时据此还原 watchedState == null。
-                    watched_status = watchedStatus,
-                    playback_position_ms = watchedPosition,
-                    playback_duration_ms = watchedDuration,
-                    last_played_epoch_ms = watchedLastPlayed,
-                    // 收藏态：legacy 列保持 0/1 以兼容旧条目级读取；独立用户状态只有 Favorites
-                    // 或显式 setFavorite 才建立权威值，其他资料来源没有既有值时保留 NULL。
-                    is_favorite = if (merged.isFavorite) 1L else 0L,
-                    // 集归属（ADR-0054）：非集条目这四列为 NULL 且合法。缺了它们，继续观看卡与收藏「集」卡
-                    // 会拿集标题当主标题、并把点击目标错指到集自身而非「剧集页 + 续播定位」。
-                    series_id = merged.seriesRef?.mediaId?.value,
-                    series_title = merged.seriesTitle,
-                    season_number = merged.seasonNumber?.toLong(),
-                    episode_number = merged.episodeNumber?.toLong(),
+                    source_key = cacheKey,
+                    source_kind = source.name,
+                    commit_id = requireNotNull(commitId),
+                    title = item.title.takeIf { it.isNotBlank() },
+                    type = item.type.takeUnless { it == MediaType.Unknown }?.name,
+                    library_id = item.libraryId?.value,
+                    overview = item.overview?.takeIf { it.isNotBlank() },
+                    runtime_ms = item.runtime?.inWholeMilliseconds,
+                    production_year = item.productionYear?.toLong(),
+                    production_end_year = item.productionEndYear?.toLong(),
+                    episode_count = item.episodeCount?.toLong(),
+                    community_rating = item.communityRating,
+                    genres = encodeCachedStringList(item.genres),
+                    content_rating = item.contentRating?.takeIf { it.isNotBlank() },
+                    tags = encodeCachedStringList(item.tags),
+                    favorite_hint = if (item.isFavorite) 1L else 0L,
+                    series_id = item.seriesRef?.mediaId?.value,
+                    series_title = item.seriesTitle?.takeIf { it.isNotBlank() },
+                    season_number = item.seasonNumber?.toLong(),
+                    episode_number = item.episodeNumber?.toLong(),
                     cached_at_epoch_ms = now,
                 )
                 cache.cachedMediaUserStateQueries.insertOrReplace(
@@ -1427,8 +1410,10 @@ class CachingMediaRepository internal constructor(
                     position = index.toLong(),
                 )
             }
+            (previousMediaIds + mediaIds).distinct().forEach { reprojectMediaRoot(scope, it, now) }
             retireOlderQueryVersions(scope, cacheKey)
             deleteUnreferencedMediaItemsAndImages(scope)
+            cache.cachedMediaItemContributionQueries.deleteUnreferencedCommits()
             cache.cacheMetadataQueries.upsert(
                 cache_key = cacheKey,
                 server_id = scope.serverId.value,
@@ -1437,6 +1422,91 @@ class CachingMediaRepository internal constructor(
                 last_refresh_epoch_ms = now,
             )
         }
+    }
+
+    private fun reprojectMediaRoot(scope: CacheScope, mediaId: String, now: Long) {
+        val contributions = cache.cachedMediaItemContributionQueries
+            .selectByMediaIds(scope.serverId.value, scope.userId.value, listOf(mediaId))
+            .executeAsList()
+        if (contributions.isEmpty()) {
+            cache.cachedMediaItemQueries.deleteByMediaId(scope.serverId.value, scope.userId.value, mediaId)
+            return
+        }
+        val ordinary = contributions.filter { it.source_kind != ItemCacheSource.WatchHistory.name }
+        fun <T> pick(selector: (CachedMediaItemContribution) -> T?): T? =
+            ordinary.firstNotNullOfOrNull(selector) ?: contributions.firstNotNullOfOrNull(selector)
+
+        val title = pick { it.title } ?: run {
+            cache.cachedMediaItemQueries.deleteByMediaId(scope.serverId.value, scope.userId.value, mediaId)
+            return
+        }
+        val type = pick { it.type } ?: run {
+            cache.cachedMediaItemQueries.deleteByMediaId(scope.serverId.value, scope.userId.value, mediaId)
+            return
+        }
+        val userState = cache.cachedMediaUserStateQueries
+            .selectByMediaIds(scope.serverId.value, scope.userId.value, listOf(mediaId))
+            .executeAsOneOrNull()
+        val favorite = userState?.is_favorite
+            ?: if (contributions.any { it.favorite_hint == 1L }) 1L else 0L
+        cache.cachedMediaItemQueries.insertOrIgnore(
+            server_id = scope.serverId.value,
+            user_id = scope.userId.value,
+            media_id = mediaId,
+            title = title,
+            type = type,
+            library_id = pick { it.library_id },
+            overview = pick { it.overview },
+            runtime_ms = pick { it.runtime_ms },
+            production_year = pick { it.production_year },
+            production_end_year = pick { it.production_end_year },
+            episode_count = pick { it.episode_count },
+            community_rating = pick { it.community_rating },
+            genres = pick { it.genres },
+            content_rating = pick { it.content_rating },
+            tags = pick { it.tags },
+            watched_status = userState?.watched_status,
+            playback_position_ms = userState?.playback_position_ms,
+            playback_duration_ms = userState?.playback_duration_ms,
+            last_played_epoch_ms = userState?.last_played_epoch_ms,
+            is_favorite = favorite,
+            series_id = pick { it.series_id },
+            series_title = pick { it.series_title },
+            season_number = pick { it.season_number },
+            episode_number = pick { it.episode_number },
+            aggregate_version = CachedMediaAggregateVersion,
+            projected_commit_id = contributions.maxOf { it.commit_id },
+            cached_at_epoch_ms = now,
+        )
+        cache.cachedMediaItemQueries.updateProjected(
+            serverId = scope.serverId.value,
+            userId = scope.userId.value,
+            mediaId = mediaId,
+            title = title,
+            type = type,
+            libraryId = pick { it.library_id },
+            overview = pick { it.overview },
+            runtimeMs = pick { it.runtime_ms },
+            productionYear = pick { it.production_year },
+            productionEndYear = pick { it.production_end_year },
+            episodeCount = pick { it.episode_count },
+            communityRating = pick { it.community_rating },
+            genres = pick { it.genres },
+            contentRating = pick { it.content_rating },
+            tags = pick { it.tags },
+            watchedStatus = userState?.watched_status,
+            playbackPositionMs = userState?.playback_position_ms,
+            playbackDurationMs = userState?.playback_duration_ms,
+            lastPlayedEpochMs = userState?.last_played_epoch_ms,
+            isFavorite = favorite,
+            seriesId = pick { it.series_id },
+            seriesTitle = pick { it.series_title },
+            seasonNumber = pick { it.season_number },
+            episodeNumber = pick { it.episode_number },
+            aggregateVersion = CachedMediaAggregateVersion,
+            projectedCommitId = contributions.maxOf { it.commit_id },
+            cachedAtEpochMs = now,
+        )
     }
 
     private fun writeCachedGenres(
@@ -1489,6 +1559,7 @@ class CachingMediaRepository internal constructor(
     }
 
     private fun deleteUnreferencedMediaItemsAndImages(scope: CacheScope) {
+        cache.cachedMediaItemContributionQueries.deleteUnreferencedByScope(scope.serverId.value, scope.userId.value)
         cache.cachedMediaItemQueries.deleteUnreferencedByScope(scope.serverId.value, scope.userId.value)
         cache.cachedMediaUserStateQueries.deleteUnreferencedByScope(scope.serverId.value, scope.userId.value)
         deleteUnreferencedImages(scope)

@@ -38,6 +38,7 @@ Stage 8 缓存优化当前按三个有序子任务执行：① MISS/SWR/ForceRef
 <!-- v1.260: 播放轨道文件 ownership 与并发提交：mediaSourceId 作为 source_key，完整 source set 原子替换；同媒体 PlaybackInfo single-flight + session guard；旧三元表定向失效。见 ADR-0057 v1.1 / ADR-0061。 -->
 <!-- v1.261: 播放轨道同 source_key 变体归并显式优先 direct，并校验 schema 全部生成列；见 ADR-0057 v1.2。 -->
 <!-- v1.262: CachedMediaItem.type 与所有 CachedMediaImage.kind 损坏时完整快照 Corrupt，禁止默认 Unknown/Primary 或返回部分图片。见 ADR-0061。 -->
+<!-- v1.263: 普通媒体资料按 source_key 保存 contribution，canonical root 逐字段投影；来源退休可回退，旧共享根定向失效，跨端点 INSERT OR REPLACE 移除。见 ADR-0061。 -->
 
 <!-- v1.145: 侧边栏排序态交互增量修订：页面/侧边栏空白单击退出、服务器单击退出并切换、共享抖动相位、拖拽仅放大无阴影、首个/最后一个钉选服务器直接淡入淡出；v1.144 中“普通页面区域单击不退出”的表述已废弃 / Superseded。 -->
 <!-- v1.144: 侧边栏服务器策略改为显式钉选与手动排序；v1.142/v1.143 的运行时频率算法、仅已登录过滤和前 6 截断已废弃 / Superseded，见 ADR-0044 v2.0。 -->
@@ -825,6 +826,7 @@ $env:PATH = "${env:JAVA_HOME}\bin;$env:PATH"
 
 | Date | Version |
 |---|---|
+| 2026-08-27 | v1.263 |
 | 2026-08-27 | v1.262 |
 | 2026-08-27 | v1.261 |
 | 2026-08-27 | v1.260 |

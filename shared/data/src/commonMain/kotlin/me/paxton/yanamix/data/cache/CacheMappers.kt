@@ -16,6 +16,8 @@ import me.paxton.yanamix.domain.playback.PlaybackPosition
 import me.paxton.yanamix.domain.playback.WatchStatus
 import me.paxton.yanamix.domain.playback.WatchedState
 
+internal const val CachedMediaAggregateVersion: Long = 1L
+
 internal fun CachedLibrary.toDomain(images: List<CachedMediaImage>): LibrarySummary? {
     val restoredImages = images.map { it.toDomain() ?: return null }
     return LibrarySummary(
@@ -45,6 +47,7 @@ internal fun CachedMediaItem.toDomain(
     images: List<CachedMediaImage>,
     userState: CachedMediaUserState? = null,
 ): MediaItem? {
+    if (aggregate_version != CachedMediaAggregateVersion || projected_commit_id <= 0L) return null
     val rawWatchedStatus = userState?.watched_status ?: watched_status
     val rawPositionMs = userState?.playback_position_ms ?: playback_position_ms
     val rawDurationMs = userState?.playback_duration_ms ?: playback_duration_ms

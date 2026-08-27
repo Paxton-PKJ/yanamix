@@ -53,8 +53,8 @@
 ## Stage 8
 
 - [x] 在 Stage 8 补充：缓存 MISS/SWR/ForceRefresh 统一同 identity single-flight，并以 generation + SessionSnapshot 阻止乱序与跨账号提交。见 ADR-0060、Stage Plan v1.247。
-- [ ] 在 Stage 8 补充：继续把共享 `CachedMediaItem` 整行覆盖重构为媒体聚合根、媒体子资源和独立用户状态。当前 v1.261 已加固播放轨道同文件变体归并和 schema 校验，v1.260 已完成播放轨道文件 source ownership、完整集合原子替换与同媒体并发提交守卫；v1.257 已修复 WatchHistory 稀疏响应不建立/删除图片贡献，v1.256 已完成图片 query contribution ownership，v1.255 已隔离图片实体命名空间，v1.254/v1.253 已完成普通资料空值 merge 与收藏未知态。普通资料精细来源优先级和旧共享媒体资料行迁移仍未完成；季集/演员/章节当前由 `CachedMediaDetail` 整体快照拥有，若未来需要独立生命周期再另立设计。见 cache redesign change proposal、ADR-0057 v1.2、ADR-0061。
-- [x] 在 Stage 8 补充：将 watched/resume/favorite 从媒体资料行拆至 `CachedMediaUserState`。见 Stage Plan v1.250；图片/关系/轨道来源 ownership 仍未完成。
+- [x] 在 Stage 8 补充：完成媒体聚合根、媒体子资源和独立用户状态重构。v1.263 已完成普通资料 source contribution/canonical 投影、来源退休回退与旧共享根定向失效；v1.255-v1.261 已完成用户状态、图片、播放轨道 ownership。季集/演员/章节继续由 `CachedMediaDetail` 整体快照拥有，独立生命周期另立需求。见 ADR-0057、ADR-0061、cache redesign change proposal。
+- [x] 在 Stage 8 补充：将 watched/resume/favorite 从媒体资料行拆至 `CachedMediaUserState`。见 Stage Plan v1.250；图片、播放轨道与普通资料 ownership 已在 v1.255-v1.263 完成。
 - [ ] 在 Stage 8 补充：继续完善缓存结构化观测。当前 v1.259 已完成单服务器与聚合收藏/历史的 Server→User 快照过滤并兼容 null 事件；data 层 producer/join/supersede、generation 和 session rejection 日志已完成。`MutableSharedFlow(replay=0, extraBufferCapacity=64, DROP_OLDEST)` 的 `tryEmit` 不暴露被覆盖的旧元素，当前 API 无法可靠计算精确 dropped-count；若确需该指标，必须另行设计可观测队列/序号模型，禁止把 `tryEmit` 返回值伪装成 overflow 次数。
 - [x] 在 Stage 8 补充：提供 user-scope 缓存清理并让生产刷新事件携带 user identity。见 Stage Plan v1.249；endpoint family/version 退休与完整观测仍未完成。
 - [x] 在 Stage 8 补充：将 `CachedGenre` 绑定精确 `cache_key`，纳入版本退休和快照完整性。见 Stage Plan v1.251。

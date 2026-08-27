@@ -18,6 +18,7 @@ internal fun SqlDriver.ensureCacheSchemaMaintenance() {
     ensureItemLibraryAttributionTable()
     ensureCachedMediaDetailTable()
     ensureCachedPlaybackTracksTable()
+    ensureCachedMediaItemAggregateTables()
     ensureCachedPersonDetailTable()
     ensureCachedPersonListTable()
 }
@@ -82,6 +83,20 @@ internal fun SqlDriver.ensureCachedPlaybackTracksTable() {
     YanamixCache(this).transaction {
         executeSql("DROP TABLE IF EXISTS CachedPlaybackTracks")
         executeSql(cachedPlaybackTracksCreateStatement)
+    }
+}
+
+private fun SqlDriver.ensureCachedMediaItemAggregateTables() {
+    executeSql(cachedMediaContributionCommitCreateStatement)
+    executeSql(cachedMediaItemContributionCreateStatement)
+    if (!tableExists("CachedMediaItem")) return
+    val columns = tableInfo("CachedMediaItem").map { it.name }.toSet()
+    if (columns.containsAll(setOf("aggregate_version", "projected_commit_id"))) return
+
+    // 旧共享行无法证明来自哪个端点；只失效媒体聚合根，不把历史值猜成任一 contribution。
+    YanamixCache(this).transaction {
+        executeSql("DROP TABLE IF EXISTS CachedMediaItem")
+        executeSql(cachedMediaItemCreateStatement)
     }
 }
 
@@ -347,6 +362,8 @@ private val userScopedCacheCreateStatements = listOf(
             series_title TEXT,
             season_number INTEGER,
             episode_number INTEGER,
+            aggregate_version INTEGER NOT NULL,
+            projected_commit_id INTEGER NOT NULL,
             cached_at_epoch_ms INTEGER NOT NULL,
             PRIMARY KEY (server_id, user_id, media_id)
         )
@@ -410,6 +427,75 @@ private val cachedPlaybackTracksCreateStatement = """
         payload_version INTEGER NOT NULL,
         cached_at_epoch_ms INTEGER NOT NULL,
         PRIMARY KEY (server_id, user_id, media_id, source_key)
+    )
+""".trimIndent()
+
+private val cachedMediaContributionCommitCreateStatement = """
+    CREATE TABLE IF NOT EXISTS CachedMediaContributionCommit (
+        commit_id INTEGER PRIMARY KEY AUTOINCREMENT
+    )
+""".trimIndent()
+
+private val cachedMediaItemContributionCreateStatement = """
+    CREATE TABLE IF NOT EXISTS CachedMediaItemContribution (
+        server_id TEXT NOT NULL,
+        user_id TEXT NOT NULL,
+        media_id TEXT NOT NULL,
+        source_key TEXT NOT NULL,
+        source_kind TEXT NOT NULL,
+        commit_id INTEGER NOT NULL,
+        title TEXT,
+        type TEXT,
+        library_id TEXT,
+        overview TEXT,
+        runtime_ms INTEGER,
+        production_year INTEGER,
+        production_end_year INTEGER,
+        episode_count INTEGER,
+        community_rating REAL,
+        genres TEXT,
+        content_rating TEXT,
+        tags TEXT,
+        favorite_hint INTEGER,
+        series_id TEXT,
+        series_title TEXT,
+        season_number INTEGER,
+        episode_number INTEGER,
+        cached_at_epoch_ms INTEGER NOT NULL,
+        PRIMARY KEY (server_id, user_id, media_id, source_key)
+    )
+""".trimIndent()
+
+private val cachedMediaItemCreateStatement = """
+    CREATE TABLE IF NOT EXISTS CachedMediaItem (
+        server_id TEXT NOT NULL,
+        user_id TEXT NOT NULL,
+        media_id TEXT NOT NULL,
+        title TEXT NOT NULL,
+        type TEXT NOT NULL,
+        library_id TEXT,
+        overview TEXT,
+        runtime_ms INTEGER,
+        production_year INTEGER,
+        production_end_year INTEGER,
+        episode_count INTEGER,
+        community_rating REAL,
+        genres TEXT,
+        content_rating TEXT,
+        tags TEXT,
+        watched_status TEXT,
+        playback_position_ms INTEGER,
+        playback_duration_ms INTEGER,
+        last_played_epoch_ms INTEGER,
+        is_favorite INTEGER,
+        series_id TEXT,
+        series_title TEXT,
+        season_number INTEGER,
+        episode_number INTEGER,
+        aggregate_version INTEGER NOT NULL,
+        projected_commit_id INTEGER NOT NULL,
+        cached_at_epoch_ms INTEGER NOT NULL,
+        PRIMARY KEY (server_id, user_id, media_id)
     )
 """.trimIndent()
 

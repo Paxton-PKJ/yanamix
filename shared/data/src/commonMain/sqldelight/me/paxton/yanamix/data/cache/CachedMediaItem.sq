@@ -35,6 +35,10 @@ CREATE TABLE CachedMediaItem (
     series_title TEXT,
     season_number INTEGER,
     episode_number INTEGER,
+    -- 聚合根结构版本。旧共享行没有来源 contribution，无法安全迁移，maintenance 会定向失效。
+    aggregate_version INTEGER NOT NULL,
+    -- 本行由哪些 contribution 投影而来的最高数据库 commit 序号，供一致性与排障使用。
+    projected_commit_id INTEGER NOT NULL,
     cached_at_epoch_ms INTEGER NOT NULL,
     PRIMARY KEY (server_id, user_id, media_id)
 );
@@ -42,16 +46,47 @@ CREATE TABLE CachedMediaItem (
 selectByIds:
 SELECT * FROM CachedMediaItem WHERE server_id = ? AND user_id = ? AND media_id IN ?;
 
-insertOrReplace:
-INSERT OR REPLACE INTO CachedMediaItem (
+insertOrIgnore:
+INSERT OR IGNORE INTO CachedMediaItem (
     server_id, user_id, media_id, title, type, library_id, overview,
     runtime_ms, production_year, production_end_year, episode_count, community_rating,
     genres, content_rating, tags,
     watched_status, playback_position_ms, playback_duration_ms, last_played_epoch_ms,
     is_favorite,
     series_id, series_title, season_number, episode_number,
-    cached_at_epoch_ms
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+    aggregate_version, projected_commit_id, cached_at_epoch_ms
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+
+updateProjected:
+UPDATE CachedMediaItem SET
+    title = :title,
+    type = :type,
+    library_id = :libraryId,
+    overview = :overview,
+    runtime_ms = :runtimeMs,
+    production_year = :productionYear,
+    production_end_year = :productionEndYear,
+    episode_count = :episodeCount,
+    community_rating = :communityRating,
+    genres = :genres,
+    content_rating = :contentRating,
+    tags = :tags,
+    watched_status = :watchedStatus,
+    playback_position_ms = :playbackPositionMs,
+    playback_duration_ms = :playbackDurationMs,
+    last_played_epoch_ms = :lastPlayedEpochMs,
+    is_favorite = :isFavorite,
+    series_id = :seriesId,
+    series_title = :seriesTitle,
+    season_number = :seasonNumber,
+    episode_number = :episodeNumber,
+    aggregate_version = :aggregateVersion,
+    projected_commit_id = :projectedCommitId,
+    cached_at_epoch_ms = :cachedAtEpochMs
+WHERE server_id = :serverId AND user_id = :userId AND media_id = :mediaId;
+
+deleteByMediaId:
+DELETE FROM CachedMediaItem WHERE server_id = ? AND user_id = ? AND media_id = ?;
 
 deleteUnreferencedByScope:
 -- IDs are NOT NULL. Materializing the scope's owner set avoids a correlated full scan per candidate row.
