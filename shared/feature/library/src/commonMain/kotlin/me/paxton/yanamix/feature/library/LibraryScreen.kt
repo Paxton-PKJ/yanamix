@@ -84,6 +84,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
@@ -1807,7 +1808,13 @@ private fun RecommendationPageContent(
                     // 字号与阴影与详情页 hero 文本同口径（bodyMedium + pageOverlayTextShadow）：
                     // 两页的顶部大图文本本是同一类元素，此前媒体库用 bodySmall 且无 halo，压在明度不定的
                     // 封面上偏小偏糊。halo 色与 onHeroColor 共用同一明暗结论与缓动，不会互相抵消。
-                    style = MaterialTheme.typography.bodyMedium.copy(shadow = pageOverlayTextShadow()),
+                    // 字重在 bodyMedium 的 Normal(400) 之上提到 SemiBold(600)：halo + 对比度校正只解决
+                    // 「整体明暗」，笔画本身在高频花纹封面上仍会被背景细节切断，加粗是直接加厚笔画。
+                    // MiSans 四个字重均有原生字形文件（见 Typography.kt），不会触发合成加粗变形。
+                    style = MaterialTheme.typography.bodyMedium.copy(
+                        fontWeight = FontWeight.SemiBold,
+                        shadow = pageOverlayTextShadow(),
+                    ),
                     color = onHeroColor.copy(alpha = 0.8f),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -1829,7 +1836,13 @@ private fun RecommendationPageContent(
                 // 同信息行：bodyMedium + 与详情页共享的 halo。lineHeight 16sp→20sp 使本行三行槽位
                 // 由 48dp 增至 60dp，整个内容列在推荐区底部对齐、向上生长；推荐区高度下限 480dp
                 // （LibraryRecommendationAbsoluteMinHeight）下内容列约 318dp，仍有余量，故不加高度守卫。
-                style = MaterialTheme.typography.bodyMedium.copy(shadow = pageOverlayTextShadow()),
+                // 字重取 Medium(500) 而非信息行的 SemiBold：这里是三行成段的正文，整段 600 会显糊成一块、
+                // 反而更难扫读；只需比 Normal 厚一档即可在花纹封面上稳住笔画。字重不改变字号与行高，
+                // 三行槽位高度不变。
+                style = MaterialTheme.typography.bodyMedium.copy(
+                    fontWeight = FontWeight.Medium,
+                    shadow = pageOverlayTextShadow(),
+                ),
                 color = onHeroColor.copy(alpha = 0.7f),
                 minLines = RecommendationOverviewLines,
                 maxLines = RecommendationOverviewLines,
@@ -2238,6 +2251,9 @@ private fun RecommendationLogoText(title: String, color: Color) {
         text = title,
         style = MaterialTheme.typography.titleLarge,
         color = color,
+        // 无 logo 素材时本文本就是推荐位的主标题，压在整张封面上。字重与详情页 DetailsLogoText
+        // 同口径取 Bold（titleLarge 自带 Medium 不足以在花纹封面上立住），使两页的「标题回退」一致。
+        fontWeight = FontWeight.Bold,
         maxLines = 1,
         overflow = TextOverflow.Ellipsis,
     )
