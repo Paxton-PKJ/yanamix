@@ -1,0 +1,50 @@
+-- 人物详情整份快照（ADR-0059）。
+--
+-- 与 CachedPersonList 的分工，与媒体侧 CachedMediaItem / CachedMediaDetail 的分工同构：
+-- 那张表存**收藏演员列表的摘要快照**（按 cache_key 整份取），本表存 `personDetails` 端点返回的
+-- **整份 PersonDetail**，含 externalIds 与参演电影 / 剧集——这些只有人物详情端点才有。
+--
+-- 为什么用 blob 而不是把 movies / series 关系化：见 ADR-0059 §1。要点与 ADR-0056 §2 逐字相同——
+-- 本表的**唯一消费者**是人物详情页首屏，它每次都是「按 person_id 整份取出、整份交给 UI」，
+-- 从不按参演作品做 SQL 查询或聚合。既然没有按内部字段查询的需求，关系化只换来 schema 复杂度。
+--
+-- 主键取 person_id 而**不含 name**：PersonRef 的 KDoc 明写 name「不作为唯一身份」，
+-- 它只是 Emby `GET /Persons/{Name}` 的路径参数。name 存在 payload 里（还原 PersonRef 时需要）。
+--
+-- payload 的编码由 data 层的镜像 DTO 负责（CachedPersonDetailPayload），**不给 domain 类型加
+-- @Serializable**：domain 全树保持零序列化注解（沿用 ADR-0056 §2 的取舍）。
+CREATE TABLE CachedPersonDetail (
+    server_id TEXT NOT NULL,
+    user_id TEXT NOT NULL,
+    person_id TEXT NOT NULL,
+    -- 整份 PersonDetail 的 JSON 编码（data 层镜像 DTO，见 CachedPersonDetailPayload）。
+    payload TEXT NOT NULL,
+    -- payload 的结构版本。读取时与当前 CachedPersonDetailPayload.VERSION 比较：
+    -- **不等即当作未命中**（不是损坏——旧版本写的行本身没错，只是结构已经不认了），回源重建。
+    payload_version INTEGER NOT NULL,
+    cached_at_epoch_ms INTEGER NOT NULL,
+    PRIMARY KEY (server_id, user_id, person_id)
+);
+
+selectById:
+SELECT * FROM CachedPersonDetail WHERE server_id = ? AND user_id = ? AND person_id = ?;
+
+insertOrReplace:
+INSERT OR REPLACE INTO CachedPersonDetail (
+    server_id, user_id, person_id, payload, payload_version, cached_at_epoch_ms
+) VALUES (?, ?, ?, ?, ?, ?);
+
+deleteById:
+DELETE FROM CachedPersonDetail WHERE server_id = ? AND user_id = ? AND person_id = ?;
+
+deleteByServer:
+DELETE FROM CachedPersonDetail WHERE server_id = ?;
+
+deleteByUser:
+DELETE FROM CachedPersonDetail WHERE server_id = ? AND user_id = ?;
+
+deleteAll:
+DELETE FROM CachedPersonDetail;
+
+countAll:
+SELECT COUNT(*) FROM CachedPersonDetail;

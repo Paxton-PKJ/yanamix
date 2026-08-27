@@ -113,6 +113,9 @@ import me.paxton.yanamix.domain.media.MediaType
 import me.paxton.yanamix.domain.server.ServerProfile
 import me.paxton.yanamix.domain.settings.AppDisplayLanguage
 import me.paxton.yanamix.domain.settings.AppLanguageSettings
+import me.paxton.yanamix.ui.foundation.experiment.BlurExperiment
+import me.paxton.yanamix.ui.foundation.experiment.BlurExperiment.experimentalBlur
+import me.paxton.yanamix.ui.foundation.experiment.BlurExperiment.reportLayerSize
 import me.paxton.yanamix.ui.foundation.component.ContinueWatchingCard
 import me.paxton.yanamix.ui.foundation.component.LibraryCategoryManager
 import me.paxton.yanamix.ui.foundation.component.LibraryCategoryManagerItem
@@ -167,6 +170,13 @@ import me.paxton.yanamix.ui.foundation.theme.spacingM
 import me.paxton.yanamix.ui.foundation.theme.spacingS
 import me.paxton.yanamix.ui.foundation.theme.spacingXS
 import me.paxton.yanamix.ui.foundation.theme.spacingXXL
+import kotlin.time.Duration.Companion.milliseconds
+
+// 进页面时缓存命中的加载态抑制：Holder `_state` 初值是 Loading 且 load() 是协程，于是即便数据全部
+// 命中本地缓存（SQLite，零网络），首帧仍会渲染一次转圈。150ms 内完成的加载不该闪指示器。
+// 沿用 ServerManagementScreen 已有的同类约定与同一数值（见 ServerManagementLoadingIndicatorDelay）——
+// 这不是新造阈值。**只延迟视觉指示器**：数据加载、错误与超时语义完全不变，慢加载照常显示转圈。
+private val PageEntryLoadingIndicatorDelay = 150.milliseconds
 
 @Composable
 fun LibraryScreen(
@@ -199,7 +209,7 @@ fun LibraryScreen(
 
     // 非 Content 态（加载 / 错误 / 空）或关闭毛玻璃时无背景图可上报：上报 null，导航壳回退纯色底。
     // Content 态由 LibraryContent 依主导页上报当前背景图 URL。
-    if (!frostedPageBackgroundEnabled || state !is LibraryUiState.Content) {
+    if (!frostedPageBackgroundEnabled || (state !is LibraryUiState.Content && state !is LibraryUiState.Partial)) {
         LaunchedEffect(frostedPageBackgroundEnabled, state::class) {
             onPageBackdropChange(null)
         }
@@ -212,7 +222,10 @@ fun LibraryScreen(
 
     Box(modifier = Modifier.fillMaxSize()) {
         when (state) {
-            is LibraryUiState.Loading -> LoadingState(message = "正在加载媒体库…")
+            is LibraryUiState.Loading -> LoadingState(
+                message = "正在加载媒体库…",
+                visibilityDelay = PageEntryLoadingIndicatorDelay,
+            )
             is LibraryUiState.Error -> ErrorState(message = state.message, onRetry = onRetry)
             is LibraryUiState.Empty -> EmptyState(message = "媒体库为空")
             is LibraryUiState.Content -> YanamixRefreshablePage(
@@ -240,16 +253,55 @@ fun LibraryScreen(
                     isRefreshing = state.isRefreshing,
                 )
             }
+            is LibraryUiState.Partial -> YanamixRefreshablePage(
+                isRefreshing = state.isRefreshing,
+                onRefresh = onRefresh,
+                showOverlayButton = false,
+            ) {
+                Column(modifier = Modifier.fillMaxSize()) {
+                    if (state.errors.isNotEmpty()) {
+                        Text(
+                            text = state.errors.joinToString("; ") { it.displayText() },
+                            color = MaterialTheme.colorScheme.error,
+                            style = MaterialTheme.typography.bodySmall,
+                            modifier = Modifier.padding(horizontal = spacingL, vertical = spacingS),
+                        )
+                    }
+                    LibraryContent(
+                        modifier = Modifier.weight(1f),
+                        latestItems = state.latestItems,
+                        watchHistoryItems = state.watchHistoryItems,
+                        sections = state.sections,
+                        onMediaClick = onMediaClick,
+                        onWatchHistoryClick = onWatchHistoryClick,
+                        onLibraryClick = onLibraryClick,
+                        onManageCategories = {
+                            onCategorySheetOpen()
+                            showCategorySheet = true
+                        },
+                        contentPadding = contentPadding,
+                        frostedPageBackgroundEnabled = frostedPageBackgroundEnabled,
+                        onPageBackdropChange = onPageBackdropChange,
+                        onCurrentIndexChanged = onCurrentIndexChanged,
+                        onCurrentPagePrimaryLoaded = onCurrentPagePrimaryLoaded,
+                        isRefreshing = state.isRefreshing,
+                    )
+                }
+            }
         }
 
         // 胶囊悬浮在内容区左上角，点击打开分类管理弹窗。
         // Content 与 Empty 两态都展示：即使用户隐藏了全部分类使页面落到 Empty，
         // 仍能通过胶囊重新打开管理器勾选恢复分类（避免无出口的死角）。
-        if (state is LibraryUiState.Content || state is LibraryUiState.Empty) {
+        if (state is LibraryUiState.Content || state is LibraryUiState.Partial || state is LibraryUiState.Empty) {
             ServerBadge(
                 server = server,
                 // 刷新态仅 Content 携带；Empty 态无内容可刷新叠加，取 false（刷新入口仍可用）。
-                isRefreshing = (state as? LibraryUiState.Content)?.isRefreshing == true,
+                isRefreshing = when (state) {
+                    is LibraryUiState.Content -> state.isRefreshing
+                    is LibraryUiState.Partial -> state.isRefreshing
+                    else -> false
+                },
                 onManageClick = {
                     onCategorySheetOpen()
                     showCategorySheet = true
@@ -277,8 +329,21 @@ fun LibraryScreen(
     }
 }
 
+private fun LibraryLoadFailure.displayText(): String =
+    when (AppLanguageSettings.lockedDisplayLanguage) {
+        AppDisplayLanguage.SimplifiedChinese -> when (source) {
+            LibraryLoadFailureSource.WatchHistory -> "继续观看加载失败：$message"
+            LibraryLoadFailureSource.LibrarySection -> "${libraryName.orEmpty()}加载失败：$message"
+        }
+        else -> when (source) {
+            LibraryLoadFailureSource.WatchHistory -> "Failed to load continue watching: $message"
+            LibraryLoadFailureSource.LibrarySection -> "Failed to load ${libraryName.orEmpty()}: $message"
+        }
+    }
+
 @Composable
 private fun LibraryContent(
+    modifier: Modifier = Modifier,
     latestItems: List<MediaItem>,
     watchHistoryItems: List<MediaItem>,
     sections: List<LibrarySection>,
@@ -415,7 +480,7 @@ private fun LibraryContent(
 
     // BoxWithConstraints outside LazyColumn to get the real viewport height
     // (inside a lazy item, maxHeight is unbounded).
-    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+    BoxWithConstraints(modifier = modifier.fillMaxSize()) {
         // 顶停布局：推荐区加高，使「推荐 + 分类区版式预留」≈ 视口高度。
         // 预留是常量估算，不测量 / 不绑定 CategoryRail；无分类 sections 时预留为 0，推荐铺满视口。
         // 短窗触底下限后不再压扁推荐区，分类与更下方 rail 随缩放逐渐移出可视区。
@@ -816,6 +881,9 @@ internal const val RecommendationPreloadConcurrency: Int = 3
 
 // 简介固定行数：超出 ellipsis，缺失以 minLines 保留等高空行，翻页信息不跳动。纯呈现参数。
 internal const val RecommendationOverviewLines: Int = 3
+
+/** 推荐区 hero 背景模糊半径（dp）。原为调用点内联字面量 32dp，提为常量以便单变量实验引用。 */
+internal const val RecommendationBackdropBlurDp: Float = 32f
 
 // Logo 显示预算（占 hero 宽/高比例）。
 // - maxHeight 给竖条/方形贴高放大（旧 0.22 竖条过小）。
@@ -1279,6 +1347,7 @@ private fun RecommendationPager(
                             progress = placement.progress,
                             pageWidthPx = pageWidthPx,
                             loadImages = placement.index in imageLoadIndexes,
+                            frostedPageBackgroundEnabled = frostedPageBackgroundEnabled,
                             onPrimaryImageTerminal = { markPrimaryTerminal(placement.index) },
                             onPrimaryImageLoaded = if (onCurrentPagePrimaryLoaded != null) {
                                 { image -> onPrimaryImageLoaded(placement.index, image) }
@@ -1389,6 +1458,7 @@ private fun RecommendationStageBackgroundLayer(
     progress: Float,
     pageWidthPx: Float,
     loadImages: Boolean,
+    frostedPageBackgroundEnabled: Boolean,
     onPrimaryImageTerminal: () -> Unit,
     onPrimaryImageLoaded: ((Image) -> Unit)? = null,
 ) {
@@ -1398,6 +1468,17 @@ private fun RecommendationStageBackgroundLayer(
     } else {
         RecommendationRevealBounds(leftFraction = 0f, rightFraction = 1f)
     }
+    // 图片未就绪时占位底是否必须不透明。
+    //
+    // 只有**入场层**需要：它要盖住下层离场页，以及离场页视差左移在右侧露出的容器缝——这正是 §四
+    // 「reveal(p) ≥ imageShift(p) ⇒ 无穿帮」不变量的前提（入场层透明会退回旧实现那种「上一页仍占大部分
+    // + 右侧露缝 + 闪现铺满」）。静止页与离场层下方没有需要遮挡的东西。
+    //
+    // 故毛玻璃开启时，静止页与离场层改用透明占位：其下方就是导航壳铺满整窗的毛玻璃底，图片未就绪时
+    // 直接透出，切库 / 切服务器不再闪一块纯色 surfaceVariant。毛玻璃关闭时页面自绘纯色 background，
+    // 占位与之同色本就不突兀，保持原行为不变。
+    val opaquePlaceholder =
+        !frostedPageBackgroundEnabled || role == RecommendationStageRole.Incoming
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -1422,6 +1503,7 @@ private fun RecommendationStageBackgroundLayer(
         RecommendationPageBackground(
             media = media,
             loadImages = loadImages,
+            opaquePlaceholder = opaquePlaceholder,
             onPrimaryImageTerminal = onPrimaryImageTerminal,
             onPrimaryImageLoaded = onPrimaryImageLoaded,
         )
@@ -1506,6 +1588,8 @@ private fun RecommendationHeroEdgeGradient(
  */
 private fun Modifier.recommendationHeroBottomFadeModifier(): Modifier =
     this
+        // 离屏 layer（整个内容面板）：显式 Offscreen，与上方 blur 层叠加。仅实验期上报尺寸。
+        .reportLayerSize("library-hero-bottom-fade")
         .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
         .drawWithContent {
             drawContent()
@@ -1525,6 +1609,8 @@ private fun Modifier.recommendationHeroBottomFadeModifier(): Modifier =
 private fun RecommendationPageBackground(
     media: MediaItem,
     loadImages: Boolean,
+    /** 见 [RecommendationStageBackgroundLayer] 内的同名说明：仅入场层与纯色页需要不透明占位底。 */
+    opaquePlaceholder: Boolean,
     onPrimaryImageTerminal: () -> Unit,
     onPrimaryImageLoaded: ((Image) -> Unit)?,
 ) {
@@ -1534,25 +1620,48 @@ private fun RecommendationPageBackground(
     val thumbUrl = media.images.firstOrNull { it.kind == MediaImageKind.Thumbnail }?.fullSizeUrl
     val primaryUrl = media.images.firstOrNull { it.kind == MediaImageKind.Primary }?.fullSizeUrl
 
-    // 不透明占位底：页背景恒为不透明 surfaceVariant（与 AsyncMediaImage 内部 ImagePlaceholder 同色），
-    // 亮色模式下即「浅色占位」。图片未加载 / 未允许加载 / 成功后 alpha 由 0 淡入期间，避免入场层半透明
-    // 而透出下层旧页或翻页容器的半透明黑（Color.Black 0.85），并覆盖离场页视差左移在右侧露出的容器缝——
-    // 使「reveal(p) ≥ imageShift(p) ⇒ 无穿帮」不变量在入场层图片未就绪时也成立（§四 无缝切换此前提原本依赖
+    // 不透明占位底（[opaquePlaceholder] 为真时）：页背景铺不透明 surfaceVariant（与 AsyncMediaImage 内部
+    // ImagePlaceholder 同色），亮色模式下即「浅色占位」。图片未加载 / 未允许加载 / 成功后 alpha 由 0 淡入
+    // 期间，避免入场层半透明而透出下层旧页，并覆盖离场页视差左移在右侧露出的容器缝——使
+    // 「reveal(p) ≥ imageShift(p) ⇒ 无穿帮」不变量在入场层图片未就绪时也成立（§四 无缝切换此前提原本依赖
     // 入场层不透明，旧实现未保证，故出现「上一页仍占大部分 + 右侧纯深色 + 闪现铺满」）。
+    //
+    // 为假时（毛玻璃态的静止页 / 离场层）整层不画底：外层不铺 surfaceVariant，内层图片的加载 / 错误占位
+    // 也换成空槽——AsyncMediaImage 默认占位同样是不透明 surfaceVariant，只改外层会被它盖住，等于没改。
     // 底边渐变见 [RecommendationHeroEdgeGradient]（固定层，不随纵向视差位移）。
-    Box(modifier = Modifier
-        .fillMaxSize()
-        .background(MaterialTheme.colorScheme.surfaceVariant)) {
+    val imageSlot: (@Composable () -> Unit)? = if (opaquePlaceholder) null else TransparentImageSlot
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .then(
+                if (opaquePlaceholder) {
+                    Modifier.background(MaterialTheme.colorScheme.surfaceVariant)
+                } else {
+                    Modifier
+                },
+            ),
+    ) {
         if (loadImages && backdropUrl == null && thumbUrl == null && primaryUrl == null) {
             // 无任何背景图 URL：仍把 primary 标记为终态，避免可见资源就绪门控永远挂起（§二 安全降级 / §八）。
             LaunchedEffect(media.ref) { onPrimaryImageTerminal() }
         }
+        BlurExperiment.reportNote(
+            key = "hero图源",
+            value = when {
+                backdropUrl != null -> "Backdrop"
+                thumbUrl != null -> "Thumbnail"
+                primaryUrl != null -> "Primary兜底"
+                else -> "无图"
+            },
+        )
         when {
             !loadImages -> Unit
             backdropUrl != null -> RecommendationBackdropImage(
+                // 有横版剧照：hero 本就不模糊，P1 与本页无关。实验期记录以免误读数据。
                 url = backdropUrl,
                 contentDescription = media.title,
                 blurred = false,
+                imageSlot = imageSlot,
                 onPrimaryImageTerminal = onPrimaryImageTerminal,
                 onPrimaryImageLoaded = onPrimaryImageLoaded,
             )
@@ -1560,14 +1669,24 @@ private fun RecommendationPageBackground(
                 url = thumbUrl,
                 contentDescription = media.title,
                 blurred = false,
+                imageSlot = imageSlot,
                 onPrimaryImageTerminal = onPrimaryImageTerminal,
                 onPrimaryImageLoaded = onPrimaryImageLoaded,
             )
             primaryUrl != null -> {
+                // 竖版海报兜底（无 Backdrop 也无 Thumbnail）：拉满 hero 作模糊铺底 + 清晰海报居中。
+                //
+                // 曾尝试「毛玻璃态下跳过这层模糊、直接透出整窗那层」以避开「一帧内两个整页级
+                // RenderEffect 层共存」，**已回退**（ADR-0050 v1.5 → v1.6 Superseded）：它引入了 UI 缺陷，
+                // 且真机实测收益不足以让那条路径进入帧预算（p50 47.55 → 16.31ms，仍 89% 掉帧），
+                // 也完全不改善用户主诉的媒体库↔详情路径（那条路的动画期本就贴地板，停顿属缺陷 C）。
+                // 不要重新引入该改动；如需重接这个方向，先读
+                // docs/fix-reports/stage-8-page-transition-jank-ledger.md 的 P1 小节。
                 RecommendationBackdropImage(
                     url = primaryUrl,
                     contentDescription = "",
                     blurred = true,
+                    imageSlot = imageSlot,
                     onPrimaryImageTerminal = onPrimaryImageTerminal,
                     onPrimaryImageLoaded = onPrimaryImageLoaded,
                 )
@@ -1579,6 +1698,8 @@ private fun RecommendationPageBackground(
                         .fillMaxSize(0.4f),
                     contentScale = ContentScale.Fit,
                     placeholderLabel = null,
+                    loadingContent = imageSlot,
+                    errorContent = imageSlot,
                     transitionPolicy = ImageTransitionPolicy.PendingWhenVisible,
                     fullSize = true,
                 )
@@ -1587,11 +1708,19 @@ private fun RecommendationPageBackground(
     }
 }
 
+/**
+ * 透明占位槽：交给 [AsyncMediaImage] 的 loading / error 内容，使其在图片未就绪时**什么都不画**。
+ * 默认占位是不透明 `surfaceVariant`，在整窗毛玻璃态下会盖住毛玻璃底、切库时闪成一块纯色。
+ */
+private val TransparentImageSlot: @Composable () -> Unit = {}
+
 @Composable
 private fun RecommendationBackdropImage(
     url: String,
     contentDescription: String,
     blurred: Boolean,
+    /** 非空时替换 [AsyncMediaImage] 的默认不透明占位；为 null 保留默认占位。 */
+    imageSlot: (@Composable () -> Unit)?,
     onPrimaryImageTerminal: () -> Unit,
     onPrimaryImageLoaded: ((Image) -> Unit)?,
 ) {
@@ -1600,9 +1729,14 @@ private fun RecommendationBackdropImage(
         contentDescription = contentDescription,
         modifier = Modifier
             .fillMaxSize()
-            .then(if (blurred) Modifier.blur(32.dp) else Modifier),
+            // 离屏 layer #2（整个内容面板：hero 高度 = maxHeight）：BlurEffect。
+            // 实验期经 BlurExperiment 覆盖半径，未设覆盖时等价于原 `Modifier.blur(32.dp)`。
+            .reportLayerSize("library-hero-blur")
+            .then(if (blurred) Modifier.experimentalBlur(BlurExperiment.BlurSite.LibraryHero, RecommendationBackdropBlurDp) else Modifier),
         contentScale = ContentScale.Crop,
         placeholderLabel = null,
+        loadingContent = imageSlot,
+        errorContent = imageSlot,
         transitionPolicy = ImageTransitionPolicy.PendingWhenVisible,
         fullSize = true,
         // 仅在真正成功或重试彻底失败时标终态；瞬时错误交由 FailedImageRegistry 重试，不提前放行门控（§三/§八）。

@@ -52,6 +52,18 @@
 
 ## Stage 8
 
+- [x] 在 Stage 8 补充：缓存 MISS/SWR/ForceRefresh 统一同 identity single-flight，并以 generation + SessionSnapshot 阻止乱序与跨账号提交。见 ADR-0060、Stage Plan v1.247。
+- [x] 在 Stage 8 补充：完成媒体聚合根、媒体子资源和独立用户状态重构。v1.263 已完成普通资料 source contribution/canonical 投影、来源退休回退与旧共享根定向失效；v1.255-v1.261 已完成用户状态、图片、播放轨道 ownership。季集/演员/章节继续由 `CachedMediaDetail` 整体快照拥有，独立生命周期另立需求。见 ADR-0057、ADR-0061、cache redesign change proposal。
+- [x] 在 Stage 8 补充：将 watched/resume/favorite 从媒体资料行拆至 `CachedMediaUserState`。见 Stage Plan v1.250；图片、播放轨道与普通资料 ownership 已在 v1.255-v1.263 完成。
+- [x] 在 Stage 8 补充：完成缓存结构化生命周期与事件观测。v1.259 已完成刷新事件 Server→User 精确过滤；v1.264 补齐 endpoint retirement、reference-safe GC 与 session rejection intent 日志和直接测试。`MutableSharedFlow(DROP_OLDEST)` 不暴露被覆盖旧元素，精确 dropped-count 明确不伪造；若未来必须提供该指标，需另立显式可计数队列设计。见 ADR-0061。
+- [x] 在 Stage 8 补充：提供 user-scope 缓存清理并让生产刷新事件携带 user identity。endpoint family/version 退休与完整可证明观测已在 v1.264 补齐。
+- [x] 在 Stage 8 补充：将 `CachedGenre` 绑定精确 `cache_key`，纳入版本退休和快照完整性。见 Stage Plan v1.251。
+
+- [ ] 在 Stage 8 补充：媒体库页 `load()` 失败语义——**缓存未命中的那一步**若网络也失败，仍整页 `Error`、把已从缓存读到的其它分区一起丢掉。原因：ADR-0052 已修掉「冷启动首屏等 `watchHistory`」（转缓存端点后命中即从磁盘返回，后台刷新失败走 `launchBackgroundRefresh`、不触发 `fail()`），故本项**范围已收窄**为「首次安装 / 缓存键升级失效 / 新增库」等无缓存场景，日常使用碰不到。要修它需要 UiState 表达「部分内容」形态（cache-first ④ Phase 2），与首屏时机是两件事。验证：清缓存后让某一库的 browse 回源失败，页面应保留其余已命中分区而非整页 Error。
+- [x] 在 Stage 8 补充：媒体详情页进入加载态。**已于 2026-08-25 完成（ADR-0053）**：走候选路径 (b)，新增窄接口 `CachedMediaSummarySource` 按 media_id 直取条目摘要，首屏先画摘要态、`details()` 到达后原子替换。原判断「本地无任何缓存」不成立——摘要行一直在 `CachedMediaItem` 里，缺的只是读入口。
+- [x] 在 Stage 8 补充：`CacheMappers.toDomain` 的损坏 `type` / `kind` 不再默认 `Unknown` / `Primary`，媒体、媒体库、题材完整快照统一判 `Corrupt`。见 Stage Plan v1.262、ADR-0061。
+- [ ] 在 Stage 8 补充：分区浏览页首次进入某个库仍必然缓存 MISS + 真联网。原因：根媒体库页 rail 的 `browse`（`sort=CreatedAt/Desc, limit=15`）与分区页的 `browse`（无 sort、全量）语义不同，缓存键天然不同、无法「对齐」（调研报告 §八之三）。真正的修法是「条目仓库 + 客户端排序/截取」（提案选项 b），需单独立项，勿与 cache-first 混做。
+
 - [ ] 在 Stage 8 补充：在真实 Android 与 TV/遥控器环境复验详情页跨服务器海报背景卡。验证：`140.dp × 210.dp` 卡片在触控窄屏横向 rail 中不被压缩；Primary 海报加载/失败时文字保持可读；Checking、失败、当前/优选右上角主题圆标与三段真实质量信息不溢出；TV 焦点使整卡在预留阴影空间内放大并显示阴影，rail 不重排且阴影不被卡片覆盖；当前服务器卡不可点击、其他服务器卡正确导航。原因：本轮已有 Desktop 800×600 真实运行基础，但没有 Android 真机或 TV 遥控器环境，不能以编译代替触控和 DPAD 视觉证据。
 
 - [ ] 在 Stage 8 补充：人工 Desktop 与 TV/遥控器复验“聚合与优选”详细顺序交互。验证：Desktop 指针拖动八项手柄可跨行重排、拖拽结束只持久化一次、写失败恢复最后成功顺序；TV/DPAD 可聚焦每项上移/下移按钮，首项上移与末项下移禁用，返回后顺序保持。原因：本轮 Desktop 已验证八项展示、上下按钮、恢复默认、两级禁用与三预设，代码复用现有 `LibraryCategoryManager` reorderable 范式；Computer Use 通用 drag 未触发 Compose reorder，不能以手柄存在或自动化坐标拖拽代替人工/遥控器验收。
@@ -83,6 +95,26 @@
 
 - [ ] 在 Stage 8 补充：在真实 Android 与 TV/遥控器环境验证聚合搜索、收藏、历史的分区标题行在窄屏、长服务器名和 DPAD 焦点下仍按“页面刷新按钮 → 服务器名称”显示，所有终态重试图标均可聚焦，Loading/终态切换不推动标题且动画观感自然，4.dp 视觉间距不过密，Degraded 错误文本保持在标题下方。原因：本轮已由真实生产 Screen 的 Desktop Compose bounds/截图与手动时钟测试覆盖 Loading、Degraded、Success、过渡中间帧和间距，但未执行移动端窄屏和 TV 遥控器运行时视觉/焦点复验。
 
+- [x] 在 Stage 8 补充（**最高优先级**）：真机大窗口验收 ADR-0033 v1.8「主题门控登记空档」修复。**已验收通过（2026-08-24）**，用户真机主观判定：「在数据已预热完成的情况下，动画启动卡顿，启动后动画没有明显掉帧」——即档③ 退化为档②，与预期一字不差。**B（动画期持续掉帧）结案。** 遥测侧：进入方向动画 p50 47.55 → 13.95ms、帧/段 10.5 → 25。注意遥测只支撑「灾难性区间消失」这一量级结论，不支撑四档排序（三条局限见台账）。
+
+- [ ] 在 Stage 8 补充（**当前最高优先级**：主诉路径上唯一还能感知的缺陷）：治理 C1+C2 两个连续长帧。**C 的定义已修订**（台账 §一之二）：不是一个长帧而是两个——`点击 → [C1 启动前帧 36–55ms：目标页首次组合/布局] → [C2 动画第 1 帧 52–86ms：目标页首次绘制] → 其后各帧贴预算`，合计 90–140ms。判据：进入方向 19 段里 18 段的最差帧就是动画第 1 帧；四档 C2 均值 51.87（都关）/54.25/61.03/86.10ms。**C2 此前从未单独量过**，且它作为 35 个样本里的一个离群值被动画期分布指标掩盖（中位数几乎不动、掉帧率只 +1/35）——这正是「B 指标看起来快达标而用户仍觉卡」的原因。两者的驱动因素都是**目标页真实内容**（档① 模糊全关时 C2 仍 51.87ms；归档档位 G 换纯色后 C1 塌到 2.3ms），不是模糊层、不是导航机制。前置：先给探针把 C2 单列，再做单变量。**已完成的分解（台账 §一之三/一之四）**：C1 ≈ 来源页 21ms + 目标页 32ms + 机制 2ms（**两页都要付**，纯色地板 2.3ms 说明导航机制自身几乎不占）；C2 ≈ 目标页首绘，其中卡片级离屏层 28ms + 图片像素 38ms **大致相加、无单一主因**（合计占可去掉总量的 84%）。**下一步已定（用户 2026-08-24）**：只做「缩放态才离屏」——`MediaPoster` 与 `LibraryBrowserScreen` 改为 `compositingStrategy = if (imageScale != 1f) Offscreen else Auto`，依据是该处注释自陈其存在理由只为「消除**缩放**图层内圆角抗锯齿丢失」，而整窗网格里同时只有一张卡片处于缩放态；静止态圆角走普通 clip、视觉不变。前置：① 目视确认静止态圆角无可见劣化；② 按中变更补 ADR。图片那 38ms 暂不动（偏离 ADR-0030/0045 的 `Size.ORIGINAL` 锐利度决策可能发糊，或需改变页面出现方式），留待另行决定；C1 暂无手段。
+
+- [ ] ~~在 Stage 8 补充（**最高优先级**：命中用户主诉路径）：治理媒体库→**分区浏览**过渡的动画期掉帧——两个整页级 blur 层共存~~ **2026-08-24 降级为「暂不重启」**：用户 2×2 单变量证明动画期掉帧主因是主题门控登记空档（见上两条），本项此前测到的 47.55 → 16.31ms 收益，绝大部分实际来自「不再每帧重跑卷积」这一乘数被削弱，而非「少了一层模糊」。B-2 已修，**须先在新基线上重测**才知两层共存还剩多少成本；在此之前不重启（它曾引入真实 UI 缺陷，而收益尚未在新基线上重新证明）。此前登记的前置条件「补记 v1.5 的 UI 现象」随之不再阻塞。原始记录（含两层模糊属意外叠加、`1e98f1df` 早于 `467a60d0`、关掉任意一层即回收到约 10ms 等仍然有效的事实认定）保留于台账 §六 P1 小节。
+
+- [ ] 在 Stage 8 补充：这条路独有的整窗 `alpha<1` 离屏层（台账枚举表 #2）尚未触碰。原因：分区浏览不在毛玻璃场景集合内 ⇒ 图源置空 ⇒ 220ms 全窗淡出，同样构成「两层整窗离屏共存」。同样须在 B-2 修复后的新基线上重测才知是否仍是问题。
+
+- [ ] 在 Stage 8 补充：治理分区浏览页自身绘制成本（P2）。真机实测：blur 全关后媒体库→分区浏览仍 10.31ms（掉帧率 82%）、分区浏览→媒体库 11.79ms（82%）；把该页换成等尺寸纯色后降到 6.09ms/6% 与 7.51ms/20%，贴住 6.04ms 地板 ⇒ 残留 4–6ms 是该页自身绘制。头号嫌疑是卡片级 `CompositingStrategy.Offscreen`（共 9 处：`MediaPoster`、`ContinueWatchingCard`、`DetailsScreen`×4、`LibraryBrowserScreen`、`SearchRoute`、`FavoritesRoute`，用途均为「圆角以带抗锯齿 alpha 蒙版合成」，数量随窗口面积增长）。**下一步应先加单变量验证**（卡片圆角从 `Offscreen` 改为 `clip` 再测一轮）确认后再动。原因：同上，本轮只做调查不做优化。
+
+- [ ] 在 Stage 8 补充：决定是否重开缺陷 C（过渡启动前的单次长帧）。真机实测：真实内容下 24–68ms（4–11 帧一次性丢掉），纯色地板 2.3ms ⇒ 约九成是目标页首次组合/布局/首绘；在五个 blur 档位间无方向性趋势 ⇒ blur 优化对 C 无效。**媒体库↔详情路径的动画期本就贴地板（6.33 vs 6.04），该路径可感知停顿全部来自 C**，是这条路上唯一剩下的可感知缺陷。附带发现：目标页已换纯色时启动前长帧仍有 26.3ms ⇒ 该帧成本并非只来自目标页，来源页首次被光栅化进其动画图层也占一部分。原因：用户曾圈定「1–3 完成后才重开 C」，1–3 已完成，是否重开待用户决定。
+
+- [x] 在 Stage 8 补充：把「卡片级离屏合成仅缩放态」（ADR-0030 v1.13）推广到其余 6 处同形站点——详情页季集/演员/章节卡（`DetailsScreen.kt`）、`FavoritesRoute.kt`、`SearchRoute.kt`。**已于 2026-08-24 完成（ADR-0030 v1.14）**，全仓 9 处门控齐全。暂缓时的两个理由均已解除：静止态圆角已由用户真机目视确认无劣化（6 处与已落地三处是同一渲染形状/圆角/半径），且方向不可能为负。**排除**无 `imageScale` 的两处独立 `Offscreen`（`DetailsScreen.kt:661`、`LibraryScreen.kt:1531`）：那是 hero 底部渐变的 alpha 蒙版合成，功能必需。新增 6 处所在路径（媒体详情/收藏/搜索）未做前后测量，机制同源且方向确定；若需数字可各跑一轮。
+
+- [x] 在 Stage 8 补充：**目视确认**「卡片级离屏合成仅缩放态」后静止态圆角无可见劣化。**已于 2026-08-24 由用户真机确认正常**。收益：启动停顿 141.3 → 88.7ms（−37%）。
+
+- [ ] 在 Stage 8 补充：**删除临时性能实验装置**。清单：`shared/ui/foundation/.../experiment/BlurExperiment.kt`、`.../experiment/ContentExperiment.kt`、`.../experiment/CardRenderExperiment.kt`（调用点只剩 `AsyncMediaImage.kt` 两处：`imagesDisabled` 早返回与 `filterQuality` 覆盖——变量 `posterOffscreen` 已转正并从 9 处产品调用点摘除，见 ADR-0030 v1.13/v1.14）、`shared/app-shell/.../navigation/PageTransitionFrameProbe.kt`（含 `App.kt` 为其新增的 `mediaImageQuality` 的 `collectAsState`）、`app/desktop/build.gradle.kts` 里 7 条 `-P` 透传、`App.kt` 内的纯色占位分支（含「整面点击即返回」），并决定 `RecommendationBackdropBlurDp` / `PersonDetailsPhotoBlurDp` 两个提取常量是保留还是还原为调用点内联。原因：这些是缺陷 ④ / C2 单变量实验的临时装置（缺省全部不生效、生产行为不变）。用户 2026-08-24 明确「临时实验装置待完整解决后删」，而 C1 仍未开工、C2 剩余项仍可能重开，故暂留。
+
+- [ ] 在 Stage 8 补充：修掉两处 hero 底部渐变在 `drawWithContent` 内分配 `Brush`（`LibraryScreen.recommendationHeroBottomFadeModifier` / `DetailsScreen.detailsHeroBottomFadeModifier`）。原因：本轮审计发现，属逐帧分配，但未实测其帧内占比，不在缺陷 B/④ 的已证路径上，故未纳入本轮修复。
+
 ## Stage 9
 
 ## Stage 10
@@ -93,6 +125,35 @@
 - [ ] 在弹幕 D7 补充：实现 `DanmakuSpan.Emoji` 图片渲染（Coil3 异步加载 + `inlineContent` / `drawImage`）。原因：D6 已让 DanmakuHost 消费 `richContent` 并支持 Unicode emoji 文本直绘，但 `DanmakuSpan.Emoji` 的图片 id 当前无 URL 映射源——唯一 provider 弹弹play 不产生有意义的 emoji 图片 id；待接入含表情图片集的源（如 B 站）时再补 emoji id→图片 URL 映射与异步图片渲染。
 
 ## 待分配阶段
+
+- [x] 在 Stage 8 补充：**真机实测 ADR-0051（仓储读写离开主线程）对 C1/C2 的影响**。已于 2026-08-24 用同一次坐下的单变量 A/B 完成（临时开关 `StorageDispatcherExperiment`，两轮 `毛玻璃=开 媒体库取色=开 图片档位=Low` 一致）：**C1 mean 39.59 → 30.46（−23%）、median 39.44 → 28.57（−28%）、末 6 样本 −12ms；C2 不变（只比高峰簇 55.49 vs 57.58 = 噪声）；稳态 p50 无回归**。证据 `build/probe-run9a-mainthread.log` / `build/probe-run9b-io.log`，明细见 ADR-0051 Verification 与台账 §一之三 补记。
+- [ ] 在 Stage 8 补充：给 `PageTransitionFrameProbe` 注记加 **`库=` / `条目数=`** 两栏。原因：run9 的 C2 两轮都呈双峰（低峰是条目很少的库），导致两轮 C2 均值不可直接比较——这是「样本必须自带标注」同一教训的**第四次**（前三次：三个外观开关、hero 图源分支、图片档位）。C1 不受影响（单峰）。下次要动 C2 之前必须先补这两栏。
+- [x] 在 Stage 8 补充：**媒体库页 `load()` 的失败语义**（cache-first 提案 Phase 2 / 原 ③ 折入项）。**已于 2026-08-26 完成**：多库加载时成功分区继续展示，失败分区以显式错误进入 `LibraryUiState.Partial`；全部分区失败仍为整页 `Error`。Partial 也沿用手动刷新保留语义，不新增超时、重试或截断。
+- [x] 在 Stage 8 补充：**媒体详情页的加载态**。**已于 2026-08-25 完成（ADR-0053）**：选了候选 (b)。否决 (a) 的两条硬理由——App.kt 里 15 处调用点全是 `onMediaClick = { ref -> … }`，要改 8 个 feature 模块的公开回调签名；且摘要进 data class 就参与 `equals`/`hashCode`（本条当初记下的那个雷）。(b) 的「升格需动 ADR-0045 §3」这个担心**没有成立**：只加了读路径，reference-safe cleanup 一字未改，行被清掉时接口返回 `NotFound`、页面退回加载态。
+- [ ] 在 Stage 8 或后续补充：**搜索结果里的集应否也走 `Details(seriesRef, episodeRef)`**。现状：所有会出现集的入口都专门有 `onEpisodeClick` / `onWatchHistoryClick` 映射到剧集页（收藏页含 Episodes 页签 `FavoritesRoute.kt:395`、聚合收藏、聚合历史、媒体库继续观看、分区浏览继续观看），**唯独搜索没有类型分支**——`SearchRoute.kt:1878-1881` 的 `SearchResult.open` 直接 `onMediaClick(item.ref)`，聚合搜索同构。而搜索确实会返回集（`SearchRoute.kt:422` 专门为 `MediaType.Episode` 解析库归属）。原因：用户明确表示「按我的设计本身不存在 episode 类型详情页」，但代码里这条路可达且 `DetailsPlaybackTarget.kt:54` / `DetailsStateHolder.kt:631,695,709` 的 Episode 分支不是死代码 ⇒ 属导航一致性问题，不属 cache-first 范围，需单独定夺。
+- [ ] 在 Stage 8 或后续补充：**集型详情页 hero logo 的一次换图**（ADR-0053 已知未覆盖 2）。详情请求带 `ParentLogoImageTag`（`EmbyDatasource.kt:1363`）、九处列表请求都不带，故父级（剧集）logo 只在详情路径可得 ⇒ 摘要态 hero 显示标题文字、详情到达后换成 logo 图。**不动取色也不动毛玻璃**（那两个都取 backdrop）。原因：本轮按用户判断记为已知项；修它要给所有列表请求加字段（每个列表响应变大）且缓存行内容变化还需递增缓存键，代价与收益不成比例。
+- [x] 在 Stage 8 或后续补充：**收藏页 / 聚合收藏页 / 聚合历史页的进页面加载态**。**已于 2026-08-25 完成（ADR-0054）**：`favorites` 的**媒体路径**接进 `cachedLoad(maxAgeMs = 0)`（与 `watchHistory` 同口径），推翻 ADR-0037 §2 关于媒体收藏的不缓存决策；聚合历史页本来就有缓存（ADR-0052），缺的只是 `CachedContentRefreshed` 接线与 `CachePolicy` 通道。当初担心的「四个页签各自建键」不是障碍——键本就按 `mediaTypes` 派生，各页签天然是不同快照。**演员页签仍未覆盖**（见下方新条目）。
+- [x] 在 Stage 8 或后续补充：**演员收藏页签的进页面加载态**（ADR-0054 已知未覆盖 1）。**已于 2026-08-26 完成（ADR-0059）**：新建 `CachedPersonList`（按 cache_key 存整份 `List<PersonSearchItem>` blob）+ `CachedPersonDetail`（按 person_id 存整份 `PersonDetail`，含参演电影/剧集）。当初判断「要新建表 + 手写迁移 + 映射，代价与收益不成比例」**部分不成立**：本仓没有 `.sqm` 迁移文件，新表只需 `CREATE TABLE IF NOT EXISTS`（`CacheSchemaMaintenance`），没有旧行要迁移；映射照抄 ADR-0056/0057 的 blob 范式即可。当初「应与人物详情页缓存一并设计」这条判断**成立**，本轮正是一并做的。
+- [x] 在 Stage 8 或后续补充：**四份详情页 ADR 的真机验收**。**已于 2026-08-26 由用户确认完成**——用户说明：本分支每次提交的修改都做过真机验收，ADR-0055（跨服判同改手动）、ADR-0056（详情整份入缓存）、ADR-0057（选轨文件固有属性入缓存）、ADR-0058（选轨字段所有权）四项均已在真机走过。此前 ADR 正文里「未做（落地于无人值守时段）」「待用户人工测试」的措辞仅反映写 ADR 当时的状态，不代表最终未验。
+- [x] 在 Stage 8 或后续补充：**ADR-0054 三页（收藏 / 聚合收藏 / 聚合历史）的真机验收**。**已于 2026-08-26 由用户确认完成**，同上。
+- [x] ~~在 Stage 8 或后续补充：**搜索页 / 聚合搜索页的进页面加载态**（ADR-0054 已知未覆盖 3）~~ —— **决定不做（2026-08-26，用户决策）**：搜索页与聚合搜索页**不做缓存**。理由：`searchResults` 的查询身份含任意关键词，缓存命中率低，且用户对搜索结果的新鲜度预期强于列表页；为它单建一套关键词快照淘汰策略（当前 `deleteUnreferencedByScope` 只按引用清理，关键词快照会无限增长）代价与收益不成比例。⇒ 「进页面即显缓存」这条线**在搜索一线明确收口，不再列为欠账**。
+- [ ] 在 Stage 8 或后续补充：**对齐 `watchHistory` 与 `browse` 的 Emby Fields**（ADR-0054 已知未覆盖 4）。`toEmbyResumeQueryParameters`（`EmbyDatasource.kt:1530`）的 Fields 比 `toEmbyItemQueryParameters`（`:1455`）少 `CommunityRating` / `CriticRating` / `OfficialRating` / `ChildCount` / `RecursiveItemCount`；而 `CachedMediaItem` 的行按主键在所有快照间共享 ⇒ 一次继续观看刷新会把 browse 填好的这几项抹成 null。当前无假状态（这三项在继续观看卡上不显示，详情页摘要态缺了也只是少一行、随后被真详情补上），故不阻塞；修它要对齐 Fields（每个 resume 响应变大）并再递增一次缓存键。**同类风险普遍存在于所有写 `CachedMediaItem` 的端点**，根治方向是「写入侧只覆盖本次真的取到的字段」，那是独立决策。
+- [ ] 在 Stage 8 或后续补充：**收藏页失败语义**（ADR-0054 已知未覆盖 5）。单服务器收藏在核心收藏结果已取得、隐藏库上下文或条目归属解析失败时仍整标签 `Error`；需在不泄露隐藏库内容的前提下表达“已确认可见子集 + 局部错误”。聚合收藏页 / 聚合历史页已修复分区 Loading/Degraded 时保留既有 items，但仍需补齐外层异常在已有 Content 后的保留测试与脏重读语义。
+- [ ] 在 Stage 8 或后续补充：**详情页失败语义**。缓存摘要或完整详情已命中时回源失败会保留内容；但无缓存时，Emby 主体成功而 seasons/episodes 子请求失败仍会在 datasource 全有/全无契约下整页 `Error`。需要先在 datasource/repository 边界表达 partial detail，不能用空列表伪装“没有内容”。
+- [x] 在 Stage 8 或后续补充：**详情页选轨胶囊 / 媒体信息栏的进页面加载态**（ADR-0056 已知未覆盖 1）。**已于 2026-08-26 完成（ADR-0057）**：新表 `CachedPlaybackTracks` 只存 `MediaSources[].MediaStreams` 里的**文件固有属性**，`resolvePlayback()` 成功即写、`cachedPlaybackTracks()` 零网络读。ADR-0056 当时列的约束 ①「缓存键必须带 DeviceProfile 指纹」**被绕开而非满足**：既然 `delivery` / `SupportsDirectPlay` / `TranscodingReasons` 本就不是文件属性，直接**不存**它们即可，于是键里也不需要 profile 指纹。约束 ②「session 字段不入库」按原意落地——`uri` / `requiredHttpHeaders` / `PlaySessionId` / 字幕 `url` / `selectedTracks` 在**写入侧**就被丢掉，磁盘上从不存在。
+- [ ] 在 Stage 8 或后续补充：**把「清空选轨轴」收敛成一个具名函数**（ADR-0058 已知未覆盖 2）。`selectSeason` / `selectEpisode` 各自在 `copy(...)` 里手写清空那七个字段（`tracks` / `sources` / `cachedSources` / `selectedTracks` / `persistedTrackSelection` / `trackPreviewState` / `tracksError`），与 `projectContent` 的「不继承」分支表达同一件事。两处各写一遍必然渐渐走偏——本轮 ADR-0057 新增 `cachedSources` 时就差点漏掉这两个调用点。原因：纯重构，无行为变化，不阻塞当前修复。做的话应连同「把选轨字段从 `Content` 拆成独立 `StateFlow`」（ADR-0058 备选 2）一并评估，那个方案能让互相覆盖在结构上不可能。
+- [ ] 在 Stage 8 或后续补充：**电影 / 单集在摘要态也提前发起选轨**（ADR-0056 已知未覆盖，本轮仍未做）。详情缓存命中时播放目标首帧即定、选轨随之提前一个往返；但**详情缓存未命中、只有摘要**时仍等 `details()`。ADR-0053 「摘要没有集列表所以定不了播放目标」这条**只对剧集成立**——`commitCachedSummary` 明明已经知道电影 / 单集的目标就是它自己。原因：本轮范围是让缓存态有内容可画，「摘要态提前选轨」是另一条独立收益，需单独验证它不会在剧集路径上误触发。
+- [ ] 在 Stage 8 或后续补充：**补 ADR-0057 缺失的 holder 级与 UI 级测试**（ADR-0057 已知未覆盖 1）。本轮只有 store 级 `PlaybackTracksCacheStoreTest`（8 例）；「缓存命中 ⇒ 选轨胶囊首帧就有内容」（holder 级）与「缓存态三段可看不可点」（UI 级）没有测试，靠编译期类型与人工核对。ADR-0055 / ADR-0056 两项都有 holder 级测试，本项是明确缺口。
+- [ ] 在 Stage 8 或后续补充：**评估跨服判同的两条「刻意不做」项是否需要重启**（ADR-0055 已知未覆盖 1、2）。① 不提供「总是自动查找」设置项——把老行为放回来属无依据的可配置化，若后续有人要那是独立需求；② 不做「查过就记住、下次进同一部直接自动查」——需跨 holder 的持久意图存储 + 淘汰策略，收益仅限「反复进同一部详情页且每次都看这一栏」这条窄路径。另有一条前置条件已记在 ADR-0055 备选 1：**若将来引入了视口上报能力，懒加载方案值得重新评估**。
+- [ ] 在 Stage 8 或后续补充：**人物详情页的失败语义**（ADR-0059 已知未覆盖 2）。缓存命中后回源失败已保留内容（provenance 机制）；缓存未命中 + 网络失败时没有任何已取得的人物内容，进入整页 `Error` 仍是诚实语义。若未来要展示主体已取得但参演作品部分失败，需先拆分 `personDetails()` 的数据契约，不能把缺失作品伪装为空列表。
+- [x] 在 Stage 8 或后续补充：**ADR-0059（人物入缓存）的真机验收**。**已于 2026-08-26 由用户确认通过**：① 第二次进入同一人物详情页整页首帧可见（头像/姓名/简介/外链/参演电影 rail/参演剧集 rail），不闪转圈；② 收藏页与聚合收藏页「演员」页签第二次进入不转圈；③ 停在演员页签上时后台刷新完成后就地更新；④ 退出该服务器再重登，人物详情页回到「首次进入」表现（缓存已清）；⑤ 首次进入某个人物仍转圈，属预期。
+- [ ] 在 Stage 8 或后续补充：**收敛 `PersonSearchItem.name` 与 `ref.name` 的冗余**（ADR-0059 已知未覆盖 5）。两者在映射时填的是同一个 `displayName`（`EmbyMediaMapper.toPersonSearchItem` 两处），缓存 payload 里也都存了——因为 `PersonRef` 的构造要求 `name`。收敛它属 domain 层重构（`PersonRef` 的 `name` 究竟是身份还是展示字段），不阻塞当前功能。
+
+
+- [ ] 在 Stage 8 补充：评估「**条目仓库 + 客户端排序/截取**」以让首页 rail 与分区浏览页共用同一份整库快照。原因：`stage-8-page-entry-loading-state-investigation.md` §八之三 已证明两处 `browse` 的查询参数在产品语义上就该不同（首页每库最新 15 条 vs 整库全部），**缓存键无法对齐**，故「首次进入任何库分区必然 MISS + 真联网」这一事实用改键的办法解决不了。真正的根治是让整库快照成为唯一事实源、首页 rail 从它派生，但这推翻 ADR-0045 §1「canonical endpoint key 由 endpoint semantic version、scope 和 repository 接受的全部 query/filter/sort/pagination 参数组成」的现行快照模型，属独立大变更，须单独立项。**不要用「根页预取分区页那条查询」代替**——那等于为用户可能永不打开的页面拉整个媒体库，违反 AGENTS.md「禁止无依据的保护/预备逻辑」。
+- [ ] 在 Stage 8 补充：`AppNavigationState` 的 **400ms 释放竞态**。原因：`AppRoute` 是 data class、`entryHolders` 以值相等为键；pop 后 400ms 内再次 push 同一路由值时，`entryHolder`（`AppNavigationState.kt:127-130`）会返回那个正排队等 cancel 的旧 Holder，随后 `delay(400)` 到期把它的作用域取消 ⇒ 屏上的新条目持着已死作用域。`disposeEntry`（`:142-144`）没有「该键是否已被重新占用」的校验。同类问题已在 ADR-0049（`:110`）被另一种办法绕过。未实测复现。修它须一并更正既有失败测试 `AppNavigationStateTest.entryHolderScopeCancelledOnPopAndRecreatedFresh`（它编码的是 `db313377` 之前的旧契约）。
+- [x] 在 Stage 8 补充：`LibraryStateHolder` 缺 `loadGeneration` / `loadJob` 请求归属。**已于 2026-08-25 随 ADR-0052 同轮完成**：`LibraryStateHolder.kt:105-124` 已有 `loadJob` / `loadGeneration`，`startLoad` 自增代号并取消上一个 job，`load` 把代号透传到每个提交点（`:178` / `:197` / `:216` / `:229` / `:308-312` 的 `isCurrent()`）。本条原文「全文无 generation 或 job 取消（grep 零命中）」已过时。
+
 
 - [ ] 在待分配阶段补充：**在一台真正生成了 Emby 预览帧的服务器上验收进度条悬停缩略图**。
   当前已实测的 10 台服务器（4.8.0.0 / 4.8.0.62 / 4.9.3.0 / 4.9.5.0）`/Items/{Id}/ThumbnailSet`

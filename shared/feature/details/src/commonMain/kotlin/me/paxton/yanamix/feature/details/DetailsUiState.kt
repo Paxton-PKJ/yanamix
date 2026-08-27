@@ -18,6 +18,8 @@ import me.paxton.yanamix.domain.media.MediaDetail
 import me.paxton.yanamix.domain.media.SeasonSummary
 import me.paxton.yanamix.domain.playback.UserTrackSelection
 import me.paxton.yanamix.domain.playback.WatchStatus
+import me.paxton.yanamix.videoplayer.api.CachedPlaybackSource
+import me.paxton.yanamix.videoplayer.api.MediaSourceInfo
 import me.paxton.yanamix.videoplayer.api.PlayerMediaSource
 import me.paxton.yanamix.videoplayer.api.PlayerTracks
 
@@ -34,6 +36,18 @@ sealed interface DetailsUiState {
         val playbackButton: PlaybackButtonState = PlaybackButtonState(),
         val tracks: PlayerTracks? = null,
         val sources: List<PlayerMediaSource> = emptyList(),
+        /**
+         * 本地缓存还原的**只可展示**版本（ADR-0057）。仅在真协商（[sources]）尚未返回时非空，
+         * 让选轨胶囊与媒体信息栏首帧就有内容，而不是对着三段转圈等一个网络往返。
+         *
+         * **与 [sources] 分开两个字段，不合并**，两条硬理由：
+         * ① 类型不同且不可互换——[PlayerMediaSource] 带非空 `uri` 与本次协商出的 delivery，
+         *    缓存源两者都没有（见 [CachedPlaybackSource]）。合并就得给 uri 编一个空串。
+         * ② [sources] 是跨服务器质量评估的输入（`EvaluateCrossServerEpisodeCopiesUseCase`
+         *    要读 delivery 判直放/转码）。让缓存源混进去，会让评估拿缓存里根本不存在的
+         *    delivery 去比较，得出假结论。
+         */
+        val cachedSources: List<CachedPlaybackSource> = emptyList(),
         val selectedTracks: UserTrackSelection = UserTrackSelection(),
         /** Persisted user intent, kept separate from resolver-effective language/default selection. */
         val persistedTrackSelection: UserTrackSelection? = null,
@@ -64,8 +78,32 @@ sealed interface DetailsUiState {
          * 刷新完成（成功替换内容或失败保留旧内容）后回落为 false。
          */
         val isRefreshing: Boolean = false,
+        /**
+         * 本条内容的来源（ADR-0053）。[DetailProvenance.CachedSummary] = 首屏由本地缓存的条目摘要
+         * 画出，季 / 集 / 演职人员 / 章节 / 外部链接为空**只表示尚未可得**，UI 不得据此渲染「暂无 XX」；
+         * 服务器详情到达后原子替换为 [DetailProvenance.Server]。
+         */
+        val provenance: DetailProvenance = DetailProvenance.Server,
     ) : DetailsUiState {
         val seasons: List<SeasonSummary> get() = detail.seasons
+
+        /**
+         * 展示用的版本列表（ADR-0057）。真协商到达后用 [sources]（可播、带真 delivery）；
+         * 之前若有本地缓存的文件固有部分就用它，使选轨胶囊与媒体信息栏首帧就有内容。
+         *
+         * 类型是 [MediaSourceInfo] 而非 `PlayerMediaSource`：这两种来源共用同一套渲染，
+         * 而**只有** [sources] 能参与「选轨」与跨服评估——那两处要 uri / delivery，缓存里没有，
+         * 故它们仍直接读 [sources]，不经本属性。
+         */
+        val displaySources: List<MediaSourceInfo>
+            get() = if (sources.isNotEmpty()) sources else cachedSources
+
+        /**
+         * 选轨胶囊此刻能不能点。缓存态只能**看**不能**选**：一次选择会写
+         * `UserTrackSelection.preferredSourceId` 并影响真实播放，而缓存里的 source id 可能已经不在
+         * 服务器上（换过文件 / 转码档变了）。让它可点等于允许用户对陈旧数据下决定。
+         */
+        val trackSelectionEnabled: Boolean get() = sources.isNotEmpty()
 
         /**
          * 当前播放目标（[playbackTargetRef]，回退到详情主对象）是否已看：
@@ -148,6 +186,12 @@ data class PlaybackButtonState(
     val text: String = "播放",
     val progressFraction: Float? = null,
     val enabled: Boolean = false,
+    /**
+     * 播放目标仍在解析中（ADR-0053）。摘要态的剧集页只有条目自身、还没有集列表，无从得知续播哪一集。
+     * 此时按钮渲染进行中指示而**不渲染 [text]**——把它显示成「暂无可播放剧集」是一句假话，
+     * 而借用「播放」又会让用户点到一个还没有目标的按钮。
+     */
+    val resolving: Boolean = false,
 )
 
 enum class TrackPreviewState {
@@ -161,13 +205,26 @@ enum class TrackPreviewState {
  * 详情页「其他服务器上的同一部」卡片块状态（ADR-0042 聚合模式 surface 4）。
  *
  * - [Hidden]：聚合模式关闭，卡片块整体不渲染（唯一的隐藏入口）。
- * - [Loading]：聚合模式开启、匹配请求进行中。
+ * - [Idle]：聚合模式开启但本次访问尚未发起查找，渲染显式的查找按钮（ADR-0055）。
+ * - [Loading]：匹配请求进行中。
  * - [Ready]：服务器骨架已建立，分区各自继续 Loading / Success / Degraded；当前服务器分区始终成功命中。
  *   [singleServerFallback] 为 true 表示参与聚合的服务器不足 2 台，需展示回退提示。
  * - [Error]：匹配请求失败，暴露领域层原因，不伪造成功、不静默吞没。
  */
 sealed interface CrossServerMatchState {
     data object Hidden : CrossServerMatchState
+
+    /**
+     * 聚合模式开启、但本次页面访问还没有发起跨服查找（ADR-0055）。
+     *
+     * 这是**进详情页时的初始态**——本卡片区改为由用户点按钮显式触发，不再随 `load()` 自动扇出。
+     * 与 [Hidden] 的区别：[Hidden] 是「聚合模式关了，这栏不存在」，[Idle] 是「这栏在，只是还没查」，
+     * 故 UI 在 [Idle] 下渲染栏标题 + 查找按钮，而不是什么都不画。
+     *
+     * 不是「加载失败后的空态」：失败有 [Error]。一旦离开 [Idle] 就不会再回来（本次访问内），
+     * 手动重查经 [Loading] 重新开始。
+     */
+    data object Idle : CrossServerMatchState
 
     data object Loading : CrossServerMatchState
 

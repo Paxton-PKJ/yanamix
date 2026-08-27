@@ -20,8 +20,14 @@ INSERT OR REPLACE INTO CachedLibrary (
 deleteByCacheKey:
 DELETE FROM CachedLibrary WHERE cache_key = ? AND server_id = ? AND user_id = ?;
 
+deleteByCacheKeys:
+DELETE FROM CachedLibrary WHERE server_id = ? AND user_id = ? AND cache_key IN ?;
+
 deleteByServer:
 DELETE FROM CachedLibrary WHERE server_id = ?;
+
+deleteByUser:
+DELETE FROM CachedLibrary WHERE server_id = ? AND user_id = ?;
 
 deleteAll:
 DELETE FROM CachedLibrary;

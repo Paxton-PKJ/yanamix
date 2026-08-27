@@ -1,0 +1,43 @@
+CREATE TABLE CachedMediaUserState (
+    server_id TEXT NOT NULL,
+    user_id TEXT NOT NULL,
+    media_id TEXT NOT NULL,
+    watched_status TEXT,
+    playback_position_ms INTEGER,
+    playback_duration_ms INTEGER,
+    last_played_epoch_ms INTEGER,
+    -- NULL means this source has not established an authoritative favorite value yet.
+    is_favorite INTEGER,
+    cached_at_epoch_ms INTEGER NOT NULL,
+    PRIMARY KEY (server_id, user_id, media_id)
+);
+
+selectByMediaIds:
+SELECT * FROM CachedMediaUserState WHERE server_id = ? AND user_id = ? AND media_id IN ?;
+
+insertOrReplace:
+INSERT OR REPLACE INTO CachedMediaUserState (
+    server_id, user_id, media_id,
+    watched_status, playback_position_ms, playback_duration_ms, last_played_epoch_ms,
+    is_favorite, cached_at_epoch_ms
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?);
+
+deleteUnreferencedByScope:
+DELETE FROM CachedMediaUserState
+WHERE server_id = :serverId AND user_id = :userId
+AND media_id NOT IN (
+    SELECT media_id FROM CachedQueryResult
+    WHERE server_id = :serverId AND user_id = :userId
+);
+
+deleteByServer:
+DELETE FROM CachedMediaUserState WHERE server_id = ?;
+
+deleteByUser:
+DELETE FROM CachedMediaUserState WHERE server_id = ? AND user_id = ?;
+
+deleteAll:
+DELETE FROM CachedMediaUserState;
+
+countAll:
+SELECT COUNT(*) FROM CachedMediaUserState;

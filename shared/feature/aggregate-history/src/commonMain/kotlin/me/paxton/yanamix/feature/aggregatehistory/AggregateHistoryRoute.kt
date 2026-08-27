@@ -35,7 +35,10 @@ import me.paxton.yanamix.domain.aggregation.replacePartition
 import me.paxton.yanamix.domain.error.DomainError
 import me.paxton.yanamix.domain.error.DomainResult
 import me.paxton.yanamix.domain.id.MediaRef
+import me.paxton.yanamix.domain.id.ServerId
+import me.paxton.yanamix.domain.media.CachePolicy
 import me.paxton.yanamix.domain.media.MediaItem
+import me.paxton.yanamix.domain.repository.CachedContentKind
 import me.paxton.yanamix.domain.repository.DataChangeBus
 import me.paxton.yanamix.domain.repository.DataChangeEvent
 import me.paxton.yanamix.domain.settings.AppDisplayLanguage
@@ -60,6 +63,13 @@ import me.paxton.yanamix.ui.foundation.theme.spacingL
 import me.paxton.yanamix.ui.foundation.theme.spacingM
 import me.paxton.yanamix.ui.foundation.theme.spacingS
 import me.paxton.yanamix.ui.foundation.theme.spacingXS
+import kotlin.time.Duration.Companion.milliseconds
+
+// 进页面时缓存命中的加载态抑制（ADR-0054，沿用 LibraryBrowserScreen 的同名常量与同一数值）：
+// Holder `_state` 初值是 Loading 且扇出是协程，于是即便所有分区都命中本地缓存（SQLite，零网络），
+// 首帧仍会渲染一次转圈。150ms 内完成的加载不该闪指示器。
+// **只延迟视觉指示器**：数据加载、错误语义完全不变，慢加载照常显示转圈。
+private val PageEntryLoadingIndicatorDelay = 150.milliseconds
 
 /**
  * 聚合历史页 Route（ADR-0042 §6）：第 6 个顶层目的地，仅展示各「参与聚合」服务器的「继续观看」内容，
@@ -90,11 +100,15 @@ fun AggregateHistoryRoute(
  *   显式暴露、非静默降级）；≥2 → 正常聚合。
  * - 订阅 [DataChangeBus]：任一参与服务器的已看 / 播放进度变更都会改变继续观看列表，命中即标脏，
  *   下次可见（[onVisible]）时重读。收藏变更不影响继续观看，不标脏。
+ * - 继续观看自 ADR-0052 起是「缓存 + 永远重新校验」端点，故本页首屏即可由本地快照画出；
+ *   后台刷新落库后经 `CachedContentRefreshed(serverId, WatchHistory)` 静默重读该服务器分区
+ *   （ADR-0054，零网络、不进 Loading）。
  */
 class AggregateHistoryStateHolder(
     private val aggregateContentUseCase: AggregateContentUseCase,
     private val scope: CoroutineScope,
     private val dataChangeBus: DataChangeBus,
+    private val currentUserIdForServer: (me.paxton.yanamix.domain.id.ServerId) -> me.paxton.yanamix.domain.id.UserId? = { null },
 ) {
     private val _state = MutableStateFlow<AggregateHistoryUiState>(AggregateHistoryUiState.Loading)
     val state: StateFlow<AggregateHistoryUiState> = _state.asStateFlow()
@@ -105,6 +119,10 @@ class AggregateHistoryStateHolder(
     private val partitionRetryJobs = mutableMapOf<String, Job>()
     private var partitionRetrySequence = 0L
     private val partitionRetryTokens = mutableMapOf<String, Long>()
+
+    // 后台缓存刷新落库后的静默重读（ADR-0054）：每台服务器一个在途 job。
+    // 「已在重读中就不再启动」是自然收敛，不是节流阈值、也不设次数上限（ADR-0041 Amendment §4）。
+    private val cacheReloadJobs = mutableMapOf<String, Job>()
 
     init {
         startLoad()
@@ -119,18 +137,22 @@ class AggregateHistoryStateHolder(
      * ADR-0041 §5 / ADR-0043：手动刷新（触控下拉 / 桌面 F5 / TV 菜单键）。无条件向各聚合服务器扇出重读继续观看，
      * 绕过脏标记。已在 Content 态时保留旧分区、只置 `isRefreshing` 叠加态（不闪整页 Loading）；重读失败保留旧数据、
      * 仅清 `isRefreshing`（不以 Error 覆盖整页，ADR-0041 §4.5）。语义独立于 [retry] 与 [onVisible]。
+     *
+     * **必须走 `ForceRefresh`**（ADR-0054）：继续观看自 ADR-0052 起是缓存端点，`Default` 会立刻回填
+     * 同一份本地快照 ⇒ 用户点了刷新却看不出任何变化，等于拿缓存冒充一次刷新成功。
      */
     fun forceRefresh() {
         val current = _state.value
         if (current is AggregateHistoryUiState.Content) {
             if (current.isRefreshing) return
             _state.value = current.copy(isRefreshing = true)
-            startLoad(preserveContent = current)
+            startLoad(cachePolicy = CachePolicy.ForceRefresh, preserveContent = current)
         } else {
-            startLoad()
+            startLoad(cachePolicy = CachePolicy.ForceRefresh)
         }
     }
 
+    /** 单分区刷新 / 重试：与页级手动刷新同理走 `ForceRefresh`，否则这个按钮什么都刷不到（ADR-0054）。 */
     fun retryPartition(server: ServerProfile) {
         val current = _state.value as? AggregateHistoryUiState.Content ?: return
         val generation = loadGeneration
@@ -147,7 +169,7 @@ class AggregateHistoryStateHolder(
                 initialFailureCount = 0,
                 isRetryableFailure = { it.hasRetryableContentFailure() },
             ) {
-                aggregateContentUseCase.continueWatchingPartition(server)
+                aggregateContentUseCase.continueWatchingPartition(server, CachePolicy.ForceRefresh)
             }
             if (isCurrentPartitionRetry(key, retryToken)) {
                 replacePartitionIfCurrent(generation, result)
@@ -158,11 +180,17 @@ class AggregateHistoryStateHolder(
         job.start()
     }
 
-    /** 可见性边界回调（ADR-0041）：从其它页面返回时由 Route 层调用，仅在被标脏时静默重读。 */
+    /**
+     * 可见性边界回调（ADR-0041）：从其它页面返回时由 Route 层调用，仅在被标脏时重读。
+     *
+     * **走 `ForceRefresh`**：脏位的前提是「已知别处改过已看 / 进度」，要的就是服务器真值；
+     * 若拿缓存就清脏，「只有成功取得真值才清脏」这条契约就破了（与
+     * `LibraryStateHolder.reloadWatchHistory` 同一理由，ADR-0054）。
+     */
     fun onVisible() {
         if (!dirty) return
         dirty = false
-        startLoad()
+        startLoad(cachePolicy = CachePolicy.ForceRefresh)
     }
 
     private fun observeDataChanges() {
@@ -176,18 +204,56 @@ class AggregateHistoryStateHolder(
                     is DataChangeEvent.LibraryCategoryPreferenceChanged,
                     -> dirty = true
                     is DataChangeEvent.FavoriteChanged -> Unit
+                    // 观看历史自 ADR-0052 起是缓存端点（TTL=0，每次读后都会来一次本事件）。
+                    // 收到即以 CacheOnly 静默重读该服务器分区，让「刷新完成后更新页面」这后半句
+                    // 对本页也成立（ADR-0054；此前这里是 Unit，注释还写着「实时端点」，已过时）。
+                    is DataChangeEvent.CachedContentRefreshed ->
+                        if (
+                            event.kind == CachedContentKind.WatchHistory &&
+                                (event.userId == null || event.userId == currentUserIdForServer(event.serverId))
+                        ) {
+                            reloadPartitionFromCacheSilently(event.serverId)
+                        }
                 }
             }
         }
     }
 
-    private fun startLoad(preserveContent: AggregateHistoryUiState.Content? = null) {
+    /**
+     * 后台 SWR 刷新落库后的静默重读（ADR-0054 / ADR-0041 Amendment）：以 [CachePolicy.CacheOnly]
+     * 重读**该服务器那一个分区**（零网络），只换内容。
+     *
+     * - **不进 Loading、不置 isRefreshing**：这不是用户发起的操作。
+     * - 读不到缓存（`CacheOnly` 未命中）或失败 ⇒ 分区带 `Degraded` 回来，此时**不提交**、保留旧内容，
+     *   不把一次静默重读的失败暴露成分区错误（沿用 ADR-0041 §4.5）。
+     * - 只在 Content 态生效；Loading/Error/Empty 由既有 [startLoad] 负责。
+     */
+    private fun reloadPartitionFromCacheSilently(serverId: ServerId) {
+        if (_state.value !is AggregateHistoryUiState.Content) return
+        val key = serverId.value
+        if (cacheReloadJobs[key]?.isActive == true) return
+        // 本路径不是新意图、不自增代号，只记下启动时的代号：若期间 forceRefresh/retry 接管，
+        // 它拿的是网络新值，本次静默重读的结果就是旧的，不得覆盖（request-ownership.md §3）。
+        val generation = loadGeneration
+        cacheReloadJobs[key] = scope.launch {
+            val server = (_state.value as? AggregateHistoryUiState.Content)
+                ?.partitions?.firstOrNull { it.server.id == serverId }?.server ?: return@launch
+            val partition = aggregateContentUseCase.continueWatchingPartition(server, CachePolicy.CacheOnly)
+            if (partition.status is PartitionStatus.Degraded) return@launch
+            replacePartitionIfCurrent(generation, partition)
+        }
+    }
+
+    private fun startLoad(
+        cachePolicy: CachePolicy = CachePolicy.Default,
+        preserveContent: AggregateHistoryUiState.Content? = null,
+    ) {
         val generation = invalidateActiveRequests()
         if (preserveContent == null) {
             _state.value = AggregateHistoryUiState.Loading
         }
         loadJob = scope.launch {
-            aggregateContentUseCase.continueWatching().collect { result ->
+            aggregateContentUseCase.continueWatching(cachePolicy).collect { result ->
                 if (generation != loadGeneration) return@collect
                 when (result) {
                     is DomainResult.Failure -> {
@@ -233,7 +299,8 @@ class AggregateHistoryStateHolder(
                 initialFailureCount = 1,
                 isRetryableFailure = { it.hasRetryableContentFailure() },
             ) {
-                aggregateContentUseCase.continueWatchingPartition(server)
+                // 自动重试同样走 ForceRefresh：本分区刚失败过，要的是服务器真值而不是本地快照（ADR-0054）。
+                aggregateContentUseCase.continueWatchingPartition(server, CachePolicy.ForceRefresh)
             }
             if (isCurrentPartitionRetry(key, retryToken)) {
                 replacePartitionIfCurrent(generation, result)
@@ -250,7 +317,15 @@ class AggregateHistoryStateHolder(
     ) {
         if (generation != loadGeneration) return
         val current = _state.value as? AggregateHistoryUiState.Content ?: return
-        val snapshot = ServerPartitioned(current.partitions).replacePartition(partition)
+        val previous = current.partitions.firstOrNull { it.server.id == partition.server.id }
+        val retained = if (previous != null && partition.items.isEmpty() &&
+            (partition.status is PartitionStatus.Loading || partition.status is PartitionStatus.Degraded)
+        ) {
+            partition.copy(items = previous.items)
+        } else {
+            partition
+        }
+        val snapshot = ServerPartitioned(current.partitions).replacePartition(retained)
         _state.value = snapshot.toContentState()
     }
 
@@ -261,6 +336,9 @@ class AggregateHistoryStateHolder(
         partitionRetryJobs.values.forEach(Job::cancel)
         partitionRetryJobs.clear()
         partitionRetryTokens.clear()
+        // 静默重读也一并作废：新意图会带回更新的内容，旧代号的静默结果不得再提交（ADR-0054）。
+        cacheReloadJobs.values.forEach(Job::cancel)
+        cacheReloadJobs.clear()
         return loadGeneration
     }
 
@@ -347,7 +425,10 @@ internal fun AggregateHistoryScreen(
             )
         }
         when (state) {
-            AggregateHistoryUiState.Loading -> LoadingState(message = strings.loading)
+            AggregateHistoryUiState.Loading -> LoadingState(
+                message = strings.loading,
+                visibilityDelay = PageEntryLoadingIndicatorDelay,
+            )
             is AggregateHistoryUiState.Error -> ErrorState(message = state.message, onRetry = onRetry)
             AggregateHistoryUiState.Empty -> EmptyNotice(message = strings.noParticipatingServers)
             is AggregateHistoryUiState.Content -> YanamixRefreshablePage(

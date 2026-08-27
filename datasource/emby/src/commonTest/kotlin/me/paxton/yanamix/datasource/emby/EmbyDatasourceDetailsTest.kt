@@ -15,8 +15,13 @@ import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
+import kotlin.time.Duration.Companion.seconds
 import kotlin.time.Instant
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import me.paxton.yanamix.datasource.api.DatasourceAuthSession
 import me.paxton.yanamix.datasource.api.DatasourceAuthState
 import me.paxton.yanamix.datasource.api.DatasourceError
@@ -182,6 +187,68 @@ class EmbyDatasourceDetailsTest {
     }
 
     @Test
+    fun seriesSeasonsAndEpisodesAreRequestedConcurrently() = runTest {
+        // ADR-0056：季与集只依赖 mediaId + userId，互不依赖，故必须并发取——剧集详情此前要等
+        // 3 个串行往返（本体 → 季 → 集）。
+        //
+        // 装置本身就是断言：两个 handler 各自「先报到、再等对方报到」。
+        // - 并发 ⇒ 两个请求同时在途，两边都能等到对方，正常返回。
+        // - 串行 ⇒ 先发的那个永远等不到后一个（它还没被发出），withTimeout 到点即失败。
+        // 这样「退回串行」不是通过计时间快慢来判定，而是直接把它变成一个挂死，不存在临界值。
+        val seasonsEntered = CompletableDeferred<Unit>()
+        val episodesEntered = CompletableDeferred<Unit>()
+        val datasource = datasourceWithSuspendingHandler { url ->
+            when {
+                url.contains("/Users/user-1/Items?") && url.contains("Ids=series-1") -> detailSeriesResponse
+                url.contains("/Shows/series-1/Seasons") -> {
+                    seasonsEntered.complete(Unit)
+                    episodesEntered.await()
+                    seasonsResponse
+                }
+                url.contains("/Shows/series-1/Episodes") -> {
+                    episodesEntered.complete(Unit)
+                    seasonsEntered.await()
+                    episodesResponse
+                }
+                else -> error("Unexpected URL: $url")
+            }
+        }
+
+        // 必须走**真实**时间：runTest 的 withTimeout 用虚拟时钟，而 ktor MockEngine 的响应跑在别的
+        // 调度器上，测试调度器一空闲就把虚拟时间推到超时点 ⇒ 并发实现也会被判超时（本例第一版即如此）。
+        // Dispatchers.Default 同时提供真实并行，使「两个请求真的同时在途」成立。
+        val result = withContext(Dispatchers.Default) {
+            withTimeout(10.seconds) {
+                datasource.details(session(), MediaRef(serverId, MediaId("series-1")))
+            }
+        }
+
+        val detail = assertIs<DatasourceResult.Success<me.paxton.yanamix.domain.media.MediaDetail>>(result).value
+        // 并发不得改变结果：季 / 集 与串行版本逐字段一致（含由集回填的 episodeCount）。
+        assertEquals(2, detail.seasons.size)
+        assertEquals(3, detail.episodes.size)
+        assertEquals(2, detail.seasons[0].episodeCount)
+    }
+
+    @Test
+    fun movieDetailsDoesNotRequestSeasonsOrEpisodes() = runTest {
+        // 并发改造后仍必须先等本体返回：`isSeries` 只有它能回答。
+        // 若为了「更早并发」在不知类型时就发那两个请求，电影会白发两次——本例把这一点钉住。
+        val requestedUrls = mutableListOf<String>()
+        val datasource = datasourceWith { url ->
+            requestedUrls += url
+            detailMovieResponse
+        }
+
+        assertIs<DatasourceResult.Success<me.paxton.yanamix.domain.media.MediaDetail>>(
+            datasource.details(session(), MediaRef(serverId, MediaId("movie-1"))),
+        )
+
+        assertEquals(1, requestedUrls.size, "电影只该有一个请求，实际: $requestedUrls")
+        assertFalse(requestedUrls.any { it.contains("/Seasons") || it.contains("/Episodes") })
+    }
+
+    @Test
     fun detailsWithoutTokenReturnsInvalidSession() = runTest {
         val datasource = datasourceWith { detailMovieResponse }
 
@@ -190,6 +257,34 @@ class EmbyDatasourceDetailsTest {
         val failure = assertIs<DatasourceResult.Failure>(result)
         assertIs<DatasourceError.InvalidSession>(failure.error)
     }
+
+    /**
+     * 同 [datasourceWith]，但 handler 可挂起（ADR-0056 的并发用例需要它在响应里等对方报到）。
+     * MockEngine 的 addHandler 本就是 suspend lambda，此处只是把这一能力暴露给调用方。
+     */
+    private fun datasourceWithSuspendingHandler(
+        responseForUrl: suspend (String) -> String,
+    ): EmbyDatasource = EmbyDatasource(
+        clientProfile = profile,
+        clientFactory = { baseUrl, clientProfile, _ ->
+            EmbyHttpClient(
+                rawBaseUrl = baseUrl,
+                clientProfile = clientProfile,
+                ktorClient = HttpClient(MockEngine) {
+                    install(ContentNegotiation) { json(embyJson) }
+                    engine {
+                        addHandler { request ->
+                            respond(
+                                content = responseForUrl(request.url.toString()),
+                                status = HttpStatusCode.OK,
+                                headers = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString()),
+                            )
+                        }
+                    }
+                },
+            )
+        },
+    )
 
     private fun datasourceWith(responseForUrl: (String) -> String): EmbyDatasource = EmbyDatasource(
         clientProfile = profile,

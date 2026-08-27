@@ -112,6 +112,7 @@ fun DetailsRoute(
         onPersonClick = onPersonClick,
         onCrossServerMatchClick = onCrossServerMatchClick,
         onCrossServerPartitionRetry = { holder.retryCrossServerPartition(it) },
+        onFindSameMediaAcrossServers = { holder.findSameMediaAcrossServers() },
         onSelectSeason = { holder.selectSeason(it) },
         onSelectEpisode = { holder.selectEpisode(it) },
         onSelectAudioTrack = { holder.selectAudioTrack(it) },

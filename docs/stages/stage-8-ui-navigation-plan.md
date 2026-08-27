@@ -16,6 +16,32 @@ Stage 8 当前有效计划是：在 `docs/architecture/01-navigation-map.md` 已
 <!-- v1.234: 顶层 tab fade 与全色板动画错峰（中变更，见 ADR-0031 v1.12 / ADR-0033 v1.6）：旧“顶层过渡期立即使用目标页 seed 启动主题动画”规则已废弃 / Superseded。合并 dev 时因 v1.228-v1.233 已占用而顺延编号，不改变功能语义。 -->
 顶层标签切换当前由 app-shell 显式持有的同一个 `Transition<NavTab?>` 同时驱动 300ms `AnimatedContent` fade 与场景主题目标门控：transition running 时保持切换开始前已提交主题目标，不让 480ms 全 `ColorScheme` 逐帧动画同时作用于来源页/目标页两棵 live 页面树；只有 transition 真正 idle、来源页退出后，才把当时最新的 scene target 提交给现有 `animateColorSchemeAsState`。运行期中间目标不排队、不补播。该门控仅作用于平级顶层 tab fade；同一 tab 内媒体库推荐图/详情封面 seed 变化、NavDisplay 栈内 push/pop、sceneSeed 加载态与取色失败保留规则均不变。保留 300ms/480ms 视觉节奏、毛玻璃、动态主题和全部设置，不使用 delay、超时、轮询或静默回退。
 
+<!-- v1.247: 缓存并发、媒体聚合根与生命周期全面优化大变更，见 change proposal 与 ADR-0060；第一子任务并发协调已完成。 -->
+Stage 8 缓存优化按三个有序子任务执行：① MISS/SWR/ForceRefresh 统一按 `serverId + userId + kind + cacheKey` 协调，单次 SessionSnapshot 贯穿请求与写入，generation/session guard 决定唯一提交权；② 将共享 `CachedMediaItem` 的整行覆盖重构为媒体聚合根、媒体子资源和独立用户状态；③ 治理 endpoint family/version、user/server/global 生命周期、刷新事件隔离和结构化可观测性。前三项的代码实现、自动化测试与 Windows 构建门均已完成；`MutableSharedFlow(DROP_OLDEST)` 的精确 dropped-count 受现有 API 限制，已明确不伪造，若未来需要需另立可观测队列设计。页面性能真实基线不属于本缓存优化实施范围。详见 `docs/stages/changes/stage-8-cache-entity-concurrency-redesign.md`。
+
+<!-- v1.248: 媒体聚合根首个切片校准：撤回未经验证的来源 rank，保留稀疏响应非破坏性合并；完整来源 ownership 另行设计。 -->
+
+<!-- v1.249: 缓存生命周期首个切片：新增 user-scope 清理与刷新事件 user identity；endpoint family/version 退休与观测仍在后续子任务。 -->
+
+<!-- v1.250: 媒体用户状态拆分：新增 CachedMediaUserState，资料与用户状态分离；完整媒体子资源 ownership 仍在后续。 -->
+
+<!-- v1.251: CachedGenre 绑定精确 cache_key，纳入版本退休，修复旧题材快照绕过 metadata 的问题。 -->
+
+<!-- v1.252: 缓存协调结构化观测：记录 identity 摘要、intent、generation、producer/join/supersede 与提交拒绝；不伪造 SharedFlow overflow 计数。 -->
+<!-- v1.253: 独立用户状态收藏未知态：非权威资料来源不再把默认 false 固化为用户真值；兼容迁移旧 NOT NULL 表。 -->
+<!-- v1.254: 普通媒体资料字段空值非破坏性合并：Latest/Browse/Favorites 交错写入不清空已有 canonical 值；非空新值仍可更新。 -->
+<!-- v1.255: 图片实体 ownership 第一阶段：CachedMediaImage 以 owner_kind + owner_id 隔离 Media/Library/Genre 命名空间；旧裸 ID 表定向失效。 -->
+<!-- v1.256: 图片 query contribution ownership：按 source_key 保存完整集合，query 读取精确贡献，来源级替换/退休不删除其他快照。 -->
+<!-- v1.257: WatchHistory 稀疏响应不建立/删除图片 contribution，仅更新观看态并保留既有图片集合。 -->
+<!-- v1.258: 单服务器缓存刷新事件按 Server→User 身份快照精确过滤；旧 null 事件保持兼容，聚合 user map 另行推进。 -->
+<!-- v1.259: 聚合收藏/历史接入每服务器 UserId 快照，非空用户事件精确过滤；旧 null 事件保持兼容。 -->
+<!-- v1.260: 播放轨道文件 ownership 与并发提交：mediaSourceId 作为 source_key，完整 source set 原子替换；同媒体 PlaybackInfo single-flight + session guard；旧三元表定向失效。见 ADR-0057 v1.1 / ADR-0061。 -->
+<!-- v1.261: 播放轨道同 source_key 变体归并显式优先 direct，并校验 schema 全部生成列；见 ADR-0057 v1.2。 -->
+<!-- v1.262: CachedMediaItem.type 与所有 CachedMediaImage.kind 损坏时完整快照 Corrupt，禁止默认 Unknown/Primary 或返回部分图片。见 ADR-0061。 -->
+<!-- v1.263: 普通媒体资料按 source_key 保存 contribution，canonical root 逐字段投影；来源退休可回退，旧共享根定向失效，跨端点 INSERT OR REPLACE 移除。见 ADR-0061。 -->
+<!-- v1.264: 缓存生命周期与观测收口：browse family 退休、commit GC、family_key 迁移测试；retirement/reference GC/session rejection 结构化日志。SharedFlow 精确 dropped-count 不伪造。 -->
+<!-- v1.265: 修复 WatchHistory 图片缓存往返与横版图片选型：非空 WatchHistory 图片按条目保存自身 source contribution，空响应保留既有贡献；Movie 优先 Backdrop/Thumbnail，Episode 保持本集 Primary 优先，避免电影海报误裁切或剧集误用整部背景。见 ADR-0061 修订记录。 -->
+
 <!-- v1.145: 侧边栏排序态交互增量修订：页面/侧边栏空白单击退出、服务器单击退出并切换、共享抖动相位、拖拽仅放大无阴影、首个/最后一个钉选服务器直接淡入淡出；v1.144 中“普通页面区域单击不退出”的表述已废弃 / Superseded。 -->
 <!-- v1.144: 侧边栏服务器策略改为显式钉选与手动排序；v1.142/v1.143 的运行时频率算法、仅已登录过滤和前 6 截断已废弃 / Superseded，见 ADR-0044 v2.0。 -->
 <!-- v1.223: List/Grid 同卡片共享边界变形（小变更）：v1.222 的整页 fade-through 已废弃 / Superseded；按稳定 server id 插值卡片位置与尺寸，页面容器不做整体透明度切换。 -->
@@ -802,6 +828,32 @@ $env:PATH = "${env:JAVA_HOME}\bin;$env:PATH"
 
 | Date | Version |
 |---|---|
+| 2026-08-27 | v1.265 |
+| 2026-08-27 | v1.264 |
+| 2026-08-27 | v1.263 |
+| 2026-08-27 | v1.262 |
+| 2026-08-27 | v1.261 |
+| 2026-08-27 | v1.260 |
+| 2026-08-27 | v1.252 |
+| 2026-08-27 | v1.253 |
+| 2026-08-27 | v1.254 |
+| 2026-08-27 | v1.255 |
+| 2026-08-27 | v1.256 |
+| 2026-08-27 | v1.257 |
+| 2026-08-27 | v1.258 |
+| 2026-08-27 | v1.259 |
+| 2026-08-27 | v1.251 |
+| 2026-08-27 | v1.250 |
+| 2026-08-27 | v1.249 |
+| 2026-08-27 | v1.248 |
+| 2026-08-27 | v1.247 |
+| 2026-08-26 | v1.246 |
+| 2026-08-26 | v1.245 |
+| 2026-08-26 | v1.244 |
+| 2026-08-26 | v1.243 |
+| 2026-08-25 | v1.242 |
+| 2026-08-25 | v1.241 |
+| 2026-08-25 | v1.240 |
 | 2026-08-21 | v1.239 |
 | 2026-08-21 | v1.238 |
 | 2026-08-21 | v1.237 |

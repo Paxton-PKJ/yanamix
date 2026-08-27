@@ -2,6 +2,7 @@ CREATE TABLE CacheMetadata (
     cache_key TEXT NOT NULL,
     server_id TEXT NOT NULL,
     user_id TEXT NOT NULL,
+    family_key TEXT,
     last_refresh_epoch_ms INTEGER NOT NULL,
     PRIMARY KEY (cache_key, server_id, user_id)
 );
@@ -10,11 +11,22 @@ selectByKey:
 SELECT * FROM CacheMetadata WHERE cache_key = ? AND server_id = ? AND user_id = ?;
 
 upsert:
-INSERT OR REPLACE INTO CacheMetadata (cache_key, server_id, user_id, last_refresh_epoch_ms)
-VALUES (?, ?, ?, ?);
+INSERT OR REPLACE INTO CacheMetadata (cache_key, server_id, user_id, family_key, last_refresh_epoch_ms)
+VALUES (?, ?, ?, ?, ?);
+
+selectRetiredKeysByFamily:
+SELECT cache_key FROM CacheMetadata
+WHERE server_id = ? AND user_id = ? AND family_key = ? AND cache_key != ?;
+
+deleteRetiredByFamily:
+DELETE FROM CacheMetadata
+WHERE server_id = ? AND user_id = ? AND family_key = ? AND cache_key != ?;
 
 deleteByServer:
 DELETE FROM CacheMetadata WHERE server_id = ?;
+
+deleteByUser:
+DELETE FROM CacheMetadata WHERE server_id = ? AND user_id = ?;
 
 deleteAll:
 DELETE FROM CacheMetadata;

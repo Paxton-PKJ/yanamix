@@ -8,6 +8,7 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceUntilIdle
@@ -23,6 +24,7 @@ import me.paxton.yanamix.domain.media.MediaDetail
 import me.paxton.yanamix.domain.media.MediaItem
 import me.paxton.yanamix.domain.media.PersonDetail
 import me.paxton.yanamix.domain.media.SearchQuery
+import me.paxton.yanamix.domain.repository.CachedMediaSummarySource
 import me.paxton.yanamix.domain.repository.MediaRepository
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -159,6 +161,138 @@ class PersonDetailsStateHolderTest {
         scope.advanceUntilIdle()
 
         assertIs<PersonDetailsUiState.Content>(holder.state.value)
+    }
+
+    // region ADR-0059 人物详情 cache-first
+
+    @Test
+    fun cachedDetailIsPaintedOnTheFirstFrameSoThePageNeverShowsLoading() = runTest {
+        // ADR-0059 §6 的核心断言：缓存命中时首屏**直接是内容**，绝不经过 Loading。
+        // 这条正是 ADR-0057 缺失的那类 holder 级测试（该 ADR「已知未覆盖」1），本轮不重复那个缺口。
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val scope = TestScope(dispatcher)
+        val cached = PersonDetail(ref = ref, name = "Bryan Cranston", overview = "cached bio")
+        val server = PersonDetail(ref = ref, name = "Bryan Cranston", overview = "server bio")
+        val repo = MutablePersonRepository(server)
+        // 门闩挡住回源，暴露「缓存已画、服务器还没到」这个中间态——否则两次提交会在同一次
+        // advanceUntilIdle 里塌成一个，测不到首帧到底是什么。
+        repo.gate = CompletableDeferred()
+        val states = mutableListOf<PersonDetailsUiState>()
+
+        val holder = PersonDetailsStateHolder(repo, ref, scope, FakeCachedPersonSource(cached))
+        val collectJob = scope.launch { holder.state.collect { states += it } }
+        scope.advanceUntilIdle()
+
+        val first = assertIs<PersonDetailsUiState.Content>(holder.state.value)
+        assertEquals("cached bio", first.detail.overview, "首屏必须来自缓存")
+        assertEquals(PersonProvenance.CachedDetail, first.provenance)
+
+        repo.gate?.complete(Unit)
+        scope.advanceUntilIdle()
+
+        val second = assertIs<PersonDetailsUiState.Content>(holder.state.value)
+        assertEquals("server bio", second.detail.overview, "回源到达后必须原子替换")
+        assertEquals(PersonProvenance.Server, second.provenance)
+        assertTrue(
+            states.none { it is PersonDetailsUiState.Loading },
+            "缓存命中的整条路径上不得出现 Loading——出现即意味着用户仍会看到转圈",
+        )
+        collectJob.cancel()
+    }
+
+    @Test
+    fun cacheMissStillGoesThroughLoadingBecauseThereIsGenuinelyNothingToShow() = runTest {
+        // 未命中不伪造内容：本地确实没有，照旧走加载态（cache-first 这条线一贯如此）。
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val scope = TestScope(dispatcher)
+        val repo = MutablePersonRepository(PersonDetail(ref = ref, name = "Bryan Cranston"))
+        repo.gate = CompletableDeferred()
+
+        val holder = PersonDetailsStateHolder(repo, ref, scope, FakeCachedPersonSource(null))
+        scope.advanceUntilIdle()
+
+        assertIs<PersonDetailsUiState.Loading>(holder.state.value)
+        repo.gate?.complete(Unit)
+        scope.advanceUntilIdle()
+        assertIs<PersonDetailsUiState.Content>(holder.state.value)
+    }
+
+    @Test
+    fun networkFailureKeepsTheCachedContentInsteadOfBlankingThePage() = runTest {
+        // ADR-0059 §6：provenance 的唯一用途。缓存已经画出内容后回源失败，把它换成整页红字是错的
+        // ——用户看着有内容却被清空。首次进入（无缓存）失败仍进 Error，见下一例。
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val scope = TestScope(dispatcher)
+        val cached = PersonDetail(ref = ref, name = "Bryan Cranston", overview = "cached bio")
+        val repo = MutablePersonRepository(cached, failFirstLoad = true)
+
+        val holder = PersonDetailsStateHolder(repo, ref, scope, FakeCachedPersonSource(cached))
+        scope.advanceUntilIdle()
+
+        val content = assertIs<PersonDetailsUiState.Content>(holder.state.value)
+        assertEquals("cached bio", content.detail.overview)
+        assertFalse(content.isRefreshing)
+    }
+
+    @Test
+    fun cacheMissAndNetworkFailureStillProducesErrorBecauseNothingCanBeShown() = runTest {
+        // 与上一例配对：没有缓存可保留时必须暴露真实错误，不得伪造成功或空内容（AGENTS.md 错误处理原则）。
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val scope = TestScope(dispatcher)
+        val repo = MutablePersonRepository(PersonDetail(ref = ref, name = "Bryan Cranston"), failFirstLoad = true)
+
+        val holder = PersonDetailsStateHolder(repo, ref, scope, FakeCachedPersonSource(null))
+        scope.advanceUntilIdle()
+
+        assertIs<PersonDetailsUiState.Error>(holder.state.value)
+    }
+
+    @Test
+    fun forceRefreshDoesNotLetTheCacheOverwriteContentItAlreadyHas() = runTest {
+        // ADR-0058 「在同一目标上永不倒退」的纪律推广到本页：forceRefresh 手里已经有服务器真值，
+        // 用缓存去盖它就是倒退。故缓存首屏只在「没有内容可显示」时垫。
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val scope = TestScope(dispatcher)
+        val cached = PersonDetail(ref = ref, name = "Bryan Cranston", overview = "stale cached bio")
+        val server = PersonDetail(ref = ref, name = "Bryan Cranston", overview = "server bio")
+        val repo = MutablePersonRepository(server)
+        val cacheSource = FakeCachedPersonSource(cached)
+        val holder = PersonDetailsStateHolder(repo, ref, scope, cacheSource)
+        scope.advanceUntilIdle()
+        assertEquals("server bio", assertIs<PersonDetailsUiState.Content>(holder.state.value).detail.overview)
+
+        val readsBefore = cacheSource.reads
+        repo.gate = CompletableDeferred()
+        holder.forceRefresh()
+        scope.advanceUntilIdle()
+
+        val during = assertIs<PersonDetailsUiState.Content>(holder.state.value)
+        assertTrue(during.isRefreshing, "手动刷新期间应点亮刷新指示")
+        assertEquals("server bio", during.detail.overview, "刷新期间不得被陈旧缓存盖回去")
+        assertEquals(readsBefore, cacheSource.reads, "forceRefresh 不该再读缓存")
+
+        repo.gate?.complete(Unit)
+        scope.advanceUntilIdle()
+    }
+
+    // endregion
+
+    /** 人物详情缓存的测试替身。[detail] 为 null 即「本地没有」（未命中 / 版本不匹 / 损坏都归此）。 */
+    private class FakeCachedPersonSource(
+        private val detail: PersonDetail?,
+    ) : CachedMediaSummarySource {
+        var reads: Int = 0
+            private set
+
+        override suspend fun cachedSummary(ref: MediaRef): DomainResult<MediaItem> = error("not needed")
+
+        override suspend fun cachedDetail(ref: MediaRef): DomainResult<MediaDetail> = error("not needed")
+
+        override suspend fun cachedPersonDetail(ref: PersonRef): DomainResult<PersonDetail> {
+            reads++
+            return detail?.let { DomainResult.Success(it) }
+                ?: DomainResult.Failure(DomainError.NotFound("no cached person"))
+        }
     }
 
     /**

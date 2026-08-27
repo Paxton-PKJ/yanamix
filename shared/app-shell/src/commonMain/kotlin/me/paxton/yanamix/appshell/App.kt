@@ -13,6 +13,8 @@ import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -38,6 +40,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -49,15 +52,17 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.navigation3.runtime.NavEntry
 import androidx.navigation3.runtime.entryProvider
+import androidx.navigation3.ui.LocalNavAnimatedContentScope
 import androidx.navigation3.ui.NavDisplay
 import me.paxton.yanamix.appshell.di.platformFakeModule
 import me.paxton.yanamix.appshell.image.ImageLoadLoggingInterceptor
 import me.paxton.yanamix.appshell.image.createImageHttpClient
 import me.paxton.yanamix.appshell.navigation.AppNavigationState
 import me.paxton.yanamix.appshell.navigation.NavTab
+import me.paxton.yanamix.appshell.navigation.PageTransitionFrameProbe
 import me.paxton.yanamix.appshell.route.AppRoute
 import me.paxton.yanamix.appshell.theme.SceneThemeTarget
-import me.paxton.yanamix.appshell.theme.TabTransitionThemeTargetCoordinator
+import me.paxton.yanamix.appshell.theme.PageTransitionThemeTargetCoordinator
 import me.paxton.yanamix.data.dataFakeModule
 import me.paxton.yanamix.data.dataRealServerModule
 import me.paxton.yanamix.data.image.ServerImageRequestResolution
@@ -77,6 +82,7 @@ import me.paxton.yanamix.data.player.PlayerInteractionSettingsRepository
 import me.paxton.yanamix.data.player.playerInteractionModule
 import me.paxton.yanamix.danmaku.source.dandanplay.dandanplayModule as dandanplayProviderModule
 import me.paxton.yanamix.danmaku.source.dandanplaycompatible.dandanplayCompatibleModule
+import me.paxton.yanamix.data.playback.CachedPlaybackTracksSource
 import me.paxton.yanamix.data.playback.PlaybackUseCase
 import me.paxton.yanamix.data.playback.SeekPreviewProvider
 import me.paxton.yanamix.data.playback.ResolvePlaybackTargetUseCase
@@ -86,9 +92,11 @@ import me.paxton.yanamix.domain.repository.IconPackRepository
 import me.paxton.yanamix.domain.repository.LibraryCategoryPreferenceRepository
 import me.paxton.yanamix.domain.error.DomainError
 import me.paxton.yanamix.domain.error.DomainResult
+import me.paxton.yanamix.domain.id.UserId
 import me.paxton.yanamix.domain.id.ServerId
 import me.paxton.yanamix.domain.server.ServerProfile
 import me.paxton.yanamix.domain.media.MediaListFilter
+import me.paxton.yanamix.domain.repository.CachedMediaSummarySource
 import me.paxton.yanamix.domain.repository.MediaRepository
 import me.paxton.yanamix.domain.repository.ServerRepository
 import me.paxton.yanamix.domain.repository.TrackSelectionRepository
@@ -221,6 +229,9 @@ import me.paxton.yanamix.ui.foundation.theme.animateColorSchemeAsState
 import me.paxton.yanamix.ui.foundation.theme.resolveColorScheme
 import me.paxton.yanamix.ui.foundation.theme.seedColor
 import me.paxton.yanamix.ui.foundation.theme.spacingS
+import me.paxton.yanamix.ui.foundation.experiment.ContentExperiment
+import me.paxton.yanamix.ui.foundation.transition.PageTransitionRegistry
+import me.paxton.yanamix.ui.foundation.transition.Register
 import me.paxton.yanamix.videoplayer.api.MediaPlayerFactory
 import me.paxton.yanamix.videoplayer.backend.fake.FakeMediaPlayerFactory
 import org.koin.compose.KoinApplication
@@ -492,9 +503,35 @@ private fun AppShell(
     val tabTransition = updateTransition(targetState = activeTab, label = "tab-switch")
     val tabTransitionRunning = tabTransition.isRunning ||
         tabTransition.currentState != tabTransition.targetState
+    // 页面过渡动画登记表：整窗毛玻璃背景据此把换图推迟到过渡结束（两张全窗模糊图的 crossfade 与页面
+    // 滑动 / 淡入淡出同时跑会掉帧）。此处登记顶层标签淡入淡出；栈内横向滑动由各条目在 entryProvider 里
+    // 就地登记自身 enter/exit Transition（壳层拿不到 NavDisplay 内部那个 Transition）。
+    // 本函数体只在主题目标门控一处读 registry（running + registrationEpoch，见下方 targetFor 调用）：
+    // 读它会让整棵 App 在每次过渡起止各重组一次，这笔开销只为门控值得——换掉的是整段滑动里
+    // 每帧 47 个色板字段 × 两棵 live 页面树的重组。其余消费方（背景层）一律就近自己读，不上提到此处。
+    val pageTransitions = remember { PageTransitionRegistry() }
+    pageTransitions.Register(tabTransitionRunning)
     val activeServer by nav.activeServer.collectAsState()
     val serverRepo = koinInject<ServerRepository>()
+    var activeServerUserId by remember { mutableStateOf<UserId?>(null) }
+    LaunchedEffect(serverRepo, activeServer?.id, activeServer?.loggedIn) {
+        val server = activeServer
+        activeServerUserId = if (server?.loggedIn == true) {
+            when (val result = serverRepo.currentUser(server.id)) {
+                is DomainResult.Success -> result.value?.profile?.id
+                is DomainResult.Failure -> null
+            }
+        } else {
+            null
+        }
+    }
     val mediaRepo = koinInject<MediaRepository>()
+    // 条目级本地缓存读（ADR-0053）：详情页首屏先画本地摘要。两个 data module 都绑定了它
+    // （真实实现即 CachingMediaRepository 自身，fake 分支恒返回 NotFound）。
+    val cachedMediaSummarySource = koinInject<CachedMediaSummarySource>()
+    // 播放信息文件固有部分的本地缓存读（ADR-0057）：详情页选轨胶囊 / 媒体信息栏首帧就位。
+    // 两个 data module 都绑定了它（真实实现即 RealPlaybackUseCase 自身，fake 分支恒返回 NotFound）。
+    val cachedPlaybackTracksSource = koinInject<CachedPlaybackTracksSource>()
     val libraryCategoryPreferenceRepo = koinInject<LibraryCategoryPreferenceRepository>()
     val iconPackRepo = koinInject<IconPackRepository>()
     val playbackUseCase = koinInject<PlaybackUseCase>()
@@ -585,8 +622,33 @@ private fun AppShell(
     val frostedSidebarScrimAlpha by settingsRepository.frostedSidebarScrimAlpha.collectAsState()
     // 背景模糊半径（外观设置，仅毛玻璃开启时生效）：用户可调模糊强度，下发导航壳。
     val frostedBackdropBlurDp by settingsRepository.frostedBackdropBlurDp.collectAsState()
+    // 媒体图片尺寸档位：仅供临时性能探针标注样本（决定每张图的纹理面积，是 C2 成因之一）。
+    // 该档位的生效路径在下方 LaunchedEffect（切档清缓存），本处只读不改行为。用完随探针一起删除。
+    val mediaImageQuality by settingsRepository.mediaImageQuality.collectAsState()
     // 聚合模式全局开关（ADR-0042）：驱动聚合历史顶层入口显隐，及关闭时清空其独立回退栈。
     val aggregationEnabled by settingsRepository.aggregationEnabled.collectAsState()
+    val aggregateUserIds = remember { mutableStateMapOf<me.paxton.yanamix.domain.id.ServerId, UserId>() }
+    LaunchedEffect(serverRepo, aggregationEnabled) {
+        if (!aggregationEnabled) {
+            aggregateUserIds.clear()
+        } else {
+            when (val result = serverRepo.servers()) {
+                is DomainResult.Success -> {
+                    val resolved = buildMap {
+                        result.value.filter { it.participatesInAggregation && it.loggedIn }.forEach { server ->
+                            when (val user = serverRepo.currentUser(server.id)) {
+                                is DomainResult.Success -> user.value?.profile?.id?.let { put(server.id, it) }
+                                is DomainResult.Failure -> Unit
+                            }
+                        }
+                    }
+                    aggregateUserIds.clear()
+                    aggregateUserIds.putAll(resolved)
+                }
+                is DomainResult.Failure -> aggregateUserIds.clear()
+            }
+        }
+    }
     // 全局种子色（ADR-0031 §2.6 色源二选一）：与 ResolvedYanamixTheme 同算法，保持单一事实源逻辑一致。
     val globalSeed: Color = if (dynamicColorEnabled && systemAccentArgb != null) {
         Color(systemAccentArgb!!)
@@ -678,11 +740,39 @@ private fun AppShell(
         amoledBlack = amoledBlack,
     )
     val sceneThemeTargetCoordinator = remember {
-        TabTransitionThemeTargetCoordinator(initialTarget = latestSceneThemeTarget)
+        PageTransitionThemeTargetCoordinator(initialTarget = latestSceneThemeTarget)
     }
     val committedSceneThemeTarget = sceneThemeTargetCoordinator.targetFor(
         latestTarget = latestSceneThemeTarget,
-        transitionRunning = tabTransitionRunning,
+        // ADR-0033 v1.7：门控从「仅顶层标签 fade」扩展到「一切页面过渡」，含 NavDisplay 栈内 push/pop
+        // 横向滑动（媒体库→详情 / →分区浏览）。归档调查（08-19）测到的乘法成本对两类过渡同样成立——
+        // 栈内滑动期同样保留来源页与目标页两棵树，而 v1.6 明确把栈内 push/pop 排除在外。
+        //
+        // 仍显式或上 tabTransitionRunning，而不是只读 registry：registry 经 DisposableEffect 登记，
+        // 比组合晚一帧；标签互切时目标色与切换同帧变化（activeTab 一变，currentSceneDynamicEnabled 随之
+        // 变化并清 sceneSeed），差这一帧就会先提交新目标、动画照跑，门控失效。
+        //
+        // ADR-0033 v1.8：栈内滑动同样有这一帧空档，此前误判为「无此风险」。理由曾是「新页要等数据 +
+        // 取色才上报 seed，早已过了首帧」——但那只覆盖「新种子到来」这一种目标变化，漏掉了另一种：
+        // 上方 LaunchedEffect(currentRoute, currentSceneDynamicEnabled) 离开场景页时清空 sceneSeed，
+        // 它不等任何数据，就落在这一帧空档里。真机实测该漏洞使「媒体库 → 分区浏览」100% 掉帧
+        // （见 docs/fix-reports/stage-8-page-transition-jank-ledger.md）。故补传 route + registrationEpoch，
+        // 由协调器判定 running 是否已权威。
+        route = currentRoute,
+        registrationEpoch = pageTransitions.registrationEpoch,
+        transitionRunning = tabTransitionRunning || pageTransitions.running,
+    )
+    // 临时性能实验探针（缺陷 ④ 单变量 A/B/C），未设 -Dyanamix.experiment.blurDp 时完全不启动。用完必须删除。
+    PageTransitionFrameProbe(
+        pageTransitions = pageTransitions,
+        appLogger = appLogger,
+        routeLabel = currentRoute::class.simpleName ?: "unknown",
+        // 三个开关逐条记进样本：否则中途改设置后两批数据无法归因（2026-08-24 那轮正因此作废）。
+        frostedPageBackgroundEnabled = frostedPageBackgroundEnabled,
+        libraryCoverColorEnabled = libraryDynamicThemeEnabled,
+        detailCoverColorEnabled = detailDynamicThemeEnabled,
+        // 图片尺寸档位同理：它决定每张图的纹理面积，是 C2 的成因之一（见探针该参数的说明）。
+        mediaImageQualityLabel = mediaImageQuality.name,
     )
     val sceneTarget: ColorScheme = resolveColorScheme(
         mode = committedSceneThemeTarget.themeMode,
@@ -860,7 +950,7 @@ private fun AppShell(
         activeServer?.loggedIn,
     ) {
         activeServer?.takeIf { it.loggedIn }?.let { server ->
-            LibraryStateHolder(mediaRepo, libraryCategoryPreferenceRepo, server.id, libraryPageScope, dataChangeBus)
+            LibraryStateHolder(mediaRepo, libraryCategoryPreferenceRepo, server.id, libraryPageScope, dataChangeBus, activeServerUserId)
         }
     }
     val searchHolder = remember(
@@ -899,6 +989,7 @@ private fun AppShell(
                 scope = favoritesPageScope,
                 dataChangeBus = dataChangeBus,
                 categoryPreferenceRepo = libraryCategoryPreferenceRepo,
+                currentUserId = activeServerUserId,
                 readSetting = settingsStore::readString,
                 writeSetting = settingsStore::writeString,
             )
@@ -913,6 +1004,7 @@ private fun AppShell(
                 aggregateContentUseCase = aggregateContentUseCase,
                 scope = aggregateHistoryPageScope,
                 dataChangeBus = dataChangeBus,
+                currentUserIdForServer = { aggregateUserIds[it] },
             )
         } else {
             null
@@ -941,6 +1033,7 @@ private fun AppShell(
                 aggregateContentUseCase = aggregateContentUseCase,
                 scope = aggregateFavoritesPageScope,
                 dataChangeBus = dataChangeBus,
+                currentUserIdForServer = { aggregateUserIds[it] },
             )
         } else {
             null
@@ -1199,6 +1292,8 @@ private fun AppShell(
                 frostedSidebarScrimAlpha = frostedSidebarScrimAlpha,
                 // 背景模糊半径（外观设置，用户可调）。
                 frostedBackdropBlurDp = frostedBackdropBlurDp,
+                // 页面过渡动画进行中时背景层推迟换图（性能）：见 PageTransitionRegistry。
+                pageTransitions = pageTransitions,
                 sidebarServers = sidebarServers,
                 sidebarServersLoading = sidebarServersLoading,
                 sidebarServersError = sidebarServersError,
@@ -1474,6 +1569,12 @@ private fun AppShell(
                                     ref = route.mediaRef,
                                     requestedPlaybackTargetRef = route.playbackTargetRef,
                                     scope = scope,
+                                    // 首屏 cache-first（ADR-0053）：命中本地条目摘要就先画出来，
+                                    // 随后 details() 的服务器真值原子替换；未命中照旧从 Loading 开始。
+                                    cachedMediaSummarySource = cachedMediaSummarySource,
+                                    // 选轨胶囊 / 媒体信息栏的 cache-first（ADR-0057）：命中本地缓存的
+                                    // 文件固有信息就先画标签（只可看不可选），真协商到达后原子替换。
+                                    cachedPlaybackTracksSource = cachedPlaybackTracksSource,
                                     // 聚合模式（ADR-0042 surface 4）：开关开启时注入判同用例与服务器清单，
                                     // 详情页渲染「其他服务器上的同一部」卡片块；关闭时 crossServer 恒为 Hidden。
                                     // holder 随条目存活，同时订阅下方 aggregationEnabledState：从设置页切换后
@@ -1572,6 +1673,8 @@ private fun AppShell(
                             val holder = nav.entryHolder(route) { scope ->
                                 PersonDetailsStateHolder(
                                     mediaRepo = mediaRepo,
+                                    // 人物详情首屏的零网络本地读（ADR-0059）。
+                                    cachedPersonSource = cachedMediaSummarySource,
                                     ref = route.personRef,
                                     scope = scope,
                                 )
@@ -1624,7 +1727,10 @@ private fun AppShell(
                             onRelogin = ::requestServerLogin,
                         ) { server, _ ->
                             val holder = nav.entryHolder(route) { scope ->
-                                LibraryBrowserStateHolder(mediaRepo, server.id, route.libraryId, route.libraryName, scope)
+                                LibraryBrowserStateHolder(
+                                    mediaRepo, server.id, route.libraryId, route.libraryName, scope, dataChangeBus,
+                                    activeServerUserId.takeIf { server.id == activeServer?.id },
+                                )
                             }
                             // 库名作顶栏标题与返回同行；刷新与返回同行（指针/遥控）。
                             val browseInputMode = LocalInputMode.current
@@ -1715,6 +1821,8 @@ private fun AppShell(
                                     route.title,
                                     route.filter,
                                     scope,
+                                    dataChangeBus,
+                                    activeServerUserId.takeIf { route.serverId == activeServer?.id },
                                 )
                             }
                             // 列表标题（流派名/文件夹名）与返回同行；刷新与返回同行（指针/遥控）。
@@ -2125,6 +2233,16 @@ private fun AppShell(
                                     // （含 rememberSaveableStateHolderNavEntryDecorator 等状态保存装饰器），
                                     // 漏一个就静默丢掉既有行为；包装 entry 只加一层 Provider，风险最小。
                                     NavEntry<AppRoute>(delegate) {
+                                        // 本条目的栈内 enter/exit 过渡是否在跑，就地登记进壳层的页面过渡表：
+                                        // 整窗毛玻璃背景据此把换图推迟到滑动结束。Nav3 在每个条目内容外层
+                                        // 提供 LocalNavAnimatedContentScope，故这里读到的正是驱动本条目滑动的
+                                        // 那个 Transition——与顶层 tabTransition 同口径直接问真实动画状态，
+                                        // 不用 delay / 超时 / 轮询推测动画结束。
+                                        val entryTransition = LocalNavAnimatedContentScope.current.transition
+                                        pageTransitions.Register(
+                                            entryTransition.isRunning ||
+                                                entryTransition.currentState != entryTransition.targetState,
+                                        )
                                         // 本次访问令牌：图片日志树的硬边界（ADR-0048 决策 24）。
                                         // remember 无 key，故它随本条目的组合实例存活；条目出栈再入栈
                                         // 会重新组合 → 新令牌 → 新一批图片另开一棵日志树，而不是追加进
@@ -2134,7 +2252,27 @@ private fun AppShell(
                                             LocalImagePageScope provides pageScope,
                                             LocalImagePageVisit provides pageVisit,
                                         ) {
-                                            delegate.Content()
+                                            // 临时性能实验（缺陷 ④ 第 3 步）：把**指定路由**的内容换成等尺寸纯色，
+                                            // Scene / transition / alpha / clip / 布局尺寸全部不变，只把该页自身的绘制成本清零。
+                                            // 按路由而不是一把全换：全换后整个应用只剩纯色块、点不进任何页面，
+                                            // 这一档根本无法操作（已实测确认）。故只换目标页，来源页保持真实可点。
+                                            // 未设 -Pyanamix.experiment.solidContent 时走真实内容，零影响。
+                                            if (ContentExperiment.isSolid(pageScope)) {
+                                                // 整面可点即返回。必需：页面返回按钮（PageBackAction）本身就在页面内容里（ADR-0022），
+                                                // 内容一换成纯色就跟着消失；而点侧边栅同一标签只切指针、**不清栈**
+                                                // （见 AppNavigationState.navigateTo），于是栈顶这一页无路可退。
+                                                // 用整面点击而不是画个按钮：不引入额外 raster，不破坏「等尺寸纯色」。
+                                                Box(
+                                                    Modifier
+                                                        .fillMaxSize()
+                                                        .background(MaterialTheme.colorScheme.surfaceVariant)
+                                                        .pointerInput(Unit) {
+                                                            detectTapGestures { nav.goBack() }
+                                                        },
+                                                )
+                                            } else {
+                                                delegate.Content()
+                                            }
                                         }
                                     }
                                 },

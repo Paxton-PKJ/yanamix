@@ -72,6 +72,7 @@ import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.SearchOff
 import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.Subtitles
@@ -96,6 +97,7 @@ import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
+import me.paxton.yanamix.ui.foundation.experiment.BlurExperiment.reportLayerSize
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.semantics.contentDescription
@@ -186,6 +188,7 @@ import me.paxton.yanamix.ui.foundation.theme.spacingM
 import me.paxton.yanamix.ui.foundation.theme.spacingS
 import me.paxton.yanamix.ui.foundation.theme.spacingXS
 import me.paxton.yanamix.platform.api.system.formatLocalDateTime
+import me.paxton.yanamix.videoplayer.api.MediaSourceInfo
 import me.paxton.yanamix.videoplayer.api.PlayerMediaSource
 import me.paxton.yanamix.ui.mediaselect.subtitleLanguageCodeSummary
 import me.paxton.yanamix.ui.mediaselect.versionTags
@@ -222,6 +225,8 @@ fun DetailsScreen(
     onBack: () -> Unit,
     onCrossServerMatchClick: (MediaRef) -> Unit = {},
     onCrossServerPartitionRetry: (ServerProfile) -> Unit = {},
+    /** 用户点击「在其他服务器上查找」（ADR-0055）：跨服判同的唯一触发入口，不再进页面自动扇出。 */
+    onFindSameMediaAcrossServers: () -> Unit = {},
     contentPadding: PaddingValues = PaddingValues(0.dp),
     /** 整页毛玻璃背景；false 时用纯色 background。 */
     frostedPageBackgroundEnabled: Boolean = true,
@@ -280,6 +285,7 @@ fun DetailsScreen(
                 onToggleEpisodeWatched = onToggleEpisodeWatched,
                 onCrossServerMatchClick = onCrossServerMatchClick,
                 onCrossServerPartitionRetry = onCrossServerPartitionRetry,
+                onFindSameMediaAcrossServers = onFindSameMediaAcrossServers,
                 contentPadding = contentPadding,
                 frostedPageBackgroundEnabled = frostedPageBackgroundEnabled,
                 onPageBackdropChange = onPageBackdropChange,
@@ -308,6 +314,7 @@ private fun DetailsContent(
     onToggleEpisodeWatched: (MediaRef) -> Unit,
     onCrossServerMatchClick: (MediaRef) -> Unit,
     onCrossServerPartitionRetry: (ServerProfile) -> Unit,
+    onFindSameMediaAcrossServers: () -> Unit,
     contentPadding: PaddingValues,
     frostedPageBackgroundEnabled: Boolean,
     onPageBackdropChange: (String?) -> Unit,
@@ -556,24 +563,35 @@ private fun DetailsContent(
                 appDisplayLanguage = appDisplayLanguage,
                 onMatchClick = onCrossServerMatchClick,
                 onPartitionRetry = onCrossServerPartitionRetry,
+                onFindSameMedia = onFindSameMediaAcrossServers,
                 titleModifier = horizontal,
                 railContentPadding = PaddingValues(start = startInset + spacingL, end = endInset + spacingL),
             )
 
             // 外部链接：当前目标（电影/选中集/选中季，跟随简介的层级选择）的 Emby ExternalUrls。
             // 位于演职人员 rail 下方；无链接时展示标题 + 空态文字（不整栏隐藏）。
-            Spacer(Modifier.height(spacingL))
-            ExternalLinksSection(
-                links = state.currentTargetExternalLinks,
-                appDisplayLanguage = appDisplayLanguage,
-                modifier = horizontal,
-            )
+            // 摘要态（ADR-0053）不渲染本栏：摘要里根本没有外部链接，此时那句空态文字会变成
+            // 「已确认没有链接」的假陈述。本栏在页面下部，晚一拍出现不顶动上方内容。
+            // 详情缓存态（ADR-0056）**要**渲染：它是上一次 details 响应的原样存档，外部链接就在里面，
+            // 空就是真的空。故这里的判据是「字段是否完整」而不是「是否来自服务器」。
+            if (state.provenance.hasFullDetailFields) {
+                Spacer(Modifier.height(spacingL))
+                ExternalLinksSection(
+                    links = state.currentTargetExternalLinks,
+                    appDisplayLanguage = appDisplayLanguage,
+                    modifier = horizontal,
+                )
+            }
 
-            // 媒体信息：当前选中集/源的文件信息与逐轨元数据。仅在选轨器就绪（sources 已解析）时整栏渲染，
-            // 未就绪不占位——本栏在页面最底部，缺失时下方无内容被顶动，无需保留行高。
-            if (state.trackPreviewState == TrackPreviewState.Ready) {
-                val mediaInfoSource = state.sources.firstOrNull { it.id == state.selectedTracks.preferredSourceId }
-                    ?: state.sources.firstOrNull()
+            // 媒体信息：当前选中集/源的文件信息与逐轨元数据。有源可显示就整栏渲染，未就绪不占位——
+            // 本栏在页面最底部，缺失时下方无内容被顶动，无需保留行高。
+            //
+            // 门控自 ADR-0057 起看**有没有源**而不是 `trackPreviewState == Ready`：本栏展示的全是
+            // 文件固有信息（容器 / 大小 / 逐轨编码色彩帧率），本地缓存里就有，没有一项需要等本次会话协商。
+            // 继续用 Ready 门控会把已经在手的内容硬压到一个网络往返之后。
+            if (state.displaySources.isNotEmpty()) {
+                val mediaInfoSource = state.displaySources.firstOrNull { it.id == state.selectedTracks.preferredSourceId }
+                    ?: state.displaySources.firstOrNull()
                 if (mediaInfoSource != null) {
                     Spacer(Modifier.height(spacingL))
                     MediaInfoSection(
@@ -614,6 +632,12 @@ private fun detailsPageBackdropUrl(detail: MediaDetail): String? =
         ?: detail.images.firstOrNull { it.kind == MediaImageKind.Primary }?.fullSizeUrl
 
 /**
+ * 透明占位槽：交给 [AsyncMediaImage] 的 loading / error 内容，使其在图片未就绪时**什么都不画**。
+ * 默认占位是不透明 `surfaceVariant`，在整窗毛玻璃态下会盖住毛玻璃底、进页时闪成一块纯色。
+ */
+private val TransparentImageSlot: @Composable () -> Unit = {}
+
+/**
  * Hero 底边渐变：钉在裁剪框上，不随背景 50% 视差。
  * 毛玻璃模式末端透明；纯色模式收到实心 background。
  */
@@ -648,6 +672,8 @@ private fun DetailsHeroEdgeGradient(
 /** 仅用于背景层：底边 alpha 淡出溶入整页毛玻璃；不得包住 Logo/信息前景。 */
 private fun Modifier.detailsHeroBottomFadeModifier(): Modifier =
     this
+        // 离屏 layer（hero = 内容面板高度 × 0.55）：显式 Offscreen。仅实验期上报尺寸。
+        .reportLayerSize("details-hero-bottom-fade")
         .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
         .drawWithContent {
             drawContent()
@@ -684,6 +710,9 @@ private fun DetailsHeroBackdrop(
     val lightLogoUrl = detail.images.firstOrNull { it.kind == MediaImageKind.LogoLight }?.url
     val bgParallaxY = verticalParallaxScrollPx.coerceAtLeast(0f) * DetailsHeroVerticalParallaxFactor
     val gradientColor = MaterialTheme.colorScheme.background
+    // 毛玻璃态：hero 图未就绪时什么都不画，透出下方整窗毛玻璃底；纯色态保留默认不透明占位。
+    val heroPlaceholderSlot: (@Composable () -> Unit)? =
+        if (frostedPageBackgroundEnabled) TransparentImageSlot else null
 
     Box(modifier = modifier.clip(RectangleShape)) {
         // ── 背景层：封面 + 底边；50% 视差；毛玻璃时底边淡出 ──
@@ -710,11 +739,21 @@ private fun DetailsHeroBackdrop(
                         modifier = Modifier.fillMaxSize(),
                         contentScale = ContentScale.Crop,
                         placeholderLabel = null,
+                        // 毛玻璃态图片未就绪时不画任何底（见下方 else 分支的说明）。
+                        // AsyncMediaImage 的默认加载 / 错误占位是不透明 surfaceVariant，故必须显式换成空槽。
+                        loadingContent = heroPlaceholderSlot,
+                        errorContent = heroPlaceholderSlot,
                         // 详情页顶部大图：按源图原始分辨率解码，避免 resize 放大后 upscale 模糊。
                         fullSize = true,
                         onImageLoaded = onCoverImageLoaded ?: {},
                     )
-                } else {
+                } else if (!frostedPageBackgroundEnabled) {
+                    // 无背景图 URL 时铺不透明 surfaceVariant，与纯色页底衔接（恢复毛玻璃前行为）。
+                    //
+                    // 毛玻璃态下则整层不画：hero 之下就是导航壳铺满整窗的毛玻璃底，铺不透明底会把它盖住——
+                    // 进入详情页时观感即「上一页的毛玻璃底 → 突然一块纯色 → 图到了才换成本片背景」。
+                    // 与媒体库推荐区 hero 同一处理（见 LibraryScreen 的 opaquePlaceholder）；差别在于详情页
+                    // hero 没有翻页舞台、不存在需要被入场层遮挡的离场页，故无条件透明即可。
                     Box(
                         Modifier
                             .fillMaxSize()
@@ -1022,7 +1061,8 @@ private fun ActionRow(
             )
             // 第二行：版本 + 音轨 + 字幕合并为单个三分胶囊；任一段无数据则隐藏该段，全无则整胶囊不显示。
             TrackSegmentedPicker(
-                sources = state.sources,
+                sources = state.displaySources,
+                selectionEnabled = state.trackSelectionEnabled,
                 selectedSourceId = state.selectedTracks.preferredSourceId,
                 tracks = tracks,
                 previewState = state.trackPreviewState,
@@ -1141,7 +1181,7 @@ private enum class LandscapeActionSlot { Play, Divider, InlineControlsHeader, In
 private fun LandscapeActionControls(
     state: DetailsUiState.Content,
     tracks: me.paxton.yanamix.videoplayer.api.PlayerTracks?,
-    selectedSource: PlayerMediaSource?,
+    selectedSource: MediaSourceInfo?,
     appDisplayLanguage: AppDisplayLanguage,
     stacked: Boolean,
     includeSourceTags: Boolean,
@@ -1152,7 +1192,8 @@ private fun LandscapeActionControls(
     Column {
         // 版本/音轨/字幕合并为单个三分胶囊；横屏堆叠时填满宽度，内联时按内容宽度。
         TrackSegmentedPicker(
-            sources = state.sources,
+            sources = state.displaySources,
+            selectionEnabled = state.trackSelectionEnabled,
             selectedSourceId = state.selectedTracks.preferredSourceId,
             tracks = tracks,
             previewState = state.trackPreviewState,
@@ -1251,18 +1292,28 @@ private fun PlayButton(
             )
         }
         // 文案变化（切集导致「播放/继续观看」等文案切换）段内 crossfade，不硬切。
+        // resolving（摘要态剧集，播放目标未定）时渲染进行中指示而非文案：与选轨胶囊的
+        // Loading 相位同一处理方式，避免显示「暂无可播放剧集」这句在摘要态并不成立的话。
         AnimatedContent(
-            targetState = button.text,
+            targetState = if (button.resolving) null else button.text,
             transitionSpec = { fadeIn() togetherWith fadeOut() },
             label = "playButtonText",
         ) { text ->
-            Text(
-                text = text,
-                style = MaterialTheme.typography.labelLarge,
-                color = MaterialTheme.colorScheme.onPrimary,
-                maxLines = 1,
-                modifier = Modifier.padding(horizontal = spacingL),
-            )
+            if (text == null) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(18.dp),
+                    strokeWidth = 2.dp,
+                    color = MaterialTheme.colorScheme.onPrimary,
+                )
+            } else {
+                Text(
+                    text = text,
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.onPrimary,
+                    maxLines = 1,
+                    modifier = Modifier.padding(horizontal = spacingL),
+                )
+            }
         }
     }
 }
@@ -1271,7 +1322,18 @@ private data class TrackOption(val id: String, val label: String, val subtitle: 
 
 // 胶囊的三种相位：加载中 / 不可用 / 就绪。三相位共用同一 Row 结构（三段占位），
 // 让 Loading→Ready 在胶囊内部就地过渡，而不是切换到另一套组件再整块淡入（问题③）。
-private enum class CapsulePhase { Loading, Unavailable, Ready }
+/**
+ * 选轨胶囊的四个相位。
+ *
+ * [CachedPreview] 是 ADR-0057 新增的：本地缓存已还原出**真实**的版本 / 音轨 / 字幕文案，
+ * 但真协商（`resolvePlayback`）还没回来。故它显示真值而**不可点**——
+ * 一次选择会写 `preferredSourceId` 并影响真实播放，而缓存里的 source id 可能已经不在服务器上
+ * （换过文件 / 转码档变了）。可点就等于允许用户对陈旧数据下决定。
+ *
+ * 与 [Loading] 的区别正是「有内容可看」与「什么都没有」：[Loading] 画三段占位转圈，
+ * [CachedPreview] 画三段真文案。
+ */
+private enum class CapsulePhase { Loading, CachedPreview, Unavailable, Ready }
 
 /**
  * 三分胶囊选择器：把「版本 / 音轨 / 字幕」三个原分离的选轨器合并为单个圆角胶囊，
@@ -1281,28 +1343,39 @@ private enum class CapsulePhase { Loading, Unavailable, Ready }
  */
 @Composable
 private fun TrackSegmentedPicker(
-    sources: List<PlayerMediaSource>,
+    sources: List<MediaSourceInfo>,
     selectedSourceId: String?,
     tracks: me.paxton.yanamix.videoplayer.api.PlayerTracks?,
     previewState: TrackPreviewState,
     appDisplayLanguage: AppDisplayLanguage,
     selectedAudioTrackId: String?,
     selectedSubtitleTrackId: String?,
+    /**
+     * 这些段此刻能不能点（ADR-0057）。false = 内容来自本地缓存，只能看不能选：一次选择会写
+     * `preferredSourceId` 并影响真实播放，而缓存里的 source id 可能已经不在服务器上。
+     */
+    selectionEnabled: Boolean,
     onSelectSource: (String?) -> Unit,
     onSelectAudioTrack: (String?) -> Unit,
     onSelectSubtitleTrack: (String?) -> Unit,
     fillWidth: Boolean,
     modifier: Modifier = Modifier,
 ) {
-    val phase = when (previewState) {
-        TrackPreviewState.Loading -> CapsulePhase.Loading
-        TrackPreviewState.Unavailable -> CapsulePhase.Unavailable
+    // 有内容可显示（无论来自真协商还是本地缓存）就不画占位：占位是「什么都不知道」的表达，
+    // 而此刻我们知道版本 / 音轨 / 字幕分别是什么，只是还不能让用户改（见 selectionEnabled）。
+    val phase = when {
+        previewState == TrackPreviewState.Unavailable -> CapsulePhase.Unavailable
+        sources.isNotEmpty() && !selectionEnabled -> CapsulePhase.CachedPreview
+        previewState == TrackPreviewState.Loading -> CapsulePhase.Loading
         else -> CapsulePhase.Ready
     }
 
     val selectedSource = sources.firstOrNull { it.id == selectedSourceId } ?: sources.firstOrNull()
-    val audioOptions = tracks?.audio?.map { TrackOption(it.id, it.displayName ?: it.language ?: it.id) } ?: emptyList()
-    val subtitleOptions = tracks?.subtitles?.map {
+    // 轨道来源：真协商的 [tracks] 优先；它为 null（缓存态）时退到所选版本自带的轨道。
+    // 少了这个回退，缓存态就只有「版本」一段有内容、音轨与字幕两段恒空——而那两段恰是本轮要提前的东西。
+    val displayTracks = tracks ?: selectedSource?.tracks
+    val audioOptions = displayTracks?.audio?.map { TrackOption(it.id, it.displayName ?: it.language ?: it.id) } ?: emptyList()
+    val subtitleOptions = displayTracks?.subtitles?.map {
         TrackOption(
             id = it.id,
             label = it.displayName ?: it.title ?: it.language ?: it.id,
@@ -1319,6 +1392,9 @@ private fun TrackSegmentedPicker(
                     label = "版本",
                     selectedLabel = selectedSource.versionTitle(),
                     modifier = if (fillWidth) Modifier.weight(1f) else Modifier,
+                    // 缓存态只能看不能选（ADR-0057）：标签是真的，但一次选择会写 preferredSourceId
+                    // 并影响真实播放，而缓存里的 source id 可能已经不在服务器上。
+                    enabled = selectionEnabled,
                 ) { onDismiss ->
                     sources.forEach { source ->
                         SourceDropdownItem(
@@ -1335,6 +1411,7 @@ private fun TrackSegmentedPicker(
                     label = "音轨",
                     selectedLabel = audioOptions.firstOrNull { it.id == selectedAudioTrackId }?.label ?: "默认",
                     modifier = if (fillWidth) Modifier.weight(1f) else Modifier,
+                    enabled = selectionEnabled,
                 ) { onDismiss ->
                     audioOptions.forEach { option ->
                         YanamixDropdownMenuItem(
@@ -1352,6 +1429,7 @@ private fun TrackSegmentedPicker(
                     selectedLabel = subtitleOptions.firstOrNull { it.id == selectedSubtitleTrackId }?.label
                         ?: if (selectedSubtitleTrackId == null) "关闭" else "默认",
                     modifier = if (fillWidth) Modifier.weight(1f) else Modifier,
+                    enabled = selectionEnabled,
                 ) { onDismiss ->
                     YanamixDropdownMenuItem(
                         text = "关闭",
@@ -1368,14 +1446,17 @@ private fun TrackSegmentedPicker(
             }
         }
     }
-    // Ready 且无任何真实分段：整胶囊不渲染（无版本/音轨/字幕数据）。
-    if (phase == CapsulePhase.Ready && readySegments.isEmpty()) return
+    // 有内容却没有任何真实分段：整胶囊不渲染（无版本/音轨/字幕数据）。缓存态同理——
+    // 它和 Ready 一样是「有内容」的相位，只是不可选，故共用这条判定。
+    if ((phase == CapsulePhase.Ready || phase == CapsulePhase.CachedPreview) && readySegments.isEmpty()) return
 
-    // 实际渲染的分段：Ready 用真实分段；Loading/Unavailable 用三段固定占位（版本/音轨/字幕），
+    // 实际渲染的分段：Ready / CachedPreview 用真实分段；Loading/Unavailable 用三段固定占位（版本/音轨/字幕），
     // 保持三段结构不变，让 Loading→Ready 在同一 Row 内就地过渡，而不是切换到另一套组件再整块淡入（问题③）。
+    // CachedPreview 走真实分段是本轮的要点：缓存已经知道版本 / 音轨 / 字幕是什么，
+    // 画占位等于把已知信息藏起来，用户仍旧对着三段转圈。
     val unavailableLabel = trackUnavailableLabel(appDisplayLanguage)
     val segments: List<@Composable RowScope.() -> Unit> = when (phase) {
-        CapsulePhase.Ready -> readySegments
+        CapsulePhase.Ready, CapsulePhase.CachedPreview -> readySegments
         else -> listOf("版本", "音轨", "字幕").map { label ->
             {
                 TrackSegmentButton(
@@ -1474,7 +1555,7 @@ private fun TrackSegmentButton(
 
 @Composable
 private fun SourceDropdownItem(
-    source: PlayerMediaSource,
+    source: MediaSourceInfo,
     onClick: () -> Unit,
 ) {
     val tags = source.versionTags()
@@ -1505,7 +1586,7 @@ private fun SourceDropdownItem(
  * 行高随字体/密度自动适配，不硬编码 dp。竖屏与横屏（简介统一在动作块下方）均调用此版本。
  */
 @Composable
-private fun ReservedSourceTagRow(source: PlayerMediaSource?) {
+private fun ReservedSourceTagRow(source: MediaSourceInfo?) {
     val tags = source?.versionTags().orEmpty()
     Row(
         modifier = Modifier
@@ -1645,7 +1726,12 @@ private fun EpisodeCard(
                         scaleY = imageScale
                         shape = RoundedCornerShape(cornerRadiusM)
                         clip = true
-                        compositingStrategy = CompositingStrategy.Offscreen
+                        // 离屏合成只在缩放态挂，见 MediaPoster 同处说明与 ADR-0030 v1.13。
+                        compositingStrategy = if (imageScale != 1f) {
+                            CompositingStrategy.Offscreen
+                        } else {
+                            CompositingStrategy.Auto
+                        }
                     }
                     .background(MaterialTheme.colorScheme.surfaceVariant),
             ) {
@@ -1867,7 +1953,12 @@ private fun ChapterCard(
                         scaleY = imageScale
                         shape = RoundedCornerShape(cornerRadiusM)
                         clip = true
-                        compositingStrategy = CompositingStrategy.Offscreen
+                        // 离屏合成只在缩放态挂，见 MediaPoster 同处说明与 ADR-0030 v1.13。
+                        compositingStrategy = if (imageScale != 1f) {
+                            CompositingStrategy.Offscreen
+                        } else {
+                            CompositingStrategy.Auto
+                        }
                     }
                     .background(MaterialTheme.colorScheme.surfaceVariant),
                 contentAlignment = Alignment.Center,
@@ -1968,7 +2059,12 @@ private fun CreditCard(
                         scaleY = imageScale
                         shape = RoundedCornerShape(cornerRadiusM)
                         clip = true
-                        compositingStrategy = CompositingStrategy.Offscreen
+                        // 离屏合成只在缩放态挂，见 MediaPoster 同处说明与 ADR-0030 v1.13。
+                        compositingStrategy = if (imageScale != 1f) {
+                            CompositingStrategy.Offscreen
+                        } else {
+                            CompositingStrategy.Auto
+                        }
                     }
                     .background(MaterialTheme.colorScheme.surfaceVariant),
                 contentAlignment = Alignment.Center,
@@ -2081,7 +2177,12 @@ private fun SeasonCard(
                         scaleY = imageScale
                         shape = RoundedCornerShape(cornerRadiusM)
                         clip = true
-                        compositingStrategy = CompositingStrategy.Offscreen
+                        // 离屏合成只在缩放态挂，见 MediaPoster 同处说明与 ADR-0030 v1.13。
+                        compositingStrategy = if (imageScale != 1f) {
+                            CompositingStrategy.Offscreen
+                        } else {
+                            CompositingStrategy.Auto
+                        }
                     }
                     .background(MaterialTheme.colorScheme.surfaceVariant),
             ) {
@@ -2127,10 +2228,12 @@ private fun SectionTitle(text: String, modifier: Modifier = Modifier) {
  * 「其他服务器上的同一部」卡片区（ADR-0042 聚合模式 surface 4）。
  *
  * - [CrossServerMatchState.Hidden]：聚合模式关闭，整栏不渲染（唯一隐藏入口）。
+ * - [CrossServerMatchState.Idle]：聚合模式开启但用户本次访问还没要过，渲染查找按钮（ADR-0055）。
  * - [CrossServerMatchState.Loading]：服务器清单尚未建立时显示整栏占位。
  * - [CrossServerMatchState.Ready]：完整服务器骨架已建立，每张卡独立展示 Match / Loading / Missing / Degraded / NotFound；
  *   弱键命中（[MatchConfidence.Weak]）标「可能是」；按 Match → Loading → Missing → Degraded → NotFound 稳定分组。
- * - [CrossServerMatchState.Error]：显式暴露领域层原因，不伪造成功、不静默吞没。
+ * - [CrossServerMatchState.Error]：显式暴露领域层原因，不伪造成功、不静默吞没；同时给出重试按钮
+ *   （查找已改为显式触发，失败后没有自动重来的那一趟）。
  */
 @Composable
 private fun CrossServerSection(
@@ -2138,6 +2241,7 @@ private fun CrossServerSection(
     appDisplayLanguage: AppDisplayLanguage,
     onMatchClick: (MediaRef) -> Unit,
     onPartitionRetry: (ServerProfile) -> Unit,
+    onFindSameMedia: () -> Unit,
     titleModifier: Modifier = Modifier,
     railContentPadding: PaddingValues,
 ) {
@@ -2148,6 +2252,17 @@ private fun CrossServerSection(
     Spacer(Modifier.height(spacingS))
     when (state) {
         CrossServerMatchState.Hidden -> Unit
+        // 未发起：只画一句说明 + 一个按钮，零请求。这一栏在页面下部，用户不点就不为它付任何代价。
+        CrossServerMatchState.Idle -> Column(modifier = titleModifier) {
+            Text(
+                text = strings.idleHint,
+                style = MaterialTheme.typography.bodySmall,
+                // 直接压在 hero 图 / 毛玻璃页面背景上，按真实背景对比度自适应（ADR-0050）。
+                color = readableOnPageBackground(MaterialTheme.colorScheme.onSurfaceVariant),
+            )
+            Spacer(Modifier.height(spacingS))
+            CrossServerLookupButton(label = strings.findAcrossServers, onClick = onFindSameMedia)
+        }
         CrossServerMatchState.Loading -> LoadingState(message = strings.loading)
         is CrossServerMatchState.Error -> {
             // 深 / 浅成对错误色不适用反黑白，只把明暗判定输入换成真实页面背景（ADR-0050）。
@@ -2155,12 +2270,15 @@ private fun CrossServerSection(
                 whenForegroundLight = Color(0xFFFFB4AB),
                 whenForegroundDark = Color(0xFFB3261E),
             )
-            Text(
-                text = strings.error(state.message),
-                style = MaterialTheme.typography.bodySmall,
-                color = errorColor,
-                modifier = titleModifier,
-            )
+            Column(modifier = titleModifier) {
+                Text(
+                    text = strings.error(state.message),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = errorColor,
+                )
+                Spacer(Modifier.height(spacingS))
+                CrossServerLookupButton(label = strings.retry, onClick = onFindSameMedia)
+            }
         }
         is CrossServerMatchState.Ready -> {
             if (state.singleServerFallback) {
@@ -2764,9 +2882,44 @@ private data class CrossServerStrings(
     val retry: String,
     val maybeMatch: String,
     val singleServerFallback: String,
+    /** 未发起态的说明句（ADR-0055）：讲清为什么这一栏空着、点了会发生什么。 */
+    val idleHint: String,
+    /** 未发起态的触发按钮文案（ADR-0055）。 */
+    val findAcrossServers: String,
     val error: (String) -> String,
     val partitionError: (String) -> String,
 )
+
+/**
+ * 卡片区的显式查找 / 重试按钮（ADR-0055）。复用 [YanamixActionSurface]（本页其他可点表面同一组件），
+ * 故焦点 / 悬停 / 无障碍 role 与页面其余部分一致。
+ */
+@Composable
+private fun CrossServerLookupButton(
+    label: String,
+    onClick: () -> Unit,
+) {
+    YanamixActionSurface(
+        onClick = onClick,
+        contentDescription = label,
+        shape = RoundedCornerShape(percent = 50),
+        color = MaterialTheme.colorScheme.surface,
+        contentColor = MaterialTheme.colorScheme.onSurface,
+        contentPadding = PaddingValues(horizontal = spacingL, vertical = spacingS),
+    ) {
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(spacingS),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(
+                imageVector = Icons.Default.Search,
+                contentDescription = null,
+                modifier = Modifier.size(iconSizeSmall),
+            )
+            Text(text = label, style = MaterialTheme.typography.labelLarge, maxLines = 1)
+        }
+    }
+}
 
 /**
  * 「其他服务器上的同一部」卡片区文案（ADR-0042 surface 4）。遵守应用展示语言分支
@@ -2783,6 +2936,8 @@ private fun crossServerStrings(appDisplayLanguage: AppDisplayLanguage): CrossSer
             retry = "重试",
             maybeMatch = "可能是",
             singleServerFallback = "当前仅一台服务器参与聚合，暂以单服务器展示。标记至少两台服务器后即可跨服务器对照。",
+            idleHint = "跨服务器查找需要逐台搜索，故不在进入页面时自动进行。",
+            findAcrossServers = "在其他服务器上查找",
             error = { message -> "跨服务器查找失败：$message" },
             partitionError = { message -> "此服务器加载失败：$message" },
         )
@@ -2795,6 +2950,8 @@ private fun crossServerStrings(appDisplayLanguage: AppDisplayLanguage): CrossSer
             retry = "Retry",
             maybeMatch = "Possible match",
             singleServerFallback = "Only one server participates in aggregation, showing a single server for now. Mark at least two servers to compare across servers.",
+            idleHint = "Looking across servers searches each one in turn, so it does not start automatically.",
+            findAcrossServers = "Look on other servers",
             error = { message -> "Cross-server lookup failed: $message" },
             partitionError = { message -> "Failed to load this server: $message" },
         )
@@ -3067,7 +3224,7 @@ private fun openExternalUri(
  */
 @Composable
 private fun MediaInfoSection(
-    source: PlayerMediaSource,
+    source: MediaSourceInfo,
     dateCreated: Instant?,
     runtime: Duration?,
     appDisplayLanguage: AppDisplayLanguage,
@@ -3150,7 +3307,7 @@ private data class TrackInfoCard(
 )
 
 private fun buildTrackCards(
-    source: PlayerMediaSource,
+    source: MediaSourceInfo,
     appDisplayLanguage: AppDisplayLanguage,
 ): List<TrackInfoCard> = buildList {
     source.tracks.video.forEachIndexed { index, track ->

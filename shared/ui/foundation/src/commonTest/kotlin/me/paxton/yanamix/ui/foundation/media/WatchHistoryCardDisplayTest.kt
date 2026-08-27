@@ -9,6 +9,8 @@ import me.paxton.yanamix.domain.id.MediaRef
 import me.paxton.yanamix.domain.id.ServerId
 import me.paxton.yanamix.domain.id.UserId
 import me.paxton.yanamix.domain.media.MediaItem
+import me.paxton.yanamix.domain.media.MediaImage
+import me.paxton.yanamix.domain.media.MediaImageKind
 import me.paxton.yanamix.domain.media.MediaType
 import me.paxton.yanamix.domain.playback.PlaybackPosition
 import me.paxton.yanamix.domain.playback.WatchStatus
@@ -93,6 +95,38 @@ class WatchHistoryCardDisplayTest {
         // 位置 65s = 01:05，总时长 5min = 05:00，剩余 235s = 03:55；分、秒均补两位。
         assertEquals("01:05 / 05:00", display.progressTimeLabel)
         assertEquals("03:55", display.remainingLabel)
+    }
+
+    @Test
+    fun movieLandscapeCardPrefersBackdropOverPortraitPrimary() {
+        val item = MediaItem(
+            ref = MediaRef(serverId, MediaId("movie-images")),
+            title = "Image Variants",
+            type = MediaType.Movie,
+            images = listOf(
+                MediaImage("portrait", kind = MediaImageKind.Primary),
+                MediaImage("landscape", kind = MediaImageKind.Backdrop),
+                MediaImage("thumbnail", kind = MediaImageKind.Thumbnail),
+            ),
+        )
+
+        assertEquals("landscape", item.watchHistoryImageUrl())
+    }
+
+    @Test
+    fun episodeLandscapeCardKeepsItsOwnPrimaryAheadOfSeriesBackdrop() {
+        val item = MediaItem(
+            ref = MediaRef(serverId, MediaId("episode-images")),
+            title = "Episode Image Variants",
+            type = MediaType.Episode,
+            images = listOf(
+                MediaImage("episode-primary", kind = MediaImageKind.Primary),
+                MediaImage("series-backdrop", kind = MediaImageKind.Backdrop),
+                MediaImage("thumbnail", kind = MediaImageKind.Thumbnail),
+            ),
+        )
+
+        assertEquals("episode-primary", item.watchHistoryImageUrl())
     }
 
     private fun watchedState(

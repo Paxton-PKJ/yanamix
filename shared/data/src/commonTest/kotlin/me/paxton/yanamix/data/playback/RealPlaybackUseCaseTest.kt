@@ -6,6 +6,8 @@ import kotlin.test.assertIs
 import kotlin.test.assertTrue
 import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.seconds
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.async
 import kotlinx.coroutines.test.runTest
 import me.paxton.yanamix.data.server.RealServerRepository
 import me.paxton.yanamix.datasource.api.DatasourceAuthRequest
@@ -312,6 +314,74 @@ class RealPlaybackUseCaseTest {
     }
 
     @Test
+    fun concurrentResolvePlaybackCallsShareOnePlaybackInfoRequest() = runTest {
+        val gate = CompletableDeferred<Unit>()
+        val datasource = FakePlaybackDatasource(playbackGate = gate)
+        val useCase = useCase(datasource)
+
+        val first = async { useCase.resolvePlayback(mediaRef) }
+        val second = async { useCase.resolvePlayback(mediaRef) }
+        testScheduler.runCurrent()
+
+        assertEquals(1, datasource.playbackCalls)
+        gate.complete(Unit)
+        assertIs<DomainResult.Success<*>>(first.await())
+        assertIs<DomainResult.Success<*>>(second.await())
+        assertEquals(1, datasource.playbackCalls)
+    }
+
+    @Test
+    fun accountSwitchWhilePlaybackInfoIsInFlightRejectsOldCacheCommit() = runTest {
+        val gate = CompletableDeferred<Unit>()
+        val datasource = FakePlaybackDatasource(playbackGate = gate)
+        val settingsStore = MemorySettingsStore()
+        val tokenStore = MemoryTokenStore()
+        writeStoredSession(settingsStore, tokenStore)
+        val cache = RecordingPlaybackTracksCache()
+        val useCase = useCase(
+            datasource = datasource,
+            writeSession = false,
+            settingsStore = settingsStore,
+            tokenStore = tokenStore,
+            playbackTracksCache = cache,
+        )
+
+        val result = async { useCase.resolvePlayback(mediaRef) }
+        testScheduler.runCurrent()
+        writeStoredSession(settingsStore, tokenStore, sessionId = "session-2", userId = "user-2", token = "token-2")
+        gate.complete(Unit)
+
+        assertIs<DomainResult.Success<*>>(result.await())
+        assertTrue(cache.writes.isEmpty(), "旧账号请求不得写入播放轨道缓存")
+    }
+
+    @Test
+    fun logoutWhilePlaybackInfoIsInFlightRejectsCacheCommit() = runTest {
+        val gate = CompletableDeferred<Unit>()
+        val datasource = FakePlaybackDatasource(playbackGate = gate)
+        val settingsStore = MemorySettingsStore()
+        val tokenStore = MemoryTokenStore()
+        writeStoredSession(settingsStore, tokenStore)
+        val cache = RecordingPlaybackTracksCache()
+        val useCase = useCase(
+            datasource = datasource,
+            writeSession = false,
+            settingsStore = settingsStore,
+            tokenStore = tokenStore,
+            playbackTracksCache = cache,
+        )
+
+        val result = async { useCase.resolvePlayback(mediaRef) }
+        testScheduler.runCurrent()
+        settingsStore.writeString("emby.servers", "{\"servers\":[]}")
+        tokenStore.write(RealServerRepository.tokenKey(serverId), null)
+        gate.complete(Unit)
+
+        assertIs<DomainResult.Success<*>>(result.await())
+        assertTrue(cache.writes.isEmpty(), "登出后的旧请求不得写入播放轨道缓存")
+    }
+
+    @Test
     fun startedProgressAndCompletedForwardToSessionManagerReporter() = runTest {
         val reporter = FakePlaybackReporter()
         val useCase = useCase(FakePlaybackDatasource(reporter = reporter))
@@ -365,9 +435,10 @@ class RealPlaybackUseCaseTest {
         playerFactory: PlaybackTestMediaPlayerFactory = PlaybackTestMediaPlayerFactory(),
         systemLanguageTag: String? = "en",
         settings: Map<String, String> = emptyMap(),
+        settingsStore: MemorySettingsStore = MemorySettingsStore(),
+        tokenStore: MemoryTokenStore = MemoryTokenStore(),
+        playbackTracksCache: PlaybackTracksCache? = null,
     ): RealPlaybackUseCase {
-        val settingsStore = MemorySettingsStore()
-        val tokenStore = MemoryTokenStore()
         if (writeSession) writeStoredSession(settingsStore, tokenStore)
         settings.forEach { (key, value) -> settingsStore.writeString(key, value) }
         return RealPlaybackUseCase(
@@ -381,20 +452,24 @@ class RealPlaybackUseCaseTest {
             ),
             playerFactory = playerFactory,
             trackSelectionRepository = RealTrackSelectionRepository(settingsStore),
+            playbackTracksCache = playbackTracksCache,
         )
     }
 
     private suspend fun writeStoredSession(
         settingsStore: SettingsStore,
         tokenStore: TokenStore,
+        sessionId: String = "session-1",
+        userId: String = "user-1",
+        token: String = "token-1",
     ) {
         settingsStore.writeString(
             "emby.servers",
             """
-            {"servers":[{"id":"server-1","baseUrl":"https://example.test","session":{"sessionId":"session-1","userId":"user-1","userName":"Demo"}}]}
+            {"servers":[{"id":"server-1","baseUrl":"https://example.test","session":{"sessionId":"$sessionId","userId":"$userId","userName":"Demo"}}]}
             """.trimIndent(),
         )
-        tokenStore.write(RealServerRepository.tokenKey(serverId), "token-1")
+        tokenStore.write(RealServerRepository.tokenKey(serverId), token)
     }
 
     private inner class FakePlaybackDatasource(
@@ -413,6 +488,7 @@ class RealPlaybackUseCaseTest {
         private val detail: MediaDetail = MediaDetail(ref = mediaRef, title = "Movie", type = MediaType.Movie),
         private val detailsByRef: Map<MediaRef, MediaDetail> = emptyMap(),
         private val reporter: DatasourcePlaybackReporter? = FakePlaybackReporter(),
+        private val playbackGate: CompletableDeferred<Unit>? = null,
     ) : MediaDatasource {
         override val identity = DatasourceIdentity(DatasourceId("emby"), DatasourceKind.MediaServer, "Emby")
         override val capabilities = DatasourceCapabilities()
@@ -447,6 +523,7 @@ class RealPlaybackUseCaseTest {
             playbackCalls += 1
             playbackSessions += session
             playbackRequests += request
+            playbackGate?.await()
             return playbackResult
         }
         override fun playbackReporter(session: DatasourceAuthSession): DatasourcePlaybackReporter? = reporter
@@ -459,6 +536,21 @@ class RealPlaybackUseCaseTest {
         override suspend fun read(key: String): String? = values[key]
         override suspend fun write(key: String, value: String?) {
             if (value == null) values.remove(key) else values[key] = value
+        }
+    }
+
+    private class RecordingPlaybackTracksCache : PlaybackTracksCache {
+        val writes = mutableListOf<Pair<UserId, DatasourcePlayback>>()
+
+        override fun read(ref: MediaRef, userId: UserId) = null
+
+        override fun write(
+            ref: MediaRef,
+            userId: UserId,
+            playback: DatasourcePlayback,
+            media: me.paxton.yanamix.videoplayer.api.PlayerMedia,
+        ) {
+            writes += userId to playback
         }
     }
 

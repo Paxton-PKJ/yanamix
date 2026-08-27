@@ -1,0 +1,93 @@
+CREATE TABLE CachedMediaContributionCommit (
+    commit_id INTEGER PRIMARY KEY AUTOINCREMENT
+);
+
+CREATE TABLE CachedMediaItemContribution (
+    server_id TEXT NOT NULL,
+    user_id TEXT NOT NULL,
+    media_id TEXT NOT NULL,
+    source_key TEXT NOT NULL,
+    source_kind TEXT NOT NULL,
+    commit_id INTEGER NOT NULL,
+    title TEXT,
+    type TEXT,
+    library_id TEXT,
+    overview TEXT,
+    runtime_ms INTEGER,
+    production_year INTEGER,
+    production_end_year INTEGER,
+    episode_count INTEGER,
+    community_rating REAL,
+    genres TEXT,
+    content_rating TEXT,
+    tags TEXT,
+    favorite_hint INTEGER,
+    series_id TEXT,
+    series_title TEXT,
+    season_number INTEGER,
+    episode_number INTEGER,
+    cached_at_epoch_ms INTEGER NOT NULL,
+    PRIMARY KEY (server_id, user_id, media_id, source_key)
+);
+
+insertCommit:
+INSERT INTO CachedMediaContributionCommit DEFAULT VALUES;
+
+selectLastCommitId:
+SELECT last_insert_rowid();
+
+insertOrReplace:
+INSERT OR REPLACE INTO CachedMediaItemContribution (
+    server_id, user_id, media_id, source_key, source_kind, commit_id,
+    title, type, library_id, overview, runtime_ms, production_year, production_end_year,
+    episode_count, community_rating, genres, content_rating, tags, favorite_hint,
+    series_id, series_title, season_number, episode_number, cached_at_epoch_ms
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+
+selectByMediaIds:
+SELECT * FROM CachedMediaItemContribution
+WHERE server_id = ? AND user_id = ? AND media_id IN ?
+ORDER BY commit_id DESC, source_key DESC;
+
+selectMediaIdsBySource:
+SELECT media_id FROM CachedMediaItemContribution
+WHERE server_id = ? AND user_id = ? AND source_key = ?;
+
+selectMediaIdsBySources:
+SELECT DISTINCT media_id FROM CachedMediaItemContribution
+WHERE server_id = ? AND user_id = ? AND source_key IN ?;
+
+deleteBySource:
+DELETE FROM CachedMediaItemContribution
+WHERE server_id = ? AND user_id = ? AND source_key = ?;
+
+deleteBySources:
+DELETE FROM CachedMediaItemContribution
+WHERE server_id = ? AND user_id = ? AND source_key IN ?;
+
+deleteUnreferencedByScope:
+DELETE FROM CachedMediaItemContribution
+WHERE server_id = :serverId AND user_id = :userId
+AND media_id NOT IN (
+    SELECT media_id FROM CachedQueryResult
+    WHERE server_id = :serverId AND user_id = :userId
+);
+
+deleteByServer:
+DELETE FROM CachedMediaItemContribution WHERE server_id = ?;
+
+deleteByUser:
+DELETE FROM CachedMediaItemContribution WHERE server_id = ? AND user_id = ?;
+
+deleteAll:
+DELETE FROM CachedMediaItemContribution;
+
+deleteUnreferencedCommits:
+DELETE FROM CachedMediaContributionCommit
+WHERE commit_id NOT IN (SELECT DISTINCT commit_id FROM CachedMediaItemContribution);
+
+deleteAllCommits:
+DELETE FROM CachedMediaContributionCommit;
+
+countAll:
+SELECT COUNT(*) FROM CachedMediaItemContribution;

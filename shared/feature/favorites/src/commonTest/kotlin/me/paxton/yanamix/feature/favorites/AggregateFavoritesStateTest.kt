@@ -26,10 +26,13 @@ import me.paxton.yanamix.domain.error.DomainResult
 import me.paxton.yanamix.domain.id.MediaId
 import me.paxton.yanamix.domain.id.MediaRef
 import me.paxton.yanamix.domain.id.ServerId
+import me.paxton.yanamix.domain.id.UserId
+import me.paxton.yanamix.domain.media.CachePolicy
 import me.paxton.yanamix.domain.media.MediaItem
 import me.paxton.yanamix.domain.media.MediaType
 import me.paxton.yanamix.domain.media.SearchResult
 import me.paxton.yanamix.domain.repository.DataChangeBus
+import me.paxton.yanamix.domain.repository.CachedContentKind
 import me.paxton.yanamix.domain.repository.DataChangeEvent
 import me.paxton.yanamix.domain.server.ServerProfile
 
@@ -90,6 +93,20 @@ class AggregateFavoritesStateTest {
         assertFalse(holder.state.value.isRefreshing)
         val after = assertIs<AggregateFavoritesTabState.Content>(holder.state.value.currentTabState)
         assertEquals(before.partitions.size, after.partitions.size)
+    }
+
+    @Test
+    fun degradedPartitionRetainsCachedItemsWhileExposingFailure() = runTest {
+        val scope = TestScope(StandardTestDispatcher(testScheduler))
+        val cached = partitioned()
+        val useCase = DegradedAfterInitializedFavoritesUseCase(cached)
+        val holder = AggregateFavoritesStateHolder(useCase, scope, TestDataChangeBus())
+        scope.advanceUntilIdle()
+
+        val state = assertIs<AggregateFavoritesTabState.Content>(holder.state.value.currentTabState)
+        val degraded = state.partitions.first { it.server.id == serverB.id }
+        assertIs<PartitionStatus.Degraded>(degraded.status)
+        assertEquals(1, degraded.items.size)
     }
 
     @Test
@@ -156,6 +173,144 @@ class AggregateFavoritesStateTest {
         assertEquals(callsBefore + 1, useCase.favoritesCount)
     }
 
+    // region ADR-0054 收藏入缓存后的首屏 / 静默重读 / 刷新语义
+
+    @Test
+    fun firstLoadReadsCacheFirstWhileEveryRefreshPathDemandsServerTruth() = runTest {
+        // ADR-0054：首屏 Default（cache-first，先画本地快照）；页级手动刷新与每分区刷新必须
+        // ForceRefresh，否则媒体收藏成为缓存端点后会立刻回填同一份快照——用户点了刷新看不出变化，
+        // 等于拿缓存冒充刷新成功（违反 ADR-0043）。
+        val scope = TestScope(StandardTestDispatcher(testScheduler))
+        val useCase = MutableAggregateContentUseCase(partitioned())
+        val holder = AggregateFavoritesStateHolder(useCase, scope, TestDataChangeBus())
+        scope.advanceUntilIdle()
+        assertEquals(
+            listOf<CachePolicy>(CachePolicy.Default),
+            useCase.favoritesPolicies,
+            "首屏必须 cache-first",
+        )
+
+        holder.forceRefresh()
+        scope.advanceUntilIdle()
+        assertEquals<CachePolicy>(CachePolicy.ForceRefresh, useCase.favoritesPolicies.last())
+
+        holder.retryPartition(serverB)
+        scope.advanceUntilIdle()
+        assertEquals<Pair<ServerId, CachePolicy>>(serverB.id to CachePolicy.ForceRefresh, useCase.partitionPolicies.last())
+    }
+
+    @Test
+    fun dirtyRereadDemandsServerTruthSoTheFlagIsOnlyClearedByIt() = runTest {
+        // 脏位由收藏 / 已看 / 分类偏好变更置起，契约是「只有取得服务器真值才清」；拿缓存清脏就破了它。
+        val scope = TestScope(StandardTestDispatcher(testScheduler))
+        val useCase = MutableAggregateContentUseCase(partitioned())
+        val bus = TestDataChangeBus()
+        val holder = AggregateFavoritesStateHolder(useCase, scope, bus)
+        scope.advanceUntilIdle()
+
+        bus.emit(DataChangeEvent.LibraryCategoryPreferenceChanged(serverA.id))
+        scope.advanceUntilIdle()
+        holder.onVisible()
+        scope.advanceUntilIdle()
+
+        assertEquals<CachePolicy>(CachePolicy.ForceRefresh, useCase.favoritesPolicies.last())
+    }
+
+    @Test
+    fun cachedContentRefreshedSilentlyReplacesOnlyThatServersPartition() = runTest {
+        // ADR-0054 Decision 3：后台刷新落库后广播 CachedContentRefreshed(Favorites)，本页收到即以
+        // CacheOnly 静默重读**该服务器那一个分区**——主诉后半句「刷新完成后更新页面」。
+        val scope = TestScope(StandardTestDispatcher(testScheduler))
+        val useCase = MutableAggregateContentUseCase(partitioned())
+        val bus = TestDataChangeBus()
+        val holder = AggregateFavoritesStateHolder(useCase, scope, bus)
+        scope.advanceUntilIdle()
+
+        useCase.cachedPartitionOverride = ServerPartition(
+            server = serverA,
+            items = listOf(mediaResult(serverA.id, "a2", "Refreshed A")),
+            status = PartitionStatus.Success,
+        )
+        bus.emit(DataChangeEvent.CachedContentRefreshed(serverA.id, CachedContentKind.Favorites))
+        scope.advanceUntilIdle()
+
+        val after = assertIs<AggregateFavoritesTabState.Content>(holder.state.value.currentTabState)
+        assertFalse(holder.state.value.isRefreshing, "静默重读不得点亮刷新指示")
+        assertEquals(listOf("Refreshed A"), after.partitions[0].items.map { it.titleOrEmpty() })
+        assertEquals(listOf("Movie B"), after.partitions[1].items.map { it.titleOrEmpty() }, "只换事件所属服务器的分区")
+        assertEquals(
+            listOf<Pair<ServerId, CachePolicy>>(serverA.id to CachePolicy.CacheOnly),
+            useCase.partitionPolicies,
+            "静默重读必须零网络，且只碰那一个分区",
+        )
+    }
+
+    @Test
+    fun silentRereadThatMissesTheCacheKeepsTheOldPartition() = runTest {
+        // ADR-0041 §4.5：静默重读失败（含 CacheOnly 未命中）不得把已显示的分区换成错误提示。
+        val scope = TestScope(StandardTestDispatcher(testScheduler))
+        val useCase = MutableAggregateContentUseCase(partitioned())
+        val bus = TestDataChangeBus()
+        val holder = AggregateFavoritesStateHolder(useCase, scope, bus)
+        scope.advanceUntilIdle()
+
+        useCase.cacheOnlyMisses = true
+        bus.emit(DataChangeEvent.CachedContentRefreshed(serverA.id, CachedContentKind.Favorites))
+        scope.advanceUntilIdle()
+
+        val after = assertIs<AggregateFavoritesTabState.Content>(holder.state.value.currentTabState)
+        assertEquals(PartitionStatus.Success, after.partitions[0].status)
+        assertEquals(listOf("Movie A"), after.partitions[0].items.map { it.titleOrEmpty() })
+    }
+
+    @Test
+    fun actorsTabIgnoresMediaFavoritesEventsBecauseTheyAreADifferentCacheIdentity() = runTest {
+        // ADR-0059：演员收藏现在也有缓存，但与媒体收藏是两个不同的缓存身份（不同键、不同表），
+        // 故 Favorites 事件到达时演员页签仍不该重读——那会去读另一张表。
+        // 本例取代旧的 actorsTabIgnoresCacheRefreshEventsBecauseItIsNotCached：行为相同、理由已变。
+        val scope = TestScope(StandardTestDispatcher(testScheduler))
+        val useCase = MutableAggregateContentUseCase(partitioned())
+        val bus = TestDataChangeBus()
+        val holder = AggregateFavoritesStateHolder(useCase, scope, bus)
+        scope.advanceUntilIdle()
+        holder.selectTab(FavoritesTab.Actors)
+        scope.advanceUntilIdle()
+
+        bus.emit(DataChangeEvent.CachedContentRefreshed(serverA.id, CachedContentKind.Favorites))
+        scope.advanceUntilIdle()
+
+        assertTrue(useCase.partitionPolicies.isEmpty(), "演员页签不该响应媒体收藏的刷新事件")
+    }
+
+    @Test
+    fun actorsTabSilentlyRereadsOnFavoritePeopleRefreshBecauseItIsNowCached() = runTest {
+        // ADR-0059 §5：演员收藏入缓存后广播 CachedContentRefreshed(FavoritePeople)，
+        // 聚合收藏页收到即以 CacheOnly 静默重读该服务器分区。
+        val scope = TestScope(StandardTestDispatcher(testScheduler))
+        val useCase = MutableAggregateContentUseCase(partitioned())
+        val bus = TestDataChangeBus()
+        val holder = AggregateFavoritesStateHolder(useCase, scope, bus)
+        scope.advanceUntilIdle()
+        holder.selectTab(FavoritesTab.Actors)
+        scope.advanceUntilIdle()
+
+        bus.emit(DataChangeEvent.CachedContentRefreshed(serverA.id, CachedContentKind.FavoritePeople))
+        scope.advanceUntilIdle()
+
+        assertEquals<List<Pair<ServerId, CachePolicy>>>(
+            listOf(serverA.id to CachePolicy.CacheOnly),
+            useCase.partitionPolicies,
+            "演员页签必须响应 FavoritePeople 事件，且静默重读必须零网络",
+        )
+    }
+
+    // endregion
+
+    private fun SearchResult.titleOrEmpty(): String = when (this) {
+        is SearchResult.Media -> item.title
+        is SearchResult.Person -> person.name
+    }
+
     private fun partitioned(): ServerPartitioned<SearchResult> = ServerPartitioned(
         partitions = listOf(
             ServerPartition(
@@ -186,7 +341,7 @@ class AggregateFavoritesStateTest {
      * - [failNext] 为真时下一次 favorites 返回失败，验证「保留旧结果、仅清刷新态」（ADR-0041 §4.5）。
      * - [favoritesCount] 记录重读实际发生的次数。
      */
-    private class MutableAggregateContentUseCase(
+    private open class MutableAggregateContentUseCase(
         private val result: ServerPartitioned<SearchResult>,
         failFirstLoad: Boolean = false,
     ) : AggregateContentUseCase {
@@ -194,11 +349,24 @@ class AggregateFavoritesStateTest {
         var gate: CompletableDeferred<Unit>? = null
         var favoritesCount: Int = 0
 
+        // ADR-0054：三条路径的 CachePolicy 各不相同（首屏 Default / 手动刷新与脏读 ForceRefresh /
+        // 静默重读 CacheOnly），全部记下来供断言。
+        val favoritesPolicies = mutableListOf<CachePolicy>()
+        val partitionPolicies = mutableListOf<Pair<ServerId, CachePolicy>>()
+
+        /** 静默重读要读回的分区；null 表示按 [result] 原样返回。 */
+        var cachedPartitionOverride: ServerPartition<SearchResult>? = null
+
+        /** 为真时 CacheOnly 读返回 Degraded，模拟「本地没有这份快照」。 */
+        var cacheOnlyMisses: Boolean = false
+
         override fun favorites(
             mediaTypes: Set<MediaType>,
             favoritePeople: Boolean,
+            cachePolicy: CachePolicy,
         ): Flow<DomainResult<ServerPartitionUpdate<SearchResult>>> = flow {
             favoritesCount++
+            favoritesPolicies += cachePolicy
             gate?.await()
             if (failNext) {
                 emit(DomainResult.Failure(DomainError.ExternalFailure("refresh failed")))
@@ -211,7 +379,21 @@ class AggregateFavoritesStateTest {
             server: ServerProfile,
             mediaTypes: Set<MediaType>,
             favoritePeople: Boolean,
-        ): ServerPartition<SearchResult> = result.partitions.first { it.server.id == server.id }
+            cachePolicy: CachePolicy,
+        ): ServerPartition<SearchResult> {
+            partitionPolicies += server.id to cachePolicy
+            if (cachePolicy == CachePolicy.CacheOnly) {
+                if (cacheOnlyMisses) {
+                    return ServerPartition(
+                        server = server,
+                        items = emptyList(),
+                        status = PartitionStatus.Degraded(DomainError.NotFound("Not found")),
+                    )
+                }
+                cachedPartitionOverride?.let { override -> return override }
+            }
+            return result.partitions.first { it.server.id == server.id }
+        }
 
         override fun search(
             keyword: String,
@@ -228,12 +410,64 @@ class AggregateFavoritesStateTest {
             includePeople: Boolean,
         ): ServerPartition<SearchResult> = error("Not used")
 
-        override fun continueWatching(): Flow<DomainResult<ServerPartitionUpdate<MediaItem>>> = flow {
+        override fun continueWatching(cachePolicy: CachePolicy): Flow<DomainResult<ServerPartitionUpdate<MediaItem>>> = flow {
             emit(DomainResult.Success(ServerPartitionUpdate.Initialized(ServerPartitioned(emptyList()))))
         }
 
-        override suspend fun continueWatchingPartition(server: ServerProfile): ServerPartition<MediaItem> =
+        override suspend fun continueWatchingPartition(server: ServerProfile, cachePolicy: CachePolicy): ServerPartition<MediaItem> =
             error("Not used")
+    }
+
+    @Test
+    fun cachedRefreshFiltersByServerUserAndAcceptsLegacyNullUserId() = runTest {
+        val scope = TestScope(StandardTestDispatcher(testScheduler))
+        val useCase = MutableAggregateContentUseCase(partitioned())
+        val bus = TestDataChangeBus()
+        val holder = AggregateFavoritesStateHolder(
+            useCase,
+            scope,
+            bus,
+            currentUserIdForServer = { serverId ->
+                mapOf(serverA.id to UserId("user-a"), serverB.id to UserId("user-b"))[serverId]
+            },
+        )
+        scope.advanceUntilIdle()
+
+        bus.emit(DataChangeEvent.CachedContentRefreshed(serverA.id, CachedContentKind.Favorites, UserId("user-b")))
+        scope.advanceUntilIdle()
+        assertTrue(useCase.partitionPolicies.isEmpty(), "其他用户的收藏刷新事件不得触发分区重读")
+
+        bus.emit(DataChangeEvent.CachedContentRefreshed(serverA.id, CachedContentKind.Favorites, UserId("user-a")))
+        scope.advanceUntilIdle()
+        assertEquals<List<Pair<ServerId, CachePolicy>>>(listOf(serverA.id to CachePolicy.CacheOnly), useCase.partitionPolicies)
+
+        useCase.partitionPolicies.clear()
+        bus.emit(DataChangeEvent.CachedContentRefreshed(serverB.id, CachedContentKind.Favorites))
+        scope.advanceUntilIdle()
+        assertEquals<List<Pair<ServerId, CachePolicy>>>(listOf(serverB.id to CachePolicy.CacheOnly), useCase.partitionPolicies)
+        holder
+    }
+
+    private class DegradedAfterInitializedFavoritesUseCase(
+        private val result: ServerPartitioned<SearchResult>,
+    ) : MutableAggregateContentUseCase(result) {
+        override fun favorites(
+            mediaTypes: Set<MediaType>,
+            favoritePeople: Boolean,
+            cachePolicy: CachePolicy,
+        ): Flow<DomainResult<ServerPartitionUpdate<SearchResult>>> = flow {
+            emit(DomainResult.Success(ServerPartitionUpdate.Initialized(result)))
+            emit(
+                DomainResult.Success(
+                    ServerPartitionUpdate.Updated(
+                        result.partitions.last().copy(
+                            items = emptyList(),
+                            status = PartitionStatus.Degraded(DomainError.NotFound("offline")),
+                        ),
+                    ),
+                ),
+            )
+        }
     }
 
     private class TabRaceAggregateContentUseCase(
@@ -249,6 +483,7 @@ class AggregateFavoritesStateTest {
         override fun favorites(
             mediaTypes: Set<MediaType>,
             favoritePeople: Boolean,
+            cachePolicy: CachePolicy,
         ): Flow<DomainResult<ServerPartitionUpdate<SearchResult>>> = flow {
             if (mediaTypes == FavoritesTab.Movies.mediaTypes) {
                 emit(
@@ -275,6 +510,7 @@ class AggregateFavoritesStateTest {
             server: ServerProfile,
             mediaTypes: Set<MediaType>,
             favoritePeople: Boolean,
+            cachePolicy: CachePolicy,
         ): ServerPartition<SearchResult> =
             if (mediaTypes == FavoritesTab.Movies.mediaTypes) moviePartition else seriesPartition
 
@@ -293,11 +529,11 @@ class AggregateFavoritesStateTest {
             includePeople: Boolean,
         ): ServerPartition<SearchResult> = error("Not used")
 
-        override fun continueWatching(): Flow<DomainResult<ServerPartitionUpdate<MediaItem>>> = flow {
+        override fun continueWatching(cachePolicy: CachePolicy): Flow<DomainResult<ServerPartitionUpdate<MediaItem>>> = flow {
             emit(DomainResult.Success(ServerPartitionUpdate.Initialized(ServerPartitioned(emptyList()))))
         }
 
-        override suspend fun continueWatchingPartition(server: ServerProfile): ServerPartition<MediaItem> =
+        override suspend fun continueWatchingPartition(server: ServerProfile, cachePolicy: CachePolicy): ServerPartition<MediaItem> =
             error("Not used")
     }
 
