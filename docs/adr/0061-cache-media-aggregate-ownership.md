@@ -1,0 +1,30 @@
+# ADR-0061：缓存媒体聚合根与子资源所有权
+
+## 状态
+
+Accepted（2026-08-27）
+
+## 背景
+
+`CachedMediaItem` 被 Latest、Browse、WatchHistory 和 Favorites 共享，部分字段会因稀疏响应被清空；`CachedMediaImage` 还曾仅按裸 `media_id` 定位，无法区分媒体、媒体库、题材以及不同查询快照的贡献。并发刷新完成顺序不应决定另一个查询的图片集合。
+
+## 决策
+
+- 普通媒体资料对空白字符串采用非破坏性合并；非空新值仍可更新，未恢复未经证明的 source-rank。
+- watched/resume/favorite 使用 `CachedMediaUserState` 独立保存；收藏未知由 `NULL` 表示，独立状态未知时兼容回退 legacy 收藏列，两处均未知才判损坏。
+- 图片身份由 `owner_kind + owner_id + source_key + kind` 构成。`owner_kind` 隔离 Media、Library、Genre 命名空间；`source_key` 是完整 query cache key，不表示优先级。
+- 完整图片集合替换只删除当前 owner/source 的贡献，并与成员、metadata、清理处于同一事务。WatchHistory 是稀疏端点，不拥有图片完整集合。
+- query 读取使用精确 source key；没有 query identity 的 `cachedSummary` 从仍存活贡献中选择一个完整集合，不跨来源按 kind 拼接。
+- 旧图片表缺少 owner/source 身份，不能猜测迁移；缺列时按可丢弃缓存重建并等待真实回源。
+
+## 后果
+
+- 不同查询、实体类型和用户作用域的图片贡献不会互相删除或读取串扰。
+- 仍未表达普通资料字段的细粒度来源优先级；未来需要 provenance 时必须基于可证明来源新增模型，不能恢复默认 rank。
+- 播放轨道、季集/演员/章节关系仍需独立子资源 ownership 设计。
+
+## 验证
+
+- `CachedMediaUserState` nullable 迁移、unknown fallback 和优先级测试通过。
+- `CachedMediaImage` Media/Library/Genre 同 ID 隔离、不同 cacheKey 完整集合及 WatchHistory 稀疏刷新测试通过。
+- `:shared:data:allTests`、`:shared:data:compileAndroidMain`、`:shared:data:verifySqlDelightMigration` 通过；migration 期间保留已知 SQLite worker DLL lock 日志。

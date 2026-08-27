@@ -155,6 +155,7 @@ class FavoritesStateHolder(
     private val scope: CoroutineScope,
     private val dataChangeBus: DataChangeBus,
     private val categoryPreferenceRepo: LibraryCategoryPreferenceRepository,
+    private val currentUserId: me.paxton.yanamix.domain.id.UserId? = null,
     private val readSetting: suspend (String) -> String? = { null },
     private val writeSetting: suspend (String, String?) -> Unit = { _, _ -> },
 ) {
@@ -237,7 +238,11 @@ class FavoritesStateHolder(
                     // 不匹配就重读等于读另一张表，白读一次。
                     is DataChangeEvent.CachedContentRefreshed -> {
                         val expectedKind = _state.value.selectedTab.cachedContentKind()
-                        if (event.serverId == serverId && event.kind == expectedKind) {
+                        if (
+                            event.serverId == serverId &&
+                                event.kind == expectedKind &&
+                                (event.userId == null || event.userId == currentUserId)
+                        ) {
                             reloadCurrentTabFromCacheSilently()
                         }
                         false

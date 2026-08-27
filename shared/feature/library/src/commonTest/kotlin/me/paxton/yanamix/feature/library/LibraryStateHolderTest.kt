@@ -19,6 +19,7 @@ import me.paxton.yanamix.domain.id.MediaId
 import me.paxton.yanamix.domain.id.MediaRef
 import me.paxton.yanamix.domain.id.PersonRef
 import me.paxton.yanamix.domain.id.ServerId
+import me.paxton.yanamix.domain.id.UserId
 import me.paxton.yanamix.domain.media.CachePolicy
 import me.paxton.yanamix.domain.media.Genre
 import me.paxton.yanamix.domain.media.GenreQuery
@@ -84,6 +85,36 @@ class LibraryStateHolderTest {
         // 故它同样被读回（而非跳过），但携带的是 CacheOnly ⇒ 仓储只读本地快照、不回源。
         assertEquals(CachePolicy.CacheOnly, repo.lastBrowseCachePolicy)
         assertEquals(CachePolicy.CacheOnly, repo.lastWatchHistoryCachePolicy)
+    }
+
+    @Test
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun cachedRefreshIgnoresAnotherUserButAcceptsLegacyNullUserId() = runTest {
+        val scope = TestScope(StandardTestDispatcher(testScheduler))
+        val bus = TestDataChangeBus()
+        val repo = FakeMediaRepository(
+            libraries = listOf(lib("lib-a", "电影")),
+            sectionsByLibrary = mapOf(LibraryId("lib-a") to listOf(movie("m-old", "lib-a"))),
+        )
+        val holder = LibraryStateHolder(
+            repo,
+            MemoryCategoryPreferenceRepository(),
+            serverId,
+            scope,
+            bus,
+            currentUserId = UserId("user-1"),
+        )
+        scope.advanceUntilIdle()
+        val before = repo.browseCallCount
+
+        bus.emit(DataChangeEvent.CachedContentRefreshed(serverId, CachedContentKind.Browse, UserId("user-2")))
+        scope.advanceUntilIdle()
+        assertEquals(before, repo.browseCallCount)
+
+        bus.emit(DataChangeEvent.CachedContentRefreshed(serverId, CachedContentKind.Browse))
+        scope.advanceUntilIdle()
+        assertTrue(repo.browseCallCount > before)
+        assertEquals(CachePolicy.CacheOnly, repo.lastBrowseCachePolicy)
     }
 
     @Test

@@ -53,6 +53,7 @@ class LibraryStateHolder(
     private val serverId: ServerId,
     private val scope: CoroutineScope,
     private val dataChangeBus: DataChangeBus,
+    private val currentUserId: me.paxton.yanamix.domain.id.UserId? = null,
 ) {
     private val _state = MutableStateFlow<LibraryUiState>(LibraryUiState.Loading)
     val state: StateFlow<LibraryUiState> = _state.asStateFlow()
@@ -143,6 +144,7 @@ class LibraryStateHolder(
                     is DataChangeEvent.LibraryCategoryPreferenceChanged -> Unit
                     is DataChangeEvent.CachedContentRefreshed -> {
                         if (event.serverId != serverId) return@collect
+                        if (event.userId != null && event.userId != currentUserId) return@collect
                         // 本页读四类缓存端点：libraries（分区骨架）、browse（每库 rail）、
                         // latest（推荐）、watchHistory（继续观看，ADR-0052）。题材与本页无关。
                         if (event.kind == CachedContentKind.Genres) return@collect

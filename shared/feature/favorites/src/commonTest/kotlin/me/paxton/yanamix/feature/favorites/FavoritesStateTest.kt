@@ -445,6 +445,33 @@ class FavoritesStateTest {
 
     @Test
     @OptIn(ExperimentalCoroutinesApi::class)
+    fun cachedRefreshIgnoresAnotherUserButAcceptsLegacyNullUserId() = runTest {
+        val scope = TestScope(StandardTestDispatcher(testScheduler))
+        val repo = SwappableFavoritesRepository(sampleMediaResults())
+        val bus = TestDataChangeBus()
+        val holder = FavoritesStateHolder(
+            mediaRepo = repo,
+            serverId = serverId,
+            scope = scope,
+            dataChangeBus = bus,
+            categoryPreferenceRepo = RecordingCategoryPreferenceRepository(),
+            currentUserId = UserId("user-1"),
+        )
+        scope.advanceUntilIdle()
+        val before = repo.favoriteQueries.size
+
+        bus.emit(DataChangeEvent.CachedContentRefreshed(serverId, CachedContentKind.Favorites, UserId("user-2")))
+        scope.advanceUntilIdle()
+        assertEquals(before, repo.favoriteQueries.size)
+
+        bus.emit(DataChangeEvent.CachedContentRefreshed(serverId, CachedContentKind.Favorites))
+        scope.advanceUntilIdle()
+        assertTrue(repo.favoriteQueries.size > before)
+        assertEquals(CachePolicy.CacheOnly, repo.favoriteQueries.last().cachePolicy)
+    }
+
+    @Test
+    @OptIn(ExperimentalCoroutinesApi::class)
     fun actorsTabIgnoresMediaFavoritesEventsBecauseTheyAreADifferentCacheIdentity() = runTest {
         // ADR-0059：演员收藏现在也有缓存，但它与媒体收藏是**两个不同的缓存身份**——不同的键
         // （favoritesCacheKey 编了 favoritePeople）、不同的表（CachedPersonList vs

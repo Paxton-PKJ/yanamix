@@ -1,5 +1,11 @@
 # Stage 8 UI Navigation History
 
+## v1.258：单服务器缓存刷新事件用户隔离（2026-08-27）
+
+状态：实现与自动化测试完成。App-shell 在活动服务器登录态变化时异步预热当前 `UserId` 快照，Library、LibraryBrowser、MediaList、Favorites Holder 对非空 `CachedContentRefreshed.userId` 执行精确匹配；旧 `userId=null` 事件继续兼容。事件消费不发起 suspend 查询，活动用户变化会随 Holder `remember` key 重建。聚合收藏/历史的多服务器 user map 尚未接入。
+
+证据：`LibraryStateHolderTest.cachedRefreshIgnoresAnotherUserButAcceptsLegacyNullUserId`、`FavoritesStateTest.cachedRefreshIgnoresAnotherUserButAcceptsLegacyNullUserId`；四模块生产编译与 Library/Favorites allTests 通过。架构决策见 ADR-0061。
+
 ## v1.257：WatchHistory 稀疏图片贡献语义修复（2026-08-27）
 
 状态：实现与自动化测试完成。修正图片 contribution 写入：WatchHistory 是稀疏观看态端点，不拥有图片完整集合，因此刷新时不删除或写入 Media sourceKey contribution；已有 Browse/Latest/Favorites 图片贡献保持不变。新增重复稀疏 WatchHistory 刷新测试，验证观看态更新与图片保留同时成立。

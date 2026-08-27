@@ -33,6 +33,7 @@ class LibraryBrowserStateHolder(
     private val libraryName: String,
     private val scope: CoroutineScope,
     private val dataChangeBus: DataChangeBus,
+    private val currentUserId: me.paxton.yanamix.domain.id.UserId? = null,
 ) {
     private val _state = MutableStateFlow<LibraryBrowserUiState>(LibraryBrowserUiState.Loading)
     val state: StateFlow<LibraryBrowserUiState> = _state.asStateFlow()
@@ -60,6 +61,7 @@ class LibraryBrowserStateHolder(
             dataChangeBus.events.collect { event ->
                 if (event !is DataChangeEvent.CachedContentRefreshed) return@collect
                 if (event.serverId != serverId) return@collect
+                if (event.userId != null && event.userId != currentUserId) return@collect
                 val tab = (_state.value as? LibraryBrowserUiState.Content)?.content?.selectedTab ?: return@collect
                 if (event.kind != tab.cachedContentKind()) return@collect
                 // 一次加载可能触发同类多条查询各自的后台刷新，于是会来多个事件。

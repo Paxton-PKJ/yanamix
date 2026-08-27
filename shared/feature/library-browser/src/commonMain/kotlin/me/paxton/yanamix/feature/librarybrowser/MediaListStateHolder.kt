@@ -28,6 +28,7 @@ class MediaListStateHolder(
     private val filter: MediaListFilter,
     private val scope: CoroutineScope,
     private val dataChangeBus: DataChangeBus,
+    private val currentUserId: me.paxton.yanamix.domain.id.UserId? = null,
 ) {
     private val _state = MutableStateFlow<MediaListUiState>(MediaListUiState.Loading)
     val state: StateFlow<MediaListUiState> = _state.asStateFlow()
@@ -52,6 +53,7 @@ class MediaListStateHolder(
             dataChangeBus.events.collect { event ->
                 if (event !is DataChangeEvent.CachedContentRefreshed) return@collect
                 if (event.serverId != serverId || event.kind != CachedContentKind.Browse) return@collect
+                if (event.userId != null && event.userId != currentUserId) return@collect
                 // 一次加载可能触发同类多条查询各自的后台刷新，于是会来多个事件。
                 // 「已在重读中就不再启动」是自然收敛，不是节流阈值、也不设次数上限。
                 if (cacheReloadJob?.isActive == true) return@collect

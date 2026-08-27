@@ -91,6 +91,7 @@ import me.paxton.yanamix.domain.repository.IconPackRepository
 import me.paxton.yanamix.domain.repository.LibraryCategoryPreferenceRepository
 import me.paxton.yanamix.domain.error.DomainError
 import me.paxton.yanamix.domain.error.DomainResult
+import me.paxton.yanamix.domain.id.UserId
 import me.paxton.yanamix.domain.id.ServerId
 import me.paxton.yanamix.domain.server.ServerProfile
 import me.paxton.yanamix.domain.media.MediaListFilter
@@ -511,6 +512,18 @@ private fun AppShell(
     pageTransitions.Register(tabTransitionRunning)
     val activeServer by nav.activeServer.collectAsState()
     val serverRepo = koinInject<ServerRepository>()
+    var activeServerUserId by remember { mutableStateOf<UserId?>(null) }
+    LaunchedEffect(serverRepo, activeServer?.id, activeServer?.loggedIn) {
+        val server = activeServer
+        activeServerUserId = if (server?.loggedIn == true) {
+            when (val result = serverRepo.currentUser(server.id)) {
+                is DomainResult.Success -> result.value?.profile?.id
+                is DomainResult.Failure -> null
+            }
+        } else {
+            null
+        }
+    }
     val mediaRepo = koinInject<MediaRepository>()
     // 条目级本地缓存读（ADR-0053）：详情页首屏先画本地摘要。两个 data module 都绑定了它
     // （真实实现即 CachingMediaRepository 自身，fake 分支恒返回 NotFound）。
@@ -914,7 +927,7 @@ private fun AppShell(
         activeServer?.loggedIn,
     ) {
         activeServer?.takeIf { it.loggedIn }?.let { server ->
-            LibraryStateHolder(mediaRepo, libraryCategoryPreferenceRepo, server.id, libraryPageScope, dataChangeBus)
+            LibraryStateHolder(mediaRepo, libraryCategoryPreferenceRepo, server.id, libraryPageScope, dataChangeBus, activeServerUserId)
         }
     }
     val searchHolder = remember(
@@ -953,6 +966,7 @@ private fun AppShell(
                 scope = favoritesPageScope,
                 dataChangeBus = dataChangeBus,
                 categoryPreferenceRepo = libraryCategoryPreferenceRepo,
+                currentUserId = activeServerUserId,
                 readSetting = settingsStore::readString,
                 writeSetting = settingsStore::writeString,
             )
@@ -1688,7 +1702,10 @@ private fun AppShell(
                             onRelogin = ::requestServerLogin,
                         ) { server, _ ->
                             val holder = nav.entryHolder(route) { scope ->
-                                LibraryBrowserStateHolder(mediaRepo, server.id, route.libraryId, route.libraryName, scope, dataChangeBus)
+                                LibraryBrowserStateHolder(
+                                    mediaRepo, server.id, route.libraryId, route.libraryName, scope, dataChangeBus,
+                                    activeServerUserId.takeIf { server.id == activeServer?.id },
+                                )
                             }
                             // 库名作顶栏标题与返回同行；刷新与返回同行（指针/遥控）。
                             val browseInputMode = LocalInputMode.current
@@ -1780,6 +1797,7 @@ private fun AppShell(
                                     route.filter,
                                     scope,
                                     dataChangeBus,
+                                    activeServerUserId.takeIf { route.serverId == activeServer?.id },
                                 )
                             }
                             // 列表标题（流派名/文件夹名）与返回同行；刷新与返回同行（指针/遥控）。
