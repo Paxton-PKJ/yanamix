@@ -68,11 +68,14 @@ internal fun SqlDriver.ensureCachedPlaybackTracksTable() {
     }
     val columns = tableInfo("CachedPlaybackTracks")
     val expectedPrimaryKey = listOf("server_id", "user_id", "media_id", "source_key")
+    val expectedColumns = setOf(
+        "server_id", "user_id", "media_id", "source_key", "position",
+        "payload", "payload_version", "cached_at_epoch_ms",
+    )
     val actualPrimaryKey = columns.sortedBy { it.pk }.filter { it.pk > 0 }.map { it.name }
     if (
         expectedPrimaryKey == actualPrimaryKey &&
-        columns.any { it.name == "source_key" } &&
-        columns.any { it.name == "position" }
+        columns.map { it.name }.toSet().containsAll(expectedColumns)
     ) return
 
     // 旧表没有可靠的文件 source identity；按可丢弃缓存定向重建，禁止猜测 direct/transcoded 后缀。

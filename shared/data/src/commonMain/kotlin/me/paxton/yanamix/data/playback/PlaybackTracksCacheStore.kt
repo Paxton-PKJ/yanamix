@@ -10,6 +10,7 @@ import me.paxton.yanamix.data.cache.toCachedPlaybackPayload
 import me.paxton.yanamix.data.cache.toCachedPlaybackSourcePayload
 import me.paxton.yanamix.data.cache.toCachedSource
 import me.paxton.yanamix.datasource.api.DatasourcePlayback
+import me.paxton.yanamix.datasource.api.PlaybackDelivery
 import me.paxton.yanamix.domain.id.MediaRef
 import me.paxton.yanamix.domain.id.UserId
 import me.paxton.yanamix.platform.api.logging.AppLogger
@@ -71,11 +72,18 @@ class PlaybackTracksCacheStore(
      */
     override fun write(ref: MediaRef, userId: UserId, playback: DatasourcePlayback, media: PlayerMedia) {
         val sourcePayloads = playback.sources
-            .mapNotNull { source ->
-                val sourceKey = source.mediaSourceId?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
-                media.sources.firstOrNull { it.id == source.id }?.toCachedPlaybackSourcePayload(sourceKey)
+            .mapNotNull { source -> source.mediaSourceId?.takeIf { it.isNotBlank() }?.let { it to source } }
+            .groupBy(keySelector = { it.first }, valueTransform = { it.second })
+            .mapNotNull { (sourceKey, variants) ->
+                // 同一文件的 direct/transcoded 是播放协商变体，不是两个文件 owner。Emby mapper 从同一
+                // MediaSource DTO 生成二者；若未来变体字段出现差异，direct 最接近原文件属性，不能由
+                // 服务端返回顺序决定落盘内容。仅没有 direct 时才使用首个可展示变体。
+                val intrinsicVariant = variants.firstOrNull { it.delivery == PlaybackDelivery.Direct }
+                    ?: variants.firstOrNull()
+                    ?: return@mapNotNull null
+                media.sources.firstOrNull { it.id == intrinsicVariant.id }
+                    ?.toCachedPlaybackSourcePayload(sourceKey)
             }
-            .distinctBy { it.sourceKey }
         // 没有可证明文件身份的 source 时不覆盖旧集合；否则会把「本次协议资料不足」伪装成空集合真值。
         if (sourcePayloads.isEmpty()) return
         try {

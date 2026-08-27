@@ -171,8 +171,18 @@ class PlaybackTracksCacheStoreTest {
         write(
             playback(
                 sources = listOf(
-                    source(id = "file-1:direct", mediaSourceId = "file-1", delivery = PlaybackDelivery.Direct),
-                    source(id = "file-1:transcoded", mediaSourceId = "file-1", delivery = PlaybackDelivery.Transcoded),
+                    source(
+                        id = "file-1:transcoded",
+                        mediaSourceId = "file-1",
+                        container = "ts",
+                        delivery = PlaybackDelivery.Transcoded,
+                    ),
+                    source(
+                        id = "file-1:direct",
+                        mediaSourceId = "file-1",
+                        container = "mkv",
+                        delivery = PlaybackDelivery.Direct,
+                    ),
                 ),
             ),
         )
@@ -180,6 +190,7 @@ class PlaybackTracksCacheStoreTest {
         val sources = assertNotNull(store.read(ref, userId))
         assertEquals(1, sources.size)
         assertEquals("file-1", sources.single().id)
+        assertEquals("mkv", sources.single().container, "同文件变体必须优先缓存 direct 文件属性，而非依赖返回顺序")
     }
 
     @Test

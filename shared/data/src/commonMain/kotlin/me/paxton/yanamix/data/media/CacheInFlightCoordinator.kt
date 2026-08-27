@@ -10,7 +10,9 @@ import kotlinx.coroutines.sync.withLock
 /**
  * 协调同一缓存身份的回源生产者。
  *
- * 协调器不持有网络或数据库锁：Mutex 只保护 registry，真正的 operation 在锁外执行。
+ * 网络与 resolver operation 在锁外执行；最终 [CacheCommitIfCurrent] 在该 identity 的短临界区内
+ * 完成 generation 检查与 SQL 提交，使 invalidate/supersede 不能穿插在“检查通过”与“写入完成”之间。
+ * 不同 identity 使用不同 Mutex，互不串行；registry Mutex 只负责 identity state 的查找与移除。
  * 生产者取消时，仍活跃的等待者会重新竞争生产；所有等待者都取消时不会凭空重启工作。
  */
 class CacheInFlightCoordinator internal constructor(

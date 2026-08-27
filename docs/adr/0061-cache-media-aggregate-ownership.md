@@ -19,6 +19,8 @@ Accepted（2026-08-27）
 - `CachedContentRefreshed.userId` 的消费按 Server→User 身份快照过滤：单服务器 Holder 使用活动用户快照，聚合 Holder 使用每服务器映射；事件回调只做同步比较，不发起 suspend 查询。旧 `userId=null` 事件保持兼容。
 - 播放轨道以 datasource 提供的 `mediaSourceId` 作为文件 `source_key`，而不是 `PlayerMediaSource.id` 的 direct/transcoded 协商变体。完整 PlaybackInfo 响应原子替换该 media 的 source set；同一文件的多个播放变体只保留一份固有轨道。旧表无法证明 source identity，定向失效，不解析历史后缀。
 - `resolvePlayback()` 的 PlaybackInfo + resolver 生产按 `(server,user,media)` 共用 `CacheInFlightCoordinator`；同 identity 并发调用共享一个生产者，缓存提交前同时通过 generation 与 session fingerprint 守卫。不同媒体、服务器和用户仍可并行。
+- 同一文件存在多个播放协商变体时，缓存归并显式优先 direct 的固有属性，不能依赖响应顺序；schema maintenance 校验 source 表的完整列集合，避免生成查询对中间损坏结构延迟失败。
+- 网络与 resolver 在协调锁外运行；最终 generation/session 检查和短 SQL 事务处于该 identity 的提交临界区，保证 invalidate 不会穿插在检查与写入之间。该约束只串行同 identity，不影响不同媒体/用户/服务器的并行吞吐。
 
 ## 后果
 

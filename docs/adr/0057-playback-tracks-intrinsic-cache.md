@@ -206,5 +206,6 @@ fake 分支恒返回 `NotFound`——fake 背后确实没有 SQL 缓存，这是
 
 | Date | Version | Change | Reason |
 |---|---|---|---|
+| 2026-08-27 | v1.2 | 同一 `source_key` 的多个播放变体归并时显式优先 `PlaybackDelivery.Direct`，仅无 direct 时使用首个变体；schema maintenance 同时校验生成查询所需全部列 | 独立复核发现按 PlaybackInfo 返回顺序选变体可能把转码输出的容器/轨道当作文件固有属性；仅校验主键和两列也可能放过无法满足 generated query 的损坏表 |
 | 2026-08-27 | v1.1 | 将 `CachedPlaybackTracks` 从 media 级整份 blob 改为 `(server,user,media,source_key)` 文件 owner 集合；`source_key` 使用 datasource 已证明的 `MediaSource.Id`，同文件 direct/transcoded 变体合并；完整响应在单事务内替换 source set；`resolvePlayback()` 按 `(server,user,media)` single-flight，并在提交前复核 session fingerprint；旧三元主键表定向失效 | 原实现把 `PlayerMediaSource.id` 的 `:direct/:transcoded` 协商变体当作文件身份，并允许并发 PlaybackInfo 按完成顺序覆盖整份 blob。旧 payload 无法可靠反推出文件 identity，故不解析后缀、不伪造迁移值 |
 | 2026-08-26 | v1.0 | 初始决策：新表 `CachedPlaybackTracks`（blob + 版本号，无 profile 指纹）；只存文件固有属性，六项 session / 协商字段在写侧即被丢弃；新增 `MediaSourceInfo` 展示契约让可播源与只可展示源共用渲染；`sources` / `cachedSources` 分立；缓存态选轨三段可看不可点；`resolvePlayback()` 保持实时语义 | 我先前把选轨胶囊整体判为「不可缓存」被用户纠正——页面消费的全是文件固有属性。delivery 的处置由用户在两个选项中选定「不做 profile 指纹、留未知」 |

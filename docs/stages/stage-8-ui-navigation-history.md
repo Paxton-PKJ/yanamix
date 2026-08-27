@@ -1,5 +1,11 @@
 # Stage 8 UI Navigation History
 
+## v1.261：播放轨道 owner 归并规则与 schema 校验加固（2026-08-27）
+
+状态：实现与自动化测试完成。针对同一 `mediaSourceId` 同时返回 direct/transcoded 且两变体资料不一致的情况，缓存写入按 `PlaybackDelivery.Direct` 显式选择文件固有属性，只有没有 direct 时才使用首个变体，不再依赖 PlaybackInfo 返回顺序。`CacheSchemaMaintenance` 现在同时校验 `CachedPlaybackTracks` 的四元主键与生成查询依赖的全部列；缺列或主键不符时仅重建该可丢弃缓存表。
+
+证据：`PlaybackTracksCacheStoreTest.sameFileDirectAndTranscodedVariantsShareOneCacheOwner` 使用 transcoded 先返回且容器不同的 fixture，断言最终保留 direct 的 `mkv`；`CacheSchemaMaintenanceTest.legacyPlaybackTracksTableIsRebuiltWithoutGuessingSourceIdentity` 验证旧三元表定向失效；定向 desktopTest 通过。见 ADR-0057 v1.2。
+
 ## v1.260：播放轨道文件 ownership 与并发提交（2026-08-27）
 
 状态：实现与自动化测试完成。`CachedPlaybackTracks` 从每媒体一行整份 sources blob 改为按 `serverId + userId + mediaId + sourceKey` 保存文件 owner；`sourceKey` 取 datasource 已证明的 `mediaSourceId`，不使用 `PlayerMediaSource.id` 的 `:direct/:transcoded` 协商变体。同一 PlaybackInfo 的完整 source set 在单事务内替换并保留响应顺序；旧三元主键表无法证明文件 identity，启动维护时仅定向失效该表，不猜测迁移。
