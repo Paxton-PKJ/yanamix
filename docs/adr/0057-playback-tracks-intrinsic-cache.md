@@ -71,7 +71,7 @@ blob + `payload_version`，版本不等即**按未命中处理**（不是损坏�
 
 ### 3. session 字段在**写**的那一侧就被丢掉，不是靠注释约定
 
-`PlayerMedia.toCachedPlaybackPayload()` 的映射目标 `SourcePayload` / `SubtitleTrackPayload`
+`PlayerMediaSource.toCachedPlaybackSourcePayload(sourceKey)` 的映射目标 `SourcePayload` / `SubtitleTrackPayload`
 **根本没有** `uri` / `requiredHttpHeaders` / `delivery` / `url` 这些字段。于是「误存凭据」在类型上
 不可能发生，而不是「记得别存」。
 
@@ -156,7 +156,7 @@ fake 分支恒返回 `NotFound`——fake 背后确实没有 SQL 缓存，这是
 - 缓存态三段**不可点**，真协商到达后转为可交互（同一 Row 就地换相位，不整块淡入）。
 - 版本标签上的「直放 / 转码」在缓存态**不显示**（未知），真协商到达后出现。
 - 跨服画质比较仍等真协商——它读的就是 delivery。
-- 每个播放解析过的条目多一行 blob。
+- 每个播放解析过的文件 source 多一行 blob；同文件 direct/transcoded 变体共享一行。
 - 退出服务器 / 清空缓存会一并清掉本表（已接线）。
 
 ### 已知未覆盖
@@ -192,7 +192,8 @@ fake 分支恒返回 `NotFound`——fake 背后确实没有 SQL 缓存，这是
   - `readMissIsNullSoTheCallerFallsBackToARealNegotiation`、
     `undecodablePayloadReadsAsMissInsteadOfHalfASource`（不返回半份源）。
   - `cacheIsScopedPerUserSoASecondAccountNeverSeesTheFirstOnesTracks`、
-    `writingTheSameItemTwiceReplacesRatherThanAccumulates`、`emptySourceListIsNotWrittenAtAll`。
+    `sameFileDirectAndTranscodedVariantsShareOneCacheOwner`、
+    `differentFilesCoexistAndACompleteRefreshRemovesMissingFiles`、`emptySourceListIsNotWrittenAtAll`。
 - **`:shared:data:verifySqlDelightMigration`**：通过。
 - 全量：`:shared:data` 261 例、`:shared:feature:details` 84 例、`:datasource:emby` 86 例、
   `:shared:playback:playback-resolver` 8 例，failures 0 / errors 0。
@@ -205,4 +206,5 @@ fake 分支恒返回 `NotFound`——fake 背后确实没有 SQL 缓存，这是
 
 | Date | Version | Change | Reason |
 |---|---|---|---|
+| 2026-08-27 | v1.1 | 将 `CachedPlaybackTracks` 从 media 级整份 blob 改为 `(server,user,media,source_key)` 文件 owner 集合；`source_key` 使用 datasource 已证明的 `MediaSource.Id`，同文件 direct/transcoded 变体合并；完整响应在单事务内替换 source set；`resolvePlayback()` 按 `(server,user,media)` single-flight，并在提交前复核 session fingerprint；旧三元主键表定向失效 | 原实现把 `PlayerMediaSource.id` 的 `:direct/:transcoded` 协商变体当作文件身份，并允许并发 PlaybackInfo 按完成顺序覆盖整份 blob。旧 payload 无法可靠反推出文件 identity，故不解析后缀、不伪造迁移值 |
 | 2026-08-26 | v1.0 | 初始决策：新表 `CachedPlaybackTracks`（blob + 版本号，无 profile 指纹）；只存文件固有属性，六项 session / 协商字段在写侧即被丢弃；新增 `MediaSourceInfo` 展示契约让可播源与只可展示源共用渲染；`sources` / `cachedSources` 分立；缓存态选轨三段可看不可点；`resolvePlayback()` 保持实时语义 | 我先前把选轨胶囊整体判为「不可缓存」被用户纠正——页面消费的全是文件固有属性。delivery 的处置由用户在两个选项中选定「不做 profile 指纹、留未知」 |

@@ -281,6 +281,7 @@ val dataRealServerModule = module {
                 cache = get<YanamixCache>(),
                 logger = getOrNull<AppLogger>(),
             ),
+            playbackCacheCoordinator = get<CacheInFlightCoordinator>(),
         )
     } binds arrayOf(PlaybackUseCase::class, CachedPlaybackTracksSource::class)
     single { FakePlaybackHistoryRepository() } bind PlaybackHistoryRepository::class

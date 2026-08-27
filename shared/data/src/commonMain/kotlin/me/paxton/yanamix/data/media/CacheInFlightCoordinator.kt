@@ -13,13 +13,14 @@ import kotlinx.coroutines.sync.withLock
  * 协调器不持有网络或数据库锁：Mutex 只保护 registry，真正的 operation 在锁外执行。
  * 生产者取消时，仍活跃的等待者会重新竞争生产；所有等待者都取消时不会凭空重启工作。
  */
-internal class CacheInFlightCoordinator(
+class CacheInFlightCoordinator internal constructor(
     private val observer: (CacheCoordinationEvent) -> Unit = {},
 ) {
+    constructor() : this({})
     private val registryMutex = Mutex()
     private val states = mutableMapOf<CacheIdentity, IdentityState>()
 
-    suspend fun <T> execute(
+    internal suspend fun <T> execute(
         identity: CacheIdentity,
         intent: CacheRefreshIntent,
         produce: suspend (CacheCommitIfCurrent) -> T,
@@ -108,7 +109,7 @@ internal class CacheInFlightCoordinator(
         }
     }
 
-    suspend fun invalidateServer(serverId: String) {
+    internal suspend fun invalidateServer(serverId: String) {
         registryMutex.withLock {
             states.forEach { (identity, state) ->
                 if (identity.serverId == serverId) {

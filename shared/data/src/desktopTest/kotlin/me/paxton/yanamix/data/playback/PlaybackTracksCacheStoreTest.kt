@@ -11,6 +11,12 @@ import kotlin.test.assertTrue
 import kotlin.time.Duration.Companion.minutes
 import me.paxton.yanamix.data.cache.CachedPlaybackTracksPayload
 import me.paxton.yanamix.data.cache.YanamixCache
+import me.paxton.yanamix.datasource.api.DatasourceAudioTrack
+import me.paxton.yanamix.datasource.api.DatasourcePlayback
+import me.paxton.yanamix.datasource.api.DatasourcePlaybackSource
+import me.paxton.yanamix.datasource.api.DatasourceSubtitleTrack
+import me.paxton.yanamix.datasource.api.DatasourceVideoTrack
+import me.paxton.yanamix.datasource.api.PlaybackDelivery
 import me.paxton.yanamix.domain.id.MediaId
 import me.paxton.yanamix.domain.id.MediaRef
 import me.paxton.yanamix.domain.id.ServerId
@@ -22,7 +28,6 @@ import me.paxton.yanamix.videoplayer.api.PlayerMediaSource
 import me.paxton.yanamix.videoplayer.api.PlayerSubtitleTrack
 import me.paxton.yanamix.videoplayer.api.PlayerTracks
 import me.paxton.yanamix.videoplayer.api.PlayerVideoTrack
-import me.paxton.yanamix.videoplayer.api.SelectedTrackState
 
 /**
  * 播放信息「文件固有部分」缓存的读写（ADR-0057）。
@@ -47,14 +52,14 @@ class PlaybackTracksCacheStoreTest {
 
     @Test
     fun roundTripsEveryFieldTheTrackCapsuleAndMediaInfoRowsActuallyRender() {
-        store.write(ref, userId, media())
+        write(playback())
 
         val sources = assertNotNull(store.read(ref, userId))
         val source = sources.single()
         // 文件级：媒体信息栏的文本表逐行读这些。
-        assertEquals("source-1", source.id)
+        assertEquals("file-1", source.id)
         assertEquals("mkv", source.container)
-        assertEquals("video/x-matroska", source.mimeType)
+        assertNull(source.mimeType)
         assertEquals("/media/movies/example.mkv", source.path)
         assertEquals(8_589_934_592L, source.sizeBytes)
         // 视频轨：媒体信息栏逐轨卡片 + 选轨胶囊「版本」段的标题都来自这里。
@@ -84,14 +89,12 @@ class PlaybackTracksCacheStoreTest {
         // 本轮最关键的一条：会话性字段**在磁盘上根本不存在**，而不是「存了但读的时候记得别用」。
         // 断言直接打在原始 JSON 上——这样即便以后有人给 CachedPlaybackSource 补上 uri 字段，
         // 只要 payload 里没写，这条仍然守得住。
-        store.write(ref, userId, media())
+        write(playback())
 
-        val row = assertNotNull(
-            cache.cachedPlaybackTracksQueries
-                .selectById(serverId.value, userId.value, ref.mediaId.value)
-                .executeAsOneOrNull(),
-        )
-        val payload = row.payload
+        val payload = cache.cachedPlaybackTracksQueries
+            .selectByMedia(serverId.value, userId.value, ref.mediaId.value)
+            .executeAsList()
+            .joinToString { it.payload }
         // 这些是本次会话签发的流地址 / 凭据，过期即废。
         assertFalse(payload.contains("https://stream.example.test"), "落盘 payload 不得含 uri: $payload")
         assertFalse(payload.contains("X-Emby-Token"), "落盘 payload 不得含会话 header: $payload")
@@ -116,11 +119,12 @@ class PlaybackTracksCacheStoreTest {
     @Test
     fun payloadVersionMismatchReadsAsMissRatherThanCorruption() {
         // 版本不等 = 旧版本写的行本身没错，只是结构已经不认了 ⇒ 未命中，回源重建。
-        store.write(ref, userId, media())
+        write(playback())
         val original = assertNotNull(
             cache.cachedPlaybackTracksQueries
-                .selectById(serverId.value, userId.value, ref.mediaId.value)
-                .executeAsOneOrNull(),
+                .selectByMedia(serverId.value, userId.value, ref.mediaId.value)
+                .executeAsList()
+                .singleOrNull(),
         )
         // 只改版本号、payload 保持**合法**：这样「删掉版本判定」会让本例读出 Hit 而不是继续 miss，
         // 红灯才真的能亮（换成非法 JSON 会被解码失败那条路挡住，测不到版本这一关）。
@@ -128,6 +132,8 @@ class PlaybackTracksCacheStoreTest {
             server_id = serverId.value,
             user_id = userId.value,
             media_id = ref.mediaId.value,
+            source_key = original.source_key,
+            position = original.position,
             payload = original.payload,
             payload_version = CachedPlaybackTracksPayload.VERSION + 1,
             cached_at_epoch_ms = 0L,
@@ -142,6 +148,8 @@ class PlaybackTracksCacheStoreTest {
             server_id = serverId.value,
             user_id = userId.value,
             media_id = ref.mediaId.value,
+            source_key = "file-1",
+            position = 0L,
             payload = "{ this is not json",
             payload_version = CachedPlaybackTracksPayload.VERSION,
             cached_at_epoch_ms = 0L,
@@ -152,58 +160,149 @@ class PlaybackTracksCacheStoreTest {
 
     @Test
     fun cacheIsScopedPerUserSoASecondAccountNeverSeesTheFirstOnesTracks() {
-        store.write(ref, userId, media())
+        write(playback())
 
         assertNull(store.read(ref, UserId("someone-else")))
         assertNotNull(store.read(ref, userId))
     }
 
     @Test
-    fun writingTheSameItemTwiceReplacesRatherThanAccumulates() {
-        store.write(ref, userId, media())
-        store.write(ref, userId, media(sourceId = "source-2", container = "mp4"))
+    fun sameFileDirectAndTranscodedVariantsShareOneCacheOwner() {
+        write(
+            playback(
+                sources = listOf(
+                    source(id = "file-1:direct", mediaSourceId = "file-1", delivery = PlaybackDelivery.Direct),
+                    source(id = "file-1:transcoded", mediaSourceId = "file-1", delivery = PlaybackDelivery.Transcoded),
+                ),
+            ),
+        )
 
         val sources = assertNotNull(store.read(ref, userId))
-        assertEquals(1, sources.size, "同一条目只该有一行，实际: $sources")
-        assertEquals("source-2", sources.single().id)
-        assertEquals("mp4", sources.single().container)
+        assertEquals(1, sources.size)
+        assertEquals("file-1", sources.single().id)
+    }
+
+    @Test
+    fun differentFilesCoexistAndACompleteRefreshRemovesMissingFiles() {
+        write(
+            playback(sources = listOf(source(mediaSourceId = "file-1"), source(mediaSourceId = "file-2"))),
+        )
+        assertEquals(setOf("file-1", "file-2"), assertNotNull(store.read(ref, userId)).map { it.id }.toSet())
+
+        write(playback(sources = listOf(source(mediaSourceId = "file-2", container = "mp4"))))
+
+        val remaining = assertNotNull(store.read(ref, userId)).single()
+        assertEquals("file-2", remaining.id)
+        assertEquals("mp4", remaining.container)
+    }
+
+    @Test
+    fun sourceWithoutProvenIdentityDoesNotEraseExistingCache() {
+        write(playback())
+        write(playback(sources = listOf(source(mediaSourceId = null))))
+
+        assertEquals("file-1", assertNotNull(store.read(ref, userId)).single().id)
     }
 
     @Test
     fun emptySourceListIsNotWrittenAtAll() {
         // 空来源还原不出任何可显示内容。写一个空行只会让下次读出「这个文件没有轨道」——那是假话。
-        store.write(ref, userId, PlayerMedia(id = "media-1", sources = emptyList()))
+        write(playback(sources = emptyList()))
 
         assertNull(store.read(ref, userId))
     }
 
-    private fun media(
-        sourceId: String = "source-1",
-        container: String = "mkv",
-    ): PlayerMedia = PlayerMedia(
-        id = "media-1",
+    private fun playback(
+        sources: List<DatasourcePlaybackSource> = listOf(source()),
+    ): DatasourcePlayback = DatasourcePlayback(
+        serverId = serverId,
+        mediaId = ref.mediaId,
         duration = 42.minutes,
-        sources = listOf(
+        sources = sources,
+        playSessionId = "session-secret",
+    )
+
+    private fun write(playback: DatasourcePlayback) {
+        store.write(ref, userId, playback, playback.toPlayerMedia())
+    }
+
+    private fun DatasourcePlayback.toPlayerMedia(): PlayerMedia = PlayerMedia(
+        id = mediaId.value,
+        duration = duration,
+        sources = sources.map { source ->
             PlayerMediaSource(
-                id = sourceId,
+                id = source.id,
+                uri = source.uri,
+                delivery = when (source.delivery) {
+                    PlaybackDelivery.Direct -> PlayerMediaDelivery.Direct
+                    PlaybackDelivery.Transcoded -> PlayerMediaDelivery.Transcoded
+                },
+                container = source.container,
+                path = source.path,
+                sizeBytes = source.sizeBytes,
+                requiredHttpHeaders = source.requiredHttpHeaders,
+                tracks = PlayerTracks(
+                    video = source.videoTracks.map { track ->
+                        PlayerVideoTrack(
+                            id = track.id,
+                            codec = track.codec,
+                            width = track.width,
+                            height = track.height,
+                            bitrate = track.bitRate?.toLong(),
+                            bitDepth = track.bitDepth,
+                            videoRange = track.videoRange,
+                            videoRangeType = track.videoRangeType,
+                            frameRate = track.frameRate,
+                            title = track.title,
+                        )
+                    },
+                    audio = source.audioTracks.map { track ->
+                        PlayerAudioTrack(
+                            id = track.id,
+                            codec = track.codec,
+                            language = track.language,
+                            channels = track.channels,
+                            channelLayout = track.channelLayout,
+                            isDefault = track.isDefault,
+                        )
+                    },
+                    subtitles = source.subtitleTracks.map { track ->
+                        PlayerSubtitleTrack(
+                            id = track.id,
+                            codec = track.codec,
+                            language = track.language,
+                            url = track.url,
+                            isExternal = track.external,
+                        )
+                    },
+                ),
+            )
+        },
+    )
+
+    private fun source(
+        id: String = "file-1:direct",
+        mediaSourceId: String? = "file-1",
+        container: String = "mkv",
+        delivery: PlaybackDelivery = PlaybackDelivery.Direct,
+    ): DatasourcePlaybackSource = DatasourcePlaybackSource(
+                id = id,
+                mediaSourceId = mediaSourceId,
                 // 会话性字段：全部刻意填上可识别的值，好让上面那条「不得落盘」的断言真的有东西可查。
                 uri = "https://stream.example.test/videos/1/stream.mkv?token=secret-token",
-                delivery = PlayerMediaDelivery.Direct,
+                delivery = delivery,
                 requiredHttpHeaders = mapOf("X-Emby-Token" to "secret-token"),
-                selectedTracks = SelectedTrackState(sourceId = sourceId, audioTrackId = "a1"),
                 // 文件固有字段：这些才该落盘。
                 container = container,
-                mimeType = if (container == "mkv") "video/x-matroska" else "video/mp4",
                 path = "/media/movies/example.mkv",
                 sizeBytes = 8_589_934_592L,
-                tracks = PlayerTracks(
-                    video = listOf(
-                        PlayerVideoTrack(
+                videoTracks = listOf(
+                        DatasourceVideoTrack(
                             id = "v1",
                             codec = "hevc",
                             width = 3840,
                             height = 2160,
-                            bitrate = 15_000_000L,
+                            bitRate = 15_000_000,
                             bitDepth = 10,
                             videoRange = "HDR",
                             videoRangeType = "HDR10",
@@ -211,8 +310,8 @@ class PlaybackTracksCacheStoreTest {
                             title = "1080p HEVC 国语内嵌",
                         ),
                     ),
-                    audio = listOf(
-                        PlayerAudioTrack(
+                audioTracks = listOf(
+                        DatasourceAudioTrack(
                             id = "a1",
                             codec = "truehd",
                             language = "chi",
@@ -221,19 +320,16 @@ class PlaybackTracksCacheStoreTest {
                             isDefault = true,
                         ),
                     ),
-                    subtitles = listOf(
-                        PlayerSubtitleTrack(
+                subtitleTracks = listOf(
+                        DatasourceSubtitleTrack(
                             id = "s1",
                             codec = "ass",
                             language = "chi",
                             // 会话性：字幕下发地址，同样不得落盘。
                             url = "https://stream.example.test/subtitle-delivery/1.ass",
-                            isExternal = true,
+                            external = true,
                         ),
                     ),
-                ),
-            ),
-        ),
-    )
+            )
 
 }

@@ -7,7 +7,9 @@ import me.paxton.yanamix.data.cache.CachedPlaybackTracksPayload
 import me.paxton.yanamix.data.cache.YanamixCache
 import me.paxton.yanamix.data.cache.currentEpochMs
 import me.paxton.yanamix.data.cache.toCachedPlaybackPayload
-import me.paxton.yanamix.data.cache.toCachedSources
+import me.paxton.yanamix.data.cache.toCachedPlaybackSourcePayload
+import me.paxton.yanamix.data.cache.toCachedSource
+import me.paxton.yanamix.datasource.api.DatasourcePlayback
 import me.paxton.yanamix.domain.id.MediaRef
 import me.paxton.yanamix.domain.id.UserId
 import me.paxton.yanamix.platform.api.logging.AppLogger
@@ -26,34 +28,40 @@ import me.paxton.yanamix.videoplayer.api.PlayerMedia
  *
  * 三种「本地没有可信内容」一律返回空列表（调用方据此当作未命中）：行不存在、payload 版本不认、解不出来。
  */
+interface PlaybackTracksCache {
+    fun read(ref: MediaRef, userId: UserId): List<CachedPlaybackSource>?
+    fun write(ref: MediaRef, userId: UserId, playback: DatasourcePlayback, media: PlayerMedia)
+}
+
 class PlaybackTracksCacheStore(
     private val cache: YanamixCache,
     private val clock: () -> Long = { currentEpochMs() },
     private val logger: AppLogger? = null,
     private val json: Json = Json { ignoreUnknownKeys = true; encodeDefaults = false },
-) {
+) : PlaybackTracksCache {
     /**
      * 读回文件固有部分。返回 null 表示未命中（含版本不认 / 解码失败），**不抛**——
      * 调用方是详情页首屏，缓存读不出来只该退回「照旧等真协商」，不该变成一个错误弹给用户。
      */
-    fun read(ref: MediaRef, userId: UserId): List<CachedPlaybackSource>? {
-        val row = cache.cachedPlaybackTracksQueries
-            .selectById(ref.serverId.value, userId.value, ref.mediaId.value)
-            .executeAsOneOrNull()
-            ?: return null
-        // 版本不等 = 旧版本写下的行本身没错，只是结构已经不认了 ⇒ 未命中（不是损坏），回源重建。
-        if (row.payload_version != CachedPlaybackTracksPayload.VERSION) return null
-        val payload = try {
-            json.decodeFromString<CachedPlaybackTracksPayload>(row.payload)
-        } catch (error: SerializationException) {
-            logMiss(ref, "payload 解码失败: ${error.message}")
-            return null
-        } catch (error: IllegalArgumentException) {
-            logMiss(ref, "payload 非法: ${error.message}")
-            return null
+    override fun read(ref: MediaRef, userId: UserId): List<CachedPlaybackSource>? {
+        val rows = cache.cachedPlaybackTracksQueries
+            .selectByMedia(ref.serverId.value, userId.value, ref.mediaId.value)
+            .executeAsList()
+        if (rows.isEmpty()) return null
+        val sources = rows.map { row ->
+            // 任一 source 行版本不认或损坏，都不能返回一个假装完整的 source set。
+            if (row.payload_version != CachedPlaybackTracksPayload.VERSION) return null
+            val payload = try {
+                json.decodeFromString<CachedPlaybackTracksPayload>(row.payload)
+            } catch (error: SerializationException) {
+                logMiss(ref, "payload 解码失败: ${error.message}")
+                return null
+            } catch (error: IllegalArgumentException) {
+                logMiss(ref, "payload 非法: ${error.message}")
+                return null
+            }
+            payload.toCachedSource()
         }
-        val sources = payload.toCachedSources()
-        // 空来源列表还原不出任何可显示内容，与未命中等价。不返回空列表冒充「这个文件没有轨道」。
         return sources.takeIf { it.isNotEmpty() }
     }
 
@@ -61,20 +69,36 @@ class PlaybackTracksCacheStore(
      * 写入文件固有部分。失败记 Warning 但**不影响**本次播放解析——那已经成功了，
      * 缓存写不进去只是下次少一次首屏加速。不静默吞异常，否则「缓存从来没生效」无从排查。
      */
-    fun write(ref: MediaRef, userId: UserId, media: PlayerMedia) {
-        // 没有来源的协商结果存下来也还原不出任何可显示内容，直接不写。
-        if (media.sources.isEmpty()) return
+    override fun write(ref: MediaRef, userId: UserId, playback: DatasourcePlayback, media: PlayerMedia) {
+        val sourcePayloads = playback.sources
+            .mapNotNull { source ->
+                val sourceKey = source.mediaSourceId?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+                media.sources.firstOrNull { it.id == source.id }?.toCachedPlaybackSourcePayload(sourceKey)
+            }
+            .distinctBy { it.sourceKey }
+        // 没有可证明文件身份的 source 时不覆盖旧集合；否则会把「本次协议资料不足」伪装成空集合真值。
+        if (sourcePayloads.isEmpty()) return
         try {
-            cache.cachedPlaybackTracksQueries.insertOrReplace(
-                server_id = ref.serverId.value,
-                user_id = userId.value,
-                media_id = ref.mediaId.value,
-                // 丢弃会话字段发生在这一步（见 toCachedPlaybackPayload 的说明）：磁盘上从一开始
-                // 就没有 uri / headers / delivery，而不是「存了但读的时候记得别用」。
-                payload = json.encodeToString(media.toCachedPlaybackPayload()),
-                payload_version = CachedPlaybackTracksPayload.VERSION,
-                cached_at_epoch_ms = clock(),
-            )
+            cache.transaction {
+                cache.cachedPlaybackTracksQueries.deleteByMedia(
+                    ref.serverId.value,
+                    userId.value,
+                    ref.mediaId.value,
+                )
+                sourcePayloads.forEachIndexed { position, source ->
+                    cache.cachedPlaybackTracksQueries.insertOrReplace(
+                        server_id = ref.serverId.value,
+                        user_id = userId.value,
+                        media_id = ref.mediaId.value,
+                        source_key = source.sourceKey,
+                        position = position.toLong(),
+                        // 会话字段未进入 SourcePayload；同文件 direct/transcoded 在 distinctBy 前已合并。
+                        payload = json.encodeToString(source.toCachedPlaybackPayload(media.duration)),
+                        payload_version = CachedPlaybackTracksPayload.VERSION,
+                        cached_at_epoch_ms = clock(),
+                    )
+                }
+            }
         } catch (error: CancellationException) {
             throw error
         } catch (error: Throwable) {

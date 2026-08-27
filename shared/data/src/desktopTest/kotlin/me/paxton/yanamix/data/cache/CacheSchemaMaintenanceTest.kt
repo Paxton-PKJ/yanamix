@@ -135,6 +135,41 @@ class CacheSchemaMaintenanceTest {
     }
 
     @Test
+    fun legacyPlaybackTracksTableIsRebuiltWithoutGuessingSourceIdentity() {
+        val driver = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY)
+        YanamixCache.Schema.create(driver)
+        driver.executeSql("DROP TABLE CachedPlaybackTracks")
+        driver.executeSql(
+            """
+                CREATE TABLE CachedPlaybackTracks (
+                    server_id TEXT NOT NULL,
+                    user_id TEXT NOT NULL,
+                    media_id TEXT NOT NULL,
+                    payload TEXT NOT NULL,
+                    payload_version INTEGER NOT NULL,
+                    cached_at_epoch_ms INTEGER NOT NULL,
+                    PRIMARY KEY (server_id, user_id, media_id)
+                )
+            """.trimIndent(),
+        )
+        driver.executeSql(
+            "INSERT INTO CachedPlaybackTracks VALUES ('server-1', 'user-1', 'media-1', '{}', 1, 1)",
+        )
+        driver.executeSql("CREATE TABLE SentinelPlaybackMigration (value TEXT NOT NULL)")
+        driver.executeSql("INSERT INTO SentinelPlaybackMigration VALUES ('keep')")
+
+        driver.ensureCacheSchemaMaintenance()
+
+        assertTrue(driver.hasColumn("CachedPlaybackTracks", "source_key"))
+        assertEquals(
+            listOf("server_id", "user_id", "media_id", "source_key"),
+            driver.primaryKeyColumns("CachedPlaybackTracks"),
+        )
+        assertEquals(0L, driver.rowCount("CachedPlaybackTracks"), "旧行无法证明 source identity，必须定向失效")
+        assertEquals(1L, driver.rowCount("SentinelPlaybackMigration"), "不得波及非目标表")
+    }
+
+    @Test
     fun userStateFavoriteConstraintIsMigratedToNullableWithoutLosingRows() {
         val driver = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY)
         YanamixCache.Schema.create(driver)
@@ -393,6 +428,21 @@ class CacheSchemaMaintenanceTest {
                 if (cursor.getString(1) == column) notNull = cursor.getLong(3) == 1L
             }
             QueryResult.Value(notNull)
+        },
+        parameters = 0,
+        binders = null,
+    ).value
+
+    private fun SqlDriver.primaryKeyColumns(table: String): List<String> = executeQuery(
+        identifier = null,
+        sql = "PRAGMA table_info($table)",
+        mapper = { cursor ->
+            val columns = mutableListOf<Pair<Long, String>>()
+            while (cursor.next().value) {
+                val pk = cursor.getLong(5) ?: 0L
+                if (pk > 0L) columns += pk to (cursor.getString(1) ?: "")
+            }
+            QueryResult.Value(columns.sortedBy { it.first }.map { it.second })
         },
         parameters = 0,
         binders = null,

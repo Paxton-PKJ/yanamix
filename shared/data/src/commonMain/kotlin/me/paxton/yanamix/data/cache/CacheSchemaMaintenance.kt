@@ -62,7 +62,24 @@ internal fun SqlDriver.ensureCachedMediaDetailTable() {
  * `CachedPlaybackTracksPayload.VERSION` 而非 ALTER TABLE。
  */
 internal fun SqlDriver.ensureCachedPlaybackTracksTable() {
-    executeSql(cachedPlaybackTracksCreateStatement)
+    if (!tableExists("CachedPlaybackTracks")) {
+        executeSql(cachedPlaybackTracksCreateStatement)
+        return
+    }
+    val columns = tableInfo("CachedPlaybackTracks")
+    val expectedPrimaryKey = listOf("server_id", "user_id", "media_id", "source_key")
+    val actualPrimaryKey = columns.sortedBy { it.pk }.filter { it.pk > 0 }.map { it.name }
+    if (
+        expectedPrimaryKey == actualPrimaryKey &&
+        columns.any { it.name == "source_key" } &&
+        columns.any { it.name == "position" }
+    ) return
+
+    // 旧表没有可靠的文件 source identity；按可丢弃缓存定向重建，禁止猜测 direct/transcoded 后缀。
+    YanamixCache(this).transaction {
+        executeSql("DROP TABLE IF EXISTS CachedPlaybackTracks")
+        executeSql(cachedPlaybackTracksCreateStatement)
+    }
 }
 
 /**
@@ -214,6 +231,30 @@ private fun SqlDriver.tableHasColumn(tableName: String, columnName: String): Boo
     binders = null,
 ).value
 
+private data class CacheTableColumn(val name: String, val pk: Long)
+
+private fun SqlDriver.tableInfo(tableName: String): List<CacheTableColumn> = executeQuery(
+    identifier = null,
+    sql = "PRAGMA table_info($tableName)",
+    mapper = { cursor ->
+        val columns = mutableListOf<CacheTableColumn>()
+        while (cursor.next().value) {
+            columns += CacheTableColumn(cursor.getString(1) ?: "", cursor.getLong(5) ?: 0L)
+        }
+        QueryResult.Value(columns)
+    },
+    parameters = 0,
+    binders = null,
+).value
+
+private fun SqlDriver.tableExists(tableName: String): Boolean = executeQuery(
+    identifier = null,
+    sql = "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?",
+    mapper = { cursor -> QueryResult.Value(cursor.next().value) },
+    parameters = 1,
+    binders = { bindString(0, tableName) },
+).value
+
 private fun SqlDriver.tableColumnIsNotNull(tableName: String, columnName: String): Boolean = executeQuery(
     identifier = null,
     sql = "PRAGMA table_info($tableName)",
@@ -360,10 +401,12 @@ private val cachedPlaybackTracksCreateStatement = """
         server_id TEXT NOT NULL,
         user_id TEXT NOT NULL,
         media_id TEXT NOT NULL,
+        source_key TEXT NOT NULL,
+        position INTEGER NOT NULL,
         payload TEXT NOT NULL,
         payload_version INTEGER NOT NULL,
         cached_at_epoch_ms INTEGER NOT NULL,
-        PRIMARY KEY (server_id, user_id, media_id)
+        PRIMARY KEY (server_id, user_id, media_id, source_key)
     )
 """.trimIndent()
 

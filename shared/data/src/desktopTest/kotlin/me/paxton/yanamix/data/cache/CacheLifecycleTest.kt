@@ -146,7 +146,7 @@ class CacheLifecycleTest {
         // 它们此前不在本用例里（ADR-0056/0057 落地时漏了），于是「退出服务器要清它们」这条从未被钉住。
         // ADR-0059 补齐：payload 内容与本用例无关（只验生命周期），给一份能解码的最小 JSON 即可。
         cache.cachedMediaDetailQueries.insertOrReplace(serverId, userId, "media-$suffix", "{}", 1L, 1L)
-        cache.cachedPlaybackTracksQueries.insertOrReplace(serverId, userId, "media-$suffix", "{}", 1L, 1L)
+        cache.cachedPlaybackTracksQueries.insertOrReplace(serverId, userId, "media-$suffix", "source-$suffix", 0L, "{}", 2L, 1L)
         cache.cachedPersonDetailQueries.insertOrReplace(serverId, userId, "person-$suffix", "{}", 1L, 1L)
         cache.cachedPersonListQueries.insertOrReplace(serverId, userId, "people:$suffix", "{}", 1L, 1L)
     }

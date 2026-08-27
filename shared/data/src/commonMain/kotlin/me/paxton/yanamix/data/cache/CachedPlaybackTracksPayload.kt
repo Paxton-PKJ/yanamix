@@ -34,7 +34,7 @@ import kotlinx.serialization.Serializable
  */
 @Serializable
 internal data class CachedPlaybackTracksPayload(
-    @SerialName("sources") val sources: List<SourcePayload> = emptyList(),
+    @SerialName("source") val source: SourcePayload,
     @SerialName("durationMs") val durationMs: Long? = null,
 ) {
     companion object {
@@ -42,13 +42,13 @@ internal data class CachedPlaybackTracksPayload(
          * payload 结构版本。读取时与行里的值比较，**不等即当作未命中**（不是损坏）回源重建。
          * 改结构时递增这里即可，无需 ALTER TABLE、无需迁移业务值。
          */
-        const val VERSION: Long = 1L
+        const val VERSION: Long = 2L
     }
 }
 
 @Serializable
 internal data class SourcePayload(
-    @SerialName("id") val id: String,
+    @SerialName("sourceKey") val sourceKey: String,
     @SerialName("container") val container: String? = null,
     @SerialName("mimeType") val mimeType: String? = null,
     @SerialName("path") val path: String? = null,

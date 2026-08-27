@@ -1,5 +1,13 @@
 # Stage 8 UI Navigation History
 
+## v1.260：播放轨道文件 ownership 与并发提交（2026-08-27）
+
+状态：实现与自动化测试完成。`CachedPlaybackTracks` 从每媒体一行整份 sources blob 改为按 `serverId + userId + mediaId + sourceKey` 保存文件 owner；`sourceKey` 取 datasource 已证明的 `mediaSourceId`，不使用 `PlayerMediaSource.id` 的 `:direct/:transcoded` 协商变体。同一 PlaybackInfo 的完整 source set 在单事务内替换并保留响应顺序；旧三元主键表无法证明文件 identity，启动维护时仅定向失效该表，不猜测迁移。
+
+并发方面，`resolvePlayback()` 按 `(server,user,media)` 复用现有 `CacheInFlightCoordinator`：同 identity 并发调用共享一个 PlaybackInfo/resolver 生产者，不同 identity 继续并行；缓存提交前再比较 generation 与 session fingerprint，账号切换或登出后的旧响应只返回给原调用者，不写入磁盘。没有新增 timeout、重试、容量或截断规则。
+
+证据：`PlaybackTracksCacheStoreTest` 覆盖 direct/transcoded 同文件归并、不同文件共存与完整集合退休、未知 source identity 不破坏旧缓存、敏感/会话字段不落盘；`RealPlaybackUseCaseTest` 覆盖同媒体并发 single-flight、账号切换与登出拒绝旧提交；`CacheSchemaMaintenanceTest` 覆盖旧表定向失效和四元主键；相关定向 desktopTest 通过。架构决策见 ADR-0057 v1.1、ADR-0061。
+
 ## v1.259：聚合页多服务器用户身份事件隔离（2026-08-27）
 
 状态：实现与自动化测试完成。App-shell 在聚合模式开启时异步读取参与聚合且已登录服务器的当前 `UserId`，形成同步可读的服务器用户映射。聚合收藏与聚合历史 Holder 对 `CachedContentRefreshed` 的非空 `userId` 做服务器级精确匹配；映射缺失时拒绝非空用户事件，`userId=null` 旧事件继续兼容。事件消费不执行 suspend 查询。

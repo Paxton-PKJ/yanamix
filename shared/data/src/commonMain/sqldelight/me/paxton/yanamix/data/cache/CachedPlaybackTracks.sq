@@ -17,21 +17,28 @@ CREATE TABLE CachedPlaybackTracks (
     server_id TEXT NOT NULL,
     user_id TEXT NOT NULL,
     media_id TEXT NOT NULL,
-    -- 文件固有部分的 JSON 编码（见 CachedPlaybackTracksPayload）。
+    -- Datasource 已证明的文件身份（Emby MediaSource.Id）。不能用 `:direct` / `:transcoded`
+    -- 播放变体 id 代替，否则同一文件会拥有两份互相覆盖的固有轨道。
+    source_key TEXT NOT NULL,
+    position INTEGER NOT NULL,
+    -- 该文件固有部分的 JSON 编码（见 SourcePayload）。
     payload TEXT NOT NULL,
     -- 结构版本；不等即按未命中处理（与 CachedMediaDetail.payload_version 同一纪律）。
     payload_version INTEGER NOT NULL,
     cached_at_epoch_ms INTEGER NOT NULL,
-    PRIMARY KEY (server_id, user_id, media_id)
+    PRIMARY KEY (server_id, user_id, media_id, source_key)
 );
 
-selectById:
-SELECT * FROM CachedPlaybackTracks WHERE server_id = ? AND user_id = ? AND media_id = ?;
+selectByMedia:
+SELECT * FROM CachedPlaybackTracks WHERE server_id = ? AND user_id = ? AND media_id = ? ORDER BY position;
 
 insertOrReplace:
 INSERT OR REPLACE INTO CachedPlaybackTracks (
-    server_id, user_id, media_id, payload, payload_version, cached_at_epoch_ms
-) VALUES (?, ?, ?, ?, ?, ?);
+    server_id, user_id, media_id, source_key, position, payload, payload_version, cached_at_epoch_ms
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?);
+
+deleteByMedia:
+DELETE FROM CachedPlaybackTracks WHERE server_id = ? AND user_id = ? AND media_id = ?;
 
 deleteByServer:
 DELETE FROM CachedPlaybackTracks WHERE server_id = ?;

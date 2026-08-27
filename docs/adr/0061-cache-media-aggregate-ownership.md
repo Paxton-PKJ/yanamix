@@ -17,16 +17,19 @@ Accepted（2026-08-27）
 - query 读取使用精确 source key；没有 query identity 的 `cachedSummary` 从仍存活贡献中选择一个完整集合，不跨来源按 kind 拼接。
 - 旧图片表缺少 owner/source 身份，不能猜测迁移；缺列时按可丢弃缓存重建并等待真实回源。
 - `CachedContentRefreshed.userId` 的消费按 Server→User 身份快照过滤：单服务器 Holder 使用活动用户快照，聚合 Holder 使用每服务器映射；事件回调只做同步比较，不发起 suspend 查询。旧 `userId=null` 事件保持兼容。
+- 播放轨道以 datasource 提供的 `mediaSourceId` 作为文件 `source_key`，而不是 `PlayerMediaSource.id` 的 direct/transcoded 协商变体。完整 PlaybackInfo 响应原子替换该 media 的 source set；同一文件的多个播放变体只保留一份固有轨道。旧表无法证明 source identity，定向失效，不解析历史后缀。
+- `resolvePlayback()` 的 PlaybackInfo + resolver 生产按 `(server,user,media)` 共用 `CacheInFlightCoordinator`；同 identity 并发调用共享一个生产者，缓存提交前同时通过 generation 与 session fingerprint 守卫。不同媒体、服务器和用户仍可并行。
 
 ## 后果
 
 - 不同查询、实体类型和用户作用域的图片贡献不会互相删除或读取串扰。
 - 仍未表达普通资料字段的细粒度来源优先级；未来需要 provenance 时必须基于可证明来源新增模型，不能恢复默认 rank。
-- 播放轨道、季集/演员/章节关系仍需独立子资源 ownership 设计。
+- 季集/演员/章节关系当前继续由 `CachedMediaDetail` 整体详情快照拥有；若未来需要独立查询或生命周期，再另立关系 ownership 设计。播放轨道文件 ownership 已完成。
 - 聚合页用户身份快照由 app-shell 异步预热；若某服务器没有已确认用户身份，则拒绝该服务器的非空用户事件，避免跨账号唤醒。
 
 ## 验证
 
 - `CachedMediaUserState` nullable 迁移、unknown fallback 和优先级测试通过。
 - `CachedMediaImage` Media/Library/Genre 同 ID 隔离、不同 cacheKey 完整集合及 WatchHistory 稀疏刷新测试通过。
+- 播放轨道 direct/transcoded 同文件归并、不同文件共存、完整集合删除、旧 schema 定向失效、同 identity 并发合流、切换账号/登出拒绝旧提交测试通过。
 - `:shared:data:allTests`、`:shared:data:compileAndroidMain`、`:shared:data:verifySqlDelightMigration` 通过；migration 期间保留已知 SQLite worker DLL lock 日志。

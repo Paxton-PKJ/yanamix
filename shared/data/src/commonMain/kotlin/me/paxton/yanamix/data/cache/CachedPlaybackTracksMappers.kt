@@ -4,7 +4,7 @@ import kotlin.time.Duration
 import kotlin.time.Duration.Companion.milliseconds
 import me.paxton.yanamix.videoplayer.api.CachedPlaybackSource
 import me.paxton.yanamix.videoplayer.api.PlayerAudioTrack
-import me.paxton.yanamix.videoplayer.api.PlayerMedia
+import me.paxton.yanamix.videoplayer.api.PlayerMediaSource
 import me.paxton.yanamix.videoplayer.api.PlayerSubtitleTrack
 import me.paxton.yanamix.videoplayer.api.PlayerTracks
 import me.paxton.yanamix.videoplayer.api.PlayerVideoTrack
@@ -17,22 +17,20 @@ import me.paxton.yanamix.videoplayer.api.PlayerVideoTrack
  * 丢弃发生在写入侧而非读取侧是刻意的——磁盘上从一开始就没有这些字段，
  * 而不是「存了但读的时候记得别用」。
  */
-internal fun PlayerMedia.toCachedPlaybackPayload(): CachedPlaybackTracksPayload =
-    CachedPlaybackTracksPayload(
-        sources = sources.map { source ->
-            SourcePayload(
-                id = source.id,
-                container = source.container,
-                mimeType = source.mimeType,
-                path = source.path,
-                sizeBytes = source.sizeBytes,
-                video = source.tracks.video.map { it.toPayload() },
-                audio = source.tracks.audio.map { it.toPayload() },
-                subtitles = source.tracks.subtitles.map { it.toPayload() },
-            )
-        },
-        durationMs = duration?.inWholeMilliseconds,
+internal fun PlayerMediaSource.toCachedPlaybackSourcePayload(sourceKey: String): SourcePayload =
+    SourcePayload(
+        sourceKey = sourceKey,
+        container = container,
+        mimeType = mimeType,
+        path = path,
+        sizeBytes = sizeBytes,
+        video = tracks.video.map { it.toPayload() },
+        audio = tracks.audio.map { it.toPayload() },
+        subtitles = tracks.subtitles.map { it.toPayload() },
     )
+
+internal fun SourcePayload.toCachedPlaybackPayload(duration: Duration?): CachedPlaybackTracksPayload =
+    CachedPlaybackTracksPayload(source = this, durationMs = duration?.inWholeMilliseconds)
 
 private fun PlayerVideoTrack.toPayload() = VideoTrackPayload(
     id = id,
@@ -92,21 +90,20 @@ private fun PlayerSubtitleTrack.toPayload() = SubtitleTrackPayload(
  * 还原成 [CachedPlaybackSource] 而非 `PlayerMediaSource`：那个类型的 `uri` 非空，
  * 而缓存里根本没有地址可填。**不编空串**——见 `MediaSourceInfo` 的类级说明。
  */
-internal fun CachedPlaybackTracksPayload.toCachedSources(): List<CachedPlaybackSource> =
-    sources.map { source ->
-        CachedPlaybackSource(
-            id = source.id,
-            container = source.container,
-            mimeType = source.mimeType,
-            path = source.path,
-            sizeBytes = source.sizeBytes,
-            tracks = PlayerTracks(
-                video = source.video.map { it.toDomain() },
-                audio = source.audio.map { it.toDomain() },
-                subtitles = source.subtitles.map { it.toDomain() },
-            ),
-        )
-    }
+internal fun CachedPlaybackTracksPayload.toCachedSource(): CachedPlaybackSource = source.toCachedSource()
+
+private fun SourcePayload.toCachedSource(): CachedPlaybackSource = CachedPlaybackSource(
+    id = sourceKey,
+    container = container,
+    mimeType = mimeType,
+    path = path,
+    sizeBytes = sizeBytes,
+    tracks = PlayerTracks(
+        video = video.map { it.toDomain() },
+        audio = audio.map { it.toDomain() },
+        subtitles = subtitles.map { it.toDomain() },
+    ),
+)
 
 /** payload 里的时长（毫秒）还原为 [Duration]；缺失即 null。 */
 internal fun CachedPlaybackTracksPayload.cachedDuration(): Duration? = durationMs?.milliseconds

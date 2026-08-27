@@ -1,6 +1,9 @@
 package me.paxton.yanamix.data.playback
 
 import kotlin.time.Duration
+import me.paxton.yanamix.data.media.CacheIdentity
+import me.paxton.yanamix.data.media.CacheInFlightCoordinator
+import me.paxton.yanamix.data.media.CacheRefreshIntent
 import me.paxton.yanamix.data.media.readStoredSession
 import me.paxton.yanamix.data.server.RealServerRepository
 import me.paxton.yanamix.datasource.api.DatasourceAuthSession
@@ -50,7 +53,8 @@ class RealPlaybackUseCase(
      * 播放信息文件固有部分的缓存（ADR-0057）。null = 本环境没有 SQL 缓存（fake 仓库 / 未注入的测试），
      * 此时 [resolvePlayback] 行为与本轮改动前完全一致：不读、不写，照旧每次真协商。
      */
-    private val playbackTracksCache: PlaybackTracksCacheStore? = null,
+    private val playbackTracksCache: PlaybackTracksCache? = null,
+    private val playbackCacheCoordinator: CacheInFlightCoordinator = CacheInFlightCoordinator(),
 ) : PlaybackUseCase, CachedPlaybackTracksSource {
     override suspend fun prepare(request: PlaybackPrepareRequest): DomainResult<PreparedPlayback> = withStorageErrorMapping {
         val session = readSession(request.ref.serverId) ?: return@withStorageErrorMapping unauthorized(request.ref.serverId)
@@ -125,31 +129,50 @@ class RealPlaybackUseCase(
      */
     override suspend fun resolvePlayback(ref: MediaRef): DomainResult<PlayerMedia> = withStorageErrorMapping {
         val session = readSession(ref.serverId) ?: return@withStorageErrorMapping unauthorized(ref.serverId)
-        val playbackRequest = DatasourcePlaybackRequest(
-            ref = ref,
-            profile = playerFactory.capabilities.toDatasourcePlaybackProfile(),
+        val sessionFingerprint = session.cacheFingerprint()
+        val identity = CacheIdentity(
+            serverId = ref.serverId.value,
+            userId = session.user.id.value,
+            kind = playbackTracksCacheKind,
+            cacheKey = ref.mediaId.value,
         )
-        val playback = when (val result = datasource.playback(session, playbackRequest)) {
-            is DatasourceResult.Success -> result.value
-            is DatasourceResult.Failure -> return@withStorageErrorMapping DomainResult.Failure(result.error.toPlaybackError())
-        }
-        val userSelection = when (val result = trackSelectionRepository.get(ref)) {
-            is DomainResult.Success -> result.value
-            is DomainResult.Failure -> return@withStorageErrorMapping DomainResult.Failure(result.error.toResolverPlaybackError())
-        }
-        when (
-            val result = resolver.resolve(
-                playback = playback,
-                preference = readPlaybackPreference().copy(preferredSourceId = userSelection?.preferredSourceId),
-                capabilities = playerFactory.capabilities,
-                userSelection = userSelection,
+        playbackCacheCoordinator.execute(identity, CacheRefreshIntent.DefaultMiss) { commitIfCurrent ->
+            val playbackRequest = DatasourcePlaybackRequest(
+                ref = ref,
+                profile = playerFactory.capabilities.toDatasourcePlaybackProfile(),
             )
-        ) {
-            is DomainResult.Success -> {
-                playbackTracksCache?.write(ref, session.user.id, result.value)
-                DomainResult.Success(result.value)
+            val playback = when (val result = datasource.playback(session, playbackRequest)) {
+                is DatasourceResult.Success -> result.value
+                is DatasourceResult.Failure -> return@execute DomainResult.Failure(result.error.toPlaybackError())
             }
-            is DomainResult.Failure -> DomainResult.Failure(result.error.toResolverPlaybackError())
+            val userSelection = when (val result = trackSelectionRepository.get(ref)) {
+                is DomainResult.Success -> result.value
+                is DomainResult.Failure -> return@execute DomainResult.Failure(result.error.toResolverPlaybackError())
+            }
+            when (
+                val result = resolver.resolve(
+                    playback = playback,
+                    preference = readPlaybackPreference().copy(preferredSourceId = userSelection?.preferredSourceId),
+                    capabilities = playerFactory.capabilities,
+                    userSelection = userSelection,
+                )
+            ) {
+                is DomainResult.Success -> {
+                    if (playbackTracksCache != null) {
+                        commitIfCurrent {
+                            val currentSession = readSession(ref.serverId)
+                            if (currentSession?.cacheFingerprint() != sessionFingerprint) {
+                                false
+                            } else {
+                                playbackTracksCache.write(ref, session.user.id, playback, result.value)
+                                true
+                            }
+                        }
+                    }
+                    DomainResult.Success(result.value)
+                }
+                is DomainResult.Failure -> DomainResult.Failure(result.error.toResolverPlaybackError())
+            }
         }
     }
 
@@ -309,8 +332,20 @@ class RealPlaybackUseCase(
     }
 
     private companion object {
+        const val playbackTracksCacheKind = "PlaybackTracks"
     }
 }
+
+private data class PlaybackCacheSessionFingerprint(
+    val sessionId: String,
+    val serverUrl: String,
+    val userId: UserId,
+    val authState: me.paxton.yanamix.datasource.api.DatasourceAuthState,
+    val accessToken: String?,
+)
+
+private fun DatasourceAuthSession.cacheFingerprint(): PlaybackCacheSessionFingerprint =
+    PlaybackCacheSessionFingerprint(sessionId, serverUrl, user.id, authState, accessToken)
 
 // Overlay logo for the player top-left. Prefers the standard (dark) logo, falling back to the light
 // variant so a media with only one variant still shows one. Null when neither exists.
