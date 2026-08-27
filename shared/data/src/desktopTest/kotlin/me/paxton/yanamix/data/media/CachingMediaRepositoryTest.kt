@@ -235,7 +235,8 @@ class CachingMediaRepositoryTest {
         val first = genre("genre-1", "Action")
         val second = genre("genre-2", "Drama")
         val datasource = CountingMediaDatasource(genreItems = listOf(first))
-        val fixture = fixture(datasource = datasource, withSession = true)
+        val logger = RecordingAppLogger()
+        val fixture = fixture(datasource = datasource, withSession = true, logger = logger)
         val query = GenreQuery(serverId, libraryId)
 
         assertEquals(listOf(first), assertSuccess(fixture.repository.genres(query)))
@@ -263,7 +264,8 @@ class CachingMediaRepositoryTest {
                 return DatasourceResult.Success(expected)
             }
         }
-        val fixture = fixture(datasource = datasource, withSession = true)
+        val logger = RecordingAppLogger()
+        val fixture = fixture(datasource = datasource, withSession = true, logger = logger)
 
         val first = async { fixture.repository.libraries(LibraryQuery(serverId)) }
         entered.await()
@@ -295,7 +297,8 @@ class CachingMediaRepositoryTest {
                 return DatasourceResult.Success(expected)
             }
         }
-        val fixture = fixture(datasource = datasource, withSession = true)
+        val logger = RecordingAppLogger()
+        val fixture = fixture(datasource = datasource, withSession = true, logger = logger)
 
         val request = async { fixture.repository.libraries(LibraryQuery(serverId)) }
         entered.await()
@@ -310,6 +313,13 @@ class CachingMediaRepositoryTest {
                     LibraryQuery(serverId, cachePolicy = CachePolicy.CacheOnly),
                 ),
             ),
+        )
+        val rejection = logger.entries.single { entry ->
+            entry.context?.extras?.get(LogContext.EXTRA_CACHE_COMMIT_REJECTION) == "session_changed"
+        }
+        assertEquals(
+            CacheRefreshIntent.DefaultMiss.name,
+            rejection.context?.extras?.get(LogContext.EXTRA_CACHE_INTENT),
         )
         writeStoredSession(fixture.settingsStore, fixture.tokenStore, userId = "user-1")
         assertIs<DomainError.NotFound>(
@@ -865,6 +875,54 @@ class CachingMediaRepositoryTest {
         assertEquals("Browse overview", restored.overview)
         assertEquals(2024, restored.productionYear)
         assertEquals(1L, fixture.cache.cachedMediaItemContributionQueries.countAll().executeAsOne())
+    }
+
+    @Test
+    fun successfulBrowseWriteRetiresOlderFamilyVersionWithinTheSameUserScope() = runTest {
+        val item = mediaItem("retirement-media", "Current")
+        val datasource = CountingMediaDatasource(browseItems = listOf(item))
+        val logger = RecordingAppLogger()
+        val fixture = fixture(datasource = datasource, withSession = true, logger = logger)
+        val query = MediaQuery(serverId, cachePolicy = CachePolicy.ForceRefresh)
+        assertSuccess(fixture.repository.browse(query))
+
+        val currentKey = assertNotNull(
+            fixture.driver.singleString("SELECT cache_key FROM CacheMetadata WHERE cache_key LIKE 'browse:v8:%'"),
+        )
+        val oldKey = currentKey.replaceFirst("browse:v8:", "browse:v7:")
+        val familyKey = currentKey.replaceFirst("browse:v8:", "browse:")
+        fixture.cache.cachedMediaItemContributionQueries.insertCommit()
+        val oldCommitId = fixture.cache.cachedMediaItemContributionQueries.selectLastCommitId().executeAsOne()
+        fixture.cache.cachedMediaItemContributionQueries.insertOrReplace(
+            serverId.value, userId.value, item.ref.mediaId.value, oldKey, "Browse", oldCommitId,
+            "Old", "Movie", libraryId.value, null, null, null, null, null, null,
+            null, null, null, 0L, null, null, null, null, 1L,
+        )
+        fixture.cache.cachedQueryResultQueries.insertOrReplace(oldKey, item.ref.mediaId.value, serverId.value, userId.value, 0L)
+        fixture.cache.cachedMediaImageQueries.insertOrReplace(
+            serverId.value, userId.value, "Media", item.ref.mediaId.value, oldKey, "Browse",
+            "old-image", "old-image", "Primary", 1L,
+        )
+        fixture.cache.cacheMetadataQueries.upsert(oldKey, serverId.value, userId.value, familyKey, 1L)
+        fixture.cache.cacheMetadataQueries.upsert(oldKey, serverId.value, "other-user", familyKey, 1L)
+
+        assertSuccess(fixture.repository.browse(query))
+
+        assertEquals(0L, fixture.driver.singleLong("SELECT COUNT(*) FROM CacheMetadata WHERE cache_key = '$oldKey' AND user_id = '${userId.value}'"))
+        assertEquals(0L, fixture.driver.singleLong("SELECT COUNT(*) FROM CachedQueryResult WHERE cache_key = '$oldKey' AND user_id = '${userId.value}'"))
+        assertEquals(0L, fixture.driver.singleLong("SELECT COUNT(*) FROM CachedMediaImage WHERE source_key = '$oldKey' AND user_id = '${userId.value}'"))
+        assertEquals(0L, fixture.driver.singleLong("SELECT COUNT(*) FROM CachedMediaItemContribution WHERE source_key = '$oldKey' AND user_id = '${userId.value}'"))
+        assertEquals(1L, fixture.driver.singleLong("SELECT COUNT(*) FROM CacheMetadata WHERE cache_key = '$oldKey' AND user_id = 'other-user'"))
+        assertEquals(1L, fixture.driver.singleLong("SELECT COUNT(*) FROM CacheMetadata WHERE cache_key = '$currentKey' AND user_id = '${userId.value}'"))
+        assertEquals(0L, fixture.driver.singleLong("SELECT COUNT(*) FROM CachedMediaContributionCommit WHERE commit_id = $oldCommitId"))
+        val retirement = logger.entries.last { entry ->
+            entry.context?.extras?.get(LogContext.EXTRA_CACHE_GC_ACTION) == "retire_endpoint_family"
+        }
+        assertEquals("1", retirement.context?.extras?.get(LogContext.EXTRA_CACHE_RETIRED_KEYS))
+        assertEquals("1", retirement.context?.extras?.get(LogContext.EXTRA_CACHE_GC_CANDIDATES))
+        assertTrue(
+            logger.entries.any { it.context?.extras?.get(LogContext.EXTRA_CACHE_GC_ACTION) == "reference_safe_scope_gc" },
+        )
     }
 
     // region ADR-0052 观看态入缓存
@@ -2326,6 +2384,16 @@ class CachingMediaRepositoryTest {
         mapper = { cursor ->
             cursor.next().value
             QueryResult.Value(cursor.getLong(0))
+        },
+        parameters = 0,
+        binders = null,
+    ).value
+
+    private fun JdbcSqliteDriver.singleString(sql: String): String? = executeQuery(
+        identifier = null,
+        sql = sql,
+        mapper = { cursor ->
+            if (cursor.next().value) QueryResult.Value(cursor.getString(0)) else QueryResult.Value(null)
         },
         parameters = 0,
         binders = null,

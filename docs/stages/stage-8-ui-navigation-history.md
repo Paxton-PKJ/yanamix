@@ -1,5 +1,15 @@
 # Stage 8 UI Navigation History
 
+## v1.264：缓存生命周期、版本退休与结构化观测收口（2026-08-27）
+
+状态：实现与自动化验证完成。新增 browse endpoint family 旧版本端到端退休测试，覆盖同 scope 旧 metadata/query/image/profile contribution/commit 删除、当前 key 保留与其它用户隔离；`CacheMetadata.family_key` 旧 schema 采用 nullable ADD COLUMN 幂等迁移。`CacheLifecycleTest` 直接验证 server/user 清理仅回收孤儿 contribution commit，global 清理清空 commit 表。
+
+endpoint family retirement 现在记录脱敏 identity、退休 key 数与受影响媒体候选数；reference-safe scope GC 只记录清理动作与脱敏 scope identity，不伪造 SQLite affected rows；session fingerprint 拒绝补齐 refresh intent，并与同 trace 的 generation/coordination 日志关联。
+
+事件总线保持 `replay=0 + extraBufferCapacity=64 + DROP_OLDEST` 和非挂起 `tryEmit`。由于 `MutableSharedFlow` 不暴露被覆盖旧元素，本阶段明确不伪造精确 dropped-count；若未来必须提供，需要独立的显式可计数队列设计。
+
+证据：`successfulBrowseWriteRetiresOlderFamilyVersionWithinTheSameUserScope`、`legacyCacheMetadataAddsNullableFamilyKeyInPlaceAndRemainsIdempotent`、`CacheLifecycleTest` 三类清理及结构化日志断言；`:shared:data:allTests`、Android 编译与 SQLDelight migration aggregate task 通过。见 ADR-0061。
+
 ## v1.263：媒体资料 source contribution 与 canonical 聚合根（2026-08-27）
 
 状态：实现与自动化测试完成。新增 `CachedMediaItemContribution` 与数据库 commit sequence：Browse/Latest/Favorites/WatchHistory 各 query 按完整 `cacheKey` 保存自身资料 patch，刷新、空集合和版本退休只删除自身 contribution。`CachedMediaItem` 改为版本化 canonical root，逐字段选择最近成功提交的非空普通来源值，缺口才回退 WatchHistory；来源撤销后从仍存活 contribution 重投影。未引入静态 source-rank，也未让写入时间表达端点权威等级。

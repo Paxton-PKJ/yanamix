@@ -25,6 +25,7 @@ class CacheLifecycleTest {
             assertEquals(0L, driver.rowCount(table, "server-1"), "$table retained deleted-server cache")
             assertTrue(driver.rowCount(table, "server-2") > 0L, "$table removed unrelated server cache")
         }
+        assertEquals(1L, driver.rowCount("CachedMediaContributionCommit"), "仍被 server-2 contribution 引用的 commit 必须保留")
     }
 
     @Test
@@ -42,6 +43,7 @@ class CacheLifecycleTest {
             assertTrue(driver.rowCount(table, "server-1", "user-2") > 0L, "$table removed sibling user cache")
             assertTrue(driver.rowCount(table, "server-2", "user-1") > 0L, "$table removed other server cache")
         }
+        assertEquals(2L, driver.rowCount("CachedMediaContributionCommit"), "仍被其它用户/服务器引用的 commit 必须保留")
     }
 
     @Test
@@ -68,6 +70,7 @@ class CacheLifecycleTest {
         assertEquals(1, diskClears)
         assertEquals(1, failureClears)
         cacheTables.forEach { table -> assertEquals(0L, driver.rowCount(table)) }
+        assertEquals(0L, driver.rowCount("CachedMediaContributionCommit"))
     }
 
     @Test

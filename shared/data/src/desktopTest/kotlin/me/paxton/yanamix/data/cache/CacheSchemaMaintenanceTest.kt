@@ -137,6 +137,32 @@ class CacheSchemaMaintenanceTest {
     }
 
     @Test
+    fun legacyCacheMetadataAddsNullableFamilyKeyInPlaceAndRemainsIdempotent() {
+        val driver = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY)
+        YanamixCache.Schema.create(driver)
+        driver.executeSql("DROP TABLE CacheMetadata")
+        driver.executeSql(
+            """
+                CREATE TABLE CacheMetadata (
+                    cache_key TEXT NOT NULL,
+                    server_id TEXT NOT NULL,
+                    user_id TEXT NOT NULL,
+                    last_refresh_epoch_ms INTEGER NOT NULL,
+                    PRIMARY KEY (cache_key, server_id, user_id)
+                )
+            """.trimIndent(),
+        )
+        driver.executeSql("INSERT INTO CacheMetadata VALUES ('browse:v7:old','server-1','user-1',123)")
+
+        driver.ensureCacheSchemaMaintenance()
+        driver.ensureCacheSchemaMaintenance()
+
+        assertTrue(driver.hasColumn("CacheMetadata", "family_key"))
+        assertEquals(1L, driver.rowCount("CacheMetadata"), "补 nullable family_key 不得清空旧 metadata")
+        assertEquals(1L, driver.rowCount("CacheMetadata WHERE family_key IS NULL"))
+    }
+
+    @Test
     fun legacySharedMediaRootIsInvalidatedWithoutGuessingContributionSource() {
         val driver = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY)
         YanamixCache.Schema.create(driver)

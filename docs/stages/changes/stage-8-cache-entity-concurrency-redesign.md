@@ -28,5 +28,5 @@ ADR-0045 已建立 server/user/query identity、原子查询快照和 stale sing
 
 - [x] 更新 Stage Plan 与 ADR，完成同 identity 并发协调和会话提交守卫。
 - [x] 实现媒体聚合根、媒体子资源和独立用户状态缓存（普通资料 contribution/canonical root、用户状态、图片 ownership、播放轨道文件 ownership 及旧共享根定向失效均已完成）。
-- [ ] 实现结构化 endpoint 生命周期、用户级事件隔离和观测字段。
-- [ ] 完成全任务集成验证与真实页面性能新基线。
+- [x] 实现结构化 endpoint 生命周期、用户级事件隔离和观测字段；SharedFlow 精确 dropped-count 因现有 API 不可证明而明确不伪造。
+- [x] 完成缓存跨子任务集成验证与 Windows 构建门。真实页面性能新基线不属于本缓存优化任务，另由页面性能计划管理。

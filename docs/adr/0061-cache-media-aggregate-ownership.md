@@ -23,6 +23,8 @@ Accepted（2026-08-27）
 - 同一文件存在多个播放协商变体时，缓存归并显式优先 direct 的固有属性，不能依赖响应顺序；schema maintenance 校验 source 表的完整列集合，避免生成查询对中间损坏结构延迟失败。
 - 网络与 resolver 在协调锁外运行；最终 generation/session 检查和短 SQL 事务处于该 identity 的提交临界区，保证 invalidate 不会穿插在检查与写入之间。该约束只串行同 identity，不影响不同媒体/用户/服务器的并行吞吐。
 - `CachedMediaItem.type`、媒体/媒体库/题材图片 `kind` 非空但无法解析时，完整快照判 `Corrupt`；禁止默认成 `Unknown` / `Primary`，也禁止只丢坏图片返回部分成功。
+- endpoint family 退休记录脱敏 identity、退休 key 数与受影响媒体候选数；reference-safe scope GC 只记录清理动作与脱敏 scope identity，不把刷新输入条数伪装成实际删除量。session fingerprint 拒绝日志补齐 refresh intent，与协调器同 trace 下的 generation/coordination 日志关联。
+- `RealDataChangeBus` 继续使用 `replay=0 + extraBufferCapacity=64 + DROP_OLDEST` 和非挂起 `tryEmit`。该 API 不暴露被覆盖旧元素，禁止将 `tryEmit` 返回值伪造为精确 dropped-count；若未来必须观测，需另立显式可计数队列设计。
 
 ## 后果
 
@@ -38,4 +40,5 @@ Accepted（2026-08-27）
 - 播放轨道 direct/transcoded 同文件归并、不同文件共存、完整集合删除、旧 schema 定向失效、同 identity 并发合流、切换账号/登出拒绝旧提交测试通过。
 - 损坏媒体 type 与图片 kind 的 CacheOnly 测试通过：显式 `NotFound`、零网络，不返回伪造枚举值。
 - 普通资料 Browse/Latest/Favorites/WatchHistory 交错写入、来源清空后回退、旧共享根定向失效、aggregate version 拒绝及 contribution 生命周期测试通过。
+- browse family 旧版本端到端退休、`CacheMetadata.family_key` 旧 schema 幂等补列、contribution commit 的 server/user/global 清理及 retirement/GC/session rejection 日志维度测试通过。
 - `:shared:data:allTests`、`:shared:data:compileAndroidMain`、`:shared:data:verifySqlDelightMigration` 通过；migration 期间保留已知 SQLite worker DLL lock 日志。

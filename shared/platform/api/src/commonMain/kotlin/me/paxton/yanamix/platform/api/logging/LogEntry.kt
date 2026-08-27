@@ -173,6 +173,9 @@ data class LogContext(
         const val EXTRA_CACHE_COORDINATION = "cache.coordination"
         const val EXTRA_CACHE_COMMIT = "cache.commit"
         const val EXTRA_CACHE_COMMIT_REJECTION = "cache.commit_rejection"
+        const val EXTRA_CACHE_GC_ACTION = "cache.gc_action"
+        const val EXTRA_CACHE_GC_CANDIDATES = "cache.gc_candidates"
+        const val EXTRA_CACHE_RETIRED_KEYS = "cache.retired_keys"
 
         /**
          * [extras] 键：发起图片请求的页面标识（当前路由简单名，如 `Library`）。由 Coil 拦截器写入，

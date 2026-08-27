@@ -55,8 +55,8 @@
 - [x] 在 Stage 8 补充：缓存 MISS/SWR/ForceRefresh 统一同 identity single-flight，并以 generation + SessionSnapshot 阻止乱序与跨账号提交。见 ADR-0060、Stage Plan v1.247。
 - [x] 在 Stage 8 补充：完成媒体聚合根、媒体子资源和独立用户状态重构。v1.263 已完成普通资料 source contribution/canonical 投影、来源退休回退与旧共享根定向失效；v1.255-v1.261 已完成用户状态、图片、播放轨道 ownership。季集/演员/章节继续由 `CachedMediaDetail` 整体快照拥有，独立生命周期另立需求。见 ADR-0057、ADR-0061、cache redesign change proposal。
 - [x] 在 Stage 8 补充：将 watched/resume/favorite 从媒体资料行拆至 `CachedMediaUserState`。见 Stage Plan v1.250；图片、播放轨道与普通资料 ownership 已在 v1.255-v1.263 完成。
-- [ ] 在 Stage 8 补充：继续完善缓存结构化观测。当前 v1.259 已完成单服务器与聚合收藏/历史的 Server→User 快照过滤并兼容 null 事件；data 层 producer/join/supersede、generation 和 session rejection 日志已完成。`MutableSharedFlow(replay=0, extraBufferCapacity=64, DROP_OLDEST)` 的 `tryEmit` 不暴露被覆盖的旧元素，当前 API 无法可靠计算精确 dropped-count；若确需该指标，必须另行设计可观测队列/序号模型，禁止把 `tryEmit` 返回值伪装成 overflow 次数。
-- [x] 在 Stage 8 补充：提供 user-scope 缓存清理并让生产刷新事件携带 user identity。见 Stage Plan v1.249；endpoint family/version 退休与完整观测仍未完成。
+- [x] 在 Stage 8 补充：完成缓存结构化生命周期与事件观测。v1.259 已完成刷新事件 Server→User 精确过滤；v1.264 补齐 endpoint retirement、reference-safe GC 与 session rejection intent 日志和直接测试。`MutableSharedFlow(DROP_OLDEST)` 不暴露被覆盖旧元素，精确 dropped-count 明确不伪造；若未来必须提供该指标，需另立显式可计数队列设计。见 ADR-0061。
+- [x] 在 Stage 8 补充：提供 user-scope 缓存清理并让生产刷新事件携带 user identity。endpoint family/version 退休与完整可证明观测已在 v1.264 补齐。
 - [x] 在 Stage 8 补充：将 `CachedGenre` 绑定精确 `cache_key`，纳入版本退休和快照完整性。见 Stage Plan v1.251。
 
 - [ ] 在 Stage 8 补充：媒体库页 `load()` 失败语义——**缓存未命中的那一步**若网络也失败，仍整页 `Error`、把已从缓存读到的其它分区一起丢掉。原因：ADR-0052 已修掉「冷启动首屏等 `watchHistory`」（转缓存端点后命中即从磁盘返回，后台刷新失败走 `launchBackgroundRefresh`、不触发 `fail()`），故本项**范围已收窄**为「首次安装 / 缓存键升级失效 / 新增库」等无缓存场景，日常使用碰不到。要修它需要 UiState 表达「部分内容」形态（cache-first ④ Phase 2），与首屏时机是两件事。验证：清缓存后让某一库的 browse 回源失败，页面应保留其余已命中分区而非整页 Error。

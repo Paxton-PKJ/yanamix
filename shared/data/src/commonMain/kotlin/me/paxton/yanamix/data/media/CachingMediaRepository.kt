@@ -609,6 +609,7 @@ class CachingMediaRepository internal constructor(
                         commitIfCurrent = commitIfCurrent,
                         notifyOnCommit = notifyOnCommit,
                         kind = kind,
+                        intent = intent,
                     ),
                 )
             }
@@ -1112,6 +1113,22 @@ class CachingMediaRepository internal constructor(
         affectedMediaIds.forEach { reprojectMediaRoot(scope, it, clock()) }
         cache.cachedMediaItemContributionQueries.deleteUnreferencedCommits()
         cache.cacheMetadataQueries.deleteRetiredByFamily(scope.serverId.value, scope.userId.value, family, cacheKey)
+        logger?.log(
+            LogLevel.Debug,
+            tag = cacheLogTag,
+            message = "缓存旧版本快照已退休",
+            context = LogContext(
+                domain = LogDomain.Library,
+                extras = mapOf(
+                    LogContext.EXTRA_CACHE_IDENTITY to CacheIdentity(
+                        scope.serverId.value, scope.userId.value, "retirement", cacheKey,
+                    ).stableLogId(),
+                    LogContext.EXTRA_CACHE_GC_ACTION to "retire_endpoint_family",
+                    LogContext.EXTRA_CACHE_RETIRED_KEYS to retired.size.toString(),
+                    LogContext.EXTRA_CACHE_GC_CANDIDATES to affectedMediaIds.size.toString(),
+                ),
+            ),
+        )
     }
 
     private suspend fun commitRefresh(
@@ -1134,6 +1151,7 @@ class CachingMediaRepository internal constructor(
                             context.cacheKey,
                         ).stableLogId(),
                         LogContext.EXTRA_CACHE_KIND to context.kind.name,
+                        LogContext.EXTRA_CACHE_INTENT to context.intent.name,
                         LogContext.EXTRA_CACHE_COMMIT to "rejected",
                         LogContext.EXTRA_CACHE_COMMIT_REJECTION to "session_changed",
                     ),
@@ -1563,6 +1581,20 @@ class CachingMediaRepository internal constructor(
         cache.cachedMediaItemQueries.deleteUnreferencedByScope(scope.serverId.value, scope.userId.value)
         cache.cachedMediaUserStateQueries.deleteUnreferencedByScope(scope.serverId.value, scope.userId.value)
         deleteUnreferencedImages(scope)
+        logger?.log(
+            LogLevel.Debug,
+            tag = cacheLogTag,
+            message = "缓存引用安全清理已执行",
+            context = LogContext(
+                domain = LogDomain.Library,
+                extras = mapOf(
+                    LogContext.EXTRA_CACHE_IDENTITY to CacheIdentity(
+                        scope.serverId.value, scope.userId.value, "gc", "reference-safe",
+                    ).stableLogId(),
+                    LogContext.EXTRA_CACHE_GC_ACTION to "reference_safe_scope_gc",
+                ),
+            ),
+        )
     }
 
     private fun deleteUnreferencedImages(scope: CacheScope) {
@@ -1697,6 +1729,7 @@ class CachingMediaRepository internal constructor(
         val commitIfCurrent: CacheCommitIfCurrent,
         val notifyOnCommit: Boolean,
         val kind: CachedContentKind,
+        val intent: CacheRefreshIntent,
     )
 
     private enum class ItemCacheSource(
