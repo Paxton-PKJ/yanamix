@@ -158,6 +158,7 @@ import me.paxton.yanamix.ui.foundation.component.YanamixActionSurface
 import me.paxton.yanamix.ui.foundation.component.MediaPosterBadges
 import me.paxton.yanamix.ui.foundation.component.YanamixHighlightableCard
 import me.paxton.yanamix.ui.foundation.component.LocalCardHighlighted
+import me.paxton.yanamix.ui.foundation.component.rememberNestedControlScale
 import me.paxton.yanamix.ui.foundation.component.YanamixDropdownMenu
 import me.paxton.yanamix.ui.foundation.component.YanamixDropdownMenuItem
 import me.paxton.yanamix.ui.foundation.component.YanamixIconButton
@@ -1709,6 +1710,8 @@ private fun EpisodeCard(
         contentColor = MaterialTheme.colorScheme.onSurface,
         border = if (selected) BorderStroke(2.dp, MaterialTheme.colorScheme.primary) else null,
         contentPadding = PaddingValues(cardHighlightPadding),
+        // 图上两个角标按钮各自独立放大，并在激活时让本卡片退回非高亮态（见 EpisodeCornerButton）。
+        allowNestedHighlightClaim = true,
     ) {
         val isHighlighted = LocalCardHighlighted.current
         val imageScale by animateFloatAsState(
@@ -1812,7 +1815,12 @@ private fun EpisodeCard(
     }
 }
 
-/** 集卡片图片角标按钮：半透明圆形底衬 + 图标，供左上收藏 / 右上已看复用，保证任意缩略图上都可辨识。 */
+/**
+ * 集卡片图片角标按钮：半透明圆形底衬 + 图标，供左上收藏 / 右上已看复用，保证任意缩略图上都可辨识。
+ *
+ * 自带独立的聚焦 / 悬停放大动画，并在激活时向外层集卡片认领高亮，使卡片本身退回非高亮态
+ * （不显示高亮底板、缩略图不放大）——指针压在角标上时焦点语义归该按钮，见 [rememberNestedControlScale]。
+ */
 @Composable
 private fun EpisodeCornerButton(
     onClick: () -> Unit,
@@ -1821,13 +1829,27 @@ private fun EpisodeCornerButton(
     tint: Color,
     modifier: Modifier = Modifier,
 ) {
+    val interactionSource = remember { MutableInteractionSource() }
+    val scale = rememberNestedControlScale(interactionSource)
     Box(
         modifier = modifier
             .padding(spacingXS)
             .size(28.dp)
+            // 缩放挂在定尺之后：以自身中心为原点放大，不挤动同层另一个角标，也不改变布局尺寸。
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+            }
             .clip(CircleShape)
             .background(Color.Black.copy(alpha = 0.4f))
-            .clickable(onClick = onClick)
+            // hoverable + clickable 共用同一 interactionSource，保证认领与实际交互同步；
+            // indication = null 沿用本项目卡片/角标一律自绘反馈、不用默认涟漪的既有约定。
+            .hoverable(interactionSource)
+            .clickable(
+                interactionSource = interactionSource,
+                indication = null,
+                onClick = onClick,
+            )
             .semantics { this.contentDescription = contentDescription },
         contentAlignment = Alignment.Center,
     ) {
