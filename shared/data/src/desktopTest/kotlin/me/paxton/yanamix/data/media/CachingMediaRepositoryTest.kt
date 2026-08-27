@@ -950,6 +950,42 @@ class CachingMediaRepositoryTest {
     }
 
     @Test
+    fun corruptMediaTypeFailsSnapshotInsteadOfDefaultingToUnknown() = runTest {
+        val datasource = CountingMediaDatasource(browseItems = listOf(mediaItem("media-type", "Movie")))
+        val fixture = fixture(datasource = datasource, withSession = true)
+        assertSuccess(fixture.repository.browse(MediaQuery(serverId)))
+
+        fixture.driver.execute(null, "UPDATE CachedMediaItem SET type = 'NotAMediaType'", 0, null)
+
+        assertIs<DomainError.NotFound>(
+            assertFailure(fixture.repository.browse(MediaQuery(serverId, cachePolicy = CachePolicy.CacheOnly))),
+        )
+        assertEquals(1, datasource.browseCalls, "CacheOnly 下损坏 type 不得默认 Unknown 或静默回源")
+    }
+
+    @Test
+    fun corruptImageKindFailsSnapshotInsteadOfDefaultingToPrimary() = runTest {
+        val datasource = CountingMediaDatasource(
+            browseItems = listOf(
+                mediaItem(
+                    "media-image-kind",
+                    "Movie",
+                    images = listOf(MediaImage("primary", kind = MediaImageKind.Primary)),
+                ),
+            ),
+        )
+        val fixture = fixture(datasource = datasource, withSession = true)
+        assertSuccess(fixture.repository.browse(MediaQuery(serverId)))
+
+        fixture.driver.execute(null, "UPDATE CachedMediaImage SET kind = 'NotAnImageKind'", 0, null)
+
+        assertIs<DomainError.NotFound>(
+            assertFailure(fixture.repository.browse(MediaQuery(serverId, cachePolicy = CachePolicy.CacheOnly))),
+        )
+        assertEquals(1, datasource.browseCalls, "CacheOnly 下损坏图片 kind 不得默认 Primary 或静默回源")
+    }
+
+    @Test
     @OptIn(ExperimentalCoroutinesApi::class)
     fun watchHistoryReturnsCachedSnapshotImmediatelyAndAlwaysRevalidates() = runTest {
         // ADR-0052 Decision 4：watchHistory 的 maxAgeMs = 0（永远重新校验），不是 12h TTL。

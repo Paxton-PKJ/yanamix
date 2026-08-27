@@ -16,16 +16,19 @@ import me.paxton.yanamix.domain.playback.PlaybackPosition
 import me.paxton.yanamix.domain.playback.WatchStatus
 import me.paxton.yanamix.domain.playback.WatchedState
 
-internal fun CachedLibrary.toDomain(images: List<CachedMediaImage>): LibrarySummary = LibrarySummary(
-    id = LibraryId(library_id),
-    serverId = ServerId(server_id),
-    name = name,
-    supportedTypes = supported_types.split(",")
-        .filter { it.isNotBlank() }
-        .mapNotNull { runCatching { MediaType.valueOf(it) }.getOrNull() }
-        .toSet(),
-    images = images.map { it.toDomain() },
-)
+internal fun CachedLibrary.toDomain(images: List<CachedMediaImage>): LibrarySummary? {
+    val restoredImages = images.map { it.toDomain() ?: return null }
+    return LibrarySummary(
+        id = LibraryId(library_id),
+        serverId = ServerId(server_id),
+        name = name,
+        supportedTypes = supported_types.split(",")
+            .filter { it.isNotBlank() }
+            .mapNotNull { runCatching { MediaType.valueOf(it) }.getOrNull() }
+            .toSet(),
+        images = restoredImages,
+    )
+}
 
 /**
  * 缓存行 → 领域条目。**返回可空**，两种情况判该行损坏，由调用方
@@ -63,16 +66,18 @@ internal fun CachedMediaItem.toDomain(
         )
     }
     val favorite = userState?.is_favorite ?: is_favorite ?: return null
+    val mediaType = MediaType.entries.firstOrNull { it.name == type } ?: return null
+    val restoredImages = images.map { it.toDomain() ?: return null }
     return MediaItem(
         ref = MediaRef(ServerId(server_id), MediaId(media_id)),
         title = title,
-        type = runCatching { MediaType.valueOf(type) }.getOrDefault(MediaType.Unknown),
+        type = mediaType,
         libraryId = library_id?.let { LibraryId(it) },
         overview = overview,
         runtime = runtime_ms?.let { it.milliseconds },
         productionYear = production_year?.toInt(),
         productionEndYear = production_end_year?.toInt(),
-        images = images.map { it.toDomain() },
+        images = restoredImages,
         watchedState = watched,
         contentRating = content_rating?.takeIf { it.isNotBlank() },
         genres = decodeCachedStringList(genres),
@@ -89,12 +94,15 @@ internal fun CachedMediaItem.toDomain(
     )
 }
 
-internal fun CachedMediaImage.toDomain(): MediaImage = MediaImage(
-    url = url,
-    // 旧缓存行无 full_size_url（迁移前写入）时回退到 url，保持行为不崩；新行携带原图 URL 供 hero 使用。
-    fullSizeUrl = full_size_url ?: url,
-    kind = runCatching { MediaImageKind.valueOf(kind) }.getOrDefault(MediaImageKind.Primary),
-)
+internal fun CachedMediaImage.toDomain(): MediaImage? {
+    val imageKind = MediaImageKind.entries.firstOrNull { it.name == kind } ?: return null
+    return MediaImage(
+        url = url,
+        // 旧缓存行无 full_size_url（迁移前写入）时回退到 url，保持行为不崩；新行携带原图 URL 供 hero 使用。
+        fullSizeUrl = full_size_url ?: url,
+        kind = imageKind,
+    )
+}
 
 /** 缓存表列表字段分隔符：U+001F，避免 genre/tag 显示名中的逗号被误切。 */
 internal const val CachedStringListSeparator: String = "\u001F"

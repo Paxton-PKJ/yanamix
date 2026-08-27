@@ -21,6 +21,7 @@ Accepted（2026-08-27）
 - `resolvePlayback()` 的 PlaybackInfo + resolver 生产按 `(server,user,media)` 共用 `CacheInFlightCoordinator`；同 identity 并发调用共享一个生产者，缓存提交前同时通过 generation 与 session fingerprint 守卫。不同媒体、服务器和用户仍可并行。
 - 同一文件存在多个播放协商变体时，缓存归并显式优先 direct 的固有属性，不能依赖响应顺序；schema maintenance 校验 source 表的完整列集合，避免生成查询对中间损坏结构延迟失败。
 - 网络与 resolver 在协调锁外运行；最终 generation/session 检查和短 SQL 事务处于该 identity 的提交临界区，保证 invalidate 不会穿插在检查与写入之间。该约束只串行同 identity，不影响不同媒体/用户/服务器的并行吞吐。
+- `CachedMediaItem.type`、媒体/媒体库/题材图片 `kind` 非空但无法解析时，完整快照判 `Corrupt`；禁止默认成 `Unknown` / `Primary`，也禁止只丢坏图片返回部分成功。
 
 ## 后果
 
@@ -34,4 +35,5 @@ Accepted（2026-08-27）
 - `CachedMediaUserState` nullable 迁移、unknown fallback 和优先级测试通过。
 - `CachedMediaImage` Media/Library/Genre 同 ID 隔离、不同 cacheKey 完整集合及 WatchHistory 稀疏刷新测试通过。
 - 播放轨道 direct/transcoded 同文件归并、不同文件共存、完整集合删除、旧 schema 定向失效、同 identity 并发合流、切换账号/登出拒绝旧提交测试通过。
+- 损坏媒体 type 与图片 kind 的 CacheOnly 测试通过：显式 `NotFound`、零网络，不返回伪造枚举值。
 - `:shared:data:allTests`、`:shared:data:compileAndroidMain`、`:shared:data:verifySqlDelightMigration` 通过；migration 期间保留已知 SQLite worker DLL lock 日志。

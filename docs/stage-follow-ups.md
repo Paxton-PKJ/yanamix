@@ -55,13 +55,13 @@
 - [x] 在 Stage 8 补充：缓存 MISS/SWR/ForceRefresh 统一同 identity single-flight，并以 generation + SessionSnapshot 阻止乱序与跨账号提交。见 ADR-0060、Stage Plan v1.247。
 - [ ] 在 Stage 8 补充：继续把共享 `CachedMediaItem` 整行覆盖重构为媒体聚合根、媒体子资源和独立用户状态。当前 v1.261 已加固播放轨道同文件变体归并和 schema 校验，v1.260 已完成播放轨道文件 source ownership、完整集合原子替换与同媒体并发提交守卫；v1.257 已修复 WatchHistory 稀疏响应不建立/删除图片贡献，v1.256 已完成图片 query contribution ownership，v1.255 已隔离图片实体命名空间，v1.254/v1.253 已完成普通资料空值 merge 与收藏未知态。普通资料精细来源优先级和旧共享媒体资料行迁移仍未完成；季集/演员/章节当前由 `CachedMediaDetail` 整体快照拥有，若未来需要独立生命周期再另立设计。见 cache redesign change proposal、ADR-0057 v1.2、ADR-0061。
 - [x] 在 Stage 8 补充：将 watched/resume/favorite 从媒体资料行拆至 `CachedMediaUserState`。见 Stage Plan v1.250；图片/关系/轨道来源 ownership 仍未完成。
-- [ ] 在 Stage 8 补充：继续完善缓存结构化观测与事件消费端 userId 精确过滤。当前 v1.259 已完成单服务器与聚合收藏/历史的 Server→User 快照过滤并兼容 null 事件；SharedFlow overflow 精确计数仍未完成。data 层 producer/join/supersede、generation 和 session rejection 日志已完成。
+- [ ] 在 Stage 8 补充：继续完善缓存结构化观测。当前 v1.259 已完成单服务器与聚合收藏/历史的 Server→User 快照过滤并兼容 null 事件；data 层 producer/join/supersede、generation 和 session rejection 日志已完成。`MutableSharedFlow(replay=0, extraBufferCapacity=64, DROP_OLDEST)` 的 `tryEmit` 不暴露被覆盖的旧元素，当前 API 无法可靠计算精确 dropped-count；若确需该指标，必须另行设计可观测队列/序号模型，禁止把 `tryEmit` 返回值伪装成 overflow 次数。
 - [x] 在 Stage 8 补充：提供 user-scope 缓存清理并让生产刷新事件携带 user identity。见 Stage Plan v1.249；endpoint family/version 退休与完整观测仍未完成。
 - [x] 在 Stage 8 补充：将 `CachedGenre` 绑定精确 `cache_key`，纳入版本退休和快照完整性。见 Stage Plan v1.251。
 
 - [ ] 在 Stage 8 补充：媒体库页 `load()` 失败语义——**缓存未命中的那一步**若网络也失败，仍整页 `Error`、把已从缓存读到的其它分区一起丢掉。原因：ADR-0052 已修掉「冷启动首屏等 `watchHistory`」（转缓存端点后命中即从磁盘返回，后台刷新失败走 `launchBackgroundRefresh`、不触发 `fail()`），故本项**范围已收窄**为「首次安装 / 缓存键升级失效 / 新增库」等无缓存场景，日常使用碰不到。要修它需要 UiState 表达「部分内容」形态（cache-first ④ Phase 2），与首屏时机是两件事。验证：清缓存后让某一库的 browse 回源失败，页面应保留其余已命中分区而非整页 Error。
 - [x] 在 Stage 8 补充：媒体详情页进入加载态。**已于 2026-08-25 完成（ADR-0053）**：走候选路径 (b)，新增窄接口 `CachedMediaSummarySource` 按 media_id 直取条目摘要，首屏先画摘要态、`details()` 到达后原子替换。原判断「本地无任何缓存」不成立——摘要行一直在 `CachedMediaItem` 里，缺的只是读入口。
-- [ ] 在 Stage 8 补充：`CacheMappers.toDomain` 的 `type` / `kind` 两处仍用 spec §7 明列为 Wrong 的 `runCatching{ X.valueOf(it) }.getOrDefault(默认值)`（分别默认 `Unknown` / `Primary`）。原因：ADR-0052 只把**观看态**改成「非空无法解析即 Corrupt」，改 type/kind 会改变既有降级行为，需独立论证，不在该 ADR 范围。验证：改后需确认损坏 type/kind 落 `CacheRead.Corrupt` 而非静默降级。
+- [x] 在 Stage 8 补充：`CacheMappers.toDomain` 的损坏 `type` / `kind` 不再默认 `Unknown` / `Primary`，媒体、媒体库、题材完整快照统一判 `Corrupt`。见 Stage Plan v1.262、ADR-0061。
 - [ ] 在 Stage 8 补充：分区浏览页首次进入某个库仍必然缓存 MISS + 真联网。原因：根媒体库页 rail 的 `browse`（`sort=CreatedAt/Desc, limit=15`）与分区页的 `browse`（无 sort、全量）语义不同，缓存键天然不同、无法「对齐」（调研报告 §八之三）。真正的修法是「条目仓库 + 客户端排序/截取」（提案选项 b），需单独立项，勿与 cache-first 混做。
 
 - [ ] 在 Stage 8 补充：在真实 Android 与 TV/遥控器环境复验详情页跨服务器海报背景卡。验证：`140.dp × 210.dp` 卡片在触控窄屏横向 rail 中不被压缩；Primary 海报加载/失败时文字保持可读；Checking、失败、当前/优选右上角主题圆标与三段真实质量信息不溢出；TV 焦点使整卡在预留阴影空间内放大并显示阴影，rail 不重排且阴影不被卡片覆盖；当前服务器卡不可点击、其他服务器卡正确导航。原因：本轮已有 Desktop 800×600 真实运行基础，但没有 Android 真机或 TV 遥控器环境，不能以编译代替触控和 DPAD 视觉证据。

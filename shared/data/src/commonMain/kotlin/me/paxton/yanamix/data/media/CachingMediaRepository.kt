@@ -769,7 +769,11 @@ class CachingMediaRepository internal constructor(
             scope.serverId.value, scope.userId.value, CachedImageOwnerKind.Library.name, cacheKey, libraryIds,
         ).executeAsList()
         val imagesByLibrary = allImages.groupBy { it.owner_id }
-        return CacheRead.Hit(rows.map { it.toDomain(imagesByLibrary[it.library_id].orEmpty()) })
+        val libraries = rows.map { row ->
+            row.toDomain(imagesByLibrary[row.library_id].orEmpty())
+                ?: return CacheRead.Corrupt("Cached library ${row.library_id} has an unparseable image kind.")
+        }
+        return CacheRead.Hit(libraries)
     }
 
     private fun readCachedItems(scope: CacheScope, cacheKey: String): CacheRead<List<MediaItem>> {
@@ -794,12 +798,11 @@ class CachingMediaRepository internal constructor(
         val itemsById = items.associateBy { it.media_id }
         val mapped = refs.map { ref ->
             val item = itemsById.getValue(ref.media_id)
-            // null = 该行有不可接受的值：watched_status 非空却无法解析（ADR-0052 §2），或 is_favorite
-            // 为 NULL（ADR-0053，即本行写于该列存在之前）。整份快照作废，不返回部分成功、
-            // 也不把损坏值默认成 Unwatched / false。
+            // null = 该行或其图片有不可接受的枚举/用户态值。整份快照作废，不返回部分成功，
+            // 也不把损坏值默认成 Unknown / Primary / Unwatched / false。
             item.toDomain(imagesByMedia[ref.media_id].orEmpty(), userStates[ref.media_id])
                 ?: return CacheRead.Corrupt(
-                    "Cached item ${ref.media_id} has an unparseable watched_status or no known favorite value.",
+                    "Cached item ${ref.media_id} has an unparseable type, image kind, watched_status, or no known favorite value.",
                 )
         }
         return CacheRead.Hit(mapped)
@@ -826,7 +829,7 @@ class CachingMediaRepository internal constructor(
             .executeAsOneOrNull()
         val item = row.toDomain(selectCanonicalImageRows(images)[mediaId].orEmpty(), userState)
             ?: return CacheRead.Corrupt(
-                "Cached item $mediaId has an unparseable watched_status or no known favorite value.",
+                "Cached item $mediaId has an unparseable type, image kind, watched_status, or no known favorite value.",
             )
         return CacheRead.Hit(item)
     }
@@ -1038,17 +1041,20 @@ class CachingMediaRepository internal constructor(
             scope.serverId.value, scope.userId.value, CachedImageOwnerKind.Genre.name, cacheKey, genreIds,
         ).executeAsList()
         val imagesByGenre = allImages.groupBy { it.owner_id }
-        return CacheRead.Hit(
-            rows.map { row ->
-                Genre(
+        val genres = rows.map { row ->
+            val restoredImages = imagesByGenre[row.genre_id].orEmpty().map { image ->
+                image.toDomain()
+                    ?: return CacheRead.Corrupt("Cached genre ${row.genre_id} has an unparseable image kind.")
+            }
+            Genre(
                     id = GenreId(row.genre_id),
                     serverId = ServerId(row.server_id),
                     libraryId = me.paxton.yanamix.domain.id.LibraryId(row.library_id),
                     name = row.name,
-                    images = imagesByGenre[row.genre_id].orEmpty().map { it.toDomain() },
+                    images = restoredImages,
                 )
-            },
-        )
+        }
+        return CacheRead.Hit(genres)
     }
 
     /** 成员行为空时区分「合法空快照」（metadata 在）与「没有快照」（metadata 也不在）。 */

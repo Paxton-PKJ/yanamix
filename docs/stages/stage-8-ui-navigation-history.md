@@ -1,5 +1,11 @@
 # Stage 8 UI Navigation History
 
+## v1.262：缓存媒体类型与图片类型损坏显式失败（2026-08-27）
+
+状态：实现与自动化测试完成。`CachedMediaItem.type` 与 `CachedMediaImage.kind` 非空但不属于当前枚举时，不再分别默认成 `MediaType.Unknown` / `MediaImageKind.Primary`。媒体、媒体库、题材任一图片行损坏都会使对应完整快照判 `CacheRead.Corrupt`；CacheOnly 显式返回 `NotFound` 且零网络，不使用 `mapNotNull` 丢弃坏成员，不返回部分成功。
+
+证据：`CachingMediaRepositoryTest.corruptMediaTypeFailsSnapshotInsteadOfDefaultingToUnknown`、`corruptImageKindFailsSnapshotInsteadOfDefaultingToPrimary` 先在旧实现下复现失败，修复后转绿；`:shared:data:allTests`、Android 编译与 migration aggregate task 通过。见 ADR-0061。
+
 ## v1.261：播放轨道 owner 归并规则与 schema 校验加固（2026-08-27）
 
 状态：实现与自动化测试完成。针对同一 `mediaSourceId` 同时返回 direct/transcoded 且两变体资料不一致的情况，缓存写入按 `PlaybackDelivery.Direct` 显式选择文件固有属性，只有没有 direct 时才使用首个变体，不再依赖 PlaybackInfo 返回顺序。`CacheSchemaMaintenance` 现在同时校验 `CachedPlaybackTracks` 的四元主键与生成查询依赖的全部列；缺列或主键不符时仅重建该可丢弃缓存表。
