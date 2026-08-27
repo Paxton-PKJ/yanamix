@@ -26,6 +26,7 @@ import me.paxton.yanamix.domain.error.DomainResult
 import me.paxton.yanamix.domain.id.MediaId
 import me.paxton.yanamix.domain.id.MediaRef
 import me.paxton.yanamix.domain.id.ServerId
+import me.paxton.yanamix.domain.id.UserId
 import me.paxton.yanamix.domain.media.CachePolicy
 import me.paxton.yanamix.domain.media.MediaItem
 import me.paxton.yanamix.domain.media.MediaType
@@ -415,6 +416,36 @@ class AggregateFavoritesStateTest {
 
         override suspend fun continueWatchingPartition(server: ServerProfile, cachePolicy: CachePolicy): ServerPartition<MediaItem> =
             error("Not used")
+    }
+
+    @Test
+    fun cachedRefreshFiltersByServerUserAndAcceptsLegacyNullUserId() = runTest {
+        val scope = TestScope(StandardTestDispatcher(testScheduler))
+        val useCase = MutableAggregateContentUseCase(partitioned())
+        val bus = TestDataChangeBus()
+        val holder = AggregateFavoritesStateHolder(
+            useCase,
+            scope,
+            bus,
+            currentUserIdForServer = { serverId ->
+                mapOf(serverA.id to UserId("user-a"), serverB.id to UserId("user-b"))[serverId]
+            },
+        )
+        scope.advanceUntilIdle()
+
+        bus.emit(DataChangeEvent.CachedContentRefreshed(serverA.id, CachedContentKind.Favorites, UserId("user-b")))
+        scope.advanceUntilIdle()
+        assertTrue(useCase.partitionPolicies.isEmpty(), "其他用户的收藏刷新事件不得触发分区重读")
+
+        bus.emit(DataChangeEvent.CachedContentRefreshed(serverA.id, CachedContentKind.Favorites, UserId("user-a")))
+        scope.advanceUntilIdle()
+        assertEquals<List<Pair<ServerId, CachePolicy>>>(listOf(serverA.id to CachePolicy.CacheOnly), useCase.partitionPolicies)
+
+        useCase.partitionPolicies.clear()
+        bus.emit(DataChangeEvent.CachedContentRefreshed(serverB.id, CachedContentKind.Favorites))
+        scope.advanceUntilIdle()
+        assertEquals<List<Pair<ServerId, CachePolicy>>>(listOf(serverB.id to CachePolicy.CacheOnly), useCase.partitionPolicies)
+        holder
     }
 
     private class DegradedAfterInitializedFavoritesUseCase(

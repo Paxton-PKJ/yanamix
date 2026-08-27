@@ -1,5 +1,11 @@
 # Stage 8 UI Navigation History
 
+## v1.259：聚合页多服务器用户身份事件隔离（2026-08-27）
+
+状态：实现与自动化测试完成。App-shell 在聚合模式开启时异步读取参与聚合且已登录服务器的当前 `UserId`，形成同步可读的服务器用户映射。聚合收藏与聚合历史 Holder 对 `CachedContentRefreshed` 的非空 `userId` 做服务器级精确匹配；映射缺失时拒绝非空用户事件，`userId=null` 旧事件继续兼容。事件消费不执行 suspend 查询。
+
+证据：`AggregateFavoritesStateTest.cachedRefreshFiltersByServerUserAndAcceptsLegacyNullUserId`、`AggregateHistoryStateTest.cachedRefreshFiltersByServerUserAndAcceptsLegacyNullUserId`；聚合模块定向 desktopTest 与 App-shell Desktop 编译通过。架构决策见 ADR-0061。
+
 ## v1.258：单服务器缓存刷新事件用户隔离（2026-08-27）
 
 状态：实现与自动化测试完成。App-shell 在活动服务器登录态变化时异步预热当前 `UserId` 快照，Library、LibraryBrowser、MediaList、Favorites Holder 对非空 `CachedContentRefreshed.userId` 执行精确匹配；旧 `userId=null` 事件继续兼容。事件消费不发起 suspend 查询，活动用户变化会随 Holder `remember` key 重建。聚合收藏/历史的多服务器 user map 尚未接入。

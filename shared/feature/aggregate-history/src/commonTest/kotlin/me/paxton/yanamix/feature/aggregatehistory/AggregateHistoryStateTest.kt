@@ -29,6 +29,7 @@ import me.paxton.yanamix.domain.error.DomainResult
 import me.paxton.yanamix.domain.id.MediaId
 import me.paxton.yanamix.domain.id.MediaRef
 import me.paxton.yanamix.domain.id.ServerId
+import me.paxton.yanamix.domain.id.UserId
 import me.paxton.yanamix.domain.media.CachePolicy
 import me.paxton.yanamix.domain.media.MediaItem
 import me.paxton.yanamix.domain.media.MediaType
@@ -405,6 +406,35 @@ class AggregateHistoryStateTest {
             favoritePeople: Boolean,
             cachePolicy: CachePolicy,
         ): ServerPartition<SearchResult> = error("Not used")
+    }
+
+    @Test
+    fun cachedRefreshFiltersByServerUserAndAcceptsLegacyNullUserId() = runTest {
+        val scope = TestScope(StandardTestDispatcher(testScheduler))
+        val useCase = MutableAggregateContentUseCase(partitioned())
+        val bus = TestDataChangeBus()
+        AggregateHistoryStateHolder(
+            useCase,
+            scope,
+            bus,
+            currentUserIdForServer = { serverId ->
+                mapOf(serverA.id to UserId("user-a"), serverB.id to UserId("user-b"))[serverId]
+            },
+        )
+        scope.advanceUntilIdle()
+
+        bus.emit(DataChangeEvent.CachedContentRefreshed(serverA.id, CachedContentKind.WatchHistory, UserId("user-b")))
+        scope.advanceUntilIdle()
+        assertTrue(useCase.partitionPolicies.isEmpty(), "其他用户的观看历史刷新事件不得触发分区重读")
+
+        bus.emit(DataChangeEvent.CachedContentRefreshed(serverA.id, CachedContentKind.WatchHistory, UserId("user-a")))
+        scope.advanceUntilIdle()
+        assertEquals<List<Pair<ServerId, CachePolicy>>>(listOf(serverA.id to CachePolicy.CacheOnly), useCase.partitionPolicies)
+
+        useCase.partitionPolicies.clear()
+        bus.emit(DataChangeEvent.CachedContentRefreshed(serverB.id, CachedContentKind.WatchHistory))
+        scope.advanceUntilIdle()
+        assertEquals<List<Pair<ServerId, CachePolicy>>>(listOf(serverB.id to CachePolicy.CacheOnly), useCase.partitionPolicies)
     }
 
     private class DegradedAfterInitializedHistoryUseCase(

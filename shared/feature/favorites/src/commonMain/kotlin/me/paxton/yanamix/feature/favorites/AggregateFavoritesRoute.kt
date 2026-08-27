@@ -120,6 +120,7 @@ class AggregateFavoritesStateHolder(
     private val aggregateContentUseCase: AggregateContentUseCase,
     private val scope: CoroutineScope,
     private val dataChangeBus: DataChangeBus,
+    private val currentUserIdForServer: (me.paxton.yanamix.domain.id.ServerId) -> me.paxton.yanamix.domain.id.UserId? = { null },
 ) {
     private val _state = MutableStateFlow(AggregateFavoritesUiState())
     val state: StateFlow<AggregateFavoritesUiState> = _state.asStateFlow()
@@ -242,7 +243,10 @@ class AggregateFavoritesStateHolder(
                     // 收到即以 CacheOnly 静默重读该服务器分区。按**当前标签**的 kind 匹配：
                     // 媒体与演员是两个不同的缓存身份（不同键、不同表），不匹配就重读等于读另一张表。
                     is DataChangeEvent.CachedContentRefreshed -> {
-                        if (event.kind == _state.value.selectedTab.cachedContentKind()) {
+                        if (
+                            event.kind == _state.value.selectedTab.cachedContentKind() &&
+                                (event.userId == null || event.userId == currentUserIdForServer(event.serverId))
+                        ) {
                             reloadPartitionFromCacheSilently(event.serverId)
                         }
                         false

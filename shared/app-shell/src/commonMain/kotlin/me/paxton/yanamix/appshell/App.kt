@@ -40,6 +40,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -626,6 +627,28 @@ private fun AppShell(
     val mediaImageQuality by settingsRepository.mediaImageQuality.collectAsState()
     // 聚合模式全局开关（ADR-0042）：驱动聚合历史顶层入口显隐，及关闭时清空其独立回退栈。
     val aggregationEnabled by settingsRepository.aggregationEnabled.collectAsState()
+    val aggregateUserIds = remember { mutableStateMapOf<me.paxton.yanamix.domain.id.ServerId, UserId>() }
+    LaunchedEffect(serverRepo, aggregationEnabled) {
+        if (!aggregationEnabled) {
+            aggregateUserIds.clear()
+        } else {
+            when (val result = serverRepo.servers()) {
+                is DomainResult.Success -> {
+                    val resolved = buildMap {
+                        result.value.filter { it.participatesInAggregation && it.loggedIn }.forEach { server ->
+                            when (val user = serverRepo.currentUser(server.id)) {
+                                is DomainResult.Success -> user.value?.profile?.id?.let { put(server.id, it) }
+                                is DomainResult.Failure -> Unit
+                            }
+                        }
+                    }
+                    aggregateUserIds.clear()
+                    aggregateUserIds.putAll(resolved)
+                }
+                is DomainResult.Failure -> aggregateUserIds.clear()
+            }
+        }
+    }
     // 全局种子色（ADR-0031 §2.6 色源二选一）：与 ResolvedYanamixTheme 同算法，保持单一事实源逻辑一致。
     val globalSeed: Color = if (dynamicColorEnabled && systemAccentArgb != null) {
         Color(systemAccentArgb!!)
@@ -981,6 +1004,7 @@ private fun AppShell(
                 aggregateContentUseCase = aggregateContentUseCase,
                 scope = aggregateHistoryPageScope,
                 dataChangeBus = dataChangeBus,
+                currentUserIdForServer = { aggregateUserIds[it] },
             )
         } else {
             null
@@ -1009,6 +1033,7 @@ private fun AppShell(
                 aggregateContentUseCase = aggregateContentUseCase,
                 scope = aggregateFavoritesPageScope,
                 dataChangeBus = dataChangeBus,
+                currentUserIdForServer = { aggregateUserIds[it] },
             )
         } else {
             null

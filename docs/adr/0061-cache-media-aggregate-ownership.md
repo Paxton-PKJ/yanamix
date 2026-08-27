@@ -16,12 +16,14 @@ Accepted（2026-08-27）
 - 完整图片集合替换只删除当前 owner/source 的贡献，并与成员、metadata、清理处于同一事务。WatchHistory 是稀疏端点，不拥有图片完整集合。
 - query 读取使用精确 source key；没有 query identity 的 `cachedSummary` 从仍存活贡献中选择一个完整集合，不跨来源按 kind 拼接。
 - 旧图片表缺少 owner/source 身份，不能猜测迁移；缺列时按可丢弃缓存重建并等待真实回源。
+- `CachedContentRefreshed.userId` 的消费按 Server→User 身份快照过滤：单服务器 Holder 使用活动用户快照，聚合 Holder 使用每服务器映射；事件回调只做同步比较，不发起 suspend 查询。旧 `userId=null` 事件保持兼容。
 
 ## 后果
 
 - 不同查询、实体类型和用户作用域的图片贡献不会互相删除或读取串扰。
 - 仍未表达普通资料字段的细粒度来源优先级；未来需要 provenance 时必须基于可证明来源新增模型，不能恢复默认 rank。
 - 播放轨道、季集/演员/章节关系仍需独立子资源 ownership 设计。
+- 聚合页用户身份快照由 app-shell 异步预热；若某服务器没有已确认用户身份，则拒绝该服务器的非空用户事件，避免跨账号唤醒。
 
 ## 验证
 

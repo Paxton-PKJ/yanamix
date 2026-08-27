@@ -108,6 +108,7 @@ class AggregateHistoryStateHolder(
     private val aggregateContentUseCase: AggregateContentUseCase,
     private val scope: CoroutineScope,
     private val dataChangeBus: DataChangeBus,
+    private val currentUserIdForServer: (me.paxton.yanamix.domain.id.ServerId) -> me.paxton.yanamix.domain.id.UserId? = { null },
 ) {
     private val _state = MutableStateFlow<AggregateHistoryUiState>(AggregateHistoryUiState.Loading)
     val state: StateFlow<AggregateHistoryUiState> = _state.asStateFlow()
@@ -207,7 +208,10 @@ class AggregateHistoryStateHolder(
                     // 收到即以 CacheOnly 静默重读该服务器分区，让「刷新完成后更新页面」这后半句
                     // 对本页也成立（ADR-0054；此前这里是 Unit，注释还写着「实时端点」，已过时）。
                     is DataChangeEvent.CachedContentRefreshed ->
-                        if (event.kind == CachedContentKind.WatchHistory) {
+                        if (
+                            event.kind == CachedContentKind.WatchHistory &&
+                                (event.userId == null || event.userId == currentUserIdForServer(event.serverId))
+                        ) {
                             reloadPartitionFromCacheSilently(event.serverId)
                         }
                 }

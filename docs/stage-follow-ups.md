@@ -55,7 +55,7 @@
 - [x] 在 Stage 8 补充：缓存 MISS/SWR/ForceRefresh 统一同 identity single-flight，并以 generation + SessionSnapshot 阻止乱序与跨账号提交。见 ADR-0060、Stage Plan v1.247。
 - [ ] 在 Stage 8 补充：继续把共享 `CachedMediaItem` 整行覆盖重构为媒体聚合根、媒体子资源和独立用户状态。当前 v1.257 已修复 WatchHistory 稀疏响应不建立/删除图片贡献，v1.256 已完成图片 query contribution ownership、来源级完整集合替换/退休，v1.255 已隔离 Media/Library/Genre 图片命名空间并定向失效旧图片表，v1.254/v1.253 已完成普通资料空值 merge 与收藏未知态；普通资料精细来源优先级、播放轨道/季集/演员/章节关系 ownership 和旧共享媒体资料行迁移仍未完成。见 cache redesign change proposal。
 - [x] 在 Stage 8 补充：将 watched/resume/favorite 从媒体资料行拆至 `CachedMediaUserState`。见 Stage Plan v1.250；图片/关系/轨道来源 ownership 仍未完成。
-- [ ] 在 Stage 8 补充：继续完善缓存结构化观测与事件消费端 userId 精确过滤。当前 v1.258 已完成单服务器 Holder 的 Server→User 快照过滤并兼容 null 事件；聚合收藏/历史的多服务器 user map、SharedFlow overflow 精确计数仍未完成。data 层 producer/join/supersede、generation 和 session rejection 日志已完成。
+- [ ] 在 Stage 8 补充：继续完善缓存结构化观测与事件消费端 userId 精确过滤。当前 v1.259 已完成单服务器与聚合收藏/历史的 Server→User 快照过滤并兼容 null 事件；SharedFlow overflow 精确计数仍未完成。data 层 producer/join/supersede、generation 和 session rejection 日志已完成。
 - [x] 在 Stage 8 补充：提供 user-scope 缓存清理并让生产刷新事件携带 user identity。见 Stage Plan v1.249；endpoint family/version 退休与完整观测仍未完成。
 - [x] 在 Stage 8 补充：将 `CachedGenre` 绑定精确 `cache_key`，纳入版本退休和快照完整性。见 Stage Plan v1.251。
 
