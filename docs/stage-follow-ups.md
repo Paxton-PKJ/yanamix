@@ -111,7 +111,7 @@
 
 - [x] 在 Stage 8 补充：**目视确认**「卡片级离屏合成仅缩放态」后静止态圆角无可见劣化。**已于 2026-08-24 由用户真机确认正常**。收益：启动停顿 141.3 → 88.7ms（−37%）。
 
-- [ ] 在 Stage 8 补充：**删除临时性能实验装置**。清单：`shared/ui/foundation/.../experiment/BlurExperiment.kt`、`.../experiment/ContentExperiment.kt`、`.../experiment/CardRenderExperiment.kt`（调用点只剩 `AsyncMediaImage.kt` 两处：`imagesDisabled` 早返回与 `filterQuality` 覆盖——变量 `posterOffscreen` 已转正并从 9 处产品调用点摘除，见 ADR-0030 v1.13/v1.14）、`shared/app-shell/.../navigation/PageTransitionFrameProbe.kt`（含 `App.kt` 为其新增的 `mediaImageQuality` 的 `collectAsState`）、`app/desktop/build.gradle.kts` 里 7 条 `-P` 透传、`App.kt` 内的纯色占位分支（含「整面点击即返回」），并决定 `RecommendationBackdropBlurDp` / `PersonDetailsPhotoBlurDp` 两个提取常量是保留还是还原为调用点内联。原因：这些是缺陷 ④ / C2 单变量实验的临时装置（缺省全部不生效、生产行为不变）。用户 2026-08-24 明确「临时实验装置待完整解决后删」，而 C1 仍未开工、C2 剩余项仍可能重开，故暂留。
+- [ ] 在 Stage 8 补充：**删除剩余临时性能实验装置**。`StorageDispatcherExperiment` 与 `storageMainThread` 透传已于 v1.264 删除；仍保留 `BlurExperiment`、`ContentExperiment`、`CardRenderExperiment`、`PageTransitionFrameProbe`、对应 desktop 实验属性与纯色占位分支，因为 C1/C2 后续真机调查仍需。完整清单见性能总账 §七。
 
 - [ ] 在 Stage 8 补充：修掉两处 hero 底部渐变在 `drawWithContent` 内分配 `Brush`（`LibraryScreen.recommendationHeroBottomFadeModifier` / `DetailsScreen.detailsHeroBottomFadeModifier`）。原因：本轮审计发现，属逐帧分配，但未实测其帧内占比，不在缺陷 B/④ 的已证路径上，故未纳入本轮修复。
 
@@ -127,7 +127,7 @@
 ## 待分配阶段
 
 - [x] 在 Stage 8 补充：**真机实测 ADR-0051（仓储读写离开主线程）对 C1/C2 的影响**。已于 2026-08-24 用同一次坐下的单变量 A/B 完成（临时开关 `StorageDispatcherExperiment`，两轮 `毛玻璃=开 媒体库取色=开 图片档位=Low` 一致）：**C1 mean 39.59 → 30.46（−23%）、median 39.44 → 28.57（−28%）、末 6 样本 −12ms；C2 不变（只比高峰簇 55.49 vs 57.58 = 噪声）；稳态 p50 无回归**。证据 `build/probe-run9a-mainthread.log` / `build/probe-run9b-io.log`，明细见 ADR-0051 Verification 与台账 §一之三 补记。
-- [ ] 在 Stage 8 补充：给 `PageTransitionFrameProbe` 注记加 **`库=` / `条目数=`** 两栏。原因：run9 的 C2 两轮都呈双峰（低峰是条目很少的库），导致两轮 C2 均值不可直接比较——这是「样本必须自带标注」同一教训的**第四次**（前三次：三个外观开关、hero 图源分支、图片档位）。C1 不受影响（单峰）。下次要动 C2 之前必须先补这两栏。
+- [x] 在 Stage 8 补充：`PageTransitionFrameProbe` 已为 LibraryBrowse 进/出样本增加 **`库=` / `条目数=`**；条目数按当前页签过滤后的实际渲染集合计算，加载中记 `n/a`，其它路由不泄漏陈旧库上下文。见 Stage Plan v1.264、性能总账 §七。
 - [x] 在 Stage 8 补充：**媒体库页 `load()` 的失败语义**（cache-first 提案 Phase 2 / 原 ③ 折入项）。**已于 2026-08-26 完成**：多库加载时成功分区继续展示，失败分区以显式错误进入 `LibraryUiState.Partial`；全部分区失败仍为整页 `Error`。Partial 也沿用手动刷新保留语义，不新增超时、重试或截断。
 - [x] 在 Stage 8 补充：**媒体详情页的加载态**。**已于 2026-08-25 完成（ADR-0053）**：选了候选 (b)。否决 (a) 的两条硬理由——App.kt 里 15 处调用点全是 `onMediaClick = { ref -> … }`，要改 8 个 feature 模块的公开回调签名；且摘要进 data class 就参与 `equals`/`hashCode`（本条当初记下的那个雷）。(b) 的「升格需动 ADR-0045 §3」这个担心**没有成立**：只加了读路径，reference-safe cleanup 一字未改，行被清掉时接口返回 `NotFound`、页面退回加载态。
 - [ ] 在 Stage 8 或后续补充：**搜索结果里的集应否也走 `Details(seriesRef, episodeRef)`**。现状：所有会出现集的入口都专门有 `onEpisodeClick` / `onWatchHistoryClick` 映射到剧集页（收藏页含 Episodes 页签 `FavoritesRoute.kt:395`、聚合收藏、聚合历史、媒体库继续观看、分区浏览继续观看），**唯独搜索没有类型分支**——`SearchRoute.kt:1878-1881` 的 `SearchResult.open` 直接 `onMediaClick(item.ref)`，聚合搜索同构。而搜索确实会返回集（`SearchRoute.kt:422` 专门为 `MediaType.Episode` 解析库归属）。原因：用户明确表示「按我的设计本身不存在 episode 类型详情页」，但代码里这条路可达且 `DetailsPlaybackTarget.kt:54` / `DetailsStateHolder.kt:631,695,709` 的 Episode 分支不是死代码 ⇒ 属导航一致性问题，不属 cache-first 范围，需单独定夺。

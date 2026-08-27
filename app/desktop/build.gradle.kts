@@ -72,8 +72,6 @@ tasks.withType<JavaExec>().configureEach {
         // 缺陷 C2 归因（CardRenderExperiment）：卡片级离屏合成开关 + 按路由停图。
         "yanamix.experiment.noImages",
         "yanamix.experiment.imageFilter",
-        // ADR-0051 A/B（StorageDispatcherExperiment）：仓储读写复原到调用方（主线程）调度器。
-        "yanamix.experiment.storageMainThread",
     ).map { name -> name to providers.gradleProperty(name) }
     jvmArgumentProviders.add(
         CommandLineArgumentProvider {
