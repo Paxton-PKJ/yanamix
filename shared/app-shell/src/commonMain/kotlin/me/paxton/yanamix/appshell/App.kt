@@ -37,7 +37,6 @@ import androidx.compose.material.icons.filled.Settings
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -61,8 +60,6 @@ import me.paxton.yanamix.appshell.image.createImageHttpClient
 import me.paxton.yanamix.appshell.navigation.AppNavigationState
 import me.paxton.yanamix.appshell.navigation.NavTab
 import me.paxton.yanamix.appshell.navigation.PageTransitionFrameProbe
-import me.paxton.yanamix.appshell.navigation.LibraryBrowseProbeContext
-import me.paxton.yanamix.appshell.navigation.PageTransitionFrameProbeEnabled
 import me.paxton.yanamix.appshell.route.AppRoute
 import me.paxton.yanamix.appshell.theme.SceneThemeTarget
 import me.paxton.yanamix.appshell.theme.PageTransitionThemeTargetCoordinator
@@ -99,7 +96,6 @@ import me.paxton.yanamix.domain.id.UserId
 import me.paxton.yanamix.domain.id.ServerId
 import me.paxton.yanamix.domain.server.ServerProfile
 import me.paxton.yanamix.domain.media.MediaListFilter
-import me.paxton.yanamix.ui.foundation.component.applyMediaItemFilter
 import me.paxton.yanamix.domain.repository.CachedMediaSummarySource
 import me.paxton.yanamix.domain.repository.MediaRepository
 import me.paxton.yanamix.domain.repository.ServerRepository
@@ -129,8 +125,6 @@ import me.paxton.yanamix.feature.library.LibraryRoute
 import me.paxton.yanamix.feature.library.LibraryStateHolder
 import me.paxton.yanamix.feature.librarybrowser.LibraryBrowserRoute
 import me.paxton.yanamix.feature.librarybrowser.LibraryBrowserStateHolder
-import me.paxton.yanamix.feature.librarybrowser.LibraryBrowserContent
-import me.paxton.yanamix.feature.librarybrowser.LibraryBrowserTab
 import me.paxton.yanamix.feature.librarybrowser.LibraryBrowserUiState
 import me.paxton.yanamix.feature.librarybrowser.MediaListRoute
 import me.paxton.yanamix.feature.librarybrowser.MediaListStateHolder
@@ -631,7 +625,6 @@ private fun AppShell(
     // 媒体图片尺寸档位：仅供临时性能探针标注样本（决定每张图的纹理面积，是 C2 成因之一）。
     // 该档位的生效路径在下方 LaunchedEffect（切档清缓存），本处只读不改行为。用完随探针一起删除。
     val mediaImageQuality by settingsRepository.mediaImageQuality.collectAsState()
-    var libraryBrowseProbeContext by remember { mutableStateOf<LibraryBrowseProbeContext?>(null) }
     // 聚合模式全局开关（ADR-0042）：驱动聚合历史顶层入口显隐，及关闭时清空其独立回退栈。
     val aggregationEnabled by settingsRepository.aggregationEnabled.collectAsState()
     val aggregateUserIds = remember { mutableStateMapOf<me.paxton.yanamix.domain.id.ServerId, UserId>() }
@@ -780,7 +773,6 @@ private fun AppShell(
         detailCoverColorEnabled = detailDynamicThemeEnabled,
         // 图片尺寸档位同理：它决定每张图的纹理面积，是 C2 的成因之一（见探针该参数的说明）。
         mediaImageQualityLabel = mediaImageQuality.name,
-        libraryBrowseContext = libraryBrowseProbeContext,
     )
     val sceneTarget: ColorScheme = resolveColorScheme(
         mode = committedSceneThemeTarget.themeMode,
@@ -1743,13 +1735,6 @@ private fun AppShell(
                             // 库名作顶栏标题与返回同行；刷新与返回同行（指针/遥控）。
                             val browseInputMode = LocalInputMode.current
                             val browseState by holder.state.collectAsState()
-                            if (PageTransitionFrameProbeEnabled) SideEffect {
-                                val content = (browseState as? LibraryBrowserUiState.Content)?.content
-                                libraryBrowseProbeContext = LibraryBrowseProbeContext(
-                                    libraryName = route.libraryName,
-                                    itemCount = content?.probeItemCount(),
-                                )
-                            }
                             PageBackAction(
                                 backLabel = route.backLabel(strings) ?: strings.back,
                                 onBack = { nav.goBack() },
@@ -2950,16 +2935,6 @@ private fun AppRoute.backLabel(strings: AppShellStrings): String? = when (this) 
     AppRoute.Search,
     AppRoute.Settings,
     -> null
-}
-
-private fun LibraryBrowserContent.probeItemCount(): Int? = when (selectedTab) {
-    LibraryBrowserTab.All -> allItems?.applyMediaItemFilter(filter)?.size
-    LibraryBrowserTab.ContinueWatching -> continueWatching?.applyMediaItemFilter(filter)?.size
-    LibraryBrowserTab.Favorites -> favorites?.applyMediaItemFilter(filter)?.size
-    LibraryBrowserTab.Genres -> genres?.size
-    LibraryBrowserTab.Tags -> tags?.size
-    LibraryBrowserTab.BoxSets -> boxSets?.size
-    LibraryBrowserTab.Folders -> folders?.size
 }
 
 private fun appShellStrings(): AppShellStrings = when (AppLanguageSettings.lockedDisplayLanguage) {

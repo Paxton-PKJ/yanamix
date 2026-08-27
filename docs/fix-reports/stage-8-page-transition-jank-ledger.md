@@ -558,9 +558,9 @@ P1（16.31ms）反而不如实验档位 D/E（~10ms），推测 D/E 保留的不
 | `shared/ui/foundation/.../experiment/BlurExperiment.kt` | 按站点覆盖三处 blur 半径（`shell` / `libraryHero` / `personPhoto`）；半径 0 时**完全不挂** `Modifier.blur`；登记离屏 layer 实测像素尺寸 |
 | `shared/ui/foundation/.../experiment/ContentExperiment.kt` | 按路由把页面内容换成等尺寸纯色 |
 | `shared/ui/foundation/.../experiment/CardRenderExperiment.kt` | 现存两个变量：按路由停掉图片像素（`noImages`）+ 覆盖采样质量（`imageFilter`）。调用点只剩 `AsyncMediaImage` 两处。**变量 `posterOffscreen` 已转正并从 9 处产品调用点摘除**（ADR-0030 v1.13/v1.14）——否则删本装置时还要再动那 9 个文件 |
-| ~~`shared/data/.../experiment/StorageDispatcherExperiment.kt`~~ | **已于 2026-08-27 删除。** run9 已证明仓储 IO 调度使 C1 下降 9–12ms、C2 不变；生产装配固定 `Dispatchers.IO`，desktop `storageMainThread` 透传和探针标签同步移除 |
+| `shared/data/.../experiment/StorageDispatcherExperiment.kt` | ADR-0051 的 A/B：`storageMainThread=1` 把仓储读写复原到调用方（主线程）调度器。调用点只有 `DataModule.kt` 一处 + 探针注记一处。**已用完（run9 已给出结论），可随本批一并删** |
 | `shared/app-shell/.../navigation/PageTransitionFrameProbe.kt` | 真机帧间隔 + 启动前长帧 + 窗口尺寸 + 离屏 layer 尺寸，打日志与 stdout |
-| `app/desktop/build.gradle.kts` | 剩余 blur / solidContent / noImages / imageFilter 实验属性透传；已移除 `storageMainThread` |
+| `app/desktop/build.gradle.kts` | 5 条 `-P` → 系统属性透传 |
 | `LibraryScreen.RecommendationBackdropBlurDp` / `PersonDetailsScreen.PersonDetailsPhotoBlurDp` | 原调用点内联字面量，为实验提取为常量；清理时决定保留或还原 |
 | `App.kt` 内纯色占位分支（含「整面点击即返回」） | 见下方坑 3 |
 
@@ -612,10 +612,10 @@ P1（16.31ms）反而不如实验档位 D/E（~10ms），推测 D/E 保留的不
    判定：`head -c 64 log | od -c`，看到 `377 376` 与密集 `\0` 即是。
    分析前先转码：`iconv -f UTF-16LE -t UTF-8 log > log.utf8`。
    （若要一开始就得到 UTF-8，用 `| Out-File -Encoding utf8 log` 而非 `*> log`。）
-7. **已于 2026-08-27 补齐探针 `库=` / `条目数=`**（同一教训第**四**次）。run9 的 C2 两轮都呈双峰
+7. **探针还缺一栏：进的是哪个库 / 该库条目数**（同一教训第**四**次）。run9 的 C2 两轮都呈双峰
    （A 12 个里 4 个落在 7.6–20.8，B 15 个里 2 个落在 7.1–9.7），低峰是条目很少的那个库，
    于是**两轮 C2 的均值不可直接比较**（41.68 vs 48.93 看着是退化，只比高峰簇则是 55.49 vs 57.58 = 噪声）。
-   C1 不受影响（单峰、两轮尾部不重叠）。当前 `LibraryBrowse` 进/出样本会记录库名与当前页签过滤后的实际渲染条目数；加载中明确记 `n/a`，其它路由不泄漏陈旧库上下文。
+   C1 不受影响（单峰、两轮尾部不重叠）。下次动 C2 前应把 `库=` / `条目数=` 加进注记。
 8. **`:app:desktop` 不是 KMP 模块**，没有 `compileKotlinDesktop` 任务（会报
    `task 'compileKotlinDesktop' not found in project ':app:desktop'`）。探针相关代码在
    `shared/app-shell`，编译检查用 `:shared:app-shell:compileKotlinDesktop`；跑应用仍是 `:app:desktop:run`。

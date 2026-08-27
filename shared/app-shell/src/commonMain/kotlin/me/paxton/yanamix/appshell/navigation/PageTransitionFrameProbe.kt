@@ -7,6 +7,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.platform.LocalWindowInfo
+import me.paxton.yanamix.data.experiment.StorageDispatcherExperiment
 import me.paxton.yanamix.platform.api.logging.AppLogger
 import me.paxton.yanamix.platform.api.logging.LogContext
 import me.paxton.yanamix.platform.api.logging.LogLevel
@@ -14,9 +15,6 @@ import me.paxton.yanamix.ui.foundation.experiment.BlurExperiment
 import me.paxton.yanamix.ui.foundation.experiment.CardRenderExperiment
 import me.paxton.yanamix.ui.foundation.experiment.ContentExperiment
 import me.paxton.yanamix.ui.foundation.transition.PageTransitionRegistry
-
-internal val PageTransitionFrameProbeEnabled: Boolean
-    get() = BlurExperiment.active || ContentExperiment.enabled || CardRenderExperiment.enabled
 
 /**
  * # 临时性能实验探针（缺陷 ④ 单变量 A/B/C 专用），**用完必须删除**
@@ -82,18 +80,20 @@ internal fun PageTransitionFrameProbe(
      * **这是同一类疏漏的第三次**（前两次是三个外观开关、hero 图源分支），故一并补上。
      */
     mediaImageQualityLabel: String,
-    libraryBrowseContext: LibraryBrowseProbeContext?,
 ) {
     // 任一实验开启即采样。必须列全所有实验开关：某一档只传它自己的属性时，若这里漏了它，
     // 那一轮探针根本不启动（`solidContent` 曾因此需要额外传一个假 blur 覆盖）。
-    if (!PageTransitionFrameProbeEnabled) return
+    if (!BlurExperiment.active && !ContentExperiment.enabled && !CardRenderExperiment.enabled) return
     BlurExperiment.reportNote("毛玻璃", if (frostedPageBackgroundEnabled) "开" else "关")
     BlurExperiment.reportNote("媒体库取色", if (libraryCoverColorEnabled) "开" else "关")
     BlurExperiment.reportNote("详情取色", if (detailCoverColorEnabled) "开" else "关")
     BlurExperiment.reportNote("图片档位", mediaImageQualityLabel)
+    // ADR-0051 的 A/B：仓储读写在 IO 还是留在调用方（主线程）。两档必须分两次启动进程
+    // （storageContext 是构造参数），故样本必须自带这一栏，否则两轮 log 混在一起无法归因——
+    // 这正是「图片档位」那次疏漏的教训。
+    BlurExperiment.reportNote("存储调度器", StorageDispatcherExperiment.describe())
     val running = pageTransitions.running
     val label = rememberUpdatedState(routeLabel)
-    val latestLibraryBrowseContext = rememberUpdatedState(libraryBrowseContext)
     // 「上一个稳定路由」：只在没有过渡在跑时更新，故过渡期间它恒为**来源页**。
     //
     // 为什么必须有：`currentRoute` 在 backStack 变更那一刻就已指向目标页，早于动画启动。
@@ -162,7 +162,6 @@ internal fun PageTransitionFrameProbe(
                 windowHeight = windowSize.height,
                 preAnimationFrameNanos = preAnimationFrameNanos.value,
                 visit = visit,
-                libraryBrowseContext = latestLibraryBrowseContext.value,
             )
         }
     }
@@ -177,7 +176,6 @@ private fun report(
     windowHeight: Int,
     preAnimationFrameNanos: Long?,
     visit: Int,
-    libraryBrowseContext: LibraryBrowseProbeContext?,
 ) {
     if (intervals.size < MinSamplesToReport) return
     // C1 / C2 / B 三段分开列，禁止互相掩盖（台账 §一之二）。
@@ -194,7 +192,6 @@ private fun report(
         if (ContentExperiment.enabled) append(" 纯色内容=").append(ContentExperiment.describe())
         if (CardRenderExperiment.enabled) append(" 卡片[").append(CardRenderExperiment.describe()).append("]")
         append(" 路由=").append(fromRoute).append("->").append(toRoute)
-        append(formatLibraryBrowseProbeContext(fromRoute, toRoute, libraryBrowseContext))
         append(" 第").append(visit).append("次")
         append(" 窗口=").append(windowWidth).append("x").append(windowHeight)
         // C1：目标页首次组合/布局。C2：目标页首次绘制。两者相加才是用户感知到的那一下停顿。
@@ -224,22 +221,6 @@ private fun report(
 
 /** 少于该帧数不上报：过渡刚起步就被打断的样本没有统计意义。 */
 private const val MinSamplesToReport = 4
-private const val LibraryBrowseRouteLabel = "LibraryBrowse"
-
-internal data class LibraryBrowseProbeContext(
-    val libraryName: String,
-    val itemCount: Int?,
-)
-
-internal fun formatLibraryBrowseProbeContext(
-    fromRoute: String,
-    toRoute: String,
-    context: LibraryBrowseProbeContext?,
-): String = if (fromRoute == LibraryBrowseRouteLabel || toRoute == LibraryBrowseRouteLabel) {
-    " 库=${context?.libraryName ?: "n/a"} 条目数=${context?.itemCount ?: "n/a"}"
-} else {
-    ""
-}
 
 private fun List<Long>.percentileMs(p: Int): Double = this[((size - 1) * p) / 100].ms()
 

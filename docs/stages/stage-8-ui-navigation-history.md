@@ -1,13 +1,5 @@
 # Stage 8 UI Navigation History
 
-## v1.264：分区浏览转场样本补齐库与条目数身份（2026-08-27）
-
-状态：实现与自动化验证完成。`PageTransitionFrameProbe` 对进入或离开 `LibraryBrowse` 的样本追加 `库=` 与 `条目数=`；媒体页签复用页面真实 `applyMediaItemFilter` 结果，记录过滤后实际渲染卡片数，加载中明确为 `n/a`。其它路由不输出该字段，避免沿用最近一次分区浏览的陈旧上下文。
-
-同一切片删除已完成使命的 `StorageDispatcherExperiment`：生产 `CachingMediaRepository.storageContext` 固定为 `Dispatchers.IO`，探针不再输出恒定的存储调度器标签，desktop 不再透传 `yanamix.experiment.storageMainThread`。其余 C1/C2 探针仍保留。
-
-证据：`PageTransitionFrameProbeTest` 覆盖 LibraryBrowse 注记、加载态与非相关路由不泄漏；`:shared:app-shell:desktopTest --tests '*PageTransitionFrameProbeTest*'`、Desktop/Android 编译通过。app-shell 全量仍有已登记的 `AppNavigationStateTest.entryHolderScopeCancelledOnPopAndRecreatedFresh` 既有失败，与本轮无关。
-
 ## v1.263：媒体资料 source contribution 与 canonical 聚合根（2026-08-27）
 
 状态：实现与自动化测试完成。新增 `CachedMediaItemContribution` 与数据库 commit sequence：Browse/Latest/Favorites/WatchHistory 各 query 按完整 `cacheKey` 保存自身资料 patch，刷新、空集合和版本退休只删除自身 contribution。`CachedMediaItem` 改为版本化 canonical root，逐字段选择最近成功提交的非空普通来源值，缺口才回退 WatchHistory；来源撤销后从仍存活 contribution 重投影。未引入静态 source-rank，也未让写入时间表达端点权威等级。
