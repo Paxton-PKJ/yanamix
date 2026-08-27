@@ -160,6 +160,7 @@ $env:PATH = "${env:JAVA_HOME}\bin;$env:PATH"
 |---|---|---|---|
 | 2026-08-27 | v1.1 | 将 Option C / Phase 2 标记为已废弃，执行范围收敛为测试基线与结构化并发 | 条件跳过 attribution 会破坏同一次加载后分类弹窗的纯本地隐藏过滤；联合变异验证使两条既有过滤测试失败 |
 | 2026-08-27 | v1.2 | 完成 Phase 0/1，并补充旧代 attribution 临时结果提交与偏好写取消边界 | 独立审计发现 attribution 原实现会在 generation 校验前写共享 map；外部 Repository 写一旦开始无法由 Holder 事后回滚 |
+| 2026-08-27 | v1.3 | 串行化共享 YanamixCache 的 repository 写事务，保留网络 fan-out | 结构化并发使不同 browse identity 同时在单一 JdbcSqliteDriver 上开启 transaction，稳定触发 SQLite 嵌套事务错误 |
 
 ## Implementation Record
 
@@ -168,6 +169,7 @@ $env:PATH = "${env:JAVA_HOME}\bin;$env:PATH"
 - library 分支在汇合前只返回局部快照，不写 `cachedLibraries` / `_categories`；当前 generation 确认后才提交 Holder 共享字段。
 - attribution 返回本次局部解析映射，generation / state 校验通过后才 `putAll`，旧代迟到成功不会污染新代归属缓存。
 - 保持最终 `Content/Partial/Error/Empty` 原子提交；未新增 UiState、超时、并发上限、重试或预取。
+- 2026-08-27 后续修复：结构化并发暴露共享 `YanamixCache` 单一 JDBC driver 的跨 identity 写事务冲突；已在 `CachingMediaRepository` 写临界区增加 mutex。网络 fan-out 保持并发，详见 `docs/fix-reports/stage-8-library-storage-concurrency-failure.md`。
 
 验证：
 

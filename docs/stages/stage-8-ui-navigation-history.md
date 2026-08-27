@@ -1,5 +1,11 @@
 # Stage 8 UI Navigation History
 
+## v1.267：媒体库并发缓存写事务互斥（2026-08-27）
+
+状态：实现与自动化验证完成。v1.266 的多个不同 browse identity 会并发进入 `CachingMediaRepository`；它们的网络请求应保持并行，但最终共享同一个 `YanamixCache` / SQLDelight `JdbcSqliteDriver`。真实 JDBC 双线程回归稳定复现 `Media repository storage failure`，底层 cause 为 `[SQLITE_ERROR] cannot start a transaction within a transaction`。
+
+当前在 `CachingMediaRepository` 内增加仓储级 cache 写 mutex：`commitRefresh` 的列表快照事务以及收藏状态、详情、人物详情、归属缓存写入共享同一写临界区；网络回源、不同 identity 的 datasource 调用和 Holder fan-out 仍并发。不新增 timeout、重试或并发数量上限。见 `docs/fix-reports/stage-8-library-storage-concurrency-failure.md`、ADR-0060 修订。
+
 ## v1.266：媒体库首次进入结构化并发加载与 attribution 计划校准（2026-08-27）
 
 状态：实现与自动化验证完成。`LibraryStateHolder.load()` 的 `watchHistory` 与完整 `libraries → preference/reconcile → browse` 链已改为同一 `loadJob` 内结构化并发；慢 history 不阻塞 browse 启动。各库 `browse` 同时启动，并按 `reconciled.orderedLibraries` 的输入顺序归约，网络完成顺序不进入 sections、错误或推荐顺序。library 分支在汇合前只返回局部快照；attribution 同样先返回局部映射，generation 校验通过后才合并共享归属 map。测试 fake 增加独立 start signal / gate，并覆盖双入口并发、完整链推进、三库乱序完成、错误顺序、旧 generation fan-out 与 attribution 迟到写入隔离。

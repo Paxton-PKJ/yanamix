@@ -22,6 +22,7 @@ import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.runTest
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.coroutines.CoroutineContext
 import kotlin.coroutines.EmptyCoroutineContext
 import kotlin.time.Duration.Companion.seconds
@@ -277,6 +278,60 @@ class CachingMediaRepositoryTest {
         assertEquals(expected, assertSuccess(first.await()))
         assertEquals(expected, assertSuccess(second.await()))
         assertEquals(1, calls)
+    }
+
+    @Test
+    fun concurrentDifferentBrowseIdentitiesDoNotFailStorageWrites() = runTest {
+        val executor = Executors.newFixedThreadPool(2) { runnable ->
+            Thread(runnable, "yanamix-storage-concurrency")
+        }
+        val bothEntered = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val enteredCount = AtomicInteger()
+        val expected = (1..24).map { index -> mediaItem("media-$index", "Media $index") }
+        val base = CountingMediaDatasource(browseItems = expected)
+        val datasource = object : MediaDatasource by base {
+            override suspend fun browse(
+                session: DatasourceAuthSession,
+                query: MediaQuery,
+            ): DatasourceResult<PagedResult<MediaItem>> {
+                if (enteredCount.incrementAndGet() == 2) bothEntered.complete(Unit)
+                release.await()
+                return DatasourceResult.Success(PagedResult(expected))
+            }
+        }
+        try {
+            val fixture = fixture(
+                datasource = datasource,
+                withSession = true,
+                storageContext = executor.asCoroutineDispatcher(),
+            )
+            val firstQuery = MediaQuery(
+                serverId = serverId,
+                libraryId = LibraryId("library-1"),
+                mediaTypes = setOf(MediaType.Movie),
+                cachePolicy = CachePolicy.ForceRefresh,
+            )
+            val secondQuery = firstQuery.copy(libraryId = LibraryId("library-2"))
+
+            val first = async { fixture.repository.browse(firstQuery) }
+            val second = async { fixture.repository.browse(secondQuery) }
+            bothEntered.await()
+            release.complete(Unit)
+
+            val results = listOf(first.await(), second.await())
+            val failures = results.filterIsInstance<DomainResult.Failure>()
+            assertTrue(
+                failures.isEmpty(),
+                failures.joinToString { failure ->
+                    val error = failure.error
+                    if (error is DomainError.ExternalFailure) "${error.message} cause=${error.cause}" else error.message
+                },
+            )
+            results.forEach { result -> assertEquals(expected, assertSuccess(result)) }
+        } finally {
+            executor.shutdown()
+        }
     }
 
     @Test

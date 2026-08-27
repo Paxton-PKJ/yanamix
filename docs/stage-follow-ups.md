@@ -53,6 +53,7 @@
 ## Stage 8
 
 - [x] 在 Stage 8 补充：媒体库首次进入已完成结构化并发读取并保持最终原子提交；原“无隐藏分类跳过 attribution”经变异验证会破坏本地隐藏过滤，已标记 Superseded。见 `docs/stages/changes/stage-8-library-first-entry-loading-optimization.md` v1.2；若仍需“首帧立即有内容”，另立首屏状态模型大变更。
+- [x] 在 Stage 8 补充：修复媒体库结构化并发触发的 `Media repository storage failure`。根因是不同 cache identity 共用单一 SQLDelight/JDBC driver 时事务重叠；`CachingMediaRepository` 已串行化写临界区且保留网络并发。见 `docs/fix-reports/stage-8-library-storage-concurrency-failure.md`。
 
 - [x] 在 Stage 8 补充：缓存 MISS/SWR/ForceRefresh 统一同 identity single-flight，并以 generation + SessionSnapshot 阻止乱序与跨账号提交。见 ADR-0060、Stage Plan v1.247。
 - [x] 在 Stage 8 补充：完成媒体聚合根、媒体子资源和独立用户状态重构。v1.263 已完成普通资料 source contribution/canonical 投影、来源退休回退与旧共享根定向失效；v1.255-v1.261 已完成用户状态、图片、播放轨道 ownership。季集/演员/章节继续由 `CachedMediaDetail` 整体快照拥有，独立生命周期另立需求。见 ADR-0057、ADR-0061、cache redesign change proposal。

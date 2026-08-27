@@ -42,6 +42,7 @@ Stage 8 缓存优化按三个有序子任务执行：① MISS/SWR/ForceRefresh �
 <!-- v1.264: 缓存生命周期与观测收口：browse family 退休、commit GC、family_key 迁移测试；retirement/reference GC/session rejection 结构化日志。SharedFlow 精确 dropped-count 不伪造。 -->
 <!-- v1.265: 修复 WatchHistory 图片缓存往返与横版图片选型：非空 WatchHistory 图片按条目保存自身 source contribution，空响应保留既有贡献；Movie 优先 Backdrop/Thumbnail，Episode 保持本集 Primary 优先，避免电影海报误裁切或剧集误用整部背景。见 ADR-0061 修订记录。 -->
 <!-- v1.266: 媒体库首次进入结构化并发加载实施：watchHistory/libraries 与逐库 browse 并发，保持原子提交、顺序与 generation 所有权；原无隐藏分类 attribution 快速路径因破坏同次加载后的本地隐藏过滤而废弃。 -->
+<!-- v1.267: 修复结构化并发暴露的共享 SQLDelight/JDBC driver 事务重叠：CachingMediaRepository 写临界区互斥，网络 fan-out 保持并发。见 fix report。 -->
 
 <!-- v1.145: 侧边栏排序态交互增量修订：页面/侧边栏空白单击退出、服务器单击退出并切换、共享抖动相位、拖拽仅放大无阴影、首个/最后一个钉选服务器直接淡入淡出；v1.144 中“普通页面区域单击不退出”的表述已废弃 / Superseded。 -->
 <!-- v1.144: 侧边栏服务器策略改为显式钉选与手动排序；v1.142/v1.143 的运行时频率算法、仅已登录过滤和前 6 截断已废弃 / Superseded，见 ADR-0044 v2.0。 -->
@@ -829,6 +830,7 @@ $env:PATH = "${env:JAVA_HOME}\bin;$env:PATH"
 
 | Date | Version |
 |---|---|
+| 2026-08-27 | v1.267 |
 | 2026-08-27 | v1.266 |
 | 2026-08-27 | v1.265 |
 | 2026-08-27 | v1.264 |

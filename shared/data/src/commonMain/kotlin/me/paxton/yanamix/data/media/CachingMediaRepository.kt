@@ -4,6 +4,8 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlin.coroutines.CoroutineContext
 import kotlin.time.Duration.Companion.milliseconds
@@ -102,6 +104,10 @@ class CachingMediaRepository internal constructor(
      */
     private val storageContext: CoroutineContext = Dispatchers.IO,
 ) : MediaRepository, CachedMediaSummarySource {
+    // A YanamixCache instance owns one SqlDriver. Different cache identities may fetch in parallel,
+    // but SQLite/JDBC rejects overlapping transactions on that shared driver. This mutex protects
+    // only cache writes; datasource/network work remains concurrent.
+    private val cacheWriteMutex = Mutex()
 
     override suspend fun libraries(query: LibraryQuery): DomainResult<List<LibrarySummary>> = withStorageErrorMapping {
         cachedLoad(
@@ -487,20 +493,22 @@ class CachingMediaRepository internal constructor(
         val session = readSession(ref.serverId) ?: return@withStorageErrorMapping unauthorized(ref.serverId)
         when (val result = datasource.setFavorite(session, ref, favorite)) {
             is DatasourceResult.Success -> {
-                val existing = cache.cachedMediaUserStateQueries
-                    .selectByMediaIds(session.serverId.value, session.user.id.value, listOf(ref.mediaId.value))
-                    .executeAsOneOrNull()
-                cache.cachedMediaUserStateQueries.insertOrReplace(
-                    server_id = session.serverId.value,
-                    user_id = session.user.id.value,
-                    media_id = ref.mediaId.value,
-                    watched_status = existing?.watched_status,
-                    playback_position_ms = existing?.playback_position_ms,
-                    playback_duration_ms = existing?.playback_duration_ms,
-                    last_played_epoch_ms = existing?.last_played_epoch_ms,
-                    is_favorite = if (favorite) 1L else 0L,
-                    cached_at_epoch_ms = clock(),
-                )
+                cacheWriteMutex.withLock {
+                    val existing = cache.cachedMediaUserStateQueries
+                        .selectByMediaIds(session.serverId.value, session.user.id.value, listOf(ref.mediaId.value))
+                        .executeAsOneOrNull()
+                    cache.cachedMediaUserStateQueries.insertOrReplace(
+                        server_id = session.serverId.value,
+                        user_id = session.user.id.value,
+                        media_id = ref.mediaId.value,
+                        watched_status = existing?.watched_status,
+                        playback_position_ms = existing?.playback_position_ms,
+                        playback_duration_ms = existing?.playback_duration_ms,
+                        last_played_epoch_ms = existing?.last_played_epoch_ms,
+                        is_favorite = if (favorite) 1L else 0L,
+                        cached_at_epoch_ms = clock(),
+                    )
+                }
                 // 收藏写成功后广播，供当前未在栈顶的收藏页 / 详情页在下次可见时重读（见 ADR-0041）。
                 dataChangeBus.emit(DataChangeEvent.FavoriteChanged(ref, favorite))
                 DomainResult.Success(Unit)
@@ -521,20 +529,22 @@ class CachingMediaRepository internal constructor(
         val session = readSession(serverId) ?: return
         val scope = CacheScope(serverId, session.user.id)
         val now = clock()
-        cache.transaction {
-            entries.forEach { (itemId, libraryId) ->
-                val existing = cache.itemLibraryAttributionQueries
-                    .selectByServerAndItem(scope.serverId.value, scope.userId.value, itemId.value)
-                    .executeAsOneOrNull()
-                // 去重：已存在且归属未变，则跳过写入，避免无意义落库与缓存清理压力。
-                if (existing == libraryId.value) return@forEach
-                cache.itemLibraryAttributionQueries.insertOrReplace(
-                    server_id = scope.serverId.value,
-                    user_id = scope.userId.value,
-                    item_id = itemId.value,
-                    library_id = libraryId.value,
-                    cached_at_epoch_ms = now,
-                )
+        cacheWriteMutex.withLock {
+            cache.transaction {
+                entries.forEach { (itemId, libraryId) ->
+                    val existing = cache.itemLibraryAttributionQueries
+                        .selectByServerAndItem(scope.serverId.value, scope.userId.value, itemId.value)
+                        .executeAsOneOrNull()
+                    // 去重：已存在且归属未变，则跳过写入，避免无意义落库与缓存清理压力。
+                    if (existing == libraryId.value) return@forEach
+                    cache.itemLibraryAttributionQueries.insertOrReplace(
+                        server_id = scope.serverId.value,
+                        user_id = scope.userId.value,
+                        item_id = itemId.value,
+                        library_id = libraryId.value,
+                        cached_at_epoch_ms = now,
+                    )
+                }
             }
         }
     }
@@ -873,14 +883,16 @@ class CachingMediaRepository internal constructor(
     private suspend fun writeCachedDetail(scope: CacheScope, ref: MediaRef, detail: MediaDetail) {
         try {
             val payload = json.encodeToString(detail.toPayload())
-            cache.cachedMediaDetailQueries.insertOrReplace(
-                server_id = scope.serverId.value,
-                user_id = scope.userId.value,
-                media_id = ref.mediaId.value,
-                payload = payload,
-                payload_version = CachedMediaDetailPayload.VERSION,
-                cached_at_epoch_ms = clock(),
-            )
+            cacheWriteMutex.withLock {
+                cache.cachedMediaDetailQueries.insertOrReplace(
+                    server_id = scope.serverId.value,
+                    user_id = scope.userId.value,
+                    media_id = ref.mediaId.value,
+                    payload = payload,
+                    payload_version = CachedMediaDetailPayload.VERSION,
+                    cached_at_epoch_ms = clock(),
+                )
+            }
         } catch (error: CancellationException) {
             throw error
         } catch (error: Throwable) {
@@ -930,14 +942,16 @@ class CachingMediaRepository internal constructor(
     private suspend fun writeCachedPersonDetail(scope: CacheScope, ref: PersonRef, detail: PersonDetail) {
         try {
             val payload = json.encodeToString(detail.toPayload())
-            cache.cachedPersonDetailQueries.insertOrReplace(
-                server_id = scope.serverId.value,
-                user_id = scope.userId.value,
-                person_id = ref.personId.value,
-                payload = payload,
-                payload_version = CachedPersonDetailPayload.VERSION,
-                cached_at_epoch_ms = clock(),
-            )
+            cacheWriteMutex.withLock {
+                cache.cachedPersonDetailQueries.insertOrReplace(
+                    server_id = scope.serverId.value,
+                    user_id = scope.userId.value,
+                    person_id = ref.personId.value,
+                    payload = payload,
+                    payload_version = CachedPersonDetailPayload.VERSION,
+                    cached_at_epoch_ms = clock(),
+                )
+            }
         } catch (error: CancellationException) {
             throw error
         } catch (error: Throwable) {
@@ -1159,7 +1173,7 @@ class CachingMediaRepository internal constructor(
             )
             return@commitIfCurrent false
         }
-        write()
+        cacheWriteMutex.withLock { write() }
         if (context.notifyOnCommit) {
             dataChangeBus.emit(
                 DataChangeEvent.CachedContentRefreshed(
