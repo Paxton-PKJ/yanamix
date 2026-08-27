@@ -1332,6 +1332,18 @@ class CachingMediaRepository internal constructor(
             }
             cache.cachedQueryResultQueries.deleteByCacheKey(cacheKey, scope.serverId.value, scope.userId.value)
             val mediaIds = items.map { it.ref.mediaId.value }
+            if (source == ItemCacheSource.WatchHistory) {
+                val removedMediaIds = previousMediaIds.filterNot { it in mediaIds }
+                if (removedMediaIds.isNotEmpty()) {
+                    cache.cachedMediaImageQueries.deleteBySourceOwnerIds(
+                        scope.serverId.value,
+                        scope.userId.value,
+                        CachedImageOwnerKind.Media.name,
+                        cacheKey,
+                        removedMediaIds,
+                    )
+                }
+            }
             val commitId = if (items.isNotEmpty()) {
                 cache.cachedMediaItemContributionQueries.insertCommit()
                 cache.cachedMediaItemContributionQueries.selectLastCommitId().executeAsOne()
@@ -1406,7 +1418,18 @@ class CachingMediaRepository internal constructor(
                     is_favorite = userStateFavorite,
                     cached_at_epoch_ms = now,
                 )
-                if (source != ItemCacheSource.WatchHistory) item.images.forEach { image ->
+                if (source == ItemCacheSource.WatchHistory && item.images.isNotEmpty()) {
+                    // WatchHistory 响应通常只携带观看态；只有本次响应明确带出非空图片集合时，
+                    // 才替换该条目的 WatchHistory 图片贡献。空集合保留旧图片，避免稀疏刷新抹图。
+                    cache.cachedMediaImageQueries.deleteBySourceOwnerIds(
+                        scope.serverId.value,
+                        scope.userId.value,
+                        CachedImageOwnerKind.Media.name,
+                        cacheKey,
+                        listOf(item.ref.mediaId.value),
+                    )
+                }
+                if (item.images.isNotEmpty()) item.images.forEach { image ->
                     cache.cachedMediaImageQueries.insertOrReplace(
                         scope.serverId.value,
                         scope.userId.value,

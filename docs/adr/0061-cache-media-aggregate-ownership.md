@@ -13,7 +13,7 @@ Accepted（2026-08-27）
 - 普通媒体资料按 `source_key` 保存 `CachedMediaItemContribution`；每个 query 刷新只替换自身完整 contribution 集合。canonical `CachedMediaItem` 逐字段选择最近成功提交的非空普通来源值，缺口才回退 WatchHistory；来源退休后从仍存活 contribution 重投影。commit 序号表达真实数据库提交顺序，不是静态 source-rank。
 - watched/resume/favorite 使用 `CachedMediaUserState` 独立保存；收藏未知由 `NULL` 表示，独立状态未知时兼容回退 legacy 收藏列，两处均未知才判损坏。
 - 图片身份由 `owner_kind + owner_id + source_key + kind` 构成。`owner_kind` 隔离 Media、Library、Genre 命名空间；`source_key` 是完整 query cache key，不表示优先级。
-- 完整图片集合替换只删除当前 owner/source 的贡献，并与成员、metadata、清理处于同一事务。WatchHistory 是稀疏端点，不拥有图片完整集合。
+- 普通来源的完整图片集合替换只删除当前 owner/source 的贡献，并与成员、metadata、清理处于同一事务。WatchHistory 默认仍按稀疏端点处理：空图片响应不建立或删除贡献；当响应明确携带非空图片集合时，允许为该条目保存自身 WatchHistory 图片贡献，以保证唯一来源的 cache-first 往返不丢图。该贡献不参与 canonical 图片优先级。
 - query 读取使用精确 source key；没有 query identity 的 `cachedSummary` 从仍存活贡献中选择一个完整集合，不跨来源按 kind 拼接。
 - 旧图片表缺少 owner/source 身份，不能猜测迁移；缺列时按可丢弃缓存重建并等待真实回源。
 - 旧 `CachedMediaItem` 共享行没有 source identity，新增 aggregate/version 列缺失时只定向重建 canonical root，不把历史值猜成任一 contribution；查询快照在 Default 路径显式回源自愈，CacheOnly 返回 `NotFound`。
@@ -42,3 +42,7 @@ Accepted（2026-08-27）
 - 普通资料 Browse/Latest/Favorites/WatchHistory 交错写入、来源清空后回退、旧共享根定向失效、aggregate version 拒绝及 contribution 生命周期测试通过。
 - browse family 旧版本端到端退休、`CacheMetadata.family_key` 旧 schema 幂等补列、contribution commit 的 server/user/global 清理及 retirement/GC/session rejection 日志维度测试通过。
 - `:shared:data:allTests`、`:shared:data:compileAndroidMain`、`:shared:data:verifySqlDelightMigration` 通过；migration 期间保留已知 SQLite worker DLL lock 日志。
+
+## 修订记录
+
+- 2026-08-27：修订 WatchHistory 图片 ownership。原“WatchHistory 永不拥有图片完整集合”过度收窄，导致仅由 WatchHistory 首次返回的图片在缓存往返中丢失；现改为“空响应保留既有贡献，非空响应替换该条目自身贡献”，并明确该来源不参与 canonical 图片优先级。

@@ -739,6 +739,76 @@ class CachingMediaRepositoryTest {
         ).single()
         assertEquals(first.images, cached.images)
         assertEquals(WatchStatus.InProgress, cached.watchedState?.status)
+        assertEquals(
+            first.images,
+            assertSuccess(fixture.repository.watchHistory(query.copy(cachePolicy = CachePolicy.CacheOnly))).single().images,
+            "WatchHistory 空图片刷新应保留自身既有图片贡献",
+        )
+    }
+
+    @Test
+    fun watchHistoryCacheRoundTripPreservesItsOwnImagesWhenNoCanonicalSourceExists() = runTest {
+        val item = mediaItem(
+            "watch-only-media",
+            "Watch Only",
+            images = listOf(
+                MediaImage("watch-primary", kind = MediaImageKind.Primary),
+                MediaImage("watch-thumbnail", kind = MediaImageKind.Thumbnail),
+            ),
+        )
+        val datasource = CountingMediaDatasource(watchHistoryItems = listOf(item))
+        val fixture = fixture(datasource = datasource, withSession = true)
+        val query = MediaQuery(serverId, cachePolicy = CachePolicy.ForceRefresh)
+
+        assertEquals(item.images, assertSuccess(fixture.repository.watchHistory(query)).single().images)
+
+        val cached = assertSuccess(
+            fixture.repository.watchHistory(query.copy(cachePolicy = CachePolicy.CacheOnly)),
+        ).single()
+
+        assertEquals(item.images, cached.images)
+    }
+
+    @Test
+    fun removingWatchHistoryItemDeletesOnlyItsOwnImageContribution() = runTest {
+        val item = mediaItem(
+            "watch-removed-media",
+            "Removed From Continue Watching",
+            images = listOf(MediaImage("shared-primary", kind = MediaImageKind.Primary)),
+        )
+        val datasource = CountingMediaDatasource(
+            browseItems = listOf(item),
+            watchHistoryItems = listOf(item),
+        )
+        val fixture = fixture(datasource = datasource, withSession = true)
+        val browseQuery = MediaQuery(serverId, cachePolicy = CachePolicy.ForceRefresh)
+        val watchQuery = MediaQuery(serverId, cachePolicy = CachePolicy.ForceRefresh)
+
+        assertSuccess(fixture.repository.browse(browseQuery))
+        assertSuccess(fixture.repository.watchHistory(watchQuery))
+        assertEquals(
+            1L,
+            fixture.driver.singleLong(
+                "SELECT COUNT(*) FROM CachedMediaImage " +
+                    "WHERE owner_id = 'watch-removed-media' AND source_kind = 'WatchHistory'",
+            ),
+        )
+
+        datasource.watchHistoryItems = emptyList()
+        assertEquals(emptyList(), assertSuccess(fixture.repository.watchHistory(watchQuery)))
+
+        assertEquals(
+            0L,
+            fixture.driver.singleLong(
+                "SELECT COUNT(*) FROM CachedMediaImage " +
+                    "WHERE owner_id = 'watch-removed-media' AND source_kind = 'WatchHistory'",
+            ),
+        )
+        assertEquals(
+            item.images,
+            assertSuccess(fixture.repository.browse(browseQuery.copy(cachePolicy = CachePolicy.CacheOnly))).single().images,
+            "清理 WatchHistory 自身图片贡献不得删除 Browse 图片",
+        )
     }
 
     @Test

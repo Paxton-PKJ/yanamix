@@ -71,3 +71,19 @@
 - `b6ba58a5`：生命周期、版本退休、GC 与观测收口。
 
 页面性能误入范围的提交 `b044dc5c` 已由 `657133f4` 完整 revert，不属于本缓存交付。
+
+## 2026-08-27 补充修复：继续观看图片
+
+- 真机测试发现继续观看是条目唯一已加载来源时，网络结果带图，但缓存往返后图片集合变空。根因是
+  v1.257 将“稀疏空图片不得覆盖”实现成了“WatchHistory 永不保存图片”。
+- 修订后，WatchHistory 非空图片按条目替换自身 source contribution；空图片刷新保留旧贡献；条目退出
+  当前 WatchHistory 快照时清理其旧贡献。query 仍只读取精确 source key，canonical 图片选择仍优先
+  非 WatchHistory 来源，不跨来源按 kind 拼接。
+- 继续观看卡为 16:9 横版，图片选择按类型区分：Movie 使用
+  `Backdrop → Thumbnail → Primary → 首个可用`，避免优先选择 2:3 海报；Episode 保持本集
+  `Primary → Thumbnail → Backdrop → 首个可用`，避免误用整部剧背景。
+- 回归测试：`watchHistoryCacheRoundTripPreservesItsOwnImagesWhenNoCanonicalSourceExists`、
+  `repeatedSparseWatchHistoryRefreshKeepsItsExistingImageContribution`、
+  `removingWatchHistoryItemDeletesOnlyItsOwnImageContribution`、
+  `movieLandscapeCardPrefersBackdropOverPortraitPrimary`、
+  `episodeLandscapeCardKeepsItsOwnPrimaryAheadOfSeriesBackdrop`。

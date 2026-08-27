@@ -82,12 +82,21 @@ fun MediaItem.toWatchHistoryNavigation(): WatchHistoryNavigation {
 }
 
 /**
- * 继续观看卡图片回落顺序：Primary → Thumbnail → 首个可用（原 library 私有 watchHistoryImageUrl）。
+ * 继续观看卡图片回落顺序按类型区分：Episode 优先本集 Primary；Movie 优先 Backdrop / Thumbnail，
+ * 再回落 Primary 海报。两类条目都只在首选不可用时取任意首图。
  */
-fun MediaItem.watchHistoryImageUrl(): String? =
-    images.firstOrNull { it.kind == MediaImageKind.Primary }?.url
-        ?: images.firstOrNull { it.kind == MediaImageKind.Thumbnail }?.url
-        ?: images.firstOrNull()?.url
+fun MediaItem.watchHistoryImageUrl(): String? = when (type) {
+    MediaType.Episode ->
+        images.firstOrNull { it.kind == MediaImageKind.Primary }?.url
+            ?: images.firstOrNull { it.kind == MediaImageKind.Thumbnail }?.url
+            ?: images.firstOrNull { it.kind == MediaImageKind.Backdrop }?.url
+            ?: images.firstOrNull()?.url
+    else ->
+        images.firstOrNull { it.kind == MediaImageKind.Backdrop }?.url
+            ?: images.firstOrNull { it.kind == MediaImageKind.Thumbnail }?.url
+            ?: images.firstOrNull { it.kind == MediaImageKind.Primary }?.url
+            ?: images.firstOrNull()?.url
+}
 
 private fun MediaItem.watchHistoryTitle(): String =
     if (type == MediaType.Episode) seriesTitle?.takeIf { it.isNotBlank() } ?: title else title

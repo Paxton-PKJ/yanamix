@@ -1,5 +1,11 @@
 # Stage 8 UI Navigation History
 
+## v1.265：继续观看图片缓存往返与横版选图修复（2026-08-27）
+
+状态：实现与定向回归测试完成。WatchHistory 返回非空图片时按条目保存自身图片贡献，缓存读取可在无其他来源时恢复图片；稀疏空图片刷新保留既有贡献。继续观看 16:9 卡片按类型选择：Movie 优先 `Backdrop → Thumbnail → Primary`，避免把 2:3 海报当横图裁切；Episode 保持本集 `Primary` 优先，避免误用整部剧背景。架构修订见 ADR-0061。
+
+证据：`CachingMediaRepositoryTest.watchHistoryCacheRoundTripPreservesItsOwnImagesWhenNoCanonicalSourceExists`、`removingWatchHistoryItemDeletesOnlyItsOwnImageContribution`、`WatchHistoryCardDisplayTest.movieLandscapeCardPrefersBackdropOverPortraitPrimary`、`episodeLandscapeCardKeepsItsOwnPrimaryAheadOfSeriesBackdrop`；相关 `desktopTest` 通过。
+
 ## v1.264：缓存生命周期、版本退休与结构化观测收口（2026-08-27）
 
 状态：实现与自动化验证完成。新增 browse endpoint family 旧版本端到端退休测试，覆盖同 scope 旧 metadata/query/image/profile contribution/commit 删除、当前 key 保留与其它用户隔离；`CacheMetadata.family_key` 旧 schema 采用 nullable ADD COLUMN 幂等迁移。`CacheLifecycleTest` 直接验证 server/user 清理仅回收孤儿 contribution commit，global 清理清空 commit 表。

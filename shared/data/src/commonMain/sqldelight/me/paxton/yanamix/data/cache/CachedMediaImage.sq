@@ -21,6 +21,10 @@ selectBySourceOwnerIds:
 SELECT * FROM CachedMediaImage
 WHERE server_id = ? AND user_id = ? AND owner_kind = ? AND source_key = ? AND owner_id IN ?;
 
+deleteBySourceOwnerIds:
+DELETE FROM CachedMediaImage
+WHERE server_id = ? AND user_id = ? AND owner_kind = ? AND source_key = ? AND owner_id IN ?;
+
 insertOrReplace:
 INSERT OR REPLACE INTO CachedMediaImage (
     server_id, user_id, owner_kind, owner_id, source_key, source_kind,

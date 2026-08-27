@@ -40,6 +40,7 @@ Stage 8 缓存优化按三个有序子任务执行：① MISS/SWR/ForceRefresh �
 <!-- v1.262: CachedMediaItem.type 与所有 CachedMediaImage.kind 损坏时完整快照 Corrupt，禁止默认 Unknown/Primary 或返回部分图片。见 ADR-0061。 -->
 <!-- v1.263: 普通媒体资料按 source_key 保存 contribution，canonical root 逐字段投影；来源退休可回退，旧共享根定向失效，跨端点 INSERT OR REPLACE 移除。见 ADR-0061。 -->
 <!-- v1.264: 缓存生命周期与观测收口：browse family 退休、commit GC、family_key 迁移测试；retirement/reference GC/session rejection 结构化日志。SharedFlow 精确 dropped-count 不伪造。 -->
+<!-- v1.265: 修复 WatchHistory 图片缓存往返与横版图片选型：非空 WatchHistory 图片按条目保存自身 source contribution，空响应保留既有贡献；Movie 优先 Backdrop/Thumbnail，Episode 保持本集 Primary 优先，避免电影海报误裁切或剧集误用整部背景。见 ADR-0061 修订记录。 -->
 
 <!-- v1.145: 侧边栏排序态交互增量修订：页面/侧边栏空白单击退出、服务器单击退出并切换、共享抖动相位、拖拽仅放大无阴影、首个/最后一个钉选服务器直接淡入淡出；v1.144 中“普通页面区域单击不退出”的表述已废弃 / Superseded。 -->
 <!-- v1.144: 侧边栏服务器策略改为显式钉选与手动排序；v1.142/v1.143 的运行时频率算法、仅已登录过滤和前 6 截断已废弃 / Superseded，见 ADR-0044 v2.0。 -->
@@ -827,6 +828,7 @@ $env:PATH = "${env:JAVA_HOME}\bin;$env:PATH"
 
 | Date | Version |
 |---|---|
+| 2026-08-27 | v1.265 |
 | 2026-08-27 | v1.264 |
 | 2026-08-27 | v1.263 |
 | 2026-08-27 | v1.262 |
